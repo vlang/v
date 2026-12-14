@@ -17,6 +17,9 @@ struct ReturnBinding {
 }
 
 struct Function {
+	template_name   string
+	measure         string
+	return_mode     string
 	return_bindings []ReturnBinding
 	result_record   string
 	node            flat.NodeId
@@ -28,11 +31,14 @@ struct Function {
 	ensures         []flat.NodeId
 	body            []flat.NodeId
 	calls           []string
+	generic_calls   map[string][]Scalar
 }
 
 fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	node := g.a.node(id)
-	if node.generic_params().len > 0 || node.is_static_type_method() || node.is_mut {
+	generics := node.generic_params()
+	template_name := generics[0] or { '' }
+	if generics.len > 1 || node.is_static_type_method() || node.is_mut {
 		return g.failure(node, 'unsupported function declaration')
 	}
 	mut parameters := []Parameter{}
@@ -52,7 +58,11 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 				if child.value == '_' || child.value in names {
 					return g.failure(child, 'unsupported or duplicate parameter `${child.value}`')
 				}
-				parameter := g.parameter(child_id)!
+				parameter := if template_name != '' && child.typ_text() == template_name {
+					Parameter{ node: child_id, name: child.value, typ: .type_parameter }
+				} else {
+					g.parameter(child_id)!
+				}
 				if child.op == .dot && (parameters.len != 0 || parameter.typ != .record) {
 					return g.failure(child, 'only immutable struct receivers are supported')
 				}
@@ -97,19 +107,59 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	if requires.len + ensures.len > 0 && 'result' in names {
 		return g.failure(node, '`result` is reserved for the postcondition return value')
 	}
-	result_record := g.record_type(node, node.typ_text())
-	result_type := if return_bindings.len > 0 {
+	if parameters.any(it.typ == .reference) && requires.len + ensures.len + return_bindings.len != 0 {
+		return g.failure(node, 'reference parameters do not support contracts or named returns')
+	}
+	result_name := node.typ_text()
+	if return_bindings.len == 0 && result_name.starts_with('(') && result_name.ends_with(')') {
+		// Unnamed slots are numbered. Contracts cannot name them.
+		for i, part in result_name[1..result_name.len - 1].split(',') {
+			typ := g.scalar(node, part.trim_space())!
+			if typ != .boolean && !typ.is_integer() && !typ.is_float() {
+				return g.failure(node, 'multiple returns require bool, integer or float slots')
+			}
+			return_bindings << ReturnBinding{ name: i.str(), typ: typ }
+		}
+		if return_bindings.len < 2 { return g.failure(node, 'unsupported multiple return type') }
+	}
+	mode := if result_name.starts_with('?') || result_name.starts_with('!') {
+		result_name[..1]
+	} else {
+		''
+	}
+	result_record := g.record_type(node, result_name)
+	result_type := if template_name != '' && result_name[mode.len..] == template_name {
+		Scalar.type_parameter
+	} else if return_bindings.len > 0 {
 		// Named multiple returns are handled as independent scalar slots.
 		Scalar.void
 	} else if result_record != '' {
 		Scalar.record
 	} else {
-		g.scalar(node, node.typ_text())!
+		g.scalar(node, result_name[mode.len..])!
 	}
+	if mode != '' && (return_bindings.len + requires.len + ensures.len != 0 || (!result_type.is_integer() && result_type != .boolean)) {
+		return g.failure(node, 'expected an option or result with a scalar payload and no contracts')
+	}
+	if parameters.any(it.record_name in g.interfaces) && requires.len + ensures.len + return_bindings.len != 0 {
+		return g.failure(node, 'interface parameters do not support contracts or named returns')
+	}
+	if result_record in g.interfaces { return g.failure(node, 'interface returns are unsupported') }
 	if result_type in [.array, .text] {
 		return g.failure(node, 'container return values are unsupported')
 	}
+	if template_name != '' && (requires.len + ensures.len + return_bindings.len != 0
+		|| !parameters.any(it.typ == .type_parameter) || parameters.any(it.typ in [
+		.record,
+		.array,
+		.text,
+	])
+		|| result_type in [.void, .record]) {
+		return g.failure(node, 'generic verification requires scalar parameters and a single scalar result without contracts')
+	}
 	return Function{
+		template_name:   template_name
+		return_mode:     mode
 		node:            id
 		name:            node.value
 		parameters:      parameters
@@ -126,7 +176,7 @@ fn (mut g Generator) order_function(name string, mut colors map[string]int) ! {
 	if colors[name] == 2 { return }
 	function := g.functions[name] or { return error('unknown verification function `${name}`') }
 	if colors[name] == 1 {
-		return g.failure(g.a.node(function.node), 'recursive calls require a termination proof and are unsupported')
+		return g.failure(g.a.node(function.node), 'mutually recursive calls are unsupported')
 	}
 	colors[name] = 1
 	for callee in function.calls {
@@ -149,17 +199,18 @@ fn (g &Generator) function_dependencies(name string, mut dependencies []string) 
 	}
 }
 
-fn (mut g Generator) function(function Function) ! {
+fn (mut g Generator) check_body(function Function) ! {
 	if function.file != '' {
 		g.file = function.file
 		g.source = g.sources[function.file]
 	}
 	node := g.a.node(function.node)
 	g.function_name = function.name
+	g.return_mode = function.return_mode
 	g.return_type = function.result_type
 	g.return_bindings = function.return_bindings
 	g.return_record = function.result_record
-	g.method_steps_left = max_method_steps
+	g.inline_steps_left = max_inline_steps
 	g.ensures = function.ensures
 	g.inputs = []Input{}
 	g.definitions = []string{}
@@ -170,6 +221,8 @@ fn (mut g Generator) function(function Function) ! {
 	g.validating_defer = false
 	g.validation_constants = []DeferredConstant{}
 	g.uses_arrays = false
+	g.uses_floats = false
+	g.uses_reals = false
 	g.constant_values = map[string]Value{}
 	g.constant_stack = []string{}
 	mut dependencies := []string{}
@@ -220,8 +273,8 @@ fn (mut g Generator) contract_condition(clause_id flat.NodeId, mut state State, 
 }
 
 fn (mut g Generator) check_return(return_node &flat.Node, value Value, state State) ! {
-	if g.method_exit.active {
-		g.capture_method_exit(state.path, value)
+	if g.inline_exit.active {
+		g.capture_inline_exit(state.path, value)
 		return
 	}
 	// The return value is already captured. User defers run before
@@ -236,14 +289,32 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 }
 
 fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
+	mut bindings := g.entry_bindings.clone()
+	if node.children_count == 1 && g.a.child_node(node, 0).kind == .call {
+		// Forward every slot of a multiple-return call.
+		mut outputs := []Value{}
+		g.call_with_results(g.a.child_node(node, 0), mut state, true, false, mut outputs)!
+		if outputs.len != g.return_bindings.len {
+			return g.failure(node, 'forwarded call returns the wrong number of values')
+		}
+		for i, slot in g.return_bindings {
+			if outputs[i].typ != slot.typ {
+				return g.failure(node, 'forwarded call returns different slot types')
+			}
+			bindings[slot.name] = Binding{ value: outputs[i] }
+		}
+		after := g.run_defers(state)!
+		mut post := State{ bindings: bindings, path: after.path }
+		g.check_postconditions(node, mut post)!
+		return
+	}
 	if node.children_count != g.return_bindings.len {
-		return g.failure(node, 'named returns require one explicit expression per slot')
+		return g.failure(node, 'multiple returns require one explicit expression per slot')
 	}
 	mut has_value_branch := false
 	for id in g.a.children_of(node) {
 		if g.contains_value_branch(id) { has_value_branch = true }
 	}
-	mut bindings := g.entry_bindings.clone()
 	for i, slot in g.return_bindings {
 		value := g.expression(g.a.child(node, i), mut state)!
 		if has_value_branch && value.promoted {
@@ -271,10 +342,12 @@ fn (mut g Generator) check_postconditions(return_node &flat.Node, mut post State
 
 fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 	mut outputs := []Value{}
-	return g.call_with_results(node, mut state, false, mut outputs)
+	value := g.call_with_results(node, mut state, false, false, mut outputs)!
+	if value.present != '' { return g.failure(node, 'fallible call requires a handler') }
+	return value
 }
 
-fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, mut outputs []Value) !Value {
+fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, worker bool, mut outputs []Value) !Value {
 	if g.in_contract { return g.failure(node, 'calls inside contract expressions are unsupported') }
 	if g.constant_stack.len > 0 {
 		return g.failure(node, 'calls inside constant initializers are unsupported')
@@ -282,18 +355,34 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	callee := g.a.child_node(node, 0)
 	mut argument_ids := []flat.NodeId{}
 	mut target := callee.value
-	if callee.kind == .selector {
-		target = g.method_targets[int(g.a.child(node, 0))] or { return g.failure(node, 'unresolved method') }
+	mut concrete := Scalar.void
+	if callee.kind == .index {
+		target, concrete = g.generic_target(callee)!
+		if target in state.bindings {
+			return g.failure(node, 'calls through local bindings are unsupported')
+		}
+	} else if callee.kind == .selector {
+		target = g.method_targets[int(g.a.child(node, 0))] or {
+			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1 {
+				value := g.expression(g.a.child(callee, 0), mut state)!
+				if value.typ == .array && value.fixed_length < 0 { return value }
+			}
+			return g.failure(node, 'unresolved method')
+		}
 		argument_ids << g.a.child(callee, 0)
 	} else if callee.value in state.bindings {
 		return g.failure(node, 'calls through local bindings are unsupported')
 	}
 	argument_ids << g.a.children_of(node)[1..]
-	function := g.functions[target] or {
-		return g.failure(node, 'unknown function `${target}`')
+	is_group := target in g.override_groups
+	declaration := if is_group {
+		g.override_function(node, target)!
+	} else {
+		g.functions[target] or { return g.failure(node, 'unknown function `${target}`') }
 	}
+	function := if concrete == .void { declaration } else { declaration.specialize(concrete) }
 	if named != (function.return_bindings.len > 0) {
-		return g.failure(node, 'named multiple returns require direct destructuring of a contracted call')
+		return g.failure(node, 'multiple returns require direct destructuring or forwarding of the call')
 	}
 	if argument_ids.len != function.parameters.len {
 		return g.failure(node, 'wrong argument count for `${function.name}`')
@@ -302,12 +391,23 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	for argument in argument_ids {
 		if g.contains_value_branch(argument) { has_value_branch = true }
 	}
-	if has_value_branch && function.parameters.any(it.typ == .record) {
-		return g.failure(node, 'struct arguments beside value branches require explicit local snapshots')
+	if has_value_branch && function.parameters.any(it.typ in [.record, .reference]) {
+		return g.failure(node, 'struct or reference arguments beside value branches require explicit local snapshots')
 	}
 	mut argument_bindings := map[string]Binding{}
 	for index, parameter in function.parameters {
-		value := g.expression(argument_ids[index], mut state)!
+		if parameter.typ == .reference {
+			binding := g.reference_argument(parameter, argument_ids[index], mut state, mut argument_bindings)!
+			argument_bindings[parameter.name] = Binding{ value: binding }
+			continue
+		}
+		mut value := g.expression(argument_ids[index], mut state)!
+		if index == 0 && callee.kind == .selector && value.interface_name != '' {
+			if callee.value !in g.interfaces[value.interface_name] {
+				return g.failure(node, 'method is not a member of this interface')
+			}
+			value = Value{ ...value, interface_name: '' }
+		}
 		if has_value_branch && value.promoted {
 			return g.failure(node, 'promoted narrow call arguments beside value branches require explicit typed variables')
 		}
@@ -319,8 +419,14 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		argument_bindings[parameter.name] = Binding{ value: converted }
 	}
 	mut contract := State{ bindings: argument_bindings, path: state.path }
-	if callee.kind == .selector && function.result_type != .void {
-		value := g.method_result(function, mut contract)!
+	expand := callee.kind in [.selector, .index]
+		|| function.parameters.any(it.typ == .reference || it.record_name in g.interfaces)
+		|| (worker && function.requires.len + function.ensures.len == 0)
+	if is_group && (function.return_mode != '' || expand) {
+		return g.failure(node, 'calls to target-specific declarations cannot be expanded')
+	}
+	if function.return_mode != '' || (expand && function.result_type != .void) {
+		value := g.inline_result(function, mut contract)!
 		state.path = contract.path
 		return value
 	}
@@ -330,6 +436,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		g.obligation(node, 'precondition of `${function.name}`: ${g.source_text(clause)}',
 			condition.term, contract.path)
 		contract.path = g.path_and(contract.path, condition.term)
+	}
+	if target == g.function_name {
+		// Establish the induction hypothesis before assuming postconditions.
+		g.check_descent(node, function.measure, mut contract)!
 	}
 	mut result := Value{ typ: .void }
 	if named {
@@ -342,6 +452,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 	} else if function.result_type == .record {
 		result = g.symbolic_record(function.result_record, 'result of ${function.name}')
+		contract.bindings['result'] = Binding{ value: result }
+	} else if function.result_type.is_float() {
+		line, column := source_position(g.source, node.pos.offset)
+		result = g.fresh_scalar('result of ${function.name} at ${line}:${column}', function.result_type)
 		contract.bindings['result'] = Binding{ value: result }
 	} else if function.result_type != .void {
 		symbol := 'c${g.next_symbol}'
@@ -356,12 +470,100 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		contract.bindings['result'] = Binding{ value: result }
 	}
-	// These hypotheses are usable only when every callee obligation has been
-	// proved. The public dependency list lets the solver runner enforce this.
+	// Other callees must be proved independently. For a self-call these
+	// are induction hypotheses for the strictly smaller argument.
 	for clause_id in function.ensures {
 		condition := g.contract_condition(clause_id, mut contract, true)!
 		contract.path = g.path_and(contract.path, condition.term)
 	}
 	state.path = contract.path
 	return result
+}
+
+// Compare stored arguments at their declared width, before using the callee's
+// summary. An unsigned decrease already has a lower bound of zero.
+fn (mut g Generator) check_descent(node &flat.Node, measure string, mut contract State) ! {
+	previous := g.entry_bindings[measure] or { return g.failure(node, 'missing recursive measure') }
+	next := contract.bindings[measure] or { return g.failure(node, 'missing recursive argument') }
+	typ := previous.value.typ
+	before := previous.value.term
+	after := next.value.term
+	condition := if typ.is_unsigned() {
+		'(bvult ${after} ${before})'
+	} else {
+		'(and (bvsge ${after} (_ bv0 ${g.width(typ)})) (bvslt ${after} ${before}))'
+	}
+	g.obligation(node, 'recursive call decreases `${measure}` within the nonnegative integers', condition, contract.path)
+	contract.path = g.path_and(contract.path, condition)
+}
+
+// is_builtin_panic reports a direct call of V's builtin `panic` with one argument.
+// Declaring another `panic` in module main is a compiler error; other modules'
+// declarations are qualified before translation.
+fn (g &Generator) is_builtin_panic(call &flat.Node, local bool) bool {
+	if call.kind != .call || call.children_count != 2 || local || 'panic' in g.functions {
+		return false
+	}
+	callee := g.a.child_node(call, 0)
+	return callee.kind == .ident && callee.value == 'panic' && callee.children_count == 0
+}
+
+// builtin_panic evaluates the message and ends the path. A panic terminates the
+// program without running defers or postconditions; it is a specified outcome,
+// not a safety goal. Use a precondition to show that a panic is unreachable.
+fn (mut g Generator) builtin_panic(call &flat.Node, mut state State) ! {
+	if g.in_contract || g.constant_stack.len != 0 {
+		return g.failure(call, 'panic is unsupported in contracts and constants')
+	}
+	message := g.expression(g.a.child(call, 1), mut state)!
+	if message.typ != .text {
+		return g.failure(call, 'panic requires a string message')
+	}
+	state.path = 'false'
+}
+
+// override_function returns the shared interface of a function's target-specific
+// declarations. Callers use only this interface, never one particular body.
+fn (g &Generator) override_function(node &flat.Node, name string) !Function {
+	members := g.override_groups[name]
+	first := g.functions[members[0]] or {
+		return g.failure(node, 'unavailable declaration of `${name}`')
+	}
+	for member in members[1..] {
+		other := g.functions[member] or {
+			return g.failure(node, 'unavailable declaration of `${name}`')
+		}
+		if !g.same_interface(first, other) {
+			return g.failure(node, 'target-specific declarations of `${name}` differ in signature or contract')
+		}
+	}
+	return Function{
+		...first
+		name: name
+	}
+}
+
+fn (g &Generator) same_interface(a Function, b Function) bool {
+	if a.template_name != '' || b.template_name != '' || a.return_mode != b.return_mode
+		|| a.result_type != b.result_type || a.result_record != b.result_record
+		|| a.parameters.len != b.parameters.len || a.return_bindings != b.return_bindings
+		|| a.requires.len != b.requires.len || a.ensures.len != b.ensures.len {
+		return false
+	}
+	for i, p in a.parameters {
+		q := b.parameters[i]
+		if p.name != q.name || p.typ != q.typ || p.record_name != q.record_name
+			|| p.element_type != q.element_type || p.fixed_length != q.fixed_length {
+			return false
+		}
+	}
+	for i, clause in a.requires {
+		if g.source_text(g.a.node(clause)) != g.source_text(g.a.node(b.requires[i])) {
+			return false
+		}
+	}
+	for i, clause in a.ensures {
+		if g.source_text(g.a.node(clause)) != g.source_text(g.a.node(b.ensures[i])) { return false }
+	}
+	return true
 }

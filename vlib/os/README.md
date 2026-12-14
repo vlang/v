@@ -9,6 +9,10 @@ See [Named pipes](fifo.md) for client/server FIFO endpoints.
 On Windows, `os.data_dir()` uses `%LocalAppData%` for user-specific
 application data.
 
+On macOS, `os.Signal` uses Darwin's signal numbers, including for handlers registered
+with `os.signal_opt` and values passed back to a handler. The unsupported `.stkflt`,
+`.poll`, and `.pwr` members have negative values; registering them returns an error.
+
 `os.user_os()` returns `wasm32_emscripten` when compiled for Emscripten.
 
 On Windows, `os.environ()` walks UTF-16 environment entries without losing non-ASCII names or
@@ -308,6 +312,9 @@ if st := os.stat(path) {
 `os.is_not_exist`, `os.is_exist` and `os.is_permission_denied` accept every code the
 platform may use for that condition. Checking the error is also what avoids the extra
 `os.exists()` call that would otherwise be a time-of-check/time-of-use race.
+
+In default builds, `os.rename` and `os.rename_dir` include the system error description in
+`err.msg()`. Use `err.code()` or the predicates above to classify the failure across locales.
 
 On POSIX systems, the `os.*` functions report a C `errno` value. On Windows, the functions
 built on the C runtime (for example `os.stat`, `os.rm`, `os.read_file`, `os.open`,

@@ -1,7 +1,7 @@
 Usage: v verify [options] file.v|directory [...]
 
 Experimental verification of contracts, assertions, arithmetic safety, and
-immutable array/string bounds. Checks supported functions in ordinary modules
+array/string bounds. Checks supported functions in ordinary modules
 and reports skipped functions with reasons. Cross-file and imported public
 calls use verified callee contracts; skipped or failed callees block callers.
 
@@ -17,20 +17,58 @@ Options:
                       Cache keys include solver identity, query, and limits.
   --allow-skips       Permit success for a checked subset. Skips stay visible.
                       An entirely skipped selection never succeeds.
+  --check-c-backend   Compare one unsigned bitwise function in module main
+                      with the emitted C. Use a single file, uniform u32 or
+                      u64 parameters and result, and one return expression
+                      using parameters, parentheses, ~, &, ^ and |.
   --emit-smt FILE     Write independent queries with expected-answer comments.
                       Existing files are never overwritten.
   --help              Show command-line help.
 
 Supported: bool, int, uint, isize, signed/unsigned 8/16/32/64-bit integers;
-immutable scalar arrays, numeric-length fixed arrays, strings; scalar locals,
+scalar arrays, numeric-length fixed arrays, strings; scalar locals,
 arithmetic and bitwise operations, shifts, comparisons, short-circuit logic,
 integer casts, if/else, scalar literal match, early returns, bounded literal
 range loops, direct function-body defer, assertions, lengths and indexed reads.
 Plain structs support integer and Boolean fields, named literals, copies,
-mutable field updates and immutable receiver methods. Up to 64 value-returning
-method calls can be expanded per function. Conditional loops use leading
-assertions such as assert i <= limit, 'invariant' to prove entry and preservation.
+mutable field updates and immutable receiver methods. Local maps support int
+or literal string keys, scalar values, membership, reads and up to 64 writes
+including initial entries. Scalar Option and Result calls support if bindings,
+or blocks and matching propagation. Use one explicit scalar type argument for
+generic calls. Interfaces support immutable int or bool fields and
+zero-argument methods on known concrete receivers. Local references track
+aliases of scalars and plain structs, including fresh &Cell{} allocations.
+Private buffered scalar channels check send space and receive availability.
+Isolated scalar workers support named spawn and a single wait per path.
+Methods, fallible calls, generic calls, functions with interface parameters,
+read-only reference functions and workers without contracts share a 64-call
+expansion limit per function. Floating-point proofs cover same-type f32 and
+f64 arithmetic, comparisons and conversions between the two formats; integer
+operands of float operations convert as in C. Decimal literals use f64; those
+with an exponent or over 15 digits round once from their exact value. Both
+signs of zero are excluded as divisors. NaN and infinity are modeled.
+Conditional loops use leading assertions such as assert i <= limit, 'invariant'
+to prove entry and preservation. Conditional loops without invariants expand at
+most 8 iterations, with unlabelled break and continue, and prove that they exit.
+x++ and x-- check overflow. panic(message) ends its path without postconditions.
+Unnamed multiple returns are verified; callers can destructure or forward them.
+Direct recursive calls must decrease the first integer parameter and keep
+it nonnegative. Mutable local arrays support indexed writes, dynamic array
+clones and single-element appends. Strings support reassignment, concatenation
+and comparisons when one byte length is known and at most 256.
 Supported constant initializers are checked lazily in their defining module.
+Scalar sizeof works in comparisons, integer casts and local declarations.
+Declare fn C.abs(x i32) i32 once in a .c.v file to use the standard library
+model. The verifier checks that its argument differs from min_i32. The same
+applies to __builtin_clz, __builtin_ctz and __builtin_popcount (u32 argument,
+i32 result) and their ll variants (u64 argument); clz and ctz need a nonzero
+argument. C prototypes have no V body and are not counted as functions.
+Statement $if uses the host OS and endianness; other flags such as tinyc or -d
+defines are verified both ways, msvc and mingw are false outside Windows.
+Declarations in target-suffixed files such as x.v, x.c.v and x.arm64.v are each
+checked as name@file; calls depend on all of them. asm arm64 blocks with mul,
+umulh, adds and adc are modeled on arm64 hosts. The only unsafe form is the
+same-size reinterpretation *unsafe { &u32(&f) }, which trusts the C compiler.
 
 Contracts use Boolean expressions after the function signature:
   requires index >= 0 && index < values.len
@@ -40,17 +78,19 @@ names the returned value only
 in ensures. Impossible requires clauses fail a separate satisfiability query;
 body and dependent proofs remain blocked when that query cannot succeed.
 
-Automatic checks cover overflow, division/remainder by zero, lossy casts,
+Automatic checks cover integer overflow, zero divisors, lossy integer casts,
 shift counts, and element bounds. Intentional wrapping/truncation can fail
 this safety policy. Bounds proofs do not remove runtime checks in builds.
 
 Unrelated imports, structs, and unsupported functions no longer reject an
 entire file. Unsupported function bodies, including unreachable code, are
-skipped together with callers. Literal ranges share a 64-step expansion
-budget. Loop termination, break, continue, decreases clauses, old(),
-mutable receivers, mutable containers, heap reasoning, option/result types, generics,
-floating-point proofs, unsafe, and compile-time code remain unsupported.
-Conditional/duplicate backend declarations are skipped. Semantic compiler
+skipped together with callers. Literal ranges and expanded loops share a
+64-step expansion budget. General loop termination, labelled jumps, decreases
+clauses, old(), mutable receivers, shared mutable arrays, mutual recursion,
+escaping pointers, shared channels, manual memory management, inferred generic
+calls, dynamic dispatch through interface parameters, other unsafe code and
+assembly, and other compile-time code remain unsupported.
+Top-level conditional and duplicate declarations are skipped. Semantic compiler
 directives block proofs for the containing module.
 
 Directory inputs select host-compatible C sources; individual file inputs

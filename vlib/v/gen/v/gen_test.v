@@ -59,10 +59,12 @@ fn vfmt_with_json_migration(name string, source string) string {
 }
 
 // reparse_diagnostics reports how many parse diagnostics `src` produces.
-fn reparse_diagnostics(name string, src string) int {
+fn reparse_diagnostics(name string, src string, user_defines ...string) int {
 	path := os.join_path(os.temp_dir(), 'v3_vfmt_rp_${name}_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
-	mut p := parser.Parser.new(pref.new_preferences())
+	mut prefs := pref.new_preferences()
+	prefs.user_defines << user_defines
+	mut p := parser.Parser.new(prefs)
 	p.parse_file(path)
 	os.rm(path) or {}
 	return p.diagnostics.len
@@ -1536,12 +1538,12 @@ fn test_formatter_preserves_lifetime_annotations() {
 
 fn test_formatter_preserves_lifetimes_inside_interpolation() {
 	source := 'struct Slot[\'a] {\n\tvalue int\n}\n\nfn main() {\n\tprintln("prefix \${Slot[\'a]{value: 7}.value} suffix")\n}\n'
-	assert reparse_diagnostics('lifetime_interpolation_source', source) == 0
+	assert reparse_diagnostics('lifetime_interpolation_source', source, 'ownership') == 0
 	out := vfmt('lifetime_interpolation', source)
 	assert out.contains("Slot['a]{ value: 7 }.value"), out
 	assert out.contains('prefix ') && out.contains(' suffix'), out
 	// Normalizing the outer quotes must not turn the inner lifetime into a string opener.
-	assert reparse_diagnostics('lifetime_interpolation_formatted', out) == 0, out
+	assert reparse_diagnostics('lifetime_interpolation_formatted', out, 'ownership') == 0, out
 	assert vfmt('lifetime_interpolation_twice', out) == out
 }
 
@@ -1877,7 +1879,8 @@ fn test_json_migration_matches_formatter_fixtures() {
 
 fn test_source_preservation_matches_formatter_fixtures() {
 	fixture_dir := os.join_path(@VEXEROOT, 'vlib/v/fmt/tests')
-	for name in ['conditional_import', 'struct_decl_with_comments', 'vfmt_off_vfmt_on_with_crlf'] {
+	for name in ['conditional_import', 'struct_decl_with_comments', 'unsafe_interface_method',
+		'vfmt_off_vfmt_on_with_crlf'] {
 		input := os.join_path(fixture_dir, '${name}_input.vv')
 		expected_path := os.join_path(fixture_dir, '${name}_expected.vv')
 		expected := os.read_file(expected_path) or { panic(err) }

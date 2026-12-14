@@ -90,7 +90,8 @@ fn (mut t Transformer) autofree_function_has_independent_storage(declaration fla
 fn (t &Transformer) autofree_independent_builtin_call(name string, typ u32) bool {
 	if typ != flat.source_type_string { return false }
 	module_name := if name in ['string.clone', 'string.clone_static', 'string.repeat', 'string.+',
-		'string.plus', 'string_plus_many'] {
+		'string.plus', 'string_plus_many', 'string.to_upper', 'string.to_lower', 'string.to_upper_ascii',
+		'string.to_lower_ascii'] {
 		'builtin'
 	} else if name in ['strings.repeat', 'strings.repeat_string'] {
 		'strings'
@@ -217,8 +218,11 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 		.paren, .expr_stmt, .field_init {
 			return node.children_count == 1 && t.autofree_value_has_independent_storage(t.a.child(&node, 0), expected, visiting, depth + 1)
 		}
-		.string_literal, .string_interp {
+		.string_literal {
 			return typ is types.String
+		}
+		.string_interp {
+			return typ is types.String && t.tc.ownership_string_interp_allocates(id)
 		}
 		.infix {
 			return expected == flat.source_type_string && node.op == .plus

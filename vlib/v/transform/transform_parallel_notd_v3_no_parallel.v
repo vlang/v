@@ -874,39 +874,39 @@ struct WorkerScopeFreeArgs {
 // `scopes`. `lo`/`hi` bound the union of the arenas' address ranges: nearly
 // every text lives outside them, so the per-arena search is rarely needed.
 @[inline]
-fn node_has_any_scoped_text(node &flat.Node, scopes []voidptr, lo uint, hi uint) bool {
-	if node.value.len > 0 && text_pointer_in_scopes(node.value.str, scopes, lo, hi) {
+fn node_has_any_scoped_text(node &flat.Node, scopes []voidptr, lo uint, hi uint, mut gap ScopedTextInterval) bool {
+	if node.value.len > 0 && text_pointer_in_scopes(node.value.str, scopes, lo, hi, mut gap) {
 		return true
 	}
 	if node.payload == 0 {
 		return false
 	}
 	payload := node.payload_ptr()
-	if text_pointer_in_scopes(payload, scopes, lo, hi) {
+	if text_pointer_in_scopes(payload, scopes, lo, hi, mut gap) {
 		return true
 	}
 	debugger_types := payload.debugger_value_types.ids
 	if node.kind == .debugger_stmt && debugger_types.len > 0
-		&& text_pointer_in_scopes(debugger_types.data, scopes, lo, hi) {
+		&& text_pointer_in_scopes(debugger_types.data, scopes, lo, hi, mut gap) {
 		return true
 	}
 	call_args := payload.call_type_args.ids
-	if call_args.len > 0 && text_pointer_in_scopes(call_args.data, scopes, lo, hi) {
+	if call_args.len > 0 && text_pointer_in_scopes(call_args.data, scopes, lo, hi, mut gap) {
 		return true
 	}
 	constraints := payload.generic_constraints.ids
-	if constraints.len > 0 && text_pointer_in_scopes(constraints.data, scopes, lo, hi) {
+	if constraints.len > 0 && text_pointer_in_scopes(constraints.data, scopes, lo, hi, mut gap) {
 		return true
 	}
 	params := payload.generic_params
 	if params.len == 0 {
 		return false
 	}
-	if text_pointer_in_scopes(params.data, scopes, lo, hi) {
+	if text_pointer_in_scopes(params.data, scopes, lo, hi, mut gap) {
 		return true
 	}
 	for param in params {
-		if param.len > 0 && text_pointer_in_scopes(param.str, scopes, lo, hi) {
+		if param.len > 0 && text_pointer_in_scopes(param.str, scopes, lo, hi, mut gap) {
 			return true
 		}
 	}
@@ -915,16 +915,37 @@ fn node_has_any_scoped_text(node &flat.Node, scopes []voidptr, lo uint, hi uint)
 
 // Reject pointers outside the union once, before consulting individual arenas.
 @[inline]
-fn text_pointer_in_scopes(ptr voidptr, scopes []voidptr, lo uint, hi uint) bool {
+fn text_pointer_in_scopes(ptr voidptr, scopes []voidptr, lo uint, hi uint, mut gap ScopedTextInterval) bool {
 	addr := uint(ptr)
 	if addr < lo || addr >= hi {
 		return false
 	}
+	if addr >= gap.lo && addr < gap.hi {
+		return false
+	}
+	return scan_text_pointer(ptr, scopes, mut gap)
+}
+
+// Adjacent nodes often borrow text from the same source buffer. Intersect the
+// unowned intervals of all detached arenas so the next address in that gap
+// needs no per-arena lookup. Each scan worker keeps its own interval.
+fn scan_text_pointer(ptr voidptr, scopes []voidptr, mut gap ScopedTextInterval) bool {
+	mut lo := uint(0)
+	mut hi := ~uint(0)
 	for scope in scopes {
-		if transform_scope_owns(scope, ptr) {
+		left, right := transform_scope_unowned_interval(scope, ptr)
+		if left == right {
 			return true
 		}
+		if left > lo {
+			lo = left
+		}
+		if right < hi {
+			hi = right
+		}
 	}
+	gap.lo = lo
+	gap.hi = hi
 	return false
 }
 
@@ -967,9 +988,10 @@ struct NodeTextScanArgs {
 // node_text_scan_range reports whether a node of the range has a text or payload
 // in one of the arenas. It only reads the tree and allocates nothing.
 fn node_text_scan_range(args NodeTextScanArgs) bool {
+	mut gap := ScopedTextInterval{}
 	for idx in args.start .. args.end {
 		node := unsafe { &args.a.nodes[idx] }
-		if node_has_any_scoped_text(node, args.scopes, args.lo, args.hi) {
+		if node_has_any_scoped_text(node, args.scopes, args.lo, args.hi, mut gap) {
 			return true
 		}
 	}
@@ -1021,9 +1043,10 @@ fn scoped_text_scan_thread(arg voidptr) voidptr {
 	flags := unsafe { &u8(a.flags) }
 	scopes := unsafe { &[]voidptr(a.scopes) }
 	lo, hi := scopes_address_range(*scopes)
+	mut gap := ScopedTextInterval{}
 	for idx in a.start .. a.end {
 		node := unsafe { &a.a.nodes[idx] }
-		if node_has_any_scoped_text(node, *scopes, lo, hi) {
+		if node_has_any_scoped_text(node, *scopes, lo, hi, mut gap) {
 			unsafe {
 				flags[idx] = 1
 			}
@@ -2290,6 +2313,9 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 			// write them detaches its own copy first.
 			t.call_param_types_decl_shared = true
 		}
+		// The batch reads this transformer's reflection index for the nodes below
+		// it, instead of indexing the whole arena again in every batch.
+		t.ensure_comptime_method_index()
 		scope := transform_worker_scope_begin(true)
 		// The batch runs on this thread while this transformer is idle. Most
 		// batches never look up a parent, so the base index is built on demand.
@@ -2304,12 +2330,17 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		mut w := if t.retain_worker_results {
 			t.fork_worker(wast, wtc)
 		} else {
-			t.fork_worker_with_state(wast, wtc, false, true)
+			// The worker also reads the recorded specialization arguments in place
+			// through its parent, and logs its own additions for the merge below.
+			// A transformer that is itself reading through a parent keeps the copy:
+			// the lookups follow one parent only.
+			t.fork_worker_with_state(wast, wtc, false, !isnil(t.generic_specialization_args_parent))
 		}
 		w.specialization_profile = t.specialization_profile.fork()
 		// Log the worker's writes to the shared nodes below the batch, so that
 		// publication after the batch can skip every node the batch left alone.
 		w.scoped_base_nodes = base_nodes
+		w.inherit_comptime_method_index(t)
 		if param_types_owned && w.call_param_types_decl_shared {
 			// Every specialization registers its declaration, so the worker detaches
 			// the lent declaration parameter maps on its first write. Make that
@@ -2484,7 +2515,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 }
 
 // ScopedTextInterval caches the last address interval known to hold no block
-// of a settled batch arena.
+// of the detached arenas being scanned.
 struct ScopedTextInterval {
 mut:
 	lo uint

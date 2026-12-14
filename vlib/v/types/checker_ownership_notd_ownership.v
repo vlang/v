@@ -114,6 +114,11 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(_ flat.NodeId) bool 
 	return false
 }
 
+// ownership_string_interp_allocates reports no allocating interpolations without ownership checking.
+pub fn (tc &TypeChecker) ownership_string_interp_allocates(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_fn_returns_fresh_owned reports no fresh owned returns without ownership checking.
 pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(_ string) bool {
 	return false

@@ -1000,21 +1000,23 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id flat.NodeId, no
 	}
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
-	if ptr_value_eq := t.transform_pointer_value_struct_eq(node, lhs_id, rhs_id) {
-		return ptr_value_eq
-	}
-	if node.op in [.eq, .ne]
-		&& (t.infix_operand_is_pointer(lhs_id) || t.infix_operand_is_pointer(rhs_id)) {
-		return none
+	if node.op in [.eq, .ne] {
+		lhs_pointer := t.infix_operand_pointer_type(lhs_id)
+		rhs_pointer := t.infix_operand_pointer_type(rhs_id)
+		if lhs_pointer != none || rhs_pointer != none {
+			return t.transform_pointer_value_struct_eq(node, lhs_id, rhs_id, lhs_pointer, rhs_pointer)
+		}
 	}
 	mut lhs_type := t.node_type(lhs_id)
 	checker_lhs_type_source_id_2 := t.checker_node_type(lhs_id)
-	lhs_key := t.expr_key(lhs_id)
 	mut has_smartcast := false
-	if lhs_key.len > 0 {
-		if sc := t.find_smartcast(lhs_key) {
-			has_smartcast = true
-			lhs_type = t.smartcast_target_type(sc)
+	if t.smartcast_stack.len > 0 {
+		lhs_key := t.expr_key(lhs_id)
+		if lhs_key.len > 0 {
+			if sc := t.find_smartcast(lhs_key) {
+				has_smartcast = true
+				lhs_type = t.smartcast_target_type(sc)
+			}
 		}
 	}
 	if lhs_type == 0
@@ -1156,21 +1158,18 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id flat.NodeId, no
 	return none
 }
 
-fn (mut t Transformer) transform_pointer_value_struct_eq(node flat.Node, lhs_id flat.NodeId, rhs_id flat.NodeId) ?flat.NodeId {
-	if node.op !in [.eq, .ne] {
-		return none
-	}
+fn (mut t Transformer) transform_pointer_value_struct_eq(node flat.Node, lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_pointer ?u32, rhs_pointer ?u32) ?flat.NodeId {
 	// Pointer-backed value locals (for example a struct heap-promoted because it is
 	// later passed to a `voidptr` parameter) still have value semantics here. Treating
 	// their storage pointer as a language-level pointer adds a second dereference when
 	// the value equality is lowered.
-	lhs_is_ptr := t.infix_operand_is_language_pointer(lhs_id)
-	rhs_is_ptr := t.infix_operand_is_language_pointer(rhs_id)
+	lhs_is_ptr := lhs_pointer != none && !t.infix_pointer_has_value_semantics(lhs_id)
+	rhs_is_ptr := rhs_pointer != none && !t.infix_pointer_has_value_semantics(rhs_id)
 	if !lhs_is_ptr && !rhs_is_ptr {
 		return none
 	}
-	mut lhs_type := t.infix_operand_pointer_type(lhs_id) or { t.node_type(lhs_id) }
-	mut rhs_type := t.infix_operand_pointer_type(rhs_id) or { t.node_type(rhs_id) }
+	mut lhs_type := lhs_pointer or { t.node_type(lhs_id) }
+	mut rhs_type := rhs_pointer or { t.node_type(rhs_id) }
 	lhs_node := t.a.nodes[int(lhs_id)]
 	rhs_node := t.a.nodes[int(rhs_id)]
 	if lhs_node.kind == .ident && t.pointer_value_rvalues[lhs_node.value]
@@ -1493,15 +1492,19 @@ fn (t &Transformer) infix_operand_is_language_pointer(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= t.a.nodes.len {
 		return false
 	}
+	return !t.infix_pointer_has_value_semantics(id) && t.infix_operand_is_pointer(id)
+}
+
+fn (t &Transformer) infix_pointer_has_value_semantics(id flat.NodeId) bool {
 	node := t.a.node(id)
 	if node.kind == .ident && t.pointer_value_rvalues[node.value] {
 		// Some value locals use pointer storage (mutable captures, `for mut` bindings,
 		// and heap-promoted locals). Remove that storage indirection, but retain a
 		// real pointer layer from the language type (`for mut p in []&T` is stored
 		// as `&&T`, while `p` still has the value type `&T`).
-		return flat.source_type_shape(t.var_type(node.value)).has(.pointer_chain) && t.infix_operand_is_pointer(id)
+		return !flat.source_type_shape(t.var_type(node.value)).has(.pointer_chain)
 	}
-	return t.infix_operand_is_pointer(id)
+	return false
 }
 
 fn (t &Transformer) infix_operand_pointer_type(id flat.NodeId) ?u32 {
