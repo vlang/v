@@ -29,14 +29,13 @@ fn (t &Transformer) immediate_string_slice(id NodeId) ?Node {
 		return none
 	}
 	// Alias operators and custom indexing retain their own lowering.
-	if t.node_type(t.a.child(&node, 0)) != flat.source_type_string { return none }
+	if t.node_type(t.first_child(node)) != flat.source_type_string { return none }
 	return node
 }
 
 fn (mut t Transformer) snapshot_string_slice_operand(id NodeId, typ u32, prefix string) NodeId {
 	// An unsafe/value block must not capture an earlier operand's temporaries.
-	outer := t.pending_stmts.clone()
-	t.pending_stmts.clear()
+	outer := t.take_pending()
 	value := t.transform_expr_for_type(id, typ)
 	pending := t.pending_stmts.clone()
 	t.pending_stmts = outer
@@ -46,7 +45,7 @@ fn (mut t Transformer) snapshot_string_slice_operand(id NodeId, typ u32, prefix 
 
 fn (mut t Transformer) lower_immediate_string_slice(node Node) NodeId {
 	// Snapshot the header, start and end in source order, before checking bounds.
-	source := t.snapshot_string_slice_operand(t.a.child(&node, 0), flat.source_type_string,
+	source := t.snapshot_string_slice_operand(t.first_child(node), flat.source_type_string,
 		'slice_source')
 	start_id := t.a.child(&node, 1)
 	start := if t.a.node(start_id).kind == .empty {
@@ -101,7 +100,7 @@ fn (mut t Transformer) lower_immediate_string_slice_write(id NodeId, node Node) 
 		|| !t.is_known_fn_name('strings.Builder.write_string_borrowed') {
 		return none
 	}
-	receiver_id := t.a.child(&callee, 0)
+	receiver_id := t.first_child(callee)
 	if t.normalize_type_alias(t.trim_pointer_type(t.node_type(receiver_id))) != source_type_id('[]u8') {
 		return none
 	}

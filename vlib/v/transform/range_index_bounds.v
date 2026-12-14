@@ -66,20 +66,20 @@ fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_n
 			// `&a`, `&i` or `&a.len`. The address of an element, `&a[i]`, cannot
 			// change either.
 			if node.op == .amp && node.children_count > 0
-				&& t.range_index_is_name_or_field(t.a.child(&node, 0), name, loop_name) {
+				&& t.range_index_is_name_or_field(t.first_child(node), name, loop_name) {
 				return false
 			}
 		}
 		.postfix {
 			if (node.op == .inc || node.op == .dec) && node.children_count > 0
-				&& t.range_index_root_is(t.a.child(&node, 0), name, loop_name) {
+				&& t.range_index_root_is(t.first_child(node), name, loop_name) {
 				return false
 			}
 		}
 		.infix {
 			// `a << x` appends; `a[i] << 2` is a shift of an element.
 			if node.op == .left_shift && node.children_count > 0
-				&& t.range_index_is_name(t.a.child(&node, 0), name, loop_name) {
+				&& t.range_index_is_name(t.first_child(node), name, loop_name) {
 				return false
 			}
 		}
@@ -92,7 +92,7 @@ fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_n
 		}
 		.selector_assign, .index_assign {
 			if node.children_count > 0
-				&& t.range_index_root_is(t.a.child(&node, 0), name, loop_name) {
+				&& t.range_index_root_is(t.first_child(node), name, loop_name) {
 				return false
 			}
 		}
@@ -142,7 +142,7 @@ fn (t &Transformer) range_index_name_path(id NodeId, name string, loop_name stri
 		if !(node.kind == .paren || (fields && node.kind == .selector)) || node.children_count == 0 {
 			return false
 		}
-		cur = t.a.child(&node, 0)
+		cur = t.first_child(node)
 	}
 	return false
 }
@@ -158,7 +158,7 @@ fn (t &Transformer) range_index_root_is(id NodeId, name string, loop_name string
 			}
 			.selector, .index, .paren, .prefix, .postfix, .cast_expr, .as_expr {
 				if node.children_count == 0 { return false }
-				cur = t.a.child(&node, 0)
+				cur = t.first_child(node)
 			}
 			else {
 				return false

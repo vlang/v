@@ -175,7 +175,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 					if flag.kind != .bool_literal { return false }
 					success = flag.value == 'true'
 				} else if field.value == 'value' {
-					payload = t.a.child(field, 0)
+					payload = t.first_child(field)
 				} else if field.value != 'err' {
 					return false
 				}
@@ -208,7 +208,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 	}
 	match node.kind {
 		.paren, .expr_stmt, .field_init {
-			return node.children_count == 1 && t.autofree_value_has_independent_storage(t.a.child(&node, 0), expected, visiting, depth + 1)
+			return node.children_count == 1 && t.autofree_value_has_independent_storage(t.first_child(node), expected, visiting, depth + 1)
 		}
 		.string_literal {
 			return typ is types.String
@@ -257,7 +257,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 				|| node.children_count == 0 {
 				return false
 			}
-			base := t.a.child(&node, 0)
+			base := t.first_child(node)
 			if types.unalias_type(t.tc.resolve_type(base)).source_type_id() != typ.source_type_id()
 				|| !t.autofree_value_has_independent_storage(base, expected, visiting, depth + 1) {
 				return false
@@ -267,7 +267,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 				if field.kind != .field_init || field.children_count != 1 { return false }
 				field_type := t.lookup_struct_field_type(typ.source_type_id(), field.value) or { return false }
 				if t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type))
-					|| !t.autofree_value_has_independent_storage(t.a.child(field, 0), field_type, visiting, depth + 1) {
+					|| !t.autofree_value_has_independent_storage(t.first_child(field), field_type, visiting, depth + 1) {
 					return false
 				}
 			}
@@ -303,7 +303,7 @@ fn (mut t Transformer) autofree_struct_has_independent_storage(node Node, typ u3
 			return false
 		}
 		field_type := t.lookup_struct_field_type(typ, name) or { return false }
-		if !t.autofree_value_has_independent_storage(t.a.child(field, 0), field_type, visiting, depth + 1) {
+		if !t.autofree_value_has_independent_storage(t.first_child(field), field_type, visiting, depth + 1) {
 			return false
 		}
 		provided[name] = true

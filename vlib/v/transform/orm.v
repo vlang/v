@@ -140,7 +140,7 @@ fn (mut t Transformer) transform_sql_expr(_id NodeId, node Node) NodeId {
 	}
 	stmts := t.parse_sql_transform_stmts(tokens) or { return t.sql_fallback_value(_id, node) }
 	if stmts.len == 0 || node.children_count == 0 { return t.sql_fallback_value(_id, node) }
-	db_id := t.a.child(&node, 0)
+	db_id := t.first_child(node)
 	t.mark_sql_db_methods(db_id)
 	db_expr := if stmts.len > 1 {
 		t.make_stable_sql_db_expr(db_id)
@@ -186,7 +186,7 @@ fn (mut t Transformer) transform_multi_sql_expr(stmts []SqlTransformStmt, db_exp
 		transformed_call := t.transform_expr(call)
 		body << t.take_pending_since(transform_pending_start)
 		if i + 1 == stmts.len {
-			body << t.make_assign(t.make_ident(result_name), transformed_call)
+			body << t.make_named_assign(result_name, transformed_call)
 		} else {
 			stmt_type_source_id := t.sql_stmt_result_type(stmt)
 
@@ -211,7 +211,7 @@ fn (mut t Transformer) transform_multi_sql_expr(stmts []SqlTransformStmt, db_exp
 
 fn (mut t Transformer) transform_sql_aggregate_or_expr(_id NodeId, node Node) ?NodeId {
 	if node.value != '!' || node.children_count < 1 { return none }
-	expr_id := t.a.child(&node, 0)
+	expr_id := t.first_child(node)
 	expr_node := t.checked_node(expr_id) or { return none }
 	info := t.sql_node_aggregate_result_info(expr_node) or { return none }
 	aggregate_value := t.lower_or_expr_to_temp(_id, node)
@@ -281,7 +281,7 @@ fn (t &Transformer) sql_stmt_result_type(stmt SqlTransformStmt) u32 {
 
 fn (mut t Transformer) sql_or_expr_aggregate_optional_type(node Node) ?u32 {
 	if node.kind != .or_expr || node.value != '!' || node.children_count < 1 { return none }
-	expr_id := t.a.child(&node, 0)
+	expr_id := t.first_child(node)
 	if !t.valid_node_id(expr_id) { return none }
 	info := t.sql_node_aggregate_result_info(t.a.nodes[int(expr_id)]) or { return none }
 	return info.optional_type
@@ -843,7 +843,7 @@ fn (mut t Transformer) sql_dynamic_query_data_split_item_stmts(data_name string,
 				t.make_ident(data_name),
 				t.make_ident(start_name),
 			], source_type_id('orm.QueryData'))
-			stmts << t.make_assign(t.make_ident(data_name), parenthesized)
+			stmts << t.make_named_assign(data_name, parenthesized)
 			return stmts
 		}
 	}
@@ -925,7 +925,7 @@ fn (mut t Transformer) sql_dynamic_query_data_expr_stmts(data_name string, scope
 			t.make_ident(data_name),
 			t.make_ident(start_name),
 		], source_type_id('orm.QueryData'))
-		stmts << t.make_assign(t.make_ident(data_name), parenthesized)
+		stmts << t.make_named_assign(data_name, parenthesized)
 		return stmts
 	}
 	if logic := sql_dynamic_top_level_logic(expr) {
@@ -973,7 +973,7 @@ fn (mut t Transformer) sql_dynamic_query_data_leaf_stmt(data_name string, scope 
 		t.make_bool_literal(is_and),
 	], source_type_id('orm.QueryData'))
 	return [
-		t.make_assign(t.make_ident(data_name), call),
+		t.make_named_assign(data_name, call),
 	]
 }
 
@@ -1607,7 +1607,7 @@ fn (mut t Transformer) sql_transform_value_call(call NodeId) NodeId {
 		}
 		callee := t.a.child_node(&node, 0)
 		if callee.kind == .selector && callee.children_count > 0 {
-			receiver := t.a.child(callee, 0)
+			receiver := t.first_child(callee)
 			receiver_type_source_id := t.sql_indexed_element_type(receiver) or {
 				t.raw_var_type_for_expr(receiver) or { t.node_type(receiver) }
 			}
@@ -1663,7 +1663,7 @@ fn (mut t Transformer) sql_transform_value_call(call NodeId) NodeId {
 fn (t &Transformer) sql_indexed_element_type(receiver NodeId) ?u32 {
 	node := t.node_value(receiver)
 	if node.kind != .index || node.children_count < 2 || node.value == 'range' { return none }
-	mut base_id := t.a.child(&node, 0)
+	mut base_id := t.first_child(node)
 	for t.a.nodes[int(base_id)].kind == .paren && t.a.nodes[int(base_id)].children_count > 0 {
 		base_id = t.a.child(t.a.nodes[int(base_id)], 0)
 	}
@@ -1672,7 +1672,7 @@ fn (t &Transformer) sql_indexed_element_type(receiver NodeId) ?u32 {
 	if base.kind == .ident {
 		raw_id = t.raw_var_type(base.value)
 	} else if base.kind == .selector && base.children_count > 0 {
-		owner_id := t.trim_pointer_type(t.raw_expr_type_without_smartcast(t.a.child(&base, 0)))
+		owner_id := t.trim_pointer_type(t.raw_expr_type_without_smartcast(t.first_child(base)))
 		raw_id, _ = t.lookup_struct_field_raw_type_with_owner(owner_id, base.value) or {
 			return none
 		}

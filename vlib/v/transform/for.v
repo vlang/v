@@ -20,7 +20,7 @@ fn (mut t Transformer) transform_for_body(id NodeId, node Node) []NodeId {
 	defer { t.restore_heaped_local_state(heaped_state) }
 	if node.children_count < 3 { return [id] }
 	// child 0: init statement
-	init_id := t.a.child(&node, 0)
+	init_id := t.first_child(node)
 	mut new_init := init_id
 	if int(init_id) >= 0 {
 		expanded := t.transform_stmt(init_id)
@@ -325,7 +325,7 @@ fn (mut t Transformer) transform_for_in_body(id NodeId, node Node) []NodeId {
 	defer { t.restore_heaped_local_state(heaped_state) }
 	header_count := node.value.int()
 	if header_count < 3 || node.children_count < 3 { return [id] }
-	key_id := t.a.child(&node, 0) // loop var ident — pass through (do not transform a binding)
+	key_id := t.first_child(node) // loop var ident — pass through (do not transform a binding)
 	val_id := t.a.child(&node, 1) // may be flat.empty_node (-1)
 	container_id := t.a.child(&node, 2)
 	container_is_range := if int(container_id) >= 0 {
@@ -342,7 +342,7 @@ fn (mut t Transformer) transform_for_in_body(id NodeId, node Node) []NodeId {
 		range_node := t.node_value(container_id)
 		if range_node.children_count >= 2 {
 			body_ids := t.a.children_of(&node)[header_count..].clone()
-			return t.lower_range_for_in(id, node, key_id, t.a.child(&range_node, 0), t.a.child(&range_node,
+			return t.lower_range_for_in(id, node, key_id, t.first_child(range_node), t.a.child(&range_node,
 				1), body_ids)
 		}
 	}
@@ -420,7 +420,7 @@ fn (t &Transformer) pool_get_results_iter_type(container_id NodeId) ?u32 {
 	if int(container_id) < 0 { return none }
 	node := t.node_value(container_id)
 	if node.kind != .call || node.children_count == 0 { return none }
-	callee_id := t.a.child(&node, 0)
+	callee_id := t.first_child(node)
 	if int(callee_id) < 0 { return none }
 	callee := t.node_value(callee_id)
 	if callee.kind != .index || callee.children_count < 2 { return none }
@@ -442,7 +442,7 @@ fn (t &Transformer) for_in_container_is_pointer_storage(container_id NodeId) boo
 			return node.kind == .ident
 				&& (t.mut_param_values[node.value] || t.pointer_value_rvalues[node.value])
 		}
-		id = t.a.child(&node, 0)
+		id = t.first_child(node)
 	}
 	return false
 }
@@ -467,7 +467,7 @@ fn (t &Transformer) for_in_container_needs_value_load(container_id NodeId) bool 
 		if node.kind != .paren || node.children_count != 1 {
 			return node.kind == .ident && t.pointer_value_rvalues[node.value]
 		}
-		id = t.a.child(&node, 0)
+		id = t.first_child(node)
 	}
 	return false
 }
@@ -477,7 +477,7 @@ fn (t &Transformer) for_in_mut_pointer_alias_value_type(container_id NodeId) ?u3
 	for t.valid_node_id(id) {
 		node := t.node_value(id)
 		if node.kind == .paren && node.children_count == 1 {
-			id = t.a.child(&node, 0)
+			id = t.first_child(node)
 			continue
 		}
 		if node.kind == .ident && t.mut_param_values[node.value]
@@ -496,7 +496,7 @@ fn (mut t Transformer) transform_for_in_container_value(container_id NodeId) Nod
 	if value_type_source_id := t.for_in_mut_pointer_alias_value_type(container_id) {
 		// `mut values Alias` carries an ABI slot even when Alias hides the
 		// container pointer and the parameter has no explicit-pointer marker.
-		value := t.make_prefix_typed(.mul, t.transform_expr(container_id), value_type_source_id)
+		value := t.make_deref(t.transform_expr(container_id), value_type_source_id)
 		return value
 	}
 	return t.transform_expr(container_id)
@@ -596,7 +596,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 			if key_name.len > 0 {
 				low_id := if container_is_range {
 					range_node := t.node_value(container_id)
-					t.a.child(&range_node, 0)
+					t.first_child(range_node)
 				} else {
 					container_id
 				}
@@ -800,9 +800,9 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 	if cleanup_owned_container {
 		cleanup_guard_name = t.new_temp('for_map_container_live')
 		prefix << t.make_decl_assign_typed(cleanup_guard_name, t.make_bool_literal(true), flat.source_type_bool)
-		deferred_drop := t.make_expr_stmt(t.make_call_typed('drop_owned', [
+		deferred_drop := t.make_call_stmt('drop_owned', [
 			new_container,
-		], flat.source_type_void))
+		])
 		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block([
 			deferred_drop,
 		]), t.make_empty())
@@ -831,7 +831,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 		flags:          flat.node_flags(node.skip_ownership_drops(), false)
 	})
 	if cleanup_owned_container {
-		prefix << t.make_expr_stmt(t.make_call_typed('drop_owned', [new_container], flat.source_type_void))
+		prefix << t.make_call_stmt('drop_owned', [new_container])
 		prefix << t.make_assign(t.make_ident(cleanup_guard_name), t.make_bool_literal(false))
 	}
 	return prefix
@@ -841,7 +841,7 @@ fn (t &Transformer) for_in_container_is_borrowed_lock_value(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind == .lock_expr { return true }
 	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
-		return t.for_in_container_is_borrowed_lock_value(t.a.child(&node, 0))
+		return t.for_in_container_is_borrowed_lock_value(t.first_child(node))
 	}
 	return false
 }
@@ -861,7 +861,7 @@ fn (t &Transformer) for_in_node_contains_map_delete(id NodeId, container_key str
 	if node.kind == .call && node.children_count > 0 {
 		fn_node := t.a.child_node(&node, 0)
 		if fn_node.kind == .selector && fn_node.value == 'delete' && fn_node.children_count > 0 {
-			receiver_id := t.a.child(fn_node, 0)
+			receiver_id := t.first_child(fn_node)
 			if t.for_in_map_storage_key(receiver_id) == container_key { return true }
 		}
 		if fn_node.kind == .ident && fn_node.value in ['map.delete', 'map__delete']
@@ -879,10 +879,10 @@ fn (t &Transformer) for_in_node_contains_map_delete(id NodeId, container_key str
 fn (t &Transformer) for_in_map_storage_key(id NodeId) string {
 	node := t.checked_node(id) or { return '' }
 	if node.kind in [.paren, .expr_stmt, .cast_expr, .as_expr] && node.children_count > 0 {
-		return t.for_in_map_storage_key(t.a.child(&node, 0))
+		return t.for_in_map_storage_key(t.first_child(node))
 	}
 	if node.kind == .prefix && node.op in [.amp, .mul] && node.children_count > 0 {
-		return t.for_in_map_storage_key(t.a.child(&node, 0))
+		return t.for_in_map_storage_key(t.first_child(node))
 	}
 	return t.expr_key(id)
 }
@@ -897,7 +897,7 @@ fn (mut t Transformer) make_for_in_binding_clone(name string, typ_id u32) []Node
 	pending_start := t.pending_stmts.len
 	cloned := t.make_compiler_default_clone_value(t.make_ident(name), typ_id, true)
 	mut stmts := t.take_pending_since(pending_start)
-	stmts << t.make_assign(t.make_ident(name), cloned)
+	stmts << t.make_named_assign(name, cloned)
 	return stmts
 }
 
@@ -1040,7 +1040,7 @@ fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeI
 	if delim.kind != .string_literal || t.node_type(delim_id) != flat.source_type_string {
 		return none
 	}
-	str_id := t.a.child(selector, 0)
+	str_id := t.first_child(selector)
 	if t.node_type(str_id) != flat.source_type_string
 		|| t.resolve_receiver_method_name(str_id, 'split') != 'string.split'
 		|| !t.call_resolved_to_method(container_id, 'string.split') {
@@ -1473,9 +1473,9 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 	if cleanup_temporary {
 		cleanup_guard_name = t.new_temp('for_container_live')
 		prefix << t.make_decl_assign_typed(cleanup_guard_name, t.make_bool_literal(true), flat.source_type_bool)
-		deferred_drop := t.make_expr_stmt(t.make_call_typed('drop_owned', [
+		deferred_drop := t.make_call_stmt('drop_owned', [
 			cleanup_target,
-		], flat.source_type_void))
+		])
 		guarded_drop := t.make_if_with_skip_ownership_drops(t.make_ident(cleanup_guard_name), t.make_block([
 			deferred_drop,
 		]), t.make_empty())
@@ -1498,7 +1498,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		prefix << for_stmt
 	}
 	if cleanup_temporary {
-		prefix << t.make_expr_stmt(t.make_call_typed('drop_owned', [cleanup_target], flat.source_type_void))
+		prefix << t.make_call_stmt('drop_owned', [cleanup_target])
 		prefix << t.make_assign(t.make_ident(cleanup_guard_name), t.make_bool_literal(false))
 	}
 	return prefix

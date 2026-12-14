@@ -81,7 +81,7 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 						valid = false
 						break
 					}
-					value_id := t.a.child(field, 0)
+					value_id := t.first_child(field)
 					field_type := t.tc.expr_type(value_id) or { t.tc.resolve_type(value_id) }
 					field_type_id := t.tc.type_name(field_type)
 					if field_type is types.Unknown || field_type is types.Void

@@ -398,7 +398,7 @@ fn (t &Transformer) proven_fixed_array_borrow_summary(param BorrowParamRef) bool
 }
 
 fn (t &Transformer) fixed_array_call_param_ref(name string, call Node, index int) ?BorrowParamRef {
-	callee_id := t.a.child(&call, 0)
+	callee_id := t.first_child(call)
 	callee := t.a.node(callee_id)
 	if callee.kind == .ident {
 		if t.var_type(callee.value) != 0 { return none }
@@ -442,7 +442,7 @@ fn (t &Transformer) fixed_array_unwrap_arg(id NodeId) NodeId {
 	for t.valid_node_id(cur) {
 		node := t.a.node(cur)
 		if node.kind in [.paren, .expr_stmt, .block] && node.children_count == 1 {
-			cur = t.a.child(node, 0)
+			cur = t.first_child(node)
 			continue
 		}
 		break
@@ -459,7 +459,7 @@ fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id NodeId, param str
 	if arg.kind == .ident { return arg.value == param }
 	mut cur := t.fixed_array_unwrap_arg(arg_id)
 	if arg.kind == .prefix && arg.op == .amp && arg.children_count == 1 {
-		cur = t.fixed_array_unwrap_arg(t.a.child(arg, 0))
+		cur = t.fixed_array_unwrap_arg(t.first_child(arg))
 	}
 	for {
 		node := t.a.node(cur)
@@ -470,7 +470,7 @@ fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id NodeId, param str
 		}
 		// an index through a `[]` method is a call that receives the base, not storage
 		if node.kind == .index && t.expr_is_overloaded_index_result(cur) { return false }
-		base_id := t.a.child(node, 0)
+		base_id := t.first_child(node)
 		base := t.a.node(base_id)
 		// the parameter's own referent, or storage held by value inside it
 		if !(base.kind == .ident && base.value == param) {
@@ -495,7 +495,7 @@ fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id NodeId, param str
 // method call included), or an ordinary scalar use inside an argument.
 fn (mut t Transformer) fixed_array_call_uses_borrow(id NodeId, node Node, param string, mut dependencies []BorrowParamRef) bool {
 	if node.children_count == 0 { return false }
-	callee_id := t.a.child(&node, 0)
+	callee_id := t.first_child(node)
 	callee := t.a.node(callee_id)
 	name := t.call_name_for_node(id, node)
 	params := t.call_param_types_from_decl(name) or { []types.Type{} }
@@ -505,8 +505,8 @@ fn (mut t Transformer) fixed_array_call_uses_borrow(id NodeId, node Node, param 
 	if t.fixed_array_expr_mentions_param(callee_id, param) {
 		offset = if params.len > 0 { t.call_param_offset(name, node, params) } else { 0 }
 		receiver_borrows := offset == 1 && callee.kind == .selector && callee.children_count > 0
-			&& t.fixed_array_arg_hands_param_storage(t.a.child(callee, 0), param)
-			&& t.fixed_array_storage_arg_borrows(name, node, params, 0, t.a.child(callee, 0), mut dependencies)
+			&& t.fixed_array_arg_hands_param_storage(t.first_child(callee), param)
+			&& t.fixed_array_storage_arg_borrows(name, node, params, 0, t.first_child(callee), mut dependencies)
 		if !receiver_borrows && !(t.borrow_iface_header_mode
 			&& t.borrow_param_dispatches_interface_method(name, callee, param)) {
 			if !t.fixed_array_param_use_borrows(callee_id, param, false, mut dependencies) {
@@ -638,7 +638,7 @@ fn (t &Transformer) borrow_param_dispatches_interface_method(name string, callee
 		|| name in t.call_param_types_decl_index {
 		return false
 	}
-	base_id := t.fixed_array_unwrap_arg(t.a.child(callee, 0))
+	base_id := t.fixed_array_unwrap_arg(t.first_child(callee))
 	base := t.a.node(base_id)
 	if base.kind != .ident || base.value != param { return false }
 	base_type := t.fixed_array_borrow_type(base_id) or { return false }
@@ -686,7 +686,7 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 	}
 	// `*p`: a scalar read, or a write, through a pointer parameter
 	if node.kind == .prefix && node.op == .mul && node.children_count == 1 {
-		target := t.a.node(t.a.child(node, 0))
+		target := t.a.node(t.first_child(node))
 		if target.kind == .ident && target.value == param {
 			if storage_use { return true }
 			typ := t.fixed_array_borrow_type(id) or { return false }
@@ -697,7 +697,7 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 		if node.value == 'range' || node.children_count == 0 { return false }
 		if node.kind == .index {
 			if t.expr_is_overloaded_index_result(id) { return false }
-			base_id := t.a.child(node, 0)
+			base_id := t.first_child(node)
 			base_expr_type := t.fixed_array_borrow_type(base_id) or { return false }
 			raw_base := types.unalias_type(base_expr_type)
 			base_type := types.unalias_type(types.unwrap_all_pointers(raw_base))
@@ -714,7 +714,7 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 			typ := t.fixed_array_borrow_type(id) or { return false }
 			if !escape_type_is_scalar_value(typ) { return false }
 		}
-		if !t.fixed_array_param_use_borrows(t.a.child(node, 0), param, true, mut dependencies) {
+		if !t.fixed_array_param_use_borrows(t.first_child(node), param, true, mut dependencies) {
 			return false
 		}
 		for i in 1 .. node.children_count {

@@ -6,7 +6,7 @@ import v.types
 // transform_field_init_expr transforms transform field init expr data for transform.
 fn (mut t Transformer) transform_field_init_expr(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
-	val_id := t.a.child(&node, 0)
+	val_id := t.first_child(node)
 	new_val := t.transform_expr(val_id)
 	if t.rewrite_one_child_in_place(id, new_val) { return id }
 	start := t.a.children.len
@@ -47,8 +47,8 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 	for i in 0 .. node.children_count {
 		child := t.child_value(&node, i)
 		if child.kind == .field_init && child.children_count > 0
-			&& (t.operand_hoists_value_branch(t.a.child(&child, 0))
-				|| t.operand_spills_ordered_operands(t.a.child(&child, 0))) {
+			&& (t.operand_hoists_value_branch(t.first_child(child))
+				|| t.operand_spills_ordered_operands(t.first_child(child))) {
 			last_hoisting_field = i
 		}
 	}
@@ -56,7 +56,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 		child_id := t.a.child(&node, i)
 		child := t.node_value(child_id)
 		if child.kind == .field_init && child.children_count > 0 {
-			val_id := t.a.child(&child, 0)
+			val_id := t.first_child(child)
 			val_node := t.node_value(val_id)
 			mut field_name := if child.value.len > 0 {
 				child.value
@@ -296,9 +296,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 		}
 		id
 	} else {
-		start := t.a.children.len
-		t.a.children << field_ids
-		t.rebuild_expr(node, .struct_init, output_typ, start, flat.child_count(field_ids.len))
+		t.rebuild_with_children(node, .struct_init, output_typ, field_ids)
 	}
 	final_id := t.add_missing_struct_defaults(new_id, t.a.nodes[int(new_id)])
 	t.pending_stmts << prelude
@@ -438,8 +436,8 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 				&& provided_field.kind == .field_init && provided_field.children_count > 0 {
 				// A promoted child initializer is partial; recursively retain fields from
 				// the parent aggregate's declared struct-literal default.
-				default_value_id := t.a.child(&field, 0)
-				provided_value_id := t.a.child(&provided_field, 0)
+				default_value_id := t.first_child(field)
+				provided_value_id := t.first_child(provided_field)
 				default_value := t.node_value(default_value_id)
 				provided_value := t.node_value(provided_value_id)
 				if default_value.kind == .struct_init && provided_value.kind == .struct_init {
@@ -474,7 +472,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 		if field.kind == .field_init && field.children_count > 0 {
 			field_type_source_id_2 := t.lookup_struct_field_type(struct_type_id, field_name) or { field.typ }
 
-			default_value_id := t.a.child(&field, 0)
+			default_value_id := t.first_child(field)
 			if source_file := t.a.source_files[field.pos.id] {
 				t.cur_file = source_file.name
 			}
@@ -568,7 +566,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id NodeId, defau
 		if field_name.len == 0 { continue }
 		field_type_source_id := t.lookup_struct_field_type(struct_type_id, field_name) or { field.typ }
 
-		value := t.a.child(field, 0)
+		value := t.first_child(field)
 		selector := t.make_selector(t.make_ident(tmp_name), field_name, field_type_source_id)
 		t.pending_stmts << t.make_assign(selector, value)
 	}
@@ -641,7 +639,7 @@ fn (mut t Transformer) transform_struct_children(id NodeId, node Node) NodeId {
 		child_id := t.a.child(&node, i)
 		child := t.node_value(child_id)
 		if child.kind == .field_init && child.children_count > 0 {
-			val_id := t.a.child(&child, 0)
+			val_id := t.first_child(child)
 			new_val := t.transform_expr(val_id)
 			field_ids << if t.inplace_struct_fields
 				&& t.rewrite_one_child_in_place(child_id, new_val) {
@@ -706,7 +704,7 @@ fn (mut t Transformer) infer_bare_generic_struct_init_type(node Node) ?u32 {
 			}
 		}
 		if field_type_id == 0 { continue }
-		value_type_source_id_2 := t.generic_struct_init_value_type(t.a.child(field, 0))
+		value_type_source_id_2 := t.generic_struct_init_value_type(t.first_child(field))
 
 		if value_type_source_id_2 != 0 {
 			t.infer_generic_type_args(field_type_id, value_type_source_id_2, mut inferred)
@@ -1362,7 +1360,7 @@ fn (mut t Transformer) check_specialized_struct_field(field_id NodeId, value_id 
 
 fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 	if node.kind != .assoc || node.children_count == 0 { return id }
-	base_id := t.a.child(&node, 0)
+	base_id := t.first_child(node)
 	base_node := t.node_value(base_id)
 	mut base_type := u32(0)
 	if base_node.kind == .ident {
@@ -1423,7 +1421,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 			for j in 1 .. node.children_count {
 				replacement := t.a.child_node(&node, j)
 				if replacement.kind == .field_init && replacement.children_count > 0
-					&& t.assoc_replacement_retains_field(t.a.child(replacement, 0),
+					&& t.assoc_replacement_retains_field(t.first_child(replacement),
 						'${base_key}.${field.value}') {
 					retained = true
 					break
@@ -1435,8 +1433,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		}
 	}
 	tmp_name := t.new_temp('assoc')
-	outer_pending := t.pending_stmts.clone()
-	t.pending_stmts.clear()
+	outer_pending := t.take_pending()
 
 	mut prelude := []NodeId{}
 	mut replacements := []NodeId{}
@@ -1475,7 +1472,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		for i in 0 .. init.children_count {
 			field := t.a.child_node(&init, i)
 			prelude << t.make_assign(t.make_selector(t.make_ident(tmp_name), field.value, field.typ),
-				t.a.child(field, 0))
+				t.first_child(field))
 		}
 	} else {
 		prelude << t.make_decl_assign_typed(tmp_name, base, assoc_type)
@@ -1485,7 +1482,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		field_id := t.a.child(&node, i)
 		field := t.node_value(field_id)
 		if field.kind != .field_init || field.children_count == 0 { continue }
-		value_id := t.a.child(&field, 0)
+		value_id := t.first_child(field)
 		value_node := t.node_value(value_id)
 		field_type_id := field_types[field.value] or { u32(0) }
 		field_type_source_id_3 := field_type_id
@@ -1526,8 +1523,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 			value_name := t.new_temp('assoc_field')
 			prelude << t.make_decl_assign_typed(value_name, value, field_type_source_id_3)
 			if drop_fields[field.value] {
-				replacements << t.make_expr_stmt(t.make_call_typed('drop_owned', [lvalue],
-					flat.source_type_void))
+				replacements << t.make_call_stmt('drop_owned', [lvalue])
 			}
 			replacements << t.make_assign_without_ownership_drop(lvalue, t.make_ident(value_name))
 		} else {
@@ -1609,7 +1605,7 @@ fn (mut t Transformer) assoc_mapped_base_init(base NodeId, base_type_id u32, ass
 // transform_amp_assoc_expr_for_type supports transform_amp_assoc_expr_for_type handling.
 fn (mut t Transformer) transform_amp_assoc_expr_for_type(_id NodeId, node Node, target_type_id u32) ?NodeId {
 	if node.kind != .prefix || node.op != .amp || node.children_count != 1 { return none }
-	child_id := t.a.child(&node, 0)
+	child_id := t.first_child(node)
 	child := t.node_value(child_id)
 	if child.kind != .assoc { return none }
 	value := t.transform_assoc_expr(child_id, child)
@@ -1723,10 +1719,10 @@ fn (mut t Transformer) fixed_array_value_to_owned_array(value_id NodeId, fixed_t
 	mut body := t.take_pending_since(pending_start)
 	value_name := t.new_temp('borrowed_fixed_array_value')
 	body << t.make_decl_assign_typed(value_name, cloned_elem, elem_type)
-	body << t.make_expr_stmt(t.make_call_typed('array_push', [
+	body << t.make_call_stmt('array_push', [
 		t.make_prefix(.amp, t.make_ident(out_name)),
 		t.make_prefix(.amp, t.make_ident(value_name)),
-	], flat.source_type_void))
+	])
 	t.pending_stmts << t.make_for_stmt(init, cond, post, body, Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})

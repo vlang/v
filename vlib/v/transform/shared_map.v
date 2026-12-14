@@ -87,7 +87,7 @@ fn (mut t Transformer) shared_map_rlock_expr(id NodeId, base_id NodeId) NodeId {
 fn (t &Transformer) shared_map_write_autolock_base(node Node) ?NodeId {
 	match node.kind {
 		.assign, .selector_assign, .index_assign {
-			if node.children_count == 2 { return t.shared_map_index_base(t.a.child(&node, 0)) }
+			if node.children_count == 2 { return t.shared_map_index_base(t.first_child(node)) }
 		}
 		.expr_stmt {
 			if node.children_count != 1 { return none }
@@ -95,13 +95,13 @@ fn (t &Transformer) shared_map_write_autolock_base(node Node) ?NodeId {
 			if expr.children_count == 0 { return none }
 			if (expr.kind == .postfix && expr.op in [.inc, .dec])
 				|| (expr.kind == .infix && expr.op == .left_shift) {
-				return t.shared_map_index_base(t.a.child(&expr, 0))
+				return t.shared_map_index_base(t.first_child(expr))
 			}
 			if expr.kind == .call {
 				callee := t.a.child_node(&expr, 0)
 				if callee.kind == .selector && callee.value in ['delete', 'clear']
 					&& callee.children_count > 0 {
-					return t.shared_map_base(t.a.child(callee, 0))
+					return t.shared_map_base(t.first_child(callee))
 				}
 			}
 		}
@@ -116,7 +116,7 @@ fn (mut t Transformer) collect_shared_map_reads_in_stmt(id NodeId, node Node) {
 	match node.kind {
 		.expr_stmt {
 			if node.children_count == 1 {
-				t.collect_shared_map_reads(t.a.child(&node, 0), false, true)
+				t.collect_shared_map_reads(t.first_child(node), false, true)
 			}
 		}
 		.return_stmt, .assert_stmt {
@@ -179,7 +179,7 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 		}
 		.or_expr {
 			if node.children_count == 0 { return }
-			index_id := t.a.child(&node, 0)
+			index_id := t.first_child(node)
 			if !t.a.nodes[int(index_id)].is_mut {
 				if base_id := t.shared_map_index_base(index_id) {
 					t.record_shared_map_read(id, base_id)
@@ -203,7 +203,7 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 		}
 		.selector {
 			if node.children_count == 0 { return }
-			base_id := t.a.child(&node, 0)
+			base_id := t.first_child(node)
 			if node.value == 'len' {
 				if map_id := t.shared_map_base(base_id) {
 					t.record_shared_map_read(id, map_id)
@@ -217,7 +217,7 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 			callee := t.a.child_node(&node, 0)
 			if callee.kind == .selector && callee.children_count > 0 {
 				if node.children_count == 1 && callee.value in ['keys', 'values', 'clone'] {
-					if base_id := t.shared_map_base(t.a.child(callee, 0)) {
+					if base_id := t.shared_map_base(t.first_child(callee)) {
 						t.record_shared_map_read(id, base_id)
 						return
 					}
@@ -255,7 +255,7 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 					t.collect_shared_map_reads(t.a.child(&cond, i), true, false)
 				}
 			} else {
-				t.collect_shared_map_reads(t.a.child(&node, 0), false, false)
+				t.collect_shared_map_reads(t.first_child(node), false, false)
 			}
 			for i in 1 .. node.children_count {
 				branch_id := t.a.child(&node, i)
@@ -270,7 +270,7 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 		}
 		.match_stmt {
 			if node.children_count > 0 {
-				t.collect_shared_map_reads(t.a.child(&node, 0), false, false)
+				t.collect_shared_map_reads(t.first_child(node), false, false)
 			}
 			for i in 1 .. node.children_count {
 				// the value of a branch is not lowered as a statement
@@ -288,10 +288,10 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 					&& t.a.child_node(&branch, 1).op == .arrow
 				if is_recv {
 					// the target of `x := <-ch` / `x = <-ch`, then the receive
-					t.collect_shared_map_reads(t.a.child(&branch, 0), true, false)
+					t.collect_shared_map_reads(t.first_child(branch), true, false)
 					t.collect_shared_map_reads(t.a.child(&branch, 1), false, false)
 				} else if branch.children_count > 0 {
-					t.collect_shared_map_reads(t.a.child(&branch, 0), false, false)
+					t.collect_shared_map_reads(t.first_child(branch), false, false)
 				}
 			}
 		}
@@ -354,7 +354,7 @@ fn (t &Transformer) shared_map_index_base(id NodeId) ?NodeId {
 	for t.valid_node_id(cur) {
 		node := t.node_value(cur)
 		if node.kind != .index || node.children_count < 2 || node.op == .gated_index { return none }
-		base_id := t.a.child(&node, 0)
+		base_id := t.first_child(node)
 		if int(base_id) >= 0 && t.a.nodes[int(base_id)].kind != .index {
 			return t.shared_map_base(base_id)
 		}
@@ -380,10 +380,10 @@ fn (t &Transformer) shared_map_base(id NodeId) ?NodeId {
 		return none
 	}
 	if node.kind == .selector && node.children_count > 0 && t.shared_field_names[node.value] {
-		base_id := t.a.child(&node, 0)
+		base_id := t.first_child(node)
 		mut base := t.node_value(base_id)
 		for base.kind == .selector && base.children_count > 0 {
-			base = t.a.nodes[int(t.a.child(&base, 0))]
+			base = t.a.nodes[int(t.first_child(base))]
 		}
 		if base.kind != .ident { return none }
 		typ_source_id := t.raw_selector_field_type(id) or {

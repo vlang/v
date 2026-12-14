@@ -716,7 +716,7 @@ fn (t &Transformer) sum_type_index_in_variants(variants_ids []u32, variant_id u3
 // transform_is_expr transforms transform is expr data for transform.
 fn (mut t Transformer) transform_is_expr(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
-	expr_id := t.a.child(&node, 0)
+	expr_id := t.first_child(node)
 	if check := t.smartcasted_sum_is_expr_check(expr_id, node.source_value_id()) { return check }
 	mut expr_type_source_id := t.node_type(expr_id)
 	if t.expr_has_smartcast(expr_id) {
@@ -1344,7 +1344,7 @@ fn (mut t Transformer) make_sum_type_pattern_check(expr NodeId, expr_type_id u32
 // transform_as_expr converts transform as expr data for transform.
 fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
-	first_child := t.a.child(&node, 0)
+	first_child := t.first_child(node)
 	if t.is_value_match_or_if_operand(first_child) {
 		// A `match`/`if` operand of an `as` cast, e.g. `(match x { ... }) as Variant`,
 		// is a value expression whose (possibly propagating) branch tails must be
@@ -1369,11 +1369,11 @@ fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 			pos:            node.pos
 		})
 	}
-	mut expr_id := t.a.child(&node, 0)
+	mut expr_id := t.first_child(node)
 	mut unchecked_optional_unwrap := false
 	expr_node := t.node_value(expr_id)
 	if expr_node.kind == .or_expr && expr_node.value == '?' && expr_node.children_count > 0 {
-		source_id := t.a.child(&expr_node, 0)
+		source_id := t.first_child(expr_node)
 		mut source_type := t.raw_expr_type_without_smartcast(source_id)
 		if source_type == 0 {
 			source_type = t.node_type(source_id)
@@ -1486,7 +1486,7 @@ fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 				object := t.make_selector_op(source, '_object', flat.source_type_voidptr, field_op)
 				pointer_type := pointer_to(target_type_id)
 				cast := t.make_cast(pointer_type, object, pointer_type)
-				current := t.make_prefix_typed(.mul, cast, target_type_id)
+				current := t.make_deref(cast, target_type_id)
 				return current
 			}
 		}
@@ -1562,7 +1562,7 @@ fn (t &Transformer) sum_projection_has_temporary_storage(id NodeId) bool {
 		if node.kind !in [.paren, .as_expr, .selector, .index] {
 			return projection && !t.expr_can_take_address(current)
 		}
-		source := t.a.child(node, 0)
+		source := t.first_child(node)
 		indirect := match node.kind {
 			.as_expr { !t.is_sum_type_name(t.sum_projection_source_type(source)) }
 			.index {
@@ -1693,7 +1693,7 @@ fn (mut t Transformer) interface_as_concrete(expr_id NodeId, expr_type u32, ifac
 	object := t.make_selector_op(source, '_object', flat.source_type_voidptr, field_op)
 	cast := t.make_cast(concrete_ptr_id, object, concrete_ptr_id)
 	if target_is_pointer { return cast }
-	current := t.make_prefix_typed(.mul, cast, concrete_id)
+	current := t.make_deref(cast, concrete_id)
 	return current
 }
 
@@ -1726,7 +1726,7 @@ fn (mut t Transformer) fixed_array_sum_literal_expr(expr_id NodeId, expr Node, r
 	mut literal_id := expr_id
 	mut literal := expr
 	if expr.kind == .postfix && expr.op == .not && expr.children_count == 1 {
-		literal_id = t.a.child(&expr, 0)
+		literal_id = t.first_child(expr)
 		literal = t.a.nodes[int(literal_id)]
 	}
 	if literal.kind != .array_literal { return none }
@@ -1823,7 +1823,7 @@ fn (t &Transformer) sum_nil_expr_type(id NodeId) u32 {
 		return t.normalize_type_alias(node.source_value_id())
 	}
 	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
-		return t.sum_nil_expr_type(t.a.child(&node, 0))
+		return t.sum_nil_expr_type(t.first_child(node))
 	}
 	if node.kind == .block && node.children_count > 0 {
 		return t.sum_nil_expr_type(t.a.child(&node, node.children_count - 1))
@@ -1879,7 +1879,7 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 	}
 	expr := t.node_value(expr_id)
 	if expr.kind == .paren && expr.children_count == 1 {
-		return t.wrap_sum_value_with_storage(t.a.child(&expr, 0), target_sum_id, storage_boundary)
+		return t.wrap_sum_value_with_storage(t.first_child(expr), target_sum_id, storage_boundary)
 	}
 	constructor_type := match expr.kind {
 		.cast_expr, .struct_init { t.normalize_type_alias(expr.source_value_id()) }
@@ -1963,7 +1963,7 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 		variant = t.smartcast_target_type(expr_smartcast)
 	}
 	if expr.kind == .prefix && expr.op == .mul && expr.children_count > 0 {
-		inner_type := t.node_type(t.a.child(&expr, 0))
+		inner_type := t.node_type(t.first_child(expr))
 		if is_pointer_type(inner_type) {
 			variant = t.trim_pointer_type(inner_type)
 		}
@@ -1975,7 +1975,7 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 	} else if expr.kind == .assoc && expr.source_value_id() != 0 {
 		variant = expr.source_value_id()
 	} else if expr.kind == .assoc && expr.children_count > 0 {
-		variant = t.node_type(t.a.child(&expr, 0))
+		variant = t.node_type(t.first_child(expr))
 	}
 	if expr.kind == .ident && expr.value.len > 0 {
 		if smartcasted := t.smartcast_ident_value(expr.value) {

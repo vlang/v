@@ -13,11 +13,11 @@ fn (mut t Transformer) autofree_temporary_projection_root(id NodeId) ?NodeId {
 		node := t.a.node(source)
 		if node.kind == .selector && node.children_count == 1 {
 			has_field = true
-			source = t.a.child(node, 0)
+			source = t.first_child(node)
 			continue
 		}
 		if node.kind == .paren && node.children_count == 1 {
-			source = t.a.child(node, 0)
+			source = t.first_child(node)
 			continue
 		}
 		break
@@ -46,14 +46,14 @@ fn (mut t Transformer) autofree_temporary_projection_root(id NodeId) ?NodeId {
 fn (t &Transformer) autofree_projection_is_container_length(id NodeId) bool {
 	node := t.a.node(t.unwrap_parens(id))
 	if node.kind != .selector || node.value != 'len' || node.children_count != 1 { return false }
-	base := types.unalias_type(t.tc.resolve_type(t.a.child(node, 0)))
+	base := types.unalias_type(t.tc.resolve_type(t.first_child(node)))
 	return base is types.String || base is types.Array || base is types.Map || base is types.ArrayFixed
 }
 
 fn (mut t Transformer) replace_autofree_projection_root(id NodeId, root NodeId, owner NodeId) NodeId {
 	if id == root { return owner }
 	node := t.node_value(id)
-	child := t.replace_autofree_projection_root(t.a.child(&node, 0), root, owner)
+	child := t.replace_autofree_projection_root(t.first_child(node), root, owner)
 	return t.copy_node_with_children(node, [child])
 }
 
@@ -85,7 +85,7 @@ fn (mut t Transformer) materialize_autofree_temporary(value NodeId, typ u32, mut
 	owner := t.materialize_autofree_call_arg(value, typ, mut drops)
 	live := t.new_temp('autofree_live')
 	t.pending_stmts << t.make_decl_assign_typed(live, t.make_bool_literal(true), flat.source_type_bool)
-	drop := t.make_expr_stmt(t.make_call_typed('drop_owned', [owner], flat.source_type_void))
+	drop := t.make_call_stmt('drop_owned', [owner])
 	guard := t.make_if_with_skip_ownership_drops(t.make_ident(live), t.make_block([drop]), t.make_empty())
 	body := t.make_block([guard])
 	start := t.a.children.len

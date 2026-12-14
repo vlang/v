@@ -19,7 +19,7 @@ fn (mut t Transformer) named_variant_binding_decls(match_expr_id NodeId, branch 
 	if isnil(t.tc) || branch.value == 'else' || t.count_conds(branch) != 1 {
 		return []NodeId{}
 	}
-	cond_id := t.a.child(&branch, 0)
+	cond_id := t.first_child(branch)
 	binding := t.named_variant_binding_name(cond_id)
 	if binding.len == 0 {
 		return []NodeId{}

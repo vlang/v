@@ -10,7 +10,7 @@ fn (t &Transformer) has_consumable_scalar_result(id NodeId) bool {
 	node := t.a.node(id)
 	if node.kind in [.fn_literal, .lambda_expr, .fn_decl] { return false }
 	if node.kind in [.or_expr, .cast_expr] && node.children_count > 0 {
-		source := t.unwrap_parens(t.a.child(node, 0))
+		source := t.unwrap_parens(t.first_child(node))
 		if t.a.node(source).kind == .call {
 			result := types.unalias_type(t.tc.resolve_type(source))
 			if result is types.Unknown { return true }
@@ -201,7 +201,7 @@ fn (mut t Transformer) scalar_result_param_consumed(id NodeId, param string, sto
 	}
 	if returns_aliases && node.kind == .postfix && node.op in [.inc, .dec]
 		&& node.children_count == 1 {
-		target := t.a.child(node, 0)
+		target := t.first_child(node)
 		typ := t.fixed_array_borrow_type(target) or { return false }
 		return escape_type_is_scalar_value(typ)
 			&& t.fixed_array_arg_hands_param_storage(target, param)
@@ -238,7 +238,7 @@ fn (mut t Transformer) scalar_result_param_consumed(id NodeId, param string, sto
 			typ := t.fixed_array_borrow_type(id) or { return false }
 			mut length := false
 			if node.kind == .selector && node.value == 'len' {
-				base := t.fixed_array_borrow_type(t.a.child(node, 0)) or { return false }
+				base := t.fixed_array_borrow_type(t.first_child(node)) or { return false }
 				raw := types.unalias_type(types.unwrap_all_pointers(types.unalias_type(base)))
 				length = raw is types.Array || raw is types.ArrayFixed || raw is types.String
 					|| raw is types.Map
@@ -248,7 +248,7 @@ fn (mut t Transformer) scalar_result_param_consumed(id NodeId, param string, sto
 				return false
 			}
 		}
-		if !t.scalar_result_param_consumed(t.a.child(node, 0), param, true, returns_aliases, mut dependencies) {
+		if !t.scalar_result_param_consumed(t.first_child(node), param, true, returns_aliases, mut dependencies) {
 			return false
 		}
 		for i in 1 .. node.children_count {
@@ -317,7 +317,7 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string
 	// Most calls do not return a narrow Result: reject them before resolving.
 	result := t.fixed_array_borrow_type(id) or { return false }
 	if !scalar_result_is_narrow(result) { return false }
-	callee_id := t.a.child(call, 0)
+	callee_id := t.first_child(call)
 	callee := t.a.node(callee_id)
 	if callee.kind == .ident {
 		if callee.value == param { return false }
@@ -340,7 +340,7 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string
 	if call.children_count - 1 + offset != params.len { return false }
 	mut first := 1
 	if callee.kind == .selector {
-		base := t.a.child(callee, 0)
+		base := t.first_child(callee)
 		if !t.callee_base_is_not_a_runtime_value(base) {
 			// Only a concrete struct method has the declaration's body. A function
 			// field or an interface method dispatches to an unknown body.
@@ -356,7 +356,7 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string
 		}
 	}
 	for i in first .. call.children_count {
-		arg_id := if i == 0 { t.a.child(callee, 0) } else { t.a.child(call, i) }
+		arg_id := if i == 0 { t.first_child(callee) } else { t.a.child(call, i) }
 		if !t.fixed_array_expr_mentions_param(arg_id, param) { continue }
 		arg := t.a.node(arg_id)
 		if arg.is_mut || arg.kind == .field_init || t.call_arg_is_spread(arg_id) { return false }
@@ -381,7 +381,7 @@ fn (t &Transformer) scalar_result_call_summary(id NodeId) ?[]bool {
 	offset := t.call_param_offset(name, *call, params)
 	if callee.kind == .selector {
 		if callee.children_count == 0 { return none }
-		base := t.a.child(callee, 0)
+		base := t.first_child(callee)
 		if !t.callee_base_is_not_a_runtime_value(base) {
 			base_type := types.unalias_type(types.unwrap_all_pointers(types.unalias_type(t.tc.resolve_type(base))))
 			if offset != 1 || base_type !is types.Struct { return none }
@@ -449,7 +449,7 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id NodeId, call Nod
 	} else {
 		-1
 	}
-	callee_id := t.a.child(&call, 0)
+	callee_id := t.first_child(call)
 	callee := t.a.node(callee_id)
 	if summary.len == 0 {
 		// Invoking a function value can export its captures independently of its
@@ -459,7 +459,7 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id NodeId, call Nod
 		}
 	}
 	if callee.kind == .selector && callee.children_count > 0 {
-		receiver := t.a.child(callee, 0)
+		receiver := t.first_child(callee)
 		if !t.callee_base_is_not_a_runtime_value(receiver)
 			&& (summary.len == 0 || offset != 1 || !summary[0]) {
 			for source in t.escape_aggregate_address_sources(receiver, amp_sources, ptr_aliases) {
@@ -494,10 +494,10 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id NodeId, call Nod
 		mut payload := argument
 		explicit := t.a.node(t.fixed_array_unwrap_arg(argument))
 		if explicit.kind == .prefix && explicit.op == .amp && explicit.children_count == 1
-			&& t.call_provenance_storage_borrow_operand(t.a.child(explicit, 0), reference_backing_sources)
+			&& t.call_provenance_storage_borrow_operand(t.first_child(explicit), reference_backing_sources)
 			&& t.escape_call_storage_borrow(id, call).borrows(i)
-			&& t.address_taken_only_as_call_argument(t.a.child(explicit, 0)) {
-			payload = t.a.child(explicit, 0)
+			&& t.address_taken_only_as_call_argument(t.first_child(explicit)) {
+			payload = t.first_child(explicit)
 		}
 		for source in t.escape_aggregate_address_sources(payload, amp_sources, ptr_aliases) {
 			t.escaping_amp_sources[source] = true
@@ -549,7 +549,7 @@ fn (t &Transformer) call_provenance_storage_borrow_field_root(id NodeId, referen
 			|| t.method_value_has_pointer_receiver(current) {
 			return none
 		}
-		current = t.fixed_array_unwrap_arg(t.a.child(node, 0))
+		current = t.fixed_array_unwrap_arg(t.first_child(node))
 		// A field reached through a pointer lies in the pointee, not in `v`.
 		if escape_type_is_pointer(t.tc.resolve_type(current)) { return none }
 	}
@@ -586,11 +586,11 @@ fn (t &Transformer) collect_non_argument_addresses(id NodeId, call_argument bool
 	if !t.valid_node_id(id) { return }
 	node := t.a.node(id)
 	if node.kind in [.paren, .expr_stmt, .block] && node.children_count == 1 {
-		t.collect_non_argument_addresses(t.a.child(node, 0), call_argument, mut other)
+		t.collect_non_argument_addresses(t.first_child(node), call_argument, mut other)
 		return
 	}
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 && !call_argument {
-		mut root := t.fixed_array_unwrap_arg(t.a.child(node, 0))
+		mut root := t.fixed_array_unwrap_arg(t.first_child(node))
 		for t.a.node(root).kind in [.selector, .index] && t.a.node(root).children_count > 0 {
 			root = t.fixed_array_unwrap_arg(t.a.child(t.a.node(root), 0))
 		}

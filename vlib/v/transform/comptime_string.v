@@ -34,12 +34,12 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
 		}
 		.paren {
 			if node.children_count == 1 {
-				return t.comptime_scalar_expr_in_context(t.a.child(node, 0), depth + 1, module_name, file, allow_locals)
+				return t.comptime_scalar_expr_in_context(t.first_child(node), depth + 1, module_name, file, allow_locals)
 			}
 		}
 		.selector {
 			if node.value == 'len' && node.children_count == 1 {
-				base := t.comptime_scalar_expr_in_context(t.a.child(node, 0), depth + 1, module_name, file, allow_locals) or { return none }
+				base := t.comptime_scalar_expr_in_context(t.first_child(node), depth + 1, module_name, file, allow_locals) or { return none }
 				if base.typ == flat.source_type_string {
 					return ComptimeStringScalar{flat.source_type_int, base.value.len.str()}
 				}
@@ -53,7 +53,7 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
 		}
 		.infix {
 			if node.children_count != 2 { return none }
-			left := t.comptime_scalar_expr_in_context(t.a.child(node, 0), depth + 1, module_name, file, allow_locals)?
+			left := t.comptime_scalar_expr_in_context(t.first_child(node), depth + 1, module_name, file, allow_locals)?
 			right := t.comptime_scalar_expr_in_context(t.a.child(node, 1), depth + 1, module_name, file, allow_locals)?
 			if left.typ != right.typ { return none }
 			if left.typ == flat.source_type_string && node.op == .plus {
@@ -84,7 +84,7 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
 		}
 		.prefix {
 			if node.op == .not && node.children_count == 1 {
-				value := t.comptime_scalar_expr_in_context(t.a.child(node, 0), depth + 1, module_name, file, allow_locals)?
+				value := t.comptime_scalar_expr_in_context(t.first_child(node), depth + 1, module_name, file, allow_locals)?
 				if value.typ == flat.source_type_bool {
 					return ComptimeStringScalar{flat.source_type_bool, (value.value == 'false').str()}
 				}
@@ -92,7 +92,7 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
 		}
 		.in_expr {
 			if node.children_count != 2 { return none }
-			needle := t.comptime_scalar_expr_in_context(t.a.child(node, 0), depth + 1, module_name, file, allow_locals)?
+			needle := t.comptime_scalar_expr_in_context(t.first_child(node), depth + 1, module_name, file, allow_locals)?
 			if needle.typ != flat.source_type_string { return none }
 			right := t.a.child_node(node, 1)
 			if right.kind == .array_literal {
@@ -113,7 +113,7 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
 			if node.children_count == 0 { return none }
 			callee := t.a.child_node(node, 0)
 			if callee.kind != .selector || callee.children_count != 1 { return none }
-			receiver := t.comptime_scalar_expr_in_context(t.a.child(callee, 0), depth + 1, module_name, file, allow_locals) or { return none }
+			receiver := t.comptime_scalar_expr_in_context(t.first_child(callee), depth + 1, module_name, file, allow_locals) or { return none }
 			if receiver.typ != flat.source_type_string { return none }
 			mut args := []string{}
 			for i in 1 .. node.children_count {
@@ -125,7 +125,7 @@ fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module
 		}
 		.index {
 			if node.value != 'range' || node.children_count < 2 { return none }
-			base := t.comptime_scalar_expr_in_context(t.a.child(node, 0), depth + 1, module_name, file, allow_locals) or { return none }
+			base := t.comptime_scalar_expr_in_context(t.first_child(node), depth + 1, module_name, file, allow_locals) or { return none }
 			low := t.comptime_scalar_expr_in_context(t.a.child(node, 1), depth + 1, module_name, file, allow_locals) or { return none }
 			if base.typ != flat.source_type_string || low.typ != flat.source_type_int {
 				return none
@@ -182,7 +182,7 @@ fn (mut t Transformer) make_comptime_scalar_literal(value ComptimeStringScalar) 
 fn (t &Transformer) comptime_int_arg_value(id NodeId) ?string {
 	node := t.checked_node(id) or { return none }
 	if node.kind == .prefix && node.op == .minus && node.children_count == 1 {
-		inner := t.comptime_scalar_expr(t.a.child(&node, 0), 0) or { return none }
+		inner := t.comptime_scalar_expr(t.first_child(node), 0) or { return none }
 		if inner.typ != flat.source_type_int { return none }
 		return '-${inner.value}'
 	}
@@ -272,7 +272,7 @@ fn (t &Transformer) comptime_string_split_parts(node Node, callee Node) ?[]strin
 	if callee.children_count == 0 || callee.value != 'split' || node.children_count != 2 {
 		return none
 	}
-	receiver := t.comptime_scalar_expr(t.a.child(&callee, 0), 0) or { return none }
+	receiver := t.comptime_scalar_expr(t.first_child(callee), 0) or { return none }
 	delim := t.comptime_scalar_expr(t.a.child(&node, 1), 0) or { return none }
 	if receiver.typ != flat.source_type_string || delim.typ != flat.source_type_string {
 		return none
@@ -434,14 +434,14 @@ fn (t &Transformer) node_writes_array_local(id NodeId, name string) bool {
 			}
 		}
 		if callee.kind == .selector && callee.children_count > 0 {
-			receiver := t.a.child(callee, 0)
+			receiver := t.first_child(callee)
 			receiver_node := t.a.node(receiver)
 			is_array_str := callee.value == 'str' && node.children_count == 1
 				&& receiver_node.kind == .ident && receiver_node.value == name
 			if !is_array_str && t.expr_exposes_array_local(receiver, name) { return true }
 		}
 	}
-	if node.kind in [.index_assign, .selector_assign] && t.node_writes_array_local(t.a.child(&node, 0), name) {
+	if node.kind in [.index_assign, .selector_assign] && t.node_writes_array_local(t.first_child(node), name) {
 		return true
 	}
 	for i in 0 .. node.children_count {
@@ -501,7 +501,7 @@ fn (t &Transformer) node_assigns_local(id NodeId, name string) bool {
 	// A pointer can write the binding, including C ABI out-parameter shims whose
 	// source argument is not marked mutable by the checker.
 	if node.kind == .prefix && node.op == .amp && node.children_count > 0
-		&& t.node_is_local_ident(t.a.child(&node, 0), name) {
+		&& t.node_is_local_ident(t.first_child(node), name) {
 		return true
 	}
 	if node.kind == .assign {
@@ -509,7 +509,7 @@ fn (t &Transformer) node_assigns_local(id NodeId, name string) bool {
 			if t.node_is_local_ident(t.multi_assign_lhs_id(node, i), name) { return true }
 		}
 	} else if node.kind == .postfix && (node.op == .inc || node.op == .dec) {
-		if node.children_count > 0 && t.node_is_local_ident(t.a.child(&node, 0), name) {
+		if node.children_count > 0 && t.node_is_local_ident(t.first_child(node), name) {
 			return true
 		}
 	}
@@ -666,7 +666,7 @@ fn (t &Transformer) comptime_string_source(id NodeId) ?[]string {
 	if node.kind != .call || node.children_count == 0 { return none }
 	callee := t.a.child_node(&node, 0)
 	if callee.kind != .selector || callee.children_count != 1 { return none }
-	receiver := t.comptime_scalar_expr(t.a.child(callee, 0), 0) or { return none }
+	receiver := t.comptime_scalar_expr(t.first_child(callee), 0) or { return none }
 	if receiver.typ != flat.source_type_string { return none }
 	if callee.value == 'fields' && node.children_count == 1 { return receiver.value.fields() }
 	if callee.value !in ['split', 'split_any'] || node.children_count != 2 { return none }

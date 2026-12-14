@@ -11,7 +11,7 @@ fn (t &Transformer) builtin_string_bytes_source(id NodeId) ?NodeId {
 	if method.kind != .selector || method.value != 'bytes' || method.children_count != 1 {
 		return none
 	}
-	source := t.a.child(method, 0)
+	source := t.first_child(method)
 	if t.node_type(source) != flat.source_type_string
 		|| !t.call_resolved_to_method(call_id, 'string.bytes') {
 		return none
