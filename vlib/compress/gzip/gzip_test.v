@@ -150,22 +150,19 @@ struct TrailerCheck {
 	chunked string
 }
 
-// Check all bits of the CRC32 and size fields on a private stream copy.
-fn collect_trailer_checks(input []u8) []TrailerCheck {
-	mut stream := input.clone()
-	defer {
-		// Only this worker mutates the copy.
-		unsafe { stream.free() }
-	}
-	mut checks := []TrailerCheck{len: 64}
-	start := stream.len - 8
-	for i in start .. stream.len {
-		original := stream[i]
+// Give each worker one trailer byte across all streams so the largest
+// input is shared evenly. Each worker mutates only its own copy.
+fn collect_trailer_checks(streams [][]u8, offset int) []TrailerCheck {
+	mut checks := []TrailerCheck{cap: streams.len * 8}
+	for input in streams {
+		mut stream := input.clone()
+		index := stream.len - 8 + offset
 		for bit in 0 .. 8 {
-			stream[i] = original ^ (u8(1) << bit)
-			checks[(i - start) * 8 + bit] = TrailerCheck{decompress_error(stream), callback_error(stream)}
+			stream[index] = input[index] ^ (u8(1) << bit)
+			checks << TrailerCheck{decompress_error(stream), callback_error(stream)}
 		}
-		stream[i] = original
+		// Both decoders have finished reading this copy.
+		unsafe { stream.free() }
 	}
 	return checks
 }
@@ -298,13 +295,15 @@ fn test_gzip_with_invalid_length() {
 
 fn test_gzip_wrong_trailer_field_reports_its_mismatch() {
 	streams := valid_streams()!
-	mut jobs := []thread []TrailerCheck{cap: streams.len}
-	for stream in streams {
-		jobs << spawn collect_trailer_checks(stream)
+	mut jobs := []thread []TrailerCheck{cap: 8}
+	for offset in 0 .. 8 {
+		jobs << spawn collect_trailer_checks(streams, offset)
 	}
 	// Keep assertions on the test thread and in fixture order.
-	for i, checks in jobs.wait() {
-		for bit, check in checks {
+	checks := jobs.wait()
+	for i in 0 .. streams.len {
+		for bit in 0 .. 64 {
+			check := checks[bit / 8][i * 8 + bit % 8]
 			reason := if bit < 32 {
 				'invalid gzip stream: crc32 mismatch'
 			} else {
