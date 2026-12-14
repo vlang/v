@@ -2735,7 +2735,13 @@ fn test_draining_connection_sends_no_frame_again() {
 		defer {
 			c.handshake.free()
 		}
-		event_test_lose(mut c, space, pn, now)!
+		if space == .application_data {
+			// Queue the retirement and all stream frames for retransmission together.
+			assert retire_test_recorded(c, pn)! == [u64(0)]
+			stream_test_lose_all(mut c, now, 1)!
+		} else {
+			event_test_lose(mut c, space, pn, now)!
+		}
 		c.enter_draining(now)
 		assert c.poll(none, now)!.outgoing.len == 0, '${space}'
 		assert c.process_timeouts(now)!.outgoing.len == 0, '${space}'
@@ -3687,32 +3693,21 @@ fn test_obsolete_stream_frames_are_not_sent_again() {
 	}
 }
 
-// Send each kind in its own packet, then declare all six packets lost together.
-fn stream_test_lose_all(mut c QuicConn, now u64) ![]string {
+// Send each kind in its own packet, then declare all outstanding packets lost together.
+fn stream_test_lose_all(mut c QuicConn, now u64, prior_packets int) ![]string {
+	assert c.app_sent_frames.in_flight.len == prior_packets
 	mut sent := []string{cap: stream_test_kinds.len}
 	for kind in stream_test_kinds {
 		shown, _ := stream_test_send(mut c, kind, now)!
 		sent << shown
 	}
-	assert c.app_sent_frames.in_flight.len == sent.len
+	assert c.app_sent_frames.in_flight.len == prior_packets + sent.len
 	last := ack_test_largest_sent_pn(c)
 	resend_test_pings(mut c, .application_data, 3, now)!
 	resend_test_ack(mut c, .application_data, last + 1, last + 3, now)
 	assert c.app_sent_frames.in_flight.len == 0
-	assert c.app_sent_frames.lost.len == sent.len
+	assert c.app_sent_frames.lost.len == prior_packets + sent.len
 	return sent
-}
-
-// A draining connection sends no stream frame again (RFC 9000 §10.2.2).
-fn test_draining_connection_sends_no_stream_frame_again() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	stream_test_lose_all(mut c, now)!
-	c.enter_draining(now)
-	assert c.poll(none, now)!.outgoing.len == 0
-	assert c.process_timeouts(now)!.outgoing.len == 0
 }
 
 // Every frame lost before a key update is sent again under the new keys.
@@ -3721,7 +3716,7 @@ fn test_stream_frames_survive_a_key_update() {
 	defer {
 		c.handshake.free()
 	}
-	mut want := stream_test_lose_all(mut c, now)!
+	mut want := stream_test_lose_all(mut c, now, 0)!
 	server_keys := c.app_read_keys or { panic('no keys') }
 	secret := derive_updated_secret(server_keys.current_secret)!
 	keys := derive_updated_packet_protection_keys(secret, server_keys.current_keys.hp)!
