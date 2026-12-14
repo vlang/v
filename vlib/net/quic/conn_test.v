@@ -3314,39 +3314,6 @@ fn test_receive_credit_tracks_reads_independently_across_streams() {
 	assert c.poll(none, now + 5)!.outgoing.len == 0
 }
 
-// Retransmissions behind a gap must not consume more reassembly slots
-// or grant receive credit before the missing bytes arrive.
-fn test_repeated_stream_tail_after_read_waits_for_gap() {
-	mut own := generous_transport_params()
-	own.initial_max_data = 8
-	own.initial_max_stream_data_bidi_remote = 8
-	mut c, _, now := drive_to_established(own, generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	cid_test_send(mut c, encode_stream_frame(1, 0, 'abcd'.bytes(), false, true)!, now)!
-	assert c.read_stream(1)! == 'abcd'.bytes()
-	c.poll(none, now + 1)!
-
-	tail := encode_stream_frame(1, 6, 'gh'.bytes(), false, true)!
-	mut payload := []u8{}
-	for _ in 0 .. max_stream_pending_fragments + 1 {
-		payload << tail
-	}
-	cid_test_send(mut c, payload, now + 2)!
-	assert c.state == .established
-	assert c.conn_recv_window.received == 8
-	assert c.read_stream(1)!.len == 0
-	assert c.poll(none, now + 3)!.outgoing.len == 0
-
-	cid_test_send(mut c, encode_stream_frame(1, 4, 'ef'.bytes(), false, true)!, now + 4)!
-	assert c.read_stream(1)! == 'efgh'.bytes()
-	assert c.conn_bytes_read == 8
-	raised := c.poll(none, now + 5)!
-	assert event_test_frames(mut c, .application_data, raised)! == ['MAX_DATA 24',
-		'MAX_STREAM_DATA 1 24']
-}
-
 // Each four-byte read on the server's first bidirectional stream raises
 // the selected eight-byte window. Only the latest limit needs a probe.
 fn test_receive_window_raise_supersedes_queued_probe() {
@@ -3389,7 +3356,7 @@ fn test_receive_window_raise_supersedes_queued_probe() {
 
 // Reading the last bytes frees connection credit, but the peer already
 // declared the stream's final size. Only MAX_DATA should be sent and probed.
-fn test_final_size_stops_stream_credit_updates_and_probes() {
+fn test_receive_credit_after_final_size_and_reordered_stream_data() {
 	mut own := generous_transport_params()
 	own.initial_max_data = 8
 	own.initial_max_stream_data_bidi_remote = 8
@@ -3440,12 +3407,18 @@ fn test_final_size_stops_stream_credit_updates_and_probes() {
 
 	// The first two streams consumed 16 bytes and raised MAX_DATA to 40.
 	assert c.conn_recv_window.received == 16
-	check_out_of_order_fin(mut c, now)!
+	now = check_out_of_order_fin(mut c, now)!
+
+	// Start a new stream with no FIN and no outstanding credit updates.
+	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
+	assert c.app_sent_frames.in_flight.len == 0
+	assert c.conn_bytes_read == 24
+	check_repeated_stream_tail_after_read(mut c, now)!
 }
 
 // A reordered FIN fixes the stream limit even while there are gaps.
 // Reading the contiguous prefix and then the rest frees connection credit.
-fn check_out_of_order_fin(mut c QuicConn, now u64) ! {
+fn check_out_of_order_fin(mut c QuicConn, now u64) !u64 {
 	id := u64(9)
 	cid_test_send(mut c, encode_stream_frame(id, 6, 'gh'.bytes(), true, true)!, now)!
 	assert c.read_stream(id)!.len == 0
@@ -3463,6 +3436,36 @@ fn check_out_of_order_fin(mut c QuicConn, now u64) ! {
 	complete := c.poll(none, now + 4)!
 	assert event_test_frames(mut c, .application_data, complete)! == ['MAX_DATA 56']
 	assert c.conn_recv_window.received == 24
+	return now + 5
+}
+
+// Retransmissions behind a gap must not consume more reassembly slots
+// or grant receive credit before the missing bytes arrive.
+fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) ! {
+	id := u64(13)
+	cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now)!
+	assert c.read_stream(id)! == 'abcd'.bytes()
+	prefix := c.poll(none, now + 1)!
+	assert event_test_frames(mut c, .application_data, prefix)! == ['MAX_DATA 64',
+		'MAX_STREAM_DATA ${id} 16']
+
+	tail := encode_stream_frame(id, 6, 'gh'.bytes(), false, true)!
+	mut payload := []u8{}
+	for _ in 0 .. max_stream_pending_fragments + 1 {
+		payload << tail
+	}
+	cid_test_send(mut c, payload, now + 2)!
+	assert c.state == .established
+	assert c.conn_recv_window.received == 32
+	assert c.read_stream(id)!.len == 0
+	assert c.poll(none, now + 3)!.outgoing.len == 0
+
+	cid_test_send(mut c, encode_stream_frame(id, 4, 'ef'.bytes(), false, true)!, now + 4)!
+	assert c.read_stream(id)! == 'efgh'.bytes()
+	assert c.conn_bytes_read == 32
+	raised := c.poll(none, now + 5)!
+	assert event_test_frames(mut c, .application_data, raised)! == ['MAX_DATA 72',
+		'MAX_STREAM_DATA ${id} 24']
 }
 
 // RESET_STREAM accounts for the entire final size. Reordered data within
