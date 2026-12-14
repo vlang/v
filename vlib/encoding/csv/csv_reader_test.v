@@ -540,43 +540,46 @@ fn create_csv(file_path string, size int) !i64 {
 	return i64(size) * (size - 1) / 2
 }
 
-fn read_lines(csvr csv.RandomAccessReader, mut data [][]csv.CellValue, start_row int, end_row int) {
-	unsafe {
-		for count, col_elem in csvr.header_list {
-			// Numeric cells and their trimmed copies are owned by the worker.
-			match col_elem.htype {
-				.string {
-					for row_index in start_row .. end_row {
-						data[count][row_index - 1] = csvr.get_cell(x: count, y: row_index) or {
-							panic('Str get_cell failed')
-						}
-					}
-				}
-				.int {
-					for row_index in start_row .. end_row {
-						cell := csvr.get_cell(x: count, y: row_index) or {
-							panic('Int get_cell failed')
-						}
-						trimmed_cell := cell.trim_space()
-						data[count][row_index - 1] = trimmed_cell.int()
-						trimmed_cell.free()
-						cell.free()
-					}
-				}
-				.f32 {
-					for row_index in start_row .. end_row {
-						cell := csvr.get_cell(x: count, y: row_index) or {
-							panic('F32 get_cell failed')
-						}
-						trimmed_cell := cell.trim_space()
-						data[count][row_index - 1] = trimmed_cell.f32()
-						trimmed_cell.free()
-						cell.free()
+// format_csv_rows inserts a single space after each comma. The returned
+// view borrows the cell until the worker finishes parsing it.
+fn numeric_text(cell string) string {
+	return if cell.starts_with(' ') { cell.substr_unsafe(1, cell.len) } else { cell }
+}
+
+fn read_lines(mut csvr csv.RandomAccessReader, mut data [][]csv.CellValue, start_row int, end_row int) {
+	for count, col_elem in csvr.header_list {
+		match col_elem.htype {
+			.string {
+				for row_index in start_row .. end_row {
+					data[count][row_index - 1] = csvr.get_cell(x: count, y: row_index) or {
+						panic('Str get_cell failed')
 					}
 				}
 			}
+			.int {
+				for row_index in start_row .. end_row {
+					cell := csvr.get_cell(x: count, y: row_index) or {
+						panic('Int get_cell failed')
+					}
+					text := numeric_text(cell)
+					data[count][row_index - 1] = text.int()
+					// The conversion has finished borrowing the cell.
+					unsafe { cell.free() }
+				}
+			}
+			.f32 {
+				for row_index in start_row .. end_row {
+					cell := csvr.get_cell(x: count, y: row_index) or {
+						panic('F32 get_cell failed')
+					}
+					text := numeric_text(cell)
+					data[count][row_index - 1] = text.f32()
+					// The conversion has finished borrowing the cell.
+					unsafe { cell.free() }
+				}
+			}
 		}
-	} // unsafe
+	}
 }
 
 fn test_multithreading() {
@@ -589,7 +592,7 @@ fn test_multithreading() {
 	slices := csv_test_workers
 	mem_buf_size := 1024 * 1024 / slices
 
-	mut csvr := []csv.RandomAccessReader{cap: slices}
+	mut csvr := []&csv.RandomAccessReader{cap: slices}
 
 	csvr << csv.csv_reader(
 		file_path:      file_path_str
@@ -623,10 +626,10 @@ fn test_multithreading() {
 
 	// Skip the header and partition all data rows, including any remainder.
 	mut threads := []thread{cap: slices}
-	for i in 0 .. slices {
+	for i, mut reader in csvr {
 		start := 1 + i * data_rows / slices
 		end := 1 + (i + 1) * data_rows / slices
-		threads << spawn read_lines(csvr[i], mut &data, start, end)
+		threads << spawn read_lines(mut reader, mut &data, start, end)
 	}
 	threads.wait()
 
