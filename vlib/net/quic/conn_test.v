@@ -3819,44 +3819,30 @@ fn test_initial_ack_postpones_queued_probe() {
 		largest:  0
 	}], 0, none)!
 	packet := build_fake_long_header_packet(.initial, c.scid, conn_server_scid, 0, ack, server_keys)!
-	received := c.poll(packet.bytes, now + (original - now) / 2)!
+	ack_time := now + (original - now) / 2
+	received := c.poll(packet.bytes, ack_time)!
 	assert c.congestion_control.bytes_in_flight == 0
 	postponed := received.next_timeout or { panic('missing anti-deadlock PTO') }
 	assert postponed > original
+	assert postponed == ack_time + u64(c.loss_detection.rtt.pto_period()), 'the timer does not count from the ACK'
+	assert c.compute_next_timeout() or { 0 } == postponed
 
 	stale := c.process_timeouts(original)!
 	assert stale.outgoing.len == 0
 	assert stale.next_timeout == received.next_timeout
 	assert c.loss_detection.pto_count == 0
-	due := c.process_timeouts(postponed)!
-	assert due.outgoing.len == 1
-	assert c.loss_detection.pto_count == 1
-}
 
-// RFC 9002 §6.2.2.1: until a Handshake packet is acknowledged or the
-// handshake is confirmed, the client keeps the PTO timer armed with nothing
-// in flight, and without Handshake keys it sends an Initial packet in a
-// datagram of at least 1200 bytes.
-fn test_client_arms_anti_deadlock_pto_with_nothing_in_flight() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	anti_deadlock_test_ack(mut c, .initial)
-	assert c.congestion_control.bytes_in_flight == 0, 'the Initial packet is still in flight'
-	deadline := c.compute_next_timeout() or {
-		assert false, 'no timer is armed before the server validated the address'
-		return
-	}
-	// The anti-deadlock PTO counts from the ACK, the timer's last reset.
-	assert deadline == 1000 + u64(c.loss_detection.rtt.pto_period()), 'the timer does not count from the ACK'
-	early := c.process_timeouts(deadline - 1)!
+	early := c.process_timeouts(postponed - 1)!
 	assert early.outgoing.len == 0
 	assert c.loss_detection.pto_count == 0
-	assert early.next_timeout or { 0 } == deadline
-	result := c.process_timeouts(deadline)!
-	assert result.outgoing.len == 1, 'the anti-deadlock timer sent nothing'
-	probe := result.outgoing[0].bytes
+	assert early.next_timeout or { 0 } == postponed
+
+	// With nothing in flight and no Handshake keys, the anti-deadlock
+	// probe must be an Initial datagram of at least 1200 bytes (RFC 9002 §6.2.2.1).
+	due := c.process_timeouts(postponed)!
+	assert due.outgoing.len == 1, 'the anti-deadlock timer sent nothing'
+	assert c.loss_detection.pto_count == 1
+	probe := due.outgoing[0].bytes
 	assert probe[0] & 0xf0 == 0xc0, 'the anti-deadlock probe is not an Initial packet'
 	assert probe.len >= 1200, 'the Initial probe datagram has ${probe.len} bytes'
 }
