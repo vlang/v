@@ -1,0 +1,20 @@
+vlib/v/checker/tests/option_field_storage_err.vv:7:12: error: cannot take the address of mutable array elements outside unsafe blocks
+    5 | fn main() {
+    6 |     mut items := [Wrapper{}]
+    7 |     _ = &items[0].value
+      |               ~~~
+    8 |     fixed := [Wrapper{}]!
+    9 |     _ = &fixed[0].value
+vlib/v/checker/tests/option_field_storage_err.vv:9:7: error: cannot reference fixed array `fixed` outside `unsafe` blocks as it is supposed to be stored on stack
+    7 |     _ = &items[0].value
+    8 |     fixed := [Wrapper{}]!
+    9 |     _ = &fixed[0].value
+      |          ~~~~~
+   10 |     mut entries := {'x': Wrapper{}}
+   11 |     _ = &entries['x'].value
+vlib/v/checker/tests/option_field_storage_err.vv:11:14: error: cannot take the address of map values outside `unsafe`
+    9 |     _ = &fixed[0].value
+   10 |     mut entries := {'x': Wrapper{}}
+   11 |     _ = &entries['x'].value
+      |                 ~~~~~
+   12 | }

@@ -1,0 +1,12 @@
+struct Wrapper {
+	value ?u8
+}
+
+fn main() {
+	mut items := [Wrapper{}]
+	_ = &items[0].value
+	fixed := [Wrapper{}]!
+	_ = &fixed[0].value
+	mut entries := {'x': Wrapper{}}
+	_ = &entries['x'].value
+}

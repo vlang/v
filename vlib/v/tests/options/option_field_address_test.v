@@ -35,3 +35,11 @@ fn test_option_field_pointer_follows_assignments() {
 	token.letter = none
 	assert *field == none
 }
+
+fn test_option_field_in_array_of_pointers() {
+	mut tokens := [&Token{}]
+	field := &tokens[0].letter
+	tokens << &Token{}
+	set_letter(field)
+	assert tokens[0].letter? == `é`
+}

@@ -4496,6 +4496,7 @@ because the pointer is always present. Writing through `*field` requires `unsafe
 A parameter of type `&?rune` requires storage for the whole option. The expression
 `&token.letter?` addresses the unwrapped rune and has type `&rune`.
 Take the address before a check such as `if token.letter != none` narrows the field to a rune.
+The usual restrictions on references to array elements and map values also apply to their fields.
 
 ```v
 struct Foo {}

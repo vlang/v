@@ -4952,9 +4952,22 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.check_ownership_addressed_string_range(id, child_id)
 		}
 	}
+	// An option field inside an array element borrows the element's storage.
+	// Stop at a pointer, whose target is independent of the array.
+	mut storage_id := child_id
+	if node.op == .amp && child_type is OptionType {
+		storage_id = tc.unwrap_paren_expr_id(child_id)
+		for tc.a.node(storage_id).kind == .selector && tc.a.node(storage_id).children_count > 0 {
+			base_id := tc.a.child(tc.a.node(storage_id), 0)
+			if unalias_type(tc.resolve_type(base_id)) is Pointer {
+				break
+			}
+			storage_id = tc.unwrap_paren_expr_id(base_id)
+		}
+	}
 	if node.op == .amp && tc.node_source_starts_with(id, '&') && tc.unsafe_depth == 0
 		&& !tc.expr_is_inside_unsafe_block(id) && !tc.node_is_c_source(id) {
-		if fixed_array_id := tc.fixed_array_reference_ident(child_id) {
+		if fixed_array_id := tc.fixed_array_reference_ident(storage_id) {
 			if tc.fixed_array_reference_has_static_storage(fixed_array_id) {
 				// Fixed-array globals and constants have static storage, so pointers to their
 				// elements do not escape a stack allocation.
@@ -5066,6 +5079,9 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'should not create object instance on the heap to simply access a member', id, node.pos)
 			return
 		}
+	}
+	if storage_id != child_id && tc.a.node(storage_id).kind == .index {
+		address_child = *tc.a.node(storage_id)
 	}
 	if node.op == .amp && address_child.kind == .index && address_child.children_count > 0 {
 		base_id := tc.a.child(&address_child, 0)
