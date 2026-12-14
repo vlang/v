@@ -13,15 +13,17 @@ fn fifo_path() string {
 // connect_client retries until the server endpoint exists (the server thread
 // may not have created it yet when the client starts).
 fn connect_client(path string) !&os.Fifo {
-	deadline := time.ticks() + 5000
+	timer := time.new_stopwatch()
+	mut delay := time.millisecond
 	for {
 		if mut c := os.fifo_client(path) {
 			return c
 		} else {
-			if time.ticks() > deadline {
+			if timer.elapsed() >= 5 * time.second {
 				return error('client: timed out waiting for server')
 			}
-			time.sleep(10 * time.millisecond)
+			time.sleep(delay)
+			delay = 10 * time.millisecond
 		}
 	}
 	return error('unreachable')
