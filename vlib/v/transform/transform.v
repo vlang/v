@@ -17170,6 +17170,7 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 		return expanded
 	}
 	mut new_children := []flat.NodeId{cap: int(node.children_count)}
+	mut index_lhs_pending_end := 0
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
 		if i % 2 == 0 {
@@ -17190,6 +17191,9 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 				t.transform_lvalue(child_id)
 			}
 		} else {
+			if node.kind == .index_assign && node.children_count == 2 {
+				index_lhs_pending_end = t.pending_stmts.len
+			}
 			lhs_id := t.a.child(&node, i - 1)
 			lhs := t.a.nodes[int(lhs_id)]
 			if lhs.kind == .ident && lhs.value_text() == '_' {
@@ -17329,7 +17333,24 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 				|| (t.tc.autofree_enabled() && t.borrowed_projection_clone_required(rhs_id, lhs_type_name))
 				|| t.autofree_call_returns_fresh_owned(rhs_id)) {
 			mut result := []flat.NodeId{}
-			t.drain_pending(mut result)
+			mut storage := new_children[0]
+			if implicit_mut_sum {
+				storage = t.make_prefix(.mul, storage)
+				t.set_node_typ(int(storage), sum_storage)
+			}
+			preserve_index_order := node.kind == .index_assign && t.tc.autofree_enabled()
+			mut lvalue := storage
+			if preserve_index_order {
+				// RHS lowering can hoist statements (for example a value branch).
+				// Run destination evaluation before those as well as the RHS value.
+				rhs_pending := t.pending_stmts[index_lhs_pending_end..].clone()
+				t.pending_stmts.trim(index_lhs_pending_end)
+				lvalue = t.stabilize_autofree_index_destination(storage)
+				t.drain_pending(mut result)
+				result << rhs_pending
+			} else {
+				t.drain_pending(mut result)
+			}
 			tmp_name := t.new_temp('drop_assign')
 			tmp_type := lhs_type.source_type_id()
 			mut tmp_value := new_children[1]
@@ -17361,13 +17382,10 @@ fn (mut t Transformer) transform_assign_stmt(id flat.NodeId, node flat.Node) []f
 				}
 			}
 			result << t.make_decl_assign_typed(tmp_name, tmp_value, tmp_type)
-			mut storage := new_children[0]
-			if implicit_mut_sum {
-				storage = t.make_prefix(.mul, storage)
-				t.set_node_typ(int(storage), sum_storage)
+			if !preserve_index_order {
+				lvalue = t.stabilize_transformed_lvalue_for_reuse(storage)
+				t.drain_pending(mut result)
 			}
-			lvalue := t.stabilize_transformed_lvalue_for_reuse(storage)
-			t.drain_pending(mut result)
 			if pointer_sum_replacement {
 				// A borrowed wrapper can name the payload already owned by this slot.
 				// The backend retains that obligation instead of freeing the new value.
@@ -18124,6 +18142,43 @@ fn (t &Transformer) option_payload_assignment_keeps_unwrap(sc SmartcastContext, 
 		&& t.normalize_type_alias(rhs_type) == t.normalize_type_alias(sc.variant_name)
 }
 
+// Save the destination before evaluating the replacement, but not the element
+// address: the RHS can grow the dynamic array and move its backing storage.
+fn (mut t Transformer) stabilize_autofree_index_destination(id flat.NodeId) flat.NodeId {
+	node := t.a.nodes[int(id)]
+	if node.kind != .index || node.children_count != 2 {
+		return t.stabilize_transformed_lvalue_for_reuse(id)
+	}
+	base := t.a.child(&node, 0)
+	mut base_type := t.node_type(base)
+	if base_type == 0 {
+		base_type = t.lvalue_type(base)
+	}
+	shape := flat.source_type_shape(t.normalize_type_alias(base_type))
+	mut saved_base := base
+	if shape.has(.pointer) {
+		// Even a pointer local can be reassigned by the RHS.
+		saved_base = t.spill_transformed_lvalue_component(base, 'drop_lvalue_base')
+	} else if shape.has(.array_type) && t.a.nodes[int(base)].kind != .ident {
+		// Retain the array descriptor's identity, not a shallow copy of its data.
+		stable_base := t.stabilize_transformed_lvalue_for_reuse(base)
+		ptr_type := flat.source_type_composition_one(.pointer, base_type)
+		addr := t.make_prefix(.amp, stable_base)
+		t.set_node_typ(int(addr), ptr_type)
+		saved_base = t.spill_transformed_lvalue_component(addr, 'drop_lvalue_base')
+	} else {
+		saved_base = t.stabilize_transformed_lvalue_for_reuse(base)
+	}
+	index := t.a.child(&node, 1)
+	// A stable-looking identifier or selector may still be changed by the RHS.
+	saved_index := if t.is_pure_constant_expr(index) {
+		index
+	} else {
+		t.spill_transformed_lvalue_component(index, 'drop_lvalue_index')
+	}
+	return t.rebuild_transformed_lvalue(node, [saved_base, saved_index])
+}
+
 // stabilize_transformed_lvalue_for_reuse rebuilds an lvalue so evaluating it repeatedly
 // does not repeat side effects. It preserves the lvalue shape instead of copying its value:
 // indexed assignments still reach their normal array/map lowering, while dynamic bases,
@@ -18197,6 +18252,10 @@ fn (mut t Transformer) stabilize_transformed_lvalue_component(id flat.NodeId, pr
 	if t.is_stable_expr_for_reuse(id) {
 		return id
 	}
+	return t.spill_transformed_lvalue_component(id, prefix)
+}
+
+fn (mut t Transformer) spill_transformed_lvalue_component(id flat.NodeId, prefix string) flat.NodeId {
 	tmp_name := t.new_temp(prefix)
 	typ_source_id_3 := t.node_type(id)
 

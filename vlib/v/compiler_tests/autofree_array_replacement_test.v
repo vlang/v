@@ -109,6 +109,45 @@ fn base_evaluated_once() {
  assert calls.calls == 1
  assert row.cols[0].name == 'new'
 }
+fn ordered_index(mut calls Counter) int {
+ assert calls.calls == 0
+ calls.calls++
+ return 0
+}
+fn ordered_replacement(mut calls Counter) Col {
+ assert calls.calls == 1
+ calls.calls++
+ return Col{name: 'ordered'.clone()}
+}
+fn replacement_order() {
+ mut cols := [Col{name: 'old'.clone()}, Col{name: 'other'.clone()}]
+ mut calls := Counter{}
+ cols[ordered_index(mut calls)] = ordered_replacement(mut calls)
+ assert calls.calls == 2
+ assert cols[0].name == 'ordered'
+ assert cols[1].name == 'other'
+
+ mut index := Counter{}
+ cols[index.calls] = replacement(mut index)
+ assert index.calls == 1
+ assert cols[0].name == 'new'
+ assert cols[1].name == 'other'
+
+ mut branch_calls := Counter{}
+ cols[ordered_index(mut branch_calls)] = if branch_calls.calls == 1 {
+  ordered_replacement(mut branch_calls)
+ } else {
+  Col{name: 'wrong order'.clone()}
+ }
+ assert branch_calls.calls == 2
+ assert cols[0].name == 'ordered'
+
+ mut row := Row{cols: [Col{name: 'old'.clone()}]}
+ mut base_calls := Counter{}
+ get_row(mut row, mut base_calls).cols[0] = ordered_replacement(mut base_calls)
+ assert base_calls.calls == 2
+ assert row.cols[0].name == 'ordered'
+}
 fn assoc_update() {
  mut cols := [Col{name: 'aa'.clone()}, Col{name: 'bbb'.clone()}]
  for i in 0 .. cols.len {
@@ -271,6 +310,7 @@ fn main() {
  fixed()
  evaluated_once()
  base_evaluated_once()
+ replacement_order()
  manual()
  eprintln('BEGIN assoc')
  assoc_update()
