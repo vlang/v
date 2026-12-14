@@ -3847,37 +3847,46 @@ fn test_initial_ack_postpones_queued_probe() {
 	assert probe.len >= 1200, 'the Initial probe datagram has ${probe.len} bytes'
 }
 
-// With Handshake keys the anti-deadlock probe is a Handshake packet, and the
-// Handshake ACK of that probe validates the address and resets the PTO
-// backoff (RFC 9002 §6.2.2.1 and Appendix A.7).
-fn test_anti_deadlock_probe_is_handshake_packet_and_its_ack_resets_backoff() {
+// RFC 9002 Appendix A.11: dropping Initial keys resets the loss detection
+// timer, so the anti-deadlock PTO counts from the discard. An ACK-only first
+// Handshake packet is not in flight and resets nothing itself, but it is the
+// packet that discards the Initial keys (RFC 9001 §4.9.1).
+fn test_handshake_probe_after_initial_key_discard() {
 	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
 	}
 	anti_deadlock_test_ack(mut c, .initial)
 	c.handshake_keys_client = c.initial_keys_client
-	c.initial_keys_discarded = true
+	c.build_handshake_packet([]u8{len: 32}, false, u64(5000))!
+	assert c.initial_keys_discarded, 'the first Handshake packet kept the Initial keys'
 	deadline := c.compute_next_timeout() or {
 		assert false, 'no timer is armed before the server validated the address'
 		return
 	}
+	want := 5000 + u64(c.loss_detection.rtt.pto_period())
+	assert deadline == want, 'the anti-deadlock timer counts from ${deadline - u64(c.loss_detection.rtt.pto_period())}, not from the key discard at 5000'
+
+	// Only a Handshake ACK validates the address and resets the backoff
+	// (RFC 9002 §6.2.2.1 and Appendix A.7).
 	result := c.process_timeouts(deadline)!
 	assert result.outgoing.len == 1, 'the anti-deadlock timer sent no Handshake probe'
 	assert result.outgoing[0].bytes[0] & 0xf0 == 0xe0, 'the anti-deadlock probe is not a Handshake packet'
 	assert c.loss_detection.pto_count == 1
 	// An Initial ACK of the same packet number is not a Handshake ACK.
-	anti_deadlock_test_ack(mut c, .initial)
+	pn := c.last_sent_pn(.handshake)
+	resend_test_ack(mut c, .initial, pn, pn, deadline + 1)
 	still := c.unvalidated_probe_space() or {
 		assert false, 'an Initial ACK validated the address'
 		return
 	}
 	assert still == .handshake
-	anti_deadlock_test_ack(mut c, .handshake)
+	assert c.loss_detection.pto_count == 1
+	resend_test_ack(mut c, .handshake, pn, pn, deadline + 2)
 	assert c.unvalidated_probe_space() == none, 'a Handshake ACK did not end the anti-deadlock timer'
 	assert c.loss_detection.pto_count == 0, 'the Handshake ACK that validated the address did not reset the PTO backoff'
 	// A repeat of that ACK covers nothing still in flight; validation stays.
-	anti_deadlock_test_ack(mut c, .handshake)
+	resend_test_ack(mut c, .handshake, pn, pn, deadline + 3)
 	assert c.unvalidated_probe_space() == none, 'a repeated Handshake ACK undid the address validation'
 }
 
@@ -3935,27 +3944,6 @@ fn test_initial_key_discard_and_handshake_ack_supersede_queued_probes() {
 	assert cancelled.next_timeout == none
 	assert c.loss_detection.timer_set_at == reset
 	assert c.loss_detection.pto_count == 0
-}
-
-// RFC 9002 Appendix A.11: dropping Initial keys resets the loss detection
-// timer, so the anti-deadlock PTO counts from the discard. An ACK-only first
-// Handshake packet is not in flight and resets nothing itself, but it is the
-// packet that discards the Initial keys (RFC 9001 §4.9.1).
-fn test_initial_key_discard_restarts_anti_deadlock_timer() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	anti_deadlock_test_ack(mut c, .initial)
-	c.handshake_keys_client = c.initial_keys_client
-	c.build_handshake_packet([]u8{len: 32}, false, u64(5000))!
-	assert c.initial_keys_discarded, 'the first Handshake packet kept the Initial keys'
-	deadline := c.compute_next_timeout() or {
-		assert false, 'no timer is armed before the server validated the address'
-		return
-	}
-	want := 5000 + u64(c.loss_detection.rtt.pto_period())
-	assert deadline == want, 'the anti-deadlock timer counts from ${deadline - u64(c.loss_detection.rtt.pto_period())}, not from the key discard at 5000'
 }
 
 fn test_initial_acks_preserve_backoff_and_prune_received_ranges() {
