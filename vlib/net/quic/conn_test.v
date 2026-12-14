@@ -3433,6 +3433,37 @@ fn test_stream_probe_ack_cancels_queued_backoff() {
 	assert c.state == .established
 }
 
+// STOP_SENDING replaces outstanding stream data with RESET_STREAM. The
+// old data deadline must not trigger an early probe of the reset.
+fn test_stop_sending_supersedes_queued_stream_probe() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	id := c.open_stream(true)!
+	c.write_stream(id, conn_client_message, false)!
+	sent := c.poll(none, now)!
+	assert sent.outgoing.len == 1
+	original := sent.next_timeout or { panic('missing stream PTO') }
+	assert original > now
+
+	stop := encode_stop_sending_frame(id, 7)!
+	reply := cid_test_send(mut c, stop, now + (original - now) / 2)!
+	reset := ['RESET ${id} 7 ${conn_client_message.len}']
+	assert event_test_frames(mut c, .application_data, reply)! == reset
+	deadline := reply.next_timeout or { panic('missing reset PTO') }
+	assert deadline > original
+
+	stale := c.process_timeouts(original)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout == reply.next_timeout
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert event_test_frames(mut c, .application_data, due)! == reset
+	assert c.loss_detection.pto_count == 1
+}
+
 // stream_test_read makes `window` due for a raise.
 fn stream_test_read(mut window ReceiveWindow) ! {
 	window.note_received(window.advertised)!
