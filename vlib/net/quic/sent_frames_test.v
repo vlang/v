@@ -120,8 +120,8 @@ fn test_equal_lost_frames_are_queued_once() {
 	s.record(1, [sent_frames_test_frame('same'), sent_frames_test_frame('other')])
 	s.record_test_frame(2, sent_frames_test_frame('same'))
 	s.record_test_frame(3, sent_frames_test_frame('same'))
-	lost := [sent_frames_test_info(1), sent_frames_test_info(2)]!
-	s.on_lost(lost[..])
+	lost := [sent_frames_test_info(1), sent_frames_test_info(2)]
+	s.on_lost(lost)
 	s.lose_test_packet(3)
 	assert sent_frames_test_texts(s.take_lost()) == ['same', 'other']
 }
