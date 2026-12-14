@@ -128,6 +128,14 @@ fn roundtrip_byte_pattern(data []u8) []u8 {
 	return decompress(compressed) or { panic(err) }
 }
 
+fn roundtrip_byte_pattern_sizes(input []u8, sizes []int, start int, stride int) [][]u8 {
+	mut results := [][]u8{}
+	for i := start; i < sizes.len; i += stride {
+		results << roundtrip_byte_pattern(input[..sizes[i]])
+	}
+	return results
+}
+
 fn check_byte_pattern_roundtrips(sizes []int, multiplier int, bias int) ! {
 	// Each size uses a prefix of the same pattern.
 	input := roundtrip_test_byte_pattern(arrays.max(sizes)!, multiplier, bias)
@@ -142,18 +150,18 @@ fn check_byte_pattern_roundtrips(sizes []int, multiplier int, bias int) ! {
 		unsafe { decoded.free() }
 		return
 	}
-	// Limit concurrent codec buffers and check results in input order.
-	for batch in arrays.chunk(sizes, 4) {
-		mut jobs := []thread []u8{cap: batch.len}
-		for size in batch {
-			jobs << spawn roundtrip_byte_pattern(input[..size])
-		}
-		for i, decoded in jobs.wait() {
-			size := batch[i]
-			assert decoded == input[..size], 'size ${size}'
-			// The decoder returns an independent buffer.
-			unsafe { decoded.free() }
-		}
+	// Spread adjacent sizes across workers so one slow case cannot stall the next batch.
+	workers := if sizes.len < 4 { sizes.len } else { 4 }
+	mut jobs := []thread [][]u8{cap: workers}
+	for i in 0 .. workers {
+		jobs << spawn roundtrip_byte_pattern_sizes(input, sizes, i, workers)
+	}
+	results := jobs.wait()
+	for i, size in sizes {
+		decoded := results[i % workers][i / workers]
+		assert decoded == input[..size], 'size ${size}'
+		// The decoder returns an independent buffer.
+		unsafe { decoded.free() }
 	}
 }
 
@@ -294,13 +302,14 @@ fn test_static_and_custom_dictionary_matches() {
 	static_word_offset := brotli_dictionary_offsets[static_word_len - 4]
 	static_word := brotli_dictionary_data[static_word_offset..static_word_offset + static_word_len]
 	static_data := transform_dictionary_word(static_word, 0)!
-	static_compressed := compress(static_data, quality: 5, window_size: 16)!
-	assert static_compressed.len < static_data.len
-	assert decompress(static_compressed)! == static_data
+	static_job := spawn compress(static_data, quality: 5, window_size: 16)
 
 	dictionary := 'custom dictionary match '.repeat(8).bytes()
 	custom_data := 'custom dictionary match '.repeat(2).bytes()
 	custom_compressed := compress(custom_data, dictionary: dictionary, quality: 5, window_size: 16)!
+	static_compressed := static_job.wait()!
+	assert static_compressed.len < static_data.len
+	assert decompress(static_compressed)! == static_data
 	assert custom_compressed.len < custom_data.len
 	assert decompress(custom_compressed, dictionary: dictionary)! == custom_data
 }
