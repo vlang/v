@@ -9,11 +9,12 @@ fn run_exec_helpers_probe(args []string) {
 	match args[0] {
 		'stream-output' {
 			unbuffer_stdout()
+			delay := 10 * time.millisecond
 			// Exercise a wait for the first byte and a wait for the rest of a line.
-			time.sleep(100 * time.millisecond)
+			time.sleep(delay)
 			println('first')
 			print('sec')
-			time.sleep(100 * time.millisecond)
+			time.sleep(delay)
 			println('ond')
 			println('')
 			print('last')
