@@ -18,7 +18,7 @@ const handshake_test_cert_pem = '-----BEGIN CERTIFICATE-----\nMIIEOTCCAyECFG64Q2
 const handshake_test_key_pem = '-----BEGIN RSA PRIVATE KEY-----\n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\n-----END RSA PRIVATE KEY-----\n'
 
 const handshake_test_cert_der = handshake_test_pem_to_der(handshake_test_cert_pem)
-const handshake_test_cert_framed = build_fake_certificate([]u8{}, []u8{})!
+const handshake_test_certificate = parse_test_message(build_fake_certificate([]u8{}, []u8{})!, .certificate)!
 const handshake_server_random = []u8{len: 32, init: 0x22}
 const handshake_versions_ext = encode_extension(ext_supported_versions, [
 	u8(tls_version_1_3 >> 8),
@@ -27,6 +27,23 @@ const handshake_versions_ext = encode_extension(ext_supported_versions, [
 // Each server ALPN selection contains one two-byte protocol name.
 const handshake_h3_ext = encode_extension(ext_alpn, [u8(0), 3, 2, u8(`h`), u8(`3`)])!
 const handshake_h2_ext = encode_extension(ext_alpn, [u8(0), 3, 2, u8(`h`), u8(`2`)])!
+
+// Keep the parsed message paired with the exact bytes used for the transcript.
+struct HandshakeFixture {
+	message HandshakeMessage
+	framed  []u8
+}
+
+fn parse_test_message(framed []u8, expected HandshakeType) !HandshakeFixture {
+	message, consumed := parse_handshake_message(framed)!
+	if message.typ != expected || consumed != framed.len {
+		return error('expected exactly one ${expected} message')
+	}
+	return HandshakeFixture{
+		message: message
+		framed:  framed
+	}
+}
 
 fn handshake_test_pem_to_der(pem string) []u8 {
 	body :=
@@ -195,14 +212,19 @@ fn build_fake_certificate_verify(algorithm u16, signature []u8) ![]u8 {
 // Client-only tests need a valid public key share but no server private key.
 const handshake_test_server_hello = make_test_server_hello()!
 
-fn make_test_server_hello() ![]u8 {
+fn make_test_server_hello() !HandshakeFixture {
 	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
 	defer {
 		server_pub.free()
 		server_priv.free()
 	}
-	return build_fake_server_hello(handshake_server_random, server_pub.uncompressed_bytes()!,
-		cipher_suite_tls_aes_128_gcm_sha256)
+	return server_hello_for_key(server_pub)
+}
+
+fn server_hello_for_key(server_pub ecdsa.PublicKey) !HandshakeFixture {
+	framed := build_fake_server_hello(handshake_server_random, server_pub.uncompressed_bytes()!,
+		cipher_suite_tls_aes_128_gcm_sha256)!
+	return parse_test_message(framed, .server_hello)
 }
 
 // Only the Finished exchange needs the server's independent key schedule.
@@ -244,8 +266,7 @@ fn drive_to_wait_encrypted_extensions(client_random []u8) !&Tls13ClientHandshake
 	return h
 }
 
-fn start_with_server_hello(client_random []u8, server_hello_framed []u8) !(&Tls13ClientHandshake, []u8) {
-	server_hello_msg, _ := parse_handshake_message(server_hello_framed)!
+fn start_with_server_hello(client_random []u8, hello HandshakeFixture) !(&Tls13ClientHandshake, []u8) {
 	mut h, client_hello := Tls13ClientHandshake.start(ClientHandshakeParams{
 		random:               client_random
 		server_name:          'example.com'
@@ -256,7 +277,7 @@ fn start_with_server_hello(client_random []u8, server_hello_framed []u8) !(&Tls1
 		alpn_protocols:       ['h3']
 	})!
 
-	h.process_server_hello(server_hello_msg, server_hello_framed) or {
+	h.process_server_hello(hello.message, hello.framed) or {
 		h.free()
 		return err
 	}
@@ -285,8 +306,8 @@ fn process_test_extensions(mut h Tls13ClientHandshake, server_initial_scid []u8)
 
 // Tests continuing past the self-signed certificate install their own chain.
 fn check_test_certificate_rejection(mut h Tls13ClientHandshake) ! {
-	cert_msg, _ := parse_handshake_message(handshake_test_cert_framed)!
-	h.process_certificate_or_request(cert_msg, handshake_test_cert_framed) or {
+	cert := handshake_test_certificate
+	h.process_certificate_or_request(cert.message, cert.framed) or {
 		assert err.msg().contains('verification failed')
 		assert err.code() == int(tls_alert_to_quic_error(.bad_certificate))
 		return
@@ -523,8 +544,7 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 		server_pub.free()
 		server_priv.free()
 	}
-	server_hello := build_fake_server_hello(handshake_server_random, server_pub.uncompressed_bytes()!,
-		cipher_suite_tls_aes_128_gcm_sha256)!
+	server_hello := server_hello_for_key(server_pub)!
 	mut h, client_hello := start_with_server_hello(client_random_11, server_hello)!
 	defer {
 		h.free()
@@ -551,7 +571,7 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	h.process_certificate_verify(cv_msg, cv_framed)!
 	assert h.state() == .wait_finished
 
-	server_secrets := derive_test_server_secrets(server_priv, client_hello, server_hello)!
+	server_secrets := derive_test_server_secrets(server_priv, client_hello, server_hello.framed)!
 	cv_transcript_hash := h.transcript_hash()
 	server_verify_data := compute_finished_verify_data(server_secrets.server_secret, cv_transcript_hash)!
 	// Exercise rejection at the actual CertificateVerify checkpoint before
