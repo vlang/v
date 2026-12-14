@@ -152,16 +152,18 @@ fn test_stream_reassembler_supports_streams_larger_than_the_buffering_limit() {
 fn test_stream_reassembler_rejects_too_many_pending_fragments() {
 	mut r := new_stream_reassembler()
 	fragment := [u8(0x42)]
-	mut last_err_seen := false
-	for i in 0 .. max_stream_pending_fragments + 10 {
-		offset := u64(2 + i * 2)
-		r.add(offset, fragment) or {
-			assert err.msg().contains('too many out-of-order fragments')
-			last_err_seen = true
-			break
-		}
+	limit := max_stream_pending_fragments
+	for i in 0 .. limit {
+		r.add(u64(2 + i * 2), fragment)!
 	}
-	assert last_err_seen
+	assert r.pending.len == limit
+	r.add(u64(2 + limit * 2), [u8(0x43)]) or {
+		assert err.msg().contains('too many out-of-order fragments')
+		assert r.pending.len == limit
+		assert r.pending.all(it.data == fragment)
+		return
+	}
+	assert false, 'expected the first fragment beyond the limit to be rejected'
 }
 
 fn test_stream_reassembler_note_final_size_basic_and_is_finished() {
