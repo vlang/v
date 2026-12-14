@@ -585,6 +585,8 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 	}
 	if deadline := c.idle_timeout_deadline() {
 		if now >= deadline {
+			// Idle expiry is silent and bypasses drain_pending_close.
+			c.pending_close = none
 			c.state = .closed
 			result.events << QuicEvent{
 				kind:   .connection_closed

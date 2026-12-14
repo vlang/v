@@ -742,6 +742,37 @@ fn check_pending_close_race(level LongPacketType) ! {
 	check_close_event(result, 7, 'peer shutdown')!
 }
 
+// Idle expiry takes precedence over a local close queued since the last poll.
+fn test_idle_timeout_discards_pending_close() {
+	mut c, _ := dial(DialParams{
+		server_name:          'example.com'
+		ca_bundle_pem:        conn_test_cert_pem
+		alpn_protocols:       ['h3']
+		transport_parameters: QuicTransportParameters{
+			max_idle_timeout: 500
+		}
+	}, u64(0))!
+	defer {
+		c.handshake.free()
+	}
+	deadline := u64(500 * time.millisecond)
+	before := c.poll(none, deadline - 1)!
+	assert c.state() == .handshaking
+	assert before.next_timeout or { 0 } == deadline
+	c.close(99, 'local shutdown')
+	assert c.pending_close != none
+
+	expired := c.process_timeouts(deadline)!
+	assert c.state() == .closed
+	assert expired.outgoing.len == 0
+	assert expired.next_timeout == none
+	assert expired.events.len == 1
+	assert expired.events[0].kind == .connection_closed
+	assert expired.events[0].reason == 'idle timeout'
+	assert expired.events[0].error_code == none
+	assert c.pending_close == none
+}
+
 fn test_process_timeouts_sends_pending_close_once() {
 	mut c, client_keys, _, now := early_close_connection(.initial)!
 	defer {
