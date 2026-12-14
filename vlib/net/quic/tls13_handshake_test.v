@@ -518,12 +518,13 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 // process_server_hello/process_encrypted_extensions fixes already in this
 // file, just for a third message type.
 fn test_process_certificate_verify_rejects_unoffered_algorithm() {
-	client_random := []u8{len: 32, init: 0x99}
-	mut h := drive_to_wait_certificate(client_random)!
-	defer {
-		h.free()
-	}
+	mut h := encrypted_extensions_fixture()
+	process_test_extensions(mut h)!
 	install_test_certificate(mut h)!
+	defer {
+		// The fixture borrows the suite's key and owns only this chain.
+		h.verified_chain.free()
+	}
 
 	// rsa_pkcs1_sha256 (0x0401) -- a real SignatureScheme, just not one v1
 	// offers in signature_algorithms (only ecdsa_secp256r1_sha256/
@@ -654,15 +655,16 @@ fn test_process_certificate_or_request_rejects_client_auth_and_invalid_server_ce
 }
 
 fn test_process_finished_rejects_bad_verify_data() {
-	client_random := []u8{len: 32, init: 0x77}
-	mut h := drive_to_wait_certificate(client_random)!
-	defer {
-		h.free()
-	}
-	// The full handshake test covers the transition through CertificateVerify.
-	// Here only the negotiated handshake secrets and transcript are needed.
+	mut h := encrypted_extensions_fixture()
+	// The full handshake test covers ECDHE. Use a fixed shared secret here
+	// and corrupt exactly one bit of the expected server Finished.
+	shared_secret := []u8{len: 32, init: 0x77}
+	h.handshake_secrets = derive_handshake_secrets(derive_early_secret()!, shared_secret, h.transcript_hash())!
+	process_test_extensions(mut h)!
 	h.state = .wait_finished
-	check_bad_finished(mut h, []u8{len: 32, init: 0xff})!
+	mut verify_data := compute_finished_verify_data(h.handshake_secrets.server_secret, h.transcript_hash())!
+	verify_data[0] ^= 1
+	check_bad_finished(mut h, verify_data)!
 }
 
 fn check_bad_finished(mut h Tls13ClientHandshake, bad_verify_data []u8) ! {
