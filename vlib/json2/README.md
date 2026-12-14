@@ -224,6 +224,9 @@ maps and maps held in `Any`, and to compact, pretty, and appended output.
 
 #### decode[T]
 
+For standard JSON, `decode`, `decode_standard` and `decode_reuse` require one top-level value.
+Only whitespace may follow it. For example, `null` is valid and `null]` returns a syntax error.
+
 `decode_standard[T](text, options)` decodes standard JSON without generating a JSON5
 decoder for `T`. Use it for HTTP APIs, protocol messages and other standard JSON input
 to reduce generated code. It keeps the same lenient defaults and `strict: true` type
@@ -317,6 +320,15 @@ json2.decode[Person]('{"name": "Bob", "age": 20, "birthday": "2022-03-11 13:54:2
 json2.decode[Person]('{"name": "Bob", "age": "20", "birthday": 1647006865}')!
 json2.decode[Person]('{"name": "Bob", "age": "20", "birthday": "1647006865"}}')!
 ```
+
+#### Raw JSON fields
+
+A `string` or `?string` field marked `@[raw]` holds a complete JSON value. The encoder writes
+nonempty text verbatim, without validation or escaping. For example, use `'"hello"'` for a JSON
+string and `'{"n":1}'` for an object. Use an ordinary string field for untrusted plain text.
+
+An empty V string encodes as `""`. An absent optional field follows the usual omission rules.
+Add `@[json_null]` to write an absent field as `null`.
 
 #### raw decode
 

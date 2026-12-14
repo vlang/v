@@ -9,6 +9,10 @@ See [Named pipes](fifo.md) for client/server FIFO endpoints.
 On Windows, `os.data_dir()` uses `%LocalAppData%` for user-specific
 application data.
 
+On macOS, `os.Signal` uses Darwin's signal numbers, including for handlers registered
+with `os.signal_opt` and values passed back to a handler. The unsupported `.stkflt`,
+`.poll`, and `.pwr` members have negative values; registering them returns an error.
+
 `os.user_os()` returns `wasm32_emscripten` when compiled for Emscripten.
 
 On Windows, `os.environ()` walks UTF-16 environment entries without losing non-ASCII names or
@@ -156,9 +160,12 @@ paths and reports Win32 error codes. Timestamps must use positive `FILETIME` tic
 
 On Windows, `os.stat()` reports pre-1970 file and directory timestamps as negative Unix
 timestamps, including when the path reaches the target through a symbolic link.
+For regular files, Windows `os.lstat()` reads the hard link count from the file handle.
 
 On Windows, `os.rm()` clears a file's read-only attribute for deletion while preserving
-its other attributes. If removal fails, it attempts to restore the original attributes
+its other attributes. It rejects long paths ending in reserved device names such as
+`NUL.txt` unless the caller explicitly uses a device or extended path prefix.
+If removal fails, it attempts to restore the original attributes
 and reports the removal error. `os.rmdir()` and `os.rmdir_all()` also remove read-only
 directories on Windows, and leave the attributes as they were when the removal fails.
 `os.rmdir_all()` continues after deletion errors and
@@ -309,13 +316,22 @@ if st := os.stat(path) {
 platform may use for that condition. Checking the error is also what avoids the extra
 `os.exists()` call that would otherwise be a time-of-check/time-of-use race.
 
+`os.rename(src, dst)` uses the exact destination path and replaces an existing file,
+including on Windows. It supersedes `os.replace_file`. Renaming a file onto a directory
+fails. On POSIX a directory can replace an empty directory. Use `os.mv(src, dst)` to move
+a file into a directory or across volumes. On Windows a cross-volume rename returns
+`ERROR_NOT_SAME_DEVICE` (17), which `os.is_exist` also recognizes as `EEXIST`.
+
+In default builds, `os.rename` and `os.rename_dir` include the system error description in
+`err.msg()`. Use `err.code()` or the predicates above to classify the failure across locales.
+
 On POSIX systems, the `os.*` functions report a C `errno` value. On Windows, the functions
 built on the C runtime (for example `os.stat`, `os.rm`, `os.read_file`, `os.open`,
-`os.create`, `os.write_file`, `os.chdir`, `os.truncate` and `os.rename`) report a C `errno`
+`os.create`, `os.write_file`, `os.chdir` and `os.truncate`) report a C `errno`
 value too, while the ones built on the Win32 API (`os.mkdir`, `os.rmdir`, `os.ls`,
-`os.symlink` and `os.link`) report a Win32 error code. The `os.error_code_*` constants
-hold one of these codes for a condition, so prefer the predicates over comparing
-`err.code()` with them.
+`os.symlink`, `os.link` and `os.rename`) report a Win32 error code. The
+`os.error_code_*` constants hold one of these codes for a condition, so prefer the
+predicates over comparing `err.code()` with them.
 
 `os.utime`, `os.symlink` and `os.link` preserve the Windows API's error code when they fail,
 so duplicate targets and missing paths can be classified with these predicates.
@@ -458,13 +474,13 @@ raw `syscall0..syscall6` entries, and kernel errnos normalized to the Linux numb
 `-syscalls` uses the same layer in a libc-linked build. This covers the file and environment
 core: `open_file`, `open`, `create`, the standard files in `stdin`/`stdout`/`stderr`,
 `File.read/2` and the write/read/seek surface of `os.File`, `write_file`, `read_file`,
-`read_bytes`, `write_bytes`, `rename`, `truncate`, `mkdir`, `ls`, `rm`, `rmdir`, `chmod`,
-`stat`, `lstat`, `exists`, `is_file`, `is_dir`, `is_executable`, `is_writable`, `getwd`,
-`chdir`, `executable`, `getpid`, `getppid`, `uname`, `getenv`, and `environ`, plus the
-process calls `fork`, `execve` and `wait4`. Error strings come from an in-module errno table
-instead of `strerror(3)`, `last_error` reads the runtime's errno, and `sleep_ms` and the
-`os.fd_*` calls go through syscalls as well. On illumos, `wait4` follows its libc: it is
-emulated with `waitid` and fills only the approximate times in `rusage`.
+`read_bytes`, `write_bytes`, `rename`, `truncate`, `mkdir`, `ls`, `rm`,
+`rmdir`, `chmod`, `stat`, `lstat`, `exists`, `is_file`, `is_dir`, `is_executable`,
+`is_writable`, `getwd`, `chdir`, `executable`, `getpid`, `getppid`, `uname`, `getenv`, and
+`environ`, plus the process calls `fork`, `execve` and `wait4`. Error strings come from an
+in-module errno table instead of `strerror(3)`, `last_error` reads the runtime's errno, and
+`sleep_ms` and the `os.fd_*` calls go through syscalls as well. On illumos, `wait4` follows its
+libc: it is emulated with `waitid` and fills only the approximate times in `rusage`.
 New files created by `create`, `write_file`, or `write_bytes` use mode `0666`, filtered by the
 process umask. Writing an existing file preserves its permission bits.
 

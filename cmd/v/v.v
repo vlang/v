@@ -12,6 +12,7 @@ import v.util
 
 const v_version = '0.5.3'
 const external_commands = [
+	'api',
 	'ast',
 	'bin2v',
 	'bug',
@@ -484,7 +485,7 @@ fn run_uncached_optional_compiler(vexe string, compiler_source string, name stri
 		eprintln('> ${tool_cache_disable_env} is set, building `${name}` in `${stage_dir}`')
 	}
 	mut build_args := compiler_build_args.clone()
-	build_args << ['-o', binary, compiler_source]
+	build_args << ['-d', 'v_cached_tool', '-o', binary, compiler_source]
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
 	build.set_environment(tool_build_environment(true))
@@ -692,7 +693,7 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	defer { remove_tool_stage_dir(stage_dir) }
 	binary := os.join_path(stage_dir, '${tool_name}${tool_exe_suffix()}')
 	mut build_args := compiler_build_args.clone()
-	build_args << ['-o', binary, tool_source]
+	build_args << ['-d', 'v_cached_tool', '-o', binary, tool_source]
 	mut environment := os.environ()
 	// The prefix already includes VFLAGS. Keep the original environment for the tool,
 	// but do not prepend the flags twice or retry its build with another compiler.
