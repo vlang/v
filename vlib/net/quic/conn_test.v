@@ -3717,6 +3717,41 @@ fn test_anti_deadlock_probe_is_handshake_packet_and_its_ack_resets_backoff() {
 	assert c.unvalidated_probe_space() == none, 'a repeated Handshake ACK undid the address validation'
 }
 
+// The first Handshake ACK discards the Initial keys while the ClientHello
+// is still outstanding. Its old callback must not trigger a Handshake PING.
+fn test_initial_key_discard_supersedes_queued_probe() {
+	mut c, initial := dial(DialParams{
+		server_name:          'example.com'
+		ca_bundle_pem:        conn_test_cert_pem
+		alpn_protocols:       ['h3']
+		transport_parameters: QuicTransportParameters{}
+	}, u64(0))!
+	defer {
+		c.handshake.free()
+	}
+	original := c.compute_next_timeout() or { panic('missing Initial PTO') }
+	server := conn_test_start_server(mut c, initial, QuicTransportParameters{}, original / 2)!
+	assert c.initial_keys_discarded
+	assert c.loss_detection.initial.sent_packets.len == 0
+	assert c.congestion_control.bytes_in_flight == 0
+	deadline := c.compute_next_timeout() or { panic('missing Handshake PTO') }
+	assert deadline > original
+
+	stale := c.process_timeouts(original)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout or { 0 } == deadline
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert due.outgoing.len == 1
+	assert c.loss_detection.pto_count == 1
+	header, _ := parse_long_header(due.outgoing[0].bytes)!
+	assert header.typ == .handshake
+	keys := derive_packet_protection_keys(server.secrets.client_secret)!
+	frames := resend_test_frames(due.outgoing[0], keys)!
+	assert frames.any(it is PingFrame)
+}
+
 // RFC 9002 Appendix A.11: dropping Initial keys resets the loss detection
 // timer, so the anti-deadlock PTO counts from the discard. An ACK-only first
 // Handshake packet is not in flight and resets nothing itself, but it is the
