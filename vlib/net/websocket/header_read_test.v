@@ -184,14 +184,21 @@ fn test_header_reads_propagate_eof_and_timeouts_in_each_field() ! {
 		1, 2], [u8(0x82), 0xfe, 0, 126, 1, 2], [u8(0x82), 0xff, 0, 0, 0, 0, 0, 1, 0, 0, 1, 2]] {
 		for close_sender in [false, true] {
 			mut client, mut sender := header_test_pair(partial.len > 1 && partial[1] & 0x80 != 0)!
-			client.conn.set_read_timeout(100 * time.millisecond)
-			assert sender.write(partial)! == partial.len
+			written := sender.write(partial)!
+			assert written == partial.len
 			if close_sender {
 				sender.close()!
+			} else {
+				// Start the short timeout only once the partial header is readable.
+				client.conn.wait_for_read()!
+				client.conn.set_read_timeout(10 * time.millisecond)
 			}
 			mut failed := false
 			mut error_code := 0
 			client.parse_frame_header() or {
+				if close_sender {
+					assert err is io.Eof
+				}
 				error_code = err.code()
 				failed = true
 			}
