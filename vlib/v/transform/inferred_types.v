@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_syntax }
 import v.types
 
 // inferred_type_id reports whether an interned spelling holds a `typeof(expr)`
@@ -14,14 +14,14 @@ fn inferred_type_id(typ_id u32) bool {
 // annotation components; other spellings are returned unchanged.
 fn (t &Transformer) resolve_inferred_type_id(typ_id u32) u32 {
 	if !inferred_type_id(typ_id) { return typ_id }
-	syntax := flat.source_type_syntax(typ_id)
+	syntax := source_type_syntax(typ_id)
 	mut result := syntax.inferred_parts()[0]
 	mut stopped := false
 	mut changed := false
 	for i, annotation in syntax.inferred_annotations() {
 		mut replacement := annotation
 		if !stopped {
-			expression_id := flat.NodeId(syntax.inferred_expr_ids()[i])
+			expression_id := NodeId(syntax.inferred_expr_ids()[i])
 			if !t.valid_node_id(expression_id) {
 				stopped = true
 			} else {
@@ -48,13 +48,13 @@ fn (t &Transformer) resolve_inferred_type_id(typ_id u32) u32 {
 // Resolve them while transform owns the same lexical locals as that expression,
 // before recording a concrete callback signature or generic specialization.
 fn (t &Transformer) resolve_inferred_type_text(typ string) string {
-	return flat.source_type_name(t.resolve_inferred_type_id(flat.source_type_id(typ)))
+	return source_type_name(t.resolve_inferred_type_id(source_type_id(typ)))
 }
 
 // resolve_fn_literal_inferred_return_type resolves the `typeof(expr)` parts of a
 // function literal's return type with its parameters bound, since they shadow
 // enclosing locals of the same name. Other return types are returned unchanged.
-fn (t &Transformer) resolve_fn_literal_inferred_return_type(ret_type u32, params []flat.Node) u32 {
+fn (t &Transformer) resolve_fn_literal_inferred_return_type(ret_type u32, params []Node) u32 {
 	if !inferred_type_id(ret_type) { return ret_type }
 	mut writer := unsafe { &Transformer(voidptr(t)) }
 	mut shadowed := []string{}
@@ -86,7 +86,7 @@ fn (t &Transformer) resolve_fn_literal_inferred_return_type(ret_type u32, params
 // such as `typeof(identity(value))` names the callee's open `T`; outside generic
 // code the checker has already checked the expression in its lexical scope and
 // inferred those arguments, so its type is used instead.
-fn (t &Transformer) inferred_witness_type(expression_id flat.NodeId) u32 {
+fn (t &Transformer) inferred_witness_type(expression_id NodeId) u32 {
 	resolved := t.resolve_expr_type(expression_id)
 	if resolved !in [u32(0), flat.source_type_unknown, flat.source_type_void]
 		&& !t.generic_arg_is_unresolved(resolved) {
@@ -102,7 +102,7 @@ fn (t &Transformer) inferred_witness_type(expression_id flat.NodeId) u32 {
 		// the checker's cached entry for it; later lookups read that record.
 		recorded := t.a.nodes[int(expression_id)].typ
 		if recorded !in [u32(0), flat.source_type_unknown, flat.source_type_void,
-			flat.source_type_id('array'), flat.source_type_id('map')]
+			source_type_id('array'), source_type_id('map')]
 			&& !t.generic_arg_is_unresolved(recorded) {
 			return recorded
 		}

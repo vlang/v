@@ -1,14 +1,14 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
 const propagation_return_value = '__v3_propagation_return'
 
 // ArrayIndexInfo stores array index info metadata used by transform.
 struct ArrayIndexInfo {
-	base_id        flat.NodeId
-	index_id       flat.NodeId
+	base_id        NodeId
+	index_id       NodeId
 	base_type      u32
 	value_type     u32
 	optional_type  u32
@@ -17,26 +17,26 @@ struct ArrayIndexInfo {
 }
 
 struct StringSliceInfo {
-	base_id  flat.NodeId
-	start_id flat.NodeId
-	end_id   flat.NodeId
+	base_id  NodeId
+	start_id NodeId
+	end_id   NodeId
 	has_end  bool
 }
 
 struct ChannelReceiveInfo {
-	channel_id  flat.NodeId
+	channel_id  NodeId
 	value_type  u32
 	needs_deref bool
 }
 
 struct MultiReturnTailValues {
-	values      []flat.NodeId
+	values      []NodeId
 	start_index int
 }
 
 struct NestedOptionalPart {
-	expr    flat.NodeId
-	stmts   []flat.NodeId
+	expr    NodeId
+	stmts   []NodeId
 	changed bool
 }
 
@@ -44,7 +44,7 @@ struct NestedOptionalPart {
 struct EnumFromInfo {
 	enum_type     u32
 	fields        []string
-	arg_id        flat.NodeId
+	arg_id        NodeId
 	integer_input bool
 	flag_enum     bool
 	is_result     bool
@@ -63,7 +63,7 @@ fn (t &Transformer) enum_from_members(info EnumFromInfo) []EnumValueMeta {
 	return fallback
 }
 
-fn (mut t Transformer) enum_from_member_value(info EnumFromInfo, member EnumValueMeta) flat.NodeId {
+fn (mut t Transformer) enum_from_member_value(info EnumFromInfo, member EnumValueMeta) NodeId {
 	if member.value_from_c || (t.is_flag_enum_type(info.enum_type) && t.flag_enum_has_backing_type(info.enum_type)) {
 		return t.add_typed_value(.enum_val, '${info.enum_type_text()}.${member.name}', info.enum_type)
 	}
@@ -98,7 +98,7 @@ fn (t &Transformer) optional_base_type(typ_id u32) u32 {
 }
 
 // array_index_info supports array index info handling for Transformer.
-fn (mut t Transformer) array_index_info(index_id flat.NodeId) ?ArrayIndexInfo {
+fn (mut t Transformer) array_index_info(index_id NodeId) ?ArrayIndexInfo {
 	if int(index_id) < 0 { return none }
 	expr := t.node_value(index_id)
 	if expr.kind != .index || expr.children_count < 2 || expr.value == 'range' { return none }
@@ -106,7 +106,7 @@ fn (mut t Transformer) array_index_info(index_id flat.NodeId) ?ArrayIndexInfo {
 	return t.array_index_info_from_parts(base_id, index_expr_id)
 }
 
-fn (mut t Transformer) array_get_call_info(call_id flat.NodeId) ?ArrayIndexInfo {
+fn (mut t Transformer) array_get_call_info(call_id NodeId) ?ArrayIndexInfo {
 	if int(call_id) < 0 { return none }
 	call := t.node_value(call_id)
 	if call.kind != .call || call.children_count < 2 { return none }
@@ -118,7 +118,7 @@ fn (mut t Transformer) array_get_call_info(call_id flat.NodeId) ?ArrayIndexInfo 
 	return t.array_index_info_from_parts(t.a.child(fn_node, 0), t.a.child(&call, 1))
 }
 
-fn (mut t Transformer) array_index_info_from_parts(base_id flat.NodeId, index_expr_id flat.NodeId) ?ArrayIndexInfo {
+fn (mut t Transformer) array_index_info_from_parts(base_id NodeId, index_expr_id NodeId) ?ArrayIndexInfo {
 	mut base_type := t.resolve_expr_type(base_id)
 	if base_type == 0 || base_type in [flat.source_type_void, flat.source_type_unknown] {
 		base_type = t.array_literal_index_base_type(base_id)
@@ -137,7 +137,7 @@ fn (mut t Transformer) array_index_info_from_parts(base_id flat.NodeId, index_ex
 	if t.is_optional_type_name(base_type) {
 		optional_type = t.qualify_optional_type(base_type)
 		inner_type_source_id := t.optional_base_type(optional_type)
-		inner_type_shape := flat.source_type_shape(inner_type_source_id)
+		inner_type_shape := source_type_shape(inner_type_source_id)
 		if inner_type_shape.has(.array_type) {
 			base_type = inner_type_source_id
 			base_optional = true
@@ -178,7 +178,7 @@ fn (mut t Transformer) array_index_info_from_parts(base_id flat.NodeId, index_ex
 	}
 }
 
-fn (mut t Transformer) array_literal_index_base_type(base_id flat.NodeId) u32 {
+fn (mut t Transformer) array_literal_index_base_type(base_id NodeId) u32 {
 	base := t.checked_node(base_id) or { return 0 }
 	if base.kind != .array_literal { return 0 }
 	elem_type := if base.children_count > 0 {
@@ -197,13 +197,13 @@ fn (mut t Transformer) array_literal_index_base_type(base_id flat.NodeId) u32 {
 	return array_of(elem_type)
 }
 
-fn (mut t Transformer) array_index_len_expr(info ArrayIndexInfo, base_expr flat.NodeId) flat.NodeId {
+fn (mut t Transformer) array_index_len_expr(info ArrayIndexInfo, base_expr NodeId) NodeId {
 	if info.is_fixed_array { return t.make_fixed_array_len_expr(info.base_type) }
 	return t.make_selector(base_expr, 'len', flat.source_type_int)
 }
 
 // is_array_index_or_expr reports whether is array index or expr applies in transform.
-fn (mut t Transformer) is_array_index_or_expr(node flat.Node) bool {
+fn (mut t Transformer) is_array_index_or_expr(node Node) bool {
 	if node.kind != .or_expr || node.children_count < 2 { return false }
 	source_id := t.a.child(&node, 0)
 	if _ := t.array_index_info(source_id) { return true }
@@ -211,7 +211,7 @@ fn (mut t Transformer) is_array_index_or_expr(node flat.Node) bool {
 	return false
 }
 
-fn (mut t Transformer) string_slice_info(index_id flat.NodeId) ?StringSliceInfo {
+fn (mut t Transformer) string_slice_info(index_id NodeId) ?StringSliceInfo {
 	if int(index_id) < 0 { return none }
 	expr := t.node_value(index_id)
 	if expr.kind != .index || expr.children_count < 2 || expr.value != 'range' { return none }
@@ -227,13 +227,13 @@ fn (mut t Transformer) string_slice_info(index_id flat.NodeId) ?StringSliceInfo 
 	}
 }
 
-fn (mut t Transformer) is_string_slice_or_expr(node flat.Node) bool {
+fn (mut t Transformer) is_string_slice_or_expr(node Node) bool {
 	if node.kind != .or_expr || node.children_count < 2 { return false }
 	_ := t.string_slice_info(t.a.child(&node, 0)) or { return false }
 	return true
 }
 
-fn (mut t Transformer) channel_receive_info(expr_id flat.NodeId) ?ChannelReceiveInfo {
+fn (mut t Transformer) channel_receive_info(expr_id NodeId) ?ChannelReceiveInfo {
 	if int(expr_id) < 0 { return none }
 	expr := t.node_value(expr_id)
 	if expr.kind in [.paren, .expr_stmt] && expr.children_count > 0 {
@@ -312,13 +312,13 @@ fn (mut t Transformer) channel_receive_info(expr_id flat.NodeId) ?ChannelReceive
 	}
 }
 
-fn (t &Transformer) channel_receive_selector_source_type(channel_id flat.NodeId) ?u32 {
+fn (t &Transformer) channel_receive_selector_source_type(channel_id NodeId) ?u32 {
 	if int(channel_id) < 0 { return none }
 	node := t.node_value(channel_id)
 	if node.kind != .selector { return none }
 	for candidate in [t.resolve_selector_type(node), t.selector_field_type(node)] {
 		clean := t.trimmed_type_id(t.normalize_type_alias(candidate))
-		shape := flat.source_type_shape(clean)
+		shape := source_type_shape(clean)
 		if shape.has(.channel_type) { return clean }
 		if shape.has(.pointer) {
 			base := t.trim_pointer_type(clean)
@@ -328,7 +328,7 @@ fn (t &Transformer) channel_receive_selector_source_type(channel_id flat.NodeId)
 	return none
 }
 
-fn (mut t Transformer) channel_receive_source_needs_deref(channel_id flat.NodeId) bool {
+fn (mut t Transformer) channel_receive_source_needs_deref(channel_id NodeId) bool {
 	if int(channel_id) < 0 { return false }
 	if !isnil(t.tc) {
 		raw_type := t.tc.resolve_type(channel_id)
@@ -343,13 +343,13 @@ fn (mut t Transformer) channel_receive_source_needs_deref(channel_id flat.NodeId
 	return is_pointer_type(source_type)
 }
 
-fn (mut t Transformer) is_channel_receive_or_expr(node flat.Node) bool {
+fn (mut t Transformer) is_channel_receive_or_expr(node Node) bool {
 	if node.kind != .or_expr || node.children_count < 2 { return false }
 	_ := t.channel_receive_or_info(node) or { return false }
 	return true
 }
 
-fn (mut t Transformer) channel_receive_or_info(node flat.Node) ?ChannelReceiveInfo {
+fn (mut t Transformer) channel_receive_or_info(node Node) ?ChannelReceiveInfo {
 	if node.kind != .or_expr || node.children_count < 1 { return none }
 	source_id := t.a.child(&node, 0)
 	if info := t.channel_receive_info(source_id) { return info }
@@ -379,7 +379,7 @@ fn (mut t Transformer) channel_receive_or_info(node flat.Node) ?ChannelReceiveIn
 	}
 }
 
-fn (mut t Transformer) transform_channel_receive_or_expr(id flat.NodeId, node flat.Node) flat.NodeId {
+fn (mut t Transformer) transform_channel_receive_or_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	body_id := t.a.child(&node, 1)
 	info := t.channel_receive_or_info(node) or { return id }
@@ -388,7 +388,7 @@ fn (mut t Transformer) transform_channel_receive_or_expr(id flat.NodeId, node fl
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
 	channel_expr := t.transform_expr(info.channel_id)
-	mut prelude := []flat.NodeId{}
+	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	prelude << t.make_decl_assign_typed(val_name, t.zero_value_for_type(info.value_type),
 		info.value_type)
@@ -397,15 +397,15 @@ fn (mut t Transformer) transform_channel_receive_or_expr(id flat.NodeId, node fl
 	if info.needs_deref {
 		channel_source = t.make_prefix(.mul, channel_source)
 	}
-	channel_cast := t.make_cast(flat.source_type_id('&sync.Channel'), channel_source, flat.source_type_id('&sync.Channel'))
-	prelude << t.make_decl_assign_typed(channel_name, channel_cast, flat.source_type_id('&sync.Channel'))
+	channel_cast := t.make_cast(source_type_id('&sync.Channel'), channel_source, source_type_id('&sync.Channel'))
+	prelude << t.make_decl_assign_typed(channel_name, channel_cast, source_type_id('&sync.Channel'))
 	pop_call := t.make_call_typed('sync__Channel__pop', [t.make_ident(channel_name),
 		t.make_prefix(.amp, t.make_ident(val_name))], flat.source_type_bool)
 	prelude << t.make_decl_assign_typed(ok_name, pop_call, flat.source_type_bool)
 	t.mark_fn_used('sync__Channel__closed_error')
 	err_expr := t.make_call_typed('sync__Channel__closed_error', [
 		t.make_ident(channel_name),
-	], flat.source_type_id('IError'))
+	], source_type_id('IError'))
 	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
 		info.value_type, node.value, err_expr))
 	t.pending_stmts = outer_pending
@@ -415,7 +415,7 @@ fn (mut t Transformer) transform_channel_receive_or_expr(id flat.NodeId, node fl
 	return t.make_ident(val_name)
 }
 
-fn (mut t Transformer) transform_string_slice_or_expr(id flat.NodeId, node flat.Node) flat.NodeId {
+fn (mut t Transformer) transform_string_slice_or_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	expr_id, body_id := t.operands(&node)
 	info := t.string_slice_info(expr_id) or { return id }
@@ -435,7 +435,7 @@ fn (mut t Transformer) transform_string_slice_or_expr(id flat.NodeId, node flat.
 	} else {
 		t.make_selector(base_expr, 'len', flat.source_type_int)
 	}
-	mut prelude := []flat.NodeId{}
+	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	prelude << t.make_decl_assign_typed(start_name, start_expr, flat.source_type_int)
 	prelude << t.make_decl_assign_typed(end_name, end_expr, flat.source_type_int)
@@ -457,7 +457,7 @@ fn (mut t Transformer) transform_string_slice_or_expr(id flat.NodeId, node flat.
 }
 
 // transform_array_index_or_expr transforms transform array index or expr data for transform.
-fn (mut t Transformer) transform_array_index_or_expr(id flat.NodeId, node flat.Node) flat.NodeId {
+fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	expr_id, body_id := t.operands(&node)
 	info := t.array_index_info(expr_id) or { t.array_get_call_info(expr_id) or { return id } }
@@ -473,7 +473,7 @@ fn (mut t Transformer) transform_array_index_or_expr(id flat.NodeId, node flat.N
 		base_expr = t.make_selector(t.make_ident(base_opt_name), 'value', info.base_type)
 	}
 	index_expr := t.transform_expr(info.index_id)
-	mut prelude := []flat.NodeId{}
+	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	mut result_type := info.value_type
 	mut wrap_found_value := false
@@ -564,7 +564,7 @@ fn (mut t Transformer) transform_array_index_or_expr(id flat.NodeId, node flat.N
 }
 
 // or_body_is_nil supports or body is nil handling for Transformer.
-fn (t &Transformer) or_body_is_nil(body_id flat.NodeId) bool {
+fn (t &Transformer) or_body_is_nil(body_id NodeId) bool {
 	if int(body_id) < 0 { return false }
 	body := t.node_value(body_id)
 	if body.kind == .nil_literal { return true }
@@ -576,7 +576,7 @@ fn (t &Transformer) or_body_is_nil(body_id flat.NodeId) bool {
 	return stmt.kind == .nil_literal
 }
 
-fn (t &Transformer) or_body_is_none(body_id flat.NodeId) bool {
+fn (t &Transformer) or_body_is_none(body_id NodeId) bool {
 	if int(body_id) < 0 { return false }
 	body := t.node_value(body_id)
 	if body.kind == .none_expr { return true }
@@ -589,7 +589,7 @@ fn (t &Transformer) or_body_is_none(body_id flat.NodeId) bool {
 }
 
 // enum_from_info resolves builtin enum conversions while preserving user methods.
-fn (mut t Transformer) enum_from_info(expr_id flat.NodeId) ?EnumFromInfo {
+fn (mut t Transformer) enum_from_info(expr_id NodeId) ?EnumFromInfo {
 	if int(expr_id) < 0 { return none }
 	expr := t.node_value(expr_id)
 	if expr.kind != .call || expr.children_count < 2 { return none }
@@ -634,14 +634,14 @@ fn (mut t Transformer) enum_from_info(expr_id flat.NodeId) ?EnumFromInfo {
 	}
 }
 
-fn (t &Transformer) enum_from_call_uses_user_method(expr_id flat.NodeId) bool {
+fn (t &Transformer) enum_from_call_uses_user_method(expr_id NodeId) bool {
 	if isnil(t.tc) { return false }
 	resolved := t.tc.resolved_call_name(expr_id) or { return false }
 	return resolved.len > 0 && t.is_known_fn_name(resolved)
 }
 
 // enum_type_from_node converts enum type from node data for transform.
-fn (t &Transformer) enum_type_from_node(id flat.NodeId) ?u32 {
+fn (t &Transformer) enum_type_from_node(id NodeId) ?u32 {
 	if int(id) < 0 { return none }
 	node := t.node_value(id)
 	if node.kind == .ident {
@@ -662,12 +662,12 @@ fn (t &Transformer) enum_type_from_node(id flat.NodeId) ?u32 {
 		base := t.a.child_node(&node, 0)
 		if base.kind == .ident {
 			qname := '${base.value}.${node.value}'
-			if resolved_source_id := t.resolve_import_alias_pattern(flat.source_type_id(qname)) {
+			if resolved_source_id := t.resolve_import_alias_pattern(source_type_id(qname)) {
 				if enum_type_source_id := t.enum_type_from_name(resolved_source_id) {
 					return enum_type_source_id
 				}
 			}
-			if enum_type_source_id := t.enum_type_from_name(flat.source_type_id(qname)) {
+			if enum_type_source_id := t.enum_type_from_name(source_type_id(qname)) {
 				return enum_type_source_id
 			}
 		}
@@ -680,7 +680,7 @@ fn (t &Transformer) enum_type_from_name(name_id u32) ?u32 {
 	mut qname_id := name_id
 	dotted := is_dotted_type(name_id)
 	if !dotted && t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
-		qname_id = qualified_type(flat.source_type_id(t.cur_module), name_id)
+		qname_id = qualified_type(source_type_id(t.cur_module), name_id)
 		if qname_id in t.enum_types { return qname_id }
 	}
 	if !isnil(t.tc) {
@@ -717,14 +717,14 @@ fn (t &Transformer) enum_alias_target(name_id u32) ?u32 {
 }
 
 // is_enum_from_or_expr reports whether is enum from string or expr applies in transform.
-fn (mut t Transformer) is_enum_from_or_expr(node flat.Node) bool {
+fn (mut t Transformer) is_enum_from_or_expr(node Node) bool {
 	if node.kind != .or_expr || node.children_count < 2 { return false }
 	_ := t.enum_from_info(t.a.child(&node, 0)) or { return false }
 	return true
 }
 
 // transform_enum_from_or_expr supports transform_enum_from_or_expr handling.
-fn (mut t Transformer) transform_enum_from_or_expr(id flat.NodeId, node flat.Node) flat.NodeId {
+fn (mut t Transformer) transform_enum_from_or_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	expr_id, body_id := t.operands(&node)
 	info := t.enum_from_info(expr_id) or { return id }
@@ -735,7 +735,7 @@ fn (mut t Transformer) transform_enum_from_or_expr(id flat.NodeId, node flat.Nod
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
 	arg_expr := t.transform_value_operand(info.arg_id)
-	mut prelude := []flat.NodeId{}
+	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	if info.integer_input {
 		typ := flat.source_type_u64
@@ -747,7 +747,7 @@ fn (mut t Transformer) transform_enum_from_or_expr(id flat.NodeId, node flat.Nod
 		info.enum_type)
 
 	failure := if info.is_result {
-		t.make_call_typed('error', [t.make_string_literal('invalid value')], flat.source_type_id('IError'))
+		t.make_call_typed('error', [t.make_string_literal('invalid value')], source_type_id('IError'))
 	} else {
 		flat.empty_node
 	}
@@ -759,7 +759,7 @@ fn (mut t Transformer) transform_enum_from_or_expr(id flat.NodeId, node flat.Nod
 	return t.make_ident(val_name)
 }
 
-fn (mut t Transformer) try_lower_enum_from_call(call_id flat.NodeId, _node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) try_lower_enum_from_call(call_id NodeId, _node Node) ?NodeId {
 	info := t.enum_from_info(call_id) or { return none }
 	members := t.enum_from_members(info)
 	if members.len == 0 { return none }
@@ -774,7 +774,7 @@ fn (mut t Transformer) try_lower_enum_from_call(call_id flat.NodeId, _node flat.
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
 	arg_expr := t.transform_value_operand(info.arg_id)
-	mut prelude := []flat.NodeId{}
+	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	if info.integer_input {
 		typ := flat.source_type_u64
@@ -786,7 +786,7 @@ fn (mut t Transformer) try_lower_enum_from_call(call_id flat.NodeId, _node flat.
 		info.enum_type)
 	prelude << t.make_decl_assign_typed(ok_name, t.make_bool_literal(false), flat.source_type_bool)
 
-	else_block := t.make_block_skip_scope_drops([]flat.NodeId{})
+	else_block := t.make_block_skip_scope_drops([]NodeId{})
 	conversion := t.enum_from_conversion(info, members, arg_name, val_name, ok_name, else_block)
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
@@ -797,7 +797,7 @@ fn (mut t Transformer) try_lower_enum_from_call(call_id flat.NodeId, _node flat.
 		t.pending_stmts << t.make_decl_assign_typed(result_name, t.make_optional_none(optional_type),
 			optional_type)
 		success := t.make_optional_some(t.make_ident(val_name), optional_type)
-		err_expr := t.make_call_typed('error', [t.make_string_literal('invalid value')], flat.source_type_id('IError'))
+		err_expr := t.make_call_typed('error', [t.make_string_literal('invalid value')], source_type_id('IError'))
 		failure := t.make_optional_none_with_err(optional_type, err_expr)
 		t.pending_stmts << t.make_if(t.make_ident(ok_name),
 			t.make_block_skip_scope_drops([t.make_assign(t.make_ident(result_name), success)]),
@@ -810,7 +810,7 @@ fn (mut t Transformer) try_lower_enum_from_call(call_id flat.NodeId, _node flat.
 	start := t.a.children.len
 	t.a.children << ok_field
 	t.a.children << value_field
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .struct_init
 		children_start: start
 		children_count: 2
@@ -819,9 +819,9 @@ fn (mut t Transformer) try_lower_enum_from_call(call_id flat.NodeId, _node flat.
 	})
 }
 
-fn (mut t Transformer) enum_from_conversion(info EnumFromInfo, members []EnumValueMeta, arg_name string, val_name string, ok_name string, fallback flat.NodeId) flat.NodeId {
+fn (mut t Transformer) enum_from_conversion(info EnumFromInfo, members []EnumValueMeta, arg_name string, val_name string, ok_name string, fallback NodeId) NodeId {
 	mut conversion := fallback
-	mut accepted := []flat.NodeId{cap: 2}
+	mut accepted := []NodeId{cap: 2}
 	if ok_name.len > 0 {
 		accepted << t.make_assign(t.make_ident(ok_name), t.make_bool_literal(true))
 	}
@@ -862,11 +862,11 @@ fn (mut t Transformer) enum_from_conversion(info EnumFromInfo, members []EnumVal
 }
 
 // or_expr_types supports or expr types handling for Transformer.
-fn (mut t Transformer) or_expr_types(expr_id flat.NodeId, fallback_type_id u32) (u32, u32) {
+fn (mut t Transformer) or_expr_types(expr_id NodeId, fallback_type_id u32) (u32, u32) {
 	expr_node := if t.valid_node_id(expr_id) {
 		t.a.nodes[int(expr_id)]
 	} else {
-		flat.Node{}
+		Node{}
 	}
 	if expr_node.kind == .ident {
 		raw_type_source_id := t.raw_var_type(expr_node.value)
@@ -1002,10 +1002,10 @@ fn (mut t Transformer) or_expr_types(expr_id flat.NodeId, fallback_type_id u32) 
 		expr_type = flat.source_type_composition_one(kind, fallback_type_id)
 	}
 	if expr_type == transform_identity_option_payload {
-		return flat.source_type_id('?void'), flat.source_type_void
+		return source_type_id('?void'), flat.source_type_void
 	}
 	if fallback_type_id == transform_identity_option_payload {
-		return flat.source_type_id('?void'), flat.source_type_void
+		return source_type_id('?void'), flat.source_type_void
 	}
 	if expr_type == u32(0) || expr_type == transform_identity_option_payload {
 		if fallback_type_id != u32(0) && !t.is_optional_type_name(fallback_type_id) {
@@ -1044,7 +1044,7 @@ fn (mut t Transformer) or_expr_types(expr_id flat.NodeId, fallback_type_id u32) 
 
 fn (t &Transformer) specialized_or_expr_types(expr_type_id u32) (u32, u32) {
 	clean_id := transform_trimmed_type_id(expr_type_id)
-	shape := flat.source_type_shape(clean_id)
+	shape := source_type_shape(clean_id)
 	if !shape.has(.optional) { return clean_id, clean_id }
 	kind := if shape.has(.option_type) {
 		flat.SourceTypeComposition.option
@@ -1065,8 +1065,8 @@ fn (t &Transformer) specialized_or_expr_types(expr_type_id u32) (u32, u32) {
 
 fn (t &Transformer) qualify_specialized_or_expr_value_type(typ_id u32) u32 {
 	clean_id := transform_trimmed_type_id(typ_id)
-	syntax := flat.source_type_syntax(clean_id)
-	shape := flat.source_type_shape(clean_id)
+	syntax := source_type_syntax(clean_id)
+	shape := source_type_shape(clean_id)
 	if syntax.tuple_like() {
 		mut items := []u32{cap: syntax.tuple_components().len}
 		for item in syntax.tuple_components() {
@@ -1094,7 +1094,7 @@ fn (t &Transformer) qualify_specialized_or_expr_value_type(typ_id u32) u32 {
 	return flat.source_type_composition(.generic, parts)
 }
 
-fn (mut t Transformer) thread_wait_or_expr_type(call flat.Node) ?u32 {
+fn (mut t Transformer) thread_wait_or_expr_type(call Node) ?u32 {
 	if call.children_count == 0 { return none }
 	callee := t.a.child_node(&call, 0)
 	if callee.kind != .selector || callee.value != 'wait' || callee.children_count == 0 {
@@ -1109,7 +1109,7 @@ fn (mut t Transformer) thread_wait_or_expr_type(call flat.Node) ?u32 {
 	if t.is_fixed_array_type(clean) {
 		return thread_array_wait_return_type(fixed_array_elem_type(clean))
 	}
-	shape := flat.source_type_shape(clean)
+	shape := source_type_shape(clean)
 	if shape.has(.array_type) {
 		return thread_array_wait_return_type(transform_trimmed_type_id(raw_base(clean)))
 	}
@@ -1183,7 +1183,7 @@ fn (t &Transformer) canonical_or_expr_types(expr_type_id u32) (u32, u32) {
 	return flat.source_type_composition_one(kind, base_id), base_id
 }
 
-fn (t &Transformer) call_declared_return_type_text(id flat.NodeId) ?u32 {
+fn (t &Transformer) call_declared_return_type_text(id NodeId) ?u32 {
 	if isnil(t.tc) { return none }
 	name := t.tc.resolved_call_name(id) or { return none }
 	if ret_source_id := t.tc.fn_ret_type_texts.type_id(name) {
@@ -1204,12 +1204,12 @@ fn (t &Transformer) call_declared_return_type_text(id flat.NodeId) ?u32 {
 }
 
 fn (t &Transformer) or_expr_type_has_main_lock(typ_id u32) bool {
-	return flat.source_type_syntax(typ_id).main_unlocked() != typ_id
+	return source_type_syntax(typ_id).main_unlocked() != typ_id
 		&& !t.ident_is_import_alias('main')
 }
 
 fn (t &Transformer) normalize_or_expr_value_type(typ_id u32) u32 {
-	shape := flat.source_type_shape(typ_id)
+	shape := source_type_shape(typ_id)
 	// Container types must be decomposed before generic applications, which mistake
 	// a `map[K]V` for a `map[K]` generic application and drop the value type (V).
 	if shape.has(.pointer) || shape.has(.array_type) {
@@ -1218,9 +1218,9 @@ fn (t &Transformer) normalize_or_expr_value_type(typ_id u32) u32 {
 		} else {
 			flat.SourceTypeComposition.array
 		}
-		return flat.source_type_composition_one(kind, t.normalize_or_expr_value_type(flat.source_type_syntax(typ_id).raw_base()))
+		return flat.source_type_composition_one(kind, t.normalize_or_expr_value_type(source_type_syntax(typ_id).raw_base()))
 	}
-	syntax := flat.source_type_syntax(typ_id)
+	syntax := source_type_syntax(typ_id)
 	// Resolve sibling components independently before retaining caller provenance.
 	if t.or_expr_type_has_main_lock(typ_id) {
 		if shape.has(.leading_bracket) && syntax.first_bracket_closed() {
@@ -1229,7 +1229,7 @@ fn (t &Transformer) normalize_or_expr_value_type(typ_id u32) u32 {
 		if (shape.has(.function_compact) || shape.has(.function_spaced)) && syntax.function_closed() {
 			mut parts := []u32{cap: syntax.function_params().len + 1}
 			for param in syntax.function_params() {
-				param_syntax := flat.source_type_syntax(param)
+				param_syntax := source_type_syntax(param)
 				param_type := t.normalize_or_expr_value_type(param_syntax.legacy_parameter_type())
 				parts << if param_syntax.parameter_is_mut() {
 					flat.source_type_composition_one(.mutable_parameter, param_type)
@@ -1286,7 +1286,7 @@ fn (t &Transformer) normalize_or_expr_value_type(typ_id u32) u32 {
 fn (t &Transformer) qualify_or_expr_generic_base(base_id u32) u32 {
 	if is_dotted_type(base_id) { return base_id }
 	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
-		local_id := qualified_type(flat.source_type_id(t.cur_module), base_id)
+		local_id := qualified_type(source_type_id(t.cur_module), base_id)
 		if t.type_authority_has(local_id) { return local_id }
 	}
 	if !t.bare_struct_name_is_local_to_current_module(base_id) {
@@ -1296,7 +1296,7 @@ fn (t &Transformer) qualify_or_expr_generic_base(base_id u32) u32 {
 }
 
 // json_decode_or_expr_type returns `!T` for a `json2.decode[T](text)` call.
-fn (t &Transformer) json_decode_or_expr_type(expr_id flat.NodeId, expr_node flat.Node) ?u32 {
+fn (t &Transformer) json_decode_or_expr_type(expr_id NodeId, expr_node Node) ?u32 {
 	if isnil(t.tc) || expr_node.kind != .call { return none }
 	mut is_decode := t.call_name_for_node(expr_id, expr_node) in ['json2.decode', 'x.json2.decode']
 	if name := t.tc.resolved_call_name(expr_id) {
@@ -1341,7 +1341,7 @@ fn (t &Transformer) is_optional_type_name(typ_id u32) bool {
 
 // qualify_optional_type supports qualify optional type handling for Transformer.
 fn (t &Transformer) qualify_optional_type(typ_id u32) u32 {
-	shape := flat.source_type_shape(typ_id)
+	shape := source_type_shape(typ_id)
 	if !shape.has(.optional) { return typ_id }
 	base := raw_base(typ_id)
 	if base == 0 || is_dotted_type(base) { return typ_id }
@@ -1362,7 +1362,7 @@ fn (t &Transformer) qualify_type(name_id u32) u32 {
 	if is_dotted_type(name_id) || name_id == 0 { return name_id }
 	name := name_id
 	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
-		qname_id := qualified_type(flat.source_type_id(t.cur_module), name_id)
+		qname_id := qualified_type(source_type_id(t.cur_module), name_id)
 		qname := qname_id
 		if t.sum_types.contains(qname) || qname in t.structs || qname in t.enum_types
 			|| (!isnil(t.tc) && (t.tc.type_aliases.contains(qname_id) || qname_id in t.tc.interface_names)) {
@@ -1380,7 +1380,7 @@ fn (t &Transformer) qualify_type(name_id u32) u32 {
 }
 
 // make_decl_assign_typed builds make decl assign typed data for transform.
-fn (mut t Transformer) make_decl_assign_typed(name string, rhs flat.NodeId, typ_id u32) flat.NodeId {
+fn (mut t Transformer) make_decl_assign_typed(name string, rhs NodeId, typ_id u32) NodeId {
 	decl := t.make_decl_assign(name, rhs)
 	if typ_id != u32(0) {
 		t.set_node_typ(int(decl), typ_id)
@@ -1398,7 +1398,7 @@ fn (mut t Transformer) make_decl_assign_typed(name string, rhs flat.NodeId, typ_
 
 // make_stack_value_decl_assign_typed creates an internal value staging local that must not
 // itself inherit `@[heap]`. The source binding that consumes it performs the single heap copy.
-fn (mut t Transformer) make_stack_value_decl_assign_typed(name string, rhs flat.NodeId, typ_id u32) flat.NodeId {
+fn (mut t Transformer) make_stack_value_decl_assign_typed(name string, rhs NodeId, typ_id u32) NodeId {
 	decl := t.make_decl_assign_typed(name, rhs, typ_id)
 	t.a.nodes[int(decl)].value = stack_value_decl_marker
 	return decl
@@ -1406,7 +1406,7 @@ fn (mut t Transformer) make_stack_value_decl_assign_typed(name string, rhs flat.
 
 // make_staging_value_decl reserves a temporary assigned by every continuing branch.
 // Preserve its typed initializer for other backends; C needs only zeroed storage.
-fn (mut t Transformer) make_staging_value_decl(name string, typ_id u32) flat.NodeId {
+fn (mut t Transformer) make_staging_value_decl(name string, typ_id u32) NodeId {
 	// Sum storage has no active variant until a branch assigns it. Constructing the
 	// first variant here would evaluate field defaults before the branch runs.
 	zero := if t.is_sum_type_name(typ_id) {
@@ -1420,7 +1420,7 @@ fn (mut t Transformer) make_staging_value_decl(name string, typ_id u32) flat.Nod
 }
 
 // zero_value_for_type supports zero value for type handling for Transformer.
-fn (mut t Transformer) zero_value_for_type(typ_id u32) flat.NodeId {
+fn (mut t Transformer) zero_value_for_type(typ_id u32) NodeId {
 	mut clean := typ_id
 	if is_pointer_type(clean) || clean == flat.source_type_voidptr {
 		return t.a.add(.nil_literal)
@@ -1428,13 +1428,13 @@ fn (mut t Transformer) zero_value_for_type(typ_id u32) flat.NodeId {
 	if has_shape(clean, .optional) && raw_base(clean) != 0 {
 		return t.make_optional_none(clean)
 	}
-	is_generic_app := flat.source_type_syntax(clean).generic_app_valid()
+	is_generic_app := source_type_syntax(clean).generic_app_valid()
 	if expanded_source_id := t.expand_generic_type_alias(clean) {
 		clean = t.normalize_type_alias(expanded_source_id)
 	} else if !is_generic_app {
 		clean = t.normalize_type_alias(clean)
 	}
-	shape := flat.source_type_shape(clean)
+	shape := source_type_shape(clean)
 	if shape.has(.function_compact) || shape.has(.function_spaced) || flat.source_type_query(clean).has(.fn_ptr_prefix) {
 		return t.make_cast(clean, t.make_int_literal(0), clean)
 	}
@@ -1480,12 +1480,12 @@ fn (mut t Transformer) zero_value_for_type(typ_id u32) flat.NodeId {
 }
 
 // make_panic_stmt builds make panic stmt data for transform.
-fn (mut t Transformer) make_panic_stmt(message string) flat.NodeId {
+fn (mut t Transformer) make_panic_stmt(message string) NodeId {
 	call := t.make_call('panic', [t.make_string_literal(message)])
 	return t.make_expr_stmt(call)
 }
 
-fn (mut t Transformer) make_panic_expr_stmt_at(message flat.NodeId, source_id flat.NodeId) flat.NodeId {
+fn (mut t Transformer) make_panic_expr_stmt_at(message NodeId, source_id NodeId) NodeId {
 	call := t.make_call('panic', [message])
 	if t.valid_node_id(source_id) {
 		t.a.nodes[int(call)].pos = t.a.nodes[int(source_id)].pos
@@ -1493,7 +1493,7 @@ fn (mut t Transformer) make_panic_expr_stmt_at(message flat.NodeId, source_id fl
 	return t.make_expr_stmt(call)
 }
 
-fn (mut t Transformer) make_propagation_panic_stmts(mode string, err_expr flat.NodeId, source_id flat.NodeId) []flat.NodeId {
+fn (mut t Transformer) make_propagation_panic_stmts(mode string, err_expr NodeId, source_id NodeId) []NodeId {
 	if !t.valid_node_id(err_expr) {
 		kind := if mode == '?' { 'option' } else { 'result' }
 		message := t.make_string_literal('${kind} not set ()')
@@ -1517,11 +1517,11 @@ fn (mut t Transformer) make_propagation_panic_stmts(mode string, err_expr flat.N
 }
 
 // make_none_return_stmt builds make none return stmt data for transform.
-fn (mut t Transformer) make_none_return_stmt() flat.NodeId {
+fn (mut t Transformer) make_none_return_stmt() NodeId {
 	return t.make_return(t.a.add(.none_expr), t.cur_fn_ret_type)
 }
 
-fn (mut t Transformer) make_none_return_stmt_with_err_expr(err_expr flat.NodeId) flat.NodeId {
+fn (mut t Transformer) make_none_return_stmt_with_err_expr(err_expr NodeId) NodeId {
 	if !has_shape(t.normalize_type_alias(t.cur_fn_ret_type), .result_type) {
 		ret := t.make_none_return_stmt()
 		// The generated `none` returns before the surrounding initializer finishes.
@@ -1535,20 +1535,20 @@ fn (mut t Transformer) make_none_return_stmt_with_err_expr(err_expr flat.NodeId)
 		t.cur_fn_ret_type)
 }
 
-fn (mut t Transformer) make_or_else_block(mode string, stmts []flat.NodeId) flat.NodeId {
+fn (mut t Transformer) make_or_else_block(mode string, stmts []NodeId) NodeId {
 	// `!` and `?` lower to a branch the source never wrote, so it has no checker scope.
 	if mode == '!' || mode == '?' { return t.make_block_skip_scope_drops(stmts) }
 	return t.make_block(stmts)
 }
 
 // lower_or_expr_to_temp converts lower or expr to temp data for transform.
-fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) flat.NodeId {
+fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	expr_id, body_id := t.operands(&node)
 	expr_node := if t.valid_node_id(expr_id) {
 		t.a.nodes[int(expr_id)]
 	} else {
-		flat.Node{}
+		Node{}
 	}
 	fallback_type := (if decl_type_is_usable(node.typ) && !t.generic_arg_is_unresolved(node.typ) {
 		node.typ
@@ -1570,7 +1570,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 		t.transform_expr(expr_id)
 	}
 	new_expr = t.optional_source_value_expr(expr_id, new_expr, expr_type_source_id)
-	mut prelude := []flat.NodeId{}
+	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	mut new_expr_type := t.node_type(new_expr)
 	// A smartcast unwrap access (`x.value`) is typed with its payload. Resolving it
@@ -1688,7 +1688,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 	} else {
 		payload
 	}
-	mut then_stmts := []flat.NodeId{}
+	mut then_stmts := []NodeId{}
 	t.drain_pending(mut then_stmts)
 	if !isnil(t.tc) {
 		if field_types := t.multi_return_types_for_expr(expr_id, 0) {
@@ -1722,7 +1722,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 fn (t &Transformer) qualify_or_storage_type(typ_id u32) u32 {
 	clean_id := transform_trimmed_type_id(typ_id)
 	if clean_id == 0 { return clean_id }
-	shape := flat.source_type_shape(clean_id)
+	shape := source_type_shape(clean_id)
 	if shape.has(.mutable_type) || shape.has(.shared_type) || shape.has(.atomic_type)
 		|| shape.has(.variadic) || shape.has(.array_type) || shape.has(.optional) || shape.has(.pointer) {
 		kind := if shape.has(.mutable_type) {
@@ -1742,7 +1742,7 @@ fn (t &Transformer) qualify_or_storage_type(typ_id u32) u32 {
 		} else {
 			flat.SourceTypeComposition.pointer
 		}
-		return flat.source_type_composition_one(kind, t.qualify_or_storage_type(flat.source_type_syntax(clean_id).raw_base()))
+		return flat.source_type_composition_one(kind, t.qualify_or_storage_type(source_type_syntax(clean_id).raw_base()))
 	}
 	if shape.has(.map_type) {
 		key_type, value_type := t.map_type_parts(clean_id)
@@ -1750,7 +1750,7 @@ fn (t &Transformer) qualify_or_storage_type(typ_id u32) u32 {
 			return map_of(t.qualify_or_storage_type(key_type), t.qualify_or_storage_type(value_type))
 		}
 	}
-	syntax := flat.source_type_syntax(clean_id)
+	syntax := source_type_syntax(clean_id)
 	if syntax.closing_bracket() && syntax.generic_app_valid() {
 		mut parts := []u32{cap: syntax.generic_app_args().len + 1}
 		base := syntax.generic_app_base()
@@ -1765,13 +1765,13 @@ fn (t &Transformer) qualify_or_storage_type(typ_id u32) u32 {
 	return clean_id
 }
 
-fn (mut t Transformer) preserve_or_expr_for_codegen(id flat.NodeId, node flat.Node) flat.NodeId {
+fn (mut t Transformer) preserve_or_expr_for_codegen(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	expr_id, body_id := t.operands(&node)
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
 	new_expr := t.transform_expr(expr_id)
-	mut prelude := []flat.NodeId{}
+	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
@@ -1786,7 +1786,7 @@ fn (mut t Transformer) preserve_or_expr_for_codegen(id flat.NodeId, node flat.No
 	return t.rebuild_expr(node, .or_expr, node.typ, start, 2)
 }
 
-fn (mut t Transformer) transform_or_body_for_codegen(body_id flat.NodeId) flat.NodeId {
+fn (mut t Transformer) transform_or_body_for_codegen(body_id NodeId) NodeId {
 	heaped_state := t.save_heaped_local_state()
 	defer { t.restore_heaped_local_state(heaped_state) }
 	body := t.checked_node(body_id) or { return body_id }
@@ -1796,7 +1796,7 @@ fn (mut t Transformer) transform_or_body_for_codegen(body_id flat.NodeId) flat.N
 	return t.make_block([t.make_expr_stmt(new_expr)])
 }
 
-fn (mut t Transformer) transform_nested_optional_or_expr(expr_id flat.NodeId, or_node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) transform_nested_optional_or_expr(expr_id NodeId, or_node Node) ?NodeId {
 	if !t.valid_node_id(expr_id) || or_node.children_count < 2 { return none }
 	result_type_source_id := t.nested_optional_value_type(expr_id, or_node.typ)
 
@@ -1810,14 +1810,14 @@ fn (mut t Transformer) transform_nested_optional_or_expr(expr_id flat.NodeId, or
 		t.pending_stmts = outer_pending
 		return none
 	}
-	mut stmts := []flat.NodeId{}
+	mut stmts := []NodeId{}
 	stmts << t.make_decl_assign_typed(result_name, t.zero_value_for_type(result_type_source_id), result_type_source_id)
 	stmts << t.make_decl_assign_typed(ok_name, t.make_bool_literal(true), flat.source_type_bool)
 	for stmt in part.stmts {
 		stmts << stmt
 	}
 	value := t.transform_expr_for_type(part.expr, result_type_source_id)
-	mut final_stmts := []flat.NodeId{}
+	mut final_stmts := []NodeId{}
 	t.drain_pending(mut final_stmts)
 	final_stmts << t.make_assign(t.make_ident(result_name), value)
 	stmts << t.make_guarded_nested_optional_step(ok_name, final_stmts)
@@ -1826,7 +1826,7 @@ fn (mut t Transformer) transform_nested_optional_or_expr(expr_id flat.NodeId, or
 	return t.make_ident(result_name)
 }
 
-fn (mut t Transformer) lower_nested_optional_expr_part(expr_id flat.NodeId, or_node flat.Node, result_name string, result_type_id u32, ok_name string) NestedOptionalPart {
+fn (mut t Transformer) lower_nested_optional_expr_part(expr_id NodeId, or_node Node, result_name string, result_type_id u32, ok_name string) NestedOptionalPart {
 	if !t.valid_node_id(expr_id) {
 		return NestedOptionalPart{
 			expr: expr_id
@@ -1849,7 +1849,7 @@ fn (mut t Transformer) lower_nested_optional_expr_part(expr_id flat.NodeId, or_n
 				rhs_part, ok_name)
 		}
 		mut lhs_part := lhs_part0
-		mut stmts := []flat.NodeId{}
+		mut stmts := []NodeId{}
 		for stmt in lhs_part.stmts {
 			stmts << stmt
 		}
@@ -1898,7 +1898,7 @@ fn (mut t Transformer) lower_nested_optional_expr_part(expr_id flat.NodeId, or_n
 	}
 }
 
-fn (mut t Transformer) lower_nested_optional_logical_infix_part(expr flat.Node, expr_id flat.NodeId, lhs_id flat.NodeId, lhs_part0 NestedOptionalPart, rhs_part NestedOptionalPart, ok_name string) NestedOptionalPart {
+fn (mut t Transformer) lower_nested_optional_logical_infix_part(expr Node, expr_id NodeId, lhs_id NodeId, lhs_part0 NestedOptionalPart, rhs_part NestedOptionalPart, ok_name string) NestedOptionalPart {
 	logic_type0_source_id := t.nested_optional_value_type(expr_id, expr.typ)
 	logic_type := (if logic_type0_source_id != 0 {
 		logic_type0_source_id
@@ -1906,7 +1906,7 @@ fn (mut t Transformer) lower_nested_optional_logical_infix_part(expr flat.Node, 
 		flat.source_type_bool
 	})
 	logic_name := t.new_temp('or_logic')
-	mut stmts := []flat.NodeId{}
+	mut stmts := []NodeId{}
 	stmts << t.make_decl_assign_typed(logic_name, t.zero_value_for_type(logic_type), logic_type)
 	mut lhs_part := lhs_part0
 	for stmt in lhs_part.stmts {
@@ -1917,7 +1917,7 @@ fn (mut t Transformer) lower_nested_optional_logical_infix_part(expr flat.Node, 
 	for stmt in lhs_part.stmts {
 		stmts << stmt
 	}
-	mut rhs_stmts := []flat.NodeId{}
+	mut rhs_stmts := []NodeId{}
 	for stmt in rhs_part.stmts {
 		rhs_stmts << stmt
 	}
@@ -1938,7 +1938,7 @@ fn (mut t Transformer) lower_nested_optional_logical_infix_part(expr flat.Node, 
 	}
 }
 
-fn (mut t Transformer) lower_optional_leaf_with_outer_or(expr_id flat.NodeId, or_node flat.Node, result_name string, result_type_id u32, ok_name string) ?NestedOptionalPart {
+fn (mut t Transformer) lower_optional_leaf_with_outer_or(expr_id NodeId, or_node Node, result_name string, result_type_id u32, ok_name string) ?NestedOptionalPart {
 	if or_node.children_count < 2 { return none }
 	source_id := t.nested_optional_leaf_source_id(expr_id)
 	expr_type_source_id_2, value_type_source_id_8 := t.or_expr_types(source_id, u32(0))
@@ -1956,7 +1956,7 @@ fn (mut t Transformer) lower_optional_leaf_with_outer_or(expr_id flat.NodeId, or
 	}
 	new_expr = t.optional_source_value_expr(source_id, new_expr, expr_type_source_id_2)
 	t.mark_optional_source_expr_type(new_expr, expr_type_source_id_2)
-	mut eval_stmts := []flat.NodeId{}
+	mut eval_stmts := []NodeId{}
 	t.drain_pending(mut eval_stmts)
 	t.pending_stmts = outer_pending
 	eval_stmts << t.make_decl_assign_typed(opt_tmp, new_expr, expr_type_source_id_2)
@@ -1978,7 +1978,7 @@ fn (mut t Transformer) lower_optional_leaf_with_outer_or(expr_id flat.NodeId, or
 	}
 }
 
-fn (t &Transformer) nested_optional_leaf_source_id(expr_id flat.NodeId) flat.NodeId {
+fn (t &Transformer) nested_optional_leaf_source_id(expr_id NodeId) NodeId {
 	expr := t.checked_node(expr_id) or { return expr_id }
 	if expr.kind == .or_expr && expr.value in ['?', '!'] && expr.children_count > 0 {
 		return t.a.child(&expr, 0)
@@ -1986,7 +1986,7 @@ fn (t &Transformer) nested_optional_leaf_source_id(expr_id flat.NodeId) flat.Nod
 	return expr_id
 }
 
-fn (mut t Transformer) stabilize_nested_optional_part(expr_id flat.NodeId, typ_id u32, ok_name string) NestedOptionalPart {
+fn (mut t Transformer) stabilize_nested_optional_part(expr_id NodeId, typ_id u32, ok_name string) NestedOptionalPart {
 	value_type := (if typ_id != u32(0) {
 		typ_id
 	} else {
@@ -2000,7 +2000,7 @@ fn (mut t Transformer) stabilize_nested_optional_part(expr_id flat.NodeId, typ_i
 	} else {
 		t.transform_expr(expr_id)
 	}
-	mut stmts := []flat.NodeId{}
+	mut stmts := []NodeId{}
 	t.drain_pending(mut stmts)
 	t.pending_stmts = outer_pending
 	stmts << t.make_assign(t.make_ident(tmp), value)
@@ -2013,7 +2013,7 @@ fn (mut t Transformer) stabilize_nested_optional_part(expr_id flat.NodeId, typ_i
 	}
 }
 
-fn (mut t Transformer) nested_optional_assign_stmts(target_name string, expr_id flat.NodeId, target_type_id u32) []flat.NodeId {
+fn (mut t Transformer) nested_optional_assign_stmts(target_name string, expr_id NodeId, target_type_id u32) []NodeId {
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
 	value := if target_type_id != u32(0) {
@@ -2021,25 +2021,25 @@ fn (mut t Transformer) nested_optional_assign_stmts(target_name string, expr_id 
 	} else {
 		t.transform_expr(expr_id)
 	}
-	mut stmts := []flat.NodeId{}
+	mut stmts := []NodeId{}
 	t.drain_pending(mut stmts)
 	t.pending_stmts = outer_pending
 	stmts << t.make_assign(t.make_ident(target_name), value)
 	return stmts
 }
 
-fn (mut t Transformer) make_guarded_nested_optional_step(ok_name string, stmts []flat.NodeId) flat.NodeId {
+fn (mut t Transformer) make_guarded_nested_optional_step(ok_name string, stmts []NodeId) NodeId {
 	return t.make_if(t.make_ident(ok_name), t.make_block(stmts), t.make_empty())
 }
 
-fn (mut t Transformer) nested_optional_value_type(expr_id flat.NodeId, fallback_id u32) u32 {
+fn (mut t Transformer) nested_optional_value_type(expr_id NodeId, fallback_id u32) u32 {
 	mut typ := t.node_type(expr_id)
 	if typ == 0 || flat.source_type_query(typ).has(.unknown_fragment) {
 		typ = fallback_id
 	}
 	if unqualified_type(typ) in [
-		flat.source_type_id('__v_option'),
-		flat.source_type_id('Result'),
+		source_type_id('__v_option'),
+		source_type_id('Result'),
 	] {
 		return flat.source_type_void
 	}
@@ -2047,8 +2047,8 @@ fn (mut t Transformer) nested_optional_value_type(expr_id flat.NodeId, fallback_
 		typ = t.optional_base_type(typ)
 	}
 	if unqualified_type(typ) in [
-		flat.source_type_id('__v_option'),
-		flat.source_type_id('Result'),
+		source_type_id('__v_option'),
+		source_type_id('Result'),
 	] {
 		return flat.source_type_void
 	}
@@ -2084,7 +2084,7 @@ fn (t &Transformer) shared_alias_inner_type(raw_id u32) ?u32 {
 	return none
 }
 
-fn (mut t Transformer) disabled_optional_call_or_none(expr_id flat.NodeId, expr_node flat.Node, expr_type_id u32) ?flat.NodeId {
+fn (mut t Transformer) disabled_optional_call_or_none(expr_id NodeId, expr_node Node, expr_type_id u32) ?NodeId {
 	if isnil(t.tc) || expr_node.kind != .call || !t.is_optional_type_name(expr_type_id) {
 		return none
 	}
@@ -2098,7 +2098,7 @@ fn (mut t Transformer) disabled_optional_call_or_none(expr_id flat.NodeId, expr_
 	return t.make_optional_none(expr_type_id)
 }
 
-fn (mut t Transformer) lower_or_expr_to_stmt(node flat.Node) {
+fn (mut t Transformer) lower_or_expr_to_stmt(node Node) {
 	if node.children_count < 2 { return }
 	expr_id, body_id := t.operands(&node)
 	expr_type_source_id_3, _ := t.or_expr_types(expr_id, node.typ)
@@ -2113,7 +2113,7 @@ fn (mut t Transformer) lower_or_expr_to_stmt(node flat.Node) {
 	mut new_expr := t.transform_expr(expr_id)
 	new_expr = t.optional_source_value_expr(expr_id, new_expr, expr_type_source_id_3)
 	t.mark_optional_source_expr_type(new_expr, expr_type_source_id_3)
-	mut prelude := []flat.NodeId{}
+	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	prelude << t.make_decl_assign_typed(opt_tmp, new_expr, expr_type_source_id_3)
 
@@ -2128,12 +2128,12 @@ fn (mut t Transformer) lower_or_expr_to_stmt(node flat.Node) {
 	t.pending_stmts << if_stmt
 }
 
-fn (mut t Transformer) mark_optional_source_expr_type(expr flat.NodeId, typ_id u32) {
+fn (mut t Transformer) mark_optional_source_expr_type(expr NodeId, typ_id u32) {
 	if !t.is_optional_type_name(typ_id) || !t.valid_node_id(expr) { return }
 	t.set_node_typ(int(expr), typ_id)
 }
 
-fn (mut t Transformer) optional_source_value_expr(source_id flat.NodeId, expr flat.NodeId, typ_id u32) flat.NodeId {
+fn (mut t Transformer) optional_source_value_expr(source_id NodeId, expr NodeId, typ_id u32) NodeId {
 	if !t.valid_node_id(source_id) || !t.is_optional_type_name(typ_id) { return expr }
 	source := t.node_value(source_id)
 	if source.kind == .ident && t.pointer_value_rvalues[source.value] {
@@ -2164,16 +2164,16 @@ fn (mut t Transformer) optional_source_value_expr(source_id flat.NodeId, expr fl
 	return value
 }
 
-fn (mut t Transformer) result_error_expr(source flat.NodeId) flat.NodeId {
+fn (mut t Transformer) result_error_expr(source NodeId) NodeId {
 	if !has_shape(t.normalized_node_type(source), .result_type) {
 		return flat.empty_node
 	}
-	return t.make_selector(source, 'err', flat.source_type_id('IError'))
+	return t.make_selector(source, 'err', source_type_id('IError'))
 }
 
-fn (mut t Transformer) append_implicit_err_decl(mut stmts []flat.NodeId, err_expr flat.NodeId) {
+fn (mut t Transformer) append_implicit_err_decl(mut stmts []NodeId, err_expr NodeId) {
 	if int(err_expr) < 0 || !t.has_ierror_interface() { return }
-	decls := t.make_guard_value_decls('err', err_expr, flat.source_type_id('IError'))
+	decls := t.make_guard_value_decls('err', err_expr, source_type_id('IError'))
 	if t.a.node(err_expr).kind == .selector {
 		for decl in decls {
 			t.a.nodes[int(decl)].flags |= flat.node_flag_implicit_result_error_decl
@@ -2189,7 +2189,7 @@ fn (mut t Transformer) append_implicit_err_decl(mut stmts []flat.NodeId, err_exp
 }
 
 // lower_or_body_to_stmts converts lower or body to stmts data for transform.
-fn (mut t Transformer) lower_or_body_to_stmts(body_id flat.NodeId, target_name string, target_type_id u32, mode string, err_source string) []flat.NodeId {
+fn (mut t Transformer) lower_or_body_to_stmts(body_id NodeId, target_name string, target_type_id u32, mode string, err_source string) []NodeId {
 	err_expr := if err_source != '' {
 		t.result_error_expr(t.make_ident(err_source))
 	} else {
@@ -2198,7 +2198,7 @@ fn (mut t Transformer) lower_or_body_to_stmts(body_id flat.NodeId, target_name s
 	return t.lower_or_body_to_stmts_with_err_expr(body_id, target_name, target_type_id, mode, err_expr)
 }
 
-fn (mut t Transformer) lower_or_body_to_multi_return_stmts(body_id flat.NodeId, target_name string, target_type_id u32, field_types []types.Type, mode string, err_source string) []flat.NodeId {
+fn (mut t Transformer) lower_or_body_to_multi_return_stmts(body_id NodeId, target_name string, target_type_id u32, field_types []types.Type, mode string, err_source string) []NodeId {
 	err_expr := if err_source != '' {
 		t.result_error_expr(t.make_ident(err_source))
 	} else {
@@ -2208,7 +2208,7 @@ fn (mut t Transformer) lower_or_body_to_multi_return_stmts(body_id flat.NodeId, 
 		field_types, mode, err_expr)
 }
 
-fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id flat.NodeId, target_name string, target_type_id u32, field_types []types.Type, mode string, err_expr flat.NodeId) []flat.NodeId {
+fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id NodeId, target_name string, target_type_id u32, field_types []types.Type, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
 			return [t.make_none_return_stmt_with_err_expr(err_expr)]
@@ -2221,7 +2221,7 @@ fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id
 	}
 	body := t.node_value(body_id)
 	err_scope := t.enter_implicit_err_scope(int(err_expr) >= 0)
-	mut result := []flat.NodeId{}
+	mut result := []NodeId{}
 	t.append_implicit_err_decl(mut result, err_expr)
 	if t.stmt_tail_exits(body_id) {
 		t.leave_implicit_err_scope(err_scope)
@@ -2237,7 +2237,7 @@ fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id
 	return t.lower_or_body_to_stmts_with_err_expr(body_id, target_name, target_type_id, mode, err_expr)
 }
 
-fn (t &Transformer) or_tail_can_supply_multi_return(id flat.NodeId, expected_count int) bool {
+fn (t &Transformer) or_tail_can_supply_multi_return(id NodeId, expected_count int) bool {
 	if int(id) < 0 || expected_count <= 0 || t.stmt_tail_exits(id) { return false }
 	node := t.node_value(id)
 	match node.kind {
@@ -2268,9 +2268,9 @@ fn (t &Transformer) or_tail_can_supply_multi_return(id flat.NodeId, expected_cou
 	}
 }
 
-fn (t &Transformer) block_trailing_multi_return_values(node flat.Node, expected_count int) ?MultiReturnTailValues {
+fn (t &Transformer) block_trailing_multi_return_values(node Node, expected_count int) ?MultiReturnTailValues {
 	if node.kind != .block || expected_count <= 0 || node.children_count == 0 { return none }
-	mut values := []flat.NodeId{cap: expected_count}
+	mut values := []NodeId{cap: expected_count}
 	mut start_index := int(node.children_count)
 	for i := int(node.children_count) - 1; i >= 0; i-- {
 		stmt_id := t.a.child(&node, i)
@@ -2293,7 +2293,7 @@ fn (t &Transformer) block_trailing_multi_return_values(node flat.Node, expected_
 	}
 }
 
-fn (mut t Transformer) lower_or_multi_return_tail(id flat.NodeId, target_name string, target_type_id u32, field_types []types.Type) ?[]flat.NodeId {
+fn (mut t Transformer) lower_or_multi_return_tail(id NodeId, target_name string, target_type_id u32, field_types []types.Type) ?[]NodeId {
 	if int(id) < 0 || field_types.len == 0 { return none }
 	node := t.node_value(id)
 	match node.kind {
@@ -2301,7 +2301,7 @@ fn (mut t Transformer) lower_or_multi_return_tail(id flat.NodeId, target_name st
 			if node.children_count == 0 { return none }
 			last_id := t.a.child(&node, node.children_count - 1)
 			if t.or_tail_can_supply_multi_return(last_id, field_types.len) {
-				mut result := []flat.NodeId{}
+				mut result := []NodeId{}
 				for i in 0 .. node.children_count - 1 {
 					child_id := t.a.child(&node, i)
 					expanded := t.transform_stmt(child_id)
@@ -2314,7 +2314,7 @@ fn (mut t Transformer) lower_or_multi_return_tail(id flat.NodeId, target_name st
 				return result
 			}
 			if tail := t.block_trailing_multi_return_values(node, field_types.len) {
-				mut result := []flat.NodeId{}
+				mut result := []NodeId{}
 				for i in 0 .. tail.start_index {
 					child_id := t.a.child(&node, i)
 					expanded := t.transform_stmt(child_id)
@@ -2330,7 +2330,7 @@ fn (mut t Transformer) lower_or_multi_return_tail(id flat.NodeId, target_name st
 		}
 		.expr_stmt {
 			if node.children_count == field_types.len {
-				mut values := []flat.NodeId{cap: int(node.children_count)}
+				mut values := []NodeId{cap: int(node.children_count)}
 				for i in 0 .. node.children_count {
 					values << t.a.child(&node, i)
 				}
@@ -2359,8 +2359,8 @@ fn (mut t Transformer) lower_or_multi_return_tail(id flat.NodeId, target_name st
 	}
 }
 
-fn (mut t Transformer) lower_or_multi_return_values(values []flat.NodeId, target_name string, field_types []types.Type) []flat.NodeId {
-	mut result := []flat.NodeId{}
+fn (mut t Transformer) lower_or_multi_return_values(values []NodeId, target_name string, field_types []types.Type) []NodeId {
+	mut result := []NodeId{}
 	for i, value_id in values {
 		if i >= field_types.len { break }
 		field_type := field_types[i].source_type_id()
@@ -2372,15 +2372,15 @@ fn (mut t Transformer) lower_or_multi_return_values(values []flat.NodeId, target
 	return result
 }
 
-fn (mut t Transformer) lower_or_multi_return_expr(expr_id flat.NodeId, target_name string, target_type_id u32) []flat.NodeId {
+fn (mut t Transformer) lower_or_multi_return_expr(expr_id NodeId, target_name string, target_type_id u32) []NodeId {
 	value := t.transform_if_branch_value(expr_id, target_type_id)
-	mut result := []flat.NodeId{}
+	mut result := []NodeId{}
 	t.drain_pending(mut result)
 	result << t.make_assign(t.make_ident(target_name), value)
 	return result
 }
 
-fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId, target_name string, target_type_id u32, mode string, err_expr flat.NodeId) []flat.NodeId {
+fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, target_name string, target_type_id u32, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
 			return [t.make_none_return_stmt_with_err_expr(err_expr)]
@@ -2388,7 +2388,7 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}
 	if int(body_id) < 0 {
-		return []flat.NodeId{}
+		return []NodeId{}
 	}
 	body := t.node_value(body_id)
 	if body.kind != .block {
@@ -2401,14 +2401,14 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 		}
 		if body.kind == .call && t.is_noreturn_call(body_id) {
 			value := t.transform_expr(body_id)
-			mut result := []flat.NodeId{}
+			mut result := []NodeId{}
 			t.drain_pending(mut result)
 			result << t.make_expr_stmt(value)
 			return result
 		}
 		if target_name == '' {
 			value := t.transform_expr(body_id)
-			mut result := []flat.NodeId{}
+			mut result := []NodeId{}
 			t.drain_pending(mut result)
 			if t.node_type(body_id) != flat.source_type_void {
 				result << t.make_expr_stmt(value)
@@ -2416,12 +2416,12 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 			return result
 		}
 		value := t.transform_if_branch_value(body_id, target_type_id)
-		mut result := []flat.NodeId{}
+		mut result := []NodeId{}
 		t.drain_pending(mut result)
 		result << t.make_assign(t.make_ident(target_name), value)
 		return result
 	}
-	mut result := []flat.NodeId{}
+	mut result := []NodeId{}
 	if body.children_count == 0 { return result }
 	// The or-body is its own scope: `err` (and any locals it declares) are bound only
 	// for its lowering and restored afterwards, so the previous binding (e.g. an outer
@@ -2521,7 +2521,7 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id flat.NodeId,
 	return result
 }
 
-fn (mut t Transformer) lower_or_comptime_if_value(node flat.Node, target_name string, target_type_id u32) flat.NodeId {
+fn (mut t Transformer) lower_or_comptime_if_value(node Node, target_name string, target_type_id u32) NodeId {
 	if take_then := t.comptime_type_condition_value(node.value) {
 		branch_index := if take_then { 0 } else { 1 }
 		for i in 0 .. node.children_count {
@@ -2530,19 +2530,19 @@ fn (mut t Transformer) lower_or_comptime_if_value(node flat.Node, target_name st
 			}
 		}
 		if branch_index >= node.children_count {
-			return t.make_block([]flat.NodeId{})
+			return t.make_block([]NodeId{})
 		}
 		return t.if_value_branch_block(t.a.child(&node, branch_index), target_name,
 			target_type_id)
 	}
-	mut branches := []flat.NodeId{cap: int(node.children_count)}
+	mut branches := []NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		branches << t.if_value_branch_block(t.a.child(&node, i), target_name, target_type_id)
 	}
 	return t.make_comptime_if(node.value, branches)
 }
 
-fn (t &Transformer) is_error_call(node flat.Node) bool {
+fn (t &Transformer) is_error_call(node Node) bool {
 	if node.kind != .call || node.children_count == 0 { return false }
 	fn_node := t.a.child_node(&node, 0)
 	return fn_node.kind == .ident
@@ -2550,7 +2550,7 @@ fn (t &Transformer) is_error_call(node flat.Node) bool {
 }
 
 // is_noreturn_call reports whether is noreturn call applies in transform.
-fn (t &Transformer) is_noreturn_call(id flat.NodeId) bool {
+fn (t &Transformer) is_noreturn_call(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind != .call || node.children_count == 0 { return false }
 	if resolved := t.tc.resolved_call_name(id) {
@@ -2605,5 +2605,5 @@ fn noreturn_candidate_matches(candidate string, resolved string, short_name stri
 // enum_type_text resolves the indexed source type spelling.
 @[inline]
 fn (value &EnumFromInfo) enum_type_text() string {
-	return flat.source_type_name(value.enum_type)
+	return source_type_name(value.enum_type)
 }

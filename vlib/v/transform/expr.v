@@ -1,15 +1,15 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node, Op, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.gen.c.naming { sum_field_name }
 import v.types
 
-const expr_array_type_id = flat.source_type_id('array')
-const expr_map_type_id = flat.source_type_id('map')
-const expr_string_pointer_type_id = flat.source_type_id('&string')
+const expr_array_type_id = source_type_id('array')
+const expr_map_type_id = source_type_id('map')
+const expr_string_pointer_type_id = source_type_id('&string')
 
 // transform_infix_string_ops transforms transform infix string ops data for transform.
-fn (mut t Transformer) transform_infix_string_ops(_id flat.NodeId, node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) transform_infix_string_ops(_id NodeId, node Node) ?NodeId {
 	if node.children_count < 2 { return none }
 	match node.op {
 		.plus, .eq, .ne, .lt, .gt, .le, .ge {}
@@ -100,7 +100,7 @@ fn (mut t Transformer) transform_infix_string_ops(_id flat.NodeId, node flat.Nod
 			eq_call := t.make_call('string__eq', [new_lhs, new_rhs])
 			start := t.a.children.len
 			t.a.children << eq_call
-			result = t.a.add_node(flat.Node{
+			result = t.a.add_node(Node{
 				kind:           .prefix
 				op:             .not
 				children_start: start
@@ -119,7 +119,7 @@ fn (mut t Transformer) transform_infix_string_ops(_id flat.NodeId, node flat.Nod
 			lt_call := t.make_call('string__lt', [new_rhs, new_lhs])
 			start := t.a.children.len
 			t.a.children << lt_call
-			result = t.a.add_node(flat.Node{
+			result = t.a.add_node(Node{
 				kind:           .prefix
 				op:             .not
 				children_start: start
@@ -131,7 +131,7 @@ fn (mut t Transformer) transform_infix_string_ops(_id flat.NodeId, node flat.Nod
 			lt_call := t.make_call('string__lt', [new_lhs, new_rhs])
 			start := t.a.children.len
 			t.a.children << lt_call
-			result = t.a.add_node(flat.Node{
+			result = t.a.add_node(Node{
 				kind:           .prefix
 				op:             .not
 				children_start: start
@@ -155,7 +155,7 @@ fn (mut t Transformer) transform_infix_string_ops(_id flat.NodeId, node flat.Nod
 	return result
 }
 
-fn (t &Transformer) expr_is_char_const(id flat.NodeId) bool {
+fn (t &Transformer) expr_is_char_const(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind == .char_literal { return true }
 	mut name := ''
@@ -173,7 +173,7 @@ fn (t &Transformer) expr_is_char_const(id flat.NodeId) bool {
 	return t.a.nodes[int(expr_id)].kind == .char_literal
 }
 
-fn (t &Transformer) expr_or_selector_base_has_smartcast(id flat.NodeId) bool {
+fn (t &Transformer) expr_or_selector_base_has_smartcast(id NodeId) bool {
 	if !t.valid_node_id(id) { return false }
 	if t.expr_has_smartcast(id) { return true }
 	node := t.node_value(id)
@@ -181,7 +181,7 @@ fn (t &Transformer) expr_or_selector_base_has_smartcast(id flat.NodeId) bool {
 }
 
 // transform_infix_array_ops transforms transform infix array ops data for transform.
-fn (mut t Transformer) transform_infix_array_ops(_id flat.NodeId, node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) transform_infix_array_ops(_id NodeId, node Node) ?NodeId {
 	if node.children_count < 2 || node.op !in [.eq, .ne] { return none }
 	if comparison := t.transform_translated_array_pointer_comparison(node) { return comparison }
 	lhs_id := t.a.children[node.children_start]
@@ -382,7 +382,7 @@ fn (mut t Transformer) transform_infix_array_ops(_id flat.NodeId, node flat.Node
 	return eq_call
 }
 
-fn (mut t Transformer) transform_translated_array_pointer_comparison(node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) transform_translated_array_pointer_comparison(node Node) ?NodeId {
 	if isnil(t.tc) { return none }
 	file := t.a.source_files[node.pos.id] or { return none }
 	if !t.tc.translated_files[file.name] { return none }
@@ -399,7 +399,7 @@ fn (mut t Transformer) transform_translated_array_pointer_comparison(node flat.N
 	return t.make_infix(node.op, lhs, rhs)
 }
 
-fn (t &Transformer) translated_fixed_array_pointer_lvalue(id flat.NodeId, other_id flat.NodeId) bool {
+fn (t &Transformer) translated_fixed_array_pointer_lvalue(id NodeId, other_id NodeId) bool {
 	if isnil(t.tc) || !t.valid_node_id(id) { return false }
 	file := t.a.source_files[t.a.nodes[int(id)].pos.id] or { return false }
 	if !t.tc.translated_files[file.name] { return false }
@@ -407,7 +407,7 @@ fn (t &Transformer) translated_fixed_array_pointer_lvalue(id flat.NodeId, other_
 		&& types.unalias_type(t.tc.resolve_type(other_id)) is types.Pointer
 }
 
-fn (mut t Transformer) translated_array_pointer_comparison_operand(id flat.NodeId, typ types.Type) flat.NodeId {
+fn (mut t Transformer) translated_array_pointer_comparison_operand(id NodeId, typ types.Type) NodeId {
 	mut value := t.transform_expr_preserving_pointer_value(id)
 	if typ is types.ArrayFixed && t.expr_can_be_fixed_array_literal(id) {
 		// Keep the literal's element type while C lowers it to a compound literal.
@@ -417,7 +417,7 @@ fn (mut t Transformer) translated_array_pointer_comparison_operand(id flat.NodeI
 	return t.make_cast(flat.source_type_voidptr, value, flat.source_type_voidptr)
 }
 
-fn (t &Transformer) array_comparison_literal_elem_type(id flat.NodeId) ?u32 {
+fn (t &Transformer) array_comparison_literal_elem_type(id NodeId) ?u32 {
 	node := t.checked_node(id) or { return none }
 	if node.kind != .array_literal || node.children_count == 0 { return none }
 	first_id := t.a.child(&node, 0)
@@ -461,7 +461,7 @@ fn (t &Transformer) array_comparison_literal_elem_type(id flat.NodeId) ?u32 {
 	}
 	for candidate in [t.raw_checker_node_type(first_id), t.node_type(first_id), first.typ] {
 		clean_source_id_2 := t.membership_container_type(t.normalize_type_alias(candidate))
-		clean_shape := flat.source_type_shape(clean_source_id_2)
+		clean_shape := source_type_shape(clean_source_id_2)
 		if clean_shape.has(.array_type) { return clean_source_id_2 }
 	}
 	if first.kind == .array_literal && first.children_count > 0 {
@@ -473,7 +473,7 @@ fn (t &Transformer) array_comparison_literal_elem_type(id flat.NodeId) ?u32 {
 	return none
 }
 
-fn (mut t Transformer) preserve_array_comparison_deref(source_id flat.NodeId, transformed_id flat.NodeId, array_type_id u32) flat.NodeId {
+fn (mut t Transformer) preserve_array_comparison_deref(source_id NodeId, transformed_id NodeId, array_type_id u32) NodeId {
 	if !t.valid_node_id(source_id) || int(transformed_id) < 0
 		|| int(transformed_id) >= t.a.nodes.len {
 		return transformed_id
@@ -484,13 +484,13 @@ fn (mut t Transformer) preserve_array_comparison_deref(source_id flat.NodeId, tr
 		|| (transformed.kind == .prefix && transformed.op == .mul) {
 		return transformed_id
 	}
-	source_child_type_shape := flat.source_type_shape(t.node_type(t.a.child(&source, 0)))
+	source_child_type_shape := source_type_shape(t.node_type(t.a.child(&source, 0)))
 	if !source_child_type_shape.has(.pointer) { return transformed_id }
 	deref := t.make_prefix_typed(.mul, transformed_id, array_type_id)
 	return deref
 }
 
-fn (t &Transformer) array_comparison_map_index_value_type(id flat.NodeId) ?u32 {
+fn (t &Transformer) array_comparison_map_index_value_type(id NodeId) ?u32 {
 	node := t.checked_node(id) or { return none }
 	if node.kind != .index || node.children_count == 0 { return none }
 	base_id := t.a.child(&node, 0)
@@ -511,7 +511,7 @@ fn (t &Transformer) array_comparison_map_index_value_type(id flat.NodeId) ?u32 {
 	return none
 }
 
-fn (t &Transformer) contextual_array_comparison_type(id flat.NodeId, own_type_id u32, other_type_id u32) u32 {
+fn (t &Transformer) contextual_array_comparison_type(id NodeId, own_type_id u32, other_type_id u32) u32 {
 	if int(id) < 0 || !is_array_type(own_type_id)
 		|| !is_array_type(other_type_id) {
 		return own_type_id
@@ -533,7 +533,7 @@ fn (t &Transformer) contextual_array_comparison_type(id flat.NodeId, own_type_id
 			return other_type_id
 		}
 	}
-	other_syntax := flat.source_type_syntax(other_elem)
+	other_syntax := source_type_syntax(other_elem)
 	if !other_syntax.generic_app_valid() { return own_type_id }
 	if unqualified_type(own_elem) == unqualified_type(other_syntax.generic_app_base()) {
 		return other_type_id
@@ -541,7 +541,7 @@ fn (t &Transformer) contextual_array_comparison_type(id flat.NodeId, own_type_id
 	return own_type_id
 }
 
-fn (t &Transformer) expr_can_be_fixed_array_literal(id flat.NodeId) bool {
+fn (t &Transformer) expr_can_be_fixed_array_literal(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind == .array_literal { return true }
 	if node.kind == .postfix && node.op == .not && node.children_count == 1 {
@@ -552,7 +552,7 @@ fn (t &Transformer) expr_can_be_fixed_array_literal(id flat.NodeId) bool {
 }
 
 // transform_infix_map_ops transforms transform infix map ops data for transform.
-fn (mut t Transformer) transform_infix_map_ops(_id flat.NodeId, node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) transform_infix_map_ops(_id NodeId, node Node) ?NodeId {
 	if node.children_count < 2 || node.op !in [.eq, .ne] { return none }
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
@@ -617,15 +617,15 @@ fn (mut t Transformer) transform_infix_map_ops(_id flat.NodeId, node flat.Node) 
 	return eq_call
 }
 
-fn (t &Transformer) transformed_map_equality_operand_needs_deref(id flat.NodeId, original_type_id u32) bool {
-	original_type_shape := flat.source_type_shape(original_type_id)
+fn (t &Transformer) transformed_map_equality_operand_needs_deref(id NodeId, original_type_id u32) bool {
+	original_type_shape := source_type_shape(original_type_id)
 	if !original_type_shape.has(.pointer) { return false }
 	typ_source_id := t.node_type(id)
-	typ_shape := flat.source_type_shape(typ_source_id)
+	typ_shape := source_type_shape(typ_source_id)
 	return typ_source_id == 0 || (typ_shape.has(.pointer) && is_map_type(t.clean_map_type(typ_source_id)))
 }
 
-fn (mut t Transformer) map_comparison_expr_type(id flat.NodeId) u32 {
+fn (mut t Transformer) map_comparison_expr_type(id NodeId) u32 {
 	if int(id) < 0 { return u32(0) }
 	node := t.node_value(id)
 	if node.kind == .or_expr && node.children_count > 0 {
@@ -660,7 +660,7 @@ fn (mut t Transformer) map_comparison_expr_type(id flat.NodeId) u32 {
 	return typ
 }
 
-fn (t &Transformer) is_empty_map_init(id flat.NodeId) bool {
+fn (t &Transformer) is_empty_map_init(id NodeId) bool {
 	if int(id) < 0 { return false }
 	node := t.node_value(id)
 	return node.kind == .map_init && node.children_count == 0
@@ -668,7 +668,7 @@ fn (t &Transformer) is_empty_map_init(id flat.NodeId) bool {
 
 // expr_is_plain_lvalue reports whether the expression is an addressable chain
 // of idents/selectors — no calls, indexes or other temporaries at any level.
-fn (t &Transformer) expr_is_plain_lvalue(id flat.NodeId) bool {
+fn (t &Transformer) expr_is_plain_lvalue(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	match node.kind {
 		.ident {
@@ -683,7 +683,7 @@ fn (t &Transformer) expr_is_plain_lvalue(id flat.NodeId) bool {
 	}
 }
 
-fn (mut t Transformer) transform_infix_interface_ops(_id flat.NodeId, node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) transform_infix_interface_ops(_id NodeId, node Node) ?NodeId {
 	if node.children_count < 2 || node.op !in [.eq, .ne] { return none }
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
@@ -750,7 +750,7 @@ fn (mut t Transformer) transform_infix_interface_ops(_id flat.NodeId, node flat.
 			// code) via the always-emitted C helpers, matching how error values compare in
 			// practice (`assert err == other_err`). The helpers take addresses,
 			// so a transformed non-lvalue operand is spilled to a temporary first.
-			if iface in [flat.source_type_id('IError'), flat.source_type_id('builtin.IError')] {
+			if iface in [source_type_id('IError'), source_type_id('builtin.IError')] {
 				lhs_err := if t.expr_is_plain_lvalue(lhs) {
 					lhs
 				} else {
@@ -785,7 +785,7 @@ fn (mut t Transformer) transform_infix_interface_ops(_id flat.NodeId, node flat.
 	rhs_value := t.stable_transformed_expr_for_reuse(rhs, iface, 'iface_eq_rhs')
 	lhs_typ := t.make_selector(lhs_value, '_typ', flat.source_type_int)
 	rhs_typ := t.make_selector(rhs_value, '_typ', flat.source_type_int)
-	if iface in [flat.source_type_id('IError'), flat.source_type_id('builtin.IError')] && unqualified_type(concrete_type_source_id) == flat.source_type_id('None__') {
+	if iface in [source_type_id('IError'), source_type_id('builtin.IError')] && unqualified_type(concrete_type_source_id) == source_type_id('None__') {
 		lhs_none := t.make_ierror_none_type_check(lhs_typ, iface)
 		rhs_none := t.make_ierror_none_type_check(rhs_typ, iface)
 		eq := t.make_infix(.logical_and, lhs_none, rhs_none)
@@ -804,8 +804,8 @@ fn (mut t Transformer) transform_infix_interface_ops(_id flat.NodeId, node flat.
 	return eq
 }
 
-fn (mut t Transformer) interface_nil_compare_expr(value_id flat.NodeId, value_type_id u32, op flat.Op) ?flat.NodeId {
-	value_type_shape := flat.source_type_shape(value_type_id)
+fn (mut t Transformer) interface_nil_compare_expr(value_id NodeId, value_type_id u32, op Op) ?NodeId {
+	value_type_shape := source_type_shape(value_type_id)
 	if (t.resolve_interface_type_name(value_type_id)) == 0 { return none }
 	value := t.transform_expr(value_id)
 	lhs := if value_type_shape.has(.pointer) {
@@ -816,7 +816,7 @@ fn (mut t Transformer) interface_nil_compare_expr(value_id flat.NodeId, value_ty
 	return t.make_infix(op, lhs, t.a.add(.nil_literal))
 }
 
-fn (t &Transformer) interface_box_concrete_type(id flat.NodeId) ?u32 {
+fn (t &Transformer) interface_box_concrete_type(id NodeId) ?u32 {
 	node := t.checked_node(id) or { return none }
 	if node.kind == .ident {
 		if concrete_source_id := t.interface_var_concrete_types.type_id(node.value) {
@@ -837,13 +837,13 @@ fn (t &Transformer) interface_box_concrete_type(id flat.NodeId) ?u32 {
 }
 
 // transform_infix_struct_ops transforms transform infix struct ops data for transform.
-fn (mut t Transformer) transform_infix_struct_ops(_id flat.NodeId, node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) transform_infix_struct_ops(_id NodeId, node Node) ?NodeId {
 	return t.transform_infix_struct_ops_with_order(_id, node, false)
 }
 
 // Preserve operand order when a sum, interface or elementwise map comparison
 // delegates to an alias operator. Existing operator paths keep their lowering.
-fn (mut t Transformer) transform_infix_struct_ops_with_order(_id flat.NodeId, node flat.Node, ordered bool) ?flat.NodeId {
+fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node Node, ordered bool) ?NodeId {
 	if node.children_count < 2 { return none }
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
@@ -897,7 +897,7 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id flat.NodeId, no
 	// V1's concrete generic symbols do not inherit the generic base's equality
 	// method when generating the structural helper used by `!=`. Keep direct
 	// generic `==` overloaded, but let `!=` compare the concrete fields.
-	is_generic_struct_instance := flat.source_type_syntax(struct_type).generic_app_valid()
+	is_generic_struct_instance := source_type_syntax(struct_type).generic_app_valid()
 	generic_ne_uses_structural_eq := node.op == .ne && is_generic_struct_instance
 	// Skip the checker/transformer agreement guard for generic-struct instances:
 	// they resolve reliably, and an alias name (`SimdFloat4`) vs the resolved form
@@ -983,7 +983,7 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id flat.NodeId, no
 	return none
 }
 
-fn (mut t Transformer) transform_pointer_value_struct_eq(node flat.Node, lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_pointer ?u32, rhs_pointer ?u32) ?flat.NodeId {
+fn (mut t Transformer) transform_pointer_value_struct_eq(node Node, lhs_id NodeId, rhs_id NodeId, lhs_pointer ?u32, rhs_pointer ?u32) ?NodeId {
 	// Pointer-backed value locals (for example a struct heap-promoted because it is
 	// later passed to a `voidptr` parameter) still have value semantics here. Treating
 	// their storage pointer as a language-level pointer adds a second dereference when
@@ -1068,7 +1068,7 @@ fn (mut t Transformer) transform_pointer_value_struct_eq(node flat.Node, lhs_id 
 	return eq
 }
 
-fn (t &Transformer) infix_operand_requests_pointer_identity(id flat.NodeId) bool {
+fn (t &Transformer) infix_operand_requests_pointer_identity(id NodeId) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind == .ident { return t.var_is_ref_param(node.value) }
@@ -1081,7 +1081,7 @@ fn (t &Transformer) infix_operand_requests_pointer_identity(id flat.NodeId) bool
 	return t.source_expr_is_plain_lvalue(child_id)
 }
 
-fn (t &Transformer) source_expr_is_plain_lvalue(id flat.NodeId) bool {
+fn (t &Transformer) source_expr_is_plain_lvalue(id NodeId) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind == .ident { return node.value.len > 0 }
@@ -1096,7 +1096,7 @@ fn (t &Transformer) source_expr_is_plain_lvalue(id flat.NodeId) bool {
 	return t.source_expr_is_plain_lvalue(child_id)
 }
 
-fn (t &Transformer) source_expr_child(id flat.NodeId, node &flat.Node, child_idx int) ?flat.NodeId {
+fn (t &Transformer) source_expr_child(id NodeId, node &Node, child_idx int) ?NodeId {
 	if child_idx < 0 || child_idx >= int(node.children_count) { return none }
 	child_id := t.a.child(node, child_idx)
 	if int(child_id) >= 0 { return child_id }
@@ -1107,7 +1107,7 @@ fn (t &Transformer) source_expr_child(id flat.NodeId, node &flat.Node, child_idx
 	mut direct_child_from_right := 0
 	for source_child := int(id) - 1; source_child >= 0; source_child-- {
 		if t.source_parent_id(source_child) != int(id) { continue }
-		if direct_child_from_right == target_from_right { return flat.NodeId(source_child) }
+		if direct_child_from_right == target_from_right { return NodeId(source_child) }
 		direct_child_from_right++
 	}
 	return none
@@ -1116,7 +1116,7 @@ fn (t &Transformer) source_expr_child(id flat.NodeId, node &flat.Node, child_idx
 // struct_eq_pointer_operand keeps a pointer operand that is cheap to evaluate again
 // and stores any other one (an array element, a call result) in a pointer temp, so a
 // comparison through it neither repeats the access nor copies the pointee.
-fn (mut t Transformer) struct_eq_pointer_operand(expr flat.NodeId, typ_id u32, prefix string) flat.NodeId {
+fn (mut t Transformer) struct_eq_pointer_operand(expr NodeId, typ_id u32, prefix string) NodeId {
 	if t.is_cheap_pointer_operand(expr) { return expr }
 	tmp_name := t.new_temp(prefix)
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, expr, typ_id)
@@ -1125,7 +1125,7 @@ fn (mut t Transformer) struct_eq_pointer_operand(expr flat.NodeId, typ_id u32, p
 
 // is_cheap_pointer_operand reports whether a pointer expression only reads locals and
 // fields, so evaluating it again neither calls a function nor indexes a container.
-fn (t &Transformer) is_cheap_pointer_operand(id flat.NodeId) bool {
+fn (t &Transformer) is_cheap_pointer_operand(id NodeId) bool {
 	if int(id) < 0 { return true }
 	node := t.node_value(id)
 	return match node.kind {
@@ -1141,7 +1141,7 @@ fn (t &Transformer) is_cheap_pointer_operand(id flat.NodeId) bool {
 	}
 }
 
-fn (mut t Transformer) transform_struct_pointer_eq(node flat.Node, lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type_id u32, rhs_type_id u32, lhs_clean u32, rhs_clean u32) ?flat.NodeId {
+fn (mut t Transformer) transform_struct_pointer_eq(node Node, lhs_id NodeId, rhs_id NodeId, lhs_type_id u32, rhs_type_id u32, lhs_clean u32, rhs_clean u32) ?NodeId {
 	pending_base := t.pending_stmts.len
 	lhs_ptr := t.struct_eq_pointer_operand(t.transform_expr_preserving_pointer_value(lhs_id), lhs_type_id, 'ptr_eq_lhs')
 	rhs_ptr := t.struct_eq_pointer_operand(t.transform_expr_preserving_pointer_value(rhs_id), rhs_type_id, 'ptr_eq_rhs')
@@ -1162,7 +1162,7 @@ fn (mut t Transformer) transform_struct_pointer_eq(node flat.Node, lhs_id flat.N
 	t.set_node_typ(int(lhs_value), lhs_clean)
 	t.set_node_typ(int(rhs_value), rhs_clean)
 	pending_start := t.pending_stmts.len
-	eq_node := flat.Node{
+	eq_node := Node{
 		kind: .infix
 		op:   .eq
 		typ:  flat.source_type_bool
@@ -1192,7 +1192,7 @@ fn (mut t Transformer) transform_struct_pointer_eq(node flat.Node, lhs_id flat.N
 	return result
 }
 
-fn (mut t Transformer) transform_transformed_struct_eq(node flat.Node, lhs flat.NodeId, rhs flat.NodeId) ?flat.NodeId {
+fn (mut t Transformer) transform_transformed_struct_eq(node Node, lhs NodeId, rhs NodeId) ?NodeId {
 	if node.op in [.eq, .ne] && (t.infix_operand_is_pointer(lhs) || t.infix_operand_is_pointer(rhs)) {
 		return none
 	}
@@ -1258,15 +1258,15 @@ fn (mut t Transformer) transform_transformed_struct_eq(node flat.Node, lhs flat.
 	return t.make_infix(node.op, cmp, t.make_int_literal(0))
 }
 
-fn (t &Transformer) infix_operand_is_pointer(id flat.NodeId) bool {
+fn (t &Transformer) infix_operand_is_pointer(id NodeId) bool {
 	return t.infix_operand_pointer_type(id) != none
 }
 
-fn (t &Transformer) infix_operand_is_language_pointer(id flat.NodeId) bool {
+fn (t &Transformer) infix_operand_is_language_pointer(id NodeId) bool {
 	return t.valid_node_id(id) && !t.infix_pointer_has_value_semantics(id) && t.infix_operand_is_pointer(id)
 }
 
-fn (t &Transformer) infix_pointer_has_value_semantics(id flat.NodeId) bool {
+fn (t &Transformer) infix_pointer_has_value_semantics(id NodeId) bool {
 	node := t.a.node(id)
 	if node.kind == .ident && t.pointer_value_rvalues[node.value] {
 		// Some value locals use pointer storage (mutable captures, `for mut` bindings,
@@ -1278,10 +1278,10 @@ fn (t &Transformer) infix_pointer_has_value_semantics(id flat.NodeId) bool {
 	return false
 }
 
-fn (t &Transformer) infix_operand_pointer_type(id flat.NodeId) ?u32 {
+fn (t &Transformer) infix_operand_pointer_type(id NodeId) ?u32 {
 	if int(id) < 0 { return none }
 	node := t.node_value(id)
-	if node.kind == .nil_literal { return flat.source_type_id('&void') }
+	if node.kind == .nil_literal { return source_type_id('&void') }
 	if is_pointer_type(node.typ) { return node.typ }
 	if node.kind == .ident && is_pointer_type(t.var_type(node.value)) {
 		return t.var_type(node.value)
@@ -1314,7 +1314,7 @@ fn (t &Transformer) infix_operand_pointer_type(id flat.NodeId) ?u32 {
 	return none
 }
 
-fn (t &Transformer) checker_node_type(id flat.NodeId) u32 {
+fn (t &Transformer) checker_node_type(id NodeId) u32 {
 	if isnil(t.tc) || int(id) < 0 { return u32(0) }
 	name_source_id := t.raw_checker_node_type(id)
 
@@ -1324,14 +1324,14 @@ fn (t &Transformer) checker_node_type(id flat.NodeId) u32 {
 
 // smartcast_node_type is the type `id` was narrowed to by an enclosing `is` check,
 // or '' when it is not smartcast.
-fn (t &Transformer) smartcast_node_type(id flat.NodeId) u32 {
+fn (t &Transformer) smartcast_node_type(id NodeId) u32 {
 	if isnil(t.tc) || int(id) < 0 { return u32(0) }
 	name := t.tc.smartcast_type_name(id)
 	if name == 0 || name == flat.source_type_void { return u32(0) }
 	return name
 }
 
-fn (t &Transformer) raw_checker_node_type(id flat.NodeId) u32 {
+fn (t &Transformer) raw_checker_node_type(id NodeId) u32 {
 	if isnil(t.tc) || int(id) < 0 { return u32(0) }
 	mut name_source_id := u32(0)
 	if typ := t.tc.expr_type_reference(id) {
@@ -1345,7 +1345,7 @@ fn (t &Transformer) raw_checker_node_type(id flat.NodeId) u32 {
 	return name_source_id
 }
 
-fn (t &Transformer) raw_alias_type_for_expr(id flat.NodeId) u32 {
+fn (t &Transformer) raw_alias_type_for_expr(id NodeId) u32 {
 	node := t.checked_node(id) or { return u32(0) }
 	if node.kind == .call {
 		// A collection method call can retain its receiver alias in the parser's
@@ -1378,7 +1378,7 @@ fn (t &Transformer) raw_alias_type_for_expr(id flat.NodeId) u32 {
 		if t.is_type_alias_name(clean_var_type_source_id) { return raw_var_type_source_id }
 	}
 	raw_type_source_id_2 := t.raw_checker_node_type(id)
-	raw_type_shape := flat.source_type_shape(raw_type_source_id_2)
+	raw_type_shape := source_type_shape(raw_type_source_id_2)
 	if raw_type_source_id_2 == 0 { return u32(0) }
 	is_ptr := raw_type_shape.has(.pointer)
 	clean_source_id := t.trim_pointer_type(raw_type_source_id_2)
@@ -1420,13 +1420,13 @@ fn (t &Transformer) is_type_alias_name(type_id u32) bool {
 
 fn (t &Transformer) is_type_alias_name_uncached(name_id u32) bool {
 	if t.tc.type_aliases.contains(name_id) { return true }
-	syntax := flat.source_type_syntax(name_id)
+	syntax := source_type_syntax(name_id)
 	if syntax.generic_app_valid() && syntax.generic_app_base() != name_id {
 		return t.is_type_alias_name_uncached(syntax.generic_app_base())
 	}
 	has_dot := is_dotted_type(name_id)
 	if !has_dot && t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
-		qualified := qualified_type(flat.source_type_id(t.cur_module), name_id)
+		qualified := qualified_type(source_type_id(t.cur_module), name_id)
 		return qualified in t.tc.type_aliases.ids
 	}
 	if !has_dot {
@@ -1440,9 +1440,9 @@ fn (t &Transformer) is_type_alias_name_uncached(name_id u32) bool {
 // Keep generic alias instances and pointer-backed operands on the underlying
 // equality lowering. Check both type views used by struct operator dispatch,
 // following alias chains so an alias of a pointer cannot evade its exclusions.
-fn (t &Transformer) alias_eq_operator_handles_infix(lhs_id flat.NodeId, rhs_id flat.NodeId, op flat.Op) bool {
+fn (t &Transformer) alias_eq_operator_handles_infix(lhs_id NodeId, rhs_id NodeId, op Op) bool {
 	if alias_type := t.operator_alias_type_for_operand(lhs_id, op) {
-		if flat.source_type_syntax(alias_type).generic_app_valid() { return false }
+		if source_type_syntax(alias_type).generic_app_valid() { return false }
 		for operand_id in [lhs_id, rhs_id]! {
 			if int(operand_id) < 0 || t.infix_operand_is_pointer(operand_id)
 				|| is_pointer_type(t.normalize_type_alias_chain(t.node_type(operand_id)))
@@ -1462,28 +1462,28 @@ fn (t &Transformer) alias_eq_operator_handles_infix(lhs_id flat.NodeId, rhs_id f
 	return false
 }
 
-fn (t &Transformer) operator_alias_type_for_operand(id flat.NodeId, op flat.Op) ?u32 {
+fn (t &Transformer) operator_alias_type_for_operand(id NodeId, op Op) ?u32 {
 	if int(id) < 0 { return none }
 	node := t.node_value(id)
 	if node.kind == .index && node.children_count > 0 {
 		base_id := t.a.child(&node, 0)
 		if raw_base_source_id := t.raw_var_type_for_expr(base_id) {
-			mut elem := flat.source_type_syntax(raw_base_source_id).trimmed()
+			mut elem := source_type_syntax(raw_base_source_id).trimmed()
 			mut is_pointer_element := false
 			if has_shape(elem, .mutable_type) {
-				elem = flat.source_type_syntax(flat.source_type_syntax(elem).raw_base()).trimmed()
+				elem = source_type_syntax(source_type_syntax(elem).raw_base()).trimmed()
 			}
 			if is_pointer_type(elem) {
-				elem = flat.source_type_syntax(flat.source_type_syntax(elem).raw_base()).trimmed()
+				elem = source_type_syntax(source_type_syntax(elem).raw_base()).trimmed()
 				is_pointer_element = true
 			}
-			shape := flat.source_type_shape(elem)
+			shape := source_type_shape(elem)
 			if shape.has(.array_type) {
-				elem = flat.source_type_syntax(flat.source_type_syntax(elem).raw_base()).trimmed()
+				elem = source_type_syntax(source_type_syntax(elem).raw_base()).trimmed()
 			} else if shape.has(.map_type) || shape.has(.leading_bracket) {
-				syntax := flat.source_type_syntax(elem)
+				syntax := source_type_syntax(elem)
 				if syntax.first_bracket_closed() {
-					elem = flat.source_type_syntax(syntax.first_bracket_base()).trimmed()
+					elem = source_type_syntax(syntax.first_bracket_base()).trimmed()
 				}
 			} else if !is_pointer_element {
 				return none
@@ -1532,7 +1532,7 @@ struct StructOperatorCallInfo {
 }
 
 // struct_operator_call_info supports struct operator call info handling for Transformer.
-fn (t &Transformer) struct_operator_call_info(struct_type_id u32, op flat.Op) ?StructOperatorCallInfo {
+fn (t &Transformer) struct_operator_call_info(struct_type_id u32, op Op) ?StructOperatorCallInfo {
 	if op_name := struct_operator_symbol(op) {
 		if method_name := t.struct_operator_fn_name(struct_type_id, op_name) {
 			return StructOperatorCallInfo{
@@ -1580,7 +1580,7 @@ fn (t &Transformer) struct_operator_call_info(struct_type_id u32, op flat.Op) ?S
 	return none
 }
 
-fn (t &Transformer) struct_operator_call_info_any(struct_type_id u32, op flat.Op) ?StructOperatorCallInfo {
+fn (t &Transformer) struct_operator_call_info_any(struct_type_id u32, op Op) ?StructOperatorCallInfo {
 	if op_name := struct_operator_symbol(op) {
 		if method_name := t.struct_operator_fn_name_any(struct_type_id, op_name) {
 			return StructOperatorCallInfo{
@@ -1628,13 +1628,13 @@ fn (t &Transformer) struct_operator_call_info_any(struct_type_id u32, op flat.Op
 	return none
 }
 
-fn (t &Transformer) struct_operator_call_info_for_operand(struct_type_id u32, op flat.Op, is_alias_operator bool) ?StructOperatorCallInfo {
+fn (t &Transformer) struct_operator_call_info_for_operand(struct_type_id u32, op Op, is_alias_operator bool) ?StructOperatorCallInfo {
 	if is_alias_operator { return t.struct_operator_call_info_any(struct_type_id, op) }
 	return t.struct_operator_call_info(struct_type_id, op)
 }
 
 // struct_operator_symbol supports struct operator symbol handling for transform.
-fn struct_operator_symbol(op flat.Op) ?string {
+fn struct_operator_symbol(op Op) ?string {
 	match op {
 		.plus {
 			return '+'
@@ -1710,7 +1710,7 @@ fn (t &Transformer) operator_receiver_candidates(struct_type_id u32) []u32 {
 		'main',
 		'builtin',
 	] {
-		candidates << qualified_type(flat.source_type_id(t.cur_module), struct_type_id)
+		candidates << qualified_type(source_type_id(t.cur_module), struct_type_id)
 	}
 	return candidates
 }
@@ -1722,7 +1722,7 @@ fn (t &Transformer) operator_receiver_candidates(struct_type_id u32) []u32 {
 fn (t &Transformer) generic_struct_instance_name(type_name_id u32) u32 {
 	if isnil(t.tc) { return 0 }
 	normalized := t.normalize_type_alias(type_name_id)
-	syntax := flat.source_type_syntax(normalized)
+	syntax := source_type_syntax(normalized)
 	if !syntax.generic_app_valid() { return 0 }
 	base := syntax.generic_app_base()
 	if _ := t.generic_struct_params_for_base_id(base) {
@@ -1743,7 +1743,7 @@ fn (t &Transformer) generic_struct_instance_name(type_name_id u32) u32 {
 // ordinary `.plus` method with the same C spelling.
 fn (t &Transformer) generic_struct_operator_fn_name(struct_type_id u32, op_name string) ?string {
 	if isnil(t.tc) { return none }
-	syntax := flat.source_type_syntax(struct_type_id)
+	syntax := source_type_syntax(struct_type_id)
 	if !syntax.generic_app_valid() { return none }
 	base := syntax.generic_app_base()
 	for candidate in [base, unqualified_type(base)] {
@@ -1763,7 +1763,7 @@ fn (t &Transformer) generic_struct_operator_fn_name(struct_type_id u32, op_name 
 }
 
 fn (t &Transformer) generic_struct_params_for_base(base string) ?[]string {
-	return t.generic_struct_params_for_base_id(flat.source_type_id(base))
+	return t.generic_struct_params_for_base_id(source_type_id(base))
 }
 
 fn (t &Transformer) generic_struct_params_for_base_id(base u32) ?[]string {
@@ -1775,7 +1775,7 @@ fn (t &Transformer) generic_struct_params_for_base_id(base u32) ?[]string {
 		'main',
 		'builtin',
 	] {
-		qualified := qualified_type(flat.source_type_id(t.cur_module), base)
+		qualified := qualified_type(source_type_id(t.cur_module), base)
 		if params := t.tc.struct_generic_params[qualified] {
 			return types.generic_param_texts(params)
 		}
@@ -1813,7 +1813,7 @@ fn (t &Transformer) struct_operator_return_type(fn_name string) u32 {
 		receiver := fn_name.all_before_last('.')
 		op_name := fn_name.all_after_last('.')
 		if _ := struct_operator_name_to_op(op_name) {
-			if ret_source_id := t.generic_struct_operator_return_type_by_name(flat.source_type_id(receiver), op_name) {
+			if ret_source_id := t.generic_struct_operator_return_type_by_name(source_type_id(receiver), op_name) {
 				return ret_source_id
 			}
 		}
@@ -1823,7 +1823,7 @@ fn (t &Transformer) struct_operator_return_type(fn_name string) u32 {
 
 // infix_struct_operator_result_type
 // supports helper handling in transform.
-fn (t &Transformer) infix_struct_operator_result_type(node flat.Node, lhs_type_in_id u32) u32 {
+fn (t &Transformer) infix_struct_operator_result_type(node Node, lhs_type_in_id u32) u32 {
 	if node.children_count < 2 { return 0 }
 	// `lhs_type_in_id` is the already-resolved source spelling of the left operand.
 	// Reuse it so operator-overload checks do not resolve the operand again.
@@ -1851,7 +1851,7 @@ fn (t &Transformer) infix_struct_operator_result_type(node flat.Node, lhs_type_i
 // declared return type (`Vec4[T].- -> Vec4[T]`) with the instance's type arguments
 // substituted (`-> Vec4[f32]`), qualified with the struct's module so the outer
 // expression resolves to the monomorphized operator.
-fn (t &Transformer) generic_struct_operator_return_type(struct_type_id u32, op flat.Op) ?u32 {
+fn (t &Transformer) generic_struct_operator_return_type(struct_type_id u32, op Op) ?u32 {
 	if struct_type_id == u32(0) || isnil(t.tc) { return none }
 	op_name := struct_operator_symbol(op) or { return none }
 	return t.generic_struct_operator_return_type_by_name(struct_type_id, op_name)
@@ -1859,7 +1859,7 @@ fn (t &Transformer) generic_struct_operator_return_type(struct_type_id u32, op f
 
 fn (t &Transformer) generic_struct_operator_return_type_by_name(struct_type_id u32, op_name string) ?u32 {
 	if struct_type_id == 0 || isnil(t.tc) { return none }
-	syntax := flat.source_type_syntax(struct_type_id)
+	syntax := source_type_syntax(struct_type_id)
 	if !syntax.generic_app_valid() { return none }
 	base := syntax.generic_app_base()
 	params := t.generic_struct_params_for_base_id(base) or { return none }
@@ -1873,9 +1873,9 @@ fn (t &Transformer) generic_struct_operator_return_type_by_name(struct_type_id u
 		return none
 	}
 	substituted := substitute_generic_type_text_with_params(ret, syntax.generic_app_args(), params)
-	return_syntax := flat.source_type_syntax(substituted)
+	return_syntax := source_type_syntax(substituted)
 	rbase := return_syntax.generic_app_base()
-	base_syntax := flat.source_type_syntax(base)
+	base_syntax := source_type_syntax(base)
 	if return_syntax.generic_app_valid() && is_dotted_type(base)
 		&& !is_dotted_type(rbase) && rbase == base_syntax.unqualified() {
 		return qualified_type(base_syntax.qualifier(), substituted)
@@ -1883,7 +1883,7 @@ fn (t &Transformer) generic_struct_operator_return_type_by_name(struct_type_id u
 	return substituted
 }
 
-fn struct_operator_name_to_op(op_name string) ?flat.Op {
+fn struct_operator_name_to_op(op_name string) ?Op {
 	match op_name {
 		'+' {
 			return .plus
@@ -1925,7 +1925,7 @@ fn struct_operator_name_to_op(op_name string) ?flat.Op {
 }
 
 // transform_infix_sum_ops transforms transform infix sum ops data for transform.
-fn (mut t Transformer) transform_infix_sum_ops(_id flat.NodeId, node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) transform_infix_sum_ops(_id NodeId, node Node) ?NodeId {
 	if node.op !in [.eq, .ne] || node.children_count < 2 { return none }
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
@@ -2021,7 +2021,7 @@ fn (t &Transformer) sum_eq_type_for_operands(lhs_type_id u32, rhs_type_id u32) u
 // A block is accepted on the strength of its last statement alone, so it may carry others
 // before it. The lowering discards the operand entirely, so a caller that acts on this has
 // to run `lower_discarded_nil_operand_effects` over the same node to keep them.
-fn (t &Transformer) expr_is_bare_nil(id flat.NodeId) bool {
+fn (t &Transformer) expr_is_bare_nil(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind == .nil_literal { return true }
 	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
@@ -2031,7 +2031,7 @@ fn (t &Transformer) expr_is_bare_nil(id flat.NodeId) bool {
 }
 
 // transform_infix_optional_none_ops supports transform_infix_optional_none_ops handling.
-fn (mut t Transformer) transform_infix_optional_none_ops(_id flat.NodeId, node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) transform_infix_optional_none_ops(_id NodeId, node Node) ?NodeId {
 	if node.op !in [.eq, .ne] || node.children_count < 2 { return none }
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
@@ -2139,7 +2139,7 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id flat.NodeId, node f
 
 // autofree_none_cmp_owns_operand reports whether the operand of a `none` comparison is a
 // call whose option result owns a payload that nothing else will release.
-fn (t &Transformer) autofree_none_cmp_owns_operand(opt_id flat.NodeId, opt_type u32) bool {
+fn (t &Transformer) autofree_none_cmp_owns_operand(opt_id NodeId, opt_type u32) bool {
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_value_semantics { return false }
 	if t.a.nodes[int(t.unwrap_parens(opt_id))].kind != .call { return false }
 	return t.tc.ownership_type_requires_destruction(t.tc.parse_type(opt_type))
@@ -2147,7 +2147,7 @@ fn (t &Transformer) autofree_none_cmp_owns_operand(opt_id flat.NodeId, opt_type 
 
 // nil_operand_carries_statements reports whether a `nil` operand does anything besides
 // yielding the nil, i.e. whether lowering it can be skipped entirely.
-fn (t &Transformer) nil_operand_carries_statements(id flat.NodeId) bool {
+fn (t &Transformer) nil_operand_carries_statements(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
 		return t.nil_operand_carries_statements(t.a.child(&node, 0))
@@ -2160,14 +2160,14 @@ fn (t &Transformer) nil_operand_carries_statements(id flat.NodeId) bool {
 // besides the `nil` itself. The comparison lowers to a test on the option's `ok` field and
 // never mentions the operand again, so without this `opt == unsafe { record(); nil }` would
 // silently drop the `record()` call.
-fn (mut t Transformer) lower_discarded_nil_operand_effects(id flat.NodeId) {
+fn (mut t Transformer) lower_discarded_nil_operand_effects(id NodeId) {
 	// Collect against an empty pending list. Lowering a statement drains whatever is
 	// pending, so anything the caller already hoisted -- notably the temp the option was
 	// pinned to -- would otherwise be swept into the block below and go out of scope
 	// before the comparison that reads it.
 	outer_pending := t.pending_stmts.clone()
 	t.pending_stmts.clear()
-	mut stmts := []flat.NodeId{}
+	mut stmts := []NodeId{}
 	t.collect_discarded_nil_operand_effects(id, mut stmts)
 	t.drain_pending(mut stmts)
 	t.pending_stmts = outer_pending
@@ -2182,7 +2182,7 @@ fn (mut t Transformer) lower_discarded_nil_operand_effects(id flat.NodeId) {
 // collect_discarded_nil_operand_effects gathers the statements a `nil` operand carries
 // besides the `nil` itself, keeping one block per source block so that each level's
 // declarations stay in their own scope.
-fn (mut t Transformer) collect_discarded_nil_operand_effects(id flat.NodeId, mut stmts []flat.NodeId) {
+fn (mut t Transformer) collect_discarded_nil_operand_effects(id NodeId, mut stmts []NodeId) {
 	node := t.checked_node(id) or { return }
 	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
 		t.collect_discarded_nil_operand_effects(t.a.child(&node, 0), mut stmts)
@@ -2197,7 +2197,7 @@ fn (mut t Transformer) collect_discarded_nil_operand_effects(id flat.NodeId, mut
 	}
 	// The last statement is what yields the nil. It may itself be a nested block carrying
 	// statements of its own, which belong in a nested scope rather than this one.
-	mut nested := []flat.NodeId{}
+	mut nested := []NodeId{}
 	t.collect_discarded_nil_operand_effects(t.a.child(&node, int(node.children_count) - 1),
 		mut nested)
 	if nested.len > 0 {
@@ -2209,7 +2209,7 @@ fn (mut t Transformer) collect_discarded_nil_operand_effects(id flat.NodeId, mut
 // payload assignment has left an option smartcast active for the same expression.
 // Wrapper-level operations such as `x == none` and optional equality must inspect
 // `.ok` on the wrapper, not on the smartcasted `.value` payload.
-fn (mut t Transformer) transform_optional_wrapper_expr(id flat.NodeId) flat.NodeId {
+fn (mut t Transformer) transform_optional_wrapper_expr(id NodeId) NodeId {
 	if !t.valid_node_id(id) { return id }
 	mut source_id := id
 	for t.valid_node_id(source_id) {
@@ -2268,7 +2268,7 @@ fn (mut t Transformer) transform_optional_wrapper_expr(id flat.NodeId) flat.Node
 	return t.transform_expr(id)
 }
 
-fn (mut t Transformer) transform_optional_wrapper_selector_expr(id flat.NodeId, raw_type_id u32) flat.NodeId {
+fn (mut t Transformer) transform_optional_wrapper_selector_expr(id NodeId, raw_type_id u32) NodeId {
 	key := t.expr_key(id)
 	saved_smartcasts := t.smartcast_stack.clone()
 	saved_smartcast_event_id := t.smartcast_event_id
@@ -2288,7 +2288,7 @@ fn (mut t Transformer) transform_optional_wrapper_selector_expr(id flat.NodeId, 
 	return t.mark_optional_wrapper_expr(transformed, raw_type_id)
 }
 
-fn (mut t Transformer) transform_optional_wrapper_index_expr(id flat.NodeId, node flat.Node, raw_type_id u32) flat.NodeId {
+fn (mut t Transformer) transform_optional_wrapper_index_expr(id NodeId, node Node, raw_type_id u32) NodeId {
 	key := t.expr_key(id)
 	saved_smartcasts := t.smartcast_stack.clone()
 	saved_smartcast_event_id := t.smartcast_event_id
@@ -2307,7 +2307,7 @@ fn (mut t Transformer) transform_optional_wrapper_index_expr(id flat.NodeId, nod
 	return t.mark_optional_wrapper_expr(transformed, raw_type_id)
 }
 
-fn (mut t Transformer) mark_optional_wrapper_expr(id flat.NodeId, raw_type_id u32) flat.NodeId {
+fn (mut t Transformer) mark_optional_wrapper_expr(id NodeId, raw_type_id u32) NodeId {
 	t.set_node_typ(int(id), raw_type_id)
 	mut params := t.a.nodes[int(id)].generic_params().clone()
 	params << optional_wrapper_access_marker
@@ -2315,7 +2315,7 @@ fn (mut t Transformer) mark_optional_wrapper_expr(id flat.NodeId, raw_type_id u3
 	return id
 }
 
-fn (mut t Transformer) stable_optional_wrapper_expr_for_reuse(id flat.NodeId, typ_id u32, prefix string) flat.NodeId {
+fn (mut t Transformer) stable_optional_wrapper_expr_for_reuse(id NodeId, typ_id u32, prefix string) NodeId {
 	expr := t.transform_optional_wrapper_expr(id)
 	tmp_name := t.new_temp(prefix)
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, expr, typ_id)
@@ -2330,11 +2330,11 @@ fn (t &Transformer) struct_lookup_name(type_name_id u32) u32 {
 		unalias := t.normalize_type_alias(type_name_id)
 		if unalias != type_name_id { return t.struct_lookup_name(unalias) }
 	}
-	shape := flat.source_type_shape(type_name_id)
-	syntax := flat.source_type_syntax(type_name_id)
+	shape := source_type_shape(type_name_id)
+	syntax := source_type_syntax(type_name_id)
 	type_name := type_name_id
 	if shape.has(.dotted) && type_name in t.enum_types { return 0 }
-	qualified := qualified_type(flat.source_type_id(t.cur_module), type_name_id)
+	qualified := qualified_type(source_type_id(t.cur_module), type_name_id)
 	if !shape.has(.dotted) && (type_name in t.enum_types || qualified in t.enum_types)
 		&& !t.bare_struct_name_is_local_to_current_module(type_name_id) {
 		if selected := t.selective_import_struct_lookup_name(type_name_id) { return selected }
@@ -2364,7 +2364,7 @@ fn (t &Transformer) struct_lookup_name(type_name_id u32) u32 {
 	if shape.has(.dotted) {
 		if type_name in t.structs { return type_name_id }
 		short := syntax.unqualified()
-		type_mod := flat.source_type_name(syntax.qualifier())
+		type_mod := source_type_name(syntax.qualifier())
 		if info := t.structs[short] {
 			if info.module == type_mod { return short }
 		}
@@ -2422,7 +2422,7 @@ fn (t &Transformer) visible_builtin_struct_lookup_name(name_id u32) ?u32 {
 		return none
 	}
 	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
-		local_name := qualified_type(flat.source_type_id(t.cur_module), name_id)
+		local_name := qualified_type(source_type_id(t.cur_module), name_id)
 		if local_name in t.structs || local_name in t.enum_types || t.sum_types.contains(local_name)
 			|| local_name in t.tc.structs || local_name in t.tc.enum_names
 			|| t.tc.sum_types.contains(local_name) || t.tc.type_aliases.contains(local_name)
@@ -2443,7 +2443,7 @@ fn (t &Transformer) visible_builtin_struct_lookup_name(name_id u32) ?u32 {
 }
 
 // transform_in_expr transforms transform in expr data for transform.
-fn (mut t Transformer) transform_in_expr(id flat.NodeId, node flat.Node) flat.NodeId {
+fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	lhs_id := t.a.children[node.children_start]
 	rhs_id := t.a.children[node.children_start + 1]
@@ -2520,7 +2520,7 @@ fn (mut t Transformer) transform_in_expr(id flat.NodeId, node flat.Node) flat.No
 		rhs_type_source_id := t.node_type(rhs_id)
 
 		clean_rhs_type_source_id := t.membership_container_type(rhs_type_source_id)
-		clean_rhs_shape := flat.source_type_shape(clean_rhs_type_source_id)
+		clean_rhs_shape := source_type_shape(clean_rhs_type_source_id)
 		rhs_is_ptr_array := t.membership_container_is_pointer_array(rhs_type_source_id)
 		if clean_rhs_shape.has(.array_type) || clean_rhs_type_source_id == expr_array_type_id {
 			if lowered_const := t.lower_const_string_array_membership_expr(rhs_id, lhs_id) {
@@ -2618,7 +2618,7 @@ fn (mut t Transformer) transform_in_expr(id flat.NodeId, node flat.Node) flat.No
 			in_start := t.a.children.len
 			t.a.children << new_lhs
 			t.a.children << new_rhs
-			result = t.a.add_node(flat.Node{
+			result = t.a.add_node(Node{
 				kind:           .in_expr
 				op:             node.op
 				children_start: in_start
@@ -2634,7 +2634,7 @@ fn (mut t Transformer) transform_in_expr(id flat.NodeId, node flat.Node) flat.No
 		parenthesized := t.make_paren(result)
 		start := t.a.children.len
 		t.a.children << parenthesized
-		return t.a.add_node(flat.Node{
+		return t.a.add_node(Node{
 			kind:           .prefix
 			op:             .not
 			children_start: start
@@ -2644,7 +2644,7 @@ fn (mut t Transformer) transform_in_expr(id flat.NodeId, node flat.Node) flat.No
 	return result
 }
 
-fn (t &Transformer) array_literal_membership_elem_type(lhs_id flat.NodeId, rhs_id flat.NodeId, rhs flat.Node) u32 {
+fn (t &Transformer) array_literal_membership_elem_type(lhs_id NodeId, rhs_id NodeId, rhs Node) u32 {
 	if rhs.children_count > 0 {
 		first := t.node_value(t.a.children[rhs.children_start])
 		if first.kind == .enum_val && first.typ == 0 {
@@ -2692,7 +2692,7 @@ fn (t &Transformer) array_literal_membership_elem_type(lhs_id flat.NodeId, rhs_i
 
 // lower_const_string_array_membership_expr lowers `needle in const_string_array` without
 // materializing the const array as a dynamic heap array for each membership test.
-fn (mut t Transformer) lower_const_string_array_membership_expr(base_id flat.NodeId, needle_id flat.NodeId) ?flat.NodeId {
+fn (mut t Transformer) lower_const_string_array_membership_expr(base_id NodeId, needle_id NodeId) ?NodeId {
 	expr_id := t.const_expr_for_arg(base_id) or { return none }
 	expr := t.node_value(expr_id)
 	if expr.kind != .array_literal || expr.children_count == 0 { return none }
@@ -2712,7 +2712,7 @@ fn (mut t Transformer) lower_const_string_array_membership_expr(base_id flat.Nod
 }
 
 // lower_type_pattern_membership builds lower type pattern membership data for transform.
-fn (mut t Transformer) lower_type_pattern_membership(lhs_id flat.NodeId, rhs flat.Node, is_not_in bool) ?flat.NodeId {
+fn (mut t Transformer) lower_type_pattern_membership(lhs_id NodeId, rhs Node, is_not_in bool) ?NodeId {
 	if rhs.children_count == 0 { return none }
 	mut patterns := []u32{cap: int(rhs.children_count)}
 	mut sum_name_id := u32(0)
@@ -2773,7 +2773,7 @@ fn (mut t Transformer) lower_type_pattern_membership(lhs_id flat.NodeId, rhs fla
 }
 
 // type_pattern_name returns type pattern name data for Transformer.
-fn (t &Transformer) type_pattern_name(id flat.NodeId) u32 {
+fn (t &Transformer) type_pattern_name(id NodeId) u32 {
 	if int(id) < 0 { return u32(0) }
 	node := t.node_value(id)
 	match node.kind {
@@ -2784,9 +2784,9 @@ fn (t &Transformer) type_pattern_name(id flat.NodeId) u32 {
 			return node.source_value_id()
 		}
 		.selector {
-			if node.children_count == 0 { return flat.source_type_id(node.value) }
+			if node.children_count == 0 { return source_type_id(node.value) }
 			base_source_id := t.type_pattern_name(t.a.child(&node, 0))
-			if base_source_id == 0 { return flat.source_type_id(node.value) }
+			if base_source_id == 0 { return source_type_id(node.value) }
 			return qualified_type(base_source_id, node.source_value_id())
 		}
 		.array_init {
@@ -2807,7 +2807,7 @@ fn (t &Transformer) type_pattern_name(id flat.NodeId) u32 {
 
 // lower_array_search shares element resolution, operand staging and equality across
 // array searches. Only the infix operator evaluates the needle before the receiver.
-fn (mut t Transformer) lower_array_search(base_id flat.NodeId, needle_id flat.NodeId, base_type_id u32, method string, src flat.Node) ?flat.NodeId {
+fn (mut t Transformer) lower_array_search(base_id NodeId, needle_id NodeId, base_type_id u32, method string, src Node) ?NodeId {
 	contains := method in ['in', 'contains']
 	if contains {
 		if result := t.lower_literal_bytes_membership(base_id, needle_id) { return result }
@@ -2830,14 +2830,14 @@ fn (mut t Transformer) lower_array_search(base_id flat.NodeId, needle_id flat.No
 
 	// Resolve the concrete generic element first. For `x in a`, keep a's prelude
 	// after x and snapshot x before a hoisted branch can mutate it.
-	mut prefix := []flat.NodeId{}
+	mut prefix := []NodeId{}
 	t.drain_pending(mut prefix)
 	base := t.stable_array_expr_for_membership(base_id, base_type_id, container)
 	if method != 'in' {
 		t.drain_pending(mut prefix)
 	}
 	elem_type = t.resolved_membership_element_type(base, elem_type)
-	mut base_pending := []flat.NodeId{}
+	mut base_pending := []NodeId{}
 	if method == 'in' {
 		t.drain_pending(mut base_pending)
 	}
@@ -2899,7 +2899,7 @@ fn (mut t Transformer) lower_array_search(base_id flat.NodeId, needle_id flat.No
 
 // stable_array_expr_for_membership
 // supports helper handling in transform.
-fn (mut t Transformer) stable_array_expr_for_membership(id flat.NodeId, raw_type_id u32, clean_type_id u32) flat.NodeId {
+fn (mut t Transformer) stable_array_expr_for_membership(id NodeId, raw_type_id u32, clean_type_id u32) NodeId {
 	// Route a value `match`/`if` container through value lowering (e.g.
 	// `needle in (match node { ... get_values(node)! ... })`); otherwise the propagating
 	// arm tail is lowered in a value-less statement context and emits an empty expression.
@@ -2917,7 +2917,7 @@ fn (mut t Transformer) stable_array_expr_for_membership(id flat.NodeId, raw_type
 	return t.stable_transformed_expr_for_reuse(expr, storage_type, 'in_arr')
 }
 
-fn (mut t Transformer) stable_membership_needle(id flat.NodeId, elem_type_id u32, prefix string, snapshot bool) flat.NodeId {
+fn (mut t Transformer) stable_membership_needle(id NodeId, elem_type_id u32, prefix string, snapshot bool) NodeId {
 	if t.is_interface_type(elem_type_id) && !t.membership_type_is_pointer(elem_type_id) {
 		// Resolve a generic needle's concrete type before equality boxes it as an interface.
 		// Boxing the original expression can retain an unresolved generic payload type.
@@ -2935,7 +2935,7 @@ fn (mut t Transformer) stable_membership_needle(id flat.NodeId, elem_type_id u32
 	}
 }
 
-fn (t &Transformer) resolved_membership_element_type(base flat.NodeId, fallback_id u32) u32 {
+fn (t &Transformer) resolved_membership_element_type(base NodeId, fallback_id u32) u32 {
 	base_type_source_id := t.membership_container_type(t.node_type(base))
 	if is_array_type(base_type_source_id) && decl_type_is_usable(base_type_source_id)
 		&& !t.generic_arg_is_unresolved(base_type_source_id) {
@@ -2956,11 +2956,11 @@ struct EqualityTypeVisit {
 }
 
 // make_membership_eq_expr builds make membership eq expr data for transform.
-fn (mut t Transformer) make_membership_eq_expr(lhs flat.NodeId, rhs flat.NodeId, elem_type_id u32) flat.NodeId {
+fn (mut t Transformer) make_membership_eq_expr(lhs NodeId, rhs NodeId, elem_type_id u32) NodeId {
 	return t.make_membership_eq_expr_with_seen(lhs, rhs, elem_type_id, []EqualityTypeVisit{})
 }
 
-fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs flat.NodeId, rhs flat.NodeId, elem_type_id u32, seen []EqualityTypeVisit) flat.NodeId {
+fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId, elem_type_id u32, seen []EqualityTypeVisit) NodeId {
 	if t.membership_type_is_pointer(elem_type_id) {
 		clean_ptr_source_id := t.membership_container_type(elem_type_id)
 
@@ -2987,7 +2987,7 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs flat.NodeId, rhs fl
 		return t.make_call_typed('string__eq', [lhs, rhs], flat.source_type_bool)
 	}
 	map_type_source_id := t.clean_map_type(clean)
-	map_type_shape := flat.source_type_shape(map_type_source_id)
+	map_type_shape := source_type_shape(map_type_source_id)
 	if map_type_shape.has(.map_type) {
 		_, value_type_source_id_3 := t.map_type_parts(map_type_source_id)
 
@@ -2995,7 +2995,7 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs flat.NodeId, rhs fl
 			src := if t.valid_node_id(lhs) {
 				t.a.nodes[int(lhs)]
 			} else {
-				flat.Node{}
+				Node{}
 			}
 			return t.make_map_elementwise_eq_call_with_seen(lhs, rhs, map_type_source_id, src, seen)
 		}
@@ -3010,7 +3010,7 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs flat.NodeId, rhs fl
 			src := if t.valid_node_id(lhs) {
 				t.a.nodes[int(lhs)]
 			} else {
-				flat.Node{}
+				Node{}
 			}
 			return t.make_array_elementwise_eq_call_with_seen(lhs, rhs, inner, clean, clean, src, seen)
 		}
@@ -3065,11 +3065,11 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs flat.NodeId, rhs fl
 
 // A repeated struct type needs a runtime call, rather than another inline
 // expansion or a byte comparison of its strings and container descriptors.
-fn (mut t Transformer) make_recursive_struct_eq_expr(lhs flat.NodeId, rhs flat.NodeId, struct_type_id u32) flat.NodeId {
+fn (mut t Transformer) make_recursive_struct_eq_expr(lhs NodeId, rhs NodeId, struct_type_id u32) NodeId {
 	// Name and type the helper after the `main.` lock of a bare main struct that an
 	// imported module also declares, or the helper would compare the module's type.
 	locked_type_id := t.lock_colliding_main_generic_type_text(struct_type_id, t.cur_module)
-	struct_type := flat.source_type_name(locked_type_id)
+	struct_type := source_type_name(locked_type_id)
 	helper_module := if t.sum_eq_helper_module.len > 0 {
 		t.sum_eq_helper_module
 	} else if t.validating_generic_spec {
@@ -3101,7 +3101,7 @@ fn (mut t Transformer) make_recursive_struct_eq_expr(lhs flat.NodeId, rhs flat.N
 // struct_eq_operand_addr returns the address of a stable struct equality operand.
 // A struct literal is addressed as its C compound literal rather than through a
 // temp, so it stays in the comparison, where a failed assert reads its value.
-fn (mut t Transformer) struct_eq_operand_addr(value flat.NodeId, typ_id u32) flat.NodeId {
+fn (mut t Transformer) struct_eq_operand_addr(value NodeId, typ_id u32) NodeId {
 	if int(value) >= 0 && t.a.nodes[int(value)].kind == .struct_init {
 		// `&` directly on a struct literal would allocate it on the heap.
 		paren := t.make_paren(value)
@@ -3124,7 +3124,7 @@ const struct_eq_inline_field_limit = 16
 // their cycle fallback needs the current expansion's visited interfaces. C and
 // anonymous structs stay inline as well: an anonymous struct nested in a C struct
 // is an unnamed C struct, which a helper over the V type cannot take.
-fn (mut t Transformer) make_struct_value_eq_expr(lhs flat.NodeId, rhs flat.NodeId, struct_type_id u32, seen []EqualityTypeVisit) ?flat.NodeId {
+fn (mut t Transformer) make_struct_value_eq_expr(lhs NodeId, rhs NodeId, struct_type_id u32, seen []EqualityTypeVisit) ?NodeId {
 	struct_type := t.lock_colliding_main_generic_type_text(struct_type_id, t.cur_module)
 	if struct_eq_type_is_c_or_anonymous(struct_type) || t.struct_eq_is_flat(struct_type_id)
 		|| t.struct_eq_reaches_seen_interface(struct_type_id, seen) {
@@ -3208,7 +3208,7 @@ fn (t &Transformer) struct_eq_reaches_seen_interface(struct_type_id u32, seen []
 }
 
 fn struct_eq_type_is_c_or_anonymous(struct_type u32) bool {
-	name := flat.source_type_name(struct_type)
+	name := source_type_name(struct_type)
 	short := name.all_after_last('.')
 	return name.starts_with('C.') || short.starts_with('AnonStruct_') || short.starts_with('AnonUnion_')
 }
@@ -3233,7 +3233,7 @@ fn (t &Transformer) struct_eq_is_flat(struct_type_id u32) bool {
 	return true
 }
 
-fn (mut t Transformer) box_membership_interface_eq_rhs(rhs flat.NodeId, interface_type_id u32) ?flat.NodeId {
+fn (mut t Transformer) box_membership_interface_eq_rhs(rhs NodeId, interface_type_id u32) ?NodeId {
 	iface_source_id := t.resolve_interface_type_name(interface_type_id)
 
 	if iface_source_id == 0 { return none }
@@ -3243,12 +3243,12 @@ fn (mut t Transformer) box_membership_interface_eq_rhs(rhs flat.NodeId, interfac
 	return none
 }
 
-fn (mut t Transformer) make_sum_semantic_eq_expr(lhs flat.NodeId, rhs flat.NodeId, sum_type_id u32, seen []EqualityTypeVisit) flat.NodeId {
+fn (mut t Transformer) make_sum_semantic_eq_expr(lhs NodeId, rhs NodeId, sum_type_id u32, seen []EqualityTypeVisit) NodeId {
 	_ = seen
 	clean_sum_source_id, variants_source_ids_2 := t.sum_eq_type_and_variants(t.trim_pointer_type(sum_type_id)) or {
 		return t.make_memcmp_eq_expr(lhs, rhs, sum_type_id, 'eq')
 	}
-	clean_sum := flat.source_type_name(clean_sum_source_id)
+	clean_sum := source_type_name(clean_sum_source_id)
 
 	if operator := t.struct_operator_fn_name_any(clean_sum_source_id, '==') {
 		t.mark_fn_used_name(operator)
@@ -3391,7 +3391,7 @@ pub fn (mut t Transformer) synthesize_sum_eq_helpers() []string {
 // compares the fields of `*a` and `*b` through the references, without copying.
 fn (mut t Transformer) build_struct_eq_helper_fn(struct_type_id u32, helper string) {
 	saved_pending := t.pending_stmts
-	t.pending_stmts = []flat.NodeId{}
+	t.pending_stmts = []NodeId{}
 	ref_type_id := pointer_to(struct_type_id)
 	param_a := t.add_typed_value(.param, '__struct_eq_a', ref_type_id)
 	param_b := t.add_typed_value(.param, '__struct_eq_b', ref_type_id)
@@ -3410,7 +3410,7 @@ fn (mut t Transformer) build_struct_eq_helper_fn(struct_type_id u32, helper stri
 	t.a.children << param_a
 	t.a.children << param_b
 	t.a.children << stmts
-	fn_decl := t.a.add_node(flat.Node{
+	fn_decl := t.a.add_node(Node{
 		kind:           .fn_decl
 		value:          helper
 		typ:            flat.source_type_bool
@@ -3430,10 +3430,10 @@ fn (mut t Transformer) build_sum_eq_helper_fn(clean_sum_id u32, helper string) {
 	variants := t.sum_eq_variants(clean_sum_id) or { return }
 	if variants.len == 0 { return }
 	saved_pending := t.pending_stmts
-	t.pending_stmts = []flat.NodeId{}
+	t.pending_stmts = []NodeId{}
 	param_a := t.add_typed_value(.param, '__sum_eq_a', clean_sum_id)
 	param_b := t.add_typed_value(.param, '__sum_eq_b', clean_sum_id)
-	mut stmts := []flat.NodeId{}
+	mut stmts := []NodeId{}
 	lhs_value := t.make_ident_typed('__sum_eq_a', clean_sum_id)
 	rhs_value := t.make_ident_typed('__sum_eq_b', clean_sum_id)
 	tag_ne := t.make_infix(.ne, t.make_sum_tag_selector(lhs_value, .dot), t.make_sum_tag_selector(rhs_value, .dot))
@@ -3443,7 +3443,7 @@ fn (mut t Transformer) build_sum_eq_helper_fn(clean_sum_id u32, helper string) {
 	stmts << t.make_decl_assign_typed(result_name, t.make_bool_literal(true), flat.source_type_bool)
 	for variant in variants {
 		qv_source_id := t.resolve_variant(clean_sum_id, variant)
-		qv := flat.source_type_name(qv_source_id)
+		qv := source_type_name(qv_source_id)
 		if qv_source_id == 0 { continue }
 		field := sum_field_name(qv)
 		lhs_payload := t.make_selector_op(lhs_value, field, qv_source_id, .dot)
@@ -3476,7 +3476,7 @@ fn (mut t Transformer) build_sum_eq_helper_fn(clean_sum_id u32, helper string) {
 	t.a.children << param_a
 	t.a.children << param_b
 	t.a.children << stmts
-	fn_decl := t.a.add_node(flat.Node{
+	fn_decl := t.a.add_node(Node{
 		kind:           .fn_decl
 		value:          helper
 		typ:            flat.source_type_bool
@@ -3511,7 +3511,7 @@ fn (mut t Transformer) register_sum_eq_helper_signature(helper string, clean_sum
 	}
 }
 
-fn (mut t Transformer) make_memcmp_eq_expr(lhs flat.NodeId, rhs flat.NodeId, typ_id u32, prefix string) flat.NodeId {
+fn (mut t Transformer) make_memcmp_eq_expr(lhs NodeId, rhs NodeId, typ_id u32, prefix string) NodeId {
 	lhs_value := t.stable_transformed_expr_for_reuse(lhs, typ_id, '${prefix}_lhs')
 	rhs_value := t.stable_transformed_expr_for_reuse(rhs, typ_id, '${prefix}_rhs')
 	cmp := t.make_call_typed('C.memcmp', [t.fixed_array_memcmp_addr(lhs_value),
@@ -3519,7 +3519,7 @@ fn (mut t Transformer) make_memcmp_eq_expr(lhs flat.NodeId, rhs flat.NodeId, typ
 	return t.make_infix(.eq, cmp, t.make_int_literal(0))
 }
 
-fn (mut t Transformer) fixed_array_memcmp_addr(expr flat.NodeId) flat.NodeId {
+fn (mut t Transformer) fixed_array_memcmp_addr(expr NodeId) NodeId {
 	if t.valid_node_id(expr) {
 		node := t.node_value(expr)
 		if node.kind == .ident && t.fixed_array_param_values[node.value] { return expr }
@@ -3527,7 +3527,7 @@ fn (mut t Transformer) fixed_array_memcmp_addr(expr flat.NodeId) flat.NodeId {
 	return t.make_prefix(.amp, expr)
 }
 
-fn (mut t Transformer) make_optional_semantic_eq_expr(lhs flat.NodeId, rhs flat.NodeId, lhs_opt_type_id u32, rhs_opt_type_id u32, seen []EqualityTypeVisit) flat.NodeId {
+fn (mut t Transformer) make_optional_semantic_eq_expr(lhs NodeId, rhs NodeId, lhs_opt_type_id u32, rhs_opt_type_id u32, seen []EqualityTypeVisit) NodeId {
 	lhs_value := t.stable_transformed_expr_for_reuse(lhs, lhs_opt_type_id, 'opt_eq_lhs')
 	rhs_value := t.stable_transformed_expr_for_reuse(rhs, rhs_opt_type_id, 'opt_eq_rhs')
 	lhs_ok := t.make_selector(lhs_value, 'ok', flat.source_type_bool)
@@ -3547,7 +3547,7 @@ fn (mut t Transformer) make_optional_semantic_eq_expr(lhs flat.NodeId, rhs flat.
 	rhs_value_field := t.make_selector(rhs_value, 'value', rhs_field_type)
 	pending_start := t.pending_stmts.len
 	lhs_payload_type := t.normalize_type_alias(lhs_value_type_source_id)
-	rhs_payload_type_shape := flat.source_type_shape(t.normalize_type_alias(rhs_field_type))
+	rhs_payload_type_shape := source_type_shape(t.normalize_type_alias(rhs_field_type))
 	lhs_pointee := if is_pointer_type(lhs_payload_type)
 		&& rhs_payload_type_shape.has(.pointer) {
 		raw_base(lhs_payload_type)
@@ -3577,7 +3577,7 @@ fn (mut t Transformer) make_optional_semantic_eq_expr(lhs flat.NodeId, rhs flat.
 	return result
 }
 
-fn (mut t Transformer) make_optional_pointer_payload_eq_expr(lhs flat.NodeId, rhs flat.NodeId, pointee_type_id u32, seen []EqualityTypeVisit) flat.NodeId {
+fn (mut t Transformer) make_optional_pointer_payload_eq_expr(lhs NodeId, rhs NodeId, pointee_type_id u32, seen []EqualityTypeVisit) NodeId {
 	ptr_same := t.make_infix(.eq, lhs, rhs)
 	result_name := t.new_temp('opt_ptr_eq')
 	t.pending_stmts << t.make_decl_assign_typed(result_name, ptr_same, flat.source_type_bool)
@@ -3638,11 +3638,11 @@ fn (t &Transformer) type_needs_semantic_eq(typ_id u32) bool {
 	return t.struct_lookup_name(clean_source_id) != 0 || t.is_sum_type_name(clean_source_id)
 }
 
-fn (mut t Transformer) make_array_elementwise_eq_call(lhs flat.NodeId, rhs flat.NodeId, elem_type_id u32, lhs_type_id u32, rhs_type_id u32, src flat.Node) flat.NodeId {
+fn (mut t Transformer) make_array_elementwise_eq_call(lhs NodeId, rhs NodeId, elem_type_id u32, lhs_type_id u32, rhs_type_id u32, src Node) NodeId {
 	return t.make_array_elementwise_eq_call_with_seen(lhs, rhs, elem_type_id, lhs_type_id, rhs_type_id, src, []EqualityTypeVisit{})
 }
 
-fn (mut t Transformer) make_array_elementwise_eq_call_with_seen(lhs flat.NodeId, rhs flat.NodeId, elem_type_id u32, lhs_type_id u32, rhs_type_id u32, src flat.Node, seen []EqualityTypeVisit) flat.NodeId {
+fn (mut t Transformer) make_array_elementwise_eq_call_with_seen(lhs NodeId, rhs NodeId, elem_type_id u32, lhs_type_id u32, rhs_type_id u32, src Node, seen []EqualityTypeVisit) NodeId {
 	mut clean_elem := t.membership_container_type(elem_type_id)
 	if t.is_fixed_array_type(clean_elem) {
 		clean_elem = t.resolved_fixed_array_canonical_type(clean_elem)
@@ -3684,7 +3684,7 @@ fn (mut t Transformer) make_array_elementwise_eq_call_with_seen(lhs flat.NodeId,
 	return result
 }
 
-fn (mut t Transformer) make_fixed_array_elementwise_eq_expr_with_seen(lhs flat.NodeId, rhs flat.NodeId, fixed_type_id u32, seen []EqualityTypeVisit) ?flat.NodeId {
+fn (mut t Transformer) make_fixed_array_elementwise_eq_expr_with_seen(lhs NodeId, rhs NodeId, fixed_type_id u32, seen []EqualityTypeVisit) ?NodeId {
 	clean_fixed_type_source_id := t.resolved_fixed_array_canonical_type(fixed_type_id)
 	elem_type := fixed_array_elem_type(clean_fixed_type_source_id)
 	if elem_type == 0 { return none }
@@ -3705,17 +3705,17 @@ fn (mut t Transformer) make_fixed_array_elementwise_eq_expr_with_seen(lhs flat.N
 	body_stmts << t.make_if(t.make_prefix(.not, t.make_paren(elem_eq)), t.make_block([
 		set_false,
 	]), t.make_empty())
-	t.pending_stmts << t.make_for_stmt(init, t.make_infix(.logical_and, t.make_ident(result_name), cond), post, body_stmts, flat.Node{})
+	t.pending_stmts << t.make_for_stmt(init, t.make_infix(.logical_and, t.make_ident(result_name), cond), post, body_stmts, Node{})
 	result := t.make_ident(result_name)
 	t.set_node_typ(int(result), flat.source_type_bool)
 	return result
 }
 
-fn (mut t Transformer) make_map_elementwise_eq_call(lhs flat.NodeId, rhs flat.NodeId, map_type_id u32, src flat.Node) flat.NodeId {
+fn (mut t Transformer) make_map_elementwise_eq_call(lhs NodeId, rhs NodeId, map_type_id u32, src Node) NodeId {
 	return t.make_map_elementwise_eq_call_with_seen(lhs, rhs, map_type_id, src, []EqualityTypeVisit{})
 }
 
-fn (mut t Transformer) make_map_elementwise_eq_call_with_seen(lhs flat.NodeId, rhs flat.NodeId, map_type_id u32, src flat.Node, seen []EqualityTypeVisit) flat.NodeId {
+fn (mut t Transformer) make_map_elementwise_eq_call_with_seen(lhs NodeId, rhs NodeId, map_type_id u32, src Node, seen []EqualityTypeVisit) NodeId {
 	key_type_source_id, raw_value_type_source_id := t.map_type_parts(map_type_id)
 
 	value_type := (if t.is_fixed_array_type(raw_value_type_source_id) {
@@ -3740,7 +3740,7 @@ fn (mut t Transformer) make_map_elementwise_eq_call_with_seen(lhs flat.NodeId, r
 	key_ident := t.make_ident(key_name)
 	val_ident := t.make_ident(lhs_val_name)
 	rhs_exists := t.make_map_exists_expr(rhs_value, map_type_id, key_name)
-	mut body := []flat.NodeId{}
+	mut body := []NodeId{}
 	rhs_val := t.make_map_lookup_value(rhs_value, map_type_id, key_name, value_type, mut body)
 	pending_start := t.pending_stmts.len
 	value_eq := t.make_membership_eq_expr_with_seen(t.make_ident(lhs_val_name), rhs_val, value_type, seen)
@@ -3765,7 +3765,7 @@ fn (mut t Transformer) make_map_elementwise_eq_call_with_seen(lhs flat.NodeId, r
 		&& !(t.membership_type_is_pointer(value_type) && t.is_sum_type_name(clean_value_type_source_id)) {
 		flags |= flat.node_flag_borrowed_map_key
 	}
-	t.pending_stmts << t.a.add_node(flat.Node{
+	t.pending_stmts << t.a.add_node(Node{
 		kind:           .for_in_stmt
 		children_start: start
 		children_count: flat.child_count(3 + body.len)
@@ -3778,7 +3778,7 @@ fn (mut t Transformer) make_map_elementwise_eq_call_with_seen(lhs flat.NodeId, r
 	return result
 }
 
-fn (mut t Transformer) refine_contextual_map_ident_type(id flat.NodeId, map_type_id u32) {
+fn (mut t Transformer) refine_contextual_map_ident_type(id NodeId, map_type_id u32) {
 	node := t.checked_node(id) or { return }
 	if node.kind != .ident || node.value.len == 0 { return }
 	_, expected_value_type_source_id := t.map_type_parts(map_type_id)
@@ -3803,7 +3803,7 @@ fn (mut t Transformer) refine_contextual_map_ident_type(id flat.NodeId, map_type
 	t.set_node_typ(int(id), map_type_id)
 }
 
-fn (mut t Transformer) make_struct_field_eq_expr_with_seen(lhs flat.NodeId, rhs flat.NodeId, struct_type_id u32, seen []EqualityTypeVisit) ?flat.NodeId {
+fn (mut t Transformer) make_struct_field_eq_expr_with_seen(lhs NodeId, rhs NodeId, struct_type_id u32, seen []EqualityTypeVisit) ?NodeId {
 	struct_type := t.lock_colliding_main_generic_type_text(struct_type_id, t.cur_module)
 	t.lookup_struct_info(struct_type) or { return none }
 	lhs_value := t.struct_equality_operand(lhs, struct_type, 'struct_eq_lhs')
@@ -3813,7 +3813,7 @@ fn (mut t Transformer) make_struct_field_eq_expr_with_seen(lhs flat.NodeId, rhs 
 
 // make_struct_fields_eq_expr compares the fields of two stable struct operands:
 // values, or references whose fields are selected through them.
-fn (mut t Transformer) make_struct_fields_eq_expr(lhs_value flat.NodeId, rhs_value flat.NodeId, struct_type_id u32, seen []EqualityTypeVisit) ?flat.NodeId {
+fn (mut t Transformer) make_struct_fields_eq_expr(lhs_value NodeId, rhs_value NodeId, struct_type_id u32, seen []EqualityTypeVisit) ?NodeId {
 	// A main-module struct is spelled bare, which an imported module with a
 	// same-named struct reads as its own: compare the fields of the `main.` lock.
 	struct_type := t.lock_colliding_main_generic_type_text(struct_type_id, t.cur_module)
@@ -3845,7 +3845,7 @@ fn (mut t Transformer) make_struct_fields_eq_expr(lhs_value flat.NodeId, rhs_val
 
 // struct_equality_operand gives field comparisons stable storage, including
 // implicit map/array defaults that are absent from a struct literal's children.
-fn (mut t Transformer) struct_equality_operand(expr flat.NodeId, typ_id u32, prefix string) flat.NodeId {
+fn (mut t Transformer) struct_equality_operand(expr NodeId, typ_id u32, prefix string) NodeId {
 	if t.expr_can_take_address(expr) || !t.compiler_default_clone_type_needs_work(typ_id) {
 		return t.stable_transformed_expr_for_reuse(expr, typ_id, prefix)
 	}
@@ -3854,7 +3854,7 @@ fn (mut t Transformer) struct_equality_operand(expr flat.NodeId, typ_id u32, pre
 	return t.make_ident(tmp_name)
 }
 
-fn (mut t Transformer) make_interface_semantic_eq_expr(lhs flat.NodeId, rhs flat.NodeId, interface_type_id u32, seen []EqualityTypeVisit) flat.NodeId {
+fn (mut t Transformer) make_interface_semantic_eq_expr(lhs NodeId, rhs NodeId, interface_type_id u32, seen []EqualityTypeVisit) NodeId {
 	iface_source_id := t.resolve_interface_type_name(interface_type_id)
 	if iface_source_id == 0 || isnil(t.tc) {
 		return t.make_memcmp_eq_expr(lhs, rhs, interface_type_id, 'iface_eq')
@@ -3907,7 +3907,7 @@ fn (mut t Transformer) make_interface_semantic_eq_expr(lhs flat.NodeId, rhs flat
 		saved := t.pending_stmts.clone()
 		t.pending_stmts.clear()
 		value_eq := t.make_membership_eq_expr_with_seen(lhs_concrete, rhs_concrete, impl_id, next_seen)
-		mut then_body := []flat.NodeId{}
+		mut then_body := []NodeId{}
 		t.drain_pending(mut then_body)
 		t.pending_stmts = saved
 		then_body << t.make_assign(t.make_ident(result_name), value_eq)
@@ -3922,7 +3922,7 @@ fn (mut t Transformer) make_interface_semantic_eq_expr(lhs flat.NodeId, rhs flat
 }
 
 // selector_field_type supports selector field type handling for Transformer.
-fn (t &Transformer) selector_field_type(node flat.Node) u32 {
+fn (t &Transformer) selector_field_type(node Node) u32 {
 	if node.value.len == 0 { return u32(0) }
 	for _, info in t.structs {
 		for field in info.fields {
@@ -3933,7 +3933,7 @@ fn (t &Transformer) selector_field_type(node flat.Node) u32 {
 }
 
 // selector_array_elem_type supports selector array elem type handling for Transformer.
-fn (t &Transformer) selector_array_elem_type(node flat.Node) u32 {
+fn (t &Transformer) selector_array_elem_type(node Node) u32 {
 	if node.value.len == 0 { return u32(0) }
 	for _, info in t.structs {
 		for field in info.fields {
@@ -3950,7 +3950,7 @@ fn (t &Transformer) selector_array_elem_type(node flat.Node) u32 {
 fn (t &Transformer) membership_container_type(typ_id u32) u32 {
 	mut clean := t.trimmed_type_id(t.normalize_type_alias(typ_id))
 	for {
-		shape := flat.source_type_shape(clean)
+		shape := source_type_shape(clean)
 		if shape.has(.shared_type) {
 			clean = t.unshared_type_id(clean)
 			continue
@@ -3971,7 +3971,7 @@ fn (t &Transformer) membership_container_type(typ_id u32) u32 {
 fn (t &Transformer) membership_type_is_pointer(typ_id u32) bool {
 	mut clean := t.trimmed_type_id(t.normalize_type_alias(typ_id))
 	for {
-		shape := flat.source_type_shape(clean)
+		shape := source_type_shape(clean)
 		if shape.has(.shared_type) {
 			clean = t.unshared_type_id(clean)
 			continue
@@ -4005,7 +4005,7 @@ fn (t &Transformer) equality_type_is_array_pointer(typ_id u32) bool {
 	return is_array_type(container) || container == expr_array_type_id
 }
 
-fn (t &Transformer) equality_expr_is_string_pointer(id flat.NodeId, typ_id u32) bool {
+fn (t &Transformer) equality_expr_is_string_pointer(id NodeId, typ_id u32) bool {
 	node := t.checked_node(id) or { return false }
 	if node.kind in [.string_literal, .string_interp] { return false }
 	return t.equality_pointer_type(typ_id) == expr_string_pointer_type_id
@@ -4020,10 +4020,10 @@ fn (t &Transformer) equality_type_is_map_pointer(typ_id u32) bool {
 // membership_container_is_pointer_array supports membership_container_is_pointer_array handling.
 fn (t &Transformer) membership_container_is_pointer_array(typ_id u32) bool {
 	mut clean := t.trimmed_type_id(t.normalize_type_alias(typ_id))
-	mut shape := flat.source_type_shape(clean)
+	mut shape := source_type_shape(clean)
 	for shape.has(.shared_type) {
 		clean = t.unshared_type_id(clean)
-		shape = flat.source_type_shape(clean)
+		shape = source_type_shape(clean)
 	}
 	if !shape.has(.pointer) { return false }
 	container := t.membership_container_type(clean)
@@ -4049,7 +4049,7 @@ fn fixed_array_contains_fn_name(elem u32) string {
 }
 
 // stable_expr_for_reuse supports stable expr for reuse handling for Transformer.
-fn (mut t Transformer) stable_expr_for_reuse(id flat.NodeId) flat.NodeId {
+fn (mut t Transformer) stable_expr_for_reuse(id NodeId) NodeId {
 	expr := if _ := t.generated_variant_access_type(id) {
 		id
 	} else {
@@ -4072,7 +4072,7 @@ fn (mut t Transformer) stable_expr_for_reuse(id flat.NodeId) flat.NodeId {
 
 // stable_transformed_expr_for_reuse
 // supports helper handling in transform.
-fn (mut t Transformer) stable_transformed_expr_for_reuse(expr flat.NodeId, typ_id u32, prefix string) flat.NodeId {
+fn (mut t Transformer) stable_transformed_expr_for_reuse(expr NodeId, typ_id u32, prefix string) NodeId {
 	if t.is_stable_expr_for_reuse(expr) { return expr }
 	tmp_name := t.new_temp(prefix)
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, expr, typ_id)
@@ -4081,11 +4081,11 @@ fn (mut t Transformer) stable_transformed_expr_for_reuse(expr flat.NodeId, typ_i
 
 // materialize_comparison_literal preserves contextual element types when an operand's
 // propagation or value branch requires the other operand to be evaluated into a temp.
-fn (mut t Transformer) materialize_comparison_literal(op flat.Op, id flat.NodeId, peer flat.NodeId) ?flat.NodeId {
+fn (mut t Transformer) materialize_comparison_literal(op Op, id NodeId, peer NodeId) ?NodeId {
 	if op !in [.eq, .ne] { return none }
 	node := t.node_value(id)
 	target := t.membership_container_type(t.node_type(peer))
-	shape := flat.source_type_shape(target)
+	shape := source_type_shape(target)
 	if (node.kind == .array_literal && shape.has(.array_type))
 		|| (node.kind == .map_init && shape.has(.map_type)) {
 		expr := t.transform_expr_for_type(id, target)
@@ -4099,11 +4099,11 @@ fn (mut t Transformer) materialize_comparison_literal(op flat.Op, id flat.NodeId
 // the source-order value of an operand that precedes a value branch whose hoisted prelude might
 // mutate that operand's storage. Unlike stable_expr_for_reuse it does snapshot value-bearing
 // lvalues (idents/selectors/indexes) rather than leaving them inline.
-fn (mut t Transformer) snapshot_expr_for_reuse(id flat.NodeId) flat.NodeId {
+fn (mut t Transformer) snapshot_expr_for_reuse(id NodeId) NodeId {
 	if t.is_ordering_snapshot_temp(id) { return id }
 	source_id := t.unwrap_parens(id)
 	pointer_type_source_id := t.lvalue_type(source_id)
-	pointer_shape := flat.source_type_shape(pointer_type_source_id)
+	pointer_shape := source_type_shape(pointer_type_source_id)
 	source := t.node_value(source_id)
 	borrowed_pointer_value := source.kind == .ident && t.pointer_value_rvalues[source.value]
 		&& !t.mut_param_values[source.value] && pointer_shape.has(.pointer_chain)
@@ -4152,7 +4152,7 @@ fn (mut t Transformer) snapshot_expr_for_reuse(id flat.NodeId) flat.NodeId {
 
 // snapshot_transformed_expr_for_reuse is snapshot_expr_for_reuse for an already-transformed
 // expression of known type.
-fn (mut t Transformer) snapshot_transformed_expr_for_reuse(expr flat.NodeId, typ_id u32, prefix string) flat.NodeId {
+fn (mut t Transformer) snapshot_transformed_expr_for_reuse(expr NodeId, typ_id u32, prefix string) NodeId {
 	if t.is_pure_constant_expr(expr) || t.is_ordering_snapshot_temp(expr) { return expr }
 	tmp_name := t.new_temp(prefix)
 	t.ordering_snapshot_names[tmp_name] = true
@@ -4176,7 +4176,7 @@ fn (mut t Transformer) snapshot_transformed_expr_for_reuse(expr flat.NodeId, typ
 // clone still records one even where it has lost the expression type.
 //
 // Restricted to the callee-base position, the only operand a namespace can occupy.
-fn (t &Transformer) callee_base_is_not_a_runtime_value(id flat.NodeId) bool {
+fn (t &Transformer) callee_base_is_not_a_runtime_value(id NodeId) bool {
 	if !t.valid_node_id(id) { return false }
 	typ := t.trimmed_type_id(t.node_type(id))
 	if typ == flat.source_type_void { return true }
@@ -4188,7 +4188,7 @@ fn (t &Transformer) callee_base_is_not_a_runtime_value(id flat.NodeId) bool {
 // is_ordering_snapshot_temp reports whether `id` is an identifier naming a temp already created
 // by a snapshot_*_for_reuse call. Such a temp holds a captured source-order value that no branch
 // prelude mutates, so it must not be snapshotted again (which would recurse on a re-dispatch).
-fn (t &Transformer) is_ordering_snapshot_temp(id flat.NodeId) bool {
+fn (t &Transformer) is_ordering_snapshot_temp(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
 	return node.kind == .ident && node.value in t.ordering_snapshot_names
 }
@@ -4196,12 +4196,12 @@ fn (t &Transformer) is_ordering_snapshot_temp(id flat.NodeId) bool {
 // operand_needs_ordering_snapshot reports whether a preceding operand must be snapshotted to
 // preserve its source-order value before a later value branch's hoisted prelude runs: it is a
 // value-bearing lvalue read (not a pure constant) and is not already a snapshot temp.
-fn (t &Transformer) operand_needs_ordering_snapshot(id flat.NodeId) bool {
+fn (t &Transformer) operand_needs_ordering_snapshot(id NodeId) bool {
 	return !t.is_pure_constant_expr(id) && !t.is_ordering_snapshot_temp(id)
 }
 
 // is_stable_expr_for_reuse reports whether is stable expr for reuse applies in transform.
-fn (t &Transformer) is_stable_expr_for_reuse(id flat.NodeId) bool {
+fn (t &Transformer) is_stable_expr_for_reuse(id NodeId) bool {
 	if int(id) < 0 { return true }
 	node := t.node_value(id)
 	return match node.kind {
@@ -4263,7 +4263,7 @@ fn (t &Transformer) is_stable_expr_for_reuse(id flat.NodeId) bool {
 // indexes): those are cheap to re-evaluate, but a branch prelude can mutate their storage, so
 // reading them after the prelude yields a different value. Ordering guards use this to decide
 // whether a preceding operand must be snapshotted to preserve its source-order value.
-fn (t &Transformer) is_pure_constant_expr(id flat.NodeId) bool {
+fn (t &Transformer) is_pure_constant_expr(id NodeId) bool {
 	if int(id) < 0 { return true }
 	node := t.node_value(id)
 	return match node.kind {
@@ -4306,7 +4306,7 @@ fn (t &Transformer) is_pure_constant_expr(id flat.NodeId) bool {
 }
 
 // transform_fixed_array_len transforms transform fixed array len data for transform.
-fn (mut t Transformer) transform_fixed_array_len(_id flat.NodeId, node flat.Node) ?flat.NodeId {
+fn (mut t Transformer) transform_fixed_array_len(_id NodeId, node Node) ?NodeId {
 	if node.value != 'len' || node.children_count == 0 { return none }
 	base_id := t.a.children[node.children_start]
 	base_type_source_id := t.node_type(base_id)
@@ -4318,7 +4318,7 @@ fn (mut t Transformer) transform_fixed_array_len(_id flat.NodeId, node flat.Node
 fn (t &Transformer) clean_map_type(typ_id u32) u32 {
 	mut clean := t.trimmed_type_id(t.normalize_type_alias(typ_id))
 	for {
-		shape := flat.source_type_shape(clean)
+		shape := source_type_shape(clean)
 		if shape.has(.shared_type) {
 			clean = t.unshared_type_id(clean)
 			continue
@@ -4333,8 +4333,8 @@ fn (t &Transformer) clean_map_type(typ_id u32) u32 {
 }
 
 // runtime_addr supports runtime addr handling for Transformer.
-fn (mut t Transformer) runtime_addr(expr flat.NodeId, typ_id u32) flat.NodeId {
-	typ_shape_2 := flat.source_type_shape(typ_id)
+fn (mut t Transformer) runtime_addr(expr NodeId, typ_id u32) NodeId {
+	typ_shape_2 := source_type_shape(typ_id)
 	if typ_shape_2.has(.pointer) {
 		if addr := t.redundant_deref_addr(expr) { return addr }
 		return expr
@@ -4361,7 +4361,7 @@ fn (mut t Transformer) runtime_addr(expr flat.NodeId, typ_id u32) flat.NodeId {
 
 // aligned_fixed_array_rvalue_address gives an over-aligned temporary durable backing.
 // Existing addressable values keep their original storage and pointer identity.
-fn (mut t Transformer) aligned_fixed_array_rvalue_address(value flat.NodeId, typ_id u32) ?flat.NodeId {
+fn (mut t Transformer) aligned_fixed_array_rvalue_address(value NodeId, typ_id u32) ?NodeId {
 	if isnil(t.tc) { return none }
 	typ := types.unalias_type(t.tc.parse_canonical_type_cached(typ_id))
 	if typ !is types.ArrayFixed || !t.tc.requires_aligned_allocation(typ) { return none }
@@ -4369,7 +4369,7 @@ fn (mut t Transformer) aligned_fixed_array_rvalue_address(value flat.NodeId, typ
 	return t.heap_value(value, typ_id)
 }
 
-fn (t &Transformer) redundant_deref_addr(expr flat.NodeId) ?flat.NodeId {
+fn (t &Transformer) redundant_deref_addr(expr NodeId) ?NodeId {
 	node := t.checked_node(expr) or { return none }
 	if node.kind != .prefix || node.op != .mul || node.children_count == 0 { return none }
 	child_id := t.a.child(&node, 0)
@@ -4379,7 +4379,7 @@ fn (t &Transformer) redundant_deref_addr(expr flat.NodeId) ?flat.NodeId {
 }
 
 // transform_enum_shorthand transforms transform enum shorthand data for transform.
-fn (mut t Transformer) transform_enum_shorthand(id flat.NodeId, node flat.Node, expected_enum_id u32) flat.NodeId {
+fn (mut t Transformer) transform_enum_shorthand(id NodeId, node Node, expected_enum_id u32) NodeId {
 	resolved_enum_source_id := t.enum_type_name_for_expected(expected_enum_id, '')
 	resolved_enum := resolved_enum_source_id
 	if resolved_enum_source_id == 0 { return id }
@@ -4456,12 +4456,12 @@ fn (t &Transformer) enum_type_name_for_expected(expected_enum_id u32, owner_mod 
 }
 
 // make_call builds make call data for transform.
-pub fn (mut t Transformer) make_call(fn_name string, args []flat.NodeId) flat.NodeId {
+pub fn (mut t Transformer) make_call(fn_name string, args []NodeId) NodeId {
 	return t.make_call_typed(fn_name, args, u32(0))
 }
 
 // make_call_typed builds make call typed data for transform.
-pub fn (mut t Transformer) make_call_typed(fn_name string, args []flat.NodeId, typ_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_call_typed(fn_name string, args []NodeId, typ_id u32) NodeId {
 	fn_ident := t.make_ident(fn_name)
 	call_id := t.make_call_expr_typed(fn_ident, args, typ_id)
 	// `__v3_` calls are C-generator intrinsics, not declarations in the
@@ -4517,11 +4517,11 @@ fn (mut t Transformer) mark_fn_used(fn_name string) {
 }
 
 // make_call_expr_typed builds make call expr typed data for transform.
-pub fn (mut t Transformer) make_call_expr_typed(fn_expr flat.NodeId, args []flat.NodeId, typ_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_call_expr_typed(fn_expr NodeId, args []NodeId, typ_id u32) NodeId {
 	start := t.a.children.len
 	t.a.children << fn_expr
 	t.a.children << args
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .call
 		children_start: start
 		children_count: flat.child_count(1 + args.len)
@@ -4530,26 +4530,26 @@ pub fn (mut t Transformer) make_call_expr_typed(fn_expr flat.NodeId, args []flat
 }
 
 // make_empty builds make empty data for transform.
-pub fn (mut t Transformer) make_empty() flat.NodeId {
+pub fn (mut t Transformer) make_empty() NodeId {
 	return t.a.add(.empty)
 }
 
 // make_method_call builds a call with an unresolved selector as its callee.
-pub fn (mut t Transformer) make_method_call(receiver flat.NodeId, method_name string, args []flat.NodeId) flat.NodeId {
+pub fn (mut t Transformer) make_method_call(receiver NodeId, method_name string, args []NodeId) NodeId {
 	selector := t.make_selector_op(receiver, method_name, 0, .none)
 	return t.make_call_expr_typed(selector, args, 0)
 }
 
 // make_selector builds make selector data for transform.
-pub fn (mut t Transformer) make_selector(base flat.NodeId, field string, typ_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_selector(base NodeId, field string, typ_id u32) NodeId {
 	return t.make_selector_op(base, field, typ_id, .dot)
 }
 
 // make_selector_op builds make selector op data for transform.
-pub fn (mut t Transformer) make_selector_op(base flat.NodeId, field string, typ_id u32, op flat.Op) flat.NodeId {
+pub fn (mut t Transformer) make_selector_op(base NodeId, field string, typ_id u32, op Op) NodeId {
 	start := t.a.children.len
 	t.a.children << base
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .selector
 		op:             op
 		children_start: start
@@ -4560,16 +4560,16 @@ pub fn (mut t Transformer) make_selector_op(base flat.NodeId, field string, typ_
 }
 
 // make_sum_tag_selector builds an internal selector for a sumtype discriminator.
-pub fn (mut t Transformer) make_sum_tag_selector(base flat.NodeId, op flat.Op) flat.NodeId {
+pub fn (mut t Transformer) make_sum_tag_selector(base NodeId, op Op) NodeId {
 	return t.make_selector_op(base, sum_type_tag_selector_field, flat.source_type_int, op)
 }
 
 // make_index builds make index data for transform.
-pub fn (mut t Transformer) make_index(base flat.NodeId, index flat.NodeId, typ_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_index(base NodeId, index NodeId, typ_id u32) NodeId {
 	start := t.a.children.len
 	t.a.children << base
 	t.a.children << index
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .index
 		children_start: start
 		children_count: 2
@@ -4578,10 +4578,10 @@ pub fn (mut t Transformer) make_index(base flat.NodeId, index flat.NodeId, typ_i
 }
 
 // make_cast builds make cast data for transform.
-pub fn (mut t Transformer) make_cast(target_type_id u32, expr flat.NodeId, typ_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_cast(target_type_id u32, expr NodeId, typ_id u32) NodeId {
 	start := t.a.children.len
 	t.a.children << expr
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .cast_expr
 		children_start: start
 		children_count: 1
@@ -4591,10 +4591,10 @@ pub fn (mut t Transformer) make_cast(target_type_id u32, expr flat.NodeId, typ_i
 }
 
 // make_postfix builds make postfix data for transform.
-pub fn (mut t Transformer) make_postfix(expr flat.NodeId, op flat.Op) flat.NodeId {
+pub fn (mut t Transformer) make_postfix(expr NodeId, op Op) NodeId {
 	start := t.a.children.len
 	t.a.children << expr
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .postfix
 		op:             op
 		children_start: start
@@ -4603,27 +4603,27 @@ pub fn (mut t Transformer) make_postfix(expr flat.NodeId, op flat.Op) flat.NodeI
 }
 
 // make_struct_init builds make struct init data for transform.
-pub fn (mut t Transformer) make_struct_init(name_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_struct_init(name_id u32) NodeId {
 	return t.add_type_operand(.struct_init, name_id, name_id)
 }
 
 // make_array_init builds make array init data for transform.
-pub fn (mut t Transformer) make_array_init(elem_type_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_array_init(elem_type_id u32) NodeId {
 	return t.add_type_operand(.array_init, elem_type_id, array_of(elem_type_id))
 }
 
-fn (mut t Transformer) make_fixed_array_init(fixed_type_id u32) flat.NodeId {
+fn (mut t Transformer) make_fixed_array_init(fixed_type_id u32) NodeId {
 	return t.add_type_operand(.array_init, fixed_type_id, fixed_type_id)
 }
 
 // make_map_init builds make map init data for transform.
-pub fn (mut t Transformer) make_map_init(map_type_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_map_init(map_type_id u32) NodeId {
 	return t.add_type_operand(.map_init, map_type_id, map_type_id)
 }
 
 // make_string_literal creates literal text without interpreting interpolation syntax.
-pub fn (mut t Transformer) make_string_literal(value string) flat.NodeId {
-	return t.a.add_node(flat.Node{
+pub fn (mut t Transformer) make_string_literal(value string) NodeId {
+	return t.a.add_node(Node{
 		kind:  .string_literal
 		value: value
 		flags: if value.contains(r'${') { flat.node_flag_literal_interpolation_text } else { 0 }
@@ -4631,32 +4631,32 @@ pub fn (mut t Transformer) make_string_literal(value string) flat.NodeId {
 }
 
 // make_int_literal builds make int literal data for transform.
-pub fn (mut t Transformer) make_int_literal(value int) flat.NodeId {
+pub fn (mut t Transformer) make_int_literal(value int) NodeId {
 	return t.a.add_val(.int_literal, '${value}')
 }
 
 // make_int_literal_typed creates an integer literal node with the given source type ID.
-pub fn (mut t Transformer) make_int_literal_typed(value string, typ_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_int_literal_typed(value string, typ_id u32) NodeId {
 	return t.add_typed_value(.int_literal, value, typ_id)
 }
 
 // make_float_literal builds make float literal data for transform.
-pub fn (mut t Transformer) make_float_literal(value string) flat.NodeId {
+pub fn (mut t Transformer) make_float_literal(value string) NodeId {
 	return t.a.add_val(.float_literal, value)
 }
 
 // make_float_literal_typed creates a floating-point literal node with the given source type ID.
-pub fn (mut t Transformer) make_float_literal_typed(value string, typ_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_float_literal_typed(value string, typ_id u32) NodeId {
 	return t.add_typed_value(.float_literal, value, typ_id)
 }
 
 // make_bool_literal builds make bool literal data for transform.
-pub fn (mut t Transformer) make_bool_literal(value bool) flat.NodeId {
+pub fn (mut t Transformer) make_bool_literal(value bool) NodeId {
 	return t.a.add_val(.bool_literal, if value { 'true' } else { 'false' })
 }
 
 // make_sizeof_type builds make sizeof type data for transform.
-pub fn (mut t Transformer) make_sizeof_type(type_name_id u32) flat.NodeId {
+pub fn (mut t Transformer) make_sizeof_type(type_name_id u32) NodeId {
 	return t.add_type_operand(.sizeof_expr, type_name_id, flat.source_type_uint)
 }
 
@@ -4670,13 +4670,13 @@ fn (t &Transformer) is_fixed_array_type(s_id u32) bool {
 
 fn (t &Transformer) is_postfix_fixed_array_type(type_id u32) bool {
 	if !has_shape(type_id, .bracketed) { return false }
-	syntax := flat.source_type_syntax(type_id)
+	syntax := source_type_syntax(type_id)
 	length_id := if syntax.postfix_dims().len > 0 {
 		syntax.postfix_dims()[0]
 	} else {
 		syntax.first_bracket_length()
 	}
-	length_syntax := flat.source_type_syntax(length_id)
+	length_syntax := source_type_syntax(length_id)
 	if length_syntax.decimal() {
 		// generic_app_parts rejects decimal bracket contents as fixed-array
 		// lengths too, so avoid resolving the generic base before this result.
@@ -4691,7 +4691,7 @@ fn (t &Transformer) is_postfix_fixed_array_type(type_id u32) bool {
 	// `[n]int` to `int[n]`. Accept it when the bracket text resolves to an integer constant,
 	// which distinguishes it from a generic instance (`vec.Vec4[f32]`, whose bracket is a type).
 	if length_syntax.contains_comma() || isnil(t.tc) { return false }
-	len_text := flat.source_type_name(length_id)
+	len_text := source_type_name(length_id)
 	if t.tc.const_int_value_in_module(len_text, t.cur_module, []string{}) != none {
 		return true
 	}
@@ -4707,7 +4707,7 @@ fn (t &Transformer) type_name_is_known_generic_app_base(base_id u32) bool {
 		return short in t.tc.struct_generic_params || short in t.tc.sum_generic_params
 	}
 	if t.cur_module.len > 0 {
-		qname := qualified_type(flat.source_type_id(t.cur_module), clean_id)
+		qname := qualified_type(source_type_id(t.cur_module), clean_id)
 		if qname in t.tc.struct_generic_params || qname in t.tc.sum_generic_params { return true }
 	}
 	return false
@@ -4715,11 +4715,11 @@ fn (t &Transformer) type_name_is_known_generic_app_base(base_id u32) bool {
 
 // fixed_array_len supports fixed array len handling for transform.
 fn fixed_array_len(type_id u32) int {
-	return flat.source_type_syntax(fixed_array_length_id(type_id)).integer_value()
+	return source_type_syntax(fixed_array_length_id(type_id)).integer_value()
 }
 
 fn fixed_array_length_id(type_id u32) u32 {
-	syntax := flat.source_type_syntax(type_id)
+	syntax := source_type_syntax(type_id)
 	if !has_shape(type_id, .leading_bracket) && syntax.postfix_dims().len > 0 {
 		return syntax.postfix_dims()[0]
 	}
@@ -4728,7 +4728,7 @@ fn fixed_array_length_id(type_id u32) u32 {
 
 // fixed_array_elem_type supports fixed array elem type handling for transform.
 fn fixed_array_elem_type(type_id u32) u32 {
-	syntax := flat.source_type_syntax(type_id)
+	syntax := source_type_syntax(type_id)
 	if has_shape(type_id, .leading_bracket) {
 		return if syntax.first_bracket_closed() { syntax.first_bracket_base() } else { type_id }
 	}
@@ -4741,7 +4741,7 @@ fn fixed_array_elem_type(type_id u32) u32 {
 }
 
 fn fixed_array_canonical_type(type_id u32) u32 {
-	shape := flat.source_type_shape(type_id)
+	shape := source_type_shape(type_id)
 	if !shape.has(.leading_bracket) || shape.has(.array_type) { return type_id }
 	elem_type := fixed_array_canonical_type(fixed_array_elem_type(type_id))
 	length_id := fixed_array_length_id(type_id)
@@ -4757,10 +4757,10 @@ fn fixed_array_canonical_type(type_id u32) u32 {
 }
 
 fn fixed_array_elem_requires_prefix_syntax(elem_type u32) bool {
-	shape := flat.source_type_shape(elem_type)
+	shape := source_type_shape(elem_type)
 	return shape.has(.array_type) || shape.has(.map_type) || shape.has(.leading_bracket)
 		|| shape.has(.option_type) || shape.has(.result_type) || shape.has(.pointer)
-		|| shape.has(.channel_type) || shape.has(.shared_type) || flat.source_type_syntax(elem_type).function_space_prefix()
+		|| shape.has(.channel_type) || shape.has(.shared_type) || source_type_syntax(elem_type).function_space_prefix()
 }
 
 fn (t &Transformer) resolved_fixed_array_canonical_type(type_id u32) u32 {
@@ -4779,8 +4779,8 @@ fn (t &Transformer) resolved_fixed_array_canonical_type(type_id u32) u32 {
 	} else {
 		flat.SourceTypeComposition.fixed_array_suffix
 	}
-	if !flat.source_type_syntax(length_id).decimal() && !isnil(t.tc) {
-		if v := t.tc.const_int_value_in_module(flat.source_type_name(length_id), t.cur_module, []string{}) {
+	if !source_type_syntax(length_id).decimal() && !isnil(t.tc) {
+		if v := t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) {
 			return flat.source_type_fixed_array(v, '', resolved_elem_id, !prefix)
 		}
 	}
@@ -4797,11 +4797,11 @@ fn is_decimal_text(s string) bool {
 }
 
 // make_fixed_array_len_expr builds make fixed array len expr data for transform.
-fn (mut t Transformer) make_fixed_array_len_expr(s_id u32) flat.NodeId {
+fn (mut t Transformer) make_fixed_array_len_expr(s_id u32) NodeId {
 	length_id := fixed_array_length_id(s_id)
-	length_syntax := flat.source_type_syntax(length_id)
+	length_syntax := source_type_syntax(length_id)
 	if length_syntax.decimal() { return t.make_int_literal(length_syntax.decimal_value()) }
-	len_text := flat.source_type_name(length_id)
+	len_text := source_type_name(length_id)
 	// Fold a const length — a bare const (`SEGS`) or an expression (`segs + 1`) — to
 	// its integer value. A fixed array's `.len` is a compile-time constant; emitting
 	// the raw expression as an ident would c_name-mangle it into an undeclared
@@ -4812,8 +4812,8 @@ fn (mut t Transformer) make_fixed_array_len_expr(s_id u32) flat.NodeId {
 		}
 	}
 	if is_dotted_type(length_id) {
-		base := flat.source_type_name(flat.source_type_syntax(length_id).qualifier())
-		field := flat.source_type_name(unqualified_type(length_id))
+		base := source_type_name(source_type_syntax(length_id).qualifier())
+		field := source_type_name(unqualified_type(length_id))
 		return t.make_selector(t.make_ident(base), field, flat.source_type_int)
 	}
 	return t.make_ident(len_text)

@@ -1,16 +1,16 @@
 module transform
 
 import strings
-import v.flat
+import v.flat { NodeId, Node, source_type_id }
 import v.util
 
 // comptime_scalar_expr evaluates only literal operands and immutable lexical bindings.
 // Reading a constant follows its initializer without changing the AST or executing user code.
-fn (t &Transformer) comptime_scalar_expr(id flat.NodeId, depth int) ?ComptimeStringScalar {
+fn (t &Transformer) comptime_scalar_expr(id NodeId, depth int) ?ComptimeStringScalar {
 	return t.comptime_scalar_expr_in_context(id, depth, t.cur_module, t.cur_file, true)
 }
 
-fn (t &Transformer) comptime_scalar_expr_in_context(id flat.NodeId, depth int, module_name string, file string, allow_locals bool) ?ComptimeStringScalar {
+fn (t &Transformer) comptime_scalar_expr_in_context(id NodeId, depth int, module_name string, file string, allow_locals bool) ?ComptimeStringScalar {
 	if depth > 64 || !t.valid_node_id(id) { return none }
 	node := t.a.node(id)
 	match node.kind {
@@ -168,7 +168,7 @@ fn (t &Transformer) comptime_scalar_named_const(name string, depth int, module_n
 	return t.comptime_scalar_expr_in_context(expr, depth + 1, owner, owner_file, false)
 }
 
-fn (mut t Transformer) make_comptime_scalar_literal(value ComptimeStringScalar) flat.NodeId {
+fn (mut t Transformer) make_comptime_scalar_literal(value ComptimeStringScalar) NodeId {
 	return match value.typ {
 		flat.source_type_string { t.make_string_literal(value.value) }
 		flat.source_type_bool { t.make_bool_literal(value.value == 'true') }
@@ -179,7 +179,7 @@ fn (mut t Transformer) make_comptime_scalar_literal(value ComptimeStringScalar) 
 // comptime_int_arg_value reads an int argument as its literal text. A negative
 // count is spelled by the parser as a prefix node, which the scalar folder does
 // not evaluate, so `repeat(-2)` would otherwise reach the backend unresolved.
-fn (t &Transformer) comptime_int_arg_value(id flat.NodeId) ?string {
+fn (t &Transformer) comptime_int_arg_value(id NodeId) ?string {
 	node := t.checked_node(id) or { return none }
 	if node.kind == .prefix && node.op == .minus && node.children_count == 1 {
 		inner := t.comptime_scalar_expr(t.a.child(&node, 0), 0) or { return none }
@@ -195,9 +195,9 @@ fn (t &Transformer) comptime_int_arg_value(id flat.NodeId) ?string {
 // spells every other synthesized option: the struct literal both backends lower.
 // A bare literal in an option position would be read as an `int`, so the value a
 // program prints for `"x".index("y")` would lose its `Option(...)` wrapper.
-fn (mut t Transformer) make_comptime_option_value(found bool, value int) flat.NodeId {
+fn (mut t Transformer) make_comptime_option_value(found bool, value int) NodeId {
 	payload := t.make_int_literal(value)
-	optional_type_id := flat.source_type_id('?int')
+	optional_type_id := source_type_id('?int')
 	if found { return t.make_optional_some(payload, optional_type_id) }
 	return t.make_optional_none(optional_type_id)
 }
@@ -218,7 +218,7 @@ fn (mut t Transformer) detach_comptime_array_locals() {
 	}
 }
 
-fn (mut t Transformer) transform_comptime_scalar_decl(id flat.NodeId, node flat.Node) []flat.NodeId {
+fn (mut t Transformer) transform_comptime_scalar_decl(id NodeId, node Node) []NodeId {
 	if node.children_count != 2 {
 		result := t.transform_decl_assign_stmt(id, node)
 		for i in 0 .. t.multi_assign_lhs_count(node) {
@@ -268,7 +268,7 @@ fn (mut t Transformer) transform_comptime_scalar_decl(id flat.NodeId, node flat.
 // comptime_string_split_parts returns the folded parts of a `split` call whose
 // operands are all compile-time known. The declaration tracker below reads the
 // same fold, so what a program prints for the local is what the call produced.
-fn (t &Transformer) comptime_string_split_parts(node flat.Node, callee flat.Node) ?[]string {
+fn (t &Transformer) comptime_string_split_parts(node Node, callee Node) ?[]string {
 	if callee.children_count == 0 || callee.value != 'split' || node.children_count != 2 {
 		return none
 	}
@@ -282,7 +282,7 @@ fn (t &Transformer) comptime_string_split_parts(node flat.Node, callee flat.Node
 
 // comptime_array_decl_elements returns the elements of a declared array whose
 // parts are all compile-time known: either an array literal or a folded `split`.
-fn (t &Transformer) comptime_array_decl_elements(node flat.Node) []ComptimeStringScalar {
+fn (t &Transformer) comptime_array_decl_elements(node Node) []ComptimeStringScalar {
 	if node.children_count != 2 { return [] }
 	rhs := t.child_value(&node, 1)
 	match rhs.kind {
@@ -309,7 +309,7 @@ fn (t &Transformer) comptime_array_decl_elements(node flat.Node) []ComptimeStrin
 // try_fold_comptime_array_str renders an array of compile-time-known scalars as
 // the text a normal build prints for it. Without this the printer is synthesized
 // as auto-str calls, and the wasm stub set registers no body for those.
-fn (mut t Transformer) try_fold_comptime_array_str(id flat.NodeId) ?flat.NodeId {
+fn (mut t Transformer) try_fold_comptime_array_str(id NodeId) ?NodeId {
 	elem_type := t.comptime_array_elem_type(id)
 	if elem_type !in [flat.source_type_string, flat.source_type_int, flat.source_type_bool] {
 		return none
@@ -325,7 +325,7 @@ fn (mut t Transformer) try_fold_comptime_array_str(id flat.NodeId) ?flat.NodeId 
 
 // comptime_array_elem_type names the element source type of an array
 // expression, or 0 when it is not an array this fold covers.
-fn (t &Transformer) comptime_array_elem_type(id flat.NodeId) u32 {
+fn (t &Transformer) comptime_array_elem_type(id NodeId) u32 {
 	node := t.checked_node(id) or { return 0 }
 	mut declared := u32(0)
 	if node.kind == .ident {
@@ -346,7 +346,7 @@ fn (t &Transformer) comptime_array_elem_type(id flat.NodeId) u32 {
 
 // comptime_scalar_array_elements folds every element of an array expression, or
 // reports none when any of them is not a compile-time-known scalar.
-fn (t &Transformer) comptime_scalar_array_elements(id flat.NodeId) ?[]ComptimeStringScalar {
+fn (t &Transformer) comptime_scalar_array_elements(id NodeId) ?[]ComptimeStringScalar {
 	node := t.checked_node(id) or { return none }
 	match node.kind {
 		.array_literal {
@@ -377,7 +377,7 @@ fn comptime_array_elem_text(element ComptimeStringScalar, elem_type u32) ?string
 // later_stmts_write_array_local reports whether a statement after the declaration
 // writes through the local or exposes its storage. Aliases and unknown callees
 // may change the elements a print renders, even when the binding is immutable.
-fn (t &Transformer) later_stmts_write_array_local(decl_id flat.NodeId, name string) bool {
+fn (t &Transformer) later_stmts_write_array_local(decl_id NodeId, name string) bool {
 	ids := t.cur_stmt_list
 	mut first := 0
 	for i, id in ids {
@@ -392,7 +392,7 @@ fn (t &Transformer) later_stmts_write_array_local(decl_id flat.NodeId, name stri
 	return false
 }
 
-fn (t &Transformer) node_writes_array_local(id flat.NodeId, name string) bool {
+fn (t &Transformer) node_writes_array_local(id NodeId, name string) bool {
 	node := t.checked_node(id) or { return false }
 	// A captured array header can still share its element storage. Only inspect
 	// closures that capture this binding; other closures have their own locals.
@@ -452,7 +452,7 @@ fn (t &Transformer) node_writes_array_local(id flat.NodeId, name string) bool {
 
 // expr_exposes_array_local recognizes expressions that can retain the array's
 // storage. Scalar reads and rendered strings do not carry that storage to callees.
-fn (t &Transformer) expr_exposes_array_local(id flat.NodeId, name string) bool {
+fn (t &Transformer) expr_exposes_array_local(id NodeId, name string) bool {
 	node := t.checked_node(id) or { return false }
 	match node.kind {
 		.ident { return node.value == name }
@@ -477,7 +477,7 @@ fn (t &Transformer) expr_exposes_array_local(id flat.NodeId, name string) bool {
 // passes it as a mutable argument or exposes its address. Only those statements can see the binding: the same name
 // in an earlier statement belongs to another one. Reading it, as on the right of an
 // assignment, does not count: a compile-time construct may still need its value.
-fn (t &Transformer) later_stmts_assign_local(decl_id flat.NodeId, name string) bool {
+fn (t &Transformer) later_stmts_assign_local(decl_id NodeId, name string) bool {
 	ids := t.cur_stmt_list
 	mut first := 0
 	for i, id in ids {
@@ -492,7 +492,7 @@ fn (t &Transformer) later_stmts_assign_local(decl_id flat.NodeId, name string) b
 	return false
 }
 
-fn (t &Transformer) node_assigns_local(id flat.NodeId, name string) bool {
+fn (t &Transformer) node_assigns_local(id NodeId, name string) bool {
 	node := t.checked_node(id) or { return false }
 	// A function literal has its own scope. A name declared there is another binding,
 	// and a captured scalar is a copy that belongs to the closure.
@@ -519,7 +519,7 @@ fn (t &Transformer) node_assigns_local(id flat.NodeId, name string) bool {
 	return false
 }
 
-fn (t &Transformer) node_is_local_ident(id flat.NodeId, name string) bool {
+fn (t &Transformer) node_is_local_ident(id NodeId, name string) bool {
 	node := t.checked_node(id) or { return false }
 	return node.kind == .ident && node.value == name
 }
@@ -615,7 +615,7 @@ fn (t &Transformer) subst_comptime_scalar_locals(cond string) string {
 
 // comptime_condition_needs_local_value delays reflection condition evaluation until
 // earlier declarations in its block have been transformed, instead of comparing their names.
-fn (t &Transformer) comptime_condition_needs_local_value(cond string, node flat.Node) bool {
+fn (t &Transformer) comptime_condition_needs_local_value(cond string, node Node) bool {
 	for name in comptime_condition_bare_names(cond) {
 		decls := t.local_decl_nodes_by_name[name] or { continue }
 		for decl_id in decls {
@@ -661,7 +661,7 @@ fn (mut t Transformer) comptime_scalar_condition_value(cond string) ?bool {
 	return t.comptime_type_condition_value(cond)
 }
 
-fn (t &Transformer) comptime_string_source(id flat.NodeId) ?[]string {
+fn (t &Transformer) comptime_string_source(id NodeId) ?[]string {
 	node := t.checked_node(id) or { return none }
 	if node.kind != .call || node.children_count == 0 { return none }
 	callee := t.a.child_node(&node, 0)
@@ -679,7 +679,7 @@ fn (t &Transformer) comptime_string_source(id flat.NodeId) ?[]string {
 	}
 }
 
-fn (mut t Transformer) expand_comptime_for_strings(id flat.NodeId, node flat.Node, var_name string) []flat.NodeId {
+fn (mut t Transformer) expand_comptime_for_strings(id NodeId, node Node, var_name string) []NodeId {
 	values := t.comptime_string_source(t.a.child(&node, 1)) or {
 		if !t.cur_fn_is_generic {
 			t.tc.record_transform_error(id, node.pos, '`\$for` string source must use `split`, `split_any` or `fields` on a compile-time-known string')
@@ -688,7 +688,7 @@ fn (mut t Transformer) expand_comptime_for_strings(id flat.NodeId, node flat.Nod
 	}
 	t.ignore_comptime_for_subtree(id)
 	body := *t.a.child_node(&node, 0)
-	mut result := []flat.NodeId{}
+	mut result := []NodeId{}
 	for value in values {
 		// The literal binding and the entire iteration have their own lexical scope.
 		binding := t.make_decl_assign_typed(var_name, t.make_string_literal(value), flat.source_type_string)
@@ -703,19 +703,19 @@ fn (mut t Transformer) expand_comptime_for_strings(id flat.NodeId, node flat.Nod
 	return result
 }
 
-fn (mut t Transformer) clone_node_tree(id flat.NodeId) flat.NodeId {
+fn (mut t Transformer) clone_node_tree(id NodeId) NodeId {
 	if int(id) < 0 { return id }
 	node := t.node_value(id)
-	mut children := []flat.NodeId{}
+	mut children := []NodeId{}
 	for child in t.a.children_of(&node) {
 		children << t.clone_node_tree(child)
 	}
 	start := t.a.children.len
 	t.a.children << children
-	return t.a.add_node(flat.Node{ ...node, children_start: start })
+	return t.a.add_node(Node{ ...node, children_start: start })
 }
 
-fn (mut t Transformer) eval_reflected_string_condition(cond string, node flat.Node) ?bool {
+fn (mut t Transformer) eval_reflected_string_condition(cond string, node Node) ?bool {
 	if t.comptime_condition_needs_local_value(cond, node) { return none }
 	return t.eval_field_cond(cond)
 }

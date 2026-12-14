@@ -1,7 +1,7 @@
 module transform
 
 import v.gen.c.naming { sum_field_name }
-import v.flat
+import v.flat { NodeId, Node, Op, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
 // transform_without_pointer_prefix removes exactly one leading reference marker.
@@ -16,16 +16,16 @@ fn transform_without_pointer_prefix(typ u32) u32 {
 
 struct FixedArraySumLiteral {
 	variant u32
-	expr    flat.NodeId
+	expr    NodeId
 }
 
-fn (mut t Transformer) mark_sum_moving_read(source flat.NodeId, value flat.NodeId) flat.NodeId {
+fn (mut t Transformer) mark_sum_moving_read(source NodeId, value NodeId) NodeId {
 	if isnil(t.tc) || !t.tc.ownership_sum_read_moves_value(source) { return value }
 	typ := t.original_expr_type(source)
 	if !t.is_sum_type_name(typ) { return value }
 	start := t.a.children.len
 	t.a.children << value
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .paren
 		children_start: start
 		children_count: 1
@@ -64,13 +64,13 @@ fn (t &Transformer) trim_all_pointer_type(typ_id u32) u32 {
 }
 
 fn interface_pattern_is_collapsed_container_type(name_id u32) bool {
-	shape := flat.source_type_shape(name_id)
+	shape := source_type_shape(name_id)
 	if !shape.has(.padded) { return shape.has(.array_type) || shape.has(.map_type) }
-	clean_shape := flat.source_type_shape(transform_trimmed_type_id(name_id))
+	clean_shape := source_type_shape(transform_trimmed_type_id(name_id))
 	return clean_shape.has(.array_type) || clean_shape.has(.map_type)
 }
 
-fn (mut t Transformer) pointer_sum_access_expr(expr_id flat.NodeId, expr_type_id u32) (flat.NodeId, u32, flat.Op) {
+fn (mut t Transformer) pointer_sum_access_expr(expr_id NodeId, expr_type_id u32) (NodeId, u32, Op) {
 	has_smartcast := t.expr_has_smartcast(expr_id)
 	mut access := if has_smartcast {
 		// A runtime tag check always starts from the stored sum/interface value.
@@ -99,7 +99,7 @@ fn (mut t Transformer) pointer_sum_access_expr(expr_id flat.NodeId, expr_type_id
 	if value_type == 0 {
 		value_type = access_type
 	}
-	op := if is_pointer_type(value_type) { flat.Op.arrow } else { flat.Op.dot }
+	op := if is_pointer_type(value_type) { Op.arrow } else { Op.dot }
 	return access, value_type, op
 }
 
@@ -124,16 +124,16 @@ fn (t &Transformer) resolve_variant(sum_name_id u32, variant_id u32) u32 {
 		return resolved_variant_source_id
 	}
 	if is_dotted_type(resolved_sum_source_id) {
-		return qualified_type(flat.source_type_syntax(resolved_sum_source_id).qualifier(), variant_id)
+		return qualified_type(source_type_syntax(resolved_sum_source_id).qualifier(), variant_id)
 	}
 	if is_dotted_type(sum_name_id) {
-		return qualified_type(flat.source_type_syntax(sum_name_id).qualifier(), variant_id)
+		return qualified_type(source_type_syntax(sum_name_id).qualifier(), variant_id)
 	}
 	return variant_id
 }
 
 fn (t &Transformer) generic_sum_arg_variant_for_pattern(sum_name_id u32, variant_id u32) ?u32 {
-	syntax := flat.source_type_syntax(sum_name_id)
+	syntax := source_type_syntax(sum_name_id)
 	if !syntax.generic_app_valid() { return none }
 	args := syntax.generic_app_args()
 	params := t.sum_generic_params_for_base_id(syntax.generic_app_base())
@@ -147,7 +147,7 @@ fn (t &Transformer) generic_sum_arg_variant_for_pattern(sum_name_id u32, variant
 		}
 		if concrete_pattern != variant_id { return concrete_pattern }
 	}
-	variant_syntax := flat.source_type_syntax(variant_id)
+	variant_syntax := source_type_syntax(variant_id)
 	variant_args := variant_syntax.generic_app_args()
 	if variant_syntax.generic_app_valid() && variant_args.len == args.len
 		&& t.generic_variant_args_are_open(variant_args) {
@@ -205,7 +205,7 @@ fn (t &Transformer) bare_sum_name_names_local_type(name_id u32) bool {
 // resolve_sum_name_uncached resolves resolve sum name uncached information for transform.
 fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 	if sum_name_id == 0 { return 0 }
-	shape := flat.source_type_shape(sum_name_id)
+	shape := source_type_shape(sum_name_id)
 	if shape.has(.pointer) || shape.has(.option_type) || shape.has(.result_type)
 		|| shape.has(.leading_bracket) || shape.has(.map_type) {
 		return 0
@@ -238,7 +238,7 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 	// lowered into a payload-typed temporary.
 	if shape.has(.option_type) || shape.has(.result_type) { return 0 }
 	if !isnil(t.tc) && t.tc.sum_types.contains(sum_name_id) { return sum_name_id }
-	syntax := flat.source_type_syntax(sum_name_id)
+	syntax := source_type_syntax(sum_name_id)
 	if syntax.generic_app_valid() {
 		generic_base_id := syntax.generic_app_base()
 		concrete_sum := t.resolve_concrete_generic_sum_name(sum_name_id, generic_base_id, syntax.generic_app_args())
@@ -258,7 +258,7 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 		mut suffix_match := u32(0)
 		mut suffix_ambiguous := false
 		for key_id, _ in t.sum_types.ids {
-			if sum_name_id in flat.source_type_syntax(key_id).qualifier_suffixes() {
+			if sum_name_id in source_type_syntax(key_id).qualifier_suffixes() {
 				if suffix_match != 0 && suffix_match != key_id {
 					suffix_ambiguous = true
 					break
@@ -268,7 +268,7 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 		}
 		if !suffix_ambiguous && !isnil(t.tc) {
 			for key_source_id, _ in t.tc.sum_types.ids {
-				if sum_name_id in flat.source_type_syntax(key_source_id).qualifier_suffixes() {
+				if sum_name_id in source_type_syntax(key_source_id).qualifier_suffixes() {
 					key_id := key_source_id
 					if suffix_match != 0 && suffix_match != key_id {
 						suffix_ambiguous = true
@@ -284,7 +284,7 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 		if t.sum_types.contains(short_sum) { return short_sum_id }
 	}
 	if !has_dot && t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
-		qsum_id := qualified_type(flat.source_type_id(t.cur_module), sum_name_id)
+		qsum_id := qualified_type(source_type_id(t.cur_module), sum_name_id)
 		qsum := qsum_id
 		if t.sum_types.contains(qsum) { return qsum_id }
 	}
@@ -309,7 +309,7 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 			if t.tc.sum_types.contains(short_sum_id) { return short_sum_id }
 		}
 		if !has_dot && t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
-			qsum_id := qualified_type(flat.source_type_id(t.cur_module), sum_name_id)
+			qsum_id := qualified_type(source_type_id(t.cur_module), sum_name_id)
 			if t.tc.sum_types.contains(qsum_id) { return qsum_id }
 		}
 		if !has_dot {
@@ -332,12 +332,12 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 }
 
 fn (t &Transformer) resolve_sum_name_from_c_name(sum_name_id u32) ?u32 {
-	if has_shape(sum_name_id, .bracketed) || !flat.source_type_syntax(sum_name_id).underscored() {
+	if has_shape(sum_name_id, .bracketed) || !source_type_syntax(sum_name_id).underscored() {
 		return none
 	}
 	for key_id, _ in t.sum_types.ids {
 		if has_shape(key_id, .bracketed)
-			&& flat.source_type_id(t.lookup_c_name(flat.source_type_name(key_id))) == sum_name_id {
+			&& source_type_id(t.lookup_c_name(source_type_name(key_id))) == sum_name_id {
 			return key_id
 		}
 	}
@@ -345,7 +345,7 @@ fn (t &Transformer) resolve_sum_name_from_c_name(sum_name_id u32) ?u32 {
 		for key_source_id, _ in t.tc.sum_types.ids {
 			key_id := key_source_id
 			if has_shape(key_id, .bracketed)
-				&& flat.source_type_id(t.lookup_c_name(flat.source_type_name(key_id))) == sum_name_id {
+				&& source_type_id(t.lookup_c_name(source_type_name(key_id))) == sum_name_id {
 				return key_id
 			}
 		}
@@ -363,7 +363,7 @@ fn transform_sum_generic_type(base u32, args []u32) u32 {
 fn (t &Transformer) resolve_concrete_generic_sum_name(sum_name_id u32, base_id u32, args []u32) u32 {
 	if !is_dotted_type(base_id) && t.cur_module.len > 0 && t.cur_module != 'main'
 		&& t.cur_module != 'builtin' {
-		qualified := qualified_type(flat.source_type_id(t.cur_module), base_id)
+		qualified := qualified_type(source_type_id(t.cur_module), base_id)
 		qspec_id := transform_sum_generic_type(qualified, args)
 		qspec := qspec_id
 		if t.sum_types.contains(qspec) || (!isnil(t.tc) && t.tc.sum_types.contains(qspec_id)) {
@@ -412,7 +412,7 @@ fn (t &Transformer) sum_subject_type_candidates(subject_type_id u32) []u32 {
 	if clean_id == 0 { return []u32{} }
 	mut candidates := []u32{}
 	mut seen := map[u32]bool{}
-	syntax := flat.source_type_syntax(clean_id)
+	syntax := source_type_syntax(clean_id)
 	if syntax.generic_app_valid() {
 		base := syntax.generic_app_base()
 		args := syntax.generic_app_args()
@@ -422,7 +422,7 @@ fn (t &Transformer) sum_subject_type_candidates(subject_type_id u32) []u32 {
 		if scoped != plain { push_sum_subject_type_candidate(mut candidates, mut seen, scoped) }
 		push_sum_subject_type_candidate(mut candidates, mut seen, clean_id)
 		if !is_dotted_type(base) && t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
-			qualified := qualified_type(flat.source_type_id(t.cur_module), base)
+			qualified := qualified_type(source_type_id(t.cur_module), base)
 			push_sum_subject_type_candidate(mut candidates, mut seen, transform_sum_generic_type(qualified, args))
 			if scoped != plain {
 				push_sum_subject_type_candidate(mut candidates, mut seen, transform_sum_generic_type(qualified, scoped_args))
@@ -438,7 +438,7 @@ fn (t &Transformer) sum_subject_type_candidates(subject_type_id u32) []u32 {
 	} else {
 		push_sum_subject_type_candidate(mut candidates, mut seen, clean_id)
 		if !is_dotted_type(clean_id) && t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
-			push_sum_subject_type_candidate(mut candidates, mut seen, qualified_type(flat.source_type_id(t.cur_module), clean_id))
+			push_sum_subject_type_candidate(mut candidates, mut seen, qualified_type(source_type_id(t.cur_module), clean_id))
 		}
 	}
 	push_sum_subject_type_candidate(mut candidates, mut seen, t.resolve_sum_name(clean_id))
@@ -456,8 +456,8 @@ fn (t &Transformer) sum_subject_type_args_in_scope(args_ids []u32) []u32 {
 fn (t &Transformer) sum_subject_type_arg_in_scope(arg_id u32) u32 {
 	clean := transform_trimmed_type_id(arg_id)
 	if clean == 0 { return 0 }
-	shape := flat.source_type_shape(clean)
-	syntax := flat.source_type_syntax(clean)
+	shape := source_type_shape(clean)
+	syntax := source_type_syntax(clean)
 	if shape.has(.pointer) || shape.has(.mutable_type) {
 		return pointer_to(t.sum_subject_type_arg_in_scope(syntax.raw_base()))
 	}
@@ -583,7 +583,7 @@ fn (t &Transformer) is_interface_type_name(name_id u32) bool {
 fn (t &Transformer) interface_variant_type(variant_id u32) u32 {
 	if is_dotted_type(variant_id) || variant_id in t.structs { return variant_id }
 	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
-		qualified := qualified_type(flat.source_type_id(t.cur_module), variant_id)
+		qualified := qualified_type(source_type_id(t.cur_module), variant_id)
 		if qualified in t.structs { return qualified }
 	}
 	for candidate, _ in t.structs {
@@ -596,7 +596,7 @@ fn (t &Transformer) interface_variant_type(variant_id u32) u32 {
 
 // smartcast_target_type supports smartcast target type handling for Transformer.
 fn (t &Transformer) smartcast_target_type(sc SmartcastContext) u32 {
-	if sc.sum_type_name == flat.source_type_id(option_unwrap_marker) { return sc.variant_name }
+	if sc.sum_type_name == source_type_id(option_unwrap_marker) { return sc.variant_name }
 	if is_pointer_type(sc.variant_name) {
 		return pointer_to(t.resolve_variant(sc.sum_type_name, raw_base(sc.variant_name)))
 	}
@@ -625,7 +625,7 @@ fn (t &Transformer) sum_type_variants_for_index(sum_name_id u32) []u32 {
 	// would rebind it to a same-named sum of the current module (`Any` -> `json2.Any`)
 	// and tag the value with that sum's variant indices.
 	if !isnil(t.tc) && t.cur_module !in ['', 'main', 'builtin'] && !is_dotted_type(sum_name_id)
-		&& t.tc.sum_types.contains(sum_name_id) && qualified_type(flat.source_type_id(t.cur_module), sum_name_id) in t.tc.sum_types.ids {
+		&& t.tc.sum_types.contains(sum_name_id) && qualified_type(source_type_id(t.cur_module), sum_name_id) in t.tc.sum_types.ids {
 		if variants := t.sum_types.type_ids(sum_name) { return variants.clone() }
 	}
 	_, variants_source_ids := t.concrete_sum_name_and_variants(sum_name_id)
@@ -649,7 +649,7 @@ fn (t &Transformer) concrete_sum_name_and_variants(sum_name_id u32) (u32, []u32)
 
 fn (t &Transformer) concrete_sum_variants_for_candidate(sum_name_id u32) []u32 {
 	name := sum_name_id
-	syntax := flat.source_type_syntax(sum_name_id)
+	syntax := source_type_syntax(sum_name_id)
 	args := syntax.generic_app_args()
 	is_generic := syntax.generic_app_valid()
 	if variants := t.sum_types.type_ids(name) {
@@ -714,7 +714,7 @@ fn (t &Transformer) sum_type_index_in_variants(variants_ids []u32, variant_id u3
 }
 
 // transform_is_expr transforms transform is expr data for transform.
-fn (mut t Transformer) transform_is_expr(id flat.NodeId, node flat.Node) flat.NodeId {
+fn (mut t Transformer) transform_is_expr(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
 	expr_id := t.a.child(&node, 0)
 	if check := t.smartcasted_sum_is_expr_check(expr_id, node.source_value_id()) { return check }
@@ -769,7 +769,7 @@ fn (mut t Transformer) transform_is_expr(id flat.NodeId, node flat.Node) flat.No
 
 		new_expr := t.stable_transformed_expr_for_reuse(new_expr0, value_type_source_id_3, 'iface_is')
 		pattern_id := if t.is_builtin_ierror_interface_name(clean_type0_source_id) && node.source_value_id() == flat.source_type_none {
-			flat.source_type_id('None__')
+			source_type_id('None__')
 		} else {
 			node.source_value_id()
 		}
@@ -804,7 +804,7 @@ fn (mut t Transformer) transform_is_expr(id flat.NodeId, node flat.Node) flat.No
 		if pattern_source_id := t.resolve_interface_pattern(concrete_pattern_name_source_id, clean_type0_source_id) {
 			is_start := t.a.children.len
 			t.a.children << new_expr
-			return t.a.add_node(flat.Node{
+			return t.a.add_node(Node{
 				kind:           .is_expr
 				source_value:   pattern_source_id
 				children_start: is_start
@@ -844,7 +844,7 @@ fn (mut t Transformer) transform_is_expr(id flat.NodeId, node flat.Node) flat.No
 	return t.make_bool_literal(true)
 }
 
-fn (mut t Transformer) make_sum_type_alias_pattern_check(expr flat.NodeId, expr_type_id u32, sum_name_id u32, pattern_id u32) ?flat.NodeId {
+fn (mut t Transformer) make_sum_type_alias_pattern_check(expr NodeId, expr_type_id u32, sum_name_id u32, pattern_id u32) ?NodeId {
 	variants := t.sum_alias_equivalent_variants(sum_name_id, pattern_id)
 	if variants.len <= 1 { return none }
 	stable_expr := t.stable_transformed_expr_for_reuse(expr, expr_type_id, 'sum_is')
@@ -914,7 +914,7 @@ fn (t &Transformer) type_name_matches_any_alias_equivalent(name_id u32, candidat
 	return false
 }
 
-fn (mut t Transformer) smartcasted_sum_is_expr_check(expr_id flat.NodeId, pattern_id u32) ?flat.NodeId {
+fn (mut t Transformer) smartcasted_sum_is_expr_check(expr_id NodeId, pattern_id u32) ?NodeId {
 	key := t.expr_key(expr_id)
 	if key.len == 0 { return none }
 	sc := t.find_smartcast(key) or { return none }
@@ -934,9 +934,9 @@ fn (mut t Transformer) smartcasted_sum_is_expr_check(expr_id flat.NodeId, patter
 }
 
 fn (mut t Transformer) validate_specialized_is_expr(subject_type_id u32, resolved_sum_id u32, pattern_id u32) bool {
-	pattern := flat.source_type_name(pattern_id)
+	pattern := source_type_name(pattern_id)
 	resolved_sum := resolved_sum_id
-	subject_type := flat.source_type_name(subject_type_id)
+	subject_type := source_type_name(subject_type_id)
 	if !t.validating_generic_spec || subject_type_id == u32(0)
 		|| t.type_text_has_generic_placeholder(subject_type_id, t.cur_module) {
 		return true
@@ -981,8 +981,8 @@ fn (t &Transformer) specialized_is_pattern_known(pattern_id u32) bool {
 		if types.is_builtin_type_name_id(candidate) || t.interface_pattern_candidate_known(candidate) {
 			return true
 		}
-		clean := flat.source_type_syntax(candidate).trimmed()
-		shape := flat.source_type_shape(clean)
+		clean := source_type_syntax(candidate).trimmed()
+		shape := source_type_shape(clean)
 		if shape.has(.array_type) || shape.has(.map_type) || shape.has(.leading_bracket)
 			|| shape.has(.function_spaced) || shape.has(.function_compact) {
 			if t.tc.parse_type(clean).source_type_id() != flat.source_type_unknown { return true }
@@ -1083,7 +1083,7 @@ fn (t &Transformer) interface_container_cast_type_id(iface_name_id u32, target_n
 
 fn (t &Transformer) interface_impl_type_id_iface_candidates(iface_id u32) []u32 {
 	mut candidates := []u32{}
-	syntax := flat.source_type_syntax(iface_id)
+	syntax := source_type_syntax(iface_id)
 	short := syntax.unqualified()
 	if short != iface_id && (flat.source_type_query(iface_id).has(.main_prefix) || syntax.builtin_prefix()) {
 		candidates << short
@@ -1164,8 +1164,8 @@ fn (t &Transformer) push_interface_alias_equivalent_name(mut names []u32, mut se
 
 fn (t &Transformer) interface_concrete_impl_name(name_id u32) ?u32 {
 	if alias := t.function_alias_impl_name(name_id) { return alias }
-	shape := flat.source_type_shape(name_id)
-	syntax := flat.source_type_syntax(name_id)
+	shape := source_type_shape(name_id)
+	syntax := source_type_syntax(name_id)
 	if shape.has(.array_type) {
 		typ := t.tc.parse_type(name_id)
 		if typ is types.Array { return typ.source_type_id() }
@@ -1192,7 +1192,7 @@ fn (t &Transformer) interface_concrete_impl_name(name_id u32) ?u32 {
 			'main',
 			'builtin',
 		] {
-			qualified := qualified_type(flat.source_type_id(t.cur_module), base)
+			qualified := qualified_type(source_type_id(t.cur_module), base)
 			if qualified in t.tc.structs || t.tc.type_aliases.contains(qualified) {
 				return flat.source_type_composition_two(.concat, qualified, syntax.generic_app_legacy_suffix())
 			}
@@ -1207,7 +1207,7 @@ fn (t &Transformer) interface_concrete_impl_name(name_id u32) ?u32 {
 			}
 		}
 		if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
-			qualified := qualified_type(flat.source_type_id(t.cur_module), name_id)
+			qualified := qualified_type(source_type_id(t.cur_module), name_id)
 			if qualified in t.tc.structs || t.tc.type_aliases.contains(qualified) || qualified in t.tc.enum_names {
 				return qualified
 			}
@@ -1236,21 +1236,21 @@ fn interface_concrete_primitive_type(id u32) bool {
 }
 
 fn (t &Transformer) function_alias_impl_name(name_id u32) ?u32 {
-	clean := flat.source_type_syntax(name_id).trimmed()
-	shape := flat.source_type_shape(clean)
+	clean := source_type_syntax(name_id).trimmed()
+	shape := source_type_shape(clean)
 	if !shape.has(.function_compact) && !shape.has(.function_spaced) { return none }
 	mut aliases := t.tc.type_aliases.keys()
 	aliases.sort_with_compare(compare_helper_source_types)
 	for alias in aliases {
 		target := t.tc.type_aliases.type_id(alias) or { continue }
-		if flat.source_type_syntax(target).trimmed() == clean { return alias }
+		if source_type_syntax(target).trimmed() == clean { return alias }
 	}
 	return none
 }
 
 // make_sum_is_check builds make sum is check data for transform.
-fn (mut t Transformer) make_sum_is_check(expr flat.NodeId, expr_type_id u32, sum_name_id u32, variant_id u32) flat.NodeId {
-	expr_type_shape := flat.source_type_shape(expr_type_id)
+fn (mut t Transformer) make_sum_is_check(expr NodeId, expr_type_id u32, sum_name_id u32, variant_id u32) NodeId {
+	expr_type_shape := source_type_shape(expr_type_id)
 
 	tag := t.make_sum_tag_selector(expr, if expr_type_shape.has(.pointer) {
 		.arrow
@@ -1311,7 +1311,7 @@ fn (t &Transformer) sum_variant_path_inner(sum_name_id u32, variant_id u32, mut 
 }
 
 // make_sum_type_pattern_check builds make sum type pattern check data for transform.
-fn (mut t Transformer) make_sum_type_pattern_check(expr flat.NodeId, expr_type_id u32, sum_name_id u32, variant_id u32) ?flat.NodeId {
+fn (mut t Transformer) make_sum_type_pattern_check(expr NodeId, expr_type_id u32, sum_name_id u32, variant_id u32) ?NodeId {
 	clean_sum := t.trim_pointer_type(sum_name_id)
 	path := t.sum_variant_path(clean_sum, variant_id)
 	if path.len == 0 { return none }
@@ -1330,7 +1330,7 @@ fn (mut t Transformer) make_sum_type_pattern_check(expr flat.NodeId, expr_type_i
 		if i == path.len - 1 { break }
 		qv := t.resolve_variant(current_sum, path_variant)
 		field_type := qv
-		current = t.make_selector_op(current, sum_field_name(flat.source_type_name(qv)), field_type, if is_pointer_type(current_type) {
+		current = t.make_selector_op(current, sum_field_name(source_type_name(qv)), field_type, if is_pointer_type(current_type) {
 			.arrow
 		} else {
 			.dot
@@ -1342,7 +1342,7 @@ fn (mut t Transformer) make_sum_type_pattern_check(expr flat.NodeId, expr_type_i
 }
 
 // transform_as_expr converts transform as expr data for transform.
-fn (mut t Transformer) transform_as_expr(id flat.NodeId, node flat.Node) flat.NodeId {
+fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
 	first_child := t.a.child(&node, 0)
 	if t.is_value_match_or_if_operand(first_child) {
@@ -1360,7 +1360,7 @@ fn (mut t Transformer) transform_as_expr(id flat.NodeId, node flat.Node) flat.No
 		value := t.transform_expr_for_type(first_child, operand_type)
 		start := t.a.children.len
 		t.a.children << value
-		return t.transform_as_expr(id, flat.Node{
+		return t.transform_as_expr(id, Node{
 			kind:           .as_expr
 			source_value:   node.source_value_id()
 			typ:            node.typ
@@ -1423,7 +1423,7 @@ fn (mut t Transformer) transform_as_expr(id flat.NodeId, node flat.Node) flat.No
 		}
 		start := t.a.children.len
 		t.a.children << value
-		return t.transform_as_expr(id, flat.Node{
+		return t.transform_as_expr(id, Node{
 			kind:           .as_expr
 			source_value:   node.source_value_id()
 			typ:            node.typ
@@ -1469,13 +1469,13 @@ fn (mut t Transformer) transform_as_expr(id flat.NodeId, node flat.Node) flat.No
 			&& t.tc.interface_field_list(clean_type0_source_id).len == 0 {
 			target_type_id := t.tc.parse_type(node.source_value_id()).source_type_id()
 			if type_id := t.interface_container_cast_type_id(clean_type0_source_id, target_type_id) {
-				target_type := flat.source_type_name(target_type_id)
+				target_type := source_type_name(target_type_id)
 				child := t.transform_expr(expr_id)
 				source := t.stable_transformed_expr_for_reuse(child, expr_type, 'iface_as')
 				field_op := if is_pointer_type(expr_type) {
-					flat.Op.arrow
+					Op.arrow
 				} else {
-					flat.Op.dot
+					Op.dot
 				}
 				actual_type_id := t.make_selector_op(source, '_typ', flat.source_type_int, field_op)
 				mismatch := t.make_infix(.ne, actual_type_id, t.make_int_literal(type_id))
@@ -1504,7 +1504,7 @@ fn (mut t Transformer) transform_as_expr(id flat.NodeId, node flat.Node) flat.No
 		child := t.transform_expr(expr_id)
 		start := t.a.children.len
 		t.a.children << child
-		return t.a.add_node(flat.Node{
+		return t.a.add_node(Node{
 			kind:           .as_expr
 			source_value:   node.source_value_id()
 			typ:            node.typ
@@ -1546,7 +1546,7 @@ fn (mut t Transformer) transform_as_expr(id flat.NodeId, node flat.Node) flat.No
 	return t.project_sum_value(new_expr, source_type, node.source_value_id())
 }
 
-fn (t &Transformer) sum_projection_source_type(id flat.NodeId) u32 {
+fn (t &Transformer) sum_projection_source_type(id NodeId) u32 {
 	mut typ := t.raw_expr_type_without_smartcast(id)
 	if typ == 0 { typ = t.node_type(id) }
 	typ = t.normalize_type_alias(typ)
@@ -1554,7 +1554,7 @@ fn (t &Transformer) sum_projection_source_type(id flat.NodeId) u32 {
 	return typ
 }
 
-fn (t &Transformer) sum_projection_has_temporary_storage(id flat.NodeId) bool {
+fn (t &Transformer) sum_projection_has_temporary_storage(id NodeId) bool {
 	mut current := id
 	mut projection := false
 	for {
@@ -1589,7 +1589,7 @@ fn (t &Transformer) sum_projection_has_temporary_storage(id flat.NodeId) bool {
 	return false
 }
 
-fn (mut t Transformer) project_sum_value(value flat.NodeId, source_type u32, target u32) flat.NodeId {
+fn (mut t Transformer) project_sum_value(value NodeId, source_type u32, target u32) NodeId {
 	mut source := value
 	mut current_type := source_type
 	if !is_pointer_type(source_type) && !t.is_stable_expr_for_reuse(value)
@@ -1615,15 +1615,15 @@ fn (mut t Transformer) project_sum_value(value flat.NodeId, source_type u32, tar
 	return source
 }
 
-fn (mut t Transformer) checked_sum_variant(source flat.NodeId, source_type u32, target u32) flat.NodeId {
+fn (mut t Transformer) checked_sum_variant(source NodeId, source_type u32, target u32) NodeId {
 	sum_name := t.resolve_sum_name(t.trim_pointer_type(source_type))
 	qv := t.resolve_variant(sum_name, target)
-	field := sum_field_name(flat.source_type_name(qv))
+	field := sum_field_name(source_type_name(qv))
 	variants := t.sum_type_variants_for_index(sum_name)
 	op := if is_pointer_type(source_type) {
-		flat.Op.arrow
+		Op.arrow
 	} else {
-		flat.Op.dot
+		Op.dot
 	}
 	if variants.len > 0 {
 		mut accepted_variants := t.sum_alias_equivalent_variants(sum_name, target)
@@ -1659,7 +1659,7 @@ fn (mut t Transformer) checked_sum_variant(source flat.NodeId, source_type u32, 
 // interface_as_concrete lowers `iface as Concrete` and `iface as &Concrete`. Unless an
 // active smartcast already proves the dynamic type, the stored `_typ` is compared with
 // the target's ids first, and a mismatch panics like a failed sum type `as` cast.
-fn (mut t Transformer) interface_as_concrete(expr_id flat.NodeId, expr_type u32, iface_id u32, concrete_id u32, target_is_pointer bool) flat.NodeId {
+fn (mut t Transformer) interface_as_concrete(expr_id NodeId, expr_type u32, iface_id u32, concrete_id u32, target_is_pointer bool) NodeId {
 	mut proven := false
 	if sc := t.find_smartcast_for_expr(expr_id) {
 		if t.variant_names_match(t.trim_pointer_type(t.smartcast_target_type(sc)), concrete_id) {
@@ -1674,9 +1674,9 @@ fn (mut t Transformer) interface_as_concrete(expr_id flat.NodeId, expr_type u32,
 		t.transform_expr(expr_id)
 	}
 	field_op := if is_pointer_type(expr_type) {
-		flat.Op.arrow
+		Op.arrow
 	} else {
-		flat.Op.dot
+		Op.dot
 	}
 	type_ids := if proven { []int{} } else { t.interface_impl_type_ids(iface_id, concrete_id) }
 	source := if type_ids.len > 0 {
@@ -1698,7 +1698,7 @@ fn (mut t Transformer) interface_as_concrete(expr_id flat.NodeId, expr_type u32,
 }
 
 fn (t &Transformer) sum_as_display_type(name_id u32) string {
-	name := flat.source_type_name(name_id)
+	name := source_type_name(name_id)
 	if name_id == 0 || is_dotted_type(name_id) { return name }
 	is_named_type := name_id in t.structs || t.sum_types.contains(name_id) || name_id in t.enum_types
 		|| (!isnil(t.tc)
@@ -1709,7 +1709,7 @@ fn (t &Transformer) sum_as_display_type(name_id u32) string {
 }
 
 // wrap_sum_return_expr transforms wrap sum return expr data for transform.
-fn (mut t Transformer) wrap_sum_return_expr(expr_id flat.NodeId) flat.NodeId {
+fn (mut t Transformer) wrap_sum_return_expr(expr_id NodeId) NodeId {
 	was_return_expr := t.in_return_expr
 	t.in_return_expr = true
 	result := if t.cur_fn_ret_type == 0 || t.cur_fn_ret_type !in t.sum_types.ids {
@@ -1721,7 +1721,7 @@ fn (mut t Transformer) wrap_sum_return_expr(expr_id flat.NodeId) flat.NodeId {
 	return result
 }
 
-fn (mut t Transformer) fixed_array_sum_literal_expr(expr_id flat.NodeId, expr flat.Node, resolved_sum_id u32) ?FixedArraySumLiteral {
+fn (mut t Transformer) fixed_array_sum_literal_expr(expr_id NodeId, expr Node, resolved_sum_id u32) ?FixedArraySumLiteral {
 	resolved_sum := resolved_sum_id
 	mut literal_id := expr_id
 	mut literal := expr
@@ -1741,11 +1741,11 @@ fn (mut t Transformer) fixed_array_sum_literal_expr(expr_id flat.NodeId, expr fl
 		fixed_type_source_id := t.normalize_type_alias(variant)
 		if !t.is_fixed_array_type(fixed_type_source_id) { continue }
 		length_id := fixed_array_length_id(fixed_type_source_id)
-		length_syntax := flat.source_type_syntax(length_id)
+		length_syntax := source_type_syntax(length_id)
 		fixed_len := if length_syntax.decimal() {
 			length_syntax.decimal_value()
 		} else if !isnil(t.tc) {
-			t.tc.const_int_value_in_module(flat.source_type_name(length_id), t.cur_module, []string{}) or { continue }
+			t.tc.const_int_value_in_module(source_type_name(length_id), t.cur_module, []string{}) or { continue }
 		} else {
 			continue
 		}
@@ -1794,7 +1794,7 @@ fn (t &Transformer) fixed_array_sum_literal_elem_unknown(literal_elem_id u32) bo
 		flat.source_type_void, transform_source_type_array]
 }
 
-fn (t &Transformer) single_pointer_sum_nil_variant(expr_id flat.NodeId, sum_name_id u32) ?u32 {
+fn (t &Transformer) single_pointer_sum_nil_variant(expr_id NodeId, sum_name_id u32) ?u32 {
 	if !t.expr_is_nil_like(expr_id) { return none }
 	_, variants_source_ids_2 := t.concrete_sum_name_and_variants(sum_name_id)
 	// A checked scalar variant keeps its type even when its value is zero.
@@ -1814,7 +1814,7 @@ fn (t &Transformer) single_pointer_sum_nil_variant(expr_id flat.NodeId, sum_name
 }
 
 // sum_nil_expr_type retains scalar literal types beneath an expected sum type.
-fn (t &Transformer) sum_nil_expr_type(id flat.NodeId) u32 {
+fn (t &Transformer) sum_nil_expr_type(id NodeId) u32 {
 	node := t.node_value(id)
 	if node.kind == .int_literal { return flat.source_type_int }
 	// An explicit cast keeps its scalar/pointer identity even if expected-type
@@ -1831,7 +1831,7 @@ fn (t &Transformer) sum_nil_expr_type(id flat.NodeId) u32 {
 	return t.raw_expr_type_without_smartcast(id)
 }
 
-fn (mut t Transformer) sum_storage_value(id flat.NodeId, sum_name u32, variants []u32) ?flat.NodeId {
+fn (mut t Transformer) sum_storage_value(id NodeId, sum_name u32, variants []u32) ?NodeId {
 	node := t.node_value(id)
 	raw_type := t.raw_expr_type_without_smartcast(id)
 	mut source_type := t.normalize_type_alias(raw_type)
@@ -1861,15 +1861,15 @@ fn (mut t Transformer) sum_storage_value(id flat.NodeId, sum_name u32, variants 
 }
 
 // wrap_sum_value transforms wrap sum value data for transform.
-fn (mut t Transformer) wrap_sum_value(expr_id flat.NodeId, target_sum_id u32) flat.NodeId {
+fn (mut t Transformer) wrap_sum_value(expr_id NodeId, target_sum_id u32) NodeId {
 	return t.wrap_sum_value_with_storage(expr_id, target_sum_id, false)
 }
 
-fn (mut t Transformer) wrap_sum_value_for_storage(expr_id flat.NodeId, target_sum_id u32) flat.NodeId {
+fn (mut t Transformer) wrap_sum_value_for_storage(expr_id NodeId, target_sum_id u32) NodeId {
 	return t.wrap_sum_value_with_storage(expr_id, target_sum_id, true)
 }
 
-fn (mut t Transformer) wrap_sum_value_with_storage(expr_id flat.NodeId, target_sum_id u32, storage_boundary bool) flat.NodeId {
+fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id u32, storage_boundary bool) NodeId {
 	resolved_sum_source_id_6, variants := t.concrete_sum_name_and_variants(target_sum_id)
 	if variants.len == 0 { return t.transform_expr(expr_id) }
 	detach_array_payload := storage_boundary && !t.borrowed_projection_clone_required(expr_id, target_sum_id)
@@ -1998,14 +1998,14 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id flat.NodeId, target_s
 	if variant == 0 { return t.transform_expr(expr_id) }
 	mut clean_variant := variant
 	mut variant_source := variant
-	ptr_base := flat.source_type_syntax(variant_source).ptr_name_base()
+	ptr_base := source_type_syntax(variant_source).ptr_name_base()
 	if ptr_base != 0 && is_dotted_type(ptr_base) {
 		variant_source = ptr_base
 		clean_variant = ptr_base
 	}
-	encoded_base := flat.source_type_syntax(variant_source).ptr_name_base()
-	if encoded_base != 0 && flat.source_type_syntax(encoded_base).contains_doubleunderscore() {
-		clean_variant = flat.source_type_syntax(encoded_base).doubleunderscore_dotted()
+	encoded_base := source_type_syntax(variant_source).ptr_name_base()
+	if encoded_base != 0 && source_type_syntax(encoded_base).contains_doubleunderscore() {
+		clean_variant = source_type_syntax(encoded_base).doubleunderscore_dotted()
 	}
 
 	if has_expr_smartcast {
@@ -2128,7 +2128,7 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id flat.NodeId, target_s
 	return t.make_sum_literal(storage_sum_source_id, matched_variant, inner)
 }
 
-fn (mut t Transformer) single_value_wrapper_sum_value(expr_id flat.NodeId, wrapper_type_id u32, target_sum_id u32) ?flat.NodeId {
+fn (mut t Transformer) single_value_wrapper_sum_value(expr_id NodeId, wrapper_type_id u32, target_sum_id u32) ?NodeId {
 	if wrapper_type_id == u32(0) || isnil(t.tc) { return none }
 	lookup := t.lookup_struct_info_for_field(wrapper_type_id, 'value') or { return none }
 	if lookup.info.fields.len != 1 { return none }
@@ -2142,7 +2142,7 @@ fn (mut t Transformer) single_value_wrapper_sum_value(expr_id flat.NodeId, wrapp
 	return value
 }
 
-fn (mut t Transformer) single_value_wrapper_expr_value(wrapper flat.NodeId, wrapper_type_id u32, target_sum_id u32) ?flat.NodeId {
+fn (mut t Transformer) single_value_wrapper_expr_value(wrapper NodeId, wrapper_type_id u32, target_sum_id u32) ?NodeId {
 	if wrapper_type_id == u32(0) || isnil(t.tc) { return none }
 	lookup := t.lookup_struct_info_for_field(wrapper_type_id, 'value') or { return none }
 	if lookup.info.fields.len != 1 { return none }
@@ -2156,7 +2156,7 @@ fn (mut t Transformer) single_value_wrapper_expr_value(wrapper flat.NodeId, wrap
 }
 
 // make_default_sum_value initializes a sum type with the zero value of its first variant.
-fn (mut t Transformer) make_default_sum_value(typ_id u32) ?flat.NodeId {
+fn (mut t Transformer) make_default_sum_value(typ_id u32) ?NodeId {
 	resolved_sum_source_id, variants_source_ids_3 := t.concrete_sum_name_and_variants(t.normalize_type_alias(typ_id))
 
 	if variants_source_ids_3.len == 0 { return none }
@@ -2175,7 +2175,7 @@ fn (mut t Transformer) make_default_sum_value(typ_id u32) ?flat.NodeId {
 
 // By-value container variants own their boxes. ABI pointers borrow the caller
 // header; nested sums also need independent active payload boxes before boxing.
-fn (mut t Transformer) sum_owned_value_payload(value flat.NodeId, variant_id u32) flat.NodeId {
+fn (mut t Transformer) sum_owned_value_payload(value NodeId, variant_id u32) NodeId {
 	variant_type_source_id := t.comptime_normalize_type_alias_chain(variant_id)
 	value_type_source_id := t.comptime_normalize_type_alias_chain(t.node_type(value))
 	mut payload_type := variant_type_source_id
@@ -2206,14 +2206,14 @@ fn (mut t Transformer) sum_owned_value_payload(value flat.NodeId, variant_id u32
 }
 
 // make_sum_literal builds make sum literal data for transform.
-fn (mut t Transformer) make_sum_literal(sum_name_id u32, variant_id u32, value flat.NodeId) flat.NodeId {
+fn (mut t Transformer) make_sum_literal(sum_name_id u32, variant_id u32, value NodeId) NodeId {
 	qvariant := t.resolve_variant(sum_name_id, variant_id)
 	typ_field := t.make_sum_literal_field('typ', t.make_int_literal(t.sum_type_index(sum_name_id, qvariant)), flat.source_type_int)
-	value_field := t.make_sum_literal_field(sum_field_name(flat.source_type_name(qvariant)), value, qvariant)
+	value_field := t.make_sum_literal_field(sum_field_name(source_type_name(qvariant)), value, qvariant)
 	start := t.a.children.len
 	t.a.children << typ_field
 	t.a.children << value_field
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .struct_init
 		children_start: start
 		children_count: 2
@@ -2223,10 +2223,10 @@ fn (mut t Transformer) make_sum_literal(sum_name_id u32, variant_id u32, value f
 }
 
 // make_sum_literal_field builds make sum literal field data for transform.
-fn (mut t Transformer) make_sum_literal_field(name string, value flat.NodeId, typ_id u32) flat.NodeId {
+fn (mut t Transformer) make_sum_literal_field(name string, value NodeId, typ_id u32) NodeId {
 	start := t.a.children.len
 	t.a.children << value
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .field_init
 		children_start: start
 		children_count: 1
@@ -2242,7 +2242,7 @@ fn (t &Transformer) trimmed_type_id(id u32) u32 {
 
 fn transform_trimmed_type_id(id u32) u32 {
 	if !has_shape(id, .padded) { return id }
-	return flat.source_type_syntax(id).trimmed()
+	return source_type_syntax(id).trimmed()
 }
 
 fn (t &Transformer) unshared_type_id(id u32) u32 {
@@ -2250,7 +2250,7 @@ fn (t &Transformer) unshared_type_id(id u32) u32 {
 	if !isnil(t.alias_cache) {
 		if base := t.alias_cache.shared_bases[id] { return base }
 	}
-	base := flat.source_type_syntax(flat.source_type_syntax(id).raw_base()).trimmed()
+	base := source_type_syntax(source_type_syntax(id).raw_base()).trimmed()
 	if !isnil(t.alias_cache) {
 		mut cache := t.alias_cache
 		cache.shared_bases[id] = base
@@ -2263,7 +2263,7 @@ fn (t &Transformer) variadic_array_type_id(id u32) u32 {
 	if !isnil(t.alias_cache) {
 		if array := t.alias_cache.variadic_arrays[id] { return array }
 	}
-	elem := flat.source_type_syntax(flat.source_type_syntax(id).raw_base()).trimmed()
+	elem := source_type_syntax(source_type_syntax(id).raw_base()).trimmed()
 	array := array_of(elem)
 	if !isnil(t.alias_cache) {
 		mut cache := t.alias_cache

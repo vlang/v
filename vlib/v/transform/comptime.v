@@ -3,7 +3,7 @@ module transform
 import os
 import strconv
 import strings
-import v.flat
+import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.token
 import v.types
 import v.util
@@ -11,31 +11,31 @@ import v.workers
 
 const comptime_unsupported_late_generic_call = '__v3_comptime_unsupported_late_generic_call'
 const comptime_method_selector_marker = '__v3_comptime_method_selector'
-const comptime_int_literal_type_id = flat.source_type_id('int literal')
-const comptime_float_literal_type_id = flat.source_type_id('float literal')
-const comptime_typ_member_id = flat.source_type_id('typ')
-const comptime_unaliased_typ_member_id = flat.source_type_id('unaliased_typ')
-const comptime_type_group_array = flat.source_type_id('\$array')
-const comptime_type_group_array_dynamic = flat.source_type_id('\$array_dynamic')
-const comptime_type_group_array_fixed = flat.source_type_id('\$array_fixed')
-const comptime_type_group_map = flat.source_type_id('\$map')
-const comptime_type_group_function = flat.source_type_id('\$function')
-const comptime_type_group_option = flat.source_type_id('\$option')
-const comptime_type_group_shared = flat.source_type_id('\$shared')
-const comptime_type_group_pointer = flat.source_type_id('\$pointer')
-const comptime_type_group_voidptr = flat.source_type_id('\$voidptr')
-const comptime_type_group_int = flat.source_type_id('\$int')
-const comptime_type_group_float = flat.source_type_id('\$float')
-const comptime_type_group_string = flat.source_type_id('\$string')
-const comptime_type_group_struct = flat.source_type_id('\$struct')
-const comptime_type_group_enum = flat.source_type_id('\$enum')
-const comptime_type_group_alias = flat.source_type_id('\$alias')
-const comptime_type_group_sumtype = flat.source_type_id('\$sumtype')
-const comptime_type_group_interface = flat.source_type_id('\$interface')
+const comptime_int_literal_type_id = source_type_id('int literal')
+const comptime_float_literal_type_id = source_type_id('float literal')
+const comptime_typ_member_id = source_type_id('typ')
+const comptime_unaliased_typ_member_id = source_type_id('unaliased_typ')
+const comptime_type_group_array = source_type_id('\$array')
+const comptime_type_group_array_dynamic = source_type_id('\$array_dynamic')
+const comptime_type_group_array_fixed = source_type_id('\$array_fixed')
+const comptime_type_group_map = source_type_id('\$map')
+const comptime_type_group_function = source_type_id('\$function')
+const comptime_type_group_option = source_type_id('\$option')
+const comptime_type_group_shared = source_type_id('\$shared')
+const comptime_type_group_pointer = source_type_id('\$pointer')
+const comptime_type_group_voidptr = source_type_id('\$voidptr')
+const comptime_type_group_int = source_type_id('\$int')
+const comptime_type_group_float = source_type_id('\$float')
+const comptime_type_group_string = source_type_id('\$string')
+const comptime_type_group_struct = source_type_id('\$struct')
+const comptime_type_group_enum = source_type_id('\$enum')
+const comptime_type_group_alias = source_type_id('\$alias')
+const comptime_type_group_sumtype = source_type_id('\$sumtype')
+const comptime_type_group_interface = source_type_id('\$interface')
 const comptime_clone_syntax_flags = flat.node_flag_freed_assignment |
 	flat.node_flag_literal_interpolation_text
 
-fn comptime_clone_flags(node flat.Node) u8 {
+fn comptime_clone_flags(node Node) u8 {
 	mut flags := node.flags & comptime_clone_syntax_flags
 	if node.kind in [.struct_init, .assoc] {
 		flags |= node.flags & flat.node_flag_deferred_generic_init
@@ -242,7 +242,7 @@ struct RawAttributeData {
 struct EnumDeclFieldValue {
 	file_id    int
 	name       string
-	expr_id    flat.NodeId
+	expr_id    NodeId
 	attrs      []string
 	attr_kinds u32
 }
@@ -252,7 +252,7 @@ fn comptime_for_parts(value string) (string, string) {
 	return value, 'fields'
 }
 
-fn comptime_for_declares_var(node flat.Node, var_name string) bool {
+fn comptime_for_declares_var(node Node, var_name string) bool {
 	if node.kind != .comptime_for { return false }
 	loop_var, _ := comptime_for_parts(node.value)
 	return loop_var == var_name
@@ -273,11 +273,11 @@ fn (t &Transformer) comptime_for_base_type(raw_id u32) u32 {
 fn (t &Transformer) comptime_for_value_source_type(raw_id u32) ?u32 {
 	clean_id := t.trimmed_type_id(raw_id)
 	if clean_id == 0 { return none }
-	parts := flat.source_type_syntax(clean_id).dotted_parts()
+	parts := source_type_syntax(clean_id).dotted_parts()
 	if parts.len == 0 { return none }
-	mut typ := t.comptime_for_var_source_type(flat.source_type_name(parts[0])) or { return none }
+	mut typ := t.comptime_for_var_source_type(source_type_name(parts[0])) or { return none }
 	for field in parts[1..] {
-		typ = t.comptime_for_field_source_type(typ, flat.source_type_name(field)) or { return none }
+		typ = t.comptime_for_field_source_type(typ, source_type_name(field)) or { return none }
 	}
 	return typ
 }
@@ -307,7 +307,7 @@ fn (t &Transformer) comptime_for_field_source_type(owner_type_id u32, field_name
 fn (t &Transformer) comptime_for_value_type_base(raw_id u32) u32 {
 	mut typ := transform_trimmed_type_id(raw_id)
 	for {
-		shape := flat.source_type_shape(typ)
+		shape := source_type_shape(typ)
 		if shape.has(.mutable_type) || shape.has(.shared_type) || shape.has(.atomic_type)
 			|| shape.has(.pointer) {
 			typ = transform_trimmed_type_id(raw_base(typ))
@@ -322,9 +322,9 @@ fn (t &Transformer) comptime_resolve_selective_import_type(raw_id u32) u32 {
 	clean_id := t.trimmed_type_id(raw_id)
 	if clean_id == 0 || isnil(t.tc) || t.cur_file.len == 0 { return clean_id }
 	if is_dotted_type(clean_id) {
-		syntax := flat.source_type_syntax(clean_id)
-		if imported := t.file_import_module(t.cur_file, flat.source_type_name(syntax.first_dot_prefix())) {
-			return qualified_type(flat.source_type_id(imported), syntax.first_dot_suffix())
+		syntax := source_type_syntax(clean_id)
+		if imported := t.file_import_module(t.cur_file, source_type_name(syntax.first_dot_prefix())) {
+			return qualified_type(source_type_id(imported), syntax.first_dot_suffix())
 		}
 		// Generic specialization already supplies canonical types. An unrelated
 		// import alias from another file must not rebind `config.Cfg` to
@@ -350,14 +350,14 @@ fn (t &Transformer) comptime_resolve_selective_import_reflection_source(raw stri
 	if clean.len == 0 || isnil(t.tc) || t.cur_file.len == 0 { return clean }
 	if local := t.comptime_local_reflection_source(clean) { return local }
 	if clean.contains('.') {
-		return flat.source_type_name(t.resolve_imported_type_name(flat.source_type_id(clean)) or { flat.source_type_id(clean) })
+		return source_type_name(t.resolve_imported_type_name(source_type_id(clean)) or { source_type_id(clean) })
 	}
-	clean_id := flat.source_type_id(clean)
+	clean_id := source_type_id(clean)
 	resolved_type := t.comptime_resolve_selective_import_type(clean_id)
-	if resolved_type != clean_id { return flat.source_type_name(resolved_type) }
+	if resolved_type != clean_id { return source_type_name(resolved_type) }
 	for candidate_id in t.tc.file_selective_import_ids(t.cur_file, clean_id) or { []u32{} } {
 		// Function tables are keyed by declaration names.
-		candidate := flat.source_type_name(candidate_id)
+		candidate := source_type_name(candidate_id)
 		if candidate in t.tc.fn_ret_types || candidate in t.tc.fn_param_types { return candidate }
 	}
 	return clean
@@ -417,7 +417,7 @@ fn (mut t Transformer) cache_comptime_param_reflection_metadata() {
 			candidate := t.a.nodes[idx]
 			_, kind := comptime_for_parts(candidate.value)
 			if kind != 'params' { continue }
-			source := t.comptime_reflection_source(candidate.typ_text(), flat.NodeId(idx))
+			source := t.comptime_reflection_source(candidate.typ_text(), NodeId(idx))
 			resolved := t.comptime_resolve_selective_import_reflection_source(source)
 			if resolved != source && resolved !in t.comptime_reflected_params {
 				params := t.comptime_param_metas(resolved)
@@ -570,16 +570,16 @@ fn (t &Transformer) comptime_typeof_unaliased_type(raw_id u32) u32 {
 
 // expand_comptime_for unrolls the supported compile-time reflection loops into concrete
 // statements.
-fn (mut t Transformer) expand_comptime_for(id flat.NodeId, node flat.Node) []flat.NodeId {
+fn (mut t Transformer) expand_comptime_for(id NodeId, node Node) []NodeId {
 	if node.children_count == 0 {
-		return []flat.NodeId{}
+		return []NodeId{}
 	}
 	var_name, kind := comptime_for_parts(node.value)
 	if kind == 'strings' && node.children_count == 2 {
 		return t.expand_comptime_for_strings(id, node, var_name)
 	}
 	if kind !in ['fields', 'values', 'variants', 'methods', 'params', 'attributes'] {
-		return []flat.NodeId{}
+		return []NodeId{}
 	}
 	// Resolve the raw source only after checking for an open generic. Earlier
 	// transform passes can still have a concrete type cached for the same
@@ -628,11 +628,11 @@ fn (mut t Transformer) expand_comptime_for(id flat.NodeId, node flat.Node) []fla
 	// loops rather than mis-lower them. `typeof(receiver.$(field.name))` is checked after
 	// substitution, when the dynamic selector has become a concrete field selector.
 	if t.comptime_body_has_unsupported(body_stmts, var_name, false) {
-		return []flat.NodeId{}
+		return []NodeId{}
 	}
-	mut out := []flat.NodeId{}
+	mut out := []NodeId{}
 	for fm in t.comptime_field_metas(base_type) {
-		mut cloned := []flat.NodeId{cap: body_stmts.len}
+		mut cloned := []NodeId{cap: body_stmts.len}
 		// The clone derives types from the locals of the body, as the type of
 		// `&routes`. It declares them as it goes, so that another declaration of
 		// the name, such as a const, does not stand in for them. The iteration is
@@ -653,7 +653,7 @@ fn (mut t Transformer) expand_comptime_for(id flat.NodeId, node flat.Node) []fla
 		t.var_type_undo_log.trim(undo_start)
 		t.restore_var_types(saved_vars)
 		if t.comptime_body_has_unsupported(cloned, var_name, true) {
-			return []flat.NodeId{}
+			return []NodeId{}
 		}
 		// One block per iteration so per-field temps get their own scope.
 		old_allow_enum_int := t.allow_comptime_enum_int_assign
@@ -665,11 +665,11 @@ fn (mut t Transformer) expand_comptime_for(id flat.NodeId, node flat.Node) []fla
 	return out
 }
 
-fn (mut t Transformer) expand_comptime_for_attributes(var_name string, source string, body_stmts []flat.NodeId, loop_id flat.NodeId) []flat.NodeId {
-	mut out := []flat.NodeId{}
+fn (mut t Transformer) expand_comptime_for_attributes(var_name string, source string, body_stmts []NodeId, loop_id NodeId) []NodeId {
+	mut out := []NodeId{}
 	schemas := t.comptime_attribute_schemas()
 	for attr in t.comptime_decl_attribute_instances(source, loop_id, schemas) {
-		mut cloned := []flat.NodeId{cap: body_stmts.len}
+		mut cloned := []NodeId{cap: body_stmts.len}
 		for sid in body_stmts {
 			cloned << t.clone_attribute_subst(sid, var_name, attr, schemas)
 		}
@@ -680,7 +680,7 @@ fn (mut t Transformer) expand_comptime_for_attributes(var_name string, source st
 
 // comptime_reflected_attributes_loop_var returns the loop variable of `$for a in <var>.attributes`
 // when `var` is the variable of the enclosing field or enum value loop, and '' otherwise.
-fn comptime_reflected_attributes_loop_var(node flat.Node, var_name string) string {
+fn comptime_reflected_attributes_loop_var(node Node, var_name string) string {
 	if node.kind != .comptime_for || node.children_count == 0 { return '' }
 	loop_var, kind := comptime_for_parts(node.value)
 	if kind != 'attributes' || trimmed_transform_text(node.typ_text()) != var_name { return '' }
@@ -691,16 +691,16 @@ fn comptime_reflected_attributes_loop_var(node flat.Node, var_name string) strin
 // over the attributes of the field or enum value that is being unrolled. Its source names that
 // loop variable, not a declaration, so expand_comptime_for_attributes cannot resolve it. The
 // blocks are transformed with the rest of the enclosing iteration.
-fn (mut t Transformer) unroll_reflected_attributes_loop(loop_id flat.NodeId, attr_var string, data RawAttributeData, decl_module string, inner_vars []string) flat.NodeId {
+fn (mut t Transformer) unroll_reflected_attributes_loop(loop_id NodeId, attr_var string, data RawAttributeData, decl_module string, inner_vars []string) NodeId {
 	t.ignore_comptime_for_subtree(loop_id)
 	schemas := t.comptime_attribute_schemas()
 	attrs := t.comptime_attribute_instances(data, decl_module, schemas)
 	loop := t.node_value(loop_id)
 	body := t.child_value(&loop, 0)
 	body_stmts := t.a.children_of(&body).clone()
-	mut blocks := []flat.NodeId{cap: attrs.len}
+	mut blocks := []NodeId{cap: attrs.len}
 	for attr in attrs {
-		mut stmts := []flat.NodeId{cap: body_stmts.len}
+		mut stmts := []NodeId{cap: body_stmts.len}
 		for sid in body_stmts {
 			stmts << t.clone_attribute_subst_scoped(sid, attr_var, attr, inner_vars, schemas)
 		}
@@ -711,7 +711,7 @@ fn (mut t Transformer) unroll_reflected_attributes_loop(loop_id flat.NodeId, att
 
 // comptime_attribute_decl finds the reflected declaration of an attributes
 // loop, returning its node index and module.
-fn (mut t Transformer) comptime_attribute_decl(source string, loop_id flat.NodeId) ?(int, string) {
+fn (mut t Transformer) comptime_attribute_decl(source string, loop_id NodeId) ?(int, string) {
 	raw_name := t.comptime_reflection_source(source, loop_id)
 	name := t.comptime_resolve_selective_import_reflection_source(raw_name)
 	lookup_name := if name.starts_with('main.') { name['main.'.len..] } else { name }
@@ -894,7 +894,7 @@ fn (t &Transformer) build_comptime_attribute_schemas() []AttributeSchemaInfo {
 			decl.module_name
 		}
 		type_name := if mod_name in ['', 'main', 'builtin'] { name } else { '${mod_name}.${name}' }
-		struct_fields := t.tc.struct_fields_for_type(flat.source_type_id(type_name))
+		struct_fields := t.tc.struct_fields_for_type(source_type_id(type_name))
 		// A lookup miss must not turn a schema with fields into an empty one.
 		mut supported := struct_fields.len > 0 || !t.a.children_of(&node).any(t.a.nodes[int(it)].kind == .field_decl)
 		mut fields := []AttributeSchemaFieldInfo{cap: struct_fields.len}
@@ -962,7 +962,7 @@ fn comptime_attribute_piece_named(raw string, name string) bool {
 // into one instance per attribute use. A piece group whose base resolves to a
 // registered schema becomes that schema struct; every other piece keeps the
 // legacy `VAttribute` view.
-fn (mut t Transformer) comptime_decl_attribute_instances(source string, loop_id flat.NodeId, schemas []AttributeSchemaInfo) []AttributeMeta {
+fn (mut t Transformer) comptime_decl_attribute_instances(source string, loop_id NodeId, schemas []AttributeSchemaInfo) []AttributeMeta {
 	decl_idx, decl_module := t.comptime_attribute_decl(source, loop_id) or {
 		return []AttributeMeta{}
 	}
@@ -983,7 +983,7 @@ fn (t &Transformer) comptime_attribute_instances(data RawAttributeData, decl_mod
 		if !whole_string && flat.attribute_schema_name_candidate(base) {
 			resolved := if base.contains('.') && !isnil(t.tc) {
 				file := t.a.source_files[data.file_id] or { &token.File{} }
-				flat.source_type_name(t.tc.resolve_imported_type_text_in_file(flat.source_type_id(base), file.name))
+				source_type_name(t.tc.resolve_imported_type_text_in_file(source_type_id(base), file.name))
 			} else {
 				base
 			}
@@ -1233,7 +1233,7 @@ fn comptime_attribute_is_bare_ident(s string) bool {
 	return true
 }
 
-fn (t &Transformer) comptime_reflection_source(source string, loop_id flat.NodeId) string {
+fn (t &Transformer) comptime_reflection_source(source string, loop_id NodeId) string {
 	clean := trimmed_transform_text(source)
 	rhs_id := t.comptime_reflection_local_rhs(loop_id, clean) or { return clean }
 	// This helper only reads AST nodes while the borrow is live.
@@ -1259,7 +1259,7 @@ fn (t &Transformer) comptime_reflection_source(source string, loop_id flat.NodeI
 	return clean
 }
 
-fn (t &Transformer) comptime_reflection_local_rhs(loop_id flat.NodeId, name string) ?flat.NodeId {
+fn (t &Transformer) comptime_reflection_local_rhs(loop_id NodeId, name string) ?NodeId {
 	// A local declared with `:=` has a bare name. Qualified type names, which
 	// reflected generic code mostly reads, cannot name one: skip the AST scans.
 	if !t.valid_node_id(loop_id) || name.contains('.') { return none }
@@ -1295,9 +1295,9 @@ fn (t &Transformer) comptime_reflection_local_rhs(loop_id flat.NodeId, name stri
 // comptime_reflection_local_rhs_in_fn reports whether the function at `fn_idx`
 // contains the loop, and the initializer of the last declaration of `name`
 // that precedes the loop in its enclosing scopes (empty_node when there is none).
-fn (t &Transformer) comptime_reflection_local_rhs_in_fn(fn_idx int, loop_id flat.NodeId, name string) (bool, flat.NodeId) {
-	mut path := []flat.NodeId{}
-	if !t.comptime_reflection_node_path(flat.NodeId(fn_idx), loop_id, mut path) {
+fn (t &Transformer) comptime_reflection_local_rhs_in_fn(fn_idx int, loop_id NodeId, name string) (bool, NodeId) {
+	mut path := []NodeId{}
+	if !t.comptime_reflection_node_path(NodeId(fn_idx), loop_id, mut path) {
 		return false, flat.empty_node
 	}
 	mut rhs_id := flat.empty_node
@@ -1318,7 +1318,7 @@ fn (t &Transformer) comptime_reflection_local_rhs_in_fn(fn_idx int, loop_id flat
 	return true, rhs_id
 }
 
-fn (t &Transformer) comptime_reflection_node_path(id flat.NodeId, target flat.NodeId, mut path []flat.NodeId) bool {
+fn (t &Transformer) comptime_reflection_node_path(id NodeId, target NodeId, mut path []NodeId) bool {
 	if !t.valid_node_id(id) { return false }
 	path << id
 	if id == target { return true }
@@ -1331,7 +1331,7 @@ fn (t &Transformer) comptime_reflection_node_path(id flat.NodeId, target flat.No
 	return false
 }
 
-fn (t &Transformer) comptime_reflection_decl_rhs(id flat.NodeId, name string) ?flat.NodeId {
+fn (t &Transformer) comptime_reflection_decl_rhs(id NodeId, name string) ?NodeId {
 	if !t.valid_node_id(id) { return none }
 	// This helper only reads AST nodes while the borrow is live.
 	node := unsafe { &t.a.nodes[int(id)] }
@@ -1433,7 +1433,7 @@ fn (mut t Transformer) ensure_comptime_method_index() {
 fn (mut t Transformer) comptime_node_raw_attribute_data(node_id int) RawAttributeData {
 	t.ensure_comptime_method_index()
 	attribute_id := t.comptime_raw_attribute_node(node_id) or { return RawAttributeData{} }
-	node := t.a.node(flat.NodeId(attribute_id))
+	node := t.a.node(NodeId(attribute_id))
 	return RawAttributeData{
 		attrs:   node.generic_params().clone()
 		file_id: t.a.nodes[node_id].pos.id
@@ -1537,11 +1537,11 @@ fn comptime_attr_display(raw string) string {
 	return '${clean[..colon + 1]} ${quote}${decoded}${quote}'
 }
 
-fn (mut t Transformer) clone_attribute_subst(id flat.NodeId, var_name string, attr AttributeMeta, schemas []AttributeSchemaInfo) flat.NodeId {
+fn (mut t Transformer) clone_attribute_subst(id NodeId, var_name string, attr AttributeMeta, schemas []AttributeSchemaInfo) NodeId {
 	return t.clone_attribute_subst_scoped(id, var_name, attr, []string{}, schemas)
 }
 
-fn (mut t Transformer) clone_attribute_subst_scoped(id flat.NodeId, var_name string, attr AttributeMeta, inner_vars []string, schemas []AttributeSchemaInfo) flat.NodeId {
+fn (mut t Transformer) clone_attribute_subst_scoped(id NodeId, var_name string, attr AttributeMeta, inner_vars []string, schemas []AttributeSchemaInfo) NodeId {
 	if int(id) < 0 { return id }
 	node := t.node_value(id)
 	if comptime_for_declares_var(node, var_name) { return t.clone_node_preserving_children(node) }
@@ -1562,7 +1562,7 @@ fn (mut t Transformer) clone_attribute_subst_scoped(id flat.NodeId, var_name str
 				if taken := t.eval_reflected_string_condition(cond, node) {
 					branch_idx := if taken { 0 } else { 1 }
 					if branch_idx >= int(node.children_count) {
-						return t.make_block([]flat.NodeId{})
+						return t.make_block([]NodeId{})
 					}
 					narrowed := if taken { narrowing.then_branch } else { narrowing.else_branch }
 					branch_attr := if narrowed { attr.narrowed() } else { attr }
@@ -1594,7 +1594,7 @@ fn (mut t Transformer) clone_attribute_subst_scoped(id flat.NodeId, var_name str
 				'arg' { t.make_string_literal(attr.arg) }
 				'has_arg' { t.make_bool_literal(attr.has_arg) }
 				'kind' {
-					t.make_int_literal_typed(attr.kind.str(), flat.source_type_id('AttributeKind'))
+					t.make_int_literal_typed(attr.kind.str(), source_type_id('AttributeKind'))
 				}
 				else {
 					if field_id := t.clone_attribute_schema_field(node.value, attr) {
@@ -1717,7 +1717,7 @@ fn (t &Transformer) comptime_attribute_is_test_value(rhs string, attr AttributeM
 	for c in clean.bytes() {
 		if !(c.is_letter() || c.is_digit() || c == `_` || c == `.`) { return none }
 	}
-	resolved := flat.source_type_name(t.resolve_type_text_import_aliases(flat.source_type_id(clean)))
+	resolved := source_type_name(t.resolve_type_text_import_aliases(source_type_id(clean)))
 	schema := comptime_attribute_use_schema(resolved, t.cur_module, schemas) or { return none }
 	return !isnil(attr.schema) && attr.schema.name == schema.name
 		&& comptime_attribute_modules_compatible(attr.schema.module, schema.module)
@@ -1726,7 +1726,7 @@ fn (t &Transformer) comptime_attribute_is_test_value(rhs string, attr AttributeM
 // clone_attribute_schema_field lowers `attr.field` for a grouped schema use to
 // the bound argument literal. It returns none for legacy pieces and unknown
 // members, preserving the `VAttribute` path.
-fn (mut t Transformer) clone_attribute_schema_field(member string, attr AttributeMeta) ?flat.NodeId {
+fn (mut t Transformer) clone_attribute_schema_field(member string, attr AttributeMeta) ?NodeId {
 	if isnil(attr.schema) { return none }
 	for i, field in attr.schema.fields {
 		if field.name == member {
@@ -1741,7 +1741,7 @@ fn (mut t Transformer) clone_attribute_schema_field(member string, attr Attribut
 // shorthands (`.get`) become values of the field's enum. Strings and integers
 // are cast to the field's declared type (`uint`, `rune`, an alias), so that
 // `x := attr.field` has the type of the field.
-fn (mut t Transformer) make_attribute_schema_field_literal(field AttributeSchemaFieldInfo, raw string) flat.NodeId {
+fn (mut t Transformer) make_attribute_schema_field_literal(field AttributeSchemaFieldInfo, raw string) NodeId {
 	return match field.kind {
 		.string_ {
 			literal := t.make_string_literal(comptime_attr_unquote(raw))
@@ -1914,18 +1914,18 @@ fn comptime_attribute_is_term(term string, var_name string) ?(bool, string) {
 	return negated, rhs
 }
 
-fn (mut t Transformer) clone_attribute_subst_children(node flat.Node, var_name string, attr AttributeMeta, inner_vars []string, schemas []AttributeSchemaInfo) flat.NodeId {
+fn (mut t Transformer) clone_attribute_subst_children(node Node, var_name string, attr AttributeMeta, inner_vars []string, schemas []AttributeSchemaInfo) NodeId {
 	return t.clone_attribute_subst_children_with_value(node, var_name, attr, inner_vars, node.value, schemas)
 }
 
-fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node, var_name string, attr AttributeMeta, inner_vars []string, value string, schemas []AttributeSchemaInfo) flat.NodeId {
+fn (mut t Transformer) clone_attribute_subst_children_with_value(node Node, var_name string, attr AttributeMeta, inner_vars []string, value string, schemas []AttributeSchemaInfo) NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	narrowing := if node.kind == .comptime_if {
 		t.comptime_attribute_cond_narrowing(node.value, var_name, attr, schemas)
 	} else {
 		AttributeCondNarrowing{}
 	}
-	mut children := []flat.NodeId{cap: int(node.children_count)}
+	mut children := []NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
 		if node.kind == .call && i == 0 {
@@ -1959,17 +1959,17 @@ fn (mut t Transformer) clone_attribute_subst_children_with_value(node flat.Node,
 	return result
 }
 
-fn (mut t Transformer) make_attribute_literal(attr AttributeMeta) flat.NodeId {
+fn (mut t Transformer) make_attribute_literal(attr AttributeMeta) NodeId {
 	fields := [
 		t.make_named_field_init('name', t.make_string_literal(attr.name), flat.source_type_string),
 		t.make_named_field_init('has_arg', t.make_bool_literal(attr.has_arg), flat.source_type_bool),
 		t.make_named_field_init('arg', t.make_string_literal(attr.arg), flat.source_type_string),
-		t.make_named_field_init('kind', t.make_int_literal_typed(attr.kind.str(), flat.source_type_id('AttributeKind')), flat.source_type_id('AttributeKind')),
+		t.make_named_field_init('kind', t.make_int_literal_typed(attr.kind.str(), source_type_id('AttributeKind')), source_type_id('AttributeKind')),
 	]
 	start := t.a.children.len
 	t.a.children << fields
-	literal_type_id := flat.source_type_id('VAttribute')
-	return t.a.add_node(flat.Node{
+	literal_type_id := source_type_id('VAttribute')
+	return t.a.add_node(Node{
 		kind:           .struct_init
 		source_value:   literal_type_id
 		typ:            literal_type_id
@@ -1978,11 +1978,11 @@ fn (mut t Transformer) make_attribute_literal(attr AttributeMeta) flat.NodeId {
 	})
 }
 
-fn (mut t Transformer) expand_comptime_for_params(var_name string, fn_name string, body_stmts []flat.NodeId, loop_id flat.NodeId) []flat.NodeId {
-	mut out := []flat.NodeId{}
+fn (mut t Transformer) expand_comptime_for_params(var_name string, fn_name string, body_stmts []NodeId, loop_id NodeId) []NodeId {
+	mut out := []NodeId{}
 	source := t.comptime_reflection_source(fn_name, loop_id)
 	for param in t.comptime_param_metas(source) {
-		mut cloned := []flat.NodeId{cap: body_stmts.len}
+		mut cloned := []NodeId{cap: body_stmts.len}
 		for sid in body_stmts {
 			if cid := t.clone_param_subst(sid, var_name, param) {
 				cloned << cid
@@ -1996,7 +1996,7 @@ fn (mut t Transformer) expand_comptime_for_params(var_name string, fn_name strin
 fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 	raw_wanted := trimmed_transform_text(fn_name)
 	wanted := t.comptime_resolve_selective_import_reflection_source(raw_wanted)
-	wanted_syntax := flat.source_type_syntax(flat.source_type_id(wanted))
+	wanted_syntax := source_type_syntax(source_type_id(wanted))
 	if params := t.comptime_reflected_params[wanted] { return params.clone() }
 	mut module_name := ''
 	mut file_name := ''
@@ -2057,7 +2057,7 @@ fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
 fn comptime_params_match_signature(params []ParamMeta, return_type_id u32, wanted_params []u32, wanted_ret u32) bool {
 	if params.len != wanted_params.len { return false }
 	for i, param in params {
-		if transform_trimmed_type_id(param.typ) != flat.source_type_syntax(wanted_params[i]).generic_parameter_payload() {
+		if transform_trimmed_type_id(param.typ) != source_type_syntax(wanted_params[i]).generic_parameter_payload() {
 			return false
 		}
 	}
@@ -2066,11 +2066,11 @@ fn comptime_params_match_signature(params []ParamMeta, return_type_id u32, wante
 	return actual_ret == expected_ret
 }
 
-fn (mut t Transformer) clone_param_subst(id flat.NodeId, var_name string, param ParamMeta) ?flat.NodeId {
+fn (mut t Transformer) clone_param_subst(id NodeId, var_name string, param ParamMeta) ?NodeId {
 	return t.clone_param_subst_scoped(id, var_name, param, []string{})
 }
 
-fn (mut t Transformer) clone_param_subst_scoped(id flat.NodeId, var_name string, param ParamMeta, inner_vars []string) ?flat.NodeId {
+fn (mut t Transformer) clone_param_subst_scoped(id NodeId, var_name string, param ParamMeta, inner_vars []string) ?NodeId {
 	if int(id) < 0 { return id }
 	node := t.node_value(id)
 	if comptime_for_declares_var(node, var_name) { return t.clone_node_preserving_children(node) }
@@ -2111,7 +2111,7 @@ fn (mut t Transformer) clone_param_subst_scoped(id flat.NodeId, var_name string,
 		param_typ := if param.typ == transform_identity_void_ref {
 			'voidptr'
 		} else {
-			flat.source_type_name(t.comptime_field_type_id_key(param.typ, param.module_name))
+			source_type_name(t.comptime_field_type_id_key(param.typ, param.module_name))
 		}
 		mut cond := comptime_cond_replace_int_compared(node.value, '${var_name}.typ', t.type_index(param.typ, param.module_name).str())
 		cond = comptime_cond_replace_unquoted(cond, '${var_name}.typ', param_typ)
@@ -2136,14 +2136,14 @@ fn (mut t Transformer) clone_param_subst_scoped(id flat.NodeId, var_name string,
 	return t.clone_param_subst_children(node, var_name, param, inner_vars)
 }
 
-fn (t &Transformer) typeof_arg_is_param_typ(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) typeof_arg_is_param_typ(id NodeId, var_name string) bool {
 	if int(id) < 0 { return false }
 	node := t.a.node(id)
 	if node.kind != .typeof_expr || node.children_count == 0 { return false }
 	return t.param_typ_expr_references(t.a.child(node, 0), var_name)
 }
 
-fn (t &Transformer) param_typ_expr_references(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) param_typ_expr_references(id NodeId, var_name string) bool {
 	if int(id) < 0 { return false }
 	node := t.a.node(id)
 	if node.kind == .selector && node.value == 'typ' && node.children_count > 0 {
@@ -2156,13 +2156,13 @@ fn (t &Transformer) param_typ_expr_references(id flat.NodeId, var_name string) b
 	return false
 }
 
-fn (mut t Transformer) clone_param_subst_children(node flat.Node, var_name string, param ParamMeta, inner_vars []string) flat.NodeId {
+fn (mut t Transformer) clone_param_subst_children(node Node, var_name string, param ParamMeta, inner_vars []string) NodeId {
 	return t.clone_param_subst_children_with_value(node, var_name, param, inner_vars, node.value)
 }
 
-fn (mut t Transformer) clone_param_subst_children_with_value(node flat.Node, var_name string, param ParamMeta, inner_vars []string, value string) flat.NodeId {
+fn (mut t Transformer) clone_param_subst_children_with_value(node Node, var_name string, param ParamMeta, inner_vars []string, value string) NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
-	mut children := []flat.NodeId{cap: int(node.children_count)}
+	mut children := []NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		if child := t.clone_param_subst_scoped(t.a.child(&node, i), var_name, param, child_inner_vars) {
 			children << child
@@ -2171,18 +2171,18 @@ fn (mut t Transformer) clone_param_subst_children_with_value(node flat.Node, var
 	return t.add_comptime_clone(node, value, node.typ, children)
 }
 
-fn (mut t Transformer) make_param_data_literal(param ParamMeta) flat.NodeId {
+fn (mut t Transformer) make_param_data_literal(param ParamMeta) NodeId {
 	return t.make_param_data_literal_in_module(param, param.module_name)
 }
 
-fn (mut t Transformer) make_param_data_literal_in_module(param ParamMeta, module_name string) flat.NodeId {
+fn (mut t Transformer) make_param_data_literal_in_module(param ParamMeta, module_name string) NodeId {
 	name_field := t.make_named_field_init('name', t.make_string_literal(param.name), flat.source_type_string)
 	typ_field := t.make_named_field_init('typ', t.make_int_literal(t.type_index(param.typ, module_name)), flat.source_type_int)
 	start := t.a.children.len
 	t.a.children << name_field
 	t.a.children << typ_field
-	literal_type_id := flat.source_type_id('FunctionParam')
-	return t.a.add_node(flat.Node{
+	literal_type_id := source_type_id('FunctionParam')
+	return t.a.add_node(Node{
 		kind:           .struct_init
 		source_value:   literal_type_id
 		typ:            literal_type_id
@@ -2192,20 +2192,20 @@ fn (mut t Transformer) make_param_data_literal_in_module(param ParamMeta, module
 }
 
 // make_method_data_literal builds a runtime `FunctionData` value for a bare methods loop variable.
-fn (mut t Transformer) make_method_data_literal(method MethodMeta) flat.NodeId {
+fn (mut t Transformer) make_method_data_literal(method MethodMeta) NodeId {
 	fields := [
 		t.make_named_field_init('name', t.make_string_literal(method.name), flat.source_type_string),
 		t.make_named_field_init('location', t.make_string_literal(method.location), flat.source_type_string),
-		t.make_named_field_init('attrs', t.make_string_array_literal(method.attrs), flat.source_type_id('[]string')),
-		t.make_named_field_init('attributes', t.make_attribute_array_literal(method.attributes), flat.source_type_id('[]VAttribute')),
-		t.make_named_field_init('args', t.make_param_array_literal(method.params, method.module_name), flat.source_type_id('[]FunctionParam')),
+		t.make_named_field_init('attrs', t.make_string_array_literal(method.attrs), source_type_id('[]string')),
+		t.make_named_field_init('attributes', t.make_attribute_array_literal(method.attributes), source_type_id('[]VAttribute')),
+		t.make_named_field_init('args', t.make_param_array_literal(method.params, method.module_name), source_type_id('[]FunctionParam')),
 		t.make_named_field_init('return_type', t.make_int_literal(t.type_index(method.return_type, method.module_name)), flat.source_type_int),
 		t.make_named_field_init('typ', t.make_int_literal(t.comptime_method_type_id(method)), flat.source_type_int),
 	]
 	start := t.a.children.len
 	t.a.children << fields
-	literal_type_id := flat.source_type_id('FunctionData')
-	return t.a.add_node(flat.Node{
+	literal_type_id := source_type_id('FunctionData')
+	return t.a.add_node(Node{
 		kind:           .struct_init
 		source_value:   literal_type_id
 		typ:            literal_type_id
@@ -2216,7 +2216,7 @@ fn (mut t Transformer) make_method_data_literal(method MethodMeta) flat.NodeId {
 
 // comptime_method_escape_stmts gives the escape prepass the concrete calls that
 // method reflection will emit, without lowering statements or changing the source loop.
-fn (mut t Transformer) comptime_method_escape_stmts(node flat.Node) ?[]flat.NodeId {
+fn (mut t Transformer) comptime_method_escape_stmts(node Node) ?[]NodeId {
 	var_name, kind := comptime_for_parts(node.value)
 	if kind != 'methods' || node.children_count == 0 || t.generic_arg_is_unresolved(node.typ) {
 		return none
@@ -2234,9 +2234,9 @@ fn (mut t Transformer) comptime_method_escape_stmts(node flat.Node) ?[]flat.Node
 	if t.generic_arg_is_unresolved(base_type_id) { return none }
 	body := *t.a.child_node(&node, 0)
 	body_stmts := t.a.children_of(&body).clone()
-	mut result := []flat.NodeId{}
+	mut result := []NodeId{}
 	for method in t.comptime_method_metas(base_type_id) {
-		mut cloned := []flat.NodeId{cap: body_stmts.len}
+		mut cloned := []NodeId{cap: body_stmts.len}
 		for sid in body_stmts {
 			if cid := t.clone_method_subst(sid, var_name, method) {
 				cloned << cid
@@ -2247,10 +2247,10 @@ fn (mut t Transformer) comptime_method_escape_stmts(node flat.Node) ?[]flat.Node
 	return result
 }
 
-fn (mut t Transformer) expand_comptime_for_methods(var_name string, base_type_id u32, body_stmts []flat.NodeId) []flat.NodeId {
-	mut out := []flat.NodeId{}
+fn (mut t Transformer) expand_comptime_for_methods(var_name string, base_type_id u32, body_stmts []NodeId) []NodeId {
+	mut out := []NodeId{}
 	for method in t.comptime_method_metas(base_type_id) {
-		mut cloned := []flat.NodeId{cap: body_stmts.len}
+		mut cloned := []NodeId{cap: body_stmts.len}
 		for sid in body_stmts {
 			if cid := t.clone_method_subst(sid, var_name, method) {
 				cloned << cid
@@ -2263,7 +2263,7 @@ fn (mut t Transformer) expand_comptime_for_methods(var_name string, base_type_id
 
 fn comptime_method_receiver_base(raw_id u32) u32 {
 	name_id := comptime_method_receiver_type(raw_id)
-	return flat.source_type_syntax(name_id).generic_base()
+	return source_type_syntax(name_id).generic_base()
 }
 
 fn comptime_method_receiver_type(raw_id u32) u32 {
@@ -2271,19 +2271,19 @@ fn comptime_method_receiver_type(raw_id u32) u32 {
 	if has_shape(name_id, .mutable_type) {
 		name_id = transform_trimmed_type_id(raw_base(name_id))
 	}
-	return flat.source_type_syntax(name_id).pointer_base()
+	return source_type_syntax(name_id).pointer_base()
 }
 
 fn comptime_method_receiver_name(raw_id u32, module_name string) u32 {
 	name_id := comptime_method_receiver_base(raw_id)
 	if name_id == 0 { return 0 }
-	shape := flat.source_type_shape(name_id)
+	shape := source_type_shape(name_id)
 	if !shape.has(.dotted) && module_name in ['', 'main', 'builtin'] { return name_id }
 	if flat.source_type_query(name_id).has(.main_prefix) {
-		return flat.source_type_syntax(name_id).main_base()
+		return source_type_syntax(name_id).main_base()
 	}
 	if shape.has(.dotted) || module_name in ['', 'main', 'builtin'] { return name_id }
-	return qualified_type(flat.source_type_id(module_name), name_id)
+	return qualified_type(source_type_id(module_name), name_id)
 }
 
 fn comptime_source_line_offsets(path string) []int {
@@ -2337,8 +2337,8 @@ fn (t &Transformer) comptime_method_source_type(raw_id u32) u32 {
 	if source_id := t.generic_specialized_source_type_name(clean_id) { return source_id }
 	if current_args_ids := t.recorded_generic_specialization_args(t.cur_fn_name) {
 		for arg_id in current_args_ids {
-			syntax := flat.source_type_syntax(comptime_method_receiver_type(arg_id))
-			if syntax.generic_app_valid() && generic_specialized_type_matches_flat_name(clean_id, flat.source_type_name(syntax.generic_app_base()), syntax.generic_app_args()) {
+			syntax := source_type_syntax(comptime_method_receiver_type(arg_id))
+			if syntax.generic_app_valid() && generic_specialized_type_matches_flat_name(clean_id, source_type_name(syntax.generic_app_base()), syntax.generic_app_args()) {
 				return arg_id
 			}
 		}
@@ -2368,7 +2368,7 @@ fn (mut t Transformer) comptime_method_metas(base_type_id u32) []MethodMeta {
 	mut methods := []MethodMeta{cap: decls.len}
 	mut seen := map[string]bool{}
 	for decl in decls {
-		node := t.a.node(flat.NodeId(decl.id))
+		node := t.a.node(NodeId(decl.id))
 		if node.kind != .fn_decl || !node.value.contains('.') || node.children_count == 0 {
 			continue
 		}
@@ -2436,7 +2436,7 @@ fn (t &Transformer) comptime_method_requested_module(raw_id u32) string {
 	name_id := comptime_method_receiver_base(raw_id)
 	if flat.source_type_query(name_id).has(.main_prefix) { return 'main' }
 	if is_dotted_type(name_id) {
-		return flat.source_type_name(flat.source_type_syntax(name_id).qualifier())
+		return source_type_name(source_type_syntax(name_id).qualifier())
 	}
 	// Specializations retain caller-owned main types passed into imported bodies.
 	if t.active_specialization_main_types[name_id] { return 'main' }
@@ -2444,7 +2444,7 @@ fn (t &Transformer) comptime_method_requested_module(raw_id u32) string {
 		local := if t.cur_module in ['', 'main', 'builtin'] {
 			name_id
 		} else {
-			qualified_type(flat.source_type_id(t.cur_module), name_id)
+			qualified_type(source_type_id(t.cur_module), name_id)
 		}
 		if t.generic_checker_struct_name_known(local) || t.generic_checker_sum_name_known(local) {
 			return t.cur_module
@@ -2457,7 +2457,7 @@ fn (t &Transformer) comptime_method_requested_module(raw_id u32) string {
 }
 
 fn (t &Transformer) comptime_method_receiver_generic_args(receiver_id u32, requested_id u32, normalized_id u32) ([]u32, []string) {
-	receiver := flat.source_type_syntax(comptime_method_receiver_type(receiver_id))
+	receiver := source_type_syntax(comptime_method_receiver_type(receiver_id))
 	if !receiver.generic_app_valid() || receiver.generic_app_args().len == 0 {
 		return []u32{}, []string{}
 	}
@@ -2468,7 +2468,7 @@ fn (t &Transformer) comptime_method_receiver_generic_args(receiver_id u32, reque
 		}
 	}
 	for candidate_id in candidates {
-		syntax := flat.source_type_syntax(comptime_method_receiver_type(candidate_id))
+		syntax := source_type_syntax(comptime_method_receiver_type(candidate_id))
 		if syntax.generic_app_valid() && syntax.generic_app_args().len == receiver.generic_app_args().len {
 			if !t.generic_args_have_placeholders(syntax.generic_app_args()) {
 				// These are declaration parameter identifiers consumed by substitution.
@@ -2479,11 +2479,11 @@ fn (t &Transformer) comptime_method_receiver_generic_args(receiver_id u32, reque
 	return []u32{}, []string{}
 }
 
-fn (mut t Transformer) clone_method_subst(id flat.NodeId, var_name string, method MethodMeta) ?flat.NodeId {
+fn (mut t Transformer) clone_method_subst(id NodeId, var_name string, method MethodMeta) ?NodeId {
 	return t.clone_method_subst_scoped(id, var_name, method, []string{})
 }
 
-fn (t &Transformer) comptime_method_call_arity_matches(node flat.Node, method MethodMeta) bool {
+fn (t &Transformer) comptime_method_call_arity_matches(node Node, method MethodMeta) bool {
 	args, has_spread := t.logical_call_arg_ids(node)
 	if has_spread { return true }
 	actual_count := args.len
@@ -2495,7 +2495,7 @@ fn (t &Transformer) comptime_method_call_arity_matches(node flat.Node, method Me
 		|| actual_count <= max_count
 }
 
-fn (mut t Transformer) comptime_method_call_matches(node flat.Node, method MethodMeta) bool {
+fn (mut t Transformer) comptime_method_call_matches(node Node, method MethodMeta) bool {
 	if !t.comptime_method_call_arity_matches(node, method) { return false }
 	if !t.method_has_implicit_veb_ctx(method) { return true }
 	args, has_spread := t.logical_call_arg_ids(node)
@@ -2510,7 +2510,7 @@ fn (mut t Transformer) comptime_method_call_matches(node flat.Node, method Metho
 	return ctx_omitted && t.comptime_method_call_args_match_with_ctx(node, args, method, true)
 }
 
-fn (mut t Transformer) comptime_method_call_args_match_with_ctx(node flat.Node, args []flat.NodeId, method MethodMeta, explicit_ctx bool) bool {
+fn (mut t Transformer) comptime_method_call_args_match_with_ctx(node Node, args []NodeId, method MethodMeta, explicit_ctx bool) bool {
 	mut route_start := 0
 	if explicit_ctx {
 		if args.len == 0 || !t.comptime_method_call_arg_matches_hidden_veb_ctx(args[0], method) {
@@ -2555,7 +2555,7 @@ fn (mut t Transformer) comptime_method_call_args_match_with_ctx(node flat.Node, 
 	return true
 }
 
-fn (mut t Transformer) comptime_method_field_group_matches(node flat.Node, first_field_id flat.NodeId, expected_id u32) bool {
+fn (mut t Transformer) comptime_method_field_group_matches(node Node, first_field_id NodeId, expected_id u32) bool {
 	struct_type_source_id := t.params_struct_type_name(expected_id) or {
 		t.struct_arg_type_name(expected_id) or { return false }
 	}
@@ -2570,8 +2570,8 @@ fn (mut t Transformer) comptime_method_field_group_matches(node flat.Node, first
 	return field_start >= 0 && t.specialized_struct_field_args_match(node, field_start, struct_type_source_id, false)
 }
 
-fn (t &Transformer) comptime_method_call_arg_matches_hidden_veb_ctx(arg_id flat.NodeId, method MethodMeta) bool {
-	receiver_name := flat.source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
+fn (t &Transformer) comptime_method_call_arg_matches_hidden_veb_ctx(arg_id NodeId, method MethodMeta) bool {
+	receiver_name := source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
 	if receiver_name.len == 0 { return false }
 	params := t.implicit_veb_call_param_types('${receiver_name}.${method.name}') or {
 		return false
@@ -2611,7 +2611,7 @@ fn (t &Transformer) comptime_method_min_required_arg_count(method MethodMeta) in
 // declares no `ctx` parameter and therefore had one inserted into its signature.
 fn (t &Transformer) method_has_implicit_veb_ctx(method MethodMeta) bool {
 	if isnil(t.tc) || t.tc.fn_implicit_veb_ctx.len == 0 || method.name.len == 0 { return false }
-	receiver_name := flat.source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
+	receiver_name := source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
 	if receiver_name.len == 0 { return false }
 	key := '${receiver_name}.${method.name}'
 	for name in [key, c_name(key)] {
@@ -2620,7 +2620,7 @@ fn (t &Transformer) method_has_implicit_veb_ctx(method MethodMeta) bool {
 	return false
 }
 
-fn (mut t Transformer) clone_method_subst_scoped(id flat.NodeId, var_name string, method MethodMeta, inner_vars []string) ?flat.NodeId {
+fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, method MethodMeta, inner_vars []string) ?NodeId {
 	if int(id) < 0 { return id }
 	node := t.node_value(id)
 	if comptime_for_declares_var(node, var_name) { return t.clone_node_preserving_children(node) }
@@ -2667,7 +2667,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id flat.NodeId, var_name string
 		receiver := t.clone_method_subst_scoped(source_receiver, var_name, method, inner_vars) or {
 			return none
 		}
-		receiver_name := flat.source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
+		receiver_name := source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
 		method_key := '${receiver_name}.${method.name}'
 		t.mark_fn_used(method_key)
 		if receiver_names_type {
@@ -2756,7 +2756,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id flat.NodeId, var_name string
 	return clone
 }
 
-fn (t &Transformer) method_if_condition_value(id flat.NodeId, var_name string, method MethodMeta) ?bool {
+fn (t &Transformer) method_if_condition_value(id NodeId, var_name string, method MethodMeta) ?bool {
 	if !t.valid_node_id(id) { return none }
 	node := t.a.node(id)
 	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
@@ -2804,7 +2804,7 @@ fn (t &Transformer) method_if_condition_value(id flat.NodeId, var_name string, m
 	return if node.op == .eq { left == right } else { left != right }
 }
 
-fn (t &Transformer) method_const_int_value(id flat.NodeId, var_name string, method MethodMeta) ?int {
+fn (t &Transformer) method_const_int_value(id NodeId, var_name string, method MethodMeta) ?int {
 	if !t.valid_node_id(id) { return none }
 	node := t.a.node(id)
 	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
@@ -2821,7 +2821,7 @@ fn (t &Transformer) method_const_int_value(id flat.NodeId, var_name string, meth
 	return none
 }
 
-fn (t &Transformer) method_const_string_value(id flat.NodeId, var_name string, method MethodMeta) ?string {
+fn (t &Transformer) method_const_string_value(id NodeId, var_name string, method MethodMeta) ?string {
 	if !t.valid_node_id(id) { return none }
 	node := t.a.node(id)
 	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
@@ -2835,25 +2835,25 @@ fn (t &Transformer) method_const_string_value(id flat.NodeId, var_name string, m
 	return none
 }
 
-fn (mut t Transformer) make_attribute_array_literal(attrs []AttributeMeta) flat.NodeId {
-	if attrs.len == 0 { return t.zero_value_for_type(flat.source_type_id('[]VAttribute')) }
-	mut ids := []flat.NodeId{cap: attrs.len}
+fn (mut t Transformer) make_attribute_array_literal(attrs []AttributeMeta) NodeId {
+	if attrs.len == 0 { return t.zero_value_for_type(source_type_id('[]VAttribute')) }
+	mut ids := []NodeId{cap: attrs.len}
 	for attr in attrs {
 		ids << t.make_attribute_literal(attr)
 	}
-	return t.make_array_literal_typed(ids, flat.source_type_id('[]VAttribute'))
+	return t.make_array_literal_typed(ids, source_type_id('[]VAttribute'))
 }
 
-fn (mut t Transformer) make_param_array_literal(params []ParamMeta, module_name string) flat.NodeId {
-	if params.len == 0 { return t.zero_value_for_type(flat.source_type_id('[]FunctionParam')) }
-	mut ids := []flat.NodeId{cap: params.len}
+fn (mut t Transformer) make_param_array_literal(params []ParamMeta, module_name string) NodeId {
+	if params.len == 0 { return t.zero_value_for_type(source_type_id('[]FunctionParam')) }
+	mut ids := []NodeId{cap: params.len}
 	for param in params {
 		ids << t.make_param_data_literal_in_module(param, module_name)
 	}
-	return t.make_array_literal_typed(ids, flat.source_type_id('[]FunctionParam'))
+	return t.make_array_literal_typed(ids, source_type_id('[]FunctionParam'))
 }
 
-fn (t &Transformer) comptime_method_receiver_names_type(receiver flat.NodeId) bool {
+fn (t &Transformer) comptime_method_receiver_names_type(receiver NodeId) bool {
 	if int(receiver) < 0 { return false }
 	node := t.a.node(receiver)
 	if node.kind != .ident || node.value.len == 0 || t.static_assoc_ident_is_value(receiver) {
@@ -2861,8 +2861,8 @@ fn (t &Transformer) comptime_method_receiver_names_type(receiver flat.NodeId) bo
 	}
 	// A cloned local may not be registered until its declaration is lowered.
 	// Decide on the source node while its lexical binding and checked type remain available.
-	namespace_source_id := t.comptime_resolve_selective_import_type(flat.source_type_id(node.value))
-	namespace_spelling := flat.source_type_name(namespace_source_id)
+	namespace_source_id := t.comptime_resolve_selective_import_type(source_type_id(node.value))
+	namespace_spelling := source_type_name(namespace_source_id)
 	if !node.value[0].is_capital() && !types.is_builtin_type_name(namespace_spelling)
 		&& !t.is_known_type_name(namespace_source_id) {
 		return false
@@ -2891,9 +2891,9 @@ fn (t &Transformer) comptime_method_receiver_names_type(receiver flat.NodeId) bo
 	return true
 }
 
-fn (mut t Transformer) make_comptime_method_selector(receiver flat.NodeId, method MethodMeta, receiver_names_type bool) flat.NodeId {
+fn (mut t Transformer) make_comptime_method_selector(receiver NodeId, method MethodMeta, receiver_names_type bool) NodeId {
 	if receiver_names_type {
-		receiver_name := flat.source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
+		receiver_name := source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
 		method_key := '${receiver_name}.${method.name}'
 		same_main_module := method.module_name in ['', 'main'] && t.cur_module in ['', 'main']
 		if !method.is_pub && method.module_name != t.cur_module && !same_main_module
@@ -2912,7 +2912,7 @@ fn (mut t Transformer) make_comptime_method_selector(receiver flat.NodeId, metho
 	start := t.a.children.len
 	t.a.children << receiver
 	fn_type := fn_literal_value_type_text_from_text(method.params.map(it.typ), method.return_type)
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .selector
 		children_start: start
 		children_count: 1
@@ -2922,7 +2922,7 @@ fn (mut t Transformer) make_comptime_method_selector(receiver flat.NodeId, metho
 	})
 }
 
-fn (t &Transformer) comptime_method_param_index(id flat.NodeId, var_name string) ?int {
+fn (t &Transformer) comptime_method_param_index(id NodeId, var_name string) ?int {
 	if int(id) < 0 { return none }
 	node := t.a.node(id)
 	if node.kind == .paren && node.children_count > 0 {
@@ -2939,7 +2939,7 @@ fn (t &Transformer) comptime_method_param_index(id flat.NodeId, var_name string)
 	return index.value.int()
 }
 
-fn (t &Transformer) comptime_method_param_owner_matches(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) comptime_method_param_owner_matches(id NodeId, var_name string) bool {
 	if int(id) < 0 { return false }
 	node := t.a.node(id)
 	if node.kind == .paren && node.children_count > 0 {
@@ -2948,7 +2948,7 @@ fn (t &Transformer) comptime_method_param_owner_matches(id flat.NodeId, var_name
 	return node.kind == .ident && node.value == var_name
 }
 
-fn (t &Transformer) comptime_method_name_expr_matches(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) comptime_method_name_expr_matches(id NodeId, var_name string) bool {
 	if int(id) < 0 { return false }
 	node := t.a.node(id)
 	if node.kind == .ident { return node.value == var_name }
@@ -2959,7 +2959,7 @@ fn (t &Transformer) comptime_method_name_expr_matches(id flat.NodeId, var_name s
 	return false
 }
 
-fn (mut t Transformer) clone_method_subst_children(node flat.Node, var_name string, method MethodMeta, inner_vars []string) flat.NodeId {
+fn (mut t Transformer) clone_method_subst_children(node Node, var_name string, method MethodMeta, inner_vars []string) NodeId {
 	return t.clone_method_subst_children_with_value(node, var_name, method, inner_vars, node.value)
 }
 
@@ -2967,8 +2967,8 @@ fn (mut t Transformer) clone_method_subst_children(node flat.Node, var_name stri
 // struct expected by a reflected method. Comptime method calls are checked before
 // generic specialization, so their argument can still be `T` then and become a
 // concrete embedding struct only while the call is cloned.
-fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id flat.NodeId, param_type_id u32, param_module string) ?flat.NodeId {
-	param_type_shape := flat.source_type_shape(param_type_id)
+fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id NodeId, param_type_id u32, param_module string) ?NodeId {
+	param_type_shape := source_type_shape(param_type_id)
 	if int(arg_id) < 0 || !param_type_shape.has(.pointer) { return none }
 	expected_type_source_id := t.trim_pointer_type(param_type_id)
 	mut actual_type := t.raw_var_type_for_expr(arg_id) or { t.node_type(arg_id) }
@@ -3004,9 +3004,9 @@ fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id flat.NodeId
 	return address
 }
 
-fn (mut t Transformer) clone_method_subst_children_with_value(node flat.Node, var_name string, method MethodMeta, inner_vars []string, value string) flat.NodeId {
+fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
-	mut children := []flat.NodeId{cap: int(node.children_count)}
+	mut children := []NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
 		child_node := t.a.node(child_id)
@@ -3038,7 +3038,7 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node flat.Node, va
 		// checker-side type entry. Keep the materialized metadata array type for
 		// for-in inference instead of letting the loop element degrade to `int`.
 		base_type_source_id := t.node_type(children[0])
-		base_type_shape := flat.source_type_shape(base_type_source_id)
+		base_type_shape := source_type_shape(base_type_source_id)
 		if base_type_shape.has(.array_type) {
 			typ = base_type_source_id
 		}
@@ -3050,8 +3050,8 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node flat.Node, va
 		}
 	}
 	if node.kind == .comptime_for {
-		receiver_name := flat.source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
-		typ = flat.source_type_id(comptime_cond_replace_bare_ident(flat.source_type_name(typ), var_name, '${receiver_name}.${method.name}'))
+		receiver_name := source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
+		typ = source_type_id(comptime_cond_replace_bare_ident(source_type_name(typ), var_name, '${receiver_name}.${method.name}'))
 	}
 	return t.add_comptime_clone_at(node, value, typ, start, flat.child_count(children.len))
 }
@@ -3066,10 +3066,10 @@ fn (t &Transformer) subst_method_cond(cond string, var_name string, method Metho
 	if result.contains('${var_name}.attrs') {
 		result = comptime_cond_replace_unquoted(result, '${var_name}.attrs', comptime_method_attrs_cond_array(method))
 	}
-	method_type := flat.source_type_name(t.comptime_method_type_text(method))
+	method_type := source_type_name(t.comptime_method_type_text(method))
 	result = comptime_cond_replace_unquoted(result, '${var_name}.location', comptime_cond_string_literal(method.location))
 	result = comptime_cond_replace_int_compared(result, '${var_name}.return_type', t.type_index(method.return_type, method.module_name).str())
-	result = comptime_cond_replace_unquoted(result, '${var_name}.return_type', flat.source_type_name(t.comptime_field_type_id_key(method.return_type, method.module_name)))
+	result = comptime_cond_replace_unquoted(result, '${var_name}.return_type', source_type_name(t.comptime_field_type_id_key(method.return_type, method.module_name)))
 	result = comptime_cond_replace_int_compared(result, '${var_name}.typ', t.comptime_method_type_id(method).str())
 	result = comptime_cond_replace_unquoted(result, '${var_name}.typ', method_type)
 	result = comptime_cond_replace_unquoted(result, '${var_name}.is_pub', method.is_pub.str())
@@ -3080,9 +3080,9 @@ fn (t &Transformer) subst_method_cond(cond string, var_name string, method Metho
 			expected := trimmed_transform_text(result[idx + op.len..])
 			normalized := if !isnil(t.tc)
 				&& (expected.starts_with('fn(') || expected.starts_with('fn (')) {
-				flat.source_type_name(t.comptime_field_type_id_key(flat.source_type_id(expected), t.cur_module))
+				source_type_name(t.comptime_field_type_id_key(source_type_id(expected), t.cur_module))
 			} else {
-				flat.source_type_name(t.comptime_normalize_type_alias_chain(flat.source_type_id(expected)))
+				source_type_name(t.comptime_normalize_type_alias_chain(source_type_id(expected)))
 			}
 			if normalized != expected {
 				result = result[..idx + op.len] + normalized
@@ -3247,7 +3247,7 @@ fn (t &Transformer) subst_method_param_cond(cond string, var_name string, method
 				} else if method.params[index].typ == transform_identity_void_ref {
 					'voidptr'
 				} else {
-					flat.source_type_name(t.comptime_field_type_id_key(method.params[index].typ, method.module_name))
+					source_type_name(t.comptime_field_type_id_key(method.params[index].typ, method.module_name))
 				}
 			} else if member == 'name' {
 				"''"
@@ -3264,11 +3264,11 @@ fn (t &Transformer) subst_method_param_cond(cond string, var_name string, method
 
 // expand_comptime_for_values unrolls `$for value in Enum.values { ... }`. The loop variable
 // exposes `value.name` / `value.value` and, used bare, materializes as `EnumData`.
-fn (mut t Transformer) expand_comptime_for_values(var_name string, base_type_id u32, body_stmts []flat.NodeId) []flat.NodeId {
+fn (mut t Transformer) expand_comptime_for_values(var_name string, base_type_id u32, body_stmts []NodeId) []NodeId {
 	values := t.comptime_enum_members(base_type_id)
-	mut out := []flat.NodeId{}
+	mut out := []NodeId{}
 	for item in values {
-		mut cloned := []flat.NodeId{cap: body_stmts.len}
+		mut cloned := []NodeId{cap: body_stmts.len}
 		for sid in body_stmts {
 			if cid := t.clone_value_subst(sid, var_name, item) {
 				cloned << cid
@@ -3282,10 +3282,10 @@ fn (mut t Transformer) expand_comptime_for_values(var_name string, base_type_id 
 // expand_comptime_for_variants unrolls `$for variant in Sum.variants`. The loop variable is a
 // VariantData value at runtime, while its `.typ` member also carries the concrete compile-time
 // type used by `is` checks and `typeof(variant.typ)`.
-fn (mut t Transformer) expand_comptime_for_variants(var_name string, base_type_id u32, body_stmts []flat.NodeId) []flat.NodeId {
-	mut out := []flat.NodeId{}
+fn (mut t Transformer) expand_comptime_for_variants(var_name string, base_type_id u32, body_stmts []NodeId) []NodeId {
+	mut out := []NodeId{}
 	for item in t.comptime_sum_variants(base_type_id) {
-		mut cloned := []flat.NodeId{cap: body_stmts.len}
+		mut cloned := []NodeId{cap: body_stmts.len}
 		for sid in body_stmts {
 			if cid := t.clone_variant_subst(sid, var_name, item) {
 				cloned << cid
@@ -3323,7 +3323,7 @@ fn (t &Transformer) comptime_resolve_sum_type_name(base_type_id u32) u32 {
 	if base == 0 { return base }
 	// Main-module locks use bare declaration storage keys.
 	if flat.source_type_query(base).has(.main_prefix) {
-		storage := flat.source_type_syntax(base).main_base()
+		storage := source_type_syntax(base).main_base()
 		if t.sum_types.contains(storage) || t.generic_checker_sum_name_known(storage) {
 			return storage
 		}
@@ -3333,7 +3333,7 @@ fn (t &Transformer) comptime_resolve_sum_type_name(base_type_id u32) u32 {
 		return t.resolve_imported_type_name(base) or { base }
 	}
 	local := if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
-		qualified_type(flat.source_type_id(t.cur_module), base)
+		qualified_type(source_type_id(t.cur_module), base)
 	} else {
 		base
 	}
@@ -3361,7 +3361,7 @@ fn (t &Transformer) comptime_local_sum_variants(name_id u32) ?[]u32 {
 			module_name = node.value
 			continue
 		}
-		if node.kind != .type_decl || flat.source_type_id(node.value) != name_id || module_name != t.cur_module
+		if node.kind != .type_decl || source_type_id(node.value) != name_id || module_name != t.cur_module
 			|| node.children_count == 0 {
 			continue
 		}
@@ -3380,7 +3380,7 @@ fn (t &Transformer) comptime_local_sum_variants(name_id u32) ?[]u32 {
 fn (t &Transformer) comptime_enum_members(base_type_id u32) []EnumValueMeta {
 	mut names := []string{}
 	storage_name_id := if flat.source_type_query(base_type_id).has(.main_prefix) {
-		flat.source_type_syntax(base_type_id).main_base()
+		source_type_syntax(base_type_id).main_base()
 	} else {
 		base_type_id
 	}
@@ -3423,7 +3423,7 @@ fn (t &Transformer) enum_decl_value_metas(enum_name_id u32) []EnumValueMeta {
 	} else {
 		t.tc.comptime_enum_decl_field_values(enum_name_id)
 	}
-	enum_name := flat.source_type_name(enum_name_id)
+	enum_name := source_type_name(enum_name_id)
 	mut cur_mod := ''
 	for idx in 0 .. t.a.nodes.len {
 		kind := t.a.nodes[idx].kind
@@ -3444,14 +3444,14 @@ fn (t &Transformer) enum_decl_value_metas(enum_name_id u32) []EnumValueMeta {
 			node.value
 		}
 		if enum_name != qualified && (checked_enum || enum_name != node.value) { continue }
-		qualified_id := flat.source_type_id(qualified)
+		qualified_id := source_type_id(qualified)
 		is_flag := node.typ_text() == 'flag'
 		mut fields := []EnumDeclFieldValue{}
-		mut field_exprs := map[string]flat.NodeId{}
+		mut field_exprs := map[string]NodeId{}
 		for i in 0 .. node.children_count {
 			f := t.a.child_node(node, i)
 			if f.kind != .enum_field { continue }
-			expr_id := if f.children_count > 0 { t.a.child(f, 0) } else { flat.NodeId(-1) }
+			expr_id := if f.children_count > 0 { t.a.child(f, 0) } else { NodeId(-1) }
 			fields << EnumDeclFieldValue{
 				name:       f.value
 				expr_id:    expr_id
@@ -3509,7 +3509,7 @@ fn (t &Transformer) enum_decl_value_metas(enum_name_id u32) []EnumValueMeta {
 				attr_kinds:          f.attr_kinds
 				attribute_file_id:   f.file_id
 				attribute_module_id: if f.attrs.len > 0 {
-					flat.source_type_id(cur_mod)
+					source_type_id(cur_mod)
 				} else {
 					u32(0)
 				}
@@ -3534,7 +3534,7 @@ fn enum_flag_value_index(value u64) ?i64 {
 	return index
 }
 
-fn (t &Transformer) enum_field_int_value_with_enum(id flat.NodeId, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
+fn (t &Transformer) enum_field_int_value_with_enum(id NodeId, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]NodeId, mut resolving map[string]bool) ?i64 {
 	node := t.checked_node(id) or { return none }
 	match node.kind {
 		.int_literal {
@@ -3658,7 +3658,7 @@ fn enum_metadata_int_power(base i64, exponent i64) i64 {
 	return value
 }
 
-fn (t &Transformer) enum_decl_field_ref_value(field_name string, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
+fn (t &Transformer) enum_decl_field_ref_value(field_name string, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]NodeId, mut resolving map[string]bool) ?i64 {
 	if val := field_values[field_name] { return val }
 	expr_id := field_exprs[field_name] or { return none }
 	if resolving[field_name] { return none }
@@ -3670,17 +3670,17 @@ fn (t &Transformer) enum_decl_field_ref_value(field_name string, enum_module str
 	return val
 }
 
-fn (t &Transformer) enum_decl_selector_ref_field(id flat.NodeId, enum_module string, enum_name u32) ?string {
+fn (t &Transformer) enum_decl_selector_ref_field(id NodeId, enum_module string, enum_name u32) ?string {
 	node := t.checked_node(id) or { return none }
 	if node.kind != .selector || node.children_count == 0 { return none }
 	prefix := t.enum_decl_selector_base_text(t.a.child(&node, 0))
-	if !enum_ref_prefix_matches(prefix, enum_module, flat.source_type_name(enum_name)) {
+	if !enum_ref_prefix_matches(prefix, enum_module, source_type_name(enum_name)) {
 		return none
 	}
 	return node.value
 }
 
-fn (t &Transformer) enum_decl_selector_base_text(id flat.NodeId) string {
+fn (t &Transformer) enum_decl_selector_base_text(id NodeId) string {
 	node := t.checked_node(id) or { return '' }
 	match node.kind {
 		.ident {
@@ -3710,17 +3710,17 @@ fn enum_ref_prefix_matches(prefix string, enum_module string, enum_name string) 
 
 // clone_value_subst clones a `$for value in Enum.values` body, substituting `value.name`,
 // `value.value`, `value.attrs`, and a bare `value` (an `EnumData` literal).
-fn (mut t Transformer) clone_value_subst(id flat.NodeId, var_name string, item EnumValueMeta) ?flat.NodeId {
+fn (mut t Transformer) clone_value_subst(id NodeId, var_name string, item EnumValueMeta) ?NodeId {
 	return t.clone_value_subst_scoped(id, var_name, item, []string{})
 }
 
-fn (mut t Transformer) clone_value_subst_scoped(id flat.NodeId, var_name string, item EnumValueMeta, inner_vars []string) ?flat.NodeId {
+fn (mut t Transformer) clone_value_subst_scoped(id NodeId, var_name string, item EnumValueMeta, inner_vars []string) ?NodeId {
 	if int(id) < 0 { return id }
 	node := t.node_value(id)
 	attr_var := comptime_reflected_attributes_loop_var(node, var_name)
 	if attr_var == var_name {
 		// `$for value in value.attributes` shadows the enum value in its body.
-		return t.unroll_reflected_attributes_loop(id, attr_var, item.raw_attribute_data(), flat.source_type_name(item.attribute_module_id), inner_vars)
+		return t.unroll_reflected_attributes_loop(id, attr_var, item.raw_attribute_data(), source_type_name(item.attribute_module_id), inner_vars)
 	}
 	if comptime_for_declares_var(node, var_name) { return t.clone_node_preserving_children(node) }
 	if node.kind == .ident && node.value == var_name { return t.make_enum_data_literal(item) }
@@ -3766,7 +3766,7 @@ fn (mut t Transformer) clone_value_subst_scoped(id flat.NodeId, var_name string,
 		value = cond
 	}
 	child_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
-	mut children := []flat.NodeId{cap: int(node.children_count)}
+	mut children := []NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
 		if c := t.clone_value_subst_scoped(child_id, var_name, item, child_vars) {
@@ -3775,12 +3775,12 @@ fn (mut t Transformer) clone_value_subst_scoped(id flat.NodeId, var_name string,
 	}
 	clone_id := t.add_comptime_clone(node, value, node.typ, children)
 	if attr_var.len > 0 {
-		return t.unroll_reflected_attributes_loop(clone_id, attr_var, item.raw_attribute_data(), flat.source_type_name(item.attribute_module_id), inner_vars)
+		return t.unroll_reflected_attributes_loop(clone_id, attr_var, item.raw_attribute_data(), source_type_name(item.attribute_module_id), inner_vars)
 	}
 	return clone_id
 }
 
-fn (mut t Transformer) comptime_field_call_generic_args(node flat.Node, mut children []flat.NodeId, fm FieldMeta) (string, []u32) {
+fn (mut t Transformer) comptime_field_call_generic_args(node Node, mut children []NodeId, fm FieldMeta) (string, []u32) {
 	if node.kind != .call || children.len < 2 { return node.value, node.call_type_args() }
 	// Calls also store checker-inferred generic argument IDs. A reflected
 	// field loop must infer those again for each unrolled field; otherwise the
@@ -3886,9 +3886,9 @@ fn (mut t Transformer) comptime_field_call_generic_args(node flat.Node, mut chil
 	}
 	mut symbol_args := []u32{cap: args_source_ids.len}
 	for arg_source_id in args_source_ids {
-		arg := flat.source_type_name(arg_source_id)
+		arg := source_type_name(arg_source_id)
 
-		symbol_args << flat.source_type_id(generic_type_name_display(arg))
+		symbol_args << source_type_id(generic_type_name_display(arg))
 	}
 	spec_value := specialized_generic_fn_value(decl.node.value, symbol_args)
 	spec_name := transform_qualified_fn_name(decl.module, spec_value)
@@ -3915,7 +3915,7 @@ fn (mut t Transformer) comptime_field_call_generic_args(node flat.Node, mut chil
 	return node.value, []u32{}
 }
 
-fn (mut t Transformer) comptime_field_generic_arg_type(arg_id flat.NodeId, fm FieldMeta) u32 {
+fn (mut t Transformer) comptime_field_generic_arg_type(arg_id NodeId, fm FieldMeta) u32 {
 	arg := t.node_value(arg_id)
 	if arg.kind == .ident {
 		return t.local_decl_type_before(arg.value, arg_id) or {
@@ -3941,7 +3941,7 @@ fn (mut t Transformer) comptime_field_generic_arg_type(arg_id flat.NodeId, fm Fi
 	return t.generic_call_arg_type_for_inference(arg_id)
 }
 
-fn (t &Transformer) comptime_option_unwrapped_local_type(name string, call flat.Node, fm FieldMeta) ?u32 {
+fn (t &Transformer) comptime_option_unwrapped_local_type(name string, call Node, fm FieldMeta) ?u32 {
 	if !fm.is_option || !has_shape(fm.comptime_typ, .option_type) || name == '' || !call.pos.is_valid() {
 		return none
 	}
@@ -3987,7 +3987,7 @@ fn (t &Transformer) comptime_option_unwrapped_local_type(name string, call flat.
 	return none
 }
 
-fn (t &Transformer) comptime_option_guard_unwraps(candidate &flat.Node, source_name string, call &flat.Node) bool {
+fn (t &Transformer) comptime_option_guard_unwraps(candidate &Node, source_name string, call &Node) bool {
 	if candidate.kind != .if_expr || candidate.children_count < 2 { return false }
 	body := t.a.child_node(candidate, 1)
 	if !body.pos.is_valid() || body.pos.id != call.pos.id || call.pos.offset < body.pos.offset
@@ -4007,7 +4007,7 @@ fn (t &Transformer) comptime_option_guard_unwraps(candidate &flat.Node, source_n
 fn (mut t Transformer) comptime_reflected_for_in_local_type(name string, fm FieldMeta) ?u32 {
 	if name == '' { return none }
 	iter_type_source_id := t.comptime_normalize_type_alias_chain(fm.comptime_typ)
-	iter_shape := flat.source_type_shape(iter_type_source_id)
+	iter_shape := source_type_shape(iter_type_source_id)
 	if !iter_shape.has(.map_type) && !iter_shape.has(.array_type) { return none }
 	t.prepare_comptime_reflected_for_roles()
 	role := t.comptime_reflected_for_roles[name] or { return none }
@@ -4061,7 +4061,7 @@ fn (mut t Transformer) prepare_comptime_reflected_for_roles() {
 	t.comptime_reflected_for_roles = roles.move()
 }
 
-fn (t &Transformer) subtree_has_comptime_field_selector(id flat.NodeId) bool {
+fn (t &Transformer) subtree_has_comptime_field_selector(id NodeId) bool {
 	if !t.valid_node_id(id) { return false }
 	// This helper only reads AST nodes while the borrow is live.
 	node := unsafe { &t.a.nodes[int(id)] }
@@ -4072,7 +4072,7 @@ fn (t &Transformer) subtree_has_comptime_field_selector(id flat.NodeId) bool {
 	return false
 }
 
-fn (mut t Transformer) make_comptime_enum_value(item EnumValueMeta) flat.NodeId {
+fn (mut t Transformer) make_comptime_enum_value(item EnumValueMeta) NodeId {
 	if item.value_from_c {
 		return t.add_typed_value(.enum_val, '${item.enum_name_text()}.${item.name}', item.enum_name)
 	}
@@ -4083,12 +4083,12 @@ fn (mut t Transformer) make_comptime_enum_value(item EnumValueMeta) flat.NodeId 
 // clone_variant_subst clones a `$for variant in Sum.variants` body and gives the variant loop
 // variable its dual meaning: a VariantData value in ordinary expressions and a concrete type in
 // `is`/`$if`/`typeof(variant.typ)` compile-time positions.
-fn (mut t Transformer) clone_variant_subst(id flat.NodeId, var_name string, item VariantMeta) ?flat.NodeId {
+fn (mut t Transformer) clone_variant_subst(id NodeId, var_name string, item VariantMeta) ?NodeId {
 	return t.clone_variant_subst_with_smartcast(id, var_name, item, []string{}, u32(0), []string{})
 }
 
 // variant_guard_smartcasts finds a refinement guaranteed by a true variant guard.
-fn (t &Transformer) variant_guard_smartcasts(id flat.NodeId, var_name string, item VariantMeta) []string {
+fn (t &Transformer) variant_guard_smartcasts(id NodeId, var_name string, item VariantMeta) []string {
 	if int(id) < 0 {
 		return []string{}
 	}
@@ -4097,10 +4097,10 @@ fn (t &Transformer) variant_guard_smartcasts(id flat.NodeId, var_name string, it
 
 // variant_guard_smartcasts_name finds a reflected variant guard that holds in the
 // then branch. Conjunctions preserve the guard; disjunctions do not.
-fn (t &Transformer) variant_guard_smartcasts_name(cond &flat.Node, var_name string, variant_type u32) []string {
+fn (t &Transformer) variant_guard_smartcasts_name(cond &Node, var_name string, variant_type u32) []string {
 	if cond.kind == .is_expr && cond.children_count > 0 {
 		guard_type := cond.source_value_id()
-		if guard_type == variant_type || guard_type == flat.source_type_id(var_name) {
+		if guard_type == variant_type || guard_type == source_type_id(var_name) {
 			base := t.a.child_node(cond, 0)
 			if base.kind == .ident { return [base.value] }
 		}
@@ -4124,7 +4124,7 @@ fn (t &Transformer) variant_guard_smartcasts_name(cond &flat.Node, var_name stri
 	return []string{}
 }
 
-fn (mut t Transformer) clone_variant_subst_with_smartcast(id flat.NodeId, var_name string, item VariantMeta, smartcast_names []string, return_context_id u32, inner_vars []string) ?flat.NodeId {
+fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name string, item VariantMeta, smartcast_names []string, return_context_id u32, inner_vars []string) ?NodeId {
 	if int(id) < 0 { return id }
 	node := t.node_value(id)
 	if node.kind == .string_literal && node.children_count > 0
@@ -4162,7 +4162,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id flat.NodeId, var_na
 		if member := t.typeof_arg_variant_member(t.a.child(&node, 0), var_name) {
 			match node.value {
 				'name' {
-					return t.make_string_literal(flat.demangle_named_variants(flat.source_type_name(t.variant_member_type(member,
+					return t.make_string_literal(flat.demangle_named_variants(source_type_name(t.variant_member_type(member,
 						item))))
 				}
 				'idx' {
@@ -4174,7 +4174,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id flat.NodeId, var_na
 	}
 	if node.kind == .typeof_expr {
 		if member := t.typeof_arg_variant_member(id, var_name) {
-			return t.make_string_literal(flat.demangle_named_variants(flat.source_type_name(t.variant_member_type(member,
+			return t.make_string_literal(flat.demangle_named_variants(source_type_name(t.variant_member_type(member,
 				item))))
 		}
 	}
@@ -4218,7 +4218,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id flat.NodeId, var_na
 	argument_types_source_ids := t.generic_clone_call_param_types(node, t.active_specialization_args.ids, return_context_id)
 
 	child_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
-	mut children := []flat.NodeId{cap: int(node.children_count)}
+	mut children := []NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		mut child_smartcasts := smartcast_names
 		if i == 1 && branch_smartcasts.len > 0 {
@@ -4299,24 +4299,24 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id flat.NodeId, var_na
 	}
 	start := t.a.children.len
 	t.a.children << children
-	mut cloned_metadata := flat.Node{
+	mut cloned_metadata := Node{
 		payload: if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
 	}
 	if node.kind == .call && retargeted_call_type != 0 && node.call_type_args().len > 0 {
 		cloned_metadata.set_call_type_args([]u32{})
 	}
-	clone_id := t.a.add_node(flat.Node{
+	clone_id := t.a.add_node(Node{
 		kind:           node.kind
 		op:             node.op
 		pos:            node.pos
-		value:          if node.kind == .is_expr && node.source_value_id() == flat.source_type_id(var_name) {
+		value:          if node.kind == .is_expr && node.source_value_id() == source_type_id(var_name) {
 			''
 		} else if comptime_cond.len > 0 {
 			comptime_cond
 		} else {
 			node.value
 		}
-		source_value:   if node.kind == .is_expr && node.source_value_id() == flat.source_type_id(var_name) {
+		source_value:   if node.kind == .is_expr && node.source_value_id() == source_type_id(var_name) {
 			item.typ
 		} else {
 			node.source_value
@@ -4341,7 +4341,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id flat.NodeId, var_na
 
 // typeof_arg_variant_member returns `typ` for `typeof(v.typ_text())` and `unaliased_typ` for
 // `typeof(v.typ_text().unaliased_typ_text())`, where `v` is the variant loop variable `var_name`.
-fn (t &Transformer) typeof_arg_variant_member(id flat.NodeId, var_name string) ?string {
+fn (t &Transformer) typeof_arg_variant_member(id NodeId, var_name string) ?string {
 	if !t.valid_node_id(id) { return none }
 	node := t.a.node(id)
 	if node.kind != .typeof_expr || node.children_count == 0 { return none }
@@ -4351,7 +4351,7 @@ fn (t &Transformer) typeof_arg_variant_member(id flat.NodeId, var_name string) ?
 // variant_type_member returns `typ` for `v.typ_text()` and `unaliased_typ` for
 // `v.typ_text().unaliased_typ_text()`, where `v` is the variant loop variable `var_name`. With
 // `allow_pruned`, an emptied `v` leaf is accepted too.
-fn (t &Transformer) variant_type_member(id flat.NodeId, var_name string, allow_pruned bool) ?string {
+fn (t &Transformer) variant_type_member(id NodeId, var_name string, allow_pruned bool) ?string {
 	if !t.valid_node_id(id) { return none }
 	mut sel := t.a.node(id)
 	if sel.kind != .selector || sel.children_count == 0 { return none }
@@ -4389,7 +4389,7 @@ fn (t &Transformer) subst_variant_cond(cond string, var_name string, item Varian
 }
 
 // make_enum_data_literal builds `EnumData{name: '<name>', value: <value>, attrs: [...]}`.
-fn (mut t Transformer) make_enum_data_literal(item EnumValueMeta) flat.NodeId {
+fn (mut t Transformer) make_enum_data_literal(item EnumValueMeta) NodeId {
 	name_field := t.make_named_field_init('name', t.make_string_literal(item.name), flat.source_type_string)
 	value := if item.value_from_c {
 		t.make_cast(flat.source_type_i64, t.make_comptime_enum_value(item), flat.source_type_i64)
@@ -4397,15 +4397,15 @@ fn (mut t Transformer) make_enum_data_literal(item EnumValueMeta) flat.NodeId {
 		t.make_int_literal_typed(item.value.str(), flat.source_type_i64)
 	}
 	value_field := t.make_named_field_init('value', value, flat.source_type_i64)
-	attrs_field := t.make_named_field_init('attrs', t.make_string_array_literal(item.attrs), flat.source_type_id('[]string'))
-	attrs_attributes_field := t.make_named_field_init('attributes', t.make_attribute_array_literal(item.attribute_metas()), flat.source_type_id('[]VAttribute'))
+	attrs_field := t.make_named_field_init('attrs', t.make_string_array_literal(item.attrs), source_type_id('[]string'))
+	attrs_attributes_field := t.make_named_field_init('attributes', t.make_attribute_array_literal(item.attribute_metas()), source_type_id('[]VAttribute'))
 	start := t.a.children.len
 	t.a.children << name_field
 	t.a.children << value_field
 	t.a.children << attrs_field
 	t.a.children << attrs_attributes_field
-	literal_type_id := flat.source_type_id('EnumData')
-	return t.a.add_node(flat.Node{
+	literal_type_id := source_type_id('EnumData')
+	return t.a.add_node(Node{
 		kind:           .struct_init
 		source_value:   literal_type_id
 		typ:            literal_type_id
@@ -4414,12 +4414,12 @@ fn (mut t Transformer) make_enum_data_literal(item EnumValueMeta) flat.NodeId {
 	})
 }
 
-fn (mut t Transformer) make_variant_data_literal(item VariantMeta) flat.NodeId {
+fn (mut t Transformer) make_variant_data_literal(item VariantMeta) NodeId {
 	typ_field := t.make_named_field_init('typ', t.make_int_literal(item.typ_id), flat.source_type_int)
 	start := t.a.children.len
 	t.a.children << typ_field
-	literal_type_id := flat.source_type_id('VariantData')
-	return t.a.add_node(flat.Node{
+	literal_type_id := source_type_id('VariantData')
+	return t.a.add_node(Node{
 		kind:           .struct_init
 		source_value:   literal_type_id
 		typ:            literal_type_id
@@ -4429,13 +4429,13 @@ fn (mut t Transformer) make_variant_data_literal(item VariantMeta) flat.NodeId {
 }
 
 // make_field_data_literal builds a runtime `FieldData` value for a bare `$for field` variable.
-fn (mut t Transformer) make_field_data_literal(fm FieldMeta) flat.NodeId {
+fn (mut t Transformer) make_field_data_literal(fm FieldMeta) NodeId {
 	fields := [
 		t.make_named_field_init('name', t.make_string_literal(fm.name), flat.source_type_string),
 		t.make_named_field_init('typ', t.make_int_literal(fm.typ_id), flat.source_type_int),
 		t.make_named_field_init('unaliased_typ', t.make_int_literal(fm.unaliased_id), flat.source_type_int),
-		t.make_named_field_init('attrs', t.make_string_array_literal(fm.attrs), flat.source_type_id('[]string')),
-		t.make_named_field_init('attributes', t.make_attribute_array_literal(fm.attribute_metas()), flat.source_type_id('[]VAttribute')),
+		t.make_named_field_init('attrs', t.make_string_array_literal(fm.attrs), source_type_id('[]string')),
+		t.make_named_field_init('attributes', t.make_attribute_array_literal(fm.attribute_metas()), source_type_id('[]VAttribute')),
 		t.make_named_field_init('is_pub', t.make_bool_literal(fm.is_pub), flat.source_type_bool),
 		t.make_named_field_init('is_mut', t.make_bool_literal(fm.is_mut), flat.source_type_bool),
 		t.make_named_field_init('is_embed', t.make_bool_literal(fm.is_embed), flat.source_type_bool),
@@ -4452,8 +4452,8 @@ fn (mut t Transformer) make_field_data_literal(fm FieldMeta) flat.NodeId {
 	]
 	start := t.a.children.len
 	t.a.children << fields
-	literal_type_id := flat.source_type_id('FieldData')
-	return t.a.add_node(flat.Node{
+	literal_type_id := source_type_id('FieldData')
+	return t.a.add_node(Node{
 		kind:           .struct_init
 		source_value:   literal_type_id
 		typ:            literal_type_id
@@ -4462,10 +4462,10 @@ fn (mut t Transformer) make_field_data_literal(fm FieldMeta) flat.NodeId {
 	})
 }
 
-fn (mut t Transformer) make_named_field_init(field string, value flat.NodeId, typ_id u32) flat.NodeId {
+fn (mut t Transformer) make_named_field_init(field string, value NodeId, typ_id u32) NodeId {
 	start := t.a.children.len
 	t.a.children << value
-	return t.a.add_node(flat.Node{
+	return t.a.add_node(Node{
 		kind:           .field_init
 		value:          field
 		typ:            typ_id
@@ -4476,11 +4476,11 @@ fn (mut t Transformer) make_named_field_init(field string, value flat.NodeId, ty
 
 // The clones a comptime `$for` makes keep an assignment's `@[freed]`, which
 // -warn-about-allocs reads off the declaration it expanded.
-fn (mut t Transformer) clone_node_preserving_children(node flat.Node) flat.NodeId {
+fn (mut t Transformer) clone_node_preserving_children(node Node) NodeId {
 	return t.clone_node_preserving_children_with_type(node, node.typ)
 }
 
-fn (mut t Transformer) clone_node_preserving_children_with_type(node flat.Node, typ_id u32) flat.NodeId {
+fn (mut t Transformer) clone_node_preserving_children_with_type(node Node, typ_id u32) NodeId {
 	start := t.a.children.len
 	for i in 0 .. node.children_count {
 		t.a.children << t.a.child(&node, i)
@@ -4491,14 +4491,14 @@ fn (mut t Transformer) clone_node_preserving_children_with_type(node flat.Node, 
 // comptime_body_has_unsupported reports whether any statement uses a comptime construct the unroll
 // cannot yet model: a `match <var>.typ_text()` type match, or (after substitution) `typeof(...)` that
 // still references the loop variable.
-fn (t &Transformer) comptime_body_has_unsupported(stmts []flat.NodeId, var_name string, reject_typeof bool) bool {
+fn (t &Transformer) comptime_body_has_unsupported(stmts []NodeId, var_name string, reject_typeof bool) bool {
 	for sid in stmts {
 		if t.subtree_has_unsupported_comptime(sid, var_name, reject_typeof) { return true }
 	}
 	return false
 }
 
-fn (t &Transformer) subtree_has_unsupported_comptime(id flat.NodeId, var_name string, reject_typeof bool) bool {
+fn (t &Transformer) subtree_has_unsupported_comptime(id NodeId, var_name string, reject_typeof bool) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	// ORM (`sql db { select ... }`) mixes comptime field names with a query DSL.
@@ -4527,7 +4527,7 @@ fn (t &Transformer) subtree_has_unsupported_comptime(id flat.NodeId, var_name st
 	return false
 }
 
-fn (t &Transformer) subtree_references_var(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) subtree_references_var(id NodeId, var_name string) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind == .ident && node.value == var_name { return true }
@@ -4551,13 +4551,13 @@ struct FieldDeclMeta {
 fn (mut t Transformer) comptime_field_metas(base_type_id u32) []FieldMeta {
 	if interface_metas := t.comptime_interface_field_metas(base_type_id) { return interface_metas }
 	clean_base_id := t.trimmed_type_id(base_type_id)
-	clean_shape := flat.source_type_shape(clean_base_id)
+	clean_shape := source_type_shape(clean_base_id)
 	// Builtin runtime representations such as `string` and `array` are structs
 	// in the generated C ABI, but they are not language-level structs and must
 	// not expose those implementation fields through `T.fields`.
 	if comptime_is_primitive_type_id(clean_base_id) || clean_shape.has(.array_type)
 		|| clean_shape.has(.map_type) || clean_shape.has(.channel_type)
-		|| flat.source_type_syntax(clean_base_id).function_space_prefix()
+		|| source_type_syntax(clean_base_id).function_space_prefix()
 		|| clean_shape.has(.leading_bracket) {
 		return []FieldMeta{}
 	}
@@ -4617,8 +4617,8 @@ fn (mut t Transformer) collect_comptime_interface_field_metas(iface_name_id u32,
 	for embedded_source_id in t.tc.interface_embeds.type_ids(iface_name_id) or { []u32{} } {
 		t.collect_comptime_interface_field_metas(embedded_source_id, mut seen_ifaces, mut seen_fields, mut metas)
 	}
-	decl_module := flat.source_type_name(if is_dotted_type(iface_name_id) {
-		flat.source_type_syntax(iface_name_id).qualifier()
+	decl_module := source_type_name(if is_dotted_type(iface_name_id) {
+		source_type_syntax(iface_name_id).qualifier()
 	} else {
 		iface_name_id
 	})
@@ -4640,7 +4640,7 @@ fn comptime_struct_info_cache_key(info StructInfo) u32 {
 		|| name.starts_with('${c_name(info.module)}__') {
 		return info.name
 	}
-	return flat.source_type_id('${info.module}.${name}')
+	return source_type_id('${info.module}.${name}')
 }
 
 fn (mut t Transformer) build_struct_field_decl_metas_cache() {
@@ -4677,7 +4677,7 @@ fn (mut t Transformer) build_struct_field_decl_metas_cache() {
 		}
 		if scanned.kind != .struct_decl { continue }
 		node := *scanned
-		node_ref := t.a.node(flat.NodeId(node_idx))
+		node_ref := t.a.node(NodeId(node_idx))
 		mut fields := map[string]FieldDeclMeta{}
 		for i in 0 .. node.children_count {
 			field := t.a.child_node(node_ref, i)
@@ -4687,7 +4687,7 @@ fn (mut t Transformer) build_struct_field_decl_metas_cache() {
 		}
 		name_id := node.source_value_id()
 		if cur_mod.len > 0 {
-			cache[flat.source_type_id('${cur_mod}.${node.value}')] = fields.clone()
+			cache[source_type_id('${cur_mod}.${node.value}')] = fields.clone()
 		}
 		// Bare names are used for unqualified/main lookups. Builtin is parsed before
 		// main, so let a main declaration replace an earlier builtin homonym.
@@ -4698,7 +4698,7 @@ fn (mut t Transformer) build_struct_field_decl_metas_cache() {
 	t.struct_field_decl_metas_cache = cache.move()
 }
 
-fn field_decl_meta(field flat.Node) FieldDeclMeta {
+fn field_decl_meta(field Node) FieldDeclMeta {
 	params := field.generic_params()
 	if params.len == 0 {
 		return FieldDeclMeta{}
@@ -4720,7 +4720,7 @@ fn comptime_attribute_kinds(kinds_id u32, attr_count int) []int {
 	if kinds_id == 0 || attr_count == 0 {
 		return []int{}
 	}
-	kinds := flat.source_type_name(kinds_id).split(',').map(it.int())
+	kinds := source_type_name(kinds_id).split(',').map(it.int())
 	if kinds.len != attr_count {
 		return []int{}
 	}
@@ -4734,11 +4734,11 @@ fn (t &Transformer) struct_field_decl_metas(base_type_id u32) map[string]FieldDe
 }
 
 fn (t &Transformer) struct_field_decl_metas_in_module(base_type_id u32, decl_module string) map[string]FieldDeclMeta {
-	decl_name := flat.source_type_syntax(t.trimmed_type_id(base_type_id)).generic_base()
+	decl_name := source_type_syntax(t.trimmed_type_id(base_type_id)).generic_base()
 	mut short_name := decl_name
 	if decl_module != '' {
-		syntax := flat.source_type_syntax(decl_name)
-		module_id := flat.source_type_id(decl_module)
+		syntax := source_type_syntax(decl_name)
+		module_id := source_type_id(decl_module)
 		mut found_module := false
 		for i, prefix in syntax.qualifier_prefixes() {
 			if prefix == module_id {
@@ -4749,7 +4749,7 @@ fn (t &Transformer) struct_field_decl_metas_in_module(base_type_id u32, decl_mod
 		}
 		if !found_module {
 			// Module declarations supply the serialized C name prefix here.
-			encoded_module_prefix := flat.source_type_id(c_name(decl_module) + '_')
+			encoded_module_prefix := source_type_id(c_name(decl_module) + '_')
 			for i, prefix in syntax.underscore_prefixes() {
 				if prefix == encoded_module_prefix {
 					short_name = syntax.underscore_suffixes()[i]
@@ -4759,7 +4759,7 @@ fn (t &Transformer) struct_field_decl_metas_in_module(base_type_id u32, decl_mod
 		}
 	}
 	if decl_module != '' {
-		qualified := qualified_type(flat.source_type_id(decl_module), short_name)
+		qualified := qualified_type(source_type_id(decl_module), short_name)
 		if cached := t.struct_field_decl_metas_cache[qualified] { return cached }
 	}
 	lookup_name := if decl_module in ['main', 'builtin'] { short_name } else { decl_name }
@@ -4786,15 +4786,15 @@ fn (t &Transformer) struct_field_decl_metas_in_module(base_type_id u32, decl_mod
 			continue
 		}
 		qualified := if cur_mod.len > 0 {
-			qualified_type(flat.source_type_id(cur_mod), node.source_value_id())
+			qualified_type(source_type_id(cur_mod), node.source_value_id())
 		} else {
 			node.source_value_id()
 		}
 		// These declaration identifiers enter the emitted-name codec once;
 		// matching an already interned type uses its cached separator positions.
-		for prefix in [node.source_value_id(), qualified, flat.source_type_id(c_name(node.value)),
-			flat.source_type_id(c_name(flat.source_type_name(qualified)))] {
-			if prefix == 0 || prefix !in flat.source_type_syntax(lookup_name).underscore_prefixes() {
+		for prefix in [node.source_value_id(), qualified, source_type_id(c_name(node.value)),
+			source_type_id(c_name(source_type_name(qualified)))] {
+			if prefix == 0 || prefix !in source_type_syntax(lookup_name).underscore_prefixes() {
 				continue
 			}
 			if decl_module == '' {
@@ -4837,7 +4837,7 @@ fn (t &Transformer) field_meta_for(name string, ftyp_id u32, resolved_typ_id u32
 		t.comptime_normalize_type_alias_chain(ftyp_id)
 	}
 	unaliased_core_id := comptime_strip_field_wrappers(unaliased_source_id)
-	unaliased_shape := flat.source_type_shape(unaliased_core_id)
+	unaliased_shape := source_type_shape(unaliased_core_id)
 	is_alias := t.field_type_is_alias(core_id, decl_module)
 	return FieldMeta{
 		name:                name
@@ -4863,7 +4863,7 @@ fn (t &Transformer) field_meta_for(name string, ftyp_id u32, resolved_typ_id u32
 		attr_kinds:          extra.attr_kinds
 		attribute_file_id:   extra.file_id
 		attribute_module_id: if extra.attrs.len > 0 {
-			flat.source_type_id(decl_module)
+			source_type_id(decl_module)
 		} else {
 			u32(0)
 		}
@@ -4876,7 +4876,7 @@ fn (t &Transformer) comptime_enum_type_known(raw_id u32) bool {
 	if t.generic_enum_type_name_known(clean_id) { return true }
 	// Reflected main types use explicit qualification; imported modules remain distinct.
 	return flat.source_type_query(clean_id).has(.main_prefix)
-		&& t.generic_enum_type_name_known(flat.source_type_syntax(clean_id).main_base())
+		&& t.generic_enum_type_name_known(source_type_syntax(clean_id).main_base())
 }
 
 fn (t &Transformer) comptime_field_type_is_struct(typ_id u32) bool {
@@ -4887,8 +4887,8 @@ fn (t &Transformer) comptime_field_type_is_struct(typ_id u32) bool {
 
 fn comptime_generic_type_base(typ_id u32) u32 {
 	clean_id := transform_trimmed_type_id(typ_id)
-	shape := flat.source_type_shape(clean_id)
-	syntax := flat.source_type_syntax(clean_id)
+	shape := source_type_shape(clean_id)
+	syntax := source_type_syntax(clean_id)
 	if shape.has(.leading_bracket) || !shape.has(.bracketed) { return 0 }
 	return transform_trimmed_type_id(syntax.generic_base())
 }
@@ -4906,8 +4906,8 @@ fn (t &Transformer) type_index(typ_id u32, decl_module string) int {
 fn (t &Transformer) comptime_field_type_id_key(typ_id u32, decl_module string) u32 {
 	core_id := transform_trimmed_type_id(typ_id)
 	if core_id == 0 { return 0 }
-	syntax := flat.source_type_syntax(core_id)
-	shape := flat.source_type_shape(core_id)
+	syntax := source_type_syntax(core_id)
+	shape := source_type_shape(core_id)
 	if shape.has(.optional) {
 		kind := if shape.has(.option_type) {
 			flat.SourceTypeComposition.option
@@ -5004,7 +5004,7 @@ fn (t &Transformer) comptime_field_type_id_key(typ_id u32, decl_module string) u
 			core_id
 		}
 	}
-	return qualified_type(flat.source_type_id(decl_module), core_id)
+	return qualified_type(source_type_id(decl_module), core_id)
 }
 
 fn comptime_is_primitive_type_id(typ_id u32) bool {
@@ -5025,7 +5025,7 @@ fn comptime_strip_field_wrappers(typ_id u32) u32 {
 	if has_shape(core_id, .option_type) {
 		core_id = transform_trimmed_type_id(raw_base(core_id))
 	}
-	shape := flat.source_type_shape(core_id)
+	shape := source_type_shape(core_id)
 	if shape.has(.shared_type) || shape.has(.atomic_type) {
 		core_id = transform_trimmed_type_id(raw_base(core_id))
 	}
@@ -5041,11 +5041,11 @@ fn comptime_strip_field_wrappers(typ_id u32) u32 {
 fn comptime_reflected_field_name(name string, typ_id u32, is_embed bool) string {
 	if !is_embed { return name }
 	mut core_id := comptime_strip_field_wrappers(typ_id)
-	shape := flat.source_type_shape(core_id)
+	shape := source_type_shape(core_id)
 	if shape.has(.bracketed) && !shape.has(.leading_bracket) {
-		core_id = flat.source_type_syntax(core_id).generic_base()
+		core_id = source_type_syntax(core_id).generic_base()
 	}
-	return flat.source_type_name(unqualified_type(core_id))
+	return source_type_name(unqualified_type(core_id))
 }
 
 // field_type_is_alias reports whether `core` names a `type X = Y` alias. An unqualified name is
@@ -5055,7 +5055,7 @@ fn (t &Transformer) field_type_is_alias(core_id u32, decl_module string) bool {
 	if t.generic_exact_alias_name_known(core_id) { return true }
 	if !is_dotted_type(core_id) && decl_module !in ['', 'main', 'builtin'] {
 		return t.generic_exact_alias_name_known(flat.source_type_composition_two(.qualified,
-			flat.source_type_id(decl_module), core_id))
+			source_type_id(decl_module), core_id))
 	}
 	return false
 }
@@ -5065,13 +5065,13 @@ fn (t &Transformer) field_type_is_alias(core_id u32, decl_module string) bool {
 // `string`), so it is cast to `typ` whenever that differs: an `i32`, float, enum or
 // alias type must keep its identity, or `T(v)` wraps it as another sum variant, or
 // as none at all.
-fn (mut t Transformer) comptime_zero_value(typ_id u32) flat.NodeId {
+fn (mut t Transformer) comptime_zero_value(typ_id u32) NodeId {
 	mut zero_type := typ_id
 	// In an imported specialization a program alias is locked as `main.Props`, but
 	// program aliases are registered bare. Resolve it through its bare name, or its
 	// zero value is a zeroed struct (`(map){0}` for a map alias, which crashes on use).
 	if flat.source_type_query(typ_id).has(.main_prefix) && !t.ident_is_import_alias('main') && !isnil(t.tc) {
-		if target_source_id := t.tc.type_aliases.type_id(flat.source_type_syntax(typ_id).main_base()) {
+		if target_source_id := t.tc.type_aliases.type_id(source_type_syntax(typ_id).main_base()) {
 			zero_type = t.lock_colliding_main_generic_type_text(target_source_id, t.cur_module)
 		}
 	}
@@ -5097,17 +5097,17 @@ fn (t &Transformer) qualified_alias_name(name_id u32) u32 {
 	] {
 		return name_id
 	}
-	return qualified_type(flat.source_type_id(t.cur_module), name_id)
+	return qualified_type(source_type_id(t.cur_module), name_id)
 }
 
 // clone_field_subst deep-clones a body node, substituting `<var>.member` references and folding
 // `$if` conditions that reference the loop variable. Returns none when a folded branch is empty.
-fn (mut t Transformer) clone_field_subst(id flat.NodeId, var_name string, fm FieldMeta) ?flat.NodeId {
+fn (mut t Transformer) clone_field_subst(id NodeId, var_name string, fm FieldMeta) ?NodeId {
 	return t.clone_field_subst_scoped(id, var_name, fm, []string{})
 }
 
 @[direct_array_access]
-fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string, fm FieldMeta, inner_vars []string) ?flat.NodeId {
+fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm FieldMeta, inner_vars []string) ?NodeId {
 	if int(id) < 0 { return id }
 	node := t.node_value(id)
 	if node.kind == .string_literal && node.children_count > 0
@@ -5125,14 +5125,14 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 	if attr_var.len > 0 {
 		// In `$for field in field.attributes` the attribute shadows the field in the body.
 		if attr_var == var_name {
-			return t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), inner_vars)
+			return t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), source_type_name(fm.attribute_module_id), inner_vars)
 		}
 		// Select the attribute branches before substituting fields: field substitution
 		// can emit generic specializations, including calls in discarded branches.
 		// Conditions that also use the field stay deferred until that substitution.
 		mut attribute_inner_vars := inner_vars.clone()
 		attribute_inner_vars << var_name
-		unrolled := t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), flat.source_type_name(fm.attribute_module_id), attribute_inner_vars)
+		unrolled := t.unroll_reflected_attributes_loop(id, attr_var, fm.raw_attribute_data(), source_type_name(fm.attribute_module_id), attribute_inner_vars)
 		return t.clone_field_subst_scoped(unrolled, var_name, fm, inner_vars)
 	}
 	if comptime_for_declares_var(node, var_name) {
@@ -5216,7 +5216,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 		zero := t.zero_value_for_type(pointee)
 		start := t.a.children.len
 		t.a.children << zero
-		return t.a.add_node(flat.Node{
+		return t.a.add_node(Node{
 			kind:           .prefix
 			op:             .amp
 			children_start: start
@@ -5226,7 +5226,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 	if node.kind == .for_in_stmt && node.children_count >= 3 && fm.is_option
 		&& has_shape(fm.comptime_typ, .option_type)
 		&& t.direct_reflected_field_selector(t.a.child(&node, 2), var_name) {
-		mut children := []flat.NodeId{cap: int(node.children_count)}
+		mut children := []NodeId{cap: int(node.children_count)}
 		scope := t.open_comptime_field_scope()
 		for i in 0 .. node.children_count {
 			child := t.clone_field_subst_scoped(t.a.child(&node, i), var_name, fm, inner_vars) or {
@@ -5355,7 +5355,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 	return t.clone_field_subst_children(node, var_name, fm, inner_vars)
 }
 
-fn (t &Transformer) reflected_field_value_selector(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) reflected_field_value_selector(id NodeId, var_name string) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind != .selector || node.value != '\$' || node.children_count < 2 { return false }
@@ -5364,7 +5364,7 @@ fn (t &Transformer) reflected_field_value_selector(id flat.NodeId, var_name stri
 		&& t.dollar_selector_names_var(t.a.child(node, 1), var_name)
 }
 
-fn (t &Transformer) direct_reflected_field_attrs_selector(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) direct_reflected_field_attrs_selector(id NodeId, var_name string) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind != .selector || node.value != 'attrs' || node.children_count == 0 { return false }
@@ -5378,7 +5378,7 @@ fn (t &Transformer) direct_reflected_field_attrs_selector(id flat.NodeId, var_na
 // would iterate is pure overhead: one heap allocation on every pass of the enclosing
 // `$for`, i.e. per call for code like a request router. A body that can `break` or
 // `continue` keeps the array form.
-fn (mut t Transformer) unroll_method_attrs_loop(node flat.Node, var_name string, method MethodMeta, inner_vars []string) ?flat.NodeId {
+fn (mut t Transformer) unroll_method_attrs_loop(node Node, var_name string, method MethodMeta, inner_vars []string) ?NodeId {
 	if node.value != '3' { return none }
 	key := t.a.child_node(&node, 0)
 	val_id := t.a.child(&node, 1)
@@ -5387,9 +5387,9 @@ fn (mut t Transformer) unroll_method_attrs_loop(node flat.Node, var_name string,
 	for i in 3 .. node.children_count {
 		if t.node_has_loop_jump(t.a.child(&node, i)) { return none }
 	}
-	mut blocks := []flat.NodeId{cap: method.attrs.len}
+	mut blocks := []NodeId{cap: method.attrs.len}
 	for i, raw in method.attrs {
-		mut stmts := []flat.NodeId{}
+		mut stmts := []NodeId{}
 		if attr_name.len > 0 && attr_name != '_' {
 			stmts << t.make_decl_assign_typed(attr_name, t.make_string_literal(comptime_attr_display(raw)),
 				flat.source_type_string)
@@ -5408,7 +5408,7 @@ fn (mut t Transformer) unroll_method_attrs_loop(node flat.Node, var_name string,
 }
 
 // node_has_loop_jump reports whether a `break` or `continue` occurs anywhere under `id`.
-fn (t &Transformer) node_has_loop_jump(id flat.NodeId) bool {
+fn (t &Transformer) node_has_loop_jump(id NodeId) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind in [.break_stmt, .continue_stmt] { return true }
@@ -5418,8 +5418,8 @@ fn (t &Transformer) node_has_loop_jump(id flat.NodeId) bool {
 	return false
 }
 
-fn (mut t Transformer) clone_field_match_branch_body(branch flat.Node, body_start int, var_name string, fm FieldMeta, inner_vars []string) flat.NodeId {
-	mut body := []flat.NodeId{}
+fn (mut t Transformer) clone_field_match_branch_body(branch Node, body_start int, var_name string, fm FieldMeta, inner_vars []string) NodeId {
+	mut body := []NodeId{}
 	scope := t.open_comptime_field_scope()
 	for i in body_start .. branch.children_count {
 		if child := t.clone_field_subst_scoped(t.a.child(&branch, i), var_name, fm, inner_vars) {
@@ -5432,7 +5432,7 @@ fn (mut t Transformer) clone_field_match_branch_body(branch flat.Node, body_star
 
 // comptime_attrs_condition folds `[!]<var>.attrs.contains('lit')` for a field or method
 // whose attributes (`known`, in source spelling) are fixed at this unrolled iteration.
-fn (t &Transformer) comptime_attrs_condition(id flat.NodeId, var_name string, known []string) ?bool {
+fn (t &Transformer) comptime_attrs_condition(id NodeId, var_name string, known []string) ?bool {
 	if !t.valid_node_id(id) { return none }
 	node := t.a.node(id)
 	if node.kind == .prefix && node.op == .not && node.children_count == 1 {
@@ -5462,7 +5462,7 @@ fn (t &Transformer) comptime_attrs_condition(id flat.NodeId, var_name string, kn
 // direct_reflected_field_selector reports whether an iterable is exactly
 // `receiver.$(<var>.name)` (with optional parentheses). Expressions that merely contain that
 // selector, such as `receiver.$(<var>.name) or { fallback }`, already produce an unwrapped value.
-fn (t &Transformer) direct_reflected_field_selector(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) direct_reflected_field_selector(id NodeId, var_name string) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind == .paren && node.children_count == 1 {
@@ -5472,7 +5472,7 @@ fn (t &Transformer) direct_reflected_field_selector(id flat.NodeId, var_name str
 		&& t.dollar_selector_names_var(t.a.child(node, 1), var_name)
 }
 
-fn (t &Transformer) subtree_has_reflected_typeof_idx(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) subtree_has_reflected_typeof_idx(id NodeId, var_name string) bool {
 	if int(id) < 0 { return false }
 	node := t.a.node(id)
 	if node.kind == .selector && node.value == 'idx' && node.children_count > 0 {
@@ -5504,7 +5504,7 @@ fn (t &Transformer) subst_reflected_field_selector_cond(original string, substit
 				receiver := trimmed_transform_text(left[..left.len - static_suffix.len])
 				if !comptime_plain_ident(receiver) { continue }
 				receiver_type := t.trim_all_pointer_type(t.trimmed_type_id(t.var_type(receiver)))
-				selector_type = flat.source_type_name(t.lookup_struct_field_type(receiver_type, fm.name) or { continue })
+				selector_type = source_type_name(t.lookup_struct_field_type(receiver_type, fm.name) or { continue })
 			}
 			resolved := trimmed_transform_text(substituted)
 			if resolved_op_idx := comptime_top_index(resolved, op) {
@@ -5532,7 +5532,7 @@ fn comptime_plain_ident(value string) bool {
 
 // typeof_arg_is_var reports whether `id` is a `typeof(<var_name>)` expression over the
 // comptime loop variable.
-fn (t &Transformer) typeof_arg_is_var(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) typeof_arg_is_var(id NodeId, var_name string) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind != .typeof_expr || node.children_count == 0 { return false }
@@ -5540,7 +5540,7 @@ fn (t &Transformer) typeof_arg_is_var(id flat.NodeId, var_name string) bool {
 	return arg.kind == .ident && arg.value == var_name
 }
 
-fn (t &Transformer) typeof_arg_is_field_typ(id flat.NodeId, var_name string) bool {
+fn (t &Transformer) typeof_arg_is_field_typ(id NodeId, var_name string) bool {
 	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind != .typeof_expr || node.children_count == 0 { return false }
@@ -5553,7 +5553,7 @@ fn (t &Transformer) typeof_arg_is_field_typ(id flat.NodeId, var_name string) boo
 // dollar_selector_names_var reports whether a `$(...)` selector's name expression is the current
 // field loop's `<var>.name`, so only the matching loop rewrites the selector and a nested loop's
 // `$(inner.name)` is deferred to its own unroll.
-fn (t &Transformer) dollar_selector_names_var(name_id flat.NodeId, var_name string) bool {
+fn (t &Transformer) dollar_selector_names_var(name_id NodeId, var_name string) bool {
 	if int(name_id) < 0 { return false }
 	name_expr := t.a.node(name_id)
 	if name_expr.kind != .selector || name_expr.value != 'name' || name_expr.children_count == 0 {
@@ -5563,7 +5563,7 @@ fn (t &Transformer) dollar_selector_names_var(name_id flat.NodeId, var_name stri
 	return base.kind == .ident && base.value == var_name
 }
 
-fn (mut t Transformer) clone_field_subst_children(node flat.Node, var_name string, fm FieldMeta, inner_vars []string) ?flat.NodeId {
+fn (mut t Transformer) clone_field_subst_children(node Node, var_name string, fm FieldMeta, inner_vars []string) ?NodeId {
 	return t.clone_field_subst_children_with_value(node, var_name, fm, inner_vars, node.value)
 }
 
@@ -5585,7 +5585,7 @@ fn (mut t Transformer) close_comptime_field_scope(mark VarTypeScopeMark) {
 
 // declare_comptime_field_local declares the local of a `name := value` that the
 // clone of a `$for` body copied, with the type that the clone gave it.
-fn (mut t Transformer) declare_comptime_field_local(lhs_id flat.NodeId, typ u32) {
+fn (mut t Transformer) declare_comptime_field_local(lhs_id NodeId, typ u32) {
 	if !t.declaring_comptime_field_locals || typ == 0
 		|| typ in [flat.source_type_unknown, flat.source_type_generic] {
 		return
@@ -5598,9 +5598,9 @@ fn (mut t Transformer) declare_comptime_field_local(lhs_id flat.NodeId, typ u32)
 }
 
 @[direct_array_access]
-fn (mut t Transformer) clone_field_subst_children_with_value(node flat.Node, var_name string, fm FieldMeta, inner_vars []string, value string) ?flat.NodeId {
+fn (mut t Transformer) clone_field_subst_children_with_value(node Node, var_name string, fm FieldMeta, inner_vars []string, value string) ?NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
-	mut children := []flat.NodeId{cap: int(node.children_count)}
+	mut children := []NodeId{cap: int(node.children_count)}
 	scope := t.open_comptime_field_scope()
 	for i in 0 .. node.children_count {
 		if c := t.clone_field_subst_scoped(t.a.child(&node, i), var_name, fm, child_inner_vars) {
@@ -5613,7 +5613,7 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node flat.Node, var
 	if node.kind != .comptime_if {
 		cloned_value, cloned_call_type_args = t.comptime_field_call_generic_args(node, mut children, fm)
 	}
-	mut cloned_metadata := flat.Node{
+	mut cloned_metadata := Node{
 		payload: if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
 	}
 	if node.kind == .call && cloned_call_type_args != node.call_type_args() {
@@ -5684,7 +5684,7 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node flat.Node, var
 	}
 	start := t.a.children.len
 	t.a.children << children
-	result := t.a.add_node(flat.Node{
+	result := t.a.add_node(Node{
 		kind:           node.kind
 		op:             node.op
 		pos:            node.pos
@@ -5706,7 +5706,7 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node flat.Node, var
 	return result
 }
 
-fn (mut t Transformer) comptime_field_type_accessor(id flat.NodeId, var_name string, fm FieldMeta) ?u32 {
+fn (mut t Transformer) comptime_field_type_accessor(id NodeId, var_name string, fm FieldMeta) ?u32 {
 	node := t.checked_node(id) or { return none }
 	if node.kind == .ident && node.value == var_name { return fm.comptime_typ }
 	if node.kind != .selector || node.children_count == 0 { return none }
@@ -5736,7 +5736,7 @@ fn (mut t Transformer) comptime_field_type_accessor(id flat.NodeId, var_name str
 	}
 }
 
-fn (mut t Transformer) comptime_new_value(typ_id u32) flat.NodeId {
+fn (mut t Transformer) comptime_new_value(typ_id u32) NodeId {
 	value := t.transform_expr(t.zero_value_for_type(typ_id))
 	tmp_name := t.new_temp('new')
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, value, typ_id)
@@ -5747,18 +5747,18 @@ fn (mut t Transformer) comptime_new_value(typ_id u32) flat.NodeId {
 	return t.make_cast(pointer, allocation, pointer)
 }
 
-fn (t &Transformer) clone_field_subst_type(node flat.Node, var_name string, fm FieldMeta) u32 {
+fn (t &Transformer) clone_field_subst_type(node Node, var_name string, fm FieldMeta) u32 {
 	if node.kind != .comptime_for { return node.typ }
 	mut typ := node.typ_text()
 	typ = typ.replace('${var_name}.unaliased_typ', fm.comptime_unaliased_text())
 	typ = typ.replace('${var_name}.typ', fm.comptime_typ_text())
-	return flat.source_type_id(comptime_cond_replace_bare_ident(typ, var_name, fm.comptime_typ_text()))
+	return source_type_id(comptime_cond_replace_bare_ident(typ, var_name, fm.comptime_typ_text()))
 }
 
 // field_member_value replaces `<var>.member` with its concrete compile-time value. Returns none
 // for an unknown member (e.g. a typo `field.nmae`) so the caller leaves it unresolved rather than
 // silently substituting the field name.
-fn (mut t Transformer) field_member_value(member string, fm FieldMeta) ?flat.NodeId {
+fn (mut t Transformer) field_member_value(member string, fm FieldMeta) ?NodeId {
 	return match member {
 		'name' { t.make_string_literal(fm.name) }
 		'is_option', 'is_opt' { t.make_bool_literal(fm.is_option) }
@@ -5786,13 +5786,13 @@ fn (mut t Transformer) field_member_value(member string, fm FieldMeta) ?flat.Nod
 
 // make_string_array_literal builds a `[]string` literal (empty when `values` is empty) for
 // materializing `field.attrs`.
-fn (mut t Transformer) make_string_array_literal(values []string) flat.NodeId {
-	if values.len == 0 { return t.zero_value_for_type(flat.source_type_id('[]string')) }
-	mut ids := []flat.NodeId{cap: values.len}
+fn (mut t Transformer) make_string_array_literal(values []string) NodeId {
+	if values.len == 0 { return t.zero_value_for_type(source_type_id('[]string')) }
+	mut ids := []NodeId{cap: values.len}
 	for v in values {
 		ids << t.make_string_literal(comptime_attr_display(v))
 	}
-	return t.make_array_literal_typed(ids, flat.source_type_id('[]string'))
+	return t.make_array_literal_typed(ids, source_type_id('[]string'))
 }
 
 // subst_value_cond textually substitutes `<var>.name`/`<var>.value` inside a comptime condition
@@ -6052,7 +6052,7 @@ fn comptime_cond_has_any_loop_member_ref(cond string, var_names []string) bool {
 	return false
 }
 
-fn comptime_nested_loop_vars(node flat.Node, var_name string, inner_vars []string) []string {
+fn comptime_nested_loop_vars(node Node, var_name string, inner_vars []string) []string {
 	if node.kind != .comptime_for { return inner_vars }
 	loop_var, _ := comptime_for_parts(node.value)
 	if loop_var == var_name || loop_var in inner_vars { return inner_vars }
@@ -6106,7 +6106,7 @@ fn comptime_cond_is_quoted_literal(value string) bool {
 // UnevaluatedComptimeIf is a `$if` in a `$for` body that names the loop variable, but
 // whose condition is still undecided once the loop variable is substituted.
 struct UnevaluatedComptimeIf {
-	node flat.NodeId
+	node NodeId
 	pos  token.Pos
 }
 
@@ -6114,7 +6114,7 @@ struct UnevaluatedComptimeIf {
 // loop variable, when its substituted condition `cond` cannot be decided. Code generation
 // would otherwise drop it as if it were false. Workers keep their own records; the
 // transform reports them once they are merged, see report_unevaluated_comptime_ifs.
-fn (mut t Transformer) reject_unevaluated_comptime_if(id flat.NodeId, node flat.Node, cond string) {
+fn (mut t Transformer) reject_unevaluated_comptime_if(id NodeId, node Node, cond string) {
 	// A generic template is expanded again for each specialization, once its type
 	// parameters are known. Portable output (`-os cross`) keeps target conditions for
 	// the C preprocessor.
@@ -6541,65 +6541,65 @@ fn comptime_top_index(s string, op string) ?int {
 // typ_text resolves the indexed source type spelling.
 @[inline]
 fn (value &ComptimeStringScalar) typ_text() string {
-	return flat.source_type_name(value.typ)
+	return source_type_name(value.typ)
 }
 
 // typ_text resolves the indexed source type spelling.
 @[inline]
 fn (value &FieldMeta) typ_text() string {
-	return flat.source_type_name(value.typ)
+	return source_type_name(value.typ)
 }
 
 // typ_text resolves the indexed source type spelling.
 @[inline]
 fn (value &VariantMeta) typ_text() string {
-	return flat.source_type_name(value.typ)
+	return source_type_name(value.typ)
 }
 
 // typ_text resolves the indexed source type spelling.
 @[inline]
 fn (value &ParamMeta) typ_text() string {
-	return flat.source_type_name(value.typ)
+	return source_type_name(value.typ)
 }
 
 // comptime_typ_text resolves the indexed source type spelling.
 @[inline]
 fn (value &FieldMeta) comptime_typ_text() string {
-	return flat.source_type_name(value.comptime_typ)
+	return source_type_name(value.comptime_typ)
 }
 
 // comptime_unaliased_text resolves the indexed source type spelling.
 @[inline]
 fn (value &FieldMeta) comptime_unaliased_text() string {
-	return flat.source_type_name(value.comptime_unaliased)
+	return source_type_name(value.comptime_unaliased)
 }
 
 // unaliased_typ_text resolves the indexed source type spelling.
 @[inline]
 fn (value &FieldMeta) unaliased_typ_text() string {
-	return flat.source_type_name(value.unaliased_typ)
+	return source_type_name(value.unaliased_typ)
 }
 
 // return_type_text resolves the indexed source type spelling.
 @[inline]
 fn (value &MethodMeta) return_type_text() string {
-	return flat.source_type_name(value.return_type)
+	return source_type_name(value.return_type)
 }
 
 // enum_name_text resolves the enum source type spelling.
 @[inline]
 fn (value &EnumValueMeta) enum_name_text() string {
-	return flat.source_type_name(value.enum_name)
+	return source_type_name(value.enum_name)
 }
 
-fn (mut t Transformer) add_comptime_clone(node flat.Node, value string, typ u32, children []flat.NodeId) flat.NodeId {
+fn (mut t Transformer) add_comptime_clone(node Node, value string, typ u32, children []NodeId) NodeId {
 	start := t.a.children.len
 	t.a.children << children
 	return t.add_comptime_clone_at(node, value, typ, start, flat.child_count(children.len))
 }
 
 // Keep the substitution's value and type while giving each clone its own payload.
-fn (mut t Transformer) add_comptime_clone_at(node flat.Node, value string, typ u32, start int, count int) flat.NodeId {
+fn (mut t Transformer) add_comptime_clone_at(node Node, value string, typ u32, start int, count int) NodeId {
 	mut clone := node
 	clone.value = value
 	clone.typ = typ

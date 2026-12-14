@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { NodeId }
 import v.types { unalias_type }
 
 // Bounds checks of `a[i]` in `for i in low .. a.len { ... }`.
@@ -13,7 +13,7 @@ import v.types { unalias_type }
 
 // range_for_in_len_target returns `a` for a loop `for i in low .. a.len` whose
 // reads `a[i]` cannot be out of range, or none when that cannot be shown.
-fn (t &Transformer) range_for_in_len_target(low_id flat.NodeId, high_id flat.NodeId, loop_name string, body_ids []flat.NodeId) ?string {
+fn (t &Transformer) range_for_in_len_target(low_id NodeId, high_id NodeId, loop_name string, body_ids []NodeId) ?string {
 	if t.cur_fn_is_generic || isnil(t.tc) || int(low_id) < 0 || int(high_id) < 0 { return none }
 	low := *t.a.node(low_id)
 	if low.kind != .int_literal || low.value.len == 0 || !low.value.bytes().all(it.is_digit()) {
@@ -50,7 +50,7 @@ fn (t &Transformer) range_index_name_is_global(name string) bool {
 // range_index_body_keeps_bounds reports whether the source statement `id` leaves
 // the array `name` and the loop variable `loop_name` unchanged, does not bind
 // either name again, and cannot run after the loop condition stops holding.
-fn (t &Transformer) range_index_body_keeps_bounds(id flat.NodeId, name string, loop_name string) bool {
+fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_name string) bool {
 	if !t.valid_node_id(id) { return true }
 	node := *t.a.node(id)
 	match node.kind {
@@ -125,16 +125,16 @@ fn (t &Transformer) range_index_body_keeps_bounds(id flat.NodeId, name string, l
 }
 
 // range_index_is_name reports whether `id` is `name` or `loop_name`, possibly in parentheses.
-fn (t &Transformer) range_index_is_name(id flat.NodeId, name string, loop_name string) bool {
+fn (t &Transformer) range_index_is_name(id NodeId, name string, loop_name string) bool {
 	return t.range_index_name_path(id, name, loop_name, false)
 }
 
 // range_index_is_name_or_field also accepts a field of either name, such as `a.len`.
-fn (t &Transformer) range_index_is_name_or_field(id flat.NodeId, name string, loop_name string) bool {
+fn (t &Transformer) range_index_is_name_or_field(id NodeId, name string, loop_name string) bool {
 	return t.range_index_name_path(id, name, loop_name, true)
 }
 
-fn (t &Transformer) range_index_name_path(id flat.NodeId, name string, loop_name string, fields bool) bool {
+fn (t &Transformer) range_index_name_path(id NodeId, name string, loop_name string, fields bool) bool {
 	mut cur := id
 	for t.valid_node_id(cur) {
 		node := *t.a.node(cur)
@@ -148,7 +148,7 @@ fn (t &Transformer) range_index_name_path(id flat.NodeId, name string, loop_name
 }
 
 // range_index_root_is reports whether the lvalue `id` is rooted at `name` or `loop_name`.
-fn (t &Transformer) range_index_root_is(id flat.NodeId, name string, loop_name string) bool {
+fn (t &Transformer) range_index_root_is(id NodeId, name string, loop_name string) bool {
 	mut cur := id
 	for t.valid_node_id(cur) {
 		node := *t.a.node(cur)
@@ -170,7 +170,7 @@ fn (t &Transformer) range_index_root_is(id flat.NodeId, name string, loop_name s
 
 // mark_in_range_indexes flags the reads `name[loop_name]` in the lowered loop body.
 // Function literals are skipped: they can run after the loop.
-fn (mut t Transformer) mark_in_range_indexes(id flat.NodeId, name string, loop_name string) {
+fn (mut t Transformer) mark_in_range_indexes(id NodeId, name string, loop_name string) {
 	if !t.valid_node_id(id) { return }
 	node := *t.a.node(id)
 	if node.kind in [.fn_literal, .lambda_expr] { return }

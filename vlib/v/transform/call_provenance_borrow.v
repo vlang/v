@@ -1,12 +1,12 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node }
 import v.types
 
 // Preserve earlier call effects only in a frame where consuming a narrow Result
 // can remove the ordinary returned-provenance path. Scan the whole frame first:
 // a void/captured call can retain a source before the consuming reader appears.
-fn (t &Transformer) has_consumable_scalar_result(id flat.NodeId) bool {
+fn (t &Transformer) has_consumable_scalar_result(id NodeId) bool {
 	node := t.a.node(id)
 	if node.kind in [.fn_literal, .lambda_expr, .fn_decl] { return false }
 	if node.kind in [.or_expr, .cast_expr] && node.children_count > 0 {
@@ -137,7 +137,7 @@ struct CallProvenanceDeclSummary {
 // parameter, whether its provenance cannot be retained through an effect.
 // Parameters handed to narrow Result calls wait for their callees' summaries.
 fn (mut t Transformer) call_provenance_decl_summary(item BorrowDeclItem) CallProvenanceDeclSummary {
-	fn_node := t.a.node(flat.NodeId(item.decl.idx))
+	fn_node := t.a.node(NodeId(item.decl.idx))
 	ret := t.parse_decl_param_type(fn_node.typ, item.decl.module, item.decl.file)
 	returns_aliases := !scalar_result_is_narrow(ret)
 	mut summary := []bool{len: item.nparams}
@@ -193,7 +193,7 @@ fn scalar_result_is_narrow(typ types.Type) bool {
 // follows a call only into a narrow Result callee whose summary it depends on.
 // A producer may return aliases through a pure expression; callers track their
 // provenance. Other uses only consume narrow reads or builtin container lengths.
-fn (mut t Transformer) scalar_result_param_consumed(id flat.NodeId, param string, storage bool, returns_aliases bool, mut dependencies []BorrowParamRef) bool {
+fn (mut t Transformer) scalar_result_param_consumed(id NodeId, param string, storage bool, returns_aliases bool, mut dependencies []BorrowParamRef) bool {
 	node := t.a.node(id)
 	if !t.fixed_array_expr_mentions_param(id, param) { return true }
 	if returns_aliases && node.kind == .return_stmt {
@@ -275,7 +275,7 @@ fn (mut t Transformer) scalar_result_param_consumed(id flat.NodeId, param string
 // Returning a value exports provenance through the result, not through an
 // independent side effect. Reject captures and overloaded operations, and calls
 // other than the narrow Result calls scalar_result_call_consumes_param accepts.
-fn (mut t Transformer) scalar_result_return_is_pure(id flat.NodeId, param string, mut dependencies []BorrowParamRef) bool {
+fn (mut t Transformer) scalar_result_return_is_pure(id NodeId, param string, mut dependencies []BorrowParamRef) bool {
 	if !t.fixed_array_expr_mentions_param(id, param) { return true }
 	node := t.a.node(id)
 	if node.kind == .call {
@@ -311,7 +311,7 @@ fn (mut t Transformer) scalar_result_return_is_pure(id flat.NodeId, param string
 // expression handed to a callee parameter. The success value cannot carry an
 // address, and the callee's own summary, recorded as a dependency, proves that
 // neither its effects nor its error retain the argument.
-fn (mut t Transformer) scalar_result_call_consumes_param(id flat.NodeId, param string, mut dependencies []BorrowParamRef) bool {
+fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string, mut dependencies []BorrowParamRef) bool {
 	call := t.a.node(id)
 	if call.children_count == 0 { return false }
 	// Most calls do not return a narrow Result: reject them before resolving.
@@ -330,7 +330,7 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id flat.NodeId, param s
 	decl := t.call_param_types_decl_index[name] or { return false }
 	params := t.call_param_types_from_decl(name) or { return false }
 	if t.call_is_variadic_for_node(name, *call) { return false }
-	fn_node := t.a.node(flat.NodeId(decl.idx))
+	fn_node := t.a.node(NodeId(decl.idx))
 	// The callee's summary was made for this declared result (see
 	// call_provenance_decl_summary); a generic `!T` can return its arguments.
 	if !scalar_result_is_narrow(t.parse_decl_param_type(fn_node.typ, decl.module, decl.file)) {
@@ -371,7 +371,7 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id flat.NodeId, param s
 
 // A resolved declaration is usable only for direct calls and concrete methods.
 // Function fields, interfaces and local function values do not identify a body.
-fn (t &Transformer) scalar_result_call_summary(id flat.NodeId) ?[]bool {
+fn (t &Transformer) scalar_result_call_summary(id NodeId) ?[]bool {
 	call := t.a.node(id)
 	if call.kind != .call || call.children_count == 0 { return none }
 	name := t.call_name_for_node(id, *call)
@@ -393,13 +393,13 @@ fn (t &Transformer) scalar_result_call_summary(id flat.NodeId) ?[]bool {
 	return t.call_provenance_borrow_params[decl.decl] or { return none }
 }
 
-fn (t &Transformer) scalar_result_literal_arg(id flat.NodeId) bool {
+fn (t &Transformer) scalar_result_literal_arg(id NodeId) bool {
 	node := t.a.node(t.unwrap_parens(id))
 	return node.kind in [.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal,
 		.nil_literal, .none_expr, .enum_val]
 }
 
-fn (t &Transformer) scalar_result_call_borrows_arguments(id flat.NodeId) bool {
+fn (t &Transformer) scalar_result_call_borrows_arguments(id NodeId) bool {
 	call := t.a.node(id)
 	summary := t.scalar_result_call_summary(id) or { return false }
 	offset := summary.len - (call.children_count - 1)
@@ -412,7 +412,7 @@ fn (t &Transformer) scalar_result_call_borrows_arguments(id flat.NodeId) bool {
 	return true
 }
 
-fn (t &Transformer) call_provenance_known_borrow(id flat.NodeId, call flat.Node) bool {
+fn (t &Transformer) call_provenance_known_borrow(id NodeId, call Node) bool {
 	if t.escape_call_is_allocation_helper(id, call) { return true }
 	if call.children_count != 6 { return false }
 	callee := t.a.child_node(&call, 0)
@@ -429,7 +429,7 @@ fn (t &Transformer) call_provenance_known_borrow(id flat.NodeId, call flat.Node)
 
 // Effects happen even when a later pure scalar call discards the inner call's
 // provenance. Preserve unproven argument sources when the call is evaluated.
-fn (mut t Transformer) mark_call_provenance_argument_escapes(id flat.NodeId, call flat.Node, amp_sources map[string][]string, ptr_aliases map[string]string, reference_backing_sources map[string][]string) {
+fn (mut t Transformer) mark_call_provenance_argument_escapes(id NodeId, call Node, amp_sources map[string][]string, ptr_aliases map[string]string, reference_backing_sources map[string][]string) {
 	if !t.preserve_call_provenance || t.call_provenance_known_borrow(id, call) { return }
 	summary := t.scalar_result_call_summary(id) or { []bool{} }
 	name := t.call_name_for_node(id, call)
@@ -531,7 +531,7 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id flat.NodeId, cal
 // call_provenance_storage_borrow_field_root returns `v` for an operand `v.a.b` that
 // projects struct fields held by value out of the value local `v`, so its address lies
 // inside `v`'s own storage. Pointer bases, indexes and loop bindings are rejected.
-fn (t &Transformer) call_provenance_storage_borrow_field_root(id flat.NodeId, reference_backing_sources map[string][]string) ?string {
+fn (t &Transformer) call_provenance_storage_borrow_field_root(id NodeId, reference_backing_sources map[string][]string) ?string {
 	if isnil(t.tc) { return none }
 	mut current := t.fixed_array_unwrap_arg(id)
 	if t.a.node(current).kind != .selector { return none }
@@ -560,7 +560,7 @@ fn (t &Transformer) call_provenance_storage_borrow_field_root(id flat.NodeId, re
 // whose address is taken other than as a direct call argument. It is built on
 // first use: only an explicit `&local` argument to a borrowing call needs it.
 struct FrameAddressUses {
-	body_ids []flat.NodeId
+	body_ids []NodeId
 mut:
 	ready bool
 	other map[string]bool
@@ -568,7 +568,7 @@ mut:
 
 // address_taken_only_as_call_argument reports whether every `&` of the local
 // named by `id`, or of storage inside it, is a direct call argument.
-fn (mut t Transformer) address_taken_only_as_call_argument(id flat.NodeId) bool {
+fn (mut t Transformer) address_taken_only_as_call_argument(id NodeId) bool {
 	if !t.frame_address_uses.ready {
 		mut other := map[string]bool{}
 		for body_id in t.frame_address_uses.body_ids {
@@ -582,7 +582,7 @@ fn (mut t Transformer) address_taken_only_as_call_argument(id flat.NodeId) bool 
 
 // collect_non_argument_addresses records the root local of every `&local`,
 // `&local.field` or `&local[i]` that is not a direct call argument.
-fn (t &Transformer) collect_non_argument_addresses(id flat.NodeId, call_argument bool, mut other map[string]bool) {
+fn (t &Transformer) collect_non_argument_addresses(id NodeId, call_argument bool, mut other map[string]bool) {
 	if !t.valid_node_id(id) { return }
 	node := t.a.node(id)
 	if node.kind in [.paren, .expr_stmt, .block] && node.children_count == 1 {
@@ -606,12 +606,12 @@ fn (t &Transformer) collect_non_argument_addresses(id flat.NodeId, call_argument
 
 // call_provenance_storage_borrow_operand excludes indirect values and loop bindings
 // whose payload aliases are only represented by delayed backing-source propagation.
-fn (t &Transformer) call_provenance_storage_borrow_operand(id flat.NodeId, reference_backing_sources map[string][]string) bool {
+fn (t &Transformer) call_provenance_storage_borrow_operand(id NodeId, reference_backing_sources map[string][]string) bool {
 	if !t.escape_storage_borrow_ident(id) { return false }
 	return !t.call_provenance_reference_iteration_operand(id, reference_backing_sources)
 }
 
-fn (t &Transformer) call_provenance_reference_iteration_operand(id flat.NodeId, reference_backing_sources map[string][]string) bool {
+fn (t &Transformer) call_provenance_reference_iteration_operand(id NodeId, reference_backing_sources map[string][]string) bool {
 	operand := t.a.node(t.fixed_array_unwrap_arg(id))
 	return operand.kind == .ident && operand.value_text() in reference_backing_sources
 }

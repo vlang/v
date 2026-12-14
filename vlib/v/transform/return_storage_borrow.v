@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node }
 import v.types
 
 // EscapeCallStorageBorrow holds a call's already-proven storage-only summary.
@@ -19,7 +19,7 @@ fn (b EscapeCallStorageBorrow) borrows(child_index int) bool {
 // escape_call_storage_borrow uses the existing storage-only proof for an
 // exactly aligned direct call. It does not prove that the value's payload is
 // unrelated to the result: aggregate copies can carry pointers elsewhere.
-fn (t &Transformer) escape_call_storage_borrow(id flat.NodeId, call flat.Node) EscapeCallStorageBorrow {
+fn (t &Transformer) escape_call_storage_borrow(id NodeId, call Node) EscapeCallStorageBorrow {
 	if isnil(t.tc) || call.children_count == 0 {
 		return EscapeCallStorageBorrow{}
 	}
@@ -64,6 +64,6 @@ fn (t &Transformer) escape_call_storage_borrow(id flat.NodeId, call flat.Node) E
 // escape_storage_borrow_ident restricts the new storage projection to locals
 // whose complete recorded payload provenance is available by name. Dereferences
 // and scalar fields/indexes need their original conservative address provenance.
-fn (t &Transformer) escape_storage_borrow_ident(id flat.NodeId) bool {
+fn (t &Transformer) escape_storage_borrow_ident(id NodeId) bool {
 	return t.a.node(t.fixed_array_unwrap_arg(id)).kind == .ident
 }
