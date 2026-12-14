@@ -933,35 +933,12 @@ fn test_idle_timeout_discards_cached_close() {
 	assert c.compute_next_timeout() == none
 }
 
-// A late wakeup can pass both deadlines. The earlier closing deadline
-// schedules the wakeup, but process_timeouts checks idle expiry first.
-fn test_late_closing_timeout_preserves_idle_priority() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	c.own_max_idle_timeout_ms = 60_000
-	c.close(99, 'local shutdown')
-	sent := c.poll(none, u64(1000))!
-	closing := c.closing_deadline or { panic('missing closing deadline') }
-	idle := c.idle_timeout_deadline() or { panic('missing idle deadline') }
-	assert closing < idle
-	assert sent.next_timeout or { 0 } == closing
-
-	expired := c.process_timeouts(idle)!
-	assert c.state() == .closed
-	assert expired.events.len == 1
-	assert expired.events[0].kind == .connection_closed
-	assert expired.events[0].reason == 'idle timeout'
-	assert expired.outgoing.len == 0
-	assert expired.next_timeout == none
-}
-
-fn test_process_timeouts_sends_pending_close_once() {
+fn test_process_timeouts_sends_pending_close_once_and_prioritizes_idle_expiry() {
 	mut c, client_keys, _, now := pre_one_rtt_connection(.initial)!
 	defer {
 		c.handshake.free()
 	}
+	c.own_max_idle_timeout_ms = 60_000
 	timeout := c.compute_next_timeout() or { panic('missing Initial timeout') }
 	assert timeout > now
 	c.close(99, 'local shutdown')
@@ -976,6 +953,21 @@ fn test_process_timeouts_sends_pending_close_once() {
 	assert again.outgoing.len == 0
 	assert again.events.len == 0
 	assert again.next_timeout == result.next_timeout
+
+	// A late wakeup can pass both deadlines. The earlier closing deadline
+	// schedules the wakeup, but process_timeouts checks idle expiry first.
+	closing := c.closing_deadline or { panic('missing closing deadline') }
+	idle := c.idle_timeout_deadline() or { panic('missing idle deadline') }
+	assert closing < idle
+	assert again.next_timeout or { 0 } == closing
+
+	expired := c.process_timeouts(idle)!
+	assert c.state() == .closed
+	assert expired.events.len == 1
+	assert expired.events[0].kind == .connection_closed
+	assert expired.events[0].reason == 'idle timeout'
+	assert expired.outgoing.len == 0
+	assert expired.next_timeout == none
 }
 
 // RFC 9000 §10.2.3 requires a transport CONNECTION_CLOSE with an empty
