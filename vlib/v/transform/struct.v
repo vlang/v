@@ -44,7 +44,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 	// declared before the struct initializer too.
 	mut last_hoisting_field := -1
 	for i in 0 .. node.children_count {
-		child := t.child_value(&node, i)
+		child := t.child_value(node, i)
 		if is_field_init(child)
 			&& (t.operand_hoists_value_branch(t.first_child(child))
 				|| t.operand_spills_ordered_operands(t.first_child(child))) {
@@ -52,7 +52,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 		}
 	}
 	for i in 0 .. node.children_count {
-		child_id := t.a.child(&node, i)
+		child_id := t.a.child(node, i)
 		child := t.node_value(child_id)
 		if is_field_init(child) {
 			val_id := t.first_child(child)
@@ -161,13 +161,13 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				if field_type != value_type
 					&& !(val_node.kind == .prefix && val_node.op == .amp) {
 					// These inspections do not append nodes, so borrow the header.
-					address := &t.a.nodes[int(value)]
+					address := &t.a.nodes[value]
 					if address.kind == .prefix && address.op == .amp
 						&& t.a.child_node(address, 0).kind == .ident
 						&& !t.expr_can_take_address(val_id) {
 						// A field can outlive the branch that materialized this implicit
 						// reference. Give its temporary durable storage before retaining it.
-						t.a.nodes[int(value)].flags |= flat.node_flag_retained_reference
+						t.a.nodes[value].flags |= flat.node_flag_retained_reference
 					}
 				}
 				value
@@ -293,7 +293,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 	} else {
 		t.rebuild_with_children(node, .struct_init, output_typ, field_ids)
 	}
-	final_id := t.add_missing_struct_defaults(new_id, t.a.nodes[int(new_id)])
+	final_id := t.add_missing_struct_defaults(new_id, t.a.nodes[new_id])
 	t.pending_stmts << prelude
 	return final_id
 }
@@ -340,9 +340,9 @@ fn (mut t Transformer) clone_promoted_default_in_decl_scope(id NodeId, module_na
 			}
 		}
 	}
-	mut children := []NodeId{cap: int(node.children_count)}
+	mut children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		children << t.clone_promoted_default_in_decl_scope(t.a.child(&node, i), module_name, file)
+		children << t.clone_promoted_default_in_decl_scope(t.a.child(node, i), module_name, file)
 	}
 	start := t.a.children.len
 	t.a.children << children
@@ -378,7 +378,7 @@ fn (mut t Transformer) promoted_struct_init_field_value(field FieldInfo, init No
 }
 
 fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id NodeId, struct_type_id u32) PromotedStructDefaultMerge {
-	if int(default_id) < 0 {
+	if default_id < 0 {
 		return PromotedStructDefaultMerge{
 			init: init_id
 		}
@@ -395,7 +395,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 	mut merged_provided := map[string]NodeId{}
 	info := t.lookup_struct_info(struct_type_id) or { StructInfo{} }
 	for i in 0 .. init.children_count {
-		field_id := t.a.child(&init, i)
+		field_id := t.a.child(init, i)
 		field := t.node_value(field_id)
 		field_name := if field.value.len > 0 {
 			field.value
@@ -415,7 +415,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 		t.cur_module = info.module
 	}
 	for i in 0 .. default_init.children_count {
-		field_id := t.a.child(&default_init, i)
+		field_id := t.a.child(default_init, i)
 		field := t.node_value(field_id)
 		field_name := if field.value.len > 0 {
 			field.value
@@ -511,7 +511,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 	start := t.a.children.len
 	t.a.children << missing_defaults
 	for i in 0 .. init.children_count {
-		field_id := t.a.child(&init, i)
+		field_id := t.a.child(init, i)
 		field := t.node_value(field_id)
 		field_name := if field.value.len > 0 {
 			field.value
@@ -523,7 +523,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 		t.a.children << (merged_provided[field_name] or { field_id })
 	}
 	return PromotedStructDefaultMerge{
-		init: t.rebuild_expr(init, .struct_init, init.typ, start, missing_defaults.len + int(init.children_count))
+		init: t.rebuild_expr(init, .struct_init, init.typ, start, missing_defaults.len + init.children_count)
 	}
 }
 
@@ -548,7 +548,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id NodeId, defau
 	tmp_name := t.new_temp('promoted_default')
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, default_value, struct_type_id)
 	for i in 0 .. init.children_count {
-		field := t.a.child_node(&init, i)
+		field := t.a.child_node(init, i)
 		if !is_field_init(field) { continue }
 		field_name := if field.value.len > 0 {
 			field.value
@@ -613,7 +613,7 @@ fn (mut t Transformer) transform_struct_children(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
 	mut field_ids := []NodeId{}
 	for i in 0 .. node.children_count {
-		child_id := t.a.child(&node, i)
+		child_id := t.a.child(node, i)
 		child := t.node_value(child_id)
 		if is_field_init(child) {
 			new_val := t.transform_expr(t.first_child(child))
@@ -663,7 +663,7 @@ fn (mut t Transformer) infer_bare_generic_struct_init_type(node Node) ?u32 {
 	info := t.lookup_struct_info(node.source_value_id()) or { return none }
 	mut inferred := map[string]u32{}
 	for i in 0 .. node.children_count {
-		field := t.a.child_node(&node, i)
+		field := t.a.child_node(node, i)
 		if !is_field_init(field) { continue }
 		field_name := if field.value.len > 0 {
 			field.value
@@ -733,14 +733,14 @@ fn (t &Transformer) struct_default_expr_needs_lowering(id NodeId) bool {
 fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id NodeId, mut visited map[u32]bool) bool {
 	node := t.checked_node(id) or { return false }
 	if is_call(node) {
-		callee := t.a.child_node(&node, 0)
+		callee := t.a.child_node(node, 0)
 		if callee.kind == .selector && callee.value == 'sorted' { return true }
 	}
 	if node.kind == .struct_init && t.struct_defaults_need_lowering(t.node_type(id), mut visited) {
 		return true
 	}
 	for i in 0 .. node.children_count {
-		if t.struct_default_expr_needs_lowering_with_seen(t.a.child(&node, i), mut visited) {
+		if t.struct_default_expr_needs_lowering_with_seen(t.a.child(node, i), mut visited) {
 			return true
 		}
 	}
@@ -772,7 +772,7 @@ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited 
 	info := t.lookup_struct_info(normalized_id) or { return false }
 	syntax := source_type_syntax(normalized_id)
 	for field in info.fields {
-		if int(field.default_expr) >= 0 {
+		if field.default_expr >= 0 {
 			if syntax.generic_app_valid() && syntax.generic_app_args().len > 0 { return true }
 			if t.struct_default_expr_needs_lowering_with_seen(field.default_expr, mut visited) {
 				return true
@@ -791,11 +791,11 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 	if node.source_value_id() == 0 { return id }
 	info := t.lookup_struct_info(node.source_value_id()) or { return id }
 	mut provided := map[string]bool{}
-	mut field_ids := []NodeId{cap: int(node.children_count) + info.fields.len}
+	mut field_ids := []NodeId{cap: node.children_count + info.fields.len}
 	mut prelude := []NodeId{}
 	t.drain_pending(mut prelude)
 	for i in 0 .. node.children_count {
-		child_id := t.a.child(&node, i)
+		child_id := t.a.child(node, i)
 		child := t.node_value(child_id)
 		if child.kind == .field_init {
 			provided[child.value] = true
@@ -808,7 +808,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 	mut lower_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
 	for field in info.fields {
 		if field.name in provided { continue }
-		if int(field.default_expr) >= 0 {
+		if field.default_expr >= 0 {
 			missing_defaults[field.name] = field.default_expr
 			if t.struct_default_expr_needs_lowering(field.default_expr) {
 				lower_defaults = true
@@ -852,7 +852,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 	mut has_missing_callable_default := false
 	if imported_decl {
 		for field in info.fields {
-			if field.name in provided || int(field.default_expr) < 0 { continue }
+			if field.name in provided || field.default_expr < 0 { continue }
 			default_node := t.node_value(field.default_expr)
 			if default_node.kind in [.fn_literal, .lambda_expr] {
 				has_missing_callable_default = true
@@ -1374,7 +1374,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		// Decide which old fields survive in a replacement before lowering mutates the source AST.
 		base_key := t.expr_key(base_id)
 		for i in 1 .. node.children_count {
-			field := t.a.child_node(&node, i)
+			field := t.a.child_node(node, i)
 			field_type := field_types[field.value] or { u32(0) }
 			if !is_field_init(field) || field_type == 0
 				|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type)) {
@@ -1382,7 +1382,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 			}
 			mut retained := false
 			for j in 1 .. node.children_count {
-				replacement := t.a.child_node(&node, j)
+				replacement := t.a.child_node(node, j)
 				if is_field_init(replacement)
 					&& t.assoc_replacement_retains_field(t.first_child(replacement),
 						'${base_key}.${field.value}') {
@@ -1433,7 +1433,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		prelude << t.make_staging_value_decl(tmp_name, assoc_type)
 		init := t.node_value(init_base)
 		for i in 0 .. init.children_count {
-			field := t.a.child_node(&init, i)
+			field := t.a.child_node(init, i)
 			prelude << t.make_assign(t.make_selector(t.make_ident(tmp_name), field.value, field.typ),
 				t.first_child(field))
 		}
@@ -1442,7 +1442,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 	}
 
 	for i in 1 .. node.children_count {
-		field_id := t.a.child(&node, i)
+		field_id := t.a.child(node, i)
 		field := t.node_value(field_id)
 		if !is_field_init(field) { continue }
 		value_id := t.first_child(field)
@@ -1517,7 +1517,7 @@ fn (t &Transformer) assoc_replacement_retains_field(id NodeId, field_key string)
 			|| field_key.starts_with(key + '[')
 	}
 	for i in 0 .. node.children_count {
-		if t.assoc_replacement_retains_field(t.a.child(&node, i), field_key) { return true }
+		if t.assoc_replacement_retains_field(t.a.child(node, i), field_key) { return true }
 	}
 	return false
 }
@@ -1593,13 +1593,13 @@ fn (t &Transformer) struct_field_sum_type(field_type_id u32, owner_module string
 	shape := source_type_shape(field_type_id)
 	if shape.has(.array_type) || shape.has(.map_type)
 		|| t.is_fixed_array_type(field_type_id) {
-		return u32(0)
+		return 0
 	}
 	if t.is_sum_type_name(field_type_id) { return field_type_id }
-	if field_type_id == u32(0) || shape.has(.dotted) || owner_module == '' { return u32(0) }
+	if field_type_id == u32(0) || shape.has(.dotted) || owner_module == '' { return 0 }
 	qname := qualified_type(source_type_id(owner_module), field_type_id)
 	if t.sum_types.contains(qname) { return qname }
-	return u32(0)
+	return 0
 }
 
 fn (t &Transformer) sum_type_for_union_text(field_type_id u32, owner_module string) ?u32 {
@@ -1726,9 +1726,9 @@ fn (mut t Transformer) transform_array_init_expr(id NodeId, node Node) NodeId {
 	lowered := t.lower_array_init_to_runtime(id, node)
 	if lowered != id { return lowered }
 	if node.children_count == 0 { return id }
-	mut new_children := []NodeId{cap: int(node.children_count)}
+	mut new_children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		child_id := t.a.child(&node, i)
+		child_id := t.a.child(node, i)
 		new_children << t.transform_expr(child_id)
 	}
 	if t.rewrite_children_in_place(id, new_children) { return id }
@@ -1760,9 +1760,9 @@ fn (mut t Transformer) transform_map_init_expr(id NodeId, node Node) NodeId {
 		return t.lower_map_init_to_runtime(id, map_node)
 	}
 	if node.children_count == 0 { return id }
-	mut new_children := []NodeId{cap: int(node.children_count)}
+	mut new_children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		child_id := t.a.child(&node, i)
+		child_id := t.a.child(node, i)
 		new_children << t.transform_expr(child_id)
 	}
 	if t.rewrite_children_in_place(id, new_children) { return id }

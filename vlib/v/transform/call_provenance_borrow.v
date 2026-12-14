@@ -414,7 +414,7 @@ fn (t &Transformer) scalar_result_call_borrows_arguments(id NodeId) bool {
 fn (t &Transformer) call_provenance_known_borrow(id NodeId, call Node) bool {
 	if t.escape_call_is_allocation_helper(id, call) { return true }
 	if call.children_count != 6 { return false }
-	callee := t.a.child_node(&call, 0)
+	callee := t.a.child_node(call, 0)
 	if callee.kind != .selector || callee.value != 'GC_get_heap_usage_safe'
 		|| callee.children_count != 1 {
 		return false
@@ -484,7 +484,7 @@ fn (mut t Transformer) mark_call_provenance_argument_escapes(id NodeId, call Nod
 	for i in 1 .. call.children_count {
 		index := t.call_argument_param_index(call, i, offset, param_types.len, is_variadic)
 		if index >= 0 && index < summary.len && summary[index] { continue }
-		argument := t.a.child(&call, i)
+		argument := t.a.child(call, i)
 		// An explicit `&local` handed to a storage-borrowing parameter is the
 		// implicit reference below spelled out: the callee keeps no reference to
 		// the local, but pointers held inside it may still be retained.

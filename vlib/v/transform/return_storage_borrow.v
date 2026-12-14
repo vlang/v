@@ -23,7 +23,7 @@ fn (t &Transformer) escape_call_storage_borrow(id NodeId, call Node) EscapeCallS
 	if isnil(t.tc) || call.children_count == 0 {
 		return EscapeCallStorageBorrow{}
 	}
-	callee := t.a.child_node(&call, 0)
+	callee := t.a.child_node(call, 0)
 	// Wrapped generic/function-value callees need an independent identity proof.
 	if callee.kind !in [.ident, .selector] {
 		return EscapeCallStorageBorrow{}
@@ -39,7 +39,7 @@ fn (t &Transformer) escape_call_storage_borrow(id NodeId, call Node) EscapeCallS
 		return EscapeCallStorageBorrow{}
 	}
 	for i in 1 .. call.children_count {
-		if t.a.node(t.a.child(&call, i)).kind == .field_init || t.call_arg_is_spread(t.a.child(&call, i)) {
+		if t.a.node(t.a.child(call, i)).kind == .field_init || t.call_arg_is_spread(t.a.child(call, i)) {
 			return EscapeCallStorageBorrow{}
 		}
 	}

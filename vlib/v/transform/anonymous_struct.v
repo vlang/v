@@ -72,10 +72,10 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 						continue
 					}
 				}
-				mut semantic_fields := []types.StructField{cap: int(node.children_count)}
+				mut semantic_fields := []types.StructField{cap: node.children_count}
 				mut valid := true
 				for fi in 0 .. node.children_count {
-					field := t.a.child_node(&node, fi)
+					field := t.a.child_node(node, fi)
 					if field.kind != .field_init || field.value.len == 0
 						|| field.children_count != 1 {
 						valid = false
@@ -117,7 +117,7 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 				}
 				mut field_ids := []NodeId{cap: semantic_fields.len}
 				for fi, semantic_field in semantic_fields {
-					source_field := t.a.child_node(&node, fi)
+					source_field := t.a.child_node(node, fi)
 					field_ids << t.a.add_node(Node{
 						kind:  .field_decl
 						value: semantic_field.name

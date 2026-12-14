@@ -102,7 +102,7 @@ fn (mut t Transformer) materialize_autofree_projection_borrow(id NodeId, mut dro
 
 fn (mut t Transformer) lower_autofree_projection_comparison(id NodeId, node Node) ?NodeId {
 	if node.children_count != 2 || node.op !in [.eq, .ne, .lt, .gt, .le, .ge] { return none }
-	left, right := t.operands(&node)
+	left, right := t.operands(node)
 	for operand in [left, right] {
 		match t.tc.resolve_type(operand) {
 			types.String, types.Primitive, types.Char, types.Rune, types.ISize, types.USize {}

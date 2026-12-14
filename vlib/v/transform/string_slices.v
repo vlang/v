@@ -47,14 +47,14 @@ fn (mut t Transformer) lower_immediate_string_slice(node Node) NodeId {
 	// Snapshot the header, start and end in source order, before checking bounds.
 	source := t.snapshot_string_slice_operand(t.first_child(node), flat.source_type_string,
 		'slice_source')
-	start_id := t.a.child(&node, 1)
+	start_id := t.a.child(node, 1)
 	start := if t.a.node(start_id).kind == .empty {
 		t.make_int_literal(0)
 	} else {
 		t.snapshot_string_slice_operand(start_id, flat.source_type_int, 'slice_start')
 	}
 	end := if node.children_count == 3 {
-		t.snapshot_string_slice_operand(t.a.child(&node, 2), flat.source_type_int, 'slice_end')
+		t.snapshot_string_slice_operand(t.a.child(node, 2), flat.source_type_int, 'slice_end')
 	} else {
 		t.make_selector(source, 'len', flat.source_type_int)
 	}
@@ -64,7 +64,7 @@ fn (mut t Transformer) lower_immediate_string_slice(node Node) NodeId {
 
 fn (mut t Transformer) lower_immediate_string_slice_comparison(id NodeId, node Node) ?NodeId {
 	if node.op !in [.eq, .ne] || node.children_count != 2 { return none }
-	lhs, rhs := t.operands(&node)
+	lhs, rhs := t.operands(node)
 	lhs_literal := t.a.nodes[int(t.unwrap_parens(lhs))].kind == .string_literal
 	rhs_literal := t.a.nodes[int(t.unwrap_parens(rhs))].kind == .string_literal
 	if !lhs_literal && !rhs_literal { return none }
@@ -90,11 +90,11 @@ fn (mut t Transformer) lower_immediate_string_slice_comparison(id NodeId, node N
 
 fn (mut t Transformer) lower_immediate_string_slice_write(id NodeId, node Node) ?NodeId {
 	if node.children_count != 2 { return none }
-	callee := t.child_value(&node, 0)
+	callee := t.child_value(node, 0)
 	if callee.kind != .selector || callee.value != 'write_string' || callee.children_count != 1 {
 		return none
 	}
-	range := t.immediate_string_slice(t.a.child(&node, 1)) or { return none }
+	range := t.immediate_string_slice(t.a.child(node, 1)) or { return none }
 	if !t.immediate_string_slice_context(id)
 		|| !t.call_resolved_to_method(id, 'strings.Builder.write_string')
 		|| !t.is_known_fn_name('strings.Builder.write_string_borrowed') {

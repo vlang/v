@@ -180,13 +180,13 @@ fn (mut t Transformer) program_comptime_for() ?string {
 fn (t &Transformer) subtree_has_comptime_for(root Node) bool {
 	mut pending := []NodeId{cap: 64}
 	for i in 0 .. root.children_count {
-		pending << t.a.child(&root, i)
+		pending << t.a.child(root, i)
 	}
 	for pending.len > 0 {
 		node := t.checked_node(pending.pop()) or { continue }
 		if node.kind == .comptime_for { return true }
 		for i in 0 .. node.children_count {
-			pending << t.a.child(&node, i)
+			pending << t.a.child(node, i)
 		}
 	}
 	return false

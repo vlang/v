@@ -100,7 +100,7 @@ fn (t &Transformer) inferred_witness_type(expression_id NodeId) u32 {
 		}
 		// Resolving a witness records its type on the expression node and drops
 		// the checker's cached entry for it; later lookups read that record.
-		recorded := t.a.nodes[int(expression_id)].typ
+		recorded := t.a.nodes[expression_id].typ
 		if recorded !in [u32(0), flat.source_type_unknown, flat.source_type_void,
 			source_type_id('array'), source_type_id('map')]
 			&& !t.generic_arg_is_unresolved(recorded) {

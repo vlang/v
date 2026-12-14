@@ -823,13 +823,13 @@ fn (mut t Transformer) make_sum_type_alias_pattern_check(expr NodeId, expr_type_
 		next := t.make_sum_type_pattern_check(stable_expr, expr_type_id, sum_name_id, variant) or {
 			continue
 		}
-		if int(check) < 0 {
+		if check < 0 {
 			check = next
 		} else {
 			check = t.make_infix(.logical_or, check, next)
 		}
 	}
-	if int(check) < 0 { return none }
+	if check < 0 { return none }
 	return check
 }
 
@@ -1291,7 +1291,7 @@ fn (mut t Transformer) make_sum_type_pattern_check(expr NodeId, expr_type_id u32
 	mut chain := flat.empty_node
 	for i, path_variant in path {
 		cmp := t.make_sum_is_check(current, current_type, current_sum, path_variant)
-		if int(chain) < 0 { chain = cmp } else { chain = t.make_infix(.logical_and, chain, cmp) }
+		if chain < 0 { chain = cmp } else { chain = t.make_infix(.logical_and, chain, cmp) }
 		if i == path.len - 1 { break }
 		qv := t.resolve_variant(current_sum, path_variant)
 		field_type := qv
@@ -1603,7 +1603,7 @@ fn (mut t Transformer) checked_sum_variant(source NodeId, source_type u32, targe
 		mut mismatch := flat.empty_node
 		for accepted_variant in accepted_variants {
 			not_variant := t.make_infix(.ne, t.make_sum_tag_selector(source, op), t.make_int_literal(t.sum_type_index(sum_name, accepted_variant)))
-			mismatch = if int(mismatch) < 0 {
+			mismatch = if mismatch < 0 {
 				not_variant
 			} else {
 				t.make_infix(.logical_and, mismatch, not_variant)
@@ -1683,11 +1683,11 @@ fn (mut t Transformer) fixed_array_sum_literal_expr(expr_id NodeId, expr Node, r
 	mut literal := expr
 	if expr.kind == .postfix && expr.op == .not && expr.children_count == 1 {
 		literal_id = t.first_child(expr)
-		literal = t.a.nodes[int(literal_id)]
+		literal = t.a.nodes[literal_id]
 	}
 	if literal.kind != .array_literal { return none }
 	variants := t.sum_types.type_ids(resolved_sum_id) or { return none }
-	literal_len := int(literal.children_count)
+	literal_len := literal.children_count
 	literal_elem_id := t.array_literal_elem_type(literal)
 
 	mut fallback_variant := u32(0)
@@ -1780,7 +1780,7 @@ fn (t &Transformer) sum_nil_expr_type(id NodeId) u32 {
 		return t.sum_nil_expr_type(t.first_child(node))
 	}
 	if node.kind == .block && node.children_count > 0 {
-		return t.sum_nil_expr_type(t.a.child(&node, node.children_count - 1))
+		return t.sum_nil_expr_type(t.a.child(node, node.children_count - 1))
 	}
 	return t.raw_expr_type_without_smartcast(id)
 }

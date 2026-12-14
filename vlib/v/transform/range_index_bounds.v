@@ -14,14 +14,14 @@ import v.types { unalias_type }
 // range_for_in_len_target returns `a` for a loop `for i in low .. a.len` whose
 // reads `a[i]` cannot be out of range, or none when that cannot be shown.
 fn (t &Transformer) range_for_in_len_target(low_id NodeId, high_id NodeId, loop_name string, body_ids []NodeId) ?string {
-	if t.cur_fn_is_generic || isnil(t.tc) || int(low_id) < 0 || int(high_id) < 0 { return none }
+	if t.cur_fn_is_generic || isnil(t.tc) || low_id < 0 || high_id < 0 { return none }
 	low := *t.a.node(low_id)
 	if low.kind != .int_literal || low.value.len == 0 || !low.value.bytes().all(it.is_digit()) {
 		return none
 	}
 	high := *t.a.node(high_id)
 	if high.kind != .selector || high.value != 'len' || high.children_count != 1 { return none }
-	base := t.a.child_node(&high, 0)
+	base := t.a.child_node(high, 0)
 	name := base.value
 	if base.kind != .ident || base.is_mut || name.len == 0 || name == '_' || name == loop_name {
 		return none
@@ -100,7 +100,7 @@ fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_n
 			// The key and value bindings of a nested loop.
 			for i in 0 .. 2 {
 				if i < node.children_count
-					&& t.range_index_root_is(t.a.child(&node, i), name, loop_name) {
+					&& t.range_index_root_is(t.a.child(node, i), name, loop_name) {
 					return false
 				}
 			}
@@ -112,14 +112,14 @@ fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_n
 		.lambda_expr {
 			// Lambda parameters are identifiers, not `.param` nodes. Array
 			// map/filter lowering keeps their names but removes the lambda scope.
-			for i := 0; i + 1 < int(node.children_count); i++ {
-				if t.range_index_is_name(t.a.child(&node, i), name, loop_name) { return false }
+			for i := 0; i + 1 < node.children_count; i++ {
+				if t.range_index_is_name(t.a.child(node, i), name, loop_name) { return false }
 			}
 		}
 		else {}
 	}
 	for i in 0 .. node.children_count {
-		if !t.range_index_body_keeps_bounds(t.a.child(&node, i), name, loop_name) { return false }
+		if !t.range_index_body_keeps_bounds(t.a.child(node, i), name, loop_name) { return false }
 	}
 	return true
 }
@@ -176,8 +176,8 @@ fn (mut t Transformer) mark_in_range_indexes(id NodeId, name string, loop_name s
 	if node.kind in [.fn_literal, .lambda_expr] { return }
 	if node.kind == .index && node.children_count == 2 && node.op != .gated_index
 		&& node.value != 'range' && !node.is_in_range_index() {
-		base := t.a.child_node(&node, 0)
-		index := t.a.child_node(&node, 1)
+		base := t.a.child_node(node, 0)
+		index := t.a.child_node(node, 1)
 		if base.kind == .ident && base.value == name && index.kind == .ident
 			&& index.value == loop_name {
 			mut marked := node
@@ -186,6 +186,6 @@ fn (mut t Transformer) mark_in_range_indexes(id NodeId, name string, loop_name s
 		}
 	}
 	for i in 0 .. node.children_count {
-		t.mark_in_range_indexes(t.a.child(&node, i), name, loop_name)
+		t.mark_in_range_indexes(t.a.child(node, i), name, loop_name)
 	}
 }

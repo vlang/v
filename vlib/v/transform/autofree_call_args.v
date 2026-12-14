@@ -58,16 +58,16 @@ fn (mut t Transformer) autofree_call_cleanup_types(id NodeId, call Node) []u32 {
 // none of the temporary's storage is retained or returned by the callee.
 fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string, params []types.Type, offset int, variadic int) []u32 {
 	if isnil(t.tc) || !t.tc.autofree_mode || t.in_spawn_expr || variadic >= 0
-		|| int(call.children_count) - 1 + offset != params.len {
+		|| call.children_count - 1 + offset != params.len {
 		return []u32{}
 	}
-	mut result := []u32{len: int(call.children_count)}
+	mut result := []u32{len: call.children_count}
 	if offset == 1 && params.len > 0 {
 		result[0] = t.autofree_call_receiver_type(id, call, name, params[0])
 	}
 	for i in 1 .. call.children_count {
 		param_index := i - 1 + offset
-		arg := t.a.child(&call, i)
+		arg := t.a.child(call, i)
 		arg_type := t.tc.resolve_type(arg)
 		if params[param_index] is types.Pointer || arg_type is types.Unknown
 			|| arg_type.source_type_id() != params[param_index].source_type_id()
@@ -333,7 +333,7 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id NodeId, expected 
 			}
 			mut has_init := false
 			for i in 0 .. node.children_count {
-				child_id := t.a.child(&node, i)
+				child_id := t.a.child(node, i)
 				child := t.node_value(child_id)
 				if child.kind == .field_init {
 					if node.kind != .array_init || child.children_count != 1 { return false }
@@ -358,8 +358,8 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id NodeId, expected 
 			if typ is types.Map {
 				if node.children_count % 2 != 0 { return false }
 				for i := 0; i < node.children_count; i += 2 {
-					if !t.autofree_call_literal_value_is_fresh(t.a.child(&node, i), *typ.key_type, depth + 1)
-						|| !t.autofree_call_literal_value_is_fresh(t.a.child(&node, i + 1), *typ.value_type, depth + 1) {
+					if !t.autofree_call_literal_value_is_fresh(t.a.child(node, i), *typ.key_type, depth + 1)
+						|| !t.autofree_call_literal_value_is_fresh(t.a.child(node, i + 1), *typ.value_type, depth + 1) {
 						return false
 					}
 				}
@@ -388,7 +388,7 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id NodeId, expected 
 				return false
 			}
 			for i in 1 .. node.children_count {
-				field := t.a.child_node(&node, i)
+				field := t.a.child_node(node, i)
 				if field.kind != .field_init || field.children_count != 1 { return false }
 				field_type := t.lookup_struct_field_type(typ.source_type_id(), field.value) or { return false }
 				// Replacing owned storage needs its own cleanup before overwriting it.
@@ -412,7 +412,7 @@ fn (mut t Transformer) autofree_call_literal_struct_is_fresh(node Node, typ type
 	info := t.lookup_struct_info(struct_id) or { return false }
 	mut provided := map[string]bool{}
 	for i in 0 .. node.children_count {
-		child := t.a.child_node(&node, i)
+		child := t.a.child_node(node, i)
 		if child.kind != .field_init || child.children_count != 1 { return false }
 		name := if child.value != '' {
 			child.value
@@ -434,7 +434,7 @@ fn (mut t Transformer) autofree_call_literal_struct_is_fresh(node Node, typ type
 		field_type_id := t.lookup_struct_field_type(struct_id, field.name) or { field.typ }
 		if field_type_id in [u32(0), flat.source_type_unknown] { return false }
 		field_type := t.tc.parse_type(field_type_id)
-		if int(field.default_expr) >= 0 {
+		if field.default_expr >= 0 {
 			if !t.autofree_call_literal_value_is_fresh(field.default_expr, *field_type, depth + 1) {
 				return false
 			}
@@ -541,7 +541,7 @@ fn (mut t Transformer) autofree_param_does_not_escape(id NodeId, parameter strin
 			&& callee.value in ['string.clone', 'string__clone'] {
 			receiver = t.a.child(node, 1)
 		}
-		if int(receiver) >= 0 {
+		if receiver >= 0 {
 			// A generic template can leave selector dispatch unresolved until its
 			// parameter has a concrete type. An exact String projection still names
 			// the builtin method below; an identifier can name a shadowing function.
@@ -565,7 +565,7 @@ fn (mut t Transformer) autofree_param_does_not_escape(id NodeId, parameter strin
 			params := t.call_param_types_for_node(name, *node)
 			offset := t.call_param_offset_for_node(name, *node, params)
 			if !t.call_is_variadic_for_node(name, *node)
-				&& int(node.children_count) - 1 + offset == params.len {
+				&& node.children_count - 1 + offset == params.len {
 				mut safe := true
 				first := if offset == 1 && t.call_is_selector_form(*node) { 0 } else { 1 }
 				if first == 1 && t.fixed_array_expr_mentions_param(t.first_child(node), parameter) {

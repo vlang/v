@@ -48,7 +48,7 @@ fn (mut t Transformer) lower_literal_bytes_membership(base_id NodeId, needle_id 
 }
 
 fn (t &Transformer) bytes_loop_has_unsafe(id NodeId) bool {
-	if int(id) < 0 { return false }
+	if id < 0 { return false }
 	node := t.a.node(id)
 	if node.kind == .block && node.value == 'unsafe' { return true }
 	for child in t.a.children_of(node) {
@@ -89,7 +89,7 @@ fn (t &Transformer) bytes_loop_scalar(typ u32) bool {
 // Unknown calls and indirect writes can change storage aliased by the source string.
 // Admit only scalar computations and writes to ordinary local value bindings.
 fn (t &Transformer) bytes_loop_body_is_readonly(id NodeId) bool {
-	if int(id) < 0 { return true }
+	if id < 0 { return true }
 	node := t.a.node(id)
 	match node.kind {
 		.empty, .int_literal, .float_literal, .bool_literal, .char_literal, .string_literal,

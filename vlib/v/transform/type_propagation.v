@@ -144,7 +144,7 @@ fn decl_type_is_usable(typ_id u32) bool {
 }
 
 fn (t &Transformer) checker_expr_type_name(id NodeId) ?u32 {
-	if isnil(t.tc) || int(id) < 0 { return none }
+	if isnil(t.tc) || id < 0 { return none }
 	mut name := u32(0)
 	if typ := t.tc.expr_type_reference(id) {
 		name = t.checker_recorded_type_name(id, typ)
@@ -177,7 +177,7 @@ fn (t &Transformer) checker_recorded_type_name(id NodeId, typ &types.Type) u32 {
 		else { false }
 	}
 	if composite && t.valid_node_id(id)
-		&& t.a.nodes[int(id)].kind != .call {
+		&& t.a.nodes[id].kind != .call {
 		if type_id := t.tc.checked_expr_type_id(id) { return t.tc.type_name_by_id(type_id) }
 	}
 	return t.tc.type_name(typ)
@@ -187,7 +187,7 @@ fn (t &Transformer) decl_rhs_type(id NodeId) u32 {
 	// An explicit cast is the declaration's type authority even when its operand is
 	// a function value. Looking through `u64(voidptr(C.linker_symbol))` first makes
 	// the inferred local a function pointer and later drops both casts.
-	if int(id) >= 0 {
+	if id >= 0 {
 		node := t.node_value(id)
 		if deref_type := t.decl_rhs_deref_type(id) { return deref_type }
 		if node.kind == .cast_expr && node.source_value_id() != 0 {
@@ -198,7 +198,7 @@ fn (t &Transformer) decl_rhs_type(id NodeId) u32 {
 		// are lowered to `cast_expr` later. Preserve the callee's explicit type
 		// before the checker's function-valued operand annotation can win.
 		if node.kind == .call && node.children_count == 2 {
-			callee := t.a.child_node(&node, 0)
+			callee := t.a.child_node(node, 0)
 			if callee.kind == .ident && callee.value in primitive_cast_type_names {
 				return callee.source_value_id()
 			}
@@ -213,7 +213,7 @@ fn (t &Transformer) decl_rhs_type(id NodeId) u32 {
 	}
 	if fn_type := t.fn_value_type_name(id) { return fn_type }
 	if map_type := t.map_expr_decl_type(id) { return map_type }
-	if int(id) >= 0 {
+	if id >= 0 {
 		node := t.node_value(id)
 		match node.kind {
 			.bool_literal {
@@ -281,7 +281,7 @@ fn (t &Transformer) decl_rhs_type(id NodeId) u32 {
 fn (t &Transformer) decl_rhs_has_deref_tail(node Node) bool {
 	if node.kind == .prefix { return node.op == .mul }
 	if node.kind in [.block, .expr_stmt, .paren] && node.children_count > 0 {
-		return t.decl_rhs_has_deref_tail(t.a.child_node(&node, node.children_count - 1))
+		return t.decl_rhs_has_deref_tail(t.a.child_node(node, node.children_count - 1))
 	}
 	return false
 }
@@ -295,14 +295,14 @@ fn (t &Transformer) decl_rhs_deref_type(id NodeId) ?u32 {
 	mut current := id
 	mut node := t.node_value(current)
 	for node.kind in [.block, .expr_stmt, .paren] && node.children_count > 0 {
-		current = t.a.child(&node, node.children_count - 1)
-		node = t.a.nodes[int(current)]
+		current = t.a.child(node, node.children_count - 1)
+		node = t.a.nodes[current]
 	}
 	mut derefs := 0
 	for node.kind == .prefix && node.op == .mul && node.children_count > 0 {
 		derefs++
 		current = t.first_child(node)
-		node = t.a.nodes[int(current)]
+		node = t.a.nodes[current]
 	}
 	if derefs == 0 { return none }
 	mut typ := (if node.kind == .ident {
@@ -347,7 +347,7 @@ fn (t &Transformer) spawn_expr_decl_type(node Node) ?u32 {
 }
 
 fn (t &Transformer) map_expr_decl_type(id NodeId) ?u32 {
-	if int(id) < 0 { return none }
+	if id < 0 { return none }
 	node := t.node_value(id)
 	if node.kind == .map_init {
 		for candidate in [node.source_value_id(), node.typ, t.node_type(id)] {
@@ -366,7 +366,7 @@ fn (t &Transformer) map_expr_decl_type(id NodeId) ?u32 {
 }
 
 fn (t &Transformer) fn_value_type_name(id NodeId) ?u32 {
-	if isnil(t.tc) || int(id) < 0 { return none }
+	if isnil(t.tc) || id < 0 { return none }
 	node := t.node_value(id)
 	if node.kind == .fn_literal { return t.fn_literal_type_text(node) }
 	// The ordinary monomorphization scan has no live local scope. Its var_types
@@ -410,7 +410,7 @@ fn (t &Transformer) fn_value_type_name(id NodeId) ?u32 {
 fn (t &Transformer) fn_literal_type_text(node Node) u32 {
 	mut params := []u32{}
 	for i in 0 .. node.children_count {
-		child := t.a.child_node(&node, i)
+		child := t.a.child_node(node, i)
 		if child.kind != .param {
 			if t.prefix_param_scan { break }
 			continue
@@ -423,7 +423,7 @@ fn (t &Transformer) fn_literal_type_text(node Node) u32 {
 	if inferred_type_id(ret_type) {
 		mut param_nodes := []Node{}
 		for i in 0 .. node.children_count {
-			child := t.a.child_node(&node, i)
+			child := t.a.child_node(node, i)
 			if child.kind == .param {
 				param_nodes << *child
 			}
@@ -462,7 +462,7 @@ fn fn_call_value_type_name_from_type(typ types.Type) ?u32 {
 }
 
 fn (t &Transformer) checker_call_fn_value_return_type(id NodeId) ?u32 {
-	if isnil(t.tc) || int(id) < 0 { return none }
+	if isnil(t.tc) || id < 0 { return none }
 	name := t.tc.resolved_call_name(id) or { return none }
 	ret_type := t.tc.fn_ret_types[name] or { return none }
 	fn_value_type := fn_call_value_type_name_from_type(ret_type) or { return none }
@@ -472,10 +472,10 @@ fn (t &Transformer) checker_call_fn_value_return_type(id NodeId) ?u32 {
 }
 
 fn (t &Transformer) concrete_node_type_name(node Node) u32 {
-	if node.typ == 0 { return u32(0) }
+	if node.typ == 0 { return 0 }
 	typ_id := t.normalize_type_alias(node.typ)
 	if !decl_type_is_usable(typ_id) || type_text_has_unresolved_generic_placeholder(typ_id) {
-		return u32(0)
+		return 0
 	}
 	return typ_id
 }
@@ -534,7 +534,7 @@ fn (t &Transformer) resolve_selector_type(node Node) u32 {
 }
 
 fn (t &Transformer) resolve_selector_type_uncached(node Node) u32 {
-	if !is_selector(node) { return u32(0) }
+	if !is_selector(node) { return 0 }
 	base_id := t.first_child(node)
 	base_node := t.node_value(base_id)
 	if base_node.kind == .ident && base_node.value == 'C' {
@@ -549,7 +549,7 @@ fn (t &Transformer) resolve_selector_type_uncached(node Node) u32 {
 			if gt_id != 0 { return t.normalize_type_alias(gt_id) }
 		}
 		if typ_id := t.const_type_name(cname) { return typ_id }
-		return u32(0)
+		return 0
 	}
 	if !isnil(t.tc) {
 		if typ := t.tc.selector_const_type(node) {
@@ -557,7 +557,7 @@ fn (t &Transformer) resolve_selector_type_uncached(node Node) u32 {
 		}
 	}
 	field_name := node.value
-	if field_name.len == 0 { return u32(0) }
+	if field_name.len == 0 { return 0 }
 	enum_may_match := t.enum_selector_may_match(field_name)
 	if enum_may_match {
 		base_selector_name := t.selector_expr_name(base_id)
@@ -599,10 +599,10 @@ fn (t &Transformer) resolve_selector_type_uncached(node Node) u32 {
 			// A module-qualified name is a namespace member, not a field of an
 			// unknown value: a struct field that happens to share the name must
 			// not decide its type.
-			return u32(0)
+			return 0
 		}
 		if ftyp := t.lookup_unique_field_type(field_name) { return ftyp }
-		return u32(0)
+		return 0
 	}
 	if builtin_type := t.builtin_selector_type(base_type, field_name) {
 		return builtin_type
@@ -652,7 +652,7 @@ fn (t &Transformer) resolve_selector_type_uncached(node Node) u32 {
 		// A selector on a known struct may be a bound method. Do not infer its
 		// type from a same-named field on an unrelated struct; let the checker
 		// supply the method's function type instead.
-		return u32(0)
+		return 0
 	}
 	// An interface declares the types of its fields: do not guess them from the name.
 	iface_name_id := t.resolve_interface_type_name(lookup_type)
@@ -663,7 +663,7 @@ fn (t &Transformer) resolve_selector_type_uncached(node Node) u32 {
 		}
 	}
 	if ftyp := t.lookup_unique_field_type(field_name) { return ftyp }
-	return u32(0)
+	return 0
 }
 
 fn (t &Transformer) builtin_selector_type(base_type_id u32, field_name string) ?u32 {
@@ -726,7 +726,7 @@ fn is_c_int_selector(name string) bool {
 
 // selector_expr_name supports selector expr name handling for Transformer.
 fn (t &Transformer) selector_expr_name(id NodeId) string {
-	if int(id) < 0 { return '' }
+	if id < 0 { return '' }
 	node := t.node_value(id)
 	if node.kind == .ident { return node.value }
 	if is_selector(node) {
@@ -1586,7 +1586,7 @@ fn (t &Transformer) normalize_type_in_module_uncached(type_id u32, mod string) u
 // resolve_index_elem_type determines the element type of an .index expression.
 // For `[]T` arrays returns `T`, for `map[K]V` returns `V`, for `string` returns `u8`.
 fn (t &Transformer) resolve_index_elem_type(node Node) u32 {
-	if !is_index(node) { return u32(0) }
+	if !is_index(node) { return 0 }
 	base_id := t.first_child(node)
 	mut base_type := t.resolve_expr_type(base_id)
 	if base_type == 0 {
@@ -1598,7 +1598,7 @@ fn (t &Transformer) resolve_index_elem_type(node Node) u32 {
 			base_type = t.resolve_selector_type_uncached(base_node)
 		}
 	}
-	if base_type == 0 { return u32(0) }
+	if base_type == 0 { return 0 }
 	base_type = t.normalize_type_alias(base_type)
 	if is_pointer_type(base_type) {
 		ptr_elem_type := t.normalize_type_alias(raw_base(base_type))
@@ -1612,7 +1612,7 @@ fn (t &Transformer) resolve_index_elem_type(node Node) u32 {
 		base_type = ptr_elem_type
 	}
 	is_slice := node.value == 'range'
-		|| (node.children_count > 1 && t.a.child_node(&node, 1).kind == .range)
+		|| (node.children_count > 1 && t.a.child_node(node, 1).kind == .range)
 	if is_slice {
 		if base_type == flat.source_type_string { return flat.source_type_string }
 		if is_array_type(base_type) { return base_type }
@@ -1632,14 +1632,14 @@ fn (t &Transformer) resolve_index_elem_type(node Node) u32 {
 		return t.normalize_type_alias(t.map_value_type(base_type))
 	}
 	if base_type == flat.source_type_string { return flat.source_type_u8 }
-	return u32(0)
+	return 0
 }
 
 fn (t &Transformer) index_expr_type(id NodeId, node Node) u32 {
 	resolved_elem_type := t.resolve_index_elem_type(node)
 
 	is_slice := node.value == 'range'
-		|| (node.children_count > 1 && t.a.child_node(&node, 1).kind == .range)
+		|| (node.children_count > 1 && t.a.child_node(node, 1).kind == .range)
 	if resolved_elem_type == flat.source_type_u8 || (is_slice && resolved_elem_type != 0) {
 		return resolved_elem_type
 	}
@@ -1682,7 +1682,7 @@ fn (t &Transformer) node_or_lvalue_type(id NodeId) u32 {
 @[direct_array_access; inline]
 fn (t &Transformer) node_type(id NodeId) u32 {
 	idx := int(id)
-	if idx < 0 { return u32(0) }
+	if idx < 0 { return 0 }
 	// These expression types cannot depend on annotations, bindings or the
 	// expected type. Resolve them before maintaining the contextual body memo.
 	match t.a.nodes[idx].kind {
@@ -1756,14 +1756,14 @@ fn (t &Transformer) node_type(id NodeId) u32 {
 // cases, unbound names and active smartcasts return 0 and keep the general path.
 @[direct_array_access; inline]
 fn (t &Transformer) bound_ident_type(idx int) u32 {
-	if t.smartcast_stack.len != 0 { return u32(0) }
+	if t.smartcast_stack.len != 0 { return 0 }
 	i := t.var_type_index(t.a.nodes[idx].value_text())
-	if i < 0 || t.var_types[i].typ == 0 { return u32(0) }
+	if i < 0 || t.var_types[i].typ == 0 { return 0 }
 	bound_type := t.normalize_type_alias(t.var_types[i].typ)
 	if bound_type == 0 || has_shape(bound_type, .typeof_expr)
 		|| (!t.building_v && flat.source_type_query(bound_type).has(.struct_candidate))
 		|| t.generic_arg_is_unresolved(bound_type) {
-		return u32(0)
+		return 0
 	}
 	return bound_type
 }
@@ -1787,8 +1787,8 @@ fn (t &Transformer) node_type_memo_miss(id NodeId, slot int) u32 {
 
 @[direct_array_access]
 fn (t &Transformer) node_type_uncached(id NodeId) u32 {
-	if int(id) < 0 { return u32(0) }
-	if t.a.nodes[int(id)].kind == .ident {
+	if id < 0 { return 0 }
+	if t.a.nodes[id].kind == .ident {
 		bound_type := t.bound_ident_type(int(id))
 		if bound_type != 0 { return bound_type }
 	}
@@ -1936,11 +1936,11 @@ fn (t &Transformer) node_type_uncached(id NodeId) u32 {
 		}
 	}
 	if deferred_call_typ != 0 { return deferred_call_typ }
-	return u32(0)
+	return 0
 }
 
 fn (t &Transformer) checker_type_over_struct_guess(id NodeId, guessed_id u32) ?u32 {
-	if isnil(t.tc) || int(id) < 0 || guessed_id == u32(0) { return none }
+	if isnil(t.tc) || id < 0 || guessed_id == u32(0) { return none }
 	node := t.node_value(id)
 	if node.kind == .ident {
 		local_type := t.normalized_var_type(node.value)
@@ -2013,7 +2013,7 @@ fn (t &Transformer) checker_type_over_struct_guess(id NodeId, guessed_id u32) ?u
 fn (t &Transformer) array_call_type_name(id NodeId, node Node) ?u32 {
 	if map_type := t.array_map_call_type_name(id, node) { return map_type }
 	if node.children_count == 0 { return none }
-	fn_node := t.a.child_node(&node, 0)
+	fn_node := t.a.child_node(node, 0)
 	if !is_selector(fn_node) { return none }
 	base_type0_id := t.node_type(t.first_child(fn_node))
 	base_type := (if is_pointer_type(base_type0_id) {
@@ -2039,7 +2039,7 @@ fn (t &Transformer) array_call_type_name(id NodeId, node Node) ?u32 {
 
 fn (t &Transformer) array_map_call_type_name(id NodeId, node Node) ?u32 {
 	if node.children_count < 2 { return none }
-	fn_node := t.a.child_node(&node, 0)
+	fn_node := t.a.child_node(node, 0)
 	if fn_node.kind != .selector || fn_node.value != 'map' || fn_node.children_count == 0 {
 		return none
 	}
@@ -2050,7 +2050,7 @@ fn (t &Transformer) array_map_call_type_name(id NodeId, node Node) ?u32 {
 		base_type0 = t.original_expr_type(base_id)
 	}
 	if !is_array_type(t.trim_pointer_type(base_type0)) { return none }
-	map_expr_id := t.a.child(&node, 1)
+	map_expr_id := t.a.child(node, 1)
 	if callback_ret_id := t.array_map_callback_return_type_name(map_expr_id) {
 		return array_of(callback_ret_id)
 	}
@@ -2085,7 +2085,7 @@ fn (t &Transformer) array_map_call_type_name(id NodeId, node Node) ?u32 {
 }
 
 fn (t &Transformer) array_map_callback_return_type_name(map_expr_id NodeId) ?u32 {
-	if int(map_expr_id) < 0 { return none }
+	if map_expr_id < 0 { return none }
 	map_expr := t.node_value(map_expr_id)
 	if map_expr.kind == .ident {
 		if fn_name := t.resolve_fn_value_ident(map_expr.value) {
@@ -2115,7 +2115,7 @@ fn (t &Transformer) array_map_callback_return_type_name(map_expr_id NodeId) ?u32
 // expressions (array/map element types). Used by array-append lowering so that
 // `obj.field << x` and `m[k] << x` are typed, not just plain `arr << x`.
 fn (t &Transformer) lvalue_type(id NodeId) u32 {
-	if int(id) < 0 { return u32(0) }
+	if id < 0 { return 0 }
 	node := t.node_value(id)
 	if node.kind == .selector {
 		sel_type := t.resolve_selector_type(node)
@@ -2130,7 +2130,7 @@ fn (t &Transformer) lvalue_type(id NodeId) u32 {
 	}
 	if node.kind == .index {
 		if node.value == 'range'
-			|| (node.children_count > 1 && t.a.child_node(&node, 1).kind == .range) {
+			|| (node.children_count > 1 && t.a.child_node(node, 1).kind == .range) {
 			return t.index_expr_type(id, node)
 		}
 		elem_type := t.resolve_index_elem_type(node)
@@ -2140,13 +2140,13 @@ fn (t &Transformer) lvalue_type(id NodeId) u32 {
 	nt_id := t.node_type(id)
 
 	if nt_id != 0 { return nt_id }
-	return u32(0)
+	return 0
 }
 
 // is_string_type checks if an expression resolves to string type.
 // Handles string literals, interpolations, and ident/call expressions typed as string.
 fn (t &Transformer) is_string_type(id NodeId) bool {
-	if int(id) < 0 { return false }
+	if id < 0 { return false }
 	node := t.node_value(id)
 	if node.kind == .string_literal || node.kind == .string_interp { return true }
 	if node.kind == .ident {
@@ -2267,14 +2267,14 @@ fn (t &Transformer) array_elem_type(type_str_id u32) u32 {
 // map_value_type extracts the value type from a map type string.
 // `map[string]int` -> `int`, `map[string][]bool` -> `[]bool`.
 fn (t &Transformer) map_value_type(type_str_id u32) u32 {
-	if !is_map_type(type_str_id) { return u32(0) }
+	if !is_map_type(type_str_id) { return 0 }
 	return raw_base(type_str_id)
 }
 
 // map_key_type extracts the key type from a map type string.
 // `map[string]int` -> `string`, `map[int]bool` -> `int`.
 fn (t &Transformer) map_key_type(type_str_id u32) u32 {
-	if !is_map_type(type_str_id) { return u32(0) }
+	if !is_map_type(type_str_id) { return 0 }
 	return source_type_syntax(type_str_id).bracket_source_inner()
 }
 

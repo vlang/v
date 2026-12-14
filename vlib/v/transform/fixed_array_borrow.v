@@ -517,7 +517,7 @@ fn (mut t Transformer) fixed_array_call_uses_borrow(id NodeId, node Node, param 
 		// alternative used for ordinary arguments below. Keep its receiver dependency.
 	}
 	for i in 1 .. node.children_count {
-		arg_id := t.a.child(&node, i)
+		arg_id := t.a.child(node, i)
 		if !t.fixed_array_expr_mentions_param(arg_id, param) { continue }
 		if offset < 0 {
 			offset = if params.len > 0 { t.call_param_offset(name, node, params) } else { 0 }

@@ -67,7 +67,7 @@ fn (mut t Transformer) autofree_function_has_independent_storage(declaration Nod
 	if fn_node.kind != .fn_decl { return false }
 	mut returns := []NodeId{}
 	for i in 0 .. fn_node.children_count {
-		t.collect_outer_return_exprs(t.a.child(&fn_node, i), mut returns)
+		t.collect_outer_return_exprs(t.a.child(fn_node, i), mut returns)
 	}
 	if returns.len == 0 { return false }
 	mut path := visiting.clone()
@@ -167,7 +167,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 			mut has_flag := false
 			mut payload := flat.empty_node
 			for i in 0 .. node.children_count {
-				field := t.a.child_node(&node, i)
+				field := t.a.child_node(node, i)
 				if field.kind != .field_init || field.children_count != 1 { return false }
 				if field.value == 'ok' {
 					has_flag = true
@@ -234,7 +234,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 			}
 			mut has_init := false
 			for i in 0 .. node.children_count {
-				child_id := t.a.child(&node, i)
+				child_id := t.a.child(node, i)
 				child := t.node_value(child_id)
 				if node.kind == .array_init && child.kind == .field_init {
 					if child.value in ['len', 'cap'] { continue }
@@ -263,7 +263,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 				return false
 			}
 			for i in 1 .. node.children_count {
-				field := t.a.child_node(&node, i)
+				field := t.a.child_node(node, i)
 				if field.kind != .field_init || field.children_count != 1 { return false }
 				field_type := t.lookup_struct_field_type(typ.source_type_id(), field.value) or { return false }
 				if t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type))
@@ -274,12 +274,12 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 			return true
 		}
 		.block, .match_branch {
-			return node.children_count > 0 && t.autofree_value_has_independent_storage(t.a.child(&node, node.children_count - 1), expected, visiting, depth + 1)
+			return node.children_count > 0 && t.autofree_value_has_independent_storage(t.a.child(node, node.children_count - 1), expected, visiting, depth + 1)
 		}
 		.if_expr, .match_stmt {
 			if node.children_count < if node.kind == .if_expr { 3 } else { 2 } { return false }
 			for i in 1 .. node.children_count {
-				if !t.autofree_value_has_independent_storage(t.a.child(&node, i), expected, visiting, depth + 1) {
+				if !t.autofree_value_has_independent_storage(t.a.child(node, i), expected, visiting, depth + 1) {
 					return false
 				}
 			}
@@ -293,7 +293,7 @@ fn (mut t Transformer) autofree_struct_has_independent_storage(node Node, typ u3
 	info := t.lookup_struct_info(typ) or { return false }
 	mut provided := map[string]bool{}
 	for i in 0 .. node.children_count {
-		field := t.a.child_node(&node, i)
+		field := t.a.child_node(node, i)
 		if field.kind != .field_init || field.children_count != 1 { return false }
 		name := if field.value != '' {
 			field.value
@@ -311,7 +311,7 @@ fn (mut t Transformer) autofree_struct_has_independent_storage(node Node, typ u3
 	for field in info.fields {
 		if provided[field.name] { continue }
 		field_type := t.lookup_struct_field_type(typ, field.name) or { return false }
-		if int(field.default_expr) >= 0 {
+		if field.default_expr >= 0 {
 			if !t.autofree_value_has_independent_storage(field.default_expr, field_type, visiting, depth + 1) {
 				return false
 			}
