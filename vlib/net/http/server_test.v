@@ -22,7 +22,7 @@ fn test_server_stop() {
 	}
 	mut server := &http.Server{
 		// Keep the idle accept poll longer than the 100ms call budget below.
-		accept_timeout: 250 * time.millisecond
+		accept_timeout: 150 * time.millisecond
 	}
 	t := spawn server.listen_and_serve()
 	server.wait_till_running()!
@@ -608,13 +608,15 @@ fn test_server_keep_alive_many_requests() {
 	}
 }
 
+const keep_alive_header_timeout = 100 * time.millisecond
+
 fn test_server_max_keep_alive_requests() {
 	log.warn('${@FN} started')
 	defer { log.warn('${@FN} finished') }
 	mut server := &http.Server{
 		worker_num:              1
 		accept_timeout:          atimeout
-		read_header_timeout:     200 * time.millisecond
+		read_header_timeout:     keep_alive_header_timeout
 		handler:                 DelayedRequestHeadDeadlineHandler{}
 		addr:                    '127.0.0.1:0'
 		show_startup_message:    false
@@ -671,7 +673,8 @@ mut:
 fn (mut handler DelayedRequestHeadDeadlineHandler) handle(req http.Request) http.Response {
 	handler.request_count++
 	if handler.request_count == 1 {
-		time.sleep(250 * time.millisecond)
+		// The next request needs a fresh deadline after the first one expires.
+		time.sleep(keep_alive_header_timeout + 50 * time.millisecond)
 	}
 	return http.Response{
 		body: 'request #${handler.request_count}: ${req.url}'
@@ -744,12 +747,13 @@ fn (mut _ RequestHeadLimitHandler) handle(_ http.Request) http.Response {
 }
 
 fn drip_request_head(mut conn net.TcpConn, stop chan bool) {
-	for _ in 0 .. 40 {
+	// Keep sending for twice the waiting client's one-second timeout.
+	for _ in 0 .. 80 {
 		select {
 			_ := <-stop {
 				return
 			}
-			50 * time.millisecond {
+			25 * time.millisecond {
 			}
 		}
 		conn.write_string('a') or { return }
@@ -760,7 +764,7 @@ fn test_server_bounds_http1_request_head_size_and_duration() {
 	mut server := &http.Server{
 		accept_timeout:       atimeout
 		read_timeout:         5 * time.second
-		read_header_timeout:  300 * time.millisecond
+		read_header_timeout:  150 * time.millisecond
 		worker_num:           1
 		handler:              RequestHeadLimitHandler{}
 		addr:                 '127.0.0.1:0'
