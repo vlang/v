@@ -1075,6 +1075,9 @@ fn test_client_follows_server_initiated_key_update() {
 		c.handshake.free()
 	}
 
+	// Queue lost frames so the same poll must send both the ACK and
+	// retransmissions under the new keys.
+	mut want := stream_test_lose_all(mut c, now, 0)!
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
 	server_gen0_secret := read_keys.current_secret
 	server_gen0_hp := read_keys.current_keys.hp
@@ -1108,6 +1111,11 @@ fn test_client_follows_server_initiated_key_update() {
 		}
 	}
 	assert found_ack
+
+	mut resent := event_test_frames(mut c, .application_data, result)!
+	want.sort()
+	resent.sort()
+	assert resent == want
 }
 
 // test_peer_connection_close_enters_draining covers the receive side of
@@ -3745,25 +3753,6 @@ fn stream_test_lose_all(mut c QuicConn, now u64, prior_packets int) ![]string {
 	assert c.app_sent_frames.in_flight.len == 0
 	assert c.app_sent_frames.lost.len == prior_packets + sent.len
 	return sent
-}
-
-// Every frame lost before a key update is sent again under the new keys.
-fn test_stream_frames_survive_a_key_update() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	mut want := stream_test_lose_all(mut c, now, 0)!
-	server_keys := c.app_read_keys or { panic('no keys') }
-	secret := derive_updated_secret(server_keys.current_secret)!
-	keys := derive_updated_packet_protection_keys(secret, server_keys.current_keys.hp)!
-	packet := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, keys, true)!
-	result := c.poll(packet.bytes, now)!
-	assert c.app_write_generation == 1
-	mut resent := event_test_frames(mut c, .application_data, result)!
-	want.sort()
-	resent.sort()
-	assert resent == want
 }
 
 // A probe leaves out each obsolete frame of a packet that carries several.
