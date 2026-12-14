@@ -13257,6 +13257,18 @@ _SOKOL_PRIVATE sapp_keycode _sapp_x11_translate_keysyms(const KeySym *keysyms,
   case XK_F25:
     return SAPP_KEYCODE_F25;
 
+  // media keys (XF86 keysyms)
+  case 0x1008FF14: /* XF86XK_AudioPlay */
+    return SAPP_KEYCODE_MEDIA_PLAY_PAUSE;
+  case 0x1008FF31: /* XF86XK_AudioPause */
+    return SAPP_KEYCODE_MEDIA_PLAY_PAUSE;
+  case 0x1008FF15: /* XF86XK_AudioStop */
+    return SAPP_KEYCODE_MEDIA_STOP;
+  case 0x1008FF16: /* XF86XK_AudioPrev */
+    return SAPP_KEYCODE_MEDIA_PREVIOUS;
+  case 0x1008FF17: /* XF86XK_AudioNext */
+    return SAPP_KEYCODE_MEDIA_NEXT;
+
   // numeric keypad
   case XK_KP_Divide:
     return SAPP_KEYCODE_KP_DIVIDE;
@@ -15683,6 +15695,17 @@ _SOKOL_PRIVATE sapp_keycode _sapp_wl_translate_key(xkb_keysym_t keysym) {
     return SAPP_KEYCODE_RIGHT_CONTROL;
   case XKB_KEY_Alt_R:
     return SAPP_KEYCODE_RIGHT_ALT;
+  // media keys (XF86 keysyms)
+  case 0x1008FF14: /* XF86XK_AudioPlay */
+    return SAPP_KEYCODE_MEDIA_PLAY_PAUSE;
+  case 0x1008FF31: /* XF86XK_AudioPause */
+    return SAPP_KEYCODE_MEDIA_PLAY_PAUSE;
+  case 0x1008FF15: /* XF86XK_AudioStop */
+    return SAPP_KEYCODE_MEDIA_STOP;
+  case 0x1008FF16: /* XF86XK_AudioPrev */
+    return SAPP_KEYCODE_MEDIA_PREVIOUS;
+  case 0x1008FF17: /* XF86XK_AudioNext */
+    return SAPP_KEYCODE_MEDIA_NEXT;
   default:
     return SAPP_KEYCODE_INVALID;
   }
