@@ -560,7 +560,7 @@ fn (mut b Builder) register_types() {
 				// Embedded fields with defaults carry their type in the field name.
 				declared_type := if f.typ == 0 { f.source_value_id() } else { f.typ }
 				field_type_name_id := b.fixed_array_literal_lengths(native_c_struct_field_type(node.value_text(),
-					f.value) or { qualify_type_ref_name(declared_type, cur_module) }, cur_module)
+					f.value) or { b.qualify_type_ref_name(declared_type, cur_module, b.a.child(&node, i)) }, cur_module)
 				field_type := if node.value_text().starts_with('C.') {
 					b.resolve_c_struct_storage_type(field_type_name_id, cur_module)
 				} else {
@@ -695,7 +695,7 @@ fn struct_decl_alignment(node flat.Node) int {
 
 fn (mut b Builder) resolve_struct_storage_type(name_id u32, module_name string) TypeID {
 	if b.is_fixed_array_type_name(name_id) {
-		elem_name := qualify_type_ref_name(b.fixed_array_elem_type_name(name_id), module_name)
+		elem_name := b.qualify_type_ref_name(b.fixed_array_elem_type_name(name_id), module_name, flat.NodeId(-1))
 		elem_type := b.resolve_struct_storage_type(elem_name, module_name)
 		previous_module := b.cur_module
 		b.cur_module = module_name
@@ -1441,17 +1441,16 @@ fn qualify_type_name(name u32, module_name string) u32 {
 	return flat.source_type_composition_two(.qualified, flat.source_type_id(module_name), name)
 }
 
-// qualify_type_ref_name supports qualify type ref name handling for ssa.
-fn qualify_type_ref_name(name_id u32, module_name string) u32 {
+fn (b &Builder) qualify_type_ref_name(name_id u32, module_name string, decl flat.NodeId) u32 {
 	if name_id == 0 { return 0 }
 	shape := flat.source_type_shape(name_id)
 	syntax := flat.source_type_syntax(name_id)
 	if shape.has(.function_compact) || shape.has(.function_spaced) { return name_id }
 	if shape.has(.pointer) {
-		return flat.source_type_composition_one(.pointer, qualify_type_ref_name(syntax.raw_base(), module_name))
+		return flat.source_type_composition_one(.pointer, b.qualify_type_ref_name(syntax.raw_base(), module_name, decl))
 	}
 	if syntax.raw_base() != 0 && (shape.has(.option_type) || shape.has(.result_type)) {
-		inner := qualify_type_ref_name(syntax.raw_base(), module_name)
+		inner := b.qualify_type_ref_name(syntax.raw_base(), module_name, decl)
 		return flat.source_type_composition_one(if shape.has(.result_type) {
 			.result
 		} else {
@@ -1459,29 +1458,39 @@ fn qualify_type_ref_name(name_id u32, module_name string) u32 {
 		}, inner)
 	}
 	if shape.has(.channel_type) && syntax.raw_base() != 0 {
-		inner := qualify_type_ref_name(syntax.raw_base(), module_name)
+		inner := b.qualify_type_ref_name(syntax.raw_base(), module_name, decl)
 		return flat.source_type_id('chan ${flat.source_type_name(inner)}')
 	}
 	if shape.has(.array_type) {
-		return flat.source_type_composition_one(.array, qualify_type_ref_name(syntax.raw_base(), module_name))
+		return flat.source_type_composition_one(.array, b.qualify_type_ref_name(syntax.raw_base(), module_name, decl))
 	}
 	if shape.has(.leading_bracket) && syntax.first_bracket_base() != 0 {
 		return flat.source_type_composition_two(.concat, syntax.first_bracket_prefix(),
-			qualify_type_ref_name(syntax.first_bracket_base(), module_name))
+			b.qualify_type_ref_name(syntax.first_bracket_base(), module_name, decl))
 	}
 	if shape.has(.bracketed) && flat.source_type_query(name_id).has(.bracket_suffix)
 		&& syntax.generic_base() != 0 {
 		return flat.source_type_composition_two(.concat,
-			qualify_type_ref_name(syntax.generic_base(), module_name), syntax.bracket_from())
+			b.qualify_type_ref_name(syntax.generic_base(), module_name, decl), syntax.bracket_from())
 	}
 	if shape.has(.map_type) {
 		key, value := map_type_parts(name_id)
 		if key != 0 && value != 0 {
-			return flat.source_type_composition_two(.map, qualify_type_ref_name(key, module_name),
-				qualify_type_ref_name(value, module_name))
+			return flat.source_type_composition_two(.map, b.qualify_type_ref_name(key, module_name, decl),
+				b.qualify_type_ref_name(value, module_name, decl))
 		}
 	}
-	if type_ref_is_builtin_id(name_id) || shape.has(.dotted) || module_name.len == 0
+	if type_ref_is_builtin_id(name_id) || shape.has(.dotted) {
+		return name_id
+	}
+	// Resolve selective imports at the declaration before assuming a module-local type.
+	if decl >= 0 && b.tc != unsafe { nil } {
+		resolved := b.tc.qualify_type_name_at(name_id, decl, module_name)
+		if resolved != name_id {
+			return resolved
+		}
+	}
+	if module_name.len == 0
 		|| module_name in ['main', 'builtin'] {
 		return name_id
 	}
@@ -9672,7 +9681,7 @@ fn (mut b Builder) build_function(node_index int, module_name string) {
 	b.cur_module = module_name
 	b.cur_func = func_id
 	b.cur_func_ret_type = b.checker_return_type_name(node.value, module_name) or {
-		qualify_type_ref_name(node.typ, module_name)
+		b.qualify_type_ref_name(node.typ, module_name, flat.NodeId(node_index))
 	}
 	b.reset_function_state()
 	b.fn_direct_array_access = b.bounds_checks && b.fn_has_direct_array_access(node_index, node)

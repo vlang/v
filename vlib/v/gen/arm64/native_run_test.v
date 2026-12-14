@@ -392,6 +392,43 @@ fn main() {
 	}
 }
 
+fn test_native_selective_import_array_field_stride() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_import_field_${os.getpid()}')
+		os.mkdir_all(os.join_path(root, 'model'))!
+		defer { os.rmdir_all(root) or {} }
+		os.mkdir_all(os.join_path(root, 'queue'))!
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'demo' }")!
+		os.write_file(os.join_path(root, 'model', 'model.v'), 'module model\npub type Id = i32\n')!
+		os.write_file(os.join_path(root, 'queue', 'queue.v'), r'module queue
+
+import model { Id }
+
+struct Queue {
+mut:
+	ids []Id
+}
+
+pub fn run() {
+	mut q := Queue{}
+	q.ids << [Id(1), Id(2), Id(3)]
+	for id in q.ids {
+		println(int(id))
+	}
+}
+')!
+		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport queue\nfn main() { queue.run() }\n')!
+		for flags in [[]string{}, ['-prod']] {
+			mut args := ['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64']
+			args << flags
+			args << ['run', root]
+			result := exec_native(args)
+			assert result.exit_code == 0, result.output
+			assert result.output.trim_space() == '1\n2\n3', result.output
+		}
+	}
+}
+
 fn test_native_self_build_array_fields_and_embedded_defaults() {
 	$if macos && arm64 {
 		root := os.join_path(os.vtmp_dir(), 'arm64_self_fields_${os.getpid()}')
