@@ -4171,30 +4171,7 @@ fn test_closing_deadline_across_connection_states() {
 	assert late.next_timeout == none
 }
 
-// A probe that cannot be built closes the connection, and nothing else is
-// sent in that call: a closing endpoint sends only CONNECTION_CLOSE (RFC
-// 9000 §10.2.1).
-fn test_failed_probe_closes_and_drains_nothing_more() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	deadline := c.compute_next_timeout() or {
-		assert false, 'no PTO for the ClientHello'
-		return
-	}
-	c.pn_spaces.initial.next_send_pn = max_packet_number + 1
-	c.pending_initial_crypto = c.client_hello
-	result := c.process_timeouts(deadline) or {
-		assert false, 'process_timeouts failed after the probe failed: ${err}'
-		return
-	}
-	assert c.state == .closing
-	assert result.outgoing.len == 0
-}
-
-// process_timeouts hands back the next deadline to wait for.
-fn test_process_timeouts_returns_the_next_deadline() {
+fn test_process_timeouts_backs_off_then_closes_on_probe_failure() {
 	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
@@ -4216,6 +4193,18 @@ fn test_process_timeouts_returns_the_next_deadline() {
 	assert stale.outgoing.len == 0
 	assert stale.next_timeout or { 0 } == next
 	assert c.loss_detection.pto_count == 1
+	assert c.state == .handshaking
+
+	// Exhaust packet numbers before the backed-off probe. Its failure must
+	// close the connection without sending queued crypto (RFC 9000 §10.2.1).
+	c.pn_spaces.initial.next_send_pn = max_packet_number + 1
+	c.pending_initial_crypto = c.client_hello
+	result := c.process_timeouts(next) or {
+		assert false, 'process_timeouts failed after the probe failed: ${err}'
+		return
+	}
+	assert c.state == .closing
+	assert result.outgoing.len == 0
 }
 
 fn mutation_test_retry(c &QuicConn, scid []u8, token []u8) ![]u8 {
