@@ -270,11 +270,9 @@ fn test_update_config_grows_the_idle_connection_count() {
 
 	// The config change signals an eviction, which drives the maintenance
 	// thread to top the idle pool back up.
-	for _ in 0 .. 400 {
-		if p.stats().idle_conns >= 3 {
-			break
-		}
-		time.sleep(5 * time.millisecond)
+	timer := time.new_stopwatch()
+	for p.stats().idle_conns < 3 && timer.elapsed() < 2 * time.second {
+		time.sleep(time.millisecond)
 	}
 	assert p.stats().idle_conns >= 3
 	assert p.stats().total_conns >= 3
