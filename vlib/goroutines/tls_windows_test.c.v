@@ -81,8 +81,39 @@ fn test_windows_owned_fiber_conversion_can_be_repeated() {
 		borrowed := convert_thread_to_fiber()
 		assert !borrowed.is_thread_fiber
 		assert borrowed.uctx == owned.uctx
+		mut copy := borrowed
+		context_destroy(mut copy)
+		assert copy.uctx == owned.uctx
 		convert_fiber_to_thread(borrowed)
 		assert current_fiber() == owned.uctx
 		convert_fiber_to_thread(owned)
+	}
+}
+
+fn fiber_gc_probe(_ voidptr) {}
+
+// This suite starts no scheduler workers, so only these two fibers hold GC pauses.
+fn test_windows_gc_pause_ends_after_last_fiber_release() {
+	$if gcboehm ? {
+		assert gc_is_enabled()
+		for caller_paused in [false, true] {
+			if caller_paused {
+				gc_disable()
+			}
+			mut first := Context{}
+			mut second := Context{}
+			context_init(mut first, unsafe { nil }, 65536, fiber_gc_probe, unsafe { nil })
+			context_init(mut second, unsafe { nil }, 65536, fiber_gc_probe, unsafe { nil })
+			assert !gc_is_enabled()
+			context_destroy(mut first)
+			assert !gc_is_enabled()
+			handle := context_detach_dead(mut second)
+			assert !gc_is_enabled()
+			context_release_dead(handle)
+			assert gc_is_enabled() == !caller_paused
+			if caller_paused {
+				gc_enable()
+			}
+		}
 	}
 }
