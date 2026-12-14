@@ -647,15 +647,18 @@ fn check_stream_round_trip_and_receive_status(mut c QuicConn, dcid_len int, star
 	check_local_unidirectional_stream_recovery(mut c, now)!
 }
 
-// test_open_stream_respects_peer_max_streams_and_streams_blocked drives
+// test_stream_limits_block_opening_and_queued_writes drives
 // open_stream() into RFC 9000 §4.6's peer-imposed limit (advertised as 0
 // bidi streams here), confirms it errors and queues STREAMS_BLOCKED (RFC
 // 9000 §19.14) rather than silently failing, then confirms a MAX_STREAMS
 // frame from the peer unblocks it.
-fn test_open_stream_respects_peer_max_streams_and_streams_blocked() {
+fn test_stream_limits_block_opening_and_queued_writes() {
 	mut peer := generous_transport_params()
 	peer.initial_max_streams_bidi = 0
 	peer.initial_max_streams_uni = 0
+	// The sixth stream sends "hello", leaving 23 bytes for two 12-byte writes.
+	peer.initial_max_stream_data_bidi_remote = 11
+	peer.initial_max_data = 5 + 23
 	mut c, _, mut now := drive_to_established(generous_transport_params(), peer)!
 	defer {
 		c.handshake.free()
@@ -713,6 +716,11 @@ fn test_open_stream_respects_peer_max_streams_and_streams_blocked() {
 	assert opened.next_timeout == due.next_timeout
 	next := c.process_timeouts(backoff)!
 	assert event_test_frames(mut c, .application_data, next)! == [stream]
+
+	// Use the first two streams opened above after clearing the probe.
+	cleared := stream_test_clear_probe(mut c, backoff)!
+	assert c.conn_send_window.available() == 23
+	check_queued_write_waits_for_both_windows(mut c, 0, 4, cleared)!
 }
 
 // close() defers sending until the next poll. A later PING must elicit
@@ -3755,16 +3763,7 @@ fn check_local_unidirectional_stream_recovery(mut c QuicConn, now u64) ! {
 
 // A queued write is sent only once it fits both windows; an empty write sends
 // nothing without FIN and ends the stream with it.
-fn test_queued_write_waits_for_both_windows() {
-	// The stream is one byte short for the first write, the connection for the second.
-	mut peer := generous_transport_params()
-	peer.initial_max_stream_data_bidi_remote = 11
-	peer.initial_max_data = 23
-	mut c, _, now := drive_to_established(generous_transport_params(), peer)!
-	defer {
-		c.handshake.free()
-	}
-	empty := c.open_stream(true)!
+fn check_queued_write_waits_for_both_windows(mut c QuicConn, empty u64, id u64, now u64) ! {
 	c.write_stream(empty, []u8{}, false)!
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0
 	c.write_stream(empty, []u8{}, true)!
@@ -3772,7 +3771,6 @@ fn test_queued_write_waits_for_both_windows() {
 		'STREAM ${empty} 0  true',
 	]
 
-	id := c.open_stream(true)!
 	c.write_stream(id, 'twelve bytes'.bytes(), false)!
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0
 	mut window := c.stream_send_windows[id] or { panic('no window') }
@@ -3783,7 +3781,8 @@ fn test_queued_write_waits_for_both_windows() {
 
 	c.write_stream(id, 'second write'.bytes(), false)!
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0
-	c.conn_send_window.raise_limit(24)
+	assert c.conn_send_window.available() == 11
+	c.conn_send_window.raise_limit(5 + 24)
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [
 		'STREAM ${id} 12 second write false',
 	]
