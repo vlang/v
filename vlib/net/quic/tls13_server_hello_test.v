@@ -109,8 +109,7 @@ fn test_parse_server_hello_detects_hello_retry_request() {
 // is acceptable) before it could ever be represented as a
 // ParsedHelloRetryRequest.
 fn test_parse_server_hello_hello_retry_request_cookie_only() {
-	cookie_bytes := [u8(0), 5, 9, 8, 7, 6, 5]!
-	cookie_data := cookie_bytes[..]
+	cookie_data := [u8(0), 5, 9, 8, 7, 6, 5]
 	cookie_value := cookie_data[2..]
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
 	body := build_test_server_hello(test_hrr_random, test_no_extensions, cookie_ext)
@@ -129,8 +128,7 @@ fn test_parse_server_hello_hello_retry_request_cookie_only() {
 }
 
 fn test_parse_server_hello_hello_retry_request_with_cookie() {
-	cookie_bytes := [u8(0), 5, 1, 2, 3, 4, 5]!
-	cookie_data := cookie_bytes[..]
+	cookie_data := [u8(0), 5, 1, 2, 3, 4, 5]
 	cookie_value := cookie_data[2..]
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
 	body := build_test_server_hello(test_hrr_random, test_hrr_key_share_ext, cookie_ext)
@@ -177,8 +175,8 @@ fn test_parse_server_hello_rejects_wrong_legacy_version() {
 }
 
 fn test_parse_server_hello_rejects_nonempty_session_id_echo() {
-	key_share := [u8(0x00), 0x17, 0x00, 0x01, 0x00]!
-	ks_ext := encode_extension(ext_key_share, key_share[..]) or { panic(err) }
+	key_share := [u8(0x00), 0x17, 0x00, 0x01, 0x00]
+	ks_ext := encode_extension(ext_key_share, key_share) or { panic(err) }
 	extensions_len := ks_ext.len + test_supported_versions_ext.len
 	mut body := build_test_server_hello_prefix(0x0303, 1 + extensions_len)
 	body << u8(1) // non-empty session id echo -- always wrong, we never send one
@@ -364,8 +362,8 @@ fn test_parse_encrypted_extensions_accepts_empty_server_name() {
 // empty."), but this was never validated -- a malformed non-empty payload
 // passed through silently.
 fn test_parse_encrypted_extensions_rejects_nonempty_server_name() {
-	data := [u8(1), 2, 3]!
-	body := build_test_single_extension(ext_server_name, data[..])
+	data := [u8(1), 2, 3]
+	body := build_test_single_extension(ext_server_name, data)
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('server_name')
 		assert err.msg().contains('empty')
@@ -375,8 +373,8 @@ fn test_parse_encrypted_extensions_rejects_nonempty_server_name() {
 }
 
 fn test_parse_encrypted_extensions_accepts_wellformed_supported_groups() {
-	data := [u8(0), 2, u8(named_group_secp256r1 >> 8), u8(named_group_secp256r1)]!
-	body := build_test_single_extension(ext_supported_groups, data[..])
+	data := [u8(0), 2, u8(named_group_secp256r1 >> 8), u8(named_group_secp256r1)]
+	body := build_test_single_extension(ext_supported_groups, data)
 	extensions := parse_encrypted_extensions(body)!
 	found := find_extension(extensions, ext_supported_groups) or {
 		panic('expected supported_groups to be present')
@@ -393,8 +391,8 @@ fn test_parse_encrypted_extensions_accepts_wellformed_supported_groups() {
 // present previously parsed successfully into an opaque, never-consumed
 // extension.
 fn test_parse_encrypted_extensions_rejects_malformed_supported_groups() {
-	data := [u8(0), 2, 0xAA]!
-	body := build_test_single_extension(ext_supported_groups, data[..])
+	data := [u8(0), 2, 0xAA]
+	body := build_test_single_extension(ext_supported_groups, data)
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('supported_groups')
 		assert err.msg().contains('does not match')
@@ -404,8 +402,8 @@ fn test_parse_encrypted_extensions_rejects_malformed_supported_groups() {
 }
 
 fn test_parse_encrypted_extensions_rejects_length_mismatch() {
-	body := [u8(0x00), 0x05]!
-	parse_encrypted_extensions(body[..]) or {
+	body := [u8(0x00), 0x05]
+	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('does not match')
 		return
 	}

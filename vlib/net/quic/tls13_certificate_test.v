@@ -80,8 +80,8 @@ fn test_parse_certificate_rejects_entry_with_illegal_extension() {
 	leaf_cert := []u8{len: 200, init: 0xaa}
 	intermediate_cert := []u8{len: 150, init: 0xbb}
 
-	sv := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]!
-	leaf_ext := encode_extension(ext_supported_versions, sv[..])!
+	sv := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]
+	leaf_ext := encode_extension(ext_supported_versions, sv)!
 
 	leaf_entry := build_test_certificate_entry(leaf_cert, leaf_ext)
 	intermediate_entry := build_test_certificate_entry(intermediate_cert, certificate_test_empty_bytes)
@@ -118,8 +118,8 @@ fn test_parse_certificate_rejects_empty_cert_data() {
 
 fn test_parse_certificate_rejects_truncated_context() {
 	// Declares a 5-byte certificate_request_context but supplies none.
-	truncated := [u8(0x05)]!
-	parse_certificate(truncated[..]) or {
+	truncated := [u8(0x05)]
+	parse_certificate(truncated) or {
 		assert err.msg().contains('truncated')
 		return
 	}
