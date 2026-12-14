@@ -17,7 +17,7 @@ pub fn new_doc(root Any, params DecoderOptions) Doc {
 }
 
 // to_any returns the document root as a dynamic value.
-pub fn (d Doc) to_any() Any {
+pub fn (d &Doc) to_any() Any {
 	return d.root
 }
 
@@ -29,20 +29,20 @@ pub fn (d Doc) str() string {
 // value queries a value with a small path syntax: dots separate object keys,
 // brackets index arrays, and a key that contains a dot can be quoted, as in
 // `a."b.c"`. Returns `Null` when the path does not resolve.
-pub fn (d Doc) value(key string) Any {
+pub fn (d &Doc) value(key string) Any {
 	return resolve_path(d.root, parse_path(key) or { return null })
 }
 
 // value_opt queries a value and returns an error when the path does not
 // resolve, instead of `Null`.
-pub fn (d Doc) value_opt(key string) !Any {
+pub fn (d &Doc) value_opt(key string) !Any {
 	steps := parse_path(key) or { return error('invalid path `${key}`') }
 	return resolve_path_opt(d.root, steps) or { return error('json2: no key `${key}`') }
 }
 
 // get queries a value and returns an option, so `none` distinguishes a missing
 // key from an explicit `null`.
-pub fn (d Doc) get(key string) ?Any {
+pub fn (d &Doc) get(key string) ?Any {
 	steps := parse_path(key) or { return none }
 	return resolve_path_opt(d.root, steps)
 }
