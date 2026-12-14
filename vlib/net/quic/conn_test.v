@@ -505,6 +505,7 @@ fn test_dial_produces_a_valid_padded_initial_datagram() {
 	}
 	assert dg.bytes.len >= min_initial_datagram_size
 	assert c.state() == .handshaking
+	assert c.negotiated_alpn() == none
 	assert c.role() == .client
 }
 
@@ -538,6 +539,7 @@ fn test_full_handshake_reaches_confirmed_over_fake_transport() {
 		c.handshake.free()
 	}
 	assert c.handshake_completion_is_complete()
+	assert c.negotiated_alpn()? == 'h3'
 	assert c.app_write_keys != none
 	assert c.app_read_keys != none
 	assert c.initial_keys_discarded
@@ -1582,36 +1584,8 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 }
 
 // -----------------------------------------------------------------------
-// Phase 12a: negotiated_alpn(), peer_stream_opened, stream_recv_status()
+// Phase 12a: stream_recv_status()
 // -----------------------------------------------------------------------
-
-// test_negotiated_alpn_is_none_before_established_and_selected_value_after
-// checks negotiated_alpn()'s own two-state contract directly: none before
-// EncryptedExtensions is processed (a freshly dialed connection, still
-// .handshaking), the actual selected value once .established.
-// drive_to_established's fake server hardcodes selecting "h3" from the
-// offered ["h3"] list (conn_test_build_fake_encrypted_extensions), so the
-// post-established value asserted here is exactly what a real Phase 12
-// caller would check to confirm h3 was actually negotiated.
-fn test_negotiated_alpn_is_none_before_established_and_selected_value_after() {
-	mut fresh, _ := dial(DialParams{
-		server_name:          'example.com'
-		ca_bundle_pem:        conn_test_cert_pem
-		alpn_protocols:       ['h3']
-		transport_parameters: QuicTransportParameters{}
-	}, u64(0))!
-	defer {
-		fresh.handshake.free()
-	}
-	assert fresh.state() == .handshaking
-	assert fresh.negotiated_alpn() == none
-
-	mut c, _, _ := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	assert c.negotiated_alpn()? == 'h3'
-}
 
 // test_stream_recv_status_reports_all_three_terminal_states drives one
 // stream through open (a non-FIN STREAM frame) -> fin_received (a later
