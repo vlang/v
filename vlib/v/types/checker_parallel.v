@@ -769,10 +769,7 @@ fn (mut tc TypeChecker) warm_pass2_struct_decl(node flat.Node) u64 {
 	old_generic_params := tc.fn_context.generic_params
 	tc.fn_context.generic_params = generic_param_ids(node.generic_params())
 	for i in 0 .. node.children_count {
-		f := tc.a.child_node(&node, i)
-		if f.kind != .field_decl {
-			continue
-		}
+		f := tc.child_of_kind(&node, i, .field_decl) or { continue }
 		field_typ_id := if f.typ != 0 { f.typ } else { f.source_value_id() }
 		if generic {
 			tc.parse_scope_param_type(field_typ_id)
@@ -830,10 +827,7 @@ fn (mut tc TypeChecker) warm_pass2_decl(node flat.Node) {
 	match node.kind {
 		.const_decl {
 			for i in 0 .. node.children_count {
-				f := tc.a.child_node(&node, i)
-				if f.kind != .const_field {
-					continue
-				}
+				f := tc.child_of_kind(&node, i, .const_field) or { continue }
 				tc.qualify_name(f.value)
 				if f.children_count == 0 && f.typ != 0 {
 					tc.parse_type(f.typ)
@@ -4317,10 +4311,7 @@ fn (tc &TypeChecker) is_concrete_pointer_call_arg_error(err TypeError, fn_idx in
 	for tc.a.node(value_id).kind == .paren && tc.a.node(value_id).children_count == 1 {
 		value_id = tc.a.child(tc.a.node(value_id), 0)
 	}
-	value := tc.a.node(value_id)
-	if value.kind != .ident {
-		return false
-	}
+	value := tc.node_of_kind(value_id, .ident) or { return false }
 	mut current := value_id
 	for _ in 0 .. 128 {
 		parent_id := tc.direct_parent_id(current)
@@ -5762,10 +5753,7 @@ fn (mut tc TypeChecker) record_unused_top_level_vars(node flat.Node) {
 		return
 	}
 	for i in 0 .. node.children_count {
-		child := tc.a.child_node(&node, i)
-		if child.kind != .decl_assign {
-			continue
-		}
+		child := tc.child_of_kind(&node, i, .decl_assign) or { continue }
 		for j := 0; j + 1 < child.children_count; j += 2 {
 			lhs_id := tc.a.child(child, j)
 			lhs := tc.a.node(lhs_id)
