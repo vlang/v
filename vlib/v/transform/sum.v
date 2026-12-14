@@ -245,8 +245,9 @@ fn (t &Transformer) resolve_sum_name_uncached(sum_name_id u32) u32 {
 		if concrete_sum != 0 { return concrete_sum }
 		resolved_base := t.resolve_sum_name_uncached(generic_base_id)
 		resolved_base_name := resolved_base
-		if t.sum_types.contains(resolved_base_name) { return resolved_base }
-		if !isnil(t.tc) && t.tc.sum_types.contains(resolved_base) { return resolved_base }
+		if t.sum_types.contains(resolved_base_name) || (!isnil(t.tc) && t.tc.sum_types.contains(resolved_base)) {
+			return resolved_base
+		}
 	}
 	has_dot := shape.has(.dotted)
 	if has_dot {
@@ -580,8 +581,7 @@ fn (t &Transformer) is_interface_type_name(name_id u32) bool {
 
 // interface_variant_type supports interface variant type handling for Transformer.
 fn (t &Transformer) interface_variant_type(variant_id u32) u32 {
-	if is_dotted_type(variant_id) { return variant_id }
-	if variant_id in t.structs { return variant_id }
+	if is_dotted_type(variant_id) || variant_id in t.structs { return variant_id }
 	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
 		qualified := qualified_type(flat.source_type_id(t.cur_module), variant_id)
 		if qualified in t.structs { return qualified }

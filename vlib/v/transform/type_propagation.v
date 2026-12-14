@@ -90,8 +90,9 @@ fn (t &Transformer) decl_type_should_override_fallback(authority_id u32, fallbac
 		.int_literal, .string_literal, .string_interp] {
 		return true
 	}
-	if t.local_struct_type_overrides_imported_alias(authority_id, fallback_id) { return true }
-	if rhs.kind == .as_expr { return true }
+	if t.local_struct_type_overrides_imported_alias(authority_id, fallback_id) || rhs.kind == .as_expr {
+		return true
+	}
 	if rhs.kind == .ident && authority_id != fallback_id {
 		if t.has_smartcast(rhs.value) || t.var_type(rhs.value) == authority_id { return true }
 	}
@@ -473,8 +474,9 @@ fn (t &Transformer) checker_call_fn_value_return_type(id flat.NodeId) ?u32 {
 fn (t &Transformer) concrete_node_type_name(node flat.Node) u32 {
 	if node.typ == 0 { return u32(0) }
 	typ_source_id := t.normalize_type_alias(node.typ)
-	if !decl_type_is_usable(typ_source_id) { return u32(0) }
-	if type_text_has_unresolved_generic_placeholder(typ_source_id) { return u32(0) }
+	if !decl_type_is_usable(typ_source_id) || type_text_has_unresolved_generic_placeholder(typ_source_id) {
+		return u32(0)
+	}
 	return typ_source_id
 }
 
@@ -1106,8 +1108,9 @@ fn (t &Transformer) normalize_field_type_with_owner_substitution(typ_id u32, own
 		return t.normalize_type_alias(typ_id)
 	}
 	qtyp := qualified_type(owner.field_owner_module(), typ_id)
-	if t.type_authority_has(qtyp) { return t.normalize_type_alias(qtyp) }
-	if !isnil(t.tc) && t.tc.type_aliases.contains(qtyp) { return t.normalize_type_alias(qtyp) }
+	if t.type_authority_has(qtyp) || (!isnil(t.tc) && t.tc.type_aliases.contains(qtyp)) {
+		return t.normalize_type_alias(qtyp)
+	}
 	return t.normalize_type_alias(typ_id)
 }
 
@@ -1237,8 +1240,7 @@ fn (t &Transformer) normalize_dotted_canonical_fast(type_id u32) bool {
 		|| !flat.source_type_syntax(type_id).canonical_dotted_name() {
 		return false
 	}
-	if t.tc.type_aliases.contains(type_id) { return false }
-	return t.type_authority_has(type_id)
+	return !t.tc.type_aliases.contains(type_id) && t.type_authority_has(type_id)
 }
 
 // normalize_type_alias_uncached resolves aliases while preserving source spelling identities.
@@ -1582,8 +1584,8 @@ fn (t &Transformer) normalize_type_in_module_uncached(type_id u32, mod string) u
 	}
 	qualified_id := qualified_type(flat.source_type_id(mod), clean_id)
 	if t.type_authority_has(qualified_id) { return t.normalize_type_alias(qualified_id) }
-	if !isnil(t.tc) {
-		if t.tc.type_aliases.contains(qualified_id) { return t.normalize_type_alias(qualified_id) }
+	if !isnil(t.tc) && t.tc.type_aliases.contains(qualified_id) {
+		return t.normalize_type_alias(qualified_id)
 	}
 	return t.normalize_type_alias(clean_id)
 }

@@ -234,8 +234,7 @@ fn (mut t Transformer) autofree_temporary_fallback_is_fresh(id flat.NodeId) bool
 	if node.kind in [.block, .paren, .expr_stmt] && node.children_count > 0 {
 		return t.autofree_temporary_fallback_is_fresh(t.a.child(node, node.children_count - 1))
 	}
-	if node.kind == .string_literal { return true }
-	return t.autofree_temporary_call_is_fresh(id)
+	return node.kind == .string_literal || t.autofree_temporary_call_is_fresh(id)
 }
 
 // A dynamic function value can shadow a declaration with a fresh-return

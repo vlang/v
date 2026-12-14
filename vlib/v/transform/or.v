@@ -2238,8 +2238,7 @@ fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id
 }
 
 fn (t &Transformer) or_tail_can_supply_multi_return(id flat.NodeId, expected_count int) bool {
-	if int(id) < 0 || expected_count <= 0 { return false }
-	if t.stmt_tail_exits(id) { return false }
+	if int(id) < 0 || expected_count <= 0 || t.stmt_tail_exits(id) { return false }
 	node := t.node_value(id)
 	match node.kind {
 		.block {

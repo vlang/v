@@ -441,8 +441,8 @@ fn (t &Transformer) node_writes_array_local(id flat.NodeId, name string) bool {
 			if !is_array_str && t.expr_exposes_array_local(receiver, name) { return true }
 		}
 	}
-	if node.kind in [.index_assign, .selector_assign] {
-		if t.node_writes_array_local(t.a.child(&node, 0), name) { return true }
+	if node.kind in [.index_assign, .selector_assign] && t.node_writes_array_local(t.a.child(&node, 0), name) {
+		return true
 	}
 	for i in 0 .. node.children_count {
 		if t.node_writes_array_local(t.a.child(&node, i), name) { return true }
@@ -737,6 +737,5 @@ fn (mut t Transformer) comptime_condition_has_unresolved_type_test(cond string) 
 			return t.comptime_type_condition_value(clean) == none
 		}
 	}
-	if clean.starts_with('!') { return t.comptime_condition_has_unresolved_type_test(clean[1..]) }
-	return false
+	return clean.starts_with('!') && t.comptime_condition_has_unresolved_type_test(clean[1..])
 }

@@ -92,8 +92,7 @@ fn (t &Transformer) interface_pointer_source_needs_heap_copy(id flat.NodeId) boo
 	node := t.checked_node(id) or { return false }
 	if node.kind != .prefix || node.op != .amp || node.children_count != 1 { return false }
 	child_id := t.a.child(&node, 0)
-	if !t.valid_node_id(child_id) { return false }
-	return t.interface_pointer_source_root_is_local(child_id)
+	return t.valid_node_id(child_id) && t.interface_pointer_source_root_is_local(child_id)
 }
 
 fn (t &Transformer) interface_pointer_source_root_is_local(id flat.NodeId) bool {
@@ -115,12 +114,10 @@ fn (t &Transformer) interface_pointer_source_root_is_local(id flat.NodeId) bool 
 			base_id := t.a.child(&node, 0)
 			base_type_source_id := t.normalize_type_alias(t.address_expr_type_name(base_id))
 
-			if !t.is_fixed_array_type(base_type_source_id) { return false }
-			return t.interface_pointer_source_root_is_local(base_id)
+			return t.is_fixed_array_type(base_type_source_id) && t.interface_pointer_source_root_is_local(base_id)
 		}
 		.paren {
-			if node.children_count == 0 { return false }
-			return t.interface_pointer_source_root_is_local(t.a.child(&node, 0))
+			return node.children_count != 0 && t.interface_pointer_source_root_is_local(t.a.child(&node, 0))
 		}
 		else {
 			return false
@@ -1220,10 +1217,7 @@ fn (t &Transformer) type_text_is_pointer_to_interface(typ_id u32, iface_name_id 
 	if is_pointer_type(clean_id) {
 		return t.resolve_interface_type_name(t.trim_pointer_type(clean_id)) == iface_name_id
 	}
-	if has_shape(clean_id, .mutable_type) {
-		return t.resolve_interface_type_name(raw_base(clean_id)) == iface_name_id
-	}
-	return false
+	return has_shape(clean_id, .mutable_type) && t.resolve_interface_type_name(raw_base(clean_id)) == iface_name_id
 }
 
 // transform_interface_method_call transforms the arguments of a vtable-dispatched

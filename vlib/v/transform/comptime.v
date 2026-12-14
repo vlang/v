@@ -1032,8 +1032,8 @@ fn comptime_attribute_use_schema(base string, decl_module string, schemas []Attr
 // comptime_attribute_modules_compatible mirrors the checker's V-strict module
 // rule: a bare name sees the current module only.
 fn comptime_attribute_modules_compatible(schema_module string, use_module string) bool {
-	if schema_module == use_module { return true }
-	return schema_module in ['', 'main'] && use_module in ['', 'main']
+	return schema_module == use_module || (schema_module in ['', 'main'] && use_module in ['',
+		'main'])
 }
 
 // comptime_attribute_schema_instance binds one schema use's flattened pieces
@@ -2567,8 +2567,7 @@ fn (mut t Transformer) comptime_method_field_group_matches(node flat.Node, first
 			break
 		}
 	}
-	if field_start < 0 { return false }
-	return t.specialized_struct_field_args_match(node, field_start, struct_type_source_id, false)
+	return field_start >= 0 && t.specialized_struct_field_args_match(node, field_start, struct_type_source_id, false)
 }
 
 fn (t &Transformer) comptime_method_call_arg_matches_hidden_veb_ctx(arg_id flat.NodeId, method MethodMeta) bool {
@@ -2578,8 +2577,7 @@ fn (t &Transformer) comptime_method_call_arg_matches_hidden_veb_ctx(arg_id flat.
 		return false
 	}
 	// Method ABI parameters start with the receiver, followed by the inserted ctx.
-	if params.len < 2 { return false }
-	return t.call_arg_matches_abi_type(arg_id, params[1], method.module_name)
+	return params.len >= 2 && t.call_arg_matches_abi_type(arg_id, params[1], method.module_name)
 }
 
 fn (t &Transformer) comptime_method_min_required_arg_count(method MethodMeta) int {
@@ -4784,8 +4782,9 @@ fn (t &Transformer) struct_field_decl_metas_in_module(base_type_id u32, decl_mod
 			cur_mod = node.value
 			continue
 		}
-		if node.kind != .struct_decl || node.generic_params().len == 0 { continue }
-		if decl_module != '' && cur_mod != decl_module { continue }
+		if node.kind != .struct_decl || node.generic_params().len == 0 || (decl_module != '' && cur_mod != decl_module) {
+			continue
+		}
 		qualified := if cur_mod.len > 0 {
 			qualified_type(flat.source_type_id(cur_mod), node.source_value_id())
 		} else {
@@ -5347,10 +5346,8 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 					return t.clone_field_subst_scoped(t.a.child(&node, branch_idx), var_name, fm, inner_vars)
 				}
 			}
-			if references_var {
-				if !t.comptime_condition_needs_local_value(cond, node) {
-					t.reject_unevaluated_comptime_if(id, node, cond)
-				}
+			if references_var && !t.comptime_condition_needs_local_value(cond, node) {
+				t.reject_unevaluated_comptime_if(id, node, cond)
 			}
 		}
 		return t.clone_field_subst_children_with_value(node, var_name, fm, inner_vars, cond)

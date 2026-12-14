@@ -661,8 +661,9 @@ fn (t &Transformer) fixed_array_storage_arg_borrows(name string, call flat.Node,
 	param_type := types.unalias_type(params[index])
 	copied := param_type is types.ArrayFixed || param_type is types.Struct
 		|| escape_type_is_scalar_value(param_type)
-	if !explicit_address && !arg.is_mut && copied { return true }
-	if t.fixed_array_call_param_borrows(name, call, index) { return true }
+	if (!explicit_address && !arg.is_mut && copied) || t.fixed_array_call_param_borrows(name, call, index) {
+		return true
+	}
 	dependency := t.fixed_array_call_param_ref(name, call, index) or { return false }
 	dependencies << dependency
 	return true

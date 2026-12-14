@@ -1094,8 +1094,7 @@ fn (t &Transformer) lookup_struct_info(name_id u32) ?StructInfo {
 	// only observed through an interface box. The checker field table deliberately
 	// survives that pruning, so use it as the authoritative fallback for structural
 	// operations such as semantic equality.
-	if info := t.lookup_checker_struct_info(name_comparison_type_id) { return info }
-	return none
+	return t.lookup_checker_struct_info(name_comparison_type_id)
 }
 
 fn (t &Transformer) bare_struct_name_is_local_to_current_module(name_id u32) bool {

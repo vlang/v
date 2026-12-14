@@ -317,8 +317,7 @@ fn (mut t Transformer) try_expand_return_optional_expr(source_return_id flat.Nod
 	if node.children_count != 1 || !t.is_optional_type_name(t.cur_fn_ret_type) { return none }
 	child_id := t.a.child(&node, 0)
 	child := t.node_value(child_id)
-	if child.kind == .none_expr { return none }
-	if !t.return_expr_is_optional_result(child_id) { return none }
+	if child.kind == .none_expr || !t.return_expr_is_optional_result(child_id) { return none }
 	expr_type0_source_id := t.optional_result_expr_type_name(child_id)
 
 	if !t.is_optional_type_name(expr_type0_source_id)
@@ -1012,8 +1011,9 @@ fn (mut t Transformer) try_expand_return_if(source_return_id flat.NodeId, node f
 	if node.children_count == 0 { return none }
 	val_id := t.a.child(&node, 0)
 	val_node := t.checked_node(val_id) or { return none }
-	if val_node.kind != .if_expr || val_node.children_count < 3 { return none }
-	if t.return_if_chain_needs_wrapper_recovery(val_id) { return none }
+	if val_node.kind != .if_expr || val_node.children_count < 3 || t.return_if_chain_needs_wrapper_recovery(val_id) {
+		return none
+	}
 	mut extra_return_vals := []flat.NodeId{}
 	for i in 1 .. node.children_count {
 		extra_return_vals << t.a.child(&node, i)

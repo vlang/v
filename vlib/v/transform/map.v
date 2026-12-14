@@ -196,8 +196,9 @@ fn (t &Transformer) dynamic_array_init_requires_deferral(id flat.NodeId, node fl
 fn (t &Transformer) fixed_array_empty_init_requires_deferral(elem_type_id u32) bool {
 	clean_type_source_id := t.normalize_type_alias(elem_type_id)
 
-	if t.is_fixed_array_type(clean_type_source_id) { return true }
-	if t.sum_default_may_expand(clean_type_source_id) { return true }
+	if t.is_fixed_array_type(clean_type_source_id) || t.sum_default_may_expand(clean_type_source_id) {
+		return true
+	}
 	if isnil(t.tc) { return false }
 	// Struct defaults can recursively synthesize collection literals that are not
 	// represented by children of the external initializer.
@@ -233,8 +234,7 @@ fn (mut t Transformer) external_map_tree_expansion_estimate(root flat.NodeId, lo
 	mut pending := [root]
 	for pending.len > 0 {
 		id := pending.pop()
-		if !t.valid_node_id(id) { continue }
-		if int(id) >= lo && int(id) < hi { continue }
+		if !t.valid_node_id(id) || (int(id) >= lo && int(id) < hi) { continue }
 		node := t.node_value(id)
 		if node.kind in [.struct_init, .assoc] {
 			estimate += deferred_map_expansion_threshold + 1
@@ -1033,8 +1033,7 @@ fn (mut t Transformer) channel_receive_if_guard_zero_value_expansion_estimate(no
 fn (mut t Transformer) multi_return_if_zero_value_expansion_estimate(id flat.NodeId, node flat.Node) int {
 	if node.kind != .if_expr { return 0 }
 	lhs_ids := t.multi_return_decl_lhs_ids(id)
-	if lhs_ids.len == 0 { return 0 }
-	if !t.if_expr_has_tuple_tail_values(id, lhs_ids.len) { return 0 }
+	if lhs_ids.len == 0 || !t.if_expr_has_tuple_tail_values(id, lhs_ids.len) { return 0 }
 	value_types := t.promoted_multi_if_value_types(id, node, lhs_ids.len)
 	mut estimate := 0
 	for value_type in value_types {
@@ -1771,8 +1770,7 @@ fn (mut t Transformer) make_map_lookup(map_expr flat.NodeId, base_type_id u32, k
 fn (t &Transformer) fixed_array_type_contains_map(typ_id u32) bool {
 	clean := t.trimmed_type_id(t.normalize_type_alias(typ_id))
 	if is_map_type(clean) { return true }
-	if !t.is_fixed_array_type(clean) { return false }
-	return t.fixed_array_type_contains_map(fixed_array_elem_type(clean))
+	return t.is_fixed_array_type(clean) && t.fixed_array_type_contains_map(fixed_array_elem_type(clean))
 }
 
 // make_map_get_check_expr builds make map get check expr data for transform.
@@ -1942,8 +1940,7 @@ fn (mut t Transformer) map_index_inner_map_slot(id flat.NodeId) ?flat.NodeId {
 fn (t &Transformer) const_expr_for_ident(id flat.NodeId) ?flat.NodeId {
 	if int(id) < 0 || isnil(t.tc) { return none }
 	node := t.node_value(id)
-	if node.kind != .ident || node.value.len == 0 { return none }
-	if (t.var_type(node.value)) != 0 { return none }
+	if node.kind != .ident || node.value.len == 0 || (t.var_type(node.value)) != 0 { return none }
 	if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
 		qname := '${t.cur_module}.${node.value}'
 		if expr_id := t.tc.const_exprs[qname] { return expr_id }

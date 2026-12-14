@@ -177,10 +177,7 @@ fn (t &Transformer) expr_or_selector_base_has_smartcast(id flat.NodeId) bool {
 	if !t.valid_node_id(id) { return false }
 	if t.expr_has_smartcast(id) { return true }
 	node := t.node_value(id)
-	if node.kind == .selector && node.children_count > 0 {
-		return t.expr_or_selector_base_has_smartcast(t.a.child(&node, 0))
-	}
-	return false
+	return node.kind == .selector && node.children_count > 0 && t.expr_or_selector_base_has_smartcast(t.a.child(&node, 0))
 }
 
 // transform_infix_array_ops transforms transform infix array ops data for transform.
@@ -625,8 +622,7 @@ fn (t &Transformer) transformed_map_equality_operand_needs_deref(id flat.NodeId,
 	if !original_type_shape.has(.pointer) { return false }
 	typ_source_id := t.node_type(id)
 	typ_shape := flat.source_type_shape(typ_source_id)
-	if typ_source_id == 0 { return true }
-	return typ_shape.has(.pointer) && is_map_type(t.clean_map_type(typ_source_id))
+	return typ_source_id == 0 || (typ_shape.has(.pointer) && is_map_type(t.clean_map_type(typ_source_id)))
 }
 
 fn (mut t Transformer) map_comparison_expr_type(id flat.NodeId) u32 {
@@ -679,8 +675,7 @@ fn (t &Transformer) expr_is_plain_lvalue(id flat.NodeId) bool {
 			return node.value.len > 0
 		}
 		.selector {
-			if node.children_count == 0 { return false }
-			return t.expr_is_plain_lvalue(t.a.child(&node, 0))
+			return node.children_count != 0 && t.expr_is_plain_lvalue(t.a.child(&node, 0))
 		}
 		else {
 			return false
@@ -1268,8 +1263,7 @@ fn (t &Transformer) infix_operand_is_pointer(id flat.NodeId) bool {
 }
 
 fn (t &Transformer) infix_operand_is_language_pointer(id flat.NodeId) bool {
-	if !t.valid_node_id(id) { return false }
-	return !t.infix_pointer_has_value_semantics(id) && t.infix_operand_is_pointer(id)
+	return t.valid_node_id(id) && !t.infix_pointer_has_value_semantics(id) && t.infix_operand_is_pointer(id)
 }
 
 fn (t &Transformer) infix_pointer_has_value_semantics(id flat.NodeId) bool {
@@ -1798,8 +1792,7 @@ fn (t &Transformer) generic_struct_params_for_base_id(base u32) ?[]string {
 
 fn (t &Transformer) is_known_operator_fn_name(name string, require_used bool) bool {
 	if !t.is_known_fn_name(name) { return false }
-	if !require_used || !t.has_any_used_fns() { return true }
-	return t.used_fn_contains_name(name) || t.used_fn_contains_name(c_name(name))
+	return !require_used || !t.has_any_used_fns() || t.used_fn_contains_name(name) || t.used_fn_contains_name(c_name(name))
 }
 
 // has_struct_operator_fn reports whether has struct operator fn applies in transform.
@@ -2034,10 +2027,7 @@ fn (t &Transformer) expr_is_bare_nil(id flat.NodeId) bool {
 	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
 		return t.expr_is_bare_nil(t.a.child(&node, 0))
 	}
-	if node.kind == .block && node.children_count > 0 {
-		return t.expr_is_bare_nil(t.a.child(&node, node.children_count - 1))
-	}
-	return false
+	return node.kind == .block && node.children_count > 0 && t.expr_is_bare_nil(t.a.child(&node, node.children_count - 1))
 }
 
 // transform_infix_optional_none_ops supports transform_infix_optional_none_ops handling.
@@ -2163,8 +2153,7 @@ fn (t &Transformer) nil_operand_carries_statements(id flat.NodeId) bool {
 		return t.nil_operand_carries_statements(t.a.child(&node, 0))
 	}
 	if node.kind != .block || node.children_count == 0 { return false }
-	if node.children_count > 1 { return true }
-	return t.nil_operand_carries_statements(t.a.child(&node, 0))
+	return node.children_count > 1 || t.nil_operand_carries_statements(t.a.child(&node, 0))
 }
 
 // lower_discarded_nil_operand_effects evaluates the statements that a `nil` operand carries
@@ -2389,8 +2378,8 @@ fn (t &Transformer) struct_lookup_name(type_name_id u32) u32 {
 	if info := t.structs[type_name] {
 		if info.module.len == 0 || info.module == t.cur_module { return type_name_id }
 	}
-	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] {
-		if qualified in t.structs { return qualified }
+	if t.cur_module.len > 0 && t.cur_module !in ['main', 'builtin'] && qualified in t.structs {
+		return qualified
 	}
 	return t.checker_struct_lookup_name(type_name_id)
 }
@@ -3624,15 +3613,15 @@ fn (t &Transformer) map_value_needs_element_eq(value_type_id u32) bool {
 	// Float equality is semantic: +0.0 and -0.0 compare equal even though their
 	// representations differ, so the raw map equality helper cannot compare them.
 	if clean_comparison_type_id_6 in [flat.source_type_f32, flat.source_type_f64] { return true }
-	if t.is_fixed_array_type(clean_source_id) { return true }
-	return t.type_needs_semantic_eq(clean_source_id)
+	return t.is_fixed_array_type(clean_source_id) || t.type_needs_semantic_eq(clean_source_id)
 }
 
 fn (t &Transformer) type_needs_semantic_eq(typ_id u32) bool {
 	if t.membership_type_is_pointer(typ_id) { return false }
 	clean_source_id := t.membership_container_type(typ_id)
-	if clean_source_id == flat.source_type_string { return true }
-	if is_map_type(t.clean_map_type(clean_source_id)) { return true }
+	if clean_source_id == flat.source_type_string || is_map_type(t.clean_map_type(clean_source_id)) {
+		return true
+	}
 	if is_array_type(clean_source_id) {
 		// A dynamic array is a descriptor that points at its elements. Comparing the
 		// descriptor bytes only compares storage addresses, even when its elements
@@ -3643,10 +3632,10 @@ fn (t &Transformer) type_needs_semantic_eq(typ_id u32) bool {
 		elem_type := fixed_array_elem_type(clean_source_id)
 		return elem_type != 0 && t.type_needs_semantic_eq(elem_type)
 	}
-	if t.is_optional_type_name(clean_source_id) { return true }
-	if t.is_interface_type(clean_source_id) { return true }
-	if t.struct_lookup_name(clean_source_id) != 0 { return true }
-	return t.is_sum_type_name(clean_source_id)
+	if t.is_optional_type_name(clean_source_id) || t.is_interface_type(clean_source_id) {
+		return true
+	}
+	return t.struct_lookup_name(clean_source_id) != 0 || t.is_sum_type_name(clean_source_id)
 }
 
 fn (mut t Transformer) make_array_elementwise_eq_call(lhs flat.NodeId, rhs flat.NodeId, elem_type_id u32, lhs_type_id u32, rhs_type_id u32, src flat.Node) flat.NodeId {
@@ -4676,9 +4665,7 @@ pub fn (mut t Transformer) make_sizeof_type(type_name_id u32) flat.NodeId {
 @[inline]
 fn (t &Transformer) is_fixed_array_type(s_id u32) bool {
 	query := flat.source_type_query(s_id)
-	if query.has(.fixed_array_prefix) { return true }
-	if !query.has(.fixed_array_postfix) { return false }
-	return t.is_postfix_fixed_array_type(s_id)
+	return query.has(.fixed_array_prefix) || (query.has(.fixed_array_postfix) && t.is_postfix_fixed_array_type(s_id))
 }
 
 fn (t &Transformer) is_postfix_fixed_array_type(type_id u32) bool {

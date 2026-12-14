@@ -1347,8 +1347,7 @@ fn (t &Transformer) sql_transform_type_is_struct(field_type_id u32) bool {
 		flat.source_type_string, flat.source_type_rune, sql_time_type] {
 		return false
 	}
-	if is_array_type(clean) { return false }
-	return clean != 0 && clean in t.tc.structs
+	return !is_array_type(clean) && clean != 0 && clean in t.tc.structs
 }
 
 fn (t &Transformer) sql_relation_struct_base_type(field_type_id u32) ?u32 {
@@ -3350,10 +3349,7 @@ fn (t &Transformer) sql_insert_value_is_array_of_table(value_name string, table_
 
 fn (t &Transformer) sql_table_type_names_match(actual u32, expected u32) bool {
 	if actual == expected { return true }
-	if t.cur_module in ['', 'main'] {
-		return type_text_without_main_locks(actual) == type_text_without_main_locks(expected)
-	}
-	return false
+	return t.cur_module in ['', 'main'] && type_text_without_main_locks(actual) == type_text_without_main_locks(expected)
 }
 
 fn (t &Transformer) sql_bulk_update_info(table_name u32, sets []SqlTransformSet, where SqlTransformWhere) (bool, string) {
@@ -3478,8 +3474,7 @@ fn sql_token_is_value(token string) bool {
 fn sql_token_is_int_literal(token string) bool {
 	if token == '' { return false }
 	start := if token.len > 1 && token[0] in [`-`, `+`] { 1 } else { 0 }
-	if start >= token.len { return false }
-	return token[start..].bytes().all(it >= `0` && it <= `9`)
+	return !(start >= token.len) && token[start..].bytes().all(it >= `0` && it <= `9`)
 }
 
 fn sql_token_is_float_literal(token string) bool {

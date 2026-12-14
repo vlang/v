@@ -303,8 +303,7 @@ fn (mut t Transformer) rewrite_continue_to_for_post_label_in_children(id flat.No
 		}
 		children << new_child
 	}
-	if !changed { return id }
-	if t.rewrite_children_in_place(id, children) { return id }
+	if !changed || t.rewrite_children_in_place(id, children) { return id }
 	start := t.a.children.len
 	t.a.children << children
 	return t.a.add_node(flat.Node{
@@ -1533,8 +1532,7 @@ fn (t &Transformer) for_in_container_is_shared_array_pointer(for_id flat.NodeId,
 	if container.kind != .ident || container.value.len == 0 { return false }
 	raw_type_source_id := t.raw_var_type(container.value)
 	typ := if raw_type_source_id != 0 { raw_type_source_id } else { t.var_type(container.value) }
-	if has_shape(t.trimmed_type_id(typ), .shared_type) { return true }
-	return t.local_decl_is_shared_before(container.value, for_id)
+	return has_shape(t.trimmed_type_id(typ), .shared_type) || t.local_decl_is_shared_before(container.value, for_id)
 }
 
 // make_for_stmt builds make for stmt data for transform.
@@ -1694,8 +1692,7 @@ fn for_iter_optional_payload_type(iter_type_id u32) ?u32 {
 fn (mut t Transformer) detect_for_in_global_fixed_array_type(id flat.NodeId) ?u32 {
 	if int(id) < 0 { return none }
 	node := t.node_value(id)
-	if node.kind != .ident || node.value.len == 0 { return none }
-	if (t.var_type(node.value)) != 0 { return none }
+	if node.kind != .ident || node.value.len == 0 || (t.var_type(node.value)) != 0 { return none }
 	if fixed_storage_type_source_id := t.const_array_literal_storage_type_name_for_expr(id) {
 		return fixed_storage_type_source_id
 	}

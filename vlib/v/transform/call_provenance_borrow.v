@@ -430,8 +430,7 @@ fn (t &Transformer) call_provenance_known_borrow(id flat.NodeId, call flat.Node)
 // Effects happen even when a later pure scalar call discards the inner call's
 // provenance. Preserve unproven argument sources when the call is evaluated.
 fn (mut t Transformer) mark_call_provenance_argument_escapes(id flat.NodeId, call flat.Node, amp_sources map[string][]string, ptr_aliases map[string]string, reference_backing_sources map[string][]string) {
-	if !t.preserve_call_provenance { return }
-	if t.call_provenance_known_borrow(id, call) { return }
+	if !t.preserve_call_provenance || t.call_provenance_known_borrow(id, call) { return }
 	summary := t.scalar_result_call_summary(id) or { []bool{} }
 	name := t.call_name_for_node(id, call)
 	mut param_types := t.call_param_types_for_node(name, call)

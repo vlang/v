@@ -898,8 +898,7 @@ fn node_has_any_scoped_text(node &flat.Node, scopes []voidptr, lo uint, hi uint,
 fn text_pointer_in_scopes(ptr voidptr, scopes []voidptr, lo uint, hi uint, mut gap ScopedTextInterval) bool {
 	addr := uint(ptr)
 	if addr < lo || addr >= hi { return false }
-	if addr >= gap.lo && addr < gap.hi { return false }
-	return scan_text_pointer(ptr, scopes, mut gap)
+	return !(addr >= gap.lo && addr < gap.hi) && scan_text_pointer(ptr, scopes, mut gap)
 }
 
 // Adjacent nodes often borrow text from the same source buffer. Intersect the
@@ -1838,8 +1837,7 @@ fn (mut t Transformer) run_parallel_monomorphize_specs(specs []PendingGenericFnS
 }
 
 fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGenericFnSpec, struct_decls map[u32]GenericStructDecl, sum_decls map[u32]GenericSumDecl, mut emitted GenericFnSpecBoolMap, mut generated []string, allow_direct bool) bool {
-	if specs.len == 0 { return false }
-	if allow_direct && t.emits_directly(specs) { return false }
+	if specs.len == 0 || (allow_direct && t.emits_directly(specs)) { return false }
 	if isnil(t.a.worker_pool) {
 		worker_count := runtime.nr_jobs() - 1
 		if worker_count <= 0 { return false }

@@ -930,8 +930,9 @@ fn (t &Transformer) scalar_select_type(node flat.Node, result_type_id u32) ?u32 
 		stmt_id := t.a.child(&branch, 0)
 		if int(stmt_id) < 0 { return none }
 		stmt := t.node_value(stmt_id)
-		if stmt.kind != .expr_stmt || stmt.children_count != 1 { return none }
-		if !t.is_plain_select_expr(t.a.child(&stmt, 0), 0) { return none }
+		if stmt.kind != .expr_stmt || stmt.children_count != 1 || !t.is_plain_select_expr(t.a.child(&stmt, 0), 0) {
+			return none
+		}
 	}
 	return select_type
 }
@@ -1209,8 +1210,7 @@ fn (t &Transformer) if_expr_branch_type_overrides(branch_typ_id u32, stale_typ_i
 	if stale_shape.has(.array_type) || t.is_fixed_array_type(stale_typ_id) {
 		return !branch_shape.has(.array_type) && !t.is_fixed_array_type(branch_typ_id)
 	}
-	if stale_shape.has(.map_type) { return !branch_shape.has(.map_type) }
-	return false
+	return stale_shape.has(.map_type) && !branch_shape.has(.map_type)
 }
 
 // if_expr_branch_result_type supports if expr branch result type handling for Transformer.
@@ -1947,8 +1947,7 @@ fn (t &Transformer) single_expr_stmt_child(id flat.NodeId) ?flat.NodeId {
 fn (t &Transformer) if_value_branch_tail_has_no_value(id flat.NodeId) bool {
 	if int(id) < 0 { return false }
 	node := t.node_value(id)
-	if node.kind == .call && t.is_noreturn_call(id) { return true }
-	return t.node_type(id) == flat.source_type_void
+	return (node.kind == .call && t.is_noreturn_call(id)) || t.node_type(id) == flat.source_type_void
 }
 
 // transform_if_branch_value transforms transform if branch value data for transform.
@@ -1967,8 +1966,7 @@ fn (mut t Transformer) transform_is_condition(cond_id flat.NodeId) flat.NodeId {
 	cond := t.node_value(cond_id)
 	if cond.kind != .is_expr { return cond_id }
 	// is_expr: child[0] is the expression being checked, value is the type name.
-	if cond.children_count < 1 { return cond_id }
-	if cond.source_value_id() == 0 { return cond_id }
+	if cond.children_count < 1 || cond.source_value_id() == 0 { return cond_id }
 	return t.transform_is_expr(cond_id, cond)
 }
 

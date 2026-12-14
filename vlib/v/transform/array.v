@@ -108,8 +108,7 @@ fn (t &Transformer) ownership_array_repeat_call_expands(node flat.Node) bool {
 	base_type := t.normalize_type_alias(t.trim_all_pointer_type(t.node_type(t.a.child(fn_node, 0))))
 	if !is_array_type(base_type) { return false }
 	elem := t.tc.parse_type(raw_base(base_type))
-	if !t.tc.ownership_type_requires_destruction(elem) { return false }
-	return t.tc.ownership_default_clone_missing_method(elem) == none
+	return t.tc.ownership_type_requires_destruction(elem) && t.tc.ownership_default_clone_missing_method(elem) == none
 }
 
 fn (t &Transformer) interface_array_literal_repeat_can_expand(base_id flat.NodeId, count_id flat.NodeId, base_type_id u32) bool {
@@ -1004,8 +1003,7 @@ fn (t &Transformer) array_literal_local_struct_elem_name(node flat.Node) ?u32 {
 
 fn (t &Transformer) array_literal_qualified_alias_name(name_id u32) u32 {
 	clean := t.trimmed_type_id(name_id)
-	if clean == 0 || isnil(t.tc) { return clean }
-	if t.tc.type_aliases.contains(clean) { return clean }
+	if clean == 0 || isnil(t.tc) || t.tc.type_aliases.contains(clean) { return clean }
 	if !is_dotted_type(clean) && t.cur_module.len > 0 && t.cur_module != 'main'
 		&& t.cur_module != 'builtin' {
 		qname := qualified_type(flat.source_type_id(t.cur_module), clean)
@@ -1052,8 +1050,7 @@ fn (t &Transformer) array_literal_alias_type(node flat.Node) ?u32 {
 	if alias_name == 0 {
 		alias_name = t.array_literal_alias_expr_name(first)
 	}
-	if alias_name == 0 { return none }
-	if !t.generic_arg_is_alias_name_id(alias_name, t.cur_module) { return none }
+	if alias_name == 0 || !t.generic_arg_is_alias_name_id(alias_name, t.cur_module) { return none }
 	return array_of(t.array_literal_qualified_alias_name(alias_name))
 }
 
@@ -2855,8 +2852,9 @@ fn (t &Transformer) array_rhs_is_push_many(lhs_id flat.NodeId, rhs_id flat.NodeI
 }
 
 fn (t &Transformer) array_append_rhs_is_sum_variant_value(rhs_id flat.NodeId, rhs_type_id u32, elem_type_id u32) bool {
-	if !t.is_sum_type_name(elem_type_id) { return false }
-	if t.array_append_rhs_builtin_map_elem_matches(rhs_id, elem_type_id) { return false }
+	if !t.is_sum_type_name(elem_type_id) || t.array_append_rhs_builtin_map_elem_matches(rhs_id, elem_type_id) {
+		return false
+	}
 	if t.array_append_literal_is_sum_array_variant(rhs_id, elem_type_id) { return true }
 	candidate_source_id := t.array_append_rhs_variant_candidate(rhs_id, rhs_type_id)
 
@@ -2962,8 +2960,7 @@ fn (t &Transformer) array_append_literal_should_push_many(rhs_id flat.NodeId, el
 	if !elem_type_shape_2.has(.array_type) && !t.is_fixed_array_type(elem_type_id) { return true }
 	// With an array-shaped destination element, an empty literal is the single empty
 	// element (`mut a := [][]int{}; a << []`), not a zero-element spread.
-	if node.children_count == 0 { return false }
-	return t.array_append_literal_children_match_elem(rhs_id, elem_type_id)
+	return node.children_count != 0 && t.array_append_literal_children_match_elem(rhs_id, elem_type_id)
 }
 
 fn (t &Transformer) array_append_rhs_is_sum_array_variant(rhs_type_id u32, elem_type_id u32) bool {
@@ -3117,12 +3114,10 @@ fn (t &Transformer) array_append_elem_types_match(rhs_elem_type_id u32, lhs_elem
 	}
 	if isnil(t.tc) { return false }
 	lhs_iface_source_id := t.resolve_interface_type_name(lhs_clean_source_id)
-	if lhs_iface_source_id != 0 {
-		if t.array_append_interface_has_requirements(lhs_iface_source_id) {
-			rhs_concrete_id := t.trim_pointer_type(rhs_clean_source_id)
-			if t.tc.named_type_implements_interface(rhs_concrete_id, lhs_iface_source_id) {
-				return true
-			}
+	if lhs_iface_source_id != 0 && t.array_append_interface_has_requirements(lhs_iface_source_id) {
+		rhs_concrete_id := t.trim_pointer_type(rhs_clean_source_id)
+		if t.tc.named_type_implements_interface(rhs_concrete_id, lhs_iface_source_id) {
+			return true
 		}
 	}
 	return t.array_append_elem_c_type(rhs_clean_source_id) == t.array_append_elem_c_type(lhs_clean_source_id)
@@ -3207,8 +3202,7 @@ fn (t &Transformer) array_get_base_is_fixed_array(base flat.NodeId) bool {
 	if is_pointer_type(base_type) {
 		base_type = t.trimmed_type_id(t.trim_pointer_type(base_type))
 	}
-	if t.is_fixed_array_type(base_type) { return true }
-	return false
+	return t.is_fixed_array_type(base_type)
 }
 
 fn (mut t Transformer) array_get_runtime_base(base flat.NodeId) flat.NodeId {
@@ -5344,10 +5338,7 @@ fn (mut t Transformer) array_map_expr_side_effect_retains_element_address_in_sco
 				return true
 			}
 		}
-		if continues {
-			return t.array_map_deferred_side_effect_retains_element_address(deferred, elem_name, mut scoped)
-		}
-		return false
+		return continues && t.array_map_deferred_side_effect_retains_element_address(deferred, elem_name, mut scoped)
 	}
 	if node.kind == .comptime_if {
 		if take_then := t.comptime_type_condition_value(node.value) {
@@ -6460,8 +6451,13 @@ fn (t &Transformer) is_array_transform_call(id flat.NodeId) bool {
 	node := t.node_value(id)
 	if node.kind != .call || node.children_count == 0 { return false }
 	fn_node := t.child_value(&node, 0)
-	if fn_node.kind != .selector || fn_node.children_count == 0 { return false }
-	if fn_node.value !in ['filter', 'map', 'sorted'] { return false }
+	if fn_node.kind != .selector || fn_node.children_count == 0 || fn_node.value !in [
+		'filter',
+		'map',
+		'sorted',
+	] {
+		return false
+	}
 	base_type_shape_4 := flat.source_type_shape(t.normalized_node_type(t.a.child(&fn_node, 0)))
 	return base_type_shape_4.has(.array_type)
 }
@@ -6725,8 +6721,9 @@ fn (t &Transformer) is_pure_byte_predicate(id flat.NodeId, elem_name string) boo
 fn (mut t Transformer) lower_array_sort_call(node flat.Node, fn_node flat.Node, base_type_id u32) ?flat.NodeId {
 	clean_base_type_id := transform_unshared_receiver_type(base_type_id)
 	clean_shape := flat.source_type_shape(clean_base_type_id)
-	if !clean_shape.has(.array_type) && !clean_shape.has(.pointer_array) { return none }
-	if node.children_count > 2 { return none }
+	if (!clean_shape.has(.array_type) && !clean_shape.has(.pointer_array)) || node.children_count > 2 {
+		return none
+	}
 	base_id := t.a.child(&fn_node, 0)
 	base := t.transform_lvalue(base_id)
 	clean_type := t.trim_pointer_type(clean_base_type_id)
