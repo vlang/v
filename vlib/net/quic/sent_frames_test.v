@@ -19,18 +19,18 @@ fn sent_frames_test_frame(text string) &SentFrame {
 }
 
 fn (mut s SentFrames) record_test_frame(pn u64, frame &SentFrame) {
-	frames := [frame]!
-	s.record(pn, frames[..])
+	frames := [frame]
+	s.record(pn, frames)
 }
 
 fn (mut s SentFrames) lose_test_packet(pn u64) {
-	lost := [sent_frames_test_info(pn)]!
-	s.on_lost(lost[..])
+	lost := [sent_frames_test_info(pn)]
+	s.on_lost(lost)
 }
 
 fn (mut s SentFrames) ack_test_packet(pn u64) {
-	acked := [sent_frames_test_info(pn)]!
-	s.on_acked(acked[..])
+	acked := [sent_frames_test_info(pn)]
+	s.on_acked(acked)
 }
 
 // Every lost packet of a list gives back every frame it carried, once.
