@@ -1818,13 +1818,6 @@ fn cid_test_new_connection_id(seq u64, retire_prior_to u64, cid []u8, token []u8
 	return b
 }
 
-const cid_test_first_two_frames = conn_test_concat_bytes(cid_test_new_connection_id(1, 0, [
-	u8(1),
-	1,
-	1,
-	1,
-], cid_test_token(3)),
-	cid_test_new_connection_id(2, 0, [u8(2), 2, 2, 2], cid_test_token(4)))
 const cid_test_path_challenge = [u8(0x1a), 1, 2, 3, 4, 5, 6, 7, 8]
 const cid_test_original_id = [u8(5), 5, 5, 5]
 const cid_test_original_frame = cid_test_new_connection_id(1, 0, cid_test_original_id, cid_test_token(5))
@@ -1912,25 +1905,6 @@ fn test_retire_prior_to_switches_dcid_and_retires_late_ids() {
 	closed := c.poll(reset, now)!
 	assert closed.events.any(it.kind == .connection_closed), 'stateless reset with the new token was not recognized'
 	assert c.state == .draining
-}
-
-// The limit is the one this endpoint advertised, not the default of 2: with 4
-// advertised, four active connection IDs are fine and a fifth is not.
-fn test_new_connection_id_honours_advertised_limit_above_default() {
-	mut own := generous_transport_params()
-	own.active_connection_id_limit = 4
-	mut c, _, now := drive_to_established(own, generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	third := cid_test_new_connection_id(3, 0, []u8{len: 4, init: 3}, cid_test_token(5))
-	payload := conn_test_concat_bytes(cid_test_first_two_frames, third)
-	r1 := cid_test_send(mut c, payload, now)!
-	assert cid_test_close_code(r1) == none, 'four active connection IDs are within a limit of 4'
-	assert c.peer_cids.len == 4
-	r2 := cid_test_send(mut c, cid_test_new_connection_id(4, 0, []u8{len: 4, init: 4},
-		cid_test_token(6)), now)!
-	assert cid_test_close_code(r2)? == 0x09
 }
 
 // The same sequence number naming a different connection ID is a
@@ -2095,7 +2069,7 @@ fn test_preferred_address_cid_counts_toward_limit() {
 
 // RFC 9000 §19.15: Retire Prior To above 1 retires the preferred_address
 // connection ID (sequence 1) too.
-fn test_retire_prior_to_retires_preferred_address_cid() {
+fn test_preferred_address_retirement_and_advertised_cid_limit() {
 	peer := cid_test_params_with_preferred_address([u8(0xbb), 0xbb, 0xbb, 0xbb], cid_test_token(0x12))
 	mut own := generous_transport_params()
 	own.active_connection_id_limit = 4
@@ -2109,13 +2083,24 @@ fn test_retire_prior_to_retires_preferred_address_cid() {
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == next
 	retire_test_check(c, result.outgoing, [u64(0), 1], 0)!
-	// A later NEW_CONNECTION_ID must not bring the retired preferred_address
-	// connection ID back: the seeding runs once.
-	later_cid := []u8{len: 4, init: 4}
-	later := cid_test_send(mut c, cid_test_new_connection_id(3, 2, later_cid, cid_test_token(0x14)),
-		now)!
+	assert c.peer_cids.len == 1
+
+	// Fill the advertised limit of four in one packet. Only sequence 2 is
+	// still active, and the preferred address must not be seeded again.
+	mut payload := []u8{}
+	for seq in 3 .. 6 {
+		payload << cid_test_new_connection_id(u64(seq), 2, []u8{len: 4, init: u8(seq + 1)},
+			cid_test_token(u8(0x11 + seq)))
+	}
+	later := cid_test_send(mut c, payload, now)!
 	assert cid_test_close_code(later) == none, later.events.str()
 	assert 1 !in c.peer_cids, 'the retired preferred_address connection ID came back'
+	assert c.peer_cids.len == 4
+
+	// A fifth active ID exceeds the limit.
+	over := cid_test_send(mut c, cid_test_new_connection_id(6, 2, []u8{len: 4, init: 7},
+		cid_test_token(0x17)), now)!
+	assert cid_test_close_code(over)? == 0x09
 }
 
 // RFC 9000 §19.15: with the active set full, an increased Retire Prior To
