@@ -128,6 +128,7 @@ Standard string methods, numeric parsers, UTF-8 validation, path inspection and 
 and string-builder writes borrow string arguments that cannot escape through the return value.
 They also borrow when the compiler loads their declarations from the module cache.
 Signed numeric parsing preserves the caller's string while removing a leading sign.
+MD5, SHA-1, SHA-224/256, Adler-32, CRC-32/64 and FNV/FNV-1a sum functions borrow their input bytes.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
