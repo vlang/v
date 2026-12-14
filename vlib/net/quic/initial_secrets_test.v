@@ -16,6 +16,9 @@ const rfc9001_server_quic_key = 'cf3a5331653c364c88f0f379b6067e37'
 const rfc9001_server_quic_iv = '0ac1493ca1905853b0bba03e'
 const rfc9001_server_quic_hp = 'c206b8d9b9f0f37644430b490eeaa314'
 
+const hkdf_test_secret = []u8{len: 32}
+const hkdf_empty_context = []u8{}
+
 fn test_derive_initial_secrets_matches_rfc9001_vector() {
 	secrets := derive_initial_secrets(rfc9001_client_dcid)!
 	assert secrets.client == hex.decode(rfc9001_client_initial_secret)!
@@ -33,16 +36,16 @@ fn test_derive_initial_secrets_matches_rfc9001_vector() {
 fn test_hkdf_expand_label_chained_derivation_matches_rfc9001_vector() {
 	secrets := derive_initial_secrets(rfc9001_client_dcid)!
 
-	client_key := hkdf_expand_label(secrets.client, 'quic key', []u8{}, 16)!
-	client_iv := hkdf_expand_label(secrets.client, 'quic iv', []u8{}, 12)!
-	client_hp := hkdf_expand_label(secrets.client, 'quic hp', []u8{}, 16)!
+	client_key := hkdf_expand_label(secrets.client, 'quic key', hkdf_empty_context, 16)!
+	client_iv := hkdf_expand_label(secrets.client, 'quic iv', hkdf_empty_context, 12)!
+	client_hp := hkdf_expand_label(secrets.client, 'quic hp', hkdf_empty_context, 16)!
 	assert client_key == hex.decode(rfc9001_client_quic_key)!
 	assert client_iv == hex.decode(rfc9001_client_quic_iv)!
 	assert client_hp == hex.decode(rfc9001_client_quic_hp)!
 
-	server_key := hkdf_expand_label(secrets.server, 'quic key', []u8{}, 16)!
-	server_iv := hkdf_expand_label(secrets.server, 'quic iv', []u8{}, 12)!
-	server_hp := hkdf_expand_label(secrets.server, 'quic hp', []u8{}, 16)!
+	server_key := hkdf_expand_label(secrets.server, 'quic key', hkdf_empty_context, 16)!
+	server_iv := hkdf_expand_label(secrets.server, 'quic iv', hkdf_empty_context, 12)!
+	server_hp := hkdf_expand_label(secrets.server, 'quic hp', hkdf_empty_context, 16)!
 	assert server_key == hex.decode(rfc9001_server_quic_key)!
 	assert server_iv == hex.decode(rfc9001_server_quic_iv)!
 	assert server_hp == hex.decode(rfc9001_server_quic_hp)!
@@ -77,7 +80,7 @@ fn test_derive_initial_secrets_client_and_server_secrets_differ() {
 }
 
 fn test_hkdf_expand_label_rejects_negative_length() {
-	hkdf_expand_label([]u8{len: 32}, 'client in', []u8{}, -1) or {
+	hkdf_expand_label(hkdf_test_secret, 'client in', hkdf_empty_context, -1) or {
 		assert err.msg().contains('out of range')
 		return
 	}
@@ -85,7 +88,7 @@ fn test_hkdf_expand_label_rejects_negative_length() {
 }
 
 fn test_hkdf_expand_label_rejects_length_over_u16_max() {
-	hkdf_expand_label([]u8{len: 32}, 'client in', []u8{}, 0x1_0000) or {
+	hkdf_expand_label(hkdf_test_secret, 'client in', hkdf_empty_context, 0x1_0000) or {
 		assert err.msg().contains('out of range')
 		return
 	}
@@ -96,7 +99,7 @@ fn test_hkdf_expand_label_rejects_oversized_label() {
 	// "tls13 " (6 bytes) + a 250-byte label = 256 bytes, over the 255-byte
 	// wire limit for HkdfLabel.label.
 	oversized_label := 'x'.repeat(250)
-	hkdf_expand_label([]u8{len: 32}, oversized_label, []u8{}, 32) or {
+	hkdf_expand_label(hkdf_test_secret, oversized_label, hkdf_empty_context, 32) or {
 		assert err.msg().contains('out of range')
 		return
 	}
@@ -105,7 +108,7 @@ fn test_hkdf_expand_label_rejects_oversized_label() {
 
 fn test_hkdf_expand_label_rejects_oversized_context() {
 	oversized_context := []u8{len: 256}
-	hkdf_expand_label([]u8{len: 32}, 'client in', oversized_context, 32) or {
+	hkdf_expand_label(hkdf_test_secret, 'client in', oversized_context, 32) or {
 		assert err.msg().contains('out of range')
 		return
 	}
@@ -115,6 +118,6 @@ fn test_hkdf_expand_label_rejects_oversized_context() {
 fn test_hkdf_expand_label_accepts_minimum_label_length() {
 	// "tls13 " is exactly 6 bytes; a 1-byte label brings the full label to
 	// the 7-byte wire minimum for HkdfLabel.label<7..255>.
-	out := hkdf_expand_label([]u8{len: 32}, 'x', []u8{}, 32)!
+	out := hkdf_expand_label(hkdf_test_secret, 'x', hkdf_empty_context, 32)!
 	assert out.len == 32
 }
