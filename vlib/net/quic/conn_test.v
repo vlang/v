@@ -2581,7 +2581,7 @@ fn test_acknowledged_frame_is_not_sent_again_in_every_space() {
 		resend_test_ack(mut c, space, pn, pn, now)
 		assert c.sent_frames(space).in_flight.len == 0, '${space}'
 		polled := c.poll(none, now)!
-		assert event_test_frames(mut c, space, polled)! == [], '${space}'
+		assert event_test_frames(mut c, space, polled)!.len == 0, '${space}'
 		assert event_test_probe(mut c, space, now)! == event_test_ping_only, '${space}'
 	}
 }
@@ -2600,7 +2600,7 @@ fn test_frame_lost_by_ack_is_sent_again_once_in_every_space() {
 		assert shown.len == 1, '${space}: ${shown}'
 		assert shown[0] == want, '${space}'
 		again := c.poll(none, now)!
-		assert event_test_frames(mut c, space, again)! == [], '${space}'
+		assert event_test_frames(mut c, space, again)!.len == 0, '${space}'
 	}
 }
 
@@ -2615,7 +2615,7 @@ fn test_frame_lost_by_timer_is_sent_again_in_every_space() {
 		resend_test_pings(mut c, space, 1, now)!
 		resend_test_ack(mut c, space, pn + 1, pn + 1, now + 1000)
 		early := c.poll(none, now + 1000)!
-		assert event_test_frames(mut c, space, early)! == [], '${space}'
+		assert event_test_frames(mut c, space, early)!.len == 0, '${space}'
 		assert c.sent_frames(space).in_flight.len == 1, '${space}: lost before the timer'
 		timed := c.process_timeouts(now + 2 * u64(time.second))!
 		shown := event_test_frames(mut c, space, timed)!
@@ -2642,7 +2642,7 @@ fn test_probe_copy_acknowledged_ends_the_frame_in_every_space() {
 		resend_test_ack(mut c, space, pn + 2, pn + 5, now)
 		assert c.sent_frames(space).in_flight.len == 0, '${space}: not declared lost'
 		polled := c.poll(none, now)!
-		assert event_test_frames(mut c, space, polled)! == [], '${space}'
+		assert event_test_frames(mut c, space, polled)!.len == 0, '${space}'
 	}
 }
 
@@ -2669,8 +2669,8 @@ fn test_key_discard_forgets_the_frame() {
 			assert c.sent_frames(space).in_flight.len == 0, '${space} lost=${lost}'
 			assert c.sent_frames(space).lost.len == 0, '${space} lost=${lost}'
 			polled := c.poll(none, now)!
-			assert event_test_frames(mut c, space, polled)! == [], '${space} lost=${lost}'
-			assert event_test_probe(mut c, space, now)! == [], '${space} lost=${lost}'
+			assert event_test_frames(mut c, space, polled)!.len == 0, '${space} lost=${lost}'
+			assert event_test_probe(mut c, space, now)!.len == 0, '${space} lost=${lost}'
 		}
 	}
 }
@@ -2943,7 +2943,7 @@ fn test_stream_frames_are_sent_again_on_every_event() {
 				'lost by timer' {
 					resend_test_pings(mut c, .application_data, 1, now)!
 					resend_test_ack(mut c, .application_data, pn + 1, pn + 1, now + 1000)
-					assert event_test_frames(mut c, .application_data, c.poll(none, now + 1000)!)! == [], '${kind} ${event}'
+					assert event_test_frames(mut c, .application_data, c.poll(none, now + 1000)!)!.len == 0, '${kind} ${event}'
 					sent = c.process_timeouts(now + 2 * u64(time.second))!
 				}
 				else {
@@ -2963,7 +2963,7 @@ fn test_stream_frames_are_sent_again_on_every_event() {
 			resend_test_pings(mut c, .application_data, 3, now)!
 			resend_test_ack(mut c, .application_data, last, last + 3, now)
 			assert c.sent_frames(.application_data).in_flight.len == 0, '${kind} ${event}'
-			assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [], '${kind} ${event}'
+			assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0, '${kind} ${event}'
 		}
 	}
 }
@@ -3140,7 +3140,7 @@ fn test_local_unidirectional_stream_gets_no_stream_limit() {
 		c.write_stream(id, conn_one_way_message, true)!
 		sent := event_test_frames(mut c, .application_data, c.poll(none, now)!)!
 		assert sent == ['STREAM ${id} 0 one way true'], 'initial ${initial}: ${sent}'
-		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [], 'initial ${initial}'
+		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0, 'initial ${initial}'
 		pn := ack_test_largest_sent_pn(c)
 		assert event_test_probe(mut c, .application_data, now)! == sent, 'initial ${initial}'
 		resend_test_pings(mut c, .application_data, 3, now)!
@@ -3196,7 +3196,7 @@ fn test_queued_write_waits_for_both_windows() {
 			}
 		}
 		c.write_stream(id, data, false)!
-		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [], case
+		assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0, case
 	}
 	// An empty write with FIN is sent: it ends the stream.
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
