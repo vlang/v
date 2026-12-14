@@ -102,17 +102,21 @@ fn (p NormalizePass) run(mut m ssa.Module, mut _ctx PassContext) {
 	verify_ssa(m, 'initial normalization')
 }
 
-// InlinePass inlines small callees, then rebuilds use-lists and the CFG.
+// InlinePass inlines small callees, then rebuilds use-lists.
 struct InlinePass {}
 
 fn (p InlinePass) label() string {
 	return 'inline'
 }
 
-fn (p InlinePass) run(mut m ssa.Module, mut _ctx PassContext) {
+fn (p InlinePass) run(mut m ssa.Module, mut ctx PassContext) {
 	inline_functions(mut m)
 	rebuild_use_lists(mut m)
-	build_cfg(mut m)
+	// Folding reads instruction operands. BranchPass rebuilds the CFG before
+	// the next edge consumer unless the inline checkpoint needs it first.
+	if ctx.opts.verify_each_pass || ctx.opts.strict_verify {
+		build_cfg(mut m)
+	}
 }
 
 // FoldPass folds constants. No checkpoint follows it.

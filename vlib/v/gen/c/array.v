@@ -162,7 +162,7 @@ fn (mut g FlatGen) array_allocation_expr(elem_type &types.Type, length string, c
 	ct := g.value_sizeof_target(elem_type)
 	layout := g.tc.allocation_layout(elem_type)
 	if layout.has(.aligned) {
-		return '__new_array_aligned(${length}, ${capacity}, sizeof(${ct}), __alignof__(${ct}))'
+		return '__new_array_aligned(${length}, ${capacity}, sizeof(${ct}), V_ALIGNOF(${ct}))'
 	}
 	if !layout.has(.scanned) {
 		return '__new_array_noscan(${length}, ${capacity}, sizeof(${ct}))'
@@ -220,7 +220,7 @@ fn (mut g FlatGen) gen_array_literal_value(node flat.Node, elem_type types.Type)
 		g.write(')')
 	}
 	if aligned {
-		g.write(', __alignof__(${sizeof_elem})')
+		g.write(', V_ALIGNOF(${sizeof_elem})')
 	}
 	g.write(')')
 }
@@ -281,6 +281,21 @@ fn (mut g FlatGen) gen_array_equality_literal_arg(names []string, arg_idx int, a
 	if arg_idx !in [0, 1] || node.kind != .array_literal
 		|| !names.any(it in ['__v3_array_eq_raw', '__v3_array_eq_string', '__v3_array_eq_array']) {
 		return false
+	}
+	// The string equality helper only reads data and len during this call.
+	// Borrow the compound literal instead of allocating an unowned array buffer.
+	if g.tc.autofree_mode && '__v3_array_eq_string' in names && g.ccompiler != 'cplusplus'
+		&& node.children_count > 0 {
+		count := node.children_count
+		g.write('((Array){.len = ${count}, .data = (string[${count}]){')
+		for i in 0 .. count {
+			if i > 0 {
+				g.write(', ')
+			}
+			g.gen_expr_with_expected_type(g.a.child(&node, i), types.Type(types.String{}))
+		}
+		g.write('}})')
+		return true
 	}
 	if arr := array_like_type(g.usable_expr_type(arg_id)) {
 		g.gen_array_literal_value(node, arr.elem_type)
@@ -737,7 +752,7 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 		} else {
 			'new_array_from_c_array'
 		}
-		alignment_arg := if aligned { ', __alignof__(${c_elem})' } else { '' }
+		alignment_arg := if aligned { ', V_ALIGNOF(${c_elem})' } else { '' }
 		len_val := g.fixed_array_len_value(fixed)
 		copy_expr := '${allocator}(${len_val}, ${len_val}, sizeof(${c_elem}), &(${data_str})[0]${alignment_arg})'
 		if gated {
@@ -2066,6 +2081,15 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 	return true
 }
 
+// Share the fast path across append sites. Block-local temporaries evaluate
+// the destination and value once, in order, before inspecting the buffer.
+// Since len and cap are signed native ints, len < cap also rules out overflow.
+const scalar_array_push_macro = '#define __v3_internal_symbol_scalar_array_push(T, dst, val) do { ' +
+	'Array* __v3_internal_symbol_a = dst; T __v3_internal_symbol_v = val; ' +
+	'if (__v3_internal_symbol_a->len >= 0 && __v3_internal_symbol_a->len < __v3_internal_symbol_a->cap && !(__v3_internal_symbol_a->flags & ArrayFlags__is_slice)) { ' +
+	'((T*)__v3_internal_symbol_a->data)[__v3_internal_symbol_a->len] = __v3_internal_symbol_v; __v3_internal_symbol_a->len++; ' +
+	'} else { array_push(__v3_internal_symbol_a, &__v3_internal_symbol_v); } } while (0)'
+
 // gen_scalar_array_push_call_stmt handles the scalar append calls produced by
 // transform, leaving growth, slice detachment and invalid lengths to the runtime.
 fn (mut g FlatGen) gen_scalar_array_push_call_stmt(id flat.NodeId, node flat.Node) bool {
@@ -2119,20 +2143,13 @@ fn (mut g FlatGen) gen_scalar_array_push_call_stmt(id flat.NodeId, node flat.Nod
 	if !array_elem_can_use_scalar_store(g.usable_expr_type(scalar_id)) {
 		return false
 	}
-	tmp := g.tmp_count
-	g.tmp_count++
-	array_tmp := '__v3_internal_symbol_scalar_push_base_${tmp}'
-	value_tmp := '__v3_internal_symbol_scalar_push_value_${tmp}'
-	c_elem := g.value_c_type(arr.elem_type)
-	g.write('{ Array* ${array_tmp} = ')
+	// Parenthesize both arguments so commas in compound literals stay inside
+	// the argument when the C preprocessor expands the macro.
+	g.write('__v3_internal_symbol_scalar_array_push(${g.value_c_type(arr.elem_type)}, (')
 	g.gen_expr(array_id)
-	g.write('; ${c_elem} ${value_tmp} = ')
+	g.write('), (')
 	g.gen_expr_with_expected_type(scalar_id, arr.elem_type)
-	// len and cap have the same signed native-int representation: len < cap
-	// also proves that incrementing len cannot overflow that representation.
-	g.write('; if (${array_tmp}->len >= 0 && ${array_tmp}->len < ${array_tmp}->cap && !(${array_tmp}->flags & ArrayFlags__is_slice)) { ')
-	g.write('((${c_elem}*)${array_tmp}->data)[${array_tmp}->len] = ${value_tmp}; ${array_tmp}->len++; ')
-	g.writeln('} else { array_push(${array_tmp}, &${value_tmp}); } }')
+	g.writeln('));')
 	return true
 }
 

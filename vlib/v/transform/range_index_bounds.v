@@ -14,17 +14,13 @@ import v.types { unalias_type }
 // range_for_in_len_target returns `a` for a loop `for i in low .. a.len` whose
 // reads `a[i]` cannot be out of range, or none when that cannot be shown.
 fn (t &Transformer) range_for_in_len_target(low_id flat.NodeId, high_id flat.NodeId, loop_name string, body_ids []flat.NodeId) ?string {
-	if t.cur_fn_is_generic || isnil(t.tc) || int(low_id) < 0 || int(high_id) < 0 {
-		return none
-	}
+	if t.cur_fn_is_generic || isnil(t.tc) || int(low_id) < 0 || int(high_id) < 0 { return none }
 	low := *t.a.node(low_id)
 	if low.kind != .int_literal || low.value.len == 0 || !low.value.bytes().all(it.is_digit()) {
 		return none
 	}
 	high := *t.a.node(high_id)
-	if high.kind != .selector || high.value != 'len' || high.children_count != 1 {
-		return none
-	}
+	if high.kind != .selector || high.value != 'len' || high.children_count != 1 { return none }
 	base := t.a.child_node(&high, 0)
 	name := base.value
 	if base.kind != .ident || base.is_mut || name.len == 0 || name == '_' || name == loop_name {
@@ -32,25 +28,17 @@ fn (t &Transformer) range_for_in_len_target(low_id flat.NodeId, high_id flat.Nod
 	}
 	// Mutable bindings can be changed through aliases that the loop body does not
 	// name. Globals can be changed by any call.
-	if !t.var_is_immutable(name) || t.range_index_name_is_global(name) {
-		return none
-	}
+	if !t.var_is_immutable(name) || t.range_index_name_is_global(name) { return none }
 	base_type := unalias_type(t.tc.parse_type(t.var_type(name)))
-	if base_type !is types.Array && base_type !is types.String {
-		return none
-	}
+	if base_type !is types.Array && base_type !is types.String { return none }
 	for id in body_ids {
-		if !t.range_index_body_keeps_bounds(id, name, loop_name) {
-			return none
-		}
+		if !t.range_index_body_keeps_bounds(id, name, loop_name) { return none }
 	}
 	return name
 }
 
 fn (t &Transformer) range_index_name_is_global(name string) bool {
-	if _ := t.globals.type_id(name) {
-		return true
-	}
+	if _ := t.globals.type_id(name) { return true }
 	if t.cur_module.len > 0 {
 		if _ := t.globals.type_id('${t.cur_module}.${name}') {
 			return true
@@ -63,9 +51,7 @@ fn (t &Transformer) range_index_name_is_global(name string) bool {
 // the array `name` and the loop variable `loop_name` unchanged, does not bind
 // either name again, and cannot run after the loop condition stops holding.
 fn (t &Transformer) range_index_body_keeps_bounds(id flat.NodeId, name string, loop_name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return true
-	}
+	if !t.valid_node_id(id) { return true }
 	node := *t.a.node(id)
 	match node.kind {
 		// A deferred block runs after the loop, and a label can be entered by `goto`
@@ -74,9 +60,7 @@ fn (t &Transformer) range_index_body_keeps_bounds(id flat.NodeId, name string, l
 			return false
 		}
 		.ident {
-			if node.is_mut && (node.value == name || node.value == loop_name) {
-				return false
-			}
+			if node.is_mut && (node.value == name || node.value == loop_name) { return false }
 		}
 		.prefix {
 			// `&a`, `&i` or `&a.len`. The address of an element, `&a[i]`, cannot
@@ -123,25 +107,19 @@ fn (t &Transformer) range_index_body_keeps_bounds(id flat.NodeId, name string, l
 		}
 		.param {
 			value := node.value_text()
-			if value == name || value == loop_name {
-				return false
-			}
+			if value == name || value == loop_name { return false }
 		}
 		.lambda_expr {
 			// Lambda parameters are identifiers, not `.param` nodes. Array
 			// map/filter lowering keeps their names but removes the lambda scope.
 			for i := 0; i + 1 < int(node.children_count); i++ {
-				if t.range_index_is_name(t.a.child(&node, i), name, loop_name) {
-					return false
-				}
+				if t.range_index_is_name(t.a.child(&node, i), name, loop_name) { return false }
 			}
 		}
 		else {}
 	}
 	for i in 0 .. node.children_count {
-		if !t.range_index_body_keeps_bounds(t.a.child(&node, i), name, loop_name) {
-			return false
-		}
+		if !t.range_index_body_keeps_bounds(t.a.child(&node, i), name, loop_name) { return false }
 	}
 	return true
 }
@@ -158,11 +136,9 @@ fn (t &Transformer) range_index_is_name_or_field(id flat.NodeId, name string, lo
 
 fn (t &Transformer) range_index_name_path(id flat.NodeId, name string, loop_name string, fields bool) bool {
 	mut cur := id
-	for int(cur) >= 0 && int(cur) < t.a.nodes.len {
+	for t.valid_node_id(cur) {
 		node := *t.a.node(cur)
-		if node.kind == .ident {
-			return node.value == name || node.value == loop_name
-		}
+		if node.kind == .ident { return node.value == name || node.value == loop_name }
 		if !(node.kind == .paren || (fields && node.kind == .selector)) || node.children_count == 0 {
 			return false
 		}
@@ -174,16 +150,14 @@ fn (t &Transformer) range_index_name_path(id flat.NodeId, name string, loop_name
 // range_index_root_is reports whether the lvalue `id` is rooted at `name` or `loop_name`.
 fn (t &Transformer) range_index_root_is(id flat.NodeId, name string, loop_name string) bool {
 	mut cur := id
-	for int(cur) >= 0 && int(cur) < t.a.nodes.len {
+	for t.valid_node_id(cur) {
 		node := *t.a.node(cur)
 		match node.kind {
 			.ident {
 				return node.value == name || node.value == loop_name
 			}
 			.selector, .index, .paren, .prefix, .postfix, .cast_expr, .as_expr {
-				if node.children_count == 0 {
-					return false
-				}
+				if node.children_count == 0 { return false }
 				cur = t.a.child(&node, 0)
 			}
 			else {
@@ -197,13 +171,9 @@ fn (t &Transformer) range_index_root_is(id flat.NodeId, name string, loop_name s
 // mark_in_range_indexes flags the reads `name[loop_name]` in the lowered loop body.
 // Function literals are skipped: they can run after the loop.
 fn (mut t Transformer) mark_in_range_indexes(id flat.NodeId, name string, loop_name string) {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return
-	}
+	if !t.valid_node_id(id) { return }
 	node := *t.a.node(id)
-	if node.kind in [.fn_literal, .lambda_expr] {
-		return
-	}
+	if node.kind in [.fn_literal, .lambda_expr] { return }
 	if node.kind == .index && node.children_count == 2 && node.op != .gated_index
 		&& node.value != 'range' && !node.is_in_range_index() {
 		base := t.a.child_node(&node, 0)

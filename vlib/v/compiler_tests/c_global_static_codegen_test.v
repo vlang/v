@@ -273,8 +273,8 @@ fn use_before_vinit() {
 
 fn main() {}
 ')
-	assert c_code.contains('\nvoid* early_state = NULL;\n'), c_code
-	assert !c_code.contains('\tearly_state = NULL;'), c_code
+	assert c_code.contains('\nvoid* early_state = V_NULL;\n'), c_code
+	assert !c_code.contains('\tearly_state = V_NULL;'), c_code
 }
 
 fn test_fixed_array_global_constant_initializer_is_emitted_at_file_scope() {
