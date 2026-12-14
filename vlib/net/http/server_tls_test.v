@@ -331,7 +331,7 @@ fn test_default_fetch_rejects_the_untrusted_server_certificate() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	// One attempt: a rejected certificate is an error, not a reason to retry the handshake.
@@ -989,7 +989,7 @@ fn test_server_tls_h2_negotiation() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	// Client opts into HTTP/2; server must select `h2` via ALPN and serve the
