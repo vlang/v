@@ -18,8 +18,7 @@ fn test_data_frame_roundtrip() {
 }
 
 fn test_headers_frame_roundtrip() {
-	input := [u8(0xaa), 0xbb, 0xcc]!
-	blob := input[..]
+	blob := [u8(0xaa), 0xbb, 0xcc]
 	encoded := encode_headers_frame(blob)!
 	frame := decode_h3_frame_payload(h3_frame_headers, encoded[2..])!
 	match frame {
@@ -100,8 +99,7 @@ fn test_push_promise_frame_decode_only() {
 	// build the payload by hand to exercise the decode path a client still
 	// needs when RECEIVING one from a server.
 	mut payload := encode_varint(77)! // push id
-	input := [u8(0xde), 0xad, 0xbe, 0xef]!
-	field_section := input[..]
+	field_section := [u8(0xde), 0xad, 0xbe, 0xef]
 	payload << field_section
 	frame := decode_h3_frame_payload(h3_frame_push_promise, payload)!
 	match frame {
@@ -125,8 +123,8 @@ fn test_settings_frame_roundtrip_and_preserves_order() {
 			identifier: 0x21 // grease -- must round-trip, not be dropped
 			value:      0
 		},
-	]!
-	encoded := encode_settings_frame(settings[..])!
+	]
+	encoded := encode_settings_frame(settings)!
 	frame := decode_h3_frame_payload(h3_frame_settings, encoded[2..])!
 	match frame {
 		SettingsFrame {
@@ -229,8 +227,7 @@ fn test_decode_grease_frame_type_is_ignored_not_rejected() {
 fn test_decode_genuinely_unknown_frame_type_is_ignored_not_rejected() {
 	// 0x0a/0x0b/0x0c sit in the gap between the H2-carryover reserved set
 	// and MAX_PUSH_ID (0x0d) -- not defined, not grease, not H2-reserved.
-	input := [u8(9), 9]!
-	payload := input[..]
+	payload := [u8(9), 9]
 	frame := decode_h3_frame_payload(0x0a, payload)!
 	match frame {
 		H3RawFrame {
@@ -338,18 +335,18 @@ fn test_h3_frame_decoder_huge_declared_length_with_insufficient_bytes_does_not_p
 	// caught before first compile: a declared Length near the varint max
 	// (2^62-1) with only a few real bytes buffered must report "not ready
 	// yet", never panic or misreport readiness via a truncated `int` cast.
-	buf := [u8(h3_frame_data), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3]!
+	buf := [u8(h3_frame_data), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3]
 	mut d := new_h3_frame_decoder()
-	d.push(buf[..])
+	d.push(buf)
 	result := d.next()!
 	assert result.has_frame == false
 	assert d.pending_len() == buf.len
 }
 
 fn test_h3_frame_decoder_returns_error_for_reserved_frame_type_and_stops_consuming() {
-	buf := [u8(0x06), 0]! // reserved (PING carryover), zero-length payload
+	buf := [u8(0x06), 0] // reserved (PING carryover), zero-length payload
 	mut d := new_h3_frame_decoder()
-	d.push(buf[..])
+	d.push(buf)
 	if _ := d.next() {
 		assert false, 'expected an error for a reserved frame type'
 	} else {
@@ -363,8 +360,8 @@ fn test_h3_frame_decoder_settings_split_across_pushes_mid_payload() {
 			identifier: 0x06
 			value:      42
 		},
-	]!
-	full := encode_settings_frame(settings[..])!
+	]
+	full := encode_settings_frame(settings)!
 	mut d := new_h3_frame_decoder()
 	// Feed the envelope (type+length) but stop partway through the payload.
 	split_point := full.len - 1

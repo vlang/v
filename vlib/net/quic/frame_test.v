@@ -45,8 +45,7 @@ fn test_parse_frame_handshake_done() {
 }
 
 fn test_parse_frame_crypto_round_trip() {
-	input := [u8(0xde), 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]!
-	data := input[..]
+	data := [u8(0xde), 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]
 	encoded := encode_crypto_frame(1234, data)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
@@ -105,7 +104,7 @@ fn test_ack_frame_gap_math_matches_hand_derived_example() {
 	// largest_acknowledged=10, first_ack_range=2 (covers [8,10]); next range
 	// [4,5]: gap = 8-5-2=1, length = 5-4=1; next range [1,1]: gap = 4-1-2=1,
 	// length = 1-1=0.
-	input := [
+	ranges := [
 		AckRange{
 			smallest: 8
 			largest:  10
@@ -118,13 +117,12 @@ fn test_ack_frame_gap_math_matches_hand_derived_example() {
 			smallest: 1
 			largest:  1
 		},
-	]!
-	ranges := input[..]
+	]
 	encoded := encode_ack_frame(ranges, 0, none)!
 	// type=0x02(ACK) largest_ack=0x0a(10) ack_delay=0x00 range_count=0x02
 	// first_ack_range=0x02 gap1=0x01 len1=0x01 gap2=0x01 len2=0x00
-	expected := [u8(0x02), 0x0a, 0x00, 0x02, 0x02, 0x01, 0x01, 0x01, 0x00]!
-	assert encoded == expected[..]
+	expected := [u8(0x02), 0x0a, 0x00, 0x02, 0x02, 0x01, 0x01, 0x01, 0x00]
+	assert encoded == expected
 
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
@@ -667,8 +665,8 @@ fn test_encode_max_streams_frame_rejects_value_above_2_pow_60() {
 
 fn test_parse_max_streams_frame_rejects_value_above_2_pow_60() {
 	// Bidirectional MAX_STREAMS with the eight-byte varint for 2^60 + 1.
-	buf := [u8(0x12), 0xd0, 0, 0, 0, 0, 0, 0, 1]!
-	parse_frame(buf[..]) or {
+	buf := [u8(0x12), 0xd0, 0, 0, 0, 0, 0, 0, 1]
+	parse_frame(buf) or {
 		assert err.msg().contains('2^60')
 		return
 	}
