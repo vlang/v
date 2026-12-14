@@ -3071,14 +3071,23 @@ fn stream_test_arm_two_streams(mut c QuicConn, now u64) !(u64, u64, string, u64)
 	return first_pn, second_pn, second, original
 }
 
-// A late ACK for the first stream updates the RTT while the second stream
-// is still in flight. Only the second stream belongs in the rescheduled probe.
-fn test_partial_ack_postpones_queued_one_rtt_probe() {
+fn test_partial_ack_reschedules_queued_one_rtt_probe() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
-	first_pn, second_pn, second, original := stream_test_arm_two_streams(mut c, now)!
+	backoff := check_early_partial_ack(mut c, now)!
+
+	// Acknowledge both streams and their probes before opening a fresh pair.
+	later := backoff + 1000
+	cleared := retire_test_ack(mut c, 0, ack_test_largest_sent_pn(c), later)!
+	assert cleared.next_timeout == none
+	assert c.app_sent_frames.in_flight.len == 0
+	assert c.loss_detection.pto_count == 0
+
+	// A late ACK increases the RTT estimate and postpones the probe.
+	// Only the second stream should remain in flight.
+	first_pn, second_pn, second, original := stream_test_arm_two_streams(mut c, later)!
 	acked := retire_test_ack(mut c, 0, first_pn, original - 1)!
 	assert first_pn !in c.app_sent_frames.in_flight
 	assert second_pn in c.app_sent_frames.in_flight
@@ -3097,11 +3106,7 @@ fn test_partial_ack_postpones_queued_one_rtt_probe() {
 
 // A shorter RTT moves the PTO ahead of the queued callback. By the time
 // that callback runs, the first probe has already started its backoff.
-fn test_partial_ack_advances_queued_one_rtt_probe() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+fn check_early_partial_ack(mut c QuicConn, now u64) !u64 {
 	first_pn, _, second, original := stream_test_arm_two_streams(mut c, now)!
 	received := now + (original - now) / 5
 	acked := retire_test_ack(mut c, 0, first_pn, received)!
@@ -3123,6 +3128,7 @@ fn test_partial_ack_advances_queued_one_rtt_probe() {
 	repeated := c.process_timeouts(backoff)!
 	assert event_test_frames(mut c, .application_data, repeated)! == [second]
 	assert c.loss_detection.pto_count == 2
+	return backoff
 }
 
 // An ACK gap replaces the queued PTO with a loss timer. Once the lost
