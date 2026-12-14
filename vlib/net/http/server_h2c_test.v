@@ -49,22 +49,36 @@ fn (mut r ServerH2cFrameReader) next() !H2Frame {
 	return error('unreachable')
 }
 
+fn start_h2c_test_server(handler Handler) !(&Server, thread) {
+	ready := chan bool{cap: 1}
+	mut server := &Server{
+		accept_timeout:       h2c_atimeout
+		worker_num:           1
+		handler:              handler
+		addr:                 ''
+		show_startup_message: false
+		enable_http2:         true
+		on_running:           fn [ready] (mut server Server) {
+			ready <- true
+		}
+	}
+	t := spawn server.listen_and_serve()
+	select {
+		_ := <-ready {
+		}
+		time.second {
+			server.close()
+			return error('h2c test server did not start')
+		}
+	}
+	return server, t
+}
+
 // test_server_h2c_prior_knowledge drives a raw HTTP/2 client preface at a
 // plain `enable_http2: true` listener and confirms it is served by the h2
 // driver (try_serve_h2c in server_h2c.v), with no TLS involved at all.
 fn test_server_h2c_prior_knowledge() {
-	mut server := &Server{
-		accept_timeout:       h2c_atimeout
-		handler:              H2cEchoHandler{}
-		addr:                 ''
-		show_startup_message: false
-		enable_http2:         true
-	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		assert false, 'server did not start: ${err}'
-		return
-	}
+	mut server, t := start_h2c_test_server(H2cEchoHandler{})!
 	defer {
 		server.close()
 		t.wait()
@@ -136,18 +150,7 @@ fn test_server_h2c_prior_knowledge() {
 // try_serve_h2c must be a true no-op (peek only, nothing consumed) whenever
 // the connection is not an h2 preface.
 fn test_server_h2c_does_not_break_http1() {
-	mut server := &Server{
-		accept_timeout:       h2c_atimeout
-		handler:              H2cEchoHandler{}
-		addr:                 ''
-		show_startup_message: false
-		enable_http2:         true
-	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		assert false, 'server did not start: ${err}'
-		return
-	}
+	mut server, t := start_h2c_test_server(H2cEchoHandler{})!
 	defer {
 		server.close()
 		t.wait()
@@ -281,18 +284,7 @@ fn (mut h H2cRemoteAddrHandler) handle(req Request) Response {
 // the HTTP/2 path too, not just HTTP/1.1, and that a `remote-addr` field the
 // client puts in its HPACK block cannot shadow the real peer address.
 fn test_server_h2c_sets_remote_addr() {
-	mut server := &Server{
-		accept_timeout:       h2c_atimeout
-		handler:              H2cRemoteAddrHandler{}
-		addr:                 ''
-		show_startup_message: false
-		enable_http2:         true
-	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		assert false, 'server did not start: ${err}'
-		return
-	}
+	mut server, t := start_h2c_test_server(H2cRemoteAddrHandler{})!
 	defer {
 		server.close()
 		t.wait()
