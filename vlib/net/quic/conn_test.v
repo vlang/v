@@ -3755,6 +3755,45 @@ fn test_both_streams_blocked_frames_are_sent_again() {
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == sent
 }
 
+// Raising one stream limit makes only that direction's STREAMS_BLOCKED
+// obsolete. Sending on the newly opened stream also moves the probe deadline.
+fn test_max_streams_unblocks_one_direction_before_queued_probe() {
+	mut peer := generous_transport_params()
+	peer.initial_max_streams_bidi = 0
+	peer.initial_max_streams_uni = 0
+	mut c, _, now := drive_to_established(generous_transport_params(), peer)!
+	defer {
+		c.handshake.free()
+	}
+	c.open_stream(true) or { assert err.msg().contains('STREAM_LIMIT') }
+	c.open_stream(false) or { assert err.msg().contains('STREAM_LIMIT') }
+	blocked := c.poll(none, now)!
+	frames := event_test_frames(mut c, .application_data, blocked)!
+	assert frames == ['STREAMS_BLOCKED bidirectional 0', 'STREAMS_BLOCKED unidirectional 0']
+	original := blocked.next_timeout or { panic('missing blocked stream PTO') }
+
+	later := now + (original - now) / 2
+	cid_test_send(mut c, encode_max_streams_frame(.bidirectional, 1)!, later)!
+	stream, _ := stream_test_send(mut c, 'STREAM', later)!
+	deadline := c.compute_next_timeout() or { panic('missing stream PTO') }
+	assert deadline > original
+	stale := c.process_timeouts(original)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout or { 0 } == deadline
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert event_test_frames(mut c, .application_data, due)! == [frames[1]]
+	assert c.loss_detection.pto_count == 1
+	backoff := due.next_timeout or { panic('missing backed-off PTO') }
+
+	// Once both directions are unblocked, the stream data is oldest.
+	opened := cid_test_send(mut c, encode_max_streams_frame(.unidirectional, 1)!, deadline + 1)!
+	assert opened.next_timeout == due.next_timeout
+	next := c.process_timeouts(backoff)!
+	assert event_test_frames(mut c, .application_data, next)! == [stream]
+}
+
 // A local unidirectional stream has no receive half. Even with a nonzero
 // receive limit, sending MAX_STREAM_DATA would cause a STREAM_STATE_ERROR.
 fn test_local_unidirectional_stream_gets_no_stream_limit() {
