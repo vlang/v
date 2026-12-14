@@ -443,43 +443,10 @@ fn test_process_encrypted_extensions_rejects_wrong_original_dcid_and_unexpected_
 	}
 }
 
-// test_handshake_reaches_certificate_and_reports_the_known_trust_gap drives
-// a real client handshake with a genuine fake server through Certificate
-// processing and asserts the EXPECTED "not a CA" failure -- proving the
-// state machine correctly wires ServerHello/EncryptedExtensions/Certificate
-// together with real ECDHE and real transport-parameter cross-checking,
-// and correctly PROPAGATES a chain-trust failure rather than swallowing it
-// or crashing, rather than pretending to reach .connected with a
-// certificate this repo cannot actually trust.
-fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
-	mut h := drive_to_wait_certificate(client_random_11)!
-	defer {
-		h.free()
-	}
-	before := h.transcript_hash()
-	cert := handshake_test_certificate
-	h.process_certificate_or_request(cert.message, cert.framed) or {
-		assert err.msg().contains('verification failed')
-		assert err.code() == int(tls_alert_to_quic_error(.bad_certificate))
-		assert h.state() == .wait_certificate
-		assert h.transcript_hash() == before
-		return
-	}
-	assert false, 'expected the self-signed certificate to fail verification'
-}
-
-// test_handshake_certificate_verify_and_finished_with_real_cryptography
-// picks up where the previous test's known gap stops: a
-// VerifiedCertificateChain built directly (bypassing trust validation,
-// exactly like tls13_certificate_chain_test.v's own tests -- trust
-// validation itself is that file's responsibility, already covered there)
-// is installed, then a REAL CertificateVerify (genuine RSA-PSS signature)
-// and a REAL Finished (genuine HMAC) drive the handshake the rest of the
-// way to .connected. Cross-checks the client's derived application
-// secrets and returned client Finished against what an independent
-// "server" (using the same production key-schedule functions, standing in
-// for a real, different implementation) computes -- proving both sides
-// actually agree, not just that the client didn't crash.
+// Install a verified chain directly to exercise CertificateVerify and Finished
+// with real RSA-PSS and HMAC. The rejection tests cover the self-signed
+// certificate's trust failure. Compare the client's application secrets and
+// Finished with values derived independently on the server side.
 fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
 	defer {
@@ -618,10 +585,9 @@ fn build_fake_hello_retry_request() ![]u8 {
 	return encode_handshake_message(.server_hello, body)!
 }
 
-fn assert_certificate_rejected(mut h Tls13ClientHandshake, framed []u8, alert TlsAlert, expected string) ! {
-	msg, _ := parse_handshake_message(framed)!
+fn assert_certificate_rejected(mut h Tls13ClientHandshake, fixture HandshakeFixture, alert TlsAlert, expected string) {
 	before := h.transcript_hash()
-	h.process_certificate_or_request(msg, framed) or {
+	h.process_certificate_or_request(fixture.message, fixture.framed) or {
 		assert err.msg().contains(expected), err.msg()
 		assert err.code() == int(tls_alert_to_quic_error(alert))
 		assert h.state() == .wait_certificate
@@ -636,17 +602,20 @@ fn test_process_certificate_or_request_rejects_client_auth_and_invalid_server_ce
 	defer {
 		h.free()
 	}
-	request := encode_handshake_message(.certificate_request, []u8{len: 1})!
-	assert_certificate_rejected(mut h, request, .handshake_failure, 'does not support')!
+	request := parse_test_message(encode_handshake_message(.certificate_request, []u8{len: 1})!, .certificate_request)!
+	assert_certificate_rejected(mut h, request, .handshake_failure, 'does not support')
 
 	// RFC 8446 §4.4.2 requires an empty context for server authentication.
-	nonempty_context := build_fake_certificate([u8(0xab)], []u8{})!
-	assert_certificate_rejected(mut h, nonempty_context, .illegal_parameter, 'certificate_request_context')!
+	nonempty_context := parse_test_message(build_fake_certificate([u8(0xab)], []u8{})!, .certificate)!
+	assert_certificate_rejected(mut h, nonempty_context, .illegal_parameter, 'certificate_request_context')
 
 	// supported_versions (43) is illegal in a CertificateEntry. Preserve
 	// the parser's unsupported_extension alert instead of mapping it to decode_error (#27680).
-	illegal_extension := build_fake_certificate([]u8{}, [u8(0), 43, 0, 1, 0x03])!
-	assert_certificate_rejected(mut h, illegal_extension, .unsupported_extension, 'did not offer')!
+	illegal_extension := parse_test_message(build_fake_certificate([]u8{}, [u8(0), 43, 0, 1, 0x03])!, .certificate)!
+	assert_certificate_rejected(mut h, illegal_extension, .unsupported_extension, 'did not offer')
+
+	// The well-formed self-signed certificate reaches chain verification.
+	assert_certificate_rejected(mut h, handshake_test_certificate, .bad_certificate, 'verification failed')
 }
 
 fn test_process_server_hello_rejects_unoffered_cipher_suite() {
