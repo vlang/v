@@ -2764,7 +2764,7 @@ fn test_pto_probe_resends_lost_client_hello() {
 
 // RFC 9000 §13.3: CRYPTO data is sent again when its packet is declared
 // lost, here by the packet threshold.
-fn test_client_hello_lost_by_ack_is_sent_again_once() {
+fn test_initial_and_handshake_crypto_retransmission() {
 	mut c := resend_test_dial()!
 	defer {
 		c.handshake.free()
@@ -2787,14 +2787,13 @@ fn test_client_hello_lost_by_ack_is_sent_again_once() {
 	// Acknowledged, it is forgotten.
 	resend_test_ack(mut c, .initial, 8, 8, 1000)
 	assert c.sent_frames(.initial).in_flight.len == 0
+
+	check_handshake_crypto_retransmission(mut c)!
+	check_large_lost_crypto(mut c)!
 }
 
 // Handshake CRYPTO, by probe and by loss, keeps its offset and bytes.
-fn test_handshake_crypto_is_sent_again() {
-	mut c := resend_test_dial()!
-	defer {
-		c.handshake.free()
-	}
+fn check_handshake_crypto_retransmission(mut c QuicConn) ! {
 	finished := 'client-finished'.bytes()
 	keys := resend_test_handshake(mut c, finished, 1000)!
 	mut probe := PollResult{}
@@ -2816,22 +2815,26 @@ fn test_handshake_crypto_is_sent_again() {
 	assert crypto[0].data == finished
 	// The resend did not move the CRYPTO send offset.
 	assert c.handshake_crypto_send_offset == u64(finished.len)
+	resent := c.last_sent_pn(.handshake)
+	resend_test_ack(mut c, .handshake, resent, resent, 1000)
+	assert c.sent_frames(.handshake).in_flight.len == 0
 }
 
 // One lost frame larger than max_control_frame_payload goes out alone, with
 // no empty packet before it.
-fn test_large_lost_crypto_is_one_packet() {
-	mut c := resend_test_dial()!
-	defer {
-		c.handshake.free()
-	}
+fn check_large_lost_crypto(mut c QuicConn) ! {
 	data := []u8{len: max_control_frame_payload + 100, init: u8(index)}
+	offset := c.handshake_crypto_send_offset
 	keys := resend_test_handshake(mut c, data, 1000)!
+	pn := c.last_sent_pn(.handshake)
 	resend_test_pings(mut c, .handshake, 3, 1000)!
-	resend_test_ack(mut c, .handshake, 1, 3, 1000)
+	resend_test_ack(mut c, .handshake, pn + 1, pn + 3, 1000)
 	result := c.poll(none, 1000)!
 	assert result.outgoing.len == 1
-	assert resend_test_crypto(result.outgoing[0], keys)![0].data == data
+	crypto := resend_test_crypto(result.outgoing[0], keys)!
+	assert crypto.len == 1
+	assert crypto[0].offset == offset
+	assert crypto[0].data == data
 }
 
 // A lost batch larger than one packet goes out in several.
