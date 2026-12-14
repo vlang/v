@@ -400,8 +400,8 @@ fn test_decode_transport_parameters_accepts_max_ack_delay_boundary_below_2_pow_1
 }
 
 fn test_decode_transport_parameters_rejects_active_connection_id_limit_below_2() {
-	buf := [u8(param_active_connection_id_limit), 1, 1]!
-	decode_transport_parameters(buf[..]) or {
+	buf := [u8(param_active_connection_id_limit), 1, 1]
+	decode_transport_parameters(buf) or {
 		assert err.msg().contains('active_connection_id_limit')
 		return
 	}
@@ -409,8 +409,8 @@ fn test_decode_transport_parameters_rejects_active_connection_id_limit_below_2()
 }
 
 fn test_decode_transport_parameters_accepts_active_connection_id_limit_boundary_2() {
-	buf := [u8(param_active_connection_id_limit), 1, 2]!
-	decoded := decode_transport_parameters(buf[..])!
+	buf := [u8(param_active_connection_id_limit), 1, 2]
+	decoded := decode_transport_parameters(buf)!
 	assert decoded.active_connection_id_limit? == 2
 }
 
@@ -423,8 +423,8 @@ fn test_decode_transport_parameters_accepts_active_connection_id_limit_boundary_
 // In the three wire inputs below, 0xd0 starts an eight-byte varint for 2^60.
 // The last byte distinguishes the limit from the first invalid value.
 fn test_decode_transport_parameters_rejects_initial_max_streams_bidi_above_2_pow_60() {
-	buf := [u8(param_initial_max_streams_bidi), 8, 0xd0, 0, 0, 0, 0, 0, 0, 1]!
-	decode_transport_parameters(buf[..]) or {
+	buf := [u8(param_initial_max_streams_bidi), 8, 0xd0, 0, 0, 0, 0, 0, 0, 1]
+	decode_transport_parameters(buf) or {
 		assert err.msg().contains('initial_max_streams_bidi')
 		return
 	}
@@ -432,14 +432,14 @@ fn test_decode_transport_parameters_rejects_initial_max_streams_bidi_above_2_pow
 }
 
 fn test_decode_transport_parameters_accepts_initial_max_streams_bidi_boundary_2_pow_60() {
-	buf := [u8(param_initial_max_streams_bidi), 8, 0xd0, 0, 0, 0, 0, 0, 0, 0]!
-	decoded := decode_transport_parameters(buf[..])!
+	buf := [u8(param_initial_max_streams_bidi), 8, 0xd0, 0, 0, 0, 0, 0, 0, 0]
+	decoded := decode_transport_parameters(buf)!
 	assert decoded.initial_max_streams_bidi? == max_initial_max_streams
 }
 
 fn test_decode_transport_parameters_rejects_initial_max_streams_uni_above_2_pow_60() {
-	buf := [u8(param_initial_max_streams_uni), 8, 0xd0, 0, 0, 0, 0, 0, 0, 1]!
-	decode_transport_parameters(buf[..]) or {
+	buf := [u8(param_initial_max_streams_uni), 8, 0xd0, 0, 0, 0, 0, 0, 0, 1]
+	decode_transport_parameters(buf) or {
 		assert err.msg().contains('initial_max_streams_uni')
 		return
 	}
@@ -514,8 +514,8 @@ fn test_decode_transport_parameters_rejects_wrong_stateless_reset_token_length()
 }
 
 fn test_decode_transport_parameters_rejects_nonzero_length_disable_active_migration() {
-	buf := [u8(param_disable_active_migration), 1, 0x01]!
-	decode_transport_parameters(buf[..]) or {
+	buf := [u8(param_disable_active_migration), 1, 0x01]
+	decode_transport_parameters(buf) or {
 		assert err.msg().contains('zero-length')
 		return
 	}

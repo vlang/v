@@ -46,8 +46,8 @@ fn test_cancel_push_frame_roundtrip() {
 }
 
 fn test_cancel_push_frame_rejects_trailing_bytes() {
-	payload := [u8(42), 0xff]! // push ID followed by one stray byte
-	if _ := decode_h3_frame_payload(h3_frame_cancel_push, payload[..]) {
+	payload := [u8(42), 0xff] // push ID followed by one stray byte
+	if _ := decode_h3_frame_payload(h3_frame_cancel_push, payload) {
 		assert false, 'expected an error for trailing bytes'
 	} else {
 		assert err.code() == int(H3ErrorCode.frame_error)
@@ -143,8 +143,8 @@ fn test_settings_frame_roundtrip_and_preserves_order() {
 
 fn test_settings_frame_rejects_duplicate_identifier() {
 	// Setting 0x06 appears twice with the two-byte varints for 100 and 200.
-	payload := [u8(0x06), 0x40, 0x64, 0x06, 0x40, 0xc8]!
-	if _ := decode_h3_frame_payload(h3_frame_settings, payload[..]) {
+	payload := [u8(0x06), 0x40, 0x64, 0x06, 0x40, 0xc8]
+	if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
 		assert false, 'expected an error for a duplicate identifier'
 	} else {
 		assert err.code() == int(H3ErrorCode.settings_error)
@@ -167,8 +167,8 @@ fn test_settings_frame_rejects_reserved_h2_carryover_identifiers() {
 fn test_settings_frame_accepts_unknown_non_reserved_identifier() {
 	// 0x01/0x07 are QPACK's own identifiers (RFC 9204), not reserved by
 	// RFC 9114 -- must be accepted (ignored, not rejected) at this layer.
-	payload := [u8(0x01), 0x50, 0x00]! // identifier 1, two-byte varint for 4096
-	frame := decode_h3_frame_payload(h3_frame_settings, payload[..])!
+	payload := [u8(0x01), 0x50, 0x00] // identifier 1, two-byte varint for 4096
+	frame := decode_h3_frame_payload(h3_frame_settings, payload)!
 	match frame {
 		SettingsFrame {
 			assert frame.settings.len == 1
@@ -181,8 +181,8 @@ fn test_settings_frame_accepts_unknown_non_reserved_identifier() {
 }
 
 fn test_settings_frame_rejects_truncated_payload() {
-	payload := [u8(0x06)]! // value varint omitted entirely
-	if _ := decode_h3_frame_payload(h3_frame_settings, payload[..]) {
+	payload := [u8(0x06)] // value varint omitted entirely
+	if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
 		assert false, 'expected an error for a truncated SETTINGS payload'
 	} else {
 		assert err.code() == int(H3ErrorCode.frame_error)
