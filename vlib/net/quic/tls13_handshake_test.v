@@ -260,7 +260,6 @@ const handshake_test_extensions = parse_test_message(build_fake_encrypted_extens
 
 const client_random_11 = []u8{len: 32, init: 0x11}
 const client_random_73 = []u8{len: 32, init: 0x73}
-const client_random_74 = []u8{len: 32, init: 0x74}
 const client_random_88 = []u8{len: 32, init: 0x88}
 
 fn drive_to_wait_encrypted_extensions(client_random []u8) !&Tls13ClientHandshake {
@@ -373,74 +372,58 @@ fn test_process_encrypted_extensions_rejects_invalid_alpn_and_missing_quic_trans
 	assert false, 'expected an error for EncryptedExtensions missing the quic_transport_parameters extension'
 }
 
-// Only the handshake can compare these parameters with the server's
-// packet header SCID. Each field is valid in isolation (#27680).
-fn test_process_encrypted_extensions_rejects_reset_token_and_preferred_address_with_zero_length_scid() {
-	mut h := drive_to_wait_encrypted_extensions(client_random_74)!
-	defer {
-		h.free()
-	}
+fn assert_connection_id_parameter_rejected(mut h Tls13ClientHandshake, params QuicTransportParameters, name string) ! {
+	scid := params.initial_source_connection_id or { return error('missing initial SCID') }
+	ee := parse_test_message(build_fake_encrypted_extensions(params)!, .encrypted_extensions)!
 	before := h.transcript_hash()
-	for name in ['stateless_reset_token', 'preferred_address'] {
-		mut params := QuicTransportParameters{
-			initial_source_connection_id:       zero_length_scid
-			original_destination_connection_id: client_original_dcid
-		}
-		if name == 'stateless_reset_token' {
-			params.stateless_reset_token = []u8{len: 16, init: 0xAB}
-		} else {
-			params.preferred_address = PreferredAddress{
-				connection_id:         [u8(1), 2, 3, 4]
-				stateless_reset_token: []u8{len: 16, init: 0xCD}
-			}
-		}
-		framed := build_fake_encrypted_extensions(params)!
-		msg, _ := parse_handshake_message(framed)!
-		h.process_encrypted_extensions(msg, framed, zero_length_scid, client_original_dcid, none) or {
-			assert err.msg().contains(name), err.msg()
+	h.process_encrypted_extensions(ee.message, ee.framed, scid, client_original_dcid, none) or {
+		assert err.msg().contains(name), err.msg()
+		if scid.len == 0 {
 			assert err.msg().contains('zero-length'), err.msg()
-			assert err.code() == int(quic_error_transport_parameter)
-			assert h.state() == .wait_encrypted_extensions
-			assert h.transcript_hash() == before
-			// ALPN is selected before transport parameter validation.
-			h.negotiated_alpn = ''
-			continue
 		}
-		assert false, 'accepted ${name} with a zero-length server connection ID'
+		assert err.code() == int(quic_error_transport_parameter)
+		assert h.state() == .wait_encrypted_extensions
+		assert h.transcript_hash() == before
+		// ALPN is selected before transport parameter validation.
+		h.negotiated_alpn = ''
+		return
 	}
+	assert false, 'accepted invalid ${name}'
 }
 
-// RFC 9000 §7.3 requires the original DCID to match the client's first
-// Initial and forbids a Retry SCID when the client received no Retry.
-fn test_process_encrypted_extensions_rejects_wrong_original_dcid_and_unexpected_retry_scid() {
+fn test_process_encrypted_extensions_rejects_invalid_connection_id_parameters() {
 	mut h := drive_to_wait_encrypted_extensions(client_random_73)!
 	defer {
 		h.free()
 	}
-	before := h.transcript_hash()
-	for name in ['original_destination_connection_id', 'retry_source_connection_id'] {
-		mut params := QuicTransportParameters{
-			initial_source_connection_id:       handshake_server_scid
-			original_destination_connection_id: client_original_dcid
+
+	// Only the handshake can compare these fields with the server's
+	// zero-length packet header SCID. Each is valid in isolation (#27680).
+	assert_connection_id_parameter_rejected(mut h, QuicTransportParameters{
+		initial_source_connection_id:       zero_length_scid
+		original_destination_connection_id: client_original_dcid
+		stateless_reset_token:              []u8{len: 16, init: 0xAB}
+	}, 'stateless_reset_token')!
+	assert_connection_id_parameter_rejected(mut h, QuicTransportParameters{
+		initial_source_connection_id:       zero_length_scid
+		original_destination_connection_id: client_original_dcid
+		preferred_address:                  PreferredAddress{
+			connection_id:         [u8(1), 2, 3, 4]
+			stateless_reset_token: []u8{len: 16, init: 0xCD}
 		}
-		if name == 'original_destination_connection_id' {
-			params.original_destination_connection_id = []u8{len: 4, init: 0xff}
-		} else {
-			params.retry_source_connection_id = []u8{len: 4, init: 9}
-		}
-		framed := build_fake_encrypted_extensions(params)!
-		msg, _ := parse_handshake_message(framed)!
-		h.process_encrypted_extensions(msg, framed, handshake_server_scid, client_original_dcid, none) or {
-			assert err.msg().contains(name), err.msg()
-			assert err.code() == int(quic_error_transport_parameter)
-			assert h.state() == .wait_encrypted_extensions
-			assert h.transcript_hash() == before
-			// ALPN is selected before transport parameter validation.
-			h.negotiated_alpn = ''
-			continue
-		}
-		assert false, 'accepted invalid ${name} without a Retry'
-	}
+	}, 'preferred_address')!
+
+	// RFC 9000 §7.3 requires the original DCID to match the client's first
+	// Initial and forbids a Retry SCID when the client received no Retry.
+	assert_connection_id_parameter_rejected(mut h, QuicTransportParameters{
+		initial_source_connection_id:       handshake_server_scid
+		original_destination_connection_id: []u8{len: 4, init: 0xff}
+	}, 'original_destination_connection_id')!
+	assert_connection_id_parameter_rejected(mut h, QuicTransportParameters{
+		initial_source_connection_id:       handshake_server_scid
+		original_destination_connection_id: client_original_dcid
+		retry_source_connection_id:         []u8{len: 4, init: 9}
+	}, 'retry_source_connection_id')!
 }
 
 // Install a verified chain directly to exercise CertificateVerify and Finished
