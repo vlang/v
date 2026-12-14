@@ -7069,6 +7069,13 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 		return false
 	}
 	mut returns_owned := info.name in tc.ownership_state().ownership_fns
+	if tc.ownership_array_call_borrows_inputs(node, info) {
+		// Nested calls still have their own ownership effects.
+		callee := tc.a.child_node(&node, 0)
+		_ = tc.ownership_prescan_expr_for_owned_calls(tc.a.child(callee, 0), mut owned_locals, mut local_types)
+		_ = tc.ownership_prescan_expr_for_owned_calls(tc.call_arg_value(tc.a.child(&node, 1)), mut owned_locals, mut local_types)
+		return returns_owned
+	}
 	return_param_idxs := tc.ownership_state().ownership_fn_returns_param[info.name] or { []int{} }
 	arg_shift := tc.ownership_call_arg_shift(node, info)
 	if info.has_receiver && node.children_count > 0 && info.params.len > 0 {
@@ -12788,7 +12795,34 @@ fn (mut tc TypeChecker) ownership_consume_named_sum_drop_arg(call flat.Node, cal
 	return true
 }
 
+// Array searches have synthetic call info with an empty name. Only the builtin
+// methods borrow both inputs. A user method with the same name may consume them.
+fn (tc &TypeChecker) ownership_array_call_borrows_inputs(node flat.Node, info CallInfo) bool {
+	if !info.has_receiver || node.children_count != 2 || info.params.len != 2 {
+		return false
+	}
+	callee := tc.a.child_node(&node, 0)
+	if callee.kind != .selector || callee.children_count == 0 {
+		return false
+	}
+	if info.name in ['[]string.join', 'array.join'] {
+		return tc.ownership_fn_declared_in_builtin('[]string.join')
+	}
+	if callee.value !in ['contains', 'index', 'last_index'] {
+		return false
+	}
+	if info.name != '' {
+		return checker_is_raw_collection_method_name(info.name, 'array.')
+			&& tc.ownership_fn_declared_in_builtin(info.name)
+	}
+	receiver := unalias_and_unwrap_pointer_type(info.params[0])
+	return receiver is Array || receiver is ArrayFixed
+}
+
 fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, info CallInfo) {
+	if tc.ownership_array_call_borrows_inputs(node, info) {
+		return
+	}
 	if tc.ownership != unsafe { nil } && tc.ownership.library_body_depth > 0 {
 		if tc.ownership.suppressed_checks == 0 {
 			tc.ownership_copy_library_call_args(id, node, info)
