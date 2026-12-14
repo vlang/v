@@ -3297,7 +3297,7 @@ fn test_receive_credit_tracks_reads_independently_across_streams() {
 
 // Each four-byte read on the server's first bidirectional stream raises
 // the selected eight-byte window. Only the latest limit needs a probe.
-fn test_receive_window_raise_supersedes_queued_probe() {
+fn test_receive_window_raise_supersedes_queued_probe_and_bounds_reset() {
 	for limit in ['MAX_DATA', 'MAX_STREAM_DATA 1'] {
 		mut own := generous_transport_params()
 		if limit == 'MAX_DATA' {
@@ -3332,6 +3332,23 @@ fn test_receive_window_raise_supersedes_queued_probe() {
 		due := c.process_timeouts(deadline)!
 		assert event_test_frames(mut c, .application_data, due)! == ['${limit} 24']
 		assert c.loss_detection.pto_count == 1
+
+		// Stream 1 used eight bytes. Stream 5 can fill the remaining 16
+		// connection bytes or its own unchanged eight-byte stream window.
+		now_clear := stream_test_clear_probe(mut c, deadline)!
+		size := if limit == 'MAX_DATA' { 16 } else { 8 }
+		fill := encode_stream_frame(5, 0, []u8{len: size}, false, true)!
+		cid_test_send(mut c, fill, now_clear)!
+		assert c.state == .established
+		assert c.conn_recv_window.received == u64(8 + size)
+
+		// A reset one byte beyond the limit must not consume more credit.
+		reset := encode_reset_stream_frame(5, 7, u64(size + 1))!
+		result := cid_test_send(mut c, reset, now_clear + 1)!
+		assert cid_test_close_code(result)? == 0x03
+		assert c.conn_recv_window.received == u64(8 + size)
+		window := c.stream_recv_windows[5] or { panic('missing stream window') }
+		assert window.received == u64(size)
 	}
 }
 
@@ -3478,35 +3495,29 @@ fn test_reset_final_size_bounds_reordered_frames() {
 
 // Fill either the shared connection window or just stream 5's window.
 // A rejected offset must leave both counters at the last accepted byte.
-fn test_receive_limits_reject_stream_and_reset_without_charging_credit() {
+fn test_receive_limits_reject_stream_without_charging_credit() {
 	for connection_limit in [true, false] {
-		for reset in [false, true] {
-			mut own := generous_transport_params()
-			if connection_limit {
-				own.initial_max_data = 8
-			} else {
-				own.initial_max_stream_data_bidi_remote = 4
-			}
-			mut c, _, now := drive_to_established(own, generous_transport_params())!
-			defer {
-				c.handshake.free()
-			}
-			for id in [u64(1), 5] {
-				cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now)!
-			}
-			assert c.state == .established
-			assert c.conn_recv_window.received == 8
-			payload := if reset {
-				encode_reset_stream_frame(5, 7, 5)!
-			} else {
-				encode_stream_frame(5, 4, 'e'.bytes(), false, true)!
-			}
-			result := cid_test_send(mut c, payload, now + 1)!
-			window := c.stream_recv_windows[5] or { panic('missing stream window') }
-			assert window.received == 4
-			assert c.conn_recv_window.received == 8
-			assert cid_test_close_code(result)? == 0x03
+		mut own := generous_transport_params()
+		if connection_limit {
+			own.initial_max_data = 8
+		} else {
+			own.initial_max_stream_data_bidi_remote = 4
 		}
+		mut c, _, now := drive_to_established(own, generous_transport_params())!
+		defer {
+			c.handshake.free()
+		}
+		for id in [u64(1), 5] {
+			cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now)!
+		}
+		assert c.state == .established
+		assert c.conn_recv_window.received == 8
+		payload := encode_stream_frame(5, 4, 'e'.bytes(), false, true)!
+		result := cid_test_send(mut c, payload, now + 1)!
+		window := c.stream_recv_windows[5] or { panic('missing stream window') }
+		assert window.received == 4
+		assert c.conn_recv_window.received == 8
+		assert cid_test_close_code(result)? == 0x03
 	}
 }
 
