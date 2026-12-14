@@ -2233,16 +2233,25 @@ fn test_new_token_rejected_when_role_is_server() {
 	assert false, 'expected PROTOCOL_VIOLATION'
 }
 
-// retire_test_seqs returns the sequence numbers of the RETIRE_CONNECTION_ID
-// frames the client sent in `result`, in order.
-fn retire_test_seqs(mut c QuicConn, result PollResult) ![]u64 {
-	mut seqs := []u64{}
-	for f in cid_test_sent_frames(mut c, result)! {
-		if f is RetireConnectionIdFrame {
-			seqs << f.sequence_number
+// retire_test_check checks retirements in wire order and counts PATH_RESPONSE
+// frames while decrypting each datagram once.
+fn retire_test_check(c &QuicConn, packets []QuicDatagram, expected []u64, expected_responses int) ! {
+	keys := c.app_write_keys or { return error('no application write keys') }
+	mut retired := 0
+	mut responses := 0
+	for packet in packets {
+		for f in conn_test_decrypt_one_rtt(packet.bytes, c.dcid.len, keys)! {
+			if f is RetireConnectionIdFrame {
+				assert retired < expected.len, 'unexpected retirement ${f.sequence_number}'
+				assert f.sequence_number == expected[retired], 'retirement ${retired}'
+				retired++
+			} else if f is PathResponseFrame {
+				responses++
+			}
 		}
 	}
-	return seqs
+	assert retired == expected.len
+	assert responses == expected_responses
 }
 
 // retire_test_ack delivers a peer ACK of the client's packets
@@ -2265,8 +2274,7 @@ fn retire_test_retire_sequence_zero(mut c QuicConn, now u64) !u64 {
 	payload << cid_test_path_challenge
 	result := cid_test_send(mut c, payload, now)!
 	assert cid_test_close_code(result) == none, result.events.str()
-	assert retire_test_seqs(mut c, result)! == [u64(0)]
-	assert cid_test_sent_frames(mut c, result)!.any(it is PathResponseFrame)
+	retire_test_check(c, result.outgoing, [u64(0)], 1)!
 	return ack_test_largest_sent_pn(c)
 }
 
@@ -2289,20 +2297,19 @@ fn test_lost_retire_connection_id_is_resent_until_acknowledged() {
 	after := ack_test_largest_sent_pn(c)
 	assert after >= carrier + 3
 	lost := retire_test_ack(mut c, carrier + 1, after, now)!
-	assert retire_test_seqs(mut c, lost)! == [u64(0)], 'the lost retirement was not sent again'
-	assert !cid_test_sent_frames(mut c, lost)!.any(it is PathResponseFrame), 'PATH_RESPONSE was sent again'
+	retire_test_check(c, lost.outgoing, [u64(0)], 0)!
 	resend := ack_test_largest_sent_pn(c)
 	assert resend > after
 
 	// The copy is acknowledged: nothing more is sent for sequence 0, on the
 	// next packet or after any timer.
 	acked := retire_test_ack(mut c, resend, resend, now)!
-	assert retire_test_seqs(mut c, acked)!.len == 0
+	retire_test_check(c, acked.outgoing, []u64{}, 0)!
 	assert c.app_sent_frames.in_flight.len == 0, 'an acknowledged retirement is still tracked'
 	quiet := cid_test_send(mut c, ack_test_ping, now)!
-	assert retire_test_seqs(mut c, quiet)!.len == 0
+	retire_test_check(c, quiet.outgoing, []u64{}, 0)!
 	timed := c.process_timeouts(now + 5 * u64(time.second))!
-	assert retire_test_seqs(mut c, timed)!.len == 0
+	retire_test_check(c, timed.outgoing, []u64{}, 0)!
 }
 
 // Two retirements and two PATH_RESPONSEs owed at once go out in one packet,
@@ -2323,20 +2330,8 @@ fn test_two_retirements_and_two_path_responses_share_one_packet() {
 	result := cid_test_send(mut c, payload, now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	carrier := ack_test_largest_sent_pn(c)
-	keys := c.app_write_keys or { panic('unreachable') }
-	carrier_frames := conn_test_decrypt_one_rtt(result.outgoing.last().bytes, c.dcid.len,
-		keys)!
-	mut retired := []u64{}
-	mut responses := 0
-	for f in carrier_frames {
-		if f is RetireConnectionIdFrame {
-			retired << f.sequence_number
-		} else if f is PathResponseFrame {
-			responses++
-		}
-	}
-	assert retired == [u64(0), 1], 'both retirements belong in the last datagram'
-	assert responses == 2, 'one PATH_RESPONSE per PATH_CHALLENGE'
+	assert result.outgoing.len > 0
+	retire_test_check(c, result.outgoing[result.outgoing.len - 1..], [u64(0), 1], 2)!
 	assert retire_test_recorded(c, carrier)! == [u64(0), 1]
 }
 
@@ -2430,10 +2425,9 @@ fn test_retire_connection_id_lost_by_timer_is_resent() {
 	next := ack_test_largest_sent_pn(c)
 	assert next > carrier
 	early := retire_test_ack(mut c, next, next, now)!
-	assert retire_test_seqs(mut c, early)!.len == 0, 'resent before it was lost'
+	retire_test_check(c, early.outgoing, []u64{}, 0)!
 	timed := c.process_timeouts(now + 2 * u64(time.second))!
-	assert retire_test_seqs(mut c, timed)! == [u64(0)], 'the lost retirement was not sent again'
-	assert !cid_test_sent_frames(mut c, timed)!.any(it is PathResponseFrame), 'PATH_RESPONSE was sent again'
+	retire_test_check(c, timed.outgoing, [u64(0)], 0)!
 }
 
 // resend_test_crypto returns the CRYPTO frames in an Initial or Handshake
@@ -2847,8 +2841,7 @@ fn test_pto_probe_resends_retirement_but_not_path_response() {
 	mut probe := PollResult{}
 	c.send_pto_probe(.application_data, now, mut probe)!
 	assert probe.outgoing.len == 1
-	assert retire_test_seqs(mut c, probe)! == [u64(0)]
-	assert !cid_test_sent_frames(mut c, probe)!.any(it is PathResponseFrame)
+	retire_test_check(c, probe.outgoing, [u64(0)], 0)!
 }
 
 // A lost batch larger than one packet goes out in several.
@@ -2876,7 +2869,7 @@ fn test_lost_frames_are_packed_into_packets() {
 	for d in result.outgoing {
 		assert d.bytes.len <= min_initial_datagram_size
 	}
-	assert retire_test_seqs(mut c, result)! == want
+	retire_test_check(c, result.outgoing, want, 0)!
 	assert c.sent_frames(.application_data).lost.len == 0
 }
 
