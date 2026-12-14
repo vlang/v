@@ -3543,6 +3543,35 @@ fn test_final_size_stops_stream_credit_updates_and_probes() {
 	}
 }
 
+// A reordered FIN fixes the stream limit even while there are gaps.
+// Reading the contiguous prefix and then the rest frees connection credit.
+fn test_out_of_order_fin_stops_stream_credit_before_gap_closes() {
+	mut own := generous_transport_params()
+	own.initial_max_data = 8
+	own.initial_max_stream_data_bidi_remote = 8
+	mut c, _, now := drive_to_established(own, generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+
+	cid_test_send(mut c, encode_stream_frame(1, 6, 'gh'.bytes(), true, true)!, now)!
+	assert c.read_stream(1)!.len == 0
+	cid_test_send(mut c, encode_stream_frame(1, 0, 'abcd'.bytes(), false, true)!, now + 1)!
+	stream := c.streams.get(1) or { panic('missing peer stream') }
+	assert stream.recv.state == .size_known
+	assert c.read_stream(1)! == 'abcd'.bytes()
+	prefix := c.poll(none, now + 2)!
+	assert event_test_frames(mut c, .application_data, prefix)! == ['MAX_DATA 16']
+
+	cid_test_send(mut c, encode_stream_frame(1, 4, 'ef'.bytes(), false, true)!, now + 3)!
+	assert stream.recv.state == .data_recvd
+	assert c.read_stream(1)! == 'efgh'.bytes()
+	assert c.read_stream(1)!.len == 0
+	complete := c.poll(none, now + 4)!
+	assert event_test_frames(mut c, .application_data, complete)! == ['MAX_DATA 24']
+	assert c.conn_recv_window.received == 8
+}
+
 // stream_test_read makes `window` due for a raise.
 fn stream_test_read(mut window ReceiveWindow) ! {
 	window.note_received(window.advertised)!
