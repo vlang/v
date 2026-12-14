@@ -46,6 +46,17 @@ fn test_decimal_parse_limb_boundaries() {
 	}
 }
 
+// Keep the regular parser as the reference, but combine large inputs
+// in halves so it never has to scale a long prefix for each 18 digits.
+fn decimal_reference(input string) Integer {
+	if input.len <= 2500 {
+		return integer_from_regular_string(input, 10)
+	}
+	mid := input.len / 2
+	scale := integer_from_int(10).pow(u32(input.len - mid))
+	return decimal_reference(input[..mid]) * scale + decimal_reference(input[mid..])
+}
+
 fn test_decimal_parse_random() {
 	mut seed := u64(0xbb67ae8584caa73b)
 	for size in [20, 100, 1000, 10_000, 40_000]! {
@@ -58,7 +69,8 @@ fn test_decimal_parse_random() {
 		}
 		input := text.bytestr()
 		value := integer_from_string(input)!
-		assert value == integer_from_regular_string(input, 10)
+		expected := decimal_reference(input)
+		assert value == expected
 		assert value.str() == input.trim_left('0')
 	}
 }
