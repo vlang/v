@@ -90,7 +90,9 @@ fn conn_test_sign_certificate_verify(signed_content []u8) ![]u8 {
 // key_exchange bytes -- see tls13_handshake_test.v's identically-named
 // helper for the full rationale (duplicated, not shared).
 fn conn_test_extract_client_hello_key_exchange(client_hello_framed []u8) ![]u8 {
-	msg, _ := parse_handshake_message(client_hello_framed)!
+	msg, consumed := parse_handshake_message(client_hello_framed)!
+	assert msg.typ == .client_hello
+	assert consumed == client_hello_framed.len
 	body := msg.body
 	mut cursor := 2 + 32 // legacy_version + random
 	session_id_len := int(body[cursor])
@@ -307,16 +309,17 @@ fn conn_test_decrypt_frames(datagram []u8, offset int, form HeaderForm, keys Qui
 	return parse_frames(payload)!
 }
 
-// Verify the bytes sent by poll before the fake server confirms the handshake.
-fn check_client_finished(outgoing []QuicDatagram, client_secret []u8, transcript_hash []u8) ! {
-	keys := derive_packet_protection_keys(client_secret)!
+// Reassemble one encryption level from the single-packet datagrams emitted
+// by dial and poll during this handshake.
+fn conn_test_client_crypto(outgoing []QuicDatagram, level LongPacketType, secret []u8) ![]u8 {
+	keys := derive_packet_protection_keys(secret)!
 	mut stream := new_crypto_stream_reassembler()
 	for datagram in outgoing {
 		if datagram.bytes[0] & 0x80 == 0 {
 			continue
 		}
 		header, offset := parse_long_header(datagram.bytes)!
-		if header.typ != .handshake {
+		if header.typ != level {
 			continue
 		}
 		for frame in conn_test_decrypt_frames(datagram.bytes, offset, .long, keys)! {
@@ -325,11 +328,82 @@ fn check_client_finished(outgoing []QuicDatagram, client_secret []u8, transcript
 			}
 		}
 	}
-	framed := stream.data()
+	return stream.data()
+}
+
+fn check_client_finished(outgoing []QuicDatagram, client_secret []u8, transcript_hash []u8) ! {
+	framed := conn_test_client_crypto(outgoing, .handshake, client_secret)!
 	msg, consumed := parse_handshake_message(framed)!
 	assert consumed == framed.len
 	assert msg.typ == .finished
 	assert verify_finished(client_secret, transcript_hash, msg.body)!
+}
+
+struct ConnTestServer {
+	secrets       HandshakeSecrets
+	keys          QuicPacketProtectionKeys
+	crypto_offset u64
+mut:
+	transcript []u8
+}
+
+// Stop after EncryptedExtensions so the early-close test can exercise
+// the interval before application keys are installed.
+fn conn_test_start_server(mut c QuicConn, initial_dg QuicDatagram, peer_params QuicTransportParameters, now u64) !ConnTestServer {
+	assert initial_dg.bytes.len >= min_initial_datagram_size
+
+	initial, _ := parse_long_header(initial_dg.bytes)!
+	assert initial.typ == .initial
+	initial_secrets := derive_initial_secrets(initial.dcid)!
+	client_hello := conn_test_client_crypto([initial_dg], .initial, initial_secrets.client)!
+	initial_server_keys := derive_packet_protection_keys(initial_secrets.server)!
+
+	// --- Fake server: ECDHE key exchange against the real ClientHello dial() built ---
+	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
+	defer {
+		server_pub.free()
+		server_priv.free()
+	}
+	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
+	client_key_exchange := conn_test_extract_client_hello_key_exchange(client_hello)!
+	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
+	defer {
+		client_pub.free()
+	}
+	server_shared_secret := server_priv.derive_shared_secret(client_pub)!
+	server_hello_framed := conn_test_build_fake_server_hello(conn_server_random, server_ecdhe_public_bytes)!
+
+	early_secret := derive_early_secret()!
+	mut server_transcript := conn_test_concat_bytes(client_hello, server_hello_framed)
+	ch_sh_hash := sha256.sum256(server_transcript)
+	server_handshake_secrets := derive_handshake_secrets(early_secret, server_shared_secret, ch_sh_hash)!
+
+	// --- Deliver ServerHello as a real, protected Initial packet ---
+	sh_payload := encode_crypto_frame(0, server_hello_framed)!
+	sh_datagram := build_fake_long_header_packet(.initial, initial.scid, conn_server_scid, 0, sh_payload, initial_server_keys)!
+	result1 := c.poll(sh_datagram.bytes, now)!
+	assert result1.events.len == 0
+	assert c.handshake.state() == .wait_encrypted_extensions
+
+	// --- Deliver EncryptedExtensions as a real, protected Handshake packet ---
+	hs_keys_server := derive_packet_protection_keys(server_handshake_secrets.server_secret)!
+	mut ee_params := peer_params
+	ee_params.initial_source_connection_id = conn_server_scid
+	ee_params.original_destination_connection_id = initial.dcid
+	ee_framed := conn_test_build_fake_encrypted_extensions(ee_params)!
+	ee_payload := encode_crypto_frame(0, ee_framed)!
+	ee_datagram := build_fake_long_header_packet(.handshake, initial.scid, conn_server_scid, 0, ee_payload, hs_keys_server)!
+	result2 := c.poll(ee_datagram.bytes, now + 10)!
+	assert result2.events.len == 0
+	assert c.handshake.state() == .wait_certificate
+
+	server_transcript << ee_framed
+	return ConnTestServer{
+		secrets:       server_handshake_secrets
+		keys:          hs_keys_server
+		crypto_offset: u64(ee_framed.len)
+		transcript:    server_transcript
+	}
 }
 
 // drive_to_established is the shared Phase 9a/9b test fixture: dials a real
@@ -352,50 +426,8 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 		alpn_protocols:       ['h3']
 		transport_parameters: own_params
 	}, now)!
-	assert initial_dg.bytes.len >= min_initial_datagram_size
-
-	server_initial_scid := conn_server_scid
-
-	// --- Fake server: ECDHE key exchange against the real ClientHello dial() built ---
-	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
-	defer {
-		server_pub.free()
-		unsafe { server_priv.free() }
-	}
-	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
-	client_key_exchange := conn_test_extract_client_hello_key_exchange(c.client_hello)!
-	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
-	defer {
-		client_pub.free()
-	}
-	server_shared_secret := server_priv.derive_shared_secret(client_pub)!
-	server_hello_framed := conn_test_build_fake_server_hello(conn_server_random, server_ecdhe_public_bytes)!
-
-	early_secret := derive_early_secret()!
-	mut server_transcript := conn_test_concat_bytes(c.client_hello, server_hello_framed)
-	ch_sh_hash := sha256.sum256(server_transcript)
-	server_handshake_secrets := derive_handshake_secrets(early_secret, server_shared_secret, ch_sh_hash)!
-
-	// --- Deliver ServerHello as a real, protected Initial packet ---
-	sh_payload := encode_crypto_frame(0, server_hello_framed)!
-	sh_datagram := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 0, sh_payload, c.initial_keys_server)!
-	result1 := c.poll(sh_datagram.bytes, now)!
-	assert result1.events.len == 0
-	assert c.handshake.state() == .wait_encrypted_extensions
-	now += 10
-
-	// --- Deliver EncryptedExtensions as a real, protected Handshake packet ---
-	hs_keys_server := derive_packet_protection_keys(server_handshake_secrets.server_secret)!
-	mut ee_params := peer_params
-	ee_params.initial_source_connection_id = server_initial_scid
-	ee_params.original_destination_connection_id = c.original_dcid
-	ee_framed := conn_test_build_fake_encrypted_extensions(ee_params)!
-	ee_payload := encode_crypto_frame(0, ee_framed)!
-	ee_datagram := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 0, ee_payload, hs_keys_server)!
-	result2 := c.poll(ee_datagram.bytes, now)!
-	assert result2.events.len == 0
-	assert c.handshake.state() == .wait_certificate
-	now += 10
+	mut server := conn_test_start_server(mut c, initial_dg, peer_params, now)!
+	now += 20
 
 	// Install the self-signed fixture after recording Certificate, as a
 	// successful trust check would. Each connection owns its chain.
@@ -407,9 +439,8 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	c.handshake.certificate_transcript_hash = c.handshake.transcript_hash()
 	c.handshake.state = .wait_certificate_verify
 
-	server_transcript << ee_framed
-	server_transcript << conn_test_cert_framed
-	signed_content := certificate_verify_signed_content(.server, sha256.sum256(server_transcript))
+	server.transcript << conn_test_cert_framed
+	signed_content := certificate_verify_signed_content(.server, sha256.sum256(server.transcript))
 	sig := conn_test_sign_certificate_verify(signed_content)!
 	cv_framed := conn_test_build_fake_certificate_verify(sig_scheme_rsa_pss_rsae_sha256, sig)!
 	cv_msg, _ := parse_handshake_message(cv_framed)!
@@ -417,22 +448,22 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	assert c.handshake.state() == .wait_finished
 
 	// --- Deliver Finished as a real, protected Handshake packet ---
-	server_transcript << cv_framed
-	finished_verify_data := compute_finished_verify_data(server_handshake_secrets.server_secret, sha256.sum256(server_transcript))!
+	server.transcript << cv_framed
+	finished_verify_data := compute_finished_verify_data(server.secrets.server_secret, sha256.sum256(server.transcript))!
 	finished_framed := encode_handshake_message(.finished, finished_verify_data)!
-	finished_payload := encode_crypto_frame(u64(ee_framed.len), finished_framed)!
-	finished_datagram := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 1, finished_payload, hs_keys_server)!
+	finished_payload := encode_crypto_frame(server.crypto_offset, finished_framed)!
+	finished_datagram := build_fake_long_header_packet(.handshake, c.scid, conn_server_scid, 1, finished_payload, server.keys)!
 	result3 := c.poll(finished_datagram.bytes, now)!
 	assert result3.events.len == 0
 	assert c.handshake.state() == .connected
 	now += 10
 
-	server_transcript << finished_framed
-	server_finished_hash := sha256.sum256(server_transcript)
-	check_client_finished(result3.outgoing, server_handshake_secrets.client_secret, server_finished_hash)!
+	server.transcript << finished_framed
+	server_finished_hash := sha256.sum256(server.transcript)
+	check_client_finished(result3.outgoing, server.secrets.client_secret, server_finished_hash)!
 
 	// --- Fake server: deliver HANDSHAKE_DONE over a real 1-RTT packet ---
-	server_app := derive_application_secrets(server_handshake_secrets.handshake_secret, server_finished_hash)!
+	server_app := derive_application_secrets(server.secrets.handshake_secret, server_finished_hash)!
 	server_app_keys := derive_packet_protection_keys(server_app.server_secret)!
 	// RFC 9001 §5.4.2: header protection sampling needs at least 4 bytes of
 	// packet number plus a 16-byte sample after it -- a bare 1-byte
@@ -447,7 +478,7 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	assert c.state() == .established
 	now += 10
 
-	return c, server_initial_scid, now
+	return c, conn_server_scid, now
 }
 
 // test_dial_produces_a_valid_padded_initial_datagram checks dial()'s own
@@ -663,43 +694,9 @@ fn test_close_before_one_rtt_keys_downgrades_to_transport_connection_close() {
 	defer {
 		c.handshake.free()
 	}
-	assert initial_dg.bytes.len >= min_initial_datagram_size
-
-	server_initial_scid := conn_server_scid
-
-	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
-	defer {
-		server_pub.free()
-		unsafe { server_priv.free() }
-	}
-	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
-	client_key_exchange := conn_test_extract_client_hello_key_exchange(c.client_hello)!
-	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
-	defer {
-		client_pub.free()
-	}
-	_ := server_priv.derive_shared_secret(client_pub)!
-	server_hello_framed := conn_test_build_fake_server_hello(conn_server_random, server_ecdhe_public_bytes)!
-
-	sh_payload := encode_crypto_frame(0, server_hello_framed)!
-	sh_datagram := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 0, sh_payload, c.initial_keys_server)!
-	result1 := c.poll(sh_datagram.bytes, now)!
-	assert result1.events.len == 0
-	now += 10
-
-	hs_keys_server := c.handshake_keys_server or { panic('unreachable: just asserted != none') }
-	mut ee_params := QuicTransportParameters{}
-	ee_params.initial_source_connection_id = server_initial_scid
-	ee_params.original_destination_connection_id = c.original_dcid
-	ee_framed := conn_test_build_fake_encrypted_extensions(ee_params)!
-	ee_payload := encode_crypto_frame(0, ee_framed)!
-	ee_datagram := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 0, ee_payload, hs_keys_server)!
-	result2 := c.poll(ee_datagram.bytes, now)!
-	assert result2.events.len == 0
-	assert c.handshake.state() == .wait_certificate
-	assert c.app_write_keys == none // still pre-1-RTT -- the window this bug lives in
-
-	now += 10
+	conn_test_start_server(mut c, initial_dg, QuicTransportParameters{}, now)!
+	assert c.app_write_keys == none
+	now += 20
 
 	c.close(99, 'application-level reason that must not leak')
 	poll_result := c.poll(none, now)!
