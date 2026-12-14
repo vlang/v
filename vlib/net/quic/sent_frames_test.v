@@ -39,8 +39,7 @@ fn test_lost_packets_queue_every_frame_once() {
 	s.record(4, [sent_frames_test_frame('a'), sent_frames_test_frame('b')])
 	s.record_test_frame(5, sent_frames_test_frame('c'))
 	s.record_test_frame(6, sent_frames_test_frame('d'))
-	packet_info := [sent_frames_test_info(4), sent_frames_test_info(5)]!
-	lost := packet_info[..]
+	lost := [sent_frames_test_info(4), sent_frames_test_info(5)]
 	s.on_lost(lost)
 	s.on_lost(lost)
 	assert sent_frames_test_texts(s.take_lost()) == ['a', 'b', 'c']
@@ -54,8 +53,7 @@ fn test_acknowledged_packets_are_forgotten() {
 	mut s := SentFrames{}
 	s.record_test_frame(1, sent_frames_test_frame('a'))
 	s.record_test_frame(2, sent_frames_test_frame('b'))
-	packet_info := [sent_frames_test_info(1), sent_frames_test_info(2)]!
-	packets := packet_info[..]
+	packets := [sent_frames_test_info(1), sent_frames_test_info(2)]
 	s.on_acked(packets)
 	assert s.in_flight.len == 0
 	s.on_lost(packets)

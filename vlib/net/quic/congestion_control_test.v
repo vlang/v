@@ -72,13 +72,13 @@ fn test_on_packets_acked_does_not_grow_window_during_recovery() {
 
 	// Sent at-or-before recovery start: part of the episode that triggered
 	// recovery, must not grow cwnd.
-	acked := [cc_test_packet(0, 3000)]!
-	c.on_packets_acked(acked[..])
+	acked := [cc_test_packet(0, 3000)]
+	c.on_packets_acked(acked)
 	assert c.congestion_window == before
 
 	// Sent AFTER recovery started: a genuinely new packet, does grow cwnd.
-	acked2 := [cc_test_packet(1, 6000)]!
-	c.on_packets_acked(acked2[..])
+	acked2 := [cc_test_packet(1, 6000)]
+	c.on_packets_acked(acked2)
 	assert c.congestion_window == before + 1200
 }
 
@@ -125,16 +125,16 @@ fn test_single_reaction_per_recovery_episode() {
 
 	// Sent at time 2000, BEFORE the recovery episode started (5000) --
 	// belongs to the same episode, must NOT trigger a second halving.
-	second_loss := [cc_test_packet(1, 2000)]!
-	c.on_packets_lost(second_loss[..], false, 6000)
+	second_loss := [cc_test_packet(1, 2000)]
+	c.on_packets_lost(second_loss, false, 6000)
 	assert c.congestion_window == 6000 // unchanged: still one reaction
 
 	assert c.congestion_recovery_start_time or { 0 } == 5000 // unchanged
 
 	// Sent at time 7000, AFTER the recovery episode started (5000) -- a
 	// genuinely new loss episode, must react again.
-	third_loss := [cc_test_packet(2, 7000)]!
-	c.on_packets_lost(third_loss[..], false, 8000)
+	third_loss := [cc_test_packet(2, 7000)]
+	c.on_packets_lost(third_loss, false, 8000)
 	assert c.congestion_window == 3000 // 6000 * 0.5
 
 	assert c.congestion_recovery_start_time or { 0 } == 8000
