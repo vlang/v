@@ -243,7 +243,9 @@ fn test_interrupting_the_runner_while_it_starts_a_test_ends_that_test_too() {
 	shim_source := os.join_path(dir, 'holding_fork.c')
 	shim := os.join_path(dir, 'holding_fork.so')
 	os.write_file(shim_source, holding_fork_source)!
-	shim_build := os.exec([gcc, '-shared', '-fPIC', '-o', shim, shim_source, '-ldl'])
+	// Both the musl runner and its glibc tools inherit LD_PRELOAD. Resolve symbols
+	// from each process so the shim does not require GCC's libc or dynamic loader.
+	shim_build := os.exec([gcc, '-shared', '-fPIC', '-nostdlib', '-o', shim, shim_source])
 	assert shim_build.exit_code == 0, shim_build.output
 	hold := os.join_path(dir, 'hold')
 	os.setenv('VCOLORS', 'never', true)
