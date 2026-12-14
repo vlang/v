@@ -53,7 +53,7 @@ pub fn (mut ws Client) write_messages(messages []Message) !int {
 		if ws.is_server {
 			wire << message.payload
 		} else {
-			key := create_masking_key()
+			key := create_masking_key()!
 			wire << key
 			for index, byte in message.payload {
 				wire << (byte ^ key[index % 4])

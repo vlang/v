@@ -88,6 +88,182 @@ fn test_file_unchanged_since_compares_the_last_change() {
 	}
 }
 
+// paths_settled_at waits until nothing on the path to any of `paths` has changed for as long as
+// a build requires, and returns that time. It returns 0 if that does not happen.
+fn paths_settled_at(paths []string, known map[string]string) i64 {
+	for _ in 0 .. 80 {
+		now := time.utc().unix()
+		if paths_unchanged_since(paths, now, known) {
+			return now
+		}
+		time.sleep(250 * time.millisecond)
+	}
+	return 0
+}
+
+fn test_paths_unchanged_since_sees_a_directory_or_link_that_was_replaced() {
+	$if !linux && !macos {
+		return
+	}
+	dir := os.join_path(os.real_path(os.vtmp_dir()), 'v3_modulecache_paths_${os.getpid()}')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	// A directory is renamed into the place of another.
+	renamed := os.join_path(dir, 'renamed', 'old', 'input.h')
+	os.mkdir_all(os.dir(renamed))!
+	os.mkdir_all(os.join_path(dir, 'renamed', 'new'))!
+	os.write_file(renamed, 'First')!
+	os.write_file(os.join_path(dir, 'renamed', 'new', 'input.h'), 'Second')!
+	// A link to a directory is pointed at another.
+	link := os.join_path(dir, 'linked', 'current')
+	linked := os.join_path(link, 'input.h')
+	os.mkdir_all(os.join_path(dir, 'linked', 'one'))!
+	os.mkdir_all(os.join_path(dir, 'linked', 'two'))!
+	os.write_file(os.join_path(dir, 'linked', 'one', 'input.h'), 'First')!
+	os.write_file(os.join_path(dir, 'linked', 'two', 'input.h'), 'Second')!
+	os.symlink(os.join_path(dir, 'linked', 'one'), link)!
+	// The link is before a `..`, where the text of the path with the `..` taken out has no link.
+	above := os.join_path(dir, 'above')
+	turn := os.join_path(above, 'near', 'turn')
+	turned := os.join_path(turn, '..', '..', 'input.h')
+	os.mkdir_all(os.join_path(above, 'near', 'here'))!
+	os.mkdir_all(os.join_path(above, 'far', 'away', 'there'))!
+	os.write_file(os.join_path(above, 'input.h'), 'First')!
+	os.write_file(os.join_path(above, 'far', 'input.h'), 'Second')!
+	os.symlink(os.join_path(above, 'near', 'here'), turn)!
+	// The link stays as it is, and a directory on the path to its target is replaced.
+	through := os.join_path(dir, 'through', 'current')
+	beyond := os.join_path(through, 'input.h')
+	os.mkdir_all(os.join_path(dir, 'through'))!
+	os.mkdir_all(os.join_path(dir, 'beyond', 'place', 'here'))!
+	os.mkdir_all(os.join_path(dir, 'beyond', 'other', 'here'))!
+	os.write_file(os.join_path(dir, 'beyond', 'place', 'here', 'input.h'), 'First')!
+	os.write_file(os.join_path(dir, 'beyond', 'other', 'here', 'input.h'), 'Second')!
+	os.symlink(os.join_path(dir, 'beyond', 'place', 'here'), through)!
+	paths := [renamed, linked, turned, beyond]
+	for path in paths {
+		assert os.read_file(path)! == 'First'
+	}
+	nothing_known := map[string]string{}
+	now := time.utc().unix()
+	// What was made a moment ago changed since the moment before.
+	assert !paths_unchanged_since([renamed], now, nothing_known)
+	assert !paths_unchanged_since([linked], now, nothing_known)
+	assert !paths_unchanged_since([os.join_path(dir, 'none.h')], now + 60, nothing_known)
+	// Other tests create files in the directory of temporary files. Ask about a later time.
+	assert paths_unchanged_since(paths, now + 60, nothing_known)
+	// A relative path is taken from the working directory, and keeps its `..`.
+	relative := [os.join_path('renamed', 'old', 'input.h'),
+		os.join_path('above', 'near', 'turn', '..', '..', 'input.h')]
+	working_directory := os.getwd()
+	os.chdir(dir)!
+	relative_unchanged := paths_unchanged_since(relative, now + 60, nothing_known)
+	os.chdir(working_directory)!
+	assert relative_unchanged
+	// Other tests use the directories above `dir` too, so their identities are recorded. Only
+	// this test changes what is in `dir`.
+	known := path_identities(dir)
+	started := paths_settled_at(paths, known)
+	assert started != 0
+	// After each swap, the file at the path is as old as the one it replaced.
+	os.mv(os.join_path(dir, 'renamed', 'old'), os.join_path(dir, 'renamed', 'older'))!
+	os.mv(os.join_path(dir, 'renamed', 'new'), os.join_path(dir, 'renamed', 'old'))!
+	assert os.read_file(renamed)! == 'Second'
+	assert !paths_unchanged_since([renamed], started, known)
+	os.rm(link)!
+	os.symlink(os.join_path(dir, 'linked', 'two'), link)!
+	assert os.read_file(linked)! == 'Second'
+	assert !paths_unchanged_since([linked], started, known)
+	os.rm(turn)!
+	os.symlink(os.join_path(above, 'far', 'away', 'there'), turn)!
+	assert os.read_file(turned)! == 'Second'
+	assert !paths_unchanged_since([turned], started, known)
+	os.mv(os.join_path(dir, 'beyond', 'place'), os.join_path(dir, 'beyond', 'gone'))!
+	os.mv(os.join_path(dir, 'beyond', 'other'), os.join_path(dir, 'beyond', 'place'))!
+	assert os.read_file(beyond)! == 'Second'
+	assert !paths_unchanged_since([beyond], started, known)
+	os.chdir(dir)!
+	relative_turned_unchanged := paths_unchanged_since(relative[1..], started, known)
+	os.chdir(working_directory)!
+	assert !relative_turned_unchanged
+}
+
+// A C compiler writes its temporary files to /tmp while it compiles a source below /tmp, and
+// other programs create files above other sources.
+fn test_paths_unchanged_since_accepts_a_known_directory_with_new_files() {
+	$if !linux && !macos {
+		return
+	}
+	dir := os.join_path(os.real_path(os.vtmp_dir()), 'v3_modulecache_known_${os.getpid()}')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	busy := os.join_path(dir, 'busy')
+	source := os.join_path(busy, 'src', 'unit.c')
+	header := os.join_path(busy, 'src', 'include', 'input.h')
+	for folder in ['src', 'spare'] {
+		os.mkdir_all(os.join_path(busy, folder, 'include'))!
+		os.write_file(os.join_path(busy, folder, 'unit.c'), folder)!
+		os.write_file(os.join_path(busy, folder, 'include', 'input.h'), folder)!
+	}
+	known := path_identities(source)
+	nothing_known := map[string]string{}
+	for path in [source, os.dir(source), busy, dir] {
+		assert path in known, path
+	}
+	started := paths_settled_at([source, header], known)
+	assert started != 0
+	// A file is created in a directory above the source. That directory still leads to the
+	// same next directory.
+	os.write_file(os.join_path(busy, 'made_meanwhile'), '')!
+	assert paths_unchanged_since([source, header], started, known)
+	assert !paths_unchanged_since([source, header], started, nothing_known)
+	// A file is created beside the source, in the directory that leads to the directory of the
+	// header. That one was not recorded, so it may have been replaced as well.
+	os.write_file(os.join_path(busy, 'src', 'made_meanwhile'), '')!
+	assert paths_unchanged_since([source], started, known)
+	assert !paths_unchanged_since([header], started, known)
+	// A different directory at the place of a recorded one is not accepted.
+	os.mv(os.join_path(busy, 'src'), os.join_path(busy, 'src.away'))!
+	os.mv(os.join_path(busy, 'spare'), os.join_path(busy, 'src'))!
+	assert os.read_file(source)! == 'spare'
+	assert !paths_unchanged_since([source], started, known)
+}
+
+// The directories on the path to a file are looked up by their full paths. On Windows the parent
+// of `C:\folder` is the root `C:\`: `C:` names the working directory of the drive, which is not
+// on the path to the file, and which a build writes to.
+fn test_the_path_to_a_file_is_walked_by_full_paths() {
+	$if windows {
+		assert native_parent('C:\\folder\\file') == 'C:\\folder'
+		assert native_parent('C:\\folder') == 'C:\\'
+		assert native_parent('C:/folder') == 'C:\\'
+		assert native_parent('C:\\') == 'C:\\'
+	} $else {
+		assert native_parent('/folder/file') == '/folder'
+		assert native_parent('/folder') == '/'
+		assert native_parent('/') == '/'
+	}
+	// With no time to compare with, this records every path that it looks up.
+	mut asked := map[string]bool{}
+	if !native_path_unchanged(os.real_path(@FILE), '', max_i64, 0, map[string]bool{}, mut asked) {
+		// No metadata for a directory on the path: the file system keeps none.
+		eprintln('${@FN}: no metadata on the way to ${@FILE}, the rest is skipped')
+		return
+	}
+	assert asked.len > 2
+	for path, _ in asked {
+		assert os.is_abs_path(path), path
+	}
+	// The identities are recorded under the same paths.
+	known := path_identities(os.real_path(@FILE))
+	assert known.len == asked.len
+	for path, _ in known {
+		assert path in asked, path
+	}
+}
+
 // A whole-second modification time comes from a file system with coarse
 // timestamps (FAT and exFAT keep 2 second steps, HFS+ 1 second steps). While it
 // is that recent, a same-size edit can keep identical metadata, so the metadata
@@ -182,4 +358,24 @@ int check_${alias_index}(void) {
 	assert result.exit_code == 0, result.output
 	run := os.exec([executable])
 	assert run.exit_code == 0, 'metadata ABI case ${run.exit_code} failed (native then fallback for each alias)\n${run.output}'
+}
+
+fn test_native_dependency_path_walk_stops_at_the_drive_root() {
+	$if windows {
+		assert native_parent('C:\\folder\\file') == 'C:\\folder'
+		assert native_parent('C:\\folder') == 'C:\\'
+		assert native_parent('C:/folder') == 'C:\\'
+		assert native_parent('C:\\') == 'C:\\'
+	} $else {
+		assert native_parent('/folder/file') == '/folder'
+		assert native_parent('/folder') == '/'
+		assert native_parent('/') == '/'
+	}
+	mut checked := map[string]bool{}
+	if native_path_unchanged(os.real_path(@FILE), '', max_i64, 0, map[string]bool{}, mut checked) {
+		assert checked.len > 2
+		for path, _ in checked {
+			assert os.is_abs_path(path), path
+		}
+	}
 }

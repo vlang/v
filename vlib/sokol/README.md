@@ -37,6 +37,9 @@ This selects `SOKOL_D3D11` and links D3D11/DXGI without changing the default
 Windows OpenGL path. Screenshot/readback uses the selected backend, but real
 D3D11 pixel correctness should be validated on Windows.
 
+The selected backend clears conflicting Sokol backend macros inherited through `CFLAGS`,
+including `SOKOL_WGPU`. Neither Windows backend requires WebGPU headers.
+
 ## Example from `@VEXEROOT/examples/sokol/sounds/simple_sin_tones.v`
 
 ```v cgen

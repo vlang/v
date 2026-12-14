@@ -518,7 +518,11 @@ fn static_compression_cache_path(file_path string, ext string) string {
 	app_dir_name := sanitize_cache_path_component(os.base(os.getwd()))
 	static_dir_name := sanitize_cache_path_component(os.base(os.dir(real_file_path)))
 	file_name := sanitize_cache_path_component(os.file_name(real_file_path))
-	return os.join_path(os.cache_dir(), 'veb', 'static_compression', app_dir_name, static_dir_name,
+	// Resolve the same location as os.cache_dir() without its directory-creation panic.
+	// Cache writes already handle directory errors by serving the response from memory.
+	cache_home := os.getenv('XDG_CACHE_HOME')
+	cache_root := if cache_home != '' { cache_home } else { os.join_path(os.home_dir(), '.cache') }
+	return os.join_path(cache_root, 'veb', 'static_compression', app_dir_name, static_dir_name,
 		'${file_name}.${path_hash}${ext}')
 }
 
@@ -682,6 +686,17 @@ pub fn (mut ctx Context) redirect(url string, params RedirectParams) Result {
 // For more control over the request, use the explicit Middleware
 // support described in https://modules.vlang.io/veb.html#middleware .
 pub fn (mut ctx Context) before_request() {
+}
+
+// teardown_request closes a routed request: it runs once, however the request
+// ends - a normal return, a middleware response, a 404, a 405, a panic, a
+// deferred response - after the after-middleware and, unless the handler took
+// the connection over, before the response is sent, so headers may still be
+// adjusted. A panic here is logged, not fatal. A static file registered on the
+// app and an unparsable request are answered before routing and run neither
+// hook; a controller's static files are served inside dispatch and run both. A
+// deferred callback runs after it, and a taken-over connection outlives it.
+pub fn (mut ctx Context) teardown_request() {
 }
 
 // returns a HTTP 404 response
