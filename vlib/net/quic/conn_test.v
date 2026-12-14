@@ -1982,11 +1982,7 @@ fn test_new_connection_id_known_cid_under_new_sequence_is_protocol_violation() {
 
 // RFC 9000 §8.2.2: a PATH_CHALLENGE MUST be answered with a PATH_RESPONSE
 // carrying the same 8 bytes; an unsolicited PATH_RESPONSE is ignored.
-fn test_path_challenge_is_answered_and_path_response_ignored() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+fn check_path_challenge_and_unsolicited_response(mut c QuicConn, now u64) ! {
 	mut path_frame := [u8(0x1a), 1, 2, 3, 4, 5, 6, 7, 8]
 	result := cid_test_send(mut c, path_frame, now)!
 	assert cid_test_close_code(result) == none, result.events.str()
@@ -2310,25 +2306,33 @@ fn check_retirement_packet_threshold(mut c QuicConn, seq u64, now u64) ! {
 	assert retire_test_recorded(c, probe_pn)! == [seq + 1]
 }
 
-fn test_retirement_packing_and_retransmission() {
+fn test_path_responses_and_retirement_recovery() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
 
+	check_path_challenge_and_unsolicited_response(mut c, now)!
+	ack_control_test_packets(mut c, now)
+
 	check_single_retirement_packet(mut c, now)!
-	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
-	assert c.app_sent_frames.in_flight.len == 0
+	ack_control_test_packets(mut c, now)
 
 	check_lost_retirement_before_new_stream_data(mut c, now)!
-	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
-	assert c.app_sent_frames.in_flight.len == 0
+	ack_control_test_packets(mut c, now)
 
 	check_split_retirement_packets(mut c, now)!
-	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
-	assert c.app_sent_frames.in_flight.len == 0
+	ack_control_test_packets(mut c, now)
 
 	check_lost_retirement_packets(mut c, now)!
+}
+
+fn ack_control_test_packets(mut c QuicConn, now u64) {
+	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
+	assert c.app_sent_frames.in_flight.len == 0
+	assert c.app_sent_frames.lost.len == 0
+	assert c.pending_path_responses.len == 0
+	assert c.pending_retire_cids.len == 0
 }
 
 // Two retirements and two PATH_RESPONSEs owed at once go out in one packet,
