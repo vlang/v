@@ -3329,6 +3329,47 @@ fn test_partial_ack_advances_queued_one_rtt_probe() {
 	assert c.loss_detection.pto_count == 2
 }
 
+// An ACK gap replaces the queued PTO with a loss timer. Once the lost
+// stream data is sent again, only the retransmission's PTO can probe it.
+fn test_stream_loss_retransmission_supersedes_queued_probe() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	// Clear the HANDSHAKE_DONE reply so the stream has the first loss deadline.
+	retire_test_ack(mut c, 0, ack_test_largest_sent_pn(c), now)!
+	stream, _ := stream_test_send(mut c, 'STREAM', now)!
+	carrier := ack_test_largest_sent_pn(c)
+	resend_test_pings(mut c, .application_data, 1, now)!
+	ping := ack_test_largest_sent_pn(c)
+	assert ping == carrier + 1
+	original := c.compute_next_timeout() or { panic('missing stream PTO') }
+
+	received := now + (original - now) / 2
+	gap := retire_test_ack(mut c, ping, ping, received)!
+	assert gap.outgoing.len == 0
+	loss := gap.next_timeout or { panic('missing stream loss deadline') }
+	assert gap.next_timeout == c.loss_detection.application_data.loss_time
+	assert received < loss
+	assert loss < original
+
+	resent := c.process_timeouts(loss)!
+	assert event_test_frames(mut c, .application_data, resent)! == [stream]
+	assert carrier !in c.app_sent_frames.in_flight
+	assert c.loss_detection.pto_count == 0
+	deadline := resent.next_timeout or { panic('missing retransmission PTO') }
+	assert original < deadline
+
+	stale := c.process_timeouts(original)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout == resent.next_timeout
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert event_test_frames(mut c, .application_data, due)! == [stream]
+	assert c.loss_detection.pto_count == 1
+}
+
 // Send one STREAM frame and let the first PTO repeat it in a second packet.
 fn stream_test_send_probe(mut c QuicConn, now u64) !(u64, u64, u64, u64) {
 	stream, _ := stream_test_send(mut c, 'STREAM', now)!
