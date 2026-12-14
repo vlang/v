@@ -60,7 +60,32 @@ fn accepts(ok bool) bool {
 	return ok
 }
 
+fn yes() bool {
+	return true
+}
+
+fn check_same_line() {
+	ok := yes() && 'a b'.contains('b') println(ok)
+	assert ok
+}
+
+const enabled_by_default = true
+
+struct Holder['a] {
+	active bool =
+		enabled_by_default && 'a b'.contains('b')
+	value &&'a int
+	label string = '+'
+}
+
+interface Reader {
+	first() int
+	second['a](p &'a int) &'a int
+}
+
 fn main() {
+	println('+')
+	check_same_line()
 	p := ['a b', 'c d']
 	ok := 'a b' in p && 'c d' in p
 	assert ok

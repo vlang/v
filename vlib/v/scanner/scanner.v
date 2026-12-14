@@ -33,6 +33,9 @@ mut:
 	insert_semi    bool
 	after_dot      bool
 	lifetime_probe bool
+	// -1 while reading a type header, 1 at member level, deeper in nested expressions.
+	member_depth    int
+	member_boundary int // opening brace or last explicit or inserted semicolon in a type body
 pub mut:
 	src                 string
 	offset              int
@@ -85,6 +88,7 @@ pub fn (mut s Scanner) skip_block_to(offset int) {
 	s.lit = ''
 	s.insert_semi = true
 	s.after_dot = false
+	s.member_depth = 0
 }
 
 // init resets the scanner for src, ignoring a leading UTF-8 byte order mark.
@@ -96,6 +100,7 @@ pub fn (mut s Scanner) init(file &token.File, src string) {
 	s.insert_semi = false
 	s.after_dot = false
 	s.lifetime_probe = false
+	s.member_depth = 0
 	s.in_str_incomplete = false
 	s.in_str_inter = false
 	s.in_str_inter_format = false
@@ -404,6 +409,7 @@ pub fn (mut s Scanner) scan() token.Token {
 	preserve_insert_semi := s.insert_semi
 	s.insert_semi = false
 	if c == `\n` {
+		if s.member_depth == 1 { s.member_boundary = s.pos }
 		s.lit = ''
 		return .semicolon
 	} else if c == `/` {
@@ -495,6 +501,10 @@ pub fn (mut s Scanner) scan() token.Token {
 		if c == `@` && tok == .name && s.lit.len > 1 && !isnil(s.pref) && s.pref.backend == 'fastc'
 			&& token.Token.from_string_tinyv(s.lit[1..]).is_keyword() {
 			s.lit = s.lit[1..]
+		}
+		if tok in [.key_struct, .key_union, .key_interface] && !follows_dot && s.member_depth == 0
+			&& s.lifetime_name_starts(s.lifetime_after(s.offset)) {
+			s.member_depth = -1
 		}
 		if tok in [.key_break, .key_continue, .key_nil, .key_none, .key_return, .key_false, .key_true,
 			.name]
@@ -736,12 +746,21 @@ pub fn (mut s Scanner) scan() token.Token {
 			return .dollar
 		}
 		`{` {
+			if s.member_depth < 0 {
+				s.member_depth = 1
+				s.member_boundary = s.pos
+			} else if s.member_depth > 0 {
+				s.member_depth++
+			}
 			if s.in_str_inter {
 				s.str_inter_cbr_depth++
 			}
 			return .lcbr
 		}
 		`}` {
+			if s.member_depth > 0 {
+				s.member_depth--
+			}
 			if s.in_str_inter {
 				s.str_inter_cbr_depth--
 				if s.str_inter_cbr_depth == 0 {
@@ -769,6 +788,7 @@ pub fn (mut s Scanner) scan() token.Token {
 			return .rsbr
 		}
 		`;` {
+			if s.member_depth == 1 { s.member_boundary = s.pos }
 			return .semicolon
 		}
 		`?` {
@@ -812,8 +832,7 @@ fn (s &Scanner) lifetime_name_end() ?int {
 		|| (reference && (mut_parameter || s.lifetime_reference_type(left))) {
 		return end
 	}
-	double_amp := src[left] == `&` && left > 0 && src[left - 1] == `&`
-	if s.lifetime_closed_string(generic, double_amp) { return none }
+	if s.lifetime_closed_string(generic) { return none }
 	return end
 }
 
@@ -942,6 +961,11 @@ fn (s &Scanner) lifetime_generic_opening(left int) int {
 	return -1
 }
 
+// lifetime_member checks that a name starts a field or method, outside default expressions.
+fn (s &Scanner) lifetime_member(before int) bool {
+	return s.member_depth == 1 && (before <= s.member_boundary || s.src[before] == `:`)
+}
+
 fn (s &Scanner) lifetime_declaration(opening int, parameters bool) bool {
 	mut i := s.lifetime_before(opening)
 	for i >= 0 {
@@ -953,9 +977,9 @@ fn (s &Scanner) lifetime_declaration(opening int, parameters bool) bool {
 			continue
 		}
 		word, _ := s.lifetime_word_before(i)
-		// A bare name from the preceding statement cannot declare a function.
-		// Only a method receiver or an interface body can omit a preceding fn.
-		if parameters && i >= 0 && s.src[i] !in [`)`, `{`] {
+		if s.lifetime_member(i) { return true }
+		// Outside a type body a bare name from the previous statement cannot declare a function.
+		if parameters && i >= 0 && s.src[i] != `)` {
 			return word == 'fn'
 		}
 		if word in ['fn', 'struct', 'interface', 'type', 'union']
@@ -965,14 +989,6 @@ fn (s &Scanner) lifetime_declaration(opening int, parameters bool) bool {
 		if i >= 0 && s.src[i] in [`[`, `,`] {
 			outer := s.lifetime_generic_opening(i)
 			return outer >= 0 && outer < opening && s.lifetime_declaration(outer, false)
-		}
-		// The first interface member follows its declaration's opening brace.
-		if i >= 0 && s.src[i] == `{` {
-			header := s.lifetime_before(i)
-			name_before, name_start := s.lifetime_word_before(header)
-			before := s.lifetime_before(name_start)
-			decl, _ := s.lifetime_word_before(before)
-			return name_before == 'interface' || decl == 'interface'
 		}
 		return false
 	}
@@ -1042,9 +1058,10 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 	name, start := s.lifetime_word_before(prev)
 	if name.len > 0 && token.Token.from_string_tinyv(name) == .name {
 		// In `p && 'a ...`, p may also be the left operand of logical AND.
-		// Confirm the parameter list before giving a lifetime priority over a string.
+		// Give declared fields and parameters priority over a possible string.
 		if s.src[left] != `&` || left == 0 || s.src[left - 1] != `&` { return true }
 		prev = s.lifetime_before(start)
+		if s.lifetime_member(prev) { return true }
 	}
 	if prev < 0 || s.src[prev] !in [`(`, `,`] { return false }
 	// C declarations and function types may have unnamed parameters.
@@ -1099,9 +1116,7 @@ fn (s &Scanner) lifetime_after_mut_parameter(left int) bool {
 // lifetime_closed_string uses the ordinary lexer to recognize an entire string,
 // including escapes and interpolation, then checks its expression continuation.
 // It never decides that a quote closes a string merely because it is on this line.
-// With operator_only, a following name does not count as a new statement, so a
-// parameter list whose text follows the quote is not mistaken for a string.
-fn (s &Scanner) lifetime_closed_string(generic bool, operator_only bool) bool {
+fn (s &Scanner) lifetime_closed_string(generic bool) bool {
 	mut look := new_scanner(s.pref, .skip_interpolation)
 	look.init(s.file, s.src)
 	look.offset = s.offset
@@ -1155,7 +1170,7 @@ fn (s &Scanner) lifetime_closed_string(generic bool, operator_only bool) bool {
 			.name, .number, .string, .char, .key_true, .key_false, .key_none {
 				if complete {
 					// V allows the next statement to begin on this same line.
-					return endings.len == 0 && tok == .name && !operator_only
+					return endings.len == 0 && tok == .name
 				}
 				complete = true
 			}
