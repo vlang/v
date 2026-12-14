@@ -2991,13 +2991,31 @@ fn stream_test_send(mut c QuicConn, kind string, now u64) !(string, u64) {
 	return shown[0], id
 }
 
-// The latest ack-eliciting send sets the 1-RTT PTO, but the probe
-// repeats the oldest outstanding stream data. An ACK alone leaves it armed.
-fn test_new_stream_data_postpones_queued_one_rtt_probe() {
+fn test_queued_stream_probe_after_retransmission_new_data_and_reset() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
+	resent := check_stream_loss_retransmission_supersedes_queued_probe(mut c, now)!
+	after_loss := stream_test_clear_probe(mut c, resent)!
+	sent := check_new_stream_data_postpones_queued_one_rtt_probe(mut c, after_loss)!
+	after_data := stream_test_clear_probe(mut c, sent)!
+	check_stop_sending_supersedes_queued_stream_probe(mut c, after_data)!
+}
+
+fn stream_test_clear_probe(mut c QuicConn, deadline u64) !u64 {
+	now := deadline + 1000
+	cleared := retire_test_ack(mut c, 0, ack_test_largest_sent_pn(c), now)!
+	assert cleared.next_timeout == none
+	assert c.congestion_control.bytes_in_flight == 0
+	assert c.app_sent_frames.in_flight.len == 0
+	assert c.loss_detection.pto_count == 0
+	return now
+}
+
+// The latest ack-eliciting send sets the 1-RTT PTO, but the probe
+// repeats the oldest outstanding stream data. An ACK alone leaves it armed.
+fn check_new_stream_data_postpones_queued_one_rtt_probe(mut c QuicConn, now u64) !u64 {
 	first, _ := stream_test_send(mut c, 'STREAM', now)!
 	original := c.compute_next_timeout() or { panic('missing first stream PTO') }
 	assert original > now + 2000
@@ -3019,6 +3037,7 @@ fn test_new_stream_data_postpones_queued_one_rtt_probe() {
 	due := c.process_timeouts(deadline)!
 	assert event_test_frames(mut c, .application_data, due)! == [first]
 	assert c.loss_detection.pto_count == 1
+	return deadline
 }
 
 // Leave two different STREAM packets outstanding and capture their shared PTO.
@@ -3096,11 +3115,7 @@ fn check_early_partial_ack(mut c QuicConn, now u64) !u64 {
 
 // An ACK gap replaces the queued PTO with a loss timer. Once the lost
 // stream data is sent again, only the retransmission's PTO can probe it.
-fn test_stream_loss_retransmission_supersedes_queued_probe() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+fn check_stream_loss_retransmission_supersedes_queued_probe(mut c QuicConn, now u64) !u64 {
 	// Clear the HANDSHAKE_DONE reply so the stream has the first loss deadline.
 	retire_test_ack(mut c, 0, ack_test_largest_sent_pn(c), now)!
 	stream, _ := stream_test_send(mut c, 'STREAM', now)!
@@ -3133,6 +3148,7 @@ fn test_stream_loss_retransmission_supersedes_queued_probe() {
 	due := c.process_timeouts(deadline)!
 	assert event_test_frames(mut c, .application_data, due)! == [stream]
 	assert c.loss_detection.pto_count == 1
+	return deadline
 }
 
 // Send one STREAM frame and let the first PTO repeat it in a second packet.
@@ -3209,11 +3225,7 @@ fn check_stream_probe_ack(mut c QuicConn, now u64) ! {
 
 // STOP_SENDING replaces outstanding stream data with RESET_STREAM. The
 // old data deadline must not trigger an early probe of the reset.
-fn test_stop_sending_supersedes_queued_stream_probe() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+fn check_stop_sending_supersedes_queued_stream_probe(mut c QuicConn, now u64) ! {
 	id := c.open_stream(true)!
 	c.write_stream(id, conn_client_message, false)!
 	sent := c.poll(none, now)!
