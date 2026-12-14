@@ -19787,6 +19787,7 @@ const builtin_attribute_names = [
 	'primary',
 	'private',
 	'put',
+	'pb',
 	'raw',
 	'references',
 	'repeats',
