@@ -309,15 +309,17 @@ fn process_test_extensions(mut h Tls13ClientHandshake) ! {
 	assert dcid == client_original_dcid
 }
 
-// Tests continuing past the self-signed certificate install their own chain.
-fn check_test_certificate_rejection(mut h Tls13ClientHandshake) ! {
-	cert := handshake_test_certificate
-	h.process_certificate_or_request(cert.message, cert.framed) or {
-		assert err.msg().contains('verification failed')
-		assert err.code() == int(tls_alert_to_quic_error(.bad_certificate))
-		return
+// Bypass trust validation for the self-signed fixture, keeping the same
+// transcript checkpoint as a successfully processed Certificate.
+fn install_test_certificate(mut h Tls13ClientHandshake) ! {
+	assert h.state() == .wait_certificate
+	real_chain := mbedtls.build_certificate_chain([handshake_test_cert_der])!
+	h.accumulate(handshake_test_certificate.framed)
+	h.verified_chain = &VerifiedCertificateChain{
+		chain: real_chain
 	}
-	assert false, 'expected the self-signed certificate to fail verification'
+	h.certificate_transcript_hash = h.transcript_hash()
+	h.state = .wait_certificate_verify
 }
 
 fn concat_bytes(a []u8, b []u8) []u8 {
@@ -518,8 +520,16 @@ fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
 	defer {
 		h.free()
 	}
-	check_test_certificate_rejection(mut h)!
-	assert h.state() == .wait_certificate
+	before := h.transcript_hash()
+	cert := handshake_test_certificate
+	h.process_certificate_or_request(cert.message, cert.framed) or {
+		assert err.msg().contains('verification failed')
+		assert err.code() == int(tls_alert_to_quic_error(.bad_certificate))
+		assert h.state() == .wait_certificate
+		assert h.transcript_hash() == before
+		return
+	}
+	assert false, 'expected the self-signed certificate to fail verification'
 }
 
 // test_handshake_certificate_verify_and_finished_with_real_cryptography
@@ -546,21 +556,11 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 		h.free()
 	}
 	process_test_extensions(mut h)!
-	check_test_certificate_rejection(mut h)!
+	server_transcript_hash := sha256.sum256(concat_bytes(h.transcript, handshake_test_certificate.framed))
+	install_test_certificate(mut h)!
+	assert h.certificate_transcript_hash == server_transcript_hash
 
-	// White-box: install an already-verified chain directly, the same way
-	// tls13_certificate_chain_test.v's own tests do, to isolate testing
-	// CertificateVerify/Finished from the chain-trust gap.
-	real_chain := mbedtls.build_certificate_chain([handshake_test_cert_der])!
-	unsafe {
-		h.verified_chain = &VerifiedCertificateChain{
-			chain: real_chain
-		}
-	}
-	h.certificate_transcript_hash = h.transcript_hash()
-	h.state = .wait_certificate_verify
-
-	signed_content := certificate_verify_signed_content(.server, h.certificate_transcript_hash)
+	signed_content := certificate_verify_signed_content(.server, server_transcript_hash)
 	sig := fake_server_sign_certificate_verify(signed_content)!
 	cv_framed := build_fake_certificate_verify(sig_scheme_rsa_pss_rsae_sha256, sig)!
 	cv_msg, _ := parse_handshake_message(cv_framed)!
@@ -613,16 +613,7 @@ fn test_process_certificate_verify_rejects_unoffered_algorithm() {
 	defer {
 		h.free()
 	}
-	check_test_certificate_rejection(mut h)!
-
-	real_chain := mbedtls.build_certificate_chain([handshake_test_cert_der])!
-	unsafe {
-		h.verified_chain = &VerifiedCertificateChain{
-			chain: real_chain
-		}
-	}
-	h.certificate_transcript_hash = h.transcript_hash()
-	h.state = .wait_certificate_verify
+	install_test_certificate(mut h)!
 
 	// rsa_pkcs1_sha256 (0x0401) -- a real SignatureScheme, just not one v1
 	// offers in signature_algorithms (only ecdsa_secp256r1_sha256/
@@ -632,6 +623,8 @@ fn test_process_certificate_verify_rejects_unoffered_algorithm() {
 	h.process_certificate_verify(cv_msg, cv_framed) or {
 		assert err.msg().contains('not offered')
 		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter))
+		assert h.state() == .wait_certificate_verify
+		assert h.transcript_hash() == h.certificate_transcript_hash
 		return
 	}
 	assert false, 'expected an error for a CertificateVerify algorithm not in signature_algorithms'
