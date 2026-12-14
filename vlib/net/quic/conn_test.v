@@ -2958,12 +2958,17 @@ fn stream_test_send(mut c QuicConn, kind string, now u64) !(string, u64) {
 	return shown[0], id
 }
 
-fn test_queued_stream_probe_after_retransmission_new_data_and_reset() {
+fn test_queued_stream_probe_after_partial_ack_loss_new_data_and_reset() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
-	resent := check_stream_loss_retransmission_supersedes_queued_probe(mut c, now)!
+	// Start with the early ACK while the RTT estimator has no samples.
+	backoff := check_early_partial_ack(mut c, now)!
+	after_early := stream_test_clear_probe(mut c, backoff)!
+	late := check_late_partial_ack(mut c, after_early)!
+	after_late := stream_test_clear_probe(mut c, late)!
+	resent := check_stream_loss_retransmission_supersedes_queued_probe(mut c, after_late)!
 	after_loss := stream_test_clear_probe(mut c, resent)!
 	sent := check_new_stream_data_postpones_queued_one_rtt_probe(mut c, after_loss)!
 	after_data := stream_test_clear_probe(mut c, sent)!
@@ -3020,23 +3025,10 @@ fn stream_test_arm_two_streams(mut c QuicConn, now u64) !(u64, u64, string, u64)
 	return first_pn, second_pn, second, original
 }
 
-fn test_partial_ack_reschedules_queued_one_rtt_probe() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	backoff := check_early_partial_ack(mut c, now)!
-
-	// Acknowledge both streams and their probes before opening a fresh pair.
-	later := backoff + 1000
-	cleared := retire_test_ack(mut c, 0, ack_test_largest_sent_pn(c), later)!
-	assert cleared.next_timeout == none
-	assert c.app_sent_frames.in_flight.len == 0
-	assert c.loss_detection.pto_count == 0
-
+fn check_late_partial_ack(mut c QuicConn, now u64) !u64 {
 	// A late ACK increases the RTT estimate and postpones the probe.
 	// Only the second stream should remain in flight.
-	first_pn, second_pn, second, original := stream_test_arm_two_streams(mut c, later)!
+	first_pn, second_pn, second, original := stream_test_arm_two_streams(mut c, now)!
 	acked := retire_test_ack(mut c, 0, first_pn, original - 1)!
 	assert first_pn !in c.app_sent_frames.in_flight
 	assert second_pn in c.app_sent_frames.in_flight
@@ -3051,6 +3043,7 @@ fn test_partial_ack_reschedules_queued_one_rtt_probe() {
 	due := c.process_timeouts(deadline)!
 	assert event_test_frames(mut c, .application_data, due)! == [second]
 	assert c.loss_detection.pto_count == 1
+	return deadline
 }
 
 // A shorter RTT moves the PTO ahead of the queued callback. By the time
@@ -3083,8 +3076,6 @@ fn check_early_partial_ack(mut c QuicConn, now u64) !u64 {
 // An ACK gap replaces the queued PTO with a loss timer. Once the lost
 // stream data is sent again, only the retransmission's PTO can probe it.
 fn check_stream_loss_retransmission_supersedes_queued_probe(mut c QuicConn, now u64) !u64 {
-	// Clear the HANDSHAKE_DONE reply so the stream has the first loss deadline.
-	retire_test_ack(mut c, 0, ack_test_largest_sent_pn(c), now)!
 	stream, _ := stream_test_send(mut c, 'STREAM', now)!
 	carrier := ack_test_largest_sent_pn(c)
 	resend_test_pings(mut c, .application_data, 1, now)!
