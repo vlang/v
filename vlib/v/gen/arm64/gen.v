@@ -1108,14 +1108,15 @@ fn (mut g Gen) gen_instr(val_id int) {
 					g.emit_store_typed(8, ptr_reg, dest_type)
 				}
 			} else {
-				ptr_reg := g.load_val(ptr_id, 9)
 				dest_type := g.ptr_elem_type(ptr_id)
 				if g.is_zero_const(src_id) && g.is_aggregate_type(dest_type) {
+					ptr_reg := g.load_val(ptr_id, 9)
 					g.emit_zero_aggregate(ptr_reg, dest_type, g.aggregate_store_size(ptr_id, dest_type))
 					return
 				}
 				src_size := g.m.type_size(src_val.typ)
 				if src_size > 8 && g.is_value_aggregate_type(src_val.typ) {
+					ptr_reg := g.load_val(ptr_id, 9)
 					if src_off := g.stack_slot(src_id) {
 						copy_size := g.aggregate_store_size(ptr_id, src_val.typ)
 						g.emit_aggregate_words(ptr_reg, src_off, copy_size / 8, false)
@@ -1131,9 +1132,10 @@ fn (mut g Gen) gen_instr(val_id int) {
 						g.emit32(asm_str(Reg(src_reg), Reg(ptr_reg)))
 					}
 				} else {
-					src_reg := g.load_val(src_id, 8)
 					store_typ := if int(dest_type) > 0 { dest_type } else { src_val.typ }
-					g.emit_store_typed(src_reg, ptr_reg, store_typ)
+					ptr_reg, offset := g.memory_address(ptr_id, g.m.type_size(store_typ))
+					src_reg := g.load_val(src_id, 8)
+					g.emit_store_offset(src_reg, ptr_reg, store_typ, offset)
 				}
 			}
 		}
@@ -1151,8 +1153,8 @@ fn (mut g Gen) gen_instr(val_id int) {
 					g.emit_store_fp(10, off + 8)
 				}
 			} else {
-				ptr_reg := g.load_val(ptr_id, 9)
 				result_size := g.m.type_size(val.typ)
+				ptr_reg, offset := g.memory_address(ptr_id, result_size)
 				if result_size > 8 && g.is_value_aggregate_type(val.typ) {
 					if val.typ > 0 && val.typ < g.m.type_store.types.len {
 						if off := g.stack_slot(val_id) {
@@ -1170,12 +1172,12 @@ fn (mut g Gen) gen_instr(val_id int) {
 						return
 					}
 				}
-				g.emit_load_typed(8, ptr_reg, val.typ)
+				g.emit_load_offset(8, ptr_reg, val.typ, offset)
 				g.store_val(8, val_id)
 			}
 		}
 		.get_element_ptr {
-			if instr.operands.len < 2 {
+			if g.value_home_reg(val_id) == folded_address_home || instr.operands.len < 2 {
 				return
 			}
 			base := instr.operands[0]
@@ -2996,42 +2998,74 @@ fn (mut g Gen) emit_load_string_regs_from_fp(off int, data_reg int, len_reg int,
 	}
 }
 
+// memory_address returns the base register and the offset in units of
+// the access width. A stack slot can often be addressed directly from SP.
+fn (mut g Gen) memory_address(ptr int, size int) (int, u32) {
+	mut base := ptr
+	mut bytes := 0
+	if g.value_home_reg(ptr) == folded_address_home {
+		addr := g.m.instrs[g.m.values[ptr].index]
+		base = int(addr.operands[0])
+		bytes = int(parse_arm64_int(g.m.values[addr.operands[1]].name))
+	}
+	if size in [1, 2, 4, 8] {
+		if slot := g.alloca_slot(base) {
+			from_sp := g.stack_size + g.transient_stack_size + slot + bytes
+			if from_sp >= 0 && from_sp < size * 4096 && from_sp % size == 0
+				&& (g.alloca_alignment(base) or { 0 }) <= 16 {
+				return int(sp), u32(from_sp / size)
+			}
+		}
+	}
+	return g.load_val(base, 9), if bytes == 0 { u32(0) } else { u32(bytes / size) }
+}
+
 // emit_store_typed emits emit store typed output for arm64.
 fn (mut g Gen) emit_store_typed(src_reg int, ptr_reg int, typ ssa.TypeID) {
+	g.emit_store_offset(src_reg, ptr_reg, typ, 0)
+}
+
+fn (mut g Gen) emit_store_offset(src_reg int, ptr_reg int, typ ssa.TypeID, offset u32) {
 	size := g.m.type_size(typ)
 	match size {
-		1 { g.emit32(asm_str_b(Reg(src_reg), Reg(ptr_reg))) }
-		2 { g.emit32(asm_str_h(Reg(src_reg), Reg(ptr_reg))) }
-		4 { g.emit32(asm_str_w(Reg(src_reg), Reg(ptr_reg))) }
-		else { g.emit32(asm_str(Reg(src_reg), Reg(ptr_reg))) }
+		1 { g.emit32(asm_str_imm_b(Reg(src_reg), Reg(ptr_reg), offset)) }
+		2 { g.emit32(asm_str_imm_h(Reg(src_reg), Reg(ptr_reg), offset)) }
+		4 { g.emit32(asm_str_imm_w(Reg(src_reg), Reg(ptr_reg), offset)) }
+		else { g.emit32(asm_str_imm(Reg(src_reg), Reg(ptr_reg), offset)) }
 	}
 }
 
 // emit_load_typed emits emit load typed output for arm64.
 fn (mut g Gen) emit_load_typed(dst_reg int, ptr_reg int, typ ssa.TypeID) {
+	g.emit_load_offset(dst_reg, ptr_reg, typ, 0)
+}
+
+fn (mut g Gen) emit_load_offset(dst_reg int, ptr_reg int, typ ssa.TypeID, offset u32) {
 	size := g.m.type_size(typ)
 	match size {
 		1 {
-			g.emit32(asm_ldr_b(Reg(dst_reg), Reg(ptr_reg)))
 			if g.is_signed_int_type(typ) {
-				g.emit32(asm_sxtb(Reg(dst_reg), Reg(dst_reg)))
+				g.emit32(asm_ldrsb_imm(Reg(dst_reg), Reg(ptr_reg), offset))
+			} else {
+				g.emit32(asm_ldr_imm_b(Reg(dst_reg), Reg(ptr_reg), offset))
 			}
 		}
 		2 {
-			g.emit32(asm_ldr_h(Reg(dst_reg), Reg(ptr_reg)))
 			if g.is_signed_int_type(typ) {
-				g.emit32(asm_sxth(Reg(dst_reg), Reg(dst_reg)))
+				g.emit32(asm_ldrsh_imm(Reg(dst_reg), Reg(ptr_reg), offset))
+			} else {
+				g.emit32(asm_ldr_imm_h(Reg(dst_reg), Reg(ptr_reg), offset))
 			}
 		}
 		4 {
 			if g.is_signed_int_type(typ) {
-				g.emit32(asm_ldrsw(Reg(dst_reg), Reg(ptr_reg)))
+				g.emit32(asm_ldrsw_imm(Reg(dst_reg), Reg(ptr_reg), offset))
 			} else {
-				g.emit32(asm_ldr_w(Reg(dst_reg), Reg(ptr_reg)))
+				g.emit32(asm_ldr_imm_w(Reg(dst_reg), Reg(ptr_reg), offset))
 			}
 		}
 		else {
-			g.emit32(asm_ldr(Reg(dst_reg), Reg(ptr_reg)))
+			g.emit32(asm_ldr_imm(Reg(dst_reg), Reg(ptr_reg), offset))
 		}
 	}
 }
