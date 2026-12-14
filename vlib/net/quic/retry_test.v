@@ -41,12 +41,9 @@ fn test_compute_retry_integrity_tag_is_deterministic() {
 }
 
 fn test_retry_packet_round_trip_verifies() {
-	original_dcid_bytes := [u8(0xaa), 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22]!
-	original_dcid := original_dcid_bytes[..]
-	original_scid_bytes := [u8(0x55), 0x66, 0x77, 0x88]!
-	original_scid := original_scid_bytes[..]
-	new_scid_bytes := [u8(9), 10, 11, 12]!
-	new_scid := new_scid_bytes[..]
+	original_dcid := [u8(0xaa), 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22]
+	original_scid := [u8(0x55), 0x66, 0x77, 0x88]
+	new_scid := [u8(9), 10, 11, 12]
 	token := 'retry-token-bytes'.bytes()
 
 	// The Retry's own DCID must echo original_scid (RFC 9000 §17.2.5.1's
@@ -95,8 +92,8 @@ fn test_retry_packet_rejects_wrong_original_dcid() {
 	original_scid := retry_original_scid
 	packet := build_test_retry_packet(original_scid, retry_new_scid, retry_test_token, original_dcid)!
 
-	wrong_original_dcid := [u8(0xaa), 0xbb, 0xce]! // one bit different
-	ok := verify_retry_integrity_tag(wrong_original_dcid[..], packet, false)!
+	wrong_original_dcid := [u8(0xaa), 0xbb, 0xce] // one bit different
+	ok := verify_retry_integrity_tag(wrong_original_dcid, packet, false)!
 	assert ok == false
 }
 
@@ -146,8 +143,7 @@ fn test_parse_retry_packet_rejects_scid_equal_to_original_dcid() {
 	// RFC 9000 §17.2.5.1: "A client MUST discard a Retry packet that
 	// contains a Source Connection ID field that is identical to the
 	// Destination Connection ID field of its Initial packet."
-	original_dcid_bytes := [u8(0xaa), 0xbb, 0xcc, 0xdd]!
-	original_dcid := original_dcid_bytes[..]
+	original_dcid := [u8(0xaa), 0xbb, 0xcc, 0xdd]
 	original_scid := retry_original_scid
 	// SCID (the server's supposed new CID) is identical to the client's own
 	// original DCID -- not a real server-chosen replacement.
@@ -170,8 +166,8 @@ fn test_parse_retry_packet_rejects_dcid_not_echoing_original_scid() {
 	// connection attempt.
 	original_dcid := retry_original_dcid
 	original_scid := retry_original_scid
-	wrong_dcid := [u8(9), 9]!
-	packet := build_test_retry_packet(wrong_dcid[..], retry_new_scid, retry_test_token, original_dcid)!
+	wrong_dcid := [u8(9), 9]
+	packet := build_test_retry_packet(wrong_dcid, retry_new_scid, retry_test_token, original_dcid)!
 	parse_retry_packet(packet, original_dcid, original_scid) or {
 		assert err.msg().contains('Destination Connection ID')
 		return
