@@ -2272,12 +2272,8 @@ fn retire_test_rotate(mut c QuicConn, seq u64, now u64) !u64 {
 // Here the loss is found by packet threshold (RFC 9002 §6.1.1) when the peer
 // acknowledges three later packets. Found by maintainer review on
 // vlang/v#31596.
-fn test_lost_retire_connection_id_is_resent_until_acknowledged() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	carrier := retire_test_rotate(mut c, 0, now)!
+fn check_retirement_packet_threshold(mut c QuicConn, seq u64, now u64) ! {
+	carrier := retire_test_rotate(mut c, seq, now)!
 	// Three ACK-only packets from the client, after the carrier.
 	for _ in 0 .. 3 {
 		cid_test_send(mut c, ack_test_ping, now)!
@@ -2285,11 +2281,11 @@ fn test_lost_retire_connection_id_is_resent_until_acknowledged() {
 	after := ack_test_largest_sent_pn(c)
 	assert after >= carrier + 3
 	lost := retire_test_ack(mut c, carrier + 1, after, now)!
-	retire_test_check(c, lost.outgoing, [u64(0)], 0)!
+	retire_test_check(c, lost.outgoing, [seq], 0)!
 	resend := ack_test_largest_sent_pn(c)
 	assert resend > after
 
-	// The copy is acknowledged: nothing more is sent for sequence 0, on the
+	// The copy is acknowledged: nothing more is sent for this ID, on the
 	// next packet or after any timer.
 	acked := retire_test_ack(mut c, resend, resend, now)!
 	retire_test_check(c, acked.outgoing, []u64{}, 0)!
@@ -2302,14 +2298,14 @@ fn test_lost_retire_connection_id_is_resent_until_acknowledged() {
 
 	// A PTO probe must repeat only the new retirement, without the
 	// acknowledged retirement or the accompanying PATH_RESPONSE.
-	next := retire_test_rotate(mut c, 1, later)!
+	next := retire_test_rotate(mut c, seq + 1, later)!
 	mut probe := PollResult{}
 	c.send_pto_probe(.application_data, later, mut probe)!
 	assert probe.outgoing.len == 1
-	retire_test_check(c, probe.outgoing, [u64(1)], 0)!
+	retire_test_check(c, probe.outgoing, [seq + 1], 0)!
 	probe_pn := ack_test_largest_sent_pn(c)
 	assert probe_pn > next
-	assert retire_test_recorded(c, probe_pn)! == [u64(1)]
+	assert retire_test_recorded(c, probe_pn)! == [seq + 1]
 }
 
 fn test_retirement_packing_and_retransmission() {
@@ -2437,7 +2433,7 @@ fn retire_test_arm_loss_timer(mut c QuicConn, seq u64, now u64) !(u64, u64, u64)
 	return carrier, next, deadline
 }
 
-fn test_retirement_loss_timer_fires_once_at_deadline() {
+fn test_retirement_loss_by_timer_and_packet_threshold() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
@@ -2472,6 +2468,13 @@ fn test_retirement_loss_timer_fires_once_at_deadline() {
 	assert delayed > last_deadline
 	timed := c.process_timeouts(delayed)!
 	retire_test_check(c, timed.outgoing, [u64(2)], 0)!
+
+	// Clear the delayed retransmission before retiring IDs 3 and 4.
+	cleared := retire_test_ack(mut c, 0, ack_test_largest_sent_pn(c), delayed + 1)!
+	assert cleared.next_timeout == none
+	assert c.app_sent_frames.in_flight.len == 0
+	assert c.loss_detection.pto_count == 0
+	check_retirement_packet_threshold(mut c, 3, delayed + 2)!
 }
 
 // A reordered ACK can clear a time-threshold loss before its callback runs.
