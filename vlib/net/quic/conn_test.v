@@ -694,14 +694,18 @@ fn check_early_close(level LongPacketType) ! {
 	defer {
 		c.handshake.free()
 	}
-	client_secret := if level == .initial {
+	mut client_keys := QuicPacketProtectionKeys{}
+	mut server_keys := QuicPacketProtectionKeys{}
+	if level == .initial {
 		initial, _ := parse_long_header(initial_dg.bytes)!
 		secrets := derive_initial_secrets(initial.dcid)!
-		secrets.client
+		client_keys = derive_packet_protection_keys(secrets.client)!
+		server_keys = derive_packet_protection_keys(secrets.server)!
 	} else {
 		server := conn_test_start_server(mut c, initial_dg, QuicTransportParameters{}, now)!
 		now += 20
-		server.secrets.client_secret
+		client_keys = derive_packet_protection_keys(server.secrets.client_secret)!
+		server_keys = server.keys
 	}
 	assert c.app_write_keys == none
 
@@ -715,21 +719,44 @@ fn check_early_close(level LongPacketType) ! {
 	assert code == 99
 	assert result.events[0].reason == reason
 
+	first := early_close_frame(result, level, client_keys)!
+	assert !first.is_application_error
+	assert first.reason == ''
+
+	// A PING while closing should elicit one copy of the same transport close.
+	ping := build_fake_long_header_packet(level, c.scid, conn_server_scid, 1, ack_test_ping, server_keys)!
+	retry := c.poll(ping.bytes, now + 10)!
+	assert c.state() == .closing
+	assert retry.events.len == 0
+	resent := early_close_frame(retry, level, client_keys)!
+	assert resent == first
+
+	// A peer close stops retransmissions immediately, including for the
+	// packet that moves the connection into draining.
+	peer_close := encode_connection_close_frame(false, 7, 0, '')!
+	reply := build_fake_long_header_packet(level, c.scid, conn_server_scid, 2, peer_close, server_keys)!
+	draining := c.poll(reply.bytes, now + 20)!
+	assert c.state() == .draining
+	assert draining.outgoing.len == 0
+	late_ping := build_fake_long_header_packet(level, c.scid, conn_server_scid, 3, ack_test_ping, server_keys)!
+	late := c.poll(late_ping.bytes, now + 30)!
+	assert late.outgoing.len == 0
+}
+
+fn early_close_frame(result PollResult, level LongPacketType, keys QuicPacketProtectionKeys) !ConnectionCloseFrame {
 	assert result.outgoing.len == 1
 	packet := result.outgoing[0].bytes
 	header, offset := parse_long_header(packet)!
 	assert header.typ == level
-	keys := derive_packet_protection_keys(client_secret)!
 	frames := conn_test_decrypt_frames(packet, offset, .long, keys)!
-	mut closes := 0
+	mut close_frame := ?ConnectionCloseFrame(none)
 	for frame in frames {
 		if frame is ConnectionCloseFrame {
-			assert !frame.is_application_error
-			assert frame.reason == ''
-			closes++
+			assert close_frame == none
+			close_frame = frame
 		}
 	}
-	assert closes == 1
+	return close_frame or { return error('missing CONNECTION_CLOSE') }
 }
 
 // test_non_ack_eliciting_packet_does_not_elicit_an_ack covers RFC 9000
