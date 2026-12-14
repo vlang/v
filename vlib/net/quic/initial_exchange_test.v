@@ -137,55 +137,14 @@ fn test_full_initial_round_trip_over_fake_transport() {
 	msg, consumed := parse_handshake_message(reassembled)!
 	assert consumed == reassembled.len
 	assert msg.typ == .client_hello
+
+	// Replay the same protected datagram with one ciphertext bit changed.
+	mut tampered := datagram.clone()
+	tampered[header.len + 5] ^= 0x01
+	assert_tampered_initial_rejected(tampered)!
 }
 
-// test_full_initial_round_trip_rejects_tampered_datagram mirrors the happy
-// path above but flips a bit in the transmitted datagram's ciphertext
-// region before the receive side processes it, confirming the whole
-// pipeline fails closed (a clean error, never a panic) rather than
-// delivering corrupted CRYPTO data into the reassembler.
-fn test_full_initial_round_trip_rejects_tampered_datagram() {
-	priv := ecdsa.PrivateKey.new()!
-	pub_key := priv.public_key()!
-	defer {
-		pub_key.free()
-		priv.free()
-	}
-	ecdhe_public_key := pub_key.uncompressed_bytes()!
-	dcid := initial_test_dcid
-	scid := initial_test_scid
-
-	client_hello := build_client_hello(ClientHelloParams{
-		random:               initial_test_random
-		server_name:          'example.com'
-		ecdhe_public_key:     ecdhe_public_key
-		alpn_protocols:       ['h3']
-		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: scid
-		}
-	})!
-	payload := encode_crypto_frame(0, client_hello)!
-	secrets := derive_initial_secrets(dcid)!
-	client_keys := derive_packet_protection_keys(secrets.client)!
-
-	pn_length := 2
-	mut h := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    dcid
-		scid:    scid
-		length:  u64(pn_length) + u64(payload.len) + 16
-	}
-	header_probe := encode_long_header(h, 0, u8(pn_length - 1))!
-	padded_payload := pad_initial_payload(payload, header_probe.len + pn_length, 16)
-
-	h.length = u64(pn_length) + u64(padded_payload.len) + 16
-	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-	header << u8(0)
-	header << u8(0)
-	mut datagram := protect_packet(header, .long, 0, pn_length, padded_payload, client_keys)!
-	datagram[header.len + 5] ^= 0x01 // deep inside the AEAD ciphertext
-
+fn assert_tampered_initial_rejected(datagram []u8) ! {
 	packets := split_coalesced_datagram(datagram)!
 	long_header, header_len := parse_long_header(packets[0].bytes)!
 	server_view_secrets := derive_initial_secrets(long_header.dcid)!
