@@ -74,9 +74,7 @@ fn (t &Transformer) enum_selector_base_may_match(name string) bool {
 		return true
 	}
 	for ch in name {
-		if !(ch.is_letter() || ch.is_digit() || ch == `_` || ch == `.`) {
-			return true
-		}
+		if !(ch.is_letter() || ch.is_digit() || ch == `_` || ch == `.`) { return true }
 	}
 	bit := file_import_alias_bit(short_name_view(name))
 	return t.enum_selector_filter.base_bits[bit >> 6] & (u64(1) << (bit & 63)) != 0
