@@ -1340,7 +1340,7 @@ fn check_discarded_packet_spaces(mut c QuicConn, server_initial_scid []u8, now u
 	assert c.handshake_received.is_empty()
 }
 
-// test_wrong_destination_cid_rejected_on_long_header is a regression test for
+// check_wrong_destination_cid_rejected_on_long_header is a regression test for
 // a reviewer finding on PR #28083: process_initial_or_handshake accepts any
 // authenticated server packet and updates c.dcid/c.peer_scid from its source
 // CID without ever checking header.dcid == c.scid. Initial keys are publicly
@@ -1352,17 +1352,7 @@ fn check_discarded_packet_spaces(mut c QuicConn, server_initial_scid []u8, now u
 // attacker's choosing. Fed as the very FIRST incoming packet (mirroring
 // drive_to_established's own first step) so a pre-fix acceptance is
 // observable via c.peer_scid/c.dcid changing from empty.
-fn test_wrong_destination_cid_rejected_on_long_header() {
-	mut c, initial_dg := dial(DialParams{
-		server_name:          'example.com'
-		ca_bundle_pem:        conn_test_cert_pem
-		alpn_protocols:       ['h3']
-		transport_parameters: QuicTransportParameters{}
-	}, u64(0))!
-	defer {
-		c.handshake.free()
-	}
-	assert initial_dg.bytes.len >= min_initial_datagram_size
+fn check_wrong_destination_cid_rejected_on_long_header(mut c QuicConn) ! {
 	assert c.peer_scid.len == 0
 
 	// A bare PING frame (harmless no-op) rather than a CRYPTO frame with
@@ -1371,7 +1361,7 @@ fn test_wrong_destination_cid_rejected_on_long_header() {
 	// producing a false pass/fail signal unrelated to the DCID check.
 	wrong_dcid := [u8(0xde), 0xad, 0xbe, 0xef]
 	forged_datagram := build_fake_long_header_packet(.initial, wrong_dcid, conn_forged_scid, 0, ack_test_ping, c.initial_keys_server)!
-	result := c.poll(forged_datagram.bytes, u64(10))!
+	result := c.poll(forged_datagram.bytes, u64(5))!
 	assert result.events.len == 0
 	assert c.peer_scid.len == 0
 	assert c.handshake.state() == .wait_server_hello
@@ -1394,7 +1384,7 @@ fn check_wrong_destination_cid_rejected_on_short_header(mut c QuicConn, pn u64, 
 	assert c.streams.len() == 0
 }
 
-// test_wrong_source_cid_rejected_after_peer_scid_established is a regression
+// test_long_header_connection_ids_and_duplicate_packets is a regression
 // test SELF-FOUND while auditing RFC 9000 §7.2/§17.2.2.1 to build a proper
 // conn.v conformance-matrix section (in direct response to a maintainer
 // reviewer's separate DCID/discarded-key findings on PR #28083, plus the
@@ -1417,7 +1407,7 @@ fn check_wrong_destination_cid_rejected_on_short_header(mut c QuicConn, pn u64, 
 // "any subsequent packet... on that connection" wording and this file's
 // established practice of implementing the full MUST rather than only the
 // practically-exploitable subset.)
-fn test_wrong_source_cid_rejected_after_peer_scid_established() {
+fn test_long_header_connection_ids_and_duplicate_packets() {
 	mut c, initial_dg := dial(DialParams{
 		server_name:          'example.com'
 		ca_bundle_pem:        conn_test_cert_pem
@@ -1428,6 +1418,9 @@ fn test_wrong_source_cid_rejected_after_peer_scid_established() {
 		c.handshake.free()
 	}
 	assert initial_dg.bytes.len >= min_initial_datagram_size
+
+	check_wrong_destination_cid_rejected_on_long_header(mut c)!
+	assert c.pn_spaces.initial.largest_received == none
 
 	real_server_scid := conn_server_scid
 	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
