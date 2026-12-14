@@ -2293,6 +2293,10 @@ fn test_retirement_packing_and_retransmission() {
 	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
 	assert c.app_sent_frames.in_flight.len == 0
 
+	check_lost_retirement_before_new_stream_data(mut c, now)!
+	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
+	assert c.app_sent_frames.in_flight.len == 0
+
 	check_split_retirement_packets(mut c, now)!
 	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
 	assert c.app_sent_frames.in_flight.len == 0
@@ -2317,6 +2321,18 @@ fn check_single_retirement_packet(mut c QuicConn, now u64) ! {
 	assert result.outgoing.len > 0
 	retire_test_check(c, result.outgoing[result.outgoing.len - 1..], [u64(0), 1], 2)!
 	assert retire_test_recorded(c, carrier)! == [u64(0), 1]
+}
+
+// Lose the retirement of the active ID from the single-packet check.
+// Its retransmission must precede new stream data.
+fn check_lost_retirement_before_new_stream_data(mut c QuicConn, now u64) ! {
+	pn := retire_test_rotate(mut c, 2, now)!
+	event_test_lose(mut c, .application_data, pn, now)!
+	stream_id := c.open_stream(true)!
+	c.write_stream(stream_id, 'new'.bytes(), true)!
+	result := c.poll(none, now)!
+	assert event_test_frames(mut c, .application_data, result)! == ['RETIRE 2',
+		'STREAM ${stream_id} 0 new true']
 }
 
 // retire_test_recorded returns the sequence numbers of the
@@ -2803,21 +2819,6 @@ fn test_retry_supersedes_queued_initial_probe() {
 	crypto := resend_test_crypto(due.outgoing[0], c.initial_keys_client)!
 	assert crypto.len == 1
 	assert crypto[0].data == c.client_hello
-}
-
-// Lost frames are sent before new data.
-fn test_lost_frame_is_sent_before_new_stream_data() {
-	mut c, pn, now := event_test_start(.application_data)!
-	want := event_test_expected_frame(c, .application_data)
-	defer {
-		c.handshake.free()
-	}
-	event_test_lose(mut c, .application_data, pn, now)!
-	stream_id := c.open_stream(true)!
-	c.write_stream(stream_id, 'new'.bytes(), true)!
-	result := c.poll(none, now)!
-	assert event_test_frames(mut c, .application_data, result)! == [want,
-		'STREAM ${stream_id} 0 new true']
 }
 
 // RFC 9002 §6.2.4: the PTO probe carries the unacknowledged ClientHello, on
