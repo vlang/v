@@ -2017,15 +2017,27 @@ fn test_connection_id_rotation_does_not_accumulate_reset_tokens() {
 	defer {
 		c.handshake.free()
 	}
+	// All 39 sequence numbers fit in a one-byte varint. Reuse the same
+	// NEW_CONNECTION_ID frame, retiring every earlier ID on each rotation.
+	mut frame := []u8{len: 4 + 8 + 16}
+	frame[0] = 0x18
+	frame[3] = 8 // connection ID length
 	for i in 1 .. 40 {
-		cid := []u8{len: 8, init: u8(i)}
-		result := cid_test_send(mut c, cid_test_new_connection_id(u64(i), u64(i), cid, cid_test_token(u8(i))),
-			now)!
+		frame[1] = u8(i) // sequence number
+		frame[2] = u8(i) // retire prior to
+		for j in 0 .. 8 {
+			frame[4 + j] = u8(i)
+		}
+		for j in 0 .. 16 {
+			frame[12 + j] = u8(j) ^ u8(i)
+		}
+		result := cid_test_send(mut c, frame, now)!
 		assert cid_test_close_code(result) == none, 'rotation ${i}: ${result.events}'
-		assert c.dcid == cid
+		assert c.dcid == frame[4..12]
+		assert c.dcid_sequence == u64(i)
+		assert c.peer_cids.len == 1
+		assert c.stateless_reset.known_tokens.len <= 2, 'too many tokens after rotation ${i}'
 	}
-	assert c.stateless_reset.known_tokens.len <= 2, 'kept ${c.stateless_reset.known_tokens.len} tokens after 39 rotations'
-	assert c.peer_cids.len == 1
 }
 
 fn cid_test_params_with_preferred_address(cid []u8, token []u8) QuicTransportParameters {
