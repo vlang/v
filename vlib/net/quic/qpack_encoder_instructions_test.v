@@ -122,7 +122,8 @@ fn test_phase_r_malformed_huffman_value_is_not_silently_treated_as_incomplete() 
 	// Insert With Literal Name: pattern '01' + H=0 + NameLen(5+)=4, name="test",
 	// then H=1 + Len(7+)=4 + 4 bytes of Huffman data invalid for ANY valid
 	// symbol boundary within 30 bits.
-	buf := [u8(0x44), `t`, `e`, `s`, `t`, 0x84, 0xFF, 0xFF, 0xFF, 0xFF]!
+	input := [u8(0x44), `t`, `e`, `s`, `t`, 0x84, 0xFF, 0xFF, 0xFF, 0xFF]!
+	buf := input[..]
 
 	// First confirm the underlying primitive genuinely treats this as
 	// malformed (a real decode failure), not merely short -- i.e. this is
@@ -140,7 +141,7 @@ fn test_phase_r_malformed_huffman_value_is_not_silently_treated_as_incomplete() 
 	// decode_qpack_encoder_instruction must now propagate this as a real
 	// error, carrying it up to QPACK_ENCODER_STREAM_ERROR at the
 	// apply_encoder_instruction layer -- NOT report "not yet complete".
-	if _ := decode_qpack_encoder_instruction(buf[..]) {
+	if _ := decode_qpack_encoder_instruction(buf) {
 		assert false, 'expected a propagated error for malformed Huffman data, not success'
 	} else {
 		assert err.msg().contains('huffman'), 'expected the Huffman error to propagate through, got: ${err.msg()}'

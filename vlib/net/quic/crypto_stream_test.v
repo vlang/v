@@ -83,12 +83,12 @@ fn test_crypto_stream_reassembler_merges_partially_overlapping_pending_fragments
 	// max_crypto_stream_pending_fragments on legitimate traffic alone).
 	mut r := new_crypto_stream_reassembler()
 	count := max_crypto_stream_pending_fragments + 10
-	fragment := [100]u8{init: 0x41}
+	fragment := []u8{len: 100, init: 0x41}
 	for i in 0 .. count {
 		// fragment i covers [100+i, 200+i) -- heavily overlapping its
 		// immediate predecessor, never identical, never fully containing
 		// or contained by it.
-		r.add(u64(100 + i), fragment[..])!
+		r.add(u64(100 + i), fragment)!
 	}
 	assert r.pending.len == 1 // all merged into one entry, never hit the cap
 
@@ -141,10 +141,10 @@ fn test_crypto_stream_reassembler_rejects_too_many_pending_fragments() {
 	// with r.received (which stays empty throughout) or with each other --
 	// none ever gets promoted, so they all sit in r.pending simultaneously.
 	mut last_err_seen := false
-	pending_byte := [u8(0x42)]!
+	pending_byte := [u8(0x42)]
 	for i in 0 .. max_crypto_stream_pending_fragments + 10 {
 		offset := u64(2 + i * 2)
-		r.add(offset, pending_byte[..]) or {
+		r.add(offset, pending_byte) or {
 			assert err.msg().contains('too many out-of-order fragments')
 			last_err_seen = true
 			break
