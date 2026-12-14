@@ -536,11 +536,21 @@ fn test_process_certificate_verify_rejects_unoffered_algorithm() {
 	assert false, 'expected an error for a CertificateVerify algorithm not in signature_algorithms'
 }
 
-// test_second_hello_retry_request_rejected exercises the specific edge case
-// RFC 8446 §4.1.4 mandates and this module's own plan calls out by name:
-// a second HelloRetryRequest is fatal, not just unusual.
-fn test_second_hello_retry_request_rejected() {
-	client_random := []u8{len: 32, init: 0x33}
+fn assert_server_hello_rejected(mut h Tls13ClientHandshake, framed []u8, alert TlsAlert, expected string) ! {
+	hello := parse_test_message(framed, .server_hello)!
+	before := h.transcript_hash()
+	h.process_server_hello(hello.message, hello.framed) or {
+		assert err.msg().contains(expected), err.msg()
+		assert err.code() == int(tls_alert_to_quic_error(alert))
+		assert h.state() == .wait_server_hello
+		assert h.transcript_hash() == before
+		return
+	}
+	assert false, 'expected ServerHello processing to fail with ${alert}'
+}
+
+fn test_process_server_hello_rejects_unoffered_cipher_suite_and_second_hello_retry_request() {
+	client_random := []u8{len: 32, init: 0x55}
 	mut h, client_hello := Tls13ClientHandshake.start(ClientHandshakeParams{
 		random:               client_random
 		server_name:          'example.com'
@@ -553,16 +563,17 @@ fn test_second_hello_retry_request_rejected() {
 	defer {
 		h.free()
 	}
-	_ = client_hello
-	h.got_hello_retry_request = true
+	client_key_exchange := extract_client_hello_key_exchange(client_hello)!
 
+	server_random := []u8{len: 32, init: 0x66}
+	// TLS_AES_256_GCM_SHA384 was never offered.
+	bad_sh_framed := build_fake_server_hello(server_random, client_key_exchange, 0x1302)!
+	assert_server_hello_rejected(mut h, bad_sh_framed, .illegal_parameter, 'cipher_suite')!
+
+	// RFC 8446 §4.1.4 requires unexpected_message on a second HelloRetryRequest.
+	h.got_hello_retry_request = true
 	hrr_framed := build_fake_hello_retry_request()!
-	hrr_msg, _ := parse_handshake_message(hrr_framed)!
-	h.process_server_hello(hrr_msg, hrr_framed) or {
-		assert err.msg().contains('second HelloRetryRequest')
-		return
-	}
-	assert false, 'expected a second HelloRetryRequest to be rejected'
+	assert_server_hello_rejected(mut h, hrr_framed, .unexpected_message, 'second HelloRetryRequest')!
 }
 
 fn build_fake_hello_retry_request() ![]u8 {
@@ -616,34 +627,6 @@ fn test_process_certificate_or_request_rejects_client_auth_and_invalid_server_ce
 
 	// The well-formed self-signed certificate reaches chain verification.
 	assert_certificate_rejected(mut h, handshake_test_certificate, .bad_certificate, 'verification failed')
-}
-
-fn test_process_server_hello_rejects_unoffered_cipher_suite() {
-	client_random := []u8{len: 32, init: 0x55}
-	mut h, client_hello := Tls13ClientHandshake.start(ClientHandshakeParams{
-		random:               client_random
-		server_name:          'example.com'
-		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: handshake_client_scid
-		}
-		ca_bundle_pem:        handshake_test_cert_pem
-		alpn_protocols:       ['h3']
-	})!
-	defer {
-		h.free()
-	}
-	client_key_exchange := extract_client_hello_key_exchange(client_hello)!
-
-	server_random := []u8{len: 32, init: 0x66}
-	// TLS_AES_256_GCM_SHA384 was never offered.
-	bad_sh_framed := build_fake_server_hello(server_random, client_key_exchange, 0x1302)!
-
-	msg, _ := parse_handshake_message(bad_sh_framed)!
-	h.process_server_hello(msg, bad_sh_framed) or {
-		assert err.msg().contains('cipher_suite')
-		return
-	}
-	assert false, 'expected an unoffered cipher_suite to be rejected'
 }
 
 fn test_process_finished_rejects_bad_verify_data() {
