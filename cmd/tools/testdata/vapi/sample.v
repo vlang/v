@@ -1,7 +1,7 @@
 module sample
 
 pub const version = '1.0.0'
-pub const count int = 42
+pub const count = 42
 
 pub fn hello(name string) string {
 	return 'hi ' + name
