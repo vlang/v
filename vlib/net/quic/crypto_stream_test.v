@@ -26,7 +26,7 @@ fn test_crypto_stream_reassembler_data_returns_independent_copy() {
 	mut snapshot := r.data()
 	snapshot[0] = u8(0x58) // 'X'
 
-	assert r.data().bytestr() == 'hello'
+	assert r.data() == crypto_hello_world[..5]
 }
 
 fn test_crypto_stream_reassembler_out_of_order() {
@@ -42,7 +42,7 @@ fn test_crypto_stream_reassembler_tolerates_identical_overlap() {
 	mut r := new_crypto_stream_reassembler()
 	r.add(0, crypto_hello)!
 	r.add(0, crypto_hello)! // exact duplicate retransmission
-	assert r.data().bytestr() == 'hello'
+	assert r.data() == crypto_hello
 	r.add(3, crypto_hello_space_world[3..])! // overlaps bytes [3,5) with identical "lo", extends past it
 	assert r.data() == crypto_hello_space_world
 }
@@ -169,7 +169,8 @@ fn test_crypto_stream_reassembler_deduplicates_retransmitted_pending_fragment() 
 	assert r.consumed_len() == 0 // gap before offset 100 still open
 
 	r.add(0, zero_block)! // close the gap
-	assert r.data()[100..].bytestr() == 'retransmitted'
+	received := r.data()[100..]
+	assert received == retransmission
 }
 
 fn test_crypto_stream_reassembler_three_way_out_of_order() {
@@ -180,5 +181,5 @@ fn test_crypto_stream_reassembler_three_way_out_of_order() {
 	assert r.consumed_len() == 0 // still a gap before offset 5
 
 	r.add(0, message[..5])!
-	assert r.data().bytestr() == 'Hello, World!'
+	assert r.data() == message
 }
