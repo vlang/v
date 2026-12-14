@@ -42,6 +42,50 @@ fn test_stream_reassembler_reuses_pending_bytes_for_retransmissions() {
 	assert r.pending.len == 0
 }
 
+fn test_stream_reassembler_bridges_matching_pending_fragments() {
+	mut r := new_stream_reassembler()
+	r.add(8, 'hij'.bytes())!
+	r.add(1, 'abcd'.bytes())!
+	r.add(3, 'cdefgh'.bytes())!
+	assert r.pending.len == 1
+	r.add(0, '0'.bytes())!
+	assert r.data() == '0abcdefghij'.bytes()
+}
+
+fn test_stream_reassembler_partial_overlap_counts_shared_bytes_once() {
+	mut r := new_stream_reassembler()
+	data := []u8{len: int(max_stream_buffered_bytes), init: u8(index)}
+	r.add(1, data[..100])!
+	r.add(51, data[50..])!
+	assert r.pending.len == 1
+	assert r.pending[0].data == data
+}
+
+fn test_stream_reassembler_rejected_partial_merge_keeps_original() {
+	mut r := new_stream_reassembler()
+	r.add(1, 'ab'.bytes())!
+	data := []u8{len: int(max_stream_buffered_bytes), init: u8(98)}
+	r.add(2, data) or {
+		assert err.msg().contains('buffering limit')
+		r.add(0, '0'.bytes())!
+		assert r.data() == '0ab'.bytes()
+		return
+	}
+	assert false, 'expected oversized merge to be rejected'
+}
+
+fn test_stream_reassembler_partial_overlap_at_fragment_limit() {
+	mut r := new_stream_reassembler()
+	r.add(2, 'bc'.bytes())!
+	for i in 1 .. max_stream_pending_fragments {
+		r.add(u64(10 + 2 * i), 'x'.bytes())!
+	}
+	r.add(1, 'ab'.bytes())!
+	assert r.pending.len == max_stream_pending_fragments
+	r.add(0, '0'.bytes())!
+	assert r.data() == '0abc'.bytes()
+}
+
 fn test_stream_reassembler_larger_retransmission_replaces_full_queue() {
 	mut r := new_stream_reassembler()
 	tail := []u8{len: max_stream_pending_fragments * 2, init: u8(index)}

@@ -168,20 +168,12 @@ pub fn (mut r StreamReassembler) note_final_size(final_size u64) ! {
 	r.final_size = final_size
 }
 
-fn stream_data_covers(offset u64, data []u8, other_offset u64, other []u8) bool {
-	if other_offset < offset || other.len > data.len {
-		return false
-	}
-	start := other_offset - offset
-	return start <= u64(data.len - other.len) && data[start..start + u64(other.len)] == other
-}
-
 // add ingests one STREAM frame's (offset, data) into the reassembler.
 // Frames may arrive out of order; both immediately-contiguous and
 // out-of-order fragments are accepted and, for the latter, held until the
-// gap before them closes. Matching data fully covered by one pending
-// fragment uses no additional buffer space or fragment slot. A larger
-// retransmission replaces fully contained fragments with matching bytes.
+// gap before them closes. Matching overlaps are merged before checking
+// the pending fragment and byte limits. Conflicting fragments stay queued
+// for validation when the gap closes.
 // The max_stream_buffered_bytes cap is enforced
 // against the UNCONSUMED window (received + pending), not the frame's wire
 // offset -- see append_or_validate for the received-side check and below
@@ -203,13 +195,38 @@ pub fn (mut r StreamReassembler) add(offset u64, data []u8) ! {
 		mut covered := [max_stream_pending_fragments]bool{}
 		mut retained := 0
 		mut pending_bytes := u64(0)
+		mut left := -1
+		mut right := -1
+		mut merged_start := offset
+		mut merged_end := end
 		for i, frag in r.pending {
-			if stream_data_covers(frag.offset, frag.data, offset, data) {
-				return
-			}
-			if stream_data_covers(offset, data, frag.offset, frag.data) {
-				covered[i] = true
-				continue
+			frag_end := frag.offset + u64(frag.data.len)
+			start := if offset > frag.offset { offset } else { frag.offset }
+			stop := if end < frag_end { end } else { frag_end }
+			if start < stop && frag.data[start - frag.offset..stop - frag.offset] == data[start - offset..stop - offset] {
+				if frag.offset <= offset && frag_end >= end {
+					return
+				}
+				// Keep competing extensions on either side for validation.
+				// Their bytes outside the incoming range may disagree.
+				if frag.offset < offset {
+					if left < 0 {
+						left = i
+						merged_start = frag.offset
+						covered[i] = true
+					}
+				} else if frag_end > end {
+					if right < 0 {
+						right = i
+						merged_end = frag_end
+						covered[i] = true
+					}
+				} else {
+					covered[i] = true
+				}
+				if covered[i] {
+					continue
+				}
 			}
 			retained++
 			pending_bytes += u64(frag.data.len)
@@ -217,10 +234,20 @@ pub fn (mut r StreamReassembler) add(offset u64, data []u8) ! {
 		if retained >= max_stream_pending_fragments {
 			return error('quic: STREAM has too many out-of-order fragments buffered (limit ${max_stream_pending_fragments})')
 		}
-		if pending_bytes + u64(data.len) > max_stream_buffered_bytes {
+		merged_len := merged_end - merged_start
+		if pending_bytes + merged_len > max_stream_buffered_bytes {
 			return error('quic: STREAM out-of-order data at offset ${offset} (length ${data.len}) would exceed the ${max_stream_buffered_bytes}-byte buffering limit for this stream')
 		}
 		// Keep the original queue intact until the replacement fits both limits.
+		mut merged := []u8{cap: int(merged_len)}
+		if left >= 0 {
+			merged << r.pending[left].data[..offset - merged_start]
+		}
+		merged << data
+		if right >= 0 {
+			frag := r.pending[right]
+			merged << frag.data[end - frag.offset..]
+		}
 		if retained < r.pending.len {
 			for i := r.pending.len - 1; i >= 0; i-- {
 				if covered[i] {
@@ -229,8 +256,8 @@ pub fn (mut r StreamReassembler) add(offset u64, data []u8) ! {
 			}
 		}
 		r.pending << StreamDataFragment{
-			offset: offset
-			data:   data.clone()
+			offset: merged_start
+			data:   merged
 		}
 	}
 	r.promote_ready()!
