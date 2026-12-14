@@ -55,6 +55,7 @@ fn test_find_all_v_files_walks_a_directory_for_v_and_vsh_sources() {
 	os.mkdir_all(src)!
 	os.write_file(os.join_path(src, 'a.v'), 'module a\n')!
 	os.write_file(os.join_path(src, 'b.vsh'), 'echo b\n')!
+	os.write_file(os.join_path(src, '.hidden.v'), 'module hidden\n')!
 	os.write_file(os.join_path(src, 'notes.txt'), 'x\n')!
 	defer {
 		os.rmdir_all(root) or {}
@@ -63,12 +64,17 @@ fn test_find_all_v_files_walks_a_directory_for_v_and_vsh_sources() {
 	found.sort()
 	assert found == [os.join_path(src, 'a.v'), os.join_path(src, 'b.vsh')]
 	// A directory nested below a root is walked too.
-	os.mkdir_all(os.join_path(src, 'deep'))!
-	os.write_file(os.join_path(src, 'deep', 'c.v'), 'module c\n')!
+	deep := os.join_path(src, 'deep')
+	os.mkdir_all(deep)!
+	os.write_file(os.join_path(deep, 'c.v'), 'module c\n')!
+	os.write_file(os.join_path(deep, 'd.vsh'), 'echo d\n')!
 	found = find_all_v_files([src])!
+	mut expected := os.walk_ext(src, '.v')
+	expected << os.walk_ext(src, '.vsh')
+	assert found == expected
 	found.sort()
-	assert found == [os.join_path(src, 'a.v'), os.join_path(src, 'b.vsh'), os.join_path(src, 'deep',
-		'c.v')]
+	assert found == [os.join_path(src, 'a.v'), os.join_path(src, 'b.vsh'), os.join_path(deep,
+		'c.v'), os.join_path(deep, 'd.vsh')]
 }
 
 fn test_find_all_v_files_keeps_explicit_roots_in_order() {
@@ -77,12 +83,14 @@ fn test_find_all_v_files_keeps_explicit_roots_in_order() {
 	os.mkdir_all(root)!
 	a := os.join_path(root, 'a.v')
 	b := os.join_path(root, 'b.vsh')
+	fixture := os.join_path(root, 'fixture.vv')
 	os.write_file(a, 'module a\n')!
 	os.write_file(b, 'echo b\n')!
+	os.write_file(fixture, 'module fixture\n')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	assert find_all_v_files([a, b])! == [a, b]
+	assert find_all_v_files([a, b, fixture])! == [a, b, fixture]
 	// A root that is a directory is expanded in place, so the two forms mix.
 	assert find_all_v_files([root, a])! == [a, b, a]
 }

@@ -21,7 +21,7 @@ fn main() {
 	assert bump(mut values)
 	assert values.len == 3 && values.contains(1)
 	mut m := {'a': 1}
-	assert m.delete('a') == none
+	assert m.move().len == 1
 	assert 'text'.contains('x')
 }
 "
