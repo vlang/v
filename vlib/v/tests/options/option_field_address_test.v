@@ -19,3 +19,18 @@ fn test_address_of_optional_field_updates_original_option() {
 	}
 	assert token.letter == none
 }
+
+fn test_option_field_pointer_follows_assignments() {
+	mut token := Token{}
+	field := unsafe { &(token.letter) }
+	assert typeof(field).name == '&?rune'
+	assert *field == none
+	token.letter = `é`
+	if letter := *field {
+		assert letter == `é`
+	} else {
+		assert false
+	}
+	token.letter = none
+	assert *field == none
+}

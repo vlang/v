@@ -5062,10 +5062,6 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 					tc.record_error_at(.assignment_mismatch, 'cannot take the address of an Option field', id, node.pos)
 					return
 				}
-				// The field stores the whole option, even when its payload is absent.
-				tc.register_synth_type(id, Type(Pointer{
-					base_type: tc.intern_type_reference(declared)
-				}))
 			}
 		}
 		if selector_base.kind == .struct_init {

@@ -22469,7 +22469,8 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if inner is Void && tc.expr_subtree_has_error(child_id) {
 					return builtin_void_type
 				}
-				if inner is OptionType {
+				// A field stores the entire option, even when its payload is absent.
+				if inner is OptionType && tc.a.node(tc.unwrap_paren_expr_id(child_id)).kind != .selector {
 					return Type(OptionType{
 						base_type: tc.intern_type_reference(Type(Pointer{
 							base_type: inner.base_type
