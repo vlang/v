@@ -460,7 +460,7 @@ fn (t &Transformer) fixed_array_expr_mentions_param(id flat.NodeId, param string
 		&& t.borrow_param_mentions.param == param {
 		return t.fixed_array_mentioned_params(id) & t.borrow_param_mentions.bit != 0
 	}
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.node(id)
@@ -479,7 +479,7 @@ fn (t &Transformer) fixed_array_expr_mentions_param(id flat.NodeId, param string
 // expression statement, and the one-expression block an `unsafe { ... }` argument becomes.
 fn (t &Transformer) fixed_array_unwrap_arg(id flat.NodeId) flat.NodeId {
 	mut cur := id
-	for int(cur) >= 0 && int(cur) < t.a.nodes.len {
+	for t.valid_node_id(cur) {
 		node := t.a.node(cur)
 		if node.kind in [.paren, .expr_stmt, .block] && node.children_count == 1 {
 			cur = t.a.child(node, 0)
@@ -749,7 +749,7 @@ fn (t &Transformer) fixed_array_storage_arg_borrows(name string, call flat.Node,
 }
 
 fn (mut t Transformer) fixed_array_param_use_borrows(id flat.NodeId, param string, storage_use bool, mut dependencies []BorrowParamRef) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return true
 	}
 	node := t.a.node(id)

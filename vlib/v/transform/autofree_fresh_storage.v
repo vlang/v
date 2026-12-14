@@ -27,7 +27,7 @@ fn (mut t Transformer) prepare_autofree_independent_return_fns() {
 }
 
 fn (mut t Transformer) autofree_independent_call_storage(id flat.NodeId, visiting []flat.NodeId) bool {
-	if isnil(t.tc) || int(id) < 0 || int(id) >= t.a.nodes.len || visiting.len >= 24 {
+	if isnil(t.tc) || !t.valid_node_id(id) || visiting.len >= 24 {
 		return false
 	}
 	call := t.a.nodes[int(id)]
@@ -50,7 +50,7 @@ fn (mut t Transformer) autofree_independent_call_storage(id flat.NodeId, visitin
 	} else if decl := t.call_param_types_decl_index[name] {
 		declaration = flat.NodeId(decl.idx)
 	}
-	if int(declaration) < 0 || int(declaration) >= t.a.nodes.len || declaration in visiting {
+	if !t.valid_node_id(declaration) || declaration in visiting {
 		return false
 	}
 	if proof := t.autofree_independent_return_fns[int(declaration)] { return proof }
@@ -63,7 +63,7 @@ fn (mut t Transformer) autofree_independent_call_storage(id flat.NodeId, visitin
 }
 
 fn (mut t Transformer) autofree_function_has_independent_storage(declaration flat.NodeId, result_type u32, visiting []flat.NodeId) bool {
-	if int(declaration) < 0 || int(declaration) >= t.a.nodes.len || result_type == 0
+	if !t.valid_node_id(declaration) || result_type == 0
 		|| visiting.len >= 24 || declaration in visiting {
 		return false
 	}
@@ -151,7 +151,7 @@ fn (t &Transformer) autofree_clone_storage_type_is_independent(expected types.Ty
 }
 
 fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, expected u32, visiting []flat.NodeId, depth int) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len || depth >= 48 || expected == 0 {
+	if !t.valid_node_id(id) || depth >= 48 || expected == 0 {
 		return false
 	}
 	node := t.a.nodes[int(id)]

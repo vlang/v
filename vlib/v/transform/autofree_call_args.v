@@ -151,7 +151,7 @@ fn (mut t Transformer) autofree_call_parameter_does_not_escape(id flat.NodeId, c
 	} else if decl := t.fixed_array_call_param_ref(name, call, param_index) {
 		declaration = flat.NodeId(decl.decl)
 	}
-	if int(declaration) < 0 || int(declaration) >= t.a.nodes.len { return false }
+	if !t.valid_node_id(declaration) { return false }
 	if proofs := t.autofree_parameter_proofs[int(declaration)] {
 		if param_index >= 0 && param_index < proofs.len {
 			proof := proofs[param_index]
@@ -164,7 +164,7 @@ fn (mut t Transformer) autofree_call_parameter_does_not_escape(id flat.NodeId, c
 }
 
 fn (mut t Transformer) autofree_decl_parameter_does_not_escape(declaration flat.NodeId, param_index int, param_type types.Type, depth int) bool {
-	if depth > 16 || int(declaration) < 0 || int(declaration) >= t.a.nodes.len
+	if depth > 16 || !t.valid_node_id(declaration)
 		|| types.unalias_type(param_type) is types.Pointer
 		|| (int(declaration) < t.transformed_fns.len && t.transformed_fns[int(declaration)]) {
 		return false
@@ -200,7 +200,7 @@ fn (mut t Transformer) autofree_decl_parameter_does_not_escape(declaration flat.
 // resolved call returns fresh storage. A fallback must exit or create its own owner.
 fn (mut t Transformer) autofree_temporary_call_is_fresh(id flat.NodeId) bool {
 	mut source := id
-	for int(source) >= 0 && int(source) < t.a.nodes.len {
+	for t.valid_node_id(source) {
 		node := t.a.node(source)
 		if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
 			source = t.a.child(node, 0)
@@ -233,7 +233,7 @@ fn (mut t Transformer) autofree_temporary_call_is_fresh(id flat.NodeId) bool {
 }
 
 fn (mut t Transformer) autofree_temporary_fallback_is_fresh(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len { return false }
+	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind in [.block, .paren, .expr_stmt] && node.children_count > 0 {
 		return t.autofree_temporary_fallback_is_fresh(t.a.child(node, node.children_count - 1))
@@ -246,7 +246,7 @@ fn (mut t Transformer) autofree_temporary_fallback_is_fresh(id flat.NodeId) bool
 // summary. Only a resolved call or concrete specialization can use that summary.
 fn (mut t Transformer) autofree_call_arg_is_fresh(id flat.NodeId) bool {
 	mut source := id
-	for int(source) >= 0 && int(source) < t.a.nodes.len {
+	for t.valid_node_id(source) {
 		node := t.a.node(source)
 		if node.kind in [.paren, .expr_stmt, .cast_expr] && node.children_count > 0 {
 			source = t.a.child(node, 0)
@@ -282,7 +282,7 @@ fn (mut t Transformer) autofree_call_arg_is_fresh(id flat.NodeId) bool {
 // whose every return is such a string or a literal allocate the string they produce.
 // A literal's free is a no-op, so the caller can release the result after the call.
 fn (mut t Transformer) autofree_expr_is_fresh_string(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len { return false }
+	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	match node.kind {
 		.string_interp {
@@ -307,7 +307,7 @@ fn (mut t Transformer) autofree_expr_is_fresh_string(id flat.NodeId) bool {
 // A fresh outer literal may still contain borrowed storage. Drop it only when
 // every value that recursive cleanup reaches has its own storage or is inert.
 fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expected types.Type, depth int) bool {
-	if depth > 64 || int(id) < 0 || int(id) >= t.a.nodes.len {
+	if depth > 64 || !t.valid_node_id(id) {
 		return false
 	}
 	typ := types.unalias_type(expected)

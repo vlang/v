@@ -1399,7 +1399,7 @@ fn (t &Transformer) comptime_reflection_source(source string, loop_id flat.NodeI
 fn (t &Transformer) comptime_reflection_local_rhs(loop_id flat.NodeId, name string) ?flat.NodeId {
 	// A local declared with `:=` has a bare name. Qualified type names, which
 	// reflected generic code mostly reads, cannot name one: skip the AST scans.
-	if int(loop_id) < 0 || int(loop_id) >= t.a.nodes.len || name.contains('.') {
+	if !t.valid_node_id(loop_id) || name.contains('.') {
 		return none
 	}
 	// The body that is being transformed belongs to a known declaration: look
@@ -1468,7 +1468,7 @@ fn (t &Transformer) comptime_reflection_local_rhs_in_fn(fn_idx int, loop_id flat
 }
 
 fn (t &Transformer) comptime_reflection_node_path(id flat.NodeId, target flat.NodeId, mut path []flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	path << id
@@ -1487,7 +1487,7 @@ fn (t &Transformer) comptime_reflection_node_path(id flat.NodeId, target flat.No
 }
 
 fn (t &Transformer) comptime_reflection_decl_rhs(id flat.NodeId, name string) ?flat.NodeId {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	// This helper only reads AST nodes while the borrow is live.
@@ -3080,7 +3080,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id flat.NodeId, var_name string
 }
 
 fn (t &Transformer) method_if_condition_value(id flat.NodeId, var_name string, method MethodMeta) ?bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.node(id)
@@ -3138,7 +3138,7 @@ fn (t &Transformer) method_if_condition_value(id flat.NodeId, var_name string, m
 }
 
 fn (t &Transformer) method_const_int_value(id flat.NodeId, var_name string, method MethodMeta) ?int {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.node(id)
@@ -3163,7 +3163,7 @@ fn (t &Transformer) method_const_int_value(id flat.NodeId, var_name string, meth
 }
 
 fn (t &Transformer) method_const_string_value(id flat.NodeId, var_name string, method MethodMeta) ?string {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.node(id)
@@ -3943,7 +3943,7 @@ fn enum_flag_value_index(value u64) ?i64 {
 }
 
 fn (t &Transformer) enum_field_int_value_with_enum(id flat.NodeId, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.nodes[int(id)]
@@ -4096,7 +4096,7 @@ fn (t &Transformer) enum_decl_field_ref_value(field_name string, enum_module str
 }
 
 fn (t &Transformer) enum_decl_selector_ref_field(id flat.NodeId, enum_module string, enum_name u32) ?string {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.nodes[int(id)]
@@ -4111,7 +4111,7 @@ fn (t &Transformer) enum_decl_selector_ref_field(id flat.NodeId, enum_module str
 }
 
 fn (t &Transformer) enum_decl_selector_base_text(id flat.NodeId) string {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return ''
 	}
 	node := t.a.nodes[int(id)]
@@ -4557,7 +4557,7 @@ fn (mut t Transformer) prepare_comptime_reflected_for_roles() {
 }
 
 fn (t &Transformer) subtree_has_comptime_field_selector(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	// This helper only reads AST nodes while the borrow is live.
@@ -4863,7 +4863,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id flat.NodeId, var_na
 // typeof_arg_variant_member returns `typ` for `typeof(v.typ_text())` and `unaliased_typ` for
 // `typeof(v.typ_text().unaliased_typ_text())`, where `v` is the variant loop variable `var_name`.
 fn (t &Transformer) typeof_arg_variant_member(id flat.NodeId, var_name string) ?string {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.node(id)
@@ -4877,7 +4877,7 @@ fn (t &Transformer) typeof_arg_variant_member(id flat.NodeId, var_name string) ?
 // `v.typ_text().unaliased_typ_text()`, where `v` is the variant loop variable `var_name`. With
 // `allow_pruned`, an emptied `v` leaf is accepted too.
 fn (t &Transformer) variant_type_member(id flat.NodeId, var_name string, allow_pruned bool) ?string {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	mut sel := t.a.node(id)
@@ -5048,7 +5048,7 @@ fn (t &Transformer) comptime_body_has_unsupported(stmts []flat.NodeId, var_name 
 }
 
 fn (t &Transformer) subtree_has_unsupported_comptime(id flat.NodeId, var_name string, reject_typeof bool) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.node(id)
@@ -5081,7 +5081,7 @@ fn (t &Transformer) subtree_has_unsupported_comptime(id flat.NodeId, var_name st
 }
 
 fn (t &Transformer) subtree_references_var(id flat.NodeId, var_name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.node(id)
@@ -5972,7 +5972,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id flat.NodeId, var_name string,
 }
 
 fn (t &Transformer) reflected_field_value_selector(id flat.NodeId, var_name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.node(id)
@@ -5985,7 +5985,7 @@ fn (t &Transformer) reflected_field_value_selector(id flat.NodeId, var_name stri
 }
 
 fn (t &Transformer) direct_reflected_field_attrs_selector(id flat.NodeId, var_name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.node(id)
@@ -6037,7 +6037,7 @@ fn (mut t Transformer) unroll_method_attrs_loop(node flat.Node, var_name string,
 
 // node_has_loop_jump reports whether a `break` or `continue` occurs anywhere under `id`.
 fn (t &Transformer) node_has_loop_jump(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.node(id)
@@ -6067,7 +6067,7 @@ fn (mut t Transformer) clone_field_match_branch_body(branch flat.Node, body_star
 // comptime_attrs_condition folds `[!]<var>.attrs.contains('lit')` for a field or method
 // whose attributes (`known`, in source spelling) are fixed at this unrolled iteration.
 fn (t &Transformer) comptime_attrs_condition(id flat.NodeId, var_name string, known []string) ?bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.node(id)
@@ -6101,7 +6101,7 @@ fn (t &Transformer) comptime_attrs_condition(id flat.NodeId, var_name string, kn
 // `receiver.$(<var>.name)` (with optional parentheses). Expressions that merely contain that
 // selector, such as `receiver.$(<var>.name) or { fallback }`, already produce an unwrapped value.
 fn (t &Transformer) direct_reflected_field_selector(id flat.NodeId, var_name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.node(id)
@@ -6187,7 +6187,7 @@ fn comptime_plain_ident(value string) bool {
 // typeof_arg_is_var reports whether `id` is a `typeof(<var_name>)` expression over the
 // comptime loop variable.
 fn (t &Transformer) typeof_arg_is_var(id flat.NodeId, var_name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.node(id)
@@ -6199,7 +6199,7 @@ fn (t &Transformer) typeof_arg_is_var(id flat.NodeId, var_name string) bool {
 }
 
 fn (t &Transformer) typeof_arg_is_field_typ(id flat.NodeId, var_name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.node(id)
@@ -6377,7 +6377,7 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node flat.Node, var
 }
 
 fn (mut t Transformer) comptime_field_type_accessor(id flat.NodeId, var_name string, fm FieldMeta) ?u32 {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.nodes[int(id)]

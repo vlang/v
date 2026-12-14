@@ -91,7 +91,7 @@ fn (mut t Transformer) heap_copy_interface_expr(expr flat.NodeId, iface_name_id 
 }
 
 fn (t &Transformer) interface_pointer_source_needs_heap_copy(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]
@@ -99,14 +99,14 @@ fn (t &Transformer) interface_pointer_source_needs_heap_copy(id flat.NodeId) boo
 		return false
 	}
 	child_id := t.a.child(&node, 0)
-	if int(child_id) < 0 || int(child_id) >= t.a.nodes.len {
+	if !t.valid_node_id(child_id) {
 		return false
 	}
 	return t.interface_pointer_source_root_is_local(child_id)
 }
 
 fn (t &Transformer) interface_pointer_source_root_is_local(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]
@@ -1023,7 +1023,7 @@ fn (t &Transformer) mut_param_address_source_type(id flat.NodeId) ?u32 {
 // heaped_amp_local_address_child unwraps `&v` when `v` was already moved to the heap
 // because its address escapes. The interface box must store `v`, not `&*v`.
 fn (t &Transformer) heaped_amp_local_address_child(id flat.NodeId) ?flat.NodeId {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.nodes[int(id)]
@@ -1042,16 +1042,7 @@ fn (mut t Transformer) null_safe_interface_pointer_field(source flat.NodeId, val
 	cond := t.make_infix(.ne, source, t.a.add(.nil_literal))
 	then_block := t.make_block([t.make_expr_stmt(value)])
 	else_block := t.make_block([t.make_expr_stmt(t.zero_value_for_type(field_type_id))])
-	start := t.a.children.len
-	t.a.children << cond
-	t.a.children << then_block
-	t.a.children << else_block
-	return t.a.add_node(flat.Node{
-		kind:           .if_expr
-		children_start: start
-		children_count: 3
-		typ:            field_type_id
-	})
+	return t.make_typed_if(cond, then_block, else_block, field_type_id)
 }
 
 // make_interface_literal_from_expr converts make interface literal from expr data for transform.
@@ -1318,7 +1309,7 @@ fn (t &Transformer) interface_pointer_alias_source_needs_heap_copy(id flat.NodeI
 	if t.interface_pointer_source_needs_heap_copy(id) {
 		return true
 	}
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]
@@ -1327,7 +1318,7 @@ fn (t &Transformer) interface_pointer_alias_source_needs_heap_copy(id flat.NodeI
 		return false
 	}
 	arg_id := t.a.child(&node, 0)
-	if int(arg_id) < 0 || int(arg_id) >= t.a.nodes.len {
+	if !t.valid_node_id(arg_id) {
 		return false
 	}
 	arg := t.a.nodes[int(arg_id)]
@@ -1552,7 +1543,7 @@ fn (t &Transformer) selector_reads_interface_field(node flat.Node) bool {
 }
 
 fn (t &Transformer) interface_receiver_has_variant_projection(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	if _ := t.generated_variant_access_type(id) {

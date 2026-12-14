@@ -63,7 +63,7 @@ fn (t &Transformer) range_index_name_is_global(name string) bool {
 // the array `name` and the loop variable `loop_name` unchanged, does not bind
 // either name again, and cannot run after the loop condition stops holding.
 fn (t &Transformer) range_index_body_keeps_bounds(id flat.NodeId, name string, loop_name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return true
 	}
 	node := *t.a.node(id)
@@ -158,7 +158,7 @@ fn (t &Transformer) range_index_is_name_or_field(id flat.NodeId, name string, lo
 
 fn (t &Transformer) range_index_name_path(id flat.NodeId, name string, loop_name string, fields bool) bool {
 	mut cur := id
-	for int(cur) >= 0 && int(cur) < t.a.nodes.len {
+	for t.valid_node_id(cur) {
 		node := *t.a.node(cur)
 		if node.kind == .ident {
 			return node.value == name || node.value == loop_name
@@ -174,7 +174,7 @@ fn (t &Transformer) range_index_name_path(id flat.NodeId, name string, loop_name
 // range_index_root_is reports whether the lvalue `id` is rooted at `name` or `loop_name`.
 fn (t &Transformer) range_index_root_is(id flat.NodeId, name string, loop_name string) bool {
 	mut cur := id
-	for int(cur) >= 0 && int(cur) < t.a.nodes.len {
+	for t.valid_node_id(cur) {
 		node := *t.a.node(cur)
 		match node.kind {
 			.ident {
@@ -197,7 +197,7 @@ fn (t &Transformer) range_index_root_is(id flat.NodeId, name string, loop_name s
 // mark_in_range_indexes flags the reads `name[loop_name]` in the lowered loop body.
 // Function literals are skipped: they can run after the loop.
 fn (mut t Transformer) mark_in_range_indexes(id flat.NodeId, name string, loop_name string) {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return
 	}
 	node := *t.a.node(id)

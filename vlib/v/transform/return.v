@@ -158,7 +158,7 @@ fn (mut t Transformer) transform_returned_error(value_id flat.NodeId) flat.NodeI
 }
 
 fn (mut t Transformer) return_expr_is_propagated_err(id flat.NodeId, payload_type_id u32) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	mut expression_id := id
@@ -242,7 +242,7 @@ fn (t &Transformer) return_decl_binding_type(decl flat.Node, index int) u32 {
 }
 
 fn (t &Transformer) return_ierror_expr_type(id flat.NodeId) u32 {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return u32(0)
 	}
 	if sc := t.find_smartcast_for_expr(id) {
@@ -442,8 +442,7 @@ fn (mut t Transformer) try_convert_forwarded_wrapped_multi_return(value_id flat.
 		field := t.make_selector(value_id, 'arg${i}', t.semantic_type_name(actual_type))
 		return_values << t.transform_forwarded_return_slot(field, actual_type, expected_types[i])
 	}
-	mut then_body := t.pending_stmts[pending_start..].clone()
-	t.pending_stmts = t.pending_stmts[..pending_start].clone()
+	mut then_body := t.take_pending_since(pending_start)
 	then_body << t.make_transformed_return_values(return_values, expected_wrapper, source_return_id)
 	return t.make_block(then_body)
 }
@@ -770,8 +769,7 @@ fn (mut t Transformer) convert_forwarded_optional_result(value_id flat.NodeId, a
 	pending_start := t.pending_stmts.len
 	payload := t.make_selector(source, 'value', t.semantic_type_name(actual_payload))
 	converted := t.transform_forwarded_return_slot_inner(payload, actual_payload, expected_payload, clone_borrowed)
-	mut then_body := t.pending_stmts[pending_start..].clone()
-	t.pending_stmts = t.pending_stmts[..pending_start].clone()
+	mut then_body := t.take_pending_since(pending_start)
 	wrapped := t.make_optional_some(converted, t.semantic_type_name(expected_wrapper))
 	then_body << t.make_assign(t.make_ident(result_name), wrapped)
 	// Results share their error and payload storage, so read the error only on failure.
@@ -781,8 +779,7 @@ fn (mut t Transformer) convert_forwarded_optional_result(value_id flat.NodeId, a
 		t.result_error_expr(source)
 	}
 	failure := t.make_optional_none_with_err(t.semantic_type_name(expected_wrapper), return_err)
-	mut else_body := t.pending_stmts[pending_start..].clone()
-	t.pending_stmts = t.pending_stmts[..pending_start].clone()
+	mut else_body := t.take_pending_since(pending_start)
 	else_body << t.make_assign(t.make_ident(result_name), failure)
 	t.pending_stmts << t.make_if(t.make_selector(source, 'ok', flat.source_type_bool), t.make_block(then_body), t.make_block(else_body))
 	result := t.make_ident(result_name)
@@ -849,8 +846,7 @@ fn (mut t Transformer) convert_forwarded_array_to_dynamic_with_borrowed(value_id
 
 	pending_start := t.pending_stmts.len
 	base := t.stable_transformed_expr_for_reuse(t.transform_expr(value_id), t.semantic_type_name(actual_type), 'return_array')
-	mut prefix := t.pending_stmts[pending_start..].clone()
-	t.pending_stmts = t.pending_stmts[..pending_start].clone()
+	mut prefix := t.take_pending_since(pending_start)
 	out_name := t.new_temp('return_array')
 	idx_name := t.new_temp('return_array_idx')
 	len_expr := if actual_is_fixed {
@@ -869,8 +865,7 @@ fn (mut t Transformer) convert_forwarded_array_to_dynamic_with_borrowed(value_id
 	}
 	body_pending_start := t.pending_stmts.len
 	converted := t.transform_forwarded_return_slot_inner(elem, actual_elem, expected_elem, clone_borrowed)
-	mut body := t.pending_stmts[body_pending_start..].clone()
-	t.pending_stmts = t.pending_stmts[..body_pending_start].clone()
+	mut body := t.take_pending_since(body_pending_start)
 	value_name := t.new_temp('return_array_value')
 	body << t.make_decl_assign_typed(value_name, converted, t.semantic_type_name(expected_elem))
 	body << t.make_expr_stmt(t.make_call_typed('array_push', [
@@ -1153,7 +1148,7 @@ fn (mut t Transformer) try_expand_return_if(source_return_id flat.NodeId, node f
 		return none
 	}
 	val_id := t.a.child(&node, 0)
-	if int(val_id) < 0 || int(val_id) >= t.a.nodes.len {
+	if !t.valid_node_id(val_id) {
 		return none
 	}
 	val_node := t.a.nodes[int(val_id)]
@@ -1551,7 +1546,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id flat.NodeId, nod
 		return none
 	}
 	mut val_id := t.a.child(&node, 0)
-	if int(val_id) < 0 || int(val_id) >= t.a.nodes.len {
+	if !t.valid_node_id(val_id) {
 		return none
 	}
 	if t.a.nodes[int(val_id)].kind == .or_expr {
@@ -1564,7 +1559,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id flat.NodeId, nod
 		return none
 	}
 	match_expr_id := t.a.child(&val, 0)
-	if int(match_expr_id) < 0 || int(match_expr_id) >= t.a.nodes.len {
+	if !t.valid_node_id(match_expr_id) {
 		return none
 	}
 	match_expr := t.a.nodes[int(match_expr_id)]

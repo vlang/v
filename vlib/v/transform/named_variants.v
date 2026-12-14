@@ -6,7 +6,7 @@ import v.types
 // named_variant_binding_name returns the payload binding of a `match` branch
 // pattern, `n` in `Expr.Count(n)`, or '' when the pattern binds nothing.
 fn (t &Transformer) named_variant_binding_name(cond_id flat.NodeId) string {
-	if int(cond_id) < 0 || int(cond_id) >= t.a.nodes.len {
+	if !t.valid_node_id(cond_id) {
 		return ''
 	}
 	binding_id := types.named_variant_pattern_binding(t.a, t.a.node(cond_id)) or { return '' }
@@ -91,7 +91,7 @@ fn (mut t Transformer) named_variant_str(expr flat.NodeId, variant_id u32, is_re
 // demangle_named_variant_literal makes a type name string literal, such as the
 // result of `typeof(x).name`, spell a sum type variant as `Expr.Count`.
 fn (mut t Transformer) demangle_named_variant_literal(id flat.NodeId) flat.NodeId {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return id
 	}
 	node := t.a.nodes[int(id)]

@@ -11,7 +11,7 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 	}
 	mut source := id
 	mut has_field := false
-	for int(source) >= 0 && int(source) < t.a.nodes.len {
+	for t.valid_node_id(source) {
 		node := t.a.node(source)
 		if node.kind == .selector && node.children_count == 1 {
 			has_field = true

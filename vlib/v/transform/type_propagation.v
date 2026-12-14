@@ -181,7 +181,7 @@ fn (t &Transformer) checker_recorded_type_name(id flat.NodeId, typ &types.Type) 
 		}
 		else { false }
 	}
-	if composite && int(id) >= 0 && int(id) < t.a.nodes.len
+	if composite && t.valid_node_id(id)
 		&& t.a.nodes[int(id)].kind != .call {
 		if type_id := t.tc.checked_expr_type_id(id) {
 			return t.tc.type_name_by_id(type_id)
@@ -328,7 +328,7 @@ fn (t &Transformer) decl_rhs_has_deref_tail(node flat.Node) bool {
 // ABI indirection (`mut p &T` is tracked as `&&T`), while stale checker
 // annotations on `*p` can still say `&T`.
 fn (t &Transformer) decl_rhs_deref_type(id flat.NodeId) ?u32 {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	mut current := id

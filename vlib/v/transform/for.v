@@ -284,7 +284,7 @@ fn (t &Transformer) existing_for_continue_label(body_ids []flat.NodeId) string {
 		return ''
 	}
 	last_id := body_ids.last()
-	if int(last_id) < 0 || int(last_id) >= t.a.nodes.len {
+	if !t.valid_node_id(last_id) {
 		return ''
 	}
 	last := t.a.nodes[int(last_id)]
@@ -296,7 +296,7 @@ fn (t &Transformer) existing_for_continue_label(body_ids []flat.NodeId) string {
 }
 
 fn (mut t Transformer) rewrite_continue_to_for_post_label(id flat.NodeId, continue_label string) flat.NodeId {
-	if continue_label == '' || int(id) < 0 || int(id) >= t.a.nodes.len {
+	if continue_label == '' || !t.valid_node_id(id) {
 		return id
 	}
 	node := t.a.nodes[int(id)]
@@ -524,7 +524,7 @@ fn (t &Transformer) for_in_container_needs_value_load(container_id flat.NodeId) 
 		return true
 	}
 	mut id := container_id
-	for int(id) >= 0 && int(id) < t.a.nodes.len {
+	for t.valid_node_id(id) {
 		node := t.a.nodes[int(id)]
 		if node.kind != .paren || node.children_count != 1 {
 			return node.kind == .ident && t.pointer_value_rvalues[node.value]
@@ -536,7 +536,7 @@ fn (t &Transformer) for_in_container_needs_value_load(container_id flat.NodeId) 
 
 fn (t &Transformer) for_in_mut_pointer_alias_value_type(container_id flat.NodeId) ?u32 {
 	mut id := container_id
-	for int(id) >= 0 && int(id) < t.a.nodes.len {
+	for t.valid_node_id(id) {
 		node := t.a.nodes[int(id)]
 		if node.kind == .paren && node.children_count == 1 {
 			id = t.a.child(&node, 0)
@@ -910,7 +910,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id flat.NodeId, node flat.Node) []fl
 }
 
 fn (t &Transformer) for_in_container_is_borrowed_lock_value(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]
@@ -937,7 +937,7 @@ fn (t &Transformer) for_in_body_contains_map_delete(body []flat.NodeId, containe
 }
 
 fn (t &Transformer) for_in_node_contains_map_delete(id flat.NodeId, container_key string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]
@@ -969,7 +969,7 @@ fn (t &Transformer) for_in_node_contains_map_delete(id flat.NodeId, container_ke
 }
 
 fn (t &Transformer) for_in_map_storage_key(id flat.NodeId) string {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return ''
 	}
 	node := t.a.nodes[int(id)]
@@ -991,8 +991,7 @@ fn (mut t Transformer) make_for_in_binding_clone(name string, typ_id u32) []flat
 	}
 	pending_start := t.pending_stmts.len
 	cloned := t.make_compiler_default_clone_value(t.make_ident(name), typ_id, true)
-	mut stmts := t.pending_stmts[pending_start..].clone()
-	t.pending_stmts = t.pending_stmts[..pending_start].clone()
+	mut stmts := t.take_pending_since(pending_start)
 	stmts << t.make_assign(t.make_ident(name), cloned)
 	return stmts
 }
@@ -1564,8 +1563,7 @@ fn (mut t Transformer) lower_indexed_for_in(id flat.NodeId, node flat.Node, key_
 	if elem_name != '_' && !elem_needs_ref && t.ownership_for_in_type_needs_clone(elem_type) {
 		pending_start := t.pending_stmts.len
 		elem_expr = t.make_compiler_default_clone_value(elem_expr, elem_type, true)
-		binding_clones = t.pending_stmts[pending_start..].clone()
-		t.pending_stmts = t.pending_stmts[..pending_start].clone()
+		binding_clones = t.take_pending_since(pending_start)
 	}
 	mut index_decls := []flat.NodeId{}
 	if escaping_index {
@@ -1675,7 +1673,7 @@ fn (mut t Transformer) fixed_array_map_index_for_in_container(container_id flat.
 }
 
 fn (t &Transformer) for_in_container_is_shared_array_pointer(for_id flat.NodeId, container_id flat.NodeId) bool {
-	if int(container_id) < 0 || int(container_id) >= t.a.nodes.len {
+	if !t.valid_node_id(container_id) {
 		return false
 	}
 	container := t.a.nodes[int(container_id)]

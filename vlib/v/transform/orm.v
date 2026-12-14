@@ -189,12 +189,10 @@ fn (mut t Transformer) transform_multi_sql_expr(stmts []SqlTransformStmt, db_exp
 			t.pending_stmts = t.pending_stmts[..pending_start].clone()
 			return none
 		}
-		mut body := t.pending_stmts[pending_start..].clone()
-		t.pending_stmts = t.pending_stmts[..pending_start].clone()
+		mut body := t.take_pending_since(pending_start)
 		transform_pending_start := t.pending_stmts.len
 		transformed_call := t.transform_expr(call)
-		body << t.pending_stmts[transform_pending_start..].clone()
-		t.pending_stmts = t.pending_stmts[..transform_pending_start].clone()
+		body << t.take_pending_since(transform_pending_start)
 		if i + 1 == stmts.len {
 			body << t.make_assign(t.make_ident(result_name), transformed_call)
 		} else {
@@ -224,7 +222,7 @@ fn (mut t Transformer) transform_sql_aggregate_or_expr(_id flat.NodeId, node fla
 		return none
 	}
 	expr_id := t.a.child(&node, 0)
-	if int(expr_id) < 0 || int(expr_id) >= t.a.nodes.len {
+	if !t.valid_node_id(expr_id) {
 		return none
 	}
 	expr_node := t.a.nodes[int(expr_id)]
@@ -313,7 +311,7 @@ fn (mut t Transformer) sql_or_expr_aggregate_optional_type(node flat.Node) ?u32 
 		return none
 	}
 	expr_id := t.a.child(&node, 0)
-	if int(expr_id) < 0 || int(expr_id) >= t.a.nodes.len {
+	if !t.valid_node_id(expr_id) {
 		return none
 	}
 	info := t.sql_node_aggregate_result_info(t.a.nodes[int(expr_id)]) or { return none }
@@ -668,7 +666,7 @@ fn (mut t Transformer) sql_record_table_generic_spec(table_name_id u32) {
 }
 
 fn (mut t Transformer) sql_db_connection_arg(db_expr flat.NodeId) flat.NodeId {
-	if int(db_expr) < 0 || int(db_expr) >= t.a.nodes.len {
+	if !t.valid_node_id(db_expr) {
 		return db_expr
 	}
 	typ_source_id := t.node_type(db_expr)

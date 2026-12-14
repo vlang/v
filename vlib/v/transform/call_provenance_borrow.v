@@ -654,7 +654,7 @@ fn (mut t Transformer) address_taken_only_as_call_argument(id flat.NodeId) bool 
 // collect_non_argument_addresses records the root local of every `&local`,
 // `&local.field` or `&local[i]` that is not a direct call argument.
 fn (t &Transformer) collect_non_argument_addresses(id flat.NodeId, call_argument bool, mut other map[string]bool) {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return
 	}
 	node := t.a.node(id)

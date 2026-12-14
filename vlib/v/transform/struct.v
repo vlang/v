@@ -370,7 +370,7 @@ struct PromotedStructDefaultMerge {
 }
 
 fn (mut t Transformer) clone_promoted_default_in_decl_scope(id flat.NodeId, module_name string, file string) flat.NodeId {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return id
 	}
 	node := t.a.nodes[int(id)]
@@ -851,7 +851,7 @@ fn (t &Transformer) struct_default_expr_needs_lowering(id flat.NodeId) bool {
 }
 
 fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id flat.NodeId, mut visited map[u32]bool) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]
@@ -1730,7 +1730,7 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 // transfers nested in conditionals and aggregate literals. A proven independent copy ends
 // the search, so reading an old field to compute a fresh value does not retain the old owner.
 fn (t &Transformer) assoc_replacement_retains_field(id flat.NodeId, field_key string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	if t.borrowed_projection_clone_required(id, t.node_type(id))
@@ -1934,8 +1934,7 @@ fn (mut t Transformer) fixed_array_value_to_owned_array(value_id flat.NodeId, fi
 	source_elem := t.make_index(source, t.make_ident(idx_name), elem_type)
 	pending_start := t.pending_stmts.len
 	cloned_elem := t.make_compiler_default_clone_value(source_elem, elem_type, true)
-	mut body := t.pending_stmts[pending_start..].clone()
-	t.pending_stmts = t.pending_stmts[..pending_start].clone()
+	mut body := t.take_pending_since(pending_start)
 	value_name := t.new_temp('borrowed_fixed_array_value')
 	body << t.make_decl_assign_typed(value_name, cloned_elem, elem_type)
 	body << t.make_expr_stmt(t.make_call_typed('array_push', [

@@ -24,7 +24,7 @@ fn (t &Transformer) resolve_inferred_type_id(typ_id u32) u32 {
 		mut replacement := annotation
 		if !stopped {
 			expression_id := flat.NodeId(syntax.inferred_expr_ids()[i])
-			if int(expression_id) < 0 || int(expression_id) >= t.a.nodes.len {
+			if !t.valid_node_id(expression_id) {
 				stopped = true
 			} else {
 				value_id := t.inferred_witness_type(expression_id)

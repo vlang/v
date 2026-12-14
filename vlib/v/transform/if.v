@@ -1282,7 +1282,7 @@ fn (t &Transformer) if_expr_has_c_macro_values(node flat.Node) bool {
 }
 
 fn (t &Transformer) if_branch_is_c_macro_value(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]

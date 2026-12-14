@@ -268,14 +268,14 @@ fn (t &Transformer) fixed_array_empty_init_may_expand(elem_type_id u32) bool {
 // can also synthesize field defaults, so defer it rather than trying to predict an
 // expansion that is not represented in this AST.
 fn (mut t Transformer) external_map_tree_expansion_estimate(root flat.NodeId, lo int, hi int) int {
-	if int(root) < 0 || int(root) >= t.a.nodes.len {
+	if !t.valid_node_id(root) {
 		return 0
 	}
 	mut estimate := 0
 	mut pending := [root]
 	for pending.len > 0 {
 		id := pending.pop()
-		if int(id) < 0 || int(id) >= t.a.nodes.len {
+		if !t.valid_node_id(id) {
 			continue
 		}
 		if int(id) >= lo && int(id) < hi {
@@ -480,7 +480,7 @@ fn (mut t Transformer) external_map_tree_expansion_estimate(root flat.NodeId, lo
 		}
 		for ci in 0 .. int(node.children_count) {
 			child := t.a.child(&node, ci)
-			if int(child) >= 0 && int(child) < t.a.nodes.len
+			if t.valid_node_id(child)
 				&& (int(child) < lo || int(child) >= hi) {
 				pending << child
 			}
@@ -1039,7 +1039,7 @@ fn (mut t Transformer) map_assignment_underlying_index_info(id flat.NodeId) ?Map
 		if info := t.map_index_info(current) {
 			return info
 		}
-		if int(current) < 0 || int(current) >= t.a.nodes.len {
+		if !t.valid_node_id(current) {
 			return none
 		}
 		node := t.a.nodes[int(current)]
@@ -1059,7 +1059,7 @@ fn (mut t Transformer) map_assignment_lvalue_key_clone_expands(id flat.NodeId) b
 				return true
 			}
 		}
-		if int(current) < 0 || int(current) >= t.a.nodes.len {
+		if !t.valid_node_id(current) {
 			return false
 		}
 		node := t.a.nodes[int(current)]
@@ -1091,7 +1091,7 @@ fn (mut t Transformer) ownership_method_value_clone_expands(id flat.NodeId, node
 }
 
 fn (t &Transformer) collection_const_expr_for_ident(id flat.NodeId) ?flat.NodeId {
-	if int(id) < 0 || int(id) >= t.a.nodes.len || isnil(t.tc) {
+	if !t.valid_node_id(id) || isnil(t.tc) {
 		return none
 	}
 	node := t.a.nodes[int(id)]
@@ -1317,7 +1317,7 @@ fn (mut t Transformer) or_expr_zero_value_expansion_estimate(id flat.NodeId, nod
 }
 
 fn (mut t Transformer) nested_optional_leaf_zero_value_expansion_estimate(id flat.NodeId, depth int) int {
-	if depth >= 64 || int(id) < 0 || int(id) >= t.a.nodes.len {
+	if depth >= 64 || !t.valid_node_id(id) {
 		return 0
 	}
 	source_id := t.nested_optional_leaf_source_id(id)
@@ -2129,8 +2129,7 @@ fn (mut t Transformer) map_index_inner_map_slot(id flat.NodeId) ?flat.NodeId {
 		pending_start := t.pending_stmts.len
 		lookup_key := t.make_compiler_default_clone_value(t.make_ident(key_name), info.key_type,
 			true)
-		stmts << t.pending_stmts[pending_start..].clone()
-		t.pending_stmts = t.pending_stmts[..pending_start].clone()
+		stmts << t.take_pending_since(pending_start)
 		stmts << t.make_decl_assign_typed(lookup_key_name, lookup_key, info.key_storage_type)
 		deferred_drop := t.make_expr_stmt(t.make_call_typed('drop_owned', [
 			t.make_ident(lookup_key_name),
@@ -2176,8 +2175,7 @@ fn (mut t Transformer) map_index_inner_map_slot(id flat.NodeId) ?flat.NodeId {
 		pending_start := t.pending_stmts.len
 		reinsert_key := t.make_compiler_default_clone_value(t.make_ident(lookup_key_name),
 			info.key_type, true)
-		missing_stmts << t.pending_stmts[pending_start..].clone()
-		t.pending_stmts = t.pending_stmts[..pending_start].clone()
+		missing_stmts << t.take_pending_since(pending_start)
 		missing_stmts << t.make_decl_assign_typed(reinsert_key_name, reinsert_key,
 			info.key_storage_type)
 		cleanup_reinsert_key, reinsert_key_existed_name = t.prepare_owned_map_set_key_cleanup(true,
@@ -3164,7 +3162,7 @@ fn (mut t Transformer) map_fixed_array_index_path(lhs_id flat.NodeId) ?MapFixedA
 	mut info := MapIndexInfo{}
 	mut found := false
 	for {
-		if int(cur_id) < 0 || int(cur_id) >= t.a.nodes.len {
+		if !t.valid_node_id(cur_id) {
 			return none
 		}
 		cur := t.a.nodes[int(cur_id)]
@@ -4015,7 +4013,7 @@ fn (t &Transformer) fixed_array_literal_type_containing_map(id flat.NodeId) ?u32
 }
 
 fn (t &Transformer) fixed_array_literal_type_from_syntax(id flat.NodeId) ?u32 {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.nodes[int(id)]
@@ -4047,7 +4045,7 @@ fn (t &Transformer) fixed_array_literal_elem_type_from_syntax(id flat.NodeId) ?u
 
 		return fixed_type_source_id_4
 	}
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.nodes[int(id)]

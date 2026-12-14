@@ -194,7 +194,7 @@ fn (t &Transformer) subtree_has_comptime_for(root flat.Node) bool {
 	}
 	for pending.len > 0 {
 		id := pending.pop()
-		if int(id) < 0 || int(id) >= t.a.nodes.len {
+		if !t.valid_node_id(id) {
 			continue
 		}
 		node := t.a.nodes[int(id)]

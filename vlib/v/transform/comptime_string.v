@@ -11,7 +11,7 @@ fn (t &Transformer) comptime_scalar_expr(id flat.NodeId, depth int) ?ComptimeStr
 }
 
 fn (t &Transformer) comptime_scalar_expr_in_context(id flat.NodeId, depth int, module_name string, file string, allow_locals bool) ?ComptimeStringScalar {
-	if depth > 64 || int(id) < 0 || int(id) >= t.a.nodes.len {
+	if depth > 64 || !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.node(id)
@@ -202,7 +202,7 @@ fn (mut t Transformer) make_comptime_scalar_literal(value ComptimeStringScalar) 
 // count is spelled by the parser as a prefix node, which the scalar folder does
 // not evaluate, so `repeat(-2)` would otherwise reach the backend unresolved.
 fn (t &Transformer) comptime_int_arg_value(id flat.NodeId) ?string {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.nodes[int(id)]
@@ -365,7 +365,7 @@ fn (mut t Transformer) try_fold_comptime_array_str(id flat.NodeId) ?flat.NodeId 
 // comptime_array_elem_type names the element source type of an array
 // expression, or 0 when it is not an array this fold covers.
 fn (t &Transformer) comptime_array_elem_type(id flat.NodeId) u32 {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return 0
 	}
 	node := t.a.nodes[int(id)]
@@ -391,7 +391,7 @@ fn (t &Transformer) comptime_array_elem_type(id flat.NodeId) u32 {
 // comptime_scalar_array_elements folds every element of an array expression, or
 // reports none when any of them is not a compile-time-known scalar.
 fn (t &Transformer) comptime_scalar_array_elements(id flat.NodeId) ?[]ComptimeStringScalar {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.nodes[int(id)]
@@ -446,7 +446,7 @@ fn (t &Transformer) later_stmts_write_array_local(decl_id flat.NodeId, name stri
 }
 
 fn (t &Transformer) node_writes_array_local(id flat.NodeId, name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]
@@ -523,7 +523,7 @@ fn (t &Transformer) node_writes_array_local(id flat.NodeId, name string) bool {
 // expr_exposes_array_local recognizes expressions that can retain the array's
 // storage. Scalar reads and rendered strings do not carry that storage to callees.
 fn (t &Transformer) expr_exposes_array_local(id flat.NodeId, name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]
@@ -572,7 +572,7 @@ fn (t &Transformer) later_stmts_assign_local(decl_id flat.NodeId, name string) b
 }
 
 fn (t &Transformer) node_assigns_local(id flat.NodeId, name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]
@@ -610,7 +610,7 @@ fn (t &Transformer) node_assigns_local(id flat.NodeId, name string) bool {
 }
 
 fn (t &Transformer) node_is_local_ident(id flat.NodeId, name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return false
 	}
 	node := t.a.nodes[int(id)]
@@ -765,7 +765,7 @@ fn (mut t Transformer) comptime_scalar_condition_value(cond string) ?bool {
 }
 
 fn (t &Transformer) comptime_string_source(id flat.NodeId) ?[]string {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
+	if !t.valid_node_id(id) {
 		return none
 	}
 	node := t.a.nodes[int(id)]
