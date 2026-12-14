@@ -352,16 +352,8 @@ fn test_gzip_with_invalid_flags() {
 }
 
 fn test_gzip_decompress_callback() {
-	mut uncompressed := []u8{len: 60_000}
-	mut filled := copy(mut uncompressed, '321323')
-	// Copy the initialized prefix until the buffer is full.
-	for filled < uncompressed.len {
-		filled += copy(mut uncompressed[filled..], uncompressed[..filled])
-	}
-	input_len := uncompressed.len
-	gz := compress(uncompressed)!
-	// The callback reads the compressed stream.
-	unsafe { uncompressed.free() }
+	// Generated with compress('321323'.repeat(10_000).bytes()).
+	gz := must_decode_hex('1f8b08000000000000ffedc4310100000c02a04cd3fedd56c3030e9a6b6adbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb6bdf30398483c9860ea0000')
 	mut size := 0
 	mut ref := &size
 	decoded := decompress_with_callback(gz, fn (chunk []u8, ref &int) int {
@@ -371,7 +363,7 @@ fn test_gzip_decompress_callback() {
 		return chunk.len
 	}, ref)!
 	assert decoded == size
-	assert decoded == input_len
+	assert decoded == 60_000
 	// The test owns the compressed stream.
 	unsafe { gz.free() }
 }
@@ -447,15 +439,21 @@ fn test_decoding_all_samples_files() {
 }
 
 fn test_reading_gzip_files_compressed_with_different_options() {
+	names := ['readme_level_5.gz', 'readme_level_9.gz', 'readme_level_9_rsyncable.gz']!
+	mut jobs := []thread ![]u8{cap: names.len}
+	for name in names {
+		jobs << spawn read_and_decode_sample(name)
+	}
 	reference := read_and_decode_sample('readme_level_1.gz')!
 	defer {
 		// The reference is shared by all three comparisons.
 		unsafe { reference.free() }
 	}
-	for name in ['readme_level_5.gz', 'readme_level_9.gz', 'readme_level_9_rsyncable.gz']! {
-		content := read_and_decode_sample(name)!
+	for i, job in jobs {
+		name := names[i]
+		content := job.wait()!
 		defer {
-			// Release this sample before reading the next one.
+			// Each worker returns an independent buffer.
 			unsafe { content.free() }
 		}
 		assert content == reference, 'decoded bytes differ for ${name}'
