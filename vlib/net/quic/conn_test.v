@@ -901,19 +901,20 @@ fn test_idle_timeout_discards_pending_close() {
 	assert c.compute_next_timeout() == none
 }
 
-fn test_idle_timeout_discards_cached_close() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	c.own_max_idle_timeout_ms = 500
+// Even with Initial probes in flight, idle expiry must clear the cached
+// close before the three-PTO closing period ends.
+fn check_idle_timeout_discards_cached_close(mut c QuicConn, now u64) ! {
+	assert c.congestion_control.bytes_in_flight > 0
+	c.own_max_idle_timeout_ms = 1
 	c.close(99, 'local shutdown')
-	sent := c.poll(none, u64(1000))!
+	sent := c.poll(none, now)!
 	assert c.state() == .closing
 	assert c.sent_close_payload != none
 	idle := sent.next_timeout or { panic('missing idle timeout') }
 	closing := c.closing_deadline or { panic('missing closing deadline') }
+	assert now < idle
 	assert idle < closing
+	assert c.idle_timeout_deadline() or { 0 } == idle
 
 	expired := c.process_timeouts(idle)!
 	assert c.state() == .closed
@@ -2702,6 +2703,7 @@ fn test_retry_sends_the_client_hello_once() {
 		assert probe[0] == want, 'lost=${lost}'
 		resend_test_ack(mut c, .initial, sent, sent, now)
 		assert event_test_probe(mut c, .initial, now)! == event_test_ping_only, 'lost=${lost}'
+		check_idle_timeout_discards_cached_close(mut c, now + 1)!
 	}
 }
 
