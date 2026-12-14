@@ -3866,41 +3866,6 @@ fn test_initial_ack_postpones_queued_probe() {
 	assert c.loss_detection.pto_count == 1
 }
 
-// Once the server acknowledges a Handshake probe, its backed-off PTO
-// must stay cancelled even if the old callback is already queued.
-fn test_handshake_ack_cancels_queued_probe() {
-	mut c, client_keys, server_keys, _ := pre_one_rtt_connection(.handshake)!
-	defer {
-		c.handshake.free()
-	}
-	deadline := c.compute_next_timeout() or { panic('missing Handshake PTO') }
-	sent := c.process_timeouts(deadline)!
-	assert sent.outgoing.len == 1
-	assert c.loss_detection.pto_count == 1
-	backoff := sent.next_timeout or { panic('missing backed-off PTO') }
-
-	mut packet := sent.outgoing[0].bytes.clone()
-	header, offset := parse_long_header(packet)!
-	assert header.typ == .handshake
-	probe := unprotect_packet(mut packet, offset, .long, client_keys, none)!
-	ack := encode_ack_frame([AckRange{
-		smallest: probe.packet_number
-		largest:  probe.packet_number
-	}], 0, none)!
-	reply := build_fake_long_header_packet(.handshake, c.scid, conn_server_scid, 1, ack, server_keys)!
-	received := c.poll(reply.bytes, deadline + 1000)!
-	assert c.handshake_ack_received
-	assert received.next_timeout == none
-	assert c.loss_detection.pto_count == 0
-
-	reset := c.loss_detection.timer_set_at
-	stale := c.process_timeouts(backoff)!
-	assert stale.outgoing.len == 0
-	assert stale.next_timeout == none
-	assert c.loss_detection.timer_set_at == reset
-	assert c.loss_detection.pto_count == 0
-}
-
 // RFC 9002 §6.2.2.1: until a Handshake packet is acknowledged or the
 // handshake is confirmed, the client keeps the PTO timer armed with nothing
 // in flight, and without Handshake keys it sends an Initial packet in a
@@ -3965,7 +3930,7 @@ fn test_anti_deadlock_probe_is_handshake_packet_and_its_ack_resets_backoff() {
 
 // The first Handshake ACK discards the Initial keys while the ClientHello
 // is still outstanding. Its old callback must not trigger a Handshake PING.
-fn test_initial_key_discard_supersedes_queued_probe() {
+fn test_initial_key_discard_and_handshake_ack_supersede_queued_probes() {
 	mut c, initial := dial(DialParams{
 		server_name:          'example.com'
 		ca_bundle_pem:        conn_test_cert_pem
@@ -3991,11 +3956,32 @@ fn test_initial_key_discard_supersedes_queued_probe() {
 	due := c.process_timeouts(deadline)!
 	assert due.outgoing.len == 1
 	assert c.loss_detection.pto_count == 1
-	header, _ := parse_long_header(due.outgoing[0].bytes)!
+	client_keys := derive_packet_protection_keys(server.secrets.client_secret)!
+	backoff := due.next_timeout or { panic('missing backed-off PTO') }
+
+	mut packet := due.outgoing[0].bytes.clone()
+	header, offset := parse_long_header(packet)!
 	assert header.typ == .handshake
-	keys := derive_packet_protection_keys(server.secrets.client_secret)!
-	frames := resend_test_frames(due.outgoing[0], keys)!
-	assert frames.any(it is PingFrame)
+	probe := unprotect_packet(mut packet, offset, .long, client_keys, none)!
+	assert parse_frames(probe.payload)!.any(it is PingFrame)
+
+	// Acknowledging this probe must cancel the backed-off Handshake PTO.
+	ack := encode_ack_frame([AckRange{
+		smallest: probe.packet_number
+		largest:  probe.packet_number
+	}], 0, none)!
+	reply := build_fake_long_header_packet(.handshake, c.scid, conn_server_scid, 1, ack, server.keys)!
+	received := c.poll(reply.bytes, deadline + 1000)!
+	assert c.handshake_ack_received
+	assert received.next_timeout == none
+	assert c.loss_detection.pto_count == 0
+
+	reset := c.loss_detection.timer_set_at
+	cancelled := c.process_timeouts(backoff)!
+	assert cancelled.outgoing.len == 0
+	assert cancelled.next_timeout == none
+	assert c.loss_detection.timer_set_at == reset
+	assert c.loss_detection.pto_count == 0
 }
 
 // RFC 9002 Appendix A.11: dropping Initial keys resets the loss detection
