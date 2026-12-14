@@ -7,7 +7,7 @@ fn C.SetFileAttributesW(&u16, u32) bool
 fn C.GetFileAttributesW(&u16) u32
 fn C.DeleteFileW(&u16) bool
 fn C.GetLastError() u32
-fn C.DeviceIoControl(voidptr, u32, voidptr, u32, voidptr, u32, &u32, voidptr) bool
+fn C.DeviceIoControl(voidptr, u32, voidptr, u32, voidptr, u32, &C.DWORD, voidptr) bool
 
 const long_rm_generic_write = u32(0x40000000)
 const long_rm_create_always = u32(2)
@@ -189,7 +189,7 @@ fn make_junction_of_test(link string, target string) {
 	defer {
 		C.CloseHandle(handle)
 	}
-	mut returned := u32(0)
+	mut returned := C.DWORD(0)
 	mut ok := false
 	unsafe {
 		ok = C.DeviceIoControl(handle, long_rm_fsctl_set_reparse_point, voidptr(&buf[0]),
