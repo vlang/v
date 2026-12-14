@@ -2,7 +2,6 @@
 module pool
 
 import time
-import sync
 import rand
 
 // Mock connection implementation
@@ -30,7 +29,6 @@ fn (mut c MockConn) reset() ! {
 	if c.reset_flag {
 		return error('simulated reset error')
 	}
-	c.reset_flag = true
 }
 
 // Test utility functions
@@ -205,21 +203,31 @@ fn test_concurrent_access() {
 	defer {
 		p.close()
 	}
-	mut wg := sync.new_waitgroup()
-
-	for _ in 0 .. 20 {
-		wg.add(1)
-		spawn fn (mut p ConnectionPool, mut wg sync.WaitGroup) ! {
-			defer { wg.done() }
+	release := chan bool{}
+	worker_count := 2 * config.max_conns
+	mut workers := []thread !{cap: worker_count}
+	for _ in 0 .. worker_count {
+		workers << spawn fn (mut p ConnectionPool, release chan bool) ! {
 			conn := p.get()!
-			time.sleep(5 * time.millisecond)
+			_ := <-release or { false }
 			p.put(conn)!
-		}(mut p, mut wg)
+		}(mut p, release)
 	}
 
-	wg.wait()
+	// Hold the first leases until the remaining clients are queued.
+	timer := time.new_stopwatch()
+	mut peak := p.stats()
+	for (peak.active_conns != config.max_conns || peak.waiting_clients != worker_count - config.max_conns)
+		&& timer.elapsed() < 2 * time.second {
+		time.sleep(time.millisecond)
+		peak = p.stats()
+	}
+	release.close()
+	workers.wait()!
+	assert peak.active_conns == config.max_conns
+	assert peak.waiting_clients == worker_count - config.max_conns
 	stats := p.stats()
-	assert stats.total_conns <= 10
+	assert stats.total_conns <= config.max_conns
 	assert stats.active_conns == 0
 }
 
