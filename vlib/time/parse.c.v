@@ -135,6 +135,8 @@ pub fn parse_http_header_string(s string) !Time {
 // Wed, 06 Nov 2024 08:49:37 GMT  ; RFC 822, updated by RFC 1123
 // Wednesday, 06-Nov-24 08:49:37 GMT ; RFC 850, obsoleted by RFC 1036
 // Wed Nov 6 08:49:37 2024       ; ANSI C's asctime() format
+// A two-digit year is in this century, unless that is more than 50 years in
+// the future (RFC 9110, section 5.6.7).
 pub fn parse_rfc2616(s string) !Time {
 	if s == '' {
 		return error_invalid_time(0, 'datetime string is empty')
@@ -153,9 +155,10 @@ pub fn parse_rfc2616(s string) !Time {
 	}
 
 	// parse_format maps YY to this century (94 maps to 2094, 20 to 2020).
-	// if parsed year > current year, the date belongs to previous century.
+	// RFC 9110, section 5.6.7: a year more than 50 years in the future
+	// belongs to the previous century.
 	if r := parse_format(f, 'DD MMM YY HH:mm:ss') {
-		return if r.year > now().year {
+		return if r.year > now().year + 50 {
 			r.add_days(-(days_per_100_years + 1))
 		} else {
 			r
