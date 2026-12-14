@@ -4,10 +4,9 @@ import os
 import v.pref
 
 fn test_struct_field_default_boundaries_stay_outside_nested_expressions() {
-	fields := [
+	nested_fields := [
 		'value bool = (1\n in [1])',
 		'value bool = identity(1\n in [1])',
-		'value bool = !(1\n in [1])',
 		'value []bool = [1\n in [1]]',
 		"value map[string]bool = {'key': 1\n in [1]}",
 		'value Nested = Nested{value: 1\n in [1]}',
@@ -16,24 +15,31 @@ fn test_struct_field_default_boundaries_stay_outside_nested_expressions() {
 		'value fn () int = fn () int { value := optional_value()\n or { return 0 }\n return value }',
 		'value fn () int = fn () int { return if 1\n in [1] { 3 } else { 0 } }',
 		'value bool = (optional_bool()\n or { false })',
-		// Recursive operands still stop before the next keyword-named field.
-		'value int = -1',
-		'value int = 1 + 2 * 3',
-		'value bool = 1 in [1]',
-		'value bool = 1 !in [2]',
 	]
-	for field in fields {
+	field_groups := [
+		nested_fields,
+		// Each operator control starts with a fresh parser.
+		['value bool = !(1\n in [1])'],
+		['value int = -1'],
+		['value int = 1 + 2 * 3'],
+		['value bool = 1 in [1]'],
+		['value bool = 1 !in [2]'],
+	]
+	for fields in field_groups {
 		for aggregate in ['struct Defaults {\n%s\n}', 'union Defaults {\n%s\n}',
 			'struct Container { nested struct {\n%s\n} }'] {
-			source := aggregate.replace('%s', '${field}\n in int\n is int\n as int\n or int\n')
 			for is_fmt in [false, true] {
 				mut prefs := pref.new_preferences()
 				prefs.is_fmt = is_fmt
 				mut p := Parser.new(prefs)
-				a := p.parse_text('struct_field_default.v', source)
-				assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
-				for name in ['in', 'is', 'as', 'or'] {
-					assert a.nodes.filter(it.kind == .field_decl && it.value == name).len == 1, '${source}: missing field ${name}'
+				for i, field in fields {
+					source := aggregate.replace('%s', '${field}\n in int\n is int\n as int\n or int\n')
+					start := p.a.nodes.len
+					a := p.parse_text('struct_field_default_${i}.v', source)
+					assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
+					for name in ['in', 'is', 'as', 'or'] {
+						assert a.nodes[start..].count(it.kind == .field_decl && it.value == name) == 1, '${source}: expected one field named ${name}'
+					}
 				}
 			}
 		}
@@ -41,47 +47,58 @@ fn test_struct_field_default_boundaries_stay_outside_nested_expressions() {
 }
 
 fn test_struct_field_default_error_does_not_change_later_expression_context() {
-	for invalid in ['struct Bad { value bool = (1 + ,) }', 'struct Bad { value bool = identity(1 + ,) }',
+	invalid_defaults := ['struct Bad { value bool = (1 + ,) }',
+		'struct Bad { value bool = identity(1 + ,) }',
 		'struct Bad { callback fn () int = fn () int { return , } }',
-		'struct Bad { value bool = (1 in [1]'] {
-		for is_fmt in [false, true] {
-			mut prefs := pref.new_preferences()
-			prefs.is_fmt = is_fmt
-			mut p := Parser.new(prefs)
-			p.parse_text('invalid_default.v', invalid)
-			assert p.diagnostics.len > 0, invalid
+		'struct Bad { value bool = (1 in [1]']
+	after := 'fn after() bool {\n value := optional_bool()\n or { return false }\n return value && (1\n in [1])\n}'
+	for is_fmt in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.is_fmt = is_fmt
+		mut p := Parser.new(prefs)
+		for i, invalid in invalid_defaults {
+			start := p.a.nodes.len
+			initial_errors := p.diagnostics.len
+			p.parse_text('invalid_default_${i}.v', invalid)
+			assert p.diagnostics.len > initial_errors, invalid
 			previous_errors := p.diagnostics.len
-			a := p.parse_text('after_invalid_default.v', 'fn after() bool {\n value := optional_bool()\n or { return false }\n return value && (1\n in [1])\n}')
+			a := p.parse_text('after_invalid_default_${i}.v', after)
 			assert p.diagnostics.len == previous_errors, p.diagnostics.str()
-			assert a.nodes.filter(it.kind == .or_expr).len == 1
-			assert a.nodes.filter(it.kind == .in_expr).len >= 1
+			nodes := a.nodes[start..]
+			assert nodes.count(it.kind == .or_expr) == 1, invalid
+			assert nodes.any(it.kind == .in_expr), invalid
 		}
 	}
 }
 
 fn test_match_struct_field_default_preserves_or_field() {
+	mut sources := []string{}
 	for value in ['match true { true { 1 } else { 2 } }', '1 + match true { true { 1 } else { 2 } }',
 		'-match true { true { 1 } else { 2 } }'] {
 		for separator in ['\n', ';'] {
 			for aggregate in ['struct Defaults {\n%s\n}', 'union Defaults {\n%s\n}',
 				'struct Container { nested struct {\n%s\n} }'] {
-				source := aggregate.replace('%s', 'value int = ${value}${separator}or int')
-				for is_fmt in [false, true] {
-					mut prefs := pref.new_preferences()
-					prefs.is_fmt = is_fmt
-					mut p := Parser.new(prefs)
-					a := p.parse_text('match_default.v', source)
-					assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
-					assert a.nodes.filter(it.kind == .field_decl && it.value == 'or').len == 1, source
-					assert a.nodes.filter(it.kind == .or_expr).len == 0, source
-				}
+				sources << aggregate.replace('%s', 'value int = ${value}${separator}or int')
 			}
+		}
+	}
+	for is_fmt in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.is_fmt = is_fmt
+		mut p := Parser.new(prefs)
+		for i, source in sources {
+			start := p.a.nodes.len
+			a := p.parse_text('match_default_${i}.v', source)
+			assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
+			nodes := a.nodes[start..]
+			assert nodes.count(it.kind == .field_decl && it.value == 'or') == 1, source
+			assert !nodes.any(it.kind == .or_expr), source
 		}
 	}
 }
 
 fn test_match_struct_field_default_keeps_nested_or_handlers() {
-	for source in [
+	sources := [
 		'struct Defaults { value int = (match true { true { optional_value() } else { optional_value() } }\n or { 0 })\n or int }',
 		'struct Defaults { value int = identity(match true { true { optional_value() } else { optional_value() } }\n or { 0 })\n or int }',
 		'struct Defaults { value int = match true { true { optional_value() } else { optional_value() } } or { 0 }\n or int }',
@@ -89,14 +106,16 @@ fn test_match_struct_field_default_keeps_nested_or_handlers() {
 		'struct Defaults { callback fn () int = fn () int { return match true { true { optional_value() } else { optional_value() } }\n or { 0 } }\n or int }',
 		'fn control() int { value := match true { true { optional_value() } else { optional_value() } }\n or { 0 }\n return value }',
 		'fn control() { match true { true { optional_value() } else { optional_value() } }\n or { 0 } }',
-	] {
-		for is_fmt in [false, true] {
-			mut prefs := pref.new_preferences()
-			prefs.is_fmt = is_fmt
-			mut p := Parser.new(prefs)
-			a := p.parse_text('match_or_handler.v', source)
+	]
+	for is_fmt in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.is_fmt = is_fmt
+		mut p := Parser.new(prefs)
+		for i, source in sources {
+			start := p.a.nodes.len
+			a := p.parse_text('match_or_handler_${i}.v', source)
 			assert p.diagnostics.len == 0, '${source}: ${p.diagnostics}'
-			assert a.nodes.filter(it.kind == .or_expr).len == 1, source
+			assert a.nodes[start..].count(it.kind == .or_expr) == 1, source
 		}
 	}
 }

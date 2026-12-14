@@ -20,6 +20,7 @@ trap 'rm -rf "$build_dir"' EXIT
 archive="freetype-$version.tar.xz"
 bash "$(dirname "$0")/fetch_msan_source.sh" freetype "$checksum" \
   "https://download.savannah.gnu.org/releases/freetype/$archive" "$build_dir/$archive" \
+  --fallback-url "https://downloads.sourceforge.net/project/freetype/freetype2/$version/$archive" \
   --max-time 60
 tar -xJf "$build_dir/$archive" -C "$build_dir"
 cd "$build_dir/freetype-$version"

@@ -59,6 +59,10 @@ prefers_regional_mirror() {
 }
 
 mode="${1:-}"
+if [ "$mode" = --can-defer-regional ]; then
+    uses_apt_mirror_list && prefers_regional_mirror
+    exit "$?"
+fi
 if [ "$mode" = --defer-regional ]; then
     uses_apt_mirror_list && prefers_regional_mirror && move_regional_mirror_last
     exit "$?"
@@ -102,6 +106,42 @@ if [ "$mode" = --try-regional-download ] || [ "$mode" = --try-regional-update ];
     fi
     exit 0
 fi
+
+# The ubuntu-26.04 runner image 20261207 has an empty ubuntu.sources, so apt knows no
+# Ubuntu archive and every package is missing. Restore the deb822 sources of the image.
+restore_ubuntu_sources() {
+    local id codename src uris security_uris
+    local file="$apt_root/sources.list.d/ubuntu.sources"
+    local os_release="${V_CI_OS_RELEASE:-/etc/os-release}"
+    id=$(. "$os_release" 2>/dev/null && echo "${ID:-}") || true
+    codename=$(. "$os_release" 2>/dev/null && echo "${VERSION_CODENAME:-}") || true
+    [ "$id" = ubuntu ] && [ -n "$codename" ] && [ -f "$file" ] || return 0
+    # apt-mirrors.txt only lists mirrors; a source has to refer to it.
+    for src in "${sources[@]+"${sources[@]}"}"; do
+        [ "$src" = "$mirrors" ] && continue
+        if awk '{ sub(/#.*/, "") } /ubuntu[.]com\/ubuntu|mirror[+]file:/ { found = 1 }
+            END { exit !found }' "$src"; then
+            return 0
+        fi
+    done
+    if [ -f "$mirrors" ]; then
+        uris='mirror+file:/etc/apt/apt-mirrors.txt'
+        security_uris="$uris"
+    else
+        uris='http://archive.ubuntu.com/ubuntu/'
+        security_uris='http://security.ubuntu.com/ubuntu/'
+    fi
+    echo "RESTORE APT SOURCE: $file"
+    as_root mkdir -p "$apt_root/sources.list.d"
+    printf '%s\n' 'Types: deb' "URIs: $uris" \
+        "Suites: $codename $codename-updates $codename-backports" \
+        'Components: main universe restricted multiverse' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' '' \
+        'Types: deb' "URIs: $security_uris" "Suites: $codename-security" \
+        'Components: main universe restricted multiverse' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' | as_root tee "$file" >/dev/null
+}
+restore_ubuntu_sources
 
 resolves() {
     local status
@@ -172,7 +212,8 @@ download_speed() {
     result=$(
         # Write curl's timing fields separately from the bounded response body.
         exec 3>&1
-        bytes=$(curl -q -s --max-time 8 --range "0-$((sample_bytes - 1))" \
+        bytes=$(curl -q -s --connect-timeout 3 --speed-limit 1 --speed-time 3 \
+            --max-time 8 --range "0-$((sample_bytes - 1))" \
             -w '%{stderr}%{http_code} %{time_starttransfer} %{time_total} ' "$1" 2>&3 |
             head -c "$sample_bytes" | wc -c) || status=$?
         printf '%s %s\n' "$status" "$bytes"
@@ -209,7 +250,7 @@ if [ -n "$codename" ]; then
 fi
 
 optional_sources=("$apt_root/sources.list.d/azure-cli.list" "$apt_root/sources.list.d/azure-cli.sources")
-# The MSan opt-in applies to a list dedicated to the Noble Microsoft product feed.
+# The opt-in applies to a list dedicated to the Noble Microsoft product feed.
 microsoft_prod="$apt_root/sources.list.d/microsoft-prod.list"
 if [ "${1:-}" = --skip-microsoft-prod ] && [ -f "$microsoft_prod" ] &&
     awk -v prod_url='https?://packages[.]microsoft[.]com/ubuntu/24[.]04/prod/?' '

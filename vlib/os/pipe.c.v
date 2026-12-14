@@ -17,6 +17,13 @@ pub fn fd_dup(fd int) int {
 // If `fd2` is already open, it is closed first before being reused.
 // Returns the new file descriptor on success, or -1 on error.
 pub fn fd_dup2(fd1 int, fd2 int) int {
+	$if vlibc ? {
+		ret, e := vlibc_dup2(fd1, fd2)
+		if e != .enoerror {
+			return -1
+		}
+		return int(ret)
+	}
 	return $if windows { C._dup2(fd1, fd2) } $else { C.dup2(fd1, fd2) }
 }
 
@@ -30,6 +37,13 @@ pub mut:
 
 // pipe creates a new pipe for inter-process communication.
 pub fn pipe() !Pipe {
+	$if vlibc ? {
+		fds, e := vlibc_pipe()
+		if e != .enoerror {
+			return error_with_code('pipe failed: ${e}', int(e))
+		}
+		return Pipe{ read_fd: fds[0], write_fd: fds[1] }
+	}
 	// The kernel writes two C `int` file descriptors; back them with `i32` so the
 	// storage matches the C ABI (a V `[2]int` is two 64-bit slots and would be
 	// written out of bounds now that `int` is 64-bit).
@@ -53,17 +67,32 @@ pub fn pipe() !Pipe {
 // close closes the pipe and releases associated resources.
 pub fn (mut p Pipe) close() {
 	if p.read_fd != -1 {
-		fd_close(p.read_fd)
+		$if vlibc ? {
+			vlibc_close(i64(p.read_fd))
+		} $else {
+			fd_close(p.read_fd)
+		}
 		p.read_fd = -1
 	}
 	if p.write_fd != -1 {
-		fd_close(p.write_fd)
+		$if vlibc ? {
+			vlibc_close(i64(p.write_fd))
+		} $else {
+			fd_close(p.write_fd)
+		}
 		p.write_fd = -1
 	}
 }
 
 // read reads data from the pipe into the provided buffer.
 pub fn (p &Pipe) read(mut buffer []u8) !int {
+	$if vlibc ? {
+		n, e := vlibc_sys_read(i64(p.read_fd), &u8(buffer.data), u64(buffer.len))
+		if e != .enoerror {
+			return error_with_code('Read failed: ${e}', int(e))
+		}
+		return int(n)
+	}
 	result := C.read(p.read_fd, buffer.data, buffer.len)
 	if result == -1 {
 		return error('Read failed')
@@ -73,6 +102,13 @@ pub fn (p &Pipe) read(mut buffer []u8) !int {
 
 // write writes data from the buffer to the pipe.
 pub fn (p &Pipe) write(buffer []u8) !int {
+	$if vlibc ? {
+		n, e := vlibc_sys_write(i64(p.write_fd), &u8(buffer.data), u64(buffer.len))
+		if e != .enoerror {
+			return error_with_code('Write failed: ${e}', int(e))
+		}
+		return int(n)
+	}
 	result := C.write(p.write_fd, buffer.data, buffer.len)
 	if result == -1 {
 		return error('Write failed')
@@ -82,6 +118,13 @@ pub fn (p &Pipe) write(buffer []u8) !int {
 
 // write_string writes data from the string to the pipe.
 pub fn (p &Pipe) write_string(s string) !int {
+	$if vlibc ? {
+		n, e := vlibc_sys_write(i64(p.write_fd), &u8(s.str), u64(s.len))
+		if e != .enoerror {
+			return error_with_code('Write failed: ${e}', int(e))
+		}
+		return int(n)
+	}
 	result := C.write(p.write_fd, voidptr(s.str), s.len)
 	if result == -1 {
 		return error('Write failed')

@@ -1,0 +1,28 @@
+struct ErrorStorage {
+	value int
+}
+
+type AliasError = ErrorStorage
+
+fn (value AliasError) msg() string {
+	return 'alias failure'
+}
+
+fn (value AliasError) code() int {
+	return value.value
+}
+
+fn fail_alias() !string {
+	return IError(AliasError(ErrorStorage{33}))
+}
+
+fn recover_alias_error() int {
+	fail_alias() or { return 1 }
+	return 2
+}
+
+const folded = $comptime(recover_alias_error()) // meta-error
+
+fn main() {
+	assert folded == recover_alias_error()
+}

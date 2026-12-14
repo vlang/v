@@ -30,9 +30,9 @@ fn test_btc_alphabet_omits_the_visually_ambiguous_characters() {
 
 fn test_alphabets_map_names_each_builtin_alphabet() {
 	assert alphabets.len == 3
-	assert alphabets['btc'].str() == btc_alphabet.str()
-	assert alphabets['flickr'].str() == flickr_alphabet.str()
-	assert alphabets['ripple'].str() == ripple_alphabet.str()
+	assert alphabets['btc'].encode == btc_alphabet.encode
+	assert alphabets['flickr'].encode == flickr_alphabet.encode
+	assert alphabets['ripple'].encode == ripple_alphabet.encode
 }
 
 fn test_new_alphabet_rejects_a_length_other_than_58() ! {
@@ -56,11 +56,12 @@ fn test_new_alphabet_rejects_repeating_characters() ! {
 }
 
 fn test_each_named_alphabet_round_trips_its_own_output() {
-	for _, a in alphabets {
-		for input in ['', 'hello world', '\x00\x00hello world'] {
-			enc := encode_walpha_bytes(input.bytes(), a)
+	for input in ['', 'hello world', '\x00\x00hello world'] {
+		data := input.bytes()
+		for _, a in alphabets {
+			enc := encode_walpha_bytes(data, a)
 			dec := decode_walpha_bytes(enc, a) or { panic(err) }
-			assert dec == input.bytes(), '${a.str()} round trip of `${input}`'
+			assert dec == data, '${a.str()} round trip of `${input}`'
 		}
 	}
 }
@@ -81,8 +82,9 @@ fn test_encode_bytes_agrees_with_encode_on_strings() {
 
 fn test_decode_bytes_round_trips() {
 	for input in ['', 'hello world', '\x00\x00hello world'] {
-		dec := decode_bytes(encode_bytes(input.bytes())) or { panic(err) }
-		assert dec == input.bytes(), '`${input}`'
+		data := input.bytes()
+		dec := decode_bytes(encode_bytes(data)) or { panic(err) }
+		assert dec == data, '`${input}`'
 	}
 }
 

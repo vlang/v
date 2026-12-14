@@ -26,13 +26,17 @@ require the contracts. Mixed suites wait for the bootstraps of their platforms; 
 jobs never build V. Every bootstrap producer runs `test-cleancode`
 and `test-fmt` before uploading its optimized compiler.
 
-Linux, portability, and the MemorySanitizer compiler suite each run one commit
-at a time and retain up to 100 pending runs. GitHub Actions cancels new arrivals
-if a queue fills. The MemorySanitizer compiler suite runs within the portability
-workflow and has its own queue, so a queued macOS or Windows worker can delay
-portability while Linux and MemorySanitizer continue on later commits. Within
-the portability run, a failed bootstrap group fails the run and the suites that
-depend on that group. Other groups can finish their tests.
+Linux, portability, and the MemorySanitizer compiler suite each keep one active
+run and the latest pending push. A new push replaces an older pending push while
+the active run finishes. The MemorySanitizer compiler suite runs within the
+portability workflow and has its own queue, so a queued macOS or Windows worker
+can delay portability while Linux and MemorySanitizer continue on later commits.
+Within the portability run, a failed bootstrap group fails the run and the suites
+that depend on that group. Other groups can finish their tests.
+
+The MemorySanitizer compiler suite runs one test shard per job across two jobs.
+Each job keeps a single queue of test batches and continues testing if a batch fails.
+All example builds share a third runner.
 
 `ci_master_status.yml` creates a commit check on each master push while the
 suite lanes wait in their queues. Its reporting job runs on `ubuntu-slim`, publishes the
@@ -81,11 +85,15 @@ the full `test-cleancode` and `test-fmt` checks within a 40-minute job limit.
 
 `CI master` gets its Linux compiler from `bootstrap-linux`. The portability lane does not run
 that job; `vprod-linux` builds the compiler there, without the bootstrap tests, for the Linux jobs
-of the tools, sanitizer and other suites. It uses the second bootstrap compiler to build the
-optimized compiler with up to three parallel C workers. The job warms the module cache with the
-optimized compiler and verifies that it can rebuild V.
+of the tools, sanitizer and other suites. Clang compiles the external VC snapshot. The second
+bootstrap compiler builds the optimized compiler with up to three parallel C workers. The job
+warms the module cache with the optimized compiler and verifies that it can rebuild V.
 If the parallel build fails, the producer exports a C project and compiles it after V exits to
 reduce peak memory. If the producer fails, those jobs fail.
+
+The Linux bootstrap producer uses the same three-worker parallel production build and
+`-O2` shared test drivers. Its bootstrap chains, update checks, production self-check and
+formatting checks still run before it publishes the compiler.
 
 Each producer uploads a seven-day artifact named `vprod-<platform>-<full-commit-sha>`.
 It contains `<full-commit-sha>-<platform>` and its `.sha256` checksum. The setup action
@@ -140,16 +148,22 @@ older than that of the Linux compiler. The test jobs wait for their compiler and
 In the sanitizer suites, `build-sanitizer-compilers` builds the instrumented compilers of
 `undefined-clang`, `undefined-gcc`, `address-gcc` and `address-clang` once for all the jobs of
 each, as the artifacts `v-<suite>-linux-x64-<sha>`, and `build-memory-compiler` that of
-MemorySanitizer. The test jobs wait for them and never build V: a job without a compiler that
-matches its checksum fails.
+MemorySanitizer. The jobs that use those compilers wait for their artifacts and verify their
+checksums. The four Clang AddressSanitizer shards without GC use the regular shared compiler
+to instrument the full `test-self vlib` suite. They can start alongside the instrumented
+compiler builds and refresh the APT lists while setting up the compiler and bundled TCC.
 
-Alpine/musl, non-Termux Android, BSD and other CPU architectures build natively. The QEMU
-riscv64 and s390x jobs bootstrap and generate the optimized compiler's C in their container (with
-the compiler that the snapshot builds, `make BOOTSTRAP_STAGES=2`: the build of the compiler with
-itself, which `make` ends with otherwise, takes ten minutes there), then compile that C on the x86
-host with Ubuntu's cross gcc (the same gcc and glibc releases as the container): a native
-`gcc -O2` of it takes 45-70 minutes under emulation. Bootstrap, update, prebuilt-release and
-compiler-under-test checks retain their specific build recipes; ordinary tests use the optimized
+Alpine/musl, non-Termux Android and BSD build natively. The QEMU riscv64 and s390x jobs
+cross-compile the VC snapshot on the x86 host, then execute it in the target container to
+export the bootstrap compiler's C project. The host builds that project with Ubuntu's cross
+GCC; the resulting compiler runs in the target container and exports the optimized compiler's
+C project for the same host compiler. The host and container use matching Ubuntu releases.
+V source processing, compiler version checks and all tests still execute on the target, and
+tests still invoke its native C compiler. This avoids running the bootstrap C compilers under
+QEMU as well as the final optimized C build. `bootstrap_emulated.sh` rejects the wrong target
+architecture or cross compiler, and RISC-V retains its atomic link flags and bundled collector.
+Bootstrap, update, prebuilt-release and compiler-under-test checks retain their specific build
+recipes; ordinary tests use the optimized
 driver. Instrumented compiler builds retain their sanitizer flags and add `-prod`. Compiler
 self-build checks use separate executables or restore the optimized driver afterward. Setup still
 provisions TCC, libgc and bootstrap sources.
@@ -162,13 +176,18 @@ and macOS producers of the compilers build it too, as `<sha>-<platform>-shared-v
 (`build_test_compilers.sh`). The setup action installs both and names them in
 `V3_TEST_UNIT_SHARED_V3`, `V3_TEST_UNIT_SHARED_V3_OWNERSHIP` and `V3_TEST_UNIT_V3_SRC`, so that
 `v test` sessions and the unit job use them instead of building V; each unit shard receives a
-private copy. Windows sessions still build their own. The unit job also builds
-the modules that nearly every unit test compiles, builtin first, once with
+private copy. Windows sessions still build their own. Compiler unit tests use four runner
+groups, each with four workers, for sixteen disjoint shards. The counts are fixed across
+runners, and whole test-binary batches stay together. A failed group does not cancel the
+others. Each job compiles the harness once and runs it directly so its compiler does not remain
+resident during testing. It builds the modules that nearly every unit test compiles, builtin first,
+with
 `test_all.vsh --prepare-unit-cache`; `V3_TEST_UNIT_CACHE` hands that module cache to the shards,
-and every batch starts from a copy of it. With `--claims dir` the shards take the batches from one
-list, those with the most tests that start programs first, instead of a fixed part each; a shard
-fails if another one listed other tests, or if nobody took a batch. Local runs can select another
-optimizing C compiler with `V3_TEST_PROD_COMPILER_CC`.
+and every batch starts from a copy of it. These jobs use static `--shard i/16` selection;
+`--claims` requires a shared filesystem and would ignore that selection. A standalone
+Compiler CI dispatch builds and installs its own shared test drivers before running the shards.
+Local runs can select another optimizing C compiler with `V3_TEST_PROD_COMPILER_CC`.
+The portability producer builds both shared test compilers at Clang `-O2` in V production mode.
 
 Changes to shared compiler setup or the bootstrap workflow select all suites in both lanes, even
 when a suite's normal path filter would skip them. Local setup regression checks are
@@ -177,29 +196,29 @@ artifact cleanup checks are `python3 .github/workflows/cleanup_vprod_test.py`.
 
 ## CI lanes
 
-CI runs only for commits on `master`. Pull requests, merge queues, tags, and pushes
-to other branches do not trigger CI. Existing path filters still select the checks
-needed for each `master` push.
+The main push gate covers `master` and uses path filters to select suites. The
+POSIX capture C int ABI workflow also runs on every `dev` push. Each new `dev`
+push cancels the previous run of that workflow on the branch.
 
-Manual and scheduled workflows keep a job condition requiring
-`github.ref == 'refs/heads/master'`. Select `master` when dispatching a workflow;
-jobs are skipped for any other ref. Workflow completion triggers must also filter
-their upstream runs to `master`. Reusable workflow triggers are disabled so callers
-cannot start these checks from a pull request or another branch.
+The main CI lanes use `github.ref == 'refs/heads/master'` for manual and scheduled
+jobs and filter workflow completion triggers to `master`. The POSIX capture workflow
+supports direct dispatch from `dev` and path-filtered pull request runs.
 
 Use these lanes when adding, moving, or splitting checks:
 
 | Lane | Trigger | Blocking? | Purpose |
 | --- | --- | --- | --- |
-| Master push | push to `master` | monitoring | Compiler, formatting, docs, and portability coverage. |
-| Specialized | relevant paths on `master` | monitoring | Domain checks such as db, graphics, wasm, or VPM. |
+| Master push | push to `master` | monitoring | Compiler, formatting, docs, and portability. |
+| Dev push | push to `dev` | monitoring | Linux and s390x capture, bootstrap, and compiler tests. |
+| Specialized | relevant paths on `master` | monitoring | Domain checks for db, graphics, wasm, or VPM. |
 | Scheduled | cron on `master` | no | Periodic portability, ecosystem, and performance sweeps. |
 | Manual | dispatch from `master` | no | Focused reruns, release publishing, and recovery. |
 
 When classifying a workflow:
 
-- Add only `master` to push branch filters; do not add pull request or merge queue triggers.
-- Guard every job in manual or scheduled workflows with the `master` ref condition,
+- Route `master` pushes through the main gate. Standalone push workflows list literal
+  non-`master` branches.
+- Guard manual or scheduled jobs in the main CI lanes with the `master` ref condition,
   including jobs using `always()`.
 - Prefer `paths` for workflows that only validate a subsystem, and include the workflow
   file itself in the path list so CI changes are self-tested.
@@ -317,15 +336,22 @@ Workflows for FreeBSD, OpenBSD, Termux, `riscv64`, `s390x`, and similar lanes of
 depend on hosted runner behavior plus containers, VMs, or emulation layers. Treat their
 runner image as part of the tested environment.
 
-FreeBSD CI example builds run two at a time, as on OpenBSD. They had one worker while two builds
+FreeBSD CI example builds run two at a time. They had one worker while two builds
 could exhaust the memory of the 8 GiB VM; two of the largest examples, with their C compilers and
 the CI script's compiler processes, now need under 4 GiB.
+
+OpenBSD keeps one test worker. Its Clang VM has 12 GiB of memory and an 8 GiB process data
+limit; the smaller guest exhausted swap during example and compiler builds. Both OpenBSD
+lanes compile their task script once and execute it directly, including its child tasks,
+so the V compilers that launch scripts do not retain their arenas during the workloads.
+All tasks still run after a failure, and the final status lists every failed task.
 
 Portable compiler snapshots keep signal masks in aligned opaque storage, so the
 OpenBSD bootstrap does not need the native SDK's `sigset_t` typedef.
 
-When changing these workflows, prefer small PRs and keep `workflow_dispatch` available
-with the `master` job condition so maintainers can rerun the lane directly.
+When changing these workflows, keep `workflow_dispatch` available so maintainers can rerun
+the lane directly. OpenBSD, s390x, RISC-V, Compiler CI and the Linux/macOS/Windows bootstrap
+jobs also allow explicit dispatches on feature branches for validation before merging.
 
 ### Updating runner images
 
@@ -409,10 +435,10 @@ When migrating a workflow, keep the job's explicit install step until CI proves 
 profile is sufficient. The cache action speeds up installs; it should not hide which
 packages the workflow actually needs.
 
-The action refreshes the apt package lists before the cache lookup. On a miss, the
-underlying cache action installs from whatever lists the runner has, and with a stale
-image it saved entries without packages; every later job then restored nothing and
-installed the whole profile from apt. If that ever recurs, bump `version` in the action.
+The action refreshes the APT package lists and keys the cache on the archive names
+and hashes APT selects. It verifies the restored `.deb` files against those lists,
+then installs the profile with APT on every run. APT fetches any missing archives and
+runs package configuration on the current runner.
 
 ## MemorySanitizer dependencies
 
@@ -428,14 +454,17 @@ MemorySanitizer refreshes its APT package lists with the shared mirror fallback 
 package descriptions and the hosted runner's dedicated Microsoft product feed. Its dependencies
 come from Ubuntu. The shards start the refresh after checkout, alongside compiler setup. Package
 resolution waits for the refresh to finish. The archive and security DNS checks run in parallel.
-If a regional mirror fails to download an index due to a transport error, the retry puts that
-mirror last when an alternate is available. The first regional refresh uses a 15-second idle
-timeout for HTTP and HTTPS and leaves retries to the refresh helper. Canonical archive transport
-failures use the signed fallback mirror.
+If a regional mirror reports an index connection failure or an HTTP error for a missing index,
+timeout, rate limit, or unavailable server, the refresh retries with that mirror last when an
+alternate is available. The first regional refresh uses a 15-second idle timeout for HTTP and
+HTTPS and leaves retries to the refresh helper. The same errors from the canonical Ubuntu
+archives trigger the signed fallback mirror.
 The mirror check samples up to 512 KiB of a package index, including when a mirror ignores the
-range request. A regional mirror that already comes last needs no speed check.
-The APT, instrumented library, source archive and native object caches allow one minute per
-download segment before falling back to the normal download or rebuild.
+range request. Each probe allows three seconds to connect and stops after three seconds below one
+byte per second. An active probe gets up to eight seconds. A regional mirror that already comes
+last needs no speed check.
+MemorySanitizer cache restores have a one-minute step timeout covering lookup, download, and
+extraction. The job can download or rebuild any missing inputs.
 MemorySanitizer caches downloads by architecture, the requested packages, and the SHA-256 hashes
 from the APT lists. When the plan changes, the cache prefers an earlier plan with the same
 requested packages before trying other plans for the Ubuntu release and architecture. The job
@@ -449,15 +478,22 @@ resume partial files from interrupted prefetches and verifies the complete archi
 When the regional mirror is preferred and an alternate is available, APT gets one minute for the
 first index refresh and one minute total for parallel and serial package prefetch. The serial
 prefetch leaves retries to the normal install.
-When an alternate is configured, the job moves the regional mirror last if two workers stall,
-prefetch ends with a stalled worker and zero completed archives, or the only remaining archive
-reports a connection failure. A failed serial prefetch or an expired regional budget also triggers
+When an alternate is configured, the job moves the regional mirror last if two workers hit a
+deadline or report a mirror error, if one does and no archive completes, or if the last archive
+reports a mirror error. Mirror errors include connection failures and HTTP errors for missing
+archives, timeouts, rate limits, and unavailable mirrors. If one regional download remains,
+the job checks its average transfer rate after 12 seconds and every three seconds after that.
+It can switch mirrors when the rate is below 128 KiB/s and more than 10 seconds of download
+remains at that rate. A failed serial prefetch or an expired regional budget also triggers
 this fallback.
-The final install gives idle HTTP and HTTPS connections 15 seconds before APT retries or tries
-another mirror. Active connections can keep downloading.
-After APT installs the packages, the shards upload the package cache alongside test setup or
-execution. The instrumented library cache also uploads during testing. Each upload has a
-two-minute timeout.
+Serial prefetch and final installation give idle HTTP and HTTPS connections 15 seconds before APT
+retries or tries another mirror. Active connections can keep downloading.
+The compiler and example shards skip the post-install `needrestart` service scan. Their tests
+launch fresh processes after APT installs the packages.
+After APT installs the packages, compiler shard 0 and example shard 0 upload their respective
+shared package caches. Library shards save their own package plans because Valgrind selection
+can vary by shard. All shards can restore APT caches. Package and instrumented library uploads
+run alongside test setup or execution and have a two-minute timeout.
 The package plan skips APT recommendations such as GDB and documentation. Clang's MSan runtime
 is requested explicitly, and Valgrind still depends on the libc debug symbols. The library-test
 shards also install the native library build tools.
@@ -465,53 +501,67 @@ shards also install the native library build tools.
 The MemorySanitizer compiler suite in CI master portability selects paths using its last successful
 ancestor, even while the rest of that portability run is pending. The path check runs on
 `ubuntu-slim` and lists candidate compiler artifacts during checkout. If that lookup is unavailable,
-the selector queries GitHub again. It checks the run metadata and all six shard results in
-parallel. The selector checks out 128 commits and fetches up to 1,001 if a passing candidate
-or its comparison needs older history. It runs the suite when no tested range can be verified
-or the range exceeds 1,000 commits.
+the selector queries GitHub again. It checks the run metadata and the required job results in
+parallel. If the newest candidate fails validation, it checks up to three older runs at a time
+and considers the results in their original order. The selector stops retrying or fetching job
+pages when either the metadata or the job results rule out a candidate. If GitHub reports that a
+candidate's run or jobs cannot be found, the selector continues to older candidates. Once it
+verifies a baseline, older lookups stop as well.
+API requests have a five-second connection and read timeout. The selector checks out 128 commits
+and fetches up to 1,001 if a passing candidate or its comparison needs older history. It runs the
+suite when no tested range can be verified within 45 seconds or the range exceeds 1,000 commits.
 Path selection reads Git trees without fetching file contents for rename detection. A move
 reports both the old and new paths.
-The producer looks up the VC and TCC revisions while checking out V. It restores the bootstrap
-cache while fetching and probing TCC. It uses the cached compiler only if the selected TCC
-matches the looked-up revision. The cache key also includes the V source, VC revision, build
-options, and installed toolchain. On a cache miss, the producer starts fetching `vc/v.c` before
-waiting for TCC. It also fetches the snapshot after a restored compiler fails validation. The
-checkout starts with a shallow partial clone and falls back to a full shallow checkout and then
-the normal checkout if needed.
+The producer prepares a shallow partial VC checkout and looks up the VC revision in parallel
+while checking out V. It keeps the Git metadata for a later cache miss when the partial checkout
+succeeds and uses the direct lookup as a fallback.
+The Clang bootstrap cache key covers the source available in the sparse checkout, the VC revision,
+the build options, and the installed toolchain. Edits to excluded tests can reuse the build.
+The producer verifies the cached binary before use and saves a new entry only when the fetched VC
+matches the cache key. On a cache miss or failed validation it fetches `vc/v.c` and bootstraps V
+with Clang.
+The snapshot checkout reuses the prepared Git metadata when available. It tries the raw endpoint
+for the Linux snapshot first and verifies the downloaded file against the Git blob ID. The verified
+file stays in the worktree for the bootstrap build. The raw download and the single-file Git
+fallback each have a 30-second deadline. The raw download gives way to Git after 15 seconds
+below 16 KiB/s. The full shallow checkout and normal checkout are available if neither
+single-file transfer succeeds.
+Retrying the metadata checkout has a 10-second deadline. The full shallow checkout and the
+normal checkout each have a 60-second deadline and install their results only after success.
 Git aborts a VC transfer that stays below one byte per second for 15 seconds. Clang builds the C
 snapshot, and the second bootstrap compiler builds V with MemorySanitizer.
-The bootstrap skips the separate TCC report because the bundle has already passed the host probe.
-The producer verifies the cached binary before use and saves a new entry only when the fetched VC
-and selected TCC match the looked-up revisions. It builds the instrumented compiler from the
-current checkout.
+The TCC download and compatibility probe run alongside the bootstrap and instrumented compiler
+build. The producer waits for TCC before packaging the bundle for the tests.
 Standalone Sanitized CI uses the same bootstrap. The other Linux sanitizers and VC validation start
 when the shared Linux compiler is ready. The Windows sanitizer checks wait for VC validation and
 their compiler.
 The producer uses four Clang workers to compile V at `-O2` with V's production mode enabled.
-LLD 18 links the instrumented compiler. The producer publishes it with bundled TCC and a checksum
-for four compiler test shards and two example build shards.
+It includes the AMD64 backend so the freestanding probes can use the instrumented compiler
+directly. LLD 18 links the compiler. The producer publishes it with bundled TCC and a
+checksum for two compiler test shards and one example build job.
 After the instrumented compiler builds, the optional bootstrap cache upload runs alongside
 artifact staging and publication, with a one-minute limit.
 The producer streams the compiler and TCC into one Zstandard archive using four compression
 workers and a 16 MiB window for long-distance matches. The shards download it into the runner's
-temporary directory while checking out the source. After the download completes, they verify its
-checksum and stream the archive into the checkout while APT refreshes its indexes.
-They prepare `vtest-self` or `vbuild-examples` while APT resolves and downloads dependencies.
-APT waits for tool preparation before installing packages. The test commands then select their
-files with the installed dependencies available.
-The compiler test shards use three workers each and the example shards use four.
-The example shards alternate ordinary targets from the normal build list. The first shard builds
-the hot-reload examples in both the ordinary and live passes, so the second shard takes one extra
-ordinary build for each hot-reload example.
-Each example shard prefers its own native C object cache and can fall back to the other shard's
-cache for the same toolchain. V checks the current inputs before using a restored object and
-keeps dependency manifests on the current runner. Optional native object uploads after library
-tests and example builds have a two-minute timeout.
+temporary directory while checking out the source. APT refreshes its indexes and resolves
+dependencies while the download finishes. The shards verify and unpack the archive alongside
+the APT cache restore, then start preparing `vtest-self` or `vbuild-examples`. Package prefetch
+starts once the compiler is installed and the cache restore finishes. APT waits for tool
+preparation before installing packages. The test commands then select their files with the
+installed dependencies available.
+The compiler test shards use three workers each. The examples job uses four workers and
+one queue for the ordinary builds, followed by the live hot-reload builds. If an ordinary
+build fails, the job finishes the ordinary queue, then checks the hot-reload examples separately
+and returns the original failure. The examples job restores native C objects from earlier runs
+for the same toolchain. Library and example jobs discard incomplete native object
+restores and compile the objects they need. V checks the current inputs before using a restored
+object and keeps dependency manifests on the current runner. Optional native object uploads
+after library tests and example builds have a two-minute timeout.
 The compiler test shards install the SQLite CLI for ORM tests. Both sets of shards install the
 OpenGL and X11 development packages. The example shards also install FreeType, ALSA and the
 PostgreSQL client headers. The broader sanitizer suites also install the PostgreSQL server.
 
-The `memory-clang` self tests split the full `vlib` suite across four runners, with three workers
+The `memory-clang` self tests split the full `vlib` suite across five runners, with three workers
 per runner. The shards add the checkout to the runner's PATH, report Clang directly, and can
 start while the instrumented compilers are building. With a shared compiler, they prepare bundled
 TCC and skip the bootstrap sources and plain module warmup. The portability shards download the
@@ -531,15 +581,20 @@ The shards reuse cached libpq, SQLite and FreeType builds when the architecture,
 Clang version, library package fingerprint and absolute install paths match. The native test
 object cache also includes Valgrind and its detached glibc debug symbols. Both caches include
 the glibc runtime and development package versions.
-The job checks each cached library's build recipe and instrumentation. GNU Make rebuilds missing
-or changed libraries with one shared four-worker limit. A libpq-only rebuild tries a cache for its
-pinned archive before the grouped source cache. SQLite and FreeType restore their individual source
-caches in parallel when their archives are missing from the grouped restore or fail checksum
-verification. Builders verify the pinned checksums before unpacking. After the libraries build,
-optional source cache uploads run alongside the tests with a two-minute timeout.
-On a source cache miss, a transfer ends its attempt if it stays below one byte per second for
-15 seconds. Interrupted downloads resume when the server supports it. The full archive must match
-the pinned checksum, and all attempts share a three-minute deadline.
+The job discards partial files left by an unsuccessful cache restore and checks each restored
+library's build recipe and instrumentation. GNU Make rebuilds missing or changed libraries with
+one shared four-worker limit. A libpq-only rebuild tries the grouped source cache after a clean
+miss on its individual cache. If that first restore fails or times out, the builder downloads
+the pinned archive directly. SQLite and FreeType restore their individual source caches in parallel
+when their archives are missing from the grouped restore or fail checksum verification.
+Builders verify the pinned checksums before unpacking. Library shard 0 saves the source caches
+it uses for a rebuild, with a two-minute upload timeout alongside its tests. Every shard can
+restore these caches or download the pinned sources directly.
+On a source cache miss, FreeType's first Savannah attempt stops if the rate stays below
+16 KiB/s for 15 seconds. It then tries the project's SourceForge mirror. Other attempts stop
+after 15 seconds below one byte per second. Interrupted downloads resume when the server
+supports it. The full archive must match the pinned checksum, and all attempts share a
+three-minute deadline.
 Clang emits source line tables for sanitizer stack traces. The SQLite and FreeType builds disable
 optimization passes. The libpq build limits inlining and keeps PostgreSQL's per-target flags,
 including ARM CRC support. It prefers the runner's LLD 18 for configure probes and the shared
