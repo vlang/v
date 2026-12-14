@@ -2,12 +2,12 @@ module quic
 
 import time
 
-const ld_ack_packet_0 = ld_test_ack(0, 0, 0)
-const ld_ack_packet_1 = ld_test_ack(1, 1, 1)
-const ld_ack_packet_4 = ld_test_ack(4, 4, 4)
-const ld_ack_packet_5 = ld_test_ack(5, 5, 5)
-const ld_ack_packets_0_to_1 = ld_test_ack(0, 1, 1)
-const ld_ack_packets_0_to_2 = ld_test_ack(0, 2, 2)
+const ld_ack_packet_0 = ld_test_ack(0, 0)
+const ld_ack_packet_1 = ld_test_ack(1, 1)
+const ld_ack_packet_4 = ld_test_ack(4, 4)
+const ld_ack_packet_5 = ld_test_ack(5, 5)
+const ld_ack_packets_0_to_1 = ld_test_ack(0, 1)
+const ld_ack_packets_0_to_2 = ld_test_ack(0, 2)
 
 fn test_on_packet_sent_records_time_of_last_ack_eliciting_packet() {
 	mut ld := new_quic_loss_detection_timer()
@@ -19,26 +19,19 @@ fn test_on_packet_sent_records_time_of_last_ack_eliciting_packet() {
 	assert ld.initial.sent_packets.len == 2
 }
 
-// test_on_ack_received_tolerates_astronomically_large_ack_range is a
-// regression test for a real DoS: an ACK frame's largest_acknowledged and
-// first_ack_range are independent varints (RFC 9000 §19.3), so a tiny,
-// well-formed frame can legally claim a range spanning up to 2^62-1 packet
-// numbers with no relationship to the wire size. on_ack_received must
-// iterate its OWN bounded sent_packets, never the range's raw span, or a
-// peer can hang this call with a handful of bytes.
+// A single ACK range can cover every packet number from 0 through 2^62-1.
+// Loss detection must iterate the sent packets, regardless of the range width.
 fn test_on_ack_received_tolerates_astronomically_large_ack_range() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.application_data, 5, 1200, true, true, 1000)
 	ld.on_packet_sent(.application_data, 9, 1200, true, true, 1000)
 
-	ack := AckFrame{
-		largest_acknowledged: u64(1) << 62
-		ack_delay:            0
-		ranges:               [AckRange{
-			smallest: 0
-			largest:  u64(1) << 62
-		}]
-	}
+	expected := ld_test_ack(0, max_packet_number)
+	encoded := encode_ack_frame(expected.ranges, 0, none)!
+	frame, consumed := parse_frame(encoded)!
+	assert consumed == encoded.len
+	ack := frame as AckFrame
+	assert ack == expected
 	result := ld.on_ack_received(.application_data, ack, default_ack_delay_exponent, 25 * time.millisecond, false, none, 2000)
 
 	// Both actually-sent packets fall inside the huge range and are
@@ -357,14 +350,7 @@ fn test_on_ack_received_persistent_congestion_includes_max_ack_delay_for_initial
 		is_ack_eliciting: false
 		in_flight:        false
 	}
-	ack := AckFrame{
-		largest_acknowledged: 10
-		ack_delay:            0
-		ranges:               [AckRange{
-			smallest: 10
-			largest:  10
-		}]
-	}
+	ack := ld_test_ack(10, 10)
 	result := ld.on_ack_received(.initial, ack, default_ack_delay_exponent, max_ack_delay, false, none, 4_000_000_000)
 	// pn3, pn4 both satisfy the packet threshold (largest_acked=10 >=
 	// pn+3), so both are lost regardless of `now`.
@@ -540,11 +526,9 @@ fn test_acks_a_sent_packet_needs_the_ack_to_cover_a_sent_packet() {
 	assert ld.acks_a_sent_packet(.handshake, ld_ack_packet_0)
 }
 
-// ld_test_ack acknowledges packets `smallest` to `largest`, and names
-// `largest_acknowledged` as the frame's Largest Acknowledged.
-fn ld_test_ack(smallest u64, largest u64, largest_acknowledged u64) AckFrame {
+fn ld_test_ack(smallest u64, largest u64) AckFrame {
 	return AckFrame{
-		largest_acknowledged: largest_acknowledged
+		largest_acknowledged: largest
 		ranges:               [AckRange{
 			smallest: smallest
 			largest:  largest
@@ -559,7 +543,7 @@ fn test_ack_of_nothing_new_changes_no_timer_state() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.initial, 0, 1200, true, true, 1000)
 	ld.pto_count = 2
-	result := ld.on_ack_received(.initial, ld_test_ack(7, 7, 7), default_ack_delay_exponent,
+	result := ld.on_ack_received(.initial, ld_test_ack(7, 7), default_ack_delay_exponent,
 		time.Duration(0), false, none, 5000)
 	assert result.newly_acked.len == 0
 	assert ld.timer_set_at == 1000, 'an ACK of nothing moved the timer start to ${ld.timer_set_at}'
@@ -574,7 +558,7 @@ fn test_largest_acked_packet_never_goes_down() {
 	ld.on_packet_sent(.application_data, 5, 1200, true, true, 1000)
 	ld.on_ack_received(.application_data, ld_ack_packet_5, default_ack_delay_exponent,
 		time.Duration(0), true, none, 2000)
-	ld.on_ack_received(.application_data, ld_test_ack(3, 3, 3), default_ack_delay_exponent,
+	ld.on_ack_received(.application_data, ld_test_ack(3, 3), default_ack_delay_exponent,
 		time.Duration(0), true, none, 2100)
 	assert ld.application_data.largest_acked_packet or { 0 } == 5
 }
