@@ -17,8 +17,7 @@ fn make_long_header_packet() []u8 {
 
 fn test_protect_header_then_unprotect_header_round_trips_long_header_all_pn_lengths() {
 	hp_key := rand.bytes(16)!
-	header := [u8(0xde), 0xad, 0xbe, 0xef]! // stand-in for the version/dcid/scid/length bytes
-	header_bytes := header[..]
+	header_bytes := [u8(0xde), 0xad, 0xbe, 0xef] // stand-in for the version/dcid/scid/length bytes
 	payload := []u8{len: 32, init: 0x42}
 	mut packet := []u8{cap: 1 + header_bytes.len + 4 + payload.len}
 	for pn_length in 1 .. 5 {

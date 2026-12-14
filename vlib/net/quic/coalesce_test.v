@@ -205,8 +205,8 @@ fn test_split_coalesced_datagram_rejects_retry_after_another_packet() {
 	}
 	mut retry_buf := encode_long_header(retry_h, 0, 0)!
 	retry_buf << 'sometoken'.bytes()
-	tag := [retry_integrity_tag_len]u8{} // fake integrity tag, irrelevant to this check
-	retry_buf << tag[..]
+	tag := []u8{len: retry_integrity_tag_len} // fake integrity tag, irrelevant to this check
+	retry_buf << tag
 	buf := initial_with_tail(retry_buf)
 
 	split_coalesced_datagram(buf) or {
@@ -254,6 +254,6 @@ fn test_pad_initial_payload_pads_to_minimum() {
 	assert padded[50] == 0
 
 	// Already at/above the minimum once header+tag are accounted for: no-op.
-	already_long := [min_initial_datagram_size]u8{init: 0x01}
-	assert pad_initial_payload(already_long[..], 20, 16).len == already_long.len
+	already_long := []u8{len: min_initial_datagram_size, init: 0x01}
+	assert pad_initial_payload(already_long, 20, 16).len == already_long.len
 }

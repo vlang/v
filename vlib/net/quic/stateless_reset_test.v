@@ -4,8 +4,7 @@ const reset_test_token = []u8{len: 16, init: 0x42}
 
 fn test_record_token_rejects_wrong_length() {
 	mut t := new_stateless_reset_tracker()
-	input := [u8(1), 2, 3]!
-	short := input[..]
+	short := [u8(1), 2, 3]
 	t.record_token(short, short) or {
 		assert err.msg().contains('16 bytes')
 		return

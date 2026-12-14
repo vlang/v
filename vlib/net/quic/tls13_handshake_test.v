@@ -397,8 +397,8 @@ fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters()
 	}
 	server_initial_scid := []u8{len: 4, init: 3}
 	// The ALPN list contains one two-byte protocol name, h3.
-	alpn_data := [u8(0), 3, 2, u8(`h`), u8(`3`)]!
-	alpn_ext := encode_extension(ext_alpn, alpn_data[..])!
+	alpn_data := [u8(0), 3, 2, u8(`h`), u8(`3`)]
+	alpn_ext := encode_extension(ext_alpn, alpn_data)!
 	mut body := []u8{cap: 2 + alpn_ext.len}
 	body << u8(alpn_ext.len >> 8)
 	body << u8(alpn_ext.len)
