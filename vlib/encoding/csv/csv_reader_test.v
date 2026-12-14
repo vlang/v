@@ -491,12 +491,17 @@ fn create_csv(file_path string, size int) !i64 {
 	for i in 0 .. size {
 		random_int := rand.int()
 		float_text := (f32(rand.u32()) / 1000.0).str()
-		line := '${random_int}, ${i}, 3, "txt1${i}", "txt2${i}", ${float_text}'
-		// Interpolation copies the float text into the row.
+		b.write_decimal(random_int)
+		b.write_string(', ')
+		b.write_u_decimal(u64(i))
+		b.write_string(', 3, "txt1')
+		b.write_u_decimal(u64(i))
+		b.write_string('", "txt2')
+		b.write_u_decimal(u64(i))
+		b.write_string('", ')
+		b.writeln(float_text)
+		// The builder has copied the float text.
 		unsafe { float_text.free() }
-		b.writeln(line)
-		// The builder has copied this row into its buffer.
-		unsafe { line.free() }
 	}
 	// The synchronous write borrows the builder's bytes.
 	unsafe { f.write_full_buffer(b.data, uint(b.len))! }
