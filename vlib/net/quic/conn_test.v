@@ -2059,7 +2059,7 @@ fn test_retire_prior_to_at_cid_limit_and_on_repeated_sequence() {
 
 // RFC 9000 §19.15: NEW_CONNECTION_ID while sending with a zero-length DCID is
 // PROTOCOL_VIOLATION.
-fn check_new_connection_id_with_zero_length_dcid_is_protocol_violation(mut c QuicConn) {
+fn check_new_connection_id_with_zero_length_dcid_is_protocol_violation(mut c QuicConn) ! {
 	c.dcid = []u8{}
 	mut result := PollResult{}
 	c.dispatch_one_rtt_frame(NewConnectionIdFrame{
@@ -2072,6 +2072,7 @@ fn check_new_connection_id_with_zero_length_dcid_is_protocol_violation(mut c Qui
 		assert !c.peer_cids_seeded
 		assert c.peer_cids.len == 0
 		assert c.pending_retire_cids.len == 0
+		check_closing_deadline_after_protocol_violation(mut c, err.msg())!
 		return
 	}
 	assert false, 'expected PROTOCOL_VIOLATION'
@@ -4100,11 +4101,7 @@ fn test_draining_ignores_probes_and_uses_earliest_deadline() {
 	assert result.outgoing.len == 0
 }
 
-fn test_closing_deadline_across_connection_states() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
+fn check_closing_deadline_after_protocol_violation(mut c QuicConn, reason string) ! {
 	original := c.compute_next_timeout() or { panic('missing Initial timeout') }
 	assert original > 1000
 	// Inject a stale deadline to check that handshaking ignores it.
@@ -4116,7 +4113,8 @@ fn test_closing_deadline_across_connection_states() {
 
 	// Entering closing replaces the stale deadline (RFC 9000 §10.2).
 	mut r := PollResult{}
-	c.close_with_error(quic_error_protocol_violation, 'test', false, u64(1000), mut r)
+	c.close_with_error(quic_error_protocol_violation, reason, false, u64(1000), mut r)
+	check_close_event(r, quic_error_protocol_violation, reason)!
 	assert c.state == .closing
 	deadline := c.closing_deadline or {
 		assert false, 'closing set no closing deadline'
@@ -4195,7 +4193,7 @@ fn test_client_one_rtt_control_frames_before_finished() {
 	check_path_challenges_beyond_the_cap_are_dropped(mut c)!
 	check_handshake_done_before_own_finished_does_not_confirm(mut c)!
 	// Run the protocol violation last because it replaces the destination ID.
-	check_new_connection_id_with_zero_length_dcid_is_protocol_violation(mut c)
+	check_new_connection_id_with_zero_length_dcid_is_protocol_violation(mut c)!
 }
 
 // HANDSHAKE_DONE confirms the handshake only together with the rest of RFC
