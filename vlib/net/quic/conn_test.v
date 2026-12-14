@@ -989,29 +989,10 @@ fn single_close_frame(frames []QuicFrame) !ConnectionCloseFrame {
 	return close_frame or { return error('missing CONNECTION_CLOSE') }
 }
 
-// test_handle_ack_frame_uses_peer_advertised_ack_delay_exponent covers RFC
-// 9002's on_ack_received contract (its own doc comment: "ack_delay_exponent
-// is the PEER's own ack_delay_exponent transport parameter") -- conn.v's
-// handle_ack_frame passed the bare frame.v default_ack_delay_exponent
-// constant (3) instead of c.handshake.peer_transport_parameters.
-// ack_delay_exponent, so any peer advertising a non-default value (legal up
-// to 20 per RFC 9000 §18.2) had every one of its ACK Delay fields
-// misinterpreted, corrupting the smoothed_rtt/rttvar the PTO timer is built
-// from. Verified by comparing the actual post-second-sample smoothed_rtt
-// against the value the CORRECT exponent (12, set on this test's own peer
-// transport parameters) predicts -- a wrong exponent (the buggy default, 3)
-// predicts a measurably different value (raw wire ack_delay=5 scales to
-// ~20.48ms under exponent 12 vs ~0.04ms under exponent 3, a >2ms difference
-// in the resulting smoothed_rtt, easily distinguishable from floating-point-
-// style rounding noise).
-fn test_handle_ack_frame_uses_peer_advertised_ack_delay_exponent() {
-	mut peer_params := generous_transport_params()
-	peer_params.ack_delay_exponent = 12
-	mut c, _, now := drive_to_established(generous_transport_params(), peer_params)!
-	defer {
-		c.handshake.free()
-	}
-
+// RFC 9000 §18.2 requires decoding ACK Delay with the peer's exponent.
+// A wire value of 5 means 20.48 ms with exponent 12 and 0.04 ms with
+// the default exponent of 3, yielding distinct smoothed RTTs.
+fn check_peer_ack_delay_exponent(mut c QuicConn, now u64) {
 	// First RTT sample -- seeds has_sample; RttEstimator.update's
 	// first-sample path ignores ack_delay entirely regardless of exponent,
 	// so this step is identical either way.
@@ -1189,10 +1170,11 @@ fn check_peer_close(mut c QuicConn, now u64, deadline u64, reason string) ! {
 
 // Regression for PR #28083. The wire timeout is in milliseconds, while
 // packet timestamps and absolute deadlines are in nanoseconds.
-fn test_idle_timeout_mechanism_fires_after_configured_window() {
+fn test_peer_ack_delay_exponent_and_idle_timeout() {
 	mut own_params := generous_transport_params()
 	own_params.max_idle_timeout = 5000 // milliseconds, per RFC 9000 §18.2's wire format
 	mut peer_params := generous_transport_params()
+	peer_params.ack_delay_exponent = 12
 	peer_params.max_idle_timeout = 5000
 	mut c, _, mut now := drive_to_established(own_params, peer_params)!
 	defer {
@@ -1202,6 +1184,10 @@ fn test_idle_timeout_mechanism_fires_after_configured_window() {
 	window := u64(5_000_000_000)
 	original := c.idle_timeout_deadline() or { panic('missing initial idle deadline') }
 	assert original == c.idle_timeout.last_reset? + window
+
+	// Updating the RTT estimate alone must leave the idle deadline intact.
+	check_peer_ack_delay_exponent(mut c, now)
+	assert c.idle_timeout_deadline()? == original
 
 	// Process the packet directly so an ACK sent by poll() cannot mask
 	// a missing receive-side timer reset (RFC 9000 §10.1).
