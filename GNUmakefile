@@ -274,6 +274,14 @@ else
 BOOTSTRAP_STAGES ?= 3
 endif
 
+# Let the Windows linker and compiler place any external manifest beside the final executable.
+BOOTSTRAP_OUTPUT := v2$(EXE_EXT)
+ifdef WIN32
+ifeq ($(BOOTSTRAP_STAGES),2)
+BOOTSTRAP_OUTPUT := $(VEXE)$(EXE_EXT)
+endif
+endif
+
 all: latest_vc latest_tcc latest_legacy
 ifdef WIN32
 	powershell -NoProfile -ExecutionPolicy Bypass -File "$(VROOT)/cmd/tools/vc_compat_uint.ps1" -Source "$(VC)/$(VCFILE)" -Destination "$(VC)/v_win_compat.c"
@@ -292,9 +300,11 @@ ifdef NETBSD
 	paxctl +m v1$(EXE_EXT)
 endif
 endif
-	./v1$(EXE_EXT) -no-parallel -o v2$(EXE_EXT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VC_VFLAGS) cmd/v
+	./v1$(EXE_EXT) -no-parallel -o $(BOOTSTRAP_OUTPUT) $(BOOTSTRAP_GC_VFLAG) $(VFLAGS) $(BOOTSTRAP_VC_VFLAGS) cmd/v
 ifeq ($(BOOTSTRAP_STAGES),2)
+ifndef WIN32
 	mv v2$(EXE_EXT) $(VEXE)$(EXE_EXT)
+endif
 else
 ifdef NETBSD
 	paxctl +m v2$(EXE_EXT)
