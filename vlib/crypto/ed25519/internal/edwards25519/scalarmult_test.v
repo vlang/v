@@ -162,22 +162,24 @@ fn test_basepoint_naf_table_generation() {
 	assert table == bnt
 }
 
-fn test_vartime_double_scalar_base_mult() {
-	mut x := generate_scalar(100) or { panic(err) }
-	mut y := generate_scalar(100) or { panic(err) }
+fn test_vartime_double_scalar_base_mult() ! {
+	mut x := generate_scalar(100)!
+	mut y := generate_scalar(100)!
 	b := new_generator_point()
+	// Compute yB once without building the fixed-base lookup table.
+	mut yb := Point{}
+	yb.scalar_mult(mut y, b)
 
-	mut p := Point{}
-	mut q1 := Point{}
-	mut q2 := Point{}
-	mut check := Point{}
+	// Distinct points also catch swapping the coefficients in xA + yB.
+	for a in [b, dalek_scalar_basepoint()] {
+		mut p := Point{}
+		p.vartime_double_scalar_base_mult(x, a, y)
 
-	p.vartime_double_scalar_base_mult(x, b, y)
-
-	q1.scalar_base_mult(mut x)
-	q2.scalar_base_mult(mut y)
-	check.add(q1, q2)
-
-	assert check_on_curve(p, check, q1, q2) == true
-	assert p.equal(check) == 1
+		mut xa := Point{}
+		xa.scalar_mult(mut x, a)
+		mut expected := Point{}
+		expected.add(xa, yb)
+		assert check_on_curve(p, expected, xa, yb)
+		assert p.equal(expected) == 1
+	}
 }
