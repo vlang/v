@@ -93,21 +93,10 @@ fn conn_test_extract_client_hello_key_exchange(client_hello_framed []u8) ![]u8 {
 }
 
 fn conn_test_build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u8 {
-	mut body := []u8{}
-	body << u8(0x03)
-	body << u8(0x03)
-	body << server_random
-	body << u8(0) // legacy_session_id_echo length = 0
-	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
-	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
-	body << u8(0) // legacy_compression_method
-
-	mut sv_data := []u8{}
-	sv_data << u8(tls_version_1_3 >> 8)
-	sv_data << u8(tls_version_1_3)
+	sv_data := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]
 	sv_ext := encode_extension(ext_supported_versions, sv_data)!
 
-	mut ks_entry := []u8{}
+	mut ks_entry := []u8{cap: 4 + key_exchange.len}
 	ks_entry << u8(named_group_secp256r1 >> 8)
 	ks_entry << u8(named_group_secp256r1)
 	ks_entry << u8(key_exchange.len >> 8)
@@ -115,13 +104,19 @@ fn conn_test_build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u
 	ks_entry << key_exchange
 	ks_ext := encode_extension(ext_key_share, ks_entry)!
 
-	mut extensions := []u8{}
-	extensions << sv_ext
-	extensions << ks_ext
-	body << u8(extensions.len >> 8)
-	body << u8(extensions.len)
-	body << extensions
-
+	extensions_len := sv_ext.len + ks_ext.len
+	mut body := []u8{cap: 2 + server_random.len + 4 + 2 + extensions_len}
+	body << u8(0x03)
+	body << u8(0x03)
+	body << server_random
+	body << u8(0) // legacy_session_id_echo length = 0
+	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
+	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
+	body << u8(0) // legacy_compression_method
+	body << u8(extensions_len >> 8)
+	body << u8(extensions_len)
+	body << sv_ext
+	body << ks_ext
 	return encode_handshake_message(.server_hello, body)!
 }
 
@@ -130,40 +125,38 @@ fn conn_test_build_fake_encrypted_extensions(server_transport_params QuicTranspo
 	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
 
 	name_bytes := 'h3'.bytes()
-	mut alpn_list := []u8{}
+	mut alpn_list := []u8{cap: 1 + name_bytes.len}
 	alpn_list << u8(name_bytes.len)
 	alpn_list << name_bytes
-	mut alpn_data := []u8{}
+	mut alpn_data := []u8{cap: 2 + alpn_list.len}
 	alpn_data << u8(alpn_list.len >> 8)
 	alpn_data << u8(alpn_list.len)
 	alpn_data << alpn_list
 	alpn_ext := encode_extension(ext_alpn, alpn_data)!
 
-	mut extensions := []u8{}
-	extensions << alpn_ext
-	extensions << tp_ext
-	mut body := []u8{}
-	body << u8(extensions.len >> 8)
-	body << u8(extensions.len)
-	body << extensions
+	extensions_len := alpn_ext.len + tp_ext.len
+	mut body := []u8{cap: 2 + extensions_len}
+	body << u8(extensions_len >> 8)
+	body << u8(extensions_len)
+	body << alpn_ext
+	body << tp_ext
 	return encode_handshake_message(.encrypted_extensions, body)!
 }
 
 fn conn_test_build_fake_certificate(cert_der []u8) ![]u8 {
-	mut entry := []u8{}
-	entry << u8(cert_der.len >> 16)
-	entry << u8(cert_der.len >> 8)
-	entry << u8(cert_der.len)
-	entry << cert_der
-	entry << u8(0) // per-CertificateEntry extensions length = 0
-	entry << u8(0)
-
-	mut body := []u8{}
+	// One certificate with a three-byte length and a two-byte empty extensions list.
+	entry_len := 3 + cert_der.len + 2
+	mut body := []u8{cap: 4 + entry_len}
 	body << u8(0) // certificate_request_context length = 0
-	body << u8(entry.len >> 16)
-	body << u8(entry.len >> 8)
-	body << u8(entry.len)
-	body << entry
+	body << u8(entry_len >> 16)
+	body << u8(entry_len >> 8)
+	body << u8(entry_len)
+	body << u8(cert_der.len >> 16)
+	body << u8(cert_der.len >> 8)
+	body << u8(cert_der.len)
+	body << cert_der
+	body << u8(0)
+	body << u8(0)
 	return encode_handshake_message(.certificate, body)!
 }
 
