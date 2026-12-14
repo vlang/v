@@ -773,6 +773,28 @@ fn test_idle_timeout_discards_pending_close() {
 	assert c.pending_close == none
 }
 
+fn test_idle_timeout_discards_cached_close() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	c.own_max_idle_timeout_ms = 500
+	c.close(99, 'local shutdown')
+	sent := c.poll(none, u64(1000))!
+	assert c.state() == .closing
+	assert c.sent_close_payload != none
+	idle := sent.next_timeout or { panic('missing idle timeout') }
+	closing := c.closing_deadline or { panic('missing closing deadline') }
+	assert idle < closing
+
+	expired := c.process_timeouts(idle)!
+	assert c.state() == .closed
+	assert expired.outgoing.len == 0
+	assert expired.events.len == 1
+	assert expired.events[0].reason == 'idle timeout'
+	assert c.sent_close_payload == none
+}
+
 fn test_process_timeouts_sends_pending_close_once() {
 	mut c, client_keys, _, now := early_close_connection(.initial)!
 	defer {
@@ -1072,6 +1094,7 @@ fn test_closing_deadline_not_extended_by_peer_close_while_already_closing() {
 	result1 := c.poll(none, now0)!
 	assert c.state() == .closing
 	assert result1.outgoing.len > 0
+	assert c.sent_close_payload != none
 	original_deadline := c.closing_deadline or {
 		panic('unreachable: close_with_error always sets this')
 	}
@@ -1089,6 +1112,7 @@ fn check_peer_close(mut c QuicConn, now u64, deadline u64, reason string) ! {
 	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), cc_frame, server_app_keys, false)!
 	draining := c.poll(incoming.bytes, now)!
 	assert c.state() == .draining
+	assert c.sent_close_payload == none
 	assert draining.outgoing.len == 0
 	check_close_event(draining, 7, reason)!
 
@@ -3742,8 +3766,10 @@ fn test_closing_connection_closes_at_its_deadline_and_not_before() {
 	}
 	c.process_timeouts(deadline - 1)!
 	assert c.state == .closing, 'the connection closed before its closing deadline'
+	assert c.sent_close_payload != none
 	result := c.process_timeouts(deadline)!
 	assert c.state == .closed, 'a closing connection did not close at its deadline'
+	assert c.sent_close_payload == none
 	assert result.events.any(it.kind == .connection_closed)
 }
 

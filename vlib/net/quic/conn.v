@@ -277,7 +277,7 @@ mut:
 	pending_streams_blocked   []StreamDirection
 
 	pending_close      ?PendingClose
-	sent_close_payload ?[]u8
+	sent_close_payload ?[]u8 // Only retained while closing for retransmission.
 	closing_deadline   ?u64
 }
 
@@ -587,6 +587,7 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 		if now >= deadline {
 			// Idle expiry is silent and bypasses drain_pending_close.
 			c.pending_close = none
+			c.sent_close_payload = none
 			c.state = .closed
 			result.events << QuicEvent{
 				kind:   .connection_closed
@@ -598,6 +599,7 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 	if c.state == .closing || c.state == .draining {
 		if deadline := c.closing_deadline {
 			if now >= deadline {
+				c.sent_close_payload = none
 				c.state = .closed
 				result.events << QuicEvent{
 					kind:   .connection_closed
@@ -2224,6 +2226,7 @@ fn (c &QuicConn) closing_or_draining_deadline(now u64) u64 {
 // test_closing_deadline_not_extended_by_peer_close_while_already_closing.
 fn (mut c QuicConn) enter_draining(now u64) {
 	c.connection_close.enter_draining()
+	c.sent_close_payload = none
 	c.state = .draining
 	if c.closing_deadline == none {
 		c.closing_deadline = c.closing_or_draining_deadline(now)
