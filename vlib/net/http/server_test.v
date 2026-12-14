@@ -22,16 +22,19 @@ fn test_server_stop() {
 	}
 	mut server := &http.Server{
 		// Keep the idle accept poll longer than the 100ms call budget below.
-		accept_timeout: 150 * time.millisecond
+		accept_timeout: 125 * time.millisecond
+		addr:           '127.0.0.1:0'
+		worker_num:     1
 	}
 	t := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	server.wait_till_running(max_retries: 1000, retry_period_ms: 1)!
 	mut watch := time.new_stopwatch()
 	server.stop()
 	assert server.status() == .stopped
 	assert watch.elapsed() < 100 * time.millisecond
 	t.wait()
 	assert watch.elapsed() < 999 * time.millisecond
+	assert server.status() == .closed
 }
 
 fn test_server_close() {
