@@ -3,15 +3,15 @@ module quic
 fn test_decoder_apply_encoder_instruction_returns_not_applied_on_partial_buffer() {
 	mut d := new_qpack_decoder(1000)
 	// Literal name with three Huffman bytes declared and only one present.
-	partial := [u8(0x63), 0xa8]!
-	r := d.apply_encoder_instruction(partial[..]) or { panic('${err}') }
+	partial := [u8(0x63), 0xa8]
+	r := d.apply_encoder_instruction(partial) or { panic('${err}') }
 	assert !r.applied
 }
 
 fn test_decoder_apply_encoder_instruction_capacity_exceeds_own_configured_max_is_error() {
 	mut d := new_qpack_decoder(100)
-	buf := [u8(0x3f), 0xa9, 0x01]! // Set Dynamic Table Capacity to 200
-	if _ := d.apply_encoder_instruction(buf[..]) {
+	buf := [u8(0x3f), 0xa9, 0x01] // Set Dynamic Table Capacity to 200
+	if _ := d.apply_encoder_instruction(buf) {
 		assert false, "expected an error: 200 exceeds this decoder's configured max of 100"
 	} else {
 		assert err.code() == int(QpackErrorCode.encoder_stream_error)
@@ -21,8 +21,8 @@ fn test_decoder_apply_encoder_instruction_capacity_exceeds_own_configured_max_is
 fn test_decoder_apply_encoder_instruction_invalid_static_index_is_encoder_stream_error() {
 	mut d := new_qpack_decoder(1000)
 	// Static name index 200 exceeds the 99-entry table. The literal value is v.
-	buf := [u8(0xff), 0x89, 0x01, 0x01, `v`]!
-	if _ := d.apply_encoder_instruction(buf[..]) {
+	buf := [u8(0xff), 0x89, 0x01, 0x01, `v`]
+	if _ := d.apply_encoder_instruction(buf) {
 		assert false, 'expected an error'
 	} else {
 		assert err.code() == int(QpackErrorCode.encoder_stream_error)
@@ -31,8 +31,8 @@ fn test_decoder_apply_encoder_instruction_invalid_static_index_is_encoder_stream
 
 fn test_decoder_apply_encoder_instruction_insert_larger_than_capacity_is_error() {
 	mut d := new_qpack_decoder(1000)
-	capacity := [u8(0x2a)]! // Set Dynamic Table Capacity to 10
-	d.apply_encoder_instruction(capacity[..]) or { panic('${err}') }
+	capacity := [u8(0x2a)] // Set Dynamic Table Capacity to 10
+	d.apply_encoder_instruction(capacity) or { panic('${err}') }
 	buf := encode_qpack_insert_with_literal_name('a-fairly-long-name', 'and-a-long-value-too')
 	if _ := d.apply_encoder_instruction(buf) {
 		assert false, 'expected an error: entry larger than the 10-byte capacity'
@@ -92,15 +92,15 @@ fn test_decoder_decode_field_section_rejects_reference_to_evicted_entry() {
 	d.apply_encoder_instruction(decoder_insert_b)! // abs 1, evicts abs 0
 	// The wrap range uses the configured maximum capacity (1000). Using the
 	// current one-entry capacity to encode RIC=2 gives 1, which decodes to zero here.
-	invalid := [u8(0x01), 0x00, 0x81]!
-	if _ := d.decode_field_section(0, invalid[..]) {
+	invalid := [u8(0x01), 0x00, 0x81]
+	if _ := d.decode_field_section(0, invalid) {
 		assert false, 'expected an invalid Required Insert Count'
 	} else {
 		assert err.msg().contains('decodes to zero')
 	}
 	// Encoded count 3 gives RIC=2 and Base=2. Relative index 1 selects abs 0.
-	buf := [u8(0x03), 0x00, 0x81]!
-	if _ := d.decode_field_section(0, buf[..]) {
+	buf := [u8(0x03), 0x00, 0x81]
+	if _ := d.decode_field_section(0, buf) {
 		assert false, 'expected an error: entry 0 was evicted'
 	} else {
 		assert err.msg().contains('evicted')
