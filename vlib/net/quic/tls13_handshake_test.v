@@ -189,29 +189,25 @@ fn build_fake_certificate_verify(algorithm u16, signature []u8) ![]u8 {
 	return encode_handshake_message(.certificate_verify, body)!
 }
 
-// fakeServerHandshake bundles the fake server's own key material so a test
-// can independently derive the SAME handshake secrets the client derives,
-// using the exact same (real, production) key-schedule functions --
-// checking that both sides agree, not just that the client doesn't crash.
+// Only the Finished exchange needs the server's independent key schedule.
 struct FakeServerHandshake {
-	priv_key          ecdsa.PrivateKey
-	handshake_secrets HandshakeSecrets
+	priv_key     ecdsa.PrivateKey
+	client_hello []u8
+	server_hello []u8
 }
 
-// drive_to_wait_certificate_verify runs a real client handshake through
-// ClientHello, ServerHello, EncryptedExtensions, and Certificate, using a
-// genuine fake TLS 1.3 server (real ECDHE, real key schedule). Certificate
-// trust validation is expected to fail here (this repo has no CA-flagged
-// test certificate -- see tls13_certificate_chain_test.v's own note for
-// the same limitation): the handshake's error path is asserted directly by
-// callers that want to test THAT; callers that want to continue past
-// Certificate (to test CertificateVerify/Finished with real cryptography,
-// independent of the trust-check gap) instead take the returned handshake
-// and directly install a VerifiedCertificateChain built the same way
-// tls13_certificate_chain_test.v's own tests do -- a legitimate
-// same-module white-box technique, not a shortcut around anything this
-// file itself is responsible for proving (chain-trust verification is
-// already covered by tls13_certificate_chain_test.v).
+fn (server &FakeServerHandshake) derive_secrets() !HandshakeSecrets {
+	client_key_exchange := extract_client_hello_key_exchange(server.client_hello)!
+	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
+	defer {
+		client_pub.free()
+	}
+	shared_secret := server.priv_key.derive_shared_secret(client_pub)!
+	early_secret := derive_early_secret()!
+	ch_sh_hash := sha256.sum256(concat_bytes(server.client_hello, server.server_hello))
+	return derive_handshake_secrets(early_secret, shared_secret, ch_sh_hash)
+}
+
 // client_original_dcid is the fixed test value used throughout this
 // file's fake-server flow for the client's own original
 // destination_connection_id (the DCID the client chose for its very first
@@ -256,27 +252,19 @@ fn drive_to_wait_encrypted_extensions(client_random []u8) !(&Tls13ClientHandshak
 		alpn_protocols:       ['h3']
 	})!
 
-	client_key_exchange := extract_client_hello_key_exchange(client_hello)!
-	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
-	defer {
-		client_pub.free()
-	}
-	server_shared_secret := server_priv.derive_shared_secret(client_pub)!
-
 	server_hello_framed := build_fake_server_hello(handshake_server_random, server_ecdhe_public_bytes, cipher_suite_tls_aes_128_gcm_sha256)!
 	server_hello_msg, _ := parse_handshake_message(server_hello_framed)!
 	h.process_server_hello(server_hello_msg, server_hello_framed)!
 
-	early_secret := derive_early_secret()!
-	ch_sh_hash := sha256.sum256(concat_bytes(client_hello, server_hello_framed))
-	server_handshake_secrets := derive_handshake_secrets(early_secret, server_shared_secret, ch_sh_hash)!
-
 	return h, FakeServerHandshake{
-		priv_key:          server_priv
-		handshake_secrets: server_handshake_secrets
+		priv_key:     server_priv
+		client_hello: client_hello
+		server_hello: server_hello_framed
 	}
 }
 
+// drive_to_certificate returns the trust error for the self-signed test
+// certificate. Tests continuing past this point install their own chain.
 fn drive_to_certificate(client_random []u8, server_initial_scid []u8) !(&Tls13ClientHandshake, FakeServerHandshake, string) {
 	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
 
@@ -550,8 +538,9 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	h.process_certificate_verify(cv_msg, cv_framed)!
 	assert h.state() == .wait_finished
 
+	server_secrets := server.derive_secrets()!
 	cv_transcript_hash := h.transcript_hash()
-	server_verify_data := compute_finished_verify_data(server.handshake_secrets.server_secret, cv_transcript_hash)!
+	server_verify_data := compute_finished_verify_data(server_secrets.server_secret, cv_transcript_hash)!
 	server_finished_framed := encode_handshake_message(.finished, server_verify_data)!
 	finished_msg, _ := parse_handshake_message(server_finished_framed)!
 	client_finished_framed, app_secrets := h.process_finished(finished_msg, server_finished_framed)!
@@ -566,8 +555,10 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	// signed over.
 	pre_client_finished_transcript := unsafe { h.transcript[..h.transcript.len - client_finished_framed.len] }
 	pre_client_finished_hash := sha256.sum256(pre_client_finished_transcript)
-	ok := verify_finished(server.handshake_secrets.client_secret, pre_client_finished_hash, client_finished_framed[4..])!
+	ok := verify_finished(server_secrets.client_secret, pre_client_finished_hash, client_finished_framed[4..])!
 	assert ok
+	server_app := derive_application_secrets(server_secrets.handshake_secret, pre_client_finished_hash)!
+	assert app_secrets == server_app
 	assert app_secrets.master_secret.len == 32
 	assert app_secrets.client_secret.len == 32
 	assert app_secrets.server_secret.len == 32
