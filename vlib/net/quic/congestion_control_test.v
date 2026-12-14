@@ -10,7 +10,7 @@ fn cc_test_packet(pn u64, time_sent u64) SentPacketInfo {
 	}
 }
 
-const cc_first_packet = [cc_test_packet(0, 1000)]!
+const cc_first_packet = [cc_test_packet(0, 1000)]
 
 fn test_new_newreno_starts_in_slow_start_with_initial_window() {
 	c := new_newreno_congestion_control()
@@ -31,7 +31,7 @@ fn test_on_packets_acked_grows_window_fully_in_slow_start() {
 	mut c := new_newreno_congestion_control()
 	c.on_packet_sent_cc(1200)
 
-	c.on_packets_acked(cc_first_packet[..])
+	c.on_packets_acked(cc_first_packet)
 
 	assert c.bytes_in_flight == 0
 	assert c.congestion_window == initial_window + 1200
@@ -42,7 +42,7 @@ fn test_on_packets_acked_grows_window_proportionally_in_congestion_avoidance() {
 		congestion_window: 12000
 		ssthresh:          6000
 	}
-	c.on_packets_acked(cc_first_packet[..])
+	c.on_packets_acked(cc_first_packet)
 	// max_datagram_size(1200) * sent_bytes(1200) / cwnd(12000) = 120
 	assert c.congestion_window == 12120
 }
@@ -61,7 +61,7 @@ fn test_slow_start_resumes_after_persistent_congestion_drops_below_ssthresh() {
 	}
 	assert c.is_in_slow_start()
 
-	c.on_packets_acked(cc_first_packet[..])
+	c.on_packets_acked(cc_first_packet)
 	assert c.congestion_window == 2400 + 1200 // full slow-start growth
 }
 
@@ -86,7 +86,7 @@ fn test_on_packets_lost_ordinary_loss_halves_window_via_ssthresh() {
 	mut c := new_newreno_congestion_control()
 	c.on_packet_sent_cc(1200)
 
-	c.on_packets_lost(cc_first_packet[..], false, 5000)
+	c.on_packets_lost(cc_first_packet, false, 5000)
 
 	assert c.bytes_in_flight == 0
 	assert c.ssthresh or { 0 } == 6000 // initial_window(12000) * 0.5
@@ -103,7 +103,7 @@ fn test_on_packets_lost_persistent_congestion_collapses_to_minimum_window() {
 	mut c := new_newreno_congestion_control()
 	c.on_packet_sent_cc(1200)
 
-	c.on_packets_lost(cc_first_packet[..], true, 5000)
+	c.on_packets_lost(cc_first_packet, true, 5000)
 
 	assert c.congestion_window == minimum_window
 	assert c.congestion_recovery_start_time == none
@@ -118,7 +118,7 @@ fn test_single_reaction_per_recovery_episode() {
 	mut c := new_newreno_congestion_control() // cwnd = 12000
 	c.on_packet_sent_cc(3600)
 
-	c.on_packets_lost(cc_first_packet[..], false, 5000)
+	c.on_packets_lost(cc_first_packet, false, 5000)
 	assert c.congestion_window == 6000 // 12000 * 0.5
 
 	assert c.congestion_recovery_start_time or { 0 } == 5000

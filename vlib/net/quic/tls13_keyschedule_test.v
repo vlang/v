@@ -127,10 +127,11 @@ fn test_synthetic_client_hello1_hash_wire_format() {
 }
 
 fn test_synthetic_client_hello1_hash_is_deterministic_and_input_sensitive() {
-	original := [u8(1), 2, 3]!
+	input := [u8(1), 2, 3]!
+	original := input[..]
 	changed := [u8(1), 2, 4]!
-	a := synthetic_client_hello1_hash(original[..])
-	b := synthetic_client_hello1_hash(original[..])
+	a := synthetic_client_hello1_hash(original)
+	b := synthetic_client_hello1_hash(original)
 	c := synthetic_client_hello1_hash(changed[..])
 	assert a == b
 	assert a != c

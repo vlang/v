@@ -4,7 +4,7 @@ const crypto_hello = 'hello'.bytes()
 const crypto_world = 'world'.bytes()
 const crypto_hello_world = 'helloworld'.bytes()
 const crypto_hello_space_world = 'hello world'.bytes()
-const zero_block = [100]u8{}
+const zero_block = []u8{len: 100}
 
 fn test_crypto_stream_reassembler_in_order() {
 	mut r := new_crypto_stream_reassembler()
@@ -94,7 +94,7 @@ fn test_crypto_stream_reassembler_merges_partially_overlapping_pending_fragments
 
 	assert r.consumed_len() == 0 // gap before offset 100 still open
 
-	r.add(0, zero_block[..])! // close the gap
+	r.add(0, zero_block)! // close the gap
 	// merged pending range is [100, 200+count-1) -- union of every
 	// fragment's span -- plus the 100 bytes explicitly added at offset 0.
 	assert r.data().len == 100 + (200 + count - 1 - 100)
@@ -103,7 +103,7 @@ fn test_crypto_stream_reassembler_merges_partially_overlapping_pending_fragments
 fn test_crypto_stream_reassembler_rejects_data_beyond_buffering_limit() {
 	mut r := new_crypto_stream_reassembler()
 	offset := max_crypto_stream_buffered_bytes - 2
-	r.add(offset, zero_block[..]) or {
+	r.add(offset, zero_block) or {
 		assert err.msg().contains('buffering limit')
 		return
 	}
@@ -169,7 +169,7 @@ fn test_crypto_stream_reassembler_deduplicates_retransmitted_pending_fragment() 
 	}
 	assert r.consumed_len() == 0 // gap before offset 100 still open
 
-	r.add(0, zero_block[..])! // close the gap
+	r.add(0, zero_block)! // close the gap
 	assert r.data()[100..].bytestr() == 'retransmitted'
 }
 
