@@ -4049,11 +4049,13 @@ fn test_unvalidated_probe_space_follows_role_and_keys() {
 // packet in flight and an unconfirmed handshake. RFC 9002 Appendix A.8 gives
 // that state no PTO timer; the timer must not fire again at once with a
 // probe for a space that has nothing to probe.
-fn test_one_rtt_only_in_flight_before_confirmation_does_not_spin_pto() {
+fn test_one_rtt_pto_starts_at_handshake_confirmation() {
 	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
 	}
+	c.handshake_completion.mark_peer_finished_verified()
+	c.handshake_completion.mark_own_finished_sent()
 	c.handshake_ack_received = true
 	c.loss_detection.discard_space(.initial, u64(0))
 	c.loss_detection.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
@@ -4066,6 +4068,25 @@ fn test_one_rtt_only_in_flight_before_confirmation_does_not_spin_pto() {
 	assert c.loss_detection.pto_count == 0, 'the PTO fired with no timer armed'
 	assert result.outgoing.len == 0, 'a probe was sent with no timer armed'
 	assert result.next_timeout == none, 'process_timeouts armed a timer'
+
+	// Receiving HANDSHAKE_DONE arms the PTO for the same outstanding packet.
+	mut confirmed := PollResult{}
+	c.dispatch_one_rtt_frame(QuicFrame(HandshakeDoneFrame{}), u64(6000), mut confirmed)!
+	assert c.handshake_completion.is_confirmed()
+	assert c.state == .established
+	want, sp := c.loss_detection.next_timeout(true, c.effective_max_ack_delay(), none) or {
+		assert false, 'no PTO for the 1-RTT packet'
+		return
+	}
+	assert sp == .application_data
+	got := c.compute_next_timeout() or {
+		assert false, 'an established connection with a packet in flight returned no deadline'
+		return
+	}
+	assert got == want, 'got ${got}, want the PTO deadline ${want}'
+	// The active connection must ignore an earlier shutdown timer.
+	c.closing_deadline = u64(500)
+	assert c.compute_next_timeout() or { 0 } == want
 }
 
 // A closing or draining endpoint sends no probes (RFC 9000 §10.2), and
@@ -4106,35 +4127,6 @@ fn test_draining_connection_returns_only_closing_deadline() {
 	result := d.process_timeouts(d_got)!
 	assert d.state == .closed, 'the deadline returned while draining did not end the connection'
 	assert result.outgoing.len == 0
-}
-
-// An established connection with a 1-RTT packet in flight returns that
-// packet's PTO deadline: the gate on loss detection keeps .established.
-fn test_established_connection_returns_pto_deadline() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	c.loss_detection.discard_space(.initial, u64(0))
-	c.handshake_completion.mark_own_finished_sent()
-	c.handshake_completion.mark_peer_finished_verified()
-	c.handshake_completion.mark_handshake_done_received()
-	assert c.handshake_completion.is_confirmed()
-	c.state = .established
-	c.loss_detection.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
-	want, sp := c.loss_detection.next_timeout(true, c.effective_max_ack_delay(), none) or {
-		assert false, 'no PTO for the 1-RTT packet'
-		return
-	}
-	assert sp == .application_data
-	got := c.compute_next_timeout() or {
-		assert false, 'an established connection with a packet in flight returned no deadline'
-		return
-	}
-	assert got == want, 'got ${got}, want the PTO deadline ${want}'
-	// The active connection must ignore an earlier shutdown timer.
-	c.closing_deadline = u64(500)
-	assert c.compute_next_timeout() or { 0 } == want
 }
 
 // The idle timeout closes the connection at its deadline, not before (RFC
