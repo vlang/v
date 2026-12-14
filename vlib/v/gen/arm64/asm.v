@@ -448,6 +448,16 @@ fn asm_ldr_imm_b(rt Reg, rn Reg, imm12 u32) u32 {
 	return 0x39400000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
 }
 
+// ldrsb xt, [rn, #imm12] sign-extends to 64 bits.
+fn asm_ldrsb_imm(rt Reg, rn Reg, imm12 u32) u32 {
+	return 0x39800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
+}
+
+// ldrsh xt, [rn, #imm12] sign-extends to 64 bits.
+fn asm_ldrsh_imm(rt Reg, rn Reg, imm12 u32) u32 {
+	return 0x79800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
+}
+
 // ldrsw xt, [rn, #imm12] (32-bit sign-extending load, unsigned offset scaled by 4)
 fn asm_ldrsw_imm(rt Reg, rn Reg, imm12 u32) u32 {
 	return 0xB9800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)

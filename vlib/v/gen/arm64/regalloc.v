@@ -30,6 +30,9 @@ const last_float_reg = 15
 // Values 32..47 encode the ARM condition, above the integer register numbers.
 const flags_home_base = 32
 
+// An address consumed by the next load or store needs no register or spill.
+const folded_address_home = 48
+
 // A float value's home is d8-d15, recorded above the integer register numbers.
 const float_home_base = 64
 
@@ -46,10 +49,11 @@ fn float_home_reg(home int) int {
 struct LiveInterval {
 	value int
 mut:
-	start      int
-	end        int
-	crosses    bool
-	branch_use bool
+	start       int
+	end         int
+	crosses     bool
+	branch_use  bool
+	address_use bool
 }
 
 // RaLink is a node of the per-interval lists of use and definition blocks.
@@ -311,6 +315,10 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	g.ra_live.clear()
 	for iv in g.ra_list {
 		if iv.end > iv.start && !(has_unmodeled_flow && iv.crosses) {
+			if iv.address_use && !iv.crosses && iv.end == iv.start + 1 {
+				g.regalloc_assign_home(iv.value, folded_address_home, 0)
+				continue
+			}
 			if iv.branch_use && !iv.crosses && iv.end == iv.start + 1 {
 				if cond := g.branch_condition(iv.value) {
 					g.regalloc_assign_home(iv.value, int(cond), flags_home_base)
@@ -353,6 +361,31 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	return g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
 }
 
+// can_fold_address requires a scaled unsigned offset and a scalar access.
+// The adjacent consumer reads the base before any other instruction can
+// reuse its register. Aggregate copies still need a materialized pointer.
+fn (g &Gen) can_fold_address(id int, consumer ssa.Instruction) bool {
+	value := g.m.values[id]
+	if value.kind != .instruction {
+		return false
+	}
+	addr := g.m.instrs[value.index]
+	if addr.op != .get_element_ptr || addr.operands.len != 2 {
+		return false
+	}
+	offset := g.unsigned_imm12(addr.operands[1]) or { return false }
+	mut typ := consumer.typ
+	if consumer.op == .store {
+		src := g.m.values[consumer.operands[0]]
+		if src.kind == .string_literal || g.is_aggregate_type(src.typ) {
+			return false
+		}
+		typ = g.ptr_elem_type(id)
+	}
+	size := g.m.type_size(typ)
+	return size in [1, 2, 4, 8] && offset % u32(size) == 0
+}
+
 // regalloc_scan_operands extends the intervals of an instruction's operands to
 // `pos` and records the blocks that use a value outside its own block.
 fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int) {
@@ -373,6 +406,9 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int) {
 		}
 		if instr.op == .br {
 			g.ra_list[index].branch_use = true
+		} else if g.ra_list[index].start == pos - 1 && ((instr.op == .load && i == 0)
+			|| (instr.op == .store && i == 1 && instr.operands[0] != operand_id)) {
+			g.ra_list[index].address_use = g.can_fold_address(operand, instr)
 		}
 		if instr.op == .phi {
 			// Used on the incoming edge, at the end of the predecessor.
@@ -648,7 +684,9 @@ fn instruction_writes_rd(word u32) bool {
 		// sign and zero extends
 		0x8b, 0xcb, 0x0b, 0x4b, 0x8a, 0xaa, 0xca, 0x9b, 0x9a, 0x93, 0x53, 0xd3, 0x91, 0xd1 { true }
 		// ldr x, w, h, b (unsigned offset)
-		0xf9, 0xb9, 0x79, 0x39 { word & (1 << 22) != 0 }
+		0xf9 { word & (1 << 22) != 0 }
+		// Include sign-extending loads. Only opc=00 is a store here.
+		0xb9, 0x79, 0x39 { word & (3 << 22) != 0 }
 		else { false }
 	}
 }
