@@ -3866,14 +3866,10 @@ fn test_handshake_probe_after_initial_key_discard() {
 	resend_test_ack(mut c, .handshake, pn, pn, deadline + 3)
 	assert c.unvalidated_probe_space() == none, 'a repeated Handshake ACK undid the address validation'
 
-	// Regression for PR #28083. With no other timer armed after the ACK,
-	// the event loop depends on the draining deadline to wake up again.
+	assert c.handshake_ack_received
 	assert c.congestion_control.bytes_in_flight == 0
-	assert c.idle_timeout_deadline() == none
 	assert c.compute_next_timeout() == none
-	c.enter_draining(deadline + 4)
-	closing := c.closing_deadline or { panic('missing draining deadline') }
-	assert c.compute_next_timeout() or { 0 } == closing
+	check_one_rtt_pto_starts_at_handshake_confirmation(mut c, deadline + 4)!
 }
 
 // The first Handshake ACK discards the Initial keys while the ClientHello
@@ -4022,21 +4018,18 @@ fn check_unvalidated_client_probe_space(mut c QuicConn) ? {
 // packet in flight and an unconfirmed handshake. RFC 9002 Appendix A.8 gives
 // that state no PTO timer; the timer must not fire again at once with a
 // probe for a space that has nothing to probe.
-fn test_one_rtt_pto_starts_at_handshake_confirmation() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
+fn check_one_rtt_pto_starts_at_handshake_confirmation(mut c QuicConn, now u64) ! {
 	c.handshake_completion.mark_peer_finished_verified()
 	c.handshake_completion.mark_own_finished_sent()
-	c.handshake_ack_received = true
-	c.loss_detection.discard_space(.initial, u64(0))
-	c.loss_detection.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
+	// Use the fixture keys to put one 1-RTT PING in flight before confirmation.
+	c.app_write_keys = c.initial_keys_client
+	resend_test_pings(mut c, .application_data, 1, now)!
+	assert c.congestion_control.bytes_in_flight > 0
 	if deadline := c.compute_next_timeout() {
 		assert false, 'a timer is armed at ${deadline} with only 1-RTT packets in flight before confirmation'
 	}
 	reset := c.loss_detection.timer_set_at
-	result := c.process_timeouts(5000)!
+	result := c.process_timeouts(now + 1)!
 	assert c.loss_detection.timer_set_at == reset
 	assert c.loss_detection.pto_count == 0, 'the PTO fired with no timer armed'
 	assert result.outgoing.len == 0, 'a probe was sent with no timer armed'
@@ -4044,7 +4037,7 @@ fn test_one_rtt_pto_starts_at_handshake_confirmation() {
 
 	// Receiving HANDSHAKE_DONE arms the PTO for the same outstanding packet.
 	mut confirmed := PollResult{}
-	c.dispatch_one_rtt_frame(QuicFrame(HandshakeDoneFrame{}), u64(6000), mut confirmed)!
+	c.dispatch_one_rtt_frame(QuicFrame(HandshakeDoneFrame{}), now + 2, mut confirmed)!
 	assert c.handshake_completion.is_confirmed()
 	assert c.state == .established
 	want, sp := c.loss_detection.next_timeout(true, c.effective_max_ack_delay(), none) or {
@@ -4058,8 +4051,19 @@ fn test_one_rtt_pto_starts_at_handshake_confirmation() {
 	}
 	assert got == want, 'got ${got}, want the PTO deadline ${want}'
 	// The active connection must ignore an earlier shutdown timer.
-	c.closing_deadline = u64(500)
+	c.closing_deadline = now - 1
 	assert c.compute_next_timeout() or { 0 } == want
+	c.closing_deadline = none
+
+	resend_test_ack(mut c, .application_data, 0, 0, now + 3)
+	// Regression for PR #28083. With no other timer armed after the ACK,
+	// the event loop depends on the draining deadline to wake up again.
+	assert c.congestion_control.bytes_in_flight == 0
+	assert c.idle_timeout_deadline() == none
+	assert c.compute_next_timeout() == none
+	c.enter_draining(now + 4)
+	closing := c.closing_deadline or { panic('missing draining deadline') }
+	assert c.compute_next_timeout() or { 0 } == closing
 }
 
 // A draining endpoint sends no probes (RFC 9000 §10.2). Only the idle
