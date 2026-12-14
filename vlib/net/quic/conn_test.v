@@ -2055,22 +2055,6 @@ fn cid_test_check_path_response(c &QuicConn, packets []QuicDatagram, expected []
 	assert responses == 1
 }
 
-// A server offering an extra connection ID right after the handshake is
-// routine (RFC 9000 §5.1.1); it must not close the connection.
-fn test_new_connection_id_from_server_is_accepted() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	old_dcid := c.dcid.clone()
-	cid := []u8{len: 8, init: 9}
-	result := cid_test_send(mut c, cid_test_new_connection_id(1, 0, cid,
-		cid_test_token(1)), now)!
-	assert cid_test_close_code(result) == none, result.events.str()
-	assert c.state == .established
-	assert c.dcid == old_dcid
-}
-
 // RFC 9000 §19.15: an increased Retire Prior To retires the connection ID in
 // use, so the client switches to the new one and sends RETIRE_CONNECTION_ID.
 fn test_new_connection_id_retire_prior_to_switches_dcid_and_retires_old() {
@@ -2079,11 +2063,19 @@ fn test_new_connection_id_retire_prior_to_switches_dcid_and_retires_old() {
 		c.handshake.free()
 	}
 	new_cid := []u8{len: 8, init: 7}
-	result := cid_test_send(mut c, cid_test_new_connection_id(1, 1, new_cid, cid_test_token(2)),
-		now)!
+	token := cid_test_token(9)
+	result := cid_test_send(mut c, cid_test_new_connection_id(1, 1, new_cid, token), now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == new_cid
 	retire_test_check(c, result.outgoing, [u64(0)], 0)!
+
+	// The reset token supplied with the new destination ID is now active.
+	mut reset := []u8{len: 30, cap: 31 + token.len, init: u8(index * 13 + 1)}
+	reset.prepend(u8(0x40))
+	reset << token
+	closed := c.poll(reset, now)!
+	assert closed.events.any(it.kind == .connection_closed), 'stateless reset with the new token was not recognized'
+	assert c.state == .draining
 }
 
 // RFC 9000 §5.1.1: more active connection IDs than this endpoint's
@@ -2261,25 +2253,6 @@ fn test_new_token_is_ignored_and_empty_token_rejected() {
 	assert cid_test_close_code(r2)? == 0x07
 }
 
-// After switching to a connection ID that came with its own stateless reset
-// token, a stateless reset carrying that token must be recognized.
-fn test_stateless_reset_token_of_new_dcid_is_recognized() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	cid := []u8{len: 8, init: 3}
-	token := cid_test_token(9)
-	cid_test_send(mut c, cid_test_new_connection_id(1, 1, cid, token),
-		now)!
-	mut reset := []u8{len: 30, cap: 31 + token.len, init: u8(index * 13 + 1)}
-	reset.prepend(u8(0x40))
-	reset << token
-	result := c.poll(reset, now)!
-	assert result.events.any(it.kind == .connection_closed), 'stateless reset with the new token was not recognized'
-	assert c.state == .draining
-}
-
 // A peer that keeps rotating connection IDs must not grow this connection's
 // stateless reset tokens: a retired connection ID's token is dropped (RFC 9000
 // §10.3.1 only checks tokens of active connection IDs).
@@ -2385,8 +2358,15 @@ fn test_retire_prior_to_retires_before_counting_toward_limit() {
 	defer {
 		c.handshake.free()
 	}
-	one := []u8{len: 4, init: 1}
-	cid_test_send(mut c, cid_test_new_connection_id(1, 0, one, cid_test_token(0x20)), now)!
+	// Offering a spare ID fills the default limit without switching IDs.
+	old_dcid := c.dcid.clone()
+	one := []u8{len: 8, init: 9}
+	accepted := cid_test_send(mut c, cid_test_new_connection_id(1, 0, one, cid_test_token(1)), now)!
+	assert cid_test_close_code(accepted) == none, accepted.events.str()
+	assert c.state == .established
+	assert c.dcid == old_dcid
+	assert c.peer_cids.len == 2
+
 	two := []u8{len: 4, init: 2}
 	result := cid_test_send(mut c, cid_test_new_connection_id(2, 1, two, cid_test_token(0x21)),
 		now)!
