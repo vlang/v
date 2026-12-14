@@ -2040,11 +2040,15 @@ fn test_new_token_is_ignored_and_empty_token_rejected() {
 // A peer that keeps rotating connection IDs must not grow this connection's
 // stateless reset tokens: a retired connection ID's token is dropped (RFC 9000
 // §10.3.1 only checks tokens of active connection IDs).
-fn test_connection_id_rotation_does_not_accumulate_reset_tokens() {
+fn test_connection_id_rotation_with_short_packet_numbers() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
+	// Force one-byte packet numbers. Even a two-byte RETIRE_CONNECTION_ID
+	// must leave enough bytes for header protection sampling (RFC 9001 §5.4.2).
+	c.pn_spaces.application_data.largest_acked_by_peer = c.pn_spaces.application_data.next_send_pn
+
 	// All 39 sequence numbers fit in a one-byte varint. Reuse the same
 	// NEW_CONNECTION_ID frame, retiring every earlier ID on each rotation.
 	mut frame := []u8{len: 4 + 8 + 16}
@@ -2062,6 +2066,7 @@ fn test_connection_id_rotation_does_not_accumulate_reset_tokens() {
 		result := cid_test_send(mut c, frame, now)!
 		assert cid_test_close_code(result) == none, 'rotation ${i}: ${result.events}'
 		assert c.dcid == frame[4..12]
+		retire_test_check(c, result.outgoing, [u64(i - 1)], 0)!
 		assert c.dcid_sequence == u64(i)
 		assert c.peer_cids.len == 1
 		assert c.stateless_reset.known_tokens.len <= 2, 'too many tokens after rotation ${i}'
@@ -2182,23 +2187,6 @@ fn test_new_connection_id_with_zero_length_dcid_is_protocol_violation() {
 		return
 	}
 	assert false, 'expected PROTOCOL_VIOLATION'
-}
-
-// RFC 9001 §5.4.2: every packet needs at least 4 bytes of packet number plus
-// payload for the header protection sample. With a 1-byte packet number
-// (the peer has acked recent packets) a lone 2-byte RETIRE_CONNECTION_ID
-// must still be sendable.
-fn test_tiny_control_packet_with_short_packet_number_is_sendable() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	c.pn_spaces.application_data.largest_acked_by_peer = c.pn_spaces.application_data.next_send_pn
-	result := cid_test_send(mut c, cid_test_new_connection_id(1, 1, []u8{len: 8, init: 7}, cid_test_token(0x40)), now) or {
-		assert false, 'poll failed: ${err}'
-		return
-	}
-	retire_test_check(c, result.outgoing, [u64(0)], 0)!
 }
 
 // RFC 9000 §19.7: "Servers MUST treat receipt of a NEW_TOKEN frame as a
