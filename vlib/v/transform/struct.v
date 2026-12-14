@@ -39,6 +39,7 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 		return t.transform_struct_children(id, node)
 	}
 	struct_type := node.source_value_id()
+	validate_fields := node.flags & flat.node_flag_specialized_struct_init != 0 && !isnil(t.tc)
 	// Build a field name -> type lookup from the struct definition
 	mut field_types := map[string]u32{}
 	if !t.lean_struct_init_fields {
@@ -201,7 +202,7 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 			} else {
 				t.transform_expr(val_id)
 			}
-			if numeric_field {
+			if numeric_field || validate_fields {
 				mut actual := if numeric_payload != 0 && !t.generic_arg_is_unresolved(numeric_payload) {
 					numeric_payload
 				} else {
@@ -215,12 +216,7 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 					new_val = t.coerce_transformed_expr_to_type(new_val, val_id, field_type)
 					actual = t.specialized_expr_type_name(new_val)
 				}
-				if actual != 0 && actual != flat.source_type_unknown && !t.generic_arg_is_unresolved(actual)
-					&& !t.tc.expr_subtree_has_node_error(val_id)
-					&& !t.tc.expr_subtree_has_node_error(new_val)
-					&& !t.tc.expr_compatible(val_id, t.tc.parse_type(actual), t.tc.parse_type(field_type)) {
-					t.tc.record_transform_error(child_id, val_node.pos, 'cannot assign to field `${field_name}`: expected `${flat.source_type_name(field_type)}`, not `${flat.source_type_name(actual)}`')
-				}
+				t.check_specialized_struct_field(child_id, val_id, new_val, field_name, actual, field_type)
 			}
 			if !shared_interface_source && sum_field_type_source_id == 0 && field_type != 0 {
 				new_val = t.coerce_transformed_expr_to_type(new_val, val_id, field_type)
@@ -1526,6 +1522,20 @@ fn field_decl_is_embedded(field flat.Node) bool {
 }
 
 // transform_assoc_expr transforms transform assoc expr data for transform.
+fn (mut t Transformer) check_specialized_struct_field(field_id flat.NodeId, value_id flat.NodeId, lowered_id flat.NodeId, field_name string, actual u32, expected u32) {
+	if actual == 0 || expected == 0 || actual == expected || actual == flat.source_type_unknown
+		|| t.generic_arg_is_unresolved(actual) || t.generic_arg_is_unresolved(expected)
+		|| t.tc.expr_subtree_has_node_error(value_id) || t.tc.expr_subtree_has_node_error(lowered_id) {
+		return
+	}
+	actual_type := t.tc.parse_type(actual)
+	expected_type := t.tc.parse_type(expected)
+	if *actual_type !is types.Unknown && *expected_type !is types.Unknown
+		&& !t.tc.expr_compatible(value_id, actual_type, expected_type) {
+		t.tc.record_transform_error(field_id, t.a.node(value_id).pos, 'cannot assign to field `${field_name}`: expected `${flat.source_type_name(expected)}`, not `${flat.source_type_name(actual)}`')
+	}
+}
+
 fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat.NodeId {
 	if node.kind != .assoc || node.children_count == 0 {
 		return id
@@ -1611,6 +1621,10 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	mut replacements := []flat.NodeId{}
 	transformed_base := t.transform_expr(base_id)
 	transformed_base_type := t.node_type(transformed_base)
+	validate_fields := node.flags & flat.node_flag_specialized_struct_init != 0 && !isnil(t.tc)
+	if validate_fields {
+		t.tc.check_specialized_struct_init(id, node, node.source_value_id(), transformed_base_type)
+	}
 	if !isnil(t.tc) && transformed_base_type != 0 {
 		concrete_base := t.tc.parse_type(t.normalize_type_alias(transformed_base_type))
 		if types.unwrap_all_pointers(concrete_base) is types.Struct {
@@ -1676,6 +1690,11 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 			t.transform_expr_for_type(value_id, field_type_source_id_3)
 		} else {
 			t.transform_expr(value_id)
+		}
+		if validate_fields {
+			actual := t.specialized_expr_type_name(value)
+			t.check_specialized_struct_field(field_id, value_id, value, field.value, actual,
+				field_type_id)
 		}
 		if field_type_source_id_3 != 0 && !fixed_to_dynamic {
 			value = t.clone_borrowed_storage_projection(value_id, value, field_type_source_id_3)
