@@ -17,6 +17,7 @@ const chain_test_cert_pem = '-----BEGIN CERTIFICATE-----\nMIIEOTCCAyECFG64Q2g46j
 // chain_test_cert_pem above): `v test` compiles each _test.v file
 // independently, so a sibling file's const isn't visible here.
 const chain_test_p256_certificate_msg = '0b00018a000001860001813082017d30820123a003020102021445362cb8dc601b0f3ee50e3da9f2118f95871e36300a06082a8648ce3d04030230143112301006035504030c096c6f63616c686f7374301e170d3236303732303132313431375a170d3236303831393132313431375a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d030107034200047d89f3da057b835fca650463769596af45fe7a8181f834bf1604ecb286afe96bfbca9d11ea4c27d337909a09005ebbe81a01862457d7869f79c7d634f04f7566a3533051301d0603551d0e04160414e987a4681b949e0994a8aa2d76564aa9dd54f727301f0603551d23041830168014e987a4681b949e0994a8aa2d76564aa9dd54f727300f0603551d130101ff040530030101ff300a06082a8648ce3d0403020348003045022100ef425e98d88999e7f08989e14ea4a227db08a5a163e8f66f03df9df13a31dcf7022030d8e4e43d2fb2be5dd6f1a38b70a45088d177fd166759d584a0bde678f3b8ad0000'
+const chain_test_p256_bytes = hex.decode(chain_test_p256_certificate_msg)!
 
 fn chain_test_pem_to_der(pem string) []u8 {
 	body :=
@@ -224,7 +225,7 @@ fn test_check_server_cert_usage_accepts_existing_test_certs() {
 	}
 	mbedtls.check_server_cert_usage(rsa_chain)!
 
-	cert_msg_bytes := hex.decode(chain_test_p256_certificate_msg)!
+	cert_msg_bytes := chain_test_p256_bytes
 	cert_msg, _ := parse_handshake_message(cert_msg_bytes)!
 	parsed_cert := parse_certificate(cert_msg.body)!
 	p256_chain := mbedtls.build_certificate_chain([
@@ -243,7 +244,7 @@ fn test_check_server_cert_usage_accepts_existing_test_certs() {
 // to sign anything with, but this is a real, independently-captured leaf
 // cert, not a synthetic one).
 fn test_public_key_curve_is_secp256r1_true() {
-	cert_msg_bytes := hex.decode(chain_test_p256_certificate_msg)!
+	cert_msg_bytes := chain_test_p256_bytes
 	cert_msg, _ := parse_handshake_message(cert_msg_bytes)!
 	parsed_cert := parse_certificate(cert_msg.body)!
 	chain := mbedtls.build_certificate_chain([
