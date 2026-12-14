@@ -2092,33 +2092,7 @@ fn (mut tc TypeChecker) comptime_static_subst_field_cond(cond string, var_name s
 }
 
 fn comptime_static_replace_bare_ident(cond string, ident string, replacement string) string {
-	if ident == '' {
-		return cond
-	}
-	mut out := ''
-	mut offset := 0
-	for offset < cond.len {
-		if cond[offset] == `'` || cond[offset] == `"` {
-			end := comptime_cond_skip_string(cond, offset)
-			out += cond[offset..end]
-			offset = end
-			continue
-		}
-		if offset + ident.len <= cond.len && cond[offset..offset + ident.len] == ident {
-			before_ok := offset == 0 || !comptime_cond_name_char(cond[offset - 1])
-			after := offset + ident.len
-			after_ok := after >= cond.len
-				|| (!comptime_cond_name_char(cond[after]) && cond[after] != `.`)
-			if before_ok && after_ok {
-				out += replacement
-				offset = after
-				continue
-			}
-		}
-		out += cond[offset..offset + 1]
-		offset++
-	}
-	return out
+	return replace_comptime_token(cond, ident, replacement, true)
 }
 
 fn (mut tc TypeChecker) comptime_static_eval_field_cond(cond string) ?bool {
@@ -4198,9 +4172,13 @@ fn (tc &TypeChecker) array_first_elem_keeps_its_type(id flat.NodeId, actual Type
 // `300` or `-129` for 8 bits, but not `255` or `-128`. 64-bit literals are left
 // to the checks of the literal itself.
 fn integer_literal_loses_bits(literal string, bits int) bool {
-	if literal == '' || bits <= 0 || bits >= 64 {
-		return false
-	}
+	if bits <= 0 || bits >= 64 { return false }
+	return integer_literal_exceeds(literal, 64, (u64(1) << bits) - 1, u64(1) << (bits - 1), false)
+}
+
+// A parse overflow exceeds every range checked here. Invalid literals are diagnosed separately.
+fn integer_literal_exceeds(literal string, bits int, positive_limit u64, negative_limit u64, unsigned bool) bool {
+	if literal == '' { return false }
 	is_negative := literal[0] == `-`
 	mut magnitude := literal
 	if literal[0] == `-` || literal[0] == `+` {
@@ -4209,17 +4187,14 @@ fn integer_literal_loses_bits(literal string, bits int) bool {
 	if magnitude.len == 0 {
 		return false
 	}
-	value, parse_error := strconv.common_parse_uint2(magnitude, util.v_literal_parse_base(magnitude), 64)
+	value, parse_error := strconv.common_parse_uint2(magnitude, util.v_literal_parse_base(magnitude), bits)
 	if parse_error == -3 {
 		return true
 	}
 	if parse_error != 0 {
 		return false
 	}
-	if is_negative {
-		return value > u64(1) << (bits - 1)
-	}
-	return value > (u64(1) << bits) - 1
+	return if is_negative { unsigned || value > negative_limit } else { value > positive_limit }
 }
 
 // array_literal_elem_diagnostic_name spells the element type an array literal
@@ -7110,30 +7085,8 @@ fn (mut tc TypeChecker) check_untyped_integer_literal_overflow(id flat.NodeId) {
 }
 
 fn (tc &TypeChecker) implicit_int_literal_overflows(id flat.NodeId) bool {
-	mut literal := tc.integer_literal_source(id) or { return false }
-	literal = literal.replace('_', '')
-	if literal.len == 0 {
-		return false
-	}
-	is_negative := literal[0] == `-`
-	mut magnitude := literal
-	if literal[0] == `-` || literal[0] == `+` {
-		magnitude = literal[1..]
-	}
-	if magnitude.len == 0 {
-		return false
-	}
-	value, parse_error := strconv.common_parse_uint2(magnitude, util.v_literal_parse_base(magnitude), 32)
-	if parse_error == -3 {
-		return true
-	}
-	if parse_error != 0 {
-		return false
-	}
-	if is_negative {
-		return value > u64(2_147_483_648)
-	}
-	return value > u64(2_147_483_647)
+	literal := tc.integer_literal_source(id) or { return false }
+	return integer_literal_exceeds(literal.replace('_', ''), 32, 2_147_483_647, 2_147_483_648, false)
 }
 
 struct IntegerTypeRange {
@@ -7196,34 +7149,15 @@ fn integer_literal_outside_range(literal string, type_range IntegerTypeRange) bo
 	if literal == '' || type_range.bits <= 0 {
 		return false
 	}
-	is_negative := literal[0] == `-`
-	mut magnitude := literal
-	if literal[0] == `-` || literal[0] == `+` {
-		magnitude = literal[1..]
-	}
-	if magnitude.len == 0 {
-		return false
-	}
-	value, parse_error := strconv.common_parse_uint2(magnitude, util.v_literal_parse_base(magnitude), 64)
-	if parse_error == -3 {
-		return true
-	}
-	if parse_error != 0 {
-		return false
-	}
 	if type_range.is_unsigned {
-		return is_negative || value > enum_backing_unsigned_max(type_range.bits)
+		return integer_literal_exceeds(literal, 64, enum_backing_unsigned_max(type_range.bits), 0, true)
 	}
 	minimum_magnitude := if type_range.bits >= 64 {
 		u64(1) << 63
 	} else {
 		u64(1) << (type_range.bits - 1)
 	}
-	maximum := minimum_magnitude - 1
-	if is_negative {
-		return value > minimum_magnitude
-	}
-	return value > maximum
+	return integer_literal_exceeds(literal, 64, minimum_magnitude - 1, minimum_magnitude, false)
 }
 
 fn integer_literal_overflows_signed_64(literal string) bool {
@@ -14101,8 +14035,8 @@ fn (tc &TypeChecker) sql_table_field_type(struct_name_id u32, field_name string)
 	return none
 }
 
-fn (tc &TypeChecker) sql_expr_text_pos(node flat.Node, needle string, relative_start int, length int) token.Pos {
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
+fn (tc &TypeChecker) sql_expr_source_range(node flat.Node) ?(string, int, int) {
+	source := tc.source_for_file(node.pos.id) or { return none }
 	mut anchor := int_min(int_max(node.pos.offset, 0), source.len)
 	if node.children_count > 0 {
 		db := tc.a.child_node(&node, 0)
@@ -14117,6 +14051,11 @@ fn (tc &TypeChecker) sql_expr_text_pos(node flat.Node, needle string, relative_s
 	if block_end <= anchor {
 		block_end = source.index_after('}!', anchor) or { source.len }
 	}
+	return source, line_start, block_end
+}
+
+fn (tc &TypeChecker) sql_expr_text_pos(node flat.Node, needle string, relative_start int, length int) token.Pos {
+	source, line_start, block_end := tc.sql_expr_source_range(node) or { return node.pos }
 	if relative := source[line_start..block_end].index(needle) {
 		start := line_start + relative + relative_start
 		return token.new_span(node.pos.id, start, start + length)
@@ -14212,21 +14151,7 @@ fn (tc &TypeChecker) sql_expr_head_pos(node flat.Node) token.Pos {
 }
 
 fn (tc &TypeChecker) sql_expr_text_last_pos(node flat.Node, needle string, length int) token.Pos {
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
-	mut anchor := int_min(int_max(node.pos.offset, 0), source.len)
-	if node.children_count > 0 {
-		db := tc.a.child_node(&node, 0)
-		anchor = int_min(int_max(db.pos.offset, 0), source.len)
-	}
-	line_start := if relative := source[..anchor].last_index('\n') {
-		relative + 1
-	} else {
-		0
-	}
-	mut block_end := int_min(int_max(node.pos.end, anchor), source.len)
-	if block_end <= anchor {
-		block_end = source.index_after('}!', anchor) or { source.len }
-	}
+	source, line_start, block_end := tc.sql_expr_source_range(node) or { return node.pos }
 	if relative := source[line_start..block_end].last_index(needle) {
 		start := line_start + relative
 		return token.new_span(node.pos.id, start, start + length)

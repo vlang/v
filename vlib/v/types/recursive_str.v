@@ -23,10 +23,18 @@ struct RecursiveStrConditionalParamFlow {
 }
 
 struct RecursiveStrParamLoopFlow {
+mut:
 	fallthrough []RecursiveStrParamEffect
 	breaks      []RecursiveStrParamEffect
 	continues   []RecursiveStrParamEffect
 	returns     []RecursiveStrParamEffect
+}
+
+fn (mut combined RecursiveStrParamLoopFlow) append_flow(flow RecursiveStrParamLoopFlow) {
+	combined.fallthrough << flow.fallthrough
+	combined.breaks << flow.breaks
+	combined.continues << flow.continues
+	combined.returns << flow.returns
 }
 
 struct RecursiveStrReturnedParam {
@@ -82,10 +90,18 @@ mut:
 }
 
 struct RecursiveStrLoopFlow {
+mut:
 	fallthrough []RecursiveStrEnv
 	breaks      []RecursiveStrEnv
 	continues   []RecursiveStrEnv
 	returns     []RecursiveStrEnv
+}
+
+fn (mut combined RecursiveStrLoopFlow) append_flow(flow RecursiveStrLoopFlow) {
+	combined.fallthrough << flow.fallthrough
+	combined.breaks << flow.breaks
+	combined.continues << flow.continues
+	combined.returns << flow.returns
 }
 
 struct RecursiveStrContext {
@@ -670,10 +686,7 @@ fn (mut tc TypeChecker) recursive_str_process_loop_control_stmt(id flat.NodeId, 
 
 fn (mut tc TypeChecker) recursive_str_process_loop_if(node flat.Node, source RecursiveStrEnv, ctx RecursiveStrContext) RecursiveStrLoopFlow {
 	mut base := source.clone_env()
-	mut fallthrough := []RecursiveStrEnv{}
-	mut breaks := []RecursiveStrEnv{}
-	mut continues := []RecursiveStrEnv{}
-	mut returns := []RecursiveStrEnv{}
+	mut combined := RecursiveStrLoopFlow{}
 	mut has_else := false
 	mut has_guaranteed_branch := false
 	mut i := 0
@@ -685,21 +698,13 @@ fn (mut tc TypeChecker) recursive_str_process_loop_if(node flat.Node, source Rec
 			flow := tc.recursive_str_process_loop_sequence(*child, 0, [
 				base.clone_env(),
 			], ctx)
-			fallthrough << flow.fallthrough
-			breaks << flow.breaks
-			continues << flow.continues
-			returns << flow.returns
+			combined.append_flow(flow)
 			i++
 			continue
 		}
 		mut condition_env := base.clone_env()
 		tc.recursive_str_eval_condition(child_id, mut condition_env, ctx)
-		mut condition_is_true := false
-		mut condition_is_false := false
-		if value := tc.constant_bool_value(child_id) {
-			condition_is_true = value
-			condition_is_false = !value
-		}
+		condition_is_true, condition_is_false := tc.recursive_str_condition(child_id)
 		if i + 1 < node.children_count {
 			block := tc.a.child_node(&node, i + 1)
 			if block.kind == .block {
@@ -709,10 +714,7 @@ fn (mut tc TypeChecker) recursive_str_process_loop_if(node flat.Node, source Rec
 					flow := tc.recursive_str_process_loop_sequence(*block, 0, [
 						branch_env,
 					], ctx)
-					fallthrough << flow.fallthrough
-					breaks << flow.breaks
-					continues << flow.continues
-					returns << flow.returns
+					combined.append_flow(flow)
 				}
 				base = condition_env
 				tc.recursive_str_apply_condition_facts(child_id, false, mut base)
@@ -727,14 +729,15 @@ fn (mut tc TypeChecker) recursive_str_process_loop_if(node flat.Node, source Rec
 		i++
 	}
 	if !has_else && !has_guaranteed_branch {
-		fallthrough << base
+		combined.fallthrough << base
 	}
-	return RecursiveStrLoopFlow{
-		fallthrough: fallthrough
-		breaks:      breaks
-		continues:   continues
-		returns:     returns
-	}
+	return combined
+}
+
+// Both flags are false when the condition cannot be determined statically.
+fn (tc &TypeChecker) recursive_str_condition(id flat.NodeId) (bool, bool) {
+	value := tc.constant_bool_value(id) or { return false, false }
+	return value, !value
 }
 
 fn (mut tc TypeChecker) recursive_str_process_loop_match(node flat.Node, source RecursiveStrEnv, ctx RecursiveStrContext) RecursiveStrLoopFlow {
@@ -742,10 +745,7 @@ fn (mut tc TypeChecker) recursive_str_process_loop_match(node flat.Node, source 
 	if node.children_count > 0 {
 		tc.recursive_str_eval_expr(tc.a.child(&node, 0), mut base, ctx)
 	}
-	mut fallthrough := []RecursiveStrEnv{}
-	mut breaks := []RecursiveStrEnv{}
-	mut continues := []RecursiveStrEnv{}
-	mut returns := []RecursiveStrEnv{}
+	mut combined := RecursiveStrLoopFlow{}
 	for i in 1 .. node.children_count {
 		branch := tc.a.child_node(&node, i)
 		if branch.kind != .match_branch {
@@ -758,27 +758,16 @@ fn (mut tc TypeChecker) recursive_str_process_loop_match(node flat.Node, source 
 		flow := tc.recursive_str_process_loop_sequence(*branch, start, [
 			branch_env,
 		], ctx)
-		fallthrough << flow.fallthrough
-		breaks << flow.breaks
-		continues << flow.continues
-		returns << flow.returns
+		combined.append_flow(flow)
 	}
 	if !tc.match_has_else_or_exhaustive_coverage(node) {
-		fallthrough << base
+		combined.fallthrough << base
 	}
-	return RecursiveStrLoopFlow{
-		fallthrough: fallthrough
-		breaks:      breaks
-		continues:   continues
-		returns:     returns
-	}
+	return combined
 }
 
 fn (mut tc TypeChecker) recursive_str_process_loop_select(node flat.Node, source RecursiveStrEnv, ctx RecursiveStrContext) RecursiveStrLoopFlow {
-	mut fallthrough := []RecursiveStrEnv{}
-	mut breaks := []RecursiveStrEnv{}
-	mut continues := []RecursiveStrEnv{}
-	mut returns := []RecursiveStrEnv{}
+	mut combined := RecursiveStrLoopFlow{}
 	for i in 0 .. node.children_count {
 		branch := tc.a.child_node(&node, i)
 		if branch.kind != .select_branch {
@@ -787,17 +776,9 @@ fn (mut tc TypeChecker) recursive_str_process_loop_select(node flat.Node, source
 		flow := tc.recursive_str_process_loop_sequence(*branch, 0, [
 			source.clone_env(),
 		], ctx)
-		fallthrough << flow.fallthrough
-		breaks << flow.breaks
-		continues << flow.continues
-		returns << flow.returns
+		combined.append_flow(flow)
 	}
-	return RecursiveStrLoopFlow{
-		fallthrough: fallthrough
-		breaks:      breaks
-		continues:   continues
-		returns:     returns
-	}
+	return combined
 }
 
 fn (mut tc TypeChecker) recursive_str_eval_expr(id flat.NodeId, mut env RecursiveStrEnv, ctx RecursiveStrContext) RecursiveStrBinding {
@@ -1072,46 +1053,7 @@ fn (mut tc TypeChecker) recursive_str_eval_struct_init(id flat.NodeId, node flat
 			}
 		}
 	}
-	if node.children_count != fields.len || fields.len == 0 {
-		return aggregate
-	}
-	mut receiver_text := ''
-	mut receiver_binding := RecursiveStrBinding{}
-	mut supplied := map[string]bool{}
-	for i in 0 .. node.children_count {
-		field := tc.a.child_node(&node, i)
-		if field.kind != .field_init || field.children_count != 1 {
-			return aggregate
-		}
-		field_name := if field.value.len > 0 { field.value } else { fields[i].name }
-		if field_name in supplied {
-			return aggregate
-		}
-		supplied[field_name] = true
-		value_id := tc.a.child(field, 0)
-		receiver_id := tc.recursive_str_struct_field_copy_receiver(value_id, field_name) or {
-			return aggregate
-		}
-		current_text := tc.source_text_for_node(receiver_id).trim_space()
-		if receiver_text.len == 0 {
-			receiver_text = current_text
-			receiver_binding = tc.recursive_str_binding_for_expr(receiver_id, env)
-			receiver_type := tc.resolve_type(receiver_id)
-			if !receiver_binding.can_recurse || !tc.type_compatible(receiver_type, target_type)
-				|| !tc.type_compatible(target_type, receiver_type) {
-				return aggregate
-			}
-		} else if current_text != receiver_text {
-			return aggregate
-		}
-	}
-	for field in fields {
-		if field.name !in supplied {
-			return aggregate
-		}
-	}
-	receiver_binding.typ_name = target_type.source_type_id()
-	return receiver_binding
+	return tc.recursive_str_copy_binding(node, fields, target_type, env, aggregate)
 }
 
 fn (tc &TypeChecker) recursive_str_struct_field_copy_receiver(id flat.NodeId, field_name string) ?flat.NodeId {
@@ -1992,12 +1934,7 @@ fn (mut tc TypeChecker) recursive_str_process_if_stmt(id flat.NodeId, mut env Re
 		}
 		mut condition_env := base.clone_env()
 		tc.recursive_str_eval_condition(child_id, mut condition_env, ctx)
-		mut condition_is_true := false
-		mut condition_is_false := false
-		if value := tc.constant_bool_value(child_id) {
-			condition_is_true = value
-			condition_is_false = !value
-		}
+		condition_is_true, condition_is_false := tc.recursive_str_condition(child_id)
 		if i + 1 < node.children_count {
 			block_id := tc.a.child(node, i + 1)
 			if tc.a.node(block_id).kind == .block {
@@ -2140,12 +2077,7 @@ fn (mut tc TypeChecker) recursive_str_eval_if_expr(id flat.NodeId, mut env Recur
 		}
 		mut condition_env := base.clone_env()
 		tc.recursive_str_eval_condition(child_id, mut condition_env, ctx)
-		mut condition_is_true := false
-		mut condition_is_false := false
-		if value := tc.constant_bool_value(child_id) {
-			condition_is_true = value
-			condition_is_false = !value
-		}
+		condition_is_true, condition_is_false := tc.recursive_str_condition(child_id)
 		if i + 1 < node.children_count {
 			block_id := tc.a.child(node, i + 1)
 			block := tc.a.node(block_id)
@@ -3191,7 +3123,12 @@ fn (tc &TypeChecker) recursive_str_struct_binding_for_expr(id flat.NodeId, node 
 		aggregate.element_keys << recursive_str_struct_field_key(field_name)
 		aggregate.elements << tc.recursive_str_binding_for_expr(tc.a.child(field, 0), env)
 	}
-	if fields.len == 0 || node.children_count != fields.len {
+	return tc.recursive_str_copy_binding(node, fields, target_type, env, aggregate)
+}
+
+// A complete field-for-field copy preserves the receiver's recursion state.
+fn (tc &TypeChecker) recursive_str_copy_binding(node flat.Node, fields []StructField, target_type Type, env RecursiveStrEnv, aggregate RecursiveStrBinding) RecursiveStrBinding {
+	if node.children_count != fields.len || fields.len == 0 {
 		return aggregate
 	}
 	mut receiver_text := ''
@@ -3207,7 +3144,8 @@ fn (tc &TypeChecker) recursive_str_struct_binding_for_expr(id flat.NodeId, node 
 			return aggregate
 		}
 		supplied[field_name] = true
-		receiver_id := tc.recursive_str_struct_field_copy_receiver(tc.a.child(field, 0), field_name) or {
+		value_id := tc.a.child(field, 0)
+		receiver_id := tc.recursive_str_struct_field_copy_receiver(value_id, field_name) or {
 			return aggregate
 		}
 		current_text := tc.source_text_for_node(receiver_id).trim_space()
@@ -3885,10 +3823,7 @@ fn (mut tc TypeChecker) recursive_str_param_loop_control_stmt(id flat.NodeId, so
 }
 
 fn (mut tc TypeChecker) recursive_str_param_loop_if(node flat.Node, source RecursiveStrParamEffect, name string, depth int) RecursiveStrParamLoopFlow {
-	mut fallthrough := []RecursiveStrParamEffect{}
-	mut breaks := []RecursiveStrParamEffect{}
-	mut continues := []RecursiveStrParamEffect{}
-	mut returns := []RecursiveStrParamEffect{}
+	mut combined := RecursiveStrParamLoopFlow{}
 	mut has_else := false
 	mut has_guaranteed_branch := false
 	mut i := 0
@@ -3898,18 +3833,10 @@ fn (mut tc TypeChecker) recursive_str_param_loop_if(node flat.Node, source Recur
 		if child.kind == .block {
 			has_else = true
 			flow := tc.recursive_str_param_loop_sequence(*child, 0, [source], name, depth)
-			fallthrough << flow.fallthrough
-			breaks << flow.breaks
-			continues << flow.continues
-			returns << flow.returns
+			combined.append_flow(flow)
 			break
 		}
-		mut condition_is_true := false
-		mut condition_is_false := false
-		if value := tc.constant_bool_value(child_id) {
-			condition_is_true = value
-			condition_is_false = !value
-		}
+		condition_is_true, condition_is_false := tc.recursive_str_condition(child_id)
 		if i + 1 >= node.children_count {
 			i++
 			continue
@@ -3921,10 +3848,7 @@ fn (mut tc TypeChecker) recursive_str_param_loop_if(node flat.Node, source Recur
 		}
 		if !condition_is_false {
 			flow := tc.recursive_str_param_loop_sequence(*block, 0, [source], name, depth)
-			fallthrough << flow.fallthrough
-			breaks << flow.breaks
-			continues << flow.continues
-			returns << flow.returns
+			combined.append_flow(flow)
 		}
 		i += 2
 		if condition_is_true {
@@ -3933,21 +3857,13 @@ fn (mut tc TypeChecker) recursive_str_param_loop_if(node flat.Node, source Recur
 		}
 	}
 	if !has_else && !has_guaranteed_branch {
-		fallthrough << source
+		combined.fallthrough << source
 	}
-	return RecursiveStrParamLoopFlow{
-		fallthrough: fallthrough
-		breaks:      breaks
-		continues:   continues
-		returns:     returns
-	}
+	return combined
 }
 
 fn (mut tc TypeChecker) recursive_str_param_loop_match(node flat.Node, source RecursiveStrParamEffect, name string, depth int) RecursiveStrParamLoopFlow {
-	mut fallthrough := []RecursiveStrParamEffect{}
-	mut breaks := []RecursiveStrParamEffect{}
-	mut continues := []RecursiveStrParamEffect{}
-	mut returns := []RecursiveStrParamEffect{}
+	mut combined := RecursiveStrParamLoopFlow{}
 	for i in 1 .. node.children_count {
 		branch := tc.a.child_node(&node, i)
 		if branch.kind != .match_branch {
@@ -3955,44 +3871,25 @@ fn (mut tc TypeChecker) recursive_str_param_loop_match(node flat.Node, source Re
 		}
 		start := if branch.value.is_int() { branch.value.int() } else { 0 }
 		flow := tc.recursive_str_param_loop_sequence(*branch, start, [source], name, depth)
-		fallthrough << flow.fallthrough
-		breaks << flow.breaks
-		continues << flow.continues
-		returns << flow.returns
+		combined.append_flow(flow)
 	}
 	if !tc.match_has_else_or_exhaustive_coverage(node) {
-		fallthrough << source
+		combined.fallthrough << source
 	}
-	return RecursiveStrParamLoopFlow{
-		fallthrough: fallthrough
-		breaks:      breaks
-		continues:   continues
-		returns:     returns
-	}
+	return combined
 }
 
 fn (mut tc TypeChecker) recursive_str_param_loop_select(node flat.Node, source RecursiveStrParamEffect, name string, depth int) RecursiveStrParamLoopFlow {
-	mut fallthrough := []RecursiveStrParamEffect{}
-	mut breaks := []RecursiveStrParamEffect{}
-	mut continues := []RecursiveStrParamEffect{}
-	mut returns := []RecursiveStrParamEffect{}
+	mut combined := RecursiveStrParamLoopFlow{}
 	for i in 0 .. node.children_count {
 		branch := tc.a.child_node(&node, i)
 		if branch.kind != .select_branch {
 			continue
 		}
 		flow := tc.recursive_str_param_loop_sequence(*branch, 0, [source], name, depth)
-		fallthrough << flow.fallthrough
-		breaks << flow.breaks
-		continues << flow.continues
-		returns << flow.returns
+		combined.append_flow(flow)
 	}
-	return RecursiveStrParamLoopFlow{
-		fallthrough: fallthrough
-		breaks:      breaks
-		continues:   continues
-		returns:     returns
-	}
+	return combined
 }
 
 fn (tc &TypeChecker) recursive_str_conditional_stmt_id(id flat.NodeId) ?flat.NodeId {
@@ -4031,12 +3928,7 @@ fn (mut tc TypeChecker) recursive_str_conditional_param_flow(id flat.NodeId, nam
 			}
 			break
 		}
-		mut condition_is_true := false
-		mut condition_is_false := false
-		if value := tc.constant_bool_value(child_id) {
-			condition_is_true = value
-			condition_is_false = !value
-		}
+		condition_is_true, condition_is_false := tc.recursive_str_condition(child_id)
 		if i + 1 >= node.children_count {
 			i++
 			continue

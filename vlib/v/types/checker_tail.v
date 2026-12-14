@@ -14943,38 +14943,18 @@ fn (tc &TypeChecker) selector_has_shared_elements(node flat.Node) bool {
 
 // struct_field_is_shared checks shared storage using the field owner spelling ID.
 pub fn (tc &TypeChecker) struct_field_is_shared(struct_name_id u32, field_name string) bool {
-	if struct_name_id == 0 || field_name == '' || tc.struct_shared_fields.len == 0 {
-		return false
-	}
-	if tc.struct_shared_fields[struct_name_id][field_name] {
-		return true
-	}
-	syntax := flat.source_type_syntax(struct_name_id)
-	mut candidates := []u32{cap: 4}
-	if syntax.application_valid() {
-		candidates << syntax.application_base()
-	}
-	if flat.source_type_shape(struct_name_id).has(.dotted) {
-		candidates << syntax.unqualified()
-	} else {
-		qname_id := tc.qualify_type_name(struct_name_id)
-		if qname_id != struct_name_id {
-			candidates << qname_id
-		}
-	}
-	for candidate_id in candidates {
-		if tc.struct_shared_fields[candidate_id][field_name] {
-			return true
-		}
-	}
-	return false
+	return tc.has_shared_field(tc.struct_shared_fields, struct_name_id, field_name)
 }
 
 fn (tc &TypeChecker) struct_field_has_shared_elements(struct_name_id u32, field_name string) bool {
-	if struct_name_id == 0 || field_name == '' {
+	return tc.has_shared_field(tc.struct_shared_element_fields, struct_name_id, field_name)
+}
+
+fn (tc &TypeChecker) has_shared_field(fields map[u32]map[string]bool, struct_name_id u32, field_name string) bool {
+	if struct_name_id == 0 || field_name == '' || fields.len == 0 {
 		return false
 	}
-	if tc.struct_shared_element_fields[struct_name_id][field_name] {
+	if fields[struct_name_id][field_name] {
 		return true
 	}
 	syntax := flat.source_type_syntax(struct_name_id)
@@ -14991,7 +14971,7 @@ fn (tc &TypeChecker) struct_field_has_shared_elements(struct_name_id u32, field_
 		}
 	}
 	for candidate_id in candidates {
-		if tc.struct_shared_element_fields[candidate_id][field_name] {
+		if fields[candidate_id][field_name] {
 			return true
 		}
 	}
@@ -19685,7 +19665,7 @@ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
 }
 
 fn (tc &TypeChecker) expr_uses_ident(id flat.NodeId, name string) bool {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len || name == '' {
+	if !tc.valid_node_id(id) || name == '' {
 		return false
 	}
 	node := tc.a.nodes[int(id)]
@@ -19731,30 +19711,8 @@ fn (tc &TypeChecker) array_map_result_borrows_element(node flat.Node) bool {
 	} else if _ := fn_type_from_type(tc.resolve_type(arg_id)) {
 		return true
 	}
-	return tc.array_map_expr_references_ident(body_id, elem_name)
+	return tc.expr_uses_ident(body_id, elem_name)
 		&& !tc.ownership_expr_creates_owned_value(body_id)
-}
-
-fn (tc &TypeChecker) array_map_expr_references_ident(id flat.NodeId, name string) bool {
-	if !tc.valid_node_id(id) || name == '' {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
-	if node.kind == .ident && node.value == name {
-		return true
-	}
-	if node.kind == .lambda_expr && node.children_count > 1 {
-		first := tc.a.child_node(&node, 0)
-		if first.kind == .ident && first.value == name {
-			return false
-		}
-	}
-	for child_id in tc.a.children_of(&node) {
-		if tc.array_map_expr_references_ident(child_id, name) {
-			return true
-		}
-	}
-	return false
 }
 
 fn (tc &TypeChecker) array_contains_elem_type(base_node flat.Node, array_type Array) Type {

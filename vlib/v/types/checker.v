@@ -25066,6 +25066,10 @@ fn comptime_static_attribute_kind_value(recorded_kind int) string {
 }
 
 fn comptime_static_replace_unquoted(cond string, needle string, replacement string) string {
+	return replace_comptime_token(cond, needle, replacement, false)
+}
+
+fn replace_comptime_token(cond string, needle string, replacement string, bare_ident bool) string {
 	if needle == '' || !cond.contains(needle) {
 		return cond
 	}
@@ -25079,11 +25083,11 @@ fn comptime_static_replace_unquoted(cond string, needle string, replacement stri
 			continue
 		}
 		if offset + needle.len <= cond.len && cond[offset..offset + needle.len] == needle {
-			before_ok := !comptime_cond_name_char(needle[0]) || offset == 0
+			before_ok := (!bare_ident && !comptime_cond_name_char(needle[0])) || offset == 0
 				|| !comptime_cond_name_char(cond[offset - 1])
 			after := offset + needle.len
-			after_ok := !comptime_cond_name_char(needle[needle.len - 1]) || after >= cond.len
-				|| !comptime_cond_name_char(cond[after])
+			after_ok := (!bare_ident && !comptime_cond_name_char(needle[needle.len - 1])) || after >= cond.len
+				|| (!comptime_cond_name_char(cond[after]) && (!bare_ident || cond[after] != `.`))
 			if before_ok && after_ok {
 				out += replacement
 				offset = after

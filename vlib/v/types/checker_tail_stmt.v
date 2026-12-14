@@ -16546,96 +16546,7 @@ fn (tc &TypeChecker) substitute_generic_type(typ Type, args_ids []u32, param_nam
 	if args_ids.len == 0 {
 		return typ
 	}
-	if typ is Unknown {
-		if typ.placeholder != 0 {
-			idx := if param_names.len > 0 {
-				param_names.index(typ.placeholder)
-			} else {
-				generic_param_index(flat.source_type_name(typ.placeholder))
-			}
-			if idx >= 0 && idx < args_ids.len {
-				return *tc.parse_type(trimmed_source_type_id(args_ids[idx]))
-			}
-		}
-		return typ
-	}
-	if typ is Array {
-		return tc.array_of(tc.substitute_generic_type(typ.elem_type, args_ids, param_names))
-	}
-	if typ is ArrayFixed {
-		return Type(ArrayFixed{
-			elem_type: tc.intern_type_reference(tc.substitute_generic_type(typ.elem_type, args_ids, param_names))
-			len:       typ.len
-			len_expr:  subst_generic_const_expr(typ.len_expr, args_ids, param_names)
-		})
-	}
-	if typ is Map {
-		return Type(Map{
-			key_type:   tc.intern_type_reference(tc.substitute_generic_type(typ.key_type, args_ids, param_names))
-			value_type: tc.intern_type_reference(tc.substitute_generic_type(typ.value_type, args_ids, param_names))
-		})
-	}
-	if typ is Pointer {
-		return tc.pointer_to(tc.substitute_generic_type(typ.base_type, args_ids, param_names))
-	}
-	if typ is OptionType {
-		base_type := tc.substitute_generic_type(typ.base_type, args_ids, param_names)
-		if base_type is OptionType {
-			return base_type
-		}
-		return tc.option_of(base_type)
-	}
-	if typ is ResultType {
-		base_type := tc.substitute_generic_type(typ.base_type, args_ids, param_names)
-		if base_type is ResultType {
-			return base_type
-		}
-		return tc.result_of(base_type)
-	}
-	if typ is Struct {
-		return make_struct_type(subst_generic_text(typ.source_type_id(), args_ids, param_names))
-	}
-	if typ is Interface {
-		return make_interface_type(subst_generic_text(typ.source_type_id(), args_ids, param_names))
-	}
-	if typ is Alias {
-		return Type(Alias{
-			name_id:   subst_generic_text(typ.source_type_id(), args_ids, param_names)
-			base_type: tc.intern_type_reference(tc.substitute_generic_type(typ.base_type, args_ids, param_names))
-		})
-	}
-	if typ is SumType {
-		if flat.source_type_shape(typ.source_type_id()).has(.bracketed) {
-			return *tc.parse_type(subst_generic_text(typ.source_type_id(), args_ids, param_names))
-		}
-		return typ
-	}
-	if typ is FnType {
-		mut params := []FnParam{cap: typ.params.len}
-		for param in typ.params {
-			substituted := tc.substitute_generic_type(param.typ, args_ids, param_names)
-			slot := if param.is_mut { mut_param_semantic_type(substituted) } else { substituted }
-			params << FnParam{
-				typ:    tc.intern_type_reference(slot)
-				is_mut: param.is_mut
-			}
-		}
-		result := tc.substitute_generic_type(typ.return_type, args_ids, param_names)
-		signature := FnType{
-			params:      params
-			is_variadic: typ.is_variadic
-			return_type: tc.intern_type_reference(result)
-		}
-		return Type(signature)
-	}
-	if typ is MultiReturn {
-		mut parts := []Type{}
-		for part in typ.types {
-			parts << tc.substitute_generic_type(part, args_ids, param_names)
-		}
-		return make_multi_return_type(parts)
-	}
-	return typ
+	return tc.apply_type_arguments(typ, &TypeArguments{ ids: args_ids, names: param_names })
 }
 
 // substitute_generic_type_values replaces generic placeholders with already
@@ -16645,82 +16556,112 @@ fn (tc &TypeChecker) substitute_generic_type_values(typ Type, args []Type, param
 	if args.len == 0 {
 		return typ
 	}
+	return tc.apply_type_arguments(typ, &TypeArguments{ values: args, names: param_names })
+}
+
+// Exactly one argument list is populated. Keep resolved values intact across module boundaries.
+struct TypeArguments {
+	names  []u32
+	ids    []u32
+	values []Type
+}
+
+fn (args &TypeArguments) substitute_name(name_id u32) u32 {
+	if args.ids.len > 0 {
+		return subst_generic_text(name_id, args.ids, args.names)
+	}
+	return substitute_generic_named_type_values(name_id, args.values, args.names)
+}
+
+fn (tc &TypeChecker) apply_type_arguments(typ Type, args &TypeArguments) Type {
 	if typ is Unknown {
 		if typ.placeholder != 0 {
-			idx := if param_names.len > 0 {
-				param_names.index(typ.placeholder)
+			idx := if args.names.len > 0 {
+				args.names.index(typ.placeholder)
 			} else {
 				generic_param_index(flat.source_type_name(typ.placeholder))
 			}
-			if idx >= 0 && idx < args.len {
-				return args[idx]
+			if idx >= 0 && idx < args.ids.len {
+				return *tc.parse_type(trimmed_source_type_id(args.ids[idx]))
+			}
+			if idx >= 0 && idx < args.values.len {
+				return args.values[idx]
 			}
 		}
 		return typ
 	}
 	if typ is Array {
-		return tc.array_of(tc.substitute_generic_type_values(typ.elem_type, args, param_names))
+		return tc.array_of(tc.apply_type_arguments(typ.elem_type, args))
 	}
 	if typ is ArrayFixed {
-		mut arg_ids := []u32{cap: args.len}
-		for arg in args {
-			arg_ids << arg.source_type_id()
-		}
+		arg_ids := if args.ids.len > 0 { args.ids } else { args.values.map(it.source_type_id()) }
 		return Type(ArrayFixed{
-			elem_type: tc.intern_type_reference(tc.substitute_generic_type_values(typ.elem_type, args, param_names))
+			elem_type: tc.intern_type_reference(tc.apply_type_arguments(typ.elem_type, args))
 			len:       typ.len
-			len_expr:  subst_generic_const_expr(typ.len_expr, arg_ids, param_names)
+			len_expr:  subst_generic_const_expr(typ.len_expr, arg_ids, args.names)
 		})
 	}
 	if typ is Map {
 		return Type(Map{
-			key_type:   tc.intern_type_reference(tc.substitute_generic_type_values(typ.key_type, args, param_names))
-			value_type: tc.intern_type_reference(tc.substitute_generic_type_values(typ.value_type, args, param_names))
+			key_type:   tc.intern_type_reference(tc.apply_type_arguments(typ.key_type, args))
+			value_type: tc.intern_type_reference(tc.apply_type_arguments(typ.value_type, args))
 		})
 	}
-	if typ is Channel {
+	if typ is Channel && args.values.len > 0 {
 		return Type(Channel{
-			elem_type: tc.intern_type_reference(tc.substitute_generic_type_values(typ.elem_type, args, param_names))
+			elem_type: tc.intern_type_reference(tc.apply_type_arguments(typ.elem_type, args))
 			is_mut:    typ.is_mut
 		})
 	}
 	if typ is Pointer {
-		return tc.pointer_to(tc.substitute_generic_type_values(typ.base_type, args, param_names))
+		return tc.pointer_to(tc.apply_type_arguments(typ.base_type, args))
 	}
 	if typ is OptionType {
-		base_type := tc.substitute_generic_type_values(typ.base_type, args, param_names)
+		base_type := tc.apply_type_arguments(typ.base_type, args)
 		if base_type is OptionType {
 			return base_type
 		}
 		return tc.option_of(base_type)
 	}
 	if typ is ResultType {
-		base_type := tc.substitute_generic_type_values(typ.base_type, args, param_names)
+		base_type := tc.apply_type_arguments(typ.base_type, args)
 		if base_type is ResultType {
 			return base_type
 		}
 		return tc.result_of(base_type)
 	}
 	if typ is Struct {
-		return make_struct_type(substitute_generic_named_type_values(typ.source_type_id(), args, param_names))
+		return make_struct_type(args.substitute_name(typ.source_type_id()))
 	}
 	if typ is Interface {
-		return make_interface_type(substitute_generic_named_type_values(typ.source_type_id(), args, param_names))
+		return make_interface_type(args.substitute_name(typ.source_type_id()))
+	}
+	if typ is Alias && args.ids.len > 0 {
+		return Type(Alias{
+			name_id:   args.substitute_name(typ.source_type_id())
+			base_type: tc.intern_type_reference(tc.apply_type_arguments(typ.base_type, args))
+		})
 	}
 	if typ is SumType {
-		return make_sum_type(substitute_generic_named_type_values(typ.source_type_id(), args, param_names))
+		if args.ids.len > 0 {
+			if flat.source_type_shape(typ.source_type_id()).has(.bracketed) {
+				return *tc.parse_type(args.substitute_name(typ.source_type_id()))
+			}
+			return typ
+		}
+		return make_sum_type(args.substitute_name(typ.source_type_id()))
 	}
 	if typ is FnType {
 		mut params := []FnParam{cap: typ.params.len}
 		for param in typ.params {
-			substituted := tc.substitute_generic_type_values(param.typ, args, param_names)
+			substituted := tc.apply_type_arguments(param.typ, args)
 			slot := if param.is_mut { mut_param_semantic_type(substituted) } else { substituted }
 			params << FnParam{
 				typ:    tc.intern_type_reference(slot)
 				is_mut: param.is_mut
 			}
 		}
-		result := tc.substitute_generic_type_values(typ.return_type, args, param_names)
+		result := tc.apply_type_arguments(typ.return_type, args)
 		signature := FnType{
 			params:      params
 			is_variadic: typ.is_variadic
@@ -16731,7 +16672,7 @@ fn (tc &TypeChecker) substitute_generic_type_values(typ Type, args []Type, param
 	if typ is MultiReturn {
 		mut parts := []Type{cap: typ.types.len}
 		for part in typ.types {
-			parts << tc.substitute_generic_type_values(part, args, param_names)
+			parts << tc.apply_type_arguments(part, args)
 		}
 		return make_multi_return_type(parts)
 	}
@@ -22466,7 +22407,7 @@ fn (tc &TypeChecker) resolve_index_base_value_type(base_type Type) Type {
 // what c_type would, so it never widens the set of "compatible" signatures.
 fn (tc &TypeChecker) c_extern_abi_type(t &Type) string {
 	if t is Primitive {
-		return prim_c_type(t)
+		return prim_c_type_from(t.props, t.size)
 	}
 	if t is Pointer {
 		return tc.c_extern_abi_type(t.base_type) + '*'
@@ -22580,7 +22521,7 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		if t.size == 0 && t.props.has(.integer) && !t.props.has(.unsigned) {
 			return platform_int_c_type
 		}
-		return prim_c_type(t)
+		return prim_c_type_from(t.props, t.size)
 	}
 	if t is Array {
 		return 'Array'
@@ -24293,102 +24234,19 @@ fn infix_operator_name(op flat.Op) ?string {
 	return none
 }
 
-// prim_c_type_from supports prim c type from handling for types.
 // prim_c_source_type_id is the spelling id of prim_c_type_from's C type name.
 fn prim_c_source_type_id(props Properties, size u8) u32 {
-	if props.has(.boolean) {
-		return flat.source_type_bool
-	}
-	if props.has(.integer) {
-		if props.has(.unsigned) {
-			return match size {
-				8 { flat.source_type_u8 }
-				16 { flat.source_type_u16 }
-				32 { flat.source_type_u32 }
-				64 { flat.source_type_u64 }
-				else { flat.source_type_id('u${size}') }
-			}
-		}
-		return match size {
-			0 { flat.source_type_int }
-			8 { flat.source_type_i8 }
-			16 { flat.source_type_i16 }
-			32 { flat.source_type_i32 }
-			64 { flat.source_type_i64 }
-			else { flat.source_type_id('i${size}') }
-		}
-	}
-	if props.has(.float) {
+	if props.has(.float) && !props.has(.boolean) && !props.has(.integer) {
 		return if size == 32 { checker_source_float } else { checker_source_double }
 	}
-	return flat.source_type_int
+	return primitive_source_type_id(props, size)
 }
 
 fn prim_c_type_from(props Properties, size u8) string {
-	if props.has(.boolean) {
-		return 'bool'
+	if props.has(.float) && !props.has(.boolean) && !props.has(.integer) {
+		return if size == 32 { 'float' } else { 'double' }
 	}
-	if props.has(.integer) {
-		if props.has(.unsigned) {
-			return match size {
-				8 { 'u8' }
-				16 { 'u16' }
-				32 { 'u32' }
-				64 { 'u64' }
-				else { 'u${size}' }
-			}
-		}
-		return match size {
-			0 { 'int' }
-			8 { 'i8' }
-			16 { 'i16' }
-			32 { 'i32' }
-			64 { 'i64' }
-			else { 'i${size}' }
-		}
-	}
-	if props.has(.float) {
-		return match size {
-			32 { 'float' }
-			64 { 'double' }
-			else { 'double' }
-		}
-	}
-	return 'int'
-}
-
-// prim_c_type supports prim c type handling for types.
-fn prim_c_type(p Primitive) string {
-	if p.props.has(.boolean) {
-		return 'bool'
-	}
-	if p.props.has(.integer) {
-		if p.props.has(.unsigned) {
-			return match p.size {
-				8 { 'u8' }
-				16 { 'u16' }
-				32 { 'u32' }
-				64 { 'u64' }
-				else { 'u${p.size}' }
-			}
-		}
-		return match p.size {
-			0 { 'int' }
-			8 { 'i8' }
-			16 { 'i16' }
-			32 { 'i32' }
-			64 { 'i64' }
-			else { 'i${p.size}' }
-		}
-	}
-	if p.props.has(.float) {
-		return match p.size {
-			32 { 'float' }
-			64 { 'double' }
-			else { 'double' }
-		}
-	}
-	return 'int'
+	return prim_name_from(props, size)
 }
 
 // find_matching_bracket resolves find matching bracket information for types.
