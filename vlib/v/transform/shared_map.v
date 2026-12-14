@@ -121,13 +121,13 @@ fn (mut t Transformer) collect_shared_map_reads_in_stmt(id NodeId, node Node) {
 		}
 		.return_stmt, .assert_stmt {
 			for i in 0 .. node.children_count {
-				t.collect_shared_map_reads(t.a.child(node, i), false, false)
+				t.collect_shared_map_reads(t.child(node, i), false, false)
 			}
 		}
 		.decl_assign, .assign, .selector_assign, .index_assign {
 			for i in 0 .. node.children_count {
 				// the targets are only walked for the reads in their indexes
-				t.collect_shared_map_reads(t.a.child(node, i), i % 2 == 0, false)
+				t.collect_shared_map_reads(t.child(node, i), i % 2 == 0, false)
 			}
 		}
 		.if_expr, .match_stmt {
@@ -135,14 +135,14 @@ fn (mut t Transformer) collect_shared_map_reads_in_stmt(id NodeId, node Node) {
 		}
 		.for_stmt {
 			if node.children_count > 1 {
-				t.collect_shared_map_reads(t.a.child(node, 1), false, false)
+				t.collect_shared_map_reads(t.child(node, 1), false, false)
 			}
 		}
 		.for_in_stmt {
 			// the container, or the start and the end of a range
 			binds_mut := t.for_in_binds_mut(node)
 			for i in 2 .. t.for_in_header_len(node) {
-				t.collect_shared_map_reads(t.a.child(node, i), binds_mut, false)
+				t.collect_shared_map_reads(t.child(node, i), binds_mut, false)
 			}
 		}
 		.select_stmt {
@@ -174,7 +174,7 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 				}
 			}
 			for i in 0 .. node.children_count {
-				t.collect_shared_map_reads(t.a.child(node, i), target && i == 0, false)
+				t.collect_shared_map_reads(t.child(node, i), target && i == 0, false)
 			}
 		}
 		.or_expr {
@@ -189,12 +189,12 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 			// an `m[k] or {}` that is not locked as a whole is not locked at all
 			t.collect_shared_map_reads(index_id, true, false)
 			if node.children_count > 1 {
-				t.collect_shared_map_reads_in_block(t.a.child(node, 1), true)
+				t.collect_shared_map_reads_in_block(t.child(node, 1), true)
 			}
 		}
 		.in_expr {
 			if node.children_count == 2 {
-				if base_id := t.shared_map_base(t.a.child(node, 1)) {
+				if base_id := t.shared_map_base(t.child(node, 1)) {
 					t.record_shared_map_read(id, base_id)
 					return
 				}
@@ -227,23 +227,23 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 		}
 		.paren {
 			for i in 0 .. node.children_count {
-				t.collect_shared_map_reads(t.a.child(node, i), target, is_stmt)
+				t.collect_shared_map_reads(t.child(node, i), target, is_stmt)
 			}
 		}
 		.prefix {
 			for i in 0 .. node.children_count {
-				t.collect_shared_map_reads(t.a.child(node, i), node.op == .amp, false)
+				t.collect_shared_map_reads(t.child(node, i), node.op == .amp, false)
 			}
 		}
 		.postfix {
 			for i in 0 .. node.children_count {
-				t.collect_shared_map_reads(t.a.child(node, i), true, false)
+				t.collect_shared_map_reads(t.child(node, i), true, false)
 			}
 		}
 		.infix {
 			appends := is_stmt && node.op == .left_shift
 			for i in 0 .. node.children_count {
-				t.collect_shared_map_reads(t.a.child(node, i), appends && i == 0, false)
+				t.collect_shared_map_reads(t.child(node, i), appends && i == 0, false)
 			}
 		}
 		.if_expr {
@@ -252,13 +252,13 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 			if cond.kind == .decl_assign {
 				// `if v := m[k] {` is not locked, but the reads in its other parts are
 				for i in 0 .. cond.children_count {
-					t.collect_shared_map_reads(t.a.child(cond, i), true, false)
+					t.collect_shared_map_reads(t.child(cond, i), true, false)
 				}
 			} else {
 				t.collect_shared_map_reads(t.first_child(node), false, false)
 			}
 			for i in 1 .. node.children_count {
-				branch_id := t.a.child(node, i)
+				branch_id := t.child(node, i)
 				if branch_id < 0 { continue }
 				if t.a.nodes[branch_id].kind == .if_expr {
 					t.collect_shared_map_reads(branch_id, false, is_stmt)
@@ -274,7 +274,7 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 			}
 			for i in 1 .. node.children_count {
 				// the value of a branch is not lowered as a statement
-				t.collect_shared_map_reads_in_block(t.a.child(node, i), !is_stmt)
+				t.collect_shared_map_reads_in_block(t.child(node, i), !is_stmt)
 			}
 		}
 		.select_stmt {
@@ -289,7 +289,7 @@ fn (mut t Transformer) collect_shared_map_reads(id NodeId, in_target bool, is_st
 				if is_recv {
 					// the target of `x := <-ch` / `x = <-ch`, then the receive
 					t.collect_shared_map_reads(t.first_child(branch), true, false)
-					t.collect_shared_map_reads(t.a.child(branch, 1), false, false)
+					t.collect_shared_map_reads(t.child(branch, 1), false, false)
 				} else if branch.children_count > 0 {
 					t.collect_shared_map_reads(t.first_child(branch), false, false)
 				}
@@ -317,7 +317,7 @@ fn (mut t Transformer) collect_shared_map_reads_in_block(id NodeId, with_body bo
 		0
 	}
 	for i in 0 .. node.children_count {
-		child_id := t.a.child(node, i)
+		child_id := t.child(node, i)
 		if child_id < 0 { continue }
 		if i < body_start {
 			t.collect_shared_map_reads(child_id, false, false)
@@ -334,14 +334,14 @@ fn (mut t Transformer) record_shared_map_read(id NodeId, base_id NodeId) {
 
 fn (mut t Transformer) collect_shared_map_reads_in_children(node Node) {
 	for i in 0 .. node.children_count {
-		t.collect_shared_map_reads(t.a.child(node, i), false, false)
+		t.collect_shared_map_reads(t.child(node, i), false, false)
 	}
 }
 
 fn (t &Transformer) for_in_binds_mut(node Node) bool {
 	for i in 0 .. 2 {
 		if i < node.children_count {
-			child_id := t.a.child(node, i)
+			child_id := t.child(node, i)
 			if child_id >= 0 && t.a.nodes[child_id].is_mut { return true }
 		}
 	}

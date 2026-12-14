@@ -1528,7 +1528,7 @@ fn (t &Transformer) sum_projection_has_temporary_storage(id NodeId) bool {
 				// that array still borrow it; dynamic arrays and maps have separate storage.
 				mut backing := t.unwrap_parens(source)
 				for t.is_range_index_expr(backing) {
-					backing = t.unwrap_parens(t.a.child(t.a.node(backing), 0))
+					backing = t.unwrap_parens(t.child(t.a.node(backing), 0))
 				}
 				if !t.is_fixed_array_type(t.sum_projection_source_type(backing)) {
 					return projection && !t.expr_can_take_address(current)

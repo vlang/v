@@ -1655,7 +1655,7 @@ fn (t &Transformer) sql_indexed_element_type(receiver NodeId) ?u32 {
 	if node.kind != .index || node.children_count < 2 || node.value == 'range' { return none }
 	mut base_id := t.first_child(node)
 	for t.a.nodes[base_id].kind == .paren && t.a.nodes[base_id].children_count > 0 {
-		base_id = t.a.child(t.a.nodes[base_id], 0)
+		base_id = t.child(t.a.nodes[base_id], 0)
 	}
 	base := t.node_value(base_id)
 	mut raw_id := u32(0)
@@ -3278,7 +3278,7 @@ fn (mut t Transformer) sql_decl_attribute_metas(node_id int, node &Node) []Attri
 	target := marker.value['@attributes:'.len..].int()
 	mut targets_decl := target == node_id
 	for i in 0 .. node.children_count {
-		if int(t.a.child(node, i)) == target {
+		if int(t.child(node, i)) == target {
 			targets_decl = true
 			break
 		}

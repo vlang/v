@@ -1291,7 +1291,7 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 	typed_callee := t.make_selector(typed_base, callee.value, callee.typ)
 	mut args := []NodeId{cap: transformed.children_count - 1}
 	for i in 1 .. transformed.children_count {
-		args << t.a.child(transformed, i)
+		args << t.child(transformed, i)
 	}
 	return t.make_call_expr_typed(typed_callee, args, transformed.typ)
 }
@@ -1350,7 +1350,7 @@ fn (mut t Transformer) retype_interface_receiver(id NodeId, typ_id u32) NodeId {
 	node := t.node_value(id)
 	mut children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		children << t.a.child(node, i)
+		children << t.child(node, i)
 	}
 	retyped := t.copy_node_with_children(node, children)
 	t.annotate(retyped, typ_id)

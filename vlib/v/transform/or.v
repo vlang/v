@@ -115,7 +115,7 @@ fn (mut t Transformer) array_get_call_info(call_id NodeId) ?ArrayIndexInfo {
 		return none
 	}
 	if _ := t.checker_selected_receiver_method_name(call_id, 'array.get') { return none }
-	return t.array_index_info_from_parts(t.first_child(fn_node), t.a.child(call, 1))
+	return t.array_index_info_from_parts(t.first_child(fn_node), t.child(call, 1))
 }
 
 fn (mut t Transformer) array_index_info_from_parts(base_id NodeId, index_expr_id NodeId) ?ArrayIndexInfo {
@@ -221,8 +221,8 @@ fn (mut t Transformer) string_slice_info(index_id NodeId) ?StringSliceInfo {
 	if t.normalize_type_alias(base_type) != flat.source_type_string { return none }
 	return StringSliceInfo{
 		base_id:  base_id
-		start_id: t.a.child(expr, 1)
-		end_id:   if expr.children_count > 2 { t.a.child(expr, 2) } else { flat.empty_node }
+		start_id: t.child(expr, 1)
+		end_id:   if expr.children_count > 2 { t.child(expr, 2) } else { flat.empty_node }
 		has_end:  expr.children_count > 2
 	}
 }
@@ -378,7 +378,7 @@ fn (mut t Transformer) channel_receive_or_info(node Node) ?ChannelReceiveInfo {
 
 fn (mut t Transformer) transform_channel_receive_or_expr(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
-	body_id := t.a.child(node, 1)
+	body_id := t.child(node, 1)
 	info := t.channel_receive_or_info(node) or { return id }
 	val_name := t.new_temp('chan_val')
 	ok_name := t.new_temp('chan_ok')
@@ -598,7 +598,7 @@ fn (mut t Transformer) enum_from_info(expr_id NodeId) ?EnumFromInfo {
 	} else {
 		t.enum_type_from_node(t.first_child(fn_node)) or { return none }
 	}
-	arg_id := t.a.child(expr, 1)
+	arg_id := t.child(expr, 1)
 	arg_node := t.node_value(arg_id)
 	mut arg_type := if arg_node.kind in [.string_literal, .string_interp] {
 		flat.source_type_string
@@ -1919,7 +1919,7 @@ fn (mut t Transformer) lower_optional_leaf_with_outer_or(expr_id NodeId, or_node
 	expr_type_source_id_2, value_type := t.or_expr_types(source_id, 0)
 
 	if !t.is_optional_type_name(expr_type_source_id_2) { return none }
-	body_id := t.a.child(or_node, 1)
+	body_id := t.child(or_node, 1)
 	opt_tmp := t.new_temp('or_opt')
 	val_tmp := t.new_temp('or_leaf')
 	outer_pending := t.take_pending()
@@ -2241,12 +2241,12 @@ fn (t &Transformer) block_trailing_multi_return_values(node Node, expected_count
 	mut values := []NodeId{cap: expected_count}
 	mut start_index := node.children_count
 	for i := node.children_count - 1; i >= 0; i-- {
-		stmt_id := t.a.child(node, i)
+		stmt_id := t.child(node, i)
 		stmt := t.node_value(stmt_id)
 		if stmt.kind != .expr_stmt || stmt.children_count == 0 { break }
 		if t.stmt_tail_exits(stmt_id) { return none }
 		for j := stmt.children_count - 1; j >= 0; j-- {
-			values.prepend(t.a.child(stmt, j))
+			values.prepend(t.child(stmt, j))
 			if values.len == expected_count {
 				start_index = i
 				break
@@ -2271,7 +2271,7 @@ fn (mut t Transformer) lower_or_multi_return_tail(id NodeId, target_name string,
 			if t.or_tail_can_supply_multi_return(last_id, field_types.len) {
 				mut result := []NodeId{}
 				for i in 0 .. node.children_count - 1 {
-					child_id := t.a.child(node, i)
+					child_id := t.child(node, i)
 					expanded := t.transform_stmt(child_id)
 					t.drain_pending(mut result)
 					result << expanded
@@ -2284,7 +2284,7 @@ fn (mut t Transformer) lower_or_multi_return_tail(id NodeId, target_name string,
 			if tail := t.block_trailing_multi_return_values(node, field_types.len) {
 				mut result := []NodeId{}
 				for i in 0 .. tail.start_index {
-					child_id := t.a.child(node, i)
+					child_id := t.child(node, i)
 					expanded := t.transform_stmt(child_id)
 					t.drain_pending(mut result)
 					result << expanded
@@ -2300,7 +2300,7 @@ fn (mut t Transformer) lower_or_multi_return_tail(id NodeId, target_name string,
 			if node.children_count == field_types.len {
 				mut values := []NodeId{cap: node.children_count}
 				for i in 0 .. node.children_count {
-					values << t.a.child(node, i)
+					values << t.child(node, i)
 				}
 				return t.lower_or_multi_return_values(values, target_name, field_types)
 			}
@@ -2399,12 +2399,12 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, targ
 	t.append_implicit_err_decl(mut result, err_expr)
 	mut i := 0
 	for i < body.children_count {
-		child_id := t.a.child(body, i)
+		child_id := t.child(body, i)
 		child := t.node_value(child_id)
 		// Keep the label paired with its loop, as in transform_stmts, so the
 		// lowering emits the matching labelled break and continue targets.
 		if child.kind == .label_stmt && i + 1 < body.children_count {
-			loop_id := t.a.child(body, i + 1)
+			loop_id := t.child(body, i + 1)
 			loop_node := t.node_value(loop_id)
 			if loop_node.kind in [.for_stmt, .for_in_stmt] {
 				expanded := t.transform_labeled_loop(child.value, loop_id, loop_node)
@@ -2494,18 +2494,18 @@ fn (mut t Transformer) lower_or_comptime_if_value(node Node, target_name string,
 		branch_index := if take_then { 0 } else { 1 }
 		for i in 0 .. node.children_count {
 			if i != branch_index {
-				t.ignore_comptime_for_subtree(t.a.child(node, i))
+				t.ignore_comptime_for_subtree(t.child(node, i))
 			}
 		}
 		if branch_index >= node.children_count {
 			return t.make_block([]NodeId{})
 		}
-		return t.if_value_branch_block(t.a.child(node, branch_index), target_name,
+		return t.if_value_branch_block(t.child(node, branch_index), target_name,
 			target_type_id)
 	}
 	mut branches := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		branches << t.if_value_branch_block(t.a.child(node, i), target_name, target_type_id)
+		branches << t.if_value_branch_block(t.child(node, i), target_name, target_type_id)
 	}
 	return t.make_comptime_if(node.value, branches)
 }

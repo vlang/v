@@ -316,7 +316,7 @@ fn (mut t Transformer) fixed_array_param_body_borrows(c BorrowCandidate, mut dep
 	t.begin_borrow_param_mentions(c, fn_node)
 	mut has_body := false
 	for j in 0 .. fn_node.children_count {
-		body_id := t.a.child(fn_node, j)
+		body_id := t.child(fn_node, j)
 		if t.a.node(body_id).kind == .param { continue }
 		has_body = true
 		if !t.fixed_array_param_use_borrows(body_id, c.name, false, mut dependencies) {
@@ -374,7 +374,7 @@ fn (t &Transformer) fixed_array_mentioned_params(id NodeId) u64 {
 		}
 	}
 	for i in 0 .. node.children_count {
-		mask |= t.fixed_array_mentioned_params(t.a.child(node, i))
+		mask |= t.fixed_array_mentioned_params(t.child(node, i))
 	}
 	memo.ids[slot] = idx
 	memo.masks[slot] = mask
@@ -430,7 +430,7 @@ fn (t &Transformer) fixed_array_expr_mentions_param(id NodeId, param string) boo
 	node := t.a.node(id)
 	if node.kind == .ident && node.value == param { return true }
 	for i in 0 .. node.children_count {
-		if t.fixed_array_expr_mentions_param(t.a.child(node, i), param) { return true }
+		if t.fixed_array_expr_mentions_param(t.child(node, i), param) { return true }
 	}
 	return false
 }
@@ -483,7 +483,7 @@ fn (t &Transformer) fixed_array_arg_hands_param_storage(arg_id NodeId, param str
 			if !inline_base { return false }
 		}
 		for i in 1 .. node.children_count {
-			if t.fixed_array_expr_mentions_param(t.a.child(node, i), param) { return false }
+			if t.fixed_array_expr_mentions_param(t.child(node, i), param) { return false }
 		}
 		cur = base_id
 	}
@@ -517,7 +517,7 @@ fn (mut t Transformer) fixed_array_call_uses_borrow(id NodeId, node Node, param 
 		// alternative used for ordinary arguments below. Keep its receiver dependency.
 	}
 	for i in 1 .. node.children_count {
-		arg_id := t.a.child(node, i)
+		arg_id := t.child(node, i)
 		if !t.fixed_array_expr_mentions_param(arg_id, param) { continue }
 		if offset < 0 {
 			offset = if params.len > 0 { t.call_param_offset(name, node, params) } else { 0 }
@@ -718,7 +718,7 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 			return false
 		}
 		for i in 1 .. node.children_count {
-			if !t.fixed_array_param_use_borrows(t.a.child(node, i), param, false, mut dependencies) {
+			if !t.fixed_array_param_use_borrows(t.child(node, i), param, false, mut dependencies) {
 				return false
 			}
 		}
@@ -728,7 +728,7 @@ fn (mut t Transformer) fixed_array_param_use_borrows(id NodeId, param string, st
 	for i in 0 .. node.children_count {
 		writes_storage := i == 0 && ((node.kind in [.assign, .selector_assign, .index_assign])
 			|| (node.kind == .postfix && node.op in [.inc, .dec]))
-		if !t.fixed_array_param_use_borrows(t.a.child(node, i), param, writes_storage, mut dependencies) {
+		if !t.fixed_array_param_use_borrows(t.child(node, i), param, writes_storage, mut dependencies) {
 			return false
 		}
 	}

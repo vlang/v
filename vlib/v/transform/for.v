@@ -32,13 +32,13 @@ fn (mut t Transformer) transform_for_body(id NodeId, node Node) []NodeId {
 		}
 	}
 	// child 1: condition expression
-	cond_id := t.a.child(node, 1)
+	cond_id := t.child(node, 1)
 	// child 2: post statement
-	post_id := t.a.child(node, 2)
+	post_id := t.child(node, 2)
 	// children 3..n: body statements
 	mut body_ids := []NodeId{}
 	for i in 3 .. node.children_count {
-		body_ids << t.a.child(node, i)
+		body_ids << t.child(node, i)
 	}
 	cond_smartcasts := t.extract_all_is_exprs(cond_id)
 	mut cond_prefix := []NodeId{}
@@ -226,7 +226,7 @@ fn (mut t Transformer) lower_for_post_multi_assign(node Node) []NodeId {
 	mut result := []NodeId{}
 	mut tmp_names := []string{cap: node.children_count / 2}
 	for i := 1; i < node.children_count; i += 2 {
-		rhs_id := t.a.child(node, i)
+		rhs_id := t.child(node, i)
 		rhs := t.transform_expr(rhs_id)
 		t.drain_pending(mut result)
 		mut typ := t.node_type(rhs_id)
@@ -242,7 +242,7 @@ fn (mut t Transformer) lower_for_post_multi_assign(node Node) []NodeId {
 	}
 	mut tmp_idx := 0
 	for i := 0; i < node.children_count && tmp_idx < tmp_names.len; i += 2 {
-		lhs_id := t.a.child(node, i)
+		lhs_id := t.child(node, i)
 		result << t.make_assign_op(t.transform_lvalue(lhs_id), t.make_ident(tmp_names[tmp_idx]),
 			node.op)
 		tmp_idx++
@@ -291,7 +291,7 @@ fn (mut t Transformer) rewrite_continue_to_for_post_label_in_children(id NodeId,
 	mut children := []NodeId{cap: node.children_count}
 	mut changed := false
 	for i in 0 .. node.children_count {
-		child := t.a.child(node, i)
+		child := t.child(node, i)
 		new_child := t.rewrite_continue_to_for_post_label(child, continue_label)
 		if new_child != child {
 			changed = true
@@ -321,15 +321,15 @@ fn (mut t Transformer) transform_for_in_body(id NodeId, node Node) []NodeId {
 	header_count := node.value.int()
 	if header_count < 3 || node.children_count < 3 { return [id] }
 	key_id := t.first_child(node) // loop var ident — pass through (do not transform a binding)
-	val_id := t.a.child(node, 1) // may be flat.empty_node (-1)
-	container_id := t.a.child(node, 2)
+	val_id := t.child(node, 1) // may be flat.empty_node (-1)
+	container_id := t.child(node, 2)
 	container_is_range := if container_id >= 0 {
 		t.a.nodes[container_id].kind == .range
 	} else {
 		false
 	}
 	if header_count == 4 {
-		range_end_id := t.a.child(node, 3)
+		range_end_id := t.child(node, 3)
 		body_ids := t.a.children_of(&node)[header_count..].clone()
 		return t.lower_range_for_in(id, node, key_id, container_id, range_end_id, body_ids)
 	}
@@ -337,7 +337,7 @@ fn (mut t Transformer) transform_for_in_body(id NodeId, node Node) []NodeId {
 		range_node := t.node_value(container_id)
 		if range_node.children_count >= 2 {
 			body_ids := t.a.children_of(&node)[header_count..].clone()
-			return t.lower_range_for_in(id, node, key_id, t.first_child(range_node), t.a.child(&range_node,
+			return t.lower_range_for_in(id, node, key_id, t.first_child(range_node), t.child(&range_node,
 				1), body_ids)
 		}
 	}
@@ -421,7 +421,7 @@ fn (t &Transformer) pool_get_results_iter_type(container_id NodeId) ?u32 {
 	if callee.kind != .index || callee.children_count < 2 { return none }
 	base := t.first_child_node(callee)
 	if base.kind != .selector || base.value !in ['get_results', 'get_results_ref'] { return none }
-	elem_type := t.generic_call_type_arg_name(t.a.child(callee, 1))
+	elem_type := t.generic_call_type_arg_name(t.child(callee, 1))
 	if elem_type == 0 { return none }
 	if base.value == 'get_results_ref' {
 		return array_of(pointer_to(elem_type))
@@ -500,7 +500,7 @@ fn (mut t Transformer) transform_for_in_container_value(container_id NodeId) Nod
 fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 	header_count := node.value.int()
 	key_id, val_id := t.operands(node)
-	container_id := t.a.child(node, 2)
+	container_id := t.child(node, 2)
 	raw_iter_type := t.detect_for_in_type(node)
 	raw_iter_type_shape := source_type_shape(raw_iter_type)
 	iter_type := t.normalize_type_alias(raw_iter_type)
@@ -556,7 +556,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 	}
 	mut new_range_end := NodeId(-1)
 	if header_count == 4 {
-		range_end_id := t.a.child(node, 3)
+		range_end_id := t.child(node, 3)
 		new_range_end = t.transform_expr(range_end_id)
 	}
 	mut prefix := []NodeId{}
@@ -854,12 +854,12 @@ fn (t &Transformer) for_in_node_contains_map_delete(id NodeId, container_key str
 		}
 		if fn_node.kind == .ident && fn_node.value in ['map.delete', 'map__delete']
 			&& node.children_count > 1 {
-			receiver_id := t.a.child(node, 1)
+			receiver_id := t.child(node, 1)
 			if t.for_in_map_storage_key(receiver_id) == container_key { return true }
 		}
 	}
 	for i in 0 .. node.children_count {
-		if t.for_in_node_contains_map_delete(t.a.child(node, i), container_key) { return true }
+		if t.for_in_node_contains_map_delete(t.child(node, i), container_key) { return true }
 	}
 	return false
 }
@@ -1023,7 +1023,7 @@ fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeI
 	if selector.kind != .selector || selector.value != 'split' || selector.children_count != 1 {
 		return none
 	}
-	delim_id := t.a.child(call, 1)
+	delim_id := t.child(call, 1)
 	delim := t.node_value(delim_id)
 	if delim.kind != .string_literal || t.node_type(delim_id) != flat.source_type_string {
 		return none
@@ -1544,7 +1544,7 @@ fn (mut t Transformer) detect_for_in_type(node Node) u32 {
 	header_count := node.value.int()
 	container_idx := if header_count >= 3 { header_count - 1 } else { 2 }
 	if node.children_count > container_idx {
-		iter_id := t.a.child(node, container_idx)
+		iter_id := t.child(node, container_idx)
 		if fixed_array_type := t.detect_for_in_global_fixed_array_type(iter_id) {
 			return fixed_array_type
 		}

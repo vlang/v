@@ -2050,7 +2050,7 @@ fn (t &Transformer) array_map_call_type_name(id NodeId, node Node) ?u32 {
 		base_type0 = t.original_expr_type(base_id)
 	}
 	if !is_array_type(t.trim_pointer_type(base_type0)) { return none }
-	map_expr_id := t.a.child(node, 1)
+	map_expr_id := t.child(node, 1)
 	if callback_ret_id := t.array_map_callback_return_type_name(map_expr_id) {
 		return array_of(callback_ret_id)
 	}

@@ -100,7 +100,7 @@ fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_n
 			// The key and value bindings of a nested loop.
 			for i in 0 .. 2 {
 				if i < node.children_count
-					&& t.range_index_root_is(t.a.child(node, i), name, loop_name) {
+					&& t.range_index_root_is(t.child(node, i), name, loop_name) {
 					return false
 				}
 			}
@@ -113,13 +113,13 @@ fn (t &Transformer) range_index_body_keeps_bounds(id NodeId, name string, loop_n
 			// Lambda parameters are identifiers, not `.param` nodes. Array
 			// map/filter lowering keeps their names but removes the lambda scope.
 			for i := 0; i + 1 < node.children_count; i++ {
-				if t.range_index_is_name(t.a.child(node, i), name, loop_name) { return false }
+				if t.range_index_is_name(t.child(node, i), name, loop_name) { return false }
 			}
 		}
 		else {}
 	}
 	for i in 0 .. node.children_count {
-		if !t.range_index_body_keeps_bounds(t.a.child(node, i), name, loop_name) { return false }
+		if !t.range_index_body_keeps_bounds(t.child(node, i), name, loop_name) { return false }
 	}
 	return true
 }
@@ -186,6 +186,6 @@ fn (mut t Transformer) mark_in_range_indexes(id NodeId, name string, loop_name s
 		}
 	}
 	for i in 0 .. node.children_count {
-		t.mark_in_range_indexes(t.a.child(node, i), name, loop_name)
+		t.mark_in_range_indexes(t.child(node, i), name, loop_name)
 	}
 }

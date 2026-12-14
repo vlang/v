@@ -1066,7 +1066,7 @@ fn (t &Transformer) source_expr_is_plain_lvalue(id NodeId) bool {
 
 fn (t &Transformer) source_expr_child(id NodeId, node &Node, child_idx int) ?NodeId {
 	if child_idx < 0 || child_idx >= node.children_count { return none }
-	child_id := t.a.child(node, child_idx)
+	child_id := t.child(node, child_idx)
 	if child_id >= 0 { return child_id }
 	// In-place transform passes can consume a source child slot. Source nodes are
 	// built post-order, so recover the requested direct child from the immutable
@@ -2150,7 +2150,7 @@ fn (mut t Transformer) collect_discarded_nil_operand_effects(id NodeId, mut stmt
 	}
 	if node.kind != .block || node.children_count == 0 { return }
 	for index in 0 .. node.children_count - 1 {
-		lowered := t.transform_stmt(t.a.child(node, index))
+		lowered := t.transform_stmt(t.child(node, index))
 		// whatever this statement hoisted comes first, then the statement itself
 		t.drain_pending(mut stmts)
 		stmts << lowered
@@ -2672,7 +2672,7 @@ fn (mut t Transformer) lower_type_pattern_membership(lhs_id NodeId, rhs Node, is
 		sum_name_id = t.trim_pointer_type(t.node_type(lhs_id))
 	}
 	for i in 0 .. rhs.children_count {
-		elem_id := t.a.child(rhs, i)
+		elem_id := t.child(rhs, i)
 		elem := t.a.node(elem_id)
 		if is_selector(elem) {
 			if _ := t.enum_type_from_node(t.first_child(elem)) { return none }
@@ -4164,7 +4164,7 @@ fn (t &Transformer) is_stable_expr_for_reuse(id NodeId) bool {
 				}
 			}
 			for i in 0 .. node.children_count {
-				if !t.is_stable_expr_for_reuse(t.a.child(node, i)) {
+				if !t.is_stable_expr_for_reuse(t.child(node, i)) {
 					stable = false
 					break
 				}
@@ -4221,13 +4221,13 @@ fn (t &Transformer) is_pure_constant_expr(id NodeId) bool {
 			// Arithmetic on numeric literals, such as `1.2 + 0.1`. Struct operands are
 			// excluded: their operators are user methods.
 			node.children_count == 2 && t.is_pure_constant_expr(t.first_child(node))
-				&& t.is_pure_constant_expr(t.a.child(node, 1))
+				&& t.is_pure_constant_expr(t.child(node, 1))
 				&& t.is_untyped_numeric_literal_expr(id)
 		}
 		.struct_init, .field_init {
 			mut pure := true
 			for i in 0 .. node.children_count {
-				if !t.is_pure_constant_expr(t.a.child(node, i)) {
+				if !t.is_pure_constant_expr(t.child(node, i)) {
 					pure = false
 					break
 				}

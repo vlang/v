@@ -111,7 +111,7 @@ fn (t &Transformer) bytes_loop_body_is_readonly(id NodeId) bool {
 				|| !is_numeric_type_name(source_type_id(callee.value)) {
 				return false
 			}
-			return t.bytes_loop_body_is_readonly(t.a.child(node, 1))
+			return t.bytes_loop_body_is_readonly(t.child(node, 1))
 		}
 		.assign, .postfix {
 			lhs := t.first_child_node(node)

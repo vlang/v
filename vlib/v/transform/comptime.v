@@ -1308,7 +1308,7 @@ fn (t &Transformer) comptime_reflection_local_rhs_in_fn(fn_idx int, loop_id Node
 		}
 		child_on_path := path[depth + 1]
 		for i in 0 .. scope.children_count {
-			child_id := t.a.child(scope, i)
+			child_id := t.child(scope, i)
 			if child_id == child_on_path { break }
 			if candidate := t.comptime_reflection_decl_rhs(child_id, name) {
 				rhs_id = candidate
@@ -1325,7 +1325,7 @@ fn (t &Transformer) comptime_reflection_node_path(id NodeId, target NodeId, mut 
 	// This helper only reads AST nodes while the borrow is live.
 	node := unsafe { &t.a.nodes[id] }
 	for i in 0 .. node.children_count {
-		if t.comptime_reflection_node_path(t.a.child(node, i), target, mut path) { return true }
+		if t.comptime_reflection_node_path(t.child(node, i), target, mut path) { return true }
 	}
 	path.pop()
 	return false
@@ -1338,7 +1338,7 @@ fn (t &Transformer) comptime_reflection_decl_rhs(id NodeId, name string) ?NodeId
 	if node.kind != .decl_assign || node.children_count < 2 { return none }
 	for i := 0; i + 1 < node.children_count; i += 2 {
 		lhs := t.a.child_node(node, i)
-		if lhs.kind == .ident && lhs.value == name { return t.a.child(node, i + 1) }
+		if lhs.kind == .ident && lhs.value == name { return t.child(node, i + 1) }
 	}
 	return none
 }
@@ -1566,7 +1566,7 @@ fn (mut t Transformer) clone_attribute_subst_scoped(id NodeId, var_name string, 
 					}
 					narrowed := if taken { narrowing.then_branch } else { narrowing.else_branch }
 					branch_attr := if narrowed { attr.narrowed() } else { attr }
-					return t.clone_attribute_subst_scoped(t.a.child(node, branch_idx), var_name, branch_attr, inner_vars, schemas)
+					return t.clone_attribute_subst_scoped(t.child(node, branch_idx), var_name, branch_attr, inner_vars, schemas)
 				}
 			}
 			if !t.comptime_condition_needs_local_value(cond, node) {
@@ -1927,7 +1927,7 @@ fn (mut t Transformer) clone_attribute_subst_children_with_value(node Node, var_
 	}
 	mut children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		child_id := t.a.child(node, i)
+		child_id := t.child(node, i)
 		if node.kind == .call && i == 0 {
 			child := t.node_value(child_id)
 			if is_selector(child) {
@@ -2123,7 +2123,7 @@ fn (mut t Transformer) clone_param_subst_scoped(id NodeId, var_name string, para
 				if taken := t.eval_reflected_string_condition(cond, node) {
 					branch_idx := if taken { 0 } else { 1 }
 					if branch_idx >= node.children_count { return none }
-					return t.clone_param_subst_scoped(t.a.child(node, branch_idx), var_name, param, inner_vars)
+					return t.clone_param_subst_scoped(t.child(node, branch_idx), var_name, param, inner_vars)
 				}
 			}
 			if !t.comptime_condition_needs_local_value(cond, node) {
@@ -2150,7 +2150,7 @@ fn (t &Transformer) param_typ_expr_references(id NodeId, var_name string) bool {
 		if base.kind == .ident && base.value == var_name { return true }
 	}
 	for i in 0 .. node.children_count {
-		if t.param_typ_expr_references(t.a.child(node, i), var_name) { return true }
+		if t.param_typ_expr_references(t.child(node, i), var_name) { return true }
 	}
 	return false
 }
@@ -2163,7 +2163,7 @@ fn (mut t Transformer) clone_param_subst_children_with_value(node Node, var_name
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		if child := t.clone_param_subst_scoped(t.a.child(node, i), var_name, param, child_inner_vars) {
+		if child := t.clone_param_subst_scoped(t.child(node, i), var_name, param, child_inner_vars) {
 			children << child
 		}
 	}
@@ -2560,7 +2560,7 @@ fn (mut t Transformer) comptime_method_field_group_matches(node Node, first_fiel
 
 	mut field_start := -1
 	for i in 1 .. node.children_count {
-		if t.a.child(node, i) == first_field_id {
+		if t.child(node, i) == first_field_id {
 			field_start = i
 			break
 		}
@@ -2631,7 +2631,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 	if is_call(node) {
 		callee := t.first_child_node(node)
 		if callee.kind == .selector && callee.value == '\$' && callee.children_count >= 2
-			&& t.comptime_method_name_expr_matches(t.a.child(callee, 1), var_name)
+			&& t.comptime_method_name_expr_matches(t.child(callee, 1), var_name)
 			&& !t.comptime_method_call_matches(node, method) {
 			// A `$method` call can appear in the runtime branch paired with a
 			// method-metadata condition. V1 leaves that branch in place but skips
@@ -2643,7 +2643,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 	// for this unrolled method instead of materializing a runtime array (one
 	// heap allocation per pass of the enclosing `$for`).
 	if node.kind == .for_in_stmt && node.children_count >= 3
-		&& t.direct_reflected_field_attrs_selector(t.a.child(node, 2), var_name) {
+		&& t.direct_reflected_field_attrs_selector(t.child(node, 2), var_name) {
 		if method.attrs.len == 0 { return none }
 		if unrolled := t.unroll_method_attrs_loop(node, var_name, method, inner_vars) {
 			return unrolled
@@ -2659,7 +2659,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 		return t.make_int_literal(method.attrs.len)
 	}
 	if node.kind == .selector && node.value == '\$' && node.children_count >= 2
-		&& t.comptime_method_name_expr_matches(t.a.child(node, 1), var_name) {
+		&& t.comptime_method_name_expr_matches(t.child(node, 1), var_name) {
 		source_receiver := t.first_child(node)
 		receiver_names_type := t.comptime_method_receiver_names_type(source_receiver)
 		receiver := t.clone_method_subst_scoped(source_receiver, var_name, method, inner_vars) or {
@@ -2727,7 +2727,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 				if taken := t.eval_reflected_string_condition(cond, node) {
 					branch_idx := if taken { 0 } else { 1 }
 					if branch_idx >= node.children_count { return none }
-					return t.clone_method_subst_scoped(t.a.child(node, branch_idx), var_name, method, inner_vars)
+					return t.clone_method_subst_scoped(t.child(node, branch_idx), var_name, method, inner_vars)
 				}
 			}
 			if !t.comptime_condition_needs_local_value(cond, node) {
@@ -2740,7 +2740,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 		if taken := t.method_if_condition_value(t.first_child(node), var_name, method) {
 			branch_idx := if taken { 1 } else { 2 }
 			if branch_idx >= node.children_count { return none }
-			return t.clone_method_subst_scoped(t.a.child(node, branch_idx), var_name, method, inner_vars)
+			return t.clone_method_subst_scoped(t.child(node, branch_idx), var_name, method, inner_vars)
 		}
 	}
 	clone := t.clone_method_subst_children(node, var_name, method, inner_vars)
@@ -2772,18 +2772,18 @@ fn (t &Transformer) method_if_condition_value(id NodeId, var_name string, method
 			return none
 		}
 		if !left { return false }
-		return t.method_if_condition_value(t.a.child(node, 1), var_name, method)
+		return t.method_if_condition_value(t.child(node, 1), var_name, method)
 	}
 	if node.op == .logical_or {
 		left := t.method_if_condition_value(t.first_child(node), var_name, method) or {
 			return none
 		}
 		if left { return true }
-		return t.method_if_condition_value(t.a.child(node, 1), var_name, method)
+		return t.method_if_condition_value(t.child(node, 1), var_name, method)
 	}
 	if node.op in [.eq, .ne, .lt, .gt, .le, .ge] {
 		if left := t.method_const_int_value(t.first_child(node), var_name, method) {
-			if right := t.method_const_int_value(t.a.child(node, 1), var_name, method) {
+			if right := t.method_const_int_value(t.child(node, 1), var_name, method) {
 				return match node.op {
 					.eq { left == right }
 					.ne { left != right }
@@ -2798,7 +2798,7 @@ fn (t &Transformer) method_if_condition_value(id NodeId, var_name string, method
 	}
 	if node.op !in [.eq, .ne] { return none }
 	left := t.method_const_string_value(t.first_child(node), var_name, method) or { return none }
-	right := t.method_const_string_value(t.a.child(node, 1), var_name, method) or { return none }
+	right := t.method_const_string_value(t.child(node, 1), var_name, method) or { return none }
 	return if node.op == .eq { left == right } else { left != right }
 }
 
@@ -3005,7 +3005,7 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_nam
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		child_id := t.a.child(node, i)
+		child_id := t.child(node, i)
 		child_node := t.a.node(child_id)
 		if node.kind in [.fn_literal, .lambda_expr] && child_node.kind == .ident
 			&& child_node.value == var_name {
@@ -3555,7 +3555,7 @@ fn (t &Transformer) enum_field_int_value_with_enum(id NodeId, enum_module string
 		.infix {
 			if node.children_count < 2 { return none }
 			l := t.enum_field_int_value_with_enum(t.first_child(node), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
-			r := t.enum_field_int_value_with_enum(t.a.child(node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
+			r := t.enum_field_int_value_with_enum(t.child(node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
 			if node.op in [.left_shift, .right_shift, .right_shift_unsigned] && (r < 0 || r >= 64) {
 				return none
 			}
@@ -3751,7 +3751,7 @@ fn (mut t Transformer) clone_value_subst_scoped(id NodeId, var_name string, item
 				if taken := t.eval_reflected_string_condition(cond, node) {
 					branch_idx := if taken { 0 } else { 1 }
 					if branch_idx >= node.children_count { return none }
-					return t.clone_value_subst_scoped(t.a.child(node, branch_idx), var_name, item, inner_vars)
+					return t.clone_value_subst_scoped(t.child(node, branch_idx), var_name, item, inner_vars)
 				}
 			}
 			if !t.comptime_condition_needs_local_value(cond, node) {
@@ -3764,7 +3764,7 @@ fn (mut t Transformer) clone_value_subst_scoped(id NodeId, var_name string, item
 	child_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
 	for i in 0 .. node.children_count {
-		if c := t.clone_value_subst_scoped(t.a.child(node, i), var_name, item, child_vars) {
+		if c := t.clone_value_subst_scoped(t.child(node, i), var_name, item, child_vars) {
 			children << c
 		}
 	}
@@ -4027,7 +4027,7 @@ fn (mut t Transformer) prepare_comptime_reflected_for_roles() {
 		if node.kind != .decl_assign || node.children_count < 2 { continue }
 		lhs := t.first_child_node(node)
 		if lhs.kind == .ident && lhs.value.len > 0
-			&& t.subtree_has_comptime_field_selector(t.a.child(node, 1)) {
+			&& t.subtree_has_comptime_field_selector(t.child(node, 1)) {
 			reflected_locals[lhs.value] = true
 		}
 	}
@@ -4036,7 +4036,7 @@ fn (mut t Transformer) prepare_comptime_reflected_for_roles() {
 		// This read-only scan keeps the borrowed AST node valid.
 		node := unsafe { &t.a.nodes[node_id] }
 		if node.kind != .for_in_stmt || node.children_count < 3 { continue }
-		container_id := t.a.child(node, 2)
+		container_id := t.child(node, 2)
 		// This helper only reads AST nodes while the borrow is live.
 		container := unsafe { &t.a.nodes[container_id] }
 		if !t.subtree_has_comptime_field_selector(container_id) && !(container.kind == .ident
@@ -4062,7 +4062,7 @@ fn (t &Transformer) subtree_has_comptime_field_selector(id NodeId) bool {
 	node := unsafe { &t.a.nodes[id] }
 	if node.kind == .selector && node.value == '\$' { return true }
 	for i in 0 .. node.children_count {
-		if t.subtree_has_comptime_field_selector(t.a.child(node, i)) { return true }
+		if t.subtree_has_comptime_field_selector(t.child(node, i)) { return true }
 	}
 	return false
 }
@@ -4193,7 +4193,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 				if taken := t.eval_reflected_string_condition(cond, node) {
 					branch_idx := if taken { 0 } else { 1 }
 					if branch_idx >= node.children_count { return none }
-					return t.clone_variant_subst_with_smartcast(t.a.child(node, branch_idx), var_name, item, smartcast_names, return_context_id, inner_vars)
+					return t.clone_variant_subst_with_smartcast(t.child(node, branch_idx), var_name, item, smartcast_names, return_context_id, inner_vars)
 				}
 			}
 			if !t.comptime_condition_needs_local_value(cond, node) {
@@ -4224,7 +4224,7 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 				}
 			}
 		}
-		if child := t.clone_variant_subst_with_smartcast(t.a.child(node, i), var_name, item, child_smartcasts, t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids.clone()), child_vars) {
+		if child := t.clone_variant_subst_with_smartcast(t.child(node, i), var_name, item, child_smartcasts, t.generic_clone_child_return_context(node, i, return_context_id, argument_types_source_ids.clone()), child_vars) {
 			children << child
 		}
 	}
@@ -4469,7 +4469,7 @@ fn (mut t Transformer) clone_node_preserving_children(node Node) NodeId {
 fn (mut t Transformer) clone_node_preserving_children_with_type(node Node, typ_id u32) NodeId {
 	start := t.a.children.len
 	for i in 0 .. node.children_count {
-		t.a.children << t.a.child(node, i)
+		t.a.children << t.child(node, i)
 	}
 	return t.add_comptime_clone_at(node, node.value, typ_id, start, node.children_count)
 }
@@ -4498,7 +4498,7 @@ fn (t &Transformer) subtree_has_unsupported_comptime(id NodeId, var_name string,
 		base := t.first_child_node(node)
 		if base.kind == .ident && base.value == var_name {
 			for i in 1 .. node.children_count {
-				if t.subtree_has_unsupported_comptime(t.a.child(node, i), var_name, reject_typeof) {
+				if t.subtree_has_unsupported_comptime(t.child(node, i), var_name, reject_typeof) {
 					return true
 				}
 			}
@@ -4506,7 +4506,7 @@ fn (t &Transformer) subtree_has_unsupported_comptime(id NodeId, var_name string,
 		}
 	}
 	for i in 0 .. node.children_count {
-		if t.subtree_has_unsupported_comptime(t.a.child(node, i), var_name, reject_typeof) {
+		if t.subtree_has_unsupported_comptime(t.child(node, i), var_name, reject_typeof) {
 			return true
 		}
 	}
@@ -4518,7 +4518,7 @@ fn (t &Transformer) subtree_references_var(id NodeId, var_name string) bool {
 	node := t.a.node(id)
 	if node.kind == .ident && node.value == var_name { return true }
 	for i in 0 .. node.children_count {
-		if t.subtree_references_var(t.a.child(node, i), var_name) { return true }
+		if t.subtree_references_var(t.child(node, i), var_name) { return true }
 	}
 	return false
 }
@@ -5154,7 +5154,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 		}
 	}
 	if node.kind == .for_in_stmt && node.children_count >= 3 && fm.attrs.len == 0
-		&& t.direct_reflected_field_attrs_selector(t.a.child(node, 2), var_name) {
+		&& t.direct_reflected_field_attrs_selector(t.child(node, 2), var_name) {
 		return none
 	}
 	if node.kind == .match_stmt && node.children_count > 1 {
@@ -5164,7 +5164,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 			if base.kind == .ident && base.value == var_name {
 				mut else_branch := flat.empty_node
 				for i in 1 .. node.children_count {
-					branch_id := t.a.child(node, i)
+					branch_id := t.child(node, i)
 					branch := t.node_value(branch_id)
 					if branch.kind != .match_branch { continue }
 					if branch.value == 'else' {
@@ -5174,7 +5174,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 					n_conds := t.count_conds(branch)
 					mut selected := false
 					for j in 0 .. n_conds {
-						pattern_id := t.type_pattern_name(t.a.child(branch, j))
+						pattern_id := t.type_pattern_name(t.child(branch, j))
 						matches := t.comptime_type_matches_id(fm.comptime_typ, pattern_id) or { false }
 						if pattern_id != 0 && matches {
 							selected = true
@@ -5204,11 +5204,11 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 	}
 	if node.kind == .for_in_stmt && node.children_count >= 3 && fm.is_option
 		&& has_shape(fm.comptime_typ, .option_type)
-		&& t.direct_reflected_field_selector(t.a.child(node, 2), var_name) {
+		&& t.direct_reflected_field_selector(t.child(node, 2), var_name) {
 		mut children := []NodeId{cap: node.children_count}
 		scope := t.open_comptime_field_scope()
 		for i in 0 .. node.children_count {
-			child := t.clone_field_subst_scoped(t.a.child(node, i), var_name, fm, inner_vars) or {
+			child := t.clone_field_subst_scoped(t.child(node, i), var_name, fm, inner_vars) or {
 				flat.empty_node
 			}
 			if i == 2 {
@@ -5292,7 +5292,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 		// expression is *this* loop variable's `.name`. A nested loop's `$(inner.name)` is left
 		// untouched so its own unroll pass resolves it against the right field.
 		if node.value == '\$' && node.children_count >= 2
-			&& t.dollar_selector_names_var(t.a.child(node, 1), var_name) {
+			&& t.dollar_selector_names_var(t.child(node, 1), var_name) {
 			receiver := t.clone_field_subst_scoped(t.first_child(node), var_name, fm, inner_vars) or {
 				return none
 			}
@@ -5307,7 +5307,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 		if taken := t.comptime_attrs_condition(t.first_child(node), var_name, fm.attrs) {
 			branch_idx := if taken { 1 } else { 2 }
 			if branch_idx >= node.children_count { return none }
-			return t.clone_field_subst_scoped(t.a.child(node, branch_idx), var_name, fm, inner_vars)
+			return t.clone_field_subst_scoped(t.child(node, branch_idx), var_name, fm, inner_vars)
 		}
 	}
 	// `$if`/`$else $if` referencing the loop variable: evaluate now, keep the taken branch.
@@ -5321,7 +5321,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 				if taken := t.eval_reflected_string_condition(cond, node) {
 					branch_idx := if taken { 0 } else { 1 }
 					if branch_idx >= node.children_count { return none }
-					return t.clone_field_subst_scoped(t.a.child(node, branch_idx), var_name, fm, inner_vars)
+					return t.clone_field_subst_scoped(t.child(node, branch_idx), var_name, fm, inner_vars)
 				}
 			}
 			if references_var && !t.comptime_condition_needs_local_value(cond, node) {
@@ -5339,7 +5339,7 @@ fn (t &Transformer) reflected_field_value_selector(id NodeId, var_name string) b
 	if node.kind != .selector || node.value != '\$' || node.children_count < 2 { return false }
 	receiver := t.first_child_node(node)
 	return receiver.kind == .ident && receiver.value == var_name
-		&& t.dollar_selector_names_var(t.a.child(node, 1), var_name)
+		&& t.dollar_selector_names_var(t.child(node, 1), var_name)
 }
 
 fn (t &Transformer) direct_reflected_field_attrs_selector(id NodeId, var_name string) bool {
@@ -5359,11 +5359,11 @@ fn (t &Transformer) direct_reflected_field_attrs_selector(id NodeId, var_name st
 fn (mut t Transformer) unroll_method_attrs_loop(node Node, var_name string, method MethodMeta, inner_vars []string) ?NodeId {
 	if node.value != '3' { return none }
 	key := t.first_child_node(node)
-	val_id := t.a.child(node, 1)
+	val_id := t.child(node, 1)
 	idx_name := if val_id < 0 { '' } else { key.value }
 	attr_name := if val_id < 0 { key.value } else { t.a.node(val_id).value }
 	for i in 3 .. node.children_count {
-		if t.node_has_loop_jump(t.a.child(node, i)) { return none }
+		if t.node_has_loop_jump(t.child(node, i)) { return none }
 	}
 	mut blocks := []NodeId{cap: method.attrs.len}
 	for i, raw in method.attrs {
@@ -5376,7 +5376,7 @@ fn (mut t Transformer) unroll_method_attrs_loop(node Node, var_name string, meth
 			stmts << t.make_decl_assign_typed(idx_name, t.make_int_literal(i), flat.source_type_int)
 		}
 		for j in 3 .. node.children_count {
-			if stmt := t.clone_method_subst_scoped(t.a.child(node, j), var_name, method, inner_vars) {
+			if stmt := t.clone_method_subst_scoped(t.child(node, j), var_name, method, inner_vars) {
 				stmts << stmt
 			}
 		}
@@ -5391,7 +5391,7 @@ fn (t &Transformer) node_has_loop_jump(id NodeId) bool {
 	node := t.a.node(id)
 	if node.kind in [.break_stmt, .continue_stmt] { return true }
 	for i in 0 .. node.children_count {
-		if t.node_has_loop_jump(t.a.child(node, i)) { return true }
+		if t.node_has_loop_jump(t.child(node, i)) { return true }
 	}
 	return false
 }
@@ -5400,7 +5400,7 @@ fn (mut t Transformer) clone_field_match_branch_body(branch Node, body_start int
 	mut body := []NodeId{}
 	scope := t.open_comptime_field_scope()
 	for i in body_start .. branch.children_count {
-		if child := t.clone_field_subst_scoped(t.a.child(branch, i), var_name, fm, inner_vars) {
+		if child := t.clone_field_subst_scoped(t.child(branch, i), var_name, fm, inner_vars) {
 			body << child
 		}
 	}
@@ -5447,7 +5447,7 @@ fn (t &Transformer) direct_reflected_field_selector(id NodeId, var_name string) 
 		return t.direct_reflected_field_selector(t.first_child(node), var_name)
 	}
 	return node.kind == .selector && node.value == '\$' && node.children_count >= 2
-		&& t.dollar_selector_names_var(t.a.child(node, 1), var_name)
+		&& t.dollar_selector_names_var(t.child(node, 1), var_name)
 }
 
 fn (t &Transformer) subtree_has_reflected_typeof_idx(id NodeId, var_name string) bool {
@@ -5460,7 +5460,7 @@ fn (t &Transformer) subtree_has_reflected_typeof_idx(id NodeId, var_name string)
 		}
 	}
 	for i in 0 .. node.children_count {
-		if t.subtree_has_reflected_typeof_idx(t.a.child(node, i), var_name) { return true }
+		if t.subtree_has_reflected_typeof_idx(t.child(node, i), var_name) { return true }
 	}
 	return false
 }
@@ -5581,7 +5581,7 @@ fn (mut t Transformer) clone_field_subst_children_with_value(node Node, var_name
 	mut children := []NodeId{cap: node.children_count}
 	scope := t.open_comptime_field_scope()
 	for i in 0 .. node.children_count {
-		if c := t.clone_field_subst_scoped(t.a.child(node, i), var_name, fm, child_inner_vars) {
+		if c := t.clone_field_subst_scoped(t.child(node, i), var_name, fm, child_inner_vars) {
 			children << c
 		}
 	}

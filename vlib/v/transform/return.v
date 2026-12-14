@@ -190,7 +190,7 @@ fn (t &Transformer) return_decl_binding_type(decl Node, index int) u32 {
 	if t.multi_assign_rhs_count(decl) == lhs_count {
 		return t.decl_rhs_type(t.multi_assign_rhs_id(decl, index))
 	}
-	if items := t.multi_return_types_for_expr(t.a.child(decl, 1), lhs_count) {
+	if items := t.multi_return_types_for_expr(t.child(decl, 1), lhs_count) {
 		return t.semantic_type_name(items[index])
 	}
 	return 0
@@ -808,7 +808,7 @@ fn (mut t Transformer) return_block_from_branch(branch_id NodeId, ret_typ_id u32
 	}
 	mut stmt_ids := []NodeId{}
 	for i in 0 .. branch.children_count {
-		stmt_ids << t.a.child(branch, i)
+		stmt_ids << t.child(branch, i)
 	}
 	if stmt_ids.len == 0 {
 		return t.make_block([]NodeId{})
@@ -886,7 +886,7 @@ fn (mut t Transformer) build_return_if_chain(if_id NodeId, ret_typ_id u32, extra
 	new_cond := t.transform_and_chain_smartcasts(cond_id)
 	mut cond_prelude := []NodeId{}
 	t.drain_pending(mut cond_prelude)
-	then_id := t.a.child(if_node, 1)
+	then_id := t.child(if_node, 1)
 	for info in cond_smartcasts {
 		t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
 	}
@@ -899,7 +899,7 @@ fn (mut t Transformer) build_return_if_chain(if_id NodeId, ret_typ_id u32, extra
 		for info in else_smartcasts {
 			t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
 		}
-		else_id := t.a.child(if_node, 2)
+		else_id := t.child(if_node, 2)
 		else_node := t.node_value(else_id)
 		if else_node.kind == .if_expr {
 			// else-if chain: recurse, wrap resulting if-stmt in a block
@@ -931,7 +931,7 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 	lhs_id := lhs_ids[0]
 	lhs := t.node_value(lhs_id)
 	if lhs.kind != .ident || lhs.value.len == 0 { return none }
-	info := t.map_index_info(t.a.child(cond, 1)) or { return none }
+	info := t.map_index_info(t.child(cond, 1)) or { return none }
 
 	outer_pending := t.take_pending()
 	map_expr := t.stable_expr_for_reuse(info.base_id)
@@ -955,7 +955,7 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 		then_children << t.make_guard_value_decls(lhs.value, ptr_value, info.value_type)
 	}
 	t.preserve_guard_binding_mutability(if_node, then_children)
-	then_id := t.a.child(if_node, 1)
+	then_id := t.child(if_node, 1)
 	then_block0 := t.return_block_from_branch(then_id, ret_typ_id, extra_return_vals, source_return_id)
 	then_children << t.a.children_of(&t.a.nodes[then_block0])
 	then_block := t.make_block_prefix_scope_drops(then_children)
@@ -964,7 +964,7 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 
 	mut else_block := flat.empty_node
 	if if_node.children_count >= 3 {
-		else_id := t.a.child(if_node, 2)
+		else_id := t.child(if_node, 2)
 		else_node := t.node_value(else_id)
 		else_block = if else_node.kind == .if_expr {
 			t.make_block([
@@ -999,7 +999,7 @@ fn (mut t Transformer) try_expand_return_if(source_return_id NodeId, node Node) 
 	}
 	mut extra_return_vals := []NodeId{}
 	for i in 1 .. node.children_count {
-		extra_return_vals << t.a.child(node, i)
+		extra_return_vals << t.child(node, i)
 	}
 	ret_typ := (if t.cur_fn_ret_type != 0 {
 		t.cur_fn_ret_type
@@ -1017,7 +1017,7 @@ fn (mut t Transformer) return_if_chain_needs_wrapper_recovery(if_id NodeId) bool
 		arm := t.node_value(arm_id)
 		cond := t.child_value(arm, 0)
 		if cond.kind == .decl_assign && cond.children_count >= 2 {
-			rhs_id := t.a.child(cond, 1)
+			rhs_id := t.child(cond, 1)
 			// Let the value guard path recover the wrapper when a prior check smartcast its source.
 			if !t.is_optional_type_name(t.optional_result_expr_type_name(rhs_id))
 				&& t.is_optional_type_name(t.if_guard_optional_type_name(rhs_id)) {
@@ -1025,7 +1025,7 @@ fn (mut t Transformer) return_if_chain_needs_wrapper_recovery(if_id NodeId) bool
 			}
 		}
 		if arm.children_count < 3 { break }
-		else_id := t.a.child(arm, 2)
+		else_id := t.child(arm, 2)
 		if t.a.nodes[else_id].kind != .if_expr { break }
 		arm_id = else_id
 	}
@@ -1054,7 +1054,7 @@ fn (t &Transformer) match_branch_tuple_parts(branch Node, body_start_idx int, co
 		}
 		if child.kind != .expr_stmt || child.children_count == 0 { break }
 		for j := child.children_count - 1; j >= 0; j-- {
-			values.prepend(t.a.child(child, j))
+			values.prepend(t.child(child, j))
 			if values.len == count { break }
 		}
 		prefix_end = i
@@ -1076,7 +1076,7 @@ fn (mut t Transformer) match_branch_return_block(branch Node, body_start_idx int
 	}
 	mut body_ids := prelude.clone()
 	for i in body_start_idx .. branch.children_count {
-		body_ids << t.a.child(branch, i)
+		body_ids << t.child(branch, i)
 	}
 	if body_ids.len == 0 {
 		return t.make_block([]NodeId{})
@@ -1173,7 +1173,7 @@ fn (mut t Transformer) return_or_result_tail_as_return(node Node, source_return_
 	}
 	mut stmts := []NodeId{cap: block.children_count}
 	for i in 0 .. block.children_count - 1 {
-		stmts << t.a.child(block, i)
+		stmts << t.child(block, i)
 	}
 	stmts << t.make_transformed_return(value_id, t.cur_fn_ret_type, source_return_id)
 	new_block := t.make_block(stmts)
@@ -1202,7 +1202,7 @@ fn (t &Transformer) match_retests_smartcast_subject(node Node, subject_id NodeId
 		branch := t.a.child_node(node, i)
 		if branch.value == 'else' { continue }
 		for j in 0 .. t.count_conds(branch) {
-			if _ := t.match_type_pattern_for_subject(subject_id, t.a.child(branch, j)) {
+			if _ := t.match_type_pattern_for_subject(subject_id, t.child(branch, j)) {
 				return true
 			}
 		}
@@ -1249,7 +1249,7 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 
 	mut branches := []NodeId{}
 	for i in 1 .. val.children_count {
-		branches << t.a.child(val, i)
+		branches << t.child(val, i)
 	}
 	ret_typ := (if t.cur_fn_ret_type != 0 {
 		t.cur_fn_ret_type

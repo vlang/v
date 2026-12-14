@@ -67,7 +67,7 @@ fn (mut t Transformer) autofree_function_has_independent_storage(declaration Nod
 	if fn_node.kind != .fn_decl { return false }
 	mut returns := []NodeId{}
 	for i in 0 .. fn_node.children_count {
-		t.collect_outer_return_exprs(t.a.child(fn_node, i), mut returns)
+		t.collect_outer_return_exprs(t.child(fn_node, i), mut returns)
 	}
 	if returns.len == 0 { return false }
 	mut path := visiting.clone()
@@ -234,7 +234,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 			}
 			mut has_init := false
 			for i in 0 .. node.children_count {
-				child_id := t.a.child(node, i)
+				child_id := t.child(node, i)
 				child := t.node_value(child_id)
 				if node.kind == .array_init && child.kind == .field_init {
 					if child.value in ['len', 'cap'] { continue }
@@ -279,7 +279,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expecte
 		.if_expr, .match_stmt {
 			if node.children_count < if node.kind == .if_expr { 3 } else { 2 } { return false }
 			for i in 1 .. node.children_count {
-				if !t.autofree_value_has_independent_storage(t.a.child(node, i), expected, visiting, depth + 1) {
+				if !t.autofree_value_has_independent_storage(t.child(node, i), expected, visiting, depth + 1) {
 					return false
 				}
 			}
