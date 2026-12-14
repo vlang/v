@@ -28,6 +28,25 @@ const conn_test_cert_pem = '-----BEGIN CERTIFICATE-----\nMIIEOTCCAyECFG64Q2g46jZ
 
 const conn_test_key_pem = '-----BEGIN RSA PRIVATE KEY-----\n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\n-----END RSA PRIVATE KEY-----\n'
 
+// Only the immutable server messages are shared. Each handshake owns its
+// certificate chain and signs its own transcript.
+const conn_test_cert_der = conn_test_pem_to_der(conn_test_cert_pem)
+const conn_test_cert_framed = conn_test_build_fake_certificate(conn_test_cert_der)!
+const conn_test_cert_msg = conn_test_parse_certificate_message(conn_test_cert_framed)!
+const conn_test_versions_ext = encode_extension(ext_supported_versions, [
+	u8(tls_version_1_3 >> 8),
+	u8(tls_version_1_3),
+])!
+const conn_test_alpn_ext = encode_extension(ext_alpn, [u8(0), 3, 2, u8(`h`), u8(`3`)])!
+
+fn conn_test_parse_certificate_message(framed []u8) !HandshakeMessage {
+	msg, consumed := parse_handshake_message(framed)!
+	if consumed != framed.len || msg.typ != .certificate {
+		return error('expected exactly one Certificate message')
+	}
+	return msg
+}
+
 fn conn_test_pem_to_der(pem string) []u8 {
 	body :=
 		pem.replace('-----BEGIN CERTIFICATE-----', '').replace('-----END CERTIFICATE-----', '').replace('\n', '').trim_space()
@@ -108,9 +127,6 @@ fn conn_test_extract_client_hello_key_exchange(client_hello_framed []u8) ![]u8 {
 // (TLS_AES_128_GCM_SHA256, secp256r1) -- see tls13_handshake_test.v's
 // build_fake_server_hello for the full rationale (duplicated, not shared).
 fn conn_test_build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u8 {
-	sv_data := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]
-	sv_ext := encode_extension(ext_supported_versions, sv_data)!
-
 	mut ks_entry := []u8{cap: 4 + key_exchange.len}
 	ks_entry << u8(named_group_secp256r1 >> 8)
 	ks_entry << u8(named_group_secp256r1)
@@ -119,7 +135,7 @@ fn conn_test_build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u
 	ks_entry << key_exchange
 	ks_ext := encode_extension(ext_key_share, ks_entry)!
 
-	extensions_len := sv_ext.len + ks_ext.len
+	extensions_len := conn_test_versions_ext.len + ks_ext.len
 	mut body := []u8{cap: 2 + server_random.len + 4 + 2 + extensions_len}
 	body << u8(0x03)
 	body << u8(0x03)
@@ -130,7 +146,7 @@ fn conn_test_build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u
 	body << u8(0) // legacy_compression_method
 	body << u8(extensions_len >> 8)
 	body << u8(extensions_len)
-	body << sv_ext
+	body << conn_test_versions_ext
 	body << ks_ext
 	return encode_handshake_message(.server_hello, body)!
 }
@@ -144,20 +160,11 @@ fn conn_test_build_fake_encrypted_extensions(server_transport_params QuicTranspo
 	encoded_tp := encode_transport_parameters(server_transport_params)!
 	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
 
-	name_bytes := 'h3'.bytes()
-	list_len := 1 + name_bytes.len
-	mut alpn_data := []u8{cap: 2 + list_len}
-	alpn_data << u8(list_len >> 8)
-	alpn_data << u8(list_len)
-	alpn_data << u8(name_bytes.len)
-	alpn_data << name_bytes
-	alpn_ext := encode_extension(ext_alpn, alpn_data)!
-
-	extensions_len := alpn_ext.len + tp_ext.len
+	extensions_len := conn_test_alpn_ext.len + tp_ext.len
 	mut body := []u8{cap: 2 + extensions_len}
 	body << u8(extensions_len >> 8)
 	body << u8(extensions_len)
-	body << alpn_ext
+	body << conn_test_alpn_ext
 	body << tp_ext
 	return encode_handshake_message(.encrypted_extensions, body)!
 }
@@ -365,16 +372,13 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	now += 10
 
 	// --- Certificate + CertificateVerify: direct API, not over the wire (see doc comment below) ---
-	server_der := conn_test_pem_to_der(conn_test_cert_pem)
-	cert_framed := conn_test_build_fake_certificate(server_der)!
-	cert_msg, _ := parse_handshake_message(cert_framed)!
-	c.handshake.process_certificate_or_request(cert_msg, cert_framed) or {
+	c.handshake.process_certificate_or_request(conn_test_cert_msg, conn_test_cert_framed) or {
 		// Expected: this repo's test cert is self-signed, so trust
 		// validation fails -- matches tls13_handshake_test.v's own
 		// documented, accepted limitation. The transcript is still
 		// correctly updated by this call despite the error.
 	}
-	real_chain := mbedtls.build_certificate_chain([server_der])!
+	real_chain := mbedtls.build_certificate_chain([conn_test_cert_der])!
 	unsafe {
 		c.handshake.verified_chain = &VerifiedCertificateChain{
 			chain: real_chain
