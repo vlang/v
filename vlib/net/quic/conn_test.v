@@ -4203,13 +4203,19 @@ fn check_first_valid_retry(mut c QuicConn, start u64) ! {
 	assert c.dcid == new_scid, 'a second Retry was accepted'
 }
 
-// HANDSHAKE_DONE confirms the handshake only together with the rest of RFC
-// 9001 §4.1.2's condition; before this client's Finished is sent it does not.
-fn test_handshake_done_before_own_finished_does_not_confirm() {
+fn test_client_one_rtt_control_frames_before_finished() {
 	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
 	}
+	check_max_streams_only_raises_its_own_direction(mut c)!
+	check_path_challenges_beyond_the_cap_are_dropped(mut c)!
+	check_handshake_done_before_own_finished_does_not_confirm(mut c)!
+}
+
+// HANDSHAKE_DONE confirms the handshake only together with the rest of RFC
+// 9001 §4.1.2's condition; before this client's Finished is sent it does not.
+fn check_handshake_done_before_own_finished_does_not_confirm(mut c QuicConn) ! {
 	mut r := PollResult{}
 	c.dispatch_one_rtt_frame(QuicFrame(HandshakeDoneFrame{}), u64(10), mut r)!
 	assert !c.handshake_completion.is_confirmed()
@@ -4219,11 +4225,7 @@ fn test_handshake_done_before_own_finished_does_not_confirm() {
 
 // MAX_STREAMS raises the limit of its own direction only, and never lowers
 // it (RFC 9000 §19.11).
-fn test_max_streams_only_raises_its_own_direction() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
+fn check_max_streams_only_raises_its_own_direction(mut c QuicConn) ! {
 	bidi := c.peer_max_streams_bidi
 	uni := c.peer_max_streams_uni
 	mut r := PollResult{}
@@ -4251,11 +4253,7 @@ fn test_max_streams_only_raises_its_own_direction() {
 }
 
 // At most max_pending_path_responses PATH_RESPONSE echoes wait to be sent.
-fn test_path_challenges_beyond_the_cap_are_dropped() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
+fn check_path_challenges_beyond_the_cap_are_dropped(mut c QuicConn) ! {
 	mut r := PollResult{}
 	for i in 0 .. max_pending_path_responses + 1 {
 		c.dispatch_one_rtt_frame(QuicFrame(PathChallengeFrame{
@@ -4263,4 +4261,8 @@ fn test_path_challenges_beyond_the_cap_are_dropped() {
 		}), u64(10), mut r)!
 	}
 	assert c.pending_path_responses.len == max_pending_path_responses
+	// Overflow must not displace an earlier challenge.
+	for i, response in c.pending_path_responses {
+		assert response == [u8(i), 0, 0, 0, 0, 0, 0, 0]
+	}
 }
