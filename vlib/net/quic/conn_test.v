@@ -2480,21 +2480,31 @@ fn resend_test_handshake(mut c QuicConn, data []u8, now u64) !QuicPacketProtecti
 	return keys
 }
 
-// event_test_start returns a connection with one frame to repair in flight
-// in `space`, its packet number, the frame as event_test_frames shows it, and
-// the time.
-fn event_test_start(space QuicPacketNumberSpace) !(&QuicConn, u64, string, u64) {
+const event_test_finished = 'fin'.bytes()
+const event_test_finished_frame = 'CRYPTO 0 ${event_test_finished.hex()}'
+
+// event_test_start returns a connection with one frame in flight in `space`,
+// its packet number and the time.
+fn event_test_start(space QuicPacketNumberSpace) !(&QuicConn, u64, u64) {
 	if space == .application_data {
 		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 		pn := retire_test_retire_sequence_zero(mut c, now)!
-		return c, pn, 'RETIRE 0', now
+		return c, pn, now
 	}
 	mut c := resend_test_dial()!
-	if space == .initial {
-		return c, u64(0), 'CRYPTO 0 ${c.client_hello.hex()}', u64(1000)
+	if space == .handshake {
+		resend_test_handshake(mut c, event_test_finished, 1000)!
 	}
-	resend_test_handshake(mut c, 'fin'.bytes(), 1000)!
-	return c, u64(0), 'CRYPTO 0 ${'fin'.bytes().hex()}', u64(1000)
+	return c, u64(0), u64(1000)
+}
+
+// event_test_expected_frame describes the original frame as event_test_frames shows it.
+fn event_test_expected_frame(c &QuicConn, space QuicPacketNumberSpace) string {
+	return match space {
+		.initial { 'CRYPTO 0 ${c.client_hello.hex()}' }
+		.handshake { event_test_finished_frame }
+		.application_data { 'RETIRE 0' }
+	}
 }
 
 // event_test_frames shows every frame sent in `result` but ACK and PADDING,
@@ -2563,7 +2573,7 @@ const event_test_spaces = [QuicPacketNumberSpace.initial, .handshake, .applicati
 // An acknowledged frame is forgotten: nothing is sent, a probe is a PING.
 fn test_acknowledged_frame_is_not_sent_again_in_every_space() {
 	for space in event_test_spaces {
-		mut c, pn, _, now := event_test_start(space)!
+		mut c, pn, now := event_test_start(space)!
 		defer {
 			c.handshake.free()
 		}
@@ -2578,7 +2588,8 @@ fn test_acknowledged_frame_is_not_sent_again_in_every_space() {
 // A frame lost by packet threshold (RFC 9002 §6.1.1) is sent again once.
 fn test_frame_lost_by_ack_is_sent_again_once_in_every_space() {
 	for space in event_test_spaces {
-		mut c, pn, want, now := event_test_start(space)!
+		mut c, pn, now := event_test_start(space)!
+		want := event_test_expected_frame(c, space)
 		defer {
 			c.handshake.free()
 		}
@@ -2593,7 +2604,8 @@ fn test_frame_lost_by_ack_is_sent_again_once_in_every_space() {
 // So is a frame lost by the loss timer (RFC 9002 §6.1.2), and not before it.
 fn test_frame_lost_by_timer_is_sent_again_in_every_space() {
 	for space in event_test_spaces {
-		mut c, pn, want, now := event_test_start(space)!
+		mut c, pn, now := event_test_start(space)!
+		want := event_test_expected_frame(c, space)
 		defer {
 			c.handshake.free()
 		}
@@ -2611,7 +2623,8 @@ fn test_frame_lost_by_timer_is_sent_again_in_every_space() {
 // loss of the others sends nothing.
 fn test_probe_copy_acknowledged_ends_the_frame_in_every_space() {
 	for space in event_test_spaces {
-		mut c, pn, want, now := event_test_start(space)!
+		mut c, pn, now := event_test_start(space)!
+		want := event_test_expected_frame(c, space)
 		defer {
 			c.handshake.free()
 		}
@@ -2633,7 +2646,7 @@ fn test_key_discard_forgets_the_frame() {
 	loss_states := [false, true]!
 	for space in spaces {
 		for lost in loss_states {
-			mut c, pn, _, now := event_test_start(space)!
+			mut c, pn, now := event_test_start(space)!
 			defer {
 				c.handshake.free()
 			}
@@ -2657,7 +2670,7 @@ fn test_key_discard_forgets_the_frame() {
 // A draining connection sends nothing again (RFC 9000 §10.2.2).
 fn test_draining_connection_sends_no_frame_again() {
 	for space in event_test_spaces {
-		mut c, pn, _, now := event_test_start(space)!
+		mut c, pn, now := event_test_start(space)!
 		defer {
 			c.handshake.free()
 		}
@@ -2674,7 +2687,8 @@ fn test_draining_connection_sends_no_frame_again() {
 fn test_retry_sends_the_client_hello_once() {
 	loss_states := [false, true]!
 	for lost in loss_states {
-		mut c, pn, want, now := event_test_start(.initial)!
+		mut c, pn, now := event_test_start(.initial)!
+		want := event_test_expected_frame(c, .initial)
 		defer {
 			c.handshake.free()
 		}
@@ -2695,7 +2709,8 @@ fn test_retry_sends_the_client_hello_once() {
 
 // Lost frames are sent before new data.
 fn test_lost_frame_is_sent_before_new_stream_data() {
-	mut c, pn, want, now := event_test_start(.application_data)!
+	mut c, pn, now := event_test_start(.application_data)!
+	want := event_test_expected_frame(c, .application_data)
 	defer {
 		c.handshake.free()
 	}
