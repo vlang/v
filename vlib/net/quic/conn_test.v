@@ -419,6 +419,16 @@ fn conn_test_start_server(mut c QuicConn, initial_dg QuicDatagram, peer_params Q
 // specific handshake's actual IDs or EncryptedExtensions processing itself
 // would (correctly) fail RFC 9000 §7.3's anti-tampering check.
 fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTransportParameters) !(&QuicConn, []u8, u64) {
+	mut c, done, now := drive_to_handshake_done(own_params, peer_params)!
+	confirmed := c.poll(done.bytes, now)!
+	assert confirmed.events.any(it.kind == .handshake_confirmed)
+	assert c.state() == .established
+	return c, conn_server_scid, now + 10
+}
+
+// Stop with the client's Finished in flight so tests can capture its PTO
+// before delivering the server's protected HANDSHAKE_DONE.
+fn drive_to_handshake_done(own_params QuicTransportParameters, peer_params QuicTransportParameters) !(&QuicConn, QuicDatagram, u64) {
 	mut now := u64(1000)
 	mut c, initial_dg := dial(DialParams{
 		server_name:          'example.com'
@@ -462,7 +472,7 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	server_finished_hash := sha256.sum256(server.transcript)
 	check_client_finished(result3.outgoing, server.secrets.client_secret, server_finished_hash)!
 
-	// --- Fake server: deliver HANDSHAKE_DONE over a real 1-RTT packet ---
+	// --- Fake server: prepare HANDSHAKE_DONE over a real 1-RTT packet ---
 	server_app := derive_application_secrets(server.secrets.handshake_secret, server_finished_hash)!
 	server_app_keys := derive_packet_protection_keys(server_app.server_secret)!
 	// RFC 9001 §5.4.2: header protection sampling needs at least 4 bytes of
@@ -473,12 +483,7 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	mut hs_done_payload := [u8(frame_type_handshake_done)]
 	hs_done_payload << [u8(0), 0, 0, 0]
 	hs_done_datagram := build_fake_one_rtt_packet(c.scid, 0, hs_done_payload, server_app_keys, false)!
-	result4 := c.poll(hs_done_datagram.bytes, now)!
-	assert result4.events.any(it.kind == .handshake_confirmed)
-	assert c.state() == .established
-	now += 10
-
-	return c, conn_server_scid, now
+	return c, hs_done_datagram, now
 }
 
 // test_dial_produces_a_valid_padded_initial_datagram checks dial()'s own
@@ -3786,6 +3791,35 @@ fn test_retry_discard_restarts_loss_detection_timer() {
 	c.process_retry(retry, u64(10))!
 	assert c.retry_accepted
 	assert c.loss_detection.timer_set_at == 10, 'the Retry discard did not reset the timer at 10'
+}
+
+// A callback queued for the client's Finished must not probe new 1-RTT
+// data after HANDSHAKE_DONE discards the Handshake packet number space.
+fn test_handshake_done_supersedes_queued_probe() {
+	mut c, done, now := drive_to_handshake_done(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	original := c.compute_next_timeout() or { panic('missing Handshake PTO') }
+	assert original > now
+	assert c.loss_detection.handshake.sent_packets.len > 0
+	confirmed := c.poll(done.bytes, now)!
+	assert confirmed.events.any(it.kind == .handshake_confirmed)
+	assert c.handshake_keys_discarded
+	assert c.loss_detection.handshake.sent_packets.len == 0
+	assert confirmed.next_timeout == none
+
+	want, _ := stream_test_send(mut c, 'STREAM', original - 1)!
+	deadline := c.compute_next_timeout() or { panic('missing 1-RTT PTO') }
+	assert deadline > original
+	stale := c.process_timeouts(original)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout or { 0 } == deadline
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert event_test_frames(mut c, .application_data, due)! == [want]
+	assert c.loss_detection.pto_count == 1
 }
 
 // Confirming the handshake discards the Handshake keys (RFC 9001 §4.9.2), and
