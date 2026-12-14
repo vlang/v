@@ -790,7 +790,7 @@ fn (mut tc TypeChecker) check_must_use_call(id flat.NodeId, node flat.Node) {
 
 @[direct_array_access]
 fn (mut tc TypeChecker) check_branch_node(id flat.NodeId, value_tail bool) {
-	node := *tc.checked_node(id) or { return }
+	node := tc.checked_node_value(id) or { return }
 	if node.kind == .block {
 		tc.push_scope()
 		$if ownership ? {
@@ -1001,7 +1001,7 @@ fn (tc &TypeChecker) is_none_guard_exit_for_key(id flat.NodeId, key string) bool
 }
 
 fn (tc &TypeChecker) post_if_exit_smartcasts(id flat.NodeId) []LocalBinding {
-	node := *tc.checked_node(id) or { return []LocalBinding{} }
+	node := tc.checked_node_value(id) or { return []LocalBinding{} }
 	if node.kind != .if_expr || node.children_count < 2 {
 		return []LocalBinding{}
 	}
@@ -1023,12 +1023,12 @@ fn (tc &TypeChecker) post_if_exit_smartcasts(id flat.NodeId) []LocalBinding {
 }
 
 fn (tc &TypeChecker) negated_is_smartcast(cond_id flat.NodeId) ?LocalBinding {
-	cond := *tc.checked_node(cond_id) or { return none }
+	cond := tc.checked_node_value(cond_id) or { return none }
 	if cond.kind != .prefix || cond.op != .not || cond.children_count == 0 {
 		return none
 	}
 	inner_id := tc.a.child(&cond, 0)
-	inner := *tc.checked_node(inner_id) or { return none }
+	inner := tc.checked_node_value(inner_id) or { return none }
 	if inner.kind != .is_expr || inner.children_count == 0 {
 		return none
 	}
@@ -1048,13 +1048,13 @@ fn (tc &TypeChecker) negated_is_smartcast(cond_id flat.NodeId) ?LocalBinding {
 
 // branch_has_value_tail converts branch has value tail data for types.
 fn (tc &TypeChecker) branch_has_value_tail(id flat.NodeId) bool {
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind == .block {
 		if node.children_count == 0 {
 			return false
 		}
 		last_id := tc.a.child(&node, node.children_count - 1)
-		last := *tc.checked_node(last_id) or { return false }
+		last := tc.checked_node_value(last_id) or { return false }
 		return last.kind in [.expr_stmt, .if_expr, .match_stmt, .comptime_if]
 			|| (last.kind == .block && tc.branch_has_value_tail(last_id))
 	}
@@ -1064,7 +1064,7 @@ fn (tc &TypeChecker) branch_has_value_tail(id flat.NodeId) bool {
 			return false
 		}
 		last_id := tc.a.child(&node, node.children_count - 1)
-		last := *tc.checked_node(last_id) or { return false }
+		last := tc.checked_node_value(last_id) or { return false }
 		return last.kind in [.expr_stmt, .if_expr, .match_stmt, .comptime_if]
 			|| (last.kind == .block && tc.branch_has_value_tail(last_id))
 	}
@@ -3836,7 +3836,7 @@ fn (tc &TypeChecker) is_expr_used_for_branch_smartcast(id flat.NodeId) bool {
 
 // branch_tail_type supports branch tail type handling for TypeChecker.
 fn (tc &TypeChecker) branch_tail_type(id flat.NodeId) Type {
-	node := *tc.checked_node(id) or { return builtin_void_type }
+	node := tc.checked_node_value(id) or { return builtin_void_type }
 	if node.kind == .if_expr {
 		return tc.if_expr_tail_type(id)
 	}
@@ -3845,7 +3845,7 @@ fn (tc &TypeChecker) branch_tail_type(id flat.NodeId) Type {
 			return builtin_void_type
 		}
 		last_id := tc.a.child(&node, node.children_count - 1)
-		last := *tc.checked_node(last_id) or { return builtin_void_type }
+		last := tc.checked_node_value(last_id) or { return builtin_void_type }
 		if last.kind == .expr_stmt && last.children_count > 0 {
 			return tc.branch_tail_value_type(tc.a.child(&last, 0))
 		}
@@ -3857,7 +3857,7 @@ fn (tc &TypeChecker) branch_tail_type(id flat.NodeId) Type {
 			return builtin_void_type
 		}
 		last_id := tc.a.child(&node, node.children_count - 1)
-		last := *tc.checked_node(last_id) or { return builtin_void_type }
+		last := tc.checked_node_value(last_id) or { return builtin_void_type }
 		if last.kind == .expr_stmt && last.children_count > 0 {
 			return tc.branch_tail_value_type(tc.a.child(&last, 0))
 		}
@@ -3924,7 +3924,7 @@ fn (tc &TypeChecker) if_expr_tail_type(id flat.NodeId) Type {
 			return result
 		}
 		else_id := tc.a.child(&node, 2)
-		else_node := *tc.checked_node(else_id) or { return result }
+		else_node := tc.checked_node_value(else_id) or { return result }
 		if else_node.kind == .if_expr {
 			cur_id = else_id
 			continue
@@ -4065,7 +4065,7 @@ pub fn (tc &TypeChecker) translated_common_numeric_type(lhs Type, rhs Type) Type
 
 // match_expr_tail_type supports match expression value type handling for TypeChecker.
 fn (tc &TypeChecker) match_expr_tail_type(id flat.NodeId) Type {
-	node := *tc.checked_node(id) or { return builtin_void_type }
+	node := tc.checked_node_value(id) or { return builtin_void_type }
 	if node.kind != .match_stmt || node.children_count < 2 {
 		return builtin_void_type
 	}
@@ -4076,7 +4076,7 @@ fn (tc &TypeChecker) match_expr_tail_type(id flat.NodeId) Type {
 	mut incompatible_wrapper_void := builtin_void_type
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := *tc.checked_node(branch_id) or { continue }
+		branch := tc.checked_node_value(branch_id) or { continue }
 		if branch.kind != .match_branch {
 			continue
 		}
@@ -4136,7 +4136,7 @@ fn (tc &TypeChecker) choose_if_tail_type(current Type, next Type) Type {
 // body (a `block` or `match_branch`), unwrapping a trailing `expr_stmt`. Returns
 // `empty_node` when the branch has no expression tail.
 fn (tc &TypeChecker) branch_tail_expr_id(id flat.NodeId) flat.NodeId {
-	node := *tc.checked_node(id) or { return flat.empty_node }
+	node := tc.checked_node_value(id) or { return flat.empty_node }
 	mut last_id := flat.empty_node
 	if node.kind == .block {
 		if node.children_count == 0 {
@@ -4152,7 +4152,7 @@ fn (tc &TypeChecker) branch_tail_expr_id(id flat.NodeId) flat.NodeId {
 	} else {
 		return id
 	}
-	last := *tc.checked_node(last_id) or { return flat.empty_node }
+	last := tc.checked_node_value(last_id) or { return flat.empty_node }
 	if last.kind == .expr_stmt {
 		if last.children_count > 0 {
 			return tc.a.child(&last, 0)
@@ -4171,7 +4171,7 @@ fn (tc &TypeChecker) branch_tail_expr_id(id flat.NodeId) flat.NodeId {
 // `int`). Returns true when the node is a match/if expression and every branch
 // tail is compatible with `expected`.
 fn (mut tc TypeChecker) branches_compatible_with(id flat.NodeId, expected Type) bool {
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind == .match_stmt {
 		subject_id := tc.a.child(&node, 0)
 		subject_key := tc.expr_key(subject_id)
@@ -4179,7 +4179,7 @@ fn (mut tc TypeChecker) branches_compatible_with(id flat.NodeId, expected Type) 
 		mut saw_branch := false
 		for i in 1 .. node.children_count {
 			branch_id := tc.a.child(&node, i)
-			branch := *tc.checked_node(branch_id) or { continue }
+			branch := tc.checked_node_value(branch_id) or { continue }
 			if branch.kind != .match_branch {
 				continue
 			}
@@ -4300,7 +4300,7 @@ fn (mut tc TypeChecker) resolve_branch_tail_expr(branch_id flat.NodeId, tail fla
 // `if x := opt {` binds, typed without checking the guard; a variable that
 // cannot be typed that way is unknown. It returns nothing for other conditions.
 fn (tc &TypeChecker) if_guard_branch_bindings(cond_id flat.NodeId) []LocalBinding {
-	cond := *tc.checked_node(cond_id) or { return []LocalBinding{} }
+	cond := tc.checked_node_value(cond_id) or { return []LocalBinding{} }
 	if cond.kind != .decl_assign || cond.children_count < 2 {
 		return []LocalBinding{}
 	}
@@ -4325,7 +4325,7 @@ fn (tc &TypeChecker) if_guard_branch_bindings(cond_id flat.NodeId) []LocalBindin
 // before its value, typed from their initializers. The names that cannot be
 // typed are added to `untyped`.
 fn (mut tc TypeChecker) insert_branch_tail_locals(branch_id flat.NodeId, outer &Scope, mut untyped []string) {
-	node := *tc.checked_node(branch_id) or { return }
+	node := tc.checked_node_value(branch_id) or { return }
 	if node.kind != .block && node.kind != .match_branch {
 		return
 	}

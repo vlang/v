@@ -11392,7 +11392,7 @@ fn (tc &TypeChecker) expr_is_value_tail_of(root_id flat.NodeId, target_id flat.N
 	if root_id == target_id {
 		return true
 	}
-	node := *tc.checked_node(root_id) or { return false }
+	node := tc.checked_node_value(root_id) or { return false }
 	match node.kind {
 		.paren, .expr_stmt {
 			return node.children_count > 0
@@ -21474,7 +21474,7 @@ fn (mut tc TypeChecker) check_symbolic_enum_exprs(id flat.NodeId, enum_name u32,
 }
 
 fn (tc &TypeChecker) find_enum_value_in_node(id flat.NodeId, enum_name string) ?string {
-	node := *tc.checked_node(id) or { return none }
+	node := tc.checked_node_value(id) or { return none }
 	if node.kind == .enum_val {
 		return node.value
 	}
@@ -21493,7 +21493,7 @@ fn (tc &TypeChecker) find_enum_value_in_node(id flat.NodeId, enum_name string) ?
 }
 
 fn (tc &TypeChecker) node_contains_runtime_call(id flat.NodeId) bool {
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind == .paren && node.value == '__v3_comptime_value' && node.children_count == 2 {
 		// The second child keeps the original computation available for semantic checking.
 		// Its execution has already completed; only the first child is a runtime value.
@@ -22064,7 +22064,7 @@ fn reserved_const_type_name(name string) bool {
 }
 
 fn (tc &TypeChecker) find_const_self_reference(id flat.NodeId, name string) ?flat.NodeId {
-	node := *tc.checked_node(id) or { return none }
+	node := tc.checked_node_value(id) or { return none }
 	if node.kind == .ident && node.value_text() == name {
 		return id
 	}
@@ -22300,6 +22300,13 @@ fn (tc &TypeChecker) checked_node(id flat.NodeId) ?&flat.Node {
 	return tc.a.node(id)
 }
 
+// checked_node_value takes a snapshot for callers that work with a node copy.
+@[inline]
+fn (tc &TypeChecker) checked_node_value(id flat.NodeId) ?flat.Node {
+	node := tc.checked_node(id) or { return none }
+	return *node
+}
+
 fn (tc &TypeChecker) source_for_file(file_id int) ?string {
 	file := tc.a.source_files[file_id] or { return none }
 	return tc.source_texts_by_file[file.name] or { return none }
@@ -22313,7 +22320,7 @@ fn (tc &TypeChecker) valid_node_id(id flat.NodeId) bool {
 
 // stmt_definitely_returns supports stmt definitely returns handling for TypeChecker.
 fn (tc &TypeChecker) stmt_definitely_returns(id flat.NodeId) bool {
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	match node.kind {
 		.return_stmt {
 			return true
@@ -22395,7 +22402,7 @@ fn (tc &TypeChecker) stmt_definitely_returns(id flat.NodeId) bool {
 // Conservative: a break in a nested inner loop also counts, so an infinite
 // outer loop is only treated as no-fallthrough when its body has no break at all.
 fn (tc &TypeChecker) subtree_contains_break(id flat.NodeId) bool {
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind == .break_stmt {
 		return true
 	}
@@ -22411,7 +22418,7 @@ fn (tc &TypeChecker) call_never_returns(id flat.NodeId) bool {
 	if tc.resolved_call_never_returns(id) {
 		return true
 	}
-	call := *tc.checked_node(id) or { return false }
+	call := tc.checked_node_value(id) or { return false }
 	if call.kind != .call || call.children_count == 0 {
 		return false
 	}
@@ -22460,7 +22467,7 @@ fn (mut tc TypeChecker) call_never_returns_resolving(id flat.NodeId) bool {
 	if tc.resolved_call_never_returns(id) {
 		return true
 	}
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind != .call {
 		return false
 	}
@@ -22472,7 +22479,7 @@ fn (mut tc TypeChecker) call_never_returns_resolving(id flat.NodeId) bool {
 }
 
 fn (mut tc TypeChecker) expr_never_returns_resolving(id flat.NodeId) bool {
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	match node.kind {
 		.expr_stmt, .paren {
 			return node.children_count != 0 && tc.expr_never_returns_resolving(tc.a.child(&node, 0))
@@ -22487,7 +22494,7 @@ fn (mut tc TypeChecker) expr_never_returns_resolving(id flat.NodeId) bool {
 }
 
 fn (tc &TypeChecker) expr_never_returns(id flat.NodeId) bool {
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	match node.kind {
 		.expr_stmt, .paren {
 			return node.children_count != 0 && tc.expr_never_returns(tc.a.child(&node, 0))
@@ -22517,9 +22524,9 @@ fn (tc &TypeChecker) assert_stmt_never_returns(node flat.Node) bool {
 }
 
 fn (tc &TypeChecker) branch_tail_never_returns(branch_id flat.NodeId) bool {
-	branch := *tc.checked_node(branch_id) or { return false }
+	branch := tc.checked_node_value(branch_id) or { return false }
 	tail_id := tc.branch_tail_expr_id(branch_id)
-	tail := *tc.checked_node(tail_id) or { return false }
+	tail := tc.checked_node_value(tail_id) or { return false }
 	if tail.kind in [.return_stmt, .break_stmt, .continue_stmt] {
 		return true
 	}
@@ -22630,7 +22637,7 @@ fn (tc &TypeChecker) stmt_sequence_definitely_returns(node &flat.Node, body_star
 }
 
 fn (mut tc TypeChecker) apply_return_analysis_local_binding(id flat.NodeId) {
-	node := *tc.checked_node(id) or { return }
+	node := tc.checked_node_value(id) or { return }
 	if node.kind != .decl_assign || node.children_count < 2 {
 		return
 	}
@@ -24029,7 +24036,7 @@ fn comptime_deferred_qualified_source(source string) ComptimeDeferredDeclSource 
 }
 
 fn (mut tc TypeChecker) check_comptime_members(id flat.NodeId, var_name string, members []string, meta_name string) {
-	node := *tc.checked_node(id) or { return }
+	node := tc.checked_node_value(id) or { return }
 	if node.kind == .comptime_for && comptime_for_declares_var_in_value(node.value, var_name) {
 		return
 	}
@@ -24115,7 +24122,7 @@ fn comptime_cond_name_char(ch u8) bool {
 }
 
 fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
-	node := *tc.checked_node(id) or { return }
+	node := tc.checked_node_value(id) or { return }
 	if node.kind == .block {
 		// Locals registered while walking this block (declarations whose RHS
 		// references the loop var) must not leak past it.
@@ -24655,7 +24662,7 @@ fn (tc &TypeChecker) comptime_static_reflected_field_expr_type(id flat.NodeId, v
 // comptime_static_reflected_iterable_type returns the type a `for in` loop iterates when its
 // container is a reflected field (`obj.$(field.name)`, optionally with an `or` fallback).
 fn (tc &TypeChecker) comptime_static_reflected_iterable_type(id flat.NodeId, var_name string, field_cases ComptimeStaticFieldCases) ?Type {
-	node := *tc.checked_node(id) or { return none }
+	node := tc.checked_node_value(id) or { return none }
 	if node.kind == .or_expr && node.value !in ['?', '!'] && node.children_count > 0 {
 		typ := tc.comptime_static_reflected_field_expr_type(tc.a.child(&node, 0), var_name,
 			field_cases)?

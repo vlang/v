@@ -6467,7 +6467,7 @@ fn (mut tc TypeChecker) precache_body_calls_for_termination(fn_id flat.NodeId) {
 }
 
 fn (mut tc TypeChecker) stmt_is_generic_comptime_return(id flat.NodeId, generic_params map[u32]bool) bool {
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind != .comptime_if
 		|| !comptime_condition_references_generic_param(node.value, generic_params) {
 		return false
@@ -6486,7 +6486,7 @@ fn (mut tc TypeChecker) generic_comptime_branch_terminates(id flat.NodeId) bool 
 	if tc.stmt_definitely_returns(id) {
 		return true
 	}
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	match node.kind {
 		.block, .comptime_if {
 			for i in 0 .. node.children_count {
@@ -6524,7 +6524,7 @@ fn comptime_condition_references_generic_param(cond string, generic_params map[u
 }
 
 fn (mut tc TypeChecker) stmt_is_terminal_void_propagation(id flat.NodeId, mode string) bool {
-	node := *tc.checked_node(id) or { return false }
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind == .or_expr {
 		return node.value == mode && tc.resolve_type(id) is Void
 	}
