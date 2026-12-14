@@ -41,7 +41,8 @@ state := hs.state()
 `HandshakeOptions` (defined in `state_machine.v`) configures ALPN, the certificate validator, the
 initial and preference-ordered supported groups, cipher suites, and signature algorithms. Empty
 lists keep the built-in defaults; if no validator is supplied the constructors use the system root
-CA bundle.
+CA bundle. The selected signature-algorithm list also constrains which server
+`CertificateVerify` schemes the client accepts.
 
 ## File map
 

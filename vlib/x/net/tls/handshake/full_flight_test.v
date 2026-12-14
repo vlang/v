@@ -128,6 +128,47 @@ fn test_full_handshake_reaches_connected_byte_by_byte() ! {
 	assert expect_no_traffic_keys(&h)
 }
 
+// test_full_handshake_accepts_certificate_verify_scheme_from_restricted_offer
+// checks that a scheme in a restricted ClientHello offer remains usable.
+fn test_full_handshake_accepts_certificate_verify_scheme_from_restricted_offer() ! {
+	mut h := new_tls_handshake(fakeserver.server_name, HandshakeOptions{
+		validator:            fixture_trusted_validator()
+		signature_algorithms: [.ed25519]
+	})!
+	mut srv := fakeserver.new_server()!
+
+	ch := h.create_client_hello()!
+	fl := srv.handle_client_hello(ch)!
+	h.receive_initial_bytes(fl.server_hello)!
+	produced := h.receive_handshake_bytes(fakeserver.flatten(fl.rest))!
+
+	assert produced.len == 1
+	assert h.state() == .connected
+	srv.handle_client_finished(produced[0].msg)!
+}
+
+// test_full_handshake_rejects_certificate_verify_scheme_outside_restricted_offer
+// checks that a peer cannot use a valid but unoffered scheme.
+fn test_full_handshake_rejects_certificate_verify_scheme_outside_restricted_offer() ! {
+	mut h := new_tls_handshake(fakeserver.server_name, HandshakeOptions{
+		validator:            fixture_trusted_validator()
+		signature_algorithms: [.rsa_pss_rsae_sha256]
+	})!
+	mut srv := fakeserver.new_server()!
+
+	ch := h.create_client_hello()!
+	fl := srv.handle_client_hello(ch)!
+	h.receive_initial_bytes(fl.server_hello)!
+
+	h.receive_handshake_bytes(fakeserver.flatten(fl.rest)) or {
+		assert err.msg().contains('CertificateVerify algorithm ed25519 was not offered')
+		assert h.failure_alert() == .illegal_parameter
+		assert_handshake_material_destroyed(h)
+		return
+	}
+	assert false, 'an unoffered CertificateVerify algorithm must abort the handshake'
+}
+
 // test_hello_retry_request_change_group_reaches_connected checks that the
 // change_group retry round trip completes (RFC 8446 §4.1.4).
 fn test_hello_retry_request_change_group_reaches_connected() ! {

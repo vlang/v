@@ -71,7 +71,8 @@ pub:
 	supported_groups []NamedGroup
 	// cipher_suites is preference-ordered; empty uses the built-in TLS 1.3 suites.
 	cipher_suites []CipherSuite
-	// signature_algorithms is preference-ordered; empty uses the built-in list.
+	// signature_algorithms is preference-ordered; CertificateVerify must use an offered
+	// scheme. Empty uses the built-in list.
 	signature_algorithms []SignatureScheme
 	// legacy_session_id is the ClientHello session id echoed in ServerHello.
 	legacy_session_id []u8
@@ -499,6 +500,9 @@ fn (mut h HandshakeCore) handle_certificate(full_msg []u8, body []u8) ![]Handsha
 fn (mut h HandshakeCore) handle_certificate_verify(full_msg []u8, body []u8) ![]HandshakeMessage {
 	cv := parse_certificate_verify(body) or {
 		return h.fail_with(.decode_error, err)
+	}
+	if cv.algorithm !in offered_signature_algorithms(&h.config) {
+		return h.classify_failure(.illegal_parameter, 'handshake: CertificateVerify algorithm ${cv.algorithm} was not offered in signature_algorithms')
 	}
 	signed_content := certificate_verify_signed_content(h.transcript.current_hash())
 	h.update_transcript(full_msg)!
