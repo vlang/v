@@ -360,7 +360,7 @@ fn test_process_encrypted_extensions_rejects_missing_alpn() {
 		original_destination_connection_id: client_original_dcid.clone()
 	})!
 	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
-	mut body := []u8{}
+	mut body := []u8{cap: 2 + tp_ext.len}
 	body << u8(tp_ext.len >> 8)
 	body << u8(tp_ext.len)
 	body << tp_ext
@@ -527,7 +527,8 @@ fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_
 // or crashing, rather than pretending to reach .connected with a
 // certificate this repo cannot actually trust.
 fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
-	mut h, server, cert_err_msg := drive_to_certificate([]u8{len: 32, init: 0x11}, [
+	client_random := [32]u8{init: 0x11}
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], [
 		u8(0xaa),
 		0xbb,
 		0xcc,
@@ -650,8 +651,9 @@ fn test_process_certificate_verify_rejects_unoffered_algorithm() {
 // RFC 8446 §4.1.4 mandates and this module's own plan calls out by name:
 // a second HelloRetryRequest is fatal, not just unusual.
 fn test_second_hello_retry_request_rejected() {
+	client_random := [32]u8{init: 0x33}
 	mut h, client_hello := Tls13ClientHandshake.start(ClientHandshakeParams{
-		random:               []u8{len: 32, init: 0x33}
+		random:               client_random[..]
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
 			initial_source_connection_id: [u8(1), 2, 3, 4]
@@ -704,7 +706,8 @@ fn build_fake_hello_retry_request() ![]u8 {
 }
 
 fn test_certificate_request_rejected() {
-	mut h, server, cert_err_msg := drive_to_certificate([]u8{len: 32, init: 0x44}, [
+	client_random := [32]u8{init: 0x44}
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], [
 		u8(1),
 		2,
 		3,
@@ -734,7 +737,8 @@ fn test_certificate_request_rejected() {
 // never sends a CertificateRequest of its own. This was parsed but never
 // checked before the fix.
 fn test_certificate_rejects_nonempty_request_context() {
-	mut h, server, cert_err_msg := drive_to_certificate([]u8{len: 32, init: 0x88}, [
+	client_random := [32]u8{init: 0x88}
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], [
 		u8(1),
 		2,
 		3,
@@ -782,7 +786,8 @@ fn test_certificate_rejects_nonempty_request_context() {
 // process_certificate_verify (this same file) already guard against for
 // their own parse callees.
 fn test_process_certificate_or_request_preserves_illegal_extension_code() {
-	mut h, server, cert_err_msg := drive_to_certificate([]u8{len: 32, init: 0x88}, [
+	client_random := [32]u8{init: 0x88}
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], [
 		u8(1),
 		2,
 		3,
@@ -829,8 +834,9 @@ fn test_process_certificate_or_request_preserves_illegal_extension_code() {
 }
 
 fn test_process_server_hello_rejects_unoffered_cipher_suite() {
+	client_random := [32]u8{init: 0x55}
 	mut h, client_hello := Tls13ClientHandshake.start(ClientHandshakeParams{
-		random:               []u8{len: 32, init: 0x55}
+		random:               client_random[..]
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
 			initial_source_connection_id: [u8(1), 2, 3, 4]
@@ -846,7 +852,8 @@ fn test_process_server_hello_rejects_unoffered_cipher_suite() {
 	mut body := []u8{}
 	body << u8(0x03)
 	body << u8(0x03)
-	body << []u8{len: 32, init: 0x66}
+	server_random := [32]u8{init: 0x66}
+	body << server_random[..]
 	body << u8(0)
 	body << u8(0x13) // TLS_AES_256_GCM_SHA384 -- never offered
 	body << u8(0x02)
@@ -902,7 +909,8 @@ fn test_process_finished_rejects_bad_verify_data() {
 	cv_msg, _ := parse_handshake_message(cv_framed)!
 	h.process_certificate_verify(cv_msg, cv_framed)!
 
-	bad_finished_framed := encode_handshake_message(.finished, []u8{len: 32, init: 0xff})!
+	bad_verify_data := [32]u8{init: 0xff}
+	bad_finished_framed := encode_handshake_message(.finished, bad_verify_data[..])!
 	finished_msg, _ := parse_handshake_message(bad_finished_framed)!
 	h.process_finished(finished_msg, bad_finished_framed) or {
 		assert err.msg().contains('verify_data')
@@ -923,8 +931,9 @@ fn test_process_finished_rejects_bad_verify_data() {
 // guard; this test would have reliably reproduced the original bug as a
 // process abort, not a clean test failure.
 fn test_free_is_idempotent() {
+	client_random := [32]u8{init: 0x11}
 	mut h, _ := Tls13ClientHandshake.start(ClientHandshakeParams{
-		random:               []u8{len: 32, init: 0x11}
+		random:               client_random[..]
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
 			initial_source_connection_id: [u8(1), 2, 3, 4]
@@ -950,8 +959,9 @@ fn test_free_is_idempotent() {
 // test_crypto_stream_reassembler_data_returns_independent_copy for the same
 // bug class.
 fn test_application_secrets_and_handshake_secrets_return_independent_copies() {
+	client_random := [32]u8{init: 0x11}
 	mut h, _ := Tls13ClientHandshake.start(ClientHandshakeParams{
-		random:               []u8{len: 32, init: 0x11}
+		random:               client_random[..]
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
 			initial_source_connection_id: [u8(1), 2, 3, 4]
