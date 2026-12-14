@@ -104,8 +104,12 @@ fn test_https_request_write_timeout_with_and_without_reuse() ! {
 		req.write_timeout = tls_write_test_timeout
 		req.disable_connection_reuse = disable_reuse
 		mut message := ''
+		mut code := 0
 		server := spawn hold_write_timeout_test_peer(mut listener, release)
-		req.do() or { message = err.msg() }
+		req.do() or {
+			message = err.msg()
+			code = err.code()
+		}
 		finished := time.now()
 		release.close()
 		ready := server.wait()!
@@ -113,6 +117,9 @@ fn test_https_request_write_timeout_with_and_without_reuse() ! {
 		// Measure the stall after TLS setup, which is slow under MemorySanitizer.
 		elapsed := finished - ready
 		assert message.contains('timed out'), message
+		if disable_reuse {
+			assert code == net.err_timed_out_code
+		}
 		assert elapsed < tls_write_test_peer_limit / 2, 'HTTPS write waited ${elapsed} for peer close'
 	}
 }
