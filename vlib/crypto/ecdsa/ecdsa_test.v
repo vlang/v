@@ -93,15 +93,6 @@ fn test_key_with_msg_exceed_key_size() ! {
 // implement it now (fix #28505), so they live here with the rest of the
 // backend-neutral tests again.
 
-fn test_new_key_from_seed() ! {
-	// Test generating a key from a seed
-	seed := [u8(1), 2, 3, 4, 5]
-	priv_key := new_key_from_seed(seed) or { panic(err) }
-	retrieved_seed := priv_key.bytes() or { panic(err) }
-	assert seed == retrieved_seed
-	priv_key.free()
-}
-
 fn test_new_key_from_seed_with_leading_zeros_bytes() ! {
 	// Test generating a key from a seed
 	seed := [u8(0), u8(1), 2, 3, 4, 5]
@@ -111,54 +102,32 @@ fn test_new_key_from_seed_with_leading_zeros_bytes() ! {
 	priv_key.free()
 }
 
-fn test_private_key_equality_from_seed_across_curves() ! {
+fn test_sign_with_new_key_from_seed() ! {
+	seed := [u8(1), 2, 3, 4, 5]
+	priv_key := new_key_from_seed(seed)!
+	defer {
+		priv_key.free()
+	}
+	assert priv_key.bytes()! == seed
+
+	message := 'Another test message'.bytes()
+	signature := priv_key.sign(message)!
+	pub_key := priv_key.public_key()!
+	defer {
+		pub_key.free()
+	}
+	assert pub_key.verify(message, signature)!
+}
+
+fn test_private_key_new_seed_roundtrip() ! {
 	pub_key, original := generate_key()!
 	defer {
 		pub_key.free()
 		original.free()
 	}
-	seed := original.bytes()!
-	assert seed.len > 0
-
-	reloaded := new_key_from_seed(seed)!
-	defer {
-		reloaded.free()
-	}
-	assert original.equal(reloaded)
-
-	// The same seed on a different curve represents a different key.
-	other_curve := new_key_from_seed(seed, nid: .secp384r1)!
-	defer {
-		other_curve.free()
-	}
-	assert !original.equal(other_curve)
-}
-
-fn test_sign_with_new_key_from_seed() ! {
-	// Test signing with a key generated from a seed
-	seed := [u8(10), 20, 30, 40, 50]
-	priv_key := new_key_from_seed(seed) or { panic(err) }
-	message := 'Another test message'.bytes()
-	signature := priv_key.sign(message) or { panic(err) }
-	pub_key := priv_key.public_key() or { panic(err) }
-	is_valid := pub_key.verify(message, signature) or { panic(err) }
-	assert is_valid
-	priv_key.free()
-	pub_key.free()
-}
-
-fn test_private_key_new_seed_roundtrip() ! {
-	original := PrivateKey.new()!
-	defer {
-		original.free()
-	}
 	assert original.ks_flag == .fixed
 	seed := original.bytes()!
 	assert seed.len == 32 // Default P-256 keys use a fixed-width seed.
-	pub_key := original.public_key()!
-	defer {
-		pub_key.free()
-	}
 	message := 'Another test message'.bytes()
 	signature := original.sign(message)!
 	assert pub_key.verify(message, signature)!
@@ -183,6 +152,7 @@ fn test_private_key_new_seed_roundtrip() ! {
 	defer {
 		other_pub.free()
 	}
+	assert !original.equal(other_curve)
 	assert !other_curve.equal(reloaded)
 	assert !other_pub.equal(reloaded_pub)
 	assert !other_pub.verify(message, signature)!
