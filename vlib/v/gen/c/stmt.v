@@ -10741,6 +10741,16 @@ fn (mut g FlatGen) gen_checked_integer_division_assign(lhs_id flat.NodeId, rhs_i
 		|| g.expr_is_in_translated_file(lhs_id) {
 		return false
 	}
+	// Positive literals that fit even i8 cannot cause either panic. Keep
+	// freestanding startup code independent of the panic runtime.
+	rhs := g.a.node(rhs_id)
+	if rhs.kind == .int_literal {
+		if divisor := g.tc.const_int_value(rhs.value, []) {
+			if divisor > 0 && divisor <= max_i8 {
+				return false
+			}
+		}
+	}
 	value_type := g.assign_rhs_expected_type(lhs_id, lhs_type)
 	// Preserve the divisor's width until the quotient or remainder is stored.
 	// Checked arithmetic uses the destination type's overflow helper.
