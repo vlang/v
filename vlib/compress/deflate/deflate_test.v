@@ -101,10 +101,7 @@ fn assert_trailer_errors(results []TrailerErrors, reason string) {
 	}
 }
 
-// assert_checksum_errors checks the Adler-32, CRC32 and size errors of both decoders.
-fn assert_checksum_errors(payload []u8, plain []u8) ! {
-	z := zlib_stream(payload, plain)
-	gz := gzip_stream(payload, plain)
+fn assert_intact_streams(z []u8, gz []u8, plain []u8) ! {
 	// The helper owns each decoded output.
 	zlib_decoded := decompress(z)!
 	assert zlib_decoded == plain
@@ -121,8 +118,20 @@ fn assert_checksum_errors(payload []u8, plain []u8) ! {
 	gzip_chunked := decompress_chunked(gz, plain.len)!
 	assert gzip_chunked == plain
 	unsafe { gzip_chunked.free() }
+}
 
-	// Decode independent mutations concurrently, then check them on the test thread.
+// assert_checksum_errors checks the Adler-32, CRC32 and size errors of both decoders.
+fn assert_checksum_errors(payload []u8, plain []u8) ! {
+	z := zlib_stream(payload, plain)
+	gz := gzip_stream(payload, plain)
+	defer {
+		// Both streams are owned here and borrowed until the workers finish.
+		unsafe {
+			z.free()
+			gz.free()
+		}
+	}
+	// Workers mutate private copies while the test thread checks the intact streams.
 	mut jobs := []thread []TrailerErrors{cap: 12}
 	for i in z.len - 4 .. z.len {
 		jobs << spawn collect_trailer_errors(z, i)
@@ -130,15 +139,15 @@ fn assert_checksum_errors(payload []u8, plain []u8) ! {
 	for i in gz.len - 8 .. gz.len {
 		jobs << spawn collect_trailer_errors(gz, i)
 	}
+
+	assert_intact_streams(z, gz, plain) or {
+		jobs.wait()
+		return err
+	}
 	reasons := ['invalid zlib stream: adler32 mismatch', 'invalid gzip stream: crc32 mismatch',
 		'invalid gzip stream: size mismatch']!
 	for i, results in jobs.wait() {
 		assert_trailer_errors(results, reasons[i / 4])
-	}
-	// The helper owns both wrapped streams.
-	unsafe {
-		z.free()
-		gz.free()
 	}
 }
 
