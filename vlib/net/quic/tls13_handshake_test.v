@@ -328,9 +328,7 @@ fn concat_bytes(a []u8, b []u8) []u8 {
 	return out
 }
 
-// RFC 9001 §8.1: missing ALPN and a valid selection the client did not
-// offer both require no_application_protocol (regression for #27680).
-fn test_process_encrypted_extensions_rejects_unoffered_and_missing_alpn() {
+fn test_process_encrypted_extensions_rejects_invalid_alpn_and_missing_quic_transport_parameters() {
 	mut h := drive_to_wait_encrypted_extensions(client_random_73)!
 	defer {
 		h.free()
@@ -340,6 +338,8 @@ fn test_process_encrypted_extensions_rejects_unoffered_and_missing_alpn() {
 		initial_source_connection_id:       handshake_server_scid
 		original_destination_connection_id: client_original_dcid
 	}
+	// RFC 9001 §8.1 requires no_application_protocol for both an
+	// unoffered protocol and a missing ALPN extension (#27680).
 	for alpn in [handshake_h2_ext, []u8{}] {
 		framed := build_fake_encrypted_extensions_with_alpn(params, alpn)!
 		msg, _ := parse_handshake_message(framed)!
@@ -354,29 +354,20 @@ fn test_process_encrypted_extensions_rejects_unoffered_and_missing_alpn() {
 		}
 		assert false, 'accepted invalid ALPN extension ${alpn}'
 	}
-}
 
-// test_process_encrypted_extensions_rejects_missing_quic_transport_parameters
-// is a regression test for a Codex finding (vlang/v#27680
-// pullrequestreview-4791164664): a missing quic_transport_parameters
-// extension was mapped through the generic `handshake_failure` alert
-// instead of RFC 9001 §8.2's specifically-mandated `missing_extension`
-// alert (-> QUIC error 0x016d).
-fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters() {
-	mut h := drive_to_wait_encrypted_extensions(client_random_73)!
-	defer {
-		h.free()
-	}
-	server_initial_scid := []u8{len: 4, init: 3}
+	// With valid ALPN but no transport parameters, RFC 9001 §8.2
+	// requires missing_extension (QUIC error 0x016d, #27680).
 	mut body := []u8{cap: 2 + handshake_h3_ext.len}
 	body << u8(handshake_h3_ext.len >> 8)
 	body << u8(handshake_h3_ext.len)
 	body << handshake_h3_ext
 	ee_framed := encode_handshake_message(.encrypted_extensions, body)!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
-	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none) or {
+	h.process_encrypted_extensions(ee_msg, ee_framed, handshake_server_scid, client_original_dcid, none) or {
 		assert err.msg().contains('quic_transport_parameters')
 		assert err.code() == int(tls_alert_to_quic_error(.missing_extension))
+		assert h.state() == .wait_encrypted_extensions
+		assert h.transcript_hash() == before
 		return
 	}
 	assert false, 'expected an error for EncryptedExtensions missing the quic_transport_parameters extension'
