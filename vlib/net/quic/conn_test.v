@@ -743,7 +743,7 @@ fn check_local_close(mut c QuicConn, dcid_len int, now u64) !u64 {
 
 	// At 1-RTT the retransmission retains the application code and reason.
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
-	ping := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, read_keys.current_keys, false)!
+	ping := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, read_keys.current_keys, read_keys.current_phase_bit())!
 	retry := c.poll(ping.bytes, now + 10)!
 	assert c.state() == .closing
 	assert retry.events.len == 0
@@ -1055,7 +1055,7 @@ fn check_peer_ack_delay_exponent(mut c QuicConn, now u64) {
 	assert c.loss_detection.rtt.smoothed_rtt != smoothed_rtt_if_bug_present
 }
 
-// test_client_follows_server_initiated_key_update covers RFC 9001 §6.2:
+// check_client_follows_server_initiated_key_update covers RFC 9001 §6.2:
 // "If a packet is successfully processed using the next key and IV, then
 // the peer has initiated a key update. The endpoint MUST update its send
 // keys to the corresponding key phase in response... Sending keys MUST be
@@ -1066,12 +1066,7 @@ fn check_peer_ack_delay_exponent(mut c QuicConn, now u64) {
 // the ACK for the very packet that triggers a server-initiated update --
 // stayed on generation 0 forever, which RFC 9001 §6.2's last paragraph
 // permits the SERVER to treat as a fatal KEY_UPDATE_ERROR.
-fn test_client_follows_server_initiated_key_update() {
-	mut c, server_initial_scid, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-
+fn check_client_follows_server_initiated_key_update(mut c QuicConn, dcid_len int, now u64) ! {
 	// Queue lost frames so the same poll must send both the ACK and
 	// retransmissions under the new keys.
 	mut want := stream_test_lose_all(mut c, now, 0)!
@@ -1100,7 +1095,7 @@ fn test_client_follows_server_initiated_key_update() {
 	// from c.app_write_keys, distinguishes the two.
 	assert result.outgoing.len > 0
 	write_keys := c.app_write_keys or { panic('unreachable: established asserts this') }
-	frames := conn_test_decrypt_one_rtt(result.outgoing[0].bytes, server_initial_scid.len, write_keys)!
+	frames := conn_test_decrypt_one_rtt(result.outgoing[0].bytes, dcid_len, write_keys)!
 	mut found_ack := false
 	for f in frames {
 		if f is AckFrame {
@@ -1136,6 +1131,8 @@ fn test_closing_deadline_not_extended_by_peer_close_while_already_closing() {
 		c.handshake.free()
 	}
 
+	// Close and retransmit the close under the updated keys.
+	check_client_follows_server_initiated_key_update(mut c, server_initial_scid.len, now)!
 	deadline := check_local_close(mut c, server_initial_scid.len, now)!
 	// Receive the peer close halfway through the original closing period, after the PING.
 	halfway := now + (deadline - now) / 2
@@ -1147,7 +1144,7 @@ fn check_peer_close(mut c QuicConn, now u64, deadline u64, reason string) ! {
 	read_keys := c.app_read_keys or { return error('missing 1-RTT read keys') }
 	server_app_keys := read_keys.current_keys
 	cc_frame := encode_connection_close_frame(false, 7, 0, reason)!
-	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), cc_frame, server_app_keys, false)!
+	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), cc_frame, server_app_keys, read_keys.current_phase_bit())!
 	draining := c.poll(incoming.bytes, now)!
 	assert c.state() == .draining
 	assert c.sent_close_payload == none
@@ -1163,7 +1160,7 @@ fn check_peer_close(mut c QuicConn, now u64, deadline u64, reason string) ! {
 	assert c.process_timeouts(now)!.outgoing.len == 0
 
 	// A new packet during draining must neither elicit a close nor delay expiry.
-	ping := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, server_app_keys, false)!
+	ping := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), ack_test_ping, server_app_keys, read_keys.current_phase_bit())!
 	late := c.poll(ping.bytes, now + 1)!
 	assert late.outgoing.len == 0
 	assert late.events.len == 0
