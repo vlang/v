@@ -253,8 +253,8 @@ fn test_encode_h3_frame_envelope_refuses_reserved_frame_type() {
 }
 
 fn test_encode_h3_frame_envelope_length_prefix_matches_payload() {
-	payload := [100]u8{init: 0x42}
-	encoded := encode_h3_frame_envelope(h3_frame_data, payload[..])!
+	payload := []u8{len: 100, init: 0x42}
+	encoded := encode_h3_frame_envelope(h3_frame_data, payload)!
 	length, n := decode_varint(encoded[1..])!
 	assert length == 100
 	assert encoded.len == 1 + n + 100
