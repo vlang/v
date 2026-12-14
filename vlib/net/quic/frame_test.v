@@ -734,9 +734,15 @@ fn test_streams_blocked_frame_round_trip_both_directions() {
 
 fn frame_test_expect_encoding_error(buf []u8, what string) {
 	if _, _ := parse_frame(buf) {
-		assert false, '${what}: expected FRAME_ENCODING_ERROR, frame parsed'
+		assert false, '${what} (${buf.len} bytes): expected FRAME_ENCODING_ERROR, frame parsed'
 	} else {
-		assert err.code() == int(quic_error_frame_encoding), '${what}: got code ${err.code()} (${err.msg()})'
+		assert err.code() == int(quic_error_frame_encoding), '${what} (${buf.len} bytes): got code ${err.code()} (${err.msg()})'
+	}
+}
+
+fn frame_test_expect_truncation_errors(encoded []u8, what string) {
+	for cut in 1 .. encoded.len {
+		frame_test_expect_encoding_error(encoded[..cut], what)
 	}
 }
 
@@ -747,9 +753,7 @@ fn test_new_token_frame_round_trip_and_rejections() {
 	assert n == encoded.len
 	assert (frame as NewTokenFrame).token == token
 	// Every truncation point, and an empty token (RFC 9000 §19.7).
-	for cut in 1 .. encoded.len {
-		frame_test_expect_encoding_error(encoded[..cut], 'NEW_TOKEN truncated to ${cut}')
-	}
+	frame_test_expect_truncation_errors(encoded, 'truncated NEW_TOKEN')
 	frame_test_expect_encoding_error([u8(0x07), 0x00], 'NEW_TOKEN empty token')
 	if _ := encode_new_token_frame(empty_frame_input) {
 		assert false, 'encoder accepted an empty token'
@@ -765,9 +769,7 @@ fn test_new_connection_id_frame_round_trip_and_rejections() {
 	f := frame as NewConnectionIdFrame
 	assert f.sequence_number == 5 && f.retire_prior_to == 3
 	assert f.connection_id == cid && f.stateless_reset_token == token
-	for cut in 1 .. encoded.len {
-		frame_test_expect_encoding_error(encoded[..cut], 'NEW_CONNECTION_ID truncated to ${cut}')
-	}
+	frame_test_expect_truncation_errors(encoded, 'truncated NEW_CONNECTION_ID')
 	// retire_prior_to > sequence_number, and connection ID lengths 0 and 21.
 	mut rpt := [u8(0x18), 0x01, 0x02, 0x04, 1, 2, 3, 4]
 	rpt << token
@@ -776,7 +778,8 @@ fn test_new_connection_id_frame_round_trip_and_rejections() {
 	zero_len << token
 	frame_test_expect_encoding_error(zero_len, 'NEW_CONNECTION_ID zero-length connection ID')
 	mut long := [u8(0x18), 0x01, 0x00, 21]
-	long << []u8{len: 21}
+	long_cid := []u8{len: 21}
+	long << long_cid
 	long << token
 	frame_test_expect_encoding_error(long, 'NEW_CONNECTION_ID 21-byte connection ID')
 	// The encoder enforces the same rules.
@@ -785,6 +788,12 @@ fn test_new_connection_id_frame_round_trip_and_rejections() {
 	}
 	if _ := encode_new_connection_id_frame(1, 0, empty_frame_input, token) {
 		assert false, 'encoder accepted an empty connection ID'
+	}
+	if _ := encode_new_connection_id_frame(1, 0, long_cid, token) {
+		assert false, 'encoder accepted a 21-byte connection ID'
+	}
+	if _ := encode_new_connection_id_frame(1, 0, cid, ascending_bytes[..17]) {
+		assert false, 'encoder accepted a 17-byte reset token'
 	}
 	if _ := encode_new_connection_id_frame(1, 0, cid, token[..15]) {
 		assert false, 'encoder accepted a 15-byte reset token'
@@ -796,9 +805,7 @@ fn test_retire_connection_id_frame_round_trip_and_rejections() {
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	assert (frame as RetireConnectionIdFrame).sequence_number == 300
-	for cut in 1 .. encoded.len {
-		frame_test_expect_encoding_error(encoded[..cut], 'RETIRE_CONNECTION_ID truncated to ${cut}')
-	}
+	frame_test_expect_truncation_errors(encoded, 'truncated RETIRE_CONNECTION_ID')
 }
 
 fn test_path_frames_round_trip_and_rejections() {
@@ -810,10 +817,8 @@ fn test_path_frames_round_trip_and_rejections() {
 	assert cn == 9 && rn == 9
 	assert (cf as PathChallengeFrame).data == data
 	assert (rf as PathResponseFrame).data == data
-	for cut in 1 .. 9 {
-		frame_test_expect_encoding_error(challenge[..cut], 'PATH_CHALLENGE truncated to ${cut}')
-		frame_test_expect_encoding_error(response[..cut], 'PATH_RESPONSE truncated to ${cut}')
-	}
+	frame_test_expect_truncation_errors(challenge, 'truncated PATH_CHALLENGE')
+	frame_test_expect_truncation_errors(response, 'truncated PATH_RESPONSE')
 	if _ := encode_path_challenge_frame(data[..7]) {
 		assert false, 'encoder accepted 7 bytes of path data'
 	}
