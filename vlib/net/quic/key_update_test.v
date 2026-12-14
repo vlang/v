@@ -1,12 +1,18 @@
 module quic
 
-import crypto.rand
 import crypto.hkdf
 import crypto.sha256
+import encoding.hex
+
+const initial_test_secret = []u8{len: 32, init: u8(index)}
+
+// Two successive RFC 9001 key updates calculated independently with Python's
+// hmac.digest using SHA-256 and the TLS 1.3 "quic ku" label.
+const first_test_secret = hex.decode('6a4ca349a77d8643fc3d19b944d2c3de71cfc6727dff1962e00a30a6c5f4a7cd')!
+const second_test_secret = hex.decode('035c2e10c0849c79e2ae34b09716245b8903e0a7562aa6e60fd9cc9b571c67e4')!
 
 fn test_derive_updated_secret_matches_independent_hkdf_computation() {
-	secret := rand.bytes(32)!
-	got := derive_updated_secret(secret)!
+	got := derive_updated_secret(initial_test_secret)!
 
 	// Cross-check against a hand-assembled HkdfLabel + hkdf.expand call,
 	// bypassing derive_updated_secret/hkdf_expand_label entirely, so this
@@ -18,20 +24,18 @@ fn test_derive_updated_secret_matches_independent_hkdf_computation() {
 	hkdf_label << u8(full_label.len)
 	hkdf_label << full_label.bytes()
 	hkdf_label << u8(0) // empty context
-	independently := hkdf.expand(sha256.new, secret, hkdf_label.bytestr(), 32)!
+	independently := hkdf.expand(sha256.new, initial_test_secret, hkdf_label.bytestr(), 32)!
 	assert got == independently
 	assert got.len == 32
 }
 
 fn test_key_update_state_starts_at_phase_zero() {
-	secret := rand.bytes(32)!
-	s := new_key_update_state(secret)!
+	s := new_key_update_state(initial_test_secret)!
 	assert s.current_phase_bit() == false
 }
 
 fn test_key_update_state_matched_phase_resolves_to_current_keys() {
-	secret := rand.bytes(32)!
-	s := new_key_update_state(secret)!
+	s := new_key_update_state(initial_test_secret)!
 	resolution := s.resolve_read_keys(false, 5)!
 	assert resolution.is_new_update == false
 	assert resolution.is_previous_phase == false
@@ -39,8 +43,7 @@ fn test_key_update_state_matched_phase_resolves_to_current_keys() {
 }
 
 fn test_key_update_state_full_update_and_reordered_previous_phase_packet() {
-	secret := rand.bytes(32)!
-	mut s := new_key_update_state(secret)!
+	mut s := new_key_update_state(initial_test_secret)!
 	original_keys := s.current_keys
 
 	// First mismatched-phase packet: no packet has been processed yet in
@@ -90,8 +93,7 @@ fn test_key_update_state_full_update_and_reordered_previous_phase_packet() {
 // OF THAT COMMIT (already advanced by the first), recognizing it as an
 // ordinary matched-phase packet rather than mis-promoting a second time.
 fn test_key_update_state_tolerates_resolving_before_committing() {
-	secret := rand.bytes(32)!
-	mut s := new_key_update_state(secret)!
+	mut s := new_key_update_state(initial_test_secret)!
 
 	resolution_a := s.resolve_read_keys(true, 100)!
 	resolution_b := s.resolve_read_keys(true, 105)!
@@ -108,8 +110,7 @@ fn test_key_update_state_tolerates_resolving_before_committing() {
 }
 
 fn test_key_update_state_rejects_previous_phase_packet_once_discarded() {
-	secret := rand.bytes(32)!
-	mut s := new_key_update_state(secret)!
+	mut s := new_key_update_state(initial_test_secret)!
 	first_resolution := s.resolve_read_keys(true, 100)!
 	s.note_successful_decrypt(first_resolution, 100)!
 
@@ -129,8 +130,7 @@ fn test_key_update_state_rejects_previous_phase_packet_once_discarded() {
 // derive_packet_protection_keys does for EVERY field) desyncs this client's
 // header-protection key from what a real, compliant peer keeps.
 fn test_key_update_state_preserves_header_protection_key_across_update() {
-	secret := rand.bytes(32)!
-	mut s := new_key_update_state(secret)!
+	mut s := new_key_update_state(initial_test_secret)!
 	original_hp := s.current_keys.hp
 
 	resolution := s.resolve_read_keys(true, 100)!
@@ -150,12 +150,12 @@ fn test_key_update_state_preserves_header_protection_key_across_update() {
 // mis-classified as belonging to the NEW (generation 2) phase, corrupting
 // min_pn_in_current_phase and misleading subsequent resolutions.
 fn test_key_update_state_second_update_does_not_corrupt_bookkeeping_via_stale_reordered_packet() {
-	secret := rand.bytes(32)!
-	mut s := new_key_update_state(secret)!
+	mut s := new_key_update_state(initial_test_secret)!
 
 	// First update: generation 0 -> generation 1 (phase false -> true).
 	first := s.resolve_read_keys(true, 100)!
 	s.note_successful_decrypt(first, 100)!
+	assert s.current_secret == first_test_secret
 	assert s.current_phase_bit() == true
 
 	// Resolve BOTH before committing either -- a genuinely reordered
@@ -168,12 +168,14 @@ fn test_key_update_state_second_update_does_not_corrupt_bookkeeping_via_stale_re
 
 	// Commit the genuine second update first.
 	s.note_successful_decrypt(new_resolution, 200)!
+	assert s.current_secret == second_test_secret
 	assert s.current_phase_bit() == false // back to phase 0, by parity -- generation 2
 
 	// Commit the OLD, generation-0 resolution. Its phase bit (false) now
 	// coincidentally matches s.current_phase (also false, but for
 	// generation 2) -- it must NOT be treated as belonging to generation 2.
 	s.note_successful_decrypt(old_resolution, 50)!
+	assert s.current_secret == second_test_secret
 
 	// A genuinely still-outstanding generation-1 packet (reordered, PN
 	// between the corrupted-50 and correct-200 thresholds) must still
@@ -187,8 +189,7 @@ fn test_key_update_state_second_update_does_not_corrupt_bookkeeping_via_stale_re
 }
 
 fn test_key_update_state_enforces_update_count_limit() {
-	secret := rand.bytes(32)!
-	mut s := new_key_update_state(secret)!
+	mut s := new_key_update_state(initial_test_secret)!
 	mut phase_to_use := true
 	mut pn := u64(1)
 

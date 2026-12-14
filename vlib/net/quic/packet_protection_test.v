@@ -204,9 +204,9 @@ fn test_encrypt_packet_payload_rejects_iv_shorter_than_a_packet_number() {
 	// packet_protection_nonce index out of bounds trying to XOR a full
 	// 8-byte packet number into fewer than 8 bytes of IV.
 	keys := QuicPacketProtectionKeys{
-		key: rand.bytes(16)!
-		iv:  rand.bytes(4)!
-		hp:  rand.bytes(16)!
+		key: []u8{len: 16}
+		iv:  []u8{len: 4}
+		hp:  []u8{len: 16}
 	}
 	encrypt_packet_payload(keys, 1, []u8{len: 8}, []u8{len: 10}) or {
 		assert err.msg().contains('IV')
