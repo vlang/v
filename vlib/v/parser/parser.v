@@ -171,6 +171,8 @@ mut:
 	// C-allocated batch texts retained by unscoped parse chunks until source
 	// storage can be released after parsing and comptime declaration resolution.
 	batch_source_buffers []string
+	// C-owned sources that outlive parsing because source_texts still borrows them.
+	retained_source_buffers []string
 	// The files that the caller expects in the batch after the next one, and the
 	// parse of such files that the batch before this one did ahead of time (see
 	// speculate_next_batch).
@@ -458,7 +460,9 @@ pub fn (mut p Parser) release_source_storage() {
 		}
 	}
 	for src in p.batch_source_buffers {
-		if u64(voidptr(src.str)) !in kept_buffers {
+		if u64(voidptr(src.str)) in kept_buffers {
+			p.retained_source_buffers << borrowed_source(src)
+		} else {
 			unsafe { C.free(src.str) }
 		}
 	}
@@ -1018,6 +1022,31 @@ fn (mut p Parser) add(kind flat.NodeKind) flat.NodeId {
 	return p.add_node(flat.Node{
 		kind: kind
 	})
+}
+
+// cast_value_expr parses the value of a type cast after its `(`. `Type()` has no value:
+// the `)` stays for the caller, and the empty child is reported by the checker. Calling
+// `expr` there would consume the `)` and then the `)` of an enclosing call.
+fn (mut p Parser) cast_value_expr() flat.NodeId {
+	if p.tok == .rpar {
+		return p.add(flat.NodeKind.empty)
+	}
+	return p.expr(.lowest)
+}
+
+// is_receiver_generic_param reports whether `name` is a generic parameter of the
+// current method's receiver, e.g. `T` in `fn (b Box[T]) zero() T`.
+fn (p &Parser) is_receiver_generic_param(name string) bool {
+	bracket := p.cur_struct.index_u8(`[`)
+	if bracket < 0 {
+		return false
+	}
+	for arg in p.cur_struct[bracket + 1..].trim_right(']').split(',') {
+		if arg.trim_space() == name {
+			return true
+		}
+	}
+	return false
 }
 
 fn (mut p Parser) add_id(kind_id int) flat.NodeId {
@@ -2235,7 +2264,10 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	// return type
 	mut ret_type := 'void'
 	ret_type_start := p.tok_pos
-	if p.can_start_type_name() && !p.is_fn_contract_keyword() {
+	mut named_returns := []flat.NodeId{}
+	if p.is_named_contract_return_list() {
+		ret_type, named_returns = p.parse_named_contract_returns()
+	} else if p.can_start_type_name() && !p.is_fn_contract_keyword() {
 		ret_type = p.parse_type_name_bytes()
 		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
 		for generic_name in generic_params {
@@ -2260,9 +2292,24 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	}
 	mut contract_ids := []flat.NodeId{}
 	if p.is_fn_contract_keyword() {
-		contract_ids = p.parse_fn_contracts(param_ids, ret_type)
-		p.validate_fn_contract_signature(param_ids, ret_type, is_method, is_c_decl,
-			generic_params.len > 0, disable_body, name_pos)
+		contract_ids = p.parse_fn_contracts(param_ids, named_returns, ret_type)
+		p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
+			is_c_decl, generic_params.len > 0, disable_body, name_pos)
+	}
+	if named_returns.len > 0 {
+		if !contract_ids.any(p.a.node(it).value == 'ensures') {
+			p.record_diagnostic('named return bindings require an `ensures` clause', ret_type_start)
+		}
+		if p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
+			// Keep names for formatting and verification; the ABI uses only the types.
+			contract_ids.insert(0, p.add_node(flat.Node{
+				kind:           .fn_contract
+				value:          'returns'
+				children_start: p.add_children(named_returns)
+				children_count: flat.child_count(named_returns.len)
+				pos:            token.new_pos(p.cur_file_id, ret_type_start)
+			}))
+		}
 	}
 	if !p.prefs.is_fmt && p.tok == .lcbr && !p.seen_default_param_value
 		&& param_ids.any(p.a.node(it).kind == .param && p.a.node(it).typ == 0
@@ -2326,7 +2373,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	// body
 	mut body_ids := []flat.NodeId{}
 	if contract_ids.len > 0 && !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
-		body_ids << p.lower_fn_contracts(contract_ids)
+		body_ids << p.lower_fn_contracts(contract_ids, named_returns)
 	}
 	mut formatter_end := 0
 	prev_fn := p.cur_fn
@@ -4071,6 +4118,26 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 			p.next()
 			continue
 		}
+		attr_start := p.span_start()
+		mut is_unsafe := false
+		if p.tok == .attribute {
+			p.next()
+			if p.tok == .key_unsafe {
+				p.next()
+				is_unsafe = p.tok == .rsbr
+			}
+			if !is_unsafe {
+				for p.tok !in [.rsbr, .rcbr, .eof] && !p.current_token_is_newline_semicolon() {
+					p.next()
+				}
+				p.record_diagnostic_span('only `@[unsafe]` is supported before an interface method',
+					attr_start, if p.tok == .rsbr { p.tok_end } else { p.prev_tok_end })
+			}
+			p.check(.rsbr)
+			if p.tok == .semicolon {
+				p.next()
+			}
+		}
 		method_start := p.span_start()
 		mut field_name := p.expect_name_or_keyword()
 		for p.tok == .dot {
@@ -4099,6 +4166,10 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		}
 		if p.tok != .lpar && method_generic_params.len > 0 {
 			field_name += '[${method_generic_params.join(', ')}]'
+		}
+		if is_unsafe && p.tok != .lpar {
+			p.record_diagnostic_span('`@[unsafe]` applies to interface methods', attr_start,
+				method_start)
 		}
 		if p.tok == .lpar {
 			if !p.prefs.is_fmt && method_names[field_name] {
@@ -4200,15 +4271,19 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				kind:           .interface_field
 				op:             .dot
 				is_mut:         fields_are_mut
+				flags:          if is_unsafe { flat.node_flag_unsafe_interface_method } else { 0 }
 				value:          field_name
 				typ:            ret_type
 				payload:        flat.node_payload(method_generic_params)
 				children_start: start
 				children_count: flat.child_count(params.len)
-				pos:            p.span_to(method_start)
+				pos:            p.span_to(attr_start)
 			})
 			ids << method_id
 			p.record_formatter_param_list_end(method_id, param_list_end)
+			if is_unsafe && p.prefs.is_fmt {
+				p.a.formatter_sources[int(method_id)] = p.s.src[attr_start..method_start].clone()
+			}
 		} else if p.tok == .semicolon || p.tok == .rcbr {
 			// embedded type or field without explicit type
 			ids << p.add_node(flat.Node{
@@ -4738,10 +4813,9 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 				attr_name := piece
 				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
 					|| attr_name == 'repeatable')
-				// The formatter emits field and enum value pieces directly. Keep a schema call
-				// together so that its arguments still belong to it when the output is parsed.
-				preserve_call := track_call && p.prefs.is_fmt && !check_pending_decl_attrs
-					&& !single_group
+				// Field and enum attributes are emitted from these pieces. Preserve
+				// call syntax even when the name is not a schema candidate.
+				preserve_call := p.prefs.is_fmt && !check_pending_decl_attrs && !single_group
 				mut call_args := []string{}
 				call_attrs_start := attrs.len
 				mut has_base_arg := false
@@ -5030,7 +5104,7 @@ fn (mut p Parser) record_unknown_bare_comptime_flag(cond string, cond_start int)
 		}
 	}
 	p.record_diagnostic_span('undefined ident: `${name}`', cond_start, cond_start + name.len)
-	p.record_diagnostic_span('unknown var: `${name}`', cond_start, cond_start + name.len)
+	p.record_diagnostic_span('unknown var: `${name}` (pass `-d ${name}` to define a custom compile-time flag, or use `\$if ${name} ?` to allow it to be absent)', cond_start, cond_start + name.len)
 }
 
 fn (p &Parser) known_bare_comptime_flag(name string) bool {
@@ -12196,7 +12270,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 			if lhs_node.kind == .index {
 				if full_name := p.generic_struct_init_type_name(lhs) {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					lhs = p.add_node(flat.Node{
 						kind:           .cast_expr
@@ -12213,7 +12287,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 				if base.kind == .ident && base.value != 'C' {
 					full_name := '${base.value}.${lhs_node.value}'
 					p.next() // skip (
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					lhs = p.add_node(flat.Node{
@@ -13553,7 +13627,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				// type cast: map[K]V(expr), as `?map[K]V(expr)` and `[]T(expr)`
 				if p.tok == .lpar {
 					p.next() // skip (
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13591,7 +13665,14 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					|| is_builtin_type(name) || p.is_generated_type_name(name)) {
 				local_type_name = p.canonical_integer_type(local_type_name, name_pos, name_end)
 				p.next() // skip (
-				inner := p.expr(.lowest)
+				if !p.prefs.is_fmt && p.tok == .rpar && (local_type_name in p.cur_fn_generic_params
+					|| p.is_receiver_generic_param(local_type_name)) {
+					// The checker leaves generic bodies to their instances, which do not
+					// check casts, so `T()` is reported here.
+					p.record_diagnostic_span('type cast `${local_type_name}()` is missing its argument, use e.g. `${local_type_name}(x)`',
+						name_pos, p.tok_end)
+				}
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13651,7 +13732,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					p.next()
 					if p.tok == .lpar {
 						p.next()
-						inner := p.expr(.lowest)
+						inner := p.cast_value_expr()
 						p.check(.rpar)
 						cstart := p.add_child(inner)
 						return p.add_node(flat.Node{
@@ -13717,7 +13798,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := flat.source_type_composition_one(.pointer, name_id)
 				if p.tok == .lpar {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13783,7 +13864,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				}
 				if p.tok == .lpar && local_type_name != 0 {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.a.add_node(flat.Node{
@@ -13821,7 +13902,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := flat.source_type_composition_one(.pointer, base_type)
 				if p.tok == .lpar {
 					p.next()
-					inner := p.expr(.lowest)
+					inner := p.cast_value_expr()
 					p.check(.rpar)
 					cstart := p.add_child(inner)
 					return p.add_node(flat.Node{
@@ -13911,7 +13992,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 				type_name := parser_pointer_type_name(depth, p.pointer_type_base_name(p.lit))
 				p.next()
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13991,7 +14072,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			type_name := '?${inner_type}'
 			if p.tok == .lpar {
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.add_node(flat.Node{
@@ -13999,6 +14080,7 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					source_value:   flat.source_type_id(type_name)
 					children_start: cstart
 					children_count: 1
+					pos:            p.span_to(option_start)
 				})
 			}
 			if p.tok == .lcbr {
@@ -14300,7 +14382,7 @@ fn (mut p Parser) pointer_cast_expr_from_current_depth(depth int, start int) ?fl
 	type_like := base_type.starts_with('C.') || parser_name_can_start_pointer_type(short_type)
 	if type_like && type_name.len > depth && p.tok == .lpar {
 		p.next()
-		inner := p.expr(.lowest)
+		inner := p.cast_value_expr()
 		p.check(.rpar)
 		cstart := p.add_child(inner)
 		return p.add_node(flat.Node{
@@ -14408,7 +14490,7 @@ fn (mut p Parser) selector_or_method(lhs flat.NodeId) flat.NodeId {
 			&& field_name[0] >= `A` && field_name[0] <= `Z` {
 			full_name := '${lhs_node.value}.${field_name}'
 			p.next() // skip (
-			inner := p.expr(.lowest)
+			inner := p.cast_value_expr()
 			p.check(.rpar)
 			cstart := p.add_child(inner)
 			return p.add_node_from(flat.Node{
@@ -15454,7 +15536,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 		p.inside_array_init_type_expr = was_inside_array_init_type_expr
 		if p.tok == .lpar {
 			p.next()
-			inner := p.expr(.lowest)
+			inner := p.cast_value_expr()
 			p.check(.rpar)
 			cstart := p.add_child(inner)
 			return p.add_node(flat.Node{
@@ -15515,7 +15597,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 			fixed_type := '[${size_str}]${elem_type}'
 			if p.tok == .lpar {
 				p.next()
-				inner := p.expr(.lowest)
+				inner := p.cast_value_expr()
 				p.check(.rpar)
 				cstart := p.add_child(inner)
 				return p.a.add_node(flat.Node{

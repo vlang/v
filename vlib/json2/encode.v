@@ -778,6 +778,7 @@ struct EncoderFieldInfo {
 	is_omitempty bool
 	is_required  bool
 	is_json_null bool
+	is_raw       bool
 }
 
 struct EncoderFieldInfoCache {
@@ -794,6 +795,7 @@ fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
 	mut is_omitempty := false
 	mut is_required := false
 	mut is_json_null := false
+	mut is_raw := false
 	for attr in attrs {
 		match attr {
 			'skip' {
@@ -808,6 +810,9 @@ fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
 			}
 			'json_null' {
 				is_json_null = true
+			}
+			'raw' {
+				is_raw = true
 			}
 			else {}
 		}
@@ -834,11 +839,12 @@ fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
 		is_omitempty: is_omitempty
 		is_required:  is_required
 		is_json_null: is_json_null
+		is_raw:       is_raw
 	}
 }
 
 fn get_value_from_optional[T](val ?T) T {
-	return val or { T{} }
+	return val or { default_value[T]() }
 }
 
 @[unsafe]
@@ -897,7 +903,7 @@ fn check_not_empty[T](val T) ?bool {
 	} $else $if T.unaliased_typ is $struct || T.unaliased_typ is $sumtype {
 		// Like the removed `json` module, a struct or sum type value is empty when it
 		// is its type's default value (a struct with its field defaults).
-		return val != T{}
+		return val != default_value[T]()
 	}
 	return true
 }
@@ -934,7 +940,11 @@ fn (mut encoder Encoder) cached_field_infos[T]() &EncoderFieldInfoCache {
 	return cache
 }
 
-fn (mut encoder Encoder) encode_struct_field_value[T](val T) {
+fn (mut encoder Encoder) encode_struct_field_value[T](val T, is_raw bool) {
+	if is_raw {
+		encoder.encode_raw_field_value(val)
+		return
+	}
 	$if T is $interface {
 		encoder.encode_null()
 	} $else $if T.unaliased_typ is voidptr {
@@ -953,6 +963,29 @@ fn (mut encoder Encoder) encode_struct_field_value[T](val T) {
 		encoder.encode_value(val)
 	} $else {
 		encoder.encode_value(val)
+	}
+}
+
+// encode_raw_field_value writes a `@[raw]` field's text verbatim, like a custom
+// `to_json` encoder, so decoded JSON text round-trips instead of being quoted again.
+fn (mut encoder Encoder) encode_raw_field_value[T](val T) {
+	$if T is $option {
+		if val == none {
+			encoder.output.write_string(null_string)
+		} else {
+			encoder.encode_raw_field_value(get_value_from_optional(val))
+		}
+	} $else $if T.unaliased_typ is string {
+		text := string(val)
+		if text == '' {
+			// The zero value holds no JSON text; keep the output valid.
+			encoder.encode_string(text)
+		} else {
+			encoder.output.write_string(text)
+		}
+	} $else {
+		// `@[raw]` is only valid on string fields; the decoder rejects other types.
+		encoder.encode_struct_field_value(val, false)
 	}
 }
 
@@ -1043,7 +1076,7 @@ fn (mut encoder Encoder) encode_struct_field[F](val F, field_info EncoderFieldIn
 		encoder.encode_struct_field_key(mut used_keys, other_keys, prefix, field_info, is_first,
 			track_keys)
 	}
-	encoder.encode_struct_field_value(val)
+	encoder.encode_struct_field_value(val, field_info.is_raw)
 	return new_is_first
 }
 
@@ -1070,7 +1103,7 @@ fn (mut encoder Encoder) encode_plain_struct_field[F](val F, field_info EncoderF
 		return is_first
 	}
 	new_is_first := encoder.encode_cached_struct_key(is_first, field_info)
-	encoder.encode_struct_field_value(val)
+	encoder.encode_struct_field_value(val, field_info.is_raw)
 	return new_is_first
 }
 

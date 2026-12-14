@@ -1,7 +1,7 @@
 import os
 import v.cmdexec
 
-const runtime_panic_program = r'import os
+const runtime_panic_program = r'module main
 
 fn inner(x int) int {
 	if x > 2 {
@@ -55,11 +55,12 @@ fn check_scalar_array(mode string) {
 }
 
 fn main() {
-	if os.args.len == 1 {
+	args := arguments()
+	if args.len == 1 {
 		println(middle(2))
 		return
 	}
-	mode := os.args[1]
+	mode := args[1]
 	match mode {
 		"divide" { println(divide(1, 0)) }
 		"modulo" { println(modulo(3, 0)) }

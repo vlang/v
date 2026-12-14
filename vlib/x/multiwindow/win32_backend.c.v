@@ -1061,6 +1061,8 @@ fn (mut backend Win32Backend) create_window(id WindowId, config WindowConfig) !W
 		index := backend.windows.len - 1
 		mut record := backend.windows[index]
 		title := config.title.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(title) } }
 		record_data := unsafe { voidptr(record) }
 		show_after_modal_activation := config.modal && config.visible
 		record.suppress_resize_event = true
@@ -1219,6 +1221,8 @@ fn (mut backend Win32Backend) set_window_title(id WindowId, title string) ! {
 			return error(err_window_not_found)
 		}
 		wide_title := title.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wide_title) } }
 		if C.v_multiwindow_win32_set_window_text(record.hwnd, wide_title) == 0 {
 			return error(err_win32_set_window_title_failed)
 		}

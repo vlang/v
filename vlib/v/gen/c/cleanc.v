@@ -128,10 +128,18 @@ fn cgen_attr_name_view(raw string) string {
 	return unsafe { raw.substr_unsafe(start, end) }
 }
 
+fn c_function_like_macro_undefs() string {
+	mut result := '#ifdef sprintf\n#undef sprintf\n#endif\n#ifdef snprintf\n#undef snprintf\n#endif\n#ifdef vsnprintf\n#undef vsnprintf\n#endif\n'
+	for name in c_function_like_macro_decl_names() {
+		result += '#ifdef ${name}\n#undef ${name}\n#endif\n'
+	}
+	return result
+}
+
 fn manual_stdlib_c_headers() string {
 	// Some platform headers expose formatted I/O and memory functions as fortified
 	// macros. Undefine those macros before replaying V1's manual declarations.
-	return '#ifdef sprintf\n#undef sprintf\n#endif\n#ifdef snprintf\n#undef snprintf\n#endif\n#ifdef vsnprintf\n#undef vsnprintf\n#endif\n#ifdef memcpy\n#undef memcpy\n#endif\n#ifdef memmove\n#undef memmove\n#endif\n#ifdef memset\n#undef memset\n#endif\n' + manual_c_headers_source
+	return c_function_like_macro_undefs() + manual_c_headers_source
 }
 
 // manual_stdlib_c_headers_error reports why the embedded manual_stdlib_c_headers.h cannot be
@@ -899,6 +907,7 @@ mut:
 	used_fns                      &map[string]bool = unsafe { nil }
 	used_fn_names                 []string
 	fn_gen_items                  []FlatFnGenItem
+	fn_prelude_nodes              []flat.NodeId
 	top_level_node_ids            []i32
 	ast_string_literals           []string
 	ast_string_literals_ready     bool
@@ -987,6 +996,8 @@ mut:
 	// Worker snapshots inherit this immutable prefix from their parent generator.
 	str_lits_base_len int
 	global_types      map[string]types.Type
+	// Shared Windows images must release FLS callbacks before they are unloaded.
+	tinyc_windows_thread_local_slots []string
 	// Globals declared `volatile`. A kernel writes these where the hardware or
 	// the bootloader can see them, so the qualifier has to survive into the C.
 	global_volatile_names          map[string]bool
@@ -1304,9 +1315,10 @@ mut:
 	import_type_cache               &ImportTypeCache              = unsafe { nil }
 	embedded_fields_by_type         map[u32][]types.StructField // source type ID -> its embedded fields (usually empty)
 	embedded_fields_lane            voidptr                     // helper thread building embedded_fields_by_type, see start_embedded_fields_lane
-	collect_overlap_done            bool                        // see apply_fn_signature_registrations: the post-collect tables and the literal numbering are built
-	iface_impls_lane                voidptr                     // helper thread answering the checker's implementer queries, see start_iface_impls_lane
-	param_types_by_short            map[string][]types.Type     // method short-name suffix -> param types (fallback index)
+	prepared_selection              &FnSelectionAttrs = unsafe { nil }
+	collect_overlap_done            bool                    // see apply_fn_signature_registrations: the post-collect tables and the literal numbering are built
+	iface_impls_lane                voidptr                 // helper thread answering the checker's implementer queries, see start_iface_impls_lane
+	param_types_by_short            map[string][]types.Type // method short-name suffix -> param types (fallback index)
 	generic_method_candidates       map[u32]map[string][]GenericMethodCandidate
 	spawn_wrapper_names             map[string]string
 	spawn_wrapper_defs              []string
@@ -4227,6 +4239,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.ast_string_literals_ready = false
 	g.ast_string_literals_interned = false
 	g.collect_overlap_done = false
+	g.prepared_selection = unsafe { nil }
 	g.iface_impls_lane = unsafe { nil }
 	g.early_iface_impls = unsafe { nil }
 	g.ast_string_literals_parsed = 0
@@ -5427,7 +5440,7 @@ fn (mut g FlatGen) gen_global_declaration_block() {
 	g.emit_object_file_internal_linkage(true)
 	g.builtin_abi_decls()
 	g.test_failure_helpers()
-	g.global_decls()
+	g.global_decls_with_initializer_prototypes()
 	g.emit_cache_const_init_declarations()
 	if !g.profile_uses_v_report() { g.gen_profile_support() }
 	g.emit_coverage_support()
@@ -7316,7 +7329,7 @@ fn (g &FlatGen) c_source_file_is_in_vlib(source_file string) bool {
 // either through the link or as its target, so a path under another
 // `/vlib/` folder also counts when it names the same file below `root`.
 fn vlib_relative_source_path(root string, source string) ?string {
-	if root.len == 0 {
+	if root.len == 0 || source.len == 0 {
 		return none
 	}
 	mut path := source.replace('\\', '/')
@@ -7417,8 +7430,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		}
 		'os/os_stat_windows.c.v' { return include_arg == '<sys/stat.h>' }
 		'os/os_windows.c.v' { return include_arg in ['<process.h>', '<sys/utime.h>'] }
-		'os/password_windows.c.v', 'v/driver/windows_icon_windows.c.v',
-		'v/driver/replace_file_windows.c.v' {
+		'os/password_windows.c.v', 'v/driver/windows_icon_windows.c.v' {
 			return include_arg == '<windows.h>'
 		}
 		'v/driver/native_object_cache.c.v' {
@@ -18603,6 +18615,12 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 		.select_stmt {
 			g.gen_select(id, node, true)
 		}
+		else { g.gen_operator_expr(id, node) }
+	}
+}
+
+fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.infix {
 			// A very long left-nested `||`/`&&` chain (e.g. from a big match condition or
 			// a `!in [...]` over many values) would recurse once per link and overflow the
@@ -19244,6 +19262,12 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			}
 			g.write(')')
 		}
+		else { g.gen_access_expr(id, node) }
+	}
+}
+
+fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.selector {
 			if function_name := g.tc.resolved_fn_value_name(id) {
 				g.write(g.direct_call_name(function_name))
@@ -19915,6 +19939,12 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				}
 			}
 		}
+		else { g.gen_remaining_expr(id, node) }
+	}
+}
+
+fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
+	match node.kind {
 		.array_init {
 			target_type_id := g.generic_default_type_id(node.source_value_id())
 			raw_init_type := g.canonical_import_alias_type_in_file(target_type_id,
@@ -20101,9 +20131,10 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				g.unsafe_depth = old_unsafe_depth
 			}
 			if node.children_count > 1 {
-				// Lowered collection expressions can introduce a lexical defer inside a
-				// GNU statement expression. Keep it visible to returns/propagations in
-				// this block, then discard it before generating the enclosing function.
+				// A defer in this GNU statement expression (written in a `$if` branch or
+				// an `unsafe {}` expression, or lowered from a collection expression)
+				// stays visible to returns/propagations in the block, and runs at the
+				// block end after its value is computed, as in a statement block.
 				defer_start := g.defers.len
 				outer_block_line_directive := if g.line_directives {
 					g.begin_block_line_directives()
@@ -20119,16 +20150,26 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				if g.line_directives {
 					g.end_block_line_directives(last, outer_block_line_directive)
 				}
+				mut value_id := flat.empty_node
+				mut value_suffix := ''
 				if last.kind == .expr_stmt {
-					g.gen_expr(g.a.child(&last, 0))
+					value_id = g.a.child(&last, 0)
 				} else if int(last.kind) >= int(flat.NodeKind.int_literal) && int(last.kind) <= int(flat.NodeKind.in_expr) {
 					// A bare expression value (lowered const initializers end the
 					// block with one); gen_node would emit nothing for it.
-					g.gen_expr(last_id)
-				} else {
-					g.gen_node(last_id)
+					value_id = last_id
 				}
-				g.write(';})')
+				if value_id == flat.empty_node {
+					g.gen_node(last_id)
+					g.gen_defers_from(defer_start)
+				} else if g.defers.len == defer_start {
+					g.gen_expr(value_id)
+				} else {
+					value_suffix = g.gen_block_expr_value_then_defers(value_id, defer_start) or {
+						panic('internal error: ${err}')
+					}
+				}
+				g.write(';})${value_suffix}')
 				g.trim_defers(defer_start)
 			} else if node.children_count > 0 {
 				last_id := g.a.child(node, 0)
@@ -21209,6 +21250,10 @@ fn char_escape_codepoint(s string) ?int {
 	if s == '\\e' {
 		return 27
 	}
+	// C has no `\``, `\$`, `\@`, `\{` or `\}` escape.
+	if s.len == 2 && s[1] in [`\``, `$`, `@`, `{`, `}`] {
+		return int(s[1])
+	}
 	if s.starts_with('\\x') && s.len > 2 {
 		return parse_hex_codepoint(s[2..])
 	}
@@ -21550,6 +21595,7 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#define E_STRUCT')
 	g.writeln('#endif')
 	g.writeln(string_literal_macro_define)
+	g.writeln(scalar_array_push_macro)
 	g.writeln('#if !defined(VNORETURN)')
 	g.writeln('#if defined(__TINYC__)')
 	g.writeln('#define VNORETURN __attribute__((noreturn))')
@@ -21594,6 +21640,9 @@ fn (mut g FlatGen) preamble() {
 		g.writeln('#define V_MANUAL_STDLIB_HEADERS 1')
 		g.writeln('void abort(void);')
 		g.system_libc_headers()
+		// System headers can reintroduce fortified function-like macros after the
+		// embedded manual declarations above; clear them again before V prototypes.
+		g.write(c_function_like_macro_undefs())
 		// Define native wrappers before runtime prototypes and pthread redirects.
 		g.portable_native_runtime_helpers()
 		g.system_libc_preamble()
@@ -22627,6 +22676,12 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('#endif')
 	// This callback alias belongs to V, including when the target supplies libc headers.
 	g.writeln('typedef int (*qsort_callback_func)(const void*, const void*);')
+	// Fortified platform headers may turn standard memory functions into
+	// function-like macros. V's builtin runtime and C bindings use the function
+	// names directly, so remove those wrappers before emitting declarations or
+	// definitions. This is required for target-libc-header builds too: that
+	// branch returns before the headerless declaration path below.
+	g.write(c_function_like_macro_undefs())
 	if g.target_libc_headers {
 		if 'v_bare_system_environment' in g.compile_defines {
 			// POSIX exposes environ to applications, but the target headers may omit its declaration.
@@ -22655,11 +22710,6 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('typedef intptr_t ssize_t;')
 	g.writeln('#endif')
 	g.writeln('extern char** environ;')
-	for name in c_function_like_macro_decl_names() {
-		g.writeln('#ifdef ${name}')
-		g.writeln('#undef ${name}')
-		g.writeln('#endif')
-	}
 	g.writeln('#ifdef __APPLE__')
 	g.writeln('struct mach_header;')
 	g.writeln('#endif')
@@ -25544,12 +25594,6 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('static inline bool __v3_fixed_array_contains_u8(const u8* a, int len, u8 val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
 	g.writeln('static inline bool __v3_fixed_array_contains_int(const ${g.int_ct}* a, int len, ${g.int_ct} val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
 	g.writeln('static inline string Array_str(Array a) { if (a.element_size == 1) { u8* buf = (u8*)malloc((size_t)a.len + 1); if (a.len > 0) memcpy(buf, a.data, (size_t)a.len); buf[a.len] = 0; return (string){buf, a.len, 0}; } return (string){(u8*)"[]", 2, 1}; }')
-	g.writeln('#ifndef max_int')
-	g.writeln('#define max_int max_i32')
-	g.writeln('#endif')
-	g.writeln('#ifndef min_int')
-	g.writeln('#define min_int min_i32')
-	g.writeln('#endif')
 	g.writeln('')
 }
 
@@ -26585,6 +26629,9 @@ fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot(cname string, ct string,
 }
 
 fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot_initialized(cname string, ct string, dims string, initialize string) {
+	if g.is_shared && g.target.os == 'windows' {
+		g.tinyc_windows_thread_local_slots << cname
+	}
 	g.writeln('#if defined(__TINYC__) && defined(_WIN32)')
 	// TinyCC's bundled import library does not expose the Fls* symbols. Resolve
 	// them at runtime so Windows can still release each slot at thread exit.
@@ -26634,6 +26681,21 @@ fn (mut g FlatGen) emit_tinyc_windows_thread_local_slot_initialized(cname string
 		g.writeln('static ${ct} (*${cname}_slot(void))${dims} { ${cname}_key_init(); void* p = ${cname}_fls_get ? ${cname}_fls_get(${cname}_key) : TlsGetValue(${cname}_key); if (!p) { p = calloc(1, sizeof(*${cname}_slot())); ${initialize}if (${cname}_fls_set) ${cname}_fls_set(${cname}_key, p); else TlsSetValue(${cname}_key, p); } return p; }')
 	} else {
 		g.writeln('static ${ct}* ${cname}_slot(void) { ${cname}_key_init(); void* p = ${cname}_fls_get ? ${cname}_fls_get(${cname}_key) : TlsGetValue(${cname}_key); if (!p) { p = calloc(1, sizeof(${ct})); ${initialize}if (${cname}_fls_set) ${cname}_fls_set(${cname}_key, p); else TlsSetValue(${cname}_key, p); } return (${ct}*)p; }')
+	}
+	if g.is_shared && g.target.os == 'windows' {
+		g.writeln('static void ${cname}_slot_cleanup(void) {')
+		g.writeln('\tif (${cname}_key == 0xFFFFFFFF) { return; }')
+		g.writeln('\tDWORD key = ${cname}_key;')
+		g.writeln('\t${cname}_key = 0xFFFFFFFF;')
+		g.writeln('\tif (${cname}_fls_get) {')
+		g.writeln('\t\ttypedef BOOL (WINAPI *fls_free_fn)(DWORD);')
+		g.writeln('\t\tfls_free_fn fls_free = (fls_free_fn)GetProcAddress(GetModuleHandleA("kernel32.dll"), "FlsFree");')
+		g.writeln('\t\tif (fls_free) { fls_free(key); }')
+		g.writeln('\t} else {')
+		g.writeln('\t\tfree(TlsGetValue(key));')
+		g.writeln('\t\tTlsFree(key);')
+		g.writeln('\t}')
+		g.writeln('}')
 	}
 	g.writeln('#define ${cname} (*${cname}_slot())')
 	g.writeln('#elif defined(__TINYC__)')
@@ -26760,6 +26822,8 @@ fn (mut g FlatGen) gen_c_static_initializer(id flat.NodeId, typ types.Type) {
 	g.static_c_initializer = true
 	if fixed := array_fixed_type(unalias_type(typ)) {
 		g.gen_c_static_fixed_array_initializer(id, fixed)
+	} else if g.a.node(id).kind == .string_literal && unalias_type(typ) is types.String {
+		g.write(g.const_initializer_to_string(id, []string{}))
 	} else {
 		g.gen_expr_with_expected_type(id, typ)
 	}
@@ -26861,7 +26925,44 @@ fn (mut g FlatGen) emit_thread_local_storage(cname string, ct string, dims strin
 	g.emit_thread_local_decl_after_tinyc('${prefix}${ct} ${cname}${dims}${init};')
 }
 
+// global_decls_with_initializer_prototypes declares functions used by C static
+// initializers before the globals. Inspect the generated declarations once, so
+// references introduced by nested field defaults retain their resolved names.
+fn (mut g FlatGen) global_decls_with_initializer_prototypes() {
+	if g.global_cinit_names.len == 0 {
+		g.global_decls()
+		return
+	}
+	start := g.sb.len
+	g.global_decls()
+	declarations := g.sb.cut_to(start)
+	old_module := g.tc.cur_module
+	old_file := g.tc.cur_file
+	old_refs := g.cache_decl_refs
+	old_demand := g.cache_decl_demand
+	g.cache_decl_refs = map[string]bool{}
+	g.cache_collect_declaration_refs(declarations)
+	mut items := []FlatFnGenItem{}
+	for item in g.ensure_fn_gen_items() {
+		if g.cache_decl_refs[item.c_name] {
+			items << item
+		}
+	}
+	mut forwarded := []string{}
+	g.forward_decl_items(items, mut forwarded)
+	g.cache_decl_demand = true
+	g.cached_header_forward_decls()
+	unsafe { g.cache_decl_refs.free() }
+	g.cache_decl_refs = old_refs
+	g.cache_decl_demand = old_demand
+	g.tc.cur_file = old_file
+	g.tc.cur_module = old_module
+	g.write(declarations)
+	unsafe { declarations.free() }
+}
+
 fn (mut g FlatGen) global_decls() {
+	g.tinyc_windows_thread_local_slots.clear()
 	old_module := g.tc.cur_module
 	old_file := g.tc.cur_file
 	for name, typ in g.global_types {
@@ -27006,6 +27107,16 @@ fn (mut g FlatGen) global_decls() {
 			continue
 		}
 		g.writeln('${section_prefix}${vq}${ct} ${g.global_c_name(name)}${init};')
+	}
+	if g.is_shared && g.target.os == 'windows' {
+		// Emit this with the declarations: they may be generated on a worker.
+		g.writeln('#if defined(__TINYC__) && defined(_WIN32)')
+		g.writeln('static void _v_tinyc_windows_thread_local_cleanup(void) {')
+		for cname in g.tinyc_windows_thread_local_slots {
+			g.writeln('\t${cname}_slot_cleanup();')
+		}
+		g.writeln('}')
+		g.writeln('#endif')
 	}
 	g.tc.cur_module = old_module
 	g.tc.cur_file = old_file
@@ -29034,8 +29145,15 @@ fn (g &FlatGen) write_fixed_array_integer_literal_cast(mut builder strings.Build
 }
 
 fn numeric_literal_c_text(node &flat.Node) string {
-	value := if node.value.contains_u8(`_`) { node.value.replace('_', '') } else { node.value }
+	mut value := if node.value.contains_u8(`_`) { node.value.replace('_', '') } else { node.value }
 	if node.kind == .int_literal {
+		if value.len > 1 && value[0] == `0` && value.bytes().all(it.is_digit()) {
+			// V reads leading zeros as decimal, C as octal.
+			value = value.trim_left('0')
+			if value == '' {
+				value = '0'
+			}
+		}
 		if parts := int128_literal_parts(value) {
 			// Wider than 64 bits: emit the halves, because a C decimal constant
 			// that large is silently reduced to its low 64 bits.

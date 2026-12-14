@@ -280,6 +280,11 @@ fn (mut g FlatGen) gen_pointer_value_struct_field(value_id flat.NodeId, expected
 
 fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_name_id u32, field_name string, expected types.Type) {
 	if g.static_c_initializer {
+		value := g.a.node(value_id)
+		if value.kind == .string_literal && unalias_type(expected) is types.String {
+			g.write(g.const_initializer_to_string(value_id, []string{}))
+			return
+		}
 		if fixed := array_fixed_type(unalias_type(expected)) {
 			g.gen_c_static_fixed_array_initializer(value_id, fixed)
 			return
@@ -287,7 +292,6 @@ fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_
 		if g.gen_c_static_array_literal_initializer(value_id, expected) {
 			return
 		}
-		value := g.a.node(value_id)
 		if value.kind in [.ident, .selector] {
 			constant := g.global_scalar_static_initializer(value_id, expected) or {
 				g.const_expr_to_string(value_id, []string{})
@@ -2834,6 +2838,10 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 		return
 	}
 	if clean_typ is types.String {
+		if g.static_c_initializer {
+			g.write('{(u8*)"", 0, 1}')
+			return
+		}
 		sid := g.intern_string('')
 		g.write('_str_${sid}')
 		return
@@ -3294,7 +3302,7 @@ fn (mut g FlatGen) can_use_global_brace_zero_init(typ types.Type, c_type string)
 // has_zero_sized_leading_init_slot reports whether has zero sized leading init slot applies in c.
 fn (mut g FlatGen) has_zero_sized_leading_init_slot(typ types.Type) bool {
 	clean := unalias_type(typ)
-	if clean !is types.Struct && clean !is types.ArrayFixed {
+	if clean !is types.Struct && clean !is types.ArrayFixed && clean !is types.MultiReturn {
 		return false
 	}
 	mut visited := map[u32]bool{}
@@ -3306,6 +3314,9 @@ fn (mut g FlatGen) has_zero_sized_leading_init_slot_inner(typ types.Type, mut vi
 	return match typ {
 		types.Alias {
 			g.has_zero_sized_leading_init_slot_inner(typ.base_type, mut visited)
+		}
+		types.MultiReturn {
+			typ.types.len == 0 || g.has_zero_sized_leading_init_slot_inner(typ.types[0], mut visited)
 		}
 		types.ArrayFixed {
 			if g.fixed_array_len_is_zero(typ) {
@@ -8420,7 +8431,10 @@ fn (mut g FlatGen) emit_soa_companion(struct_name string) {
 // struct_decl_field_c_name spells field `name` of the struct `struct_name` in its C body,
 // like field_c_name spells it in an access.
 fn (g &FlatGen) struct_decl_field_c_name(struct_name string, name string) string {
-	if g.c_anon_struct_ids.len > 0 && flat.source_type_id(struct_name) in g.c_anon_struct_ids {
+	// C aggregate members keep their external spelling, even when it is a name
+	// that system headers define as a macro (`s_addr`).
+	if struct_name.starts_with('C.') || (g.c_anon_struct_ids.len > 0
+		&& flat.source_type_id(struct_name) in g.c_anon_struct_ids) {
 		return if name.starts_with('@') { name[1..] } else { name }
 	}
 	return g.cname(name)

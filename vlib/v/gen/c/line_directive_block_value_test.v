@@ -57,7 +57,9 @@ fn test_statement_expression_values_keep_their_statement_line() {
 	source := os.join_path(block_value_root, 'block_value.v')
 	output := os.join_path(block_value_root, 'block_value.c')
 	os.write_file(source, block_value_source)!
-	for flag in ['-g', '-race'] {
+	// `-race` supports Linux, macOS, FreeBSD/amd64 and NetBSD/amd64 hosts, not Windows.
+	flags := $if windows { ['-g'] } $else { ['-g', '-race'] }
+	for flag in flags {
 		res := cmdexec.run(@VEXE, [flag, '-nocache', '-o', output, source])
 		assert res.exit_code == 0, res.output
 		c_source := os.read_file(output)!

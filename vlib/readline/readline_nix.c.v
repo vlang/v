@@ -381,6 +381,13 @@ fn get_prompt_offset(prompt string) int {
 	return prompt.len - len
 }
 
+// prompt_width is the number of columns that a line of the prompt takes on the
+// screen. ANSI escape codes, such as the codes that color the prompt, take no
+// columns.
+fn prompt_width(prompt_line string) int {
+	return east_asian.display_width(term.strip_ansi(prompt_line), 1)
+}
+
 // refresh_line redraws the current line, including the prompt.
 fn (mut r Readline) refresh_line() {
 	mut end_of_input := [0, 0]
@@ -389,7 +396,7 @@ fn (mut r Readline) refresh_line() {
 	} else {
 		r.prompt
 	}
-	last_prompt_width := east_asian.display_width(last_prompt_line, 1)
+	last_prompt_width := prompt_width(last_prompt_line)
 	current_width := east_asian.display_width(r.current.string(), 1)
 	cursor_prefix_width := east_asian.display_width(r.current[..r.cursor].string(), 1)
 
@@ -402,12 +409,22 @@ fn (mut r Readline) refresh_line() {
 	shift_cursor(0, -r.cursor_row_offset)
 	term.erase_toend()
 	print(last_prompt_line)
-	print(r.current.string())
+	print(r.display_text())
 	if end_of_input[0] == 0 && end_of_input[1] > 0 {
 		print('\n')
 	}
 	shift_cursor(cursor_pos[0], -(end_of_input[1] - cursor_pos[1]))
 	r.cursor_row_offset = cursor_pos[1]
+}
+
+// display_text is the line being edited as it's printed: the text itself, or
+// what highlight_callback returns for it.
+fn (r Readline) display_text() string {
+	text := r.current.string()
+	if r.highlight_callback == unsafe { nil } {
+		return text
+	}
+	return r.highlight_callback(text)
 }
 
 // eof ends the line *without* a newline.

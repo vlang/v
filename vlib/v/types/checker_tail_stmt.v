@@ -4929,6 +4929,10 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if clean_parsed_init_type is Array || clean_parsed_init_type is ArrayFixed {
+		if array_type_has_void_element(clean_parsed_init_type) {
+			tc.record_error_at(.assignment_mismatch, 'invalid void array element type', id,
+				tc.array_init_head_pos(node))
+		}
 		elem_type := array_like_elem_type(clean_parsed_init_type) or { builtin_void_type }
 		init_expr_type := if is_optional_init {
 			Type(OptionType{
@@ -5031,6 +5035,16 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		}
 		if params.len > 0 {
 			tc.check_generic_type_constraints(id, node.pos, generic_base_id, generic_args, TypeParamScope{})
+			mut seen := []u32{}
+			if key := tc.unsupported_struct_map_key(*parsed_init_type, mut seen, 0) {
+				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, tc.type_diagnostic_pos_id(id, init_type_id))
+			}
+		}
+	} else if parsed_init_type is Alias {
+		// `type SetS = datatypes.Set[S]` hides the type arguments of `SetS{}`.
+		mut seen := []u32{}
+		if key := tc.unsupported_struct_map_key(clean_parsed_init_type, mut seen, 0) {
+			tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, tc.type_diagnostic_pos_id(id, init_type_id))
 		}
 	}
 	if !tc.is_contextual_anonymous_struct_literal(init_type_id)
@@ -5188,84 +5202,8 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		init_name_id := tc.struct_init_field_lookup_name(init_type_id, init_struct.source_type_id())
 		init_name := flat.source_type_name(init_name_id)
 		fields := tc.struct_fields_for_init(init_name_id)
-		mut positional_fields := 0
-		mut named_fields := 0
-		for i in 0 .. node.children_count {
-			field := tc.a.child_node(&node, i)
-			if field.kind != .field_init {
-				continue
-			}
-			if field.value.len == 0 {
-				positional_fields++
-			} else {
-				named_fields++
-			}
-		}
-		if positional_fields > 0 && named_fields == 0 && positional_fields != fields.len {
-			amount := if positional_fields < fields.len { 'few' } else { 'many' }
-			tc.record_error_at(.assignment_mismatch, 'too ${amount} fields in `${init_type_text.all_after_last('.')}` literal (expecting ${fields.len}, got ${positional_fields})', id, node.pos)
-		}
-		if unknown_message := tc.generic_struct_field_unknown_type_message(init_name_id) {
-			tc.record_error_at(.unknown_type, unknown_message, id, tc.struct_init_head_pos(node))
-		}
-		mut supplied_fields := map[string]bool{}
-		for i in 0 .. node.children_count {
-			field := tc.a.child_node(&node, i)
-			if field.kind != .field_init {
-				continue
-			}
-			if field.value.len > 0 {
-				supplied_fields[field.value] = true
-			} else if i < fields.len {
-				supplied_fields[fields[i].name] = true
-			}
-		}
-		tc.check_union_struct_init_fields(id, node, init_name_id, supplied_fields)
-		for i in 0 .. node.children_count {
-			raw_spread_id := tc.a.child(&node, i)
-			spread := tc.a.child_node(&node, i)
-			spread_id := if spread.kind == .prefix && spread.value == '...'
-				&& spread.children_count > 0 {
-				tc.a.child(spread, 0)
-			} else if node.kind == .assoc && i == 0 {
-				// `Type{...base, f: v}`: the parser stores `base` bare as the first child.
-				raw_spread_id
-			} else {
-				continue
-			}
-			spread_type := tc.resolve_type(spread_id)
-			spread_struct := struct_type_from_type(unwrap_pointer(spread_type)) or {
-				tc.record_error_at(.assignment_mismatch, 'expected struct, found `${spread_type.name()}`', spread_id, tc.a.node(spread_id).pos)
-				continue
-			}
-			spread_fields := tc.struct_fields_for_init(spread_struct.source_type_id())
-			mut compatible := true
-			for target_field in fields {
-				if supplied_fields[target_field.name]
-					|| tc.struct_spread_embed_fully_supplied(init_name_id, target_field, supplied_fields, []u32{}) {
-					continue
-				}
-				mut found := false
-				for source_field in spread_fields {
-					if source_field.name == target_field.name
-						&& tc.type_compatible(source_field.typ, target_field.typ)
-						&& tc.type_compatible(target_field.typ, source_field.typ) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					compatible = false
-					break
-				}
-			}
-			if !compatible {
-				tc.record_error_at(.assignment_mismatch, 'struct `${spread_struct.name().all_after_last('.')}` is not compatible with struct `${init_struct.name().all_after_last('.')}`', spread_id, tc.a.node(spread_id).pos)
-			}
-			for source_field in spread_fields {
-				supplied_fields[source_field.name] = true
-			}
-		}
+		supplied_fields := tc.check_struct_init_shape(id, node, init_type_id, init_name_id,
+			fields, false, 0)
 		for field in fields {
 			if supplied_fields[field.name] || field.has_default || field.typ is OptionType {
 				continue
@@ -5277,28 +5215,8 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 				tc.record_notice_at(.assignment_mismatch, 'interface field `${init_struct.name()}.${field.name}` must be initialized', id, tc.struct_init_head_pos(node))
 			}
 		}
-		for missing in tc.missing_required_struct_fields(init_name_id, supplied_fields, []u32{}) {
-			tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', id, tc.struct_init_head_pos(node))
-		}
-		mut seen_missing_references := map[string]bool{}
-		// Match V1's generic recheck behavior: a concrete generic struct literal can
-		// acquire pointer fields only after substituting its type arguments, so those
-		// fields retain their zero/default initialization unless explicitly supplied.
-		if !flat.source_type_shape(init_type_id).has(.bracketed) && !tc.node_is_in_translated_file(id) {
-			for diagnostic_index, missing in tc.missing_reference_struct_fields(init_name_id, supplied_fields, []u32{}) {
-				if seen_missing_references[missing.path] {
-					continue
-				}
-				seen_missing_references[missing.path] = true
-				message := if missing.has_part {
-					'reference field `${missing.path}` must be initialized (part of struct `${missing.owner_text()}`)'
-				} else {
-					'reference field `${missing.path}` must be initialized'
-				}
-				tc.record_ordered_error_at(.assignment_mismatch, message, id,
-					tc.struct_init_head_pos(node), diagnostic_index + 1)
-			}
-		}
+		tc.check_uninitialized_struct_fields(id, node, init_type_id, init_name_id,
+			supplied_fields, false)
 		for i in 0 .. node.children_count {
 			field_id := tc.a.child(&node, i)
 			field := tc.a.nodes[int(field_id)]
@@ -6909,6 +6827,151 @@ fn (tc &TypeChecker) missing_reference_struct_fields(struct_name_id u32, supplie
 	return missing
 }
 
+// check_specialized_struct_init checks a literal whose struct type was resolved by specialization.
+pub fn (mut tc TypeChecker) check_specialized_struct_init(id flat.NodeId, node flat.Node, typ u32, spread_type_id u32) {
+	init_type_id := if flat.source_type_shape(typ).has(.option_type) {
+		flat.source_type_syntax(typ).raw_base()
+	} else {
+		typ
+	}
+	concrete := unalias_type(tc.parse_type(init_type_id))
+	if concrete is Struct {
+		init_name_id := tc.struct_init_field_lookup_name(init_type_id, concrete.source_type_id())
+		fields := tc.struct_fields_for_init(init_name_id)
+		supplied := tc.check_struct_init_shape(id, node, init_type_id, init_name_id, fields,
+			true, spread_type_id)
+		tc.check_uninitialized_struct_fields(id, node, init_type_id, init_name_id, supplied,
+			true)
+	}
+}
+
+fn (mut tc TypeChecker) record_struct_init_error(specialized bool, kind TypeErrorKind, msg string, id flat.NodeId, pos token.Pos) {
+	if specialized {
+		tc.record_transform_error(id, pos, msg)
+	} else {
+		tc.record_error_at(kind, msg, id, pos)
+	}
+}
+
+fn (mut tc TypeChecker) check_struct_init_shape(id flat.NodeId, node flat.Node, init_type_id u32, init_name_id u32, fields []StructField, specialized bool, spread_type_id u32) map[string]bool {
+	init_type_text := flat.source_type_name(init_type_id)
+	mut positional_fields := 0
+	mut named_fields := 0
+	mut supplied_fields := map[string]bool{}
+	for i in 0 .. node.children_count {
+		field := tc.a.child_node(&node, i)
+		if field.kind != .field_init {
+			continue
+		}
+		if field.value.len > 0 {
+			named_fields++
+			field_id := tc.a.child(&node, i)
+			if field.value in supplied_fields {
+				tc.record_struct_init_error(specialized, .duplicate_decl, 'field `${field.value}` initialized more than once', field_id, tc.struct_init_field_deprecation_pos(field))
+			}
+			if specialized && tc.struct_field_type(init_name_id, field.value) == none {
+				tc.record_transform_error(field_id, tc.struct_init_field_deprecation_pos(field), tc.struct_literal_unknown_field_message(flat.source_type_name(init_name_id), field.value, fields))
+			}
+			supplied_fields[field.value] = true
+		} else {
+			positional_fields++
+			if i < fields.len {
+				supplied_fields[fields[i].name] = true
+			}
+		}
+	}
+	if positional_fields > 0 && named_fields == 0 && positional_fields != fields.len {
+		amount := if positional_fields < fields.len { 'few' } else { 'many' }
+		tc.record_struct_init_error(specialized, .assignment_mismatch, 'too ${amount} fields in `${init_type_text.all_after_last('.')}` literal (expecting ${fields.len}, got ${positional_fields})', id, node.pos)
+	}
+	if !specialized {
+		if unknown_message := tc.generic_struct_field_unknown_type_message(init_name_id) {
+			tc.record_error_at(.unknown_type, unknown_message, id, tc.struct_init_head_pos(node))
+		}
+		tc.check_union_struct_init_fields(id, node, init_name_id, supplied_fields)
+	}
+	for i in 0 .. node.children_count {
+		raw_spread_id := tc.a.child(&node, i)
+		spread := tc.a.child_node(&node, i)
+		spread_id := if spread.kind == .prefix && spread.value == '...'
+			&& spread.children_count > 0 {
+			tc.a.child(spread, 0)
+		} else if node.kind == .assoc && i == 0 {
+			// `Type{...base, f: v}`: the parser stores `base` bare as the first child.
+			raw_spread_id
+		} else {
+			continue
+		}
+		spread_type := if specialized {
+			*tc.parse_type(spread_type_id)
+		} else {
+			tc.resolve_type(spread_id)
+		}
+		spread_struct := struct_type_from_type(unwrap_pointer(spread_type)) or {
+			tc.record_struct_init_error(specialized, .assignment_mismatch, 'expected struct, found `${spread_type.name()}`', spread_id, tc.a.node(spread_id).pos)
+			continue
+		}
+		spread_fields := tc.struct_fields_for_init(spread_struct.source_type_id())
+		mut compatible := true
+		for target_field in fields {
+			if supplied_fields[target_field.name]
+				|| tc.struct_spread_embed_fully_supplied(init_name_id, target_field, supplied_fields, []u32{}) {
+				continue
+			}
+			mut found := false
+			for source_field in spread_fields {
+				if source_field.name == target_field.name
+					&& tc.type_compatible(source_field.typ, target_field.typ)
+					&& tc.type_compatible(target_field.typ, source_field.typ) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				compatible = false
+				break
+			}
+		}
+		if !compatible {
+			init_name := unalias_type(tc.parse_type(init_type_id)).name().all_after_last('.')
+			tc.record_struct_init_error(specialized, .assignment_mismatch, 'struct `${spread_struct.name().all_after_last('.')}` is not compatible with struct `${init_name}`', spread_id, tc.a.node(spread_id).pos)
+		}
+		for source_field in spread_fields {
+			supplied_fields[source_field.name] = true
+		}
+	}
+	return supplied_fields
+}
+
+fn (mut tc TypeChecker) check_uninitialized_struct_fields(id flat.NodeId, node flat.Node, init_type_id u32, init_name_id u32, supplied_fields map[string]bool, specialized bool) {
+	for missing in tc.missing_required_struct_fields(init_name_id, supplied_fields, []u32{}) {
+		tc.record_struct_init_error(specialized, .assignment_mismatch, 'field `${missing}` must be initialized', id, tc.struct_init_head_pos(node))
+	}
+	mut seen_missing_references := map[string]bool{}
+	// Match V1's generic recheck behavior: a concrete generic struct literal can
+	// acquire pointer fields only after substituting its type arguments, so those
+	// fields retain their zero/default initialization unless explicitly supplied.
+	if !flat.source_type_shape(init_type_id).has(.bracketed) && !tc.node_is_in_translated_file(id) {
+		for diagnostic_index, missing in tc.missing_reference_struct_fields(init_name_id, supplied_fields, []u32{}) {
+			if seen_missing_references[missing.path] {
+				continue
+			}
+			seen_missing_references[missing.path] = true
+			message := if missing.has_part {
+				'reference field `${missing.path}` must be initialized (part of struct `${missing.owner_text()}`)'
+			} else {
+				'reference field `${missing.path}` must be initialized'
+			}
+			if specialized {
+				tc.record_transform_error(id, tc.struct_init_head_pos(node), message)
+			} else {
+				tc.record_ordered_error_at(.assignment_mismatch, message, id,
+					tc.struct_init_head_pos(node), diagnostic_index + 1)
+			}
+		}
+	}
+}
+
 fn (tc &TypeChecker) missing_required_struct_fields(struct_name_id u32, supplied map[string]bool, path_ids []u32) []string {
 	if !tc.has_required_fields && tc.required_fields_ast_nodes == tc.a.nodes.len {
 		return []string{}
@@ -8217,6 +8280,13 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	clean_recv := unwrap_all_pointers(base_type)
 	selector_is_method_value := tc.expr_is_method_value(id)
 		&& !tc.ident_is_call_callee_or_generic_base(id)
+	if selector_is_method_value && tc.unsafe_depth == 0 && !tc.selector_is_call_callee(id)
+		&& !tc.expr_is_inside_unsafe_block(id) && !tc.current_fn_declared_unsafe()
+		&& !tc.node_is_in_translated_file(id) {
+		if method_name := tc.unsafe_interface_method_value(clean_recv, node.value) {
+			tc.record_warning_at(.call_arg_mismatch, 'method `${method_name}` must be referenced from an `unsafe` block', id, tc.node_value_diagnostic_pos(id))
+		}
+	}
 	// Selectors see through every pointer layer (`pp.field` with `pp` of type `&&Box`),
 	// so the visibility checks use the receiver without any of them.
 	visibility_recv := unwrap_all_pointers(base_type)
@@ -8544,6 +8614,60 @@ fn (mut tc TypeChecker) check_generic_fn_struct_init_type_args(node flat.Node) {
 			stack << tc.a.child(child, i)
 		}
 	}
+}
+
+// unsupported_struct_map_key returns the struct key of the first map in `typ`
+// that uses one, looking through containers and into the substituted fields of
+// generic struct instances: `Set[S]` stores `map[S]u8` without spelling it.
+// Struct keys are not supported, and C code generation would hash and compare
+// only the first bytes of such a key.
+fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth int) ?Type {
+	if depth > 16 {
+		return none
+	}
+	clean := unalias_type(typ)
+	match clean {
+		Map {
+			key := unalias_type(clean.key_type)
+			if key is Struct && clean.key_type.source_type_id() != comptime_source_type_any {
+				return *clean.key_type
+			}
+			return tc.unsupported_struct_map_key(clean.value_type, mut seen, depth + 1)
+		}
+		Array {
+			return tc.unsupported_struct_map_key(clean.elem_type, mut seen, depth + 1)
+		}
+		ArrayFixed {
+			return tc.unsupported_struct_map_key(clean.elem_type, mut seen, depth + 1)
+		}
+		OptionType {
+			return tc.unsupported_struct_map_key(clean.base_type, mut seen, depth + 1)
+		}
+		Struct {
+			// Only generic instances can hide a map key that their own
+			// declaration did not check.
+			if !flat.source_type_syntax(clean.name_id).application_valid()
+				|| clean.name_id in seen {
+				return none
+			}
+			seen << clean.name_id
+			for field in tc.struct_fields_for_init(clean.name_id) {
+				if key := tc.unsupported_struct_map_key(field.typ, mut seen, depth + 1) {
+					return key
+				}
+			}
+		}
+		else {}
+	}
+	return none
+}
+
+// unsupported_struct_map_key_in_type returns the struct key of the first map
+// stored by the type spelled `type_id`, including the substituted fields of a
+// generic struct instance such as `datatypes.Set[S]`.
+pub fn (tc &TypeChecker) unsupported_struct_map_key_in_type(type_id u32) ?Type {
+	mut seen := []u32{}
+	return tc.unsupported_struct_map_key(*tc.parse_type(type_id), mut seen, 0)
 }
 
 fn (mut tc TypeChecker) check_generic_struct_init_type_args(id flat.NodeId, node flat.Node) {
@@ -12184,9 +12308,9 @@ fn (tc &TypeChecker) dynamic_array_elem_types_compatible(actual Type, expected T
 }
 
 // pointee_number_storage_checked reports whether numbers behind pointers must be stored
-// the same way (pointee_number_storage_differs). C calls (c_call_arg_compatible), `unsafe`
-// blocks and translated C code skip this check and keep accepting the number pointees
-// they accepted before.
+// the same way (pointee_number_storage_differs). Unsafe blocks and translated C code
+// skip this check. C calls check explicitly sized numeric pointees while retaining
+// compatibility for platform-sized C ABI spellings.
 fn (tc &TypeChecker) pointee_number_storage_checked() bool {
 	return tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file]
 }
@@ -16436,13 +16560,31 @@ fn (tc &TypeChecker) interface_receiver_method_call_info(iface_name_id u32, meth
 	}
 	call_name := '${flat.source_type_name(iface_name_id)}.${method}'
 	return CallInfo{
-		name:          call_name
-		params:        params
-		shared_params: tc.fn_shared_params[decl_key] or { []bool{} }
-		return_type:   return_type
-		has_receiver:  true
-		params_known:  true
+		name:                       call_name
+		params:                     params
+		shared_params:              tc.fn_shared_params[decl_key] or { []bool{} }
+		return_type:                return_type
+		has_receiver:               true
+		params_known:               true
+		is_unsafe_interface_method: tc.is_declared_unsafe_fn(decl_key)
 	}
+}
+
+fn (tc &TypeChecker) unsafe_interface_method_value(receiver Type, method string) ?string {
+	base := unalias_type(receiver)
+	if base is Interface {
+		if receiver is Alias {
+			if key := tc.alias_method_value_decl_key(receiver, method) {
+				return if tc.is_declared_unsafe_fn(key) { key } else { none }
+			}
+		}
+		if info := tc.interface_receiver_method_call_info(base.source_type_id(), method) {
+			if info.is_unsafe_interface_method {
+				return info.name
+			}
+		}
+	}
+	return none
 }
 
 // interface_field_list supports interface field list handling for TypeChecker.
@@ -17350,6 +17492,12 @@ pub fn (tc &TypeChecker) alias_method_value_receiver(id flat.NodeId) ?u32 {
 	if key_short_id != alias_short_id {
 		return none
 	}
+	// A same-named type in another module can own the inherited method. Its
+	// qualified declaration must not be mistaken for a method of this alias.
+	base_name := resolve_type_name_for_method(*alias.base_type)
+	if base_name != 0 && key.all_before_last('.') == flat.source_type_name(base_name) {
+		return none
+	}
 	return alias.source_type_id()
 }
 
@@ -17534,6 +17682,9 @@ fn (tc &TypeChecker) method_signature_compatible(actual_key string, expected_key
 }
 
 fn method_signature_compatible_guarded(tc &TypeChecker, actual_key string, expected_key string, visited []InterfaceSatisfactionPair) bool {
+	if tc.is_declared_unsafe_fn(actual_key) && !tc.is_declared_unsafe_fn(expected_key) {
+		return false
+	}
 	actual_params := tc.fn_param_types[actual_key] or { return false }
 	expected_params := tc.fn_param_types[expected_key] or { return false }
 	if actual_params.len != expected_params.len {
@@ -17599,6 +17750,9 @@ fn (tc &TypeChecker) method_signature_compatible_for_interface(actual_key string
 }
 
 fn method_signature_compatible_for_interface_guarded(tc &TypeChecker, actual_key string, expected_key string, iface_name_id u32, visited []InterfaceSatisfactionPair) bool {
+	if tc.is_declared_unsafe_fn(actual_key) && !tc.is_declared_unsafe_fn(expected_key) {
+		return false
+	}
 	actual_params := tc.fn_param_types[actual_key] or { return false }
 	expected_params, expected_ret := tc.specialized_interface_method_signature(iface_name_id, expected_key)
 	if actual_params.len != expected_params.len {
@@ -17621,6 +17775,9 @@ fn method_signature_compatible_for_interface_guarded(tc &TypeChecker, actual_key
 }
 
 fn (tc &TypeChecker) method_call_info_signature_compatible(actual CallInfo, expected_key string) bool {
+	if tc.is_declared_unsafe_fn(actual.name) && !tc.is_declared_unsafe_fn(expected_key) {
+		return false
+	}
 	expected_params := tc.fn_param_types[expected_key] or { return false }
 	if actual.params.len != expected_params.len {
 		return false
@@ -17640,6 +17797,9 @@ fn (tc &TypeChecker) method_call_info_signature_compatible_for_interface(actual 
 }
 
 fn method_call_info_signature_compatible_for_interface_guarded(tc &TypeChecker, actual CallInfo, expected_key string, iface_name_id u32, visited []InterfaceSatisfactionPair) bool {
+	if tc.is_declared_unsafe_fn(actual.name) && !tc.is_declared_unsafe_fn(expected_key) {
+		return false
+	}
 	expected_params, expected_ret := tc.specialized_interface_method_signature(iface_name_id, expected_key)
 	if actual.params.len != expected_params.len {
 		return false
@@ -21315,42 +21475,51 @@ fn (tc &TypeChecker) resolve_type_slow(id flat.NodeId) Type {
 			return tc.widen_mixed_integer_expr_type(id, typ)
 		}
 	}
-	// Literal types are fixed here after checked/probed types have had precedence.
-	// Return them before allocating or probing the per-body semantic memo.
-	if int(id) >= 0 && int(id) < tc.a.nodes.len {
-		node := tc.a.node(id)
-		match node.kind {
-			.int_literal {
-				if tc.translated_files.len == 0 { return builtin_int_type }
-			}
-			.float_literal { return builtin_f64_type }
-			.bool_literal { return builtin_bool_type }
-			.char_literal {
-				if !node.value.starts_with('c:') { return builtin_rune_type }
-			}
-			.string_literal {
-				if node.children_count != 1
-					|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
-					return builtin_string_type
-				}
-			}
-			.string_interp { return builtin_string_type }
-			.sizeof_expr, .offsetof_expr { return builtin_u32_type }
-			.nil_literal { return builtin_voidptr_type }
-			.none_expr { return Type(OptionType{}) }
-			else {}
-		}
+	return tc.resolve_type_after_probe(id, tc.body_resolve_memo)
+}
+
+fn (tc &TypeChecker) resolve_type_uncached(id flat.NodeId) Type {
+	return tc.resolve_type_after_probe(id, unsafe { nil })
+}
+
+// Check fixed literals once, after checked and probed types have had
+// precedence. Only the remaining expressions need a body memo lookup.
+@[direct_array_access; inline]
+fn (tc &TypeChecker) resolve_type_after_probe(id flat.NodeId, memo &BodyResolveMemo) Type {
+	if int(id) < 0 || int(id) >= tc.a.nodes.len {
+		return unknown_type('missing node')
 	}
-	memo := tc.body_resolve_memo
+	node := tc.a.node(id)
+	match node.kind {
+		.int_literal {
+			if tc.translated_files.len == 0 { return builtin_int_type }
+		}
+		.float_literal { return builtin_f64_type }
+		.bool_literal { return builtin_bool_type }
+		.char_literal {
+			if !node.value.starts_with('c:') { return builtin_rune_type }
+		}
+		.string_literal {
+			if node.children_count != 1
+				|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
+				return builtin_string_type
+			}
+		}
+		.string_interp { return builtin_string_type }
+		.sizeof_expr, .offsetof_expr { return builtin_u32_type }
+		.nil_literal { return builtin_voidptr_type }
+		.none_expr { return Type(OptionType{}) }
+		else {}
+	}
 	idx := int(id)
 	if isnil(memo) || !memo.active || idx < memo.lo || idx > memo.hi {
-		return tc.resolve_type_uncached(id)
+		return tc.resolve_type_nonliteral(id)
 	}
 	mi := idx - memo.lo
 	if memo.filled[mi] == memo.type_generation {
 		return tc.widen_mixed_integer_expr_type(id, memo.types[mi])
 	}
-	typ := tc.resolve_type_uncached(id)
+	typ := tc.resolve_type_nonliteral(id)
 	// Unknowns can be provisional (cycle guards, generic placeholders that a
 	// later registration resolves); never memoize them, including when they are
 	// nested inside a collection or wrapper.
@@ -21451,36 +21620,6 @@ fn (tc &TypeChecker) widen_mixed_integer_infix_type(id flat.NodeId, typ &Type) T
 		}
 	}
 	return *typ
-}
-
-@[direct_array_access; inline]
-fn (tc &TypeChecker) resolve_type_uncached(id flat.NodeId) Type {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return unknown_type('missing node')
-	}
-	node := tc.a.node(id)
-	match node.kind {
-		.int_literal {
-			if tc.translated_files.len == 0 { return builtin_int_type }
-		}
-		.float_literal { return builtin_f64_type }
-		.bool_literal { return builtin_bool_type }
-		.char_literal {
-			if !node.value.starts_with('c:') { return builtin_rune_type }
-		}
-		.string_literal {
-			if node.children_count != 1
-				|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
-				return builtin_string_type
-			}
-		}
-		.string_interp { return builtin_string_type }
-		.sizeof_expr, .offsetof_expr { return builtin_u32_type }
-		.nil_literal { return builtin_voidptr_type }
-		.none_expr { return Type(OptionType{}) }
-		else {}
-	}
-	return tc.resolve_type_nonliteral(id)
 }
 
 @[direct_array_access]
@@ -21695,6 +21834,11 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 		&& call_type_annotation_is_placeholder(node.typ)) {
 		return *tc.parse_type(node.typ)
 	}
+	return tc.infer_unannotated_expr_type(id, node)
+}
+
+// Keep the large inference switch off the stack for annotated and cached expressions.
+fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node) Type {
 	match node.kind {
 		.int_literal {
 			return builtin_int_type
@@ -22109,7 +22253,8 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				}
 				if clean_type is Map {
 					if fn_node.value in ['clone', 'move'] {
-						return base_type
+						// Both return the map itself, also for a `&map` receiver.
+						return clean_type
 					}
 					if fn_node.value in ['delete', 'clear', 'free'] {
 						return builtin_void_type

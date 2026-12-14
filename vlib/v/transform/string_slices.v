@@ -29,9 +29,7 @@ fn (t &Transformer) immediate_string_slice(id flat.NodeId) ?flat.Node {
 		return none
 	}
 	// Alias operators and custom indexing retain their own lowering.
-	if t.node_type(t.a.child(&node, 0)) != flat.source_type_string {
-		return none
-	}
+	if t.node_type(t.a.child(&node, 0)) != flat.source_type_string { return none }
 	return node
 }
 
@@ -66,9 +64,7 @@ fn (mut t Transformer) lower_immediate_string_slice(node flat.Node) flat.NodeId 
 }
 
 fn (mut t Transformer) lower_immediate_string_slice_comparison(id flat.NodeId, node flat.Node) ?flat.NodeId {
-	if node.op !in [.eq, .ne] || node.children_count != 2 {
-		return none
-	}
+	if node.op !in [.eq, .ne] || node.children_count != 2 { return none }
 	lhs := t.a.child(&node, 0)
 	rhs := t.a.child(&node, 1)
 	lhs_literal := t.a.nodes[int(t.unwrap_parens(lhs))].kind == .string_literal
