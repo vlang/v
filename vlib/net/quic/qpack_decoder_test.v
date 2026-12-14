@@ -74,8 +74,8 @@ fn test_decoder_decode_field_section_rejects_reference_beyond_declared_ric() {
 	// Declare RIC=1 (only entry 0 "promised") but reference entry at abs 1
 	// via post-base indexing with base=1: post-base 0 -> abs 1, which is
 	// >= the declared RIC of 1.
-	buf := [u8(0x02), 0x00, 0x10]!
-	if _ := d.decode_field_section(0, buf[..]) {
+	buf := [u8(0x02), 0x00, 0x10]
+	if _ := d.decode_field_section(0, buf) {
 		assert false, 'expected QPACK_DECOMPRESSION_FAILED'
 	} else {
 		assert err.code() == int(QpackErrorCode.decompression_failed)
@@ -115,8 +115,8 @@ fn test_decoder_decode_field_section_rejects_declared_ric_larger_than_actual_ref
 	// Declares RIC=2 (implying a reference up to abs 1) but the only
 	// representation is a static reference -- no dynamic table reference at
 	// all. This project enforces the "larger than expected" MAY-error case.
-	buf := [u8(0x03), 0x00, 0xd1]! // Base 2, static index 17 (:method GET)
-	if _ := d.decode_field_section(0, buf[..]) {
+	buf := [u8(0x03), 0x00, 0xd1] // Base 2, static index 17 (:method GET)
+	if _ := d.decode_field_section(0, buf) {
 		assert false, 'expected an error: declared RIC does not match actual references'
 	} else {
 		assert err.code() == int(QpackErrorCode.decompression_failed)

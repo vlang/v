@@ -122,8 +122,7 @@ fn test_phase_r_malformed_huffman_value_is_not_silently_treated_as_incomplete() 
 	// Insert With Literal Name: pattern '01' + H=0 + NameLen(5+)=4, name="test",
 	// then H=1 + Len(7+)=4 + 4 bytes of Huffman data invalid for ANY valid
 	// symbol boundary within 30 bits.
-	input := [u8(0x44), `t`, `e`, `s`, `t`, 0x84, 0xFF, 0xFF, 0xFF, 0xFF]!
-	buf := input[..]
+	buf := [u8(0x44), `t`, `e`, `s`, `t`, 0x84, 0xFF, 0xFF, 0xFF, 0xFF]
 
 	// First confirm the underlying primitive genuinely treats this as
 	// malformed (a real decode failure), not merely short -- i.e. this is

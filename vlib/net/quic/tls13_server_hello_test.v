@@ -313,13 +313,13 @@ fn build_test_single_extension(typ u16, data []u8) []u8 {
 }
 
 // A four-byte list containing one extension with no data.
-fn build_test_single_empty_extension(typ u16) [6]u8 {
-	return [u8(0), 4, u8(typ >> 8), u8(typ), 0, 0]!
+fn build_test_single_empty_extension(typ u16) []u8 {
+	return [u8(0), 4, u8(typ >> 8), u8(typ), 0, 0]
 }
 
 fn test_parse_encrypted_extensions_rejects_early_data() {
 	body := build_test_single_empty_extension(ext_early_data)
-	parse_encrypted_extensions(body[..]) or {
+	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('early_data')
 		return
 	}
@@ -346,7 +346,7 @@ fn test_parse_encrypted_extensions_rejects_key_share() {
 
 fn test_parse_encrypted_extensions_accepts_empty_server_name() {
 	body := build_test_single_empty_extension(ext_server_name)
-	extensions := parse_encrypted_extensions(body[..])!
+	extensions := parse_encrypted_extensions(body)!
 	found := find_extension(extensions, ext_server_name) or {
 		panic('expected server_name to be present')
 	}
