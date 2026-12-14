@@ -3464,6 +3464,46 @@ fn test_stop_sending_supersedes_queued_stream_probe() {
 	assert c.loss_detection.pto_count == 1
 }
 
+// Each four-byte read on the server's first bidirectional stream raises
+// the selected eight-byte window. Only the latest limit needs a probe.
+fn test_receive_window_raise_supersedes_queued_probe() {
+	for limit in ['MAX_DATA', 'MAX_STREAM_DATA 1'] {
+		mut own := generous_transport_params()
+		if limit == 'MAX_DATA' {
+			own.initial_max_data = 8
+		} else {
+			own.initial_max_stream_data_bidi_remote = 8
+		}
+		mut c, _, now := drive_to_established(own, generous_transport_params())!
+		defer {
+			c.handshake.free()
+		}
+		data := 'abcd'.bytes()
+		cid_test_send(mut c, encode_stream_frame(1, 0, data, false, true)!, now)!
+		assert c.read_stream(1)! == data
+		first := c.poll(none, now)!
+		assert event_test_frames(mut c, .application_data, first)! == ['${limit} 16']
+		original := first.next_timeout or { panic('missing first limit PTO') }
+
+		later := now + (original - now) / 2
+		cid_test_send(mut c, encode_stream_frame(1, 4, data, false, true)!, later)!
+		assert c.read_stream(1)! == data
+		second := c.poll(none, later)!
+		assert event_test_frames(mut c, .application_data, second)! == ['${limit} 24']
+		deadline := second.next_timeout or { panic('missing updated limit PTO') }
+		assert deadline > original
+
+		stale := c.process_timeouts(original)!
+		assert stale.outgoing.len == 0
+		assert stale.next_timeout == second.next_timeout
+		assert c.loss_detection.pto_count == 0
+
+		due := c.process_timeouts(deadline)!
+		assert event_test_frames(mut c, .application_data, due)! == ['${limit} 24']
+		assert c.loss_detection.pto_count == 1
+	}
+}
+
 // stream_test_read makes `window` due for a raise.
 fn stream_test_read(mut window ReceiveWindow) ! {
 	window.note_received(window.advertised)!
