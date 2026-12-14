@@ -3502,6 +3502,37 @@ fn test_small_receive_windows_stay_quiet_until_read() {
 	}
 }
 
+// Both streams fill their windows in one packet. Each read contributes to
+// connection credit, but only the stream that was read gains stream credit.
+fn test_receive_credit_tracks_reads_independently_across_streams() {
+	mut own := generous_transport_params()
+	own.initial_max_data = 8
+	own.initial_max_stream_data_bidi_remote = 4
+	mut c, _, now := drive_to_established(own, generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	mut payload := encode_stream_frame(1, 0, 'abcd'.bytes(), false, true)!
+	payload << encode_stream_frame(5, 0, 'efgh'.bytes(), false, true)!
+	received := cid_test_send(mut c, payload, now)!
+	assert event_test_frames(mut c, .application_data, received)!.len == 0
+
+	assert c.read_stream(1)! == 'abcd'.bytes()
+	first := c.poll(none, now + 1)!
+	assert event_test_frames(mut c, .application_data, first)! == ['MAX_DATA 16', 'MAX_STREAM_DATA 1 8']
+
+	assert c.read_stream(5)! == 'efgh'.bytes()
+	second := c.poll(none, now + 2)!
+	assert event_test_frames(mut c, .application_data, second)! == ['MAX_DATA 24', 'MAX_STREAM_DATA 5 8']
+
+	// Reading one more byte on stream 1 leaves the connection below its threshold.
+	cid_test_send(mut c, encode_stream_frame(1, 4, 'i'.bytes(), false, true)!, now + 3)!
+	assert c.read_stream(1)! == 'i'.bytes()
+	third := c.poll(none, now + 4)!
+	assert event_test_frames(mut c, .application_data, third)! == ['MAX_STREAM_DATA 1 12']
+	assert c.poll(none, now + 5)!.outgoing.len == 0
+}
+
 // Each four-byte read on the server's first bidirectional stream raises
 // the selected eight-byte window. Only the latest limit needs a probe.
 fn test_receive_window_raise_supersedes_queued_probe() {
