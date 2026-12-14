@@ -6,6 +6,10 @@ import encoding.base64
 import net.mbedtls
 import time
 
+const conn_server_scid = [u8(0xaa), 0xbb, 0xcc, 0xdd]
+const conn_server_random = []u8{len: 32, init: 0x22}
+const conn_retry_scid = [u8(0x51), 0x52, 0x53, 0x54]
+const conn_retry_token = [u8(0x70), 0x71, 0x72, 0x73]
 const conn_client_message = 'hello from client'.bytes()
 const conn_server_message = 'hello from server'.bytes()
 
@@ -318,7 +322,7 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	}, now)!
 	assert initial_dg.bytes.len >= min_initial_datagram_size
 
-	server_initial_scid := [u8(0xaa), 0xbb, 0xcc, 0xdd]
+	server_initial_scid := conn_server_scid
 
 	// --- Fake server: ECDHE key exchange against the real ClientHello dial() built ---
 	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
@@ -327,14 +331,13 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 		unsafe { server_priv.free() }
 	}
 	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
-	server_random := []u8{len: 32, init: 0x22}
 	client_key_exchange := conn_test_extract_client_hello_key_exchange(c.client_hello)!
 	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
 	defer {
 		client_pub.free()
 	}
 	server_shared_secret := server_priv.derive_shared_secret(client_pub)!
-	server_hello_framed := conn_test_build_fake_server_hello(server_random, server_ecdhe_public_bytes)!
+	server_hello_framed := conn_test_build_fake_server_hello(conn_server_random, server_ecdhe_public_bytes)!
 
 	early_secret := derive_early_secret()!
 	ch_sh_hash := sha256.sum256(conn_test_concat_bytes(c.client_hello, server_hello_framed))
@@ -633,7 +636,7 @@ fn test_close_before_one_rtt_keys_downgrades_to_transport_connection_close() {
 	}
 	assert initial_dg.bytes.len >= min_initial_datagram_size
 
-	server_initial_scid := [u8(0xaa), 0xbb, 0xcc, 0xdd]
+	server_initial_scid := conn_server_scid
 
 	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
 	defer {
@@ -641,14 +644,13 @@ fn test_close_before_one_rtt_keys_downgrades_to_transport_connection_close() {
 		unsafe { server_priv.free() }
 	}
 	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
-	server_random := []u8{len: 32, init: 0x22}
 	client_key_exchange := conn_test_extract_client_hello_key_exchange(c.client_hello)!
 	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
 	defer {
 		client_pub.free()
 	}
 	_ := server_priv.derive_shared_secret(client_pub)!
-	server_hello_framed := conn_test_build_fake_server_hello(server_random, server_ecdhe_public_bytes)!
+	server_hello_framed := conn_test_build_fake_server_hello(conn_server_random, server_ecdhe_public_bytes)!
 
 	sh_payload := encode_crypto_frame(0, server_hello_framed)!
 	sh_datagram := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 0, sh_payload, c.initial_keys_server)!
@@ -1196,21 +1198,20 @@ fn test_wrong_source_cid_rejected_after_peer_scid_established() {
 	}
 	assert initial_dg.bytes.len >= min_initial_datagram_size
 
-	real_server_scid := [u8(0xaa), 0xbb, 0xcc, 0xdd]
+	real_server_scid := conn_server_scid
 	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
 	defer {
 		server_pub.free()
 		unsafe { server_priv.free() }
 	}
 	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
-	server_random := []u8{len: 32, init: 0x22}
 	client_key_exchange := conn_test_extract_client_hello_key_exchange(c.client_hello)!
 	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
 	defer {
 		client_pub.free()
 	}
 	_ := server_priv.derive_shared_secret(client_pub)!
-	server_hello_framed := conn_test_build_fake_server_hello(server_random, server_ecdhe_public_bytes)!
+	server_hello_framed := conn_test_build_fake_server_hello(conn_server_random, server_ecdhe_public_bytes)!
 	sh_payload := encode_crypto_frame(0, server_hello_framed)!
 	sh_datagram := build_fake_long_header_packet(.initial, c.scid, real_server_scid, 0, sh_payload, c.initial_keys_server)!
 	result1 := c.poll(sh_datagram.bytes, u64(10))!
@@ -1584,11 +1585,7 @@ fn test_retry_resets_congestion_and_loss_recovery_state() {
 		c.handshake.free()
 	}
 	c.loss_detection.pto_count = 1
-	mut retry := [u8(0xf0), 0, 0, 0, 1, u8(c.scid.len)]
-	retry << c.scid
-	retry << [u8(4), 0x51, 0x52, 0x53, 0x54]
-	retry << [u8(0x70), 0x71, 0x72, 0x73]
-	retry << compute_retry_integrity_tag(c.original_dcid, retry)!
+	retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
 	result := c.poll(retry, u64(10))!
 	assert c.retry_accepted
 	assert result.outgoing.len == 1, 'the ClientHello is resent'
@@ -1614,8 +1611,9 @@ fn test_ack_ranges_are_kept_until_the_ack_carrying_them_is_acknowledged() {
 	// the server's and a carrier's packet number differs from the Largest
 	// Acknowledged it carried.
 	stream_id := c.open_stream(true)!
+	stream_data := 'x'.bytes()
 	for _ in 0 .. 3 {
-		c.write_stream(stream_id, 'x'.bytes(), false)!
+		c.write_stream(stream_id, stream_data, false)!
 		c.poll(none, now)!
 	}
 	// The fixture's HANDSHAKE_DONE was packet 0, so these are 1 and 2.
@@ -1692,7 +1690,7 @@ fn test_duplicate_initial_packet_is_discarded() {
 	defer {
 		c.handshake.free()
 	}
-	datagram := build_fake_long_header_packet(.initial, c.scid, [u8(0xaa), 0xbb, 0xcc, 0xdd],
+	datagram := build_fake_long_header_packet(.initial, c.scid, conn_server_scid,
 		0, ack_test_ping, c.initial_keys_server)!
 	first := c.poll(datagram.bytes, u64(10))!
 	assert first.outgoing.len == 1, 'the PING is acknowledged'
@@ -1714,13 +1712,13 @@ fn test_duplicate_handshake_packet_is_discarded() {
 	defer {
 		c.handshake.free()
 	}
-	server_scid := [u8(0xaa), 0xbb, 0xcc, 0xdd]
+	server_scid := conn_server_scid
 	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
 	defer {
 		server_pub.free()
 		unsafe { server_priv.free() }
 	}
-	server_hello := conn_test_build_fake_server_hello([]u8{len: 32, init: 0x22},
+	server_hello := conn_test_build_fake_server_hello(conn_server_random,
 		server_pub.uncompressed_bytes()!)!
 	sh_datagram := build_fake_long_header_packet(.initial, c.scid, server_scid, 0, encode_crypto_frame(0,
 		server_hello)!, c.initial_keys_server)!
@@ -2662,8 +2660,6 @@ fn test_draining_connection_sends_no_frame_again() {
 // already waiting to be sent again. A probe repeats the new one, and nothing
 // once that is acknowledged.
 fn test_retry_sends_the_client_hello_once() {
-	new_scid := [u8(0x51), 0x52, 0x53, 0x54]!
-	token := [u8(0x70), 0x71, 0x72, 0x73]!
 	loss_states := [false, true]!
 	for lost in loss_states {
 		mut c, pn, want, now := event_test_start(.initial)!
@@ -2673,7 +2669,7 @@ fn test_retry_sends_the_client_hello_once() {
 		if lost {
 			event_test_lose(mut c, .initial, pn, now)!
 		}
-		retry := mutation_test_retry(c, new_scid[..], token[..])!
+		retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
 		result := c.poll(retry, now)!
 		assert c.retry_accepted
 		assert event_test_frames(mut c, .initial, result)! == [want], 'lost=${lost}'
@@ -3301,11 +3297,7 @@ fn test_retry_discard_restarts_loss_detection_timer() {
 		c.handshake.free()
 	}
 	assert c.loss_detection.timer_set_at == 0
-	mut retry := [u8(0xf0), 0, 0, 0, 1, u8(c.scid.len)]
-	retry << c.scid
-	retry << [u8(4), 0x51, 0x52, 0x53, 0x54]
-	retry << [u8(0x70), 0x71, 0x72, 0x73]
-	retry << compute_retry_integrity_tag(c.original_dcid, retry)!
+	retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
 	c.process_retry(retry, u64(10))!
 	assert c.retry_accepted
 	assert c.loss_detection.timer_set_at == 10, 'the Retry discard did not reset the timer at 10'
@@ -3564,7 +3556,9 @@ fn test_process_timeouts_returns_the_next_deadline() {
 }
 
 fn mutation_test_retry(c &QuicConn, scid []u8, token []u8) ![]u8 {
-	mut retry := [u8(0xf0), 0, 0, 0, 1, u8(c.scid.len)]
+	header := [u8(0xf0), 0, 0, 0, 1, u8(c.scid.len)]!
+	mut retry := []u8{cap: header.len + c.scid.len + 1 + scid.len + token.len + retry_integrity_tag_len}
+	retry << header[..]
 	retry << c.scid
 	retry << u8(scid.len)
 	retry << scid
@@ -3582,8 +3576,8 @@ fn test_retry_switches_to_the_new_connection_id_and_token() {
 		c.handshake.free()
 	}
 	c.initial_received.insert(3)
-	new_scid := [u8(0x51), 0x52, 0x53, 0x54]
-	token := [u8(0x70), 0x71, 0x72, 0x73]
+	new_scid := conn_retry_scid
+	token := conn_retry_token
 	c.process_retry(mutation_test_retry(c, new_scid, token)!, u64(10))!
 	assert c.retry_accepted
 	assert c.dcid == new_scid
@@ -3607,7 +3601,7 @@ fn test_retry_with_a_bad_integrity_tag_is_ignored() {
 		c.handshake.free()
 	}
 	old_dcid := c.dcid.clone()
-	mut retry := mutation_test_retry(c, [u8(0x51), 0x52, 0x53, 0x54], [u8(0x70)])!
+	mut retry := mutation_test_retry(c, conn_retry_scid, [u8(0x70)])!
 	retry[retry.len - 1] ^= 0xff
 	c.process_retry(retry, u64(10))!
 	assert !c.retry_accepted
