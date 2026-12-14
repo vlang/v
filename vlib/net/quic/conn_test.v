@@ -3533,6 +3533,39 @@ fn test_receive_credit_tracks_reads_independently_across_streams() {
 	assert c.poll(none, now + 5)!.outgoing.len == 0
 }
 
+// Retransmissions behind a gap must not consume more reassembly slots
+// or grant receive credit before the missing bytes arrive.
+fn test_repeated_stream_tail_after_read_waits_for_gap() {
+	mut own := generous_transport_params()
+	own.initial_max_data = 8
+	own.initial_max_stream_data_bidi_remote = 8
+	mut c, _, now := drive_to_established(own, generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	cid_test_send(mut c, encode_stream_frame(1, 0, 'abcd'.bytes(), false, true)!, now)!
+	assert c.read_stream(1)! == 'abcd'.bytes()
+	c.poll(none, now + 1)!
+
+	tail := encode_stream_frame(1, 6, 'gh'.bytes(), false, true)!
+	mut payload := []u8{}
+	for _ in 0 .. max_stream_pending_fragments + 1 {
+		payload << tail
+	}
+	cid_test_send(mut c, payload, now + 2)!
+	assert c.state == .established
+	assert c.conn_recv_window.received == 8
+	assert c.read_stream(1)!.len == 0
+	assert c.poll(none, now + 3)!.outgoing.len == 0
+
+	cid_test_send(mut c, encode_stream_frame(1, 4, 'ef'.bytes(), false, true)!, now + 4)!
+	assert c.read_stream(1)! == 'efgh'.bytes()
+	assert c.conn_bytes_read == 8
+	raised := c.poll(none, now + 5)!
+	assert event_test_frames(mut c, .application_data, raised)! == ['MAX_DATA 24',
+		'MAX_STREAM_DATA 1 24']
+}
+
 // Each four-byte read on the server's first bidirectional stream raises
 // the selected eight-byte window. Only the latest limit needs a probe.
 fn test_receive_window_raise_supersedes_queued_probe() {

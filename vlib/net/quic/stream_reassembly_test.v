@@ -31,6 +31,28 @@ fn test_stream_reassembler_tolerates_identical_overlap() {
 	assert r.data() == stream_hello_space_world
 }
 
+fn test_stream_reassembler_reuses_pending_bytes_for_retransmissions() {
+	mut r := new_stream_reassembler()
+	r.add(5, stream_world)!
+	r.add(5, stream_world)!
+	r.add(6, stream_world[1..4])!
+	assert r.pending.len == 1
+	r.add(0, stream_hello)!
+	assert r.data() == stream_hello_world
+	assert r.pending.len == 0
+}
+
+fn test_stream_reassembler_checks_bytes_of_contained_retransmission() {
+	mut r := new_stream_reassembler()
+	r.add(5, stream_world)!
+	r.add(6, 'XXX'.bytes())!
+	r.add(0, stream_hello) or {
+		assert err.msg().contains('retransmission mismatch')
+		return
+	}
+	assert false, 'expected conflicting pending bytes to be rejected'
+}
+
 fn test_stream_reassembler_rejects_mismatched_overlap() {
 	mut r := new_stream_reassembler()
 	r.add(0, stream_hello)!
@@ -163,6 +185,9 @@ fn test_stream_reassembler_rejects_too_many_pending_fragments() {
 	for i in 0 .. limit {
 		r.add(u64(2 + i * 2), fragment)!
 	}
+	assert r.pending.len == limit
+	// A retransmission needs no new slot even when the queue is full.
+	r.add(2, fragment)!
 	assert r.pending.len == limit
 	r.add(u64(2 + limit * 2), [u8(0x43)]) or {
 		assert err.msg().contains('too many out-of-order fragments')
