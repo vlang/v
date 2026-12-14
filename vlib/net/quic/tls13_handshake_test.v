@@ -111,21 +111,10 @@ fn extract_client_hello_key_exchange(client_hello_framed []u8) ![]u8 {
 // parse_server_hello, since a client never sends one), so this hand-builds
 // it the same way tls13_server_hello_test.v's own fixtures do.
 fn build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u8 {
-	mut body := []u8{}
-	body << u8(0x03)
-	body << u8(0x03)
-	body << server_random
-	body << u8(0) // legacy_session_id_echo length = 0
-	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
-	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
-	body << u8(0) // legacy_compression_method
-
-	mut sv_data := []u8{}
-	sv_data << u8(tls_version_1_3 >> 8)
-	sv_data << u8(tls_version_1_3)
+	sv_data := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]
 	sv_ext := encode_extension(ext_supported_versions, sv_data)!
 
-	mut ks_entry := []u8{}
+	mut ks_entry := []u8{cap: 4 + key_exchange.len}
 	ks_entry << u8(named_group_secp256r1 >> 8)
 	ks_entry << u8(named_group_secp256r1)
 	ks_entry << u8(key_exchange.len >> 8)
@@ -133,13 +122,19 @@ fn build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u8 {
 	ks_entry << key_exchange
 	ks_ext := encode_extension(ext_key_share, ks_entry)!
 
-	mut extensions := []u8{}
-	extensions << sv_ext
-	extensions << ks_ext
-	body << u8(extensions.len >> 8)
-	body << u8(extensions.len)
-	body << extensions
-
+	extensions_len := sv_ext.len + ks_ext.len
+	mut body := []u8{cap: 2 + server_random.len + 4 + 2 + extensions_len}
+	body << u8(0x03)
+	body << u8(0x03)
+	body << server_random
+	body << u8(0) // legacy_session_id_echo length = 0
+	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
+	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
+	body << u8(0) // legacy_compression_method
+	body << u8(extensions_len >> 8)
+	body << u8(extensions_len)
+	body << sv_ext
+	body << ks_ext
 	return encode_handshake_message(.server_hello, body)!
 }
 
@@ -165,31 +160,29 @@ fn build_fake_encrypted_extensions_with_alpn(server_transport_params QuicTranspo
 	alpn_data << alpn_list
 	alpn_ext := encode_extension(ext_alpn, alpn_data)!
 
-	mut extensions := []u8{cap: alpn_ext.len + tp_ext.len}
-	extensions << alpn_ext
-	extensions << tp_ext
-	mut body := []u8{cap: 2 + extensions.len}
-	body << u8(extensions.len >> 8)
-	body << u8(extensions.len)
-	body << extensions
+	extensions_len := alpn_ext.len + tp_ext.len
+	mut body := []u8{cap: 2 + extensions_len}
+	body << u8(extensions_len >> 8)
+	body << u8(extensions_len)
+	body << alpn_ext
+	body << tp_ext
 	return encode_handshake_message(.encrypted_extensions, body)!
 }
 
 fn build_fake_certificate(cert_der []u8) ![]u8 {
-	mut entry := []u8{}
-	entry << u8(cert_der.len >> 16)
-	entry << u8(cert_der.len >> 8)
-	entry << u8(cert_der.len)
-	entry << cert_der
-	entry << u8(0) // per-CertificateEntry extensions length = 0
-	entry << u8(0)
-
-	mut body := []u8{}
+	// One certificate with a three-byte length and a two-byte empty extensions list.
+	entry_len := 3 + cert_der.len + 2
+	mut body := []u8{cap: 4 + entry_len}
 	body << u8(0) // certificate_request_context length = 0
-	body << u8(entry.len >> 16)
-	body << u8(entry.len >> 8)
-	body << u8(entry.len)
-	body << entry
+	body << u8(entry_len >> 16)
+	body << u8(entry_len >> 8)
+	body << u8(entry_len)
+	body << u8(cert_der.len >> 16)
+	body << u8(cert_der.len >> 8)
+	body << u8(cert_der.len)
+	body << cert_der
+	body << u8(0)
+	body << u8(0)
 	return encode_handshake_message(.certificate, body)!
 }
 
@@ -665,7 +658,14 @@ fn test_second_hello_retry_request_rejected() {
 }
 
 fn build_fake_hello_retry_request() ![]u8 {
-	mut body := []u8{}
+	sv_data := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]
+	sv_ext := encode_extension(ext_supported_versions, sv_data)!
+
+	ks_data := [u8(named_group_secp256r1 >> 8), u8(named_group_secp256r1)]
+	ks_ext := encode_extension(ext_key_share, ks_data)!
+
+	extensions_len := sv_ext.len + ks_ext.len
+	mut body := []u8{cap: 2 + hello_retry_request_random.len + 4 + 2 + extensions_len}
 	body << u8(0x03)
 	body << u8(0x03)
 	body << hello_retry_request_random[..]
@@ -673,23 +673,10 @@ fn build_fake_hello_retry_request() ![]u8 {
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
 	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
 	body << u8(0)
-
-	mut sv_data := []u8{}
-	sv_data << u8(tls_version_1_3 >> 8)
-	sv_data << u8(tls_version_1_3)
-	sv_ext := encode_extension(ext_supported_versions, sv_data)!
-
-	mut ks_data := []u8{}
-	ks_data << u8(named_group_secp256r1 >> 8)
-	ks_data << u8(named_group_secp256r1)
-	ks_ext := encode_extension(ext_key_share, ks_data)!
-
-	mut extensions := []u8{}
-	extensions << sv_ext
-	extensions << ks_ext
-	body << u8(extensions.len >> 8)
-	body << u8(extensions.len)
-	body << extensions
+	body << u8(extensions_len >> 8)
+	body << u8(extensions_len)
+	body << sv_ext
+	body << ks_ext
 	return encode_handshake_message(.server_hello, body)!
 }
 
