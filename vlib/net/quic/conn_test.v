@@ -1625,7 +1625,7 @@ fn test_retry_resets_congestion_and_loss_recovery_state() {
 // RFC 9000 §13.2.3-13.2.4: an ACK range keeps appearing in ACK frames until
 // the peer acknowledges a packet that carried it; then packets at or below
 // that ACK's Largest Acknowledged stop being acknowledged.
-fn test_ack_ranges_are_kept_until_the_ack_carrying_them_is_acknowledged() {
+fn test_one_rtt_ack_range_retention_and_duplicate_packets() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
@@ -1678,24 +1678,20 @@ fn test_ack_ranges_are_kept_until_the_ack_carrying_them_is_acknowledged() {
 	late := c.poll(build_fake_one_rtt_packet(c.scid, 1, ack_test_ping, keys, false)!.bytes,
 		now)!
 	assert late.outgoing.len == 0, 'a packet at or below the floor was processed'
+
+	third_carrier := ack_test_largest_sent_pn(c)
+	assert third_carrier > second_carrier
+	check_duplicate_one_rtt_packet(mut c, third_carrier, now)!
 }
 
-// RFC 9000 §12.3: "A receiver MUST discard a newly unprotected packet unless
-// it is certain that it has not processed another packet with the same
-// packet number from the same packet number space." A replayed 1-RTT packet
-// must not be processed again; here that shows as no second ACK.
-fn test_duplicate_one_rtt_packet_is_discarded() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-
+// RFC 9000 §12.3 also requires dropping duplicates still in the ACK range.
+fn check_duplicate_one_rtt_packet(mut c QuicConn, carrier u64, now u64) ! {
 	// An ACK-only packet must not trigger a reply (RFC 9000 §13.2.1).
 	// Its packet number still belongs in the next ACK triggered by a PING.
 	ack_pn := conn_test_next_app_pn(c)
 	ack_only := encode_ack_frame([AckRange{
-		smallest: 0
-		largest:  0
+		smallest: carrier
+		largest:  carrier
 	}], 0, none)!
 	quiet := cid_test_send(mut c, ack_only, now)!
 	assert quiet.outgoing.len == 0
@@ -1708,7 +1704,10 @@ fn test_duplicate_one_rtt_packet_is_discarded() {
 	first := c.poll(datagram.bytes, now)!
 	assert first.outgoing.len == 1
 	ack := ack_test_sent_ack(c, first.outgoing[0])!
-	assert ack.ranges.any(it.smallest <= ack_pn && it.largest == ping_pn)
+	assert ack.ranges == [AckRange{
+		smallest: ack_pn
+		largest:  ping_pn
+	}]
 
 	reset_at := c.idle_timeout.last_reset
 	replay := c.poll(datagram.bytes, now + 1_000_000)!
@@ -1719,8 +1718,7 @@ fn test_duplicate_one_rtt_packet_is_discarded() {
 	assert c.idle_timeout.last_reset == reset_at, 'a duplicate restarted the idle timer'
 }
 
-// The long-header sibling of test_duplicate_one_rtt_packet_is_discarded: a
-// replayed Initial packet is discarded too (RFC 9000 §12.3).
+// A duplicate Initial packet is discarded too (RFC 9000 §12.3).
 fn test_duplicate_initial_packet_is_discarded() {
 	mut c, _ := dial(DialParams{
 		server_name:          'example.com'
