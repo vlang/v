@@ -654,15 +654,17 @@ fn test_integer_from_fixed_width_limits() {
 		-(digit_boundary - 1), -digit_boundary, -(digit_boundary + 1), max_i64 - 1, max_i64,
 		min_i64 + 1, min_i64]! {
 		a := big.integer_from_i64(value)
-		assert a.str() == value.str()
-		assert a == big.integer_from_string(value.str())!
+		expected := value.str()
+		assert a.str() == expected
+		assert a == big.integer_from_string(expected)!
 		assert (a + big.one_int) - big.one_int == a
 	}
 	for value in [u64(0), 1, max_u32, u64(max_u32) + 1, u64(digit_boundary) - 1, u64(digit_boundary),
 		u64(digit_boundary) + 1, u64(max_i64), u64(max_i64) + 1, max_u64 - 1, max_u64]! {
 		a := big.integer_from_u64(value)
-		assert a.str() == value.str()
-		assert a == big.integer_from_string(value.str())!
+		expected := value.str()
+		assert a.str() == expected
+		assert a == big.integer_from_string(expected)!
 		assert (a + big.one_int) - big.one_int == a
 	}
 }
@@ -680,9 +682,10 @@ fn test_integer_from_int_matches_integer_from_i64() {
 	}
 	for value in values {
 		a := big.integer_from_int(value)
-		assert a.str() == value.str()
+		expected := value.str()
+		assert a.str() == expected
 		assert a == big.integer_from_i64(i64(value))
-		assert a == big.integer_from_string(value.str())!
+		assert a == big.integer_from_string(expected)!
 		assert (a + big.one_int) - big.one_int == a
 		assert (a * big.two_int).right_shift(1) == a
 	}
@@ -875,10 +878,11 @@ fn test_from_and_to_hex() {
 fn test_radix() {
 	number := '1234567890123456789012345678901234567890'
 	a := big.integer_from_radix(number, 10)!
+	assert a.str() == number
 	for radix in 2 .. 37 {
 		str := a.radix_str(radix)
 		b := big.integer_from_radix(str, radix)!
-		assert b.str() == number
+		assert b == a, 'radix ${radix}'
 	}
 }
 
@@ -1084,7 +1088,7 @@ fn test_bytes_from_bytes() {
 		a := big.integer_from_string(n)!
 		b, _ := a.bytes()
 		c := big.integer_from_bytes(b)
-		assert a.str() == c.str()
+		assert a == c
 	}
 }
 
