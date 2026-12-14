@@ -68,39 +68,30 @@ fn test_sign_and_verify() ! {
 	pub_key.free()
 }
 
-fn test_seed() ! {
-	// Test retrieving the seed from a private key
-	pub_key, priv_key := generate_key() or { panic(err) }
-	seed := priv_key.bytes() or { panic(err) }
-	assert seed.len > 0
-	priv_key.free()
-	pub_key.free()
-}
+fn test_generated_key_pair_equality() ! {
+	pub_a, priv_a := generate_key()!
+	defer {
+		pub_a.free()
+		priv_a.free()
+	}
+	pub_b, priv_b := generate_key()!
+	defer {
+		pub_b.free()
+		priv_b.free()
+	}
+	derived := priv_a.public_key()!
+	defer {
+		derived.free()
+	}
+	derived_again := priv_a.public_key()!
+	defer {
+		derived_again.free()
+	}
 
-fn test_public_key() ! {
-	// Test getting the public key from a private key
-	pubkk, priv_key := generate_key() or { panic(err) }
-	pub_key1 := priv_key.public_key() or { panic(err) }
-	pub_key2, privkk := generate_key() or { panic(err) }
-	assert !pub_key1.equal(pub_key2)
-
-	pubkk.free()
-	privkk.free()
-	priv_key.free()
-	pub_key1.free()
-	pub_key2.free()
-}
-
-fn test_public_key_equal() ! {
-	// Test public key equality
-	pbk, priv_key := generate_key() or { panic(err) }
-	pub_key1 := priv_key.public_key() or { panic(err) }
-	pub_key2 := priv_key.public_key() or { panic(err) }
-	assert pub_key1.equal(pub_key2)
-	pbk.free()
-	priv_key.free()
-	pub_key1.free()
-	pub_key2.free()
+	assert pub_a.equal(derived)
+	assert derived.equal(derived_again)
+	assert !derived.equal(pub_b)
+	assert !priv_a.equal(priv_b)
 }
 
 fn test_invalid_signature() ! {
@@ -118,17 +109,6 @@ fn test_invalid_signature() ! {
 	assert !result
 	pub_key.free()
 	pvk.free()
-}
-
-fn test_different_keys_not_equal() ! {
-	// Test that different keys are not equal
-	pbk1, priv_key1 := generate_key() or { panic(err) }
-	pbk2, priv_key2 := generate_key() or { panic(err) }
-	assert !priv_key1.equal(priv_key2)
-	pbk1.free()
-	pbk2.free()
-	priv_key1.free()
-	priv_key2.free()
 }
 
 fn test_private_key_new() ! {
@@ -203,28 +183,27 @@ fn test_new_key_from_seed_with_leading_zeros_bytes() ! {
 	priv_key.free()
 }
 
-fn test_private_key_equal() ! {
-	// Test private key equality
-	pbk, priv_key1 := generate_key() or { panic(err) }
-	seed := priv_key1.bytes() or { panic(err) }
-	priv_key2 := new_key_from_seed(seed) or { panic(err) }
-	assert priv_key1.equal(priv_key2)
+fn test_private_key_equality_from_seed_across_curves() ! {
+	pub_key, original := generate_key()!
+	defer {
+		pub_key.free()
+		original.free()
+	}
+	seed := original.bytes()!
+	assert seed.len > 0
 
-	pbk.free()
-	priv_key1.free()
-	priv_key2.free()
-}
+	reloaded := new_key_from_seed(seed)!
+	defer {
+		reloaded.free()
+	}
+	assert original.equal(reloaded)
 
-fn test_private_key_equality_on_different_curve() ! {
-	// default group
-	pbk, priv_key1 := generate_key() or { panic(err) }
-	seed := priv_key1.bytes() or { panic(err) }
-	// using different group
-	priv_key2 := new_key_from_seed(seed, nid: .secp384r1) or { panic(err) }
-	assert !priv_key1.equal(priv_key2)
-	pbk.free()
-	priv_key1.free()
-	priv_key2.free()
+	// The same seed on a different curve represents a different key.
+	other_curve := new_key_from_seed(seed, nid: .secp384r1)!
+	defer {
+		other_curve.free()
+	}
+	assert !original.equal(other_curve)
 }
 
 fn test_sign_with_new_key_from_seed() ! {
