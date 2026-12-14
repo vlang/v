@@ -109,22 +109,29 @@ fn test_scalarmult_non_identity_point() {
 	assert p.equal(q) == 1
 }
 
+// Compare in projective coordinates to avoid inverting Z for every expected point.
+fn check_affine_entry(entry AffineCached, expected Point) {
+	mut cached := ProjectiveCached{}
+	cached.from_p3(expected)
+	mut scaled := Element{}
+	assert scaled.multiply(entry.ypx, cached.z).equal(cached.ypx) == 1
+	assert scaled.multiply(entry.ymx, cached.z).equal(cached.ymx) == 1
+	assert scaled.multiply(entry.t2d, cached.z).equal(cached.t2d) == 1
+}
+
 fn test_basepoint_table_generation() {
-	// The basepoint table is 32 affineLookupTables,
-	// corresponding to (16^2i)*B for table i.
 	bptable := basepoint_table()
-	b := new_generator_point()
+	assert bptable.len == 32
 	mut tmp1 := ProjectiveP1{}
 	mut tmp2 := ProjectiveP2{}
-	mut tmp3 := Point{}
-	tmp3.set(b)
-	mut table := []AffineLookupTable{len: 32}
-	for i := 0; i < 32; i++ {
-		// Build the table
-		table[i].from_p3(tmp3)
-
-		// Assert equality with the hardcoded one
-		assert table[i] == bptable[i]
+	mut tmp3 := new_generator_point()
+	for table in bptable {
+		// Row i contains P through 8P, where P = 256^i * B.
+		mut expected := new_identity_point()
+		for entry in table.points {
+			expected.add(expected, tmp3)
+			check_affine_entry(entry, expected)
+		}
 
 		// Set p = (16^2)*p = 256*p = 2^8*p
 		tmp2.from_p3(tmp3)
@@ -153,13 +160,18 @@ fn test_scalar_mult_matches_base_mult() {
 }
 
 fn test_basepoint_naf_table_generation() {
-	mut table := NafLookupTable8{}
+	table := basepoint_naf_table()
 	b := new_generator_point()
-
-	table.from_p3(b)
-
-	bnt := basepoint_naf_table()
-	assert table == bnt
+	mut twice := Point{}
+	twice.add(b, b)
+	// The width-8 NAF table contains the odd multiples B, 3B, ..., 127B.
+	mut expected := b
+	for i, entry in table.points {
+		if i > 0 {
+			expected.add(expected, twice)
+		}
+		check_affine_entry(entry, expected)
+	}
 }
 
 fn test_vartime_double_scalar_base_mult() ! {
