@@ -3,6 +3,8 @@
 // that can be found in the LICENSE file.
 module http
 
+import time
+
 #flag windows -I @VEXEROOT/thirdparty/vschannel
 #flag -l ws2_32 -l crypt32 -l secur32 -l user32
 #include "vschannel.c"
@@ -18,10 +20,16 @@ fn C.vschannel_use_tls12_client_protocol()
 fn C.vschannel_init(tls_ctx &C.TlsContext, validate_server_certificate C.BOOL)
 fn C.vschannel_last_error(tls_ctx &C.TlsContext) int
 fn C.vschannel_alpn_supported() int
+fn C.vschannel_set_io_timeouts(tls_ctx &C.TlsContext, recv_timeout_ms u32, send_timeout_ms u32)
 
 // vschannel_request_on_open mirrors C.request (declared in builtin/cfns.c.v) but
 // runs over an already-open connection. See thirdparty/vschannel/vschannel.c.
 fn C.vschannel_request_on_open(&C.TlsContext, &u8, u32, &&char, fn (voidptr, i64) voidptr) i32
+
+fn vschannel_set_timeouts(ctx &C.TlsContext, read_timeout time.Duration, write_timeout time.Duration) {
+	C.vschannel_set_io_timeouts(ctx, u32(read_timeout / time.millisecond),
+		u32(write_timeout / time.millisecond))
+}
 
 // Match the void-pointer allocator callback expected by SChannel.
 fn vschannel_realloc(buffer voidptr, new_size i64) voidptr {
@@ -70,11 +78,17 @@ fn (req &Request) vschannel_h1_on_open(ctx &C.TlsContext, method Method, host_na
 		C.vschannel_cleanup(ctx)
 	}
 	sdata := req.build_request_headers_with(method, host_name, port, 443, path, data, header)!
-	mut buff := unsafe { &char(malloc_noscan(C.vsc_init_resp_buff_size)) }
 	$if trace_http_request ? {
 		eprintln('> ${sdata}')
 	}
-	length := C.vschannel_request_on_open(ctx, sdata.str, sdata.len, &buff, vschannel_realloc)
+	vschannel_set_timeouts(ctx, req.read_timeout, req.write_timeout)
+	// The streaming writer preserves the Winsock error on a stalled send.
+	if C.vschannel_write(ctx, &char(sdata.str), sdata.len) < 0 {
+		return vschannel_write_error(ctx)
+	}
+	// Pass zero request bytes so the one-shot helper only reads the response and closes.
+	mut buff := unsafe { &char(malloc_noscan(C.vsc_init_resp_buff_size)) }
+	length := C.vschannel_request_on_open(ctx, sdata.str, 0, &buff, vschannel_realloc)
 	err_code := C.vschannel_last_error(ctx)
 	return req.vschannel_finish_response(unsafe { &u8(buff) }, length, err_code)!
 }

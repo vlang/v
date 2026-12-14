@@ -4812,10 +4812,9 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 				attr_name := piece
 				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
 					|| attr_name == 'repeatable')
-				// The formatter emits field and enum value pieces directly. Keep a schema call
-				// together so that its arguments still belong to it when the output is parsed.
-				preserve_call := track_call && p.prefs.is_fmt && !check_pending_decl_attrs
-					&& !single_group
+				// Field and enum attributes are emitted from these pieces. Preserve
+				// call syntax even when the name is not a schema candidate.
+				preserve_call := p.prefs.is_fmt && !check_pending_decl_attrs && !single_group
 				mut call_args := []string{}
 				call_attrs_start := attrs.len
 				mut has_base_arg := false
