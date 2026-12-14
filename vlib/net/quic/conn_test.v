@@ -1937,7 +1937,8 @@ fn test_new_connection_id_below_retire_prior_to_is_retired_immediately() {
 	}
 	current := [6]u8{init: 8}
 	cid_test_send(mut c, cid_test_new_connection_id(2, 2, current[..], cid_test_token(6)), now)!
-	result := cid_test_send(mut c, cid_test_new_connection_id(1, 0, [u8(4), 4, 4, 4], cid_test_token(7)),
+	retired := [4]u8{init: 4}
+	result := cid_test_send(mut c, cid_test_new_connection_id(1, 0, retired[..], cid_test_token(7)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == current[..]
@@ -1954,17 +1955,14 @@ fn test_path_challenge_is_answered_and_path_response_ignored() {
 	defer {
 		c.handshake.free()
 	}
-	data := [u8(1), 2, 3, 4, 5, 6, 7, 8]
-	mut payload := cid_test_varint(0x1a)
-	payload << data
-	result := cid_test_send(mut c, payload, now)!
+	mut path_frame := [u8(0x1a), 1, 2, 3, 4, 5, 6, 7, 8]!
+	result := cid_test_send(mut c, path_frame[..], now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	frames := cid_test_sent_frames(mut c, result)!
-	assert frames.any(it is PathResponseFrame && (it as PathResponseFrame).data == data), frames.str()
+	assert frames.any(it is PathResponseFrame && (it as PathResponseFrame).data == path_frame[1..]), frames.str()
 
-	mut unsolicited := cid_test_varint(0x1b)
-	unsolicited << data
-	r2 := cid_test_send(mut c, unsolicited, now)!
+	path_frame[0] = 0x1b // unsolicited PATH_RESPONSE
+	r2 := cid_test_send(mut c, path_frame[..], now)!
 	assert cid_test_close_code(r2) == none
 	assert c.state == .established
 }
@@ -1973,7 +1971,8 @@ fn test_path_challenge_is_answered_and_path_response_ignored() {
 // (and it is the DCID of the carrying packet), so any RETIRE_CONNECTION_ID
 // from the peer is a PROTOCOL_VIOLATION.
 fn test_retire_connection_id_from_peer_is_protocol_violation() {
-	for seq in [u64(0), 5] {
+	sequences := [u64(0), 5]!
+	for seq in sequences {
 		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 		mut payload := cid_test_varint(0x19)
 		payload << cid_test_varint(seq)
@@ -1990,16 +1989,13 @@ fn test_new_token_is_ignored_and_empty_token_rejected() {
 	defer {
 		c.handshake.free()
 	}
-	mut payload := cid_test_varint(0x07)
-	payload << cid_test_varint(4)
-	payload << [u8(1), 2, 3, 4]
-	result := cid_test_send(mut c, payload, now)!
+	payload := [u8(0x07), 4, 1, 2, 3, 4]!
+	result := cid_test_send(mut c, payload[..], now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.state == .established
 
-	mut empty := cid_test_varint(0x07)
-	empty << cid_test_varint(0)
-	r2 := cid_test_send(mut c, empty, now)!
+	empty := [u8(0x07), 0]!
+	r2 := cid_test_send(mut c, empty[..], now)!
 	assert cid_test_close_code(r2)? == 0x07
 }
 
@@ -2010,11 +2006,12 @@ fn test_stateless_reset_token_of_new_dcid_is_recognized() {
 	defer {
 		c.handshake.free()
 	}
+	cid := [8]u8{init: 3}
 	token := cid_test_token(9)
-	cid_test_send(mut c, cid_test_new_connection_id(1, 1, [u8(3), 3, 3, 3, 3, 3, 3, 3], token),
+	cid_test_send(mut c, cid_test_new_connection_id(1, 1, cid[..], token),
 		now)!
-	mut reset := [u8(0x40)]
-	reset << []u8{len: 30, init: u8(index * 13 + 1)}
+	mut reset := []u8{len: 30, cap: 31 + token.len, init: u8(index * 13 + 1)}
+	reset.prepend(u8(0x40))
 	reset << token
 	result := c.poll(reset, now)!
 	assert result.events.any(it.kind == .connection_closed), 'stateless reset with the new token was not recognized'
@@ -2058,7 +2055,8 @@ fn test_preferred_address_cid_counts_toward_limit() {
 	defer {
 		c.handshake.free()
 	}
-	result := cid_test_send(mut c, cid_test_new_connection_id(2, 0, [u8(2), 2, 2, 2], cid_test_token(0x11)),
+	additional := [4]u8{init: 2}
+	result := cid_test_send(mut c, cid_test_new_connection_id(2, 0, additional[..], cid_test_token(0x11)),
 		now)!
 	assert (cid_test_close_code(result) or { u64(0) }) == 0x09
 }
@@ -2073,19 +2071,21 @@ fn test_retire_prior_to_retires_preferred_address_cid() {
 	defer {
 		c.handshake.free()
 	}
-	next := [u8(3), 3, 3, 3]
-	result := cid_test_send(mut c, cid_test_new_connection_id(2, 2, next, cid_test_token(0x13)),
+	next := [4]u8{init: 3}
+	result := cid_test_send(mut c, cid_test_new_connection_id(2, 2, next[..], cid_test_token(0x13)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
-	assert c.dcid == next
+	assert c.dcid == next[..]
 	frames := cid_test_sent_frames(mut c, result)!
-	for seq in [u64(0), 1] {
+	sequences := [u64(0), 1]!
+	for seq in sequences {
 		assert frames.any(it is RetireConnectionIdFrame
 			&& (it as RetireConnectionIdFrame).sequence_number == seq), 'no RETIRE_CONNECTION_ID(${seq}) in ${frames}'
 	}
 	// A later NEW_CONNECTION_ID must not bring the retired preferred_address
 	// connection ID back: the seeding runs once.
-	later := cid_test_send(mut c, cid_test_new_connection_id(3, 2, [u8(4), 4, 4, 4], cid_test_token(0x14)),
+	later_cid := [4]u8{init: 4}
+	later := cid_test_send(mut c, cid_test_new_connection_id(3, 2, later_cid[..], cid_test_token(0x14)),
 		now)!
 	assert cid_test_close_code(later) == none, later.events.str()
 	assert 1 !in c.peer_cids, 'the retired preferred_address connection ID came back'
@@ -2101,7 +2101,8 @@ fn test_zero_length_preferred_address_cid_is_not_tracked() {
 		connection_id:         []u8{}
 		stateless_reset_token: cid_test_token(0x15)
 	}
-	result := cid_test_send(mut c, cid_test_new_connection_id(2, 0, [u8(6), 6, 6, 6], cid_test_token(0x16)),
+	cid := [4]u8{init: 6}
+	result := cid_test_send(mut c, cid_test_new_connection_id(2, 0, cid[..], cid_test_token(0x16)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert 1 !in c.peer_cids, 'a zero-length preferred_address connection ID was tracked'
@@ -2114,10 +2115,8 @@ fn test_path_response_datagram_is_padded_and_sent_once() {
 	defer {
 		c.handshake.free()
 	}
-	data := [u8(8), 7, 6, 5, 4, 3, 2, 1]
-	mut payload := cid_test_varint(0x1a)
-	payload << data
-	result := cid_test_send(mut c, payload, now)!
+	challenge := [u8(0x1a), 8, 7, 6, 5, 4, 3, 2, 1]!
+	result := cid_test_send(mut c, challenge[..], now)!
 	keys := c.app_write_keys or { panic('unreachable') }
 	mut found := false
 	for dg in result.outgoing {
@@ -2141,12 +2140,13 @@ fn test_retire_prior_to_retires_before_counting_toward_limit() {
 	defer {
 		c.handshake.free()
 	}
-	one := [u8(1), 1, 1, 1]
-	cid_test_send(mut c, cid_test_new_connection_id(1, 0, one, cid_test_token(0x20)), now)!
-	result := cid_test_send(mut c, cid_test_new_connection_id(2, 1, [u8(2), 2, 2, 2], cid_test_token(0x21)),
+	one := [4]u8{init: 1}
+	cid_test_send(mut c, cid_test_new_connection_id(1, 0, one[..], cid_test_token(0x20)), now)!
+	two := [4]u8{init: 2}
+	result := cid_test_send(mut c, cid_test_new_connection_id(2, 1, two[..], cid_test_token(0x21)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
-	assert c.dcid == one
+	assert c.dcid == one[..]
 	frames := cid_test_sent_frames(mut c, result)!
 	assert frames.any(it is RetireConnectionIdFrame
 		&& (it as RetireConnectionIdFrame).sequence_number == 0), frames.str()
