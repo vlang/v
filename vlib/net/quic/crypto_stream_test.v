@@ -2,13 +2,15 @@ module quic
 
 const crypto_hello = 'hello'.bytes()
 const crypto_world = 'world'.bytes()
-const zero_block = []u8{len: 100}
+const crypto_hello_world = 'helloworld'.bytes()
+const crypto_hello_space_world = 'hello world'.bytes()
+const zero_block = [100]u8{}
 
 fn test_crypto_stream_reassembler_in_order() {
 	mut r := new_crypto_stream_reassembler()
 	r.add(0, crypto_hello)!
 	r.add(5, crypto_world)!
-	assert r.data().bytestr() == 'helloworld'
+	assert r.data() == crypto_hello_world
 	assert r.consumed_len() == 10
 }
 
@@ -31,7 +33,7 @@ fn test_crypto_stream_reassembler_out_of_order() {
 	r.add(5, crypto_world)! // arrives first -> held in pending, gap before it
 	assert r.consumed_len() == 0
 	r.add(0, crypto_hello)! // closes the gap -> both promoted
-	assert r.data().bytestr() == 'helloworld'
+	assert r.data() == crypto_hello_world
 	assert r.consumed_len() == 10
 }
 
@@ -41,7 +43,7 @@ fn test_crypto_stream_reassembler_tolerates_identical_overlap() {
 	r.add(0, crypto_hello)! // exact duplicate retransmission
 	assert r.data().bytestr() == 'hello'
 	r.add(3, 'lo world'.bytes())! // overlaps bytes [3,5) with identical "lo", extends past it
-	assert r.data().bytestr() == 'hello world'
+	assert r.data() == crypto_hello_space_world
 }
 
 fn test_crypto_stream_reassembler_rejects_mismatched_overlap() {
@@ -60,8 +62,10 @@ fn test_crypto_stream_reassembler_rejects_mismatch_between_two_pending_fragments
 	// against every existing pending fragment immediately, so the mismatch
 	// is caught right at the second add call, not deferred to promotion.
 	mut r := new_crypto_stream_reassembler()
-	r.add(10, 'AAAA'.bytes())! // covers stream bytes [10,14)
-	r.add(12, 'BBBB'.bytes()) or {
+	first := [4]u8{init: 0x41}
+	second := [4]u8{init: 0x42}
+	r.add(10, first[..])! // covers stream bytes [10,14)
+	r.add(12, second[..]) or {
 		// covers [12,16), disagreeing with the first fragment on the
 		// shared [12,14) span ('AA' vs 'BB')
 		assert err.msg().contains('retransmission mismatch')
@@ -79,18 +83,18 @@ fn test_crypto_stream_reassembler_merges_partially_overlapping_pending_fragments
 	// max_crypto_stream_pending_fragments on legitimate traffic alone).
 	mut r := new_crypto_stream_reassembler()
 	count := max_crypto_stream_pending_fragments + 10
-	fragment := []u8{len: 100, init: 0x41}
+	fragment := [100]u8{init: 0x41}
 	for i in 0 .. count {
 		// fragment i covers [100+i, 200+i) -- heavily overlapping its
 		// immediate predecessor, never identical, never fully containing
 		// or contained by it.
-		r.add(u64(100 + i), fragment)!
+		r.add(u64(100 + i), fragment[..])!
 	}
 	assert r.pending.len == 1 // all merged into one entry, never hit the cap
 
 	assert r.consumed_len() == 0 // gap before offset 100 still open
 
-	r.add(0, zero_block)! // close the gap
+	r.add(0, zero_block[..])! // close the gap
 	// merged pending range is [100, 200+count-1) -- union of every
 	// fragment's span -- plus the 100 bytes explicitly added at offset 0.
 	assert r.data().len == 100 + (200 + count - 1 - 100)
@@ -99,7 +103,7 @@ fn test_crypto_stream_reassembler_merges_partially_overlapping_pending_fragments
 fn test_crypto_stream_reassembler_rejects_data_beyond_buffering_limit() {
 	mut r := new_crypto_stream_reassembler()
 	offset := max_crypto_stream_buffered_bytes - 2
-	r.add(offset, zero_block) or {
+	r.add(offset, zero_block[..]) or {
 		assert err.msg().contains('buffering limit')
 		return
 	}
@@ -114,7 +118,8 @@ fn test_crypto_stream_reassembler_rejects_offset_near_u64_max() {
 	// pullrequestreview-4840201604). `add` must reject on `offset` itself
 	// before ever computing that sum.
 	mut r := new_crypto_stream_reassembler()
-	r.add(max_u64, [u8(0x41)]) or {
+	fragment := [u8(0x41)]!
+	r.add(max_u64, fragment[..]) or {
 		assert err.msg().contains('buffering limit')
 		return
 	}
@@ -136,10 +141,10 @@ fn test_crypto_stream_reassembler_rejects_too_many_pending_fragments() {
 	// with r.received (which stays empty throughout) or with each other --
 	// none ever gets promoted, so they all sit in r.pending simultaneously.
 	mut last_err_seen := false
-	pending_byte := [u8(0x42)]
+	pending_byte := [u8(0x42)]!
 	for i in 0 .. max_crypto_stream_pending_fragments + 10 {
 		offset := u64(2 + i * 2)
-		r.add(offset, pending_byte) or {
+		r.add(offset, pending_byte[..]) or {
 			assert err.msg().contains('too many out-of-order fragments')
 			last_err_seen = true
 			break
@@ -164,16 +169,17 @@ fn test_crypto_stream_reassembler_deduplicates_retransmitted_pending_fragment() 
 	}
 	assert r.consumed_len() == 0 // gap before offset 100 still open
 
-	r.add(0, zero_block)! // close the gap
+	r.add(0, zero_block[..])! // close the gap
 	assert r.data()[100..].bytestr() == 'retransmitted'
 }
 
 fn test_crypto_stream_reassembler_three_way_out_of_order() {
 	mut r := new_crypto_stream_reassembler()
-	r.add(7, 'World!'.bytes())! // 'Hello'(5) + ', '(2) = offset 7
-	r.add(5, ', '.bytes())!
+	message := 'Hello, World!'.bytes()
+	r.add(7, message[7..])! // 'Hello'(5) + ', '(2) = offset 7
+	r.add(5, message[5..7])!
 	assert r.consumed_len() == 0 // still a gap before offset 5
 
-	r.add(0, 'Hello'.bytes())!
+	r.add(0, message[..5])!
 	assert r.data().bytestr() == 'Hello, World!'
 }
