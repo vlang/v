@@ -2980,8 +2980,22 @@ fn stream_test_send(mut c QuicConn, kind string, now u64) !(string, u64) {
 	return shown[0], id
 }
 
-fn test_queued_stream_probe_after_partial_ack_loss_new_data_and_reset() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+// Polling must not advertise zero limits or grant credit before the first read.
+fn stream_test_small_receive_window(limit u64) !(&QuicConn, u64, u64) {
+	mut own := generous_transport_params()
+	own.initial_max_data = limit
+	own.initial_max_stream_data_bidi_local = limit
+	own.initial_max_stream_data_uni = limit
+	mut c, _, now := drive_to_established(own, generous_transport_params())!
+	id := c.open_stream(true)!
+	assert c.poll(none, now)!.outgoing.len == 0
+	assert c.poll(none, now + 1)!.outgoing.len == 0
+	return c, id, now + 2
+}
+
+// Zero receive credit must not block sending or recovering data.
+fn test_stream_probes_and_recovery_with_zero_receive_credit() {
+	mut c, _, now := stream_test_small_receive_window(0)!
 	defer {
 		c.handshake.free()
 	}
@@ -2994,7 +3008,9 @@ fn test_queued_stream_probe_after_partial_ack_loss_new_data_and_reset() {
 	after_loss := stream_test_clear_probe(mut c, resent)!
 	sent := check_new_stream_data_postpones_queued_one_rtt_probe(mut c, after_loss)!
 	after_data := stream_test_clear_probe(mut c, sent)!
-	check_stop_sending_supersedes_queued_stream_probe(mut c, after_data)!
+	reset := check_stop_sending_supersedes_queued_stream_probe(mut c, after_data)!
+	after_reset := stream_test_clear_probe(mut c, reset)!
+	check_local_unidirectional_stream_recovery(mut c, after_reset)!
 }
 
 fn stream_test_clear_probe(mut c QuicConn, deadline u64) !u64 {
@@ -3238,7 +3254,7 @@ fn check_failed_stream_probe(mut c QuicConn, now u64) ! {
 
 // STOP_SENDING replaces outstanding stream data with RESET_STREAM. The
 // old data deadline must not trigger an early probe of the reset.
-fn check_stop_sending_supersedes_queued_stream_probe(mut c QuicConn, now u64) ! {
+fn check_stop_sending_supersedes_queued_stream_probe(mut c QuicConn, now u64) !u64 {
 	id := c.open_stream(true)!
 	c.write_stream(id, conn_client_message, false)!
 	sent := c.poll(none, now)!
@@ -3261,55 +3277,40 @@ fn check_stop_sending_supersedes_queued_stream_probe(mut c QuicConn, now u64) ! 
 	due := c.process_timeouts(deadline)!
 	assert event_test_frames(mut c, .application_data, due)! == reset
 	assert c.loss_detection.pto_count == 1
+	return deadline
 }
 
-// Polling an idle connection must not send zero limits or grant credit
-// before the application has read anything from a one-byte window.
-fn test_small_receive_windows_and_connection_credit_enforcement() {
-	for limit in [u64(0), 1] {
-		mut own := generous_transport_params()
-		own.initial_max_data = limit
-		own.initial_max_stream_data_bidi_local = limit
-		own.initial_max_stream_data_uni = limit
-		mut c, _, now := drive_to_established(own, generous_transport_params())!
-		defer {
-			c.handshake.free()
-		}
-		id := c.open_stream(true)!
-		assert c.poll(none, now)!.outgoing.len == 0
-		assert c.poll(none, now + 1)!.outgoing.len == 0
-		if limit == 0 {
-			// Zero receive credit must not block sending or recovering data.
-			check_local_unidirectional_stream_recovery(mut c, now + 2)!
-		} else {
-			data := 'x'.bytes()
-			reply := cid_test_send(mut c, encode_stream_frame(id, 0, data, false, true)!, now + 2)!
-			assert event_test_frames(mut c, .application_data, reply)!.len == 0
-			assert c.read_stream(id)! == data
-			raised := c.poll(none, now + 3)!
-			assert event_test_frames(mut c, .application_data, raised)! == [
-				'MAX_DATA 2',
-				'MAX_STREAM_DATA ${id} 2',
-			]
-			idle := c.poll(none, now + 4)!
-			assert idle.outgoing.len == 0
-			assert idle.next_timeout == raised.next_timeout
-			cid_test_send(mut c, encode_stream_frame(id, 1, data, false, true)!, now + 5)!
-			assert c.read_stream(id)! == data
-			next := c.poll(none, now + 6)!
-			assert event_test_frames(mut c, .application_data, next)! == [
-				'MAX_DATA 3',
-				'MAX_STREAM_DATA ${id} 3',
-			]
-
-			// A peer-initiated stream has its own generous window. Its first
-			// byte fills MAX_DATA 3, so only the connection blocks the next.
-			cid_test_send(mut c, encode_stream_frame(1, 0, data, false, true)!, now + 7)!
-			window := c.stream_recv_windows[1] or { panic('missing stream window') }
-			assert window.advertised > 1
-			check_stream_credit_rejection(mut c, 1, 1, 3, now + 8)!
-		}
+fn test_one_byte_receive_window_and_connection_credit_enforcement() {
+	mut c, id, now := stream_test_small_receive_window(1)!
+	defer {
+		c.handshake.free()
 	}
+	data := 'x'.bytes()
+	reply := cid_test_send(mut c, encode_stream_frame(id, 0, data, false, true)!, now)!
+	assert event_test_frames(mut c, .application_data, reply)!.len == 0
+	assert c.read_stream(id)! == data
+	raised := c.poll(none, now + 1)!
+	assert event_test_frames(mut c, .application_data, raised)! == [
+		'MAX_DATA 2',
+		'MAX_STREAM_DATA ${id} 2',
+	]
+	idle := c.poll(none, now + 2)!
+	assert idle.outgoing.len == 0
+	assert idle.next_timeout == raised.next_timeout
+	cid_test_send(mut c, encode_stream_frame(id, 1, data, false, true)!, now + 3)!
+	assert c.read_stream(id)! == data
+	next := c.poll(none, now + 4)!
+	assert event_test_frames(mut c, .application_data, next)! == [
+		'MAX_DATA 3',
+		'MAX_STREAM_DATA ${id} 3',
+	]
+
+	// A peer-initiated stream has its own generous window. Its first
+	// byte fills MAX_DATA 3, so only the connection blocks the next.
+	cid_test_send(mut c, encode_stream_frame(1, 0, data, false, true)!, now + 5)!
+	window := c.stream_recv_windows[1] or { panic('missing stream window') }
+	assert window.advertised > 1
+	check_stream_credit_rejection(mut c, 1, 1, 3, now + 6)!
 }
 
 // Both streams fill their windows in one packet. Each read contributes to
