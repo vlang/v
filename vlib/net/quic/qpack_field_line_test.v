@@ -94,7 +94,8 @@ fn test_encode_decode_base_roundtrip() {
 }
 
 fn test_decode_qpack_field_line_indexed_static() {
-	buf := encode_indexed_static(17) // :method GET
+	// Static index 17, :method GET.
+	buf := [u8(0xd1)]
 	t := QpackDynamicTable{}
 	result := decode_qpack_field_line(buf, 0, &t) or { panic('${err}') }
 	assert result.line.name == ':method'
@@ -108,7 +109,8 @@ fn test_decode_qpack_field_line_indexed_dynamic_relative() {
 	t.set_capacity(1000)
 	t.insert('x-custom', 'v1') or { panic('${err}') } // abs 0
 	base := u64(1)
-	buf := encode_indexed_dynamic_relative(0) // rel 0, base 1 -> abs 0
+	// Relative index 0, base 1.
+	buf := [u8(0x80)]
 	result := decode_qpack_field_line(buf, base, &t) or { panic('${err}') }
 	assert result.line.name == 'x-custom'
 	assert result.line.value == 'v1'
@@ -120,14 +122,16 @@ fn test_decode_qpack_field_line_indexed_post_base() {
 	t.set_capacity(1000)
 	t.insert('x-custom', 'v1') or { panic('${err}') } // abs 0, inserted AFTER base was fixed
 	base := u64(0)
-	buf := encode_indexed_dynamic_post_base(0)
+	// Post-base index 0.
+	buf := [u8(0x10)]
 	result := decode_qpack_field_line(buf, base, &t) or { panic('${err}') }
 	assert result.line.name == 'x-custom'
 	assert result.referenced_index? == u64(0)
 }
 
 fn test_decode_qpack_field_line_literal_with_static_name_ref() {
-	buf := encode_literal_with_name_ref(true, false, 0, 'example.org') // :authority
+	// Static name 0 (:authority), Huffman-encoded example.org.
+	buf := [u8(0x50), 0x88, 0x2f, 0x91, 0xd3, 0x5d, 0x05, 0x5c, 0xf6, 0x4d]
 	t := QpackDynamicTable{}
 	result := decode_qpack_field_line(buf, 0, &t) or { panic('${err}') }
 	assert result.line.name == ':authority'
@@ -140,7 +144,8 @@ fn test_decode_qpack_field_line_literal_with_dynamic_name_ref_never_indexed() {
 	mut t := QpackDynamicTable{}
 	t.set_capacity(1000)
 	t.insert('cookie', 'stale') or { panic('${err}') } // abs 0
-	buf := encode_literal_with_name_ref(false, true, 0, 'fresh') // rel 0, base 1 -> abs 0
+	// Never indexed, relative name 0, Huffman-encoded fresh.
+	buf := [u8(0x60), 0x84, 0x96, 0xc2, 0xa2, 0x7f]
 	result := decode_qpack_field_line(buf, 1, &t) or { panic('${err}') }
 	assert result.line.name == 'cookie'
 	assert result.line.value == 'fresh'
@@ -152,14 +157,18 @@ fn test_decode_qpack_field_line_literal_with_post_base_name_ref() {
 	mut t := QpackDynamicTable{}
 	t.set_capacity(1000)
 	t.insert('x-new', 'placeholder') or { panic('${err}') } // abs 0, inserted after base
-	buf := encode_literal_with_post_base_name_ref(false, 0, 'actual-value')
+	// Post-base name 0, Huffman-encoded actual-value.
+	buf := [u8(0x00), 0x89, 0x19, 0x13, 0x68, 0xe8, 0x5b, 0xb8, 0xe8, 0xb4, 0xbf]
+	assert encode_literal_with_post_base_name_ref(false, 0, 'actual-value') == buf
 	result := decode_qpack_field_line(buf, 0, &t) or { panic('${err}') }
 	assert result.line.name == 'x-new'
 	assert result.line.value == 'actual-value'
 }
 
 fn test_decode_qpack_field_line_literal_with_literal_name() {
-	buf := encode_literal_with_literal_name(false, 'x-totally-custom', 'value')
+	// Huffman-encoded x-totally-custom and value.
+	buf := [u8(0x2f), 0x05, 0xf2, 0xb2, 0x4e, 0x91, 0xd1, 0x47, 0xa5, 0x89, 0x6a, 0x12, 0x7a, 0x7f,
+		0x84, 0xee, 0x3a, 0x2d, 0x2f]
 	t := QpackDynamicTable{}
 	result := decode_qpack_field_line(buf, 0, &t) or { panic('${err}') }
 	assert result.line.name == 'x-totally-custom'
@@ -168,14 +177,17 @@ fn test_decode_qpack_field_line_literal_with_literal_name() {
 }
 
 fn test_decode_qpack_field_line_literal_with_literal_name_never_indexed_bit() {
-	buf := encode_literal_with_literal_name(true, 'authorization', 'secret')
+	// Never indexed, Huffman-encoded authorization and secret.
+	buf := [u8(0x3f), 0x02, 0x1d, 0xa9, 0x9c, 0xf6, 0x1b, 0xd8, 0xd2, 0x63, 0xd5, 0x84, 0x41, 0x49,
+		0x61, 0x53]
 	t := QpackDynamicTable{}
 	result := decode_qpack_field_line(buf, 0, &t) or { panic('${err}') }
 	assert result.line.never_index
 }
 
 fn test_decode_qpack_field_line_invalid_static_index_is_error() {
-	buf := encode_indexed_static(200) // static table only has 99 entries
+	// Static index 200 exceeds the 99-entry table.
+	buf := [u8(0xff), 0x89, 0x01]
 	t := QpackDynamicTable{}
 	if _ := decode_qpack_field_line(buf, 0, &t) {
 		assert false, 'expected an out-of-range static index error'
@@ -190,8 +202,8 @@ fn test_decode_qpack_field_line_empty_buffer_is_error() {
 }
 
 fn test_decode_field_section_prefix_zero_ric_zero_base() {
-	buf := [u8(0x00), 0x00]!
-	prefix, consumed := decode_field_section_prefix(buf[..], 0, 0) or { panic('${err}') }
+	buf := []u8{len: 2}
+	prefix, consumed := decode_field_section_prefix(buf, 0, 0) or { panic('${err}') }
 	assert prefix.required_insert_count == 0
 	assert prefix.base == 0
 	assert consumed == 2
