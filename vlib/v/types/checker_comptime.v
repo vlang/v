@@ -5058,8 +5058,14 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 		}
 		if declared := tc.selector_declared_value_type(address_child) {
 			if unalias_type(declared) is OptionType {
-				tc.record_error_at(.assignment_mismatch, 'cannot take the address of an Option field', id, node.pos)
-				return
+				if child_type !is OptionType || (tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id)) {
+					tc.record_error_at(.assignment_mismatch, 'cannot take the address of an Option field', id, node.pos)
+					return
+				}
+				// The field stores the whole option, even when its payload is absent.
+				tc.register_synth_type(id, Type(Pointer{
+					base_type: tc.intern_type_reference(declared)
+				}))
 			}
 		}
 		if selector_base.kind == .struct_init {

@@ -4488,6 +4488,10 @@ or result interface; the conversion is applied once.
 Returning a stored pointer field returns that pointer value. It does not borrow the storage of
 the containing struct, unlike taking the address of one of its fields.
 
+For a field declared as `letter ?rune`, `unsafe { &token.letter }` takes the address of the
+whole option. The resulting `&?rune` can refer to an empty field and can be used to set or
+clear it. Taking the address of an option field requires an `unsafe` block.
+
 ```v
 struct Foo {}
 
