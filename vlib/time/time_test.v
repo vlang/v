@@ -505,12 +505,13 @@ fn test_utc() {
 
 fn test_unix_time() {
 	t1 := time.utc()
-	// Allow extra ticks on platforms with a coarse wall clock.
+	// Allow about 50 ms for platforms with a coarse wall clock.
+	tick := 3 * time.millisecond
 	mut t2 := t1
-	for _ in 0 .. 5 {
-		time.sleep(10 * time.millisecond)
+	for _ in 0 .. 17 {
+		time.sleep(tick)
 		t2 = time.utc()
-		if t2 - t1 >= 3 * time.millisecond {
+		if t2 - t1 >= tick {
 			break
 		}
 	}
