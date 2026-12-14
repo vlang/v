@@ -89,7 +89,7 @@ fn test_a_handler_streams_its_body_on_its_connection() {
 	handler := StreamingHandler{}
 	mut server, serving, address := start_server(handler)!
 	defer {
-		server.stop()
+		server.close()
 		serving.wait()
 	}
 	mut conn := net.dial_tcp(address)!
@@ -121,7 +121,7 @@ fn test_a_handler_streams_its_body_on_its_connection() {
 fn test_a_response_without_a_body_is_its_head_alone() {
 	mut server, serving, address := start_server(StreamingHandler{})!
 	defer {
-		server.stop()
+		server.close()
 		serving.wait()
 	}
 	started := time.new_stopwatch()
