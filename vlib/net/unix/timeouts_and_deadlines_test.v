@@ -3,6 +3,10 @@ import time
 import net
 import net.unix
 
+const unix_test_timeout = $if windows { 25 * time.millisecond } $else { 10 * time.millisecond }
+const unix_deadline_fallback_timeout = $if windows { 20 * time.millisecond } $else { 10 * time.millisecond }
+const unix_deadline_probe_delay = 2 * unix_deadline_fallback_timeout
+
 fn testsuite_begin() {
 	// Relative socket names stay within sun_path even when the CI scratch path is long.
 	os.chdir(os.vtmp_dir()) or { panic(err) }
@@ -39,7 +43,7 @@ fn check_accept_timeout(use_deadline bool) ! {
 	}
 	done := chan bool{cap: 1}
 	watchdog := spawn unblock_accept_if_stuck(path, done)
-	timeout := 25 * time.millisecond
+	timeout := unix_test_timeout
 	sw := time.new_stopwatch()
 	if use_deadline {
 		l.set_accept_deadline(time.now().add(timeout))
@@ -58,7 +62,7 @@ fn check_accept_timeout(use_deadline bool) ! {
 	assert timed_out, 'expected accept() to time out'
 	// Windows timers tick about every 15.6 ms, so a wait may end up to one tick early
 	// (a 25 ms timeout returned after 18 ms on CI).
-	min_elapsed := $if windows { timeout - 16 * time.millisecond } $else { 20 * time.millisecond }
+	min_elapsed := $if windows { timeout - 16 * time.millisecond } $else { timeout * 4 / 5 }
 	assert elapsed >= min_elapsed && elapsed < 2 * time.second, 'accept() returned after ${elapsed}, expected about ${timeout}'
 }
 
@@ -92,7 +96,7 @@ fn check_read_timeout(use_deadline bool) ! {
 	}
 	done := chan bool{cap: 1}
 	watchdog := spawn unblock_read_if_stuck(mut client, done)
-	timeout := 25 * time.millisecond
+	timeout := unix_test_timeout
 	if use_deadline {
 		server.set_read_deadline(time.now().add(timeout))
 	} else {
@@ -139,17 +143,18 @@ fn test_a_read_deadline_wins_over_the_timeout() ! {
 	defer {
 		server.close() or {}
 	}
-	server.set_read_timeout(10 * time.millisecond)
+	timeout := unix_deadline_fallback_timeout / 2
+	server.set_read_timeout(timeout)
 	sw := time.new_stopwatch()
-	server.set_read_deadline(time.now().add(60 * time.millisecond))
+	server.set_read_deadline(time.now().add(6 * timeout))
 	mut timed_out := false
 	server.wait_for_read() or { timed_out = err.code() == net.err_timed_out_code }
 	assert timed_out, 'expected the read deadline to expire'
-	assert sw.elapsed() >= 40 * time.millisecond, 'returned after ${sw.elapsed()}'
+	assert sw.elapsed() >= 4 * timeout, 'returned after ${sw.elapsed()}'
 }
 
 fn unix_connect_after_deadline_delay(path string) {
-	time.sleep(20 * time.millisecond)
+	time.sleep(unix_deadline_fallback_timeout)
 	mut client := unix.connect_stream(path) or { panic(err) }
 	client.close() or { panic(err) }
 }
@@ -200,9 +205,6 @@ fn test_unset_accept_deadlines_allow_waiting_without_a_timeout() ! {
 	}
 	checks.wait()!
 }
-
-const unix_deadline_fallback_timeout = 20 * time.millisecond
-const unix_deadline_probe_delay = 2 * unix_deadline_fallback_timeout
 
 fn unix_write_after_deadline_delay(path string, read_ready chan bool) ! {
 	time.sleep(unix_deadline_probe_delay)
