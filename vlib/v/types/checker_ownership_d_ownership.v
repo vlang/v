@@ -6960,6 +6960,20 @@ fn (mut tc TypeChecker) ownership_prescan_collapsed_field_arg(node flat.Node, in
 	}
 }
 
+fn (tc &TypeChecker) ownership_prescan_clone_receiver_type(id flat.NodeId, name string, local_types map[string]Type) ?Type {
+	if typ := local_types[name] {
+		return typ
+	}
+	// Before parallel body checking, p.name.clone() has only p's declared type.
+	// Resolve its field path so the caller sees the same owned return slots.
+	if tc.a.node(id).kind != .selector {
+		return none
+	}
+	root, path := tc.ownership_projection_root_path(id)
+	typ := local_types[root] or { return none }
+	return tc.returned_receiver_projection_type(typ, path)
+}
+
 fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
 	call_id := tc.ownership_unwrap_expr(id)
 	recv_id := tc.ownership_clone_receiver_id(call_id)
@@ -6983,7 +6997,7 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 				return tc.ownership_type_requires_destruction(info.return_type)
 			}
 		}
-		if recv_type := local_types[recv_name] {
+		if recv_type := tc.ownership_prescan_clone_receiver_type(recv_id, recv_name, local_types) {
 			clean := unalias_and_unwrap_pointer_type(recv_type)
 			if clean is Array || clean is ArrayFixed || clean is Map || clean is String {
 				return true
@@ -10593,8 +10607,17 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 			}
 			return
 		}
-		tc.ownership_transfer_owned_descendants(rhs_name, lhs_name, assign_id)
+		moved_descendants := tc.ownership_transfer_owned_descendants(rhs_name, lhs_name, assign_id)
 		moved_types := tc.ownership_move_overlapping_dynamic_storage(rhs_name, lhs_name, assign_id, false, '', true)
+		if tc.autofree_mode && rhs_node.kind == .index && rhs_node.value != 'range'
+			&& !tc.ownership_type_requires_drop(tc.resolve_type(rhs_id))
+			&& (moved_descendants || moved_types.len > 0) {
+			// A whole indexed aggregate transfers its field owners. Clear only that
+			// exact source slot and retain the aggregate's type for the new owner.
+			tc.ownership_mark_index_move_read(rhs_name, assign_id)
+			tc.ownership_mark_owned(lhs_name, tc.resolve_type(rhs_id), assign_id)
+			return
+		}
 		if moved_types.len > 0 {
 			tc.ownership_mark_owned_name(lhs_name, moved_types[0], assign_id)
 			return
@@ -16077,6 +16100,15 @@ fn (tc &TypeChecker) ownership_borrowed_copy_missing_clone(id flat.NodeId, typ T
 		bad_type_id := tc.ownership_default_clone_missing_ierror_method() or { return none }
 		return flat.source_type_name(bad_type_id)
 	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	if tc.valid_node_id(clean_id) && tc.a.node(clean_id).kind == .selector
+		&& tc.ownership_autofree_array_field_is_borrowed(clean_id) {
+		// These newly retained fields need an independent copy even in autofree mode.
+		// A custom resource must provide clone logic or explicitly opt into IClone.
+		mut seen := map[u64]bool{}
+		bad_type_id := tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) or { return none }
+		return flat.source_type_name(bad_type_id)
+	}
 	return tc.ownership_default_clone_missing_method(typ)
 }
 
@@ -16585,7 +16617,8 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 	if is_slice || is_deref || is_variant_cast || is_smartcast_variant || is_const_read {
 		return true
 	}
-	return tc.ownership_autofree_indexed_sum_copy(clean_id, typ)
+	return (is_field && tc.ownership_autofree_array_field_is_borrowed(clean_id))
+		|| tc.ownership_autofree_indexed_sum_copy(clean_id, typ)
 		|| tc.ownership_autofree_temporary_projection_copy(clean_id, typ)
 		|| tc.ownership_projection_reads_through_pointer(clean_id)
 		|| tc.ownership_autofree_owned_array_element_read(clean_id, typ)
@@ -16632,6 +16665,25 @@ fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId,
 				return false
 			}
 		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) ownership_autofree_array_field_is_borrowed(id flat.NodeId) bool {
+	if !tc.autofree_mode || tc.ownership_expr_ident_name(id) == '' {
+		return false
+	}
+	mut cur := tc.ownership_unwrap_expr(id)
+	for tc.valid_node_id(cur) {
+		node := tc.a.nodes[int(cur)]
+		if node.kind == .index && node.children_count > 0 {
+			base_type := unalias_type(tc.resolve_type(tc.a.child(&node, 0)))
+			return base_type is Array || base_type is ArrayFixed
+		}
+		if node.kind !in [.selector, .paren, .cast_expr, .expr_stmt] || node.children_count == 0 {
+			return false
+		}
+		cur = tc.a.child(&node, 0)
 	}
 	return false
 }

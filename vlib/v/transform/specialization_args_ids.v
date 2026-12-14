@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { source_type_name }
 
 // SpecializationArgsKey distinguishes source applications from actual declaration
 // and generated C symbols. The same bytes still share the former first-write slot.
@@ -30,7 +30,7 @@ fn (bindings &SpecializationArgsBindings) source_key_for_name(name string) u32 {
 	if bindings.type_text_buckets.len == 0 { return 0 }
 	bucket := bindings.type_text_buckets[specialization_args_text_hash(name)] or { return 0 }
 	for id in bucket {
-		if flat.source_type_name(id) == name { return id }
+		if source_type_name(id) == name { return id }
 	}
 	return 0
 }
@@ -45,7 +45,7 @@ fn (bindings &SpecializationArgsBindings) type_ids(name string) ?[]u32 {
 fn (bindings &SpecializationArgsBindings) source_ids(type_id u32) ?[]u32 {
 	if ids := bindings.types[type_id] { return ids }
 	// A generated declaration can have the same spelling as the requested type.
-	return bindings.names[flat.source_type_name(type_id)] or { return none }
+	return bindings.names[source_type_name(type_id)] or { return none }
 }
 
 fn (bindings &SpecializationArgsBindings) key_ids(key SpecializationArgsKey) ?[]u32 {
@@ -59,7 +59,7 @@ fn (bindings &SpecializationArgsBindings) contains(name string) bool {
 
 fn (bindings &SpecializationArgsBindings) contains_key(key SpecializationArgsKey) bool {
 	if key.type_id != 0 {
-		return key.type_id in bindings.types || flat.source_type_name(key.type_id) in bindings.names
+		return key.type_id in bindings.types || source_type_name(key.type_id) in bindings.names
 	}
 	return bindings.contains(key.name)
 }
@@ -85,7 +85,7 @@ fn (mut bindings SpecializationArgsBindings) set_source_ids(type_id u32, ids []u
 		bindings.types[type_id] = ids.clone()
 		return
 	}
-	name := flat.source_type_name(type_id)
+	name := source_type_name(type_id)
 	if name in bindings.names {
 		bindings.names[name] = ids.clone()
 		return

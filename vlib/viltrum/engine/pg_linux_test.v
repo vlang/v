@@ -663,7 +663,7 @@ fn test_query_failures() {
 }
 
 fn test_h2c_query() {
-	v := os.execute('curl --version')
+	v := os.exec(['curl', '--version'])
 	if v.exit_code != 0 || !v.output.contains('HTTP2') {
 		eprintln('skip: curl with HTTP/2 not found')
 		return
@@ -673,7 +673,8 @@ fn test_h2c_query() {
 	defer {
 		stop.request()
 	}
-	r := os.execute('curl -s --http2-prior-knowledge http://${front}/q/9/h2 http://${front}/rows/3')
+	r := os.exec(['curl', '-s', '--http2-prior-knowledge', 'http://${front}/q/9/h2',
+		'http://${front}/rows/3'])
 	assert r.output == '9|h2|~3 3 3', r.output
 }
 
