@@ -195,7 +195,7 @@ fn v3_place_cache_file(temporary string, destination string) ! {
 // file, not other contents: `os.mv` copies into a file that exists on Windows.
 fn v3_replace_cache_file(source string, destination string) ! {
 	$if windows {
-		windows_replace_file(source, destination)!
+		os.replace_file(source, destination)!
 	} $else {
 		os.rename(source, destination)!
 	}
