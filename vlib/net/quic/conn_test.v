@@ -3232,6 +3232,36 @@ fn stream_test_send(mut c QuicConn, kind string, now u64) !(string, u64) {
 	return shown[0], id
 }
 
+// The latest ack-eliciting send sets the 1-RTT PTO, but the probe
+// repeats the oldest outstanding stream data. An ACK alone leaves it armed.
+fn test_new_stream_data_postpones_queued_one_rtt_probe() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	first, _ := stream_test_send(mut c, 'STREAM', now)!
+	original := c.compute_next_timeout() or { panic('missing first stream PTO') }
+	assert original > now + 2000
+	second, _ := stream_test_send(mut c, 'STREAM', now + 1000)!
+	assert second != first
+	deadline := c.compute_next_timeout() or { panic('missing second stream PTO') }
+	assert deadline == original + 1000
+
+	reply := cid_test_send(mut c, ack_test_ping, now + 2000)!
+	assert reply.outgoing.len == 1
+	ack_test_sent_ack(c, reply.outgoing[0])!
+	assert reply.next_timeout or { 0 } == deadline
+
+	stale := c.process_timeouts(original)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout == reply.next_timeout
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert event_test_frames(mut c, .application_data, due)! == [first]
+	assert c.loss_detection.pto_count == 1
+}
+
 // stream_test_read makes `window` due for a raise.
 fn stream_test_read(mut window ReceiveWindow) ! {
 	window.note_received(window.advertised)!
