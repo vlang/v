@@ -299,7 +299,7 @@ fn drive_to_certificate(client_random []u8, server_initial_scid []u8) !(&Tls13Cl
 
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       server_initial_scid
-		original_destination_connection_id: client_original_dcid.clone()
+		original_destination_connection_id: client_original_dcid
 	})!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
 	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none)!
@@ -340,7 +340,7 @@ fn test_process_encrypted_extensions_rejects_unoffered_alpn_selection() {
 	// unoffered selection".
 	ee_framed := build_fake_encrypted_extensions_with_alpn(QuicTransportParameters{
 		initial_source_connection_id:       server_initial_scid
-		original_destination_connection_id: client_original_dcid.clone()
+		original_destination_connection_id: client_original_dcid
 	}, 'h2')!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
 	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none) or {
@@ -365,7 +365,7 @@ fn test_process_encrypted_extensions_rejects_missing_alpn() {
 	// be rejected the same as an explicit mismatch, not silently ignored.
 	encoded_tp := encode_transport_parameters(QuicTransportParameters{
 		initial_source_connection_id:       server_initial_scid
-		original_destination_connection_id: client_original_dcid.clone()
+		original_destination_connection_id: client_original_dcid
 	})!
 	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
 	mut body := []u8{cap: 2 + tp_ext.len}
@@ -395,15 +395,9 @@ fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters()
 		unsafe { server.priv_key.free() }
 	}
 	server_initial_scid := [u8(3), 3, 3, 3]
-	name_bytes := 'h3'.bytes()
-	mut alpn_list := []u8{cap: 1 + name_bytes.len}
-	alpn_list << u8(name_bytes.len)
-	alpn_list << name_bytes
-	mut alpn_data := []u8{cap: 2 + alpn_list.len}
-	alpn_data << u8(alpn_list.len >> 8)
-	alpn_data << u8(alpn_list.len)
-	alpn_data << alpn_list
-	alpn_ext := encode_extension(ext_alpn, alpn_data)!
+	// The ALPN list contains one two-byte protocol name, h3.
+	alpn_data := [u8(0), 3, 2, u8(`h`), u8(`3`)]!
+	alpn_ext := encode_extension(ext_alpn, alpn_data[..])!
 	mut body := []u8{cap: 2 + alpn_ext.len}
 	body << u8(alpn_ext.len >> 8)
 	body << u8(alpn_ext.len)
@@ -434,7 +428,7 @@ fn test_process_encrypted_extensions_rejects_stateless_reset_token_with_zero_len
 	zero_length_scid := []u8{}
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       zero_length_scid
-		original_destination_connection_id: client_original_dcid.clone()
+		original_destination_connection_id: client_original_dcid
 		stateless_reset_token:              []u8{len: 16, init: 0xAB}
 	})!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
@@ -456,7 +450,7 @@ fn test_process_encrypted_extensions_rejects_preferred_address_with_zero_length_
 	zero_length_scid := []u8{}
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       zero_length_scid
-		original_destination_connection_id: client_original_dcid.clone()
+		original_destination_connection_id: client_original_dcid
 		preferred_address:                  PreferredAddress{
 			connection_id:         [u8(1), 2, 3, 4]
 			stateless_reset_token: []u8{len: 16, init: 0xCD}
@@ -510,7 +504,7 @@ fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_
 	// this as a connection error".
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       server_initial_scid
-		original_destination_connection_id: client_original_dcid.clone()
+		original_destination_connection_id: client_original_dcid
 		retry_source_connection_id:         [u8(9), 9, 9, 9]
 	})!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
