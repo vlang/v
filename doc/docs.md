@@ -11311,6 +11311,10 @@ Later requests reuse it until its compiler or source dependencies change. `VTOOL
 builds a temporary full compiler for each request instead. To include optional backends in `v`
 itself, use `v -compile-backend arm64 self` or `v -all-backends self`.
 
+On ARM64 macOS, `v -b arm64 self` uses the native backend to build the full V CLI.
+Use `v -b arm64 self -o varmv` to keep the current compiler and try the new one with
+`./varmv -b arm64 run examples/hello_world.v` from the repository root.
+
 Use `v -native file.v` or `v -b native file.v` to select the native backend for the target
 architecture. Without `-arch`, the target defaults to the compiler's host architecture.
 Pass `-arch amd64` to select `-b amd64` (`-b x64`), or `-arch arm64` to select `-b arm64`.

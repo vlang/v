@@ -578,7 +578,8 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id flat.NodeId, 
 			t.cur_module = t.tc.file_modules[t.cur_file] or { t.cur_module }
 		}
 	}
-	default_value := t.transform_expr_for_type(default_id, struct_type_id)
+	decl_value := t.clone_promoted_default_in_decl_scope(default_id, t.cur_module, t.cur_file)
+	default_value := t.transform_expr_for_type(decl_value, struct_type_id)
 	t.cur_module = old_module
 	t.cur_file = old_file
 	tmp_name := t.new_temp('promoted_default')
