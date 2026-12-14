@@ -1216,63 +1216,31 @@ fn test_handshake_done_rejected_when_role_is_server() {
 	assert false, 'expected dispatch_one_rtt_frame to reject HANDSHAKE_DONE when role is server'
 }
 
-// test_discarded_initial_keys_reject_further_packets is a regression test
-// for a reviewer finding on PR #28083: process_initial_or_handshake used
-// c.initial_keys_server/c.handshake_keys_server to decrypt without checking
-// c.initial_keys_discarded/c.handshake_keys_discarded first. discard_initial_
-// keys/discard_handshake_keys (RFC 9001 §4.9) only reset per-space
-// bookkeeping -- they never clear the key material itself -- so a stale,
-// replayed, or attacker-injected packet in a discarded space was still
-// successfully decrypted and its frames dispatched after the RFC-required
-// discard point. RFC 9001 §4.9: "once an endpoint has discarded its
-// Initial/Handshake keys, it MUST discard all packets it receives in that
-// space." Observable via c.initial_received staying empty: discard
-// resets it to a fresh map, and only a successfully-processed packet in
-// that space would repopulate it.
-fn test_discarded_initial_keys_reject_further_packets() {
-	mut c, server_initial_scid, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
+// RFC 9001 §4.9 requires dropping packets in both discarded spaces. The
+// key material remains available after discard (PR #28083), so check that
+// neither packet repopulates its space's receive history.
+fn test_discarded_initial_and_handshake_keys_reject_further_packets() {
+	mut c, server_initial_scid, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
 	assert c.initial_keys_discarded
 
-	// A bare PING frame (RFC 9000 §19.2, legal in the Initial space, always
-	// a harmless no-op) so the ONLY thing that can explain a difference in
-	// c.initial_received is whether the discard check runs -- a CRYPTO
-	// frame with arbitrary content would ALSO get rejected by the TLS layer
-	// post-handshake for an unrelated reason (unexpected message), giving a
-	// false pass/fail signal.
-	// RFC 9001 §5.4.2: header protection sampling needs at least 4 bytes of
-	// packet number plus a 16-byte sample after it -- a bare 1-byte PING
-	// frame's resulting packet is a few bytes too short, so pad with
-	// PADDING frames (0x00, RFC 9000 §19.1 -- legal anywhere).
-	stale_datagram := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 5, ack_test_ping, c.initial_keys_server)!
-	result := c.poll(stale_datagram.bytes, now)!
-	assert result.events.len == 0
+	// Padded PINGs allow header protection sampling and avoid unrelated
+	// TLS errors that could cause a CRYPTO frame to be rejected.
+	stale_initial := build_fake_long_header_packet(.initial, c.scid, server_initial_scid, 5, ack_test_ping, c.initial_keys_server)!
+	initial_result := c.poll(stale_initial.bytes, now)!
+	assert initial_result.events.len == 0
 	assert c.initial_received.is_empty()
-}
 
-// test_discarded_handshake_keys_reject_further_packets is the Handshake-space
-// sibling of test_discarded_initial_keys_reject_further_packets above -- same
-// finding, same RFC 9001 §4.9 requirement, same gap in
-// process_initial_or_handshake's .handshake branch.
-fn test_discarded_handshake_keys_reject_further_packets() {
-	mut c, server_initial_scid, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
 	assert c.handshake_keys_discarded
 	hs_keys_server := c.handshake_keys_server or {
 		panic('unreachable: discard does not clear this')
 	}
 
-	// RFC 9001 §5.4.2: header protection sampling needs at least 4 bytes of
-	// packet number plus a 16-byte sample after it -- a bare 1-byte PING
-	// frame's resulting packet is a few bytes too short, so pad with
-	// PADDING frames (0x00, RFC 9000 §19.1 -- legal anywhere).
-	stale_datagram := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 5, ack_test_ping, hs_keys_server)!
-	result := c.poll(stale_datagram.bytes, now)!
-	assert result.events.len == 0
+	stale_handshake := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 6, ack_test_ping, hs_keys_server)!
+	handshake_result := c.poll(stale_handshake.bytes, now)!
+	assert handshake_result.events.len == 0
 	assert c.handshake_received.is_empty()
 }
 
