@@ -76,7 +76,8 @@ fn test_full_initial_round_trip_over_fake_transport() {
 		length:  u64(pn_length) + u64(padded_payload.len) + 16
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-	header << [u8(packet_number >> 8), u8(packet_number)]
+	header << u8(packet_number >> 8)
+	header << u8(packet_number)
 
 	// --- Protect the packet (Phase 3: packet_protection.v + header_protection.v) ---
 	protected := protect_packet(header, .long, packet_number, pn_length, padded_payload, client_keys)!
@@ -192,9 +193,9 @@ fn test_full_initial_round_trip_rejects_tampered_datagram() {
 		length:  u64(pn_length) + u64(padded_payload.len) + 16
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-	header << [u8(0), 0]
-	protected := protect_packet(header, .long, 0, pn_length, padded_payload, client_keys)!
-	mut datagram := protected.clone()
+	header << u8(0)
+	header << u8(0)
+	mut datagram := protect_packet(header, .long, 0, pn_length, padded_payload, client_keys)!
 	datagram[header.len + 5] ^= 0x01 // deep inside the AEAD ciphertext
 
 	packets := split_coalesced_datagram(datagram)!

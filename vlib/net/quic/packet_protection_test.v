@@ -128,13 +128,11 @@ fn test_derive_packet_protection_keys_matches_rfc9001_initial_vectors() {
 	assert server_keys.hp == hex.decode(rfc9001_server_quic_hp)!
 }
 
-fn truncate_packet_number(full_pn u64, pn_length int) []u8 {
-	mut out := []u8{len: pn_length}
+fn append_packet_number(mut header []u8, full_pn u64, pn_length int) {
 	for i in 0 .. pn_length {
 		shift := u32((pn_length - 1 - i) * 8)
-		out[i] = u8(full_pn >> shift)
+		header << u8(full_pn >> shift)
 	}
-	return out
 }
 
 fn contains_subslice(haystack []u8, needle []u8) bool {
@@ -170,8 +168,7 @@ fn test_protect_packet_then_unprotect_packet_round_trips_long_header_all_pn_leng
 	// exactly within its paired encoded length so the round trip's decoded
 	// value (with largest_pn: none, i.e. "first packet in this space") is
 	// exactly recoverable without truncation ambiguity.
-	cases := [[u64(1), u64(200)], [u64(2), u64(50000)], [u64(3), u64(12_000_000)],
-		[u64(4), u64(3_000_000_000)]]
+	cases := [[u64(1), 200]!, [u64(2), 50000]!, [u64(3), 12_000_000]!, [u64(4), 3_000_000_000]!]!
 
 	for c in cases {
 		pn_length := int(c[0])
@@ -186,7 +183,7 @@ fn test_protect_packet_then_unprotect_packet_round_trips_long_header_all_pn_leng
 			length:  u64(pn_length) + u64(payload.len) + 16 // + AEAD tag
 		}
 		mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-		header << truncate_packet_number(packet_number, pn_length)
+		append_packet_number(mut header, packet_number, pn_length)
 		pn_offset := header.len - pn_length
 
 		mut packet := protect_packet(header, .long, packet_number, pn_length, payload, keys)!
@@ -222,10 +219,10 @@ fn test_protect_packet_then_unprotect_packet_round_trips_short_header() {
 	pn_length := 2
 	packet_number := u64(12345)
 
-	mut header := []u8{}
+	mut header := []u8{cap: 1 + dcid.len + pn_length}
 	header << u8(0x40 | (pn_length - 1))
 	header << dcid
-	header << truncate_packet_number(packet_number, pn_length)
+	append_packet_number(mut header, packet_number, pn_length)
 	pn_offset := header.len - pn_length
 
 	mut packet := protect_packet(header, .short, packet_number, pn_length, payload, keys)!
@@ -252,7 +249,7 @@ fn test_unprotect_packet_rejects_tampered_ciphertext() {
 		length:  u64(pn_length) + u64(payload.len) + 16
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-	header << truncate_packet_number(packet_number, pn_length)
+	append_packet_number(mut header, packet_number, pn_length)
 	pn_offset := header.len - pn_length
 
 	mut packet := protect_packet(header, .long, packet_number, pn_length, payload, keys)!
@@ -287,7 +284,7 @@ fn test_unprotect_packet_rejects_wrong_direction_keys() {
 		length:  u64(pn_length) + u64(payload.len) + 16
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-	header << truncate_packet_number(packet_number, pn_length)
+	append_packet_number(mut header, packet_number, pn_length)
 	pn_offset := header.len - pn_length
 
 	mut packet := protect_packet(header, .long, packet_number, pn_length, payload, client_keys)!
