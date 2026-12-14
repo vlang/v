@@ -2603,13 +2603,19 @@ fn check_probe_copy_ack(mut c QuicConn, space QuicPacketNumberSpace, want string
 fn test_key_discard_forgets_the_frame() {
 	spaces := [QuicPacketNumberSpace.initial, .handshake]!
 	loss_states := [false, true]!
-	for space in spaces {
-		for lost in loss_states {
-			mut c, pn, now := event_test_start(space)!
-			defer {
-				c.handshake.free()
+	for lost in loss_states {
+		mut c, _, now := event_test_start(.initial)!
+		defer {
+			c.handshake.free()
+		}
+		for space in spaces {
+			// Start Handshake only after checking that Initial probes stopped.
+			if space == .handshake {
+				resend_test_handshake(mut c, event_test_finished, now)!
 			}
+			assert c.sent_frames(space).in_flight.len == 1, '${space} lost=${lost}'
 			if lost {
+				pn := c.last_sent_pn(space)
 				event_test_lose(mut c, space, pn, now)!
 			}
 			if space == .initial {
