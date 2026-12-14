@@ -17,6 +17,17 @@ const handshake_test_cert_pem = '-----BEGIN CERTIFICATE-----\nMIIEOTCCAyECFG64Q2
 
 const handshake_test_key_pem = '-----BEGIN RSA PRIVATE KEY-----\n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\n-----END RSA PRIVATE KEY-----\n'
 
+const handshake_test_cert_der = handshake_test_pem_to_der(handshake_test_cert_pem)
+const handshake_test_cert_framed = build_fake_certificate(handshake_test_cert_der)!
+const handshake_server_random = []u8{len: 32, init: 0x22}
+const handshake_versions_ext = encode_extension(ext_supported_versions, [
+	u8(tls_version_1_3 >> 8),
+	u8(tls_version_1_3),
+])!
+// Each server ALPN selection contains one two-byte protocol name.
+const handshake_h3_ext = encode_extension(ext_alpn, [u8(0), 3, 2, u8(`h`), u8(`3`)])!
+const handshake_h2_ext = encode_extension(ext_alpn, [u8(0), 3, 2, u8(`h`), u8(`2`)])!
+
 fn handshake_test_pem_to_der(pem string) []u8 {
 	body :=
 		pem.replace('-----BEGIN CERTIFICATE-----', '').replace('-----END CERTIFICATE-----', '').replace('\n', '').trim_space()
@@ -108,9 +119,6 @@ fn extract_client_hello_key_exchange(client_hello_framed []u8) ![]u8 {
 // build_fake_server_hello builds a TLS 1.3 ServerHello with the selected cipher suite
 // and a secp256r1 key share. The client also needs to reject suites it did not offer.
 fn build_fake_server_hello(server_random []u8, key_exchange []u8, cipher_suite u16) ![]u8 {
-	sv_data := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]
-	sv_ext := encode_extension(ext_supported_versions, sv_data)!
-
 	mut ks_entry := []u8{cap: 4 + key_exchange.len}
 	ks_entry << u8(named_group_secp256r1 >> 8)
 	ks_entry << u8(named_group_secp256r1)
@@ -119,7 +127,7 @@ fn build_fake_server_hello(server_random []u8, key_exchange []u8, cipher_suite u
 	ks_entry << key_exchange
 	ks_ext := encode_extension(ext_key_share, ks_entry)!
 
-	extensions_len := sv_ext.len + ks_ext.len
+	extensions_len := handshake_versions_ext.len + ks_ext.len
 	mut body := []u8{cap: 2 + server_random.len + 4 + 2 + extensions_len}
 	body << u8(0x03)
 	body << u8(0x03)
@@ -130,31 +138,20 @@ fn build_fake_server_hello(server_random []u8, key_exchange []u8, cipher_suite u
 	body << u8(0) // legacy_compression_method
 	body << u8(extensions_len >> 8)
 	body << u8(extensions_len)
-	body << sv_ext
+	body << handshake_versions_ext
 	body << ks_ext
 	return encode_handshake_message(.server_hello, body)!
 }
 
 fn build_fake_encrypted_extensions(server_transport_params QuicTransportParameters) ![]u8 {
-	return build_fake_encrypted_extensions_with_alpn(server_transport_params, 'h3')
+	return build_fake_encrypted_extensions_with_alpn(server_transport_params, handshake_h3_ext)
 }
 
-// build_fake_encrypted_extensions_with_alpn additionally encodes the
-// server's ALPN selection (RFC 7301 §3.2's single-entry ProtocolNameList),
-// needed by every test that drives a real client through
-// process_encrypted_extensions now that ALPN is mandatory (RFC 9001 §8.1).
-fn build_fake_encrypted_extensions_with_alpn(server_transport_params QuicTransportParameters, selected_alpn_protocol string) ![]u8 {
+// build_fake_encrypted_extensions_with_alpn combines a complete ALPN extension
+// with the transport parameters for this handshake.
+fn build_fake_encrypted_extensions_with_alpn(server_transport_params QuicTransportParameters, alpn_ext []u8) ![]u8 {
 	encoded_tp := encode_transport_parameters(server_transport_params)!
 	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
-
-	name_bytes := selected_alpn_protocol.bytes()
-	list_len := 1 + name_bytes.len
-	mut alpn_data := []u8{cap: 2 + list_len}
-	alpn_data << u8(list_len >> 8)
-	alpn_data << u8(list_len)
-	alpn_data << u8(name_bytes.len)
-	alpn_data << name_bytes
-	alpn_ext := encode_extension(ext_alpn, alpn_data)!
 
 	extensions_len := alpn_ext.len + tp_ext.len
 	mut body := []u8{cap: 2 + extensions_len}
@@ -199,7 +196,6 @@ fn build_fake_certificate_verify(algorithm u16, signature []u8) ![]u8 {
 struct FakeServerHandshake {
 	priv_key          ecdsa.PrivateKey
 	handshake_secrets HandshakeSecrets
-	certificate_der   []u8
 }
 
 // drive_to_wait_certificate_verify runs a real client handshake through
@@ -249,8 +245,6 @@ fn drive_to_wait_encrypted_extensions(client_random []u8) !(&Tls13ClientHandshak
 		server_pub.free()
 	}
 	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
-	server_random := []u8{len: 32, init: 0x22}
-	server_der := handshake_test_pem_to_der(handshake_test_cert_pem)
 
 	mut h, client_hello := Tls13ClientHandshake.start(ClientHandshakeParams{
 		random:               client_random
@@ -269,7 +263,7 @@ fn drive_to_wait_encrypted_extensions(client_random []u8) !(&Tls13ClientHandshak
 	}
 	server_shared_secret := server_priv.derive_shared_secret(client_pub)!
 
-	server_hello_framed := build_fake_server_hello(server_random, server_ecdhe_public_bytes, cipher_suite_tls_aes_128_gcm_sha256)!
+	server_hello_framed := build_fake_server_hello(handshake_server_random, server_ecdhe_public_bytes, cipher_suite_tls_aes_128_gcm_sha256)!
 	server_hello_msg, _ := parse_handshake_message(server_hello_framed)!
 	h.process_server_hello(server_hello_msg, server_hello_framed)!
 
@@ -280,7 +274,6 @@ fn drive_to_wait_encrypted_extensions(client_random []u8) !(&Tls13ClientHandshak
 	return h, FakeServerHandshake{
 		priv_key:          server_priv
 		handshake_secrets: server_handshake_secrets
-		certificate_der:   server_der
 	}
 }
 
@@ -294,9 +287,8 @@ fn drive_to_certificate(client_random []u8, server_initial_scid []u8) !(&Tls13Cl
 	ee_msg, _ := parse_handshake_message(ee_framed)!
 	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none)!
 
-	cert_framed := build_fake_certificate(server.certificate_der)!
-	cert_msg, _ := parse_handshake_message(cert_framed)!
-	h.process_certificate_or_request(cert_msg, cert_framed) or { return h, server, err.msg() }
+	cert_msg, _ := parse_handshake_message(handshake_test_cert_framed)!
+	h.process_certificate_or_request(cert_msg, handshake_test_cert_framed) or { return h, server, err.msg() }
 	return h, server, ''
 }
 
@@ -331,7 +323,7 @@ fn test_process_encrypted_extensions_rejects_unoffered_alpn_selection() {
 	ee_framed := build_fake_encrypted_extensions_with_alpn(QuicTransportParameters{
 		initial_source_connection_id:       server_initial_scid
 		original_destination_connection_id: client_original_dcid
-	}, 'h2')!
+	}, handshake_h2_ext)!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
 	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none) or {
 		assert err.msg().contains('h2')
@@ -385,13 +377,10 @@ fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters()
 		unsafe { server.priv_key.free() }
 	}
 	server_initial_scid := []u8{len: 4, init: 3}
-	// The ALPN list contains one two-byte protocol name, h3.
-	alpn_data := [u8(0), 3, 2, u8(`h`), u8(`3`)]
-	alpn_ext := encode_extension(ext_alpn, alpn_data)!
-	mut body := []u8{cap: 2 + alpn_ext.len}
-	body << u8(alpn_ext.len >> 8)
-	body << u8(alpn_ext.len)
-	body << alpn_ext
+	mut body := []u8{cap: 2 + handshake_h3_ext.len}
+	body << u8(handshake_h3_ext.len >> 8)
+	body << u8(handshake_h3_ext.len)
+	body << handshake_h3_ext
 	ee_framed := encode_handshake_message(.encrypted_extensions, body)!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
 	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none) or {
@@ -545,7 +534,7 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	// White-box: install an already-verified chain directly, the same way
 	// tls13_certificate_chain_test.v's own tests do, to isolate testing
 	// CertificateVerify/Finished from the chain-trust gap.
-	real_chain := mbedtls.build_certificate_chain([server.certificate_der])!
+	real_chain := mbedtls.build_certificate_chain([handshake_test_cert_der])!
 	unsafe {
 		h.verified_chain = &VerifiedCertificateChain{
 			chain: real_chain
@@ -602,7 +591,7 @@ fn test_process_certificate_verify_rejects_unoffered_algorithm() {
 	}
 	_ = cert_err_msg
 
-	real_chain := mbedtls.build_certificate_chain([server.certificate_der])!
+	real_chain := mbedtls.build_certificate_chain([handshake_test_cert_der])!
 	unsafe {
 		h.verified_chain = &VerifiedCertificateChain{
 			chain: real_chain
@@ -654,13 +643,10 @@ fn test_second_hello_retry_request_rejected() {
 }
 
 fn build_fake_hello_retry_request() ![]u8 {
-	sv_data := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]
-	sv_ext := encode_extension(ext_supported_versions, sv_data)!
-
 	ks_data := [u8(named_group_secp256r1 >> 8), u8(named_group_secp256r1)]
 	ks_ext := encode_extension(ext_key_share, ks_data)!
 
-	extensions_len := sv_ext.len + ks_ext.len
+	extensions_len := handshake_versions_ext.len + ks_ext.len
 	mut body := []u8{cap: 2 + hello_retry_request_random.len + 4 + 2 + extensions_len}
 	body << u8(0x03)
 	body << u8(0x03)
@@ -671,7 +657,7 @@ fn build_fake_hello_retry_request() ![]u8 {
 	body << u8(0)
 	body << u8(extensions_len >> 8)
 	body << u8(extensions_len)
-	body << sv_ext
+	body << handshake_versions_ext
 	body << ks_ext
 	return encode_handshake_message(.server_hello, body)!
 }
@@ -710,7 +696,7 @@ fn test_certificate_rejects_nonempty_request_context() {
 	}
 	_ = cert_err_msg
 
-	der := server.certificate_der
+	der := handshake_test_cert_der
 	mut entry := []u8{cap: 3 + der.len + 2}
 	entry << u8(der.len >> 16)
 	entry << u8(der.len >> 8)
@@ -753,7 +739,7 @@ fn test_process_certificate_or_request_preserves_illegal_extension_code() {
 	}
 	_ = cert_err_msg
 
-	der := server.certificate_der
+	der := handshake_test_cert_der
 	mut ext := []u8{cap: 5}
 	ext << u8(0)
 	ext << u8(43) // extension type 43 = supported_versions -- illegal in a CertificateEntry
@@ -824,7 +810,7 @@ fn test_process_finished_rejects_bad_verify_data() {
 		unsafe { server.priv_key.free() }
 	}
 	_ = cert_err_msg
-	real_chain := mbedtls.build_certificate_chain([server.certificate_der])!
+	real_chain := mbedtls.build_certificate_chain([handshake_test_cert_der])!
 	unsafe {
 		h.verified_chain = &VerifiedCertificateChain{
 			chain: real_chain
