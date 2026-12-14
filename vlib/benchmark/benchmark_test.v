@@ -145,10 +145,13 @@ fn test_neither_fail_nor_ok_touches_nothing() {
 
 fn test_stop_freezes_the_benchmark_timer() {
 	mut b := benchmark.new_benchmark()
-	time.sleep(20 * time.millisecond)
+	b.bench_timer.start -= u64(20 * time.millisecond)
 	b.stop()
+	assert b.bench_timer.end != 0
 	first := b.total_duration()
-	time.sleep(20 * time.millisecond)
+	assert first >= 20
+	// Cross the millisecond boundary used by total_duration().
+	time.sleep(2 * time.millisecond)
 	assert b.total_duration() == first
 }
 
