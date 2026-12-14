@@ -105,8 +105,9 @@ fn test_parse_server_hello_detects_hello_retry_request() {
 // is acceptable) before it could ever be represented as a
 // ParsedHelloRetryRequest.
 fn test_parse_server_hello_hello_retry_request_cookie_only() {
-	cookie_value := [u8(9), 8, 7, 6, 5]!
-	cookie_data := build_test_u16_vector(cookie_value[..])
+	cookie_bytes := [u8(9), 8, 7, 6, 5]!
+	cookie_value := cookie_bytes[..]
+	cookie_data := build_test_u16_vector(cookie_value)
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
 	body := build_test_server_hello(hello_retry_request_random[..], []u8{}, cookie_ext)
 
@@ -115,7 +116,7 @@ fn test_parse_server_hello_hello_retry_request_cookie_only() {
 		ParsedHelloRetryRequest {
 			assert result.selected_group == none
 			got_cookie := result.cookie or { panic('expected a cookie to be present') }
-			assert got_cookie == cookie_value[..]
+			assert got_cookie == cookie_value
 		}
 		ParsedServerHello {
 			assert false, 'expected a cookie-only HelloRetryRequest'
@@ -124,8 +125,9 @@ fn test_parse_server_hello_hello_retry_request_cookie_only() {
 }
 
 fn test_parse_server_hello_hello_retry_request_with_cookie() {
-	cookie_value := [u8(1), 2, 3, 4, 5]!
-	cookie_data := build_test_u16_vector(cookie_value[..])
+	cookie_bytes := [u8(1), 2, 3, 4, 5]!
+	cookie_value := cookie_bytes[..]
+	cookie_data := build_test_u16_vector(cookie_value)
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
 	body := build_test_server_hello(hello_retry_request_random[..], test_hrr_key_share_ext, cookie_ext)
 
@@ -133,7 +135,7 @@ fn test_parse_server_hello_hello_retry_request_with_cookie() {
 	match result {
 		ParsedHelloRetryRequest {
 			got_cookie := result.cookie or { panic('expected a cookie to be present') }
-			assert got_cookie == cookie_value[..]
+			assert got_cookie == cookie_value
 		}
 		ParsedServerHello {
 			assert false, 'expected HRR'

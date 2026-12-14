@@ -45,13 +45,14 @@ fn test_encode_handshake_message_wire_format() {
 }
 
 fn test_handshake_message_round_trip() {
-	body := [300]u8{init: 0x42}
-	encoded := encode_handshake_message(.certificate, body[..])!
+	body_bytes := [300]u8{init: 0x42}
+	body := body_bytes[..]
+	encoded := encode_handshake_message(.certificate, body)!
 
 	parsed, consumed := parse_handshake_message(encoded)!
 	assert consumed == encoded.len
 	assert parsed.typ == .certificate
-	assert parsed.body == body[..]
+	assert parsed.body == body
 }
 
 fn test_parse_handshake_message_only_consumes_one_message() {
@@ -59,10 +60,12 @@ fn test_parse_handshake_message_only_consumes_one_message() {
 	// stream that may contain more than one message; this function must
 	// not assume `buf` is exactly one message and must report the exact
 	// byte count so the caller can advance correctly.
-	first_body := [u8(1), 2, 3]!
-	first := encode_handshake_message(.server_hello, first_body[..])!
-	second_body := [u8(9), 9]!
-	second := encode_handshake_message(.finished, second_body[..])!
+	first_body_bytes := [u8(1), 2, 3]!
+	first_body := first_body_bytes[..]
+	first := encode_handshake_message(.server_hello, first_body)!
+	second_body_bytes := [u8(9), 9]!
+	second_body := second_body_bytes[..]
+	second := encode_handshake_message(.finished, second_body)!
 	mut combined := []u8{cap: first.len + second.len}
 	combined << first
 	combined << second
@@ -70,12 +73,12 @@ fn test_parse_handshake_message_only_consumes_one_message() {
 	parsed, consumed := parse_handshake_message(combined)!
 	assert consumed == first.len
 	assert parsed.typ == .server_hello
-	assert parsed.body == first_body[..]
+	assert parsed.body == first_body
 
 	parsed2, consumed2 := parse_handshake_message(combined[consumed..])!
 	assert consumed2 == second.len
 	assert parsed2.typ == .finished
-	assert parsed2.body == second_body[..]
+	assert parsed2.body == second_body
 }
 
 fn test_parse_handshake_message_rejects_truncated_header() {

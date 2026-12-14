@@ -4,8 +4,9 @@ const reset_test_token = []u8{len: 16, init: 0x42}
 
 fn test_record_token_rejects_wrong_length() {
 	mut t := new_stateless_reset_tracker()
-	short := [u8(1), 2, 3]!
-	t.record_token(short[..], short[..]) or {
+	input := [u8(1), 2, 3]!
+	short := input[..]
+	t.record_token(short, short) or {
 		assert err.msg().contains('16 bytes')
 		return
 	}
@@ -23,16 +24,16 @@ fn test_is_stateless_reset_recognized_only_via_a_matching_token() {
 	token := reset_test_token
 	t.record_token(cid, token)!
 
-	mut datagram := [40]u8{init: 0x99}
+	mut datagram := []u8{len: 40, init: 0x99}
 	// Plant the token as the trailing 16 bytes.
 	for i in 0 .. 16 {
 		datagram[datagram.len - 16 + i] = token[i]
 	}
-	assert t.is_stateless_reset(cid, datagram[..])
+	assert t.is_stateless_reset(cid, datagram)
 
 	// A different connection ID has no recorded token -- never matches.
 	other_cid := [u8(0x01), 0x02]
-	assert !t.is_stateless_reset(other_cid, datagram[..])
+	assert !t.is_stateless_reset(other_cid, datagram)
 
 	// A datagram whose trailing bytes don't match the recorded token.
 	mismatched := [40]u8{init: 0x99}

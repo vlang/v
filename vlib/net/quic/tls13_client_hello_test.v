@@ -103,17 +103,19 @@ fn test_encode_signature_algorithms_cert_extension_wire_format() {
 }
 
 fn test_encode_key_share_extension_wire_format() {
-	key_exchange := [65]u8{init: 0x42}
-	got := encode_key_share_extension(named_group_secp256r1, key_exchange[..])!
+	key_bytes := [65]u8{init: 0x42}
+	key_exchange := key_bytes[..]
+	got := encode_key_share_extension(named_group_secp256r1, key_exchange)!
 	// entry = group(2) + key_exchange_len(2) + key_exchange(65) = 69 = 0x45.
 	// data = client_shares_len_prefix(2) + entry(69) = 71 = 0x47.
-	expected_header := [u8(0x00), 0x33, 0x00, 0x47, 0x00, 0x45, 0x00, 0x17, 0x00, 0x41]!
+	header_bytes := [u8(0x00), 0x33, 0x00, 0x47, 0x00, 0x45, 0x00, 0x17, 0x00, 0x41]!
+	expected_header := header_bytes[..]
 	assert got[0..4] == expected_header[0..4]
 	assert got[4..6] == expected_header[4..6]
 	assert got[6..8] == expected_header[6..8]
 	assert got[8..10] == expected_header[8..10]
 	assert got[10..].len == 65
-	assert got[10..] == key_exchange[..]
+	assert got[10..] == key_exchange
 }
 
 fn test_encode_key_share_extension_rejects_empty_key_exchange() {
@@ -130,7 +132,8 @@ fn test_encode_quic_transport_parameters_extension_wraps_inner_encoding() {
 	}
 	inner := encode_transport_parameters(params)!
 	got := encode_quic_transport_parameters_extension(params)!
-	expected_header := [u8(0x00), 0x39, u8(inner.len >> 8), u8(inner.len)]!
+	header_bytes := [u8(0x00), 0x39, u8(inner.len >> 8), u8(inner.len)]!
+	expected_header := header_bytes[..]
 	assert got[0..2] == expected_header[0..2]
 	assert got[2..4] == expected_header[2..4]
 	assert got[4..] == inner
