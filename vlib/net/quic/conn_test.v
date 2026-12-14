@@ -1490,42 +1490,6 @@ fn check_duplicate_ping(mut c QuicConn, datagram QuicDatagram, now u64) ! {
 	assert (c.idle_timeout.last_reset or { return error('missing idle timer') }) == now
 }
 
-// test_compute_next_timeout_includes_closing_deadline is a regression test
-// for a maintainer "Local AI Review" finding on PR #28083 (2026-08-14):
-// closing_deadline being set (by enter_draining/close_with_error) is not
-// enough on its own -- compute_next_timeout() must also surface it in its
-// merged deadline, or a caller-driven event loop with no other active timer
-// (no idle timeout configured, nothing currently in flight) never learns it
-// needs to call process_timeouts() again, leaving the connection stuck in
-// .closing/.draining forever despite the deadline being correctly recorded.
-// Same-module (white-box) test, deliberately isolating this from
-// loss-detection/idle-timeout noise: a fixture driven through the full
-// fake-transport flow always has SOME packet outstanding (the fixture never
-// constructs ACK frames back to the client), which happens to keep a PTO
-// timer armed and masks this exact gap -- acknowledge the client's Initial
-// so nothing is in flight, reproducing the precise "nothing else armed"
-// scenario the finding describes.
-fn test_compute_next_timeout_includes_closing_deadline() {
-	mut c, _ := dial(DialParams{
-		server_name:          'example.com'
-		ca_bundle_pem:        conn_test_cert_pem
-		alpn_protocols:       ['h3']
-		transport_parameters: QuicTransportParameters{}
-	}, u64(0))!
-	defer {
-		c.handshake.free()
-	}
-	anti_deadlock_test_ack(mut c, .initial)
-	// Before the server validates the address the anti-deadlock PTO stays
-	// armed (RFC 9002 §6.2.2.1); a Handshake ACK ends that.
-	c.handshake_ack_received = true
-	assert c.idle_timeout_deadline() == none
-	assert c.compute_next_timeout() == none
-
-	c.enter_draining(u64(500))
-	assert c.compute_next_timeout() != none
-}
-
 // test_write_stream_on_auto_created_sibling_stream_is_not_stuck is a
 // regression test for a bug found during /vreview: QuicStreamSet.
 // get_or_create (stream.v) auto-creates every LOWER-numbered same-category
@@ -3900,6 +3864,15 @@ fn test_handshake_probe_after_initial_key_discard() {
 	// A repeat of that ACK covers nothing still in flight; validation stays.
 	resend_test_ack(mut c, .handshake, pn, pn, deadline + 3)
 	assert c.unvalidated_probe_space() == none, 'a repeated Handshake ACK undid the address validation'
+
+	// Regression for PR #28083. With no other timer armed after the ACK,
+	// the event loop depends on the draining deadline to wake up again.
+	assert c.congestion_control.bytes_in_flight == 0
+	assert c.idle_timeout_deadline() == none
+	assert c.compute_next_timeout() == none
+	c.enter_draining(deadline + 4)
+	closing := c.closing_deadline or { panic('missing draining deadline') }
+	assert c.compute_next_timeout() or { 0 } == closing
 }
 
 // The first Handshake ACK discards the Initial keys while the ClientHello
