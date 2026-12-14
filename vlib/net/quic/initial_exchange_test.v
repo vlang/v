@@ -2,7 +2,11 @@
 module quic
 
 import crypto.ecdsa
-import crypto.rand
+import encoding.hex
+
+const initial_test_dcid = hex.decode('8394c8f03e515708')!
+const initial_test_scid = hex.decode('0102030405060708')!
+const initial_test_random = []u8{len: 32, init: u8(index)}
 
 // test_full_initial_round_trip_over_fake_transport is Phase 4's capstone
 // integration test: assembles a REAL client Initial packet -- a real
@@ -23,12 +27,11 @@ fn test_full_initial_round_trip_over_fake_transport() {
 		priv.free()
 	}
 	ecdhe_public_key := pub_key.uncompressed_bytes()!
-	client_hello_random := rand.bytes(32)!
-	dcid := rand.bytes(8)! // client's original, self-chosen DCID
-	scid := rand.bytes(8)!
+	dcid := initial_test_dcid // client's original, self-chosen DCID
+	scid := initial_test_scid
 
 	client_hello := build_client_hello(ClientHelloParams{
-		random:               client_hello_random
+		random:               initial_test_random
 		server_name:          'example.com'
 		ecdhe_public_key:     ecdhe_public_key
 		alpn_protocols:       ['h3']
@@ -126,12 +129,13 @@ fn test_full_initial_round_trip_over_fake_transport() {
 			assert false, 'expected the second frame to be the PADDING frame'
 		}
 	}
-	assert reassembler.data() == client_hello
+	reassembled := reassembler.data()
+	assert reassembled == client_hello
 
 	// Full circle: the reassembled bytes parse as a real ClientHello
 	// handshake message via Phase 2's own parser.
-	msg, consumed := parse_handshake_message(reassembler.data())!
-	assert consumed == reassembler.data().len
+	msg, consumed := parse_handshake_message(reassembled)!
+	assert consumed == reassembled.len
 	assert msg.typ == .client_hello
 }
 
@@ -148,11 +152,11 @@ fn test_full_initial_round_trip_rejects_tampered_datagram() {
 		priv.free()
 	}
 	ecdhe_public_key := pub_key.uncompressed_bytes()!
-	dcid := rand.bytes(8)!
-	scid := rand.bytes(8)!
+	dcid := initial_test_dcid
+	scid := initial_test_scid
 
 	client_hello := build_client_hello(ClientHelloParams{
-		random:               rand.bytes(32)!
+		random:               initial_test_random
 		server_name:          'example.com'
 		ecdhe_public_key:     ecdhe_public_key
 		alpn_protocols:       ['h3']
