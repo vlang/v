@@ -134,7 +134,18 @@ fn (mut r StreamReassembler) append_or_validate(offset u64, data []u8) ! {
 	}
 	if u64(d.len) > overlap_len {
 		growth := u64(d.len) - overlap_len
-		if u64(r.received.len) + growth > max_stream_buffered_bytes {
+		end := consumed + growth
+		mut buffered := u64(r.received.len) + growth
+		// Promotion moves pending bytes into received. Only the suffix
+		// beyond this append still needs space in the combined window.
+		for frag in r.pending {
+			frag_end := frag.offset + u64(frag.data.len)
+			if frag_end > end {
+				start := if frag.offset > end { frag.offset } else { end }
+				buffered += frag_end - start
+			}
+		}
+		if buffered > max_stream_buffered_bytes {
 			return error('quic: STREAM data at offset ${offset} (length ${data.len}) would exceed the ${max_stream_buffered_bytes}-byte buffering limit for this stream (consume and discard() received data to free room)')
 		}
 		r.received << d[overlap_len..]
@@ -174,10 +185,9 @@ pub fn (mut r StreamReassembler) note_final_size(final_size u64) ! {
 // gap before them closes. Matching overlaps are merged before checking
 // the pending fragment and byte limits. Conflicting fragments stay queued
 // for validation when the gap closes.
-// The max_stream_buffered_bytes cap is enforced
-// against the UNCONSUMED window (received + pending), not the frame's wire
-// offset -- see append_or_validate for the received-side check and below
-// for the pending-side one.
+// The max_stream_buffered_bytes cap applies to readable and pending bytes
+// together. A frame that would exceed it is rejected before either buffer
+// changes. Calling discard() on consumed data frees space for a retry.
 pub fn (mut r StreamReassembler) add(offset u64, data []u8) ! {
 	if data.len == 0 {
 		return
@@ -235,7 +245,7 @@ pub fn (mut r StreamReassembler) add(offset u64, data []u8) ! {
 			return error('quic: STREAM has too many out-of-order fragments buffered (limit ${max_stream_pending_fragments})')
 		}
 		merged_len := merged_end - merged_start
-		if pending_bytes + merged_len > max_stream_buffered_bytes {
+		if u64(r.received.len) + pending_bytes + merged_len > max_stream_buffered_bytes {
 			return error('quic: STREAM out-of-order data at offset ${offset} (length ${data.len}) would exceed the ${max_stream_buffered_bytes}-byte buffering limit for this stream')
 		}
 		// Keep the original queue intact until the replacement fits both limits.
