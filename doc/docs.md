@@ -226,6 +226,11 @@ cache so the C optimizer can inline calls across modules, including builtin arra
 This can increase compilation time compared with development builds. Native C support sources
 still use their separate object cache.
 
+`-prod` also links with link-time optimization (`-flto`), except with TinyCC and for shared
+libraries. A `clang` that builds for MinGW on Windows can pass the program to the linker for that
+only through `lld`: when it would link with MinGW's GNU `ld`, V adds `-fuse-ld=lld`, and when
+`clang` finds no `lld`, it links without `-flto`.
+
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;
 V does not inspect C headers to infer their ownership.
