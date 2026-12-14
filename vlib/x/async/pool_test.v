@@ -21,29 +21,28 @@ fn test_pool_rejects_invalid_queue_size() {
 
 fn test_pool_respects_worker_count() {
 	mut pool := new_pool(workers: 2, queue_size: 4)!
-	started := chan bool{cap: 4}
+	active := chan bool{cap: 4}
+	started := chan int{cap: 4}
 	release := chan bool{cap: 4}
 	for _ in 0 .. 4 {
-		pool.try_submit(fn [started, release] (mut ctx context.Context) ! {
+		pool.try_submit(fn [active, started, release] (mut ctx context.Context) ! {
 			_ = ctx
-			started <- true
+			active <- true
+			started <- active.len
 			_ := <-release
+			_ := <-active
 		})!
 	}
 
-	wait_for_bool_signal(started, 'first pool job did not start')
-	wait_for_bool_signal(started, 'second pool job did not start')
-	select {
-		_ := <-started {
-			assert false, 'pool started more jobs than worker count before release'
-		}
-		100 * time.millisecond {
+	// Keep one worker occupied while each released worker takes the next job.
+	for i in 0 .. 4 {
+		running := wait_for_int_signal(started, 'pool job did not start')
+		assert running >= 1 && running <= 2, 'expected at most two active jobs, got ${running}'
+		if i > 0 {
+			release <- true
 		}
 	}
-
-	for _ in 0 .. 4 {
-		release <- true
-	}
+	release <- true
 	pool.close()!
 }
 
@@ -307,26 +306,32 @@ fn test_pool_refuses_nil_job() {
 fn test_pool_close_waits_for_accepted_jobs() {
 	mut pool := new_pool(workers: 1, queue_size: 1)!
 	release := chan bool{cap: 1}
+	finished := chan bool{cap: 1}
 	closed := chan bool{cap: 1}
-	pool.try_submit(fn [release] (mut ctx context.Context) ! {
+	pool.try_submit(fn [release, finished] (mut ctx context.Context) ! {
 		_ = ctx
 		_ := <-release
+		finished <- true
 	})!
 
-	close_thread := spawn fn [mut pool, closed] () {
+	submit_ready := pool.submit_ready
+	close_thread := spawn fn [mut pool, closed, finished] () {
 		pool.close() or {
 			closed <- false
 			return
 		}
-		closed <- true
+		closed <- finished.len == 1
 	}()
+	// Closing admission wakes submitters before waiting for accepted jobs.
 	select {
-		_ := <-closed {
-			assert false, 'pool close returned before accepted job completed'
+		_ := <-submit_ready {
 		}
-		100 * time.millisecond {
+		pool_test_signal_timeout() {
+			assert false, 'pool did not close admission'
 		}
 	}
+	assert submit_ready.closed
+	assert closed.len == 0, 'pool close returned before accepted job completed'
 	release <- true
 	select {
 		ok := <-closed {
