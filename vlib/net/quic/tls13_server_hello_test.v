@@ -1,5 +1,6 @@
 module quic
 
+import encoding.binary
 import encoding.hex
 
 // RFC 8448 §3's own ServerHello handshake message (90 octets, including
@@ -45,6 +46,7 @@ const test_no_extensions = []u8{}
 const test_hrr_random = hello_retry_request_random[..]
 const test_hrr_key_share_ext = encode_extension(ext_key_share, [u8(0x00), 0x17])!
 const test_server_alpn_ext = encode_extension(ext_alpn, [u8(0), 3, 2, u8(`h`), u8(`3`)])!
+const test_empty_key_exchange_ext = encode_extension(ext_key_share, [u8(0), 0x17, 0, 0])!
 const test_zero_key_share_ext = build_test_key_share_server_entry(0x0017, []u8{len: 65})
 const test_zero_server_random = []u8{len: 32}
 
@@ -107,9 +109,9 @@ fn test_parse_server_hello_detects_hello_retry_request() {
 // is acceptable) before it could ever be represented as a
 // ParsedHelloRetryRequest.
 fn test_parse_server_hello_hello_retry_request_cookie_only() {
-	cookie_bytes := [u8(9), 8, 7, 6, 5]!
-	cookie_value := cookie_bytes[..]
-	cookie_data := build_test_u16_vector(cookie_value)
+	cookie_bytes := [u8(0), 5, 9, 8, 7, 6, 5]!
+	cookie_data := cookie_bytes[..]
+	cookie_value := cookie_data[2..]
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
 	body := build_test_server_hello(test_hrr_random, test_no_extensions, cookie_ext)
 
@@ -127,9 +129,9 @@ fn test_parse_server_hello_hello_retry_request_cookie_only() {
 }
 
 fn test_parse_server_hello_hello_retry_request_with_cookie() {
-	cookie_bytes := [u8(1), 2, 3, 4, 5]!
-	cookie_value := cookie_bytes[..]
-	cookie_data := build_test_u16_vector(cookie_value)
+	cookie_bytes := [u8(0), 5, 1, 2, 3, 4, 5]!
+	cookie_data := cookie_bytes[..]
+	cookie_value := cookie_data[2..]
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
 	body := build_test_server_hello(test_hrr_random, test_hrr_key_share_ext, cookie_ext)
 
@@ -241,9 +243,7 @@ fn test_parse_server_hello_rejects_missing_key_share() {
 fn test_parse_server_hello_rejects_empty_key_exchange() {
 	// group=0017, key_exchange_len=0000, no key_exchange bytes -- violates
 	// RFC 8446 §4.2.8's opaque key_exchange<1..2^16-1> minimum.
-	key_share := [u8(0x00), 0x17, 0x00, 0x00]!
-	ks_ext := encode_extension(ext_key_share, key_share[..]) or { panic(err) }
-	body := build_test_server_hello(test_zero_server_random, ks_ext, test_no_extensions)
+	body := build_test_server_hello(test_zero_server_random, test_empty_key_exchange_ext, test_no_extensions)
 	parse_server_hello(body) or {
 		assert err.msg().contains('must not be empty')
 		return
@@ -262,9 +262,11 @@ fn test_parse_extension_list_rejects_duplicate_extension() {
 	assert false, 'expected an error for a duplicate extension'
 }
 
+// The supported_versions extension declares five bytes but contains only one.
+const truncated_extension = [u8(0x00), 0x2b, 0x00, 0x05, 0x01]
+
 fn test_parse_extension_list_rejects_truncated_header() {
-	body := [u8(0x00), 0x2b, 0x00]!
-	parse_extension_list(body[..]) or {
+	parse_extension_list(truncated_extension[..3]) or {
 		assert err.msg().contains('truncated')
 		return
 	}
@@ -272,8 +274,7 @@ fn test_parse_extension_list_rejects_truncated_header() {
 }
 
 fn test_parse_extension_list_rejects_length_exceeding_buffer() {
-	body := [u8(0x00), 0x2b, 0x00, 0x05, 0x01]!
-	parse_extension_list(body[..]) or {
+	parse_extension_list(truncated_extension) or {
 		assert err.msg().contains('exceeding')
 		return
 	}
@@ -281,8 +282,7 @@ fn test_parse_extension_list_rejects_length_exceeding_buffer() {
 }
 
 fn test_parse_encrypted_extensions_empty() {
-	body := [u8(0x00), 0x00]!
-	extensions := parse_encrypted_extensions(body[..])!
+	extensions := parse_encrypted_extensions([]u8{len: 2})!
 	assert extensions.len == 0
 }
 
@@ -299,6 +299,19 @@ fn test_parse_encrypted_extensions_with_quic_transport_parameters() {
 	}
 	decoded := decode_transport_parameters(found.data)!
 	assert decoded.max_idle_timeout? == 30000
+}
+
+// Encode the outer vector and its single extension in one buffer.
+fn build_test_single_extension(typ u16, data []u8) []u8 {
+	if data.len > 0xffff - 4 {
+		panic('test extension exceeds the vector length limit')
+	}
+	mut body := []u8{len: 6, cap: 6 + data.len}
+	binary.big_endian_put_u16_at(mut body, u16(4 + data.len), 0)
+	binary.big_endian_put_u16_at(mut body, typ, 2)
+	binary.big_endian_put_u16_at(mut body, u16(data.len), 4)
+	body << data
+	return body
 }
 
 // A four-byte list containing one extension with no data.
@@ -323,9 +336,7 @@ fn test_parse_encrypted_extensions_rejects_early_data() {
 // per-message table, illegal in EncryptedExtensions regardless of what was
 // offered -- passed through unrejected.
 fn test_parse_encrypted_extensions_rejects_key_share() {
-	data := [u8(0), 0x17, 0, 0]!
-	ext := encode_extension(ext_key_share, data[..]) or { panic(err) }
-	body := build_test_u16_vector(ext)
+	body := build_test_u16_vector(test_empty_key_exchange_ext)
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('0x0033') // ext_key_share == 0x33
 
@@ -354,8 +365,7 @@ fn test_parse_encrypted_extensions_accepts_empty_server_name() {
 // passed through silently.
 fn test_parse_encrypted_extensions_rejects_nonempty_server_name() {
 	data := [u8(1), 2, 3]!
-	ext := encode_extension(ext_server_name, data[..]) or { panic(err) }
-	body := build_test_u16_vector(ext)
+	body := build_test_single_extension(ext_server_name, data[..])
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('server_name')
 		assert err.msg().contains('empty')
@@ -366,8 +376,7 @@ fn test_parse_encrypted_extensions_rejects_nonempty_server_name() {
 
 fn test_parse_encrypted_extensions_accepts_wellformed_supported_groups() {
 	data := [u8(0), 2, u8(named_group_secp256r1 >> 8), u8(named_group_secp256r1)]!
-	ext := encode_extension(ext_supported_groups, data[..]) or { panic(err) }
-	body := build_test_u16_vector(ext)
+	body := build_test_single_extension(ext_supported_groups, data[..])
 	extensions := parse_encrypted_extensions(body)!
 	found := find_extension(extensions, ext_supported_groups) or {
 		panic('expected supported_groups to be present')
@@ -385,8 +394,7 @@ fn test_parse_encrypted_extensions_accepts_wellformed_supported_groups() {
 // extension.
 fn test_parse_encrypted_extensions_rejects_malformed_supported_groups() {
 	data := [u8(0), 2, 0xAA]!
-	ext := encode_extension(ext_supported_groups, data[..]) or { panic(err) }
-	body := build_test_u16_vector(ext)
+	body := build_test_single_extension(ext_supported_groups, data[..])
 	parse_encrypted_extensions(body) or {
 		assert err.msg().contains('supported_groups')
 		assert err.msg().contains('does not match')
