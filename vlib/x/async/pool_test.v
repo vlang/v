@@ -74,7 +74,7 @@ fn test_pool_submit_with_context_waits_until_capacity_is_available() {
 	mut pool := new_pool(workers: 1, queue_size: 1)!
 	started := chan bool{cap: 2}
 	release := chan bool{cap: 2}
-	attempting := chan bool{cap: 1}
+	checking := chan bool{cap: 1}
 	accepted := chan bool{cap: 1}
 	ran := chan bool{cap: 1}
 	blocking_job := fn [started, release] (mut ctx context.Context) ! {
@@ -87,9 +87,9 @@ fn test_pool_submit_with_context_waits_until_capacity_is_available() {
 	wait_for_bool_signal(started, 'first blocking pool job did not start')
 	pool.try_submit(blocking_job)!
 
-	submit_thread := spawn fn [mut pool, attempting, accepted, ran] () {
-		attempting <- true
-		pool.submit_with_context(context.background(), fn [ran] (mut ctx context.Context) ! {
+	submit_thread := spawn fn [mut pool, checking, accepted, ran] () {
+		probe := PoolSubmitProbe{ parent: context.background(), checking: checking }
+		pool.submit_with_context(context.Context(probe), fn [ran] (mut ctx context.Context) ! {
 			_ = ctx
 			ran <- true
 		}) or {
@@ -98,14 +98,8 @@ fn test_pool_submit_with_context_waits_until_capacity_is_available() {
 		}
 		accepted <- true
 	}()
-	wait_for_bool_signal(attempting, 'bounded submit thread did not start')
-	select {
-		_ := <-accepted {
-			assert false, 'bounded submit returned while pool was full'
-		}
-		50 * time.millisecond {
-		}
-	}
+	wait_for_blocked_submitter(mut pool, checking)
+	assert accepted.len == 0, 'bounded submit returned while pool was full'
 
 	release <- true
 	wait_for_bool_signal(accepted, 'bounded submit did not accept after capacity opened')
@@ -163,7 +157,7 @@ fn test_pool_submit_with_context_parent_cancel_does_not_accept_job() {
 	mut pool := new_pool(workers: 1, queue_size: 1)!
 	started := chan bool{cap: 1}
 	release := chan bool{cap: 2}
-	attempting := chan bool{cap: 1}
+	checking := chan bool{cap: 1}
 	would_run := chan bool{cap: 1}
 	result := chan string{cap: 1}
 	parent_ctx, cancel := with_cancel()
@@ -177,9 +171,9 @@ fn test_pool_submit_with_context_parent_cancel_does_not_accept_job() {
 	wait_for_bool_signal(started, 'blocking pool job did not start')
 	pool.try_submit(blocking_job)!
 
-	submit_thread := spawn fn [mut pool, parent_ctx, attempting, would_run, result] () {
-		attempting <- true
-		pool.submit_with_context(parent_ctx, fn [would_run] (mut ctx context.Context) ! {
+	submit_thread := spawn fn [mut pool, checking, parent_ctx, would_run, result] () {
+		probe := PoolSubmitProbe{ parent: parent_ctx, checking: checking }
+		pool.submit_with_context(context.Context(probe), fn [would_run] (mut ctx context.Context) ! {
 			_ = ctx
 			would_run <- true
 		}) or {
@@ -188,14 +182,8 @@ fn test_pool_submit_with_context_parent_cancel_does_not_accept_job() {
 		}
 		result <- 'accepted'
 	}()
-	wait_for_bool_signal(attempting, 'bounded submit thread did not start')
-	select {
-		msg := <-result {
-			assert false, 'bounded submit returned before parent cancellation: ${msg}'
-		}
-		50 * time.millisecond {
-		}
-	}
+	wait_for_blocked_submitter(mut pool, checking)
+	assert result.len == 0, 'bounded submit returned while pool was full'
 
 	cancel()
 	select {
@@ -217,7 +205,7 @@ fn test_pool_close_wakes_waiting_submitter_without_accepting_job() {
 	mut pool := new_pool(workers: 1, queue_size: 1)!
 	started := chan bool{cap: 1}
 	release := chan bool{cap: 2}
-	attempting := chan bool{cap: 1}
+	checking := chan bool{cap: 1}
 	would_run := chan bool{cap: 1}
 	result := chan string{cap: 1}
 	closed := chan bool{cap: 1}
@@ -231,9 +219,9 @@ fn test_pool_close_wakes_waiting_submitter_without_accepting_job() {
 	wait_for_bool_signal(started, 'blocking pool job did not start')
 	pool.try_submit(blocking_job)!
 
-	submit_thread := spawn fn [mut pool, attempting, would_run, result] () {
-		attempting <- true
-		pool.submit_with_context(context.background(), fn [would_run] (mut ctx context.Context) ! {
+	submit_thread := spawn fn [mut pool, checking, would_run, result] () {
+		probe := PoolSubmitProbe{ parent: context.background(), checking: checking }
+		pool.submit_with_context(context.Context(probe), fn [would_run] (mut ctx context.Context) ! {
 			_ = ctx
 			would_run <- true
 		}) or {
@@ -242,14 +230,8 @@ fn test_pool_close_wakes_waiting_submitter_without_accepting_job() {
 		}
 		result <- 'accepted'
 	}()
-	wait_for_bool_signal(attempting, 'bounded submit thread did not start')
-	select {
-		msg := <-result {
-			assert false, 'bounded submit returned before close: ${msg}'
-		}
-		50 * time.millisecond {
-		}
-	}
+	wait_for_blocked_submitter(mut pool, checking)
+	assert result.len == 0, 'bounded submit returned while pool was full'
 
 	close_thread := spawn fn [mut pool, closed] () {
 		pool.close() or {
@@ -717,6 +699,45 @@ fn test_pool_bounded_submit_stress_waiting_submitters_rejected_on_close() {
 		t.wait()
 	}
 	close_thread.wait()
+}
+
+// Only the submitter accesses the probe. The first err check after done
+// runs under the pool lock, immediately before checking capacity.
+struct PoolSubmitProbe {
+mut:
+	parent         context.Context
+	checking       chan bool
+	done_requested bool
+}
+
+fn (p &PoolSubmitProbe) deadline() ?time.Time {
+	return p.parent.deadline()
+}
+
+fn (p &PoolSubmitProbe) value(key context.Key) ?context.Any {
+	return p.parent.value(key)
+}
+
+fn (mut p PoolSubmitProbe) done() chan int {
+	p.done_requested = true
+	return p.parent.done()
+}
+
+fn (mut p PoolSubmitProbe) err() IError {
+	err := p.parent.err()
+	if p.done_requested {
+		p.done_requested = false
+		p.checking <- true
+	}
+	return err
+}
+
+fn wait_for_blocked_submitter(mut pool Pool, checking chan bool) {
+	wait_for_bool_signal(checking, 'submitter did not check capacity')
+	pool.mutex.lock()
+	full := pool.accepted == pool.max_jobs
+	pool.mutex.unlock()
+	assert full
 }
 
 fn wait_for_bool_signal(signal chan bool, message string) {
