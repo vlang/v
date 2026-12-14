@@ -375,8 +375,10 @@ VILTRUM_GCM_TARGET static void viltrum_gcm_tag(const viltrum_gcm *g, const uint8
 VILTRUM_GCM_TARGET static void viltrum_gcm_seal(const viltrum_gcm *g, const uint8_t iv[12], const uint8_t *aad, size_t aad_len, const uint8_t *in, uint8_t *out, size_t n, uint8_t tag[16]) {
 	__m128i y = viltrum_ghash(g, _mm_setzero_si128(), aad, aad_len);
 	size_t done = viltrum_gcm_enc_ghash(g, iv, 2, in, out, n, &y);
-	viltrum_gcm_ctr_from(g, iv, 2 + (uint32_t)(done / 16), in + done, out + done, n - done);
-	y = viltrum_ghash(g, y, out + done, n - done);
+	if (done < n) {
+		viltrum_gcm_ctr_from(g, iv, 2 + (uint32_t)(done / 16), in + done, out + done, n - done);
+		y = viltrum_ghash(g, y, out + done, n - done);
+	}
 	viltrum_gcm_tag(g, iv, y, aad_len, n, tag);
 }
 
@@ -387,10 +389,14 @@ VILTRUM_GCM_TARGET static void viltrum_gcm_seal_record(const viltrum_gcm *g, con
 	size_t full = n & ~(size_t)15;
 	__m128i y = viltrum_ghash(g, _mm_setzero_si128(), aad, aad_len);
 	size_t done = viltrum_gcm_enc_ghash(g, iv, 2, in, out, full, &y);
-	viltrum_gcm_ctr_from(g, iv, 2 + (uint32_t)(done / 16), in + done, out + done, full - done);
+	if (done < full) {
+		viltrum_gcm_ctr_from(g, iv, 2 + (uint32_t)(done / 16), in + done, out + done, full - done);
+	}
 	uint8_t last[16];
 	size_t rest = n - full;
-	memcpy(last, in + full, rest);
+	if (rest > 0) {
+		memcpy(last, in + full, rest);
+	}
 	last[rest] = typ;
 	viltrum_gcm_ctr_from(g, iv, 2 + (uint32_t)(full / 16), last, out + full, rest + 1);
 	y = viltrum_ghash(g, y, out + done, n + 1 - done);

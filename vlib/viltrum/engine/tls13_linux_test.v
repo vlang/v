@@ -6,9 +6,9 @@ import net.mbedtls
 // secret and opens with the client one, b the other way round. Records move from a's
 // out buffer into b's read-ahead, which is what the socket would do.
 
-fn new_tls13(sha384 bool, n int) &Tls13 {
+fn (cache &GcmCache) new_tls13(sha384 bool, n int) &Tls13 {
 	return &Tls13{
-		cache:   &GcmCache{}
+		cache:   cache
 		inb:     []u8{cap: tls13_in_cap}
 		out:     []u8{cap: tls13_out_cap}
 		sha384:  sha384
@@ -16,11 +16,11 @@ fn new_tls13(sha384 bool, n int) &Tls13 {
 	}
 }
 
-fn pair(sha384 bool) (&Tls13, &Tls13) {
+fn (cache &GcmCache) pair(sha384 bool) (&Tls13, &Tls13) {
 	_ = mbedtls.SSLConnectConfig{}
 	n := if sha384 { 48 } else { 32 }
-	mut a := new_tls13(sha384, n)
-	mut b := new_tls13(sha384, n)
+	mut a := cache.new_tls13(sha384, n)
+	mut b := cache.new_tls13(sha384, n)
 	for i in 0 .. n {
 		a.tx_sec[i] = u8(i + 1)
 		a.rx_sec[i] = u8(0xa0 + i)
@@ -47,8 +47,10 @@ fn test_records_round_trip_both_suites() {
 	if !aesgcm_supported {
 		return
 	}
+	mut cache := &GcmCache{}
+	defer { cache.release() }
 	for sha384 in [false, true] {
-		mut a, mut b := pair(sha384)
+		mut a, mut b := cache.pair(sha384)
 		for msg in ['hello', '', 'x'.repeat(tls13_max_plain)] {
 			a.seal(msg.str, msg.len, ct_app)
 			pass(mut a, mut b)
@@ -68,11 +70,11 @@ fn test_gcm_pairs_are_lent() {
 	if !aesgcm_supported {
 		return
 	}
-	mut a, mut b := pair(false)
-	mut c := a.cache
-	b.cache = c
+	mut cache := &GcmCache{}
+	defer { cache.release() }
+	mut a, mut b := cache.pair(false)
 	mut hs := &Tls13{
-		cache: c
+		cache: cache
 	}
 	assert hs.pin()
 	pinned := hs.keys
@@ -83,14 +85,14 @@ fn test_gcm_pairs_are_lent() {
 	mut others := []&Tls13{}
 	for _ in 0 .. 2 * gcm_cache_max {
 		mut o := &Tls13{
-			cache: c
+			cache: cache
 		}
 		assert o.hold()
 		assert voidptr(o.keys) != voidptr(pinned)
 		others << o
 	}
 	assert a.keys.kid != a.kid && b.keys.kid != b.kid && hs.keys.kid == hs.kid
-	assert c.all.len == gcm_cache_max
+	assert cache.all.len == gcm_cache_max
 	a.seal(c'second', 6, ct_app)
 	pass(mut a, mut b)
 	assert b.open_next() == 1 && content(b) == 'second'
@@ -99,7 +101,7 @@ fn test_gcm_pairs_are_lent() {
 	a.drop()
 	assert a.kid == 0 && held.kid == 0
 	mut o := &Tls13{
-		cache: c
+		cache: cache
 	}
 	assert o.hold() && voidptr(o.keys) == voidptr(held)
 }
@@ -108,7 +110,9 @@ fn test_record_split_across_reads() {
 	if !aesgcm_supported {
 		return
 	}
-	mut a, mut b := pair(false)
+	mut cache := &GcmCache{}
+	defer { cache.release() }
+	mut a, mut b := cache.pair(false)
 	a.seal(c'split me', 8, ct_app)
 	rec := a.out.clone()
 	for i in 0 .. rec.len {
@@ -148,34 +152,36 @@ fn test_padding_alerts_and_bad_records() {
 	if !aesgcm_supported {
 		return
 	}
+	mut cache := &GcmCache{}
+	defer { cache.release() }
 	// padding: zeros after the real type
-	mut a, mut b := pair(false)
+	mut a, mut b := cache.pair(false)
 	seal_raw(mut a, ct_app, [u8(`h`), `i`, ct_app, 0, 0, 0, 0])
 	pass(mut a, mut b)
 	assert b.open_next() == 1 && content(b) == 'hi'
 	// all padding, no type: refused
-	a, b = pair(false)
+	a, b = cache.pair(false)
 	seal_raw(mut a, ct_app, [u8(0), 0, 0])
 	pass(mut a, mut b)
 	assert b.open_next() == -2
 	// close_notify ends the stream; another alert is fatal
-	a, b = pair(false)
+	a, b = cache.pair(false)
 	seal_raw(mut a, ct_app, [u8(1), 0, ct_alert])
 	pass(mut a, mut b)
 	assert b.open_next() == -3
-	a, b = pair(false)
+	a, b = cache.pair(false)
 	seal_raw(mut a, ct_app, [u8(2), 40, ct_alert])
 	pass(mut a, mut b)
 	assert b.open_next() == -2
 	// a flipped bit in the header (the AAD), the ciphertext or the tag fails; type
 	// 22 is refused before that, and a longer length waits for bytes that never come
-	a, b = pair(false)
+	a, b = cache.pair(false)
 	a.seal(c'tamper', 6, ct_app)
 	pass(mut a, mut b)
 	b.inb[3] ^= 1
 	assert b.open_next() == 0
 	for at in [0, 1, 2, 4, 6, 20] {
-		a, b = pair(false)
+		a, b = cache.pair(false)
 		a.seal(c'tamper', 6, ct_app)
 		pass(mut a, mut b)
 		b.inb[at] ^= 1
@@ -183,16 +189,16 @@ fn test_padding_alerts_and_bad_records() {
 	}
 	// unprotected types after the handshake, and records past the limit
 	for outer in [u8(20), 21, 22] {
-		a, b = pair(false)
+		a, b = cache.pair(false)
 		seal_raw(mut a, outer, [u8(`x`), ct_app])
 		pass(mut a, mut b)
 		assert b.open_next() == -2
 	}
-	a, b = pair(false)
+	a, b = cache.pair(false)
 	b.inb << [u8(23), 3, 3, u8((tls13_max_record + 1) >> 8), u8(tls13_max_record + 1)]
 	assert b.open_next() == -2
 	// a replayed record has the wrong sequence number
-	a, b = pair(false)
+	a, b = cache.pair(false)
 	a.seal(c'once', 4, ct_app)
 	rec := a.out.clone()
 	pass(mut a, mut b)
@@ -205,8 +211,10 @@ fn test_key_update_both_ways() {
 	if !aesgcm_supported {
 		return
 	}
+	mut cache := &GcmCache{}
+	defer { cache.release() }
 	// a asks b to update too: its KeyUpdate goes out under the old key, then a switches
-	mut a, mut b := pair(true)
+	mut a, mut b := cache.pair(true)
 	mut both := []u8{}
 	seal_raw(mut a, ct_app, [u8(24), 0, 0, 1, 1, ct_handshake])
 	assert a.update(false)
@@ -225,11 +233,11 @@ fn test_key_update_both_ways() {
 	pass(mut b, mut a)
 	assert a.open_next() == 1 && content(a) == 'new key'
 	// a malformed KeyUpdate is refused
-	a, b = pair(false)
+	a, b = cache.pair(false)
 	seal_raw(mut a, ct_app, [u8(24), 0, 0, 1, 2, ct_handshake])
 	pass(mut a, mut b)
 	assert b.open_next() == -2
-	a, b = pair(false)
+	a, b = cache.pair(false)
 	seal_raw(mut a, ct_app, [u8(4), 0, 0, 0, ct_handshake]) // NewSessionTicket from a client
 	pass(mut a, mut b)
 	assert b.open_next() == -2
@@ -250,9 +258,11 @@ fn test_key_update_limits() {
 	if !aesgcm_supported {
 		return
 	}
+	mut cache := &GcmCache{}
+	defer { cache.release() }
 	mut sv := [2]i32{}
 	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sv[0]) == 0
-	a, mut b := pair(false)
+	a, mut b := cache.pair(false)
 	mut t := TlsConn{}
 	t.r13 = *a
 	t.r13.tx_seq = tls13_rekey_at - 1
@@ -291,7 +301,7 @@ fn test_key_update_limits() {
 	small := i32(4096)
 	C.setsockopt(int(fds[0]), C.SOL_SOCKET, C.SO_SNDBUF, &small, sizeof(i32))
 	C.fcntl(int(fds[0]), C.F_SETFL, C.O_NONBLOCK)
-	a3, mut b3 := pair(false)
+	a3, mut b3 := cache.pair(false)
 	mut t3 := TlsConn{
 		fast: true
 	}
@@ -320,7 +330,7 @@ fn test_key_update_limits() {
 	C.close(int(fds[0]))
 	C.close(int(fds[1]))
 	// a peer that keeps asking
-	mut a2, mut b2 := pair(false)
+	mut a2, mut b2 := cache.pair(false)
 	for i in 0 .. tls13_max_key_updates {
 		seal_raw(mut a2, ct_app, [u8(24), 0, 0, 1, 0, ct_handshake])
 		pass(mut a2, mut b2)

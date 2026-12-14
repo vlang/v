@@ -250,7 +250,7 @@ if [ -n "$codename" ]; then
 fi
 
 optional_sources=("$apt_root/sources.list.d/azure-cli.list" "$apt_root/sources.list.d/azure-cli.sources")
-# The MSan opt-in applies to a list dedicated to the Noble Microsoft product feed.
+# The opt-in applies to a list dedicated to the Noble Microsoft product feed.
 microsoft_prod="$apt_root/sources.list.d/microsoft-prod.list"
 if [ "${1:-}" = --skip-microsoft-prod ] && [ -f "$microsoft_prod" ] &&
     awk -v prod_url='https?://packages[.]microsoft[.]com/ubuntu/24[.]04/prod/?' '
