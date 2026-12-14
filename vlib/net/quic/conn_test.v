@@ -3177,7 +3177,7 @@ fn stream_test_send_probe(mut c QuicConn, now u64) !(u64, u64, u64, u64) {
 	return original, probe_pn, first, backoff
 }
 
-fn test_stream_probe_backoff_after_ack_of_either_copy() {
+fn test_stream_probe_backoff_and_packet_number_exhaustion() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
@@ -3185,12 +3185,9 @@ fn test_stream_probe_backoff_after_ack_of_either_copy() {
 	due := check_original_stream_ack(mut c, now)!
 
 	// Acknowledge the outstanding probe and PING before testing a new stream.
-	later := due + 1000
-	cleared := retire_test_ack(mut c, 0, ack_test_largest_sent_pn(c), later)!
-	assert cleared.next_timeout == none
-	assert c.congestion_control.bytes_in_flight == 0
-	assert c.loss_detection.pto_count == 0
-	check_stream_probe_ack(mut c, later)!
+	later := stream_test_clear_probe(mut c, due)!
+	backoff := check_stream_probe_ack(mut c, later)!
+	check_failed_stream_probe(mut c, backoff + 1)!
 }
 
 // A late ACK of the original packet delivers the stream data, but the
@@ -3217,7 +3214,7 @@ fn check_original_stream_ack(mut c QuicConn, now u64) !u64 {
 
 // A prompt ACK of the probe supplies a short RTT sample that declares
 // the original packet lost. Its STREAM data has already been delivered.
-fn check_stream_probe_ack(mut c QuicConn, now u64) ! {
+fn check_stream_probe_ack(mut c QuicConn, now u64) !u64 {
 	original, probe_pn, first, backoff := stream_test_send_probe(mut c, now)!
 	assert original in c.loss_detection.application_data.sent_packets
 	acked := retire_test_ack(mut c, probe_pn, probe_pn, first + 1000)!
@@ -3233,6 +3230,23 @@ fn check_stream_probe_ack(mut c QuicConn, now u64) ! {
 	assert stale.next_timeout == none
 	assert c.loss_detection.timer_set_at == reset
 	assert c.state == .established
+	return backoff
+}
+
+// A PTO probe that cannot be built (RFC 9000 §12.3: packet numbers exhausted)
+// closes the connection, and nothing else is sent after that in the same call.
+fn check_failed_stream_probe(mut c QuicConn, now u64) ! {
+	id := c.open_stream(true)!
+	c.write_stream(id, 'data'.bytes(), false)!
+	sent := c.poll(none, now)!
+	assert event_test_frames(mut c, .application_data, sent)! == ['STREAM ${id} 0 data false']
+	c.write_stream(id, 'more'.bytes(), false)!
+	c.pn_spaces.application_data.next_send_pn = max_packet_number + 1
+	deadline := c.compute_next_timeout() or { panic('no timer armed') }
+	result := c.process_timeouts(deadline)!
+	assert c.state() == .closing, '${c.state()}'
+	assert result.outgoing.len == 0
+	assert id in c.pending_stream_write, 'a write was attempted after the close'
 }
 
 // STOP_SENDING replaces outstanding stream data with RESET_STREAM. The
@@ -3855,25 +3869,6 @@ fn test_queued_write_waits_for_both_windows() {
 		'STREAM ${id} 12 second write false',
 	]
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0
-}
-
-// A PTO probe that cannot be built (RFC 9000 §12.3: packet numbers exhausted)
-// closes the connection, and nothing else is sent after that in the same call.
-fn test_failed_probe_closes_and_sends_nothing_more() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	id := c.open_stream(true)!
-	c.write_stream(id, 'data'.bytes(), false)!
-	c.poll(none, now)!
-	c.write_stream(id, 'more'.bytes(), false)!
-	c.pn_spaces.application_data.next_send_pn = max_packet_number + 1
-	deadline := c.compute_next_timeout() or { panic('no timer armed') }
-	result := c.process_timeouts(deadline)!
-	assert c.state() == .closing, '${c.state()}'
-	assert result.outgoing.len == 0
-	assert id in c.pending_stream_write, 'a write was attempted after the close'
 }
 
 fn anti_deadlock_test_dial() !&QuicConn {
