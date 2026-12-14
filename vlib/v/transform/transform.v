@@ -7683,10 +7683,8 @@ fn (mut t Transformer) transform_late_used_fn_bodies(names []string, names_start
 		receiver := unsafe { name[..dot] }
 		method := unsafe { name[dot + 1..] }
 		iface_name_source_id := t.resolve_interface_type_name(flat.source_type_id(receiver))
-		iface_name_source_id_5 := iface_name_source_id
-
 		if iface_name_source_id != 0 {
-			interface_seed_names << t.interface_method_implementer_names(iface_name_source_id_5, method)
+			interface_seed_names << t.interface_method_implementer_names(iface_name_source_id, method)
 		}
 	}
 	for ni in names_start .. names_end {
@@ -8132,15 +8130,11 @@ fn (t &Transformer) const_field_type_name(field flat.Node) u32 {
 	if field.value_text().len > 0 {
 		if t.cur_module.len > 0 {
 			if typ_source_id := t.const_type_name('${t.cur_module}.${field.value_text()}') {
-				typ_source_id_14 := typ_source_id
-
-				return typ_source_id_14
+				return typ_source_id
 			}
 		}
 		if typ_source_id := t.const_type_name(field.value_text()) {
-			typ_source_id_15 := typ_source_id
-
-			return typ_source_id_15
+			return typ_source_id
 		}
 	}
 	return field.typ
@@ -8563,10 +8557,8 @@ fn (mut t Transformer) transform_string_interp_part(child_id flat.NodeId) flat.N
 		call_ret_source_id := t.array_call_type_name(expr_id, expr_node) or {
 			t.get_call_return_type(expr_id, expr_node)
 		}
-		call_ret_source_id_2 := call_ret_source_id
-
 		if call_ret_source_id != 0 && !t.generic_arg_is_unresolved(call_ret_source_id) {
-			typ = call_ret_source_id_2
+			typ = call_ret_source_id
 			// The return type can arrive unaliased (`[]Column` for a declared `Columns`).
 			// Keep the alias, so that a `str()` method declared on it formats the value.
 			alias_source_id := t.raw_alias_type_for_expr(expr_id)
@@ -8586,10 +8578,8 @@ fn (mut t Transformer) transform_string_interp_part(child_id flat.NodeId) flat.N
 	}
 	if typ == 0 && expr_node.kind == .ident {
 		raw_var_type_source_id := t.raw_var_type(expr_node.value_text())
-		raw_var_type_source_id_3 := raw_var_type_source_id
-
 		if t.is_optional_type_name(raw_var_type_source_id) {
-			typ = raw_var_type_source_id_3
+			typ = raw_var_type_source_id
 		}
 	}
 	if typ == 0 {
@@ -8597,10 +8587,8 @@ fn (mut t Transformer) transform_string_interp_part(child_id flat.NodeId) flat.N
 	}
 	if typ == 0 {
 		raw_type_source_id := t.raw_expr_type_without_smartcast(expr_id)
-		raw_type_source_id_5 := raw_type_source_id
-
 		if t.is_optional_type_name(raw_type_source_id) {
-			typ = raw_type_source_id_5
+			typ = raw_type_source_id
 		}
 	}
 	if typ == 0 {
@@ -8619,20 +8607,15 @@ fn (mut t Transformer) transform_string_interp_part(child_id flat.NodeId) flat.N
 		// The declared return type of a generic function names its type parameter
 		// until the call is specialized; the checker has the type of this part.
 		if checked_typ_source_id := t.concrete_checker_node_type(expr_id) {
-			checked_typ_source_id_2 := checked_typ_source_id
-
-			typ = checked_typ_source_id_2
+			typ = checked_typ_source_id
 		}
 	}
 	if ref_typ_source_id := t.string_interp_interface_smartcast_ref_type(expr_id) {
-		ref_typ_source_id_2 := ref_typ_source_id
-		ref_typ_source_id_3 := ref_typ_source_id_2
-
 		if !flat.source_type_shape(t.node_type(transformed)).has(.pointer) {
 			transformed = t.make_prefix(.amp, transformed)
-			t.set_node_typ(int(transformed), ref_typ_source_id_2)
+			t.set_node_typ(int(transformed), ref_typ_source_id)
 		}
-		typ = ref_typ_source_id_3
+		typ = ref_typ_source_id
 	}
 	is_shared_ident := expr_node.kind == .ident
 		&& (flat.source_type_shape(flat.source_type_syntax(t.raw_var_type(expr_node.value_text())).trimmed()).has(.shared_type)
@@ -9342,9 +9325,7 @@ fn (t &Transformer) fresh_runtime_closure_type(id flat.NodeId) ?u32 {
 	}
 	if node.kind == .selector && t.bound_method_value_allocates_runtime_closure(id) {
 		if fn_type_source_id := fn_value_type_name_from_type(t.tc.resolve_type(id)) {
-			fn_type_source_id_2 := fn_type_source_id
-
-			return t.normalize_type_alias(fn_type_source_id_2)
+			return t.normalize_type_alias(fn_type_source_id)
 		}
 		method_name := t.resolve_receiver_method_name(t.a.child(&node, 0), node.value_text())
 		params := t.tc.fn_param_types[method_name] or { []types.Type{} }
@@ -11144,13 +11125,10 @@ fn (t &Transformer) checker_method_value_type_name(id flat.NodeId) u32 {
 		return u32(0)
 	}
 	name_source_id := t.semantic_type_name(typ)
-	name_source_id_2 := name_source_id
-	name_source_id_3 := name_source_id_2
-
-	if !decl_type_is_usable(name_source_id_3) || t.generic_arg_is_unresolved(name_source_id) {
+	if !decl_type_is_usable(name_source_id) || t.generic_arg_is_unresolved(name_source_id) {
 		return u32(0)
 	}
-	return name_source_id_2
+	return name_source_id
 }
 
 // request_instance_method_value asks for the specialization of the generic method
@@ -13654,11 +13632,9 @@ fn (mut t Transformer) heap_fixed_array_view_params(fn_node flat.Node, param_typ
 			continue
 		}
 		typ_source_id := t.var_type(param.value_text())
-		typ_source_id_8 := typ_source_id
-
 		param_raw_typ_source_id := t.raw_var_type(param.value_text())
 
-		if !t.is_fixed_array_type(typ_source_id) && !t.heapable_value_type(typ_source_id_8) {
+		if !t.is_fixed_array_type(typ_source_id) && !t.heapable_value_type(typ_source_id) {
 			continue
 		}
 		// Entry statements bypass ordinary declaration lowering. Report this copy
@@ -13680,7 +13656,7 @@ fn (mut t Transformer) heap_fixed_array_view_params(fn_node flat.Node, param_typ
 		rhs := t.make_ident(abi_name)
 		t.set_node_typ(int(rhs), typ_source_id)
 		decl := t.make_decl_assign_typed(param.value_text(), rhs, typ_source_id)
-		entry_stmts << t.heap_escaping_source_decl(t.a.nodes[int(decl)], param.value_text(), typ_source_id_8, param_raw_typ_source_id)
+		entry_stmts << t.heap_escaping_source_decl(t.a.nodes[int(decl)], param.value_text(), typ_source_id, param_raw_typ_source_id)
 	}
 	return replacements, entry_stmts
 }
@@ -14306,11 +14282,10 @@ fn (t &Transformer) fn_body_receiver_type(fn_name string) u32 {
 		return u32(0)
 	}
 	typ_source_id_2 := t.normalize_type_in_module(flat.source_type_id(receiver), t.cur_module)
-	typ_source_id_10 := typ_source_id_2
-	if typ_source_id_2 == 0 || typ_source_id_10 == flat.source_type_id(fn_name) {
+	if typ_source_id_2 == 0 || typ_source_id_2 == flat.source_type_id(fn_name) {
 		return u32(0)
 	}
-	return typ_source_id_10
+	return typ_source_id_2
 }
 
 // fn_param_types_for_name supports fn param types for name handling for Transformer.
@@ -14344,30 +14319,22 @@ fn (t &Transformer) fn_body_return_type(fn_node flat.Node) u32 {
 		if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
 			qname := '${t.cur_module}.${fn_node.value_text()}'
 			if ret_source_id := t.fn_return_type_for_name(qname) {
-				ret_source_id_6 := ret_source_id
-
-				return ret_source_id_6
+				return ret_source_id
 			}
 			cqname := c_name(qname)
 			if cqname != qname {
 				if ret_source_id := t.fn_return_type_for_name(cqname) {
-					ret_source_id_7 := ret_source_id
-
-					return ret_source_id_7
+					return ret_source_id
 				}
 			}
 		}
 		if ret_source_id := t.fn_return_type_for_name(fn_node.value_text()) {
-			ret_source_id_8 := ret_source_id
-
-			return ret_source_id_8
+			return ret_source_id
 		}
 		cname := c_name(fn_node.value_text())
 		if cname != fn_node.value_text() {
 			if ret_source_id := t.fn_return_type_for_name(cname) {
-				ret_source_id_9 := ret_source_id
-
-				return ret_source_id_9
+				return ret_source_id
 			}
 		}
 	}
@@ -15049,12 +15016,10 @@ pub fn (mut t Transformer) transform_expr(id flat.NodeId) flat.NodeId {
 	if node.kind == .string_literal && node.children_count == 1
 		&& node.value_text() in ['__v3_comptime_zero', '__v3_comptime_new'] {
 		if target_source_id := t.comptime_type_expr_type(t.a.child(&node, 0)) {
-			target_source_id_2 := target_source_id
-
 			return if node.value_text() == '__v3_comptime_new' {
-				t.comptime_new_value(target_source_id_2)
+				t.comptime_new_value(target_source_id)
 			} else {
-				t.comptime_zero_value(target_source_id_2)
+				t.comptime_zero_value(target_source_id)
 			}
 		}
 	}
@@ -15250,9 +15215,7 @@ fn (mut t Transformer) transform_dump_expr(node flat.Node) flat.NodeId {
 	}
 	child_node := t.a.nodes[int(child_id)]
 	if closure_type_source_id := t.fresh_runtime_closure_type(child_id) {
-		closure_type_source_id_3 := closure_type_source_id
-
-		typ = closure_type_source_id_3
+		typ = closure_type_source_id
 		t.mark_fn_used_name(t.tc.closure_runtime_name('closure.closure_create_with_data'))
 		t.mark_fresh_runtime_closure_methods_used(child_id)
 	}
@@ -15265,10 +15228,8 @@ fn (mut t Transformer) transform_dump_expr(node flat.Node) flat.NodeId {
 	}
 	if call_node.kind == .call {
 		concrete_ret_source_id := t.concrete_generic_call_return_type(call_id, call_node)
-		concrete_ret_source_id_3 := concrete_ret_source_id
-
 		if concrete_ret_source_id != 0 && !t.stringify_type_has_generic_placeholder(concrete_ret_source_id) {
-			typ = concrete_ret_source_id_3
+			typ = concrete_ret_source_id
 		}
 	}
 	if typ == 0 || typ == flat.source_type_unknown {
@@ -15276,19 +15237,15 @@ fn (mut t Transformer) transform_dump_expr(node flat.Node) flat.NodeId {
 	}
 	if child_node.kind == .cast_expr {
 		cast_type_source_id := t.normalize_type_alias(child_node.source_value_id())
-		cast_type_source_id_2 := cast_type_source_id
-
 		if t.is_sum_type_name(cast_type_source_id) {
-			typ = cast_type_source_id_2
+			typ = cast_type_source_id
 		}
 	}
 	mut dump_mut_param := false
 	mut dump_shared_ident := false
 	raw_alias_type_source_id := t.raw_alias_type_for_expr(child_id)
-	raw_alias_type_source_id_2 := raw_alias_type_source_id
-
 	if raw_alias_type_source_id != 0 && !has_active_smartcast {
-		typ = raw_alias_type_source_id_2
+		typ = raw_alias_type_source_id
 	}
 	if child_node.kind == .ident {
 		raw := transform_trimmed_type_id(t.raw_var_type(child_node.value_text()))
@@ -15327,10 +15284,8 @@ fn (mut t Transformer) transform_dump_expr(node flat.Node) flat.NodeId {
 	}
 	if child_node.kind == .or_expr && child_node.children_count > 0 {
 		_, value_type_source_id_6 := t.or_expr_types(t.a.child(&child_node, 0), child_node.typ)
-		value_type_source_id_12 := value_type_source_id_6
-
 		if value_type_source_id_6 != 0 && value_type_source_id_6 != flat.source_type_unknown && !t.generic_arg_is_unresolved(value_type_source_id_6) {
-			typ = value_type_source_id_12
+			typ = value_type_source_id_6
 		}
 	}
 	// route a value `match`/`if` dumped operand (e.g. `dump(match x { ... })`)
@@ -15888,12 +15843,10 @@ fn (t &Transformer) pointer_optional_unwrap_lvalue_type(id flat.NodeId) ?u32 {
 		return none
 	}
 	value_type_source_id := t.optional_base_type(t.qualify_optional_type(flat.source_type_syntax(source_type).raw_base()))
-	value_type_source_id_5 := value_type_source_id
-
 	if value_type_source_id == 0 || value_type_source_id == flat.source_type_void {
 		return none
 	}
-	return value_type_source_id_5
+	return value_type_source_id
 }
 
 fn (mut t Transformer) transform_pointer_optional_unwrap_lvalue(id flat.NodeId) ?flat.NodeId {
@@ -15984,10 +15937,8 @@ pub fn (mut t Transformer) transform_lvalue(id flat.NodeId) flat.NodeId {
 				base_type = t.original_expr_type(base_id)
 			}
 			iface_name_source_id_2 := t.resolve_interface_type_name(base_type)
-			iface_name_source_id_6 := iface_name_source_id_2
-
 			if iface_name_source_id_2 != 0 && node.value_text() !in ['_typ', '_object'] {
-				if _ := t.interface_field_type_name(iface_name_source_id_6, node.value_text()) {
+				if _ := t.interface_field_type_name(iface_name_source_id_2, node.value_text()) {
 					// A selector used as the base of a larger lvalue still has to
 					// address the concrete implementation field. Leaving the cached
 					// interface copy here makes `box.field.member = value` update only
@@ -16695,15 +16646,13 @@ fn (mut t Transformer) heap_copy_escaping_interface_box_local(name string) ?stri
 	local_type_source_id := t.var_type(name)
 
 	iface_name_source_id := t.resolve_interface_type_name(local_type_source_id)
-	iface_name_source_id_7 := iface_name_source_id
-
 	if iface_name_source_id == 0 {
 		return none
 	}
 	impls := if t.is_builtin_ierror_interface_name(iface_name_source_id) {
 		t.tc.ierror_impl_names()
 	} else {
-		t.interface_impl_index_for_transform(iface_name_source_id_7).names.ids.clone()
+		t.interface_impl_index_for_transform(iface_name_source_id).names.ids.clone()
 	}
 	if impls.len == 0 {
 		return none
@@ -16754,9 +16703,7 @@ fn (mut t Transformer) fixed_array_value_to_dynamic(value_id flat.NodeId, target
 	mut const_storage := false
 	if !t.is_fixed_array_type(child_type) {
 		if const_storage_type_source_id := t.const_array_literal_storage_type_name_for_expr(value_id) {
-			const_storage_type_source_id_2 := const_storage_type_source_id
-
-			child_type = const_storage_type_source_id_2
+			child_type = const_storage_type_source_id
 			const_storage = true
 		}
 	}
@@ -17869,9 +17816,7 @@ fn (t &Transformer) discarded_closure_value_type(id flat.NodeId) ?u32 {
 		return none
 	}
 	if fn_type_source_id := t.fn_value_type_name(id) {
-		fn_type_source_id_3 := fn_type_source_id
-
-		return fn_type_source_id_3
+		return fn_type_source_id
 	}
 	node := t.a.nodes[int(id)]
 	mut candidates := [node.typ, t.node_type(id), t.resolve_expr_type(id), t.original_expr_type(id)]
@@ -18012,9 +17957,7 @@ fn (t &Transformer) runtime_closure_context_type(id flat.NodeId) ?u32 {
 	}
 	for i in 0 .. node.children_count {
 		if context_type_source_id := t.runtime_closure_context_type(t.a.child(&node, i)) {
-			context_type_source_id_2 := context_type_source_id
-
-			return context_type_source_id_2
+			return context_type_source_id
 		}
 	}
 	return none
@@ -18418,11 +18361,7 @@ fn (mut t Transformer) try_lower_optional_selector_lvalue_assign(node flat.Node)
 	guard_stmts := t.optional_selector_lvalue_guard_stmts(guard_body, guard_mode, guard_source)
 	result << t.make_if(not_ok, t.make_or_else_block(guard_mode, guard_stmts), t.make_empty())
 	lhs_type_source_id := t.lvalue_type(lhs_id)
-	lhs_type_source_id_4 := lhs_type_source_id
-
 	sum_target_source_id_2 := t.assignment_sum_target(lhs_type_source_id)
-	sum_target_source_id_4 := sum_target_source_id_2
-
 	mut rhs := if node.op == .assign && sum_target_source_id_2 != 0 {
 		t.wrap_sum_value(rhs_id, sum_target_source_id_2)
 	} else {
@@ -18430,9 +18369,9 @@ fn (mut t Transformer) try_lower_optional_selector_lvalue_assign(node flat.Node)
 	}
 	if node.op == .assign {
 		clone_type := (if sum_target_source_id_2 != 0 {
-			sum_target_source_id_4
+			sum_target_source_id_2
 		} else {
-			lhs_type_source_id_4
+			lhs_type_source_id
 		})
 		rhs = t.clone_borrowed_assignment_value(rhs_id, rhs, clone_type)
 	}
@@ -18518,11 +18457,9 @@ fn (mut t Transformer) lower_optional_selector_lvalue_from_or(id flat.NodeId, no
 		return none
 	}
 	expr_type_source_id, value_type_source_id_7 := t.or_expr_types(source_id, base.typ)
-	expr_type_source_id_6 := expr_type_source_id
-
 	value_type_source_id_10 := value_type_source_id_7
 	value_type_shape := flat.source_type_shape(value_type_source_id_10)
-	if !t.is_optional_type_name(expr_type_source_id_6) || value_type_source_id_10 == 0 || value_type_source_id_10 == flat.source_type_void {
+	if !t.is_optional_type_name(expr_type_source_id) || value_type_source_id_10 == 0 || value_type_source_id_10 == flat.source_type_void {
 		return none
 	}
 	source := t.transform_lvalue_without_smartcast(source_id)
@@ -18537,8 +18474,6 @@ fn (mut t Transformer) lower_optional_selector_lvalue_from_or(id flat.NodeId, no
 		t.a.children << child
 	}
 	lhs_type_source_id_3 := t.lvalue_type(id)
-	lhs_type_source_id_5 := lhs_type_source_id_3
-
 	lowered := t.a.add_node(flat.Node{
 		kind:           .selector
 		op:             if value_type_shape.has(.pointer) { flat.Op.arrow } else { node.op }
@@ -18548,7 +18483,7 @@ fn (mut t Transformer) lower_optional_selector_lvalue_from_or(id flat.NodeId, no
 		source_value:   node.source_value
 		value:          node.value
 		typ:            (if lhs_type_source_id_3 != 0 {
-			lhs_type_source_id_5
+			lhs_type_source_id_3
 		} else {
 			node.typ
 		})
@@ -18694,12 +18629,11 @@ fn (t &Transformer) compound_assign_operator_type_candidate(candidate_id u32, op
 	clean_source_id := t.trim_pointer_type(t.trimmed_type_id(candidate_id))
 	clean_comparison_type_id_4 := clean_source_id
 	clean_source_id_2 := clean_comparison_type_id_4
-	clean_source_id_6 := clean_source_id_2
 	if clean_source_id == 0 {
 		return none
 	}
-	if is_numeric_type_name(clean_source_id_6)
-		|| clean_source_id_6 in [flat.source_type_bool, flat.source_type_char, flat.source_type_string,
+	if is_numeric_type_name(clean_source_id_2)
+		|| clean_source_id_2 in [flat.source_type_bool, flat.source_type_char, flat.source_type_string,
 			flat.source_type_voidptr, flat.source_type_byteptr, flat.source_type_charptr] {
 		return none
 	}
@@ -18714,10 +18648,8 @@ fn (t &Transformer) compound_assign_operator_type_candidate(candidate_id u32, op
 			alias_target_source_id := t.tc.type_aliases.type_id(alias_name_id) or { continue }
 
 			target_source_id := t.trim_pointer_type(alias_target_source_id)
-			target_source_id_3 := target_source_id
-
 			if _ := t.struct_operator_fn_name(target_source_id, op_name) {
-				return target_source_id_3
+				return target_source_id
 			}
 		}
 	}
@@ -18792,8 +18724,6 @@ fn (mut t Transformer) try_lower_sum_shared_field_assign(node flat.Node) ?[]flat
 		base_type = t.original_expr_type(base_id)
 	}
 	field_type_source_id_4 := t.sum_shared_field_type_name(base_type, lhs.value_text()) or { return none }
-	field_type_source_id_6 := field_type_source_id_4
-
 	mut base := t.transform_lvalue(base_id)
 	mut sum_type_id := base_type
 	if !t.is_stable_expr_for_reuse(base) {
@@ -18826,7 +18756,7 @@ fn (mut t Transformer) try_lower_sum_shared_field_assign(node flat.Node) ?[]flat
 		rhs_type = t.node_type(rhs_id)
 	}
 	if rhs_type == 0 {
-		rhs_type = field_type_source_id_6
+		rhs_type = field_type_source_id_4
 	}
 	rhs = t.stable_transformed_expr_for_reuse(rhs, rhs_type, 'sum_assign')
 	mut resolved_sum := t.resolve_sum_name(t.trim_pointer_type(sum_type_id))
@@ -18835,9 +18765,7 @@ fn (mut t Transformer) try_lower_sum_shared_field_assign(node flat.Node) ?[]flat
 		sum_candidate = t.subst_type(sum_candidate, t.active_specialization_args.ids)
 	}
 	if resolved_source_id := t.resolve_sum_name_from_c_name(sum_candidate) {
-		resolved_source_id_8 := resolved_source_id
-
-		sum_candidate = resolved_source_id_8
+		sum_candidate = resolved_source_id
 	}
 	variants_source_ids := t.concrete_sum_variants_for_candidate(sum_candidate).clone()
 
@@ -18868,22 +18796,17 @@ fn (mut t Transformer) try_lower_interface_field_assign(node flat.Node) ?[]flat.
 		base_type = t.original_expr_type(base_id)
 	}
 	iface_name_source_id_3 := t.resolve_interface_type_name(base_type)
-	iface_name_source_id_8 := iface_name_source_id_3
-	iface_name_source_id_11 := iface_name_source_id_8
-
 	if iface_name_source_id_3 == 0 || isnil(t.tc) {
 		return none
 	}
-	field_type_source_id_5 := t.interface_field_type_name(iface_name_source_id_8, lhs.value_text()) or { return none }
-	field_type_source_id_7 := field_type_source_id_5
-
+	field_type_source_id_5 := t.interface_field_type_name(iface_name_source_id_3, lhs.value_text()) or { return none }
 	mut storage_type := t.raw_expr_type_without_smartcast(base_id)
 	if storage_type == 0 {
 		storage_type = t.original_expr_type(base_id)
 	}
 	mut storage_iface := t.resolve_interface_type_name(storage_type)
 	if storage_iface == 0 {
-		storage_iface = iface_name_source_id_11
+		storage_iface = iface_name_source_id_3
 		storage_type = base_type
 	}
 	has_cached_field := t.interface_has_direct_field(storage_iface, lhs.value_text())
@@ -18911,10 +18834,10 @@ fn (mut t Transformer) try_lower_interface_field_assign(node flat.Node) ?[]flat.
 		rhs_type = t.node_type(rhs_id)
 	}
 	if rhs_type == 0 {
-		rhs_type = field_type_source_id_7
+		rhs_type = field_type_source_id_5
 	}
 	rhs = t.stable_transformed_expr_for_reuse(rhs, rhs_type, 'iface_assign')
-	impl_index := t.interface_impl_index_for_transform(iface_name_source_id_8)
+	impl_index := t.interface_impl_index_for_transform(iface_name_source_id_3)
 	object_assign := t.build_interface_field_assign_chain(base_ptr, impl_index, lhs.value_text(), field_type_source_id_5, rhs, node.op, 0)
 	mut result := []flat.NodeId{}
 	t.drain_pending(mut result)
@@ -18942,9 +18865,7 @@ fn (t &Transformer) interface_field_type_name_inner(iface_name_id u32, field_nam
 	seen[iface_name_id] = true
 	for embed_source_id in t.tc.interface_embeds.type_ids(iface_name_comparison_type_id_7) or { []u32{} } {
 		if field_type_source_id := t.interface_field_type_name_inner(embed_source_id, field_name, mut seen) {
-			field_type_source_id_2 := field_type_source_id
-
-			return field_type_source_id_2
+			return field_type_source_id
 		}
 	}
 	for field in t.tc.interface_fields[iface_name_comparison_type_id_7] or { []types.StructField{} } {
@@ -19159,9 +19080,7 @@ fn (t &Transformer) struct_field_path_for_field(struct_type_id u32, field string
 
 fn (t &Transformer) struct_field_path_for_field_inner(struct_type_id u32, field string, c_owner_only bool, mut seen map[u32]bool) ?[]FieldInfo {
 	clean_source_id := t.trim_pointer_type(t.normalize_type_alias(struct_type_id))
-	clean_source_id_4 := clean_source_id
-
-	info := t.lookup_struct_info(clean_source_id_4) or { return none }
+	info := t.lookup_struct_info(clean_source_id) or { return none }
 	mut lookup_key := t.alias_target_type_preserving_main_lock(clean_source_id) or { clean_source_id }
 	if !flat.source_type_shape(lookup_key).has(.dotted) && info.module.len > 0 && info.module !in [
 		'main',
@@ -19224,25 +19143,23 @@ fn (mut t Transformer) build_sum_shared_field_assign_chain(base flat.NodeId, sum
 	})
 	cond := t.make_infix(.eq, tag, t.make_int_literal(t.sum_type_index(resolved_sum_id, variant_source_id_9)))
 	qv_source_id := t.resolve_variant(resolved_sum_id, variant_source_id_9)
-	qv_source_id_2 := qv_source_id
-
-	sum_field := sum_field_name(flat.source_type_name(qv_source_id_2))
-	variant_type := qv_source_id_2
+	sum_field := sum_field_name(flat.source_type_name(qv_source_id))
+	variant_type := qv_source_id
 	variant_base := t.make_selector_op(base, sum_field, variant_type, if sum_type_shape.has(.pointer) {
 		.arrow
 	} else {
 		.dot
 	})
-	t.mark_generated_variant_access(variant_base, qv_source_id_2)
+	t.mark_generated_variant_access(variant_base, qv_source_id)
 	mut then_stmt := t.make_empty()
-	if nested_field_type_source_id := t.sum_shared_field_type_name(qv_source_id_2, field) {
+	if nested_field_type_source_id := t.sum_shared_field_type_name(qv_source_id, field) {
 		nested_sum_source_id := t.resolve_sum_name(qv_source_id)
 		if nested_variants_source_ids := t.sum_types.type_ids(nested_sum_source_id) {
 			nested_base_type := variant_type
 			then_stmt = t.build_sum_shared_field_assign_chain(variant_base, nested_base_type, nested_sum_source_id, nested_variants_source_ids.clone(), field, nested_field_type_source_id, rhs, op, 0, skip_ownership_drops)
 		}
 	} else {
-		field_lhs := t.struct_field_selector_for_type(variant_base, qv_source_id_2, field, field_type_id, false) or {
+		field_lhs := t.struct_field_selector_for_type(variant_base, qv_source_id, field, field_type_id, false) or {
 			t.make_selector_op(variant_base, field, field_type_id, .dot)
 		}
 		then_stmt = if skip_ownership_drops && op == .assign {
@@ -19406,28 +19323,22 @@ fn (t &Transformer) optional_conversion_source_type(id flat.NodeId) u32 {
 		node := t.a.nodes[int(id)]
 		if node.kind == .ident {
 			local_type_source_id_4 := t.var_type(node.value_text())
-			local_type_source_id_2 := local_type_source_id_4
-
 			if local_type_source_id_4 != 0 && local_type_source_id_4 != flat.source_type_unknown {
-				return local_type_source_id_2
+				return local_type_source_id_4
 			}
 		}
 	}
 	mut source_type := t.node_type(id)
 	original_source_type_source_id := t.original_expr_type(id)
-	original_source_type_source_id_2 := original_source_type_source_id
-
 	if t.is_optional_type_name(source_type) && !t.is_optional_type_name(original_source_type_source_id)
 		&& original_source_type_source_id != 0 && original_source_type_source_id != flat.source_type_unknown {
-		return original_source_type_source_id_2
+		return original_source_type_source_id
 	}
 	if source_type == 0 || source_type == flat.source_type_unknown || t.generic_arg_is_unresolved(source_type) {
 		checker_source_type_source_id := t.raw_checker_node_type(id)
-		checker_source_type_source_id_2 := checker_source_type_source_id
-
 		if checker_source_type_source_id != 0 && checker_source_type_source_id != flat.source_type_unknown
 			&& !t.generic_arg_is_unresolved(checker_source_type_source_id) {
-			return checker_source_type_source_id_2
+			return checker_source_type_source_id
 		}
 		source_type = t.resolve_expr_type(id)
 	}
@@ -19897,13 +19808,12 @@ fn (mut t Transformer) transform_array_value_for_type(id flat.NodeId, target_typ
 
 fn (mut t Transformer) transform_field_init_for_struct_type(id flat.NodeId, target_type_id u32) ?flat.NodeId {
 	clean_target_source_id := t.normalize_type_alias(target_type_id)
-	clean_target_source_id_2 := clean_target_source_id
-	clean_target_shape := flat.source_type_shape(clean_target_source_id_2)
+	clean_target_shape := flat.source_type_shape(clean_target_source_id)
 	if clean_target_source_id == 0 || clean_target_shape.has(.pointer) || clean_target_shape.has(.array_type)
 		|| clean_target_shape.has(.map_type) || t.is_optional_type_name(clean_target_source_id) {
 		return none
 	}
-	if _ := t.lookup_struct_info(clean_target_source_id_2) {
+	if _ := t.lookup_struct_info(clean_target_source_id) {
 		start := t.a.children.len
 		t.a.children << id
 		struct_id := t.a.add_node(flat.Node{
@@ -20911,35 +20821,25 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 						typ = call_typ_source_id_2
 					} else {
 						raw_call_typ_source_id := t.get_call_return_type(rhs_id, rhs)
-						raw_call_typ_source_id_2 := raw_call_typ_source_id
-
 						if raw_call_typ_source_id != 0 {
-							typ = raw_call_typ_source_id_2
+							typ = raw_call_typ_source_id
 						}
 					}
 				}
 				generic_typ_source_id := t.concrete_generic_call_return_type(rhs_id, rhs)
-				generic_typ_source_id_2 := generic_typ_source_id
-
 				if generic_typ_source_id != 0 {
-					typ = generic_typ_source_id_2
+					typ = generic_typ_source_id
 				} else if inferred_source_id := t.building_v_math_generic_call_type(rhs) {
-					inferred_source_id_2 := inferred_source_id
-
-					typ = inferred_source_id_2
+					typ = inferred_source_id
 				}
 				if t.generic_arg_is_unresolved(typ) {
 					checker_typ_source_id := t.checker_node_type(rhs_id)
-					checker_typ_source_id_2 := checker_typ_source_id
-
-					if decl_type_is_usable(checker_typ_source_id_2) && !t.generic_arg_is_unresolved(checker_typ_source_id) {
-						typ = checker_typ_source_id_2
+					if decl_type_is_usable(checker_typ_source_id) && !t.generic_arg_is_unresolved(checker_typ_source_id) {
+						typ = checker_typ_source_id
 					}
 				}
 				if fn_value_type_source_id := t.checker_call_fn_value_return_type(rhs_id) {
-					fn_value_type_source_id_2 := fn_value_type_source_id
-
-					typ = fn_value_type_source_id_2
+					typ = fn_value_type_source_id
 					t.set_node_typ(int(t.a.child(&node, 0)), fn_value_type_source_id)
 				}
 			}
@@ -20947,10 +20847,8 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 				typ = flat.source_type_id('strings.Builder')
 			} else if rhs.kind == .if_expr {
 				if_typ_source_id := t.if_expr_result_type(rhs_id, rhs)
-				if_typ_source_id_2 := if_typ_source_id
-
 				if if_typ_source_id != 0 {
-					typ = if_typ_source_id_2
+					typ = if_typ_source_id
 				}
 			} else if rhs.kind == .match_stmt {
 				match_typ_source_id := t.match_expr_type(rhs)
@@ -20960,15 +20858,11 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 				}
 			} else if rhs.kind == .block {
 				if deref_type_source_id := t.decl_rhs_deref_type(rhs_id) {
-					deref_type_source_id_2 := deref_type_source_id
-
-					typ = deref_type_source_id_2
+					typ = deref_type_source_id
 				} else {
 					block_typ_source_id_2 := t.stmt_value_type(rhs_id)
-					block_typ_source_id_4 := block_typ_source_id_2
-
 					if block_typ_source_id_2 != 0 {
-						typ = block_typ_source_id_4
+						typ = block_typ_source_id_2
 					}
 				}
 			} else if rhs.kind == .or_expr && rhs.children_count > 0 {
@@ -21031,9 +20925,7 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 						t.stmt_value_type(or_body_id)
 					}
 					expr_type_source_id_2, value_type_source_id_8 := t.or_expr_types(or_source_id, fallback_type)
-					expr_type_source_id_7 := expr_type_source_id_2
-
-					if t.is_optional_type_name(expr_type_source_id_7) && value_type_source_id_8 != 0
+					if t.is_optional_type_name(expr_type_source_id_2) && value_type_source_id_8 != 0
 						&& value_type_source_id_8 != flat.source_type_void {
 						typ = value_type_source_id_8
 					}
@@ -21057,11 +20949,9 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 				}
 			}
 			if amp_vt_source_id := t.pointer_storage_amp_decl_type(rhs_id) {
-				amp_vt_source_id_2 := amp_vt_source_id
-
 				// Mut parameters, mutable captures, and heap-promoted value locals use
 				// pointer storage. Their source-level address is that pointer itself.
-				typ = amp_vt_source_id_2
+				typ = amp_vt_source_id
 			}
 			if typ != 0 {
 				mut raw_typ := u32(0)
@@ -21078,24 +20968,18 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 				}
 				if rhs.kind == .call {
 					generic_raw_typ_source_id := t.raw_generic_call_return_type(rhs_id, rhs)
-					generic_raw_typ_source_id_2 := generic_raw_typ_source_id
-
 					if generic_raw_typ_source_id != 0 {
-						raw_typ = generic_raw_typ_source_id_2
+						raw_typ = generic_raw_typ_source_id
 					}
 				}
 				if raw_typ == 0 || raw_typ == typ {
 					if call_raw_typ_source_id := t.raw_call_decl_return_type(rhs_id, rhs) {
-						call_raw_typ_source_id_2 := call_raw_typ_source_id
-
-						raw_typ = call_raw_typ_source_id_2
+						raw_typ = call_raw_typ_source_id
 					}
 				}
 				if raw_typ == 0 || raw_typ == typ {
 					if op_raw_typ_source_id := t.raw_infix_operator_decl_return_type(rhs) {
-						op_raw_typ_source_id_2 := op_raw_typ_source_id
-
-						raw_typ = op_raw_typ_source_id_2
+						raw_typ = op_raw_typ_source_id
 					}
 				}
 				// `mut items := []shared T{}`: the checker's type has no `shared` element
@@ -21261,14 +21145,12 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 		lhs := t.a.nodes[int(new_children[0])]
 		if lhs.kind == .ident && lhs.value_text().len > 0 {
 			rhs_typ_source_id := t.node_type(new_children[1])
-			rhs_typ_source_id_2 := rhs_typ_source_id
-
 			unusable_decl_refined := !decl_type_is_usable(node.typ) && (inferred_typ == 0
 				|| inferred_typ in [flat.source_type_id('array'), flat.source_type_id('map'),
 					flat.source_type_unknown]
 				|| t.generic_arg_is_unresolved(inferred_typ)
 				|| t.concrete_generic_type_refines(inferred_typ, rhs_typ_source_id))
-			if decl_type_is_usable(rhs_typ_source_id_2) && (unusable_decl_refined
+			if decl_type_is_usable(rhs_typ_source_id) && (unusable_decl_refined
 				|| t.decl_should_adopt_lowered_rhs_type(t.a.child(&node, 1), inferred_typ, rhs_typ_source_id)) {
 				// Lowering an explicitly typed map can replace a packed enum key/value
 				// with its integer storage type. Update the runtime type without losing
@@ -21289,7 +21171,7 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 				t.set_node_typ(int(lhs_original_id), rhs_typ_source_id)
 				t.set_node_typ(int(rhs_original_id), rhs_typ_source_id)
 				t.set_node_typ(int(id), rhs_typ_source_id)
-				inferred_typ = rhs_typ_source_id_2
+				inferred_typ = rhs_typ_source_id
 			}
 		}
 	}
@@ -21297,9 +21179,7 @@ fn (mut t Transformer) transform_decl_assign_stmt(id flat.NodeId, node flat.Node
 		lhs := t.a.nodes[int(new_children[0])]
 		if lhs.kind == .ident && lhs.value_text().len > 0 {
 			if concrete_source_id := t.interface_box_concrete_type(new_children[1]) {
-				concrete_source_id_2 := concrete_source_id
-
-				t.interface_var_concrete_types.set_id(lhs.value_text(), concrete_source_id_2)
+				t.interface_var_concrete_types.set_id(lhs.value_text(), concrete_source_id)
 			}
 			if info := t.bound_method_array_expr_info(new_children[1]) {
 				t.bound_method_arrays[t.bound_method_array_key(lhs.value_text())] = info
@@ -21368,11 +21248,8 @@ fn (t &Transformer) building_v_math_generic_call_type(node flat.Node) ?u32 {
 		return none
 	}
 	typ_source_id := t.node_type(t.a.child(&node, 1))
-	typ_source_id_11 := typ_source_id
-	typ_source_id_13 := typ_source_id_11
-
-	if decl_type_is_usable(typ_source_id_13) && !t.generic_arg_is_unresolved(typ_source_id) {
-		return typ_source_id_11
+	if decl_type_is_usable(typ_source_id) && !t.generic_arg_is_unresolved(typ_source_id) {
+		return typ_source_id
 	}
 	return none
 }
@@ -22143,10 +22020,8 @@ fn (t &Transformer) multi_return_types_for_expr(id flat.NodeId, expected_count i
 	mut typ_name := node.typ
 	if node.kind == .call {
 		ret_source_id_3 := t.get_call_return_type(id, node)
-		ret_source_id_10 := ret_source_id_3
-
 		if ret_source_id_3 != 0 {
-			typ_name = ret_source_id_10
+			typ_name = ret_source_id_3
 		}
 	} else if typ_name == 0 {
 		typ_name = t.resolve_expr_type(id)
@@ -23105,10 +22980,8 @@ fn (mut t Transformer) transform_expr_stmt(id flat.NodeId, node flat.Node) []fla
 		if child.children_count > 0 {
 			expr_id := t.a.child(&child, 0)
 			expr_type_source_id_3, _ := t.or_expr_types(expr_id, child.typ)
-			expr_type_source_id_8 := expr_type_source_id_3
-
 			expr_node := t.a.nodes[int(expr_id)]
-			if !t.is_optional_type_name(expr_type_source_id_8) || expr_node.kind == .infix {
+			if !t.is_optional_type_name(expr_type_source_id_3) || expr_node.kind == .infix {
 				if lowered := t.transform_nested_optional_or_expr(expr_id, child) {
 					return t.with_pending_before(t.make_expr_stmt(lowered))
 				}
@@ -23212,10 +23085,8 @@ fn (t &Transformer) shared_array_append_autolock_target(id flat.NodeId) ?flat.No
 		return none
 	}
 	raw_type_source_id_3 := t.raw_var_type(lhs.value_text())
-	raw_type_source_id_6 := raw_type_source_id_3
-
 	typ := (if raw_type_source_id_3 != 0 {
-		raw_type_source_id_6
+		raw_type_source_id_3
 	} else {
 		t.var_type(lhs.value_text())
 	})
@@ -24335,10 +24206,8 @@ fn (mut t Transformer) transform_lock_node(id flat.NodeId, node flat.Node) flat.
 		lock_target_type
 	} else {
 		body_typ_source_id := t.node_type(new_body)
-		body_typ_source_id_2 := body_typ_source_id
-
 		if body_typ_source_id != 0 {
-			body_typ_source_id_2
+			body_typ_source_id
 		} else {
 			t.stmt_value_type(new_body)
 		}
@@ -26099,9 +25968,7 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 	}
 	if resolved_typ == 0 {
 		if array_typ_source_id := t.array_call_type_name(call_id, call_node) {
-			array_typ_source_id_2 := array_typ_source_id
-
-			resolved_typ = array_typ_source_id_2
+			resolved_typ = array_typ_source_id
 		}
 	}
 	if resolved_typ == 0 {
@@ -26109,9 +25976,7 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 	}
 	if resolved_typ == 0 {
 		if ret_source_id := t.checker_resolved_non_builtin_return_type(call_id, call_node) {
-			ret_source_id_5 := ret_source_id
-
-			resolved_typ = ret_source_id_5
+			resolved_typ = ret_source_id
 		} else {
 			resolved_typ = t.get_call_return_type(call_id, call_node)
 		}
@@ -26127,9 +25992,7 @@ fn (mut t Transformer) transform_call_expr_inner(id flat.NodeId, node flat.Node)
 		}
 	}
 	if fn_value_type_source_id := t.checker_call_fn_value_return_type(call_id) {
-		fn_value_type_source_id_3 := fn_value_type_source_id
-
-		resolved_typ = fn_value_type_source_id_3
+		resolved_typ = fn_value_type_source_id
 	}
 	if resolved_typ != 0 {
 		t.set_node_typ(int(call_id), resolved_typ)
@@ -26411,7 +26274,6 @@ fn (mut t Transformer) transform_struct_init(id flat.NodeId, node flat.Node) fla
 				return id
 			}
 			payload_type_source_id := t.optional_base_type(optional_target_source_id)
-			payload_type_source_id_5 := payload_type_source_id
 			if t.is_fixed_array_type(payload_type_source_id) {
 				if node.children_count == 0 {
 					return t.make_optional_none(optional_target_source_id)
@@ -26423,7 +26285,7 @@ fn (mut t Transformer) transform_struct_init(id flat.NodeId, node flat.Node) fla
 					return t.make_optional_some(payload, optional_target_source_id)
 				}
 			}
-			_ := t.lookup_struct_info(payload_type_source_id_5) or {
+			_ := t.lookup_struct_info(payload_type_source_id) or {
 				return t.transform_struct_fields(id, node)
 			}
 			if node.children_count == 0 {
@@ -26477,13 +26339,11 @@ fn (mut t Transformer) transform_struct_init(id flat.NodeId, node flat.Node) fla
 			return t.transform_struct_fields(id, concrete)
 		}
 		if inferred_type_source_id := t.infer_bare_generic_struct_init_type(node) {
-			inferred_type_source_id_2 := inferred_type_source_id
-
-			t.record_refined_node_type(int(id), inferred_type_source_id_2)
-			t.set_node_typ(int(id), inferred_type_source_id_2)
+			t.record_refined_node_type(int(id), inferred_type_source_id)
+			t.set_node_typ(int(id), inferred_type_source_id)
 			mut concrete := node
-			concrete.set_source_value_id(inferred_type_source_id_2)
-			concrete.typ = inferred_type_source_id_2
+			concrete.set_source_value_id(inferred_type_source_id)
+			concrete.typ = inferred_type_source_id
 			return t.transform_struct_fields(id, concrete)
 		}
 	}
@@ -26680,11 +26540,9 @@ fn (mut t Transformer) transform_index_storage(id flat.NodeId, node flat.Node) f
 	// `typ = node.value when empty` fixup the rebuild would) instead of copying the node.
 	mut index_typ := node.typ
 	elem_type_source_id_2 := t.index_expr_type(id, node)
-	elem_type_source_id_3 := elem_type_source_id_2
-
 	if elem_type_source_id_2 == flat.source_type_u8 || (node.value_text() == 'range' && elem_type_source_id_2 != 0)
 		|| (index_typ == 0 && elem_type_source_id_2 != 0) {
-		index_typ = elem_type_source_id_3
+		index_typ = elem_type_source_id_2
 	} else if index_typ == 0 && node.value_text().len > 0 {
 		index_typ = node.source_value_id()
 	}
@@ -27070,14 +26928,11 @@ fn (t &Transformer) has_generic_value_branch(id flat.NodeId) bool {
 // `id`, unless that type is unknown or still names a generic parameter.
 fn (t &Transformer) concrete_checker_node_type(id flat.NodeId) ?u32 {
 	typ_source_id := t.raw_checker_node_type(id)
-	typ_source_id_9 := typ_source_id
-	typ_source_id_12 := typ_source_id_9
-
 	if typ_source_id == 0 || typ_source_id == flat.source_type_unknown || t.generic_arg_is_unresolved(typ_source_id)
-		|| t.stringify_type_has_generic_placeholder(typ_source_id_9) {
+		|| t.stringify_type_has_generic_placeholder(typ_source_id) {
 		return none
 	}
-	return typ_source_id_12
+	return typ_source_id
 }
 
 fn (t &Transformer) struct_info_matches_generic_base(base_id u32, info StructInfo) bool {
@@ -27332,11 +27187,9 @@ fn (t &Transformer) selector_base_is_explicit_as_expr(id flat.NodeId) bool {
 
 fn (t &Transformer) transformed_selector_type(node flat.Node) u32 {
 	resolved_source_id := t.resolve_selector_type(node)
-	resolved_source_id_2 := resolved_source_id
-	resolved_source_id_9 := resolved_source_id_2
-	resolved_shape := flat.source_type_shape(resolved_source_id_9)
+	resolved_shape := flat.source_type_shape(resolved_source_id)
 	if resolved_shape.has(.pointer) && !flat.source_type_shape(node.typ).has(.pointer) {
-		return resolved_source_id_2
+		return resolved_source_id
 	}
 	if resolved_source_id != 0 && node.children_count > 0 {
 		base_type_source_id := t.trim_pointer_type(t.resolve_expr_type(t.a.child(&node, 0)))
@@ -27346,10 +27199,10 @@ fn (t &Transformer) transformed_selector_type(node flat.Node) u32 {
 			// canonical type over the selector's source spelling: an imported
 			// `other.Holder.typ_text() Type` must not bind `Type` to a colliding type in
 			// the caller's module while the selector is lowered.
-			return resolved_source_id_2
+			return resolved_source_id
 		}
 	}
-	return if node.typ != 0 { node.typ } else { resolved_source_id_9 }
+	return if node.typ != 0 { node.typ } else { resolved_source_id }
 }
 
 fn (mut t Transformer) comptime_type_expr_type(id flat.NodeId) ?u32 {
@@ -27371,10 +27224,8 @@ fn (mut t Transformer) comptime_type_expr_type(id flat.NodeId) ?u32 {
 	}
 	if node.kind == .ident {
 		typ_source_id := t.raw_var_type(node.value_text())
-		typ_source_id_20 := typ_source_id
-
 		if typ_source_id != 0 && !t.generic_arg_is_unresolved(typ_source_id) {
-			return typ_source_id_20
+			return typ_source_id
 		}
 		if node.value_text().len > 0 {
 			return t.normalize_type_in_module(node.source_value_id(), t.cur_module)
@@ -27535,9 +27386,7 @@ fn (mut t Transformer) transform_selector_expr(id flat.NodeId, node flat.Node) f
 			if variants_source_ids := t.sum_types.type_ids(resolved) {
 				mut ids := []flat.NodeId{cap: variants_source_ids.len}
 				for variant_source_id in variants_source_ids {
-					variant_source_id_10 := variant_source_id
-
-					ids << t.make_int_literal(t.type_index(variant_source_id_10, t.cur_module))
+					ids << t.make_int_literal(t.type_index(variant_source_id, t.cur_module))
 				}
 				return t.make_array_literal_typed(ids, flat.source_type_id('[]int'))
 			}
@@ -27643,14 +27492,11 @@ fn (mut t Transformer) transform_selector_expr(id flat.NodeId, node flat.Node) f
 	base_type0_source_id := t.node_type(base_id)
 	base_type0_shape := flat.source_type_shape(base_type0_source_id)
 	iface_name_source_id_4 := t.resolve_interface_type_name(base_type0_source_id)
-	iface_name_source_id_9 := iface_name_source_id_4
 	if iface_name_source_id_4 != 0 && node.value_text() !in ['_typ', '_object'] {
-		if field_type_source_id := t.interface_field_type_name(iface_name_source_id_9, node.value_text()) {
-			field_type_source_id_3 := field_type_source_id
-
+		if field_type_source_id := t.interface_field_type_name(iface_name_source_id_4, node.value_text()) {
 			transformed_base := t.transform_selector_base_expr(base_id)
 			base := t.stable_transformed_expr_for_reuse(transformed_base, base_type0_source_id, 'iface_field')
-			return t.lower_interface_field_selector(base, base_type0_source_id, iface_name_source_id_9, node.value_text(), field_type_source_id_3)
+			return t.lower_interface_field_selector(base, base_type0_source_id, iface_name_source_id_4, node.value_text(), field_type_source_id)
 		}
 	}
 	base_clean := t.trim_pointer_type(base_type0_source_id)
@@ -27913,10 +27759,8 @@ fn (mut t Transformer) make_plain_selector_expr(id flat.NodeId, node flat.Node) 
 		t.a.children << nc
 	}
 	raw_sel_typ_source_id := t.raw_selector_type_without_smartcast(id)
-	raw_sel_typ_source_id_2 := raw_sel_typ_source_id
-
 	sel_typ := (if raw_sel_typ_source_id != 0 {
-		raw_sel_typ_source_id_2
+		raw_sel_typ_source_id
 	} else {
 		t.transformed_selector_type(node)
 	})
@@ -28098,9 +27942,7 @@ fn (mut t Transformer) lower_sum_shared_field_selector(base flat.NodeId, sum_typ
 		sum_candidate = t.subst_type(sum_candidate, t.active_specialization_args.ids)
 	}
 	if resolved_source_id := t.resolve_sum_name_from_c_name(sum_candidate) {
-		resolved_source_id_7 := resolved_source_id
-
-		sum_candidate = resolved_source_id_7
+		sum_candidate = resolved_source_id
 	}
 	variants_source_ids := t.concrete_sum_variants_for_candidate(sum_candidate).clone()
 
@@ -28186,16 +28028,14 @@ fn (mut t Transformer) transform_or_expr(id flat.NodeId, node flat.Node) flat.No
 		t.stmt_value_type(t.a.child(&node, 1))
 	})
 	expr_type_source_id_4, value_type_source_id_9 := t.or_expr_types(expr_id, fallback_type)
-	expr_type_source_id_9 := expr_type_source_id_4
-	value_type_source_id_11 := value_type_source_id_9
-	if flat.source_type_query(expr_type_source_id_9).has(.unknown_fragment)
-		|| flat.source_type_query(value_type_source_id_11).has(.unknown_fragment)
-		|| t.type_text_has_generic_placeholder(expr_type_source_id_9, t.cur_module)
-		|| t.type_text_has_generic_placeholder(value_type_source_id_11, t.cur_module) {
+	if flat.source_type_query(expr_type_source_id_4).has(.unknown_fragment)
+		|| flat.source_type_query(value_type_source_id_9).has(.unknown_fragment)
+		|| t.type_text_has_generic_placeholder(expr_type_source_id_4, t.cur_module)
+		|| t.type_text_has_generic_placeholder(value_type_source_id_9, t.cur_module) {
 		return id
 	}
 	expr_node := t.a.nodes[int(expr_id)]
-	if !t.is_optional_type_name(expr_type_source_id_9) || expr_node.kind == .infix {
+	if !t.is_optional_type_name(expr_type_source_id_4) || expr_node.kind == .infix {
 		if lowered := t.transform_nested_optional_or_expr(expr_id, node) {
 			return lowered
 		}
@@ -28209,7 +28049,7 @@ fn (mut t Transformer) transform_or_expr(id flat.NodeId, node flat.Node) flat.No
 	if t.is_string_slice_or_expr(node) {
 		return t.transform_string_slice_or_expr(id, node)
 	}
-	if !t.is_optional_type_name(expr_type_source_id_9) {
+	if !t.is_optional_type_name(expr_type_source_id_4) {
 		return t.preserve_or_expr_for_codegen(id, node)
 	}
 	return t.lower_or_expr_to_temp(id, node)
@@ -28298,8 +28138,6 @@ fn (mut t Transformer) match_with_trailing_or_subject(node flat.Node) ?flat.Node
 	body_type_source_id := t.stmt_value_type(body_id)
 
 	expr_type_source_id_5, _ := t.or_expr_types(match_expr_id, body_type_source_id)
-	expr_type_source_id_10 := expr_type_source_id_5
-
 	match_or_start := t.a.children.len
 	t.a.children << match_expr_id
 	t.a.children << body_id
@@ -28311,7 +28149,7 @@ fn (mut t Transformer) match_with_trailing_or_subject(node flat.Node) ?flat.Node
 		pos:            node.pos
 		source_value:   node.source_value
 		value:          node.value
-		typ:            expr_type_source_id_10
+		typ:            expr_type_source_id_5
 	})
 	mut children := []flat.NodeId{cap: int(match_node.children_count)}
 	children << match_or_id
@@ -28514,10 +28352,8 @@ fn (mut t Transformer) transform_prefix_expr(id flat.NodeId, node flat.Node) fla
 		// Pointer-backed values already name their storage address. Preserve that
 		// pointer instead of taking the address of the pointer slot and forming `&&T`.
 		if vt_source_id := t.pointer_storage_amp_decl_type(id) {
-			vt_source_id_2 := vt_source_id
-
 			new_id := t.transform_expr_preserving_pointer_value(child_id)
-			t.set_node_typ(int(new_id), vt_source_id_2)
+			t.set_node_typ(int(new_id), vt_source_id)
 			return new_id
 		}
 		if child.kind == .struct_init {
@@ -28640,11 +28476,9 @@ fn (mut t Transformer) transform_prefix_expr(id flat.NodeId, node flat.Node) fla
 					prefix_type = t.node_type(id)
 				}
 				target_iface_source_id := t.resolve_interface_type_name(prefix_type)
-				target_iface_source_id_3 := target_iface_source_id
-
 				if target_iface_source_id != 0
 					&& t.interface_cast_matches_target(child.source_value_id(), target_iface_source_id) {
-					iface = target_iface_source_id_3
+					iface = target_iface_source_id
 				}
 			}
 			if iface != 0 && !t.is_builtin_ierror_interface_name(iface) {
@@ -29249,13 +29083,11 @@ fn (mut t Transformer) transform_postfix_expr(id flat.NodeId, node flat.Node) fl
 	if node.op == .not && child.kind == .array_literal {
 		mut node_type := t.node_type(id)
 		checker_type_source_id := t.checker_node_type(id)
-		checker_type_source_id_2 := checker_type_source_id
-
 		if t.is_fixed_array_type(checker_type_source_id) {
-			node_type = checker_type_source_id_2
+			node_type = checker_type_source_id
 		}
 		if node_type == 0 || node_type == flat.source_type_void || node_type == flat.source_type_unknown {
-			node_type = checker_type_source_id_2
+			node_type = checker_type_source_id
 		}
 		if !t.is_fixed_array_type(node_type) {
 			mut elem_type := t.checker_node_type(child_id)
@@ -30071,9 +29903,8 @@ fn (mut t Transformer) transform_typeof_expr_mode(id flat.NodeId, node flat.Node
 			}
 			if flat.source_type_shape(typ).has(.typeof_expr) {
 				resolved_local_source_id := t.var_type(expr.value_text())
-				resolved_local_source_id_3 := resolved_local_source_id
-				if resolved_local_source_id != 0 && !flat.source_type_shape(resolved_local_source_id_3).has(.typeof_expr) {
-					typ = resolved_local_source_id_3
+				if resolved_local_source_id != 0 && !flat.source_type_shape(resolved_local_source_id).has(.typeof_expr) {
+					typ = resolved_local_source_id
 				}
 			}
 			if t.mut_param_values[expr.value_text()] {
@@ -30083,9 +29914,7 @@ fn (mut t Transformer) transform_typeof_expr_mode(id flat.NodeId, node flat.Node
 	}
 	if typ == u32(0) && expr.kind == .selector {
 		if raw_field_type_source_id := t.raw_selector_field_type(expr_id) {
-			raw_field_type_source_id_2 := raw_field_type_source_id
-
-			typ = raw_field_type_source_id_2
+			typ = raw_field_type_source_id
 			// Generic fields retain their source declaration (`T`) as the raw type.
 			// For an applied receiver, substitute its concrete arguments before
 			// folding `typeof(receiver.field).name` to a string literal.
@@ -30110,11 +29939,8 @@ fn (mut t Transformer) transform_typeof_expr_mode(id flat.NodeId, node flat.Node
 			// Preserve the checked alias spelling for `typeof`, while replacing an open
 			// generic declaration return type with the inferred call result.
 			checked_source_id := t.tc.type_name(t.tc.expr_type(expr_id) or { t.tc.resolve_type(expr_id) })
-			checked_source_id_2 := checked_source_id
-			checked_source_id_3 := checked_source_id_2
-
-			if decl_type_is_usable(checked_source_id_2) && !t.generic_arg_is_unresolved(checked_source_id) {
-				typ = checked_source_id_3
+			if decl_type_is_usable(checked_source_id) && !t.generic_arg_is_unresolved(checked_source_id) {
+				typ = checked_source_id
 			}
 		}
 	}
@@ -30998,9 +30824,7 @@ fn (t &Transformer) expr_is_variant_access(id flat.NodeId, variant_id u32) bool 
 // variant_type_from_sum_field_name converts variant type from sum field name data for transform.
 fn (t &Transformer) variant_type_from_sum_field_name(name string) ?u32 {
 	if variant_source_id := t.sum_variant_fields.type_id(name) {
-		variant_source_id_8 := variant_source_id
-
-		return variant_source_id_8
+		return variant_source_id
 	}
 	return none
 }
@@ -31820,9 +31644,7 @@ fn (t &Transformer) infer_decl_type(node &flat.Node) u32 {
 			callee := t.a.child_node(rhs, 0)
 			if callee.kind == .ident && (t.var_type(callee.value_text())) == 0 {
 				if ret_source_id := t.local_fn_decl_return_type(callee.value_text()) {
-					ret_source_id_4 := ret_source_id
-
-					if decl_type_is_usable(ret_source_id_4) && !t.generic_arg_is_unresolved(ret_source_id) {
+					if decl_type_is_usable(ret_source_id) && !t.generic_arg_is_unresolved(ret_source_id) {
 						return t.call_return_type_name(ret_source_id, *rhs)
 					}
 				}
@@ -31836,9 +31658,7 @@ fn (t &Transformer) infer_decl_type(node &flat.Node) u32 {
 		}
 		if rhs.kind == .cast_expr && rhs.value_text().len > 0 {
 			target_source_id := t.normalize_type_alias(t.checker_type_for_spelling(rhs_id, rhs.source_value_id()))
-			target_source_id_5 := target_source_id
-
-			if decl_type_is_usable(target_source_id_5) {
+			if decl_type_is_usable(target_source_id) {
 				return target_source_id
 			}
 		}
@@ -31849,9 +31669,7 @@ fn (t &Transformer) infer_decl_type(node &flat.Node) u32 {
 		// before the transformer has installed the new local binding (`copy := ...`).
 		if lhs_semantic_type := t.tc.expr_type_reference(t.a.child(node, 0)) {
 			lhs_type_source_id := t.tc.type_name(lhs_semantic_type)
-			lhs_type_source_id_2 := lhs_type_source_id
-
-			if decl_type_is_usable(lhs_type_source_id_2) && !t.generic_arg_is_unresolved(lhs_type_source_id) {
+			if decl_type_is_usable(lhs_type_source_id) && !t.generic_arg_is_unresolved(lhs_type_source_id) {
 				// The declaration type can intentionally differ from the visible
 				// smartcast of the rhs after an exiting guard or assertion.
 				return lhs_type_source_id
@@ -31924,9 +31742,7 @@ fn (t &Transformer) multi_match_smartcast_decl_type(node flat.Node) ?u32 {
 		return none
 	}
 	target_source_id_4 := t.smartcast_target_type(sc)
-	target_source_id_6 := target_source_id_4
-
-	if !decl_type_is_usable(target_source_id_6) {
+	if !decl_type_is_usable(target_source_id_4) {
 		return none
 	}
 	return target_source_id_4
@@ -32029,9 +31845,7 @@ fn (t &Transformer) raw_call_decl_return_type(id flat.NodeId, node flat.Node) ?u
 	mut checked_name := ''
 	if name := t.tc.resolved_call_name(id) {
 		if raw_source_id := t.raw_return_type_for_fn_name(name, node) {
-			raw_source_id_6 := raw_source_id
-
-			return raw_source_id_6
+			return raw_source_id
 		}
 		checked_name = name
 	}
@@ -32042,17 +31856,13 @@ fn (t &Transformer) raw_call_decl_return_type(id flat.NodeId, node flat.Node) ?u
 			// call; the same spelling cannot answer differently.
 			if !same_transform_text(call_name, checked_name) {
 				if raw_source_id := t.raw_return_type_for_fn_name(call_name, node) {
-					raw_source_id_7 := raw_source_id
-
-					return raw_source_id_7
+					return raw_source_id
 				}
 			}
 			if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin'
 				&& !call_name.contains('.') {
 				if raw_source_id := t.raw_return_type_for_fn_name('${t.cur_module}.${call_name}', node) {
-					raw_source_id_8 := raw_source_id
-
-					return raw_source_id_8
+					return raw_source_id
 				}
 			}
 		}
@@ -32080,14 +31890,10 @@ fn (t &Transformer) raw_infix_operator_decl_return_type(node flat.Node) ?u32 {
 	}
 	for candidate in t.operator_receiver_candidates(receiver) {
 		if raw_source_id := t.raw_return_type_for_fn_name('${flat.source_type_name(candidate)}.${op_name}', node) {
-			raw_source_id_9 := raw_source_id
-
-			return raw_source_id_9
+			return raw_source_id
 		}
 		if raw_source_id := t.raw_return_type_for_fn_name(c_name('${flat.source_type_name(candidate)}.${op_name}'), node) {
-			raw_source_id_10 := raw_source_id
-
-			return raw_source_id_10
+			return raw_source_id
 		}
 	}
 	return none
@@ -32095,29 +31901,21 @@ fn (t &Transformer) raw_infix_operator_decl_return_type(node flat.Node) ?u32 {
 
 fn (t &Transformer) raw_return_type_for_fn_name(name string, node flat.Node) ?u32 {
 	if ret_source_id := t.tc.fn_ret_type_texts.type_id(name) {
-		ret_source_id_13 := ret_source_id
-
-		raw_source_id := t.raw_call_return_type_name(t.caller_return_type_text(name, ret_source_id_13), node)
-		raw_source_id_11 := raw_source_id
-
+		raw_source_id := t.raw_call_return_type_name(t.caller_return_type_text(name, ret_source_id), node)
 		if t.raw_return_type_contains_alias(raw_source_id) {
-			return raw_source_id_11
+			return raw_source_id
 		}
 	}
 	if ret := t.tc.fn_ret_types[name] {
 		raw_source_id_2 := t.raw_call_return_type_name(ret.source_type_id(), node)
-		raw_source_id_12 := raw_source_id_2
-
 		if t.raw_return_type_contains_alias(raw_source_id_2) {
-			return raw_source_id_12
+			return raw_source_id_2
 		}
 	}
 	if ret_source_id := t.fn_ret_types.type_id(name) {
 		raw_source_id_3 := t.raw_call_return_type_name(ret_source_id, node)
-		raw_source_id_13 := raw_source_id_3
-
 		if t.raw_return_type_contains_alias(raw_source_id_3) {
-			return raw_source_id_13
+			return raw_source_id_3
 		}
 	}
 	return none
@@ -32625,11 +32423,8 @@ fn (t &Transformer) array_literal_elem_type(node flat.Node) u32 {
 	mut elem_type := u32(0)
 	for i in 0 .. node.children_count {
 		candidate_source_id := t.array_literal_child_elem_type(t.a.child(&node, i))
-		candidate_source_id_5 := candidate_source_id
-		candidate_source_id_7 := candidate_source_id_5
-
-		if decl_type_is_usable(candidate_source_id_5) && candidate_source_id != flat.source_type_void {
-			elem_type = candidate_source_id_7
+		if decl_type_is_usable(candidate_source_id) && candidate_source_id != flat.source_type_void {
+			elem_type = candidate_source_id
 			break
 		}
 	}
@@ -32645,9 +32440,7 @@ fn (t &Transformer) array_literal_elem_type(node flat.Node) u32 {
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
 		child_type_source_id_2 := t.array_literal_child_elem_type(child_id)
-		child_type_source_id_3 := child_type_source_id_2
-
-		if !is_numeric_type_name(child_type_source_id_3) {
+		if !is_numeric_type_name(child_type_source_id_2) {
 			return elem_type
 		}
 		if child_type_source_id_2 == flat.source_type_f32 {
@@ -33219,9 +33012,7 @@ fn (t &Transformer) expr_value_type(id flat.NodeId) u32 {
 	}
 	if node.kind == .call {
 		if ret_source_id := t.ierror_call_return_type(node) {
-			ret_source_id_2 := ret_source_id
-
-			return ret_source_id_2
+			return ret_source_id
 		}
 		mut call_ret_source_id := t.get_call_return_type(id, node)
 		// A branch value can still carry the generic declaration's return type.
@@ -33429,10 +33220,8 @@ fn (mut t Transformer) lower_one_match(node flat.Node) flat.NodeId {
 			t.transform_expr(match_expr_id)
 		}
 		transformed_match_type_source_id := t.node_type(transformed_match_expr)
-		transformed_match_type_source_id_3 := transformed_match_type_source_id
-
 		if transformed_match_type_source_id != 0 && transformed_match_type_source_id != flat.source_type_unknown {
-			match_type = transformed_match_type_source_id_3
+			match_type = transformed_match_type_source_id
 		}
 		t.drain_pending(mut match_prelude)
 		t.pending_stmts = outer_pending
@@ -33581,10 +33370,8 @@ fn (mut t Transformer) build_match_value_stmts(node flat.Node, target_name strin
 			t.transform_expr(match_expr_id)
 		}
 		transformed_match_type_source_id_2 := t.node_type(transformed_match_expr)
-		transformed_match_type_source_id_4 := transformed_match_type_source_id_2
-
 		if transformed_match_type_source_id_2 != 0 && transformed_match_type_source_id_2 != flat.source_type_unknown {
-			match_type = transformed_match_type_source_id_4
+			match_type = transformed_match_type_source_id_2
 		}
 		t.drain_pending(mut result)
 		tmp_ident := t.a.add_val(.ident, tmp_name)
@@ -34009,16 +33796,12 @@ fn (t &Transformer) match_type_pattern_for_subject(match_expr_id flat.NodeId, co
 
 	if t.is_interface_type_name(subject_type_source_id) {
 		if target_iface_source_id := t.resolve_interface_pattern_interface(pattern_source_id_2) {
-			target_iface_source_id_2 := target_iface_source_id
-
-			return target_iface_source_id_2
+			return target_iface_source_id
 		}
 		return t.resolve_interface_pattern(pattern_source_id_2, subject_type_source_id)
 	}
 	if resolved_variant_source_id := t.resolve_sum_variant_pattern_for_subject(subject_type_source_id, pattern_source_id_2) {
-		resolved_variant_source_id_2 := resolved_variant_source_id
-
-		return resolved_variant_source_id_2
+		return resolved_variant_source_id
 	}
 	if t.is_sum_variant(pattern_source_id_2) {
 		return pattern_source_id_2
@@ -34031,8 +33814,6 @@ fn (t &Transformer) resolve_sum_variant_pattern_for_subject(subject_type_id u32,
 		return none
 	}
 	for candidate_source_id_2 in t.sum_subject_type_candidates(subject_type_id) {
-		candidate_source_id_6 := candidate_source_id_2
-
 		// Keep the concrete generic application while resolving the pattern.
 		// Resolving `Tree[int]` to its declaration key `Tree` first would turn a
 		// bare `Node` arm back into the open declaration variant `Node[T]`.
@@ -34040,10 +33821,8 @@ fn (t &Transformer) resolve_sum_variant_pattern_for_subject(subject_type_id u32,
 			return resolved_variant_source_id
 		}
 		if !isnil(t.tc) {
-			if resolved_source_id := t.tc.sum_variant_type_for_pattern(candidate_source_id_6, pattern_id) {
-				resolved_source_id_6 := resolved_source_id
-
-				return resolved_source_id_6
+			if resolved_source_id := t.tc.sum_variant_type_for_pattern(candidate_source_id_2, pattern_id) {
+				return resolved_source_id
 			}
 		}
 	}
@@ -34076,9 +33855,8 @@ fn (t &Transformer) resolve_interface_pattern(pattern_id u32, subject_type_id u3
 	resolved_iface_source_id := t.resolve_interface_type_name(subject_type_id)
 	iface := if resolved_iface_source_id != 0 { resolved_iface_source_id } else { subject_type_id }
 	for candidate_source_id_3 in t.interface_pattern_candidates(pattern_id) {
-		candidate_source_id_4 := candidate_source_id_3
-		if interface_pattern_is_collapsed_container_type(candidate_source_id_4) {
-			container_type := t.tc.parse_type(candidate_source_id_4)
+		if interface_pattern_is_collapsed_container_type(candidate_source_id_3) {
+			container_type := t.tc.parse_type(candidate_source_id_3)
 			if (container_type is types.Array || container_type is types.Map)
 				&& t.tc.named_type_implements_interface(container_type.source_type_id(), iface) {
 				return container_type.source_type_id()
@@ -34086,17 +33864,17 @@ fn (t &Transformer) resolve_interface_pattern(pattern_id u32, subject_type_id u3
 			continue
 		}
 		if t.is_builtin_ierror_interface_name(iface) {
-			if t.tc.named_type_compatible_with_ierror(candidate_source_id_4) {
-				return candidate_source_id_4
+			if t.tc.named_type_compatible_with_ierror(candidate_source_id_3) {
+				return candidate_source_id_3
 			}
-		} else if target_iface_source_id := t.resolve_interface_pattern_interface(candidate_source_id_4) {
+		} else if target_iface_source_id := t.resolve_interface_pattern_interface(candidate_source_id_3) {
 			if t.tc.interface_implements_interface(iface, target_iface_source_id)
 				|| t.tc.interface_implements_interface(target_iface_source_id, iface) {
 				return target_iface_source_id
 			}
-		} else if t.tc.named_type_implements_interface(candidate_source_id_4, iface) {
+		} else if t.tc.named_type_implements_interface(candidate_source_id_3, iface) {
 			// Use the canonical type ID registered for interface implementations.
-			return t.tc.parse_resolution_type_in_file(candidate_source_id_4, t.cur_file).source_type_id()
+			return t.tc.parse_resolution_type_in_file(candidate_source_id_3, t.cur_file).source_type_id()
 		}
 	}
 	return none

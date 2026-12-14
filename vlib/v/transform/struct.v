@@ -118,10 +118,8 @@ fn (mut t Transformer) transform_struct_fields(id flat.NodeId, node flat.Node) f
 						promoted_key = promoted_field_path_key(path)
 						promoted_paths[promoted_key] = path
 						embedded_owner_source_id := path[path.len - 1].typ
-						embedded_owner_source_id_2 := embedded_owner_source_id
-
 						if field_name.starts_with('@') {
-							if embedded_info := t.lookup_struct_info(embedded_owner_source_id_2) {
+							if embedded_info := t.lookup_struct_info(embedded_owner_source_id) {
 								plain_name := field_name[1..]
 								if flat.source_type_query(embedded_info.name).has(.c_prefix)
 									&& !embedded_info.fields.any(it.name == field_name)
@@ -1554,9 +1552,8 @@ fn (mut t Transformer) transform_assoc_expr(id flat.NodeId, node flat.Node) flat
 	}
 	mut assoc_type := node.source_value_id()
 	if checked_type_source_id := t.checker_expr_type_name(id) {
-		checked_type_source_id_2 := checked_type_source_id
-		if assoc_type == 0 || flat.source_type_syntax(checked_type_source_id_2).unqualified() == flat.source_type_syntax(assoc_type).unqualified() {
-			assoc_type = checked_type_source_id_2
+		if assoc_type == 0 || flat.source_type_syntax(checked_type_source_id).unqualified() == flat.source_type_syntax(assoc_type).unqualified() {
+			assoc_type = checked_type_source_id
 		}
 	}
 	if assoc_type == 0 {
@@ -1757,14 +1754,12 @@ fn (t &Transformer) assoc_replacement_retains_field(id flat.NodeId, field_key st
 
 fn (mut t Transformer) assoc_mapped_base_init(base flat.NodeId, base_type_id u32, assoc_type_id u32, mut prelude []flat.NodeId) ?flat.NodeId {
 	source_type_source_id := t.trim_pointer_type(base_type_id)
-	source_type_source_id_2 := source_type_source_id
-
 	if source_type_source_id == 0 || assoc_type_id == u32(0)
 		|| t.normalize_type_alias(source_type_source_id) == t.normalize_type_alias(assoc_type_id) {
 		return none
 	}
 	target_info := t.lookup_struct_info(assoc_type_id) or { return none }
-	source_info := t.lookup_struct_info(source_type_source_id_2) or { return none }
+	source_info := t.lookup_struct_info(source_type_source_id) or { return none }
 	if target_info.name == source_info.name {
 		return none
 	}

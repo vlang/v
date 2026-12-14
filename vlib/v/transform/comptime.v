@@ -304,9 +304,7 @@ fn (t &Transformer) comptime_for_var_source_type(name string) ?u32 {
 
 fn (t &Transformer) comptime_for_field_source_type(owner_type_id u32, field_name string) ?u32 {
 	base_source_id := t.comptime_normalize_type_alias_chain(t.comptime_for_value_type_base(owner_type_id))
-	base_source_id_2 := base_source_id
-
-	info := t.lookup_struct_info(base_source_id_2) or {
+	info := t.lookup_struct_info(base_source_id) or {
 		t.generic_struct_info_for_stringify(base_source_id) or { return none }
 	}
 	for field in info.fields {
@@ -4793,10 +4791,8 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id flat.NodeId, var_na
 		}
 	} else if node.kind == .ident && node.value.len > 0 {
 		local_type_source_id := t.raw_var_type(node.value)
-		local_type_source_id_2 := local_type_source_id
-
 		if local_type_source_id != 0 && !t.generic_arg_is_unresolved(local_type_source_id) {
-			typ = local_type_source_id_2
+			typ = local_type_source_id
 		}
 	}
 	if t.specialization_node_start >= 0 && node.kind == .decl_assign && children.len >= 2 {

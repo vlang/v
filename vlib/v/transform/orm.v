@@ -235,10 +235,8 @@ fn (mut t Transformer) transform_sql_aggregate_or_expr(_id flat.NodeId, node fla
 
 fn (mut t Transformer) sql_fallback_value(_id flat.NodeId, node flat.Node) flat.NodeId {
 	checker_typ_source_id := t.raw_checker_node_type(_id)
-	checker_typ_source_id_2 := checker_typ_source_id
-
 	typ := (if checker_typ_source_id != 0 {
-		checker_typ_source_id_2
+		checker_typ_source_id
 	} else if node.typ != 0 {
 		node.typ
 	} else {
@@ -922,11 +920,9 @@ fn (mut t Transformer) sql_dynamic_query_data_item_stmts(data_name string, scope
 
 fn (mut t Transformer) sql_dynamic_guard_item_stmts(data_name string, scope SqlTransformWhereScope, guard SqlDynamicGuard, body []string, kind SqlDynamicDataKind, is_and bool) []flat.NodeId {
 	rhs_type_source_id := t.sql_dynamic_value_type(guard.expr)
-	rhs_type_source_id_2 := rhs_type_source_id
-
 	rhs_expr := t.sql_dynamic_value_expr(guard.expr, rhs_type_source_id)
 	opt_type := (if rhs_type_source_id != 0 {
-		rhs_type_source_id_2
+		rhs_type_source_id
 	} else {
 		t.node_type(rhs_expr)
 	})
@@ -1739,10 +1735,8 @@ fn (mut t Transformer) sql_transform_value_call(call flat.NodeId) flat.NodeId {
 	if !isnil(t.tc) {
 		if ret := t.tc.fn_ret_types[t.resolve_call_name(node)] {
 			canonical_return_source_id := t.raw_call_return_type_name(ret.source_type_id(), node)
-			canonical_return_source_id_2 := canonical_return_source_id
-
 			if t.raw_return_type_contains_alias(canonical_return_source_id) {
-				alias_return = canonical_return_source_id_2
+				alias_return = canonical_return_source_id
 			}
 		}
 		callee := t.a.child_node(&node, 0)
@@ -1850,11 +1844,9 @@ fn (mut t Transformer) sql_value_call_callee(callee_name string) flat.NodeId {
 		field_type_source_id := t.lookup_struct_field_type(receiver_type, field) or {
 			t.builtin_selector_type(receiver_type, field) or { u32(0) }
 		}
-		field_type_source_id_2 := field_type_source_id
-
 		receiver = t.make_selector(receiver, field, field_type_source_id)
 		if field_type_source_id != 0 {
-			receiver_type = field_type_source_id_2
+			receiver_type = field_type_source_id
 		}
 	}
 	return t.make_selector(receiver, parts.last(), u32(0))
@@ -3750,10 +3742,8 @@ fn (t &Transformer) sql_root_value_type_name(value_name string) u32 {
 	bound_name := t.sql_bound_value_name(value_name)
 	if smartcast := t.find_smartcast(bound_name) {
 		narrowed_source_id := t.smartcast_target_type(smartcast)
-		narrowed_source_id_2 := narrowed_source_id
-
 		if narrowed_source_id != 0 {
-			return narrowed_source_id_2
+			return narrowed_source_id
 		}
 	}
 	mut typ := t.var_type(bound_name)

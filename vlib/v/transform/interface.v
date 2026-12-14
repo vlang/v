@@ -448,43 +448,32 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId,
 	if t.expr_has_option_unwrap_smartcast(id) {
 		if smartcast := t.find_smartcast_for_expr(id) {
 			unwrapped_type_source_id := t.smartcast_target_type(smartcast)
-			unwrapped_type_source_id_3 := unwrapped_type_source_id
-
 			if unwrapped_type_source_id != 0 {
-				source_type = unwrapped_type_source_id_3
+				source_type = unwrapped_type_source_id
 			}
 		}
 	}
 	if node.kind == .ident && (t.var_type(node.value)) == 0 {
 		if global_type_source_id := t.current_module_global_type(node.value) {
-			global_type_source_id_2 := global_type_source_id
-
-			source_type = global_type_source_id_2
+			source_type = global_type_source_id
 		} else if const_type_source_id := t.raw_const_type_name_for_expr(id) {
-			const_type_source_id_2 := const_type_source_id
-
-			source_type = const_type_source_id_2
+			source_type = const_type_source_id
 		}
 	}
 	if node.kind == .call {
 		if fn_return_type_source_id := t.fn_value_call_return_type(node) {
-			fn_return_type_source_id_2 := fn_return_type_source_id
-			fn_return_type_source_id_3 := fn_return_type_source_id_2
-
 			resolved_return_type := (if t.active_specialization_args.ids.len > 0 {
-				t.subst_type(fn_return_type_source_id_2, t.active_specialization_args.ids)
+				t.subst_type(fn_return_type_source_id, t.active_specialization_args.ids)
 			} else {
-				fn_return_type_source_id_3
+				fn_return_type_source_id
 			})
 			if !t.generic_arg_is_unresolved(resolved_return_type) {
 				source_type = t.call_return_type_name(resolved_return_type, node)
 			}
 		} else {
 			concrete_return_type_source_id := t.concrete_generic_call_return_type(id, node)
-			concrete_return_type_source_id_2 := concrete_return_type_source_id
-
 			if concrete_return_type_source_id != 0 {
-				source_type = concrete_return_type_source_id_2
+				source_type = concrete_return_type_source_id
 			}
 		}
 	}
@@ -504,10 +493,8 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId,
 	}
 	if source_type == u32(0) || t.generic_arg_is_unresolved(source_type) {
 		checker_type_source_id := t.checker_node_type(id)
-		checker_type_source_id_2 := checker_type_source_id
-
 		if checker_type_source_id != 0 && !t.generic_arg_is_unresolved(checker_type_source_id) {
-			source_type = checker_type_source_id_2
+			source_type = checker_type_source_id
 		}
 	}
 	if target_is_ptr && source_type in [flat.source_type_nil, flat.source_type_voidptr,
@@ -935,9 +922,7 @@ fn (t &Transformer) interface_impl_satisfies_target(impl_id u32, target_iface_id
 
 fn (t &Transformer) resolve_interface_pattern_interface(pattern_id u32) ?u32 {
 	for candidate_source_id in t.interface_pattern_candidates(pattern_id) {
-		candidate_source_id_2 := candidate_source_id
-
-		iface_source_id := t.resolve_interface_type_name(candidate_source_id_2)
+		iface_source_id := t.resolve_interface_type_name(candidate_source_id)
 
 		if iface_source_id != 0 {
 			return iface_source_id
@@ -1065,11 +1050,9 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 	if heaped_child_id := t.heaped_amp_local_address_child(id) {
 		child := t.a.nodes[int(heaped_child_id)]
 		heap_type_source_id := t.var_type(child.value)
-		heap_type_source_id_2 := heap_type_source_id
-
 		if heap_type_source_id != 0 {
 			source_id = heaped_child_id
-			source_type = heap_type_source_id_2
+			source_type = heap_type_source_id
 			source_is_heaped_amp_child = true
 		}
 	}
@@ -1079,21 +1062,17 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 		node := t.a.nodes[int(source_id)]
 		if node.kind == .ident {
 			raw_type_source_id := t.raw_var_type(node.value)
-			raw_type_source_id_2 := raw_type_source_id
-
 			if raw_type_source_id != 0 && t.normalize_type_alias(raw_type_source_id) == source_type {
 				raw_parsed := t.tc.parse_type(raw_type_source_id)
 				if raw_parsed is types.Alias
 					|| (raw_parsed is types.Pointer && raw_parsed.base_type is types.Alias) {
-					source_type = raw_type_source_id_2
+					source_type = raw_type_source_id
 				}
 			}
 		}
 	}
 	if adjusted_source_id := t.mut_param_address_source_type(id) {
-		adjusted_source_id_2 := adjusted_source_id
-
-		source_type = adjusted_source_id_2
+		source_type = adjusted_source_id
 	}
 	source_node := t.a.nodes[int(source_id)]
 	// Stabilizing a constructor or returned value below creates an addressable

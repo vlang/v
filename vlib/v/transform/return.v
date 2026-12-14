@@ -79,9 +79,7 @@ fn (mut t Transformer) transformed_direct_optional_forward_return(value_id flat.
 	expr_type_source_id_2 := t.qualify_optional_type(t.optional_result_expr_type_name(value_id))
 
 	qualified_ret_source_id := t.qualify_optional_type(ret_typ_id)
-	qualified_ret_source_id_2 := qualified_ret_source_id
-
-	if !t.optional_types_match(qualified_ret_source_id_2, expr_type_source_id_2) {
+	if !t.optional_types_match(qualified_ret_source_id, expr_type_source_id_2) {
 		return none
 	}
 	value := t.clone_borrowed_storage_projection(value_id, t.transform_optional_wrapper_expr(value_id), qualified_ret_source_id)
@@ -221,9 +219,7 @@ fn (t &Transformer) return_decl_binding_type(decl flat.Node, index int) u32 {
 	if !isnil(t.tc) {
 		if typ := t.tc.expr_type(lhs_id) {
 			name_source_id := t.tc.type_name(typ)
-			name_source_id_2 := name_source_id
-
-			if decl_type_is_usable(name_source_id_2) {
+			if decl_type_is_usable(name_source_id) {
 				return name_source_id
 			}
 		}
@@ -318,11 +314,9 @@ fn (mut t Transformer) try_return_direct_optional_expr(node flat.Node) ?[]flat.N
 		skipped_propagation = true
 	}
 	ret_type_source_id := t.qualify_optional_type(t.cur_fn_ret_type)
-	ret_type_source_id_2 := ret_type_source_id
-
 	expr_type_source_id_3 := t.qualify_optional_type(t.optional_result_expr_type_name(child_id))
 
-	if !t.optional_types_match(ret_type_source_id_2, expr_type_source_id_3)
+	if !t.optional_types_match(ret_type_source_id, expr_type_source_id_3)
 		|| t.returned_option_payload_needs_conversion(child_id, ret_type_source_id) {
 		return none
 	}
@@ -460,9 +454,7 @@ fn (t &Transformer) return_expr_is_optional_result(id flat.NodeId) bool {
 		// forward. Otherwise a scalar variant method with the same name as an
 		// optional sum method is emitted as a bare scalar return.
 		if smartcast_ret_source_id := t.smartcast_receiver_call_return_type(node) {
-			smartcast_ret_source_id_2 := smartcast_ret_source_id
-
-			return t.is_optional_type_name(smartcast_ret_source_id_2)
+			return t.is_optional_type_name(smartcast_ret_source_id)
 		}
 		if typ := t.tc.expr_type(id) {
 			if typ !is types.Unknown && typ !is types.Void {

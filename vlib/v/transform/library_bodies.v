@@ -82,9 +82,7 @@ fn (mut t Transformer) library_instance_needs_body(args_ids []u32) bool {
 		return true
 	}
 	for arg_source_id in args_ids {
-		arg_source_id_2 := arg_source_id
-
-		if t.library_type_reaches_program(arg_source_id_2) {
+		if t.library_type_reaches_program(arg_source_id) {
 			return true
 		}
 	}

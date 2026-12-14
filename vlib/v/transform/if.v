@@ -557,22 +557,16 @@ fn (mut t Transformer) optional_result_expr_type_name(id flat.NodeId) u32 {
 		node := t.a.nodes[int(id)]
 		if node.kind == .call {
 			if decode_ret_source_id := t.json_decode_or_expr_type(id, node) {
-				decode_ret_source_id_2 := decode_ret_source_id
-
-				return decode_ret_source_id_2
+				return decode_ret_source_id
 			}
 			if specialized_ret_source_id := t.specialized_interface_method_call_return_type(id, node) {
-				specialized_ret_source_id_2 := specialized_ret_source_id
-
 				if t.is_optional_type_name(specialized_ret_source_id) {
-					return specialized_ret_source_id_2
+					return specialized_ret_source_id
 				}
 			}
 			concrete_ret_source_id := t.concrete_generic_call_return_type(id, node)
-			concrete_ret_source_id_2 := concrete_ret_source_id
-
 			if t.is_optional_type_name(concrete_ret_source_id) {
-				return concrete_ret_source_id_2
+				return concrete_ret_source_id
 			}
 			if name := t.tc.resolved_call_name(id) {
 				if ret := t.tc.fn_ret_types[name] {
@@ -589,9 +583,7 @@ fn (mut t Transformer) optional_result_expr_type_name(id flat.NodeId) u32 {
 		}
 		if typ := t.tc.expr_type(id) {
 			if typ_name_source_id := t.optional_type_name_from_type(typ) {
-				typ_name_source_id_2 := typ_name_source_id
-
-				return typ_name_source_id_2
+				return typ_name_source_id
 			}
 		}
 	}
@@ -858,9 +850,7 @@ fn (mut t Transformer) try_expand_if_expr_value(id flat.NodeId, node flat.Node) 
 	}
 	mut result_type := t.if_expr_result_type(id, node)
 	if guard_result_type_source_id := t.if_expr_guard_result_type(node) {
-		guard_result_type_source_id_2 := guard_result_type_source_id
-
-		result_type = guard_result_type_source_id_2
+		result_type = guard_result_type_source_id
 	}
 	if result_type == 0 || result_type == flat.source_type_void {
 		return none
@@ -1228,10 +1218,8 @@ fn (t &Transformer) if_expr_result_type(id flat.NodeId, node flat.Node) u32 {
 		if file := t.a.source_files[node.pos.id] {
 			if t.tc.translated_files[file.name] {
 				resolved_source_id := t.normalize_type_alias(t.tc.resolve_type(id).source_type_id())
-				resolved_source_id_2 := resolved_source_id
-
 				if t.translated_if_numeric_type(branch_typ_source_id)
-					&& t.translated_if_numeric_type(resolved_source_id_2) {
+					&& t.translated_if_numeric_type(resolved_source_id) {
 					return resolved_source_id
 				}
 			}
@@ -2881,13 +2869,11 @@ fn (t &Transformer) sum_type_for_is_expr(expr_type_id u32, variant_id u32) u32 {
 	// A declaration in `client` can spell `maybe.Maybe[Local]`, while its union
 	// field is the qualified `client.Local` (or a selectively imported type).
 	for candidate_source_id in t.sum_subject_type_candidates(clean_expr_type_source_id) {
-		candidate_source_id_2 := candidate_source_id
-
 		if _ := t.sum_variant_name(candidate_source_id, variant_id) {
 			return candidate_source_id
 		}
 		if !isnil(t.tc) {
-			if _ := t.tc.sum_variant_type_for_pattern(candidate_source_id_2, variant_id) {
+			if _ := t.tc.sum_variant_type_for_pattern(candidate_source_id, variant_id) {
 				return candidate_source_id
 			}
 		}
