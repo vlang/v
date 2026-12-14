@@ -3528,7 +3528,7 @@ fn stream_test_next_event(mut c QuicConn, count int) ! {
 // Every frame that carries stream data or a limit is sent again once when it
 // is lost, by acknowledgment or by timer, spending no more credit, and a probe
 // repeats it. An acknowledgment of either copy ends it.
-fn test_stream_frames_are_sent_again_on_every_event() {
+fn test_stream_frame_retransmission_and_obsolescence() {
 	events := ['acknowledged', 'lost by ACK', 'lost by timer', 'probe']!
 	mut c, _, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
@@ -3592,6 +3592,7 @@ fn test_stream_frames_are_sent_again_on_every_event() {
 			assert event_test_frames(mut c, .application_data, c.poll(none, now)!)!.len == 0, '${kind} ${event}'
 		}
 	}
+	check_obsolete_stream_frames_are_not_sent_again(mut c, now)!
 }
 
 // stream_test_makes_obsolete has `c` need the frame of `kind` no longer, and
@@ -3633,18 +3634,12 @@ fn stream_test_makes_obsolete(mut c QuicConn, kind string, id u64, now u64) ![]s
 // stream's limit once its size is known, and a blocked frame once the limit
 // moved are not sent again, when lost or by a probe. What replaced the frame
 // is, and only that.
-fn test_obsolete_stream_frames_are_not_sent_again() {
+fn check_obsolete_stream_frames_are_not_sent_again(mut c QuicConn, now u64) ! {
 	kinds := ['STREAM', 'MAX_DATA', 'MAX_STREAM_DATA', 'MAX_STREAM_DATA size known',
 		'MAX_STREAM_DATA reset', 'STREAMS_BLOCKED uni', 'STREAMS_BLOCKED bidi']!
 	events := ['lost', 'probe', 'queued']!
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	for i, event in events {
-		if i > 0 {
-			stream_test_next_event(mut c, kinds.len)!
-		}
+	for event in events {
+		stream_test_next_event(mut c, kinds.len)!
 		for kind in kinds {
 			base := if kind.starts_with('MAX_STREAM') { 'MAX_STREAM_DATA' } else { kind }
 			old, id := stream_test_send(mut c, base, now)!
