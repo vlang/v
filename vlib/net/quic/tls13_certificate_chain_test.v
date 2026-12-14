@@ -20,6 +20,8 @@ const chain_test_p256_certificate_msg = '0b00018a000001860001813082017d30820123a
 const chain_test_rsa_der = chain_test_pem_to_der(chain_test_cert_pem)
 const chain_test_rsa_certs = [chain_test_rsa_der]
 const chain_test_p256_certs = chain_test_p256_leaf_certs()!
+const chain_test_signature = []u8{len: 8, init: 0x11}
+const chain_test_transcript_hash = []u8{len: 32, init: 0xcd}
 
 fn chain_test_p256_leaf_certs() ![][]u8 {
 	cert_msg, _ := parse_handshake_message(hex.decode(chain_test_p256_certificate_msg)!)!
@@ -122,9 +124,9 @@ fn test_verify_certificate_verify_signature_rejects_use_after_free() {
 
 	cv := ParsedCertificateVerify{
 		algorithm: sig_scheme_rsa_pss_rsae_sha256
-		signature: []u8{len: 8, init: 0x11}
+		signature: chain_test_signature
 	}
-	vcc.verify_certificate_verify_signature(cv, .server, []u8{len: 32, init: 0xcd}) or {
+	vcc.verify_certificate_verify_signature(cv, .server, chain_test_transcript_hash) or {
 		assert err.msg().contains('freed VerifiedCertificateChain')
 		return
 	}
@@ -194,9 +196,9 @@ fn test_verify_certificate_verify_signature_rejects_unknown_algorithm() {
 
 	cv := ParsedCertificateVerify{
 		algorithm: 0x9999
-		signature: []u8{len: 8, init: 0x11}
+		signature: chain_test_signature
 	}
-	vcc.verify_certificate_verify_signature(cv, .server, []u8{len: 32, init: 0xcd}) or {
+	vcc.verify_certificate_verify_signature(cv, .server, chain_test_transcript_hash) or {
 		assert err.msg().contains('no signature-verification dispatch')
 		return
 	}
@@ -276,9 +278,9 @@ fn test_verify_certificate_verify_signature_rejects_wrong_key_type_for_ecdsa() {
 	}
 	cv := ParsedCertificateVerify{
 		algorithm: sig_scheme_ecdsa_secp256r1_sha256
-		signature: []u8{len: 8, init: 0x11}
+		signature: chain_test_signature
 	}
-	vcc.verify_certificate_verify_signature(cv, .server, []u8{len: 32, init: 0xcd}) or {
+	vcc.verify_certificate_verify_signature(cv, .server, chain_test_transcript_hash) or {
 		assert err.msg().contains('P-256')
 		return
 	}

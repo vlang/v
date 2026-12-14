@@ -12,7 +12,7 @@ fn test_derive_updated_secret_matches_independent_hkdf_computation() {
 	// bypassing derive_updated_secret/hkdf_expand_label entirely, so this
 	// isn't just checking derive_updated_secret against itself.
 	full_label := 'tls13 quic ku'
-	mut hkdf_label := []u8{}
+	mut hkdf_label := []u8{cap: 2 + 1 + full_label.len + 1}
 	hkdf_label << u8(32 >> 8)
 	hkdf_label << u8(32)
 	hkdf_label << u8(full_label.len)
