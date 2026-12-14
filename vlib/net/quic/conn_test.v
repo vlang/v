@@ -3287,6 +3287,7 @@ fn test_small_receive_windows_stay_quiet_until_read() {
 		mut own := generous_transport_params()
 		own.initial_max_data = limit
 		own.initial_max_stream_data_bidi_local = limit
+		own.initial_max_stream_data_uni = limit
 		mut c, _, now := drive_to_established(own, generous_transport_params())!
 		defer {
 			c.handshake.free()
@@ -3294,7 +3295,10 @@ fn test_small_receive_windows_stay_quiet_until_read() {
 		id := c.open_stream(true)!
 		assert c.poll(none, now)!.outgoing.len == 0
 		assert c.poll(none, now + 1)!.outgoing.len == 0
-		if limit == 1 {
+		if limit == 0 {
+			// Zero receive credit must not block sending or recovering data.
+			check_local_unidirectional_stream_recovery(mut c, now + 2)!
+		} else {
 			data := 'x'.bytes()
 			reply := cid_test_send(mut c, encode_stream_frame(id, 0, data, false, true)!, now + 2)!
 			assert event_test_frames(mut c, .application_data, reply)!.len == 0
@@ -3798,17 +3802,6 @@ fn test_probe_leaves_out_every_obsolete_frame_of_a_packet() {
 	probe := event_test_probe(mut c, .application_data, now)!
 	assert probe.len == 1, probe.str()
 	assert probe[0] == 'STREAM ${ids[1]} 0 b true'
-}
-
-// A zero receive limit must not interfere with sending or recovering data.
-fn test_local_unidirectional_stream_survives_loss_and_probe() {
-	mut own := generous_transport_params()
-	own.initial_max_stream_data_uni = 0
-	mut c, _, now := drive_to_established(own, generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	check_local_unidirectional_stream_recovery(mut c, now)!
 }
 
 // A local unidirectional stream has no receive half. Even with a nonzero
