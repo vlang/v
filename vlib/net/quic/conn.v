@@ -585,27 +585,13 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 	}
 	if deadline := c.idle_timeout_deadline() {
 		if now >= deadline {
-			// Idle expiry is silent and bypasses drain_pending_close.
-			c.pending_close = none
-			c.sent_close_payload = none
-			c.state = .closed
-			result.events << QuicEvent{
-				kind:   .connection_closed
-				reason: 'idle timeout'
-			}
-			return result
+			return c.finish_timeout('idle timeout')
 		}
 	}
 	if c.state == .closing || c.state == .draining {
 		if deadline := c.closing_deadline {
 			if now >= deadline {
-				c.sent_close_payload = none
-				c.state = .closed
-				result.events << QuicEvent{
-					kind:   .connection_closed
-					reason: 'closing/draining period elapsed'
-				}
-				return result
+				return c.finish_timeout('closing/draining period elapsed')
 			}
 		}
 	}
@@ -635,6 +621,20 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 	}
 	result.next_timeout = c.compute_next_timeout()
 	return result
+}
+
+// Both timeout paths close silently, before pending work can be sent.
+fn (mut c QuicConn) finish_timeout(reason string) PollResult {
+	c.state = .closed
+	c.pending_close = none
+	c.sent_close_payload = none
+	c.closing_deadline = none
+	return PollResult{
+		events: [QuicEvent{
+			kind:   .connection_closed
+			reason: reason
+		}]
+	}
 }
 
 // -------------------------------------------------------------------------
@@ -2352,6 +2352,9 @@ fn (c &QuicConn) unvalidated_probe_space() ?QuicPacketNumberSpace {
 }
 
 fn (mut c QuicConn) compute_next_timeout() ?u64 {
+	if c.state == .closed {
+		return none
+	}
 	handshake_confirmed := c.handshake_completion.is_confirmed()
 	max_ack_delay := c.effective_max_ack_delay()
 	mut deadline := ?u64(none)
