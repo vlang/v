@@ -10415,8 +10415,9 @@ fn (tc &TypeChecker) ownership_map_copies_pointee(lhs_id flat.NodeId, rhs_id fla
 	base := tc.resolve_type(tc.a.child(lhs, 0))
 	map_type := map_type_from_receiver(unwrap_pointer(base)) or { return false }
 	value := unalias_type(map_type.value_type)
-	rhs := unalias_type(tc.resolve_type(rhs_id))
-	if rhs !is Pointer || !semantic_types_equal(value, unalias_type(rhs.base_type))
+	rhs_type := tc.resolve_type(rhs_id)
+	rhs := unalias_type(rhs_type)
+	if rhs !is Pointer || !semantic_types_equal(value, unalias_type(unwrap_pointer(rhs)))
 		|| tc.ownership_type_requires_destruction(value) || tc.ownership_type_is_owned(value) {
 		return false
 	}
