@@ -42,6 +42,57 @@ fn test_stream_reassembler_reuses_pending_bytes_for_retransmissions() {
 	assert r.pending.len == 0
 }
 
+fn test_stream_reassembler_larger_retransmission_replaces_full_queue() {
+	mut r := new_stream_reassembler()
+	tail := []u8{len: max_stream_pending_fragments * 2, init: u8(index)}
+	for i in 0 .. max_stream_pending_fragments {
+		r.add(u64(1 + 2 * i), tail[2 * i..2 * i + 1])!
+	}
+	assert r.pending.len == max_stream_pending_fragments
+	r.add(1, tail)!
+	assert r.pending.len == 1
+	r.add(0, [u8(42)])!
+	assert r.data()[1..] == tail
+	assert r.pending.len == 0
+}
+
+fn test_stream_reassembler_replacement_checks_net_buffered_bytes() {
+	mut r := new_stream_reassembler()
+	data := []u8{len: int(max_stream_buffered_bytes), init: 42}
+	r.add(2, data[..10])!
+	r.add(1, data)!
+	assert r.pending.len == 1
+	assert r.pending[0].data == data
+}
+
+fn test_stream_reassembler_rejected_replacement_preserves_pending_data() {
+	mut r := new_stream_reassembler()
+	r.add(2, stream_world)!
+	mut oversized := []u8{len: int(max_stream_buffered_bytes) + 1}
+	copy(mut oversized[1..], stream_world)
+	r.add(1, oversized) or {
+		assert err.msg().contains('buffering limit')
+		r.add(0, 'ab'.bytes())!
+		assert r.data() == 'abworld'.bytes()
+		return
+	}
+	assert false, 'expected oversized replacement to be rejected'
+}
+
+fn test_stream_reassembler_larger_retransmission_preserves_conflicts() {
+	mut r := new_stream_reassembler()
+	r.add(5, stream_world[..2])!
+	r.add(7, 'XX'.bytes())!
+	r.add(9, stream_world[4..])!
+	r.add(5, stream_world)!
+	assert r.pending.len == 2
+	r.add(0, stream_hello) or {
+		assert err.msg().contains('retransmission mismatch')
+		return
+	}
+	assert false, 'expected conflicting pending bytes to be rejected'
+}
+
 fn test_stream_reassembler_checks_bytes_of_contained_retransmission() {
 	mut r := new_stream_reassembler()
 	r.add(5, stream_world)!
