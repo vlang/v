@@ -414,8 +414,8 @@ fn test_parse_encrypted_extensions_rejects_length_mismatch() {
 // silently ignored, instead of the mandatory unsupported_extension abort
 // (RFC 8446 §4.2).
 fn test_parse_server_hello_rejects_unsolicited_alpn() {
-	key_exchange := [65]u8{init: 0x04}
-	ks_ext := build_test_key_share_server_entry(named_group_secp256r1, key_exchange[..])
+	key_exchange := []u8{len: 65, init: 0x04}
+	ks_ext := build_test_key_share_server_entry(named_group_secp256r1, key_exchange)
 	body := build_test_server_hello(test_zero_server_random, ks_ext, test_server_alpn_ext)
 	parse_server_hello(body) or {
 		assert err.msg().contains('0x0010') // ext_alpn == 0x10
