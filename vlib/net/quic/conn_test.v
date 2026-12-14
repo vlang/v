@@ -1645,33 +1645,6 @@ fn ack_test_largest_sent_pn(c &QuicConn) u64 {
 	return largest
 }
 
-// RFC 9002 §6.3: "Clients that receive a Retry packet reset congestion
-// control and loss recovery state, including resetting any pending timers."
-// The first ClientHello must stop counting toward bytes in flight; only the
-// resent one may.
-fn test_retry_resets_congestion_and_loss_recovery_state() {
-	mut c, _ := dial(DialParams{
-		server_name:          'example.com'
-		ca_bundle_pem:        conn_test_cert_pem
-		alpn_protocols:       ['h3']
-		transport_parameters: QuicTransportParameters{}
-	}, u64(0))!
-	defer {
-		c.handshake.free()
-	}
-	c.loss_detection.pto_count = 1
-	retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
-	result := c.poll(retry, u64(10))!
-	assert c.retry_accepted
-	assert result.outgoing.len == 1, 'the ClientHello is resent'
-	assert c.loss_detection.initial.sent_packets.len == 1
-	assert c.congestion_control.bytes_in_flight == ack_test_in_flight_bytes(c.loss_detection.initial)
-	assert c.loss_detection.pto_count == 0
-	// RFC 9000 §17.2.5.3: "A client MUST NOT reset the packet number for any
-	// packet number space after processing a Retry packet."
-	assert 1 in c.loss_detection.initial.sent_packets, 'the resent ClientHello reused packet number 0'
-}
-
 // RFC 9000 §13.2.3-13.2.4: an ACK range keeps appearing in ACK frames until
 // the peer acknowledges a packet that carried it; then packets at or below
 // that ACK's Largest Acknowledged stop being acknowledged.
@@ -2706,9 +2679,19 @@ fn test_retry_sends_the_client_hello_once() {
 		if lost {
 			event_test_lose(mut c, .initial, pn, now)!
 		}
+		c.loss_detection.pto_count = 1
+		next_pn := c.pn_spaces.initial.next_send_pn
 		retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
 		result := c.poll(retry, now)!
 		assert c.retry_accepted
+		// Retry resets recovery (RFC 9002 §6.3) but preserves packet numbering
+		// (RFC 9000 §17.2.5.3). Only the resent ClientHello counts as in flight.
+		assert result.outgoing.len == 1
+		assert c.loss_detection.pto_count == 0
+		assert c.loss_detection.initial.sent_packets.len == 1
+		assert next_pn in c.loss_detection.initial.sent_packets
+		assert c.congestion_control.bytes_in_flight == ack_test_in_flight_bytes(c.loss_detection.initial)
+
 		retried := event_test_frames(mut c, .initial, result)!
 		assert retried.len == 1, 'lost=${lost}: ${retried}'
 		assert retried[0] == want, 'lost=${lost}'
