@@ -1962,17 +1962,10 @@ fn check_path_challenge_and_unsolicited_response(mut c QuicConn, now u64) ! {
 // RFC 9000 §19.16: this endpoint only ever issued connection ID sequence 0
 // (and it is the DCID of the carrying packet), so any RETIRE_CONNECTION_ID
 // from the peer is a PROTOCOL_VIOLATION.
-fn test_retire_connection_id_from_peer_is_protocol_violation() {
-	sequences := [u64(0), 5]!
-	for seq in sequences {
-		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-		mut payload := []u8{cap: 2}
-		payload << u8(0x19)
-		cid_test_append_varint(mut payload, seq)
-		result := cid_test_send(mut c, payload, now)!
-		c.handshake.free()
-		assert cid_test_close_code(result)? == 0x0a, 'sequence ${seq}'
-	}
+fn check_invalid_peer_retirement(mut c QuicConn, seq u64, now u64) ! {
+	assert c.state == .established
+	result := cid_test_send(mut c, encode_retire_connection_id_frame(seq)!, now)!
+	assert (cid_test_close_code(result) or { u64(0) }) == 0x0a, 'sequence ${seq}'
 }
 
 // RFC 9000 §19.7: a client may ignore NEW_TOKEN, but an empty token is a
@@ -2271,6 +2264,10 @@ fn check_retirement_packet_threshold(mut c QuicConn, seq u64, now u64) ! {
 	probe_pn := ack_test_largest_sent_pn(c)
 	assert probe_pn > next
 	assert retire_test_recorded(c, probe_pn)! == [seq + 1]
+
+	// The peer issued this sequence number. We never issued it ourselves.
+	assert c.dcid_sequence == seq + 2
+	check_invalid_peer_retirement(mut c, seq + 2, later)!
 }
 
 fn test_path_responses_and_retirement_recovery() {
@@ -2292,6 +2289,9 @@ fn test_path_responses_and_retirement_recovery() {
 	ack_control_test_packets(mut c, now)
 
 	check_lost_retirement_packets(mut c, now)!
+
+	// The peer cannot retire the destination ID of the carrying packet.
+	check_invalid_peer_retirement(mut c, 0, now)!
 }
 
 fn ack_control_test_packets(mut c QuicConn, now u64) {
