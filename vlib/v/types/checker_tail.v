@@ -3890,7 +3890,9 @@ fn (tc &TypeChecker) tuple_tail_return_error(expr_id flat.NodeId, expected []Typ
 }
 
 fn (tc &TypeChecker) expr_has_interface_smartcast_reference(id flat.NodeId) bool {
-	if declared := tc.declared_smartcast_receiver_type(id) {
+	// The smartcast itself may already be popped when the value is checked
+	// (a return inside the branch), while the node keeps its narrowed type.
+	if declared := tc.declared_receiver_expr_type(id) {
 		if unalias_and_unwrap_pointer_type(declared) is Interface {
 			return tc.interface_smartcast_uses_value_pattern(id)
 		}
