@@ -1793,14 +1793,20 @@ fn cid_test_close_code(result PollResult) ?u64 {
 	return none
 }
 
-// cid_test_sent_frames decrypts everything the client sent in `result`.
-fn cid_test_sent_frames(mut c QuicConn, result PollResult) ![]QuicFrame {
-	keys := c.app_write_keys or { panic('unreachable: established asserts this') }
-	mut frames := []QuicFrame{}
-	for dg in result.outgoing {
-		frames << conn_test_decrypt_one_rtt(dg.bytes, c.dcid.len, keys)!
+// cid_test_check_path_response checks the echo and padding on the same datagram.
+fn cid_test_check_path_response(c &QuicConn, packets []QuicDatagram, expected []u8) ! {
+	keys := c.app_write_keys or { return error('no application write keys') }
+	mut responses := 0
+	for packet in packets {
+		for f in conn_test_decrypt_one_rtt(packet.bytes, c.dcid.len, keys)! {
+			if f is PathResponseFrame {
+				assert f.data == expected
+				assert packet.bytes.len >= 1200
+				responses++
+			}
+		}
 	}
-	return frames
+	assert responses == 1
 }
 
 // A server offering an extra connection ID right after the handshake is
@@ -1831,9 +1837,7 @@ fn test_new_connection_id_retire_prior_to_switches_dcid_and_retires_old() {
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == new_cid
-	frames := cid_test_sent_frames(mut c, result)!
-	assert frames.any(it is RetireConnectionIdFrame
-		&& (it as RetireConnectionIdFrame).sequence_number == 0), frames.str()
+	retire_test_check(c, result.outgoing, [u64(0)], 0)!
 }
 
 // RFC 9000 §5.1.1: more active connection IDs than this endpoint's
@@ -1928,9 +1932,7 @@ fn test_repeated_sequence_with_increased_retire_prior_to_retires_old_ids() {
 	assert cid_test_close_code(r2) == none, r2.events.str()
 	assert c.largest_retire_prior_to == 1
 	assert c.dcid == a, 'still sending to the retired sequence 0'
-	frames := cid_test_sent_frames(mut c, r2)!
-	assert frames.any(it is RetireConnectionIdFrame
-		&& (it as RetireConnectionIdFrame).sequence_number == 0), 'no RETIRE_CONNECTION_ID(0) in ${frames}'
+	retire_test_check(c, r2.outgoing, [u64(0)], 0)!
 }
 
 // RFC 9000 §19.15: a connection ID whose sequence number is below a
@@ -1948,9 +1950,7 @@ fn test_new_connection_id_below_retire_prior_to_is_retired_immediately() {
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == current
 	assert 1 !in c.peer_cids, 'an already-retired connection ID was added'
-	frames := cid_test_sent_frames(mut c, result)!
-	assert frames.any(it is RetireConnectionIdFrame
-		&& (it as RetireConnectionIdFrame).sequence_number == 1), frames.str()
+	retire_test_check(c, result.outgoing, [u64(1)], 0)!
 }
 
 // RFC 9000 §8.2.2: a PATH_CHALLENGE MUST be answered with a PATH_RESPONSE
@@ -1963,12 +1963,12 @@ fn test_path_challenge_is_answered_and_path_response_ignored() {
 	mut path_frame := [u8(0x1a), 1, 2, 3, 4, 5, 6, 7, 8]
 	result := cid_test_send(mut c, path_frame, now)!
 	assert cid_test_close_code(result) == none, result.events.str()
-	frames := cid_test_sent_frames(mut c, result)!
-	assert frames.any(it is PathResponseFrame && (it as PathResponseFrame).data == path_frame[1..]), frames.str()
+	cid_test_check_path_response(c, result.outgoing, path_frame[1..])!
 
 	path_frame[0] = 0x1b // unsolicited PATH_RESPONSE
 	r2 := cid_test_send(mut c, path_frame, now)!
 	assert cid_test_close_code(r2) == none
+	retire_test_check(c, r2.outgoing, []u64{}, 0)!
 	assert c.state == .established
 }
 
@@ -2094,12 +2094,7 @@ fn test_retire_prior_to_retires_preferred_address_cid() {
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == next
-	frames := cid_test_sent_frames(mut c, result)!
-	sequences := [u64(0), 1]!
-	for seq in sequences {
-		assert frames.any(it is RetireConnectionIdFrame
-			&& (it as RetireConnectionIdFrame).sequence_number == seq), 'no RETIRE_CONNECTION_ID(${seq}) in ${frames}'
-	}
+	retire_test_check(c, result.outgoing, [u64(0), 1], 0)!
 	// A later NEW_CONNECTION_ID must not bring the retired preferred_address
 	// connection ID back: the seeding runs once.
 	later_cid := []u8{len: 4, init: 4}
@@ -2135,19 +2130,9 @@ fn test_path_response_datagram_is_padded_and_sent_once() {
 	}
 	challenge := [u8(0x1a), 8, 7, 6, 5, 4, 3, 2, 1]
 	result := cid_test_send(mut c, challenge, now)!
-	keys := c.app_write_keys or { panic('unreachable') }
-	mut found := false
-	for dg in result.outgoing {
-		frames := conn_test_decrypt_one_rtt(dg.bytes, c.dcid.len, keys)!
-		if frames.any(it is PathResponseFrame) {
-			found = true
-			assert dg.bytes.len >= 1200, 'PATH_RESPONSE datagram is only ${dg.bytes.len} bytes'
-		}
-	}
-	assert found
+	cid_test_check_path_response(c, result.outgoing, challenge[1..])!
 	ping := cid_test_send(mut c, ack_test_ping, now)!
-	again := cid_test_sent_frames(mut c, ping)!
-	assert !again.any(it is PathResponseFrame), 'PATH_RESPONSE sent twice'
+	retire_test_check(c, ping.outgoing, []u64{}, 0)!
 }
 
 // RFC 9000 §19.15: with the active set full, an increased Retire Prior To
@@ -2165,12 +2150,9 @@ fn test_retire_prior_to_retires_before_counting_toward_limit() {
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == one
-	frames := cid_test_sent_frames(mut c, result)!
-	assert frames.any(it is RetireConnectionIdFrame
-		&& (it as RetireConnectionIdFrame).sequence_number == 0), frames.str()
+	retire_test_check(c, result.outgoing, [u64(0)], 0)!
 	ping := cid_test_send(mut c, ack_test_ping, now)!
-	again := cid_test_sent_frames(mut c, ping)!
-	assert !again.any(it is RetireConnectionIdFrame), 'RETIRE_CONNECTION_ID sent twice'
+	retire_test_check(c, ping.outgoing, []u64{}, 0)!
 }
 
 // RFC 9000 §19.15: NEW_CONNECTION_ID while sending with a zero-length DCID is
@@ -2210,8 +2192,7 @@ fn test_tiny_control_packet_with_short_packet_number_is_sendable() {
 		assert false, 'poll failed: ${err}'
 		return
 	}
-	frames := cid_test_sent_frames(mut c, result)!
-	assert frames.any(it is RetireConnectionIdFrame), frames.str()
+	retire_test_check(c, result.outgoing, [u64(0)], 0)!
 }
 
 // RFC 9000 §19.7: "Servers MUST treat receipt of a NEW_TOKEN frame as a
