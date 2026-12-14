@@ -76,9 +76,9 @@ fn decode_hex(s string) ![]u8 {
 	return hex.decode(s)!
 }
 
-fn vector_keys(v Rfc8032Vector) !(PrivateKey, PublicKey, []u8, []u8) {
-	priv := new_key_from_seed(decode_hex(v.sk)!)
-	return priv, priv.public_key(), decode_hex(v.msg)!, decode_hex(v.sig)!
+// V stores the 32-byte seed followed by the public key.
+fn vector_private_key(v Rfc8032Vector) !PrivateKey {
+	return PrivateKey(decode_hex(v.sk + v.pk)!)
 }
 
 // Verification uses the published public key independently of seed derivation.
@@ -107,10 +107,14 @@ fn test_rfc_8032_key_derivation_and_signing() ! {
 	}
 }
 
-fn test_the_method_and_the_free_function_sign_alike() {
-	priv, _, msg, sig := vector_keys(rfc8032_vectors[1]) or { panic(err) }
-	assert priv.sign(msg) or { panic(err) } == sign(priv, msg) or { panic(err) }
+fn test_the_method_and_the_free_function_sign_alike() ! {
+	v := rfc8032_vectors[1]
+	priv := vector_private_key(v)!
+	msg := decode_hex(v.msg)!
+	sig := priv.sign(msg)!
 	assert sig.len == signature_size
+	assert sig == sign(priv, msg)!
+	assert sig == decode_hex(v.sig)!
 }
 
 fn test_verify_accepts_rfc_8032_signatures() {
@@ -120,9 +124,11 @@ fn test_verify_accepts_rfc_8032_signatures() {
 	}
 }
 
-fn test_sign_is_deterministic() {
-	priv, _, msg, _ := vector_keys(rfc8032_vectors[2]) or { panic(err) }
-	assert sign(priv, msg) or { panic(err) } == sign(priv, msg) or { panic(err) }
+fn test_sign_is_deterministic() ! {
+	v := rfc8032_vectors[2]
+	priv := vector_private_key(v)!
+	msg := decode_hex(v.msg)!
+	assert sign(priv, msg)! == sign(priv, msg)!
 }
 
 fn test_verify_rejects_a_tampered_message() {
@@ -139,12 +145,11 @@ fn test_verify_rejects_a_tampered_signature() {
 	assert !verify(pub_key, msg, tampered) or { panic(err) }
 }
 
-fn test_verify_rejects_a_signature_from_another_key() {
-	priv, _, msg, _ := vector_keys(rfc8032_vectors[1]) or { panic(err) }
-	other, other_pub, _, _ := vector_keys(rfc8032_vectors[2]) or { panic(err) }
-	_ = other
-	assert verify(other_pub, msg, sign(priv, msg) or { panic(err) }) or { panic(err) } == false
-	assert verify(priv.public_key(), msg, sign(other, msg) or { panic(err) }) or { panic(err) } == false
+fn test_verify_rejects_a_signature_from_another_key() ! {
+	pub_key, msg, sig := verification_inputs(rfc8032_vectors[1])!
+	other := vector_private_key(rfc8032_vectors[2])!
+	assert !verify(other.public_key(), msg, sig)!
+	assert !verify(pub_key, msg, sign(other, msg)!)!
 }
 
 fn test_verify_rejects_a_signature_of_the_wrong_length() {
@@ -212,8 +217,8 @@ fn test_public_key_equal_matches_the_underlying_comparison() {
 	assert !pub_key.equal([]u8{len: public_key_size + 1})
 }
 
-fn test_private_key_equal_matches_the_underlying_comparison() {
-	priv, _, _, _ := vector_keys(rfc8032_vectors[1]) or { panic(err) }
+fn test_private_key_equal_matches_the_underlying_comparison() ! {
+	priv := vector_private_key(rfc8032_vectors[1])!
 	assert priv.equal(priv)
 	assert !priv.equal([]u8{len: 5})
 	mut other := priv.clone()
