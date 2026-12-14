@@ -2931,12 +2931,19 @@ fn stream_test_read(mut window ReceiveWindow) ! {
 // repeats it. An acknowledgment of either copy ends it.
 fn test_stream_frames_are_sent_again_on_every_event() {
 	events := ['acknowledged', 'lost by ACK', 'lost by timer', 'probe']!
-	for kind in stream_test_kinds {
-		for event in events {
-			mut c, pn, want, id, now := stream_test_start(kind)!
-			defer {
-				c.handshake.free()
-			}
+	for event in events {
+		mut c, _, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
+		defer {
+			c.handshake.free()
+		}
+		// Acknowledge the HANDSHAKE_DONE reply so its earlier loss deadline
+		// cannot fire before the first stream packet's timer.
+		resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
+		// Finish recovery of each frame before sending the next on this connection.
+		for kind in stream_test_kinds {
+			want, id := stream_test_send(mut c, kind, now)!
+			pn := ack_test_largest_sent_pn(c)
+			assert c.app_sent_frames.in_flight.len == 1, '${kind} ${event}'
 			credit := c.conn_send_window.available()
 			mut sent := PollResult{}
 			mut expected := want
@@ -2952,9 +2959,16 @@ fn test_stream_frames_are_sent_again_on_every_event() {
 				}
 				'lost by timer' {
 					resend_test_pings(mut c, .application_data, 1, now)!
-					resend_test_ack(mut c, .application_data, pn + 1, pn + 1, now + 1000)
-					assert event_test_frames(mut c, .application_data, c.poll(none, now + 1000)!)!.len == 0, '${kind} ${event}'
-					sent = c.process_timeouts(now + 2 * u64(time.second))!
+					now += 1000
+					resend_test_ack(mut c, .application_data, pn + 1, pn + 1, now)
+					early := c.poll(none, now)!
+					assert event_test_frames(mut c, .application_data, early)!.len == 0, '${kind} ${event}'
+					assert pn in c.app_sent_frames.in_flight, '${kind}: lost before the timer'
+					deadline := early.next_timeout or { panic('${kind}: no loss timer') }
+					assert deadline > now, kind
+					now = deadline
+					sent = c.process_timeouts(now)!
+					assert pn !in c.app_sent_frames.in_flight, '${kind}: timer did not declare loss'
 				}
 				else {
 					c.send_pto_probe(.application_data, now, mut sent)!
