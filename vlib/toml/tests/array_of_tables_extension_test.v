@@ -73,3 +73,8 @@ fn test_keys_and_headers_below_arrays_of_tables() {
 		assert to.json(doc) == expected, source
 	}
 }
+
+fn test_array_of_tables_header_updates_last_entry() {
+	doc := toml.parse_text('[[items]]\nid=1\n[[items]]\nid=2\n[items.detail]\nname="second"')!
+	assert to.json(doc) == '{ "items": [ { "id": 1 }, { "id": 2, "detail": { "name": "second" } } ] }'
+}

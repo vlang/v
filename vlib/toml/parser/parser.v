@@ -546,7 +546,8 @@ fn (mut p Parser) find_in_table_path(mut table map[string]ast.Value, key DottedK
 			return error('empty array of tables `${part}`')
 		}
 		selected := if enter_arrays && value is []ast.Value {
-			&value[value.len - 1]
+			// The array is not resized while this element is inspected.
+			unsafe { &value[value.len - 1] }
 		} else {
 			value
 		}
