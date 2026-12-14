@@ -1,12 +1,12 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node }
 import v.types
 
 // A return summary can describe only some owning fields. Dropping a complete
 // temporary additionally requires every returned field to have independent storage.
-fn (mut t Transformer) autofree_call_has_independent_storage(id flat.NodeId) bool {
-	return t.autofree_independent_call_storage(id, []flat.NodeId{})
+fn (mut t Transformer) autofree_call_has_independent_storage(id NodeId) bool {
+	return t.autofree_independent_call_storage(id, []NodeId{})
 }
 
 // Preserve this proof before array initializers and returns become temporaries.
@@ -22,14 +22,14 @@ fn (mut t Transformer) prepare_autofree_independent_return_fns() {
 			|| t.generic_arg_is_unresolved(result_id) {
 			continue
 		}
-		t.autofree_independent_return_fns[decl.idx] = t.autofree_function_has_independent_storage(flat.NodeId(decl.idx), result_id, []flat.NodeId{})
+		t.autofree_independent_return_fns[decl.idx] = t.autofree_function_has_independent_storage(NodeId(decl.idx), result_id, []NodeId{})
 	}
 }
 
-fn (mut t Transformer) autofree_independent_call_storage(id flat.NodeId, visiting []flat.NodeId) bool {
+fn (mut t Transformer) autofree_independent_call_storage(id NodeId, visiting []NodeId) bool {
 	if isnil(t.tc) || !t.valid_node_id(id) || visiting.len >= 24 { return false }
-	call := t.a.nodes[int(id)]
-	if call.kind != .call || call.children_count == 0 { return false }
+	call := t.node_value(id)
+	if !is_call(call) { return false }
 	name := t.tc.resolved_call_name(id) or {
 		if spec := t.generic_call_spec_cache[int(id)] {
 			spec.decl_key
@@ -46,7 +46,7 @@ fn (mut t Transformer) autofree_independent_call_storage(id flat.NodeId, visitin
 		decls := t.cached_generic_fn_decls()
 		if decl := decls[spec.decl_key] { declaration = decl.id }
 	} else if decl := t.call_param_types_decl_index[name] {
-		declaration = flat.NodeId(decl.idx)
+		declaration = NodeId(decl.idx)
 	}
 	if !t.valid_node_id(declaration) || declaration in visiting { return false }
 	if proof := t.autofree_independent_return_fns[int(declaration)] { return proof }
@@ -58,16 +58,16 @@ fn (mut t Transformer) autofree_independent_call_storage(id flat.NodeId, visitin
 	return t.autofree_function_has_independent_storage(declaration, result_type, visiting)
 }
 
-fn (mut t Transformer) autofree_function_has_independent_storage(declaration flat.NodeId, result_type u32, visiting []flat.NodeId) bool {
+fn (mut t Transformer) autofree_function_has_independent_storage(declaration NodeId, result_type u32, visiting []NodeId) bool {
 	if !t.valid_node_id(declaration) || result_type == 0
 		|| visiting.len >= 24 || declaration in visiting {
 		return false
 	}
-	fn_node := t.a.nodes[int(declaration)]
+	fn_node := t.node_value(declaration)
 	if fn_node.kind != .fn_decl { return false }
-	mut returns := []flat.NodeId{}
+	mut returns := []NodeId{}
 	for i in 0 .. fn_node.children_count {
-		t.collect_outer_return_exprs(t.a.child(&fn_node, i), mut returns)
+		t.collect_outer_return_exprs(t.child(fn_node, i), mut returns)
 	}
 	if returns.len == 0 { return false }
 	mut path := visiting.clone()
@@ -144,9 +144,9 @@ fn (t &Transformer) autofree_clone_storage_type_is_independent(expected types.Ty
 	}
 }
 
-fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, expected u32, visiting []flat.NodeId, depth int) bool {
+fn (mut t Transformer) autofree_value_has_independent_storage(id NodeId, expected u32, visiting []NodeId, depth int) bool {
 	if !t.valid_node_id(id) || depth >= 48 || expected == 0 { return false }
-	node := t.a.nodes[int(id)]
+	node := t.node_value(id)
 	mut typ := types.unalias_type(t.tc.parse_type(expected))
 	if typ is types.Unknown || t.generic_arg_is_unresolved(expected) { return false }
 	if typ is types.OptionType || typ is types.ResultType {
@@ -167,15 +167,15 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 			mut has_flag := false
 			mut payload := flat.empty_node
 			for i in 0 .. node.children_count {
-				field := t.a.child_node(&node, i)
+				field := t.a.child_node(node, i)
 				if field.kind != .field_init || field.children_count != 1 { return false }
 				if field.value == 'ok' {
 					has_flag = true
-					flag := t.a.child_node(field, 0)
+					flag := t.first_child_node(field)
 					if flag.kind != .bool_literal { return false }
 					success = flag.value == 'true'
 				} else if field.value == 'value' {
-					payload = t.a.child(field, 0)
+					payload = t.first_child(field)
 				} else if field.value != 'err' {
 					return false
 				}
@@ -208,7 +208,7 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 	}
 	match node.kind {
 		.paren, .expr_stmt, .field_init {
-			return node.children_count == 1 && t.autofree_value_has_independent_storage(t.a.child(&node, 0), expected, visiting, depth + 1)
+			return node.children_count == 1 && t.autofree_value_has_independent_storage(t.first_child(node), expected, visiting, depth + 1)
 		}
 		.string_literal {
 			return typ is types.String
@@ -234,8 +234,8 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 			}
 			mut has_init := false
 			for i in 0 .. node.children_count {
-				child_id := t.a.child(&node, i)
-				child := t.a.nodes[int(child_id)]
+				child_id := t.child(node, i)
+				child := t.node_value(child_id)
 				if node.kind == .array_init && child.kind == .field_init {
 					if child.value in ['len', 'cap'] { continue }
 					if child.value != 'init' || child.children_count != 1 { return false }
@@ -257,29 +257,29 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 				|| node.children_count == 0 {
 				return false
 			}
-			base := t.a.child(&node, 0)
+			base := t.first_child(node)
 			if types.unalias_type(t.tc.resolve_type(base)).source_type_id() != typ.source_type_id()
 				|| !t.autofree_value_has_independent_storage(base, expected, visiting, depth + 1) {
 				return false
 			}
 			for i in 1 .. node.children_count {
-				field := t.a.child_node(&node, i)
+				field := t.a.child_node(node, i)
 				if field.kind != .field_init || field.children_count != 1 { return false }
 				field_type := t.lookup_struct_field_type(typ.source_type_id(), field.value) or { return false }
 				if t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type))
-					|| !t.autofree_value_has_independent_storage(t.a.child(field, 0), field_type, visiting, depth + 1) {
+					|| !t.autofree_value_has_independent_storage(t.first_child(field), field_type, visiting, depth + 1) {
 					return false
 				}
 			}
 			return true
 		}
 		.block, .match_branch {
-			return node.children_count > 0 && t.autofree_value_has_independent_storage(t.a.child(&node, node.children_count - 1), expected, visiting, depth + 1)
+			return node.children_count > 0 && t.autofree_value_has_independent_storage(t.last_child(node), expected, visiting, depth + 1)
 		}
 		.if_expr, .match_stmt {
 			if node.children_count < if node.kind == .if_expr { 3 } else { 2 } { return false }
 			for i in 1 .. node.children_count {
-				if !t.autofree_value_has_independent_storage(t.a.child(&node, i), expected, visiting, depth + 1) {
+				if !t.autofree_value_has_independent_storage(t.child(node, i), expected, visiting, depth + 1) {
 					return false
 				}
 			}
@@ -289,11 +289,11 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 	}
 }
 
-fn (mut t Transformer) autofree_struct_has_independent_storage(node flat.Node, typ u32, visiting []flat.NodeId, depth int) bool {
+fn (mut t Transformer) autofree_struct_has_independent_storage(node Node, typ u32, visiting []NodeId, depth int) bool {
 	info := t.lookup_struct_info(typ) or { return false }
 	mut provided := map[string]bool{}
 	for i in 0 .. node.children_count {
-		field := t.a.child_node(&node, i)
+		field := t.a.child_node(node, i)
 		if field.kind != .field_init || field.children_count != 1 { return false }
 		name := if field.value != '' {
 			field.value
@@ -303,7 +303,7 @@ fn (mut t Transformer) autofree_struct_has_independent_storage(node flat.Node, t
 			return false
 		}
 		field_type := t.lookup_struct_field_type(typ, name) or { return false }
-		if !t.autofree_value_has_independent_storage(t.a.child(field, 0), field_type, visiting, depth + 1) {
+		if !t.autofree_value_has_independent_storage(t.first_child(field), field_type, visiting, depth + 1) {
 			return false
 		}
 		provided[name] = true
@@ -311,7 +311,7 @@ fn (mut t Transformer) autofree_struct_has_independent_storage(node flat.Node, t
 	for field in info.fields {
 		if provided[field.name] { continue }
 		field_type := t.lookup_struct_field_type(typ, field.name) or { return false }
-		if int(field.default_expr) >= 0 {
+		if field.default_expr >= 0 {
 			if !t.autofree_value_has_independent_storage(field.default_expr, field_type, visiting, depth + 1) {
 				return false
 			}
@@ -322,7 +322,7 @@ fn (mut t Transformer) autofree_struct_has_independent_storage(node flat.Node, t
 	return true
 }
 
-fn (mut t Transformer) autofree_default_has_independent_storage(typ u32, visiting []flat.NodeId, depth int) bool {
+fn (mut t Transformer) autofree_default_has_independent_storage(typ u32, visiting []NodeId, depth int) bool {
 	if depth >= 48 { return false }
 	clean := types.unalias_type(t.tc.parse_type(typ))
 	if clean is types.Unknown || t.generic_arg_is_unresolved(typ) { return false }
@@ -335,7 +335,7 @@ fn (mut t Transformer) autofree_default_has_independent_storage(typ u32, visitin
 		return t.autofree_default_has_independent_storage(clean.elem_type.source_type_id(), visiting, depth + 1)
 	}
 	if clean is types.Struct && !t.type_is_union(clean.source_type_id()) {
-		return t.autofree_struct_has_independent_storage(flat.Node{}, clean.source_type_id(), visiting, depth + 1)
+		return t.autofree_struct_has_independent_storage(Node{}, clean.source_type_id(), visiting, depth + 1)
 	}
 	return false
 }
