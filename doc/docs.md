@@ -1514,6 +1514,9 @@ An array is a collection of data elements of the same type. An array literal is 
 list of expressions surrounded by square brackets. An individual element can be
 accessed using an *index* expression. Indexing starts from `0`.
 
+Array elements must have a value type: `void` is not allowed, including through aliases or
+nested arrays. Arrays of `voidptr` or functions returning `void` are allowed.
+
 A string literal keeps its string type even when its text names a type alias.
 For example, `['Speed']` contains strings, while `[Speed(7)]` contains `Speed` values.
 
@@ -1842,7 +1845,8 @@ There are further built-in methods for arrays:
 * `a.insert(i, [3, 4, 5])` inserts several elements
 * `a.prepend(val)` inserts a value at the beginning, equivalent to `a.insert(0, val)`
 * `a.prepend(arr)` inserts elements of array `arr` at the beginning
-* `a.trim(new_len)` truncates the length (if `new_length < a.len`, otherwise does nothing)
+* `a.trim(new_len)` shortens the array to `new_len` elements. It panics for negative lengths
+  and does nothing if `new_len >= a.len`.
 * `a.clear()` empties the array without changing `cap` (equivalent to `a.trim(0)`)
 * `a.delete_many(start, size)` removes `size` consecutive elements from index `start`,
   preserving order. On the C backend, it reuses the backing buffer and keeps capacity when
@@ -2077,6 +2081,10 @@ V also supports arrays with fixed size. Unlike ordinary arrays, their
 length is constant. You cannot append elements to them, nor shrink them.
 You can only modify their elements in place.
 
+Assigning a fixed size array to a new variable copies its elements. For example, given an
+immutable `a` of type `[4]u16`, you can change `b[0]` after `mut b := a` without changing `a[0]`.
+Elements that contain references can still share the data they point to.
+
 Iteration preserves the complete element type, including pointers to generic structs.
 For example, iterating over `[2]&Box[string]` yields `&Box[string]` values.
 
@@ -2184,6 +2192,9 @@ println(buf.bytestr()) // => hel
 ```
 
 ### Maps
+
+To pass a map's address as a `voidptr`, use `voidptr(&m)`.
+Casting the map value itself with `voidptr(m)` is invalid, including inside `unsafe`.
 
 Methods and references on map iteration values address the stored element, including nested maps.
 Postfix updates to a mutable map value field, such as `m[key].level++`, update the stored
@@ -3036,6 +3047,8 @@ When an identifier is just a single underscore, it is ignored.
 
 Types that implement a `next` method returning an `Option` can be iterated
 with a `for` loop.
+An immutable iterator value or parameter is copied for iteration. Its `next` method keeps the
+type's declaring module, including when the loop is inside that module.
 
 ```v
 struct SquareIterator {
@@ -4955,6 +4968,9 @@ This is a special case of a [sum type](#sum-types) declaration.
 Methods declared on a fixed-array alias keep that alias receiver, including methods whose names
 match builtin array methods.
 
+Inherited generic `mut` methods update the original alias value, including through a `mut`
+parameter whose alias has the same name as its underlying type in another module.
+
 Enum aliases stored in struct fields support `.str()` and interpolation using the enum's value name.
 Aliases also inherit custom `.str()` methods, including after unwrapping an optional alias value.
 
@@ -6114,12 +6130,18 @@ fn main() {
 
 ### Generics
 
+Generic callback parameters retain their declared return shape while inferring element types.
+For example, `maps.flat_map` requires a callback returning an array, even when its element type
+is inferred from the callback.
+
 Cross-module privacy violations that do not depend on type parameters are diagnosed even
 in the program's unused generic functions and methods. Accesses that depend on type parameters
 are checked in concrete instances.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.
+Unwrapping those values with `or` preserves the caller's type even when the generic function's
+module declares a different type with the same name.
 
 Omitted fields of a generic struct use their declared defaults, including in nested structs.
 This also applies through concrete generic aliases and imported structs; defaults use the
@@ -6197,6 +6219,8 @@ including shared fields and fixed arrays. This applies to value and heap literal
 Result returns.
 Inside a generic declaration, its type parameters take precedence over same-named concrete
 types. A concrete single-letter struct can still be passed as a generic type argument.
+Generic struct fields retain their concrete argument types when read or printed, even if a
+module type or imported alias has the same name as the declared type parameter.
 
 Currently generic function definitions must declare their type parameters, but in
 future versions, V will infer generic type parameters from single-letter type names in
@@ -6221,6 +6245,9 @@ provides `f64` context to untyped numeric literals; typed arguments still determ
 
 Nested generic calls preserve reference return types when passed directly to another generic
 call, including references stored as map values.
+
+A parameter declared as `[]T` still requires an array when its type argument is inferred.
+For `fn first[T](values []T) T`, `first([1, 2])` infers `T` as `int`, while `first(5)` is invalid.
 
 Generic variadic calls in a reflected field loop infer each scalar or array argument as one
 element. Spreading an array with `...` instead infers the variadic element type from its contents.
@@ -6631,6 +6658,8 @@ to do so will then result in a runtime panic (with the exception of `select` and
 `try_push()` - see below). Attempts to pop will return immediately if the
 associated channel has been closed and the buffer is empty. This situation can be
 handled using an `or {}` block (see [Handling options/results](#handling-optionsresults)).
+When a receive is used as a value, its `or {}` block must provide a default of the channel's
+element type or exit the enclosing scope with `return`, `break`, `continue`, or a nonreturning call.
 An optional `IError` can be passed to `close(err)` so receive operations that use
 `or {}` or `?` can distinguish an error termination from a normal close.
 
@@ -10253,6 +10282,8 @@ cause a panic.
 
 A null reference has to be written as `unsafe { nil }`: outside `unsafe`, the compiler
 rejects direct `nil`, `0` and `voidptr(0)` constants where a non-option reference is expected.
+An explicit pointer cast also requires `unsafe` for a null reference.
+For example, the compiler rejects `&Node(nil)` and accepts `&Node(unsafe { nil })`.
 The same rule applies to explicitly typed global initializers when globals are enabled.
 Raw `voidptr` targets, C declarations, `.c.v` files and translated code retain their
 C interop rules. Comparisons with null values and optional references remain accepted.
@@ -10398,7 +10429,7 @@ To improve safety and maintainability, operator overloading is limited.
 
 #### Type restrictions
 
-- When overriding `<` and `==`, the return type must be strictly `bool`.
+- Overloads of `<` and `==` must return `bool`. A type alias for `bool` is invalid here.
 - Enums and interfaces cannot overload operators, but an alias of an enum can.
 - Both arguments must have the same type (just like with all operators in V).
 - Overloaded operators have to return the same type as the argument
@@ -10562,15 +10593,6 @@ expression is highly improbable. In the JS backend, that does nothing.
 
 - When the prediction can be wrong, as it might cause a performance penalty due to branch
 misprediction.
-
-**When to Use**
-
-- For production builds where you want to reduce the executable size and improve runtime
-performance.
-
-**When to Avoid**
-
-- Where it doesn't work for you.
 
 #### `-fast-math`
 
@@ -10993,9 +11015,14 @@ libraries and include files for Windows and Linux. V will provide you with a lin
 ### Portable C output (`-os cross`)
 
 `-os cross` is not a platform. It asks for *portable* C,
-i.e. C that is not tied to one OS, architecture or C compiler, so that a single
-generated file can be compiled on any of them. It is how V's own bootstrap
-snapshot `vc/v.c` is produced, and it only makes sense with `-o file.c`:
+i.e. C that is not tied to one architecture or C compiler, so that a single
+generated file can be compiled on Unix-like systems such as Linux, macOS and
+FreeBSD. It still names some files of the V checkout that generated it (see
+below). Windows is not covered: files written for one OS, such as `x_nix.c.v`
+and `x_windows.c.v`, contribute only the generating host's variant, so Windows
+needs a file of its own; V's Windows snapshot is generated with `-cross` (below).
+It is how V's own bootstrap snapshot `vc/v.c` is produced, and it only makes
+sense with `-o file.c`:
 
 ```shell
 v -os cross -o /tmp/v.c cmd/v
@@ -11038,9 +11065,16 @@ everywhere_else();
 Conditions that do not depend on the target - `$if prealloc`, `$if debug`, `-d`
 values - are still resolved while generating, exactly as in an ordinary build.
 `#include`s written inside a `$if`, or carrying a target prefix such as
-`#include linux <sys/timerfd.h>`, are guarded the same way, and headers or C
-sources shipped alongside your code are embedded into the output instead of
-being referenced by a path that will not exist on the machine that compiles it.
+`#include linux <sys/timerfd.h>`, are guarded the same way.
+
+A quoted `#include` or an `#insert` in V source is not copied into the output.
+The local headers and C sources of your program, and those of the V modules it
+imports (for example `vlib/os/fd_poll.h` or `vlib/net/afunix.h`), are referenced
+by their absolute path on the machine that generated the file. The machine that compiles it needs
+those files at the same paths, and a link also needs the native objects and
+library flags, which `-generate-c-project` exports. V's published `vc/v.c` and
+`vc/v_win.c` are generated this way, then rewritten by `cmd/tools/gen_vc` to
+paths relative to a V checkout, and `make` compiles them inside one.
 
 What is *not* portable, and is therefore decided while generating, for the host
 V runs on:
@@ -11499,6 +11533,11 @@ a dynamic array's `.data`. Ordinary V fixed-array parameters still require array
 Typed pointers must use the C element representation. For a C `int` array declared as
 `fn C.sum(values [2]int) int`, use `i32` storage such as `values := [i32(10), 20]` and
 pass `&values[0]`; V's platform-width `int` storage is incompatible on 64-bit targets.
+Safe C calls also check explicitly sized numeric pointer types. An `&i32` cannot be passed
+where `&i64` is declared: create an `i64` value and pass its address. The pointed-to values
+must have the same storage width and integer or floating-point representation.
+Platform-sized C ABI spellings, same-width integer signedness and character-pointer
+compatibility retain their existing rules, as do `voidptr`, explicit casts and unsafe calls.
 Pointer constants such as `C.NULL` and `C.INVALID_HANDLE_VALUE` retain their pointer type
 in assignments and comparisons.
 
@@ -11986,7 +12025,9 @@ including builds that hide other symbols by default.
 
 When compiling a Windows DLL with `-shared`, V generates a default `DllMain`
 that calls `_vinit_caller()` on `DLL_PROCESS_ATTACH` and `_vcleanup_caller()`
-on `DLL_PROCESS_DETACH`.
+on `DLL_PROCESS_DETACH` when the DLL is explicitly unloaded (`reserved == NULL`).
+Cleanup releases TinyCC's fiber-local storage keys before the DLL's callbacks become invalid.
+At process termination, Windows releases the process resources without running this teardown.
 
 If you export your own `DllMain`, V will not generate the default one. Call
 `C._vinit_caller()` and `C._vcleanup_caller()` from your entry point to keep
@@ -12004,10 +12045,9 @@ fn C._vcleanup_caller()
 @[export: 'DllMain']
 pub fn dll_main(hinst C.HINSTANCE, reason C.DWORD, reserved C.LPVOID) C.BOOL {
 	_ = hinst
-	_ = reserved
 	if reason == C.DWORD(1) {
 		C._vinit_caller()
-	} else if reason == C.DWORD(0) {
+	} else if reason == C.DWORD(0) && reserved == unsafe { nil } {
 		C._vcleanup_caller()
 	}
 	return C.BOOL(1)

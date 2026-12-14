@@ -4929,6 +4929,10 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if clean_parsed_init_type is Array || clean_parsed_init_type is ArrayFixed {
+		if array_type_has_void_element(clean_parsed_init_type) {
+			tc.record_error_at(.assignment_mismatch, 'invalid void array element type', id,
+				tc.array_init_head_pos(node))
+		}
 		elem_type := array_like_elem_type(clean_parsed_init_type) or { builtin_void_type }
 		init_expr_type := if is_optional_init {
 			Type(OptionType{
@@ -11486,11 +11490,8 @@ fn (tc &TypeChecker) null_constant_expr_text(id flat.NodeId) string {
 	return ''
 }
 
-// record_null_constant_reference_error rejects a compile-time null constant that is
-// converted implicitly to the non-option reference `expected` outside `unsafe`, like the
-// explicit cast `&T(0)` already is. `unsafe { nil }` stays the way to write a null
-// reference. `voidptr` targets, `.c.v` files and translated files are left alone, as
-// they are by the cast rule.
+// record_null_constant_reference_error checks implicit null conversions and explicit
+// nil casts to non-option references. Raw voidptr targets and C interop keep their rules.
 fn (mut tc TypeChecker) record_null_constant_reference_error(kind TypeErrorKind, expr_id flat.NodeId, expected Type) bool {
 	if tc.unsafe_depth > 0 || unalias_type(expected) !is Pointer {
 		return false
@@ -12180,9 +12181,9 @@ fn (tc &TypeChecker) dynamic_array_elem_types_compatible(actual Type, expected T
 }
 
 // pointee_number_storage_checked reports whether numbers behind pointers must be stored
-// the same way (pointee_number_storage_differs). C calls (c_call_arg_compatible), `unsafe`
-// blocks and translated C code skip this check and keep accepting the number pointees
-// they accepted before.
+// the same way (pointee_number_storage_differs). Unsafe blocks and translated C code
+// skip this check. C calls check explicitly sized numeric pointees while retaining
+// compatibility for platform-sized C ABI spellings.
 fn (tc &TypeChecker) pointee_number_storage_checked() bool {
 	return tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file]
 }
@@ -17357,6 +17358,12 @@ pub fn (tc &TypeChecker) alias_method_value_receiver(id flat.NodeId) ?u32 {
 		return none
 	}
 	if key_short_id != alias_short_id {
+		return none
+	}
+	// A same-named type in another module can own the inherited method. Its
+	// qualified declaration must not be mistaken for a method of this alias.
+	base_name := resolve_type_name_for_method(*alias.base_type)
+	if base_name != 0 && key.all_before_last('.') == flat.source_type_name(base_name) {
 		return none
 	}
 	return alias.source_type_id()

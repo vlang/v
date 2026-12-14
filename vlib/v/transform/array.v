@@ -207,7 +207,9 @@ fn (mut t Transformer) make_plain_array_repeat_value(base_id flat.NodeId, count_
 	repeated := t.make_call_expr_typed(repeat_selector, [count, t.make_int_literal(clone_depth)], array_type_id)
 	out_name := t.new_temp('plain_array_repeat')
 	t.pending_stmts << t.make_decl_assign_typed(out_name, repeated, array_type_id)
-	t.pending_stmts << t.make_expr_stmt(t.make_method_call(stable_source, 'free', []flat.NodeId{}))
+	t.pending_stmts << t.make_expr_stmt(t.make_call_typed('array__free', [
+		t.make_prefix(.amp, stable_source),
+	], flat.source_type_void))
 	result := t.make_ident(out_name)
 	t.set_node_typ(int(result), array_type_id)
 	return result

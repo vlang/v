@@ -3436,6 +3436,8 @@ fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, 
 // test compiles do not outlive it.
 fn run_test_binary(bin_file string, args []string) int {
 	mut environment := run_environment()
+	// Tests compile ordinary temporary programs too; keep their expected failures local.
+	environment[c_error_report_disabled_env] = '1'
 	mut session := testsession.begin_run(mut environment)
 	defer {
 		session.end()
@@ -4132,6 +4134,8 @@ struct V3CCompilerFlagOptions {
 	static_link            bool
 	// race marks a `-race` build, which ThreadSanitizer instruments.
 	race bool
+	// Native split builds of the compiler can use the host linker for ThinLTO.
+	parallel_selfhost bool
 }
 
 struct V3CCompilerFlagPlan {
@@ -5294,6 +5298,10 @@ fn v3_shared_exports_data_names(a &flat.FlatAst) []string {
 	return names
 }
 
+fn v3_has_explicit_lto_flag(flags []string) bool {
+	return flags.any(it == '-flto' || it.starts_with('-flto=') || it == '-fno-lto')
+}
+
 fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	omit_libc := options.no_system_libc || (options.is_freestanding && !options.freestanding_with_libc)
 	mut before_inputs := options.environment_c_flags.clone()
@@ -5319,6 +5327,17 @@ fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 		optimization_flags.filter(it != '-flto')
 	} else {
 		optimization_flags
+	}
+	// ThinLTO lets Clang inline hot compiler helpers across the generated C units.
+	// Honor explicit LTO flags from any of the compile or link flag sources.
+	if options.parallel_selfhost && options.parallel_cc && options.c_compiler == 'clang'
+		&& options.target_os == 'macos' && options.target_arch == 'arm64' && options.is_prod
+		&& !options.no_prod_options && !options.is_shared && !options.is_o && !omit_libc
+		&& !options.is_freestanding && !options.race
+		&& !v3_has_explicit_lto_flag(before_inputs)
+		&& !v3_has_explicit_lto_flag(options.dependencies)
+		&& !v3_has_explicit_lto_flag(options.link_ld_flags) {
+		before_inputs << '-flto=thin'
 	}
 	if options.pic_flag.len > 0 {
 		before_inputs << options.pic_flag
@@ -14431,6 +14450,10 @@ pub fn run(args []string) {
 	program_cache_enabled := !cache_with_tcc && persistent_program_cache
 	mut cache_no_parallel_cgen := current_no_parallel
 	mut p := parser.Parser.new(prefs)
+	mut source_owner := track_parser_sources(p)
+	defer {
+		source_owner.release()
+	}
 	p.enable_import_diagnostics()
 	// A diagnostics server only asks of its sources whether they still hold what
 	// it read (see token.File.index_lines_with_quick_sum): builtin too.
@@ -18616,6 +18639,8 @@ pub fn run(args []string) {
 			freestanding_with_libc: 'v_bare_libc' in prefs.user_defines
 			static_link:            'v_bare_static' in prefs.user_defines
 			race:                   race
+			parallel_selfhost:      cmd_v_build && use_parallel_c_compilation
+				&& host_target.os == target.os && host_target.arch == target.arch
 		}
 		c_flag_plan := v3_c_compiler_flag_plan(c_flag_options)
 		large_c_flag_options := V3CCompilerFlagOptions{
@@ -21384,6 +21409,11 @@ fn prune_cached_native_function_prototypes(source string, state &V3ModuleCacheSt
 			}
 		}
 	}
+	if declared_functions.len == 0 && prune_of_no_native_prototypes_keeps(source) {
+		// With no native function declared, the walk below would copy every line
+		// of the whole program's declarations, once for each such module.
+		return source
+	}
 	mut out := strings.new_builder(source.len)
 	mut start := 0
 	for start < source.len {
@@ -21417,6 +21447,17 @@ fn prune_cached_native_function_prototypes(source string, state &V3ModuleCacheSt
 		start = next
 	}
 	return out.str()
+}
+
+// prune_of_no_native_prototypes_keeps tells whether prune_cached_native_function_prototypes
+// returns `source` as it is when no native function is declared: no cache guard is there to
+// resolve, and every line ends with `\n` already, the last one included.
+fn prune_of_no_native_prototypes_keeps(source string) bool {
+	if source.len == 0 {
+		return true
+	}
+	return source[source.len - 1] == `\n` && !source.contains_u8(`\r`)
+		&& !source.contains('#ifndef V3CACHE_PROGRAM_UNIT')
 }
 
 fn cached_native_function_prototype_name(line string) string {

@@ -119,6 +119,7 @@ fn C.snprintf(str &char, size uint, const_format &char, opt ...voidptr) i32
 fn C.wprintf(const_format &u16, opt ...voidptr) i32
 
 // used by Android for (e)println to output to the Android log system / logcat
+@[c_extern]
 pub fn C.android_print(fstream voidptr, const_format &char, opt ...voidptr) i32
 
 fn C.sscanf(str &char, const_format &char, opt ...voidptr) i32
@@ -463,7 +464,7 @@ fn C.LocalFree(voidptr)
 
 fn C.FindFirstFileW(lpFileName &u16, lpFindFileData voidptr) voidptr
 
-fn C.FindFirstFile(lpFileName &u8, lpFindFileData voidptr) voidptr
+fn C.FindFirstFile(lpFileName &u16, lpFindFileData voidptr) voidptr
 
 fn C.FindNextFile(hFindFile voidptr, lpFindFileData voidptr) i32
 

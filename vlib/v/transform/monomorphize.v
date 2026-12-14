@@ -15345,7 +15345,9 @@ fn (mut t Transformer) subst_node_source_value(node flat.Node, args_ids []u32) u
 			return if substituted == source {
 				source
 			} else {
-				t.resolve_substituted_type_text(substituted)
+				// Pin the substituted argument to its caller before resolving the operand.
+				locked := t.lock_colliding_main_substitution_type_text(source, substituted, t.cur_module, t.active_generic_params)
+				t.resolve_substituted_type_text(locked)
 			}
 		}
 		.array_literal {
@@ -17142,6 +17144,9 @@ fn (mut t Transformer) generic_args_name_scan_scope_params(args_ids []u32) bool 
 fn (t &Transformer) generic_args_have_placeholders(args_ids []u32) bool {
 	if t.skip_generics { return false }
 	for arg_id in args_ids {
+		// A callback can bind T to void. Here it is a concrete type argument,
+		// even though expression-type recovery also uses void for missing values.
+		if arg_id == flat.source_type_void { continue }
 		if inferred_type_id(arg_id) || t.generic_arg_is_unresolved(arg_id) { return true }
 	}
 	return false

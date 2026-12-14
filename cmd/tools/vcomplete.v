@@ -118,7 +118,6 @@ const auto_complete_commands = [
 	'test-self',
 	'test',
 	'tool',
-	'tracev',
 	'up',
 	'verify',
 	'watch',
