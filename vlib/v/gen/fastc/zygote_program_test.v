@@ -1,14 +1,5 @@
-module fastc
-
 import os
 import v.cmdexec
-
-// Nested FastC builds select their own C compiler; a GCC choice inherited from the
-// outer runner's VFLAGS (sanitizer and musl jobs) is not a FastC compiler.
-fn testsuite_begin() {
-	os.unsetenv('VFLAGS')
-	os.unsetenv('VOSARGS')
-}
 
 // These programs are built without the unit cache. A compiler that holds TinyCC then
 // compiles their units from one parse of the shared declarations (see FastcZygote);
@@ -24,7 +15,10 @@ fn fastc_uncached_program(name string, files map[string]string, options []string
 	mut args := ['-b', 'fastc', '-nocache', '-enable-globals']
 	args << options
 	args << ['-o', program, root]
-	return cmdexec.run(@VEXE, args), program
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	}), program
 }
 
 fn fastc_remove_uncached_program(program string) {

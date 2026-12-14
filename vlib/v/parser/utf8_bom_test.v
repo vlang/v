@@ -31,23 +31,25 @@ fn test_only_leading_utf8_bom_is_ignored() {
 	path := os.join_path(os.vtmp_dir(), 'utf8_bom_position_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	bom := '\xef\xbb\xbf'
+	mut p := Parser.new(pref.new_preferences())
 	for source in ['module main\n' + bom + '\nfn main() {}\n',
 		bom + bom + 'module main\nfn main() {}\n'] {
 		os.write_file(path, source)!
-		mut p := Parser.new(pref.new_preferences())
+		start := p.diagnostics.len
 		p.parse_file(path)
-		assert p.diagnostics.any(it.message == 'invalid character `${bom}`'), p.diagnostics.str()
+		assert p.diagnostics[start..].any(it.message == 'invalid character `${bom}`'), p.diagnostics.str()
 	}
 	// Short files must not read past the buffer while checking the BOM.
 	for source in ['', '\xef', '\xef\xbb', bom] {
 		os.write_file(path, source)!
 		assert read_source_file_raw(path)! == source
-		mut p := Parser.new(pref.new_preferences())
-		p.parse_file(path)
+		start := p.diagnostics.len
+		a := p.parse_file(path)
+		assert a.source_buffers.last() == source
 		if source == '' || source == bom {
-			assert p.diagnostics.len == 0, p.diagnostics.str()
+			assert p.diagnostics.len == start, p.diagnostics.str()
 		} else {
-			assert p.diagnostics.len > 0
+			assert p.diagnostics.len > start
 		}
 	}
 }

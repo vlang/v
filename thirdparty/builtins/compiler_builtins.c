@@ -7,6 +7,7 @@
 #ifdef __SIZEOF_INT128__
 
 typedef unsigned __int128 tu_int;
+typedef __int128 ti_int;
 typedef unsigned long long du_int;
 
 typedef union {
@@ -74,7 +75,7 @@ tu_int __udivmodti4(tu_int a, tu_int b, tu_int *rem) {
                 r.s.high = n.s.high & (d.s.high - 1);
                 *rem = r.all;
             }
-            return n.s.high >> __clzdi2(d.s.high);
+            return n.s.high >> __builtin_ctzll(d.s.high);
         }
         sr = __clzdi2(d.s.high) - __clzdi2(n.s.high);
         if (sr > n_udword_bits - 2) {
@@ -102,7 +103,7 @@ tu_int __udivmodti4(tu_int a, tu_int b, tu_int *rem) {
         sr = 1 + n_udword_bits + __clzdi2(d.s.low) - __clzdi2(n.s.high);
         if (sr == n_udword_bits) {
             q.s.low = 0;
-            q.s.high = 0;
+            q.s.high = n.s.low;
             r.s.high = 0;
             r.s.low = n.s.high;
         } else if (sr < n_udword_bits) {
@@ -127,7 +128,7 @@ tu_int __udivmodti4(tu_int a, tu_int b, tu_int *rem) {
     ++sr;
     q.s.low = 0;
     if (sr == n_udword_bits) {
-        q.s.high = 0;
+        q.s.high = n.s.low;
         r.s.high = 0;
         r.s.low = n.s.high;
     } else {
@@ -143,8 +144,10 @@ shift_loop:
         r.s.low = (r.s.low << 1) | (q.s.high >> (n_udword_bits - 1));
         q.s.high = (q.s.high << 1) | (q.s.low >> (n_udword_bits - 1));
         q.s.low = (q.s.low << 1);
-        // Compute (r - d) and conditionally subtract
-        const long long s = (long long)(d.all - r.all - 1) >> (n_utword_bits - 1);
+        // s is all ones when r >= d and zero otherwise. The arithmetic shift must
+        // operate on the full 128-bit difference; truncating it to 64 bits gives a
+        // wrong quotient whenever d and r differ in the high word.
+        const ti_int s = (ti_int)(d.all - r.all - 1) >> (n_utword_bits - 1);
         q.s.low |= s & 1;
         r.all -= d.all & s;
     }
