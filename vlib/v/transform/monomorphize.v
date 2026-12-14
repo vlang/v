@@ -6278,6 +6278,33 @@ fn (t &Transformer) generic_fn_value_base_may_match(id NodeId, base_id NodeId, b
 	return false
 }
 
+fn (mut t Transformer) inference_argument_type(child &Node, arg_id NodeId, inference_param_type u32,
+	is_recv_param bool, node Node, call_id NodeId, call_module string) u32 {
+	mut inferred_arg_type := t.generic_call_arg_type_for_inference(arg_id)
+	if !flat.source_type_query(inference_param_type).has(.generic_fn_name) {
+		inferred_arg_type = t.generic_composite_inference_alias_type(inferred_arg_type,
+			call_module)
+	}
+	if child.is_mut && child.op == .amp && is_pointer_type(inferred_arg_type) {
+		// The explicit `mut p &T` marker addresses the caller's pointer slot;
+		// it is ABI indirection, not part of T's inferred source type.
+		inferred_arg_type = raw_base(inferred_arg_type)
+	}
+	if is_recv_param && t.call_is_selector_form(node)
+		&& t.generic_receiver_needs_decl_type_fallback(child.typ, inferred_arg_type) {
+		recv := t.node_value(arg_id)
+		if recv.kind == .ident {
+			lookup_before := if node.pos.offset > 0 { node } else { recv }
+			if decl_type := t.local_decl_type_before_pos(recv.value_text(), lookup_before) {
+				inferred_arg_type = t.generic_receiver_decl_inference_type(child.typ, decl_type, call_module)
+			} else if decl_type := t.local_decl_type_before(recv.value_text(), call_id) {
+				inferred_arg_type = t.generic_receiver_decl_inference_type(child.typ, decl_type, call_module)
+			}
+		}
+	}
+	return inferred_arg_type
+}
+
 fn (mut t Transformer) infer_generic_call_args_from_params(decl GenericFnDecl, call_id NodeId, node Node, call_module string) ?[]u32 {
 	param_names := t.generic_fn_param_names(decl.node, decl.module)
 	if param_names.len == 0 { return none }
@@ -6306,29 +6333,9 @@ fn (mut t Transformer) infer_generic_call_args_from_params(decl GenericFnDecl, c
 			param_idx++
 			continue
 		}
-		mut inferred_arg_type := t.generic_call_arg_type_for_inference(arg_id)
 		inference_param_type := generic_inference_param_type(child)
-		if !flat.source_type_query(inference_param_type).has(.generic_fn_name) {
-			inferred_arg_type = t.generic_composite_inference_alias_type(inferred_arg_type,
-				call_module)
-		}
-		if child.is_mut && child.op == .amp && is_pointer_type(inferred_arg_type) {
-			// The explicit `mut p &T` marker addresses the caller's pointer slot;
-			// it is ABI indirection, not part of T's inferred source type.
-			inferred_arg_type = raw_base(inferred_arg_type)
-		}
-		if is_recv_param && t.call_is_selector_form(node)
-			&& t.generic_receiver_needs_decl_type_fallback(child.typ, inferred_arg_type) {
-			recv := t.node_value(arg_id)
-			if recv.kind == .ident {
-				lookup_before := if node.pos.offset > 0 { node } else { recv }
-				if decl_type := t.local_decl_type_before_pos(recv.value_text(), lookup_before) {
-					inferred_arg_type = t.generic_receiver_decl_inference_type(child.typ, decl_type, call_module)
-				} else if decl_type := t.local_decl_type_before(recv.value_text(), call_id) {
-					inferred_arg_type = t.generic_receiver_decl_inference_type(child.typ, decl_type, call_module)
-				}
-			}
-		}
+		mut inferred_arg_type := t.inference_argument_type(child, arg_id, inference_param_type,
+			is_recv_param, node, call_id, call_module)
 		if (child.is_mut || has_shape(child.typ, .mutable_type)) && is_pointer_type(inferred_arg_type) {
 			// A mutable parameter's leading pointer is its storage ABI, whether the
 			// generic placeholder is direct (`T`) or nested (`Container[T]`).
@@ -8565,29 +8572,9 @@ fn (mut t Transformer) infer_generic_call_args_seeded(decl GenericFnDecl, _id No
 			param_idx++
 			continue
 		}
-		mut inferred_arg_type := t.generic_call_arg_type_for_inference(arg_id)
 		inference_param_type := generic_inference_param_type(child)
-		if !flat.source_type_query(inference_param_type).has(.generic_fn_name) {
-			inferred_arg_type = t.generic_composite_inference_alias_type(inferred_arg_type,
-				call_module)
-		}
-		if child.is_mut && child.op == .amp && is_pointer_type(inferred_arg_type) {
-			// The explicit `mut p &T` marker addresses the caller's pointer slot;
-			// it is ABI indirection, not part of T's inferred source type.
-			inferred_arg_type = raw_base(inferred_arg_type)
-		}
-		if is_recv_param && t.call_is_selector_form(node)
-			&& t.generic_receiver_needs_decl_type_fallback(child.typ, inferred_arg_type) {
-			recv := t.node_value(arg_id)
-			if recv.kind == .ident {
-				lookup_before := if node.pos.offset > 0 { node } else { recv }
-				if decl_type := t.local_decl_type_before_pos(recv.value_text(), lookup_before) {
-					inferred_arg_type = t.generic_receiver_decl_inference_type(child.typ, decl_type, call_module)
-				} else if decl_type := t.local_decl_type_before(recv.value_text(), _id) {
-					inferred_arg_type = t.generic_receiver_decl_inference_type(child.typ, decl_type, call_module)
-				}
-			}
-		}
+		mut inferred_arg_type := t.inference_argument_type(child, arg_id, inference_param_type,
+			is_recv_param, node, _id, call_module)
 		mut defer_numeric_literal := false
 		arg_kind := t.a.nodes[arg_id].kind
 		if arg_kind in [.int_literal, .float_literal]
@@ -11996,7 +11983,7 @@ fn generic_type_name_display(typ string) string {
 	if unlocked != clean { return generic_type_name_display(unlocked) }
 	if !typ.starts_with('fn(') { return typ }
 	close := generic_fn_type_params_close(typ) or { return 'fn ' + typ[2..] }
-	params := split_type_display_params(typ[3..close])
+	params := split_type_display_params(typ[3..close], false)
 	mut displayed_params := []string{cap: params.len}
 	for param in params {
 		displayed_params << generic_fn_param_type_display(param)
@@ -12031,7 +12018,7 @@ fn generic_fn_type_params_close(typ string) ?int {
 	return none
 }
 
-fn split_type_display_params(s string) []string {
+fn split_type_display_params(s string, keep_blank_tail bool) []string {
 	mut parts := []string{}
 	mut paren_depth := 0
 	mut bracket_depth := 0
@@ -12060,7 +12047,7 @@ fn split_type_display_params(s string) []string {
 		}
 	}
 	tail := trimmed_transform_text(s[start..])
-	if tail.len > 0 {
+	if tail.len > 0 || (keep_blank_tail && start < s.len) {
 		parts << tail
 	}
 	return parts

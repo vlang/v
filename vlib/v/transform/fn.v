@@ -8965,48 +8965,29 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			return formatted
 		}
 	}
-	if decimal_format := fixed_decimal_format(format) {
-		if clean_typ_id in [flat.source_type_f32, flat.source_type_f64, transform_format_float_literal] {
+	if clean_typ_id in [flat.source_type_f32, flat.source_type_f64, transform_format_float_literal] {
+		if spec := decimal_format(format) {
 			arg := if clean_typ_id == flat.source_type_f64 {
 				expr
 			} else {
 				t.make_cast(flat.source_type_f64, expr, flat.source_type_f64)
 			}
-			fixed_fn := if decimal_format.trim { 'v3_f64_trimmed' } else { 'v3_f64_fixed' }
-			mut formatted := t.make_call_typed(fixed_fn, [arg,
-				t.make_int_literal(decimal_format.precision)], flat.source_type_string)
-			if decimal_format.width > 0 || decimal_format.left {
-				left := if decimal_format.left { 1 } else { 0 }
-				formatted = if decimal_format.zero && !decimal_format.left {
-					t.make_call_typed('v3_f64_zpad', [formatted,
-						t.make_int_literal(decimal_format.width)], flat.source_type_string)
-				} else {
-					t.make_call_typed('v3_string_pad', [formatted,
-						t.make_int_literal(decimal_format.width), t.make_int_literal(left)], flat.source_type_string)
-				}
-			}
-			return formatted
-		}
-	}
-	if exp_format := exponent_decimal_format(format) {
-		if clean_typ_id in [flat.source_type_f32, flat.source_type_f64, transform_format_float_literal] {
-			arg := if clean_typ_id == flat.source_type_f64 {
-				expr
+			precision := t.make_int_literal(spec.precision)
+			formatted := if spec.suffix in [`e`, `E`, `g`, `G`] {
+				name := if spec.suffix in [`e`, `E`] { 'v3_f64_exp' } else { 'v3_f64_general' }
+				upper := t.make_int_literal(int(spec.suffix in [`E`, `G`]))
+				t.make_call_typed(name, [arg, precision, upper], flat.source_type_string)
 			} else {
-				t.make_cast(flat.source_type_f64, expr, flat.source_type_f64)
+				name := if spec.suffix == 0 { 'v3_f64_trimmed' } else { 'v3_f64_fixed' }
+				t.make_call_typed(name, [arg, precision], flat.source_type_string)
 			}
-			mut formatted := t.make_call_typed('v3_f64_exp', [arg,
-				t.make_int_literal(exp_format.precision), t.make_int_literal(if exp_format.upper {
-					1
-				} else {
-					0
-				})], flat.source_type_string)
-			if exp_format.width > 0 || exp_format.left {
-				left := if exp_format.left { 1 } else { 0 }
-				formatted = t.make_call_typed('v3_string_pad', [formatted,
-					t.make_int_literal(exp_format.width), t.make_int_literal(left)], flat.source_type_string)
+			if spec.width <= 0 && !spec.left { return formatted }
+			width := t.make_int_literal(spec.width)
+			if spec.zero && !spec.left && spec.suffix in [u8(0), `f`] {
+				return t.make_call_typed('v3_f64_zpad', [formatted, width], flat.source_type_string)
 			}
-			return formatted
+			return t.make_call_typed('v3_string_pad', [formatted, width,
+				t.make_int_literal(int(spec.left))], flat.source_type_string)
 		}
 	}
 	if format in ['g', 'G'] && clean_typ_id in [flat.source_type_f32, flat.source_type_f64,
@@ -9023,27 +9004,6 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			t.make_call_typed('v3_string_upper_ascii', [formatted], flat.source_type_string)
 		} else {
 			formatted
-		}
-	}
-	if general_format := general_float_format(format) {
-		if clean_typ_id in [flat.source_type_f32, flat.source_type_f64, transform_format_float_literal] {
-			arg := if clean_typ_id == flat.source_type_f64 {
-				expr
-			} else {
-				t.make_cast(flat.source_type_f64, expr, flat.source_type_f64)
-			}
-			mut formatted := t.make_call_typed('v3_f64_general', [arg,
-				t.make_int_literal(general_format.precision), t.make_int_literal(if general_format.upper {
-					1
-				} else {
-					0
-				})], flat.source_type_string)
-			if general_format.width > 0 || general_format.left {
-				left := if general_format.left { 1 } else { 0 }
-				formatted = t.make_call_typed('v3_string_pad', [formatted,
-					t.make_int_literal(general_format.width), t.make_int_literal(left)], flat.source_type_string)
-			}
-			return formatted
 		}
 	}
 	if is_wide_integer_type_name(clean_typ_id) {
@@ -9388,8 +9348,7 @@ fn plus_numeric_format(format string) ?PlusNumericFormat {
 	}
 	core := format[i..]
 	if core != '' && core != 'd' && core != 'g' && core != 'G'
-		&& fixed_decimal_format(core) == none && exponent_decimal_format(core) == none
-		&& general_float_format(core) == none {
+		&& decimal_format(core) == none {
 		return none
 	}
 	return PlusNumericFormat{
@@ -9400,26 +9359,12 @@ fn plus_numeric_format(format string) ?PlusNumericFormat {
 	}
 }
 
-struct FixedDecimalFormat {
+struct DecimalFormat {
 	width     int
 	precision int
 	zero      bool
 	left      bool
-	trim      bool // no `f`: trim trailing zeros, exponent form outside [1e-5, 999999)
-}
-
-struct ExponentDecimalFormat {
-	width     int
-	precision int
-	left      bool
-	upper     bool
-}
-
-struct GeneralFloatFormat {
-	width     int
-	precision int
-	left      bool
-	upper     bool
+	suffix    u8 // A missing suffix trims trailing zeros and selects exponents by magnitude.
 }
 
 struct CharacterFormat {
@@ -9457,7 +9402,7 @@ fn string_repeat_format(format string) ?(int, bool) {
 	return count, format[format.len - 1] == `R`
 }
 
-fn fixed_decimal_format(format string) ?FixedDecimalFormat {
+fn decimal_format(format string) ?DecimalFormat {
 	if format.len < 2 { return none }
 	mut i := 0
 	mut left := false
@@ -9485,92 +9430,17 @@ fn fixed_decimal_format(format string) ?FixedDecimalFormat {
 		i++
 	}
 	if !has_precision { return none }
-	trim := i == format.len
-	if !trim {
-		if format[i] != `f` { return none }
-		i++
+	mut suffix := u8(0)
+	if i < format.len {
+		if i + 1 != format.len || format[i] !in [`f`, `e`, `E`, `g`, `G`] { return none }
+		suffix = format[i]
 	}
-	if i != format.len { return none }
-	return FixedDecimalFormat{
+	return DecimalFormat{
 		width:     width
 		precision: precision
 		zero:      zero
 		left:      left
-		trim:      trim
-	}
-}
-
-fn exponent_decimal_format(format string) ?ExponentDecimalFormat {
-	if format.len < 2 { return none }
-	mut i := 0
-	mut left := false
-	if i < format.len && format[i] == `-` {
-		left = true
-		i++
-	}
-	if i < format.len && format[i] == `0` {
-		i++
-	}
-	mut width := 0
-	for i < format.len && format[i] >= `0` && format[i] <= `9` {
-		width = width * 10 + int(format[i] - `0`)
-		i++
-	}
-	if i >= format.len || format[i] != `.` { return none }
-	i++
-	mut precision := 0
-	mut has_precision := false
-	for i < format.len && format[i] >= `0` && format[i] <= `9` {
-		has_precision = true
-		precision = precision * 10 + int(format[i] - `0`)
-		i++
-	}
-	if !has_precision || i >= format.len || format[i] !in [`e`, `E`] { return none }
-	upper := format[i] == `E`
-	i++
-	if i != format.len { return none }
-	return ExponentDecimalFormat{
-		width:     width
-		precision: precision
-		left:      left
-		upper:     upper
-	}
-}
-
-fn general_float_format(format string) ?GeneralFloatFormat {
-	if format.len < 2 { return none }
-	mut i := 0
-	mut left := false
-	if format[i] == `-` {
-		left = true
-		i++
-	}
-	if i < format.len && format[i] == `0` {
-		i++
-	}
-	mut width := 0
-	for i < format.len && format[i] >= `0` && format[i] <= `9` {
-		width = width * 10 + int(format[i] - `0`)
-		i++
-	}
-	if i >= format.len || format[i] != `.` { return none }
-	i++
-	mut precision := 0
-	mut has_precision := false
-	for i < format.len && format[i] >= `0` && format[i] <= `9` {
-		has_precision = true
-		precision = precision * 10 + int(format[i] - `0`)
-		i++
-	}
-	if !has_precision || i >= format.len || format[i] !in [`g`, `G`] { return none }
-	upper := format[i] == `G`
-	i++
-	if i != format.len { return none }
-	return GeneralFloatFormat{
-		width:     width
-		precision: precision
-		left:      left
-		upper:     upper
+		suffix:    suffix
 	}
 }
 

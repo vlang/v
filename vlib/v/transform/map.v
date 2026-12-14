@@ -2312,6 +2312,27 @@ fn (t &Transformer) map_optional_value_base_type(typ_id u32) u32 {
 	return typ_id
 }
 
+// Evaluate the key once. A borrowed, destructible key must be cloned before insertion.
+// The caller handles cleanup when the map already contains the key.
+fn (mut t Transformer) declare_map_key(info MapIndexInfo, key_name string, mut result []NodeId) ?bool {
+	mut key_value := t.transform_expr_for_type(info.key_id, info.key_type)
+	mut key_is_owned := t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
+	if !key_is_owned && !isnil(t.tc)
+		&& t.trimmed_alias_type(info.key_type) != flat.source_type_string {
+		key_type := t.tc.parse_type(info.key_type)
+		if t.tc.ownership_type_requires_destruction(key_type) {
+			if _ := t.tc.ownership_default_clone_missing_method(key_type) {
+				return none
+			}
+			key_value = t.make_compiler_default_clone_value(key_value, info.key_type, true)
+			key_is_owned = true
+		}
+	}
+	t.drain_pending(mut result)
+	result << t.make_decl_assign_typed(key_name, key_value, info.key_storage_type)
+	return key_is_owned
+}
+
 // try_lower_map_index_assign supports try lower map index assign handling for Transformer.
 fn (mut t Transformer) try_lower_map_index_assign(id NodeId, node Node) ?[]NodeId {
 	if node.kind !in [.assign, .index_assign] || node.children_count < 2 { return none }
@@ -2320,21 +2341,7 @@ fn (mut t Transformer) try_lower_map_index_assign(id NodeId, node Node) ?[]NodeI
 	key_name := t.new_temp('map_key')
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
-	mut key_value := t.transform_expr_for_type(info.key_id, info.key_type)
-	mut key_is_owned := t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
-	if !key_is_owned && !isnil(t.tc)
-		&& t.trimmed_alias_type(info.key_type) != flat.source_type_string {
-		key_type := t.tc.parse_type(info.key_type)
-		if t.tc.ownership_type_requires_destruction(key_type) {
-			if _ := t.tc.ownership_default_clone_missing_method(key_type) {
-				return []NodeId{}
-			}
-			key_value = t.make_compiler_default_clone_value(key_value, info.key_type, true)
-			key_is_owned = true
-		}
-	}
-	t.drain_pending(mut result)
-	result << t.make_decl_assign_typed(key_name, key_value, info.key_storage_type)
+	key_is_owned := t.declare_map_key(info, key_name, mut result) or { return []NodeId{} }
 	rhs_id := t.a.child(node, 1)
 	if node.op == .assign {
 		value_name := t.new_temp('map_val')
@@ -2509,21 +2516,7 @@ fn (mut t Transformer) try_lower_nested_map_index_assign(node Node) ?[]NodeId {
 	outer_key_name := t.new_temp('map_key')
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
-	mut outer_key_value := t.transform_expr_for_type(outer_info.key_id, outer_info.key_type)
-	mut outer_key_is_owned := t.map_key_expr_creates_owned_value(outer_info.key_id, outer_info.key_type)
-	if !outer_key_is_owned && !isnil(t.tc)
-		&& t.trimmed_alias_type(outer_info.key_type) != flat.source_type_string {
-		outer_key_type := t.tc.parse_type(outer_info.key_type)
-		if t.tc.ownership_type_requires_destruction(outer_key_type) {
-			if _ := t.tc.ownership_default_clone_missing_method(outer_key_type) {
-				return []NodeId{}
-			}
-			outer_key_value = t.make_compiler_default_clone_value(outer_key_value, outer_info.key_type, true)
-			outer_key_is_owned = true
-		}
-	}
-	t.drain_pending(mut result)
-	result << t.make_decl_assign_typed(outer_key_name, outer_key_value, outer_info.key_storage_type)
+	outer_key_is_owned := t.declare_map_key(outer_info, outer_key_name, mut result) or { return []NodeId{} }
 	cleanup_outer_key, outer_key_existed_name := t.prepare_owned_map_set_key_cleanup(outer_key_is_owned, outer_info.key_type, map_expr, outer_info.base_type, outer_key_name, mut result)
 	inner_name := t.load_map_index_current(outer_info, map_expr, outer_key_name, mut result)
 	inner_key_name := t.new_temp('map_key')
@@ -2618,21 +2611,7 @@ fn (mut t Transformer) try_lower_nested_map_delete_call(node Node, base_id NodeI
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
 	outer_key_name := t.new_temp('map_key')
-	mut outer_key_value := t.transform_expr_for_type(outer_info.key_id, outer_info.key_type)
-	mut outer_key_is_owned := t.map_key_expr_creates_owned_value(outer_info.key_id, outer_info.key_type)
-	if !outer_key_is_owned && !isnil(t.tc)
-		&& t.trimmed_alias_type(outer_info.key_type) != flat.source_type_string {
-		outer_key_type := t.tc.parse_type(outer_info.key_type)
-		if t.tc.ownership_type_requires_destruction(outer_key_type) {
-			if _ := t.tc.ownership_default_clone_missing_method(outer_key_type) {
-				return t.make_empty()
-			}
-			outer_key_value = t.make_compiler_default_clone_value(outer_key_value, outer_info.key_type, true)
-			outer_key_is_owned = true
-		}
-	}
-	t.drain_pending(mut result)
-	result << t.make_decl_assign_typed(outer_key_name, outer_key_value, outer_info.key_storage_type)
+	outer_key_is_owned := t.declare_map_key(outer_info, outer_key_name, mut result) or { return t.make_empty() }
 	cleanup_outer_key, outer_key_existed_name := t.prepare_owned_map_set_key_cleanup(outer_key_is_owned, outer_info.key_type, map_expr, outer_info.base_type, outer_key_name, mut result)
 	inner_name := t.load_map_index_current(outer_info, map_expr, outer_key_name, mut result)
 	inner_map_expr := t.make_ident(inner_name)
@@ -3250,21 +3229,7 @@ fn (mut t Transformer) try_lower_map_index_postfix_stmt(id NodeId) ?[]NodeId {
 	key_name := t.new_temp('map_key')
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
-	mut key_value := t.transform_expr_for_type(info.key_id, info.key_type)
-	mut key_is_owned := t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
-	if !key_is_owned && !isnil(t.tc)
-		&& t.trimmed_alias_type(info.key_type) != flat.source_type_string {
-		key_type := t.tc.parse_type(info.key_type)
-		if t.tc.ownership_type_requires_destruction(key_type) {
-			if _ := t.tc.ownership_default_clone_missing_method(key_type) {
-				return []NodeId{}
-			}
-			key_value = t.make_compiler_default_clone_value(key_value, info.key_type, true)
-			key_is_owned = true
-		}
-	}
-	t.drain_pending(mut result)
-	result << t.make_decl_assign_typed(key_name, key_value, info.key_storage_type)
+	key_is_owned := t.declare_map_key(info, key_name, mut result) or { return []NodeId{} }
 	cleanup_key, existing_key_name := t.prepare_owned_map_set_key_cleanup(key_is_owned,
 		info.key_type, map_expr, info.base_type, key_name, mut result)
 	t.lower_map_index_postfix_with_info(info, map_expr, key_name, node.op, id, mut result)
@@ -3288,21 +3253,7 @@ fn (mut t Transformer) try_lower_map_index_append_stmt_with_prelude(id NodeId, p
 	key_name := t.new_temp('map_key')
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
-	mut key_value := t.transform_expr_for_type(info.key_id, info.key_type)
-	mut key_is_owned := t.map_key_expr_creates_owned_value(info.key_id, info.key_type)
-	if !key_is_owned && !isnil(t.tc)
-		&& t.trimmed_alias_type(info.key_type) != flat.source_type_string {
-		key_type := t.tc.parse_type(info.key_type)
-		if t.tc.ownership_type_requires_destruction(key_type) {
-			if _ := t.tc.ownership_default_clone_missing_method(key_type) {
-				return []NodeId{}
-			}
-			key_value = t.make_compiler_default_clone_value(key_value, info.key_type, true)
-			key_is_owned = true
-		}
-	}
-	t.drain_pending(mut result)
-	result << t.make_decl_assign_typed(key_name, key_value, info.key_storage_type)
+	key_is_owned := t.declare_map_key(info, key_name, mut result) or { return []NodeId{} }
 	cleanup_key, existing_key_name := t.prepare_owned_map_set_key_cleanup(key_is_owned, info.key_type, map_expr, info.base_type, key_name, mut result)
 	if !t.lower_map_index_append_with_info_and_prelude(info, map_expr, key_name, t.a.child(&node,
 		1), id, pre_append_stmts, existing_key_name, mut result) {

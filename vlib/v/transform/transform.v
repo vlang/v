@@ -6050,50 +6050,8 @@ fn (mut w Transformer) drop_worker_caches() {
 // nothing even with one fork per scan thread.
 fn (t &Transformer) fork_scan_worker(wtc &types.TypeChecker) &Transformer {
 	mut w := t.fork_program_view(t.a, wtc, map[string]bool{}, false)
-	w.alias_cache = &AliasCache{}
-	w.sum_cache = &AliasCache{}
-	w.module_type_cache = &ModuleTypeCache{}
-	w.enum_selector_cache = &EnumSelectorCache{}
-	w.struct_guess_cache = &AliasCache{}
-	w.var_type_cache = &VarTypeIndexCache{}
-	w.qname_scratch = &QualifiedNameScratch{}
-	w.generic_unresolved_cache = &GenericUnresolvedCache{}
-	w.generic_spec_decode_cache = &TypeLookupCache{
-		entries: map[u32]u32{}
-		misses:  map[u32]bool{}
-	}
-	w.receiver_method_cache = &ReceiverMethodCache{}
-	w.promote_text_cache = &PromoteTextCache{}
-	w.used_fn_name_cache = &UsedFnNameCache{}
-	w.struct_field_type_cache = &FieldTypeCache{}
-	w.variant_short_name_cache = &AliasCache{}
-	w.selector_type_cache = &SelectorTypeCache{}
-	w.resolved_call_return_cache = &ResolvedCallReturnCache{}
-	w.fn_return_name_cache = new_fn_return_name_cache()
-	w.variant_match_cache = &VariantMatchCache{}
-	w.alias_target_cache = &AliasTargetCache{}
+	w.install_fresh_worker_caches()
 	w.noreturn_names = t.noreturn_names
-	w.resolved_call_decl_cache = &ResolvedCallDeclCache{}
-	w.call_qualified_name_cache = &CallQualifiedNameCache{}
-	w.interface_type_cache = &ContextLookupCache{
-		entries: map[u32]u32{}
-		misses:  map[u32]bool{}
-	}
-	w.alias_equivalent_names_cache = &EquivalentNamesCache{}
-	w.enum_expected_cache = &EnumExpectedCache{}
-	w.type_alias_name_cache = &ContextBoolLookupCache{
-		entries: map[u32]i8{}
-	}
-	w.raw_return_alias_cache = &ContextBoolLookupCache{}
-	w.append_elem_interface_cache = &ElemInterfaceCache{}
-	w.alias_receiver_method_cache = &LookupCache{
-		entries: map[u64]string{}
-		misses:  map[u64]bool{}
-	}
-	w.interface_box_param_cache = &SourceTypeBoolCache{}
-	w.call_variadic_cache = &BoolLookupCache{}
-	w.str_alias_cache = &StrAliasCache{}
-	w.file_import_cache = &util.KeyRecentCache{}
 	w.generic_fn_decls_cache = map[string]GenericFnDecl{}
 	w.generic_fn_decls_ready = false
 	w.generic_call_spec_cache = map[int]GenericCallSpec{}
@@ -15119,58 +15077,25 @@ fn (mut t Transformer) rewrite_escaping_interface_box_return_expr_rec(id NodeId,
 		}
 		return t.make_ident(tmp_name)
 	}
-	if node.kind == .if_expr {
-		return t.rewrite_escaping_interface_box_if_return_expr(node, mut replacements)
-	}
-	if node.kind == .match_stmt {
-		return t.rewrite_escaping_interface_box_match_return_expr(node, mut replacements)
-	}
 	if node.kind == .match_branch {
 		return t.rewrite_escaping_interface_box_match_branch_return_expr(node, mut replacements)
 	}
 	if node.kind == .block {
 		return t.rewrite_escaping_interface_box_block_return_expr(node, mut replacements)
 	}
-	if !return_expr_node_can_hold_escaping_interface_box(node) { return none }
-	mut children := []NodeId{cap: node.children_count}
-	mut changed := false
-	for i in 0 .. node.children_count {
-		child_id := t.a.child(node, i)
-		if rewritten := t.rewrite_escaping_interface_box_return_expr_rec(child_id, mut replacements) {
-			children << rewritten
-			changed = true
-		} else {
-			children << child_id
-		}
+	// Branch conditions and match subjects are never returned.
+	branching := node.kind in [.if_expr, .match_stmt]
+	if branching {
+		if node.children_count < 2 { return none }
+	} else if !return_expr_node_can_hold_escaping_interface_box(node) {
+		return none
 	}
-	if !changed { return none }
-	return t.copy_node_with_children(node, children)
-}
-
-fn (mut t Transformer) rewrite_escaping_interface_box_if_return_expr(node Node, mut replacements map[string]string) ?NodeId {
-	if node.children_count < 2 { return none }
 	mut children := []NodeId{cap: node.children_count}
-	children << t.first_child(node)
-	mut changed := false
-	for i in 1 .. node.children_count {
-		child_id := t.a.child(node, i)
-		if rewritten := t.rewrite_escaping_interface_box_return_expr_rec(child_id, mut replacements) {
-			children << rewritten
-			changed = true
-		} else {
-			children << child_id
-		}
+	if branching {
+		children << t.first_child(node)
 	}
-	if !changed { return none }
-	return t.copy_node_with_children(node, children)
-}
-
-fn (mut t Transformer) rewrite_escaping_interface_box_match_return_expr(node Node, mut replacements map[string]string) ?NodeId {
-	if node.children_count < 2 { return none }
-	mut children := []NodeId{cap: node.children_count}
-	children << t.first_child(node)
 	mut changed := false
-	for i in 1 .. node.children_count {
+	for i in children.len .. node.children_count {
 		child_id := t.a.child(node, i)
 		if rewritten := t.rewrite_escaping_interface_box_return_expr_rec(child_id, mut replacements) {
 			children << rewritten
@@ -27028,35 +26953,9 @@ fn typeof_display_fn_type_text(name string) string {
 }
 
 fn typeof_display_fn_param_type_list(text string) string {
-	mut parts := []string{}
-	mut start := 0
-	mut paren_depth := 0
-	mut bracket_depth := 0
-	for i in 0 .. text.len {
-		match text[i] {
-			`(` {
-				paren_depth++
-			}
-			`)` {
-				paren_depth--
-			}
-			`[` {
-				bracket_depth++
-			}
-			`]` {
-				bracket_depth--
-			}
-			`,` {
-				if paren_depth == 0 && bracket_depth == 0 {
-					parts << typeof_display_fn_param_type_text(trimmed_transform_text(text[start..i]))
-					start = i + 1
-				}
-			}
-			else {}
-		}
-	}
-	if start < text.len {
-		parts << typeof_display_fn_param_type_text(trimmed_transform_text(text[start..]))
+	mut parts := split_type_display_params(text, true)
+	for i, part in parts {
+		parts[i] = typeof_display_fn_param_type_text(part)
 	}
 	return parts.join(', ')
 }
@@ -27151,35 +27050,9 @@ fn typeof_display_matching_bracket(text string, open int) int {
 }
 
 fn typeof_display_type_list(text string) string {
-	mut parts := []string{}
-	mut start := 0
-	mut paren_depth := 0
-	mut bracket_depth := 0
-	for i in 0 .. text.len {
-		match text[i] {
-			`(` {
-				paren_depth++
-			}
-			`)` {
-				paren_depth--
-			}
-			`[` {
-				bracket_depth++
-			}
-			`]` {
-				bracket_depth--
-			}
-			`,` {
-				if paren_depth == 0 && bracket_depth == 0 {
-					parts << typeof_display_type_text(trimmed_transform_text(text[start..i]))
-					start = i + 1
-				}
-			}
-			else {}
-		}
-	}
-	if start < text.len {
-		parts << typeof_display_type_text(trimmed_transform_text(text[start..]))
+	mut parts := split_type_display_params(text, true)
+	for i, part in parts {
+		parts[i] = typeof_display_type_text(part)
 	}
 	return parts.join(', ')
 }
