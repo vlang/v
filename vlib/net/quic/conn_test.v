@@ -1176,22 +1176,8 @@ fn check_peer_close(mut c QuicConn, now u64, deadline u64, reason string) ! {
 	assert c.compute_next_timeout() == none
 }
 
-// test_idle_timeout_mechanism_fires_after_configured_window is a sanity
-// regression test for the idle-timeout mechanism itself, written while
-// verifying a maintainer "Local AI Review" finding on PR #28083
-// (2026-08-14). It also caught a genuine self-inflicted bug: an earlier
-// attempt at this fix "corrected" idle_timeout_deadline() to route its
-// already-real, nanosecond-scale `time.Duration` through `.milliseconds()`
-// before combining with `now` -- but `now` is nanosecond-scale throughout
-// this module (time.sys_mono_now()-sourced; see loss_detection_test.v's
-// own RTT-sample assertions, e.g. `ld.rtt.latest_rtt == 1000 *
-// time.nanosecond`, for independent confirmation), so that "fix" shrank the
-// real timeout to a tiny millisecond COUNT and made the deadline arrive
-// almost immediately instead of after the configured window. The ORIGINAL
-// code (a bare `u64(timeout)`, no conversion) was correct all along; this
-// test's own first draft (using tiny `now` deltas modeled on the wrong,
-// millisecond assumption) could not have caught that mistake either, since
-// small deltas pass trivially regardless of which formula is used.
+// Regression for PR #28083. The wire timeout is in milliseconds, while
+// packet timestamps and absolute deadlines are in nanoseconds.
 fn test_idle_timeout_mechanism_fires_after_configured_window() {
 	mut own_params := generous_transport_params()
 	own_params.max_idle_timeout = 5000 // milliseconds, per RFC 9000 §18.2's wire format
@@ -1202,55 +1188,32 @@ fn test_idle_timeout_mechanism_fires_after_configured_window() {
 		c.handshake.free()
 	}
 
-	// Genuinely idle (nothing received or sent since establishment) and
-	// well past the real 5-second (5_000_000_000ns) window -- must close.
-	now += 6_000_000_000
-	final_result := c.process_timeouts(now)!
-	assert c.state() == .closed
-	assert final_result.events.any(it.kind == .connection_closed)
-}
+	window := u64(5_000_000_000)
+	original := c.idle_timeout_deadline() or { panic('missing initial idle deadline') }
+	assert original == c.idle_timeout.last_reset? + window
 
-// test_process_one_rtt_packet_resets_idle_timer_on_receive is a regression
-// test for a maintainer "Local AI Review" finding on PR #28083 (2026-08-14,
-// a different LLM than the closing_deadline round): conn.v never called
-// IdleTimeoutState.note_packet_received at all -- only note_packet_sent was
-// wired in (build_initial_packet/build_handshake_packet/
-// build_one_rtt_packet). An otherwise active connection that only RECEIVES
-// data (never itself initiates a send) would incorrectly idle-timeout at
-// the original deadline. Verifying this surfaced a second, deeper bug:
-// note_packet_received itself had RFC 9000 §10.1's rule backwards --
-// gating the RECEIVE-side restart on ack-eliciting, when the RFC's
-// ack-eliciting condition applies only to the SEND side; receive restarts
-// unconditionally on ANY successfully processed packet (fixed in
-// idle_timeout.v, which also dropped the now-unnecessary is_ack_eliciting
-// parameter).
-//
-// White-box (same-module), calling process_one_rtt_packet directly rather
-// than through poll(): this module's own drain_outgoing unconditionally
-// ACKs every received 1-RTT packet in the SAME poll() call
-// (a non-empty `app_received` gates an outgoing ACK with no ack-eliciting
-// check), and building that ACK packet calls note_packet_sent -- so a
-// poll()-driven test can never isolate "receive alone resets the timer"
-// from "the auto-generated ACK response resets it," the same masking shape
-// already seen once this session (a stale PTO masking the closing_deadline
-// gap). Calling process_one_rtt_packet directly, before drain_outgoing ever
-// runs, is the only way to observe the receive-side effect in isolation.
-fn test_process_one_rtt_packet_resets_idle_timer_on_receive() {
-	mut c, _, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-
+	// Process the packet directly so an ACK sent by poll() cannot mask
+	// a missing receive-side timer reset (RFC 9000 §10.1).
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
 	server_app_keys := read_keys.current_keys
 	stream_frame := encode_stream_frame(1, 0, 'keepalive'.bytes(), false, false)!
 	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), stream_frame, server_app_keys, false)!
 
-	now += 4000
+	now += 1_000_000_000
 	mut result := PollResult{}
 	c.process_one_rtt_packet(incoming.bytes, now, mut result)!
-	last_reset := c.idle_timeout.last_reset or { u64(0) }
-	assert last_reset == now
+	assert c.idle_timeout.last_reset? == now
+	deadline := c.idle_timeout_deadline() or { panic('missing updated idle deadline') }
+	assert deadline == now + window
+	assert deadline > original
+
+	expired := c.process_timeouts(deadline)!
+	assert c.state() == .closed
+	assert expired.events.len == 1
+	assert expired.events[0].kind == .connection_closed
+	assert expired.events[0].reason == 'idle timeout'
+	assert expired.outgoing.len == 0
+	assert expired.next_timeout == none
 }
 
 // test_handshake_done_rejected_when_role_is_server is a regression test for
