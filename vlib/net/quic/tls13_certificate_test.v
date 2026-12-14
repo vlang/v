@@ -9,6 +9,7 @@ import encoding.hex
 // byte-for-byte before use (see PROGRESS.md).
 const rfc8446_certificate_verify_worked_example = '20202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020544c5320312e332c20736572766572204365727469666963617465566572696679000101010101010101010101010101010101010101010101010101010101010101'
 
+const certificate_test_empty_bytes = []u8{}
 const certificate_test_hash = []u8{len: 32, init: 0x01}
 
 fn test_certificate_verify_signed_content_matches_rfc8446_worked_example() {
@@ -53,7 +54,7 @@ fn build_test_certificate_body(entries []u8) []u8 {
 fn test_parse_certificate_single_entry_round_trip() {
 	input := [300]u8{init: 0x42}
 	cert_data := input[..]
-	entry := build_test_certificate_entry(cert_data, []u8{})
+	entry := build_test_certificate_entry(cert_data, certificate_test_empty_bytes)
 	body := build_test_certificate_body(entry)
 
 	parsed := parse_certificate(body)!
@@ -84,7 +85,7 @@ fn test_parse_certificate_rejects_entry_with_illegal_extension() {
 	leaf_ext := encode_extension(ext_supported_versions, sv[..])!
 
 	leaf_entry := build_test_certificate_entry(leaf_cert[..], leaf_ext)
-	intermediate_entry := build_test_certificate_entry(intermediate_cert[..], []u8{})
+	intermediate_entry := build_test_certificate_entry(intermediate_cert[..], certificate_test_empty_bytes)
 	mut entries := []u8{cap: leaf_entry.len + intermediate_entry.len}
 	entries << leaf_entry
 	entries << intermediate_entry
@@ -98,7 +99,7 @@ fn test_parse_certificate_rejects_entry_with_illegal_extension() {
 }
 
 fn test_parse_certificate_rejects_empty_certificate_list() {
-	body := build_test_certificate_body([]u8{})
+	body := build_test_certificate_body(certificate_test_empty_bytes)
 	parse_certificate(body) or {
 		assert err.msg().contains('must not be empty')
 		return
@@ -107,7 +108,7 @@ fn test_parse_certificate_rejects_empty_certificate_list() {
 }
 
 fn test_parse_certificate_rejects_empty_cert_data() {
-	entry := build_test_certificate_entry([]u8{}, []u8{})
+	entry := build_test_certificate_entry(certificate_test_empty_bytes, certificate_test_empty_bytes)
 	body := build_test_certificate_body(entry)
 	parse_certificate(body) or {
 		assert err.msg().contains('must not be empty')
@@ -128,7 +129,7 @@ fn test_parse_certificate_rejects_truncated_context() {
 
 fn test_parse_certificate_rejects_list_length_mismatch() {
 	cert_data := [10]u8{init: 0x01}
-	entry := build_test_certificate_entry(cert_data[..], []u8{})
+	entry := build_test_certificate_entry(cert_data[..], certificate_test_empty_bytes)
 	mut body := build_test_certificate_body(entry)
 	// Corrupt the declared certificate_list length (at offset 1..4, since
 	// certificate_request_context is empty) to claim one extra byte.
@@ -195,7 +196,7 @@ fn test_parse_certificate_verify_accepts_empty_signature() {
 	// length is syntactically legal at the wire-parsing layer, even
 	// though no real signature is ever actually empty. Rejecting it here
 	// would exceed what the grammar itself requires.
-	body := build_test_certificate_verify_body(sig_scheme_ecdsa_secp256r1_sha256, []u8{})
+	body := build_test_certificate_verify_body(sig_scheme_ecdsa_secp256r1_sha256, certificate_test_empty_bytes)
 	parsed := parse_certificate_verify(body)!
 	assert parsed.signature.len == 0
 }

@@ -41,6 +41,7 @@ fn build_test_u16_vector(data []u8) []u8 {
 	return buf
 }
 
+const test_no_extensions = []u8{}
 const test_hrr_random = hello_retry_request_random[..]
 const test_hrr_key_share_ext = encode_extension(ext_key_share, [u8(0x00), 0x17])!
 const test_server_alpn_ext = encode_extension(ext_alpn, [u8(0), 3, 2, u8(`h`), u8(`3`)])!
@@ -78,7 +79,7 @@ fn build_test_key_share_server_entry(group u16, key_exchange []u8) []u8 {
 
 fn test_parse_server_hello_detects_hello_retry_request() {
 	// KeyShareHelloRetryRequest: just a NamedGroup, no key_exchange data.
-	body := build_test_server_hello(test_hrr_random, test_hrr_key_share_ext, []u8{})
+	body := build_test_server_hello(test_hrr_random, test_hrr_key_share_ext, test_no_extensions)
 
 	result := parse_server_hello(body)!
 	match result {
@@ -110,7 +111,7 @@ fn test_parse_server_hello_hello_retry_request_cookie_only() {
 	cookie_value := cookie_bytes[..]
 	cookie_data := build_test_u16_vector(cookie_value)
 	cookie_ext := encode_extension(ext_cookie, cookie_data) or { panic(err) }
-	body := build_test_server_hello(test_hrr_random, []u8{}, cookie_ext)
+	body := build_test_server_hello(test_hrr_random, test_no_extensions, cookie_ext)
 
 	result := parse_server_hello(body)!
 	match result {
@@ -229,7 +230,7 @@ fn test_parse_server_hello_rejects_missing_supported_versions() {
 }
 
 fn test_parse_server_hello_rejects_missing_key_share() {
-	body := build_test_server_hello(test_zero_server_random, []u8{}, []u8{})
+	body := build_test_server_hello(test_zero_server_random, test_no_extensions, test_no_extensions)
 	parse_server_hello(body) or {
 		assert err.msg().contains('key_share')
 		return
@@ -242,7 +243,7 @@ fn test_parse_server_hello_rejects_empty_key_exchange() {
 	// RFC 8446 §4.2.8's opaque key_exchange<1..2^16-1> minimum.
 	key_share := [u8(0x00), 0x17, 0x00, 0x00]!
 	ks_ext := encode_extension(ext_key_share, key_share[..]) or { panic(err) }
-	body := build_test_server_hello(test_zero_server_random, ks_ext, []u8{})
+	body := build_test_server_hello(test_zero_server_random, ks_ext, test_no_extensions)
 	parse_server_hello(body) or {
 		assert err.msg().contains('must not be empty')
 		return
