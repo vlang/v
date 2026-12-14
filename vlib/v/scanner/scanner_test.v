@@ -480,6 +480,52 @@ fn test_lifetime_like_string_expressions_remain_strings() {
 	}
 }
 
+fn test_lifetime_member_boundaries_ignore_grouped_initializer_newlines() {
+	source := "struct Holder['a] {
+	active bool = (yes()
+		&& 'a b'.contains('b'))
+	flags []bool = [yes()
+		&& 'c d'.contains('d')]
+	nested []bool = [(yes()
+		&& 'e f'.contains('f'))]
+	value &&'a int
+	label string = '+'
+}
+
+interface Reader {
+	first() int
+	second['a](p &&'a int) &'a int
+}
+"
+	for is_fmt in [false, true] {
+		defines := if is_fmt { []string{} } else { ['ownership'] }
+		for mode in [Mode.normal, .scan_comments, .skip_interpolation] {
+			mut files := token.FileSet.new()
+			mut file := files.add_file('grouped_member_defaults.v', source.len)
+			file.index_lines(source)
+			mut lexer := new_scanner(&pref.Preferences{
+				is_fmt: is_fmt
+				user_defines: defines
+			}, mode)
+			lexer.init(file, source)
+			mut lifetimes := []string{}
+			mut strings := []string{}
+			for {
+				tok := lexer.scan()
+				match tok {
+					.lifetime { lifetimes << lexer.lit }
+					.string { strings << lexer.lit }
+					.eof { break }
+					else {}
+				}
+			}
+			assert lexer.diagnostics.len == 0, lexer.diagnostics.str()
+			assert lifetimes == ["'a", "'a", "'a", "'a", "'a"], lifetimes.str()
+			assert strings == ["'a b'", "'b'", "'c d'", "'d'", "'e f'", "'f'", "'+'"], strings.str()
+		}
+	}
+}
+
 fn test_named_lifetimes_in_expressions() {
 	for source, expected in {
 		"x := Box['a, 'b]{}":                       ["'a", "'b"]

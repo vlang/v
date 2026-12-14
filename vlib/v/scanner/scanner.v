@@ -35,8 +35,9 @@ mut:
 	after_dot      bool
 	lifetime_probe bool
 	// -1 while reading a type header, 1 at member level, deeper in nested expressions.
-	member_depth    int
-	member_boundary int // opening brace or last explicit or inserted semicolon in a type body
+	member_depth       int
+	member_group_depth int // parentheses and brackets inside a type body
+	member_boundary    int // opening brace or last top-level member semicolon
 pub mut:
 	src                 string
 	offset              int
@@ -91,6 +92,8 @@ pub fn (mut s Scanner) skip_block_to(offset int) {
 	s.insert_semi = true
 	s.after_dot = false
 	s.member_depth = 0
+	s.member_group_depth = 0
+	s.member_boundary = 0
 }
 
 // init resets the scanner for src, ignoring a leading UTF-8 byte order mark.
@@ -103,6 +106,7 @@ pub fn (mut s Scanner) init(file &token.File, src string) {
 	s.after_dot = false
 	s.lifetime_probe = false
 	s.member_depth = 0
+	s.member_group_depth = 0
 	s.member_boundary = 0
 	s.in_str_incomplete = false
 	s.in_str_inter = false
@@ -412,7 +416,8 @@ pub fn (mut s Scanner) scan() token.Token {
 	preserve_insert_semi := s.insert_semi
 	s.insert_semi = false
 	if c == `\n` {
-		if s.member_depth == 1 { s.member_boundary = s.pos }
+		// A continuation inside () or [] is not the start of another member.
+		if s.member_depth == 1 && s.member_group_depth == 0 { s.member_boundary = s.pos }
 		s.lit = ''
 		return .semicolon
 	} else if c == `/` {
@@ -443,6 +448,7 @@ pub fn (mut s Scanner) scan() token.Token {
 	} else if (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || c == `_` || c == `@` {
 		s.offset++
 		if c == `@` && s.peek_byte(0) == `[` {
+			if s.member_depth > 0 { s.member_group_depth++ }
 			s.offset++
 			return .attribute
 		}
@@ -721,6 +727,7 @@ pub fn (mut s Scanner) scan() token.Token {
 		}
 		`#` {
 			if s.peek_byte(0) == `[` {
+				if s.member_depth > 0 { s.member_group_depth++ }
 				s.offset++
 				// gated index `a#[..]`; the parser reads the marker from lit
 				s.lit = '#'
@@ -752,6 +759,7 @@ pub fn (mut s Scanner) scan() token.Token {
 		`{` {
 			if s.member_depth < 0 {
 				s.member_depth = 1
+				s.member_group_depth = 0
 				s.member_boundary = s.pos
 			} else if s.member_depth > 0 {
 				s.member_depth++
@@ -764,6 +772,7 @@ pub fn (mut s Scanner) scan() token.Token {
 		`}` {
 			if s.member_depth > 0 {
 				s.member_depth--
+				if s.member_depth == 0 { s.member_group_depth = 0 }
 			}
 			if s.in_str_inter {
 				s.str_inter_cbr_depth--
@@ -777,22 +786,26 @@ pub fn (mut s Scanner) scan() token.Token {
 			return .rcbr
 		}
 		`(` {
+			if s.member_depth > 0 { s.member_group_depth++ }
 			return .lpar
 		}
 		`)` {
+			if s.member_group_depth > 0 { s.member_group_depth-- }
 			s.insert_semi = true
 			return .rpar
 		}
 		`[` {
+			if s.member_depth > 0 { s.member_group_depth++ }
 			s.lit = ''
 			return .lsbr
 		}
 		`]` {
+			if s.member_group_depth > 0 { s.member_group_depth-- }
 			s.insert_semi = true
 			return .rsbr
 		}
 		`;` {
-			if s.member_depth == 1 { s.member_boundary = s.pos }
+			if s.member_depth == 1 && s.member_group_depth == 0 { s.member_boundary = s.pos }
 			return .semicolon
 		}
 		`?` {

@@ -1537,7 +1537,11 @@ fn test_formatter_preserves_lifetime_annotations() {
 }
 
 fn test_formatter_distinguishes_logical_and_from_double_reference_lifetimes() {
-	source := "fn deref['a](p &&'a int) int {
+	source := "fn yes() bool {
+	return true
+}
+
+fn deref['a](p &&'a int) int {
 	return unsafe { **p }
 }
 
@@ -1551,6 +1555,10 @@ const enabled_by_default = true
 struct Holder['a] {
 	active bool =
 		enabled_by_default && 'a b'.contains('b')
+	grouped bool = (yes()
+		&& 'grouped value'.contains('value'))
+	nested []bool = [(yes()
+		&& 'nested value'.contains('value'))]
 	value && 'a int
 	label string = '+'
 }
@@ -1567,6 +1575,8 @@ fn main() {
 	assert out.contains("'a b' in p && 'c d' in p"), out
 	assert out.contains("p.len > 0 && 'c d' in p"), out
 	assert out.contains("enabled_by_default && 'a b'.contains('b')"), out
+	assert out.contains("'grouped value'.contains('value')"), out
+	assert out.contains("'nested value'.contains('value')"), out
 	assert out.contains("second['a](p &'a int) &'a int"), out
 	assert out.replace(' ', '').contains("value&&'aint"), out
 	assert out.replace(' ', '').contains("p&&'aint"), out

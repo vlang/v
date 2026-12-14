@@ -69,6 +69,10 @@ const enabled_by_default = true
 struct Holder['a] {
 	active bool =
 		enabled_by_default && 'a b'.contains('b')
+	grouped bool = (yes()
+		&& 'grouped value'.contains('value'))
+	nested bool = ((yes()
+		&& 'nested value'.contains('value')))
 	value &&'a int
 	label string = '+'
 }
