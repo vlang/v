@@ -11700,10 +11700,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id flat.NodeId, node fla
 		return none
 	}
 	elem_type_id := flat.source_type_syntax(clean_base_type).raw_base()
-	if fn_node.value == 'prepend' {
-		return t.lower_array_prepend_call(node, fn_node, base_type, elem_type_id)
-	}
-	if fn_node.value == 'insert' {
+	if fn_node.value in ['prepend', 'insert'] {
 		return t.lower_array_insert_call(node, fn_node, base_type, elem_type_id)
 	}
 	if fn_node.value == 'push_many' {

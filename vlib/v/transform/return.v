@@ -1171,139 +1171,6 @@ fn (mut t Transformer) match_branch_return_block(branch flat.Node, body_start_id
 	return t.make_block(all)
 }
 
-// build_return_match_chain builds return match chain data for transform.
-fn (mut t Transformer) build_return_match_chain(match_expr_id flat.NodeId, orig_expr_id flat.NodeId, branches []flat.NodeId, idx int, ret_typ_id u32, source_return_id flat.NodeId) flat.NodeId {
-	if idx >= branches.len { return t.a.add(flat.NodeKind.empty) }
-	branch := t.a.nodes[int(branches[idx])]
-	is_else := branch.value == 'else'
-	body_start_idx := if is_else { 0 } else { t.count_conds(branch) }
-	if !is_else && t.match_branch_all_type_patterns(match_expr_id, branch)
-		&& t.count_conds(branch) > 1 {
-		return t.build_return_match_type_branch_chain(match_expr_id, orig_expr_id, branch, branches, idx, 0, ret_typ_id, source_return_id)
-	}
-
-	mut sc_pushed := 0
-	if !is_else {
-		n_conds := t.count_conds(branch)
-		if n_conds == 1 {
-			cond_val_id := t.a.child(&branch, 0)
-			if sc := t.match_type_smartcast_context(match_expr_id, cond_val_id) {
-				subj := t.expr_key(match_expr_id)
-				if subj.len > 0 {
-					t.push_smartcast(subj, sc.variant_name, sc.sum_type_name)
-					sc_pushed++
-				}
-				orig_subj := t.expr_key(orig_expr_id)
-				if orig_subj.len > 0 && orig_subj != subj {
-					t.push_smartcast(orig_subj, sc.variant_name, sc.sum_type_name)
-					sc_pushed++
-				}
-			}
-		}
-	}
-
-	body_block := t.match_branch_return_block(branch, body_start_idx, ret_typ_id, source_return_id,
-		t.named_variant_binding_decls(match_expr_id, branch))
-	for _ in 0 .. sc_pushed {
-		t.pop_smartcast()
-	}
-	if is_else { return body_block }
-
-	outer_pending := t.pending_stmts.clone()
-	t.pending_stmts.clear()
-	cond_id := t.build_match_cond(match_expr_id, branch)
-	mut cond_prelude := []flat.NodeId{}
-	t.drain_pending(mut cond_prelude)
-	t.pending_stmts = outer_pending
-	mut if_ids := []flat.NodeId{}
-	if_ids << cond_id
-	if_ids << body_block
-	if idx + 1 < branches.len {
-		if_ids << t.build_return_match_chain(match_expr_id, orig_expr_id, branches, idx + 1, ret_typ_id, source_return_id)
-	}
-	if_start := t.a.children.len
-	t.a.children << if_ids
-	if_id := t.a.add_node(flat.Node{
-		kind:           .if_expr
-		children_start: if_start
-		children_count: flat.child_count(if_ids.len)
-	})
-	if cond_prelude.len > 0 {
-		cond_prelude << if_id
-		return t.make_block(cond_prelude)
-	}
-	return if_id
-}
-
-// build_return_match_type_branch_chain supports build_return_match_type_branch_chain handling.
-fn (mut t Transformer) build_return_match_type_branch_chain(match_expr_id flat.NodeId, orig_expr_id flat.NodeId, branch flat.Node, branches []flat.NodeId, idx int, cond_idx int, ret_typ_id u32, source_return_id flat.NodeId) flat.NodeId {
-	n_conds := t.count_conds(branch)
-	if cond_idx >= n_conds {
-		return if idx + 1 < branches.len {
-			t.build_return_match_chain(match_expr_id, orig_expr_id, branches, idx + 1, ret_typ_id, source_return_id)
-		} else {
-			t.a.add(flat.NodeKind.empty)
-		}
-	}
-	cond_val_id := t.a.child(&branch, cond_idx)
-	variant_name_id := t.match_type_pattern_for_subject(match_expr_id, cond_val_id) or {
-		return t.build_return_match_chain(match_expr_id, orig_expr_id, branches, idx + 1, ret_typ_id, source_return_id)
-	}
-	is_start := t.a.children.len
-	t.a.children << match_expr_id
-	is_id := t.a.add_node(flat.Node{
-		kind:           .is_expr
-		source_value:   variant_name_id
-		typ:            flat.source_type_id('match_exact')
-		children_start: is_start
-		children_count: 1
-	})
-	cond_id := t.transform_is_expr(is_id, t.a.nodes[int(is_id)])
-
-	mut sc_pushed := 0
-	sc := t.match_type_smartcast_context(match_expr_id, cond_val_id) or {
-		SmartcastContext{
-			type_texts:    t.var_type_texts
-			variant_name:  variant_name_id
-			sum_type_name: u32(0)
-		}
-	}
-	subj := t.expr_key(match_expr_id)
-	if subj.len > 0 && sc.sum_type_name != 0 {
-		t.push_smartcast(subj, sc.variant_name, sc.sum_type_name)
-		sc_pushed++
-	}
-	orig_subj := t.expr_key(orig_expr_id)
-	if orig_subj.len > 0 && orig_subj != subj && sc.sum_type_name != 0 {
-		t.push_smartcast(orig_subj, sc.variant_name, sc.sum_type_name)
-		sc_pushed++
-	}
-	// Every variant of the arm transforms the same body nodes, and a lowered
-	// body can keep the source nodes it did not change, so none of them may be
-	// rewritten in place.
-	t.inplace_rewrite_holds++
-	t.array_dsl_multitype_depth += int(n_conds > 1)
-	body_block := t.match_branch_return_block(branch, n_conds, ret_typ_id, source_return_id, []flat.NodeId{})
-	t.array_dsl_multitype_depth -= int(n_conds > 1)
-	t.inplace_rewrite_holds--
-	for _ in 0 .. sc_pushed {
-		t.pop_smartcast()
-	}
-
-	else_part := t.build_return_match_type_branch_chain(match_expr_id, orig_expr_id, branch, branches, idx, cond_idx + 1, ret_typ_id, source_return_id)
-	start := t.a.children.len
-	t.a.children << cond_id
-	t.a.children << body_block
-	t.a.children << else_part
-	return t.a.add_node(flat.Node{
-		kind:           .if_expr
-		children_start: start
-		children_count: 3
-	})
-}
-
-// try_expand_return_match detects a `return match x { ... }` pattern and expands
-// it into an if/else-if chain where every branch tail is an explicit return.
 // return_or_result_tail_as_return rewrites `return a() or { b() }` in a `!T`
 // function, where `b()` is a `!T` value, to `return a() or { return b() }`:
 // the `or {}` block passes the result of `b()`, error or value, on as it is.
@@ -1424,6 +1291,10 @@ fn (mut t Transformer) try_expand_return_match(source_return_id flat.NodeId, nod
 	} else {
 		node.typ
 	})
-	result << t.build_return_match_chain(actual_expr_id, match_expr_id, branches, 0, ret_typ, source_return_id)
+	result << t.build_match_chain(actual_expr_id, match_expr_id, branches, 0, MatchTarget{
+		use_kind:      .return_value
+		typ:           ret_typ
+		source_return: source_return_id
+	})
 	return result
 }

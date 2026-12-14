@@ -1429,6 +1429,54 @@ fn (mut t Transformer) try_lower_array_append_or_stmt(node flat.Node) ?[]flat.No
 	return none
 }
 
+// lower_append_operand handles both guarded and ordinary array appends. Preserve
+// the source until the ownership checks have inspected the original projection.
+fn (mut t Transformer) lower_append_operand(rhs_id flat.NodeId, rhs_node flat.Node, array_type u32, elem_type u32, rhs_type u32, many bool, sum_variant bool) (flat.NodeId, u32, bool, bool, bool) {
+	t.inplace_rewrite_holds++
+	defer {
+		t.inplace_rewrite_holds--
+	}
+	mut rhs := flat.empty_node
+	mut typ := rhs_type
+	mut bulk := many
+	mut converted := false
+	interface_elem := !many && !sum_variant && t.array_append_elem_is_interface(elem_type)
+	// Bulk copies must box concrete values before copying them into interface slots.
+	if many || (!sum_variant && !interface_elem) {
+		if value := t.transform_array_value_for_dynamic_target(rhs_id, array_type) {
+			rhs = value
+			typ = array_type
+			bulk = true
+			converted = true
+		}
+	}
+	if !bulk {
+		rhs = if !interface_elem && (t.sum_types.contains(elem_type) || t.resolve_sum_name(elem_type) in t.sum_types.ids) {
+			t.wrap_sum_value(rhs_id, elem_type)
+		} else {
+			t.transform_expr_for_type(rhs_id, elem_type)
+		}
+		return t.prepare_insert_element(rhs_id, rhs, elem_type), typ, false, false, false
+	}
+	if !converted {
+		// A propagating branch tail must be lowered in a value context.
+		rhs = if t.is_value_match_or_if_operand(rhs_id) {
+			t.transform_value_operand(rhs_id)
+		} else {
+			t.transform_array_many_rhs(rhs_id, rhs_node, array_type)
+		}
+	}
+	value, cloned := t.clone_borrowed_array_append_many_value(rhs_id, rhs, typ, elem_type)
+	return value, typ, true, converted, cloned
+}
+
+fn (mut t Transformer) prepare_insert_element(source flat.NodeId, expr flat.NodeId, elem_type u32) flat.NodeId {
+	value := t.coerce_transformed_expr_to_type(expr, source, elem_type)
+	cloned := t.clone_borrowed_array_append_value(source, value, elem_type)
+	if cloned != value { return cloned }
+	return t.clone_borrowed_storage_projection(source, value, elem_type)
+}
+
 @[direct_array_access]
 fn (mut t Transformer) try_lower_array_append_stmt(id flat.NodeId) ?[]flat.NodeId {
 	if int(id) < 0 { return none }
@@ -1495,73 +1543,10 @@ fn (mut t Transformer) try_lower_array_append_stmt(id flat.NodeId) ?[]flat.NodeI
 		lhs = t.stabilize_transformed_lvalue_for_reuse(lhs)
 	}
 	t.drain_pending(mut result)
-	// The clone decisions below read the source operand again.
-	t.inplace_rewrite_holds++
-	mut rhs := flat.empty_node
-	if !push_many {
-		if !rhs_is_sum_variant {
-			if t.array_append_elem_is_interface(elem_type) {
-				rhs = t.transform_expr_for_type(rhs_id, elem_type)
-			} else {
-				if converted := t.transform_array_value_for_dynamic_target(rhs_id, array_type) {
-					rhs = converted
-					rhs_type = array_type
-					push_many = true
-					owned_bulk_append = true
-				} else {
-					rhs = if t.sum_types.contains(elem_type)
-						|| t.resolve_sum_name(elem_type) in t.sum_types.ids {
-						t.wrap_sum_value(rhs_id, elem_type)
-					} else {
-						t.transform_expr_for_type(rhs_id, elem_type)
-					}
-				}
-			}
-		} else {
-			rhs = if t.sum_types.contains(elem_type) || t.resolve_sum_name(elem_type) in t.sum_types.ids {
-				t.wrap_sum_value(rhs_id, elem_type)
-			} else {
-				t.transform_expr_for_type(rhs_id, elem_type)
-			}
-		}
-	} else if converted := t.transform_array_value_for_dynamic_target(rhs_id, array_type) {
-		// `[]Iface << []Concrete` has to box every element. A bare `push_many` would
-		// memcpy the concrete values into interface-sized slots and leave the type tag
-		// unset, so the first method call on an appended element dispatches to nothing
-		// ("interface method X not implemented"). The same conversion covers sum-type
-		// and integer-width element changes; element slots that already match convert
-		// to `none` here and keep the plain bulk append.
-		rhs = converted
-		rhs_type = array_type
-		owned_bulk_append = true
-	} else {
-		// Route a value `match`/`if` push-many RHS (an array-producing match, e.g.
-		// `out << (match node { First { values_first(node)! } ... })`) through value
-		// lowering so its propagating arm tail is materialized as a value instead of in a
-		// value-less statement context. Other operands keep master's
-		// `transform_array_many_rhs` (array-literal typing / ownership clone) handling.
-		rhs = if t.is_value_match_or_if_operand(rhs_id) {
-			t.transform_value_operand(rhs_id)
-		} else {
-			t.transform_array_many_rhs(rhs_id, rhs_node, array_type)
-		}
-	}
-	if !push_many {
-		rhs = t.coerce_transformed_expr_to_type(rhs, rhs_id, elem_type)
-		cloned_append := t.clone_borrowed_array_append_value(rhs_id, rhs, elem_type)
-		rhs = if cloned_append == rhs {
-			t.clone_borrowed_storage_projection(rhs_id, rhs, elem_type)
-		} else {
-			cloned_append
-		}
-	}
-	mut borrowed_push_many_clone := false
-	if push_many {
-		cloned_rhs, cloned := t.clone_borrowed_array_append_many_value(rhs_id, rhs, rhs_type, elem_type)
-		rhs = cloned_rhs
-		borrowed_push_many_clone = cloned
-	}
-	t.inplace_rewrite_holds--
+	mut rhs, lowered_type, bulk, converted, borrowed_push_many_clone := t.lower_append_operand(rhs_id, rhs_node, array_type, elem_type, rhs_type, push_many, rhs_is_sum_variant)
+	rhs_type = lowered_type
+	push_many = bulk
+	owned_bulk_append = owned_bulk_append || converted
 	t.drain_pending(mut result)
 	if rhs_type == 0 {
 		rhs_type = t.node_type(rhs)
@@ -1889,79 +1874,15 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node flat.Node, lhs
 		t.drain_pending(mut result)
 	}
 
-	// The clone decisions below read the source operand again.
-	t.inplace_rewrite_holds++
-	mut rhs := flat.empty_node
-	if !push_many {
-		if !rhs_is_sum_variant {
-			if t.array_append_elem_is_interface(elem_type) {
-				rhs = t.transform_expr_for_type(rhs_id, elem_type)
-			} else {
-				if converted := t.transform_array_value_for_dynamic_target(rhs_id, array_type_source_id) {
-					rhs_type = array_type_source_id
-					push_many = true
-					rhs = converted
-					owned_bulk_append = true
-				} else {
-					rhs = if t.sum_types.contains(elem_type)
-						|| t.resolve_sum_name(elem_type) in t.sum_types.ids {
-						t.wrap_sum_value(rhs_id, elem_type)
-					} else {
-						t.transform_expr_for_type(rhs_id, elem_type)
-					}
-				}
-			}
-		} else {
-			rhs = if t.sum_types.contains(elem_type) || t.resolve_sum_name(elem_type) in t.sum_types.ids {
-				t.wrap_sum_value(rhs_id, elem_type)
-			} else {
-				t.transform_expr_for_type(rhs_id, elem_type)
-			}
-		}
-	} else if converted := t.transform_array_value_for_dynamic_target(rhs_id, array_type_source_id) {
-		// `[]Iface << []Concrete` has to box every element. A bare `push_many` would
-		// memcpy the concrete values into interface-sized slots and leave the type tag
-		// unset, so the first method call on an appended element dispatches to nothing
-		// ("interface method X not implemented"). The same conversion covers sum-type
-		// and integer-width element changes; element slots that already match convert
-		// to `none` here and keep the plain bulk append.
-		rhs = converted
-		rhs_type = array_type_source_id
-		owned_bulk_append = true
-	} else {
-		// Route a value `match`/`if` push-many RHS (an array-producing match, e.g.
-		// `out << (match node { First { values_first(node)! } ... })`) through value
-		// lowering so its propagating arm tail is materialized as a value instead of in a
-		// value-less statement context. Other operands keep master's
-		// `transform_array_many_rhs` (array-literal typing / ownership clone) handling.
-		rhs = if t.is_value_match_or_if_operand(rhs_id) {
-			t.transform_value_operand(rhs_id)
-		} else {
-			t.transform_array_many_rhs(rhs_id, rhs_node, array_type_source_id)
-		}
-	}
-	if !push_many {
-		rhs = t.coerce_transformed_expr_to_type(rhs, rhs_id, elem_type)
-		cloned_append := t.clone_borrowed_array_append_value(rhs_id, rhs, elem_type)
-		rhs = if cloned_append == rhs {
-			t.clone_borrowed_storage_projection(rhs_id, rhs, elem_type)
-		} else {
-			cloned_append
-		}
-	}
-	mut borrowed_push_many_clone := false
-	if push_many {
-		cloned_rhs, cloned := t.clone_borrowed_array_append_many_value(rhs_id, rhs, rhs_type, elem_type)
-		rhs = cloned_rhs
-		borrowed_push_many_clone = cloned
-	}
-	t.inplace_rewrite_holds--
+	mut rhs, lowered_type, bulk, converted, borrowed_push_many_clone := t.lower_append_operand(rhs_id, rhs_node, array_type_source_id, elem_type, rhs_type, push_many, rhs_is_sum_variant)
+	rhs_type = lowered_type
+	push_many = bulk
+	owned_bulk_append = owned_bulk_append || converted
 	t.drain_pending(mut result)
 	if rhs_type == 0 {
 		rhs_type = t.node_type(rhs)
 		push_many = t.array_append_rhs_is_push_many(lhs_id, rhs_id, rhs_type, elem_type)
 	}
-
 	owned_temp_name, owned_rhs := t.bind_owned_bulk_append_temp(owned_bulk_append, push_many, rhs_type, '', rhs, mut result)
 	rhs = owned_rhs
 	lhs_addr := if has_captured_addr {
@@ -2646,125 +2567,15 @@ fn array_type_has_generic_placeholder(typ_id u32) bool {
 	return false
 }
 
-// lower_array_prepend_call builds lower array prepend call data for transform.
-fn (mut t Transformer) lower_array_prepend_call(node flat.Node, fn_node flat.Node, base_type_id u32, elem_type_id u32) ?flat.NodeId {
-	elem_type := elem_type_id
-	if node.children_count < 2 || fn_node.children_count == 0 { return none }
-	base_id := t.a.child(&fn_node, 0)
-	raw_value_id := t.a.child(&node, 1)
-	value_node := t.a.nodes[int(raw_value_id)]
-	short_struct_value := if value_node.kind == .field_init {
-		t.transform_trailing_field_init_struct_arg(node, 1, elem_type_id, elem_type_id)
-	} else {
-		?flat.NodeId(none)
-	}
-	value_id := short_struct_value or { raw_value_id }
-	raw_rhs_type := (if short_struct_value != none {
-		elem_type_id
-	} else {
-		t.node_type(value_id)
-	})
-	mut rhs_type := t.normalize_type_alias(raw_rhs_type)
-	transformed_value_node := t.a.nodes[int(value_id)]
-	mut prepend_many := t.array_append_rhs_is_push_many(base_id, value_id, rhs_type, elem_type_id)
-	if prepend_many && t.array_append_rhs_is_sum_variant_value(value_id, raw_rhs_type, elem_type_id) {
-		prepend_many = false
-	}
-	if transformed_value_node.kind == .array_literal
-		&& t.array_append_literal_should_push_many(value_id, elem_type_id) {
-		prepend_many = true
-		t.set_node_typ(int(value_id), base_type_id)
-		rhs_type = base_type_id
-	} else if prepend_many && transformed_value_node.kind == .array_literal
-		&& !flat.source_type_shape(rhs_type).has(.array_type) {
-		t.set_node_typ(int(value_id), base_type_id)
-		rhs_type = base_type_id
-	}
-	base := if t.owned_array_slice_detach_needed(elem_type_id) {
-		t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(base_id))
-	} else {
-		t.transform_lvalue(base_id)
-	}
-	if prepend_many {
-		mut value := flat.empty_node
-		mut converted_bulk_append := false
-		// The clone decision below reads the source operand again.
-		t.inplace_rewrite_holds++
-		if converted := t.transform_array_value_for_dynamic_target(value_id, base_type_id) {
-			// `[]Iface.prepend(...[]Concrete)` has to box every element. A bare
-			// insert_many would memcpy the concrete values into interface-sized slots
-			// and leave the type tag unset, so the first method call dispatches to
-			// nothing.
-			value = converted
-			rhs_type = base_type_id
-			converted_bulk_append = true
-		} else {
-			value, rhs_type = t.array_many_fixed_rhs(t.transform_array_many_rhs(value_id,
-				value_node, base_type_id), rhs_type)
-		}
-		cloned_value, cloned := t.clone_borrowed_array_append_many_value(value_id, value, rhs_type, elem_type_id)
-		t.inplace_rewrite_holds--
-		value = cloned_value
-		mut changes := t.make_bool_literal(true)
-		if t.owned_array_slice_detach_needed(elem_type_id) {
-			value = t.snapshot_transformed_expr_for_reuse(value, rhs_type, 'prepend_source')
-			count := if t.is_fixed_array_type(rhs_type) {
-				t.make_fixed_array_len_expr(rhs_type)
-			} else {
-				t.make_selector(value, 'len', flat.source_type_int)
-			}
-			changes = t.make_infix(.gt, count, t.make_int_literal(0))
-			t.detach_owned_array_slice_for_mutation(t.array_lvalue_value(base, base_type_id),
-				t.trim_all_pointer_type(base_type_id), changes)
-		}
-		mut call := t.make_array_insert_many_call(t.runtime_addr(base, base_type_id), t.make_int_literal(0), value, rhs_type)
-		if t.owned_array_slice_detach_needed(elem_type_id) {
-			call = t.make_if_with_skip_ownership_drops(changes,
-				t.make_block_skip_scope_drops([t.make_expr_stmt(call)]), t.make_empty())
-			t.pending_stmts << call
-			call = t.make_empty()
-		}
-		return t.finish_borrowed_array_insert_many_call(call, value, rhs_type, cloned,
-			converted_bulk_append)
-	}
-	// The clone decisions below read the source operand again.
-	t.inplace_rewrite_holds++
-	mut value := if t.sum_types.contains(elem_type) || t.resolve_sum_name(elem_type_id) in t.sum_types.ids {
-		t.wrap_sum_value(value_id, elem_type_id)
-	} else {
-		t.transform_expr_for_type(value_id, elem_type_id)
-	}
-	value = t.coerce_transformed_expr_to_type(value, value_id, elem_type_id)
-	cloned_value := t.clone_borrowed_array_append_value(value_id, value, elem_type_id)
-	value = if cloned_value == value {
-		t.clone_borrowed_storage_projection(value_id, value, elem_type_id)
-	} else {
-		cloned_value
-	}
-	t.inplace_rewrite_holds--
-	value_name := t.new_temp('arr_val')
-	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
-	t.detach_owned_array_slice_for_mutation(t.array_lvalue_value(base, base_type_id),
-		t.trim_all_pointer_type(base_type_id), t.make_bool_literal(true))
-	t.mark_fn_used('array__prepend')
-	t.mark_fn_used('array__insert')
-	t.mark_fn_used('array__needs_unique_shift')
-	return t.make_call_typed('array__prepend', [
-		t.runtime_addr(base, base_type_id),
-		t.make_prefix(.amp, t.make_ident(value_name)),
-	], flat.source_type_void)
-}
-
-// lower_array_insert_call builds lower array insert call data for transform.
 fn (mut t Transformer) lower_array_insert_call(node flat.Node, fn_node flat.Node, base_type_id u32, elem_type_id u32) ?flat.NodeId {
-	elem_type := elem_type_id
-	if node.children_count < 3 || fn_node.children_count == 0 { return none }
+	prepend := fn_node.value == 'prepend'
+	value_slot := if prepend { 1 } else { 2 }
+	if node.children_count <= value_slot || fn_node.children_count == 0 { return none }
 	base_id := t.a.child(&fn_node, 0)
-	index_id := t.a.child(&node, 1)
-	raw_value_id := t.a.child(&node, 2)
+	raw_value_id := t.a.child(&node, value_slot)
 	value_node := t.a.nodes[int(raw_value_id)]
 	short_struct_value := if value_node.kind == .field_init {
-		t.transform_trailing_field_init_struct_arg(node, 2, elem_type_id, elem_type_id)
+		t.transform_trailing_field_init_struct_arg(node, value_slot, elem_type_id, elem_type_id)
 	} else {
 		?flat.NodeId(none)
 	}
@@ -2795,14 +2606,20 @@ fn (mut t Transformer) lower_array_insert_call(node flat.Node, fn_node flat.Node
 	} else {
 		t.transform_lvalue(base_id)
 	}
-	index := if t.owned_array_slice_detach_needed(elem_type_id) {
-		t.snapshot_expr_for_reuse(index_id)
-	} else {
-		t.transform_expr_for_type(index_id, flat.source_type_int)
+	mut index := flat.empty_node
+	mut valid_index := flat.empty_node
+	mut array_value := flat.empty_node
+	if !prepend {
+		index_id := t.a.child(&node, 1)
+		index = if t.owned_array_slice_detach_needed(elem_type_id) {
+			t.snapshot_expr_for_reuse(index_id)
+		} else {
+			t.transform_expr_for_type(index_id, flat.source_type_int)
+		}
+		array_value = t.array_lvalue_value(base, base_type_id)
+		valid_index = t.make_infix(.logical_and, t.make_infix(.ge, index, t.make_int_literal(0)),
+			t.make_infix(.le, index, t.make_selector(array_value, 'len', flat.source_type_int)))
 	}
-	array_value := t.array_lvalue_value(base, base_type_id)
-	valid_index := t.make_infix(.logical_and, t.make_infix(.ge, index, t.make_int_literal(0)),
-		t.make_infix(.le, index, t.make_selector(array_value, 'len', flat.source_type_int)))
 	if insert_many {
 		mut value := flat.empty_node
 		mut converted_bulk_append := false
@@ -2825,21 +2642,37 @@ fn (mut t Transformer) lower_array_insert_call(node flat.Node, fn_node flat.Node
 		value = cloned_value
 		mut changes := t.make_bool_literal(true)
 		if t.owned_array_slice_detach_needed(elem_type_id) {
-			value = t.snapshot_transformed_expr_for_reuse(value, rhs_type, 'insert_source')
+			prefix := if prepend { 'prepend_source' } else { 'insert_source' }
+			value = t.snapshot_transformed_expr_for_reuse(value, rhs_type, prefix)
 			count := if t.is_fixed_array_type(rhs_type) {
 				t.make_fixed_array_len_expr(rhs_type)
 			} else {
 				t.make_selector(value, 'len', flat.source_type_int)
 			}
 			changes = t.make_infix(.gt, count, t.make_int_literal(0))
-			t.detach_owned_array_slice_for_mutation(array_value, t.trim_all_pointer_type(base_type_id),
-				t.make_infix(.logical_and, valid_index, changes))
+			if prepend {
+				array_value = t.array_lvalue_value(base, base_type_id)
+			}
+			detach := if prepend {
+				changes
+			} else {
+				t.make_infix(.logical_and, valid_index, changes)
+			}
+			t.detach_owned_array_slice_for_mutation(array_value, t.trim_all_pointer_type(base_type_id), detach)
 		}
-		mut call := t.make_array_insert_many_call(t.runtime_addr(base, base_type_id), index, value, rhs_type)
+		addr := t.runtime_addr(base, base_type_id)
+		if prepend {
+			index = t.make_int_literal(0)
+		}
+		mut call := t.make_array_insert_many_call(addr, index, value, rhs_type)
 		if t.owned_array_slice_detach_needed(elem_type_id) {
-			call = t.make_if_with_skip_ownership_drops(t.make_infix(.logical_or, changes,
-				t.make_prefix(.not, valid_index)), t.make_block_skip_scope_drops([t.make_expr_stmt(call)]),
-				t.make_empty())
+			// Invalid indices must still reach insert's bounds check for an empty source.
+			run := if prepend {
+				changes
+			} else {
+				t.make_infix(.logical_or, changes, t.make_prefix(.not, valid_index))
+			}
+			call = t.make_if_with_skip_ownership_drops(run, t.make_block_skip_scope_drops([t.make_expr_stmt(call)]), t.make_empty())
 			t.pending_stmts << call
 			call = t.make_empty()
 		}
@@ -2848,29 +2681,29 @@ fn (mut t Transformer) lower_array_insert_call(node flat.Node, fn_node flat.Node
 	}
 	// The clone decisions below read the source operand again.
 	t.inplace_rewrite_holds++
-	mut value := if t.sum_types.contains(elem_type) || t.resolve_sum_name(elem_type_id) in t.sum_types.ids {
+	mut value := if t.sum_types.contains(elem_type_id) || t.resolve_sum_name(elem_type_id) in t.sum_types.ids {
 		t.wrap_sum_value(value_id, elem_type_id)
 	} else {
 		t.transform_expr_for_type(value_id, elem_type_id)
 	}
-	value = t.coerce_transformed_expr_to_type(value, value_id, elem_type_id)
-	cloned_value := t.clone_borrowed_array_append_value(value_id, value, elem_type_id)
-	value = if cloned_value == value {
-		t.clone_borrowed_storage_projection(value_id, value, elem_type_id)
-	} else {
-		cloned_value
-	}
+	value = t.prepare_insert_element(value_id, value, elem_type_id)
 	t.inplace_rewrite_holds--
 	value_name := t.new_temp('arr_val')
 	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
+	if prepend {
+		array_value = t.array_lvalue_value(base, base_type_id)
+		valid_index = t.make_bool_literal(true)
+		t.mark_fn_used('array__prepend')
+	}
 	t.detach_owned_array_slice_for_mutation(array_value, t.trim_all_pointer_type(base_type_id), valid_index)
 	t.mark_fn_used('array__insert')
 	t.mark_fn_used('array__needs_unique_shift')
-	return t.make_call_typed('array__insert', [
-		t.runtime_addr(base, base_type_id),
-		index,
-		t.make_prefix(.amp, t.make_ident(value_name)),
-	], flat.source_type_void)
+	mut args := [t.runtime_addr(base, base_type_id)]
+	if !prepend {
+		args << index
+	}
+	args << t.make_prefix(.amp, t.make_ident(value_name))
+	return t.make_call_typed(if prepend { 'array__prepend' } else { 'array__insert' }, args, flat.source_type_void)
 }
 
 fn (mut t Transformer) lower_array_push_many_call(node flat.Node, fn_node flat.Node, base_type_id u32, elem_type_id u32) ?flat.NodeId {
