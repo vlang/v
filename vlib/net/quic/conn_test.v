@@ -2334,8 +2334,20 @@ fn test_lost_retire_connection_id_is_resent_until_acknowledged() {
 	assert c.app_sent_frames.in_flight.len == 0, 'an acknowledged retirement is still tracked'
 	quiet := cid_test_send(mut c, ack_test_ping, now)!
 	retire_test_check(c, quiet.outgoing, []u64{}, 0)!
-	timed := c.process_timeouts(now + 5 * u64(time.second))!
+	later := now + 5 * u64(time.second)
+	timed := c.process_timeouts(later)!
 	retire_test_check(c, timed.outgoing, []u64{}, 0)!
+
+	// A PTO probe must repeat only the new retirement, without the
+	// acknowledged retirement or the accompanying PATH_RESPONSE.
+	next := retire_test_rotate(mut c, 1, later)!
+	mut probe := PollResult{}
+	c.send_pto_probe(.application_data, later, mut probe)!
+	assert probe.outgoing.len == 1
+	retire_test_check(c, probe.outgoing, [u64(1)], 0)!
+	probe_pn := ack_test_largest_sent_pn(c)
+	assert probe_pn > next
+	assert retire_test_recorded(c, probe_pn)! == [u64(1)]
 }
 
 // Two retirements and two PATH_RESPONSEs owed at once go out in one packet,
@@ -2946,20 +2958,6 @@ fn test_large_lost_crypto_is_one_packet() {
 	result := c.poll(none, 1000)!
 	assert result.outgoing.len == 1
 	assert resend_test_crypto(result.outgoing[0], keys)![0].data == data
-}
-
-// The PTO probe repeats an unacknowledged RETIRE_CONNECTION_ID, and never
-// the PATH_RESPONSE that shared its packet (RFC 9000 §13.3).
-fn test_pto_probe_resends_retirement_but_not_path_response() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	retire_test_rotate(mut c, 0, now)!
-	mut probe := PollResult{}
-	c.send_pto_probe(.application_data, now, mut probe)!
-	assert probe.outgoing.len == 1
-	retire_test_check(c, probe.outgoing, [u64(0)], 0)!
 }
 
 // A lost batch larger than one packet goes out in several.
