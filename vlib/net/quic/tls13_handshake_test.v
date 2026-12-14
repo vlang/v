@@ -192,22 +192,29 @@ fn build_fake_certificate_verify(algorithm u16, signature []u8) ![]u8 {
 	return encode_handshake_message(.certificate_verify, body)!
 }
 
-// Only the Finished exchange needs the server's independent key schedule.
-struct FakeServerHandshake {
-	priv_key     ecdsa.PrivateKey
-	client_hello []u8
-	server_hello []u8
+// Client-only tests need a valid public key share but no server private key.
+const handshake_test_server_hello = make_test_server_hello()!
+
+fn make_test_server_hello() ![]u8 {
+	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
+	defer {
+		server_pub.free()
+		server_priv.free()
+	}
+	return build_fake_server_hello(handshake_server_random, server_pub.uncompressed_bytes()!,
+		cipher_suite_tls_aes_128_gcm_sha256)
 }
 
-fn (server &FakeServerHandshake) derive_secrets() !HandshakeSecrets {
-	client_key_exchange := extract_client_hello_key_exchange(server.client_hello)!
+// Only the Finished exchange needs the server's independent key schedule.
+fn derive_test_server_secrets(server_priv ecdsa.PrivateKey, client_hello []u8, server_hello []u8) !HandshakeSecrets {
+	client_key_exchange := extract_client_hello_key_exchange(client_hello)!
 	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
 	defer {
 		client_pub.free()
 	}
-	shared_secret := server.priv_key.derive_shared_secret(client_pub)!
+	shared_secret := server_priv.derive_shared_secret(client_pub)!
 	early_secret := derive_early_secret()!
-	ch_sh_hash := sha256.sum256(concat_bytes(server.client_hello, server.server_hello))
+	ch_sh_hash := sha256.sum256(concat_bytes(client_hello, server_hello))
 	return derive_handshake_secrets(early_secret, shared_secret, ch_sh_hash)
 }
 
@@ -232,19 +239,13 @@ const client_random_73 = []u8{len: 32, init: 0x73}
 const client_random_74 = []u8{len: 32, init: 0x74}
 const client_random_88 = []u8{len: 32, init: 0x88}
 
-// drive_to_wait_encrypted_extensions drives a real client handshake through
-// ClientHello and ServerHello only, leaving it in state .wait_encrypted_extensions
-// -- the common prefix every EncryptedExtensions-focused test (including
-// drive_to_certificate below) needs, factored out so ALPN/connection-ID
-// authentication tests can supply their own deliberately-defective
-// EncryptedExtensions without duplicating the ServerHello dance.
-fn drive_to_wait_encrypted_extensions(client_random []u8) !(&Tls13ClientHandshake, FakeServerHandshake) {
-	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
-	defer {
-		server_pub.free()
-	}
-	server_ecdhe_public_bytes := server_pub.uncompressed_bytes()!
+fn drive_to_wait_encrypted_extensions(client_random []u8) !&Tls13ClientHandshake {
+	h, _ := start_with_server_hello(client_random, handshake_test_server_hello)!
+	return h
+}
 
+fn start_with_server_hello(client_random []u8, server_hello_framed []u8) !(&Tls13ClientHandshake, []u8) {
+	server_hello_msg, _ := parse_handshake_message(server_hello_framed)!
 	mut h, client_hello := Tls13ClientHandshake.start(ClientHandshakeParams{
 		random:               client_random
 		server_name:          'example.com'
@@ -255,20 +256,24 @@ fn drive_to_wait_encrypted_extensions(client_random []u8) !(&Tls13ClientHandshak
 		alpn_protocols:       ['h3']
 	})!
 
-	server_hello_framed := build_fake_server_hello(handshake_server_random, server_ecdhe_public_bytes, cipher_suite_tls_aes_128_gcm_sha256)!
-	server_hello_msg, _ := parse_handshake_message(server_hello_framed)!
-	h.process_server_hello(server_hello_msg, server_hello_framed)!
-
-	return h, FakeServerHandshake{
-		priv_key:     server_priv
-		client_hello: client_hello
-		server_hello: server_hello_framed
+	h.process_server_hello(server_hello_msg, server_hello_framed) or {
+		h.free()
+		return err
 	}
+
+	return h, client_hello
 }
 
-fn drive_to_wait_certificate(client_random []u8, server_initial_scid []u8) !(&Tls13ClientHandshake, FakeServerHandshake) {
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+fn drive_to_wait_certificate(client_random []u8, server_initial_scid []u8) !&Tls13ClientHandshake {
+	mut h := drive_to_wait_encrypted_extensions(client_random)!
+	process_test_extensions(mut h, server_initial_scid) or {
+		h.free()
+		return err
+	}
+	return h
+}
 
+fn process_test_extensions(mut h Tls13ClientHandshake, server_initial_scid []u8) ! {
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       server_initial_scid
 		original_destination_connection_id: client_original_dcid
@@ -276,16 +281,17 @@ fn drive_to_wait_certificate(client_random []u8, server_initial_scid []u8) !(&Tl
 	ee_msg, _ := parse_handshake_message(ee_framed)!
 	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none)!
 	assert h.state() == .wait_certificate
-	return h, server
 }
 
-// drive_to_certificate returns the trust error for the self-signed test
-// certificate. Tests continuing past this point install their own chain.
-fn drive_to_certificate(client_random []u8, server_initial_scid []u8) !(&Tls13ClientHandshake, FakeServerHandshake, string) {
-	mut h, server := drive_to_wait_certificate(client_random, server_initial_scid)!
+// Tests continuing past the self-signed certificate install their own chain.
+fn check_test_certificate_rejection(mut h Tls13ClientHandshake) ! {
 	cert_msg, _ := parse_handshake_message(handshake_test_cert_framed)!
-	h.process_certificate_or_request(cert_msg, handshake_test_cert_framed) or { return h, server, err.msg() }
-	return h, server, ''
+	h.process_certificate_or_request(cert_msg, handshake_test_cert_framed) or {
+		assert err.msg().contains('verification failed')
+		assert err.code() == int(tls_alert_to_quic_error(.bad_certificate))
+		return
+	}
+	assert false, 'expected the self-signed certificate to fail verification'
 }
 
 fn concat_bytes(a []u8, b []u8) []u8 {
@@ -307,10 +313,9 @@ fn concat_bytes(a []u8, b []u8) []u8 {
 
 fn test_process_encrypted_extensions_rejects_unoffered_alpn_selection() {
 	client_random := []u8{len: 32, init: 0x71}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+	mut h := drive_to_wait_encrypted_extensions(client_random)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 	server_initial_scid := []u8{len: 4, init: 1}
 	// The server selects "h2" -- a real protocol, just not one this client
@@ -331,10 +336,9 @@ fn test_process_encrypted_extensions_rejects_unoffered_alpn_selection() {
 
 fn test_process_encrypted_extensions_rejects_missing_alpn() {
 	client_random := []u8{len: 32, init: 0x72}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+	mut h := drive_to_wait_encrypted_extensions(client_random)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 	server_initial_scid := []u8{len: 4, init: 2}
 	// build_fake_encrypted_extensions (not the _with_alpn variant with an
@@ -367,10 +371,9 @@ fn test_process_encrypted_extensions_rejects_missing_alpn() {
 // instead of RFC 9001 §8.2's specifically-mandated `missing_extension`
 // alert (-> QUIC error 0x016d).
 fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters() {
-	mut h, server := drive_to_wait_encrypted_extensions(client_random_73)!
+	mut h := drive_to_wait_encrypted_extensions(client_random_73)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 	server_initial_scid := []u8{len: 4, init: 3}
 	mut body := []u8{cap: 2 + handshake_h3_ext.len}
@@ -395,10 +398,9 @@ fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters()
 // field independently and can't see this cross-field inconsistency; only
 // process_encrypted_extensions, which holds peer_initial_scid, can.
 fn test_process_encrypted_extensions_rejects_stateless_reset_token_with_zero_length_scid() {
-	mut h, server := drive_to_wait_encrypted_extensions(client_random_74)!
+	mut h := drive_to_wait_encrypted_extensions(client_random_74)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       zero_length_scid
@@ -416,10 +418,9 @@ fn test_process_encrypted_extensions_rejects_stateless_reset_token_with_zero_len
 
 fn test_process_encrypted_extensions_rejects_preferred_address_with_zero_length_scid() {
 	client_random := []u8{len: 32, init: 0x75}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
+	mut h := drive_to_wait_encrypted_extensions(client_random)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
 		initial_source_connection_id:       zero_length_scid
@@ -439,10 +440,9 @@ fn test_process_encrypted_extensions_rejects_preferred_address_with_zero_length_
 }
 
 fn test_process_encrypted_extensions_rejects_original_dcid_mismatch() {
-	mut h, server := drive_to_wait_encrypted_extensions(client_random_73)!
+	mut h := drive_to_wait_encrypted_extensions(client_random_73)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 	server_initial_scid := []u8{len: 4, init: 3}
 	// The peer's transport parameters authenticate a DIFFERENT
@@ -464,10 +464,9 @@ fn test_process_encrypted_extensions_rejects_original_dcid_mismatch() {
 }
 
 fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_id() {
-	mut h, server := drive_to_wait_encrypted_extensions(client_random_74)!
+	mut h := drive_to_wait_encrypted_extensions(client_random_74)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 	server_initial_scid := []u8{len: 4, init: 4}
 	// The peer's transport parameters include retry_source_connection_id
@@ -498,12 +497,11 @@ fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_
 // or crashing, rather than pretending to reach .connected with a
 // certificate this repo cannot actually trust.
 fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
-	mut h, server, cert_err_msg := drive_to_certificate(client_random_11, handshake_server_scid)!
+	mut h := drive_to_wait_certificate(client_random_11, handshake_server_scid)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
-	assert cert_err_msg.contains('verification failed')
+	check_test_certificate_rejection(mut h)!
 	assert h.state() == .wait_certificate
 }
 
@@ -520,12 +518,19 @@ fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
 // for a real, different implementation) computes -- proving both sides
 // actually agree, not just that the client didn't crash.
 fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
-	mut h, server, cert_err_msg := drive_to_certificate(client_random_11, handshake_server_scid)!
+	server_pub, server_priv := ecdsa.generate_key(nid: .prime256v1)!
+	defer {
+		server_pub.free()
+		server_priv.free()
+	}
+	server_hello := build_fake_server_hello(handshake_server_random, server_pub.uncompressed_bytes()!,
+		cipher_suite_tls_aes_128_gcm_sha256)!
+	mut h, client_hello := start_with_server_hello(client_random_11, server_hello)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
-	assert cert_err_msg != ''
+	process_test_extensions(mut h, handshake_server_scid)!
+	check_test_certificate_rejection(mut h)!
 
 	// White-box: install an already-verified chain directly, the same way
 	// tls13_certificate_chain_test.v's own tests do, to isolate testing
@@ -546,7 +551,7 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	h.process_certificate_verify(cv_msg, cv_framed)!
 	assert h.state() == .wait_finished
 
-	server_secrets := server.derive_secrets()!
+	server_secrets := derive_test_server_secrets(server_priv, client_hello, server_hello)!
 	cv_transcript_hash := h.transcript_hash()
 	server_verify_data := compute_finished_verify_data(server_secrets.server_secret, cv_transcript_hash)!
 	// Exercise rejection at the actual CertificateVerify checkpoint before
@@ -589,12 +594,11 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 fn test_process_certificate_verify_rejects_unoffered_algorithm() {
 	client_random := []u8{len: 32, init: 0x99}
 	server_initial_scid := []u8{len: 4, init: 5}
-	mut h, server, cert_err_msg := drive_to_certificate(client_random, server_initial_scid)!
+	mut h := drive_to_wait_certificate(client_random, server_initial_scid)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
-	_ = cert_err_msg
+	check_test_certificate_rejection(mut h)!
 
 	real_chain := mbedtls.build_certificate_chain([handshake_test_cert_der])!
 	unsafe {
@@ -669,10 +673,9 @@ fn build_fake_hello_retry_request() ![]u8 {
 
 fn test_certificate_request_rejected() {
 	client_random := []u8{len: 32, init: 0x44}
-	mut h, server := drive_to_wait_certificate(client_random, certificate_request_server_scid)!
+	mut h := drive_to_wait_certificate(client_random, certificate_request_server_scid)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 	cr_framed := encode_handshake_message(.certificate_request, []u8{len: 1})!
 	cr_msg, _ := parse_handshake_message(cr_framed)!
@@ -691,10 +694,9 @@ fn test_certificate_request_rejected() {
 // never sends a CertificateRequest of its own. This was parsed but never
 // checked before the fix.
 fn test_certificate_rejects_nonempty_request_context() {
-	mut h, server := drive_to_wait_certificate(client_random_88, certificate_request_server_scid)!
+	mut h := drive_to_wait_certificate(client_random_88, certificate_request_server_scid)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 
 	cert_framed := build_fake_certificate([u8(0xab)], []u8{})!
@@ -719,10 +721,9 @@ fn test_certificate_rejects_nonempty_request_context() {
 // process_certificate_verify (this same file) already guard against for
 // their own parse callees.
 fn test_process_certificate_or_request_preserves_illegal_extension_code() {
-	mut h, server := drive_to_wait_certificate(client_random_88, certificate_request_server_scid)!
+	mut h := drive_to_wait_certificate(client_random_88, certificate_request_server_scid)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 
 	// supported_versions (43) is illegal in a CertificateEntry.
@@ -768,10 +769,9 @@ fn test_process_server_hello_rejects_unoffered_cipher_suite() {
 fn test_process_finished_rejects_bad_verify_data() {
 	client_random := []u8{len: 32, init: 0x77}
 	server_initial_scid := [u8(9), 8, 7, 6]
-	mut h, server := drive_to_wait_certificate(client_random, server_initial_scid)!
+	mut h := drive_to_wait_certificate(client_random, server_initial_scid)!
 	defer {
 		h.free()
-		unsafe { server.priv_key.free() }
 	}
 	// The full handshake test covers the transition through CertificateVerify.
 	// Here only the negotiated handshake secrets and transcript are needed.
