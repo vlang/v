@@ -1320,16 +1320,8 @@ fn test_wrong_destination_cid_rejected_on_long_header() {
 	assert c.handshake.state() == .wait_server_hello
 }
 
-// test_wrong_destination_cid_rejected_on_short_header is the 1-RTT sibling of
-// test_wrong_destination_cid_rejected_on_long_header above -- same finding,
-// same missing check, in process_one_rtt_packet's use of parse_short_header's
-// discarded header return value (previously `_, offset := ...`).
-fn test_wrong_destination_cid_rejected_on_short_header() {
-	mut c, _, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-
+// Use a fresh packet number so duplicate detection cannot mask a wrong DCID.
+fn check_wrong_destination_cid_rejected_on_short_header(mut c QuicConn, pn u64, now u64) ! {
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
 	server_app_keys := read_keys.current_keys
 	// Short headers don't self-describe their DCID length (the receiver
@@ -1339,7 +1331,7 @@ fn test_wrong_destination_cid_rejected_on_short_header() {
 	// mismatch), which would fail for an unrelated reason.
 	wrong_dcid := []u8{len: c.scid.len, init: 0xde}
 	stream_frame := encode_stream_frame(1, 0, 'forged'.bytes(), false, false)!
-	forged_datagram := build_fake_one_rtt_packet(wrong_dcid, 0, stream_frame, server_app_keys, false)!
+	forged_datagram := build_fake_one_rtt_packet(wrong_dcid, pn, stream_frame, server_app_keys, false)!
 	result := c.poll(forged_datagram.bytes, now)!
 	assert result.events.len == 0
 	assert c.streams.len() == 0
@@ -1469,13 +1461,19 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 		c.handshake.free()
 	}
 
+	// A misaddressed packet must neither open stream 1 nor consume the
+	// packet number of the correctly addressed packet opening stream 9.
+	pn := conn_test_next_app_pn(c)
+	check_wrong_destination_cid_rejected_on_short_header(mut c, pn, now)!
+	assert conn_test_next_app_pn(c) == pn
+
 	// Server-initiated bidi stream ids are 1, 5, 9, ... (base 1, step 4).
 	// Referencing id=9 directly auto-creates siblings 1 and 5 with NO
 	// flow-control windows under the pre-fix code.
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
 	server_app_keys := read_keys.current_keys
 	stream_frame := encode_stream_frame(9, 0, 'from server on stream 9'.bytes(), true, true)!
-	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), stream_frame, server_app_keys, false)!
+	incoming := build_fake_one_rtt_packet(c.scid, pn, stream_frame, server_app_keys, false)!
 	result1 := c.poll(incoming.bytes, now)!
 	// Stream 9 was named directly by this frame, so it fires
 	// peer_stream_opened (Phase 12a) -- but its auto-created siblings 1/5
