@@ -2568,6 +2568,7 @@ fn event_test_lose(mut c QuicConn, space QuicPacketNumberSpace, pn u64, now u64)
 	assert c.sent_frames(space).lost.len == 1, '${space}: not queued'
 }
 
+const event_test_ping_only = ['PING']
 const event_test_spaces = [QuicPacketNumberSpace.initial, .handshake, .application_data]
 
 // An acknowledged frame is forgotten: nothing is sent, a probe is a PING.
@@ -2581,7 +2582,7 @@ fn test_acknowledged_frame_is_not_sent_again_in_every_space() {
 		assert c.sent_frames(space).in_flight.len == 0, '${space}'
 		polled := c.poll(none, now)!
 		assert event_test_frames(mut c, space, polled)! == [], '${space}'
-		assert event_test_probe(mut c, space, now)! == ['PING'], '${space}'
+		assert event_test_probe(mut c, space, now)! == event_test_ping_only, '${space}'
 	}
 }
 
@@ -2595,7 +2596,9 @@ fn test_frame_lost_by_ack_is_sent_again_once_in_every_space() {
 		}
 		event_test_lose(mut c, space, pn, now)!
 		polled := c.poll(none, now)!
-		assert event_test_frames(mut c, space, polled)! == [want], '${space}'
+		shown := event_test_frames(mut c, space, polled)!
+		assert shown.len == 1, '${space}: ${shown}'
+		assert shown[0] == want, '${space}'
 		again := c.poll(none, now)!
 		assert event_test_frames(mut c, space, again)! == [], '${space}'
 	}
@@ -2615,7 +2618,9 @@ fn test_frame_lost_by_timer_is_sent_again_in_every_space() {
 		assert event_test_frames(mut c, space, early)! == [], '${space}'
 		assert c.sent_frames(space).in_flight.len == 1, '${space}: lost before the timer'
 		timed := c.process_timeouts(now + 2 * u64(time.second))!
-		assert event_test_frames(mut c, space, timed)! == [want], '${space}'
+		shown := event_test_frames(mut c, space, timed)!
+		assert shown.len == 1, '${space}: ${shown}'
+		assert shown[0] == want, '${space}'
 	}
 }
 
@@ -2628,8 +2633,11 @@ fn test_probe_copy_acknowledged_ends_the_frame_in_every_space() {
 		defer {
 			c.handshake.free()
 		}
-		assert event_test_probe(mut c, space, now)! == [want], '${space}'
-		assert event_test_probe(mut c, space, now)! == [want], '${space}'
+		for probe in 1 .. 3 {
+			shown := event_test_probe(mut c, space, now)!
+			assert shown.len == 1, '${space} probe ${probe}: ${shown}'
+			assert shown[0] == want, '${space} probe ${probe}'
+		}
 		resend_test_pings(mut c, space, 3, now)!
 		resend_test_ack(mut c, space, pn + 2, pn + 5, now)
 		assert c.sent_frames(space).in_flight.len == 0, '${space}: not declared lost'
@@ -2698,12 +2706,16 @@ fn test_retry_sends_the_client_hello_once() {
 		retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
 		result := c.poll(retry, now)!
 		assert c.retry_accepted
-		assert event_test_frames(mut c, .initial, result)! == [want], 'lost=${lost}'
+		retried := event_test_frames(mut c, .initial, result)!
+		assert retried.len == 1, 'lost=${lost}: ${retried}'
+		assert retried[0] == want, 'lost=${lost}'
 		assert c.poll(none, now)!.outgoing.len == 0, 'lost=${lost}: sent again without a loss'
 		sent := c.last_sent_pn(.initial)
-		assert event_test_probe(mut c, .initial, now)! == [want], 'lost=${lost}'
+		probe := event_test_probe(mut c, .initial, now)!
+		assert probe.len == 1, 'lost=${lost}: ${probe}'
+		assert probe[0] == want, 'lost=${lost}'
 		resend_test_ack(mut c, .initial, sent, sent, now)
-		assert event_test_probe(mut c, .initial, now)! == ['PING'], 'lost=${lost}'
+		assert event_test_probe(mut c, .initial, now)! == event_test_ping_only, 'lost=${lost}'
 	}
 }
 
@@ -3015,7 +3027,7 @@ fn test_obsolete_stream_frames_are_not_sent_again() {
 			}
 			replaced := stream_test_makes_obsolete(mut c, kind, id, now)!
 			if event == 'probe' {
-				want := if replaced.len > 0 { replaced } else { ['PING'] }
+				want := if replaced.len > 0 { replaced } else { event_test_ping_only }
 				assert event_test_probe(mut c, .application_data, now)! == want, '${kind} ${event}'
 				continue
 			}
@@ -3087,7 +3099,9 @@ fn test_probe_leaves_out_every_obsolete_frame_of_a_packet() {
 			error_code: 7
 		})
 	}
-	assert event_test_probe(mut c, .application_data, now)! == ['STREAM ${ids[1]} 0 b true']
+	probe := event_test_probe(mut c, .application_data, now)!
+	assert probe.len == 1, probe.str()
+	assert probe[0] == 'STREAM ${ids[1]} 0 b true'
 }
 
 // Both directions can be blocked in one poll, and each is sent again.
