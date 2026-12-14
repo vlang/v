@@ -1,7 +1,6 @@
 module pool
 
 import time
-import sync
 
 @[heap]
 struct LifeConn {
@@ -248,35 +247,23 @@ fn test_a_waiting_client_is_woken_when_a_connection_is_returned() {
 	second := p.get()!
 	assert p.stats().active_conns == 2
 
-	mut wg := sync.new_waitgroup()
-	wg.add(1)
-	spawn fn (mut p ConnectionPool, mut wg sync.WaitGroup) {
-		defer {
-			wg.done()
-		}
-		c := p.get() or { panic(err) }
-		p.put(c) or { panic(err) }
-	}(mut p, mut wg)
+	client := spawn fn (mut p ConnectionPool) ! {
+		c := p.get()!
+		p.put(c)!
+	}(mut p)
 
 	// Observe the wait queue before explicitly releasing a connection.
-	for _ in 0 .. 400 {
-		if p.stats().waiting_clients == 1 {
-			break
-		}
-		time.sleep(5 * time.millisecond)
+	timer := time.new_stopwatch()
+	for p.stats().waiting_clients != 1 && timer.elapsed() < 2 * time.second {
+		time.sleep(time.millisecond)
 	}
 	assert p.stats().waiting_clients == 1
 	assert p.stats().active_conns == 2
 
 	p.put(first)!
-	for _ in 0 .. 400 {
-		if p.stats().waiting_clients == 0 {
-			break
-		}
-		time.sleep(5 * time.millisecond)
-	}
+	// put removes the waiter from the queue before returning.
 	assert p.stats().waiting_clients == 0
-	wg.wait()
+	client.wait()!
 
 	assert p.stats().active_conns == 1
 	assert p.stats().total_conns == 2
