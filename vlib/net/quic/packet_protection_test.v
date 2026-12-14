@@ -1,6 +1,5 @@
 module quic
 
-import crypto.rand
 import encoding.hex
 
 // quiche_client_initial_capture is the raw bytes of the very first UDP
@@ -158,17 +157,20 @@ fn contains_subslice(haystack []u8, needle []u8) bool {
 	return false
 }
 
+const packet_test_payload = []u8{len: 50, init: u8(index)}
+
 const packet_test_initial_header = QuicLongHeader{
+	dcid:    hex.decode(rfc9001_client_dcid)!
+	scid:    hex.decode('0102030405060708')!
 	typ:     .initial
 	version: quic_v1
 }
 
+const packet_test_secrets = derive_initial_secrets(packet_test_initial_header.dcid)!
+
 fn test_protect_packet_then_unprotect_packet_round_trips_long_header_all_pn_lengths() {
-	secret := rand.bytes(32)!
-	keys := derive_packet_protection_keys(secret)!
-	dcid := rand.bytes(8)!
-	scid := rand.bytes(8)!
-	payload := rand.bytes(50)!
+	keys := derive_packet_protection_keys(packet_test_secrets.client)!
+	payload := packet_test_payload
 
 	// (pn_length, packet_number) pairs, each packet number sized to fit
 	// exactly within its paired encoded length so the round trip's decoded
@@ -182,8 +184,6 @@ fn test_protect_packet_then_unprotect_packet_round_trips_long_header_all_pn_leng
 
 		h := QuicLongHeader{
 			...packet_test_initial_header
-			dcid:   dcid
-			scid:   scid
 			length: u64(pn_length) + u64(payload.len) + 16 // + AEAD tag
 		}
 		mut header := encode_long_header(h, 0, u8(pn_length - 1))!
@@ -192,6 +192,7 @@ fn test_protect_packet_then_unprotect_packet_round_trips_long_header_all_pn_leng
 
 		mut packet := protect_packet(header, .long, packet_number, pn_length, payload, keys)!
 		unprotected := unprotect_packet(mut packet, pn_offset, .long, keys, none)!
+		assert unprotected.header == header
 		assert unprotected.packet_number == packet_number
 		assert unprotected.payload == payload
 	}
@@ -216,38 +217,37 @@ fn test_encrypt_packet_payload_rejects_iv_shorter_than_a_packet_number() {
 }
 
 fn test_protect_packet_then_unprotect_packet_round_trips_short_header() {
-	secret := rand.bytes(32)!
-	keys := derive_packet_protection_keys(secret)!
-	dcid := rand.bytes(8)!
-	payload := rand.bytes(40)!
+	keys := derive_packet_protection_keys(packet_test_secrets.server)!
+	payload := packet_test_payload[..40]
 	pn_length := 2
 	packet_number := u64(12345)
 
-	mut header := []u8{cap: 1 + dcid.len + pn_length}
+	mut header := []u8{cap: 1 + packet_test_initial_header.dcid.len + pn_length}
 	header << u8(0x40 | (pn_length - 1))
-	header << dcid
+	header << packet_test_initial_header.dcid
 	append_packet_number(mut header, packet_number, pn_length)
 	pn_offset := header.len - pn_length
 
 	mut packet := protect_packet(header, .short, packet_number, pn_length, payload, keys)!
+	// Independently computed with Node.js AES-128-GCM and AES-128-ECB using the
+	// RFC 9001 A.1 server keys, packet number 12345 and payload bytes 0 through 39.
+	expected := hex.decode('5e8394c8f03e515708ff338aa3b1854e1190b17d1a67e07fbe418c1a3dfbb24a573c' +
+		'aa9532e21682dcafdad3539b037eaf128df64b4604e845224bbf7b15082151d4c1')!
+	assert packet == expected
 	unprotected := unprotect_packet(mut packet, pn_offset, .short, keys, none)!
+	assert unprotected.header == header
 	assert unprotected.packet_number == packet_number
 	assert unprotected.payload == payload
 }
 
 fn test_unprotect_packet_rejects_tampered_ciphertext() {
-	secret := rand.bytes(32)!
-	keys := derive_packet_protection_keys(secret)!
-	dcid := rand.bytes(8)!
-	scid := rand.bytes(8)!
-	payload := rand.bytes(50)!
+	keys := derive_packet_protection_keys(packet_test_secrets.client)!
+	payload := packet_test_payload
 	pn_length := 2
 	packet_number := u64(7)
 
 	h := QuicLongHeader{
 		...packet_test_initial_header
-		dcid:   dcid
-		scid:   scid
 		length: u64(pn_length) + u64(payload.len) + 16
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
@@ -262,25 +262,14 @@ fn test_unprotect_packet_rejects_tampered_ciphertext() {
 }
 
 fn test_unprotect_packet_rejects_wrong_direction_keys() {
-	secret := rand.bytes(32)!
-	client_keys := derive_packet_protection_keys(secret)!
-	// A different random secret stands in for the OTHER side's traffic
-	// secret -- client and server secrets are always distinct PRKs (see
-	// tls13_keyschedule.v), so using the wrong side's keys must fail closed,
-	// not silently decrypt with the wrong material.
-	other_secret := rand.bytes(32)!
-	wrong_keys := derive_packet_protection_keys(other_secret)!
-
-	dcid := rand.bytes(8)!
-	scid := rand.bytes(8)!
-	payload := rand.bytes(50)!
+	client_keys := derive_packet_protection_keys(packet_test_secrets.client)!
+	wrong_keys := derive_packet_protection_keys(packet_test_secrets.server)!
+	payload := packet_test_payload
 	pn_length := 2
 	packet_number := u64(9)
 
 	h := QuicLongHeader{
 		...packet_test_initial_header
-		dcid:   dcid
-		scid:   scid
 		length: u64(pn_length) + u64(payload.len) + 16
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
