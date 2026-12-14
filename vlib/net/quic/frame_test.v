@@ -7,8 +7,8 @@ const descending_bytes = [u8(9), 8, 7, 6, 5, 4, 3, 2]
 const one_byte_payload = frame_payload[..1]
 
 fn test_parse_frame_padding_collapses_run() {
-	buf := [u8(0x00), 0x00, 0x00, 0x01]!
-	frame, n := parse_frame(buf[..])!
+	buf := [u8(0x00), 0x00, 0x00, 0x01]
+	frame, n := parse_frame(buf)!
 	assert n == 3
 	match frame {
 		PaddingFrame {
@@ -21,8 +21,8 @@ fn test_parse_frame_padding_collapses_run() {
 }
 
 fn test_parse_frame_ping() {
-	buf := [u8(0x01)]!
-	frame, n := parse_frame(buf[..])!
+	buf := [u8(0x01)]
+	frame, n := parse_frame(buf)!
 	assert n == 1
 	match frame {
 		PingFrame {}
@@ -33,8 +33,8 @@ fn test_parse_frame_ping() {
 }
 
 fn test_parse_frame_handshake_done() {
-	buf := [u8(0x1e)]!
-	frame, n := parse_frame(buf[..])!
+	buf := [u8(0x1e)]
+	frame, n := parse_frame(buf)!
 	assert n == 1
 	match frame {
 		HandshakeDoneFrame {}
@@ -342,8 +342,8 @@ fn test_parse_frames_multiple_in_sequence() {
 
 fn test_parse_crypto_frame_rejects_length_exceeding_buffer() {
 	// CRYPTO offset 0, declared length 100 (0x4064), only two bytes of data.
-	buf := [u8(0x06), 0, 0x40, 0x64, 1, 2]!
-	parse_frame(buf[..]) or {
+	buf := [u8(0x06), 0, 0x40, 0x64, 1, 2]
+	parse_frame(buf) or {
 		assert err.msg().contains('exceeds remaining buffer')
 		return
 	}
@@ -368,8 +368,8 @@ fn test_parse_crypto_frame_rejects_offset_plus_length_exceeding_varint_max() {
 	// length -- each field individually fits in a varint, so only an
 	// explicit sum check catches it.
 	// CRYPTO with the maximum eight-byte offset, length 1 and one data byte.
-	buf := [u8(0x06), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0xaa]!
-	parse_frame(buf[..]) or {
+	buf := [u8(0x06), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0xaa]
+	parse_frame(buf) or {
 		assert err.msg().contains('2^62')
 		return
 	}
@@ -378,8 +378,8 @@ fn test_parse_crypto_frame_rejects_offset_plus_length_exceeding_varint_max() {
 
 fn test_ack_frame_rejects_first_ack_range_exceeding_largest_acknowledged() {
 	// ACK with largest acknowledged 5, delay 0, no extra ranges and first range 10.
-	buf := [u8(0x02), 5, 0, 0, 10]!
-	parse_frame(buf[..]) or {
+	buf := [u8(0x02), 5, 0, 0, 10]
+	parse_frame(buf) or {
 		assert err.msg().contains('exceeds largest_acknowledged')
 		return
 	}
@@ -401,8 +401,8 @@ fn test_ack_frame_rejects_range_count_that_cannot_fit_in_buffer() {
 	// to risk actually exhausting memory if the guard this test exists for
 	// were ever removed again.
 	// ACK with largest acknowledged 1000, delay 0, 5_000_000 extra ranges and first range 0.
-	buf := [u8(0x02), 0x43, 0xe8, 0, 0x80, 0x4c, 0x4b, 0x40, 0]!
-	parse_frame(buf[..]) or {
+	buf := [u8(0x02), 0x43, 0xe8, 0, 0x80, 0x4c, 0x4b, 0x40, 0]
+	parse_frame(buf) or {
 		assert err.msg().contains('cannot fit')
 		return
 	}
@@ -505,8 +505,8 @@ fn test_stream_frame_without_length_consumes_rest_of_buffer_and_ends_packet() {
 
 fn test_stream_frame_rejects_length_exceeding_buffer() {
 	// STREAM with LEN set, stream ID 0, declared length 100 (0x4064) and two data bytes.
-	buf := [u8(0x0a), 0, 0x40, 0x64, 1, 2]!
-	parse_frame(buf[..]) or {
+	buf := [u8(0x0a), 0, 0x40, 0x64, 1, 2]
+	parse_frame(buf) or {
 		assert err.msg().contains('exceeds remaining buffer')
 		return
 	}
@@ -543,8 +543,8 @@ fn test_encode_stream_frame_rejects_offset_near_u64_max_without_overflow() {
 
 fn test_parse_stream_frame_rejects_offset_plus_length_exceeding_varint_max() {
 	// STREAM with OFF and LEN set, stream ID 0, maximum offset and length 1.
-	buf := [u8(0x0e), 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0xaa]!
-	parse_frame(buf[..]) or {
+	buf := [u8(0x0e), 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0xaa]
+	parse_frame(buf) or {
 		assert err.msg().contains('2^62')
 		return
 	}
@@ -556,8 +556,8 @@ fn test_parse_stream_frame_rejects_offset_plus_length_exceeding_varint_max() {
 // buffer) rather than an explicit wire field.
 fn test_parse_stream_frame_without_length_rejects_offset_plus_implicit_length_exceeding_varint_max() {
 	// STREAM with OFF set, stream ID 0, maximum offset and one implicit data byte.
-	buf := [u8(0x0c), 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xaa]!
-	parse_frame(buf[..]) or {
+	buf := [u8(0x0c), 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xaa]
+	parse_frame(buf) or {
 		assert err.msg().contains('2^62')
 		return
 	}
