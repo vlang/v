@@ -2878,14 +2878,7 @@ fn test_lost_frames_are_packed_into_packets() {
 const stream_test_kinds = ['STREAM', 'RESET', 'MAX_DATA', 'MAX_STREAM_DATA', 'STREAMS_BLOCKED uni',
 	'STREAMS_BLOCKED bidi']
 
-// stream_test_start returns a connection with one frame of `kind` in flight,
-// its packet number, description, stream ID and the time.
-fn stream_test_start(kind string) !(&QuicConn, u64, string, u64, u64) {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	shown, id := stream_test_send(mut c, kind, now)!
-	return c, ack_test_largest_sent_pn(c), shown, id, now
-}
-
+// stream_test_send opens a stream and returns the frame description and stream ID.
 fn stream_test_send(mut c QuicConn, kind string, now u64) !(string, u64) {
 	id := c.open_stream(true)!
 	match kind {
@@ -3033,32 +3026,41 @@ fn stream_test_makes_obsolete(mut c QuicConn, kind string, id u64, now u64) ![]s
 // is, and only that.
 fn test_obsolete_stream_frames_are_not_sent_again() {
 	kinds := ['STREAM', 'MAX_DATA', 'MAX_STREAM_DATA', 'MAX_STREAM_DATA size known',
-		'MAX_STREAM_DATA reset', 'STREAMS_BLOCKED bidi', 'STREAMS_BLOCKED uni']!
+		'MAX_STREAM_DATA reset', 'STREAMS_BLOCKED uni', 'STREAMS_BLOCKED bidi']!
 	events := ['lost', 'probe', 'queued']!
-	for kind in kinds {
-		base := if kind.starts_with('MAX_STREAM') { 'MAX_STREAM_DATA' } else { kind }
-		for event in events {
-			mut c, pn, old, id, now := stream_test_start(base)!
-			defer {
-				c.handshake.free()
-			}
+	for event in events {
+		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+		defer {
+			c.handshake.free()
+		}
+		for kind in kinds {
+			base := if kind.starts_with('MAX_STREAM') { 'MAX_STREAM_DATA' } else { kind }
+			old, id := stream_test_send(mut c, base, now)!
+			pn := ack_test_largest_sent_pn(c)
 			if event == 'queued' {
 				event_test_lose(mut c, .application_data, pn, now)!
-				sent := stream_test_makes_obsolete(mut c, kind, id, now)!
-				// A limit is sent before the raise that this poll is due.
-				assert (old in sent) == (kind in ['MAX_DATA', 'MAX_STREAM_DATA']), '${kind} ${event}'
-				continue
 			}
 			replaced := stream_test_makes_obsolete(mut c, kind, id, now)!
-			if event == 'probe' {
-				want := if replaced.len > 0 { replaced } else { event_test_ping_only }
-				assert event_test_probe(mut c, .application_data, now)! == want, '${kind} ${event}'
-				continue
+			match event {
+				'queued' {
+					// A limit is sent before the raise that this poll is due.
+					assert (old in replaced) == (kind in ['MAX_DATA', 'MAX_STREAM_DATA']), '${kind} ${event}'
+				}
+				'probe' {
+					want := if replaced.len > 0 { replaced } else { event_test_ping_only }
+					assert event_test_probe(mut c, .application_data, now)! == want, '${kind} ${event}'
+				}
+				else {
+					last := ack_test_largest_sent_pn(c)
+					resend_test_pings(mut c, .application_data, 3, now)!
+					resend_test_ack(mut c, .application_data, last + 1, last + 3, now)
+					assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == replaced, '${kind} ${event}'
+				}
 			}
-			last := ack_test_largest_sent_pn(c)
-			resend_test_pings(mut c, .application_data, 3, now)!
-			resend_test_ack(mut c, .application_data, last + 1, last + 3, now)
-			assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == replaced, '${kind} ${event}'
+			// Clear this stream's packets before probing or declaring the next one lost.
+			resend_test_ack(mut c, .application_data, pn, c.last_sent_pn(.application_data), now)
+			assert c.app_sent_frames.in_flight.len == 0, '${kind} ${event}'
+			assert c.app_sent_frames.lost.len == 0, '${kind} ${event}'
 		}
 	}
 }
