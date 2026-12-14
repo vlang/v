@@ -156,9 +156,9 @@ fn test_split_coalesced_datagram_discards_non_v1_version_with_retry_shaped_type_
 	// real Retry packet (which would consume the rest of the datagram and
 	// hide any real packets coalesced after it).
 	// Long header with v1 Retry bits and an unsupported nonzero version.
-	buf := [u8(0x80 | 0x40 | 0x30), 0xaa, 0xbb, 0xcc, 0xdd]!
+	buf := [u8(0x80 | 0x40 | 0x30), 0xaa, 0xbb, 0xcc, 0xdd]
 
-	packets := split_coalesced_datagram(buf[..])!
+	packets := split_coalesced_datagram(buf)!
 	assert packets.len == 0
 }
 
@@ -169,8 +169,8 @@ fn test_split_coalesced_datagram_keeps_valid_leading_packet_despite_trailing_gar
 	// packet followed by bytes that fail to parse as a legitimate next
 	// packet (here, an unsupported version) must still be returned, not
 	// lost to a whole-datagram error.
-	tail := [u8(0x80 | 0x40), 0xde, 0xad, 0xbe, 0xef]!
-	buf := initial_with_tail(tail[..])
+	tail := [u8(0x80 | 0x40), 0xde, 0xad, 0xbe, 0xef]
+	buf := initial_with_tail(tail)
 
 	packets := split_coalesced_datagram(buf)!
 	assert packets.len == 1
