@@ -59,10 +59,12 @@ fn vfmt_with_json_migration(name string, source string) string {
 }
 
 // reparse_diagnostics reports how many parse diagnostics `src` produces.
-fn reparse_diagnostics(name string, src string) int {
+fn reparse_diagnostics(name string, src string, user_defines ...string) int {
 	path := os.join_path(os.temp_dir(), 'v3_vfmt_rp_${name}_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
-	mut p := parser.Parser.new(pref.new_preferences())
+	mut prefs := pref.new_preferences()
+	prefs.user_defines << user_defines
+	mut p := parser.Parser.new(prefs)
 	p.parse_file(path)
 	os.rm(path) or {}
 	return p.diagnostics.len
@@ -798,6 +800,25 @@ fn combined() {}
 	formatted := vfmt('repeatable_attribute_order', source)
 	assert formatted == source, formatted
 	assert vfmt('repeatable_attribute_order_twice', formatted) == formatted
+}
+
+// A field attribute written with call syntax (`@[Range(min: 1, max: 10)]`) carries
+// several arguments in one attribute. The formatter used to flatten it into
+// `@[Range; Range_min: 1; Range_max: 10]`, which the compiler then rejects with
+// `-W`/`-prod` as unknown attributes.
+fn test_formatter_keeps_multi_argument_field_attributes() {
+	source := "struct Config {\n\tport int @[Range(min: 1, max: 65535)]\n}\n\nstruct Named {\n\tname string @[json(name: 'user_name'); required]\n}\n"
+	out := vfmt('multi_argument_field_attributes', source)
+	assert out == source, out
+	assert vfmt('multi_argument_field_attributes_twice', out) == out
+}
+
+// Input that already uses the flattened form must keep formatting as it is.
+fn test_formatter_keeps_flattened_field_attributes() {
+	source := 'struct Config {\n\tport int @[Range; Range_min: 1; Range_max: 65535]\n}\n'
+	out := vfmt('flattened_field_attributes', source)
+	assert out == source, out
+	assert vfmt('flattened_field_attributes_twice', out) == out
 }
 
 fn test_formatter_keeps_comptime_branch_and_selective_import_comments_inside() {
@@ -1536,12 +1557,12 @@ fn test_formatter_preserves_lifetime_annotations() {
 
 fn test_formatter_preserves_lifetimes_inside_interpolation() {
 	source := 'struct Slot[\'a] {\n\tvalue int\n}\n\nfn main() {\n\tprintln("prefix \${Slot[\'a]{value: 7}.value} suffix")\n}\n'
-	assert reparse_diagnostics('lifetime_interpolation_source', source) == 0
+	assert reparse_diagnostics('lifetime_interpolation_source', source, 'ownership') == 0
 	out := vfmt('lifetime_interpolation', source)
 	assert out.contains("Slot['a]{ value: 7 }.value"), out
 	assert out.contains('prefix ') && out.contains(' suffix'), out
 	// Normalizing the outer quotes must not turn the inner lifetime into a string opener.
-	assert reparse_diagnostics('lifetime_interpolation_formatted', out) == 0, out
+	assert reparse_diagnostics('lifetime_interpolation_formatted', out, 'ownership') == 0, out
 	assert vfmt('lifetime_interpolation_twice', out) == out
 }
 
