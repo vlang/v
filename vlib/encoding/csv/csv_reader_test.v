@@ -477,21 +477,17 @@ fn main() {
 
 // Multithreaded tests
 
-fn create_csv(file_path string, size int) !i64 {
-	mut f := os.open_file(file_path, 'w')!
-	defer {
-		f.close()
-	}
-	mut b := strings.new_builder(size * 64)
-	defer {
-		// The builder is only used to write this fixture.
-		unsafe { b.free() }
-	}
-	b.writeln('pippo,count,count1,pera,sempronio,float')
-	for i in 0 .. size {
-		random_int := rand.int()
-		float_text := (f32(rand.u32()) / 1000.0).str()
-		b.write_decimal(random_int)
+struct CsvRowValues {
+	number int
+	value  f32
+}
+
+fn format_csv_rows(rows []CsvRowValues, start int) strings.Builder {
+	mut b := strings.new_builder(rows.len * 64)
+	for offset, row in rows {
+		i := start + offset
+		float_text := row.value.str()
+		b.write_decimal(row.number)
 		b.write_string(', ')
 		b.write_u_decimal(u64(i))
 		b.write_string(', 3, "txt1')
@@ -503,8 +499,41 @@ fn create_csv(file_path string, size int) !i64 {
 		// The builder has copied the float text.
 		unsafe { float_text.free() }
 	}
-	// The synchronous write borrows the builder's bytes.
-	unsafe { f.write_full_buffer(b.data, uint(b.len))! }
+	return b
+}
+
+fn create_csv(file_path string, size int) !i64 {
+	mut f := os.open_file(file_path, 'w')!
+	defer {
+		f.close()
+	}
+	f.writeln('pippo,count,count1,pera,sempronio,float')!
+	// Draw values in row order so the workers never share the random generator.
+	rows := []CsvRowValues{len: size, init: CsvRowValues{
+		number: rand.int()
+		value:  f32(rand.u32()) / 1000.0
+	}}
+	parts := 4
+	mut jobs := []thread strings.Builder{cap: parts}
+	for part in 0 .. parts {
+		start := part * size / parts
+		end := (part + 1) * size / parts
+		jobs << spawn format_csv_rows(rows[start..end], start)
+	}
+	mut chunks := jobs.wait()
+	defer {
+		// Workers have finished borrowing rows and the file writes are synchronous.
+		unsafe {
+			rows.free()
+			for mut chunk in chunks {
+				chunk.free()
+			}
+			chunks.free()
+		}
+	}
+	for chunk in chunks {
+		unsafe { f.write_full_buffer(chunk.data, uint(chunk.len))! }
+	}
 	return i64(size) * (size - 1) / 2
 }
 
