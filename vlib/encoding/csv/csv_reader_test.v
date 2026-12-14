@@ -508,26 +508,20 @@ fn create_csv(file_path string, size int) !i64 {
 	return i64(size) * (size - 1) / 2
 }
 
-fn read_lines(id int, csvr csv.RandomAccessReader, mut data [][]csv.CellValue, start_row int, end_row int) {
-	// println(" func ${data.len},${data[1].len}")
+fn read_lines(csvr csv.RandomAccessReader, mut data [][]csv.CellValue, start_row int, end_row int) {
 	unsafe {
 		for count, col_elem in csvr.header_list {
-			// println("Check: ${col_elem}")
 			// Numeric cells and their trimmed copies are owned by the worker.
 			match col_elem.htype {
 				.string {
-					// println('id:${id} String here')
 					for row_index in start_row .. end_row {
-						// println("str ${count},${row_index}")
 						data[count][row_index - 1] = csvr.get_cell(x: count, y: row_index) or {
 							panic('Str get_cell failed')
 						}
 					}
 				}
 				.int {
-					// println('id:${id} Int here')
 					for row_index in start_row .. end_row {
-						// println("int ${count},${row_index}")
 						cell := csvr.get_cell(x: count, y: row_index) or {
 							panic('Int get_cell failed')
 						}
@@ -538,9 +532,7 @@ fn read_lines(id int, csvr csv.RandomAccessReader, mut data [][]csv.CellValue, s
 					}
 				}
 				.f32 {
-					// println('id:${id} f32 here')
 					for row_index in start_row .. end_row {
-						// println("f32 ${count},${row_index}")
 						cell := csvr.get_cell(x: count, y: row_index) or {
 							panic('F32 get_cell failed')
 						}
@@ -562,10 +554,10 @@ fn test_multithreading() {
 	// create the test file
 	res_count := create_csv(file_path_str, size)!
 
-	slices := 2 // number of slice of the csv
-	mem_buf_size := 1024 * 1024 * 1
+	slices := 4
+	mem_buf_size := 1024 * 1024 / slices
 
-	mut csvr := []csv.RandomAccessReader{}
+	mut csvr := []csv.RandomAccessReader{cap: slices}
 
 	csvr << csv.csv_reader(
 		file_path:      file_path_str
@@ -589,22 +581,20 @@ fn test_multithreading() {
 	}
 
 	// Allocate one result column per header before starting the workers.
-	n_rows := csvr[0].csv_map.len
+	data_rows := csvr[0].csv_map.len - 1
 	n_columns := csvr[0].header_list.len
 	mut data := [][]csv.CellValue{cap: n_columns}
 	for _ in 0 .. n_columns {
 		// Workers populate each used slot before it is read.
-		data << unsafe { []csv.CellValue{len: n_rows} }
+		data << unsafe { []csv.CellValue{len: data_rows} }
 	}
-	step := n_rows / slices
-	mut start := 1
-	mut end := if (start + step) > n_rows { n_rows } else { start + step }
 
-	mut threads := []thread{}
-	for task_index in 0 .. slices {
-		threads << spawn read_lines(task_index, csvr[task_index], mut &data, start, end)
-		start = end
-		end = if (start + step) > n_rows { n_rows } else { start + step }
+	// Skip the header and partition all data rows, including any remainder.
+	mut threads := []thread{cap: slices}
+	for i in 0 .. slices {
+		start := 1 + i * data_rows / slices
+		end := 1 + (i + 1) * data_rows / slices
+		threads << spawn read_lines(csvr[i], mut &data, start, end)
 	}
 	threads.wait()
 
@@ -615,7 +605,7 @@ fn test_multithreading() {
 
 	// check for the integer column sum
 	mut ck_count := i64(0)
-	for i in 0 .. csvr[0].csv_map.len - 1 {
+	for i in 0 .. data_rows {
 		ck_count += data[1][i] as int
 	}
 
@@ -636,7 +626,7 @@ fn test_multithreading() {
 
 	// The result columns and their populated strings belong to this test.
 	for column in data {
-		for row_index in 0 .. n_rows - 1 {
+		for row_index in 0 .. data_rows {
 			cell := column[row_index]
 			if cell is string {
 				unsafe { cell.free() }
