@@ -2915,15 +2915,14 @@ fn test_stream_frames_are_sent_again_on_every_event() {
 			defer {
 				c.handshake.free()
 			}
-			name := '${kind} ${event}'
 			credit := c.conn_send_window.available()
 			mut sent := PollResult{}
-			mut expected := [want]
+			mut expected := want
 			match event {
 				'acknowledged' {
 					resend_test_ack(mut c, .application_data, pn, pn, now)
 					c.send_pto_probe(.application_data, now, mut sent)!
-					expected = ['PING']
+					expected = 'PING'
 				}
 				'lost by ACK' {
 					event_test_lose(mut c, .application_data, pn, now)!
@@ -2932,7 +2931,7 @@ fn test_stream_frames_are_sent_again_on_every_event() {
 				'lost by timer' {
 					resend_test_pings(mut c, .application_data, 1, now)!
 					resend_test_ack(mut c, .application_data, pn + 1, pn + 1, now + 1000)
-					assert event_test_frames(mut c, .application_data, c.poll(none, now + 1000)!)! == [], name
+					assert event_test_frames(mut c, .application_data, c.poll(none, now + 1000)!)! == [], '${kind} ${event}'
 					sent = c.process_timeouts(now + 2 * u64(time.second))!
 				}
 				else {
@@ -2940,17 +2939,19 @@ fn test_stream_frames_are_sent_again_on_every_event() {
 				}
 			}
 
-			assert event_test_frames(mut c, .application_data, sent)! == expected, name
-			assert c.conn_send_window.available() == credit, name
+			shown := event_test_frames(mut c, .application_data, sent)!
+			assert shown.len == 1, '${kind} ${event}: ${shown}'
+			assert shown[0] == expected, '${kind} ${event}'
+			assert c.conn_send_window.available() == credit, '${kind} ${event}'
 			if kind == 'STREAM' {
 				stream := c.streams.get(id) or { panic('no stream') }
-				assert stream.send.offset == 5, name
+				assert stream.send.offset == 5, '${kind} ${event}'
 			}
 			last := ack_test_largest_sent_pn(c)
 			resend_test_pings(mut c, .application_data, 3, now)!
 			resend_test_ack(mut c, .application_data, last, last + 3, now)
-			assert c.sent_frames(.application_data).in_flight.len == 0, name
-			assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [], name
+			assert c.sent_frames(.application_data).in_flight.len == 0, '${kind} ${event}'
+			assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [], '${kind} ${event}'
 		}
 	}
 }
@@ -2999,30 +3000,29 @@ fn test_obsolete_stream_frames_are_not_sent_again() {
 		'MAX_STREAM_DATA reset', 'STREAMS_BLOCKED bidi', 'STREAMS_BLOCKED uni']!
 	events := ['lost', 'probe', 'queued']!
 	for kind in kinds {
+		base := if kind.starts_with('MAX_STREAM') { 'MAX_STREAM_DATA' } else { kind }
 		for event in events {
-			base := if kind.starts_with('MAX_STREAM') { 'MAX_STREAM_DATA' } else { kind }
 			mut c, pn, old, id, now := stream_test_start(base)!
 			defer {
 				c.handshake.free()
 			}
-			name := '${kind} ${event}'
 			if event == 'queued' {
 				event_test_lose(mut c, .application_data, pn, now)!
 				sent := stream_test_makes_obsolete(mut c, kind, id, now)!
 				// A limit is sent before the raise that this poll is due.
-				assert (old in sent) == (kind in ['MAX_DATA', 'MAX_STREAM_DATA']), name
+				assert (old in sent) == (kind in ['MAX_DATA', 'MAX_STREAM_DATA']), '${kind} ${event}'
 				continue
 			}
 			replaced := stream_test_makes_obsolete(mut c, kind, id, now)!
 			if event == 'probe' {
 				want := if replaced.len > 0 { replaced } else { ['PING'] }
-				assert event_test_probe(mut c, .application_data, now)! == want, name
+				assert event_test_probe(mut c, .application_data, now)! == want, '${kind} ${event}'
 				continue
 			}
 			last := ack_test_largest_sent_pn(c)
 			resend_test_pings(mut c, .application_data, 3, now)!
 			resend_test_ack(mut c, .application_data, last + 1, last + 3, now)
-			assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == replaced, name
+			assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == replaced, '${kind} ${event}'
 		}
 	}
 }
