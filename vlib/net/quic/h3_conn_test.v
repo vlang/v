@@ -422,19 +422,6 @@ fn (mut e QpackEncoder) encode_h3_test_field(stream_id u64, name string, value s
 	return e.encode_field_section(stream_id, lines)
 }
 
-fn test_h3_conn_peer_control_stream_requires_settings_first() {
-	mut c, mut h, server_keys, now := h3_test_conn()!
-	defer {
-		c.handshake.free()
-	}
-	header := conn_test_concat_bytes(h3_test_control_header, encode_goaway_frame(0)!)
-	frame := server_uni_stream_frame(0, header)!
-	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
-	if _ := h.poll(datagram.bytes, now) {
-		assert false, 'missing SETTINGS as the first control-stream frame must be a connection error'
-	}
-}
-
 fn test_h3_conn_peer_control_stream_settings_then_second_settings_rejected() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
@@ -657,4 +644,16 @@ fn test_h3_conn_blocked_headers_retry_after_delayed_encoder_instruction() {
 	assert headers_ev[0].stream_id? == stream_id
 	assert headers_ev[0].headers[0].name == 'x-blocked'
 	assert headers_ev[0].headers[0].value == 'later'
+
+	// The encoder stream arrived before the control stream. Its instructions
+	// do not satisfy the requirement for SETTINGS first on the control stream.
+	assert h.peer_control_stream_id == none
+	header := conn_test_concat_bytes(h3_test_control_header, encode_goaway_frame(0)!)
+	frame := server_uni_stream_frame(0, header)!
+	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
+	h.poll(datagram.bytes, now + 3) or {
+		assert err.code() == int(H3ErrorCode.missing_settings), err.msg()
+		return
+	}
+	assert false, 'GOAWAY before SETTINGS must be a connection error'
 }
