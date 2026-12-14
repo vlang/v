@@ -10503,12 +10503,6 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 					i += 2
 					continue
 				}
-				if g.gen_checked_integer_division_assign(lhs_id, rhs_id, lhs_type, rhs_type,
-					node.op) {
-					g.expected_enum = 0
-					i += 2
-					continue
-				}
 				if method_name := g.assign_struct_operator_method(lhs_type, node.op) {
 					g.gen_expr(lhs_id)
 					g.write(' = ${g.cname(method_name)}(')
@@ -10516,6 +10510,12 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 					g.write(', ')
 					g.gen_expr(rhs_id)
 					g.writeln(');')
+					i += 2
+					continue
+				}
+				if g.gen_checked_integer_division_assign(lhs_id, rhs_id, lhs_type, rhs_type,
+					node.op) {
+					g.expected_enum = 0
 					i += 2
 					continue
 				}
