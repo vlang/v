@@ -3488,6 +3488,16 @@ fn test_small_receive_windows_stay_quiet_until_read() {
 				'MAX_DATA 2',
 				'MAX_STREAM_DATA ${id} 2',
 			]
+			idle := c.poll(none, now + 4)!
+			assert idle.outgoing.len == 0
+			assert idle.next_timeout == raised.next_timeout
+			cid_test_send(mut c, encode_stream_frame(id, 1, data, false, true)!, now + 5)!
+			assert c.read_stream(id)! == data
+			next := c.poll(none, now + 6)!
+			assert event_test_frames(mut c, .application_data, next)! == [
+				'MAX_DATA 3',
+				'MAX_STREAM_DATA ${id} 3',
+			]
 		}
 	}
 }

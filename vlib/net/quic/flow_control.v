@@ -69,6 +69,7 @@ mut:
 	read          u64 // bytes the application has consumed (frees window)
 	advertised    u64 // the limit we've told the peer via MAX_DATA/MAX_STREAM_DATA
 	initial_limit u64
+	read_advanced bool // application consumed more data since the last limit increase
 }
 
 // new_receive_window constructs a receive-side flow-control window,
@@ -117,14 +118,16 @@ pub fn (mut w ReceiveWindow) note_read(new_total_read u64) {
 	capped := if new_total_read > w.received { w.received } else { new_total_read }
 	if capped > w.read {
 		w.read = capped
+		w.read_advanced = true
 	}
 }
 
 // should_advertise_more reports whether the application has read at least
 // half the advertised limit, rounded up, and the window can still grow.
+// Each increase requires new bytes read since the preceding increase.
 // A zero initial limit disables automatic increases.
 pub fn (w &ReceiveWindow) should_advertise_more() bool {
-	return w.initial_limit > 0 && w.advertised < max_varint
+	return w.read_advanced && w.initial_limit > 0 && w.advertised < max_varint
 		&& w.read >= (w.advertised + 1) / 2
 }
 
@@ -144,6 +147,7 @@ pub fn (w &ReceiveWindow) next_advertised_limit() u64 {
 pub fn (mut w ReceiveWindow) mark_advertised(new_limit u64) {
 	if new_limit > w.advertised {
 		w.advertised = new_limit
+		w.read_advanced = false
 	}
 }
 
