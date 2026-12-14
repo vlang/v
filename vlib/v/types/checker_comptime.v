@@ -16530,8 +16530,20 @@ fn (mut tc TypeChecker) check_for_in_mutable_container(loop flat.Node, key_id fl
 	}
 	mut diagnostic_id := container_id
 	mut container := tc.a.node(diagnostic_id)
-	for container.kind in [.paren, .or_expr, .postfix] && container.children_count > 0 {
-		diagnostic_id = tc.a.child(container, 0)
+	mut direct_slice := true
+	for container.children_count > 0 {
+		base_id := tc.a.child(container, 0)
+		if container.kind == .index && container.value == 'range'
+			&& tc.resolved_call_sym(diagnostic_id) == none {
+			// An inner fixed-array slice makes a copy before the loop borrows it.
+			if !direct_slice && tc.for_in_iterable_type(base_id) is ArrayFixed {
+				return
+			}
+			direct_slice = false
+		} else if container.kind !in [.paren, .or_expr, .postfix] {
+			break
+		}
+		diagnostic_id = base_id
 		container = tc.a.node(diagnostic_id)
 	}
 	if container.kind == .ident {

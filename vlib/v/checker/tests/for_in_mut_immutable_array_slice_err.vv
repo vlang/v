@@ -1,0 +1,21 @@
+struct RangeData {
+	values []int = [1, 2, 3]
+}
+
+fn main() {
+	values := [1, 2, 3]
+	for mut value in values[1..] {
+		value = 23
+	}
+	for mut value in (values[1..])[..1] {
+		value = 23
+	}
+	fixed := [1, 2, 3]!
+	for i, mut value in (fixed[1..]) {
+		value = i
+	}
+	data := RangeData{}
+	for mut value in data.values[1..] {
+		value = 23
+	}
+}
