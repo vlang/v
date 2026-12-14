@@ -32,20 +32,11 @@ const conn_test_key_pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIJKQIBAAKCAgEAuoAj
 // certificate chain and signs its own transcript.
 const conn_test_cert_der = conn_test_pem_to_der(conn_test_cert_pem)
 const conn_test_cert_framed = conn_test_build_fake_certificate(conn_test_cert_der)!
-const conn_test_cert_msg = conn_test_parse_certificate_message(conn_test_cert_framed)!
 const conn_test_versions_ext = encode_extension(ext_supported_versions, [
 	u8(tls_version_1_3 >> 8),
 	u8(tls_version_1_3),
 ])!
 const conn_test_alpn_ext = encode_extension(ext_alpn, [u8(0), 3, 2, u8(`h`), u8(`3`)])!
-
-fn conn_test_parse_certificate_message(framed []u8) !HandshakeMessage {
-	msg, consumed := parse_handshake_message(framed)!
-	if consumed != framed.len || msg.typ != .certificate {
-		return error('expected exactly one Certificate message')
-	}
-	return msg
-}
 
 fn conn_test_pem_to_der(pem string) []u8 {
 	body :=
@@ -186,7 +177,16 @@ fn conn_test_build_fake_certificate(cert_der []u8) ![]u8 {
 	body << cert_der
 	body << u8(0)
 	body << u8(0)
-	return encode_handshake_message(.certificate, body)!
+	framed := encode_handshake_message(.certificate, body)!
+	msg, consumed := parse_handshake_message(framed)!
+	if consumed != framed.len || msg.typ != .certificate {
+		return error('expected exactly one Certificate message')
+	}
+	parsed := parse_certificate(msg.body)!
+	if parsed.certificate_list.len != 1 || parsed.certificate_list[0].cert_data != cert_der {
+		return error('expected the test certificate')
+	}
+	return framed
 }
 
 fn conn_test_build_fake_certificate_verify(algorithm u16, signature []u8) ![]u8 {
@@ -347,7 +347,8 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	server_hello_framed := conn_test_build_fake_server_hello(conn_server_random, server_ecdhe_public_bytes)!
 
 	early_secret := derive_early_secret()!
-	ch_sh_hash := sha256.sum256(conn_test_concat_bytes(c.client_hello, server_hello_framed))
+	mut server_transcript := conn_test_concat_bytes(c.client_hello, server_hello_framed)
+	ch_sh_hash := sha256.sum256(server_transcript)
 	server_handshake_secrets := derive_handshake_secrets(early_secret, server_shared_secret, ch_sh_hash)!
 
 	// --- Deliver ServerHello as a real, protected Initial packet ---
@@ -371,23 +372,19 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	assert c.handshake.state() == .wait_certificate
 	now += 10
 
-	// --- Certificate + CertificateVerify: direct API, not over the wire (see doc comment below) ---
-	c.handshake.process_certificate_or_request(conn_test_cert_msg, conn_test_cert_framed) or {
-		// Expected: this repo's test cert is self-signed, so trust
-		// validation fails -- matches tls13_handshake_test.v's own
-		// documented, accepted limitation. The transcript is still
-		// correctly updated by this call despite the error.
-	}
+	// Install the self-signed fixture after recording Certificate, as a
+	// successful trust check would. Each connection owns its chain.
 	real_chain := mbedtls.build_certificate_chain([conn_test_cert_der])!
-	unsafe {
-		c.handshake.verified_chain = &VerifiedCertificateChain{
-			chain: real_chain
-		}
+	c.handshake.accumulate(conn_test_cert_framed)
+	c.handshake.verified_chain = &VerifiedCertificateChain{
+		chain: real_chain
 	}
 	c.handshake.certificate_transcript_hash = c.handshake.transcript_hash()
 	c.handshake.state = .wait_certificate_verify
 
-	signed_content := certificate_verify_signed_content(.server, c.handshake.certificate_transcript_hash)
+	server_transcript << ee_framed
+	server_transcript << conn_test_cert_framed
+	signed_content := certificate_verify_signed_content(.server, sha256.sum256(server_transcript))
 	sig := conn_test_sign_certificate_verify(signed_content)!
 	cv_framed := conn_test_build_fake_certificate_verify(sig_scheme_rsa_pss_rsae_sha256, sig)!
 	cv_msg, _ := parse_handshake_message(cv_framed)!
@@ -395,7 +392,8 @@ fn drive_to_established(own_params QuicTransportParameters, peer_params QuicTran
 	assert c.handshake.state() == .wait_finished
 
 	// --- Deliver Finished as a real, protected Handshake packet ---
-	finished_verify_data := compute_finished_verify_data(server_handshake_secrets.server_secret, c.handshake.transcript_hash())!
+	server_transcript << cv_framed
+	finished_verify_data := compute_finished_verify_data(server_handshake_secrets.server_secret, sha256.sum256(server_transcript))!
 	finished_framed := encode_handshake_message(.finished, finished_verify_data)!
 	finished_payload := encode_crypto_frame(u64(ee_framed.len), finished_framed)!
 	finished_datagram := build_fake_long_header_packet(.handshake, c.scid, server_initial_scid, 1, finished_payload, hs_keys_server)!
@@ -463,11 +461,9 @@ fn test_dial_produces_a_valid_padded_initial_datagram() {
 // would fail trust validation and conn.v would (correctly) treat that as a
 // fatal protocol violation, closing the connection. Instead, following
 // tls13_handshake_test.v's OWN established pattern for testing past this
-// gap, Certificate/CertificateVerify are processed by calling
-// c.handshake's methods DIRECTLY (white-box, same-module access -- conn.v
-// itself has no other side effects for these two dispatch arms beyond
-// c.handshake's own state, so nothing about conn.v's own wiring is skipped
-// by this shortcut). ServerHello, EncryptedExtensions, Finished, and
+// gap, the fixture records Certificate and installs its chain directly.
+// The handshake verifies CertificateVerify against that chain. ServerHello,
+// EncryptedExtensions, Finished, and
 // HANDSHAKE_DONE all go through the REAL wire path (dial()/poll()), since
 // those four are exactly where conn.v's own key-derivation/promotion/
 // discard and event-reporting logic lives.
