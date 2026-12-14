@@ -1127,8 +1127,13 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 			local_depth := cgen_c_type_pointer_depth(local_ct)
 			expected_depth := cgen_c_type_pointer_depth(expected_ct)
 			if local_depth > expected_depth {
-				for _ in 0 .. local_depth - expected_depth {
-					expr = '*(${expr})'
+				if g.local_storage_is_shared(entry.name) {
+					// Drop the payload, leaving the wrapper address for the storage release.
+					expr = '${cname}->val'
+				} else {
+					for _ in 0 .. local_depth - expected_depth {
+						expr = '*(${expr})'
+					}
 				}
 				free_pointer_storage = true
 			}
