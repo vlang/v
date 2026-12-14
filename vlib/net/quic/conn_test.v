@@ -3434,35 +3434,32 @@ fn test_final_size_stops_stream_credit_updates_and_probes() {
 		assert c.app_sent_frames.in_flight.len == 0
 		assert c.loss_detection.pto_count == 0
 	}
+
+	// The first two streams consumed 16 bytes and raised MAX_DATA to 40.
+	assert c.conn_recv_window.received == 16
+	check_out_of_order_fin(mut c, now)!
 }
 
 // A reordered FIN fixes the stream limit even while there are gaps.
 // Reading the contiguous prefix and then the rest frees connection credit.
-fn test_out_of_order_fin_stops_stream_credit_before_gap_closes() {
-	mut own := generous_transport_params()
-	own.initial_max_data = 8
-	own.initial_max_stream_data_bidi_remote = 8
-	mut c, _, now := drive_to_established(own, generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-
-	cid_test_send(mut c, encode_stream_frame(1, 6, 'gh'.bytes(), true, true)!, now)!
-	assert c.read_stream(1)!.len == 0
-	cid_test_send(mut c, encode_stream_frame(1, 0, 'abcd'.bytes(), false, true)!, now + 1)!
-	stream := c.streams.get(1) or { panic('missing peer stream') }
+fn check_out_of_order_fin(mut c QuicConn, now u64) ! {
+	id := u64(9)
+	cid_test_send(mut c, encode_stream_frame(id, 6, 'gh'.bytes(), true, true)!, now)!
+	assert c.read_stream(id)!.len == 0
+	cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now + 1)!
+	stream := c.streams.get(id) or { panic('missing peer stream') }
 	assert stream.recv.state == .size_known
-	assert c.read_stream(1)! == 'abcd'.bytes()
+	assert c.read_stream(id)! == 'abcd'.bytes()
 	prefix := c.poll(none, now + 2)!
-	assert event_test_frames(mut c, .application_data, prefix)! == ['MAX_DATA 16']
+	assert event_test_frames(mut c, .application_data, prefix)! == ['MAX_DATA 48']
 
-	cid_test_send(mut c, encode_stream_frame(1, 4, 'ef'.bytes(), false, true)!, now + 3)!
+	cid_test_send(mut c, encode_stream_frame(id, 4, 'ef'.bytes(), false, true)!, now + 3)!
 	assert stream.recv.state == .data_recvd
-	assert c.read_stream(1)! == 'efgh'.bytes()
-	assert c.read_stream(1)!.len == 0
+	assert c.read_stream(id)! == 'efgh'.bytes()
+	assert c.read_stream(id)!.len == 0
 	complete := c.poll(none, now + 4)!
-	assert event_test_frames(mut c, .application_data, complete)! == ['MAX_DATA 24']
-	assert c.conn_recv_window.received == 8
+	assert event_test_frames(mut c, .application_data, complete)! == ['MAX_DATA 56']
+	assert c.conn_recv_window.received == 24
 }
 
 // RESET_STREAM accounts for the entire final size. Reordered data within
