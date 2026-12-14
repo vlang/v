@@ -2350,13 +2350,26 @@ fn test_lost_retire_connection_id_is_resent_until_acknowledged() {
 	assert retire_test_recorded(c, probe_pn)! == [u64(1)]
 }
 
-// Two retirements and two PATH_RESPONSEs owed at once go out in one packet,
-// and that packet records exactly the two retired sequence numbers.
-fn test_two_retirements_and_two_path_responses_share_one_packet() {
+fn test_retirement_packing_and_retransmission() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
+
+	check_single_retirement_packet(mut c, now)!
+	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
+	assert c.app_sent_frames.in_flight.len == 0
+
+	check_split_retirement_packets(mut c, now)!
+	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
+	assert c.app_sent_frames.in_flight.len == 0
+
+	check_lost_retirement_packets(mut c, now)!
+}
+
+// Two retirements and two PATH_RESPONSEs owed at once go out in one packet,
+// and that packet records exactly the two retired sequence numbers.
+fn check_single_retirement_packet(mut c QuicConn, now u64) ! {
 	// Sequence 1 arrives below Retire Prior To 2, so sequences 0 and 1 are
 	// both retired.
 	mut payload := cid_test_new_connection_id(1, 0, []u8{len: 4, init: 0xc1}, cid_test_token(0x61))
@@ -2427,11 +2440,7 @@ fn test_sent_frames_are_tracked_per_space() {
 
 // A drain too large for one packet records under each packet number only the
 // retirements that packet carries.
-fn test_retire_cids_split_over_packets_are_recorded_per_packet() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+fn check_split_retirement_packets(mut c QuicConn, now u64) ! {
 	seqs := []u64{len: 600, init: u64(100 + index)}
 	c.pending_retire_cids = seqs.clone()
 	c.pending_path_responses = [[u8(1), 2, 3, 4, 5, 6, 7, 8]]
@@ -2961,11 +2970,7 @@ fn test_large_lost_crypto_is_one_packet() {
 }
 
 // A lost batch larger than one packet goes out in several.
-fn test_lost_frames_are_packed_into_packets() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+fn check_lost_retirement_packets(mut c QuicConn, now u64) ! {
 	count := 300
 	mut frames := []&SentFrame{cap: count}
 	mut want := []u64{cap: count}
