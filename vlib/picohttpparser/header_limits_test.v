@@ -1,20 +1,21 @@
 module picohttpparser
 
+import strings
+
 // Header-count limits and the header-name character set.
 
-fn nth_header_name(i int) string {
-	mut b := []u8{}
-	b << `a` + u8(i / 26)
-	b << `a` + u8(i % 26)
-	return b.bytestr()
-}
-
 fn request_with_headers(count int) string {
-	mut s := 'GET / HTTP/1.1\r\n'
+	request_line := 'GET / HTTP/1.1\r\n'
+	header_tail := ': v\r\n'
+	mut b := strings.new_builder(request_line.len + count * (2 + header_tail.len) + 2)
+	b.write_string(request_line)
 	for i in 0 .. count {
-		s += '${nth_header_name(i)}: v\r\n'
+		b.write_u8(`a` + u8(i / 26))
+		b.write_u8(`a` + u8(i % 26))
+		b.write_string(header_tail)
 	}
-	return s + '\r\n'
+	b.write_string('\r\n')
+	return b.str()
 }
 
 fn test_parse_request_accepts_99_headers() {
@@ -76,15 +77,9 @@ fn test_parse_request_rejected_header_name_characters() {
 		if c == `:` {
 			continue
 		}
-		mut raw := []u8{}
-		raw << `A`
-		raw << c
-		raw << `B`
-		raw << `:`
-		raw << `v`
 		mut r := Request{}
 		mut ok := true
-		r.parse_request('GET / HTTP/1.1\r\n' + raw.bytestr() + '\r\n\r\n') or { ok = false }
+		r.parse_request('GET / HTTP/1.1\r\nA${c:c}B:v\r\n\r\n') or { ok = false }
 		if !ok {
 			rejected << c
 		}
@@ -117,7 +112,7 @@ fn test_token_char_map_matches_tchar_for_every_byte() {
 	for value in 0 .. 256 {
 		c := u8(value)
 		allowed := (c >= `0` && c <= `9`) || (c >= `A` && c <= `Z`)
-			|| (c >= `a` && c <= `z`) || punctuation.bytes().contains(c)
+			|| (c >= `a` && c <= `z`) || punctuation.contains_u8(c)
 		assert (token_char_map[value] != 0) == allowed, 'byte ${value}'
 	}
 }
