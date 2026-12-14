@@ -19821,6 +19821,11 @@ Please install the corresponding development package/libraries and make sure the
 		if program_executable_enabled && program_link_inputs.taken
 			&& v3_files_keep_identities(user_files, user_file_identities)
 			&& prepare_v3_cache_external_inputs(mut cache_state, &native_inputs, &native_closure) {
+			// A build-local object has no reusable dependency manifest and is
+			// deleted with the staging directory. It cannot certify a later link.
+			if c_object_cache_stats.temporary_objects.len > 0 && program_link_inputs.unknown.len == 0 {
+				program_link_inputs.unknown = v3_native_header_cache_bypass
+			}
 			if program_link_inputs.relative_paths && program_executable_output_dir.len == 0
 				&& program_link_inputs.unknown.len == 0 {
 				// What such a path names depends on where the output goes, and that
