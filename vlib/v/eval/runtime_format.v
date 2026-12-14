@@ -129,7 +129,7 @@ fn runtime_format_float_fixed(value f64, precision int) string {
 
 fn runtime_format_float_trimmed(value f64, precision int) !string {
 	if value == 0 { return if math.signbit(value) { '-0' } else { '0' } }
-	magnitude := if value < 0 { -value } else { value }
+	magnitude := math.abs(value)
 	text := if math.is_nan(value) || math.is_inf(value, 0)
 		|| (magnitude >= 0.00001 && magnitude < 999999.0) {
 		runtime_format_float_fixed(value, precision)
