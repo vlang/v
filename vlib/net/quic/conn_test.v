@@ -2585,25 +2585,6 @@ fn check_probe_copy_ack(mut c QuicConn, space QuicPacketNumberSpace, want string
 	assert event_test_frames(mut c, space, polled)!.len == 0, '${space}'
 }
 
-// The dial test discards in-flight CRYPTO. Here the same frames have
-// already been declared lost and are waiting for retransmission.
-fn test_key_discard_forgets_the_frame() {
-	mut c, _, now := event_test_start(.initial)!
-	defer {
-		c.handshake.free()
-	}
-	assert c.sent_frames(.initial).in_flight.len == 1
-	event_test_lose(mut c, .initial, c.last_sent_pn(.initial), now)!
-	c.discard_initial_keys(now)
-	check_discarded_frames(mut c, .initial, now)!
-
-	resend_test_handshake(mut c, event_test_finished, now)!
-	assert c.sent_frames(.handshake).in_flight.len == 1
-	event_test_lose(mut c, .handshake, c.last_sent_pn(.handshake), now)!
-	c.discard_handshake_keys(now)
-	check_discarded_frames(mut c, .handshake, now)!
-}
-
 // Discarded CRYPTO must not be retransmitted or probed (RFC 9000 §13.3).
 fn check_discarded_frames(mut c QuicConn, space QuicPacketNumberSpace, now u64) ! {
 	assert c.sent_frames(space).in_flight.len == 0, '${space}'
@@ -2803,8 +2784,24 @@ fn test_initial_and_handshake_crypto_retransmission() {
 	resend_test_ack(mut c, .initial, 8, 8, 1000)
 	assert c.sent_frames(.initial).in_flight.len == 0
 
+	// Lose fresh Initial CRYPTO after the ClientHello was acknowledged.
+	// Discarding the keys must cancel the queued retransmission.
+	c.send_frames(.initial, [&SentFrame{
+		bytes: encode_crypto_frame(u64(c.client_hello.len), 'more'.bytes())!
+	}], 1000)!
+	assert c.sent_frames(.initial).in_flight.len == 1
+	event_test_lose(mut c, .initial, c.last_sent_pn(.initial), 1000)!
+	c.discard_initial_keys(1000)
+	check_discarded_frames(mut c, .initial, 1000)!
+
 	check_handshake_crypto_retransmission(mut c)!
 	check_large_lost_crypto(mut c)!
+
+	// Lose the large retransmission too, then discard the Handshake keys.
+	assert c.sent_frames(.handshake).in_flight.len == 1
+	event_test_lose(mut c, .handshake, c.last_sent_pn(.handshake), 1000)!
+	c.discard_handshake_keys(1000)
+	check_discarded_frames(mut c, .handshake, 1000)!
 }
 
 // Handshake CRYPTO, by probe and by loss, keeps its offset and bytes.
