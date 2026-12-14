@@ -23,6 +23,7 @@ fn run_verification(args []string) int {
 	timeout := fp.int('timeout-ms', 0, 60000, 'emergency wall-clock watchdog per solver invocation')
 	resource_limit := fp.int('resource-limit', 0, 1_000_000, 'deterministic solver work budget per query')
 	cache_dir := fp.string('cache-dir', 0, '', 'trusted local directory for caching proved exact queries')
+	check_c_backend := fp.bool('check-c-backend', 0, false, 'compare a single unsigned bitwise function with the emitted C')
 	allow_skips := fp.bool('allow-skips', 0, false, 'allow success for partial coverage when at least one function was checked')
 	emit_smt := fp.string('emit-smt', 0, '', 'also save proof queries to a new SMT-LIB file')
 	files := fp.finalize() or {
@@ -79,7 +80,27 @@ fn run_verification(args []string) int {
 		eprintln('v verify: ${err}')
 		return 2
 	}
-	obligations := program.obligations
+	mut obligations := program.obligations.clone()
+	if check_c_backend {
+		if project.sources.len != 1 || program.skipped.len != 0 {
+			eprintln('v verify: --check-c-backend requires a single source file with no skips')
+			return 2
+		}
+		input := project.sources[0]
+		translation := verify.prepare_c_translation(input.file, input.source) or {
+			eprintln('v verify: ${err}')
+			return 2
+		}
+		emitted := compile_project_snapshot(project, translation.function_name) or {
+			eprintln('v verify: ${err}')
+			return 2
+		}
+		goal := translation.obligation(emitted) or {
+			eprintln('v verify: ${err}')
+			return 2
+		}
+		obligations << goal
+	}
 	functions := program.functions
 	if emit_smt != '' {
 		write_queries(emit_smt, smt_queries(obligations)) or {
@@ -181,10 +202,18 @@ fn write_queries(path string, content string) ! {
 	}
 }
 
-fn check_snapshot(snapshot string, directory string, search_paths []string, source_paths map[string]string) ! {
+fn compile_snapshot(snapshot string, directory string, search_paths []string, source_paths map[string]string, backend_function string) !string {
 	compiler := os.getenv_opt('VEXE') or { @VEXE }
 	mut process := os.new_process(compiler)
-	mut checker_args := ['-b', 'c', '-check', '-shared', '-no-skip-unused']
+	mut checker_args := ['-b', 'c', '-shared', '-no-skip-unused']
+	if backend_function == '' {
+		checker_args << '-check'
+	} else {
+		// Request only the function text on stdout. Stop at the C source
+		// stage so no user binary is linked or run.
+		checker_args << ['-printfn', 'main__${backend_function}', '-o',
+			os.join_path(directory, 'backend.c')]
+	}
 	if search_paths.len > 0 { checker_args << ['-path', search_paths.join('|')] }
 	checker_args << snapshot
 	process.set_args(checker_args)
@@ -202,10 +231,12 @@ fn check_snapshot(snapshot string, directory string, search_paths []string, sour
 		return error('could not start the V checker: ${process.err}')
 	}
 	mut output := strings.new_builder(1024)
+	mut emitted := strings.new_builder(256)
 	for {
 		alive := process.is_alive()
 		stdout := process.stdout_read()
 		stderr := process.stderr_read()
+		if backend_function != '' { emitted.write_string(stdout) }
 		output.write_string(stdout)
 		output.write_string(stderr)
 		if !alive && stdout.len == 0 && stderr.len == 0 {
@@ -224,8 +255,10 @@ fn check_snapshot(snapshot string, directory string, search_paths []string, sour
 			replacements << [path, original, relative, original]
 		}
 		diagnostic := output.str().trim_space().replace_each(replacements)
+		if backend_function != '' { return error('C emission failed:\n${diagnostic}') }
 		return error('V type checking failed:\n${diagnostic}')
 	}
+	return emitted.str()
 }
 
 fn smt_queries(obligations []verify.Obligation) string {

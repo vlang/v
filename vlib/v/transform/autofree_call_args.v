@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node }
 import v.types
 
 struct AutofreeParamProof {
@@ -25,14 +25,14 @@ fn (mut t Transformer) prepare_autofree_parameter_proofs() {
 			}
 			proofs[i] = AutofreeParamProof{
 				type_id:         type_id
-				does_not_escape: t.autofree_decl_parameter_does_not_escape(flat.NodeId(decl.idx), i, param_type, 0)
+				does_not_escape: t.autofree_decl_parameter_does_not_escape(NodeId(decl.idx), i, param_type, 0)
 			}
 		}
 		t.autofree_parameter_proofs[decl.idx] = proofs
 	}
 }
 
-fn (mut t Transformer) autofree_call_cleanup_types(id flat.NodeId, call flat.Node) []u32 {
+fn (mut t Transformer) autofree_call_cleanup_types(id NodeId, call Node) []u32 {
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr
 		|| call.children_count == 0
 		|| (t.tc.resolved_call_name(id) == none && int(id) !in t.generic_call_spec_cache) {
@@ -56,18 +56,18 @@ fn (mut t Transformer) autofree_call_cleanup_types(id flat.NodeId, call flat.Nod
 // An unnamed fresh argument still needs an owner when a callee only reads it or
 // stores an independent clone. Resolve generic parameters before proving that
 // none of the temporary's storage is retained or returned by the callee.
-fn (mut t Transformer) autofree_call_arg_types(id flat.NodeId, call flat.Node, name string, params []types.Type, offset int, variadic int) []u32 {
+fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string, params []types.Type, offset int, variadic int) []u32 {
 	if isnil(t.tc) || !t.tc.autofree_mode || t.in_spawn_expr || variadic >= 0
-		|| int(call.children_count) - 1 + offset != params.len {
+		|| call.children_count - 1 + offset != params.len {
 		return []u32{}
 	}
-	mut result := []u32{len: int(call.children_count)}
+	mut result := []u32{len: call.children_count}
 	if offset == 1 && params.len > 0 {
 		result[0] = t.autofree_call_receiver_type(id, call, name, params[0])
 	}
 	for i in 1 .. call.children_count {
 		param_index := i - 1 + offset
-		arg := t.a.child(&call, i)
+		arg := t.child(call, i)
 		arg_type := t.tc.resolve_type(arg)
 		if params[param_index] is types.Pointer || arg_type is types.Unknown
 			|| arg_type.source_type_id() != params[param_index].source_type_id()
@@ -107,17 +107,13 @@ fn (mut t Transformer) autofree_call_arg_types(id flat.NodeId, call flat.Node, n
 
 // Slot zero represents a method receiver, which is nested in the callee selector
 // rather than listed among the call's explicit arguments.
-fn (mut t Transformer) autofree_call_receiver_type(id flat.NodeId, call flat.Node, name string, param_type types.Type) u32 {
-	if types.unalias_type(param_type) is types.Pointer {
-		return 0
-	}
+fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name string, param_type types.Type) u32 {
+	if types.unalias_type(param_type) is types.Pointer { return 0 }
 	selector_id := t.call_selector_callee_id(call) or { return 0 }
 	selector := t.a.node(selector_id)
 	if selector.children_count != 1 { return 0 }
-	receiver := t.a.child(selector, 0)
-	if t.call_selector_base_is_namespace(receiver, selector.value, name) {
-		return 0
-	}
+	receiver := t.first_child(selector)
+	if t.call_selector_base_is_namespace(receiver, selector.value, name) { return 0 }
 	receiver_type := t.tc.resolve_type(receiver)
 	receiver_node := t.a.node(t.unwrap_parens(receiver))
 	if receiver_type is types.Unknown || types.unalias_type(receiver_type) is types.Pointer
@@ -126,7 +122,7 @@ fn (mut t Transformer) autofree_call_receiver_type(id flat.NodeId, call flat.Nod
 		|| t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(receiver_type.source_type_id())), selector.value)
 		|| (!t.autofree_temporary_call_is_fresh(receiver)
 			&& !(receiver_node.kind in [.struct_init, .assoc]
-				&& t.autofree_value_has_independent_storage(receiver, receiver_type.source_type_id(), []flat.NodeId{}, 0))
+				&& t.autofree_value_has_independent_storage(receiver, receiver_type.source_type_id(), []NodeId{}, 0))
 			&& t.autofree_temporary_projection_root(receiver) == none)
 		|| (!(receiver_type is types.String
 			&& t.autofree_independent_builtin_call(name, flat.source_type_string))
@@ -136,16 +132,22 @@ fn (mut t Transformer) autofree_call_receiver_type(id flat.NodeId, call flat.Nod
 	return receiver_type.source_type_id()
 }
 
-fn (mut t Transformer) autofree_call_parameter_does_not_escape(id flat.NodeId, call flat.Node, name string, param_index int, param_type types.Type, depth int) bool {
+fn (mut t Transformer) autofree_call_parameter_does_not_escape(id NodeId, call Node, name string, param_index int, param_type types.Type, depth int) bool {
 	if depth > 16 || types.unalias_type(param_type) is types.Pointer { return false }
+	// These builtins copy every string argument, including the receiver, into a new
+	// buffer. Their bodies build that buffer through raw pointers, which the scan
+	// below cannot follow.
+	if param_type is types.String && t.autofree_independent_builtin_call(name, flat.source_type_string) {
+		return true
+	}
 	mut declaration := flat.empty_node
 	if spec := t.generic_call_spec_cache[int(id)] {
 		decls := t.cached_generic_fn_decls()
 		if decl := decls[spec.decl_key] { declaration = decl.id }
 	} else if decl := t.fixed_array_call_param_ref(name, call, param_index) {
-		declaration = flat.NodeId(decl.decl)
+		declaration = NodeId(decl.decl)
 	}
-	if int(declaration) < 0 || int(declaration) >= t.a.nodes.len { return false }
+	if !t.valid_node_id(declaration) { return false }
 	if proofs := t.autofree_parameter_proofs[int(declaration)] {
 		if param_index >= 0 && param_index < proofs.len {
 			proof := proofs[param_index]
@@ -157,8 +159,8 @@ fn (mut t Transformer) autofree_call_parameter_does_not_escape(id flat.NodeId, c
 	return t.autofree_decl_parameter_does_not_escape(declaration, param_index, param_type, depth)
 }
 
-fn (mut t Transformer) autofree_decl_parameter_does_not_escape(declaration flat.NodeId, param_index int, param_type types.Type, depth int) bool {
-	if depth > 16 || int(declaration) < 0 || int(declaration) >= t.a.nodes.len
+fn (mut t Transformer) autofree_decl_parameter_does_not_escape(declaration NodeId, param_index int, param_type types.Type, depth int) bool {
+	if depth > 16 || !t.valid_node_id(declaration)
 		|| types.unalias_type(param_type) is types.Pointer
 		|| (int(declaration) < t.transformed_fns.len && t.transformed_fns[int(declaration)]) {
 		return false
@@ -182,7 +184,7 @@ fn (mut t Transformer) autofree_decl_parameter_does_not_escape(declaration flat.
 	if parameter == '' { return false }
 	mut has_body := false
 	for j in 0 .. fn_node.children_count {
-		body := t.a.child(fn_node, j)
+		body := t.child(fn_node, j)
 		if t.a.node(body).kind == .param { continue }
 		has_body = true
 		if !t.autofree_param_does_not_escape(body, parameter, param_type, depth) { return false }
@@ -192,21 +194,21 @@ fn (mut t Transformer) autofree_decl_parameter_does_not_escape(declaration flat.
 
 // A propagated result owns its successful payload only when the underlying
 // resolved call returns fresh storage. A fallback must exit or create its own owner.
-fn (mut t Transformer) autofree_temporary_call_is_fresh(id flat.NodeId) bool {
+fn (mut t Transformer) autofree_temporary_call_is_fresh(id NodeId) bool {
 	mut source := id
-	for int(source) >= 0 && int(source) < t.a.nodes.len {
+	for t.valid_node_id(source) {
 		node := t.a.node(source)
-		if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
-			source = t.a.child(node, 0)
+		if is_expr_wrapper(node) {
+			source = t.first_child(node)
 			continue
 		}
 		if node.kind == .or_expr && node.children_count > 1 {
-			fallback := t.a.child(node, 1)
+			fallback := t.child(node, 1)
 			if node.value !in ['!', '?'] && !t.stmt_definitely_exits(fallback)
 				&& !t.autofree_temporary_fallback_is_fresh(fallback) {
 				return false
 			}
-			source = t.a.child(node, 0)
+			source = t.first_child(node)
 			continue
 		}
 		if node.kind != .call { return false }
@@ -218,31 +220,31 @@ fn (mut t Transformer) autofree_temporary_call_is_fresh(id flat.NodeId) bool {
 			}
 		}
 		return (t.tc.ownership_fn_returns_fresh_owned(name)
-			|| t.tc.ownership_expr_creates_owned_value(source))
+			|| t.tc.ownership_expr_creates_owned_value(source)
+			|| t.tc.ownership_fn_returns_fresh_string(name))
 			&& t.tc.ownership_call_result_source_args(source).len == 0
 			&& t.autofree_call_has_independent_storage(source)
 	}
 	return false
 }
 
-fn (mut t Transformer) autofree_temporary_fallback_is_fresh(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len { return false }
+fn (mut t Transformer) autofree_temporary_fallback_is_fresh(id NodeId) bool {
+	if !t.valid_node_id(id) { return false }
 	node := t.a.node(id)
 	if node.kind in [.block, .paren, .expr_stmt] && node.children_count > 0 {
-		return t.autofree_temporary_fallback_is_fresh(t.a.child(node, node.children_count - 1))
+		return t.autofree_temporary_fallback_is_fresh(t.last_child(node))
 	}
-	if node.kind == .string_literal { return true }
-	return t.autofree_temporary_call_is_fresh(id)
+	return node.kind == .string_literal || t.autofree_temporary_call_is_fresh(id)
 }
 
 // A dynamic function value can shadow a declaration with a fresh-return
 // summary. Only a resolved call or concrete specialization can use that summary.
-fn (mut t Transformer) autofree_call_arg_is_fresh(id flat.NodeId) bool {
+fn (mut t Transformer) autofree_call_arg_is_fresh(id NodeId) bool {
 	mut source := id
-	for int(source) >= 0 && int(source) < t.a.nodes.len {
+	for t.valid_node_id(source) {
 		node := t.a.node(source)
 		if node.kind in [.paren, .expr_stmt, .cast_expr] && node.children_count > 0 {
-			source = t.a.child(node, 0)
+			source = t.first_child(node)
 			continue
 		}
 		if node.kind in [.array_literal, .array_init, .map_init, .struct_init, .assoc] {
@@ -253,63 +255,74 @@ fn (mut t Transformer) autofree_call_arg_is_fresh(id flat.NodeId) bool {
 			// Array removals are compiler intrinsics, so they have no named callee
 			// summary. Their typed receiver and the ownership check below establish
 			// that the removed element is an independent owner.
-			if node.children_count != 1 {
-				return false
-			}
-			callee := t.a.child_node(node, 0)
+			if node.children_count != 1 { return false }
+			callee := t.first_child_node(node)
 			if callee.kind != .selector || callee.children_count != 1
 				|| callee.value !in ['pop', 'pop_left'] {
 				return false
 			}
-			receiver_type := types.unwrap_pointer(t.tc.resolve_type(t.a.child(callee, 0)))
-			if receiver_type !is types.Array {
+			if types.unwrap_pointer(t.tc.resolve_type(t.first_child(callee))) !is types.Array {
 				return false
 			}
 		}
 		break
 	}
-	return t.tc.ownership_expr_creates_owned_value(id)
+	return t.autofree_expr_is_fresh_string(source) || t.tc.ownership_expr_creates_owned_value(id)
+}
+
+// A builtin concatenation, an interpolation of several parts, and a resolved call
+// whose every return is such a string or a literal allocate the string they produce.
+// A literal's free is a no-op, so the caller can release the result after the call.
+fn (mut t Transformer) autofree_expr_is_fresh_string(id NodeId) bool {
+	if !t.valid_node_id(id) { return false }
+	node := t.a.node(id)
+	match node.kind {
+		.string_interp {
+			return t.tc.ownership_string_interp_allocates(id)
+		}
+		.infix {
+			// An overloaded `+` of a string alias has the alias as its result type.
+			return node.op == .plus && node.children_count == 2
+				&& t.tc.resolve_type(id) is types.String
+		}
+		.call {
+			if t.tc.resolve_type(id) !is types.String { return false }
+			name := t.tc.resolved_call_name(id) or { return false }
+			return t.tc.ownership_fn_returns_fresh_string(name)
+		}
+		else {
+			return false
+		}
+	}
 }
 
 // A fresh outer literal may still contain borrowed storage. Drop it only when
 // every value that recursive cleanup reaches has its own storage or is inert.
-fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expected types.Type, depth int) bool {
-	if depth > 64 || int(id) < 0 || int(id) >= t.a.nodes.len {
-		return false
-	}
+fn (mut t Transformer) autofree_call_literal_value_is_fresh(id NodeId, expected types.Type, depth int) bool {
+	if depth > 64 || !t.valid_node_id(id) { return false }
 	typ := types.unalias_type(expected)
-	if typ is types.Unknown || t.generic_arg_is_unresolved(typ.source_type_id()) {
-		return false
-	}
-	node := t.a.nodes[int(id)]
+	if typ is types.Unknown || t.generic_arg_is_unresolved(typ.source_type_id()) { return false }
+	node := t.node_value(id)
 	if node.kind in [.paren, .expr_stmt] {
 		return node.children_count == 1
-			&& t.autofree_call_literal_value_is_fresh(t.a.child(&node, 0), expected, depth + 1)
+			&& t.autofree_call_literal_value_is_fresh(t.first_child(node), expected, depth + 1)
 	}
 	if node.kind == .cast_expr {
-		if node.children_count != 1 {
-			return false
-		}
-		child := t.a.child(&node, 0)
+		if node.children_count != 1 { return false }
+		child := t.first_child(node)
 		child_type := types.unalias_type(t.tc.resolve_type(child))
 		return child_type !is types.Unknown
 			&& child_type.source_type_id() == typ.source_type_id()
 			&& t.autofree_call_literal_value_is_fresh(child, child_type, depth + 1)
 	}
-	if node.kind == .prefix && node.value == '...' {
-		return false
-	}
-	if !t.tc.ownership_type_requires_destruction(typ) {
-		return true
-	}
+	if node.kind == .prefix && node.value == '...' { return false }
+	if !t.tc.ownership_type_requires_destruction(typ) { return true }
 	if node.kind in [.ident, .selector, .index]
 		&& t.borrowed_projection_clone_required(id, typ.source_type_id())
 		&& t.autofree_clone_has_independent_storage(expected) {
 		return true
 	}
-	if node.kind == .string_literal {
-		return typ is types.String
-	}
+	if node.kind == .string_literal { return typ is types.String }
 	match node.kind {
 		.array_literal, .array_init {
 			mut elem_type := types.Type(types.Unknown{})
@@ -320,21 +333,15 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expe
 			}
 			mut has_init := false
 			for i in 0 .. node.children_count {
-				child_id := t.a.child(&node, i)
-				child := t.a.nodes[int(child_id)]
+				child_id := t.child(node, i)
+				child := t.node_value(child_id)
 				if child.kind == .field_init {
-					if node.kind != .array_init || child.children_count != 1 {
-						return false
-					}
-					if child.value in ['len', 'cap'] {
-						continue
-					}
+					if node.kind != .array_init || child.children_count != 1 { return false }
+					if child.value in ['len', 'cap'] { continue }
 					// A data field can borrow an existing allocation.
-					if child.value != 'init' {
-						return false
-					}
+					if child.value != 'init' { return false }
 					has_init = true
-					if !t.autofree_call_literal_value_is_fresh(t.a.child(&child, 0), elem_type, depth + 1) {
+					if !t.autofree_call_literal_value_is_fresh(t.first_child(child), elem_type, depth + 1) {
 						return false
 					}
 				} else {
@@ -349,12 +356,10 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expe
 		}
 		.map_init {
 			if typ is types.Map {
-				if node.children_count % 2 != 0 {
-					return false
-				}
+				if node.children_count % 2 != 0 { return false }
 				for i := 0; i < node.children_count; i += 2 {
-					if !t.autofree_call_literal_value_is_fresh(t.a.child(&node, i), *typ.key_type, depth + 1)
-						|| !t.autofree_call_literal_value_is_fresh(t.a.child(&node, i + 1), *typ.value_type, depth + 1) {
+					if !t.autofree_call_literal_value_is_fresh(t.child(node, i), *typ.key_type, depth + 1)
+						|| !t.autofree_call_literal_value_is_fresh(t.child(node, i + 1), *typ.value_type, depth + 1) {
 						return false
 					}
 				}
@@ -373,7 +378,7 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expe
 				|| node.children_count == 0 {
 				return false
 			}
-			base := t.a.child(&node, 0)
+			base := t.first_child(node)
 			if t.a.node(t.unwrap_parens(base)).kind == .call
 				&& !t.autofree_temporary_call_is_fresh(base) {
 				return false
@@ -383,12 +388,12 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expe
 				return false
 			}
 			for i in 1 .. node.children_count {
-				field := t.a.child_node(&node, i)
+				field := t.a.child_node(node, i)
 				if field.kind != .field_init || field.children_count != 1 { return false }
 				field_type := t.lookup_struct_field_type(typ.source_type_id(), field.value) or { return false }
 				// Replacing owned storage needs its own cleanup before overwriting it.
 				if t.tc.ownership_type_requires_destruction(t.tc.parse_type(field_type))
-					|| !t.autofree_value_has_independent_storage(t.a.child(field, 0), field_type, []flat.NodeId{}, depth + 1) {
+					|| !t.autofree_value_has_independent_storage(t.first_child(field), field_type, []NodeId{}, depth + 1) {
 					return false
 				}
 			}
@@ -401,18 +406,14 @@ fn (mut t Transformer) autofree_call_literal_value_is_fresh(id flat.NodeId, expe
 	}
 }
 
-fn (mut t Transformer) autofree_call_literal_struct_is_fresh(node flat.Node, typ types.Struct, depth int) bool {
-	if depth > 64 {
-		return false
-	}
+fn (mut t Transformer) autofree_call_literal_struct_is_fresh(node Node, typ types.Struct, depth int) bool {
+	if depth > 64 { return false }
 	struct_id := typ.source_type_id()
 	info := t.lookup_struct_info(struct_id) or { return false }
 	mut provided := map[string]bool{}
 	for i in 0 .. node.children_count {
-		child := t.a.child_node(&node, i)
-		if child.kind != .field_init || child.children_count != 1 {
-			return false
-		}
+		child := t.a.child_node(node, i)
+		if child.kind != .field_init || child.children_count != 1 { return false }
 		name := if child.value != '' {
 			child.value
 		} else if i < info.fields.len {
@@ -423,21 +424,17 @@ fn (mut t Transformer) autofree_call_literal_struct_is_fresh(node flat.Node, typ
 		field := info.field(name) or { return false }
 		field_type_id := t.lookup_struct_field_type(struct_id, name) or { field.typ }
 		if field_type_id in [u32(0), flat.source_type_unknown]
-			|| !t.autofree_call_literal_value_is_fresh(t.a.child(child, 0), *t.tc.parse_type(field_type_id), depth + 1) {
+			|| !t.autofree_call_literal_value_is_fresh(t.first_child(child), *t.tc.parse_type(field_type_id), depth + 1) {
 			return false
 		}
 		provided[name] = true
 	}
 	for field in info.fields {
-		if provided[field.name] {
-			continue
-		}
+		if provided[field.name] { continue }
 		field_type_id := t.lookup_struct_field_type(struct_id, field.name) or { field.typ }
-		if field_type_id in [u32(0), flat.source_type_unknown] {
-			return false
-		}
+		if field_type_id in [u32(0), flat.source_type_unknown] { return false }
 		field_type := t.tc.parse_type(field_type_id)
-		if int(field.default_expr) >= 0 {
+		if field.default_expr >= 0 {
 			if !t.autofree_call_literal_value_is_fresh(field.default_expr, *field_type, depth + 1) {
 				return false
 			}
@@ -449,19 +446,13 @@ fn (mut t Transformer) autofree_call_literal_struct_is_fresh(node flat.Node, typ
 }
 
 fn (mut t Transformer) autofree_call_literal_default_is_fresh(expected types.Type, depth int) bool {
-	if depth > 64 {
-		return false
-	}
+	if depth > 64 { return false }
 	typ := types.unalias_type(expected)
-	if typ is types.Unknown || t.generic_arg_is_unresolved(typ.source_type_id()) {
-		return false
-	}
-	if !t.tc.ownership_type_requires_destruction(typ) {
-		return true
-	}
+	if typ is types.Unknown || t.generic_arg_is_unresolved(typ.source_type_id()) { return false }
+	if !t.tc.ownership_type_requires_destruction(typ) { return true }
 	match typ {
 		types.Struct {
-			return t.autofree_call_literal_struct_is_fresh(flat.Node{}, typ, depth + 1)
+			return t.autofree_call_literal_struct_is_fresh(Node{}, typ, depth + 1)
 		}
 		types.ArrayFixed {
 			return t.autofree_call_literal_default_is_fresh(*typ.elem_type, depth + 1)
@@ -474,11 +465,11 @@ fn (mut t Transformer) autofree_call_literal_default_is_fresh(expected types.Typ
 	}
 }
 
-fn (t &Transformer) autofree_param_projection_type(id flat.NodeId, parameter string, param_type types.Type) ?types.Type {
+fn (t &Transformer) autofree_param_projection_type(id NodeId, parameter string, param_type types.Type) ?types.Type {
 	node := t.a.node(t.unwrap_parens(id))
 	if node.kind == .ident && node.value == parameter { return param_type }
 	if node.kind != .selector || node.children_count != 1 { return none }
-	base := types.unalias_type(t.autofree_param_projection_type(t.a.child(node, 0), parameter, param_type) or { return none })
+	base := types.unalias_type(t.autofree_param_projection_type(t.first_child(node), parameter, param_type) or { return none })
 	if base is types.Struct {
 		field_type := t.tc.struct_field_type_name(base.source_type_id(), node.value) or { return none }
 		return *t.tc.parse_type(field_type)
@@ -489,7 +480,7 @@ fn (t &Transformer) autofree_param_projection_type(id flat.NodeId, parameter str
 	return none
 }
 
-fn (mut t Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter string, param_type types.Type, depth int) bool {
+fn (mut t Transformer) autofree_param_does_not_escape(id NodeId, parameter string, param_type types.Type, depth int) bool {
 	if !t.fixed_array_expr_mentions_param(id, parameter) { return true }
 	node := t.a.node(id)
 	if node.kind in [.ident, .selector, .index] {
@@ -504,15 +495,36 @@ fn (mut t Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter 
 		|| (node.kind == .prefix && node.op == .amp) {
 		return false
 	}
-	if node.kind == .call && node.children_count > 0 {
-		callee := t.a.child_node(node, 0)
+	// A builtin concatenation or an interpolation of several parts copies its string
+	// operands into a new buffer, so a string operand is only read.
+	if (node.kind == .infix && node.op == .plus && node.children_count == 2
+		&& t.tc.resolve_type(id) is types.String)
+		|| (node.kind == .string_interp && t.tc.ownership_string_interp_allocates(id)) {
+		for i in 0 .. node.children_count {
+			mut part := t.child(node, i)
+			part_node := t.a.node(part)
+			if part_node.kind == .directive && part_node.value_text() == 'string_interp_format'
+				&& part_node.children_count == 1 {
+				part = t.first_child(part_node)
+			}
+			if typ := t.autofree_param_projection_type(part, parameter, param_type) {
+				if typ is types.String { continue }
+			}
+			if !t.autofree_param_does_not_escape(part, parameter, param_type, depth) {
+				return false
+			}
+		}
+		return true
+	}
+	if is_call(node) {
+		callee := t.first_child_node(node)
 		// Serial lowering expands a checked deep array copy into a header clone
 		// followed by element copies. The original read retains that decision.
 		if node.children_count == 2 && callee.kind == .ident
 			&& callee.value in ['array.clone', 'array__clone'] {
 			address := t.a.child_node(node, 1)
 			if address.kind == .prefix && address.op == .amp && address.children_count == 1 {
-				source := t.a.child(address, 0)
+				source := t.first_child(address)
 				if typ := t.autofree_param_projection_type(source, parameter, param_type) {
 					if typ is types.Array && t.borrowed_projection_clone_required(source, typ.source_type_id())
 						&& t.autofree_clone_has_independent_storage(typ) {
@@ -524,12 +536,12 @@ fn (mut t Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter 
 		mut receiver := flat.empty_node
 		if node.children_count == 1 && callee.kind == .selector && callee.value == 'clone'
 			&& callee.children_count == 1 {
-			receiver = t.a.child(callee, 0)
+			receiver = t.first_child(callee)
 		} else if node.children_count == 2 && callee.kind == .ident
 			&& callee.value in ['string.clone', 'string__clone'] {
-			receiver = t.a.child(node, 1)
+			receiver = t.child(node, 1)
 		}
-		if int(receiver) >= 0 {
+		if receiver >= 0 {
 			// A generic template can leave selector dispatch unresolved until its
 			// parameter has a concrete type. An exact String projection still names
 			// the builtin method below; an identifier can name a shadowing function.
@@ -553,14 +565,14 @@ fn (mut t Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter 
 			params := t.call_param_types_for_node(name, *node)
 			offset := t.call_param_offset_for_node(name, *node, params)
 			if !t.call_is_variadic_for_node(name, *node)
-				&& int(node.children_count) - 1 + offset == params.len {
+				&& node.children_count - 1 + offset == params.len {
 				mut safe := true
 				first := if offset == 1 && t.call_is_selector_form(*node) { 0 } else { 1 }
-				if first == 1 && t.fixed_array_expr_mentions_param(t.a.child(node, 0), parameter) {
+				if first == 1 && t.fixed_array_expr_mentions_param(t.first_child(node), parameter) {
 					safe = false
 				}
 				for i in first .. node.children_count {
-					arg := if i == 0 { t.a.child(callee, 0) } else { t.a.child(node, i) }
+					arg := if i == 0 { t.first_child(callee) } else { t.child(node, i) }
 					if !t.fixed_array_expr_mentions_param(arg, parameter) { continue }
 					arg_type := t.autofree_param_projection_type(arg, parameter, param_type) or {
 						// A constructor may already have copied this source parameter.
@@ -584,7 +596,7 @@ fn (mut t Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter 
 	// A builtin container length cannot carry a reference to its storage, even
 	// though an arbitrary machine-sized integer can encode an address.
 	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
-		if base := t.autofree_param_projection_type(t.a.child(node, 0), parameter, param_type) {
+		if base := t.autofree_param_projection_type(t.first_child(node), parameter, param_type) {
 			clean := types.unalias_type(base)
 			if clean is types.String || clean is types.Array || clean is types.Map { return true }
 		}
@@ -594,7 +606,7 @@ fn (mut t Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter 
 		return escape_type_is_scalar_value(typ) && !escape_scalar_result_can_encode_address(typ)
 	}
 	for i in 0 .. node.children_count {
-		if !t.autofree_param_does_not_escape(t.a.child(node, i), parameter, param_type, depth) {
+		if !t.autofree_param_does_not_escape(t.child(node, i), parameter, param_type, depth) {
 			return false
 		}
 	}
@@ -603,7 +615,7 @@ fn (mut t Transformer) autofree_param_does_not_escape(id flat.NodeId, parameter 
 
 // A literal of named borrowed elements owns only its new array header. Its
 // elements still belong to their lexical owners and must not be dropped twice.
-fn (t &Transformer) autofree_call_array_literal_borrows_elements(id flat.NodeId, typ types.Type) bool {
+fn (t &Transformer) autofree_call_array_literal_borrows_elements(id NodeId, typ types.Type) bool {
 	if typ !is types.Array || !t.tc.ownership_type_requires_destruction(typ.elem_type) {
 		return false
 	}
@@ -614,7 +626,7 @@ fn (t &Transformer) autofree_call_array_literal_borrows_elements(id flat.NodeId,
 	node := t.a.node(t.unwrap_parens(id))
 	if node.kind != .array_literal || node.children_count == 0 { return false }
 	for i in 0 .. node.children_count {
-		element := t.a.child(node, i)
+		element := t.child(node, i)
 		if t.a.node(t.unwrap_parens(element)).kind != .ident
 			|| types.unalias_type(t.tc.resolve_type(element)).source_type_id() != element_type.source_type_id()
 			|| t.borrowed_projection_clone_required(element, typ.elem_type.source_type_id()) {
@@ -624,19 +636,18 @@ fn (t &Transformer) autofree_call_array_literal_borrows_elements(id flat.NodeId,
 	return true
 }
 
-fn (mut t Transformer) materialize_autofree_call_arg(value flat.NodeId, typ u32, mut drops []flat.NodeId) flat.NodeId {
+fn (mut t Transformer) materialize_autofree_call_arg(value NodeId, typ u32, mut drops []NodeId) NodeId {
 	return t.materialize_autofree_call_arg_with_cleanup(value, typ, false, mut drops)
 }
 
-fn (mut t Transformer) materialize_autofree_call_arg_with_cleanup(value flat.NodeId, typ u32, shallow_array bool, mut drops []flat.NodeId) flat.NodeId {
+fn (mut t Transformer) materialize_autofree_call_arg_with_cleanup(value NodeId, typ u32, shallow_array bool, mut drops []NodeId) NodeId {
 	name := t.new_temp('autofree_arg')
 	t.set_var_type(name, typ)
 	t.pending_stmts << t.make_decl_assign_typed(name, value, typ)
-	arg := t.make_ident(name)
-	t.set_node_typ(int(arg), typ)
+	arg := t.make_ident_typed(name, typ)
 	if shallow_array {
 		t.mark_fn_used('array.free')
-		drops << t.make_expr_stmt(t.make_call_typed('array__free', [t.make_prefix(.amp, arg)], flat.source_type_void))
+		drops << t.make_call_stmt('array__free', [t.make_prefix(.amp, arg)])
 		return arg
 	}
 	$if ownership ? {
@@ -644,11 +655,11 @@ fn (mut t Transformer) materialize_autofree_call_arg_with_cleanup(value flat.Nod
 			t.mark_fn_used_name('${flat.source_type_name(receiver)}.free')
 		}
 	}
-	drops << t.make_expr_stmt(t.make_call_typed('drop_owned', [arg], flat.source_type_void))
+	drops << t.make_call_stmt('drop_owned', [arg])
 	return arg
 }
 
-fn (mut t Transformer) finish_autofree_call_args(call flat.NodeId, typ u32, drops []flat.NodeId) flat.NodeId {
+fn (mut t Transformer) finish_autofree_call_args(call NodeId, typ u32, drops []NodeId) NodeId {
 	if drops.len == 0 { return call }
 	if typ == flat.source_type_void {
 		t.pending_stmts << t.make_expr_stmt(call)
@@ -659,7 +670,5 @@ fn (mut t Transformer) finish_autofree_call_args(call flat.NodeId, typ u32, drop
 	t.set_var_type(name, typ)
 	t.pending_stmts << t.make_decl_assign_typed(name, call, typ)
 	t.pending_stmts << drops
-	result := t.make_ident(name)
-	t.set_node_typ(int(result), typ)
-	return result
+	return t.make_ident_typed(name, typ)
 }

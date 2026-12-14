@@ -12,6 +12,7 @@ import v.util
 
 const v_version = '0.5.3'
 const external_commands = [
+	'api',
 	'ast',
 	'bin2v',
 	'bug',
@@ -189,7 +190,66 @@ fn main() {
 		&& !ownership_checker_is_compiled() {
 		launch_ownership_compiler(args)
 	}
+	$if macos || linux {
+		if standalone_pgo_requested(args, os.dir(vexe)) && build_profiled_standalone(vexe, args) {
+			return
+		}
+	}
 	driver.run(args)
+}
+
+// Only train the standalone compiler from the launcher's own tree. An ordinary
+// compilation must never execute a program merely because it is named v.v.
+fn standalone_pgo_requested(args []string, vroot string) bool {
+	if args.len < 4 || !args.last().ends_with('v.v') || '-prod' !in args {
+		return false
+	}
+	mut output := ''
+	mut i := 0
+	for i < args.len - 1 {
+		match args[i] {
+			'-prod', '-prealloc', '-nocache', '-silent' {}
+			'-gc', '-cc', '-o' {
+				if i + 1 >= args.len - 1 {
+					return false
+				}
+				value := args[i + 1]
+				if value == '' || value.starts_with('-') {
+					return false
+				}
+				if args[i] == '-gc' && value != 'none' {
+					return false
+				}
+				if args[i] == '-o' {
+					if output != '' || os.file_ext(value) != '' {
+						return false
+					}
+					output = value
+				}
+				i++
+			}
+			// This also excludes the helper's own -cflags builds and cross targets.
+			else { return false }
+		}
+		i++
+	}
+	return output != '' && os.real_path(args.last()) == os.join_path(vroot, 'vlib', 'v', 'v.v')
+}
+
+// Keep the caller's working directory and let the regular driver handle the
+// original request if the toolchain lacks PGO support or training fails.
+fn build_profiled_standalone(vexe string, args []string) bool {
+	mut helper := os.new_process(vexe)
+	defer { helper.close() }
+	helper.set_args(['self', '-v3-internal-standalone-pgo', ...args[..args.len - 1]])
+	mut environment := os.environ()
+	environment['VFLAGS'] = ''
+	helper.set_environment(environment)
+	code := driver.wait_for_run(mut helper) or { return false }
+	if code >= 128 {
+		exit(code)
+	}
+	return code == 0
 }
 
 // compiler_option_requested reports whether `option` is one of the compiler options, and not
@@ -425,7 +485,7 @@ fn run_uncached_optional_compiler(vexe string, compiler_source string, name stri
 		eprintln('> ${tool_cache_disable_env} is set, building `${name}` in `${stage_dir}`')
 	}
 	mut build_args := compiler_build_args.clone()
-	build_args << ['-o', binary, compiler_source]
+	build_args << ['-d', 'v_cached_tool', '-o', binary, compiler_source]
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
 	build.set_environment(tool_build_environment(true))
@@ -633,7 +693,7 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	defer { remove_tool_stage_dir(stage_dir) }
 	binary := os.join_path(stage_dir, '${tool_name}${tool_exe_suffix()}')
 	mut build_args := compiler_build_args.clone()
-	build_args << ['-o', binary, tool_source]
+	build_args << ['-d', 'v_cached_tool', '-o', binary, tool_source]
 	mut environment := os.environ()
 	// The prefix already includes VFLAGS. Keep the original environment for the tool,
 	// but do not prepend the flags twice or retry its build with another compiler.

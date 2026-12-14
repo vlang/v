@@ -446,7 +446,7 @@ fn test_generated_c_preserves_pointer_storage() {
 		'}',
 	].join_lines()
 	os.write_file(source_path, source + '\n' + interface_smartcast_source) or { panic(err) }
-	res := os.exec([@VEXE, '-o', '-', source_path])
+	res := os.exec([@VEXE, '-no-builtin', '-o', '-', source_path])
 	assert res.exit_code == 0, res.output
 	csrc := res.output
 	assert csrc.contains('__shared__main__StructB* copy = (__shared__main__StructB*)__dup__shared__main__StructB')

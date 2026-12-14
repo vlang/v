@@ -195,7 +195,7 @@ fn test_comptime_struct_type_excludes_interface_c_struct_short_names() {
 		if prepared {
 			t.build_generic_alias_name_index()
 		}
-		for name in ['IError', 'builtin.IError', 'Reader', 'main.Reader'] {
+		for name in ['IError', 'builtin.IError', 'main.IError', 'Reader', 'main.Reader'] {
 			typ := flat.source_type_id(name)
 			assert !t.comptime_struct_type_known(typ), name
 			matches := t.comptime_type_matches_id(typ, comptime_type_group_struct) or {

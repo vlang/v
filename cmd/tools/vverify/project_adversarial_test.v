@@ -4,9 +4,11 @@ import os
 import rand
 
 fn test_explicit_files_cannot_bypass_host_source_selection() ! {
-	directory := os.join_path(os.vtmp_dir(), 'vverify_selection_${rand.uuid_v4()}')
-	os.mkdir_all(directory)!
-	defer { os.rmdir_all(directory) or {} }
+	created := os.join_path(os.vtmp_dir(), 'vverify_selection_${rand.uuid_v4()}')
+	os.mkdir_all(created)!
+	defer { os.rmdir_all(created) or {} }
+	// The project reports resolved paths (macOS's /tmp is a link to /private/tmp).
+	directory := os.real_path(created)
 	valid := os.join_path(directory, 'valid.v')
 	os.write_file(valid, 'module checked\npub fn valid() { assert true }')!
 	foreign := $if windows { 'foreign_linux.c.v' } $else { 'foreign_windows.c.v' }

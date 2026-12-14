@@ -14,6 +14,78 @@ fn fn_contract_scalar_type(name string) bool {
 		'u128', 'isize', 'usize', 'uint', 'f32', 'f64', 'rune', 'char']
 }
 
+// Initially restrict named slots to the verifier's scalar machine types.
+fn fn_contract_named_scalar_type(name string) bool {
+	return name in ['bool', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64', 'isize',
+		'usize', 'uint']
+}
+
+fn (mut p Parser) is_named_contract_return_list() bool {
+	if p.tok != .lpar || p.peek() != .name || p.peek_lit in ['chan', 'thread', 'map'] {
+		return false
+	}
+	// A name followed by a type name is not an ordinary multi-return type.
+	// Scan independently, leaving the normal parser's lookahead untouched.
+	mut look := scanner.new_scanner(p.prefs, .normal)
+	look.init(p.s.current_file(), p.s.src)
+	look.offset = p.tok_pos
+	look.pos = p.tok_pos
+	return look.scan() == .lpar && look.scan() == .name && look.scan() == .name
+}
+
+fn (mut p Parser) parse_named_contract_returns() (string, []flat.NodeId) {
+	start := p.tok_pos
+	p.next()
+	mut types := []string{}
+	mut bindings := []flat.NodeId{}
+	mut seen := map[string]bool{}
+	for p.tok !in [.rpar, .eof, .lcbr, .semicolon] {
+		pos := p.tok_pos
+		if p.tok != .name {
+			p.record_diagnostic('expected a named return binding', pos)
+			break
+		}
+		name := p.lit
+		if name in seen || name in ['_', 'result', 'requires', 'ensures', 'chan', 'thread', 'map']
+			|| fn_contract_scalar_type(name) {
+			p.record_diagnostic('invalid or duplicate named return binding `${name}`', pos)
+		}
+		seen[name] = true
+		p.next()
+		if p.tok != .name {
+			p.record_diagnostic('named return bindings require an explicit scalar type', p.tok_pos)
+			break
+		}
+		typ := p.lit
+		if !fn_contract_named_scalar_type(typ) {
+			p.record_diagnostic('unsupported named return type `${typ}`; use a bool or machine integer', p.tok_pos)
+		}
+		p.next()
+		types << typ
+		bindings << p.add_node(flat.Node{
+			kind:  .ident
+			value: name
+			typ:   flat.source_type_id(typ)
+			pos:   p.span_to(pos)
+		})
+		if p.tok != .comma {
+			break
+		}
+		p.next()
+	}
+	if p.tok != .rpar {
+		p.record_diagnostic('expected `)` after named return bindings', p.tok_pos)
+		for p.tok !in [.rpar, .lcbr, .eof, .semicolon] {
+			p.next()
+		}
+	}
+	p.check(.rpar)
+	if bindings.len < 2 {
+		p.record_diagnostic('named return bindings require at least two return values', start)
+	}
+	return '(' + types.join(', ') + ')', bindings
+}
+
 fn fn_contract_value_type_syntax(name string) bool {
 	return name.len > 0 && name !in ['voidptr', 'charptr', 'byteptr', 'void']
 		&& !name.starts_with('?') && !name.starts_with('!') && !name.starts_with('&')
@@ -26,7 +98,7 @@ fn fn_contract_value_type_syntax(name string) bool {
 
 // A separate scan rejects source forms which the expression parser can evaluate
 // or erase. It runs only for a function that actually has contract clauses.
-fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool {
+fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId, named_returns []flat.NodeId) bool {
 	start := p.tok_pos
 	source := p.s.src[start..]
 	mut files := token.FileSet.new()
@@ -41,6 +113,9 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool 
 		'ensures':  true
 	}
 	for id in param_ids {
+		names[p.a.nodes[int(id)].value] = true
+	}
+	for id in named_returns {
 		names[p.a.nodes[int(id)].value] = true
 	}
 	mut expect_cast_paren := false
@@ -69,7 +144,7 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool 
 				if fn_contract_scalar_type(look.lit) {
 					expect_cast_paren = true
 				} else {
-					p.record_diagnostic('unsupported name `${look.lit}` in function contract; only parameters and `result` are available', start + look.pos)
+					p.record_diagnostic('unsupported name `${look.lit}` in function contract; only parameters and return bindings are available', start + look.pos)
 					return false
 				}
 			}
@@ -86,9 +161,9 @@ fn (mut p Parser) fn_contract_source_is_supported(param_ids []flat.NodeId) bool 
 	return true
 }
 
-fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string) []flat.NodeId {
+fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, named_returns []flat.NodeId, ret_type string) []flat.NodeId {
 	mut result := []flat.NodeId{}
-	if !p.fn_contract_source_is_supported(param_ids) {
+	if !p.fn_contract_source_is_supported(param_ids, named_returns) {
 		// Do not evaluate an unsupported compile-time expression while recovering.
 		for p.tok !in [.lcbr, .eof] {
 			p.next()
@@ -104,6 +179,15 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string) [
 		name := p.a.nodes[int(id)].value
 		names[name] = true
 		p.declare_local_binding(name)
+	}
+	mut return_names := map[string]bool{}
+	for id in named_returns {
+		binding := p.a.node(id)
+		if binding.value in names {
+			p.record_diagnostic('named return binding `${binding.value}` conflicts with a parameter', binding.pos.offset)
+		}
+		return_names[binding.value] = true
+		p.declare_local_binding(binding.value)
 	}
 	p.declare_local_binding('result')
 	mut mode := ''
@@ -134,7 +218,7 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string) [
 			continue
 		}
 		expr := p.expr(.lowest)
-		p.validate_fn_contract_expr(expr, names, mode == 'ensures', ret_type)
+		p.validate_fn_contract_expr(expr, names, return_names, mode == 'ensures', ret_type)
 		result << p.add_node(flat.Node{
 			kind:           .fn_contract
 			value:          mode
@@ -155,14 +239,14 @@ fn (mut p Parser) parse_fn_contracts(param_ids []flat.NodeId, ret_type string) [
 	return result
 }
 
-fn (mut p Parser) validate_fn_contract_signature(param_ids []flat.NodeId, ret_type string, is_method bool, is_c_decl bool, is_generic bool, disabled bool, pos int) {
+fn (mut p Parser) validate_fn_contract_signature(param_ids []flat.NodeId, named_returns []flat.NodeId, ret_type string, is_method bool, is_c_decl bool, is_generic bool, disabled bool, pos int) {
 	unsupported_attributes := p.pending_decl_has_non_plain_attrs
 		|| p.pending_decl_attrs.any(it != 'inline') || p.pending_decl_attr_kinds.any(it != 0)
 	if is_method || is_c_decl || is_generic || disabled || unsupported_attributes {
 		p.record_diagnostic('function contracts are unsupported on methods, generic, foreign, disabled, or attributed functions except `@[inline]`', pos)
 	}
-	if ret_type != 'void' && !fn_contract_value_type_syntax(ret_type) {
-		p.record_diagnostic('function contracts require an ordinary value or void return type; pointers, options, results, and multiple returns are unsupported', pos)
+	if named_returns.len == 0 && ret_type != 'void' && !fn_contract_value_type_syntax(ret_type) {
+		p.record_diagnostic('function contracts require an ordinary value or void return type; pointers, options, results, and unnamed multiple returns are unsupported', pos)
 	}
 	if !p.prefs.is_fmt && !p.prefs.preserve_fn_contracts && p.prefs.backend != 'c' {
 		p.record_diagnostic('function contracts are currently supported only by the C backend', pos)
@@ -179,7 +263,7 @@ fn (mut p Parser) validate_fn_contract_signature(param_ids []flat.NodeId, ret_ty
 	}
 }
 
-fn (mut p Parser) validate_fn_contract_expr(id flat.NodeId, names map[string]bool, is_ensures bool, ret_type string) {
+fn (mut p Parser) validate_fn_contract_expr(id flat.NodeId, names map[string]bool, return_names map[string]bool, is_ensures bool, ret_type string) {
 	if int(id) < 0 || int(id) >= p.a.nodes.len {
 		return
 	}
@@ -188,11 +272,15 @@ fn (mut p Parser) validate_fn_contract_expr(id flat.NodeId, names map[string]boo
 	match node.kind {
 		.ident {
 			if node.value == 'result' {
-				if !is_ensures || ret_type == 'void' {
+				if !is_ensures || ret_type == 'void' || return_names.len > 0 {
 					p.record_diagnostic('`result` is available only in `ensures` of a function returning a value', node.pos.offset)
 				}
+			} else if node.value in return_names {
+				if !is_ensures {
+					p.record_diagnostic('named return bindings are available only in `ensures`', node.pos.offset)
+				}
 			} else if node.value !in names {
-				p.record_diagnostic('function contracts can refer only to parameters and `result`', node.pos.offset)
+				p.record_diagnostic('function contracts can refer only to parameters and return bindings', node.pos.offset)
 			}
 			supported = supported && node.children_count == 0
 		}
@@ -238,32 +326,40 @@ fn (mut p Parser) validate_fn_contract_expr(id flat.NodeId, names map[string]boo
 		return
 	}
 	for child in p.a.children_of(&node) {
-		p.validate_fn_contract_expr(child, names, is_ensures, ret_type)
+		p.validate_fn_contract_expr(child, names, return_names, is_ensures, ret_type)
 	}
 }
 
-fn (mut p Parser) lower_fn_contract_expr(id flat.NodeId) flat.NodeId {
+fn (mut p Parser) lower_fn_contract_expr(id flat.NodeId, return_slots map[string]string) flat.NodeId {
 	mut node := p.a.nodes[int(id)]
-	if node.kind == .ident && node.value == 'result' {
+	if node.kind == .ident && node.value in return_slots {
 		node.kind = .defer_result
-		node.value = ''
+		node.value = return_slots[node.value]
 		node.typ = 0
 		return p.add_node(node)
 	}
 	mut children := []flat.NodeId{cap: int(node.children_count)}
 	for child in p.a.children_of(&node) {
-		children << p.lower_fn_contract_expr(child)
+		children << p.lower_fn_contract_expr(child, return_slots)
 	}
 	node.children_start = p.add_children(children)
 	return p.add_node(node)
 }
 
-fn (mut p Parser) lower_fn_contracts(contracts []flat.NodeId) []flat.NodeId {
+fn (mut p Parser) lower_fn_contracts(contracts []flat.NodeId, named_returns []flat.NodeId) []flat.NodeId {
+	mut return_slots := map[string]string{}
+	if named_returns.len == 0 {
+		return_slots['result'] = ''
+	} else {
+		for i, id in named_returns {
+			return_slots[p.a.node(id).value] = i.str()
+		}
+	}
 	mut requirements := []flat.NodeId{}
 	mut postconditions := []flat.NodeId{}
 	for id in contracts {
 		clause := p.a.nodes[int(id)]
-		expr := p.lower_fn_contract_expr(p.a.child(&clause, 0))
+		expr := p.lower_fn_contract_expr(p.a.child(&clause, 0), return_slots)
 		message := p.add_node(flat.Node{
 			kind:  .string_literal
 			value: '${clause.value} contract failed'

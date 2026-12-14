@@ -70,6 +70,24 @@ fn test_nested_module_does_not_shadow_stdlib_dependencies() ! {
 	assert !parsed_modules['io']
 	assert identity_dirs['repro.io'] == os.real_path(local_io)
 
+	// An explicit short import of the project module resolves to the same
+	// directory, so the initial file keeps that name instead of gaining a second
+	// identity that would load its files twice.
+	mut imported_parser := parser.Parser.new(prefs)
+	mut imported_ast := imported_parser.parse_files([reader])
+	canonicalize_colliding_initial_modules(mut imported_ast, prefs, [reader], {
+		'io': true
+	})
+	mut imported_modules := map[string]bool{}
+	mut imported_identity_dirs := map[string]string{}
+	mut imported_dir_identities := map[string]string{}
+	seed_initial_modules(mut imported_ast, [reader], {
+		'io': true
+	}, mut imported_modules, mut imported_identity_dirs, mut imported_dir_identities)
+	assert imported_identity_dirs['io'] == os.real_path(local_io)
+	assert 'repro.io' !in imported_identity_dirs
+	assert !imported_modules['repro.io']
+
 	// The standard module itself keeps the short name.
 	mut stdlib_parser := parser.Parser.new(prefs)
 	mut stdlib_ast := stdlib_parser.parse_files([stdlib_file])
