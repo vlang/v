@@ -128,6 +128,7 @@ Standard string methods, numeric parsers, UTF-8 validation, path inspection and 
 and string-builder writes borrow string arguments that cannot escape through the return value.
 They also borrow when the compiler loads their declarations from the module cache.
 Signed numeric parsing preserves the caller's string while removing a leading sign.
+The integer and floating-point endian readers in `encoding.binary` borrow their byte arrays.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
