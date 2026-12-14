@@ -173,12 +173,13 @@ fn test_integration_default_validate_rejects_untrusted_server() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := Client{
 		base_url: 'https://127.0.0.1:${port}'
 	}
+	assert c.validate
 	if _ := c.unary('/tls.Echo/Unary', 'ping'.bytes()) {
 		assert false, 'default validate must reject the untrusted server'
 	}
@@ -305,7 +306,7 @@ fn test_integration_deadline_over_tls_h2() {
 	mut srv, t := start_tls_server(port, TlsSvc{ release_slow_call: release_slow_call })
 	defer {
 		release_slow_call.close()
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
@@ -333,7 +334,7 @@ fn test_integration_client_requires_http2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut h := http.new_header()
