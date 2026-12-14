@@ -7,7 +7,7 @@ fn test_data_frame_roundtrip() {
 	frame := decode_h3_frame_payload(h3_frame_data, encoded[2..])!
 	match frame {
 		DataFrame {
-			assert frame.data == [u8(1), 2, 3, 4, 5]
+			assert frame.data == data_frame_payload
 		}
 		else {
 			assert false, 'expected DataFrame'
@@ -123,8 +123,8 @@ fn test_settings_frame_roundtrip_and_preserves_order() {
 			identifier: 0x21 // grease -- must round-trip, not be dropped
 			value:      0
 		},
-	]
-	encoded := encode_settings_frame(settings)!
+	]!
+	encoded := encode_settings_frame(settings[..])!
 	frame := decode_h3_frame_payload(h3_frame_settings, encoded[2..])!
 	match frame {
 		SettingsFrame {
@@ -168,9 +168,8 @@ fn test_settings_frame_rejects_reserved_h2_carryover_identifiers() {
 fn test_settings_frame_accepts_unknown_non_reserved_identifier() {
 	// 0x01/0x07 are QPACK's own identifiers (RFC 9204), not reserved by
 	// RFC 9114 -- must be accepted (ignored, not rejected) at this layer.
-	mut payload := encode_varint(0x01)!
-	payload << encode_varint(4096)!
-	frame := decode_h3_frame_payload(h3_frame_settings, payload)!
+	payload := [u8(0x01), 0x50, 0x00]! // identifier 1, two-byte varint for 4096
+	frame := decode_h3_frame_payload(h3_frame_settings, payload[..])!
 	match frame {
 		SettingsFrame {
 			assert frame.settings.len == 1
@@ -183,9 +182,8 @@ fn test_settings_frame_accepts_unknown_non_reserved_identifier() {
 }
 
 fn test_settings_frame_rejects_truncated_payload() {
-	mut payload := encode_varint(0x06)!
-	// value varint omitted entirely
-	if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
+	payload := [u8(0x06)]! // value varint omitted entirely
+	if _ := decode_h3_frame_payload(h3_frame_settings, payload[..]) {
 		assert false, 'expected an error for a truncated SETTINGS payload'
 	} else {
 		assert err.code() == int(H3ErrorCode.frame_error)
@@ -221,7 +219,7 @@ fn test_decode_grease_frame_type_is_ignored_not_rejected() {
 	match frame {
 		H3RawFrame {
 			assert frame.frame_type == 0x21
-			assert frame.payload == [u8(1), 2, 3]
+			assert frame.payload == data_frame_payload[..3]
 		}
 		else {
 			assert false, 'expected H3RawFrame'
@@ -237,7 +235,7 @@ fn test_decode_genuinely_unknown_frame_type_is_ignored_not_rejected() {
 	match frame {
 		H3RawFrame {
 			assert frame.frame_type == 0x0a
-			assert frame.payload == [u8(9), 9]
+			assert frame.payload == payload[..]
 		}
 		else {
 			assert false, 'expected H3RawFrame'
@@ -252,8 +250,8 @@ fn test_encode_h3_frame_envelope_refuses_reserved_frame_type() {
 }
 
 fn test_encode_h3_frame_envelope_length_prefix_matches_payload() {
-	payload := []u8{len: 100, init: u8(0x42)}
-	encoded := encode_h3_frame_envelope(h3_frame_data, payload)!
+	payload := [100]u8{init: 0x42}
+	encoded := encode_h3_frame_envelope(h3_frame_data, payload[..])!
 	length, n := decode_varint(encoded[1..])!
 	assert length == 100
 	assert encoded.len == 1 + n + 100
@@ -281,7 +279,7 @@ fn test_h3_frame_decoder_waits_for_full_frame_byte_by_byte() {
 	assert result.consumed == full.len
 	match result.frame {
 		DataFrame {
-			assert result.frame.data == [u8(1), 2, 3, 4, 5]
+			assert result.frame.data == data_frame_payload
 		}
 		else {
 			assert false, 'expected DataFrame'
@@ -301,7 +299,7 @@ fn test_h3_frame_decoder_handles_multiple_frames_in_one_push() {
 	assert r1.has_frame
 	match r1.frame {
 		DataFrame {
-			assert r1.frame.data == [u8(1)]
+			assert r1.frame.data == data_frame_payload[..1]
 		}
 		else {
 			assert false, 'expected DataFrame first'
@@ -364,12 +362,13 @@ fn test_h3_frame_decoder_returns_error_for_reserved_frame_type_and_stops_consumi
 }
 
 fn test_h3_frame_decoder_settings_split_across_pushes_mid_payload() {
-	full := encode_settings_frame([
+	settings := [
 		H3Setting{
 			identifier: 0x06
 			value:      42
 		},
-	])!
+	]!
+	full := encode_settings_frame(settings[..])!
 	mut d := new_h3_frame_decoder()
 	// Feed the envelope (type+length) but stop partway through the payload.
 	split_point := full.len - 1
