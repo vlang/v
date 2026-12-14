@@ -171,6 +171,37 @@ fn main() {
 }
 ```
 
+An immutable receiver can unwrap a borrowed optional interface field with `or` when
+its implementations can be copied independently. The field stays available for later calls.
+
+```v
+interface Signer {
+	name() string
+}
+
+struct EdSigner {}
+
+fn (s EdSigner) name() string {
+	return 'Ed'
+}
+
+struct Context {
+	signer ?Signer
+}
+
+fn (ctx &Context) signer() !Signer {
+	return ctx.signer or { error('missing signer') }
+}
+
+fn main() {
+	ctx := Context{
+		signer: EdSigner{}
+	}
+	assert ctx.signer()!.name() == 'Ed'
+	assert ctx.signer()!.name() == 'Ed'
+}
+```
+
 ## Return value ownership
 
 A function that returns an owned value transfers it to the caller. A function that
