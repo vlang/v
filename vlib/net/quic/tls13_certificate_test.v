@@ -51,14 +51,15 @@ fn build_test_certificate_body(entries []u8) []u8 {
 }
 
 fn test_parse_certificate_single_entry_round_trip() {
-	cert_data := [300]u8{init: 0x42}
-	entry := build_test_certificate_entry(cert_data[..], []u8{})
+	input := [300]u8{init: 0x42}
+	cert_data := input[..]
+	entry := build_test_certificate_entry(cert_data, []u8{})
 	body := build_test_certificate_body(entry)
 
 	parsed := parse_certificate(body)!
 	assert parsed.certificate_request_context.len == 0
 	assert parsed.certificate_list.len == 1
-	assert parsed.certificate_list[0].cert_data == cert_data[..]
+	assert parsed.certificate_list[0].cert_data == cert_data
 	assert parsed.certificate_list[0].extensions.len == 0
 }
 
@@ -150,11 +151,12 @@ fn build_test_certificate_verify_body(algorithm u16, signature []u8) []u8 {
 }
 
 fn test_parse_certificate_verify_round_trip() {
-	signature := [64]u8{init: 0x99}
-	body := build_test_certificate_verify_body(sig_scheme_ecdsa_secp256r1_sha256, signature[..])
+	input := [64]u8{init: 0x99}
+	signature := input[..]
+	body := build_test_certificate_verify_body(sig_scheme_ecdsa_secp256r1_sha256, signature)
 	parsed := parse_certificate_verify(body)!
 	assert parsed.algorithm == sig_scheme_ecdsa_secp256r1_sha256
-	assert parsed.signature == signature[..]
+	assert parsed.signature == signature
 }
 
 const certificate_test_signature = [u8(1), 2, 3]
