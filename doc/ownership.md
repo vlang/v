@@ -465,12 +465,29 @@ A borrowed variable cannot be moved or reassigned while the borrow is active:
 s := 'hello'.to_owned()
 r := &s
 s2 := s // error: cannot move `s` because it is borrowed
+println(*r)
 ```
 
 ```v okfmt
 mut s := 'hello'.to_owned()
 r := &s
 s = 'world'.to_owned() // error: cannot assign to `s` because it is borrowed
+println(*r)
+```
+
+A local reference can stop borrowing after its last read. This also applies to a reference
+stored in a local struct with no cleanup. The checker considers the current branch and
+the code after the branches join. It keeps the borrow active when it cannot rule out a
+later read, for example through an alias, a deferred statement or a loop back edge.
+
+```v
+fn main() {
+	text := 'hello'.clone()
+	r := &text
+	println(*r)
+	moved := text
+	println(moved)
+}
 ```
 
 ## Return value ownership

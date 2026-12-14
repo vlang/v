@@ -820,6 +820,18 @@ fn (mut b Builder) register_multi_return_types() {
 // register_multi_return_type updates register multi return type state for ssa.
 fn (mut b Builder) register_multi_return_type(ret types.MultiReturn) TypeID {
 	typ := b.register_multi_return_type_inner(ret)
+	// Option propagation creates a temporary with the aliases expanded.
+	mut parts := []u32{cap: ret.types.len}
+	mut changed := false
+	for field in ret.types {
+		name := field.source_type_id()
+		base := b.type_alias_target(name) or { name }
+		parts << base
+		changed = changed || base != name
+	}
+	if changed {
+		b.multi_return_types[flat.source_type_composition(.multi_return, parts)] = typ
+	}
 	b.note_lazy_type(typ, LazyTypeRequest{
 		kind:         .multi_return
 		module_name:  b.cur_module
@@ -15763,7 +15775,8 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 				continue
 			}
 			pt := b.m.type_store.types[param_type]
-			if pt.kind == .ptr_t {
+			// isnil tests the stored pointer, including callbacks represented as integers.
+			if pt.kind == .ptr_t && resolved_name != 'isnil' {
 				arg_node := b.a.nodes[int(arg_id)]
 				if arg_node.kind == .ident {
 					if addr := b.vars.get(arg_node.value_text()) {
@@ -16338,6 +16351,13 @@ fn (mut b Builder) coerce_value_for_type(value ValueID, param_type TypeID) Value
 		typ := b.m.type_store.types[value_type]
 		if typ.kind == .ptr_t && typ.elem_type == param_type {
 			return b.emit1(.load, param_type, value)
+		}
+		if typ.kind == .ptr_t && param_type > 0 && param_type < b.m.type_store.types.len
+			&& b.m.type_store.types[param_type].kind == .array_t
+			&& typ.elem_type == b.m.type_store.types[param_type].elem_type {
+			// Fixed-array literals expose storage. Copy the elements into inline fields.
+			array_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(param_type), value)
+			return b.emit1(.load, param_type, array_ptr)
 		}
 	}
 	if b.is_int_type(param_type) && b.is_int_type(value_type) {
@@ -17560,6 +17580,15 @@ fn (b &Builder) checked_expr_type_name(id flat.NodeId) u32 {
 	if node.typ != 0 && node.typ != flat.source_type_unknown {
 		return node.typ
 	}
+	if node.kind == .paren && node.children_count == 1 {
+		return b.checked_expr_type_name(b.a.child(&node, 0))
+	}
+	if node.kind == .prefix && node.op == .mul && node.children_count == 1 {
+		pointer := b.checked_expr_type_name(b.a.child(&node, 0))
+		if flat.source_type_shape(pointer).has(.pointer) {
+			return flat.source_type_syntax(pointer).raw_base()
+		}
+	}
 	if node.kind == .ident {
 		if typ_source_id := b.var_type_names.type_id(node.value_text()) {
 			return typ_source_id
@@ -18734,18 +18763,6 @@ fn (mut b Builder) coerce_store_value(source ValueID, target_type TypeID) ValueI
 	}
 	if b.m.target.ptr_size == 4 {
 		result = b.coerce_numeric_value(value, target_type)
-	}
-	if target_type > 0 && target_type < b.m.type_store.types.len
-		&& b.m.type_store.types[target_type].kind == .array_t
-		&& value_type > 0 && value_type < b.m.type_store.types.len {
-		source_type := b.m.type_store.types[value_type]
-		if source_type.kind == .ptr_t
-			&& (source_type.elem_type == b.m.type_store.types[target_type].elem_type
-				|| source_type.elem_type == target_type) {
-			// Fixed-array locals expose their storage; inline fields copy the elements.
-			array_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(target_type), value)
-			return b.emit1(.load, target_type, array_ptr)
-		}
 	}
 	if b.is_pointer_type(target_type) && b.is_int_type(value_type) {
 		// An integer such as `0` stored into a pointer field (C structs allow

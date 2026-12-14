@@ -1469,19 +1469,6 @@ fn (mut tc TypeChecker) check_if_guard(id flat.NodeId, node flat.Node) []LocalBi
 	for rhs_node.kind == .paren && rhs_node.children_count == 1 {
 		rhs_node = tc.a.child_node(rhs_node, 0)
 	}
-	if rhs_node.kind == .prefix && rhs_node.op == .amp && rhs_node.children_count > 0 {
-		mut address_child := tc.a.child_node(rhs_node, 0)
-		if address_child.kind == .paren && address_child.children_count > 0 {
-			address_child = tc.a.child_node(address_child, 0)
-		}
-		if address_child.kind == .selector {
-			if declared := tc.selector_declared_value_type(*address_child) {
-				if unalias_type(declared) is OptionType {
-					return []LocalBinding{}
-				}
-			}
-		}
-	}
 	if rhs_node.kind == .ident {
 		if base := tc.mut_param_base_for_current_ident(rhs_node.value, rhs_type) {
 			rhs_type = base
@@ -1953,9 +1940,6 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 			&& subject_type is SumType
 			&& tc.match_branch_all_sum_type_patterns(subject_type, branch, n_conds) {
 			tc.record_multi_pattern_return_mismatch(subject_type, branch, n_conds, subject_key)
-			$if ownership ? {
-				tc.ownership_mark_scope_node(branch_id)
-			}
 			for j in 0 .. n_conds {
 				tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base.clone()
 				tc.fn_context.pointer_binding_value_keys =
@@ -1969,14 +1953,19 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 
 				tc.smartcasts = clone_smartcasts(saved_smartcasts)
 				tc.smartcasts[subject_key] = tc.parse_type(smartcast_type_source_id)
+				// Lowering emits one branch per variant. Each starts with the same
+				// owners and consumes its own cleanup slots, including nested scopes.
 				tc.push_scope()
+				$if ownership ? {
+					tc.ownership_mark_scope_node(branch_id)
+				}
 				tc.check_statement_sequence(branch, n_conds, value_context)
 				tc.pop_scope()
+				$if ownership ? {
+					tc.ownership_end_branch(branch_id)
+				}
 			}
 			tc.smartcasts = saved_smartcasts
-			$if ownership ? {
-				tc.ownership_end_branch(branch_id)
-			}
 			if !tc.match_branch_definitely_returns(branch) {
 				unsafe_alias_paths << tc.fn_context.unsafe_reference_alias_owners.clone()
 				pointer_alias_paths << snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
@@ -12107,7 +12096,7 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 				return true
 			}
 			expected_base := unalias_type(expected.base_type)
-			if expected_base is SumType {
+			if expected_base is SumType || expected_base is OptionType {
 				actual_base := unalias_type(actual.base_type)
 				return semantic_types_equal(actual_base, expected_base)
 			}
@@ -22469,7 +22458,8 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if inner is Void && tc.expr_subtree_has_error(child_id) {
 					return builtin_void_type
 				}
-				if inner is OptionType {
+				// A field stores the entire option, even when its payload is absent.
+				if inner is OptionType && tc.a.node(tc.unwrap_paren_expr_id(child_id)).kind != .selector {
 					return Type(OptionType{
 						base_type: tc.intern_type_reference(Type(Pointer{
 							base_type: inner.base_type

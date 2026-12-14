@@ -4952,9 +4952,22 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.check_ownership_addressed_string_range(id, child_id)
 		}
 	}
+	// An option field inside an array element borrows the element's storage.
+	// Stop at a pointer, whose target is independent of the array.
+	mut storage_id := child_id
+	if node.op == .amp && child_type is OptionType {
+		storage_id = tc.unwrap_paren_expr_id(child_id)
+		for tc.a.node(storage_id).kind == .selector && tc.a.node(storage_id).children_count > 0 {
+			base_id := tc.a.child(tc.a.node(storage_id), 0)
+			if unalias_type(tc.resolve_type(base_id)) is Pointer {
+				break
+			}
+			storage_id = tc.unwrap_paren_expr_id(base_id)
+		}
+	}
 	if node.op == .amp && tc.node_source_starts_with(id, '&') && tc.unsafe_depth == 0
 		&& !tc.expr_is_inside_unsafe_block(id) && !tc.node_is_c_source(id) {
-		if fixed_array_id := tc.fixed_array_reference_ident(child_id) {
+		if fixed_array_id := tc.fixed_array_reference_ident(storage_id) {
 			if tc.fixed_array_reference_has_static_storage(fixed_array_id) {
 				// Fixed-array globals and constants have static storage, so pointers to their
 				// elements do not escape a stack allocation.
@@ -5057,8 +5070,8 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			return
 		}
 		if declared := tc.selector_declared_value_type(address_child) {
-			if unalias_type(declared) is OptionType {
-				tc.record_error_at(.assignment_mismatch, 'cannot take the address of an Option field', id, node.pos)
+			if unalias_type(declared) is OptionType && child_type !is OptionType {
+				tc.record_error_at(.assignment_mismatch, 'cannot take the address of a narrowed Option field', id, node.pos)
 				return
 			}
 		}
@@ -5066,6 +5079,10 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'should not create object instance on the heap to simply access a member', id, node.pos)
 			return
 		}
+	}
+	field_in_element := storage_id != child_id && tc.a.node(storage_id).kind == .index
+	if field_in_element {
+		address_child = *tc.a.node(storage_id)
 	}
 	if node.op == .amp && address_child.kind == .index && address_child.children_count > 0 {
 		base_id := tc.a.child(&address_child, 0)
@@ -5075,14 +5092,14 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'cannot take the address of map values outside `unsafe`', child_id, tc.index_brackets_pos(address_child))
 			return
 		}
-		base := tc.a.node(base_id)
+		base := tc.a.node(if field_in_element { tc.unwrap_paren_expr_id(base_id) } else { base_id })
 		// Like V1, translated files take the address of a global array's elements
 		// outside `unsafe` (C translated by c2v: `&sqlite3_str_binary[0]`).
-		if raw_base_type !is Alias && base_type is Array
+		if base_type is Array && (field_in_element || (raw_base_type !is Alias && base.kind == .ident))
 			&& unalias_type(base_type.elem_type) !is Pointer
-			&& base.kind == .ident
-			&& (base_pointer_depth > 0 || tc.ident_is_mutable_lvalue(base.value))
-			&& !(tc.node_is_in_translated_file(id) && tc.ident_is_global_binding(base.value))
+			&& (base_pointer_depth > 0 || tc.mut_receiver_expr_is_mutable_lvalue(base_id))
+			&& !(base.kind == .ident && tc.node_is_in_translated_file(id)
+				&& tc.ident_is_global_binding(base.value))
 			&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id) {
 			tc.record_error_at(.assignment_mismatch, 'cannot take the address of mutable array elements outside unsafe blocks', child_id, tc.index_brackets_pos(address_child))
 			return

@@ -4136,6 +4136,9 @@ struct V3CCompilerFlagOptions {
 	race bool
 	// Native split builds of the compiler can use the host linker for ThinLTO.
 	parallel_selfhost bool
+	// lto_link is how the link of a `-flto` build reads LLVM bitcode; see
+	// v3_windows_clang_lto_link.
+	lto_link V3LtoLink
 }
 
 struct V3CCompilerFlagPlan {
@@ -4258,14 +4261,7 @@ fn publish_v3_parallel_c_cache_object(local_object string, cache_object string) 
 		os.rm(temporary_path) or {}
 	}
 	os.cp(local_object, temporary_path)!
-	// Both paths are inside the cache directory, so rename cannot fall back to
-	// exposing a partially copied object across filesystems.
-	$if windows {
-		// `os.rename` cannot replace an object that another build published first.
-		os.replace_file(temporary_path, cache_object)!
-	} $else {
-		os.rename(temporary_path, cache_object)!
-	}
+	os.rename(temporary_path, cache_object)!
 }
 
 fn v3_parallel_c_unit_source(header_path string, body string, owner bool, is_shared bool) string {
@@ -5323,10 +5319,11 @@ fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	// clang 15 and older instrument struct copies as calls of the C library's `memcpy`,
 	// which link time optimization turns back into plain loads and stores, so the race
 	// detector would miss every race on a string, array or struct value.
-	before_inputs << if options.is_o || omit_libc || options.race {
-		optimization_flags.filter(it != '-flto')
-	} else {
-		optimization_flags
+	lto := '-flto' in optimization_flags && !options.is_o && !omit_libc && !options.race
+		&& options.lto_link != .without_lto
+	before_inputs << optimization_flags.filter(it != '-flto' || lto)
+	if lto && options.lto_link == .lld {
+		before_inputs << '-fuse-ld=lld'
 	}
 	// ThinLTO lets Clang inline hot compiler helpers across the generated C units.
 	// Honor explicit LTO flags from any of the compile or link flag sources.
@@ -12057,6 +12054,7 @@ fn native_freestanding_uses_bare_dir(prefs &pref.Preferences) bool {
 pub fn run(args []string) {
 	apply_v3_default_diagnostic_color()
 	compiler_errors.set_json_output(false)
+	compiler_errors.set_agent_errors(false)
 	if args.len == 0 {
 		eprintln(cli_usage())
 		exit(1)
@@ -12748,6 +12746,10 @@ pub fn run(args []string) {
 		} else if args[i] == '-json-errors' {
 			// Prints each diagnostic as a line of JSON, for the tools that read them.
 			compiler_errors.set_json_output(true)
+			i++
+		} else if args[i] in ['-agent-errors', '-ai-diagnostics', '-agent-diagnostics'] {
+			// Prints each diagnostic as a self-contained agent diagnostic payload.
+			compiler_errors.set_agent_errors(true)
 			i++
 		} else if args[i] == '-apk' {
 			// Accepted V1 compatibility switches. V3 always emits direct C,
@@ -16208,6 +16210,9 @@ pub fn run(args []string) {
 					fatal_errors, check_only, message_limit, skip_notices)
 				exit(1)
 			}
+			// Evaluation above calls these instances by the names the check gave them;
+			// only the runtime program needs them lowered.
+			erase_meta_library_instances(mut a, &pre_tc)
 			if !is_repl && !pre_tc.valid_diagnostic_fast {
 				// A function used to compute a value is used source code, even though
 				// its execution is absent from the runtime dependency graph.
@@ -18606,7 +18611,7 @@ pub fn run(args []string) {
 			&& '-Werror=implicit-function-declaration' !in program_warn_args {
 			program_warn_args << '-Werror=implicit-function-declaration'
 		}
-		c_flag_options := V3CCompilerFlagOptions{
+		mut c_flag_options := V3CCompilerFlagOptions{
 			environment_c_flags:    environment_c_flags
 			link_ld_flags:          shared_link_ld_flags
 			target_args:            target_args
@@ -18642,7 +18647,19 @@ pub fn run(args []string) {
 			parallel_selfhost:      cmd_v_build && use_parallel_c_compilation
 				&& host_target.os == target.os && host_target.arch == target.arch
 		}
-		c_flag_plan := v3_c_compiler_flag_plan(c_flag_options)
+		mut c_flag_plan := v3_c_compiler_flag_plan(c_flag_options)
+		if effective_c_compiler == 'clang' && prefs.normalized_target_os() == 'windows'
+			&& !c_only && !output_cross_c && '-flto' in c_flag_plan.before_inputs {
+			// Only a clang that targets MinGW is probed, and only for a `-flto` link.
+			lto_link := v3_windows_clang_lto_link(c_compiler, c_flag_options, cc_dir)
+			if lto_link != .default_linker {
+				c_flag_options = V3CCompilerFlagOptions{
+					...c_flag_options
+					lto_link: lto_link
+				}
+				c_flag_plan = v3_c_compiler_flag_plan(c_flag_options)
+			}
+		}
 		large_c_flag_options := V3CCompilerFlagOptions{
 			...c_flag_options
 			large_c_unit:   true

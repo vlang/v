@@ -355,6 +355,103 @@ fn test_result() ! { println("result passed") }
 	}
 }
 
+fn test_native_isnil_checks_callback_field_value() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_callback_field_${os.getpid()}.v')
+		defer {
+			os.rm(path) or {}
+			os.rm(path.all_before_last('.')) or {}
+		}
+		os.write_file(path, r'struct Hooks {
+mut:
+	hook fn (int) int = unsafe { nil }
+}
+
+fn double_value(n int) int {
+	return 2 * n
+}
+
+fn check(h &Hooks) int {
+	if !isnil(h.hook) {
+		return h.hook(21)
+	}
+	return -1
+}
+
+fn main() {
+	mut h := Hooks{}
+	println(check(h))
+	h.hook = double_value
+	println(check(h))
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', path])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '-1\n42', result.output
+	}
+}
+
+fn test_native_self_build_array_fields_and_embedded_defaults() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_self_fields_${os.getpid()}')
+		os.mkdir_all(os.join_path(root, 'model'))!
+		defer { os.rmdir_all(root) or {} }
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'demo' }")!
+		os.write_file(os.join_path(root, 'model', 'model.v'), r'module model
+
+pub struct Data {
+pub:
+	len int
+}
+
+pub type DataRef = &Data
+
+const empty = &Data{}
+
+pub struct Wrapper {
+	DataRef = empty
+}
+')!
+		os.write_file(os.join_path(root, 'main.v'), r'module main
+
+import model
+
+struct Watch {
+mut:
+	ids [2]int
+}
+
+fn show(items []model.Wrapper) {
+	for item in items {
+		println(item.len)
+	}
+}
+
+fn visit(p voidptr) {
+	chunks := unsafe { &[][]model.Wrapper(p) }
+	show((*chunks)[1])
+}
+
+fn main() {
+	mut w := Watch{}
+	w.ids = [12, 13]!
+	saved := w.ids
+	w.ids = [-1, -1]!
+	println(w.ids[0])
+	w.ids = saved
+	println(w.ids[1])
+	a := [[model.Wrapper{len: 12}], [model.Wrapper{len: 23}]]
+	visit(&a)
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-building-v', '-gc', 'none', '-nocache',
+			'-b', 'arm64', 'run', root])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '-1\n13\n23', result.output
+	}
+}
+
 fn test_native_self_launcher_executes_its_helper() {
 	$if macos && arm64 {
 		result := exec_native(['env', 'VFLAGS=', 'VTOOLS_NO_CACHE=1', 'VSELF_SHOULD_FAIL=1', @VEXE,

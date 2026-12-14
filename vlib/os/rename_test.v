@@ -5,7 +5,7 @@ $if !windows {
 }
 
 // The process id keeps two copies of this test, run at once, out of each other's folder.
-const tfolder = os.join_path(os.vtmp_dir(), 'os_replace_file_tests_${os.getpid()}')
+const tfolder = os.join_path(os.vtmp_dir(), 'os_rename_tests_${os.getpid()}')
 
 fn testsuite_begin() {
 	os.rmdir_all(tfolder) or {}
@@ -41,12 +41,12 @@ fn describe(p string) string {
 struct Cell {
 	src       string // file, dir, link or missing
 	dst       string // missing, file, readonly, empty_dir, nonempty_dir, link_file, link_dir or held
-	code      int    // 0 when replace_file succeeds
+	code      int    // 0 when rename succeeds
 	after_dst string
 	after_src string
 }
 
-// run_cell makes src and dst in a fresh folder, calls os.replace_file and returns the error
+// run_cell makes src and dst in a fresh folder, calls os.rename and returns the error
 // code (0 for success) and what is at dst and at src afterwards. A link that cannot be made
 // (Windows without the right to create symbolic links) returns `skip`.
 fn run_cell(c Cell) !(int, string, string) {
@@ -99,7 +99,7 @@ fn run_cell(c Cell) !(int, string, string) {
 		held = os.open_file(dst, 'r')!
 	}
 	mut code := 0
-	os.replace_file(src, dst) or {
+	os.rename(src, dst) or {
 		// An error must carry the system's code; one with code 0 must not read as success.
 		code = if err.code() == 0 { -1 } else { err.code() }
 	}
@@ -236,7 +236,7 @@ fn test_hard_links_to_one_file() {
 	dst := os.join_path(base, 'dst')
 	os.write_file(src, 'SRC')!
 	os.link(src, dst)!
-	os.replace_file(src, dst) or { assert false, 'hard links: ${err.code()} ${err.msg()}' }
+	os.rename(src, dst) or { assert false, 'hard links: ${err.code()} ${err.msg()}' }
 	assert describe(dst) == src_file
 	$if windows {
 		assert describe(src) == 'missing'
@@ -260,7 +260,7 @@ fn test_a_separator_at_the_end_of_dst() {
 				os.write_file(dst, 'DST')!
 			}
 			mut code := 0
-			os.replace_file(src, dst + sep) or {
+			os.rename(src, dst + sep) or {
 				code = if err.code() == 0 { -1 } else { err.code() }
 			}
 			$if windows {
@@ -284,7 +284,7 @@ fn test_a_separator_at_the_end_of_dst() {
 }
 
 // On Windows a `\\?\` path is passed to the system as it is, so a `/` in it is not a separator
-// there; replace_file turns every `/` into `\` first. Other systems have no such paths.
+// there; rename turns every `/` into `\` first. Other systems have no such paths.
 fn test_a_verbatim_windows_path_spelled_with_slashes() {
 	$if windows {
 		base := os.real_path(os.join_path(tfolder, 'verbatim'))
@@ -292,7 +292,7 @@ fn test_a_verbatim_windows_path_spelled_with_slashes() {
 		os.write_file(os.join_path(base, 'src'), 'SRC')!
 		os.write_file(os.join_path(base, 'dst'), 'DST')!
 		prefix := '\\\\?\\' + base
-		os.replace_file(prefix + '/src', prefix + '/dst') or {
+		os.rename(prefix + '/src', prefix + '/dst') or {
 			assert false, 'verbatim path: ${err.code()} ${err.msg()}'
 		}
 		assert describe(os.join_path(base, 'dst')) == src_file
@@ -320,7 +320,7 @@ fn other_volume_dir() string {
 				continue
 			}
 		}
-		dir := os.join_path(cand, 'os_replace_file_xvol_${os.getpid()}')
+		dir := os.join_path(cand, 'os_rename_xvol_${os.getpid()}')
 		os.mkdir_all(dir) or { continue }
 		return dir
 	}
@@ -343,7 +343,7 @@ fn test_it_never_copies_to_another_volume() {
 	dst := os.join_path(other, 'xvol_dst')
 	os.write_file(src, 'SRC')!
 	os.write_file(dst, 'DST')!
-	os.replace_file(src, dst) or {
+	os.rename(src, dst) or {
 		$if windows {
 			assert err.code() == 17, 'cross-volume: code ${err.code()}'
 			assert os.is_exist(err)
@@ -355,7 +355,7 @@ fn test_it_never_copies_to_another_volume() {
 		assert describe(src) == src_file && describe(dst) == dst_file
 		return
 	}
-	assert false, 'replace_file copied ${src} to another volume (${dst})'
+	assert false, 'rename copied ${src} to another volume (${dst})'
 }
 
 // os declares `MoveFileExW` under a private V name, so a program that declares
@@ -393,13 +393,13 @@ fn test_the_error_names_both_paths() {
 	src := os.join_path(base, 'src')
 	os.write_file(src, 'SRC')!
 	dst := os.join_path(base, 'dst')
-	os.replace_file(src, dst) or {
+	os.rename(src, dst) or {
 		assert err.msg().contains(src) && err.msg().contains(dst), err.msg()
 		assert err.code() != 0
 		assert err.msg().ends_with(': ' + os.get_error_msg(err.code())), err.msg()
 		return
 	}
-	assert false, 'replace_file over a folder succeeded'
+	assert false, 'rename over a folder succeeded'
 }
 
 // In `-syscalls` builds `os.rename` takes its reason from the same errno table.
