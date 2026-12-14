@@ -246,6 +246,61 @@ fn test_stream_reassembler_rejects_data_beyond_buffering_limit() {
 	assert false, 'expected pending data exceeding the buffering limit to be rejected'
 }
 
+fn test_stream_reassembler_pending_shares_limit_with_readable_data() {
+	mut r := new_stream_reassembler()
+	r.add(0, stream_hello)!
+	tail := []u8{len: int(max_stream_buffered_bytes) - stream_hello.len + 1}
+	r.add(6, tail) or {
+		assert err.msg().contains('buffering limit')
+		assert r.pending.len == 0
+		r.discard(1)!
+		r.add(6, tail)!
+		assert r.pending.len == 1
+		return
+	}
+	assert false, 'expected pending and readable data to share the byte limit'
+}
+
+fn test_stream_reassembler_gap_fill_checks_limit_before_appending() {
+	mut r := new_stream_reassembler()
+	head := []u8{len: int(max_stream_buffered_bytes) - 1}
+	r.add(max_stream_buffered_bytes - 1, 'xy'.bytes())!
+	r.add(0, head) or {
+		assert err.msg().contains('buffering limit')
+		assert r.consumed_len() == 0
+		assert r.pending.len == 1
+		r.add(0, head[..head.len - 1])!
+		r.discard(1)!
+		r.add(max_stream_buffered_bytes - 2, 'a'.bytes())!
+		assert r.data().len == int(max_stream_buffered_bytes)
+		assert r.data()[r.data().len - 3..] == 'axy'.bytes()
+		return
+	}
+	assert false, 'expected filling the gap to exceed the byte limit'
+}
+
+fn test_stream_reassembler_readable_growth_reserves_distant_pending_data() {
+	mut r := new_stream_reassembler()
+	r.add(u64(1) << 30, 'x'.bytes())!
+	head := []u8{len: int(max_stream_buffered_bytes)}
+	r.add(0, head) or {
+		assert err.msg().contains('buffering limit')
+		assert r.consumed_len() == 0
+		r.add(0, head[..head.len - 1])!
+		return
+	}
+	assert false, 'expected pending data to count against readable growth'
+}
+
+fn test_stream_reassembler_gap_fill_counts_pending_overlap_once() {
+	mut r := new_stream_reassembler()
+	data := []u8{len: int(max_stream_buffered_bytes), init: u8(index)}
+	r.add(5, data[5..])!
+	r.add(0, data[..10])!
+	assert r.pending.len == 0
+	assert r.data() == data
+}
+
 // test_stream_reassembler_supports_streams_larger_than_the_buffering_limit
 // is the Phase-R reproduction proper: with discard() freeing consumed
 // bytes as the caller goes, a stream's TOTAL size can exceed
