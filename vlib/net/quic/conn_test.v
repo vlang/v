@@ -2352,26 +2352,37 @@ fn retire_test_recorded(c &QuicConn, pn u64) ![]u64 {
 // An ACK or a loss in one packet number space leaves the frames of the same
 // packet number in the other spaces alone.
 fn test_sent_frames_are_tracked_per_space() {
-	mut c, _, _ := drive_to_established(generous_transport_params(), generous_transport_params())!
+	mut c := resend_test_dial()!
 	defer {
 		c.handshake.free()
 	}
+	// Acknowledge the ClientHello so all three trackers start empty.
+	resend_test_ack(mut c, .initial, 0, 0, 1001)
 	for space in event_test_spaces {
 		mut sent := c.sent_frames(space)
+		assert sent.in_flight.len == 0
 		sent.record(2, [&SentFrame{
-			bytes: space.str().bytes()
+			bytes: [u8(space)]
 		}])
 	}
 	for space in event_test_spaces {
-		assert c.sent_frames(space).oldest_unacked().map(it.bytes.bytestr()) == [
-			space.str(),
-		]
+		frames := c.sent_frames(space).oldest_unacked()
+		assert frames.len == 1
+		assert frames[0].bytes == [u8(space)]
 	}
-	c.sent_frames(.handshake).on_acked([SentPacketInfo{
+	packet := [SentPacketInfo{
 		packet_number: 2
-	}])
+	}]
+	c.sent_frames(.handshake).on_acked(packet)
 	assert c.sent_frames(.handshake).oldest_unacked().len == 0
 	assert c.sent_frames(.initial).oldest_unacked().len == 1
+	assert c.sent_frames(.application_data).oldest_unacked().len == 1
+
+	c.sent_frames(.initial).on_lost(packet)
+	assert c.sent_frames(.initial).oldest_unacked().len == 0
+	assert c.sent_frames(.initial).take_lost().len == 1
+	assert c.sent_frames(.handshake).take_lost().len == 0
+	assert c.sent_frames(.application_data).take_lost().len == 0
 	assert c.sent_frames(.application_data).oldest_unacked().len == 1
 }
 
