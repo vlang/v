@@ -7154,7 +7154,7 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 		target_param_idx := tc.ownership_call_arg_variadic_decl_param_idx(param_idx, variadic_elem_idx)
 		target_suffix := ownership_call_arg_variadic_suffix(variadic_elem_idx)
 		expected := tc.ownership_call_arg_expected_type(info, type_param_idx, variadic_elem_idx)
-		if tc.ownership_standard_string_arg_is_borrowed(info.name, param_idx, expected) {
+		if tc.ownership_standard_arg_is_borrowed(info.name, param_idx, expected) {
 			continue
 		}
 		if tc.ownership_builtin_string_arg_escapes(info.name, param_idx, expected) {
@@ -7606,7 +7606,7 @@ fn (mut tc TypeChecker) ownership_begin_fn(node flat.Node) {
 		}
 		key := '${fn_name}__param_${i}'
 		child_type := tc.parse_type(child.typ)
-		if tc.ownership_standard_string_arg_is_borrowed(fn_name, i, child_type) {
+		if tc.ownership_standard_arg_is_borrowed(fn_name, i, child_type) {
 			continue
 		}
 		if !tc.autofree_mode
@@ -12940,7 +12940,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		target_param_idx := tc.ownership_call_arg_variadic_decl_param_idx(param_idx, variadic_elem_idx)
 		target_suffix := ownership_call_arg_variadic_suffix(variadic_elem_idx)
 		expected := tc.ownership_call_arg_expected_type(info, type_param_idx, variadic_elem_idx)
-		if tc.ownership_standard_string_arg_is_borrowed(call_name, param_idx, expected) {
+		if tc.ownership_standard_arg_is_borrowed(call_name, param_idx, expected) {
 			continue
 		}
 		if tc.ownership_clone_nonowned_string_call_arg(call_name, target_param_idx, target_suffix, arg_id, expected) {
@@ -13112,7 +13112,7 @@ fn (mut tc TypeChecker) ownership_copy_library_call_args(id flat.NodeId, node fl
 		target_suffix := ownership_call_arg_variadic_suffix(variadic_elem_idx)
 		expected := tc.ownership_call_arg_expected_type(info, type_param_idx, variadic_elem_idx)
 		if expected is Void || expected is Pointer
-			|| tc.ownership_standard_string_arg_is_borrowed(call_name, param_idx, expected)
+			|| tc.ownership_standard_arg_is_borrowed(call_name, param_idx, expected)
 			|| !tc.ownership_call_param_takes_ownership(call_name, target_param_idx, target_suffix,
 				expected) || tc.ownership_expr_creates_owned_value(arg_id) {
 			continue
@@ -17817,13 +17817,45 @@ fn (tc &TypeChecker) ownership_builtin_string_arg_escapes(fn_name string, param_
 		&& tc.ownership_call_returns_param(fn_name, param_idx)
 }
 
+// Hash sums read byte arrays without taking ownership of the input buffers.
+fn (tc &TypeChecker) ownership_standard_arg_is_borrowed(fn_name string, param_idx int, typ Type) bool {
+	arg_type := unalias_type(typ)
+	if arg_type is Array && is_byte_type(arg_type.elem_type) {
+		module_path := match fn_name {
+			'md5.sum' { 'crypto/md5' }
+			'sha1.sum' { 'crypto/sha1' }
+			'sha256.sum', 'sha256.sum224', 'sha256.sum256' { 'crypto/sha256' }
+			'sha512.sum384', 'sha512.sum512', 'sha512.sum512_224', 'sha512.sum512_256' {
+				'crypto/sha512'
+			}
+			'sha3.sum224', 'sha3.sum256', 'sha3.sum384', 'sha3.sum512' { 'crypto/sha3' }
+			'blake2b.sum160', 'blake2b.sum256', 'blake2b.sum384', 'blake2b.sum512' {
+				'crypto/blake2b'
+			}
+			'blake2s.sum128', 'blake2s.sum160', 'blake2s.sum224', 'blake2s.sum256' {
+				'crypto/blake2s'
+			}
+			'blake3.sum256', 'blake3.sum_keyed256', 'blake3.sum_derive_key256' { 'crypto/blake3' }
+			'hash.sum64' { 'hash' }
+			'adler32.sum', 'adler32.checksum' { 'hash/adler32' }
+			'crc32.sum', 'crc32.sum_with_poly', 'crc32.sum_crc32c', 'crc32.sum_crc32k',
+			'crc32.sum_crc32q' {
+				'hash/crc32'
+			}
+			'crc64.sum', 'crc64.sum_with_poly' { 'hash/crc64' }
+			'fnv.sum32', 'fnv.sum64', 'fnv.sum32a', 'fnv.sum64a' { 'hash/fnv' }
+			'fnv1a.sum32', 'fnv1a.sum64' { 'hash/fnv1a' }
+			else { '' }
+		}
+		return module_path != '' && tc.ownership_fn_declared_in_stdlib_module(fn_name, module_path)
+	}
+	return arg_type is String && tc.ownership_standard_string_arg_is_borrowed(fn_name, param_idx)
+}
+
 // These standard-library APIs inspect or copy string contents without taking their buffers.
 // Keep their existing value-shaped signatures compatible with ownership callers. User
 // functions and ownership-aware aggregate arguments retain their normal move semantics.
-fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, param_idx int, typ Type) bool {
-	if unalias_type(typ) !is String {
-		return false
-	}
+fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, param_idx int) bool {
 	if fn_name.starts_with('string.') && tc.ownership_fn_declared_in_builtin(fn_name) {
 		// Returned arguments transfer their buffers, as in `substr_or`'s fallback.
 		// The receiver remains borrowed even when a method returns a view into it.
