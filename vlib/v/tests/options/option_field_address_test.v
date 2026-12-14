@@ -43,3 +43,21 @@ fn test_option_field_in_array_of_pointers() {
 	set_letter(field)
 	assert tokens[0].letter? == `é`
 }
+
+struct TokenList {
+mut:
+	tokens []&Token
+	values []Token
+}
+
+fn test_option_field_in_parenthesized_array_field() {
+	mut list := TokenList{ tokens: [&Token{}] }
+	field := &(list.tokens)[0].letter
+	list.tokens << &Token{}
+	list.tokens[0].letter = `é`
+	assert ((*field) or { `X` }) == `é`
+
+	frozen := TokenList{ values: [Token{ letter: `a` }] }
+	value := &frozen.values[0].letter
+	assert ((*value) or { `X` }) == `a`
+}

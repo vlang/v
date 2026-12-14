@@ -5080,7 +5080,8 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			return
 		}
 	}
-	if storage_id != child_id && tc.a.node(storage_id).kind == .index {
+	field_in_element := storage_id != child_id && tc.a.node(storage_id).kind == .index
+	if field_in_element {
 		address_child = *tc.a.node(storage_id)
 	}
 	if node.op == .amp && address_child.kind == .index && address_child.children_count > 0 {
@@ -5091,14 +5092,14 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'cannot take the address of map values outside `unsafe`', child_id, tc.index_brackets_pos(address_child))
 			return
 		}
-		base := tc.a.node(base_id)
+		base := tc.a.node(if field_in_element { tc.unwrap_paren_expr_id(base_id) } else { base_id })
 		// Like V1, translated files take the address of a global array's elements
 		// outside `unsafe` (C translated by c2v: `&sqlite3_str_binary[0]`).
-		if raw_base_type !is Alias && base_type is Array
+		if base_type is Array && (field_in_element || (raw_base_type !is Alias && base.kind == .ident))
 			&& unalias_type(base_type.elem_type) !is Pointer
-			&& base.kind == .ident
-			&& (base_pointer_depth > 0 || tc.ident_is_mutable_lvalue(base.value))
-			&& !(tc.node_is_in_translated_file(id) && tc.ident_is_global_binding(base.value))
+			&& (base_pointer_depth > 0 || tc.mut_receiver_expr_is_mutable_lvalue(base_id))
+			&& !(base.kind == .ident && tc.node_is_in_translated_file(id)
+				&& tc.ident_is_global_binding(base.value))
 			&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id) {
 			tc.record_error_at(.assignment_mismatch, 'cannot take the address of mutable array elements outside unsafe blocks', child_id, tc.index_brackets_pos(address_child))
 			return
