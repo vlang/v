@@ -3406,7 +3406,7 @@ fn (tc &TypeChecker) return_value_void_tail(id flat.NodeId) ?flat.NodeId {
 	if node.kind == .match_stmt {
 		for i in 1 .. node.children_count {
 			branch_id := tc.a.child(node, i)
-			branch := tc.node_of_kind(branch_id, .match_branch) or { continue }
+			tc.node_of_kind(branch_id, .match_branch) or { continue }
 			tail_id := tc.branch_tail_expr_id(branch_id)
 			if tc.valid_node_id(tail_id) && tc.resolve_type(tail_id) is Void {
 				return tail_id

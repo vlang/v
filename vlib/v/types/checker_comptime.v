@@ -12068,7 +12068,7 @@ fn (tc &TypeChecker) or_fallback_tail_is_shared_decl(fallback_id flat.NodeId, ta
 }
 
 fn (tc &TypeChecker) or_expr_payload_is_shared(source_id flat.NodeId) bool {
-	source := tc.node_of_kind(source_id, .call) or { return false }
+	tc.node_of_kind(source_id, .call) or { return false }
 	name := tc.resolved_call_name(source_id) or { return false }
 	raw_id := trimmed_source_type_id(tc.fn_ret_type_texts.type_id(name) or { return false })
 	payload_id := if flat.source_type_shape(raw_id).has(.optional) {
