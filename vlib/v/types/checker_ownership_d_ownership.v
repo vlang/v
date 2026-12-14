@@ -7111,7 +7111,7 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 		target_param_idx := tc.ownership_call_arg_variadic_decl_param_idx(param_idx, variadic_elem_idx)
 		target_suffix := ownership_call_arg_variadic_suffix(variadic_elem_idx)
 		expected := tc.ownership_call_arg_expected_type(info, type_param_idx, variadic_elem_idx)
-		if tc.ownership_standard_string_arg_is_borrowed(info.name, param_idx, expected) {
+		if tc.ownership_standard_arg_is_borrowed(info.name, param_idx, expected) {
 			continue
 		}
 		if tc.ownership_builtin_string_arg_escapes(info.name, param_idx, expected) {
@@ -7563,7 +7563,7 @@ fn (mut tc TypeChecker) ownership_begin_fn(node flat.Node) {
 		}
 		key := '${fn_name}__param_${i}'
 		child_type := tc.parse_type(child.typ)
-		if tc.ownership_standard_string_arg_is_borrowed(fn_name, i, child_type) {
+		if tc.ownership_standard_arg_is_borrowed(fn_name, i, child_type) {
 			continue
 		}
 		if !tc.autofree_mode
@@ -12874,7 +12874,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		target_param_idx := tc.ownership_call_arg_variadic_decl_param_idx(param_idx, variadic_elem_idx)
 		target_suffix := ownership_call_arg_variadic_suffix(variadic_elem_idx)
 		expected := tc.ownership_call_arg_expected_type(info, type_param_idx, variadic_elem_idx)
-		if tc.ownership_standard_string_arg_is_borrowed(call_name, param_idx, expected) {
+		if tc.ownership_standard_arg_is_borrowed(call_name, param_idx, expected) {
 			continue
 		}
 		if tc.ownership_clone_nonowned_string_call_arg(call_name, target_param_idx, target_suffix, arg_id, expected) {
@@ -13046,7 +13046,7 @@ fn (mut tc TypeChecker) ownership_copy_library_call_args(id flat.NodeId, node fl
 		target_suffix := ownership_call_arg_variadic_suffix(variadic_elem_idx)
 		expected := tc.ownership_call_arg_expected_type(info, type_param_idx, variadic_elem_idx)
 		if expected is Void || expected is Pointer
-			|| tc.ownership_standard_string_arg_is_borrowed(call_name, param_idx, expected)
+			|| tc.ownership_standard_arg_is_borrowed(call_name, param_idx, expected)
 			|| !tc.ownership_call_param_takes_ownership(call_name, target_param_idx, target_suffix,
 				expected) || tc.ownership_expr_creates_owned_value(arg_id) {
 			continue
@@ -17577,6 +17577,15 @@ fn (tc &TypeChecker) ownership_builtin_string_arg_escapes(fn_name string, param_
 	return param_idx > 0 && unalias_type(typ) is String && fn_name.starts_with('string.')
 		&& tc.ownership_fn_declared_in_builtin(fn_name)
 		&& tc.ownership_call_returns_param(fn_name, param_idx)
+}
+
+// Base64 encoding and decoding allocate their results without retaining the input.
+fn (tc &TypeChecker) ownership_standard_arg_is_borrowed(fn_name string, param_idx int, typ Type) bool {
+	if param_idx == 0 && ((fn_name == 'base64.encode' && unalias_type(typ) is Array)
+		|| (fn_name == 'base64.decode' && unalias_type(typ) is String)) {
+		return tc.ownership_fn_declared_in_stdlib_module(fn_name, 'encoding/base64')
+	}
+	return tc.ownership_standard_string_arg_is_borrowed(fn_name, param_idx, typ)
 }
 
 // These standard-library APIs inspect or copy string contents without taking their buffers.
