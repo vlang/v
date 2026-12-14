@@ -3733,6 +3733,7 @@ fn test_obsolete_stream_frames_are_not_sent_again() {
 			assert c.app_sent_frames.lost.len == 0, '${kind} ${event}'
 		}
 	}
+	check_probe_skips_obsolete_stream_frames(mut c, now)!
 }
 
 // Send each kind in its own packet, then declare all outstanding packets lost together.
@@ -3772,12 +3773,9 @@ fn test_stream_frames_survive_a_key_update() {
 }
 
 // A probe leaves out each obsolete frame of a packet that carries several.
-fn test_probe_leaves_out_every_obsolete_frame_of_a_packet() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+fn check_probe_skips_obsolete_stream_frames(mut c QuicConn, now u64) ! {
 	texts := ['a', 'b', 'c']!
+	c.peer_max_streams_bidi = c.streams.next_local_bidi + u64(texts.len)
 	mut ids := [3]u64{}
 	for i, text in texts {
 		id := c.open_stream(true)!
