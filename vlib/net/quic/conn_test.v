@@ -3262,6 +3262,38 @@ fn test_new_stream_data_postpones_queued_one_rtt_probe() {
 	assert c.loss_detection.pto_count == 1
 }
 
+// A late ACK for the first stream updates the RTT while the second stream
+// is still in flight. Only the second stream belongs in the rescheduled probe.
+fn test_partial_ack_postpones_queued_one_rtt_probe() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	first, _ := stream_test_send(mut c, 'STREAM', now)!
+	first_pn := ack_test_largest_sent_pn(c)
+	second, _ := stream_test_send(mut c, 'STREAM', now + 1000)!
+	second_pn := ack_test_largest_sent_pn(c)
+	assert second != first
+	assert second_pn > first_pn
+	original := c.compute_next_timeout() or { panic('missing stream PTO') }
+	assert original > now + 1000
+
+	acked := retire_test_ack(mut c, 0, first_pn, original - 1)!
+	assert first_pn !in c.app_sent_frames.in_flight
+	assert second_pn in c.app_sent_frames.in_flight
+	deadline := acked.next_timeout or { panic('missing updated stream PTO') }
+	assert deadline > original
+
+	stale := c.process_timeouts(original)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout == acked.next_timeout
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert event_test_frames(mut c, .application_data, due)! == [second]
+	assert c.loss_detection.pto_count == 1
+}
+
 // stream_test_read makes `window` due for a raise.
 fn stream_test_read(mut window ReceiveWindow) ! {
 	window.note_received(window.advertised)!
