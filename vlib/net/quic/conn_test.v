@@ -3972,20 +3972,6 @@ fn test_initial_key_discard_restarts_anti_deadlock_timer() {
 	assert deadline == want, 'the anti-deadlock timer counts from ${deadline - u64(c.loss_detection.rtt.pto_period())}, not from the key discard at 5000'
 }
 
-// Confirming the handshake discards the Handshake keys (RFC 9001 §4.9.2), and
-// that discard resets the timer (RFC 9002 Appendix A.11).
-fn test_handshake_key_discard_restarts_loss_detection_timer() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	assert c.loss_detection.timer_set_at == 0
-	mut result := PollResult{}
-	c.on_handshake_confirmed(u64(7000), mut result)
-	assert c.handshake_keys_discarded
-	assert c.loss_detection.timer_set_at == 7000, 'the Handshake key discard did not reset the timer at 7000'
-}
-
 fn test_initial_acks_preserve_backoff_and_prune_received_ranges() {
 	mut c := anti_deadlock_test_dial()!
 	defer {
@@ -4366,44 +4352,45 @@ fn test_path_challenges_beyond_the_cap_are_dropped() {
 	assert c.pending_path_responses.len == max_pending_path_responses
 }
 
-// Discarding the Initial keys drops the space's state (RFC 9001 §4.9.1, RFC
-// 9002 §6.4): nothing more is sent in it.
-fn test_discarding_initial_keys_drops_the_space_state() {
+// Each key discard clears its packet number space and restarts loss
+// detection (RFC 9001 §4.9, RFC 9002 §6.4 and Appendix A.11).
+fn test_key_discard_clears_packet_spaces_and_restarts_loss_detection() {
 	mut c := anti_deadlock_test_dial()!
 	defer {
 		c.handshake.free()
 	}
+	assert c.loss_detection.timer_set_at == 0
+	c.handshake_keys_client = c.initial_keys_client
+
 	c.initial_received.insert(0)
 	c.initial_ack_eliciting_pending = true
 	c.pending_initial_crypto = c.client_hello
 	c.discard_initial_keys(u64(10))
+	assert c.initial_keys_discarded
+	assert c.loss_detection.timer_set_at == 10
+	assert c.initial_received.is_empty()
 	assert c.pn_spaces.initial.next_send_pn == 0
 	assert !c.initial_ack_eliciting_pending
 	assert c.pending_initial_crypto == none
 	mut r := PollResult{}
 	c.drain_outgoing(u64(20), mut r)!
 	assert r.outgoing.len == 0, 'an Initial packet was sent after the Initial keys were discarded'
-}
 
-// Discarding the Handshake keys drops the space's state (RFC 9001 §4.9.2,
-// RFC 9002 §6.4): nothing more is sent in it.
-fn test_discarding_handshake_keys_drops_the_space_state() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	c.handshake_keys_client = c.initial_keys_client
+	// Handshake confirmation discards the Handshake keys.
 	c.pn_spaces.handshake.next_send_pn = 4
 	c.handshake_received.insert(0)
 	c.handshake_ack_eliciting_pending = true
 	c.pending_handshake_crypto = [u8(1), 2, 3]
-	c.discard_handshake_keys(u64(10))
+	mut result := PollResult{}
+	c.on_handshake_confirmed(u64(7000), mut result)
+	assert c.handshake_keys_discarded
+	assert c.loss_detection.timer_set_at == 7000, 'the Handshake key discard did not reset the timer at 7000'
+	assert c.handshake_received.is_empty()
 	assert c.pn_spaces.handshake.next_send_pn == 0
 	assert !c.handshake_ack_eliciting_pending
 	assert c.pending_handshake_crypto == none
-	mut r := PollResult{}
-	c.drain_outgoing(u64(20), mut r)!
-	assert r.outgoing.len == 0, 'a Handshake packet was sent after the Handshake keys were discarded'
+	c.drain_outgoing(u64(7010), mut result)!
+	assert result.outgoing.len == 0, 'a Handshake packet was sent after the Handshake keys were discarded'
 }
 
 // compute_next_timeout returns the earliest of the deadlines it merges.
