@@ -138,7 +138,7 @@ fn test_connection_validation() {
 fn test_eviction() {
 	mut test_conns := []&ConnectionPoolable{}
 	factory := create_mock_factory(mut test_conns, true, 0)
-	lifetime := 10 * time.millisecond
+	lifetime := time.minute
 	config := ConnectionPoolConfig{
 		max_lifetime:   lifetime
 		idle_timeout:   lifetime
@@ -154,8 +154,10 @@ fn test_eviction() {
 	c1 := p.get()!
 	p.put(c1)!
 
-	// Let the connection expire before requesting eviction.
-	time.sleep(2 * lifetime)
+	// Age the idle connection while the eviction worker cannot inspect it.
+	p.idle_pool_mutex.lock()
+	p.idle_pool[0].created_at = time.utc().add(-2 * lifetime)
+	p.idle_pool_mutex.unlock()
 	p.send_eviction(.urgent)
 	timer := time.new_stopwatch()
 	mut stats := p.stats()
