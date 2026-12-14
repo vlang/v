@@ -228,7 +228,7 @@ fn server_hello_for_key(server_pub ecdsa.PublicKey) !HandshakeFixture {
 }
 
 // Only the Finished exchange needs the server's independent key schedule.
-fn derive_test_server_secrets(server_priv ecdsa.PrivateKey, client_hello []u8, server_hello []u8) !HandshakeSecrets {
+fn derive_test_server_secrets(server_priv ecdsa.PrivateKey, client_hello []u8, ch_sh_hash []u8) !HandshakeSecrets {
 	client_key_exchange := extract_client_hello_key_exchange(client_hello)!
 	client_pub := ecdsa.PublicKey.from_uncompressed_bytes(client_key_exchange, nid: .prime256v1)!
 	defer {
@@ -236,7 +236,6 @@ fn derive_test_server_secrets(server_priv ecdsa.PrivateKey, client_hello []u8, s
 	}
 	shared_secret := server_priv.derive_shared_secret(client_pub)!
 	early_secret := derive_early_secret()!
-	ch_sh_hash := sha256.sum256(concat_bytes(client_hello, server_hello))
 	return derive_handshake_secrets(early_secret, shared_secret, ch_sh_hash)
 }
 
@@ -555,8 +554,13 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	defer {
 		h.free()
 	}
+	mut server_transcript := concat_bytes(client_hello, server_hello.framed)
+	server_secrets := derive_test_server_secrets(server_priv, client_hello, sha256.sum256(server_transcript))!
+
 	process_test_extensions(mut h)!
-	server_transcript_hash := sha256.sum256(concat_bytes(h.transcript, handshake_test_certificate.framed))
+	server_transcript << handshake_test_extensions.framed
+	server_transcript << handshake_test_certificate.framed
+	server_transcript_hash := sha256.sum256(server_transcript)
 	install_test_certificate(mut h)!
 	assert h.certificate_transcript_hash == server_transcript_hash
 
@@ -567,8 +571,8 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	h.process_certificate_verify(cv_msg, cv_framed)!
 	assert h.state() == .wait_finished
 
-	server_secrets := derive_test_server_secrets(server_priv, client_hello, server_hello.framed)!
-	cv_transcript_hash := h.transcript_hash()
+	server_transcript << cv_framed
+	cv_transcript_hash := sha256.sum256(server_transcript)
 	server_verify_data := compute_finished_verify_data(server_secrets.server_secret, cv_transcript_hash)!
 	// Exercise rejection at the actual CertificateVerify checkpoint before
 	// checking the valid Finished against the same, unchanged transcript.
@@ -581,17 +585,15 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	client_finished_framed, app_secrets := h.process_finished(finished_msg, server_finished_framed)!
 	assert h.state() == .connected
 
-	// The "server" independently verifies the client's Finished, the same
-	// way a real peer would -- proving process_finished computed it over
-	// the correct transcript checkpoint (ClientHello...server Finished),
-	// not just that SOME bytes came back. process_finished already
-	// appended client_finished_framed to h.transcript before returning, so
-	// strip it back off to recover the checkpoint the client actually
-	// signed over.
-	pre_client_finished_transcript := unsafe { h.transcript[..h.transcript.len - client_finished_framed.len] }
-	pre_client_finished_hash := sha256.sum256(pre_client_finished_transcript)
-	ok := verify_finished(server_secrets.client_secret, pre_client_finished_hash, client_finished_framed[4..])!
+	// Client Finished and application secrets both use the transcript
+	// through the server's Finished.
+	server_transcript << server_finished_framed
+	pre_client_finished_hash := sha256.sum256(server_transcript)
+	client_finished := parse_test_message(client_finished_framed, .finished)!
+	ok := verify_finished(server_secrets.client_secret, pre_client_finished_hash, client_finished.message.body)!
 	assert ok
+	server_transcript << client_finished.framed
+	assert h.transcript == server_transcript
 	server_app := derive_application_secrets(server_secrets.handshake_secret, pre_client_finished_hash)!
 	assert app_secrets == server_app
 	assert app_secrets.master_secret.len == 32
