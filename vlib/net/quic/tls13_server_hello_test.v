@@ -171,7 +171,8 @@ fn test_parse_server_hello_rejects_wrong_legacy_version() {
 }
 
 fn test_parse_server_hello_rejects_nonempty_session_id_echo() {
-	ks_ext := encode_extension(ext_key_share, [u8(0x00), 0x17, 0x00, 0x01, 0x00]) or { panic(err) }
+	key_share := [u8(0x00), 0x17, 0x00, 0x01, 0x00]!
+	ks_ext := encode_extension(ext_key_share, key_share[..]) or { panic(err) }
 	extensions_len := ks_ext.len + test_supported_versions_ext.len
 	mut body := build_test_server_hello_prefix(0x0303, 1 + extensions_len)
 	body << u8(1) // non-empty session id echo -- always wrong, we never send one
@@ -236,7 +237,8 @@ fn test_parse_server_hello_rejects_missing_key_share() {
 fn test_parse_server_hello_rejects_empty_key_exchange() {
 	// group=0017, key_exchange_len=0000, no key_exchange bytes -- violates
 	// RFC 8446 §4.2.8's opaque key_exchange<1..2^16-1> minimum.
-	ks_ext := encode_extension(ext_key_share, [u8(0x00), 0x17, 0x00, 0x00]) or { panic(err) }
+	key_share := [u8(0x00), 0x17, 0x00, 0x00]!
+	ks_ext := encode_extension(ext_key_share, key_share[..]) or { panic(err) }
 	body := build_test_server_hello(test_zero_server_random, ks_ext, []u8{})
 	parse_server_hello(body) or {
 		assert err.msg().contains('must not be empty')
@@ -408,7 +410,8 @@ fn test_parse_encrypted_extensions_rejects_length_mismatch() {
 // silently ignored, instead of the mandatory unsupported_extension abort
 // (RFC 8446 §4.2).
 fn test_parse_server_hello_rejects_unsolicited_alpn() {
-	ks_ext := build_test_key_share_server_entry(named_group_secp256r1, []u8{len: 65, init: 0x04})
+	key_exchange := [65]u8{init: 0x04}
+	ks_ext := build_test_key_share_server_entry(named_group_secp256r1, key_exchange[..])
 	body := build_test_server_hello(test_zero_server_random, ks_ext, test_server_alpn_ext)
 	parse_server_hello(body) or {
 		assert err.msg().contains('0x0010') // ext_alpn == 0x10
