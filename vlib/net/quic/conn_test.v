@@ -3433,7 +3433,13 @@ fn test_receive_credit_after_final_size_and_reordered_stream_data() {
 	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
 	assert c.app_sent_frames.in_flight.len == 0
 	assert c.conn_bytes_read == 24
-	check_repeated_stream_tail_after_read(mut c, now)!
+	now = check_repeated_stream_tail_after_read(mut c, now)!
+
+	// A late FIN cannot shorten the final size set by RESET_STREAM.
+	// Run this last because the conflicting FIN closes the connection.
+	assert c.conn_recv_window.received == 32
+	short_fin := encode_stream_frame(17, 0, 'abcd'.bytes(), true, true)!
+	check_reset_final_size_conflict(mut c, 17, short_fin, now)!
 }
 
 // A reordered FIN fixes the stream limit even while there are gaps.
@@ -3461,7 +3467,7 @@ fn check_out_of_order_fin(mut c QuicConn, now u64) !u64 {
 
 // Retransmissions behind a gap must not consume more reassembly slots
 // or grant receive credit before the missing bytes arrive.
-fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) ! {
+fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) !u64 {
 	id := u64(13)
 	cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now)!
 	assert c.read_stream(id)! == 'abcd'.bytes()
@@ -3486,6 +3492,7 @@ fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) ! {
 	raised := c.poll(none, now + 5)!
 	assert event_test_frames(mut c, .application_data, raised)! == ['MAX_DATA 72',
 		'MAX_STREAM_DATA ${id} 24']
+	return now + 6
 }
 
 // RESET_STREAM accounts for the entire final size. Reordered data within
@@ -3493,7 +3500,6 @@ fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) ! {
 fn test_reset_final_size_bounds_reordered_frames() {
 	conflicts := [
 		encode_stream_frame(1, 8, 'x'.bytes(), false, true)!,
-		encode_stream_frame(1, 0, 'abcd'.bytes(), true, true)!,
 		encode_reset_stream_frame(1, 7, 9)!,
 	]
 	for conflict in conflicts {
@@ -3501,18 +3507,23 @@ fn test_reset_final_size_bounds_reordered_frames() {
 		defer {
 			c.handshake.free()
 		}
-		cid_test_send(mut c, encode_reset_stream_frame(1, 7, 8)!, now)!
-		cid_test_send(mut c, encode_stream_frame(1, 4, 'efgh'.bytes(), true, true)!, now + 1)!
-		assert c.state == .established
-		assert c.read_stream(1)!.len == 0
-		assert c.conn_recv_window.received == 8
-
-		result := cid_test_send(mut c, conflict, now + 2)!
-		assert cid_test_close_code(result) or { 0 } == 0x06
-		assert c.conn_recv_window.received == 8
-		window := c.stream_recv_windows[1] or { panic('missing stream window') }
-		assert window.received == 8
+		check_reset_final_size_conflict(mut c, 1, conflict, now)!
 	}
+}
+
+fn check_reset_final_size_conflict(mut c QuicConn, id u64, conflict []u8, now u64) ! {
+	expected := c.conn_recv_window.received + 8
+	cid_test_send(mut c, encode_reset_stream_frame(id, 7, 8)!, now)!
+	cid_test_send(mut c, encode_stream_frame(id, 4, 'efgh'.bytes(), true, true)!, now + 1)!
+	assert c.state == .established
+	assert c.read_stream(id)!.len == 0
+	assert c.conn_recv_window.received == expected
+
+	result := cid_test_send(mut c, conflict, now + 2)!
+	assert (cid_test_close_code(result) or { u64(0) }) == 0x06
+	assert c.conn_recv_window.received == expected
+	window := c.stream_recv_windows[id] or { panic('missing stream window') }
+	assert window.received == 8
 }
 
 // One byte beyond either limit must leave both receive counters unchanged.
