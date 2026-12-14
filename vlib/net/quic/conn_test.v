@@ -1666,7 +1666,7 @@ fn test_retry_resets_congestion_and_loss_recovery_state() {
 // RFC 9000 §13.2.3-13.2.4: an ACK range keeps appearing in ACK frames until
 // the peer acknowledges a packet that carried it; then packets at or below
 // that ACK's Largest Acknowledged stop being acknowledged.
-fn test_one_rtt_ack_range_retention_and_duplicate_packets() {
+fn test_one_rtt_ack_ranges_duplicate_packets_and_cid_retransmission() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
@@ -1684,12 +1684,17 @@ fn test_one_rtt_ack_range_retention_and_duplicate_packets() {
 	}
 	// The fixture's HANDSHAKE_DONE was packet 0, so these are 1 and 2.
 	assert conn_test_next_app_pn(c) == 1
-	r1 := c.poll(build_fake_one_rtt_packet(c.scid, 1, ack_test_ping, keys, false)!.bytes,
-		now)!
+	// Retransmitting NEW_CONNECTION_ID in a new packet must be accepted
+	// and acknowledged without adding the same ID twice.
+	original := build_fake_one_rtt_packet(c.scid, 1, cid_test_original_frame, keys, false)!
+	r1 := c.poll(original.bytes, now)!
+	assert cid_test_close_code(r1) == none
 	assert r1.outgoing.len == 1
+	assert 1 in c.peer_cids
 	first_carrier := ack_test_largest_sent_pn(c)
-	r2 := c.poll(build_fake_one_rtt_packet(c.scid, 2, ack_test_ping, keys, false)!.bytes,
-		now)!
+	r2 := cid_test_send(mut c, cid_test_original_frame, now)!
+	assert cid_test_close_code(r2) == none, 'identical retransmission must be accepted'
+	assert c.peer_cids.len == 2
 	assert r2.outgoing.len == 1
 	second_carrier := ack_test_largest_sent_pn(c)
 	assert first_carrier != 1 && second_carrier != 2, 'carrier packet numbers must differ from what they acknowledge'
@@ -1716,13 +1721,18 @@ fn test_one_rtt_ack_range_retention_and_duplicate_packets() {
 	}], 'packets up to 2 were acknowledged in an acknowledged ACK'
 
 	// Packet 1 is now below the floor, so a late copy is a duplicate.
-	late := c.poll(build_fake_one_rtt_packet(c.scid, 1, ack_test_ping, keys, false)!.bytes,
-		now)!
+	late := c.poll(original.bytes, now)!
 	assert late.outgoing.len == 0, 'a packet at or below the floor was processed'
 
 	third_carrier := ack_test_largest_sent_pn(c)
 	assert third_carrier > second_carrier
 	check_duplicate_one_rtt_packet(mut c, third_carrier, now)!
+
+	// Forgetting the ACK range must not permit reusing sequence 1 for
+	// a different connection ID (RFC 9000 §19.15).
+	conflict := cid_test_new_connection_id(1, 0, []u8{len: 4, init: 6}, cid_test_token(5))
+	rejected := cid_test_send(mut c, conflict, now + 1_000_001)!
+	assert cid_test_close_code(rejected)? == 0x0a
 }
 
 // RFC 9000 §12.3 also requires dropping duplicates still in the ACK range.
@@ -1925,22 +1935,6 @@ fn test_retire_prior_to_switches_dcid_and_retires_late_ids() {
 	closed := c.poll(reset, now)!
 	assert closed.events.any(it.kind == .connection_closed), 'stateless reset with the new token was not recognized'
 	assert c.state == .draining
-}
-
-// The same sequence number naming a different connection ID is a
-// PROTOCOL_VIOLATION; an identical repeat is a retransmission and is fine.
-fn test_new_connection_id_sequence_reuse_and_retransmission() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	r1 := cid_test_send(mut c, cid_test_original_frame, now)!
-	r2 := cid_test_send(mut c, cid_test_original_frame, now)!
-	assert cid_test_close_code(r1) == none
-	assert cid_test_close_code(r2) == none, 'identical retransmission must be accepted'
-	r3 := cid_test_send(mut c, cid_test_new_connection_id(1, 0, []u8{len: 4, init: 6}, cid_test_token(5)),
-		now)!
-	assert cid_test_close_code(r3)? == 0x0a
 }
 
 // The same sequence and connection ID with a different stateless reset token
