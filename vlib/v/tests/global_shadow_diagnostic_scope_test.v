@@ -77,8 +77,8 @@ fn shadow_host_flags() []string {
 fn compile_project_with_path(project_dir string, modules_dir string, module_path string) os.Result {
 	out := os.join_path(tmp_root, 'app.c')
 	path_options := if module_path.len > 0 { ['-path', module_path] } else { []string{} }
-	return cmdexec.run_in_merged_with_env(vexe, [...shadow_host_flags(), ...path_options, '-o',
-		out, project_dir], '', {
+	return cmdexec.run_in_merged_with_env(vexe, ['-no-builtin', ...shadow_host_flags(),
+		...path_options, '-o', out, project_dir], '', {
 		'VCOLORS':  'never'
 		'VMODULES': modules_dir
 	})
@@ -186,12 +186,13 @@ fn main() {
 fn test_check_mode_selected_specialized_comptime_branch_reports_shadow() {
 	os.rmdir_all(tmp_root) or {}
 	write_file(os.join_path(app_dir, 'v.mod'), "Module {\n\tname: 'app'\n}\n")
-	write_file(os.join_path(app_dir, 'main.v'), '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\tprintln(counter)\n\t}\n\treturn x\n}\n\nfn main() {\n\tprintln(get[int](1))\n}\n')
-	res := cmdexec.run_in_merged_with_env(vexe, ['-check', ...shadow_host_flags(), app_dir], '', {
+	source := '@[has_globals]\nmodule main\n\n__global (\n\tcounter int\n)\n\nfn get[T](x T) T {\n\t\$if T is int {\n\t\tcounter := 1\n\t\t_ = counter\n\t}\n\treturn x\n}\n\nfn main() {\n\t_ = get[int](1)\n}\n'
+	write_file(os.join_path(app_dir, 'main.v'), source)
+	res := cmdexec.run_in_merged_with_env(vexe, ['-no-builtin', '-check', ...shadow_host_flags(),
+		app_dir], '', {
 		'VCOLORS': 'never'
 	})
-	assert res.exit_code != 0, res.output
-	assert res.output.contains('variable `counter` shadows a global variable'), res.output
+	assert_generic_shadow_diagnostics(source, res, 1)
 }
 
 fn test_cross_target_mixed_conditions_respect_specializations() {
@@ -223,8 +224,8 @@ fn metadata_condition[T](x T) T {
 		}
 		source := generic_shadow_header + declarations + '\nfn main() {\n\t${calls}\n}\n'
 		write_file(os.join_path(app_dir, 'main.v'), source)
-		res := cmdexec.run_in_merged_with_env(vexe, ['-os', 'cross', '-enable-globals', '-o', out,
-			app_dir], '', {
+		res := cmdexec.run_in_merged_with_env(vexe, ['-no-builtin', '-os', 'cross', '-enable-globals',
+			'-o', out, app_dir], '', {
 			'VCOLORS': 'never'
 		})
 		if selected {
@@ -399,8 +400,8 @@ fn test_warm_owned_module_cache_reports_new_global_shadow() {
 		'VFLAGS':  ''
 		'V3CACHE': cache_dir
 	}
-	// Use the production cache path without optimizing C for this diagnostics test.
-	mut flags := ['-prod', '-no-prod-options', '-gc', 'none', ...shadow_host_flags()]
+	// Use a development build: `-prod` bypasses the V module-object cache.
+	mut flags := ['-gc', 'none', ...shadow_host_flags()]
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			flags << ['-d', 'no_segfault_handler']

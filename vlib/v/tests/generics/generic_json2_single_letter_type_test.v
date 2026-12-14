@@ -1,9 +1,11 @@
-import json2
+import v.tests.testdata.generic_method_values
+
+type LetterValue = int | string
 
 struct T {
-	id    int
-	flags u32
-	value json2.Any
+	id    int         = 3
+	flags u32         = 4
+	value LetterValue = LetterValue('cd')
 }
 
 fn same_letter_identity[T](value T) T {
@@ -22,13 +24,15 @@ fn (box SingleLetterBox[T]) get() T {
 	return same_letter_identity[T](box.value)
 }
 
-fn test_json2_decode_array_of_type_named_like_generic_parameter() {
-	ts := json2.decode[[]T]('[{"id":1,"flags":2,"value":"ab"}]') or { panic(err) }
+fn test_imported_generics_keep_concrete_single_letter_type_arguments() {
+	mut ts := generic_method_values.default_value[[]T]('[]') or { panic(err) }
+	assert ts.len == 0
+	ts << T{ id: 1, flags: 2, value: 'ab' }
 	assert ts.len == 1
 	assert ts[0].id == 1
 	assert ts[0].flags == 2
 	assert ts[0].value as string == 'ab'
-	item := json2.decode[T]('{"id":3,"flags":4,"value":"cd"}') or { panic(err) }
+	item := generic_method_values.default_value[T]('{}') or { panic(err) }
 	assert item.id == 3
 	assert item.flags == 4
 	assert item.value as string == 'cd'

@@ -62,18 +62,13 @@ pub fn setenv(name string, value string, overwrite bool) int {
 			defer {
 				unsafe { free(voidptr(format)) }
 			}
-			if overwrite {
+			if overwrite || getenv_opt(name) == none {
 				unsafe {
 					return C._wputenv(format)
 				}
-			} else {
-				if getenv(name).len == 0 {
-					unsafe {
-						return C._wputenv(format)
-					}
-				}
 			}
-			return -1
+			// Like POSIX setenv, keeping an existing variable (even an empty one) succeeds.
+			return 0
 		} $else {
 			unsafe {
 				return C.setenv(&char(name.str), &char(value.str), overwrite)

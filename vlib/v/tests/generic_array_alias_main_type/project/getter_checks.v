@@ -34,5 +34,7 @@ fn check_generic_interface_dispatch() {
 		]
 	})
 	assert values[0].id == 7 && values[1].id == 9
+	// A copy into the module's homonym would keep the values readable but not their storage.
+	assert values.element_size == int(sizeof(DispatchItem))
 	assert getters.read_scalar[int](IntGetter{ value: 17 }) == 17
 }

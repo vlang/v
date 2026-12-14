@@ -1,0 +1,66 @@
+struct Point {
+	x int
+}
+
+type Value = int | string
+
+fn type_as_value[T](t T) string {
+	p := Point
+	return '${p}'
+}
+
+fn match_return[T](x T) string {
+	return match true {
+		true { x }
+		else { '' }
+	}
+}
+
+fn assign[T](x T) string {
+	mut s := ''
+	s = x
+	return s
+}
+
+fn plus_assign[T](x T) string {
+	mut s := 'a'
+	s += x
+	return s
+}
+
+fn index_plus[T](x T) string {
+	return [x][0] + 'a'
+}
+
+fn mixed_literal[T](x T) {
+	y := [0, x]
+	println(y)
+}
+
+fn untyped_empty[T](mut c []T) []T {
+	mut start, mut end := [], []
+	return start + c + end
+}
+
+fn none_local[T](x T) int {
+	y := none
+	return y
+}
+
+fn main() {
+	println(type_as_value(1))
+	println(match_return(5))
+	println(assign(5))
+	println(plus_assign(5))
+	println(index_plus(5))
+	mixed_literal(Value(5))
+	mut a := [1, 2]
+	println(untyped_empty(mut a))
+	println(none_local(5))
+	println(builtin_type_as_value(1))
+}
+
+fn builtin_type_as_value[T](t T) string {
+	p := string
+	return '${p}'
+}

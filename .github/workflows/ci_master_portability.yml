@@ -10,7 +10,7 @@ jobs:
     concurrency:
       group: ci-master-portability
       cancel-in-progress: false
-      queue: max
+      queue: single
     with:
       portability: true
     permissions:
@@ -24,7 +24,7 @@ jobs:
     concurrency:
       group: ci-master-memory-sanitizer
       cancel-in-progress: false
-      queue: max
+      queue: single
     with:
       platform: linux
       suite: msan-compiler

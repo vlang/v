@@ -2,6 +2,14 @@ import os
 
 fn test_linux_vlibc_threads_atomics_and_futex_with_optional_libc() ! {
 	$if linux && (amd64 || arm64) {
+		mut compiler_flags := []string{}
+		$if arm64 {
+			// TinyCC does not assemble the acquire/release instructions this test exercises.
+			cc := os.find_abs_path_of_executable('clang') or {
+				os.find_abs_path_of_executable('gcc') or { return }
+			}
+			compiler_flags << ['-cc', cc]
+		}
 		work := os.join_path(os.vtmp_dir(), 'hosted_vlibc_threads_${os.getpid()}')
 		os.mkdir_all(work)!
 		defer { os.rmdir_all(work) or {} }
@@ -31,6 +39,7 @@ fn main() {
 			['-syscalls', '-d', 'vlibc', '-no-system-libc']] {
 			program := os.join_path(work, 'threads_${index}')
 			mut command := [@VEXE, '-no-retry-compilation', '-gc', 'none']
+			command << compiler_flags
 			command << flags
 			command << ['-o', program, source]
 			compiled := os.exec(command)

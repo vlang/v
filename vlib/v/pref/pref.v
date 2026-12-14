@@ -43,10 +43,25 @@ pub mut:
 	compile_values map[string]string
 	backend        string = 'c'
 	// fastc_native_bridge selects separate native ownership for executable output.
-	fastc_native_bridge   bool
-	ccompiler             string = 'gcc'
+	fastc_native_bridge bool
+	ccompiler           string = 'gcc'
+	// c_std is the selected ISO or GNU C standard, e.g. "c11" or "gnu11".
+	// Empty keeps the historical gnu11 default.
+	c_std string
+	// c_extensions overrides the extension mode of c_std: "iso" or "gnu".
+	// Empty means the extension mode is taken from c_std itself.
+	c_extensions string
+	// cxx_std is the C++ standard used for C++ helper objects, e.g. "gnu++17".
+	// Empty keeps the historical gnu++17 default.
+	cxx_std string
+	// error_c_std_downgrade promotes per-compiler standard downgrades to errors.
+	error_c_std_downgrade bool
+	// no_std suppresses V's language-standard switch for C and C++ units.
+	no_std bool
+	// c99 is a deprecated compatibility mirror; c_std and c_extensions own selection.
 	c99                   bool
 	force_bounds_checking bool
+	check_overflow        bool // require panic-on-overflow semantics for integer arithmetic
 	enable_globals        bool
 	vroot                 string = detect_vroot()
 	vexe                  string = detect_vexe()
@@ -59,6 +74,7 @@ pub mut:
 	is_debug              bool
 	is_test               bool // at least one compatible user test file is being compiled
 	is_fmt                bool // preserve source-only syntax needed by the V formatter
+	meta_limit            u64 = 1_000_000 // maximum interpreter steps per compile-time expression
 	migrate_json2         bool // rewrite supported legacy json calls while formatting
 	is_livemain           bool
 	is_liveshared         bool
@@ -83,6 +99,9 @@ pub mut:
 	// explicit capability so guarded stdlib assembly selects its software path.
 	supports_inline_asm            bool
 	preserve_comptime_conditionals bool
+	// preserve_fn_contracts retains source clauses for verification tools. Normal
+	// compilation lowers them to assertions after validating their restricted scope.
+	preserve_fn_contracts bool
 	// exclude holds the `-exclude` glob patterns, already expanded for `@vroot`,
 	// `@vlib` and `@vmodules`. A source file whose path matches one of them is
 	// dropped from every directory listing, e.g. `-exclude @vlib/math/*.c.v`
@@ -275,6 +294,87 @@ pub fn new_preferences() &Preferences {
 	}
 }
 
+// c_standard_values is the complete set of accepted -std values. ISO spellings
+// select strict C; GNU spellings select the same standard with GNU extensions.
+pub fn c_standard_values() []string {
+	return ['c89', 'c90', 'c99', 'c11', 'c17', 'c23', 'gnu89', 'gnu90', 'gnu99', 'gnu11', 'gnu17',
+		'gnu23']
+}
+
+// cxx_standard_values is the complete set of accepted -cxx-std values.
+pub fn cxx_standard_values() []string {
+	return ['c++11', 'c++14', 'c++17', 'c++20', 'c++23', 'gnu++11', 'gnu++14', 'gnu++17', 'gnu++20',
+		'gnu++23']
+}
+
+// cxx_std_is_valid reports whether a -cxx-std value is accepted.
+pub fn cxx_std_is_valid(cxx_std string) bool {
+	return cxx_std.to_lower() in cxx_standard_values()
+}
+
+// c_extension_values is the complete set of accepted -c-extensions values.
+pub fn c_extension_values() []string {
+	return ['iso', 'gnu']
+}
+
+// c_std_is_valid reports whether a -std value is accepted.
+pub fn c_std_is_valid(c_std string) bool {
+	return c_std.to_lower() in c_standard_values()
+}
+
+// c_extensions_is_valid reports whether a -c-extensions value is accepted.
+pub fn c_extensions_is_valid(c_extensions string) bool {
+	return c_extensions.to_lower() in c_extension_values()
+}
+
+// c_std_is_strict reports whether extensions are disabled for the selection.
+// An empty selection keeps the historical gnu11 default.
+pub fn c_std_is_strict(c_std string, c_extensions string) bool {
+	if c_extensions == 'iso' {
+		return true
+	}
+	if c_extensions == 'gnu' {
+		return false
+	}
+	return c_std != '' && !c_std.to_lower().starts_with('gnu')
+}
+
+// c_std_version returns the numeric year of a C standard. Both "c89" and
+// "gnu89" report 89. An empty or unknown selection reports 0.
+pub fn c_std_version(c_std string) int {
+	mut text := c_std.trim_space().to_lower()
+	if text !in c_standard_values() {
+		return 0
+	}
+	if text.starts_with('gnu') {
+		text = text[3..]
+	} else if text.starts_with('c') {
+		text = text[1..]
+	}
+	return if text.is_int() { text.int() } else { 0 }
+}
+
+// c_effective_standard combines the selected standard and extension mode into
+// the spelling passed to the C compiler. An empty selection keeps gnu11.
+pub fn c_effective_standard(c_std string, c_extensions string) string {
+	selected := if c_std.trim_space() == '' { 'gnu11' } else { c_std.trim_space().to_lower() }
+	version := c_std_version(selected)
+	mut gnu := selected.starts_with('gnu')
+	if c_extensions == 'gnu' {
+		gnu = true
+	} else if c_extensions == 'iso' {
+		gnu = false
+	}
+	prefix := if gnu { 'gnu' } else { 'c' }
+	return '${prefix}${version}'
+}
+
+// c_runtime_standard returns the same effective dialect for every C translation unit.
+// Native helpers must never silently use a newer language standard than the program.
+pub fn c_runtime_standard(c_std string, c_extensions string) string {
+	return c_effective_standard(c_std, c_extensions)
+}
+
 // option_may_consume_value reports whether an option can consume the following argument.
 pub fn option_may_consume_value(option string) bool {
 	return option in ['-wasm-stack-top', '-arch', '-assert', '-e', '-subsystem', '-icon', '--icon',
@@ -282,10 +382,11 @@ pub fn option_may_consume_value(option string) bool {
 		'-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
 		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
-		'-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++',
-		'-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend', '-compile-backend',
-		'--compile-backend', '-path', '-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix',
-		'-cmain', '-line-info', '-memory-limit', '--memory-limit']
+		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
+		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
+		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
+		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
+		'--memory-limit']
 }
 
 fn two_digits(value int) string {
@@ -356,8 +457,16 @@ fn target_build_time() time.Time {
 	return time.unix_nanosecond(source_date_epoch.i64(), 0)
 }
 
-// detect_vroot prefers the installed checkout and keeps the baked root for standalone compilers.
+// detect_vroot uses the build checkout for cached tools and the installed checkout for compilers.
 fn detect_vroot() string {
+	baked_root := @VMODROOT
+	$if v_cached_tool ? {
+		// A cache may be inside an unrelated checkout. Its ancestors are not
+		// the source tree that supplied this tool's compiler and standard library.
+		if baked_root.len > 0 {
+			return baked_root
+		}
+	}
 	executable := os.executable()
 	if executable.len > 0 {
 		vroot := detect_vroot_from(os.real_path(executable))
@@ -365,7 +474,6 @@ fn detect_vroot() string {
 			return vroot
 		}
 	}
-	baked_root := @VMODROOT
 	if baked_root.len > 0 {
 		return baked_root
 	}
