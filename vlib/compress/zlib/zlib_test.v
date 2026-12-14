@@ -153,17 +153,18 @@ fn test_zlib_invalid_inserted_bytes_before_adler() {
 }
 
 fn test_zlib_wrong_adler32_alone_is_an_adler32_mismatch() {
+	mut streams := [][]u8{cap: 7}
 	plain := repeated_bytes('abacabad', 16)
 	for btype, payload in block_type_payloads(plain) {
 		assert (payload[0] >> 1) & 3 == btype
 		stream := zlib_stream(payload, plain)
 		decoded := decompress(stream)!
 		assert decoded == plain
-		assert_adler32_bit_flips(stream)
-		// This case owns the wrapped stream, its payload, and the decoded output.
+		assert callback_error(stream) == ''
+		streams << stream
+		// The wrapped stream owns a copy of the payload.
 		unsafe {
 			decoded.free()
-			stream.free()
 			payload.free()
 		}
 	}
@@ -172,12 +173,16 @@ fn test_zlib_wrong_adler32_alone_is_an_adler32_mismatch() {
 	for size in [0, 1, 12, 40_000] {
 		stream := compress(data[..size])!
 		assert decompress_error(stream) == ''
-		assert_adler32_bit_flips(stream)
-		// This case owns the compressed stream.
+		assert callback_error(stream) == ''
+		streams << stream
+	}
+	assert_adler32_bit_flips(streams)
+	// All workers have finished borrowing the test inputs.
+	for stream in streams {
 		unsafe { stream.free() }
 	}
-	// Both uncompressed fixtures are owned by this test.
 	unsafe {
+		streams.free()
 		data.free()
 		plain.free()
 	}
@@ -188,34 +193,38 @@ struct AdlerErrors {
 	callback string
 }
 
-fn check_adler_bits(input []u8, i int, start int) []AdlerErrors {
-	mut stream := input.clone()
-	defer {
+// Each worker flips the same four bits in every stream's Adler-32 field.
+fn check_adler_bits(streams [][]u8, byte int, start int) []AdlerErrors {
+	mut errors := []AdlerErrors{cap: streams.len * 4}
+	for input in streams {
+		mut stream := input.clone()
+		i := input.len - 4 + byte
+		for bit in start .. start + 4 {
+			stream[i] = input[i] ^ (u8(1) << bit)
+			errors << AdlerErrors{decompress_error(stream), callback_error(stream)}
+		}
 		// Each worker owns its mutated copy.
 		unsafe { stream.free() }
-	}
-	mut errors := []AdlerErrors{len: 4}
-	for bit in start .. start + 4 {
-		stream[i] = input[i] ^ (u8(1) << bit)
-		errors[bit - start] = AdlerErrors{decompress_error(stream), callback_error(stream)}
 	}
 	return errors
 }
 
-// Check four bits per worker, then assert in byte and bit order.
-fn assert_adler32_bit_flips(stream []u8) {
-	assert callback_error(stream) == ''
+fn assert_adler32_bit_flips(streams [][]u8) {
 	mut jobs := []thread []AdlerErrors{cap: 8}
-	for i in stream.len - 4 .. stream.len {
-		jobs << spawn check_adler_bits(stream, i, 0)
-		jobs << spawn check_adler_bits(stream, i, 4)
+	for byte in 0 .. 4 {
+		jobs << spawn check_adler_bits(streams, byte, 0)
+		jobs << spawn check_adler_bits(streams, byte, 4)
 	}
-	for group, results in jobs.wait() {
-		byte := group / 2
-		for offset, result in results {
-			bit := (group % 2) * 4 + offset
-			assert result.decoded == 'invalid zlib stream: adler32 mismatch', 'byte ${byte}, bit ${bit}'
-			assert result.callback == 'invalid zlib stream: adler32 mismatch', 'byte ${byte}, bit ${bit}'
+	results := jobs.wait()
+	for i in 0 .. streams.len {
+		for group, errors in results {
+			byte := group / 2
+			for offset in 0 .. 4 {
+				bit := (group % 2) * 4 + offset
+				result := errors[i * 4 + offset]
+				assert result.decoded == 'invalid zlib stream: adler32 mismatch', 'stream ${i}, byte ${byte}, bit ${bit}'
+				assert result.callback == 'invalid zlib stream: adler32 mismatch', 'stream ${i}, byte ${byte}, bit ${bit}'
+			}
 		}
 	}
 }
@@ -238,11 +247,8 @@ fn test_zlib_damaged_payload_is_reported_as_such_whatever_the_adler32() {
 }
 
 fn test_zlib_decompress_callback() {
-	uncompressed := repeated_bytes('321323', 10_000)
-	input_len := uncompressed.len
-	gz := compress(uncompressed)!
-	// Only the compressed buffer is needed during callback decoding.
-	unsafe { uncompressed.free() }
+	// Generated with compress('321323'.repeat(10_000).bytes()).
+	gz := must_decode_hex('789cedc4310100000c02a04cd3fedd56c3030e9a6b6adbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb6bdf303965e1793')
 	mut size := 0
 	mut ref := &size
 	decoded := decompress_with_callback(gz, fn (chunk []u8, ref &int) int {
@@ -252,7 +258,7 @@ fn test_zlib_decompress_callback() {
 		return chunk.len
 	}, ref)!
 	assert decoded == size
-	assert decoded == input_len
+	assert decoded == 60_000
 	// The callback has finished reading this test's compressed input.
 	unsafe { gz.free() }
 }
