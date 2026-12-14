@@ -247,6 +247,13 @@ Passing a fixed-array value to an `&[]T` parameter creates a separate dynamic ar
 durable element ownership. The original fixed-array storage does not escape. References
 inside the copied elements still borrow their original owners and cannot outlive them.
 
+An immutable receiver can return a value from an optional interface field with
+`return ctx.signer or { error('missing signer') }`. On success the accessor copies the
+concrete value into a new interface box. The original field stays present. The interface
+does not need a `clone()` method, but each possible implementation must support an
+independent copy. For example, a custom resource with an explicit `drop()` method
+needs a compatible clone.
+
 Mutable receiver methods can return a reference to their receiver in ownership mode.
 The returned reference borrows the caller's value; the value must remain alive while it is used.
 

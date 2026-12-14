@@ -1697,7 +1697,13 @@ fn (mut t Transformer) lower_or_expr_to_temp(id flat.NodeId, node flat.Node) fla
 	opt_ident := t.make_ident(opt_tmp)
 	ok_cond := t.make_selector(opt_ident, 'ok', flat.source_type_bool)
 	value_expr := t.make_selector(t.make_ident(opt_tmp), 'value', storage_value_type)
-	payload := t.clone_borrowed_storage_projection(expr_id, value_expr, storage_value_type)
+	payload := if t.borrowed_projection_clone_required(expr_id, storage_value_type)
+		&& !t.is_builtin_ierror_interface_name(storage_value_type)
+		&& types.unalias_type(t.tc.parse_type(storage_value_type)) is types.Interface {
+		t.clone_unwrapped_interface(value_expr, t.resolve_interface_type_name(storage_value_type))
+	} else {
+		t.clone_borrowed_storage_projection(expr_id, value_expr, storage_value_type)
+	}
 	then_value := if result_type != storage_value_type {
 		t.make_optional_some(payload, result_type)
 	} else {
@@ -2647,4 +2653,48 @@ fn noreturn_candidate_matches(candidate string, resolved string, short_name stri
 @[inline]
 fn (value &EnumFromInfo) enum_type_text() string {
 	return flat.source_type_name(value.enum_type)
+}
+
+// Rebox the cloned concrete value so both method dispatch and cached interface
+// fields refer to independent storage. The caller already tested the option.
+fn (mut t Transformer) clone_unwrapped_interface(value flat.NodeId, iface u32) flat.NodeId {
+	result := t.new_temp('cloned_iface')
+	// A typed nil has no object to clone, but keeps its dispatch tag.
+	t.pending_stmts << t.make_stack_value_decl_assign_typed(result, value, iface)
+	tag := t.make_selector(value, '_typ', flat.source_type_int)
+	object := t.make_selector(value, '_object', flat.source_type_voidptr)
+	index := t.interface_impl_index_for_transform(iface)
+	for impl in index.names.ids {
+		type_id := index.ids[impl]
+		ptr := flat.source_type_composition_one(.pointer, impl)
+		payload := t.make_prefix(.mul, t.make_cast(ptr, object, ptr))
+		t.set_node_typ(int(payload), impl)
+		start := t.pending_stmts.len
+		cloned := t.make_compiler_default_borrowed_clone_value(payload, impl, true)
+		tmp := t.new_temp('cloned_impl')
+		t.pending_stmts << t.make_stack_value_decl_assign_typed(tmp, cloned, impl)
+		dup := t.make_memdup_call_for_type(t.make_prefix(.amp, t.make_ident(tmp)), impl)
+		mut fields := [
+			t.make_sum_literal_field('_typ', tag, flat.source_type_int),
+			t.make_sum_literal_field('_object', dup, flat.source_type_voidptr),
+			t.make_sum_literal_field('_object_is_boxed', t.make_bool_literal(true), flat.source_type_bool),
+		]
+		for field in t.interface_runtime_field_list(iface) {
+			field_type := t.normalize_type_alias(field.typ.source_type_id())
+			fields << t.make_sum_literal_field(field.name, t.make_selector(t.make_ident(tmp), field.name, field_type), field_type)
+		}
+		box := t.make_interface_conversion_init(iface, fields)
+		mut body := t.take_pending_since(start)
+		body << t.make_assign_without_ownership_drop(t.make_ident(result), box)
+		cond := t.make_infix(.logical_and, t.make_infix(.eq, tag, t.make_int_literal(type_id)),
+			t.make_infix(.ne, object, t.make_int_literal(0)))
+		t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block_skip_scope_drops(body), t.make_empty())
+	}
+	// Never transfer a borrowed box if a late specialization added an unknown tag.
+	cloned_object := t.make_selector(t.make_ident(result), '_object', flat.source_type_voidptr)
+	unmatched := t.make_infix(.logical_and, t.make_infix(.ne, object, t.make_int_literal(0)),
+		t.make_infix(.eq, cloned_object, object))
+	fail := t.make_expr_stmt(t.make_call('panic', [t.make_string_literal('unknown borrowed interface implementation')]))
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(unmatched, t.make_block_skip_scope_drops([fail]), t.make_empty())
+	return t.make_ident(result)
 }

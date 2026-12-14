@@ -12090,7 +12090,9 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 				&& !tc.sum_escape_has_pointer_variant(lhs_type) {
 				return false
 			}
-			mut marked := tc.ownership_collect_expr_result(lhs_name, tc.a.child(&node, 0), lhs_type, pos, mut moved_sources)
+			source := tc.a.child(&node, 0)
+			tc.ownership_note_borrowed_interface_unwrap(source)
+			mut marked := tc.ownership_collect_expr_result(lhs_name, source, lhs_type, pos, mut moved_sources)
 			if node.children_count < 2 || node.value in ['!', '?'] { return marked }
 			tail := tc.branch_tail_expr_id(tc.a.child(&node, 1))
 			if tc.ownership_collect_expr_result(lhs_name, tail, lhs_type, pos, mut moved_sources) {
@@ -12102,6 +12104,28 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 	}
 
 	return tc.ownership_collect_expr_result(lhs_name, if_id, lhs_type, pos, mut moved_sources)
+}
+
+// An or expression copies only the successful interface payload. Its concrete
+// implementation must be safe to clone even when the source remains live.
+fn (mut tc TypeChecker) ownership_note_borrowed_interface_unwrap(source flat.NodeId) {
+	id := tc.ownership_unwrap_expr(source)
+	if !tc.valid_node_id(id) || tc.a.nodes[int(id)].kind != .selector { return }
+	opt := unalias_type(tc.resolve_type(id))
+	if opt !is OptionType { return }
+	iface := unalias_type(opt.base_type)
+	if iface !is Interface || !tc.ownership_expr_borrows_storage(id) { return }
+	iface_id := iface.source_type_id()
+	if iface_id in [ownership_source_ierror, ownership_source_builtin_ierror] { return }
+	impls := tc.interface_impl_names(iface_id)
+	if impls.len == 0 { return }
+	mut seen := map[u64]bool{}
+	for impl in impls {
+		if _ := tc.ownership_default_clone_missing_method_inner(tc.parse_type(impl), true, mut seen) {
+			return
+		}
+	}
+	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
 }
 
 fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id flat.NodeId, lhs_type Type, pos flat.NodeId, mut moved_sources []OwnershipConditionalMoveSource) bool {
