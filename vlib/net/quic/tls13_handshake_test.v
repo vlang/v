@@ -549,6 +549,12 @@ fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	server_secrets := server.derive_secrets()!
 	cv_transcript_hash := h.transcript_hash()
 	server_verify_data := compute_finished_verify_data(server_secrets.server_secret, cv_transcript_hash)!
+	// Exercise rejection at the actual CertificateVerify checkpoint before
+	// checking the valid Finished against the same, unchanged transcript.
+	mut corrupted := server_verify_data.clone()
+	corrupted[corrupted.len - 1] ^= 1
+	check_bad_finished(mut h, corrupted)!
+
 	server_finished_framed := encode_handshake_message(.finished, server_verify_data)!
 	finished_msg, _ := parse_handshake_message(server_finished_framed)!
 	client_finished_framed, app_secrets := h.process_finished(finished_msg, server_finished_framed)!
@@ -762,32 +768,27 @@ fn test_process_server_hello_rejects_unoffered_cipher_suite() {
 fn test_process_finished_rejects_bad_verify_data() {
 	client_random := []u8{len: 32, init: 0x77}
 	server_initial_scid := [u8(9), 8, 7, 6]
-	mut h, server, cert_err_msg := drive_to_certificate(client_random, server_initial_scid)!
+	mut h, server := drive_to_wait_certificate(client_random, server_initial_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	_ = cert_err_msg
-	real_chain := mbedtls.build_certificate_chain([handshake_test_cert_der])!
-	unsafe {
-		h.verified_chain = &VerifiedCertificateChain{
-			chain: real_chain
-		}
-	}
-	h.certificate_transcript_hash = h.transcript_hash()
-	h.state = .wait_certificate_verify
+	// The full handshake test covers the transition through CertificateVerify.
+	// Here only the negotiated handshake secrets and transcript are needed.
+	h.state = .wait_finished
+	check_bad_finished(mut h, []u8{len: 32, init: 0xff})!
+}
 
-	signed_content := certificate_verify_signed_content(.server, h.certificate_transcript_hash)
-	sig := fake_server_sign_certificate_verify(signed_content)!
-	cv_framed := build_fake_certificate_verify(sig_scheme_rsa_pss_rsae_sha256, sig)!
-	cv_msg, _ := parse_handshake_message(cv_framed)!
-	h.process_certificate_verify(cv_msg, cv_framed)!
-
-	bad_verify_data := []u8{len: 32, init: 0xff}
+fn check_bad_finished(mut h Tls13ClientHandshake, bad_verify_data []u8) ! {
+	before := h.transcript_hash()
 	bad_finished_framed := encode_handshake_message(.finished, bad_verify_data)!
 	finished_msg, _ := parse_handshake_message(bad_finished_framed)!
 	h.process_finished(finished_msg, bad_finished_framed) or {
 		assert err.msg().contains('verify_data')
+		assert err.code() == int(tls_alert_to_quic_error(.decrypt_error))
+		assert h.state() == .wait_finished
+		assert h.transcript_hash() == before
+		assert h.application_secrets == ApplicationSecrets{}
 		return
 	}
 	assert false, 'expected a bad Finished verify_data to be rejected'
