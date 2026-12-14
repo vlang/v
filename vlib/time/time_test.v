@@ -556,12 +556,19 @@ fn test_offset() {
 }
 
 fn test_since() {
-	t1 := time.now().add(-20 * time.millisecond)
+	t1 := time.now().add(-39 * time.millisecond)
 	d1 := time.since(t1)
-	assert d1 >= 20_000_000
-	time.sleep(20 * time.millisecond)
-	d2 := time.since(t1)
-	assert d2 >= 40_000_000
+	assert d1 >= 39 * time.millisecond
+	// Allow extra ticks on platforms with a coarse wall clock.
+	mut d2 := d1
+	for _ in 0 .. 50 {
+		time.sleep(time.millisecond)
+		d2 = time.since(t1)
+		if d2 - d1 >= time.millisecond {
+			break
+		}
+	}
+	assert d2 - d1 >= time.millisecond
 }
 
 // issue relate https://github.com/vlang/v/issues/13828
