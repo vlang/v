@@ -1,0 +1,48 @@
+vlib/v/checker/tests/chan_try_pop_pointer_storage_err.vv:20:2: error: channel try_pop destination must be a mutable lvalue or pointer
+   18 | fn main() {
+   19 |     ch := chan &PointerItem{cap: 1}
+   20 |     ch.try_pop(mut pointer_value())
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   21 |     holder := PointerHolder{value: pointer_value()}
+   22 |     ch.try_pop(mut holder.value)
+vlib/v/checker/tests/chan_try_pop_pointer_storage_err.vv:22:2: error: channel try_pop destination must be a mutable lvalue or pointer
+   20 |     ch.try_pop(mut pointer_value())
+   21 |     holder := PointerHolder{value: pointer_value()}
+   22 |     ch.try_pop(mut holder.value)
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   23 |     values := [pointer_value()]
+   24 |     ch.try_pop(mut values[0])
+vlib/v/checker/tests/chan_try_pop_pointer_storage_err.vv:24:2: error: channel try_pop destination must be a mutable lvalue or pointer
+   22 |     ch.try_pop(mut holder.value)
+   23 |     values := [pointer_value()]
+   24 |     ch.try_pop(mut values[0])
+      |     ~~~~~~~~~~~~~~~~~~~~~~~~~
+   25 |     mut wrong := &int(unsafe { nil })
+   26 |     ch.try_pop(mut wrong)
+vlib/v/checker/tests/chan_try_pop_pointer_storage_err.vv:26:17: error: cannot use `int` as argument for `try_pop` (`&PointerItem` expected)
+   24 |     ch.try_pop(mut values[0])
+   25 |     mut wrong := &int(unsafe { nil })
+   26 |     ch.try_pop(mut wrong)
+      |                    ~~~~~
+   27 |     pointers := chan &int{cap: 1}
+   28 |     mut value := 0
+vlib/v/checker/tests/chan_try_pop_pointer_storage_err.vv:29:23: error: cannot use `int` as argument for `try_pop` (`&int` expected)
+   27 |     pointers := chan &int{cap: 1}
+   28 |     mut value := 0
+   29 |     pointers.try_pop(mut &value)
+      |                          ~~~~~~
+   30 |     pointers.try_pop(mut (&value))
+   31 |     interfaces := chan &PointerValue{cap: 1}
+vlib/v/checker/tests/chan_try_pop_pointer_storage_err.vv:30:23: error: cannot use `int` as argument for `try_pop` (`&int` expected)
+   28 |     mut value := 0
+   29 |     pointers.try_pop(mut &value)
+   30 |     pointers.try_pop(mut (&value))
+      |                          ~~~~~~~~
+   31 |     interfaces := chan &PointerValue{cap: 1}
+   32 |     mut item := &PointerItem{7}
+vlib/v/checker/tests/chan_try_pop_pointer_storage_err.vv:33:25: error: cannot use `PointerItem` as argument for `try_pop` (`&PointerValue` expected)
+   31 |     interfaces := chan &PointerValue{cap: 1}
+   32 |     mut item := &PointerItem{7}
+   33 |     interfaces.try_pop(mut item)
+      |                            ~~~~
+   34 | }

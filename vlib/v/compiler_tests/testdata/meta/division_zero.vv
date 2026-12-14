@@ -1,0 +1,11 @@
+module main
+
+fn meta_divide(n int) int {
+	return 1 / n
+}
+
+const result = $comptime(meta_divide(0)) // meta-error
+
+fn main() {
+	println(result)
+}

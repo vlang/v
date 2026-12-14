@@ -5,7 +5,7 @@ fn test_no_ending() {
 a,b
 w'
 	mut parser := csv.new_reader(data)
-	mut arr := []string{}
+	mut arr := []string{cap: 3}
 	for {
 		items := parser.read() or { break }
 		arr << items.join('-')
@@ -22,7 +22,7 @@ a,b
 w
 '
 	mut parser := csv.new_reader(data)
-	mut arr := []string{}
+	mut arr := []string{cap: 3}
 	for {
 		items := parser.read() or { break }
 		arr << items.join('-')

@@ -9,9 +9,11 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+from threading import Lock
 import time
 
 
@@ -25,6 +27,7 @@ class FetchResult(Enum):
 
 MIRROR_HTTP_FAILURE = re.compile(r"^e: failed to fetch \S+[ \t]+(?:404|408|429|500|502|503|504)(?:[ \t]|$)", re.M)
 MIN_SLOW_SAMPLE_SECONDS = 12
+SLOW_SAMPLE_INTERVAL_SECONDS = 3
 SLOW_ARCHIVE_RATE = 128 * 1024
 MIN_SLOW_REMAINING_SECONDS = 10
 
@@ -40,6 +43,38 @@ def matches_archive(archive, checksums):
     except OSError:
         return False
     return digest.hexdigest() in checksums
+
+
+def slow_archive_rate(received, size, elapsed):
+    if 0 < received < size and elapsed >= MIN_SLOW_SAMPLE_SECONDS:
+        rate = received / elapsed
+        if rate < SLOW_ARCHIVE_RATE and (size - received) / rate > MIN_SLOW_REMAINING_SECONDS:
+            return rate
+    return None
+
+
+def downloaded_bytes(target):
+    return target.stat().st_size if not target.is_symlink() and target.is_file() else 0
+
+
+def run_archive_download(command, options, should_switch):
+    if should_switch is None:
+        return subprocess.run(command, **options)
+    with subprocess.Popen(command, **options) as process:
+        delay = MIN_SLOW_SAMPLE_SECONDS
+        while True:
+            try:
+                _, stderr = process.communicate(timeout=delay)
+                break
+            except subprocess.TimeoutExpired:
+                if should_switch():
+                    # Ask GNU timeout to expire now, using its normal process-group cleanup.
+                    process.send_signal(signal.SIGALRM)
+                    _, stderr = process.communicate()
+                    break
+                # Another archive may finish after the first check.
+                delay = SLOW_SAMPLE_INTERVAL_SECONDS
+    return subprocess.CompletedProcess(command, process.returncode, stderr=stderr)
 
 
 def prefetch_missing(cache, expected, missing):
@@ -63,7 +98,9 @@ def prefetch_missing(cache, expected, missing):
     archives = cache / "archives"
     partial = archives / "partial"
     workers = min(3, len(downloads))
-    helper_env = dict(os.environ, LC_ALL="C")
+    missing_lock = Lock()
+    options = dict(stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace",
+                   env=dict(os.environ, LC_ALL="C"))
     with tempfile.TemporaryDirectory(dir=cache) as temporary, ThreadPoolExecutor(max_workers=workers) as pool:
         def fetch(name):
             started = time.monotonic()
@@ -72,22 +109,29 @@ def prefetch_missing(cache, expected, missing):
                 return FetchResult.FAILED
             size, uri, checksum = downloads[name]
             target = Path(temporary) / name
+
+            def should_switch_mirror():
+                with missing_lock:
+                    if missing != {name}:
+                        return False
+                rate = slow_archive_rate(downloaded_bytes(target), size, time.monotonic() - started)
+                if rate is None:
+                    return False
+                mirrors = Path(__file__).resolve().parents[2] / "workflows" / "disable_azure_mirror.sh"
+                return subprocess.run(["bash", str(mirrors), "--can-defer-regional"]).returncode == 0
+
             try:
-                result = subprocess.run(
-                    ["timeout", "--kill-after=1s", f"{seconds:.3f}s", helper,
-                     "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=12",
-                     "-o", "Acquire::https::Timeout=12", "download-file", uri, str(target), checksum],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    errors="replace",
-                    env=helper_env,
-                )
+                command = ["timeout", "--kill-after=1s", f"{seconds:.3f}s", helper,
+                           "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=12",
+                           "-o", "Acquire::https::Timeout=12", "download-file", uri, str(target), checksum]
+                # A concurrently fetched package can become the last one still missing.
+                check = should_switch_mirror if uri.startswith("mirror+file:/etc/apt/apt-mirrors.txt/") else None
+                result = run_archive_download(command, options, check)
                 sys.stderr.write(result.stderr)
                 if result.returncode == 0:
                     target.replace(archives / name)
                     return FetchResult.COMPLETE
-                received = target.stat().st_size if not target.is_symlink() and target.is_file() else 0
+                received = downloaded_bytes(target)
                 if 0 < received < size and not partial.is_symlink():
                     # APT leaves resumable bytes at the target and marks rejected files separately.
                     partial.mkdir(exist_ok=True)
@@ -99,13 +143,11 @@ def prefetch_missing(cache, expected, missing):
                         or MIRROR_HTTP_FAILURE.search(error)):
                     return FetchResult.MIRROR_FAILURE
                 if result.returncode in (124, 137):
-                    elapsed = time.monotonic() - started
-                    if 0 < received < size and elapsed >= MIN_SLOW_SAMPLE_SECONDS:
-                        rate = received / elapsed
-                        if rate < SLOW_ARCHIVE_RATE and (size - received) / rate > MIN_SLOW_REMAINING_SECONDS:
-                            print(f"APT archive {name} reached the prefetch deadline at {rate / 1024:.0f} KiB/s",
-                                  file=sys.stderr)
-                            return FetchResult.SLOW_TRANSFER
+                    rate = slow_archive_rate(received, size, time.monotonic() - started)
+                    if rate is not None:
+                        print(f"APT archive {name} reached the prefetch deadline at {rate / 1024:.0f} KiB/s",
+                              file=sys.stderr)
+                        return FetchResult.SLOW_TRANSFER
                     return FetchResult.DEADLINE
             except OSError as error:
                 print(f"APT archive prefetch unavailable: {error}", file=sys.stderr)
@@ -115,25 +157,24 @@ def prefetch_missing(cache, expected, missing):
         pending = deque(sorted(downloads, key=lambda name: downloads[name][0], reverse=True))
 
         def prefetch():
-            completed = []
             while True:
                 try:
                     name = pending.popleft()
                 except IndexError:
-                    return completed, FetchResult.COMPLETE
+                    return FetchResult.COMPLETE
                 # Stop this worker on failure without interrupting the others.
                 fetched = fetch(name)
                 if fetched is not FetchResult.COMPLETE:
-                    return completed, fetched
-                completed.append(name)
+                    return fetched
+                with missing_lock:
+                    missing.remove(name)
 
         results = [pool.submit(prefetch) for _ in range(workers)]
         failed_workers = 0
         mirror_problems = (FetchResult.MIRROR_FAILURE, FetchResult.SLOW_TRANSFER)
         last_archive_should_switch = False
         for result in results:
-            completed, outcome = result.result()
-            missing.difference_update(completed)
+            outcome = result.result()
             failed_workers += int(outcome is FetchResult.DEADLINE or outcome in mirror_problems)
             last_archive_should_switch = last_archive_should_switch or outcome in mirror_problems
     if len(missing) < original_count:
