@@ -2337,8 +2337,9 @@ fn test_two_retirements_and_two_path_responses_share_one_packet() {
 // retire_test_recorded returns the sequence numbers of the
 // RETIRE_CONNECTION_ID frames recorded for 1-RTT packet `pn`.
 fn retire_test_recorded(c &QuicConn, pn u64) ![]u64 {
-	mut seqs := []u64{}
-	for sent in c.app_sent_frames.in_flight[pn] or { return seqs } {
+	frames := c.app_sent_frames.in_flight[pn] or { return []u64{} }
+	mut seqs := []u64{cap: frames.len}
+	for sent in frames {
 		for f in parse_frames(sent.bytes)! {
 			if f is RetireConnectionIdFrame {
 				seqs << f.sequence_number
@@ -2388,25 +2389,15 @@ fn test_retire_cids_split_over_packets_are_recorded_per_packet() {
 	mut result := PollResult{}
 	c.drain_pending_cid_and_path_frames(now, mut result)!
 	sent := int(c.pn_spaces.application_data.next_send_pn - before)
-	assert sent >= 2, 'the drain did not split'
+	// Each retirement has a one-byte type and a two-byte sequence number (100..699).
+	// The trailing PATH_RESPONSE fits alongside the remaining retirements.
+	fit := max_control_frame_payload / 3
+	assert sent == 2
 	assert result.outgoing.len == sent
-	mut fit := 0
-	mut size := 0
-	for seq in seqs {
-		frame := encode_retire_connection_id_frame(seq)!
-		if size > 0 && size + frame.len > max_control_frame_payload {
-			break
-		}
-		size += frame.len
-		fit++
-	}
 	first := retire_test_recorded(c, before)!
-	assert first == seqs[..fit], 'the first packet recorded other retirements than it carries'
-	mut all := []u64{cap: seqs.len}
-	for i in 0 .. sent {
-		all << retire_test_recorded(c, before + u64(i))!
-	}
-	assert all == seqs, 'the packets together did not record each retirement once'
+	second := retire_test_recorded(c, before + 1)!
+	assert first == seqs[..fit]
+	assert second == seqs[fit..]
 }
 
 // The same retirement lost by time threshold (RFC 9002 §6.1.2): one later
