@@ -387,13 +387,25 @@ fn test_h3_conn_established_opens_own_control_and_qpack_streams() {
 	assert result.outgoing.len > 0
 }
 
+const h3_test_control_header = encode_h3_control_stream_header()!
+const h3_test_empty_settings = encode_settings_frame([]H3Setting{})!
+const h3_test_control_with_settings = conn_test_concat_bytes(h3_test_control_header, h3_test_empty_settings)
+const h3_test_data_frame = encode_data_frame([u8(1), 2, 3])!
+
+fn (mut e QpackEncoder) encode_h3_test_field(stream_id u64, name string, value string) !QpackEncodedFieldSection {
+	lines := [QpackFieldLine{
+		name:  name
+		value: value
+	}]!
+	return e.encode_field_section(stream_id, lines[..])
+}
+
 fn test_h3_conn_peer_control_stream_requires_settings_first() {
 	mut c, mut h, _, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
-	mut header := encode_h3_control_stream_header()!
-	header << encode_goaway_frame(0)!
+	header := conn_test_concat_bytes(h3_test_control_header, encode_goaway_frame(0)!)
 	frame := server_uni_stream_frame(0, header)!
 	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, read_keys(mut c), false)!
 	if _ := h.poll(datagram.bytes, now) {
@@ -406,9 +418,7 @@ fn test_h3_conn_peer_control_stream_settings_then_second_settings_rejected() {
 	defer {
 		c.handshake.free()
 	}
-	mut buf := encode_h3_control_stream_header()!
-	buf << encode_settings_frame([]H3Setting{})!
-	buf << encode_settings_frame([]H3Setting{})!
+	buf := conn_test_concat_bytes(h3_test_control_with_settings, h3_test_empty_settings)
 	frame := server_uni_stream_frame(0, buf)!
 	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, read_keys(mut c), false)!
 	if _ := h.poll(datagram.bytes, now) {
@@ -421,9 +431,7 @@ fn test_h3_conn_peer_control_stream_settings_accepted_and_settings_received_even
 	defer {
 		c.handshake.free()
 	}
-	mut buf := encode_h3_control_stream_header()!
-	buf << encode_settings_frame([]H3Setting{})!
-	frame := server_uni_stream_frame(0, buf)!
+	frame := server_uni_stream_frame(0, h3_test_control_with_settings)!
 	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, read_keys(mut c), false)!
 	result := h.poll(datagram.bytes, now)!
 	assert result.events.any(it.kind == .settings_received)
@@ -434,9 +442,7 @@ fn test_h3_conn_rejects_push_promise_on_control_stream() {
 	defer {
 		c.handshake.free()
 	}
-	mut buf := encode_h3_control_stream_header()!
-	buf << encode_settings_frame([]H3Setting{})!
-	buf << encode_cancel_push_frame(0)!
+	buf := conn_test_concat_bytes(h3_test_control_with_settings, encode_cancel_push_frame(0)!)
 	frame := server_uni_stream_frame(0, buf)!
 	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, read_keys(mut c), false)!
 	if _ := h.poll(datagram.bytes, now) {
@@ -464,12 +470,7 @@ fn test_h3_conn_qpack_glue_loop_end_to_end_with_section_ack() {
 	}
 	mut peer_encoder := new_qpack_encoder()
 	set_cap_instr := peer_encoder.set_capacity(4096, 4096)!
-	encoded := peer_encoder.encode_field_section(0, [
-		QpackFieldLine{
-			name:  'x-test'
-			value: 'hello'
-		},
-	])!
+	encoded := peer_encoder.encode_h3_test_field(0, 'x-test', 'hello')!
 
 	mut enc_stream_buf := encode_qpack_encoder_stream_header()!
 	enc_stream_buf << set_cap_instr
@@ -519,19 +520,9 @@ fn test_h3_conn_1xx_interim_response_is_discarded_not_misdelivered_as_final_or_t
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
 
-	interim := peer_encoder.encode_field_section(stream_id, [
-		QpackFieldLine{
-			name:  ':status'
-			value: '103'
-		},
-	])!
+	interim := peer_encoder.encode_h3_test_field(stream_id, ':status', '103')!
 	assert interim.encoder_instructions.len == 0, 'a static-table-only reference must not need an encoder instruction'
-	final := peer_encoder.encode_field_section(stream_id, [
-		QpackFieldLine{
-			name:  ':status'
-			value: '200'
-		},
-	])!
+	final := peer_encoder.encode_h3_test_field(stream_id, ':status', '200')!
 	assert final.encoder_instructions.len == 0
 
 	mut body := encode_headers_frame(interim.field_section)!
@@ -565,12 +556,7 @@ fn test_h3_conn_prunes_request_stream_state_once_finalized() {
 	h.poll(none, now)!
 	assert stream_id in h.request_streams
 
-	final := peer_encoder.encode_field_section(stream_id, [
-		QpackFieldLine{
-			name:  ':status'
-			value: '200'
-		},
-	])!
+	final := peer_encoder.encode_h3_test_field(stream_id, ':status', '200')!
 	headers_frame := encode_headers_frame(final.field_section)!
 	req_stream_frame := encode_stream_frame(stream_id, 0, headers_frame, true, true)!
 	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, read_keys(mut c), false)!
@@ -597,8 +583,7 @@ fn test_h3_conn_prunes_request_stream_state_on_failure_too() {
 	// A DATA frame first, with no HEADERS at all, is a request-stream
 	// framing error (§4.1) -- fail_request_stream must prune this stream's
 	// state even on the failure path, not just on successful completion.
-	data_frame := encode_data_frame([u8(1), 2, 3])!
-	req_stream_frame := encode_stream_frame(stream_id, 0, data_frame, false, true)!
+	req_stream_frame := encode_stream_frame(stream_id, 0, h3_test_data_frame, false, true)!
 	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, read_keys(mut c), false)!
 	result := h.poll(req_datagram.bytes, now)!
 	assert result.events.any(it.kind == .request_error)
@@ -632,8 +617,7 @@ fn test_h3_conn_prunes_dead_request_stream_once_peer_side_fully_terminal() {
 
 	// Same framing error as the sibling test above: fails the stream at the
 	// H3 layer while leaving the underlying QUIC stream open (no FIN yet).
-	data_frame := encode_data_frame([u8(1), 2, 3])!
-	req_stream_frame := encode_stream_frame(stream_id, 0, data_frame, false, true)!
+	req_stream_frame := encode_stream_frame(stream_id, 0, h3_test_data_frame, false, true)!
 	req_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), req_stream_frame, read_keys(mut c), false)!
 	fail_result := h.poll(req_datagram.bytes, now)!
 	assert fail_result.events.any(it.kind == .request_error)
@@ -642,7 +626,7 @@ fn test_h3_conn_prunes_dead_request_stream_once_peer_side_fully_terminal() {
 	// The peer now finishes sending on the same stream -- its receive side
 	// reaches a terminal QUIC-layer state, so no further frames for this ID
 	// can ever legally arrive.
-	fin_frame := encode_stream_frame(stream_id, u64(data_frame.len), []u8{}, true, true)!
+	fin_frame := encode_stream_frame(stream_id, u64(h3_test_data_frame.len), []u8{}, true, true)!
 	fin_datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), fin_frame, read_keys(mut c), false)!
 	h.poll(fin_datagram.bytes, now)!
 
@@ -665,12 +649,7 @@ fn test_h3_conn_blocked_headers_retry_after_delayed_encoder_instruction() {
 	}
 	mut peer_encoder := new_qpack_encoder()
 	set_cap_instr := peer_encoder.set_capacity(4096, 4096)!
-	encoded := peer_encoder.encode_field_section(0, [
-		QpackFieldLine{
-			name:  'x-blocked'
-			value: 'later'
-		},
-	])!
+	encoded := peer_encoder.encode_h3_test_field(0, 'x-blocked', 'later')!
 
 	// Set the capacity so the decoder is READY to accept an insert, but
 	// deliberately withhold the insert instruction itself -- a NON-FIN
