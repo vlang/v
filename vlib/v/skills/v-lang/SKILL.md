@@ -164,6 +164,43 @@ fn main() {
 }
 ```
 
+## Required fields in generic literals
+
+A generic struct literal must satisfy the required fields of the concrete struct type.
+Code that intentionally needs a default value before populating those fields can use `$zero(T)`.
+
+```v failcompile
+struct Config {
+	name string @[required]
+}
+
+fn make_default[T]() T {
+	return T{}
+}
+
+fn main() {
+	_ = make_default[Config]()
+}
+```
+
+For a struct type, `?T{}` is `none`. Return `$zero(T)` as `?T` to create a present
+option containing the default value, including declared field defaults:
+
+```v
+struct Config {
+	count int = 42
+}
+
+fn present_default[T]() ?T {
+	return $zero(T)
+}
+
+fn main() {
+	value := present_default[Config]() or { panic('missing value') }
+	assert value.count == 42
+}
+```
+
 ## Raw pointers passed to generic callbacks
 
 `array.pointers()` requires `unsafe` and returns raw pointers. A callback taking `T`
@@ -247,6 +284,10 @@ fn main() {
 
 ## Comptime is `$`, and it excludes branches
 
+A generic callback's return type can be `void`. An explicit `call[void]` creates a
+specialization, and `$if T is void` selects its branch without treating `void` as an
+unresolved type parameter. See `generic_void_callback_test.v` for an executable example.
+
 Anything starting with `$` runs while the compiler runs. The branches of an
 `$if` are **excluded entirely** on a platform that does not match, which is the
 only reason a platform-specific import inside one is safe.
@@ -265,6 +306,9 @@ other platforms, because there is no exclusion. Available in `$if`: `windows`,
 `linux`, `macos`, `js`, `freebsd`, `android`, `debug`, `prod`, and your own
 `$if custom_flag ? { ... }`, enabled with `-d custom_flag` — note the `?`: without
 it, a build that does not pass the flag fails with `undefined ident`.
+Follow the diagnostic's `-d custom_flag` or `$if custom_flag ?` suggestion. Use the optional
+form's `$else` branch for behavior enabled by default. `custom_flag_diagnostic_test.v`
+checks the diagnostic and both flag states.
 `$d('name', default)` is different: it reads the value of `-d name=value`.
 
 ## Numeric conversions

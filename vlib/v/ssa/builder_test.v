@@ -99,6 +99,60 @@ fn test_native_field_type_lookup_preserves_containers_through_pointer_receivers(
 	assert b.field_type_name(flat.source_type_id('&Checker'), 'missing') == u32(0)
 }
 
+fn test_fixed_array_tuple_fields_store_array_values() {
+	path := os.join_path(os.vtmp_dir(), 'ssa_fixed_array_tuple_${os.getpid()}.v')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, 'module main
+fn pair() ([3]u8, [3]u8) {
+	return [u8(10), 11, 12]!, [u8(20), 21, 22]!
+}
+
+fn main() {}
+')!
+	mut prefs := pref.new_preferences()
+	prefs.backend = 'arm64'
+	mut p := parser.Parser.new(prefs)
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	transform.transform(mut a, tc)
+	m := build_with_used(a, map[string]bool{}, tc)
+	f := m.funcs.filter(it.name == 'pair')[0]
+	mut array_stores := 0
+	for block in f.blocks {
+		for id in m.blocks[block].instrs {
+			instr := m.instrs[m.values[id].index]
+			if instr.op != .store {
+				continue
+			}
+			dest := m.values[instr.operands[1]]
+			if dest.kind != .instruction {
+				continue
+			}
+			field := m.instrs[dest.index]
+			if field.op != .get_element_ptr {
+				continue
+			}
+			base_type := m.type_store.types[m.values[field.operands[0]].typ]
+			if base_type.kind != .ptr_t || base_type.elem_type != f.typ {
+				continue
+			}
+			address_type := m.type_store.types[dest.typ]
+			value := m.values[instr.operands[0]]
+			actual_type := m.type_store.types[value.typ]
+			assert actual_type.kind == .array_t
+			assert value.typ == address_type.elem_type
+			array_stores++
+		}
+	}
+	assert array_stores == 2
+}
+
 // test_bench_runtime_stubs_include_macos_rss_helper validates this v3 regression case.
 fn test_bench_runtime_stubs_include_macos_rss_helper() {
 	assert 'bench.macos_rss_kb' in bench_runtime_stub_names

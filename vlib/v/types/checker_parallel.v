@@ -5356,6 +5356,8 @@ fn (mut tc TypeChecker) check_fn_receiver_and_operator_return(node flat.Node, id
 	return_type := unalias_type(parsed_return_type)
 	if return_type is OptionType || return_type is ResultType {
 		tc.record_error_at(.return_mismatch, 'return type cannot be Option or Result', id, tc.fn_return_type_diagnostic_pos(node))
+	} else if operator in ['==', '<'] && raw_return_type_id != flat.source_type_bool {
+		tc.record_error_at(.return_mismatch, 'operator `${operator}` must return `bool`', id, tc.fn_return_type_diagnostic_pos(node))
 	}
 	if node.children_count > 0 && operator in ['+', '-', '*', '/', '%', '<<', '>>', '&', '|', '^'] {
 		receiver := tc.a.child_node(&node, 0)
