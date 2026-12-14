@@ -279,12 +279,17 @@ fn conn_test_next_app_pn(c &QuicConn) u64 {
 // conn.v's outgoing path built.
 fn conn_test_decrypt_one_rtt(datagram []u8, dcid_len int, keys QuicPacketProtectionKeys) ![]QuicFrame {
 	_, offset := parse_short_header(datagram, dcid_len)!
+	return conn_test_decrypt_frames(datagram, offset, .short, keys)
+}
+
+// conn_test_decrypt_frames opens one test packet with a known key generation.
+fn conn_test_decrypt_frames(datagram []u8, offset int, form HeaderForm, keys QuicPacketProtectionKeys) ![]QuicFrame {
 	// Only the header changes. Include the sample needed to unmask it and
 	// let unprotect_header report a truncated sample.
 	sample_end := offset + pn_max_length + header_protection_sample_size
 	end := if sample_end < datagram.len { sample_end } else { datagram.len }
 	mut prefix := datagram[..end].clone()
-	pn_length := unprotect_header(mut prefix, offset, keys.hp, .short)!
+	pn_length := unprotect_header(mut prefix, offset, keys.hp, form)!
 	mut truncated := u64(0)
 	for i in 0 .. pn_length {
 		truncated = (truncated << 8) | u64(prefix[offset + i])
@@ -2437,10 +2442,8 @@ fn resend_test_crypto(datagram QuicDatagram, keys QuicPacketProtectionKeys) ![]C
 
 // resend_test_frames returns every frame of such a datagram.
 fn resend_test_frames(datagram QuicDatagram, keys QuicPacketProtectionKeys) ![]QuicFrame {
-	mut packet := datagram.bytes.clone()
 	_, offset := parse_long_header(datagram.bytes)!
-	opened := unprotect_packet(mut packet, offset, .long, keys, none)!
-	return parse_frames(opened.payload)!
+	return conn_test_decrypt_frames(datagram.bytes, offset, .long, keys)
 }
 
 fn resend_test_dial() !&QuicConn {
