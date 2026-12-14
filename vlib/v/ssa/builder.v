@@ -15763,7 +15763,8 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 				continue
 			}
 			pt := b.m.type_store.types[param_type]
-			if pt.kind == .ptr_t {
+			// isnil tests the stored pointer, including callbacks represented as integers.
+			if pt.kind == .ptr_t && resolved_name != 'isnil' {
 				arg_node := b.a.nodes[int(arg_id)]
 				if arg_node.kind == .ident {
 					if addr := b.vars.get(arg_node.value_text()) {

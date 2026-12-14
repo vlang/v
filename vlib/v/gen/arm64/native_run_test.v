@@ -355,6 +355,43 @@ fn test_result() ! { println("result passed") }
 	}
 }
 
+fn test_native_isnil_checks_callback_field_value() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_callback_field_${os.getpid()}.v')
+		defer {
+			os.rm(path) or {}
+			os.rm(path.all_before_last('.')) or {}
+		}
+		os.write_file(path, r'struct Hooks {
+mut:
+	hook fn (int) int = unsafe { nil }
+}
+
+fn double_value(n int) int {
+	return 2 * n
+}
+
+fn check(h &Hooks) int {
+	if !isnil(h.hook) {
+		return h.hook(21)
+	}
+	return -1
+}
+
+fn main() {
+	mut h := Hooks{}
+	println(check(h))
+	h.hook = double_value
+	println(check(h))
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', path])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '-1\n42', result.output
+	}
+}
+
 fn test_native_self_launcher_executes_its_helper() {
 	$if macos && arm64 {
 		result := exec_native(['env', 'VFLAGS=', 'VTOOLS_NO_CACHE=1', 'VSELF_SHOULD_FAIL=1', @VEXE,
