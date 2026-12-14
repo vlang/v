@@ -409,16 +409,6 @@ fn server_uni_stream_continuation_frame(n u64, offset u64, payload []u8) ![]u8 {
 	return encode_stream_frame(stream_id, offset, payload, false, true)
 }
 
-fn test_h3_conn_established_opens_own_control_and_qpack_streams() {
-	mut c, mut h, _, now := h3_test_conn()!
-	defer {
-		c.handshake.free()
-	}
-	assert h.established()
-	result := h.poll(none, now)!
-	assert result.outgoing.len > 0
-}
-
 const h3_test_control_header = encode_h3_control_stream_header()!
 const h3_test_empty_settings = encode_settings_frame([]H3Setting{})!
 const h3_test_control_with_settings = conn_test_concat_bytes(h3_test_control_header, h3_test_empty_settings)
@@ -458,17 +448,6 @@ fn test_h3_conn_peer_control_stream_settings_then_second_settings_rejected() {
 	}
 }
 
-fn test_h3_conn_peer_control_stream_settings_accepted_and_settings_received_event() {
-	mut c, mut h, server_keys, now := h3_test_conn()!
-	defer {
-		c.handshake.free()
-	}
-	frame := server_uni_stream_frame(0, h3_test_control_with_settings)!
-	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
-	result := h.poll(datagram.bytes, now)!
-	assert result.events.any(it.kind == .settings_received)
-}
-
 fn test_h3_conn_rejects_push_promise_on_control_stream() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
@@ -482,17 +461,32 @@ fn test_h3_conn_rejects_push_promise_on_control_stream() {
 	}
 }
 
-fn test_h3_conn_ignores_unknown_unidirectional_stream_type() {
+fn test_h3_conn_opens_own_streams_and_accepts_settings_after_unknown_stream() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
 	}
+	assert h.established()
+	opened := h.poll(none, now)!
+	assert opened.outgoing.len > 0
+	assert h.own_control_stream_id != none
+	assert h.own_qpack_encoder_stream_id != none
+	assert h.own_qpack_decoder_stream_id != none
+
+	// An unknown stream type must not claim the peer's control stream.
 	mut buf := encode_varint(u64(0x40))!
 	buf << [u8(1), 2, 3, 4]
-	frame := server_uni_stream_frame(0, buf)!
-	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
-	result := h.poll(datagram.bytes, now)!
-	assert result.events.len == 0, result.events.str()
+	unknown := server_uni_stream_frame(0, buf)!
+	first := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), unknown, server_keys, false)!
+	ignored := h.poll(first.bytes, now + 1)!
+	assert ignored.events.len == 0, ignored.events.str()
+	assert h.peer_control_stream_id == none
+
+	control := server_uni_stream_frame(1, h3_test_control_with_settings)!
+	second := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), control, server_keys, false)!
+	result := h.poll(second.bytes, now + 2)!
+	assert h.peer_control_stream_id? == 7
+	assert result.events.any(it.kind == .settings_received)
 }
 
 fn test_h3_conn_qpack_glue_loop_end_to_end_with_section_ack() {
