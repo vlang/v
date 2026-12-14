@@ -3504,6 +3504,45 @@ fn test_receive_window_raise_supersedes_queued_probe() {
 	}
 }
 
+// Reading the last bytes frees connection credit, but the peer already
+// declared the stream's final size. Only MAX_DATA should be sent and probed.
+fn test_final_size_stops_stream_credit_updates_and_probes() {
+	for reset in [false, true] {
+		mut own := generous_transport_params()
+		own.initial_max_data = 8
+		own.initial_max_stream_data_bidi_remote = 8
+		mut c, _, now := drive_to_established(own, generous_transport_params())!
+		defer {
+			c.handshake.free()
+		}
+		data := 'abcd'.bytes()
+		cid_test_send(mut c, encode_stream_frame(1, 0, data, false, true)!, now)!
+		assert c.read_stream(1)! == data
+		first := c.poll(none, now)!
+		assert event_test_frames(mut c, .application_data, first)! == ['MAX_DATA 16',
+			'MAX_STREAM_DATA 1 16']
+		original := first.next_timeout or { panic('missing receive limit PTO') }
+
+		later := now + (original - now) / 2
+		mut payload := encode_stream_frame(1, 4, data, !reset, true)!
+		if reset {
+			payload << encode_reset_stream_frame(1, 7, 8)!
+		}
+		cid_test_send(mut c, payload, later)!
+		assert c.read_stream(1)! == data
+		raised := c.poll(none, later)!
+		assert event_test_frames(mut c, .application_data, raised)! == ['MAX_DATA 24']
+		deadline := raised.next_timeout or { panic('missing connection limit PTO') }
+		assert deadline > original
+
+		stale := c.process_timeouts(original)!
+		assert stale.outgoing.len == 0
+		assert stale.next_timeout == raised.next_timeout
+		due := c.process_timeouts(deadline)!
+		assert event_test_frames(mut c, .application_data, due)! == ['MAX_DATA 24']
+	}
+}
+
 // stream_test_read makes `window` due for a raise.
 fn stream_test_read(mut window ReceiveWindow) ! {
 	window.note_received(window.advertised)!
