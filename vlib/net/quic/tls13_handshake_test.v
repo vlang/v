@@ -156,19 +156,19 @@ fn build_fake_encrypted_extensions_with_alpn(server_transport_params QuicTranspo
 	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
 
 	name_bytes := selected_alpn_protocol.bytes()
-	mut alpn_list := []u8{}
+	mut alpn_list := []u8{cap: 1 + name_bytes.len}
 	alpn_list << u8(name_bytes.len)
 	alpn_list << name_bytes
-	mut alpn_data := []u8{}
+	mut alpn_data := []u8{cap: 2 + alpn_list.len}
 	alpn_data << u8(alpn_list.len >> 8)
 	alpn_data << u8(alpn_list.len)
 	alpn_data << alpn_list
 	alpn_ext := encode_extension(ext_alpn, alpn_data)!
 
-	mut extensions := []u8{}
+	mut extensions := []u8{cap: alpn_ext.len + tp_ext.len}
 	extensions << alpn_ext
 	extensions << tp_ext
-	mut body := []u8{}
+	mut body := []u8{cap: 2 + extensions.len}
 	body << u8(extensions.len >> 8)
 	body << u8(extensions.len)
 	body << extensions
@@ -238,6 +238,9 @@ struct FakeServerHandshake {
 // that makes it easy to conflate what they each authenticate, so this one
 // gets a visibly distinct value.
 const client_original_dcid = [u8(0xde), 0xad, 0xbe, 0xef]
+const handshake_client_scid = [u8(1), 2, 3, 4]
+const handshake_server_scid = [u8(0xaa), 0xbb, 0xcc, 0xdd]
+const certificate_request_server_scid = [u8(1), 2, 3, 4]
 
 // drive_to_wait_encrypted_extensions drives a real client handshake through
 // ClientHello and ServerHello only, leaving it in state .wait_encrypted_extensions
@@ -258,7 +261,7 @@ fn drive_to_wait_encrypted_extensions(client_random []u8) !(&Tls13ClientHandshak
 		random:               client_random
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
+			initial_source_connection_id: handshake_client_scid
 		}
 		ca_bundle_pem:        handshake_test_cert_pem
 		alpn_protocols:       ['h3']
@@ -389,15 +392,15 @@ fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters()
 	}
 	server_initial_scid := [u8(3), 3, 3, 3]
 	name_bytes := 'h3'.bytes()
-	mut alpn_list := []u8{}
+	mut alpn_list := []u8{cap: 1 + name_bytes.len}
 	alpn_list << u8(name_bytes.len)
 	alpn_list << name_bytes
-	mut alpn_data := []u8{}
+	mut alpn_data := []u8{cap: 2 + alpn_list.len}
 	alpn_data << u8(alpn_list.len >> 8)
 	alpn_data << u8(alpn_list.len)
 	alpn_data << alpn_list
 	alpn_ext := encode_extension(ext_alpn, alpn_data)!
-	mut body := []u8{}
+	mut body := []u8{cap: 2 + alpn_ext.len}
 	body << u8(alpn_ext.len >> 8)
 	body << u8(alpn_ext.len)
 	body << alpn_ext
@@ -528,12 +531,7 @@ fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_
 // certificate this repo cannot actually trust.
 fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
 	client_random := [32]u8{init: 0x11}
-	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], [
-		u8(0xaa),
-		0xbb,
-		0xcc,
-		0xdd,
-	])!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], handshake_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -556,9 +554,7 @@ fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
 // actually agree, not just that the client didn't crash.
 fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
 	client_random := [32]u8{init: 0x11}
-	server_initial_scid := [u8(0xaa), 0xbb, 0xcc, 0xdd]
-
-	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], server_initial_scid)!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], handshake_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -656,7 +652,7 @@ fn test_second_hello_retry_request_rejected() {
 		random:               client_random[..]
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
+			initial_source_connection_id: handshake_client_scid
 		}
 		ca_bundle_pem:        handshake_test_cert_pem
 		alpn_protocols:       ['h3']
@@ -707,12 +703,7 @@ fn build_fake_hello_retry_request() ![]u8 {
 
 fn test_certificate_request_rejected() {
 	client_random := [32]u8{init: 0x44}
-	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], [
-		u8(1),
-		2,
-		3,
-		4,
-	])!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], certificate_request_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -738,27 +729,22 @@ fn test_certificate_request_rejected() {
 // checked before the fix.
 fn test_certificate_rejects_nonempty_request_context() {
 	client_random := [32]u8{init: 0x88}
-	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], [
-		u8(1),
-		2,
-		3,
-		4,
-	])!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], certificate_request_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
 	_ = cert_err_msg
 
-	der := handshake_test_pem_to_der(handshake_test_cert_pem)
-	mut entry := []u8{}
+	der := server.certificate_der
+	mut entry := []u8{cap: 3 + der.len + 2}
 	entry << u8(der.len >> 16)
 	entry << u8(der.len >> 8)
 	entry << u8(der.len)
 	entry << der
 	entry << u8(0)
 	entry << u8(0)
-	mut body := []u8{}
+	mut body := []u8{cap: 2 + 3 + entry.len}
 	body << u8(1) // certificate_request_context length = 1 (must be 0)
 	body << u8(0xab)
 	body << u8(entry.len >> 16)
@@ -787,27 +773,22 @@ fn test_certificate_rejects_nonempty_request_context() {
 // their own parse callees.
 fn test_process_certificate_or_request_preserves_illegal_extension_code() {
 	client_random := [32]u8{init: 0x88}
-	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], [
-		u8(1),
-		2,
-		3,
-		4,
-	])!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], certificate_request_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
 	_ = cert_err_msg
 
-	der := handshake_test_pem_to_der(handshake_test_cert_pem)
-	mut ext := []u8{}
+	der := server.certificate_der
+	mut ext := []u8{cap: 5}
 	ext << u8(0)
 	ext << u8(43) // extension type 43 = supported_versions -- illegal in a CertificateEntry
 	ext << u8(0)
 	ext << u8(1)
 	ext << u8(0x03)
 
-	mut entry := []u8{}
+	mut entry := []u8{cap: 3 + der.len + 2 + ext.len}
 	entry << u8(der.len >> 16)
 	entry << u8(der.len >> 8)
 	entry << u8(der.len)
@@ -816,7 +797,7 @@ fn test_process_certificate_or_request_preserves_illegal_extension_code() {
 	entry << u8(ext.len)
 	entry << ext
 
-	mut body := []u8{}
+	mut body := []u8{cap: 1 + 3 + entry.len}
 	body << u8(0) // certificate_request_context length = 0
 	body << u8(entry.len >> 16)
 	body << u8(entry.len >> 8)
@@ -839,7 +820,7 @@ fn test_process_server_hello_rejects_unoffered_cipher_suite() {
 		random:               client_random[..]
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
+			initial_source_connection_id: handshake_client_scid
 		}
 		ca_bundle_pem:        handshake_test_cert_pem
 		alpn_protocols:       ['h3']
@@ -936,7 +917,7 @@ fn test_free_is_idempotent() {
 		random:               client_random[..]
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
+			initial_source_connection_id: handshake_client_scid
 		}
 		ca_bundle_pem:        ''
 		alpn_protocols:       ['h3']
@@ -964,7 +945,7 @@ fn test_application_secrets_and_handshake_secrets_return_independent_copies() {
 		random:               client_random[..]
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
-			initial_source_connection_id: [u8(1), 2, 3, 4]
+			initial_source_connection_id: handshake_client_scid
 		}
 		ca_bundle_pem:        ''
 		alpn_protocols:       ['h3']
