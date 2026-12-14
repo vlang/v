@@ -17,6 +17,15 @@ fn check_decimal_text(value Integer, expected string) {
 	assert (integer_from_string(expected) or { panic(err) }) == value
 }
 
+// A positive power of two ends in 2, 4, 6 or 8, so neither neighbor
+// needs a carry or borrow beyond the last decimal digit.
+fn power_of_two_boundary_texts(power Integer) []string {
+	text := power.general_radix_str(10)
+	prefix := text[..text.len - 1]
+	last := text[text.len - 1]
+	return [prefix + (last - 1).ascii_str(), text, prefix + (last + 1).ascii_str()]
+}
+
 fn test_decimal_boundaries() {
 	check_decimal_text(zero_int, '0')
 	ten := integer_from_int(10)
@@ -31,8 +40,9 @@ fn test_decimal_boundaries() {
 	}
 	for limbs in [1, 2, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 69, 70, 71, 359, 360, 361, 554]! {
 		power := one_int.left_shift(u32(limbs * digit_bits))
-		for value in [power - one_int, power, power + one_int]! {
-			check_decimal_pair(value)
+		texts := power_of_two_boundary_texts(power)
+		for i, value in [power - one_int, power, power + one_int]! {
+			check_decimal_pair_text(value, texts[i])
 		}
 	}
 }
@@ -88,9 +98,10 @@ fn test_decimal_split_boundaries() {
 		suffixes := [zeros, zeros[1..] + '1', '9'.repeat(exp)]!
 		for limbs in [1, 2, power.digits.len - 1, power.digits.len]! {
 			q := one_int.left_shift(u32(limbs * digit_bits))
-			for quotient in [q - one_int, q, q + one_int]! {
+			prefixes := power_of_two_boundary_texts(q)
+			for j, quotient in [q - one_int, q, q + one_int]! {
 				multiple := quotient * power
-				prefix := quotient.general_radix_str(10)
+				prefix := prefixes[j]
 				for i, remainder in remainders {
 					value := multiple + remainder
 					check_decimal_text(value, prefix + suffixes[i])
