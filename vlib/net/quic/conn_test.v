@@ -577,6 +577,9 @@ fn test_stream_write_read_round_trip_over_fake_transport() {
 
 	c.write_stream(stream_id, conn_client_message, true)!
 	result := c.poll(none, now)!
+	// Neither the local write nor the server's reply on this stream should
+	// trigger peer_stream_opened.
+	assert result.events.len == 0, result.events.str()
 	assert result.outgoing.len > 0
 	now += 10
 
@@ -1620,36 +1623,6 @@ fn test_negotiated_alpn_is_none_before_established_and_selected_value_after() {
 		c.handshake.free()
 	}
 	assert c.negotiated_alpn()? == 'h3'
-}
-
-// test_peer_stream_opened_never_fires_for_a_locally_opened_stream is the
-// regression case for the bug this project's own /vreview process caught
-// while first writing note_peer_stream_discovered: get_or_create's fast
-// path (`if existing := s.streams[raw_id] { return existing }`) returns
-// early for ANY already-known ID with no re-check of who initiated it, so
-// naively firing the event after every successful get_or_create call wrongly
-// reported a peer's ORDINARY REPLY on a stream this endpoint itself opened
-// as a newly "peer-opened" stream. The fix (checking
-// StreamId.is_locally_initiated before ever firing) is what this test
-// pins down.
-fn test_peer_stream_opened_never_fires_for_a_locally_opened_stream() {
-	mut c, server_initial_scid, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	stream_id := c.open_stream(true)!
-	c.write_stream(stream_id, conn_client_message, true)!
-	opened := c.poll(none, now)!
-	assert opened.events.len == 0, opened.events.str()
-	now += 10
-
-	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
-	server_app_keys := read_keys.current_keys
-	reply_frame := encode_stream_frame(stream_id, 0, conn_server_message, true, true)!
-	reply_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), reply_frame, server_app_keys, false)!
-	replied := c.poll(reply_datagram.bytes, now)!
-	assert replied.events.len == 0, replied.events.str()
-	_ = server_initial_scid
 }
 
 // test_stream_recv_status_reports_all_three_terminal_states drives one
