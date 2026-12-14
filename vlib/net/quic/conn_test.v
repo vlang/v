@@ -665,7 +665,34 @@ fn test_open_stream_respects_peer_max_streams_and_streams_blocked() {
 	last := ack_test_largest_sent_pn(c)
 	resend_test_pings(mut c, .application_data, 3, now)!
 	resend_test_ack(mut c, .application_data, last + 1, last + 3, now)
-	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == sent
+	resent := c.poll(none, now)!
+	assert event_test_frames(mut c, .application_data, resent)! == sent
+
+	// Grant a sixth bidirectional stream before the queued probe. Only the
+	// unidirectional notice remains relevant, and new data moves the deadline.
+	original := resent.next_timeout or { panic('missing blocked stream PTO') }
+
+	later := now + (original - now) / 2
+	cid_test_send(mut c, encode_max_streams_frame(.bidirectional, 6)!, later)!
+	stream, id := stream_test_send(mut c, 'STREAM', later)!
+	assert id == 20
+	deadline := c.compute_next_timeout() or { panic('missing stream PTO') }
+	assert deadline > original
+	stale := c.process_timeouts(original)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout or { 0 } == deadline
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert event_test_frames(mut c, .application_data, due)! == [sent[1]]
+	assert c.loss_detection.pto_count == 1
+	backoff := due.next_timeout or { panic('missing backed-off PTO') }
+
+	// Once both directions are unblocked, the stream data is oldest.
+	opened := cid_test_send(mut c, encode_max_streams_frame(.unidirectional, 1)!, deadline + 1)!
+	assert opened.next_timeout == due.next_timeout
+	next := c.process_timeouts(backoff)!
+	assert event_test_frames(mut c, .application_data, next)! == [stream]
 }
 
 // close() defers sending until the next poll. A later PING must elicit
@@ -3753,45 +3780,6 @@ fn test_probe_leaves_out_every_obsolete_frame_of_a_packet() {
 	probe := event_test_probe(mut c, .application_data, now)!
 	assert probe.len == 1, probe.str()
 	assert probe[0] == 'STREAM ${ids[1]} 0 b true'
-}
-
-// Raising one stream limit makes only that direction's STREAMS_BLOCKED
-// obsolete. Sending on the newly opened stream also moves the probe deadline.
-fn test_max_streams_unblocks_one_direction_before_queued_probe() {
-	mut peer := generous_transport_params()
-	peer.initial_max_streams_bidi = 0
-	peer.initial_max_streams_uni = 0
-	mut c, _, now := drive_to_established(generous_transport_params(), peer)!
-	defer {
-		c.handshake.free()
-	}
-	c.open_stream(true) or { assert err.msg().contains('STREAM_LIMIT') }
-	c.open_stream(false) or { assert err.msg().contains('STREAM_LIMIT') }
-	blocked := c.poll(none, now)!
-	frames := event_test_frames(mut c, .application_data, blocked)!
-	assert frames == ['STREAMS_BLOCKED bidirectional 0', 'STREAMS_BLOCKED unidirectional 0']
-	original := blocked.next_timeout or { panic('missing blocked stream PTO') }
-
-	later := now + (original - now) / 2
-	cid_test_send(mut c, encode_max_streams_frame(.bidirectional, 1)!, later)!
-	stream, _ := stream_test_send(mut c, 'STREAM', later)!
-	deadline := c.compute_next_timeout() or { panic('missing stream PTO') }
-	assert deadline > original
-	stale := c.process_timeouts(original)!
-	assert stale.outgoing.len == 0
-	assert stale.next_timeout or { 0 } == deadline
-	assert c.loss_detection.pto_count == 0
-
-	due := c.process_timeouts(deadline)!
-	assert event_test_frames(mut c, .application_data, due)! == [frames[1]]
-	assert c.loss_detection.pto_count == 1
-	backoff := due.next_timeout or { panic('missing backed-off PTO') }
-
-	// Once both directions are unblocked, the stream data is oldest.
-	opened := cid_test_send(mut c, encode_max_streams_frame(.unidirectional, 1)!, deadline + 1)!
-	assert opened.next_timeout == due.next_timeout
-	next := c.process_timeouts(backoff)!
-	assert event_test_frames(mut c, .application_data, next)! == [stream]
 }
 
 // A local unidirectional stream has no receive half. Even with a nonzero
