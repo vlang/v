@@ -97,7 +97,8 @@ fn test_crypto_stream_reassembler_merges_partially_overlapping_pending_fragments
 	r.add(0, zero_block)! // close the gap
 	// merged pending range is [100, 200+count-1) -- union of every
 	// fragment's span -- plus the 100 bytes explicitly added at offset 0.
-	assert r.data().len == 100 + (200 + count - 1 - 100)
+	assert r.consumed_len() == u64(200 + count - 1)
+	assert r.pending.len == 0
 }
 
 fn test_crypto_stream_reassembler_rejects_data_beyond_buffering_limit() {
@@ -139,17 +140,19 @@ fn test_crypto_stream_reassembler_rejects_too_many_pending_fragments() {
 	// Each fragment is 1 byte, at a distinct even offset, none contiguous
 	// with r.received (which stays empty throughout) or with each other --
 	// none ever gets promoted, so they all sit in r.pending simultaneously.
-	mut last_err_seen := false
-	pending_byte := [u8(0x42)]
-	for i in 0 .. max_crypto_stream_pending_fragments + 10 {
-		offset := u64(2 + i * 2)
-		r.add(offset, pending_byte) or {
-			assert err.msg().contains('too many out-of-order fragments')
-			last_err_seen = true
-			break
-		}
+	fragment := [u8(0x42)]
+	limit := max_crypto_stream_pending_fragments
+	for i in 0 .. limit {
+		r.add(u64(2 + i * 2), fragment)!
 	}
-	assert last_err_seen
+	assert r.pending.len == limit
+	r.add(u64(2 + limit * 2), [u8(0x43)]) or {
+		assert err.msg().contains('too many out-of-order fragments')
+		assert r.pending.len == limit
+		assert r.pending.all(it.data == fragment)
+		return
+	}
+	assert false, 'expected the first fragment beyond the limit to be rejected'
 }
 
 fn test_crypto_stream_reassembler_deduplicates_retransmitted_pending_fragment() {
