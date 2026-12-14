@@ -6,8 +6,7 @@ import v.types
 // transform_field_init_expr transforms transform field init expr data for transform.
 fn (mut t Transformer) transform_field_init_expr(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
-	val_id := t.first_child(node)
-	new_val := t.transform_expr(val_id)
+	new_val := t.transform_expr(t.first_child(node))
 	if t.rewrite_one_child_in_place(id, new_val) { return id }
 	start := t.a.children.len
 	t.a.children << new_val
@@ -541,8 +540,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id NodeId, defau
 	if info.module.len > 0 {
 		t.cur_module = info.module
 	}
-	default_node := t.node_value(default_id)
-	if source_file := t.a.source_files[default_node.pos.id] {
+	if source_file := t.a.source_files[t.node_value(default_id).pos.id] {
 		t.cur_file = source_file.name
 		if !isnil(t.tc) {
 			t.cur_module = t.tc.file_modules[t.cur_file] or { t.cur_module }
@@ -570,8 +568,7 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id NodeId, defau
 		selector := t.make_selector(t.make_ident(tmp_name), field_name, field_type_source_id)
 		t.pending_stmts << t.make_assign(selector, value)
 	}
-	result := t.make_ident_typed(tmp_name, struct_type_id)
-	return result
+	return t.make_ident_typed(tmp_name, struct_type_id)
 }
 
 fn (mut t Transformer) make_promoted_struct_field_init(path []FieldInfo, leaf_fields []NodeId) NodeId {
@@ -639,8 +636,7 @@ fn (mut t Transformer) transform_struct_children(id NodeId, node Node) NodeId {
 		child_id := t.a.child(&node, i)
 		child := t.node_value(child_id)
 		if child.kind == .field_init && child.children_count > 0 {
-			val_id := t.first_child(child)
-			new_val := t.transform_expr(val_id)
+			new_val := t.transform_expr(t.first_child(child))
 			field_ids << if t.inplace_struct_fields
 				&& t.rewrite_one_child_in_place(child_id, new_val) {
 				child_id
@@ -1266,8 +1262,7 @@ fn (t &Transformer) lookup_struct_info_direct(name_id u32) ?StructInfo {
 	}
 	if info := t.structs[name] { return info }
 	if is_dotted_type(name_id) {
-		short_name := unqualified_type(name_id)
-		if info := t.structs[short_name] {
+		if info := t.structs[unqualified_type(name_id)] {
 			// The bare table is first-wins across modules: its entry may be another
 			// module's homonym, which must not answer for this qualified name.
 			if t.struct_info_matches_qualifier(info, name_id) { return info }
@@ -1534,8 +1529,7 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
-	result := t.make_ident_typed(tmp_name, assoc_type)
-	return result
+	return t.make_ident_typed(tmp_name, assoc_type)
 }
 
 // assoc_replacement_retains_field keeps storage that a replacement can reuse, including
@@ -1617,8 +1611,7 @@ fn (mut t Transformer) transform_amp_assoc_expr_for_type(_id NodeId, node Node, 
 		value_type = t.trim_pointer_type(value_type)
 	}
 	if value_type == 0 { return none }
-	addr := t.make_prefix(.amp, value)
-	dup := t.make_memdup_call_for_type(addr, value_type)
+	dup := t.make_memdup_call_for_type(t.make_prefix(.amp, value), value_type)
 	mut ptr_type := target_type_id
 	if ptr_type == 0 {
 		ptr_type = node.typ
@@ -1726,8 +1719,7 @@ fn (mut t Transformer) fixed_array_value_to_owned_array(value_id NodeId, fixed_t
 	t.pending_stmts << t.make_for_stmt(init, cond, post, body, Node{
 		flags: flat.node_flag_skip_ownership_drops
 	})
-	result := t.make_ident_typed(out_name, array_type_id)
-	return result
+	return t.make_ident_typed(out_name, array_type_id)
 }
 
 // fixed_array_value_to_field_array converts the fixed array value of a field initializer
@@ -1798,8 +1790,7 @@ fn (mut t Transformer) transform_map_init_expr(id NodeId, node Node) NodeId {
 	})
 	map_type_source_id := t.normalize_type_alias(raw_type)
 	if t.is_optional_type_name(map_type_source_id) && node.children_count == 0 {
-		payload_type_shape := source_type_shape(t.optional_base_type(map_type_source_id))
-		if payload_type_shape.has(.map_type) {
+		if source_type_shape(t.optional_base_type(map_type_source_id)).has(.map_type) {
 			return t.make_optional_none(t.qualify_optional_type(map_type_source_id))
 		}
 	}

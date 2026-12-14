@@ -4284,8 +4284,7 @@ fn (mut t Transformer) scan_late_call_names_dispatch(cands []LateFnCandidate, us
 		// No AST clone: the scan never appends nodes. Only the checker is
 		// forked (private type_cache) and the Transformer's per-function
 		// context is private to the fork.
-		wtc := t.tc.fork_for_parallel_transform(t.a)
-		ww := t.fork_scan_worker(wtc)
+		ww := t.fork_scan_worker(t.tc.fork_for_parallel_transform(t.a))
 		scan_workers[ci] = voidptr(ww)
 		args[ci + 1] = LateScanChunkArgs{
 			worker:          scan_workers[ci]

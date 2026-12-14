@@ -183,8 +183,7 @@ fn (t &Transformer) subtree_has_comptime_for(root Node) bool {
 		pending << t.a.child(&root, i)
 	}
 	for pending.len > 0 {
-		id := pending.pop()
-		node := t.checked_node(id) or { continue }
+		node := t.checked_node(pending.pop()) or { continue }
 		if node.kind == .comptime_for { return true }
 		for i in 0 .. node.children_count {
 			pending << t.a.child(&node, i)

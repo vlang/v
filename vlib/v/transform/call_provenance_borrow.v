@@ -317,8 +317,7 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string
 	// Most calls do not return a narrow Result: reject them before resolving.
 	result := t.fixed_array_borrow_type(id) or { return false }
 	if !scalar_result_is_narrow(result) { return false }
-	callee_id := t.first_child(call)
-	callee := t.a.node(callee_id)
+	callee := t.a.node(t.first_child(call))
 	if callee.kind == .ident {
 		if callee.value == param { return false }
 	} else if callee.kind != .selector || callee.children_count == 0 {

@@ -261,8 +261,9 @@ fn (mut t Transformer) autofree_call_arg_is_fresh(id NodeId) bool {
 				|| callee.value !in ['pop', 'pop_left'] {
 				return false
 			}
-			receiver_type := types.unwrap_pointer(t.tc.resolve_type(t.first_child(callee)))
-			if receiver_type !is types.Array { return false }
+			if types.unwrap_pointer(t.tc.resolve_type(t.first_child(callee))) !is types.Array {
+				return false
+			}
 		}
 		break
 	}
@@ -669,6 +670,5 @@ fn (mut t Transformer) finish_autofree_call_args(call NodeId, typ u32, drops []N
 	t.set_var_type(name, typ)
 	t.pending_stmts << t.make_decl_assign_typed(name, call, typ)
 	t.pending_stmts << drops
-	result := t.make_ident_typed(name, typ)
-	return result
+	return t.make_ident_typed(name, typ)
 }

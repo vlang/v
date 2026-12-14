@@ -39,8 +39,7 @@ fn (t &Transformer) escape_call_storage_borrow(id NodeId, call Node) EscapeCallS
 		return EscapeCallStorageBorrow{}
 	}
 	for i in 1 .. call.children_count {
-		arg := t.a.node(t.a.child(&call, i))
-		if arg.kind == .field_init || t.call_arg_is_spread(t.a.child(&call, i)) {
+		if t.a.node(t.a.child(&call, i)).kind == .field_init || t.call_arg_is_spread(t.a.child(&call, i)) {
 			return EscapeCallStorageBorrow{}
 		}
 	}

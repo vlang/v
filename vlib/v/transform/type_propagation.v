@@ -901,8 +901,7 @@ fn (t &Transformer) checker_struct_field_type_name(type_name_id u32, field_name 
 	}
 	lookup_syntax := source_type_syntax(lookup_type)
 	if lookup_syntax.qualified_name_chars() {
-		short := lookup_syntax.unqualified()
-		if checker_typ_source_id := t.tc.struct_field_type_name(short, field_name) {
+		if checker_typ_source_id := t.tc.struct_field_type_name(lookup_syntax.unqualified(), field_name) {
 			return checker_typ_source_id
 		}
 	} else if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
@@ -1131,8 +1130,7 @@ fn (t &Transformer) generic_struct_param_names_for_base_id(base u32) []string {
 		'main',
 		'builtin',
 	] {
-		qualified := qualified_type(source_type_id(t.cur_module), base)
-		if params := t.tc.struct_generic_params[qualified] {
+		if params := t.tc.struct_generic_params[qualified_type(source_type_id(t.cur_module), base)] {
 			return types.generic_param_texts(params)
 		}
 	}
@@ -2056,8 +2054,7 @@ fn (t &Transformer) array_map_call_type_name(id NodeId, node Node) ?u32 {
 	if !is_array_type(t.trim_pointer_type(base_type0)) {
 		base_type0 = t.original_expr_type(base_id)
 	}
-	base_type := t.trim_pointer_type(base_type0)
-	if !is_array_type(base_type) { return none }
+	if !is_array_type(t.trim_pointer_type(base_type0)) { return none }
 	map_expr_id := t.a.child(&node, 1)
 	if callback_ret_source_id := t.array_map_callback_return_type_name(map_expr_id) {
 		return array_of(callback_ret_source_id)

@@ -424,8 +424,7 @@ fn (t &Transformer) promoted_field_raw_type(struct_type_id u32, field_name strin
 fn (t &Transformer) is_shared_map_type_text(typ_id u32) bool {
 	clean := transform_trimmed_type_id(typ_id)
 	if !has_shape(clean, .shared_type) { return false }
-	payload := transform_trimmed_type_id(raw_base(clean))
-	base := pointer_base(payload)
+	base := pointer_base(transform_trimmed_type_id(raw_base(clean)))
 	return is_map_type(base)
 		|| is_map_type(t.normalize_type_alias(base))
 }

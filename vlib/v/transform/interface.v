@@ -515,8 +515,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id NodeId, targ
 		}
 		if !target_is_ptr || is_pointer_type(source_type) { return expr }
 		if share_source && t.expr_can_take_address(id) {
-			addr := t.make_address(expr, target_type_id)
-			return addr
+			return t.make_address(expr, target_type_id)
 		}
 		return t.heap_copy_interface_expr(expr, iface_name_comparison_type_id_3, target_type_id,
 			call_scoped)
@@ -622,8 +621,7 @@ fn (mut t Transformer) convert_interface_expr_to_interface(source_expr NodeId, s
 		t.pending_stmts << t.make_interface_as_mismatch_panic(source_typ, source_iface_source_id_2,
 			target_iface_id, matching)
 	}
-	result := t.make_ident_typed(out_name, target_iface_id)
-	return result
+	return t.make_ident_typed(out_name, target_iface_id)
 }
 
 // interface_as_display_type names a type in the message of a failed interface `as` cast.
@@ -936,8 +934,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id
 	}
 	mut source_is_heaped_amp_child := false
 	if heaped_child_id := t.heaped_amp_local_address_child(id) {
-		child := t.node_value(heaped_child_id)
-		heap_type_source_id := t.var_type(child.value)
+		heap_type_source_id := t.var_type(t.node_value(heaped_child_id).value)
 		if heap_type_source_id != 0 {
 			source_id = heaped_child_id
 			source_type = heap_type_source_id
@@ -1026,8 +1023,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id
 		&& t.tc.type_text_implements_interface(source_type, iface_name_id)
 	if source_is_pointer_alias && !share_source
 		&& t.interface_pointer_alias_source_needs_heap_copy(id) {
-		pointee_type := t.trim_pointer_type(normalized_source_type_source_id)
-		dup := t.make_memdup_call_for_type(source, pointee_type)
+		dup := t.make_memdup_call_for_type(source, t.trim_pointer_type(normalized_source_type_source_id))
 		copied := t.make_cast(normalized_source_type_source_id, dup, normalized_source_type_source_id)
 		tmp_name := t.new_temp('iface_ptr')
 		t.pending_stmts << t.make_decl_assign_typed(tmp_name, copied, source_type)
@@ -1170,8 +1166,7 @@ fn (t &Transformer) interface_pointer_alias_source_needs_heap_copy(id NodeId) bo
 		|| !is_pointer_type(t.normalize_type_alias(node.source_value_id())) {
 		return false
 	}
-	arg_id := t.first_child(node)
-	arg := t.checked_node(arg_id) or { return false }
+	arg := t.checked_node(t.first_child(node)) or { return false }
 	if arg.kind != .prefix || arg.op != .amp || arg.children_count == 0 { return false }
 	return t.interface_pointer_source_root_is_local(t.first_child(arg))
 }

@@ -1994,8 +1994,7 @@ fn (mut t Transformer) expand_comptime_for_params(var_name string, fn_name strin
 }
 
 fn (t &Transformer) comptime_param_metas(fn_name string) []ParamMeta {
-	raw_wanted := trimmed_transform_text(fn_name)
-	wanted := t.comptime_resolve_selective_import_reflection_source(raw_wanted)
+	wanted := t.comptime_resolve_selective_import_reflection_source(trimmed_transform_text(fn_name))
 	wanted_syntax := source_type_syntax(source_type_id(wanted))
 	if params := t.comptime_reflected_params[wanted] { return params.clone() }
 	mut module_name := ''
@@ -2262,8 +2261,7 @@ fn (mut t Transformer) expand_comptime_for_methods(var_name string, base_type_id
 }
 
 fn comptime_method_receiver_base(raw_id u32) u32 {
-	name_id := comptime_method_receiver_type(raw_id)
-	return source_type_syntax(name_id).generic_base()
+	return source_type_syntax(comptime_method_receiver_type(raw_id)).generic_base()
 }
 
 fn comptime_method_receiver_type(raw_id u32) u32 {
@@ -3000,8 +2998,7 @@ fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id NodeId, par
 		t.set_node_typ(int(embedded), param_type_id)
 		return embedded
 	}
-	address := t.make_address(embedded, param_type_id)
-	return address
+	return t.make_address(embedded, param_type_id)
 }
 
 fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) NodeId {
@@ -3768,8 +3765,7 @@ fn (mut t Transformer) clone_value_subst_scoped(id NodeId, var_name string, item
 	child_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
-		child_id := t.a.child(&node, i)
-		if c := t.clone_value_subst_scoped(child_id, var_name, item, child_vars) {
+		if c := t.clone_value_subst_scoped(t.a.child(&node, i), var_name, item, child_vars) {
 			children << c
 		}
 	}
@@ -5325,8 +5321,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 	// generic discovery so calls in a skipped field's branch do not instantiate
 	// serializers for types that can never be visited at runtime.
 	if node.kind == .if_expr && node.children_count >= 2 {
-		cond_id := t.first_child(node)
-		if taken := t.comptime_attrs_condition(cond_id, var_name, fm.attrs) {
+		if taken := t.comptime_attrs_condition(t.first_child(node), var_name, fm.attrs) {
 			branch_idx := if taken { 1 } else { 2 }
 			if branch_idx >= int(node.children_count) { return none }
 			return t.clone_field_subst_scoped(t.a.child(&node, branch_idx), var_name, fm, inner_vars)
@@ -5743,8 +5738,7 @@ fn (mut t Transformer) comptime_new_value(typ_id u32) NodeId {
 	addr := t.make_prefix(.amp, t.make_ident(tmp_name))
 	pointer := pointer_to(typ_id)
 	t.set_node_typ(int(addr), pointer)
-	allocation := t.make_memdup_call_for_type(addr, typ_id)
-	return t.make_cast(pointer, allocation, pointer)
+	return t.make_cast(pointer, t.make_memdup_call_for_type(addr, typ_id), pointer)
 }
 
 fn (t &Transformer) clone_field_subst_type(node Node, var_name string, fm FieldMeta) u32 {

@@ -256,8 +256,7 @@ fn (mut t Transformer) lower_for_post_multi_assign(node Node) []NodeId {
 
 fn (t &Transformer) existing_for_continue_label(body_ids []NodeId) string {
 	if body_ids.len == 0 { return '' }
-	last_id := body_ids.last()
-	last := t.checked_node(last_id) or { return '' }
+	last := t.checked_node(body_ids.last()) or { return '' }
 	suffix := '_continue'
 	if last.kind == .label_stmt && last.value.ends_with(suffix) && last.value.len > suffix.len {
 		return last.value[..last.value.len - suffix.len]
@@ -496,8 +495,7 @@ fn (mut t Transformer) transform_for_in_container_value(container_id NodeId) Nod
 	if value_type_source_id := t.for_in_mut_pointer_alias_value_type(container_id) {
 		// `mut values Alias` carries an ABI slot even when Alias hides the
 		// container pointer and the parameter has no explicit-pointer marker.
-		value := t.make_deref(t.transform_expr(container_id), value_type_source_id)
-		return value
+		return t.make_deref(t.transform_expr(container_id), value_type_source_id)
 	}
 	return t.transform_expr(container_id)
 }
@@ -1766,8 +1764,7 @@ fn (t &Transformer) infer_for_in_elem_type(iter_type_id u32, node Node) u32 {
 	if t.is_fixed_array_type(iter_type_id) { return t.for_in_fixed_array_elem_type(iter_type_id) }
 	// Check if the iterable is a range expression
 	if node.children_count > 0 {
-		iter_node := t.child_value(&node, 0)
-		if iter_node.kind == .range { return flat.source_type_int }
+		if t.child_value(&node, 0).kind == .range { return flat.source_type_int }
 	}
 	return u32(0)
 }

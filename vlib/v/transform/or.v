@@ -438,8 +438,7 @@ fn (mut t Transformer) transform_string_slice_or_expr(id NodeId, node Node) Node
 	prelude << t.make_decl_assign_typed(start_name, start_expr, flat.source_type_int)
 	prelude << t.make_decl_assign_typed(end_name, end_expr, flat.source_type_int)
 	prelude << t.make_decl_assign_typed(val_name, t.zero_value_for_type(flat.source_type_string), flat.source_type_string)
-	start_ident := t.make_ident(start_name)
-	lower_ok := t.make_infix(.ge, start_ident, t.make_int_literal(0))
+	lower_ok := t.make_infix(.ge, t.make_ident(start_name), t.make_int_literal(0))
 	ordered := t.make_infix(.le, t.make_ident(start_name), t.make_ident(end_name))
 	upper_ok := t.make_infix(.le, t.make_ident(end_name), t.make_selector(base_expr, 'len', flat.source_type_int))
 	bounds_ok := t.make_infix(.logical_and, t.make_infix(.logical_and, lower_ok, ordered), upper_ok)
@@ -507,8 +506,7 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 	}
 	prelude << t.make_decl_assign_typed(val_name, t.zero_value_for_type(result_type), result_type)
 
-	idx_ident := t.make_ident(index_name)
-	lower_ok := t.make_infix(.ge, idx_ident, t.make_int_literal(0))
+	lower_ok := t.make_infix(.ge, t.make_ident(index_name), t.make_int_literal(0))
 	upper_ok := t.make_infix(.lt, t.make_ident(index_name), t.array_index_len_expr(info, base_expr))
 	found_cond := t.make_infix(.logical_and, lower_ok, upper_ok)
 	else_block := t.make_block(t.lower_or_body_to_stmts_with_err_expr(body_id, val_name,
@@ -556,8 +554,7 @@ fn (mut t Transformer) transform_array_index_or_expr(id NodeId, node Node) NodeI
 	} else {
 		t.pending_stmts << t.make_if(found_cond, then_block, else_block)
 	}
-	result := t.make_ident_typed(val_name, result_type)
-	return result
+	return t.make_ident_typed(val_name, result_type)
 }
 
 // or_body_is_nil supports or body is nil handling for Transformer.
@@ -797,8 +794,7 @@ fn (mut t Transformer) try_lower_enum_from_call(call_id NodeId, _node Node) ?Nod
 		t.pending_stmts << t.make_if(t.make_ident(ok_name),
 			t.make_block_skip_scope_drops([t.make_named_assign(result_name, success)]),
 			t.make_block_skip_scope_drops([t.make_named_assign(result_name, failure)]))
-		result := t.make_ident_typed(result_name, optional_type)
-		return result
+		return t.make_ident_typed(result_name, optional_type)
 	}
 	ok_field := t.make_sum_literal_field('ok', t.make_ident(ok_name), flat.source_type_bool)
 	value_field := t.make_sum_literal_field('value', t.make_ident(val_name), info.enum_type)
@@ -1099,8 +1095,7 @@ fn (mut t Transformer) thread_wait_or_expr_type(call Node) ?u32 {
 	base := t.node_value(base_id)
 	mut base_type := if base.kind == .ident { t.raw_var_type(base.value) } else { u32(0) }
 	if base_type == 0 { base_type = t.resolve_expr_type(base_id) }
-	trimmed := transform_trimmed_type_id(base_type)
-	clean := transform_trimmed_type_id(pointer_base(trimmed))
+	clean := transform_trimmed_type_id(pointer_base(transform_trimmed_type_id(base_type)))
 	if t.is_fixed_array_type(clean) {
 		return thread_array_wait_return_type(fixed_array_elem_type(clean))
 	}
@@ -1476,8 +1471,7 @@ fn (mut t Transformer) zero_value_for_type(typ_id u32) NodeId {
 
 // make_panic_stmt builds make panic stmt data for transform.
 fn (mut t Transformer) make_panic_stmt(message string) NodeId {
-	call := t.make_call('panic', [t.make_string_literal(message)])
-	return t.make_expr_stmt(call)
+	return t.make_expr_stmt(t.make_call('panic', [t.make_string_literal(message)]))
 }
 
 fn (mut t Transformer) make_panic_expr_stmt_at(message NodeId, source_id NodeId) NodeId {
@@ -1696,8 +1690,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 			}
 		}
 	}
-	then_assign := t.make_named_assign(val_tmp, then_value)
-	then_stmts << then_assign
+	then_stmts << t.make_named_assign(val_tmp, then_value)
 	then_block := t.make_block_skip_scope_drops(then_stmts)
 	else_stmts := if multi_types := t.multi_return_types_for_expr(expr_id, 0) {
 		t.lower_or_body_to_multi_return_stmts(body_id, val_tmp, result_type, multi_types,
@@ -1785,8 +1778,7 @@ fn (mut t Transformer) transform_or_body_for_codegen(body_id NodeId) NodeId {
 	body := t.checked_node(body_id) or { return body_id }
 	if body.kind == .block { return t.make_block(t.transform_scope_stmts(t.a.children_of(&body))) }
 	if t.is_stmt_kind_id(int(body.kind)) { return t.make_block(t.transform_stmt(body_id)) }
-	new_expr := t.transform_expr(body_id)
-	return t.make_block([t.make_expr_stmt(new_expr)])
+	return t.make_block([t.make_expr_stmt(t.transform_expr(body_id))])
 }
 
 fn (mut t Transformer) transform_nested_optional_or_expr(expr_id NodeId, or_node Node) ?NodeId {
@@ -1951,8 +1943,7 @@ fn (mut t Transformer) lower_optional_leaf_with_outer_or(expr_id NodeId, or_node
 	t.drain_pending(mut eval_stmts)
 	t.pending_stmts = outer_pending
 	eval_stmts << t.make_decl_assign_typed(opt_tmp, new_expr, expr_type_source_id_2)
-	opt_ident := t.make_ident(opt_tmp)
-	ok_cond := t.make_selector(opt_ident, 'ok', flat.source_type_bool)
+	ok_cond := t.make_selector(t.make_ident(opt_tmp), 'ok', flat.source_type_bool)
 	value_expr := t.make_selector(t.make_ident(opt_tmp), 'value', value_type_source_id_10)
 	then_block := t.make_block([t.make_named_assign(val_tmp, value_expr)])
 	mut else_stmts := t.lower_or_body_to_stmts(body_id, result_name, result_type_id, or_node.value,
@@ -2105,8 +2096,7 @@ fn (mut t Transformer) lower_or_expr_to_stmt(node Node) {
 	t.drain_pending(mut prelude)
 	prelude << t.make_decl_assign_typed(opt_tmp, new_expr, expr_type_source_id_3)
 
-	opt_ident := t.make_ident(opt_tmp)
-	not_ok := t.make_prefix(.not, t.make_selector(opt_ident, 'ok', flat.source_type_bool))
+	not_ok := t.make_prefix(.not, t.make_selector(t.make_ident(opt_tmp), 'ok', flat.source_type_bool))
 	else_block := t.make_or_else_block(node.value, t.lower_or_body_to_stmts(body_id, '', u32(0),
 		node.value, opt_tmp))
 	if_stmt := t.make_if(not_ok, else_block, t.make_empty())

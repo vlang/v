@@ -331,14 +331,12 @@ fn (mut t Transformer) try_expand_return_optional_expr(source_return_id NodeId, 
 	t.drain_pending(mut result)
 	tmp_name := t.new_temp('return_opt')
 	result << t.make_decl_assign_typed(tmp_name, new_expr, expr_type_source_id)
-	tmp_ident := t.make_ident(tmp_name)
-	ok_cond := t.make_selector(tmp_ident, 'ok', flat.source_type_bool)
+	ok_cond := t.make_selector(t.make_ident(tmp_name), 'ok', flat.source_type_bool)
 	value := t.make_selector(t.make_ident(tmp_name), 'value', t.optional_base_type(expr_type_source_id))
 	then_block := t.try_convert_forwarded_wrapped_multi_return(value, expr_type_source_id, ret_type_source_id, source_return_id) or {
 		t.make_block([t.make_transformed_return(value, ret_type_source_id, source_return_id)])
 	}
-	err_expr := t.result_error_expr(t.make_ident(tmp_name))
-	err_return := t.make_none_return_stmt_with_err_expr(err_expr)
+	err_return := t.make_none_return_stmt_with_err_expr(t.result_error_expr(t.make_ident(tmp_name)))
 	t.mark_transformed_return(err_return, source_return_id)
 	else_block := t.make_block([err_return])
 	result << t.make_if(ok_cond, then_block, else_block)
@@ -409,8 +407,7 @@ fn (t &Transformer) return_expr_is_optional_result(id NodeId) bool {
 		return t.is_optional_type_name(t.node_type(id))
 	}
 	if node.kind == .ident {
-		typ_source_id := t.var_type(node.value)
-		return t.is_optional_type_name(typ_source_id) || t.is_optional_type_name(node.typ)
+		return t.is_optional_type_name(t.var_type(node.value)) || t.is_optional_type_name(node.typ)
 	}
 	if node.kind in [.selector, .index, .if_expr, .match_stmt, .or_expr] {
 		return t.is_optional_type_name(t.node_type(id))
@@ -422,8 +419,7 @@ fn (t &Transformer) smartcast_receiver_call_return_type(node Node) ?u32 {
 	if node.children_count == 0 { return none }
 	callee := t.a.child_node(&node, 0)
 	if callee.kind != .selector || callee.children_count == 0 { return none }
-	base_id := t.first_child(callee)
-	method_name := t.resolve_smartcast_target_receiver_method(base_id, callee.value) or {
+	method_name := t.resolve_smartcast_target_receiver_method(t.first_child(callee), callee.value) or {
 		return none
 	}
 	return t.receiver_method_return_type(method_name, node.typ)
@@ -946,8 +942,7 @@ fn (mut t Transformer) build_return_map_index_if_guard_chain(if_node Node, ret_t
 	lhs_id := lhs_ids[0]
 	lhs := t.node_value(lhs_id)
 	if lhs.kind != .ident || lhs.value.len == 0 { return none }
-	rhs_id := t.a.child(&cond, 1)
-	info := t.map_index_info(rhs_id) or { return none }
+	info := t.map_index_info(t.a.child(&cond, 1)) or { return none }
 
 	outer_pending := t.take_pending()
 	map_expr := t.stable_expr_for_reuse(info.base_id)
