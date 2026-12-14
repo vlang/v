@@ -1934,19 +1934,6 @@ fn test_new_connection_id_same_sequence_different_token_is_protocol_violation() 
 	assert cid_test_close_code(r2)? == 0x0a
 }
 
-// A known connection ID repeated under a new sequence number is refused
-// (RFC 9000 §19.15).
-fn test_new_connection_id_known_cid_under_new_sequence_is_protocol_violation() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	r1 := cid_test_send(mut c, cid_test_original_frame, now)!
-	assert cid_test_close_code(r1) == none
-	r2 := cid_test_send(mut c, cid_test_new_connection_id(2, 0, cid_test_original_id, cid_test_token(6)), now)!
-	assert cid_test_close_code(r2)? == 0x0a
-}
-
 // RFC 9000 §8.2.2: a PATH_CHALLENGE MUST be answered with a PATH_RESPONSE
 // carrying the same 8 bytes; an unsolicited PATH_RESPONSE is ignored.
 fn check_path_challenge_and_unsolicited_response(mut c QuicConn, now u64) ! {
@@ -2008,7 +1995,7 @@ fn test_new_token_is_ignored_and_empty_token_rejected() {
 // A peer that keeps rotating connection IDs must not grow this connection's
 // stateless reset tokens: a retired connection ID's token is dropped (RFC 9000
 // §10.3.1 only checks tokens of active connection IDs).
-fn test_connection_id_rotation_with_short_packet_numbers() {
+fn test_connection_id_rotation_and_reuse_with_short_packet_numbers() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
@@ -2039,6 +2026,17 @@ fn test_connection_id_rotation_with_short_packet_numbers() {
 		assert c.peer_cids.len == 1
 		assert c.stateless_reset.known_tokens.len <= 2, 'too many tokens after rotation ${i}'
 	}
+
+	// Keep sequence 39 active and add a spare. Repeating that spare under
+	// a different sequence number is a PROTOCOL_VIOLATION (RFC 9000 §19.15).
+	spare := cid_test_new_connection_id(40, 39, cid_test_original_id, cid_test_token(40))
+	accepted := cid_test_send(mut c, spare, now)!
+	assert cid_test_close_code(accepted) == none
+	assert 40 in c.peer_cids
+	assert c.dcid_sequence == 39
+	reused := cid_test_new_connection_id(41, 39, cid_test_original_id, cid_test_token(41))
+	rejected := cid_test_send(mut c, reused, now)!
+	assert cid_test_close_code(rejected)? == 0x0a
 }
 
 fn cid_test_params_with_preferred_address(cid []u8, token []u8) QuicTransportParameters {
