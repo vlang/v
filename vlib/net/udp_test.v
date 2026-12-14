@@ -68,7 +68,7 @@ fn test_udp_read_timeout_is_honored_for_blocking_reads() ! {
 		listener.close() or {}
 	}
 	addr := listener.sock.address()!.str()
-	timeout := 20 * time.millisecond
+	timeout := $if windows { 20 * time.millisecond } $else { 10 * time.millisecond }
 	payload := 'late udp packet'
 	send := chan bool{cap: 1}
 
@@ -187,14 +187,19 @@ fn test_udp_read_deadline_wins_over_the_default_timeout() ! {
 	defer {
 		listener.close() or {}
 	}
-	// the default read timeout is 100 ms; a later deadline is what the read waits for
+	// Even with timer tolerance, the deadline must outlast the default read timeout.
+	wait := $if windows { 200 * time.millisecond } $else { 150 * time.millisecond }
+	tolerance := $if windows { 30 * time.millisecond } $else { 10 * time.millisecond }
+	min_elapsed := wait - tolerance
+	assert min_elapsed > listener.read_timeout()
 	mut buf := []u8{len: 8}
 	sw := time.new_stopwatch()
-	listener.set_read_deadline(time.now().add(200 * time.millisecond))
+	listener.set_read_deadline(time.now().add(wait))
 	if _, _ := listener.read(mut buf) {
 		assert false, 'nothing was sent'
 	} else {
 		assert err.code() == net.err_timed_out_code
 	}
-	assert sw.elapsed() >= 170 * time.millisecond, 'returned after ${sw.elapsed()}'
+	elapsed := sw.elapsed()
+	assert elapsed >= min_elapsed, 'returned after ${elapsed}'
 }
