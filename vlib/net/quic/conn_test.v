@@ -2634,31 +2634,9 @@ fn test_retire_cids_split_over_packets_are_recorded_per_packet() {
 	assert second == seqs[fit..]
 }
 
-// The same retirement lost by time threshold (RFC 9002 §6.1.2): one later
-// packet is acknowledged, too few for packet threshold, and the loss timer
-// declares the carrier lost.
-fn test_retire_connection_id_lost_by_timer_is_resent() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	carrier := retire_test_retire_sequence_zero(mut c, now)!
-	cid_test_send(mut c, ack_test_ping, now)!
-	next := ack_test_largest_sent_pn(c)
-	assert next > carrier
-	early := retire_test_ack(mut c, next, next, now)!
-	retire_test_check(c, early.outgoing, []u64{}, 0)!
-	timed := c.process_timeouts(now + 2 * u64(time.second))!
-	retire_test_check(c, timed.outgoing, [u64(0)], 0)!
-}
-
-// A reordered ACK can clear a time-threshold loss before its callback runs.
-// The stale callback must neither resend the retirement nor fire a probe.
-fn test_late_ack_cancels_retirement_loss_timer() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+// Acknowledge just the packet after the retirement to arm time-threshold
+// loss detection without reaching the packet threshold (RFC 9002 §6.1.2).
+fn retire_test_arm_loss_timer(mut c QuicConn, now u64) !(u64, u64, u64) {
 	carrier := retire_test_retire_sequence_zero(mut c, now)!
 	cid_test_send(mut c, ack_test_ping, now)!
 	next := ack_test_largest_sent_pn(c)
@@ -2668,6 +2646,53 @@ fn test_late_ack_cancels_retirement_loss_timer() {
 	assert deadline > now
 	assert c.loss_detection.application_data.loss_time == gap.next_timeout
 	assert carrier in c.loss_detection.application_data.sent_packets
+	retire_test_check(c, gap.outgoing, []u64{}, 0)!
+	return carrier, next, deadline
+}
+
+fn test_retire_connection_id_lost_by_timer_is_resent() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	retire_test_arm_loss_timer(mut c, now)!
+	timed := c.process_timeouts(now + 2 * u64(time.second))!
+	retire_test_check(c, timed.outgoing, [u64(0)], 0)!
+}
+
+fn test_retirement_loss_timer_fires_once_at_deadline() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	carrier, _, deadline := retire_test_arm_loss_timer(mut c, now)!
+	armed := c.loss_detection.timer_set_at
+	early := c.process_timeouts(deadline - 1)!
+	assert early.outgoing.len == 0
+	assert early.next_timeout or { 0 } == deadline
+	assert c.loss_detection.timer_set_at == armed
+	assert carrier in c.loss_detection.application_data.sent_packets
+
+	due := c.process_timeouts(deadline)!
+	retire_test_check(c, due.outgoing, [u64(0)], 0)!
+	assert carrier !in c.loss_detection.application_data.sent_packets
+	assert c.loss_detection.pto_count == 0
+	assert due.next_timeout or { 0 } > deadline
+
+	duplicate := c.process_timeouts(deadline)!
+	assert duplicate.outgoing.len == 0
+	assert duplicate.next_timeout == due.next_timeout
+	assert c.loss_detection.pto_count == 0
+}
+
+// A reordered ACK can clear a time-threshold loss before its callback runs.
+// The stale callback must neither resend the retirement nor fire a probe.
+fn test_late_ack_cancels_retirement_loss_timer() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	carrier, next, deadline := retire_test_arm_loss_timer(mut c, now)!
 
 	// Cover earlier ACK-only packets too, so no other loss remains pending.
 	acked := retire_test_ack(mut c, 0, next, deadline - 1)!
