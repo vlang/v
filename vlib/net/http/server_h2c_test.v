@@ -50,7 +50,6 @@ fn (mut r ServerH2cFrameReader) next() !H2Frame {
 }
 
 fn start_h2c_test_server(handler Handler) !(&Server, thread) {
-	ready := chan bool{cap: 1}
 	mut server := &Server{
 		accept_timeout:       h2c_atimeout
 		worker_num:           1
@@ -58,20 +57,39 @@ fn start_h2c_test_server(handler Handler) !(&Server, thread) {
 		addr:                 ''
 		show_startup_message: false
 		enable_http2:         true
-		on_running:           fn [ready] (mut server Server) {
-			ready <- true
+	}
+	t := start_h2c_listener(mut server, none)!
+	return server, t
+}
+
+fn start_h2c_listener(mut server Server, observer ?fn (string)) !thread {
+	ready := chan bool{}
+	cancel := chan bool{cap: 1}
+	server.on_running = fn [ready, cancel] (mut srv Server) {
+		select {
+			ready <- true {
+			}
+			_ := <-cancel {
+				srv.stop()
+			}
 		}
 	}
-	t := spawn server.listen_and_serve()
+	t := if observe := observer {
+		spawn server.listen_and_serve_with_head_observer(observe)
+	} else {
+		spawn server.listen_and_serve()
+	}
 	select {
 		_ := <-ready {
 		}
 		time.second {
-			server.close()
+			// Stop a late listener before it enters the accept loop.
+			cancel <- true
+			t.wait()
 			return error('h2c test server did not start')
 		}
 	}
-	return server, t
+	return t
 }
 
 // test_server_h2c_prior_knowledge drives a raw HTTP/2 client preface at a
@@ -208,8 +226,7 @@ fn h2c_response_after_slow_prefix(prefix string, tail string) !string {
 	observer := fn [ready] (peer string) {
 		ready <- peer
 	}
-	t := spawn server.listen_and_serve_with_head_observer(observer)
-	server.wait_till_running()!
+	t := start_h2c_listener(mut server, observer)!
 	defer {
 		server.close()
 		t.wait()
