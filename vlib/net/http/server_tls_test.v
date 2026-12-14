@@ -107,6 +107,14 @@ fn tls_server_request_response(port int, request string) !string {
 	return response.bytestr()
 }
 
+fn close_and_wake_tls_server(mut srv http.Server) {
+	srv.close()
+	// Wake the TLS accept loop without shortening the handshake budget.
+	// The listener may already have shut down before we connect.
+	mut wake := net.dial_tcp(srv.addr) or { return }
+	wake.close() or {}
+}
+
 fn test_server_tls_round_trip() {
 	$if use_openssl ? {
 		// TLS termination for net.http.Server is not yet supported on the
@@ -137,7 +145,7 @@ fn test_server_tls_round_trip() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	resp := http.fetch(
@@ -1050,7 +1058,7 @@ fn test_server_tls_sets_remote_addr() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut spoofed := http.new_header()
