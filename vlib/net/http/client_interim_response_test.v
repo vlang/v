@@ -28,7 +28,7 @@ fn serve_once(mut listener net.TcpListener, parts []string) {
 	}
 	for i, part in parts {
 		if i > 0 {
-			time.sleep(50 * time.millisecond)
+			time.sleep(10 * time.millisecond)
 		}
 		conn.write_string(part) or { return }
 	}
