@@ -40,32 +40,33 @@ const u64toa_boundaries = [
 	99999999,
 ]
 
-fn u64toa_to_string(value u64) !string {
+fn check_u64toa(v u64) {
 	mut buf := [20]u8{}
-	len := unsafe { u64toa(&buf[0], value)! }
-	return unsafe { tos(&buf[0], len) }
+	// u64toa writes at most eight digits for these inputs.
+	len := unsafe { u64toa(&buf[0], v) } or {
+		assert false, 'u64toa(${v}) failed: ${err}'
+		return
+	}
+	// Compare the borrowed string while the buffer is still in scope.
+	got := unsafe { tos(&buf[0], len) }
+	want := v.str()
+	assert got == want, 'u64toa(${v}) = "${got}", want "${want}"'
 }
 
+// test_u64toa_matches_str_on_decimal_boundaries checks digit transitions.
 pub fn test_u64toa_matches_str_on_decimal_boundaries() {
 	for v in u64toa_boundaries {
-		got := u64toa_to_string(v) or {
-			assert false, 'u64toa(${v}) failed: ${err}'
-			''
-		}
-		assert got == v.str(), 'u64toa(${v}) = "${got}", want "${v.str()}"'
+		check_u64toa(v)
 	}
 }
 
+// test_u64toa_matches_str_on_a_deterministic_sample checks a repeatable sequence of values.
 pub fn test_u64toa_matches_str_on_a_deterministic_sample() {
 	mut state := u64(12345)
 	for _ in 0 .. 4096 {
 		state = state * 6364136223846793005 + 1442695040888963407
 		v := (state >> 33) % 100_000_000
-		got := u64toa_to_string(v) or {
-			assert false, 'u64toa(${v}) failed: ${err}'
-			''
-		}
-		assert got == v.str(), 'u64toa(${v}) = "${got}", want "${v.str()}"'
+		check_u64toa(v)
 	}
 }
 
