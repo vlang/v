@@ -97,13 +97,13 @@ Builtin array searches and `[]string.join()` borrow their inputs under `-ownersh
 
 ```v
 fn main() {
-	item := 'one'.to_owned()
+	item := 'one'.clone()
 	values := ['one', 'two']
 	assert values.contains(item)
 	assert values.index(item) == 0
 	assert values.last_index(item) == 0
 	assert item == 'one'
-	separator := ', '.to_owned()
+	separator := ', '.clone()
 	assert values.join(separator) == 'one, two'
 	assert separator == ', '
 	assert values.len == 2
