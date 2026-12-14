@@ -397,7 +397,7 @@ fn read_numbered_rows(mut reader csv.RandomAccessReader, start int, end int) !Nu
 		mut row := reader.get_row(row_index)!
 		result.widths << row.len
 		for x in row {
-			result.sum += u64(x.int())
+			result.sum += x.parse_uint(10, 32)!
 		}
 		// The numbered fixture has only nonempty cells with owned strings.
 		unsafe { row.free() }
