@@ -103,7 +103,7 @@ fn test_ack_frame_gap_math_matches_hand_derived_example() {
 	// largest_acknowledged=10, first_ack_range=2 (covers [8,10]); next range
 	// [4,5]: gap = 8-5-2=1, length = 5-4=1; next range [1,1]: gap = 4-1-2=1,
 	// length = 1-1=0.
-	ranges := [
+	input := [
 		AckRange{
 			smallest: 8
 			largest:  10
@@ -116,7 +116,8 @@ fn test_ack_frame_gap_math_matches_hand_derived_example() {
 			smallest: 1
 			largest:  1
 		},
-	]
+	]!
+	ranges := input[..]
 	encoded := encode_ack_frame(ranges, 0, none)!
 	// type=0x02(ACK) largest_ack=0x0a(10) ack_delay=0x00 range_count=0x02
 	// first_ack_range=0x02 gap1=0x01 len1=0x01 gap2=0x01 len2=0x00
@@ -137,12 +138,13 @@ fn test_ack_frame_gap_math_matches_hand_derived_example() {
 }
 
 fn test_ack_frame_round_trip_single_range() {
-	ranges := [
+	input := [
 		AckRange{
 			smallest: 100
 			largest:  105
 		},
-	]
+	]!
+	ranges := input[..]
 	encoded := encode_ack_frame(ranges, 7, none)!
 	frame, _ := parse_frame(encoded)!
 	match frame {
@@ -162,13 +164,13 @@ fn test_ack_frame_with_ecn_counts_round_trip() {
 			smallest: 0
 			largest:  0
 		},
-	]
+	]!
 	ecn := EcnCounts{
 		ect0:   3
 		ect1:   0
 		ecn_ce: 1
 	}
-	encoded := encode_ack_frame(ranges, 0, ecn)!
+	encoded := encode_ack_frame(ranges[..], 0, ecn)!
 	assert encoded[0] == 0x03 // ACK-with-ECN frame type
 
 	frame, _ := parse_frame(encoded)!
@@ -202,8 +204,8 @@ fn test_encode_ack_frame_rejects_improperly_separated_ranges() {
 			smallest: 1
 			largest:  4
 		},
-	]
-	encode_ack_frame(bad_ranges, 0, none) or {
+	]!
+	encode_ack_frame(bad_ranges[..], 0, none) or {
 		assert err.msg().contains('not properly separated')
 		return
 	}
@@ -229,8 +231,8 @@ fn test_encode_ack_frame_rejects_range_with_largest_less_than_smallest() {
 			smallest: 10
 			largest:  5
 		},
-	]
-	encode_ack_frame(bad_ranges, 0, none) or {
+	]!
+	encode_ack_frame(bad_ranges[..], 0, none) or {
 		assert err.msg().contains('largest')
 		assert err.msg().contains('smallest')
 		return
@@ -431,8 +433,8 @@ fn test_encode_ack_frame_rejects_endpoint_exceeding_varint_max() {
 			smallest: max_u64 - 1
 			largest:  max_u64 - 1
 		},
-	]
-	encode_ack_frame(bad_ranges, 0, none) or {
+	]!
+	encode_ack_frame(bad_ranges[..], 0, none) or {
 		assert err.msg().contains('2^62')
 		return
 	}
