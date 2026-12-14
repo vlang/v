@@ -213,10 +213,10 @@ fn test_encode_preferred_address_rejects_v1_cid_over_20_bytes() {
 }
 
 fn test_decode_preferred_address_rejects_v1_cid_over_20_bytes() {
-	cid := [21]u8{init: 0xCD}
+	cid := []u8{len: 21, init: 0xCD}
 	mut buf := []u8{len: 25, cap: 25 + cid.len + zero_reset_token.len}
 	buf[24] = u8(cid.len)
-	buf << cid[..]
+	buf << cid
 	buf << zero_reset_token
 	decode_preferred_address(buf) or {
 		assert err.msg().contains('20')

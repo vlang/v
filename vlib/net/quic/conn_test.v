@@ -1804,8 +1804,8 @@ fn test_new_connection_id_from_server_is_accepted() {
 		c.handshake.free()
 	}
 	old_dcid := c.dcid.clone()
-	cid := [8]u8{init: 9}
-	result := cid_test_send(mut c, cid_test_new_connection_id(1, 0, cid[..],
+	cid := []u8{len: 8, init: 9}
+	result := cid_test_send(mut c, cid_test_new_connection_id(1, 0, cid,
 		cid_test_token(1)), now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.state == .established
@@ -1819,8 +1819,7 @@ fn test_new_connection_id_retire_prior_to_switches_dcid_and_retires_old() {
 	defer {
 		c.handshake.free()
 	}
-	cid_bytes := [8]u8{init: 7}
-	new_cid := cid_bytes[..]
+	new_cid := []u8{len: 8, init: 7}
 	result := cid_test_send(mut c, cid_test_new_connection_id(1, 1, new_cid, cid_test_token(2)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
@@ -1934,11 +1933,10 @@ fn test_new_connection_id_below_retire_prior_to_is_retired_immediately() {
 	defer {
 		c.handshake.free()
 	}
-	cid_bytes := [6]u8{init: 8}
-	current := cid_bytes[..]
+	current := []u8{len: 6, init: 8}
 	cid_test_send(mut c, cid_test_new_connection_id(2, 2, current, cid_test_token(6)), now)!
-	retired := [4]u8{init: 4}
-	result := cid_test_send(mut c, cid_test_new_connection_id(1, 0, retired[..], cid_test_token(7)),
+	retired := []u8{len: 4, init: 4}
+	result := cid_test_send(mut c, cid_test_new_connection_id(1, 0, retired, cid_test_token(7)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == current
@@ -2006,9 +2004,9 @@ fn test_stateless_reset_token_of_new_dcid_is_recognized() {
 	defer {
 		c.handshake.free()
 	}
-	cid := [8]u8{init: 3}
+	cid := []u8{len: 8, init: 3}
 	token := cid_test_token(9)
-	cid_test_send(mut c, cid_test_new_connection_id(1, 1, cid[..], token),
+	cid_test_send(mut c, cid_test_new_connection_id(1, 1, cid, token),
 		now)!
 	mut reset := []u8{len: 30, cap: 31 + token.len, init: u8(index * 13 + 1)}
 	reset.prepend(u8(0x40))
@@ -2027,8 +2025,7 @@ fn test_connection_id_rotation_does_not_accumulate_reset_tokens() {
 		c.handshake.free()
 	}
 	for i in 1 .. 40 {
-		cid_bytes := [8]u8{init: u8(i)}
-		cid := cid_bytes[..]
+		cid := []u8{len: 8, init: u8(i)}
 		result := cid_test_send(mut c, cid_test_new_connection_id(u64(i), u64(i), cid, cid_test_token(u8(i))),
 			now)!
 		assert cid_test_close_code(result) == none, 'rotation ${i}: ${result.events}'
@@ -2056,8 +2053,8 @@ fn test_preferred_address_cid_counts_toward_limit() {
 	defer {
 		c.handshake.free()
 	}
-	additional := [4]u8{init: 2}
-	result := cid_test_send(mut c, cid_test_new_connection_id(2, 0, additional[..], cid_test_token(0x11)),
+	additional := []u8{len: 4, init: 2}
+	result := cid_test_send(mut c, cid_test_new_connection_id(2, 0, additional, cid_test_token(0x11)),
 		now)!
 	assert (cid_test_close_code(result) or { u64(0) }) == 0x09
 }
@@ -2072,8 +2069,7 @@ fn test_retire_prior_to_retires_preferred_address_cid() {
 	defer {
 		c.handshake.free()
 	}
-	cid_bytes := [4]u8{init: 3}
-	next := cid_bytes[..]
+	next := []u8{len: 4, init: 3}
 	result := cid_test_send(mut c, cid_test_new_connection_id(2, 2, next, cid_test_token(0x13)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
@@ -2086,8 +2082,8 @@ fn test_retire_prior_to_retires_preferred_address_cid() {
 	}
 	// A later NEW_CONNECTION_ID must not bring the retired preferred_address
 	// connection ID back: the seeding runs once.
-	later_cid := [4]u8{init: 4}
-	later := cid_test_send(mut c, cid_test_new_connection_id(3, 2, later_cid[..], cid_test_token(0x14)),
+	later_cid := []u8{len: 4, init: 4}
+	later := cid_test_send(mut c, cid_test_new_connection_id(3, 2, later_cid, cid_test_token(0x14)),
 		now)!
 	assert cid_test_close_code(later) == none, later.events.str()
 	assert 1 !in c.peer_cids, 'the retired preferred_address connection ID came back'
@@ -2103,8 +2099,8 @@ fn test_zero_length_preferred_address_cid_is_not_tracked() {
 		connection_id:         []u8{}
 		stateless_reset_token: cid_test_token(0x15)
 	}
-	cid := [4]u8{init: 6}
-	result := cid_test_send(mut c, cid_test_new_connection_id(2, 0, cid[..], cid_test_token(0x16)),
+	cid := []u8{len: 4, init: 6}
+	result := cid_test_send(mut c, cid_test_new_connection_id(2, 0, cid, cid_test_token(0x16)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert 1 !in c.peer_cids, 'a zero-length preferred_address connection ID was tracked'
@@ -2142,11 +2138,10 @@ fn test_retire_prior_to_retires_before_counting_toward_limit() {
 	defer {
 		c.handshake.free()
 	}
-	cid_bytes := [4]u8{init: 1}
-	one := cid_bytes[..]
+	one := []u8{len: 4, init: 1}
 	cid_test_send(mut c, cid_test_new_connection_id(1, 0, one, cid_test_token(0x20)), now)!
-	two := [4]u8{init: 2}
-	result := cid_test_send(mut c, cid_test_new_connection_id(2, 1, two[..], cid_test_token(0x21)),
+	two := []u8{len: 4, init: 2}
+	result := cid_test_send(mut c, cid_test_new_connection_id(2, 1, two, cid_test_token(0x21)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == one
