@@ -686,7 +686,7 @@ fn test_close_before_one_rtt_keys_downgrades_to_transport_connection_close() {
 	check_early_close(.handshake)!
 }
 
-fn early_close_connection(level LongPacketType) !(&QuicConn, QuicPacketProtectionKeys, QuicPacketProtectionKeys, u64) {
+fn pre_one_rtt_connection(level LongPacketType) !(&QuicConn, QuicPacketProtectionKeys, QuicPacketProtectionKeys, u64) {
 	mut now := u64(1000)
 	mut c, initial_dg := dial(DialParams{
 		server_name:          'example.com'
@@ -727,7 +727,7 @@ fn test_peer_close_supersedes_pending_local_close() {
 }
 
 fn check_pending_close_race(level LongPacketType) ! {
-	mut c, _, server_keys, now := early_close_connection(level)!
+	mut c, _, server_keys, now := pre_one_rtt_connection(level)!
 	defer {
 		c.handshake.free()
 	}
@@ -824,7 +824,7 @@ fn test_late_closing_timeout_preserves_idle_priority() {
 }
 
 fn test_process_timeouts_sends_pending_close_once() {
-	mut c, client_keys, _, now := early_close_connection(.initial)!
+	mut c, client_keys, _, now := pre_one_rtt_connection(.initial)!
 	defer {
 		c.handshake.free()
 	}
@@ -848,7 +848,7 @@ fn test_process_timeouts_sends_pending_close_once() {
 // reason in Initial and Handshake packets. The local event still reports
 // the application error and its reason.
 fn check_early_close(level LongPacketType) ! {
-	mut c, client_keys, server_keys, now := early_close_connection(level)!
+	mut c, client_keys, server_keys, now := pre_one_rtt_connection(level)!
 	defer {
 		c.handshake.free()
 	}
@@ -3498,6 +3498,68 @@ fn anti_deadlock_test_ack(mut c QuicConn, space QuicPacketNumberSpace) {
 			largest:  0
 		}]
 	}, u64(1000))
+}
+
+// The Initial ACK supplies an RTT sample and starts the anti-deadlock
+// timer. A callback queued for the original PTO must respect the new one.
+fn test_initial_ack_postpones_queued_probe() {
+	mut c, _, server_keys, now := pre_one_rtt_connection(.initial)!
+	defer {
+		c.handshake.free()
+	}
+	original := c.compute_next_timeout() or { panic('missing Initial PTO') }
+	ack := encode_ack_frame([AckRange{
+		smallest: 0
+		largest:  0
+	}], 0, none)!
+	packet := build_fake_long_header_packet(.initial, c.scid, conn_server_scid, 0, ack, server_keys)!
+	received := c.poll(packet.bytes, now + (original - now) / 2)!
+	assert c.congestion_control.bytes_in_flight == 0
+	postponed := received.next_timeout or { panic('missing anti-deadlock PTO') }
+	assert postponed > original
+
+	stale := c.process_timeouts(original)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout == received.next_timeout
+	assert c.loss_detection.pto_count == 0
+	due := c.process_timeouts(postponed)!
+	assert due.outgoing.len == 1
+	assert c.loss_detection.pto_count == 1
+}
+
+// Once the server acknowledges a Handshake probe, its backed-off PTO
+// must stay cancelled even if the old callback is already queued.
+fn test_handshake_ack_cancels_queued_probe() {
+	mut c, client_keys, server_keys, _ := pre_one_rtt_connection(.handshake)!
+	defer {
+		c.handshake.free()
+	}
+	deadline := c.compute_next_timeout() or { panic('missing Handshake PTO') }
+	sent := c.process_timeouts(deadline)!
+	assert sent.outgoing.len == 1
+	assert c.loss_detection.pto_count == 1
+	backoff := sent.next_timeout or { panic('missing backed-off PTO') }
+
+	mut packet := sent.outgoing[0].bytes.clone()
+	header, offset := parse_long_header(packet)!
+	assert header.typ == .handshake
+	probe := unprotect_packet(mut packet, offset, .long, client_keys, none)!
+	ack := encode_ack_frame([AckRange{
+		smallest: probe.packet_number
+		largest:  probe.packet_number
+	}], 0, none)!
+	reply := build_fake_long_header_packet(.handshake, c.scid, conn_server_scid, 1, ack, server_keys)!
+	received := c.poll(reply.bytes, deadline + 1000)!
+	assert c.handshake_ack_received
+	assert received.next_timeout == none
+	assert c.loss_detection.pto_count == 0
+
+	reset := c.loss_detection.timer_set_at
+	stale := c.process_timeouts(backoff)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout == none
+	assert c.loss_detection.timer_set_at == reset
+	assert c.loss_detection.pto_count == 0
 }
 
 // RFC 9002 §6.2.2.1: until a Handshake packet is acknowledged or the
