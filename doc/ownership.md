@@ -240,6 +240,10 @@ fn main() {
 }
 ```
 
+Builtin array methods `contains()`, `index()`, and `last_index()` borrow the array and
+the search value. The builtin `[]string.join()` borrows the array and the separator.
+You can reuse both inputs after each call.
+
 Struct fields can borrow arrays using `&[]T` in ownership mode. Initializing such a
 field with `&values` borrows the existing array instead of creating an owned copy.
 Array-slice references such as `&values[1..]` keep the original elements and a stable slice

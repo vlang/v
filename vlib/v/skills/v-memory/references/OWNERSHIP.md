@@ -93,6 +93,23 @@ bug that in most languages shows up as a corrupted read.
 
 ## Borrowing
 
+Builtin array searches and `[]string.join()` borrow their inputs under `-ownership`:
+
+```v
+fn main() {
+	item := 'one'.clone()
+	values := ['one', 'two']
+	assert values.contains(item)
+	assert values.index(item) == 0
+	assert values.last_index(item) == 0
+	assert item == 'one'
+	separator := ', '.clone()
+	assert values.join(separator) == 'one, two'
+	assert separator == ', '
+	assert values.len == 2
+}
+```
+
 When you only need to read an owned value, take a reference instead of taking
 ownership:
 
