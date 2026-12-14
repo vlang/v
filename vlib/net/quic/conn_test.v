@@ -3001,6 +3001,44 @@ fn test_retry_sends_the_client_hello_once() {
 	}
 }
 
+// Retry resets recovery (RFC 9002 §6.3). A callback already queued for
+// the backed-off PTO must not probe the replacement Initial early.
+fn test_retry_supersedes_queued_initial_probe() {
+	mut c := anti_deadlock_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	first := c.compute_next_timeout() or { panic('missing Initial PTO') }
+	probe := c.process_timeouts(first)!
+	assert probe.outgoing.len == 1
+	assert c.loss_detection.pto_count == 1
+	backoff := probe.next_timeout or { panic('missing backed-off PTO') }
+	assert backoff > first
+
+	retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
+	retried := c.poll(retry, backoff - 1)!
+	assert c.retry_accepted
+	assert retried.outgoing.len == 1
+	assert c.loss_detection.pto_count == 0
+	deadline := retried.next_timeout or { panic('missing post-Retry PTO') }
+	assert deadline > backoff
+
+	stale := c.process_timeouts(backoff)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout == retried.next_timeout
+	assert c.loss_detection.pto_count == 0
+
+	due := c.process_timeouts(deadline)!
+	assert due.outgoing.len == 1
+	assert c.loss_detection.pto_count == 1
+	header, _ := parse_long_header(due.outgoing[0].bytes)!
+	assert header.dcid == conn_retry_scid
+	assert header.token == conn_retry_token
+	crypto := resend_test_crypto(due.outgoing[0], c.initial_keys_client)!
+	assert crypto.len == 1
+	assert crypto[0].data == c.client_hello
+}
+
 // Lost frames are sent before new data.
 fn test_lost_frame_is_sent_before_new_stream_data() {
 	mut c, pn, now := event_test_start(.application_data)!
