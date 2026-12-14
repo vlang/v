@@ -106,23 +106,27 @@ fn test_packet_protection_real_capture_rejects_tampered_payload() {
 	assert false, 'expected AEAD authentication to fail on tampered ciphertext'
 }
 
-// test_derive_packet_protection_keys_matches_rfc9001_initial_vectors chains
-// derive_initial_secrets (already vector-tested in initial_secrets_test.v)
-// into derive_packet_protection_keys and checks the result against the SAME
-// RFC 9001 Appendix A.1 vectors that file already validates directly against
-// hkdf_expand_label -- confirming this Phase 3 function is just correctly
-// wiring three already-proven-correct derivations together, not scope creep
-// re-deriving anything new.
-fn test_derive_packet_protection_keys_matches_rfc9001_initial_vectors() {
-	client_dcid := hex.decode(rfc9001_client_dcid)!
-	secrets := derive_initial_secrets(client_dcid)!
+const packet_test_payload = []u8{len: 50, init: u8(index)}
 
-	client_keys := derive_packet_protection_keys(secrets.client)!
+const packet_test_initial_header = QuicLongHeader{
+	dcid:    hex.decode(rfc9001_client_dcid)!
+	scid:    hex.decode('0102030405060708')!
+	typ:     .initial
+	version: quic_v1
+}
+
+const packet_test_secrets = derive_initial_secrets(packet_test_initial_header.dcid)!
+const packet_test_client_keys = derive_packet_protection_keys(packet_test_secrets.client)!
+const packet_test_server_keys = derive_packet_protection_keys(packet_test_secrets.server)!
+
+// Check the keys used by the synthetic packet tests against RFC 9001 Appendix A.1.
+fn test_derive_packet_protection_keys_matches_rfc9001_initial_vectors() {
+	client_keys := packet_test_client_keys
 	assert client_keys.key == hex.decode(rfc9001_client_quic_key)!
 	assert client_keys.iv == hex.decode(rfc9001_client_quic_iv)!
 	assert client_keys.hp == hex.decode(rfc9001_client_quic_hp)!
 
-	server_keys := derive_packet_protection_keys(secrets.server)!
+	server_keys := packet_test_server_keys
 	assert server_keys.key == hex.decode(rfc9001_server_quic_key)!
 	assert server_keys.iv == hex.decode(rfc9001_server_quic_iv)!
 	assert server_keys.hp == hex.decode(rfc9001_server_quic_hp)!
@@ -157,19 +161,8 @@ fn contains_subslice(haystack []u8, needle []u8) bool {
 	return false
 }
 
-const packet_test_payload = []u8{len: 50, init: u8(index)}
-
-const packet_test_initial_header = QuicLongHeader{
-	dcid:    hex.decode(rfc9001_client_dcid)!
-	scid:    hex.decode('0102030405060708')!
-	typ:     .initial
-	version: quic_v1
-}
-
-const packet_test_secrets = derive_initial_secrets(packet_test_initial_header.dcid)!
-
 fn test_protect_packet_then_unprotect_packet_round_trips_long_header_all_pn_lengths() {
-	keys := derive_packet_protection_keys(packet_test_secrets.client)!
+	keys := packet_test_client_keys
 	payload := packet_test_payload
 
 	// (pn_length, packet_number) pairs, each packet number sized to fit
@@ -217,7 +210,7 @@ fn test_encrypt_packet_payload_rejects_iv_shorter_than_a_packet_number() {
 }
 
 fn test_protect_packet_then_unprotect_packet_round_trips_short_header() {
-	keys := derive_packet_protection_keys(packet_test_secrets.server)!
+	keys := packet_test_server_keys
 	payload := packet_test_payload[..40]
 	pn_length := 2
 	packet_number := u64(12345)
@@ -241,7 +234,7 @@ fn test_protect_packet_then_unprotect_packet_round_trips_short_header() {
 }
 
 fn test_unprotect_packet_rejects_tampered_ciphertext() {
-	keys := derive_packet_protection_keys(packet_test_secrets.client)!
+	keys := packet_test_client_keys
 	payload := packet_test_payload
 	pn_length := 2
 	packet_number := u64(7)
@@ -262,8 +255,8 @@ fn test_unprotect_packet_rejects_tampered_ciphertext() {
 }
 
 fn test_unprotect_packet_rejects_wrong_direction_keys() {
-	client_keys := derive_packet_protection_keys(packet_test_secrets.client)!
-	wrong_keys := derive_packet_protection_keys(packet_test_secrets.server)!
+	client_keys := packet_test_client_keys
+	wrong_keys := packet_test_server_keys
 	payload := packet_test_payload
 	pn_length := 2
 	packet_number := u64(9)
