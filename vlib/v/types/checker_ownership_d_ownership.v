@@ -15808,7 +15808,7 @@ fn (mut tc TypeChecker) ownership_can_move_var(name string, target string, pos f
 			return false
 		}
 	}
-	if conflict := tc.ownership_borrow_conflict(name) {
+	if conflict := tc.ownership_borrow_conflict(name, pos) {
 		msg := if conflict.name == name {
 			'cannot move `${name}` because it is borrowed by `${conflict.borrow.borrower}`'
 		} else {
@@ -16971,7 +16971,7 @@ fn (mut tc TypeChecker) ownership_report_moved(name string, info MovedVar, id fl
 }
 
 fn (mut tc TypeChecker) ownership_check_reassign(name string, pos flat.NodeId) {
-	if conflict := tc.ownership_borrow_conflict(name) {
+	if conflict := tc.ownership_borrow_conflict(name, pos) {
 		msg := if conflict.name == name {
 			'cannot assign to `${name}` because it is borrowed by `${conflict.borrow.borrower}`'
 		} else {
@@ -16981,28 +16981,170 @@ fn (mut tc TypeChecker) ownership_check_reassign(name string, pos flat.NodeId) {
 	}
 }
 
-fn (mut tc TypeChecker) ownership_borrow_conflict(name string) ?OwnershipBorrowConflict {
+fn (mut tc TypeChecker) ownership_borrow_conflict(name string, pos flat.NodeId) ?OwnershipBorrowConflict {
 	st := tc.ownership_state()
 	if borrows := st.borrowed_vars[name] {
-		if borrows.len > 0 {
-			return OwnershipBorrowConflict{
-				name:   name
-				borrow: borrows[0]
+		for borrow in borrows {
+			if !tc.ownership_loan_ends_before(borrow, pos) {
+				return OwnershipBorrowConflict{
+					name:   name
+					borrow: borrow
+				}
 			}
 		}
 	}
 	for borrowed_name, borrows in st.borrowed_vars {
-		if borrowed_name == name || borrows.len == 0 {
+		if borrowed_name == name || borrows.len == 0 || !ownership_storage_keys_overlap(name, borrowed_name) {
 			continue
 		}
-		if ownership_storage_keys_overlap(name, borrowed_name) {
-			return OwnershipBorrowConflict{
-				name:   borrowed_name
-				borrow: borrows[0]
+		for borrow in borrows {
+			if !tc.ownership_loan_ends_before(borrow, pos) {
+				return OwnershipBorrowConflict{
+					name:   borrowed_name
+					borrow: borrow
+				}
 			}
 		}
 	}
 	return none
+}
+
+// Only inspect lifetimes when a move or write would otherwise conflict. Keep the
+// loan in the branch snapshot: a sibling path may still use the same borrower.
+fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.NodeId) bool {
+	if borrow.is_mut || !tc.valid_node_id(borrow.pos) || !tc.valid_node_id(pos) {
+		return false
+	}
+	decl := tc.a.node(borrow.pos)
+	if decl.kind != .decl_assign || decl.children_count != 2 || decl.value == 'static' {
+		return false
+	}
+	lhs := tc.a.child_node(decl, 0)
+	if lhs.kind != .ident || lhs.value == '_' || (lhs.value != borrow.borrower
+		&& !ownership_storage_key_is_descendant(borrow.borrower, lhs.value)) {
+		return false
+	}
+	// An implicit destructor may still read the reference on scope exit.
+	typ := unalias_type(tc.resolve_type(tc.a.child(decl, 1)))
+	if (typ !is Pointer && typ !is Struct) || tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	mut current := pos
+	mut budget := 8192
+	mut in_stmt := true
+	for _ in 0 .. 128 {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) || parent_id == current {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		match parent.kind {
+			.fn_decl, .block, .match_branch {
+				if in_stmt && !tc.ownership_loan_uses_safe(current, lhs.value, false, false, 0, mut budget) {
+					return false
+				}
+				in_stmt = false
+				mut passed := false
+				mut declared := false
+				for i in 0 .. parent.children_count {
+					child := tc.a.child(parent, i)
+					if child == current {
+						passed = true
+					} else if child == borrow.pos {
+						if passed { return false }
+						declared = true
+					} else if !tc.ownership_loan_uses_safe(child, lhs.value, !passed, true, 0, mut budget) {
+						return false
+					}
+				}
+				if !passed || declared || parent.kind == .fn_decl {
+					return passed && declared
+				}
+			}
+			.if_expr, .match_stmt {
+				// The other branch bodies are unreachable here. Earlier match
+				// patterns can run even when their bodies are skipped.
+				if in_stmt || parent.children_count == 0 || tc.a.child(parent, 0) == current
+					|| !tc.ownership_loan_uses_safe(tc.a.child(parent, 0), lhs.value, false, false, 0, mut budget) {
+					return false
+				}
+				if parent.kind == .match_stmt {
+					for i in 1 .. parent.children_count {
+						branch_id := tc.a.child(parent, i)
+						if branch_id == current { break }
+						branch := tc.a.node(branch_id)
+						for j in 0 .. branch.value.int() {
+							if !tc.ownership_loan_uses_safe(tc.a.child(branch, j), lhs.value, false, false, 0, mut budget) {
+								return false
+							}
+						}
+					}
+				}
+			}
+			.expr_stmt {}
+			.call, .assign, .decl_assign, .selector_assign, .index_assign, .return_stmt, .paren {
+				if !in_stmt { return false }
+			}
+			else {
+				// In particular a loop back edge can make an earlier read live.
+				return false
+			}
+		}
+		current = parent_id
+	}
+	return false
+}
+
+// Before the conflict allow synchronous reads, but keep the loan for any
+// possible alias, deferred use or capture. At and after it any mention is live.
+fn (tc &TypeChecker) ownership_loan_uses_safe(id flat.NodeId, name string, read bool, inspect_method bool, depth int, mut budget int) bool {
+	if !tc.valid_node_id(id) { return true }
+	budget--
+	if budget < 0 || depth > 128 { return false }
+	node := tc.a.node(id)
+	mut allow := read
+	match node.kind {
+		.goto_stmt, .asm_stmt { return false }
+		.ident, .param { return read || node.value != name }
+		.expr_stmt, .selector, .paren, .assert_stmt, .block, .if_expr, .match_branch, .match_stmt {}
+		.prefix { allow = read && node.op == .mul }
+		.infix { allow = read && node.op in [.eq, .ne] }
+		.assign {
+			allow = read && node.children_count == 2 && tc.ownership_expr_names_local(tc.a.child(node, 0), '_')
+		}
+		.call {
+			allow = false
+			if read && node.children_count > 0 {
+				callee := tc.a.child_node(node, 0)
+				if callee.kind == .ident && callee.value in ['print', 'println', 'eprint', 'eprintln']
+					&& tc.ownership_call_is_builtin(id, callee.value) {
+					allow = true
+				} else if inspect_method && callee.kind == .selector && node.children_count == 1
+					&& callee.children_count == 1 && tc.ownership_expr_names_local(tc.a.child(callee, 0), name) {
+					// Check a local method's receiver uses once. Opaque and recursive
+					// calls may retain the reference even if the result is ignored.
+					method := tc.resolved_call_name(id) or { return false }
+					decl := tc.visible_mutation_fn_decl(method, tc.cur_module) or { return false }
+					receiver := tc.visible_mutation_fn_param(decl, 0) or { return false }
+					body := tc.a.node(flat.NodeId(decl.idx))
+					if receiver.is_mut || body.is_mut || body.kind != .fn_decl { return false }
+					for i in 1 .. body.children_count {
+						if !tc.ownership_loan_uses_safe(tc.a.child(body, i), receiver.value, true, false, depth + 1, mut budget) {
+							return false
+						}
+					}
+					return true
+				}
+			}
+		}
+		else { allow = false }
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_loan_uses_safe(tc.a.child(node, i), name, allow, inspect_method, depth + 1, mut budget) {
+			return false
+		}
+	}
+	return true
 }
 
 fn (mut tc TypeChecker) ownership_storage_participates(name string) bool {

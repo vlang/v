@@ -111,6 +111,19 @@ fn main() {
 Taking `s` rather than `&s` would move it into the function, and the caller would
 be unable to use it afterwards.
 
+A local reference can stop borrowing after its last read. Here the move is valid because
+`println(*r)` is the final use of `r`.
+
+```v
+fn main() {
+	text := 'hello'.clone()
+	r := &text
+	println(*r)
+	moved := text
+	println(moved)
+}
+```
+
 An optional-field guard through a pointer or `mut` parameter copies its owning payload
 in ownership mode. The field stays present for later calls:
 
