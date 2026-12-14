@@ -764,11 +764,11 @@ fn frame_test_expect_encoding_error(buf []u8, what string) {
 }
 
 fn test_new_token_frame_round_trip_and_rejections() {
-	token := [u8(0xaa), 0xbb, 0xcc]
-	encoded := encode_new_token_frame(token)!
+	token := [u8(0xaa), 0xbb, 0xcc]!
+	encoded := encode_new_token_frame(token[..])!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
-	assert (frame as NewTokenFrame).token == token
+	assert (frame as NewTokenFrame).token == token[..]
 	// Every truncation point, and an empty token (RFC 9000 §19.7).
 	for cut in 1 .. encoded.len {
 		frame_test_expect_encoding_error(encoded[..cut], 'NEW_TOKEN truncated to ${cut}')
@@ -780,14 +780,14 @@ fn test_new_token_frame_round_trip_and_rejections() {
 }
 
 fn test_new_connection_id_frame_round_trip_and_rejections() {
-	cid := [u8(1), 2, 3, 4, 5, 6, 7, 8]
+	cid := [u8(1), 2, 3, 4, 5, 6, 7, 8]!
 	token := []u8{len: 16, init: u8(index + 0x40)}
-	encoded := encode_new_connection_id_frame(5, 3, cid, token)!
+	encoded := encode_new_connection_id_frame(5, 3, cid[..], token)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	f := frame as NewConnectionIdFrame
 	assert f.sequence_number == 5 && f.retire_prior_to == 3
-	assert f.connection_id == cid && f.stateless_reset_token == token
+	assert f.connection_id == cid[..] && f.stateless_reset_token == token
 	for cut in 1 .. encoded.len {
 		frame_test_expect_encoding_error(encoded[..cut], 'NEW_CONNECTION_ID truncated to ${cut}')
 	}
@@ -803,13 +803,13 @@ fn test_new_connection_id_frame_round_trip_and_rejections() {
 	long << token
 	frame_test_expect_encoding_error(long, 'NEW_CONNECTION_ID 21-byte connection ID')
 	// The encoder enforces the same rules.
-	if _ := encode_new_connection_id_frame(1, 2, cid, token) {
+	if _ := encode_new_connection_id_frame(1, 2, cid[..], token) {
 		assert false, 'encoder accepted retire_prior_to > sequence_number'
 	}
 	if _ := encode_new_connection_id_frame(1, 0, []u8{}, token) {
 		assert false, 'encoder accepted an empty connection ID'
 	}
-	if _ := encode_new_connection_id_frame(1, 0, cid, token[..15]) {
+	if _ := encode_new_connection_id_frame(1, 0, cid[..], token[..15]) {
 		assert false, 'encoder accepted a 15-byte reset token'
 	}
 }
@@ -825,14 +825,14 @@ fn test_retire_connection_id_frame_round_trip_and_rejections() {
 }
 
 fn test_path_frames_round_trip_and_rejections() {
-	data := [u8(9), 8, 7, 6, 5, 4, 3, 2]
-	challenge := encode_path_challenge_frame(data)!
-	response := encode_path_response_frame(data)!
+	data := [u8(9), 8, 7, 6, 5, 4, 3, 2]!
+	challenge := encode_path_challenge_frame(data[..])!
+	response := encode_path_response_frame(data[..])!
 	cf, cn := parse_frame(challenge)!
 	rf, rn := parse_frame(response)!
 	assert cn == 9 && rn == 9
-	assert (cf as PathChallengeFrame).data == data
-	assert (rf as PathResponseFrame).data == data
+	assert (cf as PathChallengeFrame).data == data[..]
+	assert (rf as PathResponseFrame).data == data[..]
 	for cut in 1 .. 9 {
 		frame_test_expect_encoding_error(challenge[..cut], 'PATH_CHALLENGE truncated to ${cut}')
 		frame_test_expect_encoding_error(response[..cut], 'PATH_RESPONSE truncated to ${cut}')
@@ -845,10 +845,11 @@ fn test_path_frames_round_trip_and_rejections() {
 // All five frame types are ack-eliciting (RFC 9000 §13.2: only ACK, PADDING
 // and CONNECTION_CLOSE are not).
 fn test_new_frame_types_are_ack_eliciting() {
-	for f in [QuicFrame(NewTokenFrame{
+	frames := [QuicFrame(NewTokenFrame{
 		token: [u8(1)]
 	}), QuicFrame(RetireConnectionIdFrame{}), QuicFrame(PathChallengeFrame{}),
-		QuicFrame(PathResponseFrame{}), QuicFrame(NewConnectionIdFrame{})] {
+		QuicFrame(PathResponseFrame{}), QuicFrame(NewConnectionIdFrame{})]!
+	for f in frames {
 		assert frame_is_ack_eliciting(f)
 	}
 }
@@ -856,11 +857,11 @@ fn test_new_frame_types_are_ack_eliciting() {
 // The connection ID length bounds are inclusive: 1 and 20 bytes are valid.
 fn test_new_connection_id_frame_accepts_length_bounds() {
 	token := []u8{len: 16, init: u8(index)}
+	cid := [20]u8{init: u8(index + 1)}
 	for n in [1, 20] {
-		cid := []u8{len: n, init: u8(index + 1)}
-		encoded := encode_new_connection_id_frame(7, 0, cid, token)!
+		encoded := encode_new_connection_id_frame(7, 0, cid[..n], token)!
 		frame, used := parse_frame(encoded)!
 		assert used == encoded.len
-		assert (frame as NewConnectionIdFrame).connection_id == cid, 'length ${n}'
+		assert (frame as NewConnectionIdFrame).connection_id == cid[..n], 'length ${n}'
 	}
 }
