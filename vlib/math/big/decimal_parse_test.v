@@ -33,10 +33,15 @@ fn test_decimal_parse_boundaries() {
 fn test_decimal_parse_limb_boundaries() {
 	for limbs in [1, 2, 3, 15, 16, 17, 64, 65, 907, 908, 1024]! {
 		power := one_int.left_shift(u32(limbs * digit_bits))
-		for value in [power - one_int, power, power + one_int]! {
-			for signed in [value, value.neg()]! {
-				assert integer_from_string(signed.str())! == signed
-			}
+		// A positive power of two ends in 2, 4, 6 or 8. Only the last digit
+		// changes for its neighbors, and both signs share the same magnitude.
+		text := power.str()
+		prefix := text[..text.len - 1]
+		last := text[text.len - 1]
+		inputs := [prefix + (last - 1).ascii_str(), text, prefix + (last + 1).ascii_str()]!
+		for i, value in [power - one_int, power, power + one_int]! {
+			assert integer_from_string(inputs[i])! == value
+			assert integer_from_string('-' + inputs[i])! == value.neg()
 		}
 	}
 }
