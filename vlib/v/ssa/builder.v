@@ -16114,6 +16114,9 @@ fn (mut b Builder) register_interface_method_stub(name string, base_id flat.Node
 			continue
 		}
 		candidate_id := flat.source_type_id(candidate)
+		if !b.is_interface_related_type(b.resolve_type(candidate_id)) {
+			continue
+		}
 		has_signature := b.tc.interface_method_signature_key(candidate_id, method_name) != none
 		if method_name in b.tc.interface_abstract_method_names(candidate_id) || has_signature {
 			interface_name = candidate
