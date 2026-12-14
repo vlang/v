@@ -9,37 +9,6 @@ const transformed_return_value_prefix = '__transformed_return:'
 const transformed_direct_optional_forward_value_prefix = '__transformed_direct_optional_forward:'
 const ownership_propagation_sync_expr_value = '__v3_ownership_propagation_sync'
 
-// transform_return_with_sumtype_wrap checks if a return statement returns a
-// variant value where the function's return type is a sum type. In that case,
-// the variant value may need to be wrapped in the sum type's tagged union.
-//
-// For now, passes through unchanged since the C gen handles wrapping currently.
-// This is a hook for future sum type return wrapping at the transform level.
-fn (mut t Transformer) transform_return_with_sumtype_wrap(id flat.NodeId, node flat.Node) []flat.NodeId {
-	if node.children_count == 0 {
-		return [id]
-	}
-	// Check if current function returns a sum type
-	if t.cur_fn_ret_type == 0 || !t.sum_types.contains(t.cur_fn_ret_type) {
-		return [id]
-	}
-	// Check if the return value is a struct init whose type is a variant
-	child_id := t.a.child(&node, 0)
-	child := t.a.nodes[int(child_id)]
-	if child.kind == .struct_init && child.source_value_id() != 0 {
-		variants := t.sum_types.type_ids(t.cur_fn_ret_type) or { []u32{} }
-		for v in variants {
-			if v == child.source_value_id() {
-				// This is a variant being returned as a sum type.
-				// For now, pass through - C gen handles the wrapping.
-				// TODO: Generate explicit sum type wrapping here.
-				return [id]
-			}
-		}
-	}
-	return [id]
-}
-
 // branch_tail_expr extracts the tail EXPRESSION id from a branch block,
 // unwrapping a trailing `.expr_stmt` so we get the expression inside it
 // rather than the statement wrapper.
@@ -67,18 +36,6 @@ fn (mut t Transformer) make_return(val flat.NodeId, ret_typ_id u32) flat.NodeId 
 fn (mut t Transformer) make_direct_optional_forward_return(val flat.NodeId, ret_typ_id u32) flat.NodeId {
 	ret := t.make_return(val, ret_typ_id)
 	t.set_node_value(int(ret), direct_optional_forward_return_value)
-	return ret
-}
-
-fn (mut t Transformer) make_optional_success_return(val flat.NodeId, ret_typ_id u32) flat.NodeId {
-	ret := t.make_return(val, ret_typ_id)
-	t.set_node_value(int(ret), optional_success_return_value)
-	return ret
-}
-
-fn (mut t Transformer) make_optional_success_return_values(vals []flat.NodeId, ret_typ_id u32) flat.NodeId {
-	ret := t.make_return_values(vals, ret_typ_id)
-	t.set_node_value(int(ret), optional_success_return_value)
 	return ret
 }
 

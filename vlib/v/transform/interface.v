@@ -1387,36 +1387,6 @@ fn (t &Transformer) type_text_is_pointer_to_interface(typ_id u32, iface_name_id 
 	return false
 }
 
-// transform_interface_cast transforms interface-to-concrete type casts.
-// This is a hook for future interface dispatch lowering where interface
-// values need to be unwrapped to their concrete types.
-// Currently passes through unchanged.
-fn (mut t Transformer) transform_interface_cast(id flat.NodeId, node flat.Node) flat.NodeId {
-	if node.children_count == 0 {
-		return id
-	}
-	mut new_children := []flat.NodeId{cap: int(node.children_count)}
-	for i in 0 .. node.children_count {
-		child_id := t.a.child(&node, i)
-		new_children << t.transform_expr(child_id)
-	}
-	start := t.a.children.len
-	for nc in new_children {
-		t.a.children << nc
-	}
-	return t.a.add_node(flat.Node{
-		kind:           node.kind
-		op:             node.op
-		children_start: start
-		children_count: node.children_count
-		pos:            node.pos
-		value:          node.value
-		source_value:   node.source_value
-		payload:        if node.payload != 0 { node.clone_owned().payload } else { u32(0) }
-		typ:            node.typ
-	})
-}
-
 // transform_interface_method_call transforms the arguments of a vtable-dispatched
 // interface call using the abstract method's signature.
 fn (mut t Transformer) transform_interface_method_call(id flat.NodeId, node flat.Node) flat.NodeId {

@@ -763,10 +763,6 @@ fn (t &Transformer) concrete_sum_variants_for_candidate(sum_name_id u32) []u32 {
 	return []u32{}
 }
 
-fn (t &Transformer) sum_generic_params_for_base(base string) []string {
-	return t.sum_generic_params_for_base_id(flat.source_type_id(base))
-}
-
 fn (t &Transformer) sum_generic_params_for_base_id(base u32) []string {
 	if isnil(t.tc) { return []string{} }
 	if params := t.tc.sum_generic_params[base] { return types.generic_param_texts(params) }
@@ -2404,12 +2400,6 @@ fn (mut t Transformer) make_sum_literal_field(name string, value flat.NodeId, ty
 		value:          name
 		typ:            typ_id
 	})
-}
-
-// variant_text resolves the indexed source type spelling.
-@[inline]
-fn (value &FixedArraySumLiteral) variant_text() string {
-	return flat.source_type_name(value.variant)
 }
 
 // trimmed_type_id preserves an existing identity unless endpoint whitespace is removed.

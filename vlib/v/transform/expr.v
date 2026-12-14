@@ -4346,10 +4346,6 @@ fn (mut t Transformer) make_array_elementwise_eq_call_with_seen(lhs flat.NodeId,
 	return result
 }
 
-fn (mut t Transformer) make_fixed_array_elementwise_eq_expr(lhs flat.NodeId, rhs flat.NodeId, fixed_type_id u32) ?flat.NodeId {
-	return t.make_fixed_array_elementwise_eq_expr_with_seen(lhs, rhs, fixed_type_id, []EqualityTypeVisit{})
-}
-
 fn (mut t Transformer) make_fixed_array_elementwise_eq_expr_with_seen(lhs flat.NodeId, rhs flat.NodeId, fixed_type_id u32, seen []EqualityTypeVisit) ?flat.NodeId {
 	clean_fixed_type_source_id := t.resolved_fixed_array_canonical_type(fixed_type_id)
 	clean_fixed_type_source_id_2 := clean_fixed_type_source_id
@@ -5545,11 +5541,6 @@ fn fixed_array_length_id(type_id u32) u32 {
 	return syntax.first_bracket_length()
 }
 
-// fixed_array_len_text supports text callers at declaration and fixture boundaries.
-fn fixed_array_len_text(s string) string {
-	return flat.source_type_name(fixed_array_length_id(flat.source_type_id(s)))
-}
-
 // fixed_array_elem_type supports fixed array elem type handling for transform.
 fn fixed_array_elem_type(type_id u32) u32 {
 	syntax := flat.source_type_syntax(type_id)
@@ -5564,10 +5555,6 @@ fn fixed_array_elem_type(type_id u32) u32 {
 		out = flat.source_type_composition_two(.fixed_array_suffix, syntax.postfix_dims()[i], out)
 	}
 	return out
-}
-
-fn fixed_array_elem_type_bytes(s string) string {
-	return flat.source_type_name(fixed_array_elem_type(flat.source_type_id(s)))
 }
 
 fn fixed_array_canonical_type(type_id u32) u32 {

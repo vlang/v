@@ -8480,15 +8480,3 @@ fn (mut t Transformer) make_index_assign(lhs flat.NodeId, rhs flat.NodeId) flat.
 		children_count: 2
 	})
 }
-
-// sum_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &OwnedArraySumVariant) sum_type_text() string {
-	return flat.source_type_name(value.sum_type)
-}
-
-// variant_text resolves the indexed source type spelling.
-@[inline]
-fn (value &OwnedArraySumVariant) variant_text() string {
-	return flat.source_type_name(value.variant)
-}

@@ -4078,33 +4078,3 @@ fn (t &Transformer) fixed_array_literal_elem_type_from_syntax(id flat.NodeId) ?u
 	}
 	return none
 }
-
-// key_storage_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &MapIndexInfo) key_storage_type_text() string {
-	return flat.source_type_name(value.key_storage_type)
-}
-
-// elem_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &MapFixedArrayIndexInfo) elem_type_text() string {
-	return flat.source_type_name(value.elem_type)
-}
-
-// base_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &MapIndexInfo) base_type_text() string {
-	return flat.source_type_name(value.base_type)
-}
-
-// key_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &MapIndexInfo) key_type_text() string {
-	return flat.source_type_name(value.key_type)
-}
-
-// value_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &MapIndexInfo) value_type_text() string {
-	return flat.source_type_name(value.value_type)
-}

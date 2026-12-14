@@ -1417,24 +1417,6 @@ fn (t &Transformer) raw_const_type_name_for_expr(id flat.NodeId) ?u32 {
 	return t.semantic_type_name(typ)
 }
 
-// resolve_method_receiver_type determines the receiver type for method calls.
-// For a call where child[0] is a .selector, resolves the type of the selector's base expression.
-fn (t &Transformer) resolve_method_receiver_type(call_node flat.Node) u32 {
-	if call_node.children_count == 0 {
-		return u32(0)
-	}
-	fn_id := t.a.children[call_node.children_start]
-	if int(fn_id) < 0 {
-		return u32(0)
-	}
-	fn_node := t.a.nodes[int(fn_id)]
-	if fn_node.kind != .selector || fn_node.children_count == 0 {
-		return u32(0)
-	}
-	base_id := t.a.children[fn_node.children_start]
-	return t.resolve_expr_type(base_id)
-}
-
 fn (mut t Transformer) normalize_implicit_receiver_generic_call(id flat.NodeId, node flat.Node) flat.NodeId {
 	if t.cur_fn_receiver_name == 0 || node.children_count == 0 {
 		return id
@@ -4563,33 +4545,6 @@ fn (t &Transformer) call_is_variadic_uncached(call_name string) bool {
 	return false
 }
 
-fn (t &Transformer) fn_value_call_uses_variadic_tail(call_name string, node flat.Node, params []types.Type, param_offset int) bool {
-	if params.len == 0 || param_offset != 0 || isnil(t.tc) {
-		return false
-	}
-	if call_name != '' && call_name in t.tc.fn_ret_types {
-		return false
-	}
-	last := params[params.len - 1]
-	if last !is types.Array {
-		return false
-	}
-	explicit_args := int(node.children_count) - 1
-	return explicit_args >= params.len - 1
-}
-
-// call_param_type_name updates call param type name state for Transformer.
-fn (t &Transformer) call_param_type_name(call_name string, idx int) u32 {
-	if idx < 0 || call_name == '' || isnil(t.tc) {
-		return u32(0)
-	}
-	params := t.tc.fn_param_types[call_name] or { return u32(0) }
-	if idx >= params.len {
-		return u32(0)
-	}
-	return t.semantic_type_name(params[idx])
-}
-
 fn (mut t Transformer) transform_builtin_addr_call(node flat.Node) ?flat.NodeId {
 	if node.kind != .call || node.children_count != 2 {
 		return none
@@ -6132,25 +6087,6 @@ fn (t &Transformer) call_arg_is_fn_pointer_value(arg_id flat.NodeId, arg_node fl
 		if _ := fn_type_from_type(typ) {
 			return true
 		}
-	}
-	return false
-}
-
-// is_named_fn_value_arg reports whether is named fn value arg applies in transform.
-fn (t &Transformer) is_named_fn_value_arg(arg_id flat.NodeId) bool {
-	if int(arg_id) < 0 || isnil(t.tc) {
-		return false
-	}
-	node := t.a.nodes[int(arg_id)]
-	if node.kind == .ident {
-		if _ := t.resolve_fn_value_ident(node.value) {
-			return true
-		}
-		return false
-	}
-	if node.kind == .selector && node.children_count > 0 {
-		key := t.expr_key(arg_id)
-		return key in t.tc.fn_ret_types || key in t.tc.fn_param_types
 	}
 	return false
 }
@@ -18970,14 +18906,6 @@ fn (mut t Transformer) embedded_receiver_base_for_type(base flat.NodeId, base_ty
 	return cur
 }
 
-fn (t &Transformer) embedded_receiver_field(base_type_id u32, receiver_type_id u32) ?FieldInfo {
-	path := t.embedded_receiver_path(base_type_id, receiver_type_id) or { return none }
-	if path.len == 0 {
-		return none
-	}
-	return path[0]
-}
-
 fn (t &Transformer) embedded_receiver_path(base_type_id u32, receiver_type_id u32) ?[]FieldInfo {
 	mut seen := map[u32]bool{}
 	return t.embedded_receiver_path_inner(base_type_id, receiver_type_id, mut seen)
@@ -19435,14 +19363,6 @@ fn (t &Transformer) known_collection_receiver_method_alias(name string) ?string 
 fn is_builtin_collection_resolved_call(name string) bool {
 	return name == '' || is_raw_collection_method_name(name, 'array.') || name == 'array_clone'
 		|| is_runtime_collection_helper_name(name) || is_raw_collection_method_name(name, 'map.')
-}
-
-fn receiver_method_name_has_generic_placeholder(name string) bool {
-	name_id := flat.source_type_id(name)
-	if !flat.source_type_shape(name_id).has(.dotted) {
-		return false
-	}
-	return flat.source_type_syntax(flat.source_type_syntax(name_id).qualifier()).open_generic_receiver_marker()
 }
 
 fn is_raw_collection_method_name(name string, prefix string) bool {
@@ -20531,20 +20451,6 @@ fn (t &Transformer) expr_uses_ident(id flat.NodeId, name string) bool {
 	return false
 }
 
-// is_method_call checks if a .call node is a method call (child[0] is .selector).
-// Returns true for `obj.method(args)` patterns.
-fn (mut t Transformer) is_method_call(node flat.Node) bool {
-	if node.children_count == 0 {
-		return false
-	}
-	fn_id := t.a.children[node.children_start]
-	if int(fn_id) < 0 {
-		return false
-	}
-	fn_node := t.a.nodes[int(fn_id)]
-	return fn_node.kind == .selector
-}
-
 fn (t &Transformer) specialized_fn_return_type(name string) ?u32 {
 	if !t.tc.specialized_generic_fns[name] {
 		return none
@@ -21253,18 +21159,6 @@ fn (mut t Transformer) clone_owned_ierror(err flat.NodeId) flat.NodeId {
 		t.mark_fn_used_name(method)
 	}
 	return cloned
-}
-
-// base_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &CompilerDefaultCloneCallInfo) base_type_text() string {
-	return flat.source_type_name(value.base_type)
-}
-
-// raw_base_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &CompilerDefaultCloneCallInfo) raw_base_type_text() string {
-	return flat.source_type_name(value.raw_base_type)
 }
 
 // lifted_mut_optional_param_type returns the type of a lifted fn literal's parameter in its

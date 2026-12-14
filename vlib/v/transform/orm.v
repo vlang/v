@@ -261,19 +261,6 @@ fn (mut t Transformer) sql_fallback_value(_id flat.NodeId, node flat.Node) flat.
 	return t.zero_value_for_type(typ)
 }
 
-fn sql_node_is_aggregate_expr(node flat.Node) bool {
-	if node.kind != .sql_expr {
-		return false
-	}
-	tokens := sql_clean_tokens(node.value.split(' '))
-	mut select_start := 1
-	if tokens.len > 1 && tokens[1] == 'distinct' {
-		select_start = 2
-	}
-	return tokens.len > select_start && tokens[0] == 'select'
-		&& tokens[select_start] in ['sum', 'avg', 'min', 'max']
-}
-
 fn (mut t Transformer) sql_node_aggregate_result_info(node flat.Node) ?SqlAggregateResultInfo {
 	if node.kind != .sql_expr {
 		return none
@@ -727,10 +714,6 @@ fn (mut t Transformer) sql_qualified_selector(name string) flat.NodeId {
 	return id
 }
 
-fn (mut t Transformer) sql_type_name_expr(name string) flat.NodeId {
-	return t.sql_qualified_selector(name)
-}
-
 // SQL keeps value expressions as tokens, outside ordinary identifier substitution.
 fn (mut t Transformer) bind_sql_array_it(lambda_param string, elem_name string) string {
 	saved := t.sql_array_it_name
@@ -848,23 +831,6 @@ fn (mut t Transformer) sql_where_params_array(table SqlTransformTableInfo, param
 	return t.make_array_literal_typed(ids, flat.source_type_id('[]orm.Primitive'))
 }
 
-fn (mut t Transformer) sql_dynamic_data_expr(table SqlTransformTableInfo, data SqlTransformDynamicData, kind SqlDynamicDataKind) flat.NodeId {
-	scope := SqlTransformWhereScope{
-		table: table
-	}
-	return t.sql_dynamic_data_expr_scoped(scope, data, kind)
-}
-
-fn (mut t Transformer) sql_dynamic_data_expr_scoped(scope SqlTransformWhereScope, data SqlTransformDynamicData, kind SqlDynamicDataKind) flat.NodeId {
-	if data.name.len > 0 {
-		if tokens := t.sql_query_data_alias_tokens(data.name) {
-			return t.sql_dynamic_query_data_expr_scoped(scope, tokens, kind)
-		}
-		return t.sql_value_name_expr(data.name)
-	}
-	return t.sql_dynamic_query_data_expr_scoped(scope, data.tokens, kind)
-}
-
 fn (mut t Transformer) sql_dynamic_data_arg(table SqlTransformTableInfo, data SqlTransformDynamicData, kind SqlDynamicDataKind) flat.NodeId {
 	scope := SqlTransformWhereScope{
 		table: table
@@ -891,13 +857,6 @@ fn (mut t Transformer) sql_dynamic_data_arg_scoped(scope SqlTransformWhereScope,
 fn (t &Transformer) sql_query_data_alias_tokens(name string) ?[]string {
 	tokens := t.sql_query_data_aliases[name] or { return none }
 	return tokens.clone()
-}
-
-fn (mut t Transformer) sql_dynamic_query_data_expr(table SqlTransformTableInfo, tokens []string, kind SqlDynamicDataKind) flat.NodeId {
-	scope := SqlTransformWhereScope{
-		table: table
-	}
-	return t.sql_dynamic_query_data_expr_scoped(scope, tokens, kind)
 }
 
 fn (mut t Transformer) sql_dynamic_query_data_expr_scoped(scope SqlTransformWhereScope, tokens []string, kind SqlDynamicDataKind) flat.NodeId {
@@ -1405,10 +1364,6 @@ fn sql_matching_pair(tokens []string, open_idx int, open string, close string) ?
 		}
 	}
 	return none
-}
-
-fn (mut t Transformer) sql_primitive_from_token(token string) flat.NodeId {
-	return t.sql_primitive_from_expr(t.sql_expr_from_token(token))
 }
 
 fn (mut t Transformer) sql_primitive_from_token_for_field(table SqlTransformTableInfo, field string, token string) flat.NodeId {
@@ -2811,13 +2766,6 @@ fn sql_value_token_text(tokens []string) string {
 	return clean.join(' ')
 }
 
-fn sql_value_tokens_are_index_expr(tokens []string) bool {
-	if _ := sql_value_index_base_len(sql_trim_outer_empty(tokens)) {
-		return true
-	}
-	return false
-}
-
 // sql_value_index_base_len returns how many of the (trimmed) `tokens` form the value that
 // the trailing `[...]` groups index: a name (`names[0]`), a call (`make_names()[0]`,
 // `f(x)[0][1]`), a parenthesised value or a member chain (`f().items[0]`).
@@ -3459,11 +3407,6 @@ fn sql_aggregate_from_tokens(tokens []string, start int) ?string {
 	return none
 }
 
-fn (t &Transformer) sql_table_fields(table u32) ?[]types.StructField {
-	info := t.sql_table_info(table) or { return none }
-	return info.fields
-}
-
 fn (t &Transformer) sql_resolved_table_name(table u32) u32 {
 	mut table_name_id := if t.active_specialization_args.ids.len > 0 {
 		t.subst_type(table, t.active_specialization_args.ids)
@@ -4008,10 +3951,4 @@ fn (t &Transformer) sql_token_root_is_enum_type(root string) bool {
 		return qualified_id in t.enum_types
 	}
 	return false
-}
-
-// optional_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &SqlAggregateResultInfo) optional_type_text() string {
-	return flat.source_type_name(value.optional_type)
 }

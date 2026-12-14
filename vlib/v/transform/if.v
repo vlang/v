@@ -710,9 +710,8 @@ fn (mut t Transformer) expand_map_index_if_guard(node flat.Node, lhs_name string
 	smartcasts := t.save_guard_smartcasts()
 	mut then_children := []flat.NodeId{}
 	// A discarded binding (`if _ := m[k]`) only tests key presence; the value is
-	// never read, so skip the value dereference. That deref would otherwise cast to
-	// `&${info.value_type_text()}` and, when the value type is unresolved, emit an invalid
-	// `void __discard = *(void*)ptr`.
+	// never read, so skip the value dereference. If the value type is unresolved, the
+	// dereference would emit an invalid `void __discard = *(void*)ptr`.
 	if lhs_name != '_' {
 		then_children << t.make_guard_value_decls(lhs_name, value_expr, guard_value_type)
 	}
@@ -2931,10 +2930,4 @@ fn (t &Transformer) find_sum_type_for_variant(variant_id u32) u32 {
 		}
 	}
 	return best
-}
-
-// ret_typ_text resolves the indexed source type spelling.
-@[inline]
-fn (value &GuardReturnTail) ret_typ_text() string {
-	return flat.source_type_name(value.ret_typ)
 }

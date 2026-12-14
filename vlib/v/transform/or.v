@@ -2389,16 +2389,6 @@ fn (mut t Transformer) lower_or_expr_to_stmt(node flat.Node) {
 	t.pending_stmts << if_stmt
 }
 
-fn (mut t Transformer) make_or_lowered_if(mode string, cond flat.NodeId, then_block flat.NodeId, else_block flat.NodeId) flat.NodeId {
-	if mode in ['!', '?'] {
-		// Propagation has no source-level fallback scope. The ownership checker
-		// records its early-return cleanup separately, so this synthetic branch
-		// must not consume the next lexical scope's destructor slot.
-		return t.make_if_with_skip_ownership_drops(cond, then_block, else_block)
-	}
-	return t.make_if(cond, then_block, else_block)
-}
-
 fn (mut t Transformer) mark_optional_source_expr_type(expr flat.NodeId, typ_id u32) {
 	if !t.is_optional_type_name(typ_id) || int(expr) < 0 || int(expr) >= t.a.nodes.len {
 		return
@@ -2942,30 +2932,6 @@ fn noreturn_candidate_matches(candidate string, resolved string, short_name stri
 			&& resolved.ends_with(candidate)
 	}
 	return main_or_builtin && short_name == candidate
-}
-
-// base_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &ArrayIndexInfo) base_type_text() string {
-	return flat.source_type_name(value.base_type)
-}
-
-// optional_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &ArrayIndexInfo) optional_type_text() string {
-	return flat.source_type_name(value.optional_type)
-}
-
-// value_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &ArrayIndexInfo) value_type_text() string {
-	return flat.source_type_name(value.value_type)
-}
-
-// value_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &ChannelReceiveInfo) value_type_text() string {
-	return flat.source_type_name(value.value_type)
 }
 
 // enum_type_text resolves the indexed source type spelling.

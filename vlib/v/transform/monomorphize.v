@@ -125,28 +125,6 @@ struct PendingGenericFnSpec {
 	key  GenericFnSpecKey
 }
 
-fn (mut t Transformer) is_generic_fn(name string) bool {
-	if t.skip_generics {
-		return false
-	}
-	decls := t.cached_generic_fn_decls()
-	return name in decls || transform_qualified_fn_name(t.cur_module, name) in decls
-}
-
-fn (mut t Transformer) is_generic_struct(name_id u32) bool {
-	if t.skip_generics {
-		return false
-	}
-	syntax := flat.source_type_syntax(name_id)
-	if syntax.generic_app_valid() {
-		return syntax.generic_app_base() in t.structs
-	}
-	if info := t.lookup_struct_info(name_id) {
-		return flat.source_type_shape(info.name).has(.bracketed)
-	}
-	return false
-}
-
 @[direct_array_access]
 fn (mut t Transformer) monomorphize_pass() []string {
 	debug_started := time.ticks()
@@ -768,30 +746,6 @@ fn (t &Transformer) generic_method_value_declaring_receiver(receiver_type_id u32
 				field_path << field
 				paths << field_path
 			}
-		}
-	}
-	return none
-}
-
-// generic_method_decl_of returns the generic method `method` of the type
-// `receiver_type`, or of the type it aliases.
-fn (mut t Transformer) generic_method_decl_of(receiver_type_id u32, method string, decls map[string]GenericFnDecl) ?GenericFnDecl {
-	clean_id := t.trim_pointer_type(receiver_type_id)
-	clean_syntax := flat.source_type_syntax(clean_id)
-	unaliased_id := types.unalias_type(t.tc.parse_type(clean_id)).source_type_id()
-	unaliased_syntax := flat.source_type_syntax(unaliased_id)
-	names := [
-		if clean_syntax.generic_app_valid() { clean_syntax.generic_app_base() } else { clean_id },
-		if unaliased_syntax.generic_app_valid() {
-			unaliased_syntax.generic_app_base()
-		} else {
-			unaliased_id
-		},
-	]
-	for name_id in names {
-		for candidate_id in [name_id, flat.source_type_syntax(name_id).unqualified()] {
-			key := '${flat.source_type_name(candidate_id)}.${method}'
-			if decl := decls[key] { return decl }
 		}
 	}
 	return none
@@ -1547,10 +1501,6 @@ fn (mut t Transformer) record_lowered_generic_struct_operator_call(node flat.Nod
 		recorded = true
 	}
 	return recorded
-}
-
-fn (mut t Transformer) lowered_generic_struct_operator_uses(struct_decls map[u32]GenericStructDecl, decls map[string]GenericFnDecl) map[string][]string {
-	return t.lowered_generic_struct_operator_uses_for_specs(t.generic_struct_specs(struct_decls), decls)
 }
 
 fn (mut t Transformer) generic_struct_specs(struct_decls map[u32]GenericStructDecl) map[u32]u32 {
@@ -6941,15 +6891,6 @@ fn (t &Transformer) call_name_can_target_generic(node flat.Node) bool {
 		|| t.generic_callee_is_specialization(callee.value_text())
 }
 
-fn (t &Transformer) synthetic_recorded_generic_call(node flat.Node) bool {
-	if node.kind != .call || node.children_count == 0 {
-		return false
-	}
-	callee := t.a.child_node(&node, 0)
-	return callee.kind == .ident
-		&& (callee.value_text().contains('_T_') || t.generic_callee_is_specialization(callee.value_text()))
-}
-
 // synthetic_generic_call_has_exact_identity reports generated calls whose callee
 // encodes its concrete type arguments. Such calls do not have a source-file marker,
 // but unlike unresolved synthetic calls they can be monomorphized without guessing
@@ -10640,10 +10581,6 @@ fn (t &Transformer) generic_concrete_name_known(name_id u32) bool {
 		|| name_id in t.tc.interface_names
 }
 
-fn (t &Transformer) generic_arg_is_alias_name(arg string, module_name string) bool {
-	return t.generic_arg_is_alias_name_id(flat.source_type_id(arg), module_name)
-}
-
 fn (t &Transformer) generic_arg_is_alias_name_id(arg_id u32, module_name string) bool {
 	clean_id := t.trimmed_type_id(arg_id)
 	if clean_id == 0 || isnil(t.tc) { return false }
@@ -11793,10 +11730,6 @@ fn (t &Transformer) infer_generic_type_args(param_type_id u32, arg_type_id u32, 
 	}
 }
 
-fn (t &Transformer) infer_generic_type_args_bytes(param_type string, arg_type string, mut inferred map[string]u32) {
-	t.infer_generic_type_args(flat.source_type_id(param_type), flat.source_type_id(arg_type), mut inferred)
-}
-
 fn (t &Transformer) infer_generic_fn_type_args(param_id u32, arg_id u32, mut inferred map[string]u32) {
 	p := flat.source_type_syntax(param_id)
 	a := flat.source_type_syntax(arg_id)
@@ -11811,59 +11744,6 @@ fn (t &Transformer) infer_generic_fn_type_args(param_id u32, arg_id u32, mut inf
 	if p.function_result() != 0 && a.function_result() != 0 {
 		t.infer_generic_type_args(p.function_result(), a.function_result(), mut inferred)
 	}
-}
-
-fn fn_type_text_parts(typ string) ?([]string, string) {
-	clean := trimmed_transform_text(typ)
-	open := clean.index_u8(`(`)
-	if open < 0 {
-		return none
-	}
-	mut depth := 1
-	mut close := open + 1
-	for close < clean.len {
-		if clean[close] == `(` {
-			depth++
-		} else if clean[close] == `)` {
-			depth--
-			if depth == 0 {
-				break
-			}
-		}
-		close++
-	}
-	if close >= clean.len {
-		return none
-	}
-	params_text := clean[open + 1..close]
-	params := split_fn_type_params(params_text)
-	ret := trimmed_transform_text(clean[close + 1..])
-	return params, ret
-}
-
-fn split_fn_type_params(s string) []string {
-	mut parts := []string{}
-	mut depth := 0
-	mut start := 0
-	for i := 0; i < s.len; i++ {
-		c := s[i]
-		if c == `(` || c == `[` {
-			depth++
-		} else if c == `)` || c == `]` {
-			depth--
-		} else if c == `,` && depth == 0 {
-			part := trimmed_transform_text(s[start..i])
-			if part.len > 0 {
-				parts << part
-			}
-			start = i + 1
-		}
-	}
-	tail := trimmed_transform_text(s[start..])
-	if tail.len > 0 {
-		parts << tail
-	}
-	return parts
 }
 
 fn generic_fn_type_param_payload(param string) string {
@@ -14506,21 +14386,6 @@ fn (t &Transformer) resolved_call_is_generic_fn(name string) bool {
 	return false
 }
 
-fn substitute_generic_node_value(node flat.Node, args_ids []u32) string {
-	match node.kind {
-		.call {
-			return node.value
-		}
-		.array_init, .map_init, .struct_init, .assoc, .cast_expr, .as_expr, .sizeof_expr,
-		.offsetof_expr, .typeof_expr, .is_expr, .type_decl, .field_decl, .param {
-			return substitute_generic_type_text_bytes(node.value_text(), args_ids)
-		}
-		else {
-			return node.value_text()
-		}
-	}
-}
-
 fn (mut t Transformer) fn_decl_has_unresolved_generics(node flat.Node, module_name string) bool {
 	if generic_params_have_runtime_type_param(node.generic_params()) {
 		return true
@@ -14609,23 +14474,6 @@ fn (mut t Transformer) node_payload_has_generic_placeholder(node flat.Node, modu
 	}
 	for arg in node.call_type_args() {
 		if t.type_text_has_generic_placeholder(arg, module_name) {
-			return true
-		}
-	}
-	return false
-}
-
-fn (mut t Transformer) node_subtree_has_generic_placeholder(id flat.NodeId, module_name string) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return false
-	}
-	node := t.a.nodes[int(id)]
-	if t.type_text_has_generic_placeholder(node.typ, module_name)
-		|| t.node_payload_has_generic_placeholder(node, module_name) {
-		return true
-	}
-	for i in 0 .. node.children_count {
-		if t.node_subtree_has_generic_placeholder(t.a.child(&node, i), module_name) {
 			return true
 		}
 	}
@@ -14881,25 +14729,6 @@ fn generic_param_name_from_decl_param(param string) string {
 	return ''
 }
 
-fn (mut t Transformer) collect_generic_param_names_from_node(id flat.NodeId, module_name string, mut names []string) {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return
-	}
-	node := t.a.nodes[int(id)]
-	t.collect_generic_param_names_from_type_id(node.typ, module_name, mut names)
-	t.collect_generic_param_names_from_type(if node.kind == .call {
-		node.value
-	} else {
-		node.value_text()
-	}, module_name, mut names)
-	for arg in node.call_type_args() {
-		t.collect_generic_param_names_from_type_id(arg, module_name, mut names)
-	}
-	for i in 0 .. node.children_count {
-		t.collect_generic_param_names_from_node(t.a.child(&node, i), module_name, mut names)
-	}
-}
-
 fn (mut t Transformer) collect_generic_param_names_from_type(typ string, module_name string, mut names []string) {
 	t.collect_generic_param_names_from_type_id(flat.source_type_id(typ), module_name, mut names)
 }
@@ -15054,11 +14883,6 @@ fn normalize_generic_arg_id(arg_id u32, module_name string) u32 {
 	return clean_id
 }
 
-fn substitute_generic_fixed_array_type_text(clean string, args_ids []u32, params []string) ?string {
-	id := substitute_generic_fixed_array_type_id(flat.source_type_id(clean), args_ids, params) or { return none }
-	return flat.source_type_name(id)
-}
-
 fn substitute_generic_fixed_array_type_id(clean u32, args_ids []u32, params []string) ?u32 {
 	shape := flat.source_type_shape(clean)
 	syntax := flat.source_type_syntax(clean)
@@ -15073,10 +14897,6 @@ fn substitute_generic_fixed_array_type_id(clean u32, args_ids []u32, params []st
 	// Lengths are source expressions; substitute their identifier tokens at that boundary.
 	len_sub := flat.source_type_id(substitute_generic_expr_text_with_params(flat.source_type_name(length), args_ids, params))
 	return flat.source_type_composition_two(.fixed_array_suffix, len_sub, elem_sub)
-}
-
-fn substitute_generic_expr_text(text string, args_ids []u32) string {
-	return substitute_generic_expr_text_with_params(text, args_ids, []string{})
 }
 
 fn substitute_generic_expr_text_with_params(text string, args_ids []u32, params []string) string {
@@ -15177,10 +14997,6 @@ fn substitute_generic_type_text(typ_id u32, args_ids []u32) u32 {
 	return substitute_generic_type_id_inner(typ_id, args_ids, []string{}, false)
 }
 
-fn substitute_generic_type_text_bytes(typ string, args_ids []u32) string {
-	return flat.source_type_name(substitute_generic_type_text(flat.source_type_id(typ), args_ids))
-}
-
 fn substitute_generic_type_text_with_params(typ_id u32, args_ids []u32, params []string) u32 {
 	return substitute_generic_type_id_inner(typ_id, args_ids, params, true)
 }
@@ -15270,14 +15086,6 @@ fn substitute_generic_type_id_inner(typ_id u32, args_ids []u32, params []string,
 		return flat.source_type_composition(.generic, parts)
 	}
 	return clean
-}
-
-// subst_generic_fn_type_text substitutes generic params inside a `fn (...) ...` type text,
-// recursing into each parameter type and the return type. Returns none when the signature
-// is malformed (unbalanced parens).
-fn subst_generic_fn_type_text(clean string, args_ids []u32, params []string) ?string {
-	id := subst_generic_fn_type_id(flat.source_type_id(clean), args_ids, params) or { return none }
-	return flat.source_type_name(id)
 }
 
 fn subst_generic_fn_type_id(clean u32, args_ids []u32, params []string) ?u32 {
@@ -15408,7 +15216,7 @@ fn (mut t Transformer) subst_node_source_value(node flat.Node, args_ids []u32) u
 	}
 }
 
-// subst_node_value is the param-aware counterpart of substitute_generic_node_value.
+// subst_node_value substitutes generic parameters using the active bindings.
 fn (mut t Transformer) subst_node_value(node flat.Node, args_ids []u32) string {
 	match node.kind {
 		.ident {
@@ -15559,10 +15367,6 @@ fn (t &Transformer) qualify_generic_alias_cast_type_text(typ_id u32) u32 {
 	return clean
 }
 
-fn (t &Transformer) qualify_generic_alias_cast_type_text_bytes(typ string) string {
-	return flat.source_type_name(t.qualify_generic_alias_cast_type_text(flat.source_type_id(typ)))
-}
-
 fn (t &Transformer) resolve_substituted_type_text(typ_id u32) u32 {
 	mut profile := unsafe { t.specialization_profile } // Mutable counters belong to this worker.
 	started := profile.start()
@@ -15642,10 +15446,6 @@ fn (t &Transformer) resolve_substituted_type_text_inner(typ_id u32) u32 {
 	return resolved
 }
 
-fn (t &Transformer) resolve_substituted_type_text_bytes(typ string) string {
-	return flat.source_type_name(t.resolve_substituted_type_text(flat.source_type_id(typ)))
-}
-
 fn (t &Transformer) lock_colliding_main_substitution_type_text(original_id u32, substituted_id u32, module_name string, generic_params []string) u32 {
 	source := transform_trimmed_type_id(original_id)
 	concrete := transform_trimmed_type_id(substituted_id)
@@ -15720,16 +15520,6 @@ fn (t &Transformer) lock_colliding_main_substitution_type_text(original_id u32, 
 		return flat.source_type_composition(.generic, parts)
 	}
 	return t.lock_colliding_main_generic_type_text(concrete, module_name)
-}
-
-fn (t &Transformer) lock_colliding_main_substitution_type_text_bytes(original string, substituted string, module_name string, generic_params []string) string {
-	return flat.source_type_name(t.lock_colliding_main_substitution_type_text(flat.source_type_id(original), flat.source_type_id(substituted), module_name, generic_params))
-}
-
-// qualify_decl_module_generic_base qualifies a bare generic base declared in
-// `module_name` (e.g. `List` -> `lib.List`); other bases are returned unchanged.
-fn (t &Transformer) qualify_decl_module_generic_base(base string, module_name string) string {
-	return flat.source_type_name(t.qualify_decl_module_generic_base_id(flat.source_type_id(base), module_name))
 }
 
 fn (t &Transformer) qualify_decl_module_generic_base_id(base_id u32, module_name string) u32 {
@@ -15862,13 +15652,6 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 
 fn (t &Transformer) lock_colliding_main_generic_type_text_bytes(typ string, module_name string) string {
 	return flat.source_type_name(t.lock_colliding_main_generic_type_text(flat.source_type_id(typ), module_name))
-}
-
-// main_alias_needs_lock reports whether a bare program alias must be spelled `main.X`
-// in `module_name`: its target is resolved where the alias is parsed, so a `Cells`
-// alias of `[]Cell` would otherwise become `[]module_name.Cell` there.
-fn (t &Transformer) main_alias_needs_lock(name string, module_name string) bool {
-	return t.main_alias_needs_lock_id(flat.source_type_id(name), module_name)
 }
 
 fn (t &Transformer) main_alias_needs_lock_id(name_id u32, module_name string) bool {
@@ -16489,10 +16272,6 @@ fn generic_type_arg_short_id(type_arg u32) u32 {
 	return clean
 }
 
-fn generic_fixed_array_type_arg_short(type_arg string) ?string {
-	return flat.source_type_name(generic_fixed_array_type_arg_short_id(flat.source_type_id(type_arg))?)
-}
-
 fn generic_fixed_array_type_arg_short_id(type_arg u32) ?u32 {
 	clean := transform_trimmed_type_id(type_arg)
 	if !flat.source_type_shape(clean).has(.leading_bracket) { return none }
@@ -16959,10 +16738,6 @@ fn source_composite_type_candidate(encoded string, raw_id u32) ?u32 {
 	return none
 }
 
-fn (t &Transformer) canonical_suffix_fixed_array_arg(arg string) ?string {
-	return flat.source_type_name(t.canonical_suffix_fixed_array_arg_id(flat.source_type_id(arg))?)
-}
-
 fn (t &Transformer) canonical_suffix_fixed_array_arg_id(arg_id u32) ?u32 {
 	clean_id := t.trimmed_type_id(arg_id)
 	syntax := flat.source_type_syntax(clean_id)
@@ -16986,10 +16761,6 @@ fn (t &Transformer) canonical_suffix_fixed_array_arg_id(arg_id u32) ?u32 {
 	}
 	return flat.source_type_composition_two(.fixed_array, clean_len,
 		t.canonical_generic_specialization_arg(elem_id))
-}
-
-fn (t &Transformer) canonical_short_fixed_array_arg(arg string) ?string {
-	return flat.source_type_name(t.canonical_short_fixed_array_arg_id(flat.source_type_id(arg))?)
 }
 
 fn (t &Transformer) canonical_short_fixed_array_arg_id(arg_id u32) ?u32 {
@@ -17238,10 +17009,6 @@ fn (t &Transformer) generic_arg_is_unresolved(arg_id u32) bool {
 	return t.generic_arg_is_unresolved_uncached(arg_id)
 }
 
-fn inferred_anonymous_struct_placeholder(typ string) bool {
-	return inferred_anonymous_struct_placeholder_id(flat.source_type_id(typ))
-}
-
 fn inferred_anonymous_struct_placeholder_id(typ_id u32) bool {
 	clean_id := transform_trimmed_type_id(typ_id)
 	shape := flat.source_type_shape(clean_id)
@@ -17350,10 +17117,6 @@ fn (t &Transformer) is_known_concrete_type_name_id(name_id u32) bool {
 		}
 	}
 	return false
-}
-
-fn (t &Transformer) is_known_main_struct_type_name(name string) bool {
-	return t.is_known_main_struct_type_name_id(flat.source_type_id(name))
 }
 
 fn (t &Transformer) is_known_main_struct_type_name_id(name_id u32) bool {
@@ -17568,34 +17331,6 @@ fn generic_type_arg_from_suffix_with_containers_parse(suffix string) u32 {
 	if decoded := generic_array_type_arg_from_suffix_parse(suffix) { return decoded }
 	if decoded := generic_map_type_arg_from_suffix_parse(suffix) { return decoded }
 	return generic_type_arg_from_suffix_parse(suffix)
-}
-
-// These byte adapters are used only when source/generated identifier text enters
-// the decoder, or when callers explicitly request its rendered spelling.
-fn generic_type_arg_from_receiver_suffix(suffix string) string {
-	clean := trimmed_transform_text(suffix)
-	if clean.len == 0 || (clean.starts_with('Array_') && !clean.starts_with('Array_fixed_')) {
-		return ''
-	}
-	return flat.source_type_name(generic_type_arg_from_suffix_parse(clean))
-}
-
-fn generic_array_type_arg_from_suffix(suffix string) ?string {
-	decoded := generic_array_type_arg_from_suffix_parse(suffix) or { return none }
-	return flat.source_type_name(decoded)
-}
-
-fn generic_map_type_arg_from_suffix(suffix string) ?string {
-	decoded := generic_map_type_arg_from_suffix_parse(suffix) or { return none }
-	return flat.source_type_name(decoded)
-}
-
-fn (t &Transformer) generic_type_arg_from_suffix(suffix string) string {
-	return flat.source_type_name(t.generic_type_arg_from_suffix_id(flat.source_type_id(suffix)))
-}
-
-fn generic_type_arg_from_suffix(suffix string) string {
-	return flat.source_type_name(generic_type_arg_from_suffix_parse(suffix))
 }
 
 fn generic_type_arg_from_suffix_with_containers(suffix string) string {

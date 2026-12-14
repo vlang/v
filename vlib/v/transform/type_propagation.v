@@ -85,42 +85,6 @@ fn (t &Transformer) invalidate_node_type_memo(idx int) {
 	t.clear_node_type_memo()
 }
 
-// propagate_decl_type infers the declared variable type from a .decl_assign node
-// and registers it in var_types so downstream transforms can resolve it.
-fn (mut t Transformer) propagate_decl_type(node flat.Node) {
-	if node.kind != .decl_assign || node.children_count < 2 {
-		return
-	}
-	if node.children_count >= 4 && node.children_count % 2 == 0 {
-		for i := 0; i < node.children_count; i += 2 {
-			t.propagate_decl_pair_type(node, i, i + 1, u32(0))
-		}
-		return
-	}
-	t.propagate_decl_pair_type(node, 0, 1, node.typ)
-}
-
-fn (mut t Transformer) propagate_decl_pair_type(node flat.Node, lhs_idx int, rhs_idx int, fallback_type_id u32) {
-	if lhs_idx >= node.children_count || rhs_idx >= node.children_count { return }
-	lhs_id := t.a.child(&node, lhs_idx)
-	lhs := t.a.nodes[int(lhs_id)]
-	if lhs.kind != .ident || lhs.value.len == 0 { return }
-	mut typ := u32(0)
-	rhs_id := t.a.child(&node, rhs_idx)
-	rhs := t.a.nodes[int(rhs_id)]
-	authority := t.decl_rhs_type(rhs_id)
-	if t.is_fn_pointer_type_name(authority) || t.decl_type_should_override_fallback(authority, fallback_type_id, rhs) {
-		typ = authority
-	} else if decl_type_is_usable(fallback_type_id) {
-		typ = fallback_type_id
-	} else if decl_type_is_usable(authority) {
-		typ = authority
-	} else if decl_type_is_usable(lhs.typ) {
-		typ = lhs.typ
-	}
-	if typ != 0 { t.set_var_type_with_raw(lhs.value, t.normalize_type_alias(typ), typ) }
-}
-
 fn (t &Transformer) decl_type_should_override_fallback(authority_id u32, fallback_id u32, rhs flat.Node) bool {
 	if !decl_type_is_usable(authority_id) { return false }
 	if !decl_type_is_usable(fallback_id) { return true }
@@ -894,12 +858,6 @@ fn (t &Transformer) selector_expr_name(id flat.NodeId) string {
 	return ''
 }
 
-// enum_type_name_from_expr converts enum type name from expr data for transform.
-fn (t &Transformer) enum_type_name_from_expr(id flat.NodeId) ?u32 {
-	name := t.selector_expr_name(id)
-	return t.enum_type_name_from_selector_name(name)
-}
-
 fn (t &Transformer) enum_type_name_from_selector_name(name string) ?u32 {
 	if name == '' || !t.enum_selector_base_may_match(name) {
 		return none
@@ -952,13 +910,6 @@ fn (t &Transformer) enum_type_name_from_selector_id(name_id u32) ?u32 {
 		}
 	}
 	return none
-}
-
-// qualified_enum_type_selector_name
-// supports helper handling in transform.
-fn (t &Transformer) qualified_enum_type_selector_name(base_id flat.NodeId, field_name string) ?u32 {
-	base := t.selector_expr_name(base_id)
-	return t.qualified_enum_type_selector_name_from_selector_name(base, field_name)
 }
 
 fn (t &Transformer) qualified_enum_type_selector_name_from_selector_name(base string, field_name string) ?u32 {
@@ -2534,12 +2485,6 @@ fn (t &Transformer) is_string_type(id flat.NodeId) bool {
 fn (t &Transformer) is_array_type(type_str_id u32) bool {
 	type_str_shape := flat.source_type_shape(type_str_id)
 	return type_str_shape.has(.array_type)
-}
-
-// is_map_type checks if a type string represents a map type (starts with `map[`).
-fn (t &Transformer) is_map_type(type_str_id u32) bool {
-	type_str_shape_2 := flat.source_type_shape(type_str_id)
-	return type_str_shape_2.has(.map_type)
 }
 
 // array_elem_type extracts the element type from an array type string.

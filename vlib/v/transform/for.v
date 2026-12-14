@@ -1926,10 +1926,6 @@ fn for_iter_type_has_generic_placeholder(iter_type_id u32) bool {
 	return false
 }
 
-fn for_iter_type_has_generic_placeholder_text(iter_type string) bool {
-	return for_iter_type_has_generic_placeholder(flat.source_type_id(iter_type))
-}
-
 // Infer the element type for the loop variable from the iterable type.
 fn (t &Transformer) infer_for_in_elem_type(iter_type_id u32, node flat.Node) u32 {
 	shape := flat.source_type_shape(iter_type_id)
@@ -2082,10 +2078,4 @@ fn (t &Transformer) for_in_fixed_array_len_id(source_id u32) u32 {
 
 fn (t &Transformer) for_in_fixed_array_len_text(s string) string {
 	return flat.source_type_name(t.for_in_fixed_array_len_id(flat.source_type_id(s)))
-}
-
-// elem_type_text resolves the indexed source type spelling.
-@[inline]
-fn (value &IteratorForInInfo) elem_type_text() string {
-	return flat.source_type_name(value.elem_type)
 }

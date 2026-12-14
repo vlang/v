@@ -588,28 +588,6 @@ fn (t &Transformer) comptime_normalize_type_alias_chain(raw_id u32) u32 {
 	return typ
 }
 
-// trimmed_text_equals reports whether `s.trim_space() == want` without
-// allocating the trimmed copy.
-fn trimmed_text_equals(s string, want string) bool {
-	mut lo := 0
-	mut hi := s.len
-	for lo < hi && is_trim_space_byte(s[lo]) {
-		lo++
-	}
-	for hi > lo && is_trim_space_byte(s[hi - 1]) {
-		hi--
-	}
-	if hi - lo != want.len {
-		return false
-	}
-	for i in 0 .. want.len {
-		if s[lo + i] != want[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // is_trim_space_byte matches the bytes String.trim_space removes.
 @[inline]
 fn is_trim_space_byte(c u8) bool {
@@ -782,11 +760,6 @@ fn (mut t Transformer) unroll_reflected_attributes_loop(loop_id flat.NodeId, att
 		blocks << t.make_block(stmts)
 	}
 	return t.make_block(blocks)
-}
-
-fn (mut t Transformer) comptime_attribute_metas(source string, loop_id flat.NodeId) []AttributeMeta {
-	decl_idx, _ := t.comptime_attribute_decl(source, loop_id) or { return []AttributeMeta{} }
-	return t.comptime_node_attribute_metas(decl_idx)
 }
 
 // comptime_attribute_decl finds the reflected declaration of an attributes
@@ -1073,8 +1046,7 @@ fn comptime_attribute_piece_named(raw string, name string) bool {
 // comptime_decl_attribute_instances groups the reflected declaration's raw pieces
 // into one instance per attribute use. A piece group whose base resolves to a
 // registered schema becomes that schema struct; every other piece keeps the
-// legacy `VAttribute` view. With no schemas registered the result matches
-// `comptime_attribute_metas` exactly.
+// legacy `VAttribute` view.
 fn (mut t Transformer) comptime_decl_attribute_instances(source string, loop_id flat.NodeId, schemas []AttributeSchemaInfo) []AttributeMeta {
 	decl_idx, decl_module := t.comptime_attribute_decl(source, loop_id) or {
 		return []AttributeMeta{}
@@ -1530,10 +1502,6 @@ fn (t &Transformer) comptime_reflection_decl_rhs(id flat.NodeId, name string) ?f
 		}
 	}
 	return none
-}
-
-fn (mut t Transformer) comptime_node_raw_attributes(node_id int) []string {
-	return t.comptime_node_raw_attribute_data(node_id).attrs
 }
 
 // Reflection indexes store node ids, so AST growth cannot invalidate their entries.
@@ -3974,23 +3942,6 @@ fn enum_flag_value_index(value u64) ?i64 {
 	return index
 }
 
-// enum_field_int_value evaluates an enum member's value expression using the transformer's
-// current module for any const reference.
-fn (t &Transformer) enum_field_int_value(id flat.NodeId) ?i64 {
-	return t.enum_field_int_value_in_module(id, t.cur_module)
-}
-
-// enum_field_int_value_in_module evaluates an enum member's value expression (`x = 1`,
-// `x = 1 << 2`, `x = SomeConst`) to an i64, following the same forms as the C backend.
-// `enum_module` is the enum's declaring module, so a const referenced by a member (`a = base`)
-// resolves in that module rather than the caller's.
-fn (t &Transformer) enum_field_int_value_in_module(id flat.NodeId, enum_module string) ?i64 {
-	mut field_values := map[string]i64{}
-	field_exprs := map[string]flat.NodeId{}
-	mut resolving := map[string]bool{}
-	return t.enum_field_int_value_with_enum(id, enum_module, u32(0), mut field_values, field_exprs, mut resolving)
-}
-
 fn (t &Transformer) enum_field_int_value_with_enum(id flat.NodeId, enum_module string, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId, mut resolving map[string]bool) ?i64 {
 	if int(id) < 0 || int(id) >= t.a.nodes.len {
 		return none
@@ -4605,38 +4556,6 @@ fn (mut t Transformer) prepare_comptime_reflected_for_roles() {
 	t.comptime_reflected_for_roles = roles.move()
 }
 
-fn (t &Transformer) comptime_for_container_uses_reflected_field(container_id flat.NodeId) bool {
-	if t.subtree_has_comptime_field_selector(container_id) {
-		return true
-	}
-	if int(container_id) < 0 || int(container_id) >= t.a.nodes.len {
-		return false
-	}
-	// This helper only reads AST nodes while the borrow is live.
-	container := unsafe { &t.a.nodes[int(container_id)] }
-	if container.kind != .ident || container.value.len == 0 {
-		return false
-	}
-	// A common reflection pattern first saves `value := object.$(field.name)`
-	// and then iterates `value`. Find that source declaration in the template;
-	// its cloned concrete declaration no longer contains the `$` selector.
-	for candidate_id in 0 .. t.a.nodes.len {
-		// This read-only scan keeps the borrowed AST node valid.
-		candidate := unsafe { &t.a.nodes[candidate_id] }
-		if candidate.kind != .decl_assign || candidate.children_count < 2 {
-			continue
-		}
-		lhs := t.a.child_node(candidate, 0)
-		if lhs.kind != .ident || lhs.value != container.value {
-			continue
-		}
-		if t.subtree_has_comptime_field_selector(t.a.child(candidate, 1)) {
-			return true
-		}
-	}
-	return false
-}
-
 fn (t &Transformer) subtree_has_comptime_field_selector(id flat.NodeId) bool {
 	if int(id) < 0 || int(id) >= t.a.nodes.len {
 		return false
@@ -5116,17 +5035,6 @@ fn (mut t Transformer) clone_node_preserving_children_with_type(node flat.Node, 
 	})
 }
 
-// comptime_body_has_unsupported_late_generic reports whether inference marked a generic call
-// that could not be specialized after the normal monomorphization pass.
-fn (t &Transformer) comptime_body_has_unsupported_late_generic(stmts []flat.NodeId) bool {
-	for sid in stmts {
-		if t.subtree_has_unsupported_late_generic(sid) {
-			return true
-		}
-	}
-	return false
-}
-
 // comptime_body_has_unsupported reports whether any statement uses a comptime construct the unroll
 // cannot yet model: a `match <var>.typ_text()` type match, or (after substitution) `typeof(...)` that
 // still references the loop variable.
@@ -5182,22 +5090,6 @@ fn (t &Transformer) subtree_references_var(id flat.NodeId, var_name string) bool
 	}
 	for i in 0 .. node.children_count {
 		if t.subtree_references_var(t.a.child(node, i), var_name) {
-			return true
-		}
-	}
-	return false
-}
-
-fn (t &Transformer) subtree_has_unsupported_late_generic(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= t.a.nodes.len {
-		return false
-	}
-	node := t.a.node(id)
-	if node.kind == .call && node.value == comptime_unsupported_late_generic_call {
-		return true
-	}
-	for i in 0 .. node.children_count {
-		if t.subtree_has_unsupported_late_generic(t.a.child(node, i)) {
 			return true
 		}
 	}
@@ -5585,10 +5477,6 @@ fn comptime_generic_type_base(typ_id u32) u32 {
 	return transform_trimmed_type_id(syntax.generic_base())
 }
 
-fn parse_comptime_generic_type_base(typ string) string {
-	return flat.source_type_name(comptime_generic_type_base(flat.source_type_id(typ)))
-}
-
 fn (t &Transformer) type_index(typ_id u32, decl_module string) int {
 	mut key_id := t.comptime_field_type_id_key(typ_id, decl_module)
 	// Comptime metadata exposes the wrapped type's index; runtime reflection
@@ -5701,10 +5589,6 @@ fn (t &Transformer) comptime_field_type_id_key(typ_id u32, decl_module string) u
 		}
 	}
 	return flat.source_type_composition_two(.qualified, flat.source_type_id(decl_module), core_id)
-}
-
-fn comptime_is_primitive_type(typ string) bool {
-	return comptime_is_primitive_type_id(flat.source_type_id(typ))
 }
 
 fn comptime_is_primitive_type_id(typ_id u32) bool {
