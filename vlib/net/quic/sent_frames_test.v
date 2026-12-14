@@ -18,12 +18,27 @@ fn sent_frames_test_frame(text string) &SentFrame {
 	}
 }
 
+fn (mut s SentFrames) record_test_frame(pn u64, frame &SentFrame) {
+	frames := [frame]!
+	s.record(pn, frames[..])
+}
+
+fn (mut s SentFrames) lose_test_packet(pn u64) {
+	lost := [sent_frames_test_info(pn)]!
+	s.on_lost(lost[..])
+}
+
+fn (mut s SentFrames) ack_test_packet(pn u64) {
+	acked := [sent_frames_test_info(pn)]!
+	s.on_acked(acked[..])
+}
+
 // Every lost packet of a list gives back every frame it carried, once.
 fn test_lost_packets_queue_every_frame_once() {
 	mut s := SentFrames{}
 	s.record(4, [sent_frames_test_frame('a'), sent_frames_test_frame('b')])
-	s.record(5, [sent_frames_test_frame('c')])
-	s.record(6, [sent_frames_test_frame('d')])
+	s.record_test_frame(5, sent_frames_test_frame('c'))
+	s.record_test_frame(6, sent_frames_test_frame('d'))
 	lost := [sent_frames_test_info(4), sent_frames_test_info(5)]!
 	s.on_lost(lost[..])
 	s.on_lost(lost[..])
@@ -36,8 +51,8 @@ fn test_lost_packets_queue_every_frame_once() {
 // the list.
 fn test_acknowledged_packets_are_forgotten() {
 	mut s := SentFrames{}
-	s.record(1, [sent_frames_test_frame('a')])
-	s.record(2, [sent_frames_test_frame('b')])
+	s.record_test_frame(1, sent_frames_test_frame('a'))
+	s.record_test_frame(2, sent_frames_test_frame('b'))
 	packets := [sent_frames_test_info(1), sent_frames_test_info(2)]!
 	s.on_acked(packets[..])
 	assert s.in_flight.len == 0
@@ -50,11 +65,11 @@ fn test_acknowledged_packets_are_forgotten() {
 fn test_a_frame_is_queued_when_its_last_copy_is_lost() {
 	mut s := SentFrames{}
 	frame := sent_frames_test_frame('copied')
-	s.record(1, [frame])
-	s.record(2, [frame])
-	s.on_lost([sent_frames_test_info(1)])
+	s.record_test_frame(1, frame)
+	s.record_test_frame(2, frame)
+	s.lose_test_packet(1)
 	assert s.take_lost().len == 0, 'queued while a copy is in flight'
-	s.on_lost([sent_frames_test_info(2)])
+	s.lose_test_packet(2)
 	assert sent_frames_test_texts(s.take_lost()) == ['copied']
 }
 
@@ -63,12 +78,12 @@ fn test_a_frame_is_queued_when_its_last_copy_is_lost() {
 fn test_acknowledging_one_copy_ends_every_copy() {
 	mut s := SentFrames{}
 	frame := sent_frames_test_frame('copied')
-	s.record(1, [frame])
-	s.record(2, [frame])
-	s.record(3, [sent_frames_test_frame('later')])
-	s.on_acked([sent_frames_test_info(2)])
+	s.record_test_frame(1, frame)
+	s.record_test_frame(2, frame)
+	s.record_test_frame(3, sent_frames_test_frame('later'))
+	s.ack_test_packet(2)
 	assert sent_frames_test_texts(s.oldest_unacked()) == ['later']
-	s.on_lost([sent_frames_test_info(1)])
+	s.lose_test_packet(1)
 	assert s.take_lost().len == 0
 }
 
@@ -77,11 +92,11 @@ fn test_oldest_unacked_is_the_lowest_packet_number() {
 	mut s := SentFrames{}
 	assert s.oldest_unacked().len == 0
 	acked := sent_frames_test_frame('acked')
-	s.record(9, [sent_frames_test_frame('nine')])
+	s.record_test_frame(9, sent_frames_test_frame('nine'))
 	s.record(3, [acked, sent_frames_test_frame('three')])
-	s.record(7, [acked])
-	s.record(12, [sent_frames_test_frame('twelve')])
-	s.on_acked([sent_frames_test_info(7)])
+	s.record_test_frame(7, acked)
+	s.record_test_frame(12, sent_frames_test_frame('twelve'))
+	s.ack_test_packet(7)
 	assert sent_frames_test_texts(s.oldest_unacked()) == ['three']
 }
 
@@ -90,10 +105,10 @@ fn test_oldest_unacked_is_the_lowest_packet_number() {
 fn test_oldest_unacked_skips_an_acknowledged_lower_packet() {
 	mut s := SentFrames{}
 	acked := sent_frames_test_frame('acked')
-	s.record(9, [sent_frames_test_frame('nine')])
-	s.record(3, [acked])
-	s.record(4, [acked])
-	s.on_acked([sent_frames_test_info(4)])
+	s.record_test_frame(9, sent_frames_test_frame('nine'))
+	s.record_test_frame(3, acked)
+	s.record_test_frame(4, acked)
+	s.ack_test_packet(4)
 	assert sent_frames_test_texts(s.oldest_unacked()) == ['nine']
 }
 
@@ -103,10 +118,11 @@ fn test_oldest_unacked_skips_an_acknowledged_lower_packet() {
 fn test_equal_lost_frames_are_queued_once() {
 	mut s := SentFrames{}
 	s.record(1, [sent_frames_test_frame('same'), sent_frames_test_frame('other')])
-	s.record(2, [sent_frames_test_frame('same')])
-	s.record(3, [sent_frames_test_frame('same')])
-	s.on_lost([sent_frames_test_info(1), sent_frames_test_info(2)])
-	s.on_lost([sent_frames_test_info(3)])
+	s.record_test_frame(2, sent_frames_test_frame('same'))
+	s.record_test_frame(3, sent_frames_test_frame('same'))
+	lost := [sent_frames_test_info(1), sent_frames_test_info(2)]!
+	s.on_lost(lost[..])
+	s.lose_test_packet(3)
 	assert sent_frames_test_texts(s.take_lost()) == ['same', 'other']
 }
 
@@ -116,9 +132,9 @@ fn test_acknowledging_a_packet_ends_each_of_its_frames() {
 	frames := [sent_frames_test_frame('a'), sent_frames_test_frame('b'), sent_frames_test_frame('c')]
 	s.record(1, frames)
 	s.record(2, frames)
-	s.on_acked([sent_frames_test_info(2)])
+	s.ack_test_packet(2)
 	assert s.oldest_unacked().len == 0
-	s.on_lost([sent_frames_test_info(1)])
+	s.lose_test_packet(1)
 	assert s.take_lost().len == 0
 	assert frames.all(it.copies == 0)
 }
@@ -140,9 +156,8 @@ fn test_lost_frames_with_colliding_hashes_are_queued() {
 		frame := encode_retire_connection_id_frame(seq)!
 		if hash.sum64(frame, 0) & 0xfff == 0 {
 			want << frame.bytestr()
-			s.record(u64(want.len), [&SentFrame{ bytes: frame }])
-			lost := [sent_frames_test_info(u64(want.len))]!
-			s.on_lost(lost[..])
+			s.record_test_frame(u64(want.len), &SentFrame{ bytes: frame })
+			s.lose_test_packet(u64(want.len))
 		}
 	}
 	assert sent_frames_test_texts(s.take_lost()) == want
@@ -151,11 +166,11 @@ fn test_lost_frames_with_colliding_hashes_are_queued() {
 // Frames come back in the order they were first lost, whatever their bytes.
 fn test_lost_frames_keep_the_order_they_were_lost_in() {
 	mut s := SentFrames{}
-	mut want := []string{cap: 8}
-	for i, text in ['m', 'z', 'a', 'z', 'k', 'a', 'm', 'b'] {
-		s.record(u64(i), [sent_frames_test_frame(text)])
-		lost := [sent_frames_test_info(u64(i))]!
-		s.on_lost(lost[..])
+	texts := ['m', 'z', 'a', 'z', 'k', 'a', 'm', 'b']!
+	mut want := []string{cap: texts.len}
+	for i, text in texts {
+		s.record_test_frame(u64(i), sent_frames_test_frame(text))
+		s.lose_test_packet(u64(i))
 		if text !in want {
 			want << text
 		}
