@@ -396,8 +396,8 @@ fn (mut e QpackEncoder) encode_h3_test_field(stream_id u64, name string, value s
 	lines := [QpackFieldLine{
 		name:  name
 		value: value
-	}]!
-	return e.encode_field_section(stream_id, lines[..])
+	}]
+	return e.encode_field_section(stream_id, lines)
 }
 
 fn test_h3_conn_peer_control_stream_requires_settings_first() {

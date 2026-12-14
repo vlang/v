@@ -1987,13 +1987,13 @@ fn test_new_token_is_ignored_and_empty_token_rejected() {
 	defer {
 		c.handshake.free()
 	}
-	payload := [u8(0x07), 4, 1, 2, 3, 4]!
-	result := cid_test_send(mut c, payload[..], now)!
+	payload := [u8(0x07), 4, 1, 2, 3, 4]
+	result := cid_test_send(mut c, payload, now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.state == .established
 
-	empty := [u8(0x07), 0]!
-	r2 := cid_test_send(mut c, empty[..], now)!
+	empty := [u8(0x07), 0]
+	r2 := cid_test_send(mut c, empty, now)!
 	assert cid_test_close_code(r2)? == 0x07
 }
 
@@ -2113,8 +2113,8 @@ fn test_path_response_datagram_is_padded_and_sent_once() {
 	defer {
 		c.handshake.free()
 	}
-	challenge := [u8(0x1a), 8, 7, 6, 5, 4, 3, 2, 1]!
-	result := cid_test_send(mut c, challenge[..], now)!
+	challenge := [u8(0x1a), 8, 7, 6, 5, 4, 3, 2, 1]
+	result := cid_test_send(mut c, challenge, now)!
 	keys := c.app_write_keys or { panic('unreachable') }
 	mut found := false
 	for dg in result.outgoing {
@@ -3556,9 +3556,9 @@ fn test_process_timeouts_returns_the_next_deadline() {
 }
 
 fn mutation_test_retry(c &QuicConn, scid []u8, token []u8) ![]u8 {
-	header := [u8(0xf0), 0, 0, 0, 1, u8(c.scid.len)]!
+	header := [u8(0xf0), 0, 0, 0, 1, u8(c.scid.len)]
 	mut retry := []u8{cap: header.len + c.scid.len + 1 + scid.len + token.len + retry_integrity_tag_len}
-	retry << header[..]
+	retry << header
 	retry << c.scid
 	retry << u8(scid.len)
 	retry << scid

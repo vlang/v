@@ -1,8 +1,8 @@
 module quic
 
 fn (mut e QpackEncoder) encode_test_field(stream_id u64, line QpackFieldLine) !QpackEncodedFieldSection {
-	lines := [line]!
-	return e.encode_field_section(stream_id, lines[..])
+	lines := [line]
+	return e.encode_field_section(stream_id, lines)
 }
 
 fn test_qpack_is_sensitive_matches_known_fields() {
