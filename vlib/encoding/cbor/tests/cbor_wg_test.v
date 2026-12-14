@@ -33,14 +33,18 @@ fn extract_hex_literals(text string) []string {
 		start := idx + needle.len
 		end := text.index_after("'", start) or { break }
 		raw := text[start..end]
-		mut clean := []u8{cap: raw.len}
-		for c in raw {
-			if c == ` ` || c == `\t` || c == `\n` || c == `\r` {
-				continue
+		if raw.contains_any(' \t\n\r') {
+			mut clean := []u8{cap: raw.len}
+			for c in raw {
+				if c == ` ` || c == `\t` || c == `\n` || c == `\r` {
+					continue
+				}
+				clean << c
 			}
-			clean << c
+			out << clean.bytestr()
+		} else {
+			out << raw
 		}
-		out << clean.bytestr()
 		i = end + 1
 	}
 	return out

@@ -45,3 +45,56 @@ fn test_option_fn_passing_to_alias() {
 	d := new_static_router(anon_2)
 	assert d == anon_2
 }
+
+struct Foo {
+mut:
+	func ?fn (voidptr) ?bool = unsafe { nil }
+}
+
+fn callback(foo &Foo) ?bool {
+	return foo.func? == callback
+}
+
+fn test_optional_callback_with_voidptr_argument() {
+	t := Foo{
+		func: callback
+	}
+	assert t.func? == callback
+	assert callback == t.func?
+	assert !(t.func? != callback)
+	assert !(callback != t.func?)
+	call_fn := t.func?
+	assert call_fn(&t)?
+
+	mut a := Foo{}
+	a.func = callback
+	assert a.func? == callback
+	assert callback == a.func?
+	call_fn2 := a.func?
+	assert call_fn2(&a)?
+}
+
+type DataFn = fn (name string) string
+
+fn which_lang(name string) string {
+	return name
+}
+
+fn find_func(name string) ?DataFn {
+	a := ?DataFn(which_lang)
+	return a
+}
+
+fn find_func2(name string) ?DataFn {
+	a := if name == 'vlang' { ?DataFn(which_lang) } else { none }
+	return a
+}
+
+fn test_optional_function_assignment() {
+	if a := find_func('foo') {
+		assert a('bar') == 'bar'
+	}
+	if b := find_func('foo') {
+		assert b('bar') == 'bar'
+	}
+}

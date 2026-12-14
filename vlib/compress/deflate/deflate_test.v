@@ -259,11 +259,20 @@ fn test_truncated_zlib_payload_fails() {
 }
 
 fn test_zlib_inserted_bytes_before_adler_fails() {
-	enc := compress('zlib injected trailer bytes'.repeat(4).bytes())!
+	data := 'zlib injected trailer bytes'.repeat(4).bytes()
+	enc := compress(data)!
 	mut bad := []u8{cap: enc.len + 2}
 	bad << enc[..enc.len - 4]
 	bad << [u8(0xaa), 0x55]
 	bad << enc[enc.len - 4..]
+	defer {
+		// The test owns the input and both stream buffers.
+		unsafe {
+			bad.free()
+			enc.free()
+			data.free()
+		}
+	}
 	decompress(bad) or {
 		assert err.msg() == 'invalid zlib stream: trailing data before adler32'
 		return
@@ -272,11 +281,20 @@ fn test_zlib_inserted_bytes_before_adler_fails() {
 }
 
 fn test_gzip_inserted_bytes_before_trailer_fails() {
-	enc := compress('gzip injected trailer bytes'.repeat(4).bytes(), format: .gzip)!
+	data := 'gzip injected trailer bytes'.repeat(4).bytes()
+	enc := compress(data, format: .gzip)!
 	mut bad := []u8{cap: enc.len + 1}
 	bad << enc[..enc.len - 8]
 	bad << u8(0x42)
 	bad << enc[enc.len - 8..]
+	defer {
+		// The test owns the input and both stream buffers.
+		unsafe {
+			bad.free()
+			enc.free()
+			data.free()
+		}
+	}
 	decompress(bad) or {
 		assert err.msg() == 'invalid gzip stream: trailing data before trailer'
 		return

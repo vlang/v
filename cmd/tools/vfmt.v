@@ -34,7 +34,8 @@ struct FormatOptions {
 	module_search_paths []string // the expanded `-path` roots, where the compiler also looks for imported modules
 	backend             string = 'c'
 mut:
-	diff_cmd string // filled in when -diff or -verify is passed
+	diff_cmd           string // filled in when -diff or -verify is passed
+	parser_preferences ?&compiler_pref.Preferences
 }
 
 const formatted_file_token = '\@\@\@' + 'FORMATTED_FILE: '
@@ -102,7 +103,9 @@ fn main() {
 	if term_colors {
 		os.setenv('VCOLORS', 'always', true)
 	}
-	foptions.vlog('vfmt foptions: ${foptions}')
+	if foptions.is_verbose {
+		eprintln('vfmt foptions: ${foptions}')
+	}
 	if foptions.is_worker {
 		// -worker should be added by a parent vfmt process.
 		// We launch a sub process for each file because
@@ -134,21 +137,23 @@ fn main() {
 	if files.len == 0 {
 		print_vfmt_help_and_exit()
 	}
+	verify_in_process := foptions.in_process && foptions.is_verify
+	list_in_process := foptions.in_process && foptions.is_l
 	mut cli_args_no_files := []string{}
-	for idx, a in os.args {
-		if idx == 0 {
-			cli_args_no_files << a
-			continue
-		}
-		if a !in files {
-			cli_args_no_files << a
+	if verify_in_process || list_in_process {
+		foptions.parser_preferences = new_formatter_preferences(false)
+	} else {
+		for idx, a in os.args {
+			if idx == 0 || a !in files {
+				cli_args_no_files << a
+			}
 		}
 	}
 	mut errors := 0
 	mut has_internal_error := false
 	for file in files {
 		fpath := os.real_path(file)
-		if foptions.is_verify && foptions.in_process {
+		if verify_in_process {
 			// For a small amount of files, it is faster to process
 			// everything directly in the same process, single threaded,
 			// when vfmt is compiled with `-gc none`:
@@ -158,7 +163,7 @@ fn main() {
 			}
 			continue
 		}
-		if foptions.is_l && foptions.in_process {
+		if list_in_process {
 			// `v test-fmt` checks that every file can be formatted this way, many files per
 			// process, without starting a worker for each.
 			if !foptions.list_file_in_process(fpath) {
@@ -168,8 +173,9 @@ fn main() {
 		}
 		mut worker_command_array := cli_args_no_files.clone()
 		worker_command_array << ['-worker', fpath]
-		worker_cmd := worker_command_array.join(' ')
-		foptions.vlog('vfmt worker_cmd: ${worker_cmd}')
+		if foptions.is_verbose {
+			eprintln('vfmt worker_cmd: ${worker_command_array.join(' ')}')
+		}
 		worker_result := os.exec(worker_command_array)
 		// Guard against a possibly crashing worker process.
 		if worker_result.exit_code != 0 {
@@ -218,7 +224,7 @@ fn main() {
 
 fn (foptions &FormatOptions) verify_file(fpath string) bool {
 	content := os.read_file(fpath) or { return false }
-	fcontent := foptions.formatted_content_from_file(fpath, false) or { return false }
+	fcontent := foptions.formatted_content_from_file(fpath, false, content) or { return false }
 	return fcontent == content
 }
 
@@ -232,17 +238,11 @@ fn (foptions &FormatOptions) list_file_in_process(fpath string) bool {
 		eprintln('File ${fpath} could not be read')
 		return false
 	}
-	formatted := foptions.formatted_content_from_file(fpath, true) or { return false }
+	formatted := foptions.formatted_content_from_file(fpath, true, content) or { return false }
 	if formatted != content {
 		eprintln('File needs formatting: ${fpath}')
 	}
 	return true
-}
-
-fn (foptions &FormatOptions) vlog(msg string) {
-	if foptions.is_verbose {
-		eprintln(msg)
-	}
 }
 
 fn (foptions &FormatOptions) should_migrate_json2(file string) bool {
@@ -321,21 +321,39 @@ fn importer_and_parent_dirs(file string) []string {
 	return dirs
 }
 
-fn (foptions &FormatOptions) formatted_content_from_file(file string, report_diagnostics bool) !string {
-	return foptions.formatted_content_with_imports_from(file, report_diagnostics, file)
+fn (foptions &FormatOptions) formatted_content_from_file(file string, report_diagnostics bool, source ?string) !string {
+	return foptions.formatted_content_with_imports_from(file, report_diagnostics, file, source)
+}
+
+fn new_formatter_preferences(migrate_json2 bool) &compiler_pref.Preferences {
+	mut prefs := compiler_pref.new_preferences()
+	prefs.is_fmt = true
+	prefs.migrate_json2 = migrate_json2
+	prefs.preserve_comptime_conditionals = true
+	prefs.supports_inline_asm = true
+	return prefs
 }
 
 // formatted_content_with_imports_from formats `file`, resolving its imports as if it
 // were `import_file`: stdin is staged in a temporary folder, but its imports belong
 // to the caller's working directory.
-fn (foptions &FormatOptions) formatted_content_with_imports_from(file string, report_diagnostics bool, import_file string) !string {
-	foptions.vlog('vfmt running v.gen.v over file: ${file}')
-	mut prefs := compiler_pref.new_preferences()
-	prefs.is_fmt = true
-	prefs.migrate_json2 = foptions.should_migrate_json2(file)
-	prefs.preserve_comptime_conditionals = true
-	prefs.supports_inline_asm = true
+fn (foptions &FormatOptions) formatted_content_with_imports_from(file string, report_diagnostics bool, import_file string, source ?string) !string {
+	if foptions.is_verbose {
+		eprintln('vfmt running v.gen.v over file: ${file}')
+	}
+	migrate_json2 := foptions.should_migrate_json2(file)
+	prefs := if base := foptions.parser_preferences {
+		&compiler_pref.Preferences{
+			...*base
+			migrate_json2: migrate_json2
+		}
+	} else {
+		new_formatter_preferences(migrate_json2)
+	}
 	mut p := compiler_parser.Parser.new(prefs)
+	if content := source {
+		p.preload_source(file, content)
+	}
 	mut a := p.parse_file(file)
 	if a.formatter_migrate_json2 && imports_json(a)
 		&& foptions.resolves_project_json_module(import_file) {
@@ -377,19 +395,23 @@ fn (foptions &FormatOptions) format_file(file string) {
 	vfmt_output_path := os.join_path(vtmp_folder, 'vfmt_${ulid}_${file_name}')
 	if file.contains('_vfmt_off') {
 		os.cp(file, vfmt_output_path) or { panic(err) }
-		foptions.vlog('format_file copied the file ${file} as it was, 1:1, since its name contains `_vfmt_off`.')
+		if foptions.is_verbose {
+			eprintln('format_file copied the file ${file} as it was, 1:1, since its name contains `_vfmt_off`.')
+		}
 		eprintln('${formatted_file_token}${vfmt_output_path}')
 		return
 	}
 	formatted_content := foptions.formatted_content_from_file(file, !foptions.is_verify
-		&& !foptions.is_c) or {
+		&& !foptions.is_c, none) or {
 		if foptions.is_verify || foptions.is_c {
-			_ = foptions.formatted_content_from_file(file, true) or { exit(2) }
+			_ = foptions.formatted_content_from_file(file, true, none) or { exit(2) }
 		}
 		exit(2)
 	}
 	os.write_file(vfmt_output_path, formatted_content) or { panic(err) }
-	foptions.vlog('vfmt wrote ${formatted_content.len} bytes to ${vfmt_output_path}.')
+	if foptions.is_verbose {
+		eprintln('vfmt wrote ${formatted_content.len} bytes to ${vfmt_output_path}.')
+	}
 	eprintln('${formatted_file_token}${vfmt_output_path}')
 }
 
@@ -404,10 +426,12 @@ fn (foptions &FormatOptions) format_pipe() {
 		os.rm(stdin_path) or {}
 	}
 	formatted_content := foptions.formatted_content_with_imports_from(stdin_path, true,
-		os.join_path(os.getwd(), 'vfmt_stdin.v')) or { exit(1) }
+		os.join_path(os.getwd(), 'vfmt_stdin.v'), none) or { exit(1) }
 	print(formatted_content)
 	flush_stdout()
-	foptions.vlog('vfmt wrote ${formatted_content.len} bytes to stdout.')
+	if foptions.is_verbose {
+		eprintln('vfmt wrote ${formatted_content.len} bytes to stdout.')
+	}
 }
 
 fn (mut foptions FormatOptions) post_process_file(file string, formatted_file_path string) ! {
