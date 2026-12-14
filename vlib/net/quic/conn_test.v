@@ -2677,18 +2677,24 @@ fn test_acknowledged_and_draining_frames_are_not_resent_in_every_space() {
 fn test_retry_sends_the_client_hello_once() {
 	loss_states := [false, true]!
 	for lost in loss_states {
-		mut c, pn, now := event_test_start(.initial)!
+		mut c, pn, start := event_test_start(.initial)!
 		want := event_test_expected_frame(c, .initial)
 		defer {
 			c.handshake.free()
 		}
 		if lost {
-			event_test_lose(mut c, .initial, pn, now)!
+			event_test_lose(mut c, .initial, pn, start)!
 		}
 		c.loss_detection.pto_count = 1
 		next_pn := c.pn_spaces.initial.next_send_pn
-		retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
-		result := c.poll(retry, now)!
+		now := start + 20
+		result := if lost {
+			retry := mutation_test_retry(c, conn_retry_scid, conn_retry_token)!
+			c.poll(retry, now)!
+		} else {
+			check_first_valid_retry(mut c, start)!
+			c.poll(none, now)!
+		}
 		assert c.retry_accepted
 		// Retry resets recovery (RFC 9002 §6.3) but preserves packet numbering
 		// (RFC 9000 §17.2.5.3). Only the resent ClientHello counts as in flight.
@@ -4166,28 +4172,24 @@ fn mutation_test_retry(c &QuicConn, scid []u8, token []u8) ![]u8 {
 // RFC 9000 §17.2.5.2 and §7.2: a Retry switches the client to the server's
 // new connection ID and token, and RFC 9001 §5.2 rederives the Initial keys
 // from it. A second Retry is ignored.
-fn test_retry_accepts_only_the_first_valid_packet() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	assert c.loss_detection.timer_set_at == 0
+fn check_first_valid_retry(mut c QuicConn, start u64) ! {
+	assert c.loss_detection.timer_set_at == start
 	old_dcid := c.dcid.clone()
 	mut bad_retry := mutation_test_retry(c, conn_retry_scid, [u8(0x70)])!
 	bad_retry[bad_retry.len - 1] ^= 0xff
-	c.process_retry(bad_retry, u64(5))!
+	c.process_retry(bad_retry, start + 5)!
 	assert !c.retry_accepted
 	assert c.dcid == old_dcid
-	assert c.loss_detection.timer_set_at == 0
+	assert c.loss_detection.timer_set_at == start
 
 	// Check the discard directly (RFC 9002 §6.3). A poll would reset the
 	// timer again when resending the ClientHello.
 	c.initial_received.insert(3)
 	new_scid := conn_retry_scid
 	token := conn_retry_token
-	c.process_retry(mutation_test_retry(c, new_scid, token)!, u64(10))!
+	c.process_retry(mutation_test_retry(c, new_scid, token)!, start + 10)!
 	assert c.retry_accepted
-	assert c.loss_detection.timer_set_at == 10, 'the Retry discard did not reset the timer at 10'
+	assert c.loss_detection.timer_set_at == start + 10
 	assert c.dcid == new_scid
 	assert c.peer_scid == new_scid
 	assert c.retry_scid or { []u8{} } == new_scid
@@ -4197,7 +4199,7 @@ fn test_retry_accepts_only_the_first_valid_packet() {
 	assert c.initial_keys_server == derive_packet_protection_keys(secrets.server)!
 	assert c.initial_received.is_empty(), 'packets received before the Retry are still recorded'
 	other_scid := [u8(0x61), 0x62, 0x63, 0x64]
-	c.process_retry(mutation_test_retry(c, other_scid, token)!, u64(20))!
+	c.process_retry(mutation_test_retry(c, other_scid, token)!, start + 20)!
 	assert c.dcid == new_scid, 'a second Retry was accepted'
 }
 
