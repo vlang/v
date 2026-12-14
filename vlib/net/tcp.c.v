@@ -180,7 +180,7 @@ pub fn (mut c TcpConn) close() ! {
 
 // read_ptr reads data from the tcp connection to the given buffer. It reads at most `len` bytes.
 // It returns the number of actually read bytes, which can vary between 0 to `len`.
-pub fn (c TcpConn) read_ptr(buf_ptr &u8, len int) !int {
+pub fn (c &TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 	mut res := 0
 	mut ecode := 0
 	if deadline_set(c.read_deadline) && time.now() >= c.read_deadline {
@@ -254,7 +254,7 @@ pub fn (c TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 // read reads data from the tcp connection into the mutable buffer `buf`.
 // The number of bytes read is limited to the length of the buffer `buf.len`.
 // The returned value is the number of read bytes (between 0 and `buf.len`).
-pub fn (c TcpConn) read(mut buf []u8) !int {
+pub fn (c &TcpConn) read(mut buf []u8) !int {
 	return c.read_ptr(buf.data, buf.len)!
 }
 
@@ -375,7 +375,7 @@ pub fn (mut c TcpConn) set_write_timeout(t time.Duration) {
 }
 
 @[inline]
-pub fn (c TcpConn) wait_for_read() ! {
+pub fn (c &TcpConn) wait_for_read() ! {
 	return wait_for_read(c.sock.handle, c.read_deadline, c.read_timeout)
 }
 

@@ -48,9 +48,6 @@ struct WindowsToolCacheFileInformation {
 	file_index_low        u32
 }
 
-// MOVEFILE_REPLACE_EXISTING, the flag that makes `MoveFileExW` overwrite the destination
-// instead of failing. `os.rename` cannot express this: on Windows it is `_wrename`, which
-// fails outright whenever the destination already exists.
 const movefile_replace_existing = u32(0x00000001)
 const toolcache_windows_file_share_all = u32(0x00000001 | 0x00000002 | 0x00000004)
 const toolcache_windows_file_share_read_write = u32(0x00000001 | 0x00000002)
@@ -292,8 +289,7 @@ fn windows_binary_file_identity(path string) ?string {
 // a half written one, and never has the executable it is starting truncated underneath it.
 // `destination` regularly already exists: a tool whose own sources and compiler are
 // unchanged keeps its cache key, so a rebuild triggered by an imported vlib module lands
-// in the very same slot. Replacing it is what `replace_file_atomically` is for; a plain
-// `os.rename` would fail there on Windows.
+// in the very same slot. A running tool may need to be displaced first.
 fn publish_atomically(staged string, destination string) bool {
 	if !replace_file_atomically(staged, destination) {
 		os.rm(staged) or {}

@@ -19871,6 +19871,7 @@ const c_winapi_extern_symbols = {
 	'DeleteFiber':                     true
 	'DeleteFileW':                     true
 	'DestroyWindow':                   true
+	'DeviceIoControl':                 true
 	'DisconnectNamedPipe':             true
 	'EmptyClipboard':                  true
 	'ExitProcess':                     true
@@ -19897,6 +19898,7 @@ const c_winapi_extern_symbols = {
 	'GetComputerNameW':                true
 	'GetConsoleMode':                  true
 	'GetConsoleScreenBufferInfo':      true
+	'GetConsoleTitleW':                true
 	'GetCurrentDirectoryW':            true
 	'GetCurrentProcess':               true
 	'GetCurrentProcessId':             true
