@@ -18,7 +18,7 @@ const handshake_test_cert_pem = '-----BEGIN CERTIFICATE-----\nMIIEOTCCAyECFG64Q2
 const handshake_test_key_pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIJKQIBAAKCAgEAuoAjh+pSL5AFVZyxeCWi4t04wvn7DT7WFJHUp07RDlc91ACz\n/JhYn4pSQPAb76t/L0NQ+rsU1EFW6tdCRwC2fqBd2WUZRKPBSIOj83iYw7JL/ay5\n8G5p7DDuNWKumkf7PA/W1SeNF3qSGXpuLUhqf1VLOvcjL0KRciDUZTgI9eQ7J0t6\nhB96lfFagrU5Q3BPdUoL+y0B9jeP80gh6IliTK5EYUKTGf8FSM34CxeJO6BFxgoQ\nUd0g+Q64JelhuF/6UuxzOnEKzet1kb1v83qYQMLNdOZ4eSayN09N/7WTkNlm8rNU\nEGuB3EKAFvvlHCMXm/1aachzffBaB8kLoVpTOP01jFhRs8cP6NPPSskH+OPi7/Em\nUz97k1GZd1bvSk4wpe1aNFKiUs4Ug8otjWqzcoxMBnEopY8MMXtaUwnExG3ueeeS\nznLDjc2iDgKMMuTVmAROc+kuCjeNuYl0i/44cpMmsGVW8OrtVPKLEKhLkbwqg6bJ\nAmFpcbo3ATaJWEfkkgqDOAJ9618OyePGon+q2sVc9rwUXZOyiYPQ0r8ZmYhyz705\n5UHvkmfm6EV8sdJymJNu67nDc/8sj8yqKEtEHpFE2dHM8fx8iDltgL1vvvS1r/wZ\nwVG5gTy35REa2pcmggqLFsOWpXniRqXwVDNjOERN/340zopv+UoR8b+myW8CAwEA\nAQKCAgEAkcoffF0JOBMOiHlAJhrNtSiX+ZruzNDlCxlgshUjyWEbfQG7sWbqSHUZ\njZflTrqyZqDpyca7Jp2ZM2Vocxa0klIMayfj08trCaOWY3pPeROE4d3HUJMPjEpH\nvEXTFdnVJIOBPgl3+vWfBfm17QIh9j4X3BVbVNNl3WCaiDGAl699Kl+Pe38cFeCh\nD3JZPEWsZ5SlvwjU8sNGbThjAWN8C1NjMuCXG4hGej5Ae3M/nPPR91jgnw4Me4Ut\nIL3K3RVyGqaqAPJjLsu0kWQUArJAGMfvUkXjwVklkaUV5SHtJBs+pdTXjyprTmJR\nvSXWWON5zkAEEJNY7QcZaeKYi96PFLUFI+ciEdnXn74CfSKhgZCBo+OyFZjDWW5R\nNmgAbZTN2RW0z+V54Lg36JfJrmiGs8TN06KwNjFo+iOJCdQnoUSIhTlmMfVbXPah\ntRfQvwqtfqVS9W/jkiGq9yDDqyXx093R/QTM/XqDlWJ2iOJFppOJefGFCWF6Fwll\nVT9povTAGQmXFiAxwFZxWtbFa0i8fP5QG80X6l/gRklSd6ZXAVvcLkaFGqxunDAe\nrYC2jBwHWRpVmbxw880SWRzlAsJXc7M8PQnBTlyX1mFZNnwAJgqplz0BQHQhQh4V\nqNfisUm9smtda+Hr9GBBUxs09ulery3I0lQjsArVxPqPVgUbFPECggEBANqLA5fH\n2LupOBoFH/fK5jixyGdSB8eJvU+XuS8RBBexnzTQApmDHiU7Axa/cKvxAfUgwBpU\n6OIsL6Lq6wowVInBgo7GraACwspGMIP8Z7+A8qDgSWIcpXP21Ny2RW+nukdH8ZnV\nTFtiFxLYU9GRfzSUcqvE0miKfMGP/S9Cqbew00K6CQ2xurLTR2AchfUQZJJIg7eF\nRBoftthXLQ+s1JoiLJX2gqCliFy32RMAUP+pKvKVJmVQh8bxEkoEzTV2eY7eTxsH\nJDH5hD66EZ5bW/nVAMruJ3iKjy3WvjDbnddNAz9IFKrd1RMP9dgSEKuSv/HhqwPe\n1q9Wm6LWZo8BlYcCggEBANp3M14QMcMxRlZE0TiSopi1CaE8OG0C9apToS1dol2s\n4lCsWHVPIC516LMPGU0bmCdtwJey1mgXQEKVxCWHkVhhoCKT/tN53o5qkptrhrXL\npbqmRfoMXI7LwJU+Vqi5fwSPGrSR/IzHwCUL7pHTbYN7wT5rr2rcC84XYSX31TFm\nNfMnbDuUk33ycAo07Vqts5A5FN+xViEUMFSDmfA2XmOAV77awz0l/3n3qOg9lQYe\nU4Av2nT19lGELirLInkB1ndLirWAcLaCBXKOLW4bzpNm9Bt8aiziVzcUzlJlLa+1\nnb/7//xzKi0eM/BhyJfhsmOz5B8AQ6Ca/keDk8M7JtkCggEARl8DDinE6VCpBv/l\ndlX4YgMlQ9fPN3pr4ig58iTpi3Ofj1L3s1TcLSLecMG+Vy9o8PTVxuTWhJWz1SMO\nAh7j6ePM1Yq2N9MLxDRrxOROyASOnCz8lEIjKL8vdc6fdz+sJO3OpzleuAJS6beM\n7euK6XRvpE3hbtZBK9bgsQonOkYPEOp0pds4AgM0dYdZvzrDF7OP7lVUQ5E4wFr5\n4JVHdEZS0wsoru/+g9STaqHscxaXBLvwPCl9Pxs7R2haZ7+5jr6Y/FwFVK5C3ivu\nJm7GpCDpe27KeO8tAZancXYWUlCzHfpo5Ug/Jz85a5UNlyHO+uUuuzVTLeyWew3M\nwnnBGwKCAQEAqGTBP3wUH3TX1p9s9cJxemvxZEra44woeIXF8wX9pV8hgzWVabb4\nA1f3ai31Pq5KdfnvPf8nrUxex/RRIOyCaDG4EW8qOS/zEKutHgef6nly4ZBQ2BC3\nN4pug5ttiNiSw5za5NyyYoGF5ghweA8UlwjJR6gRqri6kL0MsQt7VXyHkUmN787y\ncV5yZiut2PuTMVQOdu5miVDagAqAmdwOnXvMJtzRKU0kw4rWs0zklbbCfkhkh0sf\n9m2AeJPjmoqEGags3wKF3ugR8t8MvZbJgG0XNCiOXtKIj3iGIJTExm+jjNxd0OWk\nWOqy9lMpH4lky91ZtVuqxR0za0RMnWv24QKCAQBe8l0w9AYVNGDLv1jyPcbsncty\nNYI81yqe2mL+TC00sMCeil7C7WCP7kRklY01rH5q5gJ9Q1UV+bOj2fQdXDmQ5Bgo\n41jseh44gkbuXAeWcSDrDkJCrfvlNqFobTmUb8cdb9aQlHYfOJ31367LJspiw2SY\nmCbnLQ5sMnyBiMkcn0GfBV6IAkZVN73DPa8a1m/0Qrrv1GmBJFVbuZd9d/hAWpHa\nekhXPq0Sta+RNDfBR3aI5lAmVA17qRGiubQYJ+Ldq0aRJ40fGE51ctoSU/5RMcmh\n6+Qro+jSC94L46xMFp+1J5atgB1p/jVzTT/Ws7SLyotYUSL8zU7tcLiycQXs\n-----END RSA PRIVATE KEY-----\n'
 
 const handshake_test_cert_der = handshake_test_pem_to_der(handshake_test_cert_pem)
-const handshake_test_cert_framed = build_fake_certificate(handshake_test_cert_der)!
+const handshake_test_cert_framed = build_fake_certificate([]u8{}, []u8{})!
 const handshake_server_random = []u8{len: 32, init: 0x22}
 const handshake_versions_ext = encode_extension(ext_supported_versions, [
 	u8(tls_version_1_3 >> 8),
@@ -162,11 +162,13 @@ fn build_fake_encrypted_extensions_with_alpn(server_transport_params QuicTranspo
 	return encode_handshake_message(.encrypted_extensions, body)!
 }
 
-fn build_fake_certificate(cert_der []u8) ![]u8 {
-	// One certificate with a three-byte length and a two-byte empty extensions list.
-	entry_len := 3 + cert_der.len + 2
-	mut body := []u8{cap: 4 + entry_len}
-	body << u8(0) // certificate_request_context length = 0
+// Build one CertificateEntry directly in the message body.
+fn build_fake_certificate(request_context []u8, extensions []u8) ![]u8 {
+	cert_der := handshake_test_cert_der
+	entry_len := 3 + cert_der.len + 2 + extensions.len
+	mut body := []u8{cap: 4 + request_context.len + entry_len}
+	body << u8(request_context.len)
+	body << request_context
 	body << u8(entry_len >> 16)
 	body << u8(entry_len >> 8)
 	body << u8(entry_len)
@@ -174,8 +176,9 @@ fn build_fake_certificate(cert_der []u8) ![]u8 {
 	body << u8(cert_der.len >> 8)
 	body << u8(cert_der.len)
 	body << cert_der
-	body << u8(0)
-	body << u8(0)
+	body << u8(extensions.len >> 8)
+	body << u8(extensions.len)
+	body << extensions
 	return encode_handshake_message(.certificate, body)!
 }
 
@@ -263,9 +266,7 @@ fn drive_to_wait_encrypted_extensions(client_random []u8) !(&Tls13ClientHandshak
 	}
 }
 
-// drive_to_certificate returns the trust error for the self-signed test
-// certificate. Tests continuing past this point install their own chain.
-fn drive_to_certificate(client_random []u8, server_initial_scid []u8) !(&Tls13ClientHandshake, FakeServerHandshake, string) {
+fn drive_to_wait_certificate(client_random []u8, server_initial_scid []u8) !(&Tls13ClientHandshake, FakeServerHandshake) {
 	mut h, server := drive_to_wait_encrypted_extensions(client_random)!
 
 	ee_framed := build_fake_encrypted_extensions(QuicTransportParameters{
@@ -274,7 +275,14 @@ fn drive_to_certificate(client_random []u8, server_initial_scid []u8) !(&Tls13Cl
 	})!
 	ee_msg, _ := parse_handshake_message(ee_framed)!
 	h.process_encrypted_extensions(ee_msg, ee_framed, server_initial_scid, client_original_dcid, none)!
+	assert h.state() == .wait_certificate
+	return h, server
+}
 
+// drive_to_certificate returns the trust error for the self-signed test
+// certificate. Tests continuing past this point install their own chain.
+fn drive_to_certificate(client_random []u8, server_initial_scid []u8) !(&Tls13ClientHandshake, FakeServerHandshake, string) {
+	mut h, server := drive_to_wait_certificate(client_random, server_initial_scid)!
 	cert_msg, _ := parse_handshake_message(handshake_test_cert_framed)!
 	h.process_certificate_or_request(cert_msg, handshake_test_cert_framed) or { return h, server, err.msg() }
 	return h, server, ''
@@ -655,19 +663,16 @@ fn build_fake_hello_retry_request() ![]u8 {
 
 fn test_certificate_request_rejected() {
 	client_random := []u8{len: 32, init: 0x44}
-	mut h, server, cert_err_msg := drive_to_certificate(client_random, certificate_request_server_scid)!
+	mut h, server := drive_to_wait_certificate(client_random, certificate_request_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	_ = cert_err_msg
-	// drive_to_certificate leaves state at .wait_certificate regardless of
-	// whether Certificate trust-verified; feed a CertificateRequest into
-	// that same state instead of a Certificate.
 	cr_framed := encode_handshake_message(.certificate_request, []u8{len: 1})!
 	cr_msg, _ := parse_handshake_message(cr_framed)!
 	h.process_certificate_or_request(cr_msg, cr_framed) or {
 		assert err.msg().contains('does not support')
+		assert err.code() == int(tls_alert_to_quic_error(.handshake_failure))
 		return
 	}
 	assert false, 'expected CertificateRequest to be rejected'
@@ -680,33 +685,18 @@ fn test_certificate_request_rejected() {
 // never sends a CertificateRequest of its own. This was parsed but never
 // checked before the fix.
 fn test_certificate_rejects_nonempty_request_context() {
-	mut h, server, cert_err_msg := drive_to_certificate(client_random_88, certificate_request_server_scid)!
+	mut h, server := drive_to_wait_certificate(client_random_88, certificate_request_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	_ = cert_err_msg
 
-	der := handshake_test_cert_der
-	mut entry := []u8{cap: 3 + der.len + 2}
-	entry << u8(der.len >> 16)
-	entry << u8(der.len >> 8)
-	entry << u8(der.len)
-	entry << der
-	entry << u8(0)
-	entry << u8(0)
-	mut body := []u8{cap: 2 + 3 + entry.len}
-	body << u8(1) // certificate_request_context length = 1 (must be 0)
-	body << u8(0xab)
-	body << u8(entry.len >> 16)
-	body << u8(entry.len >> 8)
-	body << u8(entry.len)
-	body << entry
-	cert_framed := encode_handshake_message(.certificate, body)!
+	cert_framed := build_fake_certificate([u8(0xab)], []u8{})!
 	cert_msg, _ := parse_handshake_message(cert_framed)!
 
 	h.process_certificate_or_request(cert_msg, cert_framed) or {
 		assert err.msg().contains('certificate_request_context')
+		assert err.code() == int(tls_alert_to_quic_error(.illegal_parameter))
 		return
 	}
 	assert false, 'expected a non-empty certificate_request_context to be rejected'
@@ -723,37 +713,14 @@ fn test_certificate_rejects_nonempty_request_context() {
 // process_certificate_verify (this same file) already guard against for
 // their own parse callees.
 fn test_process_certificate_or_request_preserves_illegal_extension_code() {
-	mut h, server, cert_err_msg := drive_to_certificate(client_random_88, certificate_request_server_scid)!
+	mut h, server := drive_to_wait_certificate(client_random_88, certificate_request_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
 	}
-	_ = cert_err_msg
 
-	der := handshake_test_cert_der
-	mut ext := []u8{cap: 5}
-	ext << u8(0)
-	ext << u8(43) // extension type 43 = supported_versions -- illegal in a CertificateEntry
-	ext << u8(0)
-	ext << u8(1)
-	ext << u8(0x03)
-
-	mut entry := []u8{cap: 3 + der.len + 2 + ext.len}
-	entry << u8(der.len >> 16)
-	entry << u8(der.len >> 8)
-	entry << u8(der.len)
-	entry << der
-	entry << u8(ext.len >> 8)
-	entry << u8(ext.len)
-	entry << ext
-
-	mut body := []u8{cap: 1 + 3 + entry.len}
-	body << u8(0) // certificate_request_context length = 0
-	body << u8(entry.len >> 16)
-	body << u8(entry.len >> 8)
-	body << u8(entry.len)
-	body << entry
-	cert_framed := encode_handshake_message(.certificate, body)!
+	// supported_versions (43) is illegal in a CertificateEntry.
+	cert_framed := build_fake_certificate([]u8{}, [u8(0), 43, 0, 1, 0x03])!
 	cert_msg, _ := parse_handshake_message(cert_framed)!
 
 	h.process_certificate_or_request(cert_msg, cert_framed) or {
