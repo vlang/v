@@ -1,4 +1,8 @@
-// vtest vflags: -ownership -gc none
+// vtest vflags: -ownership -autofree -gc none
+@[has_globals]
+module main
+
+__global signer_drops int
 
 interface Signer {
 	name() string
@@ -69,4 +73,30 @@ fn test_interface_clone_has_independent_fields_and_methods() {
 	second := holder.get_counter() or { panic(err) }
 	assert second.current() == 3
 	assert second.values[0] == 3
+}
+
+struct TrackedSigner {
+	copy bool
+}
+
+fn (s TrackedSigner) name() string {
+	return 'tracked'
+}
+
+fn (s TrackedSigner) clone() TrackedSigner {
+	return TrackedSigner{ copy: true }
+}
+
+fn (mut s TrackedSigner) free() {
+	if s.copy {
+		// Count the temporary independently of the context's own signer.
+		unsafe { signer_drops++ }
+	}
+}
+
+fn test_autofree_drops_unwrapped_interface_after_dispatch() {
+	ctx := Context{ signer: TrackedSigner{} }
+	assert ctx.signer()!.name() == 'tracked'
+	// The global counter is only written by the tracked signer's cleanup.
+	assert unsafe { signer_drops } == 1
 }

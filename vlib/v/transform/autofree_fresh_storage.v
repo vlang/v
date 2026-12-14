@@ -184,6 +184,21 @@ fn (mut t Transformer) autofree_value_has_independent_storage(id flat.NodeId, ex
 				t.optional_base_type(expected), visiting, depth + 1))
 		}
 		typ = types.unalias_type(t.tc.parse_type(t.optional_base_type(expected)))
+		// An optional interface field is cloned on success. Require the fallback
+		// and every implementation to be independent as well.
+		if typ is types.Interface && node.kind == .or_expr && node.children_count == 2
+			&& t.tc.ownership_expr_is_borrowed_projection(t.a.child(&node, 0)) {
+			impls := t.tc.interface_impl_names(typ.source_type_id())
+			if impls.len == 0 { return false }
+			for impl in impls {
+				if !t.autofree_clone_has_independent_storage(*t.tc.parse_type(impl)) {
+					return false
+				}
+			}
+			fallback := t.a.child(&node, 1)
+			return t.stmt_definitely_exits(fallback)
+				|| t.autofree_value_has_independent_storage(fallback, expected, visiting, depth + 1)
+		}
 	}
 	if typ is types.Pointer {
 		return node.kind == .nil_literal || (node.kind == .int_literal && node.value == '0')

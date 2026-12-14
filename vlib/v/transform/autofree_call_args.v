@@ -34,8 +34,15 @@ fn (mut t Transformer) prepare_autofree_parameter_proofs() {
 
 fn (mut t Transformer) autofree_call_cleanup_types(id flat.NodeId, call flat.Node) []u32 {
 	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr
-		|| call.children_count == 0
-		|| (t.tc.resolved_call_name(id) == none && int(id) !in t.generic_call_spec_cache) {
+		|| call.children_count == 0 {
+		return []u32{}
+	}
+	if call.children_count == 1 {
+		if receiver := t.autofree_unwrapped_interface_receiver(call) {
+			return [receiver]
+		}
+	}
+	if t.tc.resolved_call_name(id) == none && int(id) !in t.generic_call_spec_cache {
 		return []u32{}
 	}
 	name := t.call_name_for_node(id, call)
@@ -51,6 +58,34 @@ fn (mut t Transformer) autofree_call_cleanup_types(id flat.NodeId, call flat.Nod
 		t.call_param_offset_for_node(name, call, params)
 	}
 	return t.autofree_call_arg_types(id, call, name, params, offset, if variadic { 0 } else { -1 })
+}
+
+// A propagated interface result used only as a receiver can be released after
+// dispatch if no concrete method can retain the receiver or return its storage.
+fn (mut t Transformer) autofree_unwrapped_interface_receiver(call flat.Node) ?u32 {
+	callee := t.a.child_node(&call, 0)
+	if callee.kind != .selector || callee.children_count != 1 { return none }
+	receiver := t.a.child(callee, 0)
+	base := t.a.node(receiver)
+	if base.kind != .or_expr || base.value != '!' || base.children_count == 0 { return none }
+	source := t.a.child(base, 0)
+	if t.a.node(source).kind != .call { return none }
+	iface := t.resolve_interface_type_name(t.node_type(receiver))
+	if iface == 0 || callee.value !in t.tc.interface_abstract_method_names(iface)
+		|| !t.autofree_call_has_independent_storage(source) {
+		return none
+	}
+	impls := t.interface_impl_index_for_transform(iface).names.ids
+	if impls.len == 0 { return none }
+	for impl in impls {
+		method := t.tc.concrete_method_signature_key(impl, callee.value) or { return none }
+		decl := t.call_param_types_decl_index[method] or { return none }
+		proofs := t.autofree_parameter_proofs[decl.idx] or { return none }
+		if proofs.len != 1 || proofs[0].type_id != impl || !proofs[0].does_not_escape {
+			return none
+		}
+	}
+	return iface
 }
 
 // An unnamed fresh argument still needs an owner when a callee only reads it or
