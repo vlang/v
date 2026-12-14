@@ -12,6 +12,7 @@ module csv
 import strings
 import os
 import rand
+import runtime
 
 /******************************************************************************
 *
@@ -403,7 +404,7 @@ fn read_numbered_rows(mut reader csv.RandomAccessReader, start int, end int) !Nu
 }
 
 fn test_coherence() {
-	parts := 4
+	parts := if runtime.nr_cpus() >= 8 { 8 } else { 4 }
 	rows := 1000
 	columns := 1000
 	cell_count := u64(rows * columns)
