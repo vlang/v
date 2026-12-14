@@ -14002,6 +14002,13 @@ fn (t &Transformer) lock_colliding_main_substitution_type_text(original_id u32, 
 		// Locked arguments force semantic parsing without the declaration context;
 		// qualify a declaration-owned generic base along with those arguments.
 		base := if args_locked {
+			// In Pair[T, Context], locking T to main.Context must leave the
+			// literal Context in the module that declared the generic body.
+			for i, source_arg in source_syntax.generic_app_args() {
+				if !generic_id_contains_param(source_arg, generic_params) {
+					parts[i] = t.qualify_generic_arg_for_decl_module(parts[i], module_name)
+				}
+			}
 			t.qualify_decl_module_generic_base_id(concrete_syntax.generic_app_base(), module_name)
 		} else {
 			concrete_syntax.generic_app_base()
