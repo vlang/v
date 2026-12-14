@@ -698,14 +698,15 @@ fn test_a_mark_of_zero_serves_everything() {
 	assert r.changes_since(0).len == 3
 }
 
+// RFC 8032 section 7.1, tests 1 and 2.
+const registry_test_seed_hex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
+const registry_test_public_hex = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
+const registry_other_public_hex = '3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c'
+
 // The signature must not move when the change log grows, or appending to the
 // log would invalidate every signature the registry has already published.
 fn test_an_identical_registry_with_a_different_log_signs_the_same() {
-	_public, private := ed25519.generate_key() or {
-		assert false, 'key generation failed: ${err}'
-		return
-	}
-	os.setenv('VPM_REGISTRY_KEY', private.seed().hex(), true)
+	os.setenv('VPM_REGISTRY_KEY', registry_test_seed_hex, true)
 	defer { os.unsetenv('VPM_REGISTRY_KEY') }
 	mut a := new_registry()
 	a.add_module(feed_demo_info('alpha', '1.0.0'))
@@ -715,8 +716,9 @@ fn test_an_identical_registry_with_a_different_log_signs_the_same() {
 	b.record_change('note', 'alpha', '1.0.0')
 	assert a.changes.len == 1
 	assert b.changes.len == 2
-	assert a.signature() == b.signature(), 'the change log changed the signature'
-	assert a.verify_signature(a.public_key_hex(), b.signature()), 'a signature over one registry did not verify against an identical one'
+	sig := b.signature()
+	assert a.signature() == sig, 'the change log changed the signature'
+	assert a.verify_signature(a.public_key_hex(), sig), 'a signature over one registry did not verify against an identical one'
 }
 
 // An unparseable timestamp is skipped rather than reported, so a mirror asking
@@ -800,15 +802,14 @@ fn test_an_unsigned_registry_vouches_for_nothing() {
 fn test_a_signed_registry_verifies_against_its_own_key() {
 	os.unsetenv('VPM_REGISTRY_KEY')
 	r := new_demo_registry()
-	_public, private := ed25519.generate_key() or {
-		assert false, 'key generation failed: ${err}'
-		return
-	}
-	os.setenv('VPM_REGISTRY_KEY', private.seed().hex(), true)
-	assert r.public_key_hex().len == ed25519.public_key_size * 2
+	os.setenv('VPM_REGISTRY_KEY', registry_test_seed_hex, true)
+	defer { os.unsetenv('VPM_REGISTRY_KEY') }
+	public_key := r.public_key_hex()
+	assert public_key.len == ed25519.public_key_size * 2
+	assert public_key == registry_test_public_hex
 	sig := r.signature()
 	assert sig.len == ed25519.signature_size * 2
-	assert r.verify_signature(r.public_key_hex(), sig), 'the holder of the key could not verify its own registry'
+	assert r.verify_signature(public_key, sig), 'the holder of the key could not verify its own registry'
 }
 
 // A mirror that edits a checkout before serving it changes the canonical form,
@@ -817,11 +818,8 @@ fn test_a_signed_registry_verifies_against_its_own_key() {
 fn test_editing_the_registry_after_signing_breaks_verification() {
 	os.unsetenv('VPM_REGISTRY_KEY')
 	r := new_demo_registry()
-	_public, private := ed25519.generate_key() or {
-		assert false, 'key generation failed: ${err}'
-		return
-	}
-	os.setenv('VPM_REGISTRY_KEY', private.seed().hex(), true)
+	os.setenv('VPM_REGISTRY_KEY', registry_test_seed_hex, true)
+	defer { os.unsetenv('VPM_REGISTRY_KEY') }
 	sig := r.signature()
 	public_key := r.public_key_hex()
 
@@ -833,17 +831,10 @@ fn test_editing_the_registry_after_signing_breaks_verification() {
 fn test_a_signature_from_another_key_does_not_verify() {
 	os.unsetenv('VPM_REGISTRY_KEY')
 	r := new_demo_registry()
-	_public, private := ed25519.generate_key() or {
-		assert false, 'key generation failed: ${err}'
-		return
-	}
-	os.setenv('VPM_REGISTRY_KEY', private.seed().hex(), true)
+	os.setenv('VPM_REGISTRY_KEY', registry_test_seed_hex, true)
+	defer { os.unsetenv('VPM_REGISTRY_KEY') }
 	sig := r.signature()
-	other_public, _other_private := ed25519.generate_key() or {
-		assert false, 'key generation failed: ${err}'
-		return
-	}
-	assert !r.verify_signature(other_public.hex(), sig), 'a signature verified under an unrelated key'
+	assert !r.verify_signature(registry_other_public_hex, sig), 'a signature verified under an unrelated key'
 }
 
 fn test_malformed_hex_is_rejected_rather_than_trusted() {
@@ -856,8 +847,8 @@ fn test_malformed_hex_is_rejected_rather_than_trusted() {
 }
 
 fn test_signatures_do_not_depend_on_nested_map_insertion_order() {
-	_, private := ed25519.generate_key()!
-	os.setenv('VPM_REGISTRY_KEY', private.seed().hex(), true)
+	os.setenv('VPM_REGISTRY_KEY', registry_test_seed_hex, true)
+	defer { os.unsetenv('VPM_REGISTRY_KEY') }
 	mut a := new_registry()
 	mut b := new_registry()
 	for name in ['alpha', 'beta'] {
@@ -888,14 +879,15 @@ fn test_signatures_do_not_depend_on_nested_map_insertion_order() {
 	}
 	before := json2.encode(b.modules)
 	assert a.canonical_json() == b.canonical_json()
-	assert a.signature() == b.signature()
-	assert b.verify_signature(a.public_key_hex(), a.signature())
+	sig := a.signature()
+	assert sig == b.signature()
+	assert b.verify_signature(a.public_key_hex(), sig)
 	assert json2.encode(b.modules) == before
 }
 
 fn test_configuration_exposes_the_key_that_signs_the_registry() {
-	_, private := ed25519.generate_key()!
-	os.setenv('VPM_REGISTRY_KEY', private.seed().hex(), true)
+	os.setenv('VPM_REGISTRY_KEY', registry_test_seed_hex, true)
+	defer { os.unsetenv('VPM_REGISTRY_KEY') }
 	r := new_demo_registry()
 	config := json2.decode[RegistryConfig](handle_request(r, 'GET', '/config.json',
 		map[string]string{}))!
@@ -906,13 +898,10 @@ fn test_configuration_exposes_the_key_that_signs_the_registry() {
 fn test_the_config_route_names_the_vouching_key() {
 	os.unsetenv('VPM_REGISTRY_KEY')
 	r := new_demo_registry()
-	vouching_public, private := ed25519.generate_key() or {
-		assert false, 'key generation failed: ${err}'
-		return
-	}
-	os.setenv('VPM_REGISTRY_KEY', private.seed().hex(), true)
+	os.setenv('VPM_REGISTRY_KEY', registry_test_seed_hex, true)
+	defer { os.unsetenv('VPM_REGISTRY_KEY') }
 	result := handle_request(r, 'GET', '/config.json', map[string]string{})
-	assert result.contains(vouching_public.hex()), result
+	assert result.contains(registry_test_public_hex), result
 }
 
 // A key file readable by group or others lets any local user forge
@@ -931,17 +920,13 @@ fn test_group_readable_signing_key_is_not_loaded() {
 		os.chdir(original) or {}
 		os.rmdir_all(root) or {}
 	}
-	public, private := ed25519.generate_key() or {
-		assert false, 'key generation failed: ${err}'
-		return
-	}
 	key_file := os.join_path('.vpm-registry', 'signing.key')
-	os.write_file(key_file, private.seed().hex()) or { panic(err) }
+	os.write_file(key_file, registry_test_seed_hex) or { panic(err) }
 	r := new_registry()
 	os.chmod(key_file, 0o644) or { panic(err) }
 	assert r.public_key_hex() == '', 'a group-readable signing key was loaded'
 	os.chmod(key_file, 0o600) or { panic(err) }
-	assert r.public_key_hex() == public.hex(), 'a private signing key was refused'
+	assert r.public_key_hex() == registry_test_public_hex, 'a private signing key was refused'
 }
 
 // The permission gate above is Unix-only by design: Windows has no equivalent
