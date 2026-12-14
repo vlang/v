@@ -6960,6 +6960,20 @@ fn (mut tc TypeChecker) ownership_prescan_collapsed_field_arg(node flat.Node, in
 	}
 }
 
+fn (tc &TypeChecker) ownership_prescan_clone_receiver_type(id flat.NodeId, name string, local_types map[string]Type) ?Type {
+	if typ := local_types[name] {
+		return typ
+	}
+	// Before parallel body checking, p.name.clone() has only p's declared type.
+	// Resolve its field path so the caller sees the same owned return slots.
+	if tc.a.node(id).kind != .selector {
+		return none
+	}
+	root, path := tc.ownership_projection_root_path(id)
+	typ := local_types[root] or { return none }
+	return tc.returned_receiver_projection_type(typ, path)
+}
+
 fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
 	call_id := tc.ownership_unwrap_expr(id)
 	recv_id := tc.ownership_clone_receiver_id(call_id)
@@ -6983,7 +6997,7 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 				return tc.ownership_type_requires_destruction(info.return_type)
 			}
 		}
-		if recv_type := local_types[recv_name] {
+		if recv_type := tc.ownership_prescan_clone_receiver_type(recv_id, recv_name, local_types) {
 			clean := unalias_and_unwrap_pointer_type(recv_type)
 			if clean is Array || clean is ArrayFixed || clean is Map || clean is String {
 				return true
