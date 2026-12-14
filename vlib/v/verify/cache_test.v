@@ -169,7 +169,6 @@ fn test_proof_cache_leaves_a_directory_at_the_record_path() ! {
 	os.mkdir(cache.path())!
 	cache.store_proof(executable)!
 	assert os.is_dir(cache.path())
-	// `os.rename` moves a file into a directory that holds the target name.
 	assert os.ls(cache.path())!.len == 0
 	assert !cache.contains_proof()
 	assert os.ls(directory)!.len == 2

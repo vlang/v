@@ -24,17 +24,24 @@ fn parallel_test_module() &ssa.Module {
 	m.funcs[external_id] = external
 	consume := m.add_value(.func_ref, ssa.TypeID(0), 'consume', external_id)
 	count := 300
+	mut function_ids := []int{cap: count}
 	for i in 0 .. count {
-		m.new_function('f${i}', ssa.TypeID(0))
+		function_ids << m.new_function('f${i}', ssa.TypeID(0))
 	}
+	m.export_aliases['f0'] = 'entry_point'
+	dead := m.new_function('unreachable', ssa.TypeID(0))
+	dead_entry := m.add_block(dead, 'entry')
+	m.add_instr(.ret, dead_entry, ssa.TypeID(0), []ssa.ValueID{})
 	for i in 0 .. count {
-		func_id := m.new_function('f${i}', ssa.TypeID(0))
+		func_id := function_ids[i]
 		entry := m.add_block(func_id, 'entry')
 		shared_literal := m.add_value(.string_literal, string_type, 'shared', 0)
 		own_literal := m.add_value(.string_literal, string_type, 'only ${i}', 0)
 		m.add_instr(.call, entry, ssa.TypeID(0), [consume, shared_literal, own_literal])
-		earlier := m.add_value(.func_ref, ssa.TypeID(0), 'f${(i + count - 7) % count}', 0)
-		later := m.add_value(.func_ref, ssa.TypeID(0), 'f${(i + 11) % count}', 0)
+		earlier_index := (i + count - 7) % count
+		later_index := (i + 11) % count
+		earlier := m.add_value(.func_ref, ssa.TypeID(0), 'f${earlier_index}', function_ids[earlier_index])
+		later := m.add_value(.func_ref, ssa.TypeID(0), 'f${later_index}', function_ids[later_index])
 		m.add_instr(.call, entry, ssa.TypeID(0), [earlier])
 		m.add_instr(.call, entry, ssa.TypeID(0), [later])
 		m.add_instr(.ret, entry, ssa.TypeID(0), []ssa.ValueID{})
@@ -58,14 +65,23 @@ fn parallel_test_linked_text(g &Gen) []u8 {
 }
 
 fn test_parallel_generation_matches_sequential_generation() {
-	mut sequential := Gen.new(parallel_test_module())
-	sequential.gen()
 	mut pool := workers.new(3)
 	defer {
 		pool.close()
 	}
+	for prune_unused in [false, true] {
+		compare_parallel_test_generation(pool, prune_unused)
+	}
+}
+
+fn compare_parallel_test_generation(pool &workers.Pool, prune_unused bool) {
+	mut sequential := Gen.new(parallel_test_module())
+	sequential.prune_unused = prune_unused
+	sequential.gen()
 	mut parallel := Gen.new(parallel_test_module())
+	parallel.prune_unused = prune_unused
 	parallel.gen_parallel(pool)
+	assert parallel.macho.symbols.any(it.name == '_unreachable') == !prune_unused
 	assert parallel_test_linked_text(parallel) == parallel_test_linked_text(sequential)
 	assert parallel.macho.str_data == sequential.macho.str_data
 	assert parallel.macho.symbols.len == sequential.macho.symbols.len
