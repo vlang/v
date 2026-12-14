@@ -74,11 +74,12 @@ fn test_modular_powers_large_bases_power_of_two_moduli() {
 }
 
 fn test_mod_inverse_negative_operands() {
-	m := big.integer_from_int(97)
+	prime := 97
+	m := big.integer_from_int(prime)
 	assert big.integer_from_int(-3).mod_inverse(m)! == big.integer_from_int(32)
 	for value in -200 .. 0 {
 		a := big.integer_from_int(value)
-		if a.gcd(m) == big.one_int {
+		if value % prime != 0 {
 			inverse := a.mod_inverse(m)!
 			assert inverse >= big.zero_int
 			assert inverse < m
@@ -100,19 +101,24 @@ fn test_big_mod_pow_even_moduli_with_wide_power_of_two_factors() {
 	exponents := [big.one_int.left_shift(60), big.one_int.left_shift(64) + big.one_int]
 	odd_factors := [big.integer_from_int(3), big.integer_from_int(97),
 		big.integer_from_string('1152921504606846977')!]!
-	for k in [u32(61), 99, 120, 121] {
-		m2 := big.one_int.left_shift(k)
-		for m1 in odd_factors {
-			m := m1 * m2
-			negative_m := m.neg()
-			for value in [-10, -3, -2, 2, 3, 6, 10] {
-				base := big.integer_from_int(value)
-				for exponent in exponents {
+	powers_of_two := [u32(61), 99, 120, 121]!.map(big.one_int.left_shift(it))
+	for value in [-10, -3, -2, 2, 3, 6, 10]! {
+		base := big.integer_from_int(value)
+		for exponent in exponents {
+			// Each factor has the same residue across all pairings with the other factors.
+			mut odd_residues := []big.Integer{cap: odd_factors.len}
+			for m1 in odd_factors {
+				odd_residues << base.big_mod_pow(exponent, m1)!
+			}
+			for m2 in powers_of_two {
+				even_residue := base.big_mod_pow(exponent, m2)!
+				for i, m1 in odd_factors {
+					m := m1 * m2
 					r := base.big_mod_pow(exponent, m)!
 					assert r >= big.zero_int && r < m
-					assert r.mod_euclid(m1) == base.big_mod_pow(exponent, m1)!
-					assert r.mod_euclid(m2) == base.big_mod_pow(exponent, m2)!
-					assert base.big_mod_pow(exponent, negative_m)! == r
+					assert r.mod_euclid(m1) == odd_residues[i]
+					assert r.mod_euclid(m2) == even_residue
+					assert base.big_mod_pow(exponent, m.neg())! == r
 				}
 			}
 		}
@@ -125,7 +131,9 @@ fn test_big_mod_pow_even_moduli_with_wide_power_of_two_factors() {
 }
 
 fn test_modular_power_large_positive_base_power_of_two() {
-	base := big.integer_from_radix('f'.repeat(4096) + '0003', 16)!
+	// 4096 hexadecimal f digits followed by 0003.
+	high := big.one_int.left_shift(4096 * 4) - big.one_int
+	base := high.left_shift(16) + big.three_int
 	exponent := big.integer_from_string('18446744073709551617')!
 	for modulus in [128, 256, 1024] {
 		m := big.integer_from_int(modulus)
