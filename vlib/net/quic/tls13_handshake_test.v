@@ -242,6 +242,11 @@ const handshake_client_scid = [u8(1), 2, 3, 4]
 const handshake_server_scid = [u8(0xaa), 0xbb, 0xcc, 0xdd]
 const certificate_request_server_scid = [u8(1), 2, 3, 4]
 
+const client_random_11 = []u8{len: 32, init: 0x11}
+const client_random_73 = []u8{len: 32, init: 0x73}
+const client_random_74 = []u8{len: 32, init: 0x74}
+const client_random_88 = []u8{len: 32, init: 0x88}
+
 // drive_to_wait_encrypted_extensions drives a real client handshake through
 // ClientHello and ServerHello only, leaving it in state .wait_encrypted_extensions
 // -- the common prefix every EncryptedExtensions-focused test (including
@@ -384,8 +389,7 @@ fn test_process_encrypted_extensions_rejects_missing_alpn() {
 // instead of RFC 9001 §8.2's specifically-mandated `missing_extension`
 // alert (-> QUIC error 0x016d).
 fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters() {
-	client_random := [32]u8{init: 0x73}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
+	mut h, server := drive_to_wait_encrypted_extensions(client_random_73)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -422,8 +426,7 @@ fn test_process_encrypted_extensions_rejects_missing_quic_transport_parameters()
 // field independently and can't see this cross-field inconsistency; only
 // process_encrypted_extensions, which holds peer_initial_scid, can.
 fn test_process_encrypted_extensions_rejects_stateless_reset_token_with_zero_length_scid() {
-	client_random := [32]u8{init: 0x74}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
+	mut h, server := drive_to_wait_encrypted_extensions(client_random_74)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -469,8 +472,7 @@ fn test_process_encrypted_extensions_rejects_preferred_address_with_zero_length_
 }
 
 fn test_process_encrypted_extensions_rejects_original_dcid_mismatch() {
-	client_random := [32]u8{init: 0x73}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
+	mut h, server := drive_to_wait_encrypted_extensions(client_random_73)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -495,8 +497,7 @@ fn test_process_encrypted_extensions_rejects_original_dcid_mismatch() {
 }
 
 fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_id() {
-	client_random := [32]u8{init: 0x74}
-	mut h, server := drive_to_wait_encrypted_extensions(client_random[..])!
+	mut h, server := drive_to_wait_encrypted_extensions(client_random_74)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -530,8 +531,7 @@ fn test_process_encrypted_extensions_rejects_unexpected_retry_source_connection_
 // or crashing, rather than pretending to reach .connected with a
 // certificate this repo cannot actually trust.
 fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
-	client_random := [32]u8{init: 0x11}
-	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], handshake_server_scid)!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random_11, handshake_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -553,8 +553,7 @@ fn test_handshake_reaches_certificate_and_reports_the_known_trust_gap() {
 // for a real, different implementation) computes -- proving both sides
 // actually agree, not just that the client didn't crash.
 fn test_handshake_certificate_verify_and_finished_with_real_cryptography() {
-	client_random := [32]u8{init: 0x11}
-	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], handshake_server_scid)!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random_11, handshake_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -728,8 +727,7 @@ fn test_certificate_request_rejected() {
 // never sends a CertificateRequest of its own. This was parsed but never
 // checked before the fix.
 fn test_certificate_rejects_nonempty_request_context() {
-	client_random := [32]u8{init: 0x88}
-	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], certificate_request_server_scid)!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random_88, certificate_request_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -772,8 +770,7 @@ fn test_certificate_rejects_nonempty_request_context() {
 // process_certificate_verify (this same file) already guard against for
 // their own parse callees.
 fn test_process_certificate_or_request_preserves_illegal_extension_code() {
-	client_random := [32]u8{init: 0x88}
-	mut h, server, cert_err_msg := drive_to_certificate(client_random[..], certificate_request_server_scid)!
+	mut h, server, cert_err_msg := drive_to_certificate(client_random_88, certificate_request_server_scid)!
 	defer {
 		h.free()
 		unsafe { server.priv_key.free() }
@@ -912,9 +909,8 @@ fn test_process_finished_rejects_bad_verify_data() {
 // guard; this test would have reliably reproduced the original bug as a
 // process abort, not a clean test failure.
 fn test_free_is_idempotent() {
-	client_random := [32]u8{init: 0x11}
 	mut h, _ := Tls13ClientHandshake.start(ClientHandshakeParams{
-		random:               client_random[..]
+		random:               client_random_11
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
 			initial_source_connection_id: handshake_client_scid
@@ -940,9 +936,8 @@ fn test_free_is_idempotent() {
 // test_crypto_stream_reassembler_data_returns_independent_copy for the same
 // bug class.
 fn test_application_secrets_and_handshake_secrets_return_independent_copies() {
-	client_random := [32]u8{init: 0x11}
 	mut h, _ := Tls13ClientHandshake.start(ClientHandshakeParams{
-		random:               client_random[..]
+		random:               client_random_11
 		server_name:          'example.com'
 		transport_parameters: QuicTransportParameters{
 			initial_source_connection_id: handshake_client_scid
