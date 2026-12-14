@@ -32,6 +32,8 @@ fn test_receive_window_note_received_rejects_exceeding_advertised() {
 	w.note_received(100)!
 	w.note_received(150) or {
 		assert err.msg().contains('FLOW_CONTROL_ERROR')
+		assert err.code() == 0x03
+		assert w.received == 100
 		return
 	}
 	assert false, 'expected exceeding the advertised limit to be rejected'
