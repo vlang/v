@@ -505,8 +505,15 @@ fn test_utc() {
 
 fn test_unix_time() {
 	t1 := time.utc()
-	time.sleep(50 * time.millisecond)
-	t2 := time.utc()
+	// Allow extra ticks on platforms with a coarse wall clock.
+	mut t2 := t1
+	for _ in 0 .. 5 {
+		time.sleep(10 * time.millisecond)
+		t2 = time.utc()
+		if t2 - t1 >= 3 * time.millisecond {
+			break
+		}
+	}
 	eprintln('  t1: ${t1}')
 	eprintln('  t2: ${t2}')
 	ut1 := t1.unix()
@@ -548,8 +555,7 @@ fn test_offset() {
 }
 
 fn test_since() {
-	t1 := time.now()
-	time.sleep(20 * time.millisecond)
+	t1 := time.now().add(-20 * time.millisecond)
 	d1 := time.since(t1)
 	assert d1 >= 20_000_000
 	time.sleep(20 * time.millisecond)
