@@ -318,17 +318,16 @@ fn test_random_access_large_cells() {
 	unsafe { csv_text.free() }
 
 	for mem_buf_size in [16, 64 * 1024] {
-		for quote_remove in [false, true] {
-			mut csvr := csv.csv_reader(
-				file_path:    file_path
-				mem_buf_size: mem_buf_size
-				end_line_len: csv.endline_crlf_len
-				quote_remove: quote_remove
-			)!
-			want := if quote_remove { large_cell } else { quoted_cell }
-			assert_large_first_cell(mut csvr, want)!
-			csvr.dispose_csv_reader()
-		}
+		mut csvr := csv.csv_reader(
+			file_path:    file_path
+			mem_buf_size: mem_buf_size
+			end_line_len: csv.endline_crlf_len
+			quote_remove: true
+		)!
+		assert_large_first_cell(mut csvr, large_cell)!
+		csvr.quote_remove = false
+		assert_large_first_cell(mut csvr, quoted_cell)!
+		csvr.dispose_csv_reader()
 	}
 	// Both window sizes have finished comparing these expected strings.
 	unsafe {
@@ -363,6 +362,23 @@ fn test_random_access_large_cells() {
 	unsafe { ram_text.free() }
 }
 
+fn numbered_rows(start int, end int, columns int) strings.Builder {
+	// Each cell contains at most six digits and one delimiter.
+	mut b := strings.new_builder((end - start) * columns * 7)
+	mut value := u64(start * columns)
+	for _ in start .. end {
+		for col in 0 .. columns {
+			if col > 0 {
+				b.write_u8(`,`)
+			}
+			b.write_u_decimal(value)
+			value++
+		}
+		b.write_string('\n')
+	}
+	return b
+}
+
 fn test_coherence() {
 	rows := 1000
 	columns := 1000
@@ -373,25 +389,20 @@ fn test_coherence() {
 		defer {
 			f.close()
 		}
-		// A cell contains at most six digits and one delimiter.
-		mut b := strings.new_builder(rows * columns * 7)
-		defer {
-			// The reader uses the file once the write is complete.
-			unsafe { b.free() }
+		// Generate independent row ranges and write them in row order.
+		parts := 4
+		mut jobs := []thread strings.Builder{cap: parts}
+		for part in 0 .. parts {
+			jobs << spawn numbered_rows(part * rows / parts, (part + 1) * rows / parts, columns)
 		}
-		mut value := u64(0)
-		for _ in 0 .. rows {
-			for col in 0 .. columns {
-				if col > 0 {
-					b.write_u8(`,`)
-				}
-				b.write_u_decimal(value)
-				value++
+		for job in jobs {
+			mut b := job.wait()
+			defer {
+				// The synchronous write has finished borrowing this chunk.
+				unsafe { b.free() }
 			}
-			b.write_string('\n')
+			unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 		}
-		// The synchronous write borrows the builder's bytes.
-		unsafe { f.write_full_buffer(b.data, uint(b.len))! }
 	}
 
 	// The large file crosses many default read windows. Smaller fixtures
