@@ -162,8 +162,7 @@ you need to override it.
 
 ## before_request
 
-For one piece of setup on every request, `Context` can have a `before_request`
-method:
+Define `before_request` on `Context` to set up each routed request.
 
 ```v ignore
 struct Context {
@@ -180,6 +179,43 @@ pub fn (ctx &Context) before_request() {
 The `$if` keeps the trace out of any build that does not pass
 `-d trace_before_request`, `-prod` or not. For anything that is not a tracing
 aid, prefer middleware — it is easier to remove and to test.
+
+## Request cleanup
+
+Pair `before_request` with `teardown_request` for cleanup at the end of dispatch.
+
+```v
+module main
+
+import veb
+
+pub struct Context {
+	veb.Context
+mut:
+	scratch []u8
+}
+
+pub fn (mut ctx Context) before_request() {
+	ctx.scratch = []u8{cap: 128}
+}
+
+pub fn (mut ctx Context) teardown_request() {
+	ctx.scratch.clear()
+}
+
+pub struct App {}
+
+@['/']
+pub fn (mut app App) index(mut ctx Context) veb.Result {
+	ctx.scratch << 'ok'.bytes()
+	return ctx.text(ctx.scratch.bytestr())
+}
+
+fn main() {
+	mut app := &App{}
+	veb.run[App, Context](mut app, 8080)
+}
+```
 
 ## Testing a veb app
 
