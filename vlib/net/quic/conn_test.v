@@ -2066,11 +2066,7 @@ fn test_retire_prior_to_at_cid_limit_and_on_repeated_sequence() {
 
 // RFC 9000 §19.15: NEW_CONNECTION_ID while sending with a zero-length DCID is
 // PROTOCOL_VIOLATION.
-fn test_new_connection_id_with_zero_length_dcid_is_protocol_violation() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
+fn check_new_connection_id_with_zero_length_dcid_is_protocol_violation(mut c QuicConn) {
 	c.dcid = []u8{}
 	mut result := PollResult{}
 	c.dispatch_one_rtt_frame(NewConnectionIdFrame{
@@ -2080,6 +2076,7 @@ fn test_new_connection_id_with_zero_length_dcid_is_protocol_violation() {
 	}, u64(10), mut result) or {
 		assert err.code() == 0x0a, err.msg()
 		assert c.dcid.len == 0
+		assert !c.peer_cids_seeded
 		assert c.peer_cids.len == 0
 		assert c.pending_retire_cids.len == 0
 		return
@@ -4211,6 +4208,8 @@ fn test_client_one_rtt_control_frames_before_finished() {
 	check_max_streams_only_raises_its_own_direction(mut c)!
 	check_path_challenges_beyond_the_cap_are_dropped(mut c)!
 	check_handshake_done_before_own_finished_does_not_confirm(mut c)!
+	// Run the protocol violation last because it replaces the destination ID.
+	check_new_connection_id_with_zero_length_dcid_is_protocol_violation(mut c)
 }
 
 // HANDSHAKE_DONE confirms the handshake only together with the rest of RFC
