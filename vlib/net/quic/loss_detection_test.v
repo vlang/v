@@ -290,9 +290,13 @@ fn ld_lost_packet(pn u64, elapsed time.Duration) SentPacketInfo {
 	}
 }
 
+const ld_test_pto = 100 * time.millisecond
+const ld_first_loss = ld_lost_packet(0, 0)
+const ld_four_pto_losses = [ld_first_loss, ld_lost_packet(1, 4 * ld_test_pto)]
+
 fn test_is_persistent_congestion_requires_prior_rtt_sample_existed_at_send_time() {
-	pto := 100 * time.millisecond
-	lost := [ld_lost_packet(0, 0), ld_lost_packet(1, 4 * pto)]
+	pto := ld_test_pto
+	lost := ld_four_pto_losses
 	// No RTT sample has ever been taken.
 	assert !is_persistent_congestion(lost, pto, time.Duration(0), none)
 	// A sample exists, but only AFTER the earliest lost packet was sent --
@@ -303,12 +307,12 @@ fn test_is_persistent_congestion_requires_prior_rtt_sample_existed_at_send_time(
 }
 
 fn test_is_persistent_congestion_congestion_period_includes_max_ack_delay() {
-	pto := 100 * time.millisecond
+	pto := ld_test_pto
 	max_ack_delay := 50 * time.millisecond
 	// Span is 350ms: enough to qualify against a bare 3*pto=300ms
 	// threshold, but NOT enough once RFC 9002 §7.6.1 correctly folds
 	// max_ack_delay into the congestion-period formula: (100+50)*3=450ms.
-	lost := [ld_lost_packet(0, 0), ld_lost_packet(1, 350 * time.millisecond)]
+	lost := [ld_first_loss, ld_lost_packet(1, 350 * time.millisecond)]
 	assert !is_persistent_congestion(lost, pto, max_ack_delay, u64(1_000_000_000))
 	assert is_persistent_congestion(lost, pto, time.Duration(0), u64(1_000_000_000))
 }
@@ -369,29 +373,33 @@ fn test_on_ack_received_persistent_congestion_includes_max_ack_delay_for_initial
 }
 
 fn test_is_persistent_congestion_contiguous_batch_spanning_three_ptos() {
-	pto := 100 * time.millisecond
-	lost := [ld_lost_packet(0, 0), ld_lost_packet(1, 4 * pto)]
+	pto := ld_test_pto
+	lost := ld_four_pto_losses
 	assert is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
 }
 
 fn test_is_persistent_congestion_requires_span_at_least_three_ptos() {
-	pto := 100 * time.millisecond
-	lost := [ld_lost_packet(0, 0), ld_lost_packet(1, 2 * pto)]
+	pto := ld_test_pto
+	mut lost := [ld_first_loss, ld_lost_packet(1, 2 * pto)]
 	assert !is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
+	lost[1] = ld_lost_packet(1, 3 * pto - time.nanosecond)
+	assert !is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
+	lost[1] = ld_lost_packet(1, 3 * pto)
+	assert is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
 }
 
 fn test_is_persistent_congestion_requires_contiguous_packet_numbers() {
-	pto := 100 * time.millisecond
+	pto := ld_test_pto
 	// pn0 and pn2 both lost, spanning enough time, but pn1 -- which must
 	// ALSO have been declared lost for persistent congestion to hold -- is
 	// absent from this batch (it survived: acked, or still outstanding).
-	lost := [ld_lost_packet(0, 0), ld_lost_packet(2, 4 * pto)]
+	lost := [ld_first_loss, ld_lost_packet(2, 4 * pto)]
 	assert !is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
 }
 
 fn test_is_persistent_congestion_requires_at_least_two_ack_eliciting_packets() {
-	pto := 100 * time.millisecond
-	lost := [ld_lost_packet(0, 0)]
+	pto := ld_test_pto
+	lost := ld_four_pto_losses[..1]
 	assert !is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
 }
 
