@@ -567,6 +567,22 @@ fn test_full_handshake_reaches_confirmed_over_fake_transport() {
 	assert c.loss_detection.pto_count == 3, 'a repeated HANDSHAKE_DONE reset pto_count'
 	assert c.loss_detection.timer_set_at == before
 	assert c.unvalidated_probe_space() == none
+
+	// Check NEW_TOKEN last because the empty token closes the connection.
+	check_new_token_after_confirmation(mut c, now + 1000)!
+}
+
+// RFC 9000 §19.7 allows ignoring NEW_TOKEN but requires a FRAME_ENCODING_ERROR
+// for an empty token.
+fn check_new_token_after_confirmation(mut c QuicConn, now u64) ! {
+	pn := conn_test_next_app_pn(c)
+	valid := cid_test_send(mut c, [u8(0x07), 4, 1, 2, 3, 4], now)!
+	assert cid_test_close_code(valid) == none, valid.events.str()
+	assert c.state == .established
+	assert conn_test_next_app_pn(c) == pn + 1
+
+	empty := cid_test_send(mut c, [u8(0x07), 0], now)!
+	assert (cid_test_close_code(empty) or { u64(0) }) == 0x07
 }
 
 // handshake_completion_is_complete is a tiny same-module accessor so tests
@@ -1952,23 +1968,6 @@ fn check_invalid_peer_retirement(mut c QuicConn, seq u64, now u64) ! {
 	assert c.state == .established
 	result := cid_test_send(mut c, encode_retire_connection_id_frame(seq)!, now)!
 	assert (cid_test_close_code(result) or { u64(0) }) == 0x0a, 'sequence ${seq}'
-}
-
-// RFC 9000 §19.7: a client may ignore NEW_TOKEN, but an empty token is a
-// FRAME_ENCODING_ERROR.
-fn test_new_token_is_ignored_and_empty_token_rejected() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	payload := [u8(0x07), 4, 1, 2, 3, 4]
-	result := cid_test_send(mut c, payload, now)!
-	assert cid_test_close_code(result) == none, result.events.str()
-	assert c.state == .established
-
-	empty := [u8(0x07), 0]
-	r2 := cid_test_send(mut c, empty, now)!
-	assert cid_test_close_code(r2)? == 0x07
 }
 
 // A peer that keeps rotating connection IDs must not grow this connection's
