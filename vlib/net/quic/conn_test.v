@@ -834,17 +834,10 @@ fn check_close_event(result PollResult, expected_code u64, reason string) ! {
 
 // poll processes incoming packets before it acts on a deferred close.
 // Only the peer's error should be reported when both arrive on the same poll.
-fn test_initial_peer_close_supersedes_pending_local_close() {
-	mut c, _, server_keys, now := initial_test_connection()!
-	defer {
-		c.handshake.free()
-	}
-	check_pending_close_race(mut c, .initial, server_keys, 1, now)!
-}
-
 fn check_pending_close_race(mut c QuicConn, level LongPacketType, server_keys QuicPacketProtectionKeys, pn u64, now u64) ! {
 	assert c.app_write_keys == none
 	c.close(99, 'local shutdown')
+	assert c.pending_close != none
 	assert c.state() == .handshaking
 	peer_close := encode_connection_close_frame(false, 7, 0, 'peer shutdown')!
 	packet := build_fake_long_header_packet(level, c.scid, conn_server_scid, pn, peer_close, server_keys)!
@@ -3787,6 +3780,10 @@ fn test_initial_ack_postpones_queued_probe() {
 	probe := due.outgoing[0].bytes
 	assert probe[0] & 0xf0 == 0xc0, 'the anti-deadlock probe is not an Initial packet'
 	assert probe.len >= 1200, 'the Initial probe datagram has ${probe.len} bytes'
+
+	// The ACK used Initial packet 0. Have the peer close in packet 1
+	// while the client still has a probe in flight.
+	check_pending_close_race(mut c, .initial, server_keys, 1, postponed + 1)!
 }
 
 // RFC 9002 Appendix A.11: dropping Initial keys resets the loss detection
