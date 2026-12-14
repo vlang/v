@@ -43,7 +43,8 @@ fn appendix_b_decoder_after_b2() !QpackDecoder {
 fn test_appendix_b2_dynamic_table() {
 	mut dec := new_qpack_decoder(220)
 
-	assert appendix_b_capacity == [u8(0x3f), 0xbd, 0x01]
+	expected_capacity := [u8(0x3f), 0xbd, 0x01]!
+	assert appendix_b_capacity == expected_capacity[..]
 
 	// Apply the capacity instruction and the first insert directly against the
 	// exact bytes the RFC shows, to pin the wire format itself.
@@ -68,7 +69,8 @@ fn test_appendix_b2_dynamic_table() {
 	assert result.lines[1].name == ':path'
 	assert result.lines[1].value == '/sample/path'
 	assert result.decoder_instructions == encode_qpack_section_ack(4)
-	assert result.decoder_instructions == [u8(0x84)]
+	expected_ack := [u8(0x84)]!
+	assert result.decoder_instructions == expected_ack[..]
 }
 
 fn test_appendix_b3_speculative_insert() {
@@ -76,7 +78,8 @@ fn test_appendix_b3_speculative_insert() {
 
 	r := dec.apply_encoder_instruction(appendix_b_custom) or { panic('${err}') }
 	assert r.applied
-	assert r.decoder_instructions == [u8(0x01)]
+	expected_increment := [u8(0x01)]!
+	assert r.decoder_instructions == expected_increment[..]
 	assert dec.dynamic_table.size() == 160
 	assert dec.dynamic_table.insert_count() == 3
 }
@@ -85,7 +88,8 @@ fn test_appendix_b4_duplicate_and_stream_cancellation() {
 	mut dec := appendix_b_decoder_after_b2()!
 	dec.apply_encoder_instruction(appendix_b_custom) or { panic('${err}') }
 
-	assert appendix_b_duplicate == [u8(0x02)]
+	expected_duplicate := [u8(0x02)]!
+	assert appendix_b_duplicate == expected_duplicate[..]
 	r := dec.apply_encoder_instruction(appendix_b_duplicate) or { panic('${err}') }
 	assert r.applied
 	assert dec.dynamic_table.size() == 217
@@ -106,7 +110,8 @@ fn test_appendix_b4_duplicate_and_stream_cancellation() {
 	assert result.lines[2].value == 'custom-value'
 
 	cancel := encode_qpack_stream_cancellation(8)
-	assert cancel == [u8(0x48)]
+	expected_cancel := [u8(0x48)]!
+	assert cancel == expected_cancel[..]
 }
 
 fn test_appendix_b5_dynamic_table_insert_eviction() {
@@ -123,8 +128,8 @@ fn test_appendix_b5_dynamic_table_insert_eviction() {
 	// human-readable example deliberately does not -- both are equally valid
 	// on the wire, and requiring byte-identical output would be requiring a
 	// less-optimal encoder than the one actually built here.
-	insert5 := [u8(0x81), 0x0d, `c`, `u`, `s`, `t`, `o`, `m`, `-`, `v`, `a`, `l`, `u`, `e`, `2`]
-	r := dec.apply_encoder_instruction(insert5) or { panic('${err}') }
+	insert5 := [u8(0x81), 0x0d, `c`, `u`, `s`, `t`, `o`, `m`, `-`, `v`, `a`, `l`, `u`, `e`, `2`]!
+	r := dec.apply_encoder_instruction(insert5[..]) or { panic('${err}') }
 	assert r.applied
 	assert dec.dynamic_table.size() == 215
 	assert dec.dynamic_table.insert_count() == 5

@@ -10,8 +10,12 @@ fn test_encode_decode_ric_roundtrip() {
 	// v=1 when total_inserts=1000) would assert something no conformant
 	// encoder would ever actually produce, not a real round-trip case.
 	max_table_capacity := u64(220) // matches Appendix B.2's example, max_entries=6
-	for total_inserts in [u64(0), 2, 4, 6, 50, 1000] {
-		mut candidates := [u64(0), total_inserts]
+	totals := [u64(0), 2, 4, 6, 50, 1000]!
+	mut candidates := []u64{cap: 3}
+	for total_inserts in totals {
+		candidates.clear()
+		candidates << u64(0)
+		candidates << total_inserts
 		if total_inserts >= 1 {
 			candidates << total_inserts - 1
 		}
@@ -80,7 +84,7 @@ fn test_decode_base_rejects_negative_result() {
 }
 
 fn test_encode_decode_base_roundtrip() {
-	cases := [[u64(10), u64(15)], [u64(9), u64(6)], [u64(5), u64(5)], [u64(0), u64(0)]]
+	cases := [[u64(10), 15]!, [u64(9), 6]!, [u64(5), 5]!, [u64(0), 0]!]!
 	for c in cases {
 		req_insert_count, base := c[0], c[1]
 		sign, delta := encode_base(base, req_insert_count)
@@ -186,8 +190,8 @@ fn test_decode_qpack_field_line_empty_buffer_is_error() {
 }
 
 fn test_decode_field_section_prefix_zero_ric_zero_base() {
-	buf := [u8(0x00), 0x00]
-	prefix, consumed := decode_field_section_prefix(buf, 0, 0) or { panic('${err}') }
+	buf := [u8(0x00), 0x00]!
+	prefix, consumed := decode_field_section_prefix(buf[..], 0, 0) or { panic('${err}') }
 	assert prefix.required_insert_count == 0
 	assert prefix.base == 0
 	assert consumed == 2

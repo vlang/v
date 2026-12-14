@@ -1,7 +1,8 @@
 module quic
 
 fn test_encode_decode_section_ack_roundtrip() {
-	for id in [u64(0), 1, 4, 127, 128, 1_000_000] {
+	stream_ids := [u64(0), 1, 4, 127, 128, 1_000_000]!
+	for id in stream_ids {
 		buf := encode_qpack_section_ack(id)
 		decoded := decode_qpack_decoder_instruction(buf) or { panic('id=${id}: ${err}') }
 		assert decoded.has_instruction
