@@ -41,26 +41,29 @@ fn test_compute_retry_integrity_tag_is_deterministic() {
 }
 
 fn test_retry_packet_round_trip_verifies() {
-	original_dcid := [u8(0xaa), 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22]!
-	original_scid := [u8(0x55), 0x66, 0x77, 0x88]!
-	new_scid := [u8(9), 10, 11, 12]!
+	original_dcid_bytes := [u8(0xaa), 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22]!
+	original_dcid := original_dcid_bytes[..]
+	original_scid_bytes := [u8(0x55), 0x66, 0x77, 0x88]!
+	original_scid := original_scid_bytes[..]
+	new_scid_bytes := [u8(9), 10, 11, 12]!
+	new_scid := new_scid_bytes[..]
 	token := 'retry-token-bytes'.bytes()
 
 	// The Retry's own DCID must echo original_scid (RFC 9000 §17.2.5.1's
 	// echo requirement); its own SCID is the server's genuinely new value.
-	packet := build_test_retry_packet(original_scid[..], new_scid[..], token, original_dcid[..])!
+	packet := build_test_retry_packet(original_scid, new_scid, token, original_dcid)!
 
 	// verify_retry_integrity_tag first, matching parse_retry_packet's own
 	// documented contract ("Callers MUST call verify_retry_integrity_tag
 	// first and only call this function when it returns true") -- this test
 	// models the intended production call order, not just independent
 	// checks on the same fixture.
-	ok := verify_retry_integrity_tag(original_dcid[..], packet, false)!
+	ok := verify_retry_integrity_tag(original_dcid, packet, false)!
 	assert ok
 
-	parsed := parse_retry_packet(packet, original_dcid[..], original_scid[..])!
-	assert parsed.dcid == original_scid[..]
-	assert parsed.scid == new_scid[..]
+	parsed := parse_retry_packet(packet, original_dcid, original_scid)!
+	assert parsed.dcid == original_scid
+	assert parsed.scid == new_scid
 	assert parsed.retry_token == token
 	assert parsed.integrity_tag.len == retry_integrity_tag_len
 }
@@ -143,12 +146,13 @@ fn test_parse_retry_packet_rejects_scid_equal_to_original_dcid() {
 	// RFC 9000 §17.2.5.1: "A client MUST discard a Retry packet that
 	// contains a Source Connection ID field that is identical to the
 	// Destination Connection ID field of its Initial packet."
-	original_dcid := [u8(0xaa), 0xbb, 0xcc, 0xdd]!
+	original_dcid_bytes := [u8(0xaa), 0xbb, 0xcc, 0xdd]!
+	original_dcid := original_dcid_bytes[..]
 	original_scid := retry_original_scid
 	// SCID (the server's supposed new CID) is identical to the client's own
 	// original DCID -- not a real server-chosen replacement.
-	packet := build_test_retry_packet(original_scid, original_dcid[..], retry_test_token, original_dcid[..])!
-	parse_retry_packet(packet, original_dcid[..], original_scid) or {
+	packet := build_test_retry_packet(original_scid, original_dcid, retry_test_token, original_dcid)!
+	parse_retry_packet(packet, original_dcid, original_scid) or {
 		assert err.msg().contains('Source Connection ID')
 		return
 	}
