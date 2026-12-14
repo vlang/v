@@ -2732,6 +2732,15 @@ fn test_client_hello_probes_back_off_until_retry() {
 	assert stale.next_timeout == retried.next_timeout
 	assert c.loss_detection.pto_count == 0
 
+	check_post_retry_probe_failure(mut c, deadline)!
+}
+
+fn check_post_retry_probe_failure(mut c QuicConn, deadline u64) ! {
+	early := c.process_timeouts(deadline - 1)!
+	assert early.outgoing.len == 0
+	assert early.next_timeout or { 0 } == deadline
+	assert c.loss_detection.pto_count == 0
+
 	due := c.process_timeouts(deadline)!
 	assert due.outgoing.len == 1
 	assert c.loss_detection.pto_count == 1
@@ -2741,6 +2750,26 @@ fn test_client_hello_probes_back_off_until_retry() {
 	crypto := resend_test_crypto(due.outgoing[0], c.initial_keys_client)!
 	assert crypto.len == 1
 	assert crypto[0].data == c.client_hello
+	next := due.next_timeout or { panic('missing backed-off PTO') }
+	assert next > deadline
+
+	// A second callback for the old deadline must not fire the new timer.
+	stale := c.process_timeouts(deadline)!
+	assert stale.outgoing.len == 0
+	assert stale.next_timeout or { 0 } == next
+	assert c.loss_detection.pto_count == 1
+	assert c.state == .handshaking
+
+	// Exhaust packet numbers before the backed-off probe. Its failure must
+	// close the connection without sending queued crypto (RFC 9000 §10.2.1).
+	c.pn_spaces.initial.next_send_pn = max_packet_number + 1
+	c.pending_initial_crypto = c.client_hello
+	result := c.process_timeouts(next) or {
+		assert false, 'process_timeouts failed after the probe failed: ${err}'
+		return
+	}
+	assert c.state == .closing
+	assert result.outgoing.len == 0
 }
 
 // RFC 9000 §13.3: CRYPTO data is sent again when its packet is declared
@@ -4105,42 +4134,6 @@ fn test_closing_deadline_across_connection_states() {
 	late := c.process_timeouts(u64(1) << 40)!
 	assert late.events.len == 0, 'a closed connection reported ${late.events.len} events'
 	assert late.next_timeout == none
-}
-
-fn test_process_timeouts_backs_off_then_closes_on_probe_failure() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	deadline := c.compute_next_timeout() or { panic('missing Initial PTO') }
-	early := c.process_timeouts(deadline - 1)!
-	assert early.outgoing.len == 0
-	assert early.next_timeout or { 0 } == deadline
-	assert c.loss_detection.pto_count == 0
-
-	due := c.process_timeouts(deadline)!
-	assert due.outgoing.len == 1
-	assert c.loss_detection.pto_count == 1
-	next := due.next_timeout or { panic('missing backed-off PTO') }
-	assert next > deadline
-
-	// A second callback for the old deadline must not fire the new timer.
-	stale := c.process_timeouts(deadline)!
-	assert stale.outgoing.len == 0
-	assert stale.next_timeout or { 0 } == next
-	assert c.loss_detection.pto_count == 1
-	assert c.state == .handshaking
-
-	// Exhaust packet numbers before the backed-off probe. Its failure must
-	// close the connection without sending queued crypto (RFC 9000 §10.2.1).
-	c.pn_spaces.initial.next_send_pn = max_packet_number + 1
-	c.pending_initial_crypto = c.client_hello
-	result := c.process_timeouts(next) or {
-		assert false, 'process_timeouts failed after the probe failed: ${err}'
-		return
-	}
-	assert c.state == .closing
-	assert result.outgoing.len == 0
 }
 
 fn mutation_test_retry(c &QuicConn, scid []u8, token []u8) ![]u8 {
