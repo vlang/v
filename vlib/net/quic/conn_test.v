@@ -3224,7 +3224,7 @@ fn check_stop_sending_supersedes_queued_stream_probe(mut c QuicConn, now u64) ! 
 
 // Polling an idle connection must not send zero limits or grant credit
 // before the application has read anything from a one-byte window.
-fn test_small_receive_windows_stay_quiet_until_read() {
+fn test_small_receive_windows_and_connection_credit_enforcement() {
 	for limit in [u64(0), 1] {
 		mut own := generous_transport_params()
 		own.initial_max_data = limit
@@ -3260,6 +3260,13 @@ fn test_small_receive_windows_stay_quiet_until_read() {
 				'MAX_DATA 3',
 				'MAX_STREAM_DATA ${id} 3',
 			]
+
+			// A peer-initiated stream has its own generous window. Its first
+			// byte fills MAX_DATA 3, so only the connection blocks the next.
+			cid_test_send(mut c, encode_stream_frame(1, 0, data, false, true)!, now + 7)!
+			window := c.stream_recv_windows[1] or { panic('missing stream window') }
+			assert window.advertised > 1
+			check_stream_credit_rejection(mut c, 1, 1, 3, now + 8)!
 		}
 	}
 }
@@ -3297,7 +3304,7 @@ fn test_receive_credit_tracks_reads_independently_across_streams() {
 	// Stream 5 still has a limit of 8 even though stream 1 can receive 12
 	// and the connection can receive 24. Fill its last four bytes.
 	cid_test_send(mut c, encode_stream_frame(5, 4, 'jklm'.bytes(), false, true)!, now + 6)!
-	check_stream_credit_rejection(mut c, 8, 13, now + 7)!
+	check_stream_credit_rejection(mut c, 5, 8, 13, now + 7)!
 }
 
 // Each four-byte read on the server's first bidirectional stream raises
@@ -3498,28 +3505,14 @@ fn test_reset_final_size_bounds_reordered_frames() {
 	}
 }
 
-// Fill the shared connection window while both streams still have credit.
-fn test_connection_limit_rejects_stream_without_charging_credit() {
-	mut own := generous_transport_params()
-	own.initial_max_data = 8
-	mut c, _, now := drive_to_established(own, generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	for id in [u64(1), 5] {
-		cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now)!
-	}
-	check_stream_credit_rejection(mut c, 4, 8, now + 1)!
-}
-
 // One byte beyond either limit must leave both receive counters unchanged.
-fn check_stream_credit_rejection(mut c QuicConn, offset u64, total u64, now u64) ! {
+fn check_stream_credit_rejection(mut c QuicConn, id u64, offset u64, total u64, now u64) ! {
 	assert c.state == .established
 	assert c.conn_recv_window.received == total
-	payload := encode_stream_frame(5, offset, 'e'.bytes(), false, true)!
+	payload := encode_stream_frame(id, offset, 'e'.bytes(), false, true)!
 	result := cid_test_send(mut c, payload, now)!
 	assert (cid_test_close_code(result) or { u64(0) }) == 0x03
-	window := c.stream_recv_windows[5] or { panic('missing stream window') }
+	window := c.stream_recv_windows[id] or { panic('missing stream window') }
 	assert window.received == offset
 	assert c.conn_recv_window.received == total
 }
