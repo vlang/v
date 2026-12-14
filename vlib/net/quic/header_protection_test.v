@@ -27,6 +27,7 @@ fn test_protect_header_then_unprotect_header_round_trips_long_header_all_pn_leng
 	payload := []u8{len: 32, init: 0x43}
 	protected_pn := [u8(0xc7), 0xb8, 0x21, 0xfb]!
 	mut packet := []u8{cap: 1 + header_bytes.len + 4 + payload.len}
+	mut original := []u8{cap: packet.cap}
 	for pn_length in 1 .. 5 {
 		packet.clear()
 		packet << u8(0xc0 | (pn_length - 1)) // long header, Initial type; low bits carry pn_length-1
@@ -36,10 +37,13 @@ fn test_protect_header_then_unprotect_header_round_trips_long_header_all_pn_leng
 			packet << u8(0x10 + i) // arbitrary plaintext packet-number bytes
 		}
 		packet << payload // stand-in AEAD ciphertext (>= 4+16 bytes past pn_offset)
-		original := packet.clone()
+		original.clear()
+		original << packet
 
 		protect_header(mut packet, pn_offset, pn_length, client_hp_key, .long)!
 		assert packet[0] == original[0] ^ 0x0e
+		assert packet[1..pn_offset] == header_bytes
+		assert packet[pn_offset + pn_length..] == payload
 		for i in 0 .. pn_length {
 			assert packet[pn_offset + i] == protected_pn[i]
 		}
@@ -55,6 +59,7 @@ fn test_protect_header_then_unprotect_header_round_trips_short_header_all_pn_len
 	payload := []u8{len: 32, init: 0x79}
 	protected_pn := [u8(0x22), 0xb9, 0xb4, 0x8a]!
 	mut packet := []u8{cap: 1 + test_dcid.len + 4 + payload.len}
+	mut original := []u8{cap: packet.cap}
 	for pn_length in 1 .. 5 {
 		packet.clear()
 		packet << u8(0x40 | (pn_length - 1)) // short header; fixed bit set, form bit clear
@@ -64,10 +69,13 @@ fn test_protect_header_then_unprotect_header_round_trips_short_header_all_pn_len
 			packet << u8(0x20 + i)
 		}
 		packet << payload
-		original := packet.clone()
+		original.clear()
+		original << packet
 
 		protect_header(mut packet, pn_offset, pn_length, server_hp_key, .short)!
 		assert packet[0] == original[0] ^ 0x1a
+		assert packet[1..pn_offset] == test_dcid
+		assert packet[pn_offset + pn_length..] == payload
 		for i in 0 .. pn_length {
 			assert packet[pn_offset + i] == protected_pn[i]
 		}
