@@ -3293,6 +3293,11 @@ fn test_receive_credit_tracks_reads_independently_across_streams() {
 	third := c.poll(none, now + 4)!
 	assert event_test_frames(mut c, .application_data, third)! == ['MAX_STREAM_DATA 1 12']
 	assert c.poll(none, now + 5)!.outgoing.len == 0
+
+	// Stream 5 still has a limit of 8 even though stream 1 can receive 12
+	// and the connection can receive 24. Fill its last four bytes.
+	cid_test_send(mut c, encode_stream_frame(5, 4, 'jklm'.bytes(), false, true)!, now + 6)!
+	check_stream_credit_rejection(mut c, 8, 13, now + 7)!
 }
 
 // Each four-byte read on the server's first bidirectional stream raises
@@ -3493,32 +3498,30 @@ fn test_reset_final_size_bounds_reordered_frames() {
 	}
 }
 
-// Fill either the shared connection window or just stream 5's window.
-// A rejected offset must leave both counters at the last accepted byte.
-fn test_receive_limits_reject_stream_without_charging_credit() {
-	for connection_limit in [true, false] {
-		mut own := generous_transport_params()
-		if connection_limit {
-			own.initial_max_data = 8
-		} else {
-			own.initial_max_stream_data_bidi_remote = 4
-		}
-		mut c, _, now := drive_to_established(own, generous_transport_params())!
-		defer {
-			c.handshake.free()
-		}
-		for id in [u64(1), 5] {
-			cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now)!
-		}
-		assert c.state == .established
-		assert c.conn_recv_window.received == 8
-		payload := encode_stream_frame(5, 4, 'e'.bytes(), false, true)!
-		result := cid_test_send(mut c, payload, now + 1)!
-		window := c.stream_recv_windows[5] or { panic('missing stream window') }
-		assert window.received == 4
-		assert c.conn_recv_window.received == 8
-		assert cid_test_close_code(result)? == 0x03
+// Fill the shared connection window while both streams still have credit.
+fn test_connection_limit_rejects_stream_without_charging_credit() {
+	mut own := generous_transport_params()
+	own.initial_max_data = 8
+	mut c, _, now := drive_to_established(own, generous_transport_params())!
+	defer {
+		c.handshake.free()
 	}
+	for id in [u64(1), 5] {
+		cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now)!
+	}
+	check_stream_credit_rejection(mut c, 4, 8, now + 1)!
+}
+
+// One byte beyond either limit must leave both receive counters unchanged.
+fn check_stream_credit_rejection(mut c QuicConn, offset u64, total u64, now u64) ! {
+	assert c.state == .established
+	assert c.conn_recv_window.received == total
+	payload := encode_stream_frame(5, offset, 'e'.bytes(), false, true)!
+	result := cid_test_send(mut c, payload, now)!
+	assert (cid_test_close_code(result) or { u64(0) }) == 0x03
+	window := c.stream_recv_windows[5] or { panic('missing stream window') }
+	assert window.received == offset
+	assert c.conn_recv_window.received == total
 }
 
 // stream_test_read makes `window` due for a raise.
