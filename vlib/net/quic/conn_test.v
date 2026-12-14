@@ -1731,14 +1731,20 @@ fn test_duplicate_handshake_packet_is_discarded() {
 // Frames are built from raw bytes so these tests do not depend on the
 // encoders under test.
 
-fn cid_test_varint(v u64) []u8 {
-	return encode_varint(v) or { panic(err) }
+fn cid_test_append_varint(mut buf []u8, v u64) {
+	if v <= 0x3f {
+		buf << u8(v)
+	} else {
+		buf << (encode_varint(v) or { panic(err) })
+	}
 }
 
 fn cid_test_new_connection_id(seq u64, retire_prior_to u64, cid []u8, token []u8) []u8 {
-	mut b := cid_test_varint(0x18)
-	b << cid_test_varint(seq)
-	b << cid_test_varint(retire_prior_to)
+	// The fixtures normally use one-byte sequence numbers.
+	mut b := []u8{cap: 4 + cid.len + token.len}
+	b << u8(0x18)
+	cid_test_append_varint(mut b, seq)
+	cid_test_append_varint(mut b, retire_prior_to)
 	b << u8(cid.len)
 	b << cid
 	b << token
@@ -1752,6 +1758,7 @@ const cid_test_first_two_frames = conn_test_concat_bytes(cid_test_new_connection
 	1,
 ], cid_test_token(3)),
 	cid_test_new_connection_id(2, 0, [u8(2), 2, 2, 2], cid_test_token(4)))
+const cid_test_path_challenge = [u8(0x1a), 1, 2, 3, 4, 5, 6, 7, 8]
 const cid_test_original_id = [u8(5), 5, 5, 5]
 const cid_test_original_frame = cid_test_new_connection_id(1, 0, cid_test_original_id, cid_test_token(5))
 
@@ -1965,8 +1972,9 @@ fn test_retire_connection_id_from_peer_is_protocol_violation() {
 	sequences := [u64(0), 5]!
 	for seq in sequences {
 		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-		mut payload := cid_test_varint(0x19)
-		payload << cid_test_varint(seq)
+		mut payload := []u8{cap: 2}
+		payload << u8(0x19)
+		cid_test_append_varint(mut payload, seq)
 		result := cid_test_send(mut c, payload, now)!
 		c.handshake.free()
 		assert cid_test_close_code(result)? == 0x0a, 'sequence ${seq}'
@@ -2243,8 +2251,7 @@ fn retire_test_ack(mut c QuicConn, smallest u64, largest u64, now u64) !PollResu
 // packet number that carried them.
 fn retire_test_retire_sequence_zero(mut c QuicConn, now u64) !u64 {
 	mut payload := cid_test_new_connection_id(1, 1, [u8(0xb1), 0xb1, 0xb1, 0xb1], cid_test_token(0x51))
-	payload << cid_test_varint(0x1a)
-	payload << [u8(1), 2, 3, 4, 5, 6, 7, 8]
+	payload << cid_test_path_challenge
 	result := cid_test_send(mut c, payload, now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert retire_test_seqs(mut c, result)! == [u64(0)]
@@ -2299,7 +2306,7 @@ fn test_two_retirements_and_two_path_responses_share_one_packet() {
 	mut payload := cid_test_new_connection_id(1, 0, []u8{len: 4, init: 0xc1}, cid_test_token(0x61))
 	payload << cid_test_new_connection_id(2, 2, []u8{len: 4, init: 0xc2}, cid_test_token(0x62))
 	for d in [u8(1), 2]! {
-		payload << cid_test_varint(0x1a)
+		payload << u8(0x1a)
 		payload << []u8{len: 8, init: d}
 	}
 	result := cid_test_send(mut c, payload, now)!
