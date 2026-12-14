@@ -424,6 +424,8 @@ pub fn (mut c QuicConn) write_stream(stream_id u64, data []u8, fin bool) ! {
 // nothing new has arrived). Advances the stream's own read-side
 // flow-control marker AND the connection-level one -- see
 // should_advertise_more's own doc comment for why both must move together.
+// Once FIN or RESET_STREAM establishes the final size, reads can still
+// increase connection credit, but no longer trigger MAX_STREAM_DATA.
 pub fn (mut c QuicConn) read_stream(stream_id u64) ![]u8 {
 	mut stream := c.streams.get(stream_id) or { return error('quic: unknown stream ${stream_id}') }
 	if !stream.has_recv() {
@@ -1971,7 +1973,8 @@ fn (mut c QuicConn) drain_flow_control_raises(now u64, mut result PollResult) ! 
 		// A stream this endpoint only sends on has a window but no receive half,
 		// and the peer would answer its limit with STREAM_STATE_ERROR.
 		stream := c.streams.get(stream_id) or { continue }
-		if !stream.has_recv() {
+		// Once the final size is known, the peer needs no more stream credit.
+		if !stream.has_recv() || stream.recv.state != .recv {
 			continue
 		}
 		if recv_window.should_advertise_more() {
