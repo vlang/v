@@ -4419,8 +4419,7 @@ fn (tc &TypeChecker) clone_local_holds_capturing_closure(fn_idx flat.NodeId, nam
 				}
 			}
 		}
-		for i in 0 .. node.children_count {
-			child := tc.a.child(node, i)
+		for child in tc.a.children_of(node) {
 			if tc.valid_node_id(child) {
 				stack << child
 			}
@@ -4599,8 +4598,7 @@ fn (tc &TypeChecker) node_is_in_comptime_for(id flat.NodeId, fn_idx int) bool {
 			return inside
 		}
 		node := tc.a.node(current)
-		for i in 0 .. node.children_count {
-			child := tc.a.child(node, i)
+		for child in tc.a.children_of(node) {
 			if tc.valid_node_id(child) {
 				stack << child
 				in_for << (inside || node.kind == .comptime_for)
@@ -4647,8 +4645,8 @@ fn (tc &TypeChecker) operator_operands_are_plain(id flat.NodeId) bool {
 	if node.kind !in [.infix, .prefix] || node.children_count == 0 {
 		return false
 	}
-	for i in 0 .. node.children_count {
-		if !tc.operand_is_plain(tc.a.child(node, i)) {
+	for child_id in tc.a.children_of(node) {
+		if !tc.operand_is_plain(child_id) {
 			return false
 		}
 	}
@@ -5652,8 +5650,8 @@ fn (tc &TypeChecker) expr_calls_fn_with_duplicate_parameters(id flat.NodeId) boo
 	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 		return false
 	}
-	for i in 0 .. node.children_count {
-		if tc.expr_calls_fn_with_duplicate_parameters(tc.a.child(node, i)) {
+	for child_id in tc.a.children_of(node) {
+		if tc.expr_calls_fn_with_duplicate_parameters(child_id) {
 			return true
 		}
 	}
@@ -5740,8 +5738,8 @@ fn (tc &TypeChecker) lambda_capture_ident(id flat.NodeId, params map[string]bool
 	if node.kind == .lambda_expr {
 		return none
 	}
-	for i in 0 .. node.children_count {
-		if capture := tc.lambda_capture_ident(tc.a.child(node, i), params, declarations) {
+	for child_id in tc.a.children_of(node) {
+		if capture := tc.lambda_capture_ident(child_id, params, declarations) {
 			return capture
 		}
 	}
@@ -5784,8 +5782,8 @@ fn (tc &TypeChecker) expr_contains_nil_deref(id flat.NodeId) bool {
 		&& tc.a.child_node(node, 0).kind == .nil_literal {
 		return true
 	}
-	for i in 0 .. node.children_count {
-		if tc.expr_contains_nil_deref(tc.a.child(node, i)) {
+	for child_id in tc.a.children_of(node) {
+		if tc.expr_contains_nil_deref(child_id) {
 			return true
 		}
 	}
@@ -5794,8 +5792,7 @@ fn (tc &TypeChecker) expr_contains_nil_deref(id flat.NodeId) bool {
 
 fn (tc &TypeChecker) top_level_file_reads_ident(node flat.Node, name string, decl_id flat.NodeId) bool {
 	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		if is_top_level_statement_kind(tc.a.node(child_id).kind) {
 			stack << child_id
 		}
@@ -5855,9 +5852,7 @@ pub fn (tc &TypeChecker) expr_subtree_has_node_error(id flat.NodeId) bool {
 			}
 		}
 		current := tc.a.node(current_id)
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
+		stack << tc.a.children_of(current)
 	}
 	return false
 }
@@ -5932,9 +5927,7 @@ fn (tc &TypeChecker) expr_subtree_has_error_except(id flat.NodeId, ignored TypeE
 			}
 		}
 		current := tc.a.node(current_id)
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
+		stack << tc.a.children_of(current)
 	}
 	return false
 }
@@ -5970,8 +5963,7 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 	mut shadow_depth := map[string]int{}
 	mut shadow_names := []string{}
 	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		if tc.a.node(child_id).kind != .param {
 			stack << child_id
 		}
@@ -6116,8 +6108,7 @@ fn (tc &TypeChecker) fn_body_reflects_param_type(node flat.Node, param_type_id u
 		return false
 	}
 	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		if tc.a.node(child_id).kind != .param {
 			stack << child_id
 		}
@@ -6305,8 +6296,7 @@ fn asm_goto_lock_scopes_equal(a []int, b []int) bool {
 
 fn (tc &TypeChecker) fn_body_uses_ident(node flat.Node, name string) bool {
 	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		if tc.a.node(child_id).kind != .param {
 			stack << child_id
 		}
@@ -6405,8 +6395,7 @@ fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_p
 // either, so the missing return is reported for the declaration itself
 // instead of deferred to its instances.
 fn (tc &TypeChecker) fn_body_contains_return(node flat.Node) bool {
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		if tc.a.node(child_id).kind == .param {
 			continue
 		}

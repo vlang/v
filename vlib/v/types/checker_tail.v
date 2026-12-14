@@ -131,10 +131,7 @@ fn (tc &TypeChecker) compound_assignment_operator_pos(lhs_id flat.NodeId, rhs_id
 fn (tc &TypeChecker) diagnostic_expr_type_id(id flat.NodeId, typ &Type) u32 {
 	clean := unalias_type(typ)
 	if clean is FnType {
-		if display_id := tc.expr_diagnostic_fn_type(id) {
-			return display_id
-		}
-		return diagnostic_fn_spacing_type_id(tc.type_name(clean))
+		return tc.expr_diagnostic_fn_type(id) or { return diagnostic_fn_spacing_type_id(tc.type_name(clean)) }
 	}
 	match tc.a.node(id).kind {
 		.int_literal { return checker_tail_source_diagnostic_int_literal }
@@ -774,8 +771,8 @@ fn (tc &TypeChecker) expr_names_visible_local(id flat.NodeId) bool {
 	if node.kind == .ident {
 		return tc.visible_local_scope_owns_name(node.value)
 	}
-	for i in 0 .. node.children_count {
-		if tc.expr_names_visible_local(tc.a.child(node, i)) {
+	for child_id in tc.a.children_of(node) {
+		if tc.expr_names_visible_local(child_id) {
 			return true
 		}
 	}
@@ -1918,10 +1915,7 @@ fn (mut tc TypeChecker) resolve_lvalue_type(lhs_id flat.NodeId) Type {
 	}
 	if lhs.kind == .selector {
 		tc.check_selector(lhs_id, lhs)
-		if typ := tc.selector_type(lhs_id, lhs) {
-			return typ
-		}
-		return tc.resolve_type(lhs_id)
+		return tc.selector_type(lhs_id, lhs) or { return tc.resolve_type(lhs_id) }
 	}
 	if lhs.kind == .index {
 		return tc.resolve_index_lvalue_type(lhs_id, .assign)
@@ -3394,9 +3388,7 @@ fn (tc &TypeChecker) current_fn_has_for_in_binding(name string) bool {
 				}
 			}
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 	return false
 }
@@ -3588,9 +3580,7 @@ fn (mut tc TypeChecker) record_multi_expr_wrapped_return_mismatch(expr_id flat.N
 			if bad_node.kind == .call && bad_node.children_count > 0 {
 				bad_pos = tc.a.child_node(bad_node, 0).pos
 			}
-			tc.record_error_at(.return_mismatch, 'return type mismatch, it should be `${Type(MultiReturn{
-				types: expected
-			}).name()}`, but it is instead `(${actual_names.join(', ')})`', group[bad_index], bad_pos)
+			tc.record_error_at(.return_mismatch, 'return type mismatch, it should be `${make_multi_return_type(expected).name()}`, but it is instead `(${actual_names.join(', ')})`', group[bad_index], bad_pos)
 		}
 		pos := if expr.kind == .match_stmt {
 			tc.match_header_pos(expr)
@@ -4091,10 +4081,7 @@ fn (tc &TypeChecker) mut_param_pointer_expr_compatible(expr_id flat.NodeId, actu
 	}
 	expected_ptr := expected as Pointer
 	base := tc.mut_param_expr_base(expr_id, actual) or { return false }
-	if unalias_type(expected_ptr.base_type) is Void {
-		return true
-	}
-	return tc.type_compatible(base, expected_ptr.base_type)
+	return unalias_type(expected_ptr.base_type) is Void || tc.type_compatible(base, expected_ptr.base_type)
 }
 
 fn (tc &TypeChecker) fn_literal_omitted_params_compatible(expr_id flat.NodeId, actual &Type, expected &Type) bool {
@@ -4189,9 +4176,7 @@ fn (tc &TypeChecker) optional_pointer_expr_compatible(expr_id flat.NodeId, actua
 		} else {
 			actual_base
 		}
-		if tc.type_implements_interface(interface_actual, expected_interface) || tc.type_implements_interface(Type(Pointer{
-			base_type: tc.intern_type_reference(interface_actual)
-		}), expected_interface) {
+		if tc.type_implements_interface(interface_actual, expected_interface) || tc.type_implements_interface(tc.pointer_to(interface_actual), expected_interface) {
 			return true
 		}
 	}
@@ -4282,9 +4267,7 @@ fn (tc &TypeChecker) mut_param_expr_base(expr_id flat.NodeId, typ Type) ?Type {
 			if !tc.mut_param_binding_matches_lvalue(child.value) {
 				return none
 			}
-			return Type(Pointer{
-				base_type: tc.intern_type_reference(base)
-			})
+			return tc.pointer_to(base)
 		}
 	}
 	return none
@@ -4568,9 +4551,7 @@ fn (mut tc TypeChecker) check_valid_call_preamble(id flat.NodeId, node flat.Node
 		return true
 	}
 	if callee.kind == .selector && callee.value == '$' {
-		for i in 1 .. node.children_count {
-			tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-		}
+		tc.check_explicit_call_args(node)
 		return true
 	}
 	if callee.kind == .selector && callee.children_count > 0 && callee.value == 'sort' {
@@ -4649,9 +4630,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		if callee.kind == .ident && !tc.vsh_script_file()
 			&& tc.source_file_declares_bare_fn(callee.value, node.pos.id) {
 			if _ := tc.selective_import_text_candidates(callee.value) {
-				for i in 1 .. node.children_count {
-					tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-				}
+				tc.check_explicit_call_args(node)
 				return
 			}
 		}
@@ -4688,9 +4667,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			pos := tc.call_closing_paren_pos(node)
 			tc.record_error_at(.unknown_fn, 'cannot call the ${indexed_kind} of the ${tc.non_function_index_container_name(callee)}, it is not a function', id, pos)
 			tc.record_error_at(.unknown_fn, 'unknown function:', id, pos)
-			for i in 1 .. node.children_count {
-				tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-			}
+			tc.check_explicit_call_args(node)
 			tc.register_synth_type(id, Type(MultiReturn{
 				types: []Type{}
 			}))
@@ -4731,9 +4708,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 					return
 				}
 				tc.record_error_at(.unknown_type, 'unknown enum `${receiver.value}`', id, node.pos)
-				for i in 1 .. node.children_count {
-					tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-				}
+				tc.check_explicit_call_args(node)
 				return
 			}
 			if callee.value == 'from_string' && receiver.kind == .ident
@@ -5058,9 +5033,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			return
 		}
 		if callee.kind == .selector && callee.value == '$' {
-			for i in 1 .. node.children_count {
-				tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-			}
+			tc.check_explicit_call_args(node)
 			return
 		}
 		if callee.kind == .selector && callee.children_count > 0 {
@@ -5197,9 +5170,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		}
 	}
 	if local_fn := tc.explicit_generic_local_fn_value(node) {
-		for i in 1 .. node.children_count {
-			tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-		}
+		tc.check_explicit_call_args(node)
 		tc.remember_expr_type(id, local_fn.return_type)
 		return
 	}
@@ -5216,9 +5187,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		if target := tc.generic_call_base_name(*base) {
 			if (tc.fn_generic_params[target] or { []u32{} }).len == 0 {
 				tc.record_error_at(.unsupported_generic, 'a non generic function called like a generic one', callee_id, tc.explicit_generic_args_diagnostic_pos(callee_id))
-				for i in 1 .. node.children_count {
-					tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-				}
+				tc.check_explicit_call_args(node)
 				if return_type := tc.fn_ret_types[target] {
 					tc.remember_expr_type(id, return_type)
 				}
@@ -5232,9 +5201,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		if tc.should_diagnose(id) {
 			tc.record_error(.unknown_fn, 'unknown function: ${tc.call_display_name(node)}', id)
 		}
-		for i in 1 .. node.children_count {
-			tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-		}
+		tc.check_explicit_call_args(node)
 		return
 	}
 	if arg_id := tc.builtin_isreftype_call_arg(node) {
@@ -5247,9 +5214,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			tc.record_error(.call_arg_mismatch, '`__addr` must be called from an unsafe block', id)
 		}
 		arg_type := tc.resolve_type(arg_id)
-		tc.remember_expr_type(id, Type(Pointer{
-			base_type: tc.intern_type_reference(arg_type)
-		}))
+		tc.remember_expr_type(id, tc.pointer_to(arg_type))
 		return
 	}
 	if sum_name_source_id := tc.sum_constructor_call_name(node) {
@@ -5370,9 +5335,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 	if dsl_name.len > 0 {
 		tc.push_array_dsl_scope(node, dsl_name)
 	}
-	for i in 1 .. node.children_count {
-		tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-	}
+	tc.check_explicit_call_args(node)
 	if dsl_name.len > 0 {
 		tc.pop_scope()
 	}
@@ -5412,9 +5375,7 @@ fn (mut tc TypeChecker) check_c_va_macro_call(id flat.NodeId, node flat.Node) bo
 		tc.register_synth_type(id, target_type)
 		return true
 	}
-	for i in 1 .. node.children_count {
-		tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-	}
+	tc.check_explicit_call_args(node)
 	tc.remember_resolved_call(id, name)
 	tc.register_synth_type(id, builtin_void_type)
 	return true
@@ -5711,9 +5672,7 @@ fn (mut tc TypeChecker) check_js_call_on_non_js_backend(id flat.NodeId, node fla
 	short_name := full_name[3..]
 	params := tc.fn_param_types[full_name] or { tc.fn_param_types[short_name] or { return false } }
 	actual_count := int(node.children_count) - 1
-	for i in 1 .. node.children_count {
-		tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-	}
+	tc.check_explicit_call_args(node)
 	if actual_count > params.len {
 		pos := token.new_span(node.pos.id, node.pos.offset + 3, node.pos.end)
 		tc.record_error_at(.call_arg_mismatch, 'too many arguments in call to `${full_name}` (non-js backend: c)', id, pos)
@@ -5903,10 +5862,7 @@ fn (mut tc TypeChecker) record_chained_bare_generic_struct_method_inference_erro
 	if !info.has_receiver || node.children_count == 0 {
 		return
 	}
-	mut callee := tc.a.child_node(&node, 0)
-	if callee.kind == .index && callee.children_count > 0 {
-		callee = tc.a.child_node(callee, 0)
-	}
+	callee := tc.unindexed_callee(&node)
 	if callee.kind != .selector || callee.children_count == 0 {
 		return
 	}
@@ -5996,9 +5952,7 @@ fn (tc &TypeChecker) chained_bare_struct_call_uses_open_param(call flat.Node) bo
 		return false
 	}
 	mut stack := []flat.NodeId{}
-	for i in 0 .. receiver.children_count {
-		stack << tc.a.child(receiver, i)
-	}
+	stack << tc.a.children_of(receiver)
 	for stack.len > 0 {
 		id := stack.pop()
 		child := tc.a.node(id)
@@ -6010,9 +5964,7 @@ fn (tc &TypeChecker) chained_bare_struct_call_uses_open_param(call flat.Node) bo
 				}
 			}
 		}
-		for i in 0 .. child.children_count {
-			stack << tc.a.child(child, i)
-		}
+		stack << tc.a.children_of(child)
 	}
 	return false
 }
@@ -6075,10 +6027,7 @@ fn (mut tc TypeChecker) record_uninferred_generic_method_type(id flat.NodeId, no
 	mut inferred_types := map[u32]Type{}
 	mut first_param_idx := 0
 	mut receiver_unresolved := false
-	mut callee := tc.a.child_node(&node, 0)
-	if callee.kind == .index && callee.children_count > 0 {
-		callee = tc.a.child_node(callee, 0)
-	}
+	callee := tc.unindexed_callee(&node)
 	if callee.kind == .selector && callee.children_count > 0 && param_texts.len > 0 {
 		receiver_id := tc.a.child(callee, 0)
 		mut receiver_type := tc.resolve_generic_call_arg_type(receiver_id)
@@ -7039,8 +6988,7 @@ fn (tc &TypeChecker) local_decl_rhs_before(name string, use_id flat.NodeId) ?fla
 	}
 	fn_node := tc.a.node(fn_id)
 	mut stack := []flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(fn_node, i)
+	for child_id in tc.a.children_of(fn_node) {
 		if tc.a.node(child_id).kind != .param {
 			stack << child_id
 		}
@@ -7122,9 +7070,7 @@ fn (mut tc TypeChecker) check_dynamic_comptime_method_call(id flat.NodeId, node 
 	if return_type := tc.fn_ret_types[method_key] {
 		tc.remember_expr_type(id, return_type)
 	}
-	for i in 1 .. node.children_count {
-		tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-	}
+	tc.check_explicit_call_args(node)
 }
 
 fn (tc &TypeChecker) invalid_unknown_import_function_print_arg(id flat.NodeId) bool {
@@ -7506,29 +7452,22 @@ fn (tc &TypeChecker) type_contains_open_generic_placeholder(typ &Type) bool {
 	if tc.type_text_has_generic_placeholder(typ.source_type_id()) {
 		return true
 	}
-	if typ is Pointer {
-		return tc.type_contains_open_generic_placeholder(typ.base_type)
-	}
-	if typ is Alias {
-		return tc.type_contains_open_generic_placeholder(typ.base_type)
-	}
-	if typ is Array {
-		return tc.type_contains_open_generic_placeholder(typ.elem_type)
-	}
-	if typ is ArrayFixed {
-		return tc.type_contains_open_generic_placeholder(typ.elem_type)
+	match typ {
+		Pointer { return tc.type_contains_open_generic_placeholder(typ.base_type) }
+		Alias { return tc.type_contains_open_generic_placeholder(typ.base_type) }
+		Array { return tc.type_contains_open_generic_placeholder(typ.elem_type) }
+		ArrayFixed { return tc.type_contains_open_generic_placeholder(typ.elem_type) }
+		else {}
 	}
 	if typ is Map {
 		return tc.type_contains_open_generic_placeholder(typ.key_type)
 			|| tc.type_contains_open_generic_placeholder(typ.value_type)
 	}
-	if typ is OptionType {
-		return tc.type_contains_open_generic_placeholder(typ.base_type)
+	return match typ {
+		OptionType { tc.type_contains_open_generic_placeholder(typ.base_type) }
+		ResultType { tc.type_contains_open_generic_placeholder(typ.base_type) }
+		else { false }
 	}
-	if typ is ResultType {
-		return tc.type_contains_open_generic_placeholder(typ.base_type)
-	}
-	return false
 }
 
 fn (tc &TypeChecker) explicit_generic_args_diagnostic_pos(id flat.NodeId) token.Pos {
@@ -7659,18 +7598,14 @@ fn (tc &TypeChecker) explicit_generic_call_target_is_known(node flat.Node) bool 
 }
 
 fn (mut tc TypeChecker) check_sum_constructor_call(id flat.NodeId, node flat.Node, sum_name_id u32) {
-	expected := Type(SumType{
-		name_id: sum_name_id
-	})
+	expected := make_sum_type(sum_name_id)
 	tc.remember_expr_type(id, expected)
 	actual_count := node.children_count - 1
 	if actual_count != 1 {
 		if tc.should_diagnose(id) {
 			tc.record_error(.call_arg_mismatch, 'expected 1 argument, but got ${actual_count}', id)
 		}
-		for i in 1 .. node.children_count {
-			tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-		}
+		tc.check_explicit_call_args(node)
 		return
 	}
 	arg_id := tc.call_arg_value(tc.a.child(&node, 1))
@@ -8035,9 +7970,9 @@ fn (tc &TypeChecker) array_accessor_enclosing_consumers_are_stable(id flat.NodeI
 }
 
 fn (tc &TypeChecker) array_accessor_consumer_has_overloaded_operator(consumer &flat.Node) bool {
-	for i in 0 .. consumer.children_count {
+	for child_id in tc.a.children_of(consumer) {
 		mut seen := map[u32]bool{}
-		if tc.array_accessor_type_has_overloaded_operator(tc.resolve_type(tc.a.child(consumer, i)), consumer.op, mut seen) {
+		if tc.array_accessor_type_has_overloaded_operator(tc.resolve_type(child_id), consumer.op, mut seen) {
 			return true
 		}
 	}
@@ -8141,8 +8076,7 @@ fn (tc &TypeChecker) array_accessor_type_has_overloaded_operator(typ &Type, op f
 }
 
 fn (tc &TypeChecker) array_accessor_consumer_siblings_are_stable(consumer &flat.Node, consumed_id flat.NodeId) bool {
-	for i in 0 .. consumer.children_count {
-		child_id := tc.a.child(consumer, i)
+	for child_id in tc.a.children_of(consumer) {
 		if child_id != consumed_id {
 			if consumer.kind == .string_interp
 				&& tc.array_accessor_string_interp_part_can_run_user_code(child_id) {
@@ -8255,8 +8189,8 @@ fn (tc &TypeChecker) array_accessor_type_has_custom_str_method(typ &Type) bool {
 fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) bool {
 	node := tc.checked_node(id) or { return false }
 	if node.kind == .directive && node.value == 'string_interp_format' {
-		for i in 0 .. node.children_count {
-			if !tc.array_accessor_borrow_sibling_is_stable(tc.a.child(node, i)) {
+		for child_id in tc.a.children_of(node) {
+			if !tc.array_accessor_borrow_sibling_is_stable(child_id) {
 				return false
 			}
 		}
@@ -8270,8 +8204,8 @@ fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) boo
 		return false
 	}
 	if node.kind in [.struct_init, .assoc, .array_literal, .array_init, .map_init] {
-		for i in 0 .. node.children_count {
-			if !tc.array_accessor_borrow_sibling_is_stable(tc.a.child(node, i)) {
+		for child_id in tc.a.children_of(node) {
+			if !tc.array_accessor_borrow_sibling_is_stable(child_id) {
 				return false
 			}
 		}
@@ -8322,8 +8256,8 @@ fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) boo
 	if node.kind == .infix && tc.array_accessor_consumer_has_overloaded_operator(node) {
 		return false
 	}
-	for i in 0 .. node.children_count {
-		if !tc.array_accessor_borrow_sibling_is_stable(tc.a.child(node, i)) {
+	for child_id in tc.a.children_of(node) {
+		if !tc.array_accessor_borrow_sibling_is_stable(child_id) {
 			return false
 		}
 	}
@@ -9329,6 +9263,29 @@ fn (tc &TypeChecker) imported_fn_key(module_name string, fn_name string) ?string
 	return none
 }
 
+fn (tc &TypeChecker) unindexed_callee(node &flat.Node) &flat.Node {
+	callee := tc.a.child_node(node, 0)
+	if callee.kind == .index && callee.children_count > 0 {
+		return tc.a.child_node(callee, 0)
+	}
+	return callee
+}
+
+fn known_method_call(name string, params []Type, return_type Type) CallInfo {
+	return CallInfo{
+		name:         name
+		params:       params
+		return_type:  return_type
+		has_receiver: true
+		params_known: true
+	}
+}
+
+fn (tc &TypeChecker) array_compare_type(elem_type &Type) Type {
+	ptr := Type(Pointer{ base_type: elem_type })
+	return Type(tc.fn_type(tarr2(ptr, ptr), tc.intern_type_reference(Type(int_)), []bool{}))
+}
+
 // resolve_call_info resolves resolve call info information for types.
 @[direct_array_access]
 fn (mut tc TypeChecker) resolve_call_info(id flat.NodeId, node flat.Node) ?CallInfo {
@@ -9454,9 +9411,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			return CallInfo{
 				name:         ''
 				params:       []Type{}
-				return_type:  Type(Unknown{
-					reason: 'generic callable'
-				})
+				return_type:  unknown_type('generic callable')
 				params_known: false
 			}
 		}
@@ -9516,9 +9471,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			return CallInfo{
 				name:         ''
 				params:       []Type{}
-				return_type:  Type(Unknown{
-					reason: 'generic callable'
-				})
+				return_type:  unknown_type('generic callable')
 				params_known: false
 			}
 		}
@@ -9669,9 +9622,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				if fn_node.value == 'from' && tc.active_generic_param(base_node.value) {
 					return CallInfo{
 						name:         ''
-						params:       tarr1(Type(Unknown{
-							reason: 'enum from input'
-						}))
+						params:       tarr1(unknown_type('enum from input'))
 						// A generic parameter name is never empty.
 						return_type:  tc.parse_type(flat.source_type_composition_one(.result,
 							base_node.source_value_id()))
@@ -9786,23 +9737,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 		}
 		if fn_node.value == 'clone' && unresolved_generic_receiver_type(clean) {
-			return CallInfo{
-				name:         ''
-				params:       tarr1(base_type)
-				return_type:  base_type
-				has_receiver: true
-				params_known: true
-			}
+			return known_method_call('', tarr1(base_type), base_type)
 		}
 		if fn_node.value == 'wait' {
 			if ret_type := tc.thread_wait_return_type(base_type) {
-				return CallInfo{
-					name:         ''
-					params:       tarr1(base_type)
-					return_type:  ret_type
-					has_receiver: true
-					params_known: true
-				}
+				return known_method_call('', tarr1(base_type), ret_type)
 			}
 		}
 		if info := tc.pointer_builtin_method_call_info(base_type, fn_node.value) {
@@ -9846,13 +9785,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 		}
 		if clean is String && fn_node.value == 'hex' && tc.is_builtin_hex_receiver(base_type) {
-			return CallInfo{
-				name:         'string.hex'
-				params:       tarr1(base_type)
-				return_type:  builtin_string_type
-				has_receiver: true
-				params_known: true
-			}
+			return known_method_call('string.hex', tarr1(base_type), builtin_string_type)
 		}
 		if info := tc.builtin_receiver_method_call_info(base_type, fn_node.value) {
 			return info
@@ -9931,26 +9864,14 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		}
 		if clean_array := array_type_from_receiver(clean) {
 			if fn_node.value == 'bytestr' && is_byte_type(clean_array.elem_type) {
-				return CallInfo{
-					name:         'array.bytestr'
-					params:       tarr1(base_type)
-					return_type:  builtin_string_type
-					has_receiver: true
-					params_known: true
-				}
+				return known_method_call('array.bytestr', tarr1(base_type), builtin_string_type)
 			}
 			if fn_node.value == 'to_fixed_size' && base_node.kind == .array_literal {
-				return CallInfo{
-					name:         'array.to_fixed_size'
-					params:       tarr1(base_type)
-					return_type:  Type(ArrayFixed{
-						elem_type: clean_array.elem_type
-						len:       int(base_node.children_count)
-						len_expr:  '${base_node.children_count}'
-					})
-					has_receiver: true
-					params_known: true
-				}
+				return known_method_call('array.to_fixed_size', tarr1(base_type), Type(ArrayFixed{
+					elem_type: clean_array.elem_type
+					len:       int(base_node.children_count)
+					len_expr:  '${base_node.children_count}'
+				}))
 			}
 			array_candidates := exact_array_receiver_method_candidates(clean_array, fn_node.value, tc.cur_module)
 			for mname in array_candidates {
@@ -9980,13 +9901,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				if bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) {
 					tc.record_error(.call_arg_mismatch, 'cannot ${fn_node.value} array elements: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 				}
-				return CallInfo{
-					name:         'array.${fn_node.value}'
-					params:       tarr1(base_type)
-					return_type:  clean_array
-					has_receiver: true
-					params_known: true
-				}
+				return known_method_call('array.${fn_node.value}', tarr1(base_type), clean_array)
 			}
 		}
 		if clean_map := map_type_from_receiver(clean) {
@@ -10004,54 +9919,26 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				}
 				return tc.call_info(mname, true)
 			}
-			match fn_node.value {
-				'clone' {
-					if bad_type := tc.ownership_default_clone_missing_method(clean_map.key_type) {
-						tc.record_error(.call_arg_mismatch, 'cannot clone map keys: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
-					}
-					if bad_type := tc.ownership_default_clone_missing_method(clean_map.value_type) {
-						tc.record_error(.call_arg_mismatch, 'cannot clone map values: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
-					}
-					// The clone is a map value, also for a `&map` receiver.
-					return CallInfo{
-						name:         ''
-						params:       tarr1(base_type)
-						return_type:  clean
-						has_receiver: true
-						params_known: true
-					}
-				}
-				else {}
-			}
-		}
-		if clean_map := map_type_from_receiver(clean) {
-			if fn_node.value == 'keys' {
+			if fn_node.value == 'clone' {
 				if bad_type := tc.ownership_default_clone_missing_method(clean_map.key_type) {
-					tc.record_error(.call_arg_mismatch, 'cannot return independent map keys: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
+					tc.record_error(.call_arg_mismatch, 'cannot clone map keys: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 				}
-				return CallInfo{
-					name:         'map.keys'
-					params:       tarr1(base_type)
-					return_type:  Type(Array{
-						elem_type: clean_map.key_type
-					})
-					has_receiver: true
-					params_known: true
-				}
-			}
-			if fn_node.value == 'values' {
 				if bad_type := tc.ownership_default_clone_missing_method(clean_map.value_type) {
-					tc.record_error(.call_arg_mismatch, 'cannot return independent map values: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
+					tc.record_error(.call_arg_mismatch, 'cannot clone map values: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 				}
-				return CallInfo{
-					name:         'map.values'
-					params:       tarr1(base_type)
-					return_type:  Type(Array{
-						elem_type: clean_map.value_type
-					})
-					has_receiver: true
-					params_known: true
+				// The clone is a map value, also for a `&map` receiver.
+				return known_method_call('', tarr1(base_type), clean)
+			}
+			if fn_node.value in ['keys', 'values'] {
+				elem := if fn_node.value == 'keys' {
+					clean_map.key_type
+				} else {
+					clean_map.value_type
 				}
+				if bad_type := tc.ownership_default_clone_missing_method(elem) {
+					tc.record_error(.call_arg_mismatch, 'cannot return independent map ${fn_node.value}: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
+				}
+				return known_method_call('map.${fn_node.value}', tarr1(base_type), Type(Array{ elem_type: elem }))
 			}
 			map_method := 'map.${fn_node.value}'
 			if map_method in tc.fn_ret_types {
@@ -10070,93 +9957,39 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 							tc.record_error(.call_arg_mismatch, 'cannot return an independent array element: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 						}
 					}
-					return CallInfo{
-						name:         ''
-						params:       tarr1(base_type)
-						return_type:  clean_array.elem_type
-						has_receiver: true
-						params_known: true
-					}
+					return known_method_call('', tarr1(base_type), clean_array.elem_type)
 				}
 				'contains' {
 					elem_type := tc.array_contains_elem_type(base_node, clean_array)
-					return CallInfo{
-						name:         ''
-						params:       tarr2(base_type, elem_type)
-						return_type:  builtin_bool_type
-						has_receiver: true
-						params_known: true
-					}
+					return known_method_call('', tarr2(base_type, elem_type), builtin_bool_type)
 				}
 				'join' {
 					if array_method_takes_element('join', clean_array.elem_type) {
-						return CallInfo{
-							name:         'array.join'
-							params:       tarr2(base_type, builtin_string_type)
-							return_type:  builtin_string_type
-							has_receiver: true
-							params_known: true
-						}
+						return known_method_call('array.join', tarr2(base_type, builtin_string_type), builtin_string_type)
 					}
 				}
 				'index', 'last_index' {
-					return CallInfo{
-						name:         ''
-						params:       tarr2(base_type, clean_array.elem_type)
-						return_type:  builtin_int_type
-						has_receiver: true
-						params_known: true
-					}
+					return known_method_call('', tarr2(base_type, clean_array.elem_type), builtin_int_type)
 				}
 				'hex' {
 					if tc.is_builtin_hex_receiver(base_type) {
-						return CallInfo{
-							name:         '[]u8.hex'
-							params:       tarr1(base_type)
-							return_type:  builtin_string_type
-							has_receiver: true
-							params_known: true
-						}
+						return known_method_call('[]u8.hex', tarr1(base_type), builtin_string_type)
 					}
 				}
 				'repeat' {
 					if bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) {
 						tc.record_error(.call_arg_mismatch, 'cannot repeat array elements: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
 					}
-					return CallInfo{
-						name:         'array.repeat_to_depth'
-						params:       tarr2(base_type, builtin_int_type)
-						return_type:  base_type
-						has_receiver: true
-						params_known: true
-					}
+					return known_method_call('array.repeat_to_depth', tarr2(base_type, builtin_int_type), base_type)
 				}
 				'repeat_to_depth' {
-					return CallInfo{
-						name:         'array.repeat_to_depth'
-						params:       tarr3(base_type, builtin_int_type, builtin_int_type)
-						return_type:  base_type
-						has_receiver: true
-						params_known: true
-					}
+					return known_method_call('array.repeat_to_depth', tarr3(base_type, builtin_int_type, builtin_int_type), base_type)
 				}
 				'delete' {
-					return CallInfo{
-						name:         ''
-						params:       tarr2(mutating_receiver_param_type(base_type), builtin_int_type)
-						return_type:  builtin_void_type
-						has_receiver: true
-						params_known: true
-					}
+					return known_method_call('', tarr2(mutating_receiver_param_type(base_type), builtin_int_type), builtin_void_type)
 				}
 				'delete_last', 'clear' {
-					return CallInfo{
-						name:         ''
-						params:       tarr1(mutating_receiver_param_type(base_type))
-						return_type:  builtin_void_type
-						has_receiver: true
-						params_known: true
-					}
+					return known_method_call('', tarr1(mutating_receiver_param_type(base_type)), builtin_void_type)
 				}
 				'insert', 'prepend' {
 					params := if fn_node.value == 'insert' {
@@ -10164,13 +9997,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					} else {
 						tarr2(base_type, clean_array.elem_type)
 					}
-					return CallInfo{
-						name:         'array.${fn_node.value}'
-						params:       params
-						return_type:  builtin_void_type
-						has_receiver: true
-						params_known: true
-					}
+					return known_method_call('array.${fn_node.value}', params, builtin_void_type)
 				}
 				'filter' {
 					if bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) {
@@ -10184,13 +10011,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					} else {
 						Type(clean_array)
 					}
-					return CallInfo{
-						name:         'array.filter'
-						params:       tarr2(base_type, builtin_bool_type)
-						return_type:  filter_ret
-						has_receiver: true
-						params_known: true
-					}
+					return known_method_call('array.filter', tarr2(base_type, builtin_bool_type), filter_ret)
 				}
 				'map' {
 					elem_type := tc.array_map_return_elem_type(node)
@@ -10203,109 +10024,42 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					map_ret := if fixed is ArrayFixed {
 						Type(ArrayFixed{ elem_type: tc.intern_type_reference(elem_type), len: fixed.len, len_expr: fixed.len_expr })
 					} else {
-						Type(Array{ elem_type: tc.intern_type_reference(elem_type) })
+						tc.array_of(elem_type)
 					}
-					return CallInfo{
-						name:         'array.map'
-						params:       tarr2(base_type, elem_type)
-						return_type:  map_ret
-						has_receiver: true
-						params_known: true
-					}
+					return known_method_call('array.map', tarr2(base_type, elem_type), map_ret)
 				}
-				'any', 'all' {
-					return CallInfo{
-						name:         'array.${fn_node.value}'
-						params:       tarr2(base_type, builtin_bool_type)
-						return_type:  builtin_bool_type
-						has_receiver: true
-						params_known: true
+				'any', 'all', 'count' {
+					result := if fn_node.value == 'count' {
+						builtin_int_type
+					} else {
+						builtin_bool_type
 					}
+					return known_method_call('array.${fn_node.value}', tarr2(base_type, builtin_bool_type), result)
 				}
-				'count' {
-					return CallInfo{
-						name:         'array.count'
-						params:       tarr2(base_type, builtin_bool_type)
-						return_type:  builtin_int_type
-						has_receiver: true
-						params_known: true
+				'sort', 'sorted', 'sort_with_compare', 'sorted_with_compare' {
+					in_place := fn_node.value in ['sort', 'sort_with_compare']
+					receiver := if in_place {
+						mutating_receiver_param_type(base_type)
+					} else {
+						base_type
 					}
-				}
-				'sort_with_compare' {
-					return CallInfo{
-						name:         'array.sort_with_compare'
-						params:       [
-							mutating_receiver_param_type(base_type),
-							Type(tc.fn_type([
-								Type(Pointer{
-									base_type: clean_array.elem_type
-								}),
-								Type(Pointer{
-									base_type: clean_array.elem_type
-								}),
-							], tc.intern_type_reference(Type(int_)), []bool{})),
-						]
-						return_type:  builtin_void_type
-						has_receiver: true
-						params_known: true
-					}
-				}
-				'sorted_with_compare' {
-					return CallInfo{
-						name:         'array.sorted_with_compare'
-						params:       [base_type, Type(tc.fn_type([
-							Type(Pointer{
-								base_type: clean_array.elem_type
-							}),
-							Type(Pointer{
-								base_type: clean_array.elem_type
-							}),
-						], tc.intern_type_reference(Type(int_)), []bool{}))]
-						return_type:  base_type
-						has_receiver: true
-						params_known: true
-					}
-				}
-				'sort' {
-					mut params := tarr1(mutating_receiver_param_type(base_type))
-					if call_explicit_arg_count(node) > 0 {
+					mut params := tarr1(receiver)
+					if fn_node.value in ['sort_with_compare', 'sorted_with_compare'] {
+						params << tc.array_compare_type(clean_array.elem_type)
+					} else if call_explicit_arg_count(node) > 0 {
 						params << builtin_bool_type
 					}
-					return CallInfo{
-						name:         'array.sort'
-						params:       params
-						return_type:  builtin_void_type
-						has_receiver: true
-						params_known: true
-					}
-				}
-				'sorted' {
-					mut params := tarr1(base_type)
-					if call_explicit_arg_count(node) > 0 {
-						params << builtin_bool_type
-					}
-					return CallInfo{
-						name:         'array.sorted'
-						params:       params
-						return_type:  base_type
-						has_receiver: true
-						params_known: true
-					}
+					result := if in_place { builtin_void_type } else { base_type }
+					return known_method_call('array.${fn_node.value}', params, result)
 				}
 				else {}
 			}
 		}
 		if fixed_array := tc.fixed_array_type_from_receiver(clean) {
 			if fn_node.value == 'clone' {
-				return CallInfo{
-					name:         'array.clone'
-					params:       tarr1(base_type)
-					return_type:  Type(Array{
-						elem_type: fixed_array.elem_type
-					})
-					has_receiver: true
-					params_known: true
-				}
+				return known_method_call('array.clone', tarr1(base_type), Type(Array{
+					elem_type: fixed_array.elem_type
+				}))
 			}
 		}
 		mut array_pointers_fallback := false
@@ -10344,13 +10098,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				return tc.call_info(method_name, true)
 			}
 			if fn_node.value == 'str' && (clean is Primitive || clean is Char || clean is Rune) {
-				return CallInfo{
-					name:         ''
-					params:       tarr1(base_type)
-					return_type:  builtin_string_type
-					has_receiver: true
-					params_known: true
-				}
+				return known_method_call('', tarr1(base_type), builtin_string_type)
 			}
 			if info := tc.resolve_generic_struct_method(type_name, fn_node.value) {
 				return info
@@ -10372,15 +10120,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				}
 			}
 			if array_pointers_fallback {
-				return CallInfo{
-					name:         'array.pointers'
-					params:       tarr1(base_type)
-					return_type:  Type(Array{
-						elem_type: tc.intern_type_reference(Type(voidptr_))
-					})
-					has_receiver: true
-					params_known: true
-				}
+				return known_method_call('array.pointers', tarr1(base_type), tc.array_of(Type(voidptr_)))
 			}
 			if fixed_array := tc.fixed_array_type_from_receiver(clean) {
 				if info := tc.fixed_array_dynamic_receiver_call_info(base_type, fixed_array, fn_node.value) {
@@ -10404,13 +10144,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			// field's custom `str()` method must not replace the outer aggregate's
 			// auto-generated method when the outer type has no direct override.
 			if fn_node.value == 'str' && clean is Struct {
-				return CallInfo{
-					name:         '${flat.source_type_name(type_name)}.str'
-					params:       tarr1(base_type)
-					return_type:  builtin_string_type
-					has_receiver: true
-					params_known: true
-				}
+				return known_method_call('${flat.source_type_name(type_name)}.str', tarr1(base_type), builtin_string_type)
 			}
 			if info := tc.embedded_method_call_info(type_name, fn_node.value) {
 				return info
@@ -10445,13 +10179,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		}
 		if clean is Enum {
 			if fn_node.value == 'str' {
-				return CallInfo{
-					name:         '${clean.name()}.str'
-					params:       tarr1(base_type)
-					return_type:  builtin_string_type
-					has_receiver: true
-					params_known: true
-				}
+				return known_method_call('${clean.name()}.str', tarr1(base_type), builtin_string_type)
 			}
 			mname := '${clean.name()}.${fn_node.value}'
 			if mname in tc.fn_ret_types {
@@ -10480,40 +10208,16 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			// so `.clone()` yields a copy of the receiver: resolve it to the (unwrapped)
 			// receiver type. A user-defined `clone()` method is matched earlier via
 			// `receiver_method_name_candidates`, so this only supplies the default.
-			return CallInfo{
-				name:         ''
-				params:       tarr1(base_type)
-				return_type:  clean
-				has_receiver: true
-				params_known: true
-			}
+			return known_method_call('', tarr1(base_type), clean)
 		}
 		if fn_node.value == 'free' && type_has_runtime_value(clean) {
-			return CallInfo{
-				name:         ''
-				params:       tarr1(base_type)
-				return_type:  builtin_void_type
-				has_receiver: true
-				params_known: true
-			}
+			return known_method_call('', tarr1(base_type), builtin_void_type)
 		}
 		if fn_node.value == 'str' {
-			return CallInfo{
-				name:         ''
-				params:       tarr1(base_type)
-				return_type:  builtin_string_type
-				has_receiver: true
-				params_known: true
-			}
+			return known_method_call('', tarr1(base_type), builtin_string_type)
 		}
 		if fn_node.value == 'hex' && tc.is_builtin_hex_receiver(base_type) {
-			return CallInfo{
-				name:         ''
-				params:       tarr1(base_type)
-				return_type:  builtin_string_type
-				has_receiver: true
-				params_known: true
-			}
+			return known_method_call('', tarr1(base_type), builtin_string_type)
 		}
 		return none
 	}
@@ -10537,9 +10241,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			return CallInfo{
 				name:         'malloc'
 				params:       tarr1(builtin_isize_type)
-				return_type:  Type(Pointer{
-					base_type: tc.intern_type_reference(Type(u8_))
-				})
+				return_type:  tc.pointer_to(Type(u8_))
 				params_known: true
 			}
 		}
@@ -10661,9 +10363,7 @@ fn (tc &TypeChecker) enum_from_call_info(enum_name_id u32) CallInfo {
 		name:         ''
 		// Enum.from accepts one of two type families. The marker is validated
 		// after resolving the argument in check_call_arg_types.
-		params:       tarr1(Type(Unknown{
-			reason: 'enum from input'
-		}))
+		params:       tarr1(unknown_type('enum from input'))
 		return_type:  Type(ResultType{
 			base_type: tc.intern_type_reference(Type(Enum{
 				name_id: enum_name_id
@@ -10703,25 +10403,13 @@ fn (tc &TypeChecker) builtin_receiver_method_call_info(base_type Type, method st
 	clean := unwrap_pointer(base_type)
 	if clean is String {
 		if method == 'hex' {
-			return CallInfo{
-				name:         'string.hex'
-				params:       tarr1(base_type)
-				return_type:  builtin_string_type
-				has_receiver: true
-				params_known: true
-			}
+			return known_method_call('string.hex', tarr1(base_type), builtin_string_type)
 		}
 		return none
 	}
 	if clean is Array {
 		if method == 'hex' {
-			return CallInfo{
-				name:         '[]u8.hex'
-				params:       tarr1(base_type)
-				return_type:  builtin_string_type
-				has_receiver: true
-				params_known: true
-			}
+			return known_method_call('[]u8.hex', tarr1(base_type), builtin_string_type)
 		}
 		return none
 	}
@@ -10730,13 +10418,7 @@ fn (tc &TypeChecker) builtin_receiver_method_call_info(base_type Type, method st
 		return none
 	}
 	method_receiver := flat.source_type_name(method_receiver_id)
-	return CallInfo{
-		name:         '${method_receiver}.${method}'
-		params:       tarr1(base_type)
-		return_type:  builtin_string_type
-		has_receiver: true
-		params_known: true
-	}
+	return known_method_call('${method_receiver}.${method}', tarr1(base_type), builtin_string_type)
 }
 
 fn (tc &TypeChecker) c_struct_receiver_method_name(receiver &Type, method string) ?string {
@@ -10856,19 +10538,13 @@ fn (tc &TypeChecker) c_struct_method_module_visible(name string) bool {
 // builtin_receiver_method_type_id is the receiver spelling that the methods of
 // a primitive, rune or char type are registered under: its C type name.
 fn builtin_receiver_method_type_id(clean &Type) u32 {
-	if clean is Alias {
-		return builtin_receiver_method_type_id(clean.base_type)
+	return match clean {
+		Alias { builtin_receiver_method_type_id(clean.base_type) }
+		Primitive { prim_c_source_type_id(clean.props, clean.size) }
+		Rune { flat.source_type_rune }
+		Char { flat.source_type_char }
+		else { 0 }
 	}
-	if clean is Primitive {
-		return prim_c_source_type_id(clean.props, clean.size)
-	}
-	if clean is Rune {
-		return flat.source_type_rune
-	}
-	if clean is Char {
-		return flat.source_type_char
-	}
-	return 0
 }
 
 fn (tc &TypeChecker) current_receiver_param_method_call_info(base_id flat.NodeId, method string) ?CallInfo {
@@ -10942,13 +10618,11 @@ fn (tc &TypeChecker) receiver_param_has_receiver_type(fn_node flat.Node, param_n
 }
 
 fn (tc &TypeChecker) type_is_pointer_receiver(typ &Type) bool {
-	if typ is Pointer {
-		return true
+	return match typ {
+		Pointer { true }
+		Alias { tc.type_is_pointer_receiver(typ.base_type) }
+		else { false }
 	}
-	if typ is Alias {
-		return tc.type_is_pointer_receiver(typ.base_type)
-	}
-	return false
 }
 
 fn (tc &TypeChecker) method_can_be_called_on_receiver(receiver &Type, method string, method_name string) bool {
@@ -11029,10 +10703,7 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 				if tc.explicit_generic_arg_count_mismatch(method_name, type_args_source_ids, id) {
 					return tc.call_info(method_name, true)
 				}
-				if info := tc.explicit_generic_call_info(method_name, true, type_args_source_ids) {
-					return info
-				}
-				return tc.call_info(method_name, true)
+				return tc.explicit_generic_call_info(method_name, true, type_args_source_ids) or { return tc.call_info(method_name, true) }
 			}
 			// Imported lookup also filters local C methods; do not undo that filter
 			// through the generic method fallback below.
@@ -11048,10 +10719,7 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 				if tc.explicit_generic_arg_count_mismatch(call_name, type_args_source_ids, id) {
 					return tc.call_info(call_name, true)
 				}
-				if info := tc.explicit_generic_call_info(call_name, true, type_args_source_ids) {
-					return info
-				}
-				return tc.call_info(call_name, true)
+				return tc.explicit_generic_call_info(call_name, true, type_args_source_ids) or { return tc.call_info(call_name, true) }
 			}
 			if receiver_info := tc.resolve_generic_struct_method(type_name, base_node.value) {
 				method_type_args_source_ids := tc.explicit_generic_receiver_method_args(type_name, receiver_info.name, type_args_source_ids).clone()
@@ -11073,20 +10741,14 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 				// from it.
 				checked_args_source_ids := tc.explicit_receiver_type_args(embedded_info, base_type, type_args_source_ids, id).clone()
 
-				if info := tc.explicit_generic_call_info(embedded_info.name, true, checked_args_source_ids) {
-					return info
-				}
-				return embedded_info
+				return tc.explicit_generic_call_info(embedded_info.name, true, checked_args_source_ids) or { return embedded_info }
 			}
 		}
 		if static_name := tc.explicit_generic_static_selector_key(base_node) {
 			if tc.explicit_generic_arg_count_mismatch(static_name, type_args_source_ids, id) {
 				return tc.call_info(static_name, false)
 			}
-			if info := tc.explicit_generic_call_info(static_name, false, type_args_source_ids) {
-				return info
-			}
-			return tc.call_info(static_name, false)
+			return tc.explicit_generic_call_info(static_name, false, type_args_source_ids) or { return tc.call_info(static_name, false) }
 		}
 	}
 	call_name := tc.generic_call_base_name(base_node) or {
@@ -11128,10 +10790,7 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 	if tc.explicit_generic_arg_count_mismatch(call_name, type_args_source_ids, id) {
 		return tc.call_info(call_name, false)
 	}
-	if info := tc.explicit_generic_call_info(call_name, false, type_args_source_ids) {
-		return info
-	}
-	return tc.call_info(call_name, false)
+	return tc.explicit_generic_call_info(call_name, false, type_args_source_ids) or { return tc.call_info(call_name, false) }
 }
 
 fn (mut tc TypeChecker) check_missing_concrete_generic_call_type_args(index_node flat.Node) {
@@ -11833,17 +11492,11 @@ fn (tc &TypeChecker) alias_return_type_from_text(fn_name string) ?Type {
 }
 
 fn array_type_from_receiver(t Type) ?Array {
-	if t is Array {
-		return t
-	}
-	if t is Pointer {
-		return array_type_from_receiver(t.base_type)
-	}
-	if t is Alias {
-		return array_type_from_receiver(t.base_type)
-	}
-	if t is Pointer {
-		return array_type_from_receiver(t.base_type)
+	match t {
+		Array { return t }
+		Pointer { return array_type_from_receiver(t.base_type) }
+		Alias { return array_type_from_receiver(t.base_type) }
+		else {}
 	}
 	return none
 }
@@ -11871,13 +11524,11 @@ const fixed_array_lowered_methods = ['contains', 'index', 'last_index', 'any', '
 	'map', 'filter', 'str', 'wait']!
 
 fn receiver_is_fixed_array(t &Type) bool {
-	if t is ArrayFixed {
-		return true
+	return match t {
+		ArrayFixed { true }
+		Alias { receiver_is_fixed_array(t.base_type) }
+		else { false }
 	}
-	if t is Alias {
-		return receiver_is_fixed_array(t.base_type)
-	}
-	return false
 }
 
 fn mutating_receiver_param_type(base_type Type) Type {
@@ -11993,22 +11644,10 @@ fn (tc &TypeChecker) fixed_array_thread_wait_call_info(base_type Type, arr Array
 	if elem is Struct {
 		name_id := trimmed_source_type_id(elem.source_type_id())
 		if name_id == checker_source_thread {
-			return CallInfo{
-				name:         ''
-				params:       tarr1(base_type)
-				return_type:  builtin_void_type
-				has_receiver: true
-				params_known: true
-			}
+			return known_method_call('', tarr1(base_type), builtin_void_type)
 		}
 		if flat.source_type_shape(name_id).has(.thread_type) {
-			return CallInfo{
-				name:         ''
-				params:       tarr1(base_type)
-				return_type:  tc.thread_array_wait_return_type(flat.source_type_syntax(name_id).raw_base())
-				has_receiver: true
-				params_known: true
-			}
+			return known_method_call('', tarr1(base_type), tc.thread_array_wait_return_type(flat.source_type_syntax(name_id).raw_base()))
 		}
 	}
 	return none
@@ -12043,9 +11682,7 @@ fn (tc &TypeChecker) thread_array_wait_return_type(payload_id u32) Type {
 			}))
 		})
 	}
-	return Type(Array{
-		elem_type: tc.intern_type_reference(ret_type)
-	})
+	return tc.array_of(ret_type)
 }
 
 fn (tc &TypeChecker) fixed_array_dynamic_receiver_call_info(base_type Type, arr ArrayFixed, method string) ?CallInfo {
@@ -12081,13 +11718,7 @@ fn (tc &TypeChecker) fixed_array_dynamic_receiver_call_info(base_type Type, arr 
 fn (tc &TypeChecker) fixed_array_pointers_call_info(base_type Type) ?CallInfo {
 	mname := 'array.pointers'
 	return_type := tc.fn_ret_types[mname] or { return none }
-	return CallInfo{
-		name:         mname
-		params:       tarr1(base_type)
-		return_type:  return_type
-		has_receiver: true
-		params_known: true
-	}
+	return known_method_call(mname, tarr1(base_type), return_type)
 }
 
 fn (tc &TypeChecker) expr_can_take_address(id flat.NodeId) bool {
@@ -12130,10 +11761,7 @@ fn (tc &TypeChecker) expr_can_take_address(id flat.NodeId) bool {
 			if node.children_count == 0 || tc.enum_selector_type(&node) != none {
 				return false
 			}
-			if unalias_type(tc.resolve_type(tc.a.child(&node, 0))) is Pointer {
-				return true
-			}
-			return tc.expr_can_take_address(tc.a.child(&node, 0))
+			return unalias_type(tc.resolve_type(tc.a.child(&node, 0))) is Pointer || tc.expr_can_take_address(tc.a.child(&node, 0))
 		}
 		.prefix {
 			return node.op == .mul
@@ -12867,8 +12495,8 @@ fn (tc &TypeChecker) collect_storage_source_params_in_expr(id flat.NodeId, alias
 		}
 	}
 	closure_body := in_closure || node.kind in [.fn_decl, .fn_literal, .lambda_expr]
-	for i in 0 .. node.children_count {
-		tc.collect_storage_source_params_in_expr(tc.a.child(&node, i), aliases, target_param_idx, closure_body, mut sources)
+	for child_id in tc.a.children_of(&node) {
+		tc.collect_storage_source_params_in_expr(child_id, aliases, target_param_idx, closure_body, mut sources)
 	}
 }
 
@@ -12885,8 +12513,8 @@ fn (tc &TypeChecker) storage_expr_contains_target_pointer(id flat.NodeId, aliase
 	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 		return false
 	}
-	for i in 0 .. node.children_count {
-		if tc.storage_expr_contains_target_pointer(tc.a.child(&node, i), aliases, target_param_idx) {
+	for child_id in tc.a.children_of(&node) {
+		if tc.storage_expr_contains_target_pointer(child_id, aliases, target_param_idx) {
 			return true
 		}
 	}
@@ -12901,8 +12529,8 @@ fn (tc &TypeChecker) storage_node_contains_return(id flat.NodeId) bool {
 	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 		return false
 	}
-	for i in 0 .. node.children_count {
-		if tc.storage_node_contains_return(tc.a.child(&node, i)) {
+	for child_id in tc.a.children_of(&node) {
+		if tc.storage_node_contains_return(child_id) {
 			return true
 		}
 	}
@@ -13067,8 +12695,7 @@ fn (tc &TypeChecker) collect_param_storage_sources(id flat.NodeId, target_name s
 			mut pass_exits := []StorageParamLoopExit{}
 			mut continues := true
 			mut changed := false
-			for i in 0 .. node.children_count {
-				child_id := tc.a.child(&node, i)
+			for child_id in tc.a.children_of(&node) {
 				child := tc.a.node(child_id)
 				if child.kind == .label_stmt {
 					if label_aliases := incoming_aliases[child.value] {
@@ -13827,8 +13454,7 @@ fn (tc &TypeChecker) visible_fn_param_flows_to_callback(decl VisibleMutationFnDe
 	callback_param := tc.visible_mutation_fn_param(decl, callback_param_idx) or { return false }
 	source_param := tc.visible_mutation_fn_param(decl, source_param_idx) or { return false }
 	fn_node := tc.a.nodes[decl.idx]
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(&fn_node, i)
+	for child_id in tc.a.children_of(&fn_node) {
 		if tc.node_invokes_callback_with_param(child_id, callback_param.value, source_param.value, decl, mut visiting) {
 			return true
 		}
@@ -13888,8 +13514,8 @@ fn (tc &TypeChecker) node_invokes_callback_with_param(id flat.NodeId, callback_n
 			}
 		}
 	}
-	for i in 0 .. node.children_count {
-		if tc.node_invokes_callback_with_param(tc.a.child(&node, i), callback_name, source_name, owner_decl, mut visiting) {
+	for child_id in tc.a.children_of(&node) {
+		if tc.node_invokes_callback_with_param(child_id, callback_name, source_name, owner_decl, mut visiting) {
 			return true
 		}
 	}
@@ -13925,9 +13551,7 @@ fn (tc &TypeChecker) callback_arg_is_rooted_at_ident(id flat.NodeId, name string
 			continue
 		}
 		if node.kind == .or_expr {
-			for i in 0 .. node.children_count {
-				pending << tc.a.child(node, i)
-			}
+			pending << tc.a.children_of(node)
 			continue
 		}
 		if node.kind in [.block, .match_branch] && node.children_count > 0 {
@@ -13935,9 +13559,7 @@ fn (tc &TypeChecker) callback_arg_is_rooted_at_ident(id flat.NodeId, name string
 			continue
 		}
 		if node.kind in [.array_literal, .array_init, .map_init, .struct_init, .assoc, .field_init] {
-			for i in 0 .. node.children_count {
-				pending << tc.a.child(node, i)
-			}
+			pending << tc.a.children_of(node)
 			continue
 		}
 	}
@@ -14057,8 +13679,8 @@ fn (tc &TypeChecker) collect_visible_binding_scopes(id flat.NodeId, target_id fl
 	if node.kind in [.fn_literal, .lambda_expr] {
 		return
 	}
-	for i in 0 .. node.children_count {
-		tc.collect_visible_binding_scopes(tc.a.child(node, i), target_id, name, current_scope, mut scope_parents, mut decl_offsets, mut use_scope)
+	for child_id in tc.a.children_of(node) {
+		tc.collect_visible_binding_scopes(child_id, target_id, name, current_scope, mut scope_parents, mut decl_offsets, mut use_scope)
 	}
 }
 
@@ -14088,8 +13710,8 @@ fn (tc &TypeChecker) collect_visible_binding_gotos_and_labels(id flat.NodeId, mu
 	} else if node.kind == .label_stmt && node.value.len > 0 {
 		labels[node.value] << id
 	}
-	for i in 0 .. node.children_count {
-		tc.collect_visible_binding_gotos_and_labels(tc.a.child(node, i), mut gotos, mut labels)
+	for child_id in tc.a.children_of(node) {
+		tc.collect_visible_binding_gotos_and_labels(child_id, mut gotos, mut labels)
 	}
 }
 
@@ -14139,8 +13761,7 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 	mut stack := []flat.NodeId{}
 	mut stack_conditional := []bool{}
 	mut stack_scopes := []int{}
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(&fn_node, i)
+	for child_id in tc.a.children_of(&fn_node) {
 		if tc.a.node(child_id).kind != .param {
 			stack << child_id
 			stack_conditional << false
@@ -14294,10 +13915,7 @@ fn (tc &TypeChecker) call_param_requires_mut_pointer_slot(info CallInfo, param_i
 // mutable signature adds a caller slot, just like an explicit `mut value &T`.
 // Use canonical metadata here so imported aliases retain their declaration context.
 fn mut_pointer_alias_slot_type(typ &Type) bool {
-	if typ !is Pointer {
-		return false
-	}
-	return typ.base_type is Alias && unalias_type(typ.base_type) is Pointer
+	return typ is Pointer && typ.base_type is Alias && unalias_type(typ.base_type) is Pointer
 }
 
 // explicit_generic_source_name is the name of the generic source declaration
@@ -14505,8 +14123,8 @@ fn (tc &TypeChecker) container_selector_fn_value_param_is_mut(id flat.NodeId, pa
 	if node.kind == .selector && tc.selector_fn_value_param_is_mut(node, param_idx) {
 		return true
 	}
-	for i in 0 .. node.children_count {
-		if tc.container_selector_fn_value_param_is_mut(tc.a.child(node, i), param_idx) {
+	for child_id in tc.a.children_of(node) {
+		if tc.container_selector_fn_value_param_is_mut(child_id, param_idx) {
 			return true
 		}
 	}
@@ -14529,8 +14147,8 @@ fn (tc &TypeChecker) container_fn_literal_param_is_mut(id flat.NodeId, param_idx
 		}
 		return none
 	}
-	for i in 0 .. node.children_count {
-		if result := tc.container_fn_literal_param_is_mut(tc.a.child(node, i), param_idx) {
+	for child_id in tc.a.children_of(node) {
+		if result := tc.container_fn_literal_param_is_mut(child_id, param_idx) {
 			return result
 		}
 	}
@@ -15067,13 +14685,7 @@ fn (tc &TypeChecker) map_builtin_call_info(base_type Type, m Map, method string,
 		}
 	}
 
-	return CallInfo{
-		name:         mname
-		params:       params
-		return_type:  return_type
-		has_receiver: true
-		params_known: true
-	}
+	return known_method_call(mname, params, return_type)
 }
 
 fn checker_is_raw_collection_method_name(name string, prefix string) bool {
@@ -15170,13 +14782,11 @@ fn (tc &TypeChecker) array_insert_prepend_many_arg_compatible(node flat.Node, in
 		array_like_elem_type(unwrap_pointer(info.params[0])) or { return false }
 	}
 	clean := unalias_type(actual)
-	if clean is Array {
-		return tc.receiver_compatible(clean.elem_type, elem_type)
+	return match clean {
+		Array { tc.receiver_compatible(clean.elem_type, elem_type) }
+		ArrayFixed { tc.receiver_compatible(clean.elem_type, elem_type) }
+		else { false }
 	}
-	if clean is ArrayFixed {
-		return tc.receiver_compatible(clean.elem_type, elem_type)
-	}
-	return false
 }
 
 fn call_param_is_shared(info CallInfo, param_idx int) bool {
@@ -15217,10 +14827,7 @@ fn (tc &TypeChecker) expr_is_shared_arg(id flat.NodeId) bool {
 			return true
 		}
 	}
-	if node.kind != .ident || node.value.len == 0 {
-		return false
-	}
-	return tc.current_binding_is_shared(node.value)
+	return node.kind == .ident && node.value.len != 0 && tc.current_binding_is_shared(node.value)
 }
 
 // check_shared_array_element_receiver requires the lock that V1 requires for a method call
@@ -15403,10 +15010,7 @@ fn (mut tc TypeChecker) check_valid_call_arg_types(id flat.NodeId, node flat.Nod
 		return
 	}
 	if info.has_receiver && info.params.len > 0 {
-		mut callee := tc.a.child_node(&node, 0)
-		if callee.kind == .index && callee.children_count > 0 {
-			callee = tc.a.child_node(callee, 0)
-		}
+		callee := tc.unindexed_callee(&node)
 		if callee.kind == .selector && callee.children_count > 0 {
 			tc.check_node(tc.a.child(callee, 0))
 		}
@@ -15416,9 +15020,7 @@ fn (mut tc TypeChecker) check_valid_call_arg_types(id flat.NodeId, node flat.Nod
 		if dsl_name.len > 0 {
 			tc.push_array_dsl_scope(node, dsl_name)
 		}
-		for i in 1 .. node.children_count {
-			tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-		}
+		tc.check_explicit_call_args(node)
 		if dsl_name.len > 0 {
 			tc.pop_scope()
 		}
@@ -15499,10 +15101,7 @@ fn (tc &TypeChecker) type_has_mut_receiver_method(recv_type &Type, method string
 // method on the sum `recv_type` — one that can reassign the receiver to a different
 // variant, changing its runtime tag.
 fn (tc &TypeChecker) sum_type_has_mut_receiver_method(recv_type &Type, method string) bool {
-	if unwrap_all_pointers(unalias_type(recv_type)) !is SumType {
-		return false
-	}
-	return tc.type_has_mut_receiver_method(recv_type, method)
+	return unwrap_all_pointers(unalias_type(recv_type)) is SumType && tc.type_has_mut_receiver_method(recv_type, method)
 }
 
 // invalidate_smartcasts_for_mut_lvalue drops narrowings a mutable access to
@@ -15667,8 +15266,8 @@ fn (tc &TypeChecker) subtree_can_rebind_mut_parameter(id flat.NodeId, name strin
 			}
 		}
 	}
-	for i in 0 .. node.children_count {
-		if tc.subtree_can_rebind_mut_parameter(tc.a.child(node, i), name, typ) {
+	for child_id in tc.a.children_of(node) {
+		if tc.subtree_can_rebind_mut_parameter(child_id, name, typ) {
 			return true
 		}
 	}
@@ -15764,9 +15363,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		return
 	}
 	if is_map_keys_values_call_name(info.name) {
-		for i in 1 .. node.children_count {
-			tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-		}
+		tc.check_explicit_call_args(node)
 		arg_count := node.children_count - 1
 		if arg_count != 0 && tc.should_diagnose(id) {
 			tc.record_error(.call_arg_mismatch, 'expected 0 arguments, but got ${arg_count}', id)
@@ -16327,9 +15924,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				spread_node := tc.a.node(spread_id)
 				mut actual := tc.resolve_type(spread_id)
 				if spread_node.kind == .array_literal && spread_node.children_count > 0 {
-					actual = Type(Array{
-						elem_type: tc.intern_type_reference(tc.array_literal_elem_type(spread_node))
-					})
+					actual = tc.array_of(tc.array_literal_elem_type(spread_node))
 				}
 				spread_pos := tc.a.node(spread_id).pos
 				argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
@@ -16412,10 +16007,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 						}
 						mut target_name := info.name
 						mut diagnostic_pos := node.pos
-						mut callee := tc.a.child_node(&node, 0)
-						if callee.kind == .index && callee.children_count > 0 {
-							callee = tc.a.child_node(callee, 0)
-						}
+						callee := tc.unindexed_callee(&node)
 						if callee.kind == .selector && callee.children_count > 0 {
 							base := tc.a.child_node(callee, 0)
 							if base.kind == .ident
@@ -17409,10 +17001,7 @@ fn (tc &TypeChecker) call_arg_is_callee_receiver(node flat.Node, arg_id flat.Nod
 	if node.children_count == 0 || !tc.valid_node_id(arg_id) {
 		return false
 	}
-	mut callee := tc.a.child_node(&node, 0)
-	if callee.kind == .index && callee.children_count > 0 {
-		callee = tc.a.child_node(callee, 0)
-	}
+	callee := tc.unindexed_callee(&node)
 	if callee.kind != .selector || callee.children_count == 0 {
 		return false
 	}
@@ -17717,10 +17306,7 @@ fn (mut tc TypeChecker) check_builtin_map_call_args(_id flat.NodeId, node flat.N
 	if node.children_count == 0 || info.arg_offset != 0 {
 		return false
 	}
-	mut callee := tc.a.child_node(&node, 0)
-	if callee.kind == .index && callee.children_count > 0 {
-		callee = tc.a.child_node(callee, 0)
-	}
+	callee := tc.unindexed_callee(&node)
 	if callee.kind != .selector || callee.children_count == 0 {
 		return false
 	}
@@ -17738,9 +17324,7 @@ fn (mut tc TypeChecker) check_builtin_map_call_args(_id flat.NodeId, node flat.N
 	}
 	// See check_builtin_array_call_args: the receiver, like `{'a': f()}`, is checked here.
 	tc.check_node(receiver_id)
-	for i in 1 .. node.children_count {
-		tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-	}
+	tc.check_explicit_call_args(node)
 	if node.children_count > 1 {
 		arg_id := tc.call_arg_value(tc.a.child(&node, 1))
 		tc.record_error(.call_arg_mismatch, '`.${method}()` does not have any arguments', arg_id)
@@ -17789,9 +17373,7 @@ fn (mut tc TypeChecker) resolve_builtin_copy_call_info(id flat.NodeId, node flat
 		}
 	}
 	// An array literal source takes its element type from the destination.
-	mut src_param := Type(Array{
-		elem_type: tc.intern_type_reference(dst_elem)
-	})
+	mut src_param := tc.array_of(dst_elem)
 	if tc.a.node(src_id).kind != .array_literal {
 		src_type := tc.resolve_type(src_id)
 		if src_type is Void || src_type is Unknown {
@@ -17835,9 +17417,7 @@ fn (mut tc TypeChecker) builtin_copy_ownership_call_info(id flat.NodeId, node fl
 	copy_info := tc.builtin_copy_call_info(id, node, info, false)
 	return CallInfo{
 		...copy_info
-		params: [copy_info.params[0], Type(Pointer{
-			base_type: tc.intern_type_reference(copy_info.params[1])
-		})]
+		params: [copy_info.params[0], tc.pointer_to(copy_info.params[1])]
 	}
 }
 
@@ -17863,14 +17443,17 @@ const builtin_array_fully_checked_methods = ['clone', 'reverse', 'first', 'last'
 	'delete', 'insert', 'prepend', 'index', 'last_index', 'contains', 'sort_with_compare',
 	'sorted_with_compare', 'map', 'any', 'all', 'filter', 'count']!
 
+fn (mut tc TypeChecker) check_explicit_call_args(node flat.Node) {
+	for i in 1 .. node.children_count {
+		tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
+	}
+}
+
 fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.Node, info CallInfo) bool {
 	if node.children_count == 0 || info.arg_offset != 0 {
 		return false
 	}
-	mut callee := tc.a.child_node(&node, 0)
-	if callee.kind == .index && callee.children_count > 0 {
-		callee = tc.a.child_node(callee, 0)
-	}
+	callee := tc.unindexed_callee(&node)
 	if callee.kind != .selector || callee.children_count == 0 {
 		return false
 	}
@@ -17903,9 +17486,7 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		int(node.children_count) - 1
 	}
 	if method in ['clone', 'reverse', 'first', 'last', 'pop', 'pop_left'] {
-		for i in 1 .. node.children_count {
-			tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-		}
+		tc.check_explicit_call_args(node)
 		if explicit_count > 0 {
 			arg_id := tc.call_arg_value(tc.a.child(&node, 1))
 			tc.record_error(.call_arg_mismatch, '`.${method}()` does not have any arguments', arg_id)
@@ -17917,9 +17498,7 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 	}
 	if method == 'delete' {
 		if explicit_count != 1 {
-			for i in 1 .. node.children_count {
-				tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-			}
+			tc.check_explicit_call_args(node)
 			tc.record_error_at(.call_arg_mismatch, '`.delete()` expected 1 argument, but got ${explicit_count}', id, tc.method_call_name_pos(node, callee))
 			tc.check_builtin_array_mutable_receiver(receiver_id)
 			return true
@@ -17935,9 +17514,7 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 	}
 	if method == 'insert' {
 		if explicit_count != 2 {
-			for i in 1 .. node.children_count {
-				tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-			}
+			tc.check_explicit_call_args(node)
 			tc.record_error_at(.call_arg_mismatch, '`array.insert()` should have 2 arguments, e.g. `insert(1, val)`',
 				id, tc.method_call_name_pos(node, callee))
 			return true
@@ -17982,9 +17559,7 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 	}
 	if method == 'prepend' {
 		if explicit_count != 1 {
-			for i in 1 .. node.children_count {
-				tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-			}
+			tc.check_explicit_call_args(node)
 			tc.record_error_at(.call_arg_mismatch, '`array.prepend()` should have 1 argument, e.g. `prepend(val)`',
 				id, tc.method_call_name_pos(node, callee))
 			return true
@@ -18022,9 +17597,7 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 	}
 	if method in ['index', 'last_index', 'contains'] {
 		if explicit_count != 1 {
-			for i in 1 .. node.children_count {
-				tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-			}
+			tc.check_explicit_call_args(node)
 			tc.record_error_at(.call_arg_mismatch, '`.${method}()` expected 1 argument, but got ${explicit_count}', id, tc.method_call_name_pos(node, callee))
 			return true
 		}
@@ -18049,9 +17622,7 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 			tc.check_builtin_array_mutable_receiver(receiver_id)
 		}
 		if explicit_count != 1 {
-			for i in 1 .. node.children_count {
-				tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-			}
+			tc.check_explicit_call_args(node)
 			name_pos := tc.method_call_name_pos(node, callee)
 			tc.record_error_at(.call_arg_mismatch, '`.${method}()` expected 1 argument, but got ${explicit_count}', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
 			return true
@@ -18059,14 +17630,7 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		arg_id := tc.call_arg_value(tc.a.child(&node, 1))
 		tc.check_node(arg_id)
 		actual := tc.resolve_type(arg_id)
-		expected := Type(tc.fn_type([
-			Type(Pointer{
-				base_type: array_type.elem_type
-			}),
-			Type(Pointer{
-				base_type: array_type.elem_type
-			}),
-		], tc.intern_type_reference(Type(int_)), []bool{}))
+		expected := tc.array_compare_type(array_type.elem_type)
 		if actual_fn := fn_type_from_type(actual) {
 			tc.record_array_compare_callback_param_errors(method, arg_id, array_type.elem_type)
 			if tc.type_compatible(Type(actual_fn), expected) {
@@ -18098,9 +17662,7 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 	if method == 'map' {
 		if explicit_count != 1 {
 			tc.push_array_dsl_scope(node, 'array.map')
-			for i in 1 .. node.children_count {
-				tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-			}
+			tc.check_explicit_call_args(node)
 			tc.pop_scope()
 			tc.record_error_at(.call_arg_mismatch, 'expected 1 argument, but got ${explicit_count}', id, tc.method_call_name_pos(node, callee))
 			return true
@@ -18171,9 +17733,7 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 	}
 	if method in ['any', 'all', 'filter', 'count'] {
 		if explicit_count != 1 {
-			for i in 1 .. node.children_count {
-				tc.check_node(tc.call_arg_value(tc.a.child(&node, i)))
-			}
+			tc.check_explicit_call_args(node)
 			message := if method in ['any', 'all'] {
 				'`.${method}` expected 1 argument, but got ${explicit_count}'
 			} else {
@@ -18305,9 +17865,7 @@ fn (tc &TypeChecker) array_map_result_propagation_pos(id flat.NodeId) ?token.Pos
 
 fn (mut tc TypeChecker) record_array_compare_callback_param_errors(method string, arg_id flat.NodeId, elem_type Type) {
 	arg := tc.node_of_kind(arg_id, .ident) or { return }
-	expected := Type(Pointer{
-		base_type: tc.intern_type_reference(elem_type)
-	})
+	expected := tc.pointer_to(elem_type)
 	// The first fn_decl named `arg.value`, plain or as a method. For a dotless
 	// name the short-name index records exactly that declaration (one appended
 	// after the index was built follows every indexed one), so only a name it
@@ -18466,8 +18024,8 @@ fn (tc &TypeChecker) sort_first_invalid_ident(id flat.NodeId) ?flat.NodeId {
 	if node.kind == .ident && node.value !in ['a', 'b'] {
 		return id
 	}
-	for i in 0 .. node.children_count {
-		if invalid := tc.sort_first_invalid_ident(tc.a.child(&node, i)) {
+	for child_id in tc.a.children_of(&node) {
+		if invalid := tc.sort_first_invalid_ident(child_id) {
 			return invalid
 		}
 	}
@@ -18642,15 +18200,9 @@ pub fn channel_element_storage_matches(actual &Type, expected &Type) bool {
 	clean_actual := unalias_type(actual)
 	clean_expected := unalias_type(expected)
 	if clean_actual is Pointer {
-		if clean_expected !is Pointer {
-			return false
-		}
-		return channel_element_storage_matches(clean_actual.base_type, clean_expected.base_type)
+		return clean_expected is Pointer && channel_element_storage_matches(clean_actual.base_type, clean_expected.base_type)
 	}
-	if clean_expected is Pointer {
-		return false
-	}
-	return semantic_types_equal(clean_actual, clean_expected)
+	return clean_expected !is Pointer && semantic_types_equal(clean_actual, clean_expected)
 }
 
 fn (tc &TypeChecker) chan_try_pop_destination_is_valid(arg_id flat.NodeId, actual &Type, expected &Type) bool {
@@ -18892,10 +18444,7 @@ fn (tc &TypeChecker) c_literal_arg(id flat.NodeId) bool {
 }
 
 fn voidptr_arg_compatible(expected &Type, actual &Type) bool {
-	if !fn_param_is_voidptr_type(expected) {
-		return false
-	}
-	return fn_param_is_voidptr_type(actual) || voidptr_arg_type_passes_direct(actual)
+	return fn_param_is_voidptr_type(expected) && (fn_param_is_voidptr_type(actual) || voidptr_arg_type_passes_direct(actual))
 }
 
 fn voidptr_arg_type_passes_direct(typ &Type) bool {
@@ -18915,24 +18464,18 @@ fn variadic_any_arg_has_value(typ &Type) bool {
 }
 
 fn type_has_runtime_value(typ &Type) bool {
-	if typ is OptionType {
-		return typ.base_type !is Void
+	return match typ {
+		OptionType { typ.base_type !is Void }
+		ResultType { typ.base_type !is Void }
+		else {
+			typ !is MultiReturn && typ !is Void && typ !is None && typ !is Unknown && !type_contains_unknown(typ)
+		}
 	}
-	if typ is ResultType {
-		return typ.base_type !is Void
-	}
-	if typ is MultiReturn {
-		return false
-	}
-	return typ !is Void && typ !is None && typ !is Unknown && !type_contains_unknown(typ)
 }
 
 fn (tc &TypeChecker) arg_is_spread(id flat.NodeId) bool {
 	node := tc.checked_node_value(id) or { return false }
-	if node.kind == .prefix && (node.value == '...' || node.op == .none) && node.children_count > 0 {
-		return true
-	}
-	return false
+	return node.kind == .prefix && (node.value == '...' || node.op == .none) && node.children_count > 0
 }
 
 fn (tc &TypeChecker) spread_arg_value(id flat.NodeId) ?flat.NodeId {
@@ -18982,10 +18525,7 @@ fn (tc &TypeChecker) variadic_spread_arg_compatible(actual &Type, expected_array
 
 fn (tc &TypeChecker) fixed_variadic_spread_tail_compatible(actual_elem &Type, expected_array Array) bool {
 	expected := Type(expected_array)
-	if tc.spread_elem_compatible(actual_elem, expected) {
-		return true
-	}
-	return tc.spread_elem_compatible(actual_elem, expected_array.elem_type)
+	return tc.spread_elem_compatible(actual_elem, expected) || tc.spread_elem_compatible(actual_elem, expected_array.elem_type)
 }
 
 fn (mut tc TypeChecker) check_spread_over_fixed_variadic_tail(call_id flat.NodeId, node flat.Node, info CallInfo, arg_child_idx int, param_idx int) bool {
@@ -19460,7 +19000,7 @@ fn (tc &TypeChecker) array_map_result_type_from_receiver(receiver Type, elem_typ
 			len_expr:  fixed.len_expr
 		})
 	}
-	return Type(Array{ elem_type: tc.intern_type_reference(elem_type) })
+	return tc.array_of(elem_type)
 }
 
 // contextual_generic_lambda_type resolves a concise lambda body after generic
@@ -19492,9 +19032,7 @@ fn (mut tc TypeChecker) contextual_generic_lambda_type(id flat.NodeId, expected 
 		binding_type := if param.typ == 0 {
 			fn_compatible_param_type(expected_fn, i)
 		} else if param.is_mut && param_type !is Pointer {
-			Type(Pointer{
-				base_type: tc.intern_type_reference(param_type)
-			})
+			tc.pointer_to(param_type)
 		} else {
 			param_type
 		}
@@ -19950,10 +19488,7 @@ fn (tc &TypeChecker) generic_interface_inference_method(actual_name_id u32, meth
 	if key := tc.concrete_method_signature_key(actual_name_id, method) {
 		return tc.call_info(key, true)
 	}
-	if info := tc.resolve_generic_sum_method(actual_name_id, method) {
-		return info
-	}
-	return none
+	return tc.resolve_generic_sum_method(actual_name_id, method) or { return none }
 }
 
 fn (tc &TypeChecker) generic_infer_type_text(actual &Type) u32 {
@@ -20163,8 +19698,8 @@ fn (tc &TypeChecker) expr_uses_ident(id flat.NodeId, name string) bool {
 			return false
 		}
 	}
-	for i in 0 .. node.children_count {
-		if tc.expr_uses_ident(tc.a.child(&node, i), name) {
+	for child_id in tc.a.children_of(&node) {
+		if tc.expr_uses_ident(child_id, name) {
 			return true
 		}
 	}
@@ -20214,8 +19749,8 @@ fn (tc &TypeChecker) array_map_expr_references_ident(id flat.NodeId, name string
 			return false
 		}
 	}
-	for i in 0 .. node.children_count {
-		if tc.array_map_expr_references_ident(tc.a.child(&node, i), name) {
+	for child_id in tc.a.children_of(&node) {
+		if tc.array_map_expr_references_ident(child_id, name) {
 			return true
 		}
 	}
@@ -20261,33 +19796,16 @@ fn (tc &TypeChecker) pointer_builtin_method_call_info(base_type Type, method str
 		if method == 'vstring_with_len' {
 			params << builtin_int_type
 		}
-		return CallInfo{
-			name:         '${flat.source_type_name(receiver)}.${method}'
-			params:       params
-			return_type:  builtin_string_type
-			has_receiver: true
-			params_known: true
-		}
+		return known_method_call('${flat.source_type_name(receiver)}.${method}', params, builtin_string_type)
 	}
 	if receiver in [flat.source_type_byteptr, flat.source_type_voidptr] && method == 'vbytes' {
-		return CallInfo{
-			name:         '${flat.source_type_name(receiver)}.${method}'
-			params:       [base_type, builtin_int_type]
-			return_type:  Type(Array{
-				elem_type: tc.intern_type_reference(Type(u8_))
-			})
-			has_receiver: true
-			params_known: true
-		}
+		return known_method_call('${flat.source_type_name(receiver)}.${method}', [
+			base_type,
+			builtin_int_type,
+		], tc.array_of(Type(u8_)))
 	}
 	if receiver == flat.source_type_voidptr && method == 'hex_full' {
-		return CallInfo{
-			name:         'voidptr.hex_full'
-			params:       [base_type]
-			return_type:  builtin_string_type
-			has_receiver: true
-			params_known: true
-		}
+		return known_method_call('voidptr.hex_full', [base_type], builtin_string_type)
 	}
 	return none
 }
@@ -20578,10 +20096,7 @@ fn (tc &TypeChecker) call_receiver_array_type(node flat.Node) ?Array {
 			return arr
 		}
 	}
-	if arr := call_receiver_array_from_type(tc.resolve_type(base_id)) {
-		return arr
-	}
-	return none
+	return call_receiver_array_from_type(tc.resolve_type(base_id)) or { return none }
 }
 
 fn (tc &TypeChecker) enclosing_array_dsl_ident_type(id flat.NodeId, name string) ?Type {
@@ -20712,10 +20227,7 @@ fn (tc &TypeChecker) receiver_compatible(actual &Type, expected &Type) bool {
 			}
 			return false
 		}
-		if expected.base_type is Pointer {
-			return false
-		}
-		return tc.type_compatible(actual, expected.base_type)
+		return expected.base_type !is Pointer && tc.type_compatible(actual, expected.base_type)
 	}
 	if actual is Pointer {
 		return tc.pointer_base_value_compatible(actual.base_type, expected)
@@ -20883,10 +20395,7 @@ fn (tc &TypeChecker) generic_receiver_base_match(actual &Type, expected &Type) b
 	// the open/bare generic form: a bare `Box{...}` literal specializing to the
 	// expected `Box[int]`, or a concrete `Box[int]` value matching the open
 	// `Box`/`Box[T]` method-receiver form.
-	if tc.is_concrete_generic_instance(a_full) && tc.is_concrete_generic_instance(e_full) {
-		return false
-	}
-	return true
+	return !tc.is_concrete_generic_instance(a_full) || !tc.is_concrete_generic_instance(e_full)
 }
 
 // is_concrete_generic_instance reports whether `name` is a fully concrete generic
@@ -21487,10 +20996,7 @@ fn (tc &TypeChecker) selector_fn_base_type(base_id flat.NodeId) ?Type {
 		if base_node.kind == .ident {
 			if !tc.bare_name_is_const_owned_over_global(base_node.value) {
 				if typ := tc.non_file_scope_type(base_node.value) {
-					if base := tc.mut_param_base_for_current_ident(base_node.value, typ) {
-						return base
-					}
-					return typ
+					return tc.mut_param_base_for_current_ident(base_node.value, typ) or { return typ }
 				}
 			}
 		}
@@ -21513,10 +21019,7 @@ fn (tc &TypeChecker) selector_fn_base_type(base_id flat.NodeId) ?Type {
 		if typ := tc.resolved_call_type(base_id) {
 			return typ
 		}
-		if typ := tc.direct_call_return_type(base_node) {
-			return typ
-		}
-		return none
+		return tc.direct_call_return_type(base_node) or { return none }
 	}
 	if base_node.kind == .selector {
 		if typ := tc.selector_type(base_id, base_node) {
@@ -21582,10 +21085,7 @@ fn (tc &TypeChecker) direct_call_return_type(node flat.Node) ?Type {
 				return typ
 			}
 		}
-		if typ := tc.fn_ret_types[fn_node.value] {
-			return typ
-		}
-		return none
+		return tc.fn_ret_types[fn_node.value] or { return none }
 	}
 	if fn_node.kind != .selector || fn_node.children_count == 0 {
 		return none
@@ -22030,13 +21530,11 @@ fn if_branch_type_needs_context(typ &Type) bool {
 	if typ is None || is_ierror_type(typ) {
 		return true
 	}
-	if typ is OptionType {
-		return typ.base_type is Void
+	return match typ {
+		OptionType { typ.base_type is Void }
+		ResultType { typ.base_type is Void }
+		else { false }
 	}
-	if typ is ResultType {
-		return typ.base_type is Void
-	}
-	return false
 }
 
 fn inferred_contextual_if_type(a Type, b Type) ?Type {
@@ -22195,10 +21693,7 @@ fn fn_param_modes_compatible_at(actual FnType, actual_idx int, expected FnType, 
 			return true
 		}
 	}
-	if fn_param_can_cast_userdata_param(actual_type, expected_type) {
-		return true
-	}
-	return false
+	return fn_param_can_cast_userdata_param(actual_type, expected_type)
 }
 
 // is_known_call reports whether is known call applies in types.
@@ -22557,11 +22052,7 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	} else {
 		tc.smartcasts
 	}
-	for sc in smartcasts {
-		if valid_string_data(sc.name) {
-			tc.smartcasts[sc.name] = sc.typ
-		}
-	}
+	tc.apply_smartcasts(smartcasts)
 	$if ownership ? {
 		if value_context {
 			tc.ownership_begin_value_branch_group()
@@ -22613,11 +22104,7 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	if node.children_count > 2 {
 		else_id := tc.a.child(&node, 2)
 		else_smartcasts := tc.extract_else_branch_smartcasts(cond_id)
-		for sc in else_smartcasts {
-			if valid_string_data(sc.name) {
-				tc.smartcasts[sc.name] = sc.typ
-			}
-		}
+		tc.apply_smartcasts(else_smartcasts)
 		$if ownership ? {
 			tc.ownership_begin_branch()
 		}
@@ -22672,12 +22159,8 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 						if !multi_return_wrapper_shapes_match(first, group) {
 							if tc.should_diagnose(id) {
 								pos := token.new_span(node.pos.id, node.pos.offset, node.pos.offset + 2)
-								first_name := Type(MultiReturn{
-									types: first
-								}).name()
-								group_name := Type(MultiReturn{
-									types: group
-								}).name()
+								first_name := make_multi_return_type(first).name()
+								group_name := make_multi_return_type(group).name()
 								tc.record_error_at(.if_branch_mismatch, 'mismatched types `${first_name}` and `${group_name}`', id, pos)
 							}
 							return
@@ -22688,11 +22171,7 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 			return
 		}
 	}
-	for sc in smartcasts {
-		if valid_string_data(sc.name) {
-			tc.smartcasts[sc.name] = sc.typ
-		}
-	}
+	tc.apply_smartcasts(smartcasts)
 	then_type := tc.branch_tail_type(then_id)
 	if had_saved_smartcasts {
 		tc.smartcasts = saved_smartcasts
@@ -22757,12 +22236,8 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 					if then_types := tc.branch_explicit_comma_tail_types(then_id) {
 						if else_types := tc.branch_explicit_comma_tail_types(else_id) {
 							if then_types.len == else_types.len {
-								then_name = Type(MultiReturn{
-									types: then_types
-								}).name()
-								else_name = Type(MultiReturn{
-									types: else_types
-								}).name()
+								then_name = make_multi_return_type(then_types).name()
+								else_name = make_multi_return_type(else_types).name()
 							}
 						}
 					}
@@ -22843,11 +22318,7 @@ fn (mut tc TypeChecker) check_valid_if_expr(id flat.NodeId, node flat.Node) {
 	} else {
 		tc.smartcasts
 	}
-	for sc in smartcasts {
-		if valid_string_data(sc.name) {
-			tc.smartcasts[sc.name] = sc.typ
-		}
-	}
+	tc.apply_smartcasts(smartcasts)
 	then_id := tc.a.child(&node, 1)
 	tc.push_scope()
 	for binding in guard_bindings {
@@ -22870,11 +22341,7 @@ fn (mut tc TypeChecker) check_valid_if_expr(id flat.NodeId, node flat.Node) {
 	}
 	if node.children_count > 2 {
 		else_id := tc.a.child(&node, 2)
-		for sc in tc.extract_else_branch_smartcasts(cond_id) {
-			if valid_string_data(sc.name) {
-				tc.smartcasts[sc.name] = sc.typ
-			}
-		}
+		tc.apply_smartcasts(tc.extract_else_branch_smartcasts(cond_id))
 		if tc.valid_node_id(else_id) && tc.a.node(else_id).kind == .if_expr {
 			tc.fn_context.mut_local_owners = saved_mut_local_owners
 			tc.fn_context.mut_local_owners_shared = true
@@ -22936,8 +22403,7 @@ fn (tc &TypeChecker) branch_explicit_comma_tail_types(id flat.NodeId) ?[]Type {
 	node := tc.checked_node(id) or { return none }
 	if node.kind == .block && node.value == 'comma_exprs' {
 		mut tail_types := []Type{cap: node.children_count}
-		for i in 0 .. node.children_count {
-			stmt_id := tc.a.child(node, i)
+		for stmt_id in tc.a.children_of(node) {
 			stmt := tc.checked_node(stmt_id) or { return none }
 			if stmt.kind != .expr_stmt || stmt.children_count != 1 {
 				return none
@@ -23295,10 +22761,7 @@ fn (tc &TypeChecker) constant_scalar_value(id flat.NodeId) ?ConstantScalar {
 fn (tc &TypeChecker) same_simple_comparison_expr(lhs_id flat.NodeId, rhs_id flat.NodeId) bool {
 	lhs := tc.simple_comparison_expr(lhs_id) or { return false }
 	rhs := tc.simple_comparison_expr(rhs_id) or { return false }
-	if tc.resolve_type(lhs_id).is_float() || tc.resolve_type(rhs_id).is_float() {
-		return false
-	}
-	return lhs == rhs
+	return !tc.resolve_type(lhs_id).is_float() && !tc.resolve_type(rhs_id).is_float() && lhs == rhs
 }
 
 fn (tc &TypeChecker) is_always_true_self_comparison(id flat.NodeId) bool {
@@ -23424,10 +22887,7 @@ fn (tc &TypeChecker) type_expr_name(id flat.NodeId) u32 {
 	node := tc.a.nodes[int(id)]
 	match node.kind {
 		.ident {
-			if resolved_id := tc.resolve_selective_import_type_symbol_text_id(node.value_text()) {
-				return resolved_id
-			}
-			return node.source_value_id()
+			return tc.resolve_selective_import_type_symbol_text_id(node.value_text()) or { return node.source_value_id() }
 		}
 		.selector {
 			if node.children_count == 0 {

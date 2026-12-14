@@ -264,8 +264,7 @@ fn (tc &TypeChecker) checked_generic_fn_body(node flat.Node, fn_idx int, texts m
 		w.ownership_begin_fn(node)
 	}
 	w.push_scope()
-	for i in 0 .. node.children_count {
-		param_id := tc.a.child(&node, i)
+	for param_id in tc.a.children_of(&node) {
 		w.insert_fn_param_binding(param_id, tc.a.node(param_id))
 	}
 	w.insert_implicit_veb_ctx(node)
@@ -495,15 +494,10 @@ fn (tc &TypeChecker) comptime_conditions_on(node flat.Node, param u32, names []u
 	dependent := tc.type_param_dependent_names(node, name_set)
 	mut conditions := []string{}
 	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		stack << tc.a.child(&node, i)
-	}
+	stack << tc.a.children_of(&node)
 	for stack.len > 0 {
 		id := stack.pop()
-		if !tc.valid_node_id(id) {
-			continue
-		}
-		current := tc.a.node(id)
+		current := tc.checked_node(id) or { continue }
 		if current.kind == .comptime_if {
 			mut tested := tc.comptime_tested_params(current.value, node, names, false)
 			for tested_name in comptime_condition_tested_names(current.value) {
@@ -514,9 +508,7 @@ fn (tc &TypeChecker) comptime_conditions_on(node flat.Node, param u32, names []u
 			}
 			conditions << comptime_condition_on_type_params(current.value, tested)
 		}
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
+		stack << tc.a.children_of(current)
 	}
 	return conditions
 }
@@ -1072,9 +1064,7 @@ fn (tc &TypeChecker) first_node_below(id flat.NodeId) int {
 			first = int(current)
 		}
 		node := tc.a.node(current)
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 	return first
 }
@@ -1092,8 +1082,7 @@ fn (tc &TypeChecker) type_param_dependent_names(fn_node flat.Node, params map[u3
 		names[flat.source_type_name(param)] = true
 	}
 	mut roots := []flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(&fn_node, i)
+	for child_id in tc.a.children_of(&fn_node) {
 		child := tc.a.node(child_id)
 		if child.kind == .param {
 			if child.value.len > 0 && type_id_names_any(child.typ, params) {
@@ -1110,10 +1099,7 @@ fn (tc &TypeChecker) type_param_dependent_names(fn_node flat.Node, params map[u3
 		mut stack := roots.clone()
 		for stack.len > 0 {
 			id := stack.pop()
-			if !tc.valid_node_id(id) {
-				continue
-			}
-			node := tc.a.node(id)
+			node := tc.checked_node(id) or { continue }
 			match node.kind {
 				.decl_assign {
 					if tc.any_child_depends(node, 0, names, params) {
@@ -1226,10 +1212,7 @@ fn (tc &TypeChecker) subtree_depends_on_type_params(id flat.NodeId, names map[st
 	mut stack := [id]
 	for stack.len > 0 {
 		current := stack.pop()
-		if !tc.valid_node_id(current) {
-			continue
-		}
-		node := tc.a.node(current)
+		node := tc.checked_node(current) or { continue }
 		if node.kind == .ident && node.value in names {
 			return true
 		}
@@ -1240,9 +1223,7 @@ fn (tc &TypeChecker) subtree_depends_on_type_params(id flat.NodeId, names map[st
 			&& node_value_names_any(node, params) {
 			return true
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 	return false
 }

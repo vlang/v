@@ -410,14 +410,10 @@ pub fn clone_owned_type(value &Type) Type {
 			})
 		}
 		Struct {
-			Type(Struct{
-				name_id: value.name_id
-			})
+			make_struct_type(value.name_id)
 		}
 		Interface {
-			Type(Interface{
-				name_id: value.name_id
-			})
+			make_interface_type(value.name_id)
 		}
 		Enum {
 			Type(Enum{
@@ -426,9 +422,7 @@ pub fn clone_owned_type(value &Type) Type {
 			})
 		}
 		SumType {
-			Type(SumType{
-				name_id: value.name_id
-			})
+			make_sum_type(value.name_id)
 		}
 		Alias {
 			Type(Alias{
@@ -437,9 +431,7 @@ pub fn clone_owned_type(value &Type) Type {
 			})
 		}
 		MultiReturn {
-			Type(MultiReturn{
-				types: clone_owned_types(value.types)
-			})
+			make_multi_return_type(clone_owned_types(value.types))
 		}
 	}
 }
@@ -544,13 +536,11 @@ pub fn unsigned_shift_result_type(t Type) Type {
 			else { Type(u32_) }
 		}
 	}
-	if t is Rune {
-		return Type(u32_)
+	return match t {
+		Rune { Type(u32_) }
+		ISize { Type(usize_) }
+		else { t }
 	}
-	if t is ISize {
-		return Type(usize_)
-	}
-	return t
 }
 
 // is_float reports whether is float applies in types.
@@ -721,40 +711,6 @@ fn primitive_source_type_id(props Properties, size u8) u32 {
 		}
 	}
 	return flat.source_type_int
-}
-
-// prim_name supports prim name handling for types.
-fn prim_name(t Primitive) string {
-	if t.props.has(.boolean) {
-		return 'bool'
-	}
-	if t.props.has(.integer) {
-		if t.props.has(.unsigned) {
-			return match t.size {
-				8 { 'u8' }
-				16 { 'u16' }
-				32 { 'u32' }
-				64 { 'u64' }
-				else { 'u${t.size}' }
-			}
-		}
-		return match t.size {
-			0 { 'int' }
-			8 { 'i8' }
-			16 { 'i16' }
-			32 { 'i32' }
-			64 { 'i64' }
-			else { 'i${t.size}' }
-		}
-	}
-	if t.props.has(.float) {
-		return match t.size {
-			32 { 'f32' }
-			64 { 'f64' }
-			else { 'f${t.size}' }
-		}
-	}
-	return 'int'
 }
 
 pub const empty_type = &builtin_void_type

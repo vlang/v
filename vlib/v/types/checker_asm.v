@@ -592,10 +592,8 @@ fn inline_asm_intel_condition_flags(instruction string) u8 {
 
 fn inline_asm_intel_instruction_read_flags(instruction string) u8 {
 	name := inline_asm_intel_normalized_instruction_name(instruction)
-	if name == 'cmc' {
-		return asm_intel_flag_cf
-	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['adc', 'adcx', 'sbb', 'rcl', 'rcr']) {
+	if name == 'cmc' || inline_asm_intel_mnemonic_is_one_of(name, ['adc', 'adcx', 'sbb', 'rcl',
+		'rcr']) {
 		return asm_intel_flag_cf
 	}
 	if inline_asm_intel_mnemonic_is_one_of(name, ['adox']) {
