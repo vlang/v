@@ -2654,41 +2654,37 @@ fn test_acknowledged_frame_is_not_sent_again_in_every_space() {
 	}
 }
 
-// A frame lost by packet threshold (RFC 9002 §6.1.1) is sent again once.
-fn test_frame_lost_by_ack_is_sent_again_once_in_every_space() {
+fn test_frame_retransmission_by_timer_and_packet_threshold_in_every_space() {
 	for space in event_test_spaces {
 		mut c, pn, now := event_test_start(space)!
 		want := event_test_expected_frame(c, space)
 		defer {
 			c.handshake.free()
 		}
-		event_test_lose(mut c, space, pn, now)!
-		polled := c.poll(none, now)!
-		shown := event_test_frames(mut c, space, polled)!
-		assert shown.len == 1, '${space}: ${shown}'
-		assert shown[0] == want, '${space}'
-		again := c.poll(none, now)!
-		assert event_test_frames(mut c, space, again)!.len == 0, '${space}'
-	}
-}
 
-// So is a frame lost by the loss timer (RFC 9002 §6.1.2), and not before it.
-fn test_frame_lost_by_timer_is_sent_again_in_every_space() {
-	for space in event_test_spaces {
-		mut c, pn, now := event_test_start(space)!
-		want := event_test_expected_frame(c, space)
-		defer {
-			c.handshake.free()
-		}
+		// Time threshold (RFC 9002 §6.1.2). A single later ACK arms the loss timer.
 		resend_test_pings(mut c, space, 1, now)!
 		resend_test_ack(mut c, space, pn + 1, pn + 1, now + 1000)
 		early := c.poll(none, now + 1000)!
 		assert event_test_frames(mut c, space, early)!.len == 0, '${space}'
 		assert c.sent_frames(space).in_flight.len == 1, '${space}: lost before the timer'
-		timed := c.process_timeouts(now + 2 * u64(time.second))!
+		later := now + 2 * u64(time.second)
+		timed := c.process_timeouts(later)!
 		shown := event_test_frames(mut c, space, timed)!
 		assert shown.len == 1, '${space}: ${shown}'
 		assert shown[0] == want, '${space}'
+
+		// Packet threshold (RFC 9002 §6.1.1). Lose the retransmission at
+		// the same timestamp so the timer cannot account for this loss.
+		retry_pn := pn + 2
+		assert retry_pn in c.sent_frames(space).in_flight, '${space}'
+		event_test_lose(mut c, space, retry_pn, later)!
+		polled := c.poll(none, later)!
+		resent := event_test_frames(mut c, space, polled)!
+		assert resent.len == 1, '${space}: ${resent}'
+		assert resent[0] == want, '${space}'
+		again := c.poll(none, later)!
+		assert event_test_frames(mut c, space, again)!.len == 0, '${space}'
 	}
 }
 
