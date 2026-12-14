@@ -1577,6 +1577,17 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 		}
 	}
 	assert found_sibling_stream_frame
+
+	// Stream 5 already exists, but only its first directly addressed frame
+	// should announce it. Retransmitting that frame must not announce it again.
+	low_frame := encode_stream_frame(5, 0, 'low'.bytes(), true, true)!
+	opened := cid_test_send(mut c, low_frame, now + 10)!
+	assert opened.events.len == 1, opened.events.str()
+	assert opened.events[0].kind == .peer_stream_opened
+	assert opened.events[0].stream_id? == u64(5)
+	repeated := cid_test_send(mut c, low_frame, now + 20)!
+	assert repeated.events.len == 0, repeated.events.str()
+	assert c.state == .established
 }
 
 // -----------------------------------------------------------------------
@@ -1641,68 +1652,6 @@ fn test_peer_stream_opened_never_fires_for_a_locally_opened_stream() {
 	_ = server_initial_scid
 }
 
-// test_peer_stream_opened_survives_reordering_past_an_auto_created_filler
-// is the standout regression case this sub-phase's plan specifically calls
-// for: get_or_create auto-creates every LOWER-numbered same-category
-// stream as an empty filler when a higher one is referenced directly (RFC
-// 9000 §2.1). If discovery were keyed off "was this ID newly inserted into
-// c.streams" instead of "was this ID directly named by a frame," a stream
-// arriving out of order (ordinary over UDP -- e.g. a QPACK decoder stream
-// reaching this client before its encoder stream) would have its lower ID
-// silently pre-created as a filler by the HIGHER stream's frame, and its
-// own later, real STREAM frame would then hit get_or_create's fast
-// already-exists path and never be announced at all.
-fn test_peer_stream_opened_survives_reordering_past_an_auto_created_filler() {
-	mut c, _, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
-	server_app_keys := read_keys.current_keys
-
-	// Server-initiated bidi ids are 1, 5, 9, ...; referencing 9 first
-	// silently auto-creates fillers for 1 and 5 with no frame ever having
-	// named them directly.
-	high_frame := encode_stream_frame(9, 0, 'high'.bytes(), true, true)!
-	high_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), high_frame, server_app_keys, false)!
-	high_result := c.poll(high_datagram.bytes, now)!
-	assert high_result.events.len == 1, high_result.events.str()
-	assert high_result.events[0].stream_id? == u64(9)
-	now += 10
-
-	// Stream 1 (an auto-created filler above) now gets its OWN, real frame
-	// -- must still be announced, exactly once, not silently skipped
-	// because it already technically existed in c.streams.
-	low_frame := encode_stream_frame(1, 0, 'low'.bytes(), true, true)!
-	low_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), low_frame, server_app_keys, false)!
-	low_result := c.poll(low_datagram.bytes, now)!
-	assert low_result.events.len == 1, low_result.events.str()
-	assert low_result.events[0].kind == .peer_stream_opened
-	assert low_result.events[0].stream_id? == u64(1)
-}
-
-// test_peer_stream_opened_fires_from_a_bare_reset_stream_frame confirms
-// discovery isn't STREAM-frame-specific: a RESET_STREAM can legitimately be
-// the very first frame this connection ever sees for a given stream ID
-// (RFC 9000 §3.2's Receive Stream State Machine allows Recv -> Reset Recvd
-// directly), and handle_reset_stream_frame must announce it exactly like
-// handle_stream_frame does.
-fn test_peer_stream_opened_fires_from_a_bare_reset_stream_frame() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
-	server_app_keys := read_keys.current_keys
-
-	reset_frame := encode_reset_stream_frame(1, 42, 0)!
-	reset_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), reset_frame, server_app_keys, false)!
-	result := c.poll(reset_datagram.bytes, now)!
-	assert result.events.len == 1, result.events.str()
-	assert result.events[0].kind == .peer_stream_opened
-	assert result.events[0].stream_id? == u64(1)
-}
-
 // test_stream_recv_status_reports_all_three_terminal_states drives one
 // stream through open (a non-FIN STREAM frame) -> fin_received (a later
 // FIN-carrying STREAM frame) and a second, independent stream through
@@ -1739,8 +1688,11 @@ fn test_stream_recv_status_reports_all_three_terminal_states() {
 	// Stream 5: open -> reset_received via a bare RESET_STREAM, no prior
 	// STREAM frame at all.
 	reset_frame := encode_reset_stream_frame(5, 99, 0)!
-	reset_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), reset_frame, server_app_keys, false)!
-	c.poll(reset_datagram.bytes, now)!
+	// RESET_STREAM must announce the stream even without a prior STREAM frame.
+	reset := cid_test_send(mut c, reset_frame, now)!
+	assert reset.events.len == 1, reset.events.str()
+	assert reset.events[0].kind == .peer_stream_opened
+	assert reset.events[0].stream_id? == u64(5)
 	reset_status := c.stream_recv_status(5) or { panic('expected a status for a known stream') }
 	assert reset_status.state == .reset_received
 	assert reset_status.reset_error? == u64(99)
