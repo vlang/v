@@ -1291,9 +1291,18 @@ fn test_handshake_done_rejected_when_role_is_server() {
 	defer {
 		c.handshake.free()
 	}
+	assert c.unvalidated_probe_space()? == .initial
+	// A server never waits for its own address to be validated.
 	c.role = .server
+	assert c.unvalidated_probe_space() == none, 'a server armed the anti-deadlock timer'
 	check_server_rejects_new_token(mut c)
+	check_server_rejects_handshake_done(mut c)
 
+	c.role = .client
+	check_unvalidated_client_probe_space(mut c)?
+}
+
+fn check_server_rejects_handshake_done(mut c QuicConn) {
 	mut result := PollResult{}
 	c.dispatch_one_rtt_frame(HandshakeDoneFrame{}, u64(10), mut result) or {
 		assert err.msg().contains('PROTOCOL_VIOLATION')
@@ -3972,18 +3981,9 @@ fn test_initial_ack_recovery_and_packet_space_isolation() {
 	check_sent_frames_are_tracked_per_space(mut c)
 }
 
-// RFC 9002 Appendix A.8: the probe space is Handshake once Handshake keys
-// exist, and a server never arms the anti-deadlock timer.
-fn test_unvalidated_probe_space_follows_role_and_keys() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
+// RFC 9002 Appendix A.8: the client probes in Handshake once it has Handshake keys.
+fn check_unvalidated_client_probe_space(mut c QuicConn) ? {
 	assert c.unvalidated_probe_space()? == .initial
-	// A server never waits for its own address to be validated.
-	c.role = .server
-	assert c.unvalidated_probe_space() == none, 'a server armed the anti-deadlock timer'
-	c.role = .client
 	c.handshake_keys_client = c.initial_keys_client
 	assert c.unvalidated_probe_space()? == .handshake
 
