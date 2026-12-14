@@ -198,7 +198,8 @@ fn build_fake_long_header_packet(typ LongPacketType, dcid []u8, scid []u8, pn u6
 		length:  u64(pn_length) + u64(payload.len) + aead_tag_len
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-	header << [u8(pn >> 8), u8(pn)]
+	header << u8(pn >> 8)
+	header << u8(pn)
 	protected := protect_packet(header, .long, pn, pn_length, payload, keys)!
 	return QuicDatagram{
 		bytes: protected
@@ -214,9 +215,9 @@ fn h3_test_next_app_pn(c &QuicConn) u64 {
 
 fn build_fake_one_rtt_packet(dcid []u8, pn u64, payload []u8, keys QuicPacketProtectionKeys, key_phase bool) !QuicDatagram {
 	pn_length := 2
-	header_prefix := encode_short_header(dcid, false, 0, key_phase, u8(pn_length - 1))!
-	mut header := header_prefix.clone()
-	header << [u8(pn >> 8), u8(pn)]
+	mut header := encode_short_header(dcid, false, 0, key_phase, u8(pn_length - 1))!
+	header << u8(pn >> 8)
+	header << u8(pn)
 	protected := protect_packet(header, .short, pn, pn_length, payload, keys)!
 	return QuicDatagram{
 		bytes: protected
