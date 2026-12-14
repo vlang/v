@@ -583,15 +583,6 @@ fn compress_test_stream(data []u8, format CompressFormat) []u8 {
 	return compress(data, format: format) or { panic(err) }
 }
 
-// Join the independent encoders before any test releases the shared input.
-fn compress_test_streams(data []u8) [][]u8 {
-	mut jobs := []thread []u8{cap: stream_formats.len}
-	for format in stream_formats {
-		jobs << spawn compress_test_stream(data, format)
-	}
-	return jobs.wait()
-}
-
 struct StreamRoundtrip {
 	compressed_len int
 	decoded        []u8
@@ -663,32 +654,44 @@ fn test_decompress_rejects_two_byte_gzip_magic() {
 	assert false
 }
 
+struct CallbackRoundtrip {
+	total   int
+	full    ChunkAcc
+	partial int
+	stopped ChunkAcc
+}
+
+fn callback_roundtrip(data []u8, format CompressFormat) CallbackRoundtrip {
+	stream := compress_test_stream(data, format)
+	defer {
+		// Both callbacks borrow this worker's compressed stream.
+		unsafe { stream.free() }
+	}
+	mut full := ChunkAcc{}
+	total := decompress_with_callback(stream, count_chunk, &full) or { panic(err) }
+	mut stopped := ChunkAcc{ limit: 1 }
+	partial := decompress_with_callback(stream, count_first_chunk_only, &stopped) or { panic(err) }
+	return CallbackRoundtrip{total, full, partial, stopped}
+}
+
 fn test_decompress_with_callback() {
-	// Build each stream once after the compressor's lookup tables are initialized.
 	data := repeat_byte_block('321323', 10_000)
 	defer {
 		// All format checks share this generated input.
 		unsafe { data.free() }
 	}
-	for i, stream in compress_test_streams(data) {
-		defer {
-			// Both callbacks borrow this stream during decompression.
-			unsafe { stream.free() }
-		}
-		mut acc := ChunkAcc{}
-		n := decompress_with_callback(stream, count_chunk, &acc)!
-		assert n == data.len
-		assert acc.total == data.len
+	mut jobs := []thread CallbackRoundtrip{cap: stream_formats.len}
+	for format in stream_formats {
+		jobs << spawn callback_roundtrip(data, format)
+	}
+	for i, result in jobs.wait() {
+		assert result.total == data.len
+		assert result.full.total == data.len
 		if stream_formats[i] == .gzip {
-			assert acc.chunks == 2
+			assert result.full.chunks == 2
 		}
-
-		mut stop_acc := ChunkAcc{
-			limit: 1
-		}
-		partial := decompress_with_callback(stream, count_first_chunk_only, &stop_acc)!
-		assert partial == 32768 // one inflate_callback_chunk_size chunk
-		assert stop_acc.chunks == 1
-		assert stop_acc.total == 32768
+		assert result.partial == 32768 // one inflate_callback_chunk_size chunk
+		assert result.stopped.chunks == 1
+		assert result.stopped.total == 32768
 	}
 }
