@@ -61,3 +61,12 @@ fn test_option_field_in_parenthesized_array_field() {
 	value := &frozen.values[0].letter
 	assert ((*value) or { `X` }) == `a`
 }
+
+fn read_letter(letter &rune) rune {
+	return *letter
+}
+
+fn test_explicit_option_payload_pointer_argument() {
+	token := Token{ letter: `é` }
+	assert read_letter(&token.letter?) == `é`
+}
