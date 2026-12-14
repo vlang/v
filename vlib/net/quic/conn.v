@@ -2351,46 +2351,30 @@ fn (c &QuicConn) unvalidated_probe_space() ?QuicPacketNumberSpace {
 	return .initial
 }
 
+// Select the timer process_timeouts can act on in this state, then
+// compare it with the idle deadline shared by all live connections.
 fn (mut c QuicConn) compute_next_timeout() ?u64 {
-	if c.state == .closed {
-		return none
-	}
-	handshake_confirmed := c.handshake_completion.is_confirmed()
-	max_ack_delay := c.effective_max_ack_delay()
 	mut deadline := ?u64(none)
-	// Only the states in which process_timeouts runs loss detection: a
-	// closing or draining endpoint sends no probes (RFC 9000 §10.2), so a
-	// PTO deadline there would come back unchanged on every call.
-	if c.state == .handshaking || c.state == .established {
-		if t, _ := c.loss_detection.next_timeout(handshake_confirmed, max_ack_delay,
-			c.unvalidated_probe_space())
-		{
-			deadline = t
+	match c.state {
+		.closed {
+			return none
+		}
+		.closing, .draining {
+			// No probes are sent during shutdown. The closing deadline must
+			// still wake the caller even when idle expiry is disabled.
+			deadline = c.closing_deadline
+		}
+		.handshaking, .established {
+			if t, _ := c.loss_detection.next_timeout(c.handshake_completion.is_confirmed(),
+				c.effective_max_ack_delay(), c.unvalidated_probe_space()) {
+				deadline = t
+			}
 		}
 	}
-	if idle_deadline := c.idle_timeout_deadline() {
-		if d := deadline {
-			if idle_deadline < d {
-				deadline = idle_deadline
-			}
-		} else {
-			deadline = idle_deadline
-		}
-	}
-	// closing_deadline (set by close_with_error/enter_draining) is the
-	// caller's only signal to call process_timeouts() again once in
-	// .closing/.draining -- without merging it in here, a connection with
-	// no active idle timeout and nothing in flight would return `none` and
-	// the caller would never learn it needs to retire the connection to
-	// .closed (RFC 9000 §10.2.2). Found via a maintainer "Local AI Review"
-	// on PR #28083 -- see test_compute_next_timeout_includes_closing_deadline.
-	if closing_deadline := c.closing_deadline {
-		if d := deadline {
-			if closing_deadline < d {
-				deadline = closing_deadline
-			}
-		} else {
-			deadline = closing_deadline
+	if idle := c.idle_timeout_deadline() {
+		active := deadline or { return idle }
+		if idle < active {
+			return idle
 		}
 	}
 	return deadline
