@@ -137,16 +137,23 @@ fn test_stream_reassembler_rejects_data_beyond_buffering_limit() {
 // even for entirely in-order data.
 fn test_stream_reassembler_supports_streams_larger_than_the_buffering_limit() {
 	mut r := new_stream_reassembler()
-	chunk := []u8{len: 1024, init: 0x41}
+	chunk := []u8{len: 32 * 1024, init: 0x41}
 	mut offset := u64(0)
-	total_chunks := int(max_stream_buffered_bytes / u64(chunk.len)) + 10 // deliberately past the old absolute cap
-	for _ in 0 .. total_chunks {
+	for offset < max_stream_buffered_bytes {
 		r.add(offset, chunk)!
 		offset += u64(chunk.len)
-		r.discard(r.consumed_len())! // simulate the application immediately consuming each chunk
+		r.discard(offset)! // simulate the application immediately consuming each chunk
 	}
-	assert r.consumed_len() == offset
-	assert r.consumed_len() > max_stream_buffered_bytes
+	assert r.consumed_len() == max_stream_buffered_bytes
+	assert r.data().len == 0
+
+	// Cross the old absolute limit with a shorter final chunk.
+	tail := chunk[..10 * 1024]
+	r.add(offset, tail)!
+	assert r.data() == tail
+	r.discard(offset + u64(tail.len))!
+	assert r.data().len == 0
+	assert r.consumed_len() == max_stream_buffered_bytes + u64(tail.len)
 }
 
 fn test_stream_reassembler_rejects_too_many_pending_fragments() {
