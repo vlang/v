@@ -22,7 +22,8 @@ const timeout_test_key = $embed_file('../testdata/localhost_test_key.pem').to_st
 // Bound how long the silent server waits if the client ignores its read timeout.
 const server_silence = 6 * time.second
 
-const silent_read_timeout = 40 * time.millisecond
+// Allow for coarser socket timers on Windows. The peer is already silent here.
+const silent_read_timeout = $if windows { 40 * time.millisecond } $else { 10 * time.millisecond }
 
 fn start_silent_server() !(&mbedtls.SSLListener, int) {
 	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
