@@ -11671,11 +11671,52 @@ _SOKOL_PRIVATE bool _sapp_android_touch_event(const AInputEvent *e) {
   return true;
 }
 
+_SOKOL_PRIVATE sapp_keycode _sapp_android_translate_key(int32_t keycode) {
+  switch (keycode) {
+  case AKEYCODE_DPAD_UP:
+    return SAPP_KEYCODE_UP;
+  case AKEYCODE_DPAD_DOWN:
+    return SAPP_KEYCODE_DOWN;
+  case AKEYCODE_DPAD_LEFT:
+    return SAPP_KEYCODE_LEFT;
+  case AKEYCODE_DPAD_RIGHT:
+    return SAPP_KEYCODE_RIGHT;
+  case AKEYCODE_DPAD_CENTER:
+  case AKEYCODE_ENTER:
+  case AKEYCODE_NUMPAD_ENTER:
+    return SAPP_KEYCODE_ENTER;
+  case AKEYCODE_MENU:
+    return SAPP_KEYCODE_MENU;
+  case AKEYCODE_ESCAPE:
+    return SAPP_KEYCODE_ESCAPE;
+  default:
+    return SAPP_KEYCODE_INVALID;
+  }
+}
+
+_SOKOL_PRIVATE uint32_t _sapp_android_modifiers(int32_t meta_state) {
+  uint32_t mods = 0;
+  if (meta_state & AMETA_SHIFT_ON) {
+    mods |= SAPP_MODIFIER_SHIFT;
+  }
+  if (meta_state & AMETA_CTRL_ON) {
+    mods |= SAPP_MODIFIER_CTRL;
+  }
+  if (meta_state & AMETA_ALT_ON) {
+    mods |= SAPP_MODIFIER_ALT;
+  }
+  if (meta_state & AMETA_META_ON) {
+    mods |= SAPP_MODIFIER_SUPER;
+  }
+  return mods;
+}
+
 _SOKOL_PRIVATE bool _sapp_android_key_event(const AInputEvent *e) {
   if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_KEY) {
     return false;
   }
-  if (AKeyEvent_getKeyCode(e) == AKEYCODE_BACK) {
+  const int32_t keycode = AKeyEvent_getKeyCode(e);
+  if (keycode == AKEYCODE_BACK) {
     /* FIXME: this should be hooked into a "really quit?" mechanism
        so the app can ask the user for confirmation, this is currently
        generally missing in sokol_app.h
@@ -11683,7 +11724,20 @@ _SOKOL_PRIVATE bool _sapp_android_key_event(const AInputEvent *e) {
     _sapp_android_shutdown();
     return true;
   }
-  return false;
+  const sapp_keycode key = _sapp_android_translate_key(keycode);
+  if (key == SAPP_KEYCODE_INVALID) {
+    return false;
+  }
+  const int32_t action = AKeyEvent_getAction(e);
+  if ((action != AKEY_EVENT_ACTION_DOWN) && (action != AKEY_EVENT_ACTION_UP)) {
+    return false;
+  }
+  _sapp_init_event((action == AKEY_EVENT_ACTION_DOWN) ? SAPP_EVENTTYPE_KEY_DOWN : SAPP_EVENTTYPE_KEY_UP);
+  _sapp.event.key_code = key;
+  _sapp.event.key_repeat = (action == AKEY_EVENT_ACTION_DOWN) && (AKeyEvent_getRepeatCount(e) > 0);
+  _sapp.event.modifiers = _sapp_android_modifiers(AKeyEvent_getMetaState(e));
+  _sapp_call_event(&_sapp.event);
+  return true;
 }
 
 _SOKOL_PRIVATE int _sapp_android_input_cb(int fd, int events, void *data) {
