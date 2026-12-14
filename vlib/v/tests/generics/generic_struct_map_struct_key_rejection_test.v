@@ -51,7 +51,7 @@ fn main() {
 }
 ')!
 	output := os.join_path(root, 'out.c')
-	result := os.execute('${os.quoted_path(@VEXE)} -o ${os.quoted_path(output)} ${os.quoted_path(source)}')
+	result := os.exec([@VEXE, '-o', output, source])
 	assert result.exit_code == 1, result.output
 	assert !os.exists(output), result.output
 	assert result.output.contains('map key type `Point` not supported'), result.output
@@ -60,7 +60,7 @@ fn main() {
 		only := os.join_path(root, '${name}.v')
 		os.write_file(only, os.read_file(source)!.replace('\tprintln(', '\t// println(').replace('\t// println(${name}(',
 			'\tprintln(${name}('))!
-		res := os.execute('${os.quoted_path(@VEXE)} -o ${os.quoted_path(output)} ${os.quoted_path(only)}')
+		res := os.exec([@VEXE, '-o', output, only])
 		assert res.exit_code == 1, '${name}: ${res.output}'
 		assert res.output.contains('map key type `Point` not supported'), '${name}: ${res.output}'
 	}
