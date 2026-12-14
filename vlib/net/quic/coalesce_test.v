@@ -112,10 +112,12 @@ fn test_split_coalesced_datagram_stops_at_version_negotiation() {
 }
 
 fn test_split_coalesced_datagram_stops_at_short_header() {
-	mut buf := []u8{cap: 1 + 8 + 30}
+	dcid := [8]u8{init: 0xcc}
+	payload := [30]u8{init: 0x11}
+	mut buf := []u8{cap: 1 + dcid.len + payload.len}
 	buf << u8(0x40) // short header, fixed bit set, form bit clear
-	buf << []u8{len: 8, init: 0xcc} // dcid
-	buf << []u8{len: 30, init: 0x11} // "packet number + payload"
+	buf << dcid[..]
+	buf << payload[..] // "packet number + payload"
 
 	packets := split_coalesced_datagram(buf)!
 	assert packets.len == 1
@@ -167,7 +169,8 @@ fn test_split_coalesced_datagram_keeps_valid_leading_packet_despite_trailing_gar
 	// packet followed by bytes that fail to parse as a legitimate next
 	// packet (here, an unsupported version) must still be returned, not
 	// lost to a whole-datagram error.
-	buf := initial_with_tail([u8(0x80 | 0x40), 0xde, 0xad, 0xbe, 0xef])
+	tail := [u8(0x80 | 0x40), 0xde, 0xad, 0xbe, 0xef]!
+	buf := initial_with_tail(tail[..])
 
 	packets := split_coalesced_datagram(buf)!
 	assert packets.len == 1
@@ -198,13 +201,14 @@ fn test_split_coalesced_datagram_rejects_retry_after_another_packet() {
 	retry_h := QuicLongHeader{
 		typ:     .retry
 		version: quic_v1
-		dcid:    []u8{len: 8}
-		scid:    []u8{len: 8}
+		dcid:    coalesced_initial_header.dcid
+		scid:    coalesced_initial_header.scid
 		token:   []u8{}
 	}
 	mut retry_buf := encode_long_header(retry_h, 0, 0)!
 	retry_buf << 'sometoken'.bytes()
-	retry_buf << []u8{len: 16} // fake integrity tag, irrelevant to this check
+	tag := [retry_integrity_tag_len]u8{} // fake integrity tag, irrelevant to this check
+	retry_buf << tag[..]
 	buf := initial_with_tail(retry_buf)
 
 	split_coalesced_datagram(buf) or {
@@ -252,6 +256,6 @@ fn test_pad_initial_payload_pads_to_minimum() {
 	assert padded[50] == 0
 
 	// Already at/above the minimum once header+tag are accounted for: no-op.
-	already_long := []u8{len: min_initial_datagram_size, init: 0x01}
-	assert pad_initial_payload(already_long, 20, 16).len == already_long.len
+	already_long := [min_initial_datagram_size]u8{init: 0x01}
+	assert pad_initial_payload(already_long[..], 20, 16).len == already_long.len
 }
