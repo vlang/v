@@ -3464,6 +3464,34 @@ fn test_stop_sending_supersedes_queued_stream_probe() {
 	assert c.loss_detection.pto_count == 1
 }
 
+// Polling an idle connection must not send zero limits or grant credit
+// before the application has read anything from a one-byte window.
+fn test_small_receive_windows_stay_quiet_until_read() {
+	for limit in [u64(0), 1] {
+		mut own := generous_transport_params()
+		own.initial_max_data = limit
+		own.initial_max_stream_data_bidi_local = limit
+		mut c, _, now := drive_to_established(own, generous_transport_params())!
+		defer {
+			c.handshake.free()
+		}
+		id := c.open_stream(true)!
+		assert c.poll(none, now)!.outgoing.len == 0
+		assert c.poll(none, now + 1)!.outgoing.len == 0
+		if limit == 1 {
+			data := 'x'.bytes()
+			reply := cid_test_send(mut c, encode_stream_frame(id, 0, data, false, true)!, now + 2)!
+			assert event_test_frames(mut c, .application_data, reply)!.len == 0
+			assert c.read_stream(id)! == data
+			raised := c.poll(none, now + 3)!
+			assert event_test_frames(mut c, .application_data, raised)! == [
+				'MAX_DATA 2',
+				'MAX_STREAM_DATA ${id} 2',
+			]
+		}
+	}
+}
+
 // Each four-byte read on the server's first bidirectional stream raises
 // the selected eight-byte window. Only the latest limit needs a probe.
 fn test_receive_window_raise_supersedes_queued_probe() {

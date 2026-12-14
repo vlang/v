@@ -48,6 +48,37 @@ fn test_receive_window_note_received_is_non_regressing() {
 	w.note_received(90)!
 }
 
+fn test_zero_receive_window_cannot_grow() {
+	mut w := new_receive_window(0)
+	assert !w.should_advertise_more()
+	w.mark_advertised(2)
+	w.note_received(2)!
+	w.note_read(2)
+	assert !w.should_advertise_more()
+}
+
+fn test_odd_receive_window_requires_at_least_half_read() {
+	for limit in [u64(1), 3, 5, max_varint - 2] {
+		mut w := new_receive_window(limit)
+		w.note_received(limit)!
+		w.note_read(limit / 2)
+		assert !w.should_advertise_more()
+		w.note_read(limit / 2 + 1)
+		assert w.should_advertise_more()
+	}
+}
+
+fn test_receive_window_growth_stops_at_max_varint() {
+	mut w := new_receive_window(max_varint - 2)
+	w.note_received(max_varint - 2)!
+	w.note_read(max_varint - 2)
+	assert w.should_advertise_more()
+	assert w.next_advertised_limit() == max_varint
+	w.mark_advertised(max_varint)
+	assert !w.should_advertise_more()
+	assert w.next_advertised_limit() == max_varint
+}
+
 fn test_receive_window_auto_growth_heuristic() {
 	mut w := new_receive_window(100)
 	w.note_received(100)! // data must actually arrive before the application can read it
