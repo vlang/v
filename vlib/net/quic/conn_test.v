@@ -771,6 +771,8 @@ fn test_idle_timeout_discards_pending_close() {
 	assert expired.events[0].reason == 'idle timeout'
 	assert expired.events[0].error_code == none
 	assert c.pending_close == none
+	assert c.closing_deadline == none
+	assert c.compute_next_timeout() == none
 }
 
 fn test_idle_timeout_discards_cached_close() {
@@ -793,6 +795,8 @@ fn test_idle_timeout_discards_cached_close() {
 	assert expired.events.len == 1
 	assert expired.events[0].reason == 'idle timeout'
 	assert c.sent_close_payload == none
+	assert c.closing_deadline == none
+	assert c.compute_next_timeout() == none
 }
 
 fn test_process_timeouts_sends_pending_close_once() {
@@ -1140,6 +1144,8 @@ fn check_peer_close(mut c QuicConn, now u64, deadline u64, reason string) ! {
 	assert expired.events.len == 1
 	assert expired.events[0].kind == .connection_closed
 	assert expired.next_timeout == none
+	assert c.closing_deadline == none
+	assert c.compute_next_timeout() == none
 }
 
 // test_idle_timeout_mechanism_fires_after_configured_window is a sanity
@@ -3771,6 +3777,8 @@ fn test_closing_connection_closes_at_its_deadline_and_not_before() {
 	assert c.state == .closed, 'a closing connection did not close at its deadline'
 	assert c.sent_close_payload == none
 	assert result.events.any(it.kind == .connection_closed)
+	assert c.closing_deadline == none
+	assert c.compute_next_timeout() == none
 }
 
 // process_timeouts retires a connection by closing_deadline only while it is
