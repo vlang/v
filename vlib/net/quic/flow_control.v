@@ -120,22 +120,21 @@ pub fn (mut w ReceiveWindow) note_read(new_total_read u64) {
 	}
 }
 
-// should_advertise_more reports whether it's time to raise and send a new
-// MAX_DATA/MAX_STREAM_DATA limit to the peer: once the application has
-// consumed at least half of the currently-advertised window. A simple,
-// standard auto-tuning heuristic that keeps the peer from ever actually
-// hitting zero available window in ordinary steady-state use (avoiding a
-// throughput stall) while still bounding how much unread data this
-// endpoint commits to buffering at once.
+// should_advertise_more reports whether the application has read at least
+// half the advertised limit, rounded up, and the window can still grow.
+// A zero initial limit disables automatic increases.
 pub fn (w &ReceiveWindow) should_advertise_more() bool {
-	return w.read >= w.advertised / 2
+	return w.initial_limit > 0 && w.advertised < max_varint
+		&& w.read >= (w.advertised + 1) / 2
 }
 
-// next_advertised_limit returns the new limit to advertise, once
-// should_advertise_more() is true -- extends the window by another
-// initial_limit's worth. The caller sends the corresponding MAX_DATA/
-// MAX_STREAM_DATA frame and then calls mark_advertised to commit it.
+// next_advertised_limit increases the advertised limit by the initial window
+// size, capped at the largest value a QUIC variable-length integer can encode.
+// Call mark_advertised after sending the new MAX_DATA or MAX_STREAM_DATA.
 pub fn (w &ReceiveWindow) next_advertised_limit() u64 {
+	if w.advertised >= max_varint || w.initial_limit >= max_varint - w.advertised {
+		return max_varint
+	}
 	return w.advertised + w.initial_limit
 }
 
