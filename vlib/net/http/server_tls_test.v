@@ -962,6 +962,8 @@ fn test_server_tls_h2_negotiation() {
 		return
 	}
 	mut srv := &http.Server{
+		// Serve HTTP/1.1 while the pooled HTTP/2 connection still holds a worker.
+		worker_num:             2
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
