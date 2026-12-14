@@ -2292,16 +2292,15 @@ fn retire_test_ack(mut c QuicConn, smallest u64, largest u64, now u64) !PollResu
 	], 0, none)!, now)!
 }
 
-// retire_test_retire_sequence_zero has the peer raise Retire Prior To to 1
-// with a PATH_CHALLENGE in the same packet, so the client sends
-// RETIRE_CONNECTION_ID(0) and a PATH_RESPONSE together. It returns the
-// packet number that carried them.
-fn retire_test_retire_sequence_zero(mut c QuicConn, now u64) !u64 {
-	mut payload := cid_test_new_connection_id(1, 1, [u8(0xb1), 0xb1, 0xb1, 0xb1], cid_test_token(0x51))
+// retire_test_rotate replaces sequence seq with its successor and sends
+// a PATH_CHALLENGE alongside it. Return the packet number for both replies.
+fn retire_test_rotate(mut c QuicConn, seq u64, now u64) !u64 {
+	cid := []u8{len: 4, init: u8(0xb1 + seq)}
+	mut payload := cid_test_new_connection_id(seq + 1, seq + 1, cid, cid_test_token(u8(0x51 + seq)))
 	payload << cid_test_path_challenge
 	result := cid_test_send(mut c, payload, now)!
 	assert cid_test_close_code(result) == none, result.events.str()
-	retire_test_check(c, result.outgoing, [u64(0)], 1)!
+	retire_test_check(c, result.outgoing, [seq], 1)!
 	return ack_test_largest_sent_pn(c)
 }
 
@@ -2316,7 +2315,7 @@ fn test_lost_retire_connection_id_is_resent_until_acknowledged() {
 	defer {
 		c.handshake.free()
 	}
-	carrier := retire_test_retire_sequence_zero(mut c, now)!
+	carrier := retire_test_rotate(mut c, 0, now)!
 	// Three ACK-only packets from the client, after the carrier.
 	for _ in 0 .. 3 {
 		cid_test_send(mut c, ack_test_ping, now)!
@@ -2441,8 +2440,8 @@ fn test_retire_cids_split_over_packets_are_recorded_per_packet() {
 
 // Acknowledge just the packet after the retirement to arm time-threshold
 // loss detection without reaching the packet threshold (RFC 9002 §6.1.2).
-fn retire_test_arm_loss_timer(mut c QuicConn, now u64) !(u64, u64, u64) {
-	carrier := retire_test_retire_sequence_zero(mut c, now)!
+fn retire_test_arm_loss_timer(mut c QuicConn, seq u64, now u64) !(u64, u64, u64) {
+	carrier := retire_test_rotate(mut c, seq, now)!
 	cid_test_send(mut c, ack_test_ping, now)!
 	next := ack_test_largest_sent_pn(c)
 	assert next > carrier
@@ -2455,22 +2454,15 @@ fn retire_test_arm_loss_timer(mut c QuicConn, now u64) !(u64, u64, u64) {
 	return carrier, next, deadline
 }
 
-fn test_retire_connection_id_lost_by_timer_is_resent() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	retire_test_arm_loss_timer(mut c, now)!
-	timed := c.process_timeouts(now + 2 * u64(time.second))!
-	retire_test_check(c, timed.outgoing, [u64(0)], 0)!
-}
-
 fn test_retirement_loss_timer_fires_once_at_deadline() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
-	carrier, _, deadline := retire_test_arm_loss_timer(mut c, now)!
+	// Retire three successive IDs on one connection. A late ACK cancels
+	// the first timer, then the second fires exactly at its deadline.
+	cancelled := retire_test_cancel_loss_timer(mut c, now)!
+	carrier, _, deadline := retire_test_arm_loss_timer(mut c, 1, cancelled + 1)!
 	armed := c.loss_detection.timer_set_at
 	early := c.process_timeouts(deadline - 1)!
 	assert early.outgoing.len == 0
@@ -2479,7 +2471,7 @@ fn test_retirement_loss_timer_fires_once_at_deadline() {
 	assert carrier in c.loss_detection.application_data.sent_packets
 
 	due := c.process_timeouts(deadline)!
-	retire_test_check(c, due.outgoing, [u64(0)], 0)!
+	retire_test_check(c, due.outgoing, [u64(1)], 0)!
 	assert carrier !in c.loss_detection.application_data.sent_packets
 	assert c.loss_detection.pto_count == 0
 	assert due.next_timeout or { 0 } > deadline
@@ -2488,16 +2480,21 @@ fn test_retirement_loss_timer_fires_once_at_deadline() {
 	assert duplicate.outgoing.len == 0
 	assert duplicate.next_timeout == due.next_timeout
 	assert c.loss_detection.pto_count == 0
+
+	// Acknowledge the retransmission before testing a delayed callback.
+	later := deadline + 1
+	retire_test_ack(mut c, 0, ack_test_largest_sent_pn(c), later)!
+	_, _, last_deadline := retire_test_arm_loss_timer(mut c, 2, later)!
+	delayed := later + 2 * u64(time.second)
+	assert delayed > last_deadline
+	timed := c.process_timeouts(delayed)!
+	retire_test_check(c, timed.outgoing, [u64(2)], 0)!
 }
 
 // A reordered ACK can clear a time-threshold loss before its callback runs.
 // The stale callback must neither resend the retirement nor fire a probe.
-fn test_late_ack_cancels_retirement_loss_timer() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	carrier, next, deadline := retire_test_arm_loss_timer(mut c, now)!
+fn retire_test_cancel_loss_timer(mut c QuicConn, now u64) !u64 {
+	carrier, next, deadline := retire_test_arm_loss_timer(mut c, 0, now)!
 
 	// Cover earlier ACK-only packets too, so no other loss remains pending.
 	acked := retire_test_ack(mut c, 0, next, deadline - 1)!
@@ -2510,6 +2507,7 @@ fn test_late_ack_cancels_retirement_loss_timer() {
 	assert stale.next_timeout == acked.next_timeout
 	assert c.loss_detection.timer_set_at == reset
 	assert c.loss_detection.pto_count == 0
+	return deadline
 }
 
 // resend_test_crypto returns the CRYPTO frames in an Initial or Handshake
@@ -2575,7 +2573,7 @@ const event_test_finished_frame = 'CRYPTO 0 ${event_test_finished.hex()}'
 fn event_test_start(space QuicPacketNumberSpace) !(&QuicConn, u64, u64) {
 	if space == .application_data {
 		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-		pn := retire_test_retire_sequence_zero(mut c, now)!
+		pn := retire_test_rotate(mut c, 0, now)!
 		return c, pn, now
 	}
 	mut c := resend_test_dial()!
@@ -2957,7 +2955,7 @@ fn test_pto_probe_resends_retirement_but_not_path_response() {
 	defer {
 		c.handshake.free()
 	}
-	retire_test_retire_sequence_zero(mut c, now)!
+	retire_test_rotate(mut c, 0, now)!
 	mut probe := PollResult{}
 	c.send_pto_probe(.application_data, now, mut probe)!
 	assert probe.outgoing.len == 1
