@@ -613,8 +613,7 @@ fn test_server_max_keep_alive_requests() {
 		show_startup_message:    false
 		max_keep_alive_requests: 3 // Limit to 3 requests per connection
 	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	t := start_test_server(mut server)!
 
 	// Test that connection closes after max_keep_alive_requests
 	mut conn := net.dial_tcp(server.addr)!
@@ -665,7 +664,7 @@ fn (mut handler DelayedRequestHeadDeadlineHandler) handle(req http.Request) http
 	handler.request_count++
 	if handler.request_count == 1 {
 		// The next request needs a fresh deadline after the first one expires.
-		time.sleep(keep_alive_header_timeout + 50 * time.millisecond)
+		time.sleep(keep_alive_header_timeout + 10 * time.millisecond)
 	}
 	return http.Response{
 		body: 'request #${handler.request_count}: ${req.url}'
@@ -760,8 +759,7 @@ fn test_server_bounds_http1_request_head_size_and_duration() {
 		addr:                 '127.0.0.1:0'
 		show_startup_message: false
 	}
-	t := spawn server.listen_and_serve()
-	server.wait_till_running()!
+	t := start_test_server(mut server)!
 	defer {
 		server.close()
 		t.wait()
