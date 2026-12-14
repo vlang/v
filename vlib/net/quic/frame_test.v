@@ -271,9 +271,10 @@ fn test_parse_frame_rejects_unknown_frame_type() {
 	// type RFC 9000 defines (0x00-0x1e) is now parsed, so 0x1f and an
 	// extension-range type stand in for "unknown".
 	types := [u8(0x1f), 0x30]!
+	mut buf := []u8{len: 1}
 	for typ in types {
-		buf := [typ]!
-		parse_frame(buf[..]) or {
+		buf[0] = typ
+		parse_frame(buf) or {
 			assert err.code() == int(quic_error_frame_encoding), err.msg()
 			assert err.msg().contains('unknown frame type')
 			continue
@@ -867,8 +868,9 @@ fn test_new_frame_types_are_ack_eliciting() {
 // The connection ID length bounds are inclusive: 1 and 20 bytes are valid.
 fn test_new_connection_id_frame_accepts_length_bounds() {
 	token := []u8{len: 16, init: u8(index)}
-	cid := [20]u8{init: u8(index + 1)}
-	for n in [1, 20] {
+	cid := []u8{len: 20, init: u8(index + 1)}
+	lengths := [1, 20]!
+	for n in lengths {
 		encoded := encode_new_connection_id_frame(7, 0, cid[..n], token)!
 		frame, used := parse_frame(encoded)!
 		assert used == encoded.len

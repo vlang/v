@@ -249,10 +249,10 @@ fn test_split_coalesced_datagram_ignores_packet_with_mismatched_dcid() {
 }
 
 fn test_pad_initial_payload_pads_to_minimum() {
-	payload := [50]u8{init: 0x42}
-	padded := pad_initial_payload(payload[..], 20, 16) // header(20) + payload(50) + tag(16) = 86
+	payload := []u8{len: 50, init: 0x42}
+	padded := pad_initial_payload(payload, 20, 16) // header(20) + payload(50) + tag(16) = 86
 	assert padded.len == min_initial_datagram_size - 20 - 16
-	assert padded[..50] == payload[..]
+	assert padded[..50] == payload
 	assert padded[50] == 0
 
 	// Already at/above the minimum once header+tag are accounted for: no-op.

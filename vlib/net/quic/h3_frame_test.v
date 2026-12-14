@@ -156,10 +156,10 @@ fn test_settings_frame_rejects_duplicate_identifier() {
 
 fn test_settings_frame_rejects_reserved_h2_carryover_identifiers() {
 	reserved_ids := [u64(0x00), 0x02, 0x03, 0x04, 0x05]!
-	mut payload := [u8(0), 1]! // one-byte identifier and value
+	mut payload := [u8(0), 1] // one-byte identifier and value
 	for id in reserved_ids {
 		payload[0] = u8(id)
-		if _ := decode_h3_frame_payload(h3_frame_settings, payload[..]) {
+		if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
 			assert false, 'expected an error for reserved identifier 0x${id.hex()}'
 		} else {
 			assert err.code() == int(H3ErrorCode.settings_error)
@@ -232,12 +232,13 @@ fn test_decode_grease_frame_type_is_ignored_not_rejected() {
 fn test_decode_genuinely_unknown_frame_type_is_ignored_not_rejected() {
 	// 0x0a/0x0b/0x0c sit in the gap between the H2-carryover reserved set
 	// and MAX_PUSH_ID (0x0d) -- not defined, not grease, not H2-reserved.
-	payload := [u8(9), 9]!
-	frame := decode_h3_frame_payload(0x0a, payload[..])!
+	input := [u8(9), 9]!
+	payload := input[..]
+	frame := decode_h3_frame_payload(0x0a, payload)!
 	match frame {
 		H3RawFrame {
 			assert frame.frame_type == 0x0a
-			assert frame.payload == payload[..]
+			assert frame.payload == payload
 		}
 		else {
 			assert false, 'expected H3RawFrame'
