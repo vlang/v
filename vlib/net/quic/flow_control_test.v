@@ -79,6 +79,26 @@ fn test_receive_window_growth_stops_at_max_varint() {
 	assert w.next_advertised_limit() == max_varint
 }
 
+fn test_receive_window_requires_read_progress_after_each_increase() {
+	mut w := new_receive_window(8)
+	w.note_received(8)!
+	w.note_read(8)
+	assert w.should_advertise_more()
+	w.mark_advertised(16)
+	// The same eight bytes meet half the new limit too. Count them only once.
+	assert !w.should_advertise_more()
+	w.note_read(9) // capped at eight until more data arrives
+	w.note_received(9)!
+	w.note_read(8)
+	assert !w.should_advertise_more()
+	w.note_read(9)
+	w.mark_advertised(16)
+	w.mark_advertised(8)
+	assert w.should_advertise_more()
+	w.mark_advertised(24)
+	assert !w.should_advertise_more()
+}
+
 fn test_receive_window_auto_growth_heuristic() {
 	mut w := new_receive_window(100)
 	w.note_received(100)! // data must actually arrive before the application can read it
