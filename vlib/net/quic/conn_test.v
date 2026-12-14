@@ -3186,13 +3186,25 @@ fn stream_test_send_probe(mut c QuicConn, now u64) !(u64, u64, u64, u64) {
 	return original, probe_pn, first, backoff
 }
 
-// A late ACK of the original packet delivers the stream data, but the
-// probe carrying its copy is still in flight. The next PTO needs only a PING.
-fn test_original_stream_ack_reschedules_outstanding_probe_copy() {
+fn test_stream_probe_backoff_after_ack_of_either_copy() {
 	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 	defer {
 		c.handshake.free()
 	}
+	due := check_original_stream_ack(mut c, now)!
+
+	// Acknowledge the outstanding probe and PING before testing a new stream.
+	later := due + 1000
+	cleared := retire_test_ack(mut c, 0, ack_test_largest_sent_pn(c), later)!
+	assert cleared.next_timeout == none
+	assert c.congestion_control.bytes_in_flight == 0
+	assert c.loss_detection.pto_count == 0
+	check_stream_probe_ack(mut c, later)!
+}
+
+// A late ACK of the original packet delivers the stream data, but the
+// probe carrying its copy is still in flight. The next PTO needs only a PING.
+fn check_original_stream_ack(mut c QuicConn, now u64) !u64 {
 	original, probe_pn, first, backoff := stream_test_send_probe(mut c, now)!
 	acked := retire_test_ack(mut c, 0, original, first + 1000)!
 	assert probe_pn in c.loss_detection.application_data.sent_packets
@@ -3209,15 +3221,12 @@ fn test_original_stream_ack_reschedules_outstanding_probe_copy() {
 	due := c.process_timeouts(deadline)!
 	assert event_test_frames(mut c, .application_data, due)! == event_test_ping_only
 	assert c.loss_detection.pto_count == 1
+	return deadline
 }
 
 // A prompt ACK of the probe supplies a short RTT sample that declares
 // the original packet lost. Its STREAM data has already been delivered.
-fn test_stream_probe_ack_cancels_queued_backoff() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
+fn check_stream_probe_ack(mut c QuicConn, now u64) ! {
 	original, probe_pn, first, backoff := stream_test_send_probe(mut c, now)!
 	assert original in c.loss_detection.application_data.sent_packets
 	acked := retire_test_ack(mut c, probe_pn, probe_pn, first + 1000)!
