@@ -520,9 +520,20 @@ fn test_roundtrip_varied_input_sizes() {
 			// Each input is owned by this iteration.
 			unsafe { data.free() }
 		}
-		assert_zlib_roundtrip(data)!
-		assert_gzip_roundtrip(data)!
-		assert_raw_roundtrip(data)!
+		// Only the large fixture justifies starting workers.
+		if data.len > 256 {
+			gzip_job := spawn compress_gzip(data)
+			raw_job := spawn compress_raw(data)
+			assert_zlib_roundtrip(data) or { panic(err) }
+			gzip_data := gzip_job.wait() or { panic(err) }
+			raw_data := raw_job.wait()!
+			assert_gzip_roundtrip(data, gzip_data)!
+			assert_raw_roundtrip(data, raw_data)!
+		} else {
+			assert_zlib_roundtrip(data)!
+			assert_gzip_roundtrip(data, compress_gzip(data)!)!
+			assert_raw_roundtrip(data, compress_raw(data)!)!
+		}
 	}
 }
 
@@ -543,8 +554,7 @@ fn assert_zlib_roundtrip(data []u8) ! {
 	unsafe { decoded.free() }
 }
 
-fn assert_gzip_roundtrip(data []u8) ! {
-	g := compress_gzip(data)!
+fn assert_gzip_roundtrip(data []u8, g []u8) ! {
 	defer {
 		// The round trip owns the compressed buffer.
 		unsafe { g.free() }
@@ -564,8 +574,7 @@ fn assert_gzip_roundtrip(data []u8) ! {
 	unsafe { decoded.free() }
 }
 
-fn assert_raw_roundtrip(data []u8) ! {
-	r := compress_raw(data)!
+fn assert_raw_roundtrip(data []u8, r []u8) ! {
 	defer {
 		// The round trip owns the compressed buffer.
 		unsafe { r.free() }
