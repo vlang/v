@@ -7,7 +7,7 @@ import time
 
 const write_timeout_test_cert = $embed_file('../testdata/localhost_test_cert.pem').to_string()
 const write_timeout_test_key = $embed_file('../testdata/localhost_test_key.pem').to_string()
-const tls_write_test_timeout = 125 * time.millisecond
+const tls_write_test_timeout = $if windows { 125 * time.millisecond } $else { 40 * time.millisecond }
 const tls_write_test_peer_limit = 3 * time.second
 
 fn new_write_timeout_test_listener() !(&mbedtls.SSLListener, int) {
@@ -69,7 +69,7 @@ fn assert_stalled_tls_write_times_out(pooled bool) ! {
 	socket.set_option_int(.send_buf_size, 4096)!
 	payload := []u8{len: 2 * 1024 * 1024, init: u8(65)}
 	mut code := 0
-	start := time.now()
+	sw := time.new_stopwatch()
 	if pooled {
 		mut transport := new_h2_pooled_transport(mut conn)
 		transport.write(payload) or { code = err.code() }
@@ -79,8 +79,9 @@ fn assert_stalled_tls_write_times_out(pooled bool) ! {
 		conn.write(payload) or { code = err.code() }
 		assert conn.read_timeout() == 2 * time.second
 	}
-	elapsed := time.since(start)
+	elapsed := sw.elapsed()
 	assert code == net.err_timed_out_code, 'write returned ${code} instead of a timeout'
+	assert elapsed >= tls_write_test_timeout / 2, 'write timed out too early after ${elapsed}'
 	assert elapsed < tls_write_test_peer_limit / 2, 'write waited ${elapsed} for the peer to close'
 }
 
@@ -104,9 +105,9 @@ fn test_https_request_write_timeout_with_and_without_reuse() ! {
 		req.write_timeout = tls_write_test_timeout
 		req.disable_connection_reuse = disable_reuse
 		mut message := ''
-		start := time.now()
+		sw := time.new_stopwatch()
 		req.do() or { message = err.msg() }
-		elapsed := time.since(start)
+		elapsed := sw.elapsed()
 		release.close()
 		server.wait()
 		listener.shutdown()!
