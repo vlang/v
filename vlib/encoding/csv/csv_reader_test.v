@@ -363,6 +363,8 @@ fn test_random_access_large_cells() {
 	unsafe { ram_text.free() }
 }
 
+const csv_test_workers = if runtime.nr_cpus() >= 8 { 8 } else { 4 }
+
 fn numbered_rows(start int, end int, columns int) strings.Builder {
 	// Each cell contains at most six digits and one delimiter.
 	mut b := strings.new_builder((end - start) * columns * 7)
@@ -404,7 +406,7 @@ fn read_numbered_rows(mut reader csv.RandomAccessReader, start int, end int) !Nu
 }
 
 fn test_coherence() {
-	parts := if runtime.nr_cpus() >= 8 { 8 } else { 4 }
+	parts := csv_test_workers
 	rows := 1000
 	columns := 1000
 	cell_count := u64(rows * columns)
@@ -514,7 +516,7 @@ fn create_csv(file_path string, size int) !i64 {
 		number: rand.int()
 		value:  f32(rand.u32()) / 1000.0
 	}}
-	parts := 4
+	parts := csv_test_workers
 	mut jobs := []thread strings.Builder{cap: parts}
 	for part in 0 .. parts {
 		start := part * size / parts
@@ -584,7 +586,7 @@ fn test_multithreading() {
 	// create the test file
 	res_count := create_csv(file_path_str, size)!
 
-	slices := 4
+	slices := csv_test_workers
 	mem_buf_size := 1024 * 1024 / slices
 
 	mut csvr := []csv.RandomAccessReader{cap: slices}
