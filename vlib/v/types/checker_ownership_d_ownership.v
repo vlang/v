@@ -9597,7 +9597,7 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 		tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
 		return
 	}
-	tc.ownership_assign_to_name(lhs_name, rhs_id, lhs_type, assign_id)
+	tc.ownership_assign_to_name(lhs_id, lhs_name, rhs_id, lhs_type, assign_id)
 	tc.ownership_note_autofree_unsafe_alias(lhs_id, lhs_name, rhs_id)
 	tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, lhs_type, assign_id)
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
@@ -10303,7 +10303,7 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 		alias_st.pointer_index_aliases.delete(lhs_name)
 	}
 	tc.ownership_check_reassign(lhs_name, assign_id)
-	tc.ownership_assign_to_name(lhs_name, rhs_id, assignment_type, assign_id)
+	tc.ownership_assign_to_name(lhs_id, lhs_name, rhs_id, assignment_type, assign_id)
 	tc.ownership_note_autofree_unsafe_alias(lhs_id, lhs_name, rhs_id)
 	tc.ownership_prepare_string_compound_binding(lhs_id, rhs_id, assignment_type, assign_id)
 	tc.ownership_track_fn_value_binding(lhs_name, rhs_id)
@@ -10380,7 +10380,7 @@ fn (mut tc TypeChecker) ownership_after_assign_pairs(lhs_ids []flat.NodeId, rhs_
 			has_pointer_alias_target[i] = true
 		}
 		temp_name := tc.ownership_multi_assign_temp_name(assign_id, i)
-		tc.ownership_assign_to_name(temp_name, rhs_ids[i], lhs_types[i], assign_id)
+		tc.ownership_assign_to_name(lhs_id, temp_name, rhs_ids[i], lhs_types[i], assign_id)
 		temp_names << temp_name
 	}
 	for i, lhs_id in lhs_ids {
@@ -10455,7 +10455,27 @@ fn (mut tc TypeChecker) ownership_commit_multi_assign_temp(temp_name string, lhs
 	}
 }
 
-fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.NodeId, lhs_type Type, assign_id flat.NodeId) {
+// A map with value type T stores a copy of the pointee for m[key] = &value.
+// Keep the loan if a shallow copy can still share storage with the source.
+fn (tc &TypeChecker) ownership_map_copies_pointee(lhs_id flat.NodeId, rhs_id flat.NodeId) bool {
+	lhs := tc.a.node(lhs_id)
+	if lhs.kind != .index || lhs.children_count < 2 {
+		return false
+	}
+	base := tc.resolve_type(tc.a.child(lhs, 0))
+	map_type := map_type_from_receiver(unwrap_pointer(base)) or { return false }
+	value := unalias_type(map_type.value_type)
+	rhs_type := tc.resolve_type(rhs_id)
+	rhs := unalias_type(rhs_type)
+	if rhs !is Pointer || !semantic_types_equal(value, unalias_type(unwrap_pointer(rhs)))
+		|| tc.ownership_type_requires_destruction(value) || tc.ownership_type_is_owned(value) {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	return tc.ownership_autofree_copy_has_independent_storage(value, mut seen)
+}
+
+fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name string, rhs_id flat.NodeId, lhs_type Type, assign_id flat.NodeId) {
 	if source := tc.ownership_borrowed_alias_source(lhs_name, true) {
 		tc.ownership_consume_expr(rhs_id, source, assign_id)
 		return
@@ -10496,6 +10516,9 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_name string, rhs_id flat.No
 		name := tc.ownership_borrowed_name(rhs_id)
 		if name.len > 0 {
 			tc.ownership_add_borrow(name, lhs_name, assign_id, false)
+			if tc.ownership_map_copies_pointee(lhs_id, rhs_id) {
+				tc.ownership_release_borrow(name, lhs_name)
+			}
 		}
 		return
 	}

@@ -78,6 +78,9 @@ In a C-style `for` loop, body defers and owned locals are cleaned before the upd
 An update that exits through `break`, `return`, or error propagation cleans only values still live.
 Map insertion and replacement cleanup preserves the lexical scopes of neighboring locals,
 including assignments through map-indexed fields and owned keys.
+Assigning `&item` to a `map[string]Item` entry copies the value. If `Item` contains only
+plain scalar fields and has no ownership obligations, you can immediately modify `item`.
+A `map[string]&Item` stores the pointer and keeps the borrow active.
 
 Map `clear()` and `free()` release owned entries through their stored values, including
 when the map is accessed through a pointer or a generic pointer parameter.
