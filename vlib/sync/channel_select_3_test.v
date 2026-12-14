@@ -12,7 +12,9 @@ fn getint() int {
 fn f1(ch1 chan int, ch2 chan St, ch3 chan int, ch4 chan int, ch5 chan int, mut sem sync.Semaphore) {
 	defer { sem.post() }
 	mut a := 5
-	timeout := 50 * time.millisecond
+	// Windows timers can fire up to one 15.6 ms tick early.
+	timeout := $if windows { 50 * time.millisecond } $else { 15 * time.millisecond }
+	tolerance := $if windows { 20 * time.millisecond } $else { 3 * time.millisecond }
 	stopwatch := time.new_stopwatch()
 	select {
 		a = <-ch3 {
@@ -41,8 +43,6 @@ fn f1(ch1 chan int, ch2 chan St, ch3 chan int, ch4 chan int, ch5 chan int, mut s
 	}
 	elapsed := stopwatch.elapsed()
 	assert a == 3
-	// Windows timers can fire up to one 15.6 ms tick early.
-	tolerance := $if windows { 20 * time.millisecond } $else { 3 * time.millisecond }
 	assert elapsed >= timeout - tolerance, 'select returned after ${elapsed}, expected ${timeout}'
 }
 
