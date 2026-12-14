@@ -121,36 +121,52 @@ fn test_scalar_invert() {
 }
 
 // All three inputs use the same generator B, so xB + yB + zB = (x + y + z)B.
-fn check_generator_sum(p Point, x Scalar, y Scalar, z Scalar) {
+fn check_generator_sum(p Point, x Scalar, y Scalar, z Scalar, check_fixed_base bool) {
 	mut sum := Scalar{}
 	sum.add(x, y)
 	sum.add(sum, z)
-	mut expected := Point{}
-	expected.scalar_base_mult(mut sum)
+
+	// Read the little-endian scalar from the highest bit down. This reference
+	// uses neither the signed digit recodings nor the lookup tables under test.
+	b := new_generator_point()
+	mut expected := new_identity_point()
+	for i := sum.s.len * 8 - 1; i >= 0; i-- {
+		expected.add(expected, expected)
+		if (sum.s[i / 8] >> (i % 8)) & 1 != 0 {
+			expected.add(expected, b)
+		}
+	}
+	// Cross-check once per algorithm since scalar_base_mult rebuilds its table.
+	if check_fixed_base {
+		mut fixed := Point{}
+		fixed.scalar_base_mult(mut sum)
+		assert check_on_curve(fixed)
+		assert fixed.equal(expected) == 1
+	}
 	assert check_on_curve(p, expected)
 	assert expected.equal(p) == 1
 }
 
 fn test_multiscalarmultmatchesbasemult() ! {
 	b := new_generator_point()
-	for _ in 0 .. 6 {
+	for i in 0 .. 6 {
 		x := generate_scalar(100)!
 		y := generate_scalar(5)!
 		z := generate_scalar(2)!
 		mut p := Point{}
 		p.multi_scalar_mult([x, y, z], [b, b, b])
-		check_generator_sum(p, x, y, z)
+		check_generator_sum(p, x, y, z, i == 0)
 	}
 }
 
 fn test_vartimemultiscalarmultmatchesbasemult() ! {
 	b := new_generator_point()
-	for _ in 0 .. 5 {
+	for i in 0 .. 5 {
 		x := generate_scalar(100)!
 		y := generate_scalar(5)!
 		z := generate_scalar(2)!
 		mut p := Point{}
 		p.vartime_multiscalar_mult([x, y, z], [b, b, b])
-		check_generator_sum(p, x, y, z)
+		check_generator_sum(p, x, y, z, i == 0)
 	}
 }
