@@ -1884,6 +1884,19 @@ fn test_retire_prior_to_switches_dcid_and_retires_late_ids() {
 	}
 	new_cid := []u8{len: 8, init: 7}
 	token := cid_test_token(9)
+
+	// An empty preferred_address ID must leave sequence 1 unused.
+	c.handshake.peer_transport_parameters.preferred_address = PreferredAddress{
+		connection_id:         []u8{}
+		stateless_reset_token: cid_test_token(0x15)
+	}
+	offered := cid_test_send(mut c, cid_test_new_connection_id(2, 0, new_cid, token), now)!
+	assert cid_test_close_code(offered) == none, offered.events.str()
+	assert 1 !in c.peer_cids, 'a zero-length preferred_address connection ID was tracked'
+	assert 2 in c.peer_cids
+	assert c.dcid_sequence == 0
+
+	// Repeat the offer with a higher Retire Prior To to switch to sequence 2.
 	result := cid_test_send(mut c, cid_test_new_connection_id(2, 2, new_cid, token), now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	assert c.dcid == new_cid
@@ -2121,23 +2134,6 @@ fn test_retire_prior_to_retires_preferred_address_cid() {
 		now)!
 	assert cid_test_close_code(later) == none, later.events.str()
 	assert 1 !in c.peer_cids, 'the retired preferred_address connection ID came back'
-}
-
-// A zero-length preferred_address connection ID is not recorded as sequence 1.
-fn test_zero_length_preferred_address_cid_is_not_tracked() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	c.handshake.peer_transport_parameters.preferred_address = PreferredAddress{
-		connection_id:         []u8{}
-		stateless_reset_token: cid_test_token(0x15)
-	}
-	cid := []u8{len: 4, init: 6}
-	result := cid_test_send(mut c, cid_test_new_connection_id(2, 0, cid, cid_test_token(0x16)),
-		now)!
-	assert cid_test_close_code(result) == none, result.events.str()
-	assert 1 !in c.peer_cids, 'a zero-length preferred_address connection ID was tracked'
 }
 
 // RFC 9000 §19.15: with the active set full, an increased Retire Prior To
