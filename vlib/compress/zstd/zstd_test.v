@@ -44,10 +44,21 @@ fn test_zstd_builds_with_cstrict_on_linux() {
 	}
 }
 
+fn matches_roundtrip_input(params CompressParams) !bool {
+	compressed := compress(roundtrip_input, params)!
+	return decompress(compressed)! == roundtrip_input
+}
+
 fn test_zstd_deferent_compression_level() {
-	for level in [1000, 0, 1, 15]! {
-		compressed := compress(roundtrip_input, compression_level: level)!
-		assert decompress(compressed)! == roundtrip_input, 'compression level ${level}'
+	levels := [1000, 0, 1, 15]!
+	mut jobs := []thread !bool{cap: levels.len}
+	for level in levels {
+		jobs << spawn matches_roundtrip_input(compression_level: level)
+	}
+	for i, job in jobs {
+		level := levels[i]
+		matches := job.wait()!
+		assert matches, 'compression level ${level}'
 	}
 }
 
@@ -66,10 +77,16 @@ fn test_zstd_checksum_flag() {
 }
 
 fn test_zstd_deferent_strategy() {
-	for strategy in [Strategy.default, .fast, .dfast, .greedy, .lazy, .lazy2, .btlazy2, .btopt,
-		.btultra, .btultra2]! {
-		compressed := compress(roundtrip_input, strategy: strategy)!
-		assert decompress(compressed)! == roundtrip_input, 'strategy ${strategy}'
+	strategies := [Strategy.default, .fast, .dfast, .greedy, .lazy, .lazy2, .btlazy2, .btopt, .btultra,
+		.btultra2]!
+	mut jobs := []thread !bool{cap: strategies.len}
+	for strategy in strategies {
+		jobs << spawn matches_roundtrip_input(strategy: strategy)
+	}
+	for i, job in jobs {
+		strategy := strategies[i]
+		matches := job.wait()!
+		assert matches, 'strategy ${strategy}'
 	}
 }
 
