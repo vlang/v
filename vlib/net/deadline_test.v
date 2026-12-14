@@ -1,8 +1,8 @@
 import net
 import time
 
-const deadline_fallback_timeout = 20 * time.millisecond
-const deadline_delay_margin = 20 * time.millisecond
+const deadline_fallback_timeout = $if windows { 20 * time.millisecond } $else { 10 * time.millisecond }
+const deadline_delay_margin = deadline_fallback_timeout
 
 fn tcp_write_after_deadline_delay(addr string, read_ready chan bool) ! {
 	time.sleep(deadline_fallback_timeout + deadline_delay_margin)
