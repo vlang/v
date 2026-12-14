@@ -441,6 +441,55 @@ fn cached_entry_dirs(directory string, tool string) []string {
 	return found
 }
 
+fn test_cached_tool_keeps_its_build_checkout_above_a_foreign_vroot() {
+	check_tool_build_vroot(true)!
+}
+
+fn test_uncached_tool_keeps_its_build_checkout_above_a_foreign_vroot() {
+	check_tool_build_vroot(false)!
+}
+
+fn check_tool_build_vroot(cached bool) ! {
+	directory := private_toolcache_test_dir('build_vroot_${cached}')
+	previous_cache := os.getenv_opt(tool_cache_dir_env)
+	previous_vtmp := os.getenv_opt('VTMP')
+	defer {
+		if value := previous_cache {
+			os.setenv(tool_cache_dir_env, value, true)
+		} else {
+			os.unsetenv(tool_cache_dir_env)
+		}
+		if value := previous_vtmp {
+			os.setenv('VTMP', value, true)
+		} else {
+			os.unsetenv('VTMP')
+		}
+		os.rmdir_all(directory) or {}
+	}
+	foreign_root := os.join_path(directory, 'foreign')
+	cache := os.join_path(foreign_root, 'tools')
+	os.mkdir_all(os.join_path(foreign_root, 'vlib', 'builtin'))!
+	os.mkdir_all(cache)!
+	os.chmod(cache, 0o700)!
+	os.setenv(tool_cache_dir_env, cache, true)
+	os.setenv('VTMP', os.join_path(foreign_root, 'temporary'), true)
+	source := os.join_path(directory, 'probe.v')
+	output := os.join_path(directory, 'root.txt')
+	os.write_file(source, 'import os\nimport v.pref\nfn main() { os.write_file(os.args[1], pref.new_preferences().vroot) or { panic(err) } }\n')!
+	root := os.real_path(@VMODROOT)
+	if cached {
+		entry := tool_cache_entry(@VEXE, root, 'vrootprobe', source, ['-gc', 'none'])!
+		assert os.real_path(os.dir(entry.dir)) == os.real_path(cache)
+		build_tool_binary(@VEXE, entry)!
+		result := cmdexec.run_in(entry.binary, [output], directory)
+		assert result.exit_code == 0, result.output
+	} else {
+		assert run_uncached_external_tool(@VEXE, 'vrootprobe', source, ['-gc', 'none'],
+			[output]) == 0
+	}
+	assert os.real_path(os.read_file(output)!) == root
+}
+
 // This is the property the whole cache exists for: `v test-cleancode` invokes `v fmt` and
 // `v vet` once per repository file, so the tool must be compiled once and then reused.
 fn test_a_second_invocation_of_a_tool_reuses_the_compiled_binary() {
@@ -1997,9 +2046,9 @@ fn test_the_cache_key_covers_vmodules() {
 	assert tool_cache_key(vexe, 'vdemo', [source], []) == baseline, 'clearing it must restore the key'
 }
 
-// `$embed_file` on an asset that is not there compiles: the binary simply carries no payload.
-// Recording where the asset should have been is the only thing that lets a later invocation
-// notice it was restored, so the path has to reach the manifest precisely while it is absent.
+// A production build must reject a missing embedded asset, while a development build
+// may defer reading it to runtime. Both cache manifests must track the absent path so
+// restoring the asset invalidates the recorded failure as well as the development binary.
 fn test_a_missing_embedded_asset_is_recorded_and_invalidates_the_cache() {
 	vexe := @VEXE
 	if !os.is_executable(vexe) {
@@ -2025,17 +2074,36 @@ fn test_a_missing_embedded_asset_is_recorded_and_invalidates_the_cache() {
 		build_args << ['-cc', cc]
 	}
 	build := os.exec([...build_args, '-dump-files', dumped, '-o', binary, source])
-	assert build.exit_code == 0, build.output
+	assert build.exit_code != 0, build.output
+	assert build.output.contains('cannot embed file'), build.output
+	assert build.output.contains('config.toml'), build.output
+	assert build.output.contains('not a regular file'), build.output
+	assert build_failure_is_source_dependent(build.output)
+	assert !os.exists(binary)
 
 	recorded := (os.read_file(dumped) or { '' }).split_into_lines().filter(it != '')
 	assert os.real_path(asset) in recorded || asset in recorded, 'the absent asset must be recorded, got ${recorded.filter(!it.contains('/vlib/'))}'
 
 	entry := ToolCacheEntry{
-		name:     'vdemo'
-		binary:   binary
-		manifest: binary + '.inputs'
+		name:                 'vdemo'
+		vroot:                @VEXEROOT
+		dir:                  directory
+		binary:               binary
+		manifest:             binary + '.inputs'
+		unbuildable:          binary + '.unbuildable'
+		unbuildable_manifest: binary + '.unbuildable.inputs'
 	}
-	os.write_file(entry.manifest, encode_tool_cache_manifest(recorded, toolcache_fixture_build_start()))!
+	record_unbuildable_tool(entry, dumped, toolcache_fixture_build_start(), build.output)
+	assert unbuildable_tool_failure(entry)? == build.output
+	assert unbuildable_tool_failure(entry)? == build.output
+
+	// Development builds defer payload reads. Keep the successful-build cache contract too.
+	dev_dump := os.join_path(directory, 'dev_sources.txt')
+	dev_build := os.exec([vexe, '-dump-files', dev_dump, '-o', binary, source])
+	assert dev_build.exit_code == 0, dev_build.output
+	dev_recorded := os.read_file(dev_dump)!.split_into_lines().filter(it != '')
+	assert os.real_path(asset) in dev_recorded || asset in dev_recorded
+	os.write_file(entry.manifest, encode_tool_cache_manifest(dev_recorded, toolcache_fixture_build_start()))!
 	// An input that was absent when recorded and still is must read as unchanged. `os.stat`
 	// cannot date it, so a freshness check that trusted `last_modified` here would call it
 	// changed on every lookup and rebuild the tool forever.
@@ -2045,6 +2113,12 @@ fn test_a_missing_embedded_asset_is_recorded_and_invalidates_the_cache() {
 	// Restoring it has to invalidate the binary that was built without a payload.
 	os.write_file(asset, 'key = "value"\n')!
 	assert !tool_cache_is_fresh(entry), 'restoring an embedded asset must force a rebuild'
+	assert unbuildable_tool_failure(entry) == none, 'restoring the asset must retry the failed production build'
+	rebuilt := os.exec([...build_args, '-dump-files', dumped, '-o', binary, source])
+	assert rebuilt.exit_code == 0, rebuilt.output
+	ran := os.exec([binary])
+	assert ran.exit_code == 0, ran.output
+	assert ran.output.trim_space() == '14', ran.output
 }
 
 fn test_a_missing_input_stamps_as_missing() {
@@ -2367,8 +2441,12 @@ fn test_an_entry_planted_in_a_formerly_writable_root_is_never_executed() {
 		os.mkdir_all(old_root)!
 		os.chmod(v_dir, 0o775)!
 		os.chmod(old_root, 0o775)!
-		key := tool_cache_key(vexe, probe_tool, tool_key_sources(source), external_tool_build_args(probe_tool,
-			[]))
+		build_args := external_tool_build_args(probe_tool, [])
+		key := tool_cache_key(vexe, probe_tool, tool_key_sources(source), [
+			...build_args,
+			'-d',
+			'v_cached_tool',
+		])
 		entry_dir := tool_cache_entry_dir_for_uid(old_root, probe_tool, key, os.getuid())
 		os.mkdir(entry_dir)!
 		planted := os.join_path(entry_dir, probe_tool)

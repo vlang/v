@@ -1,0 +1,14 @@
+vlib/v/parser/tests/generic_cast_without_argument_err.vv:10:9: error: type cast `T()` is missing its argument, use e.g. `T(x)`
+    8 | 
+    9 | fn zero[T]() T {
+   10 |     return T()
+      |            ~~~
+   11 | }
+   12 |
+vlib/v/parser/tests/generic_cast_without_argument_err.vv:14:9: error: type cast `T()` is missing its argument, use e.g. `T(x)`
+   12 | 
+   13 | fn (b Box[T]) zero() T {
+   14 |     return T()
+      |            ~~~
+   15 | }
+   16 |
