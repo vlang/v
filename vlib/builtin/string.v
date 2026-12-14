@@ -16,13 +16,11 @@ Note: A V string should be/is immutable from the point of view of
     but potentially used *many times* over their lifetime.
 
     The V string implementation uses a struct, that has a .str field,
-    which points to a C style 0 terminated memory block. Although not
-    strictly necessary from the V point of view, that additional 0
-    is *very useful for C interoperability*.
+    which usually points to a C style 0 terminated memory block.
+    This additional 0 is *very useful for C interoperability*.
+    Unsafe string views can omit it.
 
-    The V string implementation also has an integer .len field,
-    containing the length of the .str field, excluding the
-    terminating 0 (just like the C's strlen(s) would do).
+    The .len field counts the string bytes, excluding any terminating 0.
 
     The 0 ending of .str, and the .len field, mean that in practice:
       a) a V string s can be used very easily, wherever a
@@ -34,9 +32,8 @@ Note: A V string should be/is immutable from the point of view of
          *over and over again* like some C programs do. This is because
          V strings are immutable and so their length does not change.
 
-    Ordinary V code *does not need* to be concerned with the
-    additional 0 in the .str field. The 0 *must* be put there by the
-    low level string creating functions inside this module.
+    Ordinary V code *does not need* to be concerned with the additional 0.
+    String constructors that allocate their own storage add that byte.
 
     Failing to do this will lead to programs that work most of the
     time, when used with pure V functions, but fail in strange ways,
@@ -44,8 +41,8 @@ Note: A V string should be/is immutable from the point of view of
 */
 pub struct string {
 pub:
-	str &u8 = 0 // points to a C style 0 terminated string of bytes.
-	len int // the length of the .str field, excluding the ending 0 byte. It is always equal to strlen(.str).
+	str &u8 = 0 // points to the string bytes, usually followed by a zero byte.
+	len int // the number of bytes in the string, excluding any trailing terminator.
 mut:
 	is_lit int
 	// NB string.is_lit is an enumeration of the following:
@@ -99,10 +96,10 @@ pub fn tos_clone(const_s &u8) string {
 	return s.clone()
 }
 
-// tos creates a V string, given a C style pointer to a 0 terminated block.
-// Note: the memory block pointed by s is *reused, not copied*!
-// It will panic, when the pointer `s` is 0.
-// See also `tos_clone`.
+// tos wraps `len` readable bytes at `s` as a V string without copying.
+// Keep the input storage live while using the result. It panics if `s` is nil.
+// C APIs that expect a C string need a zero byte at `s[len]`.
+// Use `clone()` to get a terminated copy of a raw byte range.
 @[unsafe]
 pub fn tos(s &u8, len int) string {
 	if s == 0 {
