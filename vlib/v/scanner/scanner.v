@@ -808,7 +808,7 @@ fn (s &Scanner) lifetime_name_end() ?int {
 		`(`])
 		&& (src[left] == `&` || mut_parameter)
 	if !generic && !reference { return none }
-	if (generic && s.lifetime_declaration_generic(opening))
+	if (generic && s.lifetime_declaration(opening, false))
 		|| (reference && (mut_parameter || s.lifetime_reference_type(left))) {
 		return end
 	}
@@ -942,7 +942,7 @@ fn (s &Scanner) lifetime_generic_opening(left int) int {
 	return -1
 }
 
-fn (s &Scanner) lifetime_declaration_generic(opening int) bool {
+fn (s &Scanner) lifetime_declaration(opening int, parameters bool) bool {
 	mut i := s.lifetime_before(opening)
 	for i >= 0 {
 		name, start := s.lifetime_word_before(i)
@@ -953,13 +953,18 @@ fn (s &Scanner) lifetime_declaration_generic(opening int) bool {
 			continue
 		}
 		word, _ := s.lifetime_word_before(i)
+		// A bare name from the preceding statement cannot declare a function.
+		// Only a method receiver or an interface body can omit a preceding fn.
+		if parameters && i >= 0 && s.src[i] !in [`)`, `{`] {
+			return word == 'fn'
+		}
 		if word in ['fn', 'struct', 'interface', 'type', 'union']
 			|| s.lifetime_reference_type(start) {
 			return true
 		}
 		if i >= 0 && s.src[i] in [`[`, `,`] {
 			outer := s.lifetime_generic_opening(i)
-			return outer >= 0 && outer < opening && s.lifetime_declaration_generic(outer)
+			return outer >= 0 && outer < opening && s.lifetime_declaration(outer, false)
 		}
 		// The first interface member follows its declaration's opening brace.
 		if i >= 0 && s.src[i] == `{` {
@@ -1075,10 +1080,10 @@ fn (s &Scanner) lifetime_parameter_list(opening int) bool {
 			if depth == 0 { break }
 			owner = s.lifetime_before(owner)
 		}
-		return owner >= 0 && s.lifetime_declaration_generic(owner)
+		return owner >= 0 && s.lifetime_declaration(owner, true)
 	}
 	word, _ := s.lifetime_word_before(owner)
-	return word == 'fn' || s.lifetime_declaration_generic(opening)
+	return word == 'fn' || s.lifetime_declaration(opening, true)
 }
 
 fn (s &Scanner) lifetime_after_mut_parameter(left int) bool {

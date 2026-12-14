@@ -75,6 +75,10 @@ fn main() {
 	assert deref_comment_operator(&pointer) == 7
 	assert deref_terminator(0, &pointer) == 7
 	enabled := true
+	// End the preceding statement in a name before both grouping and a call.
+	assert enabled
+	assert (enabled && 'c d' in p) && enabled
+	accepts(enabled && 'c d' in p)
 	assert accepts(enabled && 'c d' in p)
 	assert p.len > 0 && 'c d' in p
 }
