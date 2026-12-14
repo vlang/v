@@ -183,20 +183,8 @@ fn test_every_does_not_overlap_iterations() {
 	}()
 
 	wait_for_periodic_entry(entered)
-	select {
-		_ := <-entered {
-			assert false, 'periodic iterations overlapped while first job was still running'
-		}
-		50 * time.millisecond {
-		}
-	}
-	select {
-		did_overlap := <-overlap {
-			assert !did_overlap
-		}
-		else {
-		}
-	}
+	assert_no_periodic_signal(entered, 'periodic iterations overlapped while first job was still running')
+	assert overlap.len == 0
 
 	release <- true
 	wait_for_periodic_entry(entered)
@@ -299,21 +287,23 @@ fn test_periodic_handle_stop_between_ticks() {
 fn test_periodic_handle_stop_during_long_job_waits_for_job_to_return() {
 	entered := chan bool{cap: 1}
 	release := chan bool{cap: 1}
+	finished := chan bool{cap: 1}
 	waited := chan bool{cap: 1}
-	mut handle := start_every(context.background(), time.millisecond, fn [entered, release] (mut ctx context.Context) ! {
+	mut handle := start_every(context.background(), time.millisecond, fn [entered, release, finished] (mut ctx context.Context) ! {
 		_ = ctx
 		entered <- true
 		_ := <-release
+		finished <- true
 	})!
 	wait_for_periodic_entry(entered)
 	handle.stop()
 
-	wait_thread := spawn fn [mut handle, waited] () {
+	wait_thread := spawn fn [mut handle, waited, finished] () {
 		handle.wait() or {
 			waited <- false
 			return
 		}
-		waited <- true
+		waited <- finished.len == 1
 	}()
 	assert_no_periodic_signal(waited, 'periodic handle wait returned before long job completed')
 	release <- true
@@ -403,20 +393,14 @@ fn test_periodic_handle_does_not_overlap_iterations() {
 	wait_for_periodic_entry(entered)
 	assert_no_periodic_signal(entered,
 		'periodic handle iterations overlapped while first job was still running')
-	select {
-		did_overlap := <-overlap {
-			assert !did_overlap
-		}
-		else {
-		}
-	}
+	assert overlap.len == 0
 
 	release <- true
 	wait_for_periodic_entry(entered)
 	handle.stop()
 	release <- true
 	handle.wait()!
-	assert_no_periodic_signal(entered, 'periodic handle started another iteration after stop')
+	assert entered.len == 0, 'periodic handle started another iteration after stop'
 }
 
 fn test_periodic_handle_double_stop_and_wait() {
@@ -444,12 +428,13 @@ fn wait_for_periodic_entry(entered chan bool) {
 	}
 }
 
+// Observe ten intervals of the 1 ms periodic jobs before releasing them or ending the test.
 fn assert_no_periodic_signal(signal chan bool, message string) {
 	select {
 		_ := <-signal {
 			assert false, message
 		}
-		50 * time.millisecond {
+		10 * time.millisecond {
 		}
 	}
 }
