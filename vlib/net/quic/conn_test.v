@@ -3741,20 +3741,32 @@ fn stream_test_read(mut window ReceiveWindow) ! {
 	window.note_read((window.advertised + 1) / 2)
 }
 
+// Each event exhausts both stream limits. Allow one bidirectional stream
+// per frame and use up a new unidirectional ID so STREAMS_BLOCKED reports
+// a fresh limit in both directions.
+fn stream_test_next_event(mut c QuicConn, count int) ! {
+	c.peer_max_streams_bidi = c.streams.next_local_bidi + u64(count)
+	c.peer_max_streams_uni = c.streams.next_local_uni + 1
+	c.open_stream(false)!
+}
+
 // Every frame that carries stream data or a limit is sent again once when it
 // is lost, by acknowledgment or by timer, spending no more credit, and a probe
 // repeats it. An acknowledgment of either copy ends it.
 fn test_stream_frames_are_sent_again_on_every_event() {
 	events := ['acknowledged', 'lost by ACK', 'lost by timer', 'probe']!
-	for event in events {
-		mut c, _, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
-		defer {
-			c.handshake.free()
+	mut c, _, mut now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	// Acknowledge the HANDSHAKE_DONE reply so its earlier loss deadline
+	// cannot fire before the first stream packet's timer.
+	resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
+	// Finish recovery of each frame before sending the next on this connection.
+	for i, event in events {
+		if i > 0 {
+			stream_test_next_event(mut c, stream_test_kinds.len)!
 		}
-		// Acknowledge the HANDSHAKE_DONE reply so its earlier loss deadline
-		// cannot fire before the first stream packet's timer.
-		resend_test_ack(mut c, .application_data, 0, ack_test_largest_sent_pn(c), now)
-		// Finish recovery of each frame before sending the next on this connection.
 		for kind in stream_test_kinds {
 			want, id := stream_test_send(mut c, kind, now)!
 			pn := ack_test_largest_sent_pn(c)
@@ -3850,10 +3862,13 @@ fn test_obsolete_stream_frames_are_not_sent_again() {
 	kinds := ['STREAM', 'MAX_DATA', 'MAX_STREAM_DATA', 'MAX_STREAM_DATA size known',
 		'MAX_STREAM_DATA reset', 'STREAMS_BLOCKED uni', 'STREAMS_BLOCKED bidi']!
 	events := ['lost', 'probe', 'queued']!
-	for event in events {
-		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-		defer {
-			c.handshake.free()
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	for i, event in events {
+		if i > 0 {
+			stream_test_next_event(mut c, kinds.len)!
 		}
 		for kind in kinds {
 			base := if kind.starts_with('MAX_STREAM') { 'MAX_STREAM_DATA' } else { kind }
