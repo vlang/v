@@ -3,6 +3,8 @@ module quic
 const stream_hello = 'hello'.bytes()
 const stream_world = 'world'.bytes()
 const stream_hello_world = 'helloworld'.bytes()
+const stream_hello_space_world = 'hello world'.bytes()
+const final_size_fragment = [u8(1), 2, 3, 4]!
 
 fn test_stream_reassembler_in_order() {
 	mut r := new_stream_reassembler()
@@ -25,7 +27,7 @@ fn test_stream_reassembler_tolerates_identical_overlap() {
 	r.add(0, stream_hello)!
 	r.add(0, stream_hello)!
 	assert r.data().bytestr() == 'hello'
-	r.add(3, 'lo world'.bytes())!
+	r.add(3, stream_hello_space_world[3..])!
 	assert r.data().bytestr() == 'hello world'
 }
 
@@ -41,8 +43,10 @@ fn test_stream_reassembler_rejects_mismatched_overlap() {
 
 fn test_stream_reassembler_rejects_mismatch_between_two_pending_fragments() {
 	mut r := new_stream_reassembler()
-	r.add(10, 'AAAA'.bytes())!
-	r.add(12, 'BBBB'.bytes())!
+	first := [4]u8{init: 0x41}
+	second := [4]u8{init: 0x42}
+	r.add(10, first[..])!
+	r.add(12, second[..])!
 	r.add(0, '0123456789'.bytes()) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
@@ -114,10 +118,11 @@ fn test_stream_reassembler_validates_retransmission_straddling_the_discard_bound
 fn test_stream_reassembler_rejects_data_beyond_buffering_limit() {
 	mut r := new_stream_reassembler()
 	offset := max_stream_buffered_bytes - 2
-	r.add(offset, []u8{len: 100})! // accepted: a small fragment, regardless of its offset
+	oversized := []u8{len: int(max_stream_buffered_bytes) + 1}
+	r.add(offset, oversized[..100])! // accepted: a small fragment, regardless of its offset
 
 	mut r2 := new_stream_reassembler()
-	r2.add(u64(1) << 30, []u8{len: int(max_stream_buffered_bytes) + 1}) or {
+	r2.add(u64(1) << 30, oversized) or {
 		assert err.msg().contains('buffering limit')
 		return
 	}
@@ -132,11 +137,11 @@ fn test_stream_reassembler_rejects_data_beyond_buffering_limit() {
 // even for entirely in-order data.
 fn test_stream_reassembler_supports_streams_larger_than_the_buffering_limit() {
 	mut r := new_stream_reassembler()
-	chunk := []u8{len: 1024, init: 0x41}
+	chunk := [1024]u8{init: 0x41}
 	mut offset := u64(0)
-	total_chunks := int(max_stream_buffered_bytes / 1024) + 10 // deliberately past the old absolute cap
+	total_chunks := int(max_stream_buffered_bytes / u64(chunk.len)) + 10 // deliberately past the old absolute cap
 	for _ in 0 .. total_chunks {
-		r.add(offset, chunk)!
+		r.add(offset, chunk[..])!
 		offset += u64(chunk.len)
 		r.discard(r.consumed_len())! // simulate the application immediately consuming each chunk
 	}
@@ -146,11 +151,11 @@ fn test_stream_reassembler_supports_streams_larger_than_the_buffering_limit() {
 
 fn test_stream_reassembler_rejects_too_many_pending_fragments() {
 	mut r := new_stream_reassembler()
-	fragment := [u8(0x42)]
+	fragment := [u8(0x42)]!
 	mut last_err_seen := false
 	for i in 0 .. max_stream_pending_fragments + 10 {
 		offset := u64(2 + i * 2)
-		r.add(offset, fragment) or {
+		r.add(offset, fragment[..]) or {
 			assert err.msg().contains('too many out-of-order fragments')
 			last_err_seen = true
 			break
@@ -162,7 +167,7 @@ fn test_stream_reassembler_rejects_too_many_pending_fragments() {
 fn test_stream_reassembler_note_final_size_basic_and_is_finished() {
 	mut r := new_stream_reassembler()
 	assert r.is_finished() == false
-	r.add(0, 'hello'.bytes())!
+	r.add(0, stream_hello)!
 	assert r.is_finished() == false
 	r.note_final_size(5)!
 	assert r.is_finished() == true
@@ -172,7 +177,7 @@ fn test_stream_reassembler_note_final_size_before_all_data_arrives() {
 	mut r := new_stream_reassembler()
 	r.note_final_size(5)!
 	assert r.is_finished() == false
-	r.add(0, 'hello'.bytes())!
+	r.add(0, stream_hello)!
 	assert r.is_finished() == true
 }
 
@@ -185,7 +190,7 @@ fn test_stream_reassembler_note_final_size_is_idempotent_for_same_value() {
 
 fn test_stream_reassembler_rejects_final_size_smaller_than_received() {
 	mut r := new_stream_reassembler()
-	r.add(0, 'hello world'.bytes())! // 11 bytes
+	r.add(0, stream_hello_space_world)! // 11 bytes
 	r.note_final_size(5) or {
 		assert err.msg().contains('FINAL_SIZE_ERROR')
 		return
@@ -205,7 +210,7 @@ fn test_stream_reassembler_rejects_conflicting_final_size() {
 
 fn test_stream_reassembler_rejects_final_size_conflicting_with_pending_fragment() {
 	mut r := new_stream_reassembler()
-	r.add(50, [u8(1), 2, 3])! // pending: covers offset [50,53)
+	r.add(50, final_size_fragment[..3])! // pending: covers offset [50,53)
 	r.note_final_size(52) or {
 		assert err.msg().contains('FINAL_SIZE_ERROR')
 		return
@@ -216,7 +221,7 @@ fn test_stream_reassembler_rejects_final_size_conflicting_with_pending_fragment(
 fn test_stream_reassembler_add_rejects_data_beyond_known_final_size() {
 	mut r := new_stream_reassembler()
 	r.note_final_size(10)!
-	r.add(8, [u8(1), 2, 3, 4]) or {
+	r.add(8, final_size_fragment[..]) or {
 		assert err.msg().contains('FINAL_SIZE_ERROR')
 		return
 	}
