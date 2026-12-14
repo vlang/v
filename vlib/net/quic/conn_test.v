@@ -1819,11 +1819,12 @@ fn test_new_connection_id_retire_prior_to_switches_dcid_and_retires_old() {
 	defer {
 		c.handshake.free()
 	}
-	new_cid := [8]u8{init: 7}
-	result := cid_test_send(mut c, cid_test_new_connection_id(1, 1, new_cid[..], cid_test_token(2)),
+	cid_bytes := [8]u8{init: 7}
+	new_cid := cid_bytes[..]
+	result := cid_test_send(mut c, cid_test_new_connection_id(1, 1, new_cid, cid_test_token(2)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
-	assert c.dcid == new_cid[..]
+	assert c.dcid == new_cid
 	frames := cid_test_sent_frames(mut c, result)!
 	assert frames.any(it is RetireConnectionIdFrame
 		&& (it as RetireConnectionIdFrame).sequence_number == 0), frames.str()
@@ -1933,13 +1934,14 @@ fn test_new_connection_id_below_retire_prior_to_is_retired_immediately() {
 	defer {
 		c.handshake.free()
 	}
-	current := [6]u8{init: 8}
-	cid_test_send(mut c, cid_test_new_connection_id(2, 2, current[..], cid_test_token(6)), now)!
+	cid_bytes := [6]u8{init: 8}
+	current := cid_bytes[..]
+	cid_test_send(mut c, cid_test_new_connection_id(2, 2, current, cid_test_token(6)), now)!
 	retired := [4]u8{init: 4}
 	result := cid_test_send(mut c, cid_test_new_connection_id(1, 0, retired[..], cid_test_token(7)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
-	assert c.dcid == current[..]
+	assert c.dcid == current
 	assert 1 !in c.peer_cids, 'an already-retired connection ID was added'
 	frames := cid_test_sent_frames(mut c, result)!
 	assert frames.any(it is RetireConnectionIdFrame
@@ -1953,14 +1955,14 @@ fn test_path_challenge_is_answered_and_path_response_ignored() {
 	defer {
 		c.handshake.free()
 	}
-	mut path_frame := [u8(0x1a), 1, 2, 3, 4, 5, 6, 7, 8]!
-	result := cid_test_send(mut c, path_frame[..], now)!
+	mut path_frame := [u8(0x1a), 1, 2, 3, 4, 5, 6, 7, 8]
+	result := cid_test_send(mut c, path_frame, now)!
 	assert cid_test_close_code(result) == none, result.events.str()
 	frames := cid_test_sent_frames(mut c, result)!
 	assert frames.any(it is PathResponseFrame && (it as PathResponseFrame).data == path_frame[1..]), frames.str()
 
 	path_frame[0] = 0x1b // unsolicited PATH_RESPONSE
-	r2 := cid_test_send(mut c, path_frame[..], now)!
+	r2 := cid_test_send(mut c, path_frame, now)!
 	assert cid_test_close_code(r2) == none
 	assert c.state == .established
 }
@@ -2025,11 +2027,12 @@ fn test_connection_id_rotation_does_not_accumulate_reset_tokens() {
 		c.handshake.free()
 	}
 	for i in 1 .. 40 {
-		cid := [8]u8{init: u8(i)}
-		result := cid_test_send(mut c, cid_test_new_connection_id(u64(i), u64(i), cid[..], cid_test_token(u8(i))),
+		cid_bytes := [8]u8{init: u8(i)}
+		cid := cid_bytes[..]
+		result := cid_test_send(mut c, cid_test_new_connection_id(u64(i), u64(i), cid, cid_test_token(u8(i))),
 			now)!
 		assert cid_test_close_code(result) == none, 'rotation ${i}: ${result.events}'
-		assert c.dcid == cid[..]
+		assert c.dcid == cid
 	}
 	assert c.stateless_reset.known_tokens.len <= 2, 'kept ${c.stateless_reset.known_tokens.len} tokens after 39 rotations'
 	assert c.peer_cids.len == 1
@@ -2069,11 +2072,12 @@ fn test_retire_prior_to_retires_preferred_address_cid() {
 	defer {
 		c.handshake.free()
 	}
-	next := [4]u8{init: 3}
-	result := cid_test_send(mut c, cid_test_new_connection_id(2, 2, next[..], cid_test_token(0x13)),
+	cid_bytes := [4]u8{init: 3}
+	next := cid_bytes[..]
+	result := cid_test_send(mut c, cid_test_new_connection_id(2, 2, next, cid_test_token(0x13)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
-	assert c.dcid == next[..]
+	assert c.dcid == next
 	frames := cid_test_sent_frames(mut c, result)!
 	sequences := [u64(0), 1]!
 	for seq in sequences {
@@ -2138,13 +2142,14 @@ fn test_retire_prior_to_retires_before_counting_toward_limit() {
 	defer {
 		c.handshake.free()
 	}
-	one := [4]u8{init: 1}
-	cid_test_send(mut c, cid_test_new_connection_id(1, 0, one[..], cid_test_token(0x20)), now)!
+	cid_bytes := [4]u8{init: 1}
+	one := cid_bytes[..]
+	cid_test_send(mut c, cid_test_new_connection_id(1, 0, one, cid_test_token(0x20)), now)!
 	two := [4]u8{init: 2}
 	result := cid_test_send(mut c, cid_test_new_connection_id(2, 1, two[..], cid_test_token(0x21)),
 		now)!
 	assert cid_test_close_code(result) == none, result.events.str()
-	assert c.dcid == one[..]
+	assert c.dcid == one
 	frames := cid_test_sent_frames(mut c, result)!
 	assert frames.any(it is RetireConnectionIdFrame
 		&& (it as RetireConnectionIdFrame).sequence_number == 0), frames.str()
