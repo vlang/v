@@ -534,7 +534,7 @@ fn test_dial_produces_a_valid_padded_initial_datagram() {
 // those four are exactly where conn.v's own key-derivation/promotion/
 // discard and event-reporting logic lives.
 fn test_full_handshake_reaches_confirmed_over_fake_transport() {
-	mut c, _, _ := drive_to_established(QuicTransportParameters{}, QuicTransportParameters{})!
+	mut c, _, now := drive_to_established(QuicTransportParameters{}, QuicTransportParameters{})!
 	defer {
 		c.handshake.free()
 	}
@@ -550,6 +550,21 @@ fn test_full_handshake_reaches_confirmed_over_fake_transport() {
 	assert c.loss_detection.initial.sent_packets.len == 0
 	assert c.loss_detection.handshake.sent_packets.len == 0
 	assert c.congestion_control.bytes_in_flight == ack_test_in_flight_bytes(c.loss_detection.application_data)
+
+	// Confirmation ends anti-deadlock probing even without a Handshake ACK.
+	assert c.handshake_completion.is_confirmed()
+	assert !c.handshake_ack_received
+	assert c.unvalidated_probe_space() == none
+
+	// A repeated HANDSHAKE_DONE must leave probing disabled and preserve
+	// loss detection without discarding the Handshake space again.
+	c.loss_detection.pto_count = 3
+	before := c.loss_detection.timer_set_at
+	mut r := PollResult{}
+	c.dispatch_one_rtt_frame(QuicFrame(HandshakeDoneFrame{}), now + 1000, mut r)!
+	assert c.loss_detection.pto_count == 3, 'a repeated HANDSHAKE_DONE reset pto_count'
+	assert c.loss_detection.timer_set_at == before
+	assert c.unvalidated_probe_space() == none
 }
 
 // handshake_completion_is_complete is a tiny same-module accessor so tests
@@ -4176,28 +4191,6 @@ fn test_unvalidated_probe_space_follows_role_and_keys() {
 	c.role = .client
 	c.handshake_keys_client = c.initial_keys_client
 	assert c.unvalidated_probe_space()? == .handshake
-}
-
-// Confirmation ends anti-deadlock probing even without a Handshake ACK.
-fn test_confirmed_handshake_ends_anti_deadlock_timer() {
-	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
-	defer {
-		c.handshake.free()
-	}
-	assert c.handshake_completion.is_confirmed()
-	assert c.handshake_keys_discarded
-	assert !c.handshake_ack_received
-	assert c.unvalidated_probe_space() == none
-
-	// A repeated HANDSHAKE_DONE must leave probing disabled and preserve
-	// loss detection without discarding the Handshake space again.
-	c.loss_detection.pto_count = 3
-	before := c.loss_detection.timer_set_at
-	mut r := PollResult{}
-	c.dispatch_one_rtt_frame(QuicFrame(HandshakeDoneFrame{}), now + 1000, mut r)!
-	assert c.loss_detection.pto_count == 3, 'a repeated HANDSHAKE_DONE reset pto_count'
-	assert c.loss_detection.timer_set_at == before
-	assert c.unvalidated_probe_space() == none
 }
 
 // RFC 9002 §6.2.2.1 counts "an acknowledgment for any of its Handshake
