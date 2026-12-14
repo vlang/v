@@ -1339,6 +1339,12 @@ fn (t &Transformer) node_type_with_smartcasts(id NodeId, contexts []SmartcastCon
 						&& t.normalize_type_alias(t.optional_base_type(call_type)) == t.normalize_type_alias(narrowed_base_type) {
 						return narrowed_base_type
 					}
+					// Builtin collection clones return the narrowed collection, not the sum wrapper.
+					if narrowed_base_type != raw_base_type && t.resolve_sum_name(raw_base_type) != 0
+						&& (is_array_type(t.normalize_type_alias(narrowed_base_type))
+							|| is_map_type(t.normalize_type_alias(narrowed_base_type))) {
+						return narrowed_base_type
+					}
 				}
 			}
 			// `node_type` alone leaves a call's return type unresolved until the
