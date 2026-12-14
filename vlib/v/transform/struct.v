@@ -101,9 +101,9 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 					if path.len > 0 {
 						promoted_key = promoted_field_path_key(path)
 						promoted_paths[promoted_key] = path
-						embedded_owner_source_id := path[path.len - 1].typ
+						embedded_owner_id := path[path.len - 1].typ
 						if field_name.starts_with('@') {
-							if embedded_info := t.lookup_struct_info(embedded_owner_source_id) {
+							if embedded_info := t.lookup_struct_info(embedded_owner_id) {
 								plain_name := field_name[1..]
 								if flat.source_type_query(embedded_info.name).has(.c_prefix)
 									&& !embedded_info.fields.any(it.name == field_name)
@@ -112,7 +112,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 								}
 							}
 						}
-						field_type = t.lookup_struct_field_type(embedded_owner_source_id, target_field_name) or {
+						field_type = t.lookup_struct_field_type(embedded_owner_id, target_field_name) or {
 							t.checker_struct_field_type_name(struct_type, field_name) or { u32(0) }
 						}
 					}
@@ -121,7 +121,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 			if val_node.kind == .array_literal && t.is_fixed_array_type(field_type) {
 				t.set_node_typ(int(val_id), field_type)
 			}
-			value_type_source_id := t.node_type(val_id)
+			value_type := t.node_type(val_id)
 			mut numeric_field := false
 			if t.validating_generic_spec && !isnil(t.tc) {
 				expected := types.unalias_type(t.tc.parse_type(field_type))
@@ -133,15 +133,15 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				u32(0)
 			}
 
-			sum_field_type_source_id := t.struct_field_sum_type(field_type, info.module)
+			sum_field_type := t.struct_field_sum_type(field_type, info.module)
 
-			enum_field_type_source_id := if val_node.kind == .enum_val {
+			enum_field_type := if val_node.kind == .enum_val {
 				t.enum_type_name_for_expected(field_type, info.module)
 			} else {
 				u32(0)
 			}
 			field_shape := source_type_shape(field_type)
-			fixed_to_dynamic := field_shape.has(.array_type) && t.is_fixed_array_type(value_type_source_id)
+			fixed_to_dynamic := field_shape.has(.array_type) && t.is_fixed_array_type(value_type)
 			shared_interface_source := !isnil(t.tc) && t.is_interface_type(field_type)
 				&& t.tc.struct_field_is_shared(node.source_value_id(), target_field_name)
 				&& t.expr_is_shared_value(val_id)
@@ -150,15 +150,15 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				// Keep the concrete shared source intact so cgen can make the interface
 				// wrapper borrow both its value and its synchronization guard.
 				t.transform_expr(val_id)
-			} else if val_node.kind == .enum_val && enum_field_type_source_id != 0 {
-				t.transform_enum_shorthand(val_id, val_node, enum_field_type_source_id)
+			} else if val_node.kind == .enum_val && enum_field_type != 0 {
+				t.transform_enum_shorthand(val_id, val_node, enum_field_type)
 			} else if fixed_to_dynamic {
-				t.fixed_array_value_to_field_array(val_id, value_type_source_id, field_type)
-			} else if sum_field_type_source_id != 0 {
-				t.wrap_sum_value(val_id, sum_field_type_source_id)
+				t.fixed_array_value_to_field_array(val_id, value_type, field_type)
+			} else if sum_field_type != 0 {
+				t.wrap_sum_value(val_id, sum_field_type)
 			} else if field_shape.has(.pointer) {
 				value := t.transform_expr_for_type(val_id, field_type)
-				if field_type != value_type_source_id
+				if field_type != value_type
 					&& !(val_node.kind == .prefix && val_node.op == .amp) {
 					// These inspections do not append nodes, so borrow the header.
 					address := &t.a.nodes[int(value)]
@@ -200,7 +200,7 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 				}
 				t.check_specialized_struct_field(child_id, val_id, new_val, field_name, actual, field_type)
 			}
-			if !shared_interface_source && sum_field_type_source_id == 0 && field_type != 0 {
+			if !shared_interface_source && sum_field_type == 0 && field_type != 0 {
 				new_val = t.coerce_transformed_expr_to_type(new_val, val_id, field_type)
 			}
 			if !shared_interface_source && field_type != 0 && !fixed_to_dynamic {
@@ -367,17 +367,17 @@ fn (mut t Transformer) clone_promoted_default_in_decl_scope(id NodeId, module_na
 }
 
 fn (mut t Transformer) promoted_struct_init_field_value(field FieldInfo, init NodeId, materialized bool) NodeId {
-	normalized_type_source_id := t.normalize_type_alias(field.typ)
-	normalized_type_shape := source_type_shape(normalized_type_source_id)
+	normalized_type := t.normalize_type_alias(field.typ)
+	normalized_type_shape := source_type_shape(normalized_type)
 	if !normalized_type_shape.has(.pointer) { return init }
 	value := t.make_prefix(.amp, init)
 	if materialized {
-		pointee_type_source_id := t.trim_pointer_type(normalized_type_source_id)
+		pointee_type := t.trim_pointer_type(normalized_type)
 
-		dup := t.make_memdup_call_for_type(value, pointee_type_source_id)
-		return t.make_cast(normalized_type_source_id, dup, normalized_type_source_id)
+		dup := t.make_memdup_call_for_type(value, pointee_type)
+		return t.make_cast(normalized_type, dup, normalized_type)
 	}
-	t.set_node_typ(int(value), normalized_type_source_id)
+	t.set_node_typ(int(value), normalized_type)
 	return value
 }
 
@@ -440,14 +440,14 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 				default_value := t.node_value(default_value_id)
 				provided_value := t.node_value(provided_value_id)
 				if default_value.kind == .struct_init && provided_value.kind == .struct_init {
-					field_type_source_id := t.lookup_struct_field_type(struct_type_id, field_name) or {
+					field_type := t.lookup_struct_field_type(struct_type_id, field_name) or {
 						field.typ
 					}
 
-					child_type_source_id := t.trim_pointer_type(t.normalize_type_alias(field_type_source_id))
+					child_type := t.trim_pointer_type(t.normalize_type_alias(field_type))
 
 					merged_child := t.merge_promoted_struct_default(provided_value_id,
-						default_value_id, child_type_source_id)
+						default_value_id, child_type)
 					child_start := t.a.children.len
 					t.a.children << merged_child.init
 					merged_provided[field_name] = t.a.add_node(Node{
@@ -460,7 +460,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 						typ:            (if provided_field.typ != 0 {
 							provided_field.typ
 						} else {
-							field_type_source_id
+							field_type
 						})
 					})
 				}
@@ -469,7 +469,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 		}
 		mut missing_id := field_id
 		if field.kind == .field_init && field.children_count > 0 {
-			field_type_source_id_2 := t.lookup_struct_field_type(struct_type_id, field_name) or { field.typ }
+			field_type_id := t.lookup_struct_field_type(struct_type_id, field_name) or { field.typ }
 
 			default_value_id := t.first_child(field)
 			if source_file := t.a.source_files[field.pos.id] {
@@ -478,13 +478,13 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 			decl_value_id := t.clone_promoted_default_in_decl_scope(default_value_id, info.module,
 				t.cur_file)
 			default_value := t.node_value(decl_value_id)
-			enum_field_type_source_id_2 := t.enum_type_name_for_expected(field_type_source_id_2, info.module)
-			new_value := if default_value.kind == .enum_val && enum_field_type_source_id_2 != 0 {
-				t.transform_enum_shorthand(decl_value_id, default_value, enum_field_type_source_id_2)
-			} else if t.is_sum_type_name(field_type_source_id_2) {
-				t.wrap_sum_value(decl_value_id, field_type_source_id_2)
+			enum_field_type := t.enum_type_name_for_expected(field_type_id, info.module)
+			new_value := if default_value.kind == .enum_val && enum_field_type != 0 {
+				t.transform_enum_shorthand(decl_value_id, default_value, enum_field_type)
+			} else if t.is_sum_type_name(field_type_id) {
+				t.wrap_sum_value(decl_value_id, field_type_id)
 			} else {
-				t.transform_expr_for_type(decl_value_id, field_type_source_id_2)
+				t.transform_expr_for_type(decl_value_id, field_type_id)
 			}
 			field_start := t.a.children.len
 			t.a.children << new_value
@@ -498,7 +498,7 @@ fn (mut t Transformer) merge_promoted_struct_default(init_id NodeId, default_id 
 				typ:            (if field.typ != 0 {
 					field.typ
 				} else {
-					field_type_source_id_2
+					field_type_id
 				})
 			})
 		}
@@ -562,10 +562,10 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id NodeId, defau
 			''
 		}
 		if field_name.len == 0 { continue }
-		field_type_source_id := t.lookup_struct_field_type(struct_type_id, field_name) or { field.typ }
+		field_type := t.lookup_struct_field_type(struct_type_id, field_name) or { field.typ }
 
 		value := t.first_child(field)
-		selector := t.make_selector(t.make_ident(tmp_name), field_name, field_type_source_id)
+		selector := t.make_selector(t.make_ident(tmp_name), field_name, field_type)
 		t.pending_stmts << t.make_assign(selector, value)
 	}
 	return t.make_ident_typed(tmp_name, struct_type_id)
@@ -700,18 +700,18 @@ fn (mut t Transformer) infer_bare_generic_struct_init_type(node Node) ?u32 {
 			}
 		}
 		if field_type_id == 0 { continue }
-		value_type_source_id_2 := t.generic_struct_init_value_type(t.first_child(field))
+		value_type := t.generic_struct_init_value_type(t.first_child(field))
 
-		if value_type_source_id_2 != 0 {
-			t.infer_generic_type_args(field_type_id, value_type_source_id_2, mut inferred)
+		if value_type != 0 {
+			t.infer_generic_type_args(field_type_id, value_type, mut inferred)
 		}
 	}
 	mut parts := []u32{cap: params.len + 1}
 	parts << node.source_value_id()
 	for param in params {
-		arg_source_id := inferred[param] or { return none }
-		if arg_source_id == 0 || t.generic_arg_is_unresolved(arg_source_id) { return none }
-		parts << arg_source_id
+		arg_id := inferred[param] or { return none }
+		if arg_id == 0 || t.generic_arg_is_unresolved(arg_id) { return none }
+		parts << arg_id
 	}
 	return flat.source_type_composition(.generic, parts)
 }
@@ -776,21 +776,21 @@ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited 
 		|| type_name_id in visited {
 		return false
 	}
-	normalized_source_id := t.normalize_type_alias(type_name_id)
-	normalized_shape := source_type_shape(normalized_source_id)
-	if normalized_source_id == 0 || normalized_shape.has(.pointer)
+	normalized_id := t.normalize_type_alias(type_name_id)
+	normalized_shape := source_type_shape(normalized_id)
+	if normalized_id == 0 || normalized_shape.has(.pointer)
 		|| normalized_shape.has(.option_type) || normalized_shape.has(.result_type)
 		|| normalized_shape.has(.map_type) || normalized_shape.has(.array_type) {
 		return false
 	}
-	if t.is_fixed_array_type(normalized_source_id) {
-		return t.struct_defaults_need_lowering(fixed_array_elem_type(normalized_source_id), mut visited)
+	if t.is_fixed_array_type(normalized_id) {
+		return t.struct_defaults_need_lowering(fixed_array_elem_type(normalized_id), mut visited)
 	}
-	if normalized_source_id in visited { return false }
+	if normalized_id in visited { return false }
 	visited[type_name_id] = true
-	visited[normalized_source_id] = true
-	info := t.lookup_struct_info(normalized_source_id) or { return false }
-	syntax := source_type_syntax(normalized_source_id)
+	visited[normalized_id] = true
+	info := t.lookup_struct_info(normalized_id) or { return false }
+	syntax := source_type_syntax(normalized_id)
 	for field in info.fields {
 		if int(field.default_expr) >= 0 {
 			if syntax.generic_app_valid() && syntax.generic_app_args().len > 0 { return true }
@@ -799,9 +799,9 @@ fn (t &Transformer) struct_defaults_need_lowering(type_name_id u32, mut visited 
 			}
 			continue
 		}
-		field_type_source_id := t.lookup_struct_field_type(normalized_source_id, field.name) or { field.typ }
+		field_type := t.lookup_struct_field_type(normalized_id, field.name) or { field.typ }
 
-		if t.struct_defaults_need_lowering(field_type_source_id, mut visited) { return true }
+		if t.struct_defaults_need_lowering(field_type, mut visited) { return true }
 	}
 	return false
 }
@@ -823,8 +823,8 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 		field_ids << child_id
 	}
 	mut missing_defaults := map[string]NodeId{}
-	resolved_node_type_source_id := t.normalize_type_alias(node.source_value_id())
-	syntax := source_type_syntax(resolved_node_type_source_id)
+	resolved_node_type := t.normalize_type_alias(node.source_value_id())
+	syntax := source_type_syntax(resolved_node_type)
 	mut lower_defaults := syntax.generic_app_valid() && syntax.generic_app_args().len > 0
 	for field in info.fields {
 		if field.name in provided { continue }
@@ -835,18 +835,18 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 			}
 			continue
 		}
-		field_type_source_id := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
+		field_type := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
 		mut visited := map[u32]bool{}
-		if t.struct_defaults_need_lowering(field_type_source_id, mut visited) {
-			normalized_field_type_source_id := t.normalize_type_alias(field_type_source_id)
+		if t.struct_defaults_need_lowering(field_type, mut visited) {
+			normalized_field_type := t.normalize_type_alias(field_type)
 
-			missing_defaults[field.name] = if t.is_fixed_array_type(normalized_field_type_source_id) {
-				t.make_fixed_array_init(normalized_field_type_source_id)
+			missing_defaults[field.name] = if t.is_fixed_array_type(normalized_field_type) {
+				t.make_fixed_array_init(normalized_field_type)
 			} else {
 				t.a.add_node(Node{
 					kind:         .struct_init
-					source_value: field_type_source_id
-					typ:          field_type_source_id
+					source_value: field_type
+					typ:          field_type
 					pos:          node.pos
 				})
 			}
@@ -903,9 +903,9 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 	for field in info.fields {
 		if field.name !in missing_defaults { continue }
 		t.cur_file = old_file
-		field_type_source_id_2 := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
+		field_type_id := t.lookup_struct_field_type(node.source_value_id(), field.name) or { field.typ }
 
-		default_id := t.specialize_struct_default_expr(resolved_node_type_source_id, missing_defaults[field.name])
+		default_id := t.specialize_struct_default_expr(resolved_node_type, missing_defaults[field.name])
 		default_node := t.node_value(default_id)
 		if source_file := t.a.source_files[default_node.pos.id] {
 			t.cur_file = source_file.name
@@ -916,16 +916,16 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 		] {
 			continue
 		}
-		enum_field_type_source_id_3 := t.enum_type_name_for_expected(field_type_source_id_2, info.module)
-		new_val := if default_node.kind == .enum_val && enum_field_type_source_id_3 != 0 {
-			t.transform_enum_shorthand(default_id, default_node, enum_field_type_source_id_3)
-		} else if t.is_sum_type_name(field_type_source_id_2) {
+		enum_field_type := t.enum_type_name_for_expected(field_type_id, info.module)
+		new_val := if default_node.kind == .enum_val && enum_field_type != 0 {
+			t.transform_enum_shorthand(default_id, default_node, enum_field_type)
+		} else if t.is_sum_type_name(field_type_id) {
 			// A sum-type field default (e.g. `typ_expr Expr = EmptyExpr{}`) must be
 			// wrapped into the sum, not emitted as the bare variant. wrap_sum_value
 			// is a no-op when the value already is the sum type.
-			t.wrap_sum_value(default_id, field_type_source_id_2)
+			t.wrap_sum_value(default_id, field_type_id)
 		} else {
-			t.transform_expr_for_type(default_id, field_type_source_id_2)
+			t.transform_expr_for_type(default_id, field_type_id)
 		}
 		t.drain_pending(mut prelude)
 		fi_start := t.a.children.len
@@ -935,7 +935,7 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 			children_start: fi_start
 			children_count: 1
 			value:          field.name
-			typ:            field_type_source_id_2
+			typ:            field_type_id
 		})
 		provided[field.name] = true
 		added = true
@@ -981,7 +981,6 @@ fn (mut t Transformer) add_missing_struct_defaults(id NodeId, node Node) NodeId 
 
 // lookup_struct_info resolves lookup struct info information for transform.
 fn (t &Transformer) lookup_struct_info(name_id u32) ?StructInfo {
-	name_comparison_type_id := name_id
 	name_syntax := source_type_syntax(name_id)
 	// `main.Foo` is the explicit lock spelling for a program-module type (used so a
 	// bare concrete generic argument is not rebased into a callee module with a
@@ -1012,16 +1011,16 @@ fn (t &Transformer) lookup_struct_info(name_id u32) ?StructInfo {
 			name_id
 		}
 		if !is_dotted_type(lookup_id) {
-			if resolved_source_id := t.selective_import_type_name_for_file(t.cur_file, lookup_id) {
+			if resolved_id := t.selective_import_type_name_for_file(t.cur_file, lookup_id) {
 				if name_syntax.generic_app_valid() {
 					// Keep the arguments; the generic branch below specializes the
 					// resolved base with them.
-					scoped_name = flat.source_type_composition_two(.concat, resolved_source_id,
+					scoped_name = flat.source_type_composition_two(.concat, resolved_id,
 						name_syntax.generic_app_legacy_suffix())
 				} else {
-					if info := t.lookup_struct_info_direct(resolved_source_id) { return info }
-					if alias_target_source_id := t.alias_target_type_preserving_main_lock(resolved_source_id) {
-						if info := t.lookup_struct_info_direct(alias_target_source_id) {
+					if info := t.lookup_struct_info_direct(resolved_id) { return info }
+					if alias_target_id := t.alias_target_type_preserving_main_lock(resolved_id) {
+						if info := t.lookup_struct_info_direct(alias_target_id) {
 							return info
 						}
 					}
@@ -1029,11 +1028,9 @@ fn (t &Transformer) lookup_struct_info(name_id u32) ?StructInfo {
 			}
 		}
 	}
-	if alias_target_source_id := t.alias_target_type_preserving_main_lock(name_id) {
-		alias_target_comparison_type_id_2 := alias_target_source_id
-
-		if alias_target_comparison_type_id_2 != name_comparison_type_id {
-			if info := t.lookup_struct_info(alias_target_source_id) { return info }
+	if alias_target_id := t.alias_target_type_preserving_main_lock(name_id) {
+		if alias_target_id != name_id {
+			if info := t.lookup_struct_info(alias_target_id) { return info }
 		}
 	}
 	syntax := source_type_syntax(scoped_name)
@@ -1064,31 +1061,31 @@ fn (t &Transformer) lookup_struct_info(name_id u32) ?StructInfo {
 			}
 		}
 	}
-	if info := t.lookup_struct_info_preferred(name_comparison_type_id) { return info }
+	if info := t.lookup_struct_info_preferred(name_id) { return info }
 	// Resolve a qualified import alias (`m.Config` -> `some.mod.Config`) before the
 	// short-name fallback below, so a same-named local type cannot shadow the imported
 	// one. `resolve_imported_type_name` only matches dotted alias names, so bare names
 	// fall through to the direct lookup unchanged.
-	if imported_source_id := t.resolve_imported_type_name(name_comparison_type_id) {
-		if info := t.lookup_struct_info_direct(imported_source_id) { return info }
+	if imported_id := t.resolve_imported_type_name(name_id) {
+		if info := t.lookup_struct_info_direct(imported_id) { return info }
 	}
 	// Resolve a module-local alias before the bare short-name fallback. A local
 	// `Context = C.sgl_context` must not inherit defaults from an imported
 	// `gg.Context` that happens to own the global short-name entry.
 	normalized_comparison_type_id_2 := t.normalize_type_alias(name_id)
-	if normalized_comparison_type_id_2 != name_comparison_type_id {
+	if normalized_comparison_type_id_2 != name_id {
 		if info := t.lookup_struct_info_direct(normalized_comparison_type_id_2) { return info }
 	}
 	// A monomorphized generic instantiated from another module references the concrete
 	// type by its bare name (`BoolConfig` from main, while transforming the declaring
 	// module); the module-qualified lookup above misses those, so fall back to the
 	// direct lookup, which tries the bare name too.
-	if info := t.lookup_struct_info_direct(name_comparison_type_id) { return info }
+	if info := t.lookup_struct_info_direct(name_id) { return info }
 	// Mark-used runs before transform and can prune a struct declaration whose value is
 	// only observed through an interface box. The checker field table deliberately
 	// survives that pruning, so use it as the authoritative fallback for structural
 	// operations such as semantic equality.
-	return t.lookup_checker_struct_info(name_comparison_type_id)
+	return t.lookup_checker_struct_info(name_id)
 }
 
 fn (t &Transformer) bare_struct_name_is_local_to_current_module(name_id u32) bool {
@@ -1104,8 +1101,9 @@ fn (t &Transformer) bare_struct_name_is_local_to_module(name_id u32, module_name
 			source_type_id(module_name), name_id)
 		return qname in t.structs || (!isnil(t.tc) && qname in t.tc.structs)
 	}
-	name := name_id
-	if info := t.structs[name] { return info.module.len == 0 || info.module in ['main', 'builtin'] }
+	if info := t.structs[name_id] {
+		return info.module.len == 0 || info.module in ['main', 'builtin']
+	}
 	if isnil(t.tc) || name_id !in t.tc.structs { return false }
 	struct_module := t.tc.struct_modules[name_id] or { '' }
 	return struct_module.len == 0 || struct_module in ['main', 'builtin']
@@ -1163,14 +1161,13 @@ fn (t &Transformer) unique_qualified_struct_for_short(name_id u32) ?u32 {
 	for sname_source_id, _ in t.tc.structs {
 		// Match a module-qualified struct whose short name equals `name`, excluding
 		// generic instances (`vec.Vec2[int]`) — only the plain declaration counts.
-		sname_id := sname_source_id
-		shape := source_type_shape(sname_id)
+		shape := source_type_shape(sname_source_id)
 		if !shape.has(.dotted) || shape.has(.bracketed)
-			|| unqualified_type(sname_id) != name_id {
+			|| unqualified_type(sname_source_id) != name_id {
 			continue
 		}
-		if found != 0 && found != sname_id { return none }
-		found = sname_id
+		if found != 0 && found != sname_source_id { return none }
+		found = sname_source_id
 	}
 	if found != 0 { return found }
 	return none
@@ -1208,8 +1205,8 @@ fn (t &Transformer) struct_info_matches_qualifier(info StructInfo, name_id u32) 
 	if qualifier == module_id || qualifier == unqualified_type(module_id) {
 		return true
 	}
-	if imported_source_id := t.resolve_imported_type_name(name_id) {
-		return source_type_syntax(imported_source_id).qualifier() == module_id
+	if imported_id := t.resolve_imported_type_name(name_id) {
+		return source_type_syntax(imported_id).qualifier() == module_id
 	}
 	return false
 }
@@ -1238,14 +1235,13 @@ fn (t &Transformer) resolve_imported_type_name(name_id u32) ?u32 {
 }
 
 fn (t &Transformer) lookup_struct_info_preferred(name_id u32) ?StructInfo {
-	name := name_id
 	if is_dotted_type(name_id) {
-		if info := t.structs[name] { return info }
+		if info := t.structs[name_id] { return info }
 	} else if t.cur_module.len > 0 && t.cur_module != 'main' && t.cur_module != 'builtin' {
 		qname := flat.source_type_composition_two(.qualified,
 			source_type_id(t.cur_module), name_id)
 		if info := t.structs[qname] { return info }
-	} else if info := t.structs[name] {
+	} else if info := t.structs[name_id] {
 		return info
 	}
 	return none
@@ -1268,9 +1264,9 @@ fn (t &Transformer) lookup_struct_info_direct(name_id u32) ?StructInfo {
 			if t.struct_info_matches_qualifier(info, name_id) { return info }
 		}
 	} else if t.struct_short_name_index_ready {
-		if qualified_source_id := t.struct_short_name_index.type_id(name) {
-			if qualified_source_id != source_type_id(struct_short_name_ambiguous) {
-				return t.structs[qualified_source_id]
+		if qualified_type := t.struct_short_name_index.type_id(name) {
+			if qualified_type != source_type_id(struct_short_name_ambiguous) {
+				return t.structs[qualified_type]
 			}
 		}
 	} else {
@@ -1368,9 +1364,9 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		base_type = t.node_type(base_id)
 	}
 	mut assoc_type := node.source_value_id()
-	if checked_type_source_id := t.checker_expr_type_name(id) {
-		if assoc_type == 0 || unqualified_type(checked_type_source_id) == unqualified_type(assoc_type) {
-			assoc_type = checked_type_source_id
+	if checked_type := t.checker_expr_type_name(id) {
+		if assoc_type == 0 || unqualified_type(checked_type) == unqualified_type(assoc_type) {
+			assoc_type = checked_type
 		}
 	}
 	if assoc_type == 0 {
@@ -1480,25 +1476,24 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		value_id := t.first_child(field)
 		value_node := t.node_value(value_id)
 		field_type_id := field_types[field.value] or { u32(0) }
-		field_type_source_id_3 := field_type_id
-		field_type_shape := source_type_shape(field_type_source_id_3)
-		if value_node.kind == .array_literal && t.is_fixed_array_type(field_type_source_id_3) {
-			t.set_node_typ(int(value_id), field_type_source_id_3)
+		field_type_shape := source_type_shape(field_type_id)
+		if value_node.kind == .array_literal && t.is_fixed_array_type(field_type_id) {
+			t.set_node_typ(int(value_id), field_type_id)
 		}
-		value_type_source_id := t.node_type(value_id)
+		value_type := t.node_type(value_id)
 
-		enum_field_type_source_id_4 := t.enum_type_name_for_expected(field_type_source_id_3, assoc_module)
-		sum_field_type_source_id_2 := t.struct_field_sum_type(field_type_source_id_3, assoc_module)
+		enum_field_type := t.enum_type_name_for_expected(field_type_id, assoc_module)
+		sum_field_type := t.struct_field_sum_type(field_type_id, assoc_module)
 
-		fixed_to_dynamic := field_type_shape.has(.array_type) && t.is_fixed_array_type(value_type_source_id)
-		mut value := if value_node.kind == .enum_val && enum_field_type_source_id_4 != 0 {
-			t.transform_enum_shorthand(value_id, value_node, enum_field_type_source_id_4)
+		fixed_to_dynamic := field_type_shape.has(.array_type) && t.is_fixed_array_type(value_type)
+		mut value := if value_node.kind == .enum_val && enum_field_type != 0 {
+			t.transform_enum_shorthand(value_id, value_node, enum_field_type)
 		} else if fixed_to_dynamic {
-			t.fixed_array_value_to_field_array(value_id, value_type_source_id, field_type_source_id_3)
-		} else if sum_field_type_source_id_2 != 0 {
-			t.wrap_sum_value(value_id, sum_field_type_source_id_2)
-		} else if field_type_source_id_3 != 0 {
-			t.transform_expr_for_type(value_id, field_type_source_id_3)
+			t.fixed_array_value_to_field_array(value_id, value_type, field_type_id)
+		} else if sum_field_type != 0 {
+			t.wrap_sum_value(value_id, sum_field_type)
+		} else if field_type_id != 0 {
+			t.transform_expr_for_type(value_id, field_type_id)
 		} else {
 			t.transform_expr(value_id)
 		}
@@ -1507,16 +1502,16 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 			t.check_specialized_struct_field(field_id, value_id, value, field.value, actual,
 				field_type_id)
 		}
-		if field_type_source_id_3 != 0 && !fixed_to_dynamic {
-			value = t.clone_borrowed_storage_projection(value_id, value, field_type_source_id_3)
+		if field_type_id != 0 && !fixed_to_dynamic {
+			value = t.clone_borrowed_storage_projection(value_id, value, field_type_id)
 		}
 		t.drain_pending(mut prelude)
-		lvalue := t.make_selector(t.make_ident(tmp_name), field.value, field_type_source_id_3)
+		lvalue := t.make_selector(t.make_ident(tmp_name), field.value, field_type_id)
 		if cleanup_base {
 			// A later field can still read an old field, or exit through an or-block.
 			// Finish every replacement before destroying or overwriting any old value.
 			value_name := t.new_temp('assoc_field')
-			prelude << t.make_decl_assign_typed(value_name, value, field_type_source_id_3)
+			prelude << t.make_decl_assign_typed(value_name, value, field_type_id)
 			if drop_fields[field.value] {
 				replacements << t.make_call_stmt('drop_owned', [lvalue])
 			}
@@ -1556,34 +1551,34 @@ fn (t &Transformer) assoc_replacement_retains_field(id NodeId, field_key string)
 }
 
 fn (mut t Transformer) assoc_mapped_base_init(base NodeId, base_type_id u32, assoc_type_id u32, mut prelude []NodeId) ?NodeId {
-	source_type_source_id := t.trim_pointer_type(base_type_id)
-	if source_type_source_id == 0 || assoc_type_id == u32(0)
-		|| t.normalize_type_alias(source_type_source_id) == t.normalize_type_alias(assoc_type_id) {
+	source_type := t.trim_pointer_type(base_type_id)
+	if source_type == 0 || assoc_type_id == u32(0)
+		|| t.normalize_type_alias(source_type) == t.normalize_type_alias(assoc_type_id) {
 		return none
 	}
 	target_info := t.lookup_struct_info(assoc_type_id) or { return none }
-	source_info := t.lookup_struct_info(source_type_source_id) or { return none }
+	source_info := t.lookup_struct_info(source_type) or { return none }
 	if target_info.name == source_info.name { return none }
 	mut source_fields := map[string]FieldInfo{}
 	for field in source_info.fields {
 		source_fields[field.name] = field
 	}
 	source_name := t.new_temp('assoc_src')
-	prelude << t.make_decl_assign_typed(source_name, base, source_type_source_id)
+	prelude << t.make_decl_assign_typed(source_name, base, source_type)
 	mut field_ids := []NodeId{}
 	for field in target_info.fields {
 		source_field := source_fields[field.name] or { continue }
-		target_type_source_id := t.lookup_struct_field_type(assoc_type_id, field.name) or { field.typ }
+		target_type := t.lookup_struct_field_type(assoc_type_id, field.name) or { field.typ }
 
-		source_field_type_source_id := t.lookup_struct_field_type(source_type_source_id, source_field.name) or {
+		source_field_type := t.lookup_struct_field_type(source_type, source_field.name) or {
 			source_field.typ
 		}
 
-		if t.normalize_type_alias(target_type_source_id) != t.normalize_type_alias(source_field_type_source_id) {
+		if t.normalize_type_alias(target_type) != t.normalize_type_alias(source_field_type) {
 			continue
 		}
-		value := t.make_selector(t.make_ident(source_name), source_field.name, source_field_type_source_id)
-		field_ids << t.make_named_field_init(field.name, value, target_type_source_id)
+		value := t.make_selector(t.make_ident(source_name), source_field.name, source_field_type)
+		field_ids << t.make_named_field_init(field.name, value, target_type)
 	}
 	start := t.a.children.len
 	t.a.children << field_ids
@@ -1627,8 +1622,8 @@ fn (mut t Transformer) transform_amp_assoc_expr_for_type(_id NodeId, node Node, 
 // struct_field_sum_type supports struct field sum type handling for Transformer.
 fn (t &Transformer) struct_field_sum_type(field_type_id u32, owner_module string) u32 {
 	if source_type_syntax(field_type_id).contains_union() {
-		if sum_name_source_id := t.sum_type_for_union_text(field_type_id, owner_module) {
-			return sum_name_source_id
+		if sum_name_id := t.sum_type_for_union_text(field_type_id, owner_module) {
+			return sum_name_id
 		}
 	}
 	shape := source_type_shape(field_type_id)
@@ -1788,16 +1783,16 @@ fn (mut t Transformer) transform_map_init_expr(id NodeId, node Node) NodeId {
 	} else {
 		t.node_type(id)
 	})
-	map_type_source_id := t.normalize_type_alias(raw_type)
-	if t.is_optional_type_name(map_type_source_id) && node.children_count == 0 {
-		if source_type_shape(t.optional_base_type(map_type_source_id)).has(.map_type) {
-			return t.make_optional_none(t.qualify_optional_type(map_type_source_id))
+	map_type_id := t.normalize_type_alias(raw_type)
+	if t.is_optional_type_name(map_type_id) && node.children_count == 0 {
+		if source_type_shape(t.optional_base_type(map_type_id)).has(.map_type) {
+			return t.make_optional_none(t.qualify_optional_type(map_type_id))
 		}
 	}
-	if is_map_type(map_type_source_id) {
+	if is_map_type(map_type_id) {
 		mut map_node := node
-		map_node.set_source_value_id(map_type_source_id)
-		map_node.typ = map_type_source_id
+		map_node.set_source_value_id(map_type_id)
+		map_node.typ = map_type_id
 		return t.lower_map_init_to_runtime(id, map_node)
 	}
 	if node.children_count == 0 { return id }

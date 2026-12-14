@@ -166,13 +166,13 @@ fn (mut t Transformer) transform_sql_expr(_id NodeId, node Node) NodeId {
 
 fn (mut t Transformer) transform_multi_sql_expr(stmts []SqlTransformStmt, db_expr NodeId) ?NodeId {
 	if stmts.len == 0 { return none }
-	result_type_source_id := t.sql_stmt_result_type(stmts[stmts.len - 1])
+	result_type := t.sql_stmt_result_type(stmts[stmts.len - 1])
 
 	result_name := t.new_temp('sql_result')
 	ok_name := t.new_temp('sql_ok')
 	err_name := t.new_temp('sql_err')
-	t.pending_stmts << t.make_decl_assign_typed(result_name, t.make_optional_none(result_type_source_id),
-		result_type_source_id)
+	t.pending_stmts << t.make_decl_assign_typed(result_name, t.make_optional_none(result_type),
+		result_type)
 	t.pending_stmts << t.make_decl_assign_typed(ok_name, t.make_bool_literal(true), flat.source_type_bool)
 	t.pending_stmts << t.make_decl_assign_typed(err_name, t.make_ierror_none(), source_type_id('IError'))
 	for i, stmt in stmts {
@@ -188,10 +188,10 @@ fn (mut t Transformer) transform_multi_sql_expr(stmts []SqlTransformStmt, db_exp
 		if i + 1 == stmts.len {
 			body << t.make_named_assign(result_name, transformed_call)
 		} else {
-			stmt_type_source_id := t.sql_stmt_result_type(stmt)
+			stmt_type := t.sql_stmt_result_type(stmt)
 
 			stmt_name := t.new_temp('sql_stmt')
-			body << t.make_decl_assign_typed(stmt_name, transformed_call, stmt_type_source_id)
+			body << t.make_decl_assign_typed(stmt_name, transformed_call, stmt_type)
 			fail_body := [
 				t.make_assign(t.make_ident(ok_name), t.make_bool_literal(false)),
 				t.make_assign(t.make_ident(err_name), t.make_selector(t.make_ident(stmt_name),
@@ -203,7 +203,7 @@ fn (mut t Transformer) transform_multi_sql_expr(stmts []SqlTransformStmt, db_exp
 		t.pending_stmts << t.make_if(t.make_ident(ok_name), t.make_block(body), t.make_empty())
 	}
 	t.pending_stmts << t.make_if(t.make_prefix(.not, t.make_ident(ok_name)), t.make_block([
-		t.make_assign(t.make_ident(result_name), t.make_optional_none_with_err(result_type_source_id,
+		t.make_assign(t.make_ident(result_name), t.make_optional_none_with_err(result_type,
 			t.make_ident(err_name))),
 	]), t.make_empty())
 	return t.make_ident(result_name)
@@ -220,25 +220,25 @@ fn (mut t Transformer) transform_sql_aggregate_or_expr(_id NodeId, node Node) ?N
 }
 
 fn (mut t Transformer) sql_fallback_value(_id NodeId, node Node) NodeId {
-	checker_typ_source_id := t.raw_checker_node_type(_id)
-	typ := (if checker_typ_source_id != 0 {
-		checker_typ_source_id
+	checker_typ := t.raw_checker_node_type(_id)
+	typ := (if checker_typ != 0 {
+		checker_typ
 	} else if node.typ != 0 {
 		node.typ
 	} else {
 		source_type_id('!void')
 	})
 	if t.is_optional_type_name(typ) {
-		opt_type_source_id := t.qualify_optional_type(typ)
+		opt_type := t.qualify_optional_type(typ)
 
-		value_type_source_id_2 := t.optional_base_type(opt_type_source_id)
+		value_type := t.optional_base_type(opt_type)
 
-		value := if value_type_source_id_2 != 0 && value_type_source_id_2 != flat.source_type_void {
-			t.zero_value_for_type(value_type_source_id_2)
+		value := if value_type != 0 && value_type != flat.source_type_void {
+			t.zero_value_for_type(value_type)
 		} else {
 			flat.empty_node
 		}
-		return t.make_optional_some(value, opt_type_source_id)
+		return t.make_optional_some(value, opt_type)
 	}
 	return t.zero_value_for_type(typ)
 }
@@ -422,19 +422,19 @@ fn (mut t Transformer) sql_stmt_call(stmt SqlTransformStmt, db_expr NodeId) ?Nod
 
 fn (mut t Transformer) sql_select_query_builder(stmt SqlTransformStmt, db_expr NodeId) NodeId {
 	mut qb := t.sql_new_query_call(stmt.table.name, db_expr)
-	qb_type_source_id := t.sql_query_builder_type(stmt.table.name)
+	qb_type := t.sql_query_builder_type(stmt.table.name)
 
 	if stmt.distinct {
-		qb = t.sql_query_builder_method_call(qb, 'v_sql_distinct', [], qb_type_source_id)
+		qb = t.sql_query_builder_method_call(qb, 'v_sql_distinct', [], qb_type)
 	}
 	if stmt.joins.len > 0 {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_select_qualified_fields', [
 			t.sql_string_array(stmt.fields),
-		], qb_type_source_id)
+		], qb_type)
 	} else {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_select_fields', [
 			t.sql_string_array(stmt.fields),
-		], qb_type_source_id)
+		], qb_type)
 	}
 	for join in stmt.joins {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_join_from', [
@@ -443,28 +443,28 @@ fn (mut t Transformer) sql_select_query_builder(stmt SqlTransformStmt, db_expr N
 			t.sql_table_literal(join.table),
 			t.make_string_literal(join.left_field),
 			t.make_string_literal(join.right_field),
-		], qb_type_source_id)
+		], qb_type)
 	}
 	if stmt.where.error.len > 0 {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_error', [
 			t.make_string_literal(stmt.where.error),
-		], qb_type_source_id)
+		], qb_type)
 	} else if stmt.where.condition.len > 0 {
 		if stmt.joins.len > 0 {
 			where_data := t.sql_static_where_query_data(stmt) or {
 				qb = t.sql_query_builder_method_call(qb, 'v_sql_error', [
 					t.make_string_literal('unsupported joined SQL WHERE field'),
-				], qb_type_source_id)
+				], qb_type)
 				return qb
 			}
 			qb = t.sql_query_builder_method_call(qb, 'v_sql_where_mapped_query_data', [
 				where_data,
-			], qb_type_source_id)
+			], qb_type)
 		} else {
 			qb = t.sql_query_builder_method_call(qb, 'v_sql_where_condition', [
 				t.make_string_literal(stmt.where.condition),
 				t.sql_where_params_array(stmt.table, stmt.where.params),
-			], qb_type_source_id)
+			], qb_type)
 		}
 	} else if stmt.where.dynamic_data.name.len > 0 || stmt.where.dynamic_data.tokens.len > 0 {
 		if stmt.joins.len > 0 {
@@ -473,22 +473,22 @@ fn (mut t Transformer) sql_select_query_builder(stmt SqlTransformStmt, db_expr N
 					scope := sql_where_scope_for_stmt(stmt, true)
 					qb = t.sql_query_builder_method_call(qb, 'v_sql_where_mapped_query_data', [
 						t.sql_dynamic_data_arg_scoped(scope, stmt.where.dynamic_data, .where_),
-					], qb_type_source_id)
+					], qb_type)
 				} else {
 					qb = t.sql_query_builder_method_call(qb, 'v_sql_qualified_where_query_data', [
 						t.sql_value_name_expr(stmt.where.dynamic_data.name),
-					], qb_type_source_id)
+					], qb_type)
 				}
 			} else {
 				scope := sql_where_scope_for_stmt(stmt, true)
 				qb = t.sql_query_builder_method_call(qb, 'v_sql_where_mapped_query_data', [
 					t.sql_dynamic_data_arg_scoped(scope, stmt.where.dynamic_data, .where_),
-				], qb_type_source_id)
+				], qb_type)
 			}
 		} else {
 			qb = t.sql_query_builder_method_call(qb, 'v_sql_where_query_data', [
 				t.sql_dynamic_data_arg(stmt.table, stmt.where.dynamic_data, .where_),
-			], qb_type_source_id)
+			], qb_type)
 		}
 	}
 	if stmt.order_field.len > 0 {
@@ -497,68 +497,68 @@ fn (mut t Transformer) sql_select_query_builder(stmt SqlTransformStmt, db_expr N
 			resolved := t.sql_resolve_where_field(scope, stmt.order_field) or {
 				qb = t.sql_query_builder_method_call(qb, 'v_sql_error', [
 					t.make_string_literal('unsupported joined SQL ORDER BY field'),
-				], qb_type_source_id)
+				], qb_type)
 				return qb
 			}
 			qb = t.sql_query_builder_method_call(qb, 'v_sql_order', [
 				t.make_string_literal(resolved.name),
 				t.make_bool_literal(stmt.order_desc),
-			], qb_type_source_id)
+			], qb_type)
 		} else {
 			qb = t.sql_query_builder_method_call(qb, 'v_sql_order', [
 				t.make_string_literal(stmt.order_field),
 				t.make_bool_literal(stmt.order_desc),
-			], qb_type_source_id)
+			], qb_type)
 		}
 	}
 	if stmt.limit.len > 0 {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_limit', [
 			t.sql_int_expr_from_token(stmt.limit),
-		], qb_type_source_id)
+		], qb_type)
 	}
 	if stmt.offset.len > 0 && stmt.limit.len == 0 {
 		if stmt.where.error.len == 0 {
 			qb = t.sql_query_builder_method_call(qb, 'v_sql_error', [
 				t.make_string_literal('SQL OFFSET requires LIMIT'),
-			], qb_type_source_id)
+			], qb_type)
 		}
 	} else if stmt.offset.len > 0 {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_offset', [
 			t.sql_int_expr_from_token(stmt.offset),
-		], qb_type_source_id)
+		], qb_type)
 	}
 	return qb
 }
 
 fn (mut t Transformer) sql_update_query_builder(stmt SqlTransformStmt, db_expr NodeId) NodeId {
 	mut qb := t.sql_new_query_call(stmt.table.name, db_expr)
-	qb_type_source_id_2 := t.sql_query_builder_type(stmt.table.name)
+	qb_type := t.sql_query_builder_type(stmt.table.name)
 
 	if stmt.dynamic_set.name.len > 0 || stmt.dynamic_set.tokens.len > 0 {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_set_query_data', [
 			t.sql_dynamic_data_arg(stmt.table, stmt.dynamic_set, .set_),
-		], qb_type_source_id_2)
+		], qb_type)
 	} else {
 		for set in stmt.sets {
 			qb = t.sql_query_builder_method_call(qb, 'v_sql_set_primitive', [
 				t.make_string_literal(set.field),
 				t.sql_primitive_from_token_for_field(stmt.table, set.field, set.value),
-			], qb_type_source_id_2)
+			], qb_type)
 		}
 	}
 	if stmt.where.error.len > 0 {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_error', [
 			t.make_string_literal(stmt.where.error),
-		], qb_type_source_id_2)
+		], qb_type)
 	} else if stmt.where.condition.len > 0 {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_where_condition', [
 			t.make_string_literal(stmt.where.condition),
 			t.sql_where_params_array(stmt.table, stmt.where.params),
-		], qb_type_source_id_2)
+		], qb_type)
 	} else if stmt.where.dynamic_data.name.len > 0 || stmt.where.dynamic_data.tokens.len > 0 {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_where_query_data', [
 			t.sql_dynamic_data_arg(stmt.table, stmt.where.dynamic_data, .where_),
-		], qb_type_source_id_2)
+		], qb_type)
 	}
 	return qb
 }
@@ -581,15 +581,15 @@ fn (mut t Transformer) sql_new_query_call(table_name u32, db_expr NodeId) NodeId
 	t.mark_fn_used_name(spec_name)
 	t.sql_record_generic_helper_specialization(spec_name, table_name)
 	t.sql_record_table_generic_spec(table_name)
-	qb_type_source_id_3 := t.sql_query_builder_type(table_name)
+	qb_type := t.sql_query_builder_type(table_name)
 
-	mut qb := t.make_call_typed(spec_name, [t.sql_db_connection_arg(db_expr)], qb_type_source_id_3)
+	mut qb := t.make_call_typed(spec_name, [t.sql_db_connection_arg(db_expr)], qb_type)
 	t.set_node_call_type_args(int(qb), [table_name])
 	attrs := t.sql_table_attributes(table_name)
 	if attrs.len > 0 {
 		qb = t.sql_query_builder_method_call(qb, 'v_sql_table_attrs', [
 			t.make_attribute_array_literal(attrs),
-		], qb_type_source_id_3)
+		], qb_type)
 	}
 	return qb
 }
@@ -625,14 +625,14 @@ fn (mut t Transformer) sql_record_table_generic_spec(table_name_id u32) {
 
 fn (mut t Transformer) sql_db_connection_arg(db_expr NodeId) NodeId {
 	if !t.valid_node_id(db_expr) { return db_expr }
-	typ_source_id := t.node_type(db_expr)
-	if typ_source_id == 0 || is_pointer_type(typ_source_id)
-		|| typ_source_id in [sql_connection_type, sql_transactional_connection_type] {
+	typ := t.node_type(db_expr)
+	if typ == 0 || is_pointer_type(typ)
+		|| typ in [sql_connection_type, sql_transactional_connection_type] {
 		return db_expr
 	}
 	if !t.expr_can_take_address(db_expr) { return db_expr }
 	addr := t.make_prefix(.amp, db_expr)
-	t.set_node_typ(int(addr), pointer_to(typ_source_id))
+	t.set_node_typ(int(addr), pointer_to(typ))
 	return addr
 }
 
@@ -870,10 +870,10 @@ fn (mut t Transformer) sql_dynamic_query_data_item_stmts(data_name string, scope
 }
 
 fn (mut t Transformer) sql_dynamic_guard_item_stmts(data_name string, scope SqlTransformWhereScope, guard SqlDynamicGuard, body []string, kind SqlDynamicDataKind, is_and bool) []NodeId {
-	rhs_type_source_id := t.sql_dynamic_value_type(guard.expr)
-	rhs_expr := t.sql_dynamic_value_expr(guard.expr, rhs_type_source_id)
-	opt_type := (if rhs_type_source_id != 0 {
-		rhs_type_source_id
+	rhs_type := t.sql_dynamic_value_type(guard.expr)
+	rhs_expr := t.sql_dynamic_value_expr(guard.expr, rhs_type)
+	opt_type := (if rhs_type != 0 {
+		rhs_type
 	} else {
 		t.node_type(rhs_expr)
 	})
@@ -974,10 +974,10 @@ fn (mut t Transformer) sql_dynamic_query_data_leaf_stmt(data_name string, scope 
 }
 
 fn (mut t Transformer) sql_dynamic_value_primitive(_table SqlTransformTableInfo, _field string, tokens []string, field_type_id u32) NodeId {
-	if relation_type_source_id := t.sql_relation_struct_base_type(field_type_id) {
+	if relation_type := t.sql_relation_struct_base_type(field_type_id) {
 		if sql_value_tokens_are_none_literal(tokens) { return t.sql_null_primitive_expr() }
-		expr := t.sql_dynamic_value_expr(tokens, relation_type_source_id)
-		return t.sql_relation_primary_primitive_expr(expr, relation_type_source_id)
+		expr := t.sql_dynamic_value_expr(tokens, relation_type)
+		return t.sql_relation_primary_primitive_expr(expr, relation_type)
 	}
 	mut expr := t.sql_dynamic_value_expr(tokens, field_type_id)
 	if t.sql_transform_type_is_enum(field_type_id) {
@@ -1271,10 +1271,10 @@ fn (mut t Transformer) sql_primitive_from_token_for_field(table SqlTransformTabl
 	if infix := t.sql_infix_primitive_from_token_for_field(field, column, token, field_type) {
 		return infix
 	}
-	if relation_type_source_id := t.sql_relation_struct_base_type(field_type) {
+	if relation_type := t.sql_relation_struct_base_type(field_type) {
 		if sql_value_token_is_none_literal(token) { return t.sql_null_primitive_expr() }
-		expr := t.sql_expr_from_token_for_type(token, relation_type_source_id)
-		return t.sql_relation_primary_primitive_expr(expr, relation_type_source_id)
+		expr := t.sql_expr_from_token_for_type(token, relation_type)
+		return t.sql_relation_primary_primitive_expr(expr, relation_type)
 	}
 	mut expr := t.sql_expr_from_token_for_type(token, field_type)
 	if t.sql_transform_type_is_enum(field_type) {
@@ -1486,13 +1486,13 @@ fn (mut t Transformer) sql_value_member_chain_expr(chain SqlValueMemberChain, ty
 			call := t.make_call_expr_typed(t.make_selector(value, member, u32(0)), arg_ids, typ_id)
 			return t.sql_transform_value_call(call)
 		}
-		value_type_source_id := t.node_type(value)
+		value_type := t.node_type(value)
 
-		field_type_source_id := t.lookup_struct_field_type(value_type_source_id, member) or {
-			t.builtin_selector_type(value_type_source_id, member) or { u32(0) }
+		field_type := t.lookup_struct_field_type(value_type, member) or {
+			t.builtin_selector_type(value_type, member) or { u32(0) }
 		}
 
-		value = t.make_selector(value, member, field_type_source_id)
+		value = t.make_selector(value, member, field_type)
 	}
 	return t.transform_expr(value)
 }
@@ -1558,8 +1558,8 @@ fn (mut t Transformer) sql_value_call_expr(callee_name string, args []string, ty
 		arg_ids << t.sql_expr_from_token(arg)
 	}
 	mut target_type := t.comptime_resolve_selective_import_type(source_type_id(callee_name))
-	if imported_source_id := t.resolve_imported_type_name(target_type) {
-		target_type = imported_source_id
+	if imported_id := t.resolve_imported_type_name(target_type) {
+		target_type = imported_id
 	}
 	if args.len == 1
 		&& (is_plain_builtin_alias_type(target_type) || t.is_known_type_name(target_type)) {
@@ -1590,9 +1590,9 @@ fn (mut t Transformer) sql_transform_value_call(call NodeId) NodeId {
 	mut alias_return := t.raw_call_decl_return_type(call, node) or { u32(0) }
 	if !isnil(t.tc) {
 		if ret := t.tc.fn_ret_types[t.resolve_call_name(node)] {
-			canonical_return_source_id := t.raw_call_return_type_name(ret.source_type_id(), node)
-			if t.raw_return_type_contains_alias(canonical_return_source_id) {
-				alias_return = canonical_return_source_id
+			canonical_return_id := t.raw_call_return_type_name(ret.source_type_id(), node)
+			if t.raw_return_type_contains_alias(canonical_return_id) {
+				alias_return = canonical_return_id
 			}
 		}
 		callee := t.a.child_node(&node, 0)
@@ -1691,12 +1691,12 @@ fn (mut t Transformer) sql_value_call_callee(callee_name string) NodeId {
 	mut receiver := t.make_ident(parts[0])
 	t.set_node_typ(int(receiver), receiver_type)
 	for field in parts[1..parts.len - 1] {
-		field_type_source_id := t.lookup_struct_field_type(receiver_type, field) or {
+		field_type := t.lookup_struct_field_type(receiver_type, field) or {
 			t.builtin_selector_type(receiver_type, field) or { u32(0) }
 		}
-		receiver = t.make_selector(receiver, field, field_type_source_id)
-		if field_type_source_id != 0 {
-			receiver_type = field_type_source_id
+		receiver = t.make_selector(receiver, field, field_type)
+		if field_type != 0 {
+			receiver_type = field_type
 		}
 	}
 	return t.make_selector(receiver, parts.last(), u32(0))
@@ -1881,13 +1881,13 @@ fn (mut t Transformer) sql_or_expr_from_token_for_type(token string, typ_id u32)
 	tokens := sql_clean_tokens(token.split(' '))
 	source_tokens, fallback_tokens := sql_or_value_expr_parts(tokens) or { return none }
 	source := t.sql_expr_from_token_for_type(sql_value_token_text(source_tokens), u32(0))
-	source_type_source_id := t.raw_var_type_for_expr(source) or { t.node_type(source) }
+	source_type := t.raw_var_type_for_expr(source) or { t.node_type(source) }
 
 	// Method resolution needs the declared alias payload before ordinary or lowering
 	// normalizes its Option/Result storage to the underlying collection.
-	value_type := (if t.is_optional_type_name(source_type_source_id)
-		&& t.raw_return_type_contains_alias(source_type_source_id) {
-		t.optional_base_type(source_type_source_id)
+	value_type := (if t.is_optional_type_name(source_type)
+		&& t.raw_return_type_contains_alias(source_type) {
+		t.optional_base_type(source_type)
 	} else {
 		typ_id
 	})
@@ -3139,9 +3139,8 @@ fn (t &Transformer) sql_table_info(table u32) ?SqlTransformTableInfo {
 		mut found_name := u32(0)
 		mut found_fields := []types.StructField{}
 		for candidate_source_id, fields in t.tc.structs {
-			candidate_id := candidate_source_id
-			candidate_syntax := source_type_syntax(candidate_id)
-			if is_dotted_type(candidate_id)
+			candidate_syntax := source_type_syntax(candidate_source_id)
+			if is_dotted_type(candidate_source_id)
 				&& candidate_syntax.unqualified() == base_id && fields.len > 0 {
 				if found_name != 0 {
 					found_name = u32(0)
@@ -3375,8 +3374,8 @@ fn (t &Transformer) sql_selector_value_type_name(value_name string) u32 {
 fn (t &Transformer) sql_root_value_type_name(value_name string) u32 {
 	bound_name := t.sql_bound_value_name(value_name)
 	if smartcast := t.find_smartcast(bound_name) {
-		narrowed_source_id := t.smartcast_target_type(smartcast)
-		if narrowed_source_id != 0 { return narrowed_source_id }
+		narrowed_id := t.smartcast_target_type(smartcast)
+		if narrowed_id != 0 { return narrowed_id }
 	}
 	mut typ := t.var_type(bound_name)
 	if typ == 0 && !isnil(t.tc) {
@@ -3522,8 +3521,7 @@ fn sql_transform_field_type(table SqlTransformTableInfo, field_name string) u32 
 }
 
 fn (t &Transformer) sql_transform_type_is_enum(typ_id u32) bool {
-	typ := typ_id
-	if typ in t.enum_types { return true }
+	if typ_id in t.enum_types { return true }
 	if t.tc.cur_module.len > 0 && t.tc.cur_module !in ['', 'main', 'builtin'] {
 		qualified_id := flat.source_type_existing_id('${t.tc.cur_module}.${flat.source_type_name(typ_id)}') or {
 			return false

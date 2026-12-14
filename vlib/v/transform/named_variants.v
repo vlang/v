@@ -32,11 +32,11 @@ fn (mut t Transformer) named_variant_binding_decls(match_expr_id NodeId, branch 
 	if subject.len == 0 {
 		return []NodeId{}
 	}
-	payload_name_source_id := t.tc.type_name(payload_type)
+	payload_name_id := t.tc.type_name(payload_type)
 
 	base := t.make_ident_typed(subject, sc.variant_name)
-	payload := t.make_selector_op(base, flat.named_variant_payload_field, payload_name_source_id, .dot)
-	return [t.make_decl_assign_typed(binding, payload, payload_name_source_id)]
+	payload := t.make_selector_op(base, flat.named_variant_payload_field, payload_name_id, .dot)
+	return [t.make_decl_assign_typed(binding, payload, payload_name_id)]
 }
 
 // named_variant_display_short returns the source spelling of a hidden variant
@@ -64,20 +64,20 @@ fn (mut t Transformer) named_variant_str(expr NodeId, variant_id u32, is_ref boo
 	defer {
 		t.stringify_stack.delete_last()
 	}
-	payload_name_source_id := t.tc.type_name(payload_type)
+	payload_name_id := t.tc.type_name(payload_type)
 
 	mut value := expr
 	if is_ref {
 		value = t.make_prefix(.mul, expr)
 		t.set_node_typ(int(value), variant_id)
 	}
-	payload := t.make_selector_op(value, flat.named_variant_payload_field, payload_name_source_id, .dot)
-	mut text := t.wrap_string_conversion(payload, payload_name_source_id)
-	clean_payload_source_id := t.normalize_type_alias(payload_name_source_id)
+	payload := t.make_selector_op(value, flat.named_variant_payload_field, payload_name_id, .dot)
+	mut text := t.wrap_string_conversion(payload, payload_name_id)
+	clean_payload_id := t.normalize_type_alias(payload_name_id)
 
-	if clean_payload_source_id == flat.source_type_string {
+	if clean_payload_id == flat.source_type_string {
 		text = t.string_plus(t.string_plus(t.make_string_literal("'"), text), t.make_string_literal("'"))
-	} else if clean_payload_source_id == flat.source_type_rune {
+	} else if clean_payload_id == flat.source_type_rune {
 		text = t.string_plus(t.string_plus(t.make_string_literal('`'), text), t.make_string_literal('`'))
 	}
 	return t.string_plus(t.string_plus(t.make_string_literal('${display}('), text), t.make_string_literal(')'))

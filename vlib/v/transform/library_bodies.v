@@ -308,8 +308,8 @@ fn (mut t Transformer) library_type_parts(text_id u32) ?[]u32 {
 		for variant_source_id in variants_source_ids {
 			parts << library_type_text(variant_source_id)
 		}
-	} else if target_source_id := t.tc.type_aliases.type_id(name_id) {
-		parts << library_type_text(target_source_id)
+	} else if target_id := t.tc.type_aliases.type_id(name_id) {
+		parts << library_type_text(target_id)
 	} else if name_id !in t.tc.enum_names {
 		return none
 	}

@@ -66,13 +66,13 @@ fn (mut t Transformer) transformed_direct_optional_forward_return(value_id NodeI
 		|| t.returned_option_payload_needs_conversion(value_id, ret_typ_id) {
 		return none
 	}
-	expr_type_source_id_2 := t.qualify_optional_type(t.optional_result_expr_type_name(value_id))
+	expr_type := t.qualify_optional_type(t.optional_result_expr_type_name(value_id))
 
-	qualified_ret_source_id := t.qualify_optional_type(ret_typ_id)
-	if !t.optional_types_match(qualified_ret_source_id, expr_type_source_id_2) { return none }
-	value := t.clone_borrowed_storage_projection(value_id, t.transform_optional_wrapper_expr(value_id), qualified_ret_source_id)
-	t.set_node_typ(int(value), qualified_ret_source_id)
-	ret := t.make_return(value, qualified_ret_source_id)
+	qualified_ret_id := t.qualify_optional_type(ret_typ_id)
+	if !t.optional_types_match(qualified_ret_id, expr_type) { return none }
+	value := t.clone_borrowed_storage_projection(value_id, t.transform_optional_wrapper_expr(value_id), qualified_ret_id)
+	t.set_node_typ(int(value), qualified_ret_id)
+	ret := t.make_return(value, qualified_ret_id)
 	t.set_node_value(int(ret), '${transformed_direct_optional_forward_value_prefix}${int(source_return_id)}')
 	return ret
 }
@@ -113,9 +113,9 @@ fn (mut t Transformer) return_values_from_ids(ids []NodeId) []NodeId {
 
 fn (mut t Transformer) transformed_branch_error_return(value_id NodeId, ret_typ_id u32, source_return_id NodeId) ?NodeId {
 	if !has_shape(t.normalize_type_alias(ret_typ_id), .result_type) { return none }
-	payload_type_source_id := t.optional_base_type(t.qualify_optional_type(ret_typ_id))
+	payload_type := t.optional_base_type(t.qualify_optional_type(ret_typ_id))
 
-	if !t.return_expr_is_propagated_err(value_id, payload_type_source_id) { return none }
+	if !t.return_expr_is_propagated_err(value_id, payload_type) { return none }
 	ret := t.make_none_return_stmt_with_err_expr(t.transform_returned_error(value_id))
 	t.mark_transformed_return(ret, source_return_id)
 	return ret
@@ -188,8 +188,8 @@ fn (t &Transformer) return_decl_binding_type(decl Node, index int) u32 {
 	lhs_id := t.multi_assign_lhs_id(decl, index)
 	if !isnil(t.tc) {
 		if typ := t.tc.expr_type(lhs_id) {
-			name_source_id := t.tc.type_name(typ)
-			if decl_type_is_usable(name_source_id) { return name_source_id }
+			name_id := t.tc.type_name(typ)
+			if decl_type_is_usable(name_id) { return name_id }
 		}
 	}
 	lhs := t.a.node(lhs_id)
@@ -223,25 +223,23 @@ fn (t &Transformer) return_ierror_expr_type(id NodeId) u32 {
 			u32(0)
 		}
 	}
-	if typ_source_id := t.return_ierror_type_candidate(primary_type) { return typ_source_id }
+	if typ_id := t.return_ierror_type_candidate(primary_type) { return typ_id }
 	for typ in [node.typ, t.raw_checker_node_type(id), t.original_expr_type(id), t.node_type(id)] {
-		if candidate_source_id := t.return_ierror_type_candidate(typ) { return candidate_source_id }
+		if candidate_id := t.return_ierror_type_candidate(typ) { return candidate_id }
 	}
 	return u32(0)
 }
 
 fn (t &Transformer) return_ierror_type_candidate(typ_id u32) ?u32 {
-	typ_comparison_type_id_2 := typ_id
 	if typ_id == u32(0) || typ_id == flat.source_type_unknown
 		|| flat.source_type_query(typ_id).has(.unknown_fragment) {
 		return none
 	}
 	if t.is_ierror_type(typ_id) { return typ_id }
 	if !t.is_type_alias_name(t.trim_pointer_type(typ_id)) { return none }
-	resolved_source_id := t.alias_str_resolved_base_type(typ_id)
-	resolved_comparison_type_id := resolved_source_id
-	if resolved_comparison_type_id != typ_comparison_type_id_2 && t.is_ierror_type(resolved_source_id) {
-		return resolved_source_id
+	resolved_id := t.alias_str_resolved_base_type(typ_id)
+	if resolved_id != typ_id && t.is_ierror_type(resolved_id) {
+		return resolved_id
 	}
 	return none
 }
@@ -265,24 +263,24 @@ fn (mut t Transformer) try_return_direct_optional_expr(node Node) ?[]NodeId {
 		child_id = t.first_child(child)
 		skipped_propagation = true
 	}
-	ret_type_source_id := t.qualify_optional_type(t.cur_fn_ret_type)
-	expr_type_source_id_3 := t.qualify_optional_type(t.optional_result_expr_type_name(child_id))
+	ret_type := t.qualify_optional_type(t.cur_fn_ret_type)
+	expr_type := t.qualify_optional_type(t.optional_result_expr_type_name(child_id))
 
-	if !t.optional_types_match(ret_type_source_id, expr_type_source_id_3)
-		|| t.returned_option_payload_needs_conversion(child_id, ret_type_source_id) {
+	if !t.optional_types_match(ret_type, expr_type)
+		|| t.returned_option_payload_needs_conversion(child_id, ret_type) {
 		return none
 	}
-	mut new_expr := t.clone_borrowed_storage_projection(child_id, t.transform_optional_wrapper_expr(child_id), ret_type_source_id)
-	t.set_node_typ(int(new_expr), ret_type_source_id)
+	mut new_expr := t.clone_borrowed_storage_projection(child_id, t.transform_optional_wrapper_expr(child_id), ret_type)
+	t.set_node_typ(int(new_expr), ret_type)
 	if skipped_propagation {
 		// Keep CGen's positional ownership records aligned after removing the or-expression.
 		new_expr = t.make_paren(new_expr)
 		t.set_node_value(int(new_expr), ownership_propagation_sync_expr_value)
-		t.set_node_typ(int(new_expr), ret_type_source_id)
+		t.set_node_typ(int(new_expr), ret_type)
 	}
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
-	result << t.make_direct_optional_forward_return(new_expr, ret_type_source_id)
+	result << t.make_direct_optional_forward_return(new_expr, ret_type)
 	return result
 }
 
@@ -291,20 +289,18 @@ fn (mut t Transformer) optional_types_match(a_id u32, b_id u32) bool {
 		|| has_shape(a_id, .option_type) != has_shape(b_id, .option_type) {
 		return false
 	}
-	a_base_source_id := t.normalize_type_alias(t.optional_base_type(a_id))
-	a_base_comparison_type_id := a_base_source_id
+	a_base_id := t.normalize_type_alias(t.optional_base_type(a_id))
 
-	b_base_source_id := t.normalize_type_alias(t.optional_base_type(b_id))
-	b_base_comparison_type_id := b_base_source_id
+	b_base_id := t.normalize_type_alias(t.optional_base_type(b_id))
 
-	if a_base_comparison_type_id == b_base_comparison_type_id { return true }
+	if a_base_id == b_base_id { return true }
 	if isnil(t.tc) { return false }
 	old_tc_file := t.tc.cur_file
 	old_tc_module := t.tc.cur_module
 	t.tc.cur_file = t.cur_file
 	t.tc.cur_module = t.cur_module
-	a_type := t.tc.parse_type(a_base_source_id)
-	b_type := t.tc.parse_type(b_base_source_id)
+	a_type := t.tc.parse_type(a_base_id)
+	b_type := t.tc.parse_type(b_base_id)
 	t.tc.cur_file = old_tc_file
 	t.tc.cur_module = old_tc_module
 	if a_type is types.Unknown || b_type is types.Unknown { return false }
@@ -318,23 +314,23 @@ fn (mut t Transformer) try_expand_return_optional_expr(source_return_id NodeId, 
 	child_id := t.first_child(node)
 	child := t.node_value(child_id)
 	if child.kind == .none_expr || !t.return_expr_is_optional_result(child_id) { return none }
-	expr_type0_source_id := t.optional_result_expr_type_name(child_id)
+	expr_type0_id := t.optional_result_expr_type_name(child_id)
 
-	if !t.is_optional_type_name(expr_type0_source_id)
+	if !t.is_optional_type_name(expr_type0_id)
 		|| t.returned_option_payload_needs_conversion(child_id, t.cur_fn_ret_type) {
 		return none
 	}
-	ret_type_source_id := t.qualify_optional_type(t.cur_fn_ret_type)
-	expr_type_source_id := t.qualify_optional_type(expr_type0_source_id)
-	new_expr := t.clone_borrowed_storage_projection(child_id, t.transform_optional_wrapper_expr(child_id), expr_type_source_id)
+	ret_type := t.qualify_optional_type(t.cur_fn_ret_type)
+	expr_type := t.qualify_optional_type(expr_type0_id)
+	new_expr := t.clone_borrowed_storage_projection(child_id, t.transform_optional_wrapper_expr(child_id), expr_type)
 	mut result := []NodeId{}
 	t.drain_pending(mut result)
 	tmp_name := t.new_temp('return_opt')
-	result << t.make_decl_assign_typed(tmp_name, new_expr, expr_type_source_id)
+	result << t.make_decl_assign_typed(tmp_name, new_expr, expr_type)
 	ok_cond := t.make_selector(t.make_ident(tmp_name), 'ok', flat.source_type_bool)
-	value := t.make_selector(t.make_ident(tmp_name), 'value', t.optional_base_type(expr_type_source_id))
-	then_block := t.try_convert_forwarded_wrapped_multi_return(value, expr_type_source_id, ret_type_source_id, source_return_id) or {
-		t.make_block([t.make_transformed_return(value, ret_type_source_id, source_return_id)])
+	value := t.make_selector(t.make_ident(tmp_name), 'value', t.optional_base_type(expr_type))
+	then_block := t.try_convert_forwarded_wrapped_multi_return(value, expr_type, ret_type, source_return_id) or {
+		t.make_block([t.make_transformed_return(value, ret_type, source_return_id)])
 	}
 	err_return := t.make_none_return_stmt_with_err_expr(t.result_error_expr(t.make_ident(tmp_name)))
 	t.mark_transformed_return(err_return, source_return_id)
@@ -382,8 +378,8 @@ fn (t &Transformer) return_expr_is_optional_result(id NodeId) bool {
 		// use that same return type before deciding this is a direct Option/Result
 		// forward. Otherwise a scalar variant method with the same name as an
 		// optional sum method is emitted as a bare scalar return.
-		if smartcast_ret_source_id := t.smartcast_receiver_call_return_type(node) {
-			return t.is_optional_type_name(smartcast_ret_source_id)
+		if smartcast_ret_id := t.smartcast_receiver_call_return_type(node) {
+			return t.is_optional_type_name(smartcast_ret_id)
 		}
 		if typ := t.tc.expr_type(id) {
 			if typ !is types.Unknown && typ !is types.Void {
@@ -399,9 +395,9 @@ fn (t &Transformer) return_expr_is_optional_result(id NodeId) bool {
 				return t.is_optional_type_name(t.semantic_type_name(ret))
 			}
 		}
-		call_type_source_id := t.get_call_return_type(id, node)
+		call_type := t.get_call_return_type(id, node)
 
-		if t.is_optional_type_name(call_type_source_id) { return true }
+		if t.is_optional_type_name(call_type) { return true }
 		// Interface selector calls can have no canonical call name while their
 		// checker annotation still carries the exact Option/Result return type.
 		return t.is_optional_type_name(t.node_type(id))
@@ -559,10 +555,10 @@ fn (mut t Transformer) transform_forwarded_return_slot_inner(value_id NodeId, ac
 
 fn (mut t Transformer) clone_forwarded_return_value(value NodeId, typ types.Type, required bool) NodeId {
 	if !required { return value }
-	typ_name_source_id := t.semantic_type_name(typ)
+	typ_name_id := t.semantic_type_name(typ)
 
-	if !t.compiler_default_clone_type_needs_work(typ_name_source_id) { return value }
-	return t.make_compiler_default_borrowed_clone_value(value, typ_name_source_id, true)
+	if !t.compiler_default_clone_type_needs_work(typ_name_id) { return value }
+	return t.make_compiler_default_borrowed_clone_value(value, typ_name_id, true)
 }
 
 fn (t &Transformer) forwarded_slot_conversion_supported(actual types.Type, expected types.Type) bool {
@@ -725,7 +721,7 @@ fn (mut t Transformer) convert_forwarded_array_to_dynamic(value_id NodeId, actua
 
 fn (mut t Transformer) convert_forwarded_array_to_dynamic_with_borrowed(value_id NodeId, actual_type types.Type, actual_elem types.Type, expected_type types.Type, expected_elem types.Type, actual_is_fixed bool, clone_borrowed bool) NodeId {
 	src := t.node_value(value_id)
-	actual_elem_type_source_id := t.semantic_type_name(actual_elem)
+	actual_elem_type := t.semantic_type_name(actual_elem)
 
 	pending_start := t.pending_stmts.len
 	base := t.stable_transformed_expr_for_reuse(t.transform_expr(value_id), t.semantic_type_name(actual_type), 'return_array')
@@ -742,9 +738,9 @@ fn (mut t Transformer) convert_forwarded_array_to_dynamic_with_borrowed(value_id
 	cond := t.make_infix(.lt, t.make_ident(idx_name), len_expr)
 	post := t.make_expr_stmt(t.make_postfix(t.make_ident(idx_name), .inc))
 	elem := if actual_is_fixed {
-		t.make_index(base, t.make_ident(idx_name), actual_elem_type_source_id)
+		t.make_index(base, t.make_ident(idx_name), actual_elem_type)
 	} else {
-		t.array_get_value(base, t.make_ident(idx_name), actual_elem_type_source_id)
+		t.array_get_value(base, t.make_ident(idx_name), actual_elem_type)
 	}
 	body_pending_start := t.pending_stmts.len
 	converted := t.transform_forwarded_return_slot_inner(elem, actual_elem, expected_elem, clone_borrowed)
@@ -1245,14 +1241,14 @@ fn (mut t Transformer) try_expand_return_match(source_return_id NodeId, node Nod
 	mut actual_expr_id := flat.empty_node
 	if needs_temp {
 		tmp_name := t.new_temp('match')
-		match_type_source_id := t.node_type(match_expr_id)
+		match_type := t.node_type(match_expr_id)
 
 		new_expr := t.transform_expr(match_expr_id)
 		t.drain_pending(mut result)
-		result << t.make_decl_assign_typed(tmp_name, new_expr, match_type_source_id)
+		result << t.make_decl_assign_typed(tmp_name, new_expr, match_type)
 		actual_expr_id = t.make_ident(tmp_name)
-		t.set_node_typ(int(actual_expr_id), match_type_source_id)
-		t.set_var_type(tmp_name, match_type_source_id)
+		t.set_node_typ(int(actual_expr_id), match_type)
+		t.set_var_type(tmp_name, match_type)
 	} else if t.match_retests_smartcast_subject(val, match_expr_id) {
 		// The branches test the type of the value again, so they need the declared
 		// value, as lower_one_match keeps it, not the one an outer smartcast narrowed.

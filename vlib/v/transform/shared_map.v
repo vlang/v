@@ -386,7 +386,7 @@ fn (t &Transformer) shared_map_base(id NodeId) ?NodeId {
 			base = t.a.nodes[int(t.first_child(base))]
 		}
 		if base.kind != .ident { return none }
-		typ_source_id := t.raw_selector_field_type(id) or {
+		typ_id := t.raw_selector_field_type(id) or {
 			mut base_type := t.original_expr_type(base_id)
 			if base_type == 0 {
 				base_type = t.node_type(base_id)
@@ -394,7 +394,7 @@ fn (t &Transformer) shared_map_base(id NodeId) ?NodeId {
 			t.promoted_field_raw_type(t.trim_all_pointer_type(base_type), node.value, 0) or { return none }
 		}
 
-		if t.is_shared_map_type_text(typ_source_id) { return id }
+		if t.is_shared_map_type_text(typ_id) { return id }
 	}
 	return none
 }
@@ -413,8 +413,8 @@ fn (t &Transformer) promoted_field_raw_type(struct_type_id u32, field_name strin
 	}
 	for field in info.fields {
 		if field.is_embedded {
-			if typ_source_id := t.promoted_field_raw_type(pointer_base(field.typ), field_name, depth + 1) {
-				return typ_source_id
+			if typ_id := t.promoted_field_raw_type(pointer_base(field.typ), field_name, depth + 1) {
+				return typ_id
 			}
 		}
 	}
