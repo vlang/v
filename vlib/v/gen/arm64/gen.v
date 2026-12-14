@@ -1074,6 +1074,23 @@ fn (mut g Gen) gen_instr(val_id int) {
 	instr := g.m.instrs[val.index]
 
 	match instr.op {
+		.inline_string_init {
+			// Native strings have three full-width fields. Write the result
+			// directly into the SSA slot, including the ownership flag.
+			off := g.stack_slot(val_id) or { return }
+			data := instr.operands[0]
+			data_reg := if g.m.values[data].kind == .string_literal {
+				g.emit_string_address(data, 8)
+				8
+			} else {
+				g.load_val(data, 8)
+			}
+			len_reg := g.load_val(instr.operands[1], 9)
+			g.emit_store_pair_fp(data_reg, len_reg, off)
+			flag := instr.operands[2]
+			flag_reg := if g.is_zero_const(flag) { int(xzr) } else { g.load_val(flag, 10) }
+			g.emit_store_fp(flag_reg, off + 16)
+		}
 		.alloca {
 			// The frame already reserves the storage. load_val rematerializes
 			// its address at each use, so there is no pointer slot to fill.
@@ -2523,18 +2540,19 @@ fn (mut g Gen) string_symbol(content string) int {
 	return symbol
 }
 
-// materialize_string supports materialize string handling for Gen.
-fn (mut g Gen) materialize_string(val_id int, reg int) {
-	val := g.m.values[val_id]
-	str_content := val.name
-	str_len := str_content.len
-	str_sym_idx := g.string_symbol(str_content)
+fn (mut g Gen) emit_string_address(val_id int, reg int) {
+	str_sym_idx := g.string_symbol(g.m.values[val_id].name)
 
 	// ADRP + ADD to load address
 	g.macho.add_reloc(g.text_offset(), str_sym_idx, arm64_reloc_page21, true)
 	g.emit32(asm_adrp(Reg(reg)))
 	g.macho.add_reloc(g.text_offset(), str_sym_idx, arm64_reloc_pageoff12, false)
 	g.emit32(asm_add_pageoff(Reg(reg)))
+}
+
+fn (mut g Gen) materialize_string(val_id int, reg int) {
+	g.emit_string_address(val_id, reg)
+	str_len := g.m.values[val_id].name.len
 
 	// x10 holds the string struct's second 8-byte word: `len` in the low 32 bits and
 	// `is_lit` in the high 32 bits (matching `string{ str, len int, is_lit int }`).

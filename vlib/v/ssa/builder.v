@@ -4189,13 +4189,16 @@ fn (mut b Builder) register_string_plus_stubs() {
 	}
 }
 
-// emit_make_string emits emit make string output for ssa.
 // emit_make_string builds a `string{ str: data, len: len64, is_lit: is_lit }` value.
 // `is_lit` must be set explicitly to avoid stack garbage that string.free could misread: pass 1 for a literal /
 // borrowed view of static data that must never be freed, and 0 for an owned heap string
 // whose `data` is an allocation start (so free() gets the right pointer). For an owned
 // copy of a borrowed/interior buffer use emit_make_owned_string.
 fn (mut b Builder) emit_make_string(block_id BlockID, data ValueID, len64 ValueID, is_lit int) ValueID {
+	is_lit_const := b.m.get_or_add_const(b.resolve_type(flat.source_type_int), is_lit.str())
+	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		return b.block_instr3(.inline_string_init, block_id, b.str_type, data, len64, is_lit_const)
+	}
 	ptr_string := b.m.type_store.get_ptr(b.str_type)
 	alloca_out := b.block_instr0(.alloca, block_id, ptr_string)
 	data_ptr := b.block_struct_field_ptr(block_id, alloca_out, b.str_type, 0)
@@ -4203,7 +4206,6 @@ fn (mut b Builder) emit_make_string(block_id BlockID, data ValueID, len64 ValueI
 	is_lit_ptr := b.block_struct_field_ptr(block_id, alloca_out, b.str_type, 2)
 	b.block_instr2(.store, block_id, b.void_type, data, data_ptr)
 	b.block_instr2(.store, block_id, b.void_type, len64, len_ptr)
-	is_lit_const := b.m.get_or_add_const(b.resolve_type(flat.source_type_int), is_lit.str())
 	b.block_instr2(.store, block_id, b.void_type, is_lit_const, is_lit_ptr)
 	return b.block_instr1(.load, block_id, b.str_type, alloca_out)
 }
