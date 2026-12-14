@@ -103,8 +103,8 @@ fn test_long_header_rejects_oversized_token_len_without_truncation() {
 }
 
 fn test_long_header_rejects_truncated_buffer() {
-	buf := [u8(0x80), 0, 0, 0]!
-	parse_long_header(buf[..]) or {
+	buf := [u8(0x80), 0, 0, 0]
+	parse_long_header(buf) or {
 		assert err.msg().contains('too short')
 		return
 	}
@@ -123,8 +123,8 @@ fn test_long_header_rejects_clear_fixed_bit() {
 	// Header Form set (0x80), Fixed Bit CLEAR, type bits = 00 (initial),
 	// otherwise a well-formed v1 header.
 	// Version 1 followed by zero DCID, SCID, token and payload lengths.
-	buf := [u8(0x80), 0, 0, 0, 1, 0, 0, 0, 0]!
-	parse_long_header(buf[..]) or {
+	buf := [u8(0x80), 0, 0, 0, 1, 0, 0, 0, 0]
+	parse_long_header(buf) or {
 		assert err.msg().contains('Fixed Bit')
 		return
 	}
@@ -133,8 +133,8 @@ fn test_long_header_rejects_clear_fixed_bit() {
 
 fn test_short_header_rejects_clear_fixed_bit() {
 	// Header Form clear (0), Fixed Bit ALSO clear -- 0x00.
-	buf := [u8(0x00)]!
-	parse_short_header(buf[..], 0) or {
+	buf := [u8(0x00)]
+	parse_short_header(buf, 0) or {
 		assert err.msg().contains('Fixed Bit')
 		return
 	}
@@ -183,8 +183,8 @@ fn test_parse_long_header_rejects_v1_cid_over_20_bytes() {
 
 fn test_parse_long_header_rejects_unsupported_version() {
 	// QUIC v2 (RFC 9369) with empty connection IDs.
-	buf := [u8(0x80 | 0x40), 0x6b, 0x33, 0x43, 0xcf, 0, 0]!
-	parse_long_header(buf[..]) or {
+	buf := [u8(0x80 | 0x40), 0x6b, 0x33, 0x43, 0xcf, 0, 0]
+	parse_long_header(buf) or {
 		assert err.msg().contains('unsupported')
 		return
 	}
@@ -333,27 +333,27 @@ fn test_short_header_decodes_spin_bit_and_key_phase() {
 	assert parsed_off.key_phase == false
 
 	// 0x40 | 0x20 (spin bit) | 0x04 (key phase) -- both set.
-	both := [u8(0x40 | 0x20 | 0x04)]!
-	parsed_on, _ := parse_short_header(both[..], 0)!
+	both := [u8(0x40 | 0x20 | 0x04)]
+	parsed_on, _ := parse_short_header(both, 0)!
 	assert parsed_on.spin_bit == true
 	assert parsed_on.key_phase == true
 
 	// Spin bit alone.
-	spin_only := [u8(0x40 | 0x20)]!
-	parsed_spin_only, _ := parse_short_header(spin_only[..], 0)!
+	spin_only := [u8(0x40 | 0x20)]
+	parsed_spin_only, _ := parse_short_header(spin_only, 0)!
 	assert parsed_spin_only.spin_bit == true
 	assert parsed_spin_only.key_phase == false
 
 	// Key phase alone.
-	key_phase_only := [u8(0x40 | 0x04)]!
-	parsed_kp_only, _ := parse_short_header(key_phase_only[..], 0)!
+	key_phase_only := [u8(0x40 | 0x04)]
+	parsed_kp_only, _ := parse_short_header(key_phase_only, 0)!
 	assert parsed_kp_only.spin_bit == false
 	assert parsed_kp_only.key_phase == true
 }
 
 fn test_short_header_rejects_long_header_bytes() {
-	buf := [u8(0x80), 1, 2, 3]!
-	parse_short_header(buf[..], 0) or {
+	buf := [u8(0x80), 1, 2, 3]
+	parse_short_header(buf, 0) or {
 		assert err.msg().contains('not a short header')
 		return
 	}
@@ -361,8 +361,8 @@ fn test_short_header_rejects_long_header_bytes() {
 }
 
 fn test_peek_header_form() {
-	long_header := [u8(0x80)]!
-	assert peek_header_form(long_header[..])! == HeaderForm.long
+	long_header := [u8(0x80)]
+	assert peek_header_form(long_header)! == HeaderForm.long
 	assert peek_header_form(short_header_fixed_bit)! == HeaderForm.short
 }
 
@@ -417,8 +417,8 @@ fn test_version_negotiation_rejects_nonzero_version() {
 // offer.
 fn test_version_negotiation_rejects_empty_versions_list() {
 	// Version zero, empty connection IDs and no supported versions.
-	buf := [u8(0x80), 0, 0, 0, 0, 0, 0]!
-	parse_version_negotiation(buf[..]) or {
+	buf := [u8(0x80), 0, 0, 0, 0, 0, 0]
+	parse_version_negotiation(buf) or {
 		assert err.msg().contains('no supported versions')
 		return
 	}
