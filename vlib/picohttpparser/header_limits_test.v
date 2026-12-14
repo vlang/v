@@ -72,12 +72,13 @@ fn test_parse_request_rejected_header_name_characters() {
 	// printable ASCII range 33..126, as the middle byte of the name "A<c>B".
 	// NOTE: `:` cannot be probed this way — it terminates the name, so
 	// `A:B: v` parses as the header `A` and is accepted either way.
+	empty := Request{}
 	mut rejected := []u8{}
 	for c in u8(33) .. u8(127) {
 		if c == `:` {
 			continue
 		}
-		mut r := Request{}
+		mut r := empty
 		mut ok := true
 		r.parse_request('GET / HTTP/1.1\r\nA${c:c}B:v\r\n\r\n') or { ok = false }
 		if !ok {
@@ -93,8 +94,9 @@ fn test_parse_request_rejected_header_name_characters() {
 }
 
 fn test_parse_request_accepts_ordinary_header_names() {
+	empty := Request{}
 	for name in ['Host', 'Content-Length', 'User-Agent', 'Accept-Encoding', 'X-Forwarded-For'] {
-		mut r := Request{}
+		mut r := empty
 		n := r.parse_request('GET / HTTP/1.1\r\n${name}: v\r\n\r\n') or {
 			assert false, 'unexpected error for ${name}: ${err}'
 			0
