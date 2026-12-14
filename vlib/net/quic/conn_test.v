@@ -1270,6 +1270,19 @@ fn test_peer_ack_delay_exponent_and_idle_timeout() {
 	assert expired.next_timeout == none
 }
 
+// RFC 9000 §19.7 requires a server to reject NEW_TOKEN.
+fn check_server_rejects_new_token(mut c QuicConn) {
+	mut result := PollResult{}
+	c.dispatch_one_rtt_frame(NewTokenFrame{
+		token: [u8(1), 2, 3]
+	}, u64(10), mut result) or {
+		assert err.code() == 0x0a, err.msg()
+		assert result.events.len == 0
+		return
+	}
+	assert false, 'expected PROTOCOL_VIOLATION for NEW_TOKEN'
+}
+
 // test_handshake_done_rejected_when_role_is_server is a regression test for
 // a maintainer "Local AI Review" finding on PR #28083 (2026-08-14): RFC
 // 9000 §19.20 -- "A HANDSHAKE_DONE frame can only be sent by the server...
@@ -1293,6 +1306,7 @@ fn test_handshake_done_rejected_when_role_is_server() {
 		c.handshake.free()
 	}
 	c.role = .server
+	check_server_rejects_new_token(mut c)
 
 	mut result := PollResult{}
 	c.dispatch_one_rtt_frame(HandshakeDoneFrame{}, u64(10), mut result) or {
@@ -2135,25 +2149,6 @@ fn test_new_connection_id_with_zero_length_dcid_is_protocol_violation() {
 		assert c.dcid.len == 0
 		assert c.peer_cids.len == 0
 		assert c.pending_retire_cids.len == 0
-		return
-	}
-	assert false, 'expected PROTOCOL_VIOLATION'
-}
-
-// RFC 9000 §19.7: "Servers MUST treat receipt of a NEW_TOKEN frame as a
-// connection error of type PROTOCOL_VIOLATION."
-fn test_new_token_rejected_when_role_is_server() {
-	mut c := anti_deadlock_test_dial()!
-	defer {
-		c.handshake.free()
-	}
-	c.role = .server
-	mut result := PollResult{}
-	c.dispatch_one_rtt_frame(NewTokenFrame{
-		token: [u8(1), 2, 3]
-	}, u64(10), mut result) or {
-		assert err.code() == 0x0a, err.msg()
-		assert result.events.len == 0
 		return
 	}
 	assert false, 'expected PROTOCOL_VIOLATION'
