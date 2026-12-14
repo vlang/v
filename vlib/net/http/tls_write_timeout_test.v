@@ -8,6 +8,7 @@ import time
 const write_timeout_test_cert = $embed_file('../testdata/localhost_test_cert.pem').to_string()
 const write_timeout_test_key = $embed_file('../testdata/localhost_test_key.pem').to_string()
 const tls_write_test_timeout = 125 * time.millisecond
+const tls_write_test_handshake_limit = 10 * time.second
 const tls_write_test_peer_limit = 3 * time.second
 
 fn new_write_timeout_test_listener() !(&mbedtls.SSLListener, int) {
@@ -23,10 +24,9 @@ fn new_write_timeout_test_listener() !(&mbedtls.SSLListener, int) {
 	return listener, port
 }
 
-fn hold_write_timeout_test_peer(mut listener mbedtls.SSLListener, release chan bool) {
-	mut peer := listener.accept_with_timeouts(tls_write_test_peer_limit, tls_write_test_peer_limit) or {
-		return
-	}
+fn hold_write_timeout_test_peer(mut listener mbedtls.SSLListener, release chan bool) !time.Time {
+	mut peer := listener.accept_with_timeouts(tls_write_test_handshake_limit, tls_write_test_handshake_limit)!
+	ready := time.now()
 	defer { peer.shutdown() or {} }
 	assert peer.write_timeout() == time.second
 	select {
@@ -35,6 +35,7 @@ fn hold_write_timeout_test_peer(mut listener mbedtls.SSLListener, release chan b
 		tls_write_test_peer_limit {
 		}
 	}
+	return ready
 }
 
 fn test_ssl_write_timeout_is_independent_of_read_timeout() ! {
@@ -60,7 +61,7 @@ fn assert_stalled_tls_write_times_out(pooled bool) ! {
 	server := spawn hold_write_timeout_test_peer(mut listener, release)
 	defer {
 		release.close()
-		server.wait()
+		server.wait() or { panic(err) }
 	}
 	conn.dial('127.0.0.1', port)!
 	assert conn.write_timeout() == tls_write_test_timeout
@@ -96,20 +97,21 @@ fn test_https_request_write_timeout_with_and_without_reuse() ! {
 	for disable_reuse in [false, true] {
 		mut listener, port := new_write_timeout_test_listener()!
 		release := chan bool{}
-		server := spawn hold_write_timeout_test_peer(mut listener, release)
 		mut req := new_request(.post, 'https://127.0.0.1:${port}/upload', 'A'.repeat(16 * 1024 * 1024))
 		req.validate = false
 		req.max_retries = 1
-		req.read_timeout = 2 * time.second
+		req.read_timeout = tls_write_test_handshake_limit
 		req.write_timeout = tls_write_test_timeout
 		req.disable_connection_reuse = disable_reuse
 		mut message := ''
-		start := time.now()
+		server := spawn hold_write_timeout_test_peer(mut listener, release)
 		req.do() or { message = err.msg() }
-		elapsed := time.since(start)
+		finished := time.now()
 		release.close()
-		server.wait()
+		ready := server.wait()!
 		listener.shutdown()!
+		// Measure the stall after TLS setup, which is slow under MemorySanitizer.
+		elapsed := finished - ready
 		assert message.contains('timed out'), message
 		assert elapsed < tls_write_test_peer_limit / 2, 'HTTPS write waited ${elapsed} for peer close'
 	}
