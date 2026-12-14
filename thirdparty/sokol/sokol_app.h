@@ -13268,6 +13268,10 @@ _SOKOL_PRIVATE sapp_keycode _sapp_x11_translate_keysyms(const KeySym *keysyms,
     return SAPP_KEYCODE_MEDIA_PREVIOUS;
   case 0x1008FF17: /* XF86XK_AudioNext */
     return SAPP_KEYCODE_MEDIA_NEXT;
+  case 0x1008FF3E: /* XF86XK_AudioRewind */
+    return SAPP_KEYCODE_MEDIA_REWIND;
+  case 0x1008FF97: /* XF86XK_AudioForward */
+    return SAPP_KEYCODE_MEDIA_FAST_FORWARD;
 
   // numeric keypad
   case XK_KP_Divide:
@@ -15706,6 +15710,10 @@ _SOKOL_PRIVATE sapp_keycode _sapp_wl_translate_key(xkb_keysym_t keysym) {
     return SAPP_KEYCODE_MEDIA_PREVIOUS;
   case 0x1008FF17: /* XF86XK_AudioNext */
     return SAPP_KEYCODE_MEDIA_NEXT;
+  case 0x1008FF3E: /* XF86XK_AudioRewind */
+    return SAPP_KEYCODE_MEDIA_REWIND;
+  case 0x1008FF97: /* XF86XK_AudioForward */
+    return SAPP_KEYCODE_MEDIA_FAST_FORWARD;
   default:
     return SAPP_KEYCODE_INVALID;
   }
