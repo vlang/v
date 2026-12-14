@@ -1,9 +1,19 @@
 module big
 
-// Format the magnitude once, then check both signs against the same digits.
-fn check_decimal_pair(value Integer) {
-	expected := if value.signum == 0 { '0' } else { value.general_radix_str(10) }
-	check_decimal_pair_text(value, expected)
+// Each block of 18 decimal digits fits in one 60-bit limb. Format it
+// with native integer arithmetic to keep the reference independent of decimal_str.
+fn decimal_magnitude(value Integer) string {
+	divisor := integer_from_u64(1_000_000_000_000_000_000)
+	mut current := value
+	mut chunks := []string{}
+	for current >= divisor {
+		quotient, remainder := current.div_mod(divisor)
+		block := remainder.digits[0] or { u64(0) }
+		chunks << '${block:018}'
+		current = quotient
+	}
+	chunks << (current.digits[0] or { u64(0) }).str()
+	return chunks.reverse().join('')
 }
 
 fn check_decimal_pair_text(value Integer, expected string) {
@@ -20,7 +30,7 @@ fn check_decimal_text(value Integer, expected string) {
 // A positive power of two ends in 2, 4, 6 or 8, so neither neighbor
 // needs a carry or borrow beyond the last decimal digit.
 fn power_of_two_boundary_texts(power Integer) []string {
-	text := power.general_radix_str(10)
+	text := decimal_magnitude(power)
 	prefix := text[..text.len - 1]
 	last := text[text.len - 1]
 	return [prefix + (last - 1).ascii_str(), text, prefix + (last + 1).ascii_str()]
@@ -70,7 +80,8 @@ fn test_decimal_random() {
 				digits[i] = seed & max_digit
 			}
 			digits[limbs - 1] |= 1
-			check_decimal_pair(Integer{ digits: digits, signum: 1 })
+			value := Integer{ digits: digits, signum: 1 }
+			check_decimal_pair_text(value, decimal_magnitude(value))
 		}
 	}
 }
