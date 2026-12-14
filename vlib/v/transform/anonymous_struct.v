@@ -13,9 +13,7 @@ fn inferred_anonymous_struct_type_exists(tc &types.TypeChecker, name string) boo
 // are built.
 pub fn materialize_inferred_anonymous_structs_before_prepare(mut a flat.FlatAst, tc &types.TypeChecker) bool {
 	if work := tc.source_work(&a) {
-		if !work.has_anonymous {
-			return false
-		}
+		if !work.has_anonymous { return false }
 	}
 	mut t := new_transformer(mut a, tc, map[string]bool{})
 	return t.materialize_inferred_anonymous_structs()
@@ -28,9 +26,7 @@ pub fn materialize_inferred_anonymous_structs_before_prepare(mut a flat.FlatAst,
 // then again after generic specialization for literals whose field types only
 // become concrete in a cloned body.
 fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
-	if isnil(t.tc) {
-		return false
-	}
+	if isnil(t.tc) { return false }
 	t.tc.ensure_private_transform_structs()
 	mut materialized := false
 	mut union_map_detached := false
@@ -51,9 +47,7 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 				int(unsafe { found - &u8(candidate_flags.data) })
 			}
 		}
-		if idx >= original_node_count {
-			break
-		}
+		if idx >= original_node_count { break }
 		if t.a.nodes[idx].kind != .struct_init || t.a.nodes[idx].source_value_id() !in [
 			flat.source_type_id('struct'),
 			transform_source_type_union,
@@ -101,9 +95,7 @@ fn (mut t Transformer) materialize_inferred_anonymous_structs() bool {
 						typ:  field_type
 					}
 				}
-				if !valid {
-					continue
-				}
+				if !valid { continue }
 				mut shape_parts := []string{cap: semantic_fields.len}
 				for semantic_field in semantic_fields {
 					field_type_id := t.tc.type_name(semantic_field.typ)

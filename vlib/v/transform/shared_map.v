@@ -19,17 +19,13 @@ fn (t &Transformer) shared_map_autolock_possible() bool {
 // block. Otherwise it records the reads of `shared` maps in the expressions of the
 // statement, so that transform_expr wraps them in `rlock` blocks, and transforms it.
 fn (mut t Transformer) try_autolock_shared_map_stmt(id flat.NodeId, node flat.Node) ?[]flat.NodeId {
-	if id == t.shared_map_reads_stmt {
-		return none
-	}
+	if id == t.shared_map_reads_stmt { return none }
 	if base_id := t.shared_map_write_autolock_base(node) {
 		return t.lower_shared_array_append_autolock_stmt(base_id, id)
 	}
 	first := t.shared_map_read_ids.len
 	t.collect_shared_map_reads_in_stmt(id, node)
-	if t.shared_map_read_ids.len == first {
-		return none
-	}
+	if t.shared_map_read_ids.len == first { return none }
 	mut stmt_id := id
 	if node.kind == .for_in_stmt {
 		// The loop lowering reads the container (or the range bounds) directly, so replace
@@ -91,19 +87,13 @@ fn (mut t Transformer) shared_map_rlock_expr(id flat.NodeId, base_id flat.NodeId
 fn (t &Transformer) shared_map_write_autolock_base(node flat.Node) ?flat.NodeId {
 	match node.kind {
 		.assign, .selector_assign, .index_assign {
-			if node.children_count == 2 {
-				return t.shared_map_index_base(t.a.child(&node, 0))
-			}
+			if node.children_count == 2 { return t.shared_map_index_base(t.a.child(&node, 0)) }
 		}
 		.expr_stmt {
-			if node.children_count != 1 {
-				return none
-			}
+			if node.children_count != 1 { return none }
 			expr_id := t.a.child(&node, 0)
 			expr := t.a.nodes[int(expr_id)]
-			if expr.children_count == 0 {
-				return none
-			}
+			if expr.children_count == 0 { return none }
 			if (expr.kind == .postfix && expr.op in [.inc, .dec])
 				|| (expr.kind == .infix && expr.op == .left_shift) {
 				return t.shared_map_index_base(t.a.child(&expr, 0))
@@ -174,9 +164,7 @@ fn (t &Transformer) for_in_header_len(node flat.Node) int {
 // `in_target` is set for the path of an assignment target (or of a `mut`/`&` operand):
 // indexing a `shared` map there does not read it.
 fn (mut t Transformer) collect_shared_map_reads(id flat.NodeId, in_target bool, is_stmt bool) {
-	if !t.valid_node_id(id) {
-		return
-	}
+	if !t.valid_node_id(id) { return }
 	node := t.a.nodes[int(id)]
 	target := in_target || node.is_mut
 	match node.kind {
@@ -192,9 +180,7 @@ fn (mut t Transformer) collect_shared_map_reads(id flat.NodeId, in_target bool, 
 			}
 		}
 		.or_expr {
-			if node.children_count == 0 {
-				return
-			}
+			if node.children_count == 0 { return }
 			index_id := t.a.child(&node, 0)
 			if !t.a.nodes[int(index_id)].is_mut {
 				if base_id := t.shared_map_index_base(index_id) {
@@ -218,9 +204,7 @@ fn (mut t Transformer) collect_shared_map_reads(id flat.NodeId, in_target bool, 
 			t.collect_shared_map_reads_in_children(node)
 		}
 		.selector {
-			if node.children_count == 0 {
-				return
-			}
+			if node.children_count == 0 { return }
 			base_id := t.a.child(&node, 0)
 			if node.value == 'len' {
 				if map_id := t.shared_map_base(base_id) {
@@ -231,9 +215,7 @@ fn (mut t Transformer) collect_shared_map_reads(id flat.NodeId, in_target bool, 
 			t.collect_shared_map_reads(base_id, target, false)
 		}
 		.call {
-			if node.children_count == 0 {
-				return
-			}
+			if node.children_count == 0 { return }
 			callee := t.a.child_node(&node, 0)
 			if callee.kind == .selector && callee.children_count > 0 {
 				if node.children_count == 1 && callee.value in ['keys', 'values', 'clone'] {
@@ -267,9 +249,7 @@ fn (mut t Transformer) collect_shared_map_reads(id flat.NodeId, in_target bool, 
 			}
 		}
 		.if_expr {
-			if node.children_count == 0 {
-				return
-			}
+			if node.children_count == 0 { return }
 			cond := t.a.nodes[int(t.a.child(&node, 0))]
 			if cond.kind == .decl_assign {
 				// `if v := m[k] {` is not locked, but the reads in its other parts are
@@ -281,9 +261,7 @@ fn (mut t Transformer) collect_shared_map_reads(id flat.NodeId, in_target bool, 
 			}
 			for i in 1 .. node.children_count {
 				branch_id := t.a.child(&node, i)
-				if int(branch_id) < 0 {
-					continue
-				}
+				if int(branch_id) < 0 { continue }
 				if t.a.nodes[int(branch_id)].kind == .if_expr {
 					t.collect_shared_map_reads(branch_id, false, is_stmt)
 				} else if !is_stmt {
@@ -306,9 +284,7 @@ fn (mut t Transformer) collect_shared_map_reads(id flat.NodeId, in_target bool, 
 			// locked, not the channel operations. The bodies are lowered as statements.
 			for i in 0 .. node.children_count {
 				branch := t.a.nodes[int(t.a.child(&node, i))]
-				if branch.kind != .select_branch || branch.value == 'else' {
-					continue
-				}
+				if branch.kind != .select_branch || branch.value == 'else' { continue }
 				is_recv := branch.children_count > 1
 					&& t.a.child_node(&branch, 1).kind == .prefix
 					&& t.a.child_node(&branch, 1).op == .arrow
@@ -335,13 +311,9 @@ fn (mut t Transformer) collect_shared_map_reads(id flat.NodeId, in_target bool, 
 // collect_shared_map_reads_in_block records the reads in the patterns of a `match` branch
 // and, with `with_body`, in the statements of the branch or block.
 fn (mut t Transformer) collect_shared_map_reads_in_block(id flat.NodeId, with_body bool) {
-	if !t.valid_node_id(id) {
-		return
-	}
+	if !t.valid_node_id(id) { return }
 	node := t.a.nodes[int(id)]
-	if node.kind !in [.block, .match_branch] {
-		return
-	}
+	if node.kind !in [.block, .match_branch] { return }
 	body_start := if node.kind == .match_branch && node.value != 'else' {
 		node.value.int()
 	} else {
@@ -349,9 +321,7 @@ fn (mut t Transformer) collect_shared_map_reads_in_block(id flat.NodeId, with_bo
 	}
 	for i in 0 .. node.children_count {
 		child_id := t.a.child(&node, i)
-		if int(child_id) < 0 {
-			continue
-		}
+		if int(child_id) < 0 { continue }
 		if i < body_start {
 			t.collect_shared_map_reads(child_id, false, false)
 		} else if with_body {
@@ -375,9 +345,7 @@ fn (t &Transformer) for_in_binds_mut(node flat.Node) bool {
 	for i in 0 .. 2 {
 		if i < node.children_count {
 			child_id := t.a.child(&node, i)
-			if int(child_id) >= 0 && t.a.nodes[int(child_id)].is_mut {
-				return true
-			}
+			if int(child_id) >= 0 && t.a.nodes[int(child_id)].is_mut { return true }
 		}
 	}
 	return false
@@ -388,9 +356,7 @@ fn (t &Transformer) shared_map_index_base(id flat.NodeId) ?flat.NodeId {
 	mut cur := id
 	for t.valid_node_id(cur) {
 		node := t.a.nodes[int(cur)]
-		if node.kind != .index || node.children_count < 2 || node.op == .gated_index {
-			return none
-		}
+		if node.kind != .index || node.children_count < 2 || node.op == .gated_index { return none }
 		base_id := t.a.child(&node, 0)
 		if int(base_id) >= 0 && t.a.nodes[int(base_id)].kind != .index {
 			return t.shared_map_base(base_id)
@@ -403,14 +369,10 @@ fn (t &Transformer) shared_map_index_base(id flat.NodeId) ?flat.NodeId {
 // shared_map_base returns `id` when it is a `shared` map variable, or a `shared` map field
 // reached through fields of a variable, which can be locked without evaluating anything.
 fn (t &Transformer) shared_map_base(id flat.NodeId) ?flat.NodeId {
-	if !t.valid_node_id(id) {
-		return none
-	}
+	if !t.valid_node_id(id) { return none }
 	node := t.a.nodes[int(id)]
 	if node.kind == .ident {
-		if node.value.len == 0 {
-			return none
-		}
+		if node.value.len == 0 { return none }
 		mut typ := t.raw_var_type(node.value)
 		if typ == 0 {
 			typ = t.current_module_global_type(node.value) or { u32(0) }
@@ -418,9 +380,7 @@ fn (t &Transformer) shared_map_base(id flat.NodeId) ?flat.NodeId {
 		if typ == 0 && t.local_decl_is_shared_before(node.value, id) {
 			typ = flat.source_type_composition_one(.shared_type, t.checker_expr_type_name(id) or { u32(0) })
 		}
-		if t.is_shared_map_type_text(typ) {
-			return id
-		}
+		if t.is_shared_map_type_text(typ) { return id }
 		return none
 	}
 	if node.kind == .selector && node.children_count > 0 && t.shared_field_names[node.value] {
@@ -429,9 +389,7 @@ fn (t &Transformer) shared_map_base(id flat.NodeId) ?flat.NodeId {
 		for base.kind == .selector && base.children_count > 0 {
 			base = t.a.nodes[int(t.a.child(&base, 0))]
 		}
-		if base.kind != .ident {
-			return none
-		}
+		if base.kind != .ident { return none }
 		typ_source_id := t.raw_selector_field_type(id) or {
 			mut base_type := t.original_expr_type(base_id)
 			if base_type == 0 {
@@ -440,9 +398,7 @@ fn (t &Transformer) shared_map_base(id flat.NodeId) ?flat.NodeId {
 			t.promoted_field_raw_type(t.trim_all_pointer_type(base_type), node.value, 0) or { return none }
 		}
 
-		if t.is_shared_map_type_text(typ_source_id) {
-			return id
-		}
+		if t.is_shared_map_type_text(typ_source_id) { return id }
 	}
 	return none
 }
@@ -450,9 +406,7 @@ fn (t &Transformer) shared_map_base(id flat.NodeId) ?flat.NodeId {
 // promoted_field_raw_type returns the declared type of a field promoted from an embedded
 // struct of `struct_type`.
 fn (t &Transformer) promoted_field_raw_type(struct_type_id u32, field_name string, depth int) ?u32 {
-	if depth > 8 {
-		return none
-	}
+	if depth > 8 { return none }
 	info := t.lookup_struct_info(struct_type_id) or { return none }
 	if field := info.field(field_name) {
 		return if field.raw_typ != 0 {
@@ -473,9 +427,7 @@ fn (t &Transformer) promoted_field_raw_type(struct_type_id u32, field_name strin
 
 fn (t &Transformer) is_shared_map_type_text(typ_id u32) bool {
 	clean := transform_trimmed_type_id(typ_id)
-	if !flat.source_type_shape(clean).has(.shared_type) {
-		return false
-	}
+	if !flat.source_type_shape(clean).has(.shared_type) { return false }
 	payload := transform_trimmed_type_id(flat.source_type_syntax(clean).raw_base())
 	base := flat.source_type_syntax(payload).pointer_raw_base()
 	return flat.source_type_shape(base).has(.map_type)

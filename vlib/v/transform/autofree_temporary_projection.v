@@ -6,9 +6,7 @@ import v.types
 // Find the owner of the whole projection before lowering any intermediate field.
 // In particular, `make_row().name.len` only copies the length, not the string.
 fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.NodeId {
-	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr {
-		return none
-	}
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || t.in_spawn_expr { return none }
 	mut source := id
 	mut has_field := false
 	for t.valid_node_id(source) {
@@ -24,9 +22,7 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 		}
 		break
 	}
-	if !has_field || !t.autofree_temporary_call_is_fresh(source) {
-		return none
-	}
+	if !has_field || !t.autofree_temporary_call_is_fresh(source) { return none }
 	owner_type := types.unalias_type(t.tc.resolve_type(source))
 	value_type := types.unalias_type(t.tc.resolve_type(id))
 	if owner_type is types.Pointer || !t.tc.ownership_type_requires_destruction(owner_type) {
@@ -49,9 +45,7 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 
 fn (t &Transformer) autofree_projection_is_container_length(id flat.NodeId) bool {
 	node := t.a.node(t.unwrap_parens(id))
-	if node.kind != .selector || node.value != 'len' || node.children_count != 1 {
-		return false
-	}
+	if node.kind != .selector || node.value != 'len' || node.children_count != 1 { return false }
 	base := types.unalias_type(t.tc.resolve_type(t.a.child(node, 0)))
 	return base is types.String || base is types.Array || base is types.Map || base is types.ArrayFixed
 }
@@ -113,9 +107,7 @@ fn (mut t Transformer) materialize_autofree_projection_borrow(id flat.NodeId, mu
 }
 
 fn (mut t Transformer) lower_autofree_projection_comparison(id flat.NodeId, node flat.Node) ?flat.NodeId {
-	if node.children_count != 2 || node.op !in [.eq, .ne, .lt, .gt, .le, .ge] {
-		return none
-	}
+	if node.children_count != 2 || node.op !in [.eq, .ne, .lt, .gt, .le, .ge] { return none }
 	left := t.a.child(&node, 0)
 	right := t.a.child(&node, 1)
 	for operand in [left, right] {

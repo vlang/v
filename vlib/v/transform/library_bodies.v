@@ -78,13 +78,9 @@ fn (mut t Transformer) library_instance_needs_body(args_ids []u32) bool {
 	if !t.library_bodies.ready {
 		t.prepare_library_bodies()
 	}
-	if t.library_bodies.keep_all != '' {
-		return true
-	}
+	if t.library_bodies.keep_all != '' { return true }
 	for arg_source_id in args_ids {
-		if t.library_type_reaches_program(arg_source_id) {
-			return true
-		}
+		if t.library_type_reaches_program(arg_source_id) { return true }
 	}
 	return false
 }
@@ -96,9 +92,7 @@ fn (mut t Transformer) prepare_library_bodies() {
 		return
 	}
 	for _, decl in t.cached_generic_fn_decls() {
-		if decl.file !in t.tc.diagnostic_files || !decl.node.value.contains('.') {
-			continue
-		}
+		if decl.file !in t.tc.diagnostic_files || !decl.node.value.contains('.') { continue }
 		if t.generic_decl_receiver_is_generic(decl) {
 			t.keep_library_bodies('`${decl.key}` is a method of a generic type of the program')
 			return
@@ -116,9 +110,7 @@ fn (mut t Transformer) prepare_library_bodies() {
 	}
 	for key, _ in t.tc.fn_ret_types {
 		dot := key.last_index_u8(`.`)
-		if dot <= 0 {
-			continue
-		}
+		if dot <= 0 { continue }
 		receiver := key[..dot]
 		receiver_id := flat.source_type_existing_id(receiver) or { continue }
 		if receiver_id in t.tc.structs || t.tc.sum_types.contains(receiver_id)
@@ -192,13 +184,9 @@ fn (t &Transformer) subtree_has_comptime_for(root flat.Node) bool {
 	}
 	for pending.len > 0 {
 		id := pending.pop()
-		if !t.valid_node_id(id) {
-			continue
-		}
+		if !t.valid_node_id(id) { continue }
 		node := t.a.nodes[int(id)]
-		if node.kind == .comptime_for {
-			return true
-		}
+		if node.kind == .comptime_for { return true }
 		for i in 0 .. node.children_count {
 			pending << t.a.child(&node, i)
 		}
@@ -218,9 +206,7 @@ fn (t &Transformer) library_file_of_program_module() ?string {
 			modules[name.all_after_last('.')] = true
 		}
 	}
-	if modules.len == 0 {
-		return none
-	}
+	if modules.len == 0 { return none }
 	for file, name in t.tc.file_modules {
 		if file !in t.tc.diagnostic_files && name.all_after_last('.') in modules {
 			return '`${file}` is in the module `${name}` of the program'
@@ -290,9 +276,7 @@ fn (mut t Transformer) library_type_parts(text_id u32) ?[]u32 {
 		if syntax.function_result() != 0 { parts << library_type_text(syntax.function_result()) }
 		return parts
 	}
-	if syntax.tuple_like() {
-		return syntax.tuple_components().map(library_type_text(it))
-	}
+	if syntax.tuple_like() { return syntax.tuple_components().map(library_type_text(it)) }
 	query := flat.source_type_query(text_id)
 	if query.has(.c_prefix) || query.has(.js_prefix) || types.is_builtin_type_name_id(text_id) {
 		return []u32{}

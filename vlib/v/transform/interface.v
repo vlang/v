@@ -31,9 +31,7 @@ fn (t &Transformer) interface_cast_matches_target(cast_type_id u32, iface_name_i
 	}
 	clean_cast_comparison_type_id := t.trim_pointer_type(t.normalize_type_alias(cast_type_id))
 	clean_iface_comparison_type_id := t.trim_pointer_type(t.normalize_type_alias(iface_name_id))
-	if clean_cast_comparison_type_id == clean_iface_comparison_type_id {
-		return true
-	}
+	if clean_cast_comparison_type_id == clean_iface_comparison_type_id { return true }
 	return !flat.source_type_shape(clean_cast_comparison_type_id).has(.dotted)
 		&& clean_cast_comparison_type_id == flat.source_type_syntax(clean_iface_comparison_type_id).unqualified()
 }
@@ -91,33 +89,23 @@ fn (mut t Transformer) heap_copy_interface_expr(expr flat.NodeId, iface_name_id 
 }
 
 fn (t &Transformer) interface_pointer_source_needs_heap_copy(id flat.NodeId) bool {
-	if !t.valid_node_id(id) {
-		return false
-	}
+	if !t.valid_node_id(id) { return false }
 	node := t.a.nodes[int(id)]
-	if node.kind != .prefix || node.op != .amp || node.children_count != 1 {
-		return false
-	}
+	if node.kind != .prefix || node.op != .amp || node.children_count != 1 { return false }
 	child_id := t.a.child(&node, 0)
-	if !t.valid_node_id(child_id) {
-		return false
-	}
+	if !t.valid_node_id(child_id) { return false }
 	return t.interface_pointer_source_root_is_local(child_id)
 }
 
 fn (t &Transformer) interface_pointer_source_root_is_local(id flat.NodeId) bool {
-	if !t.valid_node_id(id) {
-		return false
-	}
+	if !t.valid_node_id(id) { return false }
 	node := t.a.nodes[int(id)]
 	match node.kind {
 		.ident {
 			return node.value.len > 0 && (t.var_type(node.value)) != 0
 		}
 		.selector {
-			if node.children_count == 0 {
-				return false
-			}
+			if node.children_count == 0 { return false }
 			base_id := t.a.child(&node, 0)
 			if address_expr_base_is_indirect_storage(t.address_expr_type_name(base_id)) {
 				return false
@@ -125,21 +113,15 @@ fn (t &Transformer) interface_pointer_source_root_is_local(id flat.NodeId) bool 
 			return t.interface_pointer_source_root_is_local(base_id)
 		}
 		.index {
-			if node.children_count == 0 {
-				return false
-			}
+			if node.children_count == 0 { return false }
 			base_id := t.a.child(&node, 0)
 			base_type_source_id := t.normalize_type_alias(t.address_expr_type_name(base_id))
 
-			if !t.is_fixed_array_type(base_type_source_id) {
-				return false
-			}
+			if !t.is_fixed_array_type(base_type_source_id) { return false }
 			return t.interface_pointer_source_root_is_local(base_id)
 		}
 		.paren {
-			if node.children_count == 0 {
-				return false
-			}
+			if node.children_count == 0 { return false }
 			return t.interface_pointer_source_root_is_local(t.a.child(&node, 0))
 		}
 		else {
@@ -149,13 +131,9 @@ fn (t &Transformer) interface_pointer_source_root_is_local(id flat.NodeId) bool 
 }
 
 fn (t &Transformer) interface_target_should_share_source(id flat.NodeId, target_type_id u32) bool {
-	if int(id) < 0 || target_type_id == u32(0) || isnil(t.tc) {
-		return false
-	}
+	if int(id) < 0 || target_type_id == u32(0) || isnil(t.tc) { return false }
 	iface_name_source_id := t.resolve_interface_type_name(target_type_id)
-	if iface_name_source_id == 0 {
-		return false
-	}
+	if iface_name_source_id == 0 { return false }
 	// Interfaces with mutable fields are views onto the source object. The checker
 	// already rejects immutable value sources for these casts, so an addressable
 	// value must be shared rather than copied into an independent interface box.
@@ -212,17 +190,13 @@ fn (t &Transformer) resolve_interface_type_name_uncached(name_id u32) u32 {
 	if t.cur_module !in ['', 'main', 'builtin']
 		&& !flat.source_type_shape(raw_clean_source_id).has(.dotted) {
 		qualified := flat.source_type_id('${t.cur_module}.${flat.source_type_name(raw_clean_source_id)}')
-		if qualified in t.tc.interface_names {
-			return qualified
-		}
+		if qualified in t.tc.interface_names { return qualified }
 		if t.tc.sum_types.contains(qualified) || qualified in t.tc.structs
 			|| qualified in t.tc.enum_names || t.tc.type_aliases.contains(qualified) {
 			return 0
 		}
 	}
-	if raw_clean_source_id in t.tc.interface_names {
-		return raw_clean_source_id
-	}
+	if raw_clean_source_id in t.tc.interface_names { return raw_clean_source_id }
 	mut clean_id := t.trim_all_pointer_type(t.normalize_type_alias(name_id))
 	syntax := flat.source_type_syntax(clean_id)
 	args := syntax.generic_app_args()
@@ -231,9 +205,7 @@ fn (t &Transformer) resolve_interface_type_name_uncached(name_id u32) u32 {
 	}
 	if t.is_builtin_ierror_interface_name(clean_id) {
 		if builtin_id := flat.source_type_existing_id('builtin.IError') {
-			if builtin_id in t.tc.interface_names {
-				return builtin_id
-			}
+			if builtin_id in t.tc.interface_names { return builtin_id }
 		}
 		return flat.source_type_id('IError')
 	}
@@ -295,13 +267,9 @@ fn (mut t Transformer) transform_ierror_struct_literal_for_type(id flat.NodeId, 
 	} else {
 		id
 	}
-	if t.a.nodes[int(literal_id)].kind != .struct_init {
-		return none
-	}
+	if t.a.nodes[int(literal_id)].kind != .struct_init { return none }
 	literal_type := t.node_type(literal_id)
-	if literal_type == 0 || t.is_interface_type(literal_type) {
-		return none
-	}
+	if literal_type == 0 || t.is_interface_type(literal_type) { return none }
 	return t.make_cast(target, t.transform_expr(id), target)
 }
 
@@ -316,15 +284,11 @@ fn (mut t Transformer) transform_interface_value_for_type(id flat.NodeId, target
 // transform_interface_value_for_type_scoped is transform_interface_value_for_type for
 // a target that may be a call-scoped `&Interface` argument (see heap_copy_interface_expr).
 fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId, target_type_id u32, share_source bool, call_scoped bool) ?flat.NodeId {
-	if int(id) < 0 || target_type_id == u32(0) || isnil(t.tc) {
-		return none
-	}
+	if int(id) < 0 || target_type_id == u32(0) || isnil(t.tc) { return none }
 	target_is_ptr := flat.source_type_shape(t.normalize_type_alias(target_type_id)).has(.pointer)
 	iface_name_source_id := t.resolve_interface_type_name(target_type_id)
 	iface_name_comparison_type_id_3 := iface_name_source_id
-	if iface_name_source_id == 0 {
-		return none
-	}
+	if iface_name_source_id == 0 { return none }
 	node := t.a.nodes[int(id)]
 	if !target_is_ptr && node.kind == .paren && node.children_count == 1
 		&& t.expr_is_bare_nil(id) {
@@ -341,9 +305,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId,
 			child := t.a.nodes[int(child_id)]
 			if child.kind == .call && child.children_count > 0 {
 				callee := t.a.child_node(&child, 0)
-				if callee.kind == .ident && callee.value == 'memdup' {
-					return id
-				}
+				if callee.kind == .ident && callee.value == 'memdup' { return id }
 			}
 			mut child_type := t.node_type(child_id)
 			if child_type == 0 {
@@ -376,14 +338,10 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId,
 		// Preserve the target interface type through value-yielding blocks such as
 		// `unsafe { receiver }`. Boxing the block itself loses the receiver's pointer
 		// storage and copies the concrete value instead of sharing its identity.
-		if lowered := t.transform_block_expr_for_type(id, node, target_type_id) {
-			return lowered
-		}
+		if lowered := t.transform_block_expr_for_type(id, node, target_type_id) { return lowered }
 	}
 	if target_is_ptr && node.kind == .match_stmt {
-		if lowered := t.transform_match_expr_for_type(id, node, target_type_id) {
-			return lowered
-		}
+		if lowered := t.transform_match_expr_for_type(id, node, target_type_id) { return lowered }
 	}
 	if target_is_ptr && node.kind == .if_expr {
 		if lowered := t.try_expand_if_expr_value_for_type(id, node, target_type_id) {
@@ -392,9 +350,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId,
 	}
 	// IError has bespoke handling (built via `error()`, fields accessed directly);
 	// do not route it through the generic interface boxing.
-	if t.is_builtin_ierror_interface_name(iface_name_source_id) {
-		return none
-	}
+	if t.is_builtin_ierror_interface_name(iface_name_source_id) { return none }
 	// An explicit `source as TargetInterface` cast already carries the exact
 	// interface conversion requested by the program. Transform it before using
 	// the checker's source type below; otherwise a smartcasted selector can be
@@ -524,9 +480,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId,
 		cast_arg := t.a.nodes[int(cast_arg_id)]
 		cast_arg_type_source_id := t.node_type(cast_arg_id)
 
-		if cast_arg_type_source_id == flat.source_type_voidptr {
-			return id
-		}
+		if cast_arg_type_source_id == flat.source_type_voidptr { return id }
 		if cast_arg.kind != .nil_literal {
 			return t.transform_interface_value_for_type_scoped(cast_arg_id, target_type_id, share_source,
 				call_scoped)
@@ -534,9 +488,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId,
 	}
 	if target_is_ptr && flat.source_type_shape(source_type).has(.pointer)
 		&& t.resolve_interface_type_name(t.trim_pointer_type(source_type)) == iface_name_source_id {
-		if node.kind == .cast_expr {
-			return id
-		}
+		if node.kind == .cast_expr { return id }
 		expr := t.transform_expr(id)
 		if source_type != 0 && int(expr) >= 0 {
 			t.set_node_typ(int(expr), source_type)
@@ -567,9 +519,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId,
 			t.set_node_typ(int(expr), t.interface_type_with_pointer_depth(source_type,
 				iface_name_comparison_type_id_3))
 		}
-		if !target_is_ptr || flat.source_type_shape(source_type).has(.pointer) {
-			return expr
-		}
+		if !target_is_ptr || flat.source_type_shape(source_type).has(.pointer) { return expr }
 		if share_source && t.expr_can_take_address(id) {
 			addr := t.make_prefix(.amp, expr)
 			t.set_node_typ(int(addr), target_type_id)
@@ -596,9 +546,7 @@ fn (mut t Transformer) transform_interface_value_for_type_scoped(id flat.NodeId,
 		return none
 	}
 	literal := t.make_interface_literal_from_expr(id, iface_name_comparison_type_id_3, share_source) or { return none }
-	if !target_is_ptr {
-		return literal
-	}
+	if !target_is_ptr { return literal }
 	// A `&Interface` value must outlive the current scope (it is commonly returned
 	// or stored in a global, e.g. `default_rng = &PRNG(rng)`). Heap-allocate the
 	// interface box rather than taking the address of a local temporary, which
@@ -626,16 +574,10 @@ fn (mut t Transformer) convert_interface_expr_to_interface(source_expr flat.Node
 	source_iface_source_id_2 := t.resolve_interface_type_name(source_type_id_2)
 	source_iface_comparison_type_id_2 := source_iface_source_id_2
 
-	if source_iface_source_id_2 == 0 || target_iface_id == u32(0) || isnil(t.tc) {
-		return none
-	}
-	if source_iface_comparison_type_id_2 == target_iface_comparison_type_id {
-		return source_expr
-	}
+	if source_iface_source_id_2 == 0 || target_iface_id == u32(0) || isnil(t.tc) { return none }
+	if source_iface_comparison_type_id_2 == target_iface_comparison_type_id { return source_expr }
 	matching := t.interface_conversion_impl_mappings(source_iface_source_id_2, target_iface_id)
-	if matching.len == 0 && mode == .implicit {
-		return none
-	}
+	if matching.len == 0 && mode == .implicit { return none }
 	source_carries_fields := t.source_interface_carries_target_fields(source_iface_source_id_2, target_iface_id)
 	base := t.stable_transformed_expr_for_reuse(source_expr, source_type_id_2, 'iface_cast')
 	op := if source_type_shape_2.has(.pointer) { flat.Op.arrow } else { flat.Op.dot }
@@ -703,9 +645,7 @@ fn (t &Transformer) interface_as_display_type(name_id u32) string {
 		return name
 	}
 	module_name := t.tc.struct_module_for_type(name_id)
-	if module_name == 'builtin' {
-		return name
-	}
+	if module_name == 'builtin' { return name }
 	if module_name.len == 0 {
 		return 'main.${name}'
 	}
@@ -732,9 +672,7 @@ fn (mut t Transformer) make_interface_as_mismatch_panic(source_typ flat.NodeId, 
 	]
 	source_index := t.interface_impl_index_for_transform(source_iface_id)
 	for impl in source_index.names.ids {
-		if impl in matched {
-			continue
-		}
+		if impl in matched { continue }
 		type_id := source_index.ids[impl] or { continue }
 		display := t.interface_as_display_type(impl)
 		cond := t.make_infix(.eq, source_typ, t.make_int_literal(type_id))
@@ -742,15 +680,11 @@ fn (mut t Transformer) make_interface_as_mismatch_panic(source_typ flat.NodeId, 
 		panic_body << t.make_if(cond, t.make_block([named]), t.make_empty())
 	}
 	panic_body << t.make_expr_stmt(t.make_call('panic', [t.make_ident(message)]))
-	if matching.len == 0 {
-		return t.make_block(panic_body)
-	}
+	if matching.len == 0 { return t.make_block(panic_body) }
 	mut mismatch := flat.empty_node
 	mut compared := map[int]bool{}
 	for mapping in matching {
-		if compared[mapping.source_id] {
-			continue
-		}
+		if compared[mapping.source_id] { continue }
 		compared[mapping.source_id] = true
 		not_mapped := t.make_infix(.ne, source_typ, t.make_int_literal(mapping.source_id))
 		mismatch = if int(mismatch) < 0 {
@@ -800,9 +734,7 @@ fn (mut t Transformer) make_interface_conversion_init(iface_id u32, fields []fla
 
 fn (t &Transformer) source_interface_carries_target_fields(source_iface_id u32, target_iface_id u32) bool {
 	target_fields := t.interface_runtime_field_list(target_iface_id)
-	if target_fields.len == 0 {
-		return true
-	}
+	if target_fields.len == 0 { return true }
 	source_fields := t.tc.interface_field_list(source_iface_id)
 	for target in target_fields {
 		mut found := false
@@ -812,9 +744,7 @@ fn (t &Transformer) source_interface_carries_target_fields(source_iface_id u32, 
 				break
 			}
 		}
-		if !found {
-			return false
-		}
+		if !found { return false }
 	}
 	return true
 }
@@ -838,9 +768,7 @@ struct InterfaceImplMapping {
 // interface_impl_is_open_generic reports whether the implementer `name_id` is a
 // generic struct or interface named without type arguments.
 fn (t &Transformer) interface_impl_is_open_generic(name_id u32) bool {
-	if flat.source_type_shape(name_id).has(.bracketed) {
-		return false
-	}
+	if flat.source_type_shape(name_id).has(.bracketed) { return false }
 	for candidate_id in [name_id, t.tc.qualify_type_name(name_id)] {
 		if (t.tc.struct_generic_params[candidate_id] or { []u32{} }).len > 0
 			|| (t.tc.interface_generic_params[candidate_id] or { []u32{} }).len > 0 {
@@ -852,23 +780,17 @@ fn (t &Transformer) interface_impl_is_open_generic(name_id u32) bool {
 
 fn (mut t Transformer) interface_conversion_impl_mappings(source_iface_id u32, target_iface_id u32) []InterfaceImplMapping {
 	mut result := []InterfaceImplMapping{}
-	if source_iface_id == u32(0) || target_iface_id == u32(0) || isnil(t.tc) {
-		return result
-	}
+	if source_iface_id == u32(0) || target_iface_id == u32(0) || isnil(t.tc) { return result }
 	source_index := t.interface_impl_index_for_transform(source_iface_id)
 	target_index := t.interface_impl_index_for_transform(target_iface_id)
 	for impl in source_index.names.ids {
 		// A generic struct without its type arguments (`arrays.ReverseIterator`) has
 		// no values to convert, and no C type: only its instances implement interfaces.
-		if t.interface_impl_is_open_generic(impl) {
-			continue
-		}
+		if t.interface_impl_is_open_generic(impl) { continue }
 		source_id := source_index.ids[impl] or { continue }
 		target_id := target_index.ids[impl] or {
 			// Alias spellings can differ between equivalent interface snapshots.
-			if !t.interface_impl_satisfies_target(impl, target_iface_id) {
-				continue
-			}
+			if !t.interface_impl_satisfies_target(impl, target_iface_id) { continue }
 			t.interface_impl_type_id(target_iface_id, impl) or { continue }
 		}
 		result << InterfaceImplMapping{
@@ -884,9 +806,7 @@ fn (mut t Transformer) make_interface_target_is_check(source_expr flat.NodeId, s
 	source_type_shape_3 := flat.source_type_shape(source_type_id)
 	mappings := t.interface_conversion_impl_mappings(source_iface_id, target_iface_id)
 	if mappings.len == 0 {
-		if source_iface_id == u32(0) || target_iface_id == u32(0) || isnil(t.tc) {
-			return none
-		}
+		if source_iface_id == u32(0) || target_iface_id == u32(0) || isnil(t.tc) { return none }
 		// No type in the program implements both interfaces, so no value passes the test.
 		return t.make_bool_literal(false)
 	}
@@ -922,9 +842,7 @@ fn (t &Transformer) resolve_interface_pattern_interface(pattern_id u32) ?u32 {
 	for candidate_source_id in t.interface_pattern_candidates(pattern_id) {
 		iface_source_id := t.resolve_interface_type_name(candidate_source_id)
 
-		if iface_source_id != 0 {
-			return iface_source_id
-		}
+		if iface_source_id != 0 { return iface_source_id }
 	}
 	return none
 }
@@ -935,9 +853,7 @@ fn (mut t Transformer) transform_global_amp_interface_cast(node flat.Node, targe
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		cast = t.a.nodes[int(t.a.child(&node, 0))]
 	}
-	if cast.kind != .cast_expr || cast.children_count == 0 {
-		return none
-	}
+	if cast.kind != .cast_expr || cast.children_count == 0 { return none }
 	iface_name_source_id := t.resolve_interface_type_name(cast.source_value_id())
 	if iface_name_source_id == 0 || t.is_builtin_ierror_interface_name(iface_name_source_id) {
 		return none
@@ -951,9 +867,7 @@ fn (mut t Transformer) transform_global_amp_interface_cast(node flat.Node, targe
 	has_pending := t.pending_stmts.len > 0
 	t.pending_stmts.clear()
 	t.pending_stmts = old_pending
-	if has_pending {
-		return none
-	}
+	if has_pending { return none }
 	start := t.a.children.len
 	t.a.children << literal
 	ptr_type := (if target_type_id != u32(0) {
@@ -974,13 +888,9 @@ fn (mut t Transformer) transform_global_amp_interface_cast(node flat.Node, targe
 }
 
 fn (t &Transformer) mut_param_address_source_type(id flat.NodeId) ?u32 {
-	if int(id) < 0 {
-		return none
-	}
+	if int(id) < 0 { return none }
 	node := t.a.nodes[int(id)]
-	if node.kind != .prefix || node.op != .amp || node.children_count != 1 {
-		return none
-	}
+	if node.kind != .prefix || node.op != .amp || node.children_count != 1 { return none }
 	child := t.a.nodes[int(t.a.child(&node, 0))]
 	if child.kind != .ident || child.value.len == 0 || !t.mut_param_values[child.value] {
 		return none
@@ -993,31 +903,21 @@ fn (t &Transformer) mut_param_address_source_type(id flat.NodeId) ?u32 {
 	if flat.source_type_shape(base_type).has(.mutable_type) {
 		base_type = t.trimmed_type_id(flat.source_type_syntax(base_type).raw_base())
 	}
-	if base_type == 0 {
-		return none
-	}
+	if base_type == 0 { return none }
 	clean_source_id := t.normalize_type_alias(base_type)
-	if flat.source_type_shape(clean_source_id).has(.pointer) {
-		return clean_source_id
-	}
+	if flat.source_type_shape(clean_source_id).has(.pointer) { return clean_source_id }
 	return flat.source_type_composition_one(.pointer, clean_source_id)
 }
 
 // heaped_amp_local_address_child unwraps `&v` when `v` was already moved to the heap
 // because its address escapes. The interface box must store `v`, not `&*v`.
 fn (t &Transformer) heaped_amp_local_address_child(id flat.NodeId) ?flat.NodeId {
-	if !t.valid_node_id(id) {
-		return none
-	}
+	if !t.valid_node_id(id) { return none }
 	node := t.a.nodes[int(id)]
-	if node.kind != .prefix || node.op != .amp || node.children_count == 0 {
-		return none
-	}
+	if node.kind != .prefix || node.op != .amp || node.children_count == 0 { return none }
 	child_id := t.a.child(&node, 0)
 	child := t.a.nodes[int(child_id)]
-	if child.kind == .ident && child.value in t.heaped_amp_locals {
-		return child_id
-	}
+	if child.kind == .ident && child.value in t.heaped_amp_locals { return child_id }
 	return none
 }
 
@@ -1084,9 +984,7 @@ fn (mut t Transformer) make_interface_literal_from_expr(id flat.NodeId, iface_na
 		// `mut p &T` has `&&T` storage but its expression value is `&T`.
 		source_type = t.trim_pointer_type(t.var_type(source_node.value))
 	}
-	if source_type == 0 {
-		return none
-	}
+	if source_type == 0 { return none }
 	source_is_generic_mut_pointer_slot := source_is_mut_pointer_slot
 		&& source_node.value !in t.pointer_value_rvalues
 	source_expr := if source_is_generic_mut_pointer_slot {
@@ -1266,9 +1164,7 @@ fn (t &Transformer) interface_box_can_copy_array_element(id flat.NodeId, concret
 }
 
 fn (t &Transformer) interface_box_object_cast_needs_raw_call(concrete_type_id u32) bool {
-	if isnil(t.tc) {
-		return false
-	}
+	if isnil(t.tc) { return false }
 	target_source_id := t.tc.type_aliases.type_id(concrete_type_id) or {
 		(if !flat.source_type_shape(concrete_type_id).has(.dotted) {
 			(t.tc.type_aliases.type_id(t.tc.qualify_type_name(concrete_type_id)) or { return false })
@@ -1281,25 +1177,17 @@ fn (t &Transformer) interface_box_object_cast_needs_raw_call(concrete_type_id u3
 }
 
 fn (t &Transformer) interface_pointer_alias_source_needs_heap_copy(id flat.NodeId) bool {
-	if t.interface_pointer_source_needs_heap_copy(id) {
-		return true
-	}
-	if !t.valid_node_id(id) {
-		return false
-	}
+	if t.interface_pointer_source_needs_heap_copy(id) { return true }
+	if !t.valid_node_id(id) { return false }
 	node := t.a.nodes[int(id)]
 	if node.kind != .cast_expr || node.children_count == 0 || flat.source_type_shape(node.source_value_id()).has(.pointer)
 		|| !flat.source_type_shape(t.normalize_type_alias(node.source_value_id())).has(.pointer) {
 		return false
 	}
 	arg_id := t.a.child(&node, 0)
-	if !t.valid_node_id(arg_id) {
-		return false
-	}
+	if !t.valid_node_id(arg_id) { return false }
 	arg := t.a.nodes[int(arg_id)]
-	if arg.kind != .prefix || arg.op != .amp || arg.children_count == 0 {
-		return false
-	}
+	if arg.kind != .prefix || arg.op != .amp || arg.children_count == 0 { return false }
 	return t.interface_pointer_source_root_is_local(t.a.child(&arg, 0))
 }
 
@@ -1316,9 +1204,7 @@ fn (t &Transformer) ident_is_global_pointer_to_interface(name string, iface_name
 		}
 	}
 	if typ := t.tc.file_scope.lookup_id(flat.source_type_id(name)) {
-		if t.type_is_pointer_to_interface(typ, iface_name_id) {
-			return true
-		}
+		if t.type_is_pointer_to_interface(typ, iface_name_id) { return true }
 	}
 	if t.cur_module.len > 0 {
 		qname := '${t.cur_module}.${name}'
@@ -1336,9 +1222,7 @@ fn (t &Transformer) type_is_pointer_to_interface(typ types.Type, iface_name_id u
 	if typ is types.Pointer {
 		return t.resolve_interface_type_name(typ.base_type.source_type_id()) == iface_name_id
 	}
-	if typ is types.Alias {
-		return t.type_is_pointer_to_interface(typ.base_type, iface_name_id)
-	}
+	if typ is types.Alias { return t.type_is_pointer_to_interface(typ.base_type, iface_name_id) }
 	return false
 }
 
@@ -1410,17 +1294,11 @@ fn (mut t Transformer) transform_interface_method_call(id flat.NodeId, node flat
 	if specialized_ret_type_source_id != 0 {
 		t.set_node_typ(int(transformed_id), specialized_ret_type_source_id)
 	}
-	if interface_name == 0 {
-		return transformed_id
-	}
+	if interface_name == 0 { return transformed_id }
 	transformed := t.a.nodes[int(transformed_id)]
-	if transformed.kind != .call || transformed.children_count == 0 {
-		return transformed_id
-	}
+	if transformed.kind != .call || transformed.children_count == 0 { return transformed_id }
 	callee := t.a.child_node(&transformed, 0)
-	if callee.kind != .selector || callee.children_count == 0 {
-		return transformed_id
-	}
+	if callee.kind != .selector || callee.children_count == 0 { return transformed_id }
 	base := t.a.child(callee, 0)
 	base_node := t.a.nodes[int(base)]
 	original_base := if interface_base != flat.empty_node {
@@ -1466,13 +1344,9 @@ fn (mut t Transformer) transform_interface_method_call(id flat.NodeId, node flat
 }
 
 fn (t &Transformer) specialized_interface_method_call_return_type(_id flat.NodeId, node flat.Node) ?u32 {
-	if isnil(t.tc) || node.kind != .call || node.children_count == 0 {
-		return none
-	}
+	if isnil(t.tc) || node.kind != .call || node.children_count == 0 { return none }
 	callee := t.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0 {
-		return none
-	}
+	if callee.kind != .selector || callee.children_count == 0 { return none }
 	base_id := t.a.child(callee, 0)
 	mut base_type := t.raw_const_type_name_for_expr(base_id) or { u32(0) }
 	if base_type == 0 {
@@ -1485,14 +1359,10 @@ fn (t &Transformer) specialized_interface_method_call_return_type(_id flat.NodeI
 		base_type = t.subst_type(base_type, t.active_specialization_args.ids)
 	}
 	iface_name_source_id_2 := t.resolve_interface_type_name(base_type)
-	if iface_name_source_id_2 == 0 {
-		return none
-	}
+	if iface_name_source_id_2 == 0 { return none }
 	decl_key := t.tc.interface_method_signature_key(iface_name_source_id_2, callee.value) or { return none }
 	_, ret := t.tc.specialized_interface_method_signature(iface_name_source_id_2, decl_key)
-	if ret is types.Unknown || ret is types.Void {
-		return none
-	}
+	if ret is types.Unknown || ret is types.Void { return none }
 	ret_name := ret.source_type_id()
 	if ret_name == 0 || ret_name in [flat.source_type_unknown, flat.source_type_void] {
 		return none
@@ -1508,22 +1378,14 @@ fn (t &Transformer) selector_reads_interface_field(node flat.Node) bool {
 	}
 	iface_name_source_id_3 := t.resolve_interface_type_name(t.node_type(t.a.child(&node, 0)))
 
-	if iface_name_source_id_3 == 0 {
-		return false
-	}
-	if _ := t.interface_field_type_name(iface_name_source_id_3, node.value) {
-		return true
-	}
+	if iface_name_source_id_3 == 0 { return false }
+	if _ := t.interface_field_type_name(iface_name_source_id_3, node.value) { return true }
 	return false
 }
 
 fn (t &Transformer) interface_receiver_has_variant_projection(id flat.NodeId) bool {
-	if !t.valid_node_id(id) {
-		return false
-	}
-	if _ := t.generated_variant_access_type(id) {
-		return true
-	}
+	if !t.valid_node_id(id) { return false }
+	if _ := t.generated_variant_access_type(id) { return true }
 	node := t.a.nodes[int(id)]
 	if node.kind in [.selector, .prefix, .paren] && node.children_count > 0 {
 		return t.interface_receiver_has_variant_projection(t.a.child(&node, 0))
