@@ -38,19 +38,20 @@ fn test_handshake_type_from_u8_rejects_unassigned_value() {
 }
 
 fn test_encode_handshake_message_wire_format() {
-	body := [u8(0xaa), 0xbb, 0xcc]
-	msg := encode_handshake_message(.client_hello, body)!
-	assert msg == [u8(0x01), 0x00, 0x00, 0x03, 0xaa, 0xbb, 0xcc]
+	body := [u8(0xaa), 0xbb, 0xcc]!
+	msg := encode_handshake_message(.client_hello, body[..])!
+	expected := [u8(0x01), 0x00, 0x00, 0x03, 0xaa, 0xbb, 0xcc]!
+	assert msg == expected[..]
 }
 
 fn test_handshake_message_round_trip() {
-	body := []u8{len: 300, init: 0x42}
-	encoded := encode_handshake_message(.certificate, body)!
+	body := [300]u8{init: 0x42}
+	encoded := encode_handshake_message(.certificate, body[..])!
 
 	parsed, consumed := parse_handshake_message(encoded)!
 	assert consumed == encoded.len
 	assert parsed.typ == .certificate
-	assert parsed.body == body
+	assert parsed.body == body[..]
 }
 
 fn test_parse_handshake_message_only_consumes_one_message() {
@@ -58,8 +59,10 @@ fn test_parse_handshake_message_only_consumes_one_message() {
 	// stream that may contain more than one message; this function must
 	// not assume `buf` is exactly one message and must report the exact
 	// byte count so the caller can advance correctly.
-	first := encode_handshake_message(.server_hello, [u8(1), 2, 3])!
-	second := encode_handshake_message(.finished, [u8(9), 9])!
+	first_body := [u8(1), 2, 3]!
+	first := encode_handshake_message(.server_hello, first_body[..])!
+	second_body := [u8(9), 9]!
+	second := encode_handshake_message(.finished, second_body[..])!
 	mut combined := []u8{cap: first.len + second.len}
 	combined << first
 	combined << second
@@ -67,16 +70,17 @@ fn test_parse_handshake_message_only_consumes_one_message() {
 	parsed, consumed := parse_handshake_message(combined)!
 	assert consumed == first.len
 	assert parsed.typ == .server_hello
-	assert parsed.body == [u8(1), 2, 3]
+	assert parsed.body == first_body[..]
 
 	parsed2, consumed2 := parse_handshake_message(combined[consumed..])!
 	assert consumed2 == second.len
 	assert parsed2.typ == .finished
-	assert parsed2.body == [u8(9), 9]
+	assert parsed2.body == second_body[..]
 }
 
 fn test_parse_handshake_message_rejects_truncated_header() {
-	parse_handshake_message([u8(0x01), 0x00, 0x00]) or {
+	truncated := [u8(0x01), 0x00, 0x00]!
+	parse_handshake_message(truncated[..]) or {
 		assert err.msg().contains('truncated')
 		return
 	}
@@ -85,7 +89,8 @@ fn test_parse_handshake_message_rejects_truncated_header() {
 
 fn test_parse_handshake_message_rejects_truncated_body() {
 	// Header claims a 5-byte body but only 2 bytes follow.
-	parse_handshake_message([u8(0x01), 0x00, 0x00, 0x05, 0xaa, 0xbb]) or {
+	truncated := [u8(0x01), 0x00, 0x00, 0x05, 0xaa, 0xbb]!
+	parse_handshake_message(truncated[..]) or {
 		assert err.msg().contains('truncated')
 		return
 	}

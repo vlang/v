@@ -51,14 +51,14 @@ fn build_test_certificate_body(entries []u8) []u8 {
 }
 
 fn test_parse_certificate_single_entry_round_trip() {
-	cert_data := []u8{len: 300, init: 0x42}
-	entry := build_test_certificate_entry(cert_data, []u8{})
+	cert_data := [300]u8{init: 0x42}
+	entry := build_test_certificate_entry(cert_data[..], []u8{})
 	body := build_test_certificate_body(entry)
 
 	parsed := parse_certificate(body)!
 	assert parsed.certificate_request_context.len == 0
 	assert parsed.certificate_list.len == 1
-	assert parsed.certificate_list[0].cert_data == cert_data
+	assert parsed.certificate_list[0].cert_data == cert_data[..]
 	assert parsed.certificate_list[0].extensions.len == 0
 }
 
@@ -76,14 +76,14 @@ fn test_parse_certificate_single_entry_round_trip() {
 // none, matching this function's existing all-or-nothing parse contract
 // (a failure anywhere aborts the whole parse, never partially succeeds).
 fn test_parse_certificate_rejects_entry_with_illegal_extension() {
-	leaf_cert := []u8{len: 200, init: 0xaa}
-	intermediate_cert := []u8{len: 150, init: 0xbb}
+	leaf_cert := [200]u8{init: 0xaa}
+	intermediate_cert := [150]u8{init: 0xbb}
 
-	sv := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]
-	leaf_ext := encode_extension(ext_supported_versions, sv)!
+	sv := [u8(tls_version_1_3 >> 8), u8(tls_version_1_3)]!
+	leaf_ext := encode_extension(ext_supported_versions, sv[..])!
 
-	leaf_entry := build_test_certificate_entry(leaf_cert, leaf_ext)
-	intermediate_entry := build_test_certificate_entry(intermediate_cert, []u8{})
+	leaf_entry := build_test_certificate_entry(leaf_cert[..], leaf_ext)
+	intermediate_entry := build_test_certificate_entry(intermediate_cert[..], []u8{})
 	mut entries := []u8{cap: leaf_entry.len + intermediate_entry.len}
 	entries << leaf_entry
 	entries << intermediate_entry
@@ -117,7 +117,8 @@ fn test_parse_certificate_rejects_empty_cert_data() {
 
 fn test_parse_certificate_rejects_truncated_context() {
 	// Declares a 5-byte certificate_request_context but supplies none.
-	parse_certificate([u8(0x05)]) or {
+	truncated := [u8(0x05)]!
+	parse_certificate(truncated[..]) or {
 		assert err.msg().contains('truncated')
 		return
 	}
@@ -125,8 +126,8 @@ fn test_parse_certificate_rejects_truncated_context() {
 }
 
 fn test_parse_certificate_rejects_list_length_mismatch() {
-	cert_data := []u8{len: 10, init: 0x01}
-	entry := build_test_certificate_entry(cert_data, []u8{})
+	cert_data := [10]u8{init: 0x01}
+	entry := build_test_certificate_entry(cert_data[..], []u8{})
 	mut body := build_test_certificate_body(entry)
 	// Corrupt the declared certificate_list length (at offset 1..4, since
 	// certificate_request_context is empty) to claim one extra byte.
@@ -149,11 +150,11 @@ fn build_test_certificate_verify_body(algorithm u16, signature []u8) []u8 {
 }
 
 fn test_parse_certificate_verify_round_trip() {
-	signature := []u8{len: 64, init: 0x99}
-	body := build_test_certificate_verify_body(sig_scheme_ecdsa_secp256r1_sha256, signature)
+	signature := [64]u8{init: 0x99}
+	body := build_test_certificate_verify_body(sig_scheme_ecdsa_secp256r1_sha256, signature[..])
 	parsed := parse_certificate_verify(body)!
 	assert parsed.algorithm == sig_scheme_ecdsa_secp256r1_sha256
-	assert parsed.signature == signature
+	assert parsed.signature == signature[..]
 }
 
 const certificate_test_signature = [u8(1), 2, 3]
