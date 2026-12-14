@@ -448,19 +448,6 @@ fn test_h3_conn_peer_control_stream_settings_then_second_settings_rejected() {
 	}
 }
 
-fn test_h3_conn_rejects_push_promise_on_control_stream() {
-	mut c, mut h, server_keys, now := h3_test_conn()!
-	defer {
-		c.handshake.free()
-	}
-	buf := conn_test_concat_bytes(h3_test_control_with_settings, encode_cancel_push_frame(0)!)
-	frame := server_uni_stream_frame(0, buf)!
-	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
-	if _ := h.poll(datagram.bytes, now) {
-		assert false, 'CANCEL_PUSH must be rejected -- this client never authorizes push'
-	}
-}
-
 fn test_h3_conn_opens_own_streams_and_accepts_settings_after_unknown_stream() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
@@ -556,7 +543,7 @@ fn check_interim_response(mut h H3Conn, mut peer_encoder QpackEncoder, server_ke
 
 // A pooled connection must release per-request state without disturbing
 // other requests that are still in flight (regression for PR #28129).
-fn test_h3_conn_prunes_completed_and_failed_request_streams() {
+fn test_h3_conn_request_cleanup_and_cancel_push_error() {
 	mut c, mut h, server_keys, now := h3_test_conn()!
 	defer {
 		c.handshake.free()
@@ -602,6 +589,18 @@ fn test_h3_conn_prunes_completed_and_failed_request_streams() {
 	last := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), fin, server_keys, false)!
 	h.poll(last.bytes, now + 2)!
 	assert failed !in h.dead_request_streams
+
+	// The connection survived the request error. CANCEL_PUSH
+	// for an unauthorized push ID must fail the entire connection.
+	assert h.established()
+	buf := conn_test_concat_bytes(h3_test_control_with_settings, encode_cancel_push_frame(0)!)
+	frame := server_uni_stream_frame(0, buf)!
+	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
+	h.poll(datagram.bytes, now + 3) or {
+		assert err.code() == int(H3ErrorCode.id_error), err.msg()
+		return
+	}
+	assert false, 'CANCEL_PUSH must be rejected when no push ID was authorized'
 }
 
 // test_h3_conn_blocked_headers_retry_after_delayed_encoder_instruction is
