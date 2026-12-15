@@ -4639,6 +4639,11 @@ fn (mut g Gen) struct_fields(fields []flat.NodeId, body_start int, end int, comp
 		pads_comment := int(fid) in comment_align && !preserve_attr_suffix
 		if is_embed {
 			g.write(g.type_text(f.value))
+			// An imported embed keeps its default (`mod.Inner = mod.Inner{}`).
+			if f.children_count > 0 {
+				g.write(' = ')
+				g.expr(g.a.child(f, 0))
+			}
 		} else {
 			prefix := inline_field_access(flags)
 			g.write(prefix)

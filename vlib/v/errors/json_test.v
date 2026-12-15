@@ -139,3 +139,10 @@ fn test_json_output_is_off_until_requested() {
 	set_json_output(false)
 	assert !json_output()
 }
+
+fn test_agent_codes_ignore_words_in_identifiers() {
+	assert agent_error_code('warning:', 'unused variable: `expected_type`') == 'E_CHECK_UNUSED'
+	assert agent_error_code('error:', 'cannot assign to immutable variable `unused`') == 'E_ERROR'
+	assert agent_error_code('error:', 'expected type, got `+`') == 'E_PARSER_EXPECTED_TYPE'
+	assert agent_error_code('error:', 'expected `}`, got `my_type`') == 'E_PARSER_EXPECTED'
+}

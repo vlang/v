@@ -123,11 +123,11 @@ fn windows_stat_path_end(path string) int {
 	return path_end
 }
 
-// lstat is the same as stat() for Windows, including reporting symbolic links as regular files.
-// Unlike stat(), it can also report a dangling symbolic link.
+// lstat reports the hard link count for regular files and can also report a dangling symlink.
+// Like stat(), it follows symbolic links when the target exists.
 @[inline]
 pub fn lstat(path string) !Stat {
-	return stat(path) or {
+	st := stat(path) or {
 		if !windows_should_try_dangling_symlink_stat(err.code()) {
 			return err
 		}
@@ -136,6 +136,16 @@ pub fn lstat(path string) !Stat {
 		}
 		return err
 	}
+	// The Windows CRT reports one link even when a file has multiple names.
+	if st.get_filetype() == .regular {
+		if info := windows_stat_file_information(path) {
+			return Stat{
+				...st
+				nlink: info.number_of_links
+			}
+		}
+	}
+	return st
 }
 
 fn windows_should_try_dangling_symlink_stat(error_code int) bool {

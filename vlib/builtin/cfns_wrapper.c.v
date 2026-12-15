@@ -10,7 +10,7 @@ fn string_index_byte(data &u8, size int, needle u8) int {
 	if size <= 0 {
 		return -1
 	}
-	$if freestanding || vinix || native || v2_native_windows_pe_minimal ? {
+	$if freestanding || vinix || (native && (!macos || !arm64)) || v2_native_windows_pe_minimal ? {
 		for i in 0 .. size {
 			if unsafe { data[i] } == needle {
 				return i
@@ -95,7 +95,7 @@ fn string_contains_byte(data &u8, size int, needle u8) bool {
 	if size <= 0 {
 		return false
 	}
-	$if freestanding || vinix || native || v2_native_windows_pe_minimal ? {
+	$if freestanding || vinix || (native && (!macos || !arm64)) || v2_native_windows_pe_minimal ? {
 		return string_index_byte(data, size, needle) >= 0
 	} $else {
 		$if prod && !tinyc && !msvc && !native {

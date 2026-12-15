@@ -250,7 +250,21 @@ __global map_empty_data = VMapData{
 
 @[inline]
 fn map_eq_string(a voidptr, b voidptr) bool {
-	return fast_string_eq(*unsafe { &string(a) }, *unsafe { &string(b) })
+	$if native ? {
+		// Both arguments point to string keys. Read their fields in place to
+		// avoid passing two full string descriptors through the native ABI.
+		left := unsafe { &string(a) }
+		right := unsafe { &string(b) }
+		if left.len != right.len {
+			return false
+		}
+		if left.len == 0 {
+			return true
+		}
+		return string_bytes_equal(left.str, right.str, left.len)
+	} $else {
+		return fast_string_eq(*unsafe { &string(a) }, *unsafe { &string(b) })
+	}
 }
 
 @[inline]

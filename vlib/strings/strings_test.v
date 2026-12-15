@@ -95,6 +95,12 @@ fn test_find_between_pair_family() {
 	}
 }
 
+fn test_find_between_pair_string_with_empty_markers() {
+	assert strings.find_between_pair_string('abc', '', '!') == ''
+	assert strings.find_between_pair_string('[[value', '[', '') == ''
+	assert strings.find_between_pair_string('abc', '', '') == ''
+}
+
 fn test_split_capital() {
 	assert strings.split_capital('') == []
 	assert strings.split_capital('abc') == ['abc']

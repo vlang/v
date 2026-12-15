@@ -386,6 +386,8 @@ jobs:
       VFLAGS: -cc gcc
       VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
       VTEST_SELF_SHARD_COUNT: '4'
+      # compiler_errors_test runs over 1900 compiler processes under MinGW.
+      VTEST_TIMEOUT: '900'
       VTEST_SHOW_LONGEST_BY_RUNTIME: 3
       VTEST_SHOW_LONGEST_BY_COMPTIME: 3
       VTEST_SHOW_LONGEST_BY_TOTALTIME: 3
