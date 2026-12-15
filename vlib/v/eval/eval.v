@@ -1,5 +1,6 @@
 module eval
 
+import math
 import os
 import strconv
 import v.flat
@@ -6658,7 +6659,7 @@ fn (mut e Eval) apply_infix(op flat.Op, left Value, right Value) !Value {
 		}
 		.power {
 			if left is f64 || right is f64 {
-				return Value(e.value_as_f64(left)! ** e.value_as_f64(right)!)
+				return Value(math.pow(e.value_as_f64(left)!, e.value_as_f64(right)!))
 			}
 			return Value(eval_integer_power(e.value_as_int(left)!, e.value_as_int(right)!))
 		}
