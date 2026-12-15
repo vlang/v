@@ -71,18 +71,19 @@ pub fn system_args(args []string) ! {
 @[params]
 pub struct Flow {
 pub:
-	id    string @[required]
-	name  string // display name, derived from the id when unset
-	help  string
-	cmd   string   // command identity; bump when the body changes, to defeat skips
-	takes []string // input files and directories
-	deps  []Dep    // explicit dependencies, beyond those inferred from takes
-	gives []string // output files and directories
-	check Check = .mtime
-	pre   []FlowDep // hooks run before this flow
-	post  []FlowDep // hooks run after this flow
-	flags []Flag    // command line switches this flow reads with `flag`
-	flow  FlowFn @[required]
+	id      string @[required]
+	name    string // display name, derived from the id when unset
+	help    string
+	cmd     string   // command identity; bump when the body changes, to defeat skips
+	takes   []string // input files and directories
+	deps    []Dep    // explicit dependencies, beyond those inferred from takes
+	gives   []string // output files and directories
+	depfile string   // write discovered inputs here in Makefile depfile syntax
+	check   Check = .mtime
+	pre     []FlowDep // hooks run before this flow
+	post    []FlowDep // hooks run after this flow
+	flags   []Flag    // command line switches this flow reads with `flag`
+	flow    FlowFn @[required]
 mut:
 	enabled      []string // the flags set on the command line
 	script_flags []string // the ids declared with `Context.flag`
@@ -404,11 +405,12 @@ fn dep_inputs(f Flow) []string {
 // dependencies, including order-only ones.
 fn (c &Context) producers(flow Flow) []string {
 	mut ids := []string{}
+	inputs := all_inputs(flow, c.cache_dir)
 	for other in c.flows {
 		if other.id == flow.id {
 			continue
 		}
-		if flow.takes.any(overlaps_any(it, other.gives)) {
+		if inputs.any(overlaps_any(it, other.gives)) {
 			ids << other.id
 			continue
 		}
@@ -808,14 +810,15 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	// checked here and not earlier: a required pre hook or a dependency may
 	// have just removed or rebuilt the outputs
 	digest := if f.check == .hash { c.digest(f) } else { '' }
-	skip := !os.exists(dirty_path(f, c.cache_dir)) && !dep_inputs(f).any(pass.plans_input(it))
-		&& !f.gives.any(pass.plans_input(it)) && match f.check {
-		.mtime {
-			!f.flags.any(it.id in c.enabled) && is_up_to_date(f, c.cache_dir) && c.identity_unchanged(f)
+	skip := !os.exists(dirty_path(f, c.cache_dir)) && deps_state_available(f, c.cache_dir)
+		&& !all_inputs(f, c.cache_dir).any(pass.plans_input(it)) && !f.gives.any(pass.plans_input(it))
+		&& match f.check {
+			.mtime {
+				!f.flags.any(it.id in c.enabled) && is_up_to_date(f, c.cache_dir) && c.identity_unchanged(f)
+			}
+			.hash { is_unchanged(f, digest, c.cache_dir) }
+			.none { false }
 		}
-		.hash { is_unchanged(f, digest, c.cache_dir) }
-		.none { false }
-	}
 	if skip {
 		println('>> ${f.display_name()} (skip)')
 		pass.skipped++
@@ -868,9 +871,24 @@ fn (c &Context) run_body(f Flow, digest string) ! {
 			return error('flow `${f.id}` did not produce `${path}`')
 		}
 	}
+	if f.depfile != '' {
+		// store what the tool discovered, so that later runs can check it before
+		// deciding to skip. A missing depfile after success is a script mistake.
+		paths := parse_depfile(f.depfile) or {
+			return error('flow `${f.id}` has a bad depfile: ${err.msg()}')
+		}
+		os.mkdir_all(os.dir(deps_path(f, c.cache_dir)))!
+		os.write_file(deps_path(f, c.cache_dir), paths.join('\n'))!
+	}
 	if f.check == .hash {
+		mut stamp_digest := digest
+		if f.depfile != '' {
+			// the first run discovers inputs that were absent from the key above;
+			// store a digest that already includes them so the next run can skip
+			stamp_digest = c.digest(f)
+		}
 		os.mkdir_all(os.dir(stamp_path(f, c.cache_dir)))!
-		os.write_file(stamp_path(f, c.cache_dir), digest)!
+		os.write_file(stamp_path(f, c.cache_dir), stamp_digest)!
 	}
 	if f.check == .mtime {
 		os.mkdir_all(os.dir(identity_path(f, c.cache_dir)))!
@@ -942,11 +960,155 @@ fn (c &Context) identity_unchanged(f Flow) bool {
 	return stored == c.identity(f)
 }
 
+// deps_path is where a flow keeps the inputs discovered from its depfile.
+fn deps_path(f Flow, cache_dir string) string {
+	return state_file('deps', f, cache_dir)
+}
+
+// deps_state_available reports whether the discovered dependencies of a
+// depfile flow are known. A missing or unreadable state is a cache miss: the
+// flow must run, because its skip check would otherwise trust only `takes`.
+fn deps_state_available(f Flow, cache_dir string) bool {
+	if f.depfile == '' {
+		return true
+	}
+	_ := os.read_file(deps_path(f, cache_dir)) or { return false }
+	return true
+}
+
+// discovered_deps returns the paths recorded from the flow's last successful
+// depfile. They are implicit inputs: changes in them defeat the skip check.
+fn discovered_deps(f Flow, cache_dir string) []string {
+	content := os.read_file(deps_path(f, cache_dir)) or { return []string{} }
+	return content.split('\n').filter(it != '')
+}
+
+// all_inputs is every path whose content or mtime can affect the flow's output:
+// declared inputs, explicit path dependencies, and depfile-discovered inputs.
+fn all_inputs(f Flow, cache_dir string) []string {
+	mut inputs := dep_inputs(f)
+	inputs << discovered_deps(f, cache_dir)
+	return inputs
+}
+
+// parse_depfile reads the Makefile-style dependency file written by a flow.
+// Only the part after the target separator on each logical line is used, which
+// is enough for the output of compiler -MD flags. A Windows drive prefix like
+// `C:\` is part of the target, not the separator, and a doubled trailing
+// backslash is an escaped one rather than a continuation. Lines starting with
+// `#` are skipped; a line without a separator, or a file ending in an unfolded
+// continuation, is an error instead of a silently incomplete dependency list.
+fn parse_depfile(path string) ![]string {
+	content := os.read_file(path) or { return error('could not read depfile `${path}`') }
+	mut logical := []string{}
+	mut line := ''
+	for raw in content.split('\n') {
+		part := raw.trim_space()
+		// An odd number of trailing backslashes continues the line: the last
+		// one is not itself escaped.
+		mut trailing := 0
+		for trailing < part.len && part[part.len - 1 - trailing] == `\\` {
+			trailing++
+		}
+		if trailing % 2 == 1 {
+			line += ' ' + part[..part.len - 1]
+			continue
+		}
+		logical << line + ' ' + part
+		line = ''
+	}
+	if line != '' {
+		return error('depfile `${path}` ends with a line continuation')
+	}
+	mut paths := []string{}
+	for entry in logical {
+		text := entry.trim_space()
+		if text == '' || text.starts_with('#') {
+			continue
+		}
+		colon := depfile_target_colon(text)
+		if colon < 0 {
+			return error('depfile line has no target separator: `${text}`')
+		}
+		for word in depfile_words(text[colon + 1..]) {
+			if word != '' && word !in paths {
+				paths << word
+			}
+		}
+	}
+	return paths
+}
+
+// depfile_target_colon returns the index of the colon separating the targets
+// of a depfile line from its dependencies, or -1. A colon after a drive letter
+// (`C:\` or `C:/`) belongs to the target path, and an escaped colon is a
+// literal one.
+fn depfile_target_colon(line string) int {
+	mut i := 0
+	for i < line.len {
+		b := line[i]
+		if b == `\\` {
+			i += 2
+			continue
+		}
+		if b == `:` {
+			after_word_start := i == 1 || (i > 1 && line[i - 2] in [` `, u8(9)])
+			drive := i > 0 && line[i - 1].is_letter() && after_word_start && i + 1 < line.len
+				&& line[i + 1] in [`\\`, `/`]
+			if !drive {
+				return i
+			}
+		}
+		i++
+	}
+	return -1
+}
+
+// depfile_words splits a Makefile dependency list, keeping escaped spaces and
+// other escaped separators inside a single path. `fields()` would split
+// `header\ with\ space.h` before the backslash could be removed. A backslash
+// not followed by a Makefile metacharacter is kept, as in Windows paths, and a
+// doubled `$` is the Make escape of a literal one.
+fn depfile_words(text string) []string {
+	mut words := []string{}
+	mut word := []u8{}
+	mut i := 0
+	for i < text.len {
+		b := text[i]
+		if b == `\\` && i + 1 < text.len && text[i + 1] in [` `, u8(9), `#`, `:`, `$`, `\\`] {
+			word << text[i + 1]
+			i += 2
+			continue
+		}
+		if b == `$` && i + 1 < text.len && text[i + 1] == `$` {
+			word << `$`
+			i += 2
+			continue
+		}
+		if b == ` ` || b == u8(9) {
+			if word.len > 0 {
+				words << word.bytestr()
+				word = []u8{}
+			}
+		} else {
+			word << b
+		}
+		i++
+	}
+	if word.len > 0 {
+		words << word.bytestr()
+	}
+	return words
+}
+
 // excluded_keys are the paths left out of the inputs of `f`: its outputs, and
 // the state imp keeps.
 fn excluded_keys(f Flow, cache_dir string) []string {
 	mut keys := f.gives.map(path_key(it))
 	keys << path_key(cache_dir)
+	if f.depfile != '' {
+		keys << path_key(f.depfile)
+	}
 	return keys
 }
 
@@ -956,7 +1118,7 @@ fn excluded_keys(f Flow, cache_dir string) []string {
 fn (c &Context) digest(f Flow) string {
 	mut lines := []string{}
 	excluded := excluded_keys(f, c.cache_dir)
-	for path in dep_inputs(f) {
+	for path in all_inputs(f, c.cache_dir) {
 		hash_path(path, path_key(path), excluded, mut lines)
 	}
 	lines.sort()
@@ -992,7 +1154,8 @@ fn hash_path(path string, key string, excluded []string, mut lines []string) {
 // is_unchanged reports whether a hash flow can be skipped. Like mtime flows, it
 // needs outputs and all inputs present.
 fn is_unchanged(f Flow, digest string, cache_dir string) bool {
-	if f.gives.len == 0 || dep_inputs(f).any(!os.exists(it)) || f.gives.any(!os.exists(it)) {
+	if f.gives.len == 0 || all_inputs(f, cache_dir).any(!os.exists(it))
+		|| f.gives.any(!os.exists(it)) {
 		return false
 	}
 	return (os.read_file(stamp_path(f, cache_dir)) or { '' }) == digest
@@ -1007,7 +1170,8 @@ fn is_unchanged(f Flow, digest string, cache_dir string) bool {
 // of one second, so a tie counts as out of date: a needless rebuild beats a
 // stale binary.
 fn is_up_to_date(f Flow, cache_dir string) bool {
-	if f.gives.len == 0 || dep_inputs(f).any(!os.exists(it)) || f.gives.any(!os.exists(it)) {
+	if f.gives.len == 0 || all_inputs(f, cache_dir).any(!os.exists(it))
+		|| f.gives.any(!os.exists(it)) {
 		return false
 	}
 	excluded := excluded_keys(f, cache_dir)
@@ -1016,7 +1180,7 @@ fn is_up_to_date(f Flow, cache_dir string) bool {
 		oldest_output = min_i64_of(oldest_output, oldest_mtime(path))
 	}
 	mut newest_input := i64(0)
-	for path in dep_inputs(f) {
+	for path in all_inputs(f, cache_dir) {
 		newest_input = max_i64_of(newest_input, newest_mtime(path, path_key(path), excluded))
 	}
 	return newest_input < oldest_output
