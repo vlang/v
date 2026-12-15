@@ -26,8 +26,7 @@ fn test_build_of_vmod_only_directory_warns_about_missing_sources() {
 	os.write_file(os.join_path(dir, 'v.mod'), "module demo\n\nname: 'demo'\nversion: '0.1.0'\n")!
 	out := os.join_path(dir, 'empty_program')
 	result := os.exec([@VEXE, '-nocache', '-nocolor', '-o', out, dir])
-	// The build still fails today, further in; the warning must name the real
-	// cause before those errors.
+	assert result.exit_code == 0, result.output
 	assert result.output.contains('warning: no V source files were found in directory'), result.output
 	assert result.output.contains(dir), result.output
 }
@@ -41,6 +40,38 @@ fn test_build_of_directory_with_sources_does_not_warn() {
 	os.write_file(os.join_path(dir, 'main.v'), "fn main() {\n\tprintln('hello')\n}\n")!
 	out := os.join_path(dir, 'program')
 	result := os.exec([@VEXE, '-nocache', '-nocolor', '-o', out, dir])
+	assert result.exit_code == 0, result.output
+	assert !result.output.contains('no V source files were found'), result.output
+}
+
+fn test_empty_directory_json_diagnostics() {
+	dir := os.join_path(os.vtmp_dir(), 'v3_empty_json_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	for strict in [false, true] {
+		mut args := [@VEXE, '-nocache', '-check', '-n', '-json-errors']
+		if strict {
+			args << '-W'
+		}
+		args << dir
+		result := os.exec(args)
+		assert result.exit_code == int(strict), result.output
+		severity := if strict { 'error' } else { 'warning' }
+		line := result.output.trim_space()
+		assert line.split_into_lines().len == 1, line
+		assert line.starts_with('{"severity":"${severity}","message":"no V source files were found in directory '), line
+		assert line.ends_with('for this target"}'), line
+	}
+}
+
+fn test_empty_directory_with_explicit_file_list_does_not_warn() {
+	root := os.join_path(os.vtmp_dir(), 'v3_empty_list_${os.getpid()}')
+	dir := os.join_path(root, 'empty')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn main() {}')!
+	result := os.exec([@VEXE, '-nocache', '-check', '-W', '-file-list', source, dir])
 	assert result.exit_code == 0, result.output
 	assert !result.output.contains('no V source files were found'), result.output
 }

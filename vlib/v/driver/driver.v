@@ -14823,11 +14823,8 @@ pub fn run(args []string) {
 		if unchanged_build_cache_enabled {
 			cache_state.source_selections << v3_receipt_source_selection(input_file, false, user_files)
 		}
-		if user_files.len == 0 {
-			if report_v3_removed_src_layout(input_file) {
-				exit(1)
-			}
-			eprintln('warning: no V source files were found in directory `${input_file}`; an empty program will be built. Check that the directory is the intended build target.')
+		if user_files.len == 0 && report_v3_removed_src_layout(input_file) {
+			exit(1)
 		}
 	} else {
 		user_files << input_file
@@ -14849,6 +14846,20 @@ pub fn run(args []string) {
 			eprintln('${listed_path} does not exist')
 			exit(1)
 		}
+	}
+	// Count explicit -file-list inputs, but not compiler-provided preludes.
+	if user_files.len == 0 && !parser_diagnostics_already_printed {
+		message := 'no V source files were found in directory `${input_file}` for this target'
+		severity := if effective_warns_are_errors { 'error:' } else { 'warning:' }
+		if compiler_errors.json_output() {
+			eprintln(compiler_errors.json_message(severity, message, []string{}))
+		} else {
+			eprintln('${severity} ${message}')
+		}
+		if effective_warns_are_errors {
+			exit(1)
+		}
+		v3_parser_diagnostics_printed(true)
 	}
 	if is_prof {
 		user_files << os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', 'profiled_program.v')
