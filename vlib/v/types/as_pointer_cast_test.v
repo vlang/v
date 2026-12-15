@@ -76,3 +76,23 @@ fn main() {
 ')
 	assert tc.errors.len == 0, tc.errors.str()
 }
+
+fn test_as_cast_preserves_indexed_and_parenthesized_interface_smartcasts() {
+	tc := as_pointer_cast_checker('module main
+struct Node { value int }
+interface Value { value int }
+fn main() {
+    values := [Value(Node{1})]
+    if values[0] is Node {
+        got := values[0] as Node
+        assert got.value == 1
+    }
+    value := Value(Node{2})
+    if value is Node {
+        got := (value) as Node
+        assert got.value == 2
+    }
+}
+')
+	assert tc.errors.len == 0, tc.errors.str()
+}
