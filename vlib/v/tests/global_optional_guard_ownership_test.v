@@ -25,3 +25,24 @@ fn test_global_optional_guard_does_not_consume_the_value() {
 	assert read()! == 'hello'
 	assert read()! == 'hello'
 }
+
+struct ArrayHolder {
+mut:
+	items ?[]int
+}
+
+__global array_holder = ArrayHolder{}
+
+fn read_items() ![]int {
+	if items := array_holder.items {
+		return items
+	}
+	return error('missing items')
+}
+
+fn test_global_guard_return_has_independent_storage() {
+	array_holder.items = [42, 7]
+	mut copy := read_items()!
+	copy[0] = 0
+	assert read_items()! == [42, 7]
+}

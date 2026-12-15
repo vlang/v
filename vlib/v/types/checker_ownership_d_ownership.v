@@ -2854,22 +2854,18 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
 		return
 	}
-	// A global outlives the function. A guard over its optional field reads a
-	// copy of the payload and must not clear the global's option as a move.
-	if source_name.len > 0
-		&& tc.ident_is_global_binding(source_name.all_before('.').all_before('[')) {
-		st.owned_vars.delete(name)
-		st.owned_var_types.delete(name)
-		return
-	}
+	// Check copies of global optional fields like caller-owned fields.
+	global_field := source_name.contains('.') && !source_name.contains('[')
+		&& tc.ident_is_global_binding(source_name.all_before('.'))
+		&& tc.a.node(tc.ownership_unwrap_expr(source_id)).kind == .selector
 	// An optional field reached through a pointer or `mut` parameter belongs to its
 	// caller. Copy the wrapper's payload as for an ordinary borrowed field read, rather
 	// than moving it out and clearing the caller's option. A map lookup guard through a
 	// borrowed alias (`if val := t[k]`) is not an option wrapper; it keeps the move check.
-	if source_name.len > 0 && tc.ownership_projection_reads_through_pointer(source_id)
+	if source_name.len > 0 && (global_field || tc.ownership_projection_reads_through_pointer(source_id))
 		&& tc.ownership_type_requires_destruction(typ)
 		&& !tc.ownership_guard_source_is_map_lookup(source_id) {
-		action := tc.ownership_borrowed_projection_action(source_id, pos)
+		action := tc.ownership_projection_action(source_id, pos, global_field)
 		if action == .clone_value {
 			tc.ownership_mark_owned(name, typ, pos)
 			return
@@ -16019,6 +16015,10 @@ pub fn (tc &TypeChecker) note_generated_borrowed_projection_copy(source flat.Nod
 // Allocating string ranges retain ownership; local string views remain non-owning. Other
 // cloneable values are marked for lowering; uncloneable values never fall through to moves.
 fn (mut tc TypeChecker) ownership_borrowed_projection_action(id flat.NodeId, pos flat.NodeId) OwnershipBorrowedProjectionAction {
+	return tc.ownership_projection_action(id, pos, false)
+}
+
+fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.NodeId, retained bool) OwnershipBorrowedProjectionAction {
 	clean_id := tc.ownership_unwrap_expr(id)
 	mut st := tc.ownership_state()
 	if action := st.borrowed_projection_actions[int(id)] {
@@ -16036,7 +16036,7 @@ fn (mut tc TypeChecker) ownership_borrowed_projection_action(id flat.NodeId, pos
 		return .owned_value
 	}
 	is_string_view := tc.ownership_expr_is_string_view(id)
-	if !is_string_view && !tc.ownership_expr_borrows_storage(id) {
+	if !retained && !is_string_view && !tc.ownership_expr_borrows_storage(id) {
 		return .not_borrowed
 	}
 	typ := tc.resolve_type(clean_id)
