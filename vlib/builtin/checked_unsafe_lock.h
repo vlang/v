@@ -8,12 +8,16 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-static SRWLOCK checked_unsafe_lock_object = SRWLOCK_INIT;
+// A spinlock built on Interlocked*, which every supported Windows and compiler
+// (including TinyCC targeting XP) provides, unlike the SRWLock declarations.
+static volatile LONG checked_unsafe_lock_word = 0;
 static void checked_unsafe_lock_acquire(void) {
-	AcquireSRWLockExclusive(&checked_unsafe_lock_object);
+	while (InterlockedCompareExchange(&checked_unsafe_lock_word, 1, 0) != 0) {
+		Sleep(0);
+	}
 }
 static void checked_unsafe_lock_release(void) {
-	ReleaseSRWLockExclusive(&checked_unsafe_lock_object);
+	InterlockedExchange(&checked_unsafe_lock_word, 0);
 }
 #elif defined(__unix__) || defined(__APPLE__) || defined(__linux__)
 #include <pthread.h>
