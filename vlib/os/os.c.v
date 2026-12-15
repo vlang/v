@@ -381,9 +381,9 @@ pub fn rename(src string, dst string) ! {
 				code)
 		}
 	} $else $if vlibc ? {
-		e := vlibc_rename(src, rdst)
+		e := vlibc_rename(src, dst)
 		if e != .enoerror {
-			return error_with_code('rename failed: ${e}', int(e))
+			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(int(e))}', int(e))
 		}
 		return
 	} $else {
@@ -787,16 +787,14 @@ pub fn is_readable(path string) bool {
 pub fn rm(path string) ! {
 	$if !freestanding && !syscalls {
 		$if vlibc ? {
-			// C.remove() unlinks both files and empty directories; try both.
-			// unlinkat(..., 0) reports EISDIR for an empty directory, so fall
-			// back to rmdir, just like the freestanding/syscalls branch below.
-			e := vlibc_unlink(path)
-			if e == .eisdir {
-				e2 := vlibc_rmdir(path)
-				if e2 != .enoerror {
-					return error_with_code('rm failed: ${e2}', int(e2))
+			// Darwin reports EPERM for directories. Preserve the original error
+			// when a file or symlink cannot be unlinked.
+			mut e := vlibc_unlink(path)
+			if e == .eisdir || e == .eperm {
+				dir_err := vlibc_rmdir(path)
+				if dir_err != .enotdir {
+					e = dir_err
 				}
-				return
 			}
 			if e != .enoerror {
 				return error_with_code('rm failed: ${e}', int(e))
@@ -805,14 +803,13 @@ pub fn rm(path string) ! {
 		}
 	}
 	$if freestanding || syscalls {
-		// C.remove() unlinks both files and empty directories; try both
-		e := bf_unlink(path)
-		if e == 21 { // EISDIR
-			e2 := bf_rmdir(path)
-			if e2 != 0 {
-				return error_with_code('Failed to remove "${path}": ' + fsys_errno_message(e2), e2)
+		// bf_unlink translates errors to Linux numbers, including Darwin's EPERM.
+		mut e := bf_unlink(path)
+		if e == 21 || e == 1 { // EISDIR or EPERM
+			dir_err := bf_rmdir(path)
+			if dir_err != 20 { // ENOTDIR
+				e = dir_err
 			}
-			return
 		}
 		if e != 0 {
 			return error_with_code('Failed to remove "${path}": ' + fsys_errno_message(e), e)
@@ -1333,16 +1330,8 @@ pub fn chdir(path string) ! {
 @[manualfree]
 pub fn getwd() string {
 	$if vlibc ? {
-		$if linux && freestanding {
-			wd, e := vlibc_getcwd()
-			return if e == .enoerror { wd } else { '' }
-		} $else {
-			s, e := vlibc_getcwd()
-			if e != .enoerror {
-				return ''
-			}
-			return s
-		}
+		wd, e := vlibc_getcwd()
+		return if e == .enoerror { wd } else { '' }
 	}
 	unsafe {
 		$if freestanding || syscalls {

@@ -26,6 +26,12 @@ caller's allocator and survive later updates. These syscall-only environment ope
 serialized across V threads. Ignored or unchanged updates do not allocate, and a failed
 allocation leaves the old value intact. macOS ARM64 uses libSystem's environment services.
 
+### Temporary files
+
+`os.create_temp_file(dir)!` creates a new file exclusively and returns its path and open
+read/write handle. Pass an empty string to use `os.temp_dir()`. The requested Unix mode
+is `0600`. Close the handle and remove the file when you finish using it.
+
 ### Console input
 
 `os.get_raw_stdin()` reads to EOF and returns all input bytes, including newlines and NUL bytes.
@@ -459,8 +465,12 @@ fall back to `~/.cache` and `~/.config`. Variables from the other platform are i
 With `-d vlibc`, Unix C builds use the experimental raw syscall runtime for `read_file`,
 `read_bytes`, `write_file`, `write_bytes`, and `exists`. This applies to hosted builds and
 `-freestanding` builds. Hosted builds retain the normal C runtime startup.
+Hosted `-d vlibc` also uses the syscall runtime for `ls`, `mkdir`, `rmdir`, `rm`, and `rename`.
+The destination passed to `rename` is an exact path. `rm` removes empty directories
+and removes symlinks without following them.
 New files use mode `0666` filtered by the process umask. Read and write errors retain their
 POSIX error codes; interrupted operations retry. `exists` follows symbolic links.
+Hosted builds also use the syscall runtime for `chdir` and `getwd` with `-d vlibc`.
 See [the vlibc runtime notes](../builtin/README.vlibc.md) for supported platforms and limitations.
 
 ### `-freestanding` backend

@@ -489,6 +489,134 @@ pub fn (mut r Resource) use(other &Resource) {
 	assert fail_imported_mut_receiver.output.contains('cannot borrow `r` as immutable because it is borrowed as mutable'), fail_imported_mut_receiver.output
 }
 
+fn test_ownership_local_borrow_ends_after_last_read() {
+	code := '
+struct Conn {
+mut:
+	name string
+	in_work bool
+}
+
+struct Stmt {
+	c &Conn
+}
+
+fn (s Stmt) run() {
+	println(s.c.name)
+}
+
+fn start(mut conn Conn, cond bool) {
+	s := Stmt{c: &conn}
+	s.run()
+	conn.in_work = false
+	other := &conn
+	if cond {
+		conn.in_work = true
+	} else {
+		println(other.name)
+	}
+	conn.in_work = false
+}
+
+fn main() {
+	mut conn := Conn{name: "test"}
+	start(mut conn, true)
+	start(mut conn, false)
+	assert !conn.in_work
+	text := "text".clone()
+	r := &text
+	println(*r)
+	moved := text
+	assert moved == "text"
+}
+'
+	for flag in ['-ownership', '-autofree'] {
+		name := 'last_read${flag}'
+		build := run_ownership_check_with_flags(ownership_compiler, name, code, ['-gc', 'none',
+			flag])
+		assert build.exit_code == 0, build.output
+		binary := os.join_path(ownership_work_dir, name, 'out') + $if windows { '.exe' } $else { '' }
+		run := os.exec([binary])
+		assert run.exit_code == 0, run.output
+	}
+}
+
+fn test_ownership_local_borrow_stays_live() {
+	check_ownership_module_multi_rejections('live_loans', [
+		OwnershipModuleRejections{'live_references', '
+interface Drop {
+mut:
+	drop()
+}
+
+struct Reader implements Drop {
+	text &string
+}
+
+fn (mut r Reader) drop() {
+	println(*r.text)
+}
+
+fn live_sibling() {
+	mut text := "one".to_owned()
+	first := &text
+	second := &text
+	println(*first)
+	text = "second".to_owned()
+	println(*second)
+}
+
+fn deferred() {
+	text := "one".to_owned()
+	r := &text
+	defer { println(*r) }
+	transferred := text
+	println(transferred)
+}
+
+fn dropped() {
+	text := "one".to_owned()
+	reader := Reader{text: &text}
+	println(*reader.text)
+	moved := text
+	println(moved)
+}
+
+fn in_loop() {
+	mut text := "one".to_owned()
+	r := &text
+	for _ in 0 .. 2 {
+		println(*r)
+		text = "again".to_owned()
+	}
+}
+
+fn after_join(cond bool) {
+	mut text := "one".to_owned()
+	r := &text
+	if cond {
+		text = "two".to_owned()
+	}
+	println(*r)
+}
+
+fn main() {
+	live_sibling()
+	deferred()
+	dropped()
+	in_loop()
+	after_join(true)
+}
+', [
+			OwnershipRejectionSite{'text = "second".to_owned()', 'borrowed by `second`'},
+			OwnershipRejectionSite{'transferred := text', 'borrowed by `r`'},
+			OwnershipRejectionSite{'moved := text', 'borrowed by `reader.text`'},
+			OwnershipRejectionSite{'text = "again".to_owned()', 'borrowed by `r`'},
+			OwnershipRejectionSite{'text = "two".to_owned()', 'borrowed by `r`'},
+		]},
+	])
+}
+
 fn test_ownership_borrow_conflict_rejections() {
 	check_ownership_module_rejections('borrow_conflict_rejections', [
 		OwnershipModuleRejection{'explicit_borrow_then_move_call', "

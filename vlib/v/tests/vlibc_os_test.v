@@ -13,6 +13,12 @@ fn main() {
 			return
 		}
 	}
+	original := os.getwd()
+	work_dir := os.dir(os.args[1])
+	os.chdir(work_dir)!
+	assert os.getwd().ends_with(os.file_name(work_dir))
+	os.chdir(original)!
+	assert os.getwd() == original
 	check_vlibc_os_files(os.args[1..])!
 }
 '
@@ -23,10 +29,19 @@ fn main() {
 	root := os.args[1]
 	file_path := os.join_path(root, 'file.txt')
 	os.write_file(file_path, 'x')!
-	os.rm(file_path)!
-	assert !os.exists(file_path), 'regular file was not removed'
+	renamed := os.join_path(root, 'renamed.txt')
+	os.rename(file_path, renamed)!
+	assert !os.exists(file_path)
+	assert 'renamed.txt' in os.ls(root)!
+	mut refused := false
+	os.rename(renamed, root) or { refused = true }
+	assert refused && os.exists(renamed)
+	os.rm(renamed)!
+	assert !os.exists(renamed), 'regular file was not removed'
 
 	empty_dir := os.join_path(root, 'empty')
+	os.mkdir(empty_dir)!
+	os.rmdir(empty_dir)!
 	os.mkdir(empty_dir)!
 	os.rm(empty_dir)!
 	assert !os.exists(empty_dir), 'empty directory was not removed'
@@ -38,6 +53,37 @@ fn main() {
 	println('rm ok')
 }
 "
+
+fn vlibc_os_compile_args(freestanding bool, optimized bool) []string {
+	mut args := [@VEXE, '-nocache', '-d', 'vlibc']
+	job := os.getenv('GITHUB_JOB')
+	msan_job := $if linux { job == 'sanitize-memory-clang' } $else { false }
+	asan_job := $if linux { job == 'sanitize-address-clang-without-gc' } $else { false }
+	if msan_job || asan_job {
+		args << ['-gc', 'none']
+		asan_glibc := $if glibc ? { asan_job } $else { false }
+		if msan_job || asan_glibc {
+			args << '-glibc'
+		}
+	}
+	if freestanding { args << '-freestanding' }
+	if optimized {
+		args << '-prod'
+		if msan_job || asan_job {
+			// The file checks only need ordinary C optimization.
+			args << ['-no-prod-options', '-cflags', '-O1']
+		}
+	}
+	$if linux && arm64 {
+		if !optimized && msan_job && os.getenv('VFLAGS') == '' {
+			// TinyCC cannot assemble Vlibc's ARM64 svc instructions.
+			if cc := os.find_abs_path_of_executable('cc') {
+				args << ['-cc', cc]
+			}
+		}
+	}
+	return args
+}
 
 fn test_vlibc_os_file_operations() {
 	$if !(linux || macos || freebsd || openbsd || netbsd || dragonfly || solaris) {
@@ -55,39 +101,12 @@ fn test_vlibc_os_file_operations() {
 	missing := os.join_path(root, 'missing')
 	link := os.join_path(root, 'link')
 	os.symlink(path, link)!
-	mut compiler_args := [@VEXE, '-nocache', '-d', 'vlibc']
-	job := os.getenv('GITHUB_JOB')
-	msan_job := $if linux { job == 'sanitize-memory-clang' } $else { false }
-	asan_job := $if linux { job == 'sanitize-address-clang-without-gc' } $else { false }
-	if msan_job || asan_job {
-		compiler_args << ['-gc', 'none']
-		asan_glibc := $if glibc ? { asan_job } $else { false }
-		if msan_job || asan_glibc {
-			compiler_args << '-glibc'
-		}
-	}
 	// The Linux freestanding builds exercise this probe in vlibc_linux_test.v.
 	modes := $if linux { [false] } $else { [false, true] }
 	for freestanding in modes {
 		for optimized in [false, true] {
 			exe := os.join_path(root, 'main_${freestanding}_${optimized}')
-			mut args := compiler_args.clone()
-			if freestanding { args << '-freestanding' }
-			if optimized {
-				args << '-prod'
-				if msan_job || asan_job {
-					// The file checks only need ordinary C optimization.
-					args << ['-no-prod-options', '-cflags', '-O1']
-				}
-			}
-			$if linux && arm64 {
-				if !optimized && msan_job && os.getenv('VFLAGS') == '' {
-					// TinyCC cannot assemble Vlibc's ARM64 svc instructions.
-					if cc := os.find_abs_path_of_executable('cc') {
-						args << ['-cc', cc]
-					}
-				}
-			}
+			mut args := vlibc_os_compile_args(freestanding, optimized)
 			args << ['-o', exe, source]
 			build := os.exec(args)
 			assert build.exit_code == 0, '${freestanding}/${optimized}: ${build.output}'
@@ -138,13 +157,7 @@ fn test_vlibc_os_rm_file_dir_and_symlink() {
 		for optimized in [false, true] {
 			os.symlink(target, link)!
 			exe := os.join_path(root, 'rm_${freestanding}_${optimized}')
-			mut args := [@VEXE, '-nocache', '-d', 'vlibc']
-			if freestanding {
-				args << '-freestanding'
-			}
-			if optimized {
-				args << '-prod'
-			}
+			mut args := vlibc_os_compile_args(freestanding, optimized)
 			args << ['-o', exe, source]
 			build := os.exec(args)
 			assert build.exit_code == 0, '${freestanding}/${optimized}: ${build.output}'
