@@ -2266,7 +2266,13 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	mut named_returns := []flat.NodeId{}
 	if p.is_named_contract_return_list() {
 		ret_type, named_returns = p.parse_named_contract_returns()
-	} else if p.can_start_type_name() && !p.is_fn_contract_keyword() {
+	} else if p.tok == .key_type {
+		if !p.prefs.is_fmt && 'comptime' !in p.pending_decl_attrs {
+			p.record_diagnostic('only `@[comptime]` functions can return `type`', p.tok_pos)
+		}
+		ret_type = 'type'
+		p.next()
+	} else if (p.can_start_type_name() || p.starts_comptime_type()) && !p.is_fn_contract_keyword() {
 		ret_type = p.parse_type_name_bytes()
 		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
 		for generic_name in generic_params {
@@ -18312,7 +18318,25 @@ fn (mut p Parser) parse_type_name() u32 {
 	return flat.source_type_id(p.parse_type_name_bytes())
 }
 
+fn (mut p Parser) starts_comptime_type() bool {
+	return p.tok == .dollar && p.peek() == .name && p.peek_lit == 'comptime'
+}
+
 fn (mut p Parser) parse_type_name_bytes() string {
+	if p.starts_comptime_type() {
+		start := p.tok_pos
+		id := p.parse_comptime_expr()
+		if p.prefs.is_fmt {
+			return p.s.src[start..p.prev_tok_end]
+		}
+		if id == flat.empty_node {
+			return ''
+		}
+		// Reuse the inferred-type witness so parallel parsing relocates the
+		// expression id together with its enclosing type annotation.
+		p.a.nodes[int(id)].value = '__v3_comptime_type'
+		return 'typeof(__expr_${int(id)})'
+	}
 	// Lifetime annotation `'a` has no runtime representation. Compiler parsing erases it;
 	// formatter parsing retains it while consuming the same tokens.
 	lifetime := p.consume_lifetime_type_param()

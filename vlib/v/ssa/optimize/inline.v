@@ -168,7 +168,12 @@ fn inline_arguments_match(m &ssa.Module, call_id ssa.ValueID, callee int) bool {
 	}
 	for i, param in params {
 		arg := m.values[instr.operands[i + 1]]
-		if arg.typ != m.values[param].typ {
+		target := m.values[param].typ
+		if arg.typ == target { continue }
+		// The ARM64 ABI passes typed pointers and void pointers alike.
+		// Preserve the formal pointee type inside the cloned body.
+		if m.target.arch != 'arm64' || arg.typ <= 0 || target <= 0
+			|| m.type_store.types[arg.typ].kind != .ptr_t || m.type_store.types[target].kind != .ptr_t {
 			return false
 		}
 	}
@@ -209,7 +214,13 @@ fn inline_call(mut m ssa.Module, caller int, blk_id int, at int, callee int) ?in
 	}
 	mut value_map := map[int]ssa.ValueID{}
 	for i, param in m.funcs[callee].params {
-		value_map[int(param)] = call.operands[i + 1]
+		arg := call.operands[i + 1]
+		target := m.values[param].typ
+		value_map[int(param)] = if m.values[arg].typ == target {
+			arg
+		} else {
+			m.add_instr(.bitcast, ssa.BlockID(blk_id), target, [arg])
+		}
 	}
 	entry := m.funcs[caller].blocks[0]
 	mut copied := [][]ssa.ValueID{}
