@@ -77,6 +77,14 @@ fn test_c_directive_env_path_with_spaces_stays_a_single_argument() {
 
 	args := c_flag_args("-I\$env('${name}')/include -L\$env('${name}')/lib", '', '', pref.host_target())
 	assert args == ['-I${value}/include', '-L${value}/lib'], args.str()
+	quoted := c_flag_args('-I"\$env(\'${name}\')/include" -lm', '', '', pref.host_target())
+	assert quoted == ['-I${value}/include', '-lm'], quoted.str()
+	marker := "\$env('${name}')"
+	os.setenv(name, marker, true)
+	assert c_flag_args('-I${marker}', '', '', pref.host_target()) == ['-I${marker}']
+	assert c_flag_args("-I\$env('bad-name')", '', '', pref.host_target()) == []
+	os.unsetenv(name)
+	assert c_flag_args('-I${marker}', '', '', pref.host_target()) == []
 }
 
 fn test_c_flag_default_define_macros_stay_single_arguments() {

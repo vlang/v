@@ -13075,32 +13075,56 @@ fn c_flag_strip_start_markers(flag string) (string, bool) {
 	return result, at_start
 }
 
-// c_flag_resolve_env_values expands `$env('NAME')` in a `#flag`. A value with
-// whitespace is quoted so the argument split keeps the expanded path whole.
+// c_flag_resolve_env_values expands each $env once, keeping the value in its
+// original argument even when it contains spaces or another literal $env.
 fn c_flag_resolve_env_values(raw string) ?string {
-	marker := "\$env('"
-	if !raw.contains(marker) {
+	if !raw.contains('\$env(') {
 		return raw
 	}
-	mut result := raw
-	for result.contains(marker) {
-		at := result.index(marker) or { return none }
-		name_at := at + marker.len
-		rest := result[name_at..]
-		close_at := rest.index("')") or { return none }
-		name := rest[..close_at]
-		value := os.getenv(name)
-		if value == '' {
-			return none
+	marker := "\$env('"
+	mut result := strings.new_builder(raw.len)
+	mut quote := u8(0)
+	for i := 0; i < raw.len; i++ {
+		ch := raw[i]
+		if ch == `$` && raw[i..].starts_with('\$env(') {
+			if !raw[i..].starts_with(marker) {
+				return none
+			}
+			start := i + marker.len
+			end := raw.index_after("')", start) or { return none }
+			if end <= start {
+				return none
+			}
+			name := raw[start..end]
+			for c in name {
+				if !c.is_alnum() && c != `_` {
+					return none
+				}
+			}
+			value := os.getenv(name)
+			if value == '' {
+				return none
+			}
+			if quote == `"` {
+				result.write_string(value.replace('\\', '\\\\').replace('"', '\\"'))
+			} else if quote == `'` {
+				result.write_string(value.replace("'", "'\\''"))
+			} else {
+				result.write_string(c_flag_quote_macro_value(value))
+			}
+			i = end + 1
+			continue
 		}
-		mut replacement := value
-		if (value.contains(' ') || value.contains('\t'))
-			&& !(value.starts_with('"') && value.ends_with('"')) {
-			replacement = '"${value}"'
+		if ch in [`'`, `"`] && (quote == `'` || !c_flag_quote_is_escaped(raw, i)) {
+			if quote == 0 {
+				quote = ch
+			} else if quote == ch {
+				quote = 0
+			}
 		}
-		result = result[..at] + replacement + rest[close_at + 2..]
+		result.write_u8(ch)
 	}
-	return result
+	return result.str()
 }
 
 // c_flag_args_with_start_marker resolves a `#flag` directive without its start
