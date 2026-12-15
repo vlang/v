@@ -7813,7 +7813,7 @@ fn (t &Transformer) struct_string_display_name(typ u32) string {
 	if flat.source_type_query(typ).has(.main_prefix) {
 		return source_type_name(syntax.unqualified())
 	}
-	return source_type_name(typ)
+	return source_type_name(type_text_without_main_locks(typ))
 }
 
 fn (t &Transformer) alias_string_display_name(alias_name_id u32, base_type_id u32) string {
@@ -8338,6 +8338,10 @@ fn (t &Transformer) stringify_aggregate_type_name(typ_id u32) ?u32 {
 		short_id := source_type_syntax(clean_id).main_base()
 		if short_id in t.structs || t.sum_types.contains(short_id)
 			|| (!isnil(t.tc) && (short_id in t.tc.structs || t.tc.sum_types.contains(short_id))) {
+			// The bare name would be the type of the current module when it has one too.
+			if t.lock_colliding_main_generic_type_text(short_id, t.cur_module) == clean_id {
+				return clean_id
+			}
 			clean_id = short_id
 		}
 	}
@@ -10075,7 +10079,11 @@ fn (t &Transformer) map_str_type_has_transform_conversion(typ_id u32) bool {
 		flat.source_type_byteptr, flat.source_type_charptr, transform_identity_ierror] {
 		return true
 	}
-	if clean in t.enum_types || clean in t.structs || t.sum_types.contains(clean) { return true }
+	// A `main.` lock is not part of the name that a program type is declared under.
+	declared := type_text_without_main_locks(clean)
+	if declared in t.enum_types || declared in t.structs || t.sum_types.contains(declared) {
+		return true
+	}
 	if _ := t.generic_struct_info_for_stringify(clean) { return true }
 	if !is_dotted_type(clean) && t.cur_module.len > 0 && t.cur_module != 'main'
 		&& t.cur_module != 'builtin' {

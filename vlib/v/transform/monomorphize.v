@@ -10892,15 +10892,7 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 			return if node.value_text() == '__v3_comptime_new' {
 				t.clone_specialized_comptime_new_marker(node, target_id)
 			} else {
-				// Like T{}, $zero(T) must keep the caller's type if the generic
-				// function's module declares a type with the same name.
-				operand := t.node_value(t.first_child(node))
-				zero_type := if operand.kind == .ident && operand.value_text() in t.active_generic_params {
-					t.lock_colliding_main_generic_type_text(target_id, t.cur_module)
-				} else {
-					target_id
-				}
-				t.comptime_zero_value(zero_type)
+				t.comptime_zero_value(target_id)
 			}
 		}
 	}
@@ -11692,17 +11684,24 @@ fn (mut t Transformer) seed_cloned_generic_for_in_bindings(node Node, key_id Nod
 	}
 }
 
+// generic_comptime_base_type is the concrete type that the identifier or the `typeof` marker
+// `id` names in a specialization. A program type that a generic parameter puts into it is
+// locked before the name is resolved: the module of the generic function can have a type of
+// the same name, and can also name that one itself, as in `Pair[T, Doc]`.
 fn (t &Transformer) generic_comptime_base_type(id NodeId, args_ids []u32) ?u32 {
 	node := t.checked_node(id) or { return none }
 	if node.kind == .ident {
 		if is_generic_fn_placeholder_name(node.value_text()) {
 			idx := t.active_generic_param_index(node.value_text())
-			if idx < args_ids.len { return args_ids[idx] }
+			if idx < args_ids.len {
+				return t.lock_colliding_main_generic_type_text(args_ids[idx], t.cur_module)
+			}
 		}
 		node_value_id := node.source_value_id()
 		substituted_id := t.subst_type(node_value_id, args_ids)
 		if substituted_id != node_value_id && !t.generic_args_have_placeholders([substituted_id]) {
-			return t.resolve_substituted_type_text(substituted_id)
+			locked_id := t.lock_colliding_main_substitution_type_text(node_value_id, substituted_id, t.cur_module, t.active_generic_params)
+			return t.resolve_substituted_type_text(locked_id)
 		}
 		typ_id := t.raw_var_type(node.value_text())
 
