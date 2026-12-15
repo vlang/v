@@ -4190,7 +4190,9 @@ fn (mut b Builder) generate_vstring_with_len_body(func_id int, is_lit int) {
 	b.block_instr1(.ret, entry, b.void_type, result)
 }
 
-// register_string_plus_stubs updates register string plus stubs state for ssa.
+const max_short_join_parts = 5
+
+// Register concatenation helpers before lowering interpolated strings.
 fn (mut b Builder) register_string_plus_stubs() {
 	mut p2 := []TypeID{}
 	p2 << b.str_type
@@ -4205,6 +4207,44 @@ fn (mut b Builder) register_string_plus_stubs() {
 	if many_id := b.register_runtime_function('string_plus_many', b.str_type, p_many) {
 		b.generate_string_plus_many_body(many_id)
 	}
+	if b.m.target.arch == 'arm64' {
+		for n in 3 .. max_short_join_parts + 1 {
+			b.register_short_string_join(n)
+		}
+	}
+}
+
+// Unroll common short joins so their input pointers fit in argument registers.
+// Each points to a string descriptor evaluated before the call.
+fn (mut b Builder) register_short_string_join(n int) {
+	ptr := b.m.type_store.get_ptr(b.str_type)
+	bytes := b.m.type_store.get_ptr(b.i8_type)
+	id := b.register_synthetic_function('v3_string_join_${n}', b.str_type, []TypeID{len: n, init: ptr})
+	entry := b.m.add_block(id, 'entry')
+	mut sources := []ValueID{cap: n}
+	mut lengths := []ValueID{cap: n}
+	mut total := b.m.get_or_add_const(b.i64_type, '0')
+	for i in 0 .. n {
+		part := b.func_add_argument(id, ptr, 'part${i}')
+		data_ptr := b.block_struct_field_ptr(entry, part, b.str_type, 0)
+		sources << b.block_instr1(.load, entry, bytes, data_ptr)
+		addr := b.block_struct_field_ptr(entry, part, b.str_type, 1)
+		length := b.block_instr1(.zext, entry, b.i64_type, b.block_load_native_int(entry, addr))
+		lengths << length
+		total = b.block_instr2(.add, entry, b.i64_type, total, length)
+	}
+	size := b.block_instr2(.add, entry, b.i64_type, total, b.m.get_or_add_const(b.i64_type, '1'))
+	alloc := b.m.add_value(.func_ref, bytes, 'malloc', b.runtime_fn_id('malloc'))
+	copy := b.m.add_value(.func_ref, bytes, 'memcpy', b.runtime_fn_id('memcpy'))
+	data := b.block_instr2(.call, entry, bytes, alloc, size)
+	mut dst := data
+	for i, src in sources {
+		b.block_instr4(.call, entry, bytes, copy, dst, src, lengths[i])
+		dst = b.block_instr2(.add, entry, bytes, dst, lengths[i])
+	}
+	b.block_instr2(.store, entry, b.void_type, b.m.get_or_add_const(b.i8_type, '0'), dst)
+	result := b.emit_make_string(entry, data, total, 0)
+	b.block_instr1(.ret, entry, b.void_type, result)
 }
 
 // emit_make_string builds a `string{ str: data, len: len64, is_lit: is_lit }` value.
@@ -4257,8 +4297,8 @@ fn (mut b Builder) generate_string_plus_body(func_id int) {
 	right := b.func_add_argument(func_id, b.str_type, 'right')
 
 	alloca_left := b.block_instr0(.alloca, entry, ptr_string)
-	alloca_right := b.block_instr0(.alloca, entry, ptr_string)
 	b.block_instr2(.store, entry, b.void_type, left, alloca_left)
+	alloca_right := b.block_instr0(.alloca, entry, ptr_string)
 	b.block_instr2(.store, entry, b.void_type, right, alloca_right)
 
 	left_data_ptr := b.block_struct_field_ptr(entry, alloca_left, b.str_type, 0)
@@ -19296,6 +19336,22 @@ fn (mut b Builder) build_string_interp(node flat.Node) ValueID {
 	if n == 0 {
 		return b.m.add_value(.string_literal, b.str_type, '', 0)
 	}
+	// A single join avoids allocating and copying each growing prefix.
+	// Evaluate parts in source order and pass their addresses individually
+	// for short joins or as a contiguous array for longer ones.
+	join := b.m.target.arch == 'arm64' && n >= 3 && 'string_plus_many' in b.fn_ids
+	short := join && n <= max_short_join_parts
+	mut args := []ValueID{}
+	if short {
+		name := 'v3_string_join_${n}'
+		args << b.m.add_value(.func_ref, b.str_type, name, b.fn_ids[name])
+	}
+	mut parts := ValueID(0)
+	mut count := ValueID(0)
+	if join && !short {
+		count = b.m.get_or_add_const(b.i64_type, n.str())
+		parts = b.emit1(.alloca, b.m.type_store.get_ptr(b.str_type), count)
+	}
 	mut result := ValueID(0)
 	plus_ref := b.m.add_value(.func_ref, b.str_type, 'string__plus', b.runtime_fn_id('string__plus'))
 	for i in 0 .. n {
@@ -19325,7 +19381,24 @@ fn (mut b Builder) build_string_interp(node flat.Node) ValueID {
 				part = b.emit2(.call, b.str_type, int_str_ref, val)
 			}
 		}
+		if short {
+			slot := b.emit0(.alloca, b.m.type_store.get_ptr(b.str_type))
+			b.emit2(.store, b.void_type, part, slot)
+			args << slot
+			continue
+		}
+		if join {
+			offset := b.m.get_or_add_const(b.i64_type, (i * b.m.type_size(b.str_type)).str())
+			slot := b.emit2(.get_element_ptr, b.m.type_store.get_ptr(b.str_type), parts, offset)
+			b.emit2(.store, b.void_type, part, slot)
+			continue
+		}
 		result = if i == 0 { part } else { b.emit3(.call, b.str_type, plus_ref, result, part) }
+	}
+	if short { return b.m.add_instr(.call, b.cur_block, b.str_type, args) }
+	if join {
+		ref := b.m.add_value(.func_ref, b.str_type, 'string_plus_many', b.fn_ids['string_plus_many'])
+		return b.emit3(.call, b.str_type, ref, count, parts)
 	}
 	return result
 }
