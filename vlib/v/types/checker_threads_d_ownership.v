@@ -100,6 +100,18 @@ fn (tc &TypeChecker) ownership_is_arc_wrapper(base u32) bool {
 }
 
 fn (mut tc TypeChecker) ownership_require_thread_type(id flat.NodeId, typ Type, requirement ThreadRequirement, context string) {
+	if typ is Pointer && context in ['spawn argument', 'spawn receiver', 'channel send']
+		&& tc.ownership_unsafe_thread_address(id) {
+		// Do not extend the unsafe permission to pointers inside the pointee.
+		mut checked := map[u64]bool{}
+		for needed in [ThreadRequirement.send, .sync] {
+			if bad := tc.ownership_thread_failure(typ.base_type, needed, mut checked) {
+				tc.record_error_at(.thread_safety, '${context} requires ${needed.str().capitalize()}: ${bad}', id, tc.a.node(id).pos)
+				return
+			}
+		}
+		return
+	}
 	mut seen := map[u64]bool{}
 	if bad := tc.ownership_thread_failure(typ, requirement, mut seen) {
 		needed := if requirement == .send { 'Send' } else { 'Sync' }
@@ -112,6 +124,26 @@ fn (mut tc TypeChecker) ownership_check_read_lock(id flat.NodeId, mode u8) {
 	if mode == `r` && tc.ownership_checks_threads() {
 		tc.ownership_require_thread_type(id, tc.resolve_type(id), .sync, 'rlock')
 	}
+}
+
+// An explicit unsafe address leaves lifetime and aliasing to the author.
+// Only follow immutable bindings and still check the pointee's capabilities.
+fn (tc &TypeChecker) ownership_unsafe_thread_address(id flat.NodeId) bool {
+	mut source := tc.ownership_unwrap_expr(id)
+	node := tc.a.node(source)
+	if node.kind == .ident {
+		if tc.ident_is_mutable_lvalue(node.value) {
+			return false
+		}
+		source = tc.local_decl_rhs_before(node.value, source) or { return false }
+	}
+	source = tc.ownership_unwrap_expr(source)
+	value := tc.ownership_unwrap_unsafe_value(source)
+	if value == source || !tc.valid_node_id(value) {
+		return false
+	}
+	address := tc.a.node(value)
+	return address.kind == .prefix && address.op == .amp
 }
 
 fn (mut tc TypeChecker) ownership_check_thread_expr(id flat.NodeId, context string) {
