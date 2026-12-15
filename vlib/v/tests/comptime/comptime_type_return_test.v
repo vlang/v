@@ -138,9 +138,25 @@ fn collection_type[A, B]() type {
 type Collection = $comptime(collection_type[u16, string]())
 
 fn test_generic_anonymous_return_substitutes_container_fields() {
-	c := Collection{ items: ['ok'], keys: {
-		'val': u16(23)
-	} }
+	c := Collection{
+		items: ['ok']
+		keys:  {
+			'val': u16(23)
+		}
+	}
 	assert c.items[0] == 'ok'
 	assert c.keys['val'] == 23
+}
+
+@[comptime]
+fn wrapped_type[T]() type {
+	return typeof(struct { value T }{})
+}
+
+type WrappedByte = $comptime(wrapped_type[u8]())
+
+fn test_generic_anonymous_typeof_return() {
+	w := WrappedByte{ value: u8(23) }
+	assert sizeof(WrappedByte) == 1
+	assert w.value == 23
 }
