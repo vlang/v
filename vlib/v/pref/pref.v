@@ -115,6 +115,9 @@ pub mut:
 	// raw_vsh_file is the real path of an input without the `.vsh` extension that
 	// is still compiled as a V script (`-raw-vsh-tmp-prefix`).
 	raw_vsh_file string
+	// orm_schema_file is the database schema snapshot that `-orm-schema` names.
+	// When set, ORM statements are checked against the columns of that snapshot.
+	orm_schema_file string
 pub:
 	build_date      string
 	build_time      string
@@ -387,7 +390,7 @@ pub fn option_may_consume_value(option string) bool {
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
 		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
 		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
-		'--memory-limit']
+		'--memory-limit', '-orm-schema']
 }
 
 fn two_digits(value int) string {

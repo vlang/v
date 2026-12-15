@@ -6,6 +6,7 @@ import runtime
 import strconv
 import strings
 import time
+import orm.schema as orm_schema
 import crypto.sha256
 import encoding.utf8
 import hash as content_hash
@@ -12351,6 +12352,8 @@ pub fn run(args []string) {
 	// raw_vsh_tmp_prefix runs an input without the `.vsh` extension as a V script,
 	// and names its executable `<prefix>.<script name>` (see doc/docs.md).
 	mut raw_vsh_tmp_prefix := ''
+	// orm_schema_file enables checking ORM statements against a database schema snapshot.
+	mut orm_schema_file := ''
 	mut is_test_command := false
 	mut is_checker_fixture := false
 	mut coverage_dir := v3_environment_coverage_dir()
@@ -12998,6 +13001,11 @@ pub fn run(args []string) {
 			i++
 		} else if args[i] == '-raw-vsh-tmp-prefix' {
 			raw_vsh_tmp_prefix = args[i + 1]
+			i += 2
+		} else if args[i] == '-orm-schema' && i + 1 < args.len {
+			orm_schema_file = args[i + 1]
+			// Cached module headers omit bodies, and the schema check reads them.
+			no_cache = true
 			i += 2
 		} else if args[i] == '-show-timings' {
 			show_timings = true
@@ -13816,6 +13824,7 @@ pub fn run(args []string) {
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
 	prefs.meta_limit = meta_limit
 	prefs.check_overflow = check_overflow
+	prefs.orm_schema_file = orm_schema_file
 	if raw_vsh_tmp_prefix != '' {
 		prefs.raw_vsh_file = os.real_path(input_file)
 	}
@@ -28142,6 +28151,16 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 	tc.is_prod = prefs.is_prod
 	tc.building_v_fast = cfg.building_v && os.getenv('V3_NO_BUILDING_V_FAST_CHECK') == ''
 	tc.cross_target_prefs = if prefs.output_cross_c { prefs } else { unsafe { nil } }
+	if prefs.orm_schema_file != '' {
+		text := os.read_file(prefs.orm_schema_file) or {
+			eprintln('v: cannot read ORM schema file `${prefs.orm_schema_file}`: ${err}')
+			exit(1)
+		}
+		tc.orm_schema = orm_schema.decode(text) or {
+			eprintln('v: invalid ORM schema file `${prefs.orm_schema_file}`: ${err}')
+			exit(1)
+		}
+	}
 	// Self-host scheduling does not prove the input is semantically valid. Keep
 	// diagnostic and expression validation enabled for compiler builds as well.
 	tc.suppress_dump_output = 'nop_dump' in prefs.user_defines
@@ -28165,7 +28184,7 @@ fn omitted_test_files_key(omitted map[string][]string) string {
 // type_checker_config_key tells apart the configurations under which a
 // prepared collection of declarations would not be the one of the check.
 fn type_checker_config_key(prefs &pref.Preferences, cfg TypeCheckerConfig) string {
-	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}\n${prefs.c_std}\n${prefs.c_extensions}\n${prefs.cxx_std}\n${omitted_test_files_key(cfg.omitted_test_files)}'
+	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}\n${prefs.c_std}\n${prefs.c_extensions}\n${prefs.cxx_std}\n${omitted_test_files_key(cfg.omitted_test_files)}\n${prefs.orm_schema_file}'
 }
 
 // incremental_completion_step is how many of the bodies an incremental check
