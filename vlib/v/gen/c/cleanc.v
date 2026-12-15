@@ -19115,6 +19115,8 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 						base_type: child_type
 					}))
 				}
+			} else if node.op == .mul && g.gen_checked_deref(child_id) {
+				// The checked subscript form was emitted.
 			} else {
 				g.gen_prefix_op_operand(node.op, child_id)
 			}
