@@ -1,8 +1,9 @@
-import sync
+module sync
+
 import time
 
 fn test_taskgroup_normal_completion() {
-	mut group := sync.new_task_group[int]()
+	mut group := new_task_group[int]()
 	for i in 0 .. 5 {
 		id := i
 		group.spawn(fn [id] () !int {
@@ -13,23 +14,46 @@ fn test_taskgroup_normal_completion() {
 	assert results == [0, 2, 4, 6, 8]
 }
 
+// Wait for a queued result without draining it as group.wait() would.
+fn wait_for_task_outcome(group &TaskGroup[int]) {
+	watch := time.new_stopwatch()
+	for group.outcomes.len == 0 {
+		if watch.elapsed() >= time.second {
+			panic('task did not queue its result')
+		}
+		time.sleep(time.millisecond)
+	}
+}
+
+fn wait_for_task_cancellation(ctx TaskContext) {
+	watch := time.new_stopwatch()
+	for !ctx.is_cancelled() && watch.elapsed() < time.second {
+		time.sleep(time.millisecond)
+	}
+}
+
 fn test_taskgroup_result_order() {
 	n := 5
-	mut group := sync.new_task_group[int]()
+	release := chan bool{}
+	mut group := new_task_group[int]()
 	for i in 0 .. n {
 		id := i
-		// Later tasks finish first; results must still come back in order.
-		group.spawn(fn [id, n] () !int {
-			time.sleep((n - id) * 20 * time.millisecond)
+		// Only the last task can queue a result before release.
+		group.spawn(fn [id, n, release] () !int {
+			if id != n - 1 {
+				_ := <-release or { false }
+			}
 			return id * 10
 		}) or { panic('spawn failed: ${err}') }
 	}
+	wait_for_task_outcome(group)
+	release.close()
 	results := group.wait() or { panic('wait failed: ${err}') }
 	assert results == [0, 10, 20, 30, 40]
 }
 
 fn test_taskgroup_early_failure() {
-	mut group := sync.new_task_group[int]()
+	mut group := new_task_group[int]()
 	shared_ctx := group.context()
 	for i in 0 .. 4 {
 		id := i
@@ -37,7 +61,7 @@ fn test_taskgroup_early_failure() {
 			if id == 0 {
 				return error('boom')
 			}
-			time.sleep(150 * time.millisecond)
+			wait_for_task_cancellation(shared_ctx)
 			shared_ctx.check_cancelled()!
 			return id
 		}) or { panic('spawn failed: ${err}') }
@@ -50,17 +74,27 @@ fn test_taskgroup_early_failure() {
 }
 
 fn test_taskgroup_cancellation() {
-	mut group := sync.new_task_group[int]()
+	mut group := new_task_group[int]()
 	ctx := group.context()
+	started := chan bool{cap: 3}
 	for i in 0 .. 3 {
 		id := i
-		group.spawn(fn [id, ctx] () !int {
-			time.sleep(300 * time.millisecond)
+		group.spawn(fn [id, ctx, started] () !int {
+			started <- true
+			wait_for_task_cancellation(ctx)
 			ctx.check_cancelled()!
 			return id
 		}) or { panic('spawn failed: ${err}') }
 	}
-	time.sleep(50 * time.millisecond)
+	for _ in 0 .. 3 {
+		select {
+			_ := <-started {
+			}
+			time.second {
+				panic('task did not start')
+			}
+		}
+	}
 	group.cancel()
 	assert ctx.is_cancelled()
 	group.wait() or {
@@ -73,7 +107,7 @@ fn test_taskgroup_cancellation() {
 fn test_taskgroup_repeated_use() {
 	for round in 0 .. 3 {
 		base := round * 10
-		mut group := sync.new_task_group[int]()
+		mut group := new_task_group[int]()
 		for i in 0 .. 2 {
 			id := base + i
 			group.spawn(fn [id] () !int {
@@ -86,7 +120,7 @@ fn test_taskgroup_repeated_use() {
 }
 
 fn test_taskgroup_spawn_after_wait() {
-	mut group := sync.new_task_group[int]()
+	mut group := new_task_group[int]()
 	results := group.wait() or { panic('empty wait failed: ${err}') }
 	assert results.len == 0
 	group.spawn(fn () !int {
@@ -99,7 +133,7 @@ fn test_taskgroup_spawn_after_wait() {
 }
 
 fn test_taskgroup_double_wait() {
-	mut group := sync.new_task_group[int]()
+	mut group := new_task_group[int]()
 	group.spawn(fn () !int {
 		return 1
 	}) or { panic('spawn failed: ${err}') }
@@ -113,7 +147,7 @@ fn test_taskgroup_double_wait() {
 }
 
 fn test_taskgroup_nil_job() {
-	mut group := sync.new_task_group[int]()
+	mut group := new_task_group[int]()
 	group.spawn(unsafe { nil }) or {
 		assert err.msg() == 'sync: TaskGroup nil job'
 		return
@@ -122,20 +156,18 @@ fn test_taskgroup_nil_job() {
 }
 
 fn test_taskgroup_failure_cancels_before_wait_when_channel_full() {
-	mut group := sync.new_task_group[int]()
+	mut group := new_task_group[int]()
 	ctx := group.context()
 	group.spawn(fn () !int {
 		return 1
 	}) or { panic('spawn failed: ${err}') }
 	// Let the success fill the capacity-one outcomes channel.
-	time.sleep(150 * time.millisecond)
+	wait_for_task_outcome(group)
 	group.spawn(fn () !int {
 		return error('boom')
 	}) or { panic('spawn failed: ${err}') }
-	// Give the failed child time to run. With send-before-note_error it
-	// blocks on the full channel before recording the error, so
-	// cancellation is not yet visible; with the fix it records first.
-	time.sleep(150 * time.millisecond)
+	// A send before note_error would block on the full channel here.
+	wait_for_task_cancellation(ctx)
 	assert ctx.is_cancelled(), 'first error must cancel before wait drains outcomes'
 	group.wait() or {
 		assert err.msg() == 'boom'
@@ -146,7 +178,7 @@ fn test_taskgroup_failure_cancels_before_wait_when_channel_full() {
 
 fn test_with_task_group_returns_ordered_results_after_early_body_return() {
 	finished := chan int{cap: 4}
-	results := sync.with_task_group[int](fn [finished] (mut group sync.TaskGroup[int]) ! {
+	results := with_task_group[int](fn [finished] (mut group TaskGroup[int]) ! {
 		for i in 0 .. 4 {
 			id := i
 			group.spawn(fn [finished, id] () !int {
@@ -157,7 +189,7 @@ fn test_with_task_group_returns_ordered_results_after_early_body_return() {
 		return
 	}) or { panic(err) }
 	assert results == [0, 10, 20, 30]
-	mut completed := []int{}
+	mut completed := []int{cap: 4}
 	for _ in 0 .. 4 {
 		select {
 			id := <-finished {
@@ -175,16 +207,13 @@ fn test_with_task_group_returns_ordered_results_after_early_body_return() {
 fn test_with_task_group_body_error_cancels_and_joins_all_children() {
 	started := chan bool{cap: 4}
 	finished := chan bool{cap: 4}
-	sync.with_task_group[int](fn [started, finished] (mut group sync.TaskGroup[int]) ! {
+	with_task_group[int](fn [started, finished] (mut group TaskGroup[int]) ! {
 		ctx := group.context()
 		for _ in 0 .. 4 {
 			group.spawn(fn [ctx, started, finished] () !int {
 				started <- true
 				// Bound this wait so a cancellation regression fails instead of hanging.
-				deadline := time.now().add(time.second)
-				for !ctx.is_cancelled() && time.now() < deadline {
-					time.sleep(time.millisecond)
-				}
+				wait_for_task_cancellation(ctx)
 				finished <- ctx.is_cancelled()
 				ctx.check_cancelled()!
 				return 1
@@ -213,7 +242,7 @@ fn test_with_task_group_body_error_cancels_and_joins_all_children() {
 
 fn test_with_task_group_child_error_cancels_siblings_and_joins() {
 	finished := chan int{cap: 4}
-	sync.with_task_group[int](fn [finished] (mut group sync.TaskGroup[int]) ! {
+	with_task_group[int](fn [finished] (mut group TaskGroup[int]) ! {
 		ctx := group.context()
 		group.spawn(fn [finished] () !int {
 			defer { finished <- 0 }
@@ -223,17 +252,14 @@ fn test_with_task_group_child_error_cancels_siblings_and_joins() {
 			id := i
 			group.spawn(fn [ctx, finished, id] () !int {
 				defer { finished <- id }
-				deadline := time.now().add(time.second)
-				for !ctx.is_cancelled() && time.now() < deadline {
-					time.sleep(time.millisecond)
-				}
+				wait_for_task_cancellation(ctx)
 				ctx.check_cancelled()!
 				return error('cancellation timed out')
 			})!
 		}
 	}) or {
 		assert err.msg() == 'child failed'
-		mut completed := []int{}
+		mut completed := []int{cap: 4}
 		for _ in 0 .. 4 {
 			select {
 				id := <-finished {
@@ -253,7 +279,7 @@ fn test_with_task_group_child_error_cancels_siblings_and_joins() {
 
 fn test_with_task_group_rejects_explicit_wait_and_still_joins() {
 	finished := chan bool{cap: 3}
-	sync.with_task_group[int](fn [finished] (mut group sync.TaskGroup[int]) ! {
+	with_task_group[int](fn [finished] (mut group TaskGroup[int]) ! {
 		for _ in 0 .. 3 {
 			group.spawn(fn [finished] () !int {
 				finished <- true
@@ -279,14 +305,14 @@ fn test_with_task_group_rejects_explicit_wait_and_still_joins() {
 }
 
 fn test_with_task_group_empty_body() {
-	results := sync.with_task_group[int](fn (mut group sync.TaskGroup[int]) ! {}) or {
+	results := with_task_group[int](fn (mut group TaskGroup[int]) ! {}) or {
 		panic(err)
 	}
 	assert results.len == 0
 }
 
 fn test_with_task_group_string_results_survive_the_callback() {
-	results := sync.with_task_group[string](fn (mut group sync.TaskGroup[string]) ! {
+	results := with_task_group[string](fn (mut group TaskGroup[string]) ! {
 		for i in 0 .. 3 {
 			id := i
 			group.spawn(fn [id] () !string {
@@ -298,7 +324,7 @@ fn test_with_task_group_string_results_survive_the_callback() {
 }
 
 fn test_with_task_group_nil_body() {
-	sync.with_task_group[int](unsafe { nil }) or {
+	with_task_group[int](unsafe { nil }) or {
 		assert err.msg() == 'sync: TaskGroup nil body'
 		return
 	}

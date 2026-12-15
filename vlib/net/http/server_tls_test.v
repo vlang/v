@@ -107,6 +107,14 @@ fn tls_server_request_response(port int, request string) !string {
 	return response.bytestr()
 }
 
+fn close_and_wake_tls_server(mut srv http.Server) {
+	srv.close()
+	// Wake the TLS accept loop without shortening the handshake budget.
+	// The listener may already have shut down before we connect.
+	mut wake := net.dial_tcp(srv.addr) or { return }
+	wake.close() or {}
+}
+
 fn test_server_tls_round_trip() {
 	$if use_openssl ? {
 		// TLS termination for net.http.Server is not yet supported on the
@@ -137,7 +145,7 @@ fn test_server_tls_round_trip() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	resp := http.fetch(
@@ -150,6 +158,8 @@ fn test_server_tls_round_trip() {
 	assert resp.status_code == 200
 	assert resp.body == 'tls hello /hello'
 }
+
+const tls_request_head_timeout = 150 * time.millisecond
 
 fn send_slow_tls_request_head(port int, ready chan bool, stop chan bool) {
 	mut client := mbedtls.new_ssl_conn(mbedtls.SSLConnectConfig{}) or {
@@ -171,7 +181,7 @@ fn send_slow_tls_request_head(port int, ready chan bool, stop chan bool) {
 			_ := <-stop {
 				return
 			}
-			50 * time.millisecond {
+			tls_request_head_timeout / 6 {
 			}
 		}
 		client.write_string('a') or { return }
@@ -197,7 +207,7 @@ fn test_server_tls_request_head_deadline_releases_worker() ! {
 		in_memory_verification: true
 		accept_timeout:         tls_handshake_budget
 		read_timeout:           5 * time.second
-		read_header_timeout:    300 * time.millisecond
+		read_header_timeout:    tls_request_head_timeout
 		worker_num:             1
 		handler:                EchoHandler{}
 		show_startup_message:   false
@@ -205,7 +215,7 @@ fn test_server_tls_request_head_deadline_releases_worker() ! {
 	t := spawn srv.listen_and_serve()
 	srv.wait_till_running()!
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 
@@ -268,7 +278,7 @@ fn test_server_tls_rejects_oversized_and_malformed_http1_framing() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 
@@ -321,7 +331,7 @@ fn test_default_fetch_rejects_the_untrusted_server_certificate() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	// One attempt: a rejected certificate is an error, not a reason to retry the handshake.
@@ -960,6 +970,8 @@ fn test_server_tls_h2_negotiation() {
 		return
 	}
 	mut srv := &http.Server{
+		// Serve HTTP/1.1 while the pooled HTTP/2 connection still holds a worker.
+		worker_num:             2
 		addr:                   '127.0.0.1:${port}'
 		cert:                   server_tls_cert
 		cert_key:               server_tls_key
@@ -977,7 +989,7 @@ fn test_server_tls_h2_negotiation() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	// Client opts into HTTP/2; server must select `h2` via ALPN and serve the
@@ -1046,7 +1058,7 @@ fn test_server_tls_sets_remote_addr() {
 		return
 	}
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut spoofed := http.new_header()
