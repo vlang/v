@@ -1,4 +1,4 @@
-module pem
+import crypto.pem { Block, decode, decode_only }
 
 // https://github.com/vlang/v/issues/30692
 // A body with characters outside the base64 alphabet, or without its padding,
