@@ -240,12 +240,12 @@ fn (app App) finish_update(needs_cache_wipe bool, guard vprocessguard.Options) {
 }
 
 fn (app App) wipe_cache() {
-	mut args := [app.current_vexe_path(), 'wipe-cache']
+	mut wipe_args := [app.current_vexe_path(), 'wipe-cache']
 	// The updater has already applied the user's decision.
 	$if windows {
-		args << vprocessguard.no_mcp_flag
+		wipe_args << vprocessguard.no_mcp_flag
 	}
-	result := os.exec(args)
+	result := os.exec(wipe_args)
 	if result.output != '' {
 		println(result.output.trim_space())
 	}
