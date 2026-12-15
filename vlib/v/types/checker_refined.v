@@ -55,14 +55,14 @@ pub fn parse_refined_range(text string) ?RefinedRange {
 		bound.has_lo = false
 	} else {
 		neg, mag := parse_refined_bound(lo) or { return none }
-		bound.lo_negative = neg
+		bound.lo_negative = neg && mag != '0'
 		bound.lo_mag = mag
 	}
 	if hi == '' {
 		bound.has_hi = false
 	} else {
 		neg, mag := parse_refined_bound(hi) or { return none }
-		bound.hi_negative = neg
+		bound.hi_negative = neg && mag != '0'
 		bound.hi_mag = mag
 	}
 	if !bound.has_lo && !bound.has_hi {
@@ -79,8 +79,34 @@ pub fn parse_refined_range(text string) ?RefinedRange {
 		if order == 0 && (bound.lo_exclusive || bound.hi_exclusive) {
 			return none
 		}
+		// An open interval between consecutive integers has no members.
+		if bound.lo_exclusive && bound.hi_exclusive {
+			adjacent := if bound.lo_negative != bound.hi_negative {
+				bound.lo_mag == '1' && bound.hi_mag == '0'
+			} else if bound.lo_negative {
+				refined_magnitudes_adjacent(bound.hi_mag, bound.lo_mag)
+			} else {
+				refined_magnitudes_adjacent(bound.lo_mag, bound.hi_mag)
+			}
+			if adjacent {
+				return none
+			}
+		}
 	}
 	return bound
+}
+
+// Increment decimal digits directly so full-width bounds never overflow.
+fn refined_magnitudes_adjacent(lower string, upper string) bool {
+	mut digits := lower.bytes()
+	for i := digits.len - 1; i >= 0; i-- {
+		if digits[i] != `9` {
+			digits[i]++
+			return digits.bytestr() == upper
+		}
+		digits[i] = `0`
+	}
+	return '1' + digits.bytestr() == upper
 }
 
 // parse_refined_bound parses one decimal bound with an optional sign into its
