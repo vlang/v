@@ -813,6 +813,38 @@ fn main() {
 	assert ok_both_dead.exit_code == 0, ok_both_dead.output
 }
 
+fn test_ownership_copied_loan_still_checks_escapes() {
+	for scenario, body in {
+		'array':   'refs := [t]'
+		'return':  'ref := preserve(t)'
+		'mut_arg': 'mut refs := []&string{}
+	set(mut refs, t)'
+	} {
+		use := if scenario == 'return' { 'ref' } else { 'refs[0]' }
+		result := run_ownership_check(ownership_compiler, 'copied_loan_${scenario}', "
+fn preserve(p &string) &string {
+	return p
+}
+
+fn set(mut dst []&string, p &string) {
+	dst << p
+}
+
+fn main() {
+	conn := 'hello'.to_owned()
+	s := &conn
+	t := s
+	${body}
+	other := conn
+	println(*${use})
+	println(other)
+}
+")
+		assert result.exit_code != 0, scenario
+		assert result.output.contains('cannot move `conn` because it is borrowed by `t`'), result.output
+	}
+}
+
 fn test_ownership_move_on_call_and_borrowed_call_ok() {
 	v3_bin := ownership_compiler
 

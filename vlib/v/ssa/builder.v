@@ -597,6 +597,14 @@ fn (mut b Builder) register_types() {
 			mut c_size := 0
 			mut c_align := struct_decl_alignment(node)
 			mut c_offsets := []int{}
+			if b.tc != unsafe { nil } && b.tc.struct_layouts.len > 0 {
+				name_id := b.qualify_type_ref_name(node.source_value_id(), cur_module, flat.NodeId(-1))
+				if layout := b.tc.struct_layouts[name_id] {
+					c_size = layout.size
+					c_align = layout.alignment
+					c_offsets = layout.offsets.clone()
+				}
+			}
 			if layout := b.c_struct_layouts[node.value_text()] {
 				c_size = layout.size
 				if layout.align > 0 {
@@ -10732,8 +10740,7 @@ fn (mut b Builder) build_for(node flat.Node) {
 	b.cur_block = cond_block
 
 	if cond_node.kind != .empty {
-		cond_val := b.build_expr(cond_id)
-		b.emit3(.br, b.void_type, cond_val, ValueID(body_block), ValueID(exit_block))
+		b.build_condition_branch(cond_id, body_block, exit_block)
 	} else {
 		b.emit1(.jmp, b.void_type, ValueID(body_block))
 	}
@@ -11175,18 +11182,30 @@ fn (mut b Builder) build_if(node flat.Node) {
 	if cond_node.kind == .empty {
 		b.emit1(.jmp, b.void_type, ValueID(then_block))
 	} else {
-		mut cond_val := ValueID(0)
-		if cond_node.kind == .decl_assign {
-			cond_val, guard = b.build_if_guard_condition(*cond_node)
+		// Direct branches need both targets before lowering the condition.
+		// Keep the existing layout on targets that build a condition value.
+		direct := b.m.target.arch == 'arm64'
+		mut else_block := merge_block
+		if direct && node.children_count > 2 {
+			else_block = b.m.add_block(b.cur_func, 'if_else')
+		}
+		if direct && cond_node.kind != .decl_assign {
+			b.build_condition_branch(cond_id, then_block, else_block)
 		} else {
-			cond_val = b.build_expr(b.a.child(&node, 0))
+			mut cond_val := ValueID(0)
+			if cond_node.kind == .decl_assign {
+				cond_val, guard = b.build_if_guard_condition(*cond_node)
+			} else {
+				cond_val = b.build_expr(cond_id)
+			}
+			if !direct && node.children_count > 2 {
+				else_block = b.m.add_block(b.cur_func, 'if_else')
+			}
+			b.emit3(.br, b.void_type, cond_val, ValueID(then_block), ValueID(else_block))
 		}
 		b.sum_guard_variants = saved_sum_guards.clone()
 		b.preserve_sum_guard(cond_id, false)
 		if node.children_count > 2 {
-			else_block := b.m.add_block(b.cur_func, 'if_else')
-			b.emit3(.br, b.void_type, cond_val, ValueID(then_block), ValueID(else_block))
-
 			b.cur_block = else_block
 			else_node := b.a.child_node(&node, 2)
 			if else_node.kind == .if_expr {
@@ -11199,8 +11218,6 @@ fn (mut b Builder) build_if(node flat.Node) {
 			if eblk.instrs.len == 0 || !b.is_terminator(eblk.instrs.last()) {
 				b.emit1(.jmp, b.void_type, ValueID(merge_block))
 			}
-		} else {
-			b.emit3(.br, b.void_type, cond_val, ValueID(then_block), ValueID(merge_block))
 		}
 		else_sum_guards = b.sum_guard_variants.clone()
 	}
@@ -11359,8 +11376,7 @@ fn (mut b Builder) build_if_value(id flat.NodeId, node flat.Node) ValueID {
 	if cond_node.kind == .empty {
 		b.emit1(.jmp, b.void_type, ValueID(then_block))
 	} else {
-		cond_val := b.build_expr(b.a.child(&node, 0))
-		b.emit3(.br, b.void_type, cond_val, ValueID(then_block), ValueID(else_block))
+		b.build_condition_branch(b.a.child(&node, 0), then_block, else_block)
 	}
 
 	mut incoming_values := []ValueID{}
@@ -14628,6 +14644,36 @@ fn (mut b Builder) build_array_push_expr(node flat.Node) ValueID {
 		return b.emit3(.call, b.void_type, fn_ref, arr_ptr, elem_arg)
 	}
 	return b.m.get_or_add_const(b.i64_type, '0')
+}
+
+// Branch-only short circuits need no temporary boolean or merge block.
+// Keep the RHS guard scoped exactly as in the value-producing form.
+fn (mut b Builder) build_condition_branch(id flat.NodeId, yes BlockID, no BlockID) {
+	if b.m.target.arch == 'arm64' && int(id) >= 0 {
+		node := b.a.nodes[int(id)]
+		if node.kind == .paren {
+			b.build_condition_branch(b.a.child(&node, 0), yes, no)
+			return
+		}
+		if node.kind == .infix && node.op in [.logical_and, .logical_or] {
+			left := b.a.child(&node, 0)
+			rhs := b.m.add_block(b.cur_func, 'sc_rhs')
+			and_op := node.op == .logical_and
+			if and_op {
+				b.build_condition_branch(left, rhs, no)
+			} else {
+				b.build_condition_branch(left, yes, rhs)
+			}
+			b.cur_block = rhs
+			saved := b.sum_guard_variants.clone()
+			b.preserve_sum_guard(left, and_op)
+			b.build_condition_branch(b.a.child(&node, 1), yes, no)
+			b.sum_guard_variants = saved
+			return
+		}
+	}
+	value := b.build_expr(id)
+	b.emit3(.br, b.void_type, value, ValueID(yes), ValueID(no))
 }
 
 fn (mut b Builder) build_short_circuit(node flat.Node) ValueID {

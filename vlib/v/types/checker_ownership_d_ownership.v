@@ -15955,18 +15955,6 @@ fn (mut tc TypeChecker) ownership_can_move_var(name string, target string, pos f
 			return false
 		}
 	}
-	for _ in 0 .. 128 {
-		conflict := tc.ownership_borrow_conflict(name, pos) or { return true }
-		if !tc.ownership_release_borrow_if_dead(conflict, pos) {
-			msg := if conflict.name == name {
-				'cannot move `${name}` because it is borrowed by `${conflict.borrow.borrower}`'
-			} else {
-				'cannot move `${name}` because `${conflict.name}` is borrowed by `${conflict.borrow.borrower}`'
-			}
-			tc.record_error(.assignment_mismatch, msg, pos)
-			return false
-		}
-	}
 	if conflict := tc.ownership_borrow_conflict(name, pos) {
 		msg := if conflict.name == name {
 			'cannot move `${name}` because it is borrowed by `${conflict.borrow.borrower}`'
@@ -17160,18 +17148,6 @@ fn (mut tc TypeChecker) ownership_report_moved(name string, info MovedVar, id fl
 }
 
 fn (mut tc TypeChecker) ownership_check_reassign(name string, pos flat.NodeId) {
-	for _ in 0 .. 128 {
-		conflict := tc.ownership_borrow_conflict(name, pos) or { return }
-		if !tc.ownership_release_borrow_if_dead(conflict, pos) {
-			msg := if conflict.name == name {
-				'cannot assign to `${name}` because it is borrowed by `${conflict.borrow.borrower}`'
-			} else {
-				'cannot assign to `${name}` because `${conflict.name}` is borrowed by `${conflict.borrow.borrower}`'
-			}
-			tc.record_error(.assignment_mismatch, msg, pos)
-			return
-		}
-	}
 	if conflict := tc.ownership_borrow_conflict(name, pos) {
 		msg := if conflict.name == name {
 			'cannot assign to `${name}` because it is borrowed by `${conflict.borrow.borrower}`'
@@ -17182,186 +17158,11 @@ fn (mut tc TypeChecker) ownership_check_reassign(name string, pos flat.NodeId) {
 	}
 }
 
-// ownership_borrower_base returns the root identifier of a borrower storage key
-// (`s` for `s`, `s.c`, or `s[0].name`). An empty string means no usable root.
-fn ownership_borrower_base(borrower string) string {
-	for i in 0 .. borrower.len {
-		if borrower[i] == `.` || borrower[i] == `[` {
-			return borrower[..i]
-		}
-	}
-	return borrower
-}
-
-// ownership_release_borrow_if_dead implements NLL-lite for reassign conflicts
-// (see #32455): a loan whose borrower is never read after the conflicting
-// statement in the same straight-line block is dead, so release just that loan
-// instead of reporting an error. Returns true when a loan was released.
-// Anything ambiguous (branches, loops, deferred/spawned code, nested functions,
-// pointer aliases, unknown parents) keeps the error.
-fn (mut tc TypeChecker) ownership_release_borrow_if_dead(conflict OwnershipBorrowConflict, pos flat.NodeId) bool {
-	if conflict.borrow.borrower == '' {
-		return false
-	}
-	base := ownership_borrower_base(conflict.borrow.borrower)
-	if base == '' {
-		return false
-	}
-	// Only a borrow rooted at a local binding has a lifetime this straight-line
-	// scan can reason about. A key owned by the callee or the module keeps the error.
-	if tc.ownership_decl_frame_index(base) < 0 {
-		return false
-	}
-	// An implicit destructor may read the loan on scope exit, even when the body
-	// never mentions the borrower again textually.
-	if _ := tc.ownership_live_drop_entry(base) {
-		return false
-	}
-	mut st := tc.ownership_state()
-	// A borrower that also flows through a raw pointer alias is not tracked
-	// textually below; keep the error.
-	for _, target in st.pointer_index_aliases {
-		if ownership_borrower_base(target) == base {
-			return false
-		}
-	}
-	// Walk up to the innermost block that holds `pos`. Crossing any branching,
-	// looping, deferred, spawned, or nested-function node means the borrow may
-	// be live on another path: keep the error. `$if` containers are
-	// transparent: only one branch survives compilation.
-	mut child := pos
-	mut block := flat.empty_node
-	mut stmt := flat.empty_node
-	mut cur := tc.direct_parent_id(child)
-	for _ in 0 .. 128 {
-		if !tc.valid_node_id(cur) {
-			return false
-		}
-		kind := tc.a.node(cur).kind
-		if kind == .fn_decl {
-			// Function bodies hold their statements directly: there is no
-			// intermediate block node between them and the declaration.
-			block = cur
-			stmt = child
-			break
-		}
-		if kind == .block {
-			parent := tc.direct_parent_id(cur)
-			if !tc.valid_node_id(parent) {
-				return false
-			}
-			parent_kind := tc.a.node(parent).kind
-			if parent_kind == .fn_decl {
-				block = cur
-				stmt = child
-				break
-			}
-			if parent_kind == .comptime_if {
-				child = cur
-				cur = parent
-				continue
-			}
-			return false
-		}
-		if kind in [.if_expr, .match_stmt, .match_branch, .for_stmt, .for_in_stmt, .defer_stmt,
-			.lock_expr, .select_branch, .select_stmt, .fn_literal, .lambda_expr, .spawn_expr, .or_expr,
-			.comptime_for, .asm_stmt, .sql_expr] {
-			return false
-		}
-		child = cur
-		cur = tc.direct_parent_id(child)
-	}
-	if !tc.valid_node_id(block) {
-		return false
-	}
-	// Deferred, spawned, or escaping (closure) uses, backward jumps, inline
-	// assembly, and unsafe address-taking elsewhere in the body keep the loan
-	// alive even when they never read the borrower after `pos` textually.
-	if tc.ownership_body_has_escaping_use(block, base) {
-		return false
-	}
-	block_node := tc.a.node(block)
-	mut seen_stmt := false
-	for i in 0 .. block_node.children_count {
-		stmt_id := tc.a.child(block_node, i)
-		if !seen_stmt {
-			if stmt_id == stmt {
-				seen_stmt = true
-				// A use inside the conflicting statement itself (for example
-				// on its right-hand side) keeps the loan alive.
-				if tc.ownership_subtree_uses_base(stmt_id, base) {
-					return false
-				}
-			}
-			continue
-		}
-		if tc.ownership_subtree_uses_base(stmt_id, base) {
-			return false
-		}
-	}
-	if !seen_stmt {
-		return false
-	}
-	tc.ownership_release_borrow(conflict.name, conflict.borrow.borrower)
-	return true
-}
-
-// ownership_subtree_uses_base reports whether the subtree rooted at `root`
-// mentions the identifier `base`. Any mention counts as a use: this scan only
-// ever keeps an error, never creates one.
-fn (tc &TypeChecker) ownership_subtree_uses_base(root flat.NodeId, base string) bool {
-	if base == '' || !tc.valid_node_id(root) {
-		return false
-	}
-	mut pending := [root]
-	for pending.len > 0 {
-		cur := pending.pop()
-		node := tc.a.node(cur)
-		if node.kind == .ident && node.value == base {
-			return true
-		}
-		pending << tc.a.children_of(node)
-	}
-	return false
-}
-
-// ownership_body_has_escaping_use reports whether the function body rooted at
-// `root` can read `base` outside straight-line order: deferred or spawned
-// code, escaping closures, backward jumps, inline assembly, or unsafe
-// address-taking. Any such shape keeps the loan alive.
-fn (tc &TypeChecker) ownership_body_has_escaping_use(root flat.NodeId, base string) bool {
-	if base == '' || !tc.valid_node_id(root) {
-		return false
-	}
-	mut pending := [root]
-	for pending.len > 0 {
-		cur := pending.pop()
-		node := tc.a.node(cur)
-		if node.kind in [.defer_stmt, .spawn_expr, .fn_literal, .lambda_expr] {
-			if tc.ownership_subtree_uses_base(cur, base) {
-				return true
-			}
-			continue
-		}
-		if node.kind in [.goto_stmt, .label_stmt, .asm_stmt] {
-			return true
-		}
-		if node.kind == .block && node.value == 'unsafe' {
-			if tc.ownership_subtree_uses_base(cur, base) {
-				return true
-			}
-			continue
-		}
-		pending << tc.a.children_of(node)
-	}
-	return false
-}
-
 fn (mut tc TypeChecker) ownership_borrow_conflict(name string, pos flat.NodeId) ?OwnershipBorrowConflict {
 	st := tc.ownership_state()
 	if borrows := st.borrowed_vars[name] {
 		for borrow in borrows {
-			if !tc.ownership_loan_ends_before(borrow, pos) {
+			if !tc.ownership_loan_ends_before(borrow, borrows, pos) {
 				return OwnershipBorrowConflict{
 					name:   name
 					borrow: borrow
@@ -17374,7 +17175,7 @@ fn (mut tc TypeChecker) ownership_borrow_conflict(name string, pos flat.NodeId) 
 			continue
 		}
 		for borrow in borrows {
-			if !tc.ownership_loan_ends_before(borrow, pos) {
+			if !tc.ownership_loan_ends_before(borrow, borrows, pos) {
 				return OwnershipBorrowConflict{
 					name:   borrowed_name
 					borrow: borrow
@@ -17387,7 +17188,7 @@ fn (mut tc TypeChecker) ownership_borrow_conflict(name string, pos flat.NodeId) 
 
 // Only inspect lifetimes when a move or write would otherwise conflict. Keep the
 // loan in the branch snapshot: a sibling path may still use the same borrower.
-fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.NodeId) bool {
+fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, loans []BorrowInfo, pos flat.NodeId) bool {
 	if borrow.is_mut || !tc.valid_node_id(borrow.pos) || !tc.valid_node_id(pos) {
 		return false
 	}
@@ -17429,6 +17230,9 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.Node
 					} else if child == borrow.pos {
 						if passed { return false }
 						declared = true
+					} else if declared && !passed && typ is Pointer
+						&& tc.ownership_tracked_pointer_copy(child, lhs.value, loans, mut budget) {
+						continue
 					} else if !tc.ownership_loan_uses_safe(child, lhs.value, !passed, true, 0, mut budget) {
 						return false
 					}
@@ -17467,6 +17271,30 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.Node
 			}
 		}
 		current = parent_id
+	}
+	return false
+}
+
+// A direct copy t := s is checked independently only when the same owner
+// still has a loan for t at this exact declaration. Any escape of t keeps
+// that loan live, even when the original pointer s has no later reads.
+fn (tc &TypeChecker) ownership_tracked_pointer_copy(id flat.NodeId, name string, loans []BorrowInfo, mut budget int) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind != .decl_assign || node.children_count != 2 || node.value == 'static' {
+		return false
+	}
+	lhs := tc.a.child_node(node, 0)
+	rhs := tc.a.child_node(node, 1)
+	if lhs.kind != .ident || lhs.value in ['_', name] || rhs.kind != .ident || rhs.value != name {
+		return false
+	}
+	for loan in loans {
+		budget--
+		if budget < 0 { return false }
+		if loan.pos == id && loan.borrower == lhs.value && !loan.is_mut {
+			return true
+		}
 	}
 	return false
 }
