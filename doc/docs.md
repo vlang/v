@@ -221,6 +221,16 @@ modules. Ignored local names remain stable when cached headers replace source fi
 reparsed modules can reuse identical C objects. Compiler flags, source changes and dependency
 changes still invalidate the affected objects.
 
+`-prod` compiles imported V modules together with the program, bypassing the V module-object
+cache so the C optimizer can inline calls across modules, including builtin array access.
+This can increase compilation time compared with development builds. Native C support sources
+still use their separate object cache.
+
+`-prod` also links with link-time optimization (`-flto`), except with TinyCC and for shared
+libraries. A `clang` that builds for MinGW on Windows can pass the program to the linker for that
+only through `lld`: when it would link with MinGW's GNU `ld`, V adds `-fuse-ld=lld`, and when
+`clang` finds no `lld`, it links without `-flto`.
+
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;
 V does not inspect C headers to infer their ownership.
@@ -271,8 +281,58 @@ handled by the default compiler, and external tools are compiled with it first.
 
 External tools are cached under the user's V cache directory. Rebuilding a tool
 prunes stale builds while retaining fresh builds for other flags and checkouts.
+Cached tools use the compiler checkout they were built from, even when the cache
+directory is inside another V checkout. Moving the cache does not select a different `vlib`.
 Pruning accepts only regular metadata files opened without following symbolic
 links. On Unix, it also checks ownership before reading another cache entry.
+
+### Selecting the C standard
+
+Use `-std VALUE` or `-std=VALUE` to select the C dialect for generated code and C helper objects.
+Accepted values are `c89`, `c90`, `c99`, `c11`, `c17`, `c23` and their `gnu` equivalents
+(including `gnu90`). The default remains `gnu11`. Unknown values are errors.
+
+`-c-extensions=iso|gnu` overrides the extension mode independently. For example,
+`-std=c99 -c-extensions=gnu` selects `gnu99` for both the generated unit and native helpers;
+it does not upgrade the runtime to `gnu11`. With no `-std`, `-c-extensions=iso` selects `c11`.
+
+`-strict-c` combines `-c-extensions=iso` and `-error-c-std-downgrade`. It selects the ISO
+dialect and rejects a compiler downgrade. It does not imply `-pedantic-errors` or guarantee
+that every runtime, platform header or third-party library conforms to ISO C.
+
+For C89/C90, V moves for-loop declarations into blocks and converts line comments.
+ISO C89/C90 also use the existing statement-expression lowering pass. Remaining `typeof` or
+statement expressions in ordinary generated source produce a diagnostic; macro definitions
+are not checked. These builds use a complete generated
+translation unit rather than split cached modules. Full pedantic C89 support remains incomplete:
+V's 64-bit integers, mixed declarations and several other constructs require later standards
+or compiler extensions. See [GNU extension limits](../docs/gnu-extensions.md).
+
+Compiler versions differ in the standards they implement. GCC/Clang receive the selected spelling.
+MSVC uses its C11/C17 switches and warns when C23 is mapped to C17. TinyCC maps requested
+C11/C17/C23 to C99 under V's conservative compatibility policy, with a warning; this does not
+imply that newer TinyCC releases reject C11 flags. `-error-c-std-downgrade` makes the policy
+fallbacks errors.
+MSVC cannot select C89/C90/C99, and TinyCC cannot enforce C89/C90; those requests use their
+default language mode with a warning, or fail when downgrade errors are enabled.
+Selecting an ISO spelling does not make those compilers enforce every ISO rule.
+
+`-c99` is deprecated and maps to `-std=c99 -c-extensions=gnu`, with a warning.
+The internal macOS compatibility switch retains its existing C99 behavior.
+
+`-cxx-std` selects `c++11`, `c++14`, `c++17`, `c++20`, `c++23` or the corresponding
+`gnu++` spelling for C++ helper objects. Its default remains `gnu++17`.
+MSVC preserves its existing default C++ mode when no selection is supplied. Explicit selections
+currently support C++14, C++17 and C++20; unsupported selections are errors instead of ignored
+flags.
+The selected C and C++ standards and extension mode participate in build cache identities.
+
+The compile-time string query `$if c_std == 'c11' { ... }` reports the requested effective
+C dialect, after the extension override. A compiler-specific fallback is reported separately.
+FastC retains its existing dialect defaults and rejects these standard-selection flags.
+
+Raw `-cflags` remain C-toolchain options and may override a dialect switch; `-no-std` omits
+V's standard switch so a custom toolchain can use its own flags.
 
 Cached C builds preserve dependencies of reused modules and regenerate declarations
 and literals needed by changed program code, including fixed-array map keys.
@@ -510,7 +570,8 @@ argument, e.g. `v new abc`.
 
 <!--
 Note: There are several special keywords, which you can put after the code fences for v:
-compile, cgen, live, ignore, failcompile, okfmt, oksyntax, badsyntax, wip, nofmt
+compile, cgen, live, ignore, failcompile, okfmt, oksyntax, badsyntax, wip, nofmt, norun
+An example with an `assert` is run by the check, unless it is marked `norun`.
 For more details, do: `v check-md`
 -->
 
@@ -552,6 +613,8 @@ For brevity, `fn main()` will be skipped in this tutorial.
 
 Scripts can print values returned by imported functions, including floating-point values,
 and interpolate them with the same formatting available inside an explicit `main` function.
+Variables declared in script statements are local to the implicit `main` function; named functions
+cannot access them unless they receive them as arguments.
 
 This means that a "hello world" program in V is as simple as
 
@@ -650,6 +713,16 @@ fn greet(
 
 Just like in Go and C, functions cannot be overloaded.
 This simplifies the code and improves maintainability and readability.
+
+### Function contracts
+
+Experimental `requires` and `ensures` clauses specify a function's preconditions and
+postconditions. Conditions use ordinary V scalar expressions; `result` refers to the returned
+value in a postcondition. Standard C-backend builds check contracts at runtime, and `-prod`
+erases their checks after type checking. `v verify` can prove contracts, assertions, and
+arithmetic safety for its supported subset. See
+[contracts and formal verification](formal_verification.md) for syntax, examples, supported
+types, and the distinction between runtime checks and proofs.
 
 ### Hoisting
 
@@ -965,7 +1038,7 @@ fn main() {
 	m := {
 		'a': wide
 	}
-	assert m.str().contains('100000000000000000000000ff')
+	assert m.str() == "{'a': 1267650600228229401496703205631}"
 }
 ```
 
@@ -1197,6 +1270,8 @@ Scientific float interpolation (`e`, `E`, `g`, or `G`) uses at least two exponen
 without additional leading zeroes, including when a precision is specified.
 It prints NaN as `nan`, or `-nan` when its sign bit is set, and infinities as `inf` and
 `-inf` (upper case for `E` and `G`), with every C library.
+Finite values are the exact value of the float rounded half to even (`${1.25:.1e}` is
+`1.2e+00`), including with the Windows C library of TinyCC, which V does not use for them.
 
 ```v
 x := 123.4567
@@ -1338,6 +1413,8 @@ c := 0o173
 All of these will be assigned the same value, 123. They will all have type
 `int`, no matter what notation you used.
 
+Leading zeros do not make a literal octal, unlike in C: `010` is 10. Use the `0o` prefix for octal.
+
 V also supports writing numbers with `_` as separator:
 
 ```v
@@ -1442,6 +1519,9 @@ Chained array methods also use the concrete result type of a generic mapper, as 
 An array is a collection of data elements of the same type. An array literal is a
 list of expressions surrounded by square brackets. An individual element can be
 accessed using an *index* expression. Indexing starts from `0`.
+
+Array elements must have a value type: `void` is not allowed, including through aliases or
+nested arrays. Arrays of `voidptr` or functions returning `void` are allowed.
 
 A string literal keeps its string type even when its text names a type alias.
 For example, `['Speed']` contains strings, while `[Speed(7)]` contains `Speed` values.
@@ -1771,7 +1851,8 @@ There are further built-in methods for arrays:
 * `a.insert(i, [3, 4, 5])` inserts several elements
 * `a.prepend(val)` inserts a value at the beginning, equivalent to `a.insert(0, val)`
 * `a.prepend(arr)` inserts elements of array `arr` at the beginning
-* `a.trim(new_len)` truncates the length (if `new_length < a.len`, otherwise does nothing)
+* `a.trim(new_len)` shortens the array to `new_len` elements. It panics for negative lengths
+  and does nothing if `new_len >= a.len`.
 * `a.clear()` empties the array without changing `cap` (equivalent to `a.trim(0)`)
 * `a.delete_many(start, size)` removes `size` consecutive elements from index `start`,
   preserving order. On the C backend, it reuses the backing buffer and keeps capacity when
@@ -1803,6 +1884,8 @@ numbers.sort(a > b) // 3, 2, 1
 
 `sorted()` returns a sorted copy. Alias element types keep their overloaded `<` operator,
 including when the receiver is an array literal or a parenthesized array literal.
+Nested `sort()` and `sorted()` conditions each have their own `a` and `b` bindings.
+Lambda parameters also shadow matching names from an enclosing sorting condition.
 
 ```v
 struct User {
@@ -1955,6 +2038,20 @@ the slice reuses the parent array's memory because neither array can be changed.
 Make the slice in an `unsafe {}` block if you want to share mutable memory;
 otherwise use explicit cloning.
 
+```v
+mut a := [0, 1, 2, 3, 4, 5]
+mut b := a[2..4] // an implicit clone, since `a` and `b` are mutable
+b[0] = 7
+assert a == [0, 1, 2, 3, 4, 5]
+assert b == [7, 3]
+
+c := [0, 1, 2, 3, 4, 5]
+mut d := c[2..4] // an implicit clone too: the slice is mutable
+d[0] = 7
+assert c == [0, 1, 2, 3, 4, 5]
+assert d == [7, 3]
+```
+
 ##### Slices with negative indexes
 
 V supports array and string slices with negative indexes.
@@ -2003,6 +2100,10 @@ return type as its element type. Filtering still produces a dynamic array.
 V also supports arrays with fixed size. Unlike ordinary arrays, their
 length is constant. You cannot append elements to them, nor shrink them.
 You can only modify their elements in place.
+
+Assigning a fixed size array to a new variable copies its elements. For example, given an
+immutable `a` of type `[4]u16`, you can change `b[0]` after `mut b := a` without changing `a[0]`.
+Elements that contain references can still share the data they point to.
 
 Iteration preserves the complete element type, including pointers to generic structs.
 For example, iterating over `[2]&Box[string]` yields `&Box[string]` values.
@@ -2111,6 +2212,9 @@ println(buf.bytestr()) // => hel
 ```
 
 ### Maps
+
+To pass a map's address as a `voidptr`, use `voidptr(&m)`.
+Casting the map value itself with `voidptr(m)` is invalid, including inside `unsafe`.
 
 Methods and references on map iteration values address the stored element, including nested maps.
 Postfix updates to a mutable map value field, such as `m[key].level++`, update the stored
@@ -2963,6 +3067,8 @@ When an identifier is just a single underscore, it is ignored.
 
 Types that implement a `next` method returning an `Option` can be iterated
 with a `for` loop.
+An immutable iterator value or parameter is copied for iteration. Its `next` method keeps the
+type's declaring module, including when the loop is inside that module.
 
 ```v
 struct SquareIterator {
@@ -3501,12 +3607,24 @@ struct Foo {
 
 You can mark a struct field with the `[required]` [attribute](#attributes), to tell V that
 that field must be initialized when creating an instance of that struct.
+Required fields must also be supplied when using short struct arguments in function or method calls.
 
 This example will not compile, since the field `n` isn't explicitly initialized:
 
 ```v failcompile
 _ = Foo{}
 ```
+
+A generic struct literal follows the same initialization rules after its type arguments
+are resolved. This includes literals using a type parameter directly, such as `T{}`.
+Use `$zero(T)` when generic code needs a default value to populate explicitly, for
+example while decoding data. It applies the struct's field defaults without checking
+whether required fields were supplied.
+
+For a struct type, an empty generic optional literal `?T{}` produces `none`, like
+an empty concrete optional struct literal. Earlier versions produced a present default
+value. To retain that behavior, return `$zero(T)` from a function returning `?T`;
+the value is wrapped in a present option.
 
 <a id='short-struct-initialization-syntax'></a>
 
@@ -4141,8 +4259,21 @@ e.g. `user = register(user)` (or `user.register()`) instead of `register(mut use
 Modifying arguments should only be done in performance-critical parts of your application
 to reduce allocations and copying.
 
-For this reason V doesn't allow the modification of arguments with primitive types (e.g. integers).
-Only more complex types such as arrays and maps may be modified.
+A parameter declared directly as `mut value string` or `mut value int` is rejected.
+A generic `mut value T` parameter can specialize to `string` or `int` and update
+the caller's variable.
+
+```v
+fn replace[T](mut value T, next T) {
+	value = next
+}
+
+fn main() {
+	mut value := 'original'
+	replace(mut value, 'updated')
+	assert value == 'updated'
+}
+```
 
 ### Variable number of arguments
 V supports functions that receive an arbitrary, variable amounts of arguments, denoted with the
@@ -4371,6 +4502,16 @@ or result interface; the conversion is applied once.
 
 Returning a stored pointer field returns that pointer value. It does not borrow the storage of
 the containing struct, unlike taking the address of one of its fields.
+
+For a field declared as `letter ?rune`, `field := &token.letter` takes the address of the
+whole option. The pointer has type `&?rune` and remains valid when the field holds `none`.
+Use `if letter := *field { ... }` to read the payload. A guard on `field` itself is invalid
+because the pointer is always present. Writing through `*field` requires `unsafe`.
+
+A parameter of type `&?rune` requires storage for the whole option. The expression
+`&token.letter?` addresses the unwrapped rune and has type `&rune`.
+Take the address before a check such as `if token.letter != none` narrows the field to a rune.
+The usual restrictions on references to array elements and map values also apply to their fields.
 
 ```v
 struct Foo {}
@@ -4868,6 +5009,9 @@ This is a special case of a [sum type](#sum-types) declaration.
 Methods declared on a fixed-array alias keep that alias receiver, including methods whose names
 match builtin array methods.
 
+Inherited generic `mut` methods update the original alias value, including through a `mut`
+parameter whose alias has the same name as its underlying type in another module.
+
 Enum aliases stored in struct fields support `.str()` and interpolation using the enum's value name.
 Aliases also inherit custom `.str()` methods, including after unwrapping an optional alias value.
 
@@ -5178,6 +5322,15 @@ fn main() {
 #### Implement an interface
 
 A type implements an interface by implementing its methods and fields.
+An `@[unsafe]` implementation can only satisfy a method declared `@[unsafe]` in the interface.
+The checker applies the same unsafe-call rules through that interface as it does to a direct
+call to an `@[unsafe]` method. A safe implementation can satisfy either declaration.
+Automatic formatting of an interface value skips an `@[unsafe]` concrete `str()` method.
+
+The `free()` methods on `hash.Hash`, `log.Logger`, and `rand.PRNG` are declared
+`@[unsafe]`. Call them inside an `unsafe` block once the value and any aliases
+to its state are no longer in use.
+
 Equivalent fixed array lengths in method signatures may use different constant expressions.
 Callback userdata parameters may use `voidptr` or a concrete pointer type.
 An interface field's default value may be a pointer to a type that implements the interface.
@@ -5767,6 +5920,10 @@ represent a value, or an error returned from a function.
 `Option` types are declared by prepending `?` to the type name: `?Type`.
 `Result` types use `!`: `!Type`.
 
+Compare an option with `none` before unwrapping it: `value == none` or `value != none`.
+After `call()?`, the expression has the payload type, so an expression such as
+`call()? == none` is a type error when the payload is not itself an option.
+
 ```v
 struct User {
 	id   int
@@ -6014,12 +6171,18 @@ fn main() {
 
 ### Generics
 
+Generic callback parameters retain their declared return shape while inferring element types.
+For example, `maps.flat_map` requires a callback returning an array, even when its element type
+is inferred from the callback.
+
 Cross-module privacy violations that do not depend on type parameters are diagnosed even
 in the program's unused generic functions and methods. Accesses that depend on type parameters
 are checked in concrete instances.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.
+Unwrapping those values with `or` preserves the caller's type even when the generic function's
+module declares a different type with the same name.
 
 Omitted fields of a generic struct use their declared defaults, including in nested structs.
 This also applies through concrete generic aliases and imported structs; defaults use the
@@ -6097,6 +6260,8 @@ including shared fields and fixed arrays. This applies to value and heap literal
 Result returns.
 Inside a generic declaration, its type parameters take precedence over same-named concrete
 types. A concrete single-letter struct can still be passed as a generic type argument.
+Generic struct fields retain their concrete argument types when read or printed, even if a
+module type or imported alias has the same name as the declared type parameter.
 
 Currently generic function definitions must declare their type parameters, but in
 future versions, V will infer generic type parameters from single-letter type names in
@@ -6121,6 +6286,9 @@ provides `f64` context to untyped numeric literals; typed arguments still determ
 
 Nested generic calls preserve reference return types when passed directly to another generic
 call, including references stored as map values.
+
+A parameter declared as `[]T` still requires an array when its type argument is inferred.
+For `fn first[T](values []T) T`, `first([1, 2])` infers `T` as `int`, while `first(5)` is invalid.
 
 Generic variadic calls in a reflected field loop infer each scalar or array argument as one
 element. Spreading an array with `...` instead infers the variadic element type from its contents.
@@ -6531,6 +6699,8 @@ to do so will then result in a runtime panic (with the exception of `select` and
 `try_push()` - see below). Attempts to pop will return immediately if the
 associated channel has been closed and the buffer is empty. This situation can be
 handled using an `or {}` block (see [Handling options/results](#handling-optionsresults)).
+When a receive is used as a value, its `or {}` block must provide a default of the channel's
+element type or exit the enclosing scope with `return`, `break`, `continue`, or a nonreturning call.
 An optional `IError` can be passed to `close(err)` so receive operations that use
 `or {}` or `?` can distinguish an error termination from a normal close.
 
@@ -8775,6 +8945,10 @@ function/struct/enum declaration and applies only to the following declaration.
 Attributes with arguments support both `name: value` and call-style `name(value)` syntax.
 Call-style attributes can also use named arguments.
 
+On struct fields and enum values, `v fmt` preserves call-style attributes such as
+`@[json(name: 'user_name')]`, even when the attribute has no schema. If the input already uses
+separate attributes such as `@[json; json_name: 'user_name']`, the formatter keeps them separate.
+
 The C backend emits `@[_constructor]` and `@[_destructor]` as GNU function attributes before the
 function declarator, so definitions compile with GCC and Clang. When supported by the C compiler,
 these hooks run before `main` and after it returns. They must not depend on V's runtime being
@@ -9066,6 +9240,8 @@ executable, if a provided custom flag is not passed.
 
 V will still type check the function and all its calls, *even* if they will not be present in the
 final executable, due to the passed -d flags.
+
+Use `if` inside the attribute, as in `@[if trace_logs ?]`. Reserve `$if` for compile-time blocks.
 
 In order to see it in action, run the following example with `v run example.v` once,
 and then a second time with `v -d trace_logs run example.v`:
@@ -10153,6 +10329,8 @@ cause a panic.
 
 A null reference has to be written as `unsafe { nil }`: outside `unsafe`, the compiler
 rejects direct `nil`, `0` and `voidptr(0)` constants where a non-option reference is expected.
+An explicit pointer cast also requires `unsafe` for a null reference.
+For example, the compiler rejects `&Node(nil)` and accepts `&Node(unsafe { nil })`.
 The same rule applies to explicitly typed global initializers when globals are enabled.
 Raw `voidptr` targets, C declarations, `.c.v` files and translated code retain their
 C interop rules. Comparisons with null values and optional references remain accepted.
@@ -10194,8 +10372,8 @@ println(qux)
 
 ```v
 struct Foo {
-	a int
-	b int
+	a i32
+	b i32
 }
 
 assert sizeof(Foo) == 8
@@ -10298,7 +10476,7 @@ To improve safety and maintainability, operator overloading is limited.
 
 #### Type restrictions
 
-- When overriding `<` and `==`, the return type must be strictly `bool`.
+- Overloads of `<` and `==` must return `bool`. A type alias for `bool` is invalid here.
 - Enums and interfaces cannot overload operators, but an alias of an enum can.
 - Both arguments must have the same type (just like with all operators in V).
 - Overloaded operators have to return the same type as the argument
@@ -10462,15 +10640,6 @@ expression is highly improbable. In the JS backend, that does nothing.
 
 - When the prediction can be wrong, as it might cause a performance penalty due to branch
 misprediction.
-
-**When to Use**
-
-- For production builds where you want to reduce the executable size and improve runtime
-performance.
-
-**When to Avoid**
-
-- Where it doesn't work for you.
 
 #### `-fast-math`
 
@@ -10893,9 +11062,14 @@ libraries and include files for Windows and Linux. V will provide you with a lin
 ### Portable C output (`-os cross`)
 
 `-os cross` is not a platform. It asks for *portable* C,
-i.e. C that is not tied to one OS, architecture or C compiler, so that a single
-generated file can be compiled on any of them. It is how V's own bootstrap
-snapshot `vc/v.c` is produced, and it only makes sense with `-o file.c`:
+i.e. C that is not tied to one architecture or C compiler, so that a single
+generated file can be compiled on Unix-like systems such as Linux, macOS and
+FreeBSD. It still names some files of the V checkout that generated it (see
+below). Windows is not covered: files written for one OS, such as `x_nix.c.v`
+and `x_windows.c.v`, contribute only the generating host's variant, so Windows
+needs a file of its own; V's Windows snapshot is generated with `-cross` (below).
+It is how V's own bootstrap snapshot `vc/v.c` is produced, and it only makes
+sense with `-o file.c`:
 
 ```shell
 v -os cross -o /tmp/v.c cmd/v
@@ -10938,9 +11112,16 @@ everywhere_else();
 Conditions that do not depend on the target - `$if prealloc`, `$if debug`, `-d`
 values - are still resolved while generating, exactly as in an ordinary build.
 `#include`s written inside a `$if`, or carrying a target prefix such as
-`#include linux <sys/timerfd.h>`, are guarded the same way, and headers or C
-sources shipped alongside your code are embedded into the output instead of
-being referenced by a path that will not exist on the machine that compiles it.
+`#include linux <sys/timerfd.h>`, are guarded the same way.
+
+A quoted `#include` or an `#insert` in V source is not copied into the output.
+The local headers and C sources of your program, and those of the V modules it
+imports (for example `vlib/os/fd_poll.h` or `vlib/net/afunix.h`), are referenced
+by their absolute path on the machine that generated the file. The machine that compiles it needs
+those files at the same paths, and a link also needs the native objects and
+library flags, which `-generate-c-project` exports. V's published `vc/v.c` and
+`vc/v_win.c` are generated this way, then rewritten by `cmd/tools/gen_vc` to
+paths relative to a V checkout, and `make` compiles them inside one.
 
 What is *not* portable, and is therefore decided while generating, for the host
 V runs on:
@@ -11157,6 +11338,10 @@ Later requests reuse it until its compiler or source dependencies change. `VTOOL
 builds a temporary full compiler for each request instead. To include optional backends in `v`
 itself, use `v -compile-backend arm64 self` or `v -all-backends self`.
 
+On ARM64 macOS, `v -b arm64 self` uses the native backend to build the full V CLI.
+Use `v -b arm64 self -o varmv` to keep the current compiler and try the new one with
+`./varmv -b arm64 run examples/hello_world.v` from the repository root.
+
 Use `v -native file.v` or `v -b native file.v` to select the native backend for the target
 architecture. Without `-arch`, the target defaults to the compiler's host architecture.
 Pass `-arch amd64` to select `-b amd64` (`-b x64`), or `-arch arm64` to select `-b arm64`.
@@ -11371,6 +11556,13 @@ For example, a WebGPU binding needs native declarations for `WGPURequestAdapterC
 Keep the field types consistent with the header too: C `size_t` corresponds to V `uint`,
 while C `int` corresponds to V `i32`.
 
+Declare an anonymous member of a C struct, such as `struct { int channels; } playback;`,
+as an anonymous struct field: `playback struct { channels i32 }`. V gives that field the
+header's own type, so a copy of the member (`p := cfg.playback`), an assignment back to it,
+and a `struct { ... }` literal for it all compile, and a copy keeps the members that the
+V declaration leaves out. A named V struct is a different type from the header's anonymous
+one, so do not use it for such a member.
+
 **C. function redeclarations**
 The situation is similar for `C.` functions. If you are going to call just 1 function in a
 library, but its .h header declares dozens of them, you will only need to declare that single
@@ -11392,6 +11584,11 @@ a dynamic array's `.data`. Ordinary V fixed-array parameters still require array
 Typed pointers must use the C element representation. For a C `int` array declared as
 `fn C.sum(values [2]int) int`, use `i32` storage such as `values := [i32(10), 20]` and
 pass `&values[0]`; V's platform-width `int` storage is incompatible on 64-bit targets.
+Safe C calls also check explicitly sized numeric pointer types. An `&i32` cannot be passed
+where `&i64` is declared: create an `i64` value and pass its address. The pointed-to values
+must have the same storage width and integer or floating-point representation.
+Platform-sized C ABI spellings, same-width integer signedness and character-pointer
+compatibility retain their existing rules, as do `voidptr`, explicit casts and unsafe calls.
 Pointer constants such as `C.NULL` and `C.INVALID_HANDLE_VALUE` retain their pointer type
 in assignments and comparisons.
 
@@ -11879,7 +12076,9 @@ including builds that hide other symbols by default.
 
 When compiling a Windows DLL with `-shared`, V generates a default `DllMain`
 that calls `_vinit_caller()` on `DLL_PROCESS_ATTACH` and `_vcleanup_caller()`
-on `DLL_PROCESS_DETACH`.
+on `DLL_PROCESS_DETACH` when the DLL is explicitly unloaded (`reserved == NULL`).
+Cleanup releases TinyCC's fiber-local storage keys before the DLL's callbacks become invalid.
+At process termination, Windows releases the process resources without running this teardown.
 
 If you export your own `DllMain`, V will not generate the default one. Call
 `C._vinit_caller()` and `C._vcleanup_caller()` from your entry point to keep
@@ -11897,10 +12096,9 @@ fn C._vcleanup_caller()
 @[export: 'DllMain']
 pub fn dll_main(hinst C.HINSTANCE, reason C.DWORD, reserved C.LPVOID) C.BOOL {
 	_ = hinst
-	_ = reserved
 	if reason == C.DWORD(1) {
 		C._vinit_caller()
-	} else if reason == C.DWORD(0) {
+	} else if reason == C.DWORD(0) && reserved == unsafe { nil } {
 		C._vcleanup_caller()
 	}
 	return C.BOOL(1)
@@ -12270,10 +12468,14 @@ The `raw` and `intel` modifiers affect GNU-style inline assembly emitted by the 
 does not support this form of inline assembly on 64-bit targets, and individual instructions or
 constraints can still depend on the selected C compiler and target architecture.
 
-With the C backend, an `@[_naked]` function owns its complete machine ABI in inline
+With the C backend, a `@[naked]` function (also spelled `@[_naked]`) owns its machine ABI in inline
 assembly, including its prologue, epilogue, and return register. Such a function can return
 an integer or pointer through assembly without a V `return` statement. Clang requires a naked
-body to contain only assembly; ordinary V functions still require a V return path.
+body to contain only assembly. Ordinary V functions still require a V return path.
+
+Use `@[section: '.text.isr']` to place a function in a named section. Choose a section name
+supported by the target and use the linker script to assign its address. Both attributes can
+appear together. The C backend omits both when targeting MSVC.
 
 When V builds a binary with `-cc msvc`, it stops with an error at the first inline assembly block
 that the program uses. Guard such a block with `$if !msvc`.

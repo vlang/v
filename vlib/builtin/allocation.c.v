@@ -65,6 +65,10 @@ __global total_m = i64(0)
 fn C.vheap_alloc(p voidptr, n u64)
 fn C.vheap_free(p voidptr)
 
+$if android {
+	fn C.posix_memalign(memptr &voidptr, alignment uint, size uint) i32
+}
+
 @[if track_heap ?]
 fn _ht_alloc(p &u8, n int) {
 	// A failed request creates no live allocation for a profiler to record.
@@ -327,12 +331,15 @@ pub fn v_realloc(b &u8, n int) &u8 {
 		}
 	}
 	$if prealloc {
-		unsafe {
-			new_ptr = malloc(n)
-			C.memcpy(new_ptr, b, n)
+		if !prealloc_heap_active() {
+			unsafe {
+				new_ptr = malloc(n)
+				C.memcpy(new_ptr, b, n)
+			}
+			return new_ptr
 		}
-		return new_ptr
-	} $else $if vgc ? {
+	}
+	$if vgc ? {
 		new_ptr = unsafe { &u8(vgc_realloc(b, uint(n))) }
 	} $else $if gcboehm ? {
 		new_ptr = unsafe { C.GC_REALLOC(b, n) }
@@ -374,7 +381,9 @@ pub fn realloc_data(old_data &u8, old_size int, new_size int) &u8 {
 		C.fprintf(C.stderr, c'realloc_data old_size: %6d new_size: %6d\n', old_size, new_size)
 	}
 	$if prealloc {
-		return unsafe { prealloc_realloc(old_data, old_size, new_size) }
+		if !prealloc_heap_active() {
+			return unsafe { prealloc_realloc(old_data, old_size, new_size) }
+		}
 	}
 	$if !no_builtin_arena ? {
 		// Arena memory never reaches the C allocator; see arena_realloc.
@@ -623,7 +632,7 @@ fn free_impl(ptr voidptr, use_prealloc bool) {
 		return
 	}
 	$if prealloc {
-		if use_prealloc { return }
+		if use_prealloc && !prealloc_heap_active() { return }
 	}
 	$if vgc ? {
 		// VGC: explicit free is optional (GC will collect unreachable objects).
@@ -668,8 +677,11 @@ fn free_impl(ptr voidptr, use_prealloc bool) {
 
 @[unsafe]
 fn free_unaliased(ptr voidptr) {
-	$if prealloc || builtin_free_nop ? {
+	$if builtin_free_nop ? {
 		return
+	}
+	$if prealloc {
+		if !prealloc_heap_active() { return }
 	}
 	$if gcboehm ? {
 		$if !no_builtin_arena ? {
@@ -774,37 +786,53 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 	}
 	mut res := &u8(unsafe { nil })
 	$if prealloc {
-		res = prealloc_malloc_align(n, align)
-	} $else $if vgc ? {
-		// VGC traces and frees interior pointers within the scanned allocation.
-		alignment := uint(align)
-		base := vgc_malloc(uint(n) + alignment - 1)
-		if base != unsafe { nil } {
-			res = unsafe { &u8((uint(base) + alignment - 1) & ~(alignment - 1)) }
+		if !prealloc_heap_active() {
+			res = prealloc_malloc_align(n, align)
 		}
-	} $else $if gcboehm ? {
-		unsafe {
-			res = C.GC_memalign(align, n)
-		}
-	} $else $if vinix {
-		// The Vinix kernel's libc has no aligned_alloc(). Only GC and prealloc
-		// builds, which Vinix does not use, call this.
-		panic('memdup_align is not implemented on Vinix')
-	} $else $if freestanding {
-		$if native && linux {
-			res = unsafe { bmem_aligned_alloc(u64(n), u64(align)) }
+	}
+	if res == unsafe { nil } {
+		$if vgc ? {
+			// VGC traces and frees interior pointers within the scanned allocation.
+			alignment := uint(align)
+			base := vgc_malloc(uint(n) + alignment - 1)
+			if base != unsafe { nil } {
+				res = unsafe { &u8((uint(base) + alignment - 1) & ~(alignment - 1)) }
+			}
+		} $else $if gcboehm ? {
+			unsafe {
+				res = C.GC_memalign(align, n)
+			}
+		} $else $if vinix {
+			// The Vinix kernel's libc has no aligned_alloc(). Only GC and prealloc
+			// builds, which Vinix does not use, call this.
+			panic('memdup_align is not implemented on Vinix')
+		} $else $if freestanding {
+			$if native && linux {
+				res = unsafe { bmem_aligned_alloc(u64(n), u64(align)) }
+			} $else {
+				res = unsafe { __malloc_align(uint(n), uint(align)) }
+			}
 		} $else {
-			res = unsafe { __malloc_align(uint(n), uint(align)) }
-		}
-	} $else {
-		$if windows {
-			// Warning! On windows, we always use _aligned_malloc to allocate memory.
-			// This ensures that we can later free the memory with _aligned_free
-			// without needing to track whether the memory was originally allocated
-			// by malloc or _aligned_malloc.
-			res = unsafe { C._aligned_malloc(n, align) }
-		} $else {
-			res = unsafe { C.aligned_alloc(align, n) }
+			$if windows {
+				// Warning! On windows, we always use _aligned_malloc to allocate memory.
+				// This ensures that we can later free the memory with _aligned_free
+				// without needing to track whether the memory was originally allocated
+				// by malloc or _aligned_malloc.
+				res = unsafe { C._aligned_malloc(n, align) }
+			} $else $if android {
+				// Android before API 28 lacks aligned_alloc. posix_memalign also
+				// requires a multiple of the pointer size for smaller alignments.
+				mut alignment := uint(align)
+				if alignment > 0 && alignment < sizeof(voidptr) {
+					alignment = sizeof(voidptr)
+				}
+				mut block := voidptr(0)
+				if C.posix_memalign(&block, alignment, uint(n)) == 0 {
+					res = &u8(block)
+				}
+			} $else {
+				res = unsafe { C.aligned_alloc(align, n) }
+			}
 		}
 	}
 	if res == 0 {
