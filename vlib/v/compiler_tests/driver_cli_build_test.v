@@ -963,7 +963,8 @@ fn main() {
 		interrupted_run.run()
 		os.signal_opt(.int, previous_int_handler)!
 		mut program_pid := 0
-		for _ in 0 .. 600 {
+		pid_wait := time.new_stopwatch()
+		for pid_wait.elapsed() < 60 * time.second {
 			program_pid = (os.read_file(interrupted_marker) or { '' }).int()
 			if program_pid > 0 {
 				break
@@ -971,7 +972,7 @@ fn main() {
 			if !interrupted_run.is_alive() {
 				break
 			}
-			time.sleep(100 * time.millisecond)
+			time.sleep(time.millisecond)
 		}
 		if program_pid <= 0 {
 			if interrupted_run.is_alive() {
@@ -993,12 +994,13 @@ fn main() {
 		// The program runs in its own process group, so killing the group of the
 		// driver does not stop it: kill it by its pid if the interrupt is lost.
 		mut interrupted_stopped := false
-		for _ in 0 .. 600 {
+		stop_wait := time.new_stopwatch()
+		for stop_wait.elapsed() < 60 * time.second {
 			if !interrupted_run.is_alive() {
 				interrupted_stopped = true
 				break
 			}
-			time.sleep(100 * time.millisecond)
+			time.sleep(time.millisecond)
 		}
 		if !interrupted_stopped {
 			os.exec(['kill', '-KILL', '${program_pid}'])
