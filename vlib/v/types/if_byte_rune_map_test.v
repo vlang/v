@@ -1,5 +1,3 @@
-module types
-
 import os
 
 fn test_byte_mapper_character_branches_keep_byte_array_type() {

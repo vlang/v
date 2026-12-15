@@ -81,7 +81,10 @@ fn test_read_honors_set_read_timeout_on_a_silent_peer() {
 	// roughly client_read_timeout, not block until the server closes.
 	start := time.now()
 	mut timed_out := false
-	client.read(mut buf) or { timed_out = true }
+	client.read(mut buf) or {
+		timed_out = true
+		assert err.code() == net.err_timed_out_code
+	}
 	elapsed := time.since(start)
 	assert timed_out, 'read on a silent peer returned data instead of timing out'
 	assert elapsed < server_silence / 2, 'read took ${elapsed} — the read timeout of ${client_read_timeout} was not applied'

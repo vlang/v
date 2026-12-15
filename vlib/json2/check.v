@@ -20,6 +20,22 @@ fn (mut checker Decoder) skip_whitespace(message string) ! {
 	}
 }
 
+// check_root_json_format checks a whole JSON document: one value, then only whitespace.
+// check_json_format lets `,`, `:`, `}` and `]` follow a value for its enclosing container,
+// so at the top level they would otherwise be ignored.
+@[markused]
+fn (mut checker Decoder) check_root_json_format() ! {
+	root_idx := checker.values_info.len
+	checker.check_json_format()!
+	root := checker.values_info[root_idx]
+	for i in root.position + root.length .. checker.json.len {
+		if checker.json[i] !in whitespace_chars {
+			checker.checker_idx = i
+			return checker.checker_error('invalid value. Unexpected character after ${root.value_kind} end')
+		}
+	}
+}
+
 // check_json_format checks if the JSON string is valid and updates the decoder state.
 @[markused]
 fn (mut checker Decoder) check_json_format() ! {

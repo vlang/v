@@ -1,6 +1,7 @@
-module arm64
+module main
 
 import os
+import v.util.vtest.native_fixture
 
 $if macos && arm64 {
 	import time
@@ -12,19 +13,8 @@ fn testsuite_end() {
 	os.rm(native_test_compiler) or {}
 }
 
-// exec_native runs a compiler command. `cmd/v` leaves the ARM64 backend out by default, so
-// when @VEXE reports that, the command runs with a compiler built here that includes it.
 fn exec_native(args []string) os.Result {
-	if !os.exists(native_test_compiler) {
-		result := os.exec(args)
-		if !result.output.contains('ARM64 support is not compiled into this executable') {
-			return result
-		}
-		bootstrap := os.exec([@VEXE, '-gc', 'none', '-d', 'skip_fastc', '-compile-backend', 'arm64',
-			'-o', native_test_compiler, os.join_path(@VEXEROOT, 'cmd', 'v')])
-		assert bootstrap.exit_code == 0, bootstrap.output
-	}
-	return os.exec(args.map(if it == @VEXE { native_test_compiler } else { it }))
+	return native_fixture.run('arm64', @VEXE, native_test_compiler, args)
 }
 
 fn test_native_live_reload_program_compiles() {
@@ -362,6 +352,140 @@ fn test_result() ! { println("result passed") }
 ')!
 		failure := exec_native(all_tests)
 		assert failure.exit_code != 0, failure.output
+	}
+}
+
+fn test_native_isnil_checks_callback_field_value() {
+	$if macos && arm64 {
+		path := os.join_path(os.vtmp_dir(), 'arm64_callback_field_${os.getpid()}.v')
+		defer {
+			os.rm(path) or {}
+			os.rm(path.all_before_last('.')) or {}
+		}
+		os.write_file(path, r'struct Hooks {
+mut:
+	hook fn (int) int = unsafe { nil }
+}
+
+fn double_value(n int) int {
+	return 2 * n
+}
+
+fn check(h &Hooks) int {
+	if !isnil(h.hook) {
+		return h.hook(21)
+	}
+	return -1
+}
+
+fn main() {
+	mut h := Hooks{}
+	println(check(h))
+	h.hook = double_value
+	println(check(h))
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64',
+			'run', path])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '-1\n42', result.output
+	}
+}
+
+fn test_native_selective_import_array_field_stride() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_import_field_${os.getpid()}')
+		os.mkdir_all(os.join_path(root, 'model'))!
+		defer { os.rmdir_all(root) or {} }
+		os.mkdir_all(os.join_path(root, 'queue'))!
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'demo' }")!
+		os.write_file(os.join_path(root, 'model', 'model.v'), 'module model\npub type Id = i32\n')!
+		os.write_file(os.join_path(root, 'queue', 'queue.v'), r'module queue
+
+import model { Id }
+
+struct Queue {
+mut:
+	ids []Id
+}
+
+pub fn run() {
+	mut q := Queue{}
+	q.ids << [Id(1), Id(2), Id(3)]
+	for id in q.ids {
+		println(int(id))
+	}
+}
+')!
+		os.write_file(os.join_path(root, 'main.v'), 'module main\nimport queue\nfn main() { queue.run() }\n')!
+		for flags in [[]string{}, ['-prod']] {
+			mut args := ['env', 'VFLAGS=', @VEXE, '-gc', 'none', '-nocache', '-b', 'arm64']
+			args << flags
+			args << ['run', root]
+			result := exec_native(args)
+			assert result.exit_code == 0, result.output
+			assert result.output.trim_space() == '1\n2\n3', result.output
+		}
+	}
+}
+
+fn test_native_self_build_array_fields_and_embedded_defaults() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_self_fields_${os.getpid()}')
+		os.mkdir_all(os.join_path(root, 'model'))!
+		defer { os.rmdir_all(root) or {} }
+		os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'demo' }")!
+		os.write_file(os.join_path(root, 'model', 'model.v'), r'module model
+
+pub struct Data {
+pub:
+	len int
+}
+
+pub type DataRef = &Data
+
+const empty = &Data{}
+
+pub struct Wrapper {
+	DataRef = empty
+}
+')!
+		os.write_file(os.join_path(root, 'main.v'), r'module main
+
+import model
+
+struct Watch {
+mut:
+	ids [2]int
+}
+
+fn show(items []model.Wrapper) {
+	for item in items {
+		println(item.len)
+	}
+}
+
+fn visit(p voidptr) {
+	chunks := unsafe { &[][]model.Wrapper(p) }
+	show((*chunks)[1])
+}
+
+fn main() {
+	mut w := Watch{}
+	w.ids = [12, 13]!
+	saved := w.ids
+	w.ids = [-1, -1]!
+	println(w.ids[0])
+	w.ids = saved
+	println(w.ids[1])
+	a := [[model.Wrapper{len: 12}], [model.Wrapper{len: 23}]]
+	visit(&a)
+}
+')!
+		result := exec_native(['env', 'VFLAGS=', @VEXE, '-building-v', '-gc', 'none', '-nocache',
+			'-b', 'arm64', 'run', root])
+		assert result.exit_code == 0, result.output
+		assert result.output.trim_space() == '-1\n13\n23', result.output
 	}
 }
 

@@ -118,10 +118,8 @@ fn merge_collapse[T](mut arr []T, mut aux []T, mut starts []int, mut lens []int,
 		if n < 2 {
 			break
 		}
-		if n >= 3 && lens[n - 3] <= lens[n - 2] + lens[n - 1] {
-			if n >= 4 && lens[n - 4] <= lens[n - 3] {
-				// merge the smaller of the two possible
-			}
+		if (n >= 3 && lens[n - 3] <= lens[n - 2] + lens[n - 1])
+			|| (n >= 4 && lens[n - 4] <= lens[n - 3] + lens[n - 2]) {
 			if lens[n - 3] < lens[n - 1] {
 				// merge runs n-3 and n-2
 				merge_at[T](mut arr, mut aux, mut starts, mut lens, n - 3, less)

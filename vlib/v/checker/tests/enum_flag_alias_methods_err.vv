@@ -1,0 +1,30 @@
+@[flag]
+enum Perm {
+	read
+	write
+}
+
+type PermAlias = Perm
+
+enum Color {
+	red
+	green
+}
+
+type ColorAlias = Color
+
+// The alias has the built-in method, so it cannot declare its own.
+fn (p PermAlias) has(other PermAlias) bool {
+	return p == other
+}
+
+fn main() {
+	// Only flag enums have the flag methods, also through an alias.
+	c := ColorAlias(Color.red)
+	_ := c.has(.red)
+	// The methods are on the enum and on one pointer to it.
+	mut p := Perm.read
+	mut ptr := &p
+	pp := &ptr
+	_ := pp.has(.read)
+}

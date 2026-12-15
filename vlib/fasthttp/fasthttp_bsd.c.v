@@ -321,6 +321,16 @@ fn close_conn(server &Server, kq int, c_ptr voidptr, mut clients map[int]voidptr
 	retire_conn(mut c, c_ptr)
 }
 
+// refresh_write_deadline restarts the write timeout of a response that is
+// waiting for socket space, after the peer accepted more of it. The timeout
+// limits how long the peer may stop reading, not the length of a transfer:
+// a large body or a reactor thread busy with other requests can take longer.
+fn (mut c Conn) refresh_write_deadline() {
+	if c.write_start > 0 {
+		c.write_start = time.sys_mono_now()
+	}
+}
+
 fn send_pending(c_ptr voidptr) bool {
 	mut c := unsafe { &Conn(c_ptr) }
 
@@ -331,6 +341,7 @@ fn send_pending(c_ptr voidptr) bool {
 		sent := C.send(c.fd, write_ptr, remaining, send_flags)
 		if sent > 0 {
 			c.write_pos += int(sent)
+			c.refresh_write_deadline()
 		}
 		if sent < 0 {
 			if C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK {
@@ -347,6 +358,7 @@ fn send_pending(c_ptr voidptr) bool {
 		ret, sent := send_file_bytes(c.file_fd, c.fd, c.file_pos, remaining)
 		if sent > 0 {
 			c.file_pos += sent
+			c.refresh_write_deadline()
 		}
 		if ret == -1 {
 			if C.errno == C.EAGAIN || C.errno == C.EWOULDBLOCK {
@@ -729,8 +741,8 @@ fn accept_clients(kq int, listen_fd int, worker_state voidptr, retired &RetiredC
 		// option; OpenBSD does not, and instead expects MSG_NOSIGNAL on
 		// each send(2) call (handled via the `send_flags` const above).
 		$if !openbsd {
-			nosigpipe_opt := 1
-			C.setsockopt(client_fd, C.SOL_SOCKET, C.SO_NOSIGPIPE, &nosigpipe_opt, sizeof(int))
+			nosigpipe_opt := i32(1)
+			C.setsockopt(client_fd, C.SOL_SOCKET, C.SO_NOSIGPIPE, &nosigpipe_opt, sizeof(nosigpipe_opt))
 		}
 		mut c := &Conn{
 			fd:           client_fd
@@ -788,8 +800,8 @@ fn create_server_socket(server Server) !int {
 		return error('socket creation failed')
 	}
 
-	opt := 1
-	if C.setsockopt(socket_fd, C.SOL_SOCKET, C.SO_REUSEADDR, &opt, sizeof(int)) < 0 {
+	opt := i32(1)
+	if C.setsockopt(socket_fd, C.SOL_SOCKET, C.SO_REUSEADDR, &opt, sizeof(opt)) < 0 {
 		C.perror(c'setsockopt SO_REUSEADDR failed')
 		C.close(socket_fd)
 		return error('setsockopt SO_REUSEADDR failed')
@@ -844,6 +856,11 @@ fn process_events(server &Server, kq int, listen_fd int) {
 			retired.free_all()
 			return
 		}
+		// Judge the idle timeouts below against the moment kqueue was polled, not
+		// against the end of this batch: a slow handler (e.g. hashing a large static
+		// file) can keep this thread busy while other peers keep reading, and their
+		// readiness is only reported by the next kevent call.
+		polled_at := if server.timeout_in_seconds > 0 { i64(time.sys_mono_now()) } else { i64(0) }
 
 		for i := 0; i < nev; i++ {
 			event := events[i]
@@ -889,19 +906,18 @@ fn process_events(server &Server, kq int, listen_fd int) {
 		}
 		// event.udata pointers from this batch are no longer observable by kqueue.
 		retired.free_all()
-		// Sweep for connections waiting for body data that have timed out
+		// Sweep for connections waiting for body data or socket space that have timed out
 		if server.timeout_in_seconds > 0 {
-			now := time.sys_mono_now()
 			timeout_ns := i64(server.timeout_in_seconds) * 1_000_000_000
 			for client_fd in clients.keys() {
 				c_ptr := clients[client_fd] or { continue }
 				c := unsafe { &Conn(c_ptr) }
 				if c.read_start > 0 && c.total_read_len() > 0 && !c.request_active {
-					elapsed := now - c.read_start
+					elapsed := polled_at - c.read_start
 					if elapsed >= timeout_ns {
 						send_terminal_response(server, kq, c_ptr, status_408_response, mut clients)
 					}
-				} else if c.write_start > 0 && now - c.write_start >= timeout_ns {
+				} else if c.write_start > 0 && polled_at - c.write_start >= timeout_ns {
 					close_conn(server, kq, c_ptr, mut clients)
 				}
 			}

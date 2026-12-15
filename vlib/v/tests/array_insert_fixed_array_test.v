@@ -1,3 +1,5 @@
+module main
+
 struct FixedRef {
 	p &[2]int
 }
@@ -54,4 +56,10 @@ fn test_insert_a_fixed_array_captured_by_a_mut_closure() {
 	mut a := []int{}
 	a.insert(0, captured)
 	assert a == [50, 6]
+}
+
+fn test_insert_fixed_array_as_element() {
+	mut arr := [][2]int{}
+	arr.insert(0, [1, 2]!)
+	assert arr == [[1, 2]!]
 }

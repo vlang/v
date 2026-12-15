@@ -34,7 +34,7 @@ fn test_timsort_stability() {
 
 fn test_timsort_matches_merge_sort() {
 	for seed in 0 .. 300 {
-		mut n := 1 + (seed * 37) % 300
+		n := 1 + (seed * 37) % 300
 		mut a := []int{len: n}
 		mut b := []int{len: n}
 		for i in 0 .. n {
@@ -43,9 +43,21 @@ fn test_timsort_matches_merge_sort() {
 			b[i] = v
 		}
 		timsort(mut a, fn (x int, y int) bool { return x < y })
-		// use stable_sort (now timsort-backed) reference via merge_sort? merge_sort still available
 		mut aux := []int{len: n}
 		merge_sort(mut b, mut aux, 0, n, fn (x int, y int) bool { return x < y })
 		assert a == b
 	}
+}
+
+fn test_timsort_rechecks_fourth_run_after_merge() {
+	// Merging 25 and 20 leaves 120 <= 80 + 45 below the top three runs.
+	mut starts := [0, 120, 200, 225, 245]
+	mut lens := [120, 80, 25, 20, 30]
+	mut values := []int{len: 275, init: index}
+	mut aux := []int{len: values.len}
+	merge_collapse(mut values, mut aux, mut starts, mut lens, fn (a int, b int) bool {
+		return a < b
+	})
+	assert lens == [275]
+	assert starts == [0]
 }
