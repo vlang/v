@@ -78,10 +78,12 @@ fn test_testing_script_rejects_empty_real_runner_selections() {
 		mut environment := os.environ()
 		environment['PATH'] = @VEXEROOT + os.path_delimiter + os.getenv('PATH')
 		environment['VEXE'] = @VEXE
+		// Reuse each reporter's runner without waiting on other suites' vtest builds.
+		environment['VTOOLS_CACHE_DIR'] = os.join_path(root, 'tools')
 		// Runner summaries may contain ANSI color escapes even in captured output.
 		environment['VCOLORS'] = 'always'
 		// Strict test sessions remove VFLAGS before running test binaries.
-		environment['VFLAGS'] = '-gc none -cc ${os.quoted_path(@CCOMPILER)} -d wrapper_proof=present'
+		environment['VFLAGS'] = '-no-prod-options -gc none -cc ${os.quoted_path(@CCOMPILER)} -d wrapper_proof=present'
 		if item.reporter != '' {
 			environment['VFLAGS'] += ' -test-runner ${item.reporter}'
 		}

@@ -11,7 +11,7 @@ struct Test {
 	c ?Struct
 }
 
-fn test_main() {
+fn test_decode_optional_fields() {
 	a := json2.decode[Test]('{"a": 1, "b": "foo"}')!
 	dump(a)
 
@@ -44,4 +44,23 @@ fn test_main() {
 	assert f.a == none
 	assert f.b == none
 	assert f.c != none
+}
+
+struct Req {
+	height ?int
+	width  ?i32
+}
+
+fn test_decode_missing_optional_alias_fields() {
+	r := json2.decode[Req]('{}') or { panic(err) }
+	assert r.height == none
+	assert r.width == none
+}
+
+struct OptionalString {
+	id ?string
+}
+
+fn test_encode_default_optional_string() {
+	assert json2.encode(OptionalString{}, escape_unicode: true) == '{}'
 }

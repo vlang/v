@@ -1,43 +1,33 @@
 import rand
 
 fn test_rand_bytes() {
-	mut randoms := []string{}
+	mut previous := ''
+	mut differences := 0
 	for i in 0 .. 100 {
 		x := rand.bytes(i)!.hex()
-		if x.len > 0 {
-			randoms << x
-		}
 		assert x.len == i * 2
-	}
-	mut differences := 0
-	for idx in 1 .. randoms.len {
-		start := randoms[idx]#[0..8]
-		prev_start := randoms[idx - 1]#[0..8]
-		if start != prev_start {
+		start := x#[0..8]
+		if i > 1 && start != previous {
 			differences++
 		}
+		previous = start
 	}
 	assert differences > 95 // normally around 98
 	dump(differences)
 }
 
 fn test_prng_rand_bytes() {
-	mut randoms := []string{}
+	mut previous := ''
+	mut differences := 0
 	mut rng := rand.get_current_rng()
 	for i in 0 .. 100 {
 		x := rng.bytes(i)!.hex()
-		if x.len > 0 {
-			randoms << x
-		}
 		assert x.len == i * 2
-	}
-	mut differences := 0
-	for idx in 1 .. randoms.len {
-		start := randoms[idx]#[0..8]
-		prev_start := randoms[idx - 1]#[0..8]
-		if start != prev_start {
+		start := x#[0..8]
+		if i > 1 && start != previous {
 			differences++
 		}
+		previous = start
 	}
 	assert differences > 95 // normally around 98
 	dump(differences)
