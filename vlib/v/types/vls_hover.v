@@ -1046,10 +1046,7 @@ fn (tc &TypeChecker) vls_fn_literal_type(literal flat.Node) Type {
 	mut params := []FnParam{}
 	mut is_variadic := false
 	for i in 0 .. literal.children_count {
-		param := tc.a.child_node(&literal, i)
-		if param.kind != .param {
-			continue
-		}
+		param := tc.child_of_kind(&literal, i, .param) or { continue }
 		is_variadic = flat.source_type_shape(trimmed_source_type_id(param.typ)).has(.variadic)
 		params << FnParam{ typ: tc.parse_type(param.typ), is_mut: param.is_mut }
 	}
@@ -1166,10 +1163,7 @@ fn (mut tc TypeChecker) vls_hover_ident(id flat.NodeId, node flat.Node) string {
 }
 
 fn (mut tc TypeChecker) vls_hover_selector(node flat.Node) string {
-	if node.children_count == 0 {
-		return ''
-	}
-	receiver_id := tc.a.child(&node, 0)
+	receiver_id := tc.first_child_id(&node) or { return '' }
 	receiver := tc.a.node(receiver_id)
 	// `Enum.value`, also `module.Enum.value`
 	if enum_name_id := tc.vls_enum_receiver(receiver) {
@@ -1385,10 +1379,7 @@ fn (tc &TypeChecker) vls_enum_values(decl flat.Node) map[string]string {
 	mut field_names := []string{}
 	mut field_exprs := map[string]flat.NodeId{}
 	for i in 0 .. decl.children_count {
-		field := tc.a.child_node(&decl, i)
-		if field.kind != .enum_field {
-			continue
-		}
+		field := tc.child_of_kind(&decl, i, .enum_field) or { continue }
 		field_names << field.value
 		if field.children_count > 0 {
 			field_exprs[field.value] = tc.a.child(field, 0)
@@ -1543,10 +1534,7 @@ fn (tc &TypeChecker) vls_signature(resolved string) ?VlsSignature {
 	mut types := []Type{}
 	mut param_idx := 0
 	for i in 0 .. decl.children_count {
-		child := tc.a.child_node(&decl, i)
-		if child.kind != .param {
-			continue
-		}
+		child := tc.child_of_kind(&decl, i, .param) or { continue }
 		if is_method && param_idx == 0 {
 			param_idx++
 			continue
@@ -1636,10 +1624,7 @@ fn (tc &TypeChecker) vls_interface_method_signature(resolved string) ?VlsSignatu
 		mut names := []string{}
 		mut types := []Type{}
 		for j in 0 .. member.children_count {
-			param := tc.a.child_node(&member, j)
-			if param.kind != .param {
-				continue
-			}
+			param := tc.child_of_kind(&member, j, .param) or { continue }
 			text := tc.vls_written_type_text(subst_generic_text(param.typ, type_args,
 				type_params))
 			params << '${param.value} ${text.replace('fn(', 'fn (')}'
@@ -1680,10 +1665,7 @@ fn (tc &TypeChecker) vls_interface_method_signature(resolved string) ?VlsSignatu
 		mut types := []Type{}
 		mut param_idx := 0
 		for j in 0 .. member.children_count {
-			param := tc.a.child_node(member, j)
-			if param.kind != .param {
-				continue
-			}
+			param := tc.child_of_kind(member, j, .param) or { continue }
 			params << tc.vls_param_text(param, param_types, param_idx)
 			names << param.value
 			types << if param_idx < param_types.len { param_types[param_idx] } else { Type(void_) }

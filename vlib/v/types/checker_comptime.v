@@ -180,10 +180,7 @@ fn (tc &TypeChecker) comptime_subtree_references_var(id flat.NodeId, var_name st
 }
 
 fn (mut tc TypeChecker) check_comptime_static_call(id flat.NodeId, node flat.Node, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
-	if node.children_count == 0 {
-		return
-	}
-	callee_id := tc.a.child(&node, 0)
+	callee_id := tc.first_child_id(&node) or { return }
 	if loop_kind == 'methods' && tc.comptime_static_is_method_var_call(node, var_name) {
 		tc.check_comptime_static_call_args(node, var_name, loop_kind, field_cases, value_cases)
 		tc.check_comptime_static_method_var_call(id, node, value_cases)
@@ -346,10 +343,7 @@ fn (mut tc TypeChecker) check_comptime_static_method_var_call(id flat.NodeId, no
 		return
 	}
 	callee := tc.a.child_node(&node, 0)
-	if callee.children_count == 0 {
-		return
-	}
-	receiver_id := tc.a.child(callee, 0)
+	receiver_id := tc.first_child_id(callee) or { return }
 	receiver_type := unalias_and_unwrap_pointer_type(tc.resolve_type(receiver_id))
 	receiver_name_id := receiver_type.source_type_id()
 	receiver_name := flat.source_type_name(receiver_name_id)
@@ -3069,8 +3063,7 @@ fn (tc &TypeChecker) loop_has_label(loop_id flat.NodeId, name string) bool {
 }
 
 fn (tc &TypeChecker) node_has_preceding_label(id flat.NodeId, name string) bool {
-	parent_id := tc.direct_parent_id(id)
-	parent := tc.checked_node(parent_id) or { return false }
+	parent := tc.checked_node(tc.direct_parent_id(id)) or { return false }
 	for i in 1 .. int(parent.children_count) {
 		if tc.a.child(parent, i) == id {
 			prev := tc.a.node(tc.a.child(parent, i - 1))
@@ -3081,8 +3074,7 @@ fn (tc &TypeChecker) node_has_preceding_label(id flat.NodeId, name string) bool 
 }
 
 fn (tc &TypeChecker) label_starts_loop(id flat.NodeId) bool {
-	parent_id := tc.direct_parent_id(id)
-	parent := tc.checked_node(parent_id) or { return false }
+	parent := tc.checked_node(tc.direct_parent_id(id)) or { return false }
 	for i in 0 .. int(parent.children_count) - 1 {
 		if tc.a.child(parent, i) == id {
 			next := tc.a.node(tc.a.child(parent, i + 1))
@@ -3332,10 +3324,7 @@ fn (mut tc TypeChecker) check_map_literal_slot_type(value_id flat.NodeId, expect
 }
 
 fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
-	if node.children_count == 0 {
-		return
-	}
-	child_id := tc.a.child(node, 0)
+	child_id := tc.first_child_id(node) or { return }
 	child := tc.a.node(child_id)
 	if child.kind == .or_expr && child.children_count >= 2 {
 		call_id := tc.a.child(child, 0)
@@ -4119,10 +4108,7 @@ fn (tc &TypeChecker) array_element_diagnostic_pos(id flat.NodeId) token.Pos {
 }
 
 fn (mut tc TypeChecker) check_dump_expr(node flat.Node) {
-	if node.children_count == 0 {
-		return
-	}
-	expr_id := tc.a.child(&node, 0)
+	expr_id := tc.first_child_id(&node) or { return }
 	invalid_import_function := tc.invalid_unknown_import_function_print_arg(expr_id)
 	error_count := tc.errors.len
 	tc.check_node(expr_id)
@@ -5080,10 +5066,7 @@ fn (mut tc TypeChecker) check_ownership_array_spread_clone(id flat.NodeId, node 
 }
 
 fn (mut tc TypeChecker) check_ownership_map_spread_clone(id flat.NodeId, node flat.Node) {
-	if node.children_count == 0 {
-		return
-	}
-	first := tc.a.child_node(&node, 0)
+	first := tc.first_child_node(&node) or { return }
 	if first.kind != .prefix || first.value != '...' || first.children_count == 0 {
 		return
 	}
@@ -5114,10 +5097,7 @@ fn (tc &TypeChecker) translated_pointer_cast_node(id flat.NodeId, node flat.Node
 }
 
 fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
-	if node.children_count == 0 {
-		return
-	}
-	child_id := tc.a.child(&node, 0)
+	child_id := tc.first_child_id(&node) or { return }
 	target := tc.parse_type(node.source_value_id())
 	cast_child := tc.a.node(child_id)
 	if cast_child.kind == .empty {
@@ -7128,10 +7108,7 @@ fn type_id_contains_any(type_id u32) bool {
 }
 
 fn (mut tc TypeChecker) check_as_expr(id flat.NodeId, node flat.Node) {
-	if node.children_count == 0 {
-		return
-	}
-	child_id := tc.a.child(&node, 0)
+	child_id := tc.first_child_id(&node) or { return }
 	tc.check_node(child_id)
 	if tc.expr_has_explicit_mut_marker(child_id) {
 		tc.check_lvalue_mutability(child_id)
@@ -10921,10 +10898,7 @@ fn (mut tc TypeChecker) record_uninitialized_reference_field_notices(struct_type
 
 // check_or_expr validates check or expr state for types.
 fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
-	if node.children_count == 0 {
-		return
-	}
-	inner_id := tc.a.child(&node, 0)
+	inner_id := tc.first_child_id(&node) or { return }
 	tc.check_node(inner_id)
 	if tc.errors.len > 0 && is_unresolved_name_type(tc.resolve_type(inner_id)) {
 		// Whether `missing.get() or {}` or `missing?` can fail, and what it holds, are
@@ -11130,14 +11104,12 @@ fn (tc &TypeChecker) is_none_eq_check_of(cond_id flat.NodeId, name string) bool 
 
 // is_else_if_branch reports whether the `if` at `id` is the `else if` of an outer `if`.
 fn (tc &TypeChecker) is_else_if_branch(id flat.NodeId) bool {
-	parent_id := tc.direct_parent_id(id)
-	parent := tc.checked_node(parent_id) or { return false }
+	parent := tc.checked_node(tc.direct_parent_id(id)) or { return false }
 	return parent.kind == .if_expr && parent.children_count >= 3 && tc.a.child(parent, 2) == id
 }
 
 fn (tc &TypeChecker) or_block_call_display_name(call &flat.Node) string {
-	if call.children_count > 0 {
-		callee := tc.a.child_node(call, 0)
+	if callee := tc.first_child_node(call) {
 		if callee.kind == .selector && callee.children_count > 0 {
 			base := tc.a.child_node(callee, 0)
 			if base.kind == .ident {
@@ -12063,8 +12035,7 @@ fn (mut tc TypeChecker) check_sql_expr(id flat.NodeId, node flat.Node) {
 		}
 		tc.record_error(.assignment_mismatch, message, id)
 	}
-	if node.children_count > 0 {
-		db_id := tc.a.child(&node, 0)
+	if db_id := tc.first_child_id(&node) {
 		tc.check_node(db_id)
 		db_type := unalias_type(unwrap_pointer(tc.resolve_type(db_id)))
 		if db_type is OptionType {
@@ -13816,8 +13787,7 @@ fn (tc &TypeChecker) sql_table_field_type(struct_name_id u32, field_name string)
 fn (tc &TypeChecker) sql_expr_source_range(node flat.Node) ?(string, int, int) {
 	source := tc.source_for_file(node.pos.id) or { return none }
 	mut anchor := int_min(int_max(node.pos.offset, 0), source.len)
-	if node.children_count > 0 {
-		db := tc.a.child_node(&node, 0)
+	if db := tc.first_child_node(&node) {
 		anchor = int_min(int_max(db.pos.offset, 0), source.len)
 	}
 	line_start := source_line_start(source, anchor)
@@ -13870,8 +13840,7 @@ fn (tc &TypeChecker) sql_orm_field_attribute_pos(field flat.Node, attr_name stri
 fn (tc &TypeChecker) sql_source_call_length(node flat.Node, fn_name string) int {
 	source := tc.source_for_file(node.pos.id) or { return fn_name.len + 2 }
 	mut anchor := int_min(int_max(node.pos.offset, 0), source.len)
-	if node.children_count > 0 {
-		db := tc.a.child_node(&node, 0)
+	if db := tc.first_child_node(&node) {
 		anchor = int_min(int_max(db.pos.offset, 0), source.len)
 	}
 	mut block_end := int_min(int_max(node.pos.end, anchor), source.len)
@@ -13898,8 +13867,7 @@ fn (tc &TypeChecker) sql_source_call_length(node flat.Node, fn_name string) int 
 fn (tc &TypeChecker) sql_expr_head_pos(node flat.Node) token.Pos {
 	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	mut anchor := int_min(int_max(node.pos.offset, 0), source.len)
-	if node.children_count > 0 {
-		db := tc.a.child_node(&node, 0)
+	if db := tc.first_child_node(&node) {
 		anchor = int_min(int_max(db.pos.offset, 0), source.len)
 	}
 	line_start := source_line_start(source, anchor)
@@ -14738,8 +14706,7 @@ fn (tc &TypeChecker) lambda_is_uncontextualized_if_branch_value(id flat.NodeId) 
 	if branch.kind != .block {
 		return false
 	}
-	if_id := tc.direct_parent_id(branch_id)
-	if_node := tc.checked_node(if_id) or { return false }
+	if_node := tc.checked_node(tc.direct_parent_id(branch_id)) or { return false }
 	return if_node.kind == .if_expr && if_node.children_count > 1
 		&& tc.a.child(if_node, 1) == branch_id
 }
@@ -14846,15 +14813,13 @@ fn (tc &TypeChecker) block_is_comptime_expression_value(id flat.NodeId) bool {
 fn (mut tc TypeChecker) check_for_stmt(id flat.NodeId, node flat.Node) {
 	tc.push_scope()
 	$if ownership ? {
-		if node.children_count > 0 {
-			init_id := tc.a.child(&node, 0)
+		if init_id := tc.first_child_id(&node) {
 			if int(init_id) >= 0 && tc.a.nodes[int(init_id)].kind != .empty {
 				tc.ownership_mark_scope_node(init_id)
 			}
 		}
 	}
-	if node.children_count > 0 {
-		init_id := tc.a.child(&node, 0)
+	if init_id := tc.first_child_id(&node) {
 		if int(init_id) >= 0 {
 			tc.check_node(init_id)
 		}
@@ -15383,10 +15348,7 @@ fn (tc &TypeChecker) locked_shared_base_path_key(id flat.NodeId) string {
 			return node.value
 		}
 		.selector {
-			if node.children_count == 0 {
-				return ''
-			}
-			base_id := tc.a.child(node, 0)
+			base_id := tc.first_child_id(node) or { return '' }
 			base := tc.locked_shared_base_path_key(base_id)
 			if base.len > 0 && node.value.len > 0 {
 				return '${base}${tc.locked_shared_selector_suffix(base_id, node.value)}'
@@ -15587,10 +15549,7 @@ fn (tc &TypeChecker) lock_object_mode(node flat.Node, index int) u8 {
 }
 
 fn (tc &TypeChecker) lock_keyword_diagnostic_pos(node flat.Node) token.Pos {
-	if node.children_count == 0 {
-		return node.pos
-	}
-	object := tc.a.child_node(&node, 0)
+	object := tc.first_child_node(&node) or { return node.pos }
 	source := tc.source_for_file(object.pos.id) or { return node.pos }
 	line_start := source_line_start(source, int_min(object.pos.offset, source.len))
 	keyword := if node.value == 'rlock' { 'rlock' } else { 'lock' }
@@ -16913,8 +16872,7 @@ fn (mut tc TypeChecker) check_mutable_alias_assignment_lhs(id flat.NodeId, rhs_i
 	}
 	node := tc.a.node(id)
 	if node.kind == .selector {
-		if node.children_count > 0 {
-			base_id := tc.a.child(node, 0)
+		if base_id := tc.first_child_id(node) {
 			base := tc.a.node(base_id)
 			if base.kind == .call && unalias_type(tc.resolve_type(base_id)) is Pointer
 				&& tc.call_immutable_alias_source(base_id) != none {
@@ -17076,9 +17034,6 @@ fn (mut tc TypeChecker) array_map_result_elem_type(id flat.NodeId) ?Type {
 
 fn (tc &TypeChecker) builtin_receiver_collection_type(id flat.NodeId) ?Type {
 	call := tc.checked_node(id) or { return none }
-	if call.children_count == 0 {
-		return none
-	}
 	callee := tc.nonempty_child_of_kind(call, 0, .selector) or { return none }
 	receiver := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0))))
 	if receiver is Array || receiver is ArrayFixed || receiver is Map {
@@ -17145,9 +17100,6 @@ fn (tc &TypeChecker) type_can_hold_shared_storage(typ Type, mut seen map[u32]boo
 
 fn (tc &TypeChecker) receiver_builtin_name(id flat.NodeId) ?string {
 	call := tc.checked_node(id) or { return none }
-	if call.children_count == 0 {
-		return none
-	}
 	callee := tc.nonempty_child_of_kind(call, 0, .selector) or { return none }
 	// A `&map` or `&[]T` receiver names the same builtin method as the value.
 	receiver := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(callee, 0))))
@@ -17683,10 +17635,7 @@ fn (mut tc TypeChecker) record_invalid_decl_assign_lhs(node flat.Node, lhs_id fl
 	lhs := tc.a.node(lhs_id)
 	if lhs.kind == .paren {
 		tc.record_error_at(.assignment_mismatch, 'parentheses are not supported on the left side of `:=`', lhs_id, lhs.pos)
-		if lhs.children_count == 0 {
-			return true
-		}
-		inner_id := tc.a.child(lhs, 0)
+		inner_id := tc.first_child_id(lhs) or { return true }
 		inner := tc.a.node(inner_id)
 		if inner.kind == .prefix && inner.op == .mul {
 			if tc.unsafe_depth == 0 {
@@ -17714,8 +17663,7 @@ fn (tc &TypeChecker) assignment_rhs_call_name(id flat.NodeId) ?string {
 	if node.kind == .call {
 		callee_node := tc.a.child_node(node, 0)
 		if callee_node.kind == .selector {
-			if callee_node.children_count > 0 {
-				base := tc.a.child_node(callee_node, 0)
+			if base := tc.first_child_node(callee_node) {
 				if base.kind == .ident && !tc.ident_resolves_to_value(base.value)
 					&& (tc.type_symbol_known(tc.qualify_type_name(base.source_value_id()))
 						|| tc.resolve_selective_import_type_symbol_text_id(base.value) != none) {
@@ -18691,8 +18639,7 @@ fn (mut tc TypeChecker) reject_all_none_multi_tail_slot(expr_id flat.NodeId, tai
 }
 
 fn (tc &TypeChecker) enclosing_multi_assign_value_count(expr_id flat.NodeId) int {
-	parent_id := tc.direct_parent_id(expr_id)
-	parent := *tc.checked_node(parent_id) or { return 0 }
+	parent := *tc.checked_node(tc.direct_parent_id(expr_id)) or { return 0 }
 	if parent.kind !in [.decl_assign, .assign] || tc.multi_assign_rhs_count(parent) != 1 {
 		return 0
 	}
@@ -20655,8 +20602,7 @@ fn (tc &TypeChecker) assignment_or_selector_diagnostic_pos(node flat.Node, lhs_i
 	selector := tc.a.node(diagnostic_selector_id)
 	mut needle := selector.value
 	mut value_offset := 0
-	if selector.children_count > 0 {
-		base := tc.a.child_node(selector, 0)
+	if base := tc.first_child_node(selector) {
 		if base.kind == .ident && base.value.len > 0 {
 			needle = '${base.value}.${selector.value}'
 			value_offset = base.value.len + 1

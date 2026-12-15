@@ -323,9 +323,6 @@ fn (tc &TypeChecker) ident_error_type(id flat.NodeId) ?Type {
 // mark_unresolved_receiver_call gives a method call on a receiver that did not
 // resolve the unresolved type, whatever its check made of the unknown method.
 fn (mut tc TypeChecker) mark_unresolved_receiver_call(id flat.NodeId, node flat.Node) {
-	if node.children_count == 0 {
-		return
-	}
 	callee := tc.nonempty_child_of_kind(&node, 0, .selector) or { return }
 	if is_unresolved_name_type(tc.resolve_type(tc.a.child(callee, 0))) {
 		tc.register_synth_type(id, unresolved_name_type())
@@ -7000,9 +6997,6 @@ fn (tc &TypeChecker) const_fn_value_type(expr flat.Node) ?Type {
 			return tc.fn_value_type(expr.value)
 		}
 		.selector {
-			if expr.children_count == 0 {
-				return none
-			}
 			base := tc.child_of_kind(&expr, 0, .ident) or { return none }
 			mod_name := tc.resolve_import_alias(base.value) or { base.value }
 			return tc.fn_type_from_key('${mod_name}.${expr.value}')
@@ -10933,8 +10927,7 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 				continue
 			}
 			.selector {
-				if node.children_count > 0 {
-					base_id := tc.a.child(&node, 0)
+				if base_id := tc.first_child_id(&node) {
 					base_type := tc.resolve_type(base_id)
 					if type_contains_unknown(base_type)
 						|| ((base_type is OptionType || base_type is ResultType)
@@ -12409,8 +12402,7 @@ fn (tc &TypeChecker) node_calls_fn_that_may_store_globally(id flat.NodeId, calle
 				return true
 			}
 		}
-		if node.children_count > 0 {
-			callee := tc.a.child_node(&node, 0)
+		if callee := tc.first_child_node(&node) {
 			if callee.kind == .ident {
 				if tc.fn_may_store_globally(checker_qualified_fn_name(caller_mod, callee.value), mut visiting) {
 					return true
@@ -15354,10 +15346,7 @@ struct SelectedCallName {
 }
 
 fn (tc &TypeChecker) selected_file_call_name(node &flat.Node) ?SelectedCallName {
-	if node.children_count == 0 {
-		return none
-	}
-	fn_node := tc.a.child_node(node, 0)
+	fn_node := tc.first_child_node(node) or { return none }
 	if fn_node.kind == .index && fn_node.children_count > 0 {
 		return tc.selected_file_call_base_name(tc.a.child_node(fn_node, 0))
 	}
@@ -15391,10 +15380,7 @@ fn (tc &TypeChecker) selected_file_call_base_name(fn_node &flat.Node) ?SelectedC
 			}
 		}
 		.selector {
-			if fn_node.children_count == 0 {
-				return none
-			}
-			base_id := tc.a.child(fn_node, 0)
+			base_id := tc.first_child_id(fn_node) or { return none }
 			base_node := tc.a.node(base_id)
 			if base_node.kind == .ident {
 				if tc.cur_scope.contains_id(base_node.name_id()) {
@@ -16350,8 +16336,7 @@ fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.N
 			node.value.all_before_last('.').all_after_last('.')
 		}
 		mut is_static := is_marked_static || node.children_count == 0
-		if node.children_count > 0 {
-			first := tc.a.child_node(&node, 0)
+		if first := tc.first_child_node(&node) {
 			is_static = is_marked_static || first.kind != .param || first.op != .dot
 		}
 		if is_static && !tc.type_name_known(flat.source_type_id(receiver_name)) {
@@ -20262,8 +20247,7 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 			type_pos := tc.struct_field_type_pos(*field)
 			tc.record_error_at(.assignment_mismatch, 'struct field does not support storing Result', field_id, token.new_span(type_pos.id, type_pos.offset, type_pos.offset + 1))
 		}
-		if field.children_count > 0 {
-			default_id := tc.a.child(field, 0)
+		if default_id := tc.first_child_id(field) {
 			default := tc.a.node(default_id)
 			if tc.type_has_declaration_attribute(field_type_raw, 'nocopy') {
 				tc.record_error_at(.assignment_mismatch, 'cannot copy @[nocopy] struct: use a reference instead', default_id, default.pos)
@@ -21166,20 +21150,14 @@ fn (tc &TypeChecker) non_heap_pointer_param_struct(name string) ?string {
 fn (tc &TypeChecker) current_fn_param_is_receiver(name string) bool {
 	fn_id := flat.NodeId(tc.fn_context.node_id)
 	fn_node := tc.checked_node(fn_id) or { return false }
-	if fn_node.children_count == 0 {
-		return false
-	}
-	param := tc.a.child_node(fn_node, 0)
+	param := tc.first_child_node(fn_node) or { return false }
 	return param.kind == .param && param.op == .dot && param.value == name
 }
 
 fn (tc &TypeChecker) current_fn_param_is_mut_receiver(name string) bool {
 	fn_id := flat.NodeId(tc.fn_context.node_id)
 	fn_node := tc.checked_node(fn_id) or { return false }
-	if fn_node.children_count == 0 {
-		return false
-	}
-	param := tc.a.child_node(fn_node, 0)
+	param := tc.first_child_node(fn_node) or { return false }
 	return param.kind == .param && param.op == .dot && param.is_mut && param.value == name
 }
 
@@ -21819,7 +21797,7 @@ fn (tc &TypeChecker) checked_node(id flat.NodeId) ?&flat.Node {
 
 @[inline]
 fn (tc &TypeChecker) node_of_kind(id flat.NodeId, kind flat.NodeKind) ?&flat.Node {
-	node := tc.checked_node(id) or { return none }
+	node := tc.checked_node(id)?
 	if node.kind != kind {
 		return none
 	}
@@ -21828,11 +21806,33 @@ fn (tc &TypeChecker) node_of_kind(id flat.NodeId, kind flat.NodeKind) ?&flat.Nod
 
 @[inline]
 fn (tc &TypeChecker) nonempty_node_of_kind(id flat.NodeId, kind flat.NodeKind) ?&flat.Node {
-	node := tc.node_of_kind(id, kind) or { return none }
+	node := tc.node_of_kind(id, kind)?
 	if node.children_count == 0 {
 		return none
 	}
 	return node
+}
+
+// Preserve the distinction between a missing child and an empty AST node.
+@[inline]
+fn (tc &TypeChecker) first_child_id(parent &flat.Node) ?flat.NodeId {
+	if parent.children_count == 0 {
+		return none
+	}
+	return tc.a.child(parent, 0)
+}
+
+@[inline]
+fn (tc &TypeChecker) first_child_node(parent &flat.Node) ?&flat.Node {
+	return tc.a.node(tc.first_child_id(parent)?)
+}
+
+@[inline]
+fn (tc &TypeChecker) last_child_id(parent &flat.Node) ?flat.NodeId {
+	if parent.children_count == 0 {
+		return none
+	}
+	return tc.a.child(parent, parent.children_count - 1)
 }
 
 @[inline]
@@ -22700,10 +22700,7 @@ fn (mut tc TypeChecker) check_comptime_struct_updates_preflight() {
 	tc.ct_update_pos = map[int]token.Pos{}
 	for id in tc.preflight_nodes(.comptime_for) {
 		node := tc.a.nodes[id]
-		if node.children_count == 0 {
-			continue
-		}
-		body_id := tc.a.child(&node, 0)
+		body_id := tc.first_child_id(&node) or { continue }
 		if update_id := tc.comptime_struct_update_id(body_id) {
 			if !tc.errors.any(it.node == update_id && it.msg == message) {
 				tc.record_error_at(.assignment_mismatch, message, update_id, tc.ellipsis_diagnostic_pos(update_id))
