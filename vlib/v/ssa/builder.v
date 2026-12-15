@@ -3084,6 +3084,11 @@ fn (b &Builder) skip_source_fn_in_module(name string, module_name string) bool {
 		return true
 	}
 	if module_name == 'builtin' {
+		// The 64-bit runtime supplies complete strg bodies. Building the source
+		// methods too would let workers modify blocks shared with the runtime.
+		if name in ['f32.strg', 'f64.strg'] && b.m.target.ptr_size == 8 {
+			return true
+		}
 		return (name in b.c_fn_ids && !(name in b.m.export_c_names)) || b.skip_source_fn(name)
 			|| name in ['int_str', 'bool_str', 'string.int', 'string__int', 'array_slice',
 				'array__clone', 'array_push_many_ptr', 'IError.msg', 'IError.code', 'Array_str',
