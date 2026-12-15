@@ -10306,12 +10306,10 @@ fn (tc &TypeChecker) array_append_is_standalone_statement(id flat.NodeId) bool {
 }
 
 fn (tc &TypeChecker) zero_literal_expr_id(id flat.NodeId) ?flat.NodeId {
-	node := tc.checked_node_value(id) or { return none }
+	inner := tc.unwrap_expr_wrappers(id, true)
+	node := tc.checked_node(inner) or { return none }
 	if node.kind in [.int_literal, .float_literal] && numeric_literal_is_zero(node.value) {
-		return id
-	}
-	if node.kind in [.cast_expr, .paren, .expr_stmt] && node.children_count > 0 {
-		return tc.zero_literal_expr_id(tc.a.child(&node, 0))
+		return inner
 	}
 	return none
 }
@@ -18714,7 +18712,7 @@ fn (tc &TypeChecker) expr_is_variadic_fn_value(id flat.NodeId) bool {
 			return false
 		}
 		.selector {
-			if tc.selector_base_bound_as_value(node) {
+			if tc.fn_value_shadowed_by_value(node) {
 				return false
 			}
 			key := tc.selector_fn_value_key(node) or { return false }
@@ -18864,20 +18862,11 @@ fn (mut tc TypeChecker) infer_fn_value_decl_type(rhs_id flat.NodeId) ?Type {
 }
 
 fn (tc &TypeChecker) fn_value_shadowed_by_value(node flat.Node) bool {
-	match node.kind {
-		.ident {
-			return tc.name_bound_as_value(node.value)
-		}
-		.selector {
-			return tc.selector_base_bound_as_value(node)
-		}
-		.cast_expr, .paren, .expr_stmt {
-			return node.children_count != 0 && tc.fn_value_shadowed_by_value(tc.a.child_node(&node, 0))
-		}
-		else {
-			return false
-		}
+	if node.kind == .ident {
+		return tc.name_bound_as_value(node.value)
 	}
+	return node.kind in [.selector, .cast_expr, .paren, .expr_stmt] && node.children_count > 0
+		&& tc.fn_value_shadowed_by_value(tc.a.child_node(&node, 0))
 }
 
 // lvalue_is_local_var reports whether an assignment target is safe to receive a method value:
@@ -18892,27 +18881,6 @@ fn (tc &TypeChecker) lvalue_is_local_var(lhs_id flat.NodeId) bool {
 	}
 	lhs := tc.a.nodes[int(lhs_id)]
 	return lhs.kind == .ident && lhs.value.len != 0 && (lhs.value == '_' || tc.cur_scope.lookup_id(lhs.name_id()) != none)
-}
-
-fn (tc &TypeChecker) selector_base_bound_as_value(node flat.Node) bool {
-	if node.children_count == 0 {
-		return false
-	}
-	base := tc.a.child_node(&node, 0)
-	match base.kind {
-		.ident {
-			return tc.name_bound_as_value(base.value)
-		}
-		.selector {
-			return tc.selector_base_bound_as_value(base)
-		}
-		.cast_expr, .paren, .expr_stmt {
-			return base.children_count != 0 && tc.fn_value_shadowed_by_value(tc.a.child_node(base, 0))
-		}
-		else {
-			return false
-		}
-	}
 }
 
 fn (tc &TypeChecker) name_bound_as_value(name string) bool {

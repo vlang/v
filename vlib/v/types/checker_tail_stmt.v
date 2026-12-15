@@ -1208,65 +1208,32 @@ fn (mut tc TypeChecker) check_for_condition(cond_id flat.NodeId, _node flat.Node
 	}
 }
 
-fn (tc &TypeChecker) postfix_is_c_style_for_condition(id flat.NodeId) bool {
+// Inspect the first non-parenthesized consumer of a postfix expression once.
+fn (tc &TypeChecker) postfix_value_use_allowed(id flat.NodeId) bool {
 	mut current := id
 	for _ in 0 .. 64 {
 		parent_id := tc.direct_parent_id(current)
 		parent := tc.checked_node(parent_id) or { return false }
-		if parent.kind == .paren {
-			current = parent_id
-			continue
+		match parent.kind {
+			.paren {
+				current = parent_id
+			}
+			.for_stmt {
+				return parent.value == 'c_style' && parent.children_count > 1
+					&& tc.a.child(parent, 1) == current
+			}
+			.return_stmt {
+				return parent.children_count == 1 && tc.a.child(parent, 0) == current
+			}
+			.decl_assign {
+				return parent.children_count > 1 && tc.a.child(parent, parent.children_count - 1) == current
+					&& tc.expr_is_inside_unsafe_block(id)
+			}
+			.field_decl {
+				return parent.children_count > 0 && tc.a.child(parent, parent.children_count - 1) == current
+			}
+			else { return false }
 		}
-		return parent.kind == .for_stmt && parent.value == 'c_style'
-			&& parent.children_count > 1 && tc.a.child(parent, 1) == current
-	}
-	return false
-}
-
-fn (tc &TypeChecker) postfix_is_direct_return_value(id flat.NodeId) bool {
-	mut current := id
-	for _ in 0 .. 64 {
-		parent_id := tc.direct_parent_id(current)
-		parent := tc.checked_node(parent_id) or { return false }
-		if parent.kind == .paren {
-			current = parent_id
-			continue
-		}
-		return parent.kind == .return_stmt && parent.children_count == 1
-			&& tc.a.child(parent, 0) == current
-	}
-	return false
-}
-
-fn (tc &TypeChecker) postfix_is_direct_unsafe_decl_value(id flat.NodeId) bool {
-	if !tc.expr_is_inside_unsafe_block(id) {
-		return false
-	}
-	mut current := id
-	for _ in 0 .. 64 {
-		parent_id := tc.direct_parent_id(current)
-		parent := tc.checked_node(parent_id) or { return false }
-		if parent.kind == .paren {
-			current = parent_id
-			continue
-		}
-		return parent.kind == .decl_assign && parent.children_count > 1
-			&& tc.a.child(parent, parent.children_count - 1) == current
-	}
-	return false
-}
-
-fn (tc &TypeChecker) postfix_is_struct_field_default(id flat.NodeId) bool {
-	mut current := id
-	for _ in 0 .. 64 {
-		parent_id := tc.direct_parent_id(current)
-		parent := tc.checked_node(parent_id) or { return false }
-		if parent.kind == .paren {
-			current = parent_id
-			continue
-		}
-		return parent.kind == .field_decl && parent.children_count > 0
-			&& tc.a.child(parent, parent.children_count - 1) == current
 	}
 	return false
 }
@@ -1285,8 +1252,7 @@ fn (mut tc TypeChecker) check_postfix_value_uses_preflight() {
 			continue
 		}
 		if node.op !in [.inc, .dec] || tc.expr_is_standalone_statement(id)
-			|| tc.postfix_is_c_style_for_condition(id) || tc.postfix_is_direct_return_value(id)
-			|| tc.postfix_is_direct_unsafe_decl_value(id) || tc.postfix_is_struct_field_default(id) {
+			|| tc.postfix_value_use_allowed(id) {
 			continue
 		}
 		file := tc.a.source_files[node.pos.id] or { continue }
@@ -7440,20 +7406,11 @@ fn (tc &TypeChecker) method_value_matches_voidptr_callback(id flat.NodeId, actua
 }
 
 fn (tc &TypeChecker) expr_is_capturing_fn_literal_value(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	match node.kind {
-		.ident {
-			return tc.ident_is_capturing_fn_literal_alias(node.value)
-		}
-		.fn_literal {
-			return tc.fn_literal_has_captures(node)
-		}
-		.cast_expr, .paren, .expr_stmt {
-			return node.children_count != 0 && tc.expr_is_capturing_fn_literal_value(tc.a.child(&node, 0))
-		}
-		else {
-			return false
-		}
+	node := tc.checked_node_value(tc.unwrap_expr_wrappers(id, true)) or { return false }
+	return match node.kind {
+		.ident { tc.ident_is_capturing_fn_literal_alias(node.value) }
+		.fn_literal { tc.fn_literal_has_captures(node) }
+		else { false }
 	}
 }
 
@@ -7475,20 +7432,11 @@ fn (tc &TypeChecker) visible_binding_storage_key(name string) ?string {
 }
 
 fn (tc &TypeChecker) expr_is_unsupported_returned_capturing_fn_literal_value(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	match node.kind {
-		.ident {
-			return tc.ident_is_unsupported_returned_capturing_fn_literal_alias(node.value)
-		}
-		.fn_literal {
-			return tc.fn_literal_has_unsupported_return_capture(node)
-		}
-		.cast_expr, .paren, .expr_stmt {
-			return node.children_count != 0 && tc.expr_is_unsupported_returned_capturing_fn_literal_value(tc.a.child(&node, 0))
-		}
-		else {
-			return false
-		}
+	node := tc.checked_node_value(tc.unwrap_expr_wrappers(id, true)) or { return false }
+	return match node.kind {
+		.ident { tc.ident_is_unsupported_returned_capturing_fn_literal_alias(node.value) }
+		.fn_literal { tc.fn_literal_has_unsupported_return_capture(node) }
+		else { false }
 	}
 }
 
@@ -9005,50 +8953,7 @@ fn option_result_selector_type(typ Type, field string) ?Type {
 
 // index_operator_call_info resolves a declared index operator for the receiver type.
 pub fn (tc &TypeChecker) index_operator_call_info(base_type Type, op string) ?CallInfo {
-	if tc.method_suffix_prescreen && tc.top_level_idx.len > 0
-		&& !tc.has_receiver_method_suffix(op)
-		&& !tc.has_receiver_method_suffix('@${op}') {
-		return none
-	}
-	clean := unwrap_pointer(base_type)
-	type_name := resolve_type_name_for_method(clean)
-	if type_name == 0 {
-		return none
-	}
-	c_method_name, ambiguous := tc.lookup_c_struct_receiver_method(base_type, op)
-	if ambiguous {
-		return none
-	}
-	if c_method_name.len > 0 {
-		if _ := tc.private_declaration(c_method_name) {
-			return none
-		}
-		info := tc.call_info(c_method_name, true)
-		if info.params.len == 0 || tc.method_receiver_compatible(base_type, info.params[0], c_method_name) {
-			return info
-		}
-		return none
-	}
-	if info := tc.resolve_generic_struct_method(type_name, op) {
-		if info.params.len == 0
-			|| tc.method_receiver_compatible(base_type, info.params[0], info.name) {
-			return info
-		}
-	}
-	for method_name in receiver_method_name_candidates(clean, op, tc.cur_module) {
-		for candidate in [method_name, tc.cached_c_name(method_name)] {
-			if candidate !in tc.fn_ret_types && candidate !in tc.fn_param_types {
-				continue
-			}
-			info := tc.call_info(candidate, true)
-			if info.params.len > 0
-				&& !tc.method_receiver_compatible(base_type, info.params[0], candidate) {
-				continue
-			}
-			return info
-		}
-	}
-	return none
+	return tc.resolve_index_method(base_type, op, false)
 }
 
 fn (mut tc TypeChecker) check_index_overload_arg(id flat.NodeId, node flat.Node, info CallInfo, op string) bool {
@@ -11109,43 +11014,16 @@ fn (tc &TypeChecker) fn_signature_known(key string) bool {
 }
 
 fn (tc &TypeChecker) expr_is_unsafe_nil(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	if node.kind == .block {
-		return node.value == 'unsafe' && tc.expr_tail_is_nil(id)
-	}
-	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
-		return tc.expr_is_unsafe_nil(tc.a.child(&node, 0))
-	}
-	return false
+	return tc.expr_is_explicit_unsafe_value(id) && tc.expr_tail_is_nil(id)
 }
 
 fn (tc &TypeChecker) expr_is_explicit_unsafe_value(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	if node.kind == .block {
-		return node.value == 'unsafe'
-	}
-	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
-		return tc.expr_is_explicit_unsafe_value(tc.a.child(&node, 0))
-	}
-	return false
+	node := tc.node_of_kind(tc.unwrap_expr_wrappers(id, false), .block) or { return false }
+	return node.value == 'unsafe'
 }
 
 fn (tc &TypeChecker) expr_tail_is_nil(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	match node.kind {
-		.nil_literal {
-			return true
-		}
-		.expr_stmt, .paren {
-			return node.children_count != 0 && tc.expr_tail_is_nil(tc.a.child(&node, 0))
-		}
-		.block {
-			return node.children_count != 0 && tc.expr_tail_is_nil(tc.a.child(&node, node.children_count - 1))
-		}
-		else {
-			return false
-		}
-	}
+	return tc.node_of_kind(tc.unwrap_value_expr_id(id), .nil_literal) != none
 }
 
 // null_constant_expr_text returns how `id` spells a compile-time null pointer: `nil`,
@@ -17077,6 +16955,11 @@ fn method_signature_compatible_guarded(tc &TypeChecker, actual_key string, expec
 	}
 	actual_params := tc.fn_param_types[actual_key] or { return false }
 	expected_params := tc.fn_param_types[expected_key] or { return false }
+	expected_ret := tc.fn_ret_types[expected_key] or { builtin_void_type }
+	return method_signature_matches(tc, actual_key, expected_key, actual_params, expected_params, expected_ret, visited)
+}
+
+fn method_signature_matches(tc &TypeChecker, actual_key string, expected_key string, actual_params []Type, expected_params []Type, expected_ret Type, visited []InterfaceSatisfactionPair) bool {
 	if actual_params.len != expected_params.len {
 		return false
 	}
@@ -17093,7 +16976,6 @@ fn method_signature_compatible_guarded(tc &TypeChecker, actual_key string, expec
 		}
 	}
 	actual_ret := tc.fn_ret_types[actual_key] or { builtin_void_type }
-	expected_ret := tc.fn_ret_types[expected_key] or { builtin_void_type }
 	return method_return_signature_compatible_guarded(tc, actual_ret, expected_ret, visited)
 }
 
@@ -17140,23 +17022,7 @@ fn method_signature_compatible_for_interface_guarded(tc &TypeChecker, actual_key
 	}
 	actual_params := tc.fn_param_types[actual_key] or { return false }
 	expected_params, expected_ret := tc.specialized_interface_method_signature(iface_name_id, expected_key)
-	if actual_params.len != expected_params.len {
-		return false
-	}
-	expected_receiver_mut, expected_receiver_shared := tc.method_receiver_flags(expected_key)
-	actual_receiver_mut, actual_receiver_shared := tc.method_receiver_flags(actual_key)
-	if (!expected_receiver_mut && actual_receiver_mut)
-		|| (expected_receiver_mut && actual_receiver_shared && !expected_receiver_shared) {
-		return false
-	}
-	for i in 1 .. actual_params.len {
-		if !method_param_signature_compatible_guarded(tc, actual_params[i], expected_params[i],
-			visited) {
-			return false
-		}
-	}
-	actual_ret := tc.fn_ret_types[actual_key] or { builtin_void_type }
-	return method_return_signature_compatible_guarded(tc, actual_ret, expected_ret, visited)
+	return method_signature_matches(tc, actual_key, expected_key, actual_params, expected_params, expected_ret, visited)
 }
 
 fn method_call_info_signature_compatible_for_interface_guarded(tc &TypeChecker, actual CallInfo, expected_key string, iface_name_id u32, visited []InterfaceSatisfactionPair) bool {
@@ -24164,74 +24030,30 @@ fn type_is_f32(t &Type) bool {
 }
 
 fn infix_operator_name(op flat.Op) ?string {
-	match op {
-		.plus {
-			return '+'
-		}
-		.minus {
-			return '-'
-		}
-		.mul {
-			return '*'
-		}
-		.power {
-			return '**'
-		}
-		.div {
-			return '/'
-		}
-		.mod {
-			return '%'
-		}
-		.amp {
-			return '&'
-		}
-		.pipe {
-			return '|'
-		}
-		.xor {
-			return '^'
-		}
-		.left_shift {
-			return '<<'
-		}
-		.right_shift {
-			return '>>'
-		}
-		.right_shift_unsigned {
-			return '>>>'
-		}
-		.eq {
-			return '=='
-		}
-		.ne {
-			return '!='
-		}
-		.lt {
-			return '<'
-		}
-		.gt {
-			return '>'
-		}
-		.le {
-			return '<='
-		}
-		.ge {
-			return '>='
-		}
-		.logical_and {
-			return '&&'
-		}
-		.logical_or {
-			return '||'
-		}
-		.arrow {
-			return '<-'
-		}
-		else {}
+	return match op {
+		.plus { '+' }
+		.minus { '-' }
+		.mul { '*' }
+		.power { '**' }
+		.div { '/' }
+		.mod { '%' }
+		.amp { '&' }
+		.pipe { '|' }
+		.xor { '^' }
+		.left_shift { '<<' }
+		.right_shift { '>>' }
+		.right_shift_unsigned { '>>>' }
+		.eq { '==' }
+		.ne { '!=' }
+		.lt { '<' }
+		.gt { '>' }
+		.le { '<=' }
+		.ge { '>=' }
+		.logical_and { '&&' }
+		.logical_or { '||' }
+		.arrow { '<-' }
+		else { none }
 	}
-
-	return none
 }
 
 // prim_c_source_type_id is the spelling id of prim_c_type_from's C type name.

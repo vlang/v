@@ -1769,15 +1769,24 @@ fn (tc &TypeChecker) selector_field_diagnostic_pos(id flat.NodeId, field string)
 	return tc.node_value_diagnostic_pos(id)
 }
 
-fn (tc &TypeChecker) lvalue_root_ident(id flat.NodeId) ?flat.NodeId {
-	node := tc.checked_node_value(id) or { return none }
-	if node.kind == .ident {
-		return id
-	}
-	if node.kind in [.index, .selector, .paren] && node.children_count > 0 {
-		return tc.lvalue_root_ident(tc.a.child(&node, 0))
+fn (tc &TypeChecker) lvalue_root(id flat.NodeId) ?flat.NodeId {
+	mut current := id
+	for {
+		node := tc.checked_node(current) or { return none }
+		if node.kind !in [.index, .selector, .paren] || node.children_count == 0 {
+			return current
+		}
+		current = tc.a.child(node, 0)
 	}
 	return none
+}
+
+fn (tc &TypeChecker) lvalue_root_ident(id flat.NodeId) ?flat.NodeId {
+	root := tc.lvalue_root(id) or { return none }
+	if tc.a.node(root).kind != .ident {
+		return none
+	}
+	return root
 }
 
 // compound_assignment_lvalue_type is the type a compound assignment (`x += 1`)
@@ -4220,21 +4229,8 @@ fn (tc &TypeChecker) expr_is_unsafe_zero_literal(id flat.NodeId) bool {
 }
 
 fn (tc &TypeChecker) expr_tail_is_zero_literal(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	match node.kind {
-		.int_literal {
-			return node.value == '0'
-		}
-		.expr_stmt, .paren {
-			return node.children_count != 0 && tc.expr_tail_is_zero_literal(tc.a.child(&node, 0))
-		}
-		.block {
-			return node.children_count != 0 && tc.expr_tail_is_zero_literal(tc.a.child(&node, node.children_count - 1))
-		}
-		else {
-			return false
-		}
-	}
+	node := tc.node_of_kind(tc.unwrap_value_expr_id(id), .int_literal) or { return false }
+	return node.value == '0'
 }
 
 // unwrap_value_expr_id follows transparent wrappers without crossing casts or branches.
@@ -4521,15 +4517,23 @@ fn (tc &TypeChecker) unhandled_wrapped_multi_return_type(rhs_id flat.NodeId, rhs
 	return multi_return_payload_type(rhs_type)
 }
 
+// Follow grouping and expression statements. Only callers inspecting the underlying
+// value may also skip explicit casts. Blocks are handled by unwrap_value_expr_id.
+fn (tc &TypeChecker) unwrap_expr_wrappers(id flat.NodeId, include_casts bool) flat.NodeId {
+	mut current := id
+	for tc.valid_node_id(current) {
+		node := tc.a.node(current)
+		if node.children_count == 0 || (node.kind !in [.paren, .expr_stmt]
+			&& !(include_casts && node.kind == .cast_expr)) {
+			break
+		}
+		current = tc.a.child(node, 0)
+	}
+	return current
+}
+
 fn (tc &TypeChecker) expr_has_option_result_handler(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	if node.kind == .or_expr {
-		return true
-	}
-	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
-		return tc.expr_has_option_result_handler(tc.a.child(&node, 0))
-	}
-	return false
+	return tc.node_of_kind(tc.unwrap_expr_wrappers(id, false), .or_expr) != none
 }
 
 fn (mut tc TypeChecker) check_valid_call_preamble(id flat.NodeId, node flat.Node) bool {
@@ -6432,7 +6436,6 @@ const legacy_comptime_source_type_array = flat.source_type_id('array')
 const legacy_comptime_source_type_map = flat.source_type_id('map')
 const legacy_comptime_source_type_chan = flat.source_type_id('chan')
 const legacy_comptime_source_type_any = flat.source_type_id('any')
-const legacy_comptime_source_type_thread = flat.source_type_id('thread')
 const legacy_comptime_source_type_error = flat.source_type_id('error')
 
 fn legacy_comptime_type_index(type_id u32) ?int {
@@ -6442,49 +6445,41 @@ fn legacy_comptime_type_index(type_id u32) ?int {
 			clean = flat.source_type_syntax(clean).raw_base()
 		}
 	}
-	return match clean {
-		flat.source_type_void { 1 }
-		flat.source_type_voidptr { 2 }
-		flat.source_type_byteptr { 3 }
-		flat.source_type_charptr { 4 }
-		flat.source_type_i8 { 5 }
-		flat.source_type_i16 { 6 }
-		flat.source_type_i32 { 7 }
-		flat.source_type_int { 8 }
-		flat.source_type_i64 { 9 }
-		flat.source_type_isize { 10 }
-		flat.source_type_u8 { 11 }
-		flat.source_type_u16 { 12 }
-		flat.source_type_u32 { 13 }
-		flat.source_type_u64 { 14 }
-		flat.source_type_uint { 15 }
-		flat.source_type_f32 { 16 }
-		flat.source_type_f64 { 17 }
-		flat.source_type_char { 18 }
-		flat.source_type_bool { 19 }
-		flat.source_type_none { 20 }
-		flat.source_type_string { 21 }
-		flat.source_type_rune { 22 }
-		legacy_comptime_source_type_array { 23 }
-		legacy_comptime_source_type_map { 24 }
-		legacy_comptime_source_type_chan { 25 }
-		legacy_comptime_source_type_any { 26 }
-		legacy_comptime_source_type_thread { 29 }
-		legacy_comptime_source_type_error { 30 }
-		flat.source_type_nil { 31 }
-		else { none }
+	// Legacy reflection has its own container entries and excludes runtime-only spellings.
+	match clean {
+		legacy_comptime_source_type_array { return 23 }
+		legacy_comptime_source_type_map { return 24 }
+		legacy_comptime_source_type_chan { return 25 }
+		legacy_comptime_source_type_any { return 26 }
+		legacy_comptime_source_type_error { return 30 }
+		flat.source_type_usize, runtime_source_type_float_literal, runtime_source_type_int_literal {
+			return none
+		}
+		else {}
 	}
+	index := builtin_type_index(clean)
+	if index == 0 {
+		return none
+	}
+	return index
+}
+
+fn (tc &TypeChecker) instantiated_comptime_branch(node &flat.Node, instantiation GenericCompileErrorInstantiation) ?flat.NodeId {
+	substituted := substitute_comptime_condition_symbols(node.value, instantiation.symbol_types)
+	declaration := tc.type_parse_view_in_file(instantiation.decl_file)
+	take_then := declaration.comptime_type_condition_value(substituted) or { return none }
+	index := if take_then { 0 } else { 1 }
+	if index >= node.children_count {
+		return none
+	}
+	return tc.a.child(node, index)
 }
 
 fn (mut tc TypeChecker) collect_instantiated_compile_warnings(id flat.NodeId, instantiation GenericCompileErrorInstantiation, mut warnings []InstantiatedCompileWarning) {
 	node := tc.checked_node(id) or { return }
 	if node.kind == .comptime_if {
-		substituted := substitute_comptime_condition_symbols(node.value, instantiation.symbol_types)
-		declaration := tc.type_parse_view_in_file(instantiation.decl_file)
-		take_then := declaration.comptime_type_condition_value(substituted) or { return }
-		branch_index := if take_then { 0 } else { 1 }
-		if branch_index < node.children_count {
-			tc.collect_instantiated_compile_warnings(tc.a.child(node, branch_index), instantiation, mut warnings)
+		if branch := tc.instantiated_comptime_branch(node, instantiation) {
+			tc.collect_instantiated_compile_warnings(branch, instantiation, mut warnings)
 		}
 		return
 	}
@@ -6514,12 +6509,8 @@ fn (mut tc TypeChecker) collect_instantiated_compile_warnings(id flat.NodeId, in
 fn (mut tc TypeChecker) collect_instantiated_compile_errors(id flat.NodeId, instantiation GenericCompileErrorInstantiation, mut messages []string) {
 	node := tc.checked_node(id) or { return }
 	if node.kind == .comptime_if {
-		substituted := substitute_comptime_condition_symbols(node.value, instantiation.symbol_types)
-		declaration := tc.type_parse_view_in_file(instantiation.decl_file)
-		take_then := declaration.comptime_type_condition_value(substituted) or { return }
-		branch_index := if take_then { 0 } else { 1 }
-		if branch_index < node.children_count {
-			tc.collect_instantiated_compile_errors(tc.a.child(node, branch_index), instantiation, mut messages)
+		if branch := tc.instantiated_comptime_branch(node, instantiation) {
+			tc.collect_instantiated_compile_errors(branch, instantiation, mut messages)
 		}
 		return
 	}
@@ -11897,38 +11888,20 @@ fn (tc &TypeChecker) mut_receiver_expr_is_mutable_lvalue(id flat.NodeId) bool {
 }
 
 fn (tc &TypeChecker) expr_root_is_mutable_lvalue(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	match node.kind {
-		.ident {
-			return tc.ident_is_mutable_lvalue(node.value)
-		}
-		.index, .selector, .paren {
-			return node.children_count > 0 && tc.expr_root_is_mutable_lvalue(tc.a.child(&node, 0))
-		}
-		.prefix {
-			return node.op == .mul
-		}
-		else {
-			return false
-		}
+	root := tc.lvalue_root(id) or { return false }
+	node := tc.a.node(root)
+	return match node.kind {
+		.ident { tc.ident_is_mutable_lvalue(node.value) }
+		.prefix { node.op == .mul }
+		else { false }
 	}
 }
 
 fn (tc &TypeChecker) expr_root_constant_name(id flat.NodeId) ?string {
-	node := tc.checked_node_value(id) or { return none }
-	match node.kind {
-		.ident {
-			qname := tc.qualify_name(node.value)
-			if qname in tc.const_types || node.value in tc.const_types {
-				return node.value
-			}
-		}
-		.index, .selector, .paren {
-			if node.children_count > 0 {
-				return tc.expr_root_constant_name(tc.a.child(&node, 0))
-			}
-		}
-		else {}
+	root := tc.lvalue_root_ident(id) or { return none }
+	name := tc.a.node(root).value
+	if tc.qualify_name(name) in tc.const_types || name in tc.const_types {
+		return name
 	}
 	return none
 }
@@ -12023,18 +11996,8 @@ fn (tc &TypeChecker) ident_is_global_binding(name string) bool {
 }
 
 fn (tc &TypeChecker) expr_root_is_global_binding(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	match node.kind {
-		.ident {
-			return tc.ident_is_global_binding(node.value)
-		}
-		.index, .selector, .paren {
-			return node.children_count > 0 && tc.expr_root_is_global_binding(tc.a.child(&node, 0))
-		}
-		else {
-			return false
-		}
-	}
+	root := tc.lvalue_root_ident(id) or { return false }
+	return tc.ident_is_global_binding(tc.a.node(root).value)
 }
 
 fn (tc &TypeChecker) binding_owner_is_file_scope(owner ScopeBindingOwner) bool {
@@ -15293,14 +15256,8 @@ fn (mut tc TypeChecker) check_c_callback_abi_args(id flat.NodeId, node flat.Node
 }
 
 fn (tc &TypeChecker) direct_fn_literal_expr(id flat.NodeId) bool {
-	node := tc.checked_node(id) or { return false }
-	if node.kind in [.fn_literal, .lambda_expr] {
-		return true
-	}
-	if node.kind in [.cast_expr, .paren, .expr_stmt] && node.children_count > 0 {
-		return tc.direct_fn_literal_expr(tc.a.child(node, 0))
-	}
-	return false
+	node := tc.checked_node(tc.unwrap_expr_wrappers(id, true)) or { return false }
+	return node.kind in [.fn_literal, .lambda_expr]
 }
 
 fn fn_type_has_platform_int(t FnType) bool {
@@ -16868,12 +16825,8 @@ fn (tc &TypeChecker) call_is_direct_spawn_child(id flat.NodeId) bool {
 }
 
 fn (tc &TypeChecker) immutable_local_is_unsafe_nil(id flat.NodeId) bool {
-	mut value_id := id
-	mut value := tc.a.node(value_id)
-	for value.kind in [.paren, .expr_stmt] && value.children_count > 0 {
-		value_id = tc.a.child(value, 0)
-		value = tc.a.node(value_id)
-	}
+	value_id := tc.unwrap_expr_wrappers(id, false)
+	value := tc.a.node(value_id)
 	if value.kind != .ident || tc.ident_is_mutable_lvalue(value.value) {
 		return false
 	}
@@ -21450,25 +21403,12 @@ fn (tc &TypeChecker) constant_if_selected_tail(node flat.Node) ?flat.NodeId {
 }
 
 fn (tc &TypeChecker) branch_tail_is_none_literal(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	if node.kind == .none_expr {
-		return true
-	}
-	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
-		return tc.branch_tail_is_none_literal(tc.a.child(&node, 0))
-	}
-	return false
+	return tc.node_of_kind(tc.unwrap_expr_wrappers(id, false), .none_expr) != none
 }
 
 fn (tc &TypeChecker) branch_tail_is_error_literal(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	if node.kind == .call {
-		return tc.call_display_name(node) in ['error', 'error_with_code']
-	}
-	if node.kind in [.paren, .expr_stmt] && node.children_count > 0 {
-		return tc.branch_tail_is_error_literal(tc.a.child(&node, 0))
-	}
-	return false
+	node := tc.node_of_kind(tc.unwrap_expr_wrappers(id, false), .call) or { return false }
+	return tc.call_display_name(*node) in ['error', 'error_with_code']
 }
 
 fn (tc &TypeChecker) branch_failure_literal_matches_context(id flat.NodeId, expected &Type) bool {

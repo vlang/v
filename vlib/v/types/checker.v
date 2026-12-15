@@ -3206,6 +3206,22 @@ pub fn (tc &TypeChecker) declaration_param_mutability_for(key string) []bool {
 	return tc.declaration_param_mutability[key] or { []bool{} }
 }
 
+fn (tc &TypeChecker) declared_param_mutability(a &flat.FlatAst, node &flat.Node) []bool {
+	mut flags := []bool{}
+	if node.kind == .interface_field {
+		flags << node.is_mut
+	}
+	for i in 0 .. node.children_count {
+		param := a.child_node(node, i)
+		if param.kind == .param {
+			flags << param.is_mut
+		} else if tc.prefix_param_scan {
+			break
+		}
+	}
+	return flags
+}
+
 fn (mut tc TypeChecker) index_declaration_param_mutability(a &flat.FlatAst, entries []i32, start_module string) {
 	mut module_name := start_module
 	for index in entries {
@@ -3221,33 +3237,13 @@ fn (mut tc TypeChecker) index_declaration_param_mutability(a &flat.FlatAst, entr
 				if field.kind != .interface_field || field.op != .dot {
 					continue
 				}
-				mut param_mutability := [field.is_mut]
-				for param_index in 0 .. field.children_count {
-					param := a.child_node(field, param_index)
-					if param.kind != .param {
-						if tc.prefix_param_scan {
-							break
-						}
-						continue
-					}
-					param_mutability << param.is_mut
-				}
+				param_mutability := tc.declared_param_mutability(a, field)
 				tc.declaration_param_mutability['${iface_name}.${field.value}'] = param_mutability
 			}
 			continue
 		}
 		if node.kind == .c_fn_decl {
-			mut param_mutability := []bool{}
-			for child_index in 0 .. node.children_count {
-				param := a.child_node(&node, child_index)
-				if param.kind != .param {
-					if tc.prefix_param_scan {
-						break
-					}
-					continue
-				}
-				param_mutability << param.is_mut
-			}
+			param_mutability := tc.declared_param_mutability(a, node)
 			c_name := if node.value.starts_with('C.') { node.value } else { 'C.${node.value}' }
 			if c_name !in tc.declaration_param_mutability {
 				tc.declaration_param_mutability[c_name] = param_mutability
@@ -3258,17 +3254,7 @@ fn (mut tc TypeChecker) index_declaration_param_mutability(a &flat.FlatAst, entr
 			continue
 		}
 		qname := checker_qualified_fn_name(module_name, node.value)
-		mut param_mutability := []bool{}
-		for child_index in 0 .. node.children_count {
-			param := a.child_node(&node, child_index)
-			if param.kind != .param {
-				if tc.prefix_param_scan {
-					break
-				}
-				continue
-			}
-			param_mutability << param.is_mut
-		}
+		param_mutability := tc.declared_param_mutability(a, node)
 		if node.value !in tc.declaration_param_mutability {
 			tc.declaration_param_mutability[node.value] = param_mutability
 		}
@@ -12052,19 +12038,24 @@ fn (tc &TypeChecker) specialize_generic_interface_method(type_name_id u32, info 
 // index_overload_call_info returns call metadata for the `[]` or `[]=` overload of `typ`.
 pub fn (tc &TypeChecker) index_overload_call_info(typ Type, setter bool) ?CallInfo {
 	method := if setter { '[]=' } else { '[]' }
+	return tc.resolve_index_method(typ, method, true)
+}
+
+// Overload calls need a concrete signature. Declaration lookup also accepts cached C names.
+fn (tc &TypeChecker) resolve_index_method(base_type Type, op string, specialize bool) ?CallInfo {
 	// The collected suffix index includes the bare name of every receiver method,
 	// including generic declarations. A missing operator has no receiver to resolve.
 	if tc.method_suffix_prescreen && tc.top_level_idx.len > 0
-		&& !tc.has_receiver_method_suffix(method)
-		&& !tc.has_receiver_method_suffix('@${method}') {
+		&& !tc.has_receiver_method_suffix(op)
+		&& !tc.has_receiver_method_suffix('@${op}') {
 		return none
 	}
-	clean := unwrap_pointer(typ)
+	clean := unwrap_pointer(base_type)
 	type_name := resolve_type_name_for_method(clean)
 	if type_name == 0 {
 		return none
 	}
-	c_method_name, ambiguous := tc.lookup_c_struct_receiver_method(typ, method)
+	c_method_name, ambiguous := tc.lookup_c_struct_receiver_method(base_type, op)
 	if ambiguous {
 		return none
 	}
@@ -12073,22 +12064,43 @@ pub fn (tc &TypeChecker) index_overload_call_info(typ Type, setter bool) ?CallIn
 			return none
 		}
 		info := tc.call_info(c_method_name, true)
-		if info.params.len == 0 || tc.method_receiver_compatible(typ, info.params[0], c_method_name) {
+		if info.params.len == 0 || tc.method_receiver_compatible(base_type, info.params[0], c_method_name) {
 			return info
 		}
 		return none
 	}
-	if info := tc.resolve_generic_struct_method(type_name, method) {
-		return tc.specialized_index_overload_call_info(type_name, method, info)
+	if info := tc.resolve_generic_struct_method(type_name, op) {
+		if specialize {
+			return tc.specialized_index_overload_call_info(type_name, op, info)
+		}
+		if info.params.len == 0
+			|| tc.method_receiver_compatible(base_type, info.params[0], info.name) {
+			return info
+		}
 	}
-	if concrete := tc.concrete_method_signature_key(type_name, method) {
-		return tc.call_info(concrete, true)
+	if specialize {
+		if concrete := tc.concrete_method_signature_key(type_name, op) {
+			return tc.call_info(concrete, true)
+		}
 	}
-	for method_name in receiver_method_name_candidates(clean, method, tc.cur_module) {
-		if method_name !in tc.fn_ret_types || !tc.method_can_be_called_on_receiver(typ, method, method_name) {
+	for method_name in receiver_method_name_candidates(clean, op, tc.cur_module) {
+		if specialize {
+			if method_name in tc.fn_ret_types && tc.method_can_be_called_on_receiver(base_type, op, method_name) {
+				return tc.call_info(method_name, true)
+			}
 			continue
 		}
-		return tc.call_info(method_name, true)
+		for candidate in [method_name, tc.cached_c_name(method_name)] {
+			if candidate !in tc.fn_ret_types && candidate !in tc.fn_param_types {
+				continue
+			}
+			info := tc.call_info(candidate, true)
+			if info.params.len > 0
+				&& !tc.method_receiver_compatible(base_type, info.params[0], candidate) {
+				continue
+			}
+			return info
+		}
 	}
 	return none
 }
@@ -13910,39 +13922,11 @@ fn (mut tc TypeChecker) check_interface_reserved_parameter_names() {
 	}
 }
 
-fn (mut tc TypeChecker) check_str_method_signature(id flat.NodeId, node flat.Node) {
-	if !tc.should_check_source_name(id) || !node.value.ends_with('.str') {
-		return
-	}
-	mut explicit_params := 0
-	for i in 0 .. node.children_count {
-		param := tc.a.child_node(&node, i)
-		if param.kind != .param {
-			if tc.prefix_param_scan {
-				break
-			}
-			continue
-		}
-		if param.op != .dot {
-			explicit_params++
-		}
-	}
-	if !unalias_type(tc.parse_type(node.typ)).is_string() {
-		tc.record_error_at(.return_mismatch, '.str() methods should return `string`', id, tc.fn_declaration_diagnostic_pos(node))
-	}
-	if explicit_params != 0 {
-		tc.record_error_at(.call_arg_mismatch, '.str() methods should have 0 arguments', id, tc.fn_declaration_diagnostic_pos(node))
-	}
-}
-
-fn (mut tc TypeChecker) check_free_method_signature(id flat.NodeId, node flat.Node) {
-	if !tc.should_check_source_name(id) || !node.value.ends_with('.free') {
-		return
-	}
+fn (tc &TypeChecker) method_receiver_and_arity(node &flat.Node) (flat.NodeId, int) {
 	mut receiver_id := flat.empty_node
 	mut explicit_params := 0
 	for i in 0 .. node.children_count {
-		param_id := tc.a.child(&node, i)
+		param_id := tc.a.child(node, i)
 		param := tc.a.node(param_id)
 		if param.kind != .param {
 			if tc.prefix_param_scan {
@@ -13956,6 +13940,27 @@ fn (mut tc TypeChecker) check_free_method_signature(id flat.NodeId, node flat.No
 			explicit_params++
 		}
 	}
+	return receiver_id, explicit_params
+}
+
+fn (mut tc TypeChecker) check_str_method_signature(id flat.NodeId, node flat.Node) {
+	if !tc.should_check_source_name(id) || !node.value.ends_with('.str') {
+		return
+	}
+	_, explicit_params := tc.method_receiver_and_arity(node)
+	if !unalias_type(tc.parse_type(node.typ)).is_string() {
+		tc.record_error_at(.return_mismatch, '.str() methods should return `string`', id, tc.fn_declaration_diagnostic_pos(node))
+	}
+	if explicit_params != 0 {
+		tc.record_error_at(.call_arg_mismatch, '.str() methods should have 0 arguments', id, tc.fn_declaration_diagnostic_pos(node))
+	}
+}
+
+fn (mut tc TypeChecker) check_free_method_signature(id flat.NodeId, node flat.Node) {
+	if !tc.should_check_source_name(id) || !node.value.ends_with('.free') {
+		return
+	}
+	receiver_id, explicit_params := tc.method_receiver_and_arity(node)
 	if tc.valid_node_id(receiver_id) {
 		receiver := tc.a.node(receiver_id)
 		receiver_type := unalias_type(tc.parse_type(receiver.typ))
@@ -14313,19 +14318,24 @@ fn (mut tc TypeChecker) source_file_has_if_attribute(file_id int) bool {
 	return has
 }
 
-fn (mut tc TypeChecker) check_main_fn_signature(id flat.NodeId, node flat.Node) {
-	if node.value != 'main' || tc.cur_module !in ['', 'main'] || !tc.should_check_source_name(id) {
-		return
-	}
+fn (tc &TypeChecker) has_declared_params(node &flat.Node) bool {
 	for i in 0 .. node.children_count {
-		child := tc.a.child_node(&node, i)
-		if child.kind == .param {
-			tc.record_error_at(.return_mismatch, 'function `main` cannot have arguments', id, tc.fn_header_declaration_pos(id))
-			break
+		if tc.a.child_node(node, i).kind == .param {
+			return true
 		}
 		if tc.prefix_param_scan {
 			break
 		}
+	}
+	return false
+}
+
+fn (mut tc TypeChecker) check_main_fn_signature(id flat.NodeId, node flat.Node) {
+	if node.value != 'main' || tc.cur_module !in ['', 'main'] || !tc.should_check_source_name(id) {
+		return
+	}
+	if tc.has_declared_params(node) {
+		tc.record_error_at(.return_mismatch, 'function `main` cannot have arguments', id, tc.fn_header_declaration_pos(id))
 	}
 	if tc.parse_type(node.typ) !is Void {
 		tc.record_error_at(.return_mismatch, 'function `main` cannot return values', id, tc.fn_header_declaration_pos(id))
@@ -14341,14 +14351,8 @@ fn (mut tc TypeChecker) check_init_fn_signature(id flat.NodeId, node flat.Node) 
 	}
 	// An `init()` hook has no parameters. A public API can still use the
 	// ordinary name `init` when it takes arguments (for example `term.ui.init`).
-	for i in 0 .. node.children_count {
-		child := tc.a.child_node(&node, i)
-		if child.kind == .param {
-			return
-		}
-		if tc.prefix_param_scan {
-			break
-		}
+	if tc.has_declared_params(node) {
+		return
 	}
 	pos := tc.fn_header_declaration_pos(id)
 	if node.op == .arrow {
@@ -14607,19 +14611,8 @@ fn (mut tc TypeChecker) check_test_fn_signature(id flat.NodeId, node flat.Node) 
 	if !is_regular_v_test_file(source_file.name) || !is_v_test_fn_name(node.value) {
 		return
 	}
-	mut param_count := 0
-	for i in 0 .. node.children_count {
-		child := tc.a.child_node(&node, i)
-		if child.kind != .param {
-			if tc.prefix_param_scan {
-				break
-			}
-			continue
-		}
-		param_count++
-	}
 	prefix := if tc.checker_fixture_mode { '' } else { 'invalid test signature: ' }
-	if param_count != 0 {
+	if tc.has_declared_params(node) {
 		tc.record_error_at(.call_arg_mismatch, '${prefix}test functions should take 0 parameters', id, tc.fn_declaration_diagnostic_pos(node))
 	}
 	return_type_id := trimmed_source_type_id(node.typ)
@@ -22346,35 +22339,18 @@ fn (mut tc TypeChecker) call_never_returns_resolving(id flat.NodeId) bool {
 }
 
 fn (mut tc TypeChecker) expr_never_returns_resolving(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	match node.kind {
-		.expr_stmt, .paren {
-			return node.children_count != 0 && tc.expr_never_returns_resolving(tc.a.child(&node, 0))
-		}
-		.call {
-			return tc.call_never_returns_resolving(id)
-		}
-		else {
-			return false
-		}
-	}
+	inner := tc.unwrap_expr_wrappers(id, false)
+	tc.node_of_kind(inner, .call) or { return false }
+	return tc.call_never_returns_resolving(inner)
 }
 
 fn (tc &TypeChecker) expr_never_returns(id flat.NodeId) bool {
-	node := tc.checked_node_value(id) or { return false }
-	match node.kind {
-		.expr_stmt, .paren {
-			return node.children_count != 0 && tc.expr_never_returns(tc.a.child(&node, 0))
-		}
-		.call {
-			return tc.call_never_returns(id)
-		}
-		.assert_stmt {
-			return tc.assert_stmt_never_returns(node)
-		}
-		else {
-			return false
-		}
+	inner := tc.unwrap_expr_wrappers(id, false)
+	node := tc.checked_node(inner) or { return false }
+	return match node.kind {
+		.call { tc.call_never_returns(inner) }
+		.assert_stmt { tc.assert_stmt_never_returns(*node) }
+		else { false }
 	}
 }
 
