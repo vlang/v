@@ -19,6 +19,8 @@ When compiling packages, V ignores files that end in '_test.v'.
 
 When the C compiler reports an error and the build fails, V sends the primary
 C diagnostic and compiler and target metadata to https://bugs.vlang.io.
+Linker reports retain a missing symbol or library diagnostic when available,
+without its source or object paths. An exit-status summary alone is not reported.
 Set V_C_ERROR_BUG_REPORT_DISABLED=1 to disable reporting or set
 V_C_ERROR_BUG_REPORT_URL to use a different receiver. Test compilations and
 GitHub Actions skip reports to the default receiver.
@@ -195,6 +197,13 @@ NB: the build flags are shared with the run command too:
     This allows for more convenient testing of modules that do use `@[direct_array_access]`,
     extensively (like `math.big`), without constantly edititing their source code to remove/add
     the tag. Note: this option overrides -no-bounds-checking .
+
+  -checked-unsafe
+    Keeps runtime bounds checks for array, fixed array and string indexing inside `unsafe`
+    blocks and `@[direct_array_access]` functions, and enables checked manual memory
+    management: with `-gc none`, allocations are tracked, so double frees, invalid frees and
+    use-after-free accesses panic instead of corrupting memory. Intended for tests, fuzzing
+    and hardening builds. Note: this option overrides -no-bounds-checking .
 
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.

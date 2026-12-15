@@ -43,36 +43,39 @@ fn test_frame_header_clears_reserved_bit() {
 // --- Round-trips for each frame type ---
 
 fn test_roundtrip_data() {
+	data := 'abc'.bytes()
 	got := roundtrip(H2DataFrame{
 		stream_id:  3
-		data:       'abc'.bytes()
+		data:       data
 		end_stream: true
 	})!
 	d := got as H2DataFrame
 	assert d.stream_id == 3
-	assert d.data == 'abc'.bytes()
+	assert d.data == data
 	assert d.end_stream
 }
 
 fn test_roundtrip_headers_plain() {
+	fragment := [u8(0x82), 0x86, 0x84]
 	got := roundtrip(H2HeadersFrame{
 		stream_id:   1
-		fragment:    [u8(0x82), 0x86, 0x84]
+		fragment:    fragment
 		end_stream:  true
 		end_headers: true
 	})!
 	h := got as H2HeadersFrame
 	assert h.stream_id == 1
-	assert h.fragment == [u8(0x82), 0x86, 0x84]
+	assert h.fragment == fragment
 	assert h.end_stream
 	assert h.end_headers
 	assert !h.has_priority
 }
 
 fn test_roundtrip_headers_with_priority() {
+	fragment := [u8(0x88)]
 	got := roundtrip(H2HeadersFrame{
 		stream_id:    5
-		fragment:     [u8(0x88)]
+		fragment:     fragment
 		end_headers:  true
 		has_priority: true
 		exclusive:    true
@@ -84,7 +87,7 @@ fn test_roundtrip_headers_with_priority() {
 	assert h.exclusive
 	assert h.stream_dep == 3
 	assert h.weight == 201
-	assert h.fragment == [u8(0x88)]
+	assert h.fragment == fragment
 }
 
 fn test_roundtrip_priority() {
@@ -139,39 +142,42 @@ fn test_roundtrip_settings_ack() {
 }
 
 fn test_roundtrip_push_promise() {
+	fragment := [u8(0x82), 0x84]
 	got := roundtrip(H2PushPromiseFrame{
 		stream_id:          1
 		promised_stream_id: 2
-		fragment:           [u8(0x82), 0x84]
+		fragment:           fragment
 		end_headers:        true
 	})!
 	p := got as H2PushPromiseFrame
 	assert p.stream_id == 1
 	assert p.promised_stream_id == 2
-	assert p.fragment == [u8(0x82), 0x84]
+	assert p.fragment == fragment
 	assert p.end_headers
 }
 
 fn test_roundtrip_ping() {
+	data := [u8(1), 2, 3, 4, 5, 6, 7, 8]
 	got := roundtrip(H2PingFrame{
 		ack:  true
-		data: [u8(1), 2, 3, 4, 5, 6, 7, 8]
+		data: data
 	})!
 	p := got as H2PingFrame
 	assert p.ack
-	assert p.data == [u8(1), 2, 3, 4, 5, 6, 7, 8]
+	assert p.data == data
 }
 
 fn test_roundtrip_goaway() {
+	debug_data := 'oops'.bytes()
 	got := roundtrip(H2GoawayFrame{
 		last_stream_id: 7
 		error_code:     u32(H2ErrorCode.protocol_error)
-		debug_data:     'oops'.bytes()
+		debug_data:     debug_data
 	})!
 	g := got as H2GoawayFrame
 	assert g.last_stream_id == 7
 	assert g.error_code == u32(H2ErrorCode.protocol_error)
-	assert g.debug_data == 'oops'.bytes()
+	assert g.debug_data == debug_data
 }
 
 fn test_roundtrip_window_update() {
@@ -185,28 +191,30 @@ fn test_roundtrip_window_update() {
 }
 
 fn test_roundtrip_continuation() {
+	fragment := [u8(0x40), 0x88]
 	got := roundtrip(H2ContinuationFrame{
 		stream_id:   3
-		fragment:    [u8(0x40), 0x88]
+		fragment:    fragment
 		end_headers: true
 	})!
 	c := got as H2ContinuationFrame
 	assert c.stream_id == 3
-	assert c.fragment == [u8(0x40), 0x88]
+	assert c.fragment == fragment
 	assert c.end_headers
 }
 
 // --- Padding ---
 
 fn test_data_padding_decode() {
+	data := 'hi'.bytes()
 	// Hand-built padded DATA frame: pad length 3, data "hi", 3 pad bytes.
 	mut payload := [u8(3)] // pad length
-	payload << 'hi'.bytes()
+	payload << data
 	payload << [u8(0), 0, 0] // padding
 	raw := h2_frame_bytes(h2_frame_data, h2_flag_padded, 1, payload)
 	frame, _ := h2_read_frame(raw)!
 	d := frame as H2DataFrame
-	assert d.data == 'hi'.bytes()
+	assert d.data == data
 }
 
 fn test_padding_length_exceeds_frame_rejected() {
@@ -220,13 +228,14 @@ fn test_padding_length_exceeds_frame_rejected() {
 // --- Unknown frames ---
 
 fn test_unknown_frame_preserved() {
+	payload := [u8(0xde), 0xad, 0xbe, 0xef]
 	// Type 0x16 is not defined; it must be preserved, not rejected.
-	raw := h2_frame_bytes(0x16, 0x0, 0, [u8(0xde), 0xad, 0xbe, 0xef])
+	raw := h2_frame_bytes(0x16, 0x0, 0, payload)
 	frame, consumed := h2_read_frame(raw)!
 	assert consumed == raw.len
 	u := frame as H2UnknownFrame
 	assert u.header.typ == 0x16
-	assert u.payload == [u8(0xde), 0xad, 0xbe, 0xef]
+	assert u.payload == payload
 	// And it round-trips back to the same bytes.
 	assert frame.encode() == raw
 }
@@ -280,11 +289,12 @@ fn test_settings_on_nonzero_stream_rejected() {
 // --- Multiple frames back to back ---
 
 fn test_read_consecutive_frames() {
+	data := 'one'.bytes()
 	mut buf := []u8{}
 	buf << H2Frame(H2SettingsFrame{}).encode()
 	buf << H2Frame(H2DataFrame{
 		stream_id: 1
-		data:      'one'.bytes()
+		data:      data
 	}).encode()
 	buf << H2Frame(H2PingFrame{
 		data: [u8(0), 0, 0, 0, 0, 0, 0, 9]
@@ -300,7 +310,7 @@ fn test_read_consecutive_frames() {
 	assert pos == buf.len
 	assert f1 is H2SettingsFrame
 	d := f2 as H2DataFrame
-	assert d.data == 'one'.bytes()
+	assert d.data == data
 	p := f3 as H2PingFrame
 	assert p.data[7] == 9
 }

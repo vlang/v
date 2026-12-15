@@ -17,7 +17,7 @@ fn (mut b Buf) read(mut buf []u8) !int {
 }
 
 fn test_read_all() {
-	data := '123'.repeat(10).bytes()
+	data := '123123123123123123123123123123'.bytes()
 	res := read_all(reader: Buf{ bytes: data }) or {
 		assert false
 		''.bytes()
@@ -137,7 +137,7 @@ fn check_all_lines(line string) {
 
 fn test_leftover() {
 	text := 'This is a test\r\nNice try!'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() })
+	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
 	_ := r.read_line() or {
 		assert false
 		panic('bad')
@@ -167,7 +167,7 @@ fn test_read_line_strips_crlf_across_buffer_fills() {
 
 fn test_totalread_read() {
 	text := 'Some testing text'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() })
+	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
 
 	mut buf := []u8{len: text.len}
 	total := r.read(mut buf) or {
@@ -183,7 +183,7 @@ fn test_buffered_reader_retries_zero_length_reads() {
 	s := ZeroThenDataReader{
 		source: Buf{ bytes: data }
 	}
-	mut r := new_buffered_reader(reader: s, retries: 2)
+	mut r := new_buffered_reader(reader: s, cap: 32, retries: 2)
 	mut buf := []u8{len: data.len}
 	total := r.read(mut buf) or {
 		assert false
@@ -227,7 +227,7 @@ fn test_read_any_errors_on_negative_read_count() {
 
 fn test_totalread_readline() {
 	text := 'Some testing text\nmore_enters'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() })
+	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
 
 	_ := r.read_line() or {
 		assert false
@@ -243,7 +243,7 @@ fn test_totalread_readline() {
 
 fn test_read_line_until_zero_terminated() {
 	text := 'This is a test\0Nice try!\0'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() })
+	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
 	line1 := r.read_line(delim: `\0`) or {
 		assert false
 		panic('bad')
@@ -259,4 +259,140 @@ fn test_read_line_until_zero_terminated() {
 		panic('bad')
 	}
 	assert r.end_of_stream()
+}
+
+// ShortReader returns at most 2 bytes per read call, exercising the
+// short-read looping of read_exact.
+struct ShortReader {
+	data string
+mut:
+	pos int
+}
+
+fn (mut r ShortReader) read(mut buf []u8) !int {
+	if r.pos == r.data.len {
+		return Eof{}
+	}
+	want := if buf.len < 2 { buf.len } else { 2 }
+	remaining := r.data.len - r.pos
+	n := if remaining < want { remaining } else { want }
+	for i in 0 .. n {
+		buf[i] = r.data[r.pos + i]
+	}
+	r.pos += n
+	return n
+}
+
+fn test_read_exact_fills_across_short_reads() {
+	mut r := ShortReader{
+		data: 'hello world'
+	}
+	mut buf := []u8{len: 11}
+	read_exact(mut r, mut buf)!
+	assert buf.bytestr() == 'hello world'
+}
+
+fn test_read_exact_errors_on_short_stream() {
+	mut r := ShortReader{
+		data: 'hi'
+	}
+	mut buf := []u8{len: 5}
+	read_exact(mut r, mut buf) or {
+		assert err is Eof, 'short stream must surface Eof'
+		return
+	}
+	assert false, 'read_exact must error on a short stream'
+}
+
+fn test_read_exact_empty_buffer_succeeds() {
+	mut r := ShortReader{
+		data: 'hi'
+	}
+	mut buf := []u8{len: 0}
+	read_exact(mut r, mut buf)!
+	assert r.pos == 0, 'empty read must not consume input'
+}
+
+struct ExactCountReader {
+	counts []int
+mut:
+	pos int
+}
+
+fn (mut r ExactCountReader) read(mut _ []u8) !int {
+	n := r.counts[r.pos]
+	r.pos++
+	return n
+}
+
+fn test_read_exact_rejects_oversized_later_read() {
+	mut r := ExactCountReader{
+		counts: [1, 3]
+	}
+	mut buf := []u8{len: 3}
+	read_exact(mut r, mut buf) or {
+		assert err.msg() == 'io.read_exact: reader returned a read count larger than the buffer (3)'
+		return
+	}
+	assert false, 'oversized read must not be accepted as a filled buffer'
+}
+
+fn test_read_exact_rejects_negative_read() {
+	mut r := ExactCountReader{
+		counts: [-1]
+	}
+	mut buf := []u8{len: 3}
+	read_exact(mut r, mut buf) or {
+		assert err.msg() == 'io.read_exact: reader returned a negative read count (-1)'
+		return
+	}
+	assert false, 'negative read must be rejected'
+}
+
+fn test_read_exact_zero_read_is_eof() {
+	mut r := ExactCountReader{
+		counts: [0]
+	}
+	mut buf := []u8{len: 3}
+	read_exact(mut r, mut buf) or {
+		assert err is Eof
+		return
+	}
+	assert false, 'zero read must return Eof'
+}
+
+struct TestBytesReader {
+	data string
+mut:
+	pos int
+}
+
+fn (mut r TestBytesReader) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return 0
+	}
+	n := if buf.len < r.data.len - r.pos { buf.len } else { r.data.len - r.pos }
+	for i in 0 .. n {
+		buf[i] = r.data[r.pos + i]
+	}
+	r.pos += n
+	return n
+}
+
+fn test_read_at_least_ok() {
+	mut r := TestBytesReader{ data: 'hello world' }
+	mut buf := []u8{len: 5}
+	n := read_at_least(mut r, mut buf, 3)!
+	assert n >= 3
+	assert buf.bytestr() == 'hello'
+}
+
+fn test_read_at_least_eof() {
+	mut r := TestBytesReader{ data: 'hi' }
+	mut buf := []u8{len: 5}
+	if _ := read_at_least(mut r, mut buf, 3) {
+		assert false
+	} else {
+		assert err.msg().contains('EOF') || err.msg().contains('unexpected')
+	}
 }

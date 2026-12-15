@@ -1,5 +1,3 @@
-module main
-
 import net
 import net.http
 import net.mbedtls

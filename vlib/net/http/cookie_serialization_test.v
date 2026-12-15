@@ -1,0 +1,365 @@
+import net.http
+
+// RFC 9110 section 5.6.2: token = 1*tchar. A cookie-name is a token (RFC 6265 section 4.1.1).
+const token_punctuation = "!#$%&'*+-.^_`|~"
+const token_alphanumerics = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+// The delimiters that RFC 9110 excludes from a token.
+const separators = '"(),/:;<=>?@[\\]{}'
+
+fn cookie_str(name string) string {
+	return http.Cookie{
+		name:  name
+		value: 'v'
+	}.str()
+}
+
+fn test_str_drops_the_reported_names() {
+	// https://github.com/vlang/v/issues/29965
+	for name in ['a b', 'a;b', 'a,b', 'a=b', 'a\tb'] {
+		assert cookie_str(name) == '', 'name: ${name.bytes().hex()}'
+	}
+}
+
+fn test_str_drops_a_name_with_any_separator() {
+	assert separators.len == 17
+	for sep in separators.bytes() {
+		s := sep.ascii_str()
+		for name in [s, s + 'a', 'a' + s, 'a' + s + 'b'] {
+			assert cookie_str(name) == '', 'name: ${name}'
+		}
+	}
+}
+
+fn test_str_writes_every_token_character() {
+	assert token_punctuation.len == 15
+	for p in token_punctuation.bytes() {
+		s := p.ascii_str()
+		for name in [s, s + 'a', 'a' + s, 'a' + s + 'b'] {
+			assert cookie_str(name) == '${name}=v'
+		}
+	}
+	assert cookie_str(token_punctuation) == '${token_punctuation}=v'
+	assert cookie_str(token_alphanumerics) == '${token_alphanumerics}=v'
+}
+
+fn test_str_writes_a_name_only_when_every_byte_is_a_token_character() {
+	token_chars := token_punctuation + token_alphanumerics
+	assert token_chars.len == 77
+	mut written := 0
+	for i in 0 .. 256 {
+		b := u8(i)
+		name := [u8(`a`), b, `z`].bytestr()
+		alone := [b].bytestr()
+		if token_chars.contains_u8(b) {
+			assert cookie_str(name) == '${name}=v'
+			assert cookie_str(alone) == '${alone}=v'
+			written++
+		} else {
+			assert cookie_str(name) == '', 'byte: ${i}'
+			assert cookie_str(alone) == '', 'byte: ${i}'
+		}
+	}
+	assert written == 77
+}
+
+fn test_str_drops_control_and_non_ascii_names() {
+	for name in ['', ' ', 'a\nb', 'a\rb', 'a\r\nInjected: 1', 'a\x00b', 'a\x1fb', 'a\x7fb', 'a\x80b',
+		'a\xffb', 'ключ', 'naïve', '日本'] {
+		assert cookie_str(name) == '', 'name: ${name.bytes().hex()}'
+	}
+}
+
+fn test_str_writes_nothing_at_all_for_an_invalid_name() {
+	attributes := http.Cookie{
+		name:      'a;b'
+		value:     'v'
+		path:      '/'
+		domain:    'example.com'
+		max_age:   60
+		secure:    true
+		http_only: true
+		same_site: .same_site_strict_mode
+	}
+	assert attributes.str() == ''
+	valid := http.Cookie{
+		...attributes
+		name: 'a.b'
+	}
+	assert valid.str().starts_with('a.b=v; ')
+}
+
+// Reading stays more lenient than writing: a name of visible ASCII bytes that a peer
+// sent is returned, although `str()` would not write it.
+const readable_names = ['foo[bar]', 'a:b', 'a/b', 'a@b', 'a,b', '(a)', '{a}', 'a?b', '<a>', 'a"b',
+	'a\\b', 'tok.en-1_~']
+const unreadable_names = ['', 'a b', 'a\tb', 'a\x00b', 'a\x7fb', 'a\x80b', 'ключ']
+
+fn test_read_cookies_keeps_visible_ascii_names() {
+	for name in readable_names {
+		cookies := http.read_cookies(http.new_header(key: .cookie, value: '${name}=v'), '')
+		assert cookies.len == 1, 'name: ${name}'
+		assert cookies[0].name == name
+		assert cookies[0].value == 'v'
+	}
+	for name in unreadable_names {
+		cookies := http.read_cookies(http.new_header(key: .cookie, value: '${name}=v'), '')
+		assert cookies.len == 0, 'name: ${name.bytes().hex()}'
+	}
+	// `;` and `=` end a name, so neither reaches the name check; `a b` is dropped.
+	header := http.new_header(key: .cookie, value: 'foo[bar]=1; a b=2; a:b=3; c=d=e; ok=4')
+	cookies := http.read_cookies(header, '')
+	assert cookies.map('${it.name} ${it.value}') == ['foo[bar] 1', 'a:b 3', 'c d=e', 'ok 4']
+	filtered := http.read_cookies(header, 'a:b')
+	assert filtered.len == 1
+	assert filtered[0].value == '3'
+}
+
+fn test_set_cookie_parsing_keeps_visible_ascii_names() {
+	for name in readable_names {
+		response := http.Response{
+			header: http.new_header(key: .set_cookie, value: '${name}=v; Path=/')
+		}
+		cookies := response.cookies()
+		assert cookies.len == 1, 'name: ${name}'
+		assert cookies[0].name == name
+		assert cookies[0].value == 'v'
+		assert cookies[0].path == '/'
+	}
+	for name in unreadable_names {
+		response := http.Response{
+			header: http.new_header(key: .set_cookie, value: '${name}=v; Path=/')
+		}
+		assert response.cookies().len == 0, 'name: ${name.bytes().hex()}'
+	}
+}
+
+fn request_cookie_value(req http.Request, name string) string {
+	if cookie := req.cookie(name) {
+		return cookie.value
+	}
+	return '<none>'
+}
+
+fn test_request_cookies_keep_visible_ascii_names() {
+	head := 'GET / HTTP/1.1\r\nHost: example.com\r\nCookie: foo[bar]=1; a:b=2; a b=3\r\n\r\n'
+	req := http.parse_request_head_str(head)!
+	assert request_cookie_value(req, 'foo[bar]') == '1'
+	assert request_cookie_value(req, 'a:b') == '2'
+	assert request_cookie_value(req, 'a b') == '<none>'
+}
+
+fn test_a_cookie_read_with_a_non_token_name_is_not_written_back() {
+	response := http.Response{
+		header: http.new_header(key: .set_cookie, value: 'foo[bar]=v; Path=/')
+	}
+	cookies := response.cookies()
+	assert cookies.len == 1
+	assert cookies[0].str() == ''
+}
+
+// The expected results are the ones of Go's net/http `sanitizeCookiePath` /
+// `validCookiePathByte`, which this module ported: bytes with 0x20 <= b < 0x7f
+// are kept, `;` is dropped because it is the Set-Cookie attribute separator,
+// and `!` is a valid path byte (0x21).
+struct CookieStrCase {
+	name    string // the cookie name
+	path    string // the path given to the cookie
+	written string // what `str()` serializes for the whole cookie
+}
+
+const cookie_str_cases = [
+	CookieStrCase{ name: 'c', path: '', written: 'c=v' },
+	CookieStrCase{ name: 'c', path: '/docs', written: 'c=v; Path=/docs' },
+	CookieStrCase{ name: 'c', path: '/dir/sub', written: 'c=v; Path=/dir/sub' },
+	CookieStrCase{ name: 'c', path: '/', written: 'c=v; Path=/' },
+	// `;` is the attribute separator: it must not be emitted
+	CookieStrCase{ name: 'c', path: '/a;b=c', written: 'c=v; Path=/ab=c' },
+	CookieStrCase{
+		name:    'c'
+		path:    '/x; Domain=.example.net'
+		written: 'c=v; Path=/x Domain=.example.net'
+	},
+	// `;` alone is dropped entirely, and the attribute is still emitted
+	CookieStrCase{ name: 'c', path: ';', written: 'c=v; Path=' },
+	// `!` is a valid path byte (0x21): it is preserved
+	CookieStrCase{ name: 'c', path: '/a!b', written: 'c=v; Path=/a!b' },
+	CookieStrCase{ name: 'c', path: '/!a', written: 'c=v; Path=/!a' },
+	// other bytes the predicate rejects are dropped, as in Go
+	CookieStrCase{ name: 'c', path: '\x00a\tb\r\nc', written: 'c=v; Path=abc' },
+	CookieStrCase{ name: 'c', path: 'é', written: 'c=v; Path=' },
+	CookieStrCase{ name: 'c', path: 'a\x7fb', written: 'c=v; Path=ab' },
+	// a path that makes an invalid cookie name still emits nothing
+	CookieStrCase{ name: 'a b', path: '/docs', written: '' },
+]
+
+fn test_str_serializes_the_sanitized_cookie_path() {
+	for case in cookie_str_cases {
+		cookie := http.Cookie{
+			name:  case.name
+			value: 'v'
+			path:  case.path
+		}
+		assert cookie.str() == case.written
+	}
+}
+
+// regression: `;` must never reach a serialized Path attribute, where any
+// Set-Cookie reader would parse it as an injected attribute
+fn test_str_never_injects_attributes_through_the_path() {
+	cookie := http.Cookie{
+		name:  'session'
+		value: 'v'
+		path:  '/x; HttpOnly; Domain=.example.net'
+	}
+	raw := cookie.str()
+	assert raw == 'session=v; Path=/x HttpOnly Domain=.example.net'
+	// the only `;` on the wire is the separator after the value
+	assert raw.count(';') == 1
+}
+
+struct SameSiteWriteCase {
+	same_site http.SameSite
+	attribute string
+}
+
+struct SameSiteReadCase {
+	line      string        // a Set-Cookie header value, as received
+	same_site http.SameSite // the mode the parser assigns to it
+	rewritten string        // what the parsed cookie serialises back to
+}
+
+// Only Lax, Strict and None have a serialisation. `SameSite` is not a valid attribute
+// without a value, and the default mode is what a client assumes when it is absent.
+const same_site_write_cases = [
+	SameSiteWriteCase{
+		same_site: .same_site_not_set
+		attribute: ''
+	},
+	SameSiteWriteCase{
+		same_site: .same_site_default_mode
+		attribute: ''
+	},
+	SameSiteWriteCase{
+		same_site: .same_site_lax_mode
+		attribute: '; SameSite=Lax'
+	},
+	SameSiteWriteCase{
+		same_site: .same_site_strict_mode
+		attribute: '; SameSite=Strict'
+	},
+	SameSiteWriteCase{
+		same_site: .same_site_none_mode
+		attribute: '; SameSite=None'
+	},
+]
+
+const same_site_read_cases = [
+	SameSiteReadCase{
+		line:      'c=v'
+		same_site: .same_site_not_set
+		rewritten: 'c=v'
+	},
+	SameSiteReadCase{
+		line:      'c=v; SameSite'
+		same_site: .same_site_default_mode
+		rewritten: 'c=v'
+	},
+	SameSiteReadCase{
+		line:      'c=v; SameSite='
+		same_site: .same_site_default_mode
+		rewritten: 'c=v'
+	},
+	SameSiteReadCase{
+		line:      'c=v; SameSite=xyz'
+		same_site: .same_site_default_mode
+		rewritten: 'c=v'
+	},
+	SameSiteReadCase{
+		line:      'c=v; Secure; SameSite; HttpOnly'
+		same_site: .same_site_default_mode
+		rewritten: 'c=v; HttpOnly; Secure'
+	},
+	SameSiteReadCase{
+		line:      'c=v; SameSite=Lax'
+		same_site: .same_site_lax_mode
+		rewritten: 'c=v; SameSite=Lax'
+	},
+	SameSiteReadCase{
+		line:      'c=v; samesite=LAX'
+		same_site: .same_site_lax_mode
+		rewritten: 'c=v; SameSite=Lax'
+	},
+	SameSiteReadCase{
+		line:      'c=v; SameSite=Strict'
+		same_site: .same_site_strict_mode
+		rewritten: 'c=v; SameSite=Strict'
+	},
+	SameSiteReadCase{
+		line:      'c=v; SameSite=None; Secure'
+		same_site: .same_site_none_mode
+		rewritten: 'c=v; Secure; SameSite=None'
+	},
+]
+
+// parse_set_cookie parses one Set-Cookie header value the way a client reads a response.
+fn parse_set_cookie(line string) http.Cookie {
+	mut header := http.new_header()
+	header.add(.set_cookie, line)
+	cookies := http.Response{
+		header: header
+	}.cookies()
+	assert cookies.len == 1, line
+	return cookies[0]
+}
+
+fn test_cookie_str_writes_same_site_only_with_a_value() {
+	for tc in same_site_write_cases {
+		bare := http.Cookie{
+			name:      'c'
+			value:     'v'
+			same_site: tc.same_site
+		}
+		assert bare.str() == 'c=v${tc.attribute}', tc.same_site.str()
+		// The attribute stays last, and the other attributes are written either way.
+		full := http.Cookie{
+			name:      'c'
+			value:     'v'
+			http_only: true
+			secure:    true
+			same_site: tc.same_site
+		}
+		assert full.str() == 'c=v; HttpOnly; Secure${tc.attribute}', tc.same_site.str()
+	}
+}
+
+fn test_cookie_str_never_writes_a_bare_same_site_attribute() {
+	for tc in same_site_write_cases {
+		cookie := http.Cookie{
+			name:      'c'
+			value:     'v'
+			same_site: tc.same_site
+		}
+		for attribute in cookie.str().split('; ')[1..] {
+			assert attribute.starts_with('SameSite='), '${tc.same_site}: `${attribute}`'
+			assert attribute.len > 'SameSite='.len, '${tc.same_site}: `${attribute}`'
+		}
+	}
+}
+
+fn test_set_cookie_same_site_is_parsed_and_serialised_back() {
+	for tc in same_site_read_cases {
+		cookie := parse_set_cookie(tc.line)
+		assert cookie.same_site == tc.same_site, tc.line
+		assert cookie.str() == tc.rewritten, tc.line
+		// The serialised form is stable: a second trip writes the same header value.
+		again := parse_set_cookie(tc.rewritten)
+		assert again.str() == tc.rewritten, tc.line
+		// A mode that has a value survives the trip. The default mode has none, so it
+		// comes back as an absent attribute, which a client treats the same way.
+		if tc.same_site == .same_site_default_mode {
+			assert again.same_site == .same_site_not_set, tc.line
+		} else {
+			assert again.same_site == tc.same_site, tc.line
+		}
+	}
+}

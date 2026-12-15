@@ -114,7 +114,7 @@ fn test_concurrent_try_read_lock_on_zero_value() {
 		mut holder := &ZeroRwHolder{}
 		ready := chan bool{cap: 8}
 		start := chan bool{cap: 8}
-		mut readers := []thread bool{}
+		mut readers := []thread bool{cap: 8}
 		for _ in 0 .. 8 {
 			readers << spawn try_zero_rw_read(mut holder, ready, start)
 		}

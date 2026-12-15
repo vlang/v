@@ -222,6 +222,18 @@ fn source_control() int { return new_map() + array_new() + join_path() + name_li
 	}
 }
 
+fn test_native_float_string_replacements_only_skip_64_bit_builtins() {
+	mut m := Module.new()
+	b := Builder{ m: m }
+	for name in ['f32.strg', 'f64.strg'] {
+		m.target = TargetData{ ptr_size: 8 }
+		assert b.skip_source_fn_in_module(name, 'builtin')
+		assert !b.skip_source_fn_in_module(name, 'other')
+		m.target = TargetData{ ptr_size: 4 }
+		assert !b.skip_source_fn_in_module(name, 'builtin')
+	}
+}
+
 fn test_runtime_replacement_filters_respect_module_ownership() {
 	b := Builder{}
 	for name in ['wyhash64', 'panic', 'new_map', 'prealloc_malloc', 'bytestr', '__v3_array_eq_raw'] {
