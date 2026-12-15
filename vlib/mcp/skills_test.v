@@ -559,12 +559,14 @@ fn test_skill_manifest_refreshes_after_disk_edit() {
 		os.rmdir_all(dir) or {}
 	}
 	mut server := new_server(
-		name:          'skills-server'
-		version:       '1.0.0'
-		enable_skills: true
+		name:                  'skills-server'
+		version:               '1.0.0'
+		enable_skills:         true
+		enable_directory_read: true
 	)
 	server.add_skill_dir('', dir)!
 	skills_initialize(mut server)!
+	os.rmdir_all(os.join_path(dir, 'references', 'nested'))!
 	os.write_file(os.join_path(dir, 'references', 'FORMS.md'), '# Changed\n')!
 	os.write_file(os.join_path(dir, 'references', 'new.md'), '# New\n')!
 	get := server.dispatch_message(new_request(2, 'skills/get', GetSkillParams{
@@ -589,6 +591,12 @@ fn test_skill_manifest_refreshes_after_disk_edit() {
 	}).encode(), stdio_session_id, .stdio)!
 	read_result := decode_response(read.response)!.decode_result[ReadResourceResult]()!
 	assert read_result.contents[0].text == '# Changed\n'
+	removed := server.dispatch_message(new_request(4, 'resources/directory/read',
+		ReadResourceDirectoryParams{
+			uri: 'skill://pdf-processing/references/nested'
+		}).encode(), stdio_session_id, .stdio)!
+	assert decode_response(removed.response)!.error.code == invalid_params.code
+	assert 'skill://pdf-processing/references' in server.skill_dirs
 }
 
 fn test_extension_is_not_advertised_for_directory_reads_alone() {

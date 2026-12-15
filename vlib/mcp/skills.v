@@ -468,7 +468,12 @@ fn (mut s Server) refresh_skill_dir(skill_uri string) ! {
 		meta:        updated.skill.meta
 	}
 	s.skills[skill_uri] = updated
-	s.register_skill_dirs(updated)
+	// Rebuild from all skills so removed directories disappear without losing
+	// directories still owned by another registered skill.
+	s.skill_dirs.clear()
+	for _, registered in s.skills {
+		s.register_skill_dirs(registered)
+	}
 }
 
 // skill_uri_for_resource returns the SKILL.md URI of the skill that owns the
