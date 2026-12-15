@@ -14823,8 +14823,11 @@ pub fn run(args []string) {
 		if unchanged_build_cache_enabled {
 			cache_state.source_selections << v3_receipt_source_selection(input_file, false, user_files)
 		}
-		if user_files.len == 0 && report_v3_removed_src_layout(input_file) {
-			exit(1)
+		if user_files.len == 0 {
+			if report_v3_removed_src_layout(input_file) {
+				exit(1)
+			}
+			eprintln('warning: no V source files were found in directory `${input_file}`; an empty program will be built. Check that the directory is the intended build target.')
 		}
 	} else {
 		user_files << input_file
