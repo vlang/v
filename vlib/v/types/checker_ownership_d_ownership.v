@@ -17965,6 +17965,8 @@ fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, p
 		standard_module = 'time'
 	} else if fn_name == 'decimal.from_string' {
 		standard_module = 'math/decimal'
+	} else if fn_name == 'big.integer_from_string' {
+		standard_module = 'math/big'
 	} else if fn_name == 'utf8.validate_str' {
 		standard_module = 'encoding/utf8'
 	}

@@ -140,6 +140,7 @@ The `encoding.html.escape()` and `encoding.html.unescape()` functions borrow the
 `strconv.atof64()` and `strconv.atof_quick()` borrow their input strings.
 The `time.parse()`, `time.parse_duration()` and `time.parse_format()` functions borrow strings.
 The `math.decimal.from_string()` parser borrows its input string.
+The `math.big.integer_from_string()` parser borrows its input string.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
