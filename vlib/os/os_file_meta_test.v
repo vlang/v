@@ -103,8 +103,9 @@ fn test_cp_all_copies_a_tree_and_rejects_a_missing_source() {
 	os.cp_all(src, dst, true)!
 	assert os.read_file(os.join_path(dst, 'sub', 'y.txt'))! == 'Y'
 
-	os.cp_all(os.join_path(root, 'nope'), dst, true) or {
-		assert err.msg() == "Source path doesn't exist"
+	missing := os.join_path(root, 'nope')
+	os.cp_all(missing, dst, true) or {
+		assert err.msg() == "Source path doesn't exist: ${missing}"
 		return
 	}
 	assert false, 'cp_all() on a missing source should have failed'
@@ -133,7 +134,9 @@ fn test_cp_all_preserves_child_error_when_destination_is_nonempty() {
 		panic(err)
 	}
 	os.cp_all(src, dst, true) or {
-		assert err.msg() == "Source path doesn't exist", err.msg()
+		// Recursive copies build child paths from the resolved parent directory.
+		missing := os.join_path(os.real_path(src_child), 'dangling')
+		assert err.msg() == "Source path doesn't exist: ${missing}", err.msg()
 		assert os.read_file(os.join_path(dst_child, 'sentinel.txt'))! == 'retained'
 		return
 	}
