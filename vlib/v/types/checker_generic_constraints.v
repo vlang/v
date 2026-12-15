@@ -1170,8 +1170,7 @@ fn (mut tc TypeChecker) bind_constraint_walk_decl(node flat.Node, is_guard bool)
 		if lhs_ids.len == 1 {
 			rhs_type := unalias_type(tc.constraint_walk_value_type(tc.a.child(&node, 1)))
 			held := match rhs_type {
-				OptionType { rhs_type.base_type }
-				ResultType { rhs_type.base_type }
+				OptionType, ResultType { rhs_type.base_type }
 				else { rhs_type }
 			}
 			tc.bind_constraint_walk_local(lhs_ids[0], held)
@@ -1214,10 +1213,7 @@ fn (mut tc TypeChecker) bind_constraint_walk_loop(node flat.Node) {
 	mut key := Type(int_)
 	mut value := Type(u8_)
 	match container {
-		Array {
-			value = container.elem_type
-		}
-		ArrayFixed {
+		Array, ArrayFixed {
 			value = container.elem_type
 		}
 		Map {
@@ -1436,8 +1432,7 @@ fn (mut tc TypeChecker) constraint_walk_infer(param_id u32, actual Type, names [
 	if shape.has(.optional) {
 		held := unalias_type(actual)
 		base := match held {
-			OptionType { held.base_type }
-			ResultType { held.base_type }
+			OptionType, ResultType { held.base_type }
 			else { held }
 		}
 		tc.constraint_walk_infer(syntax.raw_base(), base, names, mut inferred)

@@ -8197,10 +8197,7 @@ fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth 
 			}
 			return tc.unsupported_struct_map_key(clean.value_type, mut seen, depth + 1)
 		}
-		Array {
-			return tc.unsupported_struct_map_key(clean.elem_type, mut seen, depth + 1)
-		}
-		ArrayFixed {
+		Array, ArrayFixed {
 			return tc.unsupported_struct_map_key(clean.elem_type, mut seen, depth + 1)
 		}
 		OptionType {
@@ -10177,8 +10174,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	if node.kind == .or_expr && node.children_count >= 2
 		&& (expected is OptionType || expected is ResultType) {
 		payload := match expected {
-			OptionType { *expected.base_type }
-			ResultType { *expected.base_type }
+			OptionType, ResultType { *expected.base_type }
 			else { Type(void_) }
 		}
 		source_type := tc.resolve_type(tc.a.child(&node, 0))
@@ -10289,13 +10285,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 		child_id := tc.a.child(&node, 0)
 		child := tc.a.nodes[int(child_id)]
 		if node.op == .not && child.kind == .array_literal {
-			array_expected := if expected is OptionType {
-				*expected.base_type
-			} else if expected is ResultType {
-				*expected.base_type
-			} else {
-				expected
-			}
+			array_expected := unwrap_option_or_result(expected)
 			actual := tc.resolve_expr(child_id, array_expected)
 			if tc.receiver_compatible(actual, array_expected) {
 				tc.register_synth_type(id, expected_raw)
@@ -11897,13 +11887,10 @@ fn type_contains_unknown_nested(typ &Type) bool {
 	match typ {
 		Unknown { return true }
 		Alias { return type_contains_unknown(typ.base_type) }
-		Array { return type_contains_unknown(typ.elem_type) }
-		ArrayFixed { return type_contains_unknown(typ.elem_type) }
+		Array, ArrayFixed { return type_contains_unknown(typ.elem_type) }
 		Map { return type_contains_unknown(typ.key_type) || type_contains_unknown(typ.value_type) }
 		Channel { return type_contains_unknown(typ.elem_type) }
-		Pointer { return type_contains_unknown(typ.base_type) }
-		OptionType { return type_contains_unknown(typ.base_type) }
-		ResultType { return type_contains_unknown(typ.base_type) }
+		Pointer, OptionType, ResultType { return type_contains_unknown(typ.base_type) }
 		FnType {
 			for i in 0 .. typ.params.len {
 				if type_contains_unknown(typ.params[i].typ) { return true }
@@ -12205,8 +12192,7 @@ fn is_ierror_type(t &Type) bool {
 	return match t {
 		Alias { is_builtin_ierror_name(t.source_type_id()) || is_ierror_type(t.base_type) }
 		Pointer { is_ierror_type(t.base_type) }
-		Struct { is_builtin_ierror_name(t.source_type_id()) }
-		Interface { is_builtin_ierror_name(t.source_type_id()) }
+		Struct, Interface { is_builtin_ierror_name(t.source_type_id()) }
 		else { false }
 	}
 }
@@ -13897,25 +13883,10 @@ fn (tc &TypeChecker) interface_impl_set_signature_of(early bool) string {
 // `typ` can hold in one of its fields, elements or variants, at any depth.
 fn (tc &TypeChecker) collect_interfaces_in_type_structure(typ Type, mut seen map[u32]bool, mut found map[u32]bool) {
 	match typ {
-		Alias {
+		Alias, Pointer, OptionType, ResultType {
 			tc.collect_interfaces_in_type_structure(typ.base_type, mut seen, mut found)
 		}
-		Pointer {
-			tc.collect_interfaces_in_type_structure(typ.base_type, mut seen, mut found)
-		}
-		OptionType {
-			tc.collect_interfaces_in_type_structure(typ.base_type, mut seen, mut found)
-		}
-		ResultType {
-			tc.collect_interfaces_in_type_structure(typ.base_type, mut seen, mut found)
-		}
-		Array {
-			tc.collect_interfaces_in_type_structure(typ.elem_type, mut seen, mut found)
-		}
-		ArrayFixed {
-			tc.collect_interfaces_in_type_structure(typ.elem_type, mut seen, mut found)
-		}
-		Channel {
+		Array, ArrayFixed, Channel {
 			tc.collect_interfaces_in_type_structure(typ.elem_type, mut seen, mut found)
 		}
 		Map {
@@ -15556,7 +15527,7 @@ pub fn (mut tc TypeChecker) prepare_interface_requirement_indexes() {
 		mut seen_methods := map[u32]bool{}
 		methods := tc.interface_method_names_indexed(iface_name_id, direct_methods, mut seen_methods)
 		mut seen_abstract := map[u32]bool{}
-		abstract_methods := tc.interface_abstract_method_names_inner(iface_name_id, mut seen_abstract)
+		abstract_methods := tc.interface_method_names_indexed(iface_name_id, tc.interface_abstract_methods, mut seen_abstract)
 		mut seen_fields := map[u32]bool{}
 		fields := tc.interface_field_list_inner(iface_name_id, mut seen_fields)
 		resolved := tc.interface_metadata_name(iface_name_id)
@@ -15746,30 +15717,7 @@ pub fn (tc &TypeChecker) interface_abstract_method_names(iface_name_id u32) []st
 		}
 	}
 	mut seen := map[u32]bool{}
-	return tc.interface_abstract_method_names_inner(iface_name_id, mut seen)
-}
-
-// interface_abstract_method_names_inner supports interface_abstract_method_names_inner handling.
-fn (tc &TypeChecker) interface_abstract_method_names_inner(iface_name_id u32, mut seen map[u32]bool) []string {
-	name_id := tc.interface_metadata_name(iface_name_id)
-	if name_id in seen {
-		return []string{}
-	}
-	seen[name_id] = true
-	mut methods := []string{}
-	for embed_source_id_2 in tc.interface_embeds.type_ids(name_id) or { []u32{} } {
-		for method in tc.interface_abstract_method_names_inner(embed_source_id_2, mut seen) {
-			if method !in methods {
-				methods << method
-			}
-		}
-	}
-	for method in tc.interface_abstract_methods[name_id] or { []string{} } {
-		if method !in methods {
-			methods << method
-		}
-	}
-	return methods
+	return tc.interface_method_names_indexed(iface_name_id, tc.interface_abstract_methods, mut seen)
 }
 
 // interface_method_names_inner supports interface method names inner handling for TypeChecker.
@@ -20646,16 +20594,14 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			}
 		}
 		.string_literal {
-			if node.children_count == 1
-				&& node.value in ['__v3_comptime_zero', '__v3_comptime_new'] {
-				if type_name_source_id := tc.comptime_static_type_expr_name(tc.a.child(node, 0)) {
-					target := tc.parse_type(type_name_source_id)
-					if target !is Unknown {
-						return if node.value == '__v3_comptime_new' {
-							tc.pointer_to(target)
-						} else {
-							*target
-						}
+			// resolve_type_after_probe already handled ordinary string literals.
+			if type_name_source_id := tc.comptime_static_type_expr_name(tc.a.child(node, 0)) {
+				target := tc.parse_type(type_name_source_id)
+				if target !is Unknown {
+					return if node.value == '__v3_comptime_new' {
+						tc.pointer_to(target)
+					} else {
+						*target
 					}
 				}
 			}
@@ -20680,24 +20626,6 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			}
 			return make_multi_return_type(expr_types)
 		}
-		.float_literal {
-			return builtin_f64_type
-		}
-		.bool_literal {
-			return builtin_bool_type
-		}
-		.string_interp {
-			return builtin_string_type
-		}
-		.sizeof_expr, .offsetof_expr {
-			return builtin_u32_type
-		}
-		.nil_literal {
-			return builtin_voidptr_type
-		}
-		.none_expr {
-			return Type(OptionType{})
-		}
 		.fn_literal {
 			return tc.fn_literal_type(*node)
 		}
@@ -20705,10 +20633,8 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			return tc.lambda_expr_type(*node)
 		}
 		.char_literal {
-			if node.value.starts_with('c:') {
-				return tc.pointer_to(Type(u8_))
-			}
-			return builtin_rune_type
+			// Only C character literals reach the nonliteral path.
+			return tc.pointer_to(Type(u8_))
 		}
 		.or_expr {
 			if aggregate_type := tc.sql_aggregate_or_expr_type(*node) {
@@ -20720,12 +20646,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			if payload := tc.or_expr_payload_type(tc.a.child(node, 0)) {
 				return payload
 			}
-			inner := tc.resolve_type(tc.a.child(node, 0))
-			return match inner {
-				OptionType { *inner.base_type }
-				ResultType { *inner.base_type }
-				else { inner }
-			}
+			return unwrap_option_or_result(tc.resolve_type(tc.a.child(node, 0)))
 		}
 		else {}
 	}
@@ -21539,12 +21460,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					return payload
 				}
 			}
-			inner := tc.resolve_type(tc.a.child(node, 0))
-			return match inner {
-				OptionType { *inner.base_type }
-				ResultType { *inner.base_type }
-				else { inner }
-			}
+			return unwrap_option_or_result(tc.resolve_type(tc.a.child(node, 0)))
 		}
 		.struct_init {
 			// A literal of a generic struct without its type arguments, `Box{ item: 1 }`,
@@ -21569,10 +21485,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			}
 			return unknown_type('missing assoc base')
 		}
-		.sizeof_expr {
-			return builtin_u32_type
-		}
-		.offsetof_expr {
+		.sizeof_expr, .offsetof_expr {
 			return builtin_u32_type
 		}
 		.cast_expr {
@@ -22602,8 +22515,7 @@ fn (tc &TypeChecker) fixed_array_elem_c_type(t &Type) string {
 fn (tc &TypeChecker) fn_ptr_return_c_type(t &Type) string {
 	return match t {
 		Void { 'void' }
-		OptionType { tc.optional_c_type_name(t) }
-		ResultType { tc.optional_c_type_name(t) }
+		OptionType, ResultType { tc.optional_c_type_name(t) }
 		else { tc.c_type(t) }
 	}
 }
@@ -23040,26 +22952,14 @@ fn generic_semantic_type_has_placeholder(typ &Type) bool {
 		Unknown {
 			return typ.placeholder != 0
 		}
-		Array {
-			return generic_semantic_type_has_placeholder(typ.elem_type)
-		}
-		ArrayFixed {
-			return generic_semantic_type_has_placeholder(typ.elem_type)
-		}
-		Channel {
+		Array, ArrayFixed, Channel {
 			return generic_semantic_type_has_placeholder(typ.elem_type)
 		}
 		Map {
 			return generic_semantic_type_has_placeholder(typ.key_type)
 				|| generic_semantic_type_has_placeholder(typ.value_type)
 		}
-		Pointer {
-			return generic_semantic_type_has_placeholder(typ.base_type)
-		}
-		OptionType {
-			return generic_semantic_type_has_placeholder(typ.base_type)
-		}
-		ResultType {
+		Pointer, OptionType, ResultType {
 			return generic_semantic_type_has_placeholder(typ.base_type)
 		}
 		FnType {
@@ -23316,11 +23216,9 @@ fn (tc &TypeChecker) ownership_clone_method_matches_type(info CallInfo, typ &Typ
 
 fn receiver_type_name_variant(t &Type, fixed_array_prefix bool, shorten_modules bool) u32 {
 	match t {
-		Alias { return receiver_leaf_type_name(t.source_type_id(), shorten_modules) }
-		Struct { return receiver_leaf_type_name(t.source_type_id(), shorten_modules) }
-		Interface { return receiver_leaf_type_name(t.source_type_id(), shorten_modules) }
-		SumType { return receiver_leaf_type_name(t.source_type_id(), shorten_modules) }
-		Enum { return receiver_leaf_type_name(t.source_type_id(), shorten_modules) }
+		Alias, Struct, Interface, SumType, Enum {
+			return receiver_leaf_type_name(t.source_type_id(), shorten_modules)
+		}
 		String { return flat.source_type_string }
 		Array {
 			return flat.source_type_composition_one(.array, receiver_type_name_variant(t.elem_type, fixed_array_prefix, shorten_modules))

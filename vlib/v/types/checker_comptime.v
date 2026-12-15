@@ -3881,8 +3881,7 @@ fn (mut tc TypeChecker) check_array_literal_element_types(id flat.NodeId, node f
 		}
 	}
 	elem_type := match array_type {
-		Array { *array_type.elem_type }
-		ArrayFixed { *array_type.elem_type }
+		Array, ArrayFixed { *array_type.elem_type }
 		else {
 			return
 		}
@@ -3914,8 +3913,7 @@ fn (mut tc TypeChecker) check_array_literal_element_types(id flat.NodeId, node f
 		if spread_id := tc.spread_arg_value(child_id) {
 			spread_type := unalias_type(tc.resolve_type(spread_id))
 			spread_elem_type := match spread_type {
-				Array { *spread_type.elem_type }
-				ArrayFixed { *spread_type.elem_type }
+				Array, ArrayFixed { *spread_type.elem_type }
 				else { tc.resolve_type(child_id) }
 			}
 			if spread_type is Array || spread_type is ArrayFixed {
@@ -4191,9 +4189,7 @@ fn (mut tc TypeChecker) check_dump_expr(node flat.Node) {
 	mut private_type := unalias_type(expr_type)
 	for private_type is OptionType || private_type is ResultType || private_type is Pointer {
 		private_type = match private_type {
-			OptionType { unalias_type(private_type.base_type) }
-			ResultType { unalias_type(private_type.base_type) }
-			Pointer { unalias_type(private_type.base_type) }
+			OptionType, ResultType, Pointer { unalias_type(private_type.base_type) }
 			else { private_type }
 		}
 	}
@@ -8646,75 +8642,75 @@ fn (tc &TypeChecker) comptime_type_matches(actual_source_id u32, expected_source
 	}
 	actual_type := tc.comptime_type_match_type(actual_id)
 	normalized_id := actual_type.source_type_id()
-	match clean_expected {
+	return match clean_expected {
 		checker_source_dollar_array {
-			return actual_type is Array || actual_type is ArrayFixed
+			actual_type is Array || actual_type is ArrayFixed
 		}
 		checker_source_dollar_array_dynamic {
-			return actual_type is Array
+			actual_type is Array
 		}
 		checker_source_dollar_array_fixed {
-			return actual_type is ArrayFixed
+			actual_type is ArrayFixed
 		}
 		checker_source_dollar_map {
-			return actual_type is Map
+			actual_type is Map
 		}
 		checker_source_dollar_function {
-			return actual_type is FnType
+			actual_type is FnType
 		}
 		checker_source_dollar_option {
-			return actual_type is OptionType
+			actual_type is OptionType
 		}
 		checker_source_dollar_shared {
-			return tc.comptime_type_is_shared(actual_id)
+			tc.comptime_type_is_shared(actual_id)
 		}
 		checker_source_dollar_pointer {
-			return actual_type is Pointer
+			actual_type is Pointer
 		}
 		checker_source_dollar_voidptr {
-			return fn_param_is_voidptr_type(actual_type)
+			fn_param_is_voidptr_type(actual_type)
 		}
 		checker_source_dollar_int {
 			// Comptime `$int` follows v1's type group, which deliberately excludes
 			// the distinct `rune` type even though it has integer operations.
-			return actual_type.is_integer() && actual_type !is Rune
+			actual_type.is_integer() && actual_type !is Rune
 		}
 		checker_source_dollar_float {
-			return actual_type.is_float()
+			actual_type.is_float()
 		}
 		checker_source_dollar_string {
-			return actual_type is String
+			actual_type is String
 		}
 		checker_source_dollar_struct {
-			return actual_type is Struct && normalized_id in tc.structs
+			actual_type is Struct && normalized_id in tc.structs
 		}
 		checker_source_dollar_enum {
-			return normalized_id in tc.enum_names
+			normalized_id in tc.enum_names
 		}
 		checker_source_dollar_alias {
-			return tc.type_aliases.contains(actual_id)
+			tc.type_aliases.contains(actual_id)
 				|| tc.qualify_type_name(actual_id) in tc.type_aliases.ids
 		}
 		checker_source_dollar_sumtype {
-			return tc.sum_types.contains(normalized_id)
+			tc.sum_types.contains(normalized_id)
 		}
 		checker_source_dollar_interface {
-			return normalized_id in tc.interface_names
+			normalized_id in tc.interface_names
 		}
-		else {}
+		else {
+			expected_type := tc.comptime_type_match_type(clean_expected)
+			if expected_type is Interface {
+				return tc.type_implements_interface(actual_type, expected_type)
+			}
+			expected_id := expected_type.source_type_id()
+			if expected_id in tc.interface_names {
+				return tc.type_implements_interface(actual_type, Interface{
+					name_id: expected_id
+				})
+			}
+			normalized_id == expected_id
+		}
 	}
-
-	expected_type := tc.comptime_type_match_type(clean_expected)
-	if expected_type is Interface {
-		return tc.type_implements_interface(actual_type, expected_type)
-	}
-	expected_id := expected_type.source_type_id()
-	if expected_id in tc.interface_names {
-		return tc.type_implements_interface(actual_type, Interface{
-			name_id: expected_id
-		})
-	}
-	return normalized_id == expected_id
 }
 
 fn (tc &TypeChecker) comptime_type_is_shared(type_id u32) bool {
@@ -10275,8 +10271,7 @@ fn infix_power_type_is_numeric(typ Type) bool {
 
 fn optional_payload_is_string(typ Type) bool {
 	return match typ {
-		OptionType { type_is_string_like(typ.base_type) }
-		ResultType { type_is_string_like(typ.base_type) }
+		OptionType, ResultType { type_is_string_like(typ.base_type) }
 		else { false }
 	}
 }
@@ -10930,10 +10925,7 @@ fn (tc &TypeChecker) array_uninitialized_element_category(typ Type, mut seen map
 		SumType {
 			'sumtypes'
 		}
-		Array {
-			tc.array_uninitialized_element_category(typ.elem_type, mut seen)
-		}
-		ArrayFixed {
+		Array, ArrayFixed {
 			tc.array_uninitialized_element_category(typ.elem_type, mut seen)
 		}
 		Map {
@@ -12042,8 +12034,7 @@ fn (tc &TypeChecker) or_expr_payload_type(source_id flat.NodeId) ?Type {
 		}
 		match base_type {
 			Map { return *base_type.value_type }
-			Array { return *base_type.elem_type }
-			ArrayFixed { return *base_type.elem_type }
+			Array, ArrayFixed { return *base_type.elem_type }
 			String { return builtin_u8_type }
 			else {}
 		}
@@ -13283,8 +13274,7 @@ fn (tc &TypeChecker) sql_orm_receiver_result_type(tokens []string, open_idx int,
 fn (tc &TypeChecker) sql_orm_index_value_type(typ Type) ?Type {
 	clean := unalias_and_unwrap_pointer_type(typ)
 	return match clean {
-		Array { *clean.elem_type }
-		ArrayFixed { *clean.elem_type }
+		Array, ArrayFixed { *clean.elem_type }
 		Map { *clean.value_type }
 		String { builtin_u8_type }
 		else { (tc.index_overload_call_info(typ, false) or { return none }).return_type }
@@ -13684,8 +13674,7 @@ fn (mut tc TypeChecker) check_sql_aggregate_constraints(id flat.NodeId, node fla
 
 fn sql_aggregate_base_type(typ Type) Type {
 	return match typ {
-		Alias { sql_aggregate_base_type(typ.base_type) }
-		OptionType { sql_aggregate_base_type(typ.base_type) }
+		Alias, OptionType { sql_aggregate_base_type(typ.base_type) }
 		else { typ }
 	}
 }
@@ -17308,8 +17297,7 @@ fn (tc &TypeChecker) type_can_hold_shared_storage(typ Type, mut seen map[u32]boo
 	match clean {
 		Unknown { return true }
 		ArrayFixed { return tc.type_can_hold_shared_storage(clean.elem_type, mut seen) }
-		OptionType { return tc.type_can_hold_shared_storage(clean.base_type, mut seen) }
-		ResultType { return tc.type_can_hold_shared_storage(clean.base_type, mut seen) }
+		OptionType, ResultType { return tc.type_can_hold_shared_storage(clean.base_type, mut seen) }
 		else {}
 	}
 	if clean is Struct {
@@ -18086,38 +18074,66 @@ fn clone_scope_binding_owner_map(src map[string][]ScopeBindingOwner) map[string]
 	return out
 }
 
-// track_method_value_local records (or clears) a local variable bound to a method value, so a
-// later `return cb` / `arr << cb` retains any stack-backed mutable-receiver lifetime hazard.
+fn (tc &TypeChecker) function_value_local(id flat.NodeId) ?&flat.Node {
+	lhs := tc.node_of_kind(id, .ident)?
+	if lhs.value.len == 0 || lhs.value == '_' {
+		return none
+	}
+	return lhs
+}
+
+// A local bound to a method value retains its mutable receiver's lifetime hazard.
 fn (mut tc TypeChecker) track_method_value_local(lhs_id flat.NodeId, rhs_id flat.NodeId) {
-	if int(lhs_id) < 0 {
-		return
-	}
-	lhs := tc.a.nodes[int(lhs_id)]
-	if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
-		return
-	}
-	if tc.expr_is_method_value(rhs_id) {
-		tc.fn_context.method_value_locals[lhs.value] = true
-		tc.fn_context.method_value_local_depth[lhs.value] = tc.cur_scope_depth()
-		tc.mark_method_value_local_owner(lhs.value)
-		if tc.method_value_has_stack_mut_receiver(rhs_id) {
-			if owner := tc.cur_scope.lookup_owner_id(lhs.name_id()) {
-				owner_key := owner.storage_key()
-				if owner_key.len > 0 {
-					tc.fn_context.method_value_stack_mut_owners[owner_key] = true
-				}
+	lhs := tc.function_value_local(lhs_id) or { return }
+	tc.track_function_value_binding(lhs.value, tc.expr_is_method_value(rhs_id), mut tc.fn_context.method_value_locals,
+		mut tc.fn_context.method_value_local_depth, mut tc.fn_context.method_value_local_owners, true, rhs_id)
+}
+
+fn (mut tc TypeChecker) track_variadic_fn_value_local(lhs_id flat.NodeId, rhs_id flat.NodeId) {
+	lhs := tc.function_value_local(lhs_id) or { return }
+	tc.track_function_value_binding(lhs.value, tc.expr_is_variadic_fn_value(rhs_id), mut tc.fn_context.fn_value_variadic_locals,
+		mut tc.fn_context.fn_value_variadic_local_depth, mut tc.fn_context.fn_value_variadic_local_owners, false, rhs_id)
+}
+
+fn (mut tc TypeChecker) track_function_value_binding(name string, marked bool, mut locals map[string]bool,
+	mut depths map[string]int, mut bindings map[string][]ScopeBindingOwner, method bool, rhs_id flat.NodeId) {
+	if marked {
+		locals[name] = true
+		depths[name] = tc.cur_scope_depth()
+		if !isnil(tc.cur_scope) {
+			owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return }
+			add_binding_owner(mut bindings, name, owner)
+			if method && owner.storage_key().len > 0 && tc.method_value_has_stack_mut_receiver(rhs_id) {
+				tc.fn_context.method_value_stack_mut_owners[owner.storage_key()] = true
 			}
 		}
-	} else if lhs.value in tc.fn_context.method_value_locals {
-		// Reassigned to a non-method-value. Only clear the marker when this reassignment
-		// dominates later uses — at the same or a shallower scope than where the local was
-		// marked. A reassignment in a deeper conditional/loop scope does not run on every path
-		// (`mut cb := c.report; if x { cb = plain }; return cb`), so the local may still hold the
-		// method value; keep the maybe-method marker and let the later escape be rejected.
-		marked_depth := tc.fn_context.method_value_local_depth[lhs.value] or { 0 }
-		if tc.cur_scope_depth() <= marked_depth {
-			tc.unmark_current_method_value_local_owner(lhs.value)
+		return
+	}
+	// A reassignment inside a conditional or loop need not run on every path.
+	// Keep the outer marker for cases like `mut cb := c.report; if x { cb = plain }; return cb`.
+	if name !in locals || tc.cur_scope_depth() > depths[name] || isnil(tc.cur_scope) {
+		return
+	}
+	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return }
+	key := owner.storage_key()
+	if key.len == 0 {
+		return
+	}
+	owners := bindings[name] or { return }
+	mut keep := []ScopeBindingOwner{cap: owners.len}
+	for existing in owners {
+		if existing.storage_key() != key {
+			keep << existing
+		} else if method {
+			tc.fn_context.method_value_stack_mut_owners.delete(key)
 		}
+	}
+	if keep.len == 0 {
+		locals.delete(name)
+		depths.delete(name)
+		bindings.delete(name)
+	} else {
+		bindings[name] = keep
 	}
 }
 
@@ -18134,41 +18150,6 @@ fn add_binding_owner(mut bindings map[string][]ScopeBindingOwner, name string, o
 	}
 	owners << owner
 	bindings[name] = owners
-}
-
-fn (mut tc TypeChecker) mark_method_value_local_owner(name string) {
-	if isnil(tc.cur_scope) {
-		return
-	}
-	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return }
-	add_binding_owner(mut tc.fn_context.method_value_local_owners, name, owner)
-}
-
-fn (mut tc TypeChecker) unmark_current_method_value_local_owner(name string) {
-	if tc.cur_scope == unsafe { nil } {
-		return
-	}
-	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return }
-	owner_key := owner.storage_key()
-	if owner_key.len == 0 {
-		return
-	}
-	owners := tc.fn_context.method_value_local_owners[name] or { return }
-	mut keep := []ScopeBindingOwner{cap: owners.len}
-	for existing in owners {
-		if existing.storage_key() != owner_key {
-			keep << existing
-		} else {
-			tc.fn_context.method_value_stack_mut_owners.delete(owner_key)
-		}
-	}
-	if keep.len == 0 {
-		tc.fn_context.method_value_locals.delete(name)
-		tc.fn_context.method_value_local_depth.delete(name)
-		tc.fn_context.method_value_local_owners.delete(name)
-	} else {
-		tc.fn_context.method_value_local_owners[name] = keep
-	}
 }
 
 fn (tc &TypeChecker) current_binding_is_method_value_local(name string) bool {
@@ -18217,59 +18198,6 @@ fn (tc &TypeChecker) current_method_value_local_has_stack_mut_receiver(name stri
 		}
 	}
 	return false
-}
-
-fn (mut tc TypeChecker) track_variadic_fn_value_local(lhs_id flat.NodeId, rhs_id flat.NodeId) {
-	if int(lhs_id) < 0 {
-		return
-	}
-	lhs := tc.a.nodes[int(lhs_id)]
-	if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
-		return
-	}
-	if tc.expr_is_variadic_fn_value(rhs_id) {
-		tc.fn_context.fn_value_variadic_locals[lhs.value] = true
-		tc.fn_context.fn_value_variadic_local_depth[lhs.value] = tc.cur_scope_depth()
-		tc.mark_variadic_fn_value_local_owner(lhs.value)
-	} else if lhs.value in tc.fn_context.fn_value_variadic_locals {
-		marked_depth := tc.fn_context.fn_value_variadic_local_depth[lhs.value] or { 0 }
-		if tc.cur_scope_depth() <= marked_depth {
-			tc.unmark_current_variadic_fn_value_local_owner(lhs.value)
-		}
-	}
-}
-
-fn (mut tc TypeChecker) mark_variadic_fn_value_local_owner(name string) {
-	if isnil(tc.cur_scope) {
-		return
-	}
-	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return }
-	add_binding_owner(mut tc.fn_context.fn_value_variadic_local_owners, name, owner)
-}
-
-fn (mut tc TypeChecker) unmark_current_variadic_fn_value_local_owner(name string) {
-	if tc.cur_scope == unsafe { nil } {
-		return
-	}
-	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return }
-	owner_key := owner.storage_key()
-	if owner_key.len == 0 {
-		return
-	}
-	owners := tc.fn_context.fn_value_variadic_local_owners[name] or { return }
-	mut keep := []ScopeBindingOwner{cap: owners.len}
-	for existing in owners {
-		if existing.storage_key() != owner_key {
-			keep << existing
-		}
-	}
-	if keep.len == 0 {
-		tc.fn_context.fn_value_variadic_locals.delete(name)
-		tc.fn_context.fn_value_variadic_local_depth.delete(name)
-		tc.fn_context.fn_value_variadic_local_owners.delete(name)
-	} else {
-		tc.fn_context.fn_value_variadic_local_owners[name] = keep
-	}
 }
 
 fn (tc &TypeChecker) current_binding_is_variadic_fn_value_local(name string) bool {
@@ -18461,13 +18389,7 @@ fn (tc &TypeChecker) expr_is_variadic_fn_value(id flat.NodeId) bool {
 }
 
 fn (mut tc TypeChecker) track_capturing_fn_literal_local(lhs_id flat.NodeId, rhs_id flat.NodeId, owner ScopeBindingOwner) {
-	if int(lhs_id) < 0 {
-		return
-	}
-	lhs := tc.a.nodes[int(lhs_id)]
-	if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
-		return
-	}
+	lhs := tc.function_value_local(lhs_id) or { return }
 	mut binding_owner := owner
 	if binding_owner.storage_key().len == 0 {
 		binding_owner = tc.cur_scope.lookup_owner_id(lhs.name_id()) or { ScopeBindingOwner{} }

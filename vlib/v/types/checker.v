@@ -4076,10 +4076,7 @@ fn (tc &TypeChecker) type_can_own_warned_allocation(typ &Type) bool {
 		String, Array, ArrayFixed, Channel, Map, Pointer, FnType, Struct, Interface, SumType {
 			true
 		}
-		OptionType {
-			tc.type_can_own_warned_allocation(clean.base_type)
-		}
-		ResultType {
+		OptionType, ResultType {
 			tc.type_can_own_warned_allocation(clean.base_type)
 		}
 		MultiReturn {
@@ -12100,8 +12097,7 @@ fn (mut tc TypeChecker) insert_for_in_bindings(key_id flat.NodeId, val_id flat.N
 
 fn for_in_array_element(typ Type) ?Type {
 	return match typ {
-		Array { *typ.elem_type }
-		ArrayFixed { *typ.elem_type }
+		Array, ArrayFixed { *typ.elem_type }
 		else { none }
 	}
 }
@@ -21973,8 +21969,7 @@ fn (tc &TypeChecker) previous_source_line_matching(pos token.Pos, prefix string)
 fn type_allows_implicit_return(typ &Type) bool {
 	return match typ {
 		Void { true }
-		OptionType { typ.base_type is Void }
-		ResultType { typ.base_type is Void }
+		OptionType, ResultType { typ.base_type is Void }
 		else { false }
 	}
 }
@@ -24327,11 +24322,7 @@ fn (tc &TypeChecker) comptime_static_reflected_iterable_type(id flat.NodeId, var
 	if node.kind == .or_expr && node.value !in ['?', '!'] && node.children_count > 0 {
 		typ := tc.comptime_static_reflected_field_expr_type(tc.a.child(&node, 0), var_name,
 			field_cases)?
-		return match typ {
-			OptionType { *typ.base_type }
-			ResultType { *typ.base_type }
-			else { typ }
-		}
+		return unwrap_option_or_result(typ)
 	}
 	typ := tc.comptime_static_reflected_field_expr_type(id, var_name, field_cases)?
 	if typ is OptionType || typ is ResultType {

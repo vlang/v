@@ -3821,8 +3821,7 @@ fn (tc &TypeChecker) condition_uses_value_smartcast_pattern(id flat.NodeId, key 
 fn (mut tc TypeChecker) return_type_compatible(expr_id flat.NodeId, actual Type, expected Type) bool {
 	return_type := unalias_type(expected)
 	expected_value := match return_type {
-		OptionType { unalias_type(return_type.base_type) }
-		ResultType { unalias_type(return_type.base_type) }
+		OptionType, ResultType { unalias_type(return_type.base_type) }
 		else { return_type }
 	}
 	// Option/Result conversions must not copy an explicit pointer smartcast either.
@@ -4115,8 +4114,7 @@ fn (tc &TypeChecker) fn_literal_omitted_params_compatible(expr_id flat.NodeId, a
 		return true
 	}
 	expected_return := match expected_fn.return_type {
-		OptionType { *expected_fn.return_type.base_type }
-		ResultType { *expected_fn.return_type.base_type }
+		OptionType, ResultType { *expected_fn.return_type.base_type }
 		else {
 			return false
 		}
@@ -4135,8 +4133,7 @@ fn (tc &TypeChecker) optional_pointer_expr_compatible(expr_id flat.NodeId, actua
 		return false
 	}
 	expected_base := match expected {
-		OptionType { *expected.base_type }
-		ResultType { *expected.base_type }
+		OptionType, ResultType { *expected.base_type }
 		else {
 			return false
 		}
@@ -4148,11 +4145,7 @@ fn (tc &TypeChecker) optional_pointer_expr_compatible(expr_id flat.NodeId, actua
 	if tc.zero_literal_can_be_pointer(expr_id, expected_base) {
 		return true
 	}
-	mut actual_base := match actual {
-		OptionType { *actual.base_type }
-		ResultType { *actual.base_type }
-		else { *actual }
-	}
+	mut actual_base := unwrap_option_or_result(actual)
 	if (actual is OptionType || actual is ResultType) && actual_base !is Pointer {
 		// A `mut a ?T` parameter refers to the caller's payload, which it passes on where
 		// a `?&T` is expected, as in V 0.5.2, where the parameter is `?&T`.
@@ -4162,11 +4155,7 @@ fn (tc &TypeChecker) optional_pointer_expr_compatible(expr_id flat.NodeId, actua
 		return false
 	}
 	if mut_base := tc.mut_param_expr_base(expr_id, actual) {
-		actual_base = match mut_base {
-			OptionType { *mut_base.base_type }
-			ResultType { *mut_base.base_type }
-			else { mut_base }
-		}
+		actual_base = unwrap_option_or_result(mut_base)
 	}
 	if expected_interface := cast_target_interface(expected_ptr.base_type) {
 		interface_actual := if actual_base is Pointer {
@@ -5522,11 +5511,7 @@ fn (tc &TypeChecker) os_raw_io_unsupported_type(typ &Type, path string, mut chec
 	original_name := typ.name()
 	mut clean := *typ
 	for clean is OptionType || clean is ResultType {
-		clean = match clean {
-			OptionType { *clean.base_type }
-			ResultType { *clean.base_type }
-			else { clean }
-		}
+		clean = unwrap_option_or_result(clean)
 	}
 	clean = unalias_type(clean)
 	if clean is Pointer {
@@ -5605,11 +5590,7 @@ fn (mut tc TypeChecker) check_os_file_raw_io_call(id flat.NodeId, node flat.Node
 	if method.starts_with('read_raw') {
 		if raw_type is Unknown {
 			result_type := unalias_type(info.return_type)
-			raw_type = match result_type {
-				ResultType { *result_type.base_type }
-				OptionType { *result_type.base_type }
-				else { *result_type }
-			}
+			raw_type = unwrap_option_or_result(result_type)
 		}
 		diagnostic_id = id
 		diagnostic_pos = tc.os_raw_io_call_result_pos(node, method)
@@ -7387,10 +7368,8 @@ fn (tc &TypeChecker) type_contains_open_generic_placeholder(typ &Type) bool {
 		return true
 	}
 	match typ {
-		Pointer { return tc.type_contains_open_generic_placeholder(typ.base_type) }
-		Alias { return tc.type_contains_open_generic_placeholder(typ.base_type) }
-		Array { return tc.type_contains_open_generic_placeholder(typ.elem_type) }
-		ArrayFixed { return tc.type_contains_open_generic_placeholder(typ.elem_type) }
+		Pointer, Alias { return tc.type_contains_open_generic_placeholder(typ.base_type) }
+		Array, ArrayFixed { return tc.type_contains_open_generic_placeholder(typ.elem_type) }
 		else {}
 	}
 	if typ is Map {
@@ -7398,8 +7377,7 @@ fn (tc &TypeChecker) type_contains_open_generic_placeholder(typ &Type) bool {
 			|| tc.type_contains_open_generic_placeholder(typ.value_type)
 	}
 	return match typ {
-		OptionType { tc.type_contains_open_generic_placeholder(typ.base_type) }
-		ResultType { tc.type_contains_open_generic_placeholder(typ.base_type) }
+		OptionType, ResultType { tc.type_contains_open_generic_placeholder(typ.base_type) }
 		else { false }
 	}
 }
@@ -7919,8 +7897,7 @@ fn (tc &TypeChecker) array_accessor_membership_has_overloaded_equality(consumer 
 	}
 	container_type := unalias_type(tc.resolve_type(tc.a.child(consumer, 1)))
 	elem_type := match container_type {
-		Array { *container_type.elem_type }
-		ArrayFixed { *container_type.elem_type }
+		Array, ArrayFixed { *container_type.elem_type }
 		else { unknown_type('non-array membership') }
 	}
 	mut seen := map[u32]bool{}
@@ -7963,20 +7940,14 @@ fn (tc &TypeChecker) array_accessor_type_has_overloaded_operator(typ &Type, op f
 		Alias {
 			return tc.array_accessor_type_has_overloaded_operator(raw.base_type, semantic_op, mut seen)
 		}
-		Array {
-			return tc.array_accessor_type_has_overloaded_operator(raw.elem_type, semantic_op, mut seen)
-		}
-		ArrayFixed {
+		Array, ArrayFixed {
 			return tc.array_accessor_type_has_overloaded_operator(raw.elem_type, semantic_op, mut seen)
 		}
 		Map {
 			return tc.array_accessor_type_has_overloaded_operator(raw.key_type, semantic_op, mut seen)
 				|| tc.array_accessor_type_has_overloaded_operator(raw.value_type, semantic_op, mut seen)
 		}
-		OptionType {
-			return tc.array_accessor_type_has_overloaded_operator(raw.base_type, semantic_op, mut seen)
-		}
-		ResultType {
+		OptionType, ResultType {
 			return tc.array_accessor_type_has_overloaded_operator(raw.base_type, semantic_op, mut seen)
 		}
 		Struct {
@@ -8149,10 +8120,7 @@ fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) boo
 		spread_type := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
 		mut clone_types := []Type{}
 		match spread_type {
-			Array {
-				clone_types << spread_type.elem_type
-			}
-			ArrayFixed {
+			Array, ArrayFixed {
 				clone_types << spread_type.elem_type
 			}
 			Map {
@@ -11294,8 +11262,7 @@ fn (tc &TypeChecker) alias_return_type_from_text(fn_name string) ?Type {
 fn array_type_from_receiver(t Type) ?Array {
 	match t {
 		Array { return t }
-		Pointer { return array_type_from_receiver(t.base_type) }
-		Alias { return array_type_from_receiver(t.base_type) }
+		Pointer, Alias { return array_type_from_receiver(t.base_type) }
 		else {}
 	}
 	return none
@@ -11531,10 +11498,7 @@ fn (tc &TypeChecker) expr_can_take_address(id flat.NodeId) bool {
 			return node.children_count > 0
 				&& tc.expr_can_take_address(tc.a.child(&node, node.children_count - 1))
 		}
-		.array_literal, .array_init {
-			return true
-		}
-		.ident {
+		.array_literal, .array_init, .ident {
 			return true
 		}
 		.index {
@@ -13989,11 +13953,7 @@ fn (tc &TypeChecker) selector_fn_value_param_is_mut(callee &flat.Node, param_idx
 			return modes[param_idx] == 'mut'
 		}
 	}
-	callable_type := match field_type {
-		OptionType { *field_type.base_type }
-		ResultType { *field_type.base_type }
-		else { field_type }
-	}
+	callable_type := unwrap_option_or_result(field_type)
 	raw_fn_type_id := if callable_type is Alias {
 		tc.canonical_fn_alias_type_text_id(callable_type.source_type_id()) or { u32(0) }
 	} else {
@@ -14555,8 +14515,7 @@ fn (tc &TypeChecker) array_insert_prepend_many_arg_compatible(node flat.Node, in
 	}
 	clean := unalias_type(actual)
 	return match clean {
-		Array { tc.receiver_compatible(clean.elem_type, elem_type) }
-		ArrayFixed { tc.receiver_compatible(clean.elem_type, elem_type) }
+		Array, ArrayFixed { tc.receiver_compatible(clean.elem_type, elem_type) }
 		else { false }
 	}
 }
@@ -18207,8 +18166,7 @@ fn variadic_any_arg_has_value(typ &Type) bool {
 
 fn type_has_runtime_value(typ &Type) bool {
 	return match typ {
-		OptionType { typ.base_type !is Void }
-		ResultType { typ.base_type !is Void }
+		OptionType, ResultType { typ.base_type !is Void }
 		else {
 			typ !is MultiReturn && typ !is Void && typ !is None && typ !is Unknown && !type_contains_unknown(typ)
 		}
@@ -18642,13 +18600,7 @@ fn (mut tc TypeChecker) resolve_generic_call_arg_type(id flat.NodeId) Type {
 	node := tc.a.node(id)
 	if node.kind == .or_expr && node.children_count > 0 {
 		inner := tc.resolve_generic_call_arg_type(tc.a.child(node, 0))
-		unwrapped := if inner is ResultType {
-			*inner.base_type
-		} else if inner is OptionType {
-			*inner.base_type
-		} else {
-			inner
-		}
+		unwrapped := unwrap_option_or_result(inner)
 		if !type_contains_unknown(unwrapped) && !generic_semantic_type_has_placeholder(unwrapped) {
 			tc.remember_expr_type(id, unwrapped)
 			return unwrapped
@@ -19734,10 +19686,7 @@ fn call_receiver_array_from_type(typ Type) ?Array {
 				elem_type: typ.elem_type
 			}
 		}
-		Alias {
-			call_receiver_array_from_type(typ.base_type)
-		}
-		Pointer {
+		Alias, Pointer {
 			call_receiver_array_from_type(typ.base_type)
 		}
 		else {
@@ -20441,11 +20390,19 @@ fn (tc &TypeChecker) selector_field_fn_type(node flat.Node, base_type Type) ?FnT
 	return none
 }
 
+// Remove one wrapper without following aliases or unwrapping nested payloads.
+@[inline]
+fn unwrap_option_or_result(typ &Type) Type {
+	return match typ {
+		OptionType, ResultType { *typ.base_type }
+		else { *typ }
+	}
+}
+
 // wrapped_fn_type_from_type returns the function type wrapped by an Option or Result type.
 fn wrapped_fn_type_from_type(typ Type) ?FnType {
 	payload := match typ {
-		OptionType { *typ.base_type }
-		ResultType { *typ.base_type }
+		OptionType, ResultType { *typ.base_type }
 		else {
 			return none
 		}
@@ -21018,8 +20975,7 @@ fn (tc &TypeChecker) if_branch_type_compatible_with_context(actual &Type, tail_i
 	if actual is Pointer {
 		clean_expected := unalias_type(expected)
 		expected_value := match clean_expected {
-			OptionType { unalias_type(clean_expected.base_type) }
-			ResultType { unalias_type(clean_expected.base_type) }
+			OptionType, ResultType { unalias_type(clean_expected.base_type) }
 			else { clean_expected }
 		}
 		if expected_value is Struct && tc.type_compatible(actual.base_type, expected_value)
@@ -21107,8 +21063,7 @@ fn if_branch_type_needs_context(typ &Type) bool {
 		return true
 	}
 	return match typ {
-		OptionType { typ.base_type is Void }
-		ResultType { typ.base_type is Void }
+		OptionType, ResultType { typ.base_type is Void }
 		else { false }
 	}
 }

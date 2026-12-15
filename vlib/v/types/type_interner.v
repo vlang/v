@@ -350,62 +350,58 @@ fn (mut i TypeInterner) promote_from(start int, scope voidptr) {
 @[direct_array_access]
 pub fn semantic_type_hash(t &Type) u64 {
 	mut hash := u64(14_695_981_039_346_656_037)
-	match t {
+	return match t {
 		Void {
-			return type_hash_tag(hash, 1)
+			type_hash_tag(hash, 1)
 		}
 		Unknown {
-			hash = type_hash_tag(hash, 2)
-			return type_hash_string(hash, t.reason)
+			type_hash_string(type_hash_tag(hash, 2), t.reason)
 		}
 		Primitive {
 			hash = type_hash_tag(hash, 3)
 			hash = type_hash_tag(hash, int(t.props))
-			return type_hash_tag(hash, int(t.size))
+			type_hash_tag(hash, int(t.size))
 		}
 		String {
-			return type_hash_tag(hash, 4)
+			type_hash_tag(hash, 4)
 		}
 		Char {
-			return type_hash_tag(hash, 5)
+			type_hash_tag(hash, 5)
 		}
 		Rune {
-			return type_hash_tag(hash, 6)
+			type_hash_tag(hash, 6)
 		}
 		ISize {
-			return type_hash_tag(hash, 7)
+			type_hash_tag(hash, 7)
 		}
 		USize {
-			return type_hash_tag(hash, 8)
+			type_hash_tag(hash, 8)
 		}
 		Nil {
-			return type_hash_tag(hash, 9)
+			type_hash_tag(hash, 9)
 		}
 		None {
-			return type_hash_tag(hash, 10)
+			type_hash_tag(hash, 10)
 		}
 		Array {
-			hash = type_hash_tag(hash, 11)
-			return type_hash_child(hash, t.elem_type)
+			type_hash_child(type_hash_tag(hash, 11), t.elem_type)
 		}
 		ArrayFixed {
 			hash = type_hash_tag(hash, 12)
 			hash = type_hash_child(hash, t.elem_type)
 			hash = type_hash_tag(hash, t.len)
-			return type_hash_string(hash, t.len_expr)
+			type_hash_string(hash, t.len_expr)
 		}
 		Channel {
-			hash = type_hash_tag(hash, 13)
-			return type_hash_child(hash, t.elem_type)
+			type_hash_child(type_hash_tag(hash, 13), t.elem_type)
 		}
 		Map {
 			hash = type_hash_tag(hash, 14)
 			hash = type_hash_child(hash, t.key_type)
-			return type_hash_child(hash, t.value_type)
+			type_hash_child(hash, t.value_type)
 		}
 		Pointer {
-			hash = type_hash_tag(hash, 15)
-			return type_hash_child(hash, t.base_type)
+			type_hash_child(type_hash_tag(hash, 15), t.base_type)
 		}
 		FnType {
 			hash = type_hash_tag(hash, 16)
@@ -415,37 +411,32 @@ pub fn semantic_type_hash(t &Type) u64 {
 				hash = type_hash_tag(hash, int(t.params[idx].is_mut))
 				hash = type_hash_child(hash, t.params[idx].typ)
 			}
-			return type_hash_child(hash, t.return_type)
+			type_hash_child(hash, t.return_type)
 		}
 		OptionType {
-			hash = type_hash_tag(hash, 17)
-			return type_hash_child(hash, t.base_type)
+			type_hash_child(type_hash_tag(hash, 17), t.base_type)
 		}
 		ResultType {
-			hash = type_hash_tag(hash, 18)
-			return type_hash_child(hash, t.base_type)
+			type_hash_child(type_hash_tag(hash, 18), t.base_type)
 		}
 		Struct {
-			hash = type_hash_tag(hash, 19)
-			return type_hash_tag(hash, int(t.name_id))
+			type_hash_tag(type_hash_tag(hash, 19), int(t.name_id))
 		}
 		Interface {
-			hash = type_hash_tag(hash, 20)
-			return type_hash_tag(hash, int(t.name_id))
+			type_hash_tag(type_hash_tag(hash, 20), int(t.name_id))
 		}
 		Enum {
 			hash = type_hash_tag(hash, 21)
 			hash = type_hash_tag(hash, int(t.name_id))
-			return type_hash_tag(hash, int(t.is_flag))
+			type_hash_tag(hash, int(t.is_flag))
 		}
 		SumType {
-			hash = type_hash_tag(hash, 22)
-			return type_hash_tag(hash, int(t.name_id))
+			type_hash_tag(type_hash_tag(hash, 22), int(t.name_id))
 		}
 		Alias {
 			hash = type_hash_tag(hash, 23)
 			hash = type_hash_tag(hash, int(t.name_id))
-			return type_hash_child(hash, t.base_type)
+			type_hash_child(hash, t.base_type)
 		}
 		MultiReturn {
 			hash = type_hash_tag(hash, 24)
@@ -453,7 +444,7 @@ pub fn semantic_type_hash(t &Type) u64 {
 			for i in 0 .. t.types.len {
 				hash = type_hash_child(hash, &t.types[i])
 			}
-			return hash
+			hash
 		}
 	}
 }
@@ -513,10 +504,7 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			return a.reason == b.reason && a.placeholder == b.placeholder && a.generic == b.generic
 		}
 		Primitive {
-			if b !is Primitive {
-				return false
-			}
-			return a.props == b.props && a.size == b.size
+			return b is Primitive && a.props == b.props && a.size == b.size
 		}
 		String {
 			return b is String
@@ -540,10 +528,7 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			return b is None
 		}
 		Array {
-			if b !is Array {
-				return false
-			}
-			return semantic_types_equal(a.elem_type, b.elem_type)
+			return b is Array && semantic_types_equal(a.elem_type, b.elem_type)
 		}
 		ArrayFixed {
 			if b !is ArrayFixed {
@@ -575,10 +560,7 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 				&& semantic_types_equal(a.value_type, b.value_type)
 		}
 		Pointer {
-			if b !is Pointer {
-				return false
-			}
-			return semantic_types_equal(a.base_type, b.base_type)
+			return b is Pointer && semantic_types_equal(a.base_type, b.base_type)
 		}
 		FnType {
 			if b !is FnType {
@@ -599,40 +581,22 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			return true
 		}
 		OptionType {
-			if b !is OptionType {
-				return false
-			}
-			return semantic_types_equal(a.base_type, b.base_type)
+			return b is OptionType && semantic_types_equal(a.base_type, b.base_type)
 		}
 		ResultType {
-			if b !is ResultType {
-				return false
-			}
-			return semantic_types_equal(a.base_type, b.base_type)
+			return b is ResultType && semantic_types_equal(a.base_type, b.base_type)
 		}
 		Struct {
-			if b !is Struct {
-				return false
-			}
-			return a.name_id == b.name_id
+			return b is Struct && a.name_id == b.name_id
 		}
 		Interface {
-			if b !is Interface {
-				return false
-			}
-			return a.name_id == b.name_id
+			return b is Interface && a.name_id == b.name_id
 		}
 		Enum {
-			if b !is Enum {
-				return false
-			}
-			return a.name_id == b.name_id && a.is_flag == b.is_flag
+			return b is Enum && a.name_id == b.name_id && a.is_flag == b.is_flag
 		}
 		SumType {
-			if b !is SumType {
-				return false
-			}
-			return a.name_id == b.name_id
+			return b is SumType && a.name_id == b.name_id
 		}
 		Alias {
 			if b !is Alias {

@@ -1543,16 +1543,7 @@ fn type_refers_to_scope(scope voidptr, typ &Type) bool {
 				pending << current.key_type
 				pending << current.value_type
 			}
-			Pointer {
-				pending << current.base_type
-			}
-			OptionType {
-				pending << current.base_type
-			}
-			ResultType {
-				pending << current.base_type
-			}
-			Alias {
+			Pointer, OptionType, ResultType, Alias {
 				pending << current.base_type
 			}
 			FnType {
@@ -4428,15 +4419,12 @@ fn (tc &TypeChecker) container_elems_incompatible(actual Type, expected Type) bo
 fn container_elems_name_an_abstract_type(typ Type) bool {
 	clean := unalias_type(typ)
 	return match clean {
-		Array { container_elems_name_an_abstract_type(clean.elem_type) }
-		ArrayFixed { container_elems_name_an_abstract_type(clean.elem_type) }
+		Array, ArrayFixed { container_elems_name_an_abstract_type(clean.elem_type) }
 		Map {
 			container_elems_name_an_abstract_type(clean.key_type)
 				|| container_elems_name_an_abstract_type(clean.value_type)
 		}
-		OptionType { container_elems_name_an_abstract_type(clean.base_type) }
-		ResultType { container_elems_name_an_abstract_type(clean.base_type) }
-		Pointer { container_elems_name_an_abstract_type(clean.base_type) }
+		OptionType, ResultType, Pointer { container_elems_name_an_abstract_type(clean.base_type) }
 		Interface, SumType { true }
 		else { false }
 	}
@@ -4996,34 +4984,16 @@ fn (tc &TypeChecker) operator_method_receiver_can_overload(node flat.Node) bool 
 fn (tc &TypeChecker) receiver_collection_payload_is_local(typ Type) bool {
 	clean := unwrap_pointer(typ)
 	return match clean {
-		Alias {
+		Alias, Struct, Interface, Enum, SumType {
 			tc.source_module_declares_type(clean.source_type_id())
 		}
-		Struct {
-			tc.source_module_declares_type(clean.source_type_id())
-		}
-		Interface {
-			tc.source_module_declares_type(clean.source_type_id())
-		}
-		Enum {
-			tc.source_module_declares_type(clean.source_type_id())
-		}
-		SumType {
-			tc.source_module_declares_type(clean.source_type_id())
-		}
-		Array {
-			tc.receiver_collection_payload_is_local(clean.elem_type)
-		}
-		ArrayFixed {
+		Array, ArrayFixed {
 			tc.receiver_collection_payload_is_local(clean.elem_type)
 		}
 		Map {
 			tc.receiver_collection_payload_is_local(clean.value_type)
 		}
-		OptionType {
-			tc.receiver_collection_payload_is_local(clean.base_type)
-		}
-		ResultType {
+		OptionType, ResultType {
 			tc.receiver_collection_payload_is_local(clean.base_type)
 		}
 		else {
