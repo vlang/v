@@ -131,8 +131,8 @@ Portable compiler snapshots generated with `-cross cmd/v` or `-os cross cmd/v` s
 most of their runtime declarations and helper definitions from V. With 8-byte pointers, the
 snapshot defaults to its own libc declarations (`__V_HEADERLESS_LIBC=1`). With 4-byte pointers,
 it uses system headers and reads additional checkout headers such as `vlib/os/fd_poll.h` and
-`vlib/v/driver/native_object_cache.h`. Platform-specific includes have separate guards. For
-example, Linux builds read `vlib/crypto/rand/internal/getrandom_linux.h` at both pointer widths.
+`vlib/v/driver/native_object_cache.h`. Platform-specific includes have separate guards. On
+64-bit Linux, the snapshot compiles without a V checkout.
 
 Windows compiler snapshots use the Windows SDK
 and embed the native stream, clock, thread, tool-cache, and atomic helpers, so they can be linked
