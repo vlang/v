@@ -122,7 +122,7 @@ fn test_eq_empty_with_freed_string() {
 	assert ('' == s) == true
 }
 
-fn test_sort() {
+fn test_string_sort() {
 	mut vals := [
 		'arr',
 		'an',
@@ -1112,7 +1112,7 @@ fn test_hash() {
 	assert s5.hash() % ((1 << 20) - 1) == 592861
 }
 
-fn test_trim() {
+fn test_string_trim() {
 	assert ''.trim(' ') == ''
 	assert ''.trim('あ') == ''
 	assert 'banana'.trim('bna') == ''
@@ -2094,4 +2094,37 @@ fn test_string_equality_with_shared_storage_still_compares_lengths() {
 	assert text == text.clone()
 	assert text != 'prefix:other'
 	assert '' == ''.clone()
+}
+
+fn check_rune_iterator(s string) {
+	srunes := s.runes()
+	println('')
+	println('>          s: ${s}')
+	println('>      s.len: ${s.len:-4}')
+	println('> srunes.len: ${srunes.len:-4}')
+	mut itera_ := []rune{}
+	for r in s.runes_iterator() {
+		itera_ << r
+	}
+	println('>   srunes: ${srunes}')
+	println('> iterated: ${itera_}')
+	assert srunes == itera_
+}
+
+fn test_ascii() {
+	check_rune_iterator('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789')
+}
+
+fn test_mixed() {
+	check_rune_iterator('abc,あいうえお,привет,❄☕❀💰')
+}
+
+fn test_emoji_and_for_i_r_in_iterator() {
+	s := '❄☕❀💰'
+	check_rune_iterator(s)
+	srunes := s.runes()
+	for i, r in s.runes_iterator() {
+		eprintln('> i: ${i} | r: ${r}')
+		assert srunes[i] == r
+	}
 }

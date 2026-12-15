@@ -162,6 +162,7 @@ $if (freestanding || syscalls) && !i386 {
 	const bf_nr_dup2 = u64(0x200005a)
 	const bf_nr_kill = u64(0x2000025)
 	const bf_nr_setpgid = u64(0x2000052)
+	const bf_nr_setsid = u64(0x2000093)
 	const bf_nr_exit = u64(0x2000001)
 
 	// bf_fork forks the process: the child's pid in the parent, 0 in the child,
@@ -276,6 +277,13 @@ $if (freestanding || syscalls) && !i386 {
 	@[no_profile; no_trace]
 	pub fn bf_setpgid(pid int, pgid int) int {
 		_, er := sys_call2(bf_nr_setpgid, u64(i64(pid)), u64(i64(pgid)))
+		return if er != 0 { bf_errno_code(unsafe { VlibcErrno(er) }) } else { 0 }
+	}
+
+	// bf_setsid starts a new session led by the caller and returns zero or a normalized errno.
+	@[no_profile; no_trace]
+	pub fn bf_setsid() int {
+		_, er := sys_call0(bf_nr_setsid)
 		return if er != 0 { bf_errno_code(unsafe { VlibcErrno(er) }) } else { 0 }
 	}
 

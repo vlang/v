@@ -6,15 +6,13 @@ import os
 struct Box { value int }
 fn scalar(x int) int { assert x == x; return x }
 fn object(x Box) int { return x.value }
-fn looping(x int) { for x > 0 { assert x > 0 } }
+fn looping(x int) { for { assert x > 0 } }
 ', 64)!
-	assert program.functions == 1
+	assert program.functions == 2
 	assert program.obligations.len == 1
 	assert program.obligations[0].function_name == 'scalar'
-	assert program.skipped.len == 2
-	assert program.skipped[0].function_name == 'object'
-	assert program.skipped[0].reason.contains('unsupported')
-	assert program.skipped[1].function_name == 'looping'
+	assert program.skipped.len == 1
+	assert program.skipped[0].function_name == 'looping'
 }
 
 fn test_partial_generation_discards_partial_queries_and_skips_dependents() ! {
@@ -36,11 +34,13 @@ fn test_partial_generation_does_not_certify_erased_or_conditional_bodies() ! {
 fn visible() { assert true }
 @[if disabled ?]
 fn disabled() { assert false }
-fn hidden_statement() { $if false { assert false }; assert true }
+fn hidden_statement() { $if debug == true { assert false }; assert true }
+fn pruned_statement() { $if false { assert false }; assert true }
 $if false { fn conditional() { assert false } }
 ', 64)!
-	assert program.functions == 1
-	assert program.obligations.len == 1
+	// A branch the host target cannot compile is not part of the program.
+	assert program.functions == 2
+	assert program.obligations.len == 2
 	assert program.skipped.len == 3
 	assert program.skipped.any(it.function_name == 'disabled' && it.reason.contains('attribute'))
 	assert program.skipped.any(it.function_name == 'hidden_statement' && it.reason.contains('unsupported'))

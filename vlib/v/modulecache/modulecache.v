@@ -15,7 +15,7 @@ import v.util.cache_refresh
 pub const builtin_bundle_imports = ['strconv', 'strings', 'hash', 'math.bits']
 pub const builtin_bundle_modules = ['builtin', 'strconv', 'strings', 'hash', 'bits', 'math.bits']
 
-const cache_format = 'v3-module-cache-60'
+const cache_format = 'v3-module-cache-61'
 const c_body_begin = '/* V3CACHE_BODY_BEGIN */'
 const c_body_end = '/* V3CACHE_BODY_END */'
 const c_module_prefix = '/* V3CACHE_MODULE '
@@ -3202,10 +3202,14 @@ fn hash_text(value string) string {
 	return hash_string(u64(1469598103934665603), value).hex()
 }
 
+// hash_bytes continues the hash `initial` over `bytes`, as hash_string does over
+// the bytes of a string. It indexes the array as that one indexes the string:
+// `for c in bytes` calls array_get for each byte, also with direct_array_access.
+@[direct_array_access]
 fn hash_bytes(initial u64, bytes []u8) u64 {
 	mut hash := initial
-	for c in bytes {
-		hash = (hash ^ u64(c)) * u64(1099511628211)
+	for i in 0 .. bytes.len {
+		hash = (hash ^ u64(bytes[i])) * u64(1099511628211)
 	}
 	return hash
 }
@@ -8951,7 +8955,12 @@ fn interface_field_text(a &flat.FlatAst, field &flat.Node) string {
 			params << '${prefix}arg${pi} ${flat.source_type_name(param_type)}'
 		}
 		ret := if field.typ != 0 { ' ${field.typ_text()}' } else { '' }
-		return '\t${field.value}(${params.join(', ')})${ret}'
+		attr := if field.flags & flat.node_flag_unsafe_interface_method != 0 {
+			'\t@[unsafe]\n'
+		} else {
+			''
+		}
+		return '${attr}\t${field.value}(${params.join(', ')})${ret}'
 	}
 	if field.typ != 0 {
 		return '\t${field.value} ${field.typ_text()}'

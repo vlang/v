@@ -2,23 +2,30 @@ module lz
 
 const sample_data = ('The quick brown fox jumps over the lazy dog. '.repeat(12) + 'aaaaaaaaabbbbbbbbbcccccccccdddddddddeeeeeeeee').bytes()
 
-fn check_lz_roundtrip(data []u8, format Format) ! {
-	compressed := compress(data, format)!
+fn lz_roundtrip(data []u8, format Format) []u8 {
+	compressed := compress(data, format) or { panic(err) }
 	defer {
 		// The round trip owns the compressed buffer.
 		unsafe { compressed.free() }
 	}
-	decompressed := decompress(compressed, format)!
-	assert decompressed == data
-	// The decoder returns a separate buffer.
-	unsafe { decompressed.free() }
+	return decompress(compressed, format) or { panic(err) }
+}
+
+fn check_lz_formats(data []u8, formats []Format) {
+	mut jobs := []thread []u8{cap: formats.len}
+	for format in formats {
+		jobs << spawn lz_roundtrip(data, format)
+	}
+	// Join before checking results so every worker finishes borrowing data.
+	for i, decoded in jobs.wait() {
+		assert decoded == data, 'round trip failed for ${formats[i]}'
+		// Each decoder returns a separate buffer.
+		unsafe { decoded.free() }
+	}
 }
 
 fn test_roundtrip_all_formats() {
-	formats := [Format.lz77, .lz78, .lzw, .lz4, .lzss, .lzma, .lzma2, .lzjb]!
-	for format in formats {
-		check_lz_roundtrip(sample_data, format)!
-	}
+	check_lz_formats(sample_data, [.lz77, .lz78, .lzw, .lz4, .lzss, .lzma, .lzma2, .lzjb])
 }
 
 fn check_lz_api_roundtrip(encode fn ([]u8) ![]u8, decode fn ([]u8) ![]u8) ! {
@@ -54,7 +61,8 @@ fn test_mismatched_format_fails() {
 }
 
 fn test_decoded_length_too_large_fails() {
-	mut corrupt := []u8{}
+	// Reserve the format byte and up to ten bytes for the length.
+	mut corrupt := []u8{cap: stream_magic.len + 1 + 10}
 	corrupt << stream_magic
 	corrupt << u8(Format.lz77)
 	encode_uvarint(mut corrupt, u64(max_int) + 1)
@@ -67,7 +75,8 @@ fn test_decoded_length_too_large_fails() {
 }
 
 fn test_match_offset_too_large_fails() {
-	mut corrupt := []u8{}
+	// Format, length, literal and match tag precede the ten-byte offset.
+	mut corrupt := []u8{cap: stream_magic.len + 5 + 10}
 	corrupt << stream_magic
 	corrupt << u8(Format.lz77)
 	encode_uvarint(mut corrupt, u64(4))
@@ -95,7 +104,5 @@ fn test_high_entropy_roundtrip_large_window_formats() {
 		unsafe { data.free() }
 	}
 
-	for format in [Format.lz4, .lzma, .lzma2]! {
-		check_lz_roundtrip(data, format)!
-	}
+	check_lz_formats(data, [.lz4, .lzma, .lzma2])
 }

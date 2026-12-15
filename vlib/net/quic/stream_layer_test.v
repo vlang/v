@@ -29,6 +29,10 @@ fn test_multi_stream_interleaved_reassembly_and_flow_control() {
 	mut s0 := set.open_local_stream(.bidirectional) // becomes id 0
 	mut s4 := set.open_local_stream(.bidirectional) // becomes id 4
 
+	stream0_data := 'Hello World'.bytes()
+	stream3_data := 'FooBar'.bytes()
+	stream4_data := 'X'.bytes()
+
 	// Delivered in a genuinely interleaved order -- not grouped by stream,
 	// and stream 3's FIN-bearing second chunk is processed before stream
 	// 0's own second chunk.
@@ -36,43 +40,43 @@ fn test_multi_stream_interleaved_reassembly_and_flow_control() {
 	// 1: stream 3, "Foo" (no fin)
 	mut s3 := set.get_or_create(3, max_streams)!
 	assert s3.has_recv()
-	s3.recv.note_data(0, 'Foo'.bytes())!
+	s3.recv.note_data(0, stream3_data[..3])!
 	conn_total += 3
 	conn_window.note_received(conn_total)!
 
 	// 2: stream 0, "Hello" (no fin)
-	s0.recv.note_data(0, 'Hello'.bytes())!
+	s0.recv.note_data(0, stream0_data[..5])!
 	conn_total += 5
 	conn_window.note_received(conn_total)!
 
 	// 3: stream 4, "X" (with fin -- single complete message)
-	s4.recv.note_data(0, 'X'.bytes())!
+	s4.recv.note_data(0, stream4_data)!
 	s4.recv.note_size_known(1)!
 	conn_total += 1
 	conn_window.note_received(conn_total)!
 
 	// 4: stream 3, "Bar" (with fin)
-	s3.recv.note_data(3, 'Bar'.bytes())!
+	s3.recv.note_data(3, stream3_data[3..])!
 	s3.recv.note_size_known(6)!
 	conn_total += 3
 	conn_window.note_received(conn_total)!
 
 	// 5: stream 0, " World" (with fin)
-	s0.recv.note_data(5, ' World'.bytes())!
+	s0.recv.note_data(5, stream0_data[5..])!
 	s0.recv.note_size_known(11)!
 	conn_total += 6
 	conn_window.note_received(conn_total)!
 
 	// Each stream reassembled its own data correctly, independent of the
 	// others and independent of arrival order.
-	assert s0.recv.reassembler.data().bytestr() == 'Hello World'
+	assert s0.recv.reassembler.data() == stream0_data
 	assert s0.recv.state == .data_recvd
 
-	assert s3.recv.reassembler.data().bytestr() == 'FooBar'
+	assert s3.recv.reassembler.data() == stream3_data
 	assert s3.recv.state == .data_recvd
 	assert !s3.has_send() // confirmed recv-only, as a peer-initiated uni stream must be
 
-	assert s4.recv.reassembler.data().bytestr() == 'X'
+	assert s4.recv.reassembler.data() == stream4_data
 	assert s4.recv.state == .data_recvd
 
 	// The connection-level window correctly tracked the SUM across all

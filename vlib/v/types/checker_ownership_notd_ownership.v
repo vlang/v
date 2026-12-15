@@ -14,6 +14,8 @@ pub:
 	name             string
 	type_name        u32
 	optional_wrapper bool
+	moved_paths      []string
+	escaped_paths    []string
 }
 
 // type_name_text resolves the indexed type spelling of a cleanup entry.
@@ -87,8 +89,23 @@ pub fn (tc &TypeChecker) ownership_type_requires_drop(_ Type) bool {
 	return false
 }
 
+// ownership_ierror_string_fields returns no field clones without ownership checking.
+pub fn (tc &TypeChecker) ownership_ierror_string_fields(_ Type) ?[]string {
+	return none
+}
+
 // ownership_type_requires_destruction reports that no type requires ownership destruction when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_type_requires_destruction(_ Type) bool {
+	return false
+}
+
+// ownership_multi_return_slot_is_owned reports no owned slots without ownership checking.
+pub fn (tc &TypeChecker) ownership_multi_return_slot_is_owned(_ flat.NodeId, _ int) bool {
+	return false
+}
+
+// ownership_multi_return_slot_needs_clone reports no copies without ownership checking.
+pub fn (tc &TypeChecker) ownership_multi_return_slot_needs_clone(_ flat.NodeId, _ int) bool {
 	return false
 }
 
@@ -102,8 +119,18 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(_ flat.NodeId) bool 
 	return false
 }
 
+// ownership_string_interp_allocates reports no allocating interpolations without ownership checking.
+pub fn (tc &TypeChecker) ownership_string_interp_allocates(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_fn_returns_fresh_owned reports no fresh owned returns without ownership checking.
 pub fn (tc &TypeChecker) ownership_fn_returns_fresh_owned(_ string) bool {
+	return false
+}
+
+// ownership_fn_returns_fresh_string reports no fresh string returns without ownership checking.
+pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false
 }
 

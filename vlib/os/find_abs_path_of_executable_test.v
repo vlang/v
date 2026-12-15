@@ -95,9 +95,9 @@ fn restore_original_path() {
 }
 
 fn prepend_to_original_path(to_prepend string) {
-	// Empty entries, like `.`, search the current directory on POSIX. Keep
-	// that behavior explicit in this test instead of inheriting it from PATH.
-	paths := original_path.split(os.path_delimiter).filter(it != '' && it != '.')
+	// Relative entries depend on the working directory. A trailing separator
+	// would add it back when there are no absolute entries left.
+	paths := original_path.split(os.path_delimiter).filter(os.is_abs_path(it))
 	new_path := if paths.len == 0 {
 		to_prepend
 	} else {

@@ -89,44 +89,33 @@ const invalid_quantifier_patterns = [
 	r'a{1,2',
 ]
 
-fn test_short_quantifiers() {
-	for c in short_quantifier_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
+fn check_quantifier_cases(cases []QuantCase) {
+	mut re := regex.RE{}
+	for c in cases {
+		if re.prog_len == 0 || re.query != c.pattern {
+			re = regex.regex_opt(c.pattern) or { panic(err) }
+		}
 		start, end := re.match_string(c.text)
 		msg := 'pattern "${c.pattern}" on "${c.text}"'
 		assert start == c.start, '${msg}: start ${start}, want ${c.start}'
 		assert end == c.end, '${msg}: end ${end}, want ${c.end}'
 	}
+}
+
+fn test_short_quantifiers() {
+	check_quantifier_cases(short_quantifier_cases)
 }
 
 fn test_bounded_quantifiers() {
-	for c in bounded_quantifier_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
-		start, end := re.match_string(c.text)
-		msg := 'pattern "${c.pattern}" on "${c.text}"'
-		assert start == c.start, '${msg}: start ${start}, want ${c.start}'
-		assert end == c.end, '${msg}: end ${end}, want ${c.end}'
-	}
+	check_quantifier_cases(bounded_quantifier_cases)
 }
 
 fn test_lazy_quantifiers_stop_at_the_minimum() {
-	for c in lazy_quantifier_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
-		start, end := re.match_string(c.text)
-		msg := 'pattern "${c.pattern}" on "${c.text}"'
-		assert start == c.start, '${msg}: start ${start}, want ${c.start}'
-		assert end == c.end, '${msg}: end ${end}, want ${c.end}'
-	}
+	check_quantifier_cases(lazy_quantifier_cases)
 }
 
 fn test_quantifiers_apply_to_every_token_kind() {
-	for c in quantifiable_token_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
-		start, end := re.match_string(c.text)
-		msg := 'pattern "${c.pattern}" on "${c.text}"'
-		assert start == c.start, '${msg}: start ${start}, want ${c.start}'
-		assert end == c.end, '${msg}: end ${end}, want ${c.end}'
-	}
+	check_quantifier_cases(quantifiable_token_cases)
 }
 
 fn test_invalid_quantifier_sequences_are_syntax_errors() {
@@ -148,8 +137,8 @@ fn test_inverted_and_huge_bounds_compile() {
 
 fn test_zero_width_quantifier_does_not_consume_input() {
 	for pattern in [r'a{0}', r'.{0}', r'\w{0}', r'[ab]{0}', r'(ab){0}'] {
-		for text in ['', 'a', 'aaa', 'b'] {
-			mut re := regex.regex_opt(pattern) or { panic(err) }
+		mut re := regex.regex_opt(pattern) or { panic(err) }
+		for text in ['', 'a', 'aaa', 'b']! {
 			start, end := re.match_string(text)
 			assert start == 0 && end == 0, '${pattern} on "${text}": ${start}, ${end}'
 			found_start, found_end := re.find(text)

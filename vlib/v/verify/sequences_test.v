@@ -97,10 +97,10 @@ fn test_constant_tables_are_checked_without_assuming_unknown_contents() ! {
 	}
 }
 
-fn test_container_mutation_nested_elements_slices_and_effectful_constants_fail_closed() {
+fn test_mutable_aliases_nested_elements_slices_and_effectful_constants_fail_closed() {
 	cases := [
 		'fn f(mut values []int) { values[0] = 1 }',
-		'fn f() { mut values := [1, 2]; values[0] = 0 }',
+		'fn f() { mut values := [1, 2]; alias := values; values[0] = 0; assert alias[0] == 1 }',
 		'fn f(values []int) []int { return values }',
 		'fn f(values [][]int) int { return values[0][0] }',
 		'fn f(values []int) { other := values[..1]; assert other.len == 1 }',

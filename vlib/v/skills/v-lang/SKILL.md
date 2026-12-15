@@ -139,10 +139,10 @@ fn serve(mut app App) {
 }
 ```
 
-A `mut` parameter or receiver is the caller's object, not a copy: the change
-reaches the caller. `mut` is only allowed on arrays, maps, structs, interfaces and
-pointers; return a new number instead of taking `mut n int`. Closures are the
-exception: a capture is a copy. See `references/MUTABILITY.md`.
+Changes to a `mut` parameter or receiver reach the caller. A parameter declared
+as `mut n int` is rejected. A generic `mut n T` can specialize to `int` and update
+the caller's variable. A closure capture is a copy. See `references/MUTABILITY.md`
+for examples of both parameter declarations.
 
 When `T` is inferred from a `fn (mut T)` callback, it is the callback parameter's
 value type. The reference used to pass the mutable parameter does not add a pointer
@@ -161,6 +161,44 @@ fn main() {
 	_ = maps.flat_map(values, fn (key string, value int) int {
 		return value
 	})
+}
+```
+
+## Required fields in generic literals
+
+A generic struct literal must satisfy the required fields of the concrete struct type.
+Code that intentionally needs a default value before populating those fields can use `$zero(T)`.
+
+```v failcompile
+struct Config {
+	name string @[required]
+}
+
+fn make_default[T]() T {
+	return T{}
+}
+
+fn main() {
+	_ = make_default[Config]()
+}
+```
+
+For a struct type, `?T{}` is `none`. Return `$zero(T)` as `?T` to create a present
+option containing the default value, including declared field defaults.
+`generic_optional_default_test.v` checks this example.
+
+```v ignore
+struct Config {
+	count int = 42
+}
+
+fn present_default[T]() ?T {
+	return $zero(T)
+}
+
+fn main() {
+	value := present_default[Config]() or { panic('missing value') }
+	assert value.count == 42
 }
 ```
 
@@ -247,6 +285,10 @@ fn main() {
 
 ## Comptime is `$`, and it excludes branches
 
+A generic callback's return type can be `void`. An explicit `call[void]` creates a
+specialization, and `$if T is void` selects its branch without treating `void` as an
+unresolved type parameter. See `generic_void_callback_test.v` for an executable example.
+
 Anything starting with `$` runs while the compiler runs. The branches of an
 `$if` are **excluded entirely** on a platform that does not match, which is the
 only reason a platform-specific import inside one is safe.
@@ -265,6 +307,9 @@ other platforms, because there is no exclusion. Available in `$if`: `windows`,
 `linux`, `macos`, `js`, `freebsd`, `android`, `debug`, `prod`, and your own
 `$if custom_flag ? { ... }`, enabled with `-d custom_flag` — note the `?`: without
 it, a build that does not pass the flag fails with `undefined ident`.
+Follow the diagnostic's `-d custom_flag` or `$if custom_flag ?` suggestion. Use the optional
+form's `$else` branch for behavior enabled by default. `custom_flag_diagnostic_test.v`
+checks the diagnostic and both flag states.
 `$d('name', default)` is different: it reads the value of `-d name=value`.
 
 ## Numeric conversions

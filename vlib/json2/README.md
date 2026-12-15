@@ -40,6 +40,10 @@
 Aliases of `Any` decode through the selected concrete variant, including at the
 root of a JSON value or as array and map elements.
 
+Struct field metadata is cached per type for the lifetime of the process. The cache uses
+persistent heap storage, so a type can be encoded or decoded for the first time inside an
+`arena` allocation scope or a `-prealloc` request scope without a separate warm-up call.
+
 ## Typed map keys
 
 Integer map keys are parsed as the declared integer type with range checks. Invalid
@@ -156,6 +160,8 @@ are removed, keys and strings use JSON quoting, and number literals retain their
 `parse` returns `json2.Any`; use `str()` and `as_array()` instead of `string()` and
 `array()`. `parse_text` returns a `Doc` with `value`, `value_opt`, `get`, `decode` and
 `reflect`. `get` distinguishes missing paths (`none`) from explicit `null` values.
+`value`, `value_opt`, `get`, and `to_any` borrow the document receiver, so the
+document remains usable after these calls in ownership mode.
 `decode_any` converts a dynamic tree with the same options as `decode`.
 `Doc.decode` keeps the options used to parse the document. `Doc.reflect` leaves
 missing or incompatible fields at their defaults.
@@ -223,6 +229,9 @@ escaping. Integer keys therefore place `"10"` before `"2"`. This applies to nest
 maps and maps held in `Any`, and to compact, pretty, and appended output.
 
 #### decode[T]
+
+For standard JSON, `decode`, `decode_standard` and `decode_reuse` require one top-level value.
+Only whitespace may follow it. For example, `null` is valid and `null]` returns a syntax error.
 
 `decode_standard[T](text, options)` decodes standard JSON without generating a JSON5
 decoder for `T`. Use it for HTTP APIs, protocol messages and other standard JSON input
@@ -317,6 +326,15 @@ json2.decode[Person]('{"name": "Bob", "age": 20, "birthday": "2022-03-11 13:54:2
 json2.decode[Person]('{"name": "Bob", "age": "20", "birthday": 1647006865}')!
 json2.decode[Person]('{"name": "Bob", "age": "20", "birthday": "1647006865"}}')!
 ```
+
+#### Raw JSON fields
+
+A `string` or `?string` field marked `@[raw]` holds a complete JSON value. The encoder writes
+nonempty text verbatim, without validation or escaping. For example, use `'"hello"'` for a JSON
+string and `'{"n":1}'` for an object. Use an ordinary string field for untrusted plain text.
+
+An empty V string encodes as `""`. An absent optional field follows the usual omission rules.
+Add `@[json_null]` to write an absent field as `null`.
 
 #### raw decode
 

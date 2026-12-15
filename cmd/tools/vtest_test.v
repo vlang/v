@@ -178,7 +178,7 @@ fn test_with_several_test_files() {
 	assert unbatched.output.contains('on 2 parallel jobs'), unbatched.output
 }
 
-fn test_large_internal_test_module_uses_one_binary_by_default() ! {
+fn test_batch_limits_for_internal_tests_and_main_programs() ! {
 	root := os.join_path(tpath, 'module_batches')
 	for folder, count in {
 		'left':    33
@@ -203,6 +203,33 @@ fn test_large_internal_test_module_uses_one_binary_by_default() ! {
 		'VTEST_SHOW_CMD':          '1'
 		'VJOBS':                   '1'
 	}
+	list := os.join_path(root, 'units.txt')
+	environment['VTEST_LIST_UNITS'] = list
+	defaults := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
+	assert defaults.exit_code == 0, defaults.output
+	assert os.read_file(list)!.replace('\r\n', '\n').trim_space().split('\n\n').map(it.split_into_lines().len) == [
+		32,
+		1,
+		16,
+		16,
+		1,
+		2,
+	]
+
+	environment['VTEST_MODULE_BATCH_SIZE'] = '33'
+	limited := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
+	assert limited.exit_code == 0, limited.output
+	assert os.read_file(list)!.replace('\r\n', '\n').trim_space().split('\n\n').map(it.split_into_lines().len) == [
+		33,
+		16,
+		16,
+		1,
+		2,
+	]
+
+	environment.delete('VTEST_LIST_UNITS')
+	environment['VTEST_MODULE_BATCH_SIZE'] = ''
+	environment['VTEST_BATCH_SIZE'] = '33'
 	result := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('68 passed, 68 total'), result.output
@@ -211,19 +238,7 @@ fn test_large_internal_test_module_uses_one_binary_by_default() ! {
 	assert runs.len == 3, result.output
 	assert !result.output.contains('failed; running them one by one'), result.output
 
-	list := os.join_path(root, 'units.txt')
 	environment['VTEST_LIST_UNITS'] = list
-	environment['VTEST_MODULE_BATCH_SIZE'] = '32'
-	limited := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
-	assert limited.exit_code == 0, limited.output
-	assert os.read_file(list)!.replace('\r\n', '\n').trim_space().split('\n\n').map(it.split_into_lines().len) == [
-		32,
-		1,
-		32,
-		1,
-		2,
-	]
-
 	environment['VTEST_NO_BATCH'] = '1'
 	unbatched := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
 	assert unbatched.exit_code == 0, unbatched.output

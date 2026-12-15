@@ -4,37 +4,31 @@ module main
 // but is currently one folder below, because of a V parser/symbol registration bug.
 // TODO: move this test back to vlib/crypto/ed25519/ed25519_test.v
 import crypto.ed25519
+import encoding.hex
 
-fn test_sign_verify() {
-	// mut zero := ZeroReader{}
-	public, private := ed25519.generate_key()!
+// RFC 8032 section 7.1, tests 1 and 2. V stores the seed followed by the public key.
+const first_key_hex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60' +
+	'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
+const second_key_hex = '4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb' +
+	'3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c'
 
+fn test_sign_verify() ! {
+	private := ed25519.PrivateKey(hex.decode(first_key_hex)!)
+	public := private.public_key()
 	message := 'test message'.bytes()
 	sig := ed25519.sign(private, message)!
-	res := ed25519.verify(public, message, sig) or { false }
-	assert res == true
-
-	wrongmessage := 'wrong message'.bytes()
-	res2 := ed25519.verify(public, wrongmessage, sig)!
-	assert res2 == false
+	assert ed25519.verify(public, message, sig)!
+	assert !ed25519.verify(public, 'wrong message'.bytes(), sig)!
 }
 
-fn test_equal() {
-	public, private := ed25519.generate_key()!
-
-	assert public.equal(public) == true
-
-	// This is not AVAILABLE
-	/*
-	if !public.Equal(crypto.Signer(private).Public()) {
-		t.Errorf("private.Public() is not Equal to public: %q", public)
-	}*/
-	assert private.equal(private) == true
-
-	otherpub, otherpriv := ed25519.generate_key()!
-	assert public.equal(otherpub) == false
-
-	assert private.equal(otherpriv) == false
+fn test_equal() ! {
+	private := ed25519.PrivateKey(hex.decode(first_key_hex)!)
+	other := ed25519.PrivateKey(hex.decode(second_key_hex)!)
+	public := private.public_key()
+	assert public.equal(public)
+	assert private.equal(private)
+	assert !public.equal(other.public_key())
+	assert !private.equal(other)
 }
 
 fn test_malleability() {

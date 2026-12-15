@@ -40,7 +40,6 @@ mut:
 	write_stall_limit time.Duration = h2_pooled_write_stall_limit
 }
 
-fn C.vschannel_set_io_timeouts(tls_ctx &C.TlsContext, recv_timeout_ms u32, send_timeout_ms u32)
 fn C.vschannel_wait_writable(tls_ctx &C.TlsContext, timeout_ms int) int
 
 // new_vschannel_pooled_transport dials host:port over SChannel, advertising
@@ -64,7 +63,10 @@ fn new_vschannel_pooled_transport(host string, port int, validate bool, alpn_pro
 		wire := alpn_wire(alpn_protocols)
 		C.vschannel_set_alpn(&t.ctx, &char(wire.data), wire.len)
 	}
-	if C.vschannel_h2_connect(&t.ctx, port, host.to_wide()) != 0 {
+	wide_host := host.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wide_host) } }
+	if C.vschannel_h2_connect(&t.ctx, port, wide_host) != 0 {
 		err_code := C.vschannel_last_error(&t.ctx)
 		C.vschannel_cleanup(&t.ctx)
 		if err_code != 0 {
@@ -86,8 +88,7 @@ fn new_vschannel_pooled_transport(host string, port int, validate bool, alpn_pro
 // responsive) instead of dialing a second time.
 fn (mut t VSchannelPooledTransport) set_timeouts(read_timeout time.Duration, write_timeout time.Duration) {
 	t.write_stall_limit = write_timeout
-	C.vschannel_set_io_timeouts(&t.ctx, u32(read_timeout / time.millisecond),
-		u32(write_timeout / time.millisecond))
+	vschannel_set_timeouts(&t.ctx, read_timeout, write_timeout)
 }
 
 // negotiated_alpn returns the protocol SChannel selected during the
@@ -173,9 +174,19 @@ fn (mut t VSchannelPooledTransport) write(buf []u8) !int {
 	n := C.vschannel_write(&t.ctx, &char(buf.data), buf.len)
 	t.io_mu.unlock()
 	if n < 0 {
-		return error('http: vschannel_write failed')
+		return vschannel_write_error(&t.ctx)
 	}
 	return n
+}
+
+// vschannel_write_error describes a failed vschannel_write on `ctx`. A send that
+// ran past the socket's SO_SNDTIMEO (vschannel_set_io_timeouts) reports a timeout,
+// as the other TLS backends do for their write timeout.
+fn vschannel_write_error(ctx &C.TlsContext) IError {
+	if C.vschannel_last_error(ctx) == int(net.WsaError.wsaetimedout) {
+		return error_with_code('http: vschannel write timed out', net.err_timed_out_code)
+	}
+	return error('http: vschannel_write failed')
 }
 
 // close tears the underlying SChannel connection down, holding io_mu across
@@ -288,7 +299,7 @@ fn (mut t Transport) vschannel_fresh_round_trip(req &Request, key string, raw st
 		// retry loop. (A dial/handshake failure above propagates before this
 		// and stays retryable, since no request byte was sent.)
 		if !transport_is_idempotent(method) {
-			return error_with_code(err.msg(), transport_err_unsafe_retry)
+			return TransportUnsafeRetryError{ cause: err }
 		}
 		return err
 	}

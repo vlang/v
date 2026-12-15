@@ -50,6 +50,35 @@ In ownership mode, structs can use the `Owned`, `Copy`, and `Drop` markers in th
 `implements` list. These enable move tracking, copying, and custom destruction,
 respectively. Declared types with these names still follow the usual interface checks.
 
+Under `-ownership`, a struct local whose fields own storage, such as a string field, and an
+array of owned values are destroyed at scope exit, like an owned string. A field that the
+function passes on, returns, or stores belongs to its new owner; scope cleanup releases
+only the remaining fields (checked by `vlib/v/skills/ownership_aggregate_cleanup_test.v`):
+
+```v
+struct Request {
+	name  string
+	label string
+}
+
+fn read_name(name string) int {
+	return name.len
+}
+
+fn main() {
+	request := Request{
+		name:  'a'.clone()
+		label: 'b'.clone()
+	}
+	assert read_name(request.name) == 1
+	// With -ownership, scope exit releases only `request.label` here.
+}
+```
+
+Under `-ownership`, scope cleanup for an owned `shared` local acts on the wrapped value.
+This includes embedded destructors, as checked by
+`vlib/v/skills/ownership_shared_cleanup_test.v`.
+
 ## Move semantics
 
 Assigning an owned value to another variable moves it, and the source becomes
@@ -68,6 +97,23 @@ bug that in most languages shows up as a corrupted read.
 
 ## Borrowing
 
+Builtin array searches and `[]string.join()` borrow their inputs under `-ownership`:
+
+```v
+fn main() {
+	item := 'one'.clone()
+	values := ['one', 'two']
+	assert values.contains(item)
+	assert values.index(item) == 0
+	assert values.last_index(item) == 0
+	assert item == 'one'
+	separator := ', '.clone()
+	assert values.join(separator) == 'one, two'
+	assert separator == ', '
+	assert values.len == 2
+}
+```
+
 When you only need to read an owned value, take a reference instead of taking
 ownership:
 
@@ -85,6 +131,19 @@ fn main() {
 
 Taking `s` rather than `&s` would move it into the function, and the caller would
 be unable to use it afterwards.
+
+A local reference can stop borrowing after its last read. Here the move is valid because
+`println(*r)` is the final use of `r`.
+
+```v
+fn main() {
+	text := 'hello'.clone()
+	r := &text
+	println(*r)
+	moved := text
+	println(moved)
+}
+```
 
 An optional-field guard through a pointer or `mut` parameter copies its owning payload
 in ownership mode. The field stays present for later calls:
@@ -112,6 +171,37 @@ fn main() {
 }
 ```
 
+An immutable receiver can unwrap a borrowed optional interface field with `or` when
+its implementations can be copied independently. The field stays available for later calls.
+
+```v
+interface Signer {
+	name() string
+}
+
+struct EdSigner {}
+
+fn (s EdSigner) name() string {
+	return 'Ed'
+}
+
+struct Context {
+	signer ?Signer
+}
+
+fn (ctx &Context) signer() !Signer {
+	return ctx.signer or { error('missing signer') }
+}
+
+fn main() {
+	ctx := Context{
+		signer: EdSigner{}
+	}
+	assert ctx.signer()!.name() == 'Ed'
+	assert ctx.signer()!.name() == 'Ed'
+}
+```
+
 ## Return value ownership
 
 A function that returns an owned value transfers it to the caller. A function that
@@ -127,6 +217,52 @@ fn take_and_return(s string) string {
 // Borrows the source and returns a new string.
 fn shout(s &string) string {
 	return s.to_upper()
+}
+```
+
+## Autofree multi-value declarations
+
+With `-autofree`, each owned output of a multi-value declaration keeps its cleanup
+through `or` blocks and `!` or `?` propagation. Discarded owned outputs are released;
+retained aliases are copied before an owning output can be discarded.
+The regression in `vlib/v/tests/autofree_multi_return_cleanup_test.v` checks cleanup
+for successful results, fallbacks, and aliases.
+
+```v
+struct Payload {
+	name string
+}
+
+fn values(n int) !(string, Payload, string) {
+	return 'a'.repeat(n), Payload{'b'.repeat(n)}, 'c'.repeat(n)
+}
+
+fn main() {
+	_, payload, last := values(3) or { return }
+	assert payload.name == 'bbb'
+	assert last == 'ccc'
+}
+```
+
+If temporary arguments have ambiguous return aliases, bind them to named locals
+before the multi-value declaration so their outputs can receive independent copies.
+
+If one return slot mixes fresh values with parameter aliases, make each branch return
+an independent copy. The declaration cannot otherwise select a single cleanup rule:
+
+```v
+fn choose_copy(source string, first bool) (string, int) {
+	if first {
+		return source.clone(), 1
+	}
+	return source.clone(), 0
+}
+
+fn main() {
+	source := 'sss'.clone()
+	value, marker := choose_copy(source, true)
+	assert value == 'sss' && marker == 1
+	assert source == 'sss'
 }
 ```
 
@@ -149,6 +285,29 @@ fn main() {
 		assert selected == [3, 1]
 	}
 	assert source == [3, 11, 1]
+}
+```
+
+## Autofree map results
+
+With `-autofree`, the builtin array `.map()` also creates an owned result that is released
+at scope exit or transferred by a return. A fresh mapped value, such as `it.str()`, is
+stored without a copy; a borrowed value, such as `it` or a field of `it`, is cloned. The
+source array remains usable.
+
+```v
+fn labels(values []int) []string {
+	return values.map(it.str())
+}
+
+fn main() {
+	source := [3, 11]
+	{
+		names := labels(source)
+		copies := names.map(it)
+		assert copies == ['3', '11']
+	}
+	assert source == [3, 11]
 }
 ```
 
@@ -216,6 +375,40 @@ fn main() {
 }
 ```
 
+## Autofree array replacement
+
+With `-autofree`, replacing an owned array element with a fresh value releases its
+compiler-managed fields after evaluating the replacement. This applies to elements without
+custom destruction. The array releases its remaining elements and backing storage when its
+owner leaves scope.
+
+```v
+struct Column {
+	name string
+}
+
+fn main() {
+	mut columns := [Column{
+		name: 'old'.clone()
+	}]
+	columns[0] = Column{
+		name: 'new'.clone()
+	}
+	assert columns[0].name == 'new'
+}
+```
+
+For these elements, an indexed move clears its source slot, and a copied borrow receives
+independent storage before the old destination is released. Retaining an aggregate field from
+an array element clones that field while preserving the element's other fields. A retained
+custom resource needs a compatible `clone()` method or the explicit `IClone` structural opt-in.
+A struct update that retains fields from its base must preserve those fields during replacement.
+
+Indexed replacements involving custom destructors, including nested custom resources, retain
+their existing conservative behavior. This change does not fix their replacement leaks or make
+arbitrary indexed custom-resource moves safe. Functions marked `@[manualfree]` remain responsible
+for their own cleanup.
+
 ## Enabling the check in your own build
 
 ```bash
@@ -228,6 +421,20 @@ source tree builds both ways. The suffix selects source files; it does not mark 
 other file as incompatible with owned arguments. User functions with by-value string
 parameters consume owned strings, while supported standard APIs borrow arguments
 that cannot escape through their return values.
+
+Under `-ownership`, `sha256.sum` and `crc32.sum` borrow the same byte array without consuming it.
+
+```v
+import crypto.sha256
+import hash.crc32
+
+fn main() {
+	data := [u8(97), 98, 99]
+	assert sha256.sum(data).len == 32
+	assert crc32.sum(data) == 0x352441c2
+	assert data.len == 3
+}
+```
 
 ## Is it worth turning on
 
