@@ -17898,8 +17898,12 @@ fn (tc &TypeChecker) ownership_builtin_string_arg_escapes(fn_name string, param_
 		&& tc.ownership_call_returns_param(fn_name, param_idx)
 }
 
-// Hash sums read byte arrays without taking ownership of the input buffers.
+// Standard serializers and hash sums read their inputs without taking ownership.
 fn (tc &TypeChecker) ownership_standard_arg_is_borrowed(fn_name string, param_idx int, typ Type) bool {
+	if fn_name == 'json2.encode' && param_idx == 0
+		&& tc.ownership_fn_declared_in_stdlib_module(fn_name, 'json2') {
+		return true
+	}
 	arg_type := unalias_type(typ)
 	if param_idx == 0 && ((fn_name == 'hex.encode' && arg_type is Array)
 		|| (fn_name == 'hex.decode' && arg_type is String)) {
