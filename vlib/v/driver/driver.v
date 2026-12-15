@@ -3394,6 +3394,7 @@ fn c_error_report_diagnostic(output string) string {
 				continue
 			}
 		}
+		mut diagnostic := ''
 		// GNU ld does not prefix unresolved symbols or missing libraries with `error:`.
 		// Retain only the message after the location, never the object/source path.
 		for marker in ['undefined reference to ', 'undefined symbol: ', 'cannot find -l',
@@ -3403,7 +3404,7 @@ fn c_error_report_diagnostic(output string) string {
 					if trimmed.contains('|') {
 						continue lines
 					}
-					diagnostic := c_error_report_linker_message(trimmed[offset..])
+					diagnostic = c_error_report_linker_message(trimmed[offset..])
 					if diagnostic != '' {
 						return diagnostic
 					}
@@ -3412,7 +3413,6 @@ fn c_error_report_diagnostic(output string) string {
 				}
 			}
 		}
-		mut diagnostic := ''
 		if trimmed.starts_with('error:') || trimmed.starts_with('error ')
 			|| trimmed.starts_with('fatal error') {
 			diagnostic = trimmed
