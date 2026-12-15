@@ -64,21 +64,25 @@ fn (mut g FlatGen) sum_pointer_slot_type(typ &types.Type) string {
 		depth++
 		target = unalias_type(target.base_type)
 	}
-	return '__v3_sum_fixed_pointer_${naming.type_name_part(g.value_c_type(target))}${'ptr'.repeat(depth)}'
+	return sum_pointer_slot_name(g.value_c_type(target), depth)
+}
+
+fn sum_pointer_slot_name(array_name string, depth int) string {
+	return '__v3_sum_fixed_pointer_${naming.type_name_part(array_name)}${'ptr'.repeat(depth)}'
 }
 
 // Typed pointer-slot views preserve an addressable projection for mutable borrows.
 // may_alias keeps access to the erased void* slot valid under C alias analysis.
 fn (mut g FlatGen) sum_pointer_slot_typedefs() {
 	needed := g.collect_fixed_array_typedefs_needed()
-	for name, info in needed {
+	for name, _ in needed {
 		if g.emitted_fixed_array_typedefs[name] {
-			g.sum_pointer_slot_typedefs_for_array(info.arr)
+			g.sum_pointer_slot_typedefs_for_array(name)
 		}
 	}
 }
 
-fn (mut g FlatGen) sum_pointer_slot_typedefs_for_array(arr types.ArrayFixed) {
+fn (mut g FlatGen) sum_pointer_slot_typedefs_for_array(array_name string) {
 	old_module := g.tc.cur_module
 	defer { g.tc.cur_module = old_module }
 	mut pointers := map[string]types.Type{}
@@ -91,15 +95,18 @@ fn (mut g FlatGen) sum_pointer_slot_typedefs_for_array(arr types.ArrayFixed) {
 		g.tc.cur_module = module_from_source_type_name(flat.source_type_syntax(registry_name_id).generic_base())
 		for variant in g.tc.sum_types.type_ids(registry_name_id) or { []u32{} } {
 			typ := g.tc.parse_canonical_type(variant)
-			if !sum_pointer_needs_erased_storage(typ) { continue }
 			mut target := unalias_type(typ)
 			mut depth := 0
 			for target is types.Pointer {
 				depth++
 				target = unalias_type(target.base_type)
 			}
-			if !cgen_types_equal_after_alias_erasure(target, types.Type(arr)) { continue }
-			alias := g.sum_pointer_slot_type(typ)
+			// Different const lengths can share a zero len until their expressions are
+			// evaluated. Only the resolved array typedef makes this slot ready.
+			if depth == 0 || target !is types.ArrayFixed || g.fixed_array_c_type(target) != array_name {
+				continue
+			}
+			alias := sum_pointer_slot_name(array_name, depth)
 			pointers[alias] = typ
 			depths[alias] = depth
 			modules[alias] = g.tc.cur_module
@@ -129,6 +136,7 @@ fn (mut g FlatGen) sum_pointer_slot_c_type(typ &types.Type) ?string {
 	if clean !is types.Pointer { return none }
 	base := unalias_type(clean.base_type)
 	if !sum_pointer_needs_erased_storage(base) { return none }
+	slot := g.sum_pointer_slot_type(base)
 	old_module := g.tc.cur_module
 	defer { g.tc.cur_module = old_module }
 	mut sum_names := g.tc.sum_types.keys()
@@ -137,8 +145,8 @@ fn (mut g FlatGen) sum_pointer_slot_c_type(typ &types.Type) ?string {
 		g.tc.cur_module = module_from_source_type_name(flat.source_type_syntax(registry_name_id).generic_base())
 		for variant in g.tc.sum_types.type_ids(registry_name_id) or { []u32{} } {
 			candidate := g.tc.parse_canonical_type(variant)
-			if cgen_types_equal_after_alias_erasure(base, candidate) {
-				return '${g.sum_pointer_slot_type(candidate)}*'
+			if sum_pointer_needs_erased_storage(candidate) && g.sum_pointer_slot_type(candidate) == slot {
+				return '${slot}*'
 			}
 		}
 	}
