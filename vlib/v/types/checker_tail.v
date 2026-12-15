@@ -13507,65 +13507,85 @@ fn (tc &TypeChecker) call_param_is_mut_hinted(info CallInfo, param_idx int, mut 
 	return false
 }
 
-fn (tc &TypeChecker) call_literal_param_is_mut(call flat.Node, param_idx int) bool {
-	if call.children_count == 0 || param_idx < 0 {
-		return false
-	}
-	mut callee := tc.a.child_node(&call, 0)
+fn (tc &TypeChecker) unwrap_callee(id flat.NodeId) &flat.Node {
+	mut callee := tc.a.node(id)
 	for callee.kind in [.paren, .expr_stmt] && callee.children_count > 0 {
 		callee = tc.a.child_node(callee, 0)
 	}
-	if callee.kind !in [.fn_literal, .lambda_expr] {
-		return false
-	}
+	return callee
+}
+
+fn (tc &TypeChecker) literal_param_is_mut(node &flat.Node, param_idx int) ?bool {
 	mut index := 0
-	for i in 0 .. callee.children_count {
-		param := tc.child_of_kind(callee, i, .param) or { continue }
+	for i in 0 .. node.children_count {
+		param := tc.child_of_kind(node, i, .param) or { continue }
 		if index == param_idx {
 			return param.is_mut
 		}
 		index++
+	}
+	return none
+}
+
+fn (tc &TypeChecker) call_literal_param_is_mut(call flat.Node, param_idx int) bool {
+	if call.children_count == 0 { return false }
+	callee := tc.unwrap_callee(tc.a.child(&call, 0))
+	if callee.kind !in [.fn_literal, .lambda_expr] {
+		return false
+	}
+	return tc.literal_param_is_mut(callee, param_idx) or { false }
+}
+
+fn (tc &TypeChecker) call_value_param_is_mut(call &flat.Node, param_idx int, call_id flat.NodeId) bool {
+	if param_idx < 0 || call.children_count == 0 {
+		return false
+	}
+	callee_id := tc.a.child(call, 0)
+	raw := tc.a.node(callee_id)
+	if raw.kind == .selector {
+		return tc.selector_fn_value_param_is_mut(raw, param_idx)
+	}
+	callee := tc.unwrap_callee(callee_id)
+	match callee.kind {
+		.fn_literal, .lambda_expr {
+			return tc.literal_param_is_mut(callee, param_idx) or { false }
+		}
+		.ident {
+			return tc.local_fn_param_is_mut(callee, param_idx, call_id)
+		}
+		.index {
+			if callee.value == 'range' {
+				return false
+			}
+			if base := tc.first_child_node(callee) {
+				if base.kind == .ident && tc.local_fn_value_param_is_mut(base.value, param_idx, call_id) {
+					return true
+				}
+			}
+			if raw.kind == .index {
+				typ := tc.cached_expr_type(callee_id) or { tc.resolve_type(callee_id) }
+				fn_type := fn_type_from_type(typ) or { return false }
+				return fn_param_is_mut(fn_type, param_idx)
+			}
+		}
+		else {}
 	}
 	return false
 }
 
-fn (tc &TypeChecker) call_local_fn_value_param_is_mut(call flat.Node, param_idx int, call_id flat.NodeId) bool {
-	if call.children_count == 0 || param_idx < 0 {
-		return false
+fn (tc &TypeChecker) local_fn_value_param_is_mut(name string, param_idx int, call_id flat.NodeId) bool {
+	rhs_id := tc.local_decl_rhs_before(name, call_id) or { return false }
+	rhs := tc.unwrap_callee(rhs_id)
+	if rhs.kind in [.fn_literal, .lambda_expr] {
+		return tc.literal_param_is_mut(rhs, param_idx) or { false }
 	}
-	mut callee := tc.a.child_node(&call, 0)
-	for callee.kind in [.paren, .expr_stmt] && callee.children_count > 0 {
-		callee = tc.a.child_node(callee, 0)
+	if rhs.kind == .selector {
+		return tc.selector_fn_value_param_is_mut(rhs, param_idx)
 	}
-	if callee.kind == .index && callee.children_count > 0 && callee.value != 'range' {
-		callee = tc.a.child_node(callee, 0)
+	if tc.container_selector_fn_value_param_is_mut(rhs_id, param_idx) {
+		return true
 	}
-	if callee.kind != .ident {
-		return false
-	}
-	rhs_id := tc.local_decl_rhs_before(callee.value, call_id) or { return false }
-	mut rhs := tc.a.node(rhs_id)
-	for rhs.kind in [.paren, .expr_stmt] && rhs.children_count > 0 {
-		rhs = tc.a.child_node(rhs, 0)
-	}
-	if rhs.kind !in [.fn_literal, .lambda_expr] {
-		if rhs.kind == .selector {
-			return tc.selector_fn_value_param_is_mut(rhs, param_idx)
-		}
-		if tc.container_selector_fn_value_param_is_mut(rhs_id, param_idx) {
-			return true
-		}
-		return tc.container_fn_literal_param_is_mut(rhs_id, param_idx) or { false }
-	}
-	mut index := 0
-	for i in 0 .. rhs.children_count {
-		param := tc.child_of_kind(rhs, i, .param) or { continue }
-		if index == param_idx {
-			return param.is_mut
-		}
-		index++
-	}
-	return false
+	return tc.container_fn_literal_param_is_mut(rhs_id, param_idx) or { false }
 }
 
 fn (tc &TypeChecker) container_selector_fn_value_param_is_mut(id flat.NodeId, param_idx int) bool {
@@ -13590,15 +13610,7 @@ fn (tc &TypeChecker) container_fn_literal_param_is_mut(id flat.NodeId, param_idx
 	}
 	node := tc.a.node(id)
 	if node.kind in [.fn_literal, .lambda_expr] {
-		mut index := 0
-		for i in 0 .. node.children_count {
-			param := tc.child_of_kind(node, i, .param) or { continue }
-			if index == param_idx {
-				return param.is_mut
-			}
-			index++
-		}
-		return none
+		return tc.literal_param_is_mut(node, param_idx)
 	}
 	for child_id in tc.a.children_of(node) {
 		if result := tc.container_fn_literal_param_is_mut(child_id, param_idx) {
@@ -13606,50 +13618,6 @@ fn (tc &TypeChecker) container_fn_literal_param_is_mut(id flat.NodeId, param_idx
 		}
 	}
 	return none
-}
-
-fn (tc &TypeChecker) call_fn_typed_param_is_mut(call flat.Node, param_idx int) bool {
-	if call.children_count == 0 || param_idx < 0
-		|| !tc.valid_node_id(flat.NodeId(tc.fn_context.node_id)) {
-		return false
-	}
-	mut callee := tc.a.child_node(&call, 0)
-	for callee.kind in [.paren, .expr_stmt] && callee.children_count > 0 {
-		callee = tc.a.child_node(callee, 0)
-	}
-	if callee.kind != .ident {
-		return false
-	}
-	fn_node := tc.a.node(flat.NodeId(tc.fn_context.node_id))
-	for i in 0 .. fn_node.children_count {
-		param := tc.a.child_node(fn_node, i)
-		if param.kind != .param || param.value != callee.value {
-			continue
-		}
-		raw_type_id := tc.source_fn_alias_type_text_id(param.typ) or { param.typ }
-		modes := fn_diagnostic_parameter_modes_id(raw_type_id)
-		return param_idx < modes.len && modes[param_idx] == 'mut'
-	}
-	return false
-}
-
-fn (tc &TypeChecker) call_indexed_fn_value_param_is_mut(call flat.Node, param_idx int) bool {
-	if call.children_count == 0 || param_idx < 0 {
-		return false
-	}
-	callee_id := tc.a.child(&call, 0)
-	callee := tc.a.node(callee_id)
-	if callee.kind != .index || callee.value == 'range' {
-		return false
-	}
-	callee_type := tc.cached_expr_type(callee_id) or { tc.resolve_type(callee_id) }
-	fn_type := fn_type_from_type(callee_type) or { return false }
-	return param_idx < fn_type.params.len && fn_type.params[param_idx].is_mut
-}
-
-fn (tc &TypeChecker) call_field_param_is_mut(node flat.Node, param_idx int) bool {
-	callee := tc.first_child_node(&node) or { return false }
-	return tc.selector_fn_value_param_is_mut(callee, param_idx)
 }
 
 fn (tc &TypeChecker) selector_fn_value_param_is_mut(callee &flat.Node, param_idx int) bool {
@@ -13680,30 +13648,34 @@ fn (tc &TypeChecker) selector_fn_value_param_is_mut(callee &flat.Node, param_idx
 	return param_idx >= 0 && param_idx < params.len && params[param_idx].is_mut
 }
 
-fn (tc &TypeChecker) call_local_fn_param_is_mut(node flat.Node, param_idx int) bool {
-	mut callee := tc.first_child_node(&node) or { return false }
-	for callee.kind in [.paren, .expr_stmt] && callee.children_count > 0 {
-		callee = tc.a.child_node(callee, 0)
-	}
-	if callee.kind != .ident {
-		return false
-	}
+fn (tc &TypeChecker) local_fn_param_is_mut(callee &flat.Node, param_idx int, call_id flat.NodeId) bool {
+	mut known := false
 	if local_type := tc.cur_scope.lookup_id(callee.name_id()) {
 		if fn_type := fn_type_from_type(local_type) {
-			if param_idx >= 0 && param_idx < fn_type.params.len {
-				return fn_type.params[param_idx].is_mut
+			if fn_param_is_mut(fn_type, param_idx) {
+				return true
 			}
+			known = param_idx < fn_type.params.len
 		}
 	}
-	fn_id := flat.NodeId(tc.fn_context.node_id)
-	fn_node := tc.checked_node(fn_id) or { return false }
+	if tc.local_fn_value_param_is_mut(callee.value, param_idx, call_id) {
+		return true
+	}
+	fn_node := tc.checked_node(flat.NodeId(tc.fn_context.node_id)) or { return false }
 	for i in 0 .. fn_node.children_count {
-		param := tc.a.child_node(fn_node, i)
-		if param.kind != .param || param.value != callee.value {
+		param := tc.child_of_kind(fn_node, i, .param) or { continue }
+		if param.value != callee.value {
 			continue
 		}
-		modes := fn_diagnostic_parameter_modes_id(param.typ)
-		return param_idx >= 0 && param_idx < modes.len && modes[param_idx] == 'mut'
+		if !known {
+			modes := fn_diagnostic_parameter_modes_id(param.typ)
+			if param_idx < modes.len && modes[param_idx] == 'mut' {
+				return true
+			}
+		}
+		raw_type_id := tc.source_fn_alias_type_text_id(param.typ) or { param.typ }
+		modes := fn_diagnostic_parameter_modes_id(raw_type_id)
+		return param_idx < modes.len && modes[param_idx] == 'mut'
 	}
 	return false
 }
@@ -14909,41 +14881,31 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			}
 		}
 	}
-	if info.is_variadic {
-		for i in 1 + info.arg_offset .. node.children_count - 1 {
-			arg_id := tc.call_arg_value(tc.a.child(&node, i))
-			if spread_id := tc.spread_arg_child(arg_id) {
+	mut seen_spread := false
+	first_arg := 1 + info.arg_offset
+	for i in first_arg .. node.children_count {
+		arg_id := tc.call_arg_value(tc.a.child(&node, i))
+		if spread_id := tc.spread_arg_child(arg_id) {
+			if !info.is_variadic {
+				seen_spread = true
+				continue
+			}
+			if i + 1 < node.children_count {
 				spread_pos := tc.a.node(spread_id).pos
 				tc.record_error_at(.call_arg_mismatch, 'when forwarding a variadic variable, it must be the final argument', arg_id, token.new_span(spread_pos.id, int_max(0, spread_pos.offset - 3), spread_pos.end))
 				return
 			}
-		}
-		variadic_param_idx := info.params.len - 1
-		for i in 1 + info.arg_offset .. node.children_count {
-			arg_id := tc.call_arg_value(tc.a.child(&node, i))
-			logical_idx := i - 1 - info.arg_offset + recv_extra
-			if logical_idx > variadic_param_idx {
-				if _ := tc.spread_arg_child(arg_id) {
-					tc.record_error_at(.call_arg_mismatch, 'too many arguments in call to `${tc.call_display_name(node)}`', id, node.pos)
-					return
-				}
-			}
-		}
-	}
-	if !info.is_variadic {
-		mut seen_spread := false
-		for i in 1 + info.arg_offset .. node.children_count {
-			arg_id := tc.call_arg_value(tc.a.child(&node, i))
-			if _ := tc.spread_arg_child(arg_id) {
-				seen_spread = true
-			} else if seen_spread {
-				tc.record_error_at(.call_arg_mismatch, 'cannot have parameter after array decompose', id, node.pos)
+			if i - first_arg + recv_extra >= info.params.len {
+				tc.record_error_at(.call_arg_mismatch, 'too many arguments in call to `${tc.call_display_name(node)}`', id, node.pos)
 				return
 			}
+		} else if seen_spread {
+			tc.record_error_at(.call_arg_mismatch, 'cannot have parameter after array decompose', id, node.pos)
+			return
 		}
-		if seen_spread {
-			actual_count += tc.nonvariadic_spread_extra_arg_count(node, info, recv_extra)
-		}
+	}
+	if seen_spread {
+		actual_count += tc.nonvariadic_spread_extra_arg_count(node, info, recv_extra)
 	}
 	if (actual_count < info.params.len
 		&& actual_count < tc.min_required_arg_count(info) - ctx_count)
@@ -14965,53 +14927,33 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		}
 		expected_count := signature_param_count - recv_extra - ctx_count
 		found_count := actual_count - recv_extra
-		if expanded_multi_return_arg {
-			user_arg_count := node.children_count - 1 - info.arg_offset
-			if user_arg_count == 1 && found_count > expected_count {
-				arg_id := tc.call_arg_value(tc.a.child(&node, 1 + info.arg_offset))
-				multi := tc.resolve_type(arg_id)
-				if multi is MultiReturn {
-					grammar := if expected_count == 1 { 'argument' } else { 'arguments' }
-					tc.record_argument_error(.call_arg_mismatch, 'expected ${expected_count} ${grammar}, but got ${found_count} from multi-return ${Type(multi).name()}', arg_id)
-					return
-				}
-			}
-			grammar := if expected_count == 1 { 'argument' } else { 'arguments' }
-			pos := if int(expanded_overflow_arg) >= 0 {
-				tc.call_argument_diagnostic_pos(expanded_overflow_arg)
-			} else {
-				node.pos
-			}
-			tc.record_error_with_details_at(.call_arg_mismatch, 'expected ${expected_count} ${grammar}, but got ${found_count}',
-				id, pos, tc.call_count_mismatch_details(node, info0))
-			return
-		}
 		grammar := if expected_count == 1 { 'argument' } else { 'arguments' }
-		is_map_delete := info.name in ['map.delete', 'map__delete']
-		pos := if is_map_delete {
-			callee := tc.a.child_node(&node, 0)
-			if callee.kind == .selector {
-				tc.method_call_name_pos(node, callee)
-			} else {
-				node.pos
+		message := 'expected ${expected_count} ${grammar}, but got ${found_count}'
+		if expanded_multi_return_arg && node.children_count - first_arg == 1 && found_count > expected_count {
+			arg_id := tc.call_arg_value(tc.a.child(&node, first_arg))
+			multi := tc.resolve_type(arg_id)
+			if multi is MultiReturn {
+				tc.record_argument_error(.call_arg_mismatch, '${message} from multi-return ${Type(multi).name()}', arg_id)
+				return
 			}
-		} else if found_count > expected_count {
-			tc.surplus_call_args_pos(node, expected_count)
-		} else {
-			callee := tc.a.child_node(&node, 0)
-			if callee.kind == .selector {
-				tc.method_call_name_pos(node, callee)
-			} else {
-				node.pos
+		}
+		is_map_delete := !expanded_multi_return_arg && info.name in ['map.delete', 'map__delete']
+		mut pos := node.pos
+		if expanded_multi_return_arg {
+			if int(expanded_overflow_arg) >= 0 {
+				pos = tc.call_argument_diagnostic_pos(expanded_overflow_arg)
 			}
+		} else if !is_map_delete && found_count > expected_count {
+			pos = tc.surplus_call_args_pos(node, expected_count)
+		} else if callee := tc.child_of_kind(&node, 0, .selector) {
+			pos = tc.method_call_name_pos(node, callee)
 		}
 		details := if is_map_delete {
 			[]string{}
 		} else {
 			tc.call_count_mismatch_details(node, info0)
 		}
-		tc.record_error_with_details_at(.call_arg_mismatch, 'expected ${expected_count} ${grammar}, but got ${found_count}',
-			id, pos, details)
+		tc.record_error_with_details_at(.call_arg_mismatch, message, id, pos, details)
 		return
 	}
 	if info.has_receiver && info.params.len > 0 {
@@ -15188,7 +15130,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		// (it is inserted right after the receiver) while mapping the caller's
 		// positional arguments to the callee's params.
 		arg_shift := if ctx_omitted { ctx_count } else { 0 }
-		param_idx := i - 1 - info.arg_offset + (if info.has_receiver { 1 } else { 0 }) + arg_shift + expanded_arg_offset
+		argument_number := i - info.arg_offset + arg_shift + expanded_arg_offset
+		param_idx := argument_number - 1 + recv_extra
 		check_arg_id := tc.spread_arg_value(arg_id) or { arg_id }
 		has_dsl_scope := tc.call_arg_needs_array_dsl_scope(info.name, param_idx)
 		if has_dsl_scope {
@@ -15284,8 +15227,8 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				expected := info.params[multi_param_idx]
 				if !tc.receiver_compatible(actual, expected)
 					&& !tc.type_compatible(actual, expected) {
-					argument_number := multi_param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
-					tc.record_argument_error(.call_arg_mismatch, 'cannot use `${actual.name()}` as `${expected.name()}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}` from ${Type(multi_arg_type).name()}', check_arg_id)
+					multi_number := argument_number + multi_idx
+					tc.record_argument_error(.call_arg_mismatch, 'cannot use `${actual.name()}` as `${expected.name()}` in argument ${multi_number} to `${tc.call_argument_target_name(node, info)}` from ${Type(multi_arg_type).name()}', check_arg_id)
 				}
 			}
 			expanded_arg_offset += multi_arg_type.types.len - 1
@@ -15342,38 +15285,25 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 					actual = tc.array_of(tc.array_literal_elem_type(spread_node))
 				}
 				spread_pos := tc.a.node(spread_id).pos
-				argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
-				if unalias_type(unwrap_pointer(actual)) is ArrayFixed {
-					tc.record_error_at(.call_arg_mismatch, 'direct decomposition of fixed array is not allowed, convert the fixed array to normal array via arr[..]', spread_id, spread_pos)
-					tc.record_error_at(.call_arg_mismatch, '`ast.ArrayDecompose` (no value) used as value in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, token.new_span(spread_pos.id, int_max(0, spread_pos.offset - 3), spread_pos.end))
-					tc.pop_array_dsl_scope(has_dsl_scope)
-					continue
-				}
-				if array_like_elem_type(unwrap_pointer(actual)) == none {
-					tc.record_error_at(.call_arg_mismatch, 'decomposition can only be used on arrays', spread_id, spread_pos)
-					tc.record_error_at(.call_arg_mismatch, '`ast.ArrayDecompose` (no value) used as value in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, token.new_span(spread_pos.id, int_max(0, spread_pos.offset - 3), spread_pos.end))
-					tc.pop_array_dsl_scope(has_dsl_scope)
-					continue
-				}
-				allow_sum_variant := tc.call_param_has_open_generic_source_hinted(node, info, param_idx, mut param_hint)
-				if !tc.variadic_spread_arg_compatible(actual, expected_raw, allow_sum_variant) {
-					actual_elem := array_like_elem_type(unwrap_pointer(actual)) or {
-						Type(Unknown{})
-					}
-					actual_display := if unalias_type(elem_type) is Interface {
-						actual_elem.name()
+				spread_span := token.new_span(spread_pos.id, int_max(0, spread_pos.offset - 3), spread_pos.end)
+				source := unwrap_pointer(actual)
+				is_fixed := unalias_type(source) is ArrayFixed
+				actual_elem := array_like_elem_type(source)
+				if is_fixed || actual_elem == none {
+					message := if is_fixed {
+						'direct decomposition of fixed array is not allowed, convert the fixed array to normal array via arr[..]'
 					} else {
-						'...${actual_elem.name()}'
+						'decomposition can only be used on arrays'
 					}
-					expected_display := if unalias_type(elem_type) is Interface {
-						elem_type.name()
-					} else {
-						'...${elem_type.name()}'
-					}
+					tc.record_error_at(.call_arg_mismatch, message, spread_id, spread_pos)
+					tc.record_error_at(.call_arg_mismatch, '`ast.ArrayDecompose` (no value) used as value in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, spread_span)
+				} else if !tc.variadic_spread_arg_compatible(actual, expected_raw,
+					tc.call_param_has_open_generic_source_hinted(node, info, param_idx, mut param_hint)) {
+					prefix := if unalias_type(elem_type) is Interface { '' } else { '...' }
+					actual_type := actual_elem or { Type(Unknown{}) }
 					target_name := tc.call_argument_target_name(node, info)
-					message := 'cannot use `${actual_display}` as `${expected_display}` in argument ${argument_number} to `${target_name}`'
-					tc.record_error_at(.call_arg_mismatch, message, arg_id, token.new_span(spread_pos.id, int_max(0,
-						spread_pos.offset - 3), spread_pos.end))
+					message := 'cannot use `${prefix}${actual_type.name()}` as `${prefix}${elem_type.name()}` in argument ${argument_number} to `${target_name}`'
+					tc.record_error_at(.call_arg_mismatch, message, arg_id, spread_span)
 				}
 				tc.pop_array_dsl_scope(has_dsl_scope)
 				continue
@@ -15411,7 +15341,6 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 						}
 					}
 					if tc.call_has_explicit_generic_type_args(node) && !info.has_receiver {
-						argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
 						tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${call_argument_type_name(elem_type)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 					} else {
 						arg_text := tc.source_text_for_node(arg_id)
@@ -15451,55 +15380,43 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			}
 			expected = elem_type
 		}
-		if channel_method == .try_push && info.has_receiver
-			&& param_idx == 1 {
-			actual_push := unalias_type(tc.resolve_type(arg_id))
-			expected_push := unalias_type(expected)
-			if expected_push is Pointer {
-				expected_base := *expected_push.base_type
-				actual_base := if tc.type_compatible(actual_push, expected_base) {
-					actual_push
-				} else if actual_push is Pointer {
-					actual_push.base_type
+		if channel_method in [.try_push, .try_pop] && info.has_receiver && param_idx == 1 {
+			channel_arg := unalias_type(tc.resolve_type(arg_id))
+			channel_param := unalias_type(expected)
+			if channel_param is Pointer {
+				expected_base := *channel_param.base_type
+				push := channel_method == .try_push
+				keep_pointer := if push {
+					tc.type_compatible(channel_arg, expected_base)
 				} else {
-					actual_push
+					pop_arg := tc.a.node(tc.unwrap_paren_expr_id(arg_id))
+					!(pop_arg.kind == .prefix && pop_arg.op == .amp)
+						&& channel_element_storage_matches(channel_arg, expected_base)
+				}
+				actual_base := if keep_pointer {
+					channel_arg
+				} else if channel_arg is Pointer {
+					channel_arg.base_type
+				} else {
+					channel_arg
 				}
 				same_numeric_type := !call_arg_numeric_type(actual_base)
 					|| !call_arg_numeric_type(expected_base)
 					|| actual_base.source_type_id() == expected_base.source_type_id()
-				is_literal := tc.a.node(arg_id).kind == .float_literal
-				if is_literal || !same_numeric_type
+				if (push && tc.a.node(arg_id).kind == .float_literal) || !same_numeric_type
 					|| !tc.type_compatible(actual_base, expected_base) {
-					argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
-					tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual_push)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
+					if push {
+						tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, channel_arg)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
+					} else {
+						tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual_base)}` as argument for `try_pop` (`${call_argument_type_name(expected_base)}` expected)', arg_id)
+						tc.pop_array_dsl_scope(has_dsl_scope)
+						continue
+					}
 				}
 			}
-			tc.pop_array_dsl_scope(has_dsl_scope)
-			continue
-		}
-		if channel_method == .try_pop && info.has_receiver
-			&& param_idx == 1 {
-			actual_pop := unalias_type(tc.resolve_type(arg_id))
-			expected_pop := unalias_type(expected)
-			if expected_pop is Pointer {
-				expected_base := *expected_pop.base_type
-				pop_arg := tc.a.node(tc.unwrap_paren_expr_id(arg_id))
-				actual_base := if !(pop_arg.kind == .prefix && pop_arg.op == .amp)
-					&& channel_element_storage_matches(actual_pop, expected_base) {
-					actual_pop
-				} else if actual_pop is Pointer {
-					actual_pop.base_type
-				} else {
-					actual_pop
-				}
-				same_numeric_type := !call_arg_numeric_type(actual_base)
-					|| !call_arg_numeric_type(expected_base)
-					|| actual_base.source_type_id() == expected_base.source_type_id()
-				if !same_numeric_type || !tc.type_compatible(actual_base, expected_base) {
-					tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual_base)}` as argument for `try_pop` (`${call_argument_type_name(expected_base)}` expected)', arg_id)
-					tc.pop_array_dsl_scope(has_dsl_scope)
-					continue
-				}
+			if channel_method == .try_push {
+				tc.pop_array_dsl_scope(has_dsl_scope)
+				continue
 			}
 		}
 		mut_arg_node := tc.a.node(arg_id)
@@ -15509,7 +15426,6 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		}
 		if mut_arg_node.kind == .map_init && mut_arg_node.children_count == 0
 			&& mut_arg_node.source_value_id() == 0 && unalias_type(expected) is Struct {
-			argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
 			tc.record_error_at(.call_arg_mismatch, '`{}` can not be used for initialising empty structs any more. Use `${unalias_type(expected).name()}{}` instead.', arg_id, mut_arg_node.pos)
 			tc.record_error_at(.call_arg_mismatch, '`map{  }` (no value) used as value in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, mut_arg_node.pos)
 			tc.pop_array_dsl_scope(has_dsl_scope)
@@ -15522,12 +15438,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				&& param_idx == 1) || tc.call_param_is_mut_hinted(info, param_idx, mut param_hint)
 				|| tc.explicit_generic_source_param_is_mut_hinted(node, info, param_idx, mut param_hint)
 				|| (info.name.len == 0
-					&& (tc.call_literal_param_is_mut(node, param_idx)
-						|| tc.call_field_param_is_mut(node, param_idx)
-						|| tc.call_local_fn_param_is_mut(node, param_idx)
-						|| tc.call_local_fn_value_param_is_mut(node, param_idx, id)
-						|| tc.call_fn_typed_param_is_mut(node, param_idx)
-						|| tc.call_indexed_fn_value_param_is_mut(node, param_idx)))
+					&& tc.call_value_param_is_mut(&node, param_idx, id))
 		}
 		if param_is_mut && mut_arg_node.is_mut {
 			tc.check_locked_shared_base_lvalue_mutation(arg_id)
@@ -15621,7 +15532,6 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			}
 			tc.record_argument_error(.call_arg_mismatch, '${call_kind} `${target}` parameter ${param_label} is `mut`, so use `mut ${arg_text}` instead', arg_id)
 			if call_kind == 'function' && mut_arg_node.kind in [.ident, .array_literal] {
-				argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
 				actual := tc.resolve_type(arg_id)
 				tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			}
@@ -15668,7 +15578,6 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 					// `mut param &T`; the expression itself still has type `T`.
 				} else {
 					tc.pop_array_dsl_scope(has_dsl_scope)
-					argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
 					tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual_slot)}` as `${call_argument_type_name(expected_pointer_slot)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 					continue
 				}
@@ -15736,7 +15645,6 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			if !tc.errors.any(it.node == arg_id && it.msg.contains('(used before declaration)'))
 				&& !tc.expr_subtree_has_undefined_ident_error(arg_id)
 				&& !tc.expr_subtree_has_no_value_error(arg_id) {
-				argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
 				tc.record_error(.call_arg_mismatch, '`${tc.source_text_for_node(arg_id)}` (no value) used as value in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			}
 			continue
@@ -15806,11 +15714,6 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				|| allow_mut_receiver
 			mutable_interface_impl_arg = allow_mut_receiver
 		}
-		argument_number := param_idx + 1 - (if info.has_receiver {
-			1
-		} else {
-			0
-		})
 		if expected_value is FnType && actual_value is FnType
 			&& generic_callback_array_return_mismatch(actual_value, expected_value) {
 			mut expected_display := call_argument_type_name(expected)
@@ -16111,17 +16014,12 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				&& tc.method_receiver_compatible(actual, expected, info.name) {
 				continue
 			}
-			if tc.a.nodes[int(arg_id)].is_mut
-				&& tc.mut_optional_pointer_arg_compatible(actual, expected) {
-				continue
-			}
-			if tc.a.nodes[int(arg_id)].is_mut && expected is Pointer
-				&& tc.type_compatible(actual, expected.base_type) {
-				continue
-			}
-			if tc.a.nodes[int(arg_id)].is_mut && requires_mut_pointer_slot
-				&& tc.mut_pointer_slot_arg_compatible(actual, expected_pointer_slot) {
-				continue
+			if mut_arg_node.is_mut {
+				if tc.mut_optional_pointer_arg_compatible(actual, expected)
+					|| (expected is Pointer && tc.type_compatible(actual, expected.base_type))
+					|| (requires_mut_pointer_slot && tc.mut_pointer_slot_arg_compatible(actual, expected_pointer_slot)) {
+					continue
+				}
 			}
 			if base := tc.mut_param_expr_base(arg_id, actual) {
 				if tc.type_compatible(base, expected)
@@ -16138,37 +16036,19 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				continue
 			}
 			call_name := if info.name.len > 0 { info.name } else { tc.call_display_name(node) }
-			if tc.c_call_arg_compatible(call_name, arg_id, expected, actual) {
+			if tc.c_call_arg_compatible(call_name, arg_id, expected, actual)
+				|| (expected is Pointer && tc.expr_tail_is_nil(arg_id))
+				|| tc.explicit_address_arg_compatible(arg_id, actual, expected)
+				|| tc.explicit_mut_pointer_arg_compatible(arg_id, expected)
+				|| (param_is_shared && tc.shared_arg_pointer_compatible(actual, expected)) {
 				continue
 			}
-			if expected is Pointer && tc.expr_tail_is_nil(arg_id) {
-				continue
-			}
-			if tc.explicit_address_arg_compatible(arg_id, actual, expected) {
-				continue
-			}
-			if tc.explicit_mut_pointer_arg_compatible(arg_id, expected) {
-				continue
-			}
-			if param_is_shared && tc.shared_arg_pointer_compatible(actual, expected) {
-				continue
-			}
-			if free_array_arg_compatible(info.name, param_idx, expected, actual) {
-				continue
-			}
-			if actual is Alias && tc.type_compatible(actual.base_type, expected) {
-				continue
-			}
-			if tc.pointer_argument_compatible(info.name, arg_id, expected, actual) {
-				continue
-			}
-			if tc.array_insert_prepend_many_arg_compatible(node, info, param_idx, actual) {
-				continue
-			}
-			if tc.array_dsl_fn_arg_compatible(node, info, param_idx, actual) {
-				continue
-			}
-			if tc.is_os_args_contains_call(node) && param_idx == 1 && actual is String {
+			if free_array_arg_compatible(info.name, param_idx, expected, actual)
+				|| (actual is Alias && tc.type_compatible(actual.base_type, expected))
+				|| tc.pointer_argument_compatible(info.name, arg_id, expected, actual)
+				|| tc.array_insert_prepend_many_arg_compatible(node, info, param_idx, actual)
+				|| tc.array_dsl_fn_arg_compatible(node, info, param_idx, actual)
+				|| (tc.is_os_args_contains_call(node) && param_idx == 1 && actual is String) {
 				continue
 			}
 			if actual is OptionType && expected !is OptionType {

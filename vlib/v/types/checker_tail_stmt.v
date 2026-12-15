@@ -143,8 +143,24 @@ fn (tc &TypeChecker) expression_node_used_as_value(id flat.NodeId) bool {
 	return false
 }
 
-@[direct_array_access]
 fn (mut tc TypeChecker) check_statement_sequence(node flat.Node, body_start int, value_tail bool) {
+	tc.check_sequence(&node, body_start, if value_tail {
+		StatementSequence.value_branch
+	} else {
+		StatementSequence.block
+	})
+}
+
+enum StatementSequence {
+	block
+	value_branch
+	function_body
+}
+
+@[direct_array_access]
+fn (mut tc TypeChecker) check_sequence(node &flat.Node, body_start int, kind StatementSequence) {
+	function_body := kind == .function_body
+	// An empty outer map can be reused and cleared after the sequence.
 	had_saved_smartcasts := tc.smartcasts.len > 0
 	saved_smartcasts := if had_saved_smartcasts {
 		clone_smartcasts(tc.smartcasts)
@@ -153,7 +169,11 @@ fn (mut tc TypeChecker) check_statement_sequence(node flat.Node, body_start int,
 	}
 	defer {
 		if had_saved_smartcasts {
-			tc.smartcasts = saved_smartcasts
+			tc.smartcasts = if function_body {
+				clone_smartcasts(saved_smartcasts)
+			} else {
+				saved_smartcasts
+			}
 		} else {
 			tc.smartcasts.clear()
 		}
@@ -162,17 +182,30 @@ fn (mut tc TypeChecker) check_statement_sequence(node flat.Node, body_start int,
 	mut sequence_exited := false
 	mut unreachable_id := flat.empty_node
 	for i in body_start .. node.children_count {
-		child_id := tc.a.child(&node, i)
+		child_id := tc.a.child(node, i)
 		child := tc.a.node(child_id)
+		if function_body && child.kind == .param {
+			continue
+		}
+		if function_body && tc.valid_diagnostic_fast {
+			tc.check_stmt_node(child_id)
+			tc.fn_context.continue_after_unknown_ident = false
+			tc.apply_post_statement_smartcasts(child_id)
+			continue
+		}
 		if child.kind == .label_stmt {
 			sequence_exited = false
 			unreachable_id = flat.empty_node
 		} else if sequence_exited && !tc.valid_node_id(unreachable_id) {
 			unreachable_id = child_id
 		}
+		error_count := tc.errors.len
 		// A loop jump is a statement even at the tail of a value branch. Its
 		// ownership hook must record the snapshot consumed by code generation.
-		is_value_tail := value_tail && i == last_idx && child.kind !in [.break_stmt, .continue_stmt]
+		is_value_tail := kind == .value_branch && i == last_idx && child.kind !in [
+			.break_stmt,
+			.continue_stmt,
+		]
 		if is_value_tail {
 			if node.kind == .match_branch {
 				if expected := tc.match_branch_enum_context(child_id) {
@@ -183,14 +216,23 @@ fn (mut tc TypeChecker) check_statement_sequence(node flat.Node, body_start int,
 		} else {
 			tc.check_stmt_node(child_id)
 		}
+		continue_after_unknown_ident := tc.fn_context.continue_after_unknown_ident
+		if function_body {
+			tc.fn_context.continue_after_unknown_ident = false
+		}
 		tc.apply_post_statement_smartcasts(child_id)
 		$if ownership ? {
-			if !is_value_tail {
+			if !function_body && !is_value_tail {
 				tc.ownership_flush_value_branch_moves()
 			}
 		}
 		if tc.statement_exits_sequence(child_id, child) {
 			sequence_exited = true
+		}
+		if function_body && !continue_after_unknown_ident && child.kind != .comptime_if
+			&& tc.new_error_kind_since(error_count, .unknown_ident)
+			&& !tc.new_errors_are_forward_decl_unknowns(error_count) {
+			break
 		}
 	}
 	tc.report_unreachable_statement(unreachable_id)

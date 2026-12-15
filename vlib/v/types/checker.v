@@ -16044,57 +16044,7 @@ fn (mut tc TypeChecker) check_fn_body(node flat.Node) {
 	if tc.fn_context.has_goto_nodes {
 		tc.initialize_pointer_alias_goto_targets()
 	}
-	had_saved_smartcasts := tc.smartcasts.len > 0
-	saved_smartcasts := if had_saved_smartcasts {
-		clone_smartcasts(tc.smartcasts)
-	} else {
-		// The empty map may be reused throughout this function; the deferred clear
-		// below restores the empty outer context without allocating a clone for
-		// every checked function.
-		tc.smartcasts
-	}
-	defer {
-		if had_saved_smartcasts {
-			tc.smartcasts = clone_smartcasts(saved_smartcasts)
-		} else {
-			tc.smartcasts.clear()
-		}
-	}
-	mut sequence_exited := false
-	mut unreachable_id := flat.empty_node
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
-		child := tc.a.child_node(&node, i)
-		if child.kind == .param {
-			continue
-		}
-		if tc.valid_diagnostic_fast {
-			tc.check_stmt_node(child_id)
-			tc.fn_context.continue_after_unknown_ident = false
-			tc.apply_post_statement_smartcasts(child_id)
-			continue
-		}
-		if child.kind == .label_stmt {
-			sequence_exited = false
-			unreachable_id = flat.empty_node
-		} else if sequence_exited && !tc.valid_node_id(unreachable_id) {
-			unreachable_id = child_id
-		}
-		error_count := tc.errors.len
-		tc.check_stmt_node(child_id)
-		continue_after_unknown_ident := tc.fn_context.continue_after_unknown_ident
-		tc.fn_context.continue_after_unknown_ident = false
-		tc.apply_post_statement_smartcasts(child_id)
-		if tc.statement_exits_sequence(child_id, child) {
-			sequence_exited = true
-		}
-		if tc.new_error_kind_since(error_count, .unknown_ident) && child.kind != .comptime_if
-			&& !tc.new_errors_are_forward_decl_unknowns(error_count)
-			&& !continue_after_unknown_ident {
-			break
-		}
-	}
-	tc.report_unreachable_statement(unreachable_id)
+	tc.check_sequence(&node, 0, .function_body)
 }
 
 fn (tc &TypeChecker) new_errors_are_forward_decl_unknowns(start int) bool {
