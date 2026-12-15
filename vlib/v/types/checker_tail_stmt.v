@@ -21305,6 +21305,13 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 			}
 		}
 		if shape.has(.dotted) && name_id !in tc.structs && name_id !in tc.type_aliases.ids {
+			// `mod.Box[main.Doc]`, which locks the program type `Doc`, is registered as
+			// `mod.Box[Doc]`. The C name of `main.Box[int]` needs its own `main.`.
+			if shape.has(.bracketed) && !query.has(.main_prefix) {
+				if unlocked_id := flat.source_type_existing_id(strip_main_module_qualifier(name)) {
+					if unlocked_id in tc.structs { return tc.c_struct_type_name(unlocked_id) }
+				}
+			}
 			// An import-alias prefix (`json.Any` for `import x.json2 as json`)
 			// can survive in recorded types; resolve by unique short name.
 			if resolved_source_id := tc.unique_qualified_type_name(flat.source_type_syntax(name_id).unqualified()) {
@@ -21385,6 +21392,26 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		return 'multi_return_${parts.join('_')}'
 	}
 	return 'int'
+}
+
+// strip_main_module_qualifier turns `main.Point` into `Point` everywhere in a
+// type text (`[]main.Point`, `map[string]main.Point`), but keeps `domain.Point`.
+pub fn strip_main_module_qualifier(name string) string {
+	if !name.contains('main.') {
+		return name
+	}
+	mut sb := strings.new_builder(name.len)
+	mut i := 0
+	for i < name.len {
+		if name[i] == `m` && name[i..].starts_with('main.') && (i == 0
+			|| !(name[i - 1].is_alnum() || name[i - 1] == `_` || name[i - 1] == `.`)) {
+			i += 5
+			continue
+		}
+		sb.write_u8(name[i])
+		i++
+	}
+	return sb.str()
 }
 
 // Foreign struct and union declarations share the semantic Struct type. The
