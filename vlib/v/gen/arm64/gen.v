@@ -636,7 +636,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 	mut reg_idx := 0
 	mut float_reg_idx := 0
 	mut stack_arg_off := 16
-	for pi, pid in func.params {
+	for _, pid in func.params {
 		param_val := g.m.values[pid]
 		param_size := g.m.type_size(param_val.typ)
 		if g.is_float_type(param_val.typ) {
@@ -666,8 +666,10 @@ fn (mut g Gen) gen_func(func_idx int) {
 			continue
 		}
 		// Incoming integer registers remain intact until the first clobber.
-		if reg_idx < 8 && pi < g.param_uses.len && param_val.index == pi
-			&& !g.param_uses[pi].needs_slot && g.regalloc_scalar(pid) {
+		param_index := param_val.index
+		if reg_idx < 8 && param_index >= 0 && param_index < g.param_uses.len
+			&& func.params[param_index] == pid && !g.param_uses[param_index].needs_slot
+			&& g.regalloc_scalar(pid) {
 			// Encode x0-x7 as 1-8 since zero means no register home.
 			g.regalloc_assign_home(pid, reg_idx, 1)
 			// Slot-based consumers must not read an uninitialized spill.
