@@ -56,7 +56,7 @@ jobs:
       - uses: ./.github/actions/setup-v
         with:
           symlink: false
-      - name: Build and run a program in the selected dialect
+      - name: Run a program and check self-compilation in the selected dialect
         env:
           CC: ${{ matrix.cc }}
           STD: ${{ matrix.std }}
@@ -70,26 +70,28 @@ jobs:
           fi
           output=$(./v -cc "$CC" -std "$STD" -gc none "${flags[@]}" run "$RUNNER_TEMP/hello.v")
           test "$output" = hi
-      - name: Check self-compilation or the known C89 blocker
-        env:
-          CC: ${{ matrix.cc }}
-          STD: ${{ matrix.std }}
-        run: |
-          set -euo pipefail
-          if ./v -cc "$CC" -std "$STD" -gc none -o v_older cmd/v >build.log 2>&1; then
-            output=$(./v_older -cc "$CC" -std "$STD" -gc none run "$RUNNER_TEMP/hello.v")
+
+          # Check self-compilation with the same native helper selection.
+          if ./v -cc "$CC" -std "$STD" -gc none "${flags[@]}" -o v_older cmd/v >build.log 2>&1; then
+            output=$(./v_older -cc "$CC" -std "$STD" -gc none "${flags[@]}" run "$RUNNER_TEMP/hello.v")
             test "$output" = hi
           else
             cat build.log
-            if [[ "$STD" == gnu89 && "$CC" == gcc-* ]]; then
-              grep -Fq 'posix_spawn_nix.c' build.log
-              grep -Fq 'loop initial declarations are only allowed in C99' build.log
-            elif [[ "$STD" == gnu89 ]]; then
-              grep -Fq "error: redefinition of 'i'" build.log
-              grep -Fq 'v3_indent_multiline' build.log
-            else
-              grep -Fq 'C89 output still requires GNU statement expression' build.log
+            # Allow only the observed errors. A known failure must not hide a new one.
+            grep 'error:' build.log > errors.log
+            if [[ "$STD" != gnu89 ]] && grep -Fq "C${STD#c} output still requires GNU statement expression" errors.log; then
               grep -Fq 'select a newer standard or use -c-extensions=gnu' build.log
+              expected="^error: C${STD#c} output still requires GNU statement expression in "
+            elif [[ "$CC" == gcc-* && "$STD" == gnu89 ]]; then
+              expected='posix_spawn_nix\.c:.*error: .*loop initial declarations are only allowed in C99'
+            elif [[ "$CC" == gcc-* ]]; then
+              expected='execute_capture_nix\.[ch]:.*error: C\+\+ style comments are not allowed in ISO C90'
+            else
+              expected="run_signals_nix\.c:.*error: redefinition of 'i'"
+              expected+="|src\.c:.*error: passing '(bool|u8|i64)\[[0-9]+\]'.*to parameter of incompatible type 'const void \*'"
+            fi
+            if grep -Ev "$expected" errors.log; then
+              exit 1
             fi
             echo "::warning::Self-compilation blocked for $CC -std=$STD (see #33342)"
           fi
