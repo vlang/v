@@ -104,18 +104,24 @@ fn (h HStmt) more_results() !bool {
 	return true
 }
 
-// read_single_int reads the first column of the first row of the current
-// result set as an int, for single-value batches like SELECT SCOPE_IDENTITY().
-fn (mut h HStmt) read_single_int() !int {
-	h.prepare_read()!
-	rows := h.read_rows()!
-	if rows.len == 0 || rows[0].vals.len == 0 {
-		return error('db.mssql: value result set is empty')
+// read_insert_identity skips row counts and any trigger results. With NOCOUNT ON
+// the first result can already contain the identity.
+fn (mut h HStmt) read_insert_identity() !int {
+	mut identity := 0
+	for {
+		h.column_count = h.retrieve_column_count()!
+		if h.column_count == 1 && h.read_column_names()! == ['v_insert_identity'] {
+			h.prepare_read()!
+			rows := h.read_rows()!
+			if rows.len > 0 && !rows[0].is_null(0) {
+				identity = rows[0].val(0).int()
+			}
+		}
+		if !h.more_results()! {
+			break
+		}
 	}
-	if rows[0].is_null(0) {
-		return error('db.mssql: value result is NULL')
-	}
-	return rows[0].val(0).int()
+	return identity
 }
 
 // indicator_is_null reports whether an indicator cell holds SQL_NULL_DATA.
@@ -236,10 +242,14 @@ fn (h HStmt) read_rows() ![]Row {
 			mut nulls := []bool{len: h.buffers.len}
 			mut has_null := false
 			for i, content in h.buffers {
-				row << unsafe { cstring_to_vstring(content.data) }
 				if indicator_is_null(h.indicators[i]) {
+					// A NULL fetch may leave the previous row in the bound buffer.
+					row << ''
 					nulls[i] = true
 					has_null = true
+				} else {
+					// SQL_C_CHAR supplies a terminated string for non-NULL cells.
+					row << unsafe { cstring_to_vstring(content.data) }
 				}
 			}
 			mut r := Row{ vals: row }

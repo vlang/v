@@ -191,7 +191,7 @@ fn has_output_clause(q string) bool {
 // generated id can be read back before the batch (scope) ends. The appended
 // lookup takes no parameters, so the bind count of the batch is unchanged.
 fn insert_batch_query(q string) string {
-	return '${q}; SELECT SCOPE_IDENTITY()'
+	return '${q}\n; SELECT SCOPE_IDENTITY() AS v_insert_identity'
 }
 
 // exec executes a sql query, binding one value per `?` marker. A none value is
@@ -226,9 +226,8 @@ pub fn (mut conn Connection) exec(q string, params []?string) !Result {
 		// then report the INSERT result shape callers already expect: no rows.
 		// A separate `SELECT SCOPE_IDENTITY()` batch would see NULL because a
 		// new batch is a new scope.
-		if hstmt.more_results()! {
-			conn.last_insert_id = hstmt.read_single_int() or { 0 }
-		}
+		conn.last_insert_id = 0
+		conn.last_insert_id = hstmt.read_insert_identity()!
 		return Result{
 			names:             []string{}
 			rows:              []Row{}

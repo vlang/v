@@ -26,9 +26,9 @@ fn test_is_insert_stmt_rejects_other_batches() {
 }
 
 fn test_insert_batch_query_keeps_identity_in_scope() {
-	q := 'INSERT INTO "users" ("name") VALUES (?)'
+	q := 'INSERT INTO "users" ("name") VALUES (?) -- comment'
 	batch := insert_batch_query(q)
-	assert batch == q + '; SELECT SCOPE_IDENTITY()'
+	assert batch == q + '\n; SELECT SCOPE_IDENTITY() AS v_insert_identity'
 	// The appended lookup takes no parameters, so the bind count is unchanged.
 	assert batch.count('?') == q.count('?')
 }

@@ -121,11 +121,24 @@ fn test_parameterized_exec_and_last_id() {
 	res := conn.exec('select name, note from vlang_mssql_bind_test where name = ?', ['alice'])!
 	assert res.rows == [mssql.Row{ vals: ['alice', 'hello'] }]
 
-	conn.exec('insert into vlang_mssql_bind_test (name, note) values (?, ?)', ['bob', none])!
+	conn.query('SET NOCOUNT ON')!
+	conn.exec('insert into vlang_mssql_bind_test (name, note) values (?, ?) -- comment', [
+		'bob',
+		none,
+	])!
 	assert conn.last_id() == 2
-	null_res := conn.exec('select name, note from vlang_mssql_bind_test where name = ?', ['bob'])!
-	assert null_res.rows[0].vals[0] == 'bob'
-	assert null_res.rows[0].is_null(1)
+	null_res := conn.query('select name, note from vlang_mssql_bind_test order by id')!
+	assert null_res.rows.len == 2
+	assert null_res.rows[0].val(1) == 'hello'
+	assert null_res.rows[1].val(0) == 'bob'
+	assert null_res.rows[1].is_null(1)
+	assert null_res.rows[1].val(1) == ''
+	conn.query('create table #no_identity (name varchar(32))')!
+	conn.query("insert into #no_identity (name) values ('no identity')")!
+	assert conn.last_id() == 0
+	output := conn.query("insert into vlang_mssql_bind_test (name) output upper(inserted.name) values ('claire')")!
+	assert output.rows.len == 1
+	assert output.rows[0].val(0) == 'CLAIRE'
 }
 
 fn connect_with_retry() !mssql.Connection {
