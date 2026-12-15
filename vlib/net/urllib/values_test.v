@@ -38,3 +38,16 @@ fn test_set_missing_key() {
 	vals := values.get_all('err')
 	assert vals == ['err1']
 }
+
+fn test_del_removes_every_value_of_the_key() {
+	mut values := Values{}
+	values.add('key', 'value1')
+	values.add('key', 'value2')
+	values.add('other', 'value3')
+	values.add('key', 'value4')
+	values.del('key')
+	assert values.get_all('key') == []
+	assert values.get_all('other') == ['value3']
+	assert values.len == 1
+	assert values.encode() == 'other=value3'
+}

@@ -68,11 +68,12 @@ fn executable_fallback() string {
 }
 
 // cp_all will recursively copy `src` to `dst`, optionally overwriting files or dirs in `dst`.
+// If the source is missing, the error includes its path.
 pub fn cp_all(src string, dst string, overwrite bool) ! {
 	source_path := real_path(src)
 	dest_path := real_path(dst)
 	if !exists(source_path) {
-		return error("Source path doesn't exist")
+		return error("Source path doesn't exist: ${src}")
 	}
 	// single file copy
 	if !is_dir(source_path) {
@@ -135,12 +136,18 @@ pub fn mv_by_cp(source string, target string, opts MvParams) ! {
 	rm(source)!
 }
 
-// mv moves files or folders from `src` to `dst`.
+// mv moves `source` into an existing directory or renames it to `target`.
+// If renaming fails, mv falls back to copying and removing the source.
 pub fn mv(source string, target string, opts MvParams) ! {
 	if !opts.overwrite && exists(target) {
 		return error('target path already exist')
 	}
-	rename(source, target) or { mv_by_cp(source, target, opts)! }
+	destination := if is_dir(target) {
+		join_path_single(target.trim_right(path_separator), file_name(source.trim_right(path_separator)))
+	} else {
+		target
+	}
+	rename(source, destination) or { mv_by_cp(source, target, opts)! }
 }
 
 // read_lines reads the file in `path` into an array of lines.
@@ -396,14 +403,19 @@ pub fn dir(path string) string {
 	if path == '' {
 		return '.'
 	}
-	pos := last_separator_index(path, path.len, backslash_separates(path))
+	bslash_separates := backslash_separates(path)
+	pos := last_separator_index(path, path.len, bslash_separates)
 	if pos == -1 {
 		return '.'
 	}
-	if pos == 0 {
+	mut end := pos
+	for end > 0 && (path[end - 1] == fslash || (bslash_separates && path[end - 1] == bslash)) {
+		end--
+	}
+	if end == 0 {
 		return path[..1]
 	}
-	return path[..pos]
+	return path[..end]
 }
 
 // base returns the last element of path.

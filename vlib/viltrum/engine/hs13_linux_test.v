@@ -94,6 +94,10 @@ fn load_test_pair(name string) &CertPair {
 	}
 	C.mbedtls_entropy_init(&s.entropy)
 	C.mbedtls_ctr_drbg_init(&s.drbg)
+	defer {
+		C.mbedtls_ctr_drbg_free(&s.drbg)
+		C.mbedtls_entropy_free(&s.entropy)
+	}
 	assert C.viltrum_tls_seed(&s.drbg, &s.entropy) == 0
 	return s.load_pair() or { panic(err) }
 }
@@ -105,6 +109,7 @@ fn test_rsa_pss_signatures_verify() {
 		return
 	}
 	mut p := load_test_pair('a')
+	defer { p.free() }
 	assert p.own
 	mut sig := []u8{len: 256}
 	for i in 0 .. 64 {
@@ -172,6 +177,7 @@ fn test_hs13_flight_on_rfc8448() {
 		return
 	}
 	mut p := load_test_pair('a')
+	defer { p.free() }
 	ch := unhex(r8448_client_hello)
 	mut h := C.viltrum_hs13_hello{}
 	assert C.viltrum_hs13_parse(ch.data, u64(ch.len), &h) == 1
