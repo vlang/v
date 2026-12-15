@@ -27,7 +27,7 @@ const pairs = [
 	TestPair{'easure.', 'ZWFzdXJlLg=='},
 	TestPair{'asure.', 'YXN1cmUu'},
 	TestPair{'sure.', 'c3VyZS4='},
-]
+]!
 
 const man_pair = TestPair{'Man is distinguished, not only by his reason, but by this singular passion from other animals, which is a lust of the mind, that by a perseverance of delight in the continued and indefatigable generation of knowledge, exceeds the short vehemence of any carnal pleasure.', 'TWFuIGlzIGRpc3Rpbmd1aXNoZWQsIG5vdCBvbmx5IGJ5IGhpcyByZWFzb24sIGJ1dCBieSB0aGlzIHNpbmd1bGFyIHBhc3Npb24gZnJvbSBvdGhlciBhbmltYWxzLCB3aGljaCBpcyBhIGx1c3Qgb2YgdGhlIG1pbmQsIHRoYXQgYnkgYSBwZXJzZXZlcmFuY2Ugb2YgZGVsaWdodCBpbiB0aGUgY29udGludWVkIGFuZCBpbmRlZmF0aWdhYmxlIGdlbmVyYXRpb24gb2Yga25vd2xlZGdlLCBleGNlZWRzIHRoZSBzaG9ydCB2ZWhlbWVuY2Ugb2YgYW55IGNhcm5hbCBwbGVhc3VyZS4='}
 
@@ -120,7 +120,10 @@ fn test_url_decode_str() {
 	assert test == 'Hello Base64Url encoding!'
 }
 
-const embedded_nul_bytes = [u8(`A`), 0, `C`]
+const embedded_nul_data = [u8(`A`), 0, `C`]!
+
+// The byte APIs only read this view of the static fixture.
+const embedded_nul_bytes = unsafe { (&embedded_nul_data[0]).vbytes(embedded_nul_data.len) }
 
 fn test_encode_null_u8() {
 	assert base64.encode(embedded_nul_bytes) == 'QQBD'
@@ -183,29 +186,34 @@ fn test_decode_strict_accepts_canonical_base64() {
 	}
 }
 
+struct InvalidInput {
+	input  string
+	offset int
+}
+
 fn test_decode_strict_reports_the_offset_of_invalid_input() {
-	cases := {
-		'!!!!':         0
-		'QUJ':          3
-		'QUJDR':        5
-		'Zm9v\n':       4
-		'Zm9 ':         3
-		'Zm9v\r\nZm9v': 4
-		'ab-_':         2
-		'QQ=A':         3
-		'=QQQ':         0
-		'====':         0
-		'Q===':         1
-		'Zm9vYmFy===':  8
-		'QQQ==':        4
-		'QQ=':          3
-		'Zh==':         1
-		'Zm9=':         2
-		'Zm\xc3\xa9':   2
-		'Zh==A':        1
-		'Zh=A':         1
-	}
-	for input, offset in cases {
+	for invalid in [
+		InvalidInput{'!!!!', 0},
+		InvalidInput{'QUJ', 3},
+		InvalidInput{'QUJDR', 5},
+		InvalidInput{'Zm9v\n', 4},
+		InvalidInput{'Zm9 ', 3},
+		InvalidInput{'Zm9v\r\nZm9v', 4},
+		InvalidInput{'ab-_', 2},
+		InvalidInput{'QQ=A', 3},
+		InvalidInput{'=QQQ', 0},
+		InvalidInput{'====', 0},
+		InvalidInput{'Q===', 1},
+		InvalidInput{'Zm9vYmFy===', 8},
+		InvalidInput{'QQQ==', 4},
+		InvalidInput{'QQ=', 3},
+		InvalidInput{'Zh==', 1},
+		InvalidInput{'Zm9=', 2},
+		InvalidInput{'Zm\xc3\xa9', 2},
+		InvalidInput{'Zh==A', 1},
+		InvalidInput{'Zh=A', 1},
+	]! {
+		input, offset := invalid.input, invalid.offset
 		if decoded := base64.decode_strict(input) {
 			assert false, '`${input}` decoded as ${decoded}'
 		} else {
@@ -228,11 +236,17 @@ fn test_decode_strict_rejects_what_decode_accepts_silently() {
 
 fn test_decode_strict_accepts_a_padded_group_only_if_it_is_canonical() {
 	alphabet := 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+	mut one_byte_group := [u8(`Q`), 0, `=`, `=`, 0]!
+	mut two_byte_group := [u8(`Q`), `Q`, 0, `=`, 0]!
 	for digit, c in alphabet {
-		symbol := c.ascii_str()
+		one_byte_group[1] = c
+		two_byte_group[2] = c
+		// View the NUL-terminated buffers for the duration of each check.
+		one_byte := unsafe { tos(&one_byte_group[0], one_byte_group.len - 1) }
+		two_bytes := unsafe { tos(&two_byte_group[0], two_byte_group.len - 1) }
 		// One decoded byte leaves four unused bits; two bytes leave two.
-		assert_strict_padded_group('Q${symbol}==', digit % 16 == 0)
-		assert_strict_padded_group('QQ${symbol}=', digit % 4 == 0)
+		assert_strict_padded_group(one_byte, digit % 16 == 0)
+		assert_strict_padded_group(two_bytes, digit % 4 == 0)
 	}
 }
 

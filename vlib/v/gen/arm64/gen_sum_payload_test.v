@@ -69,10 +69,11 @@ fn test_inline_sum_member_copy_uses_the_selected_union_member_size() {
 		if words == 1 {
 			assert asm_str_b(Reg(8), Reg(9)) in g.text_words
 		} else {
-			// The pointer word in Pair and every word in Triple must reach the payload.
-			for word in 0 .. words {
-				assert asm_str_imm(Reg(8), Reg(9), u32(word)) in g.text_words
-			}
+			// Both members copy the first two words together, including the pointer in Pair.
+			assert asm_ldp_offset(Reg(10), Reg(11), fp, -8) in g.text_words
+			assert asm_stp_offset(Reg(10), Reg(11), Reg(9), 0) in g.text_words
+			// Only Triple may write a third word into the union.
+			assert (asm_str_imm(Reg(10), Reg(9), 2) in g.text_words) == (words == 3)
 		}
 	}
 }

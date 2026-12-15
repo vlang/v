@@ -28,6 +28,13 @@ the exact dependency `net.quic` needs is already proven to build and pass on
 Linux, macOS, and Windows. **Decision: P-256 ECDH is a hard dependency of
 `net.quic`.** No opt-out build flag, no reduced-interop fallback mode.
 
+## HTTP/3 response events
+
+A DATA frame can produce several `response_data` events as its bytes arrive. Empty DATA
+frames produce none. A clean stream end inside a frame raises `H3_FRAME_ERROR` once QUIC
+has reassembled all bytes. HEADERS and PUSH_PROMISE payloads over 1 MiB fail the request
+with `H3_EXCESSIVE_LOAD`. Server-initiated bidirectional streams raise `H3_STREAM_CREATION_ERROR`.
+
 ## HTTP/3 connection lifetime
 
 Callers that construct an HTTP/3 connection directly with `new_h3_conn` must call `H3Conn.free`

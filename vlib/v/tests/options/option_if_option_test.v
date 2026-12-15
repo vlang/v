@@ -1,5 +1,5 @@
 import maps
-import json2
+import v.tests.testdata.option_inputs { Value }
 
 pub type Locale = string
 
@@ -9,13 +9,14 @@ pub:
 	name_localizations ?map[Locale]string
 }
 
-pub fn ApplicationCommandOptionChoice.parse(j json2.Any) !ApplicationCommandOptionChoice {
+// parse builds a choice and its localizations from fixture values.
+pub fn ApplicationCommandOptionChoice.parse(j Value) !ApplicationCommandOptionChoice {
 	match j {
-		map[string]json2.Any {
+		map[string]Value {
 			return ApplicationCommandOptionChoice{
 				name:               j['name']! as string
 				name_localizations: if m := j['name_localizations'] {
-					maps.to_map[string, json2.Any, Locale, string](m as map[string]json2.Any, fn (k string, v json2.Any) (Locale, string) {
+					maps.to_map[string, Value, Locale, string](m as map[string]Value, fn (k string, v Value) (Locale, string) {
 						return k, v as string
 					})
 				} else {
@@ -31,10 +32,15 @@ pub fn ApplicationCommandOptionChoice.parse(j json2.Any) !ApplicationCommandOpti
 
 fn test_main() {
 	var := ApplicationCommandOptionChoice.parse({
-		'name':               json2.Any('foo')
+		'name':               Value('foo')
 		'name_localizations': {
-			'name': json2.Any('foo')
+			'name': Value('foo')
 		}
 	})!
-	assert dump(var) == var
+	assert dump(var) == ApplicationCommandOptionChoice{
+		name:               'foo'
+		name_localizations: {
+			Locale('name'): 'foo'
+		}
+	}
 }
