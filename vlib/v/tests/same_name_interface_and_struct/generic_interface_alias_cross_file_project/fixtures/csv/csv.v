@@ -2,22 +2,22 @@ module csv
 
 struct Reader {
 mut:
-	data string
+	fields []string
 }
 
-// new_reader creates a reader for the fixture's single comma-delimited row.
-pub fn new_reader(data string) &Reader {
+// new_reader creates a reader over one row of pre-split fields.
+pub fn new_reader(fields []string) &Reader {
 	return &Reader{
-		data: data
+		fields: fields
 	}
 }
 
 // read returns the fields from the fixture's row.
 pub fn (mut r Reader) read() ![]string {
-	if r.data == '' {
+	if r.fields.len == 0 {
 		return error('end of input')
 	}
-	fields := r.data.trim_right('\n').split(',')
-	r.data = ''
+	fields := r.fields
+	r.fields = []
 	return fields
 }

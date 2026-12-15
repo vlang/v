@@ -6,6 +6,9 @@ Install a package from VPM with:
 v install ui2
 ```
 
+When `v install` encounters a malformed project manifest, it prints the
+manifest path and the parser error without requiring `-v`.
+
 `v install -v` reports each candidate module's dependency count and list when it has
 dependencies. The resolver can report a module more than once while backtracking.
 

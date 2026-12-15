@@ -1,5 +1,6 @@
 module eval
 
+import math
 import os
 import strconv
 import v.flat
@@ -300,7 +301,8 @@ struct FlowSignal {
 
 struct CInteropError {
 	Error
-	detail string
+	detail  string
+	c_value bool // compile-time evaluation read a value that only the C compiler can compute
 }
 
 fn (e CInteropError) msg() string {
@@ -315,6 +317,7 @@ pub mut:
 	comptime_result_type      u32
 	comptime_runtime_bindings []string
 	comptime_runtime_types    map[string]u32
+	comptime_reads_c          bool // the last failed request read a C value in its own expression
 mut:
 	comptime_mode             bool
 	script_args               []string
@@ -340,6 +343,7 @@ mut:
 	deferred_enum_fields      map[string]map[string]string
 	deferred_globals          map[string]string
 	deferred_consts           map[string]string
+	deferred_c_consts         map[string]bool // deferred consts whose value only C can compute
 	deferred_reference_consts map[string]string
 	functions                 map[string]map[string]FunctionDef
 	consts                    map[string]map[string]ConstEntry
@@ -453,6 +457,7 @@ fn (mut e Eval) reset(a &flat.FlatAst) {
 	e.deferred_enum_fields = map[string]map[string]string{}
 	e.deferred_globals = map[string]string{}
 	e.deferred_consts = map[string]string{}
+	e.deferred_c_consts = map[string]bool{}
 	e.deferred_reference_consts = map[string]string{}
 	if e.prefs.vroot.len > 0 {
 		vroot_vlib := os.join_path(e.prefs.vroot, 'vlib')
@@ -643,7 +648,6 @@ fn (mut e Eval) register_files() ! {
 				e.module_imports[module_name] << imported_module
 			}
 			import_aliases[child.typ_text()] = imported_module
-			import_aliases[imported_module] = imported_module
 			for symbol_id in e.children(child) {
 				symbol := e.node(symbol_id)
 				if symbol.kind == .ident {
@@ -1258,6 +1262,12 @@ fn (e &Eval) deferred_const_error(module_name string, name string) ?IError {
 	}
 	if reason := e.deferred_consts[key] {
 		if e.comptime_mode {
+			if key in e.deferred_c_consts {
+				return IError(CInteropError{
+					detail:  'vmeta: constant `${key}`: ${reason}'
+					c_value: true
+				})
+			}
 			return error('vmeta: constant `${key}`: ${reason}')
 		}
 		return IError(CInteropError{
@@ -1527,7 +1537,7 @@ fn (mut e Eval) exec_stmt(id flat.NodeId) !FlowSignal {
 			if node.children_count > 0 {
 				expr_id := e.child(node, 0)
 				expr := e.node(expr_id)
-				if expr.kind == .infix && expr.op == .left_shift {
+				if expr.kind == .infix && expr.op == .left_shift && e.left_shift_is_array_append(expr) {
 					return e.exec_array_append(expr)
 				} else {
 					signal := e.eval_expr_flow(expr_id)!
@@ -2161,6 +2171,14 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		.index {
 			if node.children_count > 0 {
 				container_type := e.infer_expr_type_name(e.child(node, 0))
+				if node.value == 'range' {
+					// Slicing keeps the outer dimension. A fixed array yields a dynamic slice.
+					sliced := eval_pointer_base_type_id(container_type)
+					if is_fixed_array_type_name(sliced) {
+						return flat.source_type_composition_one(.array, fixed_array_elem_type_name(sliced))
+					}
+					return sliced
+				}
 				if container_type == flat.source_type_string { return flat.source_type_u8 }
 				if is_reference_type(container_type) {
 					return e.dereferenced_type_name(container_type)
@@ -2528,6 +2546,22 @@ fn (mut e Eval) set_selector_value(container Value, field_name string, value Val
 			return error('v.eval: selector assignment expects struct, got `${e.runtime_type_name(container)}`')
 		}
 	}
+}
+
+// left_shift_is_array_append reports whether a `<<` node is an array append
+// rather than a bit shift. Both share the operator, so the type of the left
+// operand decides, as it does in cgen. An unknown type keeps the append
+// interpretation, which was the only one before.
+fn (e &Eval) left_shift_is_array_append(node &flat.Node) bool {
+	if node.children_count < 2 {
+		return true
+	}
+	type_name := e.comptime_unaliased_type(e.infer_expr_type_name(e.child(node, 0)))
+	if type_name == 0 {
+		return true
+	}
+	return flat.source_type_shape(type_name).has(.array_type)
+		|| is_fixed_array_type_name(type_name)
 }
 
 fn (mut e Eval) exec_array_append(node &flat.Node) !FlowSignal {
@@ -3604,16 +3638,22 @@ fn (mut e Eval) eval_ident(name string) !Value {
 	if found.found {
 		return found.value
 	}
+	// Only imports visible in this file take precedence over bare enum members
+	// in the constant table. Unrelated modules must not hide local constants.
+	if imported := e.file_import_alias[e.current_file_name()][name] {
+		return ModuleValue{
+			name: imported
+		}
+	}
 	if value := e.lookup_const(e.current_module_name(), name) {
 		return value
 	}
 	if err := e.deferred_const_error(e.current_module_name(), name) {
 		return err
 	}
-	mod_name := e.resolve_module_name(name)
-	if mod_name in e.modules || name in ['os', 'time', 'strings', 'runtime', 'sync'] {
+	if name in e.modules || name in ['os', 'time', 'strings', 'runtime', 'sync'] {
 		return ModuleValue{
-			name: mod_name
+			name: name
 		}
 	}
 	if e.has_type_name(e.current_module_name(), flat.source_type_id(name)) {
@@ -3627,7 +3667,8 @@ fn (mut e Eval) eval_ident(name string) !Value {
 	if name == 'C' {
 		if !e.comptime_mode { return ModuleValue{ name: 'C' } }
 		return IError(CInteropError{
-			detail: e.unknown_variable_error(name).msg()
+			detail:  e.unknown_variable_error(name).msg()
+			c_value: true
 		})
 	}
 	return e.unknown_variable_error(name)
@@ -3691,6 +3732,9 @@ fn (mut e Eval) lookup_const(module_name string, name string) ?Value {
 				e.consts[module_name][name] = entry
 				if e.comptime_mode || err is CInteropError {
 					e.deferred_consts['${module_name}.${name}'] = err.msg()
+					if err is CInteropError && err.c_value {
+						e.deferred_c_consts['${module_name}.${name}'] = true
+					}
 				} else if err is ReferenceError {
 					e.deferred_reference_consts['${module_name}.${name}'] = err.msg()
 				}
@@ -3984,6 +4028,14 @@ fn (e &Eval) unqualified_call_module(fn_name string) string {
 	}
 	if _ := e.function_def('builtin', fn_name) {
 		return 'builtin'
+	}
+	// The checker renames a call of a library generic to its instance's qualified
+	// name (`arrays.bisect_left_T_v_int`), which register_function also records.
+	if fn_name.contains('.') {
+		qualifier := fn_name.all_before_last('.')
+		if _ := e.function_def(qualifier, fn_name) {
+			return qualifier
+		}
 	}
 	return module_name
 }
@@ -4316,8 +4368,15 @@ fn (mut e Eval) bind_call_params(params []flat.NodeId, args []Value) ! {
 					continue
 				}
 			}
-			e.declare_node_var_typed(param_id, e.adapt_value_to_type_name(args[i], param_type),
-				param_type)
+			// A mutable array passed by value is written back after the call.
+			// Bind its array type, not the pointer used by the calling convention.
+			value_type := if param.is_mut && args[i] is ArrayValue && param.op != .amp {
+				eval_pointer_base_type_id(param_type)
+			} else {
+				param_type
+			}
+			e.declare_node_var_typed(param_id, e.adapt_value_to_type_name(args[i], value_type),
+				value_type)
 		}
 	}
 }
@@ -4854,7 +4913,7 @@ fn (mut e Eval) eval_block_value_flow_collect(node &flat.Node, collect_expr_valu
 			// The parser keeps a nested conditional tail directly in the branch block.
 			expr_id := if conditional_tail { child_id } else { e.child(child, 0) }
 			expr := e.node(expr_id)
-			if expr.kind == .infix && expr.op == .left_shift {
+			if expr.kind == .infix && expr.op == .left_shift && e.left_shift_is_array_append(expr) {
 				signal := e.exec_stmt(child_id)!
 				if signal.kind != .normal {
 					e.close_scope_for_flow(signal)!
@@ -5558,7 +5617,7 @@ fn (mut e Eval) eval_match_value_flow_expected(node &flat.Node, expected_type_id
 				if (stmt.kind == .expr_stmt && stmt.children_count > 0) || conditional_tail {
 					expr_id := if conditional_tail { stmt_id } else { e.child(stmt, 0) }
 					expr := e.node(expr_id)
-					if expr.kind == .infix && expr.op == .left_shift {
+					if expr.kind == .infix && expr.op == .left_shift && e.left_shift_is_array_append(expr) {
 						signal := e.exec_stmt(stmt_id)!
 						if signal.kind != .normal {
 							e.close_scope_for_flow(signal)!
@@ -5750,7 +5809,8 @@ fn (e &Eval) deferred_enum_field_error(enum_type_name_id u32, field string) ?IEr
 	}
 	if reason := e.deferred_enum_fields[enum_key][field] {
 		return IError(CInteropError{
-			detail: 'v.eval: C-backed enum field `${enum_key}.${field}` is not supported (${reason})'
+			detail:  'v.eval: C-backed enum field `${enum_key}.${field}` is not supported (${reason})'
+			c_value: e.comptime_mode
 		})
 	}
 	plain := if field.starts_with('@') { field[1..] } else { field }
@@ -5758,7 +5818,8 @@ fn (e &Eval) deferred_enum_field_error(enum_type_name_id u32, field string) ?IEr
 		alt := if field.starts_with('@') { plain } else { '@' + field }
 		if reason := e.deferred_enum_fields[enum_key][alt] {
 			return IError(CInteropError{
-				detail: 'v.eval: C-backed enum field `${enum_key}.${alt}` is not supported (${reason})'
+				detail:  'v.eval: C-backed enum field `${enum_key}.${alt}` is not supported (${reason})'
+				c_value: e.comptime_mode
 			})
 		}
 	}
@@ -6634,7 +6695,7 @@ fn (mut e Eval) apply_infix(op flat.Op, left Value, right Value) !Value {
 		}
 		.power {
 			if left is f64 || right is f64 {
-				return Value(e.value_as_f64(left)! ** e.value_as_f64(right)!)
+				return Value(math.pow(e.value_as_f64(left)!, e.value_as_f64(right)!))
 			}
 			return Value(eval_integer_power(e.value_as_int(left)!, e.value_as_int(right)!))
 		}

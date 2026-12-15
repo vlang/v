@@ -10,6 +10,7 @@ changing the project's `v.mod`. Add dependencies to that manifest explicitly.
 `v install` without package arguments installs the dependencies declared in the
 current directory's `v.mod`; it reports an error if that file is absent. That
 project install records the resolved commits in `v.mod.lock`.
+If the manifest is malformed, `v install` shows the parser error by default.
 
 - `--locked` fails rather than resolve a dependency differently from the lock.
 - `--frozen` does the same and never writes `v.mod.lock`.
