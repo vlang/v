@@ -80,3 +80,68 @@ fn test_flagged_enum_from_0_and_empty_string() {
 	dump(y)
 	assert y == z
 }
+
+@[flag]
+pub enum TransFlags {
+	no_deps
+	no_save
+	recurse
+}
+
+const trans_flags_none = TransFlags.from(0)!
+const trans_flags_combined = TransFlags.from(5)!
+
+fn propagate_trans_flags(value int) !TransFlags {
+	return TransFlags.from(value)!
+}
+
+@[flag]
+enum CustomTransFlags {
+	first
+}
+
+fn CustomTransFlags.from(value int) !int {
+	return value + 40
+}
+
+fn test_const_flag_enum_from_result_preserves_values() {
+	assert int(trans_flags_none) == 0
+	assert trans_flags_combined == TransFlags.no_deps | .recurse
+	assert propagate_trans_flags(2)! == .no_save
+}
+
+fn test_flag_enum_from_propagates_error() {
+	propagate_trans_flags(8) or {
+		assert err.msg() == 'invalid value'
+		return
+	}
+	assert false
+}
+
+fn test_custom_flag_enum_from_keeps_its_result_type() {
+	assert CustomTransFlags.from(2)! == 42
+}
+
+fn prompt_enum[T](s string) !T {
+	if x := T.from(s) {
+		return x
+	}
+	return error('fail')
+}
+
+enum EnumA {
+	a
+	b
+	c
+}
+
+enum EnumB {
+	x
+	y
+	z
+}
+
+fn test_generic_enum_from_string() {
+	assert prompt_enum[EnumA]('a')! == EnumA.a
+	assert prompt_enum[EnumB]('x')! == EnumB.x
+}

@@ -1282,7 +1282,8 @@ pub fn orm_select_gen_with_dialect(sql_dialect SQLDialect, cfg SelectConfig, q s
 		// positional markers must bind the offset value before the limit value.
 		if cfg.has_limit || cfg.has_offset {
 			if !cfg.has_order {
-				str += ' ORDER BY (SELECT NULL)'
+				// DISTINCT requires each ordering expression to appear in the select list.
+				str += if cfg.has_distinct { ' ORDER BY 1' } else { ' ORDER BY (SELECT NULL)' }
 			}
 			offset_value := if cfg.has_offset { offset_qm } else { '0' }
 			str += ' OFFSET ${offset_value} ROWS'
@@ -1436,11 +1437,9 @@ pub fn orm_table_gen(sql_dialect SQLDialect, table Table, q string, defaults boo
 	}
 
 	if alternative {
-		// The lookup value is a T-SQL string literal, independent of the identifier
-		// quote q: with QUOTED_IDENTIFIER ON, "name" would name a column, so the
-		// guard would never match. See https://learn.microsoft.com/en-us/sql/t-sql/statements/set-quoted-identifier-transact-sql
-		name_lit := sql_string_literal(sql_dialect, table.name)!
-		str = "IF NOT EXISTS (SELECT * FROM sysobjects WHERE name=${name_lit} and xtype='U') CREATE TABLE ${q}${table.name}${q} ("
+		// sysobjects stores name and xtype as string literals, independent of the identifier quote q.
+		name_literal := sql_string_literal(sql_dialect, table.name)!
+		str = "IF NOT EXISTS (SELECT * FROM sysobjects WHERE name=${name_literal} and xtype='U') CREATE TABLE ${q}${table.name}${q} ("
 	}
 
 	mut fs := []string{}

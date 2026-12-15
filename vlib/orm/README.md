@@ -18,7 +18,8 @@ A ready-made `orm.Connection` driver for vsql ships with the
 
 For `.mssql`, a limit uses `OFFSET n ROWS FETCH NEXT n ROWS ONLY`; pass `qm: '?'` with
 `num: false` and bind the offset value before the limit value, since the offset marker appears
-first in the statement. Use `alternative: true` with `orm_table_gen` for the SQL Server
+first in the statement. Pagination without an explicit order uses the first selected column
+for `DISTINCT` queries. Use `alternative: true` with `orm_table_gen` for the SQL Server
 `IF NOT EXISTS (... sysobjects ...)` table-creation guard.
 
 ## Deprecation notice: orm_fn
@@ -102,6 +103,7 @@ struct Foo {
 - `[sql_select: 'SQL expression']` uses a custom expression in `SELECT` for the field
 - `@[immutable]` allows insertion and reads, but prevents later model-aware ORM updates.
   It takes no arguments and applies only to struct fields. It does not change V field mutability.
+  The legacy `@[sql_insert_only]` spelling is accepted as a deprecated alias.
 - `[default: 'raw_sql']` inserts `raw_sql` verbatim in a "DEFAULT" clause when
   creating a new table, allowing for SQL functions like `CURRENT_TIME`.
   A plain string default has to be surrounded with backticks (\`), so that it is

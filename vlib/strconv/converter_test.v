@@ -1,4 +1,4 @@
-module main
+module strconv
 
 fn test_issue_16448() {
 	float_prec := 1.9999999999999999 + 0.0000000000000000005
@@ -31,12 +31,12 @@ fn test_atof_converter() {
 
 // Testing all the numbers between -100E6..100E6 takes over a minute with clang on i3
 // while for just -1E5..1E5, it takes less than a second.
-// const r = i64(100_000_001)
-// const r = i64(17_000_001)
-const r = i64(100_001)
+// const renormalisation_limit = i64(100_000_001)
+// const renormalisation_limit = i64(17_000_001)
+const renormalisation_limit = i64(100_001)
 
 fn test_renormalisation_inside_converter() {
-	for i in -r .. r {
+	for i in -renormalisation_limit .. renormalisation_limit {
 		s := '${i}.9999999999999999999'
 		fs := s.f64()
 		ifs := i64(fs)

@@ -34,9 +34,22 @@ fn create_map_value[K, V](map_ map[K]V) V {
 	return V{}
 }
 
-fn test_main() {
+fn test_decode_generic_array_and_map_parameters() {
 	decode[[]int]('[1, 2, 3]')!
 	decode[[]string]('["1", "2", "3"]')!
 	decode[map[string]int]('{"a": 1}')!
 	decode[map[string]string]('{"val": "2"}')!
+}
+
+fn gen_fn2[T](e T) string {
+	return '${e.str()}'
+}
+
+fn gen_fn[T](e T) string {
+	return gen_fn2[T](e)
+}
+
+fn test_generics_in_generics() {
+	assert gen_fn(u64(42)) == '42'
+	assert gen_fn('42') == '42'
 }

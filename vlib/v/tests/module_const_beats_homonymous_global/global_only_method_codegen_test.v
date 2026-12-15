@@ -78,7 +78,8 @@ pub fn shared() int {
 		os.rmdir_all(workspace) or {}
 	}
 	c_path := os.join_path(workspace, 'out.c')
-	gen := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', '-o', c_path, '${workspace}'], '', {
+	gen := cmdexec.run_in_merged_with_env(@VEXE, ['-enable-globals', '-no-builtin', '-o', c_path,
+		'${workspace}'], '', {
 		'VCOLORS': 'never'
 	})
 	assert gen.exit_code == 0, gen.output

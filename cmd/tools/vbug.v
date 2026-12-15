@@ -143,7 +143,7 @@ fn main() {
 	if os.user_os() == 'windows' {
 		generated_file += '.exe'
 	}
-	build_output := get_v_build_output(is_verbose, is_yes, file_path, user_args, generated_file)
+	build_output := get_v_build_output(is_verbose, is_yes, file_path.clone(), user_args.clone(), generated_file.clone())
 
 	// ask the user if he wants to submit even after an error
 	if !is_yes && (vdoctor_output == '' || file_content == '' || build_output == '') {
@@ -164,7 +164,7 @@ fn main() {
 		confirm_or_exit('Are you sure you want to continue?')
 	}
 
-	report := vbugreport.new_bug_report(file_path, generated_file, user_args, expected_result,
+	report := vbugreport.new_bug_report(file_path.clone(), generated_file, user_args, expected_result,
 		vversion(), vdoctor_output, file_content, build_output)
 	delivery := vbugreport.prepare_bug_report_delivery(report, file_path)
 	if delivery.mode == .local_report {

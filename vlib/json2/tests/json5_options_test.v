@@ -83,7 +83,7 @@ fn test_json5_decode_rejects_leading_zero_decimals() {
 	for sign in ['', '+', '-'] {
 		for digits in ['00', '01', '007', '08', '09', '00.5', '01.5', '00e1', '01e+2'] {
 			literal := sign + digits
-			for text in [literal, '[' + literal + ']', '{a:' + literal + '}'] {
+			for text in [literal, '[' + literal + ']', '{a:' + literal + '}']! {
 				json2.decode[json2.Any](text, json5: true) or {
 					assert err is json2.JsonScanError
 					assert err.msg().contains('leading zero')
@@ -99,7 +99,7 @@ fn test_json5_decode_rejects_unescaped_newlines() {
 	for quote in ['"', "'"] {
 		for separator in ['\n', '\r', '\r\n'] {
 			literal := quote + 'a' + separator + 'b' + quote
-			for text in [literal, '{name:' + literal + '}', '{' + literal + ':1}'] {
+			for text in [literal, '{name:' + literal + '}', '{' + literal + ':1}']! {
 				json2.decode[json2.Any](text, json5: true) or {
 					assert err is json2.JsonScanError
 					assert err.msg().contains('unescaped line terminator')
