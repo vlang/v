@@ -1282,6 +1282,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 			ptr_id := instr.operands[1]
 
 			src_val := g.m.values[src_id]
+			if g.value_home_reg(src_id) == literal_home {
+				base := g.load_val(ptr_id, 9)
+				g.store_string_literal(src_id, base)
+				return
+			}
 			if src_val.kind == .argument {
 				if off := g.alloca_slot(ptr_id) {
 					if off == (g.stack_slot(src_id) or { 0 }) {
@@ -1765,7 +1770,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 				n_words := (ret_size + 7) / 8
 				g.emit_load_fp(9, g.cur_func_sret_offset)
 				ret_id := instr.operands[0] or { ssa.ValueID(0) }
-				if off := g.stack_slot(ret_id) {
+				if g.value_home_reg(ret_id) == literal_home {
+					g.store_string_literal(ret_id, 9)
+				} else if off := g.stack_slot(ret_id) {
 					g.emit_aggregate_words(9, off, n_words, false)
 				} else {
 					for wi in 0 .. n_words {
@@ -3099,6 +3106,18 @@ fn (mut g Gen) string_symbol(content string) int {
 	return symbol
 }
 
+// Write a constant native string directly into its final descriptor.
+// The base is held in x9 or an allocated register.
+fn (mut g Gen) store_string_literal(id int, base int) {
+	init := g.m.instrs[g.m.values[id].index]
+	g.emit_string_address(init.operands[0], 8)
+	length := g.load_val(init.operands[1], 10)
+	g.emit32(asm_stp_offset(Reg(8), Reg(length), Reg(base), 0))
+	flag := init.operands[2]
+	reg := if g.is_zero_const(flag) { int(xzr) } else { g.load_val(flag, 10) }
+	g.emit32(asm_str_imm(Reg(reg), Reg(base), 2))
+}
+
 fn (mut g Gen) emit_string_address(val_id int, reg int) {
 	str_sym_idx := g.string_symbol(g.m.values[val_id].name)
 
@@ -3267,6 +3286,11 @@ fn (mut g Gen) emit_phi_copy_value(src_id int, dst_id int) {
 	dst := g.m.values[dst_id]
 	if dst.typ > 0 && dst.typ < g.m.type_store.types.len && g.is_aggregate_type(dst.typ) {
 		dst_off := g.stack_slot(dst_id) or { return }
+		if g.value_home_reg(src_id) == literal_home {
+			g.emit_lea_fp(9, dst_off)
+			g.store_string_literal(src_id, 9)
+			return
+		}
 		size := g.m.type_size(dst.typ)
 		n_words := (size + 7) / 8
 		src := g.m.values[src_id]

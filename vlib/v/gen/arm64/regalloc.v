@@ -45,7 +45,7 @@ const local_copy_home = 51
 // An aggregate consumed only by the initialization of a new local.
 const init_copy_home = 52
 
-// Constant string descriptors used exclusively as direct call arguments.
+// Constant string descriptors materialized at their uses.
 const literal_home = 53
 
 // A by-value call argument whose original address survives to the call.
@@ -665,7 +665,12 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 		}
 		index := g.regalloc_interval_index(operand)
 		if index < 0 {
-			if g.value_home_reg(operand) == literal_home && (instr.op != .call || i == 0) {
+			if g.value_home_reg(operand) == literal_home && !(instr.op == .call && i > 0)
+				&& !(instr.op == .assign && i == 1 && g.m.values[instr.operands[0]].typ == g.m.values[operand].typ)
+				&& !(instr.op == .store && i == 0 && instr.operands.len == 2
+					&& g.aggregate_store_size(instr.operands[1], g.m.values[operand].typ) == 24)
+				&& !(instr.op == .ret && g.m.values[operand].typ == g.cur_func_ret_type
+					&& g.is_large_struct_type(g.cur_func_ret_type)) {
 				g.value_homes[operand - g.slot_value_base] = 0
 			}
 			if g.param_uses.len > 0 && operand > 0 && operand < g.m.values.len {
