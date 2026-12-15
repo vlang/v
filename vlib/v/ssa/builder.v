@@ -560,7 +560,7 @@ fn (mut b Builder) register_types() {
 				// Embedded fields with defaults carry their type in the field name.
 				declared_type := if f.typ == 0 { f.source_value_id() } else { f.typ }
 				field_type_name_id := b.fixed_array_literal_lengths(native_c_struct_field_type(node.value_text(),
-					f.value) or { qualify_type_ref_name(declared_type, cur_module) }, cur_module)
+					f.value) or { b.qualify_type_ref_name(declared_type, cur_module, b.a.child(&node, i)) }, cur_module)
 				field_type := if node.value_text().starts_with('C.') {
 					b.resolve_c_struct_storage_type(field_type_name_id, cur_module)
 				} else {
@@ -695,7 +695,7 @@ fn struct_decl_alignment(node flat.Node) int {
 
 fn (mut b Builder) resolve_struct_storage_type(name_id u32, module_name string) TypeID {
 	if b.is_fixed_array_type_name(name_id) {
-		elem_name := qualify_type_ref_name(b.fixed_array_elem_type_name(name_id), module_name)
+		elem_name := b.qualify_type_ref_name(b.fixed_array_elem_type_name(name_id), module_name, flat.NodeId(-1))
 		elem_type := b.resolve_struct_storage_type(elem_name, module_name)
 		previous_module := b.cur_module
 		b.cur_module = module_name
@@ -820,6 +820,18 @@ fn (mut b Builder) register_multi_return_types() {
 // register_multi_return_type updates register multi return type state for ssa.
 fn (mut b Builder) register_multi_return_type(ret types.MultiReturn) TypeID {
 	typ := b.register_multi_return_type_inner(ret)
+	// Option propagation creates a temporary with the aliases expanded.
+	mut parts := []u32{cap: ret.types.len}
+	mut changed := false
+	for field in ret.types {
+		name := field.source_type_id()
+		base := b.type_alias_target(name) or { name }
+		parts << base
+		changed = changed || base != name
+	}
+	if changed {
+		b.multi_return_types[flat.source_type_composition(.multi_return, parts)] = typ
+	}
 	b.note_lazy_type(typ, LazyTypeRequest{
 		kind:         .multi_return
 		module_name:  b.cur_module
@@ -1429,17 +1441,16 @@ fn qualify_type_name(name u32, module_name string) u32 {
 	return flat.source_type_composition_two(.qualified, flat.source_type_id(module_name), name)
 }
 
-// qualify_type_ref_name supports qualify type ref name handling for ssa.
-fn qualify_type_ref_name(name_id u32, module_name string) u32 {
+fn (b &Builder) qualify_type_ref_name(name_id u32, module_name string, decl flat.NodeId) u32 {
 	if name_id == 0 { return 0 }
 	shape := flat.source_type_shape(name_id)
 	syntax := flat.source_type_syntax(name_id)
 	if shape.has(.function_compact) || shape.has(.function_spaced) { return name_id }
 	if shape.has(.pointer) {
-		return flat.source_type_composition_one(.pointer, qualify_type_ref_name(syntax.raw_base(), module_name))
+		return flat.source_type_composition_one(.pointer, b.qualify_type_ref_name(syntax.raw_base(), module_name, decl))
 	}
 	if syntax.raw_base() != 0 && (shape.has(.option_type) || shape.has(.result_type)) {
-		inner := qualify_type_ref_name(syntax.raw_base(), module_name)
+		inner := b.qualify_type_ref_name(syntax.raw_base(), module_name, decl)
 		return flat.source_type_composition_one(if shape.has(.result_type) {
 			.result
 		} else {
@@ -1447,29 +1458,39 @@ fn qualify_type_ref_name(name_id u32, module_name string) u32 {
 		}, inner)
 	}
 	if shape.has(.channel_type) && syntax.raw_base() != 0 {
-		inner := qualify_type_ref_name(syntax.raw_base(), module_name)
+		inner := b.qualify_type_ref_name(syntax.raw_base(), module_name, decl)
 		return flat.source_type_id('chan ${flat.source_type_name(inner)}')
 	}
 	if shape.has(.array_type) {
-		return flat.source_type_composition_one(.array, qualify_type_ref_name(syntax.raw_base(), module_name))
+		return flat.source_type_composition_one(.array, b.qualify_type_ref_name(syntax.raw_base(), module_name, decl))
 	}
 	if shape.has(.leading_bracket) && syntax.first_bracket_base() != 0 {
 		return flat.source_type_composition_two(.concat, syntax.first_bracket_prefix(),
-			qualify_type_ref_name(syntax.first_bracket_base(), module_name))
+			b.qualify_type_ref_name(syntax.first_bracket_base(), module_name, decl))
 	}
 	if shape.has(.bracketed) && flat.source_type_query(name_id).has(.bracket_suffix)
 		&& syntax.generic_base() != 0 {
 		return flat.source_type_composition_two(.concat,
-			qualify_type_ref_name(syntax.generic_base(), module_name), syntax.bracket_from())
+			b.qualify_type_ref_name(syntax.generic_base(), module_name, decl), syntax.bracket_from())
 	}
 	if shape.has(.map_type) {
 		key, value := map_type_parts(name_id)
 		if key != 0 && value != 0 {
-			return flat.source_type_composition_two(.map, qualify_type_ref_name(key, module_name),
-				qualify_type_ref_name(value, module_name))
+			return flat.source_type_composition_two(.map, b.qualify_type_ref_name(key, module_name, decl),
+				b.qualify_type_ref_name(value, module_name, decl))
 		}
 	}
-	if type_ref_is_builtin_id(name_id) || shape.has(.dotted) || module_name.len == 0
+	if type_ref_is_builtin_id(name_id) || shape.has(.dotted) {
+		return name_id
+	}
+	// Resolve selective imports at the declaration before assuming a module-local type.
+	if decl >= 0 && b.tc != unsafe { nil } {
+		resolved := b.tc.qualify_type_name_at(name_id, decl, module_name)
+		if resolved != name_id {
+			return resolved
+		}
+	}
+	if module_name.len == 0
 		|| module_name in ['main', 'builtin'] {
 		return name_id
 	}
@@ -4168,13 +4189,16 @@ fn (mut b Builder) register_string_plus_stubs() {
 	}
 }
 
-// emit_make_string emits emit make string output for ssa.
 // emit_make_string builds a `string{ str: data, len: len64, is_lit: is_lit }` value.
 // `is_lit` must be set explicitly to avoid stack garbage that string.free could misread: pass 1 for a literal /
 // borrowed view of static data that must never be freed, and 0 for an owned heap string
 // whose `data` is an allocation start (so free() gets the right pointer). For an owned
 // copy of a borrowed/interior buffer use emit_make_owned_string.
 fn (mut b Builder) emit_make_string(block_id BlockID, data ValueID, len64 ValueID, is_lit int) ValueID {
+	is_lit_const := b.m.get_or_add_const(b.resolve_type(flat.source_type_int), is_lit.str())
+	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		return b.block_instr3(.inline_string_init, block_id, b.str_type, data, len64, is_lit_const)
+	}
 	ptr_string := b.m.type_store.get_ptr(b.str_type)
 	alloca_out := b.block_instr0(.alloca, block_id, ptr_string)
 	data_ptr := b.block_struct_field_ptr(block_id, alloca_out, b.str_type, 0)
@@ -4182,7 +4206,6 @@ fn (mut b Builder) emit_make_string(block_id BlockID, data ValueID, len64 ValueI
 	is_lit_ptr := b.block_struct_field_ptr(block_id, alloca_out, b.str_type, 2)
 	b.block_instr2(.store, block_id, b.void_type, data, data_ptr)
 	b.block_instr2(.store, block_id, b.void_type, len64, len_ptr)
-	is_lit_const := b.m.get_or_add_const(b.resolve_type(flat.source_type_int), is_lit.str())
 	b.block_instr2(.store, block_id, b.void_type, is_lit_const, is_lit_ptr)
 	return b.block_instr1(.load, block_id, b.str_type, alloca_out)
 }
@@ -9660,7 +9683,7 @@ fn (mut b Builder) build_function(node_index int, module_name string) {
 	b.cur_module = module_name
 	b.cur_func = func_id
 	b.cur_func_ret_type = b.checker_return_type_name(node.value, module_name) or {
-		qualify_type_ref_name(node.typ, module_name)
+		b.qualify_type_ref_name(node.typ, module_name, flat.NodeId(node_index))
 	}
 	b.reset_function_state()
 	b.fn_direct_array_access = b.bounds_checks && b.fn_has_direct_array_access(node_index, node)
@@ -15763,7 +15786,8 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 				continue
 			}
 			pt := b.m.type_store.types[param_type]
-			if pt.kind == .ptr_t {
+			// isnil tests the stored pointer, including callbacks represented as integers.
+			if pt.kind == .ptr_t && resolved_name != 'isnil' {
 				arg_node := b.a.nodes[int(arg_id)]
 				if arg_node.kind == .ident {
 					if addr := b.vars.get(arg_node.value_text()) {
@@ -16338,6 +16362,13 @@ fn (mut b Builder) coerce_value_for_type(value ValueID, param_type TypeID) Value
 		typ := b.m.type_store.types[value_type]
 		if typ.kind == .ptr_t && typ.elem_type == param_type {
 			return b.emit1(.load, param_type, value)
+		}
+		if typ.kind == .ptr_t && param_type > 0 && param_type < b.m.type_store.types.len
+			&& b.m.type_store.types[param_type].kind == .array_t
+			&& typ.elem_type == b.m.type_store.types[param_type].elem_type {
+			// Fixed-array literals expose storage. Copy the elements into inline fields.
+			array_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(param_type), value)
+			return b.emit1(.load, param_type, array_ptr)
 		}
 	}
 	if b.is_int_type(param_type) && b.is_int_type(value_type) {
@@ -17560,6 +17591,15 @@ fn (b &Builder) checked_expr_type_name(id flat.NodeId) u32 {
 	if node.typ != 0 && node.typ != flat.source_type_unknown {
 		return node.typ
 	}
+	if node.kind == .paren && node.children_count == 1 {
+		return b.checked_expr_type_name(b.a.child(&node, 0))
+	}
+	if node.kind == .prefix && node.op == .mul && node.children_count == 1 {
+		pointer := b.checked_expr_type_name(b.a.child(&node, 0))
+		if flat.source_type_shape(pointer).has(.pointer) {
+			return flat.source_type_syntax(pointer).raw_base()
+		}
+	}
 	if node.kind == .ident {
 		if typ_source_id := b.var_type_names.type_id(node.value_text()) {
 			return typ_source_id
@@ -18734,18 +18774,6 @@ fn (mut b Builder) coerce_store_value(source ValueID, target_type TypeID) ValueI
 	}
 	if b.m.target.ptr_size == 4 {
 		result = b.coerce_numeric_value(value, target_type)
-	}
-	if target_type > 0 && target_type < b.m.type_store.types.len
-		&& b.m.type_store.types[target_type].kind == .array_t
-		&& value_type > 0 && value_type < b.m.type_store.types.len {
-		source_type := b.m.type_store.types[value_type]
-		if source_type.kind == .ptr_t
-			&& (source_type.elem_type == b.m.type_store.types[target_type].elem_type
-				|| source_type.elem_type == target_type) {
-			// Fixed-array locals expose their storage; inline fields copy the elements.
-			array_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(target_type), value)
-			return b.emit1(.load, target_type, array_ptr)
-		}
 	}
 	if b.is_pointer_type(target_type) && b.is_int_type(value_type) {
 		// An integer such as `0` stored into a pointer field (C structs allow

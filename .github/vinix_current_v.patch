@@ -1,0 +1,11 @@
+diff --git a/kernel/socket/inet/inet.v b/kernel/socket/inet/inet.v
+--- a/kernel/socket/inet/inet.v
++++ b/kernel/socket/inet/inet.v
+@@ -643,7 +643,6 @@
+ 		family:   family
+ 		socktype: socktype
+ 		protocol: protocol
+-		family: family
+ 	}
+ 	socket.stat.mode = stat.ifsock | 0o777
+ 	if !register(mut socket) {
