@@ -3280,8 +3280,7 @@ fn (mut tc TypeChecker) check_loop_statements(node flat.Node, start int) flat.No
 			unreachable_id = child_id
 		}
 		tc.check_stmt_node(child_id)
-		tc.apply_post_if_exit_smartcasts(child_id)
-		tc.apply_post_assert_smartcasts(child_id)
+		tc.apply_post_statement_smartcasts(child_id)
 		if tc.statement_exits_sequence(child_id, child) {
 			sequence_exited = true
 		}
@@ -17618,8 +17617,7 @@ fn (mut tc TypeChecker) call_returned_alias_arguments(id flat.NodeId, mut visiti
 		if tc.a.node(child_id).kind != .param {
 			callee_view.collect_returned_alias_sources_in_scope(child_id, args_by_param, mut visiting,
 				mut sources)
-			callee_view.apply_post_if_exit_smartcasts(child_id)
-			callee_view.apply_post_assert_smartcasts(child_id)
+			callee_view.apply_post_statement_smartcasts(child_id)
 		}
 	}
 	visiting.delete(decl.idx)
@@ -17750,8 +17748,7 @@ fn (mut tc TypeChecker) collect_returned_alias_sources_in_scope(id flat.NodeId, 
 		child_id := tc.a.child(node, i)
 		tc.collect_returned_alias_sources_in_scope(child_id, args_by_param,
 			mut visiting, mut sources)
-		tc.apply_post_if_exit_smartcasts(child_id)
-		tc.apply_post_assert_smartcasts(child_id)
+		tc.apply_post_statement_smartcasts(child_id)
 	}
 	if node.kind == .decl_assign {
 		for i, lhs_id in tc.multi_assign_lhs_ids(*node) {

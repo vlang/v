@@ -193,8 +193,7 @@ fn (mut tc TypeChecker) check_statement_sequence(node flat.Node, body_start int,
 		} else {
 			tc.check_stmt_node(child_id)
 		}
-		tc.apply_post_if_exit_smartcasts(child_id)
-		tc.apply_post_assert_smartcasts(child_id)
+		tc.apply_post_statement_smartcasts(child_id)
 		$if ownership ? {
 			if !is_value_tail {
 				tc.ownership_flush_value_branch_moves()
@@ -823,31 +822,22 @@ fn (mut tc TypeChecker) record_preflight_option_layer(id flat.NodeId, condition 
 	tc.fn_context.preflight_option_layers[id] = PreflightOptionLayer{ keys: keys }
 }
 
-fn (mut tc TypeChecker) apply_post_if_exit_smartcasts(id flat.NodeId) {
-	bindings := tc.post_if_exit_smartcasts(id)
-	if tc.comptime_static_depth > 0 && tc.cur_comptime_variant_loop_vars.len > 0
-		&& tc.valid_node_id(id) {
-		node := tc.a.node(id)
-		if node.kind == .if_expr && node.children_count > 0 {
-			tc.record_preflight_option_layer(id, tc.a.child(node, 0), bindings)
-		}
-	}
-	for binding in bindings {
-		if valid_string_data(binding.name) {
-			tc.smartcasts[binding.name] = binding.typ
-		}
-	}
-}
-
-fn (mut tc TypeChecker) apply_post_assert_smartcasts(id flat.NodeId) {
-	node := tc.nonempty_node_of_kind(id, .assert_stmt) or { return }
-	condition_id := tc.a.child(node, 0)
-	condition := tc.a.node(condition_id)
-	if condition.kind == .infix && condition.op in [.eq, .ne]
-		&& tc.option_none_cmp_binding(condition) != none {
+fn (mut tc TypeChecker) apply_post_statement_smartcasts(id flat.NodeId) {
+	node := tc.checked_node(id) or { return }
+	if node.kind !in [.if_expr, .assert_stmt] || node.children_count == 0 {
 		return
 	}
-	bindings := tc.extract_smartcasts(condition_id)
+	condition_id := tc.a.child(node, 0)
+	bindings := if node.kind == .if_expr {
+		tc.post_if_exit_smartcasts(node, condition_id)
+	} else {
+		condition := tc.a.node(condition_id)
+		if condition.kind == .infix && condition.op in [.eq, .ne]
+			&& tc.option_none_cmp_binding(condition) != none {
+			return
+		}
+		tc.extract_smartcasts(condition_id)
+	}
 	if tc.comptime_static_depth > 0 && tc.cur_comptime_variant_loop_vars.len > 0 {
 		tc.record_preflight_option_layer(id, condition_id, bindings)
 	}
@@ -991,13 +981,11 @@ fn (tc &TypeChecker) is_none_guard_exit_for_key(id flat.NodeId, key string) bool
 	return lhs.kind == .ident && lhs.value == key && rhs.kind == .none_expr && tc.stmt_definitely_returns(tc.a.child(node, 1))
 }
 
-fn (tc &TypeChecker) post_if_exit_smartcasts(id flat.NodeId) []LocalBinding {
-	node := *tc.checked_node(id) or { return []LocalBinding{} }
-	if node.kind != .if_expr || node.children_count < 2 {
+fn (tc &TypeChecker) post_if_exit_smartcasts(node &flat.Node, cond_id flat.NodeId) []LocalBinding {
+	if node.children_count < 2 {
 		return []LocalBinding{}
 	}
-	cond_id := tc.a.child(&node, 0)
-	then_id := tc.a.child(&node, 1)
+	then_id := tc.a.child(node, 1)
 	if tc.stmt_definitely_returns(then_id) {
 		false_branch_smartcasts := tc.extract_else_branch_smartcasts(cond_id)
 		if false_branch_smartcasts.len > 0 {
@@ -1005,7 +993,7 @@ fn (tc &TypeChecker) post_if_exit_smartcasts(id flat.NodeId) []LocalBinding {
 		}
 	}
 	if node.children_count >= 3 {
-		else_id := tc.a.child(&node, 2)
+		else_id := tc.a.child(node, 2)
 		if tc.stmt_definitely_returns(else_id) {
 			return tc.extract_smartcasts(cond_id)
 		}

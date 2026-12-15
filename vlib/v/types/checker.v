@@ -16392,8 +16392,7 @@ fn (mut tc TypeChecker) check_fn_body(node flat.Node) {
 		if tc.valid_diagnostic_fast {
 			tc.check_stmt_node(child_id)
 			tc.fn_context.continue_after_unknown_ident = false
-			tc.apply_post_if_exit_smartcasts(child_id)
-			tc.apply_post_assert_smartcasts(child_id)
+			tc.apply_post_statement_smartcasts(child_id)
 			continue
 		}
 		if child.kind == .label_stmt {
@@ -16406,8 +16405,7 @@ fn (mut tc TypeChecker) check_fn_body(node flat.Node) {
 		tc.check_stmt_node(child_id)
 		continue_after_unknown_ident := tc.fn_context.continue_after_unknown_ident
 		tc.fn_context.continue_after_unknown_ident = false
-		tc.apply_post_if_exit_smartcasts(child_id)
-		tc.apply_post_assert_smartcasts(child_id)
+		tc.apply_post_statement_smartcasts(child_id)
 		if tc.statement_exits_sequence(child_id, child) {
 			sequence_exited = true
 		}

@@ -237,33 +237,31 @@ fn (tc &TypeChecker) collect_smartcast_keys(mut filter SmartcastKeyFilter) {
 }
 
 @[inline]
-fn (tc &TypeChecker) smartcast_filter_for_node(idx int) ?&SmartcastKeyFilter {
+fn (tc &TypeChecker) ensure_smartcast_filter(idx int) bool {
 	if isnil(tc.smartcast_key_filter) {
-		return none
+		return false
 	}
 	mut filter := tc.smartcast_key_filter
 	if idx < filter.lo || idx > filter.hi || filter.lo < 0 {
-		return none
+		return false
 	}
 	if !filter.ready {
 		tc.collect_smartcast_keys(mut filter)
 	}
-	return filter
+	return true
 }
 
 // node_outside_unsafe_blocks reports that the node `idx` of the function being
 // checked has no `unsafe` block around it, as that function has none.
 fn (tc &TypeChecker) node_outside_unsafe_blocks(idx int) bool {
-	filter := tc.smartcast_filter_for_node(idx) or { return false }
-	return !filter.has_unsafe_block
+	return tc.ensure_smartcast_filter(idx) && !tc.smartcast_key_filter.has_unsafe_block
 }
 
 // lexical_smartcast_key_unused reports that no lexical smartcast of the
 // function being checked can narrow `key` at the node `idx`.
 @[inline]
 fn (tc &TypeChecker) lexical_smartcast_key_unused(idx int, key string) bool {
-	filter := tc.smartcast_filter_for_node(idx) or { return false }
-	return !filter.has(key)
+	return tc.ensure_smartcast_filter(idx) && !tc.smartcast_key_filter.has(key)
 }
 
 // fn_range_lacks_bare_generic_ident reports that no identifier of the function
@@ -271,8 +269,7 @@ fn (tc &TypeChecker) lexical_smartcast_key_unused(idx int, key string) bool {
 // (see expr_has_unresolved_generic_name_ident).
 @[inline]
 fn (tc &TypeChecker) fn_range_lacks_bare_generic_ident(idx int) bool {
-	filter := tc.smartcast_filter_for_node(idx) or { return false }
-	return !filter.has_bare_generic_ident
+	return tc.ensure_smartcast_filter(idx) && !tc.smartcast_key_filter.has_bare_generic_ident
 }
 
 // fn_range_lacks_multi_pattern_match reports that no match branch of the
@@ -280,15 +277,17 @@ fn (tc &TypeChecker) fn_range_lacks_bare_generic_ident(idx int) bool {
 // (see ident_is_multi_pattern_match_subject).
 @[inline]
 fn (tc &TypeChecker) fn_range_lacks_multi_pattern_match(idx int) bool {
-	filter := tc.smartcast_filter_for_node(idx) or { return false }
-	return !filter.has_multi_pattern_match_branch
+	return tc.ensure_smartcast_filter(idx) && !tc.smartcast_key_filter.has_multi_pattern_match_branch
 }
 
 // lexical_smartcasts_unused rules out lexical narrowing of this expression
 // without allocating its composite key when the function has few smartcasts.
 @[inline]
 fn (tc &TypeChecker) lexical_smartcasts_unused(idx int) bool {
-	filter := tc.smartcast_filter_for_node(idx) or { return false }
+	if !tc.ensure_smartcast_filter(idx) {
+		return false
+	}
+	filter := tc.smartcast_key_filter
 	if filter.index.len > 0 {
 		// A function with many keys indexes them. An identifier's key is its
 		// own text, so its absence is answered without building anything;
