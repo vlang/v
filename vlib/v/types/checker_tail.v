@@ -20040,9 +20040,6 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	// Lock facts are function-wide and updated lexically. Snapshot the base
 	// so a conditional `lock()` does not leak onto paths that skip it.
 	base_mutex_locks, base_mutex_modes := tc.snapshot_held_mutex_locks()
-	mut then_mutex_locks := map[string]int{}
-	mut then_mutex_modes := map[string][]u8{}
-	mut then_mutex_reachable := false
 	had_saved_smartcasts := tc.smartcasts.len > 0
 	saved_smartcasts := if had_saved_smartcasts {
 		clone_smartcasts(tc.smartcasts)
@@ -20084,14 +20081,16 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	$if ownership ? {
 		tc.ownership_end_branch(then_id)
 	}
-	if !condition_is_false && !tc.stmt_definitely_returns(then_id) {
+	then_reachable := !condition_is_false && !tc.stmt_definitely_returns(then_id)
+	if then_reachable {
 		unsafe_alias_paths << tc.share_unsafe_alias_owners()
 		pointer_alias_paths << tc.share_pointer_binding_value_keys()
-		then_mutex_locks, then_mutex_modes = tc.snapshot_held_mutex_locks()
-		then_mutex_reachable = true
 	}
-	// Check the else path from the base facts, not from the then facts.
-	tc.restore_held_mutex_locks(base_mutex_locks, base_mutex_modes)
+	// Snapshot the actual branch state. Empty snapshots share their maps.
+	then_mutex_locks, then_mutex_modes := tc.snapshot_held_mutex_locks()
+	if base_mutex_locks.len != 0 || then_mutex_locks.len != 0 {
+		tc.restore_held_mutex_locks(base_mutex_locks, base_mutex_modes)
+	}
 	tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base
 	tc.fn_context.unsafe_alias_owners_shared = true
 	// Every update detaches shared maps, so restoring the base needs no copy or comparison.
@@ -20102,6 +20101,8 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	} else {
 		tc.smartcasts.clear()
 	}
+	// Without an else, the skipped path keeps the base facts.
+	mut else_reachable := !condition_is_true
 	if node.children_count > 2 {
 		else_id := tc.a.child(&node, 2)
 		else_smartcasts := tc.extract_else_branch_smartcasts(cond_id)
@@ -20117,7 +20118,8 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 		$if ownership ? {
 			tc.ownership_end_branch(else_id)
 		}
-		if !condition_is_true && !tc.stmt_definitely_returns(else_id) {
+		else_reachable = !condition_is_true && !tc.stmt_definitely_returns(else_id)
+		if else_reachable {
 			unsafe_alias_paths << tc.share_unsafe_alias_owners()
 			pointer_alias_paths << tc.share_pointer_binding_value_keys()
 		}
@@ -20137,50 +20139,18 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 			tc.ownership_add_branch_group_base()
 		}
 	}
-	// Merge held-mutex facts fail-closed: only locks held on every reachable
-	// path survive. A conditional `lock()` without `else` never leaks, and a
-	// constant condition keeps only its taken side.
-	if node.children_count > 2 {
-		else_id := tc.a.child(&node, 2)
-		else_reachable := !condition_is_true && !tc.stmt_definitely_returns(else_id)
-		if condition_is_true {
-			// Else is dead; keep the then facts.
-			if then_mutex_reachable {
-				tc.restore_held_mutex_locks(then_mutex_locks, then_mutex_modes)
-			} else {
-				tc.restore_held_mutex_locks(base_mutex_locks, base_mutex_modes)
-			}
-		} else if condition_is_false {
-			// Then is dead; current facts are already the else facts.
-		} else if then_mutex_reachable && else_reachable {
+	// Only locks held on every reachable path survive. The current facts are
+	// already those of the else path, or the base when there is no else.
+	if base_mutex_locks.len != 0 || then_mutex_locks.len != 0
+		|| tc.fn_context.held_mutex_locks.len != 0 {
+		if then_reachable && else_reachable {
 			else_mutex_locks, else_mutex_modes := tc.snapshot_held_mutex_locks()
 			tc.intersect_held_mutex_locks(then_mutex_locks, then_mutex_modes, else_mutex_locks,
 				else_mutex_modes)
-		} else if then_mutex_reachable {
-			// Else returns; keep then.
+		} else if then_reachable {
 			tc.restore_held_mutex_locks(then_mutex_locks, then_mutex_modes)
-		} else if else_reachable {
-			// Then returns; current facts are already else.
-		} else {
-			// Both sides return; keep base to avoid leaking into dead code.
+		} else if !else_reachable && !condition_is_false {
 			tc.restore_held_mutex_locks(base_mutex_locks, base_mutex_modes)
-		}
-	} else {
-		if condition_is_true {
-			// No else and always taken; keep the then facts.
-			if then_mutex_reachable {
-				tc.restore_held_mutex_locks(then_mutex_locks, then_mutex_modes)
-			} else {
-				tc.restore_held_mutex_locks(base_mutex_locks, base_mutex_modes)
-			}
-		} else if condition_is_false || !then_mutex_reachable {
-			tc.restore_held_mutex_locks(base_mutex_locks, base_mutex_modes)
-		} else {
-			// Paths: then taken vs skipped. Keep only what both hold. The
-			// current facts were already restored to the base above, so the
-			// saved then facts must be intersected with the base explicitly.
-			tc.intersect_held_mutex_locks(then_mutex_locks, then_mutex_modes, base_mutex_locks,
-				base_mutex_modes)
 		}
 	}
 	tc.fn_context.unsafe_reference_alias_owners = intersect_unsafe_reference_alias_states(unsafe_alias_paths, unsafe_alias_base)
