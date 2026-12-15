@@ -1876,7 +1876,7 @@ fn (mut b Builder) global_constant_int(id flat.NodeId, depth int) i64 {
 		.sizeof_expr {
 			if node.children_count > 0 {
 				operand := b.a.child(&node, 0)
-				return b.sizeof_type_name(b.checked_expr_type_name(operand))
+				return b.sizeof_expr_operand(operand)
 			}
 			return b.sizeof_type_name(node.source_value_id())
 		}
@@ -11832,7 +11832,7 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			if node.children_count > 0 {
 				operand := b.a.child(&node, 0)
 				// sizeof uses the operand's type without evaluating its value.
-				size = b.sizeof_type_name(b.checked_expr_type_name(operand))
+				size = b.sizeof_expr_operand(operand)
 			} else if type_name_source_id := b.var_type_names.type_id(operand_text) {
 				type_name_source_id_2 := type_name_source_id
 
@@ -12878,6 +12878,59 @@ fn (b &Builder) is_decimal_int_text(text string) bool {
 		}
 	}
 	return true
+}
+
+// sizeof_expr_operand measures literal storage without generating code for the operand.
+fn (mut b Builder) sizeof_expr_operand(id flat.NodeId) int {
+	node := b.a.nodes[int(id)]
+	match node.kind {
+		.string_literal {
+			// Raw string literals also carry a scanner annotation, not a type name.
+			return b.m.type_size(b.str_type)
+		}
+		.char_literal {
+			if node.value_text().starts_with('c:') {
+				return decode_native_c_string(node.value_text()[2..]).len + 1
+			}
+			return 4
+		}
+		.bool_literal {
+			// The C backend emits true and false as C integer constants.
+			return 4
+		}
+		.paren {
+			if node.children_count == 1 {
+				return b.sizeof_expr_operand(b.a.child(&node, 0))
+			}
+		}
+		else {}
+	}
+	typ := b.checked_expr_type_name(id)
+	size := b.sizeof_type_name(typ)
+	if size != 0 {
+		return size
+	}
+	match node.kind {
+		.int_literal {
+			// Unsuffixed integer literals use the C literal width, not V's int width.
+			value := u64(global_integer_literal(node.value_text()))
+			text := node.value_text()
+			limit := if text.starts_with('0x') || text.starts_with('0X')
+				|| text.starts_with('0o') || text.starts_with('0O')
+				|| text.starts_with('0b') || text.starts_with('0B') {
+				u64(0xffffffff)
+			} else {
+				u64(0x7fffffff)
+			}
+			return if value <= limit { 4 } else { 8 }
+		}
+		.float_literal {
+			return b.m.type_size(b.float_literal_type(id, node))
+		}
+		else {
+			return 0
+		}
+	}
 }
 
 fn (mut b Builder) sizeof_type_name(type_name_id u32) int {
