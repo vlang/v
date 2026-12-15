@@ -491,7 +491,7 @@ fn (tc &TypeChecker) incremental_functions(items []CheckWorkItem, file_index map
 		}
 		file := tc.a.source_files[node.pos.id] or { continue }
 		source := tc.source_texts_by_file[file.name] or { continue }
-		starts[int(node.pos.id)] << incremental_line_start(source, int(node.pos.offset))
+		starts[int(node.pos.id)] << source_line_start(source, int(node.pos.offset))
 	}
 	for _, mut file_starts in starts {
 		file_starts.sort()
@@ -522,7 +522,7 @@ fn (tc &TypeChecker) incremental_functions(items []CheckWorkItem, file_index map
 			}
 			continue
 		}
-		start := incremental_line_start(source, int(node.pos.offset))
+		start := source_line_start(source, int(node.pos.offset))
 		end := incremental_next_start(starts[file_id] or { []int{} }, start, source.len)
 		region := source[start..end]
 		functions << IncrementalFunction{
@@ -536,15 +536,6 @@ fn (tc &TypeChecker) incremental_functions(items []CheckWorkItem, file_index map
 		}
 	}
 	return functions
-}
-
-// incremental_line_start returns where the line of `offset` starts.
-fn incremental_line_start(source string, offset int) int {
-	mut start := int_min(offset, source.len)
-	for start > 0 && source[start - 1] != `\n` {
-		start--
-	}
-	return start
 }
 
 // incremental_next_start returns the first of the sorted `starts` after

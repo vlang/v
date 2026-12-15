@@ -4407,7 +4407,20 @@ fn (mut tc TypeChecker) collect_index_child(a &flat.FlatAst, i int, idx_file str
 	if i < 0 || i >= a.nodes.len || (inactive.len > 0 && i < inactive.len && inactive[i]) {
 		return idx_module
 	}
-	node := a.nodes[i]
+	node := a.node(flat.NodeId(i))
+	if node.kind in [.comptime_if, .block] {
+		// Top-level $if containers hold declarations the full scan reaches
+		// by node order; descend in child order (same ascending ids).
+		mut inner_module := idx_module
+		for ci in 0 .. node.children_count {
+			inner_module = tc.collect_index_child(a, int(a.child(node, ci)), idx_file, inner_module, inactive)
+		}
+		return inner_module
+	}
+	return tc.index_top_level_decl(a, i, node, idx_file, idx_module)
+}
+
+fn (mut tc TypeChecker) index_top_level_decl(a &flat.FlatAst, i int, node &flat.Node, idx_file string, idx_module string) string {
 	match node.kind {
 		.directive {
 			tc.check_insert_directive(flat.NodeId(i), node, idx_file, idx_module)
@@ -4422,18 +4435,10 @@ fn (mut tc TypeChecker) collect_index_child(a &flat.FlatAst, i int, idx_file str
 			tc.top_level_idx << i
 			return node.value
 		}
-		.struct_decl {
-			if node.value == 'string' {
+		.struct_decl, .type_decl, .interface_decl, .enum_decl {
+			if node.kind == .struct_decl && node.value == 'string' {
 				tc.has_builtins = true
 			}
-			name_id := node.source_value_id()
-			tc.declared_type_scope_keys[scope_type_key(idx_file, idx_module, name_id)] = true
-			if node.generic_params().len == 0 {
-				tc.concrete_type_scope_keys[scope_type_key(idx_file, idx_module, scope_unqualified_type_name(name_id))] = true
-			}
-			tc.top_level_idx << i
-		}
-		.type_decl, .interface_decl, .enum_decl {
 			name_id := node.source_value_id()
 			tc.declared_type_scope_keys[scope_type_key(idx_file, idx_module, name_id)] = true
 			if node.kind != .enum_decl && node.generic_params().len == 0 {
@@ -4443,15 +4448,6 @@ fn (mut tc TypeChecker) collect_index_child(a &flat.FlatAst, i int, idx_file str
 		}
 		.import_decl, .const_decl, .global_decl, .fn_decl, .c_fn_decl {
 			tc.top_level_idx << i
-		}
-		.comptime_if, .block {
-			// Top-level $if containers hold declarations the full scan reaches
-			// by node order; descend in child order (same ascending ids).
-			mut inner_module := idx_module
-			for ci in 0 .. node.children_count {
-				inner_module = tc.collect_index_child(a, int(a.child(&node, ci)), idx_file, inner_module, inactive)
-			}
-			return inner_module
 		}
 		else {}
 	}
@@ -4517,21 +4513,29 @@ pub fn (mut tc TypeChecker) collect(a &flat.FlatAst) {
 		tc.timing_profile('  [ttime]       ck idx prep  ${f64(ck_part_sw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 		ck_part_sw.restart()
 	}
-	if file_index_usable(a) {
+	fast := file_index_usable(a)
+	if fast {
 		tc.collect_top_level_idx_fast(a, inactive_comptime_nodes)
-		tc.order_top_level_idx_by_files()
-		tc.top_level_idx_nodes_len = a.nodes.len
-		tc.timing_step(mut ck_part_sw, 'ck idx top')
-		if tc.collect_declaration_indexes_in_parallel(a) {
-			// The collecting thread reserves the rest beside the index lanes.
-			tc.reserve_declaration_visibility()
-		} else {
-			tc.reserve_collect_maps()
-		}
-		tc.timing_profile('  [ttime]     ck c idx       ${f64(ck_c_sw.elapsed().microseconds()) / 1000.0:7.2f} ms (fast)')
-		tc.collect_after_index(a)
-		return
+	} else {
+		tc.collect_top_level_idx_by_node(a, inactive_comptime_nodes)
 	}
+	tc.order_top_level_idx_by_files()
+	tc.top_level_idx_nodes_len = a.nodes.len
+	if fast {
+		tc.timing_step(mut ck_part_sw, 'ck idx top')
+	}
+	if tc.collect_declaration_indexes_in_parallel(a) {
+		// The collecting thread reserves the rest beside the index lanes.
+		tc.reserve_declaration_visibility()
+	} else {
+		tc.reserve_collect_maps()
+	}
+	suffix := if fast { ' (fast)' } else { '' }
+	tc.timing_profile('  [ttime]     ck c idx       ${f64(ck_c_sw.elapsed().microseconds()) / 1000.0:7.2f} ms${suffix}')
+	tc.collect_after_index(a)
+}
+
+fn (mut tc TypeChecker) collect_top_level_idx_by_node(a &flat.FlatAst, inactive_comptime_nodes []bool) {
 	mut idx_file := ''
 	mut idx_module := ''
 	for i, node in a.nodes {
@@ -4545,54 +4549,13 @@ pub fn (mut tc TypeChecker) collect(a &flat.FlatAst) {
 				idx_module = ''
 				tc.top_level_idx << i
 			}
-			.directive {
-				tc.check_insert_directive(flat.NodeId(i), node, idx_file, idx_module)
-				if idx_file.len > 0 && node.value.starts_with('@attributes:') {
-					decl_idx := node.value['@attributes:'.len..].int()
-					if decl_idx >= 0 && decl_idx < a.nodes.len
-						&& a.nodes[decl_idx].kind == .module_decl {
-						tc.collect_module_attributes(node, idx_file)
-					}
-				}
-			}
-			.module_decl {
-				idx_module = node.value
-				tc.top_level_idx << i
-			}
-			.struct_decl {
-				if node.value == 'string' {
-					tc.has_builtins = true
-				}
-				name_id := node.source_value_id()
-				tc.declared_type_scope_keys[scope_type_key(idx_file, idx_module, name_id)] = true
-				if node.generic_params().len == 0 {
-					tc.concrete_type_scope_keys[scope_type_key(idx_file, idx_module, scope_unqualified_type_name(name_id))] = true
-				}
-				tc.top_level_idx << i
-			}
-			.type_decl, .interface_decl, .enum_decl {
-				name_id := node.source_value_id()
-				tc.declared_type_scope_keys[scope_type_key(idx_file, idx_module, name_id)] = true
-				if node.kind != .enum_decl && node.generic_params().len == 0 {
-					tc.concrete_type_scope_keys[scope_type_key(idx_file, idx_module, scope_unqualified_type_name(name_id))] = true
-				}
-				tc.top_level_idx << i
-			}
+			.directive, .module_decl, .struct_decl, .type_decl, .interface_decl, .enum_decl,
 			.import_decl, .const_decl, .global_decl, .fn_decl, .c_fn_decl {
-				tc.top_level_idx << i
+				idx_module = tc.index_top_level_decl(a, i, &node, idx_file, idx_module)
 			}
 			else {}
 		}
 	}
-	tc.order_top_level_idx_by_files()
-	tc.top_level_idx_nodes_len = a.nodes.len
-	if tc.collect_declaration_indexes_in_parallel(a) {
-		tc.reserve_declaration_visibility()
-	} else {
-		tc.reserve_collect_maps()
-	}
-	tc.timing_profile('  [ttime]     ck c idx       ${f64(ck_c_sw.elapsed().microseconds()) / 1000.0:7.2f} ms')
-	tc.collect_after_index(a)
 }
 
 // order_top_level_idx_by_files moves each file's part of the top-level index,
@@ -10851,7 +10814,7 @@ pub fn (mut tc TypeChecker) check_main_module_requirement(is_shared bool) {
 	file := tc.a.source_files[node.pos.id] or { &token.File{} }
 	source := tc.source_texts_by_file[file.name] or { '' }
 	line_start := if node.pos.offset >= 0 && node.pos.offset <= source.len {
-		if idx := source[..node.pos.offset].last_index('\n') { idx + 1 } else { 0 }
+		source_line_start(source, node.pos.offset)
 	} else {
 		node.pos.offset
 	}
@@ -14142,16 +14105,10 @@ fn (mut tc TypeChecker) check_fn_if_attribute_return(id flat.NodeId, node flat.N
 	}
 	header_pos := tc.fn_declaration_diagnostic_pos(node)
 	source := tc.source_for_file(header_pos.id) or { return }
-	mut line_start := int_min(int_max(header_pos.offset, 0), source.len)
-	for line_start > 0 && source[line_start - 1] != `\n` {
-		line_start--
-	}
+	line_start := source_line_start(source, int_max(header_pos.offset, 0))
 	mut cursor := line_start
 	for cursor > 0 {
-		mut previous_start := cursor - 1
-		for previous_start > 0 && source[previous_start - 1] != `\n` {
-			previous_start--
-		}
+		previous_start := source_line_start(source, cursor - 1)
 		line := source[previous_start..cursor].trim_space()
 		if line.len == 0 {
 			cursor = previous_start
@@ -14429,10 +14386,7 @@ fn (tc &TypeChecker) declaration_keyword_name_pos(node_id flat.NodeId, keyword s
 	node := tc.checked_node(node_id) or { return token.Pos{} }
 	name_pos := tc.type_declaration_name_pos(node_id)
 	source := tc.source_for_file(name_pos.id) or { return name_pos }
-	mut line_start := int_min(name_pos.offset, source.len)
-	for line_start > 0 && source[line_start - 1] != `\n` {
-		line_start--
-	}
+	line_start := source_line_start(source, name_pos.offset)
 	name_end := int_min(name_pos.end, source.len)
 	prefix := source[line_start..name_end]
 	keyword_relative := prefix.last_index(keyword) or { return name_pos }
@@ -14455,10 +14409,7 @@ fn (tc &TypeChecker) source_line_declaration_pos(node_id flat.NodeId) token.Pos 
 	}
 	name_pos := tc.node_value_diagnostic_pos(node_id)
 	source := tc.source_for_file(name_pos.id) or { return name_pos }
-	mut start := int_min(name_pos.offset, source.len)
-	for start > 0 && source[start - 1] != `\n` {
-		start--
-	}
+	mut start := source_line_start(source, name_pos.offset)
 	mut end := source.index_after('\n', start) or { source.len }
 	for start < end && source[start] in [` `, `\t`] {
 		start++
@@ -14637,10 +14588,7 @@ fn (mut tc TypeChecker) check_top_level_stmt_node(id flat.NodeId) {
 fn (tc &TypeChecker) unexpected_top_level_name_pos(id flat.NodeId) ?token.Pos {
 	pos := tc.checked_node(id) or { return none }.pos
 	source := tc.source_for_file(pos.id) or { return none }
-	mut line_start := int_min(int_max(pos.offset, 0), source.len)
-	for line_start > 0 && source[line_start - 1] != `\n` {
-		line_start--
-	}
+	line_start := source_line_start(source, int_max(pos.offset, 0))
 	line_end := source.index_after('\n', line_start) or { source.len }
 	mut start := line_start
 	for start < line_end && source[start] in [` `, `\t`] {
@@ -14677,10 +14625,7 @@ fn (tc &TypeChecker) malformed_const_keyword_pos(id flat.NodeId) ?token.Pos {
 	if pos.offset < 0 || pos.offset > source.len {
 		return none
 	}
-	mut line_start := pos.offset
-	for line_start > 0 && source[line_start - 1] != `\n` {
-		line_start--
-	}
+	line_start := source_line_start(source, pos.offset)
 	line_end := source.index_after('\n', line_start) or { source.len }
 	indent := source[line_start..line_end].len - source[line_start..line_end].trim_left(' \t').len
 	keyword_start := line_start + indent
@@ -14700,11 +14645,7 @@ fn (tc &TypeChecker) node_is_on_import_line(id flat.NodeId) bool {
 	if pos.offset < 0 || pos.offset > source.len {
 		return false
 	}
-	line_start := if relative := source[..pos.offset].last_index('\n') {
-		relative + 1
-	} else {
-		0
-	}
+	line_start := source_line_start(source, pos.offset)
 	if !source[line_start..pos.offset].trim_left(' \t').starts_with('import ') {
 		return false
 	}
@@ -16716,9 +16657,7 @@ fn (tc &TypeChecker) nested_option_result_type_pos(node flat.Node, anchor flat.N
 		lo = int_max(header.offset, 0)
 		hi = int_min(header.end, source.len)
 	} else {
-		for lo > 0 && source[lo - 1] != `\n` {
-			lo--
-		}
+		lo = source_line_start(source, lo)
 		for hi < source.len && source[hi] != `\n` {
 			hi++
 		}
@@ -17948,7 +17887,7 @@ fn (mut tc TypeChecker) check_sum_type_decl(node_id flat.NodeId, node flat.Node)
 fn (tc &TypeChecker) sum_type_variant_source_pos(node flat.Node, variant string) token.Pos {
 	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	start := int_max(0, int_min(node.pos.offset, source.len))
-	line_start := if relative := source[..start].last_index('\n') { relative + 1 } else { 0 }
+	line_start := source_line_start(source, start)
 	line_end := source.index_after('\n', start) or { source.len }
 	line := source[line_start..line_end]
 	if variant.starts_with('fn(') || variant.starts_with('fn (') {
@@ -20578,7 +20517,7 @@ fn (tc &TypeChecker) struct_field_declaration_pos(field flat.Node) token.Pos {
 	source := tc.source_for_file(field.pos.id) or { return field.pos }
 	offset := int_min(int_max(field.pos.offset, 0), source.len)
 	line_start := if offset > 0 {
-		if relative := source[..offset].last_index('\n') { relative + 1 } else { 0 }
+		source_line_start(source, offset)
 	} else {
 		0
 	}
@@ -20655,10 +20594,7 @@ fn (mut tc TypeChecker) check_enum_backing_type(node_id flat.NodeId, node flat.N
 fn (tc &TypeChecker) enum_backing_type_diagnostic_pos(node_id flat.NodeId, backing string) token.Pos {
 	name_pos := tc.node_value_diagnostic_pos(node_id)
 	source := tc.source_for_file(name_pos.id) or { return name_pos }
-	mut line_start := name_pos.offset
-	for line_start > 0 && source[line_start - 1] != `\n` {
-		line_start--
-	}
+	line_start := source_line_start(source, name_pos.offset)
 	mut line_end := name_pos.end
 	for line_end < source.len && source[line_end] != `\n` {
 		line_end++
@@ -21520,10 +21456,7 @@ fn qualify_decl_name_in_module_existing_id(name_id u32, module_name string) ?u32
 fn (tc &TypeChecker) enum_declaration_diagnostic_pos(node_id flat.NodeId) token.Pos {
 	name_pos := tc.node_value_diagnostic_pos(node_id)
 	source := tc.source_for_file(name_pos.id) or { return name_pos }
-	mut line_start := name_pos.offset
-	for line_start > 0 && source[line_start - 1] != `\n` {
-		line_start--
-	}
+	line_start := source_line_start(source, name_pos.offset)
 	prefix := source[line_start..name_pos.offset]
 	enum_relative := prefix.last_index('enum ') or { return name_pos }
 	mut start := line_start + enum_relative
@@ -21918,11 +21851,7 @@ fn (tc &TypeChecker) previous_source_line_matching(pos token.Pos, prefix string)
 	mut cursor := int_min(int_max(pos.offset, 0), source.len)
 	for cursor >= 0 {
 		line_start := if cursor > 0 {
-			if relative := source[..cursor].last_index('\n') {
-				relative + 1
-			} else {
-				0
-			}
+			source_line_start(source, cursor)
 		} else {
 			0
 		}
@@ -21984,6 +21913,15 @@ fn (tc &TypeChecker) child_of_kind(parent &flat.Node, index int, kind flat.NodeK
 @[inline]
 fn (tc &TypeChecker) nonempty_child_of_kind(parent &flat.Node, index int, kind flat.NodeKind) ?&flat.Node {
 	return tc.nonempty_node_of_kind(tc.a.child(parent, index), kind)
+}
+
+// source_line_start returns where the line of `offset` starts.
+fn source_line_start(source string, offset int) int {
+	mut start := int_min(offset, source.len)
+	for start > 0 && source[start - 1] != `\n` {
+		start--
+	}
+	return start
 }
 
 fn (tc &TypeChecker) source_for_file(file_id int) ?string {
@@ -23298,11 +23236,7 @@ fn (tc &TypeChecker) comptime_method_anon_fn_call_pos(id flat.NodeId, var_name s
 	if node.pos.offset < 0 || node.pos.offset >= source.len {
 		return node.pos
 	}
-	line_start := if relative := source[..node.pos.offset].last_index('\n') {
-		relative + 1
-	} else {
-		0
-	}
+	line_start := source_line_start(source, node.pos.offset)
 	line_end := source.index_after('\n', node.pos.offset) or { source.len }
 	line := source[line_start..line_end]
 	marker := '.\$${var_name}()'

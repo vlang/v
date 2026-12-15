@@ -1999,6 +1999,10 @@ fn (mut tc TypeChecker) check_semantics_scoped_serial() {
 		tc.check_scoped_batches(items, scoped_check_serial_batches)
 	}
 	tc.capture_items = false
+	tc.finish_semantic_checks(final_file, final_module)
+}
+
+fn (mut tc TypeChecker) finish_semantic_checks(final_file string, final_module string) {
 	tc.cur_file = final_file
 	tc.cur_module = final_module
 	if !tc.valid_diagnostic_fast {
@@ -2017,6 +2021,8 @@ fn (mut tc TypeChecker) check_semantics_scoped_serial() {
 	tc.discard_cascading_fn_redefinition_diagnostics()
 	tc.sort_parallel_check_errors()
 	tc.restore_type_cache_base()
+	// Match the serial checker: only generated post-check type text may use the
+	// cross-module generic-argument fallback.
 	tc.node_indexes_trusted = false
 	tc.resolution_type_mode = true
 }
@@ -2289,28 +2295,7 @@ fn (mut tc TypeChecker) check_semantics_parallel() bool {
 	if !isnil(listed) {
 		check_worker_scope_free(listed.scope)
 	}
-	tc.cur_file = final_file
-	tc.cur_module = final_module
-	if !tc.valid_diagnostic_fast {
-		tc.check_unused_import_diagnostics()
-	}
-	tc.check_selective_builtin_import_diagnostics()
-	if tc.defer_ierror_gating {
-		if tc.pending_ierror_errors.len > 0 {
-			tc.collect_selected_file_called_fns()
-		}
-		if tc.filter_pending_ierror_errors() {
-			tc.sort_parallel_check_errors()
-		}
-		tc.defer_ierror_gating = false
-	}
-	tc.discard_cascading_fn_redefinition_diagnostics()
-	tc.sort_parallel_check_errors()
-	tc.restore_type_cache_base()
-	// Match the serial checker: only generated post-check type text may use the
-	// cross-module generic-argument fallback.
-	tc.node_indexes_trusted = false
-	tc.resolution_type_mode = true
+	tc.finish_semantic_checks(final_file, final_module)
 	tc.timing_profile('  [ttime]   ck tail          ${f64(tailsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	return was_parallel
 }

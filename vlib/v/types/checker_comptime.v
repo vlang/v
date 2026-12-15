@@ -573,21 +573,7 @@ fn (mut tc TypeChecker) check_comptime_static_call_metadata_arg_types(id flat.No
 			if expected is Pointer && tc.expr_tail_is_nil(arg_id) {
 				continue
 			}
-			if voidptr_arg_compatible(expected, actual) {
-				continue
-			}
-			// A `voidptr`/`&void` argument is accepted where a function-pointer type
-			// is expected (e.g. a `map[string]EasingFN` whose first literal element is
-			// `voidptr(fn)`, making the map value type `voidptr`). voidptr and function
-			// pointers are interchangeable in C; matches v1.
-			if is_fn_pointer_type(expected) && fn_param_is_voidptr_type(actual) {
-				continue
-			}
-			if !info.name.starts_with('C.') && fn_param_is_voidptr_type(expected)
-				&& tc.expr_can_take_address(arg_id) {
-				continue
-			}
-			if fn_param_is_voidptr_type(expected) && info.name.ends_with('Channel.push') {
+			if tc.pointer_argument_compatible(info.name, arg_id, expected, actual) {
 				continue
 			}
 			tc.type_mismatch(.call_arg_mismatch, 'cannot use `${actual.name()}` as argument ${param_idx + 1} to `${tc.call_display_name(node)}`; expected `${expected.name()}`', id)
@@ -6442,11 +6428,7 @@ fn (tc &TypeChecker) cast_expression_diagnostic_pos(node flat.Node, target_name 
 	}
 	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	offset := int_min(int_max(node.pos.offset, 0), source.len)
-	line_start := if relative := source[..offset].last_index('\n') {
-		relative + 1
-	} else {
-		0
-	}
+	line_start := source_line_start(source, offset)
 	line_end := source.index_after('\n', offset) or { source.len }
 	line := source[line_start..line_end]
 	relative := line.index('${target_name}(') or { return node.pos }
@@ -11801,11 +11783,7 @@ fn (tc &TypeChecker) or_block_operator_pos(source_id flat.NodeId, fallback_id fl
 	source := tc.source_for_file(source_node.pos.id) or { return fallback.pos }
 	if source_node.kind == .sql_expr {
 		anchor := int_min(int_max(fallback.pos.offset, 0), source.len)
-		line_start := if relative := source[..anchor].last_index('\n') {
-			relative + 1
-		} else {
-			0
-		}
+		line_start := source_line_start(source, anchor)
 		line_end := source.index_after('\n', anchor) or { source.len }
 		if relative := source[line_start..line_end].index('or {') {
 			start := line_start + relative
@@ -13888,11 +13866,7 @@ fn (tc &TypeChecker) sql_expr_source_range(node flat.Node) ?(string, int, int) {
 		db := tc.a.child_node(&node, 0)
 		anchor = int_min(int_max(db.pos.offset, 0), source.len)
 	}
-	line_start := if relative := source[..anchor].last_index('\n') {
-		relative + 1
-	} else {
-		0
-	}
+	line_start := source_line_start(source, anchor)
 	mut block_end := int_min(int_max(node.pos.end, anchor), source.len)
 	if block_end <= anchor {
 		block_end = source.index_after('}!', anchor) or { source.len }
@@ -13912,11 +13886,7 @@ fn (tc &TypeChecker) sql_expr_text_pos(node flat.Node, needle string, relative_s
 fn (tc &TypeChecker) sql_orm_field_declaration_pos(field flat.Node) token.Pos {
 	source := tc.source_for_file(field.pos.id) or { return field.pos }
 	anchor := int_min(int_max(field.pos.offset, 0), source.len)
-	line_start := if relative := source[..anchor].last_index('\n') {
-		relative + 1
-	} else {
-		0
-	}
+	line_start := source_line_start(source, anchor)
 	line_end := source.index_after('\n', anchor) or { source.len }
 	line := source[line_start..line_end]
 	name_start := line.index(field.value) or { return field.pos }
@@ -13928,11 +13898,7 @@ fn (tc &TypeChecker) sql_orm_field_declaration_pos(field flat.Node) token.Pos {
 fn (tc &TypeChecker) sql_orm_field_attribute_pos(field flat.Node, attr_name string) token.Pos {
 	source := tc.source_for_file(field.pos.id) or { return field.pos }
 	anchor := int_min(int_max(field.pos.offset, 0), source.len)
-	line_start := if relative := source[..anchor].last_index('\n') {
-		relative + 1
-	} else {
-		0
-	}
+	line_start := source_line_start(source, anchor)
 	line_end := source.index_after('\n', anchor) or { source.len }
 	line := source[line_start..line_end]
 	exact := '@[${attr_name}]'
@@ -13982,11 +13948,7 @@ fn (tc &TypeChecker) sql_expr_head_pos(node flat.Node) token.Pos {
 		db := tc.a.child_node(&node, 0)
 		anchor = int_min(int_max(db.pos.offset, 0), source.len)
 	}
-	line_start := if relative := source[..anchor].last_index('\n') {
-		relative + 1
-	} else {
-		0
-	}
+	line_start := source_line_start(source, anchor)
 	line_end := source.index_after('\n', anchor) or { source.len }
 	line := source[line_start..line_end]
 	sql_start := line.index('sql ') or { return node.pos }
@@ -15676,11 +15638,7 @@ fn (tc &TypeChecker) lock_keyword_diagnostic_pos(node flat.Node) token.Pos {
 	}
 	object := tc.a.child_node(&node, 0)
 	source := tc.source_for_file(object.pos.id) or { return node.pos }
-	line_start := if relative := source[..int_min(object.pos.offset, source.len)].last_index('\n') {
-		relative + 1
-	} else {
-		0
-	}
+	line_start := source_line_start(source, int_min(object.pos.offset, source.len))
 	keyword := if node.value == 'rlock' { 'rlock' } else { 'lock' }
 	if relative := source[line_start..int_min(object.pos.offset, source.len)].last_index(keyword) {
 		start := line_start + relative
@@ -16065,10 +16023,7 @@ fn (tc &TypeChecker) for_in_mut_keyword_pos(binding_id flat.NodeId) token.Pos {
 	binding := tc.checked_node(binding_id) or { return token.Pos{} }
 	source := tc.source_for_file(binding.pos.id) or { return binding.pos }
 	end := int_min(int_max(binding.pos.end, 0), source.len)
-	mut line_start := int_min(int_max(binding.pos.offset, 0), end)
-	for line_start > 0 && source[line_start - 1] != `\n` {
-		line_start--
-	}
+	line_start := source_line_start(source, int_min(int_max(binding.pos.offset, 0), end))
 	if relative := source[line_start..end].last_index('mut ') {
 		start := line_start + relative
 		return token.new_span(binding.pos.id, start, start + 3)
@@ -16360,7 +16315,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		tc.check_valid_decl_assign(id, node)
 		return
 	}
-	if tc.check_multi_return_decl_assign(id, node) {
+	if tc.check_multi_return_assign(id, node, true) {
 		tc.check_multi_return_decl_lhs_name_conflicts(node)
 		return
 	}
@@ -16701,18 +16656,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 				tc.fn_context.immutable_reference_aliases[lhs_node.value] = true
 			}
 		}
-		if owner.storage_key().len > 0 && decl_assign_is_shared_marker(node.value) {
-			lhs := tc.a.nodes[int(lhs_id)]
-			if lhs.kind == .ident && lhs.value.len > 0 {
-				tc.mark_shared_binding_owner(lhs.value, owner)
-			}
-		}
-		if owner.storage_key().len > 0 && tc.expr_initializes_shared_array(rhs_id) {
-			lhs := tc.a.nodes[int(lhs_id)]
-			if lhs.kind == .ident && lhs.value.len > 0 {
-				tc.mark_shared_array_binding_owner(lhs.value, owner)
-			}
-		}
+		tc.track_shared_declaration(lhs_node, rhs_id, owner, node.value)
 		$if ownership ? {
 			tc.ownership_after_decl_assign(lhs_id, rhs_id, expected, id)
 		}
@@ -16727,7 +16671,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 // later expressions and code generation. The building-v input is already known
 // to be valid, so recreating declaration diagnostics here is redundant work.
 fn (mut tc TypeChecker) check_valid_decl_assign(id flat.NodeId, node flat.Node) {
-	if tc.check_multi_return_decl_assign(id, node) || tc.check_multi_value_list_decl_assign(id, node) {
+	if tc.check_multi_return_assign(id, node, true) || tc.check_multi_value_list_decl_assign(id, node) {
 		return
 	}
 	if tc.check_assignment_marker(id, node) {
@@ -16753,28 +16697,30 @@ fn (mut tc TypeChecker) check_valid_decl_assign(id flat.NodeId, node flat.Node) 
 		} else {
 			tc.check_node_with_expected_context(rhs_id, explicit_expected)
 		}
-		mut inferred := tc.decl_assign_inferred_type(rhs_id)
-		if explicit_expected !is Void {
-			inferred = tc.resolve_expr(rhs_id, explicit_expected)
+		inferred := tc.decl_assign_inferred_type(rhs_id)
+		declared := if explicit_expected is Void {
+			inferred
+		} else {
+			_ = tc.resolve_expr(rhs_id, explicit_expected)
+			*explicit_expected
 		}
 		lhs_is_mut := tc.decl_lhs_is_mut(node, lhs_id)
-		owner := tc.insert_decl_lhs(lhs_id, if explicit_expected is Void {
-			inferred
-		} else {
-			*explicit_expected
-		}, lhs_is_mut)
-		tc.record_bool_condition_binding(owner, rhs_id, if explicit_expected is Void {
-			inferred
-		} else {
-			*explicit_expected
-		}, lhs_is_mut)
-		if owner.storage_key().len > 0 && decl_assign_is_shared_marker(node.value) {
-			tc.mark_shared_binding_owner(lhs_node.value, owner)
-		}
-		if owner.storage_key().len > 0 && tc.expr_initializes_shared_array(rhs_id) {
-			tc.mark_shared_array_binding_owner(lhs_node.value, owner)
-		}
+		owner := tc.insert_decl_lhs(lhs_id, declared, lhs_is_mut)
+		tc.record_bool_condition_binding(owner, rhs_id, declared, lhs_is_mut)
+		tc.track_shared_declaration(lhs_node, rhs_id, owner, node.value)
 		i += 2
+	}
+}
+
+fn (mut tc TypeChecker) track_shared_declaration(lhs &flat.Node, rhs_id flat.NodeId, owner ScopeBindingOwner, marker string) {
+	if owner.storage_key().len == 0 || lhs.kind != .ident || lhs.value.len == 0 {
+		return
+	}
+	if decl_assign_is_shared_marker(marker) {
+		tc.mark_shared_binding_owner(lhs.value, owner)
+	}
+	if tc.expr_initializes_shared_array(rhs_id) {
+		tc.mark_shared_array_binding_owner(lhs.value, owner)
 	}
 }
 
@@ -18479,102 +18425,32 @@ fn (mut tc TypeChecker) bind_multi_return_decl(id flat.NodeId, node flat.Node, l
 	}
 }
 
-// check_multi_return_decl_assign validates check multi return decl assign state for types.
-fn (mut tc TypeChecker) check_multi_return_decl_assign(id flat.NodeId, node flat.Node) bool {
-	if node.children_count < 3 {
+fn (mut tc TypeChecker) check_multi_return_assign(id flat.NodeId, node flat.Node, is_decl bool) bool {
+	if node.children_count < 3 || tc.multi_assign_rhs_count(node) != 1 {
 		return false
 	}
 	rhs_id := tc.a.child(&node, 1)
 	rhs := tc.a.nodes[int(rhs_id)]
+	// One RHS and at least three children imply at least two targets.
 	lhs_ids := tc.multi_assign_lhs_ids(node)
-	if tc.multi_assign_rhs_count(node) != 1 {
-		return false
-	}
-	if lhs_ids.len > 1 {
-		if call_name := tc.unresolved_multi_assign_method_call_name(rhs_id) {
-			tc.check_node(rhs_id)
-			if tc.errors.len > 0 && is_unresolved_name_type(tc.resolve_type(rhs_id)) {
-				// The receiver did not resolve, so the number of values is unknown.
-				for lhs_id in lhs_ids {
-					tc.insert_decl_lhs(lhs_id, unresolved_name_type(), tc.decl_lhs_is_mut(node,
-						lhs_id))
-				}
-				return true
-			}
-			if tc.should_diagnose(id) {
-				tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} variables but `${call_name}()` returns 0 values', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
-			}
-			for lhs_id in lhs_ids {
-				tc.insert_decl_lhs(lhs_id, unknown_type('invalid variable'), tc.decl_lhs_is_mut(node, lhs_id))
-			}
-			tc.fn_context.continue_after_unknown_ident = true
+	if is_decl {
+		if tc.recover_multi_return_decl(id, node, lhs_ids, rhs_id, rhs) {
 			return true
 		}
-	}
-	if lhs_ids.len > 1 && rhs.kind == .ident && !tc.lvalue_ident_is_known(rhs.value) {
-		variables := if lhs_ids.len == 1 { 'variable' } else { 'variables' }
-		tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} ${variables} 1 value', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
+	} else {
 		for lhs_id in lhs_ids {
-			tc.insert_decl_lhs(lhs_id, unknown_type('invalid variable'), tc.decl_lhs_is_mut(node, lhs_id))
+			tc.check_lvalue_mutability(lhs_id)
+			tc.remember_expr_type(lhs_id, tc.resolve_lvalue_type(lhs_id))
 		}
+	}
+	if rhs.kind in [.match_stmt, .if_expr, .lock_expr] && tc.check_multi_return_branches(id, node, lhs_ids, rhs_id, rhs, is_decl) {
 		return true
 	}
-	if rhs.kind in [.match_stmt, .if_expr, .lock_expr] {
-		tc.check_node(rhs_id)
-		if rhs.kind == .match_stmt {
-			if !tc.match_has_else_or_exhaustive_coverage(rhs) {
-				if tc.should_diagnose(id) {
-					tc.record_error(.assignment_mismatch, 'match expression must be exhaustive for multi-return assignment', id)
-				}
-				tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
-				return true
-			}
-			if rhs_types := tc.match_multi_return_types(rhs_id, lhs_ids.len) {
-				tc.bind_multi_return_decl(id, node, lhs_ids, rhs_id, rhs_types)
-				return true
-			}
-			if tc.match_has_incompatible_multi_return_branches(rhs_id, lhs_ids.len) {
-				if tc.should_diagnose(id) {
-					tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: expression branches must all produce ${lhs_ids.len} compatible values', id)
-				}
-				tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
-				return true
-			}
-		}
-		if rhs_types := tc.multi_expr_tail_types(rhs_id, lhs_ids.len) {
-			if tc.reject_all_none_multi_tail_slot(rhs_id, rhs_types, lhs_ids, node) {
-				return true
-			}
-			tc.bind_multi_return_decl(id, node, lhs_ids, rhs_id, rhs_types)
-			return true
-		}
-		if rhs.kind == .match_stmt {
-			tc.report_match_multi_return_mismatch(id, rhs_id, lhs_ids.len)
-			tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
-			return true
-		}
-		if rhs.kind == .if_expr {
-			if tc.expr_subtree_has_error(rhs_id) {
-				// Keep bindings after a branch mismatch to avoid undefined-variable cascades.
-				if groups := tc.multi_expr_tail_type_groups(rhs_id, lhs_ids.len) {
-					if groups.len > 0 {
-						for i, lhs_id in lhs_ids {
-							tc.insert_decl_lhs(lhs_id, groups[0][i], tc.decl_lhs_is_mut(node, lhs_id))
-						}
-						return true
-					}
-				}
-			}
-			rhs_type := tc.resolve_type(rhs_id)
-			if rhs_type !is MultiReturn || tc.expr_has_tuple_tail_values(rhs_id, lhs_ids.len) {
-				if tc.should_diagnose(id) {
-					tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: expression branches must all produce ${lhs_ids.len} compatible values', id)
-				}
-				return true
-			}
-		}
+	mut rhs_type := if is_decl {
+		tc.multi_assign_rhs_type(rhs_id, rhs)
+	} else {
+		tc.resolve_type(rhs_id)
 	}
-	mut rhs_type := tc.multi_assign_rhs_type(rhs_id, rhs)
 	mut rhs_checked := false
 	mut rhs_multi := MultiReturn{}
 	mut found_multi := false
@@ -18594,35 +18470,41 @@ fn (mut tc TypeChecker) check_multi_return_decl_assign(id flat.NodeId, node flat
 		}
 		tc.check_node(rhs_id)
 		rhs_checked = true
-		rhs_type = tc.multi_assign_rhs_type(rhs_id, rhs)
-	}
-	invalid_return_count := rhs_type is Unknown
-		|| (rhs_type is MultiReturn && rhs_type.types.len == 0)
-		|| rhs_type.source_type_id() == flat.source_type_unknown
-	if lhs_ids.len > 1 && invalid_return_count {
-		if call_name := tc.assignment_rhs_call_name(rhs_id) {
-			if tc.should_diagnose(id) {
-				tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} variables but `${call_name}()` returns 0 values', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
-			}
-			for lhs_id in lhs_ids {
-				tc.insert_decl_lhs(lhs_id, unknown_type('invalid variable'), tc.decl_lhs_is_mut(node, lhs_id))
-			}
-			return true
+		rhs_type = if is_decl {
+			tc.multi_assign_rhs_type(rhs_id, rhs)
+		} else {
+			tc.resolve_type(rhs_id)
 		}
 	}
-	rhs_type_name := rhs_type.name()
+	if is_decl {
+		invalid_return_count := rhs_type is Unknown
+			|| (rhs_type is MultiReturn && rhs_type.types.len == 0)
+			|| rhs_type.source_type_id() == flat.source_type_unknown
+		if invalid_return_count {
+			if call_name := tc.assignment_rhs_call_name(rhs_id) {
+				if tc.should_diagnose(id) {
+					tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} variables but `${call_name}()` returns 0 values', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
+				}
+				for lhs_id in lhs_ids {
+					tc.insert_decl_lhs(lhs_id, unknown_type('invalid variable'), tc.decl_lhs_is_mut(node, lhs_id))
+				}
+				return true
+			}
+		}
+	}
+	if !rhs_checked {
+		tc.check_node(rhs_id)
+	}
 	if unhandled_multi {
-		if !rhs_checked {
-			tc.check_node(rhs_id)
-		}
 		if tc.should_diagnose(id) {
-			if rhs.kind == .call {
+			if is_decl && rhs.kind == .call {
 				handler := if rhs_type is OptionType { '?' } else { '!' }
-				tc.record_error_at(.assignment_mismatch, '${tc.call_display_name(rhs)}() returns `${rhs_type_name}`, so it should have either an `or {}` block, or `${handler}` at the end', rhs_id, rhs.pos)
+				tc.record_error_at(.assignment_mismatch, '${tc.call_display_name(rhs)}() returns `${rhs_type.name()}`, so it should have either an `or {}` block, or `${handler}` at the end', rhs_id, rhs.pos)
 			} else {
-				tc.record_error(.assignment_mismatch, 'multi-return assignment from `${rhs_type_name}` requires `or {}`, `!`, or `?` handling', id)
+				tc.record_error(.assignment_mismatch, 'multi-return assignment from `${rhs_type.name()}` requires `or {}`, `!`, or `?` handling', id)
 			}
 		}
+		if !is_decl { return true }
 		if wrapped_multi := multi_return_payload_type(rhs_type) {
 			for i, lhs_id in lhs_ids {
 				if i < wrapped_multi.types.len {
@@ -18633,31 +18515,144 @@ fn (mut tc TypeChecker) check_multi_return_decl_assign(id flat.NodeId, node flat
 		return true
 	}
 	if found_multi {
-		if !rhs_checked {
-			tc.check_node(rhs_id)
-		}
 		if lhs_ids.len != rhs_multi.types.len {
 			if tc.should_diagnose(id) {
-				tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: ${lhs_ids.len} variables but `${rhs_type_name}` has ${rhs_multi.types.len} values', id)
+				tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: ${lhs_ids.len} variables but `${rhs_type.name()}` has ${rhs_multi.types.len} values', id)
 			}
 			return true
 		}
-		for i, lhs_id in lhs_ids {
-			tc.insert_decl_lhs(lhs_id, rhs_multi.types[i], tc.decl_lhs_is_mut(node, lhs_id))
-		}
-		$if ownership ? {
-			tc.ownership_after_multi_return_decl_assign(lhs_ids, rhs_id, rhs_multi, id)
+		if is_decl {
+			for i, lhs_id in lhs_ids {
+				tc.insert_decl_lhs(lhs_id, rhs_multi.types[i], tc.decl_lhs_is_mut(node, lhs_id))
+			}
+			$if ownership ? {
+				tc.ownership_after_multi_return_decl_assign(lhs_ids, rhs_id, rhs_multi, id)
+			}
+		} else {
+			for i, lhs_id in lhs_ids {
+				lhs_type := tc.resolve_lvalue_type(lhs_id)
+				expected_type := tc.assignment_expected_type(lhs_id, lhs_type)
+				if !tc.type_compatible(rhs_multi.types[i], expected_type) {
+					lhs_name := tc.source_text_for_node(lhs_id)
+					expected_name := expected_type.name().replace_once('fn(', 'fn (')
+					actual_name := rhs_multi.types[i].name().replace_once('fn(', 'fn (')
+					tc.record_error_at(.assignment_mismatch, 'cannot assign to `${lhs_name}`: expected `${expected_name}`, not `${actual_name}`', rhs_id, rhs.pos)
+				}
+			}
+			$if ownership ? {
+				tc.ownership_after_multi_return_assign(lhs_ids, rhs_id, rhs_multi, id)
+			}
 		}
 		return true
 	}
-	if lhs_ids.len > 1 {
-		if !rhs_checked {
-			tc.check_node(rhs_id)
+	if tc.should_diagnose(id) {
+		tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: ${lhs_ids.len} variables but `${rhs_type.name()}` has 1 values', id)
+	}
+	return true
+}
+
+fn (mut tc TypeChecker) recover_multi_return_decl(id flat.NodeId, node flat.Node, lhs_ids []flat.NodeId, rhs_id flat.NodeId, rhs flat.Node) bool {
+	if call_name := tc.unresolved_multi_assign_method_call_name(rhs_id) {
+		tc.check_node(rhs_id)
+		if tc.errors.len > 0 && is_unresolved_name_type(tc.resolve_type(rhs_id)) {
+			// The receiver did not resolve, so the number of values is unknown.
+			for lhs_id in lhs_ids {
+				tc.insert_decl_lhs(lhs_id, unresolved_name_type(), tc.decl_lhs_is_mut(node,
+					lhs_id))
+			}
+			return true
 		}
 		if tc.should_diagnose(id) {
-			tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: ${lhs_ids.len} variables but `${rhs_type_name}` has 1 values', id)
+			tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} variables but `${call_name}()` returns 0 values', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
+		}
+		for lhs_id in lhs_ids {
+			tc.insert_decl_lhs(lhs_id, unknown_type('invalid variable'), tc.decl_lhs_is_mut(node, lhs_id))
+		}
+		tc.fn_context.continue_after_unknown_ident = true
+		return true
+	}
+	if rhs.kind == .ident && !tc.lvalue_ident_is_known(rhs.value) {
+		tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} variables 1 value', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
+		for lhs_id in lhs_ids {
+			tc.insert_decl_lhs(lhs_id, unknown_type('invalid variable'), tc.decl_lhs_is_mut(node, lhs_id))
 		}
 		return true
+	}
+	return false
+}
+
+fn (mut tc TypeChecker) check_multi_return_branches(id flat.NodeId, node flat.Node, lhs_ids []flat.NodeId, rhs_id flat.NodeId, rhs flat.Node, is_decl bool) bool {
+	tc.check_node(rhs_id)
+	if rhs.kind == .match_stmt {
+		if !tc.match_has_else_or_exhaustive_coverage(rhs) {
+			if tc.should_diagnose(id) {
+				tc.record_error(.assignment_mismatch, 'match expression must be exhaustive for multi-return assignment', id)
+			}
+			if is_decl {
+				tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
+			}
+			return true
+		}
+		if rhs_types := tc.match_multi_return_types(rhs_id, lhs_ids.len) {
+			if is_decl {
+				tc.bind_multi_return_decl(id, node, lhs_ids, rhs_id, rhs_types)
+			} else {
+				tc.record_multi_return_assign(id, lhs_ids, rhs_id, rhs_types, true)
+			}
+			return true
+		}
+		if tc.match_has_incompatible_multi_return_branches(rhs_id, lhs_ids.len) {
+			if tc.should_diagnose(id) {
+				tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: expression branches must all produce ${lhs_ids.len} compatible values', id)
+			}
+			if is_decl {
+				tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
+			}
+			return true
+		}
+	}
+	if is_decl || rhs.kind == .match_stmt {
+		if rhs_types := tc.multi_expr_tail_types(rhs_id, lhs_ids.len) {
+			if !is_decl {
+				tc.record_multi_return_assign(id, lhs_ids, rhs_id, rhs_types, true)
+			} else if !tc.reject_all_none_multi_tail_slot(rhs_id, rhs_types, lhs_ids, node) {
+				tc.bind_multi_return_decl(id, node, lhs_ids, rhs_id, rhs_types)
+			}
+			return true
+		}
+	}
+	if !is_decl {
+		if rhs_types := tc.multi_expr_tail_assign_types(id, rhs_id, lhs_ids) {
+			tc.record_multi_return_assign(id, lhs_ids, rhs_id, rhs_types, false)
+			return true
+		}
+	}
+	if rhs.kind == .match_stmt {
+		tc.report_match_multi_return_mismatch(id, rhs_id, lhs_ids.len)
+		if is_decl {
+			tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
+		}
+		return true
+	}
+	if rhs.kind == .if_expr {
+		if is_decl && tc.expr_subtree_has_error(rhs_id) {
+			// Keep bindings after a branch mismatch to avoid undefined-variable cascades.
+			if groups := tc.multi_expr_tail_type_groups(rhs_id, lhs_ids.len) {
+				if groups.len > 0 {
+					for i, lhs_id in lhs_ids {
+						tc.insert_decl_lhs(lhs_id, groups[0][i], tc.decl_lhs_is_mut(node, lhs_id))
+					}
+					return true
+				}
+			}
+		}
+		rhs_type := tc.resolve_type(rhs_id)
+		if rhs_type !is MultiReturn || tc.expr_has_tuple_tail_values(rhs_id, lhs_ids.len) {
+			if tc.should_diagnose(id) {
+				tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: expression branches must all produce ${lhs_ids.len} compatible values', id)
+			}
+			return true
+		}
 	}
 	return false
 }
@@ -19303,9 +19298,10 @@ fn (tc &TypeChecker) tuple_tail_value_groups(body_id flat.NodeId, count int, exp
 // multi_assign_lhs_ids supports multi assign lhs ids handling for TypeChecker.
 fn (tc &TypeChecker) multi_assign_lhs_ids(node flat.Node) []flat.NodeId {
 	lhs_count := tc.multi_assign_lhs_count(node)
+	rhs_count := int(node.children_count) - lhs_count
 	mut lhs_ids := []flat.NodeId{cap: lhs_count}
 	for i in 0 .. lhs_count {
-		lhs_ids << tc.multi_assign_lhs_id(node, i)
+		lhs_ids << tc.a.child(&node, multi_assign_lhs_index(i, rhs_count))
 	}
 	return lhs_ids
 }
@@ -19325,14 +19321,17 @@ fn (tc &TypeChecker) multi_assign_lhs_count(node flat.Node) int {
 
 fn (tc &TypeChecker) multi_assign_rhs_count(node flat.Node) int {
 	lhs_count := tc.multi_assign_lhs_count(node)
-	rhs_count := int(node.children_count) - lhs_count
-	return if rhs_count > 0 { rhs_count } else { 0 }
+	return int(node.children_count) - lhs_count
 }
 
 fn (tc &TypeChecker) multi_assign_lhs_id(node flat.Node, index int) flat.NodeId {
-	rhs_count := tc.multi_assign_rhs_count(node)
-	child_index := if index < rhs_count { index * 2 } else { rhs_count + index }
-	return tc.a.child(&node, child_index)
+	return tc.a.child(&node, multi_assign_lhs_index(index, tc.multi_assign_rhs_count(node)))
+}
+
+// The AST interleaves targets with values until it runs out of values.
+@[inline]
+fn multi_assign_lhs_index(index int, rhs_count int) int {
+	return if index < rhs_count { index * 2 } else { rhs_count + index }
 }
 
 fn (tc &TypeChecker) multi_assign_rhs_id(node flat.Node, index int) flat.NodeId {
@@ -19341,31 +19340,21 @@ fn (tc &TypeChecker) multi_assign_rhs_id(node flat.Node, index int) flat.NodeId 
 	return tc.a.child(&node, child_index)
 }
 
-// insert_decl_lhs updates insert decl lhs state for types.
-fn (tc &TypeChecker) decl_lhs_is_mut(node flat.Node, lhs_id flat.NodeId) bool {
+fn (tc &TypeChecker) decl_lhs_is_mut(node &flat.Node, lhs_id flat.NodeId) bool {
 	if node.is_mut {
 		return true
 	}
-	lhs := *tc.checked_node(lhs_id) or { return false }
+	lhs := tc.checked_node(lhs_id) or { return false }
 	if lhs.is_mut {
 		return true
 	}
-	if lhs.kind == .ident && lhs.value.len > 0 {
-		if file := tc.a.source_files[lhs.pos.id] {
-			if source := tc.source_texts_by_file[file.name] {
-				start := int_min(int_max(lhs.pos.offset, 0), source.len)
-				mut line_start := start
-				for line_start > 0 && source[line_start - 1] != `\n` {
-					line_start--
-				}
-				line_end := source.index_after('\n', start) or { source.len }
-				if source_has_mut_decl_between(source, lhs.value, line_start, line_end) {
-					return true
-				}
-			}
-		}
+	if lhs.kind != .ident || lhs.value.len == 0 {
+		return false
 	}
-	return false
+	source := tc.source_for_file(lhs.pos.id) or { return false }
+	start := int_min(int_max(lhs.pos.offset, 0), source.len)
+	line_end := source.index_after('\n', start) or { source.len }
+	return source_has_mut_decl_between(source, lhs.value, source_line_start(source, start), line_end)
 }
 
 // source_has_mut_decl_between reports whether `mut <name> :=` lies within
@@ -19554,6 +19543,47 @@ fn (tc &TypeChecker) visible_local_scope_owns_name(name string) bool {
 	return false
 }
 
+// Evaluate all right-hand sides with the original narrowings. Invalidate writes
+// before installing option payloads, even if an assignment repeats a target.
+struct AssignmentSmartcasts {
+mut:
+	writes      []string
+	descendants []string
+	payloads    []LocalBinding
+}
+
+fn (tc &TypeChecker) collect_assignment_smartcasts(mut updates AssignmentSmartcasts, op flat.Op, lhs_id flat.NodeId, rhs_id flat.NodeId, expected &Type, source &Type, single bool) {
+	if single && tc.smartcasts.len == 0 && (op != .assign || unalias_type(expected) !is OptionType) {
+		return
+	}
+	key := tc.expr_key(lhs_id)
+	if key.len == 0 {
+		return
+	}
+	if smartcast := tc.option_assignment_smartcast_type(lhs_id, key, expected, source, op) {
+		updates.payloads << LocalBinding{
+			name: key
+			typ:  smartcast
+		}
+	} else if tc.assignment_preserves_smartcast(op, key, lhs_id, rhs_id, source) {
+		updates.descendants << key
+		return
+	}
+	updates.writes << key
+}
+
+fn (mut tc TypeChecker) apply_assignment_smartcasts(updates &AssignmentSmartcasts) {
+	for key in updates.writes {
+		tc.invalidate_smartcasts_for_write_key(key)
+	}
+	for key in updates.descendants {
+		tc.invalidate_smartcast_descendants_for_write_key(key)
+	}
+	for smartcast in updates.payloads {
+		tc.smartcasts[smartcast.name] = smartcast.typ
+	}
+}
+
 // check_assign validates check assign state for types.
 fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 	if node.children_count < 2 {
@@ -19585,7 +19615,7 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		tc.record_error_at(.assignment_mismatch, 'expecting `:=` (e.g. `mut x :=`)', id, tc.assignment_operator_pos(node, lhs_id, rhs_id))
 		return
 	}
-	if tc.check_multi_return_assign(id, node) {
+	if tc.check_multi_return_assign(id, node, false) {
 		return
 	}
 	mut i := 0
@@ -19593,9 +19623,7 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 	mut ownership_rhs_ids := []flat.NodeId{}
 	mut ownership_lhs_types := []Type{}
 	mut ownership_rhs_types := []Type{}
-	mut smartcast_write_keys := []string{}
-	mut smartcast_descendant_write_keys := []string{}
-	mut option_assignment_smartcasts := []LocalBinding{}
+	mut updates := AssignmentSmartcasts{}
 	assignment_is_translated := tc.node_is_from_translated_file(node)
 	is_cross_assignment := node.op == .assign && node.children_count > 2
 	pointer_alias_assignment_rhs := if is_cross_assignment {
@@ -20032,33 +20060,10 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 			tc.fn_context.pointer_binding_value_keys
 		}
 		tc.update_pointer_binding_alias_assignment(lhs_id, rhs_id, expected_type, node.op, rhs_alias_state)
-		lhs_key := tc.expr_key(lhs_id)
-		if lhs_key.len > 0 {
-			if smartcast := tc.option_assignment_smartcast_type(lhs_id, expected_type,
-				source_rhs_type, node.op)
-			{
-				smartcast_write_keys << lhs_key
-				option_assignment_smartcasts << LocalBinding{
-					name: lhs_key
-					typ:  smartcast
-				}
-			} else if tc.assignment_preserves_smartcast(node.op, lhs_id, rhs_id, source_rhs_type) {
-				smartcast_descendant_write_keys << lhs_key
-			} else {
-				smartcast_write_keys << lhs_key
-			}
-		}
+		tc.collect_assignment_smartcasts(mut updates, node.op, lhs_id, rhs_id, expected_type, source_rhs_type, node.children_count == 2)
 		i += 2
 	}
-	for key in smartcast_write_keys {
-		tc.invalidate_smartcasts_for_write_key(key)
-	}
-	for key in smartcast_descendant_write_keys {
-		tc.invalidate_smartcast_descendants_for_write_key(key)
-	}
-	for smartcast in option_assignment_smartcasts {
-		tc.smartcasts[smartcast.name] = smartcast.typ
-	}
+	tc.apply_assignment_smartcasts(updates)
 	$if ownership ? {
 		tc.ownership_after_assign_pairs(ownership_lhs_ids, ownership_rhs_ids, ownership_lhs_types, ownership_rhs_types, node.op, id)
 	} $else {
@@ -20072,12 +20077,10 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 // check_valid_assign retains expression typing and smartcast state while
 // omitting assignment diagnostics for the already-validated building-v input.
 fn (mut tc TypeChecker) check_valid_assign(id flat.NodeId, node flat.Node) {
-	if tc.check_assignment_marker(id, node) || tc.check_multi_return_assign(id, node) {
+	if tc.check_assignment_marker(id, node) || tc.check_multi_return_assign(id, node, false) {
 		return
 	}
-	mut smartcast_write_keys := []string{}
-	mut smartcast_descendant_write_keys := []string{}
-	mut option_assignment_smartcasts := []LocalBinding{}
+	mut updates := AssignmentSmartcasts{}
 	mut i := 0
 	for i + 1 < node.children_count {
 		lhs_id := tc.a.child(&node, i)
@@ -20106,33 +20109,10 @@ fn (mut tc TypeChecker) check_valid_assign(id flat.NodeId, node flat.Node) {
 				}
 			}
 		}
-		lhs_key := tc.expr_key(lhs_id)
-		if lhs_key.len > 0 {
-			if smartcast := tc.option_assignment_smartcast_type(lhs_id, expected_type,
-				source_rhs_type, node.op)
-			{
-				smartcast_write_keys << lhs_key
-				option_assignment_smartcasts << LocalBinding{
-					name: lhs_key
-					typ:  smartcast
-				}
-			} else if tc.assignment_preserves_smartcast(node.op, lhs_id, rhs_id, source_rhs_type) {
-				smartcast_descendant_write_keys << lhs_key
-			} else {
-				smartcast_write_keys << lhs_key
-			}
-		}
+		tc.collect_assignment_smartcasts(mut updates, node.op, lhs_id, rhs_id, expected_type, source_rhs_type, node.children_count == 2)
 		i += 2
 	}
-	for key in smartcast_write_keys {
-		tc.invalidate_smartcasts_for_write_key(key)
-	}
-	for key in smartcast_descendant_write_keys {
-		tc.invalidate_smartcast_descendants_for_write_key(key)
-	}
-	for smartcast in option_assignment_smartcasts {
-		tc.smartcasts[smartcast.name] = smartcast.typ
-	}
+	tc.apply_assignment_smartcasts(updates)
 }
 
 fn (mut tc TypeChecker) update_unsafe_reference_alias_assignment(lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type Type, op flat.Op) {
@@ -20656,10 +20636,7 @@ fn (tc &TypeChecker) empty_map_literal_diagnostic_pos(id flat.NodeId) token.Pos 
 	node := tc.checked_node(id) or { return token.Pos{} }
 	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	anchor := int_min(int_max(node.pos.offset, 0), source.len)
-	mut line_start := anchor
-	for line_start > 0 && source[line_start - 1] != `\n` {
-		line_start--
-	}
+	line_start := source_line_start(source, anchor)
 	line_end := source.index_after('\n', anchor) or { source.len }
 	if relative := source[line_start..line_end].last_index('{}') {
 		start := line_start + relative
@@ -20826,11 +20803,7 @@ fn (tc &TypeChecker) assignment_source_line_pos(node flat.Node, lhs_id flat.Node
 	source := tc.source_for_file(source_pos.id) or { return none }
 	mut cursor := int_min(int_max(source_pos.offset, 0), source.len)
 	for _ in 0 .. 4 {
-		line_start := if relative := source[..cursor].last_index('\n') {
-			relative + 1
-		} else {
-			0
-		}
+		line_start := source_line_start(source, cursor)
 		line_end := source.index_after('\n', line_start) or { source.len }
 		if source[line_start..line_end].contains('=') {
 			return token.new_span(source_pos.id, line_start, line_end)

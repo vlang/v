@@ -556,10 +556,7 @@ fn (tc &TypeChecker) unused_literal_has_trailing_token(stmt flat.Node, expr flat
 fn (tc &TypeChecker) unused_literal_starts_source_line(expr flat.Node) bool {
 	source := tc.source_for_file(expr.pos.id) or { return false }
 	end := int_max(0, int_min(expr.pos.offset, source.len))
-	mut start := end
-	for start > 0 && source[start - 1] != `\n` {
-		start--
-	}
+	start := source_line_start(source, end)
 	for c in source[start..end] {
 		if c !in [` `, `\t`, `\r`] {
 			return false
@@ -1524,7 +1521,7 @@ fn (tc &TypeChecker) if_guard_unknown_bindings(lhs_ids []flat.NodeId, is_mut boo
 fn (tc &TypeChecker) if_guard_diagnostic_pos(node flat.Node) token.Pos {
 	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	start_limit := int_max(0, int_min(node.pos.offset, source.len))
-	line_start := if idx := source[..start_limit].last_index('\n') { idx + 1 } else { 0 }
+	line_start := source_line_start(source, start_limit)
 	prefix := source[line_start..start_limit]
 	start := if idx := prefix.last_index('if ') {
 		line_start + idx
@@ -6713,10 +6710,7 @@ fn (tc &TypeChecker) struct_init_deprecation_pos(node flat.Node) token.Pos {
 fn (tc &TypeChecker) struct_init_field_deprecation_pos(field flat.Node) token.Pos {
 	source := tc.source_for_file(field.pos.id) or { return field.pos }
 	offset := int_min(int_max(field.pos.offset, 0), source.len)
-	mut line_start := offset
-	for line_start > 0 && source[line_start - 1] != `\n` {
-		line_start--
-	}
+	line_start := source_line_start(source, offset)
 	line_end := source.index_after('\n', line_start) or { source.len }
 	line := source[line_start..line_end].trim_right('\r\n')
 	if relative := line.index(field.value) {
@@ -6735,10 +6729,7 @@ fn (tc &TypeChecker) struct_init_field_value_pos(field flat.Node, value_id flat.
 		return tc.struct_init_field_deprecation_pos(field)
 	}
 	value_start := int_max(0, int_min(value.pos.offset, source.len))
-	mut line_start := value_start
-	for line_start > 0 && source[line_start - 1] != `\n` {
-		line_start--
-	}
+	line_start := source_line_start(source, value_start)
 	line_end := source.index_after('\n', line_start) or { source.len }
 	if relative := source[line_start..line_end].index(field.value) {
 		start := line_start + relative
@@ -18232,7 +18223,7 @@ fn interface_smartcast_variant_type(variant_type Type) Type {
 }
 
 fn (mut tc TypeChecker) invalidate_smartcasts_for_write_key(key string) {
-	if key == '' {
+	if tc.smartcasts.len == 0 || key == '' {
 		return
 	}
 	tc.smartcasts.delete(key)
@@ -18243,7 +18234,7 @@ fn (mut tc TypeChecker) invalidate_smartcasts_for_write_key(key string) {
 // of `key` (`b.v` for `b`) after an assignment that keeps `key` itself narrowed:
 // the new value has the same variant, but its fields can hold any of theirs.
 fn (mut tc TypeChecker) invalidate_smartcast_descendants_for_write_key(key string) {
-	if key == '' {
+	if tc.smartcasts.len == 0 || key == '' {
 		return
 	}
 	prefix := '${key}.'

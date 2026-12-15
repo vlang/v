@@ -832,10 +832,7 @@ fn (tc &TypeChecker) written_type_start(node flat.Node, anchor flat.NodeId, type
 			if end <= 0 {
 				return none
 			}
-			mut line_start := end
-			for line_start > 0 && source[line_start - 1] != `\n` {
-				line_start--
-			}
+			line_start := source_line_start(source, end)
 			return source[line_start..end].last_index(text) or { return none } + line_start
 		}
 		.is_expr, .as_expr {
