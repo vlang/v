@@ -147,6 +147,7 @@ Environment variable lookup, setting and removal also borrow their key and value
 IPv4 address and CIDR parsers (`net.parse_ip` and `net.parse_cidr`) also borrow their input.
 The integer and floating-point endian readers in `encoding.binary` borrow their byte arrays.
 Hex encoding and decoding borrow their input byte array or string.
+Base64 encoding and decoding borrow their input byte array or string.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
