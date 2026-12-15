@@ -17902,7 +17902,11 @@ fn (mut t Transformer) transform_expr_for_type(id NodeId, target_type_id u32) No
 			}
 		}
 		if node.kind == .map_init {
-			clean_target_id := t.clean_map_type(target_type_id)
+			// An option or result target supplies its payload's key and value types to the literal.
+			mut clean_target_id := t.clean_map_type(target_type_id)
+			for has_shape(clean_target_id, .optional) {
+				clean_target_id = t.clean_map_type(t.optional_base_type(clean_target_id))
+			}
 			if is_map_type(clean_target_id) {
 				mut map_node := node
 				map_node.set_source_value_id(clean_target_id)

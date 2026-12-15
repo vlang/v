@@ -4249,7 +4249,7 @@ fn (mut t Transformer) transform_fixed_array_len(_id NodeId, node Node) ?NodeId 
 	return t.make_fixed_array_len_expr(base_type)
 }
 
-// clean_map_type transforms clean map type data for transform.
+// clean_map_type preserves option and result wrappers for operations such as equality.
 fn (t &Transformer) clean_map_type(typ_id u32) u32 {
 	mut clean := t.trimmed_alias_type(typ_id)
 	for {
@@ -4260,11 +4260,6 @@ fn (t &Transformer) clean_map_type(typ_id u32) u32 {
 		}
 		if shape.has(.pointer) {
 			clean = t.trimmed_type_id(t.trim_pointer_type(clean))
-			continue
-		}
-		if shape.has(.optional) || shape.has(.result_type) {
-			// `?map[K]V` / `!map[K]V` still carry a map literal's element types.
-			clean = t.optional_base_type(clean)
 			continue
 		}
 		break

@@ -25,3 +25,24 @@ fn test_map_literal_for_optional_map_parameter() {
 		'x': 3
 	})
 }
+
+struct OptionalMapHolder {
+	values ?map[string]OptMapValue
+}
+
+fn optional_map_holder(values ?map[string]OptMapValue) OptionalMapHolder {
+	return OptionalMapHolder{ values: values }
+}
+
+fn test_optional_map_literal_keeps_option_equality() {
+	first := optional_map_holder({
+		'x': 'y'
+	})
+	assert first == optional_map_holder({
+		'x': 'y'
+	})
+	assert first != optional_map_holder({
+		'x': 'z'
+	})
+	assert first != optional_map_holder(none)
+}
