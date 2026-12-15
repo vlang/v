@@ -27,8 +27,9 @@ at the end of the owning value's lexical scope, on every exit path.
   explicit `.clone()`) creates a new owner.
 * Passing or returning an owned value to a consumer transfers ownership. The
   source becomes moved and is no longer destroyed.
-* A field or index projection read from storage that remains live is a borrow,
-  not a move. It must not be destroyed.
+* A field or index read from storage that remains live borrows its source.
+  A local that copies a cloneable struct field from a by-value parameter owns
+  an independent copy. Destroying the local leaves the caller's value intact.
 * A copy through a pointer, such as `c := unsafe { *p }` for a `&map`, shares
   the pointee's buffers, so it is a borrow too. To release a map handed over by
   pointer, call `unsafe { p.free() }`; it leaves an empty map for the owner.
@@ -115,10 +116,20 @@ lexical scope. They run on normal exit, `return`, `break`, `continue`, and on
 failed `?`/`!` propagation. A failed propagation destroys only locals that were
 already initialized inside the scope where the failure occurred.
 
-Nested blocks in deferred code keep their own cleanup scopes. Nested multi-type
-`match` arms are lowered with `__v3_drop_names` tagging: cleanup is filtered per
-lowered variant so each variant frees only the locals declared in its source arm,
-without adding new cleanup sites.
+Nested blocks in deferred code keep their own cleanup scopes. When a `match`
+arm handles several sum type variants, each variant releases its own locals.
+Cleanup in nested blocks and on a failed propagation stays in that variant.
+Multi-type arms are lowered with `__v3_drop_names` tagging, so cleanup is
+filtered per lowered variant without adding new cleanup sites.
+
+## Stored errors
+
+Returning a borrowed `IError` field and cloning an `[]IError` array give the
+destination independent error objects. A copy keeps the concrete error type.
+The compiler can duplicate plain error structs that contain only strings and
+scalar fields. Other errors with owned storage need a compatible `clone()`
+method. The checker considers all possible implementations when the concrete
+error type is unknown.
 
 ## Interop and opt-outs
 

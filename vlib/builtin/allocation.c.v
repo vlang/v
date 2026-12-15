@@ -69,6 +69,10 @@ __global total_m = i64(0)
 fn C.vheap_alloc(p voidptr, n u64)
 fn C.vheap_free(p voidptr)
 
+$if android {
+	fn C.posix_memalign(memptr &voidptr, alignment uint, size uint) i32
+}
+
 @[if track_heap ?]
 fn _ht_alloc(p &u8, n int) {
 	// A failed request creates no live allocation for a profiler to record.
@@ -838,6 +842,17 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 				// without needing to track whether the memory was originally allocated
 				// by malloc or _aligned_malloc.
 				res = unsafe { C._aligned_malloc(n, align) }
+			} $else $if android {
+				// Android before API 28 lacks aligned_alloc. posix_memalign also
+				// requires a multiple of the pointer size for smaller alignments.
+				mut alignment := uint(align)
+				if alignment > 0 && alignment < sizeof(voidptr) {
+					alignment = sizeof(voidptr)
+				}
+				mut block := voidptr(0)
+				if C.posix_memalign(&block, alignment, uint(n)) == 0 {
+					res = &u8(block)
+				}
 			} $else {
 				res = unsafe { C.aligned_alloc(align, n) }
 			}
