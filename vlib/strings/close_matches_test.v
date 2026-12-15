@@ -1,4 +1,4 @@
-module strings
+import strings { get_close_matches }
 
 fn test_get_close_matches_ranking() {
 	m := get_close_matches('appel', ['apple', 'pear', 'ape', 'banana'], 60)

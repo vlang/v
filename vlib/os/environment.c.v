@@ -25,6 +25,10 @@ pub fn getenv_opt(key string) ?string {
 		v, found := fsys_getenv(key)
 		return if found { v } else { none }
 	} $else {
+		// Hosted builds keep reading libc's live environment even when `-d vlibc`
+		// is set: vlibc has no mutable environment table yet, and its helpers
+		// read the startup snapshot from /proc/self/environ, which cannot see
+		// os.setenv/os.unsetenv changes. Reads and writes must use the same table.
 		unsafe {
 			$if windows {
 				kw := key.to_wide()
@@ -62,18 +66,13 @@ pub fn setenv(name string, value string, overwrite bool) int {
 			defer {
 				unsafe { free(voidptr(format)) }
 			}
-			if overwrite {
+			if overwrite || getenv_opt(name) == none {
 				unsafe {
 					return C._wputenv(format)
 				}
-			} else {
-				if getenv(name).len == 0 {
-					unsafe {
-						return C._wputenv(format)
-					}
-				}
 			}
-			return -1
+			// Like POSIX setenv, keeping an existing variable (even an empty one) succeeds.
+			return 0
 		} $else {
 			unsafe {
 				return C.setenv(&char(name.str), &char(value.str), overwrite)
@@ -127,6 +126,8 @@ pub fn environ() map[string]string {
 				C.FreeEnvironmentStringsW(estrings)
 			}
 		} $else {
+			// As in getenv_opt, hosted builds read libc's live table even with
+			// `-d vlibc`, so the map reflects setenv/unsetenv mutations.
 			// if anything belongs to an unsafe block, this abomination absolutely does.
 			start := unsafe { &&char(voidptr(C.environ)) }
 			if start == unsafe { nil } { return res }

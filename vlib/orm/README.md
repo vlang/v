@@ -3,8 +3,9 @@
 V has a powerful, concise ORM baked in! Create tables, insert records, manage relationships, all
 regardless of the DB driver you decide to use.
 
-Driver authors using the shared SQL generators can target SQLite, PostgreSQL, MySQL, H2 and
-[vsql](https://github.com/elliotchance/vsql) connections with the built-in ORM dialect helpers.
+Driver authors using the shared SQL generators can target SQLite, PostgreSQL, MySQL, SQL Server
+(T-SQL), H2 and [vsql](https://github.com/elliotchance/vsql) connections with the built-in ORM
+dialect helpers.
 For `.vsql`, use `orm.orm_select_gen_with_dialect`, which spells a limit and an offset as
 `OFFSET n ROWS FETCH FIRST n ROWS ONLY`, and number the placeholders (`num: true`).
 `orm.orm_table_gen` then leaves out `IF NOT EXISTS` and indexes, which vsql does not have,
@@ -14,6 +15,12 @@ accepts as a column default, such as a literal or `CURRENT_TIMESTAMP`.
 A ready-made `orm.Connection` driver for vsql ships with the
 [`elliotchance.vsql`](https://vpm.vlang.io/packages/elliotchance.vsql) VPM package as
 `vorm` (`import elliotchance.vsql.vorm`).
+
+For `.mssql`, a limit uses `OFFSET n ROWS FETCH NEXT n ROWS ONLY`; pass `qm: '?'` with
+`num: false` and bind the offset value before the limit value, since the offset marker appears
+first in the statement. Pagination without an explicit order uses the first selected column
+for `DISTINCT` queries. Use `alternative: true` with `orm_table_gen` for the SQL Server
+`IF NOT EXISTS (... sysobjects ...)` table-creation guard.
 
 ## Full SQL queries
 
@@ -115,6 +122,7 @@ struct Foo {
 - `[sql_select: 'SQL expression']` uses a custom expression in `SELECT` for the field
 - `@[immutable]` allows insertion and reads, but prevents later model-aware ORM updates.
   It takes no arguments and applies only to struct fields. It does not change V field mutability.
+  The legacy `@[sql_insert_only]` spelling is accepted as a deprecated alias.
 - `[default: 'raw_sql']` inserts `raw_sql` verbatim in a "DEFAULT" clause when
   creating a new table, allowing for SQL functions like `CURRENT_TIME`.
   A plain string default has to be surrounded with backticks (\`), so that it is

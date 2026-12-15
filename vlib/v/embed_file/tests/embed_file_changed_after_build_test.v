@@ -76,6 +76,15 @@ fn (p Probe) run() string {
 	return res.output
 }
 
+fn test_development_build_keeps_the_payload_alive_with_autofree() {
+	text := text_of('autofree', 20)
+	probe := build_probe('autofree', ['-gc', 'none', '-autofree'], text)!
+	defer { os.rmdir_all(probe.dir) or {} }
+	assert probe.run() == printed(text)
+	os.write_file(probe.data, '')!
+	assert probe.run() == printed('')
+}
+
 fn test_development_build_reads_the_file_as_it_is_when_the_program_runs() {
 	first := text_of('first', 200)
 	probe := build_probe('edited', [], first)!

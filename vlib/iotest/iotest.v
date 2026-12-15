@@ -43,7 +43,9 @@ pub fn (mut r HalfReader) read(mut buf []u8) !int {
 		return 0
 	}
 	n := if buf.len == 1 { 1 } else { buf.len / 2 }
-	mut sub := buf[..n]
+	// The inner reader must fill `buf` itself: a plain `buf[..n]` assigned to a
+	// mutable variable is an implicit clone.
+	mut sub := unsafe { buf[..n] }
 	return r.inner.read(mut sub)
 }
 

@@ -146,7 +146,7 @@ fn test_find_all_str_agrees_with_find_all_indexes() {
 		for text in texts {
 			indexes := re.find_all(text)
 			strs := re.find_all_str(text)
-			mut rebuilt := []string{}
+			mut rebuilt := []string{cap: indexes.len / 2}
 			for i := 0; i < indexes.len; i += 2 {
 				rebuilt << text#[indexes[i]..indexes[i + 1]]
 			}
