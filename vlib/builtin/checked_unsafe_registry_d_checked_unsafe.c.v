@@ -247,7 +247,7 @@ pub fn cu_check_write(ptr voidptr, size int) {
 // that contains `ptr`, not against the address the index lands on, so an index
 // that walks out of one object into another is rejected, like Fil-C's
 // capability checks.
-@[markused]
+@[inline; markused]
 pub fn cu_checked_index(ptr voidptr, index i64, elem_size i64) i64 {
 	if elem_size <= 0 {
 		return index
@@ -270,8 +270,28 @@ pub fn cu_checked_index(ptr voidptr, index i64, elem_size i64) i64 {
 	if r.kind == .freed {
 		cu_panic('use of freed memory')
 	}
-	start := i128(addr) + i128(index) * i128(elem_size)
-	if start < i128(r.lower) || start + i128(elem_size) > i128(r.upper) {
+	elem := u64(elem_size)
+	mut start := u64(0)
+	if index >= 0 {
+		off := u64(index) * elem
+		if off / elem != u64(index) {
+			cu_panic('pointer index overflow')
+		}
+		start = addr + off
+		if start < addr {
+			cu_panic('pointer index overflow')
+		}
+	} else {
+		// The magnitude is computed in unsigned arithmetic, so it is correct for
+		// the minimum i64 too.
+		mag := u64(0) - u64(index)
+		back := mag * elem
+		if back / elem != mag || back > addr {
+			cu_panic('pointer index overflow')
+		}
+		start = addr - back
+	}
+	if start < r.lower || start > r.upper || elem > r.upper - start {
 		cu_panic('out of bounds pointer access')
 	}
 	return index
