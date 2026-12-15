@@ -2,6 +2,18 @@ module vtest
 
 import os
 
+// session_flags encodes compiler arguments for os.split_args on every platform.
+pub fn session_flags(args []string) string {
+	return args.map(session_argument(it)).join(' ')
+}
+
+fn session_argument(arg string) string {
+	if arg != '' && !arg.contains_any(' \t\r\n\\\'"') {
+		return arg
+	}
+	return '"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"'
+}
+
 // ownership_test_directive marks a test file that exercises the ownership or autofree mode in a
 // way that its path and its `// vtest vflags:` line do not show, for example by building the
 // ownership compiler or by passing `-ownership` to a compiler that it runs.

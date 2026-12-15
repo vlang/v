@@ -214,7 +214,7 @@ fn test_strip_comments_preserves_all_line_terminator_bytes() {
 }
 
 fn stripped_comment_decode_error_location(text string) (int, int) {
-	json2.decode[map[string]int](text, json5: true, strict: true) or {
+	json2.decode_json5[map[string]int](text, strict: true) or {
 		assert err is json2.JsonDecodeError
 		decode_error := err as json2.JsonDecodeError
 		return decode_error.line, decode_error.character

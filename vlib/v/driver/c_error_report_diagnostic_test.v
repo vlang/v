@@ -26,7 +26,10 @@ fn test_c_error_report_keeps_missing_linker_library() {
 fn test_c_error_report_skips_linker_exit_summaries_without_a_cause() {
 	for output in ['collect2: error: ld returned 1 exit status',
 		'clang: error: linker command failed with exit code 1 (use -v to see invocation)',
-		'error: ld returned 1 exit status\nerror: linker command failed with exit code 1'] {
+		'error: ld returned 1 exit status\nerror: linker command failed with exit code 1',
+		'collect2: error: ld returned 8 exit status',
+		'lto-wrapper: fatal error: /usr/bin/cc returned 1 exit status\ncompilation terminated.\n/usr/bin/ld: error: lto-wrapper failed\ncollect2: error: ld returned 1 exit status',
+		'lto-wrapper.exe: fatal error: D:\\mingw64\\bin\\gcc.exe returned 1 exit status\ncompilation terminated.'] {
 		assert c_error_report_diagnostic(output) == ''
 	}
 }

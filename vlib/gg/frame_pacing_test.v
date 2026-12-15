@@ -55,7 +55,8 @@ fn test_pace_frame_restarts_timer_when_skipping_sleep() {
 		}
 		frame_timer: time.new_stopwatch()
 	}
-	time.sleep(30 * time.millisecond)
+	// Simulate a previous frame older than the restart threshold.
+	ctx.frame_timer.start -= u64(30 * time.millisecond)
 	ctx.pace_frame()
 	assert ctx.frame_timer.elapsed() < 20 * time.millisecond
 }

@@ -1670,10 +1670,13 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 // interfaces. Preserve the shared sentinels and invoke the concrete free method
 // before releasing the box. This dispatcher must be generated for each program.
 fn (mut g FlatGen) gen_ierror_free_dispatch(iface_name_id u32) {
+	// The dispatcher can precede the sentinel definitions. Clang requires their
+	// object linkage on the first declaration, at file scope.
+	linkage_attr := g.object_file_variable_linkage()
+	g.writeln('${linkage_attr}extern IError builtin__none__;')
+	g.writeln('${linkage_attr}extern IError builtin__error_sentinel;')
 	g.writeln('void IError__free(IError* i) {')
 	g.indent++
-	g.writeln('extern IError builtin__none__;')
-	g.writeln('extern IError builtin__error_sentinel;')
 	g.writeln('if (i == NULL || i->_object == NULL || i->_object == builtin__none__._object || i->_object == builtin__error_sentinel._object) return;')
 	g.writeln('switch (i->_typ) {')
 	for concrete_id in g.iface_impls[iface_name_id] or { []u32{} } {

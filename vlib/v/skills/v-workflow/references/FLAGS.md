@@ -131,8 +131,8 @@ v -W error.v                # warnings as errors
 v -cstrict file.v           # stricter C diagnostics
 ```
 
-`-W` is what a CI job should use: without it a warning does not fail the build and
-the warning count only ever grows.
+Use `-W` in CI to catch warnings. For example, `v -check` warns if a directory has
+no V sources for the target. Adding `-W` or `-prod` makes that check fail.
 
 ## Coverage
 
