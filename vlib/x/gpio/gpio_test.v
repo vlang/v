@@ -105,3 +105,36 @@ fn test_interrupted_poll_remaining_time() {
 	assert remaining_poll_ms(time.second, 400 * time.millisecond) == 600
 	assert remaining_poll_ms(time.second, 2 * time.second) == 0
 }
+
+struct InterruptedPoller {
+mut:
+	timeouts []int
+}
+
+fn (mut p InterruptedPoller) poll_once(timeout_ms int) !bool {
+	p.timeouts << timeout_ms
+	return p.timeouts.len == 3
+}
+
+fn test_interrupted_poll_retries_until_readable() ! {
+	mut poller := InterruptedPoller{}
+	wait_for_readable(mut poller, time.minute)!
+	assert poller.timeouts.len == 3
+	assert poller.timeouts[0] == 60000
+	assert poller.timeouts[1] <= poller.timeouts[0]
+	assert poller.timeouts[2] <= poller.timeouts[1]
+	assert poller.timeouts[2] > 0
+	mut indefinite := InterruptedPoller{}
+	wait_for_readable(mut indefinite, -time.second)!
+	assert indefinite.timeouts == [-1, -1, -1]
+}
+
+fn test_interrupted_zero_timeout_poll_does_not_retry() {
+	mut poller := InterruptedPoller{}
+	wait_for_readable(mut poller, 0) or {
+		assert err.msg().contains('timed out')
+		assert poller.timeouts == [0]
+		return
+	}
+	assert false
+}

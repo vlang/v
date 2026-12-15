@@ -155,3 +155,18 @@ fn remaining_poll_ms(timeout time.Duration, elapsed time.Duration) int {
 	if elapsed >= timeout { return 0 }
 	return poll_timeout_ms(timeout - elapsed)
 }
+
+// A poller returns false only for EINTR. Use one clock for all retries.
+fn wait_for_readable[T](mut poller T, timeout time.Duration) ! {
+	started := time.new_stopwatch()
+	mut timeout_ms := poll_timeout_ms(timeout)
+	for {
+		if poller.poll_once(timeout_ms)! {
+			return
+		}
+		timeout_ms = remaining_poll_ms(timeout, started.elapsed())
+		if timeout_ms == 0 {
+			return error('gpio: timed out waiting for a line event')
+		}
+	}
+}

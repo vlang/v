@@ -162,35 +162,43 @@ pub fn (mut l Line) set(values []bool) ! {
 	}
 }
 
+struct LinePoller {
+	fd int
+}
+
+fn (p LinePoller) poll_once(timeout_ms int) !bool {
+	mut pfd := C.pollfd{
+		fd:     p.fd
+		events: i16(C.POLLIN)
+	}
+	rc := C.poll(&pfd, 1, timeout_ms)
+	if rc < 0 {
+		code := C.errno
+		if code == C.EINTR {
+			return false
+		}
+		return error('gpio: poll failed: ${os.posix_get_error_msg(code)}')
+	}
+	if rc == 0 {
+		return error('gpio: timed out waiting for a line event')
+	}
+	if pfd.revents & i16(C.POLLIN) != 0 {
+		return true
+	}
+	if pfd.revents & i16(C.POLLHUP) != 0 {
+		return error('gpio: line disconnected')
+	}
+	return error('gpio: poll returned no readable event (revents=${pfd.revents})')
+}
+
 // wait_event waits up to `timeout` for an edge event on the line. A negative
 // timeout waits indefinitely.
 pub fn (mut l Line) wait_event(timeout time.Duration) !LineEvent {
 	if l.fd < 0 {
 		return error('gpio: line is closed')
 	}
-	mut pfd := C.pollfd{
-		fd:     l.fd
-		events: i16(C.POLLIN)
-	}
-	started := time.new_stopwatch()
-	mut timeout_ms := poll_timeout_ms(timeout)
-	for {
-		rc := C.poll(&pfd, 1, timeout_ms)
-		if rc < 0 {
-			if C.errno == C.EINTR {
-				timeout_ms = remaining_poll_ms(timeout, started.elapsed())
-				if timeout_ms == 0 {
-					return error('gpio: timed out waiting for a line event')
-				}
-				continue
-			}
-			return error('gpio: poll failed: ${os.posix_get_error_msg(C.errno)}')
-		}
-		if rc == 0 {
-			return error('gpio: timed out waiting for a line event')
-		}
-		break
-	}
+	mut poller := LinePoller{ fd: l.fd }
+	wait_for_readable(mut poller, timeout)!
 	mut event := C.gpio_v2_line_event{}
 	n := C.read(l.fd, voidptr(&event), uint(sizeof(C.gpio_v2_line_event)))
 	if n < 0 {
