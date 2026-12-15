@@ -11,6 +11,7 @@ fn testsuite_begin() {
 }
 
 fn testsuite_end() {
+	restore_original_path()
 	os.chdir(os.wd_at_startup) or {}
 	os.rmdir_all(tfolder) or {}
 }
@@ -94,6 +95,13 @@ fn restore_original_path() {
 }
 
 fn prepend_to_original_path(to_prepend string) {
-	new_path := to_prepend + os.path_delimiter + original_path
+	// Relative entries depend on the working directory. A trailing separator
+	// would add it back when there are no absolute entries left.
+	paths := original_path.split(os.path_delimiter).filter(os.is_abs_path(it))
+	new_path := if paths.len == 0 {
+		to_prepend
+	} else {
+		to_prepend + os.path_delimiter + paths.join(os.path_delimiter)
+	}
 	os.setenv('PATH', new_path, true)
 }

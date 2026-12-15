@@ -95,7 +95,7 @@ diff -ur mbedtls.orig/library/alignment.h mbedtls/library/alignment.h
 diff -ur mbedtls.orig/library/entropy_poll.c mbedtls/library/entropy_poll.c
 --- mbedtls.orig/library/entropy_poll.c	2026-04-02 17:26:31.922276388 +0200
 +++ mbedtls/library/entropy_poll.c	2026-04-02 17:27:29.374384448 +0200
-@@ -38,35 +38,36 @@
+@@ -38,35 +38,40 @@
  
  #if defined(_WIN32) && !defined(EFIX64) && !defined(EFI32)
  
@@ -130,7 +130,11 @@ diff -ur mbedtls.orig/library/entropy_poll.c mbedtls/library/entropy_poll.c
 -                                            BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
 -            return MBEDTLS_ERR_ENTROPY_SOURCE_FAILED;
 -        }
-+    if( CryptAcquireContext( &provider, NULL, NULL,
++    /* The ANSI entry point by name. Both string arguments are NULL, so it
++     * behaves as the wide one does, and the call does not depend on UNICODE,
++     * which V defines on Windows. The advapi32.def of the bundled tcc lists
++     * CryptAcquireContextA only. */
++    if( CryptAcquireContextA( &provider, NULL, NULL,
 +                              PROV_RSA_FULL, CRYPT_VERIFYCONTEXT ) == FALSE )
 +    {
 +        return( MBEDTLS_ERR_ENTROPY_SOURCE_FAILED );

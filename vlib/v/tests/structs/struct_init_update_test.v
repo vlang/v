@@ -1,5 +1,3 @@
-module main
-
 struct Particle {
 	name string
 }

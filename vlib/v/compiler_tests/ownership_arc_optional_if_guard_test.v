@@ -18,11 +18,11 @@ struct Printer[W] {
 	writer W
 }
 
-struct Sink[^a, W] {
-	printer &^a Printer[W]
+struct Sink[\'a, W] {
+	printer &\'a Printer[W]
 }
 
-fn (sink &Sink[^a, W]) replacement_len[^a]() int {
+fn (sink &Sink[\'a, W]) replacement_len[\'a]() int {
 	if replacement := (*sink.printer.config.replacement.get()) {
 		return replacement.len
 	}

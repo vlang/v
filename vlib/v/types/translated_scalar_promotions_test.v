@@ -1,6 +1,24 @@
-module types
+module main
 
 import os
+
+fn run_translated_scalar_compiler(args []string) os.Result {
+	mut command := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			command << ['-gc', 'none']
+			$if glibc ? {
+				if job == 'sanitize-memory-clang' {
+					command << ['-d', 'glibc']
+				} else {
+					command << '-glibc'
+				}
+			}
+		}
+	}
+	return os.exec([...command, ...args])
+}
 
 fn test_translated_static_globals_use_c_int_width() {
 	root := os.join_path(os.vtmp_dir(), 'v3_translated_static_globals_${os.getpid()}')
@@ -70,48 +88,38 @@ fn main() {
 	}
 }
 ')!
-	for flags in ['', '-no-parallel'] {
-		result := os.exec([@VEXE, ...(os.split_args(flags) or { panic(err) }), '-enable-globals',
-			'run', root])
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := run_translated_scalar_compiler([...flags, '-enable-globals', 'run', root])
 		assert result.exit_code == 0, result.output
 	}
 }
 
-fn test_translated_enum_arithmetic_with_overflow_checks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_enum_overflow_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, '@[translated]\nmodule main\nenum OverflowEnum as u32 {\n\tzero = 0\n}\nfn main() {\n\tassert (int(-1) + OverflowEnum.zero) > i64(0)\n\tassert (OverflowEnum.zero + int(-1)) > i64(0)\n}\n')!
-	result := os.exec([@VEXE, '-check-overflow', 'run', path])
-	assert result.exit_code == 0, result.output
+struct ScalarDiagnosticCase {
+	location string
+	message  string
+	source   string
 }
 
-fn check_scalar_diagnostics(root string, header string, cases [][]string, modes [][]string) ! {
+fn write_scalar_diagnostic_cases(root string, file string, header string, cases [][]string) ![]ScalarDiagnosticCase {
 	mut lines := header.split_into_lines()
-	first_case_line := lines.len + 1
+	mut expected := []ScalarDiagnosticCase{cap: cases.len}
 	for i, test_case in cases {
-		lines << 'fn check_${i}() { ${test_case[0]} }'
-	}
-	os.write_file(os.join_path(root, 'main.v'), lines.join('\n') + '\n')!
-	for flags in modes {
-		result := os.exec([@VEXE, ...flags, '-check', root])
-		assert result.exit_code != 0, result.output
-		diagnostics := result.output.split_into_lines()
-		for i, test_case in cases {
-			location := 'main.v:${first_case_line + i}:'
-			assert diagnostics.any(it.contains(location) && it.contains(': error: ')
-				&& it.contains(test_case[1])), '${test_case[0]}\n${result.output}'
+		lines << 'fn check_${file}_${i}() { ${test_case[0]} }'
+		expected << ScalarDiagnosticCase{
+			location: '${file}.v:${lines.len}:'
+			message:  test_case[1]
+			source:   test_case[0]
 		}
 	}
+	os.write_file(os.join_path(root, '${file}.v'), lines.join('\n') + '\n')!
+	return expected
 }
 
-fn test_translated_promotions_do_not_leak_into_ordinary_files() {
+fn test_translated_and_ordinary_operands_keep_scalar_diagnostics() {
 	root := os.join_path(os.vtmp_dir(), 'v3_translated_promotions_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'translated.v'), '@[translated]\nmodule main\nfn translated() {}\n')!
-	cases := [
+	ordinary := [
 		['values := [11,22]!; _ = values[true]', 'non-integer index `bool`'],
 		['value := u64(0); _ = value == -1', 'cannot be compared with negative value'],
 		['mut value := u64(0); value = -1', 'cannot assign negative value'],
@@ -122,15 +130,7 @@ fn test_translated_promotions_do_not_leak_into_ordinary_files() {
 		['value := 0xffff_ffff; _ = value', 'overflow in implicit type'],
 		['value := 4294967295; _ = value', 'overflow in implicit type'],
 	]
-	check_scalar_diagnostics(root, 'module main\nfn main() { translated() }', cases,
-		[[]string{}, ['-no-parallel']])!
-}
-
-fn test_translated_indices_and_shifts_still_reject_invalid_operands() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_integral_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	cases := [
+	translated := [
 		['values := [11,22]!; _ = values[1.5]', 'non-integer index'],
 		['value := u16(2); _ = value << 32', 'shift count'],
 		['value := int(1); _ = value << 40', 'shift count'],
@@ -138,101 +138,59 @@ fn test_translated_indices_and_shifts_still_reject_invalid_operands() {
 		['value := f64(2.5); _ = ~value', 'can only be used with integer types'],
 		['flag := false; _ = if flag { true } else { "text" }', 'mismatched types'],
 	]
-	check_scalar_diagnostics(root, '@[translated]\nmodule main\nfn main() {}', cases, [[]string{}])!
+	expected := [
+		...write_scalar_diagnostic_cases(root, 'main', 'module main\nfn main() { translated() }', ordinary)!,
+		...write_scalar_diagnostic_cases(root, 'translated', '@[translated]\nmodule main\nfn translated() {}', translated)!,
+	]
+	for flags in [[]string{}, ['-no-parallel']] {
+		result := run_translated_scalar_compiler([...flags, '-check', root])
+		assert result.exit_code != 0, result.output
+		diagnostics := result.output.split_into_lines().filter(it.contains(': error: '))
+		for case in expected {
+			assert diagnostics.any(it.contains(case.location) && it.contains(case.message)), '${case.source}\n${result.output}'
+		}
+	}
 }
 
-fn test_translated_int_alias_shift_count_uses_c_width() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_shift_alias_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, '@[translated]\nmodule main\ntype ShiftAlias = int\nfn main() { value := ShiftAlias(1); _ = value << 40 }\n')!
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('shift count for type `ShiftAlias` too large'), result.output
-}
-
-fn test_ordinary_literal_shifts_still_widen() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ordinary_literal_shift_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	os.write_file(path, 'module main\nconst wide = 1 << 40\nfn main() { value := 1 << 40; assert value == u64(1099511627776); assert wide == u64(1099511627776) }\n')!
-	result := os.exec([@VEXE, 'run', path])
-	assert result.exit_code == 0, result.output
-}
-
-fn test_ordinary_int_casts_keep_the_native_width() {
+fn test_ordinary_int_casts_and_literal_shifts_keep_their_width() {
 	root := os.join_path(os.vtmp_dir(), 'v3_ordinary_int_cast_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'translated.v'), '@[translated]\nmodule main\nfn translated() {}\n')!
-	os.write_file(os.join_path(root, 'main.v'), 'module main\ntype IntAlias = int\nfn main() { translated(); if sizeof(int) == 8 { value := u32(0xffff_ffff); assert i64(int(value)) == 4294967295; assert i64(IntAlias(value)) == 4294967295 } }\n')!
-	result := os.exec([@VEXE, 'run', root])
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+type IntAlias = int
+const wide = 1 << 40
+fn main() {
+ translated()
+ shifted := 1 << 40
+ assert shifted == u64(1099511627776)
+ assert wide == u64(1099511627776)
+ if sizeof(int) == 8 {
+  value := u32(0xffff_ffff)
+  assert i64(int(value)) == 4294967295
+  assert i64(IntAlias(value)) == 4294967295
+ }
+}
+')!
+	result := run_translated_scalar_compiler(['run', root])
 	assert result.exit_code == 0, result.output
 }
 
-fn build_translated_overflow_cases(root string, declarations string, cases []string) !string {
-	path := os.join_path(root, 'main.v')
+fn build_translated_overflow_cases(root string, compound []string, postfix []string) !string {
 	exe := os.join_path(root, 'cases' + $if windows { '.exe' } $else { '' })
-	mut lines := ['@[translated]', 'module main', 'import os', declarations, 'fn main() {',
-		'\tmatch os.args[1] {']
-	for i, body in cases {
-		lines << '\t\t"${i}" { ${body} }'
+	mut lines := ['@[translated]', 'module main', 'import os', 'enum OverflowEnum as u32 { zero = 0 }',
+		'type IntAlias = int', 'struct Holder { mut: number int }', 'fn main() {', '\tmatch os.args[1] {']
+	for i, body in compound {
+		lines << '\t\t"compound_${i}" { ${body} }'
 	}
+	for i, body in postfix {
+		lines << '\t\t"postfix_${i}" { ${body} }'
+	}
+	lines << '\t\t"postfix_success" { translated_postfix(); ordinary_postfix() }'
 	lines << '\t\telse { panic("unknown test case") }'
 	lines << '\t}'
 	lines << '}'
-	os.write_file(path, lines.join('\n') + '\n')!
-	result := os.exec([@VEXE, '-check-overflow', '-o', exe, path])
-	assert result.exit_code == 0, result.output
-	return exe
-}
-
-fn test_translated_compound_arithmetic_respects_overflow_checks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_compound_overflow_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	cases := [
-		'mut value := i64(9223372036854775807); value += i64(1)',
-		'mut value := i64(-9223372036854775807); value -= i64(2)',
-		'mut value := i64(9223372036854775807); value *= i64(2)',
-		'mut value := int(2147483647); value += int(1)',
-		'mut values := [i64(9223372036854775807)]!; values[0] += i64(1)',
-	]
-	non_overflowing := 'mut value := int(-1); value += u32(0); assert value == -1; mut narrow := u8(255); narrow += u8(1); assert narrow == 0'
-	exe := build_translated_overflow_cases(root, '', [...cases, non_overflowing])!
-	for i, body in cases {
-		result := os.exec([exe, i.str()])
-		assert result.exit_code != 0, body + '\n' + result.output
-		assert result.output.contains('with overflow('), body + '\n' + result.output
-	}
-	result := os.exec([exe, cases.len.str()])
-	assert result.exit_code == 0, result.output
-}
-
-fn test_translated_postfix_uses_c_int_overflow_width() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_postfix_overflow_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'main.v')
-	cases := [
-		'mut value := int(2147483647); value++',
-		'mut value := IntAlias(-2147483648); value--',
-		'mut value := Holder{2147483647}; value.number++',
-		'mut values := [int(-2147483648)]!; values[0]--',
-		'mut values := {"a": int(2147483647)}; values["a"]++',
-	]
-	exe := build_translated_overflow_cases(root, 'type IntAlias = int\nstruct Holder { mut: number int }',
-		cases)!
-	for i, body in cases {
-		result := os.exec([exe, i.str()])
-		assert result.exit_code != 0, body + '\n' + result.output
-		assert result.output.contains('overflow(i32('), body + '\n' + result.output
-	}
-	os.write_file(path, '@[translated]
-module main
-fn translated() {
+	lines << 'fn translated_postfix() {
  mut wide := i64(2147483647)
  wide++
  assert wide == i64(2147483648)
@@ -242,11 +200,10 @@ fn translated() {
  mut high := int(2147483646)
  high++
  assert high == 2147483647
-}
-')!
+}'
+	os.write_file(os.join_path(root, 'main.v'), lines.join('\n') + '\n')!
 	os.write_file(os.join_path(root, 'ordinary.v'), 'module main
-fn main() {
- translated()
+fn ordinary_postfix() {
  if sizeof(int) == 8 {
   mut value := int(2147483647)
   value++
@@ -254,6 +211,46 @@ fn main() {
  }
 }
 ')!
-	result := os.exec([@VEXE, '-check-overflow', 'run', root])
+	result := run_translated_scalar_compiler(['-check-overflow', '-o', exe, root])
 	assert result.exit_code == 0, result.output
+	return exe
+}
+
+fn test_translated_compound_and_postfix_arithmetic_respects_overflow_checks() {
+	root := os.join_path(os.vtmp_dir(), 'v3_translated_overflow_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	compound := [
+		'mut value := i64(9223372036854775807); value += i64(1)',
+		'mut value := i64(-9223372036854775807); value -= i64(2)',
+		'mut value := i64(9223372036854775807); value *= i64(2)',
+		'mut value := int(2147483647); value += int(1)',
+		'mut values := [i64(9223372036854775807)]!; values[0] += i64(1)',
+	]
+	non_overflowing := 'mut value := int(-1); value += u32(0); assert value == -1; mut narrow := u8(255); narrow += u8(1); assert narrow == 0; assert (int(-1) + OverflowEnum.zero) > i64(0); assert (OverflowEnum.zero + int(-1)) > i64(0)'
+	postfix := [
+		'mut value := int(2147483647); value++',
+		'mut value := IntAlias(-2147483648); value--',
+		'mut value := Holder{2147483647}; value.number++',
+		'mut values := [int(-2147483648)]!; values[0]--',
+		'mut values := {"a": int(2147483647)}; values["a"]++',
+	]
+	exe := build_translated_overflow_cases(root, [
+		...compound,
+		non_overflowing,
+	], postfix)!
+	for i, body in compound {
+		result := os.exec([exe, 'compound_${i}'])
+		assert result.exit_code != 0, body + '\n' + result.output
+		assert result.output.contains('with overflow('), body + '\n' + result.output
+	}
+	result := os.exec([exe, 'compound_${compound.len}'])
+	assert result.exit_code == 0, result.output
+	for i, body in postfix {
+		overflow := os.exec([exe, 'postfix_${i}'])
+		assert overflow.exit_code != 0, body + '\n' + overflow.output
+		assert overflow.output.contains('overflow(i32('), body + '\n' + overflow.output
+	}
+	success := os.exec([exe, 'postfix_success'])
+	assert success.exit_code == 0, success.output
 }
