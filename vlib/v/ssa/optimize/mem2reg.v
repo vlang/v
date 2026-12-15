@@ -38,7 +38,9 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	n_blocks := m.blocks.len
 	mut df := [][]int{len: n_blocks}
 	mut df_blocks := []int{}
-	mut visited_stamp := []int{len: n_blocks}
+	mut def_stamp := []int{len: n_blocks}
+	mut live_stamp := []int{len: n_blocks}
+	mut live_work := []int{}
 	mut has_phi_stamp := []int{len: n_blocks}
 	// Block ids are unique across functions, so these are never reset.
 	mut last_frontier_target := []int{len: n_blocks, init: -1}
@@ -81,6 +83,7 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		}
 		// Collect definition blocks without linear duplicate scans. Instructions
 		// from one block are contiguous, so one last-block stamp per slot suffices.
+		mut incoming_reads := [][]int{len: promotable.len}
 		mut last_def_block := []int{len: promotable.len, init: -1}
 		for blk_id in func.blocks {
 			for val_id in m.blocks[blk_id].instrs {
@@ -89,6 +92,15 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 					continue
 				}
 				instr := m.instrs[val.index]
+				// Only a load before the first store needs the incoming value.
+				if instr.op == .load && instr.operands.len > 0 {
+					if slot := ctx.alloc_slots[instr.operands[0]] {
+						if last_def_block[slot] != blk_id {
+							array2d_append(mut incoming_reads, slot, blk_id)
+						}
+					}
+					continue
+				}
 				if instr.op != .store || instr.operands.len < 2 {
 					continue
 				}
@@ -106,6 +118,30 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		// Insert phis at iterated dominance frontiers of each promotable alloca.
 		for slot in 0 .. promotable.len {
 			stamp++
+			// Pruned SSA. Walk backwards from exposed loads, stopping at
+			// definitions. A block that both reads and writes is itself a seed.
+			if incoming_reads[slot].len == 0 || ctx.defs[slot].len == 0
+				|| (ctx.defs[slot].len == 1 && df[ctx.defs[slot][0]].len == 0) {
+				continue
+			}
+			for block in ctx.defs[slot] {
+				def_stamp[block] = stamp
+			}
+			for block in incoming_reads[slot] {
+				if live_stamp[block] != stamp {
+					live_stamp[block] = stamp
+					live_work << block
+				}
+			}
+			for live_work.len > 0 {
+				block := live_work.pop()
+				for pred in cfg.preds[block] {
+					if def_stamp[pred] != stamp && live_stamp[pred] != stamp {
+						live_stamp[pred] = stamp
+						live_work << pred
+					}
+				}
+			}
 			mut worklist := ctx.defs[slot].clone()
 			for worklist.len > 0 {
 				b := worklist.pop()
@@ -113,15 +149,14 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 					continue
 				}
 				for d in df[b] {
-					if has_phi_stamp[d] != stamp {
+					if live_stamp[d] == stamp && has_phi_stamp[d] != stamp {
 						first_phi_in_block := ctx.phi_placements[d].len == 0
 						map2d_append(mut ctx.phi_placements, d, slot)
 						if first_phi_in_block {
 							ctx.phi_blocks << d
 						}
 						has_phi_stamp[d] = stamp
-						if visited_stamp[d] != stamp {
-							visited_stamp[d] = stamp
+						if def_stamp[d] != stamp {
 							worklist << d
 						}
 					}
