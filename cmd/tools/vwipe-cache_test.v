@@ -102,6 +102,10 @@ fn test_the_tool_runs_the_command_of_the_compiler() ! {
 
 fn test_the_tool_passes_the_failure_of_the_command_on() ! {
 	environment := wipe_tool_folders('fails')!
+	conflict := run_wipe_tool(environment, '--dry-run', '--no-mcp', '--kill-mcp')
+	assert conflict.exit_code == 1, conflict.output
+	assert conflict.output.contains('cannot be used together'), conflict.output
+	assert conflict.output.contains('Usage:'), conflict.output
 	unknown := run_wipe_tool(environment, '--no-such-option')
 	assert unknown.exit_code == 1, unknown.output
 	assert unknown.output.contains('v wipe-cache: unknown option `--no-such-option`'), unknown.output

@@ -10,7 +10,7 @@ fn test_install_reports_a_broken_project_v_mod_instead_of_panicking() {
 	os.write_file(os.join_path(dir, 'v.mod'), "Module { name: 'x' dependencies: [broken }")!
 	modules := os.join_path(dir, 'modules')
 
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['install'], dir, {
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-no-prod-options', 'install'], dir, {
 		'VMODULES':           modules
 		'VTMP':               os.join_path(modules, 'vtmp')
 		'VPM_LOCAL_INSTALLS': os.join_path(modules, 'local_installs')
@@ -31,7 +31,7 @@ fn test_install_without_a_project_reports_a_missing_module() {
 		os.rmdir_all(dir) or {}
 	}
 	modules := os.join_path(dir, 'modules')
-	res := cmdexec.run_in_merged_with_env(@VEXE, ['install'], dir, {
+	res := cmdexec.run_in_merged_with_env(@VEXE, ['-no-prod-options', 'install'], dir, {
 		'VMODULES':           modules
 		'VTMP':               os.join_path(modules, 'vtmp')
 		'VPM_LOCAL_INSTALLS': os.join_path(modules, 'local_installs')
