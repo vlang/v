@@ -41,15 +41,25 @@ fn test_stamped_lock_shared_readers() {
 fn test_stamped_lock_writer_waits_for_reader() ! {
 	mut l := new_stamped_lock()
 	mut wrote := new_atomic(false)
+	ready := chan bool{cap: 1}
 	done_ch := chan bool{cap: 1}
 	l.read_lock()
-	writer := spawn fn [mut l, mut wrote, done_ch] () {
+	writer := spawn fn [mut l, mut wrote, ready, done_ch] () {
+		ready <- true
 		l.write_lock()
 		wrote.store(true)
 		l.write_unlock()
 		done_ch <- true
 	}()
 	sw := time.new_stopwatch()
+	select {
+		_ := <-ready {
+		}
+		2 * time.second {
+			l.read_unlock()
+			return error('writer did not start')
+		}
+	}
 	mut queued := false
 	for !wrote.load() && sw.elapsed() < 2 * time.second {
 		l.cond.inner_mutex.lock()

@@ -538,6 +538,8 @@ pub mut:
 	// `@[noinline]` functions, by SSA function name; the optimizer's inliner
 	// leaves their calls alone.
 	noinline_fns map[string]bool
+	// Explicit inline hints can raise the budget for small accessors.
+	inline_fns map[string]bool
 	// Function name -> index, so registering a symbol does not scan funcs.
 	func_index map[string]int
 mut:
