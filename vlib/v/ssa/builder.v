@@ -5378,7 +5378,7 @@ fn (mut b Builder) generate_map_reserve_body(func_id int) {
 		two := b.m.get_or_add_const(b.u32_type, '2')
 		even_index := b.block_instr2(.mul, grow, b.u32_type, n, two)
 		b.block_instr2(.store, grow, b.void_type, even_index, even_index_ptr)
-		b.invalidate_native_map_index(grow, state)
+		// Reserving storage moves the vectors but preserves every dense index.
 		deletes_ptr := b.map_dense_field_ptr(grow, state, 4)
 		deletes := b.block_instr1(.load, grow, b.u32_type, deletes_ptr)
 		has_deletes := b.block_instr2(.ne, grow, b.i1_type, deletes,
@@ -5435,8 +5435,14 @@ fn (mut b Builder) generate_map_clear_body(func_id int) {
 		deletes_ptr := b.map_dense_field_ptr(blk_clear, state, 4)
 		b.block_instr2(.store, blk_clear, b.void_type, b.m.get_or_add_const(b.u32_type, '0'),
 			deletes_ptr)
+		// Empty maps need no probe table until the next insert.
+		slots_ptr := b.map_state_field_ptr(blk_clear, state, 6)
+		slots := b.block_instr1(.load, blk_clear, ptr_i8, slots_ptr)
+		b.block_instr2(.call, blk_clear, b.void_type, free_ref, slots)
+		b.block_instr2(.store, blk_clear, b.void_type, b.m.get_or_add_const(ptr_i8, '0'), slots_ptr)
+		b.map_state_store_i64(blk_clear, state, 7, zero)
+		b.map_state_store_i64(blk_clear, state, 8, zero)
 	}
-	if b.m.target.ptr_size == 8 { b.invalidate_native_map_index(blk_clear, state) }
 	b.block_instr1(.jmp, blk_clear, b.void_type, ValueID(blk_done))
 
 	b.block_instr0(.ret, blk_done, b.void_type)
@@ -8091,21 +8097,11 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 		new_count := b.block_instr2(.add, blk_store, b.i32_type, count,
 			b.m.get_or_add_const(b.i32_type, '1'))
 		b.block_instr2(.store, blk_store, b.void_type, new_count, count_ptr)
-		deletes_ptr := b.map_dense_field_ptr(blk_store, state, 4)
-		deletes := b.block_instr1(.load, blk_store, b.u32_type, deletes_ptr)
-		has_deletes := b.block_instr2(.ne, blk_store, b.i1_type, deletes,
-			b.m.get_or_add_const(b.u32_type, '0'))
-		blk_invalidate := b.m.add_block(func_id, 'map_set_invalidate')
-		blk_finish := b.m.add_block(func_id, 'map_set_finish')
-		b.block_instr3(.br, blk_store, b.void_type, has_deletes, ValueID(blk_invalidate),
-			ValueID(blk_finish))
-		b.invalidate_native_map_index(blk_invalidate, state)
-		b.block_instr1(.jmp, blk_invalidate, b.void_type, ValueID(blk_finish))
-		b.update_native_map_index(blk_finish, state)
-		b.block_instr0(.ret, blk_finish, b.void_type)
-	} else {
-		b.block_instr0(.ret, blk_store, b.void_type)
+		// Inserts append at the dense length, even with tombstones. Lookups skip
+		// deleted positions and deleting a suffix already rebuilds the index.
+		b.update_native_map_index(blk_store, state)
 	}
+	b.block_instr0(.ret, blk_store, b.void_type)
 }
 
 // generate_array_new_body supports generate array new body handling for Builder.
