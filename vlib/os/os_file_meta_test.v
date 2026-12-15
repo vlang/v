@@ -134,7 +134,9 @@ fn test_cp_all_preserves_child_error_when_destination_is_nonempty() {
 		panic(err)
 	}
 	os.cp_all(src, dst, true) or {
-		assert err.msg() == "Source path doesn't exist: ${os.join_path(src_child, 'dangling')}", err.msg()
+		// Recursive copies build child paths from the resolved parent directory.
+		missing := os.join_path(os.real_path(src_child), 'dangling')
+		assert err.msg() == "Source path doesn't exist: ${missing}", err.msg()
 		assert os.read_file(os.join_path(dst_child, 'sentinel.txt'))! == 'retained'
 		return
 	}
