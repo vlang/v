@@ -519,33 +519,40 @@ const monte_cases = [
 ]
 
 fn test_monte_messages() {
-	mut msg_seed := hex.decode(seed)!
+	initial_seed := hex.decode(seed)!
+	digest_size := initial_seed.len
+	last_digest := 2 * digest_size
+	mut message := []u8{len: 3 * digest_size}
+	// Finalization writes into the last third of the message without resizing it.
+	mut latest := unsafe { message[last_digest..] }
+	copy(mut latest, initial_seed)
+	// The message now owns a copy of the initial seed.
+	unsafe { initial_seed.free() }
+	mut digest := sha512.new512_224()
+	defer {
+		// The test owns the digest state and message buffer.
+		unsafe {
+			digest.free()
+			message.free()
+		}
+	}
 
 	for c in monte_cases {
-		mut md0 := msg_seed.clone()
-		mut md1 := msg_seed.clone()
-		mut md2 := msg_seed.clone()
-		mut md3 := msg_seed.clone()
-
-		mut mi := []u8{len: 0, cap: 64}
+		copy(mut message[..digest_size], latest)
+		copy(mut message[digest_size..last_digest], latest)
 
 		for _ in 0 .. 1000 {
-			mi.clear()
-			mi << md0
-			mi << md1
-			mi << md2
-
-			md3 = sha512.sum512_224(mi)
-
-			md0 = md1.clone()
-			md1 = md2.clone()
-			md2 = md3.clone()
+			digest.reset()
+			digest.write(message)!
+			// The digest has consumed the message. Shift its last two digests down,
+			// then write the new digest directly into the vacated slot.
+			copy(mut message, message[digest_size..])
+			digest.checksum_into(mut latest)
 		}
 
-		msg_seed = md3.clone()
-
-		expected_result := hex.decode(c.digest)!
-
-		assert md3 == expected_result, 'failed ${c.name}'
+		actual := latest.hex()
+		assert actual == c.digest, 'failed ${c.name}'
+		// Only the formatted checkpoint string belongs to this iteration.
+		unsafe { actual.free() }
 	}
 }

@@ -129,6 +129,54 @@ fn test_single_element_parsing() ! {
 	}
 }
 
+fn nested_xml(depth int) string {
+	return '<r>'.repeat(depth) + '</r>'.repeat(depth)
+}
+
+fn test_parser_accepts_maximum_nesting_depth() ! {
+	doc := XMLDocument.from_string(nested_xml(xml_max_nesting_depth))!
+	assert doc.root.name == 'r'
+}
+
+fn test_parser_rejects_excessive_nesting_depth() {
+	if _ := XMLDocument.from_string(nested_xml(xml_max_nesting_depth + 1)) {
+		assert false, 'XML beyond the nesting limit should return an error'
+	} else {
+		assert err.msg() == 'XML element nesting exceeds the maximum depth of ${xml_max_nesting_depth}.'
+	}
+}
+
+fn test_parser_resets_nesting_depth_for_siblings() ! {
+	deep_sibling := nested_xml(xml_max_nesting_depth - 1)
+	doc := XMLDocument.from_string('<root>${deep_sibling}${deep_sibling}</root>')!
+	assert doc.root.children.len == 2
+}
+
+fn test_parse_single_node_accepts_maximum_nesting_depth() ! {
+	mut reader := FullBufferReader{
+		contents: nested_xml(xml_max_nesting_depth).bytes()
+	}
+	mut local_buf := [u8(0)]
+	assert next_char(mut reader, mut local_buf)! == `<`
+	first_char := next_char(mut reader, mut local_buf)!
+	node := parse_single_node(first_char, mut reader)!
+	assert node.name == 'r'
+}
+
+fn test_parse_single_node_rejects_excessive_nesting_depth() ! {
+	mut reader := FullBufferReader{
+		contents: nested_xml(xml_max_nesting_depth + 1).bytes()
+	}
+	mut local_buf := [u8(0)]
+	assert next_char(mut reader, mut local_buf)! == `<`
+	first_char := next_char(mut reader, mut local_buf)!
+	if _ := parse_single_node(first_char, mut reader) {
+		assert false, 'XML beyond the nesting limit should return an error'
+	} else {
+		assert err.msg() == 'XML element nesting exceeds the maximum depth of ${xml_max_nesting_depth}.'
+	}
+}
+
 fn test_parser_decodes_entities_in_text_and_attributes() {
 	doc := XMLDocument.from_string('<r a="&lt;&gt;&amp;&quot;&apos;">&lt;&gt;&amp;&quot;&apos;</r>')!
 	assert doc.root.attributes['a'] == '<>&"\''
@@ -147,7 +195,7 @@ fn test_parser_decodes_numeric_character_references() {
 fn test_parser_rejects_invalid_entity_references() {
 	for reference in ['&unknown;', '&amp', '&#0;', '&#xD800;', '&#xFFFE;', '&#x110000;',
 		'&#999999999999999999999;', '&#;', '&#x;', '&#-1;', '&#xG;', '&#1;'] {
-		for input in ['<r>${reference}</r>', '<r a="${reference}"/>'] {
+		for input in ['<r>${reference}</r>', '<r a="${reference}"/>']! {
 			if doc := XMLDocument.from_string(input) {
 				assert false, 'accepted ${input}: ${doc}'
 			} else {
@@ -206,7 +254,7 @@ fn test_serialization_preserves_numeric_whitespace_in_text() {
 		'<r a="&#9;&#10;&#13;">&#32;&amp;&lt;😀&#32;</r>'] {
 		doc := XMLDocument.from_string(input)!
 		for rendered in [doc.str(), doc.pretty_str('\t'), doc.root.pretty_str('  ', 0,
-			default_entities_reverse)] {
+			default_entities_reverse)]! {
 			reparsed := XMLDocument.from_string(rendered)!
 			assert reparsed.root == doc.root
 			assert XMLDocument.from_string(reparsed.str())!.root == doc.root
@@ -236,8 +284,9 @@ fn test_doctype_external_identifiers() {
 			assert doc.root.name == 'root'
 			assert doc.doctype.name == 'root'
 			assert doc.doctype.external_id == identifier
-			assert doc.str().contains('<!DOCTYPE root ${identifier}>')
-			assert XMLDocument.from_string(doc.str())!.doctype == doc.doctype
+			rendered := doc.str()
+			assert rendered.contains('<!DOCTYPE root ${identifier}>')
+			assert XMLDocument.from_string(rendered)!.doctype == doc.doctype
 		}
 	}
 }
@@ -252,8 +301,9 @@ fn test_doctype_external_identifier_with_internal_subset() {
 		assert false
 	}
 	assert doc.validate()!.root == doc.root
-	assert doc.str().contains('SYSTEM "root.dtd" [')
-	assert XMLDocument.from_string(doc.str())!.doctype == doc.doctype
+	rendered := doc.str()
+	assert rendered.contains('SYSTEM "root.dtd" [')
+	assert XMLDocument.from_string(rendered)!.doctype == doc.doctype
 }
 
 fn test_doctype_malformed_external_identifiers() {

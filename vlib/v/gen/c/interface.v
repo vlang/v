@@ -94,7 +94,8 @@ fn (mut g FlatGen) interface_tmp(prefix string) string {
 	return name
 }
 
-fn (g &FlatGen) interface_str_lit(text string) string {
+fn (g &FlatGen) interface_str_lit(value string) string {
+	text := if g.strip_batch_file_suffixes { strip_batch_file_suffixes(value) } else { value }
 	return 'v3_c_lit("${c_escape(text)}", ${text.len})'
 }
 
@@ -357,7 +358,11 @@ fn (mut g FlatGen) precompute_sum_name_lookup() {
 	for registry_name_id, variants in g.tc.sum_types.ids {
 		name_id := registry_name_id
 		short_id := flat.source_type_syntax(name_id).unqualified()
-		if short_id != 0 && !g.tc.sum_types.contains(short_id) {
+		// A type the program declares with the short name (`interface Any {}` besides
+		// `json2.Any`) is what the short name means.
+		if short_id != 0 && !g.tc.sum_types.contains(short_id) && short_id != name_id
+			&& short_id !in g.tc.structs && !g.tc.interface_names[short_id]
+			&& short_id !in g.tc.enum_names && !g.tc.type_aliases.contains(short_id) {
 			g.sum_name_lookup[short_id] = if short_id in g.sum_name_lookup {
 				u32(0)
 			} else {
@@ -465,16 +470,32 @@ fn (mut g FlatGen) collect_interface_impls() {
 	iface_names.sort_with_compare(compare_interface_source_type_ids)
 	// The implementer queries of this loop share one checker context.
 	memo_opened := g.tc.begin_interface_impl_queries()
+	if !isnil(g.c_struct_refs_handoff) {
+		// The IError implementer list is most of this scan and does not depend
+		// on the referenced C structs, which the loop below filters with:
+		// memoize it while the master still collects those.
+		for iface_id in iface_names {
+			if g.is_ierror_type_name(iface_id) {
+				_ = g.ierror_impl_names_for_dispatch()
+				break
+			}
+		}
+		mut handoff := g.c_struct_refs_handoff
+		_ = <-handoff.ch
+		g.referenced_c_struct_ids = handoff.ids
+		g.referenced_c_struct_ids_ready = handoff.ready
+		g.c_struct_refs_handoff = unsafe { nil }
+	}
 	for iface_id in iface_names {
 		mut impls := []u32{}
 		mut base_impls := []u32{}
 		if g.is_ierror_type_name(iface_id) {
-			impls = g.tc.ierror_impl_names()
+			impls = g.ierror_impl_names_for_dispatch()
 		} else {
 			// Structs plus type aliases with their own implementing methods; ids
 			// must come from tc.interface_impl_names so the transform's `is`
 			// checks agree with the dispatch ids assigned here.
-			impls = g.tc.interface_impl_names(iface_id)
+			impls = g.interface_impl_names_for_dispatch(iface_id)
 			base_impls = impls.clone()
 			mut concrete_types := boxed_concrete_types[iface_id] or { []u32{} }
 			concrete_types.sort_with_compare(compare_interface_source_type_ids)
@@ -490,7 +511,7 @@ fn (mut g FlatGen) collect_interface_impls() {
 		} else if impls.len > base_impls.len {
 			types.stable_interface_type_ids_preserving_prefix(base_impls, impls)
 		} else {
-			g.tc.interface_type_ids(iface_id)
+			g.interface_type_ids_for_dispatch(iface_id)
 		}
 		// Keep checker-assigned IDs stable while omitting unused C dispatch layouts.
 		impls = impls.filter(!flat.source_type_query(it).has(.c_prefix)
@@ -500,10 +521,42 @@ fn (mut g FlatGen) collect_interface_impls() {
 			g.iface_type_ids[interface_dispatch_boxed_type_key(iface_id, concrete_id)] = type_ids[concrete_id]
 		}
 		if g.is_ierror_type_name(iface_id) {
-			g.collect_ierror_method_emit_names(impls)
+			g.collect_ierror_method_emit_names(impls, g.cache_split
+				|| g.should_emit_interface_dispatch(iface_id, 'free'))
 		}
 	}
 	g.tc.end_interface_impl_queries(memo_opened)
+}
+
+// ierror_impl_names_for_dispatch is the checker's ierror_impl_names, from the
+// implementer lane when it ran (see start_iface_impls_lane).
+fn (g &FlatGen) ierror_impl_names_for_dispatch() []u32 {
+	if !isnil(g.early_iface_impls) {
+		return g.early_iface_impls.ierror.clone()
+	}
+	return g.tc.ierror_impl_names()
+}
+
+// interface_impl_names_for_dispatch is the checker's interface_impl_names, from
+// the implementer lane when it ran.
+fn (g &FlatGen) interface_impl_names_for_dispatch(iface_id u32) []u32 {
+	if !isnil(g.early_iface_impls) {
+		if names := g.early_iface_impls.names[iface_id] {
+			return names.clone()
+		}
+	}
+	return g.tc.interface_impl_names(iface_id)
+}
+
+// interface_type_ids_for_dispatch is the checker's interface_type_ids, from the
+// implementer lane when it ran.
+fn (g &FlatGen) interface_type_ids_for_dispatch(iface_id u32) map[u32]int {
+	if !isnil(g.early_iface_impls) {
+		if type_ids := g.early_iface_impls.type_ids[iface_id] {
+			return type_ids.clone()
+		}
+	}
+	return g.tc.interface_type_ids(iface_id)
 }
 
 fn compare_interface_source_type_ids(a &u32, b &u32) int {
@@ -729,9 +782,12 @@ fn (g &FlatGen) interface_dispatch_param_types(iface_name_id u32, decl_key strin
 	return decl_params
 }
 
-fn (mut g FlatGen) collect_ierror_method_emit_names(impls []u32) {
+fn (mut g FlatGen) collect_ierror_method_emit_names(impls []u32, include_free bool) {
 	for concrete in impls {
-		for method in ['msg', 'code'] {
+		for method in ['msg', 'code', 'free'] {
+			if method == 'free' && !include_free {
+				continue
+			}
 			call := g.ierror_method_call(concrete, method) or { continue }
 			g.add_ierror_method_emit_name(call.method_name)
 		}
@@ -840,6 +896,13 @@ fn (g &FlatGen) ierror_direct_method_name(concrete_id u32, method string) ?strin
 			return qdirect
 		}
 	}
+	if g.tc.type_aliases.contains(concrete_id) {
+		if inherited := g.tc.concrete_method_signature_key(concrete_id, method) {
+			if g.ierror_method_signature_matches(inherited, concrete_id, method) {
+				return inherited
+			}
+		}
+	}
 	return none
 }
 
@@ -862,13 +925,14 @@ fn (g &FlatGen) ierror_method_return_matches(method string, ret &types.Type) boo
 	return match method {
 		'msg' { clean is types.String }
 		'code' { clean.source_type_id() == flat.source_type_int }
+		'free' { clean is types.Void }
 		else { false }
 	}
 }
 
 fn (g &FlatGen) ierror_clean_type(typ types.Type) types.Type {
 	clean0 := types.unwrap_pointer(typ)
-	return if clean0 is types.Alias { *clean0.base_type } else { clean0 }
+	return *types.unalias_type(&clean0)
 }
 
 struct IErrorMethodCall {
@@ -939,11 +1003,11 @@ fn (g &FlatGen) type_can_box_as_ierror(concrete_id u32) bool {
 
 fn (g &FlatGen) ierror_concrete_name(t &types.Type) ?u32 {
 	clean := g.ierror_payload_concrete_type(t)
-	if clean !is types.Struct {
+	if clean !is types.Struct && clean !is types.Alias && clean !is types.Enum {
 		return none
 	}
 	iface_id := g.ierror_interface_name() or { return none }
-	name_id := (clean as types.Struct).source_type_id()
+	name_id := clean.source_type_id()
 	scoped_name_id := g.tc.resolve_ierror_payload_name(name_id)
 	if scoped_name_id != name_id && g.iface_type_id(iface_id, scoped_name_id) != 0 {
 		return scoped_name_id
@@ -964,6 +1028,9 @@ fn (g &FlatGen) ierror_payload_concrete_type(t types.Type) types.Type {
 	for {
 		clean = types.unwrap_pointer(clean)
 		if clean is types.Alias {
+			if g.type_can_box_as_ierror(clean.source_type_id()) {
+				return clean
+			}
 			if seen[clean.source_type_id()] {
 				return clean
 			}
@@ -1173,7 +1240,7 @@ fn (g &FlatGen) ierror_pointer_payload_root_needs_heap_copy(root flat.Node) bool
 	if param_type := g.cur_param_types[root.value] {
 		return param_type !is types.Pointer
 	}
-	if local_type := g.tc.cur_scope.lookup(root.value) {
+	if local_type := g.tc.cur_scope.lookup_id(root.name_id()) {
 		if local_type is types.Pointer && g.ierror_local_pointer_is_owned(root.value) {
 			return true
 		}
@@ -1524,6 +1591,13 @@ fn (mut g FlatGen) interface_method_stubs() {
 	for iface_name_id, methods in g.interfaces {
 		iface_name := flat.source_type_name(iface_name_id)
 		cn := g.cname(iface_name)
+		if g.is_ierror_type_name(iface_name_id)
+			&& (g.cache_split || g.should_emit_interface_dispatch(iface_name_id, 'free')) {
+			if g.cache_split {
+				g.writeln('/* V3CACHE_MODULE main */')
+			}
+			g.gen_ierror_free_dispatch(iface_name_id)
+		}
 		for method in methods {
 			if !g.should_emit_interface_dispatch(iface_name_id, method) {
 				continue
@@ -1547,6 +1621,11 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 	for iface_name_id, methods in g.interfaces {
 		iface_name := flat.source_type_name(iface_name_id)
 		cn := g.cname(iface_name)
+		if g.is_ierror_type_name(iface_name_id)
+			&& (g.cache_split || g.should_emit_interface_dispatch(iface_name_id, 'free')) {
+			g.writeln('void IError__free(IError* i);')
+			g.ierror_dispatch_target_forward_decls(iface_name_id, 'free', 'void')
+		}
 		for method in methods {
 			if !g.should_emit_interface_dispatch(iface_name_id, method) {
 				continue
@@ -1587,6 +1666,37 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 	}
 }
 
+// Manual error cleanup owns the pointed-to allocation, even for pointer-backed
+// interfaces. Preserve the shared sentinels and invoke the concrete free method
+// before releasing the box. This dispatcher must be generated for each program.
+fn (mut g FlatGen) gen_ierror_free_dispatch(iface_name_id u32) {
+	g.writeln('void IError__free(IError* i) {')
+	g.indent++
+	g.writeln('extern IError builtin__none__;')
+	g.writeln('extern IError builtin__error_sentinel;')
+	g.writeln('if (i == NULL || i->_object == NULL || i->_object == builtin__none__._object || i->_object == builtin__error_sentinel._object) return;')
+	g.writeln('switch (i->_typ) {')
+	for concrete_id in g.iface_impls[iface_name_id] or { []u32{} } {
+		id := g.iface_type_id(iface_name_id, concrete_id)
+		call := g.ierror_method_call(concrete_id, 'free') or { continue }
+		if id == 0 {
+			continue
+		}
+		params := g.tc.fn_param_types[call.method_name] or { []types.Type{} }
+		recv_is_ptr := params.len > 0 && params[0] is types.Pointer
+		recv := g.ierror_method_receiver_expr(concrete_id, call.path, recv_is_ptr)
+		g.writeln('case ${id}: ${g.interface_method_call_cname(call.method_name)}(${recv}); break;')
+	}
+	g.writeln('default: break;')
+	g.writeln('}')
+	g.writeln(g.ownership_free_call('i->_object'))
+	g.writeln('i->_object = NULL;')
+	g.writeln('i->_object_is_boxed = false;')
+	g.writeln('i->_typ = 0;')
+	g.indent--
+	g.writeln('}')
+}
+
 fn (g &FlatGen) interface_dispatch_linkage() string {
 	if g.is_shared && g.target.os != 'windows' {
 		if g.ccompiler == 'tinyc' || g.ccompiler.to_lower().contains('tcc') {
@@ -1601,7 +1711,7 @@ fn (mut g FlatGen) ierror_dispatch_target_forward_decls(iface_name_id u32, metho
 	mut forwarded := map[string]bool{}
 	for concrete_id in g.iface_impls[iface_name_id] or { []u32{} } {
 		call := g.ierror_method_call(concrete_id, method) or { continue }
-		target_c_name := g.cname(call.method_name)
+		target_c_name := g.interface_method_call_cname(call.method_name)
 		if forwarded[target_c_name] {
 			continue
 		}
@@ -1620,6 +1730,11 @@ fn (g &FlatGen) should_emit_interface_dispatch(iface_name_id u32, method string)
 		return false
 	}
 	if g.cache_split {
+		// Cached callers can refer to methods of a module rebuilt from source.
+		// Keep its dispatchers even when those callers' bodies are unavailable.
+		if g.cache_const_modules[iface_name.all_before_last('.')] {
+			return true
+		}
 		decl_key := g.interface_method_signature_key(iface_name_id, method) or { '' }
 		if source_file := g.tc.fn_type_files[decl_key] {
 			// A cached object can call an interface dispatch from a function body that
@@ -1782,7 +1897,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 			params := g.tc.fn_param_types[call.method_name] or { []types.Type{} }
 			recv_is_ptr := params.len > 0 && params[0] is types.Pointer
 			recv := g.ierror_method_receiver_expr(concrete_id, call.path, recv_is_ptr)
-			g.writeln('\tif (i->_typ == ${id}) return ${g.cname(call.method_name)}(${recv});')
+			g.writeln('\tif (i->_typ == ${id}) return ${g.interface_method_call_cname(call.method_name)}(${recv});')
 		}
 		if panic_on_default {
 			g.writeln('\tv_panic(_str_${sid});')
@@ -1841,6 +1956,13 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 			}
 			if concrete_id in g.tc.interface_names {
 				decl := g.interface_method_signature_key(concrete_id, method) or { continue }
+				// A method found through an embedded interface has a dispatcher of this
+				// interface only when it is one of its abstract methods. `IError.str` is
+				// a method of IError itself: `ESpeaker { IError }` has no `ESpeaker__str`.
+				if decl != '${concrete}.${method}'
+					&& method !in g.tc.interface_abstract_method_names(concrete_id) {
+					continue
+				}
 				if !g.interface_dispatch_target_is_emitted('${concrete}.${method}')
 					&& !g.interface_dispatch_target_is_emitted(decl) {
 					continue
@@ -2351,6 +2473,13 @@ fn (g &FlatGen) interface_concrete_storage_c_type(concrete_id u32) string {
 }
 
 fn (g &FlatGen) interface_storage_c_type(typ &types.Type) string {
+	// A backed enum (`enum E as u8`), or an alias of one, is boxed in the enum's
+	// emitted typedef, while `TypeChecker.c_type` spells every enum `int`. Reading
+	// the box as an `int` reads past a 1 byte box, or truncates an `as i64` value.
+	clean := cgen_unalias_type(typ)
+	if clean is types.Enum {
+		return g.enum_value_c_type(clean)
+	}
 	ct := g.tc.c_type(typ)
 	if ct.starts_with('fn_ptr:') {
 		return naming.fn_ptr_type_name(ct)
@@ -2514,6 +2643,9 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 			return g.interface_result_str_expr(clean.base_type, expr, mut stack)
 		}
 		types.Enum {
+			if custom := g.interface_custom_str_expr(clean.source_type_id(), types.Type(clean), expr) {
+				return custom
+			}
 			return '${g.enum_autostr_c_name(clean.source_type_id())}__autostr(${expr})'
 		}
 		types.Struct {
@@ -2570,6 +2702,9 @@ fn (g &FlatGen) interface_method_call_cname(method_key string) string {
 fn (mut g FlatGen) interface_custom_str_expr(type_name_id u32, typ types.Type, expr string) ?string {
 	type_name := flat.source_type_name(type_name_id)
 	method_key := g.tc.concrete_method_signature_key(type_name_id, 'str') or { return none }
+	if g.tc.is_declared_unsafe_fn(method_key) {
+		return none
+	}
 	if typ is types.Alias {
 		direct_key := '${type_name}.str'
 		qualified_key := '${flat.source_type_name(g.tc.qualify_type_name(type_name_id))}.str'
@@ -2582,12 +2717,18 @@ fn (mut g FlatGen) interface_custom_str_expr(type_name_id u32, typ types.Type, e
 	}
 	params := g.tc.fn_param_types[method_key] or { []types.Type{} }
 	wants_ptr := params.len > 0 && params[0] is types.Pointer
+	method := g.interface_method_call_cname(method_key)
+	if wants_ptr && g.interface_unaliased_type(typ) is types.Enum {
+		// An enum value can be a C constant, like `Color__red`, which has no address.
+		tmp := g.interface_tmp('iface_str_enum')
+		return '({ ${g.value_c_type(typ)} ${tmp} = ${expr}; ${method}(&${tmp}); })'
+	}
 	arg := if wants_ptr {
 		if typ is types.Pointer { expr } else { '&(${expr})' }
 	} else {
 		if typ is types.Pointer { '*(${expr})' } else { expr }
 	}
-	return '${g.interface_method_call_cname(method_key)}(${arg})'
+	return '${method}(${arg})'
 }
 
 fn (mut g FlatGen) interface_pointer_str_expr(base_type types.Type, expr string, prefix_pointer bool, mut stack []InterfaceStringifyVisit) ?string {
@@ -2636,11 +2777,11 @@ fn (mut g FlatGen) interface_result_str_expr(base_type types.Type, expr string, 
 	return '((${expr}).ok ? ${ok} : ${failed})'
 }
 
-// interface_str_storage_c_type names the C type that an element, key or value is read back
-// as. A backed enum (and a fixed array of them) is stored in its backing type, which
-// `TypeChecker.c_type` does not know; reading it as an `int` reads past the element.
+// interface_str_storage_c_type names the emitted storage of an element, key or value.
+// The checker uses placeholder option/result payloads and spells backed enums as int;
+// reading those layouts instead of the concrete C types can misread or truncate values.
 fn (mut g FlatGen) interface_str_storage_c_type(typ types.Type) string {
-	return g.backed_enum_storage_c_type(typ) or { g.tc.c_type(typ) }
+	return g.value_c_type(typ)
 }
 
 fn (mut g FlatGen) interface_array_str_expr(arr types.Array, expr string, mut stack []InterfaceStringifyVisit) ?string {
@@ -2711,7 +2852,10 @@ fn (mut g FlatGen) interface_struct_str_expr(struct_name_id u32, expr string, mu
 	}))
 	mut body := '${ct} ${tmp} = ${expr}; string ${out} = ${g.interface_str_lit('${display_name}{\n')};'
 	for field in fields {
-		field_expr := '${tmp}.${c_field_name(field.name)}'
+		mut field_expr := '${tmp}.${c_field_name(field.name)}'
+		if g.tc.struct_field_is_shared(struct_name_id, field.name) {
+			field_expr += '->val'
+		}
 		field_clean_type := g.interface_unaliased_type(field.typ)
 		mut field_str := if field_clean_type.source_type_id() == struct_name_id {
 			g.interface_str_lit(empty_struct)
@@ -2799,13 +2943,41 @@ fn (mut g FlatGen) interface_dynamic_str_expr(iface types.Interface, expr string
 	out := g.interface_tmp('iface_str_out')
 	fallback := g.interface_str_lit('${iface_name.all_after_last('.')}{}')
 	mut body := '${ct} ${tmp} = ${expr}; string ${out} = ${fallback}; if (${tmp}._object != 0) { switch (${tmp}._typ) {'
+	// Printed inside another value (an interface field of an implementer), list only
+	// the types boxed in this interface: every implementer of an empty interface,
+	// each printed with its own interface fields, made one printer megabytes of C.
+	nested := stack.len > 1
 	for concrete_id in impls {
 		id := g.iface_type_id(iface_name_id, concrete_id)
 		if id == 0 {
 			continue
 		}
+		if nested && !g.interface_boxed_type_marked_for_dispatch(iface_name_id, concrete_id) {
+			continue
+		}
 		concrete_type := g.interface_concrete_type(concrete_id)
-		storage_ct := g.interface_concrete_storage_c_type(concrete_id)
+		// An interface value is never boxed in another interface (the checker rejects
+		// it), so such an implementer has no case to print. Expanding its own
+		// implementers here, and theirs below, made the expression of a program with
+		// several empty interfaces grow factorially (megabytes per `${value}`).
+		if g.interface_unaliased_type(concrete_type) is types.Interface {
+			continue
+		}
+		// The V declaration of a C struct names the fields that V code uses, not
+		// necessarily those of the platform's header (`C.dirent` has macOS's
+		// `d_seekoff`, which glibc lacks), so printing all of them may not compile.
+		// Such a value prints as the interface's fallback.
+		if flat.source_type_query(concrete_id).has(.c_prefix) {
+			continue
+		}
+		// The checker spells every option and result `__v_option`/`__v_result`, whose
+		// `value` is a placeholder; a boxed `?Named` is a `__v_option_Named`.
+		clean_concrete := g.interface_unaliased_type(concrete_type)
+		storage_ct := if clean_concrete is types.OptionType || clean_concrete is types.ResultType {
+			g.optional_type_name(clean_concrete)
+		} else {
+			g.interface_concrete_storage_c_type(concrete_id)
+		}
 		inner := g.interface_implicit_str_expr(concrete_type, '*(${storage_ct}*)${tmp}._object',
 			false, mut stack) or { continue }
 		body += ' case ${id}: ${out} = ${inner}; break;'

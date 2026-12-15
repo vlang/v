@@ -48,6 +48,11 @@ fn test_tcc_prod_detection_does_not_match_unrelated_names_or_backends() {
 	assert !tcc_with_prod_requested(['-prod', '-cc', 'distcc'])
 	assert !tcc_with_prod_requested(['-prod', '-cc', 'notcc'])
 	assert !tcc_with_prod_requested(['-prod', '-cc', 'tcc', '-b', 'arm64'])
+	assert !tcc_with_prod_requested(['-prod', '-cc', 'tcc', '-native'])
+	assert !tcc_with_prod_requested(['-prod', '-cc', 'tcc', '-b', 'native'])
+	assert tcc_with_prod_requested(['-prod', '-cc', 'tcc', '-native', '-b', 'c'])
+	assert !tcc_with_prod_requested(['-prod', '-cc', 'tcc', '-b', 'c', '-native'])
+	assert tcc_with_prod_requested(['-prod', '-cc', 'tcc', '-cflags', '-native'])
 	assert !tcc_with_prod_requested(['-prod', '-cc', 'tcc', '-b', 'fastc'])
 	assert tcc_with_prod_requested(['-prod', '-cc', 'tcc', '-b', 'arm64', '-b', 'c'])
 	assert !tcc_with_prod_requested(['-cc', '-prod'])
@@ -83,6 +88,50 @@ fn test_ccompiler_version_is_tinycc_recognizes_banner_lines_only() {
 		'gcc version 14.0\nConfigured with: --prefix=/opt/tiny c compiler-sdk',
 		'clang version 19.1.7 (supports TinyCC-compatible inputs)', 'notcc version 1.0'] {
 		assert !ccompiler_version_is_tinycc(version), version
+	}
+}
+
+fn test_ccompiler_version_is_gcc_or_clang_recognizes_banner_lines_only() {
+	for banner in ['clang version 19.1.7', 'Apple clang version 21.0.0 (clang-2100.4.1.1)',
+		'Ubuntu clang version 14.0.0-1ubuntu1.1\nTarget: x86_64-pc-linux-gnu',
+		'cc (Ubuntu 11.4.0) 11.4.0\nCopyright (C) 2021 Free Software Foundation, Inc.\nThis is free'] {
+		assert ccompiler_version_is_gcc_or_clang(banner), banner
+	}
+	for version in ['tcc version 0.9.27 (arm64 Darwin)', 'TinyCC 0.9.27\nInstalledDir: /opt/clang/bin',
+		'InstalledDir: /opt/clang version 19/bin', "tcc: error: invalid option -- '--version'",
+		'distributed under the license of the Free Software Foundation, Inc.', ''] {
+		assert !ccompiler_version_is_gcc_or_clang(version), version
+	}
+}
+
+fn test_ccompiler_is_tinycc_starts_a_compiler_only_for_what_is_not_known() {
+	$if windows {
+		return
+	}
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_pref_known_versions_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	compiler := os.join_path(root, 'cc')
+	calls := os.join_path(root, 'calls')
+	for version, flags in {
+		'clang version 18.0.0':    ['--version']
+		'tcc version 0.9.27':      ['--version']
+		'an unknown compiler 1.0': ['--version', '-v']
+	} {
+		os.write_file(compiler, '#!/bin/sh\necho "$1" >> "${calls}"\necho "${version}"\n')!
+		os.chmod(compiler, 0o700)!
+		os.write_file(calls, '')!
+		is_tinycc := version.starts_with('tcc')
+		assert ccompiler_is_tinycc(compiler) == is_tinycc, version
+		assert os.read_lines(calls)! == flags, version
+		os.write_file(calls, '')!
+		known := {
+			compiler: os.Result{
+				output: version
+			}
+		}
+		assert ccompiler_is_tinycc_knowing(compiler, known) == is_tinycc, version
+		assert os.read_lines(calls)! == flags[1..], version
 	}
 }
 

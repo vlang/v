@@ -42,8 +42,11 @@ fn main() { println(consumer.encode(encoding.TextEncoder{})) }
 		assert cache.len == 2
 	}
 	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-path', '${root}|@vmodules|@vlib', '-nocache',
-		'-o', program, root])
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-path', '${root}|@vmodules|@vlib',
+		'-nocache', '-o', program, root], '', {
+		'VFLAGS':  ''
+		'VOSARGS': ''
+	})
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output

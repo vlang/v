@@ -1,8 +1,10 @@
 module main
 
+import net
 import net.http
 import json2
 import os
+import test_utils
 
 const srv_original_dir = os.getwd()
 const srv_root = os.join_path(os.vtmp_dir(), 'vpm_server_tests')
@@ -24,24 +26,14 @@ fn srv_info(name string, version string, checksum string) ModuleInfo {
 struct RunningRegistry {
 mut:
 	base   string
-	server &http.Server
+	server test_utils.MockHttpServer
 }
 
 fn start_registry(r Registry) !RunningRegistry {
-	// The server is held by reference: `listen_and_serve` takes it by `mut`, and
-	// spawning a method on a by-value receiver does not compile.
-	mut srv := &http.Server{
-		addr:                 ':0'
-		handler:              RegistryHandler{
-			registry: r
-		}
-		show_startup_message: false
-	}
-	spawn srv.listen_and_serve()
-	srv.wait_till_running()!
+	server := test_utils.start_mock_http_server(RegistryHandler{ registry: r })!
 	return RunningRegistry{
-		base:   'http://127.0.0.1:${srv.listener.addr()!.port()!}'
-		server: srv
+		base:   server.base_url
+		server: server
 	}
 }
 
@@ -54,6 +46,15 @@ fn testsuite_begin() {
 fn testsuite_end() {
 	os.chdir(srv_original_dir)!
 	os.rmdir_all(srv_root) or {}
+}
+
+fn test_registry_accepts_requests_after_an_empty_connection() {
+	mut running := start_registry(new_registry())!
+	defer { running.server.close() }
+	mut probe := net.dial_tcp(running.base.all_after('http://'))!
+	probe.close()!
+	response := http.get('${running.base}/config.json')!
+	assert response.status_code == 200
 }
 
 // A published module is reachable over the protocol, which is the only thing

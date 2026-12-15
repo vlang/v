@@ -1,18 +1,17 @@
-module c
+module main
 
 import os
 import v.cmdexec
+import v.util.vtest
 
 fn test_sum_storage_acquires_only_active_literal_and_shares_cleanup() {
-	cc := os.find_abs_path_of_executable('clang') or { return }
+	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
+	// programs with, so use the MinGW gcc there.
+	cc := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { return }
 	dir := os.join_path(os.vtmp_dir(), 'sum_storage_cleanup_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	compiler := os.join_path(dir, 'v-ownership')
-	vlib := os.join_path(@VEXEROOT, 'vlib')
-	build := os.exec([@VEXE, '-new-compiler', '-cc', cc, '-gc', 'none', '-d', 'ownership', '-path',
-		vlib, '-o', compiler, os.join_path(vlib, 'v', 'v.v')])
-	assert build.exit_code == 0, build.output
+	compiler := vtest.build_ownership_compiler(@VEXE, dir, cc)!
 	source := os.join_path(dir, 'main.v')
 	os.write_file(source, 'type Choice = int | string | []int | []string | Box[[2]string]
 type Nested = Choice | bool
@@ -75,15 +74,49 @@ fn main() {
 	assert (dynamic as []string) == ["second"]
 	assert (unknown(Choice("text")) as string) == "text"
 }')!
-	for jobs in ['1', '2'] {
-		for mode in ['-ownership', '-autofree'] {
-			generated := os.join_path(dir, 'program.c')
-			result := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-gc', 'none', mode,
-				'-o', generated, source], dir, {
+	binary := os.join_path(dir, 'program')
+	// Older gcc has no `-fsanitize-trap=`, and without trap mode gcc links
+	// libubsan, which MinGW does not ship.
+	sanitize := $if windows {
+		'-fsanitize=alignment -fsanitize-undefined-trap-on-error'
+	} $else {
+		'-fsanitize=alignment -fsanitize-trap=alignment'
+	}
+	// C-only output and native builds must use the same runtime and libc.
+	mut build_args := ['-nocache', '-b', 'c', '-gc', 'none', '-cc', cc, '-cflags', sanitize, '-d',
+		'no_backtrace', '-d', 'no_segfault_handler']
+	$if linux && glibc ? {
+		build_args << '-glibc'
+	} $else $if linux && musl ? {
+		build_args << '-musl'
+	}
+	executable := binary + $if windows { '.exe' } $else { '' }
+	c_file := '${binary}.c'
+	for mode in ['-ownership', '-autofree'] {
+		mut checked_c := ''
+		for jobs in ['1', '2'] {
+			environment := {
 				'VJOBS': jobs
-			})
-			assert result.exit_code == 0, 'VJOBS=${jobs} ${mode}: ${result.output}'
-			csrc := os.read_file(generated)!
+			}
+			label := 'VJOBS=${jobs} ${mode}'
+			mut csrc := ''
+			if checked_c != '' {
+				generated := cmdexec.run_in_merged_with_env(compiler, [...build_args, mode, '-o',
+					c_file, source], dir, environment)
+				assert generated.exit_code == 0, '${label}: ${generated.output}'
+				csrc = os.read_file(c_file)!
+			}
+			if csrc != '' && csrc == checked_c {
+				// Keep a fresh alignment-sanitized execution for each worker setting.
+				run := cmdexec.run_in_merged_with_env(executable, [], dir, environment)
+				assert run.exit_code == 0, '${label}: ${run.output}'
+			} else {
+				run := cmdexec.run_in_merged_with_env(compiler, [...build_args, mode, '-o', binary,
+					'run', source], dir, environment)
+				assert run.exit_code == 0, '${label}: ${run.output}'
+				csrc = os.read_file(c_file)!
+				checked_c = csrc
+			}
 			// The known scalar payload must bypass unrelated array variants entirely.
 			assert csrc.contains('scalar(void) {')
 			scalar := csrc.all_after('scalar(void) {').all_before('\n}')
@@ -91,20 +124,32 @@ fn main() {
 			assert !scalar.contains('owned_sum_array_escape'), scalar
 			assert !scalar.contains('is_slice_view'), scalar
 			// Serial and parallel support lanes must both enroll transformed cleanup sites.
-			helpers := csrc.split_into_lines().filter(it.starts_with('static void __v3_ownership_drop_'))
-			assert helpers.filter(it.contains('Choice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
-			assert helpers.filter(it.contains('Nested(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
-			sum_header := csrc.split_into_lines().filter(it.starts_with('struct Box'))
+			lines := csrc.split_into_lines()
+			helpers := lines.filter(it.starts_with('static void __v3_ownership_drop_'))
+			// Match whole helper names: `__v3_ownership_drop_PackedChoice(` also contains `Choice(`.
+			assert helpers.filter(it.contains('__v3_ownership_drop_Choice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			assert helpers.filter(it.contains('__v3_ownership_drop_Nested(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			if mode == '-autofree' {
+				// Autofree also releases owned aggregates, such as the elements of `items`.
+				assert helpers.filter(it.contains('__v3_ownership_drop_PackedChoice(')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
+			}
+			// Aggregate helpers must reuse the shared sum cleanup, not expand the variants.
+			for name in ['PackedChoice', 'PackedAlias'] {
+				signature := lines.filter(it.starts_with('static void __v3_ownership_drop_${name}(')
+					&& it.ends_with(' {'))
+				if signature.len == 0 {
+					continue
+				}
+				body := csrc.all_after(signature[0]).all_before('\n}')
+				assert body.contains('__v3_ownership_drop_Choice('), body
+				assert !body.contains('switch'), body
+			}
+			sum_header := lines.filter(it.starts_with('struct Box'))
 			assert sum_header.len == 1, sum_header.str()
 			sum_c_type := sum_header[0].all_after('struct ').all_before(' {')
 			assert helpers.filter(it.contains('(${sum_c_type}* _value)')).len == 2, 'VJOBS=${jobs} ${mode}: ${helpers}'
-			detached := csrc.split_into_lines().filter(it.starts_with('static void __v3_detached_ownership_drop_'))
+			detached := lines.filter(it.starts_with('static void __v3_detached_ownership_drop_'))
 			assert detached.filter(it.contains('(${sum_c_type}* _value)')).len == 2, 'VJOBS=${jobs} ${mode}: ${detached}'
-			run := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-gc', 'none', '-cc',
-				cc, '-cflags', '-fsanitize=alignment -fsanitize-trap=alignment', mode, 'run', source], dir, {
-				'VJOBS': jobs
-			})
-			assert run.exit_code == 0, 'VJOBS=${jobs} ${mode}: ${run.output}'
 		}
 	}
 }

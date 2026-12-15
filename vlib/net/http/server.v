@@ -28,21 +28,40 @@ pub const default_server_port = 9009
 
 pub const default_https_server_port = 9043
 
+// default_max_http1_request_body_size is the default HTTP/1.1 request body limit.
+pub const default_max_http1_request_body_size = 8 * 1024 * 1024
+
+// default_max_http1_request_head_size is the maximum size of an HTTP/1 request line and headers.
+pub const default_max_http1_request_head_size = 64 * 1024
+
+// default_http1_request_head_timeout is the total time allowed to read an HTTP/1 request head.
+pub const default_http1_request_head_timeout = 30 * time.second
+
+const http1_request_body_too_large_response = 'HTTP/1.1 413 Request Entity Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+
+const http1_request_head_too_large_response = 'HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+
+const http1_bad_request_response = 'HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+
 pub struct Server {
 mut:
 	state           ServerStatus = .closed
 	listener_opened bool
 pub mut:
-	addr                    string          = ':${default_server_port}'
-	handler                 Handler         = DebugHandler{}
-	read_timeout            time.Duration   = 30 * time.second
-	write_timeout           time.Duration   = 30 * time.second
-	accept_timeout          time.Duration   = 30 * time.second
-	tls_handshake_timeout   time.Duration   = 30 * time.second // fallback handshake budget used when accept_timeout is zero or net.infinite_timeout; ignored on non-TLS servers
-	pool_channel_slots      int             = 1024
-	worker_num              int             = runtime.nr_jobs()
-	max_keep_alive_requests int             = 100 // max requests per keep-alive connection (0 = unlimited)
-	listener                net.TcpListener = net.TcpListener{
+	addr         string        = ':${default_server_port}'
+	handler      Handler       = DebugHandler{}
+	read_timeout time.Duration = 30 * time.second
+	// read_header_timeout bounds the total time to receive an HTTP/1 request line and headers; 0 disables the deadline.
+	read_header_timeout     time.Duration = default_http1_request_head_timeout
+	write_timeout           time.Duration = 30 * time.second
+	accept_timeout          time.Duration = 30 * time.second
+	tls_handshake_timeout   time.Duration = 30 * time.second // fallback handshake budget used when accept_timeout is zero or net.infinite_timeout; ignored on non-TLS servers
+	pool_channel_slots      int           = 1024
+	worker_num              int           = runtime.nr_jobs()
+	max_keep_alive_requests int           = 100 // max requests per keep-alive connection (0 = unlimited)
+	// max_http1_request_body_size caps HTTP/1.1 request bodies before allocation; 0 means unlimited.
+	max_http1_request_body_size int             = default_max_http1_request_body_size
+	listener                    net.TcpListener = net.TcpListener{
 		sock: net.TcpSocket{
 			Socket: net.Socket{
 				handle: -1
@@ -71,6 +90,20 @@ pub mut:
 // listen_and_serve listens on `s.addr`, or uses an explicitly supplied TCP listener, and
 // uses `s.parse_and_respond` to handle requests on incoming connections with `s.handler`.
 pub fn (mut s Server) listen_and_serve() {
+	s.listen_and_serve_with_head_observer(unsafe { nil })
+}
+
+// The private observer is called only in test builds, after the worker installs
+// its request-head deadline. Production listeners use the same path with nil.
+fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string)) {
+	if s.max_http1_request_body_size < 0 {
+		eprintln('invalid max_http1_request_body_size `${s.max_http1_request_body_size}`, it should be 0 (unlimited) or a positive number of bytes')
+		return
+	}
+	if s.read_header_timeout < 0 && s.read_header_timeout != net.infinite_timeout {
+		eprintln('invalid read_header_timeout `${s.read_header_timeout}`, it should be 0 (no limit) or a positive duration')
+		return
+	}
 	if s.handler is DebugHandler {
 		eprintln('Server handler not set, using debug handler')
 	}
@@ -102,7 +135,8 @@ pub fn (mut s Server) listen_and_serve() {
 	// Create workers
 	mut ws := []thread{cap: s.worker_num}
 	for wid in 0 .. s.worker_num {
-		ws << new_handler_worker(wid, ch, s.handler, s.max_keep_alive_requests, s.enable_http2)
+		ws << new_handler_worker(wid, ch, s.handler, s.max_keep_alive_requests, s.enable_http2,
+			s.max_http1_request_body_size, s.read_header_timeout, head_observer)
 	}
 
 	if s.show_startup_message {
@@ -190,21 +224,27 @@ pub fn (mut s Server) wait_till_running(params WaitTillRunningParams) !int {
 }
 
 struct HandlerWorker {
-	id                      int
-	ch                      chan &net.TcpConn
-	max_keep_alive_requests int
-	enable_http2            bool
+	id                          int
+	ch                          chan &net.TcpConn
+	max_keep_alive_requests     int
+	enable_http2                bool
+	max_http1_request_body_size int
+	read_header_timeout         time.Duration
+	head_observer               fn (string) = unsafe { nil }
 pub mut:
 	handler Handler
 }
 
-fn new_handler_worker(wid int, ch chan &net.TcpConn, handler Handler, max_keep_alive_requests int, enable_http2 bool) thread {
+fn new_handler_worker(wid int, ch chan &net.TcpConn, handler Handler, max_keep_alive_requests int, enable_http2 bool, max_http1_request_body_size int, read_header_timeout time.Duration, head_observer fn (string)) thread {
 	mut w := &HandlerWorker{
-		id:                      wid
-		ch:                      ch
-		handler:                 handler
-		max_keep_alive_requests: max_keep_alive_requests
-		enable_http2:            enable_http2
+		id:                          wid
+		ch:                          ch
+		handler:                     handler
+		max_keep_alive_requests:     max_keep_alive_requests
+		enable_http2:                enable_http2
+		max_http1_request_body_size: max_http1_request_body_size
+		read_header_timeout:         read_header_timeout
+		head_observer:               head_observer
 	}
 	return spawn w.process_requests()
 }
@@ -226,7 +266,7 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 		conn.close() or { eprintln('close() failed: ${err}') }
 	}
 
-	mut reader := io.new_buffered_reader(reader: conn)
+	mut reader := io.new_buffered_reader(reader: &conn)
 	defer {
 		unsafe {
 			reader.free()
@@ -238,13 +278,38 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 	// always used when the address cannot be read back from the socket.
 	remote_addr := if paddr := conn.peer_addr() { paddr.str() } else { '0.0.0.0' }
 
-	if w.enable_http2 && try_serve_h2c(mut reader, mut conn, mut w.handler, remote_addr) {
-		return
+	mut deadline := request_head_deadline(w.read_header_timeout)
+	if w.enable_http2 {
+		conn.set_read_deadline(deadline)
+		$if test {
+			if w.head_observer != unsafe { nil } {
+				w.head_observer(remote_addr)
+			}
+		}
+		if try_serve_h2c(mut reader, mut conn, mut w.handler, remote_addr) {
+			return
+		}
 	}
 
 	mut request_count := 0
 	for {
-		mut req := parse_request(mut reader) or {
+		if request_count > 0 {
+			deadline = request_head_deadline(w.read_header_timeout)
+		}
+		mut req := parse_request_with_body_limit_and_deadline(mut reader, w.max_http1_request_body_size,
+			mut conn, deadline) or {
+			if err is RequestHeaderLimitError {
+				conn.write_string(http1_request_head_too_large_response) or {}
+				return
+			}
+			if err is RequestBodyLimitError {
+				conn.write_string(http1_request_body_too_large_response) or {}
+				return
+			}
+			if err is RequestFramingError {
+				conn.write_string(http1_bad_request_response) or {}
+				return
+			}
 			if err !is io.Eof {
 				$if debug {
 					// only show in debug mode to prevent abuse
@@ -259,6 +324,11 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 
 		mut resp := w.handler.handle(req)
 		normalize_server_response(mut resp, req)
+		if resp.stream != unsafe { nil } {
+			// The connection is the stream's until it returns; `handle_conn` closes it.
+			stream_response(mut conn, mut resp, req.method)
+			return
+		}
 
 		// Implemented by developers?
 		if !resp.header.contains(.content_length) {
@@ -306,6 +376,40 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 			return
 		}
 	}
+}
+
+// stream_response writes the head of a streamed response, then hands its
+// connection to `resp.stream`, unless the response has no body (HEAD, 1xx,
+// 204, 304): then the head is the whole response and `stream` is not called.
+fn stream_response(mut conn net.TcpConn, mut resp Response, method Method) {
+	resp.header.delete(.content_length)
+	resp.header.set(.connection, 'close')
+	resp.body = ''
+	conn.write(resp.bytes()) or {
+		eprintln('error sending response: ${err}')
+		return
+	}
+	if streamed_response_has_no_body(method, resp.status_code) {
+		return
+	}
+	mut writer := StreamWriter{
+		conn: conn
+	}
+	resp.stream(mut writer) or {
+		$if debug {
+			eprintln('the stream ended with an error: ${err}')
+		}
+	}
+}
+
+// streamed_response_has_no_body reports the responses that end after their
+// head (RFC 9112 §6.3): to HEAD, or with a 1xx, 204 or 304 status. It covers the
+// whole 1xx class. The client's `response_has_no_body` names only 101 to 103,
+// because the client does not parse interim responses: for a `100 Continue`
+// it reads on to the final response.
+fn streamed_response_has_no_body(method Method, status_code int) bool {
+	return method == .head || (status_code >= 100 && status_code < 200)
+		|| status_code in [204, 304]
 }
 
 fn normalize_server_response(mut resp Response, req Request) {

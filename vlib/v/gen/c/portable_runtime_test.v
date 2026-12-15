@@ -6,6 +6,34 @@ import v.flat
 import v.pref
 import v.types
 
+fn test_headerless_signal_runtime_does_not_require_libc_signal_set_typedef() ! {
+	$if windows {
+		return
+	}
+	cc := os.find_abs_path_of_executable('clang') or { return }
+	mut ast := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&ast)
+	mut g := FlatGen.new()
+	g.a = &ast
+	g.tc = &tc
+	g.portable_run_signal_helpers(true)
+	root := os.join_path(os.vtmp_dir(), 'headerless_signal_set_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'signals.c')
+	binary := os.join_path(root, 'signals')
+	// Supply the other native declarations, but make sigset_t unavailable as in
+	// the OpenBSD bootstrap. The generated runtime must own its opaque storage.
+	prefix := '#include <errno.h>\n#include <fcntl.h>\n#include <signal.h>\n#include <sys/types.h>\n#include <sys/wait.h>\n#include <unistd.h>\ntypedef int i32;\ntypedef sigset_t native_signal_set;\n#define sigset_t unavailable_signal_set_typedef\n'
+	body := '\n_Static_assert(sizeof(v3_run_signal_set) >= sizeof(native_signal_set), "signal set storage");\n_Static_assert(_Alignof(v3_run_signal_set) >= _Alignof(native_signal_set), "signal set alignment");\nint main(void) { return v3_run_signals_begin() || v3_run_signals_finish(); }\n'
+	os.write_file(source, prefix + g.sb.str() + body)!
+	compiled := cmdexec.run(cc, ['-std=gnu11', '-Werror=implicit-function-declaration', '-o', binary,
+		source])
+	assert compiled.exit_code == 0, compiled.output
+	ran := cmdexec.run_with_timeout(binary, []string{}, 5000)
+	assert ran.exit_code == 0, ran.output
+}
+
 fn test_allocation_runtime_prototypes_match_legacy_and_modern_sizes() {
 	for size in [types.Type(types.int_), types.Type(types.isize_)] {
 		mut ast := flat.FlatAst.new()
@@ -80,9 +108,12 @@ fn main() {
 ')!
 	// Cached cross builds also link native helper objects; the embedded installer
 	// must not export a second copy of the native signal-handler symbol.
+	cache := os.join_path(root, 'cache')
 	for _ in 0 .. 2 {
-		cached := cmdexec.run('env', ['V3CACHE=${os.join_path(root, 'cache')}', @VEXE, '-cc', cc,
-			'-gc', 'none', '-prealloc', '-os', 'cross', 'run', source])
+		cached := cmdexec.run_in_merged_with_env(@VEXE, ['-cc', cc, '-gc', 'none', '-prealloc',
+			'-os', 'cross', 'run', source], '', {
+			'V3CACHE': cache
+		})
 		assert cached.exit_code == 0, cached.output
 		assert cached.output.trim_space() == 'portable', cached.output
 	}
@@ -144,12 +175,14 @@ fn test_portable_peak_rss_helper_returns_the_type_of_its_generated_prototype() !
 	root := os.join_path(os.vtmp_dir(), 'portable_peak_rss_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	mut sources := []string{cap: 2}
 	for index, spelling in ['long', 'long long'] {
 		source := os.join_path(root, 'peak_rss_${index}.c')
 		os.write_file(source, 'typedef ${spelling} i64;\n#define V_PEAK_RSS_INT i64\n${header}i64 v3_bench_peak_rss_kb(void);\nint main(void) { return v3_bench_peak_rss_kb() < 0; }\n')!
-		checked := cmdexec.run(cc, ['-std=gnu11', '-fsyntax-only', source])
-		assert checked.exit_code == 0, '${spelling}: ${checked.output}'
+		sources << source
 	}
+	checked := cmdexec.run(cc, ['-std=gnu11', '-fsyntax-only', ...sources])
+	assert checked.exit_code == 0, checked.output
 }
 
 fn test_boehm_object_runs_spawn_and_join_after_relocation() ! {
@@ -234,9 +267,23 @@ fn test_directory_test_runner_declares_hidden_string_comparisons() ! {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'sample_test.v'), 'fn test_sample() { assert 6 * 7 == 42 }\n')!
-	ran := cmdexec.run(@VEXE, ['-cc', cc, '-nocache', '-stats', 'test', root])
+	mut args := ['-cc', cc, '-nocache', '-stats']
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+	}
+	// The generated directory has its own test file and function names.
+	ran := cmdexec.run_in_merged_with_env(@VEXE, [...args, 'test', root], '', {
+		'VTEST_ONLY':    ''
+		'VTEST_ONLY_FN': ''
+	})
 	assert ran.exit_code == 0, ran.output
 	assert ran.output.contains('1 passed'), ran.output
+	assert ran.output.contains('1 assert | main.test_sample()'), ran.output
 }
 
 fn test_portable_gc_helper_preserves_linux_header_linkage() ! {
@@ -288,9 +335,9 @@ fn test_linux_gettid_respects_header_and_headerless_syscall_declarations() ! {
 	root := os.join_path(os.vtmp_dir(), 'linux_gettid_declarations_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	mut sources := []string{cap: 2}
 	for system_headers in [false, true] {
 		source := os.join_path(root, '${system_headers}.c')
-		output := os.join_path(root, '${system_headers}.i')
 		// Model the declaration supplied by unistd.h before object output applies
 		// internal_linkage. No Linux SDK or Linux runtime is needed for this check.
 		prefix := if system_headers {
@@ -298,14 +345,23 @@ fn test_linux_gettid_respects_header_and_headerless_syscall_declarations() ! {
 		} else {
 			''
 		}
-		os.write_file(source, '#define __linux__ 1\n#define SYS_gettid 178\ntypedef unsigned int u32;\n' +
-			prefix + code + if system_headers { '\n#pragma clang attribute pop\n' } else { '' })!
-		preprocessed := cmdexec.run(cc, ['-E', '-P', '-o', output, source])
-		assert preprocessed.exit_code == 0, preprocessed.output
-		text := os.read_file(output)!
+		suffix := if system_headers { '\n#pragma clang attribute pop\n' } else { '' }
+		os.write_file(source, 'typedef int gettid_begin_${system_headers};\n#define __linux__ 1\n#define SYS_gettid 178\ntypedef unsigned int u32;\n' +
+			prefix + code + suffix + '\ntypedef int gettid_end_${system_headers};\n')!
+		sources << source
+	}
+	preprocessed := cmdexec.run(cc, ['-E', '-P', ...sources])
+	assert preprocessed.exit_code == 0, preprocessed.output
+	for system_headers in [false, true] {
+		begin := 'typedef int gettid_begin_${system_headers};'
+		end := 'typedef int gettid_end_${system_headers};'
+		assert preprocessed.output.contains(begin), preprocessed.output
+		output := preprocessed.output.all_after(begin)
+		assert output.contains(end), preprocessed.output
+		text := output.all_before(end)
 		assert text.count('long syscall(long number, ...);') == 1, text
 		assert text.contains('return (u32)syscall(178);'), text
-		checked := cmdexec.run(cc, ['-fsyntax-only', '-Werror=implicit-function-declaration', source])
-		assert checked.exit_code == 0, checked.output
 	}
+	checked := cmdexec.run(cc, ['-fsyntax-only', '-Werror=implicit-function-declaration', ...sources])
+	assert checked.exit_code == 0, checked.output
 }

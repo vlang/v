@@ -1,6 +1,7 @@
 module driver
 
 import os
+import v.cmdexec
 
 const msvc_clang = 'S:/llvm/bin/clang.exe'
 
@@ -67,15 +68,6 @@ fn test_user_c_flags_that_retarget_clang_are_trusted() {
 	}
 }
 
-// msvc_abi_test_compiler is the compiler under test: the one running this test, or the
-// V3 compiler beside a V1 fallback launcher.
-fn msvc_abi_test_compiler() string {
-	if os.base(@VEXE) in ['v1_fallback', 'v1_fallback.exe'] {
-		return os.join_path(os.dir(@VEXE), 'v' + $if windows { '.exe' } $else { '' })
-	}
-	return @VEXE
-}
-
 // write_msvc_clang_stub writes a fake clang whose default target is the MSVC ABI. Every
 // other invocation fails, so a build that reaches the C compiler fails there, visibly,
 // and never in the probe.
@@ -96,29 +88,10 @@ fn write_msvc_clang_stub(dir string) string {
 	}
 }
 
-// with_cflags runs `callback` with the CFLAGS environment variable set to `value` (unset
-// when empty) and restores the previous value afterwards.
-fn with_cflags(value string, callback fn ()) {
-	previous := os.getenv_opt('CFLAGS')
-	defer {
-		if old := previous {
-			os.setenv('CFLAGS', old, true)
-		} else {
-			os.unsetenv('CFLAGS')
-		}
-	}
-	if value == '' {
-		os.unsetenv('CFLAGS')
-	} else {
-		os.setenv('CFLAGS', value, true)
-	}
-	callback()
-}
-
 const msvc_abi_message = 'targets the MSVC ABI'
 
 fn test_the_rejection_waits_for_the_c_build_and_honours_cflags() {
-	compiler := msvc_abi_test_compiler()
+	compiler := @VEXE
 	root := os.join_path(os.vtmp_dir(), 'v3_msvc_clang_abi_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
@@ -129,24 +102,27 @@ fn test_the_rejection_waits_for_the_c_build_and_honours_cflags() {
 	source := os.join_path(root, 'hello.v')
 	os.write_file(source, "fn main() {\n\tprintln('hi')\n}\n")!
 	output := os.join_path(root, 'hello.exe')
-	common := [compiler, '-new-compiler', '-os', 'windows', '-cc', clang]
-	with_cflags('', fn [common, source, output] () {
-		// Source listings build nothing, so the compiler's ABI is irrelevant to them.
-		for listing in ['-print-v-files', '-print-watched-files'] {
-			listed := os.exec([...common, listing, source])
-			assert listed.exit_code == 0, '${listing}: ${listed.output}'
-			assert !listed.output.contains(msvc_abi_message), listed.output
-			assert listed.output.contains('hello.v'), listed.output
-		}
-		// A build is rejected before the stub, which cannot compile, is ever asked to.
-		built := os.exec([...common, '-o', output, source])
-		assert built.exit_code == 1, built.output
-		assert built.output.contains(msvc_abi_message), built.output
-	})
+	common := ['-os', 'windows', '-cc', clang]
+	environment := {
+		'CFLAGS': ''
+	}
+	// Source listings build nothing, so the compiler's ABI is irrelevant to them.
+	for listing in ['-print-v-files', '-print-watched-files'] {
+		listed := cmdexec.run_in_merged_with_env(compiler, [...common, listing, source], '', environment)
+		assert listed.exit_code == 0, '${listing}: ${listed.output}'
+		assert !listed.output.contains(msvc_abi_message), listed.output
+		assert listed.output.contains('hello.v'), listed.output
+	}
+	// A build is rejected before the stub, which cannot compile, is ever asked to.
+	args := [...common, '-o', output, source]
+	built := cmdexec.run_in_merged_with_env(compiler, args, '', environment)
+	assert built.exit_code == 1, built.output
+	assert built.output.contains(msvc_abi_message), built.output
+
 	// CFLAGS retargets clang like -cflags does: the build reaches the stub and fails there.
-	with_cflags('--target=x86_64-w64-mingw32 -fuse-ld=lld', fn [common, source, output] () {
-		built := os.exec([...common, '-o', output, source])
-		assert !built.output.contains(msvc_abi_message), built.output
-		assert built.exit_code != 0, built.output
+	retargeted := cmdexec.run_in_merged_with_env(compiler, args, '', {
+		'CFLAGS': '--target=x86_64-w64-mingw32 -fuse-ld=lld'
 	})
+	assert !retargeted.output.contains(msvc_abi_message), retargeted.output
+	assert retargeted.exit_code != 0, retargeted.output
 }

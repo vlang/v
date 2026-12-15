@@ -24,6 +24,9 @@ fn C.madvise(addr voidptr, length uint, advice int) int
 @[unsafe]
 pub fn prealloc_discard_pages(start voidptr, size uint) {
 	$if prealloc && !freestanding && !vinix && (macos || linux) {
+		if prealloc_heap_active() {
+			return
+		}
 		if size < 65_536 || start == unsafe { nil } {
 			return
 		}
@@ -96,11 +99,15 @@ const prealloc_block_pool_max_block = 16 * 1024 * 1024
 
 struct VPreallocBlockPool {
 mut:
-	lock   i32
-	count  int
-	bytes  i64
-	starts [prealloc_block_pool_slots]voidptr
-	sizes  [prealloc_block_pool_slots]int
+	lock  i32
+	count int
+	bytes i64
+	// max_bytes bounds `bytes` instead of prealloc_block_pool_max_bytes once
+	// has_max_bytes is set (see prealloc_block_pool_set_limit).
+	max_bytes     i64
+	has_max_bytes bool
+	starts        [prealloc_block_pool_slots]voidptr
+	sizes         [prealloc_block_pool_slots]int
 }
 
 __global g_prealloc_block_pool VPreallocBlockPool
@@ -127,8 +134,13 @@ fn prealloc_block_pool_put(start voidptr, size int) bool {
 		return false
 	}
 	prealloc_block_pool_lock()
+	max_bytes := if g_prealloc_block_pool.has_max_bytes {
+		g_prealloc_block_pool.max_bytes
+	} else {
+		prealloc_block_pool_max_bytes
+	}
 	if g_prealloc_block_pool.count >= prealloc_block_pool_slots
-		|| g_prealloc_block_pool.bytes + i64(size) > prealloc_block_pool_max_bytes {
+		|| g_prealloc_block_pool.bytes + i64(size) > max_bytes {
 		prealloc_block_pool_unlock()
 		return false
 	}
@@ -182,6 +194,65 @@ fn prealloc_block_pool_take(size int) (voidptr, int) {
 	return start, taken_size
 }
 
+// prealloc_block_pool_release returns pooled blocks to the OS until at most
+// `keep` bytes of them are left.
+@[unsafe]
+fn prealloc_block_pool_release(keep i64) {
+	$if !windows && !freestanding && !vinix {
+		for {
+			mut start := unsafe { nil }
+			mut size := 0
+			prealloc_block_pool_lock()
+			if g_prealloc_block_pool.count > 0 && g_prealloc_block_pool.bytes > keep {
+				unsafe {
+					start = g_prealloc_block_pool.starts[0]
+					size = g_prealloc_block_pool.sizes[0]
+					g_prealloc_block_pool.count--
+					g_prealloc_block_pool.bytes -= i64(size)
+					g_prealloc_block_pool.starts[0] = g_prealloc_block_pool.starts[g_prealloc_block_pool.count]
+					g_prealloc_block_pool.sizes[0] = g_prealloc_block_pool.sizes[g_prealloc_block_pool.count]
+				}
+			}
+			prealloc_block_pool_unlock()
+			if start == unsafe { nil } {
+				break
+			}
+			// Unmapped outside the lock: other threads keep taking and putting blocks.
+			unsafe { C.munmap(start, uint(size)) }
+		}
+	}
+}
+
+// prealloc_block_pool_set_limit bounds the freed arena blocks that stay mapped
+// for reuse to `bytes` in total, from now on and on every thread, and returns
+// what is kept beyond that to the OS. Kept blocks save the next arena its page
+// faults, but they are resident memory that nothing uses meanwhile: a program
+// lowers the limit before the part of its work in which its memory peaks.
+// Without a call the limit is 256 MiB.
+@[unsafe]
+pub fn prealloc_block_pool_set_limit(bytes i64) {
+	$if prealloc {
+		limit := if bytes < 0 { i64(0) } else { bytes }
+		prealloc_block_pool_lock()
+		g_prealloc_block_pool.max_bytes = limit
+		g_prealloc_block_pool.has_max_bytes = true
+		prealloc_block_pool_unlock()
+		unsafe { prealloc_block_pool_release(limit) }
+	}
+}
+
+// prealloc_block_pool_idle_bytes returns the bytes of freed arena blocks that
+// are kept mapped for reuse at the moment.
+pub fn prealloc_block_pool_idle_bytes() i64 {
+	mut bytes := i64(0)
+	$if prealloc {
+		prealloc_block_pool_lock()
+		bytes = g_prealloc_block_pool.bytes
+		prealloc_block_pool_unlock()
+	}
+	return bytes
+}
+
 // prealloc_block_pool_free returns every pooled block to the OS.
 @[unsafe]
 fn prealloc_block_pool_free() {
@@ -231,10 +302,13 @@ mut:
 	next           &VMemoryBlock   = 0 // 8
 	scope          &VPreallocScope = 0
 	min_block_size int
-	is_scope       bool
-	mmap_allocated bool
-	id             int // 4
-	mallocs        int // 4
+	// Runtime bookkeeping can temporarily bypass this thread's arena. Keep the
+	// state on its TLS root so bootstrap compilers need no additional TLS global.
+	heap_scope_depth int
+	is_scope         bool
+	mmap_allocated   bool
+	id               int // 4
+	mallocs          int // 4
 }
 
 @[heap]
@@ -329,7 +403,25 @@ fn prealloc_scope_remove_block(scope &VPreallocScope, block &VMemoryBlock) {
 
 fn vmemory_abort_on_nil(p voidptr, bytes int) {
 	if unsafe { p == 0 } {
-		C.fprintf(C.stderr, c'could not allocate %td bytes\n', bytes)
+		$if freestanding {
+			// This path must not allocate or depend on libc's stdio buffers.
+			v_memory_panic = true
+			eprint('could not allocate ')
+			mut digits := [24]u8{}
+			mut position := digits.len
+			mut magnitude := if bytes < 0 { uint(0) - uint(bytes) } else { uint(bytes) }
+			for {
+				position--
+				digits[position] = u8(magnitude % 10) + `0`
+				magnitude /= 10
+				if magnitude == 0 { break }
+			}
+			if bytes < 0 { eprint('-') }
+			bare_eprint(&digits[position], u64(digits.len - position))
+			eprint(' bytes\n')
+		} $else {
+			C.fprintf(C.stderr, c'could not allocate %td bytes\n', bytes)
+		}
 		exit(1)
 	}
 }
@@ -456,8 +548,19 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 					}
 				}
 				if unsafe { v.start == 0 } {
-					mmap_ptr := unsafe {
+					mut mmap_ptr := unsafe {
 						C.mmap(0, uint(block_size), C.PROT_READ | C.PROT_WRITE, C.MAP_ANONYMOUS | C.MAP_PRIVATE, -1, 0)
+					}
+					$if !prealloc_no_recycle ? {
+						if mmap_ptr == C.MAP_FAILED && C.errno == C.ENOMEM {
+							// Cached blocks still count against process memory limits.
+							// Release them when none is large enough for this request,
+							// then retry before falling back to libc allocation.
+							unsafe { prealloc_block_pool_free() }
+							mmap_ptr = unsafe {
+								C.mmap(0, uint(block_size), C.PROT_READ | C.PROT_WRITE, C.MAP_ANONYMOUS | C.MAP_PRIVATE, -1, 0)
+							}
+						}
 					}
 					if mmap_ptr != C.MAP_FAILED {
 						v.start = &u8(mmap_ptr)
@@ -499,6 +602,38 @@ fn vmemory_block_current_or_new() &VMemoryBlock {
 		}
 		return mb
 	}
+}
+
+// prealloc_heap_begin selects ordinary heap allocation for runtime bookkeeping
+// on this thread. End every scope in LIFO order, before invoking user callbacks
+// or changing/freeing the current arena. Allocations released or resized inside
+// this scope must also belong to the ordinary heap, not a preallocated arena.
+@[inline; unsafe]
+pub fn prealloc_heap_begin() voidptr {
+	unsafe {
+		mut block := vmemory_block_current_or_new()
+		block.heap_scope_depth++
+		return block
+	}
+}
+
+// prealloc_heap_end restores the allocation policy saved by prealloc_heap_begin.
+// The token is valid only on the same thread while its arena remains current.
+@[inline; unsafe]
+pub fn prealloc_heap_end(token voidptr) {
+	unsafe {
+		mut block := g_memory_block
+		if block == nil || voidptr(block) != token || block.heap_scope_depth == 0 {
+			panic('invalid prealloc heap scope')
+		}
+		block.heap_scope_depth--
+	}
+}
+
+@[inline]
+fn prealloc_heap_active() bool {
+	block := g_memory_block
+	return block != unsafe { nil } && block.heap_scope_depth != 0
 }
 
 // Keep thread initialization and block growth out of the allocation fast path.
@@ -572,6 +707,10 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 		// itself. Thread-local access can be a library call (cc -O0 TLS,
 		// pthread-key emulation), so the fast path must not repeat it.
 		mut mb := vmemory_block_current_or_new()
+		if _unlikely_(mb.heap_scope_depth != 0) {
+			// Over-aligned memdup uses its ordinary aligned allocation path.
+			return vcalloc_heap(n)
+		}
 		$if prealloc_trace_malloc ? {
 			C.fprintf(C.stderr, c'vmemory_block_malloc g_memory_block.id: %d, n: %lld align: %d\n', mb.id, n, align)
 		}
@@ -607,7 +746,10 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 @[unsafe]
 fn vmemory_block_free(mb &VMemoryBlock) {
 	if C.v_prealloc_atomic_load_i32(&g_prealloc_keep_freed) != 0 {
-		// The process is about to end (see prealloc_keep_freed_memory).
+		// The process is about to end (see prealloc_keep_freed_memory): keep the
+		// block mapped. Its header is still released: nothing refers to it once
+		// its scope is freed, and LeakSanitizer reports it as a leak otherwise.
+		C.free(mb)
 		return
 	}
 	$if trace_prealloc ? {
@@ -687,8 +829,9 @@ fn prealloc_vinit() {
 		C.fprintf(C.stderr, c'prealloc_vinit started\n')
 	}
 	unsafe {
-		mut root := vmemory_block_new(nil, int(prealloc_block_size), 0)
-		g_memory_block = root
+		// Global initializers can allocate before builtin_init. Keep their root
+		// attached so thread/process cleanup also releases those early blocks.
+		vmemory_block_current_or_new()
 		at_exit(prealloc_vcleanup) or {}
 	}
 }

@@ -79,6 +79,21 @@ fn test_peek_does_not_advance_offset() {
 	}
 }
 
+fn test_buffered_counts_only_unread_bytes_already_in_memory() {
+	mut reader := new_array_buffered_reader('abcdef'.bytes(), 4)
+	defer { reader.free() }
+	assert reader.buffered() == 0
+	assert reader.peek(2)!.bytestr() == 'ab'
+	assert reader.buffered() == 4
+	mut buf := []u8{len: 2}
+	assert reader.read(mut buf)! == 2
+	assert reader.buffered() == 2
+	assert reader.read(mut buf)! == 2
+	assert reader.buffered() == 0
+	assert reader.read(mut buf)! == 2
+	assert buf.bytestr() == 'ef'
+}
+
 fn test_peek_refill_buffer() {
 	data := rand.bytes(16)!
 	mut br := new_array_buffered_reader(data, 6)
@@ -265,6 +280,25 @@ fn test_read_line_handles_eof_with_unread_data() {
 	assert line.len == 8 // read_line return doesn't include \n
 
 	br.read_line() or { assert err is Eof }
+}
+
+fn test_read_line_respects_max_len() {
+	mut within := new_one_byte_buffered_reader('1234\r\n'.bytes(), 8)
+	assert within.read_line(max_len: 4)! == '1234'
+
+	mut over := new_one_byte_buffered_reader('12345\n'.bytes(), 8)
+	if _ := over.read_line(max_len: 4) {
+		assert false, 'read_line accepted a line above max_len'
+	} else {
+		assert err is ReadLineLimitError
+	}
+
+	mut eof := new_one_byte_buffered_reader('12345'.bytes(), 8)
+	if _ := eof.read_line(max_len: 4) {
+		assert false, 'read_line accepted an unterminated line above max_len'
+	} else {
+		assert err is ReadLineLimitError
+	}
 }
 
 // https://github.com/vlang/v/pull/27928#issuecomment-5079703057

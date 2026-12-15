@@ -52,6 +52,17 @@ text such as `"65"` for the code point of `A` should use `"A"` instead. A digit 
 such as `"1"` means the character `1`; empty and multi-character keys are rejected.
 `json2.decode[map[rune]int](json2.encode(values))` round-trips the rune keys.
 
+## Nesting depth limit
+
+JSON and JSON5 accept up to 512 nested arrays or objects. Exceeding the parser
+limit returns `JsonDecodeError` for standard JSON and `JsonScanError` for JSON5.
+Decoding text into dynamic `Any` values has an additional 256-container limit
+because building the tree uses several decoder frames per level. This applies to
+`parse`, `parse_text`, and `Any` fields or elements; exceeding it returns a
+positioned `JsonDecodeError`. Typed decoding without `Any` retains the 512-level
+parser limit. The Any limit counts only dynamic containers; nested typed recursion
+also consumes the runtime stack.
+
 ## JSON5
 
 Set `json5: true` on the existing encoding or decoding options to use JSON5:
@@ -145,6 +156,8 @@ are removed, keys and strings use JSON quoting, and number literals retain their
 `parse` returns `json2.Any`; use `str()` and `as_array()` instead of `string()` and
 `array()`. `parse_text` returns a `Doc` with `value`, `value_opt`, `get`, `decode` and
 `reflect`. `get` distinguishes missing paths (`none`) from explicit `null` values.
+`value`, `value_opt`, `get`, and `to_any` borrow the document receiver, so the
+document remains usable after these calls in ownership mode.
 `decode_any` converts a dynamic tree with the same options as `decode`.
 `Doc.decode` keeps the options used to parse the document. `Doc.reflect` leaves
 missing or incompatible fields at their defaults.
@@ -212,6 +225,9 @@ escaping. Integer keys therefore place `"10"` before `"2"`. This applies to nest
 maps and maps held in `Any`, and to compact, pretty, and appended output.
 
 #### decode[T]
+
+For standard JSON, `decode`, `decode_standard` and `decode_reuse` require one top-level value.
+Only whitespace may follow it. For example, `null` is valid and `null]` returns a syntax error.
 
 `decode_standard[T](text, options)` decodes standard JSON without generating a JSON5
 decoder for `T`. Use it for HTTP APIs, protocol messages and other standard JSON input
@@ -306,6 +322,15 @@ json2.decode[Person]('{"name": "Bob", "age": 20, "birthday": "2022-03-11 13:54:2
 json2.decode[Person]('{"name": "Bob", "age": "20", "birthday": 1647006865}')!
 json2.decode[Person]('{"name": "Bob", "age": "20", "birthday": "1647006865"}}')!
 ```
+
+#### Raw JSON fields
+
+A `string` or `?string` field marked `@[raw]` holds a complete JSON value. The encoder writes
+nonempty text verbatim, without validation or escaping. For example, use `'"hello"'` for a JSON
+string and `'{"n":1}'` for an object. Use an ordinary string field for untrusted plain text.
+
+An empty V string encodes as `""`. An absent optional field follows the usual omission rules.
+Add `@[json_null]` to write an absent field as `null`.
 
 #### raw decode
 
@@ -429,6 +454,29 @@ fn main() {
 
 `json2` has a separate `Null` type for differentiating an undefined value and a null value.
 To verify that the field you're accessing is a `Null`, use `[typ] is json2.Null`.
+
+`json2.Null` also encodes as `null` inside a user sum type, without a `_type` tag.
+Decoding `null` into a sum type containing `json2.Null` selects that variant. An unset
+optional struct field is omitted, while a field set to a sum type's `Null` variant
+is included as `null`:
+
+```v
+import json2
+
+type NullOrText = json2.Null | string
+
+struct Patch {
+	name ?NullOrText
+	nick ?NullOrText
+	bio  ?NullOrText
+}
+
+assert json2.encode(Patch{
+	name: NullOrText(json2.null)
+	nick: NullOrText('x')
+}) == '{"name":null,"nick":"x"}'
+assert json2.decode[NullOrText]('null')! is json2.Null
+```
 
 ```v ignore
 fn (mut p Person) from_json(f json2.Any) {

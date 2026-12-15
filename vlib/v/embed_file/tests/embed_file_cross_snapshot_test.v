@@ -15,6 +15,7 @@
 // The assertions below are about what the snapshot *is*, not how it is spelled, so
 // they hold whichever backend generated it.
 import os
+import v.cmdexec
 
 // c_min_logical_source_line is the shortest logical source line a conforming C
 // implementation may refuse to go past (C99 5.2.4.1). MSVC stops at 16384, so
@@ -292,7 +293,10 @@ fn main() {
 }
 ") or { return none }
 	out := os.join_path(dir, 'prog.c')
-	res := os.exec([vexe, '${extra}', '-os', 'cross', '-o', '${out}', '${src}'])
+	// Portable C must compile with the host's cc, independently of the runner's compiler flags.
+	res := cmdexec.run_in_merged_with_env(vexe, [extra, '-os', 'cross', '-o', out, src], '', {
+		'VFLAGS': ''
+	})
 	if res.exit_code != 0 {
 		assert false, res.output
 	}

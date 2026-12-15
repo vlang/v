@@ -10,7 +10,7 @@ fn tcp_socket_receive_timeout(handle int) !time.Duration {
 }
 
 fn test_tcp_blocking_read_uses_socket_timeout() ! {
-	$if windows || is_coroutine ? {
+	$if windows {
 		return
 	}
 	mut listener := listen_tcp(.ip, '127.0.0.1:0')!
@@ -55,7 +55,7 @@ fn test_tcp_blocking_read_uses_socket_timeout() ! {
 }
 
 fn test_tcp_read_deadline_wins_over_the_socket_timeout() ! {
-	$if windows || is_coroutine ? {
+	$if windows {
 		return
 	}
 	mut listener := listen_tcp(.ip, '127.0.0.1:0')!
@@ -76,8 +76,60 @@ fn test_tcp_read_deadline_wins_over_the_socket_timeout() ! {
 	assert false, 'a silent peer must time out'
 }
 
+fn tcp_send_slow_bytes(address string, start_delay time.Duration) {
+	mut client := dial_tcp(address) or { return }
+	defer { client.close() or {} }
+	time.sleep(start_delay)
+	for _ in 0 .. 12 {
+		client.write_string('x') or { break }
+		time.sleep(50 * time.millisecond)
+	}
+}
+
+fn check_tcp_read_deadline_with_sender_delay(start_delay time.Duration) ! {
+	mut listener := listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	connector := spawn tcp_send_slow_bytes(listener.addr()!.str(), start_delay)
+	defer { connector.wait() }
+	mut server := listener.accept()!
+	defer { server.close() or {} }
+	mut buffer := []u8{len: 1}
+	// Confirm the sender is running before starting the deadline measurement.
+	// Even a successful connect can be followed by a scheduler delay before the
+	// sender writes its first byte. Bound that setup read independently.
+	server.set_read_timeout(2 * time.second)
+	first_read := server.read(mut buffer)!
+	assert first_read == 1
+	deadline := time.now().add(200 * time.millisecond)
+	server.set_read_deadline(deadline)
+	started := time.new_stopwatch()
+	for {
+		if n := server.read(mut buffer) {
+			assert n == 1
+			observed_deadline := server.read_deadline()!
+			assert observed_deadline == deadline
+		} else {
+			assert err.code() == err_timed_out.code()
+			assert started.elapsed() >= 150 * time.millisecond, 'deadline expired early after ${started.elapsed()}'
+			assert started.elapsed() < time.second, 'returned after ${started.elapsed()}'
+			break
+		}
+	}
+}
+
+fn test_tcp_read_deadline_expires_during_successful_reads() ! {
+	$if windows {
+		return
+	}
+	// The delayed sender starts later than the deadline window itself. It must
+	// not consume that window before the first successful read.
+	for start_delay in [time.Duration(0), 300 * time.millisecond] {
+		check_tcp_read_deadline_with_sender_delay(start_delay)!
+	}
+}
+
 fn test_tcp_accept_deadline_wins_over_the_infinite_accept_timeout() ! {
-	$if windows || is_coroutine ? {
+	$if windows {
 		return
 	}
 	mut listener := listen_tcp(.ip, '127.0.0.1:0')!
@@ -98,7 +150,7 @@ fn test_a_deadline_before_1970_is_set_and_due() ! {
 	assert !deadline_set(time.unix(0)) // select_deadline reads it as infinite
 	assert deadline_set(time.unix(-1))
 	assert deadline_set(time.unix_nanosecond(0, 1)) // the same second as the sentinel
-	$if windows || is_coroutine ? {
+	$if windows {
 		return
 	}
 	mut listener := listen_tcp(.ip, '127.0.0.1:0')!

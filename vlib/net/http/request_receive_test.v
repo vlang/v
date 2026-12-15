@@ -26,7 +26,7 @@ fn receive_all_data_fixture_cb(con voidptr, buf &u8, bufsize int) !int {
 	if fixture.index >= fixture.parts.len {
 		return io.Eof{}
 	}
-	part := fixture.parts[fixture.index].bytes()
+	part := fixture.parts[fixture.index]
 	fixture.index++
 	assert part.len <= bufsize
 	mut out := unsafe { buf.vbytes(bufsize) }
@@ -135,19 +135,22 @@ fn test_receive_all_data_from_cb_in_builder_errors_on_incomplete_chunked_respons
 }
 
 fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
-	body := 'x'.repeat(200000)
+	body := u8(`x`).repeat(200_000)
+	body_bytes := body.bytes()
 	headers := 'HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nContent-Type: text/plain\r\n\r\n'
+	mut body_parts := []string{}
+	for offset := 1024; offset < body.len; offset += 16000 {
+		end := if offset + 16000 < body.len { offset + 16000 } else { body.len }
+		body_parts << body[offset..end]
+	}
 	for split_headers in [false, true] {
+		mut parts := if split_headers {
+			[headers[..headers.len - 2], headers[headers.len - 2..] + body[..1024]]
+		} else {
+			[headers + body[..1024]]
+		}
+		parts << body_parts
 		for limit in [i64(-1), 0, 1, 8192, 16384, 32768, 50000, 100000, 150000, 200000, 250000] {
-			mut parts := if split_headers {
-				[headers[..headers.len - 2], headers[headers.len - 2..] + body[..1024]]
-			} else {
-				[headers + body[..1024]]
-			}
-			for offset := 1024; offset < body.len; offset += 16000 {
-				end := if offset + 16000 < body.len { offset + 16000 } else { body.len }
-				parts << body[offset..end]
-			}
 			mut fixture := ReceiveAllDataFixture{ parts: parts }
 			mut capture := ProgressBodyCapture{}
 			mut req := Request{ stop_copying_limit: limit, on_progress_body: receive_all_data_progress_body_cb, user_ptr: voidptr(&capture) }
@@ -157,8 +160,8 @@ fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
 			expected_len := if limit <= 0 || limit > body.len { body.len } else { int(limit) }
 			assert resp.status_code == 200
 			assert (resp.header.get(.content_type) or { '' }) == 'text/plain'
-			assert resp.body == body[..expected_len]
-			assert capture.data.bytestr() == body
+			assert resp.body.len == expected_len && body.starts_with(resp.body)
+			assert capture.data == body_bytes
 			assert capture.reads.last() == u64(body.len)
 			assert info.reusable
 			assert info.has_truncated_body == (expected_len < body.len)
@@ -262,4 +265,40 @@ fn test_receive_all_data_copy_limit_preserves_content_encoding() ! {
 			}
 		}
 	}
+}
+
+fn test_receive_all_data_stop_receiving_preserves_incomplete_gzip_prefix() ! {
+	body := 'gzip prefix should not be partially decoded'.repeat(100)
+	compressed := gzip.compress(body.bytes())!
+	partial := compressed[..compressed.len - 4]
+	headers := 'HTTP/1.1 200 OK\r\nContent-Length: ${compressed.len * 2}\r\nContent-Encoding: gzip\r\n\r\n'
+	mut fixture := ReceiveAllDataFixture{
+		parts: [headers + partial.bytestr()]
+	}
+	mut req := Request{
+		stop_receiving_limit: i64(headers.len + partial.len - 1)
+	}
+	mut content := strings.new_builder(64)
+	info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(&fixture),
+		receive_all_data_fixture_cb)!
+	assert info.has_truncated_body
+	assert !info.reusable
+	resp := parse_received_response(content.str(), info)!
+	assert resp.body.bytes() == partial
+}
+
+fn test_download_preview_stays_bounded_for_large_brotli_body() ! {
+	if !brotli.is_available() {
+		eprintln('skipping large Brotli preview test; libbrotli is not available')
+		return
+	}
+	// A pre-encoded 32 MiB zero body keeps the test focused on decoding the preview.
+	compressed := $embed_file('testdata/response_preview_32m_zeros.br').to_string()
+	assert compressed.len < 65536
+	wire := 'HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: ${compressed.len}\r\n\r\n${compressed}'
+	resp := parse_received_response(wire, ReceivedResponseInfo{
+		stop_copying_limit: 65536
+	})!
+	assert resp.body.len == 65536
+	assert resp.body.bytes() == []u8{len: 65536}
 }

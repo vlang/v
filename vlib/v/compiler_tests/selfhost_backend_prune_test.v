@@ -33,9 +33,9 @@ const optional_backends = [
 		symbol: 'arm64__Gen__gen('
 	},
 	OptionalBackend{
-		name:   'x64'
-		dir:    'gen/x64'
-		symbol: 'x64__Gen__gen('
+		name:   'amd64'
+		dir:    'gen/amd64'
+		symbol: 'amd64__Gen__gen('
 	},
 	OptionalBackend{
 		name:   'ssa'
@@ -47,11 +47,8 @@ const optional_backends = [
 		dir:    'ssa/optimize'
 		symbol: 'optimize__optimize('
 	},
-	OptionalBackend{
-		name:   'eval'
-		dir:    'eval'
-		symbol: 'eval__new('
-	},
+	// `eval` is not optional: since compile-time execution became the default (#33727),
+	// every compiler runs `@[comptime]` code with it.
 ]
 
 struct CompilerC {

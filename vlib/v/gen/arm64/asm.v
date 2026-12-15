@@ -4,6 +4,29 @@
 
 module arm64
 
+import math.bits
+
+// logical_imm_bits encodes a rotated run of ones repeated across a 64-bit word.
+fn logical_imm_bits(mask u64) ?u32 {
+	if mask == 0 || mask == ~u64(0) {
+		return none
+	}
+	// Rotate the first zero-to-one boundary down to bit zero.
+	start := bits.trailing_zeros_64(mask & ~((mask << 1) | (mask >> 63)))
+	pattern := if start == 0 { mask } else { bits.rotate_left_64(mask, -start) }
+	ones := bits.trailing_zeros_64(~pattern)
+	rest := pattern >> ones
+	width := if rest == 0 { 64 } else { ones + bits.trailing_zeros_64(rest) }
+	if width & (width - 1) != 0 || (width < 64 && bits.rotate_left_64(pattern, width) != pattern) {
+		return none
+	}
+	// N selects a 64-bit element. Smaller sizes are encoded in the high bits of imms.
+	n := if width == 64 { u32(1) << 22 } else { u32(0) }
+	immr := u32((width - start) & (width - 1))
+	imms := u32(((-2 * width) | (ones - 1)) & 63)
+	return n | (immr << 16) | (imms << 10)
+}
+
 // ARM64 Instruction Encoding Helpers
 // These functions provide type-safe instruction encoding for the ARM64 backend.
 
@@ -90,6 +113,11 @@ fn asm_sub_reg(rd Reg, rn Reg, rm Reg) u32 {
 	return 0xCB000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
 }
 
+// madd rd, rn, rm, ra
+fn asm_madd(rd Reg, rn Reg, rm Reg, ra Reg) u32 {
+	return 0x9B000000 | (u32(rm) << 16) | (u32(ra) << 10) | (u32(rn) << 5) | u32(rd)
+}
+
 // madd rd, rn, rm, xzr (multiply: rd = rn * rm)
 fn asm_mul(rd Reg, rn Reg, rm Reg) u32 {
 	return 0x9B007C00 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
@@ -167,6 +195,18 @@ fn asm_asrv(rd Reg, rn Reg, rm Reg) u32 {
 // lsrv rd, rn, rm (logical shift right variable)
 fn asm_lsrv(rd Reg, rn Reg, rm Reg) u32 {
 	return 0x9AC02400 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+}
+
+// lsl xd, xn, #shift (alias for UBFM)
+fn asm_lsl_imm(rd Reg, rn Reg, shift u32) u32 {
+	immr := (64 - shift) & 0x3f
+	imms := 63 - shift
+	return 0xD3400000 | (immr << 16) | (imms << 10) | (u32(rn) << 5) | u32(rd)
+}
+
+// asr xd, xn, #shift (alias for SBFM)
+fn asm_asr_imm(rd Reg, rn Reg, shift u32) u32 {
+	return 0x9340FC00 | (shift << 16) | (u32(rn) << 5) | u32(rd)
 }
 
 // lsr xd, xn, #shift (logical shift right immediate, 64-bit)
@@ -266,6 +306,11 @@ fn asm_cset_lo(rd Reg) u32 {
 	return 0x9A9F27E0 | u32(rd)
 }
 
+// csel rd, rn, xzr, lo selects zero when the unsigned comparison is out of range.
+fn asm_csel_lo_or_zero(rd Reg, rn Reg) u32 {
+	return 0x9A9F3000 | (u32(rn) << 5) | u32(rd)
+}
+
 // cset rd, ls (unsigned less or equal)
 fn asm_cset_ls(rd Reg) u32 {
 	return 0x9A9F87E0 | u32(rd)
@@ -327,6 +372,21 @@ fn asm_str_imm_h(rt Reg, rn Reg, imm12 u32) u32 {
 // imm12 is the byte offset; range 0..4095
 fn asm_str_imm_b(rt Reg, rn Reg, imm12 u32) u32 {
 	return 0x39000000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
+}
+
+// fmov dd, dn
+fn asm_fmov_d_d(dd int, dn int) u32 {
+	return 0x1E604000 | (u32(dn) << 5) | u32(dd)
+}
+
+// stp dt, dt2, [rn, #simm7] (signed offset scaled by 8)
+fn asm_stp_d_offset(dt int, dt2 int, rn Reg, simm7 i32) u32 {
+	return 0x6D000000 | (u32(simm7 & 0x7F) << 15) | (u32(dt2) << 10) | (u32(rn) << 5) | u32(dt)
+}
+
+// ldp dt, dt2, [rn, #simm7] (signed offset scaled by 8)
+fn asm_ldp_d_offset(dt int, dt2 int, rn Reg, simm7 i32) u32 {
+	return 0x6D400000 | (u32(simm7 & 0x7F) << 15) | (u32(dt2) << 10) | (u32(rn) << 5) | u32(dt)
 }
 
 // stp rt, rt2, [rn, #simm7] (store pair, signed offset scaled by 8)
@@ -411,6 +471,16 @@ fn asm_ldr_imm_b(rt Reg, rn Reg, imm12 u32) u32 {
 	return 0x39400000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
 }
 
+// ldrsb xt, [rn, #imm12] sign-extends to 64 bits.
+fn asm_ldrsb_imm(rt Reg, rn Reg, imm12 u32) u32 {
+	return 0x39800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
+}
+
+// ldrsh xt, [rn, #imm12] sign-extends to 64 bits.
+fn asm_ldrsh_imm(rt Reg, rn Reg, imm12 u32) u32 {
+	return 0x79800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
+}
+
 // ldrsw xt, [rn, #imm12] (32-bit sign-extending load, unsigned offset scaled by 4)
 fn asm_ldrsw_imm(rt Reg, rn Reg, imm12 u32) u32 {
 	return 0xB9800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
@@ -458,6 +528,32 @@ fn asm_blr(rn Reg) u32 {
 	return 0xD63F0000 | (u32(rn) << 5)
 }
 
+// ldar: load-acquire of 1 << size bytes, zero-extended.
+fn asm_ldar(rt Reg, rn Reg, size u32) u32 {
+	return (size << 30) | 0x08DFFC00 | (u32(rn) << 5) | u32(rt)
+}
+
+// stlr: store-release of the low 1 << size bytes of rt.
+fn asm_stlr(rt Reg, rn Reg, size u32) u32 {
+	return (size << 30) | 0x089FFC00 | (u32(rn) << 5) | u32(rt)
+}
+
+// ldaxr: load-acquire exclusive of 1 << size bytes, zero-extended.
+fn asm_ldaxr(rt Reg, rn Reg, size u32) u32 {
+	return (size << 30) | 0x085FFC00 | (u32(rn) << 5) | u32(rt)
+}
+
+// stlxr: store-release exclusive; rs is 0 when the store happened. It must differ
+// from rt and rn.
+fn asm_stlxr(rs Reg, rt Reg, rn Reg, size u32) u32 {
+	return (size << 30) | 0x0800FC00 | (u32(rs) << 16) | (u32(rn) << 5) | u32(rt)
+}
+
+// dmb ish
+fn asm_dmb_ish() u32 {
+	return 0xD5033BBF
+}
+
 // cbnz rt, #imm19
 fn asm_cbnz(rt Reg, rel19 i32) u32 {
 	return 0xB5000000 | ((u32(rel19) & 0x7FFFF) << 5) | u32(rt)
@@ -475,6 +571,10 @@ fn asm_b_cond(cond u32, rel19 i32) u32 {
 
 // Condition codes for b.cond
 const cond_eq = u32(0x0) // equal
+const cond_hs = u32(0x2) // higher or same (unsigned)
+const cond_hi = u32(0x8) // higher (unsigned)
+const cond_ls = u32(0x9) // lower or same (unsigned)
+const cond_lo = u32(0x3) // lower (unsigned)
 
 const cond_ne = u32(0x1) // not equal
 
@@ -758,4 +858,39 @@ fn asm_ldur_s(vd int, xn Reg, simm9 i32) u32 {
 // udf #0 (undefined - trap)
 fn asm_udf() u32 {
 	return 0x00000000
+}
+
+// adds rd, rn, rm (flags set)
+fn asm_adds_reg(rd Reg, rn Reg, rm Reg) u32 {
+	return 0xAB000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+}
+
+// subs rd, rn, rm (flags set)
+fn asm_subs_reg(rd Reg, rn Reg, rm Reg) u32 {
+	return 0xEB000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+}
+
+// adc rd, rn, rm (add with carry)
+fn asm_adc(rd Reg, rn Reg, rm Reg) u32 {
+	return 0x9A000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+}
+
+// sbc rd, rn, rm (subtract with carry)
+fn asm_sbc(rd Reg, rn Reg, rm Reg) u32 {
+	return 0xDA000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+}
+
+// umulh rd, rn, rm (high 64 bits of the unsigned 128-bit product)
+fn asm_umulh(rd Reg, rn Reg, rm Reg) u32 {
+	return 0x9BC07C00 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+}
+
+// svc #imm (supervisor call; the kernel answers in x0)
+fn asm_svc(imm u32) u32 {
+	return 0xD4000001 | ((imm & 0xFFFF) << 5)
+}
+
+// nop
+fn asm_nop() u32 {
+	return 0xD503201F
 }

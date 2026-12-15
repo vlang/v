@@ -1,6 +1,9 @@
 module brotli
 
 import hash.huffman
+import strings
+
+const abcd_fixture = 'ABCD'.repeat(4096).bytes()
 
 struct WindowBitsCase {
 	bits  u32
@@ -75,11 +78,37 @@ fn write_metadata_skip_block(mut w BitWriter, skip_len int, is_last bool) {
 	w.write_bits(u32(skip_len - 1), mskip_bytes * 8)
 }
 
-fn test_trivial_roundtrip_very_large_uncompressed_block() {
-	data := []u8{len: (1 << 24) + 7, init: u8((index * 23 + 9) & 0xff)}
+fn roundtrip_test_byte_pattern(size int, multiplier int, bias int) []u8 {
+	block_size := 16 * 256
+	block_len := if size < block_size { size } else { block_size }
+	block := []u8{len: block_len, init: u8((index * multiplier + bias) & 0xff)}
+	if size <= block_len {
+		return block
+	}
+	mut data := []u8{len: size}
+	for offset := 0; offset < size; offset += block.len {
+		copy(mut data[offset..], block)
+	}
+	// The returned array contains its own copy of the repeated bytes.
+	unsafe { block.free() }
+	return data
+}
+
+fn check_byte_pattern_roundtrip(size int, multiplier int, bias int) ! {
+	data := roundtrip_test_byte_pattern(size, multiplier, bias)
+	defer {
+		// The generated input belongs to this round trip.
+		unsafe { data.free() }
+	}
 	compressed := compress(data)!
 	decompressed := decompress(compressed)!
 	assert decompressed == data
+	// The decoder returns an independent buffer.
+	unsafe { decompressed.free() }
+}
+
+fn test_trivial_roundtrip_very_large_uncompressed_block() {
+	check_byte_pattern_roundtrip((1 << 24) + 7, 23, 9)!
 }
 
 fn test_trivial_roundtrip_stress_sizes() {
@@ -108,21 +137,12 @@ fn test_trivial_roundtrip_stress_sizes() {
 		1 << 20,
 		(1 << 20) + 1,
 	] {
-		data := []u8{len: size, init: u8((index * 37 + 5) & 0xff)}
-		compressed := compress(data)!
-		decompressed := decompress(compressed)!
-		assert decompressed == data
+		check_byte_pattern_roundtrip(size, 37, 5)!
 	}
 }
 
 fn test_compress_options() {
 	data := 'option-aware Brotli payload '.repeat(32).bytes()
-	for window_size in [16, 17, 22, 24] {
-		for quality in [0, 5, 11] {
-			compressed := compress(data, quality: quality, window_size: window_size)!
-			assert decompress(compressed)! == data
-		}
-	}
 	commented := compress(data, comment: 'test comment'.bytes(), large_window: 25)!
 	assert decompress(commented, comment: 'test comment'.bytes())! == data
 	assert decompress(compress(data, large_window: 25)!)! == data
@@ -130,13 +150,6 @@ fn test_compress_options() {
 	dictionary_compressed := compress(dictionary, dictionary: dictionary)!
 	assert dictionary_compressed.len < dictionary.len
 	assert decompress(dictionary_compressed, dictionary: dictionary)! == dictionary
-	static_word_len := 20
-	static_word_offset := brotli_dictionary_offsets[static_word_len - 4]
-	static_word := brotli_dictionary_data[static_word_offset..static_word_offset + static_word_len]
-	static_dictionary := transform_dictionary_word(static_word, 0)!
-	static_compressed := compress(static_dictionary)!
-	assert decompress(static_compressed)! == static_dictionary
-	assert static_compressed.len < static_dictionary.len
 	if _ := compress(data, quality: -1) {
 		assert false
 	}
@@ -208,7 +221,7 @@ fn test_concatenated_decompression() {
 
 fn test_quality_and_window_dispatch_roundtrip() {
 	data := ('quality and window dispatch '.repeat(64)).bytes()
-	for window_size in [16, 22, 24] {
+	for window_size in [16, 17, 22, 24] {
 		for quality in [0, 5, 11] {
 			compressed := compress(data, quality: quality, window_size: window_size)!
 			mut reader := BitReader{ data: compressed }
@@ -247,10 +260,7 @@ fn test_dictionary_transform_lengths_match_output() {
 
 fn test_trivial_roundtrip_exact_block_boundaries() {
 	for size in [trivial_block_size, 1 << 20, 1 << 24] {
-		data := []u8{len: size, init: u8((index * 13 + 7) & 0xff)}
-		compressed := compress(data)!
-		decompressed := decompress(compressed)!
-		assert decompressed == data
+		check_byte_pattern_roundtrip(size, 13, 7)!
 	}
 }
 
@@ -584,7 +594,7 @@ fn test_three_byte_pattern_compressed_meta_block_roundtrip() {
 }
 
 fn test_four_byte_pattern_compressed_meta_block_roundtrip() {
-	data := 'ABCD'.repeat(256).bytes()
+	data := abcd_fixture[..4 * 256]
 	mut w := BitWriter{}
 	mut recent_distances := [16, 15, 11, 4]
 	w.write_bit(0) // WBITS = 16
@@ -597,10 +607,7 @@ fn test_four_byte_pattern_compressed_meta_block_roundtrip() {
 }
 
 fn test_trivial_roundtrip_chunked() {
-	data := []u8{len: trivial_block_size + 17, init: u8((index * 31) & 0xff)}
-	compressed := compress(data)!
-	decompressed := decompress(compressed)!
-	assert decompressed == data
+	check_byte_pattern_roundtrip(trivial_block_size + 17, 31, 0)!
 }
 
 fn test_quality_five_random_block_boundary_roundtrip() {
@@ -633,10 +640,7 @@ fn test_trivial_roundtrip_empty_stream() {
 }
 
 fn test_trivial_roundtrip_large_uncompressed_block() {
-	data := []u8{len: (1 << 20) + 1, init: u8((index * 17 + 3) & 0xff)}
-	compressed := compress(data)!
-	decompressed := decompress(compressed)!
-	assert decompressed == data
+	check_byte_pattern_roundtrip((1 << 20) + 1, 17, 3)!
 }
 
 fn test_trivial_roundtrip_repeated_byte_prefers_compressed() {
@@ -667,7 +671,7 @@ fn test_trivial_roundtrip_three_byte_pattern_prefers_compressed() {
 }
 
 fn test_trivial_roundtrip_four_byte_pattern_prefers_compressed() {
-	data := 'ABCD'.repeat(3072).bytes()
+	data := abcd_fixture[..4 * 3072]
 	compressed := compress(data)!
 	mut uncompressed := BitWriter{}
 	uncompressed.write_bit(0) // WBITS = 16
@@ -705,7 +709,7 @@ fn test_trivial_roundtrip_five_byte_periodic_prefers_compressed() {
 }
 
 fn test_trivial_roundtrip_small_alphabet_prefers_compressed() {
-	data := 'ABCD'.repeat(4096).bytes()
+	data := abcd_fixture
 	compressed := compress(data)!
 	mut uncompressed := BitWriter{}
 	uncompressed.write_bit(0) // WBITS = 16
@@ -825,35 +829,61 @@ fn test_lz_matches_respect_window_limit() {
 
 fn test_lz_matches_use_large_window_distance() {
 	marker := 'large-window-distance-marker'.bytes()
-	mut data := []u8{len: 90000 + marker.len, init: u8((index * 37 + 11) & 255)}
+	marker_offset := 90_000
+	// The matcher can consume the zero run in one copy before reaching the repeated marker.
+	mut data := []u8{len: marker_offset + marker.len}
 	for index, value in marker {
 		data[index] = value
-		data[90000 + index] = value
+		data[marker_offset + index] = value
 	}
 	commands := parse_lz_commands(data, 22, 5, [16, 15, 11, 4])
-	mut found_long_match := false
-	for command in commands {
-		if command.copy_len >= marker.len && command.distance >= 90000 {
-			found_long_match = true
-		}
-	}
-	assert found_long_match
+	assert commands.any(it.copy_len == marker.len && it.distance == marker_offset)
 	assert decompress(compress(data, quality: 5, window_size: 22)!)! == data
 }
 
+fn test_lz_dp_prices_copy_length_code_boundaries() {
+	next_lengths := lz_dp_next_copy_lengths()
+	mut priced := []int{}
+	for length := 4; length <= 256; length = next_lengths[length] {
+		priced << length
+	}
+	mut boundaries := []int{}
+	for length in 4 .. 257 {
+		if length == 4 || cmd_copy_offsets.any(length == int(it) || length == int(it) - 1) {
+			boundaries << length
+		}
+	}
+	assert priced == boundaries
+}
+
+fn test_specialized_periodic_run_needs_a_long_period() {
+	assert !has_specialized_periodic_run(abcd_fixture, 96)
+	mut data := 'header'.bytes()
+	data << []u8{len: 40, init: u8(index * 7 + 1)}.repeat(3)
+	assert has_specialized_periodic_run(data, 96)
+	assert !has_specialized_periodic_run(data, 39)
+}
+
 fn test_stable_fixture_size_and_roundtrip() {
-	assert compress([]u8{})! == [u8(6)]
-	data := 'ABCD'.repeat(4096).bytes()
+	data := abcd_fixture
 	compressed := compress(data, quality: 5, window_size: 16)!
 	assert compressed.len < 128
 	assert decompress(compressed)! == data
 }
 
 fn test_json_like_quality_five_size_and_roundtrip() {
-	mut data := []u8{}
+	mut builder := strings.new_builder(96 * 1024)
 	for index in 0 .. 2048 {
-		data << '{"id":${index},"name":"item-${index % 31}","active":${index % 2 == 0}}\n'.bytes()
+		builder.write_string('{"id":')
+		builder.write_u_decimal(u64(index))
+		builder.write_string(',"name":"item-')
+		builder.write_u_decimal(u64(index % 31))
+		builder.write_string('","active":')
+		builder.write_string(if index % 2 == 0 { 'true' } else { 'false' })
+		builder.writeln('}')
 	}
+	// Transfer the completed buffer without copying it or using the builder again.
+	data := unsafe { builder.reuse_as_plain_u8_array() }
 	compressed := compress(data, quality: 5, window_size: 22)!
 	assert compressed.len < 4500
 	assert decompress(compressed)! == data

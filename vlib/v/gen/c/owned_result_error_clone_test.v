@@ -5,6 +5,7 @@ import v.types
 
 fn owned_result_error_clone_code(clone_kind string, pointer_receiver bool, needs_drop bool, tail_kind string) string {
 	mut a := flat.FlatAst.new()
+	defer { a.free_parents() }
 	default_value := a.add_node(flat.Node{ kind: .int_literal, value: '7', typ: flat.source_type_int })
 	field_start := a.children.len
 	a.children << default_value
@@ -35,6 +36,11 @@ fn owned_result_error_clone_code(clone_kind string, pointer_receiver bool, needs
 	tc.interface_names[flat.source_type_id('IError')] = true
 	fault := *tc.parse_type(flat.source_type_id('Fault'))
 	fault_pointer := types.Type(types.Pointer{ base_type: &fault })
+	// Borrowed type descriptors must outlive their composite type values.
+	// A temporary used as a Pointer/OptionType/Array child expires after its expression.
+	int_type := types.Type(types.int_)
+	bool_type := types.Type(types.bool_)
+	void_type := types.Type(types.void_)
 	tc.type_aliases.set_id(flat.source_type_id('FaultRef'), flat.source_type_id('&Fault'))
 	tc.type_aliases.set_id(flat.source_type_id('FaultRefAlias'), flat.source_type_id('FaultRef'))
 	tc.type_aliases.set_id(flat.source_type_id('FaultValueAlias'), flat.source_type_id('Fault'))
@@ -51,7 +57,7 @@ fn owned_result_error_clone_code(clone_kind string, pointer_receiver bool, needs
 			'pointer_alias' { *tc.parse_type(flat.source_type_id('FaultRef')) }
 			'pointer_alias_chain' { *tc.parse_type(flat.source_type_id('FaultRefAlias')) }
 			'value_alias' { *tc.parse_type(flat.source_type_id('FaultValueAlias')) }
-			'wrong_pointer' { types.Type(types.Pointer{ base_type: types.Type(types.int_) }) }
+			'wrong_pointer' { types.Type(types.Pointer{ base_type: &int_type }) }
 			'other_pointer' {
 				types.Type(types.Pointer{ base_type: tc.parse_type(flat.source_type_id('OtherFault')) })
 			}
@@ -62,14 +68,14 @@ fn owned_result_error_clone_code(clone_kind string, pointer_receiver bool, needs
 		}
 		match tail_kind {
 			'optional' {
-				tc.fn_param_types['Fault.clone'] << types.Type(types.OptionType{ base_type: types.Type(types.int_) })
+				tc.fn_param_types['Fault.clone'] << types.Type(types.OptionType{ base_type: &int_type })
 			}
 			'variadic', 'native_variadic' {
 				tc.fn_param_types['Fault.clone'] << types.Type(types.Array{
 					elem_type: if tail_kind == 'variadic' {
-						types.Type(types.bool_)
+						&bool_type
 					} else {
-						types.Type(types.void_)
+						&void_type
 					}
 				})
 				tc.fn_variadic['Fault.clone'] = true

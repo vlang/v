@@ -57,11 +57,12 @@ fn test_minimal_literal_output_supports_boehm_and_no_gc_runtime() {
 	assert input_uses_minimal_literal_output_builtin(source, prefs, false, false)
 }
 
-fn test_minimal_literal_output_builtin_keeps_collector_support_files() {
+fn test_minimal_literal_output_builtin_keeps_allocation_and_collector_support_files() {
 	for name in ['builtin_d_gcboehm.c.v', 'builtin_d_gcboehm_d_musl.c.v', 'gc_startup_d_gcboehm.c.v',
 		'gc_startup_d_v3_backend.v', 'array_d_gcboehm_opt.v', 'map_d_gcboehm_opt.v',
 		'builtin_notd_gcboehm.c.v', 'array_notd_gcboehm_opt.v', 'map_notd_gcboehm_opt.v',
-		'allocation.c.v', 'builtin_nix.c.v', 'segfault_handler_nix.c.v'] {
+		'allocation.c.v', 'arena_budget_notd_no_builtin_arena.c.v', 'arena_notd_no_builtin_arena.c.v',
+		'builtin_nix.c.v', 'segfault_handler_nix.c.v'] {
 		assert is_minimal_literal_output_builtin_file(os.join_path('builtin', name)), name
 	}
 	for name in ['float.c.v', 'vgc_d_vgc.c.v', 'gc_startup_d_vgc.c.v'] {
@@ -129,12 +130,42 @@ fn test_minimal_literal_output_gc_keeps_existing_eligibility_gates() {
 	assert !input_uses_minimal_literal_output_builtin(source, prefs, false, false)
 }
 
+fn test_minimal_literal_output_native_eligibility() {
+	root := literal_output_gc_test_root()!
+	defer { remove_literal_output_gc_test_root(root) }
+	source := os.join_path(root, 'hello.v')
+	os.write_file(source, "fn main() { println('hello') }\n")!
+	mut prefs := pref.new_preferences()
+	for backend in ['arm64', 'amd64'] {
+		prefs.backend = backend
+		for target in ['macos', 'linux'] {
+			prefs.target = pref.target_from(target, backend)!
+			assert input_uses_minimal_literal_output_builtin(source, prefs, false, false)
+		}
+		prefs.target = pref.target_from('macos', backend)!
+		for define in ['gcboehm', 'vgc', 'freestanding', 'noprintln', 'noeprintln',
+			'builtin_print_use_fprintf', 'race', 'trace_calls', 'track_heap'] {
+			prefs.user_defines = [define]
+			assert !input_uses_minimal_literal_output_builtin(source, prefs, false, false), define
+		}
+		prefs.user_defines = []
+		prefs.is_shared = true
+		assert !input_uses_minimal_literal_output_builtin(source, prefs, false, false)
+		prefs.is_shared = false
+		prefs.hot_fn = 'main'
+		assert !input_uses_minimal_literal_output_builtin(source, prefs, false, false)
+		prefs.hot_fn = ''
+		prefs.target = pref.target_from('ios', 'arm64')!
+		assert !input_uses_minimal_literal_output_builtin(source, prefs, false, false)
+	}
+}
+
 fn test_literal_output_keeps_linux_backtrace_array_iteration_runtime() {
 	root := literal_output_gc_test_root()!
 	defer {
 		remove_literal_output_gc_test_root(root)
 	}
-	keys := ['VFLAGS', 'VOSARGS', 'V_C_ERROR_BUG_REPORT_DISABLED']
+	keys := ['VFLAGS', 'VOSARGS']
 	mut old_values := map[string]string{}
 	for key in keys {
 		if value := os.getenv_opt(key) {
@@ -152,15 +183,10 @@ fn test_literal_output_keeps_linux_backtrace_array_iteration_runtime() {
 	}
 	os.unsetenv('VFLAGS')
 	os.unsetenv('VOSARGS')
-	os.setenv('V_C_ERROR_BUG_REPORT_DISABLED', '1', true)
-	vexe := if os.base(@VEXE) in ['v1_fallback', 'v1_fallback.exe'] {
-		os.join_path(os.dir(@VEXE), 'v' + $if windows { '.exe' } $else { '' })
-	} else {
-		@VEXE
-	}
+	vexe := @VEXE
 	source := os.join_path(root, 'hello.v')
 	os.write_file(source, "fn main() { message := 'Hello, World!'; println(message) }\n")!
-	flags := ['-new-compiler', '-no-retry-compilation', '-nocache', '-show-timings']
+	flags := ['-no-retry-compilation', '-nocache', '-show-timings']
 	for arch in ['amd64', 'arm64'] {
 		c_path := os.join_path(root, 'hello_${arch}.c')
 		mut c_args := flags.clone()
@@ -191,9 +217,8 @@ fn test_macos_literal_output_with_gc_has_no_compiler_diagnostics() {
 	defer {
 		remove_literal_output_gc_test_root(root)
 	}
-	// Keep the subprocess independent of the test runner's flags, and make a
-	// V3 failure fail the test instead of accepting output from a V1 fallback.
-	keys := ['VFLAGS', 'VOSARGS', 'V_MACOS_V3_NO_FALLBACK', 'V_C_ERROR_BUG_REPORT_DISABLED']
+	// Keep the subprocess independent of the test runner's flags.
+	keys := ['VFLAGS', 'VOSARGS', 'VTMP']
 	mut old_values := map[string]string{}
 	for key in keys {
 		if value := os.getenv_opt(key) {
@@ -211,21 +236,22 @@ fn test_macos_literal_output_with_gc_has_no_compiler_diagnostics() {
 	}
 	os.unsetenv('VFLAGS')
 	os.unsetenv('VOSARGS')
-	os.setenv('V_MACOS_V3_NO_FALLBACK', '1', true)
-	os.setenv('V_C_ERROR_BUG_REPORT_DISABLED', '1', true)
-	vexe := if os.base(@VEXE) in ['v1_fallback', 'v1_fallback.exe'] {
-		os.join_path(os.dir(@VEXE), 'v')
-	} else {
-		@VEXE
-	}
+	// Keep the generated source in the test's own directory for inspection.
+	os.setenv('VTMP', root, true)
+	vexe := @VEXE
 	for mode in ['', 'boehm_full', 'boehm_incr', 'boehm_full_opt', 'boehm_incr_opt', 'boehm_leak',
 		'none'] {
+		mut compiler_args := ['-no-retry-compilation', '-nocache', '-cc', 'clang']
+		if mode.len > 0 {
+			compiler_args << ['-gc', mode]
+		}
 		for index, snippet in [r"print('\n')", r"print('\r\n')"] {
-			source := os.join_path(root, 'literal_${mode}_${index}.v')
+			name := 'literal_${mode}_${index}'
+			source := os.join_path(root, '${name}.v')
 			os.write_file(source, 'fn main() { ${snippet} }\n')!
-			mut args := ['-new-compiler', '-no-retry-compilation', '-nocache', '-cc', 'clang']
-			if mode.len > 0 {
-				args << ['-gc', mode]
+			mut args := compiler_args.clone()
+			if index == 0 {
+				args << ['-keepc', '-o', os.join_path(root, name)]
 			}
 			args << ['run', source]
 			result := cmdexec.run_with_timeout(vexe, args, 120_000)
@@ -234,15 +260,9 @@ fn test_macos_literal_output_with_gc_has_no_compiler_diagnostics() {
 			// cmdexec captures both streams without trimming newline bytes.
 			assert result.output.bytes() == expected, result.output
 			if index == 0 {
-				c_path := os.join_path(root, 'literal_${mode}.c')
-				mut c_args := ['-new-compiler', '-no-retry-compilation', '-nocache', '-cc', 'clang']
-				if mode.len > 0 {
-					c_args << ['-gc', mode]
-				}
-				c_args << ['-o', c_path, source]
-				generated := cmdexec.run_with_timeout(vexe, c_args, 120_000)
-				assert generated.exit_code == 0, generated.output
-				output := os.read_file(c_path)!
+				kept := os.ls(root)!.filter(it.starts_with('${name}.') && it.ends_with('.tmp.c'))
+				assert kept.len == 1, 'expected retained C for ${name}, got ${kept}'
+				output := os.read_file(os.join_path(root, kept[0]))!
 				assert !output.contains('v_gc_init();'), mode
 				assert !output.contains('v_gc_malloc'), mode
 				assert !output.contains('v_gc_register_displacement'), mode
@@ -259,11 +279,7 @@ fn test_macos_literal_output_with_gc_has_no_compiler_diagnostics() {
 }
 ')!
 		runtime_c := os.join_path(root, 'runtime_${mode}.c')
-		mut runtime_args := ['-new-compiler', '-no-retry-compilation', '-nocache', '-cc', 'clang']
-		if mode.len > 0 {
-			runtime_args << ['-gc', mode]
-		}
-		runtime_args << ['-o', runtime_c, runtime_source]
+		runtime_args := [...compiler_args, '-o', runtime_c, runtime_source]
 		generated := cmdexec.run_with_timeout(vexe, runtime_args, 120_000)
 		assert generated.exit_code == 0, generated.output
 		output := os.read_file(runtime_c)!

@@ -24,6 +24,32 @@ fn test_escape_unescape() {
 	assert unescaped == original
 }
 
+fn test_query_unescape_rejects_malformed_escapes() {
+	for input in ['%', '%zz', '%4', '%A', '%2z', '%C3%A', '%%z', 'trailing%2', '%l', '%t', '%c',
+		'%c+'] {
+		if result := urllib.query_unescape(input) {
+			_ = result
+			assert false, 'query_unescape accepted malformed escape ${input}'
+		} else {
+			assert err.msg().contains('invalid URL escape')
+		}
+		if result := urllib.path_unescape(input) {
+			_ = result
+			assert false, 'path_unescape accepted malformed escape ${input}'
+		} else {
+			assert err.msg().contains('invalid URL escape')
+		}
+	}
+}
+
+fn test_query_unescape_keeps_valid_escape_semantics() {
+	assert urllib.query_unescape('%25')! == '%'
+	assert urllib.query_unescape('%2541')! == '%41'
+	assert urllib.query_unescape('%C3%A9')! == 'é'
+	assert urllib.query_unescape('a+b')! == 'a b'
+	assert urllib.path_unescape('a+b')! == 'a+b'
+}
+
 fn test_parse_query() {
 	q1 := urllib.parse_query('format=%22%25l%3A+%25c+%25t%22')!
 	q2 := urllib.parse_query('format="%l:+%c+%t"')!
@@ -31,6 +57,33 @@ fn test_parse_query() {
 	// dump(q2)
 	assert q1.get('format')? == '"%l: %c %t"'
 	assert q2.get('format')? == '"%l: %c %t"'
+}
+
+fn test_parse_query_preserves_literal_percent_markers() {
+	query := urllib.parse_query('%zz=%l+%c+%t&%l=%t&chain=%z%z&letter=%cZ&short=%c&valid=%cA')!
+	assert query.get('%zz')? == '%l %c %t'
+	assert query.get('%l')? == '%t'
+	assert query.get('chain')? == '%z%z'
+	assert query.get('letter')? == '%cZ'
+	assert query.get('short')? == '%c'
+	assert query.get('valid')? == urllib.query_unescape('%cA')!
+}
+
+fn test_parse_query_rejects_incomplete_hex_escapes() {
+	for input in ['%', '%4', '%A', '%4l', '%2z', '%C3%A', '%d', '%e', '%%z', '%%%z', '%%%%z', '%c%'] {
+		if values := urllib.parse_query('key=${input}') {
+			_ = values
+			assert false, 'parse_query accepted malformed escape ${input}'
+		} else {
+			assert err.msg().contains('failed parsing query string')
+		}
+	}
+	if values := urllib.parse_query('%C3%A=value') {
+		_ = values
+		assert false, 'parse_query accepted a malformed escape in the key'
+	} else {
+		assert err.msg().contains('failed parsing query string')
+	}
 }
 
 fn test_parse_query_orders() {
@@ -41,9 +94,14 @@ fn test_parse_query_orders() {
 }
 
 fn test_parse_missing_host() {
-	// issue #10311
+	// issue #10311: serializing a scheme-only URL (no host) must not crash.
+	// `http:///` round-trips exactly: it used to emit `http://///`, each
+	// parse → str cycle growing the path by two slashes (the authority
+	// separator was swallowed into the path).
 	url := urllib.parse('http:///')!
-	assert url.str() == 'http://///'
+	assert url.path == '/'
+	assert url.str() == 'http:///'
+	assert urllib.parse(url.str())!.str() == 'http:///'
 }
 
 // testing the case where the key as a null value
@@ -223,6 +281,23 @@ fn test_parse_slashes() {
 	assert urllib.parse('///')!.str() == '///'
 }
 
+fn test_parse_scheme_with_empty_authority() {
+	// The `//` after the scheme is an empty authority, not part of the path.
+	for s, want in {
+		'http://':   'http:'
+		'file://':   'file:'
+		'http://?q': 'http:?q'
+		'http://?':  'http:?'
+		'http://#f': 'http:#f'
+	} {
+		u := urllib.parse(s)!
+		assert u.host == '', s
+		assert u.path == '', s
+		assert u.str() == want, s
+	}
+	assert urllib.parse('http:///p')!.path == '/p'
+}
+
 fn test_path_backslash_is_escaped_on_output() {
 	for input in [r'http://example.com/\/x', r'http://example.com/%5c/\/x'] {
 		u := urllib.parse(input)!
@@ -256,4 +331,22 @@ fn test_parse_empty_and_question_only_relative_urls() ! {
 	w := urllib.parse('/p?a=1?#fragment?')!
 	assert w.raw_query == 'a=1?'
 	assert w.fragment == 'fragment?'
+}
+
+// A URL with a scheme and an empty authority (`file:///c:/x/y`, `http:///x`)
+// must not swallow the authority separator into the path, or `parse` → `str`
+// round trips grow by two slashes each cycle:
+// `file:///c:/x/y` used to become `file://///c:/x/y`.
+fn test_parse_str_round_trip_scheme_with_empty_authority() {
+	u := urllib.parse('file:///c:/x/y')!
+	assert u.path == '/c:/x/y'
+	assert u.str() == 'file:///c:/x/y'
+	v := urllib.parse('http:///x')!
+	assert v.path == '/x'
+	assert v.str() == 'http:///x'
+	// scheme-less relative references still keep `///` in their path:
+	assert urllib.parse('///')!.str() == '///'
+	// re-serialization must be stable:
+	assert urllib.parse(u.str())!.str() == 'file:///c:/x/y'
+	assert urllib.parse(v.str())!.str() == 'http:///x'
 }

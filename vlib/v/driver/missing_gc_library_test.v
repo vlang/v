@@ -1,5 +1,3 @@
-module driver
-
 import os
 import time
 import v.cmdexec
@@ -10,22 +8,9 @@ fn test_missing_bundled_gc_library_reports_setup_failure() {
 	}
 	// Each subprocess selects its own compiler and GC mode. Inherited C flags
 	// can disable the literal-output path that does not need the collector.
-	keys := ['VFLAGS', 'VOSARGS']
-	mut old_values := map[string]string{}
-	for key in keys {
-		if value := os.getenv_opt(key) {
-			old_values[key] = value
-		}
-		os.unsetenv(key)
-	}
-	defer {
-		for key in keys {
-			if value := old_values[key] {
-				os.setenv(key, value, true)
-			} else {
-				os.unsetenv(key)
-			}
-		}
+	compiler_env := {
+		'VFLAGS':  ''
+		'VOSARGS': ''
 	}
 	root := os.join_path(os.vtmp_dir(), 'v missing gc ${os.getpid()}_${time.now().unix_nano()}')
 	os.mkdir_all(os.join_path(root, 'thirdparty', 'tcc', 'lib'))!
@@ -57,8 +42,8 @@ fn test_missing_bundled_gc_library_reports_setup_failure() {
 	println(messages[0])
 }
 ')!
-	result := cmdexec.run_in(compiler, ['-nocache', '-cc', 'cc', '-gc', 'boehm', '-no-retry-compilation',
-		source], root)
+	result := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-cc', 'cc', '-gc', 'boehm',
+		'-no-retry-compilation', source], root, compiler_env)
 	assert result.exit_code != 0
 	assert result.output.contains('Boehm GC library `'), result.output
 	assert result.output.contains('libgc.a` was not found.'), result.output
@@ -66,15 +51,15 @@ fn test_missing_bundled_gc_library_reports_setup_failure() {
 	assert result.output.contains('-gc none'), result.output
 	assert !result.output.contains('This is a V compiler bug'), result.output
 	assert !result.output.contains('retrying with'), result.output
-	without_gc := cmdexec.run_in(compiler, ['-new-compiler', '-nocache', '-cc', 'cc', '-gc', 'none',
-		'-no-retry-compilation', 'run', source], root)
+	without_gc := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-cc', 'cc', '-gc', 'none',
+		'-no-retry-compilation', 'run', source], root, compiler_env)
 	assert without_gc.exit_code == 0, without_gc.output
 	assert without_gc.output.trim_space() == 'hello', without_gc.output
-	generated_c := cmdexec.run_in(compiler, ['-new-compiler', '-nocache', '-gc', 'boehm', '-o',
-		os.join_path(root, 'main.c'), source], root)
+	generated_c := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-gc', 'boehm', '-o',
+		os.join_path(root, 'main.c'), source], root, compiler_env)
 	assert generated_c.exit_code == 0, generated_c.output
-	object := cmdexec.run_in(compiler, ['-new-compiler', '-nocache', '-gc', 'boehm', '-cc', 'cc',
-		'-o', os.join_path(root, 'main.o'), source], root)
+	object := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-gc', 'boehm', '-cc', 'cc',
+		'-o', os.join_path(root, 'main.o'), source], root, compiler_env)
 	assert object.exit_code == 0, object.output
 	assert os.is_file(os.join_path(root, 'main.c'))
 	assert os.is_file(os.join_path(root, 'main.o'))
@@ -82,8 +67,8 @@ fn test_missing_bundled_gc_library_reports_setup_failure() {
 	literal_source := os.join_path(root, 'literal.v')
 	os.write_file(literal_source, "fn main() { println('hello') }\n")!
 	assert !os.exists(os.join_path(root, 'thirdparty', 'tcc', 'lib', 'libgc.a'))
-	literal := cmdexec.run_in(compiler, ['-new-compiler', '-nocache', '-cc', 'cc', '-gc', 'boehm',
-		'-no-retry-compilation', 'run', literal_source], root)
+	literal := cmdexec.run_in_merged_with_env(compiler, ['-nocache', '-cc', 'cc', '-gc', 'boehm',
+		'-no-retry-compilation', 'run', literal_source], root, compiler_env)
 	assert literal.exit_code == 0, literal.output
 	assert literal.output == 'hello\n', literal.output
 }

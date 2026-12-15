@@ -103,11 +103,37 @@ fn test_cp_all_copies_a_tree_and_rejects_a_missing_source() {
 	os.cp_all(src, dst, true)!
 	assert os.read_file(os.join_path(dst, 'sub', 'y.txt'))! == 'Y'
 
-	os.cp_all(os.join_path(root, 'nope'), dst, true) or {
-		assert err.msg() == "Source path doesn't exist"
+	missing := os.join_path(root, 'nope')
+	os.cp_all(missing, dst, true) or {
+		assert err.msg() == "Source path doesn't exist: ${missing}"
 		return
 	}
 	assert false, 'cp_all() on a missing source should have failed'
+}
+
+// If a child copy fails, cleanup can also fail because the destination already
+// contains files. Preserve the original copy error.
+fn test_cp_all_preserves_child_error_when_destination_is_nonempty() {
+	root := file_meta_root()
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	src := os.join_path(root, 'src')
+	dst := os.join_path(root, 'dst')
+	src_child := os.join_path(src, 'child')
+	dst_child := os.join_path(dst, 'child')
+	os.mkdir_all(src_child) or { panic(err) }
+	os.mkdir_all(dst_child) or { panic(err) }
+	os.write_file(os.join_path(dst_child, 'sentinel.txt'), 'retained') or { panic(err) }
+	// A file conflict stops the child copy. The populated destination
+	// child makes the outer directory cleanup fail as well.
+	os.write_file(os.join_path(src_child, 'sentinel.txt'), 'replacement')!
+	os.cp_all(src, dst, false) or {
+		assert err.msg() == 'Destination file path already exist', err.msg()
+		assert os.read_file(os.join_path(dst_child, 'sentinel.txt'))! == 'retained'
+		return
+	}
+	assert false, 'an existing file should prevent copying without overwrite'
 }
 
 fn test_mv_by_cp_moves_files_and_folders() {

@@ -137,6 +137,52 @@ pub fn (mut b Builder) drain_builder(mut other Builder, other_new_cap int) {
 	other = new_builder(other_new_cap)
 }
 
+// swap exchanges the contents, capacity and storage metadata of two builders
+// without allocating or copying bytes. Both builders remain usable.
+// Swapping a builder with itself does nothing.
+@[inline; manualfree]
+pub fn (mut b Builder) swap(mut other Builder) {
+	// Use a raw stack header so autofree does not clone either allocation.
+	mut tmp := array{}
+	unsafe {
+		vmemcpy(&tmp, &b, int(sizeof(Builder)))
+		vmemmove(&b, &other, int(sizeof(Builder)))
+		vmemcpy(&other, &tmp, int(sizeof(Builder)))
+	}
+}
+
+// transfer_to appends all of b's contents to target, leaving b empty and reusable.
+// An independent empty target exchanges storage with b without copying bytes.
+// Otherwise, target appends the bytes and b is cleared, retaining its capacity
+// unless it shares storage with slices. Aliased buffers detach before transfer.
+// Transferring a builder to itself does nothing.
+@[manualfree]
+pub fn (mut b Builder) transfer_to(mut target Builder) {
+	if voidptr(&b) == voidptr(&target) || b.len == 0 {
+		return
+	}
+	// Compare allocation starts, including slices and buffers advanced by drop().
+	shared_storage := target.data != unsafe { nil }
+		&& unsafe { &u8(b.data) - b.offset == &u8(target.data) - target.offset }
+	if target.len == 0 {
+		if shared_storage {
+			// Do not give b an empty alias that could overwrite the transferred bytes.
+			target = new_builder(0)
+		}
+		b.swap(mut target)
+		return
+	}
+	// Detach the target before growth can invalidate an aliased source.
+	if shared_storage {
+		target = target.clone()
+		// The clone owns independent storage, so growth can free its old buffer.
+		unsafe { target.flags.set(.noslices) }
+	}
+	// The source stays alive until the synchronous append has finished.
+	unsafe { target.write_ptr(b.data, b.len) }
+	b.clear()
+}
+
 // byte_at returns a byte, located at a given index `i`.
 // Note: it can panic, if there are not enough bytes in the strings builder yet.
 @[inline]
@@ -148,6 +194,34 @@ pub fn (b &Builder) byte_at(n int) u8 {
 @[inline]
 pub fn (mut b Builder) write_string(s string) {
 	unsafe { b.write_ptr(s.str, s.len) }
+}
+
+// write_string_borrowed is an immediate compiler-only consumer of a checked view.
+// Neither the buffer nor the receiver header may overlap the borrowed bytes:
+// growth can free the buffer, and updating the header can change the source.
+@[inline; manualfree]
+fn (mut b Builder) write_string_borrowed(s string) {
+	if s.len == 0 { return }
+	source := unsafe { u64(s.str) }
+	header := unsafe { u64(voidptr(&b)) }
+	buffer := unsafe { u64(b.data) } - u64(b.offset)
+	buffer_size := u64(b.offset) + u64(b.cap)
+	if builder_borrowed_ranges_overlap(source, u64(s.len), header, u64(sizeof(Builder)))
+		|| (b.data != unsafe { nil }
+			&& builder_borrowed_ranges_overlap(source, u64(s.len), buffer, buffer_size)) {
+		cloned_source := s.clone()
+		b.write_string(cloned_source)
+		unsafe { cloned_source.free() }
+		return
+	}
+	b.write_string(s)
+}
+
+@[inline]
+fn builder_borrowed_ranges_overlap(a u64, a_len u64, b u64, b_len u64) bool {
+	if a_len == 0 || b_len == 0 { return false }
+	// Subtract addresses instead of adding lengths, avoiding end-address overflow.
+	return if a <= b { b - a < a_len } else { a - b < b_len }
 }
 
 // write_string2 appends the strings `s1` and `s2` to the buffer.

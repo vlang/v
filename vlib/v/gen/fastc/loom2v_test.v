@@ -4,6 +4,11 @@ import os
 import v.cmdexec
 import v.pref
 
+const loom2v_compiler_env = {
+	'VFLAGS':  ''
+	'VOSARGS': ''
+}
+
 fn test_fastc_directory_entry_with_toml_and_function_literals() {
 	$if !macos && !linux {
 		return
@@ -189,8 +194,8 @@ fn main() {
 	os.write_file(os.join_path(root, 'bad.native.v'), 'invalid native source') or { panic(err) }
 	os.write_file(os.join_path(root, 'bad_test.v'), 'invalid test source') or { panic(err) }
 	program := os.join_path(root, 'program')
-	compiled := cmdexec.run(@VEXE, ['-b', 'fastc', '-enable-globals', '-nocache', '-o', program,
-		root])
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-enable-globals', '-nocache',
+		'-o', program, root], '', loom2v_compiler_env)
 	assert compiled.exit_code == 0, compiled.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
@@ -216,8 +221,8 @@ fn test_fastc_real_builtin_file_entry_excludes_sibling_programs() {
 		'second': 'second\n'
 	} {
 		program := os.join_path(root, name)
-		compiled := cmdexec.run(@VEXE, ['-b', 'fastc', '-d', 'fastc_real_builtin', '-nocache',
-			'-o', program, os.join_path(root, '${name}.v')])
+		compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-d', 'fastc_real_builtin',
+			'-nocache', '-o', program, os.join_path(root, '${name}.v')], '', loom2v_compiler_env)
 		assert compiled.exit_code == 0, compiled.output
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output
@@ -251,11 +256,13 @@ fn test_fastc_directory_entry_filters_sources_and_reports_empty_directory() {
 }
 
 fn test_fastc_shared_library_source_flags_keep_relative_paths() {
+	// The source path is resolved like any other one; on Windows that adds the drive.
+	project := os.dir(os.real_path('/tmp/project/source.v'))
 	for library in ['libexample.dylib', 'libexample.so', 'libexample.so.1', 'native.c'] {
 		assert fastc_flag_is_skippable('./lib/${library}')
 		args := fastc_c_flag_args('./lib/${library}', @VEXEROOT, '/tmp/project/source.v') or {
 			panic(err)
 		}
-		assert args == ['/tmp/project/lib/${library}'], args.str()
+		assert args == [os.join_path(project, 'lib', library)], args.str()
 	}
 }

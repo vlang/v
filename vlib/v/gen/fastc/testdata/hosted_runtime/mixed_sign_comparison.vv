@@ -1,0 +1,30 @@
+module main
+
+fn minus_one() i64 {
+	return -1
+}
+
+fn one() u64 {
+	return 1
+}
+
+fn main() {
+	a := i64(-1)
+	b := u64(1)
+	println(a < b)
+	println(i64(-1) < u64(1))
+	println(u64(1) > i64(-1))
+	println(i64(-89) <= u64(567))
+	println(u64(0) != i64(-1))
+	println(minus_one() < one())
+	println(a < u64(1))
+	y := i64(-1) < u64(1)
+	println(y)
+	mut taken := false
+	if i64(-1) < u64(1) {
+		taken = true
+	}
+	println(taken)
+	println(!(u64(1) < i64(-1)))
+	println(i64(-1) < u64(1) && u64(2) >= i64(2))
+}

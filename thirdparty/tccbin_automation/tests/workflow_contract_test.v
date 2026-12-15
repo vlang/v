@@ -53,13 +53,51 @@ fn workflow_index_after(source string, needle string, offset int) int {
 
 fn test_master_contract_workflow_always_exposes_both_required_checks() {
 	source := workflow_source('tccbin_automation_contract.yml')
+	caller := workflow_source('ci_master.yml')
+	filters := workflow_source(os.join_path('ci_gate_filters', 'part3.json'))
 	vc_lock := bin.validate_vc_bootstrap_contract(automation_root()) or { panic(err) }
 	tcc_lock := 'ece46f06fbe6eb701d52442f11dd59c48d166cae'
-	assert source.contains('on:\n  push:\n    branches:\n      - master\n')
+	assert source.contains('on:\n  workflow_call:\n')
+	assert !source.contains('  push:')
 	assert !source.contains('  pull_request:')
 	assert !source.contains('  merge_group:')
 	assert !source.contains('paths:')
 	assert !source.contains('paths-ignore:')
+	assert caller.contains('on:\n  push:\n    branches: [master]\n')
+	assert !caller.contains('  pull_request:')
+	assert !caller.contains('  merge_group:')
+	assert !caller.contains('paths:')
+	assert !caller.contains('paths-ignore:')
+	assert caller.contains('  preflight:\n    needs: bootstrap-linux\n')
+	for lane in ['windows_ci_gcc', 'windows_ci_msvc', 'windows_ci_tcc'] {
+		assert caller.contains('  ${lane}:\n' +
+			'    needs:\n' +
+			'      [preflight, gen_vc_ci, bootstrap-windows, windows-bootstrap-contracts]\n')
+	}
+	assert caller.contains(r'      tccbin_automation_contract: ${{ steps.paths.outputs.tccbin_automation_contract }}')
+	preflight_index := caller.index('  preflight:\n') or { panic('preflight missing') }
+	paths_index := workflow_index_after(caller, '        id: paths\n', preflight_index)
+	record_index := workflow_index_after(caller, '\n  record-tested-commit:\n', paths_index)
+	paths := caller[paths_index..record_index]
+	selection := '          GITHUB_OUTPUT="$logs/outputs" python3 .github/workflows/ci_gate_paths.py master >"$logs/selection" 2>&1 &\n' +
+		'          pids+=("$!")\n'
+	wait_for_checks := '          status=0\n' +
+		r'          for pid in "${pids[@]}"; do' + '\n' +
+		'            wait "$pid" || status=1\n' +
+		'          done\n'
+	publish := '          test "$status" -eq 0 || exit "$status"\n' +
+		'          cat "$logs/outputs" >> "$GITHUB_OUTPUT"\n'
+	assert paths.count(selection) == 1
+	assert paths.count(wait_for_checks) == 1
+	assert paths.count(publish) == 1
+	selection_index := paths.index(selection) or { panic('suite selection missing') }
+	wait_index := workflow_index_after(paths, wait_for_checks, selection_index + selection.len)
+	workflow_index_after(paths, publish, wait_index + wait_for_checks.len)
+	assert caller.contains('  tccbin_automation_contract:\n    needs: [preflight, gen_vc_ci]\n' +
+		"    if: needs.preflight.outputs.tccbin_automation_contract == 'true'\n" +
+		'    uses: ./.github/workflows/tccbin_automation_contract.yml\n')
+	assert filters.contains('    "workflow": "tccbin_automation_contract.yml",\n' +
+		'    "shard": "master",\n    "mode": "all",\n    "patterns": [],\n')
 	assert source.contains('name: tccbin-automation-contract')
 	assert source.contains('name: tccbin-automation-dry-run')
 	assert source.count('if: always()') == 2
@@ -231,7 +269,7 @@ fn test_update_receiver_is_explicitly_no_write() {
 fn test_update_authenticates_real_staging_before_every_upload_or_publication() {
 	source := workflow_source('update_tccbin.yml')
 	checkout_pin := '3d3c42e5aac5ba805825da76410c181273ba90b1'
-	upload_pin := '043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+	upload_pin := 'cf430e030ddbb5b0abf93d22962f4752f3646cd9'
 	vc_lock := '0781dbf8ed16a8e9ebce3771a645b814456c0103'
 	cpa_pin := '82668f1fbd89d9c99487604f822cbf6716f124d3' // v1.7.0
 	mut action_calls := 0
@@ -266,7 +304,6 @@ fn test_update_authenticates_real_staging_before_every_upload_or_publication() {
 	assert source.count('name: Checkout the TCC bootstrap bundle for the macOS validator') == 1
 	assert source.count('TCCBIN_BOOTSTRAP_TCC_ROOT=') == 1
 	assert source.count('TCCBIN_BOOTSTRAP_TCC_COMMIT=') == 1
-	assert source.count("V_MACOS_V3_NO_FALLBACK: '1'") == 1
 	assert source.count('thirdparty/tccbin_automation/bootstrap/bootstrap.sh') == 2
 	assert source.count('contract-binding') == 2
 	assert source.count('TCCBIN_VALIDATOR_CLI=') == 2

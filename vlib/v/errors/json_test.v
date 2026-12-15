@@ -48,6 +48,7 @@ fn test_json_severity_is_error_warning_or_notice() {
 
 fn test_json_located_message_spans_the_reported_column() {
 	assert json_located_message('notice:', 'unparsed', []string{}, 'dir/a.v', 3, 7) == '{"file":"dir/a.v","line":3,"col":7,"end_line":3,"end_col":8,"severity":"notice","message":"unparsed"}'
+	assert json_located_message('error:', 'x', []string{}, 'dir\\a.v', 1, 1).starts_with('{"file":"dir\\\\a.v",')
 }
 
 fn test_json_error_reports_the_span_of_a_position() {
@@ -137,4 +138,11 @@ fn test_json_output_is_off_until_requested() {
 	assert json_output()
 	set_json_output(false)
 	assert !json_output()
+}
+
+fn test_agent_codes_ignore_words_in_identifiers() {
+	assert agent_error_code('warning:', 'unused variable: `expected_type`') == 'E_CHECK_UNUSED'
+	assert agent_error_code('error:', 'cannot assign to immutable variable `unused`') == 'E_ERROR'
+	assert agent_error_code('error:', 'expected type, got `+`') == 'E_PARSER_EXPECTED_TYPE'
+	assert agent_error_code('error:', 'expected `}`, got `my_type`') == 'E_PARSER_EXPECTED'
 }

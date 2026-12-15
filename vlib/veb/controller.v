@@ -53,7 +53,11 @@ pub fn controller[A, X](path string, mut global_app A) !&ControllerPath {
 		handler:           fn [mut global_app, path, routes, controllers_sorted] [A, X](ctx &Context, mut url urllib.URL, host string) &Context {
 			// transform the url
 			url.path = url.path.all_after_first(path)
-			if url.path != '' && !url.path.starts_with('/') {
+			if url.path == '' {
+				// A controller on `/` leaves no remainder for the root path;
+				// keep it rooted so static and route matching see `/`.
+				url.path = '/'
+			} else if !url.path.starts_with('/') {
 				url.path = '/' + url.path
 			}
 
@@ -73,7 +77,7 @@ pub fn controller[A, X](path string, mut global_app A) !&ControllerPath {
 			handle_route[A, X](mut global_app, mut user_context, url, host, &routes)
 			// Preserve the handled context on the heap before the stack-local user context goes away.
 			mut ctx_mut := unsafe { &Context(ctx) }
-			ctx_mut.preserve_for_response_writer(user_context.Context)
+			ctx_mut.preserve_for_response_writer(mut user_context.Context)
 			return ctx
 		}
 	}

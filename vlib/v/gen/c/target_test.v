@@ -313,17 +313,12 @@ fn test_cache_native_input_language_detects_implicit_objective_c_sources() {
 	// Header language is selected by the consuming C compiler, without reading it in V.
 	assert !cache_native_input_path_needs_objective_c(objective_c_header, []string{}, false, prefs.target)
 	assert !cache_native_input_path_needs_objective_c(plain_header, []string{}, false, prefs.target)
-	for include, expected in {
-		'"implementation.m"': true
-		'"implementation.h"': true
-		'"plain.h"':          true
-	} {
-		source := os.join_path(dir, 'sample_${expected}_${include.len}.v')
-		os.write_file(source, 'module sample\n#include ${include}\n')!
+	source := os.join_path(dir, 'sample.v')
+	for include in ['implementation.m', 'implementation.h', 'plain.h'] {
 		mut p := parser.Parser.new(prefs)
-		a := p.parse_file(source)
-		assert cache_native_inputs_need_objective_c(a, '', []string{}, false, 'clang', prefs.target) == expected
-		linux_expected := include == '"implementation.m"'
+		a := p.parse_text(source, 'module sample\n#include "${include}"\n')
+		assert cache_native_inputs_need_objective_c(a, '', []string{}, false, 'clang', prefs.target)
+		linux_expected := include == 'implementation.m'
 		assert cache_native_inputs_need_objective_c(a, '', []string{}, false, 'clang', linux) == linux_expected
 	}
 }
@@ -357,9 +352,8 @@ fn test_cache_native_input_language_reports_source_language() {
 	// An .mm source is Objective-C++, so the shared probe language must carry both
 	// __OBJC__ and __cplusplus rather than a plain Objective-C choice.
 	mm_program := os.join_path(dir, 'mm_program.v')
-	os.write_file(mm_program, 'module sample\n#include "impl.mm"\n')!
 	mut p := parser.Parser.new(prefs)
-	a := p.parse_file(mm_program)
+	a := p.parse_text(mm_program, 'module sample\n#include "impl.mm"\n')
 	assert cache_native_inputs_language(a, '', []string{}, false, 'clang', prefs.target) == 'objective-c++'
 	assert cache_native_inputs_need_objective_c(a, '', []string{}, false, 'clang', prefs.target)
 	assert !generated_c_unit_needs_objective_c(a, '', []string{}, false, 'clang', prefs.target)
@@ -367,17 +361,15 @@ fn test_cache_native_input_language_reports_source_language() {
 	// contributes the source language to the generated translation unit.
 	for directive in ['insert', 'preinclude', 'postinclude'] {
 		program := os.join_path(dir, '${directive}_program.v')
-		os.write_file(program, 'module sample\n#${directive} "impl.mm"\n')!
 		mut explicit_parser := parser.Parser.new(prefs)
-		explicit_ast := explicit_parser.parse_file(program)
+		explicit_ast := explicit_parser.parse_text(program, 'module sample\n#${directive} "impl.mm"\n')
 		assert generated_c_unit_needs_objective_c(explicit_ast, '', []string{}, false,
 			'clang', prefs.target), directive
 	}
 	// An active .m include still lives in the generated unit, even beside .mm.
 	mixed_program := os.join_path(dir, 'mixed_program.v')
-	os.write_file(mixed_program, 'module sample\n#include "impl.mm"\n#include "impl.m"\n')!
 	mut mixed_parser := parser.Parser.new(prefs)
-	mixed_ast := mixed_parser.parse_file(mixed_program)
+	mixed_ast := mixed_parser.parse_text(mixed_program, 'module sample\n#include "impl.mm"\n#include "impl.m"\n')
 	assert generated_c_unit_needs_objective_c(mixed_ast, '', []string{}, false, 'clang',
 		prefs.target)
 }
@@ -521,13 +513,10 @@ fn test_native_flag_inputs_are_collected() {
 	os.write_file(prebuilt, 'not really an object, only its path matters\n') or { panic(err) }
 
 	source := os.join_path(dir, 'sample.v')
-	os.write_file(source, 'module sample\n#flag ${native_source}\n#flag ${prebuilt}\n#flag -lm\n#flag -I${dir}\n') or {
-		panic(err)
-	}
 	mut prefs := pref.new_preferences()
 	prefs.target = pref.host_target()
 	mut p := parser.Parser.new(prefs)
-	a := p.parse_file(source)
+	a := p.parse_text(source, 'module sample\n#flag ${native_source}\n#flag ${prebuilt}\n#flag -lm\n#flag -I${dir}\n')
 
 	collected := cache_native_flag_input_files(a, '', prefs.target)
 	assert collected == [os.real_path(native_source), os.real_path(prebuilt)], collected.str()
@@ -543,13 +532,10 @@ fn test_native_flag_inputs_ignore_options_and_missing_paths() {
 		os.rmdir_all(dir) or {}
 	}
 	source := os.join_path(dir, 'sample.v')
-	os.write_file(source, 'module sample\n#flag -lsqlite3\n#flag -L/usr/local/lib\n#flag -DSOME_MACRO\n#flag ${dir}/absent.c\n') or {
-		panic(err)
-	}
 	mut prefs := pref.new_preferences()
 	prefs.target = pref.host_target()
 	mut p := parser.Parser.new(prefs)
-	a := p.parse_file(source)
+	a := p.parse_text(source, 'module sample\n#flag -lsqlite3\n#flag -L/usr/local/lib\n#flag -DSOME_MACRO\n#flag ${dir}/absent.c\n')
 
 	assert cache_native_flag_input_files(a, '', prefs.target) == []
 }
@@ -652,6 +638,23 @@ fn test_c_flag_linkage_uses_resolved_target_arguments() {
 	}
 }
 
+fn test_c_flag_library_options_ignore_path_and_macro_operands() {
+	for flag in ['-include /tmp/build-logs/helper.o', '-I /tmp/build-logs/include',
+		'-L /tmp/build-logs/lib', '-DNAME=-lfoo', '-D NAME=-lfoo', '-Wl,-rpath,/tmp/build-logs',
+		'-Wl,-L,/tmp/build-logs', '-Wl,--library-path,/tmp/build-logs'] {
+		mut g := FlatGen.new()
+		g.note_c_flag_directive('main', 'flags.c.v', flag)
+		assert !g.mods_with_c_libs['main'], flag
+	}
+	for flag in ['-lm', '-l foo', '-L /tmp/build-logs/lib -lfoo', '-Wl,-lfoo', '-Wl,-l,foo',
+		'-Wl,--library=foo', '-Wl,--library,foo', '/tmp/build-logs/libfoo.a'] {
+		mut g := FlatGen.new()
+		g.note_c_flag_directive('main', 'flags.c.v', flag)
+		assert g.mods_with_c_libs['main'], flag
+		assert !g.files_linking_c_sources['flags.c.v'], flag
+	}
+}
+
 fn assert_c_flag_directive_order(main_flags string, sys_flags string, expected []string) {
 	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_start_markers_${os.getpid()}')
 	os.rmdir_all(dir) or {}
@@ -673,4 +676,45 @@ fn assert_c_flag_directive_order(main_flags string, sys_flags string, expected [
 	g.target = prefs.target
 	g.collect_c_flags_from_directives()
 	assert g.c_flags() == expected
+}
+
+fn test_os_execute_capture_flags_match_target_and_freestanding_mode() {
+	root := @VEXEROOT
+	os_dir := os.join_path(root, 'vlib', 'os')
+	// Directive expansion retains '/' separators; host-joined paths use '\\' on Windows.
+	helper := os.to_slash(os.join_path(os_dir, 'execute_capture_nix.o'))
+	for target_os in ['windows', 'linux', 'macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly',
+		'android', 'termux', 'ios', 'solaris', 'qnx', 'haiku', 'serenity', 'vinix', 'wasm32_emscripten'] {
+		for freestanding in [false, true] {
+			for cross in [false, true] {
+				mut prefs := pref.new_preferences()
+				prefs.vroot = root
+				arch := if target_os == 'wasm32_emscripten' { 'wasm32' } else { 'amd64' }
+				prefs.target = pref.target_from(target_os, arch) or { panic(err) }
+				prefs.output_cross_c = cross
+				if freestanding {
+					prefs.user_defines << 'freestanding'
+				}
+				files := pref.get_v_files_from_dir_for_target(os_dir, prefs.user_defines, prefs.target)
+					.filter(os.file_name(it).starts_with('execute_capture_'))
+				mut p := parser.Parser.new(prefs)
+				a := p.parse_files(files)
+				assert p.diagnostics.len == 0, p.diagnostics.str()
+				expected := if target_os != 'windows' && !freestanding {
+					[helper]
+				} else {
+					[]string{}
+				}
+				flags := cache_directive_flags(a, root, prefs.target, map[string]string{}).map(os.to_slash(it))
+				assert flags == expected, '${target_os}, freestanding=${freestanding}, cross=${cross}: ${flags}'
+				mut g := FlatGen.new()
+				g.a = a
+				g.target = prefs.target
+				g.compiler_vroot = root
+				g.output_cross_c = cross
+				g.collect_c_flags_from_directives()
+				assert g.c_flags().map(os.to_slash(it)) == expected
+			}
+		}
+	}
 }

@@ -145,6 +145,90 @@ fn test_cached_header_retains_its_vlib_source_classification() {
 	assert !g.c_source_file_is_in_vlib('/repo/project/user.v')
 }
 
+fn test_relative_vlib_sources_keep_their_native_helper_declarations() {
+	previous := os.getwd()
+	root := os.real_path(@VMODROOT)
+	os.chdir(root)!
+	defer {
+		os.chdir(previous) or {}
+	}
+	mut a := flat.FlatAst.new()
+	a.cached_header_sources['cache/os.vh'] = 'vlib/os/os_nix.c.v'
+	mut g := FlatGen.new()
+	g.a = &a
+	g.compiler_vroot = root
+	source := 'vlib/os/os_nix.c.v'
+	g.files_with_c_includes[source] = true
+	g.mods_with_c_includes['os'] = true
+	assert g.c_source_file_is_in_vlib(source)
+	assert g.c_source_file_is_in_vlib('./' + source)
+	assert g.c_source_file_is_in_vlib('cache/os.vh')
+	assert !g.c_source_file_is_in_vlib('cmd/v/v.v')
+	for name in ['v_os_exec_capture_start', 'v_os_execute_capture_start',
+		'v_os_exec_capture_input_start'] {
+		assert g.should_emit_c_extern_decl_from_file(name, source, 'os'), name
+	}
+	os.chdir(os.join_path(root, 'vlib', 'os'))!
+	assert !g.c_source_file_is_in_vlib('')
+}
+
+fn test_vlib_assembled_from_links_classifies_both_spellings() {
+	$if windows {
+		return
+	}
+	base := os.real_path(os.join_path(os.vtmp_dir(), 'vlib_link_membership_${os.getpid()}'))
+	os.rmdir_all(base) or {}
+	defer {
+		os.rmdir_all(base) or {}
+	}
+	library := os.join_path(base, 'library')
+	staged := os.join_path(base, 'staged')
+	copy := os.join_path(base, 'copy')
+	for dir in [os.join_path(library, 'vlib', 'os'), os.join_path(library, 'vlib', 'term', 'termios'),
+		os.join_path(staged, 'vlib'), os.join_path(copy, 'vlib', 'os')] {
+		os.mkdir_all(dir) or { panic(err) }
+	}
+	for file in [os.join_path(library, 'vlib', 'os', 'os.c.v'),
+		os.join_path(library, 'vlib', 'term', 'termios', 'termios_nix.c.v'),
+		os.join_path(copy, 'vlib', 'os', 'os.c.v'), os.join_path(base, 'user.v')] {
+		os.write_file(file, 'module x\n') or { panic(err) }
+	}
+	// Like a staged runtime: the vlib folder is real, its modules are links.
+	for name in ['os', 'term'] {
+		os.symlink(os.join_path(library, 'vlib', name), os.join_path(staged, 'vlib', name)) or {
+			panic(err)
+		}
+	}
+	mut a := flat.FlatAst.new()
+	mut g := FlatGen.new()
+	g.a = &a
+	// The source is spelled through the link, the root is the link target's.
+	g.compiler_vroot = library
+	assert g.c_source_file_is_in_vlib('${staged}/vlib/os/os.c.v')
+	assert g.core_native_header_is_redeclared('${staged}/vlib/term/termios/termios_nix.c.v',
+		'<termios.h>')
+	// The source is the link target, the root is the staged one.
+	g.compiler_vroot = staged
+	assert g.c_source_file_is_in_vlib('${library}/vlib/os/os.c.v')
+	assert g.core_native_header_is_redeclared('${library}/vlib/term/termios/termios_nix.c.v',
+		'<termios.h>')
+	// An equally named file of another vlib is not the compiler's.
+	assert !g.c_source_file_is_in_vlib('${copy}/vlib/os/os.c.v')
+	assert !g.c_source_file_is_in_vlib('${base}/user.v')
+	assert !g.c_source_file_is_in_vlib('${copy}/vlib/missing.v')
+	assert (vlib_relative_source_path(staged, '${library}/vlib/os/os.c.v') or { '' }) == 'os/os.c.v'
+	// A suffix that climbs out of a vlib can resolve both spellings to an
+	// application file; that does not make it part of the compiler's vlib.
+	app := os.join_path(base, 'app')
+	os.mkdir_all(os.join_path(app, 'vlib')) or { panic(err) }
+	os.write_file(os.join_path(app, 'main.c.v'), 'module main\n') or { panic(err) }
+	g.compiler_vroot = library
+	assert os.real_path('${library}/vlib/../../app/main.c.v') == os.real_path('${app}/main.c.v')
+	assert !g.c_source_file_is_in_vlib('${app}/vlib/../../app/main.c.v')
+	assert !g.c_source_file_is_in_vlib('${app}/vlib/./../../app/main.c.v')
+	assert vlib_relative_source_path(library, '${app}/vlib/../../app/main.c.v') == none
+}
+
 fn test_cache_declaration_references_ignore_literals_and_comments() {
 	mut g := FlatGen.new()
 	g.cache_collect_declaration_refs('needed("quoted \\\" ignored", \'x\'); /* hidden */ // hidden_too\nother_2;')
@@ -236,23 +320,25 @@ fn test_cache_map_key_helpers_follow_their_builtin_prototypes() {
 	})
 	mut tc := types.TypeChecker.new(&a)
 	tc.fn_ret_types['fast_string_eq'] = types.bool_
-	mut g := FlatGen.new()
-	g.a = &a
-	g.tc = &tc
-	g.top_level_node_ids = [int(file_id), int(module_id), int(fn_id)]
-	g.cache_decl_demand = true
-	g.fixed_array_map_key_types['Array_fixed_string_2'] = types.ArrayFixed{
-		elem_type: types.Type(types.string_)
-		len:       2
+	for demand in [false, true] {
+		mut g := FlatGen.new()
+		g.a = &a
+		g.tc = &tc
+		g.top_level_node_ids = [int(file_id), int(module_id), int(fn_id)]
+		g.cache_decl_demand = demand
+		g.fixed_array_map_key_types['Array_fixed_string_2'] = types.ArrayFixed{
+			elem_type: types.Type(types.string_)
+			len:       2
+		}
+		g.gen_pre_body_support_declarations()
+		source := g.sb.str()
+		prototype := source.index('bool fast_string_eq(') or { panic(source) }
+		definition := source.index('static u64 Array_fixed_string_2_map_key_hash(void* pkey) {') or {
+			panic(source)
+		}
+		assert prototype < definition, source
+		assert source.contains('fast_string_eq((*left)[i], (*right)[i])'), source
 	}
-	g.gen_pre_body_support_declarations()
-	source := g.sb.str()
-	prototype := source.index('bool fast_string_eq(') or { panic(source) }
-	definition := source.index('static u64 Array_fixed_string_2_map_key_hash(void* pkey) {') or {
-		panic(source)
-	}
-	assert prototype < definition, source
-	assert source.contains('fast_string_eq((*left)[i], (*right)[i])'), source
 }
 
 fn test_cache_signature_collection_omits_unused_function_payloads() {

@@ -102,28 +102,48 @@ fn (mut g FlatGen) gen_string_join_parts(parts []flat.NodeId, interpolation bool
 	name := '__v3_internal_symbol_join_${g.tmp_count}'
 	g.tmp_count++
 	g.write('({ string ${name}[${parts.len}]; ')
-	mut float_buffer_bytes := 0
-	for i, part in parts {
-		if precision := g.fixed_float_buffer_precision(part) {
-			// Bound total stack use even for interpolations with thousands of operands.
-			if float_buffer_bytes + precision + 312 <= 16384 {
-				float_buffer_bytes += precision + 312
-				// Keep each buffer alive until string_plus_many copies all operands.
-				g.write('u8 ${name}_float_${i}[${precision + 312}]; ${name}[${i}] = v3_f64_fixed_buf(')
-				g.gen_string_interp_child_expr(g.a.child(&g.a.nodes[int(part)], 1))
-				g.write(', ${precision}, ${name}_float_${i}); ')
-				continue
-			}
-		}
-		g.write('${name}[${i}] = ')
-		if interpolation {
-			g.gen_string_interp_child_expr(part)
-		} else {
-			g.gen_expr_as_string(part)
-		}
-		g.write('; ')
+	g.gen_interpolation_part_assignments(parts, name, interpolation)
+	if !g.autofree_string_join_parts() {
+		g.write('string_plus_many(${parts.len}, ${name}); })')
+		return
 	}
-	g.write('string_plus_many(${parts.len}, ${name}); })')
+	// The join copies every part. Keep the result alive while releasing only
+	// independent temporaries; named storage and borrowed call results survive.
+	g.write('string ${name}_result = string_plus_many(${parts.len}, ${name}); ')
+	for i, part in parts {
+		if g.string_join_part_is_owned(part) {
+			// Numeric conversions can use stack buffers marked as literals.
+			g.write('if (!${name}[${i}].is_lit) v_free(${name}[${i}].str); ')
+		}
+	}
+	g.write('${name}_result; })')
+}
+
+fn (g &FlatGen) autofree_string_join_parts() bool {
+	return !isnil(g.tc) && g.tc.autofree_enabled() && !g.cur_fn_manualfree
+}
+
+fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
+	mut current := id
+	for int(current) >= 0 && int(current) < g.a.nodes.len {
+		node := g.a.nodes[int(current)]
+		if node.kind in [.paren, .cast_expr] && node.children_count == 1 {
+			current = g.a.child(&node, 0)
+			continue
+		}
+		if node.kind == .string_interp || g.is_string_plus_call(node) {
+			return true
+		}
+		if node.kind != .call {
+			return false
+		}
+		// A function value can shadow a declaration with a fresh-return summary.
+		// Only the resolved callee can establish ownership of the returned buffer.
+		name := g.resolved_call_name(current) or { return false }
+		return g.tc.ownership_fn_returns_fresh_owned(name)
+			|| g.tc.ownership_fn_returns_fresh_string(name)
+	}
+	return false
 }
 
 fn (g &FlatGen) can_use_fixed_float_buffer() bool {
@@ -133,27 +153,6 @@ fn (g &FlatGen) can_use_fixed_float_buffer() bool {
 		&& (!g.has_used_fn_filter()
 			|| (g.used_fn_contains('strconv.f64_to_decimal_exact_int')
 				&& g.used_fn_contains('strconv.f64_to_decimal')))
-}
-
-fn (g &FlatGen) fixed_float_buffer_precision(id flat.NodeId) ?int {
-	node := g.a.nodes[int(id)]
-	if node.kind != .call || node.children_count != 3 {
-		return none
-	}
-	callee := g.a.child_node(&node, 0)
-	if callee.kind != .ident || callee.value != 'v3_f64_fixed' {
-		return none
-	}
-	precision := g.a.child_node(&node, 2)
-	// Bound stack use; dynamic and unusually large precisions retain the existing path.
-	if precision.kind != .int_literal {
-		return none
-	}
-	value := precision.value.int()
-	if value < 0 || value > 126 || !g.can_use_fixed_float_buffer() {
-		return none
-	}
-	return value
 }
 
 fn (g &FlatGen) string_interp_child_type(child_id flat.NodeId, child flat.Node) types.Type {
@@ -173,7 +172,7 @@ fn (g &FlatGen) string_interp_child_type(child_id flat.NodeId, child flat.Node) 
 	// locals introduced during generation (e.g. the `err` of an or-body lowered here,
 	// or for-loop vars) that resolve_type may stale-cache as `int`.
 	if child.kind == .ident {
-		if scope_typ := g.tc.cur_scope.lookup(child.value) {
+		if scope_typ := g.tc.cur_scope.lookup_id(child.name_id()) {
 			if scope_typ !is types.Void {
 				typ = scope_typ
 			}
@@ -504,7 +503,16 @@ fn (mut g FlatGen) string_literals_from(start int) {
 			g.write_string_literal_def(g.str_lit_ids[s], s)
 		}
 	} else {
-		for i := start; i < g.str_lits.len; i++ {
+		mut first := start
+		if start == 0 && g.parallel_string_literal_count > 0 {
+			// The declaration task already emitted the literals that were numbered
+			// before it finished; the table only grows after that.
+			g.sb.write_string(g.parallel_string_literal_defs)
+			unsafe { g.parallel_string_literal_defs.free() }
+			g.parallel_string_literal_defs = ''
+			first = g.parallel_string_literal_count
+		}
+		for i := first; i < g.str_lits.len; i++ {
 			g.write_string_literal_def(i, g.str_lits[i])
 		}
 	}
@@ -515,6 +523,46 @@ fn (mut g FlatGen) string_literals_from(start int) {
 	if g.str_lits.len > start {
 		g.writeln('')
 	}
+}
+
+// strip_batch_file_suffixes removes from `s` the marks of the names that the driver gives
+// declarations of the files of a test batch: the suffixes `__batch_file_N` of test
+// functions and `VbatchN` of types, and the prefix `vbatchN_` of functions and globals.
+fn strip_batch_file_suffixes(s string) string {
+	if !s.contains('__batch_file_') && !s.contains('Vbatch') && !s.contains('vbatch') {
+		return s
+	}
+	mut out := []u8{cap: s.len}
+	mut i := 0
+	for i < s.len {
+		marker := if s[i] == `_` && s[i..].starts_with('__batch_file_') {
+			'__batch_file_'
+		} else if s[i] == `V` && i > 0 && s[i..].starts_with('Vbatch') {
+			'Vbatch'
+		} else if s[i] == `v` && (i == 0 || !is_batch_name_byte(s[i - 1]))
+			&& s[i..].starts_with('vbatch') {
+			'vbatch'
+		} else {
+			''
+		}
+		if marker.len > 0 {
+			mut end := i + marker.len
+			for end < s.len && s[end].is_digit() {
+				end++
+			}
+			if end > i + marker.len && (marker != 'vbatch' || (end < s.len && s[end] == `_`)) {
+				i = if marker == 'vbatch' { end + 1 } else { end }
+				continue
+			}
+		}
+		out << s[i]
+		i++
+	}
+	return out.bytestr()
+}
+
+fn is_batch_name_byte(c u8) bool {
+	return c.is_letter() || c.is_digit() || c == `_`
 }
 
 // write_string_literal_def emits one literal table entry straight into the
@@ -543,7 +591,8 @@ fn (mut g FlatGen) write_string_literal_def(id int, s string) {
 }
 
 // intern_string supports intern string handling for FlatGen.
-fn (mut g FlatGen) intern_string(s string) int {
+fn (mut g FlatGen) intern_string(value string) int {
+	s := if g.strip_batch_file_suffixes { strip_batch_file_suffixes(value) } else { value }
 	if id := g.str_lit_ids[s] {
 		return id
 	}
