@@ -94,7 +94,6 @@ fn test_incremental_update_ported_from_poly1305donna() ! {
 	assert tag == wrap_mac
 
 	// poly1305_init(&total_ctx, total_key);
-	dump(total_key.len)
 	mut tkey := []u8{len: key_size}
 	_ := copy(mut tkey, total_key)
 	mut ptot := new(tkey)!
@@ -118,7 +117,7 @@ fn test_incremental_update_ported_from_poly1305donna() ! {
 fn test_poly1305_with_smoked_messages_are_working_normally() ! {
 	key := rand.bytes(32)!
 	// generates smoked message with full bits is set
-	msg := u8(0xff).repeat(135).bytes()
+	msg := []u8{len: 135, init: 0xff}
 	// msg = ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
 	mut tag := []u8{len: tag_size}
 	create_tag(mut tag, msg, key)!

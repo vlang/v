@@ -1,4 +1,4 @@
-module pem
+import crypto.pem { Block, decode, decode_only }
 
 const folded_header_body = 'Hello, PEM!'
 const decoded_body = 'ABCDEF'
