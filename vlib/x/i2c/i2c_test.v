@@ -159,3 +159,12 @@ fn test_incomplete_transfer() ! {
 		assert false
 	}
 }
+
+fn test_single_message_transfer_count() ! {
+	check_transfer_count(1, 1)!
+	check_transfer_count(0, 1) or {
+		assert err.msg().contains('completed 0 of 1')
+		return
+	}
+	assert false, 'zero completed messages must fail a single-message transfer'
+}
