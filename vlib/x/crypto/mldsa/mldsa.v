@@ -13,6 +13,16 @@ import crypto.rand
 import crypto.sha3
 import crypto.subtle
 
+// max_context_len is the FIPS 204 maximum context string length (255 bytes).
+pub const max_context_len = 255
+
+// validate_context ensures context obeys FIPS 204's 255-byte maximum.
+pub fn validate_context(context string) ! {
+	if context.len > max_context_len {
+		return error('mldsa: context length ${context.len} exceeds FIPS 204 maximum ${max_context_len}')
+	}
+}
+
 @[direct_array_access]
 fn slice_to_32(s []u8) [32]u8 {
 	mut a := [32]u8{}
@@ -38,6 +48,8 @@ pub struct PrivateKey {
 	s2   []NttElement // len = k
 	t0   []NttElement // len = k
 	k    [32]u8
+mut:
+	zeroized bool
 }
 
 pub struct PublicKey {
@@ -54,8 +66,8 @@ pub fn PrivateKey.generate(kind Kind) !PrivateKey {
 }
 
 pub fn PrivateKey.from_seed(seed []u8, kind Kind) !PrivateKey {
-	if seed.len != 32 {
-		return error('invalid seed length')
+	if seed.len != seed_size {
+		return error('mldsa: invalid seed length ${seed.len}, expected ${seed_size}')
 	}
 	return new_private_key(slice_to_32(seed), kind.params())
 }
@@ -63,10 +75,18 @@ pub fn PrivateKey.from_seed(seed []u8, kind Kind) !PrivateKey {
 // from FIPS 204 semi-expanded encoding. seed() and equal() are
 // meaningless on the result — use from_seed when possible.
 pub fn PrivateKey.from_bytes(raw []u8, kind Kind) !PrivateKey {
+	expected := kind.private_key_size()
+	if raw.len != expected {
+		return error('mldsa: invalid private key length ${raw.len} for ${kind.name()}, expected ${expected}')
+	}
 	return new_private_key_from_bytes(raw, kind.params())
 }
 
 pub fn PublicKey.from_bytes(raw []u8, kind Kind) !PublicKey {
+	expected := kind.public_key_size()
+	if raw.len != expected {
+		return error('mldsa: invalid public key length ${raw.len} for ${kind.name()}, expected ${expected}')
+	}
 	return new_public_key(raw, kind.params())
 }
 
@@ -74,7 +94,12 @@ pub fn (sk &PrivateKey) public_key() &PublicKey {
 	return &sk.pk
 }
 
+// seed returns the 32-byte key generation seed, or an empty slice once the key
+// has been zeroized.
 pub fn (sk &PrivateKey) seed() []u8 {
+	if sk.zeroized {
+		return []u8{}
+	}
 	mut s := []u8{len: 32}
 	for i in 0 .. 32 {
 		s[i] = sk.seed[i]
@@ -82,12 +107,20 @@ pub fn (sk &PrivateKey) seed() []u8 {
 	return s
 }
 
+// bytes returns the semi-expanded private key encoding, or an empty slice once
+// the key has been zeroized.
 pub fn (sk &PrivateKey) bytes() []u8 {
+	if sk.zeroized {
+		return []u8{}
+	}
 	return sk_encode(sk.pk.raw[..32], sk.k, sk.pk.tr, sk.s1, sk.s2, sk.t0, sk.pk.p)
 }
 
 // seed-based constant-time comparison. not meaningful for from_bytes keys.
 pub fn (sk &PrivateKey) equal(other &PrivateKey) bool {
+	if sk.zeroized || other.zeroized {
+		return false
+	}
 	mut a := []u8{len: 32}
 	mut b := []u8{len: 32}
 	for i in 0 .. 32 {
@@ -99,14 +132,55 @@ pub fn (sk &PrivateKey) equal(other &PrivateKey) bool {
 
 // constant-time comparison of the serialized key material. slower but works for from_bytes keys.
 pub fn (sk &PrivateKey) equal_bytes(other &PrivateKey) bool {
+	if sk.zeroized || other.zeroized {
+		return false
+	}
 	return sk.pk.p == other.pk.p && subtle.constant_time_compare(sk.bytes(), other.bytes()) == 1
+}
+
+// zeroize wipes the private key's secret material in place and marks the handle
+// as zeroized so further signing operations fail.
+pub fn (mut sk PrivateKey) zeroize() {
+	if sk.zeroized {
+		return
+	}
+	zeroize_bytes(mut sk.pk.raw)
+	// pointer writes into the fixed arrays and polynomial slices are the only
+	// unsafe part of the wipe
+	unsafe {
+		wipe_bytes(&sk.seed[0], int(sizeof(sk.seed)))
+		wipe_bytes(&sk.k[0], int(sizeof(sk.k)))
+		wipe_bytes(&sk.pk.tr[0], int(sizeof(sk.pk.tr)))
+		for i in 0 .. sk.s1.len {
+			wipe_bytes(&sk.s1[i][0], int(sizeof(NttElement)))
+		}
+		for i in 0 .. sk.s2.len {
+			wipe_bytes(&sk.s2[i][0], int(sizeof(NttElement)))
+		}
+		for i in 0 .. sk.t0.len {
+			wipe_bytes(&sk.t0[i][0], int(sizeof(NttElement)))
+		}
+		for i in 0 .. sk.pk.a.len {
+			wipe_bytes(&sk.pk.a[i][0], int(sizeof(NttElement)))
+		}
+		for i in 0 .. sk.pk.t1.len {
+			wipe_bytes(&sk.pk.t1[i][0], int(sizeof(NttElement)))
+		}
+	}
+	sk.zeroized = true
+}
+
+// is_zeroized reports whether zeroize has been called on this key handle.
+pub fn (sk &PrivateKey) is_zeroized() bool {
+	return sk.zeroized
 }
 
 // algo. 2/4: ML-DSA.Sign / HashML-DSA.Sign (s. 5.2, 5.4.1)
 pub fn (sk &PrivateKey) sign(msg []u8, opts SignerOpts) ![]u8 {
-	if opts.context.len > 255 {
-		return error('context too long')
+	if sk.zeroized {
+		return error('mldsa: private key has been zeroized')
 	}
+	validate_context(opts.context)!
 	mu := if opts.prehash != .none {
 		compute_mu_prehash(sk.pk.tr[..], msg, opts.context, opts.prehash)
 	} else {
@@ -121,11 +195,14 @@ pub fn (sk &PrivateKey) sign(msg []u8, opts SignerOpts) ![]u8 {
 // sign_mu signs a precomputed mu value with explicit randomness.
 // mu must be 64 bytes. rnd must be 32 bytes (use all zeros for deterministic signing).
 pub fn (sk &PrivateKey) sign_mu(mu []u8, rnd []u8) ![]u8 {
+	if sk.zeroized {
+		return error('mldsa: private key has been zeroized')
+	}
 	if mu.len != 64 {
-		return error('mu must be 64 bytes')
+		return error('mldsa: mu must be 64 bytes, got ${mu.len}')
 	}
 	if rnd.len != 32 {
-		return error('rnd must be 32 bytes')
+		return error('mldsa: rnd must be 32 bytes, got ${rnd.len}')
 	}
 	return sign_internal(sk, slice_to_64(mu), slice_to_32(rnd))
 }
@@ -145,8 +222,9 @@ pub fn (pk &PublicKey) equal(other &PublicKey) bool {
 
 // algo. 3/5: ML-DSA.Verify / HashML-DSA.Verify (s. 5.3, 5.4.1)
 pub fn (pk &PublicKey) verify(msg []u8, sig []u8, opts SignerOpts) !bool {
-	if opts.context.len > 255 {
-		return error('context too long')
+	validate_context(opts.context)!
+	if sig.len != sig_size(pk.p) {
+		return false
 	}
 	mu := if opts.prehash != .none {
 		compute_mu_prehash(pk.tr[..], msg, opts.context, opts.prehash)
@@ -158,7 +236,10 @@ pub fn (pk &PublicKey) verify(msg []u8, sig []u8, opts SignerOpts) !bool {
 
 pub fn (pk &PublicKey) verify_mu(mu []u8, sig []u8) !bool {
 	if mu.len != 64 {
-		return error('mu must be exactly 64 bytes')
+		return error('mldsa: mu must be 64 bytes, got ${mu.len}')
+	}
+	if sig.len != sig_size(pk.p) {
+		return false
 	}
 	return verify_internal(pk, slice_to_64(mu), sig)
 }
