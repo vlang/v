@@ -1,11 +1,13 @@
 module quic
 
+const data_frame_payload = [u8(1), 2, 3, 4, 5]
+
 fn test_data_frame_roundtrip() {
-	encoded := encode_data_frame([u8(1), 2, 3, 4, 5])!
+	encoded := encode_data_frame(data_frame_payload)!
 	frame := decode_h3_frame_payload(h3_frame_data, encoded[2..])!
 	match frame {
 		DataFrame {
-			assert frame.data == [u8(1), 2, 3, 4, 5]
+			assert frame.data == data_frame_payload
 		}
 		else {
 			assert false, 'expected DataFrame'
@@ -43,8 +45,7 @@ fn test_cancel_push_frame_roundtrip() {
 }
 
 fn test_cancel_push_frame_rejects_trailing_bytes() {
-	mut payload := encode_varint(42)!
-	payload << u8(0xff) // one stray trailing byte
+	payload := [u8(42), 0xff] // push ID followed by one stray byte
 	if _ := decode_h3_frame_payload(h3_frame_cancel_push, payload) {
 		assert false, 'expected an error for trailing bytes'
 	} else {
@@ -98,12 +99,13 @@ fn test_push_promise_frame_decode_only() {
 	// build the payload by hand to exercise the decode path a client still
 	// needs when RECEIVING one from a server.
 	mut payload := encode_varint(77)! // push id
-	payload << [u8(0xde), 0xad, 0xbe, 0xef] // opaque encoded field section
+	field_section := [u8(0xde), 0xad, 0xbe, 0xef]
+	payload << field_section
 	frame := decode_h3_frame_payload(h3_frame_push_promise, payload)!
 	match frame {
 		PushPromiseFrame {
 			assert frame.push_id == 77
-			assert frame.encoded_field_section == [u8(0xde), 0xad, 0xbe, 0xef]
+			assert frame.encoded_field_section == field_section
 		}
 		else {
 			assert false, 'expected PushPromiseFrame'
@@ -138,10 +140,8 @@ fn test_settings_frame_roundtrip_and_preserves_order() {
 }
 
 fn test_settings_frame_rejects_duplicate_identifier() {
-	mut payload := encode_varint(0x06)!
-	payload << encode_varint(100)!
-	payload << encode_varint(0x06)! // same identifier again
-	payload << encode_varint(200)!
+	// Setting 0x06 appears twice with the two-byte varints for 100 and 200.
+	payload := [u8(0x06), 0x40, 0x64, 0x06, 0x40, 0xc8]
 	if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
 		assert false, 'expected an error for a duplicate identifier'
 	} else {
@@ -150,10 +150,10 @@ fn test_settings_frame_rejects_duplicate_identifier() {
 }
 
 fn test_settings_frame_rejects_reserved_h2_carryover_identifiers() {
-	reserved_ids := [u64(0x00), 0x02, 0x03, 0x04, 0x05]
+	reserved_ids := [u64(0x00), 0x02, 0x03, 0x04, 0x05]!
+	mut payload := [u8(0), 1] // one-byte identifier and value
 	for id in reserved_ids {
-		mut payload := encode_varint(id)!
-		payload << encode_varint(1)!
+		payload[0] = u8(id)
 		if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
 			assert false, 'expected an error for reserved identifier 0x${id.hex()}'
 		} else {
@@ -165,8 +165,7 @@ fn test_settings_frame_rejects_reserved_h2_carryover_identifiers() {
 fn test_settings_frame_accepts_unknown_non_reserved_identifier() {
 	// 0x01/0x07 are QPACK's own identifiers (RFC 9204), not reserved by
 	// RFC 9114 -- must be accepted (ignored, not rejected) at this layer.
-	mut payload := encode_varint(0x01)!
-	payload << encode_varint(4096)!
+	payload := [u8(0x01), 0x50, 0x00] // identifier 1, two-byte varint for 4096
 	frame := decode_h3_frame_payload(h3_frame_settings, payload)!
 	match frame {
 		SettingsFrame {
@@ -180,8 +179,7 @@ fn test_settings_frame_accepts_unknown_non_reserved_identifier() {
 }
 
 fn test_settings_frame_rejects_truncated_payload() {
-	mut payload := encode_varint(0x06)!
-	// value varint omitted entirely
+	payload := [u8(0x06)] // value varint omitted entirely
 	if _ := decode_h3_frame_payload(h3_frame_settings, payload) {
 		assert false, 'expected an error for a truncated SETTINGS payload'
 	} else {
@@ -203,7 +201,7 @@ fn test_settings_frame_empty_payload_is_valid() {
 }
 
 fn test_decode_rejects_reserved_h2_carryover_frame_types() {
-	reserved := [u64(0x02), 0x06, 0x08, 0x09]
+	reserved := [u64(0x02), 0x06, 0x08, 0x09]!
 	for t in reserved {
 		if _ := decode_h3_frame_payload(t, []) {
 			assert false, 'expected an error for reserved frame type 0x${t.hex()}'
@@ -214,11 +212,11 @@ fn test_decode_rejects_reserved_h2_carryover_frame_types() {
 }
 
 fn test_decode_grease_frame_type_is_ignored_not_rejected() {
-	frame := decode_h3_frame_payload(0x21, [u8(1), 2, 3])!
+	frame := decode_h3_frame_payload(0x21, data_frame_payload[..3])!
 	match frame {
 		H3RawFrame {
 			assert frame.frame_type == 0x21
-			assert frame.payload == [u8(1), 2, 3]
+			assert frame.payload == data_frame_payload[..3]
 		}
 		else {
 			assert false, 'expected H3RawFrame'
@@ -229,11 +227,12 @@ fn test_decode_grease_frame_type_is_ignored_not_rejected() {
 fn test_decode_genuinely_unknown_frame_type_is_ignored_not_rejected() {
 	// 0x0a/0x0b/0x0c sit in the gap between the H2-carryover reserved set
 	// and MAX_PUSH_ID (0x0d) -- not defined, not grease, not H2-reserved.
-	frame := decode_h3_frame_payload(0x0a, [u8(9), 9])!
+	payload := [u8(9), 9]
+	frame := decode_h3_frame_payload(0x0a, payload)!
 	match frame {
 		H3RawFrame {
 			assert frame.frame_type == 0x0a
-			assert frame.payload == [u8(9), 9]
+			assert frame.payload == payload
 		}
 		else {
 			assert false, 'expected H3RawFrame'
@@ -248,7 +247,7 @@ fn test_encode_h3_frame_envelope_refuses_reserved_frame_type() {
 }
 
 fn test_encode_h3_frame_envelope_length_prefix_matches_payload() {
-	payload := []u8{len: 100, init: u8(0x42)}
+	payload := []u8{len: 100, init: 0x42}
 	encoded := encode_h3_frame_envelope(h3_frame_data, payload)!
 	length, n := decode_varint(encoded[1..])!
 	assert length == 100
@@ -264,20 +263,20 @@ fn test_h3_frame_decoder_returns_no_frame_on_empty_buffer() {
 }
 
 fn test_h3_frame_decoder_waits_for_full_frame_byte_by_byte() {
-	full := encode_data_frame([u8(1), 2, 3, 4, 5])!
+	full := encode_data_frame(data_frame_payload)!
 	mut d := new_h3_frame_decoder()
 	for i := 0; i < full.len - 1; i++ {
-		d.push([full[i]])
+		d.push(full[i..i + 1])
 		result := d.next()!
 		assert result.has_frame == false, 'expected no frame with ${i + 1}/${full.len} bytes fed'
 	}
-	d.push([full[full.len - 1]])
+	d.push(full[full.len - 1..])
 	result := d.next()!
 	assert result.has_frame
 	assert result.consumed == full.len
 	match result.frame {
 		DataFrame {
-			assert result.frame.data == [u8(1), 2, 3, 4, 5]
+			assert result.frame.data == data_frame_payload
 		}
 		else {
 			assert false, 'expected DataFrame'
@@ -286,7 +285,7 @@ fn test_h3_frame_decoder_waits_for_full_frame_byte_by_byte() {
 }
 
 fn test_h3_frame_decoder_handles_multiple_frames_in_one_push() {
-	mut combined := encode_data_frame([u8(1)])!
+	mut combined := encode_data_frame(data_frame_payload[..1])!
 	combined << encode_cancel_push_frame(5)!
 	combined << encode_max_push_id_frame(9)!
 
@@ -297,7 +296,7 @@ fn test_h3_frame_decoder_handles_multiple_frames_in_one_push() {
 	assert r1.has_frame
 	match r1.frame {
 		DataFrame {
-			assert r1.frame.data == [u8(1)]
+			assert r1.frame.data == data_frame_payload[..1]
 		}
 		else {
 			assert false, 'expected DataFrame first'
@@ -336,10 +335,7 @@ fn test_h3_frame_decoder_huge_declared_length_with_insufficient_bytes_does_not_p
 	// caught before first compile: a declared Length near the varint max
 	// (2^62-1) with only a few real bytes buffered must report "not ready
 	// yet", never panic or misreport readiness via a truncated `int` cast.
-	mut buf := encode_varint(h3_frame_data)! // frame type
-	buf << encode_varint(max_varint)! // Length = 2^62-1
-	buf << [u8(1), 2, 3] // far short of that many payload bytes
-
+	buf := [u8(h3_frame_data), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3]
 	mut d := new_h3_frame_decoder()
 	d.push(buf)
 	result := d.next()!
@@ -348,8 +344,7 @@ fn test_h3_frame_decoder_huge_declared_length_with_insufficient_bytes_does_not_p
 }
 
 fn test_h3_frame_decoder_returns_error_for_reserved_frame_type_and_stops_consuming() {
-	mut buf := encode_varint(u64(0x06))! // reserved (PING carryover)
-	buf << encode_varint(u64(0))! // zero-length payload
+	buf := [u8(0x06), 0] // reserved (PING carryover), zero-length payload
 	mut d := new_h3_frame_decoder()
 	d.push(buf)
 	if _ := d.next() {
@@ -360,12 +355,13 @@ fn test_h3_frame_decoder_returns_error_for_reserved_frame_type_and_stops_consumi
 }
 
 fn test_h3_frame_decoder_settings_split_across_pushes_mid_payload() {
-	full := encode_settings_frame([
+	settings := [
 		H3Setting{
 			identifier: 0x06
 			value:      42
 		},
-	])!
+	]
+	full := encode_settings_frame(settings)!
 	mut d := new_h3_frame_decoder()
 	// Feed the envelope (type+length) but stop partway through the payload.
 	split_point := full.len - 1
@@ -384,5 +380,105 @@ fn test_h3_frame_decoder_settings_split_across_pushes_mid_payload() {
 		else {
 			assert false, 'expected SettingsFrame'
 		}
+	}
+}
+
+// request_reader_stream is HEADERS, a grease frame, DATA 'abc', an unknown
+// type with an 8-byte type varint and no payload, an empty DATA frame,
+// and DATA 'de'.
+fn request_reader_stream() ![]u8 {
+	mut s := encode_headers_frame([u8(0), 0, 0xd9])!
+	s << encode_varint(u64(0x21))!
+	s << encode_varint(u64(5))!
+	s << [u8(9), 9, 9, 9, 9]
+	s << encode_data_frame('abc'.bytes())!
+	s << [u8(0xc0), 0, 0, 0, 0, 0, 0x12, 0x34] // type 0x1234 as an 8-byte varint
+	s << encode_varint(u64(0))!
+	s << encode_data_frame([]u8{})!
+	s << encode_data_frame('de'.bytes())!
+	return s
+}
+
+// read_request_stream feeds `stream` to a reader `step` bytes at a time and
+// returns (HEADERS count, DATA frame starts, DATA bytes, largest held).
+fn read_request_stream(stream []u8, step int) !(int, int, []u8, int) {
+	mut r := new_h3_request_stream_reader()
+	mut headers := 0
+	mut starts := 0
+	mut data := []u8{}
+	mut most := 0
+	mut i := 0
+	for i < stream.len {
+		end := if i + step < stream.len { i + step } else { stream.len }
+		r.push(stream[i..end])
+		i = end
+		if r.pending_len() > most {
+			most = r.pending_len()
+		}
+		for {
+			item := r.next()!
+			if !item.has_item {
+				break
+			}
+			if item.is_data {
+				if item.data_start {
+					starts++
+				}
+				data << item.data
+			} else if item.frame is HeadersFrame {
+				headers++
+			}
+		}
+	}
+	assert r.at_frame_boundary()
+	return headers, starts, data, most
+}
+
+fn test_h3_request_stream_reader_gives_the_same_frames_for_every_split() {
+	stream := request_reader_stream()!
+	for step in [stream.len, 1, 2, 3, 7] {
+		headers, starts, data, most := read_request_stream(stream, step)!
+		assert headers == 1, 'step ${step}'
+		assert starts == 3, 'step ${step}'
+		assert data == 'abcde'.bytes(), 'step ${step}'
+		if step == 1 {
+			// One byte at a time, only a frame header or the HEADERS payload is held.
+			assert most <= 9, 'held ${most} bytes'
+		}
+	}
+}
+
+fn test_h3_request_stream_reader_refuses_control_frame_types_at_once() {
+	for frame_type in [h3_frame_settings, h3_frame_goaway, h3_frame_cancel_push, h3_frame_max_push_id,
+		u64(0x02), u64(0x06), u64(0x08), u64(0x09)] {
+		mut r := new_h3_request_stream_reader()
+		r.push(encode_varint(frame_type)!)
+		r.push(encode_varint(u64(1000))!)
+		if _ := r.next() {
+			assert false, 'type 0x${frame_type.hex()} was accepted'
+		} else {
+			assert err.code() == int(H3ErrorCode.frame_unexpected), 'type 0x${frame_type.hex()}'
+		}
+	}
+}
+
+// The bound is one megabyte, HTTP/2's bound on a received header block;
+// the test writes the number, so a changed constant fails it.
+fn test_h3_request_stream_reader_bounds_headers_and_push_promise() {
+	limit := u64(1024 * 1024)
+	for frame_type in [h3_frame_headers, h3_frame_push_promise] {
+		mut r := new_h3_request_stream_reader()
+		r.push(encode_varint(frame_type)!)
+		r.push(encode_varint(limit + 1)!)
+		if _ := r.next() {
+			assert false, 'type 0x${frame_type.hex()} above the limit was accepted'
+		} else {
+			assert err.code() == int(H3ErrorCode.excessive_load)
+		}
+		mut ok := new_h3_request_stream_reader()
+		ok.push(encode_varint(frame_type)!)
+		ok.push(encode_varint(limit)!)
+		item := ok.next()!
+		assert !item.has_item, 'a frame at the limit waits for its payload'
 	}
 }

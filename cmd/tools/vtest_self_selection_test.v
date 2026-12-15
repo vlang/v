@@ -121,8 +121,12 @@ fn test_test_self_shards_keep_the_tests_of_a_folder_together() {
 		dir := os.join_path(root, 'suite', folder)
 		os.mkdir_all(dir)!
 		for name in names {
-			// Give two folders the same source marker as tests that invoke V.
-			cost_marker := if name in ['a1', 'd1'] { 'const compiler = @VEXE\n' } else { '' }
+			// Model nested autofree builds without launching them in this selection test.
+			cost_marker := if name in ['a1', 'd1'] {
+				"fn compile_probe() { _ = os.exec([@VEXE, '-autofree', 'probe.v']) }\n"
+			} else {
+				''
+			}
 			os.write_file(os.join_path(dir, '${name}_test.v'),
 				"import os\n${cost_marker}fn test_${name}() { os.write_file(os.join_path('${literal_markers}', '${name}_' + os.getenv('VTEST_SELF_SHARD_INDEX')), '')! }\n")!
 		}
@@ -167,27 +171,34 @@ fn test_test_self_shards_keep_the_tests_of_a_folder_together() {
 	}
 	assert ran.contains('a1_0') && ran.contains('d1_0'), ran.str()
 
-	// Only list the MemorySanitizer plan so the test works on hosts without MSan.
-	mut planned := map[string]int{}
+	// Plan both MemorySanitizer modes on hosts with or without the runtime.
 	plan := os.join_path(root, 'units')
 	os.setenv('VTEST_LIST_UNITS', plan, true)
-	for shard in 0 .. 2 {
-		os.setenv('VTEST_SELF_SHARD_INDEX', shard.str(), true)
-		result := cmdexec.run_with_timeout(self_selection_tool, ['-gc', 'none', '-cflags',
-			'-fsanitize=memory', 'test-self', suite], 120_000)
-		assert result.exit_code == 0, result.output
-		for file in os.read_lines(plan)!.filter(it != '') {
-			name := os.base(file).all_before('_test.v')
-			assert name !in planned, '${name} appears in both shards'
-			planned[name] = shard
+	for mode in [['-cflags', '-fsanitize=memory', 'test-self'], ['test-self', '-msan-compiler']] {
+		mut planned := map[string]int{}
+		for shard in 0 .. 2 {
+			os.setenv('VTEST_SELF_SHARD_INDEX', shard.str(), true)
+			result := cmdexec.run_with_timeout(self_selection_tool, ['-gc', 'none', ...mode, suite],
+				120_000)
+			assert result.exit_code == 0, result.output
+			for file in os.read_lines(plan)!.filter(it != '') {
+				name := os.base(file).all_before('_test.v')
+				assert name !in planned, '${name} appears in both shards'
+				planned[name] = shard
+			}
+		}
+		assert planned.len == ran.len, planned.str()
+		for _, names in folders {
+			for name in names {
+				assert name in planned
+				assert planned[name] == planned[names[0]], '${names}: ${planned}'
+			}
+		}
+		if '-msan-compiler' in mode {
+			assert planned['a1'] == planned['d1'], '${mode}: ${planned}'
+			assert planned['b1'] != planned['a1'], '${mode}: ${planned}'
+		} else {
+			assert planned['a1'] != planned['d1'], '${mode}: ${planned}'
 		}
 	}
-	assert planned.len == ran.len, planned.str()
-	for _, names in folders {
-		for name in names {
-			assert name in planned
-			assert planned[name] == planned[names[0]], '${names}: ${planned}'
-		}
-	}
-	assert planned['a1'] != planned['d1'], planned.str()
 }

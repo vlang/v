@@ -1,4 +1,4 @@
-module pem
+import crypto.pem { decode, decode_only }
 
 // https://github.com/vlang/v/issues/30693
 // Without the blank line after the headers, the headers were lost and their

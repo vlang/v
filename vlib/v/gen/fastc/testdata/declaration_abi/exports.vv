@@ -1,0 +1,12 @@
+module main
+@[c_extern]
+fn C.native_classify(value i32) i32
+@[c_extern]
+fn C.verify_exports()
+@[export: "native_classify"]
+fn classify(value int) int {
+	return if value < 0 { -7 } else { 9 }
+}
+@[export: "wide_identity"]
+fn wide_identity(value i64) i64 { return value }
+fn main() { C.verify_exports() }

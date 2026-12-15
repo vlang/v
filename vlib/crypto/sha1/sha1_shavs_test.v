@@ -6,7 +6,8 @@
 //     SHA1ShortMsg.rsp
 //     SHA1LongMsg.rsp
 //     SHA1Monte.rsp
-import crypto.sha1
+module sha1
+
 import encoding.hex
 
 // This structure deals with both the short message and long message tests
@@ -362,21 +363,33 @@ const long_cases = [
 fn test_short_messages() {
 	for c in short_cases {
 		message := hex.decode(c.message)!
-		expected_result := hex.decode(c.digest)!
 
-		actual_result := sha1.sum(message)
+		actual_result := sum(message)
 
-		assert actual_result == expected_result, 'failed ${c.name}'
+		actual_digest := actual_result.hex()
+		assert actual_digest == c.digest, 'failed ${c.name}'
+		// These intermediates are owned by this case.
+		unsafe {
+			actual_digest.free()
+			actual_result.free()
+			message.free()
+		}
 	}
 }
 
 fn test_long_messages() {
 	for c in long_cases {
 		message := hex.decode(c.message)!
-		expected_result := hex.decode(c.digest)!
 
-		actual_result := sha1.sum(message)
+		actual_result := sum(message)
 
-		assert actual_result == expected_result, 'failed ${c.name}'
+		actual_digest := actual_result.hex()
+		assert actual_digest == c.digest, 'failed ${c.name}'
+		// These intermediates are owned by this case.
+		unsafe {
+			actual_digest.free()
+			actual_result.free()
+			message.free()
+		}
 	}
 }

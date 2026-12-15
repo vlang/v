@@ -1,0 +1,104 @@
+import os
+
+const autofree_if_return_cloned_locals_source = r"fn own(s string) string {
+	return s.clone()
+}
+
+fn forwarded(s string) string {
+	return own(s)
+}
+
+fn compare(a string, b string) int {
+	x := own(a)
+	y := own(b)
+	return if x < y { -1 } else { 1 }
+}
+
+fn assigned(a string, b string) int {
+	x := own(a)
+	y := own(b)
+	result := if x < y { -1 } else { 1 }
+	return result
+}
+
+fn chained(a string, b string) int {
+	x := own(a)
+	y := own(b)
+	return if x < y { -1 } else if x == y { 0 } else { 1 }
+}
+
+fn nested(a string, b string) int {
+	x := forwarded(a)
+	y := forwarded(b)
+	return if x < y { -1 } else { if x == y { 0 } else { 1 } }
+}
+
+fn borrowed(s string) string {
+	return s
+}
+
+fn borrowed_condition(a string, b string) int {
+	x := borrowed(a)
+	y := borrowed(b)
+	return if x < y { -1 } else { 1 }
+}
+
+fn main() {
+	eprintln('BEGIN compare')
+	assert compare('ab4444', 'c') == -1
+	assert compare('c', 'ab4444') == 1
+	eprintln('END compare')
+	eprintln('BEGIN assigned')
+	assert assigned('ab4444', 'c') == -1
+	assert assigned('c', 'ab4444') == 1
+	eprintln('END assigned')
+	eprintln('BEGIN chained')
+	assert chained('a', 'b') == -1
+	assert chained('b', 'b') == 0
+	assert chained('c', 'b') == 1
+	eprintln('END chained')
+	eprintln('BEGIN nested')
+	assert nested('a', 'b') == -1
+	assert nested('b', 'b') == 0
+	assert nested('c', 'b') == 1
+	eprintln('END nested')
+	left := 'left'.clone()
+	right := 'right'.clone()
+	eprintln('BEGIN caller')
+	assert compare(left, right) == -1
+	assert compare(right, left) == 1
+	assert left == 'left'
+	assert right == 'right'
+	eprintln('END caller')
+	eprintln('BEGIN borrowed')
+	assert borrowed_condition(left, right) == -1
+	assert borrowed_condition(right, left) == 1
+	assert left == 'left'
+	assert right == 'right'
+	eprintln('END borrowed')
+}
+"
+
+fn test_autofree_if_return_frees_cloned_locals_after_the_condition() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_if_return_cloned_locals_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_if_return_cloned_locals_source)!
+	for mode in [['-no-parallel'], []string{}] {
+		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+			'-gc', 'none', '-d', 'trace_free', ...mode, 'run', source])
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+		for region, expected in {
+			'compare':  4
+			'assigned': 4
+			'chained':  6
+			'nested':   6
+			'caller':   4
+			'borrowed': 0
+		} {
+			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'
+		}
+	}
+}

@@ -106,6 +106,8 @@ specify with special field attributes. The matching is done in the following way
 
 A new instance of `T` is returned with fields assigned with values from any matching
 input flags, along with an array of flags that could not be matched.
+The user type may be empty or share a name with a type in `flag`, such as `FlagConfig`.
+Its fields and defaults remain distinct from the library type.
 
 ## using[T](...)
 

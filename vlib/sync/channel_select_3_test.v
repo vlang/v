@@ -10,7 +10,12 @@ fn getint() int {
 }
 
 fn f1(ch1 chan int, ch2 chan St, ch3 chan int, ch4 chan int, ch5 chan int, mut sem sync.Semaphore) {
+	defer { sem.post() }
 	mut a := 5
+	// Windows timers can fire up to one 15.6 ms tick early.
+	timeout := $if windows { 50 * time.millisecond } $else { 15 * time.millisecond }
+	tolerance := $if windows { 20 * time.millisecond } $else { 3 * time.millisecond }
+	stopwatch := time.new_stopwatch()
 	select {
 		a = <-ch3 {
 			a = 0
@@ -32,15 +37,17 @@ fn f1(ch1 chan int, ch2 chan St, ch3 chan int, ch4 chan int, ch5 chan int, mut s
 		ch5 <- getint() {
 			a = 9
 		}
-		300 * time.millisecond {
+		timeout {
 			a = 3
 		}
 	}
+	elapsed := stopwatch.elapsed()
 	assert a == 3
-	sem.post()
+	assert elapsed >= timeout - tolerance, 'select returned after ${elapsed}, expected ${timeout}'
 }
 
 fn f2(ch1 chan St, ch2 chan int, mut sem sync.Semaphore) {
+	defer { sem.post() }
 	mut r := 23
 	for i in 0 .. 2 {
 		select {
@@ -57,7 +64,6 @@ fn f2(ch1 chan St, ch2 chan int, mut sem sync.Semaphore) {
 			assert r == 13
 		}
 	}
-	sem.post()
 }
 
 fn test_select_blocks() {
@@ -81,20 +87,13 @@ fn test_select_blocks() {
 	assert t == true
 	spawn f2(ch2, ch3, mut sem)
 	n := <-ch3
-	assert n == 23
 	ch2 <- St{
 		a: 13
 	}
 	sem.wait()
-	stopwatch := time.new_stopwatch()
+	assert n == 23
 	spawn f1(ch1, ch2, ch3, ch4, ch5, mut sem)
 	sem.wait()
-	elapsed_ms := f64(stopwatch.elapsed()) / time.millisecond
-	// https://docs.microsoft.com/en-us/windows-hardware/drivers/kernel/high-resolution-timers
-	// > For example, for Windows running on an x86 processor, the default interval between
-	// > system clock ticks is typically about 15 milliseconds, and the minimum interval
-	// > between system clock ticks is about 1 millisecond.
-	assert elapsed_ms >= 280.0 // 300 - (15ms + 5ms just in case)
 
 	ch1.close()
 	ch2.close()
@@ -155,7 +154,8 @@ fn test_select_else_skips_closed_buffered_receive() {
 	assert did_else
 	assert received == []
 	assert ch.len == 1
-	assert <-ch == 1
+	remaining := <-ch
+	assert remaining == 1
 }
 
 fn test_select_expr_false_on_closed_buffered_receive() {
@@ -177,5 +177,6 @@ fn test_select_expr_false_on_closed_buffered_receive() {
 	assert ran_branch == false
 	assert ran_else == false
 	assert ch.len == 1
-	assert <-ch == 1
+	remaining := <-ch
+	assert remaining == 1
 }
