@@ -825,7 +825,7 @@ fn test_depfile_links_discovered_producers() {
 		takes:   ['src']
 		gives:   ['out']
 		depfile: 'out.d'
-		check:   .none
+		check:   .mtime
 		flow:    fn (_ Flow) ! {
 			os.write_file('out', os.read_file('header.h') or { 'missing' })!
 			os.write_file('out.d', 'out: header.h')!
@@ -836,6 +836,14 @@ fn test_depfile_links_discovered_producers() {
 	os.rm('out')!
 	c.execute(['build'])!
 	assert contents('out') == 'v1'
+	// A planned header rewrite must invalidate the otherwise fresh consumer.
+	set_mtime('src', -100)
+	set_mtime('header.h', -50)
+	set_mtime('out', 0)
+	c.ran = 0
+	c.skipped = 0
+	c.execute(['--dry-run', 'build'])!
+	assert c.ran == 2 && c.skipped == 0
 	// on the next pass, the discovered header makes gen a producer of build
 	mut next := new()
 	next.add_flow(

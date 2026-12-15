@@ -405,11 +405,12 @@ fn dep_inputs(f Flow) []string {
 // dependencies, including order-only ones.
 fn (c &Context) producers(flow Flow) []string {
 	mut ids := []string{}
+	inputs := all_inputs(flow, c.cache_dir)
 	for other in c.flows {
 		if other.id == flow.id {
 			continue
 		}
-		if all_inputs(flow, c.cache_dir).any(overlaps_any(it, other.gives)) {
+		if inputs.any(overlaps_any(it, other.gives)) {
 			ids << other.id
 			continue
 		}
@@ -810,7 +811,7 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	// have just removed or rebuilt the outputs
 	digest := if f.check == .hash { c.digest(f) } else { '' }
 	skip := !os.exists(dirty_path(f, c.cache_dir)) && deps_state_available(f, c.cache_dir)
-		&& !dep_inputs(f).any(pass.plans_input(it)) && !f.gives.any(pass.plans_input(it))
+		&& !all_inputs(f, c.cache_dir).any(pass.plans_input(it)) && !f.gives.any(pass.plans_input(it))
 		&& match f.check {
 			.mtime {
 				!f.flags.any(it.id in c.enabled) && is_up_to_date(f, c.cache_dir) && c.identity_unchanged(f)
