@@ -26,4 +26,12 @@ fn main() {
 	for mut value in rows[0][1..] {
 		value = 5
 	}
+	fixed_rows := [[1, 2], [3, 4]]!
+	for mut value in fixed_rows[..][0][1..] {
+		value = 23
+	}
+	by_name := {'a': [1, 2]}
+	for mut value in by_name['a'][1..] {
+		value = 23
+	}
 }

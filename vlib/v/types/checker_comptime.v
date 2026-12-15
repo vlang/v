@@ -16531,12 +16531,14 @@ fn (mut tc TypeChecker) check_for_in_mutable_container(loop flat.Node, key_id fl
 	mut diagnostic_id := container_id
 	mut container := tc.a.node(diagnostic_id)
 	mut direct_slice := true
+	mut shared_row := false
 	for container.children_count > 0 {
 		base_id := tc.a.child(container, 0)
 		if container.kind == .index && tc.resolved_call_sym(diagnostic_id) == none {
 			if container.value == 'range' {
-				// An inner fixed-array slice makes a copy before the loop borrows it.
-				if !direct_slice && tc.for_in_iterable_type(base_id) is ArrayFixed {
+				// An inner fixed-array slice copies its elements, but nested
+				// dynamic arrays and maps still share their backing storage.
+				if !direct_slice && !shared_row && tc.for_in_iterable_type(base_id) is ArrayFixed {
 					return
 				}
 				direct_slice = false
@@ -16546,9 +16548,11 @@ fn (mut tc TypeChecker) check_for_in_mutable_container(loop flat.Node, key_id fl
 					break
 				}
 				row_source := tc.for_in_iterable_type(base_id)
-				if row_source !is Array && row_source !is ArrayFixed {
+				if row_source !is Array && row_source !is ArrayFixed && row_source !is Map {
 					break
 				}
+				row := tc.for_in_iterable_type(diagnostic_id)
+				shared_row = shared_row || row is Array || row is Map
 			}
 		} else if container.kind !in [.paren, .or_expr, .postfix] {
 			break

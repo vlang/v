@@ -40,3 +40,17 @@ vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:26:19: error: `rows
       |                      ~~~~
    27 |         value = 5
    28 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:30:19: error: `fixed_rows` is immutable, it cannot be changed
+   28 |     }
+   29 |     fixed_rows := [[1, 2], [3, 4]]!
+   30 |     for mut value in fixed_rows[..][0][1..] {
+      |                      ~~~~~~~~~~
+   31 |         value = 23
+   32 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:34:19: error: `by_name` is immutable, it cannot be changed
+   32 |     }
+   33 |     by_name := {'a': [1, 2]}
+   34 |     for mut value in by_name['a'][1..] {
+      |                      ~~~~~~~
+   35 |         value = 23
+   36 |     }
