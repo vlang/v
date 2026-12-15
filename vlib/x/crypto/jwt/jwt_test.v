@@ -1,8 +1,13 @@
 module jwt
 
-import crypto.ed25519
 import encoding.base64
+import encoding.hex
 import time
+
+// RFC 8032 section 7.1, tests 1 and 2. V stores the seed followed by the public key.
+const ed25519_seed_hex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
+const ed25519_public_hex = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
+const other_ed25519_public_hex = '3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c'
 
 struct CustomUserClaims {
 	StandardClaims
@@ -68,7 +73,8 @@ fn test_hs512_sign_and_verify() {
 }
 
 fn test_eddsa_sign_and_verify() {
-	pubkey, privkey := ed25519.generate_key()!
+	pubkey := hex.decode(ed25519_public_hex)!
+	privkey := hex.decode(ed25519_seed_hex + ed25519_public_hex)!
 	claims := StandardClaims{
 		sub: 'charlie'
 		iss: 'auth-server'
@@ -92,7 +98,7 @@ fn test_eddsa_sign_and_verify() {
 	assert tok.claims.sub or { '' } == 'charlie'
 
 	// Verification with wrong public key should fail
-	wrong_pubkey, _ := ed25519.generate_key()!
+	wrong_pubkey := hex.decode(other_ed25519_public_hex)!
 	if _ := verify[StandardClaims](tok_str, wrong_pubkey, VerifyOptions{ algorithm: .eddsa }) {
 		assert false
 	} else {
@@ -302,7 +308,7 @@ fn test_rfc7515_vector() {
 }
 
 fn test_eddsa_verification_rejects_hmac_with_public_key() {
-	pubkey, _ := ed25519.generate_key()!
+	pubkey := hex.decode(ed25519_public_hex)!
 	for algorithm in [Algorithm.hs256, .hs384, .hs512] {
 		// An attacker knows the public key and can use it as an HMAC secret.
 		forged := sign(StandardClaims{ sub: 'admin' }, pubkey, SignOptions{

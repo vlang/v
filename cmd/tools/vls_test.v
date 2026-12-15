@@ -39,7 +39,7 @@ fn test_vls_source_update_recovers_missing_executable() ! {
 
 	compile_log := os.join_path(test_root, 'compile arguments')
 	fake_vexe := os.join_path(test_root, 'fake v')
-	os.write_file(fake_vexe, '#!/bin/sh\n' + 'if [ "\$1" = "retry" ]; then\n' + '  echo "Already up to date."\n' + '  exit 0\n' + 'fi\n' + 'printf "%s\\n" "\$@" > "\$VLS_TEST_COMPILE_LOG"\n' + 'output=\n' + 'while [ "\$#" -gt 0 ]; do\n' + '  if [ "\$1" = "-o" ]; then\n' + '    shift\n' + '    output="\$1"\n' + '  fi\n' + '  shift\n' + 'done\n' + 'printf "%s\\n" "#!/bin/sh" "echo vls version test" > "\$output"\n' + 'chmod +x "\$output"\n')!
+	os.write_file(fake_vexe, '#!/bin/sh\n' + 'if [ "\$1" = "retry" ]; then\n' + '  echo "Already up to date."\n' + '  exit 0\n' + 'fi\n' + 'printf "%s\\n" "\$@" > "\$VLS_TEST_COMPILE_LOG"\n' + 'if [ "\$1" = "-prod" ] && [ "\$VLS_TEST_FAIL_PROD" = "1" ]; then exit 1; fi\n' + 'output=\n' + 'while [ "\$#" -gt 0 ]; do\n' + '  if [ "\$1" = "-o" ]; then\n' + '    shift\n' + '    output="\$1"\n' + '  fi\n' + '  shift\n' + 'done\n' + 'printf "%s\\n" "#!/bin/sh" "echo vls version test" > "\$output"\n' + 'chmod +x "\$output"\n')!
 	os.chmod(fake_vexe, 0o755)!
 
 	result := os.exec(['env', 'HOME=' + '${home_dir}', 'VEXE=' + '${fake_vexe}',
@@ -50,10 +50,20 @@ fn test_vls_source_update_recovers_missing_executable() ! {
 	exec_path := os.join_path(source_dir, 'bin', 'vls')
 	assert os.is_executable(exec_path)
 	compile_args := os.read_file(compile_log)!.split_into_lines()
-	assert compile_args.len == 5, compile_args.str()
-	assert compile_args[0] == '-cc'
-	assert compile_args[1] in ['cc', 'gcc', 'clang', 'msvc']
-	assert compile_args[2..] == ['-o', exec_path, source_dir]
+	assert compile_args.len == 6, compile_args.str()
+	assert compile_args[..2] == ['-prod', '-cc']
+	assert compile_args[2] in ['cc', 'gcc', 'clang', 'msvc']
+	assert compile_args[3..] == ['-o', exec_path, source_dir]
+
+	// Force a production failure. The retry must preserve all other arguments.
+	os.rm(exec_path)!
+	retry := os.exec(['env', 'HOME=' + home_dir, 'VEXE=' + fake_vexe,
+		'VLS_TEST_COMPILE_LOG=' + compile_log, 'VLS_TEST_FAIL_PROD=1', vls_test_tool, '--update',
+		'--source'])
+	assert retry.exit_code == 0, retry.output
+	assert retry.output.contains('Production build failed, retrying without -prod...'), retry.output
+	assert os.is_executable(exec_path)
+	assert os.read_file(compile_log)!.split_into_lines() == compile_args[1..]
 	manifest := os.read_file(os.join_path(home_dir, '.vls', 'vls.config.json'))!
 	assert manifest.contains(exec_path)
 }

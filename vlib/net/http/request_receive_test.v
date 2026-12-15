@@ -26,7 +26,7 @@ fn receive_all_data_fixture_cb(con voidptr, buf &u8, bufsize int) !int {
 	if fixture.index >= fixture.parts.len {
 		return io.Eof{}
 	}
-	part := fixture.parts[fixture.index].bytes()
+	part := fixture.parts[fixture.index]
 	fixture.index++
 	assert part.len <= bufsize
 	mut out := unsafe { buf.vbytes(bufsize) }
@@ -58,6 +58,24 @@ fn test_receive_all_data_from_cb_in_builder_propagates_non_eof_errors() {
 		return
 	}
 	panic('expected a timeout error')
+}
+
+fn test_receive_all_data_skips_interim_responses_across_reads() {
+	mut fixture := ReceiveAllDataFixture{
+		parts: [
+			'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 102 Processing\r\n\r\n',
+			'HTTP/1.1 103 Early',
+			' Hints\r\n\r\nHTT',
+			'P/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello',
+		]
+	}
+	req := Request{}
+	mut content := strings.new_builder(64)
+	info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(&fixture),
+		receive_all_data_fixture_cb)!
+	resp := parse_received_response(content.str(), info)!
+	assert resp.status_code == 200
+	assert resp.body == 'hello'
 }
 
 fn test_receive_all_data_from_cb_in_builder_stops_on_eof() {
@@ -135,19 +153,22 @@ fn test_receive_all_data_from_cb_in_builder_errors_on_incomplete_chunked_respons
 }
 
 fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
-	body := 'x'.repeat(200000)
+	body := u8(`x`).repeat(200_000)
+	body_bytes := body.bytes()
 	headers := 'HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nContent-Type: text/plain\r\n\r\n'
+	mut body_parts := []string{}
+	for offset := 1024; offset < body.len; offset += 16000 {
+		end := if offset + 16000 < body.len { offset + 16000 } else { body.len }
+		body_parts << body[offset..end]
+	}
 	for split_headers in [false, true] {
+		mut parts := if split_headers {
+			[headers[..headers.len - 2], headers[headers.len - 2..] + body[..1024]]
+		} else {
+			[headers + body[..1024]]
+		}
+		parts << body_parts
 		for limit in [i64(-1), 0, 1, 8192, 16384, 32768, 50000, 100000, 150000, 200000, 250000] {
-			mut parts := if split_headers {
-				[headers[..headers.len - 2], headers[headers.len - 2..] + body[..1024]]
-			} else {
-				[headers + body[..1024]]
-			}
-			for offset := 1024; offset < body.len; offset += 16000 {
-				end := if offset + 16000 < body.len { offset + 16000 } else { body.len }
-				parts << body[offset..end]
-			}
 			mut fixture := ReceiveAllDataFixture{ parts: parts }
 			mut capture := ProgressBodyCapture{}
 			mut req := Request{ stop_copying_limit: limit, on_progress_body: receive_all_data_progress_body_cb, user_ptr: voidptr(&capture) }
@@ -157,8 +178,8 @@ fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
 			expected_len := if limit <= 0 || limit > body.len { body.len } else { int(limit) }
 			assert resp.status_code == 200
 			assert (resp.header.get(.content_type) or { '' }) == 'text/plain'
-			assert resp.body == body[..expected_len]
-			assert capture.data.bytestr() == body
+			assert resp.body.len == expected_len && body.starts_with(resp.body)
+			assert capture.data == body_bytes
 			assert capture.reads.last() == u64(body.len)
 			assert info.reusable
 			assert info.has_truncated_body == (expected_len < body.len)

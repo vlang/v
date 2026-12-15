@@ -11,58 +11,60 @@ import encoding.hex
 const hmac_hs256_key_b64u = 'hJtXIZ2uSN5kbQfbtTNWbpdmhkV8FJG-Onbc6mxCcYg'
 const hmac_enc01_message = 'D18443A10105A054546869732069732074686520636F6E74656E742E5820A1A848D3471F9D61EE49018D244C824772F223AD4F935293F1789FC3A08D8C58'
 
-const sample_text = 'This is the content.'
+const hmac_hs256_key = base64.url_decode(hmac_hs256_key_b64u)
+const sample_payload = 'This is the content.'.bytes()
 
 fn test_mac0_hs256_matches_reference_vector() {
-	k := base64.url_decode(hmac_hs256_key_b64u)
-	key := Key.symmetric(k)
+	key := Key.symmetric(hmac_hs256_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
-	got := mac0(sample_text.bytes(), key, protected: hp)!
+	got := mac0(sample_payload, key, protected: hp)!
 	want := hex.decode(hmac_enc01_message)!
 	assert got == want
 }
 
 fn test_verify_mac0_accepts_reference_vector() {
-	k := base64.url_decode(hmac_hs256_key_b64u)
-	key := Key.symmetric(k)
+	key := Key.symmetric(hmac_hs256_key)
 	msg := hex.decode(hmac_enc01_message)!
 	payload := verify_mac0(msg, key)!
-	assert payload == sample_text.bytes()
+	assert payload == sample_payload
 }
 
 fn test_mac0_truncated_hs256_64_tag_size() {
-	key := Key.symmetric([u8(0x42)].repeat(16))
+	payload := 'hi'.bytes()
+	key := Key.symmetric([]u8{len: 16, init: 0x42})
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_64
-	signed := mac0('hi'.bytes(), key, protected: hp)!
+	signed := mac0(payload, key, protected: hp)!
 	msg := Mac0Message.decode(signed)!
 	// HMAC 256/64 truncates to 8 bytes per RFC 9053 §3.1.
 	assert msg.tag.len == 8
 	got := verify_mac0(signed, key)!
-	assert got == 'hi'.bytes()
+	assert got == payload
 }
 
 fn test_mac0_hs384_roundtrip() {
-	key := Key.symmetric([u8(0x33)].repeat(48))
+	payload := 'hello'.bytes()
+	key := Key.symmetric([]u8{len: 48, init: 0x33})
 	mut hp := Headers{}
 	hp.algorithm = .hmac_384_384
-	signed := mac0('hello'.bytes(), key, protected: hp)!
+	signed := mac0(payload, key, protected: hp)!
 	msg := Mac0Message.decode(signed)!
 	assert msg.tag.len == 48
 	got := verify_mac0(signed, key)!
-	assert got == 'hello'.bytes()
+	assert got == payload
 }
 
 fn test_mac0_hs512_roundtrip() {
-	key := Key.symmetric([u8(0x77)].repeat(64))
+	payload := 'hello'.bytes()
+	key := Key.symmetric([]u8{len: 64, init: 0x77})
 	mut hp := Headers{}
 	hp.algorithm = .hmac_512_512
-	signed := mac0('hello'.bytes(), key, protected: hp)!
+	signed := mac0(payload, key, protected: hp)!
 	msg := Mac0Message.decode(signed)!
 	assert msg.tag.len == 64
 	got := verify_mac0(signed, key)!
-	assert got == 'hello'.bytes()
+	assert got == payload
 }
 
 // HMAC-ENC-02: HS384 mac0 reference vector (cose-wg/Examples).
@@ -71,7 +73,7 @@ fn test_mac0_hs384_matches_reference_vector() {
 	key := Key.symmetric(k)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_384_384
-	got := mac0(sample_text.bytes(), key, protected: hp)!
+	got := mac0(sample_payload, key, protected: hp)!
 	want :=
 		hex.decode('D18443A10106A054546869732069732074686520636F6E74656E742E5830998D26C6459AAEECF44ED20CE00C8CCEDF0A1F3D22A92FC05DB08C5AEB1CB594CAAF5A5C5E2E9D01CCE7E77A93AA8C62')!
 	assert got == want
@@ -84,7 +86,7 @@ fn test_mac0_hs512_matches_reference_vector() {
 	key := Key.symmetric(k)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_512_512
-	got := mac0(sample_text.bytes(), key, protected: hp)!
+	got := mac0(sample_payload, key, protected: hp)!
 	want :=
 		hex.decode('D18443A10107A054546869732069732074686520636F6E74656E742E58404A555BF971F7C1891D9DDF304A1A132E2D6F817449474D813E6D04D65962BED8BBA70C17E1F5308FA39962959A4B9B8D7DA8E6D849B209DCD3E98CC0F11EDDF2')!
 	assert got == want
@@ -101,8 +103,7 @@ fn test_verify_mac0_rejects_wrong_key() {
 }
 
 fn test_verify_mac0_rejects_tampered_tag() {
-	k := base64.url_decode(hmac_hs256_key_b64u)
-	key := Key.symmetric(k)
+	key := Key.symmetric(hmac_hs256_key)
 	mut msg := hex.decode(hmac_enc01_message)!
 	// Last byte is the tail of the tag bstr; flip a bit.
 	msg[msg.len - 1] ^= 0x01
@@ -114,18 +115,16 @@ fn test_verify_mac0_rejects_tampered_tag() {
 }
 
 fn test_mac0_external_aad_is_authenticated() {
-	k := base64.url_decode(hmac_hs256_key_b64u)
-	key := Key.symmetric(k)
+	key := Key.symmetric(hmac_hs256_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
-	a := mac0(sample_text.bytes(), key, protected: hp)!
-	b := mac0(sample_text.bytes(), key, protected: hp, external_aad: 'context'.bytes())!
+	a := mac0(sample_payload, key, protected: hp)!
+	b := mac0(sample_payload, key, protected: hp, external_aad: 'context'.bytes())!
 	assert a != b
 }
 
 fn test_mac0_detached_payload() {
-	k := base64.url_decode(hmac_hs256_key_b64u)
-	key := Key.symmetric(k)
+	key := Key.symmetric(hmac_hs256_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
 	signed := mac0([]u8{}, key, protected: hp, detached_payload: 'remote'.bytes())!
@@ -162,13 +161,16 @@ fn test_verify_mac0_rejects_detached_override_of_attached_payload() {
 	}
 }
 
+const test_payload = 'payload'.bytes()
+const key_32_hex = '11'.repeat(32)
+
 fn test_mac0_rejects_undersized_hmac_keys() {
 	algorithms := [Algorithm.hmac_256_64, .hmac_256_256, .hmac_384_384, .hmac_512_512]
 	undersized := [15, 31, 47, 63]
 	for i, alg in algorithms {
 		mut hp := Headers{}
 		hp.algorithm = alg
-		if _ := mac0('payload'.bytes(), Key.symmetric([]u8{len: undersized[i]}), protected: hp) {
+		if _ := mac0(test_payload, Key.symmetric([]u8{len: undersized[i]}), protected: hp) {
 			assert false, '${alg.name()} must reject an undersized key'
 		} else {
 			assert err.msg().contains('key of at least')
@@ -179,16 +181,17 @@ fn test_mac0_rejects_undersized_hmac_keys() {
 fn test_mac0_enforces_key_operations() {
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
-	mut create_key := Key.symmetric([]u8{len: 32, init: 1})
+	key_bytes := []u8{len: 32, init: 1}
+	mut create_key := Key.symmetric(key_bytes)
 	create_key.key_ops = [.mac_verify]
-	if _ := mac0('payload'.bytes(), create_key, protected: hp) {
+	if _ := mac0(test_payload, create_key, protected: hp) {
 		assert false, 'key_ops without mac_create must reject MAC creation'
 	} else {
 		assert err.msg().contains('key_ops')
 	}
 
-	signed := mac0('payload'.bytes(), Key.symmetric([]u8{len: 32, init: 1}), protected: hp)!
-	mut verify_key := Key.symmetric([]u8{len: 32, init: 1})
+	signed := mac0(test_payload, Key.symmetric(key_bytes), protected: hp)!
+	mut verify_key := Key.symmetric(key_bytes)
 	verify_key.key_ops = [.mac_create]
 	if _ := verify_mac0(signed, verify_key) {
 		assert false, 'key_ops without mac_verify must reject MAC verification'
@@ -201,7 +204,7 @@ fn test_mac0_rejects_invalid_header_buckets_on_creation() {
 	key := Key.symmetric([]u8{len: 32, init: 1})
 	mut protected := Headers{}
 	protected.algorithm = .hmac_256_256
-	if _ := mac0('payload'.bytes(), key,
+	if _ := mac0(test_payload, key,
 		protected:   protected
 		unprotected: Headers{
 			algorithm: .hmac_256_256
@@ -214,10 +217,10 @@ fn test_mac0_rejects_invalid_header_buckets_on_creation() {
 }
 
 fn test_unknown_decoded_key_algorithm_remains_constrained() {
-	encoded := hex.decode('a30104031903e8205820' + '11'.repeat(32))!
+	encoded := hex.decode('a30104031903e8205820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
-	if _ := compute_mac(.hmac_256_256, roundtripped, 'payload'.bytes()) {
+	if _ := compute_mac(.hmac_256_256, roundtripped, test_payload) {
 		assert false, 'an unsupported decoded algorithm must not become unconstrained'
 	} else {
 		assert err.msg().contains('unsupported algorithm 1000')
@@ -225,10 +228,10 @@ fn test_unknown_decoded_key_algorithm_remains_constrained() {
 }
 
 fn test_text_decoded_key_algorithm_remains_constrained() {
-	encoded := hex.decode('a301040363666f6f205820' + '11'.repeat(32))!
+	encoded := hex.decode('a301040363666f6f205820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
-	if _ := compute_mac(.hmac_256_256, roundtripped, 'payload'.bytes()) {
+	if _ := compute_mac(.hmac_256_256, roundtripped, test_payload) {
 		assert false, 'a text-valued decoded algorithm must not become unconstrained'
 	} else {
 		assert err.msg().contains('unsupported algorithm "foo"')
@@ -236,7 +239,7 @@ fn test_text_decoded_key_algorithm_remains_constrained() {
 }
 
 fn test_key_decode_preserves_future_and_text_operations() {
-	encoded := hex.decode('a3010404830a1903e866637573746f6d205820' + '11'.repeat(32))!
+	encoded := hex.decode('a3010404830a1903e866637573746f6d205820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
 	roundtripped.check_operation(.mac_verify)!
@@ -250,8 +253,8 @@ fn test_key_decode_preserves_future_and_text_operations() {
 
 fn test_key_decode_rejects_duplicate_operations() {
 	for encoded in [
-		hex.decode('a3010404820a0a205820' + '11'.repeat(32))!,
-		hex.decode('a30104048261616161205820' + '11'.repeat(32))!,
+		hex.decode('a3010404820a0a205820' + key_32_hex)!,
+		hex.decode('a30104048261616161205820' + key_32_hex)!,
 	] {
 		if _ := Key.decode(encoded) {
 			assert false, 'key_ops entries must be unique'
@@ -263,10 +266,10 @@ fn test_key_decode_rejects_duplicate_operations() {
 
 fn test_key_decode_rejects_duplicate_labels() {
 	for encoded in [
-		hex.decode('a301040104205820' + '11'.repeat(32))!,
-		hex.decode('a40104617800617801205820' + '11'.repeat(32))!,
-		hex.decode('a401040305180307205820' + '11'.repeat(32))!,
-		hex.decode('a4010461780078017801205820' + '11'.repeat(32))!,
+		hex.decode('a301040104205820' + key_32_hex)!,
+		hex.decode('a40104617800617801205820' + key_32_hex)!,
+		hex.decode('a401040305180307205820' + key_32_hex)!,
+		hex.decode('a4010461780078017801205820' + key_32_hex)!,
 	] {
 		if _ := Key.decode(encoded) {
 			assert false, 'duplicate COSE_Key labels must be rejected'
@@ -277,7 +280,7 @@ fn test_key_decode_rejects_duplicate_labels() {
 }
 
 fn test_key_decode_rejects_non_label_map_keys() {
-	encoded := hex.decode('a30104205820' + '11'.repeat(32) + '410000')!
+	encoded := hex.decode('a30104205820' + key_32_hex + '410000')!
 	if _ := Key.decode(encoded) {
 		assert false, 'COSE_Key labels must be integers or text strings'
 	} else {
@@ -294,7 +297,7 @@ fn test_key_decode_rejects_symmetric_key_without_material() {
 }
 
 fn test_key_decode_rejects_present_empty_key_ops() {
-	encoded := hex.decode('a301040480205820' + '11'.repeat(32))!
+	encoded := hex.decode('a301040480205820' + key_32_hex)!
 	if _ := Key.decode(encoded) {
 		assert false, 'a present key_ops array must not be empty'
 	} else {

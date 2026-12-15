@@ -36,7 +36,9 @@ import mcp
 import os
 
 const usage = 'Usage: v mcp serve [options]\n' +
+	'       v mcp fs [options]\n' +
 	'       v mcp tools\n' +
+	'       v mcp mount|ls|cat|search|call [options] (--http URL | --stdio -- CMD ARGS...)\n' +
 	'       v mcp install [client] [--project] [--print]\n' +
 	'       v mcp uninstall [client|--all] [--project]\n' +
 	'\n' +
@@ -45,13 +47,18 @@ const usage = 'Usage: v mcp serve [options]\n' +
 	'  --root <dir>     resolve relative paths against <dir> (default: cwd)\n' +
 	'  --read-only      register no tool that writes a file\n' +
 	'  --instructions   print the model instructions and exit\n' +
-	'  -h, --help       show this help and exit\n'
+	'  -h, --help       show this help and exit\n' +
+	'\n' +
+	'Mount commands read one MCP server as a filesystem; run\n' +
+	'`v mcp mount --help` for their options.\n'
 
 fn main() {
 	// `v mcp ...` reaches this program as `argv = ['mcp', 'serve', ...]`, the same
 	// shape every other `cmd/tools` program sees. A leading `--` is dropped so the
-	// binary also works when run directly.
-	passed := os.args[1..].filter(it != '--')
+	// binary also works when run directly; later `--` tokens belong to a child
+	// command (`--stdio -- CMD`) and are kept.
+	raw := os.args[1..]
+	passed := if raw.len > 0 && raw[0] == '--' { raw[1..] } else { raw }
 	args := if passed.len > 0 && passed[0] == 'mcp' { passed[1..] } else { passed }
 	if args.len == 0 || args[0] in ['-h', '--help', 'help'] {
 		print(usage)
@@ -60,6 +67,24 @@ fn main() {
 	match args[0] {
 		'serve' {
 			serve(args[1..])
+		}
+		'fs' {
+			fs_command(args[1..])
+		}
+		'mount' {
+			mount_command(args[1..])
+		}
+		'ls' {
+			ls_command(args[1..])
+		}
+		'cat' {
+			cat_command(args[1..])
+		}
+		'search' {
+			search_command(args[1..])
+		}
+		'call' {
+			call_command(args[1..])
 		}
 		'tools' {
 			list_tools()
@@ -135,14 +160,16 @@ fn serve(args []string) {
 // `v mcp serve --instructions` prints.
 fn server_config(ws &Workspace) mcp.ServerConfig {
 	return mcp.ServerConfig{
-		name:           server_name
-		version:        server_version
-		title:          'V language server'
-		description:    'The V compiler, exposed as tools: the AST, the declarations, the
+		name:                  server_name
+		version:               server_version
+		title:                 'V language server'
+		description:           'The V compiler, exposed as tools: the AST, the declarations, the
 diagnostics, the standard library documentation and the bundled agent skills.'
-		website_url:    'https://vlang.io'
-		instructions:   instructions(ws)
-		enable_logging: false
+		website_url:           'https://vlang.io'
+		instructions:          instructions(ws)
+		enable_logging:        false
+		enable_skills:         true
+		enable_directory_read: true
 	}
 }
 

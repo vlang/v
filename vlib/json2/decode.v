@@ -215,7 +215,7 @@ fn json_string_end(json string, start int) int {
 }
 
 // word_has_byte reports whether one of the 8 bytes of `word` is `b`.
-@[inline]
+@[ignore_overflow; inline]
 fn word_has_byte(word u64, b u8) bool {
 	// A byte of `diff` is zero where `word` has `b`. The subtraction sets the high bit
 	// of a zero byte, that `~diff` keeps, and without a zero byte no high bit is left.
@@ -433,7 +433,7 @@ fn decoder_for_text(val string, params DecoderOptions) !Decoder {
 		strict:      params.strict
 		values_info: []ValueInfo{cap: value_count_bound(val)}
 	}
-	decoder.check_json_format() or {
+	decoder.check_root_json_format() or {
 		unsafe { decoder.values_info.free() }
 		return err
 	}
@@ -446,7 +446,7 @@ fn decoder_for_text(val string, params DecoderOptions) !Decoder {
 // Use decode_standard to avoid generating JSON5 decoding code for the target type.
 // Input nested deeper than 512 array/object levels errors. Recursive Any values are
 // additionally limited to 256 containers.
-@[manualfree]
+@[inline; manualfree]
 pub fn decode[T](val string, params DecoderOptions) !T {
 	if params.json5 {
 		mut buffer := DecodeBuffer{}
@@ -505,12 +505,24 @@ pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOption
 		unsafe { decoder.source_values_info.free() }
 	}
 	decoder.values_info.clear()
-	decoder.check_json_format()!
+	decoder.check_root_json_format()!
 	return decoder.decode_root[T]()
 }
 
+// default_value prepares a value for reflection or decoding. The decoder validates
+// required fields against the input while populating the struct.
+@[inline]
+fn default_value[T]() T {
+	$if T.unaliased_typ is $struct {
+		return $zero(T)
+	} $else {
+		return T{}
+	}
+}
+
+@[inline]
 fn (mut decoder Decoder) decode_root[T]() !T {
-	mut result := T{}
+	mut result := default_value[T]()
 	$if T.unaliased_typ is $array_dynamic {
 		result.clear()
 		decoder.decode_array(mut result)!
@@ -561,7 +573,7 @@ fn (mut decoder Decoder) decode_option_payload[P](_ ?P) !P {
 	$if P is $pointer {
 		return decoder.decode_array_element(P{})!
 	} $else {
-		mut payload := P{}
+		mut payload := default_value[P]()
 		decoder.decode_value(mut payload)!
 		return payload
 	}
@@ -613,15 +625,22 @@ mut:
 
 @[manualfree; unsafe]
 fn (mut decoder Decoder) cached_struct_field_infos[T]() &StructFieldInfoCache {
-	static cache := &StructFieldInfoCache(nil)
-	static initializing := u64(0)
-	static initialized := u64(0)
+	mut static cache := &StructFieldInfoCache(nil)
+	mut static initializing := u64(0)
+	mut static initialized := u64(0)
 	// Publish immutable field metadata only after its initialization completes.
 	if stdatomic.load_u64(&initialized) == 0 {
 		if stdatomic.fetch_add_u64(&initializing, 1) == 0 {
-			cache = &StructFieldInfoCache{}
+			mut field_count := 0
 			$for field in T.fields {
-				cache.field_infos << struct_field_info(field.name, field.attrs)
+				field_count++
+			}
+			cache = &StructFieldInfoCache(vcalloc_heap(int(sizeof(StructFieldInfoCache))))
+			cache.field_infos = field_cache_array[StructFieldInfo](field_count)
+			mut i := 0
+			$for field in T.fields {
+				cache.field_infos[i] = struct_field_info(field.name, field.attrs)
+				i++
 			}
 			stdatomic.store_u64(&initialized, 1)
 		} else {
@@ -1072,8 +1091,9 @@ fn (mut decoder Decoder) decode_struct_field[F](field &F, is_raw bool, is_requir
 				*field = decoder.decode_new_pointer(*field)!
 			}
 		} $else {
-			mut target := unsafe { field }
-			decoder.decode_value(mut target)!
+			unsafe {
+				decoder.decode_value(mut *field)!
+			}
 		}
 	}
 }
@@ -1287,10 +1307,8 @@ fn (mut decoder Decoder) decode_value[T](mut val T) ! {
 				decoder.decode_struct_fields(mut val, struct_info)!
 			} else if struct_info.value_kind == .null && !decoder.strict
 				&& decoder.current_idx != 0 {
-				// Outside of strict mode a nested `null` is the struct with its default
-				// field values, like in the removed `json` module, which rejected a
-				// `null` root.
-				val = T{}
+				// In lenient mode a nested `null` uses the struct's field defaults.
+				val = $zero(T)
 				decoder.current_idx++
 			} else {
 				decoder.decode_error('Expected object, but got ${struct_info.value_kind}')!
@@ -1350,6 +1368,18 @@ fn (mut decoder Decoder) decode_string[T](mut val T) ! {
 	} else {
 		decoder.decode_error('Expected string, but got ${string_info.value_kind}')!
 	}
+}
+
+// append_surrogate_wtf8 appends the WTF-8 3-byte encoding of the lone UTF-16
+// surrogate unit `unit` (0xD800..0xDFFF) to `buf`. A lone surrogate is not a
+// Unicode scalar value, so it has no UTF-8 encoding; WTF-8 preserves it as the
+// 3-byte sequence its value would have as CESU-8 (e.g. U+D800 as ED A0 80),
+// like JavaScript engines do. JSON written by JavaScript `JSON.stringify` can
+// contain such escapes, so decoding keeps them instead of erroring.
+fn append_surrogate_wtf8(mut buf []u8, unit u32) {
+	buf << u8(0xE0 | (unit >> 12))
+	buf << u8(0x80 | ((unit >> 6) & 0x3F))
+	buf << u8(0x80 | (unit & 0x3F))
 }
 
 // decode_string_value returns the unescaped content of the JSON string described by `string_info`.
@@ -1412,31 +1442,36 @@ fn (mut decoder Decoder) decode_string_value(string_info ValueInfo) !string {
 
 					if unicode_point < 0xD800 || unicode_point > 0xDFFF { // normal utf-8
 						string_buffer << unicode_point.bytes()
-					} else if unicode_point >= 0xDC00 { // trail surrogate -> invalid
-						decoder.decode_error('Got trail surrogate: ${u32(unicode_point):04X} before head surrogate.')!
-					} else { // head surrogate -> treat as utf-16
-						if string_index > string_info.length - 6 {
-							decoder.decode_error('Expected a trail surrogate after a head surrogate, but got no valid escape sequence.')!
+					} else if unicode_point >= 0xDC00 {
+						// A trail surrogate without a head surrogate before it is kept
+						// in its WTF-8 3-byte form, like JavaScript engines do.
+						append_surrogate_wtf8(mut string_buffer, u32(unicode_point))
+					} else {
+						// A head surrogate directly followed by a trail surrogate
+						// escape is the UTF-16 form of one code point above U+FFFF
+						// (RFC 8259, section 7), so the two are joined. Without such
+						// a follower (at the end of the string, before other content,
+						// or before a non-trail escape) the head is kept in its
+						// WTF-8 3-byte form, and the follower is decoded on its own:
+						// it may itself start a pair (e.g. `"\ud83d\ud83d\ude00"` is
+						// a lone surrogate followed by 😀).
+						mut combined := false
+						if string_index + 6 <= string_info.length - 1
+							&& decoder.json[string_info.position + string_index..string_info.position +
+								string_index + 2] == '\\u' {
+							second := rune(strconv.parse_uint(decoder.json[string_info.position + string_index + 2..string_info.position +
+								string_index + 6], 16, 32)!)
+							if second >= 0xDC00 && second <= 0xDFFF {
+								string_index += 6
+								final_unicode_point := (second & 0x3FF) +
+									((unicode_point & 0x3FF) << 10) + 0x10000
+								string_buffer << final_unicode_point.bytes()
+								combined = true
+							}
 						}
-						if decoder.json[string_info.position + string_index..string_info.position +
-							string_index + 2] != '\\u' {
-							decoder.decode_error('Expected a trail surrogate after a head surrogate, but got no valid escape sequence.')!
+						if !combined {
+							append_surrogate_wtf8(mut string_buffer, u32(unicode_point))
 						}
-
-						string_index += 2
-
-						unicode_point2 := rune(strconv.parse_uint(decoder.json[string_info.position + string_index..string_info.position +
-							string_index + 4], 16, 32)!)
-
-						string_index += 4
-
-						if unicode_point2 < 0xDC00 {
-							decoder.decode_error('Expected a trail surrogate after a head surrogate, but got ${u32(unicode_point):04X}.')!
-						}
-
-						final_unicode_point := (unicode_point2 & 0x3FF) +
-							((unicode_point & 0x3FF) << 10) + 0x10000
-						string_buffer << final_unicode_point.bytes()
 					}
 				}
 				else {}
@@ -1494,7 +1529,7 @@ fn (mut decoder Decoder) decode_array[T](mut val []T) ! {
 				decoded << decoder.decode_option_payload(T(none))!
 			}
 		} $else {
-			mut element := T{}
+			mut element := default_value[T]()
 			decoder.decode_element[T](mut element)!
 			decoded << element
 		}
@@ -1579,8 +1614,9 @@ fn (mut decoder Decoder) decode_fixed_array_element[E](element &E) ! {
 			*element = decoder.decode_array_element(*element)!
 		}
 	} $else {
-		mut target := unsafe { element }
-		decoder.decode_value(mut target)!
+		unsafe {
+			decoder.decode_value(mut *element)!
+		}
 	}
 }
 
@@ -1716,7 +1752,7 @@ fn (mut decoder Decoder) decode_map[K, V](mut val map[K]V) ! {
 			}
 			continue
 		}
-		mut map_value := V{}
+		mut map_value := default_value[V]()
 		decoder.decode_element[V](mut map_value)!
 		$if V.unaliased_typ is $map {
 			val[key] = map_value.move()
