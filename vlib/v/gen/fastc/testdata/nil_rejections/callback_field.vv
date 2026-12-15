@@ -1,0 +1,3 @@
+module main
+struct CallbackHolder { mut: callback fn () = unsafe { nil } }
+fn main() { mut h := CallbackHolder{}; h.callback = nil }

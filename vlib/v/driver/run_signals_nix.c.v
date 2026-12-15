@@ -16,10 +16,10 @@ fn wait_run_process(mut process os.Process) !int {
 		return error('could not install run signal handlers')
 	}
 	process.use_pgroup = true
-	$if openbsd {
+	$if openbsd || freebsd {
 		if setup > 0 {
-			// A background tty read on OpenBSD can fail even after SIGCONT
-			// if it began before the foreground handoff.
+			// On OpenBSD and FreeBSD, a background tty read can fail
+			// if it begins before the foreground handoff.
 			process.run_stopped() or {
 				process.close()
 				C.v3_run_signals_finish()
@@ -41,7 +41,7 @@ fn wait_run_process(mut process os.Process) !int {
 	mut signal_number := i32(0)
 	mut failed := C.v3_run_signals_set_pid(i32(process.pid)) != 0
 	if !failed {
-		$if openbsd {
+		$if openbsd || freebsd {
 			process.signal_continue()
 		}
 		failed = C.v3_run_signals_wait(&code, &signal_number) != 0

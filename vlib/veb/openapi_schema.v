@@ -8,7 +8,7 @@ pub type OpenApiSchema = map[string]json2.Any
 
 // schema registers T and its referenced types and returns its OpenAPI schema.
 pub fn (mut doc OpenApiDocument) schema[T]() OpenApiSchema {
-	return doc.schema_value[T](T{})
+	return doc.schema_value[T]($zero(T))
 }
 
 // custom_schema registers a named schema, overriding reflection for that component name.
@@ -208,7 +208,7 @@ fn (mut doc OpenApiDocument) schema_sum_optional[T](_value ?T) OpenApiSchema {
 				'type':          json2.Any('object')
 				'maxProperties': json2.Any(0)
 			}),
-			json2.Any(doc.schema_sum_variant(T{})),
+			json2.Any(doc.schema_sum_variant($zero(T))),
 		])
 	}
 }
@@ -216,7 +216,7 @@ fn (mut doc OpenApiDocument) schema_sum_optional[T](_value ?T) OpenApiSchema {
 fn (mut doc OpenApiDocument) schema_sum_array[T](_value []T) OpenApiSchema {
 	return {
 		'type':  json2.Any('array')
-		'items': json2.Any(doc.schema_sum_variant(T{}))
+		'items': json2.Any(doc.schema_sum_variant($zero(T)))
 	}
 }
 

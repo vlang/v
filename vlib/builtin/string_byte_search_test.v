@@ -5,17 +5,18 @@ fn test_byte_search_respects_unaligned_string_boundaries() {
 	for start in [0, 1, 3, 7, 15, 31] {
 		for size in [0, 1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257] {
 			view := unsafe { tos(&bytes[start], size) }
-			for byte in 0 .. 256 {
-				mut first := -1
-				mut last := -1
-				for i in 0 .. size {
-					if bytes[start + i] == u8(byte) {
-						if first < 0 {
-							first = i
-						}
-						last = i
-					}
+			mut first_indexes := [256]int{init: -1}
+			mut last_indexes := [256]int{init: -1}
+			for i in 0 .. size {
+				byte := bytes[start + i]
+				if first_indexes[byte] < 0 {
+					first_indexes[byte] = i
 				}
+				last_indexes[byte] = i
+			}
+			for byte in 0 .. 256 {
+				first := first_indexes[byte]
+				last := last_indexes[byte]
 				needle_bytes := [u8(byte)]
 				needle := unsafe { tos(&needle_bytes[0], 1) }
 				assert view.index_u8(u8(byte)) == first
@@ -27,6 +28,16 @@ fn test_byte_search_respects_unaligned_string_boundaries() {
 			}
 		}
 	}
+}
+
+@[inline]
+fn byte_search_reference_matches_at(s string, needle string, start int) bool {
+	for i in 0 .. needle.len {
+		if s[start + i] != needle[i] {
+			return false
+		}
+	}
+	return true
 }
 
 fn byte_search_reference_index(s string, needle string) int {
@@ -60,25 +71,24 @@ fn test_short_needle_search_handles_repeated_prefixes_and_nuls() {
 					assert view.index_(needle) == expected
 					assert view.contains(needle) == (expected >= 0)
 					assert view.starts_with(needle) == (expected == 0)
-					mut suffix := false
-					if needle.len <= view.len {
-						suffix = byte_search_reference_index(view[view.len - needle.len..], needle) == 0
-					}
-					assert view.ends_with(needle) == suffix
 					mut last := -1
-					for offset in 0 .. view.len + 1 {
-						if offset + needle.len <= view.len
-							&& byte_search_reference_index(view[offset..], needle) == 0 {
+					for offset := view.len - needle.len; offset >= 0; offset-- {
+						if byte_search_reference_matches_at(view, needle, offset) {
 							last = offset
+							break
 						}
 					}
+					assert view.ends_with(needle) == (last >= 0 && last == view.len - needle.len)
 					assert view.index_last_(needle) == last
 					for offset in [-1, 0, view.len / 2, view.len, view.len + 1] {
 						from := if offset < 0 { 0 } else { offset }
 						mut after := -1
-						if from < view.len {
-							found := byte_search_reference_index(view[from..], needle)
-							if found >= 0 { after = from + found }
+						if from < view.len && last >= from {
+							after = if expected >= from {
+								expected
+							} else {
+								from + byte_search_reference_index(view[from..], needle)
+							}
 						}
 						assert view.index_after_(needle, offset) == after
 						assert (view.index_after(needle, offset) or { -1 }) == after
@@ -96,9 +106,12 @@ fn test_short_needle_search_respects_borrowed_match_boundaries() {
 		for start in 0 .. 20 {
 			mut bytes := []u8{len: start + size + 20, init: 0xff}
 			copy(mut bytes[start..], needle_bytes)
+			// The 0xff padding makes the inserted needle the only full match.
+			match_end := start + size
 			for end in start .. bytes.len + 1 {
 				view := unsafe { tos(bytes.data, end) }
-				assert view.index_(needle) == byte_search_reference_index(view, needle)
+				expected := if end >= match_end { start } else { -1 }
+				assert view.index_(needle) == expected
 			}
 		}
 	}
@@ -153,20 +166,20 @@ fn test_pair_search_respects_every_short_window_and_borrowed_boundary() {
 				for size in 0 .. 35 {
 					mut bytes := []u8{len: start + size + 2, init: first ^ 1}
 					view := unsafe { tos(&bytes[start], size) }
-					assert view.index_(needle) == byte_search_reference_index(view, needle)
+					// A match starts at first, which differs from the filler.
+					assert view.index_(needle) == -1
 					for at in 0 .. size - 1 {
 						bytes[start + at] = first
 						bytes[start + at + 1] = second
-						expected := byte_search_reference_index(view, needle)
-						assert view.index_(needle) == expected
-						assert view.contains(needle) == (expected >= 0)
+						assert view.index_(needle) == at
+						assert view.contains(needle)
 						bytes[start + at] = first ^ 1
 						bytes[start + at + 1] = first ^ 1
 					}
 					// A pair straddling the end must not become an in-span match.
 					if size > 0 { bytes[start + size - 1] = first }
 					bytes[start + size] = second
-					assert view.index_(needle) == byte_search_reference_index(view, needle)
+					assert view.index_(needle) == -1
 				}
 			}
 		}
@@ -180,10 +193,12 @@ fn test_pair_search_rejects_adjacent_mask_borrows() {
 			needle := unsafe { tos(&needle_bytes[0], 2) }
 			mut bytes := []u8{len: 32, init: if index & 1 == 0 { u8(first) } else { u8(second) ^ 1 }}
 			view := unsafe { tos(&bytes[0], bytes.len) }
-			assert view.index_(needle) == byte_search_reference_index(view, needle)
+			// At even offsets the second byte is second ^ 1. An odd match
+			// would require first to equal both second and second ^ 1.
+			assert view.index_(needle) == -1
 			bytes[30] = u8(first)
 			bytes[31] = u8(second)
-			assert view.index_(needle) == byte_search_reference_index(view, needle)
+			assert view.index_(needle) == 30
 		}
 	}
 }

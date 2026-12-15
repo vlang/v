@@ -24,6 +24,9 @@ fn C.madvise(addr voidptr, length uint, advice int) int
 @[unsafe]
 pub fn prealloc_discard_pages(start voidptr, size uint) {
 	$if prealloc && !freestanding && !vinix && (macos || linux) {
+		if prealloc_heap_active() {
+			return
+		}
 		if size < 65_536 || start == unsafe { nil } {
 			return
 		}
@@ -299,10 +302,13 @@ mut:
 	next           &VMemoryBlock   = 0 // 8
 	scope          &VPreallocScope = 0
 	min_block_size int
-	is_scope       bool
-	mmap_allocated bool
-	id             int // 4
-	mallocs        int // 4
+	// Runtime bookkeeping can temporarily bypass this thread's arena. Keep the
+	// state on its TLS root so bootstrap compilers need no additional TLS global.
+	heap_scope_depth int
+	is_scope         bool
+	mmap_allocated   bool
+	id               int // 4
+	mallocs          int // 4
 }
 
 @[heap]
@@ -397,7 +403,25 @@ fn prealloc_scope_remove_block(scope &VPreallocScope, block &VMemoryBlock) {
 
 fn vmemory_abort_on_nil(p voidptr, bytes int) {
 	if unsafe { p == 0 } {
-		C.fprintf(C.stderr, c'could not allocate %td bytes\n', bytes)
+		$if freestanding {
+			// This path must not allocate or depend on libc's stdio buffers.
+			v_memory_panic = true
+			eprint('could not allocate ')
+			mut digits := [24]u8{}
+			mut position := digits.len
+			mut magnitude := if bytes < 0 { uint(0) - uint(bytes) } else { uint(bytes) }
+			for {
+				position--
+				digits[position] = u8(magnitude % 10) + `0`
+				magnitude /= 10
+				if magnitude == 0 { break }
+			}
+			if bytes < 0 { eprint('-') }
+			bare_eprint(&digits[position], u64(digits.len - position))
+			eprint(' bytes\n')
+		} $else {
+			C.fprintf(C.stderr, c'could not allocate %td bytes\n', bytes)
+		}
 		exit(1)
 	}
 }
@@ -580,6 +604,38 @@ fn vmemory_block_current_or_new() &VMemoryBlock {
 	}
 }
 
+// prealloc_heap_begin selects ordinary heap allocation for runtime bookkeeping
+// on this thread. End every scope in LIFO order, before invoking user callbacks
+// or changing/freeing the current arena. Allocations released or resized inside
+// this scope must also belong to the ordinary heap, not a preallocated arena.
+@[inline; unsafe]
+pub fn prealloc_heap_begin() voidptr {
+	unsafe {
+		mut block := vmemory_block_current_or_new()
+		block.heap_scope_depth++
+		return block
+	}
+}
+
+// prealloc_heap_end restores the allocation policy saved by prealloc_heap_begin.
+// The token is valid only on the same thread while its arena remains current.
+@[inline; unsafe]
+pub fn prealloc_heap_end(token voidptr) {
+	unsafe {
+		mut block := g_memory_block
+		if block == nil || voidptr(block) != token || block.heap_scope_depth == 0 {
+			panic('invalid prealloc heap scope')
+		}
+		block.heap_scope_depth--
+	}
+}
+
+@[inline]
+fn prealloc_heap_active() bool {
+	block := g_memory_block
+	return block != unsafe { nil } && block.heap_scope_depth != 0
+}
+
 // Keep thread initialization and block growth out of the allocation fast path.
 @[noinline; unsafe]
 fn vmemory_block_init_thread() &VMemoryBlock {
@@ -651,6 +707,10 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 		// itself. Thread-local access can be a library call (cc -O0 TLS,
 		// pthread-key emulation), so the fast path must not repeat it.
 		mut mb := vmemory_block_current_or_new()
+		if _unlikely_(mb.heap_scope_depth != 0) {
+			// Over-aligned memdup uses its ordinary aligned allocation path.
+			return vcalloc_heap(n)
+		}
 		$if prealloc_trace_malloc ? {
 			C.fprintf(C.stderr, c'vmemory_block_malloc g_memory_block.id: %d, n: %lld align: %d\n', mb.id, n, align)
 		}
@@ -769,8 +829,9 @@ fn prealloc_vinit() {
 		C.fprintf(C.stderr, c'prealloc_vinit started\n')
 	}
 	unsafe {
-		mut root := vmemory_block_new(nil, int(prealloc_block_size), 0)
-		g_memory_block = root
+		// Global initializers can allocate before builtin_init. Keep their root
+		// attached so thread/process cleanup also releases those early blocks.
+		vmemory_block_current_or_new()
 		at_exit(prealloc_vcleanup) or {}
 	}
 }

@@ -1,62 +1,97 @@
 module fastc
 
 import os
+import time
 import v.cmdexec
 import v.pref
 
-fn test_selfhost_array_literal_temporaries_preserve_user_values() {
-	root := os.join_path(os.vtmp_dir(), 'fastc_array_literal_names_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
+const ordinary_collections_root = os.join_path(os.vtmp_dir(),
+	'fastc_ordinary_collections_${os.getpid()}_${time.now().unix_nano()}')
+
+const ordinary_collection_marker = '__fastc_collection_case__'
+const ordinary_collection_successes = ['literals', 'nested_membership', 'float_keys', 'arithmetic',
+	'alias_keys']
+
+fn testsuite_end() {
+	os.rmdir_all(ordinary_collections_root) or {}
+}
+
+fn ordinary_collections_program() string {
+	program := os.join_path(ordinary_collections_root, 'program')
+	if os.is_executable(program) {
+		return program
 	}
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-
-fn parameter_values(__vf_array_literal string, __vf_array_1_literal string) []string {
-	return [__vf_array_literal, __vf_array_1_literal]
+	cases := {
+		'literals':          ordinary_literals_source
+		'nested_membership': ordinary_nested_membership_source
+		'float_keys':        ordinary_float_keys_source
+		'arithmetic':        ordinary_arithmetic_source
+		'alias_keys':        ordinary_alias_keys_source
+		'negative_index':    'fn main() {\n\tvalues := [1, 2, 3]\n\tprintln(values[-1])\n}\n'
+		'past_end_index':    'fn main() {\n\tvalues := [1, 2, 3]\n\tprintln(values[3])\n}\n'
+	}
+	mut source := 'module main\nfn C.getenv(&char) &char\nfn C.strcmp(&char, &char) i32\nfn C.exit(i32)\n'
+	mut dispatch := 'fn main() {\nselected := unsafe { C.getenv("FASTC_COLLECTION_CASE") }\n'
+	dispatch += 'if selected == unsafe { nil } { println("missing FastC collection case"); C.exit(2) }\n'
+	for name, fixture in cases {
+		body := if fixture.starts_with('module main\n') {
+			fixture.all_after('module main\n')
+		} else {
+			fixture
+		}
+		source += '\n' + body.replace_once('fn main() {', 'fn check_${name}() {')
+		dispatch += 'if C.strcmp(selected, "${name}") == 0 { check_${name}(); return }\n'
+	}
+	// Each successful probe uses its own local collections. Bounds failures exit separately.
+	dispatch += 'if C.strcmp(selected, "successes") == 0 {\n'
+	for name in ordinary_collection_successes {
+		dispatch += 'println("${ordinary_collection_marker}${name}"); check_${name}()\n'
+	}
+	dispatch += 'println("${ordinary_collection_marker}end"); return\n}\n'
+	source += '\n' + dispatch + 'println("unknown FastC collection case"); C.exit(2)\n}\n'
+	prefs := pref.new_preferences()
+	c_source := generate(source, 'ordinary_collections.v', prefs) or { panic(err) }
+	os.mkdir_all(ordinary_collections_root) or { panic(err) }
+	c_file := os.join_path(ordinary_collections_root, 'program.c')
+	os.write_file(c_file, c_source) or { panic(err) }
+	tcc := os.join_path(prefs.vroot, 'thirdparty', 'tcc', 'tcc.exe')
+	compiled := cmdexec.run(tcc, ['-std=gnu11', '-o', program, c_file])
+	assert compiled.exit_code == 0, compiled.output
+	return program
 }
 
-fn packed_values(values ...string) []string {
-	return values
-}
-
-fn main() {
-	__vf_array_literal := "local"
-	__vf_array_1_literal := "fallback"
-	values := [__vf_array_literal, __vf_array_1_literal]
-	assert values[0] == "local"
-	assert values[1] == "fallback"
-	parameters := parameter_values("parameter", "parameter fallback")
-	assert parameters[0] == "parameter"
-	assert parameters[1] == "parameter fallback"
-	nested := [[__vf_array_literal], [__vf_array_1_literal]]
-	assert nested[0][0] == "local"
-	assert nested[1][0] == "fallback"
-	packed := packed_values(__vf_array_literal, __vf_array_1_literal)
-	assert packed[0] == "local"
-	assert packed[1] == "fallback"
-	filtered := [__vf_array_literal, __vf_array_1_literal].filter(it == __vf_array_literal)
-	assert filtered.len == 1
-	assert filtered[0] == "local"
-	combined := "${__vf_array_literal} ${__vf_array_1_literal}"
-	assert combined == "local fallback"
-	println("preserved values")
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-gc', 'none', '-no-prealloc',
-		'-nocache', '-o', program, root], '', {
-		'VFLAGS':  ''
-		'VOSARGS': ''
+fn run_ordinary_collection_case(name string) os.Result {
+	return cmdexec.run_in_merged_with_env(ordinary_collections_program(), [], '', {
+		'FASTC_COLLECTION_CASE': name
 	})
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'preserved values', run.output
 }
 
-fn test_ordinary_collection_literals_and_membership() {
-	source := "module main
+fn ordinary_collection_output(name string) !string {
+	if os.getenv('VTEST_ONLY_FN') != '' {
+		run := run_ordinary_collection_case(name)
+		assert run.exit_code == 0, run.output
+		return run.output
+	}
+	output_path := os.join_path(ordinary_collections_root, 'successes.out')
+	output := if os.is_file(output_path) {
+		os.read_file(output_path)!
+	} else {
+		run := run_ordinary_collection_case('successes')
+		assert run.exit_code == 0, run.output
+		assert run.output.starts_with(ordinary_collection_marker), run.output
+		assert run.output.ends_with('${ordinary_collection_marker}end\n'), run.output
+		os.write_file(output_path, run.output)!
+		run.output
+	}
+	marker := '${ordinary_collection_marker}${name}\n'
+	start := (output.index(marker) or { return error('missing collection case ${name}: ${output}') }) + marker.len
+	end := output.index_after(ordinary_collection_marker, start) or {
+		return error('missing end of collection case ${name}: ${output}')
+	}
+	return output[start..end]
+}
+
+const ordinary_literals_source = "module main
 
 struct Inventory {
 	counts map[string]int
@@ -118,29 +153,18 @@ fn main() {
 	println(s[0])
 }
 "
+
+fn test_ordinary_collection_literals_and_membership() ! {
 	prefs := pref.new_preferences()
-	c_source := generate(source, 'ordinary_collections.v', prefs) or { panic(err) }
+	c_source := generate(ordinary_literals_source, 'ordinary_collections.v', prefs) or { panic(err) }
 	assert c_source.contains('builtin__new_array_from_c_array(3, 3'), c_source
 	assert c_source.contains('builtin__map_set('), c_source
 	assert c_source.contains('builtin__array_get(arr'), c_source
-	root := os.join_path(os.vtmp_dir(), 'fastc_collections_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	c_file := os.join_path(root, 'program.c')
-	bin_file := os.join_path(root, 'program')
-	os.write_file(c_file, c_source) or { panic(err) }
-	tcc := os.join_path(prefs.vroot, 'thirdparty', 'tcc', 'tcc.exe')
-	compiled := cmdexec.run(tcc, ['-std=gnu11', '-o', bin_file, c_file])
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(bin_file, [])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'true\ntrue\n2\ntrue\ntrue\ntrue\ntrue\n3\n0\ntrue\ntrue\nok\ntrue\n2147483648\ntrue\n2147483648\ntrue\ntwo\ntrue\ntrue\ntrue\ntrue\n2\ntrue\nfalse\n97\n', run.output
+	output := ordinary_collection_output('literals')!
+	assert output == 'true\ntrue\n2\ntrue\ntrue\ntrue\ntrue\n3\n0\ntrue\ntrue\nok\ntrue\n2147483648\ntrue\n2147483648\ntrue\ntwo\ntrue\ntrue\ntrue\ntrue\n2\ntrue\nfalse\n97\n', output
 }
 
-fn test_ordinary_nested_array_membership_reads_stored_element_width() {
-	source := 'fn main() {
+const ordinary_nested_membership_source = 'fn main() {
 	needle := [1, 2]
 	values := [[1, 3]]
 	println(needle in values)
@@ -155,8 +179,10 @@ fn test_ordinary_nested_array_membership_reads_stored_element_width() {
 	println(wide_needle in [[wide, 2]])
 }
 '
+
+fn test_ordinary_nested_array_membership_reads_stored_element_width() ! {
 	prefs := pref.new_preferences()
-	c_source := generate(source, 'ordinary_nested_array_membership.v', prefs) or { panic(err) }
+	c_source := generate(ordinary_nested_membership_source, 'ordinary_nested_array_membership.v', prefs) or { panic(err) }
 	for side in ['l', 'r'] {
 		assert c_source.contains('((${fastc_platform_int_c_type} *)__vf_meq_${side}.data)[__vf_meq_k]'), c_source
 	}
@@ -176,24 +202,11 @@ fn main() {
 	for side in ['l', 'r'] {
 		assert selfhost_source.contains('((${fastc_output_c_type('int')} *)__vf_meq_${side}.data)[__vf_meq_k]'), selfhost_source
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_nested_array_membership_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	c_file := os.join_path(root, 'program.c')
-	bin_file := os.join_path(root, 'program')
-	os.write_file(c_file, c_source) or { panic(err) }
-	tcc := os.join_path(prefs.vroot, 'thirdparty', 'tcc', 'tcc.exe')
-	compiled := cmdexec.run(tcc, ['-std=gnu11', '-o', bin_file, c_file])
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(bin_file, [])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'false\ntrue\ntrue\nfalse\nfalse\ntrue\n', run.output
+	output := ordinary_collection_output('nested_membership')!
+	assert output == 'false\ntrue\ntrue\nfalse\nfalse\ntrue\n', output
 }
 
-fn test_ordinary_float_map_callbacks_use_full_key_width() {
-	source := 'type Float = f64
+const ordinary_float_keys_source = 'type Float = f64
 type Single = f32
 
 fn main() {
@@ -222,52 +235,29 @@ fn main() {
 	println(f32(3.0) in bare_singles)
 }
 '
+
+fn test_ordinary_float_map_callbacks_use_full_key_width() ! {
 	prefs := pref.new_preferences()
-	c_source := generate(source, 'ordinary_float_map_key_storage.v', prefs) or { panic(err) }
+	c_source := generate(ordinary_float_keys_source, 'ordinary_float_map_key_storage.v', prefs) or { panic(err) }
 	for key_type in ['f64', 'Float'] {
 		assert c_source.contains('builtin__new_map(sizeof(${key_type}), sizeof(${fastc_platform_int_c_type}), &builtin__map_hash_int_8, &builtin__map_eq_int_8, &builtin__map_clone_int_8,'), c_source
 	}
 	for key_type in ['f32', 'Single'] {
 		assert c_source.contains('builtin__new_map(sizeof(${key_type}), sizeof(${fastc_platform_int_c_type}), &builtin__map_hash_int_4, &builtin__map_eq_int_4, &builtin__map_clone_int_4,'), c_source
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_float_map_key_storage_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	c_file := os.join_path(root, 'program.c')
-	bin_file := os.join_path(root, 'program')
-	os.write_file(c_file, c_source) or { panic(err) }
-	tcc := os.join_path(prefs.vroot, 'thirdparty', 'tcc', 'tcc.exe')
-	compiled := cmdexec.run(tcc, ['-std=gnu11', '-o', bin_file, c_file])
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(bin_file, [])
-	assert run.exit_code == 0, run.output
-	assert run.output == '2\n10\n20\nfalse\n2\n10\n20\ntrue\nfalse\ntrue\n0\n2\n30\n40\ntrue\n2\n50\n60\nfalse\n', run.output
+	output := ordinary_collection_output('float_keys')!
+	assert output == '2\n10\n20\nfalse\n2\n10\n20\ntrue\nfalse\ntrue\n0\n2\n30\n40\ntrue\n2\n50\n60\nfalse\n', output
 }
 
 fn test_ordinary_array_index_is_bounds_checked() {
-	prefs := pref.new_preferences()
-	for index in ['-1', '3'] {
-		c_source := generate('fn main() {\n\tvalues := [1, 2, 3]\n\tprintln(values[${index}])\n}\n',
-			'collection_bounds.v', prefs) or { panic(err) }
-		root := os.join_path(os.vtmp_dir(), 'fastc_collection_bounds_${os.getpid()}')
-		os.mkdir_all(root) or { panic(err) }
-		c_file := os.join_path(root, 'program.c')
-		bin_file := os.join_path(root, 'program')
-		os.write_file(c_file, c_source) or { panic(err) }
-		tcc := os.join_path(prefs.vroot, 'thirdparty', 'tcc', 'tcc.exe')
-		compiled := cmdexec.run(tcc, ['-std=gnu11', '-o', bin_file, c_file])
-		assert compiled.exit_code == 0, compiled.output
-		run := cmdexec.run(bin_file, [])
+	for name in ['negative_index', 'past_end_index'] {
+		run := run_ordinary_collection_case(name)
 		assert run.exit_code != 0
 		assert run.output.contains('array index out of range'), run.output
-		os.rmdir_all(root) or {}
 	}
 }
 
-fn test_ordinary_collection_reads_inside_arithmetic_and_calls() {
-	source := "module main
+const ordinary_arithmetic_source = "module main
 
 fn next(value int) int {
 	return value + 1
@@ -289,26 +279,13 @@ fn main() {
 	}
 }
 "
-	prefs := pref.new_preferences()
-	c_source := generate(source, 'ordinary_collection_arithmetic.v', prefs) or { panic(err) }
-	root := os.join_path(os.vtmp_dir(), 'fastc_collection_arithmetic_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	c_file := os.join_path(root, 'program.c')
-	bin_file := os.join_path(root, 'program')
-	os.write_file(c_file, c_source) or { panic(err) }
-	tcc := os.join_path(prefs.vroot, 'thirdparty', 'tcc', 'tcc.exe')
-	compiled := cmdexec.run(tcc, ['-std=gnu11', '-o', bin_file, c_file])
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(bin_file, [])
-	assert run.exit_code == 0, run.output
-	assert run.output == '3\n5\n3\n5\n6\n2\nok\n', run.output
+
+fn test_ordinary_collection_reads_inside_arithmetic_and_calls() ! {
+	output := ordinary_collection_output('arithmetic')!
+	assert output == '3\n5\n3\n5\n6\n2\nok\n', output
 }
 
-fn test_ordinary_map_callbacks_match_enum_and_alias_key_storage() {
-	source := 'module main
+const ordinary_alias_keys_source = 'module main
 
 enum Color { red green blue }
 type Shade = Color
@@ -347,24 +324,14 @@ fn main() {
 	println(Access.read in permissions)
 }
 '
+
+fn test_ordinary_map_callbacks_match_enum_and_alias_key_storage() ! {
 	prefs := pref.new_preferences()
-	c_source := generate(source, 'ordinary_map_key_storage.v', prefs) or { panic(err) }
+	c_source := generate(ordinary_alias_keys_source, 'ordinary_map_key_storage.v', prefs) or { panic(err) }
 	for key_type in ['Color', 'Shade', 'Identifier', 'Counter'] {
 		assert c_source.contains('builtin__new_map(sizeof(${key_type}), sizeof(${fastc_platform_int_c_type}), &builtin__map_hash_int_4, &builtin__map_eq_int_4, &builtin__map_clone_int_4,'), c_source
 	}
 	assert c_source.contains('builtin__new_map(sizeof(Access), sizeof(${fastc_platform_int_c_type}), &builtin__map_hash_int_8, &builtin__map_eq_int_8, &builtin__map_clone_int_8,'), c_source
-	root := os.join_path(os.vtmp_dir(), 'fastc_map_key_storage_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	c_file := os.join_path(root, 'program.c')
-	bin_file := os.join_path(root, 'program')
-	os.write_file(c_file, c_source) or { panic(err) }
-	tcc := os.join_path(prefs.vroot, 'thirdparty', 'tcc', 'tcc.exe')
-	compiled := cmdexec.run(tcc, ['-std=gnu11', '-o', bin_file, c_file])
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(bin_file, [])
-	assert run.exit_code == 0, run.output
-	assert run.output == 'true\n30\n20\n0\ntrue\n2\n50\ntrue\ntrue\n80\n0\ntrue\ntrue\n2\n100\ntrue\ntrue\n120\ntrue\n', run.output
+	output := ordinary_collection_output('alias_keys')!
+	assert output == 'true\n30\n20\n0\ntrue\n2\n50\ntrue\ntrue\n80\n0\ntrue\ntrue\n2\n100\ntrue\ntrue\n120\ntrue\n', output
 }

@@ -1,5 +1,6 @@
 module types
 
+import hash as hashing
 import os
 import strconv
 import strings
@@ -213,10 +214,7 @@ fn (mut tc TypeChecker) check_statement_sequence(node flat.Node, body_start int,
 fn (tc &TypeChecker) match_branch_enum_context(tail_id flat.NodeId) ?Type {
 	branch_id := tc.direct_parent_id(tail_id)
 	match_id := tc.direct_parent_id(branch_id)
-	if !tc.valid_node_id(match_id) {
-		return none
-	}
-	match_node := tc.a.node(match_id)
+	match_node := tc.checked_node(match_id) or { return none }
 	if match_node.kind != .match_stmt || match_node.children_count < 2 {
 		return none
 	}
@@ -323,10 +321,7 @@ fn (tc &TypeChecker) unreachable_statement_diagnostic_pos(id flat.NodeId) token.
 }
 
 fn (mut tc TypeChecker) check_unused_expression_statement(id flat.NodeId) {
-	if !tc.valid_node_id(id) {
-		return
-	}
-	stmt := tc.a.node(id)
+	stmt := tc.checked_node(id) or { return }
 	if stmt.kind != .expr_stmt || stmt.children_count != 1 {
 		return
 	}
@@ -349,10 +344,7 @@ fn (mut tc TypeChecker) check_unused_expression_statement(id flat.NodeId) {
 	if tc.expression_node_used_as_value(expr_id) {
 		return
 	}
-	if tc.expr_is_multi_assignment_tail_value(expr_id) {
-		return
-	}
-	if tc.expr_is_inside_string_interpolation(id) {
+	if tc.expr_is_multi_assignment_tail_value(expr_id) || tc.expr_is_inside_string_interpolation(id) {
 		return
 	}
 	if semantic.kind == .empty {
@@ -564,8 +556,7 @@ fn (tc &TypeChecker) unused_literal_has_trailing_token(stmt flat.Node, expr flat
 	if stmt.pos.id != expr.pos.id || stmt.pos.end <= expr.pos.end {
 		return false
 	}
-	file := tc.a.source_files[expr.pos.id] or { return false }
-	source := tc.source_texts_by_file[file.name] or { return false }
+	source := tc.source_for_file(expr.pos.id) or { return false }
 	start := int_max(0, int_min(expr.pos.end, source.len))
 	end := int_max(start, int_min(stmt.pos.end, source.len))
 	for c in source[start..end] {
@@ -577,8 +568,7 @@ fn (tc &TypeChecker) unused_literal_has_trailing_token(stmt flat.Node, expr flat
 }
 
 fn (tc &TypeChecker) unused_literal_starts_source_line(expr flat.Node) bool {
-	file := tc.a.source_files[expr.pos.id] or { return false }
-	source := tc.source_texts_by_file[file.name] or { return false }
+	source := tc.source_for_file(expr.pos.id) or { return false }
 	end := int_max(0, int_min(expr.pos.offset, source.len))
 	mut start := end
 	for start > 0 && source[start - 1] != `\n` {
@@ -594,19 +584,13 @@ fn (tc &TypeChecker) unused_literal_starts_source_line(expr flat.Node) bool {
 
 fn (tc &TypeChecker) unused_literal_is_nonfinal_function_block_tail(stmt_id flat.NodeId) bool {
 	block_id := tc.direct_parent_id(stmt_id)
-	if !tc.valid_node_id(block_id) {
-		return false
-	}
-	block := tc.a.node(block_id)
+	block := tc.checked_node(block_id) or { return false }
 	if block.kind != .block || block.children_count == 0
 		|| tc.a.child(block, block.children_count - 1) != stmt_id {
 		return false
 	}
 	parent_id := tc.direct_parent_id(block_id)
-	if !tc.valid_node_id(parent_id) {
-		return false
-	}
-	parent := tc.a.node(parent_id)
+	parent := tc.checked_node(parent_id) or { return false }
 	return parent.kind == .fn_decl && parent.children_count > 0
 		&& tc.a.child(parent, parent.children_count - 1) != block_id
 }
@@ -615,10 +599,7 @@ fn (tc &TypeChecker) expr_is_inside_string_interpolation(id flat.NodeId) bool {
 	mut current := id
 	for _ in 0 .. 32 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind == .string_interp {
 			return true
 		}
@@ -635,10 +616,7 @@ fn (tc &TypeChecker) expr_is_nested_value_tail(stmt_id flat.NodeId) bool {
 	mut passed_branch := false
 	for _ in 0 .. 32 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		match parent.kind {
 			.block, .match_branch {
 				if parent.children_count == 0
@@ -714,10 +692,7 @@ fn (tc &TypeChecker) expr_is_nested_value_tail(stmt_id flat.NodeId) bool {
 
 fn (tc &TypeChecker) expr_is_direct_call_argument(id flat.NodeId) bool {
 	parent_id := tc.direct_parent_id(id)
-	if !tc.valid_node_id(parent_id) {
-		return false
-	}
-	parent := tc.a.node(parent_id)
+	parent := tc.checked_node(parent_id) or { return false }
 	if parent.kind != .call || parent.children_count < 2 {
 		return false
 	}
@@ -733,10 +708,7 @@ fn (tc &TypeChecker) node_is_inside_for_statement(id flat.NodeId) bool {
 	mut current := id
 	for _ in 0 .. 64 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind in [.for_stmt, .for_in_stmt] {
 			return true
 		}
@@ -818,10 +790,7 @@ fn (mut tc TypeChecker) check_must_use_call(id flat.NodeId, node flat.Node) {
 
 @[direct_array_access]
 fn (mut tc TypeChecker) check_branch_node(id flat.NodeId, value_tail bool) {
-	if !tc.valid_node_id(id) {
-		return
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return }
 	if node.kind == .block {
 		tc.push_scope()
 		$if ownership ? {
@@ -847,7 +816,7 @@ fn (mut tc TypeChecker) record_preflight_option_layer(id flat.NodeId, condition 
 			continue
 		}
 		previous := tc.smartcasts[binding.name] or {
-			tc.cur_scope.lookup(binding.name) or { builtin_void_type }
+			tc.cur_scope.lookup_id(flat.source_type_id(binding.name)) or { builtin_void_type }
 		}
 		// Rechecking the same optional variant preserves its earlier none guard.
 		if unalias_type(previous).source_type_id() != target.source_type_id() {
@@ -874,13 +843,7 @@ fn (mut tc TypeChecker) apply_post_if_exit_smartcasts(id flat.NodeId) {
 }
 
 fn (mut tc TypeChecker) apply_post_assert_smartcasts(id flat.NodeId) {
-	if !tc.valid_node_id(id) {
-		return
-	}
-	node := tc.a.node(id)
-	if node.kind != .assert_stmt || node.children_count == 0 {
-		return
-	}
+	node := tc.nonempty_node_of_kind(id, .assert_stmt) or { return }
 	condition_id := tc.a.child(node, 0)
 	condition := tc.a.node(condition_id)
 	if condition.kind == .infix && condition.op in [.eq, .ne]
@@ -958,10 +921,7 @@ fn (tc &TypeChecker) none_guard_fallthrough_unwraps_in_layer(id flat.NodeId, key
 	mut current := id
 	mut parent_id := tc.direct_parent_id(current)
 	for _ in 0 .. 1024 {
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind in [.block, .fn_decl, .match_branch, .for_stmt, .for_in_stmt, .lock_expr,
 			.defer_stmt, .select_branch] {
 			mut index := -1
@@ -1020,18 +980,12 @@ fn (tc &TypeChecker) none_guard_fallthrough_unwraps_in_layer(id flat.NodeId, key
 // is_none_guard_exit_for_key reports whether `id` is `if key == none { return }`
 // (the condition may be parenthesized; the then-branch must always exit).
 fn (tc &TypeChecker) is_none_guard_exit_for_key(id flat.NodeId, key string) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return false }
 	if node.kind != .if_expr || node.children_count < 2 {
 		return false
 	}
 	cond_id := tc.unwrap_paren_expr_id(tc.a.child(node, 0))
-	if !tc.valid_node_id(cond_id) {
-		return false
-	}
-	cond := tc.a.node(cond_id)
+	cond := tc.checked_node(cond_id) or { return false }
 	if cond.kind != .infix || cond.op != .eq || cond.children_count < 2 {
 		return false
 	}
@@ -1044,10 +998,7 @@ fn (tc &TypeChecker) is_none_guard_exit_for_key(id flat.NodeId, key string) bool
 }
 
 fn (tc &TypeChecker) post_if_exit_smartcasts(id flat.NodeId) []LocalBinding {
-	if !tc.valid_node_id(id) {
-		return []LocalBinding{}
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return []LocalBinding{} }
 	if node.kind != .if_expr || node.children_count < 2 {
 		return []LocalBinding{}
 	}
@@ -1069,18 +1020,12 @@ fn (tc &TypeChecker) post_if_exit_smartcasts(id flat.NodeId) []LocalBinding {
 }
 
 fn (tc &TypeChecker) negated_is_smartcast(cond_id flat.NodeId) ?LocalBinding {
-	if !tc.valid_node_id(cond_id) {
-		return none
-	}
-	cond := tc.a.nodes[int(cond_id)]
+	cond := tc.checked_node_value(cond_id) or { return none }
 	if cond.kind != .prefix || cond.op != .not || cond.children_count == 0 {
 		return none
 	}
 	inner_id := tc.a.child(&cond, 0)
-	if !tc.valid_node_id(inner_id) {
-		return none
-	}
-	inner := tc.a.nodes[int(inner_id)]
+	inner := tc.checked_node_value(inner_id) or { return none }
 	if inner.kind != .is_expr || inner.children_count == 0 {
 		return none
 	}
@@ -1100,19 +1045,13 @@ fn (tc &TypeChecker) negated_is_smartcast(cond_id flat.NodeId) ?LocalBinding {
 
 // branch_has_value_tail converts branch has value tail data for types.
 fn (tc &TypeChecker) branch_has_value_tail(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind == .block {
 		if node.children_count == 0 {
 			return false
 		}
 		last_id := tc.a.child(&node, node.children_count - 1)
-		if !tc.valid_node_id(last_id) {
-			return false
-		}
-		last := tc.a.nodes[int(last_id)]
+		last := tc.checked_node_value(last_id) or { return false }
 		return last.kind in [.expr_stmt, .if_expr, .match_stmt, .comptime_if]
 			|| (last.kind == .block && tc.branch_has_value_tail(last_id))
 	}
@@ -1122,10 +1061,7 @@ fn (tc &TypeChecker) branch_has_value_tail(id flat.NodeId) bool {
 			return false
 		}
 		last_id := tc.a.child(&node, node.children_count - 1)
-		if !tc.valid_node_id(last_id) {
-			return false
-		}
-		last := tc.a.nodes[int(last_id)]
+		last := tc.checked_node_value(last_id) or { return false }
 		return last.kind in [.expr_stmt, .if_expr, .match_stmt, .comptime_if]
 			|| (last.kind == .block && tc.branch_has_value_tail(last_id))
 	}
@@ -1222,10 +1158,7 @@ fn (mut tc TypeChecker) check_bool_condition(cond_id flat.NodeId) {
 }
 
 fn (tc &TypeChecker) expr_contains_invalid_variable_binding(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return false }
 	if node.kind == .ident {
 		if typ := tc.non_file_scope_type(node.value) {
 			if typ is Unknown && typ.reason == 'invalid variable' {
@@ -1294,10 +1227,7 @@ fn (tc &TypeChecker) postfix_is_c_style_for_condition(id flat.NodeId) bool {
 	mut current := id
 	for _ in 0 .. 64 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind == .paren {
 			current = parent_id
 			continue
@@ -1312,10 +1242,7 @@ fn (tc &TypeChecker) postfix_is_direct_return_value(id flat.NodeId) bool {
 	mut current := id
 	for _ in 0 .. 64 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind == .paren {
 			current = parent_id
 			continue
@@ -1333,10 +1260,7 @@ fn (tc &TypeChecker) postfix_is_direct_unsafe_decl_value(id flat.NodeId) bool {
 	mut current := id
 	for _ in 0 .. 64 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind == .paren {
 			current = parent_id
 			continue
@@ -1351,10 +1275,7 @@ fn (tc &TypeChecker) postfix_is_struct_field_default(id flat.NodeId) bool {
 	mut current := id
 	for _ in 0 .. 64 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind == .paren {
 			current = parent_id
 			continue
@@ -1384,10 +1305,7 @@ fn (mut tc TypeChecker) check_postfix_value_uses_preflight() {
 			continue
 		}
 		file := tc.a.source_files[node.pos.id] or { continue }
-		if tc.diagnostic_files.len > 0 && file.name !in tc.diagnostic_files {
-			continue
-		}
-		if tc.file_has_global_receiver(file.name) {
+		if (tc.diagnostic_files.len > 0 && file.name !in tc.diagnostic_files) || tc.file_has_global_receiver(file.name) {
 			continue
 		}
 		op := if node.op == .inc { '++' } else { '--' }
@@ -1433,7 +1351,7 @@ fn postfix_operator_closes_group(source string, end int) bool {
 // pointer), so that only a smartcast made its type a payload.
 fn (tc &TypeChecker) if_guard_operand_declared_optional(rhs_node flat.Node) bool {
 	if rhs_node.kind == .ident {
-		if declared := tc.cur_scope.lookup(rhs_node.value) {
+		if declared := tc.cur_scope.lookup_id(rhs_node.name_id()) {
 			clean := unalias_type(unwrap_pointer(declared))
 			return clean is OptionType || clean is ResultType
 		}
@@ -1468,19 +1386,6 @@ fn (mut tc TypeChecker) check_if_guard(id flat.NodeId, node flat.Node) []LocalBi
 	for rhs_node.kind == .paren && rhs_node.children_count == 1 {
 		rhs_node = tc.a.child_node(rhs_node, 0)
 	}
-	if rhs_node.kind == .prefix && rhs_node.op == .amp && rhs_node.children_count > 0 {
-		mut address_child := tc.a.child_node(rhs_node, 0)
-		if address_child.kind == .paren && address_child.children_count > 0 {
-			address_child = tc.a.child_node(address_child, 0)
-		}
-		if address_child.kind == .selector {
-			if declared := tc.selector_declared_value_type(*address_child) {
-				if unalias_type(declared) is OptionType {
-					return []LocalBinding{}
-				}
-			}
-		}
-	}
 	if rhs_node.kind == .ident {
 		if base := tc.mut_param_base_for_current_ident(rhs_node.value, rhs_type) {
 			rhs_type = base
@@ -1490,7 +1395,7 @@ fn (mut tc TypeChecker) check_if_guard(id flat.NodeId, node flat.Node) []LocalBi
 		// the declared option.
 		if rhs_type !is OptionType && rhs_type !is ResultType
 			&& tc.if_guard_follows_none_check(id, rhs_node.value) {
-			if declared := tc.cur_scope.lookup(rhs_node.value) {
+			if declared := tc.cur_scope.lookup_id(rhs_node.name_id()) {
 				if declared is OptionType {
 					rhs_type = declared
 				}
@@ -1696,8 +1601,7 @@ fn (tc &TypeChecker) if_guard_unknown_bindings(lhs_ids []flat.NodeId, is_mut boo
 }
 
 fn (tc &TypeChecker) if_guard_diagnostic_pos(node flat.Node) token.Pos {
-	file := tc.a.source_files[node.pos.id] or { return node.pos }
-	source := tc.source_texts_by_file[file.name] or { return node.pos }
+	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	start_limit := int_max(0, int_min(node.pos.offset, source.len))
 	line_start := if idx := source[..start_limit].last_index('\n') { idx + 1 } else { 0 }
 	prefix := source[line_start..start_limit]
@@ -1952,9 +1856,6 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 			&& subject_type is SumType
 			&& tc.match_branch_all_sum_type_patterns(subject_type, branch, n_conds) {
 			tc.record_multi_pattern_return_mismatch(subject_type, branch, n_conds, subject_key)
-			$if ownership ? {
-				tc.ownership_mark_scope_node(branch_id)
-			}
 			for j in 0 .. n_conds {
 				tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_base.clone()
 				tc.fn_context.pointer_binding_value_keys =
@@ -1968,14 +1869,19 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 
 				tc.smartcasts = clone_smartcasts(saved_smartcasts)
 				tc.smartcasts[subject_key] = tc.parse_type(smartcast_type_source_id)
+				// Lowering emits one branch per variant. Each starts with the same
+				// owners and consumes its own cleanup slots, including nested scopes.
 				tc.push_scope()
+				$if ownership ? {
+					tc.ownership_mark_scope_node(branch_id)
+				}
 				tc.check_statement_sequence(branch, n_conds, value_context)
 				tc.pop_scope()
+				$if ownership ? {
+					tc.ownership_end_branch(branch_id)
+				}
 			}
 			tc.smartcasts = saved_smartcasts
-			$if ownership ? {
-				tc.ownership_end_branch(branch_id)
-			}
 			if !tc.match_branch_definitely_returns(branch) {
 				unsafe_alias_paths << tc.fn_context.unsafe_reference_alias_owners.clone()
 				pointer_alias_paths << snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
@@ -2015,6 +1921,8 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 				tc.smartcasts[subject_key] = tc.parse_type(common_iface_source_id)
 			}
 		}
+		enum_narrowing_key, saved_enum_narrowing, had_enum_narrowing := tc.push_enum_match_narrowing(subject_id,
+			subject_type, branch, n_conds)
 		tc.push_scope()
 		$if ownership ? {
 			tc.ownership_mark_scope_node(branch_id)
@@ -2022,6 +1930,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 		tc.declare_named_variant_binding(subject_type, branch, n_conds)
 		tc.check_statement_sequence(branch, n_conds, value_context)
 		tc.pop_scope()
+		tc.pop_enum_match_narrowing(enum_narrowing_key, saved_enum_narrowing, had_enum_narrowing)
 		if value_context && has_value_tail && !tc.branch_has_value_tail(branch_id)
 			&& !tc.match_branch_definitely_returns(branch)
 			&& !tc.branch_tail_never_returns(branch_id) {
@@ -2047,6 +1956,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 	}
 	tc.check_match_sumtype_exhaustiveness(id, node, subject_type)
 	tc.check_match_flag_enum_exhaustiveness(id, node, subject_type)
+	tc.check_match_enum_exhaustiveness(id, node, subject_type)
 	tc.check_match_bool_exhaustiveness(id, node, subject_type)
 	if value_context {
 		tc.check_match_branch_tail_type_diagnostics(id, node)
@@ -2065,10 +1975,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 
 fn (tc &TypeChecker) match_trailing_or_parent(id flat.NodeId) ?flat.NodeId {
 	parent_id := tc.direct_parent_id(id)
-	if !tc.valid_node_id(parent_id) {
-		return none
-	}
-	parent := tc.a.node(parent_id)
+	parent := tc.checked_node(parent_id) or { return none }
 	if parent.kind != .or_expr || parent.children_count < 2 || tc.a.child(parent, 0) != id {
 		return none
 	}
@@ -2099,10 +2006,7 @@ fn (mut tc TypeChecker) check_match_branch_structure(id flat.NodeId, node flat.N
 	mut non_else_count := 0
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := tc.a.node(branch_id)
-		if branch.kind != .match_branch {
-			continue
-		}
+		branch := tc.node_of_kind(branch_id, .match_branch) or { continue }
 		if branch.value == 'else' {
 			else_ids << branch_id
 		} else {
@@ -2147,7 +2051,7 @@ fn (mut tc TypeChecker) check_match_type_pattern_subject(subject_id flat.NodeId,
 	if tc.valid_node_id(subject_id) {
 		subject := tc.a.node(subject_id)
 		if subject.kind == .ident {
-			declared := unalias_and_unwrap_pointer_type(tc.cur_scope.lookup(subject.value) or {
+			declared := unalias_and_unwrap_pointer_type(tc.cur_scope.lookup_id(subject.name_id()) or {
 				subject_type
 			})
 			if declared is SumType || declared is Interface || is_ierror_type(declared) {
@@ -2190,6 +2094,178 @@ fn (mut tc TypeChecker) check_match_flag_enum_exhaustiveness(id flat.NodeId, nod
 	tc.record_error_at(.condition_mismatch, 'match must be exhaustive (add `else {}` at the end)', id, tc.match_header_pos(node))
 }
 
+// check_match_enum_exhaustiveness checks coverage for plain enums and requires
+// an `else` branch for non-exhaustive enums declared in another module.
+fn (mut tc TypeChecker) check_match_enum_exhaustiveness(id flat.NodeId, node flat.Node, subject_type Type) {
+	clean_subject := unalias_type(subject_type)
+	if clean_subject !is Enum || !tc.should_diagnose(id) {
+		return
+	}
+	enum_subject := clean_subject as Enum
+	enum_name := tc.resolve_enum_name(enum_subject.source_type_id()) or {
+		enum_subject.source_type_id()
+	}
+	if enum_subject.is_flag || enum_name in tc.flag_enums
+		|| enum_subject.source_type_id() in tc.flag_enums {
+		return
+	}
+	is_open, display_name, decl_module := tc.non_exhaustive_enum_info(enum_subject.source_type_id(),
+		enum_name)
+	if is_open && tc.non_exhaustive_decl_is_external(decl_module) {
+		for i in 1 .. node.children_count {
+			branch := tc.a.child_node(&node, i)
+			if branch.kind == .match_branch && branch.value == 'else' {
+				return
+			}
+		}
+		tc.record_error_at(.condition_mismatch, 'match on non-exhaustive `${display_name}` from module `${decl_module}` must include `else {}`',
+			id, tc.match_header_pos(node))
+		return
+	}
+	cases := tc.comptime_static_enum_decl_value_cases(enum_name)
+	if cases.len == 0 {
+		return
+	}
+	mut covered := map[string]bool{}
+	// A match nested in a branch of another match on the same binding only
+	// sees the fields that branch named.
+	if narrowed := tc.enum_match_narrowing_for(tc.a.child(&node, 0), enum_name) {
+		for c in cases {
+			if c.name !in narrowed.fields {
+				covered[c.name] = true
+			}
+		}
+	}
+	for i in 1 .. node.children_count {
+		branch := tc.child_of_kind(&node, i, .match_branch) or { continue }
+		if branch.value == 'else' {
+			return
+		}
+		n_conds := branch.value.int()
+		if n_conds <= 0 || n_conds > branch.children_count {
+			return
+		}
+		for j in 0 .. n_conds {
+			// Ranges and other expressions can cover a set of unknown fields.
+			field := tc.match_enum_condition_field(tc.a.child_node(branch, j), enum_name) or {
+				return
+			}
+			covered[field] = true
+		}
+	}
+	// Under @[_allow_multiple_values] two fields may share a value, and naming
+	// one of them covers the other.
+	mut covered_values := map[i64]bool{}
+	for c in cases {
+		if c.name in covered && c.has_value && !c.value_from_c {
+			covered_values[c.value] = true
+		}
+	}
+	mut missing := []string{}
+	for c in cases {
+		if c.name in covered || (c.has_value && !c.value_from_c && c.value in covered_values) {
+			continue
+		}
+		missing << '`.${c.name}`'
+	}
+	if missing.len == 0 {
+		return
+	}
+	// At most ten fields are named, as the original checker did.
+	listed := if missing.len <= 10 {
+		missing.join(', ')
+	} else {
+		missing[..10].join(', ') + ', and ${missing.len - 10} others ...'
+	}
+	tc.record_error_at(.condition_mismatch, 'match must be exhaustive (add match branches for: ${listed} or `else {}` at the end)', id, tc.match_header_pos(node))
+}
+
+// EnumMatchNarrowing is the set of enum fields that an enclosing match branch
+// named for an immutable binding; a nested match on it needs only those fields.
+struct EnumMatchNarrowing {
+	scope      voidptr
+	index      int = -1
+	generation int
+	enum_name  u32
+	fields     []string
+}
+
+// enum_match_subject_owner returns the binding of an immutable plain enum
+// identifier used as a match subject. Mutable bindings can change inside a
+// branch, so they are never narrowed.
+fn (tc &TypeChecker) enum_match_subject_owner(subject_id flat.NodeId) ?ScopeBindingOwner {
+	if tc.cur_scope == unsafe { nil } || !tc.valid_node_id(subject_id) {
+		return none
+	}
+	subject := tc.a.nodes[int(subject_id)]
+	if subject.kind != .ident || subject.value == '' || !valid_string_data(subject.value)
+		|| tc.ident_is_mutable_lvalue(subject.value) {
+		return none
+	}
+	return tc.cur_scope.lookup_owner_id(flat.source_type_id(subject.value))
+}
+
+// push_enum_match_narrowing records the enum fields named by a match branch
+// for its subject while the branch body is checked. It returns the previous
+// narrowing of that subject, which pop_enum_match_narrowing restores.
+fn (mut tc TypeChecker) push_enum_match_narrowing(subject_id flat.NodeId, subject_type Type, branch &flat.Node, n_conds int) (string, EnumMatchNarrowing, bool) {
+	if subject_type !is Enum || branch.value == 'else' || n_conds <= 0
+		|| n_conds > branch.children_count {
+		return '', EnumMatchNarrowing{}, false
+	}
+	enum_name := tc.resolve_enum_name(subject_type.source_type_id()) or {
+		subject_type.source_type_id()
+	}
+	if subject_type.is_flag || enum_name in tc.flag_enums
+		|| subject_type.source_type_id() in tc.flag_enums {
+		return '', EnumMatchNarrowing{}, false
+	}
+	owner := tc.enum_match_subject_owner(subject_id) or { return '', EnumMatchNarrowing{}, false }
+	mut fields := []string{cap: n_conds}
+	for j in 0 .. n_conds {
+		fields << tc.match_enum_condition_field(tc.a.child_node(branch, j), enum_name) or {
+			return '', EnumMatchNarrowing{}, false
+		}
+	}
+	key := tc.a.nodes[int(subject_id)].value
+	saved := tc.enum_match_narrowings[key] or { EnumMatchNarrowing{} }
+	had := key in tc.enum_match_narrowings
+	tc.enum_match_narrowings[key] = EnumMatchNarrowing{
+		scope:      voidptr(owner.scope)
+		index:      owner.index
+		generation: owner.generation
+		enum_name:  enum_name
+		fields:     fields
+	}
+	return key, saved, had
+}
+
+fn (mut tc TypeChecker) pop_enum_match_narrowing(key string, saved EnumMatchNarrowing, had bool) {
+	if key == '' {
+		return
+	}
+	if had {
+		tc.enum_match_narrowings[key] = saved
+	} else {
+		tc.enum_match_narrowings.delete(key)
+	}
+}
+
+// enum_match_narrowing_for returns the fields an enclosing match branch named
+// for the same immutable binding, if any.
+fn (tc &TypeChecker) enum_match_narrowing_for(subject_id flat.NodeId, enum_name u32) ?EnumMatchNarrowing {
+	if tc.enum_match_narrowings.len == 0 {
+		return none
+	}
+	owner := tc.enum_match_subject_owner(subject_id)?
+	narrowed := tc.enum_match_narrowings[tc.a.nodes[int(subject_id)].value] or { return none }
+	if narrowed.enum_name != enum_name || narrowed.scope != voidptr(owner.scope)
+		|| narrowed.index != owner.index || narrowed.generation != owner.generation {
+		return none
+	}
+	return narrowed
+}
+
 fn (mut tc TypeChecker) check_match_bool_exhaustiveness(id flat.NodeId, node flat.Node, subject_type Type) {
 	if unalias_type(subject_type).source_type_id() != flat.source_type_bool || !tc.should_diagnose(id) {
 		return
@@ -2197,10 +2273,7 @@ fn (mut tc TypeChecker) check_match_bool_exhaustiveness(id flat.NodeId, node fla
 	mut covered_true := false
 	mut covered_false := false
 	for i in 1 .. node.children_count {
-		branch := tc.a.child_node(&node, i)
-		if branch.kind != .match_branch {
-			continue
-		}
+		branch := tc.child_of_kind(&node, i, .match_branch) or { continue }
 		if branch.value == 'else' {
 			return
 		}
@@ -2228,6 +2301,86 @@ fn (mut tc TypeChecker) check_match_bool_exhaustiveness(id flat.NodeId, node fla
 	}
 }
 
+// non_exhaustive_decl_is_external reports whether a declaration from
+// decl_module is used from another module. Empty and `main` are the same
+// module for this check, mirroring the private-visibility rule.
+fn (tc &TypeChecker) non_exhaustive_decl_is_external(decl_module string) bool {
+	if decl_module == tc.cur_module || (decl_module in ['', 'main'] && tc.cur_module in ['', 'main']) {
+		return false
+	}
+	return true
+}
+
+// non_exhaustive_enum_info resolves a non-exhaustive enum to its display
+// name and declaring module. Returns false when the type is closed.
+fn (tc &TypeChecker) non_exhaustive_enum_info(enum_id u32, resolved u32) (bool, string, string) {
+	mut is_open := false
+	mut decl_module := ''
+	q1 := tc.qualify_type_name(enum_id)
+	if enum_id in tc.non_exhaustive_enums || resolved in tc.non_exhaustive_enums
+		|| q1 in tc.non_exhaustive_enums {
+		is_open = true
+	}
+	if !is_open {
+		return false, '', ''
+	}
+	if mod := tc.enum_modules[resolved] {
+		decl_module = mod
+	} else if mod := tc.enum_modules[enum_id] {
+		decl_module = mod
+	} else if mod := tc.enum_modules[q1] {
+		decl_module = mod
+	} else {
+		decl_name := flat.source_type_name(resolved)
+		if vis := tc.declaration_visibility[decl_name] {
+			decl_module = vis.module_name
+		} else if vis := tc.declaration_visibility[flat.source_type_name(enum_id)] {
+			decl_module = vis.module_name
+		}
+	}
+	display_name := short_type_name(flat.source_type_name(resolved))
+	return true, display_name, decl_module
+}
+
+// non_exhaustive_sum_info resolves a non-exhaustive sum type to its display
+// name and declaring module. Returns false when the type is closed.
+fn (tc &TypeChecker) non_exhaustive_sum_info(subject_type Type) (bool, string, string) {
+	clean_subject := unalias_type(subject_type)
+	if clean_subject !is SumType {
+		return false, '', ''
+	}
+	sum_subject := clean_subject as SumType
+	base := tc.sum_base_name(sum_subject.source_type_id())
+	qbase := tc.qualify_type_name(base)
+	mut is_open := false
+	if base in tc.non_exhaustive_sums || qbase in tc.non_exhaustive_sums {
+		is_open = true
+	} else {
+		for k in tc.non_exhaustive_sums.keys() {
+			if tc.sum_base_name(k) == base || tc.sum_base_name(k) == qbase {
+				is_open = true
+				break
+			}
+		}
+	}
+	if !is_open {
+		return false, '', ''
+	}
+	mut decl_module := ''
+	if mod := tc.sum_modules[base] {
+		decl_module = mod
+	} else if mod := tc.sum_modules[qbase] {
+		decl_module = mod
+	} else {
+		decl_name := flat.source_type_name(base)
+		if vis := tc.declaration_visibility[decl_name] {
+			decl_module = vis.module_name
+		}
+	}
+	display_name := short_type_name(flat.source_type_name(base))
+	return true, display_name, decl_module
+}
+
 fn (mut tc TypeChecker) check_match_sumtype_exhaustiveness(id flat.NodeId, node flat.Node, subject_type Type) {
 	clean_subject := unalias_type(subject_type)
 	if clean_subject !is SumType || !tc.should_diagnose(id) {
@@ -2246,10 +2399,7 @@ fn (mut tc TypeChecker) check_match_sumtype_exhaustiveness(id flat.NodeId, node 
 	mut else_ids := []flat.NodeId{}
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(node, i)
-		branch := tc.a.node(branch_id)
-		if branch.kind != .match_branch {
-			continue
-		}
+		branch := tc.node_of_kind(branch_id, .match_branch) or { continue }
 		if branch.value == 'else' {
 			else_ids << branch_id
 			continue
@@ -2315,6 +2465,16 @@ fn (mut tc TypeChecker) check_match_sumtype_exhaustiveness(id flat.NodeId, node 
 		if variant !in covered {
 			missing << variant
 		}
+	}
+	is_open, display_name, decl_module := tc.non_exhaustive_sum_info(subject_type)
+	is_external_open := is_open && tc.non_exhaustive_decl_is_external(decl_module)
+	if is_external_open {
+		if else_ids.len == 0 {
+			tc.record_error_at(.condition_mismatch, 'match on non-exhaustive `${display_name}` from module `${decl_module}` must include `else {}`',
+				id, tc.match_header_pos(node))
+			return
+		}
+		return
 	}
 	if missing.len > 0 && else_ids.len == 0 {
 		quoted_missing := missing.map('`${short_type_name(flat.source_type_name(it))}`')
@@ -2404,10 +2564,7 @@ fn (mut tc TypeChecker) check_match_branch_tail_type_diagnostics(id flat.NodeId,
 	mut tails := []flat.NodeId{}
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := tc.a.node(branch_id)
-		if branch.kind != .match_branch {
-			continue
-		}
+		tc.node_of_kind(branch_id, .match_branch) or { continue }
 		tail_id := tc.branch_tail_expr_id(branch_id)
 		if tc.valid_node_id(tail_id) {
 			tails << tail_id
@@ -2506,10 +2663,7 @@ fn (mut tc TypeChecker) check_general_match_branch_tail_types(id flat.NodeId, no
 	mut tail_types := []Type{cap: tails.len}
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := tc.a.node(branch_id)
-		if branch.kind != .match_branch {
-			continue
-		}
+		branch := tc.node_of_kind(branch_id, .match_branch) or { continue }
 		tail_id := tc.branch_tail_expr_id(branch_id)
 		if tc.valid_node_id(tail_id) {
 			if comma_types := tc.branch_explicit_comma_tail_types(branch_id) {
@@ -2607,6 +2761,10 @@ fn (mut tc TypeChecker) check_general_match_branch_tail_types(id flat.NodeId, no
 			}
 		}
 		if inferred := inferred_contextual_if_type(expected, actual) {
+			if tc.match_branch_error_value_mix(expected, actual) {
+				tc.record_match_branch_return_type_mismatch(tail_id, expected, actual)
+				return
+			}
 			expected = inferred
 			continue
 		}
@@ -2717,10 +2875,7 @@ fn (mut tc TypeChecker) record_match_branch_return_type_mismatch(id flat.NodeId,
 }
 
 fn (tc &TypeChecker) expr_has_match_branch_type_error(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	root := tc.a.node(id)
+	root := tc.checked_node(id) or { return false }
 	return tc.errors.any(it.kind == .if_branch_mismatch && it.pos.id == root.pos.id
 		&& it.pos.offset >= root.pos.offset && it.pos.end <= root.pos.end
 		&& it.msg.starts_with('return type mismatch, it should be '))
@@ -2811,10 +2966,7 @@ fn (tc &TypeChecker) match_expr_all_tails_are_none(node flat.Node) bool {
 	mut saw_branch := false
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := tc.a.node(branch_id)
-		if branch.kind != .match_branch {
-			continue
-		}
+		tc.node_of_kind(branch_id, .match_branch) or { continue }
 		saw_branch = true
 		if !tc.branch_tail_is_none_literal(tc.branch_tail_expr_id(branch_id)) {
 			return false
@@ -2824,8 +2976,7 @@ fn (tc &TypeChecker) match_expr_all_tails_are_none(node flat.Node) bool {
 }
 
 fn (tc &TypeChecker) match_header_pos(node flat.Node) token.Pos {
-	file := tc.a.source_files[node.pos.id] or { return node.pos }
-	source := tc.source_texts_by_file[file.name] or { return node.pos }
+	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	start := node.pos.offset
 	if start < 0 || start >= source.len {
 		return node.pos
@@ -2992,10 +3143,7 @@ fn (tc &TypeChecker) match_condition_pattern_key(id flat.NodeId) (string, string
 }
 
 fn (tc &TypeChecker) match_selector_condition_key(id flat.NodeId) string {
-	if !tc.valid_node_id(id) {
-		return ''
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return '' }
 	if node.kind == .paren && node.children_count > 0 {
 		return tc.match_selector_condition_key(tc.a.child(node, 0))
 	}
@@ -3029,10 +3177,7 @@ fn (tc &TypeChecker) match_selector_condition_key(id flat.NodeId) string {
 }
 
 fn (tc &TypeChecker) match_condition_int_value(id flat.NodeId) ?int {
-	if !tc.valid_node_id(id) {
-		return none
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return none }
 	if node.kind == .char_literal {
 		return match_char_literal_value(node.value)
 	}
@@ -3043,10 +3188,7 @@ fn (tc &TypeChecker) match_condition_int_value(id flat.NodeId) ?int {
 // Named consts are compared by name, so `bsp_char {}` before `0...0x1F {}` is the
 // usual "specific case first" idiom, and two consts that share a value stay distinct.
 fn (tc &TypeChecker) match_condition_literal_int_value(id flat.NodeId) ?int {
-	if !tc.valid_node_id(id) {
-		return none
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return none }
 	match node.kind {
 		.int_literal, .char_literal, .enum_val {
 			return tc.match_condition_int_value(id)
@@ -3106,10 +3248,7 @@ fn match_char_literal_value(value string) ?int {
 }
 
 fn (tc &TypeChecker) match_condition_diagnostic_pos(id flat.NodeId) token.Pos {
-	if !tc.valid_node_id(id) {
-		return token.Pos{}
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return token.Pos{} }
 	if node.kind == .range && node.children_count >= 2 {
 		start := tc.match_condition_diagnostic_pos(tc.a.child(node, 0))
 		end := tc.match_condition_diagnostic_pos(tc.a.child(node, 1))
@@ -3119,8 +3258,7 @@ fn (tc &TypeChecker) match_condition_diagnostic_pos(id flat.NodeId) token.Pos {
 	}
 	if node.kind == .enum_val {
 		pos := tc.node_value_diagnostic_pos(id)
-		file := tc.a.source_files[pos.id] or { return pos }
-		source := tc.source_texts_by_file[file.name] or { return pos }
+		source := tc.source_for_file(pos.id) or { return pos }
 		if pos.offset > 0 && pos.offset <= source.len && source[pos.offset - 1] == `.` {
 			return token.new_span(pos.id, pos.offset - 1, pos.end)
 		}
@@ -3296,13 +3434,7 @@ fn (tc &TypeChecker) resolve_interface_match_pattern(pattern_id u32) ?u32 {
 			}
 			continue
 		}
-		if is_builtin_type_name_id(candidate_id) {
-			return candidate_id
-		}
-		if tc.pattern_type_known(candidate_id) {
-			return candidate_id
-		}
-		if tc.type_symbol_known(candidate_id) {
+		if is_builtin_type_name_id(candidate_id) || tc.pattern_type_known(candidate_id) || tc.type_symbol_known(candidate_id) {
 			return candidate_id
 		}
 	}
@@ -3506,7 +3638,8 @@ fn (mut tc TypeChecker) check_is_expr(id flat.NodeId, node flat.Node) {
 		module_alias := flat.source_type_name(pattern_syntax.first_dot_prefix())
 		if flat.source_type_syntax(pattern_syntax.first_dot_prefix()).lowercase_value_ident()
 			&& module_alias != tc.cur_module
-			&& tc.current_file_import_path_for_alias(module_alias) == none {
+			&& tc.current_file_import_path_for_alias(module_alias) == none
+			&& !tc.is_own_module_alias(module_alias) {
 			tc.record_error_at(.unknown_type, 'unknown module `${module_alias}`', id, tc.type_diagnostic_pos(id, module_alias))
 			return
 		}
@@ -3544,7 +3677,7 @@ fn (mut tc TypeChecker) check_is_expr(id flat.NodeId, node flat.Node) {
 	if expr_type !is SumType && expr_type !is Interface {
 		mut declared_type := Type(Unknown{})
 		if expr_node.kind == .ident {
-			declared_type = tc.cur_scope.lookup(expr_node.value) or { Type(Unknown{}) }
+			declared_type = tc.cur_scope.lookup_id(expr_node.name_id()) or { Type(Unknown{}) }
 		} else if expr_node.kind == .selector {
 			declared_type = tc.selector_type(expr_id, expr_node) or { Type(Unknown{}) }
 		}
@@ -3681,10 +3814,7 @@ fn (tc &TypeChecker) is_expr_used_for_branch_smartcast(id flat.NodeId) bool {
 
 // branch_tail_type supports branch tail type handling for TypeChecker.
 fn (tc &TypeChecker) branch_tail_type(id flat.NodeId) Type {
-	if !tc.valid_node_id(id) {
-		return builtin_void_type
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return builtin_void_type }
 	if node.kind == .if_expr {
 		return tc.if_expr_tail_type(id)
 	}
@@ -3693,10 +3823,7 @@ fn (tc &TypeChecker) branch_tail_type(id flat.NodeId) Type {
 			return builtin_void_type
 		}
 		last_id := tc.a.child(&node, node.children_count - 1)
-		if !tc.valid_node_id(last_id) {
-			return builtin_void_type
-		}
-		last := tc.a.nodes[int(last_id)]
+		last := tc.checked_node_value(last_id) or { return builtin_void_type }
 		if last.kind == .expr_stmt && last.children_count > 0 {
 			return tc.branch_tail_value_type(tc.a.child(&last, 0))
 		}
@@ -3708,10 +3835,7 @@ fn (tc &TypeChecker) branch_tail_type(id flat.NodeId) Type {
 			return builtin_void_type
 		}
 		last_id := tc.a.child(&node, node.children_count - 1)
-		if !tc.valid_node_id(last_id) {
-			return builtin_void_type
-		}
-		last := tc.a.nodes[int(last_id)]
+		last := tc.checked_node_value(last_id) or { return builtin_void_type }
 		if last.kind == .expr_stmt && last.children_count > 0 {
 			return tc.branch_tail_value_type(tc.a.child(&last, 0))
 		}
@@ -3778,10 +3902,7 @@ fn (tc &TypeChecker) if_expr_tail_type(id flat.NodeId) Type {
 			return result
 		}
 		else_id := tc.a.child(&node, 2)
-		if !tc.valid_node_id(else_id) {
-			return result
-		}
-		else_node := tc.a.nodes[int(else_id)]
+		else_node := tc.checked_node_value(else_id) or { return result }
 		if else_node.kind == .if_expr {
 			cur_id = else_id
 			continue
@@ -3899,10 +4020,7 @@ pub fn (tc &TypeChecker) translated_common_numeric_type(lhs Type, rhs Type) Type
 	left := tc.translated_promoted_numeric_type(lhs)
 	right := tc.translated_promoted_numeric_type(rhs)
 	if left.is_float() || right.is_float() {
-		if left.is_float() && !type_is_f32(left) {
-			return builtin_f64_type
-		}
-		if right.is_float() && !type_is_f32(right) {
+		if (left.is_float() && !type_is_f32(left)) || (right.is_float() && !type_is_f32(right)) {
 			return builtin_f64_type
 		}
 		return builtin_f32_type
@@ -3925,10 +4043,7 @@ pub fn (tc &TypeChecker) translated_common_numeric_type(lhs Type, rhs Type) Type
 
 // match_expr_tail_type supports match expression value type handling for TypeChecker.
 fn (tc &TypeChecker) match_expr_tail_type(id flat.NodeId) Type {
-	if !tc.valid_node_id(id) {
-		return builtin_void_type
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return builtin_void_type }
 	if node.kind != .match_stmt || node.children_count < 2 {
 		return builtin_void_type
 	}
@@ -3939,10 +4054,7 @@ fn (tc &TypeChecker) match_expr_tail_type(id flat.NodeId) Type {
 	mut incompatible_wrapper_void := builtin_void_type
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		if !tc.valid_node_id(branch_id) {
-			continue
-		}
-		branch := tc.a.nodes[int(branch_id)]
+		branch := tc.checked_node_value(branch_id) or { continue }
 		if branch.kind != .match_branch {
 			continue
 		}
@@ -4002,10 +4114,7 @@ fn (tc &TypeChecker) choose_if_tail_type(current Type, next Type) Type {
 // body (a `block` or `match_branch`), unwrapping a trailing `expr_stmt`. Returns
 // `empty_node` when the branch has no expression tail.
 fn (tc &TypeChecker) branch_tail_expr_id(id flat.NodeId) flat.NodeId {
-	if !tc.valid_node_id(id) {
-		return flat.empty_node
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return flat.empty_node }
 	mut last_id := flat.empty_node
 	if node.kind == .block {
 		if node.children_count == 0 {
@@ -4021,10 +4130,7 @@ fn (tc &TypeChecker) branch_tail_expr_id(id flat.NodeId) flat.NodeId {
 	} else {
 		return id
 	}
-	if !tc.valid_node_id(last_id) {
-		return flat.empty_node
-	}
-	last := tc.a.nodes[int(last_id)]
+	last := tc.checked_node_value(last_id) or { return flat.empty_node }
 	if last.kind == .expr_stmt {
 		if last.children_count > 0 {
 			return tc.a.child(&last, 0)
@@ -4043,10 +4149,7 @@ fn (tc &TypeChecker) branch_tail_expr_id(id flat.NodeId) flat.NodeId {
 // `int`). Returns true when the node is a match/if expression and every branch
 // tail is compatible with `expected`.
 fn (mut tc TypeChecker) branches_compatible_with(id flat.NodeId, expected Type) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind == .match_stmt {
 		subject_id := tc.a.child(&node, 0)
 		subject_key := tc.expr_key(subject_id)
@@ -4054,10 +4157,7 @@ fn (mut tc TypeChecker) branches_compatible_with(id flat.NodeId, expected Type) 
 		mut saw_branch := false
 		for i in 1 .. node.children_count {
 			branch_id := tc.a.child(&node, i)
-			if !tc.valid_node_id(branch_id) {
-				continue
-			}
-			branch := tc.a.nodes[int(branch_id)]
+			branch := tc.checked_node_value(branch_id) or { continue }
 			if branch.kind != .match_branch {
 				continue
 			}
@@ -4095,10 +4195,7 @@ fn (mut tc TypeChecker) branches_compatible_with(id flat.NodeId, expected Type) 
 			return true
 		}
 		then_tail := tc.branch_tail_expr_id(tc.a.child(&node, 1))
-		if !tc.valid_node_id(then_tail) {
-			return false
-		}
-		if !tc.branch_failure_literal_matches_context(then_tail, expected) {
+		if !tc.valid_node_id(then_tail) || !tc.branch_failure_literal_matches_context(then_tail, expected) {
 			return false
 		}
 		then_id := tc.a.child(&node, 1)
@@ -4157,7 +4254,7 @@ fn (mut tc TypeChecker) resolve_branch_tail_expr(branch_id flat.NodeId, tail fla
 	if guard_bindings.len > 0 {
 		tc.cur_scope = new_scope(saved_scope)
 		for binding in guard_bindings {
-			owner := tc.cur_scope.insert_with_owner(binding.name, binding.typ)
+			owner := tc.cur_scope.insert_with_owner_id(flat.source_type_id(binding.name), binding.name, binding.typ)
 			if binding.is_mut {
 				tc.prepare_mut_local_owner_write()
 				tc.fn_context.mut_local_owners[binding.name] = owner
@@ -4181,10 +4278,7 @@ fn (mut tc TypeChecker) resolve_branch_tail_expr(branch_id flat.NodeId, tail fla
 // `if x := opt {` binds, typed without checking the guard; a variable that
 // cannot be typed that way is unknown. It returns nothing for other conditions.
 fn (tc &TypeChecker) if_guard_branch_bindings(cond_id flat.NodeId) []LocalBinding {
-	if !tc.valid_node_id(cond_id) {
-		return []LocalBinding{}
-	}
-	cond := tc.a.nodes[int(cond_id)]
+	cond := tc.checked_node_value(cond_id) or { return []LocalBinding{} }
 	if cond.kind != .decl_assign || cond.children_count < 2 {
 		return []LocalBinding{}
 	}
@@ -4209,10 +4303,7 @@ fn (tc &TypeChecker) if_guard_branch_bindings(cond_id flat.NodeId) []LocalBindin
 // before its value, typed from their initializers. The names that cannot be
 // typed are added to `untyped`.
 fn (mut tc TypeChecker) insert_branch_tail_locals(branch_id flat.NodeId, outer &Scope, mut untyped []string) {
-	if !tc.valid_node_id(branch_id) {
-		return
-	}
-	node := tc.a.nodes[int(branch_id)]
+	node := tc.checked_node_value(branch_id) or { return }
 	if node.kind != .block && node.kind != .match_branch {
 		return
 	}
@@ -4222,10 +4313,7 @@ fn (mut tc TypeChecker) insert_branch_tail_locals(branch_id flat.NodeId, outer &
 	}
 	last := int(node.children_count) - 1
 	for i in first .. last {
-		stmt := tc.a.child_node(&node, i)
-		if stmt.kind != .decl_assign {
-			continue
-		}
+		stmt := tc.child_of_kind(&node, i, .decl_assign) or { continue }
 		lhs_ids := tc.multi_assign_lhs_ids(*stmt)
 		rhs_count := tc.multi_assign_rhs_count(*stmt)
 		mut multi := []Type{}
@@ -4256,7 +4344,7 @@ fn (mut tc TypeChecker) insert_branch_tail_locals(branch_id flat.NodeId, outer &
 				tc.cur_scope = new_scope(outer)
 			}
 			typ := types[j]
-			tc.cur_scope.insert(lhs.value, typ)
+			tc.cur_scope.insert_id(lhs.name_id(), lhs.value, typ)
 			if typ is Void || type_contains_unknown(typ) {
 				untyped << lhs.value
 			}
@@ -4371,10 +4459,7 @@ fn (tc &TypeChecker) extract_smartcasts(cond_id flat.NodeId) []LocalBinding {
 }
 
 fn (tc &TypeChecker) nonmut_mutable_interface_smartcast(expr_id flat.NodeId, pattern_id u32) bool {
-	if !tc.valid_node_id(expr_id) {
-		return false
-	}
-	if tc.resolve_interface_pattern_interface(pattern_id) != none {
+	if !tc.valid_node_id(expr_id) || tc.resolve_interface_pattern_interface(pattern_id) != none {
 		return false
 	}
 	if tc.expr_has_explicit_mut_marker(expr_id) {
@@ -4385,7 +4470,7 @@ fn (tc &TypeChecker) nonmut_mutable_interface_smartcast(expr_id flat.NodeId, pat
 	if root.kind != .ident || !tc.ident_is_mutable_lvalue(root.value) {
 		return false
 	}
-	declared := unalias_and_unwrap_pointer_type(tc.cur_scope.lookup(root.value) or { return false })
+	declared := unalias_and_unwrap_pointer_type(tc.cur_scope.lookup_id(root.name_id()) or { return false })
 	return declared is Interface
 }
 
@@ -4411,10 +4496,7 @@ fn (tc &TypeChecker) struct_init_is_interface_return(id flat.NodeId) bool {
 	mut current := id
 	for _ in 0 .. 128 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind == .return_stmt {
 			return parent.children_count == 1
 		}
@@ -4602,9 +4684,15 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 	}
 	init_type_text := flat.source_type_name(init_type_id)
 	is_synthetic_embed_file := tc.struct_init_is_synthetic_embed_file(id)
-	// Synthesized literals have no source spelling of their type: `$embed_file`, and
-	// `Expr.Count(x)`, which the parser lowers to a hidden variant struct literal.
+	// A materialized value carries its canonical type, not a constructor written
+	// at the requesting expression. Its retained original source owns access
+	// checks; the generated fields still undergo normal type checking below.
+	is_meta_materialized := node.kind == .struct_init
+		&& node.flags & flat.node_flag_meta_materialized_struct != 0
+	// Synthesized literals have no source spelling of their type: meta values,
+	// `$embed_file`, and `Expr.Count(x)`, lowered to a hidden variant struct literal.
 	raw_source_type_text := if is_synthetic_embed_file
+		|| is_meta_materialized
 		|| flat.source_type_syntax(node.source_value_id()).named_variant() {
 		''
 	} else {
@@ -4645,6 +4733,10 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if clean_parsed_init_type is Array || clean_parsed_init_type is ArrayFixed {
+		if array_type_has_void_element(clean_parsed_init_type) {
+			tc.record_error_at(.assignment_mismatch, 'invalid void array element type', id,
+				tc.array_init_head_pos(node))
+		}
 		elem_type := array_like_elem_type(clean_parsed_init_type) or { builtin_void_type }
 		init_expr_type := if is_optional_init {
 			Type(OptionType{
@@ -4655,10 +4747,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		}
 		tc.remember_expr_type(id, init_expr_type)
 		for i in 0 .. node.children_count {
-			field := tc.a.child_node(&node, i)
-			if field.kind != .field_init || field.children_count == 0 {
-				continue
-			}
+			field := tc.nonempty_child_of_kind(&node, i, .field_init) or { continue }
 			value_id := tc.a.child(field, 0)
 			expected := if field.value in ['len', 'cap'] {
 				builtin_int_type
@@ -4747,6 +4836,16 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		}
 		if params.len > 0 {
 			tc.check_generic_type_constraints(id, node.pos, generic_base_id, generic_args, TypeParamScope{})
+			mut seen := []u32{}
+			if key := tc.unsupported_struct_map_key(*parsed_init_type, mut seen, 0) {
+				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, tc.type_diagnostic_pos_id(id, init_type_id))
+			}
+		}
+	} else if parsed_init_type is Alias {
+		// `type SetS = datatypes.Set[S]` hides the type arguments of `SetS{}`.
+		mut seen := []u32{}
+		if key := tc.unsupported_struct_map_key(clean_parsed_init_type, mut seen, 0) {
+			tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, tc.type_diagnostic_pos_id(id, init_type_id))
 		}
 	}
 	if !tc.is_contextual_anonymous_struct_literal(init_type_id)
@@ -4836,7 +4935,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 	if init_struct := struct_type_from_type(init_type) {
 		decl_module := tc.struct_module_for_type(init_struct.source_type_id())
 		noinit_same_main_module := decl_module in ['', 'main'] && tc.cur_module in ['', 'main']
-		if decl_module != tc.cur_module && !noinit_same_main_module {
+		if decl_module != tc.cur_module && !noinit_same_main_module && !is_meta_materialized {
 			if decl_id := tc.source_struct_decl_id_for_name(init_struct.source_type_id()) {
 				if tc.declaration_has_attribute(decl_id, 'noinit') {
 					display_name := tc.diagnostic_type_name(init_type)
@@ -4862,7 +4961,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		// and stays subject to the check, as does a type a user happened to call
 		// `AnonStruct_...`: neither is a name the parser made up for a literal.
 		if init_type_id !in [checker_tail_source_struct, checker_source_union]
-			&& !tc.a.contextual_anon_struct_types[init_type_id] {
+			&& !tc.a.contextual_anon_struct_types[init_type_id] && !is_meta_materialized {
 			if visibility_type_id := tc.struct_init_private_type_id(init_type, init_struct) {
 				private_name := if visibility_type_id == init_struct.source_type_id() {
 					init_struct.name()
@@ -4904,84 +5003,8 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		init_name_id := tc.struct_init_field_lookup_name(init_type_id, init_struct.source_type_id())
 		init_name := flat.source_type_name(init_name_id)
 		fields := tc.struct_fields_for_init(init_name_id)
-		mut positional_fields := 0
-		mut named_fields := 0
-		for i in 0 .. node.children_count {
-			field := tc.a.child_node(&node, i)
-			if field.kind != .field_init {
-				continue
-			}
-			if field.value.len == 0 {
-				positional_fields++
-			} else {
-				named_fields++
-			}
-		}
-		if positional_fields > 0 && named_fields == 0 && positional_fields != fields.len {
-			amount := if positional_fields < fields.len { 'few' } else { 'many' }
-			tc.record_error_at(.assignment_mismatch, 'too ${amount} fields in `${init_type_text.all_after_last('.')}` literal (expecting ${fields.len}, got ${positional_fields})', id, node.pos)
-		}
-		if unknown_message := tc.generic_struct_field_unknown_type_message(init_name_id) {
-			tc.record_error_at(.unknown_type, unknown_message, id, tc.struct_init_head_pos(node))
-		}
-		mut supplied_fields := map[string]bool{}
-		for i in 0 .. node.children_count {
-			field := tc.a.child_node(&node, i)
-			if field.kind != .field_init {
-				continue
-			}
-			if field.value.len > 0 {
-				supplied_fields[field.value] = true
-			} else if i < fields.len {
-				supplied_fields[fields[i].name] = true
-			}
-		}
-		tc.check_union_struct_init_fields(id, node, init_name_id, supplied_fields)
-		for i in 0 .. node.children_count {
-			raw_spread_id := tc.a.child(&node, i)
-			spread := tc.a.child_node(&node, i)
-			spread_id := if spread.kind == .prefix && spread.value == '...'
-				&& spread.children_count > 0 {
-				tc.a.child(spread, 0)
-			} else if node.kind == .assoc && i == 0 {
-				// `Type{...base, f: v}`: the parser stores `base` bare as the first child.
-				raw_spread_id
-			} else {
-				continue
-			}
-			spread_type := tc.resolve_type(spread_id)
-			spread_struct := struct_type_from_type(unwrap_pointer(spread_type)) or {
-				tc.record_error_at(.assignment_mismatch, 'expected struct, found `${spread_type.name()}`', spread_id, tc.a.node(spread_id).pos)
-				continue
-			}
-			spread_fields := tc.struct_fields_for_init(spread_struct.source_type_id())
-			mut compatible := true
-			for target_field in fields {
-				if supplied_fields[target_field.name]
-					|| tc.struct_spread_embed_fully_supplied(init_name_id, target_field, supplied_fields, []u32{}) {
-					continue
-				}
-				mut found := false
-				for source_field in spread_fields {
-					if source_field.name == target_field.name
-						&& tc.type_compatible(source_field.typ, target_field.typ)
-						&& tc.type_compatible(target_field.typ, source_field.typ) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					compatible = false
-					break
-				}
-			}
-			if !compatible {
-				tc.record_error_at(.assignment_mismatch, 'struct `${spread_struct.name().all_after_last('.')}` is not compatible with struct `${init_struct.name().all_after_last('.')}`', spread_id, tc.a.node(spread_id).pos)
-			}
-			for source_field in spread_fields {
-				supplied_fields[source_field.name] = true
-			}
-		}
+		supplied_fields := tc.check_struct_init_shape(id, node, init_type_id, init_name_id,
+			fields, false, 0)
 		for field in fields {
 			if supplied_fields[field.name] || field.has_default || field.typ is OptionType {
 				continue
@@ -4993,28 +5016,8 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 				tc.record_notice_at(.assignment_mismatch, 'interface field `${init_struct.name()}.${field.name}` must be initialized', id, tc.struct_init_head_pos(node))
 			}
 		}
-		for missing in tc.missing_required_struct_fields(init_name_id, supplied_fields, []u32{}) {
-			tc.record_error_at(.assignment_mismatch, 'field `${missing}` must be initialized', id, tc.struct_init_head_pos(node))
-		}
-		mut seen_missing_references := map[string]bool{}
-		// Match V1's generic recheck behavior: a concrete generic struct literal can
-		// acquire pointer fields only after substituting its type arguments, so those
-		// fields retain their zero/default initialization unless explicitly supplied.
-		if !flat.source_type_shape(init_type_id).has(.bracketed) && !tc.node_is_in_translated_file(id) {
-			for diagnostic_index, missing in tc.missing_reference_struct_fields(init_name_id, supplied_fields, []u32{}) {
-				if seen_missing_references[missing.path] {
-					continue
-				}
-				seen_missing_references[missing.path] = true
-				message := if missing.has_part {
-					'reference field `${missing.path}` must be initialized (part of struct `${missing.owner_text()}`)'
-				} else {
-					'reference field `${missing.path}` must be initialized'
-				}
-				tc.record_ordered_error_at(.assignment_mismatch, message, id,
-					tc.struct_init_head_pos(node), diagnostic_index + 1)
-			}
-		}
+		tc.check_uninitialized_struct_fields(id, node, init_type_id, init_name_id,
+			supplied_fields, false)
 		for i in 0 .. node.children_count {
 			field_id := tc.a.child(&node, i)
 			field := tc.a.nodes[int(field_id)]
@@ -5033,7 +5036,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 					expected = typ
 					found = true
 				}
-				if found && tc.unsafe_depth == 0 && !is_synthetic_embed_file
+				if found && tc.unsafe_depth == 0 && !is_synthetic_embed_file && !is_meta_materialized
 					&& tc.resolve_selective_import_type_symbol_id(init_type_id) == none {
 					owner_base_id := if flat.source_type_shape(init_name_id).has(.leading_bracket) {
 						init_name_id
@@ -5105,8 +5108,13 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 				tc.check_node(value_id)
 			}
 			$if ownership ? {
-				if !tc.ownership_aggregate_consumption_deferred(id) {
-					tc.ownership_consume_expr(value_id, 'struct field', value_id)
+				if !tc.ownership_aggregate_consumption_deferred(id)
+					&& !tc.ownership_effects_disabled() {
+					// Temporary literals need the same independent field copies as named
+					// aggregates, so a conditional copy keeps the source's cleanup owner.
+					if !tc.ownership_clone_autofree_aggregate_alias(value_id, expected, true) {
+						tc.ownership_consume_expr(value_id, 'struct field', value_id)
+					}
 				}
 			}
 			if !tc.node_is_in_translated_file(value_id) && type_is_unsigned_integer(expected)
@@ -5342,10 +5350,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 }
 
 fn (tc &TypeChecker) struct_init_has_related_bare_generic_return_error(id flat.NodeId, generic_name_id u32) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	init_pos := tc.a.node(id).pos
+	init_pos := tc.checked_node(id) or { return false }.pos
 	mut enclosing_id := flat.empty_node
 	mut enclosing_offset := -1
 	for index in tc.top_level_idx {
@@ -5357,10 +5362,7 @@ fn (tc &TypeChecker) struct_init_has_related_bare_generic_return_error(id flat.N
 		enclosing_id = flat.NodeId(index)
 		enclosing_offset = decl.pos.offset
 	}
-	if !tc.valid_node_id(enclosing_id) {
-		return false
-	}
-	enclosing := tc.a.node(enclosing_id)
+	enclosing := tc.checked_node(enclosing_id) or { return false }
 	if enclosing.kind != .fn_decl || enclosing.generic_params().len == 0 {
 		return false
 	}
@@ -5475,13 +5477,7 @@ fn (tc &TypeChecker) initialized_union_field_count(union_name_id u32, supplied_f
 
 fn (mut tc TypeChecker) record_invalid_struct_init_print_error(id flat.NodeId) {
 	parent_id := tc.direct_parent_id(id)
-	if !tc.valid_node_id(parent_id) {
-		return
-	}
-	parent := tc.a.node(parent_id)
-	if parent.kind != .call || parent.children_count == 0 {
-		return
-	}
+	parent := tc.nonempty_node_of_kind(parent_id, .call) or { return }
 	callee := tc.a.child_node(parent, 0)
 	if callee.kind == .ident && callee.value in ['print', 'println', 'eprint', 'eprintln'] {
 		tc.record_error_at(.call_arg_mismatch, '`${callee.value}` can not print void expressions', parent_id, parent.pos)
@@ -5701,10 +5697,7 @@ fn (tc &TypeChecker) struct_field_diagnostic_fn_type_uncached(struct_name_id u32
 	}
 	mut ordinal := 0
 	for i in 0 .. decl.children_count {
-		field := tc.a.child_node(&decl, i)
-		if field.kind != .field_decl {
-			continue
-		}
+		field := tc.child_of_kind(&decl, i, .field_decl) or { continue }
 		if (field_name != '' && field.value == field_name)
 			|| (field_name == '' && ordinal == field_index) {
 			source_type_id := if source_type := tc.source_fn_field_type_text(field) {
@@ -5740,8 +5733,7 @@ fn (tc &TypeChecker) struct_field_diagnostic_fn_type_uncached(struct_name_id u32
 }
 
 fn (tc &TypeChecker) source_fn_field_type_text(field flat.Node) ?string {
-	file := tc.a.source_files[field.pos.id] or { return none }
-	source := tc.source_texts_by_file[file.name] or { return none }
+	source := tc.source_for_file(field.pos.id) or { return none }
 	offset := int_min(int_max(field.pos.offset, 0), source.len)
 	line_start := if offset > 0 {
 		relative := last_index_between(source, '\n', 0, offset)
@@ -6208,10 +6200,7 @@ fn (tc &TypeChecker) expr_diagnostic_fn_type(id flat.NodeId) ?u32 {
 }
 
 fn (tc &TypeChecker) expr_raw_fn_type_id(id flat.NodeId) ?u32 {
-	if !tc.valid_node_id(id) {
-		return none
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return none }
 	if node.kind == .fn_literal {
 		return flat.source_type_id(tc.fn_node_source_type_text(node))
 	}
@@ -6488,10 +6477,7 @@ fn (tc &TypeChecker) supplied_fields_for_embeds(decl flat.Node, supplied map[str
 	}
 	mut embed_fields := map[string]bool{}
 	for i in 0 .. decl.children_count {
-		field := tc.a.child_node(&decl, i)
-		if field.kind != .field_decl {
-			continue
-		}
+		field := tc.child_of_kind(&decl, i, .field_decl) or { continue }
 		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
 		if source_field_decl_is_embed(field, field_type_id) {
 			embed_fields[field.value] = true
@@ -6538,10 +6524,7 @@ fn (tc &TypeChecker) missing_reference_struct_fields(struct_name_id u32, supplie
 	next_path << clean_name_id
 	mut missing := []MissingReferenceField{}
 	for i in 0 .. decl.children_count {
-		field := tc.a.child_node(&decl, i)
-		if field.kind != .field_decl {
-			continue
-		}
+		field := tc.child_of_kind(&decl, i, .field_decl) or { continue }
 		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
 		field_type := unalias_type(tc.struct_field_type(clean_name_id, field.value) or {
 			*tc.parse_type(field_type_id)
@@ -6619,6 +6602,148 @@ fn (tc &TypeChecker) missing_reference_struct_fields(struct_name_id u32, supplie
 	return missing
 }
 
+// check_specialized_struct_init checks a literal whose struct type was resolved by specialization.
+pub fn (mut tc TypeChecker) check_specialized_struct_init(id flat.NodeId, node flat.Node, typ u32, spread_type_id u32) {
+	init_type_id := if flat.source_type_shape(typ).has(.option_type) {
+		flat.source_type_syntax(typ).raw_base()
+	} else {
+		typ
+	}
+	concrete := unalias_type(tc.parse_type(init_type_id))
+	if concrete is Struct {
+		init_name_id := tc.struct_init_field_lookup_name(init_type_id, concrete.source_type_id())
+		fields := tc.struct_fields_for_init(init_name_id)
+		supplied := tc.check_struct_init_shape(id, node, init_type_id, init_name_id, fields,
+			true, spread_type_id)
+		tc.check_uninitialized_struct_fields(id, node, init_type_id, init_name_id, supplied,
+			true)
+	}
+}
+
+fn (mut tc TypeChecker) record_struct_init_error(specialized bool, kind TypeErrorKind, msg string, id flat.NodeId, pos token.Pos) {
+	if specialized {
+		tc.record_transform_error(id, pos, msg)
+	} else {
+		tc.record_error_at(kind, msg, id, pos)
+	}
+}
+
+fn (mut tc TypeChecker) check_struct_init_shape(id flat.NodeId, node flat.Node, init_type_id u32, init_name_id u32, fields []StructField, specialized bool, spread_type_id u32) map[string]bool {
+	init_type_text := flat.source_type_name(init_type_id)
+	mut positional_fields := 0
+	mut named_fields := 0
+	mut supplied_fields := map[string]bool{}
+	for i in 0 .. node.children_count {
+		field := tc.child_of_kind(&node, i, .field_init) or { continue }
+		if field.value.len > 0 {
+			named_fields++
+			field_id := tc.a.child(&node, i)
+			if field.value in supplied_fields {
+				tc.record_struct_init_error(specialized, .duplicate_decl, 'field `${field.value}` initialized more than once', field_id, tc.struct_init_field_deprecation_pos(field))
+			}
+			if specialized && tc.struct_field_type(init_name_id, field.value) == none {
+				tc.record_transform_error(field_id, tc.struct_init_field_deprecation_pos(field), tc.struct_literal_unknown_field_message(flat.source_type_name(init_name_id), field.value, fields))
+			}
+			supplied_fields[field.value] = true
+		} else {
+			positional_fields++
+			if i < fields.len {
+				supplied_fields[fields[i].name] = true
+			}
+		}
+	}
+	if positional_fields > 0 && named_fields == 0 && positional_fields != fields.len {
+		amount := if positional_fields < fields.len { 'few' } else { 'many' }
+		tc.record_struct_init_error(specialized, .assignment_mismatch, 'too ${amount} fields in `${init_type_text.all_after_last('.')}` literal (expecting ${fields.len}, got ${positional_fields})', id, node.pos)
+	}
+	if !specialized {
+		if unknown_message := tc.generic_struct_field_unknown_type_message(init_name_id) {
+			tc.record_error_at(.unknown_type, unknown_message, id, tc.struct_init_head_pos(node))
+		}
+		tc.check_union_struct_init_fields(id, node, init_name_id, supplied_fields)
+	}
+	for i in 0 .. node.children_count {
+		raw_spread_id := tc.a.child(&node, i)
+		spread := tc.a.child_node(&node, i)
+		spread_id := if spread.kind == .prefix && spread.value == '...'
+			&& spread.children_count > 0 {
+			tc.a.child(spread, 0)
+		} else if node.kind == .assoc && i == 0 {
+			// `Type{...base, f: v}`: the parser stores `base` bare as the first child.
+			raw_spread_id
+		} else {
+			continue
+		}
+		spread_type := if specialized {
+			*tc.parse_type(spread_type_id)
+		} else {
+			tc.resolve_type(spread_id)
+		}
+		spread_struct := struct_type_from_type(unwrap_pointer(spread_type)) or {
+			tc.record_struct_init_error(specialized, .assignment_mismatch, 'expected struct, found `${spread_type.name()}`', spread_id, tc.a.node(spread_id).pos)
+			continue
+		}
+		spread_fields := tc.struct_fields_for_init(spread_struct.source_type_id())
+		mut compatible := true
+		for target_field in fields {
+			if supplied_fields[target_field.name]
+				|| tc.struct_spread_embed_fully_supplied(init_name_id, target_field, supplied_fields, []u32{}) {
+				continue
+			}
+			mut found := false
+			for source_field in spread_fields {
+				if source_field.name == target_field.name
+					&& tc.type_compatible(source_field.typ, target_field.typ)
+					&& tc.type_compatible(target_field.typ, source_field.typ) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				compatible = false
+				break
+			}
+		}
+		if !compatible {
+			init_name := unalias_type(tc.parse_type(init_type_id)).name().all_after_last('.')
+			tc.record_struct_init_error(specialized, .assignment_mismatch, 'struct `${spread_struct.name().all_after_last('.')}` is not compatible with struct `${init_name}`', spread_id, tc.a.node(spread_id).pos)
+		}
+		for source_field in spread_fields {
+			supplied_fields[source_field.name] = true
+		}
+	}
+	return supplied_fields
+}
+
+fn (mut tc TypeChecker) check_uninitialized_struct_fields(id flat.NodeId, node flat.Node, init_type_id u32, init_name_id u32, supplied_fields map[string]bool, specialized bool) {
+	for missing in tc.missing_required_struct_fields(init_name_id, supplied_fields, []u32{}) {
+		tc.record_struct_init_error(specialized, .assignment_mismatch, 'field `${missing}` must be initialized', id, tc.struct_init_head_pos(node))
+	}
+	mut seen_missing_references := map[string]bool{}
+	// Match V1's generic recheck behavior: a concrete generic struct literal can
+	// acquire pointer fields only after substituting its type arguments, so those
+	// fields retain their zero/default initialization unless explicitly supplied.
+	if !flat.source_type_shape(init_type_id).has(.bracketed) && !tc.node_is_in_translated_file(id) {
+		for diagnostic_index, missing in tc.missing_reference_struct_fields(init_name_id, supplied_fields, []u32{}) {
+			if seen_missing_references[missing.path] {
+				continue
+			}
+			seen_missing_references[missing.path] = true
+			message := if missing.has_part {
+				'reference field `${missing.path}` must be initialized (part of struct `${missing.owner_text()}`)'
+			} else {
+				'reference field `${missing.path}` must be initialized'
+			}
+			if specialized {
+				tc.record_transform_error(id, tc.struct_init_head_pos(node), message)
+			} else {
+				tc.record_ordered_error_at(.assignment_mismatch, message, id,
+					tc.struct_init_head_pos(node), diagnostic_index + 1)
+			}
+		}
+	}
+}
+
 fn (tc &TypeChecker) missing_required_struct_fields(struct_name_id u32, supplied map[string]bool, path_ids []u32) []string {
 	if !tc.has_required_fields && tc.required_fields_ast_nodes == tc.a.nodes.len {
 		return []string{}
@@ -6635,10 +6760,7 @@ fn (tc &TypeChecker) missing_required_struct_fields(struct_name_id u32, supplied
 	next_path << clean_name_id
 	mut missing := []string{}
 	for i in 0 .. decl.children_count {
-		field := tc.a.child_node(&decl, i)
-		if field.kind != .field_decl {
-			continue
-		}
+		field := tc.child_of_kind(&decl, i, .field_decl) or { continue }
 		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
 		is_embed := source_field_decl_is_embed(field, field_type_id)
 		init_name := struct_decl_field_init_name(field, is_embed)
@@ -6684,8 +6806,7 @@ fn (tc &TypeChecker) missing_required_struct_fields(struct_name_id u32, supplied
 }
 
 fn (tc &TypeChecker) struct_init_head_pos(node flat.Node) token.Pos {
-	file := tc.a.source_files[node.pos.id] or { return node.pos }
-	source := tc.source_texts_by_file[file.name] or { return node.pos }
+	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	start := int_max(0, int_min(node.pos.offset, source.len))
 	end := int_max(start, int_min(node.pos.end, source.len))
 	if start < end {
@@ -6701,8 +6822,7 @@ fn (tc &TypeChecker) struct_init_head_pos(node flat.Node) token.Pos {
 }
 
 fn (tc &TypeChecker) unknown_qualified_struct_init_pos(node flat.Node) token.Pos {
-	file := tc.a.source_files[node.pos.id] or { return node.pos }
-	source := tc.source_texts_by_file[file.name] or { return node.pos }
+	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	start := int_max(0, int_min(node.pos.offset, source.len))
 	end := int_max(start, int_min(node.pos.end, source.len))
 	// Only the type name holds the module qualifier; the field values and generic
@@ -6716,8 +6836,7 @@ fn (tc &TypeChecker) unknown_qualified_struct_init_pos(node flat.Node) token.Pos
 }
 
 fn (tc &TypeChecker) struct_init_deprecation_pos(node flat.Node) token.Pos {
-	file := tc.a.source_files[node.pos.id] or { return node.pos }
-	source := tc.source_texts_by_file[file.name] or { return node.pos }
+	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	start := int_max(0, node.pos.offset)
 	end := int_min(node.pos.end, source.len)
 	if end <= start {
@@ -6731,8 +6850,7 @@ fn (tc &TypeChecker) struct_init_deprecation_pos(node flat.Node) token.Pos {
 }
 
 fn (tc &TypeChecker) struct_init_field_deprecation_pos(field flat.Node) token.Pos {
-	file := tc.a.source_files[field.pos.id] or { return field.pos }
-	source := tc.source_texts_by_file[file.name] or { return field.pos }
+	source := tc.source_for_file(field.pos.id) or { return field.pos }
 	offset := int_min(int_max(field.pos.offset, 0), source.len)
 	mut line_start := offset
 	for line_start > 0 && source[line_start - 1] != `\n` {
@@ -6783,8 +6901,7 @@ fn (tc &TypeChecker) struct_init_unsafe_nil_value_pos(value_id flat.NodeId) toke
 
 fn (tc &TypeChecker) struct_init_pointer_field_pos(field flat.Node) token.Pos {
 	pos := tc.struct_init_field_deprecation_pos(field)
-	file := tc.a.source_files[pos.id] or { return pos }
-	source := tc.source_texts_by_file[file.name] or { return pos }
+	source := tc.source_for_file(pos.id) or { return pos }
 	start := int_min(int_max(pos.offset, 0), source.len)
 	end := int_min(int_max(pos.end, start), source.len)
 	if start < end {
@@ -6837,10 +6954,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
 		}
 	}
 	for i in 0 .. node.children_count {
-		field_node := tc.a.child_node(&node, i)
-		if field_node.kind != .field_init || field_node.children_count == 0 {
-			continue
-		}
+		field_node := tc.nonempty_child_of_kind(&node, i, .field_init) or { continue }
 		value_id := tc.a.child(field_node, 0)
 		mut field_type := builtin_void_type
 		mut field_type_text := u32(0)
@@ -6872,7 +6986,7 @@ fn (mut tc TypeChecker) infer_generic_struct_init_param_texts(node flat.Node, ba
 	return inferred
 }
 
-// push_type_name_candidate_id is push_type_name_candidate for spelling IDs.
+// push_type_name_candidate_id adds a distinct nonempty spelling ID.
 fn push_type_name_candidate_id(mut candidates []u32, name_id u32) {
 	clean_id := trimmed_source_type_id(name_id)
 	if clean_id != 0 && clean_id !in candidates {
@@ -7033,10 +7147,7 @@ fn (mut tc TypeChecker) check_deferred_generic_receiver_comparisons(node flat.No
 }
 
 fn (tc &TypeChecker) collect_deferred_generic_pointer_comparisons(id flat.NodeId, param_types map[string]u32, generic_params []u32, mut comparisons []flat.NodeId) {
-	if !tc.valid_node_id(id) {
-		return
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return }
 	if node.kind == .infix && node.op in [.lt, .gt, .le, .ge] && node.children_count >= 2 {
 		lhs := tc.deferred_generic_expr_type_text(tc.a.child(node, 0), param_types)
 		rhs := tc.deferred_generic_expr_type_text(tc.a.child(node, 1), param_types)
@@ -7237,10 +7348,7 @@ fn (tc &TypeChecker) alias_method_value_decl_key(alias Alias, method string) ?st
 }
 
 fn (tc &TypeChecker) method_value_has_stack_mut_receiver(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind in [.paren, .cast_expr, .expr_stmt] && node.children_count == 1 {
 		return tc.method_value_has_stack_mut_receiver(tc.a.child(&node, 0))
 	}
@@ -7349,10 +7457,7 @@ fn (tc &TypeChecker) method_value_matches_voidptr_callback(id flat.NodeId, actua
 }
 
 fn (tc &TypeChecker) expr_is_capturing_fn_literal_value(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	match node.kind {
 		.ident {
 			return tc.ident_is_capturing_fn_literal_alias(node.value)
@@ -7361,10 +7466,7 @@ fn (tc &TypeChecker) expr_is_capturing_fn_literal_value(id flat.NodeId) bool {
 			return tc.fn_literal_has_captures(node)
 		}
 		.cast_expr, .paren, .expr_stmt {
-			if node.children_count == 0 {
-				return false
-			}
-			return tc.expr_is_capturing_fn_literal_value(tc.a.child(&node, 0))
+			return node.children_count != 0 && tc.expr_is_capturing_fn_literal_value(tc.a.child(&node, 0))
 		}
 		else {
 			return false
@@ -7381,7 +7483,7 @@ fn (tc &TypeChecker) visible_binding_storage_key(name string) ?string {
 	if tc.cur_scope == unsafe { nil } {
 		return none
 	}
-	owner := tc.cur_scope.lookup_owner(name) or { return none }
+	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return none }
 	binding_key := owner.storage_key()
 	if binding_key.len == 0 {
 		return none
@@ -7390,10 +7492,7 @@ fn (tc &TypeChecker) visible_binding_storage_key(name string) ?string {
 }
 
 fn (tc &TypeChecker) expr_is_unsupported_returned_capturing_fn_literal_value(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	match node.kind {
 		.ident {
 			return tc.ident_is_unsupported_returned_capturing_fn_literal_alias(node.value)
@@ -7402,10 +7501,7 @@ fn (tc &TypeChecker) expr_is_unsupported_returned_capturing_fn_literal_value(id 
 			return tc.fn_literal_has_unsupported_return_capture(node)
 		}
 		.cast_expr, .paren, .expr_stmt {
-			if node.children_count == 0 {
-				return false
-			}
-			return tc.expr_is_unsupported_returned_capturing_fn_literal_value(tc.a.child(&node, 0))
+			return node.children_count != 0 && tc.expr_is_unsupported_returned_capturing_fn_literal_value(tc.a.child(&node, 0))
 		}
 		else {
 			return false
@@ -7452,7 +7548,7 @@ fn (tc &TypeChecker) fn_literal_return_capture_is_supported(capture flat.Node) b
 	if !capture.is_mut || capture.value.len == 0 {
 		return false
 	}
-	if typ := tc.cur_scope.lookup(capture.value) {
+	if typ := tc.cur_scope.lookup_id(capture.name_id()) {
 		return unalias_type(typ) is Pointer
 	}
 	return false
@@ -7531,10 +7627,7 @@ fn module_type_spelling_id(module_name string, name string) u32 {
 
 // check_selector validates check selector state for types.
 fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
-	if node.children_count == 0 {
-		return
-	}
-	if tc.reject_nonkeyword_enum_selector_escape(id, node) {
+	if node.children_count == 0 || tc.reject_nonkeyword_enum_selector_escape(id, node) {
 		return
 	}
 	if tc.valid_resolution_fast {
@@ -7776,6 +7869,37 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	mut base_type := tc.smartcast_type(base_id) or {
 		tc.lexical_match_smartcast_type(base_id) or { tc.resolve_type(base_id) }
 	}
+	// `type_contains_unknown` and `generic_semantic_type_has_placeholder` both
+	// return false for `Struct` (the semantic payload is only a name id), so an
+	// unresolved generic struct application such as `Box[T]` would skip the
+	// resolution below if we only checked the semantic type. Trigger also on any
+	// textual generic placeholder, on the struct-specific placeholder application,
+	// and on a generic call base itself (covers a cached type that already lost
+	// its placeholder spelling).
+	mut is_open_generic_base := type_contains_unknown(base_type)
+		|| generic_semantic_type_has_placeholder(base_type)
+		|| tc.type_text_has_generic_placeholder(base_type.source_type_id())
+		|| tc.type_text_has_generic_struct_placeholder_application(base_type.source_type_id())
+	if base.kind == .call && !is_open_generic_base {
+		if info := tc.resolve_call_info(base_id, base) {
+			is_open_generic_base = tc.call_generic_params(info.name).len > 0
+		}
+	}
+	if base.kind == .call && is_open_generic_base {
+		// A generic call used directly as a selector base can keep an open
+		// return type in the expression cache. Resolve its signature from the
+		// call arguments before looking up the selected field. The cached base
+		// can be an unresolved generic struct application (e.g. `Box[T]`),
+		// for which `type_contains_unknown` is false, so also trigger on any
+		// semantic or textual generic placeholder.
+		resolved_base_type := tc.resolve_generic_call_arg_type(base_id)
+		if !type_contains_unknown(resolved_base_type)
+			&& !generic_semantic_type_has_placeholder(resolved_base_type)
+			&& !tc.type_text_has_generic_placeholder(resolved_base_type.source_type_id())
+			&& !tc.type_text_has_generic_struct_placeholder_application(resolved_base_type.source_type_id()) {
+			base_type = resolved_base_type
+		}
+	}
 	if base.kind == .ident {
 		if mut_base := tc.mut_param_base_for_current_ident(base.value, base_type) {
 			base_type = mut_base
@@ -7895,6 +8019,13 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	clean_recv := unwrap_all_pointers(base_type)
 	selector_is_method_value := tc.expr_is_method_value(id)
 		&& !tc.ident_is_call_callee_or_generic_base(id)
+	if selector_is_method_value && tc.unsafe_depth == 0 && !tc.selector_is_call_callee(id)
+		&& !tc.expr_is_inside_unsafe_block(id) && !tc.current_fn_declared_unsafe()
+		&& !tc.node_is_in_translated_file(id) {
+		if method_name := tc.unsafe_interface_method_value(clean_recv, node.value) {
+			tc.record_warning_at(.call_arg_mismatch, 'method `${method_name}` must be referenced from an `unsafe` block', id, tc.node_value_diagnostic_pos(id))
+		}
+	}
 	// Selectors see through every pointer layer (`pp.field` with `pp` of type `&&Box`),
 	// so the visibility checks use the receiver without any of them.
 	visibility_recv := unwrap_all_pointers(base_type)
@@ -8128,22 +8259,13 @@ fn ascii_name_has_lower(name string) bool {
 
 fn (tc &TypeChecker) selector_is_assignment_lhs(id flat.NodeId) bool {
 	parent_id := tc.direct_parent_id(id)
-	if !tc.valid_node_id(parent_id) {
-		return false
-	}
-	parent := tc.a.node(parent_id)
+	parent := tc.checked_node(parent_id) or { return false }
 	return parent.kind in [.assign, .selector_assign, .index_assign] && parent.children_count > 0
 		&& tc.a.child(parent, 0) == id
 }
 
 fn (tc &TypeChecker) ident_is_multi_pattern_match_subject(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	ident := tc.a.node(id)
-	if ident.kind != .ident {
-		return false
-	}
+	ident := tc.node_of_kind(id, .ident) or { return false }
 	// The branch found below is a parent in the function's node range.
 	if tc.fn_range_lacks_multi_pattern_match(int(id)) {
 		return false
@@ -8151,22 +8273,13 @@ fn (tc &TypeChecker) ident_is_multi_pattern_match_subject(id flat.NodeId) bool {
 	mut current := id
 	for _ in 0 .. 32 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind == .match_branch {
 			if parent.value == 'else' || parent.value.int() < 2 {
 				return false
 			}
 			match_id := tc.direct_parent_id(parent_id)
-			if !tc.valid_node_id(match_id) {
-				return false
-			}
-			match_node := tc.a.node(match_id)
-			if match_node.kind != .match_stmt || match_node.children_count == 0 {
-				return false
-			}
+			match_node := tc.nonempty_node_of_kind(match_id, .match_stmt) or { return false }
 			subject := tc.a.child_node(match_node, 0)
 			return subject.kind == .ident && subject.value == ident.value
 		}
@@ -8180,10 +8293,7 @@ fn (tc &TypeChecker) ident_is_multi_pattern_match_subject(id flat.NodeId) bool {
 
 fn (tc &TypeChecker) current_fn_has_invalid_defer_mode() bool {
 	fn_id := flat.NodeId(tc.fn_context.node_id)
-	if !tc.valid_node_id(fn_id) {
-		return false
-	}
-	fn_node := tc.a.node(fn_id)
+	fn_node := tc.checked_node(fn_id) or { return false }
 	mut stack := []flat.NodeId{}
 	for i in 0 .. fn_node.children_count {
 		stack << tc.a.child(fn_node, i)
@@ -8222,6 +8332,60 @@ fn (mut tc TypeChecker) check_generic_fn_struct_init_type_args(node flat.Node) {
 			stack << tc.a.child(child, i)
 		}
 	}
+}
+
+// unsupported_struct_map_key returns the struct key of the first map in `typ`
+// that uses one, looking through containers and into the substituted fields of
+// generic struct instances: `Set[S]` stores `map[S]u8` without spelling it.
+// Struct keys are not supported, and C code generation would hash and compare
+// only the first bytes of such a key.
+fn (tc &TypeChecker) unsupported_struct_map_key(typ Type, mut seen []u32, depth int) ?Type {
+	if depth > 16 {
+		return none
+	}
+	clean := unalias_type(typ)
+	match clean {
+		Map {
+			key := unalias_type(clean.key_type)
+			if key is Struct && clean.key_type.source_type_id() != comptime_source_type_any {
+				return *clean.key_type
+			}
+			return tc.unsupported_struct_map_key(clean.value_type, mut seen, depth + 1)
+		}
+		Array {
+			return tc.unsupported_struct_map_key(clean.elem_type, mut seen, depth + 1)
+		}
+		ArrayFixed {
+			return tc.unsupported_struct_map_key(clean.elem_type, mut seen, depth + 1)
+		}
+		OptionType {
+			return tc.unsupported_struct_map_key(clean.base_type, mut seen, depth + 1)
+		}
+		Struct {
+			// Only generic instances can hide a map key that their own
+			// declaration did not check.
+			if !flat.source_type_syntax(clean.name_id).application_valid()
+				|| clean.name_id in seen {
+				return none
+			}
+			seen << clean.name_id
+			for field in tc.struct_fields_for_init(clean.name_id) {
+				if key := tc.unsupported_struct_map_key(field.typ, mut seen, depth + 1) {
+					return key
+				}
+			}
+		}
+		else {}
+	}
+	return none
+}
+
+// unsupported_struct_map_key_in_type returns the struct key of the first map
+// stored by the type spelled `type_id`, including the substituted fields of a
+// generic struct instance such as `datatypes.Set[S]`.
+pub fn (tc &TypeChecker) unsupported_struct_map_key_in_type(type_id u32) ?Type {
+	mut seen := []u32{}
+	return tc.unsupported_struct_map_key(*tc.parse_type(type_id), mut seen, 0)
 }
 
 fn (mut tc TypeChecker) check_generic_struct_init_type_args(id flat.NodeId, node flat.Node) {
@@ -8266,10 +8430,7 @@ fn (mut tc TypeChecker) record_enclosing_print_void(id flat.NodeId) {
 	mut current := id
 	for _ in 0 .. 4 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return }
 		if parent.kind == .call && parent.children_count > 0 {
 			callee := tc.a.child_node(parent, 0)
 			if callee.kind == .ident && callee.value in ['print', 'println', 'eprint', 'eprintln'] {
@@ -8302,8 +8463,7 @@ fn (mut tc TypeChecker) record_enclosing_dump_void(id flat.NodeId) {
 }
 
 fn (tc &TypeChecker) defer_mode_diagnostic_pos(node flat.Node, mode string) token.Pos {
-	file := tc.a.source_files[node.pos.id] or { return node.pos }
-	source := tc.source_texts_by_file[file.name] or { return node.pos }
+	source := tc.source_for_file(node.pos.id) or { return node.pos }
 	start := int_max(0, node.pos.offset)
 	end := int_min(source.len, node.pos.end)
 	if relative := source[start..end].index('(${mode})') {
@@ -8314,25 +8474,13 @@ fn (tc &TypeChecker) defer_mode_diagnostic_pos(node flat.Node, mode string) toke
 }
 
 fn (tc &TypeChecker) invalid_interface_selector_print_arg(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
-	if node.kind != .selector || node.children_count == 0 {
-		return false
-	}
+	node := tc.nonempty_node_of_kind(id, .selector) or { return false }
 	base_type := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(node, 0))))
 	return base_type is Interface && tc.selector_type(id, node) == none
 }
 
 fn (tc &TypeChecker) invalid_struct_selector_print_arg(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
-	if node.kind != .selector || node.children_count == 0 {
-		return false
-	}
+	node := tc.nonempty_node_of_kind(id, .selector) or { return false }
 	base_type := unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(node, 0))))
 	return base_type is Struct && tc.selector_type(id, node) == none
 }
@@ -8440,10 +8588,7 @@ fn (tc &TypeChecker) collect_embedded_field_candidates(struct_name_id u32, field
 
 // is_namespace_selector reports whether is namespace selector applies in types.
 fn (tc &TypeChecker) is_namespace_selector(node flat.Node, base flat.Node) bool {
-	if base.kind != .ident {
-		return false
-	}
-	if tc.ident_resolves_to_value(base.value) {
+	if base.kind != .ident || tc.ident_resolves_to_value(base.value) {
 		return false
 	}
 	if base.value == 'C' || tc.has_active_import(base.value) {
@@ -8488,10 +8633,7 @@ fn (tc &TypeChecker) is_namespace_selector(node flat.Node, base flat.Node) bool 
 }
 
 fn (tc &TypeChecker) expr_is_rooted_in_c_namespace(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return false }
 	if node.kind == .ident {
 		return node.value == 'C'
 	}
@@ -8537,7 +8679,7 @@ fn (tc &TypeChecker) selector_type(_id flat.NodeId, node flat.Node) ?Type {
 		has_smartcast = true
 	}
 	if base_node.kind == .ident && !has_smartcast {
-		if scoped_type := tc.cur_scope.lookup(base_node.value) {
+		if scoped_type := tc.cur_scope.lookup_id(base_node.name_id()) {
 			base_type = scoped_type
 		}
 		if mut_base := tc.mut_param_base_for_current_ident(base_node.value, base_type) {
@@ -9513,10 +9655,7 @@ fn (tc &TypeChecker) type_contains_pointer(typ &Type, mut visited map[u32]bool) 
 
 fn (tc &TypeChecker) index_is_assignment_target(id flat.NodeId) bool {
 	parent_id := tc.direct_parent_id(id)
-	if !tc.valid_node_id(parent_id) {
-		return false
-	}
-	parent := tc.a.node(parent_id)
+	parent := tc.checked_node(parent_id) or { return false }
 	if parent.kind !in [.assign, .index_assign, .selector_assign] {
 		return false
 	}
@@ -9530,10 +9669,7 @@ fn (tc &TypeChecker) index_is_assignment_target(id flat.NodeId) bool {
 
 fn (tc &TypeChecker) index_is_handled_by_guard_or_or_block(id flat.NodeId) bool {
 	parent_id := tc.direct_parent_id(id)
-	if !tc.valid_node_id(parent_id) {
-		return false
-	}
-	parent := tc.a.node(parent_id)
+	parent := tc.checked_node(parent_id) or { return false }
 	if parent.kind == .or_expr && parent.children_count > 0 && tc.a.child(parent, 0) == id {
 		return true
 	}
@@ -9541,10 +9677,7 @@ fn (tc &TypeChecker) index_is_handled_by_guard_or_or_block(id flat.NodeId) bool 
 		return false
 	}
 	grandparent_id := tc.direct_parent_id(parent_id)
-	if !tc.valid_node_id(grandparent_id) {
-		return false
-	}
-	grandparent := tc.a.node(grandparent_id)
+	grandparent := tc.checked_node(grandparent_id) or { return false }
 	return grandparent.kind == .if_expr && grandparent.children_count > 0
 		&& tc.a.child(grandparent, 0) == parent_id
 }
@@ -9689,7 +9822,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	}
 	if tc.fn_context.closure_forbidden_captures[name]
 		&& tc.fn_context.closure_scope != unsafe { nil } {
-		if owner := tc.cur_scope.lookup_owner(name) {
+		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {
 			if !owner.belongs_to_scope_chain_until(tc.cur_scope, tc.fn_context.closure_scope) {
 				if tc.fn_context.lambda_no_captures {
 					tc.record_error_at(.unknown_ident, 'undefined variable `${name}`', id, tc.node_value_diagnostic_pos(id))
@@ -9802,8 +9935,9 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 			return
 		}
 	}
+	name_id := flat.source_type_id(name)
 	if !tc.bare_name_is_const_owned_over_global(name) {
-		if typ := tc.non_file_scope_type(name) {
+		if typ := tc.cur_scope.lookup_before_id(name_id, tc.file_scope) {
 			if typ is Unknown && typ.reason == 'invalid variable' {
 				tc.record_error_at(.unknown_ident, 'invalid variable `${name}`', id, tc.node_value_diagnostic_pos(id))
 				tc.register_synth_type(id, builtin_void_type)
@@ -9814,9 +9948,9 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 			return
 		}
 	}
-	qname := tc.qualify_name(name)
-	if qname != name {
-		if typ := tc.file_scope.lookup(qname) {
+	qname_id := tc.qualify_type_name(name_id)
+	if qname_id != name_id {
+		if typ := tc.file_scope.lookup_id(qname_id) {
 			tc.register_synth_type(id, typ)
 			return
 		}
@@ -9831,6 +9965,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, tc.const_types[key] or { builtin_void_type })
 		return
 	}
+	qname := if qname_id == name_id { name } else { flat.source_type_name(qname_id) }
 	if typ := tc.const_types[qname] {
 		if tc.bare_const_key_is_visible(qname) {
 			tc.register_synth_type(id, typ)
@@ -9839,7 +9974,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	}
 	// A module-local const shadows an unrelated bare global collected from
 	// another module (notably `time.seconds_per_minute` vs a main global).
-	if typ := tc.file_scope.lookup(name) {
+	if typ := tc.file_scope.lookup_id(name_id) {
 		tc.register_synth_type(id, typ)
 		return
 	}
@@ -9874,7 +10009,8 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		tc.register_synth_type(id, typ)
 		return
 	}
-	if (name[0].is_capital() && tc.type_name_known(node.source_value_id()))
+	if is_builtin_type_name_id(node.source_value_id())
+		|| (name[0].is_capital() && tc.type_name_known(node.source_value_id()))
 		|| (tc.generated_files.len > 0 && tc.type_name_known_in_current_module(node.source_value_id())) {
 		tc.record_error_at(.assignment_mismatch, '`${name}` must be initialized', id, tc.node_value_diagnostic_pos(id))
 		tc.register_synth_type(id, builtin_void_type)
@@ -9888,10 +10024,15 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if tc.has_active_import(name) {
+		// A module name is only meaningful before a selector (`os.args`).
+		// Any other use treats the module as a value, which cgen cannot
+		// emit: it names the module as a C identifier and fails there.
+		if !tc.ident_is_module_selector_base(id) {
+			tc.record_error_at(.unknown_ident, 'module `${name}` is not a value', id, tc.node_value_diagnostic_pos(id))
+			tc.register_synth_type(id, unresolved_name_type())
+		}
 		return
 	}
-	// `qname` also keys the scope and const lookups above; probe the type tables once.
-	qname_id := flat.source_type_id(qname)
 	if qname_id in tc.structs || qname_id in tc.enum_names || tc.sum_types.contains(qname_id)
 		|| qname_id in tc.interface_names {
 		return
@@ -9932,21 +10073,34 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	}
 }
 
+// ident_is_module_selector_base reports whether the ident is the base of a
+// selector (`os` in `os.args`), the only position where a module name is
+// meaningful. Parentheses around the base are skipped, as in `(os).args`.
+fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
+	mut current_id := id
+	mut parent_id := tc.direct_parent_id(current_id)
+	for tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .paren {
+		current_id = parent_id
+		parent_id = tc.direct_parent_id(current_id)
+	}
+	if !tc.valid_node_id(parent_id) || tc.a.node(parent_id).kind != .selector {
+		return false
+	}
+	return tc.a.child(tc.a.node(parent_id), 0) == current_id
+}
+
 fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
 	if !tc.fn_context.closure_forbidden_captures[name]
 		|| tc.fn_context.closure_scope == unsafe { nil } {
 		return false
 	}
-	owner := tc.cur_scope.lookup_owner(name) or { return false }
+	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return false }
 	return !owner.belongs_to_scope_chain_until(tc.cur_scope, tc.fn_context.closure_scope)
 }
 
 fn (tc &TypeChecker) ident_is_match_subject(id flat.NodeId) bool {
 	parent_id := tc.direct_parent_id(id)
-	if !tc.valid_node_id(parent_id) {
-		return false
-	}
-	parent := tc.a.node(parent_id)
+	parent := tc.checked_node(parent_id) or { return false }
 	return parent.kind == .match_stmt && parent.children_count > 0 && tc.a.child(parent, 0) == id
 }
 
@@ -9966,10 +10120,7 @@ fn (tc &TypeChecker) generic_fn_value_key(name string) ?string {
 
 fn (tc &TypeChecker) ident_is_call_callee_or_generic_base(id flat.NodeId) bool {
 	parent_id := tc.direct_parent_id(id)
-	if !tc.valid_node_id(parent_id) {
-		return false
-	}
-	parent := tc.a.node(parent_id)
+	parent := tc.checked_node(parent_id) or { return false }
 	if parent.children_count == 0 || tc.a.child(parent, 0) != id {
 		return false
 	}
@@ -9981,10 +10132,7 @@ fn (tc &TypeChecker) ident_is_call_callee_or_generic_base(id flat.NodeId) bool {
 // visibility of a fn-typed field is not checked when the field is called.
 fn (tc &TypeChecker) selector_is_call_callee(id flat.NodeId) bool {
 	parent_id := tc.direct_parent_id(id)
-	if !tc.valid_node_id(parent_id) {
-		return false
-	}
-	parent := tc.a.node(parent_id)
+	parent := tc.checked_node(parent_id) or { return false }
 	return parent.kind == .call && parent.children_count > 0 && tc.a.child(parent, 0) == id
 }
 
@@ -10103,14 +10251,10 @@ fn (mut tc TypeChecker) check_defer_result(id flat.NodeId, node flat.Node) {
 }
 
 fn (tc &TypeChecker) non_file_scope_type(name string) ?Type {
-	owner := tc.cur_scope.lookup_owner(name) or { return none }
-	if owner.belongs_to_scope(tc.file_scope) {
+	if voidptr(tc.cur_scope) == voidptr(tc.file_scope) {
 		return none
 	}
-	if owner.scope == unsafe { nil } || owner.index < 0 || owner.index >= owner.scope.types.len {
-		return none
-	}
-	return owner.scope.types[owner.index]
+	return tc.cur_scope.lookup_before_id(flat.source_type_existing_id(name)?, tc.file_scope)
 }
 
 fn (tc &TypeChecker) bare_name_is_const_owned_over_global(name string) bool {
@@ -10123,7 +10267,7 @@ fn (tc &TypeChecker) bare_name_is_const_owned_over_global(name string) bool {
 		return false
 	}
 	// A local/param (function scope, parent != nil) out-ranks both; the global is root-scope.
-	if owner := tc.cur_scope.lookup_owner(name) {
+	if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {
 		if owner.scope != unsafe { nil } && owner.scope.parent != unsafe { nil } {
 			return false
 		}
@@ -10566,10 +10710,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 }
 
 fn (tc &TypeChecker) raw_string_literal_pointer_compatible(id flat.NodeId, expected &Type) bool {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind != .string_literal || !node.typ_text().starts_with('raw:') {
 		return false
 	}
@@ -10771,8 +10912,7 @@ fn (tc &TypeChecker) ident_may_be_type_id(name_id u32) bool {
 	if tc.generated_files.len == 0 || !tc.generated_files[tc.cur_file] {
 		return false
 	}
-	// Scope bindings are keyed by their names.
-	if _ := tc.non_file_scope_type(flat.source_type_name(name_id)) {
+	if tc.cur_scope.contains_before_id(name_id, tc.file_scope) {
 		return false
 	}
 	return tc.type_name_known(name_id)
@@ -11000,10 +11140,7 @@ fn (tc &TypeChecker) fn_signature_known(key string) bool {
 }
 
 fn (tc &TypeChecker) expr_is_unsafe_nil(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind == .block {
 		return node.value == 'unsafe' && tc.expr_tail_is_nil(id)
 	}
@@ -11014,10 +11151,7 @@ fn (tc &TypeChecker) expr_is_unsafe_nil(id flat.NodeId) bool {
 }
 
 fn (tc &TypeChecker) expr_is_explicit_unsafe_value(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind == .block {
 		return node.value == 'unsafe'
 	}
@@ -11028,25 +11162,16 @@ fn (tc &TypeChecker) expr_is_explicit_unsafe_value(id flat.NodeId) bool {
 }
 
 fn (tc &TypeChecker) expr_tail_is_nil(id flat.NodeId) bool {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	match node.kind {
 		.nil_literal {
 			return true
 		}
 		.expr_stmt, .paren {
-			if node.children_count == 0 {
-				return false
-			}
-			return tc.expr_tail_is_nil(tc.a.child(&node, 0))
+			return node.children_count != 0 && tc.expr_tail_is_nil(tc.a.child(&node, 0))
 		}
 		.block {
-			if node.children_count == 0 {
-				return false
-			}
-			return tc.expr_tail_is_nil(tc.a.child(&node, node.children_count - 1))
+			return node.children_count != 0 && tc.expr_tail_is_nil(tc.a.child(&node, node.children_count - 1))
 		}
 		else {
 			return false
@@ -11059,10 +11184,7 @@ fn (tc &TypeChecker) expr_tail_is_nil(id flat.NodeId) bool {
 // `unsafe { nil }`, yields an empty string.
 fn (tc &TypeChecker) null_constant_expr_text(id flat.NodeId) string {
 	value_id := tc.unwrap_paren_expr_id(id)
-	if !tc.valid_node_id(value_id) {
-		return ''
-	}
-	value := tc.a.node(value_id)
+	value := tc.checked_node(value_id) or { return '' }
 	if value.kind == .nil_literal {
 		return 'nil'
 	}
@@ -11076,11 +11198,8 @@ fn (tc &TypeChecker) null_constant_expr_text(id flat.NodeId) string {
 	return ''
 }
 
-// record_null_constant_reference_error rejects a compile-time null constant that is
-// converted implicitly to the non-option reference `expected` outside `unsafe`, like the
-// explicit cast `&T(0)` already is. `unsafe { nil }` stays the way to write a null
-// reference. `voidptr` targets, `.c.v` files and translated files are left alone, as
-// they are by the cast rule.
+// record_null_constant_reference_error checks implicit null conversions and explicit
+// nil casts to non-option references. Raw voidptr targets and C interop keep their rules.
 fn (mut tc TypeChecker) record_null_constant_reference_error(kind TypeErrorKind, expr_id flat.NodeId, expected Type) bool {
 	if tc.unsafe_depth > 0 || unalias_type(expected) !is Pointer {
 		return false
@@ -11446,10 +11565,7 @@ pub fn (tc &TypeChecker) slot_value_compatible(actual &Type, expected &Type) boo
 fn (tc &TypeChecker) type_compatible(actual &Type, expected &Type) bool {
 	// Equal semantic values have equal spellings even when their immutable
 	// payloads were allocated separately. Compare them before interning names.
-	if semantic_types_equal(actual, expected) {
-		return true
-	}
-	return tc.type_compatible_unequal(actual, expected)
+	return semantic_types_equal(actual, expected) || tc.type_compatible_unequal(actual, expected)
 }
 
 fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool {
@@ -11647,7 +11763,7 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 				return true
 			}
 			expected_base := unalias_type(expected.base_type)
-			if expected_base is SumType {
+			if expected_base is SumType || expected_base is OptionType {
 				actual_base := unalias_type(actual.base_type)
 				return semantic_types_equal(actual_base, expected_base)
 			}
@@ -11770,9 +11886,9 @@ fn (tc &TypeChecker) dynamic_array_elem_types_compatible(actual Type, expected T
 }
 
 // pointee_number_storage_checked reports whether numbers behind pointers must be stored
-// the same way (pointee_number_storage_differs). C calls (c_call_arg_compatible), `unsafe`
-// blocks and translated C code skip this check and keep accepting the number pointees
-// they accepted before.
+// the same way (pointee_number_storage_differs). Unsafe blocks and translated C code
+// skip this check. C calls check explicitly sized numeric pointees while retaining
+// compatibility for platform-sized C ABI spellings.
 fn (tc &TypeChecker) pointee_number_storage_checked() bool {
 	return tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file]
 }
@@ -12072,10 +12188,7 @@ pub fn (tc &TypeChecker) fn_param_compatible(actual &Type, expected &Type) bool 
 	if tc.fn_value_layouts_differ(actual, expected) {
 		return false
 	}
-	if tc.c_type(actual) == tc.c_type(expected) {
-		return true
-	}
-	return fn_param_can_cast_userdata_param(actual, expected)
+	return tc.c_type(actual) == tc.c_type(expected) || fn_param_can_cast_userdata_param(actual, expected)
 }
 
 // fn_value_layouts_differ reports whether a parameter or result type `actual` of a
@@ -12126,10 +12239,7 @@ fn fn_param_is_platform_int(typ &Type) bool {
 }
 
 fn (tc &TypeChecker) fn_return_compatible(actual &Type, expected &Type) bool {
-	if semantic_types_equal(actual, expected) {
-		return true
-	}
-	if tc.type_name(actual) == tc.type_name(expected) {
+	if semantic_types_equal(actual, expected) || tc.type_name(actual) == tc.type_name(expected) {
 		return true
 	}
 	if fn_param_is_voidptr_type(expected) && fn_param_is_nonvoid_pointer_type(actual) {
@@ -12680,10 +12790,7 @@ pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name stri
 		}
 		l := tc.const_int_value_in_module(lhs_text, module_name, seen) or { return none }
 		r := tc.const_int_value_in_module(rhs, module_name, seen) or { return none }
-		if (op == '/' || op == '%') && r == 0 {
-			return none
-		}
-		if (op == '<<' || op == '>>' || op == '>>>') && (r < 0 || r >= 64) {
+		if ((op == '/' || op == '%') && r == 0) || ((op == '<<' || op == '>>' || op == '>>>') && (r < 0 || r >= 64)) {
 			return none
 		}
 		value := match op {
@@ -14292,7 +14399,7 @@ fn interface_impl_candidate_name(name_id u32) u32 {
 	return if syntax.builtin_prefix() { syntax.builtin_base() } else { name_id }
 }
 
-// ierror_impl_names returns source spelling IDs of concrete structs that can be boxed as `IError`.
+// ierror_impl_names returns source spelling IDs of concrete types that can be boxed as `IError`.
 pub fn (tc &TypeChecker) ierror_impl_names() []u32 {
 	if tc.type_cache != unsafe { nil } {
 		mut cache := unsafe { tc.type_cache }
@@ -14316,11 +14423,17 @@ pub fn (tc &TypeChecker) ierror_impl_names() []u32 {
 	return impls
 }
 
-// ierror_impl_candidates lists, sorted by spelling, the structs that
+// ierror_impl_candidates lists, sorted by spelling, the named types that
 // ierror_impl_names tests.
 fn (tc &TypeChecker) ierror_impl_candidates() []u32 {
 	mut struct_names := []u32{}
 	for name, _ in tc.structs {
+		struct_names << name
+	}
+	for name, _ in tc.enum_names {
+		struct_names << name
+	}
+	for name, _ in tc.type_aliases.ids {
 		struct_names << name
 	}
 	struct_names.sort_with_compare(compare_interface_impl_spelling_ids)
@@ -14828,12 +14941,10 @@ fn generic_type_arg_short_for_signature(type_arg_id u32) string {
 	if shape.has(.pointer) {
 		return 'ptr_${generic_type_arg_short_for_signature(syntax.raw_base())}'
 	}
-	if shape.has(.map_type) {
-		if syntax.bracket_closed() && syntax.bracket_base() != 0 {
-			key := generic_type_arg_short_for_signature(syntax.bracket_inner())
-			value := generic_type_arg_short_for_signature(syntax.bracket_base())
-			return 'Map_${key}_${value}'
-		}
+	if shape.has(.map_type) && syntax.bracket_closed() && syntax.bracket_base() != 0 {
+		key := generic_type_arg_short_for_signature(syntax.bracket_inner())
+		value := generic_type_arg_short_for_signature(syntax.bracket_base())
+		return 'Map_${key}_${value}'
 	}
 	if shape.has(.option_type) {
 		return 'Option_${generic_type_arg_short_for_signature(syntax.raw_base())}'
@@ -14983,10 +15094,7 @@ pub fn (tc &TypeChecker) resolve_ierror_payload_name(name_id u32) u32 {
 fn (tc &TypeChecker) type_compatible_with_ierror_payload(actual &Type) bool {
 	clean := tc.ierror_payload_concrete_type(actual)
 	concrete_name_id := method_type_name(clean)
-	if concrete_name_id == 0 {
-		return false
-	}
-	return tc.named_type_compatible_with_ierror(concrete_name_id)
+	return concrete_name_id != 0 && tc.named_type_compatible_with_ierror(concrete_name_id)
 }
 
 fn (tc &TypeChecker) ierror_payload_concrete_type(t Type) Type {
@@ -14995,7 +15103,9 @@ fn (tc &TypeChecker) ierror_payload_concrete_type(t Type) Type {
 	for {
 		clean = unwrap_pointer(clean)
 		if clean is Alias {
-			if seen[clean.source_type_id()] {
+			// An alias may provide its own error methods even when its base is
+			// a scalar. Preserve that receiver identity for result conversion.
+			if tc.named_type_compatible_with_ierror(clean.source_type_id()) || seen[clean.source_type_id()] {
 				return clean
 			}
 			seen[clean.source_type_id()] = true
@@ -15238,10 +15348,7 @@ fn (tc &TypeChecker) note_source_error_embed(node flat.Node, cur_file string, cu
 
 fn (tc &TypeChecker) source_struct_decl_has_non_builtin_error_embed(node flat.Node, cur_file string, cur_module string) bool {
 	for i in 0 .. node.children_count {
-		field := tc.a.child_node(&node, i)
-		if field.kind != .field_decl {
-			continue
-		}
+		field := tc.child_of_kind(&node, i, .field_decl) or { continue }
 		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
 		if !source_field_decl_is_embed(field, field_type_id) {
 			continue
@@ -15379,8 +15486,23 @@ fn (tc &TypeChecker) source_declares_type_in_scope(name_id u32, file string, mod
 	if file == '' || isnil(tc.a) {
 		return false
 	}
+	mut cache := if same_string(file, tc.cur_file) && same_string(mod_name, tc.cur_module) {
+		tc.qualify_name_cache
+	} else {
+		unsafe { nil }
+	}
+	if !isnil(cache) && cache.scope_key_valid && same_string(cache.scope_key_file, file)
+		&& same_string(cache.scope_key_module, mod_name) {
+		return ((u64(cache.scope_key_context) << 32) | u64(name_id)) in tc.declared_type_scope_keys
+	}
 	norm_mod := if mod_name == '' || mod_name == 'main' { 'main' } else { mod_name }
 	context_id := flat.source_type_existing_id('${file}\x01${norm_mod}') or { return false }
+	if !isnil(cache) {
+		cache.scope_key_file = file
+		cache.scope_key_module = mod_name
+		cache.scope_key_context = context_id
+		cache.scope_key_valid = true
+	}
 	key := (u64(context_id) << 32) | u64(name_id)
 	return key in tc.declared_type_scope_keys
 }
@@ -15543,7 +15665,12 @@ pub fn (tc &TypeChecker) specialize_generic_factory_return(return_type_id u32, n
 	if method_params.len > 0 && (method_args.len == 0 || method_args.len > method_params.len) {
 		return return_type_id
 	}
-	mut params := method_params[method_params.len - method_args.len..].clone()
+	// Copy without slicing: `method_params` shares its buffer with `fn_generic_params`,
+	// and a slice marks that buffer, a write that races between markused workers.
+	mut params := []u32{cap: method_args.len}
+	for i in method_params.len - method_args.len .. method_params.len {
+		params << method_params[i]
+	}
 	mut args := method_args.clone()
 	if pattern.application_valid() {
 		actual := flat.source_type_syntax(actual_receiver)
@@ -15986,13 +16113,31 @@ fn (tc &TypeChecker) interface_receiver_method_call_info(iface_name_id u32, meth
 	}
 	call_name := '${flat.source_type_name(iface_name_id)}.${method}'
 	return CallInfo{
-		name:          call_name
-		params:        params
-		shared_params: tc.fn_shared_params[decl_key] or { []bool{} }
-		return_type:   return_type
-		has_receiver:  true
-		params_known:  true
+		name:                       call_name
+		params:                     params
+		shared_params:              tc.fn_shared_params[decl_key] or { []bool{} }
+		return_type:                return_type
+		has_receiver:               true
+		params_known:               true
+		is_unsafe_interface_method: tc.is_declared_unsafe_fn(decl_key)
 	}
+}
+
+fn (tc &TypeChecker) unsafe_interface_method_value(receiver Type, method string) ?string {
+	base := unalias_type(receiver)
+	if base is Interface {
+		if receiver is Alias {
+			if key := tc.alias_method_value_decl_key(receiver, method) {
+				return if tc.is_declared_unsafe_fn(key) { key } else { none }
+			}
+		}
+		if info := tc.interface_receiver_method_call_info(base.source_type_id(), method) {
+			if info.is_unsafe_interface_method {
+				return info.name
+			}
+		}
+	}
+	return none
 }
 
 // interface_field_list supports interface field list handling for TypeChecker.
@@ -16460,9 +16605,10 @@ fn (tc &TypeChecker) substitute_generic_type(typ Type, args_ids []u32, param_nam
 	}
 	if typ is Unknown {
 		if typ.placeholder != 0 {
-			mut idx := param_names.index(typ.placeholder)
-			if idx < 0 {
-				idx = generic_param_index(flat.source_type_name(typ.placeholder))
+			idx := if param_names.len > 0 {
+				param_names.index(typ.placeholder)
+			} else {
+				generic_param_index(flat.source_type_name(typ.placeholder))
 			}
 			if idx >= 0 && idx < args_ids.len {
 				return *tc.parse_type(trimmed_source_type_id(args_ids[idx]))
@@ -16837,10 +16983,7 @@ fn (tc &TypeChecker) promoted_method_owner(receiver_type Type, method string) ?u
 // promoted_method_value_owner is promoted_method_owner for the receiver of the
 // selector `id`, a method named without a call: `Base` for `p.describe`.
 pub fn (tc &TypeChecker) promoted_method_value_owner(id flat.NodeId) ?u32 {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return none
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return none }
 	if node.kind != .selector || node.children_count == 0 {
 		return none
 	}
@@ -16851,10 +16994,7 @@ pub fn (tc &TypeChecker) promoted_method_value_owner(id flat.NodeId) ?u32 {
 // without a call, as selector_type gives it: `fn () User` for `s.get` with
 // `s Shelf[User]`, the method of an alias before the ones of its struct.
 pub fn (tc &TypeChecker) method_value_selector_type(id flat.NodeId) ?Type {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return none
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return none }
 	if node.kind != .selector || node.children_count == 0 {
 		return none
 	}
@@ -16877,10 +17017,7 @@ pub fn (tc &TypeChecker) method_value_selector_type(id flat.NodeId) ?Type {
 // without a call: `Alias` for `a.describe` with `fn (a Alias) describe()`, and none
 // when the method is the one of the aliased type.
 pub fn (tc &TypeChecker) alias_method_value_receiver(id flat.NodeId) ?u32 {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return none
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return none }
 	if node.kind != .selector || node.children_count == 0 {
 		return none
 	}
@@ -16897,6 +17034,12 @@ pub fn (tc &TypeChecker) alias_method_value_receiver(id flat.NodeId) ?u32 {
 		return none
 	}
 	if key_short_id != alias_short_id {
+		return none
+	}
+	// A same-named type in another module can own the inherited method. Its
+	// qualified declaration must not be mistaken for a method of this alias.
+	base_name := resolve_type_name_for_method(*alias.base_type)
+	if base_name != 0 && key.all_before_last('.') == flat.source_type_name(base_name) {
 		return none
 	}
 	return alias.source_type_id()
@@ -16991,10 +17134,7 @@ fn (tc &TypeChecker) receiver_embeds_inner(actual_name_id u32, expected_name_id 
 	for field in tc.struct_fields_for_type(actual_name_id) {
 		embedded_type := embedded_field_type(field) or { continue }
 		embedded_name_id := method_type_name(unwrap_pointer(embedded_type))
-		if embedded_name_id == expected_name_id {
-			return true
-		}
-		if tc.receiver_embeds_inner(embedded_name_id, expected_name_id, mut seen) {
+		if embedded_name_id == expected_name_id || tc.receiver_embeds_inner(embedded_name_id, expected_name_id, mut seen) {
 			return true
 		}
 	}
@@ -17077,12 +17217,10 @@ fn embedded_type_name_matches(field_name_id u32, type_name_id u32) bool {
 		|| field_name_id in flat.source_type_syntax(type_name_id).qualifier_suffixes()
 }
 
-// method_signature_compatible supports method signature compatible handling for TypeChecker.
-fn (tc &TypeChecker) method_signature_compatible(actual_key string, expected_key string) bool {
-	return method_signature_compatible_guarded(tc, actual_key, expected_key, []InterfaceSatisfactionPair{})
-}
-
 fn method_signature_compatible_guarded(tc &TypeChecker, actual_key string, expected_key string, visited []InterfaceSatisfactionPair) bool {
+	if tc.is_declared_unsafe_fn(actual_key) && !tc.is_declared_unsafe_fn(expected_key) {
+		return false
+	}
 	actual_params := tc.fn_param_types[actual_key] or { return false }
 	expected_params := tc.fn_param_types[expected_key] or { return false }
 	if actual_params.len != expected_params.len {
@@ -17142,12 +17280,10 @@ pub fn (tc &TypeChecker) specialized_interface_method_signature(iface_name_id u3
 	return specialized_params, tc.substitute_generic_type_values(ret, concrete_types, param_names)
 }
 
-fn (tc &TypeChecker) method_signature_compatible_for_interface(actual_key string, expected_key string, iface_name_id u32) bool {
-	return method_signature_compatible_for_interface_guarded(tc, actual_key, expected_key,
-		iface_name_id, []InterfaceSatisfactionPair{})
-}
-
 fn method_signature_compatible_for_interface_guarded(tc &TypeChecker, actual_key string, expected_key string, iface_name_id u32, visited []InterfaceSatisfactionPair) bool {
+	if tc.is_declared_unsafe_fn(actual_key) && !tc.is_declared_unsafe_fn(expected_key) {
+		return false
+	}
 	actual_params := tc.fn_param_types[actual_key] or { return false }
 	expected_params, expected_ret := tc.specialized_interface_method_signature(iface_name_id, expected_key)
 	if actual_params.len != expected_params.len {
@@ -17169,26 +17305,10 @@ fn method_signature_compatible_for_interface_guarded(tc &TypeChecker, actual_key
 	return method_return_signature_compatible_guarded(tc, actual_ret, expected_ret, visited)
 }
 
-fn (tc &TypeChecker) method_call_info_signature_compatible(actual CallInfo, expected_key string) bool {
-	expected_params := tc.fn_param_types[expected_key] or { return false }
-	if actual.params.len != expected_params.len {
+fn method_call_info_signature_compatible_for_interface_guarded(tc &TypeChecker, actual CallInfo, expected_key string, iface_name_id u32, visited []InterfaceSatisfactionPair) bool {
+	if tc.is_declared_unsafe_fn(actual.name) && !tc.is_declared_unsafe_fn(expected_key) {
 		return false
 	}
-	for i in 1 .. actual.params.len {
-		if !tc.method_param_signature_compatible(actual.params[i], expected_params[i]) {
-			return false
-		}
-	}
-	expected_ret := tc.fn_ret_types[expected_key] or { builtin_void_type }
-	return tc.method_return_signature_compatible(actual.return_type, expected_ret)
-}
-
-fn (tc &TypeChecker) method_call_info_signature_compatible_for_interface(actual CallInfo, expected_key string, iface_name_id u32) bool {
-	return method_call_info_signature_compatible_for_interface_guarded(tc, actual, expected_key,
-		iface_name_id, []InterfaceSatisfactionPair{})
-}
-
-fn method_call_info_signature_compatible_for_interface_guarded(tc &TypeChecker, actual CallInfo, expected_key string, iface_name_id u32, visited []InterfaceSatisfactionPair) bool {
 	expected_params, expected_ret := tc.specialized_interface_method_signature(iface_name_id, expected_key)
 	if actual.params.len != expected_params.len {
 		return false
@@ -17258,10 +17378,6 @@ fn method_return_signature_compatible_guarded(tc &TypeChecker, actual &Type, exp
 		expected_unaliased, visited)
 }
 
-fn (tc &TypeChecker) method_wrapped_return_signature_compatible(actual &Type, expected &Type) bool {
-	return method_wrapped_return_signature_compatible_guarded(tc, actual, expected, []InterfaceSatisfactionPair{})
-}
-
 fn method_wrapped_return_signature_compatible_guarded(tc &TypeChecker, actual &Type, expected &Type, visited []InterfaceSatisfactionPair) bool {
 	actual_unaliased := unalias_type(actual)
 	expected_unaliased := unalias_type(expected)
@@ -17274,10 +17390,6 @@ fn method_wrapped_return_signature_compatible_guarded(tc &TypeChecker, actual &T
 	}
 	return method_interface_return_signature_compatible_guarded(tc, actual_unaliased,
 		expected_unaliased, visited)
-}
-
-fn (tc &TypeChecker) method_interface_return_signature_compatible(actual &Type, expected &Type) bool {
-	return method_interface_return_signature_compatible_guarded(tc, actual, expected, []InterfaceSatisfactionPair{})
 }
 
 fn method_interface_return_signature_compatible_guarded(tc &TypeChecker, actual &Type, expected &Type, visited []InterfaceSatisfactionPair) bool {
@@ -17298,10 +17410,7 @@ fn (tc &TypeChecker) method_param_signature_compatible(actual &Type, expected &T
 }
 
 fn method_param_signature_compatible_guarded(tc &TypeChecker, actual &Type, expected &Type, visited []InterfaceSatisfactionPair) bool {
-	if type_pointer_depth(actual) != type_pointer_depth(expected) {
-		return false
-	}
-	if !tc.fn_type_callconv_compatible(actual, expected) {
+	if type_pointer_depth(actual) != type_pointer_depth(expected) || !tc.fn_type_callconv_compatible(actual, expected) {
 		return false
 	}
 	if actual_iface := tc.method_param_interface_name(actual) {
@@ -17680,11 +17789,6 @@ fn (tc &TypeChecker) type_matches_sum(actual &Type, expected &Type) bool {
 	return false
 }
 
-// sum_has_variant converts sum has variant data for types.
-fn (tc &TypeChecker) sum_has_variant(sum_name_id u32, variant_name_id u32) bool {
-	return tc.sum_variant_type_for_pattern(sum_name_id, variant_name_id) != none
-}
-
 // sum_variant_type_for_pattern resolves a sum pattern using source spelling IDs.
 pub fn (tc &TypeChecker) sum_variant_type_for_pattern(sum_name_id u32, variant_name_id u32) ?u32 {
 	if isnil(tc.type_cache) {
@@ -18042,7 +18146,7 @@ fn (tc &TypeChecker) smartcast_type(id flat.NodeId) ?Type {
 	// are appended after the parent index was built and carry explicit/synthetic
 	// types; walking the full arena to rediscover a parent for each such lookup
 	// makes self-host transformation quadratic.
-	parsed := idx < tc.direct_parent_ids.len
+	parsed := idx < tc.parsed_nodes_len
 	if !parsed && tc.smartcasts.len == 0 {
 		// No dynamic smartcast can match, so the expression key is not needed.
 		return none
@@ -18068,10 +18172,7 @@ fn (tc &TypeChecker) smartcast_type_miss(id flat.NodeId, parsed bool, state u32)
 		return none
 	}
 	key := tc.expr_key(id)
-	if key.len == 0 {
-		return none
-	}
-	if !valid_string_data(key) {
+	if key.len == 0 || !valid_string_data(key) {
 		return none
 	}
 	if typ := tc.smartcasts[key] {
@@ -18085,13 +18186,7 @@ fn (tc &TypeChecker) smartcast_type_miss(id flat.NodeId, parsed bool, state u32)
 		}
 		return typ
 	}
-	if !parsed {
-		return none
-	}
-	if tc.has_lexical_smartcast_miss(idx) {
-		return none
-	}
-	if state == 1 {
+	if !parsed || tc.has_lexical_smartcast_miss(idx) || state == 1 {
 		return none
 	}
 	if state != 0 {
@@ -18130,10 +18225,7 @@ fn (tc &TypeChecker) lexical_smartcast_type(id flat.NodeId, key string) ?Type {
 // Reject unrelated conditions before resolving their types or allocating bindings.
 // Identifier conditions can refer to a saved boolean expression, so stay conservative.
 fn (tc &TypeChecker) condition_may_smartcast_key(id flat.NodeId, key string) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return false }
 	match node.kind {
 		.ident {
 			return true
@@ -18173,7 +18265,7 @@ fn (tc &TypeChecker) condition_may_smartcast_key(id flat.NodeId, key string) boo
 // conditions even when a closer branch already determined the type.
 fn (tc &TypeChecker) lexical_smartcast_type_in_parents(id flat.NodeId, key string, match_only bool) ?Type {
 	idx := int(id)
-	if idx < 0 || idx >= tc.direct_parent_ids.len || key == '' || !valid_string_data(key) {
+	if idx < 0 || idx >= tc.parsed_nodes_len || key == '' || !valid_string_data(key) {
 		return none
 	}
 	mut current := id
@@ -18182,7 +18274,7 @@ fn (tc &TypeChecker) lexical_smartcast_type_in_parents(id flat.NodeId, key strin
 	mut depth := 1
 	// Every query resolves its narrowing from the current scope. Only the
 	// parent links are shared across repeated queries and function bodies.
-	use_parent_links := tc.cache_lexical_parents && tc.direct_parent_index_trusted
+	use_parent_links := tc.cache_lexical_parents && tc.node_indexes_trusted
 	if use_parent_links {
 		linked_parent, linked_child, linked_depth := tc.lexical_parent_link(id)
 		parent_id = linked_parent
@@ -18378,7 +18470,7 @@ fn (tc &TypeChecker) canonical_storage_alias_key(key string) string {
 		}
 	}
 	base := key[..base_len]
-	owner := tc.cur_scope.lookup_owner(base) or { return key }
+	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(base)) or { return key }
 	storage := owner.storage_key()
 	if storage.len == 0 {
 		return key
@@ -18437,10 +18529,7 @@ fn (tc &TypeChecker) write_keeps_narrowing(node &flat.Node, i int, exact bool, n
 // assignment_keeps_narrowing) is not a write. Without `narrowed`, every
 // assignment is one. Mutating calls count only with `calls`.
 fn (tc &TypeChecker) subtree_ends_narrowing(root flat.NodeId, key string, narrowed ?Type, calls bool) bool {
-	if !tc.valid_node_id(root) {
-		return false
-	}
-	node := tc.a.node(root)
+	node := tc.checked_node(root) or { return false }
 	// The parser gives `b.v = x` and `a[i] = x` their own kinds.
 	if node.kind in [.assign, .selector_assign, .index_assign] {
 		mut i := 0
@@ -19098,34 +19187,23 @@ fn parse_type_cache_context_hash(mut cache TypeCache, file string, module_name s
 }
 
 fn parse_type_cache_context_hash_miss(mut cache TypeCache, file string, module_name string, generic_params []u32, resolution bool) u64 {
-	mut hash := u64(14_695_981_039_346_656_037)
+	mut context_hash := u64(14_695_981_039_346_656_037)
 	if resolution {
-		hash = (hash ^ u64(1)) * u64(1_099_511_628_211)
+		context_hash = (context_hash ^ u64(1)) * u64(1_099_511_628_211)
 	}
-	hash = parse_type_cache_hash_part(hash, file)
-	hash = parse_type_cache_hash_part(hash, module_name)
-	hash = (hash ^ u64(generic_params.len)) * u64(1_099_511_628_211)
+	context_hash = hashing.sum64_string(file, context_hash)
+	context_hash = hashing.sum64_string(module_name, context_hash)
+	context_hash = (context_hash ^ u64(generic_params.len)) * u64(1_099_511_628_211)
 	for param in generic_params {
-		hash = (hash ^ u64(param)) * u64(1_099_511_628_211)
+		context_hash = (context_hash ^ u64(param)) * u64(1_099_511_628_211)
 	}
 	cache.parse_context_file = file
 	cache.parse_context_module = module_name
 	cache.parse_context_generics = generic_params.clone()
 	cache.parse_context_resolution = resolution
-	cache.parse_context_hash = hash
+	cache.parse_context_hash = context_hash
 	cache.parse_context_valid = true
-	return hash
-}
-
-@[direct_array_access]
-fn parse_type_cache_hash_part(initial u64, part string) u64 {
-	mut hash := initial ^ u64(part.len)
-	hash *= u64(1_099_511_628_211)
-	for i in 0 .. part.len {
-		hash ^= u64(part[i])
-		hash *= u64(1_099_511_628_211)
-	}
-	return hash
+	return context_hash
 }
 
 fn parse_type_cache_next_key(key u64) u64 {
@@ -19335,10 +19413,7 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
 			base_type: tc.intern_type_reference(base)
 		})
 	}
-	if shape.has(.shared_type) {
-		return tc.parse_open_generic_struct_type(flat.source_type_syntax(clean_id).raw_base())
-	}
-	if shape.has(.atomic_type) {
+	if shape.has(.shared_type) || shape.has(.atomic_type) {
 		return tc.parse_open_generic_struct_type(flat.source_type_syntax(clean_id).raw_base())
 	}
 	if shape.has(.option_type) {
@@ -19367,27 +19442,23 @@ fn (tc &TypeChecker) parse_open_generic_struct_type(typ_id u32) ?Type {
 	}
 	if !shape.has(.bracketed) { return none }
 	syntax := flat.source_type_syntax(clean_id)
-	if shape.has(.map_type) {
-		if syntax.bracket_closed() {
-			key := tc.parse_scope_param_type(syntax.bracket_raw_inner())
-			value := tc.parse_open_generic_struct_type(syntax.bracket_suffix()) or { return none }
-			return Type(Map{
-				key_type:   tc.intern_type_reference(key)
-				value_type: tc.intern_type_reference(value)
-			})
-		}
+	if shape.has(.map_type) && syntax.bracket_closed() {
+		key := tc.parse_scope_param_type(syntax.bracket_raw_inner())
+		value := tc.parse_open_generic_struct_type(syntax.bracket_suffix()) or { return none }
+		return Type(Map{
+			key_type:   tc.intern_type_reference(key)
+			value_type: tc.intern_type_reference(value)
+		})
 	}
-	if shape.has(.leading_bracket) {
-		if syntax.bracket_closed() {
-			elem := tc.parse_open_generic_struct_type(syntax.bracket_suffix()) or { return none }
-			len_id := syntax.bracket_inner()
-			len_syntax := flat.source_type_syntax(len_id)
-			return Type(ArrayFixed{
-				elem_type: tc.intern_type_reference(elem)
-				len:       len_syntax.decimal_value()
-				len_expr:  if len_syntax.decimal() { '' } else { flat.source_type_name(len_id) }
-			})
-		}
+	if shape.has(.leading_bracket) && syntax.bracket_closed() {
+		elem := tc.parse_open_generic_struct_type(syntax.bracket_suffix()) or { return none }
+		len_id := syntax.bracket_inner()
+		len_syntax := flat.source_type_syntax(len_id)
+		return Type(ArrayFixed{
+			elem_type: tc.intern_type_reference(elem)
+			len:       len_syntax.decimal_value()
+			len_expr:  if len_syntax.decimal() { '' } else { flat.source_type_name(len_id) }
+		})
 	}
 	if !syntax.application_valid() || tc.generic_args_are_concrete(syntax.application_args()) {
 		return none
@@ -19503,10 +19574,7 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 			base_type: tc.parse_type(syntax.raw_base())
 		})
 	}
-	if shape.has(.shared_type) {
-		return *tc.parse_type(syntax.raw_base())
-	}
-	if shape.has(.atomic_type) {
+	if shape.has(.shared_type) || shape.has(.atomic_type) {
 		return *tc.parse_type(syntax.raw_base())
 	}
 	if shape.has(.option_type) {
@@ -20107,15 +20175,15 @@ fn (tc &TypeChecker) type_from_simple_expr_id(expr_id u32) ?Type {
 	if clean_id == 0 { return none }
 	// Scope and constant registries use source declaration names.
 	clean := flat.source_type_name(clean_id)
-	if typ := tc.cur_scope.lookup(clean) { return typ }
-	if typ := tc.file_scope.lookup(clean) { return typ }
+	if typ := tc.cur_scope.lookup_id(flat.source_type_id(clean)) { return typ }
+	if typ := tc.file_scope.lookup_id(flat.source_type_id(clean)) { return typ }
 	if key := tc.shadowed_builtin_const_key(clean) {
 		return tc.const_types[key] or { builtin_void_type }
 	}
 	qname_id := tc.qualify_type_name(clean_id)
 	if qname_id != clean_id {
 		qname := flat.source_type_name(qname_id)
-		if typ := tc.file_scope.lookup(qname) { return typ }
+		if typ := tc.file_scope.lookup_id(flat.source_type_id(qname)) { return typ }
 		if typ := tc.const_types[qname] { return typ }
 	}
 	if typ := tc.const_types[clean] { return typ }
@@ -20202,10 +20270,7 @@ fn (tc &TypeChecker) array_literal_child_elem_type(child_id flat.NodeId) Type {
 }
 
 fn (tc &TypeChecker) array_literal_child_fn_value_type(child_id flat.NodeId) ?Type {
-	if int(child_id) < 0 || int(child_id) >= tc.a.nodes.len {
-		return none
-	}
-	child := tc.a.nodes[int(child_id)]
+	child := tc.checked_node_value(child_id) or { return none }
 	if tc.fn_value_shadowed_by_value(child) {
 		return none
 	}
@@ -20214,10 +20279,7 @@ fn (tc &TypeChecker) array_literal_child_fn_value_type(child_id flat.NodeId) ?Ty
 }
 
 fn (tc &TypeChecker) explicit_alias_constructor_type(id flat.NodeId) ?Type {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return none
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return none }
 	mut type_name_id := u32(0)
 	if node.kind == .cast_expr {
 		type_name_id = node.source_value_id()
@@ -20306,10 +20368,7 @@ fn (tc &TypeChecker) untyped_numeric_literal_node_info(id flat.NodeId, mut state
 			if node.children_count == 0 {
 				return false, false
 			}
-			base := tc.a.child_node(node, 0)
-			if base.kind != .ident {
-				return false, false
-			}
+			base := tc.child_of_kind(node, 0, .ident) or { return false, false }
 			file := tc.a.source_files[node.pos.id] or { return false, false }
 			module_name := tc.file_imports[file_import_key(file.name, base.value)] or { base.value }
 			expr_id := tc.const_exprs['${module_name}.${node.value}'] or { return false, false }
@@ -20631,10 +20690,7 @@ fn c_abi_fn_param_name(param_id u32) u32 {
 }
 
 fn (tc &TypeChecker) comptime_static_type_expr_name(id flat.NodeId) ?u32 {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return none
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return none }
 	if node.kind == .array_init && node.source_value_id() == checker_source_v3_comptime_type_array
 		&& node.children_count == 1 {
 		elem := tc.comptime_static_type_expr_name(tc.a.child(&node, 0)) or { return none }
@@ -20859,10 +20915,8 @@ pub fn (tc &TypeChecker) resolve_type_reference(id flat.NodeId) &Type {
 fn (tc &TypeChecker) resolve_type_slow(id flat.NodeId) Type {
 	if tc.trust_checked_expr_types && !isnil(tc.storage_query_probe) {
 		cached_type_ref0 := tc.cached_expr_type_ref(id)
-		if !isnil(cached_type_ref0) {
-			if !type_contains_unknown(cached_type_ref0) {
-				return tc.widen_mixed_integer_expr_type(id, cached_type_ref0)
-			}
+		if !isnil(cached_type_ref0) && !type_contains_unknown(cached_type_ref0) {
+			return tc.widen_mixed_integer_expr_type(id, cached_type_ref0)
 		}
 	}
 	if !isnil(tc.storage_query_probe) {
@@ -20870,42 +20924,48 @@ fn (tc &TypeChecker) resolve_type_slow(id flat.NodeId) Type {
 			return tc.widen_mixed_integer_expr_type(id, typ)
 		}
 	}
-	// Literal types are fixed here after checked/probed types have had precedence.
-	// Return them before allocating or probing the per-body semantic memo.
-	if int(id) >= 0 && int(id) < tc.a.nodes.len {
-		node := tc.a.node(id)
-		match node.kind {
-			.int_literal {
-				if tc.translated_files.len == 0 { return builtin_int_type }
-			}
-			.float_literal { return builtin_f64_type }
-			.bool_literal { return builtin_bool_type }
-			.char_literal {
-				if !node.value.starts_with('c:') { return builtin_rune_type }
-			}
-			.string_literal {
-				if node.children_count != 1
-					|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
-					return builtin_string_type
-				}
-			}
-			.string_interp { return builtin_string_type }
-			.sizeof_expr, .offsetof_expr { return builtin_u32_type }
-			.nil_literal { return builtin_voidptr_type }
-			.none_expr { return Type(OptionType{}) }
-			else {}
+	return tc.resolve_type_after_probe(id, tc.body_resolve_memo)
+}
+
+fn (tc &TypeChecker) resolve_type_uncached(id flat.NodeId) Type {
+	return tc.resolve_type_after_probe(id, unsafe { nil })
+}
+
+// Check fixed literals once, after checked and probed types have had
+// precedence. Only the remaining expressions need a body memo lookup.
+@[direct_array_access; inline]
+fn (tc &TypeChecker) resolve_type_after_probe(id flat.NodeId, memo &BodyResolveMemo) Type {
+	node := tc.checked_node(id) or { return unknown_type('missing node') }
+	match node.kind {
+		.int_literal {
+			if tc.translated_files.len == 0 { return builtin_int_type }
 		}
+		.float_literal { return builtin_f64_type }
+		.bool_literal { return builtin_bool_type }
+		.char_literal {
+			if !node.value.starts_with('c:') { return builtin_rune_type }
+		}
+		.string_literal {
+			if node.children_count != 1
+				|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
+				return builtin_string_type
+			}
+		}
+		.string_interp { return builtin_string_type }
+		.sizeof_expr, .offsetof_expr { return builtin_u32_type }
+		.nil_literal { return builtin_voidptr_type }
+		.none_expr { return Type(OptionType{}) }
+		else {}
 	}
-	memo := tc.body_resolve_memo
 	idx := int(id)
 	if isnil(memo) || !memo.active || idx < memo.lo || idx > memo.hi {
-		return tc.resolve_type_uncached(id)
+		return tc.resolve_type_nonliteral(id)
 	}
 	mi := idx - memo.lo
 	if memo.filled[mi] == memo.type_generation {
 		return tc.widen_mixed_integer_expr_type(id, memo.types[mi])
 	}
-	typ := tc.resolve_type_uncached(id)
+	typ := tc.resolve_type_nonliteral(id)
 	// Unknowns can be provisional (cycle guards, generic placeholders that a
 	// later registration resolves); never memoize them, including when they are
 	// nested inside a collection or wrapper.
@@ -20988,10 +21048,8 @@ fn (tc &TypeChecker) widen_mixed_integer_expr_type(id flat.NodeId, typ &Type) Ty
 
 fn (tc &TypeChecker) widen_mixed_integer_infix_type(id flat.NodeId, typ &Type) Type {
 	node := tc.a.node(id)
-	if !narrow_integer_type_for_widening(*typ) {
-		return *typ
-	}
-	if node.op in [.eq, .ne, .lt, .gt, .le, .ge, .logical_and, .logical_or] {
+	if !narrow_integer_type_for_widening(*typ) || node.op in [.eq, .ne, .lt, .gt, .le, .ge,
+		.logical_and, .logical_or] {
 		return *typ
 	}
 	// A shift result is as wide as its left operand: the right one is a count, so
@@ -21006,36 +21064,6 @@ fn (tc &TypeChecker) widen_mixed_integer_infix_type(id flat.NodeId, typ &Type) T
 		}
 	}
 	return *typ
-}
-
-@[direct_array_access; inline]
-fn (tc &TypeChecker) resolve_type_uncached(id flat.NodeId) Type {
-	if int(id) < 0 || int(id) >= tc.a.nodes.len {
-		return unknown_type('missing node')
-	}
-	node := tc.a.node(id)
-	match node.kind {
-		.int_literal {
-			if tc.translated_files.len == 0 { return builtin_int_type }
-		}
-		.float_literal { return builtin_f64_type }
-		.bool_literal { return builtin_bool_type }
-		.char_literal {
-			if !node.value.starts_with('c:') { return builtin_rune_type }
-		}
-		.string_literal {
-			if node.children_count != 1
-				|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
-				return builtin_string_type
-			}
-		}
-		.string_interp { return builtin_string_type }
-		.sizeof_expr, .offsetof_expr { return builtin_u32_type }
-		.nil_literal { return builtin_voidptr_type }
-		.none_expr { return Type(OptionType{}) }
-		else {}
-	}
-	return tc.resolve_type_nonliteral(id)
 }
 
 @[direct_array_access]
@@ -21090,10 +21118,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 					if node.children_count == 0 {
 						return builtin_void_type
 					}
-					index_node := tc.a.child_node(node, 0)
-					if index_node.kind != .int_literal {
-						return builtin_void_type
-					}
+					index_node := tc.child_of_kind(node, 0, .int_literal) or { return builtin_void_type }
 					index := index_node.value.int()
 					if index < 0 || index >= return_type.types.len {
 						return builtin_void_type
@@ -21250,6 +21275,11 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 		&& call_type_annotation_is_placeholder(node.typ)) {
 		return *tc.parse_type(node.typ)
 	}
+	return tc.infer_unannotated_expr_type(id, node)
+}
+
+// Keep the large inference switch off the stack for annotated and cached expressions.
+fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node) Type {
 	match node.kind {
 		.int_literal {
 			return builtin_int_type
@@ -21310,28 +21340,30 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 					return generic_placeholder_type(node.source_value_id())
 				}
 			}
+			name_id := flat.source_type_id(name)
 			// The smartcast of this ident was looked up before the cached and
 			// declared types above, and none of those lookups narrow it.
 			if !tc.bare_name_is_const_owned_over_global(name) {
-				if typ := tc.non_file_scope_type(name) {
+				if typ := tc.cur_scope.lookup_before_id(name_id, tc.file_scope) {
 					return typ
 				}
 			}
-			qname := tc.qualify_name(name)
-			if qname != name {
-				if typ := tc.file_scope.lookup(qname) {
+			qname_id := tc.qualify_type_name(name_id)
+			if qname_id != name_id {
+				if typ := tc.file_scope.lookup_id(qname_id) {
 					return typ
 				}
 			}
 			if key := tc.shadowed_builtin_const_key(name) {
 				return tc.const_types[key] or { builtin_void_type }
 			}
+			qname := if qname_id == name_id { name } else { flat.source_type_name(qname_id) }
 			if typ := tc.const_types[qname] {
 				if tc.bare_const_key_is_visible(qname) {
 					return typ
 				}
 			}
-			if typ := tc.file_scope.lookup(name) {
+			if typ := tc.file_scope.lookup_id(name_id) {
 				return typ
 			}
 			if typ := tc.const_types[name] {
@@ -21376,7 +21408,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				}
 			}
 			if fn_node.kind == .ident {
-				if typ := tc.cur_scope.lookup(fn_node.value) {
+				if typ := tc.cur_scope.lookup_id(fn_node.name_id()) {
 					if typ is FnType {
 						return *typ.return_type
 					}
@@ -21662,7 +21694,8 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				}
 				if clean_type is Map {
 					if fn_node.value in ['clone', 'move'] {
-						return base_type
+						// Both return the map itself, also for a `&map` receiver.
+						return clean_type
 					}
 					if fn_node.value in ['delete', 'clear', 'free'] {
 						return builtin_void_type
@@ -21806,6 +21839,21 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				&& (!unalias_type(lt).is_integer() || !unalias_type(rt).is_integer())
 				&& !(tc.node_is_in_translated_file(id) && translated_integer_type(lt)
 					&& translated_integer_type(rt)) {
+				// An operand that is still an open generic (e.g. `Box[T]` from an
+				// inferred call) is not definitively non-integer yet. Return an
+				// unknown instead of void so the result is not memoized as void
+				// before `check_selector` resolves the generic call base.
+				// `Struct` carries no semantic placeholder payload, so also check
+				// the struct-specific textual application.
+				if type_contains_unknown(lt) || type_contains_unknown(rt)
+					|| generic_semantic_type_has_placeholder(lt)
+					|| generic_semantic_type_has_placeholder(rt)
+					|| tc.type_text_has_generic_placeholder(lt.source_type_id())
+					|| tc.type_text_has_generic_placeholder(rt.source_type_id())
+					|| tc.type_text_has_generic_struct_placeholder_application(lt.source_type_id())
+					|| tc.type_text_has_generic_struct_placeholder_application(rt.source_type_id()) {
+					return unknown_type('open generic shift operand')
+				}
 				return builtin_void_type
 			}
 			if node.op == .left_shift && array_type_from_receiver(lt) != none {
@@ -21871,6 +21919,14 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			if int_promoted := tc.int_literal_promoted_infix_type(rhs_id, lhs_id, rt,
 				lt) {
 				return int_promoted
+			}
+			// Promote integers up to 64 bits to the float alias's base type.
+			// Keep 128-bit arithmetic on its existing path until float operands
+			// are supported by its portable representation.
+			if node.op in [.plus, .minus, .mul, .div] && rt is Alias
+				&& unalias_type(rt_raw).is_float() && unalias_type(lt).is_integer()
+				&& !wide_integer_type_for_widening(*unalias_type(lt)) {
+				return *unalias_type(rt_raw)
 			}
 			if lt.is_float() || rt.is_float() {
 				if type_is_f32(lt) && (type_is_f32(rt) || unalias_type(rt).is_integer()
@@ -21942,7 +21998,8 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				if inner is Void && tc.expr_subtree_has_error(child_id) {
 					return builtin_void_type
 				}
-				if inner is OptionType {
+				// A field stores the entire option, even when its payload is absent.
+				if inner is OptionType && tc.a.node(tc.unwrap_paren_expr_id(child_id)).kind != .selector {
 					return Type(OptionType{
 						base_type: tc.intern_type_reference(Type(Pointer{
 							base_type: inner.base_type
@@ -22394,7 +22451,7 @@ fn (tc &TypeChecker) fn_literal_return_type(node flat.Node) &Type {
 		child := tc.a.child_node(&node, i)
 		if child.kind == .param && child.value.len > 0 {
 			parsed := tc.parse_scope_param_type(child.typ)
-			writer.cur_scope.insert(child.value, mut_param_binding_type(parsed, child.is_mut,
+			writer.cur_scope.insert_id(child.name_id(), child.value, mut_param_binding_type(parsed, child.is_mut,
 				child.op == .amp))
 		}
 	}
@@ -22480,7 +22537,7 @@ fn (mut tc TypeChecker) check_generic_method_value(id flat.NodeId, node flat.Nod
 		&& (receiver.value in tc.imports || tc.type_symbol_known(receiver.source_value_id())) {
 		return none
 	}
-	info := tc.resolve_generic_call_info(id, node) or { return none }
+	info := tc.resolve_generic_call_info(id, node, true) or { return none }
 	if !info.has_receiver || info.params.len == 0
 		|| (tc.fn_generic_params[info.name] or { []u32{} }).len == 0 {
 		return none
@@ -22712,11 +22769,9 @@ fn (tc &TypeChecker) cached_c_type_by_id(id TypeId) ?string {
 	}
 	mut cache := unsafe { tc.type_cache }
 	slot := int(u32(id) & u32(type_cache_recent_slots - 1))
-	if tc.fast_c_type_recent {
-		if cache.c_recent_set[slot] && cache.c_recent_ids[slot] == id {
-			cache.c_hits++
-			return flat.source_type_name(cache.c_recent_vals[slot])
-		}
+	if tc.fast_c_type_recent && cache.c_recent_set[slot] && cache.c_recent_ids[slot] == id {
+		cache.c_hits++
+		return flat.source_type_name(cache.c_recent_vals[slot])
 	}
 	if cached := cache.c_entries[id] {
 		cache.c_hits++
@@ -22866,10 +22921,10 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 			}
 			// Winsock exposes WSAData only as a struct tag; its typedef is WSADATA.
 			if raw == 'WSAData' || raw.starts_with('_') {
-				return 'struct ${raw}'
+				return tc.c_tagged_aggregate_type_name(name_id, raw)
 			}
 			if raw.starts_with('builtin__closure__') {
-				closure_name := 'closure.${raw['builtin__closure__'.len..]}'
+				closure_name := tc.closure_runtime_name('closure.${raw['builtin__closure__'.len..]}')
 				if closure_id := flat.source_type_existing_id(closure_name) {
 					if closure_id in tc.structs {
 						return tc.c_struct_type_name(closure_id)
@@ -22878,7 +22933,7 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 			}
 			if raw.ends_with('_s')
 				|| (raw.len > 0 && raw[0] >= `a` && raw[0] <= `z` && !raw.ends_with('_t')) {
-				return 'struct ${raw}'
+				return tc.c_tagged_aggregate_type_name(name_id, raw)
 			}
 			return raw
 		}
@@ -22916,6 +22971,22 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		return naming.c_name(t.name())
 	}
 	if t is Enum {
+		name_id := t.source_type_id()
+		if decl_index := tc.first_type_declaration_ids[name_id] {
+			decl := tc.a.nodes[decl_index]
+			backing_id := decl.enum_backing_type_id()
+			if decl.kind == .enum_decl && backing_id != 0
+				&& tc.c_type(tc.parse_type(backing_id)) !in ['int', 'i32'] {
+				// Value parameters, pointers and function types must use the same
+				// storage as the enum declaration, including narrow backing types.
+				name := t.name()
+				if !flat.source_type_shape(name_id).has(.dotted)
+					&& (tc.enum_modules[name_id] or { 'main' }) in ['', 'main'] {
+					return naming.c_name('main.${name}')
+				}
+				return naming.c_name(name)
+			}
+		}
 		return 'int'
 	}
 	if t is SumType {
@@ -22964,6 +23035,15 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		return 'multi_return_${parts.join('_')}'
 	}
 	return 'int'
+}
+
+// Foreign struct and union declarations share the semantic Struct type. The
+// declaration registry retains the C tag kind, including header-owned unions.
+fn (tc &TypeChecker) c_tagged_aggregate_type_name(name_id u32, raw string) string {
+	if name_id in tc.unions {
+		return 'union ${raw}'
+	}
+	return 'struct ${raw}'
 }
 
 fn (tc &TypeChecker) c_struct_type_name(name_id u32) string {
@@ -23228,10 +23308,7 @@ pub fn (tc &TypeChecker) resolve_generic_struct_method(type_name_id u32, method 
 			}
 		}
 	}
-	if generic_base == 0 {
-		return none
-	}
-	if params.len == 0 || params.len != concrete_args.len {
+	if generic_base == 0 || params.len == 0 || params.len != concrete_args.len {
 		return none
 	}
 	// Resolve arguments in the caller's file/module before parsing any part of
@@ -23847,10 +23924,8 @@ pub fn (tc &TypeChecker) ownership_type_has_clone_method(typ &Type) bool {
 		}
 	}
 	for method_name in receiver_method_name_candidates(receiver_type, 'clone', tc.cur_module) {
-		if method_name in tc.fn_ret_types {
-			if tc.ownership_clone_method_matches_type(tc.call_info(method_name, true), typ) {
-				return true
-			}
+		if method_name in tc.fn_ret_types && tc.ownership_clone_method_matches_type(tc.call_info(method_name, true), typ) {
+			return true
 		}
 	}
 	return false
@@ -24134,6 +24209,7 @@ fn receiver_method_name_candidates(t Type, method string, module_name string) []
 }
 
 struct InfixOperatorSignature {
+	name        string
 	return_type Type
 	param_type  Type
 	param_count int
@@ -24181,6 +24257,7 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 	if underlying is Struct && flat.source_type_query(underlying.source_type_id()).has(.c_prefix) {
 		info := tc.c_struct_infix_operator_call_info(op, lhs) or { return none }
 		return InfixOperatorSignature{
+			name:        info.name
 			return_type: tc.intern_type_reference(info.return_type)
 			param_type:  if info.params.len > 1 { info.params[1] } else { Type(void_) }
 			param_count: info.params.len
@@ -24214,6 +24291,7 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 				if info.params.len > 0 && (tc.receiver_compatible(lhs, info.params[0])
 					|| tc.receiver_compatible(receiver_type, info.params[0])) {
 					return InfixOperatorSignature{
+						name:        info.name
 						return_type: tc.intern_type_reference(info.return_type)
 						param_type:  if info.params.len > 1 { info.params[1] } else { Type(void_) }
 						param_count: info.params.len
@@ -24227,6 +24305,7 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 				if params.len > 0 && (tc.receiver_compatible(lhs, params[0])
 					|| tc.receiver_compatible(receiver_type, params[0])) {
 					return InfixOperatorSignature{
+						name:        method_name
 						return_type: ret
 						param_type:  if params.len > 1 { params[1] } else { builtin_void_type }
 						param_count: params.len
@@ -24245,6 +24324,7 @@ fn (tc &TypeChecker) infix_operator_signature(op flat.Op, lhs Type) ?InfixOperat
 			if info.params.len > 0 && (tc.receiver_compatible(lhs, info.params[0])
 				|| tc.receiver_compatible(receiver_type, info.params[0])) {
 				return InfixOperatorSignature{
+					name:        info.name
 					return_type: tc.intern_type_reference(info.return_type)
 					param_type:  if info.params.len > 1 { info.params[1] } else { Type(void_) }
 					param_count: info.params.len
@@ -24322,7 +24402,9 @@ fn (tc &TypeChecker) type_has_infix_operator_method(typ &Type, op flat.Op) bool 
 	return method_name in tc.fn_ret_types
 }
 
-fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, other_id flat.NodeId, lit_type Type, other_type Type) ?Type {
+// int_literal_promoted_infix_type chooses the operand type of an untyped integer
+// constant, accounting for the range of the other operand.
+pub fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, other_id flat.NodeId, lit_type Type, other_type Type) ?Type {
 	if tc.int_literal_value(other_id) != none {
 		return none
 	}
@@ -24350,7 +24432,9 @@ fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, other_i
 	return *clean_type
 }
 
-fn infix_integer_promotion_type(lhs Type, rhs Type) ?Type {
+// infix_integer_promotion_type returns the shared integer type for an infix
+// expression. Compile-time execution uses the same widening rule as checking.
+pub fn infix_integer_promotion_type(lhs Type, rhs Type) ?Type {
 	if lhs.source_type_id() == rhs.source_type_id() {
 		return lhs
 	}
@@ -24396,20 +24480,11 @@ fn (tc &TypeChecker) implicit_integer_constant_value(id flat.NodeId, typ &Type) 
 // semantics for `for value in 0 .. limit`: the iteration variable can adopt an integer
 // parameter type at a call boundary even though its storage is emitted as `int`.
 fn (tc &TypeChecker) ident_is_integer_literal_range_var(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	ident := tc.a.node(id)
-	if ident.kind != .ident {
-		return false
-	}
+	ident := tc.node_of_kind(id, .ident) or { return false }
 	mut current := id
 	for _ in 0 .. 128 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind == .fn_decl {
 			return false
 		}
@@ -24767,26 +24842,17 @@ fn top_level_space_index(s string) int {
 
 // fn_type_param_head_is_name supports fn type param head is name handling for types.
 fn fn_type_param_head_is_name(head string, tail string) bool {
-	if head == '' || tail == '' {
+	if head == '' || tail == '' || head.starts_with('fn') || head.starts_with('&') || head.starts_with('[') {
 		return false
 	}
-	if head.starts_with('fn') || head.starts_with('&') || head.starts_with('[') {
-		return false
-	}
-	if head in ['shared', 'atomic', 'chan', 'thread', 'map'] || head.contains('.') {
-		return false
-	}
-	if is_builtin_type_name(head) {
+	if head in ['shared', 'atomic', 'chan', 'thread', 'map'] || head.contains('.') || is_builtin_type_name(head) {
 		return false
 	}
 	return (head[0] >= `a` && head[0] <= `z`) || head[0] == `_`
 }
 
 fn (tc &TypeChecker) failure_has_error(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return false }
 	if node.kind == .decl_assign && node.children_count > 1 {
 		return tc.failure_has_error(tc.a.child(node, 1))
 	}
