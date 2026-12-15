@@ -603,7 +603,7 @@ struct TestArrayCommentSchema {
 }
 
 /* enabled */
-@[TestArrayCommentSchema(flags: [true /* enabled */, false])]
+@[TestArrayCommentSchema(flags: [true /* enabled */, false, /* trailing */ ])]
 fn test_array_comment_schema_fn() {}
 
 fn test_attribute_schema_array_strips_comments() {
