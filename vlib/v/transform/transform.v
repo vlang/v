@@ -5377,8 +5377,9 @@ fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
 	was_parallel := t.run_parallel_transform(pure_items, base_nodes, base_children)
 	t.timing_profile('  [ttime] parallel run       ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	ttsw.restart()
-	// Functions with oversized auto-str or const-map expansion were held back
-	// from cost-proportional worker slots; lower them against the growable arena.
+	// Functions held back from the workers (oversized auto-str or const-map
+	// expansion) or handed back by a worker whose region had no room left for
+	// them are lowered now, against the growable arena.
 	t.transform_deferred_expansion_items()
 	t.timing_profile('  [ttime] deferred expansion ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms (items: ${t.deferred_expansion_count})')
 	ttsw.restart()
@@ -5713,8 +5714,11 @@ fn (mut t Transformer) collect_literal_fn_decls(limit int) []int {
 
 // transform_pure_items_serial transforms a list of closure-free function bodies
 // on this Transformer, in order. Used both as the serial fallback and as the
-// per-worker body in the parallel path.
-fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) {
+// per-worker body in the parallel path. It returns how many of them it lowered:
+// all, unless the AST's arrays are a fixed append region of the shared parallel
+// transform that has no room left for the next one (see item_fits_region). It
+// then stops there, and the caller lowers the rest after the join.
+fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) int {
 	// NOTE: arming the checker's BodyResolveMemo per item here was measured a
 	// wash (2026-08): transform's tc-level resolve repeats are already absorbed
 	// by trust_checked_expr_types and the transformer's own caches.
@@ -5723,7 +5727,12 @@ fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) {
 	defer {
 		t.literal_free_fn_body = old_literal_free_fn_body
 	}
+	mut lowered := 0
 	for it in items {
+		if !t.item_fits_region(it) {
+			break
+		}
+		lowered++
 		t.cur_file = it.file
 		t.cur_module = it.module
 		t.item_range_lo = it.range_lo
@@ -5749,11 +5758,34 @@ fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) {
 	t.item_range_hi = -1
 	t.item_escape_scan_known = false
 	t.item_escape_scan_needed = false
+	return lowered
 }
 
-// transform_deferred_expansion_items lowers functions whose auto-str or const-map
-// expansion cannot fit safely in a bounded parallel worker region. They run
-// serially against the growable master arena after the workers finish.
+// shared_region_item_room returns the room, in nodes and in children each, that a
+// fixed append region must have left before a function of estimated cost `cost`
+// is lowered into it. It is twice `cost + 512`: in a build of the compiler no
+// function appended more than `cost + 1024` nodes or children.
+fn shared_region_item_room(cost int) i64 {
+	return i64(cost) * 2 + 1024
+}
+
+// item_fits_region reports whether `it` may be lowered into this Transformer's
+// AST: always when its arrays can grow, and when they are a fixed (.nogrow)
+// append region, only if both have shared_region_item_room left.
+fn (t &Transformer) item_fits_region(it FnWorkItem) bool {
+	if !t.a.nodes.flags.has(.nogrow) && !t.a.children.flags.has(.nogrow) {
+		return true
+	}
+	room := shared_region_item_room(it.cost)
+	return i64(t.a.nodes.len) + room <= i64(t.a.nodes.cap)
+		&& i64(t.a.children.len) + room <= i64(t.a.children.cap)
+}
+
+// transform_deferred_expansion_items lowers the functions held back from the
+// parallel workers: those whose auto-str or const-map expansion cannot fit
+// safely in a bounded worker region, and those a worker handed back because its
+// region had no room left for them. They run serially against the growable
+// master arena after the workers finish.
 fn (mut t Transformer) transform_deferred_expansion_items() {
 	t.deferred_expansion_count = t.deferred_expansion_items.len
 	if t.deferred_expansion_items.len == 0 { return }
