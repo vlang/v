@@ -54,6 +54,8 @@ mut:
 	block_offset_count   int
 	pending_jmps         []PendingJmp
 	long_branches        bool
+	collect_literals     bool
+	literal_uses         []LiteralUse
 	fn_offsets           map[string]int
 	string_cache         map[string]int // string content -> its symbol
 	chunk_strings        []string       // contents, in the order of their symbols
@@ -735,13 +737,17 @@ fn (mut g Gen) gen_func(func_idx int) {
 		}
 	}
 
-	// Conditional branches have a signed 19-bit word displacement. Retry only
-	// the body of a function whose final layout exceeds that range.
+	// Retry just the body with long branches and inline constants if the
+	// final layout cannot use short branches or PC-relative loads.
 	body_start := g.text_words.len
 	reloc_start := g.macho.relocs.len
 	g.long_branches = false
+	// Freestanding targets may not permit data reads from code pages.
+	g.collect_literals = !g.freestanding
+	g.literal_uses.clear()
 	g.gen_blocks(&func)
-	if !g.resolve_all_pending() {
+	g.collect_literals = false
+	if !g.resolve_all_pending() || !g.emit_literal_pool() {
 		g.text_words.trim(body_start)
 		g.macho.relocs.trim(reloc_start)
 		g.pending_jmps.clear()
@@ -3476,7 +3482,43 @@ fn (mut g Gen) emit32(instr u32) {
 	g.text_words << instr
 }
 
-// emit_mov_imm materializes a 64-bit constant without loading a literal.
+struct LiteralUse {
+	word int
+	bits u64
+}
+
+// Place wide constants after the function so they move with its code. Retry
+// with move instructions if execution could fall through or LDR cannot reach.
+fn (mut g Gen) emit_literal_pool() bool {
+	if g.literal_uses.len == 0 {
+		return true
+	}
+	last := g.text_words.last()
+	if last != asm_ret() && last != asm_udf() && last >> 26 != 5 {
+		return false
+	}
+	if g.text_words.len % 2 != 0 {
+		g.emit32(asm_udf())
+	}
+	mut offsets := map[u64]int{}
+	for use in g.literal_uses {
+		offset := offsets[use.bits] or {
+			pos := g.text_words.len
+			g.emit32(u32(use.bits))
+			g.emit32(u32(use.bits >> 32))
+			offsets[use.bits] = pos
+			pos
+		}
+		delta := offset - use.word
+		if delta >= 1 << 18 {
+			return false
+		}
+		g.text_words[use.word] |= u32(delta) << 5
+	}
+	return true
+}
+
+// emit_mov_imm materializes a 64-bit constant.
 fn (mut g Gen) emit_mov_imm(reg int, val i64) {
 	if val >= 0 && val < 65536 {
 		g.emit32(asm_movz(Reg(reg), u32(val)))
@@ -3502,6 +3544,15 @@ fn (mut g Gen) emit_mov_imm(reg int, val i64) {
 		} else if part == 0xffff {
 			ones++
 		}
+	}
+	// An LDR literal replaces three or four move-wide instructions.
+	if g.collect_literals && zeros < 2 && ones < 2 {
+		g.literal_uses << LiteralUse{
+			word: g.text_words.len
+			bits: bits
+		}
+		g.emit32(u32(0x58000000) | u32(reg))
+		return
 	}
 	invert := ones > zeros
 	fill := if invert { u32(0xffff) } else { u32(0) }
