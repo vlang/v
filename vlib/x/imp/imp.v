@@ -813,7 +813,7 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 		&& !f.gives.any(pass.plans_input(it)) && match f.check {
 		.mtime {
 			!f.flags.any(it.id in c.enabled)
-				&& (is_up_to_date(f, c.cache_dir) || (f.restat && restat_up_to_date(f, c.cache_dir)))
+				&& mtime_can_skip(f, c.cache_dir)
 				&& c.identity_unchanged(f)
 		}
 		.hash { is_unchanged(f, digest, c.cache_dir) }
@@ -973,8 +973,17 @@ fn write_restat_stamp(f Flow, input_identity string, cache_dir string) {
 	os.write_file(restat_path(f, cache_dir), lines.join('\n')) or {}
 }
 
-// restat_up_to_date accepts a skip for a restat flow whose restored mtimes are
-// older than its inputs. Both the input identity and every output's content
+// mtime_can_skip requires a stamp for regular restatted outputs even when
+// a later edit has made their timestamps newer than every input.
+fn mtime_can_skip(f Flow, cache_dir string) bool {
+	if f.restat && !f.gives.any(os.is_link(it) || is_real_dir(it)) {
+		return restat_up_to_date(f, cache_dir)
+	}
+	return is_up_to_date(f, cache_dir)
+}
+
+// restat_up_to_date checks the last successful restat run.
+// Both the input identity and every output's content
 // must match the last successful run, so a changed input or output still runs.
 fn restat_up_to_date(f Flow, cache_dir string) bool {
 	if f.gives.len == 0 || dep_inputs(f).any(!os.exists(it)) || f.gives.any(!os.exists(it)) {

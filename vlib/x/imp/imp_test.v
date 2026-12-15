@@ -812,6 +812,19 @@ fn test_restat_mtime_producer_becomes_up_to_date() {
 	assert contents('log') == 'gen gen gen '
 }
 
+fn test_restat_rebuilds_newer_modified_output() {
+	sandbox('restat_modified')
+	os.write_file('src', 'input')!
+	set_mtime('src', -100)
+	mut c := new()
+	c.add_flow(id: 'gen', takes: ['src'], gives: ['mid'], restat: true, flow: record)
+	c.execute(['gen'])!
+	os.write_file('mid', 'modified')!
+	set_mtime('mid', 0)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+}
+
 // test_restat_reruns_when_content_changes checks that a real change is not
 // hidden by restat.
 fn test_restat_reruns_when_content_changes() {
