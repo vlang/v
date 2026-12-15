@@ -40,6 +40,17 @@ fn (holder &Holder) take(value Resource) {
 	_ = value
 }
 
+struct OptionalHolder {
+mut:
+	value ?Resource
+}
+
+fn copy_borrowed_guard(mut holder OptionalHolder) {
+	if copied := holder.value {
+		_ = copied
+	}
+}
+
 fn main() {
 	check_borrowed_field()
 	holder := Holder{
@@ -48,6 +59,8 @@ fn main() {
 		}
 	}
 	holder.take(holder.value)
+	mut optional := OptionalHolder{value: Resource{values: ["owned"]}}
+	copy_borrowed_guard(mut optional)
 }
 '
 
@@ -68,8 +81,9 @@ fn test_uncloneable_borrowed_projection_copies_are_rejected() {
 	os.write_file(source, borrowed_projection_uncloneable_source)!
 	lines := borrowed_projection_uncloneable_source.split_into_lines()
 	expected := {
-		'\tcopied := holder.value':    'cannot copy borrowed `Resource` value'
-		'\tholder.take(holder.value)': 'cannot copy receiver-aliased `Resource` value'
+		'\tcopied := holder.value':      'cannot copy borrowed `Resource` value'
+		'\tholder.take(holder.value)':   'cannot copy receiver-aliased `Resource` value'
+		'\tif copied := holder.value {': 'cannot copy borrowed `?Resource` value'
 	}
 	reason := ': `Resource` requires ownership destruction but has no compatible `clone()` method; implement `IClone` or use a pointer'
 	for mode in ['-no-parallel', ''] {

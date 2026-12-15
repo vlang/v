@@ -22,8 +22,12 @@ fn test_macos_steps_are_the_commands_that_are_run() {
 }
 
 fn test_windows_manifest_step_names_the_sidecar_and_the_action() {
-	assert windows_manifest_step('C:/t/p.exe', false).starts_with('write C:/t/p.exe.manifest')
-	assert windows_manifest_step('C:/t/p.exe', true).starts_with('rm C:/t/p.exe.manifest')
+	assert windows_manifest_step('C:/t/p.exe', .write).starts_with('write C:/t/p.exe.manifest')
+	assert windows_manifest_step('C:/t/p.exe', .remove_for_msvc).starts_with('rm C:/t/p.exe.manifest')
+	assert windows_manifest_step('C:/t/p.exe', .remove_for_msvc).contains('MSVC')
+	embedded := windows_manifest_step('C:/t/p.exe', .remove_for_embedded)
+	assert embedded.starts_with('rm C:/t/p.exe.manifest')
+	assert embedded.contains('embeds a manifest')
 }
 
 // shown_path is `path` the way a step line shows it: every argument of a step goes through
