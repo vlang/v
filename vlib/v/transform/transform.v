@@ -11490,10 +11490,25 @@ fn (mut t Transformer) mark_implicit_reference_argument_escapes(call_id NodeId, 
 		}
 		mut arg_id := t.child(call, child_idx)
 		mut arg := t.node_value(arg_id)
-		// A local function value's signature can be unavailable before its
-		// declaration is lowered; explicit mut arguments must stay conservative.
+		// A function value's signature can be unavailable before its
+		// declaration is lowered; an explicit mut argument stays conservative
+		// unless that signature resolves to a non-retaining parameter.
 		if arg.is_mut && (param_type is types.Unknown || escape_type_is_interface(param_type)) {
 			if t.fixed_array_call_param_borrows(call_name, call, param_idx) { continue }
+			if param_type is types.Unknown {
+				if fn_params := t.callee_fn_value_param_types(call) {
+					if param_idx >= 0 && param_idx < fn_params.len {
+						resolved_param := fn_params[param_idx]
+						if resolved_param !is types.Unknown
+							&& !escape_type_is_interface(resolved_param)
+							&& !escape_type_is_void_pointer(resolved_param) {
+							// A function value has the same contract as a named
+							// function: a mut argument is borrowed for the call.
+							continue
+						}
+					}
+				}
+			}
 			// A retained interface shares its concrete object, not just its header.
 			// Promote the original local so later writes through either alias agree.
 			for source in t.escape_address_sources(arg_id, amp_sources, ptr_aliases) {
@@ -11515,6 +11530,64 @@ fn (mut t Transformer) mark_implicit_reference_argument_escapes(call_id NodeId, 
 		// the common case), so preserve V's auto-heap behavior for the source local.
 		t.escaping_amp_sources[arg.value_text()] = true
 	}
+}
+
+// callee_fn_value_param_types resolves the parameters of a call's function value
+// callee, or returns none when the callee is not a resolvable function value.
+fn (t &Transformer) callee_fn_value_param_types(call Node) ?[]types.Type {
+	if call.children_count == 0 { return none }
+	return t.expr_fn_value_param_types(t.first_child(call), 0)
+}
+
+// expr_fn_value_param_types resolves the parameters of the function value that
+// `id` holds. `depth` bounds chains such as `x := x`.
+fn (t &Transformer) expr_fn_value_param_types(id NodeId, depth int) ?[]types.Type {
+	if isnil(t.tc) || depth > 8 { return none }
+	node := t.node_value(id)
+	if node.kind == .ident {
+		name := node.value_text()
+		typ := t.var_type(name)
+		if typ != 0 {
+			if fn_type := transform_fn_type(t.tc.parse_type(typ)) {
+				return fn_type.params.map(*it.typ)
+			}
+		}
+		if flags := t.local_binding_flags_before(name, id) {
+			if flags.decl_id == 0 { return none }
+			decl := t.a.nodes[flags.decl_id]
+			if decl.kind == .param {
+				if decl.typ != 0 {
+					if fn_type := transform_fn_type(t.tc.parse_type(decl.typ)) {
+						return fn_type.params.map(*it.typ)
+					}
+				}
+				return none
+			}
+			if decl.kind == .decl_assign {
+				for i := 0; i + 1 < decl.children_count; i += 2 {
+					lhs := t.a.child_node(decl, i)
+					if lhs.kind == .ident && lhs.value_text() == name {
+						return t.expr_fn_value_param_types(t.child(decl, i + 1),
+							depth + 1)
+					}
+				}
+			}
+			return none
+		}
+		if name in t.tc.fn_param_types {
+			return t.tc.fn_param_types[name]
+		}
+		return none
+	}
+	if node.kind == .selector && node.children_count > 0 {
+		base_id := t.first_child(node)
+		base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
+		if base_type == 0 { return none }
+		field_type := t.lookup_struct_field_type(base_type, node.value_text())?
+		fn_type := transform_fn_type(t.tc.parse_type(t.normalize_type_alias(field_type)))?
+		return fn_type.params.map(*it.typ)
+	}
+	return none
 }
 
 // call_has_local_reference_value_arg checks for local storage that a mutable
@@ -20906,6 +20979,7 @@ struct LocalBindingFlags {
 	is_shared bool
 	is_mut    bool
 	is_param  bool
+	decl_id   int
 }
 
 fn (t &Transformer) local_binding_flags_before(name string, before NodeId) ?LocalBindingFlags {
@@ -20931,6 +21005,7 @@ fn (t &Transformer) local_binding_flags_before(name string, before NodeId) ?Loca
 	mut is_shared := false
 	mut is_mut := false
 	mut is_param := false
+	mut decl_id := 0
 	for path_idx := path.len - 1; path_idx > 0; path_idx-- {
 		parent := t.a.nodes[path[path_idx]]
 		next_id := path[path_idx - 1]
@@ -20960,17 +21035,20 @@ fn (t &Transformer) local_binding_flags_before(name string, before NodeId) ?Loca
 			if child.kind == .param && child.value_text() == name {
 				found = true
 				is_param = true
+				decl_id = child_id
 				is_shared = has_shape(transform_trimmed_type_id(child.typ), .shared_type)
 				is_mut = child.is_mut
 			} else if parent.kind == .for_in_stmt && inside_for_in_body && i < 2
 				&& child.kind == .ident && child.value_text() == name {
 				found = true
+				decl_id = child_id
 				is_shared = false
 				is_param = false
 				is_mut = child.is_mut
 			} else if child.kind == .decl_assign {
 				if binding_shared := t.local_decl_shared_binding(child, name) {
 					found = true
+					decl_id = child_id
 					is_shared = binding_shared
 					is_param = false
 					is_mut = child.is_mut
@@ -20990,6 +21068,7 @@ fn (t &Transformer) local_binding_flags_before(name string, before NodeId) ?Loca
 		is_shared: is_shared
 		is_mut:    is_mut
 		is_param:  is_param
+		decl_id:   decl_id
 	}
 }
 

@@ -3335,7 +3335,7 @@ fn (mut t Transformer) call_param_types_for_node(call_name string, node Node) []
 				'${flat.source_type_name(t.normalize_type_in_module(base_type, t.cur_module))}.${fn_node.value}'] {
 				if params := t.call_param_types_from_decl(candidate) { return params }
 			}
-			if params := t.fn_field_mut_optional_param_types(base_type, fn_node.value) {
+			if params := t.fn_field_mut_param_types(base_type, fn_node.value) {
 				return params
 			}
 		}
@@ -16017,18 +16017,18 @@ fn (t &Transformer) specialized_expr_is_none(id NodeId) bool {
 	return is_paren(node) && t.specialized_expr_is_none(t.first_child(node))
 }
 
-// fn_field_mut_optional_param_types returns the parameters of a fn-typed field that has a
-// `mut a ?T` parameter. Such an argument is passed like one of a named fn (see
-// transform_mut_optional_value_call_arg); the checker records no callee type for a field
-// call, so the transform has no parameters for it otherwise.
-fn (t &Transformer) fn_field_mut_optional_param_types(base_type_id u32, field string) ?[]types.Type {
+// fn_field_mut_param_types resolves fn fields with mutable optional or interface
+// arguments. The checker can omit the callee type for field calls, but these
+// arguments need the same storage and aliasing rules as named function calls.
+fn (t &Transformer) fn_field_mut_param_types(base_type_id u32, field string) ?[]types.Type {
 	if isnil(t.tc) { return none }
 	receiver_type_id := t.normalize_type_alias(t.trim_pointer_type(base_type_id))
 	field_type_id := t.lookup_struct_field_type(receiver_type_id, field)?
 	fn_type := transform_fn_type(t.tc.parse_type(t.normalize_type_alias(field_type_id)))?
 	for param in fn_type.params {
 		typ := *param.typ
-		if typ is types.Pointer && typ.base_type is types.OptionType && param.is_mut {
+		if param.is_mut && ((typ is types.Pointer && typ.base_type is types.OptionType)
+			|| escape_type_is_interface(typ)) {
 			return fn_type.params.map(*it.typ)
 		}
 	}
