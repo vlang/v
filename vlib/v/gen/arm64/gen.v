@@ -50,6 +50,7 @@ mut:
 	block_offset_base    int
 	block_offset_count   int
 	pending_jmps         []PendingJmp
+	long_branches        bool
 	fn_offsets           map[string]int
 	string_cache         map[string]int // string content -> its symbol
 	chunk_strings        []string       // contents, in the order of their symbols
@@ -74,8 +75,9 @@ pub mut:
 
 // PendingJmp represents pending jmp data used by arm64.
 struct PendingJmp {
-	text_pos int
-	block_id int
+	conditional bool
+	text_pos    int
+	block_id    int
 }
 
 struct Arm64HfaElement {
@@ -698,7 +700,24 @@ fn (mut g Gen) gen_func(func_idx int) {
 		}
 	}
 
-	// Generate blocks
+	// Conditional branches have a signed 19-bit word displacement. Retry only
+	// the body of a function whose final layout exceeds that range.
+	body_start := g.text_words.len
+	reloc_start := g.macho.relocs.len
+	g.long_branches = false
+	g.gen_blocks(&func)
+	if !g.resolve_all_pending() {
+		g.text_words.trim(body_start)
+		g.macho.relocs.trim(reloc_start)
+		g.pending_jmps.clear()
+		g.reset_block_offsets(&func)
+		g.long_branches = true
+		g.gen_blocks(&func)
+		g.resolve_all_pending()
+	}
+}
+
+fn (mut g Gen) gen_blocks(func &ssa.Function) {
 	for bi, blk_id in func.blocks {
 		g.fallthrough_block = func.blocks[bi + 1] or { -1 }
 		g.set_block_offset(blk_id, g.text_offset())
@@ -707,8 +726,6 @@ fn (mut g Gen) gen_func(func_idx int) {
 			g.gen_instr(val_id)
 		}
 	}
-
-	g.resolve_all_pending()
 }
 
 // initial_param_slot reuses the prologue spill when the only use of a
@@ -1635,17 +1652,29 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 			then_blk := int(instr.operands[1])
 			else_blk := int(instr.operands[2])
-			invert := else_blk == g.fallthrough_block
+			branch_true := else_blk == g.fallthrough_block
+			target := if branch_true { then_blk } else { else_blk }
+			// In the long form, invert the condition to skip the unconditional B.
+			test_true := branch_true != g.long_branches
+			skip := if g.long_branches { i32(2) } else { i32(0) }
 			home := g.value_home_reg(instr.operands[0])
 			if home >= flags_home_base && home < float_home_base {
 				cond := u32(home - flags_home_base)
-				g.emit32(asm_b_cond(if invert { cond ^ 1 } else { cond }, 2))
+				g.emit32(asm_b_cond(if test_true { cond } else { cond ^ 1 }, skip))
 			} else {
 				reg := Reg(g.load_val(instr.operands[0], 8))
-				g.emit32(if invert { asm_cbz(reg, 2) } else { asm_cbnz(reg, 2) })
+				g.emit32(if test_true { asm_cbnz(reg, skip) } else { asm_cbz(reg, skip) })
 			}
-			g.emit_branch_to_block(if invert { then_blk } else { else_blk })
-			if !invert && then_blk != g.fallthrough_block {
+			if g.long_branches {
+				g.emit_branch_to_block(target)
+			} else {
+				g.pending_jmps << PendingJmp{
+					conditional: true
+					text_pos:    g.text_offset() - 4
+					block_id:    target
+				}
+			}
+			if !branch_true && then_blk != g.fallthrough_block {
 				g.emit_branch_to_block(then_blk)
 			}
 		}
@@ -2774,14 +2803,23 @@ fn (mut g Gen) emit_phi_copy_value(src_id int, dst_id int) {
 }
 
 // resolve_all_pending patches forward edges once all block offsets are known.
-fn (mut g Gen) resolve_all_pending() {
+fn (mut g Gen) resolve_all_pending() bool {
 	for pj in g.pending_jmps {
 		if target := g.block_offset(pj.block_id) {
 			offset := (target - pj.text_pos) / 4
-			g.patch_branch(pj.text_pos, offset)
+			if pj.conditional {
+				if offset < -262144 || offset > 262143 {
+					return false
+				}
+				// B.cond, CBZ and CBNZ all encode imm19 in bits 23:5.
+				g.text_words[pj.text_pos / 4] |= (u32(offset) & 0x7ffff) << 5
+			} else {
+				g.patch_branch(pj.text_pos, offset)
+			}
 		}
 	}
 	g.pending_jmps.clear()
+	return true
 }
 
 // patch_branch supports patch branch handling for Gen.
