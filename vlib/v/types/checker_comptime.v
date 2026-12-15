@@ -16533,13 +16533,23 @@ fn (mut tc TypeChecker) check_for_in_mutable_container(loop flat.Node, key_id fl
 	mut direct_slice := true
 	for container.children_count > 0 {
 		base_id := tc.a.child(container, 0)
-		if container.kind == .index && container.value == 'range'
-			&& tc.resolved_call_sym(diagnostic_id) == none {
-			// An inner fixed-array slice makes a copy before the loop borrows it.
-			if !direct_slice && tc.for_in_iterable_type(base_id) is ArrayFixed {
-				return
+		if container.kind == .index && tc.resolved_call_sym(diagnostic_id) == none {
+			if container.value == 'range' {
+				// An inner fixed-array slice makes a copy before the loop borrows it.
+				if !direct_slice && tc.for_in_iterable_type(base_id) is ArrayFixed {
+					return
+				}
+				direct_slice = false
+			} else {
+				// A slice of an indexed row writes through to the outer array.
+				if direct_slice {
+					break
+				}
+				row_source := tc.for_in_iterable_type(base_id)
+				if row_source !is Array && row_source !is ArrayFixed {
+					break
+				}
 			}
-			direct_slice = false
 		} else if container.kind !in [.paren, .or_expr, .postfix] {
 			break
 		}

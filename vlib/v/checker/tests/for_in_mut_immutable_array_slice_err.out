@@ -26,3 +26,17 @@ vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:18:24: error: field
       |                           ~~~~~~
    19 |         value = 23
    20 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:22:19: error: `matrix` is immutable, it cannot be changed
+   20 |     }
+   21 |     matrix := [2][3]int{}
+   22 |     for mut value in matrix[1][..2] {
+      |                      ~~~~~~
+   23 |         value = 6
+   24 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:26:19: error: `rows` is immutable, it cannot be changed
+   24 |     }
+   25 |     rows := [[1, 2], [3, 4]]
+   26 |     for mut value in rows[0][1..] {
+      |                      ~~~~
+   27 |         value = 5
+   28 |     }
