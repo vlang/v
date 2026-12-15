@@ -19935,8 +19935,8 @@ Please install the corresponding development package/libraries and make sure the
 			v3_record_unchanged_build(unchanged_build_cache_dir, unchanged_build_cache_key, staged_binary, mut
 				unchanged_build_preparation, v3_unchanged_build_native_inputs(&program_link_inputs,
 					&receipt_headers, !cache_state.manager.enabled || native_inputs.user_supplied.len > 0,
-					&c_object_cache_stats, [cc_dir, cache_state.manager.dir,
-						os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs'), unchanged_build_cache_dir]))
+					&c_object_cache_stats, [cc_dir, cache_state.manager.dir, v3_object_cache_dir(),
+						unchanged_build_cache_dir]))
 		}
 		print_post_link_step(verbose || show_cc, post_link_move_step(staged_binary, bin_file))
 		os.mv(staged_binary, bin_file) or {
