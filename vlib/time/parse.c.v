@@ -131,10 +131,12 @@ pub fn parse_http_header_string(s string) !Time {
 	return parse_rfc2616(s)
 }
 
-// parse_rfc2616 returns the time from a date string in RFC 3339 datetime format.
+// parse_rfc2616 parses an HTTP date in one of three formats.
 // Wed, 06 Nov 2024 08:49:37 GMT  ; RFC 822, updated by RFC 1123
 // Wednesday, 06-Nov-24 08:49:37 GMT ; RFC 850, obsoleted by RFC 1036
 // Wed Nov 6 08:49:37 2024       ; ANSI C's asctime() format
+// A two-digit year selects the latest matching timestamp at most 50 years
+// ahead of the current UTC time (RFC 9110, section 5.6.7).
 pub fn parse_rfc2616(s string) !Time {
 	if s == '' {
 		return error_invalid_time(0, 'datetime string is empty')
@@ -152,19 +154,34 @@ pub fn parse_rfc2616(s string) !Time {
 		return r
 	}
 
-	// parse_format maps YY to this century (94 maps to 2094, 20 to 2020).
-	// if parsed year > current year, the date belongs to previous century.
-	if r := parse_format(f, 'DD MMM YY HH:mm:ss') {
-		return if r.year > now().year {
-			r.add_days(-(days_per_100_years + 1))
-		} else {
-			r
+	if f.len == 'DD MMM YY HH:mm:ss'.len {
+		// Parse in 2000..2099 so that 29 Feb 00 can be validated after
+		// choosing the century, independently of the local time zone.
+		if r := parse_format(f[..7] + '20' + f[7..], 'DD MMM YYYY HH:mm:ss') {
+			return rfc850_date(r, utc())
 		}
 	}
 	if r := parse_format(f, 'MMM D HH:mm:ss YYYY') {
 		return r
 	}
 	return error('unable to parse date: "${f}"')
+}
+
+fn rfc850_date(parsed Time, current Time) !Time {
+	limit := current.year + 50
+	mut year := limit / 100 * 100 + parsed.year % 100
+	if year == limit {
+		// Compare month, day and clock time in a common leap year. Clear
+		// the cached Unix seconds so the updated years take effect.
+		date := Time{ ...parsed, year: 2000, unix: 0 }
+		cutoff := Time{ ...current, year: 2000, unix: 0 }
+		if date > cutoff {
+			year -= 100
+		}
+	} else if year > limit {
+		year -= 100
+	}
+	return new_checked(Time{ ...parsed, year: year, unix: 0 })
 }
 
 // Remove consecutive spaces, only keep one.
@@ -779,18 +796,7 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 			&char(&plus_min_z))
 	}
 	if count == 5 && plus_min_z == `Z` {
-		// normalise the nanoseconds:
-		mut ndigits := 0
-		if mut pos := s.index('.') {
-			pos++
-			for ; pos < s.len && s[pos].is_digit(); pos++ {
-				ndigits++
-			}
-		}
-		for ndigits < 9 {
-			nanosecond_ *= 10
-			ndigits++
-		}
+		nanosecond_ = iso8601_fraction_nanoseconds(s, nanosecond_)
 		microsecond_ = nanosecond_ / 1000
 	} else {
 		count = unsafe {
@@ -808,7 +814,8 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 		if count < 4 {
 			return error_invalid_time(10, 'malformed date')
 		}
-		nanosecond_ = microsecond_ * 1000
+		nanosecond_ = iso8601_fraction_nanoseconds(s, microsecond_)
+		microsecond_ = nanosecond_ / 1000
 	}
 	is_local_time := plus_min_z == `a` && count == 4
 	is_utc := plus_min_z == `Z` && count == 5
@@ -831,6 +838,24 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 	}
 	// eprintln('parse_iso8601_time s: ${s} | hour_: ${hour_} | minute_: ${minute_} | second_: ${second_} | microsecond_: ${microsecond_} | nanosecond_: ${nanosecond_} | unix_offset: ${unix_offset} | is_local: ${is_local_time}')
 	return hour_, minute_, second_, microsecond_, nanosecond_, unix_offset, is_local_time
+}
+
+// iso8601_fraction_nanoseconds scales `fraction`, the value of the digits after
+// the `.` in `s`, to nanoseconds by the number of those digits.
+fn iso8601_fraction_nanoseconds(s string, fraction int) int {
+	mut nanosecond := fraction
+	mut ndigits := 0
+	if mut pos := s.index('.') {
+		pos++
+		for ; pos < s.len && s[pos].is_digit(); pos++ {
+			ndigits++
+		}
+	}
+	for ndigits < 9 {
+		nanosecond *= 10
+		ndigits++
+	}
+	return nanosecond
 }
 
 fn validate_timezone_offset(hours int, minutes int) ! {
