@@ -14,3 +14,10 @@ fn main() {}
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == 'still-live', result.output
 }
+
+fn test_startup_cleanup_checks_with_windows_tcc_and_heap_tracking() {
+	source := os.join_path(@VEXEROOT, 'vlib', 'os', 'clearenv_windows_test.c.v')
+	result := os.exec([@VEXE, '-os', 'windows', '-cc', 'tcc', '-no-retry-compilation', '-b', 'c',
+		'-gc', 'none', '-d', 'track_heap', '-nocache', '-check', source])
+	assert result.exit_code == 0, result.output
+}
