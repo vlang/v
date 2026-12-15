@@ -1,5 +1,3 @@
-module main
-
 import math
 import benchmark
 

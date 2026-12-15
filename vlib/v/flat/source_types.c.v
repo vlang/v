@@ -12,6 +12,7 @@ const source_type_chunk_count = 16384
 const source_type_read_cache_size = 4096
 
 // Builtin spellings are interned once; hot paths carry their numeric identities.
+pub const source_type_meta = source_type_id('type')
 pub const source_type_void = source_type_id('void')
 pub const source_type_unknown = source_type_id('unknown')
 pub const source_type_generic = source_type_id('generic')

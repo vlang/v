@@ -22,3 +22,16 @@ fn test_filler_methods_initialize_missing_rows() {
 	assert bitmap.filler.len == 4
 	bitmap.exec_filler()
 }
+
+fn test_short_loca_offsets_above_64k() {
+	// Short loca entries count two-byte units from the start of glyf.
+	mut font := TTF_File{
+		buf:    [u8(0x80), 0x00, 0x80, 0x01, 0x80, 0x01]
+		tables: {
+			'loca': Offset_Table{ length: 6 }
+			'glyf': Offset_Table{ offset: 100 }
+		}
+	}
+	assert font.get_glyph_offset(0) == 100 + 65536
+	assert font.get_glyph_offset(1) == 0
+}

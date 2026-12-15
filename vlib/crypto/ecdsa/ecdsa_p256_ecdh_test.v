@@ -19,66 +19,39 @@ module ecdsa
 // (vlib/net/quic/testdata/tls13_vectors/), which will need a verified P-256
 // ECDH vector anyway for the key-share portion of the handshake fixtures.
 
-fn test_p256_ecdh_two_sided_shared_secret_matches() {
+fn test_p256_ecdh_shared_secret_with_original_and_reconstructed_peer_key() {
 	pub_a, priv_a := generate_key(nid: .prime256v1)!
-	pub_b, priv_b := generate_key(nid: .prime256v1)!
 	defer {
 		priv_a.free()
-		priv_b.free()
 		pub_a.free()
+	}
+	pub_b, priv_b := generate_key(nid: .prime256v1)!
+	defer {
+		priv_b.free()
 		pub_b.free()
 	}
 
 	secret_ab := priv_a.derive_shared_secret(pub_b)!
 	secret_ba := priv_b.derive_shared_secret(pub_a)!
-
 	assert secret_ab.len > 0
 	assert secret_ab == secret_ba
 	// P-256's shared secret (the X-coordinate) is 32 bytes.
 	assert secret_ab.len == 32
-}
 
-fn test_p256_public_key_uncompressed_roundtrip() {
-	pub_a, priv_a := generate_key(nid: .prime256v1)!
-	defer {
-		priv_a.free()
-		pub_a.free()
-	}
-
-	wire_bytes := pub_a.uncompressed_bytes()!
-	// 0x04 prefix + 32-byte X + 32-byte Y for P-256.
-	assert wire_bytes.len == 65
-	assert wire_bytes[0] == 0x04
-
-	mut reconstructed := PublicKey.from_uncompressed_bytes(wire_bytes, nid: .prime256v1)!
-	defer {
-		reconstructed.free()
-	}
-	assert pub_a.equal(reconstructed)
-}
-
-fn test_p256_ecdh_using_reconstructed_peer_public_key() {
-	// Simulates the real net.quic usage: the peer's public key arrives on the
-	// wire as raw bytes (from a TLS 1.3 key_share extension) and must be
-	// reconstructed before deriving the shared secret.
-	pub_a, priv_a := generate_key(nid: .prime256v1)!
-	pub_b, priv_b := generate_key(nid: .prime256v1)!
-	defer {
-		priv_a.free()
-		priv_b.free()
-		pub_a.free()
-		pub_b.free()
-	}
-
+	// QUIC reconstructs the peer's public key from the TLS key_share
+	// extension, which carries a 0x04 prefix and two 32-byte coordinates.
 	wire_b := pub_b.uncompressed_bytes()!
-	mut reconstructed_b := PublicKey.from_uncompressed_bytes(wire_b, nid: .prime256v1)!
+	assert wire_b.len == 65
+	assert wire_b[0] == 0x04
+	reconstructed_b := PublicKey.from_uncompressed_bytes(wire_b, nid: .prime256v1)!
 	defer {
 		reconstructed_b.free()
 	}
+	assert pub_b.equal(reconstructed_b)
+	assert reconstructed_b.uncompressed_bytes()! == wire_b
 
-	secret_direct := priv_a.derive_shared_secret(pub_b)!
 	secret_via_wire := priv_a.derive_shared_secret(reconstructed_b)!
-	assert secret_direct == secret_via_wire
+	assert secret_ab == secret_via_wire
 }
 
 fn test_p256_from_uncompressed_bytes_rejects_compressed_point() {

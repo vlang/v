@@ -14,8 +14,8 @@ fn test_fmod_follows_the_sign_of_the_dividend() {
 }
 
 fn test_fmod_result_is_smaller_in_magnitude_than_the_divisor() {
-	for x in [f64(5.0), -5.0, 7.5, -7.5, 100.25, -100.25, 0.5, -0.5, 1e10] {
-		for y in [f64(1.0), 2.0, 3.5, -2.5, 10.0] {
+	for x in [f64(5.0), -5.0, 7.5, -7.5, 100.25, -100.25, 0.5, -0.5, 1e10]! {
+		for y in [f64(1.0), 2.0, 3.5, -2.5, 10.0]! {
 			r := fmod(x, y)
 			assert abs(r) < abs(y)
 			// sign(fmod) is the sign of x only when x is not a multiple of y.
