@@ -156,6 +156,7 @@ The `x.markdown` conversion and parser APIs borrow their source text, including 
 The `json2.decode`, `json2.decode_standard`, and `json2.decode_reuse` functions borrow their
 source text while producing independent decoded values.
 The standard `json2.encode` function borrows its input, so you can encode the same value twice.
+The standard `toml.encode` function borrows its input, so you can encode the same value twice.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular

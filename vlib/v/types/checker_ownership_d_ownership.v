@@ -17904,6 +17904,10 @@ fn (tc &TypeChecker) ownership_standard_arg_is_borrowed(fn_name string, param_id
 		&& tc.ownership_fn_declared_in_stdlib_module(fn_name, 'json2') {
 		return true
 	}
+	if fn_name == 'toml.encode' && param_idx == 0
+		&& tc.ownership_fn_declared_in_stdlib_module(fn_name, 'toml') {
+		return true
+	}
 	arg_type := unalias_type(typ)
 	if param_idx == 0 && ((fn_name == 'hex.encode' && arg_type is Array)
 		|| (fn_name == 'hex.decode' && arg_type is String)) {
