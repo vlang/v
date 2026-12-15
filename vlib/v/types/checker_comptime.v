@@ -607,121 +607,69 @@ fn comptime_static_metadata_type_id(loop_kind string) u32 {
 }
 
 fn (tc &TypeChecker) comptime_static_metadata_member_type(member string, loop_kind string) ?Type {
-	if loop_kind == 'methods' {
-		return match member {
-			'name', 'location' {
-				*tc.parse_type(flat.source_type_string)
-			}
-			'is_pub' {
-				*tc.parse_type(flat.source_type_bool)
-			}
-			'return_type', 'typ' {
-				*tc.parse_type(flat.source_type_int)
-			}
-			'args', 'params' {
-				*tc.parse_type(comptime_source_type_function_params)
-			}
-			'attrs' {
-				*tc.parse_type(comptime_source_type_strings)
-			}
-			'attributes' {
-				*tc.parse_type(comptime_source_type_attributes)
-			}
-			else {
-				none
-			}
-		}
-	}
-	if loop_kind == 'params' {
-		return match member {
-			'name' {
-				*tc.parse_type(flat.source_type_string)
-			}
-			'typ' {
-				*tc.parse_type(flat.source_type_int)
-			}
-			else {
-				none
-			}
-		}
-	}
+	// Narrowed schema fields take precedence over VAttribute metadata.
 	if loop_kind == 'attributes' {
-		// A schema can use the metadata member names too. After narrowing its
-		// declared field type takes precedence over the VAttribute view.
 		if typ := tc.comptime_attribute_union_member_type(member) {
 			return typ
 		}
-		return match member {
-			'name', 'arg' {
-				*tc.parse_type(flat.source_type_string)
-			}
-			'has_arg' {
-				*tc.parse_type(flat.source_type_bool)
-			}
-			'kind' {
-				*tc.parse_type(comptime_source_type_attribute_kind)
-			}
-			else {
-				if typ := tc.comptime_attribute_union_member_type(member) {
-					typ
-				} else {
-					none
-				}
+	}
+	type_id := comptime_metadata_member_type_id(loop_kind, member)
+	if type_id == 0 {
+		return none
+	}
+	return *tc.parse_type(type_id)
+}
+
+fn comptime_metadata_has_member(loop_kind string, member string) bool {
+	// FieldData.str is a method, so it has no static field type.
+	return (loop_kind == 'fields' && member == 'str')
+		|| comptime_metadata_member_type_id(loop_kind, member) != 0
+}
+
+fn comptime_metadata_member_type_id(loop_kind string, member string) u32 {
+	match loop_kind {
+		'attributes' {
+			return match member {
+				'name', 'arg' { flat.source_type_string }
+				'has_arg' { flat.source_type_bool }
+				'kind' { comptime_source_type_attribute_kind }
+				else { u32(0) }
 			}
 		}
+		'params', 'variants' {
+			if loop_kind == 'params' && member == 'name' {
+				return flat.source_type_string
+			}
+			return if member == 'typ' { flat.source_type_int } else { u32(0) }
+		}
+		else {}
 	}
-	if loop_kind == 'variants' {
+	match member {
+		'name' { return flat.source_type_string }
+		'attrs' { return comptime_source_type_strings }
+		'attributes' { return comptime_source_type_attributes }
+		else {}
+	}
+	if loop_kind == 'methods' {
 		return match member {
-			'typ' {
-				*tc.parse_type(flat.source_type_int)
-			}
-			else {
-				none
-			}
+			'location' { flat.source_type_string }
+			'is_pub' { flat.source_type_bool }
+			'return_type', 'typ' { flat.source_type_int }
+			'args', 'params' { comptime_source_type_function_params }
+			else { u32(0) }
 		}
 	}
 	if loop_kind == 'values' {
-		return match member {
-			'name' {
-				*tc.parse_type(flat.source_type_string)
-			}
-			'value' {
-				*tc.parse_type(flat.source_type_i64)
-			}
-			'attrs' {
-				*tc.parse_type(comptime_source_type_strings)
-			}
-			'attributes' {
-				*tc.parse_type(comptime_source_type_attributes)
-			}
-			else {
-				none
-			}
-		}
+		return if member == 'value' { flat.source_type_i64 } else { u32(0) }
 	}
 	return match member {
-		'name' {
-			*tc.parse_type(flat.source_type_string)
-		}
-		'typ', 'unaliased_typ' {
-			*tc.parse_type(flat.source_type_int)
-		}
-		'attrs' {
-			*tc.parse_type(comptime_source_type_strings)
-		}
-		'attributes' {
-			*tc.parse_type(comptime_source_type_attributes)
-		}
-		'indirections' {
-			*tc.parse_type(flat.source_type_u8)
-		}
+		'typ', 'unaliased_typ' { flat.source_type_int }
+		'indirections' { flat.source_type_u8 }
 		'is_option', 'is_opt', 'is_embed', 'is_array', 'is_map', 'is_chan', 'is_struct', 'is_enum',
 		'is_alias', 'is_shared', 'is_atomic', 'is_mut', 'is_pub' {
-			*tc.parse_type(flat.source_type_bool)
+			flat.source_type_bool
 		}
-		else {
-			none
-		}
+		else { u32(0) }
 	}
 }
 
@@ -1353,48 +1301,15 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 			if node.children_count < 2 {
 				return none
 			}
-			mut left := tc.comptime_static_enum_field_value(tc.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
-			mut right := tc.comptime_static_enum_field_value(tc.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
-			if node.op in [.div, .mod] {
-				typ := unalias_type(tc.comptime_enum_local_expr_type(id, map[string]Type{})).source_type_id()
-				left = comptime_enum_integer_cast(left, typ)
-				right = comptime_enum_integer_cast(right, typ)
+			left := tc.comptime_static_enum_field_value(tc.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
+			right := tc.comptime_static_enum_field_value(tc.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
+			typ := if node.op in [.div, .mod, .right_shift, .right_shift_unsigned] {
+				type_expr := if node.op in [.div, .mod] { id } else { tc.a.child(&node, 0) }
+				unalias_type(tc.comptime_enum_local_expr_type(type_expr, map[string]Type{})).source_type_id()
+			} else {
+				u32(0)
 			}
-			if (node.op == .div || node.op == .mod) && right == 0 {
-				return none
-			}
-			if (node.op == .left_shift || node.op == .right_shift
-				|| node.op == .right_shift_unsigned) && (right < 0 || right >= 64) {
-				return none
-			}
-			return match node.op {
-				.plus { left + right }
-				.minus { left - right }
-				.mul { left * right }
-				.div {
-					comptime_enum_integer_division(left, right, unalias_type(tc.comptime_enum_local_expr_type(id, map[string]Type{})).source_type_id(), false)
-				}
-				.mod {
-					comptime_enum_integer_division(left, right, unalias_type(tc.comptime_enum_local_expr_type(id, map[string]Type{})).source_type_id(), true)
-				}
-				.left_shift { i64(u64(left) << right) }
-				.right_shift {
-					typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(node, 0), map[string]Type{})).source_type_id()
-					if typ in [flat.source_type_u64, flat.source_type_uint] {
-						i64(u64(left) >> right)
-					} else {
-						left >> right
-					}
-				}
-				.right_shift_unsigned {
-					comptime_enum_unsigned_right_shift(left, right, unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(&node, 0), map[string]Type{})).source_type_id())
-				}
-				.amp { left & right }
-				.pipe { left | right }
-				.xor { left ^ right }
-				.power { i64(const_int_power(int(left), int(right))) }
-				else { none }
-			}
+			return comptime_enum_infix(node.op, left, right, typ)
 		}
 		.selector {
 			if field := tc.comptime_static_enum_selector_ref_field(id, enum_module, enum_name) {
@@ -1683,52 +1598,53 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
 			if node.children_count < 2 {
 				return none
 			}
-			mut left := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 0), locals, local_types, enum_module) or { return none }
-			mut right := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 1), locals, local_types, enum_module) or { return none }
-			if node.op in [.div, .mod] {
-				// The runtime division helpers convert operands to the expression type first.
-				typ := unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id()
-				left = comptime_enum_integer_cast(left, typ)
-				right = comptime_enum_integer_cast(right, typ)
+			left := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 0), locals, local_types, enum_module) or { return none }
+			right := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 1), locals, local_types, enum_module) or { return none }
+			result_type := unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id()
+			typ := if node.op in [.right_shift, .right_shift_unsigned] {
+				unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(node, 0), local_types)).source_type_id()
+			} else {
+				result_type
 			}
-			if (node.op in [.div, .mod] && right == 0)
-				|| (node.op in [.left_shift, .right_shift, .right_shift_unsigned] && (right < 0
-					|| right >= 64)) {
-				return none
-			}
-			result := match node.op {
-				.plus { left + right }
-				.minus { left - right }
-				.mul { left * right }
-				.power { i64(const_int_power(int(left), int(right))) }
-				.div {
-					comptime_enum_integer_division(left, right, unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id(), false)
-				}
-				.mod {
-					comptime_enum_integer_division(left, right, unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id(), true)
-				}
-				.amp { left & right }
-				.pipe { left | right }
-				.xor { left ^ right }
-				.left_shift { i64(u64(left) << right) }
-				.right_shift {
-					typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(node, 0), local_types)).source_type_id()
-					if typ in [flat.source_type_u64, flat.source_type_uint] {
-						i64(u64(left) >> right)
-					} else {
-						left >> right
-					}
-				}
-				.right_shift_unsigned {
-					comptime_enum_unsigned_right_shift(left, right, unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(node, 0), local_types)).source_type_id())
-				}
-				else { return none }
-			}
-			return comptime_enum_integer_cast(result, unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id())
+			result := comptime_enum_infix(node.op, left, right, typ) or { return none }
+			return comptime_enum_integer_cast(result, result_type)
 		}
 		else {
 			return none
 		}
+	}
+}
+
+// Division uses the promoted expression type. Right shifts use the left operand type.
+fn comptime_enum_infix(op flat.Op, left i64, right i64, typ u32) ?i64 {
+	if op in [.div, .mod] {
+		divisor := comptime_enum_integer_cast(right, typ)
+		if divisor == 0 {
+			return none
+		}
+		return comptime_enum_integer_division(comptime_enum_integer_cast(left, typ), divisor, typ, op == .mod)
+	}
+	if op in [.left_shift, .right_shift, .right_shift_unsigned] && (right < 0 || right >= 64) {
+		return none
+	}
+	return match op {
+		.plus { left + right }
+		.minus { left - right }
+		.mul { left * right }
+		.power { i64(const_int_power(int(left), int(right))) }
+		.amp { left & right }
+		.pipe { left | right }
+		.xor { left ^ right }
+		.left_shift { i64(u64(left) << right) }
+		.right_shift {
+			if typ in [flat.source_type_u64, flat.source_type_uint] {
+				i64(u64(left) >> right)
+			} else {
+				left >> right
+			}
+		}
+		.right_shift_unsigned { comptime_enum_unsigned_right_shift(left, right, typ) }
+		else { none }
 	}
 }
 

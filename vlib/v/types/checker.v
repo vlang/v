@@ -37,47 +37,6 @@ fn path_leaf_view(path string) string {
 	return path
 }
 
-const comptime_field_members = [
-	'name',
-	'is_option',
-	'is_opt',
-	'is_embed',
-	'is_array',
-	'is_map',
-	'is_chan',
-	'is_struct',
-	'is_enum',
-	'is_alias',
-	'is_shared',
-	'is_atomic',
-	'is_mut',
-	'is_pub',
-	'indirections',
-	'attrs',
-	'attributes',
-	'str',
-	'typ',
-	'unaliased_typ',
-]!
-
-const comptime_enum_value_members = [
-	'name',
-	'value',
-	'attrs',
-	'attributes',
-]!
-
-const comptime_variant_members = [
-	'typ',
-]!
-
-const comptime_attribute_members = [
-	'name',
-	'arg',
-	'has_arg',
-	'kind',
-]!
-
 const export_c_reserved_words = {
 	'auto':     true
 	'break':    true
@@ -22412,13 +22371,13 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 	}
 	match parts[1] {
 		'fields' {
-			tc.check_comptime_members(body_id, parts[0], comptime_field_members, 'FieldData')
+			tc.check_comptime_members(body_id, parts[0], parts[1], 'FieldData')
 		}
 		'values' {
-			tc.check_comptime_members(body_id, parts[0], comptime_enum_value_members, 'EnumData')
+			tc.check_comptime_members(body_id, parts[0], parts[1], 'EnumData')
 		}
 		'variants' {
-			tc.check_comptime_members(body_id, parts[0], comptime_variant_members, 'VariantData')
+			tc.check_comptime_members(body_id, parts[0], parts[1], 'VariantData')
 		}
 		'attributes' {
 			tc.check_comptime_attribute_members(body_id, parts[0], deferred_cases)
@@ -22773,7 +22732,7 @@ fn (mut tc TypeChecker) check_comptime_attribute_body(id flat.NodeId, var_name s
 	if node.kind == .comptime_if {
 		// Schema fields in conditions need a separate transform/checker contract.
 		// Keep this pass's accepted condition surface at the VAttribute members.
-		if member := comptime_cond_unknown_member(node.value, var_name, comptime_attribute_members) {
+		if member := comptime_cond_unknown_member(node.value, var_name, 'attributes') {
 			mut pos := node.pos
 			if file := tc.a.source_files[node.pos.id] {
 				if source := tc.source_texts_by_file[file.name] {
@@ -22813,7 +22772,7 @@ fn (mut tc TypeChecker) check_comptime_attribute_body(id flat.NodeId, var_name s
 	if node.kind == .selector && node.children_count > 0 {
 		base := tc.a.child_node(node, 0)
 		if base.kind == .ident && base.value == var_name
-			&& node.value !in comptime_attribute_members {
+			&& !comptime_metadata_has_member('attributes', node.value) {
 			member := node.value
 			if !tc.comptime_attribute_has_member(member) {
 				tc.record_error_at(.unknown_field, 'unknown field `${member}` from ${var_name}', id, node.pos)
@@ -23318,13 +23277,13 @@ fn comptime_deferred_qualified_source(source string) ComptimeDeferredDeclSource 
 	}
 }
 
-fn (mut tc TypeChecker) check_comptime_members(id flat.NodeId, var_name string, members []string, meta_name string) {
+fn (mut tc TypeChecker) check_comptime_members(id flat.NodeId, var_name string, loop_kind string, meta_name string) {
 	node := *(tc.checked_node(id) or { return })
 	if node.kind == .comptime_for && comptime_for_declares_var_in_value(node.value, var_name) {
 		return
 	}
 	if node.kind == .comptime_if {
-		if member := comptime_cond_unknown_member(node.value, var_name, members) {
+		if member := comptime_cond_unknown_member(node.value, var_name, loop_kind) {
 			tc.record_error(.unknown_field, 'unknown ${meta_name} member `${member}`', id)
 		}
 	}
@@ -23333,13 +23292,13 @@ fn (mut tc TypeChecker) check_comptime_members(id flat.NodeId, var_name string, 
 		if tc.valid_node_id(base_id) {
 			base := tc.a.nodes[int(base_id)]
 			if base.kind == .ident && base.value == var_name && node.value != '\$'
-				&& node.value !in members {
+				&& !comptime_metadata_has_member(loop_kind, node.value) {
 				tc.record_error(.unknown_field, 'unknown ${meta_name} member `${node.value}`', id)
 			}
 		}
 	}
 	for i in 0 .. node.children_count {
-		tc.check_comptime_members(tc.a.child(&node, i), var_name, members, meta_name)
+		tc.check_comptime_members(tc.a.child(&node, i), var_name, loop_kind, meta_name)
 	}
 }
 
@@ -23350,7 +23309,7 @@ fn comptime_for_declares_var_in_value(value string, var_name string) bool {
 	return value == var_name
 }
 
-fn comptime_cond_unknown_member(cond string, var_name string, members []string) ?string {
+fn comptime_cond_unknown_member(cond string, var_name string, loop_kind string) ?string {
 	prefix := '${var_name}.'
 	mut offset := 0
 	for offset < cond.len {
@@ -23376,7 +23335,7 @@ fn comptime_cond_unknown_member(cond string, var_name string, members []string) 
 			continue
 		}
 		member := cond[member_start..member_end]
-		if member !in members {
+		if !comptime_metadata_has_member(loop_kind, member) {
 			return member
 		}
 		offset = member_end
