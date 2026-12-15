@@ -452,3 +452,10 @@ fn main() {
 
 Read `doc/ownership.md` for the current scope before promising more than the
 checker delivers.
+
+## Thread boundaries
+
+With `-ownership`, check `spawn` arguments, receivers, captures, results and channel sends for
+Send. A pointer nested in a struct can prevent transfer. An `arc.Arc[T]` also requires Sync
+for its payload. Use `@[no_send]` or `@[no_sync]` to restrict a struct. The positive overrides
+`@[send]` and `@[sync]` are author guarantees. See `ownership_threads_test.v` in `vlib/v/skills/`.

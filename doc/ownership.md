@@ -560,6 +560,53 @@ Some standard library types exist only in ownership mode, because they rely on o
 dropped at scope exit. Without `-ownership`, `import sync.arc` fails to compile, and
 `encoding.utf8` has no `View`.
 
+### Sending and sharing values across threads
+
+With `-ownership`, `Send` means that a value may cross a thread boundary. `Sync` means that
+multiple threads may access the same value through shared references. These are compiler checks.
+They do not create locks or extend the lifetime of a borrow.
+
+The compiler checks the arguments, method receiver, closure captures and return value of a
+`spawn` call. It also checks channel sends, including `try_push`. A plain mutable argument
+cannot be shared with a worker. Use `shared` with `lock` or `rlock` for synchronized access.
+A lock protects its contents, so the value inside must be Send. A channel requires Send for
+its element type. The shared payload of `sync.arc.Arc[T]` and `sync.arc.Weak[T]` must be both
+Send and Sync. Atomic reference counting alone cannot protect the contents.
+
+V checks struct fields, sum variants, aliases, arrays, map keys and values, options, results
+and multiple return values recursively. Ordinary pointers, including those inside a struct,
+cannot establish safe cross-thread access. A closure literal is checked through its captures.
+Opaque function values and interfaces lack enough information to verify their contents.
+
+Struct authors can override inference independently for each property.
+
+| Attribute | Effect |
+| --- | --- |
+| `@[no_send]` | Keep instances on their originating thread. |
+| `@[no_sync]` | Prevent concurrent shared access, even if moving the value is safe. |
+| `@[send]` | Guarantee that moving the value to another thread is safe. |
+| `@[sync]` | Guarantee that sharing the value across threads is safe. |
+
+Positive annotations are trusted promises for every instance, including every generic
+specialization. Use them only after checking the lifetime, synchronization and destruction
+rules of all fields. They can hide data races when used incorrectly.
+
+```v
+@[no_sync]
+struct WorkItem {
+	id int
+}
+
+fn process(item WorkItem) int {
+	return item.id
+}
+
+fn main() {
+	worker := spawn process(WorkItem{ id: 42 })
+	assert worker.wait() == 42
+}
+```
+
 ### Shared ownership with `sync.arc`
 
 `arc.new(value)` moves a value into an atomically reference-counted `arc.Arc[T]`. Cloning an

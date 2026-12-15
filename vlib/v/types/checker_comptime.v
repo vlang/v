@@ -2726,7 +2726,11 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 				tc.ownership_mark_array_append_expr(array_id, tc.a.child(&node, 1), id)
 			}
 		} else if node.kind == .infix && node.op == .arrow && node.children_count >= 2 {
-			tc.ownership_consume_expr(tc.a.child(&node, 1), 'channel send', id)
+			rhs := tc.a.child(&node, 1)
+			if tc.ownership_checks_threads() {
+				tc.ownership_check_thread_expr(rhs, 'channel send')
+			}
+			tc.ownership_consume_expr(rhs, 'channel send', id)
 		}
 	}
 }
@@ -3261,6 +3265,11 @@ fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
 					tc.record_error_at(.call_arg_mismatch, 'function in `spawn` statement cannot contain mutable non-reference arguments', arg_id, arg.pos)
 				}
 			}
+		}
+	}
+	$if ownership ? {
+		if child.kind == .call && tc.ownership_checks_threads() {
+			tc.ownership_check_spawn(child_id, *child)
 		}
 	}
 	tc.check_node(child_id)

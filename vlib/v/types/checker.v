@@ -18619,6 +18619,8 @@ const builtin_attribute_names = [
 	'noalloc',
 	'nocopy',
 	'noescape',
+	'no_send',
+	'no_sync',
 	'noinit',
 	'noinline',
 	'no_profile',
@@ -18647,6 +18649,7 @@ const builtin_attribute_names = [
 	'returns_owned',
 	'secret',
 	'section',
+	'send',
 	'serial',
 	'serialize',
 	'short',
@@ -18661,6 +18664,7 @@ const builtin_attribute_names = [
 	'str',
 	'strict_map_index',
 	'sumtype_to',
+	'sync',
 	'table',
 	'tail',
 	'toml',
@@ -19053,7 +19057,21 @@ fn (mut tc TypeChecker) check_custom_attribute_uses() {
 
 fn (mut tc TypeChecker) check_targeted_builtin_attribute_uses(node_id flat.NodeId, node flat.Node, pieces []string, lo int, hi int) {
 	for piece in pieces {
-		if attribute_name_is(piece, 'immutable') || attribute_name_is(piece, 'sql_insert_only') {
+		$if ownership ? {
+			if piece.contains(':') {
+				name := piece.all_before(':').trim_space()
+				if name in ['send', 'sync', 'no_send', 'no_sync'] {
+					tc.record_error_at(.assignment_mismatch, 'attribute `${name}` does not accept arguments', node_id, tc.attribute_use_pos(node, name, lo, hi))
+				}
+			}
+		}
+		if piece in ['send', 'sync', 'no_send', 'no_sync'] {
+			if node.kind != .struct_decl {
+				tc.record_error_at(.assignment_mismatch, 'attribute `${piece}` can only be applied to structs', node_id, tc.attribute_use_pos(node, piece, lo, hi))
+			} else if piece in ['send', 'sync'] && 'no_${piece}' in pieces {
+				tc.record_error_at(.assignment_mismatch, 'conflicting attributes `${piece}` and `no_${piece}`', node_id, tc.attribute_use_pos(node, piece, lo, hi))
+			}
+		} else if attribute_name_is(piece, 'immutable') || attribute_name_is(piece, 'sql_insert_only') {
 			attribute_name := if attribute_name_is(piece, 'sql_insert_only') {
 				'sql_insert_only'
 			} else {
