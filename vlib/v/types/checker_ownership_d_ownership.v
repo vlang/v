@@ -8627,6 +8627,9 @@ fn ownership_loop_borrows_without_locals(base OwnershipFrame, snapshot Ownership
 				&& name in base.scope_frames[i].names {
 				continue
 			}
+			// A frame restore can retain a drop registration after the local's
+			// lifetime ended. Only a live binding can shadow an outer loan.
+			saved := scope.names[name] or { continue }
 			for source in borrowed_vars.keys() {
 				borrows := borrowed_vars[source] or { continue }
 				mut remaining := []BorrowInfo{}
@@ -8642,7 +8645,6 @@ fn ownership_loop_borrows_without_locals(base OwnershipFrame, snapshot Ownership
 					borrowed_vars[source] = remaining
 				}
 			}
-			saved := scope.names[name] or { continue }
 			for previous in saved.borrows {
 				mut borrows := (borrowed_vars[previous.var_name] or { []BorrowInfo{} }).clone()
 				if previous.borrow !in borrows {
