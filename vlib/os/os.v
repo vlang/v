@@ -68,11 +68,12 @@ fn executable_fallback() string {
 }
 
 // cp_all will recursively copy `src` to `dst`, optionally overwriting files or dirs in `dst`.
+// If the source is missing, the error includes its path.
 pub fn cp_all(src string, dst string, overwrite bool) ! {
 	source_path := real_path(src)
 	dest_path := real_path(dst)
 	if !exists(source_path) {
-		return error("Source path doesn't exist")
+		return error("Source path doesn't exist: ${src}")
 	}
 	// single file copy
 	if !is_dir(source_path) {
