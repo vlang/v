@@ -308,6 +308,18 @@ fn test_hpack_rejects_size_update_over_limit() {
 	assert false, 'expected error for size update over limit'
 }
 
+fn test_hpack_rejects_size_update_with_negative_limit() {
+	mut d := H2HpackDecoder{}
+	d.set_max_dynamic_size(-1)
+	// Even a zero size update exceeds a negative limit.
+	d.decode([u8(0x20)]) or {
+		assert err.msg() == 'hpack: dynamic table size update 0 exceeds limit -1'
+		assert d.dyn_table.max_size == -1
+		return
+	}
+	assert false, 'expected error for size update with a negative limit'
+}
+
 fn test_hpack_rejects_truncating_size_update() {
 	mut d := H2HpackDecoder{}
 	// A size update of 2^63 narrows to 0 as a 32-bit int and to a negative
