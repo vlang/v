@@ -1,0 +1,148 @@
+import stringhelper
+
+type Count = u64
+type Numbers = []int
+type Word = string
+type NestedNumbers = Numbers
+type CustomCount = int
+type InheritedCount = CustomCount
+type FloatValues = []f32
+type FixedFloatValues = [2]f32
+type Choice = Count | string
+
+fn (value CustomCount) str() string {
+	return 'customcount:${int(value)}'
+}
+
+interface Named {
+	name string
+}
+
+interface Printable {
+	str() string
+}
+
+struct ErrorBox {
+	err IError
+}
+
+enum Shade {
+	red = 3
+	blue = 7
+}
+
+struct Empty {}
+
+struct Tag {
+	name string
+}
+
+struct ReadonlyTag {
+	name string
+}
+
+fn (value &ReadonlyTag) str() string {
+	return value.name
+}
+
+fn (value Tag) str() string {
+	return 'tag:${value.name}\nend'
+}
+
+struct SameName {
+	value int
+}
+
+struct Item {
+	text string
+	wide u64
+}
+
+struct Container {
+	second int
+	first string
+	item Item
+	items []Item
+	fixed [1]Item
+	counts map[string]int
+	alias Count
+	numbers Numbers
+	word Word
+	inherited InheritedCount
+	tag Tag
+	present ?int
+	absent ?string
+	hidden string @[str: skip]
+}
+
+fn render_strings() []string {
+	strings := ['quote\'s', 'back\\slash', 'line\nbreak', 'Привет', '\x00']
+	fixed := ['a', 'b']!
+	runes := [`A`, `Ж`, `\n`]
+	wide := [u64(0x8000000000000000), u64(18446744073709551615)]
+	mut mapping := {'second': 'two', 'first': 'one'}
+	mapping['second'] = 'replaced'
+	item := Item{text: 'inside', wide: u64(18446744073709551615)}
+	container := Container{
+		second: 2
+		first: 'line\ncontent'
+		item: item
+		items: [item]
+		fixed: [item]!
+		counts: {'b': 2, 'a': 1}
+		alias: Count(18446744073709551615)
+		numbers: Numbers([2, 1])
+		word: Word('word')
+		inherited: InheritedCount(3)
+		tag: Tag{name: 'custom'}
+		present: 7
+		absent: none
+		hidden: 'hidden value'
+	}
+	floats := [f32(1.25), f32(0.1)]
+	float_map := {'float': f32(0.1)}
+	float_arrays := {'array': floats}
+	float_aliases := {'array': FloatValues(floats)}
+	fixed_float_aliases := {'array': FixedFloatValues([f32(0.1), f32(1.25)]!)}
+	chars := [char(65), char(66)]
+	char_map := {'char': char(65)}
+	choice := Choice(Count(7))
+	shades := [Shade.red, .blue]
+	shade_map := {Shade.blue: 'blue', Shade.red: 'red'}
+	leaf := stringhelper.leaf()
+	local := SameName{value: 4}
+	foreign := stringhelper.SameName{value: 9}
+	tags := [Tag{name: 'a'}, Tag{name: 'b'}]
+	named := Named(Tag{name: 'named'})
+	printable := Printable(Tag{name: 'printable'})
+	errors := ErrorBox{err: error_with_code('oops', 7)}
+	return [
+		'${strings}', strings.str(), '${fixed}', '${runes}', '${wide}',
+		'${mapping}', mapping.str(), '${container}', container.str(),
+		'${floats}', '${float_map}', '${float_arrays}', '${shades}', '${shade_map}',
+		'${leaf}', '${local}', local.str(), '${foreign}', '${tags}',
+		'${Empty{}}', '${[]int{}}', '${map[string]string{}}',
+		'${Numbers([3, 2, 1])}', '${[Word("a"), Word("b")]}',
+		'${NestedNumbers(Numbers([4, 5]))}', '${InheritedCount(6)}',
+		'${named}', '${printable}', '${errors}',
+		generic_string[Item](item), generic_string[[]string](strings),
+		'${float_aliases}', '${fixed_float_aliases}', '${chars}', '${char_map}',
+		'${choice}',
+		'${ReadonlyTag{name: "readonly"}}',
+	]
+}
+
+fn generic_string[T](value T) string {
+	return '${value}'
+}
+
+const compiled_strings = $comptime(render_strings())
+
+fn main() {
+	runtime_strings := render_strings()
+	assert compiled_strings.len == runtime_strings.len
+	for i, expected in runtime_strings {
+		assert compiled_strings[i] == expected, 'case ${i}: got ${compiled_strings[i]} expected ${expected}'
+	}
+	println('meta aggregate strings ok')
+}

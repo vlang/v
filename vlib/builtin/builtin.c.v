@@ -88,8 +88,7 @@ fn v_segmentation_fault_handler(signal_number i32) {
 fn v_fixed_index(i int, len int) int {
 	$if !no_bounds_checking {
 		if i < 0 || i >= len {
-			panic('fixed array index out of range (index: ' + i64(i).str() + ', len: ' +
-				i64(len).str() + ')')
+			panic(v_fixed_index_msg_i64(i64(i), len))
 		}
 	}
 	return i
@@ -99,8 +98,7 @@ fn v_fixed_index(i int, len int) int {
 fn v_fixed_index_i64(i i64, len int) int {
 	$if !no_bounds_checking {
 		if i < 0 || i >= i64(len) {
-			panic('fixed array index out of range (index: ' + i.str() + ', len: ' + i64(len).str() +
-				')')
+			panic(v_fixed_index_msg_i64(i, len))
 		}
 	}
 	return int(i)
@@ -110,11 +108,22 @@ fn v_fixed_index_i64(i i64, len int) int {
 fn v_fixed_index_u64(i u64, len int) int {
 	$if !no_bounds_checking {
 		if i >= u64(len) {
-			panic('fixed array index out of range (index: ' + i.str() + ', len: ' + i64(len).str() +
-				')')
+			panic(v_fixed_index_msg_u64(i, len))
 		}
 	}
 	return int(i)
+}
+
+// Keep the formatting buffers off the successful index path. Panic in the
+// checked function itself so debug builds still identify the same caller.
+@[noinline]
+fn v_fixed_index_msg_i64(i i64, len int) string {
+	return 'fixed array index out of range (index: ' + i.str() + ', len: ' + i64(len).str() + ')'
+}
+
+@[noinline]
+fn v_fixed_index_msg_u64(i u64, len int) string {
+	return 'fixed array index out of range (index: ' + i.str() + ', len: ' + i64(len).str() + ')'
 }
 
 @[inline; markused]

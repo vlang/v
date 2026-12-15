@@ -57,42 +57,38 @@ const p384_message = 'Example of ECDSA with P-384'.bytes()
 
 const p384_signature = '3066023100b08f6ec77bb319fdb7bce55a2714d7e79cc645d834ee539d8903cfcc88c6fa90df1558856cb840b2dd82e82cd89d7046023100d9d482ca8a6545a3b081fbdd4bb9643a2b4eda4e21fd624833216596032471faae646891f8d2f0bbb86b796c36d3c390'
 
-fn test_privkey_from_string_reads_sec1_and_pkcs8() ! {
-	for text in [p256_sec1, p256_pkcs8] {
-		key := privkey_from_string(text)!
-		defer {
-			key.free()
-		}
-		assert key.bytes()!.hex() == p256_scalar
-		public := key.public_key()!
-		defer {
-			public.free()
-		}
-		assert public.bytes()!.hex() == p256_point
+fn assert_p256_key_components(key PrivateKey, public PublicKey) ! {
+	assert key.bytes()!.hex() == p256_scalar
+	derived := key.public_key()!
+	defer {
+		derived.free()
 	}
+	assert derived.bytes()!.hex() == p256_point
+	assert derived.equal(public)
 }
 
-fn test_loaded_private_key_signs_for_the_loaded_public_key() ! {
-	key := privkey_from_string(p256_pkcs8)!
-	defer {
-		key.free()
-	}
-	public := pubkey_from_string(p256_spki)!
-	defer {
-		public.free()
-	}
-	signature := key.sign(p256_message)!
-	assert public.verify(p256_message, signature)!
-	assert !public.verify('another message'.bytes(), signature)!
-}
-
-fn test_pubkey_from_string_verifies_an_openssl_signature() ! {
+fn test_p256_pem_keys_and_signatures() ! {
 	public := pubkey_from_string(p256_spki)!
 	defer {
 		public.free()
 	}
 	assert public.bytes()!.hex() == p256_point
 	assert public.verify(p256_message, hex.decode(p256_openssl_signature)!)!
+
+	sec1 := privkey_from_string(p256_sec1)!
+	defer {
+		sec1.free()
+	}
+	assert_p256_key_components(sec1, public)!
+
+	pkcs8 := privkey_from_string(p256_pkcs8)!
+	defer {
+		pkcs8.free()
+	}
+	assert_p256_key_components(pkcs8, public)!
+	signature := pkcs8.sign(p256_message)!
+	assert public.verify(p256_message, signature)!
+	assert !public.verify('another message'.bytes(), signature)!
 }
 
 fn test_pubkey_from_bytes_reads_der() ! {
@@ -101,7 +97,9 @@ fn test_pubkey_from_bytes_reads_der() ! {
 	defer {
 		public.free()
 	}
-	assert public.bytes()!.hex() == p256_point
+	point := public.bytes()!
+	assert point.hex() == p256_point
+	assert point == public.uncompressed_bytes()!
 	assert public.verify(p256_message, hex.decode(p256_openssl_signature)!)!
 }
 
@@ -163,15 +161,6 @@ fn test_malformed_input_is_refused() {
 	if _ := pubkey_from_bytes([]u8{}) {
 		assert false, 'empty bytes should be refused'
 	}
-}
-
-fn test_pubkey_bytes_delegates_to_uncompressed_bytes() ! {
-	pub_key, priv_key := generate_key()!
-	defer {
-		priv_key.free()
-		pub_key.free()
-	}
-	assert pub_key.bytes()! == pub_key.uncompressed_bytes()!
 }
 
 // p256_mismatched_sec1 is p256_sec1 with its scalar replaced by 1 and its

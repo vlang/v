@@ -4,7 +4,8 @@
 //
 // For SHA384, the test vectors come from:
 //     SHA384Monte.rsp
-import crypto.sha512
+module sha512
+
 import encoding.hex
 
 const seed = 'edff07255c71b54a9beae52cdfa083569a08be89949cbba73ddc8acf429359ca5e5be7a673633ca0d9709848f522a9df'
@@ -519,36 +520,42 @@ const monte_cases = [
 ]
 
 fn test_monte_messages() {
-	mut msg_seed := hex.decode(seed)!
-	digest_size := msg_seed.len
+	initial_seed := hex.decode(seed)!
+	digest_size := initial_seed.len
 	last_digest := 2 * digest_size
 	mut message := []u8{len: 3 * digest_size}
-	mut digest := sha512.new384()
+	// Finalization writes into the last third of the message without resizing it.
+	mut latest := unsafe { message[last_digest..] }
+	// Borrow the live suffix for each shift. The buffer is never resized.
+	last_two := unsafe { message[digest_size..] }
+	copy(mut latest, initial_seed)
+	// The message now owns a copy of the initial seed.
+	unsafe { initial_seed.free() }
+	mut digest := new384()
 	defer {
-		// The test owns the digest state and both buffers.
+		// The test owns the digest state and message buffer.
 		unsafe {
 			digest.free()
 			message.free()
-			msg_seed.free()
 		}
 	}
 
 	for c in monte_cases {
-		copy(mut message[..digest_size], msg_seed)
-		copy(mut message[digest_size..last_digest], msg_seed)
-		copy(mut message[last_digest..], msg_seed)
+		copy(mut message[..digest_size], latest)
+		copy(mut message[digest_size..last_digest], latest)
 
 		for _ in 0 .. 1000 {
 			digest.reset()
 			digest.write(message)!
-			digest.checksum_into(mut msg_seed)
-			// Keep the newest three digests in order for the next sum.
-			copy(mut message, message[digest_size..])
-			copy(mut message[last_digest..], msg_seed)
+			// The digest has consumed the message. Shift its last two digests down,
+			// then write the new digest directly into the vacated slot.
+			copy(mut message, last_two)
+			digest.checksum_into(mut latest)
 		}
 
-		expected_result := hex.decode(c.digest)!
-
-		assert msg_seed == expected_result, 'failed ${c.name}'
+		actual := latest.hex()
+		assert actual == c.digest, 'failed ${c.name}'
+		// Only the formatted checkpoint string belongs to this iteration.
+		unsafe { actual.free() }
 	}
 }
