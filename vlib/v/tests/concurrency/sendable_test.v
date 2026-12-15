@@ -141,3 +141,21 @@ fn test_sendable_invoked_closure_arg() {
 	k := spawn consume_int(f())
 	assert k.wait() == 42
 }
+
+fn test_sendable_alias_keeps_original_capture() {
+	mut value := 42
+	p := Parcel[&int]{
+		value: &value
+	}
+	mut f := fn () int {
+		return 7
+	}
+	saved := f
+	f = fn [p] () int {
+		return *p.value
+	}
+	h := spawn saved()
+	result := h.wait()
+	assert result == 7
+	assert f() == 42
+}

@@ -295,96 +295,40 @@ fn (mut tc TypeChecker) check_sendable_spawn_closure_captures(call_id flat.NodeI
 	// binding is followed through simple aliases (`g := f`) and method
 	// values (`f := p.read`, which close over their receiver).
 	if call.children_count > 0 {
-		callee := tc.a.child_node(call, 0)
-		if callee.kind == .ident && callee.value.len > 0 {
-			tc.check_sendable_bound_closure_captures(callee.value, call_id)
+		callee_id := tc.a.child(call, 0)
+		if tc.a.node(callee_id).kind == .ident {
+			tc.check_sendable_bound_closure_captures(callee_id)
 		}
 	}
 }
 
-// local_closure_value_rhs_before resolves the value a closure binding holds
-// at `use_id`: the latest declaration or plain assignment right-hand side
-// before the use. `local_decl_rhs_before` only sees the original
-// initializer, so `f = fn [p] ...` after `mut f := fn () ...` would keep
-// checking the stale non-capturing literal while the capturing value is the
-// one that reaches `spawn f()`.
-fn (tc &TypeChecker) local_closure_value_rhs_before(name string, use_id flat.NodeId) ?flat.NodeId {
-	fn_id := flat.NodeId(tc.fn_context.node_id)
-	if name == '' || !tc.valid_node_id(fn_id) || !tc.valid_node_id(use_id) {
-		return none
+// check_sendable_bound_closure_captures follows each alias at its own use
+// site. Conditional assignments can leave the previous value in place.
+fn (mut tc TypeChecker) check_sendable_bound_closure_captures(callee_id flat.NodeId) {
+	owner := VisibleMutationFnDecl{
+		idx: tc.fn_context.node_id
+		mod: tc.cur_module
 	}
-	use_pos := tc.a.node(use_id).pos
-	fn_node := tc.a.node(fn_id)
-	mut stack := []flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(fn_node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
-	mut seen := map[int]bool{}
-	mut best_id := flat.empty_node
-	mut best_offset := -1
-	for stack.len > 0 {
-		current_id := stack.pop()
-		if seen[int(current_id)] || !tc.valid_node_id(current_id) {
+	mut pending := [callee_id]
+	mut seen := map[flat.NodeId]bool{}
+	for pending.len > 0 {
+		id := pending.pop()
+		if !tc.valid_node_id(id) || seen[id] {
 			continue
 		}
-		seen[int(current_id)] = true
-		current := tc.a.node(current_id)
-		if current.kind in [.decl_assign, .assign] {
-			for i := 0; i + 1 < int(current.children_count); i += 2 {
-				lhs := tc.a.child_node(current, i)
-				if lhs.kind == .ident && lhs.value == name && lhs.pos.id == use_pos.id
-					&& lhs.pos.offset < use_pos.offset && lhs.pos.offset > best_offset {
-					best_id = tc.a.child(current, i + 1)
-					best_offset = lhs.pos.offset
-				}
-			}
-		}
-		if current.kind in [.fn_literal, .lambda_expr] {
-			continue
-		}
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
-	}
-	if best_id == flat.empty_node {
-		return none
-	}
-	return best_id
-}
-
-// check_sendable_bound_closure_captures validates the captures behind a
-// closure spawned through a local binding. `name` is resolved to the nearest
-// preceding declaration, following alias chains (`g := f`) to the bound
-// function literal or method value.
-fn (mut tc TypeChecker) check_sendable_bound_closure_captures(name string, call_id flat.NodeId) {
-	mut current := name
-	mut seen := map[string]bool{}
-	for _ in 0 .. 8 {
-		if seen[current] {
-			return
-		}
-		seen[current] = true
-		rhs := tc.local_closure_value_rhs_before(current, call_id) or { return }
-		rhs_node := tc.a.node(rhs)
-		if rhs_node.kind == .fn_literal {
-			tc.check_sendable_fn_literal_captures(rhs)
-			return
-		}
-		if rhs_node.kind == .ident && rhs_node.value.len > 0 {
-			current = rhs_node.value
-			continue
-		}
-		if rhs_node.kind == .selector && rhs_node.children_count > 0 {
-			if _ := fn_type_from_type(tc.resolve_type(rhs)) {
-				base_id := tc.a.child(rhs_node, 0)
+		seen[id] = true
+		node := tc.a.node(id)
+		if node.kind == .fn_literal {
+			tc.check_sendable_fn_literal_captures(id)
+		} else if node.kind == .ident {
+			pending << tc.visible_fn_local_binding_rhs_before(owner, node.value, id)
+		} else if node.kind == .selector && node.children_count > 0 {
+			if _ := fn_type_from_type(tc.resolve_type(id)) {
+				base_id := tc.a.child(node, 0)
 				base_type := unalias_type(tc.resolve_type(base_id))
 				tc.check_sendable_spawn_receiver(base_id, *base_type)
 			}
 		}
-		return
 	}
 }
 
