@@ -1,0 +1,8 @@
+@[$if myflag ?]
+fn myflag_print() {
+	println('Hello myflag')
+}
+
+fn main() {
+	myflag_print()
+}

@@ -34,9 +34,9 @@ fn test_post_with_timeout_zero_timeout_rejects_available_capacity() {
 	}) or {
 		assert err.msg() == 'executor: timeout'
 		assert ex.drain_pending(1)! == 0
-		assert_no_bool(ran, 'zero-timeout admission job ran')
 		ex.stop()
 		ex.wait()!
+		assert ran.len == 0, 'zero-timeout admission job ran'
 		return
 	}
 	assert false, 'post_with_timeout accepted a job with zero timeout'
@@ -51,9 +51,9 @@ fn test_post_with_timeout_negative_timeout_rejects_available_capacity() {
 	}) or {
 		assert err.msg() == 'executor: timeout'
 		assert ex.drain_pending(1)! == 0
-		assert_no_bool(ran, 'negative-timeout admission job ran')
 		ex.stop()
 		ex.wait()!
+		assert ran.len == 0, 'negative-timeout admission job ran'
 		return
 	}
 	assert false, 'post_with_timeout accepted a job with negative timeout'
@@ -97,7 +97,9 @@ fn test_post_with_context_returns_parent_cancellation_without_accepting_job() {
 	}) or {
 		assert err.msg() == 'context canceled'
 		ex.stop()
-		assert_no_bool(ran, 'canceled admission job ran')
+		assert ex.run_one()!
+		ex.wait()!
+		assert ran.len == 0, 'canceled admission job ran'
 		return
 	}
 	assert false, 'post_with_context accepted after parent cancellation'
@@ -171,8 +173,8 @@ fn test_owner_post_with_context_full_queue_returns_owner_capacity_error() {
 	filler.wait()
 	assert ex.run_one()!
 	assert wait_for_bool(filler_ran, 'filler job did not run after owner rejection')
-	assert_no_bool(nested_ran, 'owner post_with_context job ran after rejection')
 	ex.wait()!
+	assert nested_ran.len == 0, 'owner post_with_context job ran after rejection'
 }
 
 fn test_owner_post_with_timeout_full_queue_returns_owner_capacity_error() {
@@ -221,8 +223,8 @@ fn test_owner_post_with_timeout_full_queue_returns_owner_capacity_error() {
 	filler.wait()
 	assert ex.run_one()!
 	assert wait_for_bool(filler_ran, 'filler job did not run after owner rejection')
-	assert_no_bool(nested_ran, 'owner post_with_timeout job ran after rejection')
 	ex.wait()!
+	assert nested_ran.len == 0, 'owner post_with_timeout job ran after rejection'
 }
 
 fn test_owner_try_post_full_queue_returns_queue_full_and_pump_continues() {
@@ -261,11 +263,11 @@ fn test_owner_try_post_full_queue_returns_queue_full_and_pump_continues() {
 	filler.wait()
 	assert ex.run_one()!
 	assert wait_for_bool(filler_ran, 'pump did not continue to filler job')
-	assert_no_bool(nested_ran, 'owner try_post job ran after queue-full rejection')
 
 	ex.stop()
 	assert !ex.run_one()!
 	ex.wait()!
+	assert nested_ran.len == 0, 'owner try_post job ran after queue-full rejection'
 }
 
 fn test_owner_bounded_posts_accept_when_capacity_is_available() {
