@@ -7,6 +7,9 @@ you specify, it skips directories named exactly `test`, `slow_test`, or `testdat
 It still checks files such as `foo_test.v` and directories such as `contest`.
 To check a `testdata` directory directly, run `v vet path/to/testdata`.
 
+Documentation comments must immediately precede the function or its attributes.
+File headers and comments separated by blank lines do not document a function.
+
 Use `-F` for function-size notices, `-r` for repeated-expression notices, and `-I`
 for possible inlining notices. These options follow `vet`:
 

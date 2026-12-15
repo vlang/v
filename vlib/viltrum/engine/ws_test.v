@@ -79,10 +79,10 @@ fn new_ws_worker(opts Options) &Worker {
 	return new_worker(ws_router(mut seen), opts, 0)
 }
 
-const key = 'dGhlIHNhbXBsZSBub25jZQ=='
+const ws_test_key = 'dGhlIHNhbXBsZSBub25jZQ=='
 
 fn upgrade_req(path string, extra string) string {
-	return 'GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n${extra}\r\n'
+	return 'GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: ${ws_test_key}\r\nSec-WebSocket-Version: 13\r\n${extra}\r\n'
 }
 
 // cframe is a client frame: masked, as RFC 6455 requires.
@@ -387,13 +387,13 @@ fn test_bad_upgrades_are_refused() {
 	mut w := new_ws_worker(Options{ send_date: false })
 	mut c := new_conn()
 	cases := {
-		'GET /ws HTTP/1.1\r\nHost: x\r\n\r\n':                                                                                                               '426'
-		upgrade_req('/ws', '').replace('Version: 13', 'Version: 8'):                                                                                         '426'
-		upgrade_req('/ws', '').replace(key, 'short'):                                                                                                        '400'
-		upgrade_req('/ws', '').replace('keep-alive, Upgrade', 'keep-alive'):                                                                                 '400'
-		upgrade_req('/ws', 'Content-Length: 2\r\n') + 'ab':                                                                                                  '400'
-		upgrade_req('/ws', '').replace('HTTP/1.1', 'HTTP/1.0'):                                                                                              '400'
-		'GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade, close\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n': '400'
+		'GET /ws HTTP/1.1\r\nHost: x\r\n\r\n':                                                                                                                       '426'
+		upgrade_req('/ws', '').replace('Version: 13', 'Version: 8'):                                                                                                 '426'
+		upgrade_req('/ws', '').replace(ws_test_key, 'short'):                                                                                                        '400'
+		upgrade_req('/ws', '').replace('keep-alive, Upgrade', 'keep-alive'):                                                                                         '400'
+		upgrade_req('/ws', 'Content-Length: 2\r\n') + 'ab':                                                                                                          '400'
+		upgrade_req('/ws', '').replace('HTTP/1.1', 'HTTP/1.0'):                                                                                                      '400'
+		'GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade, close\r\nSec-WebSocket-Key: ${ws_test_key}\r\nSec-WebSocket-Version: 13\r\n\r\n': '400'
 	}
 	for raw, code in cases {
 		unsafe {

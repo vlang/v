@@ -53,6 +53,11 @@ fn fixed_mut_read(mut values [4]int, i int) int {
 	return values[i]
 }
 
+fn replace_array(mut values []int) int {
+ values = [99]
+ return 2
+}
+
 fn main() {
 	mode := os.args[1]
 	i := os.args[2].int()
@@ -61,6 +66,7 @@ fn main() {
 	mut points := [Point{}, Point{}]
 	text := "abc"
 	match mode {
+		"snapshot" { println(values[replace_array(mut values)]) }
 		"read" { println(values[i]) }
 		"write" { values[i] = 5 println(values) }
 		"op_assign" { values[i] += 5 println(values) }
@@ -149,6 +155,7 @@ fn test_native_index_out_of_range_panics() {
 		assert_bounds_panic(binary, 'generic', 5, '${get}5, 3')
 
 		assert_bounds_ok(binary, 'read', 2, '30')
+		assert_bounds_ok(binary, 'snapshot', 0, '30')
 		assert_bounds_ok(binary, 'write', 0, '[5, 20, 30]')
 		assert_bounds_ok(binary, 'op_assign', 1, '[10, 25, 30]')
 		assert_bounds_ok(binary, 'mut_write', 2, '[10, 20, 9]')
