@@ -1,4 +1,5 @@
 // vtest retry: 2
+import math
 import os
 import net
 import net.http
@@ -80,11 +81,13 @@ fn start_server(name string, exe string, args []string, port int, with_status bo
 	mut s := unsafe { servers }
 	s.procs << p
 	stopwatch := time.new_stopwatch()
+	mut retry_delay := time.millisecond
 	for stopwatch.elapsed() < wait_timeout {
 		if _ := http.get('http://127.0.0.1:${port}/plain') {
 			return
 		}
-		time.sleep(50 * time.millisecond)
+		time.sleep(retry_delay)
+		retry_delay = math.min(retry_delay * 2, 50 * time.millisecond)
 	}
 	assert false, '${name} server did not start on port ${port}'
 }

@@ -1,7 +1,9 @@
 module os
 
 fn rm_test_base(suffix string) string {
-	return os.join_path(vtmp_dir(), 'os_rmdir_all_${suffix}_${getpid()}')
+	base := join_path(vtmp_dir(), 'os_rmdir_all_${suffix}_${getpid()}')
+	mkdir(base) or { panic(err) }
+	return base
 }
 
 // `rm -rf` on a symlink unlinks the link and leaves the target's contents
@@ -14,7 +16,7 @@ fn test_rmdir_all_on_a_symlinked_root_unlinks_the_link() {
 		rmdir_all(base) or { panic('cleanup failed: ${err}') }
 	}
 	outside := join_path(base, 'vault')
-	mkdir_all(outside) or { panic('${err}') }
+	mkdir(outside)!
 	write_file(join_path(outside, 'victim.txt'), 'IMPORTANT')!
 	link := join_path(base, 'rootlink')
 	symlink(outside, link) or {
@@ -38,10 +40,10 @@ fn test_rmdir_all_keeps_target_of_a_child_link() {
 		rmdir_all(base) or { panic('cleanup failed: ${err}') }
 	}
 	outside := join_path(base, 'vault')
-	mkdir_all(outside) or { panic('${err}') }
+	mkdir(outside)!
 	write_file(join_path(outside, 'victim.txt'), 'IMPORTANT')!
 	tree := join_path(base, 'tree')
-	mkdir_all(tree) or { panic('${err}') }
+	mkdir(tree)!
 	write_file(join_path(tree, 'a.txt'), 'A')!
 	symlink(outside, join_path(tree, 'link')) or {
 		eprintln('skipping: cannot create a symlink here: ${err}')
@@ -61,11 +63,15 @@ fn test_rmdir_all_still_removes_regular_trees() {
 	defer {
 		rmdir_all(base) or { panic('cleanup failed: ${err}') }
 	}
-	deep_a := join_path(base, 'a', 'b', 'c')
-	mkdir_all(deep_a) or { panic('${err}') }
+	a := join_path(base, 'a')
+	b := join_path(a, 'b')
+	deep_a := join_path(b, 'c')
+	mkdir(a)!
+	mkdir(b)!
+	mkdir(deep_a)!
 	write_file(join_path(deep_a, 'x.txt'), 'X')!
 
-	rmdir_all(join_path(base, 'a')) or { panic('${err}') }
+	rmdir_all(a) or { panic('${err}') }
 
-	assert !exists(join_path(base, 'a'))
+	assert !exists(a)
 }
