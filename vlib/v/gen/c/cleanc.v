@@ -7416,8 +7416,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		}
 		'os/os_stat_windows.c.v' { return include_arg == '<sys/stat.h>' }
 		'os/os_windows.c.v' { return include_arg in ['<process.h>', '<sys/utime.h>'] }
-		'os/password_windows.c.v', 'v/driver/windows_icon_windows.c.v',
-		'v/driver/replace_file_windows.c.v' {
+		'os/password_windows.c.v', 'v/driver/windows_icon_windows.c.v' {
 			return include_arg == '<windows.h>'
 		}
 		'v/driver/native_object_cache.c.v' {
@@ -21237,6 +21236,10 @@ fn char_escape_codepoint(s string) ?int {
 	if s == '\\e' {
 		return 27
 	}
+	// C has no `\``, `\$`, `\@`, `\{` or `\}` escape.
+	if s.len == 2 && s[1] in [`\``, `$`, `@`, `{`, `}`] {
+		return int(s[1])
+	}
 	if s.starts_with('\\x') && s.len > 2 {
 		return parse_hex_codepoint(s[2..])
 	}
@@ -21578,6 +21581,7 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#define E_STRUCT')
 	g.writeln('#endif')
 	g.writeln(string_literal_macro_define)
+	g.writeln(scalar_array_push_macro)
 	g.writeln('#if !defined(VNORETURN)')
 	g.writeln('#if defined(__TINYC__)')
 	g.writeln('#define VNORETURN __attribute__((noreturn))')

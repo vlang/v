@@ -42,6 +42,8 @@ pub mut:
 pub struct ScopeModuleGlobals {
 pub mut:
 	names map[string]bool
+	// owners records qualified declarations for names shared by several modules.
+	owners map[string]bool
 	// fn_hidden_names lists the global names that a function of some other module has too.
 	fn_hidden_names map[string]bool
 	// fn_hidden lists these functions as `module.name`: in the code of `module`, `name` is
