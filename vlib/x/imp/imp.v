@@ -222,9 +222,15 @@ fn (mut c Context) resolve_auto_flows() {
 
 // execute parses the command line arguments and runs the flows they name.
 fn (mut c Context) execute(args []string) ! {
+	c.dry_run = false
+	c.verbose = false
+	c.planned.clear()
 	mut argv := []string{}
 	for arg in args {
-		if arg in ['-n', '--dry-run'] {
+		// Keep existing build scripts in control of their declared flags.
+		if arg.starts_with('--') && c.declares_flag(arg[2..]) {
+			argv << arg
+		} else if arg in ['-n', '--dry-run'] {
 			c.dry_run = true
 		} else if arg in ['-v', '--verbose'] {
 			c.verbose = true
@@ -242,7 +248,7 @@ fn (mut c Context) execute(args []string) ! {
 	}
 	c.enabled = argv.filter(it.starts_with('--')).map(it.all_after('--'))
 	for id in c.enabled {
-		if !c.flags.any(it.id == id) && !c.flows.any(it.flags.any(it.id == id)) {
+		if !c.declares_flag(id) {
 			return error('unknown flag `--${id}`')
 		}
 	}
@@ -269,6 +275,10 @@ fn (mut c Context) execute(args []string) ! {
 		}
 		c.add_pass(&pass)
 	}
+}
+
+fn (c &Context) declares_flag(id string) bool {
+	return c.flags.any(it.id == id) || c.flows.any(it.flags.any(it.id == id))
 }
 
 // add_pass keeps the progress of a pass, including a failing one. Errors leave
@@ -791,6 +801,15 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	}
 	println('>> ${f.display_name()}')
 	pass.ran++
+	c.run_body(f, digest) or {
+		pass.failed++
+		return err
+	}
+	return f.post.map(it.id)
+}
+
+// run_body includes the state changes so their failures count in the summary.
+fn (c &Context) run_body(f Flow, digest string) ! {
 	if f.check != .none {
 		// marked first, so that a failed or interrupted run, which may have left
 		// newer or partial outputs, is never mistaken for a good one
@@ -803,12 +822,10 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 		script_flags: c.flags.map(it.id)
 	}
 	f.flow(runnable) or {
-		pass.failed++
 		return error('flow `${f.id}` failed: ${err.msg()}')
 	}
 	for path in f.gives {
 		if !os.exists(path) {
-			pass.failed++
 			return error('flow `${f.id}` did not produce `${path}`')
 		}
 	}
@@ -819,7 +836,6 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	if f.check != .none {
 		os.rm(dirty_path(f))!
 	}
-	return f.post.map(it.id)
 }
 
 // stamp_dir holds the state of flows between runs, relative to the working

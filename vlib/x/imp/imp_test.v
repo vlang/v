@@ -268,6 +268,40 @@ fn test_dry_run_plans_without_side_effects() {
 	assert c.ran == 1 && c.skipped == 0 && c.failed == 0
 }
 
+fn test_declared_flags_keep_their_meaning_across_runs() {
+	sandbox('declared_modes')
+	mut c := new()
+	c.flag(id: 'verbose')
+	c.add_flow(
+		id:    'build'
+		check: .none
+		flags: [Flag{ id: 'dry-run' }]
+		flow:  fn (f Flow) ! {
+			assert f.flag('verbose')
+			assert f.flag('dry-run')
+			os.write_file('out', 'ran')!
+		}
+	)
+	c.execute(['-n', '-v', 'build'])!
+	assert !os.exists('out')
+	c.execute(['--verbose', '--dry-run', 'build'])!
+	assert contents('out') == 'ran'
+	assert !c.verbose && !c.dry_run
+	assert c.ran == 2
+}
+
+fn test_unwritable_flow_state_counts_as_failure() {
+	sandbox('state_failure')
+	os.write_file('.imp', 'blocked')!
+	mut c := new()
+	c.add_flow(id: 'build', gives: ['out'], flow: record)
+	mut failed := false
+	c.execute(['-v', 'build']) or { failed = true }
+	assert failed
+	assert c.ran == 1 && c.failed == 1
+	assert !os.exists('out')
+}
+
 // test_failed_pass_keeps_its_counts checks that an error does not discard the
 // progress of the pass that failed, including flows that already succeeded.
 fn test_failed_pass_keeps_its_counts() {

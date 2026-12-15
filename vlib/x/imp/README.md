@@ -59,7 +59,8 @@ state. A planned producer update is carried through the plan, so a consumer
 that would see a changed input is not reported as skipped. `-v` / `--verbose`
 shows each flow's `takes` and `gives` on stderr. Both add a
 `summary: N run, N skipped, N failed` line, including flows in a failed pass.
-Options may appear anywhere, like flow flags.
+Options may appear anywhere, like flow flags. A script or flow that declares
+`verbose` or `dry-run` keeps its long flag. Use `-v` or `-n` for the built-in mode in that case.
 
 ## dependencies
 `imp.Dep{path: 'gen.txt'}` links the flow producing that path and makes the
