@@ -11738,7 +11738,11 @@ _SOKOL_PRIVATE bool _sapp_android_key_event(const AInputEvent *e) {
   const int32_t keycode = AKeyEvent_getKeyCode(e);
   const int32_t action = AKeyEvent_getAction(e);
   if (keycode == AKEYCODE_BACK) {
-    if (action == AKEY_EVENT_ACTION_DOWN) {
+    if (action == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(e) == 0) {
+      if (!_sapp_events_enabled()) {
+        _sapp_android_shutdown();
+        return true;
+      }
       /* FIXME: Back reaches the app as Escape and quits only when the app
          does not consume it; this should still be hooked into a "really
          quit?" mechanism so the app can ask the user for confirmation.
@@ -11753,6 +11757,9 @@ _SOKOL_PRIVATE bool _sapp_android_key_event(const AInputEvent *e) {
       }
     }
     return true;
+  }
+  if (!_sapp_events_enabled()) {
+    return false;
   }
   const sapp_keycode key = _sapp_android_translate_key(keycode);
   if (key == SAPP_KEYCODE_INVALID) {
