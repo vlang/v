@@ -19,6 +19,8 @@ When compiling packages, V ignores files that end in '_test.v'.
 
 When the C compiler reports an error and the build fails, V sends the primary
 C diagnostic and compiler and target metadata to https://bugs.vlang.io.
+Linker reports retain a missing symbol or library diagnostic when available,
+without its source or object paths. An exit-status summary alone is not reported.
 Set V_C_ERROR_BUG_REPORT_DISABLED=1 to disable reporting or set
 V_C_ERROR_BUG_REPORT_URL to use a different receiver. Test compilations and
 GitHub Actions skip reports to the default receiver.
@@ -358,6 +360,14 @@ NB: the build flags are shared with the run command too:
     severity (like `builder error`), and `called_from` for an error inside a template. The
     exit code does not change. Combine it with -check to get the diagnostics without building
     the program.
+
+  -agent-errors
+    Print each diagnostic as the JSON object of -json-errors with an agent envelope added:
+    `error_code` (a stable code such as `E_CHECK_UNDEFINED_VAR`), `context_snippet` (the
+    offending source line), `explanation`, `suggested_fix`, `doc_url` and `location` (file,
+    line and column). The codes are documented in SKILL.md at the root of the V repository.
+    It implies -json-errors. `-ai-diagnostics` and `-agent-diagnostics` are accepted as
+    aliases. This is the form `v mcp` asks for.
 
   -show-timings
     Print elapsed time for each compiler stage and the total compilation time.
