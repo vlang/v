@@ -76,32 +76,30 @@ const unescaped_cases = [
 	ClassCase{r'^a*b$', 'b', true},
 ]
 
-fn test_metachars_match_their_character_sets() {
-	for c in metachar_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
+fn check_class_cases(cases []ClassCase) {
+	mut re := regex.RE{}
+	for c in cases {
+		if re.prog_len == 0 || re.query != c.pattern {
+			re = regex.regex_opt(c.pattern) or { panic(err) }
+		}
 		assert re.matches_string(c.text) == c.matches, 'pattern "${c.pattern}" on "${c.text}": want ${c.matches}'
 	}
+}
+
+fn test_metachars_match_their_character_sets() {
+	check_class_cases(metachar_cases)
 }
 
 fn test_char_class_bodies_match_their_listed_characters() {
-	for c in class_body_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
-		assert re.matches_string(c.text) == c.matches, 'pattern "${c.pattern}" on "${c.text}": want ${c.matches}'
-	}
+	check_class_cases(class_body_cases)
 }
 
 fn test_backslash_escapes_a_meta_character() {
-	for c in escaped_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
-		assert re.matches_string(c.text) == c.matches, 'pattern "${c.pattern}" on "${c.text}": want ${c.matches}'
-	}
+	check_class_cases(escaped_cases)
 }
 
 fn test_unescaped_meta_characters_keep_their_special_meaning() {
-	for c in unescaped_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
-		assert re.matches_string(c.text) == c.matches, 'pattern "${c.pattern}" on "${c.text}": want ${c.matches}'
-	}
+	check_class_cases(unescaped_cases)
 }
 
 // A negated class steps over the newline, because the module has no "dotall"
@@ -140,11 +138,10 @@ fn test_newline_and_tab_escapes_are_not_supported() {
 // space is not a space here.
 fn test_space_metachar_is_the_ascii_space_set() {
 	spaces := [' ', '\t', '\n', '\r', '\v', '\f']
+	mut re := regex.regex_opt(r'^\s+$') or { panic(err) }
 	for ch in spaces {
-		mut re := regex.regex_opt(r'^\s+$') or { panic(err) }
 		assert re.matches_string(ch), 'expected "${ch.bytes()}" to be a space'
 	}
-	mut re := regex.regex_opt(r'^\s+$') or { panic(err) }
 	assert !re.matches_string('\u00a0')
 	assert !re.matches_string('x')
 }

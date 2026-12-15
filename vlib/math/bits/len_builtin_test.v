@@ -1,8 +1,11 @@
+// vtest vflags: -check-overflow
 module bits
 
 // The C backend computes len_16/32/64 with count-leading-zeros builtins; they
 // must agree with the portable table versions for every u16, at every bit
 // boundary and for a pseudo-random sample of wider values.
+// The pseudo-random generator deliberately wraps modulo 2^64.
+@[ignore_overflow]
 fn test_len_builtins_match_table_versions() {
 	for x in 0 .. 65536 {
 		assert len_16(u16(x)) == len_16_default(u16(x))
@@ -11,7 +14,7 @@ fn test_len_builtins_match_table_versions() {
 	}
 	for shift in 0 .. 64 {
 		p := u64(1) << shift
-		for v in [p - 1, p, p + 1, p | (p >> 1), max_u64 >> shift] {
+		for v in [p - 1, p, p + 1, p | (p >> 1), max_u64 >> shift]! {
 			assert len_64(v) == len_64_default(v), 'len_64(${v})'
 			assert leading_zeros_64(v) == 64 - len_64_default(v)
 			if shift < 32 {

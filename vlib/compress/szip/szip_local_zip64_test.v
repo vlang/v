@@ -11,13 +11,12 @@ fn local_zip64_fixture() []u8 {
 	}
 }
 
-fn local_zip64_extra() []u8 {
-	return local_zip64_fixture()[39..59].clone()
-}
+const local_zip64 = local_zip64_fixture()
 
 fn local_zip64_with_extra(extra []u8) []u8 {
-	original := local_zip64_fixture()
-	mut bytes := original[..39].clone()
+	original := local_zip64
+	mut bytes := []u8{cap: original.len - 20 + extra.len}
+	bytes << original[..39]
 	bytes << extra
 	bytes << original[59..]
 	binary.little_endian_put_u16(mut bytes[28..30], u16(extra.len))
@@ -29,10 +28,10 @@ fn local_zip64_with_extra(extra []u8) []u8 {
 fn test_zip64_local_sizes_with_ordinary_central_directory() {
 	path := os.join_path(os.vtmp_dir(), 'szip_local_zip64_${os.getpid()}.zip')
 	defer { os.rm(path) or {} }
-	for prefix in [[]u8{}, [u8(0xef), 0xbe, 2, 0, 3, 4]] {
-		mut extra := prefix.clone()
-		extra << local_zip64_extra()
-		os.write_file_array(path, local_zip64_with_extra(extra))!
+	mut extra := [u8(0xef), 0xbe, 2, 0, 3, 4]
+	extra << local_zip64[39..59]
+	for fixture in [local_zip64, local_zip64_with_extra(extra)]! {
+		os.write_file_array(path, fixture)!
 		mut archive := szip.open(path, .no_compression, .read_only)!
 		archive.open_entry('entry.txt')!
 		assert archive.size() == 13
@@ -46,7 +45,7 @@ fn test_zip64_local_sizes_with_ordinary_central_directory() {
 fn test_invalid_zip64_local_sizes_are_rejected() {
 	path := os.join_path(os.vtmp_dir(), 'szip_local_zip64_invalid_${os.getpid()}.zip')
 	defer { os.rm(path) or {} }
-	valid := local_zip64_extra()
+	valid := local_zip64[39..59]
 	mut short_field := valid[..12].clone()
 	short_field[2] = 8
 	mut wrong_size := valid.clone()
@@ -55,22 +54,25 @@ fn test_invalid_zip64_local_sizes_are_rejected() {
 	wrong_csize[12]++
 	mut large_size := valid.clone()
 	large_size[8] = 1
-	mut duplicate := valid.clone()
-	duplicate << valid
 	for extra in [
 		[]u8{},
 		[u8(0xef), 0xbe, 0, 0],
 		[u8(1), 0, 16],
-		valid[..12].clone(),
+		valid[..12],
 		short_field,
 		wrong_size,
 		wrong_csize,
 		large_size,
-		duplicate,
-	] {
+		valid.repeat(2),
+	]! {
 		os.write_file_array(path, local_zip64_with_extra(extra))!
+		// `open` only reads the central directory: a local header is checked when
+		// its entry is read.
+		mut archive := szip.open(path, .no_compression, .read_only)!
+		archive.open_entry('entry.txt')!
 		mut rejected := false
-		szip.open(path, .no_compression, .read_only) or { rejected = true }
+		archive.read_entry_bytes() or { rejected = true }
+		archive.close()
 		assert rejected, 'invalid ZIP64 local extra field ${extra} was accepted'
 	}
 }

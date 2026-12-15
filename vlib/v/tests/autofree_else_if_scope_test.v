@@ -77,3 +77,90 @@ fn test_index_or_success_preserves_fallback_and_later_cleanup_scopes() {
 		assert unsafe { cleanup_order } == expected
 	}
 }
+
+fn lookup_name(word string) ?string {
+	if word == 'first' {
+		return 'found'
+	}
+	return none
+}
+
+fn visit_else_if_values(word string, names map[string]string, values []string) {
+	plain := if word == 'first' {
+		'a'
+	} else if word == 'second' {
+		'b'
+	} else {
+		'c'
+	}
+	keyed := if name := names[word] {
+		name
+	} else if word == 'second' {
+		'b'
+	} else {
+		'c'
+	}
+	indexed := if value := values[word.len] {
+		value
+	} else if word == 'second' {
+		'b'
+	} else {
+		'c'
+	}
+	optional := if value := lookup_name(word) {
+		value
+	} else if word == 'second' {
+		'b'
+	} else {
+		'c'
+	}
+	outer := ScopeTracked{4}
+	if word.len > 100 {
+		skipped := ScopeTracked{9}
+		assert skipped.id == 9
+	}
+	if plain.len + keyed.len + indexed.len + optional.len > 0 {
+		inner := ScopeTracked{5}
+		assert inner.id == 5
+	}
+	assert outer.id == 4
+}
+
+fn test_else_if_value_chains_preserve_later_cleanup_scopes() {
+	// The lowered `else if` value chains are wrapped in generated else blocks. They
+	// must not take the cleanup slots of the later source blocks.
+	for word in ['first', 'second', 'neither'] {
+		unsafe {
+			cleanup_order = 0
+		}
+		visit_else_if_values(word, {
+			'first': 'name'
+		}, ['x', 'y'])
+		assert unsafe { cleanup_order } == 54
+	}
+}
+
+fn visit_array_interpolation(values []int) string {
+	mut items := values.clone()
+	items << values.len
+	text := 'values: ${items}'
+	outer := ScopeTracked{4}
+	if text.len > 100 {
+		skipped := ScopeTracked{9}
+		assert skipped.id == 9
+	}
+	if text.len > 0 {
+		inner := ScopeTracked{5}
+		assert inner.id == 5
+	}
+	assert outer.id == 4
+	return text
+}
+
+fn test_array_interpolation_preserves_later_cleanup_scopes() {
+	unsafe {
+		cleanup_order = 0
+	}
+	assert visit_array_interpolation([1, 2]) == 'values: [1, 2, 2]'
+	assert unsafe { cleanup_order } == 54
+}

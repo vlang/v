@@ -1,0 +1,65 @@
+module main
+
+const answer = 40
+
+struct Box {
+	v int
+}
+
+fn bind(b Box) int {
+	return b.v + 1
+}
+
+fn accept(x int) int {
+	return x * 2
+}
+
+fn sleep(n int) int {
+	return n + 100
+}
+
+fn time() string {
+	return "now"
+}
+
+fn remove(s string) string {
+	return s + "!"
+}
+
+fn read(b Box) int {
+	return b.v - 1
+}
+
+fn answer() int {
+	return answer + 2
+}
+
+fn double_value[T](x T) T {
+	return x + x
+}
+
+fn apply(f fn (int) int, x int) int {
+	return f(x)
+}
+
+fn init() {
+	selected := unsafe { C.getenv(c"FASTC_OUTPUT_CASE") }
+	if selected != unsafe { nil } && unsafe { cstring_to_vstring(selected) } == "main_libc_names" {
+		println("init")
+	}
+}
+
+fn main() {
+	println(bind(Box{41}))
+	println(accept(4))
+	println(sleep(1))
+	println(time())
+	println(remove("x"))
+	println(read(Box{3}))
+	println(answer())
+	println(answer)
+	println(double_value(21))
+	println(apply(accept, 5))
+	t := spawn sleep(2)
+	println(t.wait())
+}

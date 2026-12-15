@@ -1,5 +1,9 @@
 module quic
 
+const zero_reset_token = []u8{len: 16}
+const preferred_address_cid = [u8(1), 2, 3, 4]
+const oversized_cid = []u8{len: 21, init: 0xAB}
+
 fn test_encode_transport_parameters_empty() {
 	encoded := encode_transport_parameters(QuicTransportParameters{})!
 	assert encoded.len == 0
@@ -99,7 +103,7 @@ fn test_preferred_address_round_trip() {
 fn test_encode_preferred_address_rejects_zero_length_connection_id() {
 	pa := PreferredAddress{
 		connection_id:         []u8{}
-		stateless_reset_token: []u8{len: 16}
+		stateless_reset_token: zero_reset_token
 	}
 	encode_preferred_address(pa) or {
 		assert err.msg().contains('zero-length')
@@ -117,7 +121,7 @@ fn test_encode_preferred_address_rejects_zero_length_connection_id() {
 fn test_encode_preferred_address_rejects_overlong_connection_id() {
 	pa := PreferredAddress{
 		connection_id:         []u8{len: 256, init: 0xAB}
-		stateless_reset_token: []u8{len: 16}
+		stateless_reset_token: zero_reset_token
 	}
 	encode_preferred_address(pa) or {
 		assert err.msg().contains('255')
@@ -129,8 +133,7 @@ fn test_encode_preferred_address_rejects_overlong_connection_id() {
 fn test_decode_preferred_address_rejects_zero_length_connection_id() {
 	// Hand-built wire bytes: 25-byte fixed prefix with cid_len=0, then a
 	// 16-byte stateless reset token and nothing else.
-	mut buf := []u8{len: 25}
-	buf << []u8{len: 16}
+	buf := []u8{len: 25 + 16}
 	decode_preferred_address(buf) or {
 		assert err.msg().contains('zero-length')
 		return
@@ -149,8 +152,8 @@ fn test_decode_preferred_address_rejects_zero_length_connection_id() {
 fn test_encode_preferred_address_rejects_mismatched_address_port() {
 	pa_v4 := PreferredAddress{
 		ipv4_port:             8080 // nonzero port, but ipv4_address defaults to all-zero
-		connection_id:         [u8(1), 2, 3, 4]
-		stateless_reset_token: []u8{len: 16}
+		connection_id:         preferred_address_cid
+		stateless_reset_token: zero_reset_token
 	}
 	encode_preferred_address(pa_v4) or {
 		assert err.msg().contains('IPv4')
@@ -163,8 +166,8 @@ fn test_encode_preferred_address_rejects_mismatched_address_port() {
 fn test_encode_preferred_address_rejects_mismatched_ipv6_address_port() {
 	pa_v6 := PreferredAddress{
 		ipv6_port:             443 // nonzero port, but ipv6_address defaults to all-zero
-		connection_id:         [u8(1), 2, 3, 4]
-		stateless_reset_token: []u8{len: 16}
+		connection_id:         preferred_address_cid
+		stateless_reset_token: zero_reset_token
 	}
 	encode_preferred_address(pa_v6) or {
 		assert err.msg().contains('IPv6')
@@ -176,13 +179,12 @@ fn test_encode_preferred_address_rejects_mismatched_ipv6_address_port() {
 
 fn test_decode_preferred_address_rejects_mismatched_address_port() {
 	// Hand-built wire bytes: all-zero ipv4_address, nonzero ipv4_port.
-	mut buf := []u8{len: 4} // ipv4_address = 0.0.0.0
-	buf << [u8(0x1f), 0x90] // ipv4_port = 8080
-	buf << []u8{len: 16} // ipv6_address = ::
-	buf << [u8(0), 0] // ipv6_port = 0
-	buf << u8(4) // cid_len
-	buf << [u8(1), 2, 3, 4]
-	buf << []u8{len: 16}
+	mut buf := []u8{len: 25, cap: 25 + preferred_address_cid.len + zero_reset_token.len}
+	buf[4] = 0x1f // ipv4_port = 8080
+	buf[5] = 0x90
+	buf[24] = u8(preferred_address_cid.len)
+	buf << preferred_address_cid
+	buf << zero_reset_token
 	decode_preferred_address(buf) or {
 		assert err.msg().contains('IPv4')
 		assert err.msg().contains('mismatch')
@@ -200,8 +202,8 @@ fn test_decode_preferred_address_rejects_mismatched_address_port() {
 // 9000 §17.2) -- the same limit header.v's dcid/scid already enforce.
 fn test_encode_preferred_address_rejects_v1_cid_over_20_bytes() {
 	pa := PreferredAddress{
-		connection_id:         []u8{len: 21, init: 0xAB}
-		stateless_reset_token: []u8{len: 16}
+		connection_id:         oversized_cid
+		stateless_reset_token: zero_reset_token
 	}
 	encode_preferred_address(pa) or {
 		assert err.msg().contains('20')
@@ -211,15 +213,26 @@ fn test_encode_preferred_address_rejects_v1_cid_over_20_bytes() {
 }
 
 fn test_decode_preferred_address_rejects_v1_cid_over_20_bytes() {
-	mut buf := []u8{len: 25}
-	buf[24] = u8(21)
-	buf << []u8{len: 21, init: 0xCD}
-	buf << []u8{len: 16}
+	cid_len := 21
+	mut buf := []u8{len: 25 + cid_len + zero_reset_token.len}
+	buf[24] = u8(cid_len)
+	for i in 0 .. cid_len {
+		buf[25 + i] = 0xCD
+	}
 	decode_preferred_address(buf) or {
 		assert err.msg().contains('20')
 		return
 	}
 	assert false, 'expected an error for a 21-byte connection ID on the wire (QUIC v1 limit)'
+}
+
+// These connection ID parameters and their lengths both fit in one-byte varints.
+fn oversized_cid_parameter(id u64) []u8 {
+	mut buf := []u8{len: 2, cap: 2 + oversized_cid.len}
+	buf[0] = u8(id)
+	buf[1] = u8(oversized_cid.len)
+	buf << oversized_cid
+	return buf
 }
 
 // The following six tests are regression tests for a gap this session's
@@ -232,7 +245,7 @@ fn test_decode_preferred_address_rejects_v1_cid_over_20_bytes() {
 // ever gotten this check on either direction.
 fn test_encode_transport_parameters_rejects_initial_source_connection_id_over_20_bytes() {
 	params := QuicTransportParameters{
-		initial_source_connection_id: []u8{len: 21, init: 0xAB}
+		initial_source_connection_id: oversized_cid
 	}
 	encode_transport_parameters(params) or {
 		assert err.msg().contains('initial_source_connection_id')
@@ -243,10 +256,7 @@ fn test_encode_transport_parameters_rejects_initial_source_connection_id_over_20
 }
 
 fn test_decode_transport_parameters_rejects_initial_source_connection_id_over_20_bytes() {
-	mut buf := []u8{}
-	buf << encode_varint(param_initial_source_connection_id)!
-	buf << encode_varint(21)!
-	buf << []u8{len: 21, init: 0xAB}
+	buf := oversized_cid_parameter(param_initial_source_connection_id)
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('initial_source_connection_id')
 		assert err.msg().contains('20')
@@ -257,7 +267,7 @@ fn test_decode_transport_parameters_rejects_initial_source_connection_id_over_20
 
 fn test_encode_transport_parameters_rejects_original_destination_connection_id_over_20_bytes() {
 	params := QuicTransportParameters{
-		original_destination_connection_id: []u8{len: 21, init: 0xAB}
+		original_destination_connection_id: oversized_cid
 	}
 	encode_transport_parameters(params) or {
 		assert err.msg().contains('original_destination_connection_id')
@@ -268,10 +278,7 @@ fn test_encode_transport_parameters_rejects_original_destination_connection_id_o
 }
 
 fn test_decode_transport_parameters_rejects_original_destination_connection_id_over_20_bytes() {
-	mut buf := []u8{}
-	buf << encode_varint(param_original_destination_connection_id)!
-	buf << encode_varint(21)!
-	buf << []u8{len: 21, init: 0xAB}
+	buf := oversized_cid_parameter(param_original_destination_connection_id)
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('original_destination_connection_id')
 		assert err.msg().contains('20')
@@ -282,7 +289,7 @@ fn test_decode_transport_parameters_rejects_original_destination_connection_id_o
 
 fn test_encode_transport_parameters_rejects_retry_source_connection_id_over_20_bytes() {
 	params := QuicTransportParameters{
-		retry_source_connection_id: []u8{len: 21, init: 0xAB}
+		retry_source_connection_id: oversized_cid
 	}
 	encode_transport_parameters(params) or {
 		assert err.msg().contains('retry_source_connection_id')
@@ -293,10 +300,7 @@ fn test_encode_transport_parameters_rejects_retry_source_connection_id_over_20_b
 }
 
 fn test_decode_transport_parameters_rejects_retry_source_connection_id_over_20_bytes() {
-	mut buf := []u8{}
-	buf << encode_varint(param_retry_source_connection_id)!
-	buf << encode_varint(21)!
-	buf << []u8{len: 21, init: 0xAB}
+	buf := oversized_cid_parameter(param_retry_source_connection_id)
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('retry_source_connection_id')
 		assert err.msg().contains('20')
@@ -310,23 +314,16 @@ fn test_decode_transport_parameters_ignores_unknown_ids() {
 	// N=1 (id=58), each with an arbitrary 2-byte value, interleaved with a
 	// real, recognized parameter to confirm the cursor still advances
 	// correctly around the ignored entries.
-	mut buf := []u8{}
-	buf << encode_varint(27)!
-	buf << encode_varint(2)!
-	buf << [u8(0xde), 0xad]
-	buf << encode_varint_tlv(param_max_idle_timeout, 5000)!
-	buf << encode_varint(58)!
-	buf << encode_varint(2)!
-	buf << [u8(0xbe), 0xef]
-
+	// The middle entry contains the two-byte varint for 5000.
+	buf := [u8(27), 2, 0xde, 0xad, u8(param_max_idle_timeout), 2, 0x53, 0x88, 58, 2, 0xbe, 0xef]
 	decoded := decode_transport_parameters(buf)!
 	assert decoded.max_idle_timeout? == 5000
 }
 
 fn test_decode_transport_parameters_rejects_duplicate_id() {
-	mut buf := []u8{}
-	buf << encode_varint_tlv(param_max_idle_timeout, 1000)!
-	buf << encode_varint_tlv(param_max_idle_timeout, 2000)!
+	// Two different idle timeouts (1000 and 2000) with the same parameter ID.
+	id := u8(param_max_idle_timeout)
+	buf := [id, u8(2), 0x43, 0xe8, id, 2, 0x47, 0xd0]
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('duplicate')
 		return
@@ -336,10 +333,7 @@ fn test_decode_transport_parameters_rejects_duplicate_id() {
 
 fn test_decode_transport_parameters_rejects_truncated_value() {
 	// Declares a length of 4 but supplies only 1 byte of value.
-	mut buf := []u8{}
-	buf << encode_varint(param_max_idle_timeout)!
-	buf << encode_varint(4)!
-	buf << [u8(0x01)]
+	buf := [u8(param_max_idle_timeout), 4, 0x01]
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('exceeding')
 		return
@@ -351,11 +345,8 @@ fn test_decode_transport_parameters_rejects_trailing_garbage_in_varint_value() {
 	// A 2-byte varint-encodable value (1000 fits in 2 bytes) declared with
 	// an oversized length of 4, leaving 2 trailing garbage bytes inside
 	// the same TLV entry.
-	mut buf := []u8{}
-	buf << encode_varint(param_max_idle_timeout)!
-	buf << encode_varint(4)!
-	buf << encode_varint(1000)! // 2 bytes
-	buf << [u8(0), 0] // 2 bytes of trailing garbage, still inside the declared length
+	// 0x43e8 encodes 1000. Both zero bytes are inside the declared length.
+	buf := [u8(param_max_idle_timeout), 4, 0x43, 0xe8, 0, 0]
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('trailing')
 		return
@@ -364,7 +355,7 @@ fn test_decode_transport_parameters_rejects_trailing_garbage_in_varint_value() {
 }
 
 fn test_decode_transport_parameters_rejects_ack_delay_exponent_above_20() {
-	buf := encode_varint_tlv(param_ack_delay_exponent, 21)!
+	buf := [u8(param_ack_delay_exponent), 1, 21]
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('ack_delay_exponent')
 		return
@@ -373,13 +364,13 @@ fn test_decode_transport_parameters_rejects_ack_delay_exponent_above_20() {
 }
 
 fn test_decode_transport_parameters_accepts_ack_delay_exponent_boundary_20() {
-	buf := encode_varint_tlv(param_ack_delay_exponent, 20)!
+	buf := [u8(param_ack_delay_exponent), 1, 20]
 	decoded := decode_transport_parameters(buf)!
 	assert decoded.ack_delay_exponent? == 20
 }
 
 fn test_decode_transport_parameters_rejects_max_udp_payload_size_below_1200() {
-	buf := encode_varint_tlv(param_max_udp_payload_size, 1199)!
+	buf := [u8(param_max_udp_payload_size), 2, 0x44, 0xaf] // 1199 as a QUIC varint
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('max_udp_payload_size')
 		return
@@ -388,13 +379,13 @@ fn test_decode_transport_parameters_rejects_max_udp_payload_size_below_1200() {
 }
 
 fn test_decode_transport_parameters_accepts_max_udp_payload_size_boundary_1200() {
-	buf := encode_varint_tlv(param_max_udp_payload_size, 1200)!
+	buf := [u8(param_max_udp_payload_size), 2, 0x44, 0xb0] // 1200 as a QUIC varint
 	decoded := decode_transport_parameters(buf)!
 	assert decoded.max_udp_payload_size? == 1200
 }
 
 fn test_decode_transport_parameters_rejects_max_ack_delay_at_2_pow_14() {
-	buf := encode_varint_tlv(param_max_ack_delay, 0x4000)!
+	buf := [u8(param_max_ack_delay), 4, 0x80, 0x00, 0x40, 0x00] // 0x4000 as a QUIC varint
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('max_ack_delay')
 		return
@@ -403,13 +394,13 @@ fn test_decode_transport_parameters_rejects_max_ack_delay_at_2_pow_14() {
 }
 
 fn test_decode_transport_parameters_accepts_max_ack_delay_boundary_below_2_pow_14() {
-	buf := encode_varint_tlv(param_max_ack_delay, 0x3fff)!
+	buf := [u8(param_max_ack_delay), 2, 0x7f, 0xff] // 0x3fff as a QUIC varint
 	decoded := decode_transport_parameters(buf)!
 	assert decoded.max_ack_delay? == 0x3fff
 }
 
 fn test_decode_transport_parameters_rejects_active_connection_id_limit_below_2() {
-	buf := encode_varint_tlv(param_active_connection_id_limit, 1)!
+	buf := [u8(param_active_connection_id_limit), 1, 1]
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('active_connection_id_limit')
 		return
@@ -418,7 +409,7 @@ fn test_decode_transport_parameters_rejects_active_connection_id_limit_below_2()
 }
 
 fn test_decode_transport_parameters_accepts_active_connection_id_limit_boundary_2() {
-	buf := encode_varint_tlv(param_active_connection_id_limit, 2)!
+	buf := [u8(param_active_connection_id_limit), 1, 2]
 	decoded := decode_transport_parameters(buf)!
 	assert decoded.active_connection_id_limit? == 2
 }
@@ -429,8 +420,10 @@ fn test_decode_transport_parameters_accepts_active_connection_id_limit_boundary_
 // TRANSPORT_PARAMETER_ERROR for a stream count above 2^60 (a stream ID is
 // the count times 4, so anything larger risks exceeding or wrapping the
 // 62-bit varint space) -- previously entirely unchecked.
+// In the three wire inputs below, 0xd0 starts an eight-byte varint for 2^60.
+// The last byte distinguishes the limit from the first invalid value.
 fn test_decode_transport_parameters_rejects_initial_max_streams_bidi_above_2_pow_60() {
-	buf := encode_varint_tlv(param_initial_max_streams_bidi, max_initial_max_streams + 1)!
+	buf := [u8(param_initial_max_streams_bidi), 8, 0xd0, 0, 0, 0, 0, 0, 0, 1]
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('initial_max_streams_bidi')
 		return
@@ -439,13 +432,13 @@ fn test_decode_transport_parameters_rejects_initial_max_streams_bidi_above_2_pow
 }
 
 fn test_decode_transport_parameters_accepts_initial_max_streams_bidi_boundary_2_pow_60() {
-	buf := encode_varint_tlv(param_initial_max_streams_bidi, max_initial_max_streams)!
+	buf := [u8(param_initial_max_streams_bidi), 8, 0xd0, 0, 0, 0, 0, 0, 0, 0]
 	decoded := decode_transport_parameters(buf)!
 	assert decoded.initial_max_streams_bidi? == max_initial_max_streams
 }
 
 fn test_decode_transport_parameters_rejects_initial_max_streams_uni_above_2_pow_60() {
-	buf := encode_varint_tlv(param_initial_max_streams_uni, max_initial_max_streams + 1)!
+	buf := [u8(param_initial_max_streams_uni), 8, 0xd0, 0, 0, 0, 0, 0, 0, 1]
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('initial_max_streams_uni')
 		return
@@ -510,7 +503,9 @@ fn test_encode_transport_parameters_rejects_initial_max_streams_bidi_above_2_pow
 }
 
 fn test_decode_transport_parameters_rejects_wrong_stateless_reset_token_length() {
-	buf := encode_bytes_tlv(param_stateless_reset_token, []u8{len: 15})!
+	mut buf := []u8{len: 2 + 15}
+	buf[0] = u8(param_stateless_reset_token)
+	buf[1] = 15
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('16 bytes')
 		return
@@ -519,7 +514,7 @@ fn test_decode_transport_parameters_rejects_wrong_stateless_reset_token_length()
 }
 
 fn test_decode_transport_parameters_rejects_nonzero_length_disable_active_migration() {
-	buf := encode_bytes_tlv(param_disable_active_migration, [u8(0x01)])!
+	buf := [u8(param_disable_active_migration), 1, 0x01]
 	decode_transport_parameters(buf) or {
 		assert err.msg().contains('zero-length')
 		return
