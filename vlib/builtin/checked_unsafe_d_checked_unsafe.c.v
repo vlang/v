@@ -1,6 +1,11 @@
 @[has_globals]
 module builtin
 
+#include "@VEXEROOT/vlib/builtin/checked_unsafe_lock.h"
+
+fn C.checked_unsafe_lock_acquire()
+fn C.checked_unsafe_lock_release()
+
 // Checked-unsafe allocator: the manual-memory half of `-checked-unsafe`
 // (`-d checked_unsafe`). See RFC vlang/rfcs#41 and vlang/v#34304.
 //
@@ -9,10 +14,12 @@ module builtin
 // payload and keeps the block quarantined, so a double free or an invalid free
 // panics deterministically instead of corrupting the heap.
 //
-// The quarantine is bounded and never evicts: once it is full, later frees go
-// straight to the platform allocator. Concurrent frees can race on the ring
-// index, which at worst loses a quarantine slot (a leak); a block is never
-// returned to the allocator twice.
+// The quarantine is bounded and never evicts, so stale pointers keep pointing
+// at poisoned memory for the process lifetime (a bounded leak) and detection
+// stays deterministic. Once it is full, later frees go straight to the platform
+// allocator. The ring index is protected by the process-wide checked-unsafe
+// lock; the per-block header checks do not need it, since a block is owned by
+// the thread that frees it.
 
 const cu_header_size = 32
 const cu_live_magic = u64(0x5643_4c49_5645_4d45) // "VCLIVEME"
@@ -152,11 +159,13 @@ fn cu_free(ptr voidptr) {
 }
 
 fn cu_quarantine_push(ptr voidptr) {
+	C.checked_unsafe_lock_acquire()
 	idx := cu_quarantine_len
-	if idx >= u32(cu_quarantine_slots) {
+	if idx < u32(cu_quarantine_slots) {
+		cu_quarantine[int(idx)] = ptr
+		cu_quarantine_len = idx + 1
+	} else {
 		cu_platform_free(ptr)
-		return
 	}
-	cu_quarantine[int(idx)] = ptr
-	cu_quarantine_len = idx + 1
+	C.checked_unsafe_lock_release()
 }
