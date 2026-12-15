@@ -49,6 +49,7 @@ fn refused_triples() []string {
 		'wasm32-wasi',
 		'wasm32-unknown-unknown',
 		'arm-none-eabi',
+		'arm64e-apple-darwin',
 		'thumbv7em-none-eabihf',
 		'riscv32imac-unknown-none-elf',
 		'mips64el-linux-gnuabi64',
@@ -122,7 +123,9 @@ fn test_canonical_uses_v_spellings() {
 }
 
 fn test_malformed_triples_are_rejected() {
-	for triple in ['', '   ', 'linux', 'x86_64', 'hello-world', 'x86_64-linux-gnu-extra-more'] {
+	for triple in ['', '   ', 'linux', 'x86_64', 'hello-world', 'x86_64-linux-gnu-extra-more',
+		'-linux', 'x86_64--linux', 'x86_64-linux-', 'x86_64-linux-gnu-extra',
+		'x86_64-vendor-extra-linux'] {
 		mut refused := false
 		parse_triple(triple) or { refused = true }
 		assert refused, '`${triple}` must not parse'

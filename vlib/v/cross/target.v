@@ -25,9 +25,9 @@ pub fn parse_triple(triple string) !Triple {
 	}
 	arch := triple_arch_component(raw)
 	rest := if arch.len < raw.len { raw[arch.len + 1..] } else { '' }
-	parts := rest.split('-').filter(it != '')
-	if parts.len < 1 || parts.len > 3 {
-		return error('malformed target triple `${triple}`: expected an architecture, an OS, and at most one vendor and environment component, got ${parts.len}')
+	parts := rest.split('-')
+	if arch == '' || parts.len > 3 || parts.any(it == '') {
+		return error('malformed target triple `${triple}`: expected an architecture, an OS, and at most one vendor and environment component')
 	}
 	mut os_index := -1
 	for i in 0 .. parts.len {
@@ -48,6 +48,9 @@ pub fn parse_triple(triple string) !Triple {
 	}
 	if os_index == -1 {
 		return error('no operating system in target triple `${triple}`')
+	}
+	if os_index > 1 || parts.len - os_index > 2 {
+		return error('malformed target triple `${triple}`: expected arch[-vendor]-os[-env]')
 	}
 	vendor := if os_index > 0 { parts[0] } else { '' }
 	env := if os_index + 1 < parts.len { parts[os_index + 1] } else { '' }
@@ -217,7 +220,7 @@ fn triple_target_arch(component string) ?string {
 	if component.starts_with('powerpc') {
 		return 'ppc'
 	}
-	if component.starts_with('arm') || component.starts_with('thumb') {
+	if component.starts_with('armv') || component.starts_with('thumb') {
 		return 'arm32'
 	}
 	if component == 'wasm' || component.starts_with('wasm32') {
