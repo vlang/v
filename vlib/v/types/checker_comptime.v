@@ -2194,7 +2194,8 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		}
 	}
 	node := tc.a.nodes[idx]
-	if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_value'] {
+	if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_value',
+		'__v3_comptime_type'] {
 		// Check every source expression normally, including its call arguments and
 		// generic instances, but do not make compile-time calls runtime dependencies.
 		if node.value == '__v3_comptime_value' && node.children_count == 2 {

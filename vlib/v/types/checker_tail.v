@@ -4791,6 +4791,11 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if info0 := tc.resolve_call_info(id, node) {
+		if info0.return_type.is_meta_type() && tc.meta_evaluation_depth == 0
+			&& !tc.fn_context.return_type.is_meta_type() {
+			tc.record_error(.call_arg_mismatch, 'a type-returning function can only be called at compile time', id)
+			return
+		}
 		if tc.record_empty_array_generic_call_errors(node, info0) {
 			return
 		}
