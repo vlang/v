@@ -2005,17 +2005,17 @@ fn (mut t Transformer) array_storage_source_is_mut_param(source_id NodeId) bool 
 				param := t.a.child_node(fn_node, i)
 				if param.kind != .param || param.value != node.value { continue }
 				mut source_type := t.comptime_normalize_type_alias_chain(param.typ)
-				mut source_type_shape := source_type_shape(source_type)
-				if source_type_shape.has(.pointer) {
+				mut source_shape := source_type_shape(source_type)
+				if source_shape.has(.pointer) {
 					source_type = t.trim_pointer_type(source_type)
-					source_type_shape = source_type_shape(source_type)
+					source_shape = source_type_shape(source_type)
 				}
-				for source_type_shape.has(.optional) {
+				for source_shape.has(.optional) {
 					source_type = t.comptime_normalize_type_alias_chain(t.optional_base_type(source_type))
-					source_type_shape = source_type_shape(source_type)
+					source_shape = source_type_shape(source_type)
 				}
-				return source_type_shape.has(.array_type)
-					|| (!source_type_shape.has(.pointer) && t.is_sum_type_name(source_type))
+				return source_shape.has(.array_type)
+					|| (!source_shape.has(.pointer) && t.is_sum_type_name(source_type))
 			}
 			return false
 		}
