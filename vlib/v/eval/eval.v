@@ -1538,7 +1538,7 @@ fn (mut e Eval) exec_stmt(id flat.NodeId) !FlowSignal {
 			if node.children_count > 0 {
 				expr_id := e.child(node, 0)
 				expr := e.node(expr_id)
-				if expr.kind == .infix && expr.op == .left_shift {
+				if expr.kind == .infix && expr.op == .left_shift && e.left_shift_is_array_append(expr) {
 					return e.exec_array_append(expr)
 				} else {
 					signal := e.eval_expr_flow(expr_id)!
@@ -2539,6 +2539,22 @@ fn (mut e Eval) set_selector_value(container Value, field_name string, value Val
 			return error('v.eval: selector assignment expects struct, got `${e.runtime_type_name(container)}`')
 		}
 	}
+}
+
+// left_shift_is_array_append reports whether a `<<` node is an array append
+// rather than a bit shift. Both share the operator, so the type of the left
+// operand decides, as it does in cgen. An unknown type keeps the append
+// interpretation, which was the only one before.
+fn (e &Eval) left_shift_is_array_append(node &flat.Node) bool {
+	if node.children_count < 2 {
+		return true
+	}
+	type_name := e.comptime_unaliased_type(e.infer_expr_type_name(e.child(node, 0)))
+	if type_name == 0 {
+		return true
+	}
+	return flat.source_type_shape(type_name).has(.array_type)
+		|| is_fixed_array_type_name(type_name)
 }
 
 fn (mut e Eval) exec_array_append(node &flat.Node) !FlowSignal {
@@ -4877,7 +4893,7 @@ fn (mut e Eval) eval_block_value_flow_collect(node &flat.Node, collect_expr_valu
 			// The parser keeps a nested conditional tail directly in the branch block.
 			expr_id := if conditional_tail { child_id } else { e.child(child, 0) }
 			expr := e.node(expr_id)
-			if expr.kind == .infix && expr.op == .left_shift {
+			if expr.kind == .infix && expr.op == .left_shift && e.left_shift_is_array_append(expr) {
 				signal := e.exec_stmt(child_id)!
 				if signal.kind != .normal {
 					e.close_scope_for_flow(signal)!
@@ -5581,7 +5597,7 @@ fn (mut e Eval) eval_match_value_flow_expected(node &flat.Node, expected_type_id
 				if (stmt.kind == .expr_stmt && stmt.children_count > 0) || conditional_tail {
 					expr_id := if conditional_tail { stmt_id } else { e.child(stmt, 0) }
 					expr := e.node(expr_id)
-					if expr.kind == .infix && expr.op == .left_shift {
+					if expr.kind == .infix && expr.op == .left_shift && e.left_shift_is_array_append(expr) {
 						signal := e.exec_stmt(stmt_id)!
 						if signal.kind != .normal {
 							e.close_scope_for_flow(signal)!
