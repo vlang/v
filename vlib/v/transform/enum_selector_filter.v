@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { source_type_name }
 
 // The enum table is frozen after preparation. Record only bits, so workers do
 // not retain source strings or strings owned by a disposable worker arena.
@@ -18,7 +18,7 @@ mut:
 fn (mut t Transformer) prepare_enum_selector_filter() {
 	mut filter := &EnumSelectorNameFilter{ count: t.enum_types.len }
 	for name_id, fields in t.enum_types {
-		name := flat.source_type_name(name_id)
+		name := source_type_name(name_id)
 		// Qualified type selectors may retain several dotted segments in value.
 		// Include every suffix accepted by base + '.' + field_name resolution.
 		filter.add(name)
@@ -33,7 +33,7 @@ fn (mut t Transformer) prepare_enum_selector_filter() {
 	if !isnil(t.tc) {
 		filter.alias_count = t.tc.type_aliases.ids.len
 		for alias_id, _ in t.tc.type_aliases.ids {
-			filter.add_base(flat.source_type_name(alias_id))
+			filter.add_base(source_type_name(alias_id))
 		}
 	} else {
 		filter.alias_count = -1
@@ -43,7 +43,7 @@ fn (mut t Transformer) prepare_enum_selector_filter() {
 		count: t.enum_types.len
 	}
 	for name_id, _ in t.enum_types {
-		index.ids[flat.source_type_syntax(name_id).unqualified()] << name_id
+		index.ids[unqualified_type(name_id)] << name_id
 	}
 	t.enum_unqualified_index = index
 }

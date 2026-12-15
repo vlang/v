@@ -5,6 +5,13 @@ The requested C language version and extension mode are independent.
 Neither GNU mode nor an ISO request silently promotes the runtime to `gnu11`.
 With no selection, the historical default is `gnu11`; an ISO-only override selects `c11`.
 
+## Migrating compiler integrations
+
+The deprecated `Preferences.c99` field has been removed. Code that read it to check
+for ISO mode can call `pref.c_std_is_strict(prefs.c_std, prefs.c_extensions)`.
+Use `pref.c_effective_standard(prefs.c_std, prefs.c_extensions)` for the dialect name.
+The legacy CLI flag `-c99` still warns and selects `gnu99`.
+
 ## Compatibility macros
 
 Generated C chooses compatibility spellings with preprocessor feature checks.

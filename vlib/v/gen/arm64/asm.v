@@ -90,6 +90,11 @@ fn asm_sub_reg(rd Reg, rn Reg, rm Reg) u32 {
 	return 0xCB000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
 }
 
+// madd rd, rn, rm, ra
+fn asm_madd(rd Reg, rn Reg, rm Reg, ra Reg) u32 {
+	return 0x9B000000 | (u32(rm) << 16) | (u32(ra) << 10) | (u32(rn) << 5) | u32(rd)
+}
+
 // madd rd, rn, rm, xzr (multiply: rd = rn * rm)
 fn asm_mul(rd Reg, rn Reg, rm Reg) u32 {
 	return 0x9B007C00 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
@@ -443,6 +448,16 @@ fn asm_ldr_imm_b(rt Reg, rn Reg, imm12 u32) u32 {
 	return 0x39400000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
 }
 
+// ldrsb xt, [rn, #imm12] sign-extends to 64 bits.
+fn asm_ldrsb_imm(rt Reg, rn Reg, imm12 u32) u32 {
+	return 0x39800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
+}
+
+// ldrsh xt, [rn, #imm12] sign-extends to 64 bits.
+fn asm_ldrsh_imm(rt Reg, rn Reg, imm12 u32) u32 {
+	return 0x79800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
+}
+
 // ldrsw xt, [rn, #imm12] (32-bit sign-extending load, unsigned offset scaled by 4)
 fn asm_ldrsw_imm(rt Reg, rn Reg, imm12 u32) u32 {
 	return 0xB9800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
@@ -533,6 +548,9 @@ fn asm_b_cond(cond u32, rel19 i32) u32 {
 
 // Condition codes for b.cond
 const cond_eq = u32(0x0) // equal
+const cond_hs = u32(0x2) // higher or same (unsigned)
+const cond_hi = u32(0x8) // higher (unsigned)
+const cond_ls = u32(0x9) // lower or same (unsigned)
 const cond_lo = u32(0x3) // lower (unsigned)
 
 const cond_ne = u32(0x1) // not equal
