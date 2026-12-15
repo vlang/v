@@ -4774,6 +4774,16 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 				}
 				continue
 			}
+			if p.tok == .dollar && p.peek() == .key_if {
+				start := p.tok_pos
+				p.next()
+				p.record_diagnostic_span('use `if` instead of `$if` in a conditional attribute',
+					start, p.tok_end)
+				for p.tok !in [.rsbr, .eof] {
+					p.next()
+				}
+				break
+			}
 			piece_kind := parsed_attribute_kind(p.tok)
 			is_raw_string_piece := piece_kind == 1 && (p.lit.starts_with("r'") || p.lit.starts_with('r"'))
 			// The formatter re-emits field attributes from these strings, so it must keep
