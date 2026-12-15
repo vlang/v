@@ -694,7 +694,7 @@ fn comptime_reflected_attributes_loop_var(node Node, var_name string) string {
 fn (mut t Transformer) unroll_reflected_attributes_loop(loop_id NodeId, attr_var string, data RawAttributeData, decl_module string, inner_vars []string) NodeId {
 	t.ignore_comptime_for_subtree(loop_id)
 	schemas := t.comptime_attribute_schemas()
-	resolved := t.comptime_resolve_attribute_const_data(data, decl_module, '')
+	resolved := t.comptime_resolve_attribute_const_data(data, decl_module)
 	attrs := t.comptime_attribute_instances(resolved, decl_module, schemas)
 	loop := t.node_value(loop_id)
 	body := t.child_value(loop, 0)
@@ -974,13 +974,13 @@ fn comptime_attribute_piece_named(raw string, name string) bool {
 // validates const types via const_exprs; the transform resolves simple
 // string, integer, boolean, and enum consts to literals so typed
 // materialization sees the same values. Complex consts stay as written and
-// remain legacy when they cannot bind. `decl_file` is the declaring file for
-// alias-precise resolution; empty falls back to a module-wide alias search
-// sharing the checker's canonical identity.
-fn (mut t Transformer) comptime_resolve_attribute_const_data(data RawAttributeData, decl_module string, decl_file string) RawAttributeData {
+// remain legacy when they cannot bind. Keep the declaring file for alias
+// resolution in both constant arguments and the attribute name itself.
+fn (mut t Transformer) comptime_resolve_attribute_const_data(data RawAttributeData, decl_module string) RawAttributeData {
 	if data.attrs.len == 0 || isnil(t.tc) {
 		return data
 	}
+	file := t.a.source_files[data.file_id] or { &token.File{} }
 	mut attrs := data.attrs.clone()
 	mut kinds := data.kinds.clone()
 	for i in 0 .. attrs.len {
@@ -989,7 +989,7 @@ fn (mut t Transformer) comptime_resolve_attribute_const_data(data RawAttributeDa
 			continue
 		}
 		value := raw.all_after(':').trim_space()
-		if literal, kind := t.comptime_attribute_const_literal(value, decl_module, decl_file) {
+		if literal, kind := t.comptime_attribute_const_literal(value, decl_module, file.name) {
 			name := raw.all_before(':').trim_space()
 			attrs[i] = '${name}: ${literal}'
 			if i < kinds.len {
@@ -998,6 +998,7 @@ fn (mut t Transformer) comptime_resolve_attribute_const_data(data RawAttributeDa
 		}
 	}
 	return RawAttributeData{
+		...data
 		attrs: attrs
 		kinds: kinds
 	}
@@ -1212,7 +1213,7 @@ fn (mut t Transformer) comptime_decl_attribute_instances(source string, loop_id 
 		return []AttributeMeta{}
 	}
 	data := t.comptime_node_raw_attribute_data(decl_idx)
-	resolved := t.comptime_resolve_attribute_const_data(data, decl_module, '')
+	resolved := t.comptime_resolve_attribute_const_data(data, decl_module)
 	return t.comptime_attribute_instances(resolved, decl_module, schemas)
 }
 
