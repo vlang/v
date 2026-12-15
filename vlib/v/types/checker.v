@@ -12151,8 +12151,8 @@ fn (mut tc TypeChecker) insert_for_in_bindings(key_id flat.NodeId, val_id flat.N
 
 fn for_in_array_element(typ Type) ?Type {
 	return match typ {
-		Array { typ.elem_type }
-		ArrayFixed { typ.elem_type }
+		Array { *typ.elem_type }
+		ArrayFixed { *typ.elem_type }
 		else { none }
 	}
 }
