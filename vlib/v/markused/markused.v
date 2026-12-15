@@ -1201,14 +1201,8 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	// with map runtime calls that no source call names. A trivial-literal program skips
 	// ordinary runtime detection, so keep the map runtime the state needs whenever its
 	// initializer is retained.
-	mut retains_closure_state := false
-	for name, _ in used {
-		if name.ends_with('closure_runtime_state') {
-			retains_closure_state = true
-			break
-		}
-	}
-	if retains_closure_state {
+	closure_state_name := seed_tc.closure_runtime_name('closure.closure_runtime_state')
+	if closure_state_name in used || markused_c_name(closure_state_name) in used {
 		enqueue_map_runtime_roots(fn_decls, fn_decl_lists, a, mut used, mut queue)
 	}
 	uses_generics = enqueue_top_level_calls(a, seed_collector, fn_decls, fn_decl_lists, has_entry_main, mut
