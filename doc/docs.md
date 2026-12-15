@@ -9226,6 +9226,8 @@ executable, if a provided custom flag is not passed.
 V will still type check the function and all its calls, *even* if they will not be present in the
 final executable, due to the passed -d flags.
 
+Use `if` inside the attribute, as in `@[if trace_logs ?]`. Reserve `$if` for compile-time blocks.
+
 In order to see it in action, run the following example with `v run example.v` once,
 and then a second time with `v -d trace_logs run example.v`:
 ```v
