@@ -687,6 +687,10 @@ fn lazy_bump() i32 {
 
 @[export: '${name}_next']
 fn next() i32 {
+	// Without autofree helpers, IError.free can be the first use of the
+	// sentinels. Both objects need their own internally linked definitions.
+	e := error('probe')
+	unsafe { e.free() }
 	return bump() + other_bump() + lazy_bump() + private_bias + exported_value +
 		i32(private_message.len) + private_values[0] + private_runtime
 }
@@ -718,7 +722,8 @@ fn next() i32 {
 		}
 		symbol := fields.last().trim_left('_')
 		assert symbol !in ['private_bias', 'private_message', 'private_values', 'private_runtime',
-			'seed', 'bump', 'other_bump', 'lazy_bump', 'next'], symbols.output
+			'seed', 'bump', 'other_bump', 'lazy_bump', 'next', 'builtin__none__',
+			'builtin__error_sentinel'], symbols.output
 	}
 }
 
