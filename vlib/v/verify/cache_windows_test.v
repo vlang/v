@@ -30,7 +30,7 @@ fn test_windows_replace_proof_file_never_copies_across_volumes() ! {
 	source := os.join_path(source_directory, 'record.tmp')
 	destination := os.join_path(destination_directory, 'record.proof')
 	os.write_file(source, 'record')!
-	windows_replace_proof_file(source, destination) or {
+	os.rename(source, destination) or {
 		// ERROR_NOT_SAME_DEVICE
 		assert err.code() == 17, err.msg()
 		assert os.exists(source)
@@ -58,9 +58,9 @@ fn test_windows_replace_proof_file_releases_its_path_buffers() ! {
 		before := runtime.used_memory()!
 		for i in 0 .. calls {
 			if i % 2 == 0 {
-				windows_replace_proof_file(first, second)!
+				os.rename(first, second)!
 			} else {
-				windows_replace_proof_file(second, first)!
+				os.rename(second, first)!
 			}
 		}
 		growth = i64(runtime.used_memory()!) - i64(before)

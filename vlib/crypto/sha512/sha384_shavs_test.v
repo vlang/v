@@ -4,7 +4,8 @@
 //
 // For SHA384, the test vectors come from:
 //     SHA384ShortMsg.rsp
-import crypto.sha512
+module sha512
+
 import encoding.hex
 
 // This structure deals with short message tests
@@ -667,7 +668,7 @@ fn test_short_messages() {
 	for c in short_cases {
 		message := hex.decode(c.message)!
 
-		actual_result := sha512.sum384(message)
+		actual_result := sum384(message)
 
 		actual_digest := actual_result.hex()
 		assert actual_digest == c.digest, 'failed ${c.name}'

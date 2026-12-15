@@ -28,7 +28,7 @@ Features:
    - '(?s)' Dot-all (dot matches newline).
 
 Configuration:
- - `max_stack_depth`: Controls the dynamic growth limit of the backtracking stack.
+ - `max_stack_depth`: Controls the capacity of the backtracking stack.
     Default is 2048. Increase this value if you encounter complex patterns failing
     on deep recursions/backtracking, or decrease it to limit memory usage.
 
@@ -48,7 +48,7 @@ Key Architectural Features and Optimizations:
  - **Instruction merging**: Consecutive character matches are merged into string blocks.
  - **Bitmap lookups**: ASCII character classes use a 128-bit bitset for O(1) matching.
  - **NFA Virtual Machine**: Executes bytecode instructions to simulate pattern matching.
- - **Dynamic Stack Growth**: Automatically expands the backtracking stack to prevent false negatives.
+ - **Backtracking Stack**: Reserves room for loop positions in every frame.
  - **Zero-Allocation Search**: Reuses a pre-allocated Machine workspace for search operations.
  - **Anchored Optimization**: Patterns starting with '^' skip the scanning loop.
  - **Prefix Skipping**: Uses Boyer-Moore-like skipping for literal prefixes.
@@ -82,6 +82,7 @@ enum InstType as u8 {
 	assert_line_end   // Assert current position is end of a line (multiline mode).
 	assert_bound      // Assert word boundary (\b).
 	assert_nbound     // Assert non-word boundary (\B).
+	loop_check        // End a loop iteration: target_x if it consumed input, else target_y.
 }
 
 // Inst represents a single bytecode instruction.
@@ -113,6 +114,7 @@ mut:
 
 // Regex is the compiled regular expression object.
 pub struct Regex {
+	loop_slots int // Positions saved at the start of loops whose body can match empty
 pub:
 	pattern      string         // The original regex string
 	prog         []Inst         // Compiled bytecode
@@ -254,7 +256,8 @@ pub fn compile(pattern string) !Regex {
 
 	// Phase 2: Bytecode Emission
 	mut compiler := Compiler{
-		prog: []Inst{cap: 128}
+		prog:      []Inst{cap: 128}
+		slot_base: final_group_count * 2
 	}
 	compiler.emit_node(root)
 	compiler.emit(Inst{ typ: .match })
@@ -289,23 +292,37 @@ pub fn compile(pattern string) !Regex {
 		prefix_lit:      prefix
 		has_prefix:      has_prefix
 		anchored:        anchored
+		loop_slots:      compiler.loop_slots
 	}
 }
 
 // new_machine allocates a new VM state machine.
 // This isolates the runtime memory (stack/captures) from the compiled regex, allowing thread-safe usage.
 pub fn (r &Regex) new_machine() Machine {
-	// Pre-allocate enough space for stack and captures to avoid re-allocation in hot path
+	// The original stack admitted frames strictly below max_stack_depth.
+	// Preserve that count, reserving the extra loop positions in each frame.
+	group_slots := r.total_groups * 2
+	frame_size := group_slots + r.loop_slots + 2
+	mut frames := if r.max_stack_depth > 0 {
+		(r.max_stack_depth - 1) / (group_slots + 2)
+	} else {
+		0
+	}
+	if frames > max_int / frame_size {
+		frames = max_int / frame_size
+	}
 	return Machine{
-		stack:    []int{len: r.max_stack_depth}
-		captures: []int{len: r.total_groups * 2}
+		stack:    []int{len: frames * frame_size}
+		captures: []int{len: group_slots + r.loop_slots}
 	}
 }
 
 // Compiler holds the state for generating the bytecode instructions.
 struct Compiler {
 mut:
-	prog []Inst
+	prog       []Inst
+	slot_base  int // First capture index used for loop start positions
+	loop_slots int
 }
 
 // emit appends an instruction to the program and returns its index.
@@ -319,7 +336,7 @@ fn (mut c Compiler) emit(i Inst) int {
 fn (mut c Compiler) optimize() []Inst {
 	mut targets := map[int]bool{}
 	for inst in c.prog {
-		if inst.typ == .split || inst.typ == .jmp {
+		if inst.typ in [.split, .jmp, .loop_check] {
 			targets[inst.target_x] = true
 			targets[inst.target_y] = true
 		}
@@ -366,7 +383,7 @@ fn (mut c Compiler) optimize() []Inst {
 
 	// Fix jump offsets
 	for mut inst in new_prog {
-		if inst.typ == .split || inst.typ == .jmp {
+		if inst.typ in [.split, .jmp, .loop_check] {
 			inst.target_x = idx_map[inst.target_x] or { inst.target_x }
 			inst.target_y = idx_map[inst.target_y] or { inst.target_y }
 		}
@@ -478,8 +495,18 @@ fn (mut c Compiler) emit_node(node Node) {
 	if node.quant.max == -1 {
 		split_idx := c.emit(Inst{ typ: .split })
 		start_pc := c.prog.len
-		c.emit_logic(node)
-		c.emit(Inst{ typ: .jmp, target_x: split_idx })
+		if can_match_empty(node) {
+			// An iteration that matches the empty string ends the loop, as in Perl.
+			slot := c.slot_base + c.loop_slots
+			c.loop_slots++
+			c.emit(Inst{ typ: .save, group_idx: slot })
+			c.emit_logic(node)
+			check_idx := c.emit(Inst{ typ: .loop_check, group_idx: slot, target_x: split_idx })
+			c.prog[check_idx].target_y = c.prog.len
+		} else {
+			c.emit_logic(node)
+			c.emit(Inst{ typ: .jmp, target_x: split_idx })
+		}
 		if node.quant.greedy {
 			c.prog[split_idx].target_x = start_pc
 			c.prog[split_idx].target_y = c.prog.len
@@ -509,6 +536,16 @@ fn (mut c Compiler) emit_node(node Node) {
 				c.prog[idx].target_x = end_pc
 			}
 		}
+	}
+}
+
+// can_match_empty reports whether one repetition of node can match the empty string.
+fn can_match_empty(node Node) bool {
+	return match node.typ {
+		.group { node.nodes.all(it.quant.min == 0 || can_match_empty(it)) }
+		.alternation { node.alternatives.any(it.all(it.quant.min == 0 || can_match_empty(it))) }
+		.start_of_string, .end_of_string, .word_boundary, .non_word_boundary { true }
+		else { false }
 	}
 }
 
@@ -1030,7 +1067,7 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 		mut sp := start_pos // String Pointer Index
 		mut stack_ptr := 0 // Stack Pointer Offset
 
-		cap_size := r.total_groups * 2
+		cap_size := r.total_groups * 2 + r.loop_slots
 		frame_size := cap_size + 2 // [captures..., saved_sp, saved_pc]
 
 		// Raw pointers for hot path access
@@ -1041,8 +1078,8 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 		str_len := text.len
 
 		// Cache stack data pointer (cast to typed pointer)
-		mut stack_data := &int(m.stack.data)
-		mut stack_max := m.stack.len
+		stack_data := &int(m.stack.data)
+		stack_max := m.stack.len
 
 		for {
 			// Check if we walked off the program (should be caught by match inst)
@@ -1185,14 +1222,8 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 					inst_ptr++
 				}
 				.split {
-					if stack_ptr + frame_size >= stack_max {
-						new_size := stack_max * 2
-						if new_size > r.max_stack_depth {
-							goto backtrack
-						}
-						m.stack.grow_len(new_size)
-						stack_data = &int(m.stack.data) // Pointer might change on realloc
-						stack_max = new_size
+					if stack_max - stack_ptr < frame_size {
+						goto backtrack
 					}
 
 					// Optimization: Unrolled stack push
@@ -1211,6 +1242,13 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 				}
 				.jmp {
 					inst_ptr = &prog_start[inst_ptr.target_x]
+				}
+				.loop_check {
+					if sp != cap_ptr[inst_ptr.group_idx] {
+						inst_ptr = &prog_start[inst_ptr.target_x]
+					} else {
+						inst_ptr = &prog_start[inst_ptr.target_y]
+					}
 				}
 				.assert_start {
 					if sp == 0 {

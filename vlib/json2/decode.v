@@ -509,9 +509,20 @@ pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOption
 	return decoder.decode_root[T]()
 }
 
+// default_value prepares a value for reflection or decoding. The decoder validates
+// required fields against the input while populating the struct.
+@[inline]
+fn default_value[T]() T {
+	$if T.unaliased_typ is $struct {
+		return $zero(T)
+	} $else {
+		return T{}
+	}
+}
+
 @[inline]
 fn (mut decoder Decoder) decode_root[T]() !T {
-	mut result := T{}
+	mut result := default_value[T]()
 	$if T.unaliased_typ is $array_dynamic {
 		result.clear()
 		decoder.decode_array(mut result)!
@@ -562,7 +573,7 @@ fn (mut decoder Decoder) decode_option_payload[P](_ ?P) !P {
 	$if P is $pointer {
 		return decoder.decode_array_element(P{})!
 	} $else {
-		mut payload := P{}
+		mut payload := default_value[P]()
 		decoder.decode_value(mut payload)!
 		return payload
 	}
@@ -620,9 +631,16 @@ fn (mut decoder Decoder) cached_struct_field_infos[T]() &StructFieldInfoCache {
 	// Publish immutable field metadata only after its initialization completes.
 	if stdatomic.load_u64(&initialized) == 0 {
 		if stdatomic.fetch_add_u64(&initializing, 1) == 0 {
-			cache = &StructFieldInfoCache{}
+			mut field_count := 0
 			$for field in T.fields {
-				cache.field_infos << struct_field_info(field.name, field.attrs)
+				field_count++
+			}
+			cache = &StructFieldInfoCache(vcalloc_heap(int(sizeof(StructFieldInfoCache))))
+			cache.field_infos = field_cache_array[StructFieldInfo](field_count)
+			mut i := 0
+			$for field in T.fields {
+				cache.field_infos[i] = struct_field_info(field.name, field.attrs)
+				i++
 			}
 			stdatomic.store_u64(&initialized, 1)
 		} else {
@@ -1289,10 +1307,8 @@ fn (mut decoder Decoder) decode_value[T](mut val T) ! {
 				decoder.decode_struct_fields(mut val, struct_info)!
 			} else if struct_info.value_kind == .null && !decoder.strict
 				&& decoder.current_idx != 0 {
-				// Outside of strict mode a nested `null` is the struct with its default
-				// field values, like in the removed `json` module, which rejected a
-				// `null` root.
-				val = T{}
+				// In lenient mode a nested `null` uses the struct's field defaults.
+				val = $zero(T)
 				decoder.current_idx++
 			} else {
 				decoder.decode_error('Expected object, but got ${struct_info.value_kind}')!
@@ -1513,7 +1529,7 @@ fn (mut decoder Decoder) decode_array[T](mut val []T) ! {
 				decoded << decoder.decode_option_payload(T(none))!
 			}
 		} $else {
-			mut element := T{}
+			mut element := default_value[T]()
 			decoder.decode_element[T](mut element)!
 			decoded << element
 		}
@@ -1736,7 +1752,7 @@ fn (mut decoder Decoder) decode_map[K, V](mut val map[K]V) ! {
 			}
 			continue
 		}
-		mut map_value := V{}
+		mut map_value := default_value[V]()
 		decoder.decode_element[V](mut map_value)!
 		$if V.unaliased_typ is $map {
 			val[key] = map_value.move()

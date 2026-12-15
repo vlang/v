@@ -627,7 +627,14 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 	if end - start >= 4 && tokens[start].tok == .key_sizeof && tokens[start + 1].tok == .lpar && tokens[end - 1].tok == .rpar {
 		return flat.source_type_int
 	}
-	if end - start >= 8 && tokens[start].lit == 'typeof' {
+	if end - start >= 6 && tokens[start].lit == 'typeof' {
+		if tokens[start + 1].tok == .lpar && tokens[end - 2].tok == .dot && tokens[end - 1].lit == 'name' {
+			if close := fastc_matching_delimiter_before(tokens, start + 1, end, .lpar, .rpar) {
+				if close == end - 3 {
+					return flat.source_type_string
+				}
+			}
+		}
 		if reflection_type := fastc_typeof_generic_field_type(tokens, start, end) {
 			return reflection_type
 		}

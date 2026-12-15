@@ -102,6 +102,32 @@ fn test_wasm32_closures_are_created_from_trampoline_pools() {
 	assert c_code.count('.signature = "i32 (i32)"') == 1
 }
 
+fn test_wasm32_recursive_closure_reads_slot_under_lock() ! {
+	root := closure_wasm_tmp_dir('recursive')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(@VMODROOT, 'vlib', 'v', 'tests', 'fns', 'recursive_closure_assignment_test.v')
+	c_file := os.join_path(root, 'recursive.c')
+	res := cmdexec.run(@VEXE, ['-os', 'wasm32_emscripten', '-gc', 'none', '-o', c_file, source])
+	assert res.exit_code == 0, res.output
+	code := os.read_file(c_file)!
+	// Inspect the body only, excluding the declaration and the call at the assignment.
+	mut found := false
+	for part in code.split('closure__closure_data(')[1..] {
+		body := part.all_before('\n}')
+		if !body.all_before('\n').contains('{') {
+			continue
+		}
+		lock_pos := body.index('closure__closure_mtx_lock_platform(') or { continue }
+		read := body.index('closure__closure_slot_data(') or { continue }
+		unlock_pos := body.index('closure__closure_mtx_unlock_platform(') or { continue }
+		assert lock_pos < read && read < unlock_pos, body
+		found = true
+	}
+	assert found
+}
+
 fn test_wasm32_closure_pool_size_can_be_set() {
 	root := closure_wasm_tmp_dir('size')
 	defer {

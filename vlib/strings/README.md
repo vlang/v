@@ -49,6 +49,10 @@ an empty separator returns `''`, `s`, and `true`, even when `s` is empty.
 and return the remaining string plus the match boolean. An empty affix always matches
 without changing `s`. These helpers preserve UTF-8 and arbitrary byte content as supplied.
 
+`find_between_pair_string(input, start, end)` extracts text between the outermost pair of
+potentially nested markers. It returns an empty string if either marker is empty or no
+matching pair is found.
+
 Builder rune methods write U+FFFD for surrogate halves and values above U+10FFFF,
 including repeated writes. Valid Unicode scalar values retain their UTF-8 encoding.
 

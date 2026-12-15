@@ -1038,6 +1038,14 @@ fn closure_create_with_data_and_drop(func voidptr, data voidptr, owns_data bool,
 // closure_data returns the userdata pointer associated with a closure object.
 @[direct_array_access]
 fn closure_data(closure voidptr) voidptr {
+	$if wasm32 {
+		// The slot map can grow or lose other entries while a recursive
+		// closure refreshes its self-capture. Hold the lock through the read.
+		closure_mtx_lock_platform()
+		data := closure_slot_data(closure)
+		closure_mtx_unlock_platform()
+		return data
+	}
 	unsafe {
 		mut p := closure_slot_meta(closure_exec_ptr(closure))
 		$if ppc64 {
