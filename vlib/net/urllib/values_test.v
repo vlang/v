@@ -1,7 +1,7 @@
 // Copyright (c) 2019-2024 Alexander Medvednikov. All rights reserved.
 // Use of this source code is governed by an MIT license
 // that can be found in the LICENSE file.
-module urllib
+import net.urllib { Values }
 
 fn test_add_and_get_key_val() {
 	mut values := Values{}
@@ -37,4 +37,17 @@ fn test_set_missing_key() {
 	values.set('err', 'err1')
 	vals := values.get_all('err')
 	assert vals == ['err1']
+}
+
+fn test_del_removes_every_value_of_the_key() {
+	mut values := Values{}
+	values.add('key', 'value1')
+	values.add('key', 'value2')
+	values.add('other', 'value3')
+	values.add('key', 'value4')
+	values.del('key')
+	assert values.get_all('key') == []
+	assert values.get_all('other') == ['value3']
+	assert values.len == 1
+	assert values.encode() == 'other=value3'
 }

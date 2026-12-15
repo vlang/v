@@ -114,6 +114,7 @@ jobs:
           ./v -cc ${{ matrix.cc }} -prod -o v cmd/v
           ./v -cc ${{ matrix.cc }} -prod cmd/tools/vup.v
           ./v -cc ${{ matrix.cc }} -prod cmd/tools/vdoctor.v
+          ./v -cc ${{ matrix.cc }} -prod -dump-files vfmt.inputs cmd/tools/vfmt.v
       - name: Compile release binaries (Windows)
         if: runner.os == 'Windows' && matrix.target == 'windows'
         run: |
@@ -121,6 +122,7 @@ jobs:
           ./v -prod -cc msvc -o cmd/vprod.exe cmd/v
           ./v -prod -cc msvc cmd/tools/vup.v
           ./v -prod -cc msvc cmd/tools/vdoctor.v
+          ./v -prod -cc msvc -dump-files vfmt.inputs cmd/tools/vfmt.v
           del ./*.exe
           del ./*.tmp.obj
           move cmd/vprod.exe v.exe
@@ -132,6 +134,56 @@ jobs:
         if: steps.platform.outputs.supported == 'true'
         shell: bash
         run: |
+          # Keep the compiler's source list relocatable across archive extraction.
+          python3 - <<'PYTHON'
+          import hashlib, pathlib, subprocess
+          root = pathlib.Path.cwd().resolve()
+          inputs = pathlib.Path("vfmt.inputs")
+          manifest = root / "cmd/tools/vfmt.sources"
+          manifest.unlink(missing_ok=True)
+          try:
+              reported = {pathlib.Path(f).resolve() for f in inputs.read_text().splitlines() if f}
+              # Drop host SDK files, never a shipped dependency reported by the compiler.
+              sources = {p for p in reported if root in p.parents}
+              if root / "cmd/tools/vfmt.v" not in sources or not any(p.suffix == ".h" for p in sources):
+                  raise ValueError("missing formatter or native dependency list")
+
+              # A separately compiled object need not appear in the program's dependency
+              # list. Include the GC trees and native sources beside imported V files as
+              # opaque inputs, even when the compiler reported only their direct headers.
+              trees = {"thirdparty/libgc": "gc.c"}
+              if (root / "v.exe").is_file():
+                  trees["thirdparty/libatomic_ops"] = "atomic_ops.c"
+              tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "vlib", *trees])
+              modules = {p.parent for p in sources}
+              for name in tracked.decode().split("\0"):
+                  path = root / name
+                  if name.startswith("thirdparty/") or (
+                      path.parent in modules and path.suffix in (".h", ".c", ".m", ".cpp", ".hpp", ".s", ".S")
+                  ):
+                      sources.add(path)
+              for tree, entry in trees.items():
+                  if root / tree / entry not in sources:
+                      raise ValueError(f"missing {entry} sources")
+
+              rows = []
+              for path in sorted(sources):
+                  digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                  rows.append(f"f {digest} {path.relative_to(root).as_posix()}")
+              v_suffixes = (".v", ".vv", ".vsh")
+              native_dirs = {p.parent for p in sources if not p.name.endswith(v_suffixes)}
+              for path in sorted({p.parent for p in sources}):
+                  kind = "n" if path in native_dirs and path != manifest.parent else "d"
+                  names = sorted(p.name for p in path.iterdir() if kind == "n" or p.name.endswith(v_suffixes))
+                  digest = hashlib.sha256("\n".join(names).encode()).hexdigest()
+                  rows.append(f"{kind} {digest} {path.relative_to(root).as_posix()}")
+              body = "\n".join(rows).encode()
+              manifest.write_bytes(body + b"\nend " + hashlib.sha256(body).hexdigest().encode() + b"\n")
+          except (OSError, ValueError, subprocess.CalledProcessError) as error:
+              print(f"::warning::Skipping bundled vfmt reuse: {error}")
+          finally:
+              inputs.unlink(missing_ok=True)
+          PYTHON
           if [[ ${{ matrix.target }} == 'macos_arm64' ]]; then
             rm -rf thirdparty/tcc
             git clone --branch thirdparty-macos-arm64 --depth=1 https://github.com/vlang/tccbin thirdparty/tcc
@@ -243,6 +295,8 @@ jobs:
               test -f "$termux_mirror"
               ln -sfn "$termux_mirror" "$PREFIX/etc/termux/chosen_mirrors"
               bash .github/workflows/retry.sh pkg --check-mirror update -y
+              # Keep the base image libraries in sync with Git and OpenSSH.
+              bash .github/workflows/retry.sh apt-get -y -o Dpkg::Options::=--force-confold dist-upgrade
               bash .github/workflows/retry.sh pkg install -y \
                 clang getconf libexecinfo libgc libgc-static make git zip
               VFLAGS="-cc clang" make -j4 CC=clang

@@ -1,51 +1,41 @@
 module json2
 
+fn scan_fixture(input string) Token {
+	mut sc := new_scanner_from_bytes(scanner_fixture_bytes(input))
+	return sc.scan()
+}
+
 fn test_str() {
-	mut sc := Scanner{
-		text: '"test"'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('"test"')
 	assert tok.kind == .str
 	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == 'test'
+	assert tok.lit == scanner_fixture_bytes('test')
 }
 
 fn test_str_valid_unicode_escape() {
-	mut sc := Scanner{
-		text: r'"\u0048"'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(r'"\u0048"')
 	assert tok.kind == .str
 	assert tok.lit.len == 1
-	assert tok.lit.bytestr() == 'H'
+	assert tok.lit == scanner_fixture_bytes('H')
 }
 
 fn test_str_valid_unicode_escape_2() {
-	mut sc := Scanner{
-		text: r'"\u2714"'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(r'"\u2714"')
 	assert tok.kind == .str
 	assert tok.lit.len == 3
-	assert tok.lit.bytestr() == '✔'
+	assert tok.lit == scanner_fixture_bytes('✔')
 }
 
 fn test_str_valid_escaped_backslashes_before_string_end() {
-	mut sc := Scanner{
-		text: r'"some_value \n [ ] { } ( ) , ; ? * = ! \\@ \\"'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(r'"some_value \n [ ] { } ( ) , ; ? * = ! \\@ \\"')
 	assert tok.kind == .str
-	assert tok.lit.bytestr() == 'some_value \n [ ] { } ( ) , ; ? * = ! \\@ \\'
+	assert tok.lit == scanner_fixture_bytes('some_value \n [ ] { } ( ) , ; ? * = ! \\@ \\')
 }
 
 fn test_str_invalid_escape() {
-	mut sc := Scanner{
-		text: r'"\z"'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(r'"\z"')
 	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'invalid backslash escape'
+	assert tok.lit == scanner_fixture_bytes('invalid backslash escape')
 }
 
 fn test_str_invalid_must_be_escape() {
@@ -74,139 +64,81 @@ fn test_str_control_must_be_escape() {
 }
 
 fn test_str_invalid_unicode_escape() {
-	mut sc := Scanner{
-		text: r'"\u010G"'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(r'"\u010G"')
 	assert tok.kind == .error
-	assert tok.lit.bytestr() == '`G` is not a hex digit'
+	assert tok.lit == scanner_fixture_bytes('`G` is not a hex digit')
 }
 
 fn test_str_invalid_unicode_escape_len() {
-	mut sc := Scanner{
-		text: r'"\u001"'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(r'"\u001"')
 	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'unicode escape must have 4 hex digits'
+	assert tok.lit == scanner_fixture_bytes('unicode escape must have 4 hex digits')
 }
 
 fn test_str_invalid_uppercase_u() {
-	mut sc := Scanner{
-		text: r'"\U0000"'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture(r'"\U0000"')
 	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'unicode endpoints must be in lowercase `u`'
+	assert tok.lit == scanner_fixture_bytes('unicode endpoints must be in lowercase `u`')
 }
 
 fn test_str_missing_closing_bracket() {
-	mut sc := Scanner{
-		text: '"incomplete'.bytes()
-	}
-	tok := sc.scan()
+	tok := scan_fixture('"incomplete')
 	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'missing double quotes in string closing'
+	assert tok.lit == scanner_fixture_bytes('missing double quotes in string closing')
+}
+
+fn scanner_fixture_bytes(text string) []u8 {
+	// The scanner and assertions only read these static string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
+fn check_number_token(input string, kind TokenKind, length int) {
+	expected := scanner_fixture_bytes(input)
+	mut sc := new_scanner_from_bytes(expected)
+	tok := sc.scan()
+	assert tok.kind == kind, input
+	assert tok.lit.len == length, input
+	assert tok.lit == expected, input
 }
 
 fn test_int() {
-	mut sc := Scanner{
-		text: '10'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .int
-	assert tok.lit.len == 2
-	assert tok.lit.bytestr() == '10'
+	check_number_token('10', .int, 2)
 }
 
 fn test_int_negative() {
-	mut sc := Scanner{
-		text: '-10'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .int
-	assert tok.lit.len == 3
-	assert tok.lit.bytestr() == '-10'
+	check_number_token('-10', .int, 3)
 }
 
 fn test_float() {
-	mut sc := Scanner{
-		text: '123.400'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .float
-	assert tok.lit.len == 7
-	assert tok.lit.bytestr() == '123.400'
+	check_number_token('123.400', .float, 7)
 }
 
 fn test_float_negative() {
-	mut sc := Scanner{
-		text: '-123.400'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .float
-	assert tok.lit.len == 8
-	assert tok.lit.bytestr() == '-123.400'
+	check_number_token('-123.400', .float, 8)
 }
 
 fn test_int_exp() {
-	mut sc := Scanner{
-		text: '1E22'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .int
-	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == '1E22'
+	check_number_token('1E22', .int, 4)
 }
 
 fn test_int_exp_negative() {
-	mut sc := Scanner{
-		text: '1E-2'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .int
-	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == '1E-2'
+	check_number_token('1E-2', .int, 4)
 }
 
 fn test_int_exp_positive() {
-	mut sc := Scanner{
-		text: '1E+2'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .int
-	assert tok.lit.len == 4
-	assert tok.lit.bytestr() == '1E+2'
+	check_number_token('1E+2', .int, 4)
 }
 
 fn test_float_exp() {
-	mut sc := Scanner{
-		text: '123.456e78'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .float
-	assert tok.lit.len == 10
-	assert tok.lit.bytestr() == '123.456e78'
+	check_number_token('123.456e78', .float, 10)
 }
 
 fn test_float_exp_negative() {
-	mut sc := Scanner{
-		text: '20.56e-5'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .float
-	assert tok.lit.len == 8
-	assert tok.lit.bytestr() == '20.56e-5'
+	check_number_token('20.56e-5', .float, 8)
 }
 
 fn test_float_exp_positive() {
-	mut sc := Scanner{
-		text: '20.56e+5'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .float
-	assert tok.lit.len == 8
-	assert tok.lit.bytestr() == '20.56e+5'
+	check_number_token('20.56e+5', .float, 8)
 }
 
 fn test_number_with_space() {
@@ -219,107 +151,58 @@ fn test_number_with_space() {
 	assert tok.lit.bytestr() == '4'
 }
 
-fn test_number_invalid_leading_zero() {
-	mut sc := Scanner{
-		text: '0010'.bytes()
+fn check_number_error(input string, skip_tokens int, message string) {
+	mut sc := new_scanner_from_bytes(scanner_fixture_bytes(input))
+	for _ in 0 .. skip_tokens {
+		sc.scan()
 	}
 	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'leading zeroes in a number are not allowed'
+	assert tok.kind == .error, input
+	assert tok.lit == scanner_fixture_bytes(message), input
+}
+
+fn test_number_invalid_leading_zero() {
+	check_number_error('0010', 0, 'leading zeroes in a number are not allowed')
 }
 
 fn test_number_invalid_leading_zero_negative() {
-	mut sc := Scanner{
-		text: '-0010'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'leading zeroes in a number are not allowed'
+	check_number_error('-0010', 0, 'leading zeroes in a number are not allowed')
 }
 
 fn test_number_invalid_start_char() {
-	mut sc := Scanner{
-		text: '+1'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'invalid token `+`'
+	check_number_error('+1', 0, 'invalid token `+`')
 }
 
 fn test_number_invalid_char() {
-	mut sc := Scanner{
-		text: '122x'.bytes()
-	}
-	sc.scan()
-	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'invalid token `x`'
+	check_number_error('122x', 1, 'invalid token `x`')
 }
 
 fn test_number_invalid_char_float() {
-	mut sc := Scanner{
-		text: '122x.1'.bytes()
-	}
-	sc.scan()
-	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'invalid token `x`'
+	check_number_error('122x.1', 1, 'invalid token `x`')
 }
 
 fn test_number_invalid_multiple_dot() {
-	mut sc := Scanner{
-		text: '122.108.10'.bytes()
-	}
-	sc.scan()
-	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'invalid token `.`'
+	check_number_error('122.108.10', 1, 'invalid token `.`')
 }
 
 fn test_number_invalid_exp() {
-	mut sc := Scanner{
-		text: '0.3e'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'invalid exponent'
+	check_number_error('0.3e', 0, 'invalid exponent')
 }
 
 fn test_number_invalid_exp_with_sign() {
-	mut sc := Scanner{
-		text: '0.3e+'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'invalid exponent'
+	check_number_error('0.3e+', 0, 'invalid exponent')
 }
 
 fn test_number_invalid_zero_exp() {
-	mut sc := Scanner{
-		text: '0e'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'invalid exponent'
+	check_number_error('0e', 0, 'invalid exponent')
 }
 
 fn test_number_invalid_dot_exp() {
-	mut sc := Scanner{
-		text: '0.e'.bytes()
-	}
-	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'invalid float'
+	check_number_error('0.e', 0, 'invalid float')
 }
 
 fn test_number_invalid_double_exp() {
-	mut sc := Scanner{
-		text: '2eE'.bytes()
-	}
-	sc.scan()
-	tok := sc.scan()
-	assert tok.kind == .error
-	assert tok.lit.bytestr() == 'invalid token `E`'
+	check_number_error('2eE', 1, 'invalid token `E`')
 }
 
 fn test_null() {

@@ -226,6 +226,11 @@ cache so the C optimizer can inline calls across modules, including builtin arra
 This can increase compilation time compared with development builds. Native C support sources
 still use their separate object cache.
 
+`-prod` also links with link-time optimization (`-flto`), except with TinyCC and for shared
+libraries. A `clang` that builds for MinGW on Windows can pass the program to the linker for that
+only through `lld`: when it would link with MinGW's GNU `ld`, V adds `-fuse-ld=lld`, and when
+`clang` finds no `lld`, it links without `-flto`.
+
 The stateless native helper used by `os` for file-descriptor polling supports module caching
 and parallel C compilation. Its dependencies are tracked through C compiler manifests;
 V does not inspect C headers to infer their ownership.
@@ -565,7 +570,8 @@ argument, e.g. `v new abc`.
 
 <!--
 Note: There are several special keywords, which you can put after the code fences for v:
-compile, cgen, live, ignore, failcompile, okfmt, oksyntax, badsyntax, wip, nofmt
+compile, cgen, live, ignore, failcompile, okfmt, oksyntax, badsyntax, wip, nofmt, norun
+An example with an `assert` is run by the check, unless it is marked `norun`.
 For more details, do: `v check-md`
 -->
 
@@ -1032,7 +1038,7 @@ fn main() {
 	m := {
 		'a': wide
 	}
-	assert m.str().contains('100000000000000000000000ff')
+	assert m.str() == "{'a': 1267650600228229401496703205631}"
 }
 ```
 
@@ -1468,6 +1474,9 @@ f2 := 456e+2 // 45600
 
 At runtime, integer arithmetic wraps on overflow, a shift by the bit width or more gives `0`,
 and a cast to a smaller integer type keeps the low bits.
+By default, dividing the minimum signed integer by `-1` returns that minimum value,
+and the corresponding remainder is `0`. Integer division and remainder by zero panic at runtime.
+These rules also apply to `/=` and `%=`.
 String interpolation preserves that integer width before formatting a wrapped result.
 
 Known excessive literal counts for `<<` and `>>` are rejected at compile time. For a direct
@@ -2031,6 +2040,20 @@ the result of the code above will be the same. When both arrays are immutable,
 the slice reuses the parent array's memory because neither array can be changed.
 Make the slice in an `unsafe {}` block if you want to share mutable memory;
 otherwise use explicit cloning.
+
+```v
+mut a := [0, 1, 2, 3, 4, 5]
+mut b := a[2..4] // an implicit clone, since `a` and `b` are mutable
+b[0] = 7
+assert a == [0, 1, 2, 3, 4, 5]
+assert b == [7, 3]
+
+c := [0, 1, 2, 3, 4, 5]
+mut d := c[2..4] // an implicit clone too: the slice is mutable
+d[0] = 7
+assert c == [0, 1, 2, 3, 4, 5]
+assert d == [7, 3]
+```
 
 ##### Slices with negative indexes
 
@@ -3009,8 +3032,8 @@ for i, name in names {
 The `for value in arr` form is used for going through elements of an array.
 If an index is required, an alternative form `for index, value in arr` can be used.
 
-Note that the value is read-only.
-If you need to modify the array while looping, you need to declare the element as mutable:
+The loop value is read-only by default. To modify elements while looping, declare both the
+array and the loop value as mutable. A slice used directly in `for mut` follows the same rule.
 
 ```v
 mut numbers := [0, 1, 2]
@@ -3594,6 +3617,17 @@ This example will not compile, since the field `n` isn't explicitly initialized:
 ```v failcompile
 _ = Foo{}
 ```
+
+A generic struct literal follows the same initialization rules after its type arguments
+are resolved. This includes literals using a type parameter directly, such as `T{}`.
+Use `$zero(T)` when generic code needs a default value to populate explicitly, for
+example while decoding data. It applies the struct's field defaults without checking
+whether required fields were supplied.
+
+For a struct type, an empty generic optional literal `?T{}` produces `none`, like
+an empty concrete optional struct literal. Earlier versions produced a present default
+value. To retain that behavior, return `$zero(T)` from a function returning `?T`;
+the value is wrapped in a present option.
 
 <a id='short-struct-initialization-syntax'></a>
 
@@ -4471,6 +4505,16 @@ or result interface; the conversion is applied once.
 
 Returning a stored pointer field returns that pointer value. It does not borrow the storage of
 the containing struct, unlike taking the address of one of its fields.
+
+For a field declared as `letter ?rune`, `field := &token.letter` takes the address of the
+whole option. The pointer has type `&?rune` and remains valid when the field holds `none`.
+Use `if letter := *field { ... }` to read the payload. A guard on `field` itself is invalid
+because the pointer is always present. Writing through `*field` requires `unsafe`.
+
+A parameter of type `&?rune` requires storage for the whole option. The expression
+`&token.letter?` addresses the unwrapped rune and has type `&rune`.
+Take the address before a check such as `if token.letter != none` narrows the field to a rune.
+The usual restrictions on references to array elements and map values also apply to their fields.
 
 ```v
 struct Foo {}
@@ -8904,6 +8948,10 @@ function/struct/enum declaration and applies only to the following declaration.
 Attributes with arguments support both `name: value` and call-style `name(value)` syntax.
 Call-style attributes can also use named arguments.
 
+On struct fields and enum values, `v fmt` preserves call-style attributes such as
+`@[json(name: 'user_name')]`, even when the attribute has no schema. If the input already uses
+separate attributes such as `@[json; json_name: 'user_name']`, the formatter keeps them separate.
+
 The C backend emits `@[_constructor]` and `@[_destructor]` as GNU function attributes before the
 function declarator, so definitions compile with GCC and Clang. When supported by the C compiler,
 these hooks run before `main` and after it returns. They must not depend on V's runtime being
@@ -9195,6 +9243,8 @@ executable, if a provided custom flag is not passed.
 
 V will still type check the function and all its calls, *even* if they will not be present in the
 final executable, due to the passed -d flags.
+
+Use `if` inside the attribute, as in `@[if trace_logs ?]`. Reserve `$if` for compile-time blocks.
 
 In order to see it in action, run the following example with `v run example.v` once,
 and then a second time with `v -d trace_logs run example.v`:
@@ -10267,6 +10317,17 @@ If you suspect your program does violate memory-safety, you have a head start on
 finding the cause: look at the `unsafe` blocks (and how they interact with
 surrounding code).
 
+### Checked unsafe mode
+
+`v -checked-unsafe ...` keeps the runtime bounds checks that `unsafe` blocks and
+`@[direct_array_access]` functions normally skip. Array, fixed array and string
+indexing inside `unsafe` still validates its index, so an out-of-bounds access
+panics instead of reading or writing adjacent memory. The mode is off by
+default, changes no semantics of valid accesses, and is meant for tests, fuzzing
+and hardening builds. It composes with `-gc none` and with sanitizer flags
+(`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
+affect `C.` calls, which stay outside V's bounds information.
+
 > [!NOTE]
 > This is work in progress.
 
@@ -10325,8 +10386,8 @@ println(qux)
 
 ```v
 struct Foo {
-	a int
-	b int
+	a i32
+	b i32
 }
 
 assert sizeof(Foo) == 8
@@ -10561,6 +10622,33 @@ is CPU specific, and the compiler already usually will choose a good default for
 
 See also ["What Every Programmer Should Know About Memory", by Ulrich Drepper](https://people.freebsd.org/~lstewart/articles/cpumemory.pdf) .
 
+#### `@[size: N]` and `@[offset: N]`
+
+Use `@[size: N]` on a struct to set its exact size in bytes. Use `@[offset: N]` after a
+field to set its byte position from the start of the struct. You can use either attribute
+independently. Gaps are padding and do not add fields to reflection or struct literals.
+
+```v
+@[size: 16]
+struct Header {
+	kind u8
+	id   u32 @[offset: 8]
+}
+
+assert sizeof(Header) == 16
+assert __offsetof(Header, id) == 8
+```
+
+Use decimal integers from 0 to 2147483647. Fields stay in declaration order and
+cannot overlap. An unspecified offset follows the normal alignment rules. Use `@[packed]`
+for unaligned fields. The size must fit all fields and be a multiple of the struct alignment,
+including any increase from `@[aligned: N]`. Without `@[size]`, V rounds the end of the last
+field up to that alignment.
+
+The C, ARM64 and AMD64 backends support explicit layout for non-empty, non-generic V structs
+containing only booleans, characters, runes, integers, and floating-point numbers.
+Use fixed-width integers for layouts shared between targets since `int` and `uint` vary in size.
+
 #### `@[minify]`
 
 The `@[minify]` attribute can be added to a struct, allowing the compiler to reorder the fields in
@@ -10593,15 +10681,6 @@ expression is highly improbable. In the JS backend, that does nothing.
 
 - When the prediction can be wrong, as it might cause a performance penalty due to branch
 misprediction.
-
-**When to Use**
-
-- For production builds where you want to reduce the executable size and improve runtime
-performance.
-
-**When to Avoid**
-
-- Where it doesn't work for you.
 
 #### `-fast-math`
 
@@ -11300,10 +11379,16 @@ Later requests reuse it until its compiler or source dependencies change. `VTOOL
 builds a temporary full compiler for each request instead. To include optional backends in `v`
 itself, use `v -compile-backend arm64 self` or `v -all-backends self`.
 
+On ARM64 macOS, `v -b arm64 self` uses the native backend to build the full V CLI.
+Use `v -b arm64 self -o varmv` to keep the current compiler and try the new one with
+`./varmv -b arm64 run examples/hello_world.v` from the repository root.
+
 Use `v -native file.v` or `v -b native file.v` to select the native backend for the target
 architecture. Without `-arch`, the target defaults to the compiler's host architecture.
 Pass `-arch amd64` to select `-b amd64` (`-b x64`), or `-arch arm64` to select `-b arm64`.
 The architecture option can appear before or after the native backend option.
+For Linux PPC64LE, use the C backend with `-os linux -arch ppc64le`.
+There is no native `-b ppc64le` backend.
 Explicit backend selection remains available, with the same platform requirements: macOS
 ARM64, Linux AMD64, and Linux ARM64 support executables. For example,
 `v -b native -arch arm64 hello_world.v` on Linux emits an ARM64 ELF executable.
@@ -12426,10 +12511,14 @@ The `raw` and `intel` modifiers affect GNU-style inline assembly emitted by the 
 does not support this form of inline assembly on 64-bit targets, and individual instructions or
 constraints can still depend on the selected C compiler and target architecture.
 
-With the C backend, an `@[_naked]` function owns its complete machine ABI in inline
+With the C backend, a `@[naked]` function (also spelled `@[_naked]`) owns its machine ABI in inline
 assembly, including its prologue, epilogue, and return register. Such a function can return
 an integer or pointer through assembly without a V `return` statement. Clang requires a naked
-body to contain only assembly; ordinary V functions still require a V return path.
+body to contain only assembly. Ordinary V functions still require a V return path.
+
+Use `@[section: '.text.isr']` to place a function in a named section. Choose a section name
+supported by the target and use the linker script to assign its address. Both attributes can
+appear together. The C backend omits both when targeting MSVC.
 
 When V builds a binary with `-cc msvc`, it stops with an error at the first inline assembly block
 that the program uses. Guard such a block with `$if !msvc`.

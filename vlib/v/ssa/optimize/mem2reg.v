@@ -38,7 +38,9 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	n_blocks := m.blocks.len
 	mut df := [][]int{len: n_blocks}
 	mut df_blocks := []int{}
-	mut visited_stamp := []int{len: n_blocks}
+	mut def_stamp := []int{len: n_blocks}
+	mut live_stamp := []int{len: n_blocks}
+	mut live_work := []int{}
 	mut has_phi_stamp := []int{len: n_blocks}
 	// Block ids are unique across functions, so these are never reset.
 	mut last_frontier_target := []int{len: n_blocks, init: -1}
@@ -51,14 +53,14 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		// First assign a compact slot to every promotable alloca.
 		for blk_id in func.blocks {
 			blk := m.blocks[blk_id]
-			for val_id in blk.instrs {
+			for vi, val_id in blk.instrs {
 				val := m.values[val_id]
 				if val.kind != .instruction {
 					continue
 				}
 				instr := m.instrs[val.index]
 				if instr.op == .alloca {
-					if is_promotable(m, val_id) {
+					if is_promotable(m, val_id, blk_id == func.blocks[0], vi) {
 						promotable << val_id
 					}
 				}
@@ -81,6 +83,7 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		}
 		// Collect definition blocks without linear duplicate scans. Instructions
 		// from one block are contiguous, so one last-block stamp per slot suffices.
+		mut incoming_reads := [][]int{len: promotable.len}
 		mut last_def_block := []int{len: promotable.len, init: -1}
 		for blk_id in func.blocks {
 			for val_id in m.blocks[blk_id].instrs {
@@ -89,6 +92,15 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 					continue
 				}
 				instr := m.instrs[val.index]
+				// Only a load before the first store needs the incoming value.
+				if instr.op == .load && instr.operands.len > 0 {
+					if slot := ctx.alloc_slots[instr.operands[0]] {
+						if last_def_block[slot] != blk_id {
+							array2d_append(mut incoming_reads, slot, blk_id)
+						}
+					}
+					continue
+				}
 				if instr.op != .store || instr.operands.len < 2 {
 					continue
 				}
@@ -106,6 +118,30 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		// Insert phis at iterated dominance frontiers of each promotable alloca.
 		for slot in 0 .. promotable.len {
 			stamp++
+			// Pruned SSA. Walk backwards from exposed loads, stopping at
+			// definitions. A block that both reads and writes is itself a seed.
+			if incoming_reads[slot].len == 0 || ctx.defs[slot].len == 0
+				|| (ctx.defs[slot].len == 1 && df[ctx.defs[slot][0]].len == 0) {
+				continue
+			}
+			for block in ctx.defs[slot] {
+				def_stamp[block] = stamp
+			}
+			for block in incoming_reads[slot] {
+				if live_stamp[block] != stamp {
+					live_stamp[block] = stamp
+					live_work << block
+				}
+			}
+			for live_work.len > 0 {
+				block := live_work.pop()
+				for pred in cfg.preds[block] {
+					if def_stamp[pred] != stamp && live_stamp[pred] != stamp {
+						live_stamp[pred] = stamp
+						live_work << pred
+					}
+				}
+			}
 			mut worklist := ctx.defs[slot].clone()
 			for worklist.len > 0 {
 				b := worklist.pop()
@@ -113,15 +149,14 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 					continue
 				}
 				for d in df[b] {
-					if has_phi_stamp[d] != stamp {
+					if live_stamp[d] == stamp && has_phi_stamp[d] != stamp {
 						first_phi_in_block := ctx.phi_placements[d].len == 0
 						map2d_append(mut ctx.phi_placements, d, slot)
 						if first_phi_in_block {
 							ctx.phi_blocks << d
 						}
 						has_phi_stamp[d] = stamp
-						if visited_stamp[d] != stamp {
-							visited_stamp[d] = stamp
+						if def_stamp[d] != stamp {
 							worklist << d
 						}
 					}
@@ -159,29 +194,24 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	rebuild_use_lists(mut m)
 }
 
-// is_promotable returns true if every use of the alloca is a direct load/store,
-// i.e. the pointer never escapes. Array- and pointer-backed slots stay in memory.
-fn is_promotable(m &ssa.Module, alloc_id int) bool {
-	if alloc_id > 0 && alloc_id < m.values.len {
-		alloc_typ_id := m.values[alloc_id].typ
-		if alloc_typ_id > 0 && alloc_typ_id < m.type_store.types.len {
-			alloc_typ := m.type_store.types[alloc_typ_id]
-			if alloc_typ.kind == .ptr_t {
-				elem_typ_id := alloc_typ.elem_type
-				if elem_typ_id > 0 && elem_typ_id < m.type_store.types.len {
-					elem_typ := m.type_store.types[elem_typ_id]
-					// Keep pointer-, array- and aggregate-backed slots in memory.
-					// Promoting them to SSA values would require the backend to
-					// thread by-value aggregates through phi copies, which the v3
-					// arm64 lowering does not yet handle reliably.
-					if elem_typ.kind in [.ptr_t, .array_t, .struct_t] {
-						return false
-					}
-				}
-			}
+// is_promotable requires direct, non-escaping accesses. ARM64 can also
+// forward immutable pointers and structs when the initializer dominates all reads.
+fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
+	alloc := m.values[alloc_id]
+	mut elem := ssa.TypeID(0)
+	if alloc.typ > 0 && alloc.typ < m.type_store.types.len {
+		typ := m.type_store.types[alloc.typ]
+		if typ.kind == .ptr_t && typ.elem_type > 0 && typ.elem_type < m.type_store.types.len {
+			elem = typ.elem_type
 		}
 	}
-
+	if elem != 0 && m.type_store.types[elem].kind == .array_t { return false }
+	single_store := elem != 0 && m.type_store.types[elem].kind in [.ptr_t, .struct_t]
+	if single_store && (m.target.arch != 'arm64' || !entry || m.instrs[alloc.index].operands.len != 0) {
+		return false
+	}
+	mut initializer := ssa.ValueID(0)
+	mut init_block := -1
 	for u in m.values[alloc_id].uses {
 		if u >= m.values.len {
 			continue
@@ -193,7 +223,7 @@ fn is_promotable(m &ssa.Module, alloc_id int) bool {
 		instr := m.instrs[user.index]
 		match instr.op {
 			.load {
-				if instr.operands.len == 0 || instr.operands[0] != alloc_id {
+				if instr.operands.len == 0 || instr.operands[0] != alloc_id || (single_store && user.typ != elem) {
 					return false
 				}
 			}
@@ -201,10 +231,51 @@ fn is_promotable(m &ssa.Module, alloc_id int) bool {
 				if instr.operands.len < 2 || instr.operands[1] != alloc_id {
 					return false
 				}
+				if single_store {
+					src := m.values[instr.operands[0]]
+					if initializer != 0
+						|| instr.operands.len != 2 || instr.operands[0] == alloc_id || src.typ != elem
+						|| (m.type_store.types[elem].kind == .struct_t && src.kind !in [
+							.argument,
+							.instruction,
+						]) {
+						return false
+					}
+					initializer = u
+					init_block = instr.block
+				}
 			}
 			else {
 				return false
 			}
+		}
+	}
+	if single_store {
+		if initializer == 0 { return false }
+		// Inlining hoists the slot, but its only store can stay inside
+		// the caller's branch. Check dominance there as well as local order.
+		mut local_read := false
+		for u in alloc.uses {
+			if u == initializer { continue }
+			mut block := m.instrs[m.values[u].index].block
+			if block == init_block {
+				local_read = true
+				continue
+			}
+			if init_block == m.instrs[alloc.index].block { continue }
+			for block != init_block {
+				if block < 0 || m.blocks[block].idom == block { return false }
+				block = m.blocks[block].idom
+			}
+		}
+		if local_read {
+			ids := m.blocks[init_block].instrs
+			start := if init_block == m.instrs[alloc.index].block { position + 1 } else { 0 }
+			for i in start .. ids.len {
+				if ids[i] == initializer { return true }
+				if ids[i] in alloc.uses { return false }
+			}
+			return false
 		}
 	}
 	return true

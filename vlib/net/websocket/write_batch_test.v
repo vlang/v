@@ -18,13 +18,13 @@ fn send_batch(mut client Client, messages []Message) !int {
 }
 
 fn test_batch_preserves_messages_and_length_boundaries() ! {
+	mut messages := []Message{cap: 6}
+	for length in [0, 125, 126, 65535, 65536] {
+		messages << Message{ opcode: .binary_frame, payload: []u8{len: length, init: u8(index % 251)} }
+	}
+	messages << Message{ opcode: .ping, payload: 'probe'.bytes() }
 	for server in [true, false] {
 		mut sender, mut receiver := batch_pair(server)!
-		mut messages := []Message{}
-		for length in [0, 125, 126, 65535, 65536] {
-			messages << Message{ opcode: .binary_frame, payload: []u8{len: length, init: u8(index % 251)} }
-		}
-		messages << Message{ opcode: .ping, payload: 'probe'.bytes() }
 		mut writer := spawn send_batch(mut sender, messages)
 		for expected in messages {
 			actual := receiver.read_next_message()!
@@ -40,13 +40,13 @@ fn test_batch_preserves_messages_and_length_boundaries() ! {
 
 fn test_concurrent_batches_never_interleave_frames() ! {
 	mut sender, mut receiver := batch_pair(true)!
-	mut writers := []thread{}
+	mut writers := []thread{cap: 4}
 	for i in 0 .. 4 {
 		block := []u8{len: 4096, init: u8(i)}
 		messages := [Message{ opcode: .binary_frame, payload: block.repeat(32) }]
 		writers << spawn assert_send_batch(mut sender, messages)
 	}
-	mut seen := []u8{}
+	mut seen := []u8{cap: 4}
 	for _ in 0 .. 4 {
 		message := receiver.read_next_message()!
 		assert message.payload.len == 131072
