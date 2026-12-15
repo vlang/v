@@ -51,14 +51,14 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		// First assign a compact slot to every promotable alloca.
 		for blk_id in func.blocks {
 			blk := m.blocks[blk_id]
-			for val_id in blk.instrs {
+			for vi, val_id in blk.instrs {
 				val := m.values[val_id]
 				if val.kind != .instruction {
 					continue
 				}
 				instr := m.instrs[val.index]
 				if instr.op == .alloca {
-					if is_promotable(m, val_id) {
+					if is_promotable(m, val_id, blk_id == func.blocks[0], vi) {
 						promotable << val_id
 					}
 				}
@@ -159,29 +159,31 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	rebuild_use_lists(mut m)
 }
 
-// is_promotable returns true if every use of the alloca is a direct load/store,
-// i.e. the pointer never escapes. Array- and pointer-backed slots stay in memory.
-fn is_promotable(m &ssa.Module, alloc_id int) bool {
-	if alloc_id > 0 && alloc_id < m.values.len {
-		alloc_typ_id := m.values[alloc_id].typ
-		if alloc_typ_id > 0 && alloc_typ_id < m.type_store.types.len {
-			alloc_typ := m.type_store.types[alloc_typ_id]
-			if alloc_typ.kind == .ptr_t {
-				elem_typ_id := alloc_typ.elem_type
-				if elem_typ_id > 0 && elem_typ_id < m.type_store.types.len {
-					elem_typ := m.type_store.types[elem_typ_id]
-					// Keep pointer-, array- and aggregate-backed slots in memory.
-					// Promoting them to SSA values would require the backend to
-					// thread by-value aggregates through phi copies, which the v3
-					// arm64 lowering does not yet handle reliably.
-					if elem_typ.kind in [.ptr_t, .array_t, .struct_t] {
-						return false
-					}
-				}
-			}
+// is_promotable requires direct, non-escaping accesses. On ARM64 a pointer
+// initialized once at entry needs no phi or aggregate copy.
+fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
+	alloc := m.values[alloc_id]
+	mut elem := ssa.TypeID(0)
+	if alloc.typ > 0 && alloc.typ < m.type_store.types.len {
+		typ := m.type_store.types[alloc.typ]
+		if typ.kind == .ptr_t && typ.elem_type > 0 && typ.elem_type < m.type_store.types.len {
+			elem = typ.elem_type
 		}
 	}
-
+	if elem != 0 && m.type_store.types[elem].kind in [.array_t, .struct_t] { return false }
+	mut initializer := ssa.ValueID(0)
+	if elem != 0 && m.type_store.types[elem].kind == .ptr_t {
+		instr := m.instrs[alloc.index]
+		if m.target.arch != 'arm64' || !entry || instr.operands.len != 0 { return false }
+		initializer = m.blocks[instr.block].instrs[position + 1] or { return false }
+		next := m.values[initializer]
+		if next.kind != .instruction || m.instrs[next.index].op != .store { return false }
+		store := m.instrs[next.index]
+		if store.operands.len != 2 || store.operands[1] != alloc_id
+			|| m.values[store.operands[0]].typ != elem {
+			return false
+		}
+	}
 	for u in m.values[alloc_id].uses {
 		if u >= m.values.len {
 			continue
@@ -193,12 +195,12 @@ fn is_promotable(m &ssa.Module, alloc_id int) bool {
 		instr := m.instrs[user.index]
 		match instr.op {
 			.load {
-				if instr.operands.len == 0 || instr.operands[0] != alloc_id {
+				if instr.operands.len == 0 || instr.operands[0] != alloc_id || (initializer != 0 && user.typ != elem) {
 					return false
 				}
 			}
 			.store {
-				if instr.operands.len < 2 || instr.operands[1] != alloc_id {
+				if instr.operands.len < 2 || instr.operands[1] != alloc_id || (initializer != 0 && u != initializer) {
 					return false
 				}
 			}

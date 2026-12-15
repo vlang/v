@@ -127,3 +127,30 @@ fn test_attribute_const_enum_nominal_identity() {
 	ok := attribute_const_check(root)
 	assert ok.exit_code == 0, ok.output
 }
+
+fn test_attribute_restricted_targets() {
+	root := attribute_const_resolution_root('target')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	common := "module main
+
+@[attribute: 'method']
+struct MethodOnly {}
+
+struct Target {}
+
+@[MethodOnly]
+fn (t Target) run() {}
+
+fn main() {}
+"
+	os.write_file(source, common)!
+	ok := attribute_const_check(root)
+	assert ok.exit_code == 0, ok.output
+	os.write_file(source, common + '\n@[MethodOnly]\nconst value = 1\n')!
+	fail := attribute_const_check(root)
+	assert fail.exit_code != 0, fail.output
+	assert fail.output.contains('attribute `MethodOnly` cannot be applied to `const`'), fail.output
+}
