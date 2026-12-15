@@ -393,11 +393,21 @@ fn ownership_clone_scope_frames(frames []OwnershipScopeFrame) []OwnershipScopeFr
 fn ownership_scope_frames_merged(restored []OwnershipScopeFrame, current []OwnershipScopeFrame) []OwnershipScopeFrame {
 	mut frames := ownership_clone_scope_frames(restored)
 	for i, cur in current {
-		if i >= frames.len {
+		if i >= frames.len || cur.cur_fn != restored[i].cur_fn
+			|| cur.scope_id != restored[i].scope_id {
 			break
 		}
+		// Most restores have no new declarations. Only index names when the lists differ.
+		if cur.decl_order.len == 0 || cur.decl_order == restored[i].decl_order {
+			continue
+		}
+		mut seen := map[string]bool{}
+		for name in restored[i].decl_order {
+			seen[name] = true
+		}
 		for name in cur.decl_order {
-			if name !in frames[i].decl_order {
+			if name !in seen {
+				seen[name] = true
 				frames[i].decl_order << name
 			}
 		}
@@ -8165,7 +8175,7 @@ fn (mut tc TypeChecker) ownership_end_fn() {
 	st.array_lengths = frame.array_lengths.clone()
 	st.ownership_fn_value_vars = frame.fn_value_vars.clone()
 	st.pointer_index_aliases = frame.pointer_aliases.clone()
-	st.scope_frames = ownership_scope_frames_merged(frame.scope_frames, st.scope_frames)
+	st.scope_frames = ownership_clone_scope_frames(frame.scope_frames)
 	st.path_active = frame.path_active
 }
 
