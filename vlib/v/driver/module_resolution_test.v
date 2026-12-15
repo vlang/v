@@ -35,6 +35,68 @@ fn test_shadow_explicit_roots_preserves_filesystem_root() {
 	assert shadow_explicit_roots_for(&prefs, []) == [root]
 }
 
+fn test_project_sibling_modules_keep_local_priority_and_project_boundaries() {
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_project_siblings_${os.getpid()}')
+	project := os.join_path(root, 'project')
+	api := os.join_path(project, 'src', 'api')
+	local := os.join_path(project, 'src', 'config')
+	toolchain := os.join_path(root, 'toolchain')
+	stdlib := os.join_path(toolchain, 'vlib', 'config')
+	for dir in [api, local, stdlib] {
+		os.mkdir_all(dir)!
+	}
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, pref.module_search_stop_marker), '')!
+	importer := os.join_path(api, 'api.v')
+	os.write_file(importer, 'module api\n')!
+	os.write_file(os.join_path(local, 'config.v'), 'module config\n')!
+	os.write_file(os.join_path(stdlib, 'config.v'), 'module config\n')!
+	mut prefs := pref.new_preferences()
+	prefs.vroot = toolchain
+	mut cache := map[string]V3ImportResolution{}
+	assert resolve_project_or_pref_module_path_cached(prefs, 'config', importer, api,
+		mut cache) == local
+
+	// The same sibling wins when a manifest anchors a larger project.
+	os.write_file(os.join_path(project, 'v.mod'), "Module { name: 'project' }\n")!
+	cache.clear()
+	assert resolve_project_or_pref_module_path_cached(prefs, 'config', importer, project,
+		mut cache) == local
+
+	// A manifest or boundary on the entry module must not promote a separate
+	// project outside it ahead of the standard library.
+	for marker in ['v.mod', '.git', '.hg', '.svn', pref.module_search_stop_marker] {
+		path := os.join_path(api, marker)
+		os.write_file(path, if marker == 'v.mod' { "Module { name: 'api' }\n" } else { '' })!
+		cache.clear()
+		assert resolve_project_or_pref_module_path_cached(prefs, 'config', importer, api,
+			mut cache) == stdlib, marker
+		os.rm(path)!
+	}
+
+	// Importers outside the entry project's root retain global precedence.
+	cache.clear()
+	assert resolve_project_or_pref_module_path_cached(prefs, 'config', importer,
+		os.join_path(root, 'other_project'), mut cache) == stdlib
+
+	// An explicit path still determines nonlocal imports.
+	prefs.module_search_paths = [os.join_path(toolchain, 'vlib')]
+	cache.clear()
+	assert resolve_project_or_pref_module_path_cached(prefs, 'config', importer, project,
+		mut cache) == local
+	cache.clear()
+	assert resolve_project_or_pref_module_path_cached(prefs, 'config', importer,
+		os.join_path(root, 'other_project'), mut cache) == stdlib
+
+	// A directory containing only sources for another target is not a candidate.
+	os.rm(os.join_path(local, 'config.v'))!
+	os.write_file(os.join_path(local, 'config_windows.c.v'), 'module config\n')!
+	prefs.target = pref.target_from('linux', 'amd64')!
+	cache.clear()
+	assert resolve_project_or_pref_module_path_cached(prefs, 'config', importer, project,
+		mut cache) == stdlib
+}
+
 fn test_manifest_subdir_probe_stops_at_nested_modules() {
 	root := os.join_path(os.vtmp_dir(), 'v3_module_probe_nested_${os.getpid()}')
 	os.rmdir_all(root) or {}
@@ -214,49 +276,6 @@ fn test_project_module_lookup_stays_inside_the_project() {
 		local_file, project) == os.real_path(local)
 	assert resolve_local_or_project_module_path(prefs, 'project_math_alias', 'project_math_alias',
 		dep_file, project) == ''
-}
-
-fn test_external_dependency_imports_stdlib_despite_project_shadow() {
-	root := os.join_path(os.vtmp_dir(), 'v3_external_import_scope_${tempname.unique_token()}')
-	previous_modules := os.getenv_opt('VMODULES')
-	defer {
-		if value := previous_modules {
-			os.setenv('VMODULES', value, true)
-		} else {
-			os.unsetenv('VMODULES')
-		}
-		os.rmdir_all(root) or {}
-	}
-	project := os.join_path(root, 'project')
-	local := os.join_path(project, 'math')
-	sub := os.join_path(project, 'sub')
-	installed := os.join_path(root, 'installed')
-	dependency := os.join_path(installed, 'project_scope_dep')
-	for dir in [local, sub, dependency] {
-		os.mkdir_all(dir)!
-	}
-	os.write_file(os.join_path(project, 'v.mod'), "Module { name: 'project' }\n")!
-	os.write_file(os.join_path(dependency, 'v.mod'), "Module { name: 'project_scope_dep' }\n")!
-	os.write_file(os.join_path(dependency, 'dep.v'),
-		'module project_scope_dep\nimport math\npub fn finite() bool { return math.is_finite(1.0) }\n')!
-	os.write_file(os.join_path(local, 'math.v'),
-		'module math\npub fn custom_only() int { return 42 }\n')!
-	dep_main := os.join_path(project, 'main.v')
-	local_main := os.join_path(sub, 'main.v')
-	os.write_file(dep_main,
-		'import project_scope_dep\nfn main() { println(project_scope_dep.finite()) }\n')!
-	os.write_file(local_main, 'import math\nfn main() { println(math.custom_only()) }\n')!
-
-	os.setenv('VMODULES', installed, true)
-	for file, expected in {
-		dep_main:   'true'
-		local_main: '42'
-	} {
-		program := os.join_path(root, 'app')
-		result := os.exec([@VEXE, '-nocache', '-o', program, 'run', file])
-		assert result.exit_code == 0, result.output
-		assert result.output.trim_space() == expected
-	}
 }
 
 fn test_declared_module_is_read_from_the_head_of_a_file() {

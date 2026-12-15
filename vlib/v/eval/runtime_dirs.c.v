@@ -41,10 +41,17 @@ fn runtime_directory_read(stream voidptr) !RuntimeDirectoryRead {
 			kind = entry.d_type
 		}
 		mut offset := i64(0)
-		$if linux || android || termux {
+		// Only the Linux declaration of `C.dirent` in `os` has `d_off`; Android and
+		// Termux use the default one.
+		$if linux {
 			offset = entry.d_off
 		} $else $if macos || darwin || ios {
 			offset = i64(entry.d_seekoff)
+		}
+		mut record_len := u16(0)
+		$if !dragonfly {
+			// DragonFly's dirent has no record length.
+			record_len = entry.d_reclen
 		}
 		return RuntimeDirectoryRead{
 			found: true
@@ -53,7 +60,7 @@ fn runtime_directory_read(stream voidptr) !RuntimeDirectoryRead {
 				kind:       kind
 				inode:      entry.d_ino
 				offset:     offset
-				record_len: entry.d_reclen
+				record_len: record_len
 			}
 		}
 	}

@@ -153,12 +153,14 @@ fn test_rename_reports_a_code_for_a_missing_source() {
 	os.rename(missing, dst) or {
 		failed = true
 		assert os.is_not_exist(err), 'got ${err.code()} for ${err.msg()}'
+		assert err.msg().ends_with(': ' + os.get_error_msg(err.code())), err.msg()
 	}
 	assert failed, 'os.rename of a missing file unexpectedly succeeded'
 	failed = false
 	os.rename_dir(missing, dst) or {
 		failed = true
 		assert os.is_not_exist(err), 'got ${err.code()} for ${err.msg()}'
+		assert err.msg().ends_with(': ' + os.posix_get_error_msg(err.code())), err.msg()
 	}
 	assert failed, 'os.rename_dir of a missing folder unexpectedly succeeded'
 }

@@ -394,14 +394,30 @@ fn test_rmdir_keeps_a_read_only_directory_whose_attributes_may_not_be_written() 
 }
 
 fn test_rmdir_keeps_a_directory_that_may_not_be_deleted() {
-	dir := fresh('os_rmdir_no_delete')
+	base := fresh('os_rmdir_no_delete')
+	dir := os.join_path(base, 'dir')
+	probe := os.join_path(base, 'probe')
 	os.mkdir_all(dir)!
+	os.mkdir_all(probe)!
 	defer {
-		clear_fixture(dir)
+		clear_fixture(base)
 	}
 	attrs := u32(C.FILE_ATTRIBUTE_READONLY)
 	set_attributes_of(dir, attrs)
+	// NTFS grants DELETE also when the parent grants FILE_DELETE_CHILD, whatever the object's own
+	// ACL says ([MS-FSA] 2.1.5.1.2.1), and the temporary folder usually gives this account full
+	// control, which includes it: deny FILE_DELETE_CHILD on `base`, so that only the denial counts.
+	deny_rights(base, 'DC')
 	deny_rights(dir, 'DE')
+	deny_rights(probe, 'DE')
+	// RemoveDirectoryW refuses `probe`, which is not read-only, only when the fixture denies its
+	// deletion and no enabled privilege (SeRestorePrivilege) of this process overrides that.
+	wprobe := probe.to_wide()
+	probe_removed := C.RemoveDirectoryW(wprobe)
+	probe_code := C.GetLastError()
+	// The test owns the wide path used by the Windows API.
+	unsafe { free(wprobe) }
+	assert !probe_removed && probe_code == 5, 'the fixture does not deny deletion: ${probe_code}'
 	os.rmdir(dir) or {
 		assert err.code() == 5, err.msg() // ERROR_ACCESS_DENIED
 		assert os.is_dir(dir)

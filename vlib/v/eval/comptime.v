@@ -113,7 +113,11 @@ pub fn (mut e Eval) evaluate_comptime(id flat.NodeId, module_name string, file_n
 		e.call_stack.clear()
 	}
 	e.comptime_result_type = e.infer_expr_type_name(id)
+	e.comptime_reads_c = false
 	value := e.eval_expr(id) or {
+		// The stack keeps the failing frame. Only a C value read by the requested
+		// expression itself, not by a function it calls, is reported to the caller.
+		e.comptime_reads_c = err is CInteropError && err.c_value && e.call_stack.len == 1
 		return error('${err.msg()}\ncompile-time call stack: ${e.call_stack_trace()}')
 	}
 	return value

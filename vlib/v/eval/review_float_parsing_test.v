@@ -54,8 +54,8 @@ fn main() {
 	println("parsed")
 }
 ')!
-	compiled := os.exec([@VEXE, '-meta', '-no-parallel', '-no-prealloc', '-cc', @CCOMPILER, '-gc',
-		'none', 'run', path])
+	compiled := os.exec([@VEXE, '-no-parallel', '-no-prealloc', '-cc', @CCOMPILER, '-gc', 'none',
+		'run', path])
 	assert compiled.exit_code == 0, compiled.output
 	assert compiled.output == 'parsed\n'
 	os.write_file(path, review_float_parsing_program + '

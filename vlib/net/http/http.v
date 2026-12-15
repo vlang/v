@@ -27,7 +27,7 @@ pub mut:
 	verbose       bool
 	proxy         &HttpProxy = unsafe { nil }
 	read_timeout  i64        = 30 * time.second // timeout for reading the response; applies to plain http and to direct https requests
-	write_timeout i64        = 30 * time.second // timeout for writing the request; applies to plain http (write timeouts are not enforced on the SSL write path yet)
+	write_timeout i64        = 30 * time.second // timeout for writes on HTTP/1.1 and HTTP/2 connections
 
 	validate                 bool = true // abort on an invalid certificate; false skips it, except HTTP/3 which always verifies
 	verify                   string // the path to a rootca.pem file, containing trusted CA certificate(s)
