@@ -1,7 +1,7 @@
 // Copyright (c) 2019-2024 Alexander Medvednikov. All rights reserved.
 // Use of this source code is governed by an MIT license
 // that can be found in the LICENSE file.
-module urllib
+import net.urllib { Values }
 
 fn test_add_and_get_key_val() {
 	mut values := Values{}

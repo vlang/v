@@ -26,24 +26,35 @@ fn test_appendix_b1_literal_field_line_with_name_reference() {
 	assert result.decoder_instructions.len == 0
 }
 
+const appendix_b_capacity = encode_qpack_set_dynamic_table_capacity(220)
+const appendix_b_authority = encode_qpack_insert_with_name_ref(true, 0, 'www.example.com')
+const appendix_b_path = encode_qpack_insert_with_name_ref(true, 1, '/sample/path')
+const appendix_b_custom = encode_qpack_insert_with_literal_name('custom-key', 'custom-value')
+const appendix_b_duplicate = encode_qpack_duplicate(2)
+
+fn appendix_b_decoder_after_b2() !QpackDecoder {
+	mut dec := new_qpack_decoder(220)
+	dec.apply_encoder_instruction(appendix_b_capacity)!
+	dec.apply_encoder_instruction(appendix_b_authority)!
+	dec.apply_encoder_instruction(appendix_b_path)!
+	return dec
+}
+
 fn test_appendix_b2_dynamic_table() {
 	mut dec := new_qpack_decoder(220)
 
-	set_cap := encode_qpack_set_dynamic_table_capacity(220)
-	assert set_cap == [u8(0x3f), 0xbd, 0x01]
-
-	insert1 := encode_qpack_insert_with_name_ref(true, 0, 'www.example.com')
+	expected_capacity := [u8(0x3f), 0xbd, 0x01]
+	assert appendix_b_capacity == expected_capacity
 
 	// Apply the capacity instruction and the first insert directly against the
 	// exact bytes the RFC shows, to pin the wire format itself.
-	cap_applied := dec.apply_encoder_instruction(set_cap) or { panic('${err}') }
+	cap_applied := dec.apply_encoder_instruction(appendix_b_capacity) or { panic('${err}') }
 	assert cap_applied.consumed == 3
-	ins1_applied := dec.apply_encoder_instruction(insert1) or { panic('${err}') }
+	ins1_applied := dec.apply_encoder_instruction(appendix_b_authority) or { panic('${err}') }
 	assert ins1_applied.applied
 	assert ins1_applied.decoder_instructions == encode_qpack_insert_count_increment(1)
 
-	insert2 := encode_qpack_insert_with_name_ref(true, 1, '/sample/path')
-	ins2_applied := dec.apply_encoder_instruction(insert2) or { panic('${err}') }
+	ins2_applied := dec.apply_encoder_instruction(appendix_b_path) or { panic('${err}') }
 	assert ins2_applied.applied
 
 	assert dec.dynamic_table.insert_count() == 2
@@ -58,45 +69,28 @@ fn test_appendix_b2_dynamic_table() {
 	assert result.lines[1].name == ':path'
 	assert result.lines[1].value == '/sample/path'
 	assert result.decoder_instructions == encode_qpack_section_ack(4)
-	assert result.decoder_instructions == [u8(0x84)]
+	expected_ack := [u8(0x84)]
+	assert result.decoder_instructions == expected_ack
 }
 
 fn test_appendix_b3_speculative_insert() {
-	mut dec := new_qpack_decoder(220)
-	dec.apply_encoder_instruction(encode_qpack_set_dynamic_table_capacity(220)) or {
-		panic('${err}')
-	}
-	dec.apply_encoder_instruction(encode_qpack_insert_with_name_ref(true, 0, 'www.example.com')) or {
-		panic('${err}')
-	}
-	dec.apply_encoder_instruction(encode_qpack_insert_with_name_ref(true, 1, '/sample/path')) or {
-		panic('${err}')
-	}
+	mut dec := appendix_b_decoder_after_b2()!
 
-	insert3 := encode_qpack_insert_with_literal_name('custom-key', 'custom-value')
-	r := dec.apply_encoder_instruction(insert3) or { panic('${err}') }
+	r := dec.apply_encoder_instruction(appendix_b_custom) or { panic('${err}') }
 	assert r.applied
-	assert r.decoder_instructions == [u8(0x01)]
+	expected_increment := [u8(0x01)]
+	assert r.decoder_instructions == expected_increment
 	assert dec.dynamic_table.size() == 160
 	assert dec.dynamic_table.insert_count() == 3
 }
 
 fn test_appendix_b4_duplicate_and_stream_cancellation() {
-	mut dec := new_qpack_decoder(220)
-	dec.apply_encoder_instruction(encode_qpack_set_dynamic_table_capacity(220)) or {
-		panic('${err}')
-	}
-	dec.apply_encoder_instruction(encode_qpack_insert_with_name_ref(true, 0, 'www.example.com')) or {
-		panic('${err}')
-	}
-	dec.apply_encoder_instruction(encode_qpack_insert_with_name_ref(true, 1, '/sample/path')) or {
-		panic('${err}')
-	}
-	dec.apply_encoder_instruction(encode_qpack_insert_with_literal_name('custom-key', 'custom-value')) or { panic('${err}') }
+	mut dec := appendix_b_decoder_after_b2()!
+	dec.apply_encoder_instruction(appendix_b_custom) or { panic('${err}') }
 
-	dup := encode_qpack_duplicate(2)
-	assert dup == [u8(0x02)]
-	r := dec.apply_encoder_instruction(dup) or { panic('${err}') }
+	expected_duplicate := [u8(0x02)]
+	assert appendix_b_duplicate == expected_duplicate
+	r := dec.apply_encoder_instruction(appendix_b_duplicate) or { panic('${err}') }
 	assert r.applied
 	assert dec.dynamic_table.size() == 217
 	assert dec.dynamic_table.insert_count() == 4
@@ -116,22 +110,14 @@ fn test_appendix_b4_duplicate_and_stream_cancellation() {
 	assert result.lines[2].value == 'custom-value'
 
 	cancel := encode_qpack_stream_cancellation(8)
-	assert cancel == [u8(0x48)]
+	expected_cancel := [u8(0x48)]
+	assert cancel == expected_cancel
 }
 
 fn test_appendix_b5_dynamic_table_insert_eviction() {
-	mut dec := new_qpack_decoder(220)
-	dec.apply_encoder_instruction(encode_qpack_set_dynamic_table_capacity(220)) or {
-		panic('${err}')
-	}
-	dec.apply_encoder_instruction(encode_qpack_insert_with_name_ref(true, 0, 'www.example.com')) or {
-		panic('${err}')
-	}
-	dec.apply_encoder_instruction(encode_qpack_insert_with_name_ref(true, 1, '/sample/path')) or {
-		panic('${err}')
-	}
-	dec.apply_encoder_instruction(encode_qpack_insert_with_literal_name('custom-key', 'custom-value')) or { panic('${err}') }
-	dec.apply_encoder_instruction(encode_qpack_duplicate(2)) or { panic('${err}') }
+	mut dec := appendix_b_decoder_after_b2()!
+	dec.apply_encoder_instruction(appendix_b_custom) or { panic('${err}') }
+	dec.apply_encoder_instruction(appendix_b_duplicate) or { panic('${err}') }
 
 	// This is the RFC's own literal wire bytes for this instruction, used as
 	// DECODER input here (like B.1-B.4 above) rather than asserting our own

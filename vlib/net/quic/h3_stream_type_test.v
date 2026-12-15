@@ -72,8 +72,7 @@ fn test_parse_h3_unidirectional_stream_header_returns_none_on_partial_type_varin
 fn test_parse_h3_unidirectional_stream_header_returns_none_on_partial_push_id() {
 	// Stream Type byte (push, 1 byte) present, but the Push ID varint's
 	// declared length exceeds what's buffered so far.
-	mut buf := [u8(h3_push_stream_type)]
-	buf << u8(0x40) // 2-byte varint prefix, second byte missing
+	buf := [u8(h3_push_stream_type), 0x40] // 2-byte varint prefix, second byte missing
 	assert h3_header_is_none(buf)
 }
 
