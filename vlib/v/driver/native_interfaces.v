@@ -28,7 +28,7 @@ fn v3_web_native_interface(path string, vroot string) bool {
 // shared native storage. Require their reviewed bytes and a compiler manifest.
 const windows_native_interface_digests = {
 	'vlib/builtin/core_windows.h':             'fc10573182f1bcb809b79a3e3296e36a6e83450228ab363bdf6fd093b74e645f'
-	'vlib/builtin/segfault_handler_windows.h': '7dd1bc51f0aa88168a366b163ea3eb11f4b81751f96e5e806b1ce6895dd2c4ce'
+	'vlib/builtin/segfault_handler_windows.h': 'ab174895ab54c5995c952e74064e6c90b8bb6578d001fd4caee6e938013506d8'
 	'vlib/time/ticks_windows_api.h':           '25ad27919b46ef25ca2bf40a0a4d538335f33b6f43e8ec0ccf26b02ca924211c'
 	'vlib/time/zoneinfo_windows.h':            '31da4392386db279350c4973b0ab42ae0434968ed23f78ace514296ba4731379'
 }
@@ -95,15 +95,17 @@ fn v3_pinned_web_native_interfaces_digests_cached(vroot string, mut digests map[
 // These compiler-shipped headers declare inline helpers over system types only:
 // `pthread_helper.h` (pthread wrappers whose out-of-line copies `v.workers` links
 // from the separate `pthread_helper.o` #flag object) and `cmdexec_poll.h` (a
-// `poll` wrapper). No cached unit owns native state through them. Like the
+// `poll` wrapper) and the Linux getrandom wrapper used by net.websocket.
+// No cached unit owns native state through them. Like the
 // mbedTLS contract above, this one is explicit: V never opens a header to infer it.
 // The digests pin their audited content for TinyCC, which cannot diagnose
 // date/time macros (see v3_pinned_web_native_interfaces). Editing a header keeps
 // the fallback with TinyCC until its ownership and determinism are reviewed and
 // its digest is updated.
 const v3_compiler_native_interfaces = {
-	'vlib/v/pthread_helper.h':       'bb67db81eb0b7cb4dffde870368b3bd9a5ed0cc7f9ae73ab7a14aca21a490f1c'
-	'vlib/v/cmdexec/cmdexec_poll.h': '84e10482377fb00a9b9e7705dea55d3797a07d2f7df459be2886b7933ab31e90'
+	'vlib/crypto/rand/internal/getrandom_linux.h': '8c24510ed13edae9dfbedea5340134303299f046fd00557e0070ba055c8a5663'
+	'vlib/v/pthread_helper.h':                     'bb67db81eb0b7cb4dffde870368b3bd9a5ed0cc7f9ae73ab7a14aca21a490f1c'
+	'vlib/v/cmdexec/cmdexec_poll.h':               '84e10482377fb00a9b9e7705dea55d3797a07d2f7df459be2886b7933ab31e90'
 }
 
 fn v3_compiler_native_interface_path(vroot string, relative string) string {
@@ -172,6 +174,15 @@ fn v3_native_interface_diagnostic_flags(flags []string) []string {
 		i++
 	}
 	return result
+}
+
+// The dependency parser preserves the compiler's lookup spelling of each input.
+// Exclude the temporary probe by real path, not by its spelling: otherwise a
+// Windows slash change (or a redundant path component) leaves a deleted file
+// in every module's manifest. Keep the original spelling of the real headers.
+fn v3_native_interface_manifest_files(files []string, probe string) []string {
+	probe_real := os.real_path(probe)
+	return files.filter(os.real_path(it) != probe_real)
 }
 
 fn v3_native_interface_closure(a &flat.FlatAst, prefs &pref.Preferences, user_flags []string, compiler string, native_inputs &cgen.CacheNativeInputs) V3NativeInputClosure {
@@ -277,7 +288,7 @@ fn v3_native_interface_closure_cached(a &flat.FlatAst, prefs &pref.Preferences, 
 	if deps.used_fallback { return result }
 	// A fresh compiler manifest captures nested includes and current search-path
 	// choices. Every cached unit sees these interfaces, so all depend on it.
-	result.inputs['__v3_c_flags__'] << deps.files.filter(it != path)
+	result.inputs['__v3_c_flags__'] << v3_native_interface_manifest_files(deps.files, path)
 	result.unassignable = ''
 	return result
 }

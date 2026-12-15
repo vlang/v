@@ -1,4 +1,3 @@
-// vtest build: !windows // SO_REUSEADDR lets two listeners share a port on windows, so the bind error cannot be triggered there
 import net
 import veb
 
