@@ -18,14 +18,20 @@ fn make_test_module() Module {
 	}
 }
 
+fn make_encoding_module() Module {
+	return Module{
+		buf: []u8{cap: 8}
+	}
+}
+
 // push_f32 writes the value as four little-endian bytes.
 fn test_push_f32_is_little_endian() {
-	mut buf := []u8{}
+	mut buf := []u8{cap: 4}
 	push_f32(mut buf, 1.5)
 	// f32 1.5 is 0x3FC00000, least significant byte first.
 	assert buf == [u8(0x00), 0x00, 0xc0, 0x3f]
 
-	mut negative := []u8{}
+	mut negative := []u8{cap: 4}
 	push_f32(mut negative, -1.5)
 	// f32 -1.5 is 0xBFC00000, which must not collapse to the positive pattern.
 	assert negative == [u8(0x00), 0x00, 0xc0, 0xbf]
@@ -34,12 +40,12 @@ fn test_push_f32_is_little_endian() {
 
 // push_f64 writes the value as eight little-endian bytes.
 fn test_push_f64_is_little_endian() {
-	mut buf := []u8{}
+	mut buf := []u8{cap: 8}
 	push_f64(mut buf, 1.5)
 	// f64 1.5 is 0x3FF8000000000000.
 	assert buf == [u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x3f]
 
-	mut negative := []u8{}
+	mut negative := []u8{cap: 8}
 	push_f64(mut negative, -1.5)
 	assert negative == [u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0xbf]
 }
@@ -47,11 +53,11 @@ fn test_push_f64_is_little_endian() {
 // The round trip through the bit pattern must land back on the same float,
 // which is what makes the byte assertions above meaningful.
 fn test_push_float_round_trips_through_bits() {
-	mut buf := []u8{}
+	mut buf := []u8{cap: 4}
 	push_f32(mut buf, 0.15625)
 	assert bits.f32_from_bits(u32(buf[0]) | u32(buf[1]) << 8 | u32(buf[2]) << 16 | u32(buf[3]) << 24) == 0.15625
 
-	mut dbuf := []u8{}
+	mut dbuf := []u8{cap: 8}
 	push_f64(mut dbuf, 0.15625)
 	mut word := u64(0)
 	for i, b in dbuf {
@@ -61,19 +67,19 @@ fn test_push_float_round_trips_through_bits() {
 }
 
 fn test_result_type_encodes_count_then_each_type() {
-	mut mod := make_test_module()
+	mut mod := make_encoding_module()
 	mod.result_type([]ValType{})
 	// Zero results is a bare count byte.
 	assert mod.buf == [u8(0)]
 
-	mod.buf = []u8{}
+	mod.buf.clear()
 	mod.result_type([ValType.i32_t, ValType.f64_t])
 	// Two results, then each type byte in order.
 	assert mod.buf == [u8(2), u8(ValType.i32_t), u8(ValType.f64_t)]
 }
 
 fn test_function_type_encodes_0x60_then_both_result_vectors() {
-	mut mod := make_test_module()
+	mut mod := make_encoding_module()
 	mod.function_type(FuncType{
 		parameters: [ValType.i32_t]
 		results:    [ValType.i64_t]
@@ -82,28 +88,28 @@ fn test_function_type_encodes_0x60_then_both_result_vectors() {
 }
 
 fn test_global_type_encodes_value_type_then_mutability() {
-	mut mod := make_test_module()
+	mut mod := make_encoding_module()
 	mod.global_type(ValType.i32_t, false)
 	assert mod.buf == [u8(ValType.i32_t), u8(0)]
 
-	mod.buf = []u8{}
+	mod.buf.clear()
 	mod.global_type(ValType.f64_t, true)
 	assert mod.buf == [u8(ValType.f64_t), u8(1)]
 }
 
 // `name` is a leb128 length prefix followed by the raw bytes, no terminator.
 fn test_name_encodes_length_then_bytes() {
-	mut mod := make_test_module()
+	mut mod := make_encoding_module()
 	mod.name('')
 	assert mod.buf == [u8(0)]
 
-	mod.buf = []u8{}
+	mod.buf.clear()
 	mod.name('ab')
 	assert mod.buf == [u8(2), u8(`a`), u8(`b`)]
 
 	// A name long enough to need a two-byte leb128 length must not be
 	// truncated to one byte.
-	mod.buf = []u8{}
+	mod.buf.clear()
 	long := 'x'.repeat(128)
 	mod.name(long)
 	assert mod.buf[0] == u8(0x80)
@@ -114,7 +120,7 @@ fn test_name_encodes_length_then_bytes() {
 // start_section writes the section id and returns the offset where the length
 // will be inserted later; it does not write a placeholder byte.
 fn test_start_and_end_section_backfill_the_length() {
-	mut mod := make_test_module()
+	mut mod := make_encoding_module()
 	patch := mod.start_section(Section.type_section)
 	assert mod.buf == [u8(Section.type_section)]
 
@@ -125,7 +131,7 @@ fn test_start_and_end_section_backfill_the_length() {
 }
 
 fn test_start_subsection_writes_id_and_patches_the_length_later() {
-	mut mod := make_test_module()
+	mut mod := make_encoding_module()
 	patch := mod.start_subsection(Subsection.name_function)
 	assert mod.buf == [u8(Subsection.name_function)]
 
@@ -156,7 +162,7 @@ fn test_patch_u32_inserts_the_encoded_value_at_the_position() {
 }
 
 fn test_u32_appends_leb128_in_place() {
-	mut mod := make_test_module()
+	mut mod := make_encoding_module()
 	mod.u32(0)
 	mod.u32(127)
 	mod.u32(128)

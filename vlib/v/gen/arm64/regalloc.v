@@ -33,6 +33,9 @@ const flags_home_base = 32
 // An address consumed by the next load or store needs no register or spill.
 const folded_address_home = 48
 
+// The following addition reads the factors directly with MADD.
+const folded_product_home = 49
+
 // A float value's home is d8-d15, recorded above the integer register numbers.
 const float_home_base = 64
 
@@ -53,7 +56,7 @@ mut:
 	end         int
 	crosses     bool
 	branch_use  bool
-	address_use bool
+	folded_home u8
 }
 
 struct ParamUse {
@@ -331,8 +334,8 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	g.ra_live.clear()
 	for iv in g.ra_list {
 		if iv.end > iv.start && !(has_unmodeled_flow && iv.crosses) {
-			if iv.address_use && !iv.crosses && iv.end == iv.start + 1 {
-				g.regalloc_assign_home(iv.value, folded_address_home, 0)
+			if iv.folded_home != 0 && !iv.crosses && iv.end == iv.start + 1 {
+				g.regalloc_assign_home(iv.value, iv.folded_home, 0)
 				continue
 			}
 			if iv.branch_use && !iv.crosses && iv.end == iv.start + 1 {
@@ -428,7 +431,19 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			g.ra_list[index].branch_use = true
 		} else if g.ra_list[index].start == pos - 1 && ((instr.op == .load && i == 0)
 			|| (instr.op == .store && i == 1 && instr.operands[0] != operand_id)) {
-			g.ra_list[index].address_use = g.can_fold_address(operand, instr)
+			if g.can_fold_address(operand, instr) {
+				g.ra_list[index].folded_home = folded_address_home
+			}
+		} else if instr.op == .add && i == 1 && g.ra_list[index].start == pos - 1
+			&& instr.operands[0] != operand_id && !g.is_float_type(instr.typ) {
+			// Narrow products must wrap before being added to a wider base.
+			value := g.m.values[operand]
+			if value.kind == .instruction && g.m.instrs[value.index].op == .mul {
+				typ := g.m.type_store.types[value.typ]
+				if typ.kind == .int_t && typ.width == 64 {
+					g.ra_list[index].folded_home = folded_product_home
+				}
+			}
 		}
 		if instr.op == .phi {
 			// Used on the incoming edge, at the end of the predecessor.

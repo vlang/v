@@ -1025,6 +1025,46 @@ uses the encoding described below and has SHA-256:
 Its source inventory, syntax-check logs, build logs, binaries, and instruction samples remain in
 `/Users/alex/code/v3-self-90k-artifacts/`.
 
+### Compatibility run for compilers rejecting import shadowing
+
+At the pinned commit, three locals in `vlib/v/transform/transform.v` shadow the imported
+`v.errors` module. If the inventory reports `duplicate of an import symbol` for these bindings,
+use a separate compatibility workload. Start from a fresh detached checkout of
+`2d1367e589ed30c03325e586a8ddfd3bc96c8c3d`. From its root, rename only those three locals and their
+return references. Newer compilers also emit calls to three helpers absent from that checkout.
+Copy `split_next`, `to_lower_ascii_eq`, and `trim_space_eq` from a pinned revision so Clang can
+compile those calls. Both commits must be available locally.
+
+```sh
+(
+  set -eu
+  file=vlib/v/transform/transform.v
+  builtin=vlib/builtin/string.v
+  source=40680da291bb808536db67547aa411edc9e72ef1
+  test "$(git rev-parse HEAD)" = 2d1367e589ed30c03325e586a8ddfd3bc96c8c3d
+  test -z "$(git status --porcelain)"
+  git cat-file -e "$source:$builtin"
+  sed -e '1401,1403s/errors/issues/g' -e '1442,1443s/errors/issues/g' \
+      -e '2191,2192s/errors/issues/g' "$file" > "$file.tmp"
+  test "$(git hash-object "$file.tmp")" = 00cead7e84af3229a31d9f3d9a5c3766d3f39a45
+  cp "$builtin" "$builtin.tmp"
+  git show "$source:$builtin" | sed -n '1244,1271p;1935,1953p;2165,2183p' >> "$builtin.tmp"
+  test "$(git hash-object "$builtin.tmp")" = 90cebd59c645b20154fdcf6b589fc33adab24f5b
+  mv "$file.tmp" "$file"
+  mv "$builtin.tmp" "$builtin"
+)
+```
+
+The adjusted 8,498-file manifest SHA-256 is
+`3e209918dc2a8d5e0e1980d612d2b83ce85b1403994f85d0b20845ec6deee983`.
+On macOS arm64, compiler `f21f8318a6` parsed 527,160 lines in 472 `.v` files and no `.vh` files.
+The sorted list of fixture-relative paths with one newline per path has SHA-256
+`7bcbf2f3bf168665b400755b0336047f3eede62a7fa6c1494e98112b2e8e8273`.
+
+Use the same adjusted tree for both roles and repeat the inventory and paired measurements
+above. Validate the generated C with Clang. Report a separate baseline and the observed line
+count. The original target and historical scores apply only to the unmodified workload.
+
 ## Semantic interning cache comparison
 
 The first source optimization on master `9ca360c4ff` adds an atomic cache of immutable canonical

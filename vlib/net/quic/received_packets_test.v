@@ -10,7 +10,8 @@ fn rp_range(smallest u64, largest u64) AckRange {
 fn test_insert_merges_adjacent_packet_numbers_largest_first() {
 	mut s := ReceivedPacketSet{}
 	assert s.is_empty()
-	for pn in [u64(5), 1, 3, 2, 7] {
+	packet_numbers := [u64(5), 1, 3, 2, 7]!
+	for pn in packet_numbers {
 		assert !s.contains(pn)
 		s.insert(pn)
 	}
@@ -41,13 +42,18 @@ fn test_contains_reports_gaps_as_not_received() {
 // raises the floor, so its packets are still treated as received.
 fn test_insert_caps_ranges_and_raises_the_floor() {
 	mut s := ReceivedPacketSet{}
-	for i in u64(0) .. max_ack_ranges + 3 {
+	for i in u64(0) .. max_ack_ranges {
 		s.insert(i * 2)
 	}
 	assert s.ranges.len == max_ack_ranges
+	assert s.floor == none
+	for i in u64(0) .. 3 {
+		s.insert((max_ack_ranges + i) * 2)
+		assert s.ranges.len == max_ack_ranges
+		assert s.floor? == i * 2
+	}
 	assert s.ranges[0] == rp_range((max_ack_ranges + 2) * 2, (max_ack_ranges + 2) * 2)
 	assert s.ranges.last() == rp_range(6, 6)
-	assert s.floor? == 4
 	assert s.contains(3), 'a gap below the floor counts as received'
 	assert s.contains(0)
 	assert !s.contains(5)
@@ -58,7 +64,8 @@ fn test_insert_caps_ranges_and_raises_the_floor() {
 // straddling `pn` keeps only its part above it.
 fn test_forget_through_trims_ranges_and_raises_the_floor() {
 	mut s := ReceivedPacketSet{}
-	for pn in [u64(1), 2, 3, 4, 5, 8, 9] {
+	packet_numbers := [u64(1), 2, 3, 4, 5, 8, 9]!
+	for pn in packet_numbers {
 		s.insert(pn)
 	}
 	s.forget_through(3)
@@ -74,7 +81,8 @@ fn test_forget_through_trims_ranges_and_raises_the_floor() {
 
 fn test_insert_ignores_a_packet_number_already_held() {
 	mut s := ReceivedPacketSet{}
-	for pn in [u64(1), 2, 3, 7] {
+	packet_numbers := [u64(1), 2, 3, 7]!
+	for pn in packet_numbers {
 		s.insert(pn)
 	}
 	s.insert(2)
@@ -88,14 +96,22 @@ fn test_insert_ignores_a_packet_number_already_held() {
 // and is dropped before processing. One that extends the smallest range is
 // still accepted.
 fn test_full_set_treats_a_packet_it_would_evict_as_received() {
-	mut s := ReceivedPacketSet{}
-	for i in u64(1) .. max_ack_ranges + 1 {
-		s.insert(i * 10)
+	mut s := ReceivedPacketSet{
+		ranges: []AckRange{cap: max_ack_ranges}
 	}
+	for i := max_ack_ranges - 1; i > 0; i-- {
+		pn := u64(i * 10)
+		s.ranges << rp_range(pn, pn)
+	}
+	assert !s.contains(5), 'one range is still available'
+	s.insert(max_ack_ranges * 10)
 	assert s.ranges.len == max_ack_ranges
 	assert s.ranges.last() == rp_range(10, 10)
 	assert s.floor == none
 	assert s.contains(5), 'inserting 5 would evict it at once, so it must never be processed'
+	s.insert(5)
+	assert s.floor == none
+	assert s.ranges.last() == rp_range(10, 10)
 	assert !s.contains(9), '9 extends the smallest range and stays acknowledged'
 	s.insert(9)
 	assert s.ranges.last() == rp_range(9, 10)
