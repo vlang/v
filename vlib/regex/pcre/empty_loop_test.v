@@ -39,3 +39,23 @@ fn test_loops_stop_after_an_empty_iteration() {
 		assert m.groups == c.groups, c.pattern
 	}
 }
+
+fn test_empty_loop_slots_preserve_backtracking_capacity() {
+	text := 'a'.repeat(800)
+	r := pcre.compile('^a*(?:b?)*$')!
+	m := r.find(text) or { panic('expected a match at the default depth') }
+	assert m.text == text
+
+	mut captured := pcre.compile('^(a*)(?:b?)*(?:c?)*$')!
+	captured.max_stack_depth = 3600
+	c := captured.find(text) or { panic('expected a match at the configured depth') }
+	assert c.groups == [text]
+}
+
+fn test_empty_loop_respects_small_stack_depth() {
+	mut r := pcre.compile('^a*(?:b?)*$')!
+	for depth in [0, 2, 16] {
+		r.max_stack_depth = depth
+		assert r.find('a'.repeat(20)) == none
+	}
+}

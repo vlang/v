@@ -28,7 +28,7 @@ Features:
    - '(?s)' Dot-all (dot matches newline).
 
 Configuration:
- - `max_stack_depth`: Controls the dynamic growth limit of the backtracking stack.
+ - `max_stack_depth`: Controls the capacity of the backtracking stack.
     Default is 2048. Increase this value if you encounter complex patterns failing
     on deep recursions/backtracking, or decrease it to limit memory usage.
 
@@ -48,7 +48,7 @@ Key Architectural Features and Optimizations:
  - **Instruction merging**: Consecutive character matches are merged into string blocks.
  - **Bitmap lookups**: ASCII character classes use a 128-bit bitset for O(1) matching.
  - **NFA Virtual Machine**: Executes bytecode instructions to simulate pattern matching.
- - **Dynamic Stack Growth**: Automatically expands the backtracking stack to prevent false negatives.
+ - **Backtracking Stack**: Reserves room for loop positions in every frame.
  - **Zero-Allocation Search**: Reuses a pre-allocated Machine workspace for search operations.
  - **Anchored Optimization**: Patterns starting with '^' skip the scanning loop.
  - **Prefix Skipping**: Uses Boyer-Moore-like skipping for literal prefixes.
@@ -299,10 +299,21 @@ pub fn compile(pattern string) !Regex {
 // new_machine allocates a new VM state machine.
 // This isolates the runtime memory (stack/captures) from the compiled regex, allowing thread-safe usage.
 pub fn (r &Regex) new_machine() Machine {
-	// Pre-allocate enough space for stack and captures to avoid re-allocation in hot path
+	// The original stack admitted frames strictly below max_stack_depth.
+	// Preserve that count, reserving the extra loop positions in each frame.
+	group_slots := r.total_groups * 2
+	frame_size := group_slots + r.loop_slots + 2
+	mut frames := if r.max_stack_depth > 0 {
+		(r.max_stack_depth - 1) / (group_slots + 2)
+	} else {
+		0
+	}
+	if frames > max_int / frame_size {
+		frames = max_int / frame_size
+	}
 	return Machine{
-		stack:    []int{len: r.max_stack_depth}
-		captures: []int{len: r.total_groups * 2 + r.loop_slots}
+		stack:    []int{len: frames * frame_size}
+		captures: []int{len: group_slots + r.loop_slots}
 	}
 }
 
@@ -1067,8 +1078,8 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 		str_len := text.len
 
 		// Cache stack data pointer (cast to typed pointer)
-		mut stack_data := &int(m.stack.data)
-		mut stack_max := m.stack.len
+		stack_data := &int(m.stack.data)
+		stack_max := m.stack.len
 
 		for {
 			// Check if we walked off the program (should be caught by match inst)
@@ -1211,14 +1222,8 @@ fn (r &Regex) vm_match(text string, start_pos int, mut m Machine) ?Match {
 					inst_ptr++
 				}
 				.split {
-					if stack_ptr + frame_size >= stack_max {
-						new_size := stack_max * 2
-						if new_size > r.max_stack_depth {
-							goto backtrack
-						}
-						m.stack.grow_len(new_size)
-						stack_data = &int(m.stack.data) // Pointer might change on realloc
-						stack_max = new_size
+					if stack_max - stack_ptr < frame_size {
+						goto backtrack
 					}
 
 					// Optimization: Unrolled stack push
