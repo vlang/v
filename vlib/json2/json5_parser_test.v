@@ -45,7 +45,7 @@ fn test_parse_empty_object_and_array() {
 }
 
 fn assert_json5_parser_accepts_typed_input(text string) {
-	if _ := decode[int](text, json5: true) {
+	if _ := decode_json5[int](text) {
 		assert false, 'container input must not decode as a number'
 	} else {
 		assert err is JsonDecodeError
@@ -88,7 +88,7 @@ fn commented_json5_nested_array(levels int) string {
 }
 
 fn assert_json5_parser_depth_error(text string, character int) {
-	if _ := decode[int](text, json5: true) {
+	if _ := decode_json5[int](text) {
 		assert false, 'expected JSON5 nesting over the limit to return an error'
 	} else {
 		assert err is JsonScanError
@@ -117,7 +117,7 @@ fn test_json5_typed_decode_rejects_over_parser_limit() {
 
 fn test_json5_nesting_guard_covers_typed_and_reused_decoding() {
 	text := '{key:'.repeat(max_nesting_depth + 1) + '0' + '}'.repeat(max_nesting_depth + 1)
-	if _ := decode[int](text, json5: true) {
+	if _ := decode_json5[int](text) {
 		assert false, 'expected typed JSON5 decoding to reject over-limit nesting'
 	} else {
 		assert err.msg().contains('maximum nesting depth')
@@ -132,9 +132,17 @@ fn test_json5_nesting_guard_covers_typed_and_reused_decoding() {
 	assert false, 'expected JSON5 decode_reuse to reject over-limit nesting'
 }
 
+fn test_json5_typed_decode_selects_json5_syntax_explicitly() {
+	text := "['value',]"
+	assert decode_json5[[]string](text)! == ['value']
+	if _ := decode[[]string](text, json5: true) {
+		assert false, 'decode must continue to reject JSON5 syntax'
+	}
+}
+
 fn test_json5_nesting_counts_tokens_not_delimiter_text() {
 	text := "['" + '['.repeat(max_nesting_depth + 1) + "']"
-	value := decode[Any](text, json5: true) or { panic('string delimiters are not nesting: ${err.msg()}') }
+	value := decode_json5[Any](text) or { panic('string delimiters are not nesting: ${err.msg()}') }
 	assert value is []Any
 	assert (value as []Any)[0].str() == '['.repeat(max_nesting_depth + 1)
 }
