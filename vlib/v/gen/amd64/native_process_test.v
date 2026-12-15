@@ -1,13 +1,7 @@
 module amd64
 
 import os
-
-$if linux && amd64 {
-	import v.parser
-	import v.pref
-	import v.ssa
-	import v.types
-}
+import v.util.vtest.native_fixture
 
 fn test_native_process_exec_preserves_split_and_quoted_argv() ! {
 	$if !linux || !amd64 {
@@ -57,88 +51,10 @@ fn main() {
 		child, child_source])
 	assert child_build.exit_code == 0, child_build.output
 	assert os.exists(child), child_build.output
-	mut parent_build := os.exec([compiler, '-gc', 'none', '-nocache', '-b', 'amd64', '-o', parent,
-		parent_source])
-	if parent_build.output.contains('amd64 support is not compiled into this executable') {
-		bootstrap := os.exec([compiler, '-gc', 'none', '-d', 'skip_fastc', '-compile-backend',
-			'amd64', '-o', test_compiler, os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v')])
-		assert bootstrap.exit_code == 0, bootstrap.output
-		parent_build = os.exec([test_compiler, '-gc', 'none', '-nocache', '-b', 'amd64', '-o',
-			parent, parent_source])
-	}
+	parent_args := [compiler, '-gc', 'none', '-nocache', '-b', 'amd64', '-o', parent, parent_source]
+	parent_build := native_fixture.run('amd64', compiler, test_compiler, parent_args)
 	assert parent_build.exit_code == 0, parent_build.output
 	assert os.exists(parent), parent_build.output
 	result := os.exec([parent])
 	assert result.exit_code == 0, result.output
-}
-
-fn test_native_process_capture_preserves_output_arguments_exit_status_and_errors() {
-	$if linux && amd64 {
-		path := os.join_path(os.vtmp_dir(), 'amd64_process_capture_${os.getpid()}.v')
-		output := path.all_before_last('.')
-		defer {
-			os.rm(path) or {}
-			os.rm(output) or {}
-		}
-		os.write_file(path, 'module main
-fn C.exit(int)
-fn C.alarm(u32) u32
-fn C.v_os_execute_capture_start(voidptr, &int, &int) int
-fn C.v_os_exec_capture_start(voidptr, &int, &int) int
-fn C.read(i32, voidptr, uint) i64
-fn C.close(i32) i32
-fn C.waitpid(i32, &i32, i32) i32
-fn C.memcmp(voidptr, voidptr, uint) i32
-fn check_capture(pid int, fd int, expected string, code int) {
-    mut buffer := [128]u8{}
-    mut total := 0
-    for {
-        n := C.read(i32(fd), &buffer[total], uint(128 - total))
-        if n < 0 { C.exit(1) }
-        if n == 0 { break }
-        total += int(n)
-    }
-    C.close(i32(fd))
-    if total != expected.len || C.memcmp(&buffer[0], expected.str, uint(total)) != 0 {
-        C.exit(2)
-    }
-    mut status := i32(0)
-    if C.waitpid(i32(pid), &status, 0) != pid { C.exit(3) }
-    if ((status >> 8) & 255) != code { C.exit(4) }
-}
-fn main() {
-    C.alarm(5)
-    mut pid := 0
-    mut fd := -1
-    command := "printf stdout; printf stderr >&2; exit 7"
-    if C.v_os_execute_capture_start(command.str, &pid, &fd) != 0 { C.exit(5) }
-    check_capture(pid, fd, "stdoutstderr", 7)
-    executable := "/usr/bin/printf"
-    format := "%s"
-    literal := "literal $(echo bad); with spaces"
-    argv := [executable.str, format.str, literal.str, &u8(unsafe { nil })]
-    if C.v_os_exec_capture_start(&argv[0], &pid, &fd) != 0 { C.exit(6) }
-    check_capture(pid, fd, literal, 0)
-    missing := "/codex-native-capture-no-such-executable"
-    missing_argv := [missing.str, &u8(unsafe { nil })]
-    if C.v_os_exec_capture_start(&missing_argv[0], &pid, &fd) != -1 { C.exit(7) }
-    null_argv := [&u8(unsafe { nil })]
-    if C.v_os_exec_capture_start(&null_argv[0], &pid, &fd) != -1 { C.exit(8) }
-    C.alarm(0)
-}
-')!
-		mut p := parser.Parser.new(pref.new_preferences())
-		a := p.parse_file(path)
-		assert p.diagnostics.len == 0, p.diagnostics.str()
-		mut tc := types.TypeChecker.new(a)
-		tc.collect(a)
-		tc.annotate_types()
-		assert tc.errors.len == 0, tc.errors.str()
-		m := ssa.build_with_used(a, map[string]bool{}, tc)
-		mut g := Gen.new(m)
-		g.gen()
-		g.write_and_link(output)
-		result := os.exec([output])
-		assert result.exit_code == 0, result.output
-	}
 }

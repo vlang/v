@@ -1,4 +1,4 @@
-import math
+import math.bits
 
 fn test_plus_interpolation_keeps_width_and_precision() {
 	x := 3.14159
@@ -13,8 +13,9 @@ fn test_plus_interpolation_keeps_width_and_precision() {
 	negative_zero := -zero
 	assert '${zero:+06.2f}' == '+00.00'
 	assert '${negative_zero:+06.2f}' == '-00.00'
-	assert '${math.inf(1):+08.2f}' == '    +inf'
-	assert '${math.inf(-1):+08.2f}' == '    -inf'
+	inf := bits.f64_from_bits(0x7ff0000000000000)
+	assert '${inf:+08.2f}' == '    +inf'
+	assert '${-inf:+08.2f}' == '    -inf'
 	assert '${x:+.2e}' == '+3.14e+00'
 	assert '${x:+.2E}' == '+3.14E+00'
 	assert '${x:+.3g}' == '+3.14'
@@ -52,7 +53,8 @@ fn test_plus_interpolation_combines_flags_in_any_order() {
 	assert '${f32(x):0-+8.2f}' == '+3.25   '
 	assert '${x:+-12.2e}' == '+3.25e+00   '
 	assert '${x:-+8.3g}' == '+3.25   '
-	assert '${math.inf(1):+-08.2f}' == '+inf    '
+	inf := bits.f64_from_bits(0x7ff0000000000000)
+	assert '${inf:+-08.2f}' == '+inf    '
 	assert '${42:+-6d}' == '+42   '
 	assert '${42:-+6d}' == '+42   '
 	assert '${42:0-+6d}' == '+42   '

@@ -17,7 +17,7 @@ const by_ref = [first, second, third]!
 // mixing references and literals must also work
 const mixed = [first, Info{9, 'literal'}]!
 
-// simple #define'd literal consts must keep working statically
+// Literal constants emitted as C macros must still support static initialization.
 const ia = 5
 const ib = 6
 const int_refs = [ia, ib]!
@@ -40,4 +40,22 @@ fn test_mixed_refs_and_literals() {
 
 fn test_simple_define_consts_still_static() {
 	assert int_refs[0] + int_refs[1] == 11
+}
+
+struct Foo {
+	index int
+}
+
+const foo5 = Foo{
+	index: 5
+}
+const foo2 = Foo{
+	index: 2
+}
+
+const foos = [foo5.index, foo2.index]!
+
+fn test_fixed_array_of_const_struct_fields() {
+	fooz := [foo5.index, foo2.index]!
+	assert foos == fooz
 }

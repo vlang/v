@@ -11,7 +11,9 @@ fn server_thread(c_chan chan int) {
 	mut listener := net.listen_tcp(.ip, ':22444') or { panic(err) }
 	c_chan <- 1
 	mut server := listener.accept() or { panic(err) }
-	server.set_read_timeout(2 * time.second)
+	// A non-blocking read without data still waits for the read timeout, so keep the expected
+	// empty reads short and restore the longer timeout before the client writes.
+	server.set_read_timeout(10 * time.millisecond)
 	server.set_blocking(false) or { panic(err) }
 	read_len = server.read(mut buf) or { // nothing can be read yet
 		assert err.code() in errors_no_data
@@ -23,6 +25,7 @@ fn server_thread(c_chan chan int) {
 		-2
 	}
 	assert read_len == -2 // ensure there is an error with no data
+	server.set_read_timeout(2 * time.second)
 	c_chan <- 2
 	for times < 10 {
 		times++

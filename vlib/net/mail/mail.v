@@ -209,24 +209,46 @@ pub fn parse(raw string) !Message {
 	mut m := Message{}
 	m.from = headers['from'] or { '' }
 	if to := headers['to'] {
-		for addr in to.split(',') {
-			t := addr.trim_space()
-			if t != '' {
-				m.to << t
-			}
-		}
+		m.to = split_address_list(to)
 	}
 	if cc := headers['cc'] {
-		for addr in cc.split(',') {
-			t := addr.trim_space()
-			if t != '' {
-				m.cc << t
-			}
-		}
+		m.cc = split_address_list(cc)
 	}
 	m.subject = headers['subject'] or { '' }
 	m.fill_from_parts([raw], 0)!
 	return m
+}
+
+// split_address_list splits an RFC 5322 address list on the commas that are
+// outside quoted strings and comments, dropping empty entries.
+fn split_address_list(value string) []string {
+	mut addrs := []string{}
+	mut start := 0
+	mut quoted := false
+	mut escaped := false
+	mut comment_depth := 0
+	for i, ch in value {
+		if escaped {
+			escaped = false
+		} else if ch == `\\` && (quoted || comment_depth > 0) {
+			escaped = true
+		} else if quoted {
+			if ch == `"` {
+				quoted = false
+			}
+		} else if ch == `"` && comment_depth == 0 {
+			quoted = true
+		} else if ch == `(` {
+			comment_depth++
+		} else if ch == `)` && comment_depth > 0 {
+			comment_depth--
+		} else if ch == `,` && comment_depth == 0 {
+			addrs << value[start..i]
+			start = i + 1
+		}
+	}
+	addrs << value[start..]
+	return addrs.map(it.trim_space()).filter(it != '')
 }
 
 // parse_headers folds continuation lines and lowercases field names.
