@@ -165,6 +165,51 @@ fn test_local_address_selects_single_frame_relative_instruction() {
 	]
 }
 
+fn test_scalar_zero_stores_use_zero_register() {
+	for width in [8, 16, 32, 64] {
+		mut m := ssa.Module.new()
+		typ := m.type_store.get_int(width)
+		f := m.new_function('clear', ssa.TypeID(0))
+		block := m.add_block(f, 'entry')
+		ptr := m.add_value(.argument, m.type_store.get_ptr(typ), 'dst', 0)
+		m.func_add_param(f, ptr)
+		zero := m.get_or_add_const(typ, '0')
+		store := m.add_instr(.store, block, ssa.TypeID(0), [zero, ptr])
+		mut g := Gen.new(m)
+		g.reset_value_slots(&m.funcs[f])
+		g.set_stack_slot(ptr, -8)
+		g.gen_instr(store)
+		word := match width {
+			8 { asm_str_imm_b(xzr, Reg(9), 0) }
+			16 { asm_str_imm_h(xzr, Reg(9), 0) }
+			32 { asm_str_imm_w(xzr, Reg(9), 0) }
+			else { asm_str_imm(xzr, Reg(9), 0) }
+		}
+		assert g.text_words == [asm_ldur(Reg(9), fp, -8), word]
+	}
+}
+
+fn test_negative_zero_store_preserves_float_sign() {
+	mut m := ssa.Module.new()
+	typ := m.type_store.get_float(64)
+	f := m.new_function('store_float', ssa.TypeID(0))
+	block := m.add_block(f, 'entry')
+	ptr := m.add_value(.argument, m.type_store.get_ptr(typ), 'dst', 0)
+	m.func_add_param(f, ptr)
+	zero := m.get_or_add_const(typ, '-0.0')
+	store := m.add_instr(.store, block, ssa.TypeID(0), [zero, ptr])
+	mut g := Gen.new(m)
+	g.reset_value_slots(&m.funcs[f])
+	g.set_stack_slot(ptr, -8)
+	g.gen_instr(store)
+	assert g.text_words == [
+		asm_ldur(Reg(9), fp, -8),
+		asm_movz(Reg(8), 0),
+		asm_movk(Reg(8), 0x8000, 3),
+		asm_str_imm(Reg(8), Reg(9), 0),
+	]
+}
+
 fn test_zero_aggregate_uses_address_fallback_past_immediate_range() {
 	mut m := ssa.Module.new()
 	i64_type := m.type_store.get_int(64)
