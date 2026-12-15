@@ -421,7 +421,7 @@ fn (mut tc TypeChecker) check_comptime_static_method_var_call(id flat.NodeId, no
 				return
 			}
 			if !tc.a.node(arg_id).is_mut && !tc.disable_explicit_mutability {
-				tc.record_error_at(.call_arg_mismatch, 'method `${method.name}` parameter `ctx` is `mut`, so use `mut ${tc.source_text_for_node(arg_id)}` instead', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				tc.record_argument_error(.call_arg_mismatch, 'method `${method.name}` parameter `ctx` is `mut`, so use `mut ${tc.source_text_for_node(arg_id)}` instead', arg_id)
 				return
 			}
 		}
@@ -460,7 +460,7 @@ fn (mut tc TypeChecker) check_comptime_static_method_var_call(id flat.NodeId, no
 					arg_text := tc.source_text_for_node(arg_id)
 					'method `${method.name}` parameter ${param_label} is `mut`, so use `mut ${arg_text}` instead'
 				}
-				tc.record_error_at(.call_arg_mismatch, msg, arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				tc.record_argument_error(.call_arg_mismatch, msg, arg_id)
 				return
 			}
 			if param_index < method.param_is_mut_ref.len && method.param_is_mut_ref[param_index]
@@ -3261,6 +3261,34 @@ fn (tc &TypeChecker) loop_control_keyword_pos(id flat.NodeId, keyword string) to
 	return closest_identifier_span(source, keyword, node.pos.offset, node.pos.id) or { node.pos }
 }
 
+fn (mut tc TypeChecker) report_unreachable_statement(unreachable_id flat.NodeId) {
+	if tc.valid_node_id(unreachable_id) && tc.should_diagnose(unreachable_id) {
+		tc.record_error_at(.return_mismatch, 'unreachable code', unreachable_id, tc.unreachable_statement_diagnostic_pos(unreachable_id))
+	}
+}
+
+fn (mut tc TypeChecker) check_loop_statements(node flat.Node, start int) flat.NodeId {
+	mut sequence_exited := false
+	mut unreachable_id := flat.empty_node
+	for i in start .. node.children_count {
+		child_id := tc.a.child(&node, i)
+		child := tc.a.node(child_id)
+		if child.kind == .label_stmt {
+			sequence_exited = false
+			unreachable_id = flat.empty_node
+		} else if sequence_exited && !tc.valid_node_id(unreachable_id) {
+			unreachable_id = child_id
+		}
+		tc.check_stmt_node(child_id)
+		tc.apply_post_if_exit_smartcasts(child_id)
+		tc.apply_post_assert_smartcasts(child_id)
+		if tc.statement_exits_sequence(child_id, child) {
+			sequence_exited = true
+		}
+	}
+	return unreachable_id
+}
+
 fn (tc &TypeChecker) statement_exits_sequence(id flat.NodeId, node flat.Node) bool {
 	if node.kind == .return_stmt {
 		return true
@@ -3424,7 +3452,7 @@ fn (mut tc TypeChecker) check_map_literal_element_types(id flat.NodeId, node fla
 						value_type: tc.intern_type_reference(expected_value)
 					})
 					actual_map := Type(update_type)
-					tc.record_error_at(.assignment_mismatch, 'invalid map update: expected `${expected_map.name()}`, not `${actual_map.name()}`', update_id, tc.node_value_diagnostic_pos(update_id))
+					tc.record_value_error(.assignment_mismatch, 'invalid map update: expected `${expected_map.name()}`, not `${actual_map.name()}`', update_id)
 				}
 			}
 			continue
@@ -4789,7 +4817,7 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 				// a direct call; only storing or returning it risks escaping.
 			} else {
 				name := tc.a.node(fixed_array_id).value
-				tc.record_error_at(.assignment_mismatch, 'cannot reference fixed array `${name}` outside `unsafe` blocks as it is supposed to be stored on stack', fixed_array_id, tc.node_value_diagnostic_pos(fixed_array_id))
+				tc.record_value_error(.assignment_mismatch, 'cannot reference fixed array `${name}` outside `unsafe` blocks as it is supposed to be stored on stack', fixed_array_id)
 				return
 			}
 		}
@@ -4851,7 +4879,7 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 		payload := unalias_type(child_type.base_type)
 		if payload is Pointer {
 			child_text := tc.source_text_for_node(child_id)
-			tc.record_error_at(.assignment_mismatch, 'type `?${payload.base_type.name()}` is an Option, it must be unwrapped first; use `*${child_text}?` to do it', child_id, tc.node_value_diagnostic_pos(child_id))
+			tc.record_value_error(.assignment_mismatch, 'type `?${payload.base_type.name()}` is an Option, it must be unwrapped first; use `*${child_text}?` to do it', child_id)
 			tc.register_synth_type(id, Type(OptionType{
 				base_type: payload.base_type
 			}))
@@ -5819,7 +5847,7 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		if (actual !is Pointer || tc.is_interface_value_smartcast_reference(child_id))
 			&& child.kind == .ident && !tc.ident_is_mutable_lvalue(child.value)
 			&& !tc.interface_cast_is_readonly_receiver(id, child_id) {
-			tc.record_error_at(.assignment_mismatch, '`${child.value}` is immutable, declare it with `mut` to make it mutable', child_id, tc.node_value_diagnostic_pos(child_id))
+			tc.record_value_error(.assignment_mismatch, '`${child.value}` is immutable, declare it with `mut` to make it mutable', child_id)
 			return
 		}
 	}
@@ -7320,7 +7348,7 @@ fn (mut tc TypeChecker) check_as_expr(id flat.NodeId, node flat.Node) {
 			// smartcast, the expression type is `?T`, but the `as ?T` operation still
 			// applies to the declared sum value rather than to an outer Option.
 			if clean_declared !is SumType && clean_declared !is Interface {
-				tc.record_error_at(.assignment_mismatch, 'variable `${child.value}` is an Option, it must be unwrapped first', child_id, tc.node_value_diagnostic_pos(child_id))
+				tc.record_value_error(.assignment_mismatch, 'variable `${child.value}` is an Option, it must be unwrapped first', child_id)
 				return
 			}
 		}
@@ -7542,9 +7570,9 @@ fn (mut tc TypeChecker) check_in_expr(id flat.NodeId, node flat.Node) {
 				}
 				pattern := flat.source_type_name(pattern_source_id)
 				if flat.source_type_syntax(pattern_source_id).named_type() && !tc.type_name_known(pattern_source_id) {
-					tc.record_error_at(.unknown_type, tc.unknown_type_message(pattern, variant_id), variant_id, tc.node_value_diagnostic_pos(variant_id))
+					tc.record_value_error(.unknown_type, tc.unknown_type_message(pattern, variant_id), variant_id)
 				} else {
-					tc.record_error_at(.condition_mismatch, '`${value_sum_type.name()}` has no variant `${tc.sum_variant_diagnostic_name(pattern)}`', variant_id, tc.node_value_diagnostic_pos(variant_id))
+					tc.record_value_error(.condition_mismatch, '`${value_sum_type.name()}` has no variant `${tc.sum_variant_diagnostic_name(pattern)}`', variant_id)
 				}
 			}
 			if all_type_patterns {
@@ -9509,7 +9537,7 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 			}
 			if const_id := tc.addressed_const_ident(rhs_id) {
 				const_node := tc.a.node(const_id)
-				tc.record_error_at(.assignment_mismatch, 'cannot have mutable reference to const `${const_node.value}`', const_id, tc.node_value_diagnostic_pos(const_id))
+				tc.record_value_error(.assignment_mismatch, 'cannot have mutable reference to const `${const_node.value}`', const_id)
 			}
 			append_rhs_type := if rhs_node.kind == .enum_val
 				&& unalias_type(lhs_array.elem_type) is Enum {
@@ -10582,7 +10610,7 @@ fn (mut tc TypeChecker) check_select_stmt(node flat.Node) {
 			} else {
 				var_node := tc.a.node(var_id)
 				if var_node.kind == .ident && var_node.value == '_' {
-					tc.record_error_at(.assignment_mismatch, 'cannot send on `_`, use `_ := <- quit` instead', var_id, tc.node_value_diagnostic_pos(var_id))
+					tc.record_value_error(.assignment_mismatch, 'cannot send on `_`, use `_ := <- quit` instead', var_id)
 					tc.check_node(recv_id)
 				} else {
 					lhs_type := tc.resolve_lvalue_type(var_id)
@@ -10698,7 +10726,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 		child_id := tc.a.child(&node, i)
 		child := tc.a.node(child_id)
 		if child.kind == .field_init && child.value !in ['init', 'len', 'cap'] {
-			tc.record_error_at(.unknown_field, 'wrong field `${child.value}`, expecting `len`, `cap`, or `init`', child_id, tc.node_value_diagnostic_pos(child_id))
+			tc.record_value_error(.unknown_field, 'wrong field `${child.value}`, expecting `len`, `cap`, or `init`', child_id)
 		}
 	}
 	for field_name in ['init', 'len', 'cap'] {
@@ -11431,7 +11459,7 @@ fn (mut tc TypeChecker) check_option_propagation(id flat.NodeId, source_id flat.
 					return_line := tc.previous_source_line_matching(parent.pos, 'return')
 					tc.record_warning_at(.return_mismatch, 'unwrapping option is redundant as the function returns option', parent_id, token.new_span(return_line.id, return_line.offset, operator_pos.offset))
 				}
-				tc.record_error_at(.assignment_mismatch, 'cannot use `?` on non-option variable `${source.value}` (it was already unwrapped to `${smart_type.name()}` by an earlier none check; use `${source.value}` directly)', source_id, tc.node_value_diagnostic_pos(source_id))
+				tc.record_value_error(.assignment_mismatch, 'cannot use `?` on non-option variable `${source.value}` (it was already unwrapped to `${smart_type.name()}` by an earlier none check; use `${source.value}` directly)', source_id)
 				return
 			}
 		}
@@ -14348,7 +14376,7 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
 			continue
 		}
 		if param.value != '_' && param_names[param.value] {
-			tc.record_error_at(.duplicate_decl, 'redefinition of parameter `${param.value}`', param_id, tc.node_value_diagnostic_pos(param_id))
+			tc.record_value_error(.duplicate_decl, 'redefinition of parameter `${param.value}`', param_id)
 			continue
 		}
 		if param.value != '_' {
@@ -14380,7 +14408,7 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
 		if capture.kind == .ident && capture.is_mut && capture.value.len > 0
 			&& !tc.ident_is_mutable_lvalue(capture.value) {
 			capture_id := tc.a.child(&node, i)
-			tc.record_error_at(.assignment_mismatch, 'original `${capture.value}` is immutable, declare it with `mut` to make it mutable', capture_id, tc.node_value_diagnostic_pos(capture_id))
+			tc.record_value_error(.assignment_mismatch, 'original `${capture.value}` is immutable, declare it with `mut` to make it mutable', capture_id)
 		} else if capture.kind == .ident && !capture.is_mut && !capture_modifier
 			&& capture.value.len > 0 {
 			if owner := tc.cur_scope.lookup_owner_id(capture.name_id()) {
@@ -14391,7 +14419,7 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
 			if capture_type := tc.cur_scope.lookup_id(capture.name_id()) {
 				if tc.type_has_declaration_attribute(capture_type, 'nocopy') {
 					capture_id := tc.a.child(&node, i)
-					tc.record_error_at(.assignment_mismatch, 'cannot capture @[nocopy] struct by value: use a reference instead', capture_id, tc.node_value_diagnostic_pos(capture_id))
+					tc.record_value_error(.assignment_mismatch, 'cannot capture @[nocopy] struct by value: use a reference instead', capture_id)
 				}
 				capture_type_text := tc.current_fn_param_type_text(capture.value) or {
 					capture_type.source_type_id()
@@ -14408,7 +14436,7 @@ fn (mut tc TypeChecker) check_fn_literal(id flat.NodeId, node flat.Node) {
 								tc.record_error_at(.unsupported_generic, 'generic closure fn must specify type parameter, e.g. fn [foo] [T]()', id, node.pos)
 							} else {
 								capture_id := tc.a.child(&node, i)
-								tc.record_error_at(.unsupported_generic, 'Add the generic type `${generic_name}` to the anon fn generic list type, that is currently `[${current_list}]`', capture_id, tc.node_value_diagnostic_pos(capture_id))
+								tc.record_value_error(.unsupported_generic, 'Add the generic type `${generic_name}` to the anon fn generic list type, that is currently `[${current_list}]`', capture_id)
 							}
 						}
 						missing_capture_generic = true
@@ -14713,7 +14741,7 @@ fn (mut tc TypeChecker) check_generic_fn_literal_capture_types(node flat.Node) {
 								tc.record_error_at(.unsupported_generic, 'generic closure fn must specify type parameter, e.g. fn [foo] [T]()', id, child.pos)
 							} else {
 								current_list := literal_generic_params.join(', ')
-								tc.record_error_at(.unsupported_generic, 'Add the generic type `${generic_name}` to the anon fn generic list type, that is currently `[${current_list}]`', capture_id, tc.node_value_diagnostic_pos(capture_id))
+								tc.record_value_error(.unsupported_generic, 'Add the generic type `${generic_name}` to the anon fn generic list type, that is currently `[${current_list}]`', capture_id)
 							}
 						}
 						missing_capture_generic = true
@@ -15169,32 +15197,13 @@ fn (mut tc TypeChecker) check_for_stmt(id flat.NodeId, node flat.Node) {
 	tc.fn_context.unsafe_alias_break_states << []map[string]bool{}
 	tc.fn_context.pointer_alias_break_states << []map[string][]string{}
 	tc.fn_context.pointer_alias_continue_states << []map[string][]string{}
-	mut sequence_exited := false
-	mut unreachable_id := flat.empty_node
-	for i in 3 .. node.children_count {
-		child_id := tc.a.child(&node, i)
-		child := tc.a.node(child_id)
-		if child.kind == .label_stmt {
-			sequence_exited = false
-			unreachable_id = flat.empty_node
-		} else if sequence_exited && !tc.valid_node_id(unreachable_id) {
-			unreachable_id = child_id
-		}
-		tc.check_stmt_node(child_id)
-		tc.apply_post_if_exit_smartcasts(child_id)
-		tc.apply_post_assert_smartcasts(child_id)
-		if tc.statement_exits_sequence(child_id, child) {
-			sequence_exited = true
-		}
-	}
+	unreachable_id := tc.check_loop_statements(node, 3)
 	unsafe_alias_break_states := tc.take_unsafe_reference_alias_loop_break_states()
 	pointer_alias_break_states := tc.take_pointer_binding_loop_break_states()
 	pointer_alias_continue_states := tc.take_pointer_binding_loop_continue_states()
 	unsafe_alias_body := tc.fn_context.unsafe_reference_alias_owners.clone()
 	pointer_alias_body := snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
-	if tc.valid_node_id(unreachable_id) && tc.should_diagnose(unreachable_id) {
-		tc.record_error_at(.return_mismatch, 'unreachable code', unreachable_id, tc.unreachable_statement_diagnostic_pos(unreachable_id))
-	}
+	tc.report_unreachable_statement(unreachable_id)
 	$if ownership ? {
 		body_reaches_post := tc.ownership_statement_sequence_can_reach_loop_post(node, 3)
 		tc.ownership_record_current_loop_iteration_drops(true)
@@ -15952,7 +15961,7 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 			tc.insert_loop_var(key_id, builtin_int_type)
 		} else if same_low {
 			if has_val {
-				tc.record_error_at(.cannot_index, 'for in: cannot index `int`', container_id, tc.node_value_diagnostic_pos(container_id))
+				tc.record_value_error(.cannot_index, 'for in: cannot index `int`', container_id)
 				tc.insert_loop_var(key_id, builtin_int_type)
 				tc.insert_loop_var(val_id, builtin_void_type)
 			} else {
@@ -15964,7 +15973,7 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		} else if clean is Map {
 			tc.check_for_in_mutable_container(node, key_id, val_id, container_id, clean)
 			if !has_val {
-				tc.record_error_at(.cannot_index, 'declare a key and a value variable when ranging a map: `for key, val in map {`\nuse `_` if you do not need the variable', key_id, tc.node_value_diagnostic_pos(key_id))
+				tc.record_value_error(.cannot_index, 'declare a key and a value variable when ranging a map: `for key, val in map {`\nuse `_` if you do not need the variable', key_id)
 			}
 			tc.insert_for_in_bindings(key_id, val_id, clean.key_type, for_in_ref_binding_type(clean.value_type, yields_ref), node.op == .amp, source_yields_ref)
 		} else if clean is String {
@@ -16068,30 +16077,11 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 			tc.ownership_bind_mut_for_in_var(key_id, val_id, container_id, has_val)
 		}
 	}
-	mut sequence_exited := false
-	mut unreachable_id := flat.empty_node
-	for i in header .. node.children_count {
-		child_id := tc.a.child(&node, i)
-		child := tc.a.node(child_id)
-		if child.kind == .label_stmt {
-			sequence_exited = false
-			unreachable_id = flat.empty_node
-		} else if sequence_exited && !tc.valid_node_id(unreachable_id) {
-			unreachable_id = child_id
-		}
-		tc.check_stmt_node(child_id)
-		tc.apply_post_if_exit_smartcasts(child_id)
-		tc.apply_post_assert_smartcasts(child_id)
-		if tc.statement_exits_sequence(child_id, child) {
-			sequence_exited = true
-		}
-	}
+	unreachable_id := tc.check_loop_statements(node, header)
 	unsafe_alias_break_states := tc.take_unsafe_reference_alias_loop_break_states()
 	pointer_alias_break_states := tc.take_pointer_binding_loop_break_states()
 	pointer_alias_continue_states := tc.take_pointer_binding_loop_continue_states()
-	if tc.valid_node_id(unreachable_id) && tc.should_diagnose(unreachable_id) {
-		tc.record_error_at(.return_mismatch, 'unreachable code', unreachable_id, tc.unreachable_statement_diagnostic_pos(unreachable_id))
-	}
+	tc.report_unreachable_statement(unreachable_id)
 	$if ownership ? {
 		tc.ownership_record_current_loop_iteration_drops(false)
 		tc.ownership_merge_loop_continue_snapshots()
@@ -16219,14 +16209,14 @@ fn (mut tc TypeChecker) check_for_in_binding_name(id flat.NodeId, role string) {
 		return
 	}
 	if reserved_const_type_name(node.value) {
-		tc.record_error_at(.duplicate_decl, 'invalid use of reserved type `${node.value}` as ${role} name', id, tc.node_value_diagnostic_pos(id))
+		tc.record_value_error(.duplicate_decl, 'invalid use of reserved type `${node.value}` as ${role} name', id)
 		return
 	}
 	parent := tc.cur_scope.parent
 	if parent != unsafe { nil } {
 		for name in parent.names {
 			if name == node.value {
-				tc.record_error_at(.duplicate_decl, 'redefinition of ${role} iteration variable `${node.value}`', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.duplicate_decl, 'redefinition of ${role} iteration variable `${node.value}`', id)
 				return
 			}
 		}
@@ -16265,7 +16255,7 @@ fn (mut tc TypeChecker) check_for_in_same_variable(header int, key_id flat.NodeI
 	}
 	if same_low {
 		kind := if is_range { '<range>' } else { 'array' }
-		tc.record_error_at(.cannot_index, 'in a `for x in ${kind}` loop, the key or value iteration variable `${iteration_name}` can not be the same as the low variable', actual_low_id, tc.node_value_diagnostic_pos(actual_low_id))
+		tc.record_value_error(.cannot_index, 'in a `for x in ${kind}` loop, the key or value iteration variable `${iteration_name}` can not be the same as the low variable', actual_low_id)
 	}
 	if !is_range || !tc.valid_node_id(actual_high_id) {
 		return same_low, false
@@ -16277,7 +16267,7 @@ fn (mut tc TypeChecker) check_for_in_same_variable(header int, key_id flat.NodeI
 		same_high = high.kind == .ident && high.value == val.value
 	}
 	if same_high && !same_low {
-		tc.record_error_at(.cannot_index, 'in a `for x in <range>` loop, the key or value iteration variable `${iteration_name}` can not be the same as the high variable', actual_high_id, tc.node_value_diagnostic_pos(actual_high_id))
+		tc.record_value_error(.cannot_index, 'in a `for x in <range>` loop, the key or value iteration variable `${iteration_name}` can not be the same as the high variable', actual_high_id)
 	}
 	return same_low, same_high
 }
@@ -16351,7 +16341,7 @@ fn (mut tc TypeChecker) record_for_in_invalid_selector(id flat.NodeId, node flat
 		return
 	}
 	base := tc.child_of_kind(&node, 0, .ident) or { return }
-	tc.record_error_at(.cannot_index, '`${base.value}` does not return a value', id, tc.node_value_diagnostic_pos(id))
+	tc.record_value_error(.cannot_index, '`${base.value}` does not return a value', id)
 }
 
 fn (mut tc TypeChecker) check_for_in_range_types(low_id flat.NodeId, high_id flat.NodeId) {
@@ -16662,7 +16652,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		}
 		if node.value == 'static' && tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file]
 			&& !tc.current_fn_declared_unsafe() {
-			tc.record_error_at(.assignment_mismatch, 'static variables are supported only in -translated mode, `unsafe{}` blocks, or in `@[unsafe] fn`', lhs_id, tc.node_value_diagnostic_pos(lhs_id))
+			tc.record_value_error(.assignment_mismatch, 'static variables are supported only in -translated mode, `unsafe{}` blocks, or in `@[unsafe] fn`', lhs_id)
 		}
 		tc.check_import_symbol_conflict(lhs_id, lhs_node.value)
 		tc.check_module_name_conflict(lhs_id, lhs_node.value)
@@ -16846,10 +16836,10 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		}
 		tc.record_non_heap_pointer_param_escape(rhs_id)
 		if node.value == 'static' && !tc.static_initializer_is_constant(rhs_id) {
-			tc.record_error_at(.assignment_mismatch, 'cannot initialized static variable with non-constant value', lhs_id, tc.node_value_diagnostic_pos(lhs_id))
+			tc.record_value_error(.assignment_mismatch, 'cannot initialized static variable with non-constant value', lhs_id)
 		}
 		if node.value == 'static' && unalias_type(rhs_type) is Map {
-			tc.record_error_at(.assignment_mismatch, 'maps cannot be static', lhs_id, tc.node_value_diagnostic_pos(lhs_id))
+			tc.record_value_error(.assignment_mismatch, 'maps cannot be static', lhs_id)
 		}
 		if assigned_fn := fn_type_from_type(rhs_type) {
 			return_type_id := assigned_fn.return_type.source_type_id()
@@ -17286,7 +17276,7 @@ fn (mut tc TypeChecker) check_mutable_alias_assignment_lhs(id flat.NodeId, rhs_i
 			base := tc.a.node(base_id)
 			if base.kind == .call && unalias_type(tc.resolve_type(base_id)) is Pointer
 				&& tc.call_immutable_alias_source(base_id) != none {
-				tc.record_error_at(.assignment_mismatch, '`${tc.source_text_for_node(id)}` aliases mutable data from an immutable value', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.assignment_mismatch, '`${tc.source_text_for_node(id)}` aliases mutable data from an immutable value', id)
 				return
 			}
 		}
@@ -17295,7 +17285,7 @@ fn (mut tc TypeChecker) check_mutable_alias_assignment_lhs(id flat.NodeId, rhs_i
 			root_type := unalias_type(tc.resolve_type(root_id))
 			if root.kind == .ident && (root_type is Pointer || root_type is ArrayFixed)
 				&& tc.fn_context.immutable_reference_aliases[root.value] {
-				tc.record_error_at(.assignment_mismatch, '`${tc.source_text_for_node(id)}` aliases mutable data from an immutable value', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.assignment_mismatch, '`${tc.source_text_for_node(id)}` aliases mutable data from an immutable value', id)
 			}
 		}
 		return
@@ -18300,23 +18290,27 @@ fn (mut tc TypeChecker) track_method_value_local(lhs_id flat.NodeId, rhs_id flat
 	}
 }
 
-fn (mut tc TypeChecker) mark_method_value_local_owner(name string) {
-	if tc.cur_scope == unsafe { nil } {
+fn add_binding_owner(mut bindings map[string][]ScopeBindingOwner, name string, owner ScopeBindingOwner) {
+	key := owner.storage_key()
+	if key.len == 0 {
 		return
 	}
-	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return }
-	owner_key := owner.storage_key()
-	if owner_key.len == 0 {
-		return
-	}
-	mut owners := tc.fn_context.method_value_local_owners[name] or { []ScopeBindingOwner{} }
+	mut owners := bindings[name] or { []ScopeBindingOwner{} }
 	for existing in owners {
-		if existing.storage_key() == owner_key {
+		if existing.storage_key() == key {
 			return
 		}
 	}
 	owners << owner
-	tc.fn_context.method_value_local_owners[name] = owners
+	bindings[name] = owners
+}
+
+fn (mut tc TypeChecker) mark_method_value_local_owner(name string) {
+	if isnil(tc.cur_scope) {
+		return
+	}
+	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return }
+	add_binding_owner(mut tc.fn_context.method_value_local_owners, name, owner)
 }
 
 fn (mut tc TypeChecker) unmark_current_method_value_local_owner(name string) {
@@ -18415,22 +18409,11 @@ fn (mut tc TypeChecker) track_variadic_fn_value_local(lhs_id flat.NodeId, rhs_id
 }
 
 fn (mut tc TypeChecker) mark_variadic_fn_value_local_owner(name string) {
-	if tc.cur_scope == unsafe { nil } {
+	if isnil(tc.cur_scope) {
 		return
 	}
 	owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) or { return }
-	owner_key := owner.storage_key()
-	if owner_key.len == 0 {
-		return
-	}
-	mut owners := tc.fn_context.fn_value_variadic_local_owners[name] or { []ScopeBindingOwner{} }
-	for existing in owners {
-		if existing.storage_key() == owner_key {
-			return
-		}
-	}
-	owners << owner
-	tc.fn_context.fn_value_variadic_local_owners[name] = owners
+	add_binding_owner(mut tc.fn_context.fn_value_variadic_local_owners, name, owner)
 }
 
 fn (mut tc TypeChecker) unmark_current_variadic_fn_value_local_owner(name string) {
@@ -18475,33 +18458,15 @@ fn (tc &TypeChecker) current_binding_is_variadic_fn_value_local(name string) boo
 }
 
 fn (mut tc TypeChecker) mark_shared_binding_owner(name string, owner ScopeBindingOwner) {
-	owner_key := owner.storage_key()
-	if name == '' || owner_key.len == 0 {
-		return
+	if name != '' {
+		add_binding_owner(mut tc.fn_context.shared_owners, name, owner)
 	}
-	mut owners := tc.fn_context.shared_owners[name] or { []ScopeBindingOwner{} }
-	for existing in owners {
-		if existing.storage_key() == owner_key {
-			return
-		}
-	}
-	owners << owner
-	tc.fn_context.shared_owners[name] = owners
 }
 
 fn (mut tc TypeChecker) mark_shared_array_binding_owner(name string, owner ScopeBindingOwner) {
-	owner_key := owner.storage_key()
-	if name == '' || owner_key.len == 0 {
-		return
+	if name != '' {
+		add_binding_owner(mut tc.fn_context.shared_array_owners, name, owner)
 	}
-	mut owners := tc.fn_context.shared_array_owners[name] or { []ScopeBindingOwner{} }
-	for existing in owners {
-		if existing.storage_key() == owner_key {
-			return
-		}
-	}
-	owners << owner
-	tc.fn_context.shared_array_owners[name] = owners
 }
 
 fn (tc &TypeChecker) current_binding_is_shared(name string) bool {
@@ -20093,13 +20058,13 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 				&& (base_type is String || base_type is Array) {
 				kind := if base_type is String { 'string' } else { 'array' }
 				tc.check_node(rhs_id)
-				tc.record_error_at(.assignment_mismatch, '`${kind}` can not be modified', lhs_id, tc.node_value_diagnostic_pos(lhs_id))
+				tc.record_value_error(.assignment_mismatch, '`${kind}` can not be modified', lhs_id)
 				i += 2
 				continue
 			}
 		}
 		if lhs_node.kind == .ident && lhs_node.value == '_' && node.op != .assign {
-			tc.record_error_at(.assignment_mismatch, 'cannot modify blank `_` identifier', lhs_id, tc.node_value_diagnostic_pos(lhs_id))
+			tc.record_value_error(.assignment_mismatch, 'cannot modify blank `_` identifier', lhs_id)
 			tc.check_node(rhs_id)
 			i += 2
 			continue
@@ -20110,9 +20075,9 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		unknown_assign_ident := lhs_node.kind == .ident && lhs_node.value != '_'
 			&& !tc.lvalue_ident_is_known(lhs_node.value)
 		if nonmut_smartcast_assignment {
-			tc.record_error_at(.assignment_mismatch, 'cannot mutate `${lhs_node.value}` in a non-mut smartcast, use `if mut ${lhs_node.value} ...`', lhs_id, tc.node_value_diagnostic_pos(lhs_id))
+			tc.record_value_error(.assignment_mismatch, 'cannot mutate `${lhs_node.value}` in a non-mut smartcast, use `if mut ${lhs_node.value} ...`', lhs_id)
 		} else if unknown_assign_ident {
-			tc.record_error_at(.unknown_ident, 'undefined ident: `${lhs_node.value}` (use `:=` to declare a variable)', lhs_id, tc.node_value_diagnostic_pos(lhs_id))
+			tc.record_value_error(.unknown_ident, 'undefined ident: `${lhs_node.value}` (use `:=` to declare a variable)', lhs_id)
 		} else {
 			tc.check_lvalue_mutability_with_translated_rules(lhs_id, assignment_is_translated)
 		}
@@ -20127,7 +20092,7 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		if lhs_node.kind == .selector && lhs_type is Void && lhs_node.children_count > 0 {
 			base_id := tc.a.child(&lhs_node, 0)
 			if tc.expr_subtree_has_error(base_id) {
-				tc.record_error_at(.assignment_mismatch, 'unexpected symbol `void`', lhs_id, tc.node_value_diagnostic_pos(lhs_id))
+				tc.record_value_error(.assignment_mismatch, 'unexpected symbol `void`', lhs_id)
 			}
 		}
 		tc.remember_expr_type(lhs_id, lhs_type)

@@ -4772,7 +4772,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 			if param.kind == .param {
 				if param.value.len > 0 && param.value != '_' {
 					if parameter_names[param.value] {
-						tc.record_error_at(.duplicate_decl, 'redefinition of parameter `${param.value}`', param_id, tc.node_value_diagnostic_pos(param_id))
+						tc.record_value_error(.duplicate_decl, 'redefinition of parameter `${param.value}`', param_id)
 						duplicate_parameter_ids[int(param_id)] = true
 					} else {
 						parameter_names[param.value] = true

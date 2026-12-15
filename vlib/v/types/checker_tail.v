@@ -408,7 +408,7 @@ fn (mut tc TypeChecker) check_module_name_conflict(id flat.NodeId, name string) 
 	}
 	if tc.should_check_source_name(id) && name == tc.cur_module
 		&& !tc.current_file_uses_nested_module_path() {
-		tc.record_error_at(.duplicate_decl, 'duplicate of a module name `${name}`', id, tc.node_value_diagnostic_pos(id))
+		tc.record_value_error(.duplicate_decl, 'duplicate of a module name `${name}`', id)
 	}
 	tc.check_imported_module_prefix(id, name, '')
 }
@@ -1638,9 +1638,9 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
 			return
 		}
 		if lock_mode == `r` {
-			tc.record_error_at(.assignment_mismatch, '${root.value} has an `rlock` but needs a `lock`', root_id, tc.node_value_diagnostic_pos(root_id))
+			tc.record_value_error(.assignment_mismatch, '${root.value} has an `rlock` but needs a `lock`', root_id)
 		}
-		tc.record_error_at(.assignment_mismatch, '`${root.value}` is `shared` and needs explicit lock for `v.ast.SelectorExpr`', root_id, tc.node_value_diagnostic_pos(root_id))
+		tc.record_value_error(.assignment_mismatch, '`${root.value}` is `shared` and needs explicit lock for `v.ast.SelectorExpr`', root_id)
 		return
 	}
 	if tc.ident_is_mutable_lvalue(root.value) {
@@ -1658,11 +1658,11 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
 		return
 	}
 	if _ := tc.const_key_for_name(root.value) {
-		tc.record_error_at(.assignment_mismatch, 'cannot modify constant `${root.value}`', root_id, tc.node_value_diagnostic_pos(root_id))
+		tc.record_value_error(.assignment_mismatch, 'cannot modify constant `${root.value}`', root_id)
 		return
 	}
 	if names_fn {
-		tc.record_error_at(.assignment_mismatch, 'cannot assign to function `${root.value}`', root_id, tc.node_value_diagnostic_pos(root_id))
+		tc.record_value_error(.assignment_mismatch, 'cannot assign to function `${root.value}`', root_id)
 		return
 	}
 	owner := tc.cur_scope.lookup_owner_id(root.name_id()) or { return }
@@ -1671,11 +1671,11 @@ fn (mut tc TypeChecker) check_lvalue_mutability(id flat.NodeId) {
 	}
 	if closure_owner := tc.fn_context.closure_copy_owners[root.value] {
 		if owner.storage_key() == closure_owner.storage_key() {
-			tc.record_error_at(.assignment_mismatch, 'the closure copy of `${root.value}` is immutable, declare it with `mut` to make it mutable', root_id, tc.node_value_diagnostic_pos(root_id))
+			tc.record_value_error(.assignment_mismatch, 'the closure copy of `${root.value}` is immutable, declare it with `mut` to make it mutable', root_id)
 			return
 		}
 	}
-	tc.record_error_at(.assignment_mismatch, '`${root.value}` is immutable, declare it with `mut` to make it mutable', root_id, tc.node_value_diagnostic_pos(root_id))
+	tc.record_value_error(.assignment_mismatch, '`${root.value}` is immutable, declare it with `mut` to make it mutable', root_id)
 }
 
 fn (mut tc TypeChecker) check_conditional_lvalue_mutability(id flat.NodeId) {
@@ -1726,7 +1726,7 @@ fn (mut tc TypeChecker) check_lvalue_field_mutability(id flat.NodeId) {
 	if base_type is Interface {
 		for field in tc.interface_field_list(base_type.source_type_id()) {
 			if field.name == node.value && !field.is_mut {
-				tc.record_error_at(.assignment_mismatch, 'field `${node.value}` of interface `${raw_base_type.name()}` is immutable', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.assignment_mismatch, 'field `${node.value}` of interface `${raw_base_type.name()}` is immutable', id)
 				return
 			}
 		}
@@ -2837,7 +2837,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 			if invalid_type := tc.non_file_scope_type(child.value) {
 				if invalid_type is Unknown && invalid_type.reason == 'invalid variable' {
 					tc.check_node(child_id)
-					tc.record_error_at(.return_mismatch, '`${child.value}` used as value', id, tc.noreturn_statement_diagnostic_pos(id))
+					tc.record_noreturn_error(.return_mismatch, '`${child.value}` used as value', id)
 					return
 				}
 			}
@@ -2874,7 +2874,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 			} else {
 				'argument'
 			}
-			tc.record_error_at(.return_mismatch, 'expected `${expected.name()}` ${noun}', id, tc.noreturn_statement_diagnostic_pos(id))
+			tc.record_noreturn_error(.return_mismatch, 'expected `${expected.name()}` ${noun}', id)
 		}
 		return
 	}
@@ -2899,7 +2899,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		}
 		actual := tc.resolve_type(child_id)
 		if child.kind == .none_expr {
-			tc.record_error_at(.return_mismatch, 'Option and Result types have been split, use `?` to return none', id, tc.noreturn_statement_diagnostic_pos(id))
+			tc.record_noreturn_error(.return_mismatch, 'Option and Result types have been split, use `?` to return none', id)
 			tc.record_error_at(.return_mismatch, 'cannot use `none` as Result type in return argument', child_id, child.pos)
 			return
 		}
@@ -2934,7 +2934,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		}
 		actual := tc.resolve_type(child_id)
 		if actual is Void {
-			tc.record_error_at(.return_mismatch, '`${tc.source_text_for_node(child_id)}` used as value', id, tc.noreturn_statement_diagnostic_pos(id))
+			tc.record_noreturn_error(.return_mismatch, '`${tc.source_text_for_node(child_id)}` used as value', id)
 			return
 		}
 		// Like V1, `return f()` passes on the outcome of another `?` function.
@@ -2953,7 +2953,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		if payload is Alias && unalias_type(payload.base_type) is OptionType
 			&& tc.a.node(child_id).kind == .none_expr {
 			tc.check_node(child_id)
-			tc.record_error_at(.return_mismatch, 'cannot use `none` as type `${payload.base_type.name()}` in return argument', id, tc.noreturn_statement_diagnostic_pos(id))
+			tc.record_noreturn_error(.return_mismatch, 'cannot use `none` as type `${payload.base_type.name()}` in return argument', id)
 			return
 		}
 	}
@@ -3013,7 +3013,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		if raw_child_type is Void {
 			tc.check_node(child_id)
 			if tc.should_diagnose(id) {
-				tc.record_error_at(.return_mismatch, '`${tc.source_text_for_node(child_id)}` used as value', id, tc.noreturn_statement_diagnostic_pos(id))
+				tc.record_noreturn_error(.return_mismatch, '`${tc.source_text_for_node(child_id)}` used as value', id)
 			}
 			return
 		}
@@ -3189,13 +3189,13 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 	}
 	child_value := tc.a.node(child_id)
 	if tc.return_call_has_undefined_receiver(child_id) {
-		tc.record_error_at(.return_mismatch, '`${tc.source_text_for_node(child_id)}` used as value', id, tc.noreturn_statement_diagnostic_pos(id))
+		tc.record_noreturn_error(.return_mismatch, '`${tc.source_text_for_node(child_id)}` used as value', id)
 		return
 	}
 	if child_value.kind == .ident {
 		if invalid_type := tc.non_file_scope_type(child_value.value) {
 			if invalid_type is Unknown && invalid_type.reason == 'invalid variable' {
-				tc.record_error_at(.return_mismatch, '`${child_value.value}` used as value', id, tc.noreturn_statement_diagnostic_pos(id))
+				tc.record_noreturn_error(.return_mismatch, '`${child_value.value}` used as value', id)
 				return
 			}
 		}
@@ -3208,7 +3208,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if child_value.kind == .ident && tc.ident_uses_forbidden_closure_capture(child_value.value) {
-		tc.record_error_at(.return_mismatch, '`${child_value.value}` used as value', id, tc.noreturn_statement_diagnostic_pos(id))
+		tc.record_noreturn_error(.return_mismatch, '`${child_value.value}` used as value', id)
 		return
 	}
 	if expected is OptionType && is_ierror_type(tc.resolve_type(child_id))
@@ -3217,7 +3217,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 			&& tc.a.node(flat.NodeId(tc.fn_context.node_id)).typ == checker_option_void_source_type {
 			return
 		}
-		tc.record_error_at(.return_mismatch, 'Option and Result types have been split, use `!Foo` to return errors', id, tc.noreturn_statement_diagnostic_pos(id))
+		tc.record_noreturn_error(.return_mismatch, 'Option and Result types have been split, use `!Foo` to return errors', id)
 		return
 	}
 	if expected is ResultType {
@@ -14356,7 +14356,7 @@ fn (mut tc TypeChecker) record_mut_pointer_slot_arg_error(node flat.Node, info C
 	argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
 	msg := tc.mut_pointer_slot_arg_error_msg(call_kind, tc.call_argument_target_name(node, info),
 		param_name, argument_number, expected, arg_id)
-	tc.record_error_at(.call_arg_mismatch, msg, arg_id, tc.call_argument_diagnostic_pos(arg_id))
+	tc.record_argument_error(.call_arg_mismatch, msg, arg_id)
 }
 
 fn (tc &TypeChecker) visible_mutation_struct_field_is_public(receiver_type_id u32, field_name string, decl_mod string) ?bool {
@@ -15494,7 +15494,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				multi := tc.resolve_type(arg_id)
 				if multi is MultiReturn {
 					grammar := if expected_count == 1 { 'argument' } else { 'arguments' }
-					tc.record_error_at(.call_arg_mismatch, 'expected ${expected_count} ${grammar}, but got ${found_count} from multi-return ${Type(multi).name()}', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+					tc.record_argument_error(.call_arg_mismatch, 'expected ${expected_count} ${grammar}, but got ${found_count} from multi-return ${Type(multi).name()}', arg_id)
 					return
 				}
 			}
@@ -15606,7 +15606,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				receiver := tc.a.node(recv_id)
 				if receiver.kind == .ident {
 					message := '`${receiver.value}` is immutable, declare it with `mut` to make it mutable'
-					tc.record_error_at(.call_arg_mismatch, message, recv_id, tc.node_value_diagnostic_pos(recv_id))
+					tc.record_value_error(.call_arg_mismatch, message, recv_id)
 				} else {
 					tc.record_error_at(.call_arg_mismatch, 'cannot pass expression as `mut`', recv_id, tc.mutable_receiver_expression_pos(recv_id))
 				}
@@ -15807,7 +15807,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				if !tc.receiver_compatible(actual, expected)
 					&& !tc.type_compatible(actual, expected) {
 					argument_number := multi_param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
-					tc.record_error_at(.call_arg_mismatch, 'cannot use `${actual.name()}` as `${expected.name()}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}` from ${Type(multi_arg_type).name()}', check_arg_id, tc.call_argument_diagnostic_pos(check_arg_id))
+					tc.record_argument_error(.call_arg_mismatch, 'cannot use `${actual.name()}` as `${expected.name()}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}` from ${Type(multi_arg_type).name()}', check_arg_id)
 				}
 			}
 			expanded_arg_offset += multi_arg_type.types.len - 1
@@ -15934,7 +15934,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 					}
 					if tc.call_has_explicit_generic_type_args(node) && !info.has_receiver {
 						argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
-						tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${call_argument_type_name(elem_type)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+						tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${call_argument_type_name(elem_type)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 					} else {
 						arg_text := tc.source_text_for_node(arg_id)
 						actual_display_name := if elem_name_id := tc.current_variadic_param_elem_name(arg_id) {
@@ -15993,7 +15993,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				if is_literal || !same_numeric_type
 					|| !tc.type_compatible(actual_base, expected_base) {
 					argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
-					tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual_push)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+					tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual_push)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 				}
 			}
 			tc.pop_array_dsl_scope(has_dsl_scope)
@@ -16018,7 +16018,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 					|| !call_arg_numeric_type(expected_base)
 					|| actual_base.source_type_id() == expected_base.source_type_id()
 				if !same_numeric_type || !tc.type_compatible(actual_base, expected_base) {
-					tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual_base)}` as argument for `try_pop` (`${call_argument_type_name(expected_base)}` expected)', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+					tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual_base)}` as argument for `try_pop` (`${call_argument_type_name(expected_base)}` expected)', arg_id)
 					tc.pop_array_dsl_scope(has_dsl_scope)
 					continue
 				}
@@ -16027,7 +16027,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		mut_arg_node := tc.a.node(arg_id)
 		if expected !is Pointer && mut_arg_node.kind == .ident
 			&& tc.type_has_declaration_attribute(expected, 'nocopy') {
-			tc.record_error_at(.call_arg_mismatch, 'cannot pass @[nocopy] struct by value: use a reference instead', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'cannot pass @[nocopy] struct by value: use a reference instead', arg_id)
 		}
 		if mut_arg_node.kind == .map_init && mut_arg_node.children_count == 0
 			&& mut_arg_node.source_value_id() == 0 && unalias_type(expected) is Struct {
@@ -16075,9 +16075,9 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			}
 			call_kind := if info.has_receiver { 'method' } else { 'function' }
 			if tc.lock_depth > 0 {
-				tc.record_error_at(.call_arg_mismatch, '${call_kind} with `shared` arguments cannot be called inside `lock`/`rlock` block', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				tc.record_argument_error(.call_arg_mismatch, '${call_kind} with `shared` arguments cannot be called inside `lock`/`rlock` block', arg_id)
 			}
-			tc.record_error_at(.call_arg_mismatch, '${call_kind} `${tc.call_argument_target_name(node, info).all_after_last('.')}` parameter `${param_name}` is `shared`, so use `shared ${tc.source_text_for_node(arg_id)}` instead', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, '${call_kind} `${tc.call_argument_target_name(node, info).all_after_last('.')}` parameter `${param_name}` is `shared`, so use `shared ${tc.source_text_for_node(arg_id)}` instead', arg_id)
 			tc.pop_array_dsl_scope(has_dsl_scope)
 			continue
 		}
@@ -16141,17 +16141,17 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				expected_depth, _ := type_pointer_depth_and_base(expected)
 				tc.record_warning_at(.call_arg_mismatch, 'automatic referencing/dereferencing is deprecated and will be removed soon (got: ${actual_depth} references, expected: ${expected_depth} references)', arg_id, tc.call_argument_diagnostic_pos(arg_id))
 			}
-			tc.record_error_at(.call_arg_mismatch, '${call_kind} `${target}` parameter ${param_label} is `mut`, so use `mut ${arg_text}` instead', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, '${call_kind} `${target}` parameter ${param_label} is `mut`, so use `mut ${arg_text}` instead', arg_id)
 			if call_kind == 'function' && mut_arg_node.kind in [.ident, .array_literal] {
 				argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
 				actual := tc.resolve_type(arg_id)
-				tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			}
 		}
 		if mut_arg_node.is_mut && !param_is_mut {
 			if mut_arg_node.kind == .array_literal {
-				tc.record_error_at(.call_arg_mismatch, 'array literal can not be modified', arg_id, tc.call_argument_diagnostic_pos(arg_id))
-				tc.record_error_at(.call_arg_mismatch, 'cannot pass expression as `mut`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				tc.record_argument_error(.call_arg_mismatch, 'array literal can not be modified', arg_id)
+				tc.record_argument_error(.call_arg_mismatch, 'cannot pass expression as `mut`', arg_id)
 			}
 			param_label := if param_name := tc.source_call_param_name_with_channel_method(info.name, param_idx, channel_method) {
 				'`${param_name}`'
@@ -16159,11 +16159,11 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				'${param_idx + 1 - (if info.has_receiver { 1 } else { 0 })}'
 			}
 			target := tc.call_argument_target_name(node, info).all_after_last('.')
-			tc.record_error_at(.call_arg_mismatch, '`${target}` parameter ${param_label} is not `mut`, `mut` is not needed`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, '`${target}` parameter ${param_label} is not `mut`, `mut` is not needed`', arg_id)
 		}
 		if mut_arg_node.is_mut && mut_arg_node.kind == .ident && param_is_mut
 			&& !tc.ident_is_mutable_lvalue(mut_arg_node.value) {
-			tc.record_error_at(.call_arg_mismatch, '`${mut_arg_node.value}` is immutable, declare it with `mut` to make it mutable', arg_id, tc.node_value_diagnostic_pos(arg_id))
+			tc.record_value_error(.call_arg_mismatch, '`${mut_arg_node.value}` is immutable, declare it with `mut` to make it mutable', arg_id)
 			continue
 		}
 		if mut_arg_node.is_mut && mut_arg_node.kind == .struct_init
@@ -16191,7 +16191,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				} else {
 					tc.pop_array_dsl_scope(has_dsl_scope)
 					argument_number := param_idx + 1 - (if info.has_receiver { 1 } else { 0 })
-					tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual_slot)}` as `${call_argument_type_name(expected_pointer_slot)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+					tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual_slot)}` as `${call_argument_type_name(expected_pointer_slot)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 					continue
 				}
 			}
@@ -16293,11 +16293,11 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			&& tc.private_type_declaration(clean_expected_for_interface.source_type_id()) != none {
 			actual_name := tc.diagnostic_expr_type_name(arg_id, actual)
 			expected_name := tc.diagnostic_type_name(clean_expected_for_interface)
-			tc.record_error_at(.call_arg_mismatch, '`${actual_name}` cannot implement private interface `${expected_name}` of other module', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, '`${actual_name}` cannot implement private interface `${expected_name}` of other module', arg_id)
 			continue
 		}
 		if clean_expected_for_interface is Interface && unalias_type(actual) is FnType {
-			tc.record_error_at(.call_arg_mismatch, 'cannot implement interface `${clean_expected_for_interface.name()}` using function', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'cannot implement interface `${clean_expected_for_interface.name()}` using function', arg_id)
 			continue
 		}
 		mut compatible_interface_value_arg := false
@@ -16342,7 +16342,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 					expected_display = flat.source_type_name(tc.diagnostic_fn_type_id(param_texts[param_idx]))
 				}
 			}
-			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_display}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_display}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			continue
 		}
 		if info.name.starts_with('C.') && expected_value is ArrayFixed
@@ -16357,7 +16357,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				|| tc.c_type(pointer.base_type) == tc.c_type(tc.c_fixed_array_pointee_storage_type(expected_value.elem_type)) {
 				continue
 			}
-			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			continue
 		}
 		// IError stringification is valid in interpolation/printing, but an error
@@ -16367,14 +16367,14 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			if info.name == 'error' {
 				tc.record_warning_at(.call_arg_mismatch, '`error(err)` can be shortened to just `err`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
 			}
-			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `string` in argument 1 to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `string` in argument 1 to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			continue
 		}
 		if expected_display := tc.bare_generic_fntype_call_param_display(info.name, param_idx) {
 			if unalias_type(actual) is FnType {
 				actual_display := call_argument_type_name(actual)
 				if actual_display != expected_display {
-					tc.record_error_at(.call_arg_mismatch, 'cannot use `${actual_display}` as `${expected_display}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+					tc.record_argument_error(.call_arg_mismatch, 'cannot use `${actual_display}` as `${expected_display}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 					continue
 				}
 			}
@@ -16394,11 +16394,11 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			if tc.is_zero_literal(arg_id) {
 				continue
 			}
-			tc.record_error_at(.call_arg_mismatch, 'expression cannot be passed as `voidptr`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'expression cannot be passed as `voidptr`', arg_id)
 			return
 		}
 		if negative_unsigned_literal {
-			tc.record_error_at(.call_arg_mismatch, 'cannot use literal signed integer as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'cannot use literal signed integer as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			continue
 		}
 		if expected is Pointer
@@ -16429,7 +16429,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				} else {
 					call_argument_type_name(expected)
 				}
-				tc.record_error_at(.call_arg_mismatch, 'literal argument cannot be passed as reference parameter `${reference_name}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				tc.record_argument_error(.call_arg_mismatch, 'literal argument cannot be passed as reference parameter `${reference_name}`', arg_id)
 				continue
 			}
 		}
@@ -16460,10 +16460,10 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				continue
 			}
 			if channel_method == .try_pop && param_idx == 1 {
-				tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as argument for `try_pop` (`${call_argument_type_name(expected)}` expected)', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as argument for `try_pop` (`${call_argument_type_name(expected)}` expected)', arg_id)
 				continue
 			}
-			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${call_argument_type_name(expected)}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			continue
 		}
 		arg_node := tc.a.node(arg_id)
@@ -16494,7 +16494,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			} else {
 				call_argument_type_name(expected)
 			}
-			tc.record_error_at(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_name}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'cannot use `${tc.diagnostic_expr_type_name(arg_id, actual)}` as `${expected_name}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			continue
 		}
 		spawn_rvalue_address := expected_pointer_depth == actual_pointer_depth + 1
@@ -16578,12 +16578,12 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				actual_name
 			}
 			expected_display := call_argument_type_name(expected)
-			tc.record_error_at(.call_arg_mismatch, 'cannot use `${actual_display}` as `${expected_display}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'cannot use `${actual_display}` as `${expected_display}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			continue
 		}
 		if expected_value is OptionType && actual is Pointer
 			&& unalias_type(expected_value.base_type) !is Pointer && !compatible_interface_value_arg {
-			tc.record_error_at(.call_arg_mismatch, 'cannot use `&${actual.base_type.name()}` as `?${expected_value.base_type.name()}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, 'cannot use `&${actual.base_type.name()}` as `?${expected_value.base_type.name()}` in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 			continue
 		}
 		if tc.addressed_bare_generic_value_mismatch(arg_id, actual, expected) {
@@ -16708,7 +16708,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 				continue
 			}
 			if actual is OptionType && expected !is OptionType {
-				tc.record_error_at(.call_arg_mismatch, 'cannot use `?${actual.base_type.name()}` as `${expected.name()}`, it must be unwrapped first in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				tc.record_argument_error(.call_arg_mismatch, 'cannot use `?${actual.base_type.name()}` as `${expected.name()}`, it must be unwrapped first in argument ${argument_number} to `${tc.call_argument_target_name(node, info)}`', arg_id)
 				continue
 			}
 			actual_display := tc.diagnostic_expr_type_name(arg_id, actual)
@@ -16731,7 +16731,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 					continue
 				}
 			}
-			tc.record_error_at(.call_arg_mismatch, message, arg_id, tc.call_argument_diagnostic_pos(arg_id))
+			tc.record_argument_error(.call_arg_mismatch, message, arg_id)
 		}
 	}
 	for arg_id in pointer_slot_call_args {
@@ -17543,9 +17543,9 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		}
 		if !tc.expr_compatible(arg_id, actual, array_type.elem_type) {
 			if unalias_type(actual) is OptionType {
-				tc.record_error_at(.call_arg_mismatch, 'cannot use `${actual.name()}` as `${array_type.elem_type.name()}`, it must be unwrapped first in argument 1 to `.${method}()`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				tc.record_argument_error(.call_arg_mismatch, 'cannot use `${actual.name()}` as `${array_type.elem_type.name()}`, it must be unwrapped first in argument 1 to `.${method}()`', arg_id)
 			} else {
-				tc.record_error_at(.call_arg_mismatch, 'cannot use `${actual.name()}` as `${array_type.elem_type.name()}` in argument 1 to `.${method}()`', arg_id, tc.call_argument_diagnostic_pos(arg_id))
+				tc.record_argument_error(.call_arg_mismatch, 'cannot use `${actual.name()}` as `${array_type.elem_type.name()}` in argument 1 to `.${method}()`', arg_id)
 			}
 		}
 		return true
@@ -17916,7 +17916,7 @@ fn (mut tc TypeChecker) check_array_sort_call(id flat.NodeId, node flat.Node, ca
 	}
 	if invalid_id := tc.sort_first_invalid_ident(arg_id) {
 		invalid := tc.a.nodes[int(invalid_id)]
-		tc.record_error_at(.unknown_ident, 'can not access external variable `${invalid.value}`', invalid_id, tc.node_value_diagnostic_pos(invalid_id))
+		tc.record_value_error(.unknown_ident, 'can not access external variable `${invalid.value}`', invalid_id)
 		if tc.cur_scope.lookup_id(invalid.name_id()) == none {
 			tc.record_error_at(.call_arg_mismatch, '`.sort()` can only use `a` or `b` as argument, e.g. `arr.sort(a < b)`', id, method_pos)
 		}
@@ -22490,7 +22490,7 @@ fn (mut tc TypeChecker) enable_explicit_mut_smartcast_target(id flat.NodeId) {
 	}
 	owner := tc.cur_scope.lookup_owner_id(root.name_id()) or { return }
 	if !tc.ident_is_mutable_lvalue(root.value) {
-		tc.record_error_at(.assignment_mismatch, '`${root.value}` is immutable, declare it with `mut` to make it mutable', root_id, tc.node_value_diagnostic_pos(root_id))
+		tc.record_value_error(.assignment_mismatch, '`${root.value}` is immutable, declare it with `mut` to make it mutable', root_id)
 	}
 	tc.prepare_mut_local_owner_write()
 	tc.fn_context.mut_local_owners[root.value] = owner
@@ -22769,7 +22769,7 @@ fn (mut tc TypeChecker) check_sum_reference_argument(id flat.NodeId, actual &Typ
 		return true
 	}
 	message := 'sum type reference requires `${sum.name()}` storage'
-	tc.record_error_at(.call_arg_mismatch, message, id, tc.call_argument_diagnostic_pos(id))
+	tc.record_argument_error(.call_arg_mismatch, message, id)
 	return false
 }
 

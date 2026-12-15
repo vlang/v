@@ -3802,24 +3802,7 @@ fn (mut tc TypeChecker) record_error(kind TypeErrorKind, msg string, node flat.N
 	if !tc.should_diagnose(node) {
 		return
 	}
-	tc.errors << TypeError{
-		msg:        tc.named_variant_diagnostic(msg, node)
-		kind:       kind
-		node:       node
-		file:       tc.cur_file
-		node_kind:  if int(node) >= 0 && int(node) < tc.a.nodes.len {
-			tc.a.nodes[int(node)].kind.str()
-		} else {
-			''
-		}
-		node_value: if int(node) >= 0 && int(node) < tc.a.nodes.len {
-			tc.a.nodes[int(node)].value_text()
-		} else {
-			''
-		}
-		node_pos:   tc.node_position_string(node)
-		pos:        tc.node_pos(node)
-	}
+	tc.errors << tc.type_error_with_message(kind, tc.named_variant_diagnostic(msg, node), node, tc.node_pos(node))
 }
 
 fn (mut tc TypeChecker) record_error_unfiltered(kind TypeErrorKind, msg string, node flat.NodeId) {
@@ -3835,21 +3818,19 @@ fn (tc &TypeChecker) make_type_error(kind TypeErrorKind, msg string, node flat.N
 }
 
 fn (tc &TypeChecker) make_type_error_at(kind TypeErrorKind, msg string, node flat.NodeId, pos token.Pos) TypeError {
+	message := tc.named_variant_diagnostic(msg, node).replace('[fn(', '[fn (')
+	return tc.type_error_with_message(kind, message, node, pos)
+}
+
+fn (tc &TypeChecker) type_error_with_message(kind TypeErrorKind, message string, node flat.NodeId, pos token.Pos) TypeError {
+	valid := tc.valid_node_id(node)
 	return TypeError{
-		msg:        tc.named_variant_diagnostic(msg, node).replace('[fn(', '[fn (')
+		msg:        message
 		kind:       kind
 		node:       node
 		file:       tc.cur_file
-		node_kind:  if int(node) >= 0 && int(node) < tc.a.nodes.len {
-			tc.a.nodes[int(node)].kind.str()
-		} else {
-			''
-		}
-		node_value: if int(node) >= 0 && int(node) < tc.a.nodes.len {
-			tc.a.nodes[int(node)].value_text()
-		} else {
-			''
-		}
+		node_kind:  if valid { tc.a.nodes[int(node)].kind.str() } else { '' }
+		node_value: if valid { tc.a.nodes[int(node)].value_text() } else { '' }
 		node_pos:   tc.node_position_string(node)
 		pos:        pos
 	}
@@ -3860,6 +3841,18 @@ fn (mut tc TypeChecker) record_error_at(kind TypeErrorKind, msg string, node fla
 		return
 	}
 	tc.errors << tc.make_type_error_at(kind, msg, node, pos)
+}
+
+fn (mut tc TypeChecker) record_value_error(kind TypeErrorKind, msg string, node flat.NodeId) {
+	tc.record_error_at(kind, msg, node, tc.node_value_diagnostic_pos(node))
+}
+
+fn (mut tc TypeChecker) record_argument_error(kind TypeErrorKind, msg string, node flat.NodeId) {
+	tc.record_error_at(kind, msg, node, tc.call_argument_diagnostic_pos(node))
+}
+
+fn (mut tc TypeChecker) record_noreturn_error(kind TypeErrorKind, msg string, node flat.NodeId) {
+	tc.record_error_at(kind, msg, node, tc.noreturn_statement_diagnostic_pos(node))
 }
 
 fn (mut tc TypeChecker) record_ordered_error_at(kind TypeErrorKind, msg string, node flat.NodeId, pos token.Pos, order int) {
@@ -3901,50 +3894,11 @@ fn (mut tc TypeChecker) record_error_with_details_at(kind TypeErrorKind, msg str
 }
 
 fn (mut tc TypeChecker) record_notice_at(kind TypeErrorKind, msg string, node flat.NodeId, pos token.Pos) {
-	if !tc.should_diagnose_notice(node) {
-		return
-	}
-	if tc.notes_are_errors {
-		if tc.errors.any(it.kind == kind && it.msg == msg && it.pos == pos) {
-			return
-		}
-		base := tc.make_type_error_at(kind, msg, node, pos)
-		tc.errors << TypeError{
-			...base
-			severity: 'error:'
-		}
-		return
-	}
-	if tc.notices.any(it.kind == kind && it.msg == msg && it.pos == pos) {
-		return
-	}
-	tc.notices << tc.make_type_error_at(kind, msg, node, pos)
+	tc.record_notice_with_details_at(kind, msg, node, pos, [])
 }
 
 fn (mut tc TypeChecker) record_notice_with_details_at(kind TypeErrorKind, msg string, node flat.NodeId, pos token.Pos, details []string) {
-	if !tc.should_diagnose_notice(node) {
-		return
-	}
-	if tc.notes_are_errors {
-		if tc.errors.any(it.kind == kind && it.msg == msg && it.pos == pos) {
-			return
-		}
-		base := tc.make_type_error_at(kind, msg, node, pos)
-		tc.errors << TypeError{
-			...base
-			details:  details.clone()
-			severity: 'error:'
-		}
-		return
-	}
-	if tc.notices.any(it.kind == kind && it.msg == msg && it.pos == pos) {
-		return
-	}
-	base := tc.make_type_error_at(kind, msg, node, pos)
-	tc.notices << TypeError{
-		...base
-		details: details.clone()
-	}
+	tc.record_notice_or_warning(kind, msg, node, pos, details, '', tc.notes_are_errors)
 }
 
 fn (mut tc TypeChecker) record_warning_at(kind TypeErrorKind, msg string, node flat.NodeId, pos token.Pos) {
@@ -3952,6 +3906,10 @@ fn (mut tc TypeChecker) record_warning_at(kind TypeErrorKind, msg string, node f
 }
 
 fn (mut tc TypeChecker) record_warning_or_error_at(kind TypeErrorKind, msg string, node flat.NodeId, pos token.Pos, as_error bool) {
+	tc.record_notice_or_warning(kind, msg, node, pos, [], 'warning:', as_error)
+}
+
+fn (mut tc TypeChecker) record_notice_or_warning(kind TypeErrorKind, msg string, node flat.NodeId, pos token.Pos, details []string, severity string, as_error bool) {
 	if !tc.should_diagnose_notice(node) {
 		return
 	}
@@ -3959,20 +3917,20 @@ fn (mut tc TypeChecker) record_warning_or_error_at(kind TypeErrorKind, msg strin
 		if tc.errors.any(it.kind == kind && it.msg == msg && it.pos == pos) {
 			return
 		}
-		base := tc.make_type_error_at(kind, msg, node, pos)
-		tc.errors << TypeError{
-			...base
-			severity: 'error:'
-		}
-		return
-	}
-	if tc.notices.any(it.kind == kind && it.msg == msg && it.pos == pos && it.severity == 'warning:') {
+	} else if tc.notices.any(it.kind == kind && it.msg == msg && it.pos == pos
+		&& (severity == '' || it.severity == severity)) {
 		return
 	}
 	base := tc.make_type_error_at(kind, msg, node, pos)
-	tc.notices << TypeError{
+	diagnostic := TypeError{
 		...base
-		severity: 'warning:'
+		details:  details.clone()
+		severity: if as_error { 'error:' } else { severity }
+	}
+	if as_error {
+		tc.errors << diagnostic
+	} else {
+		tc.notices << diagnostic
 	}
 }
 
@@ -8368,7 +8326,7 @@ fn (mut tc TypeChecker) check_selective_const_imports(node flat.Node, module_pat
 			}
 		}
 		if is_const {
-			tc.record_error_at(.duplicate_decl, 'cannot selectively import constant `${child.value}` from `${module_path}`, import `${module_path}` and use `${module_path}.${child.value}` instead', child_id, tc.node_value_diagnostic_pos(child_id))
+			tc.record_value_error(.duplicate_decl, 'cannot selectively import constant `${child.value}` from `${module_path}`, import `${module_path}` and use `${module_path}.${child.value}` instead', child_id)
 			continue
 		}
 		if child.value[0].is_capital() {
@@ -8383,9 +8341,9 @@ fn (mut tc TypeChecker) check_selective_const_imports(node flat.Node, module_pat
 			}
 		}
 		if symbol_name.len == 0 {
-			tc.record_error_at(.unknown_fn, 'module `${module_path}` has no constant or function `${child.value}`', child_id, tc.node_value_diagnostic_pos(child_id))
+			tc.record_value_error(.unknown_fn, 'module `${module_path}` has no constant or function `${child.value}`', child_id)
 		} else if _ := tc.private_declaration(symbol_name) {
-			tc.record_error_at(.unknown_fn, 'module `${module_path}` function `${child.value}()` is private', child_id, tc.node_value_diagnostic_pos(child_id))
+			tc.record_value_error(.unknown_fn, 'module `${module_path}` function `${child.value}()` is private', child_id)
 		}
 	}
 }
@@ -8408,10 +8366,10 @@ fn (mut tc TypeChecker) check_selective_type_imports(node flat.Node, module_path
 		}
 		if symbol_name.len == 0 {
 			display_module_path := tc.diagnostic_module_display_name(module_path)
-			tc.record_error_at(.unknown_type, 'module `${display_module_path}` has no type `${child.value}`', child_id, tc.node_value_diagnostic_pos(child_id))
+			tc.record_value_error(.unknown_type, 'module `${display_module_path}` has no type `${child.value}`', child_id)
 		} else if _ := tc.private_declaration(symbol_name) {
 			display_module_path := tc.diagnostic_module_display_name(module_path)
-			tc.record_error_at(.unknown_type, 'module `${display_module_path}` type `${child.value}` is private', child_id, tc.node_value_diagnostic_pos(child_id))
+			tc.record_value_error(.unknown_type, 'module `${display_module_path}` type `${child.value}` is private', child_id)
 		}
 	}
 }
@@ -13444,7 +13402,7 @@ fn (mut tc TypeChecker) check_selective_builtin_import_diagnostics() {
 			child_id := tc.a.child(node, i)
 			child := tc.a.node(child_id)
 			if child.kind == .ident && is_builtin_type_name(child.value) {
-				tc.record_error_at(.unknown_type, 'cannot import or override builtin type', child_id, tc.node_value_diagnostic_pos(child_id))
+				tc.record_value_error(.unknown_type, 'cannot import or override builtin type', child_id)
 			}
 		}
 	}
@@ -14446,7 +14404,7 @@ fn (mut tc TypeChecker) check_interface_member_names(node flat.Node) {
 		if field.op != .dot && field.value in interface_internal_field_names
 			&& tc.relaxes_identifier_case(field_id) && tc.should_check_source_name(field_id) {
 			// The C struct of an interface already has these members.
-			tc.record_error_at(.duplicate_decl, 'field name `${field.value}` is reserved for the interface value itself', field_id, tc.node_value_diagnostic_pos(field_id))
+			tc.record_value_error(.duplicate_decl, 'field name `${field.value}` is reserved for the interface value itself', field_id)
 			continue
 		}
 		if !tc.should_check_source_name(field_id) || snake_case_name_is_valid(field.value) {
@@ -15775,10 +15733,10 @@ fn (mut tc TypeChecker) check_export_attrs() {
 					field := tc.node_of_kind(field_id, .const_field) or { continue }
 					name := if export_name.len > 0 { export_name } else { field.value }
 					if !is_valid_export_c_name(name) {
-						tc.record_error_at(.unsupported_generic, 'export name `${name}` should be a valid identifier', field_id, tc.node_value_diagnostic_pos(field_id))
+						tc.record_value_error(.unsupported_generic, 'export name `${name}` should be a valid identifier', field_id)
 					}
 					if name in export_symbols {
-						tc.record_error_at(.unsupported_generic, 'duplicate export name `${name}`', field_id, tc.node_value_diagnostic_pos(field_id))
+						tc.record_value_error(.unsupported_generic, 'duplicate export name `${name}`', field_id)
 					} else {
 						export_symbols[name] = field.value
 					}
@@ -15804,7 +15762,7 @@ fn (mut tc TypeChecker) check_export_attrs() {
 					field_id := tc.a.child(&node, field_idx)
 					field := tc.a.node(field_id)
 					if field.value in export_symbols {
-						tc.record_error_at(.unsupported_generic, 'duplicate export name `${field.value}`', field_id, tc.node_value_diagnostic_pos(field_id))
+						tc.record_value_error(.unsupported_generic, 'duplicate export name `${field.value}`', field_id)
 					}
 				}
 			}
@@ -16381,7 +16339,7 @@ fn (mut tc TypeChecker) check_veb_app_method_params(fn_id flat.NodeId, node flat
 		if tc.is_veb_context_type(param_type) {
 			if !param.is_mut {
 				display_type := param.typ_text().trim_left('&').all_after_last('.')
-				tc.record_error_at(.call_arg_mismatch, 'veb app method `${method}` must declare context parameter `${param.value}` as mutable, e.g. `mut ${param.value} ${display_type}`', param_id, tc.node_value_diagnostic_pos(param_id))
+				tc.record_value_error(.call_arg_mismatch, 'veb app method `${method}` must declare context parameter `${param.value}` as mutable, e.g. `mut ${param.value} ${display_type}`', param_id)
 			}
 			continue
 		}
@@ -16389,7 +16347,7 @@ fn (mut tc TypeChecker) check_veb_app_method_params(fn_id flat.NodeId, node flat
 		if clean is String || clean.is_integer() || clean.source_type_id() == flat.source_type_bool || clean is Interface {
 			continue
 		}
-		tc.record_error_at(.call_arg_mismatch, 'veb app method `${method}` parameter `${param.value}` has unsupported type `${param.typ_text()}`; parameters after the context are populated from strings and must be `string`, integer, or `bool`', param_id, tc.node_value_diagnostic_pos(param_id))
+		tc.record_value_error(.call_arg_mismatch, 'veb app method `${method}` parameter `${param.value}` has unsupported type `${param.typ_text()}`; parameters after the context are populated from strings and must be `string`, integer, or `bool`', param_id)
 	}
 }
 
@@ -16459,9 +16417,7 @@ fn (mut tc TypeChecker) check_fn_body(node flat.Node) {
 			break
 		}
 	}
-	if tc.valid_node_id(unreachable_id) && tc.should_diagnose(unreachable_id) {
-		tc.record_error_at(.return_mismatch, 'unreachable code', unreachable_id, tc.unreachable_statement_diagnostic_pos(unreachable_id))
-	}
+	tc.report_unreachable_statement(unreachable_id)
 }
 
 fn (tc &TypeChecker) new_errors_are_forward_decl_unknowns(start int) bool {
@@ -21129,7 +21085,7 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 		tc.record_error_at(.assignment_mismatch, 'enum cannot be empty', node_id, tc.enum_declaration_diagnostic_pos(node_id))
 	}
 	if node.value.len == 1 && node.value[0] >= `A` && node.value[0] <= `Z` {
-		tc.record_error_at(.duplicate_decl, 'single letter capital names are reserved for generic template types.', node_id, tc.node_value_diagnostic_pos(node_id))
+		tc.record_value_error(.duplicate_decl, 'single letter capital names are reserved for generic template types.', node_id)
 	}
 	allow_multiple := tc.declaration_has_attribute(node_id, '_allow_multiple_values')
 		|| tc.translated_files[tc.cur_file]
@@ -21681,31 +21637,31 @@ fn (mut tc TypeChecker) check_const_field_values(node flat.Node) {
 			tc.record_error_at(.duplicate_decl, 'invalid use of reserved type `${field.value}` as a const name', field_id, field.pos)
 		}
 		if tc.checked_const_names[duplicate_key] {
-			tc.record_error_at(.duplicate_decl, 'duplicate const `${field.value}`', field_id, tc.node_value_diagnostic_pos(field_id))
+			tc.record_value_error(.duplicate_decl, 'duplicate const `${field.value}`', field_id)
 		} else {
 			tc.checked_const_names[duplicate_key] = true
 		}
 		if field.value == tc.cur_module && tc.cur_module !in ['', 'main']
 			&& !tc.current_file_uses_nested_module_path() {
-			tc.record_error_at(.duplicate_decl, 'duplicate of a module name `${qname}`', field_id, tc.node_value_diagnostic_pos(field_id))
+			tc.record_value_error(.duplicate_decl, 'duplicate of a module name `${qname}`', field_id)
 		}
 		if field.value != '_' && tc.generated_files.len > 0
 			&& tc.should_check_source_name(field_id)
 			&& tc.type_name_known_in_current_module(field.source_value_id()) {
-			tc.record_error_at(.duplicate_decl, 'const `${field.value}` has the same name as a type', field_id, tc.node_value_diagnostic_pos(field_id))
+			tc.record_value_error(.duplicate_decl, 'const `${field.value}` has the same name as a type', field_id)
 		}
 		if field.value == '_' {
-			tc.record_error_at(.duplicate_decl, 'cannot use `_` as a const name', field_id, tc.node_value_diagnostic_pos(field_id))
+			tc.record_value_error(.duplicate_decl, 'cannot use `_` as a const name', field_id)
 		} else if tc.relaxes_identifier_case(field_id) {
 			if tc.should_check_source_name(field_id) && !field.value.starts_with('C.') {
 				tc.check_generated_value_name(field_id, field.value, 'const name', tc.node_value_diagnostic_pos(field_id))
 			}
 		} else if tc.should_check_source_name(field_id) && !field.value.starts_with('C.')
 			&& field.value != field.value.to_lower() {
-			tc.record_error_at(.duplicate_decl, 'const names cannot contain uppercase letters, use snake_case instead', field_id, tc.node_value_diagnostic_pos(field_id))
+			tc.record_value_error(.duplicate_decl, 'const names cannot contain uppercase letters, use snake_case instead', field_id)
 		}
 		if tc.has_explicit_import(field.value) {
-			tc.record_error_at(.duplicate_decl, 'const `${field.value}` conflicts with imported module `${field.value}`', field_id, tc.node_value_diagnostic_pos(field_id))
+			tc.record_value_error(.duplicate_decl, 'const `${field.value}` conflicts with imported module `${field.value}`', field_id)
 		}
 		expr_id := tc.a.child(field, 0)
 		if cycle_id := tc.find_const_self_reference(expr_id, field.value) {
@@ -24340,11 +24296,11 @@ fn (mut tc TypeChecker) check_comptime_field_selector(id flat.NodeId, node flat.
 		mut field_expr_type := tc.resolve_type(field_expr_id)
 		if loop_var == '' && field_var.kind == .ident
 			&& tc.cur_scope.lookup_id(field_var.name_id()) == none {
-			tc.record_error_at(.unknown_field, '`${field_var.value}` does not return a value', field_expr_id, tc.node_value_diagnostic_pos(field_expr_id))
+			tc.record_value_error(.unknown_field, '`${field_var.value}` does not return a value', field_expr_id)
 			field_expr_type = builtin_void_type
 		}
 		if field_expr_type !is String {
-			tc.record_error_at(.unknown_field, 'expected `string` instead of `${field_expr_type.name()}` (e.g. `field.name`)', field_expr_id, tc.node_value_diagnostic_pos(field_expr_id))
+			tc.record_value_error(.unknown_field, 'expected `string` instead of `${field_expr_type.name()}` (e.g. `field.name`)', field_expr_id)
 		}
 		if loop_var == '' {
 			tc.record_error_at(.unknown_field, 'compile time field access can only be used when iterating over `T.fields`', field_var_id, field_var.pos)
@@ -24357,7 +24313,7 @@ fn (mut tc TypeChecker) check_comptime_field_selector(id flat.NodeId, node flat.
 		tc.check_node(field_expr_id)
 		actual := tc.resolve_type(field_expr_id)
 		if actual !is String {
-			tc.record_error_at(.unknown_field, 'expected `string` instead of `${actual.name()}` (e.g. `field.name`)', field_expr_id, tc.node_value_diagnostic_pos(field_expr_id))
+			tc.record_value_error(.unknown_field, 'expected `string` instead of `${actual.name()}` (e.g. `field.name`)', field_expr_id)
 			tc.register_synth_type(id, builtin_void_type)
 			return true
 		}

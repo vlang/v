@@ -204,9 +204,7 @@ fn (mut tc TypeChecker) check_statement_sequence(node flat.Node, body_start int,
 			sequence_exited = true
 		}
 	}
-	if tc.valid_node_id(unreachable_id) && tc.should_diagnose(unreachable_id) {
-		tc.record_error_at(.return_mismatch, 'unreachable code', unreachable_id, tc.unreachable_statement_diagnostic_pos(unreachable_id))
-	}
+	tc.report_unreachable_statement(unreachable_id)
 }
 
 // match_branch_enum_context uses the first branch's enum result to type later
@@ -1635,7 +1633,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 			&& !tc.mut_param_binding_matches_lvalue(subject.value)
 			&& !tc.current_fn_param_is_receiver(subject.value))
 			|| tc.current_binding_is_shared(subject.value)) {
-		tc.record_error_at(.condition_mismatch, 'missing `*` dereferencing `${subject.value}` in match statement', subject_id, tc.node_value_diagnostic_pos(subject_id))
+		tc.record_value_error(.condition_mismatch, 'missing `*` dereferencing `${subject.value}` in match statement', subject_id)
 		return
 	}
 	missing_non_else := tc.check_match_branch_structure(id, node)
@@ -1741,7 +1739,7 @@ fn (mut tc TypeChecker) check_match_stmt(id flat.NodeId, node flat.Node) {
 							quoted := variants.map('`${it}`')
 							message = '${base_message}.\n${variants.len} possibilities: ${quoted.join(', ')}.'
 						}
-						tc.record_error_at(.condition_mismatch, message, cond_id, tc.node_value_diagnostic_pos(cond_id))
+						tc.record_value_error(.condition_mismatch, message, cond_id)
 					}
 				}
 			}
@@ -3546,7 +3544,7 @@ fn (mut tc TypeChecker) check_is_expr(id flat.NodeId, node flat.Node) {
 	tc.check_node(expr_id)
 	expr_node := tc.a.node(expr_id)
 	if expr_node.is_mut && expr_node.kind == .ident && !tc.ident_is_mutable_lvalue(expr_node.value) {
-		tc.record_error_at(.assignment_mismatch, '`${expr_node.value}` is immutable, declare it with `mut` to make it mutable', expr_id, tc.node_value_diagnostic_pos(expr_id))
+		tc.record_value_error(.assignment_mismatch, '`${expr_node.value}` is immutable, declare it with `mut` to make it mutable', expr_id)
 	}
 	if expr_node.kind == .none_expr && node.value_text() == 'none' {
 		mut op := 'is'
@@ -3605,7 +3603,7 @@ fn (mut tc TypeChecker) check_is_expr(id flat.NodeId, node flat.Node) {
 	}
 	raw_expr_type := tc.resolve_type(expr_id)
 	if raw_expr_type is OptionType {
-		tc.record_error_at(.condition_mismatch, '${tc.source_text_for_node(expr_id)} is an Optional, it needs to be unwrapped first', expr_id, tc.node_value_diagnostic_pos(expr_id))
+		tc.record_value_error(.condition_mismatch, '${tc.source_text_for_node(expr_id)} is an Optional, it needs to be unwrapped first', expr_id)
 		return
 	}
 	mut expr_type := *unalias_type(unwrap_pointer(raw_expr_type))
@@ -7618,7 +7616,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			if !tc.enum_has_field(enum_name_source_id, node.value)
 				&& !tc.enum_member_is_callable(enum_name_source_id, base.source_value_id(), node.value) {
 				enum_name := flat.source_type_name(enum_name_source_id)
-				tc.record_error_at(.unknown_field, 'unknown enum field `${node.value}` for `${enum_name}`', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unknown_field, 'unknown enum field `${node.value}` for `${enum_name}`', id)
 				tc.register_synth_type(id, Type(Enum{
 					name_id: enum_name_source_id
 					is_flag: enum_name_source_id in tc.flag_enums
@@ -7659,7 +7657,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 					tc.register_synth_type(id, inferred)
 					return
 				}
-				tc.record_error_at(.unknown_ident, 'undefined C identifier: `${qname}`', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unknown_ident, 'undefined C identifier: `${qname}`', id)
 				tc.register_synth_type(id, builtin_int_type)
 				return
 			}
@@ -7712,7 +7710,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 					return
 				}
 			}
-			tc.record_error_at(.assignment_mismatch, '`${display_type_name}` must be initialized', id, tc.node_value_diagnostic_pos(id))
+			tc.record_value_error(.assignment_mismatch, '`${display_type_name}` must be initialized', id)
 			tc.register_synth_type(id, builtin_void_type)
 			return
 		}
@@ -7728,7 +7726,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		}
 		if base.value != 'C' && tc.module_member_may_be_type(base.value, node.value)
 			&& is_known_type {
-			tc.record_error_at(.assignment_mismatch, '`${display_type_name}` must be initialized', id, tc.node_value_diagnostic_pos(id))
+			tc.record_value_error(.assignment_mismatch, '`${display_type_name}` must be initialized', id)
 			tc.register_synth_type(id, builtin_void_type)
 			return
 		}
@@ -7747,7 +7745,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		if typ := tc.global_type_for_selector(node) {
 			qname := '${display_module_name}.${node.value}'
 			if _ := tc.private_declaration('${module_name}.${node.value}') {
-				tc.record_error_at(.unknown_ident, 'global `${qname}` is private', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unknown_ident, 'global `${qname}` is private', id)
 			}
 			tc.register_synth_type(id, typ)
 			return
@@ -7755,7 +7753,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		if typ := tc.const_type_for_selector(node) {
 			qname := '${display_module_name}.${node.value}'
 			if _ := tc.private_declaration(qname) {
-				tc.record_error_at(.unknown_type, 'constant `${qname}` is private', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unknown_type, 'constant `${qname}` is private', id)
 			}
 			tc.register_synth_type(id, typ)
 			return
@@ -7784,7 +7782,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			name := '${module_name}.${node.value}'
 			display_name := '${tc.diagnostic_module_display_name(module_name)}.${node.value}'
 			message := util.new_suggestion(name, candidates).say('undefined ident: `${display_name}`')
-			tc.record_error_at(.unknown_ident, message, id, tc.node_value_diagnostic_pos(id))
+			tc.record_value_error(.unknown_ident, message, id)
 			tc.register_synth_type(id, builtin_void_type)
 		}
 		return
@@ -7847,13 +7845,13 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			tc.register_synth_type(id, builtin_void_type)
 			return
 		}
-		tc.record_error_at(.unknown_field, '`${tc.source_text_for_node(base_id)}` does not return a value', id, tc.node_value_diagnostic_pos(id))
+		tc.record_value_error(.unknown_field, '`${tc.source_text_for_node(base_id)}` does not return a value', id)
 		tc.record_enclosing_print_void(id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
 	if base_type is OptionType && node.value !in ['ok', 'value'] {
-		tc.record_error_at(.unknown_field, 'cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`', id, tc.node_value_diagnostic_pos(id))
+		tc.record_value_error(.unknown_field, 'cannot access fields of an Option, handle the error with `or {...}` or propagate it with `?`', id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
@@ -7881,7 +7879,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 	if method_receiver is Struct && tc.struct_field_type(method_receiver.source_type_id(), node.value) == none {
 		method_name, ambiguous := tc.lookup_c_struct_receiver_method(base_type, node.value)
 		if ambiguous {
-			tc.record_error_at(.unknown_field, 'ambiguous method `${node.value}` on `${method_receiver.name()}`', id, tc.node_value_diagnostic_pos(id))
+			tc.record_value_error(.unknown_field, 'ambiguous method `${node.value}` on `${method_receiver.name()}`', id)
 			tc.register_synth_type(id, builtin_void_type)
 			return
 		}
@@ -7890,13 +7888,13 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 				|| tc.fn_key_is_static_associated('${method_receiver.name()}.${node.value}')
 				|| tc.fn_key_is_static_associated(checker_qualified_fn_name(tc.cur_module, '${method_receiver.name()}.${node.value}')))
 			&& !tc.ident_is_call_callee_or_generic_base(id) {
-			tc.record_error_at(.unknown_field, 'unknown method `${node.value}` on `${base_type.name()}`', id, tc.node_value_diagnostic_pos(id))
+			tc.record_value_error(.unknown_field, 'unknown method `${node.value}` on `${base_type.name()}`', id)
 			tc.register_synth_type(id, builtin_void_type)
 			return
 		}
 		if method_name.len > 0 && !tc.ident_is_call_callee_or_generic_base(id) {
 			if _ := tc.private_declaration(method_name) {
-				tc.record_error_at(.unknown_field, 'method `${method_name}` is private', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unknown_field, 'method `${method_name}` is private', id)
 			}
 			c_receiver_method_value = method_name
 			tc.remember_resolved_call(id, method_name)
@@ -7928,7 +7926,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			&& (tc.fn_generic_params[generic_method_key] or { []u32{} }).len > 0 {
 			if receiver !is Struct
 				|| tc.resolve_generic_struct_method(receiver.source_type_id(), node.value) == none {
-				tc.record_error_at(.unsupported_generic, 'cannot use `${tc.source_text_for_node(id)}` as a generic function value', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unsupported_generic, 'cannot use `${tc.source_text_for_node(id)}` as a generic function value', id)
 				tc.register_synth_type(id, tc.fn_type_from_key(generic_method_key) or {
 					builtin_void_type
 				})
@@ -8112,16 +8110,16 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			}
 			clean_base := unalias_type(unwrap_pointer(base_type))
 			if clean_base is Interface {
-				tc.record_error_at(.unknown_field, 'type `${clean_base.name()}` has no field named `${node.value}`', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unknown_field, 'type `${clean_base.name()}` has no field named `${node.value}`', id)
 			} else if clean_base is Struct {
 				if tc.ident_is_multi_pattern_match_subject(base_id) {
-					tc.record_error_at(.unknown_field, 'type `${clean_base.name()}` has no field or method `${node.value}`', id, tc.node_value_diagnostic_pos(id))
+					tc.record_value_error(.unknown_field, 'type `${clean_base.name()}` has no field or method `${node.value}`', id)
 					tc.register_synth_type(id, builtin_void_type)
 					return
 				}
 				if tc.embedded_method_candidates(clean_base.source_type_id(), node.value).len > 1 {
 					// Two embedded structs declare the method, as its call reports.
-					tc.record_error_at(.unknown_field, 'ambiguous method `${node.value}`', id, tc.node_value_diagnostic_pos(id))
+					tc.record_value_error(.unknown_field, 'ambiguous method `${node.value}`', id)
 					tc.register_synth_type(id, builtin_void_type)
 					return
 				}
@@ -8132,11 +8130,11 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 					}
 				}
 				message := util.new_suggestion(node.value, candidates).say('type `${clean_base.name()}` has no field named `${node.value}`')
-				tc.record_error_at(.unknown_field, message, id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unknown_field, message, id)
 			} else if clean_base is SumType {
-				tc.record_error_at(.unknown_field, 'field `${node.value}` does not exist or have the same type in these sumtype `${clean_base.name()}` variants:', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unknown_field, 'field `${node.value}` does not exist or have the same type in these sumtype `${clean_base.name()}` variants:', id)
 			} else {
-				tc.record_error_at(.unknown_field, '`${base_type.name()}` has no property `${node.value}`', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unknown_field, '`${base_type.name()}` has no property `${node.value}`', id)
 			}
 		}
 		tc.register_synth_type(id, builtin_void_type)
@@ -9048,7 +9046,7 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 		}
 		if has_unresolved_generic && (tc.fn_generic_params[name] or { []u32{} }).len > 0 {
 			base_id := tc.a.child(&node, 0)
-			tc.record_error_at(.unsupported_generic, 'a generic fn with generic types, cannot be used outside of another generic fn', base_id, tc.node_value_diagnostic_pos(base_id))
+			tc.record_value_error(.unsupported_generic, 'a generic fn with generic types, cannot be used outside of another generic fn', base_id)
 			tc.register_synth_type(id, tc.fn_type_from_key(name) or { builtin_void_type })
 			return
 		}
@@ -9706,7 +9704,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {
 			if !owner.belongs_to_scope_chain_until(tc.cur_scope, tc.fn_context.closure_scope) {
 				if tc.fn_context.lambda_no_captures {
-					tc.record_error_at(.unknown_ident, 'undefined variable `${name}`', id, tc.node_value_diagnostic_pos(id))
+					tc.record_value_error(.unknown_ident, 'undefined variable `${name}`', id)
 					tc.register_synth_type(id, builtin_void_type)
 					return
 				}
@@ -9721,7 +9719,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 						if callee.kind == .ident
 							&& callee.value in ['print', 'println', 'eprint', 'eprintln'] {
 							tc.record_error_at(.call_arg_mismatch, '`${callee.value}` can not print void expressions', parent_id, parent.pos)
-							tc.record_error_at(.unknown_ident, 'undefined ident: `${name}`', id, tc.node_value_diagnostic_pos(id))
+							tc.record_value_error(.unknown_ident, 'undefined ident: `${name}`', id)
 						}
 					}
 				}
@@ -9791,7 +9789,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		}
 	}
 	if name == '_' {
-		tc.record_error_at(.unknown_ident, 'undefined ident: `_` (may only be used in assignments)', id, tc.node_value_diagnostic_pos(id))
+		tc.record_value_error(.unknown_ident, 'undefined ident: `_` (may only be used in assignments)', id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
@@ -9820,7 +9818,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	if !tc.bare_name_is_const_owned_over_global(name) {
 		if typ := tc.cur_scope.lookup_before_id(name_id, tc.file_scope) {
 			if typ is Unknown && typ.reason == 'invalid variable' {
-				tc.record_error_at(.unknown_ident, 'invalid variable `${name}`', id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unknown_ident, 'invalid variable `${name}`', id)
 				tc.register_synth_type(id, builtin_void_type)
 				tc.fn_context.continue_after_unknown_ident = true
 				return
@@ -9875,9 +9873,9 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		if !tc.ident_is_call_callee_or_generic_base(id) && !tc.expr_is_direct_call_argument(id)
 			&& tc.resolved_fn_value_name(id) == none {
 			message := '`${name}` is a generic fn, you should pass its concrete types, e.g. ${name}[int]'
-			tc.record_error_at(.unsupported_generic, message, id, tc.node_value_diagnostic_pos(id))
+			tc.record_value_error(.unsupported_generic, message, id)
 			if tc.direct_parent_kind(id) == .decl_assign {
-				tc.record_error_at(.unsupported_generic, message, id, tc.node_value_diagnostic_pos(id))
+				tc.record_value_error(.unsupported_generic, message, id)
 			}
 			tc.register_synth_type(id, tc.fn_type_from_key(key) or { builtin_void_type })
 			return
@@ -9893,7 +9891,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	if is_builtin_type_name_id(node.source_value_id())
 		|| (name[0].is_capital() && tc.type_name_known(node.source_value_id()))
 		|| (tc.generated_files.len > 0 && tc.type_name_known_in_current_module(node.source_value_id())) {
-		tc.record_error_at(.assignment_mismatch, '`${name}` must be initialized', id, tc.node_value_diagnostic_pos(id))
+		tc.record_value_error(.assignment_mismatch, '`${name}` must be initialized', id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
@@ -9909,7 +9907,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		// Any other use treats the module as a value, which cgen cannot
 		// emit: it names the module as a C identifier and fails there.
 		if !tc.ident_is_module_selector_base(id) {
-			tc.record_error_at(.unknown_ident, 'module `${name}` is not a value', id, tc.node_value_diagnostic_pos(id))
+			tc.record_value_error(.unknown_ident, 'module `${name}` is not a value', id)
 			tc.register_synth_type(id, unresolved_name_type())
 		}
 		return
@@ -10819,7 +10817,7 @@ fn (mut tc TypeChecker) check_unbound_instance_method_value(id flat.NodeId, node
 		return false
 	}
 	if _ := tc.private_declaration(key) {
-		tc.record_error_at(.unknown_field, 'method `${key}` is private', id, tc.node_value_diagnostic_pos(id))
+		tc.record_value_error(.unknown_field, 'method `${key}` is private', id)
 	}
 	typ := tc.fn_type_from_key(key) or { return false }
 	tc.remember_resolved_fn_value(id, key)
