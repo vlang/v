@@ -1168,7 +1168,8 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 			} else {
 				dest_type := g.ptr_elem_type(ptr_id)
-				if g.is_zero_const(src_id) && g.is_aggregate_type(dest_type) {
+				is_zero := g.is_zero_const(src_id)
+				if is_zero && g.is_aggregate_type(dest_type) {
 					ptr_reg := g.load_val(ptr_id, 9)
 					g.emit_zero_aggregate(ptr_reg, dest_type, g.aggregate_store_size(ptr_id, dest_type))
 					return
@@ -1193,7 +1194,12 @@ fn (mut g Gen) gen_instr(val_id int) {
 				} else {
 					store_typ := if int(dest_type) > 0 { dest_type } else { src_val.typ }
 					ptr_reg, offset := g.memory_address(ptr_id, g.m.type_size(store_typ))
-					src_reg := g.load_val(src_id, 8)
+					// Float constants need their IEEE bits, including the sign of -0.0.
+					src_reg := if is_zero && !g.is_float_type(src_val.typ) {
+						int(xzr)
+					} else {
+						g.load_val(src_id, 8)
+					}
 					g.emit_store_offset(src_reg, ptr_reg, store_typ, offset)
 				}
 			}
@@ -1221,11 +1227,8 @@ fn (mut g Gen) gen_instr(val_id int) {
 							copy_words := (copy_size + 7) / 8
 							total_words := (result_size + 7) / 8
 							g.emit_aggregate_words(ptr_reg, off, copy_words, true)
-							if copy_words < total_words {
-								g.emit_mov_imm(8, 0)
-								for wi in copy_words .. total_words {
-									g.emit_store_fp(8, off + wi * 8)
-								}
+							for wi in copy_words .. total_words {
+								g.emit_store_fp(int(xzr), off + wi * 8)
 							}
 						}
 						return
@@ -1600,20 +1603,12 @@ fn (mut g Gen) gen_instr(val_id int) {
 				ret_size := g.m.type_size(g.cur_func_ret_type)
 				n_words := (ret_size + 7) / 8
 				g.emit_load_fp(9, g.cur_func_sret_offset)
-				if instr.operands.len > 0 && instr.operands[0] > 0 {
-					ret_id := instr.operands[0]
-					if off := g.stack_slot(ret_id) {
-						g.emit_aggregate_words(9, off, n_words, false)
-					} else {
-						g.emit_mov_imm(8, 0)
-						for wi in 0 .. n_words {
-							g.emit_store_reg_offset(Reg(8), Reg(9), wi * 8)
-						}
-					}
+				ret_id := instr.operands[0] or { ssa.ValueID(0) }
+				if off := g.stack_slot(ret_id) {
+					g.emit_aggregate_words(9, off, n_words, false)
 				} else {
-					g.emit_mov_imm(8, 0)
 					for wi in 0 .. n_words {
-						g.emit_store_reg_offset(Reg(8), Reg(9), wi * 8)
+						g.emit_store_reg_offset(xzr, Reg(9), wi * 8)
 					}
 				}
 				g.emit_function_return()
@@ -2155,8 +2150,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 							} else {
 								src_reg := g.load_val(arg_id, 8)
 								g.emit_store_sp(src_reg, stack_off)
-								g.emit_mov_imm(10, 0)
-								g.emit_store_sp(10, stack_off + 8)
+								g.emit_store_sp(int(xzr), stack_off + 8)
 							}
 							stack_off += 16
 						}
@@ -2862,9 +2856,8 @@ fn (mut g Gen) emit_phi_copy_value(src_id int, dst_id int) {
 			g.emit32(asm_mov_reg(Reg(8), Reg(src_reg)))
 		}
 		g.emit_store_fp(8, dst_off)
-		g.emit_mov_imm(8, 0)
 		for wi in 1 .. n_words {
-			g.emit_store_fp(8, dst_off + wi * 8)
+			g.emit_store_fp(int(xzr), dst_off + wi * 8)
 		}
 		return
 	}
@@ -2908,30 +2901,51 @@ fn (mut g Gen) emit32(instr u32) {
 	g.text_words << instr
 }
 
-// emit_mov_imm emits emit mov imm output for arm64.
+// emit_mov_imm materializes a 64-bit constant without loading a literal.
 fn (mut g Gen) emit_mov_imm(reg int, val i64) {
 	if val >= 0 && val < 65536 {
 		g.emit32(asm_movz(Reg(reg), u32(val)))
-	} else if val >= 0 && val < i64(0xFFFFFFFF) {
-		lo := u32(val) & 0xFFFF
-		hi := (u32(val) >> 16) & 0xFFFF
-		g.emit32(asm_movz(Reg(reg), lo))
-		if hi != 0 {
-			g.emit32(asm_movk(Reg(reg), hi, 1))
-		}
-	} else if val < 0 && val >= -65536 {
+		return
+	}
+	if val < 0 && val >= -65536 {
 		g.emit32(asm_movn(Reg(reg), u32(~val)))
-	} else {
-		uval := u64(val)
-		g.emit32(asm_movz(Reg(reg), u32(uval & 0xFFFF)))
-		if (uval >> 16) & 0xFFFF != 0 {
-			g.emit32(asm_movk(Reg(reg), u32((uval >> 16) & 0xFFFF), 1))
+		return
+	}
+	bits := u64(val)
+	if imm := logical_imm_bits(bits) {
+		// ORR Xd, XZR, #mask
+		g.emit32(u32(0xb2000000) | imm | (u32(xzr) << 5) | u32(reg))
+		return
+	}
+	// MOVZ supplies zero halfwords for free, MOVN supplies all-ones halfwords.
+	mut zeros := 0
+	mut ones := 0
+	for hw in 0 .. 4 {
+		part := (bits >> (16 * hw)) & 0xffff
+		if part == 0 {
+			zeros++
+		} else if part == 0xffff {
+			ones++
 		}
-		if (uval >> 32) & 0xFFFF != 0 {
-			g.emit32(asm_movk(Reg(reg), u32((uval >> 32) & 0xFFFF), 2))
+	}
+	invert := ones > zeros
+	fill := if invert { u32(0xffff) } else { u32(0) }
+	mut first := true
+	for hw in 0 .. 4 {
+		part := u32(bits >> (16 * hw)) & 0xffff
+		if part == fill {
+			continue
 		}
-		if (uval >> 48) & 0xFFFF != 0 {
-			g.emit32(asm_movk(Reg(reg), u32((uval >> 48) & 0xFFFF), 3))
+		if first {
+			word := if invert {
+				asm_movn(Reg(reg), part ^ 0xffff)
+			} else {
+				asm_movz(Reg(reg), part)
+			}
+			g.emit32(word | (u32(hw) << 21))
+			first = false
+		} else {
+			g.emit32(asm_movk(Reg(reg), part, hw))
 		}
 	}
 }

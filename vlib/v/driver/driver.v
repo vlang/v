@@ -30681,7 +30681,8 @@ fn resolve_project_sibling_module_path(prefs &pref.Preferences, mod_path string,
 		return ''
 	}
 	path := os.join_path_single(parent, mod_path)
-	if module_path_has_v_sources(path, prefs) {
+	// A nested module may import a standard module with the same short name.
+	if path != importer_dir && module_path_has_v_sources(path, prefs) {
 		return path
 	}
 	return ''
