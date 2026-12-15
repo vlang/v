@@ -13,9 +13,9 @@ fn test_get_bit_negative_small_integers() {
 }
 
 fn test_get_bit_negative_borrow_across_digits() {
+	minus_one := big.one_int.neg()
 	for shift in u32(60) .. 193 {
-		power := big.one_int.left_shift(shift)
-		negative := power.neg()
+		negative := minus_one.left_shift(shift)
 		for index in u32(0) .. shift + 65 {
 			assert negative.get_bit(index) == (index >= shift)
 		}

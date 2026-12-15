@@ -980,6 +980,27 @@ fn test_formatter_does_not_import_lexical_binders() {
 	assert vfmt('lexical_binder_imports_twice', out) == out
 }
 
+fn test_formatter_uses_relocated_vlib_for_implied_imports() ! {
+	root := os.join_path(os.vtmp_dir(), 'vfmt_relocated_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'vlib', 'relocatedmod'))!
+	previous := os.getenv_opt('VEXE')
+	defer {
+		if old := previous {
+			os.setenv('VEXE', old, true)
+		} else {
+			os.unsetenv('VEXE')
+		}
+		os.rmdir_all(root) or {}
+	}
+	os.setenv('VEXE', os.join_path(root, 'v'), true)
+	source := 'fn main() {\n\trelocatedmod.run()\n\tprintln(time.now())\n}\n'
+	out := vfmt('relocated_import', source)
+	assert out.contains('import relocatedmod'), out
+	assert !out.contains('import time'), out
+	os.mkdir(os.join_path(root, 'vlib', 'time'))!
+	assert vfmt('relocated_time', source).contains('import time')
+}
+
 fn test_formatter_resolves_implied_imports_in_selector_scope() {
 	source := 'struct Clock {\n\tnow int\n}\n\nfn shadow(time Clock) {\n\tprintln(time.now)\n}\n\nfn use_module() {\n\tprintln(time.now())\n}\n'
 	out := vfmt('scope_aware_implied_import', source)
@@ -1931,6 +1952,13 @@ fn test_formatter_writes_embed_defaults_without_an_empty_type_column() {
 	formatted := vfmt('embed_default_input', input)
 	assert formatted == expected
 	assert vfmt('embed_default_twice', formatted) == formatted
+}
+
+// An imported embed is stored as an embed, not as a field without a type, and must keep its
+// default too.
+fn test_formatter_keeps_imported_embed_defaults() {
+	source := 'module main\n\nimport mod\n\nstruct One {\n\tmod.Type = mod.Type{\n\t\tidx: 8\n\t}\nmut:\n\tone int\n}\n'
+	assert vfmt('imported_embed_default', source) == source
 }
 
 // `typeof(expr)` in a type position is linked to its expression by the

@@ -184,9 +184,10 @@ fn main() {
 ```
 
 For a struct type, `?T{}` is `none`. Return `$zero(T)` as `?T` to create a present
-option containing the default value, including declared field defaults:
+option containing the default value, including declared field defaults.
+`generic_optional_default_test.v` checks this example.
 
-```v
+```v ignore
 struct Config {
 	count int = 42
 }

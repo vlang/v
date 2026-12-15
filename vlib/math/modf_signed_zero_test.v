@@ -1,14 +1,14 @@
 module math
 
 fn test_modf_preserves_zero_signs() {
-	for value in [0.0, -0.0, 2.0, -2.0] {
+	for value in [0.0, -0.0, 2.0, -2.0]! {
 		integer, fraction := modf(value)
 		assert integer == value
 		assert fraction == 0.0
 		assert signbit(integer) == signbit(value)
 		assert signbit(fraction) == signbit(value)
 	}
-	for value in [0.25, -0.25] {
+	for value in [0.25, -0.25]! {
 		integer, fraction := modf(value)
 		assert integer == 0.0
 		assert fraction == value
