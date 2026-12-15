@@ -10540,7 +10540,8 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	// parameter, as for a guard binding (`if val := t[k]`): the caller keeps owning the
 	// element, so the local neither moves it out of the container nor drops it.
 	if tc.autofree_mode && lhs_name != rhs_name && !lhs_name.contains_any('.[')
-		&& tc.ownership_expr_is_value_param_element(rhs_id) {
+		&& (tc.ownership_expr_is_value_param_element(rhs_id)
+			|| tc.ownership_unsafe_map_pointer_element(rhs_id)) {
 		st.owned_vars.delete(lhs_name)
 		st.owned_var_types.delete(lhs_name)
 		return
@@ -10701,6 +10702,16 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		st.owned_vars.delete(lhs_name)
 		st.owned_var_types.delete(lhs_name)
 	}
+}
+
+// An unsafe index through a map pointer reads the owner's slot even when a
+// call returns the pointer. The resulting local aliases the stored value.
+fn (tc &TypeChecker) ownership_unsafe_map_pointer_element(id flat.NodeId) bool {
+	clean := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean) || tc.a.node(clean).kind != .block { return false }
+	index := tc.ownership_unwrap_unsafe_value(clean)
+	if index == clean || !tc.ownership_guard_source_is_map_lookup(index) { return false }
+	return unalias_type(tc.resolve_type(tc.a.child(tc.a.node(index), 0))) is Pointer
 }
 
 // ownership_expr_is_value_param_element reports whether `id` directly indexes an element
