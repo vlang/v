@@ -206,6 +206,20 @@ fn main() {
 }
 '
 
+const alloc_many_source = '
+fn main() {
+	mut keep := []&u8{}
+	for _ in 0 .. 200_000 {
+		keep << unsafe { malloc(16) }
+	}
+	unsafe {
+		for p in keep {
+			free(voidptr(p))
+		}
+	}
+}
+'
+
 fn test_checked_index_rejects_out_of_bounds() {
 	res := run_checked_alloc(alloc_index_oob_source, 'index_oob')!
 	assert res.exit_code != 0
@@ -221,4 +235,9 @@ fn test_checked_index_rejects_cross_object_provenance() {
 	res := run_checked_alloc(alloc_index_provenance_source, 'index_prov')!
 	assert res.exit_code != 0
 	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
+}
+
+fn test_checked_registry_scales_with_many_live_allocations() {
+	res := run_checked_alloc(alloc_many_source, 'many')!
+	assert res.exit_code == 0, res.output
 }
