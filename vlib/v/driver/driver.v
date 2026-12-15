@@ -11430,11 +11430,12 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 		if arg in ['-prod', '-no-prod-options', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
 			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
 			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-no-bounds-checking', '-nofloat', '-autofree', '-manualfree',
-			'-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent', '-W', '-w',
-			'-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl', '-glibc',
-			'-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict', '-building-v',
-			'-building_v', '-strict-c', '-error-c-std-downgrade', macos_v3_compat_c99_flag]
+			'-force-bounds-checking', '-checked-unsafe', '-no-bounds-checking', '-nofloat',
+			'-autofree', '-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc',
+			'-no-preludes', '-silent', '-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit',
+			'--no-memory-limit', '-musl', '-glibc', '-ownership', '--ownership', '-no-std', '--no-std',
+			'-strict', '-cstrict', '-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
+			macos_v3_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
 			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
 			flags << arg
@@ -12286,6 +12287,7 @@ pub fn run(args []string) {
 	mut check_casts := false
 	mut target_libc_headers := false
 	mut force_bounds_checking := false
+	mut checked_unsafe := false
 	mut print_v_files := false
 	mut print_watched_files := false
 	mut only_check_syntax := false
@@ -12892,6 +12894,12 @@ pub fn run(args []string) {
 			force_bounds_checking = true
 			user_defines =
 				user_defines.filter(it.all_before('=').trim_space() != 'no_bounds_checking')
+			i++
+		} else if args[i] == '-checked-unsafe' {
+			checked_unsafe = true
+			if 'checked_unsafe' !in user_defines {
+				user_defines << 'checked_unsafe'
+			}
 			i++
 		} else if args[i] == '-checker-fixture' {
 			is_checker_fixture = true
@@ -13945,6 +13953,7 @@ pub fn run(args []string) {
 	c_object_cache_stats.error_c_std_downgrade = error_downgrade
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
+	prefs.checked_unsafe = checked_unsafe
 	prefs.enable_globals = enable_globals_compat
 	// Older bootstrap compilers still require the stdlib's compatibility headers.
 	if backend != 'fastc' {
@@ -14487,6 +14496,7 @@ pub fn run(args []string) {
 		'check_overflow=${check_overflow}',
 		'check_casts=${check_casts}',
 		'force_bounds_checking=${prefs.force_bounds_checking}',
+		'checked_unsafe=${prefs.checked_unsafe}',
 		'warn_about_allocs=${prefs.warn_about_allocs}',
 		'warns_are_errors=${effective_warns_are_errors}',
 		'notes_are_errors=${notes_are_errors}',
@@ -18234,6 +18244,7 @@ pub fn run(args []string) {
 			g.set_check_casts(check_casts)
 			g.set_check_scope_vroot(prefs.vroot)
 			g.set_force_bounds_checking(prefs.force_bounds_checking)
+			g.set_checked_unsafe(prefs.checked_unsafe)
 			g.set_prealloc('prealloc' in prefs.user_defines)
 			g.set_skip_generics(skip_transform_generics)
 			g.set_skip_enum_autostr(trivial_literal_output)
@@ -18356,6 +18367,7 @@ pub fn run(args []string) {
 			g.set_check_casts(check_casts)
 			g.set_check_scope_vroot(prefs.vroot)
 			g.set_force_bounds_checking(prefs.force_bounds_checking)
+			g.set_checked_unsafe(prefs.checked_unsafe)
 			g.set_prealloc('prealloc' in prefs.user_defines)
 			g.set_skip_generics(skip_transform_generics)
 			g.set_skip_enum_autostr(trivial_literal_output)
