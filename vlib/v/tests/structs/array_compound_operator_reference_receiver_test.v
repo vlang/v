@@ -53,3 +53,24 @@ fn test_array_compound_reference_operands_and_direct_stores() {
 	values[0] += right
 	assert values[0].value == 15
 }
+
+fn grow_operator_array(mut values []RefPower) RefPower {
+	values[0] = RefPower{10}
+	values << RefPower{7}
+	return RefPower{2}
+}
+
+@[direct_array_access]
+fn direct_compound_growing_rhs(mut values []RefPower) {
+	values[0] += grow_operator_array(mut values)
+}
+
+fn test_array_compound_reference_receiver_is_read_before_rhs() {
+	mut checked := [RefPower{3}]
+	checked[0] += grow_operator_array(mut checked)
+	assert checked == [RefPower{5}, RefPower{7}]
+
+	mut direct := [RefPower{3}]
+	direct_compound_growing_rhs(mut direct)
+	assert direct == checked
+}

@@ -2334,7 +2334,6 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 					return
 				}
 			}
-			g.write('; array__set(_a${tmp}, _i${tmp}, &(${c_elem}[]){')
 			if _ := int128_assign_base_op(node.op) {
 				if signed := int128_signedness(arr_type.elem_type) {
 					// A 128-bit element has no C compound operator in the struct
@@ -2346,6 +2345,7 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 					// side effect twice.
 					rhs_id := g.a.child(&node, 1)
 					lhs_text := '*(${c_elem}*)array_get(*_a${tmp}, _i${tmp})'
+					g.write('; array__set(_a${tmp}, _i${tmp}, &(${c_elem}[]){')
 					g.gen_int128_compound_value(node.op, lhs_text, rhs_id, g.usable_expr_type(rhs_id),
 						signed, c_elem)
 					g.writeln('}); }')
@@ -2353,12 +2353,18 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 				}
 			}
 			if method_name := g.assign_struct_operator_method(arr_type.elem_type, node.op) {
-				// An element type that overloads the operator calls its method, the
-				// way a compound assignment on any other lvalue does.
-				lhs_text := '*(${c_elem}*)array_get(*_a${tmp}, _i${tmp})'
-				g.gen_array_compound_operator(method_name, lhs_text, arr_type.elem_type,
+				// The RHS can change the element or grow the array. Snapshot the
+				// receiver before evaluating it, just like a direct element store.
+				value_text := '__v3_internal_symbol_array_store_value_${tmp}'
+				g.write('; ${c_elem} ${value_text} = *(${c_elem}*)array_get(*_a${tmp}, _i${tmp}); ')
+				g.write('${value_text} = ')
+				g.gen_array_compound_operator(method_name, value_text, arr_type.elem_type,
 					g.a.child(&node, 1))
-			} else if node.op == .power_assign {
+				g.writeln('; array__set(_a${tmp}, _i${tmp}, &${value_text}); }')
+				return
+			}
+			g.write('; array__set(_a${tmp}, _i${tmp}, &(${c_elem}[]){')
+			if node.op == .power_assign {
 				lhs_text := '*(${c_elem}*)array_get(*_a${tmp}, _i${tmp})'
 				g.gen_power_expr_from_lhs_text(lhs_text, g.a.child(&node, 1), arr_type.elem_type)
 			} else if node.op in [.left_shift_assign, .right_shift_assign,
