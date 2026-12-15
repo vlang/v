@@ -79,7 +79,7 @@ fn run_checked_alloc(source string, tag string) !os.Result {
 	path := os.join_path(dir, 'main.v')
 	os.write_file(path, source)!
 	exe := os.join_path(dir, 'main' + if os.user_os() == 'windows' { '.exe' } else { '' })
-	compile := os.exec([@VEXE, '-gc', 'none', '-d', 'checked_unsafe', '-o', exe, path])
+	compile := os.exec([@VEXE, '-gc', 'none', '-checked-unsafe', '-o', exe, path])
 	assert compile.exit_code == 0, compile.output
 	return os.exec([exe])
 }
@@ -106,9 +106,10 @@ fn test_checked_alloc_interior_free_panics() {
 	assert res.output.contains('checked-unsafe: free of an interior pointer'), res.output
 }
 
-fn test_checked_alloc_poisons_freed_memory() {
+fn test_checked_alloc_rejects_use_after_free_access() {
 	res := run_checked_alloc(alloc_poison_source, 'poison')!
-	assert res.exit_code == 0, res.output
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: use of freed memory'), res.output
 }
 
 fn test_checked_alloc_rejects_stack_free() {
@@ -178,4 +179,46 @@ fn test_checked_alloc_access_check_rejects_null() {
 	res := run_checked_alloc(alloc_check_null_source, 'check_null')!
 	assert res.exit_code != 0
 	assert res.output.contains('checked-unsafe: null pointer access'), res.output
+}
+
+const alloc_index_oob_source = '
+fn main() {
+	p := unsafe { malloc(16) }
+	unsafe { println(p[16]) }
+}
+'
+
+const alloc_index_ok_source = '
+fn main() {
+	p := unsafe { malloc(16) }
+	unsafe {
+		p[15] = 7
+		assert p[15] == 7
+	}
+}
+'
+
+const alloc_index_provenance_source = '
+fn main() {
+	x := unsafe { malloc(16) }
+	y := unsafe { malloc(16) }
+	unsafe { println(x[y - x]) }
+}
+'
+
+fn test_checked_index_rejects_out_of_bounds() {
+	res := run_checked_alloc(alloc_index_oob_source, 'index_oob')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
+}
+
+fn test_checked_index_allows_in_bounds_store() {
+	res := run_checked_alloc(alloc_index_ok_source, 'index_ok')!
+	assert res.exit_code == 0, res.output
+}
+
+fn test_checked_index_rejects_cross_object_provenance() {
+	res := run_checked_alloc(alloc_index_provenance_source, 'index_prov')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
 }

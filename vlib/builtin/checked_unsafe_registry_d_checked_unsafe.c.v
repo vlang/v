@@ -183,12 +183,50 @@ fn cu_check_access(ptr voidptr, size int, write bool) {
 
 // cu_check_read panics unless `size` bytes at `ptr` are readable inside a live
 // tracked allocation. Untracked pointers (stack, C memory) are accepted.
+@[markused]
 pub fn cu_check_read(ptr voidptr, size int) {
 	cu_check_access(ptr, size, false)
 }
 
 // cu_check_write panics unless `size` bytes at `ptr` are writable inside a live
 // tracked allocation. Untracked pointers (stack, C memory) are accepted.
+@[markused]
 pub fn cu_check_write(ptr voidptr, size int) {
 	cu_check_access(ptr, size, true)
+}
+
+// cu_checked_index validates `index` for a pointer access `ptr[index]` and
+// returns it unchanged, so it can be used as the subscript of an lvalue access
+// without breaking assignability. Bounds are checked against the allocation
+// that contains `ptr`, not against the address the index lands on, so an index
+// that walks out of one object into another is rejected, like Fil-C's
+// capability checks.
+@[markused]
+pub fn cu_checked_index(ptr voidptr, index i64, elem_size i64) i64 {
+	if elem_size <= 0 {
+		return index
+	}
+	addr := unsafe { u64(ptr) }
+	C.checked_unsafe_lock_acquire()
+	mut r := cu_registry_find(addr)
+	if r.kind == .none && addr > 0 {
+		// A one-past-the-end base still belongs to the range that ends there.
+		boundary := cu_registry_find(addr - 1)
+		if boundary.kind != .none && boundary.upper == addr {
+			r = boundary
+		}
+	}
+	C.checked_unsafe_lock_release()
+	if r.kind == .none {
+		// Stack, C memory or an untracked allocation: V knows no bounds here.
+		return index
+	}
+	if r.kind == .freed {
+		cu_panic('use of freed memory')
+	}
+	start := i128(addr) + i128(index) * i128(elem_size)
+	if start < i128(r.lower) || start + i128(elem_size) > i128(r.upper) {
+		cu_panic('out of bounds pointer access')
+	}
+	return index
 }
