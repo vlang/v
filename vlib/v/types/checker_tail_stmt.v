@@ -1112,8 +1112,7 @@ fn (mut tc TypeChecker) check_bool_condition(cond_id flat.NodeId) {
 }
 
 fn (tc &TypeChecker) expr_contains_invalid_variable_binding(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) { return false }
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return false }
 	if node.kind == .ident {
 		if typ := tc.non_file_scope_type(node.value) {
 			if typ is Unknown && typ.reason == 'invalid variable' {
@@ -3912,25 +3911,23 @@ fn (tc &TypeChecker) choose_if_tail_type(current Type, next Type) Type {
 // body (a `block` or `match_branch`), unwrapping a trailing `expr_stmt`. Returns
 // `empty_node` when the branch has no expression tail.
 fn (tc &TypeChecker) branch_tail_expr_id(id flat.NodeId) flat.NodeId {
-	if !tc.valid_node_id(id) { return flat.empty_node }
-	node := tc.a.node(id)
+	node := *(tc.checked_node(id) or { return flat.empty_node })
 	mut last_id := flat.empty_node
 	if node.kind == .block {
-		last_id = tc.last_child_id(node) or { return flat.empty_node }
+		last_id = tc.last_child_id(&node) or { return flat.empty_node }
 	} else if node.kind == .match_branch {
 		body_start := if node.value == 'else' { 0 } else { node.value.int() }
 		if node.children_count <= body_start {
 			return flat.empty_node
 		}
-		last_id = tc.a.child(node, node.children_count - 1)
+		last_id = tc.a.child(&node, node.children_count - 1)
 	} else {
 		return id
 	}
-	if !tc.valid_node_id(last_id) { return flat.empty_node }
-	last := tc.a.node(last_id)
+	last := *(tc.checked_node(last_id) or { return flat.empty_node })
 	if last.kind == .expr_stmt {
 		if last.children_count > 0 {
-			return tc.a.child(last, 0)
+			return tc.a.child(&last, 0)
 		}
 		return flat.empty_node
 	}
@@ -19559,8 +19556,7 @@ fn (tc &TypeChecker) resolve_type_uncached(id flat.NodeId) Type {
 // precedence. Only the remaining expressions need a body memo lookup.
 @[direct_array_access; inline]
 fn (tc &TypeChecker) resolve_type_after_probe(id flat.NodeId, memo &BodyResolveMemo) Type {
-	if !tc.valid_node_id(id) { return unknown_type('missing node') }
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return unknown_type('missing node') }
 	match node.kind {
 		.int_literal {
 			if tc.translated_files.len == 0 { return builtin_int_type }

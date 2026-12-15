@@ -8370,7 +8370,7 @@ fn (t &Transformer) string_interp_interface_smartcast_ref_type(expr_id NodeId) ?
 }
 
 fn (mut t Transformer) mark_string_interp_call_part_used(expr_id NodeId) {
-	node := t.a.node(expr_id)
+	node := t.checked_node(expr_id) or { return }
 	if node.kind != .call { return }
 	call_name := t.call_name_for_node(expr_id, node)
 	if call_name.len > 0 {
@@ -15422,7 +15422,7 @@ fn const_array_name_mark(name string) int {
 }
 
 fn (t &Transformer) const_array_candidate_for_expr(id NodeId, module_name string, file string, candidates map[string]int, candidate_names map[string]bool) ?int {
-	node := t.a.node(id)
+	node := t.checked_node(id) or { return none }
 	if node.kind in [.as_expr, .paren] && node.children_count > 0 {
 		return t.const_array_candidate_for_expr(t.first_child(node), module_name, file, candidates, candidate_names)
 	}
@@ -26219,7 +26219,7 @@ fn (t &Transformer) is_value_match_or_if_operand(id NodeId) bool {
 // into that body, not the current pending. Over-detection is safe here: it only spills an
 // extra preceding operand to a temp, which is always order-preserving.
 fn (mut t Transformer) operand_hoists_value_branch(id NodeId) bool {
-	node := t.a.node(id)
+	node := t.checked_node(id) or { return false }
 	if node.kind in [.match_stmt, .if_expr, .or_expr] { return true }
 	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr] { return false }
 	if node.kind == .selector && !isnil(t.tc) && t.tc.autofree_mode {
@@ -28084,7 +28084,7 @@ fn (t &Transformer) find_smartcast_for_expr(id NodeId) ?SmartcastContext {
 // expr_key supports expr key handling for Transformer.
 fn (t &Transformer) expr_key(id NodeId) string {
 	if id < 0 { return '' }
-	node := t.a.node(id)
+	node := t.node_value(id)
 	if node.kind == .ident { return node.value_text() }
 	if node.kind == .selector && node.children_count >= 1 {
 		base_key := t.expr_key(t.first_child(node))

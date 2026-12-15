@@ -14784,8 +14784,7 @@ fn (mut tc TypeChecker) collect_selected_file_fn_body_called_fns(node &flat.Node
 }
 
 fn (mut tc TypeChecker) collect_selected_file_node_called_fns(id flat.NodeId) {
-	if !tc.valid_node_id(id) { return }
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return }
 	match node.kind {
 		.block {
 			tc.push_scope()
@@ -21204,14 +21203,13 @@ fn (tc &TypeChecker) valid_node_id(id flat.NodeId) bool {
 
 // stmt_definitely_returns supports stmt definitely returns handling for TypeChecker.
 fn (tc &TypeChecker) stmt_definitely_returns(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) { return false }
-	node := tc.a.node(id)
+	node := *(tc.checked_node(id) or { return false })
 	match node.kind {
 		.return_stmt {
 			return true
 		}
 		.expr_stmt {
-			return node.children_count != 0 && tc.stmt_definitely_returns(tc.a.child(node, 0))
+			return node.children_count != 0 && tc.stmt_definitely_returns(tc.a.child(&node, 0))
 		}
 		.call {
 			return tc.call_never_returns(id)
@@ -21220,7 +21218,7 @@ fn (tc &TypeChecker) stmt_definitely_returns(id flat.NodeId) bool {
 			return tc.assert_stmt_never_returns(node)
 		}
 		.block {
-			return tc.stmt_sequence_definitely_returns(node, 0)
+			return tc.stmt_sequence_definitely_returns(&node, 0)
 		}
 		.comptime_if {
 			if node.children_count == 0 {
@@ -21228,22 +21226,22 @@ fn (tc &TypeChecker) stmt_definitely_returns(id flat.NodeId) bool {
 			}
 			if node.children_count == 1 {
 				return comptime_condition_strip_outer_parens(node.value) == 'true'
-					&& tc.stmt_definitely_returns(tc.a.child(node, 0))
+					&& tc.stmt_definitely_returns(tc.a.child(&node, 0))
 			}
-			return tc.stmt_definitely_returns(tc.a.child(node, 0))
-				&& tc.stmt_definitely_returns(tc.a.child(node, 1))
+			return tc.stmt_definitely_returns(tc.a.child(&node, 0))
+				&& tc.stmt_definitely_returns(tc.a.child(&node, 1))
 		}
 		.if_expr {
 			return node.children_count >= 3
-				&& tc.stmt_definitely_returns(tc.a.child(node, 1))
-				&& tc.stmt_definitely_returns(tc.a.child(node, 2))
+				&& tc.stmt_definitely_returns(tc.a.child(&node, 1))
+				&& tc.stmt_definitely_returns(tc.a.child(&node, 2))
 		}
 		.match_stmt {
 			if node.children_count < 2 {
 				return false
 			}
 			for i in 1 .. node.children_count {
-				branch := tc.a.child_node(node, i)
+				branch := tc.a.child_node(&node, i)
 				if branch.kind != .match_branch || !tc.match_branch_definitely_returns_with_context(node, branch) {
 					return false
 				}
@@ -21256,15 +21254,15 @@ fn (tc &TypeChecker) stmt_definitely_returns(id flat.NodeId) bool {
 			if node.children_count == 0 {
 				return false
 			}
-			body := tc.a.child_node(node, node.children_count - 1)
-			return body.kind == .block && tc.stmt_definitely_returns(tc.a.child(node, node.children_count - 1))
+			body := tc.a.child_node(&node, node.children_count - 1)
+			return body.kind == .block && tc.stmt_definitely_returns(tc.a.child(&node, node.children_count - 1))
 		}
 		.for_stmt {
 			// `for { ... }` with no condition and no break never falls through.
-			if node.children_count < 3 || tc.a.child_node(node, 1).kind != .empty {
+			if node.children_count < 3 || tc.a.child_node(&node, 1).kind != .empty {
 				return false
 			}
-			return !tc.children_from(node, 3).any(tc.subtree_contains_kind(it, .break_stmt))
+			return !tc.children_from(&node, 3).any(tc.subtree_contains_kind(it, .break_stmt))
 		}
 		else {
 			return false

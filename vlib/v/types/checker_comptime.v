@@ -4806,8 +4806,7 @@ fn (tc &TypeChecker) infix_is_or_expr_source(id flat.NodeId) bool {
 	mut current_id := id
 	for {
 		parent_id := tc.direct_parent_id(current_id)
-		if !tc.valid_node_id(parent_id) { return false }
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.children_count == 0 || tc.a.child(parent, 0) != current_id {
 			return false
 		}
@@ -6635,19 +6634,18 @@ fn decimal_magnitude_exceeds(magnitude string, limit string) bool {
 }
 
 fn (tc &TypeChecker) integer_literal_source(id flat.NodeId) ?string {
-	if !tc.valid_node_id(id) { return none }
-	node := tc.a.node(id)
+	node := *(tc.checked_node(id) or { return none })
 	if node.kind == .int_literal {
 		text := tc.source_text_for_node(id)
 		return if text.len > 0 { text } else { node.value }
 	}
 	if node.kind == .prefix && node.op in [.plus, .minus] && node.children_count == 1 {
-		if tc.a.nodes[int(tc.a.child(node, 0))].kind == .int_literal {
+		if tc.a.nodes[int(tc.a.child(&node, 0))].kind == .int_literal {
 			return tc.source_text_for_node(id)
 		}
 	}
 	if node.kind in [.expr_stmt, .paren] && node.children_count == 1 {
-		return tc.integer_literal_source(tc.a.child(node, 0))
+		return tc.integer_literal_source(tc.a.child(&node, 0))
 	}
 	if node.kind == .block {
 		tail_id := tc.branch_tail_expr_id(id)
@@ -6661,7 +6659,7 @@ fn (tc &TypeChecker) integer_literal_source(id flat.NodeId) ?string {
 		if branch_index >= node.children_count {
 			return none
 		}
-		tail_id := tc.branch_tail_expr_id(tc.a.child(node, branch_index))
+		tail_id := tc.branch_tail_expr_id(tc.a.child(&node, branch_index))
 		if tc.valid_node_id(tail_id) && tail_id != id {
 			return tc.integer_literal_source(tail_id)
 		}
