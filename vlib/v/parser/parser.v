@@ -9842,6 +9842,7 @@ fn (mut p Parser) if_stmt() flat.NodeId {
 		p.record_diagnostic_span('use `$if` instead of `if`', if_start, if_start + 2)
 	}
 	cond := p.control_header_expr(.lowest)
+	p.reject_range_condition_expr(cond)
 
 	// if-guard: if a, b := expr { ... } or if val := expr { ... }
 	mut guard_cond := cond
@@ -10063,6 +10064,7 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 			return p.record_formatter_for_span(p.for_comma_header(first_expr, true), for_start)
 		}
 		if p.tok == .lcbr {
+			p.reject_range_condition_expr(first_expr)
 			body_ids := p.parse_block_body()
 			init_empty := p.add(flat.NodeKind.empty)
 			post_empty := p.add(flat.NodeKind.empty)
@@ -10089,6 +10091,7 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 		} else {
 			p.expr(.lowest)
 		}
+		p.reject_range_condition_expr(cond)
 		if p.tok == .semicolon {
 			p.next()
 		}
@@ -10140,6 +10143,7 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 			// might be C-style: `for expr; cond; post`
 			p.next() // skip ;
 			cond := p.expr(.lowest)
+			p.reject_range_condition_expr(cond)
 			if p.tok == .semicolon {
 				p.next()
 			}
@@ -10175,6 +10179,7 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 
 	// condition-only: `for cond { ... }`
 	if p.tok == .lcbr {
+		p.reject_range_condition_expr(first_expr)
 		body_ids := p.parse_block_body()
 		init_empty := p.add(flat.NodeKind.empty)
 		post_empty := p.add(flat.NodeKind.empty)
@@ -10194,6 +10199,43 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 	}
 
 	return flat.empty_node
+}
+
+// reject_range_condition_expr reports a range written where a condition is expected.
+fn (mut p Parser) reject_range_condition_expr(expr_id flat.NodeId) {
+	if p.prefs.is_fmt || int(expr_id) < 0 {
+		return
+	}
+	mut node := p.a.node(expr_id)
+	for node.kind == .paren && node.children_count > 0 {
+		child_id := p.a.child(node, 0)
+		if int(child_id) < 0 {
+			return
+		}
+		node = p.a.node(child_id)
+	}
+	if node.kind != .range || node.children_count < 2 {
+		return
+	}
+	low := p.a.child_node(node, 0)
+	high := p.a.child_node(node, 1)
+	low_text := p.range_condition_bound_text(low, 'low')
+	high_text := p.range_condition_bound_text(high, 'high')
+	p.record_diagnostic_span('range cannot be used as a condition, iterate with `for i in ${low_text} .. ${high_text}` instead',
+		low.pos.offset, high.pos.end)
+}
+
+// range_condition_bound_text returns the source text of a range bound for use
+// in diagnostics, falling back to `fallback` when the span is unavailable.
+fn (p &Parser) range_condition_bound_text(node &flat.Node, fallback string) string {
+	if node.pos.is_valid() && node.pos.offset >= 0 && node.pos.end <= p.s.src.len
+		&& node.pos.offset < node.pos.end {
+		text := p.s.src[node.pos.offset..node.pos.end].trim_space()
+		if text.len > 0 {
+			return text
+		}
+	}
+	return fallback
 }
 
 fn (mut p Parser) record_formatter_for_span(id flat.NodeId, start int) flat.NodeId {
@@ -10562,6 +10604,7 @@ fn (mut p Parser) match_stmt(stop_at_struct_field bool) flat.NodeId {
 		p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos, p.tok_end)
 	}
 	match_expr := p.control_header_expr(.lowest)
+	p.reject_range_condition_expr(match_expr)
 	if p.tok == .semicolon && p.peek() == .lcbr {
 		p.next()
 	}
@@ -11751,6 +11794,7 @@ fn (mut p Parser) assert_stmt() flat.NodeId {
 	assert_start := p.span_start()
 	p.next() // skip 'assert'
 	cond := p.expr(.lowest)
+	p.reject_range_condition_expr(cond)
 	mark := p.pending_children.len
 	defer {
 		p.pending_children.trim(mark)
