@@ -228,6 +228,14 @@ fn (p SimplifyPhi2Pass) label() string {
 }
 
 fn (p SimplifyPhi2Pass) run(mut m ssa.Module, mut _ctx PassContext) {
+	// Promotion and forwarding can expose constant conditions in inlined
+	// code. Remove dead edges before generating the phi copies for them.
+	if m.target.arch == 'arm64' && branch_fold(mut m) {
+		build_cfg(mut m)
+		remove_unreachable_blocks(mut m)
+		build_cfg(mut m)
+		prune_phi_operands(mut m)
+	}
 	simplify_phi_nodes(mut m)
 }
 

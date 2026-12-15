@@ -14752,16 +14752,26 @@ fn (mut b Builder) build_condition_branch(id flat.NodeId, yes BlockID, no BlockI
 
 fn (mut b Builder) build_short_circuit(node flat.Node) ValueID {
 	result_alloca := b.emit0(.alloca, b.m.type_store.get_ptr(b.i1_type))
-	lhs := b.build_expr(b.a.child(&node, 0))
+	and_op := node.op == .logical_and
+	left := b.a.child(&node, 0)
+	// The short edge has a known result. On ARM64 nested left operands
+	// can branch to it without carrying each boolean through a phi.
+	direct := b.m.target.arch == 'arm64'
+	lhs := if direct {
+		b.m.get_or_add_const(b.i1_type, if and_op { '0' } else { '1' })
+	} else {
+		b.build_expr(left)
+	}
 	b.emit2(.store, b.void_type, lhs, result_alloca)
 
 	rhs_block := b.m.add_block(b.cur_func, 'sc_rhs')
 	merge_block := b.m.add_block(b.cur_func, 'sc_merge')
-
-	if node.op == .logical_and {
-		b.emit3(.br, b.void_type, lhs, ValueID(rhs_block), ValueID(merge_block))
+	yes := if and_op { rhs_block } else { merge_block }
+	no := if and_op { merge_block } else { rhs_block }
+	if direct {
+		b.build_condition_branch(left, yes, no)
 	} else {
-		b.emit3(.br, b.void_type, lhs, ValueID(merge_block), ValueID(rhs_block))
+		b.emit3(.br, b.void_type, lhs, ValueID(yes), ValueID(no))
 	}
 
 	b.cur_block = rhs_block
