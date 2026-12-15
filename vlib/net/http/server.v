@@ -58,13 +58,10 @@ mut:
 	worker_threads []thread
 	// active_conns tracks the connections workers are currently serving,
 	// keyed by socket handle, so shutdown can abort them.
-	active_conns map[int]&net.TcpConn
-	// conn_mu guards active_conns and the closed-state registration check.
+	active_conns map[int]bool
+	// conn_mu protects state, active handles and nonblocking queue pushes
+	// so none can race with shutdown closing the worker channel.
 	conn_mu &sync.Mutex = sync.new_mutex()
-	// push_mu serializes the accept loop's non-blocking channel push against
-	// shutdown's channel close, so no push is ever in flight during the
-	// close. The push never blocks while holding it.
-	push_mu &sync.Mutex = sync.new_mutex()
 pub mut:
 	addr         string        = ':${default_server_port}'
 	handler      Handler       = DebugHandler{}
@@ -163,11 +160,13 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 	}
 
 	time.sleep(20 * time.millisecond)
+	s.conn_mu.lock()
 	s.state = .running
+	s.conn_mu.unlock()
 	if s.on_running != unsafe { nil } {
 		s.on_running(mut s)
 	}
-	for s.state == .running {
+	for s.status() == .running {
 		mut conn := s.listener.accept_only() or {
 			if err.code() == net.err_timed_out_code {
 				// Skip network timeouts, they are normal
@@ -179,19 +178,19 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 		}
 		conn.set_read_timeout(s.read_timeout)
 		conn.set_write_timeout(s.write_timeout)
-		// Push without ever blocking while holding push_mu: shutdown takes
+		// Push without ever blocking while holding conn_mu: shutdown takes
 		// the same mutex to close the channel, so a full queue can never
 		// delay it. The state is re-checked under the mutex, so a connection
 		// accepted just before the close is dropped here instead.
 		mut queued := false
-		for s.state == .running {
-			s.push_mu.lock()
+		for {
+			s.conn_mu.lock()
 			if s.state != .running {
-				s.push_mu.unlock()
+				s.conn_mu.unlock()
 				break
 			}
 			res := s.worker_ch.try_push(conn)
-			s.push_mu.unlock()
+			s.conn_mu.unlock()
 			if res == .success {
 				queued = true
 				break
@@ -207,7 +206,7 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 			break
 		}
 	}
-	if s.state == .stopped {
+	if s.status() == .stopped {
 		s.close()
 	}
 }
@@ -215,7 +214,9 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 // stop signals the server that it should not respond anymore.
 @[inline]
 pub fn (mut s Server) stop() {
+	s.conn_mu.lock()
 	s.state = .stopped
+	s.conn_mu.unlock()
 	if s.on_stopped != unsafe { nil } {
 		s.on_stopped(mut s)
 	}
@@ -225,7 +226,9 @@ pub fn (mut s Server) stop() {
 // A successfully closed listener is cleared so listen_and_serve can reopen it.
 @[inline]
 pub fn (mut s Server) close() {
+	s.conn_mu.lock()
 	s.state = .closed
+	s.conn_mu.unlock()
 	if s.listener_opened {
 		s.listener.close() or { return }
 		s.listener.sock.handle = -1
@@ -246,26 +249,24 @@ pub fn (mut s Server) close() {
 // server that never listened is safe, and a server can be listened on again
 // afterwards.
 pub fn (mut s Server) shutdown() {
+	s.conn_mu.lock()
 	s.state = .closed
-	if s.listener_opened {
-		s.listener.close() or {}
-		s.listener.sock.handle = -1
-		s.listener_opened = false
+	// Workers own the descriptors. Wake their reads while holding conn_mu
+	// so no worker can unregister, close and release a handle for reuse.
+	for handle, _ in s.active_conns {
+		net.shutdown(handle)
 	}
-	// Abort in-flight and idle keep-alive connections. register_conn checks
-	// the same closed state under conn_mu, so a connection is either in this
-	// snapshot or its worker refuses to serve it.
-	s.close_active_conns()
-	// Closing the worker channel wakes idle workers and fails the accept
-	// loop's push. The accept loop never blocks while holding push_mu, so
-	// shutdown cannot wait for a full queue.
-	s.push_mu.lock()
 	workers := s.worker_threads
 	s.worker_threads = []thread{}
 	if workers.len > 0 {
 		s.worker_ch.close()
 	}
-	s.push_mu.unlock()
+	s.conn_mu.unlock()
+	if s.listener_opened {
+		s.listener.close() or {}
+		s.listener.sock.handle = -1
+		s.listener_opened = false
+	}
 	for wt in workers {
 		wt.wait()
 	}
@@ -293,9 +294,9 @@ fn (mut s Server) register_conn(conn &net.TcpConn) bool {
 		return false
 	}
 	if s.active_conns.len == 0 {
-		s.active_conns = map[int]&net.TcpConn{}
+		s.active_conns = map[int]bool{}
 	}
-	s.active_conns[conn.handle] = conn
+	s.active_conns[conn.handle] = true
 	return true
 }
 
@@ -310,23 +311,12 @@ fn (mut s Server) unregister_conn(handle int) {
 	}
 }
 
-// close_active_conns aborts every tracked connection without holding the
-// registry mutex during the close calls.
-fn (mut s Server) close_active_conns() {
-	s.conn_mu.lock()
-	mut conns := []&net.TcpConn{cap: s.active_conns.len}
-	for _, conn in s.active_conns {
-		conns << conn
-	}
-	s.conn_mu.unlock()
-	for conn in conns {
-		conn.close() or {}
-	}
-}
-
 // status indicates whether the server is running, stopped, or closed.
 @[inline]
 pub fn (s &Server) status() ServerStatus {
+	mut mu := s.conn_mu
+	mu.lock()
+	defer { mu.unlock() }
 	return s.state
 }
 
@@ -404,10 +394,6 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 	}
 	defer {
 		w.server.unregister_conn(conn.handle)
-	}
-	defer {
-		// A shutdown may have aborted this connection first, which makes
-		// this second close fail routinely; stay quiet either way.
 		conn.close() or {}
 	}
 
