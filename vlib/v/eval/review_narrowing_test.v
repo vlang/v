@@ -137,6 +137,30 @@ fn calculate() []int {
 ', '[44, 44, 44, 2, 4]\n')
 }
 
+fn test_eval_if_branch_left_shift_is_not_an_array_append() {
+	review_narrowing_matches_native(r'
+fn mask(bits int) u32 {
+	return if bits == 0 { u32(0) } else { u32(0xffffffff) << (32 - bits) }
+}
+fn via_match(bits int) int {
+	return match bits {
+		0 { 1 }
+		else { 1 << bits }
+	}
+}
+fn build() []int {
+	mut values := []int{}
+	values << 1
+	values << 2
+	return values
+}
+fn calculate() u32 {
+	assert build() == [1, 2]
+	return mask(8) + u32(via_match(2))
+}
+', '4278190084\n')
+}
+
 fn test_eval_f32_conditional_storage_still_matches_native() {
 	review_narrowing_matches_native(r'
 fn absent() ?f32 { return none }

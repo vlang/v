@@ -1243,6 +1243,11 @@ fn (mut g FlatGen) should_emit_fn_node_in_module_known(node flat.Node, node_inde
 	if module_name == 'builtin' && node.value == 'array.pointers' {
 		return false
 	}
+	// The concrete error types are program-specific, including with cached builtins.
+	// Emit IError.free beside the interface dispatchers instead of its erased body.
+	if module_name == 'builtin' && node.value == 'IError.free' {
+		return false
+	}
 	// Concrete drop_owned calls are emitted as ownership intrinsics at every call
 	// site. Their generic bodies retain erased recursive calls and must not be
 	// emitted as ordinary C helpers.
@@ -2779,6 +2784,17 @@ fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
 	return []string{}
 }
 
+// fn_decl_section_c_attribute returns the `section("...")` C attribute of a
+// function, used by ISRs and vector tables that the linker must place at a
+// fixed address. MSVC has no equivalent, so it gets nothing.
+fn (g &FlatGen) fn_decl_section_c_attribute(node_id flat.NodeId) ?string {
+	if int(node_id) < 0 || g.ccompiler == 'msvc' {
+		return none
+	}
+	section := cgen_decl_attr_arg(g.fn_decl_attributes(node_id), 'section') or { return none }
+	return 'section("${c_escape(section)}")'
+}
+
 // GCC requires function definition attributes to precede the declarator.
 fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 	if int(node_id) < 0 || g.ccompiler == 'msvc' {
@@ -2792,6 +2808,9 @@ fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 			'_destructor' { c_attrs << 'destructor' }
 			else {}
 		}
+	}
+	if section := g.fn_decl_section_c_attribute(node_id) {
+		c_attrs << section
 	}
 	if c_attrs.len == 0 {
 		return ''
@@ -2827,17 +2846,18 @@ fn (g &FlatGen) fn_decl_noreturn_prefix(node_id flat.NodeId) string {
 	return ''
 }
 
-// A `@[_naked]` body is the whole function: the compiler must not wrap it in a
-// prologue and epilogue, or the hand-written `ret` returns through a frame it
-// never set up. Keep it separate from fn_decl_c_attribute so body generation
-// can detect naked functions. MSVC is left out: its `__declspec(naked)` is
-// x86-only, and it has no inline assembly for the body to begin with.
+// A `@[naked]` (or the older `@[_naked]`) body is the whole function: the
+// compiler must not wrap it in a prologue and epilogue, or the hand-written
+// `ret` returns through a frame it never set up. Keep it separate from
+// fn_decl_c_attribute so body generation can detect naked functions. MSVC is
+// left out: its `__declspec(naked)` is x86-only, and it has no inline assembly
+// for the body to begin with.
 fn (g &FlatGen) fn_decl_naked_prefix(node_id flat.NodeId) string {
 	if g.ccompiler == 'msvc' {
 		return ''
 	}
 	for raw_attr in g.fn_decl_attributes(node_id) {
-		if cgen_attr_name_view(raw_attr) == '_naked' {
+		if cgen_attr_name_view(raw_attr) in ['naked', '_naked'] {
 			return '__attribute__((naked)) '
 		}
 	}
@@ -8459,6 +8479,15 @@ fn (mut g FlatGen) c_call_is_int_out_arg(arg_id flat.NodeId, arg_idx int, param_
 
 fn c_type_is_pointer_to_platform_int(t &types.Type) bool {
 	if t is types.Pointer {
+		// Only V's own platform `int` (not a C typedef alias such as
+		// C.ptrdiff_t / C.intptr_t / C.ssize_t / C.SQLLEN, which are pointer-
+		// width on the C side) needs the 4-byte int-out copy. An alias to int
+		// (e.g. `type C.x = C.ptrdiff_t`) keeps its C width, so passing its
+		// address directly is correct; wrapping it in a C `int` truncates the
+		// value and can corrupt memory (see issue #31429).
+		if t.base_type is types.Alias {
+			return false
+		}
 		base := unalias_type(t.base_type)
 		if base is types.Primitive {
 			return base.size == 0 && base.props.has(.integer) && !base.props.has(.unsigned)
@@ -18109,6 +18138,12 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 				g.write(g.exported_symbol_attribute())
 			}
 		}
+		// Keep the prototype consistent with the definition for firmware
+		// attributes; both are valid on a C declaration.
+		g.write(g.fn_decl_naked_prefix(item.node_id))
+		if section := g.fn_decl_section_c_attribute(item.node_id) {
+			g.write('__attribute__((${section})) ')
+		}
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
 		g.write_macro_safe_v_function_name(qfn)
@@ -21369,6 +21404,9 @@ fn (mut g FlatGen) fn_ptr_type_key(typ types.FnType) string {
 // fn_ptr_signature_type normalizes fixed arrays and nested callbacks while preserving pointer depth.
 fn (mut g FlatGen) fn_ptr_signature_type(typ types.Type) ?string {
 	if slot_type := g.sum_pointer_slot_c_type(typ) { return slot_type }
+	// Function definitions already use this for backed enums; fn-pointer typedefs must
+	// use it too, or a u64 enum is spelled `int` and loses every bit above 32.
+	if wide_ct := g.wide_enum_signature_c_type(typ) { return wide_ct }
 	if typ is types.OptionType || typ is types.ResultType {
 		return g.optional_type_name(typ)
 	}

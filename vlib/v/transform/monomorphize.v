@@ -10892,7 +10892,15 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 			return if node.value_text() == '__v3_comptime_new' {
 				t.clone_specialized_comptime_new_marker(node, target_id)
 			} else {
-				t.comptime_zero_value(target_id)
+				// Like T{}, $zero(T) must keep the caller's type if the generic
+				// function's module declares a type with the same name.
+				operand := t.node_value(t.first_child(node))
+				zero_type := if operand.kind == .ident && operand.value_text() in t.active_generic_params {
+					t.lock_colliding_main_generic_type_text(target_id, t.cur_module)
+				} else {
+					target_id
+				}
+				t.comptime_zero_value(zero_type)
 			}
 		}
 	}

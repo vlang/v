@@ -83,10 +83,7 @@ fn (s &Scope) own_binding_index(id u32) int {
 	if s.ids.len <= scope_linear_names {
 		return s.scan_own_binding_index(id)
 	}
-	if i := s.name_indexes[id] {
-		return i
-	}
-	return -1
+	return s.name_indexes[id] or { return -1 }
 }
 
 // scan_own_binding_index finds `id` among the ids of a scope that has not
@@ -222,10 +219,7 @@ pub fn (s &Scope) lookup_before_id(id u32, stop &Scope) ?Type {
 // binds_own_id reports whether this scope itself, not a parent, binds `id`.
 @[inline]
 pub fn (s &Scope) binds_own_id(id u32) bool {
-	if id == 0 || s.name_mask & scope_id_bit(id) == 0 {
-		return false
-	}
-	return s.own_binding_index(id) >= 0
+	return id != 0 && s.name_mask & scope_id_bit(id) != 0 && s.own_binding_index(id) >= 0
 }
 
 // lookup_owner_id returns the nearest scope that owns a visible binding for `id`.
