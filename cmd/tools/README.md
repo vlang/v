@@ -9,6 +9,13 @@ v -o cover cmd/tools/vcover
 ./cover --version
 ```
 
+Release archives can include a prebuilt formatter. `v fmt` uses it when the manifest matches
+the installed V and native sources and no custom tool build flags are needed. A missing or
+incomplete manifest disables bundled reuse. The formatter looks for implied imports in the
+installed `vlib` after relocation. Set `VTOOLS_NO_CACHE=1` to bypass both
+the bundled formatter and the tool cache. Cached tools and `v ls --source` try a production
+build first and retry a plain build if production compilation fails.
+
 `v doctor` refreshes its comparison with `V_REPO/master` using a bounded Git fetch.
 Use `v doctor -skip-github` to skip that fetch.
 

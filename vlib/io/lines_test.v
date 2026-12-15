@@ -17,7 +17,7 @@ fn (mut c ChunkReader) read(mut buf []u8) !int {
 }
 
 fn collect_lines(mut it LineIterator) []string {
-	mut got := []string{}
+	mut got := []string{cap: 4}
 	for {
 		got << it.next() or { break }
 	}

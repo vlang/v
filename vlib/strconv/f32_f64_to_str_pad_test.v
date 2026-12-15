@@ -17,10 +17,10 @@ struct F32PadCase {
 	want    string
 }
 
-const smallest_normal_f64 = math.f64_from_bits(0x0010_0000_0000_0000)
+const pad_smallest_normal_f64 = math.f64_from_bits(0x0010_0000_0000_0000)
 const largest_subnormal_f64 = math.f64_from_bits(0x000f_ffff_ffff_ffff)
 const smallest_subnormal_f64 = math.f64_from_bits(1)
-const smallest_normal_f32 = math.f32_from_bits(0x0080_0000)
+const pad_smallest_normal_f32 = math.f32_from_bits(0x0080_0000)
 const largest_subnormal_f32 = math.f32_from_bits(0x007f_ffff)
 const smallest_subnormal_f32 = math.f32_from_bits(1)
 
@@ -148,11 +148,11 @@ fn test_f64_to_str_pad_limits() {
 		F64PadCase{math.max_f64, 2, '1.80e+308'},
 		F64PadCase{math.max_f64, 8, '1.79769313e+308'},
 		F64PadCase{math.max_f64, 16, '1.7976931348623157e+308'},
-		F64PadCase{smallest_normal_f64, 0, '2e-308'},
-		F64PadCase{smallest_normal_f64, 1, '2.2e-308'},
-		F64PadCase{smallest_normal_f64, 2, '2.23e-308'},
-		F64PadCase{smallest_normal_f64, 8, '2.22507386e-308'},
-		F64PadCase{smallest_normal_f64, 16, '2.2250738585072014e-308'},
+		F64PadCase{pad_smallest_normal_f64, 0, '2e-308'},
+		F64PadCase{pad_smallest_normal_f64, 1, '2.2e-308'},
+		F64PadCase{pad_smallest_normal_f64, 2, '2.23e-308'},
+		F64PadCase{pad_smallest_normal_f64, 8, '2.22507386e-308'},
+		F64PadCase{pad_smallest_normal_f64, 16, '2.2250738585072014e-308'},
 		F64PadCase{largest_subnormal_f64, 0, '2e-308'},
 		F64PadCase{largest_subnormal_f64, 1, '2.2e-308'},
 		F64PadCase{largest_subnormal_f64, 2, '2.23e-308'},
@@ -265,10 +265,10 @@ fn test_f32_to_str_pad_limits() {
 		F32PadCase{math.max_f32, 1, '3.4e+38'},
 		F32PadCase{math.max_f32, 2, '3.40e+38'},
 		F32PadCase{math.max_f32, 7, '3.4028235e+38'},
-		F32PadCase{smallest_normal_f32, 0, '1e-38'},
-		F32PadCase{smallest_normal_f32, 1, '1.2e-38'},
-		F32PadCase{smallest_normal_f32, 2, '1.18e-38'},
-		F32PadCase{smallest_normal_f32, 7, '1.1754944e-38'},
+		F32PadCase{pad_smallest_normal_f32, 0, '1e-38'},
+		F32PadCase{pad_smallest_normal_f32, 1, '1.2e-38'},
+		F32PadCase{pad_smallest_normal_f32, 2, '1.18e-38'},
+		F32PadCase{pad_smallest_normal_f32, 7, '1.1754944e-38'},
 		F32PadCase{largest_subnormal_f32, 0, '1e-38'},
 		F32PadCase{largest_subnormal_f32, 1, '1.2e-38'},
 		F32PadCase{largest_subnormal_f32, 2, '1.18e-38'},
@@ -350,4 +350,43 @@ fn test_format_es_zero_and_rounding_carry() {
 	assert strconv.format_es(-999984.0, strconv.BF_param{ len1: 1, positive: false }) == '-1.0e+06'
 	assert strconv.format_es(999984.0, strconv.BF_param{ len1: 3, rm_tail_zero: true }) == '1e+06'
 	assert strconv.format_es(0.99996, strconv.BF_param{ len0: 12, len1: 3 }) == '   1.000e+00'
+}
+
+fn test_float_strings_keep_independent_storage() {
+	values := [f64(-0.125), 0.0, 1.5, 123456.75]
+	expected := ['-0.125', '0.0', '1.5', '123456.75']
+	mut saved := []string{}
+	for value in values {
+		saved << strconv.f64_to_str_l(value)
+	}
+	for i in 0 .. 1024 {
+		assert strconv.f64_to_str_l(f64(i) + 0.5).ends_with('.5')
+	}
+	gc_collect()
+	assert saved == expected
+}
+
+fn test_scientific_float_buffers_preserve_large_padding() {
+	short := strconv.f64_to_str(1.25, 18)
+	wide := strconv.f64_to_str_pad(1.25, 128)
+	single := strconv.f32_to_str(f32(-1.25), 8)
+	integer := strconv.f32_to_str(f32(7), 0)
+	assert short == '1.25e+00'
+	assert wide == '1.25' + '0'.repeat(126) + 'e+00'
+	assert single == '-1.25e+00'
+	assert integer == '7e+00'
+	assert strconv.fxx_to_str_l_parse('1.25e+128').len == 131
+	assert strconv.fxx_to_str_l_parse_with_dot('1.25e-128').len == 132
+	gc_collect()
+	assert short == '1.25e+00'
+	assert wide.ends_with('e+00')
+	assert single == '-1.25e+00'
+	assert integer == '7e+00'
+}
+
+fn test_f32_rounding_carries_into_the_exponent() {
+	assert strconv.f32_to_str(f32(9.75), 0) == '1e+01'
+	assert strconv.f32_to_str(f32(-9.75), 0) == '-1e+01'
+	assert strconv.f32_to_str(f32(99.75), 1) == '1.0e+02'
+	assert strconv.f32_to_str_pad(f32(1.25), 128) == '1.25' + '0'.repeat(126) + 'e+00'
 }

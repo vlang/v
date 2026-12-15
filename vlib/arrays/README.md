@@ -22,6 +22,9 @@ exists. The error names the operation and the value that could not be found.
 
 `chunk(array, size)` returns an empty array when `size` is zero or negative.
 
+`uniq` collapses adjacent elements that compare equal with `==`. Floating-point NaNs compare
+unequal, so each input NaN appears once in the output.
+
 `is_sorted(array)` checks ascending order, allowing equal adjacent elements. Empty and
 single-element arrays are sorted. The element type must support ordering comparisons.
 `bisect_left(array, value)` and `bisect_right(array, value)` return insertion positions in an
@@ -36,6 +39,9 @@ Nested arrays follow the same rule: `arrays.group([[1, 2], [3, 4]])` returns
 `[[[1, 2]], [[3, 4]]]`, while `arrays.group(...[[1, 2], [3, 4]])` returns `[[1, 3], [2, 4]]`.
 
 ## Stable sorting
+
+`timsort(mut array, less)` is a stable in-place sort that detects runs of ordered elements.
+It uses the same comparison rules as `stable_sort` and a temporary array for merging.
 
 `stable_sort(mut array, less)` sorts an array or slice in place, preserving the input order of
 elements that compare as equivalent. `less(a, b)` must define a consistent strict weak ordering:

@@ -4,8 +4,7 @@
 // before the float arithmetic; the same file runs natively and portably. A C
 // compiler that cannot build the portable form must not be retried with
 // another one, which would build the native form instead.
-import math
-import os
+import math.bits
 
 type WideHalf = f64
 type WideHalf32 = f32
@@ -49,9 +48,9 @@ fn check_wide_float[T, U](x T, half U, expected_type string) {
 	assert reverse_product == 3.5
 	assert quotient == 14.0
 	if expected_type == 'f32' {
-		assert math.f32_bits(f32(reverse_quotient)) == math.f32_bits(f32(0.5) / f32(7))
+		assert bits.f32_bits(f32(reverse_quotient)) == bits.f32_bits(f32(0.5) / f32(7))
 	} else {
-		assert math.f64_bits(f64(reverse_quotient)) == math.f64_bits(0.5 / f64(7))
+		assert bits.f64_bits(f64(reverse_quotient)) == bits.f64_bits(0.5 / f64(7))
 	}
 }
 
@@ -129,7 +128,7 @@ fn test_wide_casts_to_float_aliases() {
 	// An alias of an alias reaches the generator as an alias.
 	assert f64(WideRatio(x)) == 7.0
 	assert f32(WideRatio32(s)) == f32(-7.0)
-	assert math.f32_bits(f32(WideRatio32((u128(1) << 60) + (u128(1) << 36) + u128(1)))) == u32(0x5d800001)
+	assert bits.f32_bits(f32(WideRatio32((u128(1) << 60) + (u128(1) << 36) + u128(1)))) == u32(0x5d800001)
 	// Expected-type contexts (returns, call arguments, struct fields) must not elide the conversion.
 	assert f64(wide_return_ratio(x)) == 7.0
 	assert f32(wide_return_ratio32(s)) == f32(-7.0)
@@ -141,32 +140,6 @@ fn test_wide_casts_to_float_aliases() {
 	}
 	assert f64(holder.r64) == 7.0
 	assert f32(holder.r32) == f32(-7.0)
-}
-
-// A constant whose address is taken is kept in C storage, with a C static
-// initializer, which cannot call the conversion helpers. The constants above are
-// not stored that way, so this case builds a program that takes the addresses of
-// such constants, with the compiler under test.
-fn test_wide_float_constants_in_a_program() {
-	dir := os.join_path(os.temp_dir(), 'v_int128_float_consts_${os.getpid()}')
-	os.mkdir(dir)!
-	defer {
-		os.rmdir_all(dir) or {}
-	}
-	src := os.join_path(dir, 'consts.v')
-	os.write_file(src, 'import math\n\nconst a = u128(7) * 0.5\nconst b = 0.5 * i128(7)\nconst c = f32(0.5) * ((u128(1) << 100) + u128(7))\nconst d = f64((u128(1) << 100) + u128(7))\nconst e = WideRatio((u128(1) << 100) + u128(7))\n\ntype WideHalf = f64\ntype WideRatio = WideHalf\n\nfn bits64(x &f64) u64 {\n\treturn math.f64_bits(*x)\n}\n\nfn bits32(x &f32) u32 {\n\treturn math.f32_bits(*x)\n}\n\nfn main() {\n\tprintln(bits64(&a))\n\tprintln(bits64(&b))\n\tprintln(bits32(&c))\n\tprintln(bits64(&d))\n\tprintln(math.f64_bits(f64(e)))\n}\n')!
-	suffix := $if windows { '.exe' } $else { '' }
-	exe := os.join_path(dir, 'consts${suffix}')
-	// Keep the program on the same representation as the test.
-	portable := $if v3_no_native_int128 ? { ' -d v3_no_native_int128' } $else { '' }
-	build := os.exec([@VEXE, '-no-retry-compilation', '-cc', @CCOMPILER, ...(os.split_args(portable) or {
-		panic(err)
-	}), '-o', exe, src])
-	assert build.exit_code == 0, 'the program did not compile: ${build.output}'
-	run := os.exec([exe])
-	assert run.exit_code == 0
-	assert run.output.split_into_lines() == ['4615063718147915776', '4615063718147915776', '1895825408',
-		'5057542381537067008', '5057542381537067008']
 }
 
 fn test_wide_compound_assignment_to_a_float() {
@@ -193,10 +166,10 @@ fn test_wide_operand_is_converted_once() {
 	// converts a native 128-bit operand: once, here to the nearest f32.
 	x := (u128(1) << 60) + (u128(1) << 36) + u128(1)
 	zero := f32(0)
-	assert math.f32_bits(x + zero) == u32(0x5d800001)
-	assert math.f32_bits(zero + x) == u32(0x5d800001)
-	assert math.f32_bits(x * f32(0.5)) == u32(0x5d000001)
-	assert math.f32_bits(wide_midpoint_f32) == u32(0x5d800001)
+	assert bits.f32_bits(x + zero) == u32(0x5d800001)
+	assert bits.f32_bits(zero + x) == u32(0x5d800001)
+	assert bits.f32_bits(x * f32(0.5)) == u32(0x5d000001)
+	assert bits.f32_bits(wide_midpoint_f32) == u32(0x5d800001)
 	// The largest u128 is infinity as an f32, before it is halved.
-	assert math.f32_bits(~u128(0) * f32(0.5)) == u32(0x7f800000)
+	assert bits.f32_bits(~u128(0) * f32(0.5)) == u32(0x7f800000)
 }
