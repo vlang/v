@@ -2316,7 +2316,7 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_value(id flat.NodeId,
 		}
 		if node.kind == .call {
 			for source in tc.ownership_call_result_sources(id) {
-				return tc.returned_receiver_call_local_storage(id, source, '', typ, ancestors, local_sources) or { continue }
+				return tc.returned_receiver_call_local_storage(id, source, '', *typ, ancestors, local_sources) or { continue }
 			}
 		}
 		if node.kind == .ident {
@@ -4791,6 +4791,11 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if info0 := tc.resolve_call_info(id, node) {
+		if info0.return_type.is_meta_type() && tc.meta_evaluation_depth == 0
+			&& !tc.fn_context.return_type.is_meta_type() {
+			tc.record_error(.call_arg_mismatch, 'a type-returning function can only be called at compile time', id)
+			return
+		}
 		if tc.record_empty_array_generic_call_errors(node, info0) {
 			return
 		}
@@ -5708,6 +5713,11 @@ struct GenericCompileErrorInstantiation {
 fn (mut tc TypeChecker) check_instantiated_generic_diagnostics(call_id flat.NodeId, call flat.Node, info CallInfo) {
 	mut instantiation := tc.generic_compile_error_instantiation(call, info) or { return }
 	error_count := tc.errors.len
+	$if ownership ? {
+		if tc.ownership_checks_threads() && !tc.ownership_file_keeps_value_semantics(instantiation.decl_file) {
+			tc.ownership_check_generic_threads(call_id, info, instantiation)
+		}
+	}
 	tc.check_instantiated_generic_as_casts(info, instantiation)
 	for index in 1 .. 5 {
 		if tc.errors.len != error_count {
@@ -14572,6 +14582,11 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			if channel_param is Pointer {
 				expected_base := *channel_param.base_type
 				push := channel_method == .try_push
+				$if ownership ? {
+					if push && tc.ownership_checks_threads() {
+						tc.ownership_require_thread_type(arg_id, expected_base, .send, 'channel send')
+					}
+				}
 				keep_pointer := if push {
 					tc.type_compatible(channel_arg, expected_base)
 				} else {

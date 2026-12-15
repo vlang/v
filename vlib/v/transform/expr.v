@@ -2932,6 +2932,10 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
 	if clean == flat.source_type_string {
 		return t.make_call_typed('string__eq', [lhs, rhs], flat.source_type_bool)
 	}
+	// clean_map_type unwraps options, so compare presence before the map payload.
+	if t.is_optional_type_name(clean) {
+		return t.make_optional_semantic_eq_expr(lhs, rhs, clean, clean, seen)
+	}
 	map_type_id := t.clean_map_type(clean)
 	map_type_shape := source_type_shape(map_type_id)
 	if map_type_shape.has(.map_type) {
@@ -2978,9 +2982,6 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
 		cmp := t.make_call_typed('C.memcmp', [t.fixed_array_memcmp_addr(lhs_value),
 			t.fixed_array_memcmp_addr(rhs_value), t.make_sizeof_type(clean)], flat.source_type_int)
 		return t.make_infix(.eq, cmp, t.make_int_literal(0))
-	}
-	if t.is_optional_type_name(clean) {
-		return t.make_optional_semantic_eq_expr(lhs, rhs, clean, clean, seen)
 	}
 	if t.is_sum_type_name(clean) { return t.make_sum_semantic_eq_expr(lhs, rhs, clean, seen) }
 	if t.is_interface_type(clean) {

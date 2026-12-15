@@ -243,7 +243,7 @@ fn test_decode_rejects_data_after_custom_padding() {
 }
 
 // The doc comment on `decode` says "\r and \n are ignored", and now the
-// implementation matches it. See base32_newlines_test.v for the full set.
+// implementation matches it. See base32_test.v for the full set.
 fn test_decode_ignores_newlines() {
 	assert bytes_match_string(base32.decode(fixture_bytes('MZXW\n6==='))!, 'foo')
 	assert bytes_match_string(base32.decode(fixture_bytes('\nMZXW6===\n'))!, 'foo')

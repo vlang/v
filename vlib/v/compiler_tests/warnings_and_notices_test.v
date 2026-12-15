@@ -351,3 +351,64 @@ fn test_compile_notice_rejects_nonliteral_messages() ! {
 			&& it.ends_with('error: `$compile_notice` expects a string literal')), '${message}: ${result.output}'
 	}
 }
+
+// A `$if test` helper that only a sibling test file calls is not unused in a
+// build that compiles just one of the module's test files, or each test file
+// on its own: the omitted test file names it. A helper no test file names is
+// still reported. See #34193.
+fn test_unused_notice_for_if_test_helper_in_partial_test_build() {
+	dir := os.join_path(os.vtmp_dir(), 'v3_check_warnings_partial_test_${os.getpid()}')
+	pkg := os.join_path(dir, 'pkg')
+	os.mkdir_all(pkg) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(pkg, 'helper.v'), 'module main
+
+$if test {
+	fn fixture_value() int {
+		return 42
+	}
+
+	fn never_used() int {
+		return 7
+	}
+}
+
+fn main() {}
+') or { panic(err) }
+	os.write_file(os.join_path(pkg, 'a_test.v'), 'module main
+
+fn test_a() {
+	assert true
+}
+') or { panic(err) }
+	os.write_file(os.join_path(pkg, 'b_test.v'), 'module main
+
+fn test_b() {
+	assert fixture_value() == 42
+}
+') or { panic(err) }
+
+	// One test file of the module: `fixture_value` is named only by the
+	// omitted `b_test.v`, so no notice for it; `never_used` is named nowhere.
+	single := os.exec([@VEXE, '-nocolor', 'test', os.join_path(pkg, 'a_test.v')])
+	assert single.exit_code == 0, single.output
+	assert !single.output.contains('unused function: `fixture_value`'), single.output
+	assert single.output.contains('unused function: `never_used`'), single.output
+
+	// Every test file on its own: the same, per file.
+	os.setenv('VTEST_NO_BATCH', '1', true)
+	unbatched := os.exec([@VEXE, '-nocolor', 'test', pkg])
+	os.unsetenv('VTEST_NO_BATCH')
+	assert unbatched.exit_code == 0, unbatched.output
+	assert !unbatched.output.contains('unused function: `fixture_value`'), unbatched.output
+	assert unbatched.output.contains('unused function: `never_used`'), unbatched.output
+
+	// All test files in one build: both helpers are judged with every caller
+	// present, so `never_used` is still reported and `fixture_value` is used.
+	batched := os.exec([@VEXE, '-nocolor', 'test', pkg])
+	assert batched.exit_code == 0, batched.output
+	assert !batched.output.contains('unused function: `fixture_value`'), batched.output
+	assert batched.output.contains('unused function: `never_used`'), batched.output
+}
