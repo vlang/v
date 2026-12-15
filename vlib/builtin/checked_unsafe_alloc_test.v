@@ -241,3 +241,54 @@ fn test_checked_registry_scales_with_many_live_allocations() {
 	res := run_checked_alloc(alloc_many_source, 'many')!
 	assert res.exit_code == 0, res.output
 }
+
+const alloc_deref_ok_source = '
+fn main() {
+	mut x := 7
+	p := &x
+	unsafe {
+		*p = 9
+		assert *p == 9
+	}
+	println(x)
+}
+'
+
+const alloc_deref_heap_source = '
+fn main() {
+	p := unsafe { malloc(8) }
+	q := unsafe { &int(p) }
+	unsafe {
+		*q = 42
+		println(*q)
+	}
+}
+'
+
+const alloc_deref_oob_source = '
+fn main() {
+	p := unsafe { malloc(sizeof(int) * 4) }
+	q := unsafe { &int(p) }
+	unsafe {
+		println(*(q + 4))
+	}
+}
+'
+
+fn test_checked_deref_allows_valid_store_and_load() {
+	res := run_checked_alloc(alloc_deref_ok_source, 'deref')!
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '9'
+}
+
+fn test_checked_deref_allows_heap_deref() {
+	res := run_checked_alloc(alloc_deref_heap_source, 'deref_heap')!
+	assert res.exit_code == 0, res.output
+	assert res.output.trim_space() == '42'
+}
+
+fn test_checked_deref_rejects_one_past_the_end() {
+	res := run_checked_alloc(alloc_deref_oob_source, 'deref_oob')!
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
+}
