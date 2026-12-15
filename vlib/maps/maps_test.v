@@ -1,4 +1,4 @@
-module maps
+import maps { filter, flat_map, from_array, grow, invert, merge, merge_in_place, to_array, to_map }
 
 interface TestValue {
 	value() string
@@ -254,4 +254,22 @@ fn test_flat_map_infers_struct_array_callback_result() {
 	assert entries[0] == FlatMapEntry{'10', 3}
 	assert entries[1] == FlatMapEntry{'30', 2}
 	assert entries[2] == FlatMapEntry{'20', 1}
+}
+
+fn test_grow() {
+	mut m := map[string]int{}
+	grow(mut m, 100)
+	assert m.len == 0
+	for i in 0 .. 100 {
+		m['k${i}'] = i
+	}
+	assert m.len == 100
+	// Growing a non-empty map keeps its entries.
+	grow(mut m, 100)
+	assert m.len == 100
+	assert m['k42'] == 42
+	// Non-positive n is a no-op.
+	grow(mut m, 0)
+	grow(mut m, -1)
+	assert m.len == 100
 }

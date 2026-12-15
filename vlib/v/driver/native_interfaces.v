@@ -103,7 +103,7 @@ fn v3_pinned_web_native_interfaces_digests_cached(vroot string, mut digests map[
 // the fallback with TinyCC until its ownership and determinism are reviewed and
 // its digest is updated.
 const v3_compiler_native_interfaces = {
-	'vlib/crypto/rand/internal/getrandom_linux.h': '8c24510ed13edae9dfbedea5340134303299f046fd00557e0070ba055c8a5663'
+	'vlib/crypto/rand/internal/getrandom_linux.h': '35509072de889e8606a94ba0e25f4d7663d239216c7dd46ab018a0dfacb76a46'
 	'vlib/v/pthread_helper.h':                     'bb67db81eb0b7cb4dffde870368b3bd9a5ed0cc7f9ae73ab7a14aca21a490f1c'
 	'vlib/v/cmdexec/cmdexec_poll.h':               '84e10482377fb00a9b9e7705dea55d3797a07d2f7df459be2886b7933ab31e90'
 }

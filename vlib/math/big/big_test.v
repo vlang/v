@@ -652,17 +652,19 @@ fn test_integer_from_fixed_width_limits() {
 	for value in [i64(0), 1, -1, max_i32, min_i32, i64(max_i32) + 1, i64(min_i32) - 1, i64(max_u32),
 		i64(max_u32) + 1, digit_boundary - 1, digit_boundary, digit_boundary + 1,
 		-(digit_boundary - 1), -digit_boundary, -(digit_boundary + 1), max_i64 - 1, max_i64,
-		min_i64 + 1, min_i64] {
+		min_i64 + 1, min_i64]! {
 		a := big.integer_from_i64(value)
-		assert a.str() == value.str()
-		assert a == big.integer_from_string(value.str())!
+		expected := value.str()
+		assert a.str() == expected
+		assert a == big.integer_from_string(expected)!
 		assert (a + big.one_int) - big.one_int == a
 	}
 	for value in [u64(0), 1, max_u32, u64(max_u32) + 1, u64(digit_boundary) - 1, u64(digit_boundary),
-		u64(digit_boundary) + 1, u64(max_i64), u64(max_i64) + 1, max_u64 - 1, max_u64] {
+		u64(digit_boundary) + 1, u64(max_i64), u64(max_i64) + 1, max_u64 - 1, max_u64]! {
 		a := big.integer_from_u64(value)
-		assert a.str() == value.str()
-		assert a == big.integer_from_string(value.str())!
+		expected := value.str()
+		assert a.str() == expected
+		assert a == big.integer_from_string(expected)!
 		assert (a + big.one_int) - big.one_int == a
 	}
 }
@@ -674,15 +676,16 @@ fn test_integer_from_int_matches_integer_from_i64() {
 		digit_boundary := i64(1) << big.digit_bits
 		for value in [i64(max_i32) + 1, i64(min_i32) - 1, i64(max_u32), i64(max_u32) + 1,
 			digit_boundary - 1, digit_boundary, digit_boundary + 1, -(digit_boundary - 1),
-			-digit_boundary, -(digit_boundary + 1), digit_boundary << 1] {
+			-digit_boundary, -(digit_boundary + 1), digit_boundary << 1]! {
 			values << int(value)
 		}
 	}
 	for value in values {
 		a := big.integer_from_int(value)
-		assert a.str() == value.str()
+		expected := value.str()
+		assert a.str() == expected
 		assert a == big.integer_from_i64(i64(value))
-		assert a == big.integer_from_string(value.str())!
+		assert a == big.integer_from_string(expected)!
 		assert (a + big.one_int) - big.one_int == a
 		assert (a * big.two_int).right_shift(1) == a
 	}
@@ -875,10 +878,11 @@ fn test_from_and_to_hex() {
 fn test_radix() {
 	number := '1234567890123456789012345678901234567890'
 	a := big.integer_from_radix(number, 10)!
+	assert a.str() == number
 	for radix in 2 .. 37 {
 		str := a.radix_str(radix)
 		b := big.integer_from_radix(str, radix)!
-		assert b.str() == number
+		assert b == a, 'radix ${radix}'
 	}
 }
 
@@ -1024,9 +1028,8 @@ fn test_get_bit() {
 		'0000000000000000000000000000000000000000010000', '1110010', '0001001']
 	for value in values {
 		a := big.integer_from_radix(value, 2) or { panic('Could not read binary') }
-		bits := []bool{len: value.len, init: value[value.len - 1 - index] == `1`}
 		for i in 0 .. value.len {
-			assert a.get_bit(i) == bits[i]
+			assert a.get_bit(i) == (value[value.len - 1 - i] == `1`)
 		}
 	}
 }
@@ -1085,12 +1088,12 @@ fn test_bytes_from_bytes() {
 		a := big.integer_from_string(n)!
 		b, _ := a.bytes()
 		c := big.integer_from_bytes(b)
-		assert a.str() == c.str()
+		assert a == c
 	}
 }
 
 fn test_integer_from_radix_requires_digits() {
-	for radix in [u32(2), 10, 16, 36] {
+	for radix in [u32(2), 10, 16, 36]! {
 		for value in ['', '+', '-'] {
 			if _ := big.integer_from_radix(value, radix) {
 				assert false, 'empty digit sequence must fail in every radix'

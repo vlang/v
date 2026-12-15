@@ -1140,6 +1140,8 @@ pub mut:
 	// the checker that an expected type really is one it may adopt a bare
 	// `struct { ... }` literal into.
 	synthesized_anon_struct_types map[u32]bool
+	// Original annotations retained for checking calls after type evaluation.
+	meta_type_annotations map[int]u32
 	// specialized_fn_nodes identifies program-specific monomorphized function
 	// declarations appended after parsing. Module-cache cgen keeps them with main.
 	specialized_fn_nodes   map[int]bool
