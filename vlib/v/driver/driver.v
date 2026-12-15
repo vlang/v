@@ -3719,8 +3719,8 @@ fn print_multiple_files_hint(input_file string, errors []types.TypeError) {
 	if !errors.any(it.msg.starts_with('unknown ')) {
 		return
 	}
-	old_cmd := ansi.bold('v ${input_file}')
-	new_cmd := ansi.bold('v ${os.dir(input_file)}')
+	old_cmd := ansi.bold('v ${os.quoted_path(input_file)}')
+	new_cmd := ansi.bold('v ${os.quoted_path(os.dir(input_file))}')
 	eprintln(ansi.color('notice', 'If the code of your project is in a folder with multiple .v files, try `${new_cmd}` instead of `${old_cmd}`'))
 }
 
@@ -24320,7 +24320,10 @@ fn print_checker_diagnostics(input_file string, a &flat.FlatAst, notices []types
 	if message_limit < 0 && !fatal_errors && !all_errors && ordered_errors.len > max_errors {
 		eprintln('... and ${ordered_errors.len - max_errors} more errors')
 	}
-	print_multiple_files_hint(input_file, type_errors)
+	if max_errors > 0 && !skip_notices && !compiler_errors.json_output()
+		&& (message_limit < 0 || printed_diagnostics + max_errors < message_limit) {
+		print_multiple_files_hint(input_file, ordered_errors[..max_errors])
+	}
 }
 
 fn has_conflicting_c_declaration_errors(errors []types.TypeError) bool {

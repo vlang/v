@@ -4,7 +4,7 @@ import v.tempname
 // test_a_single_file_of_a_multi_file_project_suggests_the_folder validates the
 // notice that points `v main.v` at `v .`, when sibling files hold the symbols.
 fn test_a_single_file_of_a_multi_file_project_suggests_the_folder() {
-	root := os.join_path(os.vtmp_dir(), 'v3_multiple_files_hint_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v3 multiple files hint ${tempname.unique_token()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_file := os.join_path(root, 'main.v')
@@ -15,6 +15,20 @@ fn test_a_single_file_of_a_multi_file_project_suggests_the_folder() {
 	assert single.output.contains('unknown function: banner'), single.output
 	assert single.output.contains('If the code of your project is in a folder with multiple .v files'), single.output
 	assert single.output.contains('instead of'), single.output
+	assert single.output.contains('v ${os.quoted_path(root)}'), single.output
+	assert single.output.contains('v ${os.quoted_path(main_file)}'), single.output
+	for flags in [['-json-errors'], ['-n'], ['-message-limit', '0'], ['-message-limit', '1']] {
+		result := os.exec([@VEXE, ...flags, main_file])
+		assert result.exit_code != 0, result.output
+		assert !result.output.contains('multiple .v files'), result.output
+		if flags.last() == '0' {
+			assert result.output == '', result.output
+		} else {
+			assert result.output.contains('unknown function: banner'), result.output
+		}
+	}
+	limited := os.exec([@VEXE, '-message-limit', '2', main_file])
+	assert limited.output.contains('multiple .v files'), limited.output
 	// The suggested command compiles the project.
 	folder := os.exec([@VEXE, root, '-o', os.join_path(root, 'folder')])
 	assert folder.exit_code == 0, folder.output
