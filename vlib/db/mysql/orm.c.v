@@ -13,8 +13,8 @@ pub fn (db DB) select(config orm.SelectConfig, data orm.QueryData, where orm.Que
 
 // select_plan executes a full SQL plan with subqueries and set operations.
 pub fn (mut db DB) select_plan(config orm.SelectConfig, plan &orm.SqlQuery) ![][]orm.Primitive {
-	orm.apply_tenant_filter_to_plan(config.table, plan)
-	query, bound := orm.orm_select_gen_plan(.mysql, '`', false, '?', 0, plan)
+	filtered := orm.apply_tenant_filter_to_plan(config.table, plan)!
+	query, bound := orm.orm_select_gen_plan(.mysql, '`', false, '?', 0, filtered)
 	return db.select_query(config, query, bound, orm.QueryData{})
 }
 

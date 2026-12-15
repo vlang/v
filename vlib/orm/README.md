@@ -41,6 +41,10 @@ nest to any depth. Drivers opt in by implementing the optional `orm.PlanConnecti
 interface; `db.sqlite` and `db.pg` do so. The plan types live in `vlib/orm/sqlplan.v`,
 the renderer in `vlib/orm/sqlrender.v`.
 
+With a current tenant and global tenant filtering enabled, these drivers apply the filter
+to a copy of each single-table plan. They reject joins, set operations, CTEs and subqueries
+because nested sources lack independent tenant metadata.
+
 ## Deprecation notice: orm_fn
 
 > [!WARNING]

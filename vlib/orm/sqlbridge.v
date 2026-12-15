@@ -15,84 +15,59 @@ pub fn orm_select_gen_plan(dialect SQLDialect, q string, num bool, qm string, st
 	return sql, QueryData{ data: params }
 }
 
-// apply_tenant_filter_to_plan incorporates the global tenant constraint into
-// a full-SQL plan before rendering, mirroring apply_tenant_filter for the
-// legacy SelectConfig/QueryData path. It preserves table overrides and
-// bypass behavior, and skips plans that already constrain the tenant field.
-pub fn apply_tenant_filter_to_plan(table Table, plan &SqlQuery) {
+// apply_tenant_filter_to_plan returns the plan to render for this execution.
+// A single Table cannot describe the tenant policy of nested sources.
+pub fn apply_tenant_filter_to_plan(table Table, plan &SqlQuery) !&SqlQuery {
 	if !tenant_filter_state.enabled || !tenant_filter_state.has_current_tenant {
-		return
+		return plan
 	}
-	if table_ignores_tenant_filter(table) {
-		return
+	if plan_has_multiple_sources(plan) {
+		return error('orm: tenant filtering requires a single-table SQL plan')
 	}
 	tenant_field := table_tenant_filter_field_name(table)
-	if tenant_field == '' {
-		return
-	}
-	if plan_where_has_field(plan.where, tenant_field) {
-		return
+	if table_ignores_tenant_filter(table) || tenant_field == '' {
+		return plan
 	}
 	tenant_pred := sql_predicate(tenant_field, .eq, tenant_filter_state.current_tenant)
-	mut mplan := unsafe { plan }
-	if where := mplan.where {
-		mplan.where = sql_and(where, tenant_pred)
-	} else {
-		mplan.where = tenant_pred
+	mut filtered := &SqlQuery{
+		...plan
+		where: tenant_pred
 	}
+	if where := plan.where {
+		filtered.where = sql_and(where, tenant_pred)
+	}
+	return filtered
 }
 
-fn plan_where_has_field(where ?SqlExpr, field string) bool {
-	if w := where {
-		return plan_expr_has_field(w, field)
+fn plan_has_multiple_sources(plan &SqlQuery) bool {
+	if plan.from.query != none || plan.joins.len > 0 || plan.ctes.len > 0 || plan.set_ops.len > 0 {
+		return true
+	}
+	for item in plan.items {
+		if expr_has_query(item.expr) {
+			return true
+		}
+	}
+	for expr in plan.group_by {
+		if expr_has_query(expr) {
+			return true
+		}
+	}
+	return expr_has_query(plan.where) || expr_has_query(plan.having)
+}
+
+fn expr_has_query(expr ?SqlExpr) bool {
+	if e := expr {
+		if e.query != none {
+			return true
+		}
+		for child in e.children {
+			if expr_has_query(child) {
+				return true
+			}
+		}
 	}
 	return false
-}
-
-fn plan_expr_has_field(e SqlExpr, field string) bool {
-	match e.kind {
-		.predicate, .in_query, .not_in_query, .eq_query, .in_values {
-			return e.field == field
-		}
-		.field_eq {
-			return e.field == field || e.text == field
-		}
-		.and, .or, .not {
-			for child in e.children {
-				if plan_expr_has_field(child, field) {
-					return true
-				}
-			}
-			return false
-		}
-		.exists, .scalar {
-			if sub := e.query {
-				if sub.where != none {
-					if w := sub.where {
-						if plan_expr_has_field(w, field) {
-							return true
-						}
-					}
-				}
-				for join in sub.joins {
-					if on := join.on {
-						if plan_expr_has_field(on, field) {
-							return true
-						}
-					}
-				}
-				if h := sub.having {
-					if plan_expr_has_field(h, field) {
-						return true
-					}
-				}
-			}
-			return false
-		}
-		else {
-			return false
-		}
-	}
 }
 
 // new_sql_query_heap allocates a plan on the heap so the compiler can chain

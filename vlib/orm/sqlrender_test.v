@@ -87,3 +87,42 @@ fn test_render_exists_scalar_derived_join() {
 	assert sql.contains('EXISTS (SELECT * FROM "flags")'), sql
 	assert sql.contains('(SELECT * FROM "counters")'), sql
 }
+
+fn test_tenant_filter_preserves_plan_across_executions() ! {
+	orm.configure_tenant_filter(field_name: 'tenant_id')
+	orm.set_tenant_filter_enabled(true)
+	defer {
+		orm.set_tenant_filter_enabled(false)
+		orm.clear_current_tenant_id()
+	}
+	table := orm.new_table('items', [])
+	plan := orm.new_sql_query('items')
+	for tenant in [12, 34] {
+		orm.set_current_tenant_id(tenant)
+		filtered := orm.apply_tenant_filter_to_plan(table, &plan)!
+		_, params := orm.render_sql_query(.sqlite, '"', false, '?', 1, filtered)
+		assert params.len == 1
+		assert params[0] as int == tenant
+		assert plan.where == none
+	}
+}
+
+fn test_tenant_filter_rejects_union_without_metadata() ! {
+	orm.set_tenant_filter_enabled(true)
+	orm.set_current_tenant_id(7)
+	defer {
+		orm.set_tenant_filter_enabled(false)
+		orm.clear_current_tenant_id()
+	}
+	table := orm.new_table('items', [])
+	mut plan := orm.new_sql_query('items')
+	plan.union(orm.new_sql_query_heap('other'), true)
+	orm.apply_tenant_filter_to_plan(table, &plan) or {
+		assert err.msg().contains('single-table SQL plan')
+		orm.clear_current_tenant_id()
+		unfiltered := orm.apply_tenant_filter_to_plan(table, &plan)!
+		assert unfiltered.set_ops.len == 1
+		return
+	}
+	assert false
+}
