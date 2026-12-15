@@ -2988,6 +2988,20 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 				&& unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0))) is Array
 			if has_infix_expected {
 				tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, infix_expected, defer_append_rhs)
+			} else if node.kind == .infix && node.op == .left_shift && i == 1 {
+				lhs_type := unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0)))
+				if lhs_type is Array {
+					rhs_depth := tc.array_expr_nesting_depth(child_id)
+					expected := if rhs_depth >= type_array_nesting_depth(lhs_type)
+						|| tc.array_literal_first_elem_fits(child_id, lhs_type.elem_type) {
+						Type(lhs_type)
+					} else {
+						*lhs_type.elem_type
+					}
+					tc.ownership_check_node_with_expected_context_and_aggregate_consumption_mode(child_id, expected, defer_append_rhs)
+				} else {
+					tc.ownership_check_node_with_aggregate_consumption_mode(child_id, defer_append_rhs)
+				}
 			} else {
 				tc.ownership_check_node_with_aggregate_consumption_mode(child_id, defer_append_rhs)
 			}
