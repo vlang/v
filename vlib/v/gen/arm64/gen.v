@@ -1834,8 +1834,11 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 	}
 	layout := g.m.type_store.types[typ]
 	if layout.kind != .struct_t || layout.field_names.len != 6
-		|| layout.field_names[0] != 'data' || layout.field_names[5] != 'element_size'
-		|| g.m.struct_field_size(typ, 5) != 4 {
+		|| layout.field_names[0] != 'data' || layout.field_names[5] != 'element_size' {
+		return false
+	}
+	size_width := g.m.struct_field_size(typ, 5)
+	if size_width !in [4, 8] {
 		return false
 	}
 	off := g.stack_slot(arr) or { return false }
@@ -1843,7 +1846,9 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 	sp_off := g.stack_size + g.transient_stack_size + size_off
 	idx := g.load_val(instr.operands[2], 8)
 	g.emit_load_fp(9, off)
-	if sp_off >= 0 && sp_off < 16384 && sp_off % 4 == 0 {
+	if size_width == 8 {
+		g.emit_load_fp(10, size_off)
+	} else if sp_off >= 0 && sp_off < 16384 && sp_off % 4 == 0 {
 		g.emit32(asm_ldr_imm_w(Reg(10), sp, u32(sp_off / 4)))
 	} else {
 		g.emit_lea_fp(10, size_off)
