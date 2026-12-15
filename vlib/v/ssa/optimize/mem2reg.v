@@ -49,6 +49,7 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 
 	for fi in 0 .. m.funcs.len {
 		mut promotable := []int{}
+		mut fields := []FieldSlot{}
 		func := m.funcs[fi]
 		// First assign a compact slot to every promotable alloca.
 		for blk_id in func.blocks {
@@ -62,6 +63,17 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 				if instr.op == .alloca {
 					if is_promotable(m, val_id, blk_id == func.blocks[0], vi) {
 						promotable << val_id
+					} else if m.target.arch == 'arm64' && instr.operands.len == 0 {
+						start := fields.len
+						if !collect_field_slots(m, val_id, mut fields) {
+							fields.trim(start)
+							continue
+						}
+						for field in fields[start..] {
+							if field.address == field.representative {
+								promotable << field.address
+							}
+						}
 					}
 				}
 			}
@@ -80,6 +92,10 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		}
 		for slot, alloc_id in promotable {
 			ctx.alloc_slots[alloc_id] = slot
+		}
+		// All addresses of one field share the same reaching definition.
+		for field in fields {
+			ctx.alloc_slots[field.address] = ctx.alloc_slots[field.representative]
 		}
 		// Collect definition blocks without linear duplicate scans. Instructions
 		// from one block are contiguous, so one last-block stamp per slot suffices.
@@ -192,6 +208,60 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	// Updating unique use lists after every step is quadratic for common values;
 	// rebuild the complete use-def chains once after all functions are promoted.
 	rebuild_use_lists(mut m)
+}
+
+struct FieldSlot {
+	address        int
+	representative int
+	offset         int
+	size           int
+}
+
+// Split small private aggregates into independent SSA variables. Keep the
+// original GEPs until DCE so no address needs to move across a control edge.
+fn collect_field_slots(m &ssa.Module, id int, mut fields []FieldSlot) bool {
+	local := m.values[id]
+	if local.uses.len == 0 || local.uses.len > 32 { return false }
+	ptr := m.type_store.types[local.typ]
+	if ptr.kind != .ptr_t || m.type_store.types[ptr.elem_type].kind != .struct_t { return false }
+	start := fields.len
+	for addr in local.uses {
+		v := m.values[addr]
+		if v.kind != .instruction { return false }
+		gep := m.instrs[v.index]
+		if gep.op != .get_element_ptr || gep.operands.len != 2 || gep.operands[0] != id {
+			return false
+		}
+		index := m.values[gep.operands[1]]
+		if index.kind != .constant { return false }
+		offset := integer_constant_value(m, index) or { return false }
+		typ := m.type_store.types[v.typ]
+		if typ.kind != .ptr_t || !memory_is_scalar(m, typ.elem_type) { return false }
+		size := m.type_size(typ.elem_type)
+		if size !in [1, 2, 4, 8] || offset < 0 || offset > m.type_size(ptr.elem_type) - size {
+			return false
+		}
+		for use in v.uses {
+			user := m.values[use]
+			if user.kind != .instruction { return false }
+			op := m.instrs[user.index]
+			if op.op == .load && op.operands.len == 1 && user.typ == typ.elem_type { continue }
+			if op.op != .store || op.operands.len != 2 || op.operands[1] != addr
+				|| op.operands[0] == addr || m.values[op.operands[0]].typ != typ.elem_type {
+				return false
+			}
+		}
+		mut representative := int(addr)
+		for field in fields[start..] {
+			if offset == field.offset && m.values[field.address].typ == v.typ {
+				representative = field.representative
+				break
+			}
+			if offset < field.offset + field.size && field.offset < offset + size { return false }
+		}
+		fields << FieldSlot{ address: int(addr), representative: representative, offset: int(offset), size: size }
+	}
+	return true
 }
 
 // is_promotable requires direct, non-escaping accesses. ARM64 can also

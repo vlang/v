@@ -54,6 +54,9 @@ const indirect_arg_home = 54
 // A narrow load can perform the following integer extension itself.
 const extended_load_home = 55
 
+// A large result written directly into the caller's indirect return buffer.
+const return_buffer_home = 56
+
 // A float value's home is d8-d15, recorded above the integer register numbers.
 const float_home_base = 64
 
@@ -316,6 +319,14 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
 				g.regalloc_add_interval(val_id, pos)
 				g.ra_list[g.ra_list.len - 1].folded_home = init_copy_home
+			} else if instr.op in [.call, .inline_string_init] && !g.freestanding
+				&& g.is_large_struct_type(func.typ)
+				&& (val.typ == func.typ || (instr.op == .inline_string_init && g.m.type_size(func.typ) == 24
+					&& g.m.type_store.types[func.typ].field_names == ['str', 'len', 'is_lit']))
+				&& g.can_forward_return(val_id, instr, g.m.blocks[blk_id].instrs, vi) {
+				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
+				g.regalloc_add_interval(val_id, pos)
+				g.ra_list[g.ra_list.len - 1].folded_home = return_buffer_home
 			} else if instr.op == .inline_string_init && instr.operands.len == 3 && !g.freestanding
 				&& g.m.values[instr.operands[0]].kind == .string_literal
 				&& g.m.values[instr.operands[1]].kind == .constant && g.m.values[instr.operands[2]].kind == .constant {
@@ -459,6 +470,12 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			}
 		}
 		if iv.end > iv.start && !(has_unmodeled_flow && iv.crosses) {
+			if iv.folded_home == return_buffer_home {
+				if !iv.crosses && iv.uses == 1 && iv.end == iv.start + 1 {
+					g.regalloc_assign_home(iv.value, return_buffer_home, 0)
+				}
+				continue
+			}
 			if iv.folded_home == init_copy_home {
 				if !iv.crosses && iv.end == iv.start + 2 {
 					g.regalloc_assign_home(iv.value, init_copy_home, 0)
@@ -488,6 +505,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	// Unused argument registers are also scratch until call setup begins.
 	mut busy_until := [11]int{}
 	mut first_free_arg := 1 // x0 also carries folded results.
+	mut retained_x0 := false
 	mut arg_reg := 0
 	for pi, pid in func.params {
 		typ := g.m.values[pid].typ
@@ -497,6 +515,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		// the prologue. Spilled and unused parameters release it.
 		if pi < g.param_uses.len && g.param_uses[pi].count > 0
 			&& !g.param_uses[pi].needs_slot && g.regalloc_scalar(pid) {
+			retained_x0 = retained_x0 || arg_reg == 1
 			first_free_arg = arg_reg
 		}
 	}
@@ -517,13 +536,14 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		if range_clobber_free || iv.clobber_free {
 			// A direct call reads scalar arguments in ABI order. Place the
 			// last use in its destination if no earlier argument can overwrite it.
-			if !iv.crosses && iv.uses == 1 && clobber < g.ra_clobbers.len && last_read == g.ra_clobbers[clobber] {
+			if !iv.crosses && clobber < g.ra_clobbers.len && last_read == g.ra_clobbers[clobber] {
 				bi := g.ra_value_block[iv.value - g.slot_value_base]
 				ids := g.m.blocks[func.blocks[bi]].instrs
 				call := g.m.instrs[g.m.values[ids[iv.end - g.ra_block_first[bi]]].index]
 				arg := g.scalar_call_register(call, iv.value)
-				// No intervening instruction can use the reserved x0.
-				if arg == 0 && iv.start + 1 == iv.end {
+				// x0 is reserved between calls. An incoming parameter can
+				// still own it until the last instruction before the call.
+				if arg == 0 && (!retained_x0 || iv.start + 1 == iv.end) {
 					g.regalloc_assign_home(iv.value, 1, 0)
 					continue
 				}
@@ -582,7 +602,8 @@ fn (mut g Gen) coalesce_phi_copies(func &ssa.Function) {
 	}
 }
 
-// Stop at the first argument whose ABI placement is not one integer register.
+// Direct V calls pass large structs by address in one integer register.
+// Stop before an argument whose ABI placement is ambiguous.
 fn (g &Gen) scalar_call_register(call ssa.Instruction, id int) int {
 	if call.op != .call || call.operands.len < 2 { return -1 }
 	ref := g.m.values[call.operands[0]]
@@ -593,10 +614,33 @@ fn (g &Gen) scalar_call_register(call ssa.Instruction, id int) int {
 	}
 	for i in 1 .. call.operands.len {
 		arg := call.operands[i]
-		if i > 8 || !g.regalloc_scalar(arg) || g.is_float_type(g.m.values[arg].typ) { break }
+		if i > 8 { break }
+		value := g.m.values[arg]
+		if !g.m.funcs[ref.index].is_c_extern && value.kind != .string_literal
+			&& g.is_large_struct_type(value.typ) {
+			continue
+		}
+		if !g.regalloc_scalar(arg) || g.is_float_type(value.typ) { break }
 		if arg == id { return i - 1 }
 	}
 	return -1
+}
+
+// A direct V callee with the same return layout uses the same x8 ABI.
+// Exclude C calls, which can return homogeneous aggregates in SIMD registers.
+fn (g &Gen) can_forward_return(id int, instr ssa.Instruction, ids []ssa.ValueID, i int) bool {
+	if i + 1 >= ids.len || instr.operands.len == 0 { return false }
+	next := g.m.values[ids[i + 1]]
+	if next.kind != .instruction { return false }
+	ret := g.m.instrs[next.index]
+	if ret.op != .ret || ret.operands.len != 1 || ret.operands[0] != id { return false }
+	if instr.op == .inline_string_init {
+		return instr.operands.len == 3 && g.m.type_size(instr.typ) == 24
+	}
+	ref := g.m.values[instr.operands[0]]
+	return ref.kind == .func_ref && ref.index >= 0 && ref.index < g.m.funcs.len
+		&& !g.m.funcs[ref.index].is_c_extern && g.m.funcs[ref.index].typ == instr.typ
+		&& ref.name !in g.m.export_c_names
 }
 
 // initializes_local recognizes a producer followed by alloca and store.
@@ -728,7 +772,7 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			&& (!address_use || !g.can_fold_address(operand, instr)) {
 			g.ra_list[index].folded_home = 0
 		}
-		if g.ra_list[index].folded_home != folded_copy_home && g.ra_list[index].start == pos - 1
+		if g.ra_list[index].folded_home !in [folded_copy_home, return_buffer_home] && g.ra_list[index].start == pos - 1
 			&& instr.op in [.br, .ret, .load, .store, .get_element_ptr, .bitcast, .trunc, .zext,
 				.sext, .add, .sub, .and_, .or_, .xor, .eq, .ne, .lt, .gt, .le, .ge, .ult, .ugt,
 				.ule, .uge, .assign] {
@@ -1097,6 +1141,12 @@ fn instruction_writes_rd(word u32) bool {
 		0x08, 0x48, 0x88, 0xc8 { word & 0x3ffffc00 == 0x08dffc00 }
 		// ldr x, w, h, b (unsigned offset)
 		0xf9 { word & (1 << 22) != 0 }
+		// Integer register-offset loads and unscaled loads, excluding
+		// writeback and prefetch encodings.
+		0xf8, 0xb8, 0x78, 0x38 {
+			opc := (word >> 22) & 3
+			(word & 0x00200c00) in [u32(0), 0x00200800] && opc != 0 && (top != 0xf8 || opc == 1)
+		}
 		// Include sign-extending loads. Only opc=00 is a store here.
 		0xb9, 0x79, 0x39 { word & (3 << 22) != 0 }
 		else { false }
