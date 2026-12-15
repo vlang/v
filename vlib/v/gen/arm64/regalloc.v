@@ -243,9 +243,15 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			if instr.op == .inline_asm {
 				return 0
 			}
-			if instr.op in [.call, .call_indirect, .call_sret, .atomic_load, .atomic_store,
-				.atomic_xchg, .atomic_add, .atomic_sub, .cmpxchg] {
-				g.ra_clobbers << pos
+			// Even positions separate operand reads from result writes. Calls
+			// clobber x14-x17 only between those events. Atomic retry loops
+			// also need their operands intact while using x14-x16 as scratch.
+			if instr.op in [.call, .call_indirect, .call_sret] {
+				g.ra_clobbers << 2 * pos
+			} else if instr.op in [.atomic_load, .atomic_store, .atomic_xchg, .atomic_add, .atomic_sub,
+				.cmpxchg] {
+				g.ra_clobbers << 2 * pos - 1
+				g.ra_clobbers << 2 * pos + 1
 			}
 			if instr.op == .assign && instr.operands.len >= 2 {
 				// A phi lowered to copies: the destination has one definition per
@@ -338,10 +344,10 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			g.ra_floats << iv
 			continue
 		}
-		for clobber < g.ra_clobbers.len && g.ra_clobbers[clobber] < iv.start {
+		for clobber < g.ra_clobbers.len && g.ra_clobbers[clobber] <= 2 * iv.start {
 			clobber++
 		}
-		if !iv.crosses && (clobber == g.ra_clobbers.len || iv.end < g.ra_clobbers[clobber]) {
+		if !iv.crosses && (clobber == g.ra_clobbers.len || 2 * iv.end <= g.ra_clobbers[clobber]) {
 			mut assigned := false
 			for i in 0 .. busy_until.len {
 				if busy_until[i] <= iv.start {
