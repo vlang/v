@@ -256,7 +256,7 @@ fn utf8_to_lower(in_cp int) int {
 		cp += 0x1a
 	} else if 0xFF21 <= cp && 0xFF3A >= cp {
 		// FULLWIDTH LATIN CAPITAL
-		cp += 0x19
+		cp += 0x20
 	} else if (0x1F08 <= cp && 0x1F0F >= cp) || (0x1F18 <= cp && 0x1F1D >= cp)
 		|| (0x1F28 <= cp && 0x1F2F >= cp) || (0x1F38 <= cp && 0x1F3F >= cp)
 		|| (0x1F48 <= cp && 0x1F4D >= cp) || (0x1F68 <= cp && 0x1F6F >= cp)
@@ -358,7 +358,7 @@ fn utf8_to_upper(in_cp int) int {
 		cp -= 0x1a
 	} else if 0xFF41 <= cp && 0xFF5A >= cp {
 		// FULLWIDTH LATIN CAPITAL
-		cp -= 0x19
+		cp -= 0x20
 	} else if (0x1F00 <= cp && 0x1F07 >= cp) || (0x1F10 <= cp && 0x1F15 >= cp)
 		|| (0x1F20 <= cp && 0x1F27 >= cp) || (0x1F30 <= cp && 0x1F37 >= cp)
 		|| (0x1F40 <= cp && 0x1F45 >= cp) || (0x1F60 <= cp && 0x1F67 >= cp)

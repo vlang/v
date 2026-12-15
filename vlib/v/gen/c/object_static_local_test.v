@@ -153,3 +153,63 @@ fn next() i32 {
 			'seed', 'bump', 'other_bump', 'lazy_bump', 'next'], symbols.output
 	}
 }
+
+fn test_clang_autofree_objects_declare_drop_helpers_with_object_linkage() {
+	$if !linux && !macos {
+		return
+	}
+	cc := os.find_abs_path_of_executable('clang') or { return }
+	root := os.join_path(os.vtmp_dir(), 'object_drop_helpers_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'entries.v')
+	os.write_file(source, "module main
+
+struct Entry {
+	name string
+	tags []string
+}
+
+@[export: 'entry_total']
+fn entry_total() int {
+	mut entries := [Entry{
+		name: 'first'.clone()
+		tags: ['a'.clone(), 'b'.clone()]
+	}]
+	entries << Entry{
+		name: 'second'.clone()
+	}
+	mut total := 0
+	for entry in entries {
+		total += entry.name.len + entry.tags.len
+	}
+	return total
+}
+")!
+	base_args := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-autofree', '-is_o']
+	// The type block forward-declares autofree's element drop helper and the IError
+	// sentinels before the object's helper and storage definitions. Clang rejects a
+	// definition whose internal_linkage is missing from the first declaration.
+	object := os.join_path(root, 'entries.o')
+	compiled := os.exec([...base_args, '-cc', cc, '-o', object, source])
+	assert compiled.exit_code == 0, compiled.output
+	host_source := os.join_path(root, 'host.c')
+	os.write_file(host_source, 'extern int entry_total(void);
+int main(void) { return entry_total() == 13 ? 0 : 1; }
+')!
+	executable := os.join_path(root, 'host')
+	linked := os.exec([cc, '-o', executable, host_source, object, '-lm', '-lpthread'])
+	assert linked.exit_code == 0, linked.output
+	ran := os.exec([executable])
+	assert ran.exit_code == 0, ran.output
+	// Keep the program on the forward-declared helper path, inside the linkage scope.
+	c_output := os.join_path(root, 'entries.c')
+	generated := os.exec([...base_args, '-o', c_output, source])
+	assert generated.exit_code == 0, generated.output
+	code := os.read_file(c_output)!
+	prototype := 'static void __v3_ownership_drop_Entry(main__Entry* _value);'
+	helpers := code.split_into_lines().filter(it.starts_with('static void __v3_ownership_drop_'))
+	assert code.contains(prototype), helpers.str()
+	scope := code.all_before(prototype).all_after_last('#pragma clang attribute ')
+	assert scope.starts_with('push('), scope.all_before('\n')
+}

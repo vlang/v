@@ -11,10 +11,20 @@ fn test_reader_rejects_text_after_closing_quote() {
 	}
 }
 
+fn assert_closed_quote_row(row []string, expected [3]string) {
+	assert row.len == expected.len
+	for i, field in expected {
+		assert row[i] == field
+	}
+}
+
 fn test_reader_closing_quote_allows_delimiter_or_end_of_record() {
 	mut reader := csv.new_reader('a,"b","c"\n"a""b",c,\n')
-	assert reader.read()! == ['a', 'b', 'c']
-	assert reader.read()! == ['a"b', 'c', '']
+	assert_closed_quote_row(reader.read()!, ['a', 'b', 'c']!)
+	assert_closed_quote_row(reader.read()!, ['a"b', 'c', '']!)
 	mut custom := csv.new_reader('"a";"b"\n', delimiter: `;`)
-	assert custom.read()! == ['a', 'b']
+	row := custom.read()!
+	assert row.len == 2
+	assert row[0] == 'a'
+	assert row[1] == 'b'
 }

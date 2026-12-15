@@ -1269,66 +1269,44 @@ fn test_asm_without_an_arch_asks_for_one() {
 }
 
 struct MoreArchAsmCase {
-	arch     string
-	expected []string
+	arch        string
+	instruction string
+	expected    string
 }
 
-// These targets previously had no C-backend inline asm lowering at all.
 fn test_inline_asm_c_lowering_more_arches() {
 	cases := [
-		MoreArchAsmCase{
-			arch:     'arm32'
-			expected: ['ldr r0, [%[ptr]]', 'cmp r0, #1', 'str r0, [%[ptr]]']
-		},
-		MoreArchAsmCase{
-			arch:     'ppc64'
-			expected: ['ld %[out], (%[ptr])', 'li %[out], 1']
-		},
-		MoreArchAsmCase{
-			arch:     'ppc64le'
-			expected: ['ld %[out], (%[ptr])', 'li %[out], 1']
-		},
-		MoreArchAsmCase{
-			arch:     's390x'
-			expected: ['lhi %[out], 1']
-		},
-		MoreArchAsmCase{
-			arch:     'loongarch64'
-			expected: ['ll.w r4, %[ptr], 0']
-		},
-		MoreArchAsmCase{
-			arch:     'sparc64'
-			expected: ['ld %[out], [%[ptr]]']
-		},
+		MoreArchAsmCase{'arm32', 'ldr out, [ptr]', 'ldr %[out], [%[ptr]]'},
+		MoreArchAsmCase{'arm32', 'add out, ptr, 1', 'add %[out], %[ptr], #1'},
+		MoreArchAsmCase{'ppc64', 'ld out, [ptr]', 'ld %[out], 0(%[ptr])'},
+		MoreArchAsmCase{'ppc64le', 'ld out, [ptr + 8]', 'ld %[out], 8(%[ptr])'},
+		MoreArchAsmCase{'s390x', 'lg out, [ptr]', 'lg %[out], 0(%[ptr])'},
+		MoreArchAsmCase{'loongarch64', 'll.w out, [ptr], 0', 'll.w %[out], %[ptr], 0'},
+		MoreArchAsmCase{'loongarch64', 'ld.d out, [ptr + 8]', 'ld.d %[out], %[ptr], 8'},
+		MoreArchAsmCase{'loongarch64', 'ld.d out, [ptr]', 'ld.d %[out], %[ptr], 0'},
+		MoreArchAsmCase{'sparc64', 'ldx [ptr], out', 'ldx [%[ptr]], %[out]'},
 	]
-	for case in cases {
-		source := 'fn main() {
-	mut n := u32(0)
-	mut out := u32(0)
+	for i, case in cases {
+		source := 'struct Words {
+	first u64
+	second u64
+}
+fn main() {
+	n := Words{}
+	mut out := uint(0)
 	ptr := &n
 	asm volatile ${case.arch} {
-		ldr r0, [ptr]
-		cmp r0, 1
-		str r0, [ptr]
-		ld out, [ptr]
-		li out, 1
-		lhi out, 1
-		ll.w r4, [ptr], 0
-		ld out, [ptr]
+		${case.instruction}
 		; =r (out)
 		; r (ptr)
-		; r0
-		  r4
-		  memory
+		; memory
 	}
 	_ = out
 }
 '
-		generate, c_source := generate_inline_asm_c_for_arch('more_arches_${case.arch}', source,
-			case.arch)
+		generate, c_source := generate_inline_asm_c_for_arch('more_arches_${i}', source, case.arch)
 		assert generate.exit_code == 0, '${case.arch}: ${generate.output}'
-		for fragment in case.expected {
-			assert c_source.contains(fragment), '${case.arch}: expected ${fragment}\n${c_source}'
-		}
+		assert c_source.contains(case.expected), '${case.arch}: expected ${case.expected}'
+		assert !c_source.contains(case.expected + ','), '${case.arch}: unexpected extra operand'
 	}
 }
