@@ -22,18 +22,6 @@ fn h(s string) []u8 {
 	return hex.decode(s) or { panic('bad hex ${s}') }
 }
 
-fn bytes_eq(a []u8, b []u8) bool {
-	if a.len != b.len {
-		return false
-	}
-	for i in 0 .. a.len {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // match_decoded compares a V `Value` against a parsed JSON value from the
 // vector's `decoded` field. Returns an error string on mismatch; empty on success.
 fn match_decoded(v cbor.Value, j json2.Any) string {
@@ -323,8 +311,8 @@ fn test_upstream_appendix_a_corpus() {
 
 		// For roundtrip=true entries, re-encode and compare bytes.
 		if rt {
-			out := cbor.encode_value(decoded_v, cbor.EncodeOpts{})!
-			if !bytes_eq(out, input) {
+			out := cbor.encode_value(decoded_v, cbor.EncodeOpts{ initial_cap: input.len })!
+			if out != input {
 				failures << '${hex_str} roundtrip: got ${hex.encode(out)}'
 				continue
 			}

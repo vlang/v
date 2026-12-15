@@ -1491,6 +1491,16 @@ fn test_trim() {
 	assert arr.last() == 2
 }
 
+fn test_trim_negative_length() {
+	mut bytes := [u8(1), 2]
+	defer {
+		msg := recover() or { '' }
+		assert msg == 'array.trim: negative length'
+		assert bytes == [u8(1), 2]
+	}
+	bytes.trim(-1)
+}
+
 @[manualfree]
 fn test_drop() {
 	mut a := [1, 2]

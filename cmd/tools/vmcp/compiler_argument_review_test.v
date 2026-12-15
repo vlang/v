@@ -62,6 +62,15 @@ fn test_run_compiler_uses_workspace_directory_and_keeps_parent_directory() {
 		assert looked_up.started(), looked_up.launch_error
 		assert looked_up.exit_code == 0, looked_up.output
 		assert looked_up.output.trim_space() == ws.root, looked_up.output
+	} $else {
+		// The same PATH lookup on Windows. whoami rejects an injected
+		// `-agent-errors`, so a flag that leaks into every invocation fails
+		// the exit code instead of passing silently.
+		path_lookup := Workspace{ compiler: 'whoami', root: ws.root }
+		looked_up := run_compiler(&path_lookup, [])
+		assert looked_up.started(), looked_up.launch_error
+		assert looked_up.exit_code == 0, looked_up.output
+		assert looked_up.output.trim_space() != '', looked_up.output
 	}
 }
 

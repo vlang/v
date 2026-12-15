@@ -23,6 +23,7 @@ pub enum OpCode {
 	add
 	sub
 	mul
+	umulh // High 64 bits of an unsigned 64 × 64 bit product
 	sdiv
 	srem
 	udiv
