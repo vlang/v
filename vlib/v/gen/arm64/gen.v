@@ -2926,6 +2926,16 @@ fn (mut g Gen) emit_load_reg_offset(dst Reg, base Reg, offset int) {
 // emit_lea_fp emits emit lea fp output for arm64.
 fn (mut g Gen) emit_lea_fp(reg int, offset int) {
 	sp_offset := g.stack_size + g.transient_stack_size + offset
+	// A local near FP can be far from SP in a large frame. Prefer a single
+	// subtraction when the SP-relative address would need two additions.
+	if offset < 0 && offset > -4096 {
+		g.emit32(asm_sub_imm(Reg(reg), fp, u32(-offset)))
+		return
+	}
+	if offset < 0 && offset > -0x1000000 && offset % 4096 == 0 {
+		g.emit32(asm_sub_imm_lsl12(Reg(reg), fp, u32(-offset >> 12)))
+		return
+	}
 	if offset < 0 && sp_offset >= 0 && sp_offset < 0x1000000 {
 		hi := sp_offset >> 12
 		lo := sp_offset & 0xFFF
@@ -2941,8 +2951,6 @@ fn (mut g Gen) emit_lea_fp(reg int, offset int) {
 	}
 	if offset >= 0 && offset < 4096 {
 		g.emit32(asm_add_imm(Reg(reg), fp, u32(offset)))
-	} else if offset < 0 && -offset < 4096 {
-		g.emit32(asm_sub_imm(Reg(reg), fp, u32(-offset)))
 	} else {
 		g.emit_mov_imm(reg, i64(offset))
 		g.emit32(asm_add_reg(Reg(reg), fp, Reg(reg)))
