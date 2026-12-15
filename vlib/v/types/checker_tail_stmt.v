@@ -9128,6 +9128,11 @@ fn is_builtin_slice_index_array_type(typ &Type) bool {
 	return clean is Array && is_builtin_slice_index_type(clean.elem_type)
 }
 
+@[inline]
+fn (t &Type) is_meta_type() bool {
+	return t is Struct && t.name_id == flat.source_type_meta
+}
+
 // check_ident validates check ident state for types.
 fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	name := node.value_text()
@@ -9243,6 +9248,10 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 			|| tc.node_has_enclosing_generic_param(id, name)
 			|| tc.source_enclosing_fn_has_generic_param(id, name)
 		if active_generic_ident {
+			if tc.fn_context.return_type.is_meta_type() {
+				tc.register_synth_type(id, tc.fn_context.return_type)
+				return
+			}
 			tc.register_synth_type(id, generic_placeholder_type(node.source_value_id()))
 			return
 		}
@@ -9315,6 +9324,10 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		}
 	}
 	if typ := tc.fn_value_type(name) {
+		if typ is FnType && typ.return_type.is_meta_type() && !tc.ident_is_call_callee_or_generic_base(id) {
+			tc.record_value_error(.assignment_mismatch, 'a type-returning function cannot be used as a runtime value', id)
+			return
+		}
 		if key := tc.ident_fn_value_key(name) {
 			tc.remember_resolved_fn_value(id, key)
 		}
@@ -9324,6 +9337,10 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	if is_builtin_type_name_id(node.source_value_id())
 		|| (name[0].is_capital() && tc.type_name_known(node.source_value_id()))
 		|| (tc.generated_files.len > 0 && tc.type_name_known_in_current_module(node.source_value_id())) {
+		if tc.fn_context.return_type.is_meta_type() {
+			tc.register_synth_type(id, tc.fn_context.return_type)
+			return
+		}
 		tc.record_value_error(.assignment_mismatch, '`${name}` must be initialized', id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
@@ -18276,6 +18293,10 @@ fn enum_symbol_id(names map[u32]bool, qualified u32, source u32, allow_bare bool
 fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 	if source_id == 0 {
 		return builtin_void_type
+	}
+	// The compile-time result type belongs to no module.
+	if source_id == flat.source_type_meta {
+		return make_struct_type(source_id)
 	}
 	// Exact scalar spellings cannot carry wrappers or nominal type arguments.
 	if scalar_builtin_type_name_id(source_id) {
