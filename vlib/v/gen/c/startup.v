@@ -79,8 +79,8 @@ fn startup_templates() []StartupTemplate {
 }
 
 // startup_linux_amd64 returns the ELF entry for Linux amd64. It mirrors what
-// vlib/builtin/linux_bare emitted as V inline asm: argc is at the initial stack
-// pointer, rdx carries envp, and the exit code is main's result.
+// vlib/builtin/linux_bare emitted as V inline asm. The initial stack holds argc
+// and argv, and rdx carries the loader finalizer. The exit code is main's result.
 fn startup_linux_amd64() string {
 	return r'__asm__ (
 	".pushsection .text\n\t"
@@ -108,7 +108,8 @@ fn startup_linux_amd64() string {
 }
 
 // startup_linux_arm64 returns the ELF entry for Linux arm64, mirroring the
-// builtin arm64 asm: the initial stack carries argc/argv and x0 carries envp.
+// builtin arm64 asm. The initial stack holds argc and argv, and x0 carries
+// the loader finalizer.
 fn startup_linux_arm64() string {
 	return r'__asm__ (
 	".pushsection .text\n\t"
