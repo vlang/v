@@ -24,7 +24,7 @@ fn test_validate_for_accepts_a_full_range() {
 }
 
 fn test_validate_for_rejects_an_out_of_range_start() {
-	for bad in [-1, data.len, data.len + 1] {
+	for bad in [-1, data.len, data.len + 1]! {
 		config.ShuffleConfigStruct{
 			start: bad
 		}.validate_for(data) or {
@@ -36,7 +36,7 @@ fn test_validate_for_rejects_an_out_of_range_start() {
 }
 
 fn test_validate_for_rejects_an_out_of_range_end() {
-	for bad in [-1, data.len + 1] {
+	for bad in [-1, data.len + 1]! {
 		config.ShuffleConfigStruct{
 			start: 0
 			end:   bad
@@ -49,7 +49,7 @@ fn test_validate_for_rejects_an_out_of_range_end() {
 }
 
 fn test_validate_for_rejects_end_not_after_start() {
-	for pair in [[4, 4], [5, 4]] {
+	for pair in [[4, 4]!, [5, 4]!]! {
 		config.ShuffleConfigStruct{
 			start: pair[0]
 			end:   pair[1]

@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node }
 import v.types
 
 // EscapeCallStorageBorrow holds a call's already-proven storage-only summary.
@@ -19,11 +19,11 @@ fn (b EscapeCallStorageBorrow) borrows(child_index int) bool {
 // escape_call_storage_borrow uses the existing storage-only proof for an
 // exactly aligned direct call. It does not prove that the value's payload is
 // unrelated to the result: aggregate copies can carry pointers elsewhere.
-fn (t &Transformer) escape_call_storage_borrow(id flat.NodeId, call flat.Node) EscapeCallStorageBorrow {
+fn (t &Transformer) escape_call_storage_borrow(id NodeId, call Node) EscapeCallStorageBorrow {
 	if isnil(t.tc) || call.children_count == 0 {
 		return EscapeCallStorageBorrow{}
 	}
-	callee := t.a.child_node(&call, 0)
+	callee := t.first_child_node(call)
 	// Wrapped generic/function-value callees need an independent identity proof.
 	if callee.kind !in [.ident, .selector] {
 		return EscapeCallStorageBorrow{}
@@ -39,13 +39,12 @@ fn (t &Transformer) escape_call_storage_borrow(id flat.NodeId, call flat.Node) E
 		return EscapeCallStorageBorrow{}
 	}
 	for i in 1 .. call.children_count {
-		arg := t.a.node(t.a.child(&call, i))
-		if arg.kind == .field_init || t.call_arg_is_spread(t.a.child(&call, i)) {
+		if t.a.node(t.child(call, i)).kind == .field_init || t.call_arg_is_spread(t.child(call, i)) {
 			return EscapeCallStorageBorrow{}
 		}
 	}
-	if callee.kind == .selector && callee.children_count > 0 {
-		base_id := t.a.child(callee, 0)
+	if is_selector(callee) {
+		base_id := t.first_child(callee)
 		base := types.unalias_type(types.unwrap_all_pointers(t.tc.resolve_type(base_id)))
 		if base is types.Interface {
 			return EscapeCallStorageBorrow{}
@@ -64,6 +63,6 @@ fn (t &Transformer) escape_call_storage_borrow(id flat.NodeId, call flat.Node) E
 // escape_storage_borrow_ident restricts the new storage projection to locals
 // whose complete recorded payload provenance is available by name. Dereferences
 // and scalar fields/indexes need their original conservative address provenance.
-fn (t &Transformer) escape_storage_borrow_ident(id flat.NodeId) bool {
+fn (t &Transformer) escape_storage_borrow_ident(id NodeId) bool {
 	return t.a.node(t.fixed_array_unwrap_arg(id)).kind == .ident
 }

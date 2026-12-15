@@ -64,7 +64,7 @@ fn test_resp2_null_bulk_string_and_resp3_null_rejection() {
 fn protocol_send_fragmented_empty_suffix(mut server net.TcpConn) {
 	defer { server.close() or {} }
 	// Give the reader time to consume the first terminator byte on its own.
-	time.sleep(100 * time.millisecond)
+	time.sleep(10 * time.millisecond)
 	server.write_string('\n+PONG\r\n') or { panic(err) }
 }
 
@@ -78,9 +78,9 @@ fn test_empty_bulk_string_accepts_fragmented_terminator() {
 		mut server := listener.accept()!
 		server.set_write_timeout(2 * time.second)
 		server.write_string('$0\r\n\r')!
-		writer := spawn protocol_send_fragmented_empty_suffix(mut server)
 		mut db := DB{ version: version, conn: client }
 		defer { db.close() or {} }
+		writer := spawn protocol_send_fragmented_empty_suffix(mut server)
 		assert db.read_response()! as []u8 == []u8{}
 		assert db.read_response()! as string == 'PONG'
 		writer.wait()

@@ -66,7 +66,11 @@ fn test_elapsed_freezes_on_completion() {
 	mut b := Bar.new(2)
 	b.add(2)
 	e1 := b.elapsed()
-	time.sleep(20 * time.millisecond)
+	// A live clock would have advanced by the next tick.
+	tick := time.sys_mono_now()
+	for time.sys_mono_now() == tick {
+		time.sleep(100 * time.microsecond)
+	}
 	assert b.elapsed() == e1
 }
 
@@ -78,7 +82,7 @@ fn count_worker(mut b Bar, n int) {
 
 fn test_concurrent_adds_lose_nothing() {
 	mut b := Bar.new(8 * 100_000)
-	mut ts := []thread{}
+	mut ts := []thread{cap: 8}
 	for _ in 0 .. 8 {
 		ts << spawn count_worker(mut b, 100_000)
 	}
@@ -125,15 +129,15 @@ fn test_render_done_line() {
 
 fn test_render_never_reaches_last_column() {
 	for style in [Style(ClassicStyle{}), Style(BlockStyle{})] {
-		for width in [12, 20, 30, 40, 60, 80, 120] {
-			for len in [0, 10, 30, 200] {
-				mut b := Bar.new(100, BarOptions{
-					text:         'downloading '
-					length:       len
-					style:        style
-					show_rate:    true
-					show_elapsed: true
-				})
+		for len in [0, 10, 30, 200] {
+			mut b := Bar.new(100, BarOptions{
+				text:         'downloading '
+				length:       len
+				style:        style
+				show_rate:    true
+				show_elapsed: true
+			})
+			for width in [12, 20, 30, 40, 60, 80, 120] {
 				line := b.render(Snapshot{
 					value:   37
 					max:     100

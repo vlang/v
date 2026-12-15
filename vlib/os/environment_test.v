@@ -76,3 +76,61 @@ fn test_environ_non_ascii() {
 	os.unsetenv('한국어')
 	assert os.getenv('한국어') == ''
 }
+
+fn test_environment_mutation_round_trip() {
+	suffix := '${time.now().unix_nano()}'
+	key := 'VLIBC_ENV_ROUNDTRIP_${suffix}'
+	inherited := 'VLIBC_ENV_INHERITED_${suffix}'
+
+	// Seed an inherited-style value through the same live table the reads use.
+	assert os.setenv(inherited, 'from-parent', true) == 0
+	assert os.getenv(inherited) == 'from-parent'
+	assert os.getenv_opt(inherited) or { '' } == 'from-parent'
+	assert os.environ()[inherited] == 'from-parent'
+
+	// set: every read path must see the new value
+	assert os.setenv(key, 'value', true) == 0
+	assert os.getenv(key) == 'value'
+	assert os.getenv_opt(key) or { '' } == 'value'
+	assert os.environ()[key] == 'value'
+
+	// overwrite: every read path must see the replacement
+	assert os.setenv(key, 'overwritten', true) == 0
+	assert os.getenv(key) == 'overwritten'
+	assert os.getenv_opt(key) or { '' } == 'overwritten'
+	assert os.environ()[key] == 'overwritten'
+
+	// overwrite a pre-existing value
+	assert os.setenv(inherited, 'replaced', true) == 0
+	assert os.getenv(inherited) == 'replaced'
+	assert os.getenv_opt(inherited) or { '' } == 'replaced'
+	assert os.environ()[inherited] == 'replaced'
+
+	// unset: every read path must see the variable gone
+	assert os.unsetenv(key) == 0
+	assert os.unsetenv(inherited) == 0
+	assert os.getenv(key) == ''
+	assert os.getenv_opt(key) or { '<unset>' } == '<unset>'
+	assert os.environ()[key] == ''
+	assert os.getenv(inherited) == ''
+	assert os.getenv_opt(inherited) or { '<unset>' } == '<unset>'
+	assert os.environ()[inherited] == ''
+}
+
+fn test_args_after_and_before_cut_at_the_first_argument() {
+	assert os.args.len > 0
+	// NOTE: `os.args` is a `const` built from the process argv, so the loop in
+	// args_after/args_before can only be reached with the real argv of the
+	// test binary, which the test runner starts without extra arguments.
+	// `argv[0]` is the executable path, so cutting there leaves only argv[0].
+	first := os.args[0]
+	assert os.args_after(first) == [first]
+	assert os.args_before(first) == [first]
+}
+
+fn test_args_after_and_before_keep_args_when_the_word_is_absent() {
+	absent := 'a-word-that-is-not-part-of-the-process-argv'
+	assert absent !in os.args
+	assert os.args_after(absent) == os.args
+	assert os.args_before(absent) == os.args
+}
