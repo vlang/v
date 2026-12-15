@@ -33,7 +33,7 @@ const meta_log_level_key = 'io.modelcontextprotocol/logLevel'
 // stateless_cacheable_methods are the methods whose results are CacheableResult
 // in 2026-07-28 and therefore carry `ttlMs` and `cacheScope`.
 const stateless_cacheable_methods = ['tools/list', 'prompts/list', 'resources/list', 'resources/read',
-	'resources/templates/list']
+	'resources/templates/list', 'skills/list', 'skills/get', 'resources/directory/read']
 // stateless_removed_methods are the methods that no longer exist in
 // 2026-07-28. A request declaring that revision gets `method_not_found`.
 const stateless_removed_methods = ['ping', 'logging/setLevel', 'resources/subscribe',
@@ -466,10 +466,20 @@ pub:
 	capabilities string
 	instructions string
 	http_path    string = default_http_path
+	// max_stdio_frame_bytes limits inbound stdio bytes before the LF delimiter.
+	// Nonpositive values use the default.
+	max_stdio_frame_bytes int = default_max_stdio_frame_bytes
 	// enable_logging declares the `logging` capability and lets clients call
 	// `logging/setLevel`. Disabled by default — turn on when the server emits
 	// `notifications/message` payloads.
 	enable_logging bool
+	// enable_skills declares the MCP Skills extension and lets clients call
+	// `skills/list` and `skills/get`. Disabled by default.
+	enable_skills bool
+	// enable_directory_read declares the `directoryRead` setting of the
+	// Skills extension and lets clients call `resources/directory/read`.
+	// Disabled by default.
+	enable_directory_read bool
 	// allowed_origins lists the Origin header values accepted on Streamable
 	// HTTP. Use `*` to accept any origin (NOT recommended). When empty the
 	// server only accepts requests without an Origin header or from the
@@ -784,10 +794,16 @@ mut:
 	capabilities_override string
 	instructions          string
 	http_path             string
+	max_stdio_frame_bytes int
 	allowed_origins       []string
 	enable_logging        bool
+	enable_skills         bool
+	enable_directory_read bool
 	notification_handler  NotificationHandler = unsafe { nil }
-	http_server           &http.Server        = unsafe { nil }
+	skills                map[string]RegisteredSkill
+	skill_uris            []string
+	skill_dirs            map[string]bool
+	http_server           &http.Server = unsafe { nil }
 	tools                 map[string]RegisteredTool
 	tool_names            []string
 	resources             map[string]RegisteredResource
@@ -816,14 +832,19 @@ pub fn new_server(config ServerConfig) Server {
 		capabilities_override: config.capabilities.trim_space()
 		instructions:          config.instructions
 		http_path:             normalize_http_path(config.http_path)
+		max_stdio_frame_bytes: config.max_stdio_frame_bytes
 		allowed_origins:       config.allowed_origins.clone()
 		enable_logging:        config.enable_logging
+		enable_skills:         config.enable_skills
+		enable_directory_read: config.enable_directory_read
 		notification_handler:  config.notification_handler
 		tools:                 map[string]RegisteredTool{}
 		resources:             map[string]RegisteredResource{}
 		resource_templates:    map[string]ResourceTemplate{}
 		prompts:               map[string]RegisteredPrompt{}
 		completions:           map[string]RegisteredCompletion{}
+		skills:                map[string]RegisteredSkill{}
+		skill_dirs:            map[string]bool{}
 		state:                 ServerState{
 			sessions:             map[string]Session{}
 			listen_subscriptions: map[string]ListenSubscription{}
@@ -1657,28 +1678,26 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 	// only this loop can read, and it delivers it.
 	work := chan string{cap: 64}
 	handler := spawn s.handle_stdio_messages(work, mut output, session_id, transport)
-	mut buffer := ''
+	mut framer := new_stdio_framer(s.max_stdio_frame_bytes)
+	mut chunk := []u8{len: 4096}
 	for {
-		frame := try_extract_stdio_message(buffer) or {
-			if err.msg() != NoFrameError{}.msg() {
+		message := framer.next() or {
+			error_response := Response{
+				error: normalize_response_error(err)
+			}.encode()
+			output.write(mut s, session_id, error_response) or {
 				work.close()
 				handler.wait()!
-				error_response := Response{
-					error: normalize_response_error(err)
-				}.encode()
-				output.write(mut s, session_id, error_response)!
 				return err
-			}
-			FrameExtraction{}
-		}
-		if frame.message.len != 0 {
-			buffer = frame.remaining
-			if !s.deliver_stdio_response(frame.message, session_id) {
-				work <- frame.message
 			}
 			continue
 		}
-		mut chunk := []u8{len: 4096}
+		if message != '' {
+			if !s.deliver_stdio_response(message, session_id) {
+				work <- message
+			}
+			continue
+		}
 		bytes_read := reader.read(mut chunk) or {
 			work.close()
 			handler.wait()!
@@ -1695,7 +1714,7 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 			handler.wait()!
 			return s.finish_stdio_stream(mut output)
 		}
-		buffer += chunk[..bytes_read].bytestr()
+		framer.chunk = chunk[..bytes_read]
 	}
 }
 
@@ -2079,6 +2098,33 @@ fn (mut s Server) handle_request_impl(req Request, scope RequestScope) !HandledR
 		'resources/read' {
 			return s.handle_resources_read(req, ctx)
 		}
+		'resources/directory/read' {
+			if !s.enable_directory_read {
+				return ProtocolError{
+					response_error: method_not_found
+					request_id:     req.id
+				}
+			}
+			return s.handle_directory_read(req)
+		}
+		'skills/list' {
+			if !s.enable_skills {
+				return ProtocolError{
+					response_error: method_not_found
+					request_id:     req.id
+				}
+			}
+			return s.handle_skills_list(req)
+		}
+		'skills/get' {
+			if !s.enable_skills {
+				return ProtocolError{
+					response_error: method_not_found
+					request_id:     req.id
+				}
+			}
+			return s.handle_skills_get(req)
+		}
 		'resources/templates/list' {
 			return s.handle_resource_templates_list(req)
 		}
@@ -2135,7 +2181,7 @@ fn (mut s Server) handle_initialize(req Request, session_id string, transport Se
 	s.store_session(session)
 	result := InitializeResult{
 		protocol_version: s.protocol_version
-		capabilities:     s.capabilities_json()
+		capabilities:     s.capabilities_json(session.protocol_version)
 		server_info:      s.server_info
 		instructions:     s.instructions
 	}
@@ -2228,20 +2274,25 @@ fn (mut s Server) handle_resources_read(req Request, ctx Context) !HandledReques
 			request_id:     req.id
 		}
 	}
-	if params.uri !in s.resources {
-		return ProtocolError{
-			response_error: ResponseError{
-				code:    resource_not_found.code
-				message: 'Resource not found.'
-				data:    '{"uri":${json.encode(params.uri)}}'
+	if params.uri in s.resources {
+		entry := s.resources[params.uri]
+		if !isnil(entry.handler) {
+			result := entry.handler(ctx, params.uri) or { return err }
+			return HandledRequest{
+				response: response_with_json(req.id, encode_value(result))
 			}
-			request_id:     req.id
 		}
 	}
-	entry := s.resources[params.uri]
-	result := entry.handler(ctx, params.uri) or { return err }
-	return HandledRequest{
-		response: response_with_json(req.id, encode_value(result))
+	if skill_uri := s.skill_uri_for_resource(params.uri) {
+		return s.read_skill_resource(req, ctx, skill_uri, params.uri)
+	}
+	return ProtocolError{
+		response_error: ResponseError{
+			code:    resource_not_found.code
+			message: 'Resource not found.'
+			data:    '{"uri":${json.encode(params.uri)}}'
+		}
+		request_id:     req.id
 	}
 }
 
@@ -2596,7 +2647,7 @@ fn format_number(value f64) string {
 	return value.str()
 }
 
-fn (s &Server) capabilities_json() string {
+fn (s &Server) capabilities_json(version string) string {
 	if s.capabilities_override != '' {
 		return normalize_capabilities(s.capabilities_override)
 	}
@@ -2604,7 +2655,10 @@ fn (s &Server) capabilities_json() string {
 	if s.tool_names.len != 0 {
 		parts << '"tools":{"listChanged":true}'
 	}
-	if s.resource_uris.len != 0 || s.resource_template_ids.len != 0 {
+	if s.resource_uris.len != 0 || s.resource_template_ids.len != 0 || s.enable_skills
+		|| s.skills.len != 0 {
+		// The Skills extension depends on the Resources primitive, so a server
+		// that declares it must also declare `resources`.
 		parts << '"resources":{"listChanged":true,"subscribe":true}'
 	}
 	if s.prompt_names.len != 0 {
@@ -2615,6 +2669,12 @@ fn (s &Server) capabilities_json() string {
 	}
 	if s.completions.len != 0 {
 		parts << '"completions":{}'
+	}
+	if (s.enable_skills || s.enable_directory_read) && version == protocol_version_2026_07_28 {
+		// `extensions` only exists in the 2026-07-28 capabilities schema, and the
+		// Skills extension is specified against that revision.
+		settings := if s.enable_directory_read { '{"directoryRead":true}' } else { '{}' }
+		parts << '"extensions":{"${skills_extension}":${settings}}'
 	}
 	return '{${parts.join(',')}}'
 }
@@ -2877,7 +2937,7 @@ fn has_top_level_result_type(result_json string) bool {
 // discover_response answers `server/discover` for the protocol revision in
 // effect on this request.
 fn (s &Server) discover_response(req Request, version string) HandledRequest {
-	result_json := encode_discover_result(s.capabilities_json(), s.supported_versions,
+	result_json := encode_discover_result(s.capabilities_json(version), s.supported_versions,
 		s.instructions, version, s.cache_ttl_ms, s.cache_scope)
 	return HandledRequest{
 		response: response_with_json(req.id, result_json)

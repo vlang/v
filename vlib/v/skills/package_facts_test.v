@@ -1,6 +1,7 @@
 module main
 
 import os
+import v.cmdexec
 
 // These tests hold the package skills to the CLI they describe. Agents read the
 // skills as ground truth, so a subcommand, an option or a file the CLI does not
@@ -101,4 +102,18 @@ fn test_the_skills_describe_the_lockfile_the_installer_writes() {
 		assert text.contains('v.mod.lock'), '${path} does not mention the lockfile that `v install` writes'
 		assert text.contains('--locked'), '${path} does not mention `v install --locked`'
 	}
+}
+
+fn test_install_shows_manifest_parse_errors_by_default() {
+	dir := os.join_path(os.vtmp_dir(), 'v_package_bad_manifest_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(dir, 'v.mod'), "Module { name: 'x' dependencies: [broken }")!
+	result := cmdexec.run_in_merged_with_env(@VEXE, ['install'], dir, {
+		'VPM_DEBUG': ''
+	})
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('vmod: invalid separator'), result.output
 }

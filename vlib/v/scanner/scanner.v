@@ -28,6 +28,7 @@ pub struct Scanner {
 	pref               &pref.Preferences
 	mode               Mode
 	skip_interpolation bool
+	scan_lifetimes     bool
 mut:
 	file           &token.File = unsafe { nil }
 	insert_semi    bool
@@ -71,6 +72,7 @@ pub fn new_scanner(prefs &pref.Preferences, mode Mode) Scanner {
 			pref:               prefs
 			mode:               mode
 			skip_interpolation: mode.has(.skip_interpolation)
+			scan_lifetimes:     !isnil(prefs) && (prefs.is_fmt || 'ownership' in prefs.user_defines)
 		}
 	}
 }
@@ -503,7 +505,7 @@ pub fn (mut s Scanner) scan() token.Token {
 		}
 		return tok
 	} else if c == `'` || c == `"` {
-		if c == `'` && !s.lifetime_probe {
+		if c == `'` && s.scan_lifetimes && !s.lifetime_probe {
 			if end := s.lifetime_name_end() {
 				s.offset = end
 				s.lit = s.source_lit(s.pos, end)

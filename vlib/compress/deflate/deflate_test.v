@@ -232,7 +232,15 @@ fn test_bad_compression_method_fails() {
 }
 
 fn test_corrupt_checksum_fails() {
-	mut enc := compress(('hello world').repeat(10).bytes())!
+	data := 'hello world'.repeat(10).bytes()
+	mut enc := compress(data)!
+	defer {
+		// The test owns the input and encoded buffer.
+		unsafe {
+			enc.free()
+			data.free()
+		}
+	}
 	// flip a byte in the adler32 footer
 	enc[enc.len - 1] ^= 0xff
 	decompress(enc) or {
@@ -251,11 +259,20 @@ fn test_truncated_zlib_payload_fails() {
 }
 
 fn test_zlib_inserted_bytes_before_adler_fails() {
-	enc := compress('zlib injected trailer bytes'.repeat(4).bytes())!
+	data := 'zlib injected trailer bytes'.repeat(4).bytes()
+	enc := compress(data)!
 	mut bad := []u8{cap: enc.len + 2}
 	bad << enc[..enc.len - 4]
 	bad << [u8(0xaa), 0x55]
 	bad << enc[enc.len - 4..]
+	defer {
+		// The test owns the input and both stream buffers.
+		unsafe {
+			bad.free()
+			enc.free()
+			data.free()
+		}
+	}
 	decompress(bad) or {
 		assert err.msg() == 'invalid zlib stream: trailing data before adler32'
 		return
@@ -264,11 +281,20 @@ fn test_zlib_inserted_bytes_before_adler_fails() {
 }
 
 fn test_gzip_inserted_bytes_before_trailer_fails() {
-	enc := compress('gzip injected trailer bytes'.repeat(4).bytes(), format: .gzip)!
+	data := 'gzip injected trailer bytes'.repeat(4).bytes()
+	enc := compress(data, format: .gzip)!
 	mut bad := []u8{cap: enc.len + 1}
 	bad << enc[..enc.len - 8]
 	bad << u8(0x42)
 	bad << enc[enc.len - 8..]
+	defer {
+		// The test owns the input and both stream buffers.
+		unsafe {
+			bad.free()
+			enc.free()
+			data.free()
+		}
+	}
 	decompress(bad) or {
 		assert err.msg() == 'invalid gzip stream: trailing data before trailer'
 		return
@@ -324,10 +350,13 @@ fn test_stored_block_after_huffman_block_with_short_end_of_block_code() {
 			plain.free()
 		}
 	}
+	// The map owns its keys and backing storage.
+	unsafe { payloads.free() }
 }
 
 fn test_gzip_callback_abort_does_not_validate_unread_trailer() {
-	mut compressed := compress_gzip('partial decoding'.bytes())!
+	data := 'partial decoding'.bytes()
+	mut compressed := compress_gzip(data)!
 	compressed[compressed.len - 8] ^= 1
 	if decoded := decompress_gzip(compressed) {
 		assert false, 'accepted corrupted complete stream: ${decoded}'
@@ -337,4 +366,9 @@ fn test_gzip_callback_abort_does_not_validate_unread_trailer() {
 	assert decompress_with_callback(compressed, fn (_ []u8, _ voidptr) int {
 		return 0
 	}, unsafe { nil })! == 0
+	// The test owns the input and encoded buffer.
+	unsafe {
+		compressed.free()
+		data.free()
+	}
 }

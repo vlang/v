@@ -87,11 +87,7 @@ pub fn (mut v Values) add(key string, value string) {
 
 // del deletes the values associated with key.
 pub fn (mut v Values) del(key string) {
-	for idx, qvalue in v.data {
-		if qvalue.key == key {
-			v.data.delete(idx)
-		}
-	}
+	v.data = v.data.filter(it.key != key)
 	v.len = v.data.len
 }
 

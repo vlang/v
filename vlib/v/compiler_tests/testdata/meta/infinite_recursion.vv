@@ -1,0 +1,11 @@
+module main
+
+fn meta_endless_recursion() int {
+	return meta_endless_recursion()
+}
+
+const result = $comptime(meta_endless_recursion()) // meta-error
+
+fn main() {
+	println(result)
+}
