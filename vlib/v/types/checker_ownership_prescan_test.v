@@ -2,6 +2,8 @@ module types
 
 $if ownership ? {
 	import v.flat
+	import v.parser
+	import v.pref
 }
 
 fn test_ownership_prescan_reports_exhaustion_without_a_source_position() {
@@ -430,6 +432,29 @@ fn test_ownership_prescan_wrapped_mut_sum_returns_acquire_owned_storage() {
 			assert (0 in return_slots) == fresh
 			assert (0 in return_sources) == (!fresh && index != 13)
 			assert return_params.len == if fresh || index == 13 { 0 } else { 1 }
+		}
+	}
+}
+
+fn test_ownership_prescan_retains_return_edges_across_rounds() {
+	$if ownership ? {
+		// The reverse scan learns leaf's return source first. Only middle is pending
+		// in round two, so outer needs the edge it recorded in the first round.
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('returns.v', 'module main
+fn leaf(p &int) &int { return p }
+fn middle(p &int) &int { return leaf(p) }
+fn outer(p &int) &int { return middle(p) }
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := TypeChecker.new(a)
+		tc.collect(a)
+		items := tc.ownership_fn_scan_items()
+		assert items.len == 3
+		tc.ownership_prescan_fn_returns(items, 3)
+		assert tc.errors.len == 0, tc.errors.str()
+		for name in ['leaf', 'middle', 'outer'] {
+			assert tc.ownership_state().ownership_fn_returns_param[name] == [0], name
 		}
 	}
 }
