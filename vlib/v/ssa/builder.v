@@ -9070,10 +9070,12 @@ fn (mut b Builder) generate_wyhash64_body(func_id int) {
 
 // wymum_pair_inline supports wymum pair inline handling for Builder.
 fn (mut b Builder) wymum_pair_inline(block_id BlockID, a ValueID, b_val ValueID) (ValueID, ValueID) {
+	lo := b.block_instr2(.mul, block_id, b.i64_type, a, b_val)
+	if b.m.target.arch == 'arm64' {
+		return lo, b.block_instr2(.umulh, block_id, b.i64_type, a, b_val)
+	}
 	mask32 := b.m.get_or_add_const(b.i64_type, '4294967295')
 	c32 := b.m.get_or_add_const(b.i64_type, '32')
-
-	lo := b.block_instr2(.mul, block_id, b.i64_type, a, b_val)
 
 	x0 := b.block_instr2(.and_, block_id, b.i64_type, a, mask32)
 	x1 := b.block_instr2(.lshr, block_id, b.i64_type, a, c32)
@@ -13265,9 +13267,12 @@ fn (mut b Builder) wide_integer_complement(value ValueID) ValueID {
 }
 
 // u64_mul_high returns the high 64 bits of the 128-bit product of two u64
-// values, from four 32-bit partial products.
+// values. Targets without UMULH use four 32-bit partial products.
 fn (mut b Builder) u64_mul_high(x ValueID, y ValueID) ValueID {
 	u64t := b.u64_type
+	if b.m.target.arch == 'arm64' {
+		return b.emit2(.umulh, u64t, x, y)
+	}
 	mask := b.m.get_or_add_const(u64t, '4294967295')
 	thirty_two := b.m.get_or_add_const(u64t, '32')
 	x0 := b.emit2(.and_, u64t, x, mask)

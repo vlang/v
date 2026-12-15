@@ -1227,7 +1227,8 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 			g.store_val(8, val_id)
 		}
-		.add, .sub, .mul, .sdiv, .srem, .udiv, .urem, .and_, .or_, .xor, .shl, .ashr, .lshr {
+		.add, .sub, .mul, .umulh, .sdiv, .srem, .udiv, .urem, .and_, .or_, .xor, .shl, .ashr,
+		.lshr {
 			// Float-typed arithmetic reaches here only via the builder's unary
 			// minus lowering (`0 - x`), which emits an integer `.sub` over a
 			// float value. Redirect any float-typed arithmetic to the FP path so
@@ -1287,6 +1288,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 				.mul {
 					g.emit32(asm_mul(Reg(8), Reg(lhs_reg), Reg(rhs_reg)))
+				}
+				.umulh {
+					g.emit32(asm_umulh(Reg(8), Reg(lhs_reg), Reg(rhs_reg)))
 				}
 				.sdiv {
 					g.emit32(asm_sdiv(Reg(8), Reg(lhs_reg), Reg(rhs_reg)))
