@@ -94,6 +94,10 @@ fn load_test_pair(name string) &CertPair {
 	}
 	C.mbedtls_entropy_init(&s.entropy)
 	C.mbedtls_ctr_drbg_init(&s.drbg)
+	defer {
+		C.mbedtls_ctr_drbg_free(&s.drbg)
+		C.mbedtls_entropy_free(&s.entropy)
+	}
 	assert C.viltrum_tls_seed(&s.drbg, &s.entropy) == 0
 	return s.load_pair() or { panic(err) }
 }
@@ -105,6 +109,7 @@ fn test_rsa_pss_signatures_verify() {
 		return
 	}
 	mut p := load_test_pair('a')
+	defer { p.free() }
 	assert p.own
 	mut sig := []u8{len: 256}
 	for i in 0 .. 64 {
@@ -172,6 +177,7 @@ fn test_hs13_flight_on_rfc8448() {
 		return
 	}
 	mut p := load_test_pair('a')
+	defer { p.free() }
 	ch := unhex(r8448_client_hello)
 	mut h := C.viltrum_hs13_hello{}
 	assert C.viltrum_hs13_parse(ch.data, u64(ch.len), &h) == 1
@@ -192,7 +198,7 @@ fn test_hs13_flight_on_rfc8448() {
 	assert out[95] == 23
 	assert unsafe { keys.c_key[..] }.hex() == r8448_c_hs_key
 	assert unsafe { keys.c_iv[..] }.hex() == r8448_c_hs_iv
-	C.viltrum_gcm_wipe(tx)
+	release_gcm(tx)
 }
 
 // hello builds a ClientHello: a TLS 1.3 one hs13 serves, changed by the arguments.
@@ -472,10 +478,11 @@ fn test_hs13_flight_waits_in_a_copy() {
 	if !hs13_supported {
 		return
 	}
-	srv := new_tls_server(TlsOptions{
+	mut srv := new_tls_server(TlsOptions{
 		cert_file: os.join_path(hs13_testdata, 'a.crt')
 		key_file:  os.join_path(hs13_testdata, 'a.key')
 	}, false, false) or { panic(err) }
+	defer { srv.free() }
 	mut fds := []int{len: 2}
 	mut sv := [2]i32{}
 	// a: its socket is full before the flight

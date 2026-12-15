@@ -87,6 +87,27 @@ fn test_gcm_tamper_detected() {
 	}
 }
 
+fn test_gcm_tampered_tag_rejected() {
+	key_bytes := [16]u8{}
+	key := unsafe { (&key_bytes[0]).vbytes(key_bytes.len) }
+	iv_bytes := [12]u8{}
+	iv := unsafe { (&iv_bytes[0]).vbytes(iv_bytes.len) }
+	message := [u8(`h`), `e`, `l`, `l`, `o`]!
+	plaintext := unsafe { (&message[0]).vbytes(message.len) }
+	aad := []u8{}
+	mut g := new_aes_gcm(key)!
+	out := g.encrypt(plaintext, iv, aad)!
+	for idx in [out.len - gcm_tag_size, out.len - 1] {
+		mut bad := out.clone()
+		bad[idx] ^= 0x01
+		g.decrypt(bad, iv, aad) or {
+			assert err.msg() == 'AES-GCM authentication failed'
+			continue
+		}
+		assert false, 'tampered tag byte ${idx} should fail authentication'
+	}
+}
+
 // The test materials taken and adapted from CAVP Testing: Block Cipher Modes.
 // Its only take the samples, not all tests was performed, some of them was not supported.
 // See https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Algorithm-Validation-Program/documents/mac/gcmtestvectors.zip

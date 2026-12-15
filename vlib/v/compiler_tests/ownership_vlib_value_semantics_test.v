@@ -101,13 +101,17 @@ fn main() {
 		code.replace_once('\nfn main() {\n', '\nfn main() {\n\tcheck_veb()\n') + '
 struct App {}
 
-fn (mut app App) index() veb.Result {
-	return veb.no_result()
+struct Context {
+	veb.Context
+}
+
+fn (mut app App) index(mut ctx Context) veb.Result {
+	return ctx.text("ok")
 }
 
 fn check_veb() {
 	mut app := &App{}
-	veb.run[App, veb.Context](mut app, 8080)
+	veb.run[App, Context](mut app, 8080)
 }
 ')!
 	defer { ownership_value_semantics_cleanup(with_veb) }
