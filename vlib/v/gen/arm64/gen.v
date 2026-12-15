@@ -1275,6 +1275,19 @@ fn (mut g Gen) gen_instr(val_id int) {
 				g.gen_float_binop(fop, instr.operands[0], instr.operands[1], val_id)
 				return
 			}
+			if instr.op == .mul && g.value_home_reg(val_id) == folded_product_home {
+				return
+			}
+			if instr.op == .add && g.value_home_reg(instr.operands[1]) == folded_product_home {
+				product := g.m.instrs[g.m.values[instr.operands[1]].index]
+				base := g.load_val(instr.operands[0], 8)
+				left := g.load_val(product.operands[0], 9)
+				right := g.load_val(product.operands[1], 10)
+				g.emit32(asm_madd(Reg(8), Reg(left), Reg(right), Reg(base)))
+				g.emit_wrap_to_width(8, val.typ)
+				g.store_val(8, val_id)
+				return
+			}
 			mut check_shift_count := false
 			mut shift_width := 64
 			if instr.op in [.shl, .ashr, .lshr] {

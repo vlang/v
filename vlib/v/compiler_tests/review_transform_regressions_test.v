@@ -6008,7 +6008,7 @@ pub:
 
 pub struct FieldData {
 pub mut:
-	@[main_attr]
+	@["main_attr"]
 	value int
 }
 '
