@@ -2934,12 +2934,11 @@ fn (mut tc TypeChecker) collect_node_index_metadata(a &flat.FlatAst, parent_idx 
 				}
 			}
 		} else if node.value == 'flag' && node.pos.is_valid() {
-			if source_file := a.source_files[node.pos.id] {
-				raw_dir := checker_flag_include_dir(node.typ_text()) or { return }
-				resolved := tc.resolve_insert_path(raw_dir, source_file.name)
-				if resolved !in tc.insert_include_dirs_by_file[source_file.name] {
-					tc.insert_include_dirs_by_file[source_file.name] << resolved
-				}
+			source_file := a.source_files[node.pos.id] or { return }
+			raw_dir := checker_flag_include_dir(node.typ_text()) or { return }
+			resolved := tc.resolve_insert_path(raw_dir, source_file.name)
+			if resolved !in tc.insert_include_dirs_by_file[source_file.name] {
+				tc.insert_include_dirs_by_file[source_file.name] << resolved
 			}
 		}
 	}
@@ -3884,12 +3883,7 @@ fn (tc &TypeChecker) child_is_value_producing_path(parent_id flat.NodeId, child_
 				&& tc.a.child(parent, parent.children_count - 1) == child_id
 		}
 		.if_expr, .match_stmt {
-			for i in 1 .. parent.children_count {
-				if tc.a.child(parent, i) == child_id {
-					return true
-				}
-			}
-			return false
+			return child_id in tc.children_from(parent, 1)
 		}
 		.call, .selector, .index {
 			return false
@@ -4005,17 +3999,8 @@ fn comma_attr_text_has(text string, name string) bool {
 		for trimmed_end > start && (text[trimmed_end - 1] == ` ` || text[trimmed_end - 1] == `\t`) {
 			trimmed_end--
 		}
-		if trimmed_end - start == name.len {
-			mut equal := true
-			for i in 0 .. name.len {
-				if text[start + i] != name[i] {
-					equal = false
-					break
-				}
-			}
-			if equal {
-				return true
-			}
+		if trimmed_end - start == name.len && string_bytes_equal_at(text, start, name) {
+			return true
 		}
 		start = end + 1
 	}
@@ -17917,17 +17902,7 @@ fn closest_text_span(source string, text string, anchor int, file_id int) ?token
 	left_limit := if right_start < 0 { 0 } else { int_max(from - (right_start - from), 0) }
 	mut best_start := right_start
 	for start := int_min(from - 1, source.len - text.len); start >= left_limit; start-- {
-		if source[start] != text[0] {
-			continue
-		}
-		mut matches := true
-		for j in 1 .. text.len {
-			if source[start + j] != text[j] {
-				matches = false
-				break
-			}
-		}
-		if matches {
+		if string_bytes_equal_at(source, start, text) {
 			best_start = start
 			break
 		}
@@ -17996,13 +17971,8 @@ fn closest_identifier_span(source string, name string, anchor int, file_id int) 
 
 @[direct_array_access]
 fn identifier_word_match_at(source string, name string, start int) bool {
-	if start < 0 || start + name.len > source.len {
+	if !string_bytes_equal_at(source, start, name) {
 		return false
-	}
-	for j in 0 .. name.len {
-		if source[start + j] != name[j] {
-			return false
-		}
 	}
 	if start > 0 && (source[start - 1].is_alnum() || source[start - 1] == `_`) {
 		return false
@@ -18036,12 +18006,7 @@ fn (mut tc TypeChecker) check_fn_type_string_for_unsupported_generics(typ_id u32
 }
 
 fn (tc &TypeChecker) generic_args_are_concrete(args_ids []u32) bool {
-	for arg_source_id in args_ids {
-		if tc.type_text_has_generic_placeholder(arg_source_id) {
-			return false
-		}
-	}
-	return true
+	return !args_ids.any(tc.type_text_has_generic_placeholder(it))
 }
 
 // generic_placeholder_token_prescreen reports whether text can contain a bare
@@ -20459,15 +20424,7 @@ fn attribute_name_is(raw string, name string) bool {
 	for end > start && is_trim_space_byte(raw[end - 1]) {
 		end--
 	}
-	if end - start != name.len {
-		return false
-	}
-	for i in 0 .. name.len {
-		if raw[start + i] != name[i] {
-			return false
-		}
-	}
-	return true
+	return end - start == name.len && string_bytes_equal_at(raw, start, name)
 }
 
 // autofree_enabled reports whether compatibility autofree lowering is active.

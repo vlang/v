@@ -2492,12 +2492,11 @@ fn (mut tc TypeChecker) check_match_branch_tail_type_diagnostics(id flat.NodeId,
 			}
 			continue
 		}
-		if literal := tc.integer_literal_source(tail_id) {
-			type_range := integer_type_range(cast_type) or { continue }
-			if integer_literal_outside_range(literal.replace('_', ''), type_range) {
-				tc.record_error_at(.if_branch_mismatch, '${literal} does not fit the range of `${cast_type.name()}`', tail_id, tail.pos)
-				return
-			}
+		literal := tc.integer_literal_source(tail_id) or { continue }
+		type_range := integer_type_range(cast_type) or { continue }
+		if integer_literal_outside_range(literal.replace('_', ''), type_range) {
+			tc.record_error_at(.if_branch_mismatch, '${literal} does not fit the range of `${cast_type.name()}`', tail_id, tail.pos)
+			return
 		}
 	}
 }
@@ -8712,15 +8711,14 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 					tc.record_error(.cannot_index, message, bound_id)
 				} else if !tc.check_js_index_type(bound_id, bound_type, base_type) {
 					if node.op != .gated_index {
-						if value := tc.index_literal_value(bound_id) {
-							if value < 0 {
-								tc.record_error(.cannot_index, 'negative index `${value}`', bound_id)
-							} else if base_type is ArrayFixed {
-								length := tc.fixed_array_len_value(base_type) or { continue }
-								if value > length && !range_out_of_bounds_reported {
-									tc.record_error(.cannot_index, 'index out of range (index: ${value}, len: ${length})', bound_id)
-									range_out_of_bounds_reported = true
-								}
+						value := tc.index_literal_value(bound_id) or { continue }
+						if value < 0 {
+							tc.record_error(.cannot_index, 'negative index `${value}`', bound_id)
+						} else if base_type is ArrayFixed {
+							length := tc.fixed_array_len_value(base_type) or { continue }
+							if value > length && !range_out_of_bounds_reported {
+								tc.record_error(.cannot_index, 'index out of range (index: ${value}, len: ${length})', bound_id)
+								range_out_of_bounds_reported = true
 							}
 						}
 					}
@@ -19269,9 +19267,8 @@ fn (tc &TypeChecker) c_abi_fn_ptr_type_for_type_text_inner(typ_id u32, mut seen 
 	for name_id in [tc.qualify_type_name(typ_id), typ_id] {
 		if name_id == 0 { continue }
 		if c_abi_fn := tc.type_alias_c_abi_fns[name_id] { return c_abi_fn }
-		if target_source_id := tc.type_aliases.type_id(name_id) {
-			return tc.c_abi_fn_ptr_type_for_type_text_inner(target_source_id, mut seen) or { continue }
-		}
+		target_source_id := tc.type_aliases.type_id(name_id) or { continue }
+		return tc.c_abi_fn_ptr_type_for_type_text_inner(target_source_id, mut seen) or { continue }
 	}
 	return none
 }
@@ -22150,12 +22147,8 @@ pub fn (tc &TypeChecker) ownership_type_has_clone_method(typ &Type) bool {
 			return true
 		}
 	}
-	for method_name in receiver_method_name_candidates(receiver_type, 'clone', tc.cur_module) {
-		if method_name in tc.fn_ret_types && tc.ownership_clone_method_matches_type(tc.call_info(method_name, true), typ) {
-			return true
-		}
-	}
-	return false
+	return receiver_method_name_candidates(receiver_type, 'clone', tc.cur_module).any(it in tc.fn_ret_types
+		&& tc.ownership_clone_method_matches_type(tc.call_info(it, true), typ))
 }
 
 fn (tc &TypeChecker) ownership_clone_method_matches_type(info CallInfo, typ &Type) bool {

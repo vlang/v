@@ -3294,12 +3294,7 @@ fn (tc &TypeChecker) recursive_str_stmt_may_return(node flat.Node) bool {
 	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 		return false
 	}
-	for i in 0 .. node.children_count {
-		if tc.recursive_str_stmt_may_return(*tc.a.child_node(&node, i)) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(&node).any(tc.recursive_str_stmt_may_return(*tc.a.node(it)))
 }
 
 fn (tc &TypeChecker) recursive_str_stmt_always_returns(node flat.Node) bool {
@@ -3310,12 +3305,7 @@ fn (tc &TypeChecker) recursive_str_stmt_always_returns(node flat.Node) bool {
 		return false
 	}
 	if node.kind in [.block, .match_branch] {
-		for i in 0 .. node.children_count {
-			if tc.recursive_str_stmt_always_returns(*tc.a.child_node(&node, i)) {
-				return true
-			}
-		}
-		return false
+		return tc.a.children_of(&node).any(tc.recursive_str_stmt_always_returns(*tc.a.node(it)))
 	}
 	if node.kind == .if_expr {
 		mut blocks := 0

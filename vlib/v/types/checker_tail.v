@@ -348,15 +348,7 @@ fn (tc &TypeChecker) node_source_starts_with(id flat.NodeId, prefix string) bool
 	for i < text.len && text[i] in [` `, `\t`, `\n`, `\r`] {
 		i++
 	}
-	if text.len - i < prefix.len {
-		return false
-	}
-	for j in 0 .. prefix.len {
-		if text[i + j] != prefix[j] {
-			return false
-		}
-	}
-	return true
+	return string_bytes_equal_at(text, i, prefix)
 }
 
 fn (tc &TypeChecker) node_source_contains(id flat.NodeId, needle string) bool {
@@ -6038,8 +6030,7 @@ fn (tc &TypeChecker) instantiated_generic_decl_expr_type(id flat.NodeId, decl fl
 // a `sort`/`sorted` call of an instantiated generic body: the element type of
 // the call's receiver, with the instance's type arguments substituted.
 fn (tc &TypeChecker) instantiated_sort_dsl_ident_type(id flat.NodeId, decl flat.Node, info CallInfo, instantiation GenericCompileErrorInstantiation) ?Type {
-	name := tc.a.node(id).value
-	if name !in ['a', 'b'] {
+	if tc.a.node(id).value !in ['a', 'b'] {
 		return none
 	}
 	mut current := id
@@ -16180,12 +16171,7 @@ fn (tc &TypeChecker) builtin_array_call_has_short_struct_arg(node flat.Node, fie
 		|| struct_type_from_type(elem_type) == none {
 		return false
 	}
-	for i in field_start .. node.children_count {
-		if tc.a.child_node(&node, i).kind != .field_init {
-			return false
-		}
-	}
-	return true
+	return tc.children_from(&node, field_start).all(tc.a.node(it).kind == .field_init)
 }
 
 fn (mut tc TypeChecker) check_builtin_array_short_struct_arg(node flat.Node, field_start int, elem_type Type) {

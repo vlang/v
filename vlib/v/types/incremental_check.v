@@ -554,32 +554,19 @@ fn incremental_next_start(starts []int, start int, end int) int {
 fn incremental_region_names_its_place(region string) bool {
 	for i, c in region {
 		if c == `@` {
-			if incremental_word_at(region, i + 1, 'LINE') || incremental_word_at(region, i + 1, 'COLUMN')
-				|| incremental_word_at(region, i + 1, 'LOCATION')
-				|| incremental_word_at(region, i + 1, 'FILE_LINE') {
+			if string_bytes_equal_at(region, i + 1, 'LINE') || string_bytes_equal_at(region, i + 1, 'COLUMN')
+				|| string_bytes_equal_at(region, i + 1, 'LOCATION')
+				|| string_bytes_equal_at(region, i + 1, 'FILE_LINE') {
 				return true
 			}
 		} else if c == `$` {
-			if incremental_word_at(region, i + 1, 'tmpl')
-				|| incremental_word_at(region, i + 1, 'embed_file') {
+			if string_bytes_equal_at(region, i + 1, 'tmpl')
+				|| string_bytes_equal_at(region, i + 1, 'embed_file') {
 				return true
 			}
 		}
 	}
 	return false
-}
-
-// incremental_word_at reports whether `word` is in `s` at `at`.
-fn incremental_word_at(s string, at int, word string) bool {
-	if at + word.len > s.len {
-		return false
-	}
-	for j in 0 .. word.len {
-		if s[at + j] != word[j] {
-			return false
-		}
-	}
-	return true
 }
 
 // incremental_capture notes what each body that the fork `w` checked reported:

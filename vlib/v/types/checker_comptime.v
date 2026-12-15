@@ -1898,14 +1898,6 @@ fn (tc &TypeChecker) comptime_static_eval_field_cond(cond string) ?bool {
 }
 
 fn (tc &TypeChecker) eval_comptime_field_term(clean string) ?bool {
-	for op in [' !is ', ' is '] {
-		op_idx := comptime_condition_top_level_index(clean, op)
-		if op_idx >= 0 {
-			left := trimmed_space(clean[..op_idx])
-			right := trimmed_space(clean[op_idx + op.len..])
-			return tc.eval_comptime_is(left, right, op)
-		}
-	}
 	for op in [' != ', ' == '] {
 		op_idx := comptime_condition_top_level_index(clean, op)
 		if op_idx >= 0 {
@@ -7871,12 +7863,7 @@ fn (tc &TypeChecker) comptime_initializer_is_static_depth(id flat.NodeId, depth 
 		if !tc.comptime_initializer_is_static_depth(tc.a.child(callee, 0), depth + 1, module_name, file, allow_locals) {
 			return false
 		}
-		for i in 1 .. node.children_count {
-			if !tc.comptime_initializer_is_static_depth(tc.a.child(node, i), depth + 1, module_name, file, allow_locals) {
-				return false
-			}
-		}
-		return true
+		return tc.children_from(node, 1).all(tc.comptime_initializer_is_static_depth(it, depth + 1, module_name, file, allow_locals))
 	}
 	if (node.kind == .infix && node.op in [.plus, .eq, .ne, .logical_and, .logical_or])
 		|| (node.kind == .prefix && node.op == .not) || node.kind == .in_expr {
@@ -8182,6 +8169,21 @@ fn (tc &TypeChecker) eval_comptime_condition(cond string, mode ComptimeCondition
 		}
 		return tc.eval_comptime_condition(clean[and_idx + 2..], mode)
 	}
+	if mode == .types && tc.type_param_texts.len > 0 {
+		if term := comptime_in_term(clean) {
+			return tc.instance_comptime_in_value(term)
+		}
+	}
+	if mode != .flags {
+		for op in [' !is ', ' is '] {
+			op_idx := comptime_condition_top_level_index(clean, op)
+			if op_idx >= 0 {
+				left := trimmed_space(clean[..op_idx])
+				right := trimmed_space(clean[op_idx + op.len..])
+				return tc.eval_comptime_is(left, right, op)
+			}
+		}
+	}
 	if mode == .field {
 		return tc.eval_comptime_field_term(clean)
 	}
@@ -8207,19 +8209,6 @@ fn (tc &TypeChecker) eval_comptime_is(left string, right string, op string) ?boo
 }
 
 fn (tc &TypeChecker) eval_comptime_type_term(clean string) ?bool {
-	if tc.type_param_texts.len > 0 {
-		if term := comptime_in_term(clean) {
-			return tc.instance_comptime_in_value(term)
-		}
-	}
-	for op in [' !is ', ' is '] {
-		op_idx := comptime_condition_top_level_index(clean, op)
-		if op_idx >= 0 {
-			left := trimmed_space(clean[..op_idx])
-			right := trimmed_space(clean[op_idx + op.len..])
-			return tc.eval_comptime_is(left, right, op)
-		}
-	}
 	for op in [' != ', ' == ', ' <= ', ' >= ', ' < ', ' > '] {
 		op_idx := comptime_condition_top_level_index(clean, op)
 		if op_idx < 0 {
@@ -15468,11 +15457,10 @@ fn (mut tc TypeChecker) check_for_in_range_types(low_id flat.NodeId, high_id fla
 	if tc.check_for_in_range_high_overflow(low_id, high_id) {
 		return
 	}
-	if low := tc.match_condition_int_value(low_id) {
-		high := tc.match_condition_int_value(high_id) or { return }
-		if low > high {
-			tc.record_error_at(.condition_mismatch, 'empty range: `${low} .. ${high}` will never execute', low_id, tc.range_endpoints_pos(low_id, high_id))
-		}
+	low := tc.match_condition_int_value(low_id) or { return }
+	high := tc.match_condition_int_value(high_id) or { return }
+	if low > high {
+		tc.record_error_at(.condition_mismatch, 'empty range: `${low} .. ${high}` will never execute', low_id, tc.range_endpoints_pos(low_id, high_id))
 	}
 }
 
