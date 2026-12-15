@@ -567,11 +567,17 @@ multiple threads may access the same value through shared references. These are 
 They do not create locks or extend the lifetime of a borrow.
 
 The compiler checks the arguments, method receiver, closure captures and return value of a
-`spawn` call. It also checks channel sends, including `try_push`. A plain mutable argument
-cannot be shared with a worker. Use `shared` with `lock` or `rlock` for synchronized access.
-A lock protects its contents, so the value inside must be Send. A channel requires Send for
-its element type. The shared payload of `sync.arc.Arc[T]` and `sync.arc.Weak[T]` must be both
-Send and Sync. Atomic reference counting alone cannot protect the contents.
+`spawn` call. It also checks channel sends, including `try_push`. These checks apply to concrete
+types even when one generic function forwards an argument to another. A channel requires Send
+for its element type.
+
+A plain mutable argument cannot be shared with a worker. Passing `shared` storage to a worker
+requires Send for its contents. An exclusive `lock` permits a single thread to access them.
+An `rlock` allows concurrent readers, so its contents must also be Sync. This includes automatic
+read locks on shared maps. Use an explicit `lock` to read a Send-only value.
+
+The shared payload of `sync.arc.Arc[T]` and `sync.arc.Weak[T]` must be both Send and Sync.
+Atomic reference counting alone cannot protect the contents.
 
 V checks struct fields, sum variants, aliases, arrays, map keys and values, options, results
 and multiple return values recursively. Ordinary pointers, including those inside a struct,

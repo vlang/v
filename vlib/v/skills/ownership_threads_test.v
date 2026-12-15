@@ -53,21 +53,72 @@ fn main() {
 	}
 	assert rejected.output.count('channel send requires Send: Local') == 3, rejected.output
 
+	// Check the forwarded calls separately so earlier errors do not skip specialization.
+	os.write_file(source, '@[no_send]
+struct Local {}
+fn worker[T](x T) { println(x) }
+fn launch[T](x T) { spawn worker(x) }
+fn forward[U](x U) { launch(x) }
+fn relay[T](ch chan T, item T) { ch <- item }
+fn send_item[U](ch chan U, item U) { relay(ch, item) }
+fn main() {
+	forward(42)
+	forward(Local{})
+	ch := chan Local{cap: 1}
+	send_item(ch, Local{})
+}
+')!
+	forwarded := os.exec([@VEXE, '-ownership', '-check', source])
+	assert forwarded.exit_code != 0
+	for message in ['spawn argument requires Send: Local', 'channel send requires Send: Local'] {
+		assert forwarded.output.contains(message), forwarded.output
+	}
+
+	os.write_file(source, '@[no_sync]
+struct Exclusive {
+	x int
+}
+fn read(shared d Exclusive) { rlock d { println(d.x) } }
+fn main() {
+	shared d := Exclusive{}
+	spawn read(shared d)
+	shared items := map[string]Exclusive{}
+	println(items.len)
+}
+')!
+	read_locked := os.exec([@VEXE, '-ownership', '-check', source])
+	assert read_locked.exit_code != 0
+	assert read_locked.output.count('rlock requires Sync: Exclusive') == 2, read_locked.output
+	for flags in [[]string{}, ['-autofree']] {
+		ordinary := os.exec([@VEXE, ...flags, '-check', source])
+		assert ordinary.exit_code == 0, ordinary.output
+	}
+
 	os.write_file(source, 'import sync.arc
 @[send; sync]
 struct Handle {
 	ptr voidptr
 }
+@[no_sync]
 struct Data {
 mut:
 	x int
 }
+struct View {
+	x int
+}
+fn consume[T](item T) { println(item) }
+fn launch[T](item T) { spawn consume(item) }
+fn forward[U](item U) { launch(item) }
 fn use_handle(h Handle) { println(h.ptr) }
 fn worker(shared d Data) { lock d { d.x++ } }
 fn see(x arc.Arc[Handle]) { println(x.strong_count()) }
 fn main() {
 	shared d := Data{}
 	spawn worker(shared d)
+	shared view := View{}
+	lock d; rlock view { d.x += view.x }
+	forward(Data{})
 	spawn use_handle(Handle{})
 	a := arc.new(Handle{})
 	spawn see(a.clone())

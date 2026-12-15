@@ -347,6 +347,7 @@ pub enum TypeErrorKind {
 	unhandled_node
 	unsupported_generic
 	compile_error
+	thread_safety
 }
 
 // CallInfo stores call info metadata used by types.

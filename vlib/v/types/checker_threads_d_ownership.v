@@ -103,7 +103,14 @@ fn (mut tc TypeChecker) ownership_require_thread_type(id flat.NodeId, typ Type, 
 	mut seen := map[u64]bool{}
 	if bad := tc.ownership_thread_failure(typ, requirement, mut seen) {
 		needed := if requirement == .send { 'Send' } else { 'Sync' }
-		tc.record_error_at(.call_arg_mismatch, '${context} requires ${needed}: ${bad}', id, tc.a.node(id).pos)
+		tc.record_error_at(.thread_safety, '${context} requires ${needed}: ${bad}', id, tc.a.node(id).pos)
+	}
+}
+
+// Unlike an exclusive lock, a read lock allows several threads to access the payload at once.
+fn (mut tc TypeChecker) ownership_check_read_lock(id flat.NodeId, mode u8) {
+	if mode == `r` && tc.ownership_checks_threads() {
+		tc.ownership_require_thread_type(id, tc.resolve_type(id), .sync, 'rlock')
 	}
 }
 
@@ -118,7 +125,7 @@ fn (mut tc TypeChecker) ownership_check_thread_expr(id flat.NodeId, context stri
 			}
 			typ := tc.cur_scope.lookup_id(capture.name_id()) or { continue }
 			if capture.is_mut && capture.typ != checker_source_shared {
-				tc.record_value_error(.call_arg_mismatch, 'mutable thread capture requires shared storage', capture_id)
+				tc.record_value_error(.thread_safety, 'mutable thread capture requires shared storage', capture_id)
 			} else {
 				tc.ownership_require_thread_type(capture_id, typ, .send, 'thread capture')
 			}
@@ -182,7 +189,7 @@ fn (mut tc TypeChecker) ownership_check_spawn_arg(id flat.NodeId, info CallInfo,
 	if call_param_is_shared(info, idx) || tc.expr_is_shared_arg(id) {
 		tc.ownership_require_thread_type(id, tc.resolve_type(id), .send, context)
 	} else if tc.a.node(id).is_mut || tc.call_param_is_mut(info, idx) {
-		tc.record_value_error(.call_arg_mismatch, 'mutable ${context} requires shared storage', id)
+		tc.record_value_error(.thread_safety, 'mutable ${context} requires shared storage', id)
 	} else if idx < info.params.len && unalias_type(info.params[idx]) is Pointer {
 		tc.ownership_require_thread_type(id, info.params[idx], .sync, context)
 	} else {
