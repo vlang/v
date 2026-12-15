@@ -389,6 +389,47 @@ fn test_signed_global_load_preserves_width_and_sign() {
 	assert read_u32_le(g.macho.text_data, 8) == asm_ldrsw(Reg(8), Reg(9))
 }
 
+fn test_aggregate_copy_uses_vector_pairs_and_preserves_tails() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new(m)
+	g.emit_aggregate_words(9, -64, 7, true)
+	assert g.text_words == [
+		u32(0xad404530), // ldp q16, q17, [x9]
+		u32(0xad3e47b0), // stp q16, q17, [fp, #-64]
+		asm_ldp_offset(Reg(10), Reg(11), Reg(9), 4),
+		asm_stp_offset(Reg(10), Reg(11), fp, -4),
+		asm_ldr_imm(Reg(10), Reg(9), 6),
+		asm_stur(Reg(10), fp, -16),
+	]
+	g.text_words.clear()
+	g.emit_aggregate_words(9, -64, 8, false)
+	assert g.text_words.len == 4
+	assert g.text_words[2] == 0xad7f47b0 // ldp q16, q17, [fp, #-32]
+	assert g.text_words[3] == 0xad014530 // stp q16, q17, [x9, #32]
+	g.text_words.clear()
+	g.emit_aggregate_words(9, -40, 4, true)
+	assert g.text_words.len == 4
+	assert g.text_words[1] == asm_stp_offset(Reg(10), Reg(11), fp, -5)
+	g.text_words.clear()
+	g.freestanding = true
+	g.emit_aggregate_words(9, -64, 4, true)
+	assert g.text_words.len == 4
+	assert g.text_words[0] == asm_ldp_offset(Reg(10), Reg(11), Reg(9), 0)
+}
+
+fn test_aggregate_copy_stops_before_vector_pair_offset_wraps() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new(m)
+	g.stack_size = 1040
+	g.emit_aggregate_words(9, -1040, 129, true)
+	// One address calculation, 32 vector pairs each way, one scalar tail.
+	assert g.text_words.len == 67
+	assert g.text_words[63] == 0xad5f4530 // ldp q16, q17, [x9, #992]
+	assert g.text_words[64] == 0xad1f4590 // stp q16, q17, [x12, #992]
+	assert g.text_words[65] == asm_ldr_imm(Reg(10), Reg(9), 128)
+	assert g.text_words[66] == asm_str_imm(Reg(10), sp, 128)
+}
+
 fn test_aggregate_bitcast_copies_every_word() {
 	mut m := ssa.Module.new()
 	i64_type := m.type_store.get_int(64)
