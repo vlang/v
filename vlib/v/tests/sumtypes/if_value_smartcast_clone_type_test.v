@@ -96,6 +96,16 @@ fn test_interface() {
 	assert list == [1, 2]
 }
 
+fn clone_if_array(value Anything) Anything {
+	result := if value is []int { value.clone() } else { value }
+	return result
+}
+
+fn test_branches_with_the_variant_and_its_interface() {
+	assert clone_if_array(1) as int == 1
+	assert clone_if_array([1, 2]) as []int == [1, 2]
+}
+
 fn test_declared_clone_keeps_its_return_type() {
 	orig := Own(Orig{1})
 	copy := if orig is Orig { orig.clone() } else { Copy{} }

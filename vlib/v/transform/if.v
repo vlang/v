@@ -1561,6 +1561,13 @@ fn (t &Transformer) merge_if_expr_types(current_id u32, next_id u32) u32 {
 		&& t.sum_target_accepts_variant_type(next_id, current_id) {
 		return next_id
 	}
+	// A narrowed collection and its original interface also need a common result type.
+	if current_shape.has(.array_type) || current_shape.has(.map_type) || t.is_fixed_array_type(current_id) {
+		iface_id := t.resolve_interface_type_name(next_id)
+		if iface_id != 0 && t.interface_impl_satisfies_target(current_id, iface_id) {
+			return next_id
+		}
+	}
 	return current_id
 }
 
