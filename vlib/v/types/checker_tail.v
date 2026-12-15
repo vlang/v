@@ -2326,7 +2326,8 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_value(id flat.NodeId,
 		}
 		mut ancestors := visited.clone()
 		ancestors << id
-		if node.children_count > 0 && (node.kind in [.paren, .cast_expr, .as_expr, .expr_stmt, .field_init]
+		if node.children_count > 0 && (node.kind in [.paren, .cast_expr, .as_expr, .expr_stmt,
+			.field_init]
 			|| (node.kind in [.selector, .index])) {
 			return tc.returned_receiver_local_storage_in_value(tc.a.child(node, 0), ancestors, local_sources)
 		}
@@ -4277,7 +4278,7 @@ fn (tc &TypeChecker) pointer_argument_compatible(name string, arg_id flat.NodeId
 	// C allows void pointers and function pointers interchangeably.
 	return (is_fn_pointer_type(expected) && fn_param_is_voidptr_type(actual))
 		|| (fn_param_is_voidptr_type(expected)
-		&& ((!name.starts_with('C.') && tc.expr_can_take_address(arg_id)) || name.ends_with('Channel.push')))
+			&& ((!name.starts_with('C.') && tc.expr_can_take_address(arg_id)) || name.ends_with('Channel.push')))
 }
 
 fn (mut tc TypeChecker) check_compile_diagnostic(id flat.NodeId, node &flat.Node, name string) {
@@ -5093,7 +5094,7 @@ fn (mut tc TypeChecker) register_c_fn_referenced_type(typ Type) {
 pub fn (tc &TypeChecker) c_type_cast_name_known(name_id u32) bool {
 	return flat.source_type_name(name_id) !in tc.fn_ret_types
 		&& (tc.type_aliases.contains(name_id)
-		|| (name_id in tc.c_fn_referenced_types && name_id !in tc.structs))
+			|| (name_id in tc.c_fn_referenced_types && name_id !in tc.structs))
 }
 
 fn (mut tc TypeChecker) check_c_alias_cast_call(id flat.NodeId, node flat.Node, callee flat.Node) bool {
@@ -9347,7 +9348,11 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 	}
 	if fn_node.kind == .ident {
 		if fn_node.value == 'error' || fn_node.value == 'error_with_code' {
-			params := if fn_node.value == 'error_with_code' { tarr2(builtin_string_type, builtin_int_type) } else { tarr1(builtin_string_type) }
+			params := if fn_node.value == 'error_with_code' {
+				tarr2(builtin_string_type, builtin_int_type)
+			} else {
+				tarr1(builtin_string_type)
+			}
 			return CallInfo{
 				name:         fn_node.value
 				params:       params
@@ -13514,7 +13519,7 @@ fn is_short_print_style_fn_name(name string, start int, len int) bool {
 fn is_builtin_void_call_name(name string) bool {
 	return is_short_print_style_fn_name(name, 0, name.len)
 		|| (name.len == 5 && name[0] == `p` && name[1] == `a` && name[2] == `n` && name[3] == `i`
-		&& name[4] == `c`)
+			&& name[4] == `c`)
 }
 
 // print_style_param_accepts_string updates print style param accepts string state for types.

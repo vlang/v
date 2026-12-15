@@ -536,7 +536,7 @@ fn (mut tc TypeChecker) record_inline_asm_intel_error(id flat.NodeId, node flat.
 fn inline_asm_intel_mnemonic_is_one_of(name string, mnemonics []string) bool {
 	return name in mnemonics
 		|| (name.len > 1 && name[name.len - 1] in [`b`, `w`, `l`, `q`]
-		&& name[..name.len - 1] in mnemonics)
+			&& name[..name.len - 1] in mnemonics)
 }
 
 fn inline_asm_intel_condition_flags(instruction string) u8 {

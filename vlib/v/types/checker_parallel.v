@@ -3875,7 +3875,7 @@ fn is_concrete_member_error(msg string) bool {
 fn is_concrete_operator_error(msg string) bool {
 	return !msg.contains('`voidptr`')
 		&& (msg.starts_with('operator `') || msg.starts_with('undefined operation `')
-		|| msg.starts_with('infix expr: cannot use `'))
+			|| msg.starts_with('infix expr: cannot use `'))
 }
 
 // is_concrete_return_error reports whether `err` says that a returned value has

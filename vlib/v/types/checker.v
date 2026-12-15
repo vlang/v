@@ -6221,7 +6221,7 @@ fn c_struct_decl_signatures_compatible(a string, b string) bool {
 	// declarations strict so reordered layouts are still diagnosed.
 	return a_fields.len != b_fields.len
 		&& (c_struct_decl_fields_subset(a_fields, b_fields)
-		|| c_struct_decl_fields_subset(b_fields, a_fields))
+			|| c_struct_decl_fields_subset(b_fields, a_fields))
 }
 
 fn c_struct_decl_fields_subset(smaller []string, big []string) bool {
@@ -17004,7 +17004,11 @@ fn (mut tc TypeChecker) check_missing_struct_field_generic_type(node_id flat.Nod
 	if kind == 'interface' && bare_generic_type_is_inside_container(type_id) {
 		return
 	}
-	mut context_name := if target_params.len > 0 { flat.source_type_name(target_params[0]) } else { 'int' }
+	mut context_name := if target_params.len > 0 {
+		flat.source_type_name(target_params[0])
+	} else {
+		'int'
+	}
 	context_names := generic_param_ids_from_set(generic_params)
 	if context_names.len > 0 {
 		context_name = flat.source_type_name(context_names[0])
@@ -19422,7 +19426,11 @@ fn (mut tc TypeChecker) warn_unknown_attribute_names(node_id flat.NodeId, node f
 			continue
 		}
 		hint := tc.attribute_unknown_hint(name, module)
-		mut message := if hint.len > 0 { 'unknown attribute `${name}`.${hint}' } else { 'unknown attribute `${name}`' }
+		mut message := if hint.len > 0 {
+			'unknown attribute `${name}`.${hint}'
+		} else {
+			'unknown attribute `${name}`'
+		}
 		message += ' Unvalidated attributes are deprecated; declare a schema with `@[attribute]` or drop the attribute.'
 		tc.record_warning_at(.assignment_mismatch, message, node_id,
 			token.new_span(node.pos.id, offset, offset + name.len))
@@ -20334,7 +20342,11 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 		}
 		duplicate_name := seen_names[field.value]
 		if duplicate_name {
-			duplicate_pos := if field.children_count > 0 { token.new_span(field.pos.id, field.pos.offset, field.pos.offset + 1) } else { field.pos }
+			duplicate_pos := if field.children_count > 0 {
+				token.new_span(field.pos.id, field.pos.offset, field.pos.offset + 1)
+			} else {
+				field.pos
+			}
 			tc.record_error_at(.duplicate_decl, 'duplicate enum field name `${field.value}`', field_id, duplicate_pos)
 		}
 		seen_names[field.value] = true

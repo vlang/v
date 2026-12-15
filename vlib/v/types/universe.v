@@ -167,8 +167,8 @@ pub fn is_builtin_type_name(name string) bool {
 pub fn is_builtin_type_name_id(name_id u32) bool {
 	return flat.source_type_shape(name_id).has(.builtin_alias)
 		|| name_id in [qualify_source_type_map, flat.source_type_nil, flat.source_type_char,
-		qualify_source_type_i128, qualify_source_type_u128, flat.source_type_none,
-		qualify_source_type_array]
+			qualify_source_type_i128, qualify_source_type_u128, flat.source_type_none,
+			qualify_source_type_array]
 }
 
 // builtin_type_value returns the Type for a known builtin type name.

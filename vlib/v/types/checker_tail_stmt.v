@@ -7319,7 +7319,7 @@ fn (mut tc TypeChecker) register_c_selector(id flat.NodeId, node flat.Node) bool
 		tc.register_synth_type(id, builtin_voidptr_type)
 	} else if !tc.valid_resolution_fast && node.value.len > 0
 		&& ((node.value[0].is_capital() && !tc.static_assoc_type_known(flat.source_type_id(qname)))
-		|| !ascii_name_has_lower(node.value)) {
+			|| !ascii_name_has_lower(node.value)) {
 		// The fast path tries namespace values before inferring an integer macro.
 		tc.register_synth_type(id, tc.c_integer_constant_context_type(id))
 	} else {
@@ -17405,7 +17405,7 @@ fn write_key_invalidates_key(write_key string, key string) bool {
 	}
 	return write_key == key
 		|| (key.len > write_key.len && key.starts_with(write_key)
-		&& (key[write_key.len] == `.` || key[write_key.len] == `[`))
+			&& (key[write_key.len] == `.` || key[write_key.len] == `[`))
 }
 
 // canonical_storage_alias_key rewrites the base identifier of `key` to its scope

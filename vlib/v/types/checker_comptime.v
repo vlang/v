@@ -16168,7 +16168,7 @@ fn (tc &TypeChecker) expr_is_reference_alias(id flat.NodeId, unsafe_context bool
 	if node.kind in [.block, .match_branch] {
 		return node.children_count != 0
 			&& (tc.expr_is_reference_alias(tc.a.child(node, node.children_count - 1), unsafe_context
-			|| node.value == 'unsafe'))
+				|| node.value == 'unsafe'))
 	}
 	if node.kind == .ident {
 		if unsafe_context {
@@ -19862,7 +19862,11 @@ fn (mut tc TypeChecker) record_invalid_literal_assign_lhs(lhs_id flat.NodeId, op
 		.string_literal, .struct_init, .cast_expr] {
 		return false
 	}
-	display := if lhs.kind == .struct_init { '${lhs.value_text()}{....}' } else { tc.source_text_for_node(diagnostic_id) }
+	display := if lhs.kind == .struct_init {
+		'${lhs.value_text()}{....}'
+	} else {
+		tc.source_text_for_node(diagnostic_id)
+	}
 	tc.record_error_at(.assignment_mismatch, 'non-name literal value `${display}` on left side of `${assignment_operator_text(op)}`', diagnostic_id, lhs.pos)
 	return true
 }

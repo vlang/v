@@ -534,7 +534,7 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			}
 			return voidptr(a.ArrayFixedDataRef) == voidptr(b.ArrayFixedDataRef)
 				|| (a.len == b.len && a.len_expr == b.len_expr
-				&& semantic_types_equal(a.elem_type, b.elem_type))
+					&& semantic_types_equal(a.elem_type, b.elem_type))
 		}
 		Channel {
 			if b !is Channel {
@@ -549,7 +549,7 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			}
 			return voidptr(a.MapDataRef) == voidptr(b.MapDataRef)
 				|| (semantic_types_equal(a.key_type, b.key_type)
-				&& semantic_types_equal(a.value_type, b.value_type))
+					&& semantic_types_equal(a.value_type, b.value_type))
 		}
 		Pointer {
 			return b is Pointer && semantic_types_equal(a.base_type, b.base_type)
