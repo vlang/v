@@ -782,6 +782,26 @@ fn (mut s TcpSocket) close() ! {
 
 const connect_timeout = 5 * time.second
 
+fn tcp_connect_ready(handle int) !bool {
+	$if windows {
+		// Winsock signals successful connects in writefds and failed connects
+		// in exceptfds. In both cases the caller reads SO_ERROR.
+		writable := C.fd_set{}
+		failed := C.fd_set{}
+		C.FD_ZERO(&writable)
+		C.FD_ZERO(&failed)
+		C.FD_SET(handle, &writable)
+		C.FD_SET(handle, &failed)
+		timeout := C.timeval{
+			tv_sec: u64(connect_timeout / time.second)
+		}
+		count := socket_error(C.select(0, unsafe { nil }, &writable, &failed, &timeout))!
+		return count > 0
+	} $else {
+		return select(handle, .write, connect_timeout)
+	}
+}
+
 fn (mut s TcpSocket) connect(a Addr) ! {
 	$if net_nonblocking_sockets ? {
 		res := C.connect(s.handle, voidptr(&a), a.len())
@@ -801,10 +821,10 @@ fn (mut s TcpSocket) connect(a Addr) ! {
 			// determine whether connect() completed successfully (SO_ERROR is zero) or
 			// unsuccessfully (SO_ERROR is one of the usual error codes  listed  here,
 			// ex‐ plaining the reason for the failure).
-			write_result := select(s.handle, .write, connect_timeout) or {
+			ready := tcp_connect_ready(s.handle) or {
 				return error_with_code(err.msg(), err_connect_failed.code())
 			}
-			if !write_result {
+			if !ready {
 				return error_with_code(err_connect_timed_out.msg(), err_connect_timed_out.code())
 			}
 			socket_code := i32(0) // SO_ERROR is a C `int`, including with -d net_int64.
