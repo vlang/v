@@ -1175,7 +1175,7 @@ vlib/v/tests/enums/fullname_enumval_as_arg_test.v
 vlib/v/tests/enums/map_with_enum_keys_test.v
 vlib/v/tests/error_sentinel_test.v
 vlib/v/tests/error_void_test.v
-vlib/v/tests/failing_tests_and_meta_review_test.v
+vlib/v/tests/android_eval_failing_tests_and_meta_review_test.v
 vlib/v/tests/filtering_tests/filtering_android_outside_termux_test.v
 vlib/v/tests/filtering_tests/filtering_macos_test.v
 vlib/v/tests/filtering_tests/filtering_nix_test.v
@@ -2179,7 +2179,7 @@ vlib/v/ssa/builder_test.v
 vlib/v/compiler_tests/c_anonymous_param_codegen_test.v
 vlib/v/compiler_tests/c_callback_const_qualifier_codegen_test.v
 vlib/v/compiler_tests/c_directive_order_codegen_test.v
-vlib/v/compiler_tests/c_flag_target_filter_and_backend_dispatch_test.v
+vlib/v/compiler_tests/aggregate_database_and_c_flag_codegen_test.v
 vlib/v/compiler_tests/c_global_c_type_storage_codegen_test.v
 vlib/v/compiler_tests/c_global_static_codegen_test.v
 vlib/v/compiler_tests/c_identifier_hygiene_codegen_test.v

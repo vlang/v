@@ -49,6 +49,9 @@ $if !skip_eval ? {
 $if !skip_arm64 ? {
 	import v.gen.arm64
 }
+$if !skip_ppc64le ? {
+	import v.gen.ppc64le
+}
 
 // Older bootstrap compilers and build scripts still use skip_x64.
 $if !skip_amd64 ? && !skip_x64 ? {
@@ -4063,8 +4066,9 @@ fn input_owns_builtin_bundle_module(input_file string, vroot string) bool {
 // not. The native interface of that module has no place in the objects of a module cache.
 const compiler_pool_modules = ['v.astjson', 'v.astquery', 'v.diagserver', 'v.driver', 'v.errors',
 	'v.eval', 'v.fastcdriver', 'v.flat', 'v.fuzz', 'v.gen.amd64', 'v.gen.arm64', 'v.gen.c',
-	'v.gen.fastc', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta', 'v.mir', 'v.modulecache',
-	'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types', 'v.util', 'v.verify', 'v.workers']
+	'v.gen.fastc', 'v.gen.ppc64le', 'v.gen.v', 'v.gen.wasm', 'v.insel', 'v.markused', 'v.meta',
+	'v.mir', 'v.modulecache', 'v.parser', 'v.ssa', 'v.ssa.optimize', 'v.transform', 'v.types',
+	'v.util', 'v.verify', 'v.workers']
 
 // inputs_use_compiler_pool reports whether one of the files `inputs` of the V source tree is a
 // part of one of the compiler_pool_modules, or imports one. Without this the build finds only
@@ -11015,6 +11019,32 @@ fn input_uses_minimal_literal_output_builtin(input_file string, prefs &pref.Pref
 		&& is_trivial_literal_output_program_for_target(candidate_ast, candidate_files, prefs.target)
 }
 
+// The experimental ppc64le emitter only implements a return from main.
+// Reject any other user code before lowering can erase declarations or calls.
+fn ppc64le_empty_main(a &flat.FlatAst, files map[string]bool) bool {
+	if files.len != 1 {
+		return false
+	}
+	mut found := false
+	for file in a.nodes {
+		if file.kind != .file || file.value !in files {
+			continue
+		}
+		for i in 0 .. file.children_count {
+			node := a.child_node(&file, i)
+			if node.kind == .module_decl && node.value == 'main' {
+				continue
+			}
+			if found || node.kind != .fn_decl || node.value != 'main' || node.children_count != 0
+				|| node.generic_params().len != 0 || flat.source_type_name(node.typ) !in ['', 'void'] {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
+}
+
 fn is_trivial_literal_output_program_for_target(a &flat.FlatAst, diagnostic_files map[string]bool, target pref.Target) bool {
 	if !markused.is_trivial_literal_output_program(a, diagnostic_files) {
 		return false
@@ -13108,9 +13138,9 @@ pub fn run(args []string) {
 			}
 		}
 	}
-	// The native backends write `.o` files: arm64 for Linux and macOS, amd64 for Linux.
+	// The native backends write `.o` files: arm64 for Linux and macOS, amd64/ppc64le for Linux.
 	native_object := ((backend == 'arm64' && target_os in ['linux', 'macos'])
-		|| (backend == 'amd64' && target_os == 'linux')) && explicit_output
+		|| (backend in ['amd64', 'ppc64le'] && target_os == 'linux')) && explicit_output
 		&& output_file.ends_with('.o')
 	if is_o && !native_object && (backend !in ['c', 'fastc'] || !explicit_output
 		|| (!output_file.ends_with('.c') && !output_file.ends_with('.o'))) {
@@ -13351,9 +13381,9 @@ pub fn run(args []string) {
 	if ownership_mode {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
 	}
-	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'eval']
+	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'ppc64le', 'wasm', 'eval']
 		&& !(backend == 'js' && is_checker_fixture) {
-		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, wasm, or eval')
+		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, ppc64le, wasm, or eval')
 		exit(1)
 	}
 	if hot_fn != '' && backend != 'arm64' {
@@ -13367,7 +13397,7 @@ pub fn run(args []string) {
 	for requested in compile_backends {
 		for name in requested.split(',') {
 			if name.trim_space() !in ['c', 'fastc', 'arm64', 'aarch64', 'amd64', 'x64', 'x86_64',
-				'x86-64', 'wasm', 'wasm32', 'eval'] {
+				'x86-64', 'ppc64le', 'wasm', 'wasm32', 'eval'] {
 				eprintln('unknown compile backend `${name.trim_space()}`')
 				exit(1)
 			}
@@ -13447,6 +13477,10 @@ pub fn run(args []string) {
 	}
 	if backend == 'amd64' && (target.os != 'linux' || target.arch != 'amd64') {
 		eprintln('the amd64 backend currently supports only linux/amd64')
+		exit(1)
+	}
+	if backend == 'ppc64le' && (target.os != 'linux' || target.arch != 'ppc64le') {
+		eprintln('the ppc64le backend currently supports only linux/ppc64le')
 		exit(1)
 	}
 	if backend == 'amd64' {
@@ -13626,6 +13660,7 @@ pub fn run(args []string) {
 	mut include_fastc := all_backends
 	mut include_arm64 := all_backends
 	mut include_amd64 := all_backends
+	mut include_ppc64le := all_backends
 	mut include_wasm := all_backends
 	mut include_eval := all_backends
 	for cb in compile_backends {
@@ -13639,6 +13674,9 @@ pub fn run(args []string) {
 				}
 				'amd64', 'x64', 'x86_64', 'x86-64' {
 					include_amd64 = true
+				}
+				'ppc64le', 'ppc64', 'ppc' {
+					include_ppc64le = true
 				}
 				'wasm', 'wasm32' {
 					include_wasm = true
@@ -13662,6 +13700,9 @@ pub fn run(args []string) {
 		'amd64' {
 			include_amd64 = true
 		}
+		'ppc64le' {
+			include_ppc64le = true
+		}
 		'wasm' {
 			include_wasm = true
 		}
@@ -13682,6 +13723,9 @@ pub fn run(args []string) {
 		// Keep its dispatch and SSA imports in sync with the current backend skips.
 		user_defines << ['skip_amd64', 'skip_x64']
 	}
+	if !include_ppc64le {
+		user_defines << 'skip_ppc64le'
+	}
 	if !include_wasm {
 		user_defines << 'skip_wasm'
 	}
@@ -13690,7 +13734,8 @@ pub fn run(args []string) {
 	// driver's gated `v.ssa` import.
 	if 'skip_arm64' in user_defines
 		&& ('skip_amd64' in user_defines || 'skip_x64' in user_defines)
-		&& 'skip_wasm' in user_defines && 'skip_ssa' !in user_defines {
+		&& 'skip_ppc64le' in user_defines && 'skip_wasm' in user_defines
+		&& 'skip_ssa' !in user_defines {
 		user_defines << 'skip_ssa'
 	}
 	if !include_eval {
@@ -15901,6 +15946,10 @@ pub fn run(args []string) {
 			pre_tc.diagnostic_files = map[string]bool{}
 		}
 		set_diagnostic_files_judged(mut pre_tc, user_files, mut pre_tc_file_ownership)
+		if backend == 'ppc64le' && !ppc64le_empty_main(a, pre_tc.diagnostic_files) {
+			eprintln('the experimental ppc64le backend supports only an empty fn main()')
+			exit(1)
+		}
 		// C and eligible native SSA builds have a dedicated literal-output path.
 		// Other native builds need the ordinary builtin dependency set.
 		// MSVC's regular runtime demangles backtraces with string slices, which only
@@ -15914,7 +15963,7 @@ pub fn run(args []string) {
 		trivial_literal_output = !prefs.output_cross_c && !is_trace_calls && !no_skip_unused
 			&& !is_debug && coverage_dir.len == 0
 			&& (!native_ssa_backend || minimal_literal_output)
-			&& test_files.len == 0 && !is_checker_fixture
+			&& backend != 'ppc64le' && test_files.len == 0 && !is_checker_fixture
 			&& (effective_c_compiler != 'msvc' || (target.os == 'windows' && minimal_literal_output))
 			&& !cache_state.manager.enabled
 			&& is_trivial_literal_output_program_for_target(a, pre_tc.diagnostic_files, target)
@@ -17657,6 +17706,41 @@ pub fn run(args []string) {
 		} $else {
 			eprintln('amd64 support is not compiled into this executable')
 			eprintln('Rebuild with `v -compile-backend amd64 self` on Linux AMD64.')
+			exit(1)
+		}
+	} else if backend == 'ppc64le' {
+		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
+			eprintln(msg)
+			exit(1)
+		}
+		$if !skip_ppc64le ?&& !skip_ssa ? {
+			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
+				track_uses:        false
+				thread_stack_size: prefs.thread_stack_size
+				test_files:        test_files
+				test_run_only:     run_only
+				exact_used_fns:    true
+			})
+			b.step('ssa build')
+
+			mut g := ppc64le.Gen.new(m)
+			g.gen()
+			b.step('ppc64le gen')
+
+			if !is_o {
+				eprintln('the experimental ppc64le backend supports object output only; use -o file.o.')
+				exit(1)
+			}
+			obj_file := os.join_path(os.vtmp_dir(), 'v3_ppc64le_${os.getpid()}_${tempname.unique_token()}.o')
+			g.write_file(obj_file)
+			b.step('ppc64le object')
+			os.mv(obj_file, bin_file) or {
+				eprintln(err.msg())
+				exit(1)
+			}
+			b.step('link')
+		} $else {
+			eprintln('ppc64le support is not compiled into this executable')
 			exit(1)
 		}
 	} else if backend == 'arm64' {

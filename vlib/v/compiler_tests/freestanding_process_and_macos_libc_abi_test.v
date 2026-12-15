@@ -137,7 +137,7 @@ fn run_freestanding_thread_probe(program string, args []string) (int, string) {
 	process.set_redirect_stdio()
 	process.run()
 	deadline := time.sys_mono_now() + 10 * i64(time.second)
-	for process.is_alive() && time.sys_mono_now() < deadline { time.sleep(10 * time.millisecond) }
+	for process.is_alive() && time.sys_mono_now() < deadline { time.sleep(time.millisecond) }
 	if process.is_alive() { process.signal_kill() }
 	process.wait()
 	output := process.stdout_slurp() + process.stderr_slurp()
