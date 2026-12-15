@@ -11373,6 +11373,8 @@ Use `v -native file.v` or `v -b native file.v` to select the native backend for 
 architecture. Without `-arch`, the target defaults to the compiler's host architecture.
 Pass `-arch amd64` to select `-b amd64` (`-b x64`), or `-arch arm64` to select `-b arm64`.
 The architecture option can appear before or after the native backend option.
+For Linux PPC64LE, use the C backend with `-os linux -arch ppc64le`.
+There is no native `-b ppc64le` backend.
 Explicit backend selection remains available, with the same platform requirements: macOS
 ARM64, Linux AMD64, and Linux ARM64 support executables. For example,
 `v -b native -arch arm64 hello_world.v` on Linux emits an ARM64 ELF executable.
