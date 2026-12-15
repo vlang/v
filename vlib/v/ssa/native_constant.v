@@ -188,9 +188,9 @@ fn (b &Builder) native_const_storage_type_name(field flat.Node, expr_id flat.Nod
 	}
 	if expr.kind == .call && expr.children_count > 0 {
 		callee := b.qualified_expr_name(b.a.child(expr, 0))
-		for node in b.a.nodes {
+		for idx, node in b.a.nodes {
 			if node.kind == .fn_decl && node.value_text() == callee && node.typ != 0 {
-				return qualify_type_ref_name(node.typ, module_name)
+				return b.qualify_type_ref_name(node.typ, module_name, flat.NodeId(idx))
 			}
 		}
 	}

@@ -38,7 +38,7 @@ fn net_ssl_do(req &Request, port int, method Method, host_name string, path stri
 		)!
 		ssl_conn.dial(host_name, port) or {
 			retries++
-			if is_no_need_retry_error(err.code()) || retries >= req.max_retries {
+			if is_no_need_retry(err) || retries >= req.max_retries {
 				return err
 			}
 			continue
@@ -154,7 +154,7 @@ fn (req &Request) do_request(req_headers string, mut ssl_conn ssl.SSLConn) !Resp
 @[unsafe]
 fn (req &Request) h1_exchange_ssl(mut ssl_conn ssl.SSLConn, raw string) !(Response, bool) {
 	ssl_conn.write_string(raw) or {
-		return error('http.transport: TLS connection write failed: ${err.msg()}')
+		return error_with_code('http.transport: TLS connection write failed: ${err.msg()}', err.code())
 	}
 	mut content := strings.new_builder(4096)
 	response_info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(ssl_conn),

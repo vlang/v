@@ -323,7 +323,7 @@ fn (mut t Transport) h2_dial_and_do(req &Request, key string, raw string, method
 				// replayed by the outer retry loop, mirroring
 				// tls_fresh_round_trip's own error handling.
 				if !transport_is_idempotent(method) {
-					return error_with_code(err.msg(), transport_err_unsafe_retry)
+					return TransportUnsafeRetryError{ cause: err }
 				}
 				return err
 			}
@@ -351,7 +351,7 @@ fn (mut t Transport) h2_dial_and_do(req &Request, key string, raw string, method
 			// written; a non-idempotent method must not be replayed by the outer
 			// retry loop, mirroring tls_fresh_round_trip's own error handling.
 			if !transport_is_idempotent(method) {
-				return error_with_code(err.msg(), transport_err_unsafe_retry)
+				return TransportUnsafeRetryError{ cause: err }
 			}
 			return err
 		}
@@ -524,7 +524,7 @@ fn (mut t Transport) h2_use_h1_pool_or_dial(req &Request, key string, raw string
 		// reused connection that fails is drained by falling through to a
 		// fresh dial, unless replay is unsafe or retries are disabled.
 		if !transport_is_idempotent(method) {
-			return error_with_code(err.msg(), transport_err_unsafe_retry)
+			return TransportUnsafeRetryError{ cause: err }
 		}
 		if req.max_retries <= 0 {
 			return err

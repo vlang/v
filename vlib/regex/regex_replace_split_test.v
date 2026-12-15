@@ -276,8 +276,8 @@ fn test_split_on_an_empty_input() {
 }
 
 fn test_split_on_text_without_the_separator_is_a_single_section() {
+	mut re := regex.regex_opt(r'ZZZ') or { panic(err) }
 	for text in split_texts {
-		mut re := regex.regex_opt(r'ZZZ') or { panic(err) }
 		assert re.split(text) == [text], 'text "${text}"'
 	}
 }

@@ -2126,3 +2126,19 @@ fn test_receiver_method_guard_preserves_direct_and_alias_candidates() {
 	assert !t.receiver_method_matches_type_name('other.Thing.run', flat.source_type_id('Thing'))
 	assert !t.receiver_method_matches_type_name('Different.run', flat.source_type_id('AliasAgain'))
 }
+
+fn test_decimal_format_accepts_only_complete_precision_and_supported_suffixes() {
+	trimmed := decimal_format('.3') or { panic('missing trimmed format') }
+	assert trimmed.precision == 3
+	assert trimmed.suffix == 0
+	for suffix in ['f', 'e', 'E', 'g', 'G'] {
+		spec := decimal_format('-012.04' + suffix) or { panic(suffix) }
+		assert spec.width == 12
+		assert spec.precision == 4
+		assert spec.zero && spec.left
+		assert spec.suffix == suffix[0]
+	}
+	for invalid in ['', '.', 'g', '12f', '2.e', '.3F', '1.2fg', '3.2x'] {
+		assert decimal_format(invalid) == none
+	}
+}

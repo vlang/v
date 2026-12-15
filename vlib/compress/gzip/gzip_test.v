@@ -11,19 +11,23 @@ const test_fextra = u8(0b0000_0100)
 const test_fname = u8(0b0000_1000)
 const test_fcomment = u8(0b0001_0000)
 const samples_folder = os.join_path(os.dir(@FILE), 'samples')
+const hello_input = 'Hello world!'.bytes()
+const hello_gzip = compress(hello_input) or { panic(err) }
+const first_member = compress('first'.bytes()) or { panic(err) }
+const second_member = compress('second'.bytes()) or { panic(err) }
+const empty_member = compress([]u8{}) or { panic(err) }
+const member_pair = join_gzip_members(first_member, second_member)
+const member_pair_input = 'firstsecond'.bytes()
 const block_type_plain = 'abacabad'.repeat(16)
 
 fn test_gzip() {
-	uncompressed := 'Hello world!'
-	input := uncompressed.bytes()
-	compressed := compress(input)!
+	compressed := compress(hello_input)!
 	decompressed := decompress(compressed)!
-	assert decompressed == input
-	// The test owns the input and codec buffers.
+	assert decompressed == hello_input
+	// The test owns both codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		input.free()
 	}
 }
 
@@ -142,21 +146,26 @@ fn valid_streams() ![][]u8 {
 	return streams
 }
 
-// assert_trailer_field_error checks that flipping any single bit of the 4 trailer bytes at
-// `offset_from_end`, with the payload intact, is reported as `reason`.
-fn assert_trailer_field_error(mut stream []u8, offset_from_end int, reason string) {
-	start := stream.len - offset_from_end
-	for i in start .. start + 4 {
-		original := stream[i]
+struct TrailerCheck {
+	decoded string
+	chunked string
+}
+
+// Give each worker one trailer byte across all streams so the largest
+// input is shared evenly. Each worker mutates only its own copy.
+fn collect_trailer_checks(streams [][]u8, offset int) []TrailerCheck {
+	mut checks := []TrailerCheck{cap: streams.len * 8}
+	for input in streams {
+		mut stream := input.clone()
+		index := stream.len - 8 + offset
 		for bit in 0 .. 8 {
-			stream[i] = original ^ (u8(1) << bit)
-			decoded_error := decompress_error(stream)
-			chunked_error := callback_error(stream)
-			stream[i] = original
-			assert decoded_error == reason
-			assert chunked_error == reason
+			stream[index] = input[index] ^ (u8(1) << bit)
+			checks << TrailerCheck{decompress_error(stream), callback_error(stream)}
 		}
+		// Both decoders have finished reading this copy.
+		unsafe { stream.free() }
 	}
+	return checks
 }
 
 fn test_gzip_invalid_too_short() {
@@ -164,163 +173,148 @@ fn test_gzip_invalid_too_short() {
 }
 
 fn test_gzip_invalid_magic_numbers() {
-	assert_decompress_error([]u8{len: 100}, 'invalid gzip stream: bad magic')!
+	data := [100]u8{}
+	assert_decompress_error(data[..], 'invalid gzip stream: bad magic')!
 }
 
 fn test_gzip_invalid_compression() {
-	mut data := []u8{len: 100}
+	mut data := [100]u8{}
 	data[0] = 0x1f
 	data[1] = 0x8b
-	assert_decompress_error(data, 'invalid gzip stream: unsupported compression method')!
+	assert_decompress_error(data[..], 'invalid gzip stream: unsupported compression method')!
 }
 
 fn test_gzip_with_ftext() {
-	uncompressed := 'Hello world!'
-	input := uncompressed.bytes()
-	mut compressed := compress(input)!
+	mut compressed := hello_gzip.clone()
 	compressed[3] |= test_ftext
 	decompressed := decompress(compressed)!
-	assert decompressed == input
-	// The test owns the input and codec buffers.
+	assert decompressed == hello_input
+	// The test owns both codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		input.free()
 	}
 }
 
+// Insert the optional fields between the ten-byte header and the payload.
+fn with_header_fields(member []u8, flags u8, fields []u8) []u8 {
+	mut result := []u8{cap: member.len + fields.len}
+	result << member[..10]
+	result[3] |= flags
+	result << fields
+	result << member[10..]
+	return result
+}
+
 fn test_gzip_with_fname() {
-	uncompressed := 'Hello world!'
-	input := uncompressed.bytes()
-	mut compressed := compress(input)!
-	compressed[3] |= test_fname
-	compressed.insert(10, `h`)
-	compressed.insert(11, `i`)
-	compressed.insert(12, 0x00)
+	filename := [u8(`h`), `i`, 0]!
+	compressed := with_header_fields(hello_gzip, test_fname, filename[..])
 	decompressed := decompress(compressed)!
-	assert decompressed == input
-	// The test owns the input and codec buffers.
+	assert decompressed == hello_input
+	// The test owns both codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		input.free()
 	}
 }
 
 fn test_gzip_with_fcomment() {
-	uncompressed := 'Hello world!'
-	input := uncompressed.bytes()
-	mut compressed := compress(input)!
-	compressed[3] |= test_fcomment
-	compressed.insert(10, `h`)
-	compressed.insert(11, `i`)
-	compressed.insert(12, 0x00)
+	comment := [u8(`h`), `i`, 0]!
+	compressed := with_header_fields(hello_gzip, test_fcomment, comment[..])
 	decompressed := decompress(compressed)!
-	assert decompressed == input
-	// The test owns the input and codec buffers.
+	assert decompressed == hello_input
+	// The test owns both codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		input.free()
 	}
 }
 
 fn test_gzip_with_fname_fcomment() {
-	uncompressed := 'Hello world!'
-	input := uncompressed.bytes()
-	mut compressed := compress(input)!
-	compressed[3] |= (test_fname | test_fcomment)
-	compressed.insert(10, `h`)
-	compressed.insert(11, `i`)
-	compressed.insert(12, 0x00)
-	compressed.insert(10, `h`)
-	compressed.insert(11, `i`)
-	compressed.insert(12, 0x00)
+	fields := [u8(`h`), `i`, 0, `h`, `i`, 0]!
+	compressed := with_header_fields(hello_gzip, test_fname | test_fcomment, fields[..])
 	decompressed := decompress(compressed)!
-	assert decompressed == input
-	// The test owns the input and codec buffers.
+	assert decompressed == hello_input
+	// The test owns both codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		input.free()
 	}
 }
 
 fn test_gzip_with_fextra() {
-	uncompressed := 'Hello world!'
-	input := uncompressed.bytes()
-	mut compressed := compress(input)!
-	compressed[3] |= test_fextra
 	// XLEN is 2-byte little-endian value
 	xlen := u16(2)
-	compressed.insert(10, u8(xlen))
-	compressed.insert(11, u8(xlen >> 8))
-	compressed.insert(12, `h`)
-	compressed.insert(13, `i`)
+	extra := [u8(xlen), u8(xlen >> 8), `h`, `i`]!
+	compressed := with_header_fields(hello_gzip, test_fextra, extra[..])
 	decompressed := decompress(compressed)!
-	assert decompressed == input
-	// The test owns the input and codec buffers.
+	assert decompressed == hello_input
+	// The test owns both codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		input.free()
 	}
 }
 
-fn test_gzip_with_hcrc() {
-	uncompressed := 'Hello world!'
-	input := uncompressed.bytes()
-	mut compressed := compress(input)!
-	compressed[3] |= test_fhcrc
-	// FHCRC is 2-byte CRC-16 (low 16 bits of CRC32) in little-endian format
+fn hello_with_header_crc() []u8 {
+	placeholder := [2]u8{}
+	mut compressed := with_header_fields(hello_gzip, test_fhcrc, placeholder[..])
+	// FHCRC is the low 16 bits of CRC32 in little-endian order.
 	checksum := crc32.sum(compressed[..10])
-	crc16 := u16(checksum & 0xffff)
-	compressed.insert(10, u8(crc16))
-	compressed.insert(11, u8(crc16 >> 8))
+	binary.little_endian_put_u16_at(mut compressed, u16(checksum & 0xffff), 10)
+	return compressed
+}
+
+fn test_gzip_with_hcrc() {
+	compressed := hello_with_header_crc()
 	decompressed := decompress(compressed)!
-	assert decompressed == input
-	// The test owns the input and codec buffers.
+	assert decompressed == hello_input
+	// The test owns both codec buffers.
 	unsafe {
 		decompressed.free()
 		compressed.free()
-		input.free()
 	}
 }
 
 fn test_gzip_with_invalid_hcrc() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
-	compressed[3] |= test_fhcrc
-	// FHCRC is 2-byte CRC-16 (low 16 bits of CRC32) in little-endian format
-	checksum := crc32.sum(compressed[..10])
-	crc16 := u16(checksum & 0xffff)
-	compressed.insert(10, u8(crc16))
-	compressed.insert(11, u8((crc16 >> 8) + 1)) // corrupt high byte
+	mut compressed := hello_with_header_crc()
+	compressed[11] += 1 // corrupt high byte
 	assert_decompress_error(compressed, 'invalid gzip stream: header crc16 mismatch')!
 }
 
 fn test_gzip_with_invalid_checksum() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+	mut compressed := hello_gzip.clone()
 	compressed[compressed.len - 5] += 1
 	assert_decompress_error(compressed, 'invalid gzip stream: crc32 mismatch')!
 }
 
 fn test_gzip_with_invalid_length() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+	mut compressed := hello_gzip.clone()
 	compressed[compressed.len - 1] += 1
 	assert_decompress_error(compressed, 'invalid gzip stream: size mismatch')!
 }
 
 fn test_gzip_wrong_trailer_field_reports_its_mismatch() {
-	mut streams := valid_streams()!
-	for mut stream in streams {
-		// Each check restores the byte it changes.
-		assert_trailer_field_error(mut stream, 8, 'invalid gzip stream: crc32 mismatch')
-		assert_trailer_field_error(mut stream, 4, 'invalid gzip stream: size mismatch')
-		// The test owns the stream buffer.
-		unsafe { stream.free() }
+	streams := valid_streams()!
+	mut jobs := []thread []TrailerCheck{cap: 8}
+	for offset in 0 .. 8 {
+		jobs << spawn collect_trailer_checks(streams, offset)
+	}
+	// Keep assertions on the test thread and in fixture order.
+	checks := jobs.wait()
+	for i in 0 .. streams.len {
+		for bit in 0 .. 64 {
+			check := checks[bit / 8][i * 8 + bit % 8]
+			reason := if bit < 32 {
+				'invalid gzip stream: crc32 mismatch'
+			} else {
+				'invalid gzip stream: size mismatch'
+			}
+			assert check.decoded == reason, 'stream ${i}, trailer bit ${bit}'
+			assert check.chunked == reason, 'stream ${i}, trailer bit ${bit}'
+		}
+		// All workers have finished borrowing the fixture streams.
+		unsafe { streams[i].free() }
 	}
 	// The test owns the list of streams.
 	unsafe { streams.free() }
@@ -329,13 +323,9 @@ fn test_gzip_wrong_trailer_field_reports_its_mismatch() {
 fn test_gzip_damaged_payload_is_reported_as_such_whatever_the_trailer() {
 	mut damaged := must_decode_hex('1f8b08000000000000fff348cdc9c95728cf2fca495104009519851b0c000000')
 	decoded := decompress(damaged)!
-	expected := 'Hello world!'.bytes()
-	assert decoded == expected
+	assert decoded == hello_input
 	// Only the compressed stream is needed for the remaining checks.
-	unsafe {
-		decoded.free()
-		expected.free()
-	}
+	unsafe { decoded.free() }
 	// Inverting the first payload byte turns the block header into the one of a dynamic
 	// Huffman block, and what follows is not a valid code length table.
 	damaged[10] ^= 0xff
@@ -346,7 +336,7 @@ fn test_gzip_damaged_payload_is_reported_as_such_whatever_the_trailer() {
 	assert callback_error(damaged) == payload_error
 	// Nothing was decoded, so there is nothing to compare the trailer with:
 	// a wrong crc32 or int on top of that does not change the error.
-	for i in [damaged.len - 8, damaged.len - 4] {
+	for i in [damaged.len - 8, damaged.len - 4]! {
 		damaged[i] ^= 0x01
 		assert decompress_error(damaged) == payload_error
 		assert callback_error(damaged) == payload_error
@@ -357,23 +347,14 @@ fn test_gzip_damaged_payload_is_reported_as_such_whatever_the_trailer() {
 }
 
 fn test_gzip_with_invalid_flags() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+	mut compressed := hello_gzip.clone()
 	compressed[3] |= 0b1000_0000
 	assert_decompress_error(compressed, 'invalid gzip stream: reserved flags set')!
 }
 
 fn test_gzip_decompress_callback() {
-	mut uncompressed := []u8{len: 60_000}
-	mut filled := copy(mut uncompressed, '321323')
-	// Copy the initialized prefix until the buffer is full.
-	for filled < uncompressed.len {
-		filled += copy(mut uncompressed[filled..], uncompressed[..filled])
-	}
-	input_len := uncompressed.len
-	gz := compress(uncompressed)!
-	// The callback reads the compressed stream.
-	unsafe { uncompressed.free() }
+	// Generated with compress('321323'.repeat(10_000).bytes()).
+	gz := must_decode_hex('1f8b08000000000000ffedc4310100000c02a04cd3fedd56c3030e9a6b6adbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb66ddbb6bdf30398483c9860ea0000')
 	mut size := 0
 	mut ref := &size
 	decoded := decompress_with_callback(gz, fn (chunk []u8, ref &int) int {
@@ -383,15 +364,15 @@ fn test_gzip_decompress_callback() {
 		return chunk.len
 	}, ref)!
 	assert decoded == size
-	assert decoded == input_len
+	assert decoded == 60_000
 	// The test owns the compressed stream.
 	unsafe { gz.free() }
 }
 
 @[unsafe]
 fn test_gzip_decompress_callback_rejects_non_gzip() {
-	z := [u8(0x78), 0x9c, 0x03, 0x00, 0x00, 0x00, 0x01]
-	decompress_with_callback(z, fn (chunk []u8, _ voidptr) int {
+	z := [u8(0x78), 0x9c, 0x03, 0x00, 0x00, 0x00, 0x01]!
+	decompress_with_callback(z[..], fn (chunk []u8, _ voidptr) int {
 		return chunk.len
 	}, unsafe { nil }) or {
 		assert err.msg() == 'invalid gzip stream: too short'
@@ -449,8 +430,12 @@ fn test_reading_and_decoding_a_known_gziped_file() {
 
 fn test_decoding_all_samples_files() {
 	mut sample_paths := os.walk_ext(samples_folder, '.gz')
+	mut jobs := []thread ![]u8{cap: sample_paths.len}
 	for gz_file in sample_paths {
-		content := read_and_decode_file(gz_file)!
+		jobs << spawn read_and_decode_file(gz_file)
+	}
+	for job in jobs {
+		content := job.wait()!
 		assert content.len > 0, 'decoded content should not be empty: `${content.bytestr()}`'
 		// Each sample returns a new decoded buffer.
 		unsafe { content.free() }
@@ -460,15 +445,21 @@ fn test_decoding_all_samples_files() {
 }
 
 fn test_reading_gzip_files_compressed_with_different_options() {
+	names := ['readme_level_5.gz', 'readme_level_9.gz', 'readme_level_9_rsyncable.gz']!
+	mut jobs := []thread ![]u8{cap: names.len}
+	for name in names {
+		jobs << spawn read_and_decode_sample(name)
+	}
 	reference := read_and_decode_sample('readme_level_1.gz')!
 	defer {
 		// The reference is shared by all three comparisons.
 		unsafe { reference.free() }
 	}
-	for name in ['readme_level_5.gz', 'readme_level_9.gz', 'readme_level_9_rsyncable.gz']! {
-		content := read_and_decode_sample(name)!
+	for i, job in jobs {
+		name := names[i]
+		content := job.wait()!
 		defer {
-			// Release this sample before reading the next one.
+			// Each worker returns an independent buffer.
 			unsafe { content.free() }
 		}
 		assert content == reference, 'decoded bytes differ for ${name}'
@@ -480,7 +471,6 @@ fn test_gzip_multiple_members() {
 	first := compress(first_input)!
 	second_input := 'second member'.bytes()
 	second := compress(second_input)!
-	empty := compress([]u8{})!
 	// Compression has finished reading the fixture inputs.
 	unsafe {
 		first_input.free()
@@ -497,7 +487,7 @@ fn test_gzip_multiple_members() {
 		joined.free()
 	}
 
-	joined_with_empty := join_gzip_members(empty, first, empty, second, empty)
+	joined_with_empty := join_gzip_members(empty_member, first, empty_member, second, empty_member)
 	decoded_with_empty := decompress(joined_with_empty)!
 	assert decoded_with_empty == expected
 	// The test owns the remaining output, stream, and expected buffers.
@@ -507,54 +497,33 @@ fn test_gzip_multiple_members() {
 		expected.free()
 		first.free()
 		second.free()
-		empty.free()
 	}
 }
 
 fn test_gzip_multiple_members_with_optional_header() {
-	first_input := 'first'.bytes()
-	first := compress(first_input)!
-	second_input := 'second'.bytes()
-	mut second := compress(second_input)!
-	second[3] |= test_fname | test_fcomment | test_fextra | test_fhcrc
+	flags := test_fname | test_fcomment | test_fextra | test_fhcrc
 	// The last two bytes reserve space for the header checksum.
-	header_fields := [u8(2), 0, `e`, `x`, `n`, 0, `c`, 0, 0, 0]
-	second.insert(10, header_fields)
+	header_fields := [u8(2), 0, `e`, `x`, `n`, 0, `c`, 0, 0, 0]!
+	mut second := with_header_fields(second_member, flags, header_fields[..])
 	crc_start := 10 + header_fields.len - 2
 	checksum := crc32.sum(second[..crc_start])
 	binary.little_endian_put_u16_at(mut second, u16(checksum), crc_start)
-	joined := join_gzip_members(first, second)
+	joined := join_gzip_members(first_member, second)
 	decoded := decompress(joined)!
-	expected := 'firstsecond'.bytes()
-	assert decoded == expected
-	// The test owns the input, inserted header bytes, and codec buffers.
+	assert decoded == member_pair_input
+	// The test owns the joined input and codec buffers.
 	unsafe {
-		expected.free()
 		decoded.free()
 		joined.free()
-		header_fields.free()
 		second.free()
-		first.free()
-		second_input.free()
-		first_input.free()
 	}
 }
 
 fn test_gzip_multiple_members_validate_each_trailer() {
-	first_input := 'first'.bytes()
-	second_input := 'second'.bytes()
-	first := compress(first_input)!
-	second := compress(second_input)!
-	mut joined := join_gzip_members(first, second)
+	mut joined := member_pair.clone()
 	defer {
-		// Compression and joining both return buffers owned by the test.
-		unsafe {
-			joined.free()
-			second.free()
-			first.free()
-			second_input.free()
-			first_input.free()
-		}
+		// Only this test mutates the trailer.
+		unsafe { joined.free() }
 	}
 	joined[joined.len - 8] ^= 1
 	assert_decompress_error(joined, 'invalid gzip stream: crc32 mismatch')!
@@ -564,23 +533,8 @@ fn test_gzip_multiple_members_validate_each_trailer() {
 }
 
 fn test_gzip_multiple_members_reject_partial_member() {
-	first_input := 'first'.bytes()
-	second_input := 'second'.bytes()
-	first := compress(first_input)!
-	second := compress(second_input)!
-	joined := join_gzip_members(first, second)
-	defer {
-		// The joined buffer is borrowed by every prefix checked below.
-		unsafe {
-			joined.free()
-			second.free()
-			first.free()
-			second_input.free()
-			first_input.free()
-		}
-	}
-	for length in 1 .. second.len {
-		if decoded := decompress(joined[..first.len + length]) {
+	for length in 1 .. second_member.len {
+		if decoded := decompress(member_pair[..first_member.len + length]) {
 			assert false, 'accepted truncated member of ${length} bytes: ${decoded}'
 		} else {
 			assert err.msg().len > 0
@@ -589,59 +543,26 @@ fn test_gzip_multiple_members_reject_partial_member() {
 }
 
 fn test_gzip_multiple_members_callback() {
-	first_input := 'first'.bytes()
-	second_input := 'second'.bytes()
-	members := [compress(first_input)!, compress([]u8{})!, compress(second_input)!]
-	input := join_gzip_members(...members)
-	// Joining copies the member bytes into the input for the callback.
-	for member in members {
-		unsafe { member.free() }
-	}
-	// Compression and joining have finished reading these arrays.
-	unsafe {
-		members.free()
-		first_input.free()
-		second_input.free()
-	}
-	expected := 'firstsecond'.bytes()
-	mut collected := []u8{cap: expected.len}
+	input := join_gzip_members(first_member, empty_member, second_member)
+	mut collected := []u8{cap: member_pair_input.len}
 	decoded := decompress_with_callback(input, fn (chunk []u8, userdata voidptr) int {
 		// The caller passes the mutable collection as callback userdata.
 		mut output := unsafe { &[]u8(userdata) }
 		unsafe { *output << chunk }
 		return chunk.len
 	}, &collected)!
-	assert collected == expected
+	assert collected == member_pair_input
 	assert decoded == collected.len
 	// The callback has returned and the test owns the remaining buffers.
 	unsafe {
-		expected.free()
 		collected.free()
 		input.free()
 	}
 }
 
 fn test_gzip_multiple_members_callback_abort() {
-	first_input := 'first'.bytes()
-	second_input := 'second'.bytes()
-	members := [compress(first_input)!, compress(second_input)!]
-	input := join_gzip_members(...members)
-	// Joining copies the compressed members into the input stream.
-	for member in members {
-		unsafe { member.free() }
-	}
-	// Compression and joining have finished reading these arrays.
-	unsafe {
-		members.free()
-		first_input.free()
-		second_input.free()
-	}
-	defer {
-		// The input stream must stay live while the decoder calls back.
-		unsafe { input.free() }
-	}
 	mut calls := 0
-	decoded := decompress_with_callback(input, fn (_ []u8, calls &int) int {
+	decoded := decompress_with_callback(member_pair, fn (_ []u8, calls &int) int {
 		unsafe {
 			*calls += 1
 		}

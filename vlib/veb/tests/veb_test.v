@@ -50,7 +50,7 @@ fn test_a_simple_veb_app_runs_in_the_background() {
 	sw := time.new_stopwatch()
 	for sw.elapsed() < 10 * time.second {
 		mut probe := net.dial_tcp(veb_test_server.address) or {
-			time.sleep(10 * time.millisecond)
+			time.sleep(time.millisecond)
 			continue
 		}
 		probe.close() or {}
@@ -336,7 +336,7 @@ fn testsuite_end() {
 	assert x.body == 'good bye'
 	sw := time.new_stopwatch()
 	for child.is_alive() && sw.elapsed() < 2 * time.second {
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert child.status == .exited, 'veb test server did not exit after shutdown'
 	assert child.code == 0
