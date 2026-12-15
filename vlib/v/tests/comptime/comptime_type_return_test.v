@@ -52,3 +52,20 @@ fn test_comptime_type_arguments_and_nested_calls() {
 	assert sizeof(Small) == 2
 	assert sizeof(Large) == 8
 }
+
+fn check_text(text string) {
+	assert text == 'ok'
+}
+
+fn check_generic_value[T](value T) {
+	$if value is string {
+		check_text(value)
+	} $else {
+		assert value == 42
+	}
+}
+
+fn test_type_requests_preserve_runtime_generic_branches() {
+	check_generic_value(42)
+	check_generic_value('ok')
+}
