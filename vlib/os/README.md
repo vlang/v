@@ -52,6 +52,11 @@ Passing its current size leaves its contents unchanged; a missing file returns a
 
 ### Path helpers
 
+On Unix, `os.cp_all(src, dst, overwrite)` preserves symbolic links inside a directory tree.
+It copies each link's original target text, including relative paths and dangling targets.
+A symbolic link passed as `src` itself is resolved before copying. Windows keeps its existing
+behavior of following links during the copy.
+
 Windows short-path expansion counts output capacity in UTF-16 characters and reports an
 insufficient output buffer as an error.
 

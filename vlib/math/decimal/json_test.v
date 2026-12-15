@@ -118,7 +118,7 @@ fn test_json2_decodes_json5_numbers() {
 		'{total: 0x10000000000000000000000000000000, lines: []}': '21267647932558653966460912964485513216'
 	}
 	for src, expected in cases {
-		invoice := json2.decode[Invoice](src, json5: true) or {
+		invoice := json2.decode_json5[Invoice](src) or {
 			assert false, '`${src}`: ${err.msg()}'
 			continue
 		}
@@ -126,7 +126,7 @@ fn test_json2_decodes_json5_numbers() {
 	}
 	for src in ['{total: Infinity, lines: []}', '{total: -Infinity, lines: []}',
 		'{total: NaN, lines: []}'] {
-		json2.decode[Invoice](src, json5: true) or { continue }
+		json2.decode_json5[Invoice](src) or { continue }
 		assert false, 'decoding `${src}` should have failed'
 	}
 	for raw in ['0x', '-0x', '0x-1', '0x+1', '0xg', '0x1.5'] {

@@ -27,7 +27,7 @@ fn test_nextafter_steps_one_ulp_downwards() {
 // A step towards y and a step straight back must be exact inverses, so a round trip
 // through the neighbouring value returns the starting value.
 fn test_nextafter_round_trips() {
-	for x in [f64(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0, 1e-300] {
+	for x in [f64(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0, 1e-300]! {
 		assert nextafter(nextafter(x, inf(1)), x) == x
 		assert nextafter(nextafter(x, inf(-1)), x) == x
 	}
@@ -126,7 +126,7 @@ fn test_nextafter32_leaves_zero_into_the_subnormals() {
 }
 
 fn test_nextafter32_round_trips() {
-	for x in [f32(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0] {
+	for x in [f32(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0]! {
 		assert nextafter32(nextafter32(x, f32(inf(1))), x) == x
 		assert nextafter32(nextafter32(x, f32(inf(-1))), x) == x
 	}

@@ -1,5 +1,6 @@
 module optimize
 
+import math.bits as mathbits
 import v.ssa
 
 // constant_fold supports constant fold handling for optimize.
@@ -105,6 +106,14 @@ fn constant_fold(mut m ssa.Module) bool {
 					.mul {
 						result = i64(u64(l_int) * u64(r_int))
 						folded = true
+					}
+					.umulh {
+						if m.type_store.types[lhs.typ].width == 64
+							&& m.type_store.types[rhs.typ].width == 64 {
+							high, _ := mathbits.mul_64(u64(l_int), u64(r_int))
+							result = i64(high)
+							folded = true
+						}
 					}
 					.sdiv {
 						if r_int != 0 {
