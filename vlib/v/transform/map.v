@@ -2732,7 +2732,7 @@ fn (mut t Transformer) map_fixed_array_index_path(lhs_id NodeId) ?MapFixedArrayI
 	mut info := MapIndexInfo{}
 	mut found := false
 	for {
-		cur := t.checked_node(cur_id) or { return none }
+		cur := t.a.node(cur_id)
 		if cur.kind != .index || cur.children_count < 2 || cur.value == 'range' { return none }
 		parent_id := t.first_child(cur)
 		ids_rev << t.child(cur, 1)
