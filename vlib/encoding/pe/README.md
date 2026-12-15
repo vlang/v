@@ -2,8 +2,7 @@
 
 `encoding.pe` parses PE/COFF image headers: the DOS stub, the COFF file
 header, the PE32/PE32+ optional header, the data directories and the section
-table. It never loads or executes an image, so it is safe to point at
-untrusted files for triage and forensics.
+table. It never loads or executes an image.
 
 ## Usage
 
@@ -34,6 +33,7 @@ fn main() {
 - `File`: machine, subsystem, timestamp, image base, entry point, alignments,
   size of image and headers, checksum, DLL characteristics and the
   `supports_aslr()` / `supports_nx()` / `is_dll()` helpers.
+  `is_executable()` checks for the executable image flag and excludes DLLs.
 - `directories`: the 16 optional-header data directory entries. Addresses are
   RVAs, except `.certificate_table`, which is a file offset into the
   Authenticode attribute certificate table.

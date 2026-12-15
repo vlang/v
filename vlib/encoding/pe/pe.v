@@ -144,9 +144,9 @@ pub fn (f &File) is_dll() bool {
 	return f.characteristics & 0x2000 != 0
 }
 
-// is_executable reports whether the image is an executable (not a DLL).
+// is_executable reports whether a non-DLL image has IMAGE_FILE_EXECUTABLE_IMAGE set.
 pub fn (f &File) is_executable() bool {
-	return !f.is_dll()
+	return f.characteristics & 0x0002 != 0 && !f.is_dll()
 }
 
 // supports_aslr reports whether the image opted into address space layout

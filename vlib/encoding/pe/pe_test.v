@@ -173,6 +173,14 @@ fn test_directory_count_is_clamped_before_conversion() {
 	assert f.directories.len == 16
 }
 
+fn test_non_executable_image() {
+	mut b := minimal_pe(true)
+	set_u16(mut b, pe_offset + 22, 0x0020) // large address aware only
+	f := parse_bytes(b)!
+	assert !f.is_dll()
+	assert !f.is_executable()
+}
+
 fn test_dll_flag() {
 	mut b := minimal_pe(true)
 	set_u16(mut b, pe_offset + 22, 0x2022) // dll | executable image | large address aware
