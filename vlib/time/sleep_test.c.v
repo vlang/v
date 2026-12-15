@@ -9,16 +9,20 @@ fn on_alrm(_ os.Signal) {
 }
 
 fn test_sleep_nonpositive_duration_returns_promptly() {
-	for d in [Duration(-1), Duration(0)] {
+	for d in [time.Duration(-1), time.Duration(0)] {
 		start := time.now()
 		time.sleep(d)
 		assert time.since(start) < time.second
 	}
 }
 
-fn test_sleep_retries_after_interrupted_wait() {
+fn test_sleep_retries_after_interrupted_wait() ! {
 	$if !windows {
-		os.signal_opt(.alrm, on_alrm) or { return }
+		previous := os.signal_opt(.alrm, on_alrm)!
+		defer {
+			C.alarm(0)
+			os.signal_opt(.alrm, previous) or {}
+		}
 		C.alarm(1)
 		start := time.now()
 		time.sleep(2 * time.second)

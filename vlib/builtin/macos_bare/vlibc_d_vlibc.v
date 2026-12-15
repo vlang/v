@@ -367,13 +367,21 @@ $if !i386 {
 	pub fn vlibc_sleep_ns(nsec u64) {
 		mut remaining := nsec
 		for remaining > 0 {
+			start := vlibc_now_monotonic_ns()
 			mut tv := MacTimeval{
 				sec:  i64(remaining / 1_000_000_000)
 				usec: i32((remaining % 1_000_000_000) / 1000)
 			}
 			_, e := vlibc_sys_select(0, unsafe { nil }, unsafe { nil }, unsafe { nil }, &tv)
 			if e == .eintr {
-				remaining = u64(tv.sec) * 1_000_000_000 + u64(tv.usec) * 1000
+				// Darwin select does not report the unslept interval in tv.
+				elapsed := vlibc_now_monotonic_ns() - start
+				if elapsed > 0 {
+					if u64(elapsed) >= remaining {
+						return
+					}
+					remaining -= u64(elapsed)
+				}
 				continue
 			}
 			return
