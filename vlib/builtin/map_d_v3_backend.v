@@ -890,12 +890,26 @@ pub fn (mut m map) reserve(n u32) {
 	m.data.reserve(n)
 }
 
+// reserve_growth_fits reports whether the metadata table can still double
+// from `index`: its byte size must fit both the u32 intermediate of
+// `meta_bytes` and the signed int accepted by map_allocate_metas.
+fn (m &VMapData) reserve_growth_fits(index u32) bool {
+	max_meta_bytes := if u64(max_int) < u64(max_u32) { u64(max_int) } else { u64(max_u32) }
+	max_slots := max_meta_bytes / u64(sizeof(u32))
+	return u64(index) * 2 + 4 + u64(m.extra_metas) <= max_slots
+}
+
 fn (mut m VMapData) reserve(n u32) {
 	if m.count == 0 {
 		mut index := m.even_index
 		mut cached := m.cached_hashbits
 		mut shift := m.shift
 		for u64(n) * 5 > u64(index) * 2 {
+			// Without this guard the even index wraps at 0xfffffffe and the
+			// loop never reaches the allocation below.
+			if !m.reserve_growth_fits(index) {
+				panic('map.reserve: the metadata table cannot hold ${n} entries')
+			}
 			index = ((index + 2) << 1) - 2
 			if cached == 0 {
 				shift += max_cached_hashbits
@@ -919,6 +933,9 @@ fn (mut m VMapData) reserve(n u32) {
 		}
 	} else {
 		for u64(n) * 5 > u64(m.even_index) * 2 {
+			if !m.reserve_growth_fits(m.even_index) {
+				panic('map.reserve: the metadata table cannot hold ${n} entries')
+			}
 			m.expand()
 		}
 	}
