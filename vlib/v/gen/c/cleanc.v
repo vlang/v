@@ -1112,6 +1112,7 @@ mut:
 	concrete_optional_abi_fns      map[string]bool // emitted fn names whose option/result params use __v_option_T ABI
 	fixed_array_typedefs_needed    map[string]FixedArrayTypedefInfo
 	fixed_array_typedefs_ready     bool
+	no_sum_pointer_slots           bool
 	fixed_array_map_key_types      map[string]types.ArrayFixed
 	fn_decl_param_types            map[string][]types.Type
 	fn_decl_variadic               map[string]bool
@@ -4368,6 +4369,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.concrete_optional_abi_fns.clear()
 	g.fixed_array_typedefs_needed.clear()
 	g.fixed_array_typedefs_ready = false
+	g.no_sum_pointer_slots = false
 	g.fixed_array_map_key_types.clear()
 	g.fn_decl_param_types.clear()
 	g.fn_decl_variadic.clear()

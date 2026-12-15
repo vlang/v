@@ -83,6 +83,10 @@ fn (mut g FlatGen) sum_pointer_slot_typedefs() {
 }
 
 fn (mut g FlatGen) sum_pointer_slot_typedefs_for_array(array_name string) {
+	// Most programs have no such variants. One scan is enough to rule them out
+	// for every fixed array in this generation.
+	if g.no_sum_pointer_slots { return }
+	mut has_slots := false
 	old_module := g.tc.cur_module
 	defer { g.tc.cur_module = old_module }
 	mut pointers := map[string]types.Type{}
@@ -101,11 +105,11 @@ fn (mut g FlatGen) sum_pointer_slot_typedefs_for_array(array_name string) {
 				depth++
 				target = unalias_type(target.base_type)
 			}
+			if depth == 0 || target !is types.ArrayFixed { continue }
+			has_slots = true
 			// Different const lengths can share a zero len until their expressions are
 			// evaluated. Only the resolved array typedef makes this slot ready.
-			if depth == 0 || target !is types.ArrayFixed || g.fixed_array_c_type(target) != array_name {
-				continue
-			}
+			if g.value_c_type(target) != array_name { continue }
 			alias := sum_pointer_slot_name(array_name, depth)
 			pointers[alias] = typ
 			depths[alias] = depth
@@ -113,6 +117,8 @@ fn (mut g FlatGen) sum_pointer_slot_typedefs_for_array(array_name string) {
 			if depth > max_depth { max_depth = depth }
 		}
 	}
+	g.no_sum_pointer_slots = !has_slots
+	if max_depth == 0 { return }
 	mut names := pointers.keys()
 	names.sort()
 	// A deeper pointer may use the alias for its inner slot. Emit that dependency first.
