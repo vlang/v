@@ -59,13 +59,10 @@ fn test_many_divisions() {
 }
 
 fn random_number(length int) Integer {
-	numbers := '0123456789'
-	mut stri := ''
-	for _ in 0 .. length {
-		i := rand.intn(10) or { 0 }
-		nr := numbers[i]
-		stri = stri + nr.ascii_str()
+	mut digits := []u8{len: length}
+	for i in 0 .. length {
+		digit := rand.intn(10) or { 0 }
+		digits[i] = `0` + u8(digit)
 	}
-	res := integer_from_string(stri) or { panic(err) }
-	return res
+	return integer_from_string(digits.bytestr()) or { panic(err) }
 }

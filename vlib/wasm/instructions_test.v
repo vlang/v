@@ -19,15 +19,15 @@ fn test_const_instructions_emit_opcode_then_operand() {
 	// 0x41 i32.const, then the leb128 signed encoding of -1.
 	assert func.code == [u8(0x41), 0x7f]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.i64_const(0)
 	assert func.code == [u8(0x42), 0x00]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.f32_const(1.5)
 	assert func.code == [u8(0x43), 0x00, 0x00, 0xc0, 0x3f]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.f64_const(1.5)
 	assert func.code == [u8(0x44), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x3f]
 }
@@ -38,16 +38,16 @@ fn test_local_instructions_emit_opcode_then_index() {
 	func.local_get(0)
 	assert func.code == [u8(0x20), 0x00]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.local_set(1)
 	assert func.code == [u8(0x21), 0x01]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.local_tee(2)
 	assert func.code == [u8(0x22), 0x02]
 
 	// An index past 127 needs a two-byte leb128, not a truncated byte.
-	func.code = []u8{}
+	func.code.clear()
 	func.local_get(300)
 	assert func.code == [u8(0x20), 0xac, 0x02]
 }
@@ -57,7 +57,7 @@ fn test_global_get_emits_index_for_an_imported_global() {
 	func.global_get(GlobalImportIndex(3))
 	assert func.code == [u8(0x23), 0x03]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.global_set(GlobalImportIndex(0))
 	assert func.code == [u8(0x24), 0x00]
 }
@@ -90,7 +90,7 @@ fn test_drop_and_select_emit_bare_opcodes() {
 	func.drop()
 	assert func.code == [u8(0x1a)]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.c_select()
 	assert func.code == [u8(0x1b)]
 }
@@ -106,20 +106,20 @@ fn test_arithmetic_opcodes_differ_per_type() {
 	// 0x6a add, 0x6b sub, 0x6c mul.
 	assert func.code == [u8(0x6a), 0x6b, 0x6c]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.add(.i64_t)
 	func.sub(.i64_t)
 	func.mul(.i64_t)
 	// 0x7c add, 0x7d sub, 0x7e mul.
 	assert func.code == [u8(0x7c), 0x7d, 0x7e]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.add(.f32_t)
 	func.sub(.f32_t)
 	func.mul(.f32_t)
 	assert func.code == [u8(0x92), 0x93, 0x94]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.add(.f64_t)
 	func.sub(.f64_t)
 	func.mul(.f64_t)
@@ -137,12 +137,12 @@ fn test_bitwise_opcodes_are_contiguous_per_type() {
 	// 0x71 and, 0x72 or, 0x73 xor, 0x74 shl, 0x76 shr_u.
 	assert func.code == [u8(0x71), 0x72, 0x73, 0x74, 0x76]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.b_shr(.i32_t, true)
 	// 0x75 shr_s, which must differ from shr_u.
 	assert func.code == [u8(0x75)]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.b_and(.i64_t)
 	func.b_or(.i64_t)
 	func.b_xor(.i64_t)
@@ -158,7 +158,7 @@ fn test_unary_count_opcodes() {
 	// 0x67 clz, 0x68 ctz, 0x69 popcnt.
 	assert func.code == [u8(0x67), 0x68, 0x69]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.clz(.i64_t)
 	func.ctz(.i64_t)
 	func.popcnt(.i64_t)
@@ -180,7 +180,7 @@ fn test_comparison_opcodes_differ_per_type() {
 
 	// Unsigned comparisons use different opcodes, and the signed/unsigned
 	// distinction is exactly the kind of thing that regresses silently.
-	func.code = []u8{}
+	func.code.clear()
 	func.lt(.i32_t, false)
 	func.gt(.i32_t, false)
 	func.le(.i32_t, false)
@@ -201,7 +201,7 @@ fn test_float_unary_opcodes_differ_per_type() {
 	func.sqrt(.f32_t)
 	assert func.code == [u8(0x8b), 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x91]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.abs(.f64_t)
 	func.neg(.f64_t)
 	assert func.code == [u8(0x99), 0x9a]
@@ -213,11 +213,11 @@ fn test_control_flow_opcodes() {
 	func.unreachable()
 	assert func.code == [u8(0x00)]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.nop()
 	assert func.code == [u8(0x01)]
 
-	func.code = []u8{}
+	func.code.clear()
 	func.c_return()
 	assert func.code == [u8(0x0f)]
 }

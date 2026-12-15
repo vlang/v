@@ -22,7 +22,8 @@ const timeout_test_key = $embed_file('../testdata/localhost_test_key.pem').to_st
 // Bound how long the silent server waits if the client ignores its read timeout.
 const server_silence = 6 * time.second
 
-const client_read_timeout = 300 * time.millisecond
+// Allow for coarser socket timers on Windows. The peer is already silent here.
+const silent_read_timeout = $if windows { 40 * time.millisecond } $else { 10 * time.millisecond }
 
 fn start_silent_server() !(&mbedtls.SSLListener, int) {
 	mut port_listener := net.listen_tcp(.ip, '127.0.0.1:0')!
@@ -69,7 +70,7 @@ fn test_read_honors_set_read_timeout_on_a_silent_peer() {
 	defer {
 		client.shutdown() or {}
 	}
-	client.set_read_timeout(client_read_timeout)
+	client.set_read_timeout(300 * time.millisecond)
 
 	// Normal traffic still flows: the answer to the first message arrives.
 	client.write_string('hi')!
@@ -78,14 +79,16 @@ fn test_read_honors_set_read_timeout_on_a_silent_peer() {
 	assert buf[..n].bytestr() == 'ok'
 
 	// The peer now sends nothing. The read must fail with a timeout after
-	// roughly client_read_timeout, not block until the server closes.
-	start := time.now()
+	// roughly silent_read_timeout, not block until the server closes.
+	client.set_read_timeout(silent_read_timeout)
+	sw := time.new_stopwatch()
 	mut timed_out := false
 	client.read(mut buf) or {
 		timed_out = true
 		assert err.code() == net.err_timed_out_code
 	}
-	elapsed := time.since(start)
+	elapsed := sw.elapsed()
 	assert timed_out, 'read on a silent peer returned data instead of timing out'
-	assert elapsed < server_silence / 2, 'read took ${elapsed} — the read timeout of ${client_read_timeout} was not applied'
+	assert elapsed >= silent_read_timeout / 2, 'silent read failed too early after ${elapsed}'
+	assert elapsed < server_silence / 2, 'read took ${elapsed} — the read timeout of ${silent_read_timeout} was not applied'
 }

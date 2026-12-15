@@ -1,22 +1,24 @@
 module brotli
 
-fn new_callback_test_input() []u8 {
-	seed := 'abcdefghij'.bytes()
-	input := seed.repeat(10_000)
-	// Repeating the seed creates a separate buffer.
-	unsafe { seed.free() }
-	return input
-}
+const callback_input = 'abcdefghij'.bytes().repeat(10_000)
+// Generated with compress(callback_input[..40_000]) and compress(callback_input).
+const short_callback_stream = [u8(0xe2), 0x87, 0x13, 0x80, 0xa8, 0x70, 0x0c, 0x88, 0x97, 0x8f,
+	0x38, 0x30, 0x14, 0xe0, 0x27, 0x01, 0x40, 0x39, 0x9d, 0xbd, 0x07]
+const callback_stream = [u8(0xea), 0xd3, 0x30, 0x00, 0x88, 0x0a, 0xc7, 0x80, 0x78, 0xf9, 0x88,
+	0x03, 0x43, 0x01, 0xca, 0x2f, 0x00, 0x94, 0xd3, 0xd9, 0x7b]
+
+// compress([]u8{len: 131_072, init: `a`}) followed by an invalid trailing byte.
+const trailing_stream = [u8(0xea), 0xff, 0x3f, 0x00, 0x48, 0x84, 0xc5, 0x63, 0x81, 0xe4, 0xde,
+	0x07, 0x00, 0xff]
 
 fn test_decompress_with_callback_matches_decompress() {
-	input := new_callback_test_input()
-	defer {
-		// All the size cases borrow this input.
-		unsafe { input.free() }
-	}
 	for size in [0, 1, 12, 40_000, 100_000] {
-		plain := input[..size]
-		compressed := compress(plain)!
+		plain := callback_input[..size]
+		compressed := match size {
+			40_000 { short_callback_stream }
+			callback_input.len { callback_stream }
+			else { compress(plain)! }
+		}
 		expected := decompress(compressed)!
 		assert expected == plain
 		mut collected := []u8{cap: size}
@@ -40,13 +42,9 @@ fn test_decompress_with_callback_matches_decompress() {
 }
 
 fn test_decompress_with_callback_stops_early_without_error() {
-	plain := new_callback_test_input()
-	compressed := compress(plain)!
-	// Only the compressed stream is needed for the callback.
-	unsafe { plain.free() }
 	mut calls := 0
 	mut ref := &calls
-	delivered := decompress_with_callback(compressed, fn (chunk []u8, calls &int) int {
+	delivered := decompress_with_callback(callback_stream, fn (chunk []u8, calls &int) int {
 		unsafe {
 			*calls += 1
 		}
@@ -69,13 +67,9 @@ fn test_decompress_with_callback_propagates_decode_errors() {
 }
 
 fn test_decompress_with_callback_early_stop_skips_trailing_validation() {
-	plain := 'a'.repeat(131072).bytes()
-	compressed := compress(plain)!
-	mut trailing := compressed.clone()
-	trailing << u8(0xff)
 	mut calls := 0
 	mut ref := &calls
-	delivered := decompress_with_callback(trailing, fn (chunk []u8, calls &int) int {
+	delivered := decompress_with_callback(trailing_stream, fn (chunk []u8, calls &int) int {
 		unsafe {
 			*calls += 1
 		}
@@ -86,13 +80,9 @@ fn test_decompress_with_callback_early_stop_skips_trailing_validation() {
 }
 
 fn test_decompress_with_callback_trailing_errors_after_delivery() {
-	plain := 'a'.repeat(131072).bytes()
-	compressed := compress(plain)!
-	mut trailing := compressed.clone()
-	trailing << u8(0xff)
 	mut calls := 0
 	mut ref := &calls
-	decompress_with_callback(trailing, fn (chunk []u8, calls &int) int {
+	decompress_with_callback(trailing_stream, fn (chunk []u8, calls &int) int {
 		unsafe {
 			*calls += 1
 		}
