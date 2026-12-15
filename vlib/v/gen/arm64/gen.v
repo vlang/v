@@ -535,9 +535,9 @@ fn (mut g Gen) gen_func(func_idx int) {
 	// fp - 8, fp - 16, ...: the callee-saved pairs this function uses
 	// below them: local slots
 	g.frameless = func.name != 'main'
+	g.cur_func_ret_type = func.typ
 	g.saved_callee_pairs = g.regalloc_function(&func)
 	mut slot_offset := (g.saved_callee_pairs + g.saved_float_pairs) * 16
-	g.cur_func_ret_type = func.typ
 	g.cur_func_sret_offset = 0
 	if g.is_large_struct_type(func.typ) {
 		slot_offset += 8
@@ -551,7 +551,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 		scalar_prefix = scalar_prefix && pi < 8 && g.regalloc_scalar(pid)
 			&& !g.is_float_type(param_val.typ)
 		if scalar_prefix && pi < g.param_uses.len && param_val.index == pi
-			&& !g.param_uses[pi].needs_slot {
+			&& (!g.param_uses[pi].needs_slot || g.value_home_reg(pid) != 0) {
 			continue
 		}
 		param_size := g.m.type_size(param_val.typ)
@@ -610,7 +610,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 				g.set_alloca_slot(val_id, -slot_offset, alloc_size, alignment)
 			} else if instr.op != .store && instr.op != .ret && instr.op != .br && instr.op != .jmp
 				&& instr.op != .unreachable && g.value_home_reg(val_id) in [0, folded_copy_home,
-				literal_home] {
+				literal_home, indirect_arg_home] {
 				slot_offset = g.reserve_value_stack_slot(val_id, slot_offset)
 			}
 		}
@@ -682,6 +682,11 @@ fn (mut g Gen) gen_func(func_idx int) {
 				g.emit_aggregate_words(8, off, (param_size + 7) / 8, true)
 				stack_arg_off += 8
 			}
+			continue
+		}
+		if g.value_home_reg(pid) >= first_allocatable_reg && g.value_home_reg(pid) <= last_allocatable_reg {
+			g.emit32(asm_mov_reg(Reg(g.value_home_reg(pid)), Reg(reg_idx)))
+			reg_idx++
 			continue
 		}
 		// Incoming integer registers remain intact until the first clobber.
@@ -761,6 +766,13 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 					continue
 				}
 			}
+			if g.value_home_reg(id) == indirect_arg_home {
+				value := g.m.values[id]
+				src := g.m.instrs[value.index].operands[0]
+				if g.aggregate_load_size(src, value.typ) == g.m.type_size(value.typ) { continue }
+				// A narrower projection needs the original padded copy.
+				g.value_homes[id - g.slot_value_base] = 0
+			}
 			if g.value_home_reg(id) == local_copy_home {
 				src := g.m.instrs[g.m.values[id].index].operands[0]
 				if off := g.alloca_slot(src) {
@@ -773,9 +785,34 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 				i++
 				continue
 			}
+			if i + 1 < blk.instrs.len && g.gen_product_pair(id, blk.instrs[i + 1]) {
+				i++
+				continue
+			}
 			g.gen_instr(id)
 		}
 	}
+}
+
+// Reuse both operands of a full-width product. In particular a 64-bit
+// multiplier may take four instructions to materialize.
+fn (mut g Gen) gen_product_pair(lo int, hi int) bool {
+	v := g.m.values[lo]
+	if v.kind != .instruction || g.m.instrs[v.index].op != .mul { return false }
+	w := g.m.values[hi]
+	if w.kind != .instruction || g.m.instrs[w.index].op != .umulh
+		|| g.m.type_size(v.typ) != 8 || g.is_float_type(v.typ) {
+		return false
+	}
+	args := g.m.instrs[v.index].operands
+	dst := g.value_home_reg(lo)
+	if dst < 14 || dst > 28 || args != g.m.instrs[w.index].operands { return false }
+	a := g.load_val(args[0], 8)
+	b := g.load_val(args[1], 9)
+	g.emit32(asm_mul(Reg(dst), Reg(a), Reg(b)))
+	g.emit32(asm_umulh(Reg(8), Reg(a), Reg(b)))
+	g.store_val(8, hi)
+	return true
 }
 
 // initial_param_slot reuses the prologue spill when the only use of a
@@ -1982,6 +2019,16 @@ fn (mut g Gen) gen_sqrt_intrinsic(val_id int, instr ssa.Instruction, fn_name str
 	return true
 }
 
+fn (mut g Gen) load_string_pair(id int, off int, data int, length int, typ ssa.TypeID) {
+	if g.value_home_reg(id) == indirect_arg_home {
+		src := g.m.instrs[g.m.values[id].index].operands[0]
+		base := g.load_val(src, 9)
+		g.emit32(asm_ldp_offset(Reg(data), Reg(length), Reg(base), 0))
+		return
+	}
+	g.emit_load_string_regs_from_fp(off, data, length, typ)
+}
+
 // gen_string_eq compares native string descriptors in place. Keep the normal
 // runtime call when the target supplies its own memory comparison.
 fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
@@ -2009,7 +2056,7 @@ fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
 		if g.value_home_reg(other) == literal_home {
 			g.gen_instr(other)
 		}
-		g.emit_load_string_regs_from_fp(if lit == a { right } else { left }, 0, 2, typ)
+		g.load_string_pair(other, if lit == a { right } else { left }, 0, 2, typ)
 		length := parse_arm64_int(g.m.values[init.operands[1]].name)
 		if length >= 0 && length <= 4095 {
 			g.emit32(asm_cmp_imm(Reg(2), u32(length)))
@@ -2029,13 +2076,19 @@ fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
 		g.store_val(0, val_id)
 		return true
 	}
-	g.emit_load_string_regs_from_fp(left, 0, 2, typ)
-	g.emit_load_string_regs_from_fp(right, 1, 3, typ)
+	g.load_string_pair(a, left, 0, 2, typ)
+	g.load_string_pair(b, right, 1, 3, typ)
 	// All shortcuts reach CSET with the equality flag already correct.
 	// CBZ preserves the flags from the length comparison for empty strings.
 	g.emit32(asm_cmp_reg(Reg(2), Reg(3)))
 	g.emit32(asm_b_cond(cond_ne, 6))
 	g.emit32(asm_cbz(Reg(2), 5))
+	g.emit_bytes_equal(val_id)
+	return true
+}
+
+// The pointer shortcut and memcmp both leave the equality flag for CSET.
+fn (mut g Gen) emit_bytes_equal(val_id int) {
 	g.emit32(asm_cmp_reg(Reg(0), Reg(1)))
 	g.emit32(asm_b_cond(cond_eq, 3))
 	sym := g.macho.add_undefined('_' + g.c_symbol_name('memcmp', true))
@@ -2044,6 +2097,29 @@ fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
 	g.emit32(asm_cmp_imm_w(Reg(0), 0))
 	g.emit32(asm_cset_eq(Reg(0)))
 	g.store_val(0, val_id)
+}
+
+// Empty arrays have no backing allocation. Initialize the native 64-bit
+// descriptor in the result slot just as generate_array_new_body does.
+fn (mut g Gen) gen_empty_array(val_id int, instr ssa.Instruction, name string) bool {
+	if instr.operands.len != 4 || g.freestanding || instr.typ <= 0 { return false }
+	first := if name == 'array_new' { 2 } else { 1 }
+	if !g.is_zero_const(instr.operands[first]) || !g.is_zero_const(instr.operands[first + 1]) {
+		return false
+	}
+	typ := g.m.type_store.types[instr.typ]
+	if typ.kind != .struct_t || typ.field_names != ['data', 'offset', 'len', 'cap', 'flags',
+		'element_size']
+		|| g.m.type_size(instr.typ) != 48 || g.m.struct_field_offset(instr.typ, 4) != 32
+		|| g.m.struct_field_offset(instr.typ, 5) != 40 {
+		return false
+	}
+	off := g.stack_slot(val_id) or { return false }
+	size := g.load_val(instr.operands[if first == 2 { 1 } else { 3 }], 9)
+	g.emit_store_pair_fp(int(xzr), int(xzr), off)
+	g.emit_store_pair_fp(int(xzr), int(xzr), off + 16)
+	g.emit_mov_imm(8, 16) // managed storage
+	g.emit_store_pair_fp(8, size, off + 32)
 	return true
 }
 
@@ -2064,13 +2140,27 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 		return false
 	}
 	size_width := g.m.struct_field_size(typ, 5)
-	if size_width !in [4, 8] {
+	if size_width !in [4, 8] || g.m.struct_field_offset(typ, 5) % size_width != 0 {
 		return false
 	}
 	off := g.stack_slot(arr) or { return false }
 	size_off := off + g.m.struct_field_offset(typ, 5)
 	sp_off := g.stack_size + g.transient_stack_size + size_off
 	idx := g.load_val(instr.operands[2], 8)
+	if g.value_home_reg(arr) == indirect_arg_home {
+		src := g.m.instrs[g.m.values[arr].index].operands[0]
+		base := g.load_val(src, 9)
+		offset := u32(g.m.struct_field_offset(typ, 5) / size_width)
+		g.emit32(if size_width == 8 {
+			asm_ldr_imm(Reg(10), Reg(base), offset)
+		} else {
+			asm_ldr_imm_w(Reg(10), Reg(base), offset)
+		})
+		g.emit32(asm_ldr(Reg(9), Reg(base)))
+		g.emit32(asm_madd(Reg(8), Reg(idx), Reg(10), Reg(9)))
+		g.store_val(8, val_id)
+		return true
+	}
 	g.emit_load_fp(9, off)
 	if size_width == 8 {
 		g.emit_load_fp(10, size_off)
@@ -2116,6 +2206,9 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	mut fn_name := ''
 	if !is_indirect {
 		fn_name = fn_ref.name
+		if fn_name in ['array_new', '__new_array_noscan'] && !is_c_extern && g.gen_empty_array(val_id, instr, fn_name) {
+			return
+		}
 		if fn_name == 'array_get' && !is_c_extern && g.gen_array_get(val_id, instr) {
 			return
 		}
@@ -2340,6 +2433,12 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		}
 	}
 
+	if fn_name == 'string_bytes_equal' && !is_indirect && !is_c_extern && !g.freestanding
+		&& 'memcmp' !in g.m.export_c_names && instr.operands.len == 4 && g.is_bool_type(instr.typ)
+		&& out_stack_size == 0 {
+		g.emit_bytes_equal(val_id)
+		return
+	}
 	if is_indirect {
 		target_reg := g.load_val(fn_ref_id, 16)
 		g.emit32(asm_blr(Reg(target_reg)))
@@ -2581,6 +2680,12 @@ fn (mut g Gen) emit_value_address(val_id int, reg int) bool {
 	if val_id <= 0 || val_id >= g.m.values.len {
 		return false
 	}
+	if g.value_home_reg(val_id) == indirect_arg_home {
+		src := g.m.instrs[g.m.values[val_id].index].operands[0]
+		base := g.load_val(src, reg)
+		if base != reg { g.emit32(asm_mov_reg(Reg(reg), Reg(base))) }
+		return true
+	}
 	val := g.m.values[val_id]
 	match val.kind {
 		.global {
@@ -2625,9 +2730,10 @@ fn (mut g Gen) emit_direct_copy(id int, next int) bool {
 	value := g.m.values[id]
 	src := g.m.instrs[value.index].operands[0]
 	consumer := g.m.instrs[g.m.values[next].index]
-	dst := consumer.operands[1]
+	returning := consumer.op == .ret
 	size := g.m.type_size(value.typ)
-	if g.aggregate_load_size(src, value.typ) != size || g.aggregate_store_size(dst, value.typ) != size {
+	if g.aggregate_load_size(src, value.typ) != size || (returning && g.cur_func_sret_offset == 0)
+		|| (!returning && g.aggregate_store_size(consumer.operands[1], value.typ) != size) {
 		return false
 	}
 	from := Reg(g.load_val(src, 9))
@@ -2641,7 +2747,12 @@ fn (mut g Gen) emit_direct_copy(id int, next int) bool {
 	if size & 8 != 0 {
 		g.emit32(asm_ldr_imm(Reg(10), from, u32(size / 8 - 1)))
 	}
-	to := Reg(g.load_val(dst, 9))
+	mut to := Reg(9)
+	if returning {
+		g.emit_load_fp(9, g.cur_func_sret_offset)
+	} else {
+		to = Reg(g.load_val(consumer.operands[1], 9))
+	}
 	for i := 0; i < size / 16 - 1; i += 2 {
 		g.emit32(asm_stp_q_offset(16 + i, 17 + i, to, i32(i)))
 	}
@@ -2652,6 +2763,7 @@ fn (mut g Gen) emit_direct_copy(id int, next int) bool {
 	if size & 8 != 0 {
 		g.emit32(asm_str_imm(Reg(10), to, u32(size / 8 - 1)))
 	}
+	if returning { g.emit_function_return() }
 	return true
 }
 
@@ -2812,7 +2924,7 @@ fn (mut g Gen) store_val(reg int, val_id int) {
 		}
 		// A source in an allocated register can still have other users.
 		// Only redirect writes to the scratch result register.
-		dst := if home == 1 { 0 } else { home }
+		dst := if home <= 8 { home - 1 } else { home }
 		if reg != dst && (reg != 8 || !g.retarget_last_instruction(reg, dst)) {
 			g.emit32(asm_mov_reg(Reg(dst), Reg(reg)))
 		}
