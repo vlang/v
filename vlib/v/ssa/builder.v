@@ -597,6 +597,14 @@ fn (mut b Builder) register_types() {
 			mut c_size := 0
 			mut c_align := struct_decl_alignment(node)
 			mut c_offsets := []int{}
+			if b.tc != unsafe { nil } && b.tc.struct_layouts.len > 0 {
+				name_id := b.qualify_type_ref_name(node.source_value_id(), cur_module, flat.NodeId(-1))
+				if layout := b.tc.struct_layouts[name_id] {
+					c_size = layout.size
+					c_align = layout.alignment
+					c_offsets = layout.offsets.clone()
+				}
+			}
 			if layout := b.c_struct_layouts[node.value_text()] {
 				c_size = layout.size
 				if layout.align > 0 {

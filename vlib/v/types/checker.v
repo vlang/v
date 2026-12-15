@@ -1270,6 +1270,7 @@ pub mut:
 	collection_method_short_names     map[string]bool // short names of `[]T.m` and `map[K]V.m` methods
 	generic_receiver_method_index     map[string][]string
 	structs                           map[u32][]StructField
+	struct_layouts                    map[u32]StructLayout
 	c_struct_scoped_fields            map[u64][]StructField
 	struct_modules                    map[u32]string
 	struct_files                      map[u32]string
@@ -1881,6 +1882,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		collection_method_short_names:         tc.collection_method_short_names
 		generic_receiver_method_index:         tc.generic_receiver_method_index
 		structs:                               tc.structs
+		struct_layouts:                        tc.struct_layouts
 		c_struct_scoped_fields:                tc.c_struct_scoped_fields
 		struct_modules:                        tc.struct_modules
 		struct_files:                          tc.struct_files
@@ -4945,6 +4947,7 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 			}
 			.struct_decl {
 				qname_id := tc.qualify_decl_name_id(node.source_value_id())
+				tc.collect_struct_layout(flat.NodeId(tl_idx), qname_id, node_ref)
 				if qname_id !in tc.structs {
 					tc.structs[qname_id] = []StructField{}
 				}
@@ -18556,6 +18559,7 @@ const builtin_attribute_names = [
 	'non_exhaustive',
 	'nonnull',
 	'noreturn',
+	'offset',
 	'omitempty',
 	'only',
 	'optional',
@@ -18578,6 +18582,7 @@ const builtin_attribute_names = [
 	'serial',
 	'serialize',
 	'short',
+	'size',
 	'skip',
 	'soa',
 	'spawn_stack',
@@ -18995,6 +19000,10 @@ fn (mut tc TypeChecker) check_targeted_builtin_attribute_uses(node_id flat.NodeI
 			} else if piece != attribute_name {
 				tc.record_error_at(.assignment_mismatch, 'attribute `${attribute_name}` does not accept arguments', node_id, pos)
 			}
+		} else if attribute_name_is(piece, 'offset') && node.kind != .field_decl {
+			tc.record_error_at(.assignment_mismatch, '`@[offset]` applies to struct fields', node_id, tc.attribute_use_pos(node, 'offset', lo, hi))
+		} else if attribute_name_is(piece, 'size') && node.kind != .struct_decl {
+			tc.record_error_at(.assignment_mismatch, '`@[size]` applies to structs', node_id, tc.attribute_use_pos(node, 'size', lo, hi))
 		} else if attribute_name_is(piece, 'no_profile') {
 			pos := tc.attribute_use_pos(node, 'no_profile', lo, hi)
 			if node.kind != .fn_decl {
