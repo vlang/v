@@ -1484,6 +1484,7 @@ pub mut:
 	reject_unsupported_generics   bool
 	checker_fixture_mode          bool
 	is_test                       bool
+	omitted_test_files            map[string][]string // same-module test files of a test build that this build did not compile, by module
 	checked_comptime_method_calls map[u64][]ComptimeMethodCallInstance
 	comptime_method_calls_by_decl map[int]map[int]bool
 	check_concrete_generic_bodies bool        // `-check` checks the concrete clones of the program's generics for fields and methods their types lack, and for arrays and maps with the wrong element layout
@@ -2007,6 +2008,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		reject_unsupported_generics:           tc.reject_unsupported_generics
 		checker_fixture_mode:                  tc.checker_fixture_mode
 		is_test:                               tc.is_test
+		omitted_test_files:                    tc.omitted_test_files
 		// Reflection argument caches belong to semantic checking, not lookup or
 		// transform views that may outlive the arena where those caches were made.
 		checked_comptime_method_calls:         map[u64][]ComptimeMethodCallInstance{}
@@ -10391,9 +10393,24 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 	tc.scan_unused_candidate_references(fn_keys, const_keys, mut alive)
 	// A private declaration named in a `$if` branch this build does not take is
 	// used there (see used_in_skipped_comptime_branch).
+	mut omitted_sources := map[string][]string{}
 	for cand_idx, cand in candidates {
 		if !alive[cand_idx] && tc.used_in_skipped_comptime_branch(cand, module_files) {
 			alive[cand_idx] = true
+		}
+		// A test build that compiled only some of a module's test files cannot
+		// tell whether the omitted ones use the declaration; a name spelled in
+		// one of them counts as used there (see omitted_test_sources).
+		if !alive[cand_idx] && cand.file_module in tc.omitted_test_files {
+			if cand.file_module !in omitted_sources {
+				omitted_sources[cand.file_module] = tc.omitted_test_sources(cand.file_module)
+			}
+			for text in omitted_sources[cand.file_module] {
+				if source_mentions_name(text, cand.name) {
+					alive[cand_idx] = true
+					break
+				}
+			}
 		}
 	}
 	tc.mark_fns_named_in_generic_bodies(candidates, fn_keys, used_fns, mut alive)
@@ -10530,6 +10547,43 @@ fn (tc &TypeChecker) used_in_skipped_comptime_branch(cand UnusedDeclCandidate, m
 		}
 	}
 	return false
+}
+
+// omitted_test_sources reads the omitted test files of `module_name` (see
+// omitted_test_files). A name in a comment or a string of one of them counts
+// as a use, as it does for the skipped-branch record above: withholding a
+// notice is harmless beside reporting a used declaration as unused.
+fn (tc &TypeChecker) omitted_test_sources(module_name string) []string {
+	mut texts := []string{}
+	for path in tc.omitted_test_files[module_name] {
+		texts << os.read_file(path) or { '' }
+	}
+	return texts
+}
+
+// source_mentions_name reports whether `name` occurs in `source` as a whole
+// identifier, not as part of a longer one.
+fn source_mentions_name(source string, name string) bool {
+	if name.len == 0 || source.len < name.len {
+		return false
+	}
+	mut start := 0
+	for start + name.len <= source.len {
+		idx := source[start..].index(name) or { return false }
+		pos := start + idx
+		end := pos + name.len
+		before_ok := pos == 0 || !is_ident_byte(source[pos - 1])
+		after_ok := end == source.len || !is_ident_byte(source[end])
+		if before_ok && after_ok {
+			return true
+		}
+		start = pos + 1
+	}
+	return false
+}
+
+fn is_ident_byte(b u8) bool {
+	return (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`) || b == `_`
 }
 
 fn (tc &TypeChecker) declaration_contains_error(node flat.Node) bool {
@@ -18637,6 +18691,7 @@ const builtin_attribute_names = [
 	'requires_lock',
 	'returns_borrowed',
 	'returns_owned',
+	'secret',
 	'section',
 	'serial',
 	'serialize',

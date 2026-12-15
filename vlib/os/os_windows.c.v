@@ -684,6 +684,8 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 	}
 	mut find_file_data := Win32finddata{}
 	wpattern := pattern.replace('/', '\\').to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wpattern) } }
 	h_find_files := C.FindFirstFile(wpattern, voidptr(&find_file_data))
 
 	defer {
@@ -825,14 +827,24 @@ pub fn ls(path string) ![]string {
 	mut path_files := '${path}\\*'
 	// NOTE:TODO: once we have a way to convert utf16 wide character to utf8
 	// we should use FindFirstFileW and FindNextFileW
-	mut h_find_files := C.FindFirstFile(path_files.to_wide(), voidptr(&find_file_data))
+	w_path_files := path_files.to_wide()
+	mut extended_pattern := unsafe { &u16(nil) }
+	defer {
+		// FindFirstFile borrows both buffers. Preserve GetLastError until the failure check.
+		unsafe { free(w_path_files) }
+		if !isnil(extended_pattern) {
+			unsafe { free(extended_pattern) }
+		}
+	}
+	mut h_find_files := C.FindFirstFile(w_path_files, voidptr(&find_file_data))
 	// Measure the actual search pattern: `path` plus `\*` can reach past
 	// MAX_PATH while `path` alone stays below it (258/259-unit dirs).
 	if h_find_files == invalid_handle_value && windows_needs_extended_path(path_files) {
 		// Retry through the extended-length form, which plain Win32 calls
 		// cannot resolve past MAX_PATH when long paths are disabled in the OS.
 		path_files = windows_extended_path(path) + '\\*'
-		h_find_files = C.FindFirstFile(path_files.to_wide(), voidptr(&find_file_data))
+		extended_pattern = path_files.to_wide()
+		h_find_files = C.FindFirstFile(extended_pattern, voidptr(&find_file_data))
 	}
 	// Handle cases where files cannot be opened. for example:"System Volume Information"
 	if h_find_files == invalid_handle_value {
@@ -1285,7 +1297,10 @@ pub fn mkdir(path string, params MkdirParams) ! {
 		return
 	}
 	apath := real_path(path)
-	if !C.CreateDirectory(apath.to_wide(), 0) {
+	w_apath := apath.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_apath) } }
+	if !C.CreateDirectory(w_apath, 0) {
 		// Read the code before the concatenation below allocates, or the message
 		// can name an error that never happened. See native_glob_pattern.
 		error_num := int(C.GetLastError())
@@ -1511,6 +1526,10 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	}
 
 	mut command_line_ptr := command_line_text.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here. The pointer above
+	// may move to the expanded copy, so the free uses this copy of it.
+	command_line_wide := command_line_ptr
+	defer { unsafe { free(command_line_wide) } }
 	mut expanded_command_line := [32768]u16{}
 	if expand_environment {
 		C.ExpandEnvironmentStringsW(command_line_ptr, voidptr(&expanded_command_line), 32768)
@@ -1520,6 +1539,9 @@ fn windows_execute_command_line(command_line_text string, application_name strin
 	if application_name != '' {
 		application_name_ptr = application_name.to_wide()
 	}
+	// to_wide allocates a buffer that nothing else holds, so it is freed here. Without an
+	// application name the pointer stays nil, and `free` returns at once for nil.
+	defer { unsafe { free(application_name_ptr) } }
 	windows_avoid_long_temp_env()
 	create_process_ok := C.CreateProcessW(application_name_ptr, command_line_ptr, 0, 0, C.TRUE,
 		C.CREATE_NO_WINDOW, 0, 0, voidptr(&start_info), voidptr(&proc_info))
@@ -1578,7 +1600,13 @@ pub fn symlink(origin string, target string) ! {
 		}
 
 		flags ^= 2 // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
-		res := C.CreateSymbolicLinkW(target.to_wide(), origin.to_wide(), flags)
+		w_target := target.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(w_target) } }
+		w_origin := origin.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(w_origin) } }
+		res := C.CreateSymbolicLinkW(w_target, w_origin, flags)
 
 		// 1 = success, != 1 failure => https://stackoverflow.com/questions/33010440/createsymboliclink-on-windows-10
 		if res != 1 {
@@ -1601,7 +1629,13 @@ pub fn readlink(path string) !string {
 
 // link creates a hard link and preserves the Win32 error code on failure.
 pub fn link(origin string, target string) ! {
-	res := C.CreateHardLinkW(target.to_wide(), origin.to_wide(), unsafe { nil })
+	w_target := target.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_target) } }
+	w_origin := origin.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(w_origin) } }
+	res := C.CreateHardLinkW(w_target, w_origin, unsafe { nil })
 	// 1 = success, != 1 failure => https://stackoverflow.com/questions/33010440/createsymboliclink-on-windows-10
 	if res != 1 {
 		code := int(C.GetLastError())

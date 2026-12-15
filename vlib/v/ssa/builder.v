@@ -4190,7 +4190,9 @@ fn (mut b Builder) generate_vstring_with_len_body(func_id int, is_lit int) {
 	b.block_instr1(.ret, entry, b.void_type, result)
 }
 
-// register_string_plus_stubs updates register string plus stubs state for ssa.
+const max_short_join_parts = 5
+
+// Register concatenation helpers before lowering interpolated strings.
 fn (mut b Builder) register_string_plus_stubs() {
 	mut p2 := []TypeID{}
 	p2 << b.str_type
@@ -4205,6 +4207,44 @@ fn (mut b Builder) register_string_plus_stubs() {
 	if many_id := b.register_runtime_function('string_plus_many', b.str_type, p_many) {
 		b.generate_string_plus_many_body(many_id)
 	}
+	if b.m.target.arch == 'arm64' {
+		for n in 3 .. max_short_join_parts + 1 {
+			b.register_short_string_join(n)
+		}
+	}
+}
+
+// Unroll common short joins so their input pointers fit in argument registers.
+// Each points to a string descriptor evaluated before the call.
+fn (mut b Builder) register_short_string_join(n int) {
+	ptr := b.m.type_store.get_ptr(b.str_type)
+	bytes := b.m.type_store.get_ptr(b.i8_type)
+	id := b.register_synthetic_function('v3_string_join_${n}', b.str_type, []TypeID{len: n, init: ptr})
+	entry := b.m.add_block(id, 'entry')
+	mut sources := []ValueID{cap: n}
+	mut lengths := []ValueID{cap: n}
+	mut total := b.m.get_or_add_const(b.i64_type, '0')
+	for i in 0 .. n {
+		part := b.func_add_argument(id, ptr, 'part${i}')
+		data_ptr := b.block_struct_field_ptr(entry, part, b.str_type, 0)
+		sources << b.block_instr1(.load, entry, bytes, data_ptr)
+		addr := b.block_struct_field_ptr(entry, part, b.str_type, 1)
+		length := b.block_instr1(.zext, entry, b.i64_type, b.block_load_native_int(entry, addr))
+		lengths << length
+		total = b.block_instr2(.add, entry, b.i64_type, total, length)
+	}
+	size := b.block_instr2(.add, entry, b.i64_type, total, b.m.get_or_add_const(b.i64_type, '1'))
+	alloc := b.m.add_value(.func_ref, bytes, 'malloc', b.runtime_fn_id('malloc'))
+	copy := b.m.add_value(.func_ref, bytes, 'memcpy', b.runtime_fn_id('memcpy'))
+	data := b.block_instr2(.call, entry, bytes, alloc, size)
+	mut dst := data
+	for i, src in sources {
+		b.block_instr4(.call, entry, bytes, copy, dst, src, lengths[i])
+		dst = b.block_instr2(.add, entry, bytes, dst, lengths[i])
+	}
+	b.block_instr2(.store, entry, b.void_type, b.m.get_or_add_const(b.i8_type, '0'), dst)
+	result := b.emit_make_string(entry, data, total, 0)
+	b.block_instr1(.ret, entry, b.void_type, result)
 }
 
 // emit_make_string builds a `string{ str: data, len: len64, is_lit: is_lit }` value.
@@ -4257,8 +4297,8 @@ fn (mut b Builder) generate_string_plus_body(func_id int) {
 	right := b.func_add_argument(func_id, b.str_type, 'right')
 
 	alloca_left := b.block_instr0(.alloca, entry, ptr_string)
-	alloca_right := b.block_instr0(.alloca, entry, ptr_string)
 	b.block_instr2(.store, entry, b.void_type, left, alloca_left)
+	alloca_right := b.block_instr0(.alloca, entry, ptr_string)
 	b.block_instr2(.store, entry, b.void_type, right, alloca_right)
 
 	left_data_ptr := b.block_struct_field_ptr(entry, alloca_left, b.str_type, 0)
@@ -5626,7 +5666,7 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 	old_state := b.map_state_ptr(entry, m)
 	zero_state := b.m.get_or_add_const(ptr_state, '0')
 	has_state := b.block_instr2(.ne, entry, b.i1_type, old_state, zero_state)
-	blk_clone := b.m.add_block(func_id, 'map_clone_copy')
+	mut blk_clone := b.m.add_block(func_id, 'map_clone_copy')
 	blk_empty := b.m.add_block(func_id, 'map_clone_empty')
 	b.block_instr3(.br, entry, b.void_type, has_state, ValueID(blk_clone), ValueID(blk_empty))
 
@@ -5636,14 +5676,25 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 	new_state_raw := b.block_instr3(.call, blk_clone, ptr_i8, calloc_ref, one, state_size)
 	new_state := b.block_instr1(.bitcast, blk_clone, ptr_state, new_state_raw)
 
-	old_keys_ptr := b.map_state_field_ptr(blk_clone, old_state, 0)
-	old_vals_ptr := b.map_state_field_ptr(blk_clone, old_state, 1)
-	old_keys := b.block_instr1(.load, blk_clone, ptr_i8, old_keys_ptr)
-	old_vals := b.block_instr1(.load, blk_clone, ptr_i8, old_vals_ptr)
 	cap := b.map_state_load_i64(blk_clone, old_state, 2)
 	len := b.map_state_load_i64(blk_clone, old_state, 3)
 	key_size := b.map_state_load_i64(blk_clone, old_state, 4)
 	val_size := b.map_state_load_i64(blk_clone, old_state, 5)
+	// A fresh map has no dense storage. Keep its clone lazy too, while
+	// still copying the key callbacks and alignment metadata below.
+	mut ready := blk_clone
+	if b.m.target.arch == 'arm64' {
+		storage := b.m.add_block(func_id, 'map_clone_storage')
+		ready = b.m.add_block(func_id, 'map_clone_metadata')
+		zero := b.m.get_or_add_const(b.i64_type, '0')
+		empty := b.block_instr2(.eq, blk_clone, b.i1_type, cap, zero)
+		b.block_instr3(.br, blk_clone, b.void_type, empty, ValueID(ready), ValueID(storage))
+		blk_clone = storage
+	}
+	old_keys_ptr := b.map_state_field_ptr(blk_clone, old_state, 0)
+	old_vals_ptr := b.map_state_field_ptr(blk_clone, old_state, 1)
+	old_keys := b.block_instr1(.load, blk_clone, ptr_i8, old_keys_ptr)
+	old_vals := b.block_instr1(.load, blk_clone, ptr_i8, old_vals_ptr)
 	key_alignment_ptr := b.map_state_field_ptr(blk_clone, old_state, 13)
 	val_alignment_ptr := b.map_state_field_ptr(blk_clone, old_state, 14)
 	key_exponent8 := b.block_instr1(.load, blk_clone, b.u8_type, key_alignment_ptr)
@@ -5666,6 +5717,10 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 	new_vals_ptr := b.map_state_field_ptr(blk_clone, new_state, 1)
 	b.block_instr2(.store, blk_clone, b.void_type, new_keys, new_keys_ptr)
 	b.block_instr2(.store, blk_clone, b.void_type, new_vals, new_vals_ptr)
+	if blk_clone != ready {
+		b.block_instr1(.jmp, blk_clone, b.void_type, ValueID(ready))
+		blk_clone = ready
+	}
 	b.map_state_store_i64(blk_clone, new_state, 2, cap)
 	b.map_state_store_i64(blk_clone, new_state, 3, len)
 	b.map_state_store_i64(blk_clone, new_state, 4, key_size)
@@ -5716,7 +5771,17 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 		b.block_instr1(.jmp, blk_bitmap, b.void_type, ValueID(blk_ready))
 	}
 
-	if b.m.target.ptr_size == 8 {
+	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		// calloc already gave the empty clone a valid zero-length index.
+		rebuild := b.m.add_block(func_id, 'map_clone_index')
+		done := b.m.add_block(func_id, 'map_clone_done')
+		zero := b.m.get_or_add_const(b.i64_type, '0')
+		empty := b.block_instr2(.eq, result_block, b.i1_type, len, zero)
+		b.block_instr3(.br, result_block, b.void_type, empty, ValueID(done), ValueID(rebuild))
+		b.invalidate_native_map_index(rebuild, new_state)
+		b.block_instr1(.jmp, rebuild, b.void_type, ValueID(done))
+		result_block = done
+	} else if b.m.target.ptr_size == 8 {
 		b.invalidate_native_map_index(result_block, new_state)
 	}
 	result_slot := b.block_instr0(.alloca, result_block, ptr_map)
@@ -10493,7 +10558,16 @@ fn (mut b Builder) build_decl_assign(node flat.Node) {
 		lhs_id := b.a.child(&node, i)
 		rhs_id := b.a.child(&node, i + 1)
 		lhs := b.a.nodes[int(lhs_id)]
-		mut rhs_val := b.build_expr(rhs_id)
+		// Staging locals hold the result of a later branch. Evaluating the
+		// placeholder literal here would run field defaults on every path.
+		mut rhs_val := ValueID(0)
+		if b.m.target.arch == 'arm64' && node.value == '__v3_zeroed_stack_value_decl' && lhs.typ != 0 {
+			storage := b.resolve_type(lhs.typ)
+			if storage > 0 && b.m.type_store.types[storage].kind in [.struct_t, .array_t] {
+				rhs_val = b.m.get_or_add_const(storage, '0')
+			}
+		}
+		if rhs_val == 0 { rhs_val = b.build_expr(rhs_id) }
 		mut rhs_type := b.value_type(rhs_val)
 		declared_type_source_id := b.declared_v_type_name(lhs_id, rhs_id)
 		declared_storage_type := if declared_type_source_id != 0 {
@@ -19262,6 +19336,22 @@ fn (mut b Builder) build_string_interp(node flat.Node) ValueID {
 	if n == 0 {
 		return b.m.add_value(.string_literal, b.str_type, '', 0)
 	}
+	// A single join avoids allocating and copying each growing prefix.
+	// Evaluate parts in source order and pass their addresses individually
+	// for short joins or as a contiguous array for longer ones.
+	join := b.m.target.arch == 'arm64' && n >= 3 && 'string_plus_many' in b.fn_ids
+	short := join && n <= max_short_join_parts
+	mut args := []ValueID{}
+	if short {
+		name := 'v3_string_join_${n}'
+		args << b.m.add_value(.func_ref, b.str_type, name, b.fn_ids[name])
+	}
+	mut parts := ValueID(0)
+	mut count := ValueID(0)
+	if join && !short {
+		count = b.m.get_or_add_const(b.i64_type, n.str())
+		parts = b.emit1(.alloca, b.m.type_store.get_ptr(b.str_type), count)
+	}
 	mut result := ValueID(0)
 	plus_ref := b.m.add_value(.func_ref, b.str_type, 'string__plus', b.runtime_fn_id('string__plus'))
 	for i in 0 .. n {
@@ -19291,7 +19381,24 @@ fn (mut b Builder) build_string_interp(node flat.Node) ValueID {
 				part = b.emit2(.call, b.str_type, int_str_ref, val)
 			}
 		}
+		if short {
+			slot := b.emit0(.alloca, b.m.type_store.get_ptr(b.str_type))
+			b.emit2(.store, b.void_type, part, slot)
+			args << slot
+			continue
+		}
+		if join {
+			offset := b.m.get_or_add_const(b.i64_type, (i * b.m.type_size(b.str_type)).str())
+			slot := b.emit2(.get_element_ptr, b.m.type_store.get_ptr(b.str_type), parts, offset)
+			b.emit2(.store, b.void_type, part, slot)
+			continue
+		}
 		result = if i == 0 { part } else { b.emit3(.call, b.str_type, plus_ref, result, part) }
+	}
+	if short { return b.m.add_instr(.call, b.cur_block, b.str_type, args) }
+	if join {
+		ref := b.m.add_value(.func_ref, b.str_type, 'string_plus_many', b.fn_ids['string_plus_many'])
+		return b.emit3(.call, b.str_type, ref, count, parts)
 	}
 	return result
 }

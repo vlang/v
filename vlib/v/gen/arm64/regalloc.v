@@ -33,7 +33,7 @@ const flags_home_base = 32
 // An address consumed by the next load or store needs no register or spill.
 const folded_address_home = 48
 
-// The following addition reads the factors directly with MADD.
+// The next ADD reads a shifted register or uses MADD directly.
 const folded_product_home = 49
 
 // A single-use aggregate load can fold into the following store.
@@ -42,11 +42,17 @@ const folded_copy_home = 50
 // An aggregate passed from a local without an intervening write.
 const local_copy_home = 51
 
-// A call result consumed only by the initialization of a new local.
+// An aggregate consumed only by the initialization of a new local.
 const init_copy_home = 52
 
 // Constant string descriptors used exclusively as direct call arguments.
 const literal_home = 53
+
+// A by-value call argument whose original address survives to the call.
+const indirect_arg_home = 54
+
+// A narrow load can perform the following integer extension itself.
+const extended_load_home = 55
 
 // A float value's home is d8-d15, recorded above the integer register numbers.
 const float_home_base = 64
@@ -64,6 +70,7 @@ fn float_home_reg(home int) int {
 struct LiveInterval {
 	value int
 mut:
+	uses        int
 	start       int
 	end         int
 	crosses     bool
@@ -85,6 +92,7 @@ struct RaLink {
 
 // RaActive is an interval that currently holds a register.
 struct RaActive {
+	uses  int
 	value int
 	end   int
 	reg   int
@@ -248,6 +256,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	mut has_unmodeled_flow := false
 	mut entry_has_predecessor := false
 	mut entry_prefix := 0
+	mut first_backedge_target := func.blocks.len
 	for bi, blk_id in func.blocks {
 		g.ra_block_index[int(blk_id) - g.block_offset_base] = bi + 1
 	}
@@ -270,14 +279,13 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			// Even positions separate operand reads from result writes. Calls
 			// clobber x14-x17 only between those events. Atomic retry loops
 			// also need their operands intact while using x14-x16 as scratch.
-			if instr.op in [.call, .call_indirect, .call_sret] {
+			if instr.op in [.call, .call_indirect, .call_sret] && !g.array_get_is_inline(instr) {
 				g.ra_clobbers << 2 * pos
-			} else if instr.op in [.atomic_load, .atomic_store, .atomic_xchg, .atomic_add, .atomic_sub,
-				.cmpxchg] {
+			} else if instr.op in [.atomic_xchg, .atomic_add, .atomic_sub, .cmpxchg] {
 				g.ra_clobbers << 2 * pos - 1
 				g.ra_clobbers << 2 * pos + 1
 			}
-			if bi == 0 && g.ra_clobbers.len == 0 {
+			if g.ra_clobbers.len == 0 {
 				entry_prefix = pos + 1
 			}
 			if instr.op == .assign && instr.operands.len >= 2 {
@@ -303,7 +311,12 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 					g.regalloc_mark_crossing(index)
 				}
 			}
-			if instr.op == .inline_string_init && instr.operands.len == 3 && !g.freestanding
+			if instr.op in [.call, .inline_string_init] && !g.freestanding && g.is_large_struct_type(val.typ)
+				&& vi + 2 < g.m.blocks[blk_id].instrs.len && g.initializes_local(val_id, g.m.blocks[blk_id].instrs, vi) {
+				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
+				g.regalloc_add_interval(val_id, pos)
+				g.ra_list[g.ra_list.len - 1].folded_home = init_copy_home
+			} else if instr.op == .inline_string_init && instr.operands.len == 3 && !g.freestanding
 				&& g.m.values[instr.operands[0]].kind == .string_literal
 				&& g.m.values[instr.operands[1]].kind == .constant && g.m.values[instr.operands[2]].kind == .constant {
 				g.regalloc_assign_home(val_id, literal_home, 0)
@@ -313,11 +326,6 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
 				g.regalloc_add_interval(val_id, pos)
 				g.ra_list[g.ra_list.len - 1].folded_home = folded_copy_home
-			} else if instr.op == .call && !g.freestanding && g.is_large_struct_type(val.typ)
-				&& vi + 2 < g.m.blocks[blk_id].instrs.len && g.initializes_local(val_id, g.m.blocks[blk_id].instrs, vi) {
-				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
-				g.regalloc_add_interval(val_id, pos)
-				g.ra_list[g.ra_list.len - 1].folded_home = init_copy_home
 			} else if g.regalloc_eligible(val_id, instr) {
 				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
 				g.regalloc_add_interval(val_id, pos)
@@ -327,6 +335,14 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		g.ra_block_last[bi] = pos - 1
 		if func.params.len > 0 {
 			left, right := g.regalloc_successors(blk_id)
+			// Before the first clobber, only a backward edge can bring
+			// control here with the incoming registers already overwritten.
+			for successor in [left, right] {
+				target := g.regalloc_block_index(successor)
+				if target >= 0 && target <= bi && target < first_backedge_target {
+					first_backedge_target = target
+				}
+			}
 			if left == func.blocks[0] || right == func.blocks[0] {
 				entry_has_predecessor = true
 			}
@@ -342,6 +358,8 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	// In a leaf, the incoming registers survive every edge.
 	if g.ra_clobbers.len == 0 {
 		entry_prefix = pos
+	} else if first_backedge_target < func.blocks.len {
+		entry_prefix = arm64_min_int(entry_prefix, g.ra_block_first[first_backedge_target])
 	}
 	// A branch back into the prologue's first block would need to restore
 	// the original parameter values on each visit.
@@ -355,7 +373,22 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		for val_id in g.m.blocks[blk_id].instrs {
 			val := g.m.values[val_id]
 			if val.kind == .instruction {
-				g.regalloc_scan_operands(g.m.instrs[val.index], pos, bi, pos < entry_prefix)
+				instr := g.m.instrs[val.index]
+				mut incoming := pos < entry_prefix
+				// Forward an unchanged scalar argument prefix to the first
+				// call. No earlier argument move can overwrite its source.
+				if bi == 0 && pos == entry_prefix && instr.op == .call && instr.operands.len > 1
+					&& instr.operands.len <= 9 && instr.operands.len <= func.params.len + 1 {
+					incoming = true
+					for i in 1 .. instr.operands.len {
+						id := instr.operands[i]
+						if id != func.params[i - 1] || !g.regalloc_scalar(id) || g.is_float_type(g.m.values[id].typ) {
+							incoming = false
+							break
+						}
+					}
+				}
+				g.regalloc_scan_operands(instr, pos, bi, incoming)
 			}
 			pos++
 		}
@@ -363,10 +396,61 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	if !has_unmodeled_flow && g.ra_crossing.len > 0 {
 		g.extend_cross_block_intervals(func)
 	}
+	// Resolve copies before allocating registers. Forwarding a pointer
+	// makes it live through the argument computations up to the call.
+	for iv in g.ra_list {
+		if iv.crosses || iv.end <= iv.start { continue }
+		if iv.folded_home == folded_address_home && iv.uses == 1 && iv.end > iv.start + 1 {
+			// A scaled load or store can use its original base even when the
+			// address calculation is separated from it by other instructions.
+			src := g.m.instrs[g.m.values[iv.value].index].operands[0]
+			index := g.regalloc_interval_index(src)
+			if index >= 0 {
+				g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
+			} else {
+				base := g.m.values[src]
+				if base.kind != .instruction || g.m.instrs[base.index].op != .alloca { continue }
+			}
+			g.regalloc_assign_home(iv.value, folded_address_home, 0)
+		}
+		if iv.folded_home != folded_copy_home { continue }
+		bi := g.ra_value_block[iv.value - g.slot_value_base]
+		first := g.ra_block_first[bi]
+		ids := g.m.blocks[func.blocks[bi]].instrs
+		home := g.copy_home(iv.value, ids, iv.start - first, iv.end - first) or { continue }
+		if home == indirect_arg_home {
+			src := g.m.instrs[g.m.values[iv.value].index].operands[0]
+			index := g.regalloc_interval_index(src)
+			if index < 0 { continue }
+			g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
+		}
+		g.regalloc_assign_home(iv.value, home, 0)
+	}
 	g.ra_integers.clear()
+	// Frequently read parameters compete for saved registers with the
+	// same spill cost as ordinary values. Keep them live on every edge.
+	for pi, use in g.param_uses {
+		id := func.params[pi]
+		if pi >= 8 || !g.regalloc_scalar(id) || g.is_float_type(g.m.values[id].typ) { break }
+		if use.needs_slot && use.count >= 4 && g.m.values[id].index == pi {
+			g.ra_integers << LiveInterval{ value: id, uses: use.count, start: 0, end: pos }
+		}
+	}
 	g.ra_floats.clear()
 	g.ra_live.clear()
 	for iv in g.ra_list {
+		// Keep an unused scalar return in x0 instead of reserving a slot
+		// and spilling it. Inlined array access preserves the incoming x0.
+		if iv.uses == 0 && !iv.crosses && iv.folded_home == 0 {
+			value := g.m.values[iv.value]
+			if value.kind == .instruction && !g.is_float_type(value.typ) {
+				call := g.m.instrs[value.index]
+				if call.op in [.call, .call_indirect] && !g.array_get_is_inline(call) {
+					g.regalloc_assign_home(iv.value, 1, 0)
+					continue
+				}
+			}
+		}
 		if iv.end > iv.start && !(has_unmodeled_flow && iv.crosses) {
 			if iv.folded_home == init_copy_home {
 				if !iv.crosses && iv.end == iv.start + 2 {
@@ -374,14 +458,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				}
 				continue
 			}
-			if iv.folded_home == folded_copy_home {
-				if !iv.crosses {
-					bi := g.ra_value_block[iv.value - g.slot_value_base]
-					first := g.ra_block_first[bi]
-					if home := g.copy_home(iv.value, g.m.blocks[func.blocks[bi]].instrs, iv.start - first, iv.end - first) {
-						g.regalloc_assign_home(iv.value, home, 0)
-					}
-				}
+			if iv.folded_home == folded_copy_home || g.value_home_reg(iv.value) == folded_address_home {
 				continue
 			}
 			if iv.folded_home != 0 && !iv.crosses && iv.end == iv.start + 1 {
@@ -401,7 +478,21 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	// Prefer volatile registers for integers between clobbers. Both lists are
 	// ordered by position, so a single cursor finds the next clobber.
 	mut clobber := 0
-	mut busy_until := [4]int{}
+	// Unused argument registers are also scratch until call setup begins.
+	mut busy_until := [11]int{}
+	mut first_free_arg := 1 // x0 also carries folded results.
+	mut arg_reg := 0
+	for pi, pid in func.params {
+		typ := g.m.values[pid].typ
+		if g.is_float_type(typ) { continue }
+		arg_reg += if g.m.type_size(typ) > 8 && !g.is_large_struct_type(typ) { 2 } else { 1 }
+		// Only scalars retained in the incoming register need it after
+		// the prologue. Spilled and unused parameters release it.
+		if pi < g.param_uses.len && g.param_uses[pi].count > 0
+			&& !g.param_uses[pi].needs_slot && g.regalloc_scalar(pid) {
+			first_free_arg = arg_reg
+		}
+	}
 	for iv in g.ra_live {
 		if g.is_float_type(g.m.values[iv.value].typ) {
 			g.ra_floats << iv
@@ -416,10 +507,34 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			&& g.ra_clobbers[clobber - 1] == 2 * iv.start
 		last_read := 2 * iv.end + int(iv.crosses)
 		if !starts_at_clobber && (clobber == g.ra_clobbers.len || last_read <= g.ra_clobbers[clobber]) {
+			// A direct call reads scalar arguments in ABI order. Place the
+			// last use in its destination if no earlier argument can overwrite it.
+			if !iv.crosses && iv.uses == 1 && clobber < g.ra_clobbers.len && last_read == g.ra_clobbers[clobber] {
+				bi := g.ra_value_block[iv.value - g.slot_value_base]
+				ids := g.m.blocks[func.blocks[bi]].instrs
+				call := g.m.instrs[g.m.values[ids[iv.end - g.ra_block_first[bi]]].index]
+				arg := g.scalar_call_register(call, iv.value)
+				// No intervening instruction can use the reserved x0.
+				if arg == 0 && iv.start + 1 == iv.end {
+					g.regalloc_assign_home(iv.value, 1, 0)
+					continue
+				}
+				if arg >= first_free_arg && busy_until[11 - arg] <= iv.start {
+					g.regalloc_assign_home(iv.value, arg + 1, 0)
+					busy_until[11 - arg] = iv.end
+					continue
+				}
+			}
 			mut assigned := false
 			for i in 0 .. busy_until.len {
+				// x7 down to x1, encoded as 8 down to 2. A last use at
+				// a call can overlap an earlier argument register write.
+				if i >= 4 && (11 - i < first_free_arg || (clobber < g.ra_clobbers.len
+					&& 2 * iv.end == g.ra_clobbers[clobber])) {
+					break
+				}
 				if busy_until[i] <= iv.start {
-					g.regalloc_assign_home(iv.value, 14 + i, 0)
+					g.regalloc_assign_home(iv.value, if i < 4 { 14 + i } else { 12 - i }, 0)
 					busy_until[i] = iv.end
 					assigned = true
 					break
@@ -435,8 +550,25 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	return g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
 }
 
-// initializes_local recognizes call, alloca, store. The destination has no
-// address before the call and the store is the only use of its result.
+// Stop at the first argument whose ABI placement is not one integer register.
+fn (g &Gen) scalar_call_register(call ssa.Instruction, id int) int {
+	if call.op != .call || call.operands.len < 2 { return -1 }
+	ref := g.m.values[call.operands[0]]
+	if ref.kind != .func_ref || ref.index < 0 || ref.index >= g.m.funcs.len
+		|| g.m.funcs[ref.index].is_variadic || ref.name in ['string__eq', 'fast_string_eq', 'array_get',
+		'array_new', '__new_array_noscan'] {
+		return -1
+	}
+	for i in 1 .. call.operands.len {
+		arg := call.operands[i]
+		if i > 8 || !g.regalloc_scalar(arg) || g.is_float_type(g.m.values[arg].typ) { break }
+		if arg == id { return i - 1 }
+	}
+	return -1
+}
+
+// initializes_local recognizes a producer followed by alloca and store.
+// The new slot can double as the temporary result when the store is its only use.
 fn (g &Gen) initializes_local(id int, ids []ssa.ValueID, i int) bool {
 	slot := g.m.values[ids[i + 1]]
 	next := g.m.values[ids[i + 2]]
@@ -457,13 +589,25 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 	user := g.m.values[ids[end]]
 	if user.kind != .instruction || src.kind == .string_literal { return none }
 	consumer := g.m.instrs[user.index]
+	if consumer.op == .store && end == start + 2 && g.initializes_local(id, ids, start) {
+		return init_copy_home
+	}
+	if consumer.op == .ret && end == start + 1 && g.is_large_struct_type(load.typ)
+		&& load.typ == g.cur_func_ret_type {
+		size := g.m.type_size(load.typ)
+		if size <= 256 && size % 8 == 0 { return folded_copy_home }
+	}
 	if consumer.op == .store && end == start + 1 && consumer.operands.len == 2
 		&& consumer.operands[0] == id && consumer.operands[1] != id {
 		size := g.m.type_size(load.typ)
 		if size <= 256 && size % 8 == 0 { return folded_copy_home }
 	}
-	if src.kind != .instruction || g.m.instrs[src.index].op != .alloca
-		|| g.m.type_store.types[src.typ].elem_type != load.typ || g.m.type_align(load.typ) > 16 {
+	if src.kind != .instruction || g.ptr_elem_type(load.operands[0]) != load.typ
+		|| g.m.type_align(load.typ) > 16 {
+		return none
+	}
+	local := g.m.instrs[src.index].op == .alloca
+	if !local && (!g.is_large_struct_type(load.typ) || g.m.type_size(load.typ) % 8 != 0) {
 		return none
 	}
 	if consumer.op == .call && consumer.operands.len > 1 && id in consumer.operands[1..] {
@@ -472,7 +616,7 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 			|| g.m.funcs[ref.index].is_c_extern {
 			return none
 		}
-	} else if consumer.op != .ret {
+	} else if consumer.op != .ret || !local {
 		return none
 	}
 	for i in start + 1 .. end {
@@ -484,12 +628,11 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 			return none
 		}
 	}
-	return local_copy_home
+	return if local { local_copy_home } else { indirect_arg_home }
 }
 
 // can_fold_address requires a scaled unsigned offset and a scalar access.
-// The adjacent consumer reads the base before any other instruction can
-// reuse its register. Aggregate copies still need a materialized pointer.
+// Aggregate copies still need a materialized pointer.
 fn (g &Gen) can_fold_address(id int, consumer ssa.Instruction) bool {
 	value := g.m.values[id]
 	if value.kind != .instruction {
@@ -537,34 +680,45 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			}
 			continue
 		}
-		if g.ra_list[index].folded_home != folded_copy_home && g.ra_list[index].start == pos - 1 && instr.op in [
-			.br,
-			.ret,
-			.load,
-			.get_element_ptr,
-		] {
+		g.ra_list[index].uses++
+		if g.ra_list[index].folded_home != folded_copy_home && g.ra_list[index].start == pos - 1
+			&& instr.op in [.br, .ret, .load, .store, .get_element_ptr, .bitcast, .trunc, .zext,
+				.sext, .add, .sub, .and_, .or_, .xor, .eq, .ne, .lt, .gt, .le, .ge, .ult, .ugt,
+				.ule, .uge, .assign] {
 			value := g.m.values[operand]
 			if value.kind == .instruction && !g.is_float_type(value.typ)
-				&& (instr.op == .ret || g.m.instrs[value.index].op in [.call, .call_indirect]) {
+				&& (instr.op == .ret || (g.m.instrs[value.index].op in [.call, .call_indirect]
+					&& !g.array_get_is_inline(g.m.instrs[value.index]))) {
 				// Compute an immediate return in x0, or keep a call result there
 				// when the next instruction reads it before any argument setup.
 				g.ra_list[index].folded_home = 1
 			}
 		}
-		if instr.op == .br {
+		if instr.op == .br || (instr.op == .select && i == 0 && g.scalar_select(instr)
+			&& operand_id != instr.operands[1] && operand_id != instr.operands[2]) {
 			g.ra_list[index].branch_use = true
-		} else if g.ra_list[index].start == pos - 1 && ((instr.op == .load && i == 0)
+		} else if g.ra_list[index].uses == 1 && ((instr.op == .load && i == 0)
 			|| (instr.op == .store && i == 1 && instr.operands[0] != operand_id)) {
 			if g.can_fold_address(operand, instr) {
 				g.ra_list[index].folded_home = folded_address_home
+			}
+		} else if instr.op in [.zext, .sext] && g.ra_list[index].start == pos - 1 {
+			src := g.m.values[operand]
+			if src.kind == .instruction && g.m.instrs[src.index].op == .load
+				&& g.narrow_int_width(src.typ) != 0
+				&& g.m.instrs[src.index].operands.len == 1 {
+				g.ra_list[index].folded_home = extended_load_home
 			}
 		} else if instr.op == .add && i == 1 && g.ra_list[index].start == pos - 1
 			&& instr.operands[0] != operand_id && !g.is_float_type(instr.typ) {
 			// Narrow products must wrap before being added to a wider base.
 			value := g.m.values[operand]
-			if value.kind == .instruction && g.m.instrs[value.index].op == .mul {
+			if value.kind == .instruction {
+				producer := g.m.instrs[value.index]
 				typ := g.m.type_store.types[value.typ]
-				if typ.kind == .int_t && typ.width == 64 {
+				if typ.kind == .int_t && typ.width == 64 && producer.operands.len == 2
+					&& (producer.op == .mul || (producer.op == .shl
+						&& (g.unsigned_imm12(producer.operands[1]) or { 64 }) < 64)) {
 					g.ra_list[index].folded_home = folded_product_home
 				}
 			}
@@ -755,8 +909,8 @@ fn (mut g Gen) regalloc_assign_home(val_id int, reg int, home_base int) {
 	g.value_home_ids << index
 }
 
-// linear_scan hands out x19-x28 by interval start, evicting the interval that
-// ends furthest away, and returns the number of register pairs in use.
+// linear_scan hands out x19-x28 by interval start, spilling the least used
+// interval first. Break ties by spilling the one ending furthest away.
 fn (mut g Gen) linear_scan(intervals []LiveInterval, first_reg int, last_reg int, home_base int) int {
 	mut free_regs := [32]int{}
 	mut free_len := 0
@@ -787,6 +941,7 @@ fn (mut g Gen) linear_scan(intervals []LiveInterval, first_reg int, last_reg int
 			g.regalloc_assign_home(iv.value, reg, home_base)
 			highest = arm64_max_int(highest, reg)
 			active[active_len] = RaActive{
+				uses:  iv.uses
 				value: iv.value
 				end:   iv.end
 				reg:   reg
@@ -796,15 +951,16 @@ fn (mut g Gen) linear_scan(intervals []LiveInterval, first_reg int, last_reg int
 		}
 		mut furthest := 0
 		for j in 0 .. active_len {
-			if active[j].end > active[furthest].end {
+			if active[j].uses < active[furthest].uses || (active[j].uses == active[furthest].uses && active[j].end > active[furthest].end) {
 				furthest = j
 			}
 		}
-		if active[furthest].end > iv.end {
+		if active[furthest].uses < iv.uses || (active[furthest].uses == iv.uses && active[furthest].end > iv.end) {
 			victim := active[furthest]
 			g.value_homes[victim.value - g.slot_value_base] = 0
 			g.regalloc_assign_home(iv.value, victim.reg, home_base)
 			active[furthest] = RaActive{
+				uses:  iv.uses
 				value: iv.value
 				end:   iv.end
 				reg:   victim.reg
@@ -842,8 +998,10 @@ fn instruction_writes_rd(word u32) bool {
 		// add, sub, and, orr, eor, mul, variable shifts, div, csel/cset,
 		// sign and zero extends
 		0x8b, 0xcb, 0x0b, 0x4b, 0x8a, 0xaa, 0xca, 0x9b, 0x9a, 0x93, 0x53, 0xd3, 0x91, 0xd1 { true }
-		// Logical immediates share their top byte with move-wide instructions.
-		0x92, 0xb2, 0xd2 { word & (1 << 23) == 0 }
+		// MOVZ and MOVN define all bits. MOVK (0xf2) needs its original destination.
+		0x92, 0xb2, 0xd2 { true }
+		// LDAR writes its low five-bit destination.
+		0x08, 0x48, 0x88, 0xc8 { word & 0x3ffffc00 == 0x08dffc00 }
 		// ldr x, w, h, b (unsigned offset)
 		0xf9 { word & (1 << 22) != 0 }
 		// Include sign-extending loads. Only opc=00 is a store here.
