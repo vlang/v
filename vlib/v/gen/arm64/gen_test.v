@@ -504,3 +504,28 @@ fn test_c_variadic_argument_registers_follow_target_abi() {
 		assert (asm_fmov_d_x(0, Reg(9)) in words) == (target_os == 'linux')
 	}
 }
+
+fn test_argument_spill_pairs_respect_float_and_stack_arguments() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	float_type := m.type_store.get_float(64)
+	f := m.new_function('mixed_args', word)
+	block := m.add_block(f, 'entry')
+	mut last := ssa.ValueID(0)
+	for i in 0 .. 10 {
+		typ := if i == 1 { float_type } else { word }
+		last = m.add_value(.argument, typ, 'arg${i}', i)
+		m.func_add_param(f, last)
+	}
+	m.add_instr(.ret, block, ssa.TypeID(0), [last])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	// The float separates x0 and x1. The ninth integer arrives on the stack.
+	assert asm_str_imm(Reg(0), sp, 9) in g.text_words
+	assert asm_fmov_x_d(Reg(8), 0) in g.text_words
+	assert asm_stp_offset(Reg(2), Reg(1), fp, -4) in g.text_words
+	assert asm_stp_offset(Reg(4), Reg(3), fp, -6) in g.text_words
+	assert asm_stp_offset(Reg(6), Reg(5), fp, -8) in g.text_words
+	assert asm_str_imm(Reg(7), sp, 1) in g.text_words
+	assert asm_ldr_imm(Reg(8), fp, 2) in g.text_words
+}

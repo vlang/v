@@ -636,7 +636,8 @@ fn (mut g Gen) gen_func(func_idx int) {
 	mut reg_idx := 0
 	mut float_reg_idx := 0
 	mut stack_arg_off := 16
-	for _, pid in func.params {
+	for pi := 0; pi < func.params.len; pi++ {
+		pid := func.params[pi]
 		param_val := g.m.values[pid]
 		param_size := g.m.type_size(param_val.typ)
 		if g.is_float_type(param_val.typ) {
@@ -667,6 +668,18 @@ fn (mut g Gen) gen_func(func_idx int) {
 		}
 		n_words := if param_size > 8 { (param_size + 7) / 8 } else { 1 }
 		off := g.stack_slot(pid) or { 0 }
+		if n_words == 1 && reg_idx < 7 && pi + 1 < func.params.len {
+			next := func.params[pi + 1]
+			next_type := g.m.values[next].typ
+			if !g.is_float_type(next_type) && g.m.type_size(next_type) <= 8
+				&& (g.stack_slot(next) or { 0 }) == off - 8 {
+				// Slots grow downwards, so the second argument goes at the lower address.
+				g.emit_store_pair_fp(reg_idx + 1, reg_idx, off - 8)
+				reg_idx += 2
+				pi++
+				continue
+			}
+		}
 		if reg_idx + n_words <= 8 {
 			if n_words == 2 {
 				g.emit_store_pair_fp(reg_idx, reg_idx + 1, off)
