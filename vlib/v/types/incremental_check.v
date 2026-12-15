@@ -334,12 +334,7 @@ fn (tc &TypeChecker) incremental_declarations(own map[string]bool) (u64, string)
 		b.go_back_to(0)
 		if node.kind == .fn_decl {
 			// Its children are its parameters, then the statements of its body.
-			mut params := []flat.NodeId{}
-			for child_id in tc.a.children_of(&node) {
-				if tc.valid_node_id(child_id) && tc.a.node(child_id).kind == .param {
-					params << child_id
-				}
-			}
+			params := tc.a.children_of(&node).filter(tc.valid_node_id(it) && tc.a.node(it).kind == .param)
 			incremental_write_node(mut b, &node, params.len)
 			for param in params {
 				tc.incremental_write_tree(mut b, param)
@@ -847,10 +842,7 @@ pub fn (mut tc TypeChecker) complete_incremental_check_step(limit int) bool {
 	} else {
 		state.next + limit
 	}
-	mut items := []CheckWorkItem{cap: end - state.next}
-	for i in state.to_complete[state.next..end] {
-		items << state.functions[i].item
-	}
+	items := state.to_complete[state.next..end].map(state.functions[it].item)
 	state.next = end
 	if limit == max_int {
 		// What waits for them has them checked on the worker pool.
@@ -1119,10 +1111,7 @@ fn (mut tc TypeChecker) verify_incremental_check() {
 			state.trace << 'incremental: ${f.key}: not checked again'
 			continue
 		}
-		mut found := []string{}
-		for err in captured.errors {
-			found << incremental_verify_line(incremental_errors, err)
-		}
+		mut found := captured.errors.map(incremental_verify_line(incremental_errors, it))
 		for notice in captured.notices {
 			found << incremental_verify_line(incremental_notices, notice)
 		}
@@ -1173,10 +1162,7 @@ pub fn (tc &TypeChecker) incremental_record(unhandled_start int) string {
 		}
 	}
 	order.sort_with_compare(compare_incremental_fn_order)
-	mut by_node := []int{cap: order.len}
-	for entry in order {
-		by_node << entry.index
-	}
+	by_node := order.map(it.index)
 	mut unhandled := map[int][]TypeError{}
 	for notice in tc.notices[int_min(unhandled_start, tc.notices.len)..] {
 		i := state.function_around(by_node, int(notice.node))
@@ -1530,10 +1516,7 @@ fn (mut record IncrementalRecord) decode_instances(text string, at int) {
 		if fields.len < 11 || fields[0] != 'i' || fields.len != 11 + fields[10].int() {
 			return
 		}
-		mut details := []string{cap: fields.len - 11}
-		for detail in fields[11..] {
-			details << incremental_unescape(detail)
-		}
+		details := fields[11..].map(incremental_unescape(it))
 		instances << IncrementalInstanceError{
 			key: '${fields[1]}\t${fields[2]}'
 			d:   IncrementalDiagnostic{
@@ -1574,10 +1557,7 @@ fn (record &IncrementalRecord) details(i int) IncrementalDetails {
 				if fields.len < 12 || fields.len != 12 + fields[11].int() {
 					continue
 				}
-				mut texts := []string{cap: fields.len - 12}
-				for detail in fields[12..] {
-					texts << incremental_unescape(detail)
-				}
+				texts := fields[12..].map(incremental_unescape(it))
 				details.diagnostics << IncrementalDiagnostic{
 					list:     fields[1].int()
 					kind:     fields[2].int()

@@ -299,10 +299,5 @@ fn (tc &TypeChecker) lexical_smartcasts_unused(idx int) bool {
 		key := node.value_text()
 		return key.len > 0 && valid_string_data(key) && key !in filter.index
 	}
-	for key in filter.keys {
-		if tc.expr_key_matches(flat.NodeId(idx), key) {
-			return false
-		}
-	}
-	return true
+	return !filter.keys.any(tc.expr_key_matches(flat.NodeId(idx), it))
 }

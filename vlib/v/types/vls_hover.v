@@ -30,12 +30,8 @@ fn (mut tc TypeChecker) vls_hover_declaration(target VlsTarget) string {
 		}
 	}
 	return match node.kind {
-		.ident {
-			tc.vls_hover_ident(id, node)
-		}
-		.selector {
-			tc.vls_hover_selector(node)
-		}
+		.ident { tc.vls_hover_ident(id, node) }
+		.selector { tc.vls_hover_selector(node) }
 		.enum_val {
 			typ := tc.expr_type(id) or { tc.vls_match_subject_type(id) or { return '' } }
 			enum_type := vls_unwrap_type(typ)
@@ -73,9 +69,7 @@ fn (mut tc TypeChecker) vls_hover_declaration(target VlsTarget) string {
 			typ := tc.vls_field_type(owner, node.value) or { return '' }
 			'${node.value} ${tc.vls_type_text(typ)}'
 		}
-		else {
-			''
-		}
+		else { '' }
 	}
 }
 
@@ -316,26 +310,15 @@ fn (tc &TypeChecker) vls_expr_type(id flat.NodeId) ?Type {
 		// `it`, `a`, `b` or `err` in a body the checker did not type, as that
 		// of a generic function.
 		if binding.implicit {
-			typ := tc.vls_implicit_type(binding)?
-			if constrained := tc.vls_constrained_type(id, typ) {
-				return constrained
-			}
-			return if type_contains_unknown(typ) { none } else { typ }
+			return tc.vls_binding_type(id, tc.vls_implicit_type(binding)?)
 		}
 		decl_id := binding.decl_id
 		decl := tc.a.node(decl_id)
 		if decl.kind == .param {
-			declared := tc.parse_type(decl.typ)
-			if constrained := tc.vls_constrained_type(id, declared) {
-				return constrained
-			}
-			return if type_contains_unknown(declared) { none } else { *declared }
+			return tc.vls_binding_type(id, tc.parse_type(decl.typ))
 		}
 		if elem := tc.vls_lambda_param_type(decl_id) {
-			if constrained := tc.vls_constrained_type(id, elem) {
-				return constrained
-			}
-			return if type_contains_unknown(elem) { none } else { elem }
+			return tc.vls_binding_type(id, elem)
 		}
 		// A local that holds a `T` has what the constraint of `T` declares.
 		typ := tc.vls_local_type(decl_id)?
@@ -477,6 +460,13 @@ fn (tc &TypeChecker) vls_value_type_text(typ Type) string {
 		}
 	}
 	return tc.vls_type_text(typ)
+}
+
+fn (tc &TypeChecker) vls_binding_type(id flat.NodeId, typ Type) ?Type {
+	if constrained := tc.vls_constrained_type(id, typ) {
+		return constrained
+	}
+	return if type_contains_unknown(typ) { none } else { typ }
 }
 
 // vls_constrained_type is the interface that stands for `typ` when it is a type
@@ -1668,39 +1658,53 @@ fn (tc &TypeChecker) vls_written_type_text(text_id u32) string {
 // vls_type_text writes a type as V1's hover did: the program's own types with
 // their `main.` module, a library's types with theirs, builtin types bare.
 fn (tc &TypeChecker) vls_type_text(t Type) string {
-	return match t {
-		Struct, Interface, Enum, SumType, Alias { tc.vls_named_type_text(t.name_id) }
+	match t {
+		Struct {
+			return tc.vls_named_type_text(t.name_id)
+		}
+		Interface {
+			return tc.vls_named_type_text(t.name_id)
+		}
+		Enum {
+			return tc.vls_named_type_text(t.name_id)
+		}
+		SumType {
+			return tc.vls_named_type_text(t.name_id)
+		}
+		Alias {
+			return tc.vls_named_type_text(t.name_id)
+		}
 		Pointer {
 			if t.base_type is Void {
 				return 'voidptr'
 			}
-			'&${tc.vls_type_text(t.base_type)}'
+			return '&${tc.vls_type_text(t.base_type)}'
 		}
 		Array {
-			'[]${tc.vls_type_text(t.elem_type)}'
+			return '[]${tc.vls_type_text(t.elem_type)}'
 		}
 		ArrayFixed {
 			len_text := if t.len_expr.len > 0 { t.len_expr } else { t.len.str() }
-			'[${len_text}]${tc.vls_type_text(t.elem_type)}'
+			return '[${len_text}]${tc.vls_type_text(t.elem_type)}'
 		}
 		Map {
-			'map[${tc.vls_type_text(t.key_type)}]${tc.vls_type_text(t.value_type)}'
+			return 'map[${tc.vls_type_text(t.key_type)}]${tc.vls_type_text(t.value_type)}'
 		}
 		OptionType {
 			// A function that returns only an error is written `!`, not `!void`.
 			if t.base_type is Void {
 				return '?'
 			}
-			'?${tc.vls_type_text(t.base_type)}'
+			return '?${tc.vls_type_text(t.base_type)}'
 		}
 		ResultType {
 			if t.base_type is Void {
 				return '!'
 			}
-			'!${tc.vls_type_text(t.base_type)}'
+			return '!${tc.vls_type_text(t.base_type)}'
 		}
 		Channel {
-			'chan ${tc.vls_type_text(t.elem_type)}'
+			return 'chan ${tc.vls_type_text(t.elem_type)}'
 		}
 		FnType {
 			// V1 wrote a function type with a space: `fn (int) string`.
@@ -1720,14 +1724,17 @@ fn (tc &TypeChecker) vls_type_text(t Type) string {
 				}
 			}
 			ret := if t.return_type is Void { '' } else { ' ${tc.vls_type_text(t.return_type)}' }
-			'fn (${params.join(', ')})${ret}'
+			return 'fn (${params.join(', ')})${ret}'
 		}
 		Unknown {
 			// A type parameter, in a generic body: by its name, `T`.
-			generic_placeholder_from_unknown(t) or { t.name() }
+			if param := generic_placeholder_from_unknown(t) {
+				return param
+			}
+			return t.name()
 		}
 		else {
-			t.name()
+			return t.name()
 		}
 	}
 }

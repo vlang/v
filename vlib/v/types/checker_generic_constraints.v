@@ -1460,12 +1460,7 @@ pub fn (mut tc TypeChecker) infer_type_params_from_constraints(decl flat.Node, m
 			if text_id == 0 {
 				continue
 			}
-			mut missing := []u32{}
-			for other in names {
-				if other !in inferred && other in flat.source_type_syntax(text_id).words() {
-					missing << other
-				}
-			}
+			missing := names.filter(it !in inferred && it in flat.source_type_syntax(text_id).words())
 			if missing.len == 0 {
 				continue
 			}
@@ -1485,12 +1480,7 @@ pub fn (mut tc TypeChecker) infer_type_params_from_constraints(decl flat.Node, m
 // a call passes there: the types of its methods and fields against those of
 // the members of the interface, `User` for a `get() User` against `get() T`.
 pub fn (mut tc TypeChecker) infer_type_params_from_interface(param_id u32, actual_id u32, names []u32, mut inferred map[u32]u32) {
-	mut missing := []u32{}
-	for name in names {
-		if name !in inferred && name in flat.source_type_syntax(param_id).words() {
-			missing << name
-		}
-	}
+	missing := names.filter(it !in inferred && it in flat.source_type_syntax(param_id).words())
 	if missing.len == 0 || !flat.source_type_syntax(trimmed_source_type_id(param_id)).application_valid() {
 		return
 	}
@@ -1713,10 +1703,7 @@ fn (mut tc TypeChecker) check_generic_call_in_body(id flat.NodeId, node flat.Nod
 			if param_id == 0 || param_id !in scope.names {
 				continue
 			}
-			mut bound_ids := []u32{cap: own.len}
-			for own_name in own {
-				bound_ids << binding_type_id(binding, own_name)
-			}
+			bound_ids := own.map(binding_type_id(binding, it))
 			display_id := subst_generic_text(need.name, bound_ids, own)
 			if reason := tc.constraint_unmet_reason(constraints, param_id, need, display_id) {
 				display := flat.source_type_name(display_id)
@@ -2590,9 +2577,7 @@ fn (tc &TypeChecker) constraint_binary_allowed(typ Type, op string, other Constr
 	}
 	kind := tc.constraint_type_kind(typ)
 	return match kind {
-		.unchecked {
-			true
-		}
+		.unchecked { true }
 		.integer, .isize, .rune {
 			if other == .same || other.is_int_like() {
 				return op in constraint_integer_ops
@@ -2618,9 +2603,7 @@ fn (tc &TypeChecker) constraint_binary_allowed(typ Type, op string, other Constr
 			}
 			other.is_rune() && left && op == '+'
 		}
-		.boolean {
-			(other == .same || other.is_bool()) && op in ['==', '!=', '&&', '||']
-		}
+		.boolean { (other == .same || other.is_bool()) && op in ['==', '!=', '&&', '||'] }
 		.flag_enum {
 			if other == .same {
 				return op in ['==', '!=', '&', '|', '^']
@@ -2708,19 +2691,13 @@ fn (tc &TypeChecker) constraint_index_allowed(typ Type, index ConstraintOperand)
 	}
 	clean := unalias_type(typ)
 	return match clean {
-		Array, ArrayFixed, String {
-			index.is_int()
-		}
-		Map {
-			tc.constraint_operand_matches(clean.key_type, index)
-		}
+		Array, ArrayFixed, String { index.is_int() }
+		Map { tc.constraint_operand_matches(clean.key_type, index) }
 		Struct, Alias {
 			info := tc.index_overload_call_info(typ, false) or { return false }
 			info.params.len >= 2 && tc.constraint_operand_matches(info.params[1], index)
 		}
-		else {
-			tc.constraint_type_kind(typ) == .unchecked
-		}
+		else { tc.constraint_type_kind(typ) == .unchecked }
 	}
 }
 
@@ -2918,8 +2895,7 @@ fn (mut tc TypeChecker) check_constraint_operator(id flat.NodeId, node flat.Node
 			constraint := interfaces[param]
 			for typ in tc.constraint_operator_types(constraint) {
 				if !tc.constraint_index_allowed(typ, index) {
-					base := tc.a.node(base_id)
-					pos := tc.constraint_bracket_pos(node, base)
+					pos := tc.constraint_bracket_pos(node, tc.a.node(base_id))
 					tc.record_constraint_operator_error(id, pos, 'type `${flat.source_type_name(param)}` cannot be indexed with `${tc.constraint_operand_name(index_id, index)}`', constraint, typ)
 					return
 				}

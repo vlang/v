@@ -3873,11 +3873,9 @@ fn is_concrete_member_error(msg string) bool {
 // lacks an operator, as `int + string` does. A `voidptr` in it is a type the
 // clone did not resolve.
 fn is_concrete_operator_error(msg string) bool {
-	if msg.contains('`voidptr`') {
-		return false
-	}
-	return msg.starts_with('operator `') || msg.starts_with('undefined operation `')
-		|| msg.starts_with('infix expr: cannot use `')
+	return !msg.contains('`voidptr`')
+		&& (msg.starts_with('operator `') || msg.starts_with('undefined operation `')
+		|| msg.starts_with('infix expr: cannot use `'))
 }
 
 // is_concrete_return_error reports whether `err` says that a returned value has
@@ -3977,10 +3975,8 @@ fn (tc &TypeChecker) clone_call_callee_has_checked_arity(call_id flat.NodeId, fn
 		callee_id = tc.a.child(callee, 0)
 		callee = tc.a.node(callee_id)
 	}
-	if callee.kind == .selector {
-		return true
-	}
-	return callee.kind == .ident && callee.value.len != 0 && !tc.clone_local_holds_capturing_closure(flat.NodeId(fn_idx), callee.value)
+	return callee.kind == .selector
+		|| (callee.kind == .ident && callee.value.len != 0 && !tc.clone_local_holds_capturing_closure(flat.NodeId(fn_idx), callee.value))
 }
 
 // clone_local_holds_capturing_closure reports whether the clone `fn_idx`
@@ -4654,8 +4650,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 		if duplicate_parameter_ids[int(param_id)] {
 			continue
 		}
-		p := tc.a.node(param_id)
-		tc.insert_fn_param_binding(param_id, p)
+		tc.insert_fn_param_binding(param_id, tc.a.node(param_id))
 	}
 	tc.insert_implicit_veb_ctx(node)
 	if !fast_valid_build {
@@ -4862,12 +4857,7 @@ fn (mut tc TypeChecker) check_fn_receiver_and_operator_return(node flat.Node, id
 			'&', '|', '^'] {
 		return
 	}
-	mut param_ids := []flat.NodeId{}
-	for child_id in tc.a.children_of(&node) {
-		if tc.a.node(child_id).kind == .param {
-			param_ids << child_id
-		}
-	}
+	param_ids := tc.a.children_of(&node).filter(tc.a.node(it).kind == .param)
 	if param_ids.len != 2 {
 		tc.record_error_at(.call_arg_mismatch, 'operator methods should have exactly 1 argument', id, tc.fn_declaration_diagnostic_pos(node))
 	}
@@ -4909,8 +4899,7 @@ fn (mut tc TypeChecker) check_fn_receiver_and_operator_return(node flat.Node, id
 		tc.record_error_at(.return_mismatch, 'operator `${operator}` must return `bool`', id, tc.fn_return_type_diagnostic_pos(node))
 	}
 	if node.children_count > 0 && operator in ['+', '-', '*', '/', '%', '<<', '>>', '&', '|', '^'] {
-		receiver := tc.a.child_node(&node, 0)
-		receiver_type := tc.parse_type(receiver.typ)
+		receiver_type := tc.parse_type(tc.a.child_node(&node, 0).typ)
 		if receiver_type is Alias && (infix_power_type_is_numeric(receiver_type.base_type)
 			|| unalias_type(receiver_type.base_type) is String)
 			&& parsed_return_type.source_type_id() != receiver_type.source_type_id()
@@ -5296,12 +5285,7 @@ fn (tc &TypeChecker) expr_contains_nil_deref(id flat.NodeId) bool {
 }
 
 fn (tc &TypeChecker) top_level_file_reads_ident(node flat.Node, name string, decl_id flat.NodeId) bool {
-	mut stack := []flat.NodeId{}
-	for child_id in tc.a.children_of(&node) {
-		if is_top_level_statement_kind(tc.a.node(child_id).kind) {
-			stack << child_id
-		}
-	}
+	mut stack := tc.a.children_of(&node).filter(is_top_level_statement_kind(tc.a.node(it).kind))
 	for stack.len > 0 {
 		id := stack.pop()
 		current := tc.a.node(id)
@@ -5316,8 +5300,7 @@ fn (tc &TypeChecker) top_level_file_reads_ident(node flat.Node, name string, dec
 				continue
 			}
 			if i == 0 && current.kind == .assign {
-				lhs := tc.a.child_node(current, i)
-				if lhs.kind == .ident {
+				if tc.a.child_node(current, i).kind == .ident {
 					continue
 				}
 			}
@@ -5339,18 +5322,12 @@ fn (e &TypeError) blocks_unused_check() bool {
 
 fn (tc &TypeChecker) expr_subtree_has_error(id flat.NodeId) bool {
 	root := tc.checked_node(id) or { return false }
-	if tc.errors.any(it.applies_to_expr(id, root)) {
-		return true
-	}
-	return tc.expr_subtree_has_node_error(id)
+	return tc.errors.any(it.applies_to_expr(id, root)) || tc.expr_subtree_has_node_error(id)
 }
 
 fn (tc &TypeChecker) expr_has_blocking_unused_error(id flat.NodeId) bool {
 	root := tc.checked_node(id) or { return false }
-	if tc.errors.any(it.applies_to_expr(id, root) && it.blocks_unused_check()) {
-		return true
-	}
-	return tc.has_descendant_error(id, true)
+	return tc.errors.any(it.applies_to_expr(id, root) && it.blocks_unused_check()) || tc.has_descendant_error(id, true)
 }
 
 // expr_subtree_has_node_error reports errors attached to an expression's node IDs.
@@ -5512,8 +5489,7 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 			}
 			child_id := tc.a.child(current, i)
 			if child_id in write_only_lhs_ids {
-				lhs := tc.a.node(child_id)
-				if lhs.kind == .ident {
+				if tc.a.node(child_id).kind == .ident {
 					continue
 				}
 			}
@@ -5784,10 +5760,7 @@ fn string_interp_format_uses_ident(format string, name string) bool {
 }
 
 fn sql_text_contains_ident(text string, name string) bool {
-	if name == '' {
-		return false
-	}
-	return name in text.split(' ')
+	return name != '' && name in text.split(' ')
 }
 
 fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_params map[u32]bool) bool {
@@ -6382,10 +6355,7 @@ fn (mut tc TypeChecker) clone_parallel_worker_node_caches(items []CheckWorkItem)
 }
 
 fn clone_parallel_type_error(err TypeError) TypeError {
-	mut details := []string{cap: err.details.len}
-	for detail in err.details {
-		details << detail.clone()
-	}
+	details := err.details.map(it.clone())
 	return TypeError{
 		msg:              err.msg.clone()
 		kind:             err.kind

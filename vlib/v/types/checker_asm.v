@@ -476,12 +476,7 @@ fn (mut tc TypeChecker) check_inline_asm_intel_address_widths(id flat.NodeId, no
 	if !arg.is_address {
 		return false
 	}
-	mut register_words := []InlineAsmWord{}
-	for word in arg.words {
-		if word.text in aliases || word.text.to_lower_ascii() in registers {
-			register_words << word
-		}
-	}
+	register_words := arg.words.filter(it.text in aliases || it.text.to_lower_ascii() in registers)
 	if register_words.len > 2 {
 		tc.record_inline_asm_intel_error(id, node, instruction,
 			'register-valued displacement creates a third address register in structured `intel` assembly; use at most a base and index register, or a `raw intel` block with an explicit address expression',
@@ -539,11 +534,9 @@ fn (mut tc TypeChecker) record_inline_asm_intel_error(id flat.NodeId, node flat.
 }
 
 fn inline_asm_intel_mnemonic_is_one_of(name string, mnemonics []string) bool {
-	if name in mnemonics {
-		return true
-	}
-	return name.len > 1 && name[name.len - 1] in [`b`, `w`, `l`, `q`]
-		&& name[..name.len - 1] in mnemonics
+	return name in mnemonics
+		|| (name.len > 1 && name[name.len - 1] in [`b`, `w`, `l`, `q`]
+		&& name[..name.len - 1] in mnemonics)
 }
 
 fn inline_asm_intel_condition_flags(instruction string) u8 {

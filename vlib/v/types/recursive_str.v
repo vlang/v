@@ -382,24 +382,12 @@ fn (mut tc TypeChecker) recursive_str_process_stmt(id flat.NodeId, mut env Recur
 			tc.recursive_str_register_defer(id, *node, mut env)
 			true
 		}
-		.block {
-			tc.recursive_str_process_child_sequence(*node, mut env, ctx)
-		}
-		.if_expr {
-			tc.recursive_str_process_if_stmt(id, mut env, ctx)
-		}
-		.match_stmt {
-			tc.recursive_str_process_match_stmt(id, mut env, ctx)
-		}
-		.select_stmt {
-			tc.recursive_str_process_select_stmt(id, mut env, ctx)
-		}
-		.comptime_if {
-			tc.recursive_str_process_comptime_if_stmt(*node, mut env, ctx)
-		}
-		.for_stmt, .for_in_stmt {
-			tc.recursive_str_process_loop_stmt(id, mut env, ctx)
-		}
+		.block { tc.recursive_str_process_child_sequence(*node, mut env, ctx) }
+		.if_expr { tc.recursive_str_process_if_stmt(id, mut env, ctx) }
+		.match_stmt { tc.recursive_str_process_match_stmt(id, mut env, ctx) }
+		.select_stmt { tc.recursive_str_process_select_stmt(id, mut env, ctx) }
+		.comptime_if { tc.recursive_str_process_comptime_if_stmt(*node, mut env, ctx) }
+		.for_stmt, .for_in_stmt { tc.recursive_str_process_loop_stmt(id, mut env, ctx) }
 		else {
 			tc.recursive_str_eval_expr(id, mut env, ctx)
 			true
@@ -916,10 +904,7 @@ fn (mut tc TypeChecker) recursive_str_eval_expr(id flat.NodeId, mut env Recursiv
 				}
 			}
 			capture_names.sort()
-			mut captures := []RecursiveStrBinding{cap: capture_names.len}
-			for name in capture_names {
-				captures << env.bindings[name]
-			}
+			captures := capture_names.map(env.bindings[it])
 			return RecursiveStrBinding{
 				typ_name:              tc.resolve_type(id).source_type_id()
 				closure_ids:           [id]
@@ -1789,11 +1774,9 @@ fn (tc &TypeChecker) recursive_str_target_matches(call_id flat.NodeId, receiver_
 	}
 	actual := unalias_and_unwrap_pointer_type(tc.resolve_type(receiver_id))
 	expected := unalias_and_unwrap_pointer_type(ctx.receiver_type)
-	if actual is Unknown || expected is Unknown
-		|| actual.source_type_id() == expected.source_type_id() {
-		return true
-	}
-	return actual is Interface && !tc.recursive_str_has_concrete_fn_decl(resolved)
+	return actual is Unknown || expected is Unknown
+		|| actual.source_type_id() == expected.source_type_id()
+		|| (actual is Interface && !tc.recursive_str_has_concrete_fn_decl(resolved))
 }
 
 fn (tc &TypeChecker) recursive_str_receiver_is_concrete_match_variant(call_id flat.NodeId, receiver_id flat.NodeId, ctx RecursiveStrContext) bool {
@@ -3101,8 +3084,7 @@ fn (mut tc TypeChecker) recursive_str_call_return_binding(call_id flat.NodeId, e
 	decl_id := tc.recursive_str_fn_decl_id(resolved) or { return none }
 	decl := tc.a.node(decl_id)
 	returned := tc.recursive_str_returned_params(*decl) or { return none }
-	call := tc.a.node(call_id)
-	actuals := tc.recursive_str_call_param_actuals(*call, *decl)
+	actuals := tc.recursive_str_call_param_actuals(*tc.a.node(call_id), *decl)
 	mut return_env := env.clone_env()
 	for name, actual_id in actuals {
 		return_env.bindings[name] = tc.recursive_str_binding_for_expr(actual_id, env)
@@ -3749,8 +3731,7 @@ fn (mut tc TypeChecker) recursive_str_call_param_effect(call_id flat.NodeId, nam
 	}
 	decl_id := tc.recursive_str_fn_decl_id(resolved) or { return RecursiveStrParamEffect{} }
 	decl := tc.a.node(decl_id)
-	call := tc.a.node(call_id)
-	actuals := tc.recursive_str_call_param_actuals(*call, *decl)
+	actuals := tc.recursive_str_call_param_actuals(*tc.a.node(call_id), *decl)
 	mut result := RecursiveStrParamEffect{}
 	for param_index in 0 .. decl.children_count {
 		param := tc.child_of_kind(decl, param_index, .param) or { continue }

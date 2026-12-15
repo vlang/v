@@ -430,10 +430,8 @@ fn inline_asm_raw_label_end(text string, start int, end int) (int, int) {
 	for i < end && text[i] in [` `, `\t`] {
 		i++
 	}
-	if name_end == start || i >= end || text[i] != `:` {
-		return start, start
-	}
-	if text[start] == `%` || (i + 1 < end && text[i + 1] == `:`) {
+	if name_end == start || i >= end || text[i] != `:`
+		|| (text[start] == `%` || (i + 1 < end && text[i + 1] == `:`)) {
 		return start, start
 	}
 	return name_end, i
@@ -734,9 +732,7 @@ fn (tc &TypeChecker) inline_asm_att_type_width(typ Type, arch_bits int) int {
 // when it fixes none. Immediates, memory operands, floats and unbound names fix no width.
 fn (tc &TypeChecker) inline_asm_att_operand_width(operand InlineAsmRawOperand, types map[string]Type, arch_bits int) int {
 	return match operand.kind {
-		.register {
-			inline_asm_att_register_width(operand.name, arch_bits)
-		}
+		.register { inline_asm_att_register_width(operand.name, arch_bits) }
 		.operand_ref {
 			// Modifiers do not establish a register width for memory or mixed constraints.
 			typ := types[operand.name] or { return 0 }
@@ -745,9 +741,7 @@ fn (tc &TypeChecker) inline_asm_att_operand_width(operand InlineAsmRawOperand, t
 			}
 			tc.inline_asm_att_type_width(typ, arch_bits)
 		}
-		else {
-			0
-		}
+		else { 0 }
 	}
 }
 

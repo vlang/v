@@ -565,10 +565,7 @@ fn (tc &TypeChecker) type_param_branch_classes(node flat.Node, texts map[u32][]u
 			classes[name] = [options.clone()]
 			continue
 		}
-		mut option_names := []u32{cap: options.len}
-		for option in options {
-			option_names << tc.parse_type(option).source_type_id()
-		}
+		option_names := options.map(tc.parse_type(it).source_type_id())
 		// The terms that each type meets, a mark for each term.
 		mut marks := []string{len: options.len}
 		// The conditions are source text that spells the type parameter.
@@ -700,10 +697,7 @@ fn type_param_way_combinations(names []u32, classes map[u32][][]u32, budget int,
 	if ways > budget {
 		mut firsts := map[u32][]u32{}
 		for name in names {
-			mut first := []u32{cap: classes[name].len}
-			for group in classes[name] {
-				first << group[0]
-			}
+			first := classes[name].map(it[0])
 			firsts[name] = first
 		}
 		return type_param_combinations(firsts, budget)
@@ -728,10 +722,7 @@ fn type_param_way_combinations(names []u32, classes map[u32][][]u32, budget int,
 	}
 	combinations = []map[u32]u32{}
 	for texts in way_texts {
-		mut way_sizes := []int{cap: names.len}
-		for name in names {
-			way_sizes << texts[name].len
-		}
+		way_sizes := names.map(texts[it].len)
 		combinations << index_rows_combinations(names, texts, one_at_a_time_index_rows(way_sizes))
 	}
 	return combinations
@@ -1062,8 +1053,7 @@ fn (tc &TypeChecker) first_node_below(id flat.NodeId) int {
 		if int(current) < first {
 			first = int(current)
 		}
-		node := tc.a.node(current)
-		stack << tc.a.children_of(node)
+		stack << tc.a.children_of(tc.a.node(current))
 	}
 	return first
 }

@@ -165,10 +165,8 @@ pub fn is_builtin_type_name(name string) bool {
 // is_builtin_type_name_id reports whether an interned source spelling names a builtin type.
 // Source spelling IDs are distinct from checker-local semantic TypeId values.
 pub fn is_builtin_type_name_id(name_id u32) bool {
-	if flat.source_type_shape(name_id).has(.builtin_alias) {
-		return true
-	}
-	return name_id in [qualify_source_type_map, flat.source_type_nil, flat.source_type_char,
+	return flat.source_type_shape(name_id).has(.builtin_alias)
+		|| name_id in [qualify_source_type_map, flat.source_type_nil, flat.source_type_char,
 		qualify_source_type_i128, qualify_source_type_u128, flat.source_type_none,
 		qualify_source_type_array]
 }

@@ -498,10 +498,8 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			if b !is Unknown {
 				return false
 			}
-			if voidptr(a.UnknownDataRef) == voidptr(b.UnknownDataRef) {
-				return true
-			}
-			return a.reason == b.reason && a.placeholder == b.placeholder && a.generic == b.generic
+			return voidptr(a.UnknownDataRef) == voidptr(b.UnknownDataRef)
+				|| (a.reason == b.reason && a.placeholder == b.placeholder && a.generic == b.generic)
 		}
 		Primitive {
 			return b is Primitive && a.props == b.props && a.size == b.size
@@ -534,30 +532,24 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			if b !is ArrayFixed {
 				return false
 			}
-			if voidptr(a.ArrayFixedDataRef) == voidptr(b.ArrayFixedDataRef) {
-				return true
-			}
-			return a.len == b.len && a.len_expr == b.len_expr
-				&& semantic_types_equal(a.elem_type, b.elem_type)
+			return voidptr(a.ArrayFixedDataRef) == voidptr(b.ArrayFixedDataRef)
+				|| (a.len == b.len && a.len_expr == b.len_expr
+				&& semantic_types_equal(a.elem_type, b.elem_type))
 		}
 		Channel {
 			if b !is Channel {
 				return false
 			}
-			if voidptr(a.ChannelDataRef) == voidptr(b.ChannelDataRef) {
-				return true
-			}
-			return a.is_mut == b.is_mut && semantic_types_equal(a.elem_type, b.elem_type)
+			return voidptr(a.ChannelDataRef) == voidptr(b.ChannelDataRef)
+				|| (a.is_mut == b.is_mut && semantic_types_equal(a.elem_type, b.elem_type))
 		}
 		Map {
 			if b !is Map {
 				return false
 			}
-			if voidptr(a.MapDataRef) == voidptr(b.MapDataRef) {
-				return true
-			}
-			return semantic_types_equal(a.key_type, b.key_type)
-				&& semantic_types_equal(a.value_type, b.value_type)
+			return voidptr(a.MapDataRef) == voidptr(b.MapDataRef)
+				|| (semantic_types_equal(a.key_type, b.key_type)
+				&& semantic_types_equal(a.value_type, b.value_type))
 		}
 		Pointer {
 			return b is Pointer && semantic_types_equal(a.base_type, b.base_type)
@@ -602,10 +594,8 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 			if b !is Alias {
 				return false
 			}
-			if voidptr(a.AliasDataRef) == voidptr(b.AliasDataRef) {
-				return true
-			}
-			return a.name_id == b.name_id && semantic_types_equal(a.base_type, b.base_type)
+			return voidptr(a.AliasDataRef) == voidptr(b.AliasDataRef)
+				|| (a.name_id == b.name_id && semantic_types_equal(a.base_type, b.base_type))
 		}
 		MultiReturn {
 			if b !is MultiReturn {
