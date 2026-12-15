@@ -177,6 +177,7 @@ mut:
 	source_imports         map[string]map[string]string
 	exact_used_fns         bool
 	allow_missing_fn_stubs bool
+	native_prealloc        bool
 	use_native_c_sources   bool
 	c_constants            map[string]NativeCConstant
 	c_struct_layouts       map[string]NativeCStructLayout
@@ -261,10 +262,11 @@ pub:
 	source_imports         map[string]map[string]string // source filename -> import alias -> full module path
 	exact_used_fns         bool                         // materialize only source functions listed in used_fns
 	allow_missing_fn_stubs bool                         // native compile-only fallback for checker-validated calls
-	use_native_c_sources   bool                         // link V-shipped C implementations instead of SSA replacements
-	literal_output         bool                         // driver-proved literal printing; requires a checker
-	bounds_checks          bool                         // panic on out-of-range array, string and fixed array indexes
-	force_bounds_checks    bool                         // `-force-bounds-checking`: ignore `@[direct_array_access]`
+	native_prealloc        bool
+	use_native_c_sources   bool // link V-shipped C implementations instead of SSA replacements
+	literal_output         bool // driver-proved literal printing; requires a checker
+	bounds_checks          bool // panic on out-of-range array, string and fixed array indexes
+	force_bounds_checks    bool // `-force-bounds-checking`: ignore `@[direct_array_access]`
 	// c_constants holds values of `C.NAME` constants that the driver read from
 	// the program's C headers with the C compiler (see the arm64 driver's
 	// arm64_probe_c_constants): name -> value text.
@@ -354,6 +356,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 		source_imports:           opts.source_imports
 		exact_used_fns:           opts.exact_used_fns
 		allow_missing_fn_stubs:   opts.allow_missing_fn_stubs
+		native_prealloc:          opts.native_prealloc
 		use_native_c_sources:     opts.use_native_c_sources
 		bounds_checks:            opts.bounds_checks
 		force_bounds_checks:      opts.force_bounds_checks
@@ -2480,6 +2483,9 @@ fn (mut b Builder) register_functions() {
 	// Source functions exist now; complete any shadow binding the runtime
 	// stubs below need while resolving their libc names.
 	b.bind_export_fn_shadows()
+	if b.native_prealloc {
+		b.register_native_arena()
+	}
 	if b.m.target.ptr_size == 8 {
 		b.register_basic_format_stubs()
 		b.register_string_plus_stubs()
@@ -3458,7 +3464,7 @@ fn (mut b Builder) generate_plus_sign_body(func_id int) {
 	b.block_instr3(.br, check_sign, b.void_type, has_sign, ValueID(original), ValueID(append))
 	b.block_instr1(.ret, original, b.void_type, s)
 	size := b.block_instr2(.add, append, b.i64_type, len, one)
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.runtime_fn_id('malloc'))
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	out := b.block_instr2(.call, append, ptr_i8, malloc_ref, size)
 	b.block_instr2(.store, append, b.void_type, plus, out)
 	dest := b.block_instr2(.add, append, ptr_i8, out, one)
@@ -3610,7 +3616,7 @@ fn (mut b Builder) generate_int_format_body(func_id int, is_signed bool, has_rad
 	false_val := b.m.get_or_add_const(b.i1_type, '0')
 	true_val := b.m.get_or_add_const(b.i1_type, '1')
 
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.runtime_fn_id('malloc'))
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	buf := b.block_instr2(.call, entry, ptr_i8, malloc_ref, buf_size)
 	end := b.block_instr2(.add, entry, ptr_i8, buf, last_off)
 	nul := b.m.get_or_add_const(b.i8_type, '0')
@@ -4016,7 +4022,7 @@ fn (mut b Builder) generate_string_pad_body(func_id int) {
 	pad_len32 := b.block_instr2(.sub, pad_block, b.i32_type, width, len32)
 	pad_len64 := b.block_instr1(.zext, pad_block, b.i64_type, pad_len32)
 	alloc_len := b.block_instr2(.add, pad_block, b.i64_type, width64, one64)
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.runtime_fn_id('malloc'))
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	out_data := b.block_instr2(.call, pad_block, ptr_i8, malloc_ref, alloc_len)
 	left := b.block_instr1(.load, pad_block, b.i32_type, left_slot)
 	left_aligned := b.block_instr2(.ne, pad_block, b.i1_type, left, zero32)
@@ -4124,7 +4130,7 @@ fn (mut b Builder) generate_int_zpad_body(func_id int, value_type TypeID, is_uns
 	pad_len64 := b.block_instr1(.zext, pad, b.i64_type,
 		b.block_instr2(.sub, pad, b.i32_type, width32, len32))
 	alloc_len := b.block_instr2(.add, pad, b.i64_type, width64, one64)
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.runtime_fn_id('malloc'))
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	out := b.block_instr2(.call, pad, ptr_i8, malloc_ref, alloc_len)
 	memcpy_ref := b.m.add_value(.func_ref, b.void_type, 'memcpy', b.runtime_fn_id('memcpy'))
 	b.block_instr4(.call, pad, ptr_i8, memcpy_ref, out, data, sign64)
@@ -4238,7 +4244,7 @@ fn (mut b Builder) register_short_string_join(n int) {
 		total = b.block_instr2(.add, entry, b.i64_type, total, length)
 	}
 	size := b.block_instr2(.add, entry, b.i64_type, total, b.m.get_or_add_const(b.i64_type, '1'))
-	alloc := b.m.add_value(.func_ref, bytes, 'malloc', b.runtime_fn_id('malloc'))
+	alloc := b.allocation_ref(bytes, 'malloc')
 	copy := b.m.add_value(.func_ref, bytes, 'memcpy', b.runtime_fn_id('memcpy'))
 	data := b.block_instr2(.call, entry, bytes, alloc, size)
 	mut dst := data
@@ -4282,7 +4288,7 @@ fn (mut b Builder) emit_make_owned_string(block_id BlockID, src ValueID, len Val
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	one := b.m.get_or_add_const(b.i64_type, '1')
 	alloc_len := b.block_instr2(.add, block_id, b.i64_type, len, one)
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.runtime_fn_id('malloc'))
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	out_data := b.block_instr2(.call, block_id, ptr_i8, malloc_ref, alloc_len)
 	memcpy_ref := b.m.add_value(.func_ref, b.void_type, 'memcpy', b.runtime_fn_id('memcpy'))
 	b.block_instr4(.call, block_id, ptr_i8, memcpy_ref, out_data, src, len)
@@ -4319,7 +4325,7 @@ fn (mut b Builder) generate_string_plus_body(func_id int) {
 	one := b.m.get_or_add_const(b.i64_type, '1')
 	alloc_len := b.block_instr2(.add, entry, b.i64_type, total_len, one)
 
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.runtime_fn_id('malloc'))
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	out_data := b.block_instr2(.call, entry, ptr_i8, malloc_ref, alloc_len)
 	memcpy_ref_left := b.m.add_value(.func_ref, b.void_type, 'memcpy', b.runtime_fn_id('memcpy'))
 	b.block_instr4(.call, entry, ptr_i8, memcpy_ref_left, out_data, left_data, left_len)
@@ -4375,7 +4381,7 @@ fn (mut b Builder) generate_string_plus_many_body(func_id int) {
 
 	total_len := b.block_instr1(.load, alloc_block, b.i64_type, alloca_total)
 	alloc_len := b.block_instr2(.add, alloc_block, b.i64_type, total_len, one64)
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.runtime_fn_id('malloc'))
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	out_data := b.block_instr2(.call, alloc_block, ptr_i8, malloc_ref, alloc_len)
 	b.block_instr2(.store, alloc_block, b.void_type, zero64, alloca_i)
 	b.block_instr2(.store, alloc_block, b.void_type, zero64, alloca_written)
@@ -5682,7 +5688,7 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 
 	one := b.m.get_or_add_const(b.i64_type, '1')
 	state_size := b.m.get_or_add_const(b.i64_type, b.m.type_size(b.map_state_type).str())
-	calloc_ref := b.m.add_value(.func_ref, b.void_type, 'calloc', b.runtime_fn_id('calloc'))
+	calloc_ref := b.allocation_ref(b.void_type, 'calloc')
 	new_state_raw := b.block_instr3(.call, blk_clone, ptr_i8, calloc_ref, one, state_size)
 	new_state := b.block_instr1(.bitcast, blk_clone, ptr_state, new_state_raw)
 
@@ -6401,9 +6407,31 @@ fn (mut b Builder) generate_const_i64_body(func_id int, value string) {
 	b.block_instr1(.ret, entry, b.void_type, result)
 }
 
-// register_prealloc_allocator_stubs uses libc allocation for the native backend.
-// Scoped preallocation is a C runtime optimization; returning a nil scope keeps its
-// callers on their existing no-scope paths without requiring the arena ABI in SSA.
+// Register separate entry points for V allocations. Explicit calls to
+// C.malloc and C.calloc must still return pointers owned by the C heap.
+fn (mut b Builder) register_native_arena() {
+	for name in ['malloc', 'calloc', 'free', 'realloc'] {
+		if name in b.m.export_c_names || name in b.m.c_extern_symbols {
+			b.native_prealloc = false
+			return
+		}
+	}
+	ptr := b.m.type_store.get_ptr(b.i8_type)
+	b.register_extern('v_arm64_arena_malloc', ptr, [b.i64_type])
+	b.register_extern('v_arm64_arena_calloc', ptr, [b.i64_type, b.i64_type])
+	b.register_extern('v_arm64_arena_aligned', ptr, [b.i64_type, b.i64_type])
+	// A caller may receive either kind of storage, including from a worker.
+	b.m.c_extern_symbols['free'] = 'v_arm64_arena_free'
+	b.m.c_extern_symbols['realloc'] = 'v_arm64_arena_realloc'
+}
+
+fn (mut b Builder) allocation_ref(typ TypeID, name string) ValueID {
+	symbol := if b.native_prealloc { 'v_arm64_arena_${name}' } else { name }
+	return b.m.add_value(.func_ref, typ, symbol, b.runtime_fn_id(symbol))
+}
+
+// Native preallocation uses a process-lifetime arena where available.
+// Disposable scopes still require the C runtime's scope ownership protocol.
 fn (mut b Builder) register_prealloc_allocator_stubs() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	mut p1 := []TypeID{}
@@ -6445,7 +6473,7 @@ fn (mut b Builder) generate_prealloc_malloc_body(func_id int) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	entry := b.m.add_block(func_id, 'entry')
 	n := b.func_add_argument(func_id, b.i64_type, 'n')
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.runtime_fn_id('malloc'))
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	result := b.block_instr2(.call, entry, ptr_i8, malloc_ref, n)
 	b.block_instr1(.ret, entry, b.void_type, result)
 }
@@ -6455,7 +6483,7 @@ fn (mut b Builder) generate_prealloc_calloc_body(func_id int) {
 	entry := b.m.add_block(func_id, 'entry')
 	n := b.func_add_argument(func_id, b.i64_type, 'n')
 	one := b.m.get_or_add_const(b.i64_type, '1')
-	calloc_ref := b.m.add_value(.func_ref, b.void_type, 'calloc', b.runtime_fn_id('calloc'))
+	calloc_ref := b.allocation_ref(b.void_type, 'calloc')
 	result := b.block_instr3(.call, entry, ptr_i8, calloc_ref, one, n)
 	b.block_instr1(.ret, entry, b.void_type, result)
 }
@@ -6464,7 +6492,13 @@ fn (mut b Builder) generate_prealloc_malloc_align_body(func_id int) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	entry := b.m.add_block(func_id, 'entry')
 	n := b.func_add_argument(func_id, b.i64_type, 'n')
-	_ := b.func_add_argument(func_id, b.i64_type, 'align')
+	alignment := b.func_add_argument(func_id, b.i64_type, 'align')
+	if b.native_prealloc {
+		aligned := b.allocation_ref(b.void_type, 'aligned')
+		result := b.block_instr3(.call, entry, ptr_i8, aligned, n, alignment)
+		b.block_instr1(.ret, entry, b.void_type, result)
+		return
+	}
 	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.runtime_fn_id('malloc'))
 	result := b.block_instr2(.call, entry, ptr_i8, malloc_ref, n)
 	b.block_instr1(.ret, entry, b.void_type, result)
@@ -6893,7 +6927,7 @@ fn (mut b Builder) generate_array_bytestr_body(func_id int) {
 
 	one := b.m.get_or_add_const(b.i64_type, '1')
 	alloc_len := b.block_instr2(.add, entry, b.i64_type, len, one)
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.runtime_fn_id('malloc'))
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	out_data := b.block_instr2(.call, entry, ptr_i8, malloc_ref, alloc_len)
 	memcpy_ref := b.m.add_value(.func_ref, b.void_type, 'memcpy', b.runtime_fn_id('memcpy'))
 	b.block_instr4(.call, entry, ptr_i8, memcpy_ref, out_data, data, len)
@@ -7466,7 +7500,7 @@ fn (mut b Builder) emit_map_state_alloc(block_id BlockID, key_size ValueID, val_
 	one := b.m.get_or_add_const(b.i64_type, '1')
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	state_size := b.m.get_or_add_const(b.i64_type, b.m.type_size(b.map_state_type).str())
-	calloc_ref := b.m.add_value(.func_ref, b.void_type, 'calloc', b.runtime_fn_id('calloc'))
+	calloc_ref := b.allocation_ref(b.void_type, 'calloc')
 	state_raw := b.block_instr3(.call, block_id, ptr_i8, calloc_ref, one, state_size)
 	state := b.block_instr1(.bitcast, block_id, ptr_state, state_raw)
 
@@ -8001,7 +8035,7 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 		ValueID(blk_grow_storage))
 	metas_count := b.m.get_or_add_const(b.i64_type, '16')
 	four := b.m.get_or_add_const(b.i64_type, '4')
-	calloc_ref := b.m.add_value(.func_ref, ptr_i8, 'calloc', b.runtime_fn_id('calloc'))
+	calloc_ref := b.allocation_ref(ptr_i8, 'calloc')
 	metas := b.block_instr3(.call, blk_alloc_metas, ptr_i8, calloc_ref, metas_count, four)
 	metas_ptr := b.block_struct_field_ptr(blk_alloc_metas, state, b.map_state_type, 6)
 	b.block_instr2(.store, blk_alloc_metas, b.void_type, metas, metas_ptr)
@@ -8082,7 +8116,7 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 	}
 	one_byte := b.m.get_or_add_const(b.i64_type, '1')
 	clone_bytes := b.block_instr2(.add, blk_clone_key, b.i64_type, src_len, one_byte)
-	clone_calloc_ref := b.m.add_value(.func_ref, ptr_i8, 'calloc', b.runtime_fn_id('calloc'))
+	clone_calloc_ref := b.allocation_ref(ptr_i8, 'calloc')
 	cloned := b.block_instr3(.call, blk_clone_key, ptr_i8, clone_calloc_ref, clone_bytes,
 		one_byte)
 	clone_memcpy_ref := b.m.add_value(.func_ref, b.void_type, 'memcpy', b.runtime_fn_id('memcpy'))
@@ -8143,7 +8177,7 @@ fn (mut b Builder) generate_array_new_body(func_id int) {
 	blk_fields := b.m.add_block(func_id, 'array_new_fields')
 	b.block_instr3(.br, blk_init, b.void_type, has_cap, ValueID(blk_alloc), ValueID(blk_empty))
 
-	fn_ref := b.m.add_value(.func_ref, b.void_type, 'calloc', b.runtime_fn_id('calloc'))
+	fn_ref := b.allocation_ref(b.void_type, 'calloc')
 	one := b.m.get_or_add_const(b.i64_type, '1')
 	payload_size := b.block_instr2(.mul, blk_alloc, b.i64_type, final_cap, elem_size)
 	allocation_size := b.block_instr2(.add, blk_alloc, b.i64_type, payload_size,

@@ -17795,6 +17795,10 @@ pub fn run(args []string) {
 			}
 			linux_links_process_capture := target.os == 'linux' && !is_o
 				&& os.join_path(prefs.vroot, 'vlib', 'os', 'execute_capture_nix.o') in arm64_directive_flags
+			// Only the system linker supplies the arena and its libc fallbacks.
+			native_prealloc := arm64_link_mode == .external && target.os == 'macos'
+				&& 'prealloc' in prefs.user_defines && 'gcboehm' !in prefs.user_defines
+				&& 'freestanding' !in prefs.user_defines && !is_o && prefs.hot_fn.len == 0
 			// SSA + ARM64 native backend
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				literal_output:       trivial_literal_output
@@ -17805,6 +17809,7 @@ pub fn run(args []string) {
 				hot_fn:               prefs.hot_fn
 				// The system linker brings the C side of the program, so the
 				// V-shipped C helpers are linked instead of SSA replacements.
+				native_prealloc:      native_prealloc
 				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
@@ -17847,6 +17852,9 @@ pub fn run(args []string) {
 					kinds[name] = if kind == .macro { arm64.CFunctionKind.macro } else { .internal }
 				}
 				arm64_c_side_info.wrappers = g.c_function_wrappers(kinds)
+				if native_prealloc && m.c_extern_symbols['free'] == 'v_arm64_arena_free' {
+					arm64_c_side_info.wrappers += '\n' + $embed_file('arm64_prealloc.c').to_string()
+				}
 				b.step('arm64 C functions')
 			}
 			g.gen_parallel(a.worker_pool)
