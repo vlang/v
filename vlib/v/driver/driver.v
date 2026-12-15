@@ -11430,11 +11430,11 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 		if arg in ['-prod', '-no-prod-options', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
 			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
 			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-checked-unsafe', '-no-bounds-checking', '-nofloat',
-			'-autofree', '-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc',
-			'-no-preludes', '-silent', '-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit',
-			'--no-memory-limit', '-musl', '-glibc', '-ownership', '--ownership', '-no-std', '--no-std',
-			'-strict', '-cstrict', '-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
+			'-force-bounds-checking', '-checked-unsafe', '-no-bounds-checking', '-nofloat', '-autofree',
+			'-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent',
+			'-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl',
+			'-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
+			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
 			macos_v3_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
 			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
