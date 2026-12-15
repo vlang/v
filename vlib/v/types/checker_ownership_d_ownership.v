@@ -17898,8 +17898,12 @@ fn (tc &TypeChecker) ownership_builtin_string_arg_escapes(fn_name string, param_
 		&& tc.ownership_call_returns_param(fn_name, param_idx)
 }
 
-// Hash sums read byte arrays without taking ownership of the input buffers.
+// Standard serializers and hash sums read their inputs without taking ownership.
 fn (tc &TypeChecker) ownership_standard_arg_is_borrowed(fn_name string, param_idx int, typ Type) bool {
+	if fn_name == 'toml.encode' && param_idx == 0
+		&& tc.ownership_fn_declared_in_stdlib_module(fn_name, 'toml') {
+		return true
+	}
 	arg_type := unalias_type(typ)
 	if arg_type is Array && is_byte_type(arg_type.elem_type) {
 		module_path := match fn_name {
