@@ -355,28 +355,23 @@ pub fn clone(b []u8) []u8 {
 	return b.clone()
 }
 
-// split_after splits s after each instance of sep. Unlike Go's
-// bytes.SplitAfter, an empty sep returns the whole slice instead of splitting
-// it into its UTF-8 sequences.
+// split_after splits s after each occurrence of sep, omitting a trailing empty
+// field. An empty separator returns one copy of the entire input.
 pub fn split_after(s []u8, sep []u8) [][]u8 {
 	if sep.len == 0 {
 		return [s.clone()]
 	}
 	mut out := [][]u8{}
-	mut rest := s.clone()
-	for {
-		idx := index(rest, sep)
+	mut start := 0
+	for start < s.len {
+		idx := index(s[start..], sep)
 		if idx < 0 {
-			if rest.len > 0 {
-				out << rest.clone()
-			}
+			out << s[start..].clone()
 			break
 		}
-		out << rest[..idx + sep.len].clone()
-		rest = rest[idx + sep.len..].clone()
-		if rest.len == 0 {
-			break
-		}
+		end := start + idx + sep.len
+		out << s[start..end].clone()
+		start = end
 	}
 	return out
 }

@@ -40,3 +40,21 @@ fn test_buffer_write_accepts_writer_param() {
 	assert n == 5
 	assert b.str() == 'hello'
 }
+
+fn test_partial_reads_interleaved_with_writes_and_reset() {
+	mut b := new_buffer_with_bytes('abcdef'.bytes())
+	assert b.read_byte()! == `a`
+	b.write_byte(`g`)
+	assert b.bytes() == 'bcdefg'.bytes()
+	mut p := []u8{len: 3}
+	assert b.read(mut p)! == 3
+	assert p.bytestr() == 'bcd'
+	assert b.write('hi'.bytes())! == 2
+	assert b.str() == 'efghi'
+	assert b.read_byte()! == `e`
+	b.reset()
+	assert b.write_string('x') == 1
+	assert b.read_byte()! == `x`
+	b.write_byte(`y`)
+	assert b.str() == 'y'
+}
