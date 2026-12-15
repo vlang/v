@@ -15870,6 +15870,16 @@ fn (tc &TypeChecker) new_error_kind_since(start int, kind TypeErrorKind) bool {
 
 // check_decl_type_strings validates check decl type strings state for types.
 fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.Node) {
+	if tc.a.meta_type_annotations.len > 0 {
+		if original := tc.a.meta_type_annotations[int(node_id)] {
+			tc.check_inferred_type_witnesses(original)
+		}
+		for child_id in tc.a.children_of(&node) {
+			if original := tc.a.meta_type_annotations[int(child_id)] {
+				tc.check_inferred_type_witnesses(original)
+			}
+		}
+	}
 	mut generic_params := tc.infer_decl_generic_params(node)
 	if node.kind == .type_decl && node.generic_params().len == 0 {
 		for name in tc.fixed_array_map_alias_generic_params(node.typ) {
@@ -17209,6 +17219,9 @@ fn (mut tc TypeChecker) check_type_string_for_unsupported_generics(typ_id u32, n
 	}
 	node := tc.a.node(node_id)
 	if node.kind == .sql_expr && node.value.starts_with('querydata ') && clean_id == checker_source_orm_query_data {
+		return
+	}
+	if node.kind == .fn_decl && clean_id == flat.source_type_meta {
 		return
 	}
 	if clean_id in [flat.source_type_generic, checker_source_params, checker_source_union] {

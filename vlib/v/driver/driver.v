@@ -16280,7 +16280,11 @@ pub fn run(args []string) {
 				is_checker_fixture, fatal_errors, message_limit, skip_notices)
 		}
 		mut meta_monomorphized := false
-		if meta_mode {
+		// Type requests are complete before collection. Without value requests,
+		// let the regular transform specialize unrelated runtime generics.
+		type_requests_only := a.meta_type_annotations.len > 0
+			&& !a.nodes.any(it.kind == .paren && it.value in ['__v3_comptime', '__v3_comptime_value'])
+		if meta_mode && !type_requests_only {
 			// Compile-time execution in a generic body needs the concrete types and
 			// selected branches. Complete that check synchronously before evaluation.
 			pre_tc.meta_preserve_generics = true
@@ -16300,6 +16304,8 @@ pub fn run(args []string) {
 			// Evaluation above calls these instances by the names the check gave them;
 			// only the runtime program needs them lowered.
 			erase_meta_library_instances(mut a, &pre_tc)
+		}
+		if meta_mode {
 			if !is_repl && !pre_tc.valid_diagnostic_fast {
 				// A function used to compute a value is used source code, even though
 				// its execution is absent from the runtime dependency graph.
@@ -16332,7 +16338,7 @@ pub fn run(args []string) {
 				report_unused_declarations_of_check(a, mut pre_tc, no_skip_unused, test_files,
 					input_file.ends_with('.vsh') || is_checker_fixture)
 			}
-			monomorphized := if meta_mode {
+			monomorphized := if meta_mode && !type_requests_only {
 				meta_monomorphized
 			} else {
 				check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)

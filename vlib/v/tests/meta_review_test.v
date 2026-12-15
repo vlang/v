@@ -252,3 +252,21 @@ fn main() {
 		assert run.output.trim_space() == expected, '${mode}: ${run.output}'
 	}
 }
+
+fn test_meta_type_return_diagnostics() ! {
+	meta_review_expect_batched_failures('type_runtime', '@[comptime]\nfn word() type { return u32 }', {
+		'runtime_call': 'fn main() { _ := word() }'
+	}, {
+		'runtime_call.v:1:': 'can only be called at compile time'
+	})!
+	meta_review_expect_batched_failures('type_missing_attribute', '', {
+		'missing_attribute': 'fn word() type { return u32 }\nfn main() {}'
+	}, {
+		'missing_attribute.v:1:': 'only `@[comptime]` functions can return `type`'
+	})!
+	meta_review_expect_batched_failures('type_value', '', {
+		'value_annotation': 'type Word = $comptime(42)\nfn main() {}'
+	}, {
+		'value_annotation.v:1:': 'expected a type'
+	})!
+}
