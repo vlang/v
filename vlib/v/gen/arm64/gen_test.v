@@ -189,6 +189,27 @@ fn test_scalar_zero_stores_use_zero_register() {
 	}
 }
 
+fn test_constant_materialization_skips_redundant_halfwords() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new(m)
+	g.emit_mov_imm(8, 0)
+	g.emit_mov_imm(8, -1)
+	g.emit_mov_imm(8, 0x00ff00ff00ff00ff)
+	g.emit_mov_imm(8, 0x5678123400000000)
+	g.emit_mov_imm(8, ~i64(0x0000123400000000))
+	g.emit_mov_imm(8, i64(u64(0xffffedcbffff5678)))
+	assert g.text_words == [
+		asm_movz(Reg(8), 0),
+		asm_movn(Reg(8), 0),
+		u32(0xb2009fe8), // orr x8, xzr, #0x00ff00ff00ff00ff
+		u32(0xd2c24688), // movz x8, #0x1234, lsl #32
+		asm_movk(Reg(8), 0x5678, 3),
+		u32(0x92c24688), // movn x8, #0x1234, lsl #32
+		asm_movn(Reg(8), 0xa987),
+		asm_movk(Reg(8), 0xedcb, 2),
+	]
+}
+
 fn test_negative_zero_store_preserves_float_sign() {
 	mut m := ssa.Module.new()
 	typ := m.type_store.get_float(64)
@@ -204,8 +225,7 @@ fn test_negative_zero_store_preserves_float_sign() {
 	g.gen_instr(store)
 	assert g.text_words == [
 		asm_ldur(Reg(9), fp, -8),
-		asm_movz(Reg(8), 0),
-		asm_movk(Reg(8), 0x8000, 3),
+		u32(0xb24103e8), // orr x8, xzr, #0x8000000000000000
 		asm_str_imm(Reg(8), Reg(9), 0),
 	]
 }
