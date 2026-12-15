@@ -4,6 +4,34 @@ import v.flat
 import v.pref
 import v.scanner
 
+fn test_fastc_collects_unsafe_interface_method_signature() ! {
+	mut prefs := pref.new_preferences()
+	prefs.building_v = true
+	c_source := generate('module main
+
+interface Reader {
+	@[unsafe]
+	read() int
+}
+
+struct Device {}
+
+@[unsafe]
+fn (d Device) read() int {
+	return 7
+}
+
+fn read(reader Reader) int {
+	return unsafe { reader.read() }
+}
+
+fn main() {
+	assert read(Device{}) == 7
+}
+', 'unsafe_interface_method.v', prefs)!
+	assert c_source.contains('Reader_read(reader)'), c_source
+}
+
 fn test_shared_interface_method_index_keeps_exact_owners_and_empty_interfaces() {
 	reader := flat.source_type_id('fixture.Reader')
 	empty := flat.source_type_id('fixture.Empty')

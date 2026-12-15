@@ -288,7 +288,7 @@ ${hosted_process_dispatch}}
 }
 
 // test_syscalls_is_rejected_where_it_is_not_supported checks the combinations that
-// have no runtime yet: native backends and OpenBSD. An explicit -freestanding
+// have no runtime yet: native backends, Windows and OpenBSD. An explicit -freestanding
 // instead disables the optional libc without changing the selected V runtime.
 fn test_syscalls_is_rejected_where_it_is_not_supported() {
 	$if !amd64 {
@@ -309,9 +309,15 @@ fn test_syscalls_is_rejected_where_it_is_not_supported() {
 		assert native.output.contains('only supported by the C backend'), native.output
 	}
 	both := os.exec([vexe, '-nocache', '-syscalls', '-freestanding', '-o', exe, source])
-	assert both.exit_code == 0, both.output
-	ran := os.exec([exe])
-	assert ran.exit_code == 0 && ran.output == '1\n', ran.output
+	$if windows {
+		// Windows has no syscall runtime; the driver rejects -syscalls for it.
+		assert both.exit_code != 0
+		assert both.output.contains('not supported for a windows target'), both.output
+	} $else {
+		assert both.exit_code == 0, both.output
+		ran := os.exec([exe])
+		assert ran.exit_code == 0 && ran.output == '1\n', ran.output
+	}
 	for flag in ['-syscalls', '-freestanding'] {
 		openbsd := os.exec([vexe, '-nocache', flag, '-os', 'openbsd', '-o', exe, source])
 		assert openbsd.exit_code != 0

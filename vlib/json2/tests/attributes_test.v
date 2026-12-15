@@ -142,6 +142,32 @@ fn test_raw_attribute() {
 	}, '`raw` attribute not working'
 }
 
+fn test_raw_attribute_encodes_verbatim() {
+	value := StruWithRawAttribute{
+		a:      2
+		name:   '"hola"'
+		object: '{"c": 4, "d": 5}'
+		b:      3
+	}
+	encoded := json.encode(value)
+	assert encoded == '{"a":2,"name":"hola","object":{"c": 4, "d": 5},"b":3}'
+	assert json.decode[StruWithRawAttribute](encoded)! == value
+}
+
+fn test_optional_raw_attribute_encodes_verbatim() {
+	value := StruWithOptionalRawAttribute{
+		data: '{"test": 1}'
+	}
+	encoded := json.encode(value)
+	assert encoded == '{"data":{"test": 1}}'
+	assert json.decode[StruWithOptionalRawAttribute](encoded)! == value
+	assert json.encode(StruWithOptionalRawAttribute{}) == '{}'
+	// An empty raw field holds no JSON text; it is written as an empty JSON string.
+	assert json.encode(StruWithOptionalRawAttribute{
+		data: ''
+	}) == '{"data":""}'
+}
+
 fn test_optional_raw_attribute_preserves_source_bytes() {
 	raw_json := '{
         "data": { "test": 1 }

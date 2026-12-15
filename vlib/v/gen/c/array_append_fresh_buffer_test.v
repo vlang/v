@@ -34,13 +34,13 @@ fn test_autofree_fresh_array_append_releases_only_the_source_buffers() {
 	generated := os.read_file(c_path)!
 	for name in ['append_cols', 'append_strings', 'append_ints', 'append_literal', 'append_optional'] {
 		body := fresh_append_body(generated, name)
-		assert body.contains('array__free(&__append_converted_'), '${name}: ${body}'
-		assert body.index('array__push_many(')? < body.index('array__free(&__append_converted_')?, body
+		assert body.contains('array__free(&__append_owned_'), '${name}: ${body}'
+		assert body.index('array__push_many(')? < body.index('array__free(&__append_owned_')?, body
 	}
 	borrowed := fresh_append_body(generated, 'append_borrowed')
-	assert !borrowed.contains('array__free(&__append_converted_'), borrowed
+	assert !borrowed.contains('array__free(&__append_owned_'), borrowed
 	shadowed := fresh_append_body(generated, 'append_shadowed')
-	assert !shadowed.contains('array__free(&__append_converted_'), shadowed
+	assert !shadowed.contains('array__free(&__append_owned_'), shadowed
 	assert !fresh_append_body(generated, 'append_strings').contains('Array_string_free(')
 
 	plain_c := os.join_path(root, 'plain.c')
@@ -49,6 +49,6 @@ fn test_autofree_fresh_array_append_releases_only_the_source_buffers() {
 	plain_code := os.read_file(plain_c)!
 	for name in ['append_cols', 'append_strings', 'append_ints', 'append_literal'] {
 		body := fresh_append_body(plain_code, name)
-		assert !body.contains('array__free(&__append_converted_'), '${name}: ${body}'
+		assert !body.contains('array__free(&__append_owned_'), '${name}: ${body}'
 	}
 }
