@@ -1648,6 +1648,23 @@ fn test_macos_tcc_accepts_generated_c_objects_but_rejects_foreign_objects() {
 	assert v3_tcc_link_has_incompatible_objects(resolved, [request], '/tools/tcc.exe')
 }
 
+fn test_macos_tcc_counts_bare_c_inputs_beside_generated_objects() ! {
+	root := os.join_path(os.vtmp_dir(), 'tcc_mixed_inputs_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'helper.c')
+	request := os.join_path(root, 'helper.o')
+	os.write_file(source, 'int helper(void) { return 42; }\n')!
+	tcc := '/tools/tcc.exe'
+	resolved := ['cached_helper.o', 'cached_shim.o']
+	assert !v3_tcc_link_has_incompatible_objects(resolved, [request, 'shim.c'], tcc)
+	assert v3_tcc_link_has_incompatible_objects(resolved, [request, 'shim.cpp'], tcc)
+	assert v3_tcc_link_has_incompatible_objects(resolved, [request, '-include', 'shim.c'], tcc)
+	assert v3_tcc_link_has_incompatible_objects(resolved, [request, 'shim.c'], 'clang')
+	os.write_file(request, 'prebuilt object')!
+	assert v3_tcc_link_has_incompatible_objects(resolved, [request, 'shim.c'], tcc)
+}
+
 fn native_inputs_of(a &flat.FlatAst, user_c_flags []string) cgen.CacheNativeInputs {
 	return cgen.cache_native_inputs(a, @VEXEROOT, pref.host_target(), user_c_flags, map[string]string{},
 		map[string]bool{})

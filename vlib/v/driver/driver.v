@@ -3066,8 +3066,8 @@ fn c_object_absent_inputs(obj_path string, source_file string) []string {
 }
 
 // v3_tcc_link_has_incompatible_objects keeps foreign objects off macOS TinyCC.
-// Missing .o requests backed by C sources are built by the selected compiler;
-// their resolved cache objects are compatible when that compiler is TinyCC.
+// Bare C sources and missing .o requests backed by C sources are built by the
+// selected compiler. Their objects are compatible when that compiler is TinyCC.
 fn v3_tcc_link_has_incompatible_objects(resolved_flags []string, requested_flags []string, compiler string) bool {
 	mut resolved_count := 0
 	for idx in c_link_input_indices(resolved_flags) {
@@ -3084,6 +3084,12 @@ fn v3_tcc_link_has_incompatible_objects(resolved_flags []string, requested_flags
 	mut compiled_count := 0
 	for idx in c_link_input_indices(requested_flags) {
 		path := requested_flags[idx].trim_space()
+		// prepare_c_flags_for_link also compiles bare C inputs alongside
+		// requested objects. Non-C language overrides are checked by the caller.
+		if path.ends_with('.c') {
+			compiled_count++
+			continue
+		}
 		if !c_flag_is_object_file(path) {
 			continue
 		}
