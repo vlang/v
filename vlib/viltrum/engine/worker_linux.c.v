@@ -11,6 +11,11 @@ import viltrum.driver
 #include <sys/socket.h>
 #include <netinet/tcp.h>
 #include <errno.h>
+
+$if gcboehm ? {
+	#include <gc/gc.h>
+}
+
 #include "@VMODROOT/engine/wait_linux.h"
 #include "@VMODROOT/engine/ring_linux.h"
 

@@ -212,13 +212,11 @@ pub fn jaro_similarity(a string, b string) f64 {
 // or prefixes are common.
 @[direct_array_access]
 pub fn jaro_winkler_similarity(a string, b string) f64 {
-	// Maximum of 4 characters are allowed in prefix
-	mut lmax := min2(4, min2(a.len, b.len))
+	// Length of the common prefix, up to 4 characters
+	lmax := min2(4, min2(a.len, b.len))
 	mut l := 0
-	for i in 0 .. lmax {
-		if a[i] == b[i] {
-			l++
-		}
+	for l < lmax && a[l] == b[l] {
+		l++
 	}
 	js := jaro_similarity(a, b)
 	// select a multiplier (Winkler suggested p=0.1) for the relative importance of the prefix for the word similarity
