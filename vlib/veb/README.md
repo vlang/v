@@ -748,6 +748,9 @@ When enabled, veb will serve compressed versions of your static files to clients
 support compression, reducing bandwidth usage and improving load times. Zstd is preferred
 over gzip when the client supports both.
 
+Cache entries become available only after writing finishes; in-flight downloads keep
+reading the previous complete entry while it is replaced.
+
 **How it works:**
 
 Static sidecars and generated compressed files honor case insensitive `Accept-Encoding` offers,

@@ -6,6 +6,7 @@ import hash
 import net
 import net.http
 import os
+import rand
 import time
 import json2 as json
 
@@ -577,6 +578,28 @@ fn (mut ctx Context) serve_precompressed_file(content_type string, file_path str
 	return cached_path != '' && ctx.serve_compressed_path_if_fresh(content_type, cached_path, encoding_name, orig_mtime)
 }
 
+fn write_static_compression_cache(compressed_path string, compressed []u8) ! {
+	if os.is_dir(compressed_path) {
+		return error('cache path is a directory')
+	}
+	temporary_path := os.join_path(os.dir(compressed_path), '.veb-compressed-${rand.uuid_v4()}.tmp')
+	mut file := os.open_file(temporary_path, 'wbx', 0o600)!
+	defer {
+		file.close()
+		os.rm(temporary_path) or {}
+	}
+	if file.write(compressed)! != compressed.len {
+		return error('incomplete compressed cache write')
+	}
+	file.close()
+	if os.file_size(temporary_path) != u64(compressed.len) {
+		return error('incomplete compressed cache write')
+	}
+	// Publish only the completed file, preserving any readers of the old cache.
+	// If replacement is unsupported, the caller serves this response from memory.
+	os.rename(temporary_path, compressed_path)!
+}
+
 // serve_compressed_static compresses data and serves it, optionally caching to disk.
 // Returns Result on success, none on compression failure.
 fn (mut ctx Context) serve_compressed_static(content_type string, cache_base string, data string, encoding ContentEncoding) ?Result {
@@ -605,7 +628,7 @@ fn (mut ctx Context) serve_compressed_static(content_type string, cache_base str
 		}
 	}
 	if write_success {
-		os.write_file(compressed_path, compressed.bytestr()) or {
+		write_static_compression_cache(compressed_path, compressed) or {
 			eprintln('[veb] warning: could not save ${ext} file in static compression cache: ${err.msg()}')
 			write_success = false
 		}
