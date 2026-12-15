@@ -637,6 +637,8 @@ fn main() {
 		vargs << os.args[1..args_idx]
 	}
 	os.unsetenv('VFLAGS')
+	// Nested builds a test drives itself can pass the session flags explicitly.
+	os.setenv('VTEST_VFLAGS', vargs.map(os.quoted_path).join(' '), true)
 	targs := os.args#[args_idx + 1..]
 	cfg := Config.init(vargs, targs) or {
 		eprintln(err)

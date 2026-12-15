@@ -51,6 +51,10 @@ fn main() {
 		session_args = all_requested_args.clone()
 	}
 	os.unsetenv('VFLAGS')
+	// A test that drives `@VEXE` itself can pass the flags this session
+	// compiles with explicitly, instead of inheriting a host compiler choice
+	// (or none) by accident through VFLAGS.
+	os.setenv('VTEST_VFLAGS', session_args.map(os.quoted_path).join(' '), true)
 	// Only this session writes the list; a `v test` that a test runs must not.
 	failed_list := os.getenv('VTEST_FAILED_LIST')
 	os.unsetenv('VTEST_FAILED_LIST')
