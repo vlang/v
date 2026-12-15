@@ -45,3 +45,15 @@ fn main() { println(work()) }
 		}
 	}
 }
+
+fn test_public_naked_accepts_an_assembly_return() ! {
+	root := os.join_path(os.vtmp_dir(), 'public_naked_return_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	fixture := os.join_path(@VEXEROOT, 'vlib/v/compiler_tests/testdata/naked_asm_returns/main.v')
+	source := os.read_file(fixture)!.replace('@[_naked]', '@[naked]')
+	path := os.join_path(root, 'main.v')
+	os.write_file(path, source)!
+	checked := os.exec([@VEXE, '-arch', 'amd64', '-check', path])
+	assert checked.exit_code == 0, checked.output
+}
