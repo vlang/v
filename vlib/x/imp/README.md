@@ -53,6 +53,15 @@ ctx.flow()
 | `flags` | []imp.Flag read with self.flag |
 | `flow`  | fn (self imp.Flow) ! |
 
+## command line
+`-n` / `--dry-run` prints the flows that would run without writing outputs or
+state. A planned producer update is carried through the plan, so a consumer
+that would see a changed input is not reported as skipped. `-v` / `--verbose`
+shows each flow's `takes` and `gives` on stderr. Both add a
+`summary: N run, N skipped, N failed` line, including flows in a failed pass.
+Options may appear anywhere, like flow flags. A script or flow that declares
+`verbose` or `dry-run` keeps its long flag. Use `-v` or `-n` for the built-in mode in that case.
+
 ## state directory
 Flow state lives under `.imp` by default. Set `ctx.cache_dir` to keep it
 elsewhere, or pass `--cache-dir=<path>` on the command line. Empty paths are rejected.
