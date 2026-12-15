@@ -39,6 +39,26 @@ fn test_read_large_buffer() {
 	assert buffer[256..] != []u8{len: 256}
 }
 
+fn test_linux_getrandom_compiles_with_headerless_bootstrap_declarations() {
+	$if !linux && !macos {
+		return
+	}
+	cc := os.find_abs_path_of_executable('cc') or { return }
+	source := os.join_path(os.vtmp_dir(), 'getrandom_bootstrap_${os.getpid()}.c')
+	defer { os.rm(source) or {} }
+	// The portable compiler snapshot supplies libc types and syscall numbers.
+	os.write_file(source, '
+#define __linux__ 1
+#define __V_HEADERLESS_LIBC 1
+typedef __SIZE_TYPE__ size_t;
+#define SYS_getrandom 1234567
+#include "vlib/crypto/rand/internal/getrandom_linux.h"
+')!
+	result := os.exec([cc, '-std=c99', '-nostdinc', '-Werror=implicit-function-declaration', '-I',
+		@VEXEROOT, '-fsyntax-only', source])
+	assert result.exit_code == 0, result.output
+}
+
 // Removing the Android backend must not silently select the unsupported fallback.
 // Calling bionic's API-28 getrandom wrapper instead of the syscall must fail even
 // on hosts without an NDK. Only the syscall boundary is substituted below.

@@ -32,7 +32,7 @@ fn append_matches[T](value T, options EncoderOptions) {
 }
 
 fn test_encode_append_preserves_options_and_values() {
-	for text in ['', 'plain ASCII', '"\\\n\r\t\b\f\x00', 'مرحبا é 😀', 'x'.repeat(8193)] {
+	for text in ['', 'plain ASCII', '"\\\n\r\t\b\f\x00', 'مرحبا é 😀', 'x'.repeat(8193)]! {
 		value := AppendRecord{
 			text:     text
 			number:   u64(18446744073709551615)

@@ -1,6 +1,4 @@
-module main
-
-import crypto.blake2b
+module blake2b
 
 struct TestVector {
 	length int // message length in bytes
@@ -2601,12 +2599,12 @@ fn test_all_vectors() {
 		key := if v.keyed { key_bytes } else { empty_key }
 
 		mut d := if key.len == 0 {
-			blake2b.new512() or {
+			new512() or {
 				assert false, 'unable to create new 512 bit hash digest: ${err}'
 				return
 			}
 		} else {
-			blake2b.new_pmac512(key) or {
+			new_pmac512(key) or {
 				assert false, 'unable to create new 512 bit pmac digest: ${err}'
 				return
 			}

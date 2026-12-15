@@ -26,8 +26,8 @@ fn main() {
 	// output and backend selection. Never replace the primary compiler here.
 	if args_.len > 2 && args_[1] == 'self' && args_[2] == '-v3-internal-standalone-pgo' {
 		args := args_[3..]
-		output := self_build_output(args)
-		if output == '' || pgo_compiler_kind(args, false) != 'clang' {
+		output := self_build_output(args.clone())
+		if output == '' || pgo_compiler_kind(args.clone(), false) != 'clang' {
 			exit(1)
 		}
 		source := os.join_path(vroot, standalone_v3_source)
@@ -160,7 +160,7 @@ fn main() {
 		run_label := if repeat_count > 1 { ' [${run_idx + 1}/${repeat_count}]' } else { '' }
 		options := if args.len > 0 { '(${compile_args.join(' ')})' } else { '' }
 		println('V self compiling${run_label} ${options}...')
-		cmd := compose_v_cmd(vexe, compile_args, compilation_source)
+		cmd := compose_v_cmd(vexe, compile_args, compilation_source.clone())
 		mut used_pgo := false
 		if pgo_cc_kind != '' {
 			used_pgo = compile_with_pgo(vroot, vexe, args, final_binary, pgo_cc_kind, require_pgo, compilation_source)
@@ -400,11 +400,11 @@ fn extract_self_options(args []string, protected_prefix_count int) (int, bool, [
 			should_skip_repeat_check = false
 			continue
 		}
-		if arg == '-cf' || pref.option_may_consume_value(arg) {
-			filtered << arg
+		if arg == '-cf' || pref.option_may_consume_value(arg.clone()) {
 			next := args[prefix_count + i + 1] or { '' }
 			should_skip_repeat_check = arg !in ['-prof', '-profile'] || next == '-'
 				|| !next.starts_with('-')
+			filtered << arg
 			continue
 		}
 		if !removed_self_command && arg == 'self' {
@@ -416,7 +416,7 @@ fn extract_self_options(args []string, protected_prefix_count int) (int, bool, [
 			continue
 		}
 		if repeat_count == 1 {
-			count := repeat_count_arg(arg)
+			count := repeat_count_arg(arg.clone())
 			if count > 0 {
 				repeat_count = count
 				continue
@@ -682,15 +682,17 @@ fn exec_cmd(cmd string) os.Result {
 fn run_training(pgo_binary string, training_args []string, pgo_workspace string, serial_output string, serial bool, backend string, source string) bool {
 	training_cmd := 'env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE ' +
 		compose_v_cmd(pgo_binary, training_args, source)
-	mut serial_runs := []thread os.Result{}
+	mut runs := []os.Result{cap: 2}
 	if serial {
 		serial_cmd := 'env VJOBS=1 env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE ' +
 			compose_v_cmd(pgo_binary, with_output_arg(training_args, os.join_path(pgo_workspace,
 				serial_output)), source)
-		serial_runs << spawn exec_cmd(serial_cmd)
+		serial_run := spawn exec_cmd(serial_cmd)
+		runs << exec_cmd(training_cmd)
+		runs << serial_run.wait()
+	} else {
+		runs << exec_cmd(training_cmd)
 	}
-	mut runs := [exec_cmd(training_cmd)]
-	runs << serial_runs.wait()
 	for i, run in runs {
 		if run.exit_code != 0 {
 			kind := if i == 0 { '' } else { 'serial ' }
@@ -738,15 +740,16 @@ fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string,
 	mut use_profile_flag := '-fprofile-use=${profile_dir}'
 	mut llvm_profdata := ''
 	mut profile_data := ''
+	effective := effective_self_build_args(args.clone())
 	if cc_kind == 'clang' {
-		llvm_profdata = find_llvm_profdata(self_build_c_compiler(effective_self_build_args(args))) or {
+		llvm_profdata = find_llvm_profdata(self_build_c_compiler(effective)) or {
 			eprintln('PGO disabled: can not find `llvm-profdata`.')
 			return false
 		}
 		profile_data = os.join_path(pgo_workspace, 'code.profdata')
 		use_profile_flag = '-fprofile-use=${profile_data}'
 	}
-	mut generate_args := with_output_arg(args, pgo_binary)
+	mut generate_args := with_output_arg(args.clone(), pgo_binary)
 	if require_pgo {
 		// Keep the training build quick when the release build uses LTO.
 		generate_args << ['-cflags', '-fno-lto']
@@ -764,26 +767,26 @@ fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string,
 		// trains as fast.
 		generate_args << ['-cflags', '-fno-lto', '-cflags', '-O1']
 	}
-	generate_cmd := compose_v_cmd(vexe, generate_args, source)
+	generate_cmd := compose_v_cmd(vexe, generate_args, source.clone())
 	run_cmd(generate_cmd) or {
 		eprintln('PGO step failed while building the instrumented compiler.')
 		eprintln(err.msg())
 		return false
 	}
 	mut training_args := ['-nocache', '-gc', 'none', '-prealloc', '-building-v', '-o', training_output]
-	train_fastc := source == full_v_cli_source && self_build_trains_fastc(effective_self_build_args(args))
+	train_fastc := source == full_v_cli_source && self_build_trains_fastc(effective)
 	if train_fastc {
 		training_args << ['-compile-backend', 'fastc']
 	}
-	no_parallel := '-no-parallel' in effective_self_build_args(args)
+	no_parallel := '-no-parallel' in effective
 	if no_parallel {
 		training_args << '-no-parallel'
 	}
 	// Cover both worker dispatch and the serial checker/codegen paths. The serial
 	// run changes only its child's environment, not the final build's.
 	serial_training := !no_parallel && os.getenv('VJOBS') != '1'
-	if !run_training(pgo_binary, training_args, pgo_workspace, 'cmd_v_serial_training.c',
-		serial_training, '', source)
+	if !run_training(pgo_binary, training_args.clone(), pgo_workspace, 'cmd_v_serial_training.c',
+		serial_training, '', source.clone())
 	{
 		return false
 	}
@@ -795,7 +798,7 @@ fn compile_with_pgo(vroot string, vexe string, args []string, out_binary string,
 			'cmd_v_fastc_training.c'))
 		fastc_training_args << ['-b', 'fastc', '-no-memory-limit']
 		if !run_training(pgo_binary, fastc_training_args, pgo_workspace,
-			'cmd_v_fastc_serial_training.c', serial_training, 'FastC ', source)
+			'cmd_v_fastc_serial_training.c', serial_training, 'FastC ', source.clone())
 		{
 			return false
 		}
@@ -937,7 +940,7 @@ fn bootstrap_c_cmd(cc string, out_binary string, vc_source string) string {
 	return parts.join(' ')
 }
 
-fn list_folder(short_v_name string, bmessage string, message string) {
+fn list_folder(short_v_name &string, bmessage string, message string) {
 	if !is_debug {
 		return
 	}
