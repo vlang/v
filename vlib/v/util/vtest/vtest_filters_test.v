@@ -248,3 +248,10 @@ fn test_other_processes_are_not_redis_servers() {
 	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 mysqld --port 6379')
 	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 nc -l 127.0.0.1:6379')
 }
+
+fn test_session_flags_preserve_literal_arguments() {
+	args := ['-cc', r'\\server\build tools\cc.exe', '-cflags', '-DNAME="two words"', "it's", '',
+		'trailing\\']
+	assert os.split_args(session_flags(args))! == args
+	assert os.split_args(session_flags([]string{}))! == []string{}
+}
