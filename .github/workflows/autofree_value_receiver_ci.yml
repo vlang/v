@@ -9,7 +9,7 @@ on:
       - 'vlib/v/types/checker_ownership_d_ownership.v'
       - 'vlib/v/types/checker_ownership_prescan_test.v'
       - 'vlib/v/compiler_tests/autofree_value_receiver_cleanup_test.v'
-      - 'vlib/v/compiler_tests/autofree_temporary_projection_test.v'
+      - 'vlib/v/compiler_tests/autofree_self_reassign_and_temporary_projection_test.v'
       - 'vlib/v/compiler_tests/testdata/autofree_value_receiver_cleanup.vv'
       - '.github/workflows/autofree_value_receiver_ci.yml'
   workflow_dispatch:
@@ -39,7 +39,7 @@ jobs:
         run: ./v self
       - name: Verify formatting
         run: |
-          ./v fmt -w vlib/v/transform/autofree_call_args.v vlib/v/transform/autofree_fresh_storage.v vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/types/checker_ownership_prescan_test.v vlib/v/compiler_tests/autofree_value_receiver_cleanup_test.v vlib/v/compiler_tests/autofree_temporary_projection_test.v
+          ./v fmt -w vlib/v/transform/autofree_call_args.v vlib/v/transform/autofree_fresh_storage.v vlib/v/transform/transform.v vlib/v/types/checker_ownership_d_ownership.v vlib/v/types/checker_ownership_prescan_test.v vlib/v/compiler_tests/autofree_value_receiver_cleanup_test.v vlib/v/compiler_tests/autofree_self_reassign_and_temporary_projection_test.v
           git diff --exit-code
       # Generic test discovery excludes ownership/autofree tests. Invoke this
       # regression directly so its allocation checks run in both compiler modes.
@@ -78,9 +78,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           ./v -silent vlib/v/compiler_tests/autofree_return_value_param_projection_test.v
-          ./v -silent vlib/v/compiler_tests/autofree_literal_arg_test.v
-          ./v -silent vlib/v/compiler_tests/autofree_generic_temporary_arg_test.v
-          ./v -silent vlib/v/compiler_tests/autofree_self_reassign_call_test.v
+          ./v -silent vlib/v/compiler_tests/autofree_literal_and_generic_temporary_args_test.v
+          ./v -silent vlib/v/compiler_tests/autofree_self_reassign_and_temporary_projection_test.v
           ./v -silent vlib/v/compiler_tests/autofree_assoc_cleanup_test.v
-          ./v -silent vlib/v/compiler_tests/autofree_temporary_projection_test.v
           ./v -silent vlib/v/compiler_tests/autofree_unsafe_field_alias_reassign_test.v

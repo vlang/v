@@ -2,6 +2,13 @@ module quic
 
 import time
 
+const ld_ack_packet_0 = ld_test_ack(0, 0)
+const ld_ack_packet_1 = ld_test_ack(1, 1)
+const ld_ack_packet_4 = ld_test_ack(4, 4)
+const ld_ack_packet_5 = ld_test_ack(5, 5)
+const ld_ack_packets_0_to_1 = ld_test_ack(0, 1)
+const ld_ack_packets_0_to_2 = ld_test_ack(0, 2)
+
 fn test_on_packet_sent_records_time_of_last_ack_eliciting_packet() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.initial, 0, 1200, false, false, 500)
@@ -12,26 +19,19 @@ fn test_on_packet_sent_records_time_of_last_ack_eliciting_packet() {
 	assert ld.initial.sent_packets.len == 2
 }
 
-// test_on_ack_received_tolerates_astronomically_large_ack_range is a
-// regression test for a real DoS: an ACK frame's largest_acknowledged and
-// first_ack_range are independent varints (RFC 9000 §19.3), so a tiny,
-// well-formed frame can legally claim a range spanning up to 2^62-1 packet
-// numbers with no relationship to the wire size. on_ack_received must
-// iterate its OWN bounded sent_packets, never the range's raw span, or a
-// peer can hang this call with a handful of bytes.
+// A single ACK range can cover every packet number from 0 through 2^62-1.
+// Loss detection must iterate the sent packets, regardless of the range width.
 fn test_on_ack_received_tolerates_astronomically_large_ack_range() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.application_data, 5, 1200, true, true, 1000)
 	ld.on_packet_sent(.application_data, 9, 1200, true, true, 1000)
 
-	ack := AckFrame{
-		largest_acknowledged: u64(1) << 62
-		ack_delay:            0
-		ranges:               [AckRange{
-			smallest: 0
-			largest:  u64(1) << 62
-		}]
-	}
+	expected := ld_test_ack(0, max_packet_number)
+	encoded := encode_ack_frame(expected.ranges, 0, none)!
+	frame, consumed := parse_frame(encoded)!
+	assert consumed == encoded.len
+	ack := frame as AckFrame
+	assert ack == expected
 	result := ld.on_ack_received(.application_data, ack, default_ack_delay_exponent, 25 * time.millisecond, false, none, 2000)
 
 	// Both actually-sent packets fall inside the huge range and are
@@ -46,15 +46,7 @@ fn test_on_ack_received_marks_newly_acked_and_removes_from_sent_packets() {
 	ld.on_packet_sent(.application_data, 1, 1200, true, true, 1000)
 	ld.on_packet_sent(.application_data, 2, 1200, true, true, 1000)
 
-	ack := AckFrame{
-		largest_acknowledged: 2
-		ack_delay:            0
-		ranges:               [AckRange{
-			smallest: 0
-			largest:  2
-		}]
-	}
-	result := ld.on_ack_received(.application_data, ack, default_ack_delay_exponent, 25 * time.millisecond, false, none, 2000)
+	result := ld.on_ack_received(.application_data, ld_ack_packets_0_to_2, default_ack_delay_exponent, 25 * time.millisecond, false, none, 2000)
 
 	assert result.newly_acked.len == 3
 	assert result.lost.len == 0
@@ -76,18 +68,10 @@ fn test_packet_threshold_only_loss_detection() {
 		ld.on_packet_sent(.application_data, pn, 1200, true, true, base)
 	}
 
-	ack := AckFrame{
-		largest_acknowledged: 4
-		ack_delay:            0
-		ranges:               [AckRange{
-			smallest: 4
-			largest:  4
-		}]
-	}
 	// Only 1us after send -- far below any possible loss_delay (floored at
 	// 1ms), so the time threshold cannot be what triggers this.
 	now := base + 1000
-	result := ld.on_ack_received(.application_data, ack, default_ack_delay_exponent, 25 * time.millisecond, false, none, now)
+	result := ld.on_ack_received(.application_data, ld_ack_packet_4, default_ack_delay_exponent, 25 * time.millisecond, false, none, now)
 
 	assert result.newly_acked.len == 1
 	assert result.newly_acked[0].packet_number == 4
@@ -116,15 +100,7 @@ fn test_time_threshold_only_loss_detection() {
 	ld.on_packet_sent(.application_data, 0, 1200, true, true, t0)
 	ld.on_packet_sent(.application_data, 1, 1200, true, true, t1)
 
-	ack := AckFrame{
-		largest_acknowledged: 1
-		ack_delay:            0
-		ranges:               [AckRange{
-			smallest: 1
-			largest:  1
-		}]
-	}
-	result := ld.on_ack_received(.application_data, ack, default_ack_delay_exponent, 25 * time.millisecond, false, none, now)
+	result := ld.on_ack_received(.application_data, ld_ack_packet_1, default_ack_delay_exponent, 25 * time.millisecond, false, none, now)
 
 	// RTT sample = now - t1 = 100ms (first sample) -> loss_delay = 9/8*100ms
 	// = 112.5ms; pn0's age (200ms) exceeds that, so it's declared lost.
@@ -223,15 +199,7 @@ fn test_on_ack_received_resets_pto_count_only_when_nothing_lost() {
 	ld.pto_count = 3
 
 	ld.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
-	ack := AckFrame{
-		largest_acknowledged: 0
-		ack_delay:            0
-		ranges:               [AckRange{
-			smallest: 0
-			largest:  0
-		}]
-	}
-	ld.on_ack_received(.application_data, ack, default_ack_delay_exponent, 25 * time.millisecond, false, none, 2000)
+	ld.on_ack_received(.application_data, ld_ack_packet_0, default_ack_delay_exponent, 25 * time.millisecond, false, none, 2000)
 	assert ld.pto_count == 0
 }
 
@@ -243,15 +211,7 @@ fn test_on_ack_received_leaves_pto_count_untouched_when_something_lost() {
 	for pn in u64(0) .. 5 {
 		ld.on_packet_sent(.application_data, pn, 1200, true, true, base)
 	}
-	ack := AckFrame{
-		largest_acknowledged: 4
-		ack_delay:            0
-		ranges:               [AckRange{
-			smallest: 4
-			largest:  4
-		}]
-	}
-	result := ld.on_ack_received(.application_data, ack, default_ack_delay_exponent, 25 * time.millisecond, false, none, base + 1000)
+	result := ld.on_ack_received(.application_data, ld_ack_packet_4, default_ack_delay_exponent, 25 * time.millisecond, false, none, base + 1000)
 	assert result.lost.len > 0
 	assert ld.pto_count == 3
 }
@@ -312,24 +272,24 @@ fn test_on_loss_detection_timeout_reports_loss_when_a_loss_time_is_pending() {
 // LossTimeoutResult.persistent_congestion entirely makes the wrong behavior
 // impossible to reintroduce by accident.
 
+// Congestion tests measure send times from a common one-second baseline.
+fn ld_lost_packet(pn u64, elapsed time.Duration) SentPacketInfo {
+	return SentPacketInfo{
+		packet_number:    pn
+		time_sent:        1_000_000_000 + u64(elapsed)
+		sent_bytes:       1200
+		is_ack_eliciting: true
+		in_flight:        true
+	}
+}
+
+const ld_test_pto = 100 * time.millisecond
+const ld_first_loss = ld_lost_packet(0, 0)
+const ld_four_pto_losses = [ld_first_loss, ld_lost_packet(1, 4 * ld_test_pto)]
+
 fn test_is_persistent_congestion_requires_prior_rtt_sample_existed_at_send_time() {
-	pto := 100 * time.millisecond
-	lost := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1_000_000_000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-		SentPacketInfo{
-			packet_number:    1
-			time_sent:        1_000_000_000 + u64(4 * pto)
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
+	pto := ld_test_pto
+	lost := ld_four_pto_losses
 	// No RTT sample has ever been taken.
 	assert !is_persistent_congestion(lost, pto, time.Duration(0), none)
 	// A sample exists, but only AFTER the earliest lost packet was sent --
@@ -340,27 +300,12 @@ fn test_is_persistent_congestion_requires_prior_rtt_sample_existed_at_send_time(
 }
 
 fn test_is_persistent_congestion_congestion_period_includes_max_ack_delay() {
-	pto := 100 * time.millisecond
+	pto := ld_test_pto
 	max_ack_delay := 50 * time.millisecond
 	// Span is 350ms: enough to qualify against a bare 3*pto=300ms
 	// threshold, but NOT enough once RFC 9002 §7.6.1 correctly folds
 	// max_ack_delay into the congestion-period formula: (100+50)*3=450ms.
-	lost := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1_000_000_000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-		SentPacketInfo{
-			packet_number:    1
-			time_sent:        1_000_000_000 + u64(350 * time.millisecond)
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
+	lost := [ld_first_loss, ld_lost_packet(1, 350 * time.millisecond)]
 	assert !is_persistent_congestion(lost, pto, max_ack_delay, u64(1_000_000_000))
 	assert is_persistent_congestion(lost, pto, time.Duration(0), u64(1_000_000_000))
 }
@@ -405,14 +350,7 @@ fn test_on_ack_received_persistent_congestion_includes_max_ack_delay_for_initial
 		is_ack_eliciting: false
 		in_flight:        false
 	}
-	ack := AckFrame{
-		largest_acknowledged: 10
-		ack_delay:            0
-		ranges:               [AckRange{
-			smallest: 10
-			largest:  10
-		}]
-	}
+	ack := ld_test_ack(10, 10)
 	result := ld.on_ack_received(.initial, ack, default_ack_delay_exponent, max_ack_delay, false, none, 4_000_000_000)
 	// pn3, pn4 both satisfy the packet threshold (largest_acked=10 >=
 	// pn+3), so both are lost regardless of `now`.
@@ -421,82 +359,33 @@ fn test_on_ack_received_persistent_congestion_includes_max_ack_delay_for_initial
 }
 
 fn test_is_persistent_congestion_contiguous_batch_spanning_three_ptos() {
-	pto := 100 * time.millisecond
-	lost := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1_000_000_000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-		SentPacketInfo{
-			packet_number:    1
-			time_sent:        1_000_000_000 + u64(4 * pto)
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
+	pto := ld_test_pto
+	lost := ld_four_pto_losses
 	assert is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
 }
 
 fn test_is_persistent_congestion_requires_span_at_least_three_ptos() {
-	pto := 100 * time.millisecond
-	lost := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1_000_000_000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-		SentPacketInfo{
-			packet_number:    1
-			time_sent:        1_000_000_000 + u64(2 * pto) // only 2 PTOs apart
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
+	pto := ld_test_pto
+	mut lost := [ld_first_loss, ld_lost_packet(1, 2 * pto)]
 	assert !is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
+	lost[1] = ld_lost_packet(1, 3 * pto - time.nanosecond)
+	assert !is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
+	lost[1] = ld_lost_packet(1, 3 * pto)
+	assert is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
 }
 
 fn test_is_persistent_congestion_requires_contiguous_packet_numbers() {
-	pto := 100 * time.millisecond
+	pto := ld_test_pto
 	// pn0 and pn2 both lost, spanning enough time, but pn1 -- which must
 	// ALSO have been declared lost for persistent congestion to hold -- is
 	// absent from this batch (it survived: acked, or still outstanding).
-	lost := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1_000_000_000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-		SentPacketInfo{
-			packet_number:    2
-			time_sent:        1_000_000_000 + u64(4 * pto)
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
+	lost := [ld_first_loss, ld_lost_packet(2, 4 * pto)]
 	assert !is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
 }
 
 fn test_is_persistent_congestion_requires_at_least_two_ack_eliciting_packets() {
-	pto := 100 * time.millisecond
-	lost := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1_000_000_000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
+	pto := ld_test_pto
+	lost := ld_four_pto_losses[..1]
 	assert !is_persistent_congestion(lost, pto, time.Duration(0), u64(0))
 }
 
@@ -598,13 +487,7 @@ fn test_timeout_with_nothing_in_flight_after_validation_fires_no_pto() {
 fn test_pto_time_and_space_skips_space_whose_packets_were_acknowledged() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.initial, 0, 1200, true, true, 1000)
-	ld.on_ack_received(.initial, AckFrame{
-		largest_acknowledged: 0
-		ranges:               [AckRange{
-			smallest: 0
-			largest:  0
-		}]
-	}, default_ack_delay_exponent, time.Duration(0), false, none, 2000)
+	ld.on_ack_received(.initial, ld_ack_packet_0, default_ack_delay_exponent, time.Duration(0), false, none, 2000)
 	if t, sp := ld.pto_time_and_space(false, time.Duration(0)) {
 		assert false, 'an acknowledged Initial space contributes a PTO deadline ${t} for ${sp}'
 	}
@@ -623,13 +506,7 @@ fn test_pto_time_and_space_skips_space_whose_packets_were_acknowledged() {
 fn test_packet_not_in_flight_keeps_anti_deadlock_timer_start() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.initial, 0, 1200, true, true, 1000)
-	ld.on_ack_received(.initial, AckFrame{
-		largest_acknowledged: 0
-		ranges:               [AckRange{
-			smallest: 0
-			largest:  0
-		}]
-	}, default_ack_delay_exponent, time.Duration(0), false, QuicPacketNumberSpace.handshake,
+	ld.on_ack_received(.initial, ld_ack_packet_0, default_ack_delay_exponent, time.Duration(0), false, QuicPacketNumberSpace.handshake,
 		2000)
 	ld.on_packet_sent(.handshake, 0, 50, false, false, 3000)
 	t, sp := ld.next_timeout(false, time.Duration(0), QuicPacketNumberSpace.handshake) or {
@@ -645,27 +522,13 @@ fn test_packet_not_in_flight_keeps_anti_deadlock_timer_start() {
 fn test_acks_a_sent_packet_needs_the_ack_to_cover_a_sent_packet() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.handshake, 0, 1200, true, true, 1000)
-	assert !ld.acks_a_sent_packet(.handshake, AckFrame{
-		largest_acknowledged: 5
-		ranges:               [AckRange{
-			smallest: 5
-			largest:  5
-		}]
-	}), 'an ACK of packet 5 counted while only packet 0 was sent'
-	assert ld.acks_a_sent_packet(.handshake, AckFrame{
-		largest_acknowledged: 0
-		ranges:               [AckRange{
-			smallest: 0
-			largest:  0
-		}]
-	})
+	assert !ld.acks_a_sent_packet(.handshake, ld_ack_packet_5), 'an ACK of packet 5 counted while only packet 0 was sent'
+	assert ld.acks_a_sent_packet(.handshake, ld_ack_packet_0)
 }
 
-// ld_test_ack acknowledges packets `smallest` to `largest`, and names
-// `largest_acknowledged` as the frame's Largest Acknowledged.
-fn ld_test_ack(smallest u64, largest u64, largest_acknowledged u64) AckFrame {
+fn ld_test_ack(smallest u64, largest u64) AckFrame {
 	return AckFrame{
-		largest_acknowledged: largest_acknowledged
+		largest_acknowledged: largest
 		ranges:               [AckRange{
 			smallest: smallest
 			largest:  largest
@@ -680,7 +543,7 @@ fn test_ack_of_nothing_new_changes_no_timer_state() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.initial, 0, 1200, true, true, 1000)
 	ld.pto_count = 2
-	result := ld.on_ack_received(.initial, ld_test_ack(7, 7, 7), default_ack_delay_exponent,
+	result := ld.on_ack_received(.initial, ld_test_ack(7, 7), default_ack_delay_exponent,
 		time.Duration(0), false, none, 5000)
 	assert result.newly_acked.len == 0
 	assert ld.timer_set_at == 1000, 'an ACK of nothing moved the timer start to ${ld.timer_set_at}'
@@ -693,9 +556,9 @@ fn test_largest_acked_packet_never_goes_down() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.application_data, 3, 1200, true, true, 1000)
 	ld.on_packet_sent(.application_data, 5, 1200, true, true, 1000)
-	ld.on_ack_received(.application_data, ld_test_ack(5, 5, 5), default_ack_delay_exponent,
+	ld.on_ack_received(.application_data, ld_ack_packet_5, default_ack_delay_exponent,
 		time.Duration(0), true, none, 2000)
-	ld.on_ack_received(.application_data, ld_test_ack(3, 3, 3), default_ack_delay_exponent,
+	ld.on_ack_received(.application_data, ld_test_ack(3, 3), default_ack_delay_exponent,
 		time.Duration(0), true, none, 2100)
 	assert ld.application_data.largest_acked_packet or { 0 } == 5
 }
@@ -706,7 +569,7 @@ fn test_rtt_sample_when_only_a_smaller_packet_is_ack_eliciting() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
 	ld.on_packet_sent(.application_data, 1, 50, false, false, 1500)
-	ld.on_ack_received(.application_data, ld_test_ack(0, 1, 1), default_ack_delay_exponent,
+	ld.on_ack_received(.application_data, ld_ack_packets_0_to_1, default_ack_delay_exponent,
 		time.Duration(0), true, none, 4000)
 	assert ld.rtt.has_sample, 'no RTT sample though packet 0 was ack-eliciting'
 	assert ld.rtt.latest_rtt == 2500 * time.nanosecond, 'the sample is not taken from the largest packet, 1'
@@ -717,7 +580,7 @@ fn test_rtt_sample_when_only_a_smaller_packet_is_ack_eliciting() {
 fn test_no_rtt_sample_without_an_ack_eliciting_packet() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.application_data, 0, 50, false, false, 1000)
-	ld.on_ack_received(.application_data, ld_test_ack(0, 0, 0), default_ack_delay_exponent,
+	ld.on_ack_received(.application_data, ld_ack_packet_0, default_ack_delay_exponent,
 		time.Duration(0), true, none, 4000)
 	assert !ld.rtt.has_sample, 'an ACK of an ACK-only packet gave an RTT sample'
 	assert ld.first_rtt_sample_time == none
@@ -728,7 +591,7 @@ fn test_no_rtt_sample_without_an_ack_eliciting_packet() {
 fn test_no_rtt_sample_when_largest_acknowledged_is_not_newly_acked() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
-	ld.on_ack_received(.application_data, ld_test_ack(0, 2, 2), default_ack_delay_exponent,
+	ld.on_ack_received(.application_data, ld_ack_packets_0_to_2, default_ack_delay_exponent,
 		time.Duration(0), true, none, 4000)
 	assert !ld.rtt.has_sample, 'a sample was taken though packet 2 was never sent'
 }
@@ -739,7 +602,7 @@ fn test_rtt_sample_uses_the_largest_acknowledged_packet() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.application_data, 1, 1200, true, true, 2000)
 	ld.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
-	ld.on_ack_received(.application_data, ld_test_ack(0, 1, 1), default_ack_delay_exponent,
+	ld.on_ack_received(.application_data, ld_ack_packets_0_to_1, default_ack_delay_exponent,
 		time.Duration(0), true, none, 5000)
 	assert ld.rtt.latest_rtt == 3000 * time.nanosecond, 'the sample came from packet 0, not 1'
 }
@@ -748,10 +611,10 @@ fn test_rtt_sample_uses_the_largest_acknowledged_packet() {
 fn test_first_rtt_sample_time_keeps_the_first_sample() {
 	mut ld := new_quic_loss_detection_timer()
 	ld.on_packet_sent(.application_data, 0, 1200, true, true, 1000)
-	ld.on_ack_received(.application_data, ld_test_ack(0, 0, 0), default_ack_delay_exponent,
+	ld.on_ack_received(.application_data, ld_ack_packet_0, default_ack_delay_exponent,
 		time.Duration(0), true, none, 2000)
 	ld.on_packet_sent(.application_data, 1, 1200, true, true, 3000)
-	ld.on_ack_received(.application_data, ld_test_ack(1, 1, 1), default_ack_delay_exponent,
+	ld.on_ack_received(.application_data, ld_ack_packet_1, default_ack_delay_exponent,
 		time.Duration(0), true, none, 4000)
 	assert ld.first_rtt_sample_time or { 0 } == 2000
 }
