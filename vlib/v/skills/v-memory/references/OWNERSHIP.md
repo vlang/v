@@ -461,3 +461,6 @@ prevent transfer. An `rlock` requires Sync, including automatic read locks on sh
 Use `lock` for a Send-only value. An `arc.Arc[T]` also requires Sync
 for its payload. Use `@[no_send]` or `@[no_sync]` to restrict a struct. The positive overrides
 `@[send]` and `@[sync]` are author guarantees. See `ownership_threads_test.v` in `vlib/v/skills/`.
+
+Sending `unsafe { &value }` through a channel still requires Send and Sync for the pointee.
+The same checks apply to an immutable local initialized with that expression.

@@ -581,7 +581,10 @@ Atomic reference counting alone cannot protect the contents.
 
 V checks struct fields, sum variants, aliases, arrays, map keys and values, options, results
 and multiple return values recursively. Ordinary pointers, including those inside a struct,
-cannot establish safe cross-thread access. A closure literal is checked through its captures.
+cannot establish safe cross-thread access. When sending an explicit `unsafe { &value }` or
+passing it to a worker, the author must ensure its lifetime and prevent conflicting accesses.
+This also applies through an immutable local bound to that expression. The pointed-to value
+must still be Send and Sync. A closure literal is checked through its captures.
 Opaque function values and interfaces lack enough information to verify their contents.
 
 Struct authors can override inference independently for each property.
