@@ -93,3 +93,34 @@ fn test_narrowed_optional_pointers_keep_dereferences_in_array_map() {
 	assert narrowed_map_parameter(&NarrowedValue(1)) == '[NarrowedValue(1), NarrowedValue(1)]'
 	assert narrowed_map_parameter(&NarrowedValue('v')) == "[NarrowedValue('v'), NarrowedValue('v')]"
 }
+
+fn narrowed_cleared(input ?int) ?int {
+	mut x := input
+	result := if x == none {
+		return none
+	} else {
+		x = none
+		x
+	}
+	return result
+}
+
+fn test_else_narrowing_expires_after_assignment() {
+	assert narrowed_cleared(1) == none
+	assert narrowed_cleared(none) == none
+}
+
+fn narrowed_with_intermediate(value ?int) int {
+	result := if value == none {
+		0
+	} else {
+		assert true
+		value
+	}
+	return result
+}
+
+fn test_nonmutating_else() {
+	assert narrowed_with_intermediate(2) == 2
+	assert narrowed_with_intermediate(none) == 0
+}

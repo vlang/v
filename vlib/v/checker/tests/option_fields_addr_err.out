@@ -1,13 +1,27 @@
-vlib/v/checker/tests/option_fields_addr_err.vv:9:10: error: cannot take the address of an Option field
+vlib/v/checker/tests/option_fields_addr_err.vv:9:10: error: expression should either return an Option or a Result
     7 | fn main() {
     8 |     x := Wrapper{}
     9 |     if _ := &x.value {
       |             ~~~~~~~~
    10 |     }
-   11 |
-vlib/v/checker/tests/option_fields_addr_err.vv:12:7: error: cannot take the address of an Option field
+   11 |     if v := &(x.value) {
+vlib/v/checker/tests/option_fields_addr_err.vv:11:10: error: expression should either return an Option or a Result
+    9 |     if _ := &x.value {
    10 |     }
-   11 | 
-   12 |     _ := &x.value
-      |          ~~~~~~~~
-   13 | }
+   11 |     if v := &(x.value) {
+      |             ~~~~~~~~~~
+   12 |         _ = v
+   13 |     }
+vlib/v/checker/tests/option_fields_addr_err.vv:15:7: error: cannot take the address of a narrowed Option field
+   13 |     }
+   14 |     if x.value != none {
+   15 |         _ = &x.value
+      |             ~~~~~~~~
+   16 |     }
+   17 |     field := &x.value
+vlib/v/checker/tests/option_fields_addr_err.vv:18:9: error: modifying variables via dereferencing can only be done in `unsafe` blocks
+   16 |     }
+   17 |     field := &x.value
+   18 |     *field = none
+      |            ^
+   19 | }

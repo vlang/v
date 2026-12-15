@@ -58,6 +58,11 @@ fn check_${scope}() {
 	c_file := '${binary}.c'
 	mut args := ['-b', 'c', '-cc', @CCOMPILER, '-cstrict', '-nocache', '-no-retry-compilation']
 	$if linux {
+		// vtest-self removes VFLAGS before running tests. Keep the GC mode of the
+		// Ubuntu musl job: its system libgc and the prebuilt TCC archive target glibc.
+		if os.getenv('V_CI_UBUNTU_MUSL') != '' {
+			args << ['-gc', 'none', '-d', 'use_bundled_libgc']
+		}
 		job := os.getenv('GITHUB_JOB')
 		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
 			args << ['-gc', 'none']
