@@ -137,3 +137,20 @@ fn test_name_limits_and_record_boundaries() ! {
 		assert false, 'trailing record data accepted'
 	}
 }
+
+fn test_service_cache_flush_only_on_unique_records() ! {
+	service := Service{
+		instance:  'Printer'
+		kind:      '_printer._tcp'
+		host:      'test'
+		port:      8080
+		addresses: ['127.0.0.1']
+	}
+	records := service.records()!
+	assert records.len == 4
+	assert records[0].rtype == rtype_ptr
+	assert records[0].cls == class_in
+	for record in records[1..] {
+		assert record.cls == (class_in | cache_flush_bit)
+	}
+}

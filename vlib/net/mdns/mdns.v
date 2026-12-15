@@ -283,12 +283,12 @@ fn decode_rdata(data []u8, offset int, rdlen int, rtype u16) ![]u8 {
 	return data[offset..offset + rdlen].clone()
 }
 
-// ptr_record builds a PTR record.
+// ptr_record builds a shared DNS-SD PTR record without the cache-flush bit.
 pub fn ptr_record(name string, target string, ttl u32) !Record {
 	return Record{
 		name:  name
 		rtype: rtype_ptr
-		cls:   class_in | cache_flush_bit
+		cls:   class_in
 		ttl:   ttl
 		data:  encode_name(target)!
 	}

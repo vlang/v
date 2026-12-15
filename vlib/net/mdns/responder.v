@@ -74,6 +74,12 @@ pub fn (mut r Responder) add_service(service Service) {
 	r.mu.unlock()
 }
 
+fn (mut r Responder) service_snapshot() []Service {
+	r.mu.lock()
+	defer { r.mu.unlock() }
+	return r.services.clone()
+}
+
 // records returns all records of the service, in DNS-SD order.
 fn (s Service) records() ![]Record {
 	instance_fqdn := '${s.instance}.${s.kind}.local.'
@@ -105,7 +111,7 @@ fn (mut r Responder) send_multicast(data []u8) ! {
 pub fn (mut r Responder) announce(ttl_override ?u32) ! {
 	mut answers := []Record{}
 	mut additionals := []Record{}
-	for s in r.services {
+	for s in r.service_snapshot() {
 		for record in s.records()! {
 			mut rec := record
 			if ttl := ttl_override {
@@ -183,11 +189,12 @@ fn (mut r Responder) answer_query(query Message, sender net.Addr) ! {
 	mut seen := map[string]bool{}
 	legacy := int(sender.port()!) != r.port
 	mut unicast := legacy
+	services := r.service_snapshot()
 	for q in query.questions {
 		if q.unicast_response {
 			unicast = true
 		}
-		for s in r.services {
+		for s in services {
 			records := s.records()!
 			mut matched := false
 			for record in records {
