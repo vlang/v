@@ -324,6 +324,10 @@ fn (g &FlatGen) needs_generated_startup() bool {
 	if g.is_shared || g.object_file_mode || g.suppress_main {
 		return false
 	}
+	if g.output_cross_c {
+		// Portable C carries every target's row under its own guard.
+		return startup_templates().len > 0
+	}
 	for t in startup_templates() {
 		if startup_target_matches(t, g.target.os, g.target.arch) {
 			return true

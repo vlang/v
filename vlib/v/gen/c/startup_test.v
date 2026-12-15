@@ -1,7 +1,9 @@
 module c
 
 import os
+import strings
 import v.cmdexec
+import v.pref
 
 const startup_test_vexe = @VEXE
 
@@ -26,7 +28,7 @@ fn generate_c(target_args []string, source string) string {
 fn test_generated_startup_matrix() {
 	source := "fn main() {\n\tprintln('hi')\n}\n"
 	// A freestanding executable gets exactly one process entry, per target.
-	for arch in ['amd64', 'arm64'] {
+	for arch in ['amd64', 'arm64', 'i386'] {
 		code := generate_c(['-os', 'linux', '-arch', arch, '-freestanding'], source)
 		assert code.count('_start:') == 1, code
 	}
@@ -35,4 +37,18 @@ fn test_generated_startup_matrix() {
 	// So do library, object and explicitly disabled startup builds.
 	assert generate_c(['-shared'], source).count('_start:') == 0
 	assert generate_c(['-os', 'linux', '-arch', 'amd64', '-freestanding', '-d', 'v_bare_no_startup'], source).count('_start:') == 0
+}
+
+fn test_cross_output_guards_every_entry() {
+	mut g := FlatGen{
+		sb:              strings.new_builder(4096)
+		compile_defines: ['freestanding']
+		output_cross_c:  true
+		target:          pref.target_from('linux', 'amd64') or { panic(err) }
+	}
+	g.gen_startup_entry()
+	code := g.sb.str()
+	assert code.count('globl _start') == startup_templates().len, code
+	assert code.contains('#if defined(__linux__) && defined(__x86_64__)'), code
+	assert code.contains('#if defined(__APPLE__) && defined(__x86_64__)'), code
 }
