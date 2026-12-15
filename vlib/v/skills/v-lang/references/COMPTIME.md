@@ -74,11 +74,40 @@ produces a compilation error. `meta_reference_test.v` checks this for an alias o
 `ios`, `js`, `wasm32`, `tinyc`, `gc_boehm`, `gcc`, `clang`, `msvc`, `tcc`,
 `debug`, `prod`, and their negations with `!`.
 
+## Struct type checks
+
+Use `$if T is $struct` to select a concrete struct value. A pointer to a struct and an
+interface value, including `IError`, do not match.
+
+```v
+struct Item {
+	x int
+}
+
+fn kind[T](value T) string {
+	$if T is $struct {
+		return 'struct'
+	} $else {
+		return 'other'
+	}
+}
+
+fn main() {
+	item := Item{1}
+	assert kind(item) == 'struct'
+	assert kind(&item) == 'other'
+	assert kind(IError(none)) == 'other'
+}
+```
+
 ## Custom flags
 
 A flag you define needs the `?`. Without it, `$if my_feature {` reads the name as
 an identifier: it works while you build with `-d my_feature`, and the build fails
 with `undefined ident: my_feature` as soon as someone builds without it.
+The diagnostic suggests passing `-d my_feature` or using `$if my_feature ?`.
+Put default-on behavior in the optional condition's `$else` branch. These forms and
+the diagnostic are checked by `custom_flag_diagnostic_test.v` under `vlib/v/skills/`.
 
 ```v ignore
 // Enabled by: v -d my_feature

@@ -1,5 +1,7 @@
 module main
 
+import some_module as sm
+
 #include "@VMODROOT/code.c"
 #include "@VMODROOT/array.c"
 #include "@VMODROOT/nested_callback.c"
@@ -114,4 +116,11 @@ fn test_c_call_returned_struct_field() {
 		total += C.v_call_point_from_point(point).row
 	}
 	assert total == 10
+}
+
+@[markused]
+type PFN_set_enum_array_submodule = fn (voidptr, [2]sm.Flag_bits2)
+
+fn test_fn_type_with_submodule_enum_fixed_array_second_param() {
+	assert true
 }

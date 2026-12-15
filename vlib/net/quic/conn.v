@@ -42,6 +42,9 @@ const local_cid_len = 8
 // same padding-size calculation this file's build_initial_packet mirrors.
 const aead_tag_len = 16
 
+// RFC 9000 §20.1, FINAL_SIZE_ERROR.
+const quic_error_final_size = u64(0x06)
+
 // quic_error_protocol_violation is RFC 9000 §20.1's PROTOCOL_VIOLATION --
 // the fallback CONNECTION_CLOSE error code for an internal failure that
 // carries no more specific QUIC error code of its own (see close_with_error).
@@ -277,7 +280,7 @@ mut:
 	pending_streams_blocked   []StreamDirection
 
 	pending_close      ?PendingClose
-	sent_close_payload ?[]u8
+	sent_close_payload ?[]u8 // Only retained while closing for retransmission.
 	closing_deadline   ?u64
 }
 
@@ -424,6 +427,8 @@ pub fn (mut c QuicConn) write_stream(stream_id u64, data []u8, fin bool) ! {
 // nothing new has arrived). Advances the stream's own read-side
 // flow-control marker AND the connection-level one -- see
 // should_advertise_more's own doc comment for why both must move together.
+// Once FIN or RESET_STREAM establishes the final size, reads can still
+// increase connection credit, but no longer trigger MAX_STREAM_DATA.
 pub fn (mut c QuicConn) read_stream(stream_id u64) ![]u8 {
 	mut stream := c.streams.get(stream_id) or { return error('quic: unknown stream ${stream_id}') }
 	if !stream.has_recv() {
@@ -540,6 +545,10 @@ pub fn dial(params DialParams, now u64) !(&QuicConn, QuicDatagram) {
 // connection_closed event) rather than propagating as a Result error --
 // callers see connection failures as ordinary events, matching how a
 // caller-driven library is expected to behave, not as exceptions.
+// Data beyond a known final size or a conflicting FIN or RESET_STREAM
+// closes the connection with FINAL_SIZE_ERROR before consuming more credit.
+// Exceeding either receive limit closes it with FLOW_CONTROL_ERROR and
+// leaves both receive counters unchanged for the rejected frame.
 pub fn (mut c QuicConn) poll(incoming ?[]u8, now u64) !PollResult {
 	mut result := PollResult{}
 	if c.state == .closed {
@@ -577,7 +586,8 @@ fn (mut c QuicConn) drain_pending_close(now u64, mut result PollResult) {
 // process_timeouts is called when a previously-returned next_timeout
 // deadline elapses with no new incoming data. Checks idle timeout first
 // (a genuinely idle connection has nothing left to time-out into), then
-// drives RFC 9002's loss-detection/PTO timer.
+// drives RFC 9002's loss-detection/PTO timer only if its current deadline
+// has arrived. An earlier callback may have been superseded by an ACK.
 pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 	mut result := PollResult{}
 	if c.state == .closed {
@@ -585,32 +595,26 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 	}
 	if deadline := c.idle_timeout_deadline() {
 		if now >= deadline {
-			c.state = .closed
-			result.events << QuicEvent{
-				kind:   .connection_closed
-				reason: 'idle timeout'
-			}
-			return result
+			return c.finish_timeout('idle timeout')
 		}
 	}
 	if c.state == .closing || c.state == .draining {
 		if deadline := c.closing_deadline {
 			if now >= deadline {
-				c.state = .closed
-				result.events << QuicEvent{
-					kind:   .connection_closed
-					reason: 'closing/draining period elapsed'
-				}
-				return result
+				return c.finish_timeout('closing/draining period elapsed')
 			}
 		}
 	}
 	c.drain_pending_close(now, mut result)
 
 	if c.state == .handshaking || c.state == .established {
-		handshake_confirmed := c.handshake_completion.is_confirmed()
-		max_ack_delay := c.effective_max_ack_delay()
-		timeout_result := c.loss_detection.on_loss_detection_timeout(now, handshake_confirmed, max_ack_delay, c.unvalidated_probe_space())
+		mut timeout_result := LossTimeoutResult{}
+		if deadline, space, is_pto := c.loss_detection.next_timer(c.handshake_completion.is_confirmed(),
+			c.effective_max_ack_delay(), c.unvalidated_probe_space()) {
+			if now >= deadline {
+				timeout_result = c.loss_detection.fire_timer(now, space, is_pto)
+			}
+		}
 		if timeout_result.pto_fired {
 			c.send_pto_probe(timeout_result.pto_space, now, mut result) or {
 				code := if err.code() != 0 {
@@ -631,6 +635,20 @@ pub fn (mut c QuicConn) process_timeouts(now u64) !PollResult {
 	}
 	result.next_timeout = c.compute_next_timeout()
 	return result
+}
+
+// Both timeout paths close silently, before pending work can be sent.
+fn (mut c QuicConn) finish_timeout(reason string) PollResult {
+	c.state = .closed
+	c.pending_close = none
+	c.sent_close_payload = none
+	c.closing_deadline = none
+	return PollResult{
+		events: [QuicEvent{
+			kind:   .connection_closed
+			reason: reason
+		}]
+	}
 }
 
 // -------------------------------------------------------------------------
@@ -1246,6 +1264,32 @@ pub fn (c &QuicConn) stream_recv_status(stream_id u64) ?StreamRecvStatus {
 	}
 }
 
+// Check final sizes before charging either receive window. After a reset
+// the receive half ignores reordered data, so reassembly cannot check it.
+fn (mut c QuicConn) account_stream_offset(id u64, end u64, final bool, known_size ?u64) ! {
+	mut window := c.stream_recv_windows[id] or {
+		panic('unreachable: ensure_stream_windows just created it')
+	}
+	if size := known_size {
+		if end > size {
+			return error_with_code('quic: FINAL_SIZE_ERROR: stream ${id} offset ${end} exceeds final size ${size}',
+				int(quic_error_final_size))
+		}
+	}
+	// The highest received offset includes any earlier FIN or RESET_STREAM.
+	if final && end < window.received {
+		return error_with_code('quic: FINAL_SIZE_ERROR: stream ${id} final size ${end} is below received offset ${window.received}',
+			int(quic_error_final_size))
+	}
+	if end <= window.received {
+		return
+	}
+	window.check_received(end)!
+	delta := end - window.received
+	c.conn_recv_window.note_received(c.conn_recv_window.received + delta)!
+	window.received = end
+}
+
 fn (mut c QuicConn) handle_stream_frame(frame StreamFrame, mut result PollResult) ! {
 	id := StreamId{
 		value: frame.stream_id
@@ -1263,16 +1307,7 @@ fn (mut c QuicConn) handle_stream_frame(frame StreamFrame, mut result PollResult
 	c.ensure_stream_windows(id)
 
 	frame_end := frame.offset + u64(frame.data.len)
-	mut recv_window := c.stream_recv_windows[frame.stream_id] or {
-		panic('unreachable: ensure_stream_windows just created it')
-	}
-	prev_high := recv_window.received
-	recv_window.note_received(frame_end)!
-	delta := recv_window.received - prev_high
-	if delta > 0 {
-		c.conn_recv_window.note_received(c.conn_recv_window.received + delta)!
-	}
-
+	c.account_stream_offset(frame.stream_id, frame_end, frame.fin, stream.recv.final_size)!
 	stream.recv.note_data(frame.offset, frame.data)!
 	if frame.fin {
 		stream.recv.note_size_known(frame_end)!
@@ -1295,16 +1330,7 @@ fn (mut c QuicConn) handle_reset_stream_frame(frame ResetStreamFrame, mut result
 	}
 	c.ensure_stream_windows(id)
 
-	mut recv_window := c.stream_recv_windows[frame.stream_id] or {
-		panic('unreachable: ensure_stream_windows just created it')
-	}
-	prev_high := recv_window.received
-	recv_window.note_received(frame.final_size)!
-	delta := recv_window.received - prev_high
-	if delta > 0 {
-		c.conn_recv_window.note_received(c.conn_recv_window.received + delta)!
-	}
-
+	c.account_stream_offset(frame.stream_id, frame.final_size, true, stream.recv.final_size)!
 	stream.recv.mark_reset_recvd(frame.error_code, frame.final_size)!
 }
 
@@ -1962,7 +1988,8 @@ fn (mut c QuicConn) drain_flow_control_raises(now u64, mut result PollResult) ! 
 		// A stream this endpoint only sends on has a window but no receive half,
 		// and the peer would answer its limit with STREAM_STATE_ERROR.
 		stream := c.streams.get(stream_id) or { continue }
-		if !stream.has_recv() {
+		// Once the final size is known, the peer needs no more stream credit.
+		if !stream.has_recv() || stream.recv.state != .recv {
 			continue
 		}
 		if recv_window.should_advertise_more() {
@@ -2222,6 +2249,7 @@ fn (c &QuicConn) closing_or_draining_deadline(now u64) u64 {
 // test_closing_deadline_not_extended_by_peer_close_while_already_closing.
 fn (mut c QuicConn) enter_draining(now u64) {
 	c.connection_close.enter_draining()
+	c.sent_close_payload = none
 	c.state = .draining
 	if c.closing_deadline == none {
 		c.closing_deadline = c.closing_or_draining_deadline(now)
@@ -2346,43 +2374,30 @@ fn (c &QuicConn) unvalidated_probe_space() ?QuicPacketNumberSpace {
 	return .initial
 }
 
+// Select the timer process_timeouts can act on in this state, then
+// compare it with the idle deadline shared by all live connections.
 fn (mut c QuicConn) compute_next_timeout() ?u64 {
-	handshake_confirmed := c.handshake_completion.is_confirmed()
-	max_ack_delay := c.effective_max_ack_delay()
 	mut deadline := ?u64(none)
-	// Only the states in which process_timeouts runs loss detection: a
-	// closing or draining endpoint sends no probes (RFC 9000 §10.2), so a
-	// PTO deadline there would come back unchanged on every call.
-	if c.state == .handshaking || c.state == .established {
-		if t, _ := c.loss_detection.next_timeout(handshake_confirmed, max_ack_delay,
-			c.unvalidated_probe_space())
-		{
-			deadline = t
+	match c.state {
+		.closed {
+			return none
+		}
+		.closing, .draining {
+			// No probes are sent during shutdown. The closing deadline must
+			// still wake the caller even when idle expiry is disabled.
+			deadline = c.closing_deadline
+		}
+		.handshaking, .established {
+			if t, _ := c.loss_detection.next_timeout(c.handshake_completion.is_confirmed(),
+				c.effective_max_ack_delay(), c.unvalidated_probe_space()) {
+				deadline = t
+			}
 		}
 	}
-	if idle_deadline := c.idle_timeout_deadline() {
-		if d := deadline {
-			if idle_deadline < d {
-				deadline = idle_deadline
-			}
-		} else {
-			deadline = idle_deadline
-		}
-	}
-	// closing_deadline (set by close_with_error/enter_draining) is the
-	// caller's only signal to call process_timeouts() again once in
-	// .closing/.draining -- without merging it in here, a connection with
-	// no active idle timeout and nothing in flight would return `none` and
-	// the caller would never learn it needs to retire the connection to
-	// .closed (RFC 9000 §10.2.2). Found via a maintainer "Local AI Review"
-	// on PR #28083 -- see test_compute_next_timeout_includes_closing_deadline.
-	if closing_deadline := c.closing_deadline {
-		if d := deadline {
-			if closing_deadline < d {
-				deadline = closing_deadline
-			}
-		} else {
-			deadline = closing_deadline
+	if idle := c.idle_timeout_deadline() {
+		active := deadline or { return idle }
+		if idle < active {
+			return idle
 		}
 	}
 	return deadline
