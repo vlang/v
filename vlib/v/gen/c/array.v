@@ -94,7 +94,8 @@ fn fixed_array_index_info(t types.Type) (bool, bool, types.ArrayFixed) {
 
 fn (mut g FlatGen) gen_fixed_array_index(index_id flat.NodeId, len string) {
 	index_node := g.a.nodes[int(index_id)]
-	if g.direct_array_access || g.unsafe_depth > 0 || index_node.kind == .int_literal {
+	skip_check := !g.checked_unsafe && (g.direct_array_access || g.unsafe_depth > 0)
+	if skip_check || index_node.kind == .int_literal {
 		g.gen_expr(index_id)
 		return
 	}
@@ -2027,6 +2028,9 @@ fn (mut g FlatGen) gen_index_operator_receiver_tmp_arg(tmp string, actual types.
 // Element types that need their own lowering (strings, fixed arrays used as
 // elements) are excluded here, and the caller excludes shared array wrappers.
 fn (g &FlatGen) can_gen_direct_array_store(arr_type types.Array) bool {
+	if g.checked_unsafe {
+		return false
+	}
 	if !(g.direct_array_access || g.unsafe_depth > 0) {
 		return false
 	}

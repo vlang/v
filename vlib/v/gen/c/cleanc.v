@@ -962,6 +962,7 @@ mut:
 	check_scope_vlib_prefixes      []string
 	user_code_checks               bool
 	force_bounds_checking          bool
+	checked_unsafe                 bool
 	is_shared                      bool
 	interface_exports              []string
 	object_file_mode               bool
@@ -1620,6 +1621,12 @@ pub fn (mut g FlatGen) set_check_scope_vroot(vroot string) {
 // generated array access retains its runtime bounds check.
 pub fn (mut g FlatGen) set_force_bounds_checking(enabled bool) {
 	g.force_bounds_checking = enabled
+}
+
+// set_checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
+// direct-array-access code, instead of treating them as unchecked.
+pub fn (mut g FlatGen) set_checked_unsafe(enabled bool) {
+	g.checked_unsafe = enabled
 }
 
 // set_prealloc marks the build as using the -prealloc bump arena.
@@ -19110,6 +19117,8 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 						base_type: child_type
 					}))
 				}
+			} else if node.op == .mul && g.gen_checked_deref(child_id) {
+				// The checked subscript form was emitted.
 			} else {
 				g.gen_prefix_op_operand(node.op, child_id)
 			}
@@ -19815,8 +19824,14 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.array_index_type_for_expected_arg(arr_type.elem_type, node)
 						}
 						c_elem := g.value_c_type(index_type)
-						if g.direct_array_access || g.unsafe_depth > 0
-							|| (node.is_in_range_index() && !g.force_bounds_checking) {
+						// A pointer-to-array base may be a deliberate type-punning idiom
+						// (e.g. `&[]u8(builder)`), where the "array" header is
+						// reinterpreted and its `len` is not a real bound, so only
+						// genuine array values are forced through the checked path.
+						force_check := g.checked_unsafe && !is_ptr
+						skip_bounds_check := !force_check
+							&& (g.direct_array_access || g.unsafe_depth > 0)
+						if skip_bounds_check || (node.is_in_range_index() && !g.force_bounds_checking) {
 							g.write('(*((${c_elem}*)((')
 							g.gen_expr(base_id)
 							g.write(if is_ptr { ')->data' } else { ').data' })
@@ -19872,7 +19887,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.gen_expr(g.a.child(node, 1))
 							g.write('))')
 						} else if unalias_type(base_type) is types.String {
-							if !g.direct_array_access && g.unsafe_depth == 0
+							if (g.checked_unsafe || (!g.direct_array_access && g.unsafe_depth == 0))
 								&& !(node.is_in_range_index() && !g.force_bounds_checking) {
 								index_id := g.a.child(node, 1)
 								index_type := cgen_unalias_type(g.usable_expr_type(index_id))
@@ -19903,17 +19918,22 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.write(']')
 						} else if base_type is types.Pointer {
 							ptr_type := base_type
+							c_elem := if ptr_type.base_type is types.Void {
+								'u8'
+							} else {
+								g.value_c_type(ptr_type.base_type)
+							}
 							if ptr_type.base_type is types.Void {
 								g.write('((u8*)')
 								g.gen_expr(base_id)
 								g.write(')[')
-								g.gen_expr(g.a.child(node, 1))
+								g.gen_cu_checked_index(node, base_id, c_elem)
 								g.write(']')
 							} else {
 								g.write('(')
 								g.gen_expr(base_id)
 								g.write(')[')
-								g.gen_expr(g.a.child(node, 1))
+								g.gen_cu_checked_index(node, base_id, c_elem)
 								g.write(']')
 							}
 						} else {
