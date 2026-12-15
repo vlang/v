@@ -170,17 +170,44 @@ fn make_multi_return_type(types []Type) Type {
 }
 
 @[inline]
-fn (tc &TypeChecker) array_of(typ &Type) Type {
-	return Type(Array{
-		elem_type: tc.intern_type_reference(typ)
+fn (tc &TypeChecker) declared_enum_type(name_id u32) Type {
+	return Type(Enum{
+		name_id: name_id
+		is_flag: name_id in tc.flag_enums
 	})
 }
 
 @[inline]
-fn (tc &TypeChecker) pointer_to(typ &Type) Type {
-	return Type(Pointer{
-		base_type: tc.intern_type_reference(typ)
+fn (tc &TypeChecker) fixed_array_of(elem &Type, length int) Type {
+	return Type(ArrayFixed{
+		elem_type: tc.intern_type_reference(elem)
+		len:       length
 	})
+}
+
+// Keep existing type references intact when rebuilding a container.
+@[inline]
+fn make_array_type(elem &Type) Type {
+	return Type(Array{
+		elem_type: elem
+	})
+}
+
+@[inline]
+fn make_pointer_type(base &Type) Type {
+	return Type(Pointer{
+		base_type: base
+	})
+}
+
+@[inline]
+fn (tc &TypeChecker) array_of(typ &Type) Type {
+	return make_array_type(tc.intern_type_reference(typ))
+}
+
+@[inline]
+fn (tc &TypeChecker) pointer_to(typ &Type) Type {
+	return make_pointer_type(tc.intern_type_reference(typ))
 }
 
 @[inline]
@@ -6681,10 +6708,7 @@ fn (tc &TypeChecker) syntactic_fixed_array_const_type(id flat.NodeId) ?Type {
 	} else {
 		builtin_void_type
 	}
-	return Type(ArrayFixed{
-		elem_type: tc.intern_type_reference(elem_type)
-		len:       int(literal.children_count)
-	})
+	return tc.fixed_array_of(elem_type, int(literal.children_count))
 }
 
 fn (tc &TypeChecker) syntactic_const_element_type(id flat.NodeId) ?Type {

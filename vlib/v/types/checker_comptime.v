@@ -7316,10 +7316,7 @@ fn (mut tc TypeChecker) check_in_expr(id flat.NodeId, node flat.Node) {
 			}
 		}
 		expected_container := if fixed_literal {
-			Type(ArrayFixed{
-				elem_type: tc.intern_type_reference(expected_elem_type)
-				len:       literal.children_count
-			})
+			tc.fixed_array_of(expected_elem_type, int(literal.children_count))
 		} else {
 			tc.array_of(expected_elem_type)
 		}
@@ -11681,9 +11678,7 @@ fn (tc &TypeChecker) or_expr_payload_type(source_id flat.NodeId) ?Type {
 		if index.kind == .index && index.children_count > 0 {
 			base_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(index, 0)))
 			if base_type is Map {
-				return Type(Pointer{
-					base_type: base_type.value_type
-				})
+				return make_pointer_type(base_type.value_type)
 			}
 		}
 	}
@@ -11700,9 +11695,7 @@ fn (tc &TypeChecker) or_expr_payload_type(source_id flat.NodeId) ?Type {
 				if parent.kind == .or_expr && tc.valid_node_id(grandparent_id) {
 					grandparent := tc.a.node(grandparent_id)
 					if grandparent.kind == .prefix && grandparent.op == .amp {
-						return Type(Pointer{
-							base_type: base_type.value_type
-						})
+						return make_pointer_type(base_type.value_type)
 					}
 				}
 				if parent.kind == .or_expr && base_type.value_type is OptionType
@@ -11740,9 +11733,7 @@ fn (tc &TypeChecker) or_expr_payload_type(source_id flat.NodeId) ?Type {
 		if index.kind == .index && index.children_count > 0 {
 			base_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(index, 0)))
 			if base_type is Map {
-				return Type(Pointer{
-					base_type: base_type.value_type
-				})
+				return make_pointer_type(base_type.value_type)
 			}
 		}
 	}
@@ -11764,17 +11755,13 @@ fn (tc &TypeChecker) or_expr_payload_type(source_id flat.NodeId) ?Type {
 				}
 			}
 			if prefix_id != flat.empty_node {
-				return Type(Pointer{
-					base_type: base_type.value_type
-				})
+				return make_pointer_type(base_type.value_type)
 			}
 		}
 		if source.value == 'range' {
 			// A gated range index yields a slice of the container, not an element.
 			if base_type is ArrayFixed {
-				return Type(Array{
-					elem_type: base_type.elem_type
-				})
+				return make_array_type(base_type.elem_type)
 			}
 			if base_type is Array || base_type is String {
 				return base_type
@@ -13073,14 +13060,10 @@ fn (tc &TypeChecker) sql_orm_method_call_type(receiver Type, member string) ?Typ
 				return Type(clean)
 			}
 			'keys' {
-				return Type(Array{
-					elem_type: clean.key_type
-				})
+				return make_array_type(clean.key_type)
 			}
 			'values' {
-				return Type(Array{
-					elem_type: clean.value_type
-				})
+				return make_array_type(clean.value_type)
 			}
 			else {}
 		}

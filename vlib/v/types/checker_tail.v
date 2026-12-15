@@ -1208,6 +1208,21 @@ fn (mut tc TypeChecker) record_multi_return_assign(id flat.NodeId, lhs_ids []fla
 	}
 }
 
+fn (tc &TypeChecker) postfix_fixed_array_type(child &flat.Node) Type {
+	if child.typ != 0 {
+		parsed := tc.parse_type(child.typ)
+		if parsed is ArrayFixed {
+			return Type(parsed)
+		}
+	}
+	elem := if child.children_count > 0 {
+		tc.resolve_type(tc.a.child(child, 0))
+	} else {
+		Type(int_)
+	}
+	return tc.fixed_array_of(elem, int(child.children_count))
+}
+
 // check_postfix validates check postfix state for types.
 fn (mut tc TypeChecker) check_postfix(id flat.NodeId, node flat.Node) {
 	child_id := tc.first_child_id(&node) or { return }
@@ -1272,32 +1287,7 @@ fn (mut tc TypeChecker) check_postfix(id flat.NodeId, node flat.Node) {
 		tc.check_lvalue_mutability_with_translated_rules(child_id, postfix_is_translated)
 	}
 	if node.op == .not && child.kind == .array_literal {
-		fixed_type := if child.typ != 0 {
-			parsed := tc.parse_type(child.typ)
-			if parsed is ArrayFixed {
-				Type(parsed)
-			} else if child.children_count > 0 {
-				Type(ArrayFixed{
-					elem_type: tc.intern_type_reference(tc.resolve_type(tc.a.child(&child, 0)))
-					len:       child.children_count
-				})
-			} else {
-				Type(ArrayFixed{
-					elem_type: tc.intern_type_reference(Type(int_))
-					len:       child.children_count
-				})
-			}
-		} else if child.children_count > 0 {
-			Type(ArrayFixed{
-				elem_type: tc.intern_type_reference(tc.resolve_type(tc.a.child(&child, 0)))
-				len:       child.children_count
-			})
-		} else {
-			Type(ArrayFixed{
-				elem_type: tc.intern_type_reference(Type(int_))
-				len:       child.children_count
-			})
-		}
+		fixed_type := tc.postfix_fixed_array_type(&child)
 		tc.register_synth_type(id, fixed_type)
 	}
 	if node.op == .not && node.value == 'ragged_inferred_fixed_array' && tc.should_diagnose(id) {
@@ -4594,12 +4584,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 					arg_count := node.children_count - 1
 					if arg_count != 1 {
 						tc.record_error_at(.call_arg_mismatch, 'expected 1 argument, but got ${arg_count}', id, node.pos)
-						tc.register_synth_type(id, Type(OptionType{
-							base_type: tc.intern_type_reference(Type(Enum{
-								name_id: enum_name_source_id
-								is_flag: enum_name_source_id in tc.flag_enums
-							}))
-						}))
+						tc.register_synth_type(id, tc.option_of(tc.declared_enum_type(enum_name_source_id)))
 						return
 					}
 					arg_id := tc.call_arg_value(tc.a.child(&node, 1))
@@ -4607,12 +4592,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 					actual := tc.resolve_type(arg_id)
 					if unalias_type(actual) !is String {
 						tc.record_error_at(.call_arg_mismatch, 'expected `string` argument, but got `${tc.diagnostic_expr_type_name(arg_id, actual)}`', id, node.pos)
-						tc.register_synth_type(id, Type(OptionType{
-							base_type: tc.intern_type_reference(Type(Enum{
-								name_id: enum_name_source_id
-								is_flag: enum_name_source_id in tc.flag_enums
-							}))
-						}))
+						tc.register_synth_type(id, tc.option_of(tc.declared_enum_type(enum_name_source_id)))
 						return
 					}
 				}
@@ -9086,10 +9066,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		if base_is_imported_module {
 			if resolved_mod := tc.resolve_import_alias(base_node.value) {
 				if imported_name := tc.imported_fn_key(resolved_mod, fn_node.value) {
-					if info := tc.decode_call_info_from_type_arg(node, imported_name, false) {
-						return info
-					}
-					return tc.call_info(imported_name, false)
+					return tc.module_function_call_info(node, imported_name)
 				}
 			}
 		}
@@ -9147,45 +9124,22 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			if !base_is_value {
 				if resolved_mod := tc.resolve_import_alias(base_node.value) {
 					if imported_name := tc.imported_fn_key(resolved_mod, fn_node.value) {
-						if info := tc.decode_call_info_from_type_arg(node, imported_name, false) {
-							return info
-						}
-						return tc.call_info(imported_name, false)
+						return tc.module_function_call_info(node, imported_name)
 					}
 				}
 				if base_node.value == tc.cur_module {
 					mod_name := '${tc.cur_module}.${fn_node.value}'
 					if mod_name in tc.fn_ret_types {
-						if info := tc.decode_call_info_from_type_arg(node, mod_name, false) {
-							return info
-						}
-						return tc.call_info(mod_name, false)
+						return tc.module_function_call_info(node, mod_name)
 					}
 				}
 				if static_name := tc.static_assoc_fn_key_for_base(base_node.source_value_id(), fn_node.value) {
 					return tc.call_info(static_name, false)
 				}
 				qbase := tc.qualify_type_name(base_node.source_value_id())
-				if fn_node.value == 'from_string' {
-					if enum_name_source_id := tc.resolve_enum_name(base_node.source_value_id()) {
-						return CallInfo{
-							params:       tarr1(builtin_string_type)
-							return_type:  Type(OptionType{
-								base_type: tc.intern_type_reference(Type(Enum{
-									name_id: enum_name_source_id
-									is_flag: enum_name_source_id in tc.flag_enums
-								}))
-							})
-							params_known: true
-						}
-					}
-				}
 				if fn_node.value == 'zero' && qbase in tc.flag_enums {
 					return CallInfo{
-						return_type:  Type(Enum{
-							name_id: qbase
-							is_flag: true
-						})
+						return_type:  tc.declared_enum_type(qbase)
 						params_known: true
 					}
 				}
@@ -9198,14 +9152,8 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 						params_known: true
 					}
 				}
-				if fn_node.value == 'from' && qbase in tc.enum_names {
-					return tc.enum_from_call_info(qbase)
-				}
-				if fn_node.value == 'from' {
-					enum_name_id := tc.resolve_enum_name(base_node.source_value_id()) or { u32(0) }
-					if enum_name_id != 0 {
-						return tc.enum_from_call_info(enum_name_id)
-					}
+				if info := tc.enum_conversion_call_info(base_node.source_value_id(), fn_node.value) {
+					return info
 				}
 			}
 		} else if base_node.kind == .selector {
@@ -9232,24 +9180,8 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				if full_name in tc.fn_ret_types {
 					return tc.call_info(full_name, false)
 				}
-				if fn_node.value == 'from_string' {
-					if enum_name_source_id := tc.resolve_enum_name(type_name_id) {
-						return CallInfo{
-							params:       tarr1(builtin_string_type)
-							return_type:  Type(OptionType{
-								base_type: tc.intern_type_reference(Type(Enum{
-									name_id: enum_name_source_id
-									is_flag: enum_name_source_id in tc.flag_enums
-								}))
-							})
-							params_known: true
-						}
-					}
-				}
-				if fn_node.value == 'from' {
-					if enum_name_source_id := tc.resolve_enum_name(type_name_id) {
-						return tc.enum_from_call_info(enum_name_source_id)
-					}
+				if info := tc.enum_conversion_call_info(type_name_id, fn_node.value) {
+					return info
 				}
 			}
 		}
@@ -9319,9 +9251,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				'try_push' {
 					return CallInfo{
 						name:         '${base_type.name()}.try_push'
-						params:       tarr2(base_type, Type(Pointer{
-							base_type: clean.elem_type
-						}))
+						params:       tarr2(base_type, make_pointer_type(clean.elem_type))
 						return_type:  tc.parse_type(checker_source_chan_state)
 						has_receiver: true
 						params_known: true
@@ -9330,9 +9260,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				'try_pop' {
 					return CallInfo{
 						name:         '${base_type.name()}.try_pop'
-						params:       tarr2(base_type, Type(Pointer{
-							base_type: clean.elem_type
-						}))
+						params:       tarr2(base_type, make_pointer_type(clean.elem_type))
 						return_type:  tc.parse_type(checker_source_chan_state)
 						has_receiver: true
 						params_known: true
@@ -9562,9 +9490,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					}
 					// filtering a fixed array yields a dynamic array
 					filter_ret := if receiver_is_fixed_array(clean) {
-						Type(Array{
-							elem_type: clean_array.elem_type
-						})
+						make_array_type(clean_array.elem_type)
 					} else {
 						Type(clean_array)
 					}
@@ -9614,9 +9540,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		}
 		if fixed_array := tc.fixed_array_type_from_receiver(clean) {
 			if fn_node.value == 'clone' {
-				return known_method_call('array.clone', tarr1(base_type), Type(Array{
-					elem_type: fixed_array.elem_type
-				}))
+				return known_method_call('array.clone', tarr1(base_type), make_array_type(fixed_array.elem_type))
 			}
 		}
 		mut array_pointers_fallback := false
@@ -9809,10 +9733,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			return tc.call_info(local_name, false)
 		}
 		if imported_name := tc.resolve_selective_import_symbol(fn_node.value) {
-			if info := tc.decode_call_info_from_type_arg(node, imported_name, false) {
-				return info
-			}
-			return tc.call_info(imported_name, false)
+			return tc.module_function_call_info(node, imported_name)
 		}
 		if fn_node.value in tc.fn_ret_types {
 			return tc.call_info(fn_node.value, false)
@@ -9905,17 +9826,23 @@ fn (tc &TypeChecker) expr_is_strings_new_builder_call(id flat.NodeId) bool {
 	return false
 }
 
-fn (tc &TypeChecker) enum_from_call_info(enum_name_id u32) CallInfo {
+fn (tc &TypeChecker) enum_conversion_call_info(type_id u32, method string) ?CallInfo {
+	if method !in ['from', 'from_string'] {
+		return none
+	}
+	enum_name_id := tc.resolve_enum_name(type_id) or { return none }
+	if method == 'from_string' {
+		return CallInfo{
+			params:       tarr1(builtin_string_type)
+			return_type:  tc.option_of(tc.declared_enum_type(enum_name_id))
+			params_known: true
+		}
+	}
 	return CallInfo{
 		// Enum.from accepts one of two type families. The marker is validated
 		// after resolving the argument in check_call_arg_types.
 		params:       tarr1(unknown_type('enum from input'))
-		return_type:  Type(ResultType{
-			base_type: tc.intern_type_reference(Type(Enum{
-				name_id: enum_name_id
-				is_flag: enum_name_id in tc.flag_enums
-			}))
-		})
+		return_type:  tc.result_of(tc.declared_enum_type(enum_name_id))
 		params_known: true
 	}
 }
@@ -10745,16 +10672,16 @@ fn is_decode_call_name(name string) bool {
 	return name in ['json2.decode', 'x.json2.decode']
 }
 
-fn (tc &TypeChecker) decode_call_info_from_type_arg(node flat.Node, name string, has_receiver bool) ?CallInfo {
+fn (tc &TypeChecker) module_function_call_info(node flat.Node, name string) CallInfo {
 	if !is_decode_call_name(name) || node.children_count < 2 {
-		return none
+		return tc.call_info(name, false)
 	}
 	type_arg_id := tc.a.child(&node, 1)
 	type_arg_source_id := tc.generic_call_type_arg_name(type_arg_id)
 	if type_arg_source_id == 0 {
-		return none
+		return tc.call_info(name, false)
 	}
-	info := tc.call_info(name, has_receiver)
+	info := tc.call_info(name, false)
 	params := if info.params.len > 0 { info.params[1..].clone() } else { []Type{} }
 	return CallInfo{
 		name:                 info.name
@@ -11108,21 +11035,13 @@ fn (tc &TypeChecker) thread_array_wait_return_type(payload_id u32) Type {
 		if ret_type.base_type is Void {
 			return ret_type
 		}
-		return Type(OptionType{
-			base_type: tc.intern_type_reference(Type(Array{
-				elem_type: ret_type.base_type
-			}))
-		})
+		return tc.option_of(make_array_type(ret_type.base_type))
 	}
 	if ret_type is ResultType {
 		if ret_type.base_type is Void {
 			return ret_type
 		}
-		return Type(ResultType{
-			base_type: tc.intern_type_reference(Type(Array{
-				elem_type: ret_type.base_type
-			}))
-		})
+		return tc.result_of(make_array_type(ret_type.base_type))
 	}
 	return tc.array_of(ret_type)
 }
@@ -14017,14 +13936,10 @@ fn (tc &TypeChecker) map_builtin_call_info(base_type Type, m Map, method string,
 
 	return_type := match method {
 		'keys' {
-			Type(Array{
-				elem_type: m.key_type
-			})
+			make_array_type(m.key_type)
 		}
 		'values' {
-			Type(Array{
-				elem_type: m.value_type
-			})
+			make_array_type(m.value_type)
 		}
 		'move' {
 			Type(m)
@@ -20908,9 +20823,7 @@ fn (tc &TypeChecker) is_known_array_receiver_method(receiver &Type, method strin
 			|| (method == 'bytestr' && is_byte_type(receiver.elem_type))
 	}
 	if receiver is ArrayFixed {
-		array_type := Type(Array{
-			elem_type: receiver.elem_type
-		})
+		array_type := make_array_type(receiver.elem_type)
 		for mname in receiver_method_name_candidates(array_type, method, tc.cur_module) {
 			if mname in tc.fn_ret_types {
 				return true

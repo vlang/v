@@ -7464,10 +7464,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 			}
 			enum_name_id := module_type_spelling_id(display_module_name, base.value)
 			if resolved_enum_name_source_id := tc.resolve_enum_name(enum_name_id) {
-				tc.register_synth_type(base_id, Type(Enum{
-					name_id: resolved_enum_name_source_id
-					is_flag: resolved_enum_name_source_id in tc.flag_enums
-				}))
+				tc.register_synth_type(base_id, tc.declared_enum_type(resolved_enum_name_source_id))
 				// Declaration visibility is keyed by symbol strings.
 				enum_name := '${display_module_name}.${base.value}'
 				if _ := tc.private_declaration(enum_name) {
@@ -7498,10 +7495,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 				&& !tc.enum_member_is_callable(enum_name_source_id, base.source_value_id(), node.value) {
 				enum_name := flat.source_type_name(enum_name_source_id)
 				tc.record_value_error(.unknown_field, 'unknown enum field `${node.value}` for `${enum_name}`', id)
-				tc.register_synth_type(id, Type(Enum{
-					name_id: enum_name_source_id
-					is_flag: enum_name_source_id in tc.flag_enums
-				}))
+				tc.register_synth_type(id, tc.declared_enum_type(enum_name_source_id))
 				return
 			}
 		}
@@ -7598,10 +7592,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		if node.value.len > 0 && node.value[0].is_capital() {
 			display_type_id := module_type_spelling_id(display_module_name, node.value)
 			if enum_name_source_id := tc.resolve_enum_name(display_type_id) {
-				tc.register_synth_type(id, Type(Enum{
-					name_id: enum_name_source_id
-					is_flag: enum_name_source_id in tc.flag_enums
-				}))
+				tc.register_synth_type(id, tc.declared_enum_type(enum_name_source_id))
 				return
 			}
 		}
@@ -9182,10 +9173,7 @@ fn (mut tc TypeChecker) check_valid_selector(id flat.NodeId, node flat.Node) {
 			module_name := tc.resolve_import_alias(module_node.value) or { module_node.value }
 			enum_name_id := module_type_spelling_id(module_name, base.value)
 			if resolved_enum_name_source_id := tc.resolve_enum_name(enum_name_id) {
-				tc.register_synth_type(base_id, Type(Enum{
-					name_id: resolved_enum_name_source_id
-					is_flag: resolved_enum_name_source_id in tc.flag_enums
-				}))
+				tc.register_synth_type(base_id, tc.declared_enum_type(resolved_enum_name_source_id))
 			}
 		}
 	}
@@ -10145,10 +10133,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 		}
 		if enum_expected !is Enum {
 			if enum_name_source_id := tc.resolve_enum_name(enum_expected.source_type_id()) {
-				enum_expected = Type(Enum{
-					name_id: enum_name_source_id
-					is_flag: enum_name_source_id in tc.flag_enums
-				})
+				enum_expected = tc.declared_enum_type(enum_name_source_id)
 			}
 		}
 		if enum_expected is Enum {
@@ -10228,10 +10213,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 			} else {
 				builtin_int_type
 			}
-			array_actual := Type(ArrayFixed{
-				elem_type: tc.intern_type_reference(elem_type)
-				len:       child.children_count
-			})
+			array_actual := tc.fixed_array_of(elem_type, int(child.children_count))
 			tc.register_synth_type(id, array_actual)
 			return array_actual
 		}
@@ -11116,10 +11098,7 @@ fn (tc &TypeChecker) enum_member_is_callable(enum_name_id u32, base_id u32, memb
 	if _ := tc.static_assoc_fn_key_for_base(base_id, member) {
 		return true
 	}
-	enum_type := Type(Enum{
-		name_id: enum_name_id
-		is_flag: enum_name_id in tc.flag_enums
-	})
+	enum_type := tc.declared_enum_type(enum_name_id)
 	for mname in receiver_method_name_candidates(enum_type, member, tc.cur_module) {
 		if mname in tc.fn_ret_types {
 			return true
@@ -11206,10 +11185,7 @@ fn (tc &TypeChecker) enum_selector_type_from_base(base_id flat.NodeId, field str
 	if enum_name == 0 || !tc.enum_has_field(enum_name, field) {
 		return none
 	}
-	return Type(Enum{
-		name_id: enum_name
-		is_flag: enum_name in tc.flag_enums
-	})
+	return tc.declared_enum_type(enum_name)
 }
 
 // type_compatible returns type compatible data for TypeChecker.
@@ -19004,14 +18980,10 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 		}
 	}
 	if shape.has(.pointer) {
-		return Type(Pointer{
-			base_type: tc.parse_type(syntax.raw_base())
-		})
+		return make_pointer_type(tc.parse_type(syntax.raw_base()))
 	}
 	if shape.has(.mutable_type) {
-		return Type(Pointer{
-			base_type: tc.parse_type(syntax.raw_base())
-		})
+		return make_pointer_type(tc.parse_type(syntax.raw_base()))
 	}
 	if shape.has(.shared_type) || shape.has(.atomic_type) {
 		return *tc.parse_type(syntax.raw_base())
@@ -19057,14 +19029,10 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 		return make_struct_type(source_id)
 	}
 	if shape.has(.variadic) {
-		return Type(Array{
-			elem_type: tc.parse_type(syntax.raw_base())
-		})
+		return make_array_type(tc.parse_type(syntax.raw_base()))
 	}
 	if shape.has(.array_type) {
-		return Type(Array{
-			elem_type: tc.parse_type(syntax.raw_base())
-		})
+		return make_array_type(tc.parse_type(syntax.raw_base()))
 	}
 	if shape.has(.map_type) {
 		if !syntax.bracket_closed() { return unknown_type('malformed map type') }
@@ -20839,9 +20807,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					}
 				}
 				if clean_type is ArrayFixed && fn_node.value == 'clone' {
-					return Type(Array{
-						elem_type: clean_type.elem_type
-					})
+					return make_array_type(clean_type.elem_type)
 				}
 				if clean_type is Alias {
 					candidates := receiver_method_name_candidates(clean_type_raw, fn_node.value, tc.cur_module)
@@ -20932,9 +20898,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 							if fn_node.value == 'filter' || fn_node.value == 'sorted' {
 								if receiver_is_fixed_array(clean_type) {
 									// Filtering a fixed array yields a dynamic array.
-									return Type(Array{
-										elem_type: clean_array.elem_type
-									})
+									return make_array_type(clean_array.elem_type)
 								}
 								return clean_type
 							}
@@ -20960,9 +20924,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 						19 {
 							if fn_node.value == 'sorted_with_compare' {
 								if receiver_is_fixed_array(clean_type) {
-									return Type(Array{
-										elem_type: clean_array.elem_type
-									})
+									return make_array_type(clean_array.elem_type)
 								}
 								return clean_type
 							}
@@ -21003,14 +20965,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 						return builtin_void_type
 					}
 					if fn_node.value == 'keys' {
-						return Type(Array{
-							elem_type: clean_type.key_type
-						})
+						return make_array_type(clean_type.key_type)
 					}
 					if fn_node.value == 'values' {
-						return Type(Array{
-							elem_type: clean_type.value_type
-						})
+						return make_array_type(clean_type.value_type)
 					}
 					for mname in receiver_method_name_candidates(clean_type_raw, fn_node.value, tc.cur_module) {
 						if checker_is_raw_collection_method_name(mname, 'map.') {
@@ -21279,9 +21237,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 						base_type :=
 							unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(source, 0)))
 						if base_type is Map {
-							return Type(Pointer{
-								base_type: base_type.value_type
-							})
+							return make_pointer_type(base_type.value_type)
 						}
 					}
 				}
@@ -21544,10 +21500,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				} else {
 					builtin_int_type
 				}
-				return Type(ArrayFixed{
-					elem_type: tc.intern_type_reference(elem_type)
-					len:       child.children_count
-				})
+				return tc.fixed_array_of(elem_type, int(child.children_count))
 			}
 			return tc.resolve_type(child_id)
 		}
