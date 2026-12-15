@@ -11,6 +11,7 @@ import os
 
 const image_file_name = 'image.bin'
 const state_file_name = 'state.json'
+const state_temp_file_name = 'state.json.tmp'
 const previous_file_name = 'previous.bin'
 const temp_file_name = 'image.bin.tmp'
 
@@ -143,20 +144,23 @@ pub fn update(manifest_url string, public_key []u8, mut slot Slot) !UpdateResult
 	manifest := parse_manifest(fetch_text(manifest_url)!)!
 	image := download_image(manifest.url)!
 	verify_image(image, manifest, public_key)!
-	slot.write_image(image) or {
-		write_error := err
-		slot.rollback() or {}
-		return write_error
-	}
-	slot.mark_bootable() or {
-		boot_error := err
-		slot.rollback() or {}
-		return boot_error
-	}
+	slot.write_image(image) or { return rollback_after_failure(mut slot, err) }
+	slot.mark_bootable() or { return rollback_after_failure(mut slot, err) }
 	return UpdateResult{
 		version:    manifest.version
 		image_size: image.len
 	}
+}
+
+// rollback_after_failure rolls the slot back and folds a rollback error into
+// the message of the original failure, so a failed restore is never silent.
+fn rollback_after_failure(mut slot Slot, failure IError) IError {
+	mut rollback_error := ''
+	slot.rollback() or { rollback_error = err.msg() }
+	if rollback_error != '' {
+		return error('${failure.msg()}; rollback failed: ${rollback_error}')
+	}
+	return failure
 }
 
 fn fetch_text(url string) !string {
@@ -210,14 +214,46 @@ pub fn (mut slot FileSlot) write_image(data []u8) ! {
 	if os.exists(image_path) && slot.slot_state == .active {
 		backup := previous_path + '.tmp'
 		defer { os.rm(backup) or {} }
+		slot.check_step('backup_copy')!
 		os.cp(image_path, backup)!
+		slot.check_step('backup_rename')!
 		os.mv(backup, previous_path)!
 	}
-	temp_path := os.join_path(slot.dir, temp_file_name)
-	os.write_file(temp_path, data.bytestr())!
-	os.mv(temp_path, image_path)!
+	// Record the pending state before replacing the image. If the write below
+	// fails, the active image and its backup are still on disk and a rollback can
+	// restore them; the reverse order would leave a new, unverified image that
+	// the persisted active state claims is already running.
+	active_state := slot.slot_state
 	slot.slot_state = .pending
-	slot.save_state()!
+	slot.save_state() or {
+		slot.slot_state = active_state
+		return err
+	}
+	slot.store_pending_image(data) or {
+		slot.slot_state = active_state
+		slot.save_state() or {}
+		return err
+	}
+}
+
+fn (mut slot FileSlot) store_pending_image(data []u8) ! {
+	image_path := os.join_path(slot.dir, image_file_name)
+	temp_path := os.join_path(slot.dir, temp_file_name)
+	defer { os.rm(temp_path) or {} }
+	slot.check_step('image_write')!
+	os.write_file(temp_path, data.bytestr())!
+	slot.check_step('image_replace')!
+	os.mv(temp_path, image_path)!
+}
+
+// check_step fails when a test injected a failure for `step` through
+// V_OTA_FAIL_AT. It compiles to nothing outside test builds.
+fn (slot &FileSlot) check_step(step string) ! {
+	$if test {
+		if os.getenv('V_OTA_FAIL_AT') == step {
+			return error('ota: injected failure at ${step}')
+		}
+	}
 }
 
 // mark_bootable marks the pending image as bootable.
@@ -234,12 +270,20 @@ pub fn (mut slot FileSlot) activate() ! {
 	if slot.slot_state != .bootable {
 		return error('ota: no bootable image to activate')
 	}
+	// Commit the active state before deleting the backup: an interruption between
+	// the two steps leaves a harmless stale backup, never an active-sounding
+	// state whose backup is already gone.
+	bootable_state := slot.slot_state
+	slot.slot_state = .active
+	slot.save_state() or {
+		slot.slot_state = bootable_state
+		return err
+	}
 	previous_path := os.join_path(slot.dir, previous_file_name)
 	if os.exists(previous_path) {
+		slot.check_step('activate_remove_backup')!
 		os.rm(previous_path)!
 	}
-	slot.slot_state = .active
-	slot.save_state()!
 }
 
 // rollback restores the image that was active before the last write and
@@ -247,21 +291,33 @@ pub fn (mut slot FileSlot) activate() ! {
 pub fn (mut slot FileSlot) rollback() ! {
 	image_path := os.join_path(slot.dir, image_file_name)
 	previous_path := os.join_path(slot.dir, previous_file_name)
-	if slot.slot_state != .active && os.exists(previous_path) {
-		os.mv(previous_path, image_path)!
-	} else if slot.slot_state != .active && os.exists(image_path) {
-		os.rm(image_path)!
+	if slot.slot_state != .active {
+		// Commit the active state before restoring the files: if the restore then
+		// fails, the slot still reports active and a second rollback cannot
+		// mistake the restored image for a pending one and delete it.
+		slot.slot_state = .active
+		slot.save_state()!
+		if os.exists(previous_path) {
+			os.mv(previous_path, image_path)!
+		} else if os.exists(image_path) {
+			os.rm(image_path)!
+		}
 	}
 	temp_path := os.join_path(slot.dir, temp_file_name)
 	if os.exists(temp_path) {
 		os.rm(temp_path)!
 	}
-	slot.slot_state = .active
-	slot.save_state()!
 }
 
+// save_state persists the slot state. The state file is replaced atomically so
+// an interrupted or failed write cannot leave a truncated state behind.
 fn (slot &FileSlot) save_state() ! {
-	os.write_file(os.join_path(slot.dir, state_file_name), '{"state":"${slot.slot_state}"}')!
+	state_path := os.join_path(slot.dir, state_file_name)
+	temp_path := os.join_path(slot.dir, state_temp_file_name)
+	slot.check_step('state_write')!
+	os.write_file(temp_path, '{"state":"${slot.slot_state}"}')!
+	slot.check_step('state_commit')!
+	os.mv(temp_path, state_path)!
 }
 
 fn read_slot_state(path string) !SlotState {

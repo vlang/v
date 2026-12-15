@@ -345,3 +345,119 @@ fn test_rollback_preserves_active_image_after_failed_backup() ! {
 	slot.rollback()!
 	assert slot.read_image()! == 'old firmware'.bytes()
 }
+
+fn test_write_image_keeps_active_bytes_when_backup_copy_fails() ! {
+	dir := temp_slot_dir('backup-copy-fail')
+	defer { os.rmdir_all(dir) or {} }
+	mut slot := prepare_active_slot(dir)!
+	os.setenv('V_OTA_FAIL_AT', 'backup_copy', true)
+	defer { os.unsetenv('V_OTA_FAIL_AT') }
+	mut err_msg := ''
+	slot.write_image('new firmware'.bytes()) or { err_msg = err.msg() }
+	assert err_msg.contains('injected failure at backup_copy'), err_msg
+	reopened := new_file_slot(dir)!
+	assert reopened.state() == .active
+	assert reopened.read_image()! == 'old firmware'.bytes()
+}
+
+fn test_write_image_keeps_active_bytes_when_backup_rename_fails() ! {
+	dir := temp_slot_dir('backup-rename-fail')
+	defer { os.rmdir_all(dir) or {} }
+	mut slot := prepare_active_slot(dir)!
+	os.setenv('V_OTA_FAIL_AT', 'backup_rename', true)
+	defer { os.unsetenv('V_OTA_FAIL_AT') }
+	mut err_msg := ''
+	slot.write_image('new firmware'.bytes()) or { err_msg = err.msg() }
+	assert err_msg.contains('injected failure at backup_rename'), err_msg
+	reopened := new_file_slot(dir)!
+	assert reopened.state() == .active
+	assert reopened.read_image()! == 'old firmware'.bytes()
+}
+
+fn test_write_image_keeps_active_bytes_when_state_write_fails() ! {
+	dir := temp_slot_dir('state-fail')
+	defer { os.rmdir_all(dir) or {} }
+	mut slot := prepare_active_slot(dir)!
+	os.setenv('V_OTA_FAIL_AT', 'state_write', true)
+	defer { os.unsetenv('V_OTA_FAIL_AT') }
+	mut err_msg := ''
+	slot.write_image('new firmware'.bytes()) or { err_msg = err.msg() }
+	assert err_msg.contains('injected failure at state_write'), err_msg
+	assert slot.state() == .active
+	reopened := new_file_slot(dir)!
+	assert reopened.state() == .active
+	assert reopened.read_image()! == 'old firmware'.bytes()
+}
+
+fn test_write_image_keeps_active_bytes_when_image_write_fails() ! {
+	dir := temp_slot_dir('image-write-fail')
+	defer { os.rmdir_all(dir) or {} }
+	mut slot := prepare_active_slot(dir)!
+	os.setenv('V_OTA_FAIL_AT', 'image_write', true)
+	defer { os.unsetenv('V_OTA_FAIL_AT') }
+	mut err_msg := ''
+	slot.write_image('new firmware'.bytes()) or { err_msg = err.msg() }
+	assert err_msg.contains('injected failure at image_write'), err_msg
+	assert slot.state() == .active
+	reopened := new_file_slot(dir)!
+	assert reopened.state() == .active
+	assert reopened.read_image()! == 'old firmware'.bytes()
+}
+
+fn test_write_image_keeps_active_bytes_when_image_replace_fails() ! {
+	dir := temp_slot_dir('image-replace-fail')
+	defer { os.rmdir_all(dir) or {} }
+	mut slot := prepare_active_slot(dir)!
+	os.setenv('V_OTA_FAIL_AT', 'image_replace', true)
+	defer { os.unsetenv('V_OTA_FAIL_AT') }
+	mut err_msg := ''
+	slot.write_image('new firmware'.bytes()) or { err_msg = err.msg() }
+	assert err_msg.contains('injected failure at image_replace'), err_msg
+	assert slot.state() == .active
+	reopened := new_file_slot(dir)!
+	assert reopened.state() == .active
+	assert reopened.read_image()! == 'old firmware'.bytes()
+}
+
+fn test_activate_commits_state_before_removing_the_backup() ! {
+	dir := temp_slot_dir('activate-backup')
+	defer { os.rmdir_all(dir) or {} }
+	mut slot := prepare_active_slot(dir)!
+	slot.write_image('next firmware'.bytes())!
+	slot.mark_bootable()!
+	os.setenv('V_OTA_FAIL_AT', 'activate_remove_backup', true)
+	defer { os.unsetenv('V_OTA_FAIL_AT') }
+	slot.activate() or {}
+	reopened := new_file_slot(dir)!
+	assert reopened.state() == .active
+	assert reopened.read_image()! == 'next firmware'.bytes()
+}
+
+struct FailingRollbackSlot {
+mut:
+	rolled_back bool
+}
+
+fn (mut slot FailingRollbackSlot) write_image(_ []u8) ! {
+	return error('disk full')
+}
+
+fn (mut slot FailingRollbackSlot) mark_bootable() ! {}
+
+fn (mut slot FailingRollbackSlot) rollback() ! {
+	slot.rolled_back = true
+	return error('backup missing')
+}
+
+fn test_update_surfaces_rollback_failure() ! {
+	public_key, private_key := seeded_key_pair(1)
+	image := sample_image()
+	mut failing := FailingRollbackSlot{}
+	mut err_msg := ''
+	update_from_test_server(image, image, private_key, public_key, mut failing) or {
+		err_msg = err.msg()
+	}
+	assert failing.rolled_back
+	assert err_msg.contains('disk full'), err_msg
+	assert err_msg.contains('rollback failed: backup missing'), err_msg
+}
