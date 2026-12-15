@@ -25,6 +25,9 @@ Shell completion suggests commands after `v`, global flags, or `help`, for examp
 `v -prod ru<Tab>` and `v help ru<Tab>`. It suggests paths after a command such as `v run`.
 For example, `v run e<Tab>` completes an `examples/` directory when it exists.
 
+`v doc` includes V functions and methods declared without a body.
+For example, run `v doc builtin array.filter` to see the signature of `array.filter`.
+
 The doc-comment punctuation checker accepts sentences wrapped across comment lines.
 The summary must contain a period before any example or code block.
 
