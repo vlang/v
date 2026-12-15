@@ -1133,11 +1133,23 @@ fn (mut g Gen) gen_float_binop_in_registers(fop ssa.OpCode, lhs_id int, rhs_id i
 	return true
 }
 
-// emit_save_callee_pairs stores the callee-saved pairs the function uses, in the
-// order frame-mode compact unwinding expects: x19, x20 just below fp, then the
-// following pairs.
-fn (mut g Gen) emit_save_callee_pairs(pairs int) {
-	for i in 0 .. pairs {
+// If the lowest saved pair sits at SP, its store and load can adjust SP
+// for the entire frame. Up to five integer pairs fit both signed offsets.
+fn (g &Gen) pair_allocates_frame() bool {
+	return g.saved_callee_pairs > 0 && g.stack_size == g.saved_callee_pairs * 16
+}
+
+// Keep the FP-relative locations required by frame-mode compact unwinding.
+fn (mut g Gen) emit_save_callee_pairs() {
+	pairs := g.saved_callee_pairs
+	mut count := pairs
+	if g.pair_allocates_frame() {
+		count--
+		g.emit32(asm_stp_pair_pre(Reg(20 + 2 * count), Reg(19 + 2 * count), i32(2 * pairs)))
+	} else {
+		g.emit_frame_allocation(g.stack_size)
+	}
+	for i in 0 .. count {
 		g.emit32(asm_stp_offset(Reg(20 + 2 * i), Reg(19 + 2 * i), fp, i32(-2 * (i + 1))))
 	}
 	for i in 0 .. g.saved_float_pairs {
@@ -1145,21 +1157,26 @@ fn (mut g Gen) emit_save_callee_pairs(pairs int) {
 	}
 }
 
-fn (mut g Gen) emit_restore_callee_pairs(pairs int) {
-	for i in 0 .. pairs {
+fn (mut g Gen) emit_restore_callee_pairs() {
+	pairs := g.saved_callee_pairs
+	post := g.pair_allocates_frame()
+	count := pairs - int(post)
+	for i in 0 .. count {
 		g.emit32(asm_ldp_offset(Reg(20 + 2 * i), Reg(19 + 2 * i), fp, i32(-2 * (i + 1))))
 	}
 	for i in 0 .. g.saved_float_pairs {
 		g.emit32(asm_ldp_d_offset(9 + 2 * i, 8 + 2 * i, fp, i32(-2 * (pairs + i + 1))))
 	}
+	if post {
+		g.emit32(asm_ldp_pair_post(Reg(20 + 2 * count), Reg(19 + 2 * count), i32(2 * pairs)))
+	} else if g.stack_size > 0 {
+		g.emit_add_sp(g.stack_size)
+	}
 }
 
 // emit_function_return is the epilogue of every return path.
 fn (mut g Gen) emit_function_return() {
-	g.emit_restore_callee_pairs(g.saved_callee_pairs)
-	if g.stack_size > 0 {
-		g.emit_add_sp(g.stack_size)
-	}
+	g.emit_restore_callee_pairs()
 	if !g.frameless { g.emit32(asm_ldp_fp_lr_post()) }
 	g.emit32(asm_ret())
 }
