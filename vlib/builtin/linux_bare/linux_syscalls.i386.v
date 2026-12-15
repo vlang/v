@@ -253,12 +253,5 @@ fn sys_call5(scn uint, arg1 uint, arg2 uint, arg3 uint, arg4 uint, arg5 uint) ui
 	return res
 }
 
-asm i386 {
-	.globl _start
-	_start:
-	call main
-	mov eax, 1
-	xor ebx, ebx
-	int 0x80
-	ret
-}
+// The process entry point for freestanding Linux i386 executables is generated
+// by the C backend (see vlib/v/gen/c/startup.v).

@@ -216,6 +216,8 @@ mut:
 	in_struct_init_value              int
 	in_enum_field_value               int
 	unsupported_inline_asm_guards     map[int]bool
+	cross_asm_arch                    string
+	cross_asm_pair                    bool
 	parsing_inferred_fixed_array_type bool
 	parsing_struct_field_type         bool
 	in_const_value                    bool
@@ -5091,8 +5093,26 @@ fn (mut p Parser) parse_comptime_if() flat.NodeId {
 	}
 	cond = p.resolve_comptime_const_values(p.resolve_comptime_at_values(cond))
 	if cross_cond := p.cross_deferred_comptime_cond(cond) {
+		// A nested OS check keeps the enclosing architecture guard.
+		outer_arch := p.cross_asm_arch
+		for arch in inline_asm_c_lowering_arches {
+			if cross_cond == inline_asm_comptime_flag(arch) {
+				p.cross_asm_arch = arch
+				break
+			}
+		}
 		then_block := p.block_stmt()
+		// The bare runtime restricts declarations to amd64 or arm64, then
+		// uses the other architecture implicitly in the else branch.
+		p.cross_asm_arch = if p.cross_asm_pair && cross_cond == 'amd64' {
+			'arm64'
+		} else if p.cross_asm_pair && cross_cond == 'arm64' {
+			'amd64'
+		} else {
+			outer_arch
+		}
 		else_block := p.parse_comptime_else()
+		p.cross_asm_arch = outer_arch
 		return p.comptime_if_node_at(cross_cond, then_block, else_block, dollar_start)
 	}
 	// Only defer conditions that need information unavailable at parse time: a `$for` loop var
@@ -5487,7 +5507,10 @@ fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
 	}
 	cond = p.resolve_comptime_const_values(p.resolve_comptime_at_values(cond))
 	if cross_cond := p.cross_deferred_comptime_cond(cond) {
+		outer_pair := p.cross_asm_pair
+		p.cross_asm_pair = outer_pair || cross_condition_limits_asm_pair(cross_cond)
 		then_block := p.top_level_block_stmt()
+		p.cross_asm_pair = outer_pair
 		else_block := p.parse_top_level_comptime_else()
 		// Only `#include`/`#flag` directives can carry their condition into
 		// portable C, where the backend wraps them in `#if` (see
@@ -6599,6 +6622,17 @@ fn (mut p Parser) discard_comptime_branch(id flat.NodeId) {
 	p.a.nodes[int(id)] = flat.Node{
 		kind: .empty
 	}
+}
+
+// cross_condition_limits_asm_pair recognizes a required amd64-or-arm64
+// conjunct in the normalized condition. A disjunction with other targets
+// cannot establish that the alternate branch names just one architecture.
+fn cross_condition_limits_asm_pair(cond string) bool {
+	clean := comptime_cond_strip_outer_parens(cond.trim_space())
+	if clean in ['amd64 || arm64', 'arm64 || amd64'] { return true }
+	left, right, has_and := comptime_cond_split_top_level(clean, '&&')
+	return has_and && (cross_condition_limits_asm_pair(left)
+		|| cross_condition_limits_asm_pair(right))
 }
 
 // cross_deferred_comptime_cond returns the condition to keep in the AST when
@@ -12089,6 +12123,8 @@ fn (mut p Parser) asm_stmt() flat.NodeId {
 			&& comptime_flag_is_target_arch(asm_arch, p.prefs.target.arch))
 		|| (p.supports_native_inline_asm_lowering()
 			&& comptime_flag_is_target_arch(asm_arch, p.prefs.target.arch))
+		|| (p.prefs.backend == 'c' && p.cross_asm_arch != ''
+			&& normalized_asm_arch == p.cross_asm_arch)
 	if !p.prefs.is_fmt && !p.prefs.supports_inline_asm && !can_lower
 		&& (has_memory_clobber || has_unsupported_content) {
 		p.record_diagnostic(p.unsupported_inline_asm_message(asm_arch), asm_pos)
@@ -12100,6 +12136,13 @@ fn (mut p Parser) asm_stmt() flat.NodeId {
 		children_count: flat.child_count(io_exprs.len)
 		pos:            p.span_to(asm_pos)
 	})
+	// Portable C resolves top-level declaration guards on the host. Keep the
+	// ISA guard on the instruction itself so an implicit else cannot leak it
+	// into the generated code for a third architecture.
+	if p.cross_asm_pair && p.cross_asm_arch in ['amd64', 'arm64']
+		&& normalized_asm_arch == p.cross_asm_arch && has_unsupported_content {
+		return p.comptime_if_node(p.cross_asm_arch, id, flat.empty_node)
+	}
 	if p.prefs.is_fmt {
 		end := int_min(p.a.node(id).pos.end, p.s.src.len)
 		p.a.formatter_sources[int(id)] = p.s.src[asm_pos..end]

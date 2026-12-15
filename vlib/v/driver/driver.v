@@ -12726,6 +12726,9 @@ pub fn run(args []string) {
 			i += 2
 		} else if args[i] == '-bare-builtin-dir' && i + 1 < args.len {
 			bare_builtin_dir = args[i + 1]
+			// A custom bare implementation owns its process entry point; the C
+			// backend must not generate a second `_start` beside it.
+			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
 			i += 2
 		} else if args[i] == '-exclude' && i + 1 < args.len {
 			for pattern in args[i + 1].split_any(',') {
