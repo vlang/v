@@ -3752,7 +3752,8 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
 // `if x := a` guard whose `a` is declared neither as an option nor as a result,
 // as when `h(User{})` guards its `a T` (see is_concrete_if_guard_error). Assignments,
 // array literals and match values are retained when their operands are reliable
-// before lowering (see concrete_value_error_is_reliable). Every
+// before lowering (see concrete_value_error_is_reliable). Keep thread-safety
+// errors too, since a generic forwarder can leave the type open until this check. Every
 // other error of the clone is dropped, as are notices except for calls that
 // require an unsafe block: checked before the clone is
 // lowered, only these are reliable outside checker fixtures, where many valid
@@ -3770,7 +3771,8 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 	tc.checking_concrete_members = false
 	mut kept := []TypeError{}
 	for err in tc.errors[errors_start..] {
-		if (is_concrete_member_error(err.msg) && !tc.member_of_an_alias_argument(err.msg, args))
+		if err.kind == .thread_safety
+			|| (is_concrete_member_error(err.msg) && !tc.member_of_an_alias_argument(err.msg, args))
 			|| (is_concrete_operator_error(err.msg) && tc.operator_operands_are_plain(err.node))
 			|| (is_concrete_return_error(err) && tc.operand_is_plain(err.node)
 				&& !tc.value_is_type_tested(err.node, fn_idx)

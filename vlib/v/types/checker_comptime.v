@@ -2231,6 +2231,9 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 	if tc.shared_map_autolock_possible() {
 		if tc.lock_depth == 0 {
 			if autolock := tc.shared_map_autolock(id, node) {
+				$if ownership ? {
+					tc.ownership_check_read_lock(autolock.base, autolock.mode)
+				}
 				tc.enter_shared_map_autolock(autolock)
 				shared_map_autolock_key = autolock.key
 			}
@@ -2726,7 +2729,11 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 				tc.ownership_mark_array_append_expr(array_id, tc.a.child(&node, 1), id)
 			}
 		} else if node.kind == .infix && node.op == .arrow && node.children_count >= 2 {
-			tc.ownership_consume_expr(tc.a.child(&node, 1), 'channel send', id)
+			rhs := tc.a.child(&node, 1)
+			if tc.ownership_checks_threads() {
+				tc.ownership_check_thread_expr(rhs, 'channel send')
+			}
+			tc.ownership_consume_expr(rhs, 'channel send', id)
 		}
 	}
 }
@@ -3297,6 +3304,11 @@ fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
 				}
 			}
 			tc.check_sendable_spawn_closure_captures(child_id)
+		}
+	}
+	$if ownership ? {
+		if child.kind == .call && tc.ownership_checks_threads() {
+			tc.ownership_check_spawn(child_id, *child)
 		}
 	}
 	tc.check_node(child_id)
@@ -14705,6 +14717,9 @@ fn (mut tc TypeChecker) check_lock_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, '`${tc.source_text_for_node(object_id)}` must be declared as `shared` ${object_type} to be locked', object_id, object.pos)
 		}
 		if is_shared {
+			$if ownership ? {
+				tc.ownership_check_read_lock(object_id, mode)
+			}
 			if unstable_id := tc.lock_object_unstable_dependency(object_id) {
 				tc.record_error_at(.assignment_mismatch, 'cannot lock `${tc.source_text_for_node(object_id)}`: selector bases and indices must be stable expressions', unstable_id, tc.a.node(unstable_id).pos)
 			}
