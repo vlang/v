@@ -12,11 +12,14 @@ in `h2_shim.c`, `h2_shim.h` and `shim.c.v`; the V compiler never parses
 
 ## Requirements
 
-- A JDK (17 or newer) whose `JAVA_HOME` contains:
-  - `bin/server/jvm.dll` (Windows) or `lib/server/libjvm.so` (Linux)
-  - `include/jni.h`
-  - `include/win32/jni_md.h` (Windows) or `include/linux/jni_md.h` (Linux)
+- A JDK (17 or newer) with `include/jni.h` and the platform files below under `JAVA_HOME`.
 - The H2 jar (2.x), for example `h2-2.3.232.jar`.
+
+| Platform | JVM library | JNI platform header |
+| --- | --- | --- |
+| Linux | `lib/server/libjvm.so` | `include/linux/jni_md.h` |
+| macOS | `lib/server/libjvm.dylib` | `include/darwin/jni_md.h` |
+| Windows | `bin/server/jvm.dll` | `include/win32/jni_md.h` |
 
 ## Setup
 
