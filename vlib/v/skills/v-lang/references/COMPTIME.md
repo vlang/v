@@ -69,14 +69,20 @@ fn main() {
 }
 ```
 
-For a fixed layout, return an anonymous struct directly. For a computed layout, start with
-`mut s := $struct()` and call `s.add_field(name, type)` in an ordinary `for` loop. Names must
-be unique V field identifiers. Fields keep their insertion order.
+For a fixed layout, return an anonymous struct directly. When exporting a type from a public
+function, place the fields that callers can access under `pub:`.
+
+For a computed layout, start with `mut s := $struct()` and call `s.add_field(name, type)`
+in an ordinary `for` loop. Names must be unique V field identifiers. Fields keep their
+insertion order.
 
 ```v
 @[comptime]
-fn point_type() type {
-	return struct { x int }
+pub fn point_type() type {
+	return struct {
+	pub:
+		x int
+	}
 }
 
 @[comptime]

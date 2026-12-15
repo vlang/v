@@ -3296,7 +3296,14 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 		}
 		.typeof_expr {
 			inferred := if node.children_count == 0 {
-				e.comptime_bound_type(node.source_value_id())
+				typ := node.source_value_id()
+				// An anonymous return belongs to its declaration, even when the
+				// caller publishes the result as an alias in another module.
+				if typ in e.a.synthesized_anon_struct_types {
+					e.qualify_type_name(e.current_module_name(), typ)
+				} else {
+					e.comptime_bound_type(typ)
+				}
 			} else {
 				e.infer_expr_type_name(e.child(node, 0))
 			}

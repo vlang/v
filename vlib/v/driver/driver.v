@@ -28141,6 +28141,16 @@ fn insert_synthetic_imports(mut a flat.FlatAst, insertions []SyntheticInsertion)
 	if insertions.len == 0 {
 		return
 	}
+	// An annotation embeds its expression id outside a.children. Imports are
+	// inserted between modules, so each annotation moves with its expression.
+	for i, insertion in insertions {
+		end := if i + 1 < insertions.len { insertions[i + 1].pos } else { a.nodes.len }
+		for j in insertion.pos .. end {
+			if a.nodes[j].typ != 0 {
+				a.nodes[j].typ = parser.shift_inferred_type_id(a.nodes[j].typ, i + 1)
+			}
+		}
+	}
 	if insert_synthetic_imports_pooled(mut a, insertions) {
 		return
 	}
