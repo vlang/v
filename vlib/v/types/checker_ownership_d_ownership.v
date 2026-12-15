@@ -18021,6 +18021,9 @@ fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, p
 			'x.markdown.Markdown.convert', 'x.markdown.Markdown.convert_plaintext',
 			'x.markdown.Markdown.parse']) {
 		standard_module = 'x/markdown'
+	} else if param_idx == 0 && fn_name in ['json2.decode', 'json2.decode_standard',
+		'json2.decode_reuse'] {
+		standard_module = 'json2'
 	} else if fn_name == 'utf8.validate_str' {
 		standard_module = 'encoding/utf8'
 	}
