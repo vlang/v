@@ -95,6 +95,15 @@ pub fn malloc(n int) &u8 {
 	} else if n == 0 {
 		return &u8(unsafe { nil })
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		$if builtin_arena ? {
+			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) == 0) {
+				return cu_alloc(n)
+			}
+		} $else {
+			return cu_alloc(n)
+		}
+	}
 	mut res := &u8(unsafe { nil })
 	$if !prealloc && !no_builtin_arena ? {
 		// A scoped arena of the current thread (see arena_notd_no_builtin_arena.c.v)
@@ -153,6 +162,15 @@ pub fn malloc_noscan(n int) &u8 {
 	}
 	if n < 0 {
 		_memory_panic(@FN, n)
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		$if builtin_arena ? {
+			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) == 0) {
+				return cu_alloc(n)
+			}
+		} $else {
+			return cu_alloc(n)
+		}
 	}
 	mut res := &u8(unsafe { nil })
 	$if !prealloc && !no_builtin_arena ? {
@@ -319,6 +337,15 @@ pub fn malloc_uncollectable(n int) &u8 {
 pub fn v_realloc(b &u8, n int) &u8 {
 	$if trace_realloc ? {
 		C.fprintf(C.stderr, c'v_realloc %6d\n', n)
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		$if builtin_arena ? {
+			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) == 0) {
+				return cu_realloc(b, n)
+			}
+		} $else {
+			return cu_realloc(b, n)
+		}
 	}
 	mut new_ptr := &u8(unsafe { nil })
 	$if !prealloc && !no_builtin_arena ? {
@@ -494,6 +521,15 @@ fn vcalloc_scoped_impl(n int, use_arena bool, use_prealloc bool, can_fail bool) 
 	} else if n == 0 {
 		return &u8(unsafe { nil })
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		$if builtin_arena ? {
+			if !use_arena || _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) == 0) {
+				return cu_calloc(n)
+			}
+		} $else {
+			return cu_calloc(n)
+		}
+	}
 	$if !prealloc && !no_builtin_arena ? {
 		if use_arena && _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			arena_ptr := g_arena_alloc_hook(n, 0)
@@ -664,7 +700,9 @@ fn free_impl(ptr voidptr, use_prealloc bool) {
 		// the block to the C allocator, and it mirrors where _ht_alloc fires, so
 		// report the free here (after the nil / none__ / nop / GC guards above).
 		_ht_free(ptr)
-		$if freestanding {
+		$if checked_unsafe ? {
+			cu_free(ptr)
+		} $else $if freestanding {
 			unsafe { __free(ptr) }
 		} $else $if windows {
 			// Warning! On windows, we always use _aligned_free to free memory.

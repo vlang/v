@@ -1,0 +1,162 @@
+@[has_globals]
+module builtin
+
+// Checked-unsafe allocator: the manual-memory half of `-checked-unsafe`
+// (`-d checked_unsafe`). See RFC vlang/rfcs#41 and vlang/v#34304.
+//
+// Every block allocated through V's malloc family in a checked build carries a
+// header just below the payload. free() validates the header, poisons the
+// payload and keeps the block quarantined, so a double free or an invalid free
+// panics deterministically instead of corrupting the heap.
+//
+// The quarantine is bounded and never evicts: once it is full, later frees go
+// straight to the platform allocator. Concurrent frees can race on the ring
+// index, which at worst loses a quarantine slot (a leak); a block is never
+// returned to the allocator twice.
+
+const cu_header_size = 32
+const cu_live_magic = u64(0x5643_4c49_5645_4d45) // "VCLIVEME"
+const cu_freed_magic = u64(0x5643_4652_4545_444d) // "VCFREEDM"
+const cu_quarantine_slots = 1024
+
+// CheckedHeader precedes every tracked payload. It is 32 bytes, so a 16-byte
+// aligned platform allocation keeps the payload 16-byte aligned.
+struct CheckedHeader {
+mut:
+	magic u64
+	lower u64
+	upper u64
+	size  u32
+	pad   u32
+}
+
+__global cu_quarantine = [cu_quarantine_slots]voidptr{}
+__global cu_quarantine_len = u32(0)
+
+// cu_panic reports a checked-unsafe violation through V's normal panic path.
+@[noreturn]
+fn cu_panic(msg string) {
+	panic('checked-unsafe: ' + msg)
+}
+
+// cu_header returns the header of `ptr`, which must be a tracked payload.
+@[inline]
+fn cu_header(ptr voidptr) &CheckedHeader {
+	addr := unsafe { u64(ptr) - u64(cu_header_size) }
+	return unsafe { &CheckedHeader(voidptr(addr)) }
+}
+
+@[inline]
+fn cu_platform_malloc(n int) &u8 {
+	$if windows {
+		return unsafe { &u8(C._aligned_malloc(n, 1)) }
+	} $else {
+		return unsafe { &u8(C.malloc(n)) }
+	}
+}
+
+@[inline]
+fn cu_platform_free(ptr voidptr) {
+	$if windows {
+		unsafe { C._aligned_free(ptr) }
+	} $else {
+		C.free(ptr)
+	}
+}
+
+@[inline]
+fn cu_platform_realloc(ptr voidptr, n int) voidptr {
+	$if windows {
+		return unsafe { C._aligned_realloc(ptr, n, 1) }
+	} $else {
+		return unsafe { C.realloc(ptr, n) }
+	}
+}
+
+// cu_alloc allocates `n` bytes with a live header.
+fn cu_alloc(n int) &u8 {
+	base := cu_platform_malloc(n + cu_header_size)
+	if base == unsafe { nil } {
+		_memory_panic('malloc', n)
+	}
+	h := unsafe { &CheckedHeader(voidptr(base)) }
+	payload := unsafe { &u8(base) + cu_header_size }
+	h.magic = cu_live_magic
+	h.lower = unsafe { u64(payload) }
+	h.upper = h.lower + u64(n)
+	h.size = u32(n)
+	h.pad = 0
+	return payload
+}
+
+// cu_calloc allocates `n` zeroed bytes with a live header.
+fn cu_calloc(n int) &u8 {
+	res := cu_alloc(n)
+	unsafe { C.memset(res, 0, n) }
+	return res
+}
+
+// cu_realloc resizes a tracked block in place, validating the old header first.
+fn cu_realloc(b &u8, n int) &u8 {
+	if b == unsafe { nil } {
+		return cu_alloc(n)
+	}
+	h := cu_header(voidptr(b))
+	if h.magic != cu_live_magic {
+		cu_panic(if h.magic == cu_freed_magic {
+			'realloc of a freed pointer'
+		} else {
+			'realloc of a pointer that was not allocated by V'
+		})
+	}
+	if h.lower != unsafe { u64(b) } {
+		cu_panic('realloc of an interior pointer')
+	}
+	new_base := cu_platform_realloc(voidptr(h), n + cu_header_size)
+	if new_base == unsafe { nil } {
+		_memory_panic('realloc', n)
+	}
+	nh := unsafe { &CheckedHeader(new_base) }
+	nh.magic = cu_live_magic
+	nh.lower = unsafe { u64(nh) + u64(cu_header_size) }
+	nh.upper = nh.lower + u64(n)
+	nh.size = u32(n)
+	nh.pad = 0
+	return unsafe { &u8(nh) + cu_header_size }
+}
+
+// cu_free validates and poisons a tracked block, then quarantines it.
+fn cu_free(ptr voidptr) {
+	if ptr == unsafe { nil } {
+		return
+	}
+	h := cu_header(ptr)
+	if h.magic == cu_live_magic {
+		if h.lower != unsafe { u64(ptr) } {
+			cu_panic('free of an interior pointer')
+		}
+		unsafe { C.memset(ptr, 0xFD, int(h.size)) }
+		h.magic = cu_freed_magic
+		h.upper = h.lower
+		cu_quarantine_push(ptr)
+		return
+	}
+	if h.magic == cu_freed_magic {
+		cu_panic('double free')
+	}
+	$if checked_unsafe_allow_foreign_free ? {
+		cu_platform_free(ptr)
+	} $else {
+		cu_panic('free of a pointer that was not allocated by V (interior, stack or foreign memory; use -d checked_unsafe_allow_foreign_free to pass foreign memory through)')
+	}
+}
+
+fn cu_quarantine_push(ptr voidptr) {
+	idx := cu_quarantine_len
+	if idx >= u32(cu_quarantine_slots) {
+		cu_platform_free(ptr)
+		return
+	}
+	cu_quarantine[int(idx)] = ptr
+	cu_quarantine_len = idx + 1
+}
