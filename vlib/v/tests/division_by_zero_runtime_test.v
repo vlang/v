@@ -32,6 +32,27 @@ fn compound(divisor int, remainder bool) int {
 	return value
 }
 
+fn array_compound(divisor i64, remainder bool) i64 {
+	mut values := [min_i64]
+	if remainder {
+		values[0] %= divisor
+	} else {
+		values[0] /= divisor
+	}
+	return values[0]
+}
+
+@[direct_array_access]
+fn direct_array_compound(divisor i64, remainder bool) i64 {
+	mut values := [min_i64]
+	if remainder {
+		values[0] %= divisor
+	} else {
+		values[0] /= divisor
+	}
+	return values[0]
+}
+
 fn backtrace_then_panic() {
 	_ = print_backtrace_skipping_top_frames(0)
 	panic("after backtrace")
@@ -76,6 +97,10 @@ fn main() {
 		"modulo" { println(modulo(3, 0)) }
 		"divide_assign" { println(compound(0, false)) }
 		"modulo_assign" { println(compound(0, true)) }
+		"array_divide" { println(array_compound(0, false)) }
+		"array_modulo" { println(array_compound(0, true)) }
+		"direct_array_divide" { println(direct_array_compound(0, false)) }
+		"direct_array_modulo" { println(direct_array_compound(0, true)) }
 		"backtrace" { backtrace_then_panic() }
 		"show_backtrace" { show() }
 		"addr2line" {
@@ -101,11 +126,15 @@ fn test_runtime_panics_and_backtraces() ! {
 		'VCOLORS': 'never'
 	}
 	messages := {
-		'divide':        'division by zero'
-		'modulo':        'modulo by zero'
-		'divide_assign': 'division by zero'
-		'modulo_assign': 'modulo by zero'
-		'backtrace':     'after backtrace'
+		'divide':              'division by zero'
+		'modulo':              'modulo by zero'
+		'divide_assign':       'division by zero'
+		'modulo_assign':       'modulo by zero'
+		'array_divide':        'division by zero'
+		'array_modulo':        'modulo by zero'
+		'direct_array_divide': 'division by zero'
+		'direct_array_modulo': 'modulo by zero'
+		'backtrace':           'after backtrace'
 	}
 	suffix := $if windows { '.exe' } $else { '' }
 	mut build_flags := []string{}

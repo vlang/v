@@ -2218,6 +2218,16 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 		g.writeln('); ${lhs_text} = ${value_text}; }')
 		return true
 	}
+	if node.op in [.div_assign, .mod_assign] {
+		if operand_type, min_value := g.compound_division_operands(lhs_id, rhs_id, elem_type,
+			g.usable_expr_type(rhs_id)) {
+			g.write('${value_text} = ({ ')
+			g.gen_checked_integer_division_value(value_text, g.tmp_name(), rhs_id, operand_type,
+				c_elem, node.op, min_value, true)
+			g.writeln('; }); ${lhs_text} = ${value_text}; }')
+			return true
+		}
+	}
 	if assign_op == .power {
 		g.write('${value_text} = ')
 		g.gen_power_expr_from_lhs_text(value_text, rhs_id, elem_type)
@@ -2410,6 +2420,18 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 			} else if op := compound_assign_to_infix_op(node.op) {
 				rhs_id := g.a.child(&node, 1)
 				rhs_type := g.usable_expr_type(rhs_id)
+				if node.op in [.div_assign, .mod_assign] {
+					if operand_type, min_value := g.compound_division_operands(lhs_id, rhs_id,
+						arr_type.elem_type, rhs_type) {
+						// Snapshot the element before evaluating a divisor that may grow the array.
+						value := g.tmp_name()
+						g.write('({ ${c_elem} ${value} = *(${c_elem}*)array_get(*_a${tmp}, _i${tmp}); ')
+						g.gen_checked_integer_division_value(value, g.tmp_name(), rhs_id,
+							operand_type, c_elem, node.op, min_value, true)
+						g.writeln('; })}); }')
+						return
+					}
+				}
 				if arr_type.elem_type is types.String && op == .plus {
 					g.write('string__plus(')
 					g.write('*(string*)array_get(*_a${tmp}, _i${tmp})')
@@ -2446,6 +2468,11 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 			rhs_id := g.a.child(&node, 1)
 			if g.gen_translated_numeric_compound_assign(g.a.child(&node, 0), rhs_id,
 				expected_type, g.usable_expr_type(rhs_id), node.op) {
+				return
+			}
+			if node.op in [.div_assign, .mod_assign]
+				&& g.gen_checked_integer_division_assign(lhs_id, rhs_id, expected_type,
+					g.usable_expr_type(rhs_id), node.op) {
 				return
 			}
 			if g.expr_is_in_translated_file(lhs_id)
