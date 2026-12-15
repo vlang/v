@@ -14,7 +14,7 @@ fn test_len_builtins_match_table_versions() {
 	}
 	for shift in 0 .. 64 {
 		p := u64(1) << shift
-		for v in [p - 1, p, p + 1, p | (p >> 1), max_u64 >> shift] {
+		for v in [p - 1, p, p + 1, p | (p >> 1), max_u64 >> shift]! {
 			assert len_64(v) == len_64_default(v), 'len_64(${v})'
 			assert leading_zeros_64(v) == 64 - len_64_default(v)
 			if shift < 32 {

@@ -698,7 +698,7 @@ fn (mut g Gen) collect_implied_imports(fnode &flat.Node) {
 	}
 	mut implied := map[string]bool{}
 	mut vlib_dirs := map[string]bool{}
-	mut vlib_listed := false
+	mut vlib := ''
 	for id, n in g.a.nodes {
 		if n.pos.id != g.file_id || n.kind != .selector || n.children_count == 0 {
 			continue
@@ -711,13 +711,15 @@ fn (mut g Gen) collect_implied_imports(fnode &flat.Node) {
 			// and on a case-insensitive one (macOS, Windows) `vlib/Time` is the `time` module —
 			// so a static call on a type named `Time` implied a bogus `import Time`, which the
 			// formatter then wrote into the file and broke the build.
-			if !vlib_listed {
-				vlib_listed = true
-				for entry in os.ls(os.join_path(@VEXEROOT, 'vlib')) or { []string{} } {
+			if vlib == '' {
+				// The launcher sets VEXE to the installed compiler, even for cached tools.
+				vexe := os.getenv('VEXE')
+				vlib = os.join_path(if vexe != '' { os.dir(vexe) } else { @VEXEROOT }, 'vlib')
+				for entry in os.ls(vlib) or { []string{} } {
 					vlib_dirs[entry] = true
 				}
 			}
-			if vlib_dirs[name] && os.is_dir(os.join_path(@VEXEROOT, 'vlib', name)) {
+			if vlib_dirs[name] && os.is_dir(os.join_path(vlib, name)) {
 				implied[name] = true
 			}
 		}
@@ -1266,7 +1268,9 @@ fn (mut g Gen) expr(id flat.NodeId) {
 			}
 		}
 		.typeof_expr {
-			if n.source_value_id() != 0 {
+			if n.source_value_id() in g.a.synthesized_anon_struct_types {
+				g.write(g.type_text(n.value_text()))
+			} else if n.source_value_id() != 0 {
 				g.write('typeof[${g.type_text(n.value_text())}]()')
 			} else {
 				g.write('typeof(')

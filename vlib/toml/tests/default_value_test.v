@@ -83,3 +83,11 @@ fn test_decode_struct_default_values() {
 	assert test_all_default_values.val_date == toml.Date{'1977-07-07'}
 	assert test_all_default_values.val_time == toml.Time{'11:11:11.111'}
 }
+
+fn test_default_to() {
+	default_value := 4321
+	mut toml_txt := 'var = 1234'
+	toml_doc := toml.parse_text(toml_txt) or { panic(err) }
+	value := toml_doc.value('tar').default_to(default_value).int()
+	assert value == default_value
+}

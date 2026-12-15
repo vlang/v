@@ -382,7 +382,13 @@ fn render_tool(tool ToolDesc) string {
 
 fn skill_manifest_entry(skill SkillDesc) Entry {
 	mut attrs := map[string]string{}
-	attrs[attr_uri] = skill.uri
+	// Read the manifest the extension advertised, not the skill root: a
+	// directory URI has no resource bytes.
+	attrs[attr_uri] = if skill.manifest_uri != '' {
+		skill.manifest_uri
+	} else {
+		'${skill.uri}/SKILL.md'
+	}
 	if skill.frontmatter.len > 0 {
 		attrs[attr_frontmatter] = skill.frontmatter
 	}
