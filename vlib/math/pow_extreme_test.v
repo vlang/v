@@ -46,7 +46,7 @@ fn test_pow_integer_parity_stays_in_the_binary64_integer_range() {
 	assert is_odd_int(9007199254740991.0)
 	assert is_odd_int(-9007199254740991.0)
 	for value in [9007199254740992.0, -9007199254740992.0, max_f64, -max_f64, inf(1), inf(-1),
-		nan()] {
+		nan()]! {
 		assert !is_odd_int(value)
 	}
 }

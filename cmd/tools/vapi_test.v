@@ -54,19 +54,14 @@ fn test_vapi_platform_files_are_target_filtered() {
 	}
 	tool := build_vapi_tool(root)
 
-	mut host_suffix := 'linux'
-	$if windows {
-		host_suffix = 'windows'
-	}
-	$if macos {
-		host_suffix = 'macos'
-	}
+	host_suffix := os.user_os()
 	plat_dir := os.join_path(root, 'plat')
 	os.mkdir_all(plat_dir)!
 	os.write_file(os.join_path(plat_dir, 'plat.v'), 'module plat\n\npub fn plat_common() int {\n\treturn 1\n}\n')!
-	os.write_file(os.join_path(plat_dir, 'plat_linux.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn 'linux'\n}\n")!
-	os.write_file(os.join_path(plat_dir, 'plat_windows.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn 'windows'\n}\n")!
-	os.write_file(os.join_path(plat_dir, 'plat_macos.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn 'macos'\n}\n")!
+	other_suffix := if host_suffix == 'windows' { 'linux' } else { 'windows' }
+	for suffix in [host_suffix, other_suffix] {
+		os.write_file(os.join_path(plat_dir, 'plat_${suffix}.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn '${suffix}'\n}\n")!
+	}
 	snap := os.exec([tool, 'snapshot', plat_dir])
 	assert snap.exit_code == 0, snap.output
 	assert snap.output.contains('"plat_name"'), snap.output

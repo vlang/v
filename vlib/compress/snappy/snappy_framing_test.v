@@ -1,25 +1,36 @@
 module snappy
 
-import arrays
 import io
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-const framing_ramp = framing_byte_ramp(max_chunk_data_size * 3 + 100)
+const framing_ramp = framing_byte_ramp(max_chunk_data_size * 3 + 100, 256)
 
-fn framing_byte_ramp(size int) []u8 {
+fn framing_byte_ramp(size int, period int) []u8 {
 	mut input := []u8{len: size}
-	block_len := if size < 256 { size } else { 256 }
+	block_len := if size < period { size } else { period }
 	for i in 0 .. block_len {
 		input[i] = u8(i)
 	}
-	// Use the first block as the source for the rest of the ramp.
-	for offset := block_len; offset < size; offset += block_len {
-		copy(mut input[offset..], input[..block_len])
-	}
+	fill_framing_pattern(mut input, block_len)
 	return input
+}
+
+fn framing_text(pattern string, count int) []u8 {
+	mut input := []u8{len: pattern.len * count}
+	copy(mut input, pattern)
+	fill_framing_pattern(mut input, pattern.len)
+	return input
+}
+
+// Repeat the initialized prefix without allocating intermediate blocks.
+fn fill_framing_pattern(mut input []u8, prefix_len int) {
+	mut filled := prefix_len
+	for filled < input.len {
+		filled += copy(mut input[filled..], input[..filled])
+	}
 }
 
 fn stream_round_trip(label string, input []u8) ! {
@@ -110,7 +121,7 @@ fn test_stream_small() {
 }
 
 fn test_stream_compressible() {
-	input := []u8{len: 8192, init: u8(index % 7)}
+	input := framing_byte_ramp(8192, 7)
 	stream_round_trip('compressible', input) or { panic(err) }
 	// The round-trip helper borrows the input.
 	unsafe { input.free() }
@@ -178,11 +189,7 @@ fn test_stream_unskippable_reserved_chunk() {
 	// Inject a reserved unskippable chunk (type=0x02) before the data.
 	injected := [u8(0x02), 0x01, 0x00, 0x00, u8(0x00)] // type + 3-byte len=1 + 1 payload byte
 	// Insert after the 10-byte stream identifier.
-	s = arrays.reduce([s[..10], injected, s[10..]], fn (acc []u8, x []u8) []u8 {
-		mut out := acc.clone()
-		out << x
-		return out
-	})!
+	s.insert(stream_header.len, injected)
 	decode_stream(s) or { return }
 	panic('expected decode_stream to fail on unskippable reserved chunk')
 }
@@ -192,9 +199,7 @@ fn test_stream_padding_skipped() {
 	// The padding chunk and the data chunk's header and checksum each take eight bytes.
 	mut s := []u8{cap: stream_header.len + 16 + input.len}
 	// Stream identifier
-	s << chunk_type_stream_id
-	write_u24le(mut s, stream_identifier_magic.len)
-	s << stream_identifier_magic
+	s << stream_header
 	// Padding chunk (type=0xfe, length=4, 4 zero bytes)
 	s << chunk_type_padding
 	write_u24le(mut s, 4)
@@ -218,8 +223,8 @@ fn test_stream_padding_skipped() {
 fn test_incremental_encoder_matches_oneshot() {
 	input := framing_ramp[..max_chunk_data_size + 500]
 
-	// One-shot
-	oneshot := encode_stream(input)
+	// The two encoders can read the same immutable input concurrently.
+	reference := spawn encode_stream(input)
 
 	// Incremental: feed in 1000-byte pieces via write/close/peek.
 	mut enc := StreamEncoder{}
@@ -231,6 +236,7 @@ fn test_incremental_encoder_matches_oneshot() {
 	}
 	enc.close()
 	incremental := enc.peek()
+	oneshot := reference.wait()
 
 	assert incremental == oneshot, 'incremental encoder output differs from one-shot'
 	// The test owns the buffer returned by encode_stream.
@@ -238,7 +244,7 @@ fn test_incremental_encoder_matches_oneshot() {
 }
 
 fn test_incremental_encoder_decodable() {
-	input := 'Streaming is fun!'.bytes().repeat(3000)
+	input := framing_text('Streaming is fun!', 3000)
 
 	mut enc := StreamEncoder{}
 	enc.write(input[..input.len / 2]) or { panic(err) }
@@ -276,11 +282,12 @@ fn test_incremental_encoder_write_after_close_errors() {
 fn test_incremental_encoder_read_drains_output() {
 	// read() should drain bytes from the encoded output incrementally.
 	input := framing_ramp[..max_chunk_data_size + 100]
+	reference := spawn encode_stream(input)
 	mut enc := StreamEncoder{}
 	enc.write(input) or { panic(err) }
 	enc.close()
 
-	expected := encode_stream(input)
+	expected := reference.wait()
 	mut chunk := []u8{len: 256}
 	mut bytes_read := 0
 	mut matches := true
@@ -307,7 +314,7 @@ fn test_incremental_encoder_read_drains_output() {
 // ---------------------------------------------------------------------------
 
 fn test_incremental_decoder_byte_by_byte() {
-	input := 'Byte by byte delivery'.bytes().repeat(500)
+	input := framing_text('Byte by byte delivery', 500)
 	stream := encode_stream(input)
 
 	mut dec := StreamDecoder{}
@@ -325,7 +332,7 @@ fn test_incremental_decoder_byte_by_byte() {
 }
 
 fn test_incremental_decoder_large_chunks() {
-	input := []u8{len: max_chunk_data_size * 2 + 99, init: u8(index % 13)}
+	input := framing_byte_ramp(max_chunk_data_size * 2 + 99, 13)
 	stream := encode_stream(input)
 
 	mut dec := StreamDecoder{}

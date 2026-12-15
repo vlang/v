@@ -22,7 +22,31 @@ const openbsd_kern_proc_args = i32(55)
 const openbsd_kern_proc_argv = i32(1)
 
 @[markused]
-pub const args = arguments()
+pub const args = startup_arguments()
+
+fn startup_arguments() []string {
+	$if !gcboehm ?&& !vgc ?&& !prealloc && !freestanding && !syscalls {
+		// Register before dependent modules install their own exit callbacks.
+		at_exit(free_startup_values) or {}
+	}
+	return arguments()
+}
+
+$if !gcboehm ?&& !vgc ?&& !prealloc {
+	fn free_startup_values() {
+		// Free only the array buffers. The suffixes and environment names are literals,
+		// and the argument strings are released separately.
+		unsafe {
+			wd_at_startup.free()
+			(&array(&windows_temp_env_names)).free()
+			(&array(&executable_suffixes)).free()
+			for arg in args {
+				arg.free()
+			}
+			(&array(&args)).free()
+		}
+	}
+}
 
 fn C.readdir(voidptr) &C.dirent
 
@@ -338,51 +362,11 @@ pub fn rename_dir(src string, dst string) ! {
 	}
 }
 
-// rename renames the file or folder from `src` to `dst`.
-// Use mv to move or rename a file in a platform independent manner.
-pub fn rename(src string, dst string) ! {
-	mut rdst := dst
-	if is_dir(rdst) {
-		rdst = join_path_single(rdst.trim_right(path_separator),
-			file_name(src.trim_right(path_separator)))
-	}
-	$if windows {
-		w_src := src.replace('/', '\\')
-		w_dst := rdst.replace('/', '\\')
-		ret := C._wrename(w_src.to_wide(), w_dst.to_wide())
-		if ret != 0 {
-			code := C.errno
-			return error_posix(
-				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
-				code: code
-			)
-		}
-	} $else $if freestanding || syscalls {
-		e := bf_rename(src, rdst)
-		if e != 0 {
-			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(e)}',
-				e)
-		}
-	} $else {
-		ret := C.rename(&char(src.str), &char(rdst.str))
-		if ret != 0 {
-			code := C.errno
-			return error_posix(
-				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
-				code: code
-			)
-		}
-	}
-}
-
-// replace_file renames `src` to `dst` in one call, replacing a file or a link that is
-// already at `dst`. Unlike `rename`, it never moves `src` into a folder at `dst`: a file or a
-// link `src` over a folder is an error, and a folder `src` is as the list below says. It never
-// copies, so `src` and `dst` must be on the same volume: across volumes the code is `EXDEV`,
-// or on Windows `ERROR_NOT_SAME_DEVICE` (17), which `os.is_exist` takes for `EEXIST`. When it
-// fails, `src` and `dst` are left as they were, and the error carries the system's code
-// (`GetLastError` on Windows, `errno` elsewhere). In `-freestanding` and `-syscalls` builds that code is the Linux
-// number for the `errno`, as for every call there (macOS `ENOTEMPTY` arrives as 39).
+// rename renames `src` to the exact path `dst`, replacing an existing file or link.
+// Use mv to move a file into a directory or across volumes. A cross-volume rename
+// fails with EXDEV or Windows ERROR_NOT_SAME_DEVICE (17), which os.is_exist
+// interprets as EEXIST. Errors carry GetLastError on Windows and errno elsewhere.
+// Freestanding and syscall builds use Linux errno numbers on every platform.
 // Windows uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`; other systems use `rename(2)`,
 // which replaces `dst` atomically. The tests pin these differences on Windows, Linux and macOS;
 // cases they do not try may differ too:
@@ -395,35 +379,36 @@ pub fn rename(src string, dst string) ! {
 // - a separator at the end of `dst` is dropped on Windows: a file at `dst` is replaced, and a
 //   missing `dst` is created. POSIX refuses it, with `ENOTDIR` when a file is at `dst`; when
 //   nothing is, Linux gives `ENOTDIR` and macOS `ENOENT`.
-pub fn replace_file(src string, dst string) ! {
+pub fn rename(src string, dst string) ! {
 	$if windows {
 		w_src := src.replace('/', '\\').to_wide()
-		defer {
-			unsafe { free(w_src) }
-		}
 		w_dst := dst.replace('/', '\\').to_wide()
 		defer {
-			unsafe { free(w_dst) }
+			// MoveFileExW borrows both buffers allocated by to_wide.
+			unsafe {
+				free(w_src)
+				free(w_dst)
+			}
 		}
 		if C.v_os_move_file_ex_w(w_src, w_dst, movefile_replace_existing) == 0 {
 			// Read the code before any other call can change it.
 			code := int(C.GetLastError())
 			return error_win32(
-				msg:  'failed to replace ${dst} with ${src}: ${get_error_msg(code)}'
+				msg:  'failed to rename ${src} to ${dst}: ${get_error_msg(code)}'
 				code: code
 			)
 		}
 	} $else $if freestanding || syscalls {
 		code := bf_rename(src, dst)
 		if code != 0 {
-			return error_with_code('failed to replace ${dst} with ${src}: ${posix_get_error_msg(code)}',
+			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}',
 				code)
 		}
 	} $else {
 		if C.rename(&char(src.str), &char(dst.str)) != 0 {
 			code := C.errno
 			return error_posix(
-				msg:  'failed to replace ${dst} with ${src}: ${posix_get_error_msg(code)}'
+				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
 				code: code
 			)
 		}
@@ -836,6 +821,15 @@ pub fn rm(path string) ! {
 	$if !freestanding && !syscalls {
 		mut rc := 0
 		$if windows {
+			// A long-path-aware CRT can delete a literal device name on the first
+			// attempt, before the extended-path retry checks for ambiguous names.
+			if path.len >= windows_max_path && !path.starts_with('\\\\?\\')
+				&& !path.starts_with('\\\\.\\') && win32_reserved_device_component(file_name(path)) {
+				return error_posix(
+					code: C.EINVAL
+					msg:  'Failed to remove "${path}": reserved device name'
+				)
+			}
 			wpath := path.to_wide()
 			defer {
 				// This call owns the wide path passed to the Windows APIs.

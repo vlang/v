@@ -1,12 +1,11 @@
 import os
 
-const tfolder = os.join_path(os.vtmp_dir(), 'os_const_error_tests')
+const tfolder = os.join_path(os.vtmp_dir(), 'os_const_error_tests_${os.getpid()}')
 
 fn testsuite_begin() {
 	os.rmdir_all(tfolder) or {}
 	assert !os.is_dir(tfolder)
 	os.mkdir_all(tfolder)!
-	os.chdir(tfolder)!
 	assert os.is_dir(tfolder)
 }
 
@@ -153,27 +152,16 @@ fn test_rename_reports_a_code_for_a_missing_source() {
 	os.rename(missing, dst) or {
 		failed = true
 		assert os.is_not_exist(err), 'got ${err.code()} for ${err.msg()}'
-		assert_ends_in_the_errno_reason(err, 'os.rename')
+		assert err.msg().ends_with(': ' + os.get_error_msg(err.code())), err.msg()
 	}
 	assert failed, 'os.rename of a missing file unexpectedly succeeded'
 	failed = false
 	os.rename_dir(missing, dst) or {
 		failed = true
 		assert os.is_not_exist(err), 'got ${err.code()} for ${err.msg()}'
-		assert_ends_in_the_errno_reason(err, 'os.rename_dir')
+		assert err.msg().ends_with(': ' + os.posix_get_error_msg(err.code())), err.msg()
 	}
 	assert failed, 'os.rename_dir of a missing folder unexpectedly succeeded'
-}
-
-// assert_ends_in_the_errno_reason asserts that a rename error ends in the C
-// library's text for its code. The code is a C errno on Windows too (`_wrename`),
-// so the text comes from `strerror`, not from the Win32 message table. The check
-// runs in default builds only, where both functions call the C library;
-// `-freestanding` and `-syscalls` builds of `os.rename` go through `bf_rename`.
-fn assert_ends_in_the_errno_reason(err IError, what string) {
-	$if !freestanding && !syscalls {
-		assert err.msg().ends_with(': ' + os.posix_get_error_msg(err.code())), '${what}: ${err.msg()}'
-	}
 }
 
 fn test_open_file_reports_a_code_for_a_missing_file() {

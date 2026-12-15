@@ -94,8 +94,11 @@ fn time_fields_to_unix(t Time) i64 {
 // calendar conversion, no allocation). It is the cheapest wall-clock read
 // available — a plain `time()` call, served from the vDSO on Linux — and is
 // the natural choice for second-resolution caches, timeouts and TTL checks.
-// Linux freestanding uses the realtime clock syscall.
+// Linux freestanding and vlibc builds use the realtime clock.
 pub fn unix_now() i64 {
+	$if vlibc ?&& !i386 {
+		return vlibc_now_realtime_ns() / 1_000_000_000
+	}
 	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
 		sec, _ := bare_realtime_parts()
 		return sec
@@ -108,6 +111,9 @@ pub fn unix_now() i64 {
 // On Windows ticks returns the number of milliseconds elapsed since system start.
 // Its 64-bit uptime counter does not wrap after 49.7 days.
 pub fn ticks() i64 {
+	$if vlibc ?&& !i386 {
+		return vlibc_now_realtime_ns() / 1_000_000
+	}
 	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
 		sec, nanos := bare_realtime_parts()
 		return sec * 1000 + i64(nanos / 1_000_000)
