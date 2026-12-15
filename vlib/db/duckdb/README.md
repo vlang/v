@@ -22,10 +22,11 @@ The DuckDB shared library and its header are required.
   ```
 
 - **Linux/macOS**: `pkg-config duckdb` is used when available. Otherwise set
-  `LIBDUCKDB_DIR` to a prefix containing `include/duckdb.h` and `lib/` (or use
-  the standard `/usr/local`, Homebrew and MacPorts locations). Ensure the
-  shared library is discoverable at runtime (`LD_LIBRARY_PATH` /
-  `DYLD_LIBRARY_PATH`).
+  `LIBDUCKDB_DIR` to the directory containing both `duckdb.h` and
+  `libduckdb.so` (Linux) or `libduckdb.dylib` (macOS). The compiler uses this
+  directory for both the include and library search paths. Add it to
+  `LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS if the loader
+  cannot find the library at runtime.
 
 ## Basic usage
 
