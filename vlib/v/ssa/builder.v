@@ -10493,7 +10493,16 @@ fn (mut b Builder) build_decl_assign(node flat.Node) {
 		lhs_id := b.a.child(&node, i)
 		rhs_id := b.a.child(&node, i + 1)
 		lhs := b.a.nodes[int(lhs_id)]
-		mut rhs_val := b.build_expr(rhs_id)
+		// Staging locals hold the result of a later branch. Evaluating the
+		// placeholder literal here would run field defaults on every path.
+		mut rhs_val := ValueID(0)
+		if b.m.target.arch == 'arm64' && node.value == '__v3_zeroed_stack_value_decl' && lhs.typ != 0 {
+			storage := b.resolve_type(lhs.typ)
+			if storage > 0 && b.m.type_store.types[storage].kind in [.struct_t, .array_t] {
+				rhs_val = b.m.get_or_add_const(storage, '0')
+			}
+		}
+		if rhs_val == 0 { rhs_val = b.build_expr(rhs_id) }
 		mut rhs_type := b.value_type(rhs_val)
 		declared_type_source_id := b.declared_v_type_name(lhs_id, rhs_id)
 		declared_storage_type := if declared_type_source_id != 0 {

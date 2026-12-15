@@ -164,7 +164,14 @@ fn (mut b Builder) generate_native_map_index_body(func_id int) {
 	b.block_instr2(.store, probe_next, b.void_type, next_slot, slot_slot)
 	b.block_instr1(.jmp, probe_next, b.void_type, ValueID(probe))
 	encoded_position := b.block_instr2(.add, store, b.i64_type, i, one)
-	b.block_instr2(.store, store, b.void_type, encoded_position, slot_ptr)
+	// The entry count is a 32-bit field. Keep the high half of the hash
+	// alongside the one-based position without increasing the slot size.
+	mut entry_word := encoded_position
+	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		tag := b.block_instr2(.and_, store, b.i64_type, hash, b.m.get_or_add_const(b.i64_type, '-4294967296'))
+		entry_word = b.block_instr2(.or_, store, b.i64_type, encoded_position, tag)
+	}
+	b.block_instr2(.store, store, b.void_type, entry_word, slot_ptr)
 	b.block_instr2(.store, store, b.void_type, encoded_position, i_slot)
 	b.block_instr1(.jmp, store, b.void_type, ValueID(loop))
 	b.block_instr2(.store, finish, b.void_type, len, indexed_len_ptr)
@@ -187,17 +194,30 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	check_state := b.m.add_block(func_id, 'map_find_state')
 	check_len := b.m.add_block(func_id, 'map_find_len')
 	prepare := b.m.add_block(func_id, 'map_find_prepare')
+	tagged := b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8
+	direct_hash := tagged && 'map_hash_string' in b.runtime_fn_ids
+	direct_eq := tagged && 'map_eq_string' in b.runtime_fn_ids
+	dispatch := b.m.add_block(func_id, 'map_find_dispatch')
+	hash_string := if direct_hash {
+		b.m.add_block(func_id, 'map_find_hash_string')
+	} else {
+		dispatch
+	}
+	lookup := if direct_hash { b.m.add_block(func_id, 'map_find_lookup') } else { dispatch }
 	probe := b.m.add_block(func_id, 'map_find_probe')
-	compare := b.m.add_block(func_id, 'map_find_compare')
-	tombstone_check := b.m.add_block(func_id, 'map_find_tombstone')
+	check := b.m.add_block(func_id, 'map_find_check')
+	compare := if tagged { b.m.add_block(func_id, 'map_find_compare') } else { check }
 	compare_live := b.m.add_block(func_id, 'map_find_compare_live')
-	custom_compare := b.m.add_block(func_id, 'map_find_custom_compare')
-	typed_compare := b.m.add_block(func_id, 'map_find_typed_compare')
 	string_compare := b.m.add_block(func_id, 'map_find_string')
-	bytes_compare := b.m.add_block(func_id, 'map_find_bytes')
-	next := b.m.add_block(func_id, 'map_find_next')
 	found := b.m.add_block(func_id, 'map_find_found')
 	missing := b.m.add_block(func_id, 'map_find_missing')
+	next := b.m.add_block(func_id, 'map_find_next')
+	tombstone_check := b.m.add_block(func_id, 'map_find_tombstone')
+	callback := if direct_eq { b.m.add_block(func_id, 'map_find_callback') } else { compare_live }
+	custom_compare := b.m.add_block(func_id, 'map_find_custom_compare')
+	typed_compare := b.m.add_block(func_id, 'map_find_typed_compare')
+	bytes_compare := b.m.add_block(func_id, 'map_find_bytes')
+	result := if direct_hash { b.block_instr0(.alloca, entry, ptr_i64) } else { ValueID(0) }
 	b.block_instr3(.br, entry, b.void_type, has_map, ValueID(check_state), ValueID(missing))
 	state := b.map_state_ptr(check_state, map_ptr)
 	nil_state := b.m.get_or_add_const(b.m.type_store.get_ptr(b.map_state_type), '0')
@@ -213,10 +233,31 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 		state, 8))
 	stale := b.block_instr2(.ne, prepare, b.i1_type, indexed_len, len)
 	reindex := b.m.add_block(func_id, 'map_find_reindex')
-	lookup := b.m.add_block(func_id, 'map_find_lookup')
-	b.block_instr3(.br, prepare, b.void_type, stale, ValueID(reindex), ValueID(lookup))
+	b.block_instr3(.br, prepare, b.void_type, stale, ValueID(reindex), ValueID(dispatch))
 	b.update_native_map_index(reindex, state)
-	b.block_instr1(.jmp, reindex, b.void_type, ValueID(lookup))
+	b.block_instr1(.jmp, reindex, b.void_type, ValueID(dispatch))
+
+	// Give the inliner a direct edge for the builtin string hasher. All
+	// other callbacks (including nil) retain the generic dispatch.
+	mut hash := ValueID(0)
+	if direct_hash {
+		fallback := b.m.add_block(func_id, 'map_find_hash_other')
+		hash_fn := b.block_instr1(.load, dispatch, b.i64_type, b.map_state_field_ptr(dispatch, state, 9))
+		ref := b.m.add_value(.func_ref, b.i64_type, 'map_hash_string', b.runtime_fn_ids['map_hash_string'])
+		builtin := b.block_instr2(.eq, dispatch, b.i1_type, hash_fn, ref)
+		b.block_instr3(.br, dispatch, b.void_type, builtin, ValueID(hash_string), ValueID(fallback))
+		sig := b.m.type_store.types[b.runtime_fn_types['map_hash_string']]
+		arg := b.block_instr1(.bitcast, hash_string, sig.params[0], key)
+		value := b.block_instr2(.call, hash_string, sig.ret_type, ref, arg)
+		b.block_instr2(.store, hash_string, b.void_type, value, result)
+		b.block_instr1(.jmp, hash_string, b.void_type, ValueID(lookup))
+		other := b.native_map_key_hash(fallback, state, key)
+		b.block_instr2(.store, fallback, b.void_type, other, result)
+		b.block_instr1(.jmp, fallback, b.void_type, ValueID(lookup))
+		hash = b.block_instr1(.load, lookup, b.i64_type, result)
+	} else {
+		hash = b.native_map_key_hash(lookup, state, key)
+	}
 	keys_ptr := b.map_state_field_ptr(lookup, state, 0)
 	slots_ptr := b.map_state_field_ptr(lookup, state, 6)
 	cap_ptr := b.map_state_field_ptr(lookup, state, 7)
@@ -226,7 +267,6 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	slots := b.block_instr1(.bitcast, lookup, ptr_i64, slots_raw)
 	cap := b.block_instr1(.load, lookup, b.i64_type, cap_ptr)
 	mask := b.block_instr2(.sub, lookup, b.i64_type, cap, one)
-	hash := b.native_map_key_hash(lookup, state, key)
 	initial_slot := b.block_instr2(.and_, lookup, b.i64_type, hash, mask)
 	b.block_instr2(.store, lookup, b.void_type, initial_slot, slot_slot)
 	b.block_instr1(.jmp, lookup, b.void_type, ValueID(probe))
@@ -235,8 +275,17 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	slot_ptr := b.block_instr2(.add, probe, ptr_i64, slots, slot_offset)
 	encoded_position := b.block_instr1(.load, probe, b.i64_type, slot_ptr)
 	occupied := b.block_instr2(.ne, probe, b.i1_type, encoded_position, zero)
-	b.block_instr3(.br, probe, b.void_type, occupied, ValueID(compare), ValueID(missing))
-	position := b.block_instr2(.sub, compare, b.i64_type, encoded_position, one)
+	b.block_instr3(.br, probe, b.void_type, occupied, ValueID(check), ValueID(missing))
+	mut index_word := encoded_position
+	if tagged {
+		high := b.m.get_or_add_const(b.i64_type, '-4294967296')
+		expected := b.block_instr2(.and_, check, b.i64_type, hash, high)
+		actual := b.block_instr2(.and_, check, b.i64_type, encoded_position, high)
+		matches := b.block_instr2(.eq, check, b.i1_type, actual, expected)
+		b.block_instr3(.br, check, b.void_type, matches, ValueID(compare), ValueID(next))
+		index_word = b.block_instr2(.and_, compare, b.i64_type, encoded_position, b.m.get_or_add_const(b.i64_type, '4294967295'))
+	}
+	position := b.block_instr2(.sub, compare, b.i64_type, index_word, one)
 	deletes_ptr := b.map_dense_field_ptr(compare, state, 4)
 	deletes := b.block_instr1(.load, compare, b.u32_type, deletes_ptr)
 	has_deletes := b.block_instr2(.ne, compare, b.i1_type, deletes,
@@ -255,9 +304,14 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	stored_key := b.block_instr2(.add, compare_live, ptr_i8, keys, key_offset)
 	eq_fn_ptr := b.map_state_field_ptr(compare_live, state, 10)
 	eq_fn := b.block_instr1(.load, compare_live, b.i64_type, eq_fn_ptr)
-	has_eq_fn := b.block_instr2(.ne, compare_live, b.i1_type, eq_fn,
+	if direct_eq {
+		ref := b.m.add_value(.func_ref, b.i64_type, 'map_eq_string', b.runtime_fn_ids['map_eq_string'])
+		builtin := b.block_instr2(.eq, compare_live, b.i1_type, eq_fn, ref)
+		b.block_instr3(.br, compare_live, b.void_type, builtin, ValueID(string_compare), ValueID(callback))
+	}
+	has_eq_fn := b.block_instr2(.ne, callback, b.i1_type, eq_fn,
 		b.m.get_or_add_const(b.i64_type, '0'))
-	b.block_instr3(.br, compare_live, b.void_type, has_eq_fn, ValueID(custom_compare),
+	b.block_instr3(.br, callback, b.void_type, has_eq_fn, ValueID(custom_compare),
 		ValueID(typed_compare))
 	eq_fn_type := b.m.type_store.register(Type{
 		kind:     .func_t
