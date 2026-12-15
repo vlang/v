@@ -647,7 +647,6 @@ fn (mut e Eval) register_files() ! {
 				e.module_imports[module_name] << imported_module
 			}
 			import_aliases[child.typ_text()] = imported_module
-			import_aliases[imported_module] = imported_module
 			for symbol_id in e.children(child) {
 				symbol := e.node(symbol_id)
 				if symbol.kind == .ident {
@@ -3614,14 +3613,11 @@ fn (mut e Eval) eval_ident(name string) !Value {
 	if found.found {
 		return found.value
 	}
-	// An imported module wins over a same-named constant. `evaluate_enum_inits`
-	// registers every enum member under its bare name too, so `ring.probe` would
-	// otherwise select the int value of `Mux.ring` instead of the module `ring`.
-	// The checker resolves `ring` as the module for runtime code as well.
-	mod_name := e.resolve_module_name(name)
-	if mod_name in e.modules || name in ['os', 'time', 'strings', 'runtime', 'sync'] {
+	// Only imports visible in this file take precedence over bare enum members
+	// in the constant table. Unrelated modules must not hide local constants.
+	if imported := e.file_import_alias[e.current_file_name()][name] {
 		return ModuleValue{
-			name: mod_name
+			name: imported
 		}
 	}
 	if value := e.lookup_const(e.current_module_name(), name) {
@@ -3629,6 +3625,11 @@ fn (mut e Eval) eval_ident(name string) !Value {
 	}
 	if err := e.deferred_const_error(e.current_module_name(), name) {
 		return err
+	}
+	if name in e.modules || name in ['os', 'time', 'strings', 'runtime', 'sync'] {
+		return ModuleValue{
+			name: name
+		}
 	}
 	if e.has_type_name(e.current_module_name(), flat.source_type_id(name)) {
 		return TypeValue{
