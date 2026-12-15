@@ -9,7 +9,7 @@ fn assert_zero_sign(value f64, negative bool) {
 
 fn test_principal_sqrt_signed_zero_cuts_and_nonfinite_values() {
 	negative_zero := math.copysign(0, -1)
-	for y in [0.0, negative_zero] {
+	for y in [0.0, negative_zero]! {
 		r := Complex{-4, y}.sqrt()
 		assert_zero_sign(r.re, false)
 		assert r.im == math.copysign(2, y)
@@ -26,11 +26,11 @@ fn test_principal_sqrt_signed_zero_cuts_and_nonfinite_values() {
 
 fn test_elementary_cuts_retain_subnormal_signs() {
 	tiny := math.f64_from_bits(1)
-	for y in [tiny, -tiny, 0.0, math.copysign(0, -1)] {
+	for y in [tiny, -tiny, 0.0, math.copysign(0, -1)]! {
 		assert Complex{-22, y}.ln().im == math.copysign(math.pi, y)
 		assert Complex{-math.max_f64, y}.ln().im == math.copysign(math.pi, y)
 	}
-	for y in [0.0, math.copysign(0, -1)] {
+	for y in [0.0, math.copysign(0, -1)]! {
 		asin_value := Complex{2, y}.asin()
 		assert asin_value.re == math.pi / 2
 		assert math.signbit(asin_value.im) == math.signbit(y)
@@ -50,7 +50,7 @@ fn test_scaled_elementary_operations_retain_finite_results() {
 	assert log_value.re > math.log(math.max_f64)
 	near_unit := Complex{1, 1e-20}.ln()
 	assert math.abs(near_unit.re / 5e-41 - 1) < 1e-15
-	for y in [1000.0, -1000.0] {
+	for y in [1000.0, -1000.0]! {
 		v := Complex{1, y}.tan()
 		assert v.re == 0
 		assert v.im == math.copysign(1, y)
@@ -77,7 +77,7 @@ fn test_power_product_sum_avoids_overflow_underflow_and_crossed_scales() {
 }
 
 fn test_real_power_keeps_extreme_roots_finite_and_agrees_with_complex_power() {
-	for x in [math.max_f64, math.f64_from_bits(1)] {
+	for x in [math.max_f64, math.f64_from_bits(1)]! {
 		z := Complex{x, x}
 		root := z.pow(0.5)
 		// Analytic principal square root of x + i*x, evaluated without x*x.

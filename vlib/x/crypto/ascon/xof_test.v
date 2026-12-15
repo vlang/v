@@ -2,9 +2,10 @@
 // Use of this source code is governed by an MIT license
 // that can be found in the LICENSE file.
 //
+module ascon
+
 import arrays
 import encoding.hex
-import x.crypto.ascon
 
 // This test for Xof128 with 512-bits outputs
 struct XofTest {
@@ -17,11 +18,11 @@ fn test_xof128() ! {
 	for item in xof128_test_data {
 		msg := hex.decode(item.msg)!
 		md := hex.decode(item.md)!
-		out := ascon.xof128_64(msg)!
+		out := xof128_64(msg)!
 		assert out == md
 
 		// With Xof128Digest opaque
-		mut x := ascon.new_xof128(ascon.default_xof_size)
+		mut x := new_xof128(default_xof_size)
 		md0 := x.sum(msg)
 		assert md0 == md
 
@@ -114,7 +115,7 @@ const xof128_test_data = [
 fn test_xof128_read_advances() {
 	msg := hex.decode('00')!
 	md := hex.decode('51430e0438ecdf642b393630d977625f5f337656ba58ab1e960784ac32a16e0d446405551f5469384f8ea283cf12e64fa72c426bfebaea3aa1529e2c4ab23a2f')!
-	mut x := ascon.new_xof128(64)
+	mut x := new_xof128(64)
 	x.write(msg)!
 	// two consecutive reads must continue the stream, not restart it
 	mut d1 := []u8{len: 32}
@@ -134,7 +135,7 @@ fn test_xof128_read_advances() {
 fn test_xof128_read_in_eight_byte_blocks() {
 	msg := hex.decode('00')!
 	md := hex.decode('51430e0438ecdf642b393630d977625f5f337656ba58ab1e960784ac32a16e0d446405551f5469384f8ea283cf12e64fa72c426bfebaea3aa1529e2c4ab23a2f')!
-	mut x := ascon.new_xof128(64)
+	mut x := new_xof128(64)
 	x.write(msg)!
 	mut acc := []u8{}
 	for _ in 0 .. 8 {
@@ -150,7 +151,7 @@ fn test_xof128_read_partial_blocks() ! {
 		msg := hex.decode(item.msg)!
 		md := hex.decode(item.md)!
 		for size in [1, 3, 7, 8, 9] {
-			mut x := ascon.new_xof128(64)
+			mut x := new_xof128(64)
 			x.write(msg)!
 			mut empty := []u8{}
 			assert x.read(mut empty)! == 0

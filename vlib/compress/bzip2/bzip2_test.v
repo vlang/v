@@ -149,13 +149,16 @@ fn test_block_output_limit_guard() {
 fn test_find_rle1_block_end_for_four_byte_runs() {
 	end := find_rle1_block_end(four_byte_runs, 0, 100000)
 	assert end == 80000
-	at_limit := rle1_encode(four_byte_runs[0..end])
+	over_limit_job := spawn rle1_encode(four_byte_runs[..end + 4])
+	at_limit := rle1_encode(four_byte_runs[..end])
+	over_limit := over_limit_job.wait()
 	assert at_limit.len == 100000
-	// The encoder returns a new buffer for each size check.
-	unsafe { at_limit.free() }
-	over_limit := rle1_encode(four_byte_runs[0..end + 4])
 	assert over_limit.len > 100000
-	unsafe { over_limit.free() }
+	// The encoder returns a new buffer for each size check.
+	unsafe {
+		at_limit.free()
+		over_limit.free()
+	}
 }
 
 fn test_roundtrip_block_size_1_four_byte_runs() {

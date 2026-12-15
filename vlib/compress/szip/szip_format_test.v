@@ -4,31 +4,25 @@ import os
 import time
 
 const testdata = os.join_path(@DIR, 'testdata')
-const zip64_fixture_root = os.join_path(os.vtmp_dir(), 'szip_format_${os.getpid()}_zip64_fixture')
-const zip64_fixture_path = os.join_path(zip64_fixture_root, 'many.zip')
+const format_fixture_root = os.join_path(os.vtmp_dir(), 'szip_format_${os.getpid()}_fixtures')
+const zip64_fixture_path = os.join_path(format_fixture_root, 'many.zip')
 
 fn testsuite_begin() {
-	if os.exists(zip64_fixture_root) {
-		os.rmdir_all(zip64_fixture_root) or { panic(err) }
+	if os.exists(format_fixture_root) {
+		os.rmdir_all(format_fixture_root) or { panic(err) }
 	}
+	os.mkdir_all(format_fixture_root) or { panic(err) }
 }
 
 fn testsuite_end() {
-	os.rmdir_all(zip64_fixture_root) or {}
-}
-
-fn format_root(name string) string {
-	path := os.join_path(os.vtmp_dir(), 'szip_format_${os.getpid()}_${name}')
-	os.mkdir_all(path) or { panic(err) }
-	return path
+	os.rmdir_all(format_fixture_root) or {}
 }
 
 fn entry_bytes(mut z szip.Zip, name string) ![]u8 {
 	z.open_entry(name)!
-	mut buf := []u8{len: int(z.size())}
-	n := z.read_entry_buf(buf.data, buf.len)!
+	data := z.read_entry_bytes()!
 	z.close_entry()
-	return buf[..n]
+	return data
 }
 
 fn u16_at(data []u8, pos int) int {
@@ -46,10 +40,7 @@ fn test_reads_zip64_entries_written_by_python() {
 	defer { z.close() }
 	assert z.total()! == 3
 	assert entry_bytes(mut z, 'dir/deflated.txt')! == 'zip64 deflated entry\n'.repeat(50).bytes()
-	mut want := []u8{len: 256}
-	for i in 0 .. 256 {
-		want[i] = u8(i)
-	}
+	want := []u8{len: 256, init: u8(index)}
 	assert entry_bytes(mut z, 'stored.bin')! == want
 	z.open_entry('dir/')!
 	assert z.is_dir()!
@@ -65,9 +56,7 @@ fn test_decodes_cp437_names() {
 }
 
 fn test_append_keeps_cp437_names_byte_for_byte() {
-	root := format_root('cp437_append')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'cp437.zip')
+	path := os.join_path(format_fixture_root, 'cp437.zip')
 	os.cp(os.join_path(testdata, 'cp437.zip'), path)!
 	mut a := szip.open(path, .default_compression, .append)!
 	a.open_entry('new.txt')!
@@ -85,6 +74,10 @@ fn test_append_keeps_cp437_names_byte_for_byte() {
 
 fn write_many(path string, count int) {
 	mut z := szip.open(path, .no_compression, .write) or { panic(err) }
+	write_entries(mut z, count)
+}
+
+fn write_entries(mut z szip.Zip, count int) {
 	mut payload := []u8{len: 1}
 	for i in 0 .. count {
 		z.open_entry('e${i}') or { panic(err) }
@@ -97,9 +90,17 @@ fn write_many(path string, count int) {
 	unsafe { payload.free() }
 }
 
+fn single_entry_bytes() ![]u8 {
+	path := os.join_path(format_fixture_root, 'single.zip')
+	if !os.exists(path) {
+		write_many(path, 1)
+	}
+	// Each test patches its own copy of the stored entry.
+	return os.read_bytes(path)
+}
+
 fn zip64_boundary_archive() string {
 	if !os.exists(zip64_fixture_path) {
-		os.mkdir_all(zip64_fixture_root) or { panic(err) }
 		write_many(zip64_fixture_path, 0xffff)
 	}
 	return zip64_fixture_path
@@ -120,18 +121,24 @@ fn has_zip64_end(path string) bool {
 }
 
 fn test_zip64_end_records_are_written_from_0xffff_entries() {
-	root := format_root('many')
-	defer { os.rmdir_all(root) or {} }
 	// 0xffff entries cannot be counted by the 16-bit field, whose maximum value
 	// means "see the ZIP64 record", so they need one; one entry less does not.
-	ordinary := os.join_path(root, '65534.zip')
-	write_many(ordinary, 0xfffe)
-	for i, path in [ordinary, zip64_boundary_archive()]! {
+	ordinary := os.join_path(format_fixture_root, '65534.zip')
+	mut writer := szip.open(ordinary, .no_compression, .write)!
+	// Open the writer before spawning so temporary names are generated serially.
+	worker := spawn write_entries(mut writer, 0xfffe)
+	boundary := zip64_boundary_archive()
+	worker.wait()
+	// Parsing the two central directories is independent.
+	paths := [ordinary, boundary]!
+	mut jobs := []thread !&szip.Zip{cap: paths.len}
+	for path in paths {
+		jobs << spawn szip.open_with_limits(path, .no_compression, .read_only, max_entries: 100_000)
+	}
+	for i, path in paths {
 		count := 0xfffe + i
 		assert has_zip64_end(path) == (count == 0xffff), '${count} entries'
-		mut z := szip.open_with_limits(path, .no_compression, .read_only,
-			max_entries: 100_000
-		)!
+		mut z := jobs[i].wait()!
 		assert z.total()! == count
 		assert entry_bytes(mut z, 'e${count - 1}')! == [u8((count - 1) % 251)]
 		z.close()
@@ -142,14 +149,12 @@ fn test_modification_time_and_permissions_round_trip() {
 	$if windows {
 		return
 	}
-	root := format_root('metadata')
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'script.sh')
+	source := os.join_path(format_fixture_root, 'script.sh')
 	os.write_file(source, '#!/bin/sh\necho hi\n')!
 	os.chmod(source, 0o750)!
 	mtime := i64(1_600_000_001)
 	os.utime(source, mtime, mtime)!
-	archive := os.join_path(root, 'meta.zip')
+	archive := os.join_path(format_fixture_root, 'meta.zip')
 	szip.zip_files([source], archive)!
 	mut z := szip.open(archive, .no_compression, .read_only)!
 	z.open_entry('script.sh')!
@@ -158,7 +163,7 @@ fn test_modification_time_and_permissions_round_trip() {
 	assert z.unix_mode() & 0o777 == 0o750
 	assert z.unix_mode() & 0o170000 == 0o100000
 	z.close()
-	dest := os.join_path(root, 'out')
+	dest := os.join_path(format_fixture_root, 'metadata_out')
 	os.mkdir(dest)!
 	szip.extract_zip_to_dir(archive, dest)!
 	extracted := os.join_path(dest, 'script.sh')
@@ -168,9 +173,7 @@ fn test_modification_time_and_permissions_round_trip() {
 }
 
 fn test_new_entries_get_the_current_time_and_default_permissions() {
-	root := format_root('defaults')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'defaults.zip')
+	path := os.join_path(format_fixture_root, 'defaults.zip')
 	before := time.now().unix()
 	mut w := szip.open(path, .default_compression, .write)!
 	w.open_entry('a.txt')!
@@ -189,8 +192,8 @@ fn test_new_entries_get_the_current_time_and_default_permissions() {
 }
 
 fn test_an_archive_is_only_replaced_when_it_is_closed() {
-	root := format_root('replace')
-	defer { os.rmdir_all(root) or {} }
+	root := os.join_path(format_fixture_root, 'replace')
+	os.mkdir(root)!
 	path := os.join_path(root, 'archive.zip')
 	write_many(path, 2)
 	original := os.read_bytes(path)!
@@ -208,15 +211,13 @@ fn test_an_archive_is_only_replaced_when_it_is_closed() {
 }
 
 fn test_append_keeps_existing_entries_readable_and_their_unicode_path() {
-	root := format_root('append_sources')
-	defer { os.rmdir_all(root) or {} }
 	cases := [
 		['descriptor.zip', 'streamed.txt', 'streamed entry\n'.repeat(40)],
 		['unicode_path.zip', 'évidence.txt', 'unicode path'],
 	]
 	for c in cases {
 		fixture, name, content := c[0], c[1], c[2]
-		path := os.join_path(root, fixture)
+		path := os.join_path(format_fixture_root, fixture)
 		os.cp(os.join_path(testdata, fixture), path)!
 		mut a := szip.open(path, .default_compression, .append)!
 		// An entry written with a data descriptor is still read from the source.
@@ -239,13 +240,14 @@ fn test_append_keeps_existing_entries_readable_and_their_unicode_path() {
 }
 
 fn test_append_counts_existing_entries_against_the_total_size() {
-	root := format_root('append_total')
-	defer { os.rmdir_all(root) or {} }
+	root := os.join_path(format_fixture_root, 'append_total')
+	os.mkdir(root)!
 	path := os.join_path(root, 'two.zip')
 	mut w := szip.open(path, .no_compression, .write)!
+	payload := '123456'.bytes()
 	for name in ['a.txt', 'b.txt'] {
 		w.open_entry(name)!
-		w.write_entry('123456'.bytes())!
+		w.write_entry(payload)!
 		w.close_entry()
 	}
 	w.close()
@@ -258,23 +260,19 @@ fn test_append_counts_existing_entries_against_the_total_size() {
 }
 
 fn test_size_and_checksum_follow_the_written_bytes() {
-	root := format_root('live')
-	defer { os.rmdir_all(root) or {} }
-	mut w := szip.open(os.join_path(root, 'live.zip'), .default_compression, .write)!
+	mut w := szip.open(os.join_path(format_fixture_root, 'live.zip'), .default_compression, .write)!
 	w.open_entry('a.txt')!
-	w.write_entry('hel'.bytes())!
-	w.write_entry('lo'.bytes())!
+	data := 'hello'.bytes()
+	w.write_entry(data[..3])!
+	w.write_entry(data[3..])!
 	assert w.size() == 5
-	assert w.crc32() == crc32.sum('hello'.bytes())
+	assert w.crc32() == crc32.sum(data)
 	w.close()
 }
 
 fn test_a_disk_number_without_zip64_field_is_rejected() {
-	root := format_root('disk')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'disk.zip')
-	write_many(path, 1)
-	mut bytes := os.read_bytes(path)!
+	path := os.join_path(format_fixture_root, 'disk.zip')
+	mut bytes := single_entry_bytes()!
 	central := int(u32_at(bytes, bytes.len - 6))
 	bytes[central + 34] = 0xff
 	bytes[central + 35] = 0xff
@@ -285,11 +283,8 @@ fn test_a_disk_number_without_zip64_field_is_rejected() {
 }
 
 fn test_a_zip64_end_record_with_a_wrong_size_is_rejected() {
-	root := format_root('record')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'many.zip')
-	os.cp(zip64_boundary_archive(), path)!
-	mut bytes := os.read_bytes(path)!
+	path := os.join_path(format_fixture_root, 'wrong_size.zip')
+	mut bytes := os.read_bytes(zip64_boundary_archive())!
 	record := bytes.len - 22 - 20 - 56
 	assert u32_at(bytes, record) == 0x06064b50
 	for i in 4 .. 12 {
@@ -302,9 +297,7 @@ fn test_a_zip64_end_record_with_a_wrong_size_is_rejected() {
 }
 
 fn test_a_directory_larger_than_its_records_is_rejected() {
-	root := format_root('giant_cd')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'empty.zip')
+	path := os.join_path(format_fixture_root, 'giant_cd.zip')
 	// An end record with no entry but a 64 MiB directory before it: the
 	// directory is read record by record, so nothing that large is allocated.
 	os.write_file(path, '')!
@@ -326,11 +319,8 @@ fn test_a_directory_larger_than_its_records_is_rejected() {
 }
 
 fn test_a_stored_entry_whose_sizes_differ_is_rejected_before_reading() {
-	root := format_root('stored_sizes')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'stored.zip')
-	write_many(path, 1)
-	mut bytes := os.read_bytes(path)!
+	path := os.join_path(format_fixture_root, 'stored.zip')
+	mut bytes := single_entry_bytes()!
 	central := int(u32_at(bytes, bytes.len - 6))
 	// Claim 64 MiB of compressed data for a one byte stored entry.
 	bytes[central + 22] = 0x00
@@ -356,15 +346,13 @@ fn write_dated(path string, modified time.Time) {
 }
 
 fn test_an_invalid_dos_date_is_clamped_instead_of_panicking() {
-	root := format_root('bad_date')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'bad_date.zip')
+	path := os.join_path(format_fixture_root, 'bad_date.zip')
 	// A time the extended timestamp cannot hold is only stored as a DOS date.
 	write_dated(path, time.new(year: 2100, month: 1, day: 2))
 	mut bytes := os.read_bytes(path)!
 	central := int(u32_at(bytes, bytes.len - 6))
 	// 2024-02-31 in both headers.
-	for pos in [12, central + 14] {
+	for pos in [12, central + 14]! {
 		bytes[pos] = 0x5f
 		bytes[pos + 1] = 0x58
 	}
@@ -372,13 +360,12 @@ fn test_an_invalid_dos_date_is_clamped_instead_of_panicking() {
 	mut z := szip.open(path, .no_compression, .read_only)!
 	defer { z.close() }
 	z.open_entry('a')!
-	assert z.modified().year == 2024 && z.modified().month == 2 && z.modified().day == 29
+	modified := z.modified()
+	assert modified.year == 2024 && modified.month == 2 && modified.day == 29
 }
 
 fn test_dates_after_2038_round_trip_through_the_dos_fields() {
-	root := format_root('late_date')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'late.zip')
+	path := os.join_path(format_fixture_root, 'late.zip')
 	// DOS fields hold local time with an even number of seconds.
 	when := time.new(year: 2100, month: 6, day: 15, hour: 12, second: 2).local_to_utc()
 	write_dated(path, when)
@@ -389,11 +376,9 @@ fn test_dates_after_2038_round_trip_through_the_dos_fields() {
 }
 
 fn test_dos_times_are_local_time() {
-	root := format_root('dos_local')
-	defer { os.rmdir_all(root) or {} }
 	// Winter and summer dates, so that a daylight saving offset is exercised.
-	for when in [time.unix(1704164646), time.unix(1720000006)] {
-		path := os.join_path(root, 'dos.zip')
+	path := os.join_path(format_fixture_root, 'dos.zip')
+	for when in [time.unix(1704164646), time.unix(1720000006)]! {
 		write_dated(path, time.unix(when.unix() + 70 * 365 * 86400))
 		mut z := szip.open(path, .no_compression, .read_only)!
 		z.open_entry('a')!
@@ -403,39 +388,33 @@ fn test_dos_times_are_local_time() {
 }
 
 fn test_a_valid_stream_of_empty_blocks_is_read() {
-	root := format_root('empty_blocks')
-	defer { os.rmdir_all(root) or {} }
-	path := os.join_path(root, 'empty.zip')
-	write_many(path, 1)
-	mut bytes := os.read_bytes(path)!
+	path := os.join_path(format_fixture_root, 'empty.zip')
+	bytes := single_entry_bytes()!
 	central := int(u32_at(bytes, bytes.len - 6))
 	header_end := 30 + u16_at(bytes, 26) + u16_at(bytes, 28)
 	// Replace the one byte stored entry by a deflated one: 300 empty stored
 	// blocks, then a final one holding the byte. It is valid DEFLATE, however
 	// much longer than its content.
-	mut stream := []u8{}
-	for _ in 0 .. 300 {
-		stream << [u8(0x00), 0x00, 0x00, 0xff, 0xff]
-	}
+	mut stream := [u8(0x00), 0x00, 0x00, 0xff, 0xff].repeat(300)
 	stream << [u8(0x01), 0x01, 0x00, 0xfe, 0xff, bytes[header_end]]
-	mut out := bytes[..header_end].clone()
-	out << stream
 	shift := stream.len - 1
-	mut cd := bytes[header_end + 1..].clone()
+	mut out := []u8{cap: bytes.len + shift}
+	out << bytes[..header_end]
+	out << stream
+	out << bytes[header_end + 1..]
 	out[8] = 8
 	out[18] = u8(stream.len)
 	out[19] = u8(stream.len >> 8)
-	cd_pos := central - header_end - 1
-	cd[cd_pos + 10] = 8
-	cd[cd_pos + 20] = u8(stream.len)
-	cd[cd_pos + 21] = u8(stream.len >> 8)
-	new_cd_offset := u32(central + shift)
-	end := cd.len - 22
-	cd[end + 16] = u8(new_cd_offset)
-	cd[end + 17] = u8(new_cd_offset >> 8)
-	cd[end + 18] = u8(new_cd_offset >> 16)
-	cd[end + 19] = u8(new_cd_offset >> 24)
-	out << cd
+	cd_pos := central + shift
+	out[cd_pos + 10] = 8
+	out[cd_pos + 20] = u8(stream.len)
+	out[cd_pos + 21] = u8(stream.len >> 8)
+	new_cd_offset := u32(cd_pos)
+	end := out.len - 22
+	out[end + 16] = u8(new_cd_offset)
+	out[end + 17] = u8(new_cd_offset >> 8)
+	out[end + 18] = u8(new_cd_offset >> 16)
+	out[end + 19] = u8(new_cd_offset >> 24)
 	os.write_file_array(path, out)!
 	mut z := szip.open(path, .no_compression, .read_only)!
 	defer { z.close() }
@@ -449,12 +428,11 @@ fn test_directory_permissions_and_mode_000_are_restored() {
 	$if windows {
 		return
 	}
-	root := format_root('dir_modes')
+	dest := os.join_path(format_fixture_root, 'dir_modes_out')
 	defer {
-		os.chmod(os.join_path(root, 'out', 'private', 'locked'), 0o600) or {}
-		os.rmdir_all(root) or {}
+		os.chmod(os.join_path(dest, 'private', 'locked'), 0o600) or {}
 	}
-	path := os.join_path(root, 'modes.zip')
+	path := os.join_path(format_fixture_root, 'modes.zip')
 	mut w := szip.open(path, .no_compression, .write)!
 	w.open_entry('private/')!
 	w.entries[w.entries.len - 1].mode = 0o040700
@@ -464,7 +442,6 @@ fn test_directory_permissions_and_mode_000_are_restored() {
 	w.entries[w.entries.len - 1].mode = 0o100000
 	w.close_entry()
 	w.close()
-	dest := os.join_path(root, 'out')
 	os.mkdir(dest)!
 	szip.extract_zip_to_dir(path, dest)!
 	assert os.stat(os.join_path(dest, 'private'))!.mode & 0o777 == 0o700
@@ -475,12 +452,11 @@ fn test_directories_get_their_metadata_deepest_first_whatever_the_order() {
 	$if windows {
 		return
 	}
-	root := format_root('dir_order')
+	dest := os.join_path(format_fixture_root, 'dir_order_out')
 	defer {
-		os.chmod(os.join_path(root, 'out', 'parent'), 0o755) or {}
-		os.rmdir_all(root) or {}
+		os.chmod(os.join_path(dest, 'parent'), 0o755) or {}
 	}
-	path := os.join_path(root, 'order.zip')
+	path := os.join_path(format_fixture_root, 'order.zip')
 	mut w := szip.open(path, .no_compression, .write)!
 	// The child is listed before its parent, which is made inaccessible.
 	w.open_entry('parent/child/')!
@@ -490,7 +466,6 @@ fn test_directories_get_their_metadata_deepest_first_whatever_the_order() {
 	w.entries[w.entries.len - 1].mode = 0o040000
 	w.close_entry()
 	w.close()
-	dest := os.join_path(root, 'out')
 	os.mkdir(dest)!
 	szip.extract_zip_to_dir(path, dest)!
 	assert os.stat(os.join_path(dest, 'parent'))!.mode & 0o777 == 0
@@ -502,10 +477,8 @@ fn test_permissions_without_a_file_type_are_restored() {
 	$if windows {
 		return
 	}
-	root := format_root('python_default')
-	defer { os.rmdir_all(root) or {} }
 	// zipfile.writestr records 0o600 without S_IFREG.
-	dest := os.join_path(root, 'out')
+	dest := os.join_path(format_fixture_root, 'python_default_out')
 	os.mkdir(dest)!
 	szip.extract_zip_to_dir(os.join_path(testdata, 'python_default.zip'), dest)!
 	assert os.stat(os.join_path(dest, 'secret'))!.mode & 0o777 == 0o600

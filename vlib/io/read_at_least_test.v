@@ -1,7 +1,7 @@
 module io
 
 struct TestBytesReader {
-	data []u8
+	data string
 mut:
 	pos int
 }
@@ -19,7 +19,7 @@ fn (mut r TestBytesReader) read(mut buf []u8) !int {
 }
 
 fn test_read_at_least_ok() {
-	mut r := TestBytesReader{ data: 'hello world'.bytes() }
+	mut r := TestBytesReader{ data: 'hello world' }
 	mut buf := []u8{len: 5}
 	n := read_at_least(mut r, mut buf, 3)!
 	assert n >= 3
@@ -27,7 +27,7 @@ fn test_read_at_least_ok() {
 }
 
 fn test_read_at_least_eof() {
-	mut r := TestBytesReader{ data: 'hi'.bytes() }
+	mut r := TestBytesReader{ data: 'hi' }
 	mut buf := []u8{len: 5}
 	if _ := read_at_least(mut r, mut buf, 3) {
 		assert false
