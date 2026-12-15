@@ -255,10 +255,10 @@ fn test_fastc_builds_a_test_file_inside_builtin() {
 	root := os.join_path(os.vtmp_dir(), 'fastc_builtin_test_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
-	program := os.join_path(root, 'hex_test')
+	program := os.join_path(root, 'builtin_test')
 	vroot := os.real_path(os.join_path(@DIR, '../../../..'))
 	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program,
-		os.join_path(vroot, 'vlib', 'builtin', 'hex_test.v')], vroot, {
+		os.join_path(vroot, 'vlib', 'builtin', 'byte_test.v')], vroot, {
 		'VEXE':    @VEXE
 		'VFLAGS':  ''
 		'VOSARGS': ''
