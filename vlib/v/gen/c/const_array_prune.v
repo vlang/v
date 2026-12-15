@@ -27,25 +27,25 @@ fn (mut g FlatGen) prune_unused_const_arrays(start int, end int, fn_code string)
 	}
 	mut candidate_names := map[string]bool{}
 	for definition in support { candidate_names[definition.name] = true }
-	name_bits := cgen_name_len_bits(candidate_names)
+	search := const_array_search(candidate_names)
 	mut refs := map[string]bool{}
 	mut pending := []string{}
 	g.keep_attributed_const_arrays(definitions, mut refs, mut pending)
 	mut offset := 0
 	for definition in support {
-		const_array_collect_refs(source, offset, definition.start, definitions, name_bits, mut refs, mut pending)
+		const_array_collect_refs(source, offset, definition.start, definitions, search, mut refs, mut pending)
 		offset = definition.end
 	}
-	const_array_collect_refs(source, offset, source.len, definitions, name_bits, mut refs, mut pending)
-	const_array_collect_refs(fn_code, 0, fn_code.len, definitions, name_bits, mut refs, mut pending)
+	const_array_collect_refs(source, offset, source.len, definitions, search, mut refs, mut pending)
+	const_array_collect_refs(fn_code, 0, fn_code.len, definitions, search, mut refs, mut pending)
 	for segment in g.fn_segs {
-		const_array_collect_refs(segment, 0, segment.len, definitions, name_bits, mut refs, mut pending)
+		const_array_collect_refs(segment, 0, segment.len, definitions, search, mut refs, mut pending)
 	}
 	for pending.len > 0 {
 		name := pending.pop()
 		for index in definitions[name] {
 			definition := support[index]
-			const_array_collect_refs(source, definition.start, definition.end, definitions, name_bits, mut refs, mut pending)
+			const_array_collect_refs(source, definition.start, definition.end, definitions, search, mut refs, mut pending)
 		}
 	}
 	// Decide before moving bytes: definitions and map keys borrow this buffer.
@@ -172,15 +172,73 @@ fn const_array_definitions(source string, start int, end int) ([]CacheSupportDef
 	return support, definitions
 }
 
+struct ConstArraySearch {
+	name_bits []u64
+	width     int
+	shifts    []u8
+}
+
+// Use a common prefix length for all candidates. A byte pair at the end of
+// the window can only align with the same pair in a prefix. The rightmost
+// occurrence gives the shortest safe shift. Hash collisions only shorten it.
+fn const_array_search(names map[string]bool) ConstArraySearch {
+	mut width := 32
+	for name, _ in names {
+		if name.len < width {
+			width = name.len
+		}
+	}
+	bits := cgen_name_len_bits(names)
+	if width < 3 {
+		return ConstArraySearch{ name_bits: bits }
+	}
+	mut shifts := []u8{len: 4096, init: u8(width - 1)}
+	for name, _ in names {
+		for i in 1 .. width {
+			key := const_array_pair(name[i - 1], name[i])
+			distance := u8(width - 1 - i)
+			if distance < shifts[key] {
+				shifts[key] = distance
+			}
+		}
+	}
+	return ConstArraySearch{ name_bits: bits, width: width, shifts: shifts }
+}
+
+@[inline]
+fn const_array_pair(a u8, b u8) int {
+	return (int(a & 63) << 6) | int(b & 63)
+}
+
 // Unlike declaration-only cache pruning, preserve references in literal text as
 // well. Inline assembly can name storage inside its C string, and keeping an
 // occasional table mentioned by a message is preferable to dropping that use.
 @[direct_array_access]
-fn const_array_collect_refs(source string, start int, end int, definitions map[string][]int, name_bits []u64, mut refs map[string]bool, mut pending []string) {
+fn const_array_collect_refs(source string, start int, end int, definitions map[string][]int, search &ConstArraySearch, mut refs map[string]bool, mut pending []string) {
 	mut pos := start
 	for pos < end {
-		c := source[pos]
-		if !((c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || c == `_`) {
+		if search.width > 0 {
+			if end - pos < search.width {
+				break
+			}
+			last := pos + search.width - 1
+			shift := search.shifts[const_array_pair(source[last - 1], source[last])]
+			if shift != 0 {
+				pos += int(shift)
+				continue
+			}
+		}
+		if !c_identifier_start(source[pos]) {
+			pos++
+			continue
+		}
+		// A shift may land inside an identifier. A run of digits only
+		// belongs to an identifier if it follows an identifier start.
+		mut previous := pos
+		for previous > start && source[previous - 1].is_digit() {
+			previous--
+		}
+		if previous > start && c_identifier_start(source[previous - 1]) {
 			pos++
 			continue
 		}
@@ -195,7 +253,7 @@ fn const_array_collect_refs(source string, start int, end int, definitions map[s
 			}
 		}
 		name := unsafe { source.substr_unsafe(word_start, pos) }
-		if cgen_name_may_be_in(name_bits, name) && name in definitions && !refs[name] {
+		if cgen_name_may_be_in(search.name_bits, name) && name in definitions && !refs[name] {
 			refs[name] = true
 			pending << name
 		}

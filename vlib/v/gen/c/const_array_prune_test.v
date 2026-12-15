@@ -134,3 +134,30 @@ fn test_const_array_pruning_treats_user_native_directives_as_opaque() {
 		assert g.sb.len == 0
 	}
 }
+
+fn test_const_array_pruning_checks_complete_names_at_every_alignment() {
+	// The last pair of table0 and tablep collides in the search table.
+	for names in [['table0', 'tablep', 'tableprefix', 'repeated_repeated'],
+		['very_long_repeated_repeated_repeated_repeated'], ['x', 'xy'], ['xy']] {
+		mut definitions := map[string][]int{}
+		mut candidates := map[string]bool{}
+		for i, name in names {
+			definitions[name] = [i]
+			candidates[name] = true
+		}
+		search := const_array_search(candidates)
+		for pad in 0 .. 34 {
+			for name in names {
+				// Leading digits are skipped by the original identifier scan,
+				// but digits inside a longer word must not split that word.
+				source := 'left_' + ' '.repeat(pad) + 'x123${name};_${name};${name}_x;123${name}_right'
+				mut refs := map[string]bool{}
+				mut pending := []string{}
+				const_array_collect_refs(source, 5, source.len, definitions, search, mut refs, mut pending)
+				assert pending.len == 0, '${source} produced ${pending}'
+				const_array_collect_refs(source, 5, source.len - 6, definitions, search, mut refs, mut pending)
+				assert pending == [name], '${source} produced ${pending}'
+			}
+		}
+	}
+}
