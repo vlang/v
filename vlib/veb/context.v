@@ -396,19 +396,27 @@ fn (mut ctx Context) send_file(content_type string, file_path string) Result {
 		}
 		// No pre-compressed file available: create one if file is small enough
 		if file_size < max_size_bytes {
-			// Load, compress, save, and serve
+			// Pin the cache key before the read. A replacement during compression
+			// must never receive a previous version's compressed bytes.
+			cache_base := static_compression_cache_path(file_path, '')
 			data := os.read_file(file_path) or {
 				eprintln('[veb] error while trying to read file: ${err.msg()}')
 				return ctx.server_error('could not read resource')
 			}
+			// If the source changed during the read, serve this response from memory.
+			target := if cache_base == static_compression_cache_path(file_path, '') {
+				cache_base
+			} else {
+				''
+			}
 			// Try zstd first if enabled, then gzip
 			if use_zstd {
-				if result := ctx.serve_compressed_static(content_type, file_path, data, .zstd) {
+				if result := ctx.serve_compressed_static(content_type, target, data, .zstd) {
 					return result
 				}
 			}
 			if use_gzip {
-				if result := ctx.serve_compressed_static(content_type, file_path, data, .gzip) {
+				if result := ctx.serve_compressed_static(content_type, target, data, .gzip) {
 					return result
 				}
 			}
@@ -514,7 +522,10 @@ fn sanitize_cache_path_component(component string) string {
 
 fn static_compression_cache_path(file_path string, ext string) string {
 	real_file_path := os.real_path(file_path)
-	path_hash := hash.sum64_string(real_file_path, 0).hex_full()
+	// A restored file can be older than the cache while containing different data.
+	source := os.stat(real_file_path) or { return '' }
+	source_version := '${real_file_path}:${source.size}:${source.mtime}'
+	path_hash := hash.sum64_string(source_version, 0).hex_full()
 	app_dir_name := sanitize_cache_path_component(os.base(os.getwd()))
 	static_dir_name := sanitize_cache_path_component(os.base(os.dir(real_file_path)))
 	file_name := sanitize_cache_path_component(os.file_name(real_file_path))
@@ -563,12 +574,12 @@ fn (mut ctx Context) serve_precompressed_file(content_type string, file_path str
 	}
 	// Then try veb-managed cache files under os.cache_dir().
 	cached_path := static_compression_cache_path(file_path, ext)
-	return ctx.serve_compressed_path_if_fresh(content_type, cached_path, encoding_name, orig_mtime)
+	return cached_path != '' && ctx.serve_compressed_path_if_fresh(content_type, cached_path, encoding_name, orig_mtime)
 }
 
 // serve_compressed_static compresses data and serves it, optionally caching to disk.
 // Returns Result on success, none on compression failure.
-fn (mut ctx Context) serve_compressed_static(content_type string, file_path string, data string, encoding ContentEncoding) ?Result {
+fn (mut ctx Context) serve_compressed_static(content_type string, cache_base string, data string, encoding ContentEncoding) ?Result {
 	compressed, ext, encoding_name := match encoding {
 		.zstd {
 			c := zstd.compress(data.bytes()) or { return none }
@@ -583,13 +594,15 @@ fn (mut ctx Context) serve_compressed_static(content_type string, file_path stri
 		return result
 	}
 
-	compressed_path := static_compression_cache_path(file_path, ext)
+	compressed_path := cache_base + ext
 	// Try to save compressed version for future requests
-	mut write_success := true
-	cache_dir := os.dir(compressed_path)
-	os.mkdir_all(cache_dir) or {
-		eprintln('[veb] warning: could not create static compression cache dir `${cache_dir}`: ${err.msg()}')
-		write_success = false
+	mut write_success := cache_base != ''
+	if write_success {
+		cache_dir := os.dir(compressed_path)
+		os.mkdir_all(cache_dir) or {
+			eprintln('[veb] warning: could not create static compression cache dir `${cache_dir}`: ${err.msg()}')
+			write_success = false
+		}
 	}
 	if write_success {
 		os.write_file(compressed_path, compressed.bytestr()) or {

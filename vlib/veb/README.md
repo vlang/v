@@ -759,8 +759,9 @@ coding is refused or no header is sent, veb serves the original file.
 2. **Lazy compression cache**: Files smaller than the threshold are automatically compressed
    on first request and cached under `os.cache_dir()/veb/static_compression/`
    (zstd preferred when the client supports it). The source directory stays unchanged.
-3. **Cache validation**: If the original file is modified, the compressed cache is
-   automatically regenerated on the next request.
+3. **Cache validation**: Generated cache entries track the original file's size and modification
+   time. A change to either regenerates the compressed cache on the next request, including when
+   an older version of the original file is restored.
 4. **Streaming for large files**: Files larger than the threshold are served uncompressed in
    streaming mode (unless a manual `.zst` or `.gz` file exists).
 
