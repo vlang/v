@@ -145,6 +145,7 @@ The file path passed to `csv.new_reader_from_file()` is also borrowed; the reade
 the file contents rather than the path.
 Environment variable lookup, setting and removal also borrow their key and value strings.
 IPv4 address and CIDR parsers (`net.parse_ip` and `net.parse_cidr`) also borrow their input.
+The integer and floating-point endian readers in `encoding.binary` borrow their byte arrays.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
