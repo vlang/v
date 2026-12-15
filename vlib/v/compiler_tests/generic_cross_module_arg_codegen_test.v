@@ -14,33 +14,48 @@ fn generic_cross_project_dir(name string) string {
 	return root
 }
 
-fn generic_cross_compile(root string) string {
+fn generic_cross_compile(root string, flags ...string) string {
 	bin := os.join_path(root, 'app')
-	compile := os.exec([@VEXE, os.join_path(root, 'main.v'), '-b', 'c', '-o', bin])
+	mut args := [@VEXE]
+	args << flags
+	args << ['-b', 'c', '-o', bin, os.join_path(root, 'main.v')]
+	compile := os.exec(args)
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 	return bin
 }
 
-fn generic_cross_run_project(name string, files map[string]string) string {
+fn generic_cross_run_project(name string, files map[string]string, flags ...string) string {
 	root := generic_cross_project_dir(name)
 	defer { os.rmdir_all(root) or {} }
 	for rel, source in files {
 		generic_cross_write_file(root, rel, source)
 	}
-	bin := generic_cross_compile(root)
+	bin := generic_cross_compile(root, ...flags)
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
 	return run.output.trim_space()
 }
 
 struct GenericCrossFixture {
-	name     string
-	files    map[string]string
-	expected string
+	name      string
+	files     map[string]string
+	expected  string
+	ownership bool
 }
 
 fn generic_cross_check_batch(name string, cases []GenericCrossFixture) {
+	ordinary := cases.filter(!it.ownership)
+	if ordinary.len > 0 {
+		generic_cross_check_batch_with_flags(name, ordinary)
+	}
+	lifetimes := cases.filter(it.ownership)
+	if lifetimes.len > 0 {
+		generic_cross_check_batch_with_flags(name + '_ownership', lifetimes, '-ownership')
+	}
+}
+
+fn generic_cross_check_batch_with_flags(name string, cases []GenericCrossFixture, flags ...string) {
 	root := generic_cross_project_dir(name)
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
@@ -54,7 +69,7 @@ fn generic_cross_check_batch(name string, cases []GenericCrossFixture) {
 		calls << "\t\t'${case.name}' { ${case.name}.exercise() }"
 	}
 	generic_cross_write_file(root, 'main.v', "module main\n\n${imports.join('\n')}\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n")
-	bin := generic_cross_compile(root)
+	bin := generic_cross_compile(root, ...flags)
 	for case in cases {
 		run := os.exec([bin, case.name])
 		assert run.exit_code == 0, '${case.name}: ${run.output}'
@@ -137,13 +152,14 @@ fn test_generic_builders_and_receivers() {
 			expected: '61'
 		},
 		GenericCrossFixture{
-			name:     'late_helper'
-			files:    {
+			name:      'late_helper'
+			ownership: true
+			files:     {
 				'sink/sink.v': "module sink\n\npub interface Sink {\nmut:\n\tbegin() int\n}\n\npub struct Link {\n\tn int\n}\n\npub struct Cache['a] {\n\ttag &'a string\nmut:\n\tlink ?Link\n}\n\npub fn Cache.new['a](tag &'a string) Cache['a] {\n\treturn Cache['a]{\n\t\ttag: tag\n\t}\n}\n\nfn marker_text() string {\n\treturn 'cache'\n}\n\nfn default_link_text() string {\n\treturn '\${marker_text()}'\n}\n\nfn default_link_n() int {\n\t_ := default_link_text()\n\treturn 43\n}\n\npub fn (mut cache Cache['a]) fill['a]() {\n\tcache.link = Link{\n\t\tn: default_link_n()\n\t}\n}\n\npub fn (mut cache Cache['a]) get['a]() ?&Link {\n\tif cache.link == none {\n\t\tcache.fill()\n\t}\n\treturn unsafe { &cache.link? }\n}\n\npub struct Box[W] {\n\tvalue W\n}\n\npub fn Box.new[W](value W) Box[W] {\n\treturn Box[W]{\n\t\tvalue: value\n\t}\n}\n\npub fn (mut b Box[W]) begin() int {\n\t_ = b\n\tlabel := 'cache'\n\tmut cache := Cache.new(&label)\n\tlink := cache.get() or { return 0 }\n\treturn link.n\n}\n\npub fn use_sink(mut value Sink) int {\n\treturn value.begin()\n}\n"
 				'user/user.v': 'module user\n\nimport late_helper.sink\n\nstruct Local {\n\tn int\n}\n\npub fn run() int {\n\tmut boxed := sink.Box.new(Local{\n\t\tn: 5\n\t})\n\treturn sink.use_sink(mut boxed)\n}\n'
 				'case.v':      'module late_helper\n\nimport late_helper.user\n\npub fn exercise() {\n\tprintln(int_str(user.run()))\n}\n'
 			}
-			expected: '43'
+			expected:  '43'
 		},
 		GenericCrossFixture{
 			name:     'pointer_callback'
@@ -208,30 +224,33 @@ fn test_generic_interfaces_and_lifetimes() {
 			expected: '41'
 		},
 		GenericCrossFixture{
-			name:     'nested_iface'
-			files:    {
+			name:      'nested_iface'
+			ownership: true
+			files:     {
 				'sink/sink.v': "module sink\n\npub interface Sink {\nmut:\n\tbegin() int\n}\n\npub struct Values['a] {\n\tn int\n}\n\npub struct Helper {}\n\npub fn (helper Helper) apply['a, W](values Values['a], mut writer W) int {\n\t_ = helper\n\t_ = values\n\t_ = writer\n\treturn 31\n}\n\npub struct Counter[W] {\nmut:\n\twriter W\n}\n\npub struct Summary[W] {\nmut:\n\tcounter Counter[W]\n}\n\npub fn Summary.new[W](writer W) Summary[W] {\n\treturn Summary[W]{\n\t\tcounter: Counter[W]{\n\t\t\twriter: writer\n\t\t}\n\t}\n}\n\npub struct Box['a, W] {\nmut:\n\tsummary &'a Summary[W]\n\thelper Helper\n}\n\npub fn (mut b Box['a, W]) begin['a]() int {\n\tvalues := Values['a]{\n\t\tn: 1\n\t}\n\treturn b.helper.apply(values, mut b.summary.counter)\n}\n\npub fn use_sink(mut value Sink) int {\n\treturn value.begin()\n}\n\npub fn use_summary['a, W](summary &'a Summary[W]) int {\n\tmut boxed := Box['a, W]{\n\t\tsummary: summary\n\t\thelper: Helper{}\n\t}\n\treturn use_sink(mut boxed)\n}\n"
 				'user/user.v': 'module user\n\nimport nested_iface.sink\n\nstruct LocalWriter {\n\tn int\n}\n\npub fn run() int {\n\tmut summary := sink.Summary.new(LocalWriter{\n\t\tn: 37\n\t})\n\treturn sink.use_summary(&summary)\n}\n'
 				'case.v':      'module nested_iface\n\nimport nested_iface.user\n\npub fn exercise() {\n\tprintln(int_str(user.run()))\n}\n'
 			}
-			expected: '31'
+			expected:  '31'
 		},
 		GenericCrossFixture{
-			name:     'lifetime_nested'
-			files:    {
+			name:      'lifetime_nested'
+			ownership: true
+			files:     {
 				'printer/printer.v': "module printer\n\npub struct Sink['a, W] {\n\ttag &'a string\n\tvalue W\nmut:\n\tcount int\n}\n\npub fn Sink.new['a, W](tag &'a string, value W) Sink['a, W] {\n\treturn Sink['a, W]{\n\t\ttag: tag\n\t\tvalue: value\n\t}\n}\n\npub fn (mut sink Sink['a, W]) run['a]() !int {\n\tsink.bump()!\n\tif sink.active() {\n\t\tsink.bump_more()!\n\t\treturn sink.count\n\t}\n\treturn 0\n}\n\nfn (mut sink Sink['a, W]) bump['a]() ! {\n\tsink.count += 50\n}\n\nfn (mut sink Sink['a, W]) bump_more['a]() ! {\n\tsink.count += 3\n}\n\nfn (sink Sink['a, W]) active['a]() bool {\n\treturn sink.tag.len > 0\n}\n"
 				'user/user.v':       "module user\n\nimport lifetime_nested.printer\n\nstruct BufferWriter {}\n\npub fn run() int {\n\tlabel := 'x'\n\tmut sink := printer.Sink.new(&label, BufferWriter{})\n\treturn sink.run() or { 0 }\n}\n"
 				'case.v':            'module lifetime_nested\n\nimport lifetime_nested.user\n\npub fn exercise() {\n\tprintln(int_str(user.run()))\n}\n'
 			}
-			expected: '53'
+			expected:  '53'
 		},
 		GenericCrossFixture{
-			name:     'lifetime_only'
-			files:    {
+			name:      'lifetime_only'
+			ownership: true
+			files:     {
 				'ignore/ignore.v': "module ignore\n\npub struct Ref['a] {\n\tn int\n}\n\npub struct Match[T] {\n\tvalue T\n\thas_value bool\n}\n\npub fn (m Match[T]) is_none() bool {\n\treturn !m.has_value\n}\n\npub fn (m Match[T]) inner() ?T {\n\tif !m.has_value {\n\t\treturn none\n\t}\n\treturn m.value\n}\n\nstruct Matcher {}\n\nfn (matcher &'a Matcher) matched['a](n int) Match[Ref['a]] {\n\t_ = matcher\n\tif n == 0 {\n\t\treturn Match[Ref['a]]{}\n\t}\n\treturn Match[Ref['a]]{\n\t\tvalue: Ref['a]{\n\t\t\tn: n\n\t\t}\n\t\thas_value: true\n\t}\n}\n\nstruct Override {\n\tmatcher Matcher\n}\n\nfn (o &'a Override) matched['a](n int) int {\n\tmat := o.matcher.matched(n)\n\tif mat.is_none() {\n\t\treturn 1\n\t}\n\tif value := mat.inner() {\n\t\treturn value.n\n\t}\n\treturn 0\n}\n\npub fn run() int {\n\toverride := Override{\n\t\tmatcher: Matcher{}\n\t}\n\treturn override.matched(59)\n}\n"
 				'case.v':          'module lifetime_only\n\nimport lifetime_only.ignore\n\npub fn exercise() {\n\tprintln(int_str(ignore.run()))\n}\n'
 			}
-			expected: '59'
+			expected:  '59'
 		},
 		// The `mut` interface parameter of `use_sink` is named `value`: a parameter may not
 		// share the name of its module, and the argument for it is passed with `mut`.
@@ -251,6 +270,6 @@ fn test_generic_receiver_boxes_lifetime_struct_for_interface_dispatch() {
 	out := generic_cross_run_project('generic_receiver_lifetime_interface_dispatch', {
 		'sink/sink.v': "module sink\n\npub interface Sink {\nmut:\n\tbegin() !bool\n\tmatched['b](event &Event['b]) !bool\n}\n\npub struct Event['b] {\npub:\n\ttext &'b string\n}\n\npub struct Box['p, 's, W] {\n\tpath &'p string\n\ttag &'s int\n\tvalue W\nmut:\n\tcount int\n}\n\npub fn (mut b Box['p, 's, W]) begin['p, 's]() !bool {\n\tb.count++\n\treturn true\n}\n\npub fn (mut b Box['p, 's, W]) matched['b, 'p, 's](event &Event['b]) !bool {\n\tb.count += event.text.len\n\treturn true\n}\n\npub fn use_sink(mut value Sink) !int {\n\tif !value.begin()! {\n\t\treturn 0\n\t}\n\ttext := 'ok'\n\tevent := Event{\n\t\ttext: &text\n\t}\n\tif !value.matched(&event)! {\n\t\treturn 0\n\t}\n\treturn 43\n}\n\npub struct Driver[W] {\npub:\n\tvalue W\n}\n\npub fn (mut driver Driver[W]) run['p, 's](path &'p string, tag &'s int) !int {\n\tmut boxed := Box['p, 's, W]{\n\t\tpath: path\n\t\ttag: tag\n\t\tvalue: driver.value\n\t}\n\treturn use_sink(&boxed)\n}\n"
 		'main.v':      "module main\n\nimport sink\n\nstruct Local {}\n\nfn main() {\n\tpath := 'x'\n\ttag := 1\n\tmut driver := sink.Driver[Local]{\n\t\tvalue: Local{}\n\t}\n\tprintln(int_str(driver.run(&path, &tag) or { 0 }))\n}\n"
-	})
+	}, '-ownership')
 	assert out == '43'
 }

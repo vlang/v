@@ -36,6 +36,16 @@ fn increment_version(ver Version, typ Increment) Version {
 	return Version{major, minor, patch, ver.prerelease, ver.metadata}
 }
 
+// has_no_empty_identifier reports whether every dot-separated identifier of a
+// prerelease or build part is non-empty. A part whose `-` or `+` separator is
+// present must hold at least one identifier.
+fn has_no_empty_identifier(input string, present bool) bool {
+	if !present {
+		return true
+	}
+	return input.len > 0 && input[0] != `.` && input[input.len - 1] != `.` && !input.contains('..')
+}
+
 fn is_valid_string(input string) bool {
 	for c in input {
 		if !(c.is_letter() || c.is_digit() || c == `.` || c == `-`) {
