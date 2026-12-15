@@ -155,9 +155,8 @@ fn (mut g FlatGen) gen_vrace_write(id flat.NodeId) {
 	if node.kind != .ident || node.value == '_' {
 		return
 	}
-	g.write('vrace_write((void*)(&(')
-	g.gen_expr(id)
-	g.writeln(')));')
+	expr := g.expr_to_string(id)
+	g.writeln('vrace_writerange((void*)&(${expr}), sizeof(${expr}));')
 }
 
 fn (mut g FlatGen) gen_race_string_read(id flat.NodeId) bool {
@@ -182,11 +181,17 @@ fn (mut g FlatGen) gen_race_header_read(id flat.NodeId, c_type string) bool {
 	if !g.race_header_read_is_lvalue(id) {
 		return false
 	}
+	if !g.race {
+		// Evaluate the address once even on compilers without statement expressions.
+		g.write('(*(const ${c_type}*)v_vrace_read_header(&(')
+		g.gen_expr(id)
+		g.write('), sizeof(${c_type})))')
+		return true
+	}
 	pointer := g.tmp_name()
-	read_hook := if g.race { '__tsan_read_range' } else { 'vrace_readrange' }
 	g.write('({ const ${c_type}* ${pointer} = &(')
 	g.gen_expr(id)
-	g.write('); ${read_hook}((void*)${pointer}, sizeof(*${pointer})); *${pointer}; })')
+	g.write('); __tsan_read_range((void*)${pointer}, sizeof(*${pointer})); *${pointer}; })')
 	return true
 }
 

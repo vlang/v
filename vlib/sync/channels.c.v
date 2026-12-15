@@ -254,7 +254,7 @@ fn (ch &Channel) race_addr() voidptr {
 // race_sync_on synchronizes both ways with the other side of a transfer through `addr`: a
 // buffer slot (the k-th receive happens after the k-th send, and before the send k+cap
 // completes), or the object of an unbuffered handoff.
-@[inline]
+@[if race ? || vrace ?]
 fn race_sync_on(addr voidptr) {
 	$if race ? {
 		raceenable()
@@ -269,7 +269,7 @@ fn race_sync_on(addr voidptr) {
 }
 
 // race_release_on publishes the state of a thread that offers `addr` for a handoff.
-@[inline]
+@[if race ? || vrace ?]
 fn race_release_on(addr voidptr) {
 	$if race ? {
 		raceenable()
@@ -282,7 +282,7 @@ fn race_release_on(addr voidptr) {
 }
 
 // race_acquire_on completes a handoff of `addr` that another thread performed.
-@[inline]
+@[if race ? || vrace ?]
 fn race_acquire_on(addr voidptr) {
 	$if race ? {
 		raceenable()
@@ -344,6 +344,13 @@ fn (mut ch Channel) try_push_priv(src voidptr, no_block bool) ChanState {
 			// A send that finds the channel closed happens after the close, whose error it
 			// can read, like a receive does.
 			raceacquire(ch.race_addr())
+		}
+		return res
+	}
+	$if vrace ? {
+		res := ch.try_push_impl(src, no_block)
+		if res == .closed {
+			vrace_acquire(ch.race_addr())
 		}
 		return res
 	}
@@ -588,6 +595,13 @@ fn (mut ch Channel) try_pop_priv(dest voidptr, no_block bool) ChanState {
 			// Like Go: a receive that returns because the channel is closed happens after
 			// the close.
 			raceacquire(ch.race_addr())
+		}
+		return res
+	}
+	$if vrace ? {
+		res := ch.try_pop_impl(dest, no_block)
+		if res == .closed {
+			vrace_acquire(ch.race_addr())
 		}
 		return res
 	}

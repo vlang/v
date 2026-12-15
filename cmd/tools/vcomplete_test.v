@@ -64,6 +64,7 @@ const test_cases = [
 		structure: [] // no test folders
 		completes: {
 			'v complet': ['complete']
+			'v trace':   [] // tracev is retired
 		}
 	},
 	CompleteTestCase{

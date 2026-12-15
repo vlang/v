@@ -172,7 +172,7 @@ pub fn uses_manual_stdlib_c_headers(a &flat.FlatAst, tc &types.TypeChecker, pref
 	g.set_compile_defines(prefs.user_defines)
 	g.compiler_vroot = prefs.vroot
 	g.compile_values = prefs.compile_values
-	g.vrace = 'vrace' in g.compile_values
+	g.vrace = 'vrace' in g.compile_defines || 'vrace' in g.compile_values
 	g.c99_mode = pref.c_std_is_strict(prefs.c_std, prefs.c_extensions)
 	g.c_flags = cache_directive_flags(a, prefs.vroot, prefs.target, prefs.compile_values)
 	g.c_flags << initial_c_flags
@@ -2383,7 +2383,7 @@ pub fn (mut g FlatGen) set_compile_defines(defines []string) {
 		}
 	}
 	g.compile_defines = names
-	g.vrace = 'vrace' in names
+	g.vrace = 'vrace' in g.compile_defines || 'vrace' in g.compile_values
 }
 
 // comptime_definitions reports the build's custom defines in the generated C and
@@ -2566,7 +2566,7 @@ pub fn (mut g FlatGen) set_suppress_main(enabled bool) {
 pub fn (mut g FlatGen) set_compile_values(values map[string]string) {
 	g.compile_values = values.clone()
 	g.trace_calls = 'trace' in g.compile_values
-	g.vrace = 'vrace' in g.compile_values
+	g.vrace = 'vrace' in g.compile_defines || 'vrace' in g.compile_values
 }
 
 // set_track_heap records whether user-provided heap tracking hooks are required.
@@ -7319,7 +7319,7 @@ fn (g &FlatGen) c_source_file_is_in_vlib(source_file string) bool {
 // either through the link or as its target, so a path under another
 // `/vlib/` folder also counts when it names the same file below `root`.
 fn vlib_relative_source_path(root string, source string) ?string {
-	if root.len == 0 {
+	if root.len == 0 || source.len == 0 {
 		return none
 	}
 	mut path := source.replace('\\', '/')
@@ -7420,8 +7420,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		}
 		'os/os_stat_windows.c.v' { return include_arg == '<sys/stat.h>' }
 		'os/os_windows.c.v' { return include_arg in ['<process.h>', '<sys/utime.h>'] }
-		'os/password_windows.c.v', 'v/driver/windows_icon_windows.c.v',
-		'v/driver/replace_file_windows.c.v' {
+		'os/password_windows.c.v', 'v/driver/windows_icon_windows.c.v' {
 			return include_arg == '<windows.h>'
 		}
 		'v/driver/native_object_cache.c.v' {
@@ -21240,6 +21239,10 @@ fn char_escape_codepoint(s string) ?int {
 	if s == '\\e' {
 		return 27
 	}
+	// C has no `\``, `\$`, `\@`, `\{` or `\}` escape.
+	if s.len == 2 && s[1] in [`\``, `$`, `@`, `{`, `}`] {
+		return int(s[1])
+	}
 	if s.starts_with('\\x') && s.len > 2 {
 		return parse_hex_codepoint(s[2..])
 	}
@@ -21560,6 +21563,9 @@ fn (mut g FlatGen) preamble() {
 		g.writeln('void vrace_write(void* addr);')
 		g.writeln('void vrace_readrange(void* addr, ${g.int_ct} len);')
 		g.writeln('void vrace_writerange(void* addr, ${g.int_ct} len);')
+		g.writeln('static const void* v_vrace_read_header(const void* p, ${g.int_ct} len) {')
+		g.writeln('  vrace_readrange((void*)p, len); return p;')
+		g.writeln('}')
 	}
 	g.writeln('typedef i64 int_literal;')
 	g.writeln('typedef double float_literal;')
@@ -21588,6 +21594,7 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#define E_STRUCT')
 	g.writeln('#endif')
 	g.writeln(string_literal_macro_define)
+	g.writeln(scalar_array_push_macro)
 	g.writeln('#if !defined(VNORETURN)')
 	g.writeln('#if defined(__TINYC__)')
 	g.writeln('#define VNORETURN __attribute__((noreturn))')
@@ -25606,12 +25613,6 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('static inline bool __v3_fixed_array_contains_u8(const u8* a, int len, u8 val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
 	g.writeln('static inline bool __v3_fixed_array_contains_int(const ${g.int_ct}* a, int len, ${g.int_ct} val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
 	g.writeln('static inline string Array_str(Array a) { if (a.element_size == 1) { u8* buf = (u8*)malloc((size_t)a.len + 1); if (a.len > 0) memcpy(buf, a.data, (size_t)a.len); buf[a.len] = 0; return (string){buf, a.len, 0}; } return (string){(u8*)"[]", 2, 1}; }')
-	g.writeln('#ifndef max_int')
-	g.writeln('#define max_int max_i32')
-	g.writeln('#endif')
-	g.writeln('#ifndef min_int')
-	g.writeln('#define min_int min_i32')
-	g.writeln('#endif')
 	g.writeln('')
 }
 

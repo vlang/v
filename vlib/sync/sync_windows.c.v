@@ -194,8 +194,8 @@ pub fn (mut sem Semaphore) post() {
 }
 
 pub fn (mut sem Semaphore) wait() {
-	$if vrace ? {
-		defer {
+	defer {
+		$if vrace ? {
 			vrace_acquire(&sem.count)
 		}
 	}

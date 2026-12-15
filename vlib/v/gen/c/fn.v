@@ -1243,6 +1243,11 @@ fn (mut g FlatGen) should_emit_fn_node_in_module_known(node flat.Node, node_inde
 	if module_name == 'builtin' && node.value == 'array.pointers' {
 		return false
 	}
+	// The concrete error types are program-specific, including with cached builtins.
+	// Emit IError.free beside the interface dispatchers instead of its erased body.
+	if module_name == 'builtin' && node.value == 'IError.free' {
+		return false
+	}
 	// Concrete drop_owned calls are emitted as ownership intrinsics at every call
 	// site. Their generic bodies retain erased recursive calls and must not be
 	// emitted as ordinary C helpers.
@@ -19871,6 +19876,7 @@ const c_winapi_extern_symbols = {
 	'DeleteFiber':                     true
 	'DeleteFileW':                     true
 	'DestroyWindow':                   true
+	'DeviceIoControl':                 true
 	'DisconnectNamedPipe':             true
 	'EmptyClipboard':                  true
 	'ExitProcess':                     true
@@ -19897,6 +19903,7 @@ const c_winapi_extern_symbols = {
 	'GetComputerNameW':                true
 	'GetConsoleMode':                  true
 	'GetConsoleScreenBufferInfo':      true
+	'GetConsoleTitleW':                true
 	'GetCurrentDirectoryW':            true
 	'GetCurrentProcess':               true
 	'GetCurrentProcessId':             true

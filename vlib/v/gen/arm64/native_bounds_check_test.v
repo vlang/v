@@ -53,6 +53,21 @@ fn fixed_mut_read(mut values [4]int, i int) int {
 	return values[i]
 }
 
+struct TextHolder {
+mut:
+ text string
+}
+
+fn replace_text(mut h TextHolder) int {
+ h.text = "x"
+ return 2
+}
+
+fn replace_array(mut values []int) int {
+ values = [99]
+ return 2
+}
+
 fn main() {
 	mode := os.args[1]
 	i := os.args[2].int()
@@ -61,6 +76,11 @@ fn main() {
 	mut points := [Point{}, Point{}]
 	text := "abc"
 	match mode {
+		"string_snapshot" {
+			mut h := TextHolder{ text: text }
+			println(h.text[replace_text(mut h)])
+		}
+		"snapshot" { println(values[replace_array(mut values)]) }
 		"read" { println(values[i]) }
 		"write" { values[i] = 5 println(values) }
 		"op_assign" { values[i] += 5 println(values) }
@@ -149,11 +169,13 @@ fn test_native_index_out_of_range_panics() {
 		assert_bounds_panic(binary, 'generic', 5, '${get}5, 3')
 
 		assert_bounds_ok(binary, 'read', 2, '30')
+		assert_bounds_ok(binary, 'snapshot', 0, '30')
 		assert_bounds_ok(binary, 'write', 0, '[5, 20, 30]')
 		assert_bounds_ok(binary, 'op_assign', 1, '[10, 25, 30]')
 		assert_bounds_ok(binary, 'mut_write', 2, '[10, 20, 9]')
 		assert_bounds_ok(binary, 'fixed_write', 3, '[0, 0, 0, 1]')
 		assert_bounds_ok(binary, 'string', 1, '98')
+		assert_bounds_ok(binary, 'string_snapshot', 0, '99')
 		assert_bounds_ok(binary, 'const', 0, '1')
 		assert_bounds_ok(binary, 'range', 0, '60')
 		// `unsafe {}` and `@[direct_array_access]` skip the check, as in the C backend.
