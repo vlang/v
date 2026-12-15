@@ -12070,7 +12070,11 @@ fn (mut p Parser) asm_stmt() flat.NodeId {
 			&& comptime_flag_is_target_arch(asm_arch, p.prefs.target.arch))
 		|| (p.supports_native_inline_asm_lowering()
 			&& comptime_flag_is_target_arch(asm_arch, p.prefs.target.arch))
-	if !p.prefs.is_fmt && !p.prefs.supports_inline_asm && !can_lower
+	// Portable C keeps every target branch for the C preprocessor, so a block
+	// naming another supported architecture is guarded, not a target mismatch.
+	cross_guarded := p.prefs.output_cross_c && asm_arch !in ['', 'raw', 'intel']
+		&& pref.is_supported_arch(pref.normalized_arch(asm_arch))
+	if !p.prefs.is_fmt && !p.prefs.supports_inline_asm && !can_lower && !cross_guarded
 		&& (has_memory_clobber || has_unsupported_content) {
 		p.record_diagnostic(p.unsupported_inline_asm_message(asm_arch), asm_pos)
 	}

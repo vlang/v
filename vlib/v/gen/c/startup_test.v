@@ -37,6 +37,9 @@ fn test_generated_startup_matrix() {
 	// So do library, object and explicitly disabled startup builds.
 	assert generate_c(['-shared'], source).count('_start:') == 0
 	assert generate_c(['-os', 'linux', '-arch', 'amd64', '-freestanding', '-d', 'v_bare_no_startup'], source).count('_start:') == 0
+	// Portable C keeps every target row under its own guard.
+	cross := generate_c(['-cross', '-os', 'linux', '-arch', 'amd64', '-freestanding'], source)
+	assert cross.count('globl _start') == startup_templates().len, cross
 }
 
 fn test_cross_output_guards_every_entry() {
