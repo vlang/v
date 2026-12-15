@@ -6240,6 +6240,17 @@ fn release_unreferenced_transform_helper_scopes(a &flat.FlatAst, scopes []voidpt
 	released <- !referenced
 }
 
+// stop_cgen_workers lets the pool shut down alongside the remaining C toolchain work.
+fn stop_cgen_workers(mut a flat.FlatAst, mut stats CObjectCacheStats) {
+	if !isnil(a.worker_pool) {
+		mut pool := a.worker_pool
+		a.worker_pool = unsafe { nil }
+		stats.link_plan_pool = unsafe { nil }
+		pool.stop()
+		track_release_thread(spawn join_stopped_worker_pool(pool))
+	}
+}
+
 // join_stopped_worker_pool waits for the threads of a stopped worker pool.
 fn join_stopped_worker_pool(pool &workers.Pool) {
 	mut p := unsafe { pool }
@@ -18565,13 +18576,8 @@ pub fn run(args []string) {
 			}
 			b.step('C object cache')
 		}
-		if !isnil(a.worker_pool) {
-			// Let the pool shut down alongside the remaining C toolchain work.
-			mut cgen_pool := a.worker_pool
-			a.worker_pool = unsafe { nil }
-			c_object_cache_stats.link_plan_pool = unsafe { nil }
-			cgen_pool.stop()
-			track_release_thread(spawn join_stopped_worker_pool(cgen_pool))
+		if !cache_state.manager.enabled {
+			stop_cgen_workers(mut a, mut c_object_cache_stats)
 		}
 		resolved_c_flags = v3_shared_object_compile_flags(resolved_c_flags, prefs.normalized_target_os(),
 			is_shared, is_liveshared)
@@ -19235,6 +19241,9 @@ pub fn run(args []string) {
 				cache_state.module_sources, project_flags, refresh_entry, show_test_stats) or {
 				trace_v3_cache_fallback('could not record the v up cache inventory: ${err}')
 			}
+			// Pass 2 can store checker metadata in a worker's prealloc arena.
+			// Keep the workers alive through interface queries in the module plan.
+			stop_cgen_workers(mut a, mut c_object_cache_stats)
 			// Refresh validates module objects for both live entries and temporary
 			// importers. Neither needs a program object, development dylib or link.
 			if os.getenv('V3_CACHE_REFRESH') == '1' {
