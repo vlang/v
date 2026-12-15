@@ -475,9 +475,10 @@ fn tool_cache_key(vexe string, tool_name string, tool_sources []string, build_ar
 	parts << 'vexe${tool_cache_field_separator}${vexe}${tool_cache_field_separator}${file_stamp(vexe)}'
 	parts << 'tool${tool_cache_field_separator}${tool_name}'
 	parts << 'args${tool_cache_field_separator}${build_args.join(tool_cache_field_separator)}'
-	// An optional compiler is built from `build_args` alone, without VFLAGS (see
-	// tool_build_environment): it is the same for every value, and takes a minute to build.
-	if !options.optional_compiler {
+	// Optional compilers and vfmt receive their build flags through build_args.
+	// tool_build_environment clears VFLAGS for compilation. The formatter reads the
+	// caller's target and path preferences at runtime, so they can share one binary.
+	if !options.optional_compiler && tool_name != 'vfmt' {
 		parts << 'vflags${tool_cache_field_separator}${os.getenv('VFLAGS')}'
 	}
 	// The child compiler inherits the environment, and the driver reads these directly from

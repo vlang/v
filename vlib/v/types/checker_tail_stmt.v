@@ -21679,6 +21679,9 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 							}
 						}
 						8 {
+							if fn_node.value == 'pop_left' {
+								return array_elem_type(clean_array)
+							}
 							if fn_node.value == 'contains' {
 								return builtin_bool_type
 							}
