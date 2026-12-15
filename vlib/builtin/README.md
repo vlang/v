@@ -14,6 +14,14 @@ With bounds checking enabled, `first()` and `last()` on an empty dynamic array p
 `array.first: array is empty` and `array.last: array is empty`, respectively.
 This also applies when writing through the returned element, such as `cells.last().field = value`.
 
+Dynamic arrays of floats compare corresponding values. Positive and negative zero compare equal,
+and a NaN element makes the arrays unequal.
+
+Appending `s.bytes()` to a `[]u8` preserves the source bytes as they were before the append,
+including when an unsafe string view overlaps the destination's storage or array header.
+This includes the storage prefix retained after `drop()` or `pop_left()`, even if appending grows
+the array and frees its old allocation.
+
 Default array `sort()` and `sorted()` keep equal elements in their original order.
 For floating point elements, NaNs follow all other values. Equal signed zeros and NaNs
 keep their original order; an explicit comparison controls its own ordering.
@@ -139,3 +147,39 @@ is true, while digit-only or punctuation-only strings return false.
 `rsplit`, `rsplit_nth`, and `rsplit_once` recognize nonempty delimiters at the end of a string.
 Splitting at an end delimiter gives `rsplit` and `rsplit_nth` an empty first array element.
 Substring matches are selected from right to left without overlapping.
+
+`vcalloc_heap(n)` allocates zeroed, scanned memory through the configured GC or manual heap,
+bypassing scoped arenas and preallocation without changing the current allocator. Zero returns
+nil and negative sizes panic. The caller must keep the pointer reachable for as long as it is
+used; this function does not create a GC root. It is useful for persistent metadata that must
+survive a scoped allocator. The existing `vcalloc` and explicit arena allocation APIs retain
+their current allocator selection. Use `vcalloc_heap_nothrow(n)` when allocation failure
+must return nil to the caller.
+
+Release ordinary-heap allocations with unsafe `vfree_heap(ptr)`. It follows the configured
+GC/manual release policy while bypassing preallocation's free no-op, preserves scoped allocator
+state, and accepts nil. Pass each live heap allocation at most once. As with `free`, ordinary
+Boehm mode leaves reclamation to the collector; this does not make the allocation uncollectable.
+
+### Collector weak references
+
+Unsafe `gc_weak_reference(target)` returns `?GCWeakReference` for an ordinary collectable
+Boehm object base. Keep `target` strongly alive during construction. Nil, non-GC/interior
+pointers, allocation or registration failure, non-Boehm modes, `boehm_leak`, and runtime
+leak-finding mode return `none`. A base-address check cannot establish that an object is still
+live or collectable; those remain caller preconditions. Arena payloads and uncollectable
+allocations are outside the contract. Do not explicitly free a target after creating a weak
+reference, including through autofree: Boehm does not guarantee clearing its links on manual free.
+The collector's configured OOM handler keeps its own behavior; `none` is returned when allocation
+or registration reports failure.
+
+Handles can be copied or stored in growing arrays. They share a stable collector-owned atomic
+cell, which bypasses scoped arenas and does not retain the target. There is no explicit release
+operation. A zero handle is empty. `reference.get()` acquires the collector allocation lock and
+returns either nil or a strong target pointer. Keep that returned pointer reachable while using
+it. Use one `get()` to acquire a target, rather than checking for liveness and then fetching it
+again. Expiration can occur between those operations.
+
+Ordinary `boehm` and optimized `boehm_full_opt` / `boehm_incr_opt` modes are supported. An
+unsupported mode never substitutes a strong reference. This API provides collector weakness,
+independently of arena lifetime-token checks.

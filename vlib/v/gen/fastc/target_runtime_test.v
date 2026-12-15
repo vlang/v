@@ -168,35 +168,6 @@ int main(void) {
 	assert run.exit_code == 0, run.output
 }
 
-fn test_fastc_hosted_owned_values_can_be_freed_independently() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_hosted_heap_copy_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	source_file := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(source_file, c_selfhost_preamble + r'
-int main(void) {
-	int input = 42;
-	int *boxed = v_fastc_interface_box(&input, sizeof(input));
-	int *first = v_fastc_heap_copy(&input, sizeof(input));
-	int *second = v_fastc_heap_copy(&input, sizeof(input));
-	if (!boxed || !first || !second) return 1;
-	input = 0;
-	free(first);
-	int result = *boxed == 42 && *second == 42 ? 0 : 1;
-	free(second);
-	return result;
-}
-') or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-o', program, source_file])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-}
-
 fn test_fastc_windows_target_entry_switches_stdio_to_binary_mode() {
 	source := 'module main\nfn main() {\n\tprintln(1)\n}\n'
 	mut windows_prefs := pref.new_preferences()

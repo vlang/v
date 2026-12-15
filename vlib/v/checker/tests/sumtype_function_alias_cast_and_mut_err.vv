@@ -1,0 +1,20 @@
+type AppendFn = fn (mut values []i32)
+type OtherAppendFn = fn (mut values []i32)
+type Callback = AppendFn | string
+type Ambiguous = AppendFn | OtherAppendFn
+
+fn append(mut values []i32) {
+	values << 10
+}
+
+fn read(_ &[]i32) {}
+
+fn main() {
+	callback := Callback(AppendFn(append))
+	_ = Ambiguous(append)
+	_ = Callback(read)
+	if callback is AppendFn {
+		mut values := [i32(1)]
+		callback(values)
+	}
+}

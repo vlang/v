@@ -213,14 +213,19 @@ fn test_scan_escape_sequences() {
 fn test_scan_rejects_decimal_digit_escapes() {
 	for quote in ['"', "'"] {
 		for digit in 0 .. 10 {
-			for escape in [if digit == 0 { '\\00' } else { '\\' + digit.str() }, '\\0' + digit.str()] {
-				mut s := new_json5_scanner(quote + escape + quote)
+			digit_escape := if digit == 0 {
+				'${quote}\\00${quote}'
+			} else {
+				'${quote}\\${digit}${quote}'
+			}
+			for source in [digit_escape, '${quote}\\0${digit}${quote}']! {
+				mut s := new_json5_scanner(source)
 				s.next() or {
 					assert err is JsonScanError
 					assert err.msg().contains('digit')
 					continue
 				}
-				assert false, 'expected digit escape ${escape} to fail'
+				assert false, 'expected digit escape in ${source} to fail'
 			}
 		}
 		mut s := new_json5_scanner(quote + '\\0q\\x31\\u0032' + quote)
@@ -229,15 +234,25 @@ fn test_scan_rejects_decimal_digit_escapes() {
 }
 
 fn test_scan_line_continuation() {
-	for quote in ['"', "'"] {
-		for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
-			mut s := new_json5_scanner('// heading\n  ' + quote + 'a\\' + separator + 'b' + quote + ' true')
-			assert s.next()!.lit == 'ab'
-			next := s.next()!
-			assert next.kind == .bool
-			assert next.pos.line == 3
-			assert next.pos.col == 4
-		}
+	// LF, CR, CRLF, line separator, and paragraph separator with both quote styles.
+	for source in [
+		'// heading\n  "a\\\nb" true',
+		'// heading\n  "a\\\rb" true',
+		'// heading\n  "a\\\r\nb" true',
+		'// heading\n  "a\\\u2028b" true',
+		'// heading\n  "a\\\u2029b" true',
+		"// heading\n  'a\\\nb' true",
+		"// heading\n  'a\\\rb' true",
+		"// heading\n  'a\\\r\nb' true",
+		"// heading\n  'a\\\u2028b' true",
+		"// heading\n  'a\\\u2029b' true",
+	]! {
+		mut s := new_json5_scanner(source)
+		assert s.next()!.lit == 'ab'
+		next := s.next()!
+		assert next.kind == .bool
+		assert next.pos.line == 3
+		assert next.pos.col == 4
 	}
 }
 

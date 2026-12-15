@@ -759,12 +759,15 @@ pub fn (mut a array) reset() {
 	unsafe { vmemset(a.data, 0, a.len * a.element_size) }
 }
 
-// trim trims the array length to `index` without modifying the allocated data.
-// If `index` is greater than `len` nothing will be changed.
+// trim shortens the array to `index` elements. It panics if `index` is negative.
+// If `index` is at least the current length, the array is unchanged.
 // Example: mut a := [1,2,3,4]; a.trim(3); assert a.len == 3
 pub fn (mut a array) trim(index int) {
+	if index < 0 {
+		panic('array.trim: negative length')
+	}
 	if index < a.len {
-		if index >= 0 && a.needs_unique_shrink() {
+		if a.needs_unique_shrink() {
 			a.delete_many(index, a.len - index)
 			return
 		}
@@ -1349,6 +1352,29 @@ pub fn (mut a array) push_many(val voidptr, size int) {
 	a.len = int(new_len)
 }
 
+// push_string_bytes appends the bytes of `s` to the `[]u8` array `a`, like `a << s.bytes()`
+// without the temporary array. The compiler lowers that append to this call.
+fn (mut a array) push_string_bytes(s string) {
+	if s.len == 0 {
+		return
+	}
+	src := uint(s.str)
+	src_end := src + uint(s.len)
+	data := uint(a.data)
+	header := uint(&a)
+	if (src < header + uint(sizeof(array)) && src_end > header)
+		|| (a.data != unsafe { nil } && src < data + uint(a.cap)
+			&& src_end > data - uint(a.offset)) {
+		// Include the prefix kept before data after drop or pop_left in the storage range.
+		// An unsafe string view may overlap that storage or the array header.
+		// Growing or unsharing can mutate either: snapshot the bytes before appending.
+		tmp := s.bytes()
+		a.push_many(tmp.data, tmp.len)
+		return
+	}
+	a.push_many(s.str, s.len)
+}
+
 // reverse_in_place reverses existing array data, modifying original array.
 pub fn (mut a array) reverse_in_place() {
 	if a.len < 2 || a.element_size == 0 {
@@ -1390,10 +1416,12 @@ pub fn (a array) reverse() array {
 @[unsafe]
 pub fn (a &array) free() {
 	$if prealloc {
-		if !a.flags.has(.is_slice) && !a.flags.has(.nofree) && !a.buffer_has_retained_fixed_views() {
-			unsafe { prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size)) }
+		if !prealloc_heap_active() {
+			if !a.flags.has(.is_slice) && !a.flags.has(.nofree) && !a.buffer_has_retained_fixed_views() {
+				unsafe { prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size)) }
+			}
+			return
 		}
-		return
 	}
 	// A slice is a borrowed view into another array's buffer; its `.data` points
 	// into (not at the start of) that buffer. Freeing it resolves back to the
@@ -1577,7 +1605,7 @@ pub fn (a array) last_index(value voidptr) int
 @[direct_array_access; unsafe]
 pub fn (mut a []string) free() {
 	$if prealloc {
-		return
+		if !prealloc_heap_active() { return }
 	}
 	for mut s in a {
 		unsafe { s.free() }

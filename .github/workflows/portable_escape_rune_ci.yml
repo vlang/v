@@ -6,7 +6,7 @@ on:
       - 'vlib/v/gen/c/cleanc.v'
       - 'vlib/v/tests/options/option_generic_param_test.v'
       - 'vlib/v/tests/comptime/comptime_value_d_default_test.v'
-      - 'vlib/v/gen/c/msvc_const_init_test.v'
+      - 'vlib/v/gen/c/msvc_wide_enum_test.v'
       - 'vlib/v/gen/c/msvc_compat_test.v'
       - 'vlib/v/gen/c/msvc_compat.v'
       - 'vlib/v/tests/consts/const_control_char_rune_test.v'
@@ -49,8 +49,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "MSVC option constant regression failed" }
           .\v.exe -cc msvc -no-retry-compilation -silent vlib/v/tests/comptime/comptime_value_d_default_test.v
           if ($LASTEXITCODE -ne 0) { throw "MSVC comptime string constant regression failed" }
-          .\v.exe -cc msvc -silent vlib/v/gen/c/msvc_const_init_test.v
+          $env:VTEST_ONLY_FN = 'test_msvc_consts_avoid_gnu_escapes_and_static_string_literals'
+          .\v.exe -cc msvc -silent vlib/v/gen/c/msvc_wide_enum_test.v
           if ($LASTEXITCODE -ne 0) { throw "MSVC generated C constant regression failed" }
+          Remove-Item Env:VTEST_ONLY_FN
           .\v.exe -cc msvc -silent vlib/v/gen/c/msvc_compat_test.v
           if ($LASTEXITCODE -ne 0) { throw "MSVC compatibility rewrite regression failed" }
   linux:
@@ -74,7 +76,9 @@ jobs:
           ./v -cc clang -silent vlib/v/tests/options/option_generic_param_test.v
           ./v -cc gcc -silent vlib/v/tests/comptime/comptime_value_d_default_test.v
           ./v -cc clang -silent vlib/v/tests/comptime/comptime_value_d_default_test.v
-          ./v -cc gcc -silent vlib/v/gen/c/msvc_const_init_test.v
-          ./v -cc clang -silent vlib/v/gen/c/msvc_const_init_test.v
+          for cc in gcc clang; do
+            VTEST_ONLY_FN=test_msvc_consts_avoid_gnu_escapes_and_static_string_literals \
+              ./v -cc "$cc" -silent vlib/v/gen/c/msvc_wide_enum_test.v
+          done
           ./v -cc gcc -silent vlib/v/gen/c/msvc_compat_test.v
           ./v -cc clang -silent vlib/v/gen/c/msvc_compat_test.v
