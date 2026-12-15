@@ -135,6 +135,7 @@ The standard MD5, SHA-1, SHA-2, SHA-3, BLAKE2, BLAKE3, Adler-32, CRC-32/64, FNV/
 wyhash sum functions borrow their input bytes. For example, you can pass the same array to
 `sha256.sum(data)` and then `crc32.sum(data)` without cloning it.
 The read-only `crypto.md5.hexhash()` function borrows its source string as well.
+The read-only `crypto.sha256.hexhash()` function borrows its source string as well.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
