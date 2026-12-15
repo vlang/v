@@ -47,3 +47,21 @@ fn test_smartcast_array_clone_in_if_and_match() {
 	}
 	assert matched == [1, 2]
 }
+
+type Names = []int
+type NamedValue = Names | int
+
+fn (names Names) clone() string {
+	return names[0].str()
+}
+
+fn test_smartcast_collection_alias_custom_clone() {
+	value := NamedValue(Names([42]))
+	from_if := if value is Names { value.clone() } else { '' }
+	assert from_if == '42'
+	from_match := match value {
+		Names { value.clone() }
+		else { '' }
+	}
+	assert from_match == '42'
+}
