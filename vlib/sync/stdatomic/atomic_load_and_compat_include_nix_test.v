@@ -3,6 +3,7 @@
 // `__atomic_fetch_add(ptr, 0, 5)`, a read-modify-write that writes the location:
 // on a read-only page that is SIGSEGV with gcc/clang and an invalid memory access
 // with tcc. Every load width is checked on a page that has been made read-only.
+
 import sync.stdatomic
 
 #include <sys/mman.h>
@@ -126,4 +127,12 @@ fn test_prealloc_atomic_loads_from_read_only_memory() {
 	}
 	assert C.v_prealloc_atomic_load_i32(unsafe { &i32(at(base, off_i32)) }) == -7
 	assert C.v_prealloc_atomic_load_i64(unsafe { &i64(at(base, off_i64)) }) == -42
+}
+
+#include "@VEXEROOT/vlib/sync/stdatomic/stdatomic_include_after_compat.h"
+
+fn C.v_test_atomic_after_compat_include() uint
+
+fn test_system_stdatomic_can_be_included_after_v_compat_header() {
+	assert C.v_test_atomic_after_compat_include() == 7
 }
