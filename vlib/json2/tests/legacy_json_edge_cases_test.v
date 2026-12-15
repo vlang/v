@@ -68,6 +68,24 @@ enum WideSigned as i64 {
 	neg = -9000000000
 }
 
+enum ByteEnum as u8 {
+	low
+	high
+}
+
+struct ByteEnumFields {
+	value  ByteEnum
+	marker u8
+	values []ByteEnum
+}
+
+fn test_decode_backed_enum_into_fields_and_array_elements() {
+	result := json2.decode[ByteEnumFields]('{"value":"high","marker":123,"values":["high","low","high"]}')!
+	assert result.value == .high
+	assert result.marker == 123
+	assert result.values == [ByteEnum.high, .low, .high]
+}
+
 struct OptionContainers {
 	fixed  [2]?int
 	by_key map[string]?int
@@ -311,6 +329,10 @@ struct RequiredList {
 	list []int @[required]
 }
 
+struct NestedRequiredName {
+	inner RequiredName
+}
+
 fn test_required_fields_reject_null() {
 	if _ := json2.decode[RequiredName]('{"name":null}') {
 		assert false
@@ -319,6 +341,11 @@ fn test_required_fields_reject_null() {
 		assert false
 	}
 	assert json2.decode[RequiredName]('{"name":"x"}')!.name == 'x'
+}
+
+fn test_nested_null_uses_default_struct_value() {
+	assert json2.decode[NestedRequiredName]('{"inner":{"name":"x"}}')!.inner.name == 'x'
+	assert json2.decode[NestedRequiredName]('{"inner":null}')!.inner.name == ''
 }
 
 type OptionVariant = ?int | string

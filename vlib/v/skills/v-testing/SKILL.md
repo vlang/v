@@ -1,6 +1,6 @@
 ---
 name: v-testing
-description: Writing and running V tests - _test.v layout, test_ function naming, the assert builtin, fixtures and cleanup with os.vtmp_dir and defer, and the VTEST_ONLY and VTEST_ONLY_FN filters for a subset. Use when adding or changing a V test, when a test does not compile or does not run, when choosing what to assert, or when the suite is slow and only part of it is needed. Does not cover the rest of the build loop (see v-workflow), the option and result semantics a test has to assert (see v-lang), reading a project through the MCP server (see v-mcp), scripting in V (see v-scripts), or the wider command surface (see v-tools).
+description: Write, run, filter, and troubleshoot V tests, assertions, and fixtures.
 license: MIT
 ---
 
@@ -18,6 +18,7 @@ builtin.
   run, or does not fail the way it should.
 - `references/COVERAGE.md` - Read when measuring which lines and functions a run
   reached, or generating the tests that are missing.
+- [TESTS.md](../../../../TESTS.md) - See module batching and batch size settings.
 
 ## Quick Reference
 
@@ -43,11 +44,11 @@ builtin.
 functions, imports, and helpers.
 
 ```v ignore
-// foo_test.v
+// foo_test.v, beside foo.v, which declares `module foo`
 import foo
 
 fn test_it_adds() {
-	assert add(2, 3) == 5
+	assert foo.add(2, 3) == 5
 }
 
 fn test_it_does_not_mutate_its_argument() {
@@ -60,22 +61,25 @@ fn test_it_does_not_mutate_its_argument() {
 **A test function takes no parameters.** Not `*testing.T`, not a context. If you
 are porting a Go or Rust test, this is the first thing to change.
 
-A test file in a library directory does **not** declare `module main`. It imports
-what it needs, like any other file. Only a test file that is the `main` module of
-its project says `module main`.
+A test file beside a library can take either side. Without a `module` line, or
+with `module main`, it is an outside user: it imports the library and calls
+`foo.add`, and sees only what is `pub`. With `module foo`, it is part of the
+module: it calls `add` directly, private functions included, and imports nothing
+for it.
 
 ## Assertions say what they compared
 
-A bare `assert` failure prints `assertion failed` and a line number. That is not
-enough to act on.
+A failed comparison prints the expression with its left and right values, so a
+bare `assert got == want` already shows both sides. What it cannot show is the
+input that produced them. Add a message when the context matters:
 
 ```v ignore
-// Weak: `assertion failed` and nothing else.
+// The runner prints `got` and `expected`, but not which `id` failed.
 assert lookup(users, id) == expected
 
-// Strong: the message is the difference.
+// The message names the input too.
 got := lookup(users, id)
-assert got == expected, 'lookup(${id}) = ${got}, want ${expected}'
+assert got == expected, 'lookup(${id})'
 ```
 
 Put **got before want**. It reads in the order the mind works, and it makes a
@@ -92,6 +96,23 @@ if cfg := read_config(x) {
     assert false, 'expected no config, got ${cfg}'
 }
 ```
+
+`-prod` removes an `assert` together with its condition, so the condition must not
+do the work. The compiler prints a notice for a channel receive, an assignment, an
+increment or a `wait()` inside an assert in every build, and under `-prod` also for
+a call that modifies its receiver or takes a `mut` argument:
+
+```v ignore
+// Dropped by -prod: the receive never happens there.
+assert <-ch == 1
+
+// Correct: the receive is a statement of its own.
+got := <-ch
+assert got == 1
+```
+
+An operand read only for its type (`typeof(x)`, `sizeof(x)`) is never evaluated and
+gets no notice; do not bind it first, since that would run it.
 
 ## Running a subset
 

@@ -83,9 +83,17 @@ const find_from_cases = [
 	FromCase{9, -1, -1},
 ]
 
+// Adjacent rows can share a pattern because each search resets the match state.
+fn compile_scan_pattern(mut re regex.RE, pattern string) {
+	if re.prog_len == 0 || re.query != pattern {
+		re = regex.regex_opt(pattern) or { panic(err) }
+	}
+}
+
 fn test_match_string_is_anchored_at_the_start_of_the_text() {
+	mut re := regex.RE{}
 	for c in anchored_match_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
+		compile_scan_pattern(mut re, c.pattern)
 		start, end := re.match_string(c.text)
 		msg := 'pattern "${c.pattern}" on "${c.text}"'
 		assert start == c.start, '${msg}: start ${start}, want ${c.start}'
@@ -94,8 +102,9 @@ fn test_match_string_is_anchored_at_the_start_of_the_text() {
 }
 
 fn test_find_scans_forward_from_offset_zero() {
+	mut re := regex.RE{}
 	for c in find_match_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
+		compile_scan_pattern(mut re, c.pattern)
 		start, end := re.find(c.text)
 		msg := 'pattern "${c.pattern}" on "${c.text}"'
 		assert start == c.start, '${msg}: start ${start}, want ${c.start}'
@@ -104,22 +113,25 @@ fn test_find_scans_forward_from_offset_zero() {
 }
 
 fn test_matches_string_agrees_with_match_string() {
+	mut re := regex.RE{}
 	for c in anchored_match_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
+		compile_scan_pattern(mut re, c.pattern)
 		assert re.matches_string(c.text) == (c.start >= 0), 'pattern "${c.pattern}" on "${c.text}"'
 	}
 }
 
 fn test_find_all_returns_start_end_pairs() {
+	mut re := regex.RE{}
 	for i, c in find_all_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
+		compile_scan_pattern(mut re, c.pattern)
 		assert re.find_all(c.text) == find_all_expected[i], 'pattern "${c.pattern}" on "${c.text}"'
 	}
 }
 
 fn test_find_all_str_returns_the_matched_substrings() {
+	mut re := regex.RE{}
 	for i, c in find_all_cases {
-		mut re := regex.regex_opt(c.pattern) or { panic(err) }
+		compile_scan_pattern(mut re, c.pattern)
 		assert re.find_all_str(c.text) == find_all_str_expected[i], 'pattern "${c.pattern}" on "${c.text}"'
 	}
 }
@@ -130,8 +142,8 @@ fn test_find_all_str_agrees_with_find_all_indexes() {
 	patterns := [r'\d+', r'\a+', r'a*', r',', r'\s', r'(ab)+', r'x', r'[ab]']
 	texts := ['', 'a', 'ab 12 cd', 'a,b,,c', 'abab', '   ', 'xyz']
 	for pattern in patterns {
+		mut re := regex.regex_opt(pattern) or { panic(err) }
 		for text in texts {
-			mut re := regex.regex_opt(pattern) or { panic(err) }
 			indexes := re.find_all(text)
 			strs := re.find_all_str(text)
 			mut rebuilt := []string{}
@@ -144,8 +156,8 @@ fn test_find_all_str_agrees_with_find_all_indexes() {
 }
 
 fn test_find_from_start_index() {
+	mut re := regex.regex_opt(r'\d+') or { panic(err) }
 	for c in find_from_cases {
-		mut re := regex.regex_opt(r'\d+') or { panic(err) }
 		start, end := re.find_from('123', c.from)
 		msg := '\\d+ on "123" from ${c.from}'
 		assert start == c.want_start, '${msg}: start ${start}, want ${c.want_start}'

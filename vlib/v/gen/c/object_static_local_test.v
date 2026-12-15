@@ -58,6 +58,25 @@ fn test_clang_objects_keep_static_locals_and_private_storage_separate() {
 	root := os.join_path(os.vtmp_dir(), 'object_static_locals_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	host_source := os.join_path(root, 'host.c')
+	os.write_file(host_source, 'extern int first_public, second_public;
+extern int first_next(void), second_next(void);
+int main(void) {
+    if (first_public != 7 || second_public != 7) return 1;
+    first_public = 19;
+    second_public = 23;
+    if (first_next() != 208) return 2;
+    if (first_next() != 211) return 3;
+    if (second_next() != 212) return 4;
+    if (first_next() != 214) return 5;
+    if (second_next() != 215) return 6;
+    return 0;
+}
+')!
+	host_object := os.join_path(root, 'host.o')
+	compiled_host := os.exec([cc, '-c', host_source, '-o', host_object])
+	assert compiled_host.exit_code == 0, compiled_host.output
+	mut all_objects := []string{cap: 4}
 	for profile in [false, true] {
 		dir := os.join_path(root, 'profile_${profile}')
 		os.mkdir_all(dir)!
@@ -115,38 +134,82 @@ fn next() i32 {
 			assert compiled.exit_code == 0, compiled.output
 			objects << object
 		}
-		host := os.join_path(dir, 'host.c')
-		os.write_file(host, 'extern int first_public, second_public;
-extern int first_next(void), second_next(void);
-int main(void) {
-    if (first_public != 7 || second_public != 7) return 1;
-    first_public = 19;
-    second_public = 23;
-    if (first_next() != 208) return 2;
-    if (first_next() != 211) return 3;
-    if (second_next() != 212) return 4;
-    if (first_next() != 214) return 5;
-    if (second_next() != 215) return 6;
-    return 0;
-}
-')!
 		executable := os.join_path(dir, 'host')
-		linked := os.exec([cc, '-o', executable, host, objects[0], objects[1], '-lm', '-lpthread'])
+		linked := os.exec([cc, '-o', executable, host_object, objects[0], objects[1], '-lm', '-lpthread'])
 		assert linked.exit_code == 0, 'profile=${profile}: ${linked.output}'
 		run := os.exec([executable])
 		assert run.exit_code == 0, 'profile=${profile}: ${run.output}'
-		for object in objects {
-			symbols := os.exec(['nm', '-g', object])
-			assert symbols.exit_code == 0, symbols.output
-			for line in symbols.output.split_into_lines() {
-				fields := line.fields()
-				if fields.len == 0 {
-					continue
-				}
-				symbol := fields.last().trim_left('_')
-				assert symbol !in ['private_bias', 'private_message', 'private_values',
-					'private_runtime', 'seed', 'bump', 'other_bump', 'lazy_bump', 'next'], symbols.output
-			}
-		}
+		all_objects << objects
 	}
+	symbols := os.exec(['nm', '-g', ...all_objects])
+	assert symbols.exit_code == 0, symbols.output
+	for line in symbols.output.split_into_lines() {
+		fields := line.fields()
+		if fields.len == 0 {
+			continue
+		}
+		symbol := fields.last().trim_left('_')
+		assert symbol !in ['private_bias', 'private_message', 'private_values', 'private_runtime',
+			'seed', 'bump', 'other_bump', 'lazy_bump', 'next'], symbols.output
+	}
+}
+
+fn test_clang_autofree_objects_declare_drop_helpers_with_object_linkage() {
+	$if !linux && !macos {
+		return
+	}
+	cc := os.find_abs_path_of_executable('clang') or { return }
+	root := os.join_path(os.vtmp_dir(), 'object_drop_helpers_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'entries.v')
+	os.write_file(source, "module main
+
+struct Entry {
+	name string
+	tags []string
+}
+
+@[export: 'entry_total']
+fn entry_total() int {
+	mut entries := [Entry{
+		name: 'first'.clone()
+		tags: ['a'.clone(), 'b'.clone()]
+	}]
+	entries << Entry{
+		name: 'second'.clone()
+	}
+	mut total := 0
+	for entry in entries {
+		total += entry.name.len + entry.tags.len
+	}
+	return total
+}
+")!
+	base_args := [@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-autofree', '-is_o']
+	// The type block forward-declares autofree's element drop helper and the IError
+	// sentinels before the object's helper and storage definitions. Clang rejects a
+	// definition whose internal_linkage is missing from the first declaration.
+	object := os.join_path(root, 'entries.o')
+	compiled := os.exec([...base_args, '-cc', cc, '-o', object, source])
+	assert compiled.exit_code == 0, compiled.output
+	host_source := os.join_path(root, 'host.c')
+	os.write_file(host_source, 'extern int entry_total(void);
+int main(void) { return entry_total() == 13 ? 0 : 1; }
+')!
+	executable := os.join_path(root, 'host')
+	linked := os.exec([cc, '-o', executable, host_source, object, '-lm', '-lpthread'])
+	assert linked.exit_code == 0, linked.output
+	ran := os.exec([executable])
+	assert ran.exit_code == 0, ran.output
+	// Keep the program on the forward-declared helper path, inside the linkage scope.
+	c_output := os.join_path(root, 'entries.c')
+	generated := os.exec([...base_args, '-o', c_output, source])
+	assert generated.exit_code == 0, generated.output
+	code := os.read_file(c_output)!
+	prototype := 'static void __v3_ownership_drop_Entry(main__Entry* _value);'
+	helpers := code.split_into_lines().filter(it.starts_with('static void __v3_ownership_drop_'))
+	assert code.contains(prototype), helpers.str()
+	scope := code.all_before(prototype).all_after_last('#pragma clang attribute ')
+	assert scope.starts_with('push('), scope.all_before('\n')
 }

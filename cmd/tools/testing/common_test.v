@@ -1,7 +1,112 @@
 module testing
 
 import os
+import time
 import v.build_constraint
+
+fn test_details_preserve_directives_and_cache_settings() {
+	cases := {
+		'':                                                     TestDetails{}
+		'fn test_plain() {}':                                   TestDetails{}
+		' // vtest retry: 3':                                   TestDetails{}
+		"args := ['-nocache']":                                 TestDetails{ own_cache: true }
+		"os.getenv('V3CACHE')":                                 TestDetails{ own_cache: true }
+		'// vtest retry: 2\n// vtest retry: 4':                 TestDetails{ retry: 4 }
+		'// vtest flaky: true\r// vtest hide_retries':          TestDetails{ flaky: true, hide_retries: true }
+		'// vtest vflags: -w\n// vtest vflags:':                TestDetails{}
+		'\r\n// vtest build: linux\r\n\r// vtest build: macos': TestDetails{ vbuild: 'macos', vbuild_line: 4 }
+		'// vtest vflags: -nocache':                            TestDetails{ vflags: '-nocache', own_cache: true }
+	}
+	for source, expected in cases {
+		assert test_details_from_source(source) == expected, source
+	}
+}
+
+fn test_unit_details_use_only_the_first_file_of_each_planned_unit() {
+	mut ts := TestSession{}
+	mut files := []string{}
+	mut sources := map[string]string{}
+	for i in 0 .. 10 {
+		file := 'case_${i}_test.v'
+		files << file
+		sources[file] = '// vtest vflags: -w\n// vtest retry: ${i + 1}\n'
+	}
+	ts.plan_unit_details([files.join('\n')], sources)
+	assert ts.unit_details.len == 1
+	assert ts.unit_details[files[0]].vflags == '-w'
+	assert ts.unit_details[files[0]].retry == 1
+	ts.plan_unit_details(files, sources)
+	for i, file in files {
+		assert ts.unit_details[file].retry == i + 1
+	}
+	ts.plan_unit_details(files, {
+		files[1]: ''
+	})
+	assert ts.unit_details.len == 1
+	assert files[1] in ts.unit_details
+	assert ts.unit_details[files[1]] == TestDetails{}
+	ts.plan_unit_details(files, map[string]string{})
+	assert ts.unit_details.len == 0
+}
+
+fn test_scan_test_build_inputs_finds_only_possible_shared_compiler_users() {
+	root := os.join_path(os.vtmp_dir(), 'test_build_inputs_${os.getpid()}')
+	os.mkdir(root)!
+	defer { os.rmdir_all(root) or {} }
+	ordinary := os.join_path(root, 'ordinary_test.v')
+	builder := os.join_path(root, 'builder_test.v')
+	missing := os.join_path(root, 'missing_test.v')
+	os.write_file(ordinary, '// vtest build: present_python?\nfn test_ordinary() {}\n')!
+	os.write_file(builder, "// vtest build: linux\nconst entry = 'v.v'\n")!
+	files := [ordinary, missing, builder]
+	inputs := scan_test_build_inputs(files, find_shared_v3: true, remember_sources: true)
+	assert inputs.constraints == ['present_python?', 'linux']
+	assert inputs.shared_v3_candidates == [builder]
+	assert inputs.sources.len == 2
+	assert inputs.sources[ordinary].contains('test_ordinary')
+	assert missing !in inputs.sources
+	constraints_only := scan_test_build_inputs(files)
+	assert constraints_only.constraints == inputs.constraints
+	assert constraints_only.shared_v3_candidates.len == 0
+	assert constraints_only.sources.len == 0
+	reused := scan_test_build_inputs(files,
+		find_shared_v3:   true
+		remember_sources: true
+		sources:          {
+			ordinary: '// vtest build: present_node?\n'
+			builder:  ''
+		}
+	)
+	assert reused.constraints == ['present_node?']
+	assert reused.shared_v3_candidates.len == 0
+	assert reused.sources[builder] == ''
+	assert missing !in reused.sources
+}
+
+fn test_autofree_warmup_uses_only_selected_runnable_files() {
+	probe := "fn test_probe() { _ = os.exec([@VEXE, '-autofree', 'probe.v']) }"
+	sources := {
+		'ordinary_test.v': 'fn test_ordinary() {}'
+		'skipped_test.v':  probe
+		'disabled_test.v': '// vtest build: true\n// vtest build: false\n' + probe
+		'optional_test.v': '// vtest build: enabled?\n' + probe
+		'selected_test.v': probe
+	}
+	mut session := TestSession{
+		skip_files:        [os.real_path('skipped_test.v')]
+		build_environment: build_constraint.new_environment([], [])
+	}
+	// Shard sources can include files that VTEST_ONLY removed from the run.
+	files := ['ordinary_test.v', 'skipped_test.v', 'disabled_test.v', 'optional_test.v']
+	inputs := scan_test_build_inputs(files, find_autofree: true, sources: sources)
+	assert inputs.autofree_candidates.len == 3
+	assert !session.needs_autofree_compiler(inputs.autofree_candidates)
+	session.build_environment = build_constraint.new_environment([], ['enabled'])
+	assert session.needs_autofree_compiler(inputs.autofree_candidates)
+	selected := scan_test_build_inputs(['selected_test.v'], find_autofree: true, sources: sources)
+	assert session.needs_autofree_compiler(selected.autofree_candidates)
+	assert scan_test_build_inputs(files, sources: sources).autofree_candidates.len == 0
+}
 
 fn test_shared_v3_preparation_requires_two_unskipped_candidates() {
 	root := os.join_path(os.vtmp_dir(), 'shared_v3_builders_${os.getpid()}')
@@ -331,4 +436,46 @@ fn test_find_started_redis_on_default_port_matches_the_whole_port() {
 		assert false, 'no process is not a started redis-server'
 	}
 	assert find_started_redis_on_default_port([other_port, default_port])! == default_port
+}
+
+fn test_run_timeout_kills_a_test_program_that_does_not_finish() {
+	$if windows {
+		return
+	}
+	keys := ['VTEST_TIMEOUT', 'VTEST_RUN_TIMEOUT']
+	old := keys.map(os.getenv_opt(it))
+	defer {
+		for i, key in keys {
+			if value := old[i] {
+				os.setenv(key, value, true)
+			} else {
+				os.unsetenv(key)
+			}
+		}
+	}
+	os.unsetenv('VTEST_TIMEOUT')
+	mut ts := TestSession{
+		vexe: os.executable()
+	}
+	mtc := MessageThreadContext{
+		file:    'a_test.v'
+		flow_id: '0'
+	}
+	os.setenv('VTEST_RUN_TIMEOUT', '0', true)
+	ts.timeout_s = get_test_timeout_s()
+	assert ts.timeout_s == 0
+	finished, finished_timed_out := ts.exec_timed(['sh', '-c', 'echo finished'], {}, mtc)
+	assert !finished_timed_out
+	assert finished.output == 'finished\n'
+	os.setenv('VTEST_RUN_TIMEOUT', '1', true)
+	ts.timeout_s = get_test_timeout_s()
+	assert ts.timeout_s == 1
+	sw := time.new_stopwatch()
+	result, timed_out := ts.exec_timed(['sh', '-c', 'echo started; sleep 100; echo finished'], {},
+		mtc)
+	assert timed_out
+	assert sw.elapsed() < 60 * time.second
+	assert result.exit_code != 0
+	assert result.output.starts_with('started\n'), result.output
+	assert !result.output.contains('finished'), result.output
 }

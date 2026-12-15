@@ -506,8 +506,14 @@ fn test_nested_append_releases_staged_owned_rhs() {
 	assert words['a']['b'] == ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta']
 	mut rows := map[string]map[string][][]int{}
 	rows['a']['b'] << make_nested_append_row()
+	assert rows['a']['b'] == [[3, 4]]
 	rows['a']['b'] << [5, 6]
 	assert rows['a']['b'] == [[3, 4], [5, 6]]
+	row := [7, 8]
+	rows['a']['b'] << row
+	assert rows['a']['b'] == [[3, 4], [5, 6], [7, 8]]
+	rows['a']['b'] << [9, 10]
+	assert rows['a']['b'] == [[3, 4], [5, 6], [7, 8], [9, 10]]
 }
 
 // An array literal appended as one element is moved into the destination, so the
