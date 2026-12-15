@@ -3029,8 +3029,8 @@ for i, name in names {
 The `for value in arr` form is used for going through elements of an array.
 If an index is required, an alternative form `for index, value in arr` can be used.
 
-Note that the value is read-only.
-If you need to modify the array while looping, you need to declare the element as mutable:
+The loop value is read-only by default. To modify elements while looping, declare both the
+array and the loop value as mutable. A slice used directly in `for mut` follows the same rule.
 
 ```v
 mut numbers := [0, 1, 2]
