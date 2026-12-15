@@ -1208,10 +1208,17 @@ fn (mut g Gen) gen_instr(val_id int) {
 						if arr_size > 0 {
 							// rax already has the alloca address from lea above.
 							// Use rep stosb: rdi=dest, rcx=count, al=0
+							// Win64 preserves RDI. R11 is volatile and unused during the fill.
+							if g.target_os == 'windows' {
+								asm_mov_reg_reg(mut g, r11, rdi)
+							}
 							asm_mov_reg_reg(mut g, rdi, rax)
 							asm_xor_reg_reg(mut g, rax) // al = 0
 							asm_mov_reg_imm32(mut g, rcx, u32(arr_size))
 							asm_rep_stosb(mut g)
+							if g.target_os == 'windows' {
+								asm_mov_reg_reg(mut g, rdi, r11)
+							}
 							// Reload alloca address into rax (rep stosb clobbers rdi)
 							if off >= -128 && off <= 127 {
 								asm_lea_rax_rbp_disp8(mut g, i8(off))
@@ -1271,19 +1278,22 @@ fn (mut g Gen) gen_instr(val_id int) {
 		}
 		.ret {
 			if g.cur_func_abi_ret_indirect {
+				// The copy uses R10 for the source and RAX for each chunk.
+				// Use a volatile destination register on Win64 to preserve RDI.
+				dst := if g.target_os == 'windows' { r11 } else { rdi }
 				if g.sret_save_offset != 0 {
-					asm_load_reg_rbp_disp(mut g, rdi, g.sret_save_offset)
+					asm_load_reg_rbp_disp(mut g, dst, g.sret_save_offset)
 				}
 				if instr.operands.len > 0 {
 					ret_val_id := instr.operands[0]
 					ret_size := g.type_size(g.cur_func_ret_type)
 					if ret_size > 0 {
 						g.load_struct_src_address_to_reg(int(r10), ret_val_id, g.cur_func_ret_type)
-						g.emit_copy_memory(rdi, r10, ret_size)
+						g.emit_copy_memory(dst, r10, ret_size)
 					}
 				}
-				// SysV returns sret pointer in RAX.
-				asm_mov_reg_reg(mut g, rax, rdi)
+				// Both ABIs return the hidden pointer in RAX.
+				asm_mov_reg_reg(mut g, rax, dst)
 			} else if instr.operands.len > 0 {
 				g.load_val_to_reg(0, instr.operands[0])
 			} else {
@@ -2027,13 +2037,23 @@ fn (g &Gen) call_is_c_extern(instr ssa.Instruction) bool {
 		&& g.m.funcs[callee.index].is_c_extern
 }
 
-// gen_c_extern_call applies the SysV scalar argument convention used by C
-// functions. V-internal helpers keep their compact stack-based convention, but
-// mixing both up sends floating arguments to integer registers (e.g. pow).
+// load_win64_vararg_f32 promotes an unnamed float to double before passing it.
+// XMM4 is volatile and outside the four positional argument registers.
+fn (mut g Gen) load_win64_vararg_f32(value_id int) {
+	g.load_f32_operand_bits(value_id, int(rax))
+	asm_movd_xmm_eax(mut g, 4)
+	g.elf.text_data << [u8(0xf3), 0x0f, 0x5a, 0xe4] // cvtss2sd xmm4, xmm4
+	g.elf.text_data << [u8(0x66), 0x48, 0x0f, 0x7e, 0xe0] // movq rax, xmm4
+}
+
+// gen_c_extern_call applies the target C ABI to external scalar calls.
 fn (mut g Gen) gen_c_extern_call(val_id int, instr ssa.Instruction) {
 	is_indirect := instr.op == .call_indirect
 	ret_indirect := g.is_indirect_return(instr.typ)
 	is_win := g.target_os == 'windows'
+	fn_val := g.m.values[instr.operands[0]]
+	win_variadic := is_win && g.m.funcs[fn_val.index].is_variadic
+	fixed := if win_variadic { g.m.funcs[fn_val.index].variadic_start } else { 0 }
 
 	mut gp_regs := []int{}
 	mut max_float_regs := 0
@@ -2136,7 +2156,11 @@ fn (mut g Gen) gen_c_extern_call(val_id int, instr ssa.Instruction) {
 	for i := args.len - 1; i >= 0; i-- {
 		arg := args[i]
 		if arg.on_stack {
-			g.load_val_to_reg(0, arg.value_id)
+			if win_variadic && i >= fixed && g.is_f32_type(arg.typ) {
+				g.load_win64_vararg_f32(arg.value_id)
+			} else {
+				g.load_val_to_reg(0, arg.value_id)
+			}
 			asm_push(mut g, rax)
 		}
 	}
@@ -2145,12 +2169,19 @@ fn (mut g Gen) gen_c_extern_call(val_id int, instr ssa.Instruction) {
 			continue
 		}
 		if g.is_float_type(arg.typ) {
-			if g.is_f32_type(arg.typ) {
+			if win_variadic && arg_index >= fixed && g.is_f32_type(arg.typ) {
+				g.load_win64_vararg_f32(arg.value_id)
+				asm_movq_xmm_rax(mut g, u8(arg.reg))
+			} else if g.is_f32_type(arg.typ) {
 				g.load_f32_operand_bits(arg.value_id, 0)
 				asm_movd_xmm_eax(mut g, u8(arg.reg))
 			} else {
 				g.load_float_bits_to_reg(arg.value_id, 0)
 				asm_movq_xmm_rax(mut g, u8(arg.reg))
+			}
+			if win_variadic {
+				// Win64 variadic callees can read each XMM argument from its GP slot.
+				asm_mov_reg_reg(mut g, Reg(gp_regs[arg.reg]), rax)
 			}
 		} else {
 			g.load_call_arg_to_reg(arg.reg, arg.value_id, arg_index, instr)
@@ -2161,7 +2192,6 @@ fn (mut g Gen) gen_c_extern_call(val_id int, instr ssa.Instruction) {
 	if !is_win && float_args > 0 {
 		asm_mov_reg_imm32(mut g, rax, u32(float_args))
 	}
-	fn_val := g.m.values[instr.operands[0]]
 	if is_win {
 		// Allocate 32-byte shadow (home) space before the call.
 		asm_sub_rsp_imm8(mut g, 32)
