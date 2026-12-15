@@ -799,6 +799,36 @@ fn main() {
 }
 "
 
+	static_cases['orm_grouped_local_model'] = "import db.sqlite
+
+struct GroupItem {
+	id int @[primary]
+	title string
+}
+
+fn main() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	sql db {
+		create table GroupItem
+	}!
+	item := GroupItem{
+		id: 1
+		title: 'a'
+	}
+	sql db {
+		insert item into GroupItem
+	}!
+	rows := sql db {
+		select title from GroupItem group by title
+	}!
+	assert rows.len == 1
+	assert rows[0].title == 'a'
+}
+"
+
 	orm_join_sql_attr_run_batch(static_cases)
 
 	mut runtime_cases := {

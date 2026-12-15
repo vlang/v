@@ -11,15 +11,17 @@ import v.flat
 const sql_full_max_depth = 64
 
 fn sql_has_full_feature(tokens []string) bool {
+	// A full query must start with SELECT or WITH. A later top-level SELECT
+	// can be the final statement after an INSERT, whose effects must be kept.
+	if tokens.len == 0 || tokens[0] !in ['select', 'with'] {
+		return false
+	}
+	if tokens[0] == 'with' {
+		return true
+	}
 	for i, tok in tokens {
-		// A `select` after index 0 normally marks a subquery. `dynamic select`
-		// is legacy DSL syntax where `select` is a keyword, not a nested query;
-		// lowering it would make the legacy parser treat `select` as a field.
-		if tok == 'select' && i > 0 && tokens[i - 1] != 'dynamic' {
-			return true
-		}
-		if tok == 'with' && i == 0 {
-			return true
+		if tok == 'select' && i > 0 {
+			return tokens[i - 1] == '('
 		}
 		if tok == 'group' && i + 1 < tokens.len && tokens[i + 1] == 'by' {
 			return true
@@ -675,14 +677,16 @@ fn (mut t Transformer) try_full_sql_tokens(tokens []string, db_expr flat.NodeId)
 	}
 	// The FROM table may be a CTE name; the QueryBuilder still needs a real
 	// model struct for result metadata, so pick the first token that names one.
-	mut model_name := table_name
+	mut model := SqlTransformTableInfo{ name: flat.source_type_id(table_name) }
 	for tok in tokens {
-		if sql_token_is_plain_ident(tok) && t.sql_table_info(flat.source_type_id(tok)) != none {
-			model_name = tok
+		if !sql_token_is_plain_ident(tok) {
+			continue
+		}
+		if info := t.sql_table_info(flat.source_type_id(tok)) {
+			model = info
 			break
 		}
 	}
-	table_id := flat.source_type_id(model_name)
 	mut fields := []string{}
 	for i := select_idx + 1; i < from_idx; i++ {
 		if sql_token_is_plain_ident(tokens[i]) && !sql_full_is_select_keyword(tokens[i]) {
@@ -691,7 +695,7 @@ fn (mut t Transformer) try_full_sql_tokens(tokens []string, db_expr flat.NodeId)
 	}
 	mut stmt := SqlTransformStmt{
 		kind:   .select
-		table:  SqlTransformTableInfo{ name: table_id }
+		table:  model
 		fields: fields
 	}
 	return t.try_full_sql_select(tokens, stmt, db_expr)
