@@ -7538,10 +7538,7 @@ fn (tc &TypeChecker) single_value_wrapper_compatible_with_sum(actual &Type, expe
 		return false
 	}
 	fields := tc.struct_fields_for_init(actual_name_id)
-	if fields.len != 1 || fields[0].name != 'value' {
-		return false
-	}
-	return tc.type_compatible(fields[0].typ, expected)
+	return fields.len == 1 && fields[0].name == 'value' && tc.type_compatible(fields[0].typ, expected)
 }
 
 fn (tc &TypeChecker) sum_constructor_call_name(node flat.Node) ?u32 {
@@ -9114,10 +9111,7 @@ fn (tc &TypeChecker) should_diagnose_unsupported_generic(id flat.NodeId) bool {
 	if tc.should_diagnose(id) {
 		return true
 	}
-	if int(id) < 0 || int(id) < tc.a.user_code_start || tc.diagnostic_files.len == 0 {
-		return false
-	}
-	return tc.diagnostic_files['generic:' + tc.cur_file]
+	return int(id) >= 0 && int(id) >= tc.a.user_code_start && tc.diagnostic_files.len != 0 && tc.diagnostic_files['generic:' + tc.cur_file]
 }
 
 // should_diagnose_unknown_call reports whether should diagnose unknown call applies in types.
@@ -11546,10 +11540,7 @@ fn (tc &TypeChecker) expr_can_take_address(id flat.NodeId) bool {
 		.or_expr {
 			// Optional/result propagation retains the source lvalue's storage.
 			// In particular, `&holder.field?` addresses the unwrapped payload.
-			if node.value !in ['?', '!'] || node.children_count == 0 {
-				return false
-			}
-			return tc.expr_can_take_address(tc.a.child(&node, 0))
+			return node.value in ['?', '!'] && node.children_count != 0 && tc.expr_can_take_address(tc.a.child(&node, 0))
 		}
 		else {
 			return false
@@ -11720,10 +11711,7 @@ fn (tc &TypeChecker) ident_is_explicitly_mutable_lvalue(name string) bool {
 	if name == '' {
 		return false
 	}
-	if tc.current_binding_is_shared(name) && tc.current_shared_lock_mode(name) == `w` {
-		return true
-	}
-	return tc.mut_param_binding_matches_lvalue(name)
+	return (tc.current_binding_is_shared(name) && tc.current_shared_lock_mode(name) == `w`) || tc.mut_param_binding_matches_lvalue(name)
 }
 
 fn (tc &TypeChecker) current_shared_lock_mode(name string) u8 {
@@ -12996,10 +12984,7 @@ pub fn (tc &TypeChecker) call_param_storage_source_params(id flat.NodeId, target
 	if !tc.valid_node_id(id) || target_param_idx < 0 {
 		return []int{}
 	}
-	call := tc.a.nodes[int(id)]
-	if call.kind != .call {
-		return []int{}
-	}
+	call := *tc.node_of_kind(id, .call) or { return []int{} }
 	call_name := tc.resolved_call_name(id) or {
 		return tc.indirect_call_param_storage_source_params(call, target_param_idx)
 	}
@@ -17521,10 +17506,7 @@ fn (mut tc TypeChecker) check_builtin_array_short_struct_arg(node flat.Node, fie
 	mut supplied_fields := map[string]bool{}
 	for i in field_start .. node.children_count {
 		field_id := tc.a.child(&node, i)
-		field := tc.a.nodes[int(field_id)]
-		if field.kind != .field_init || field.children_count == 0 {
-			continue
-		}
+		field := *tc.nonempty_node_of_kind(field_id, .field_init) or { continue }
 		value_id := tc.a.child(&field, 0)
 		expected := tc.struct_field_type(init_struct.source_type_id(), field.value) or {
 			tc.check_node(value_id)

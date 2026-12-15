@@ -3998,10 +3998,7 @@ fn (tc &TypeChecker) clone_call_callee_has_checked_arity(call_id flat.NodeId, fn
 	if callee.kind == .selector {
 		return true
 	}
-	if callee.kind != .ident || callee.value.len == 0 {
-		return false
-	}
-	return !tc.clone_local_holds_capturing_closure(flat.NodeId(fn_idx), callee.value)
+	return callee.kind == .ident && callee.value.len != 0 && !tc.clone_local_holds_capturing_closure(flat.NodeId(fn_idx), callee.value)
 }
 
 // clone_local_holds_capturing_closure reports whether the clone `fn_idx`
@@ -4372,15 +4369,8 @@ fn (tc &TypeChecker) is_container_type_error(msg string) bool {
 	return tc.container_elems_incompatible(actual, expected)
 }
 
-// container_elems_incompatible reports whether the array or map `actual` is used
-// as the one `expected` although its elements, keys or values cannot be used as
-// those of `expected` at all: `[]string` as `[]u64`, `[]Foo` as `[]Bar`,
-// `map[string]string` as `map[string]int`. An option or a result holds the
-// container as it is, and a referenced container is shared. Whether a type
-// implements an interface or is a variant of a sum type is left out: the clone
-// spells an alias among the types of its instance by its base type, which lacks
-// the methods of the alias (see member_of_an_alias_argument).
-fn (tc &TypeChecker) container_elems_incompatible(actual Type, expected Type) bool {
+// Strip wrappers required by the destination. A plain value can be wrapped implicitly.
+fn container_payload_types(actual &Type, expected &Type) (&Type, &Type) {
 	mut clean_actual := unalias_type(actual)
 	mut clean_expected := unalias_type(expected)
 	for {
@@ -4400,6 +4390,19 @@ fn (tc &TypeChecker) container_elems_incompatible(actual Type, expected Type) bo
 		}
 		break
 	}
+	return clean_actual, clean_expected
+}
+
+// container_elems_incompatible reports whether the array or map `actual` is used
+// as the one `expected` although its elements, keys or values cannot be used as
+// those of `expected` at all: `[]string` as `[]u64`, `[]Foo` as `[]Bar`,
+// `map[string]string` as `map[string]int`. An option or a result holds the
+// container as it is, and a referenced container is shared. Whether a type
+// implements an interface or is a variant of a sum type is left out: the clone
+// spells an alias among the types of its instance by its base type, which lacks
+// the methods of the alias (see member_of_an_alias_argument).
+fn (tc &TypeChecker) container_elems_incompatible(actual Type, expected Type) bool {
+	mut clean_actual, mut clean_expected := container_payload_types(actual, expected)
 	if clean_actual is Pointer && clean_expected is Pointer {
 		clean_actual = unalias_type(clean_actual.base_type)
 		clean_expected = unalias_type(clean_expected.base_type)
@@ -4486,25 +4489,7 @@ fn container_layout_error_parts(msg string) ?(string, string, ContainerLayoutUse
 // (dynamic_array_elem_types_compatible): an error about that says that a value
 // does not implement it, not how it is stored.
 fn (tc &TypeChecker) container_value_layouts_differ(actual Type, expected Type) bool {
-	mut clean_actual := unalias_type(actual)
-	mut clean_expected := unalias_type(expected)
-	for {
-		if clean_expected is OptionType {
-			if clean_actual is OptionType {
-				clean_actual = unalias_type(clean_actual.base_type)
-			}
-			clean_expected = unalias_type(clean_expected.base_type)
-			continue
-		}
-		if clean_expected is ResultType {
-			if clean_actual is ResultType {
-				clean_actual = unalias_type(clean_actual.base_type)
-			}
-			clean_expected = unalias_type(clean_expected.base_type)
-			continue
-		}
-		break
-	}
+	clean_actual, clean_expected := container_payload_types(actual, expected)
 	if clean_actual is Pointer && clean_expected is Pointer {
 		// A referenced array, map or option (a `mut` argument) is shared, never converted.
 		if unalias_type(clean_actual.base_type) is OptionType

@@ -9073,10 +9073,7 @@ fn (mut tc TypeChecker) register_selective_imports(node flat.Node) {
 	mut info := tc.file_import_info()
 	for i in 0 .. node.children_count {
 		child_id := tc.a.child(&node, i)
-		child := tc.a.nodes[int(child_id)]
-		if child.kind != .ident {
-			continue
-		}
+		child := *tc.node_of_kind(child_id, .ident) or { continue }
 		// The selected name and its candidates enter the import tables as spelling IDs.
 		name_id := flat.source_type_id(child.value)
 		tc.selective_import_files[tc.cur_file] = info
@@ -11071,10 +11068,7 @@ fn (mut tc TypeChecker) annotate_multi_return_decl_assign(node flat.Node) {
 		return
 	}
 	for i, lhs_id in lhs_ids {
-		lhs := tc.a.node(lhs_id)
-		if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
-			continue
-		}
+		lhs := tc.binding_ident(lhs_id) or { continue }
 		tc.cur_scope.insert_id(lhs.name_id(), lhs.value, item_types[i])
 		if tc.decl_lhs_is_mut(node, lhs_id) {
 			if owner := tc.cur_scope.lookup_owner_id(lhs.name_id()) {
@@ -11655,6 +11649,46 @@ fn collapsed_field_owner_display(owner string) string {
 	return owner
 }
 
+// A mutable loop variable can shadow an outer parameter or local.
+struct SavedForInBinding {
+	name string
+mut:
+	base  ?Type
+	owner ?ScopeBindingOwner
+}
+
+fn (tc &TypeChecker) save_for_in_binding(is_mut bool, id flat.NodeId) SavedForInBinding {
+	if !is_mut {
+		return SavedForInBinding{}
+	}
+	binding := tc.node_of_kind(id, .ident) or { return SavedForInBinding{} }
+	mut saved := SavedForInBinding{ name: binding.value }
+	if base := tc.fn_context.mut_param_base_types[binding.value] {
+		saved.base = base
+	}
+	if owner := tc.fn_context.mut_local_owners[binding.value] {
+		saved.owner = owner
+	}
+	return saved
+}
+
+fn (mut tc TypeChecker) restore_for_in_binding(saved SavedForInBinding) {
+	if saved.name.len == 0 {
+		return
+	}
+	if base := saved.base {
+		tc.fn_context.mut_param_base_types[saved.name] = base
+	} else {
+		tc.fn_context.mut_param_base_types.delete(saved.name)
+	}
+	tc.prepare_mut_local_owner_write()
+	if owner := saved.owner {
+		tc.fn_context.mut_local_owners[saved.name] = owner
+	} else {
+		tc.fn_context.mut_local_owners.delete(saved.name)
+	}
+}
+
 // annotate_for_in supports annotate for in handling for TypeChecker.
 fn (mut tc TypeChecker) annotate_for_in(_id flat.NodeId, node flat.Node) {
 	header := node.value.int()
@@ -11666,26 +11700,7 @@ fn (mut tc TypeChecker) annotate_for_in(_id flat.NodeId, node flat.Node) {
 	container_id := tc.a.child(&node, 2)
 	tc.annotate_node(container_id)
 	has_val := int(val_id) >= 0
-	mut_binding_id := if has_val { val_id } else { key_id }
-	mut mut_binding_name := ''
-	mut had_mut_base := false
-	mut saved_mut_base := builtin_void_type
-	mut had_mut_owner := false
-	mut saved_mut_owner := ScopeBindingOwner{}
-	if node.op == .amp && tc.valid_node_id(mut_binding_id) {
-		binding := tc.a.node(mut_binding_id)
-		if binding.kind == .ident {
-			mut_binding_name = binding.value
-			if base := tc.fn_context.mut_param_base_types[mut_binding_name] {
-				had_mut_base = true
-				saved_mut_base = base
-			}
-			if owner := tc.fn_context.mut_local_owners[mut_binding_name] {
-				had_mut_owner = true
-				saved_mut_owner = owner
-			}
-		}
-	}
+	saved_binding := tc.save_for_in_binding(node.op == .amp, if has_val { val_id } else { key_id })
 	if header == 4 {
 		tc.insert_loop_var(key_id, tc.range_loop_var_type(container_id, tc.a.child(&node, 3)))
 		tc.annotate_node(tc.a.child(&node, 3))
@@ -11721,20 +11736,7 @@ fn (mut tc TypeChecker) annotate_for_in(_id flat.NodeId, node flat.Node) {
 	for i in header .. node.children_count {
 		tc.annotate_node(tc.a.child(&node, i))
 	}
-	if mut_binding_name.len > 0 {
-		if had_mut_base {
-			tc.fn_context.mut_param_base_types[mut_binding_name] = saved_mut_base
-		} else {
-			tc.fn_context.mut_param_base_types.delete(mut_binding_name)
-		}
-		if had_mut_owner {
-			tc.prepare_mut_local_owner_write()
-			tc.fn_context.mut_local_owners[mut_binding_name] = saved_mut_owner
-		} else {
-			tc.prepare_mut_local_owner_write()
-			tc.fn_context.mut_local_owners.delete(mut_binding_name)
-		}
-	}
+	tc.restore_for_in_binding(saved_binding)
 }
 
 fn (tc &TypeChecker) for_in_iterable_type(container_id flat.NodeId) Type {
@@ -12070,10 +12072,7 @@ fn (mut tc TypeChecker) insert_mut_loop_var(id flat.NodeId, typ Type) {
 
 fn (mut tc TypeChecker) insert_mut_loop_var_with_source(id flat.NodeId, typ Type, source_yields_ref bool) {
 	owner := tc.insert_loop_var(id, typ)
-	v := *tc.checked_node(id) or { return }
-	if v.kind != .ident || v.value.len == 0 || v.value == '_' {
-		return
-	}
+	v := *tc.binding_ident(id) or { return }
 	tc.prepare_mut_local_owner_write()
 	tc.fn_context.mut_local_owners[v.value] = owner
 	if typ is Pointer && !source_yields_ref {
@@ -15387,10 +15386,7 @@ fn (mut tc TypeChecker) collect_selected_file_decl_assign_called_fns(node &flat.
 }
 
 fn (mut tc TypeChecker) insert_selected_file_decl_binding(lhs_id flat.NodeId, rhs_id flat.NodeId, node &flat.Node) {
-	lhs := tc.checked_node(lhs_id) or { return }
-	if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
-		return
-	}
+	lhs := tc.binding_ident(lhs_id) or { return }
 	typ := if node.children_count == 2 && node.typ != 0 {
 		*tc.parse_type(node.typ)
 	} else {
@@ -15400,10 +15396,7 @@ fn (mut tc TypeChecker) insert_selected_file_decl_binding(lhs_id flat.NodeId, rh
 }
 
 fn (mut tc TypeChecker) insert_selected_file_decl_binding_type(lhs_id flat.NodeId, typ Type) {
-	lhs := tc.checked_node(lhs_id) or { return }
-	if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
-		return
-	}
+	lhs := tc.binding_ident(lhs_id) or { return }
 	if typ is MultiReturn || typ is Void || typ is Unknown {
 		return
 	}
@@ -15843,10 +15836,7 @@ fn (tc &TypeChecker) declaration_attribute_value(node_id flat.NodeId, name strin
 }
 
 fn (tc &TypeChecker) has_synthetic_c_entry_main() bool {
-	if tc.has_c_test_harness_main() {
-		return true
-	}
-	return !tc.has_main_module_fn_main() && tc.has_c_top_level_main()
+	return tc.has_c_test_harness_main() || (!tc.has_main_module_fn_main() && tc.has_c_top_level_main())
 }
 
 fn (tc &TypeChecker) has_main_module_fn_main() bool {
@@ -16291,10 +16281,7 @@ fn (mut tc TypeChecker) check_veb_app_method_params(fn_id flat.NodeId, node flat
 // is_veb_context_type reports whether typ is veb.Context or embeds it.
 pub fn (tc &TypeChecker) is_veb_context_type(typ &Type) bool {
 	clean := unalias_type(unwrap_all_pointers(typ))
-	if clean.source_type_id() == veb_context_source_type {
-		return true
-	}
-	return tc.receiver_embeds(clean, make_struct_type(veb_context_source_type))
+	return clean.source_type_id() == veb_context_source_type || tc.receiver_embeds(clean, make_struct_type(veb_context_source_type))
 }
 
 // check_fn_body validates check fn body state for types.
@@ -17603,10 +17590,7 @@ fn (tc &TypeChecker) decl_receiver_may_carry_generic_params(node flat.Node) bool
 	if int(receiver_id) < 0 {
 		return false
 	}
-	receiver := tc.a.nodes[int(receiver_id)]
-	if receiver.kind != .param {
-		return false
-	}
+	receiver := *tc.node_of_kind(receiver_id, .param) or { return false }
 	if flat.source_type_shape(receiver.typ).has(.bracketed) {
 		return true
 	}
@@ -17659,10 +17643,7 @@ fn (tc &TypeChecker) collect_generic_receiver_params(node flat.Node, mut params 
 	if int(receiver_id) < 0 {
 		return
 	}
-	receiver := tc.a.nodes[int(receiver_id)]
-	if receiver.kind != .param {
-		return
-	}
+	receiver := *tc.node_of_kind(receiver_id, .param) or { return }
 	mut receiver_type_id := trimmed_source_type_id(receiver.typ)
 	for {
 		shape := flat.source_type_shape(receiver_type_id)
@@ -20811,10 +20792,7 @@ fn (mut tc TypeChecker) check_backed_enum_field_value_ranges(node flat.Node, bac
 	mut field_ids := []flat.NodeId{cap: int(node.children_count)}
 	for i in 0 .. node.children_count {
 		field_id := tc.a.child(&node, i)
-		field := tc.a.nodes[int(field_id)]
-		if field.kind != .enum_field {
-			continue
-		}
+		field := *tc.node_of_kind(field_id, .enum_field) or { continue }
 		field_ids << field_id
 		if field.children_count > 0 {
 			field_exprs[field.value] = tc.a.child(&field, 0)
@@ -20974,10 +20952,7 @@ fn enum_backing_literal_becomes_max(literal string, bounds EnumBackingValueBound
 	} else {
 		u64(0)
 	}
-	if parse_error == 0 && value == maximum {
-		return true
-	}
-	return bounds.bits == 64 && (parse_error == -3 || (parse_error == 0 && value > maximum))
+	return (parse_error == 0 && value == maximum) || (bounds.bits == 64 && (parse_error == -3 || (parse_error == 0 && value > maximum)))
 }
 
 fn enum_backing_unsigned_max(bits int) u64 {
@@ -24035,10 +24010,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			// reflection metadata, but nested source bindings still need diagnostics.
 			tc.check_generic_body_node_global_shadowing(rhs_id)
 			lhs_id := tc.a.child(&node, i)
-			lhs := tc.a.node(lhs_id)
-			if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
-				continue
-			}
+			lhs := tc.binding_ident(lhs_id) or { continue }
 			rhs_typ := tc.comptime_static_method_call_return_type(rhs_id, var_name, loop_kind, value_cases) or { tc.resolve_type(rhs_id) }
 			typ := if rhs_typ is Unknown {
 				tc.comptime_static_reflected_field_expr_type(rhs_id, var_name, field_cases) or {

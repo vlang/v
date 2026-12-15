@@ -1380,10 +1380,7 @@ fn (mut tc TypeChecker) check_if_guard(id flat.NodeId, node flat.Node) []LocalBi
 	if lhs_ids.len > 0 {
 		mut result := []LocalBinding{}
 		for i, lhs_id in lhs_ids {
-			lhs := tc.a.nodes[int(lhs_id)]
-			if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
-				continue
-			}
+			lhs := *tc.binding_ident(lhs_id) or { continue }
 			result << LocalBinding{
 				name:   lhs.value
 				typ:    if i == 0 { payload } else { unknown_type('extra if guard binding') }
@@ -3793,10 +3790,7 @@ fn (tc &TypeChecker) if_expr_tail_type(id flat.NodeId) Type {
 	mut cur_id := id
 	mut result := builtin_void_type
 	for tc.valid_node_id(cur_id) {
-		node := tc.a.nodes[int(cur_id)]
-		if node.kind != .if_expr {
-			return tc.choose_translated_if_tail_type(id, result, tc.branch_tail_type(cur_id))
-		}
+		node := *tc.node_of_kind(cur_id, .if_expr) or { return tc.choose_translated_if_tail_type(id, result, tc.branch_tail_type(cur_id)) }
 		if node.children_count > 1 {
 			cond_id := tc.a.child(&node, 0)
 			then_id := tc.a.child(&node, 1)
@@ -4245,10 +4239,7 @@ fn (mut tc TypeChecker) insert_branch_tail_locals(branch_id flat.NodeId, outer &
 			types << typ
 		}
 		for j, lhs_id in lhs_ids {
-			lhs := tc.a.node(lhs_id)
-			if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
-				continue
-			}
+			lhs := tc.binding_ident(lhs_id) or { continue }
 			if voidptr(tc.cur_scope) == voidptr(outer) {
 				tc.cur_scope = new_scope(outer)
 			}
@@ -9879,10 +9870,7 @@ fn (tc &TypeChecker) ident_is_module_selector_base(id flat.NodeId) bool {
 		current_id = parent_id
 		parent_id = tc.direct_parent_id(current_id)
 	}
-	if !tc.valid_node_id(parent_id) || tc.a.node(parent_id).kind != .selector {
-		return false
-	}
-	return tc.a.child(tc.a.node(parent_id), 0) == current_id
+	return tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .selector && tc.a.child(tc.a.node(parent_id), 0) == current_id
 }
 
 fn (tc &TypeChecker) ident_uses_forbidden_closure_capture(name string) bool {
@@ -12799,10 +12787,7 @@ fn type_implements_interface_guarded(tc &TypeChecker, actual &Type, expected Int
 		return true
 	}
 	concrete_name_id := method_type_name(clean)
-	if concrete_name_id == 0 {
-		return false
-	}
-	return named_type_implements_interface_guarded(tc, concrete_name_id, expected.source_type_id(), visited)
+	return concrete_name_id != 0 && named_type_implements_interface_guarded(tc, concrete_name_id, expected.source_type_id(), visited)
 }
 
 fn (tc &TypeChecker) builtin_array_field_type(name string) ?Type {
@@ -17962,10 +17947,7 @@ fn (tc &TypeChecker) branch_writes_key_before(branch_id flat.NodeId, target flat
 		return false
 	}
 	branch := tc.a.node(branch_id)
-	if branch.kind !in [.block, .match_branch] {
-		return false
-	}
-	return tc.subtree_writes_key_before(branch_id, target, key, narrowed, branch.kind == .block)
+	return branch.kind in [.block, .match_branch] && tc.subtree_writes_key_before(branch_id, target, key, narrowed, branch.kind == .block)
 }
 
 fn (tc &TypeChecker) subtree_writes_key_before(root flat.NodeId, target flat.NodeId, key string, narrowed Type, calls bool) bool {
@@ -19923,13 +19905,10 @@ pub fn (tc &TypeChecker) invalidate_short_type_name_index() {
 	}
 }
 
-// register_short_type_name extends an already-built short-name index with a
-// source spelling ID after monomorphization adds a concrete type. A scoped
-// transform copies the frozen index before extending its private entries.
-pub fn (tc &TypeChecker) register_short_type_name(name_id u32) {
+fn (tc &TypeChecker) writable_short_type_name_cache() ?&TypeCache {
 	mut cache := tc.type_cache
 	if isnil(cache) {
-		return
+		return none
 	}
 	if !cache.short_type_name_index_built {
 		mut fallback := cache.base
@@ -19937,11 +19916,19 @@ pub fn (tc &TypeChecker) register_short_type_name(name_id u32) {
 			fallback = fallback.base
 		}
 		if isnil(fallback) {
-			return
+			return none
 		}
 		cache.short_type_name_index = fallback.short_type_name_index.clone()
 		cache.short_type_name_index_built = true
 	}
+	return cache
+}
+
+// register_short_type_name extends an already-built short-name index with a
+// source spelling ID after monomorphization adds a concrete type. A scoped
+// transform copies the frozen index before extending its private entries.
+pub fn (tc &TypeChecker) register_short_type_name(name_id u32) {
+	mut cache := tc.writable_short_type_name_cache() or { return }
 	index_short_type_name(name_id, mut cache.short_type_name_index)
 }
 
@@ -19949,21 +19936,7 @@ pub fn (tc &TypeChecker) register_short_type_name(name_id u32) {
 // generic template is erased. Ambiguous entries stay conservative until the
 // next compilation-wide index build.
 pub fn (tc &TypeChecker) unregister_short_type_name(name_id u32) {
-	mut cache := tc.type_cache
-	if isnil(cache) {
-		return
-	}
-	if !cache.short_type_name_index_built {
-		mut fallback := cache.base
-		for !isnil(fallback) && !fallback.short_type_name_index_built {
-			fallback = fallback.base
-		}
-		if isnil(fallback) {
-			return
-		}
-		cache.short_type_name_index = fallback.short_type_name_index.clone()
-		cache.short_type_name_index_built = true
-	}
+	mut cache := tc.writable_short_type_name_cache() or { return }
 	short := flat.source_type_syntax(name_id).unqualified()
 	if cached_source_id := cache.short_type_name_index.type_id(short) {
 		if cached_source_id == name_id {

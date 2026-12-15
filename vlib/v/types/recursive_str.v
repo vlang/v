@@ -1813,24 +1813,7 @@ fn (mut tc TypeChecker) recursive_str_eval_invoked_closure(id flat.NodeId, closu
 
 fn (tc &TypeChecker) recursive_str_method_value_targets_current(selector_id flat.NodeId, receiver_id flat.NodeId, ctx RecursiveStrContext) bool {
 	resolved := tc.resolved_fn_value_name(selector_id) or { '' }
-	if resolved != ctx.fn_name && tc.recursive_str_has_concrete_fn_decl(resolved) {
-		return false
-	}
-	if !tc.valid_node_id(receiver_id) {
-		return false
-	}
-	if tc.recursive_str_receiver_is_concrete_match_variant(selector_id, receiver_id, ctx) {
-		return false
-	}
-	actual := unalias_and_unwrap_pointer_type(tc.resolve_type(receiver_id))
-	expected := unalias_and_unwrap_pointer_type(ctx.receiver_type)
-	if actual is Unknown || expected is Unknown {
-		return true
-	}
-	if actual.source_type_id() == expected.source_type_id() {
-		return true
-	}
-	return actual is Interface && !tc.recursive_str_has_concrete_fn_decl(resolved)
+	return tc.recursive_str_target_matches(selector_id, receiver_id, resolved, ctx)
 }
 
 fn (tc &TypeChecker) recursive_str_call_targets_current(call_id flat.NodeId, receiver_id flat.NodeId, receiver RecursiveStrBinding, allow_unresolved bool, ctx RecursiveStrContext) bool {
@@ -1842,6 +1825,10 @@ fn (tc &TypeChecker) recursive_str_call_targets_current(call_id flat.NodeId, rec
 		expected := unwrap_all_pointers(ctx.receiver_type)
 		return actual !is Unknown && expected !is Unknown && actual.source_type_id() == expected.source_type_id()
 	}
+	return tc.recursive_str_target_matches(call_id, receiver_id, resolved, ctx)
+}
+
+fn (tc &TypeChecker) recursive_str_target_matches(call_id flat.NodeId, receiver_id flat.NodeId, resolved string, ctx RecursiveStrContext) bool {
 	if resolved != ctx.fn_name && tc.recursive_str_has_concrete_fn_decl(resolved) {
 		return false
 	}
@@ -3496,128 +3483,58 @@ fn (tc &TypeChecker) recursive_str_stmt_always_returns(node flat.Node) bool {
 	return false
 }
 
+fn (tc &TypeChecker) recursive_str_write_effect(target_id flat.NodeId, name string) RecursiveStrParamEffect {
+	root := tc.recursive_str_root_ident(target_id) or { return RecursiveStrParamEffect{} }
+	if root != name {
+		return RecursiveStrParamEffect{}
+	}
+	return RecursiveStrParamEffect{
+		kind: if tc.recursive_str_expr_contains_index(target_id) { .shared } else { .value }
+	}
+}
+
 fn (mut tc TypeChecker) recursive_str_stmt_param_effect(id flat.NodeId, name string, depth int) RecursiveStrParamEffect {
 	node := tc.checked_node(id) or { return RecursiveStrParamEffect{} }
 	match node.kind {
-		.assign {
-			if node.children_count >= 2 {
-				lhs_id := tc.a.child(node, 0)
-				rhs_id := tc.a.child(node, node.children_count - 1)
-				lhs := tc.a.node(lhs_id)
-				if tc.recursive_str_mutation_is_noop(rhs_id, node.op) {
+		.assign, .selector_assign, .index_assign {
+			if node.children_count < 2 {
+				return RecursiveStrParamEffect{}
+			}
+			lhs_id := tc.a.child(node, 0)
+			rhs_id := tc.a.child(node, node.children_count - 1)
+			if tc.recursive_str_mutation_is_noop(rhs_id, node.op) {
+				return RecursiveStrParamEffect{}
+			}
+			lhs := tc.a.node(lhs_id)
+			if node.kind == .assign && lhs.kind == .ident && lhs.value == name {
+				if tc.source_text_for_node(lhs_id).trim_space() == tc.source_text_for_node(rhs_id).trim_space() {
 					return RecursiveStrParamEffect{}
 				}
-				if lhs.kind == .ident && lhs.value == name {
-					if tc.source_text_for_node(lhs_id).trim_space() != tc.source_text_for_node(rhs_id).trim_space() {
-						return RecursiveStrParamEffect{
-							kind:         .rebind
-							source_param: tc.recursive_str_root_ident(rhs_id) or { '' }
-						}
-					}
-					return RecursiveStrParamEffect{}
-				}
-				if root := tc.recursive_str_root_ident(lhs_id) {
-					if root != name {
-						return RecursiveStrParamEffect{}
-					}
-					if tc.source_text_for_node(lhs_id).trim_space() == tc.source_text_for_node(rhs_id).trim_space() {
-						return RecursiveStrParamEffect{}
-					}
-					return if tc.recursive_str_expr_contains_index(lhs_id) {
-						RecursiveStrParamEffect{
-							kind: .shared
-						}
-					} else {
-						RecursiveStrParamEffect{
-							kind: .value
-						}
-					}
+				return RecursiveStrParamEffect{
+					kind:         .rebind
+					source_param: tc.recursive_str_root_ident(rhs_id) or { '' }
 				}
 			}
-		}
-		.selector_assign, .index_assign {
-			if node.children_count >= 2 {
-				lhs_id := tc.a.child(node, 0)
-				rhs_id := tc.a.child(node, node.children_count - 1)
-				if tc.recursive_str_mutation_is_noop(rhs_id, node.op) {
-					return RecursiveStrParamEffect{}
-				}
-				if root := tc.recursive_str_root_ident(lhs_id) {
-					if root != name {
-						return RecursiveStrParamEffect{}
-					}
-					if tc.source_text_for_node(lhs_id).trim_space() == tc.source_text_for_node(rhs_id).trim_space() {
-						return RecursiveStrParamEffect{}
-					}
-					return if tc.recursive_str_expr_contains_index(lhs_id) {
-						RecursiveStrParamEffect{
-							kind: .shared
-						}
-					} else {
-						RecursiveStrParamEffect{
-							kind: .value
-						}
-					}
-				}
+			effect := tc.recursive_str_write_effect(lhs_id, name)
+			if effect.kind != .none && tc.source_text_for_node(lhs_id).trim_space() != tc.source_text_for_node(rhs_id).trim_space() {
+				return effect
 			}
 		}
 		.postfix {
 			if node.children_count > 0 {
-				target_id := tc.a.child(node, 0)
-				if root := tc.recursive_str_root_ident(target_id) {
-					if root != name {
-						return RecursiveStrParamEffect{}
-					}
-					return if tc.recursive_str_expr_contains_index(target_id) {
-						RecursiveStrParamEffect{
-							kind: .shared
-						}
-					} else {
-						RecursiveStrParamEffect{
-							kind: .value
-						}
-					}
-				}
+				return tc.recursive_str_write_effect(tc.a.child(node, 0), name)
 			}
 		}
 		.infix {
 			if node.op == .left_shift && node.children_count >= 2 {
 				lhs_id := tc.a.child(node, 0)
 				if _ := array_type_from_receiver(tc.resolve_type(lhs_id)) {
-					if root := tc.recursive_str_root_ident(lhs_id) {
-						if root != name {
-							return RecursiveStrParamEffect{}
-						}
-						return if tc.recursive_str_expr_contains_index(lhs_id) {
-							RecursiveStrParamEffect{
-								kind: .shared
-							}
-						} else {
-							RecursiveStrParamEffect{
-								kind: .value
-							}
-						}
-					}
+					return tc.recursive_str_write_effect(lhs_id, name)
 				}
 			}
 		}
 		.call {
 			return tc.recursive_str_call_param_effect(id, name, depth)
-		}
-		.expr_stmt {
-			mut result := RecursiveStrParamEffect{}
-			for i in 0 .. node.children_count {
-				child_id := tc.a.child(node, i)
-				child := tc.a.node(child_id)
-				effect := tc.recursive_str_stmt_param_effect(child_id, name, depth)
-				if effect.kind != .none {
-					result = effect
-				}
-				if tc.recursive_str_stmt_may_return(*child) {
-					return result
-				}
-			}
-			return result
 		}
 		.block {
 			mut result := RecursiveStrParamEffect{}
@@ -3673,8 +3590,12 @@ fn (mut tc TypeChecker) recursive_str_stmt_param_effect(id flat.NodeId, name str
 				return recursive_str_merge_param_effects(effects)
 			}
 		}
-		.match_branch {
-			condition_count := if node.value.is_int() { node.value.int() } else { 0 }
+		.expr_stmt, .match_branch {
+			condition_count := if node.kind == .match_branch && node.value.is_int() {
+				node.value.int()
+			} else {
+				0
+			}
 			mut result := RecursiveStrParamEffect{}
 			for i in condition_count .. node.children_count {
 				child_id := tc.a.child(node, i)
