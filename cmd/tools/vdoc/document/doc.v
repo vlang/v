@@ -1007,7 +1007,8 @@ fn (mut d Doc) populate_scoped_contents(paths []string) {
 }
 
 fn is_documentable(kind flat.NodeKind) bool {
-	return kind in [.const_decl, .enum_decl, .interface_decl, .struct_decl, .type_decl, .fn_decl]
+	return kind in [.const_decl, .enum_decl, .interface_decl, .struct_decl, .type_decl, .fn_decl,
+		.c_fn_decl]
 }
 
 fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path string) !DocNode {
@@ -1029,7 +1030,7 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 		.interface_decl { kind = .interface }
 		.struct_decl { kind = .struct }
 		.type_decl { kind = .typedef }
-		.fn_decl {
+		.fn_decl, .c_fn_decl {
 			kind = .function
 			if receiver, method := flat.decode_static_type_method_name(name) {
 				name = '${receiver}.${method}'
@@ -1038,6 +1039,9 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 				parent_name = name.all_before_last('.')
 				name = name.all_after_last('.')
 				kind = .method
+				if node.kind == .c_fn_decl && parent_name.contains(':') {
+					parent_name = parent_name.all_after_last(':')
+				}
 			}
 		}
 		else { return error('invalid node') }
@@ -1139,7 +1143,7 @@ fn (d &Doc) enum_helper_node(enum_node DocNode, helper EnumHelper, name string) 
 
 fn declaration_content(a &flat.FlatAst, source string, id flat.NodeId, attributes []string) string {
 	node := a.node(id)
-	mut content := if node.kind == .fn_decl {
+	mut content := if node.kind == .fn_decl || node.kind == .c_fn_decl {
 		function_signature(a, source, node)
 	} else {
 		declaration_source(a, source, id)
@@ -1207,6 +1211,8 @@ fn function_signature(a &flat.FlatAst, source string, node &flat.Node) string {
 			return source[start..i].trim_space()
 		} else if ch == `=` && i + 1 < source.len && source[i + 1] == `>`
 			&& paren_depth == 0 && bracket_depth == 0 {
+			return source[start..i].trim_space()
+		} else if ch == `\n` && paren_depth == 0 && bracket_depth == 0 {
 			return source[start..i].trim_space()
 		}
 		i++
