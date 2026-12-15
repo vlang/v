@@ -194,8 +194,8 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	rebuild_use_lists(mut m)
 }
 
-// is_promotable requires direct, non-escaping accesses. On ARM64 a pointer
-// initialized once at entry needs no phi or aggregate copy.
+// is_promotable requires direct, non-escaping accesses. ARM64 can also
+// forward immutable pointers and structs initialized in the entry block.
 fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 	alloc := m.values[alloc_id]
 	mut elem := ssa.TypeID(0)
@@ -205,20 +205,13 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 			elem = typ.elem_type
 		}
 	}
-	if elem != 0 && m.type_store.types[elem].kind in [.array_t, .struct_t] { return false }
-	mut initializer := ssa.ValueID(0)
-	if elem != 0 && m.type_store.types[elem].kind == .ptr_t {
-		instr := m.instrs[alloc.index]
-		if m.target.arch != 'arm64' || !entry || instr.operands.len != 0 { return false }
-		initializer = m.blocks[instr.block].instrs[position + 1] or { return false }
-		next := m.values[initializer]
-		if next.kind != .instruction || m.instrs[next.index].op != .store { return false }
-		store := m.instrs[next.index]
-		if store.operands.len != 2 || store.operands[1] != alloc_id
-			|| m.values[store.operands[0]].typ != elem {
-			return false
-		}
+	if elem != 0 && m.type_store.types[elem].kind == .array_t { return false }
+	single_store := elem != 0 && m.type_store.types[elem].kind in [.ptr_t, .struct_t]
+	if single_store && (m.target.arch != 'arm64' || !entry || m.instrs[alloc.index].operands.len != 0) {
+		return false
 	}
+	mut initializer := ssa.ValueID(0)
+	mut reads_entry := false
 	for u in m.values[alloc_id].uses {
 		if u >= m.values.len {
 			continue
@@ -230,18 +223,46 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 		instr := m.instrs[user.index]
 		match instr.op {
 			.load {
-				if instr.operands.len == 0 || instr.operands[0] != alloc_id || (initializer != 0 && user.typ != elem) {
+				if instr.operands.len == 0 || instr.operands[0] != alloc_id || (single_store && user.typ != elem) {
 					return false
+				}
+				if single_store && instr.block == m.instrs[alloc.index].block {
+					reads_entry = true
 				}
 			}
 			.store {
-				if instr.operands.len < 2 || instr.operands[1] != alloc_id || (initializer != 0 && u != initializer) {
+				if instr.operands.len < 2 || instr.operands[1] != alloc_id {
 					return false
+				}
+				if single_store {
+					src := m.values[instr.operands[0]]
+					if initializer != 0 || instr.block != m.instrs[alloc.index].block
+						|| instr.operands.len != 2 || instr.operands[0] == alloc_id || src.typ != elem
+						|| (m.type_store.types[elem].kind == .struct_t && src.kind !in [
+							.argument,
+							.instruction,
+						]) {
+						return false
+					}
+					initializer = u
 				}
 			}
 			else {
 				return false
 			}
+		}
+	}
+	if single_store {
+		if initializer == 0 { return false }
+		// Inlining may hoist the slot above its initializer. The entry
+		// store dominates all other blocks, but local loads need an order check.
+		if reads_entry {
+			ids := m.blocks[m.instrs[alloc.index].block].instrs
+			for i := position + 1; i < ids.len && i <= position + 32; i++ {
+				if ids[i] == initializer { return true }
+				if ids[i] in alloc.uses { return false }
+			}
+			return false
 		}
 	}
 	return true
