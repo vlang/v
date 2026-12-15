@@ -2501,8 +2501,8 @@ fn (mut g Gen) emit_value_address(val_id int, reg int) bool {
 }
 
 // emit_aggregate_words copies whole words between an SSA slot and a pointer.
-// Pair offsets are signed seven-bit word counts. Keep the odd word and the
-// portion outside that range on the scalar path.
+// Use caller-saved q16/q17 outside the argument and allocated float registers.
+// Integer pairs and individual words handle the tail and freestanding targets.
 fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) {
 	mut wi := 0
 	if words >= 2 {
@@ -2515,6 +2515,20 @@ fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) 
 			base = Reg(12)
 			start = 0
 			g.emit_lea_fp(12, off)
+		}
+		if !g.freestanding && start % 2 == 0 {
+			for wi + 3 < words && wi < 128 && start + wi < 128 {
+				ptr_off := i32(wi / 2)
+				slot_off := i32((start + wi) / 2)
+				if to_stack {
+					g.emit32(asm_ldp_q_offset(16, 17, Reg(ptr), ptr_off))
+					g.emit32(asm_stp_q_offset(16, 17, base, slot_off))
+				} else {
+					g.emit32(asm_ldp_q_offset(16, 17, base, slot_off))
+					g.emit32(asm_stp_q_offset(16, 17, Reg(ptr), ptr_off))
+				}
+				wi += 4
+			}
 		}
 		for wi + 1 < words && wi < 64 {
 			if to_stack {

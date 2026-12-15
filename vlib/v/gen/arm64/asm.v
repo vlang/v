@@ -401,6 +401,15 @@ fn asm_ldp_offset(rt Reg, rt2 Reg, rn Reg, simm7 i32) u32 {
 	return 0xA9400000 | (u32(simm7 & 0x7F) << 15) | (u32(rt2) << 10) | (u32(rn) << 5) | u32(rt)
 }
 
+// Q-register pair offsets count 16-byte units, from -64 through 63.
+fn asm_ldp_q_offset(qt int, qt2 int, rn Reg, simm7 i32) u32 {
+	return 0xad400000 | (u32(simm7 & 0x7f) << 15) | (u32(qt2) << 10) | (u32(rn) << 5) | u32(qt)
+}
+
+fn asm_stp_q_offset(qt int, qt2 int, rn Reg, simm7 i32) u32 {
+	return 0xad000000 | (u32(simm7 & 0x7f) << 15) | (u32(qt2) << 10) | (u32(rn) << 5) | u32(qt)
+}
+
 // stur xt, [xn, #simm9] (unscaled 64-bit store)
 fn asm_stur(rt Reg, rn Reg, simm9 i32) u32 {
 	return 0xF8000000 | (u32(simm9 & 0x1FF) << 12) | (u32(rn) << 5) | u32(rt)
