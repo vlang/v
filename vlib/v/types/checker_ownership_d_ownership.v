@@ -18012,6 +18012,8 @@ fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, p
 		standard_module = 'encoding/csv'
 	} else if fn_name in ['net.parse_ip', 'net.parse_cidr'] && param_idx == 0 {
 		standard_module = 'net'
+	} else if fn_name in ['html.parse', 'html.parse_checked'] {
+		standard_module = 'net/html'
 	} else if fn_name == 'utf8.validate_str' {
 		standard_module = 'encoding/utf8'
 	}
