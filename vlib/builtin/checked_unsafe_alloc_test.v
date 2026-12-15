@@ -103,7 +103,7 @@ fn test_checked_alloc_double_free_panics() {
 fn test_checked_alloc_interior_free_panics() {
 	res := run_checked_alloc(alloc_interior_free_source, 'interior')!
 	assert res.exit_code != 0
-	assert res.output.contains('checked-unsafe: free of a pointer that was not allocated by V'), res.output
+	assert res.output.contains('checked-unsafe: free of an interior pointer'), res.output
 }
 
 fn test_checked_alloc_poisons_freed_memory() {
@@ -121,4 +121,61 @@ fn test_checked_alloc_realloc_of_freed_panics() {
 	res := run_checked_alloc(alloc_realloc_freed_source, 'realloc_freed')!
 	assert res.exit_code != 0
 	assert res.output.contains('checked-unsafe: realloc of a freed pointer'), res.output
+}
+
+const alloc_check_ok_source = '
+fn main() {
+	p := unsafe { malloc(64) }
+	unsafe {
+		cu_check_read(p, 64)
+		cu_check_write(p, 32)
+		free(p)
+	}
+}
+'
+
+const alloc_check_oob_source = '
+fn main() {
+	p := unsafe { malloc(16) }
+	unsafe { cu_check_read(p + 8, 16) }
+}
+'
+
+const alloc_check_uaf_source = '
+fn main() {
+	p := unsafe { malloc(16) }
+	unsafe {
+		free(p)
+		cu_check_read(p, 8)
+	}
+}
+'
+
+const alloc_check_null_source = '
+fn main() {
+	unsafe { cu_check_read(voidptr(0), 8) }
+}
+'
+
+fn test_checked_alloc_access_check_allows_in_bounds() {
+	res := run_checked_alloc(alloc_check_ok_source, 'check_ok')!
+	assert res.exit_code == 0, res.output
+}
+
+fn test_checked_alloc_access_check_rejects_oob() {
+	res := run_checked_alloc(alloc_check_oob_source, 'check_oob')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: out of bounds memory read'), res.output
+}
+
+fn test_checked_alloc_access_check_rejects_uaf() {
+	res := run_checked_alloc(alloc_check_uaf_source, 'check_uaf')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: use of freed memory'), res.output
+}
+
+fn test_checked_alloc_access_check_rejects_null() {
+	res := run_checked_alloc(alloc_check_null_source, 'check_null')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: null pointer access'), res.output
 }
