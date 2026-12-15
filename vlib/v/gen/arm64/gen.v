@@ -39,6 +39,7 @@ mut:
 	ra_list              []LiveInterval
 	ra_live              []LiveInterval
 	ra_clobbers          []int
+	ra_clobber_start     []int
 	ra_integers          []LiveInterval
 	ra_floats            []LiveInterval
 	ra_crossing          []int
@@ -759,11 +760,17 @@ fn (g &Gen) can_chain_blocks(func &ssa.Function) bool {
 		ids := g.m.blocks[id].instrs
 		if ids.len == 0 { return false }
 		last := g.m.values[ids.last()]
-		if last.kind != .instruction || g.m.instrs[last.index].op !in [.jmp, .br, .ret] {
+		if last.kind != .instruction || g.m.instrs[last.index].op !in [.jmp, .br, .ret, .unreachable] {
 			return false
 		}
 	}
 	return true
+}
+
+// can_chain_blocks has already checked for explicit terminators.
+fn (g &Gen) ends_in_trap(block int) bool {
+	last := g.m.blocks[block].instrs.last()
+	return g.m.instrs[g.m.values[last].index].op == .unreachable
 }
 
 fn (mut g Gen) gen_blocks(func &ssa.Function) {
@@ -781,9 +788,15 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 			// Follow an unplaced successor so jumps disappear and conditional
 			// branches need only one target. Restart at the first gap on a join.
 			left, right := g.regalloc_successors(blk_id)
-			next = if left >= 0 && (g.block_offset(left) or { -1 }) < 0 {
+			left_free := left >= 0 && (g.block_offset(left) or { -1 }) < 0
+			right_free := right >= 0 && (g.block_offset(right) or { -1 }) < 0
+			// Bounds checks branch to the failure block on true. Keep the
+			// normal path contiguous and emit the panic out of line.
+			next = if left_free && right_free && g.ends_in_trap(left) {
+				right
+			} else if left_free {
 				left
-			} else if right >= 0 && (g.block_offset(right) or { -1 }) < 0 {
+			} else if right_free {
 				right
 			} else {
 				-1
