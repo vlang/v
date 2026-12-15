@@ -738,10 +738,10 @@ fn (mut f MDFile) check_examples() {
 				}
 				'meta' {
 					res :=
-						cmdexecute('${os.quoted_path(vexe)} -w -Wfatal-errors -meta -o ${os.quoted_path(efile)} ${os.quoted_path(vfile)}')
+						cmdexecute('${os.quoted_path(vexe)} -w -Wfatal-errors -o ${os.quoted_path(efile)} ${os.quoted_path(vfile)}')
 					if res != 0 || fmt_res != 0 {
 						if res != 0 {
-							eprintln(eline(f.path, e.sline, 0, 'example failed to compile with -meta'))
+							eprintln(eline(f.path, e.sline, 0, 'example failed to compile'))
 						}
 						f.report_not_formatted_example_if_needed(e, fmt_res, vfile) or {
 							unsafe {

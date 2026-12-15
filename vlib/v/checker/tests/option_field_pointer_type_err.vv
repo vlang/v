@@ -1,0 +1,20 @@
+struct Token {
+	letter ?rune
+}
+
+fn read_option(field &?rune) {
+	_ = field
+}
+
+fn read_rune(field &rune) {
+	_ = field
+}
+
+fn main() {
+	token := Token{letter: `x`}
+	read_rune(&token.letter)
+	read_option(&token.letter?)
+	payload := &token.letter?
+	read_option(payload)
+	read_option(token.letter?)
+}

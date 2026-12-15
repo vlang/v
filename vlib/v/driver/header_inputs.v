@@ -362,7 +362,14 @@ fn v3_missing_include_candidates(search V3IncludeSearch, given []string, read []
 			continue
 		}
 		root := roots[found]
-		name := v3_include_name_below(header[root.len + 1..], root in frameworks) or { continue }
+		// An include name separates its parts with `/`, also on Windows, where the
+		// paths have `\` (v3_include_name_below looks for `.framework/Headers/`).
+		relative := $if windows {
+			header[root.len + 1..].replace('\\', '/')
+		} $else {
+			header[root.len + 1..]
+		}
+		name := v3_include_name_below(relative, root in frameworks) or { continue }
 		mut earlier := quote_dirs.clone()
 		earlier << roots[..found]
 		for dir in earlier {
@@ -381,10 +388,11 @@ fn v3_missing_include_candidates(search V3IncludeSearch, given []string, read []
 }
 
 // v3_note_missing_below records the first part of the way from `dir` to `below`
-// that is not there. It returns false when all of it is, and is recent.
+// that is not there. It returns false when all of it is, and is recent. `below`
+// is an include name, with `/` between its parts.
 fn v3_note_missing_below(dir string, below string, before i64, mut there map[string]bool, mut missing map[string]bool) bool {
 	mut current := dir
-	for part in below.split(os.path_separator) {
+	for part in below.split('/') {
 		current = os.join_path_single(current, part)
 		exists := there[current] or {
 			found := os.exists(current)

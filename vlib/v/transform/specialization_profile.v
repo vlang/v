@@ -48,9 +48,7 @@ fn (mut p SpecializationProfile) record(work SpecializationWork, started u64) {
 }
 
 fn (mut p SpecializationProfile) merge(worker &SpecializationProfile) {
-	if isnil(worker) {
-		return
-	}
+	if isnil(worker) { return }
 	for i, sample in worker.samples {
 		p.samples[i].calls += sample.calls
 		p.samples[i].ns += sample.ns
@@ -71,9 +69,7 @@ fn (mut p SpecializationProfile) report_round(queued int, instances_before int, 
 }
 
 fn (p &SpecializationProfile) report() {
-	if isnil(p) {
-		return
-	}
+	if isnil(p) { return }
 	for i, sample in p.samples {
 		work := unsafe { SpecializationWork(i) } // Samples follow the enum order.
 		eprintln('${specialization_profile_prefix} [${p.phase}] ${work} calls=${sample.calls} summed_elapsed_us=${sample.ns / 1000}')
