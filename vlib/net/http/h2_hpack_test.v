@@ -96,7 +96,7 @@ fn test_huffman_known_vector() {
 
 fn test_huffman_codes_rebuilt_from_lengths() {
 	// The HPACK table now ships only the bit lengths; the canonical codes are
-	// rebuilt at startup via hash.huffman. Pin a few known codes from RFC 7541
+	// rebuilt at startup via compress.huffman. Pin a few known codes from RFC 7541
 	// Appendix B so a bad rebuild (or a future builder change) is caught.
 	assert h2_huffman_table.codes.len == 257
 	assert h2_huffman_table.lengths.len == 257
@@ -306,6 +306,31 @@ fn test_hpack_rejects_size_update_over_limit() {
 	// Dynamic table size update to 8192 (> 4096 limit).
 	d.decode([u8(0x3f), 0xe1, 0x3f]) or { return }
 	assert false, 'expected error for size update over limit'
+}
+
+fn test_hpack_rejects_size_update_with_negative_limit() {
+	mut d := H2HpackDecoder{}
+	d.set_max_dynamic_size(-1)
+	// Even a zero size update exceeds a negative limit.
+	d.decode([u8(0x20)]) or {
+		assert err.msg() == 'hpack: dynamic table size update 0 exceeds limit -1'
+		assert d.dyn_table.max_size == -1
+		return
+	}
+	assert false, 'expected error for size update with a negative limit'
+}
+
+fn test_hpack_rejects_truncating_size_update() {
+	mut d := H2HpackDecoder{}
+	// A size update of 2^63 narrows to 0 as a 32-bit int and to a negative
+	// 64-bit int, so it must be checked against the limit before narrowing.
+	mut block := []u8{}
+	h2_hpack_write_int(mut block, u64(1) << 63, 5, 0x20)
+	d.decode(block) or {
+		assert d.dyn_table.max_size == h2_hpack_default_table_size
+		return
+	}
+	assert false, 'expected error for size update 2^63, got table size ${d.dyn_table.max_size}'
 }
 
 fn test_hpack_rejects_truncating_index() {

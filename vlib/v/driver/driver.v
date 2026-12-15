@@ -3378,20 +3378,90 @@ fn c_error_report_url(is_test bool) string {
 
 fn c_error_report_diagnostic(output string) string {
 	// Keep the primary diagnostic and leave the source excerpt printed below it local.
-	for line in output.split_into_lines() {
+	mut apple_undefined_symbols := false
+	lines: for line in output.split_into_lines() {
 		trimmed := line.trim_space()
+		if trimmed.starts_with('Undefined symbols for architecture ') {
+			apple_undefined_symbols = true
+			continue
+		}
+		if apple_undefined_symbols && trimmed.starts_with('"') {
+			if end := trimmed.index('", referenced from:') {
+				diagnostic := c_error_report_linker_message('undefined symbol: ${trimmed[1..end]}')
+				if diagnostic != '' {
+					return diagnostic
+				}
+				continue
+			}
+		}
+		mut diagnostic := ''
+		// GNU ld does not prefix unresolved symbols or missing libraries with `error:`.
+		// Retain only the message after the location, never the object/source path.
+		for marker in ['undefined reference to ', 'undefined symbol: ', 'cannot find -l',
+			'library not found for -l', 'unable to find library -l'] {
+			if offset := trimmed.index(marker) {
+				if offset == 0 || trimmed[..offset].ends_with(': ') {
+					if trimmed.contains('|') {
+						continue lines
+					}
+					diagnostic = c_error_report_linker_message(trimmed[offset..])
+					if diagnostic != '' {
+						return diagnostic
+					}
+					// Do not let the generic error extractor return a rejected linker message.
+					continue lines
+				}
+			}
+		}
 		if trimmed.starts_with('error:') || trimmed.starts_with('error ')
 			|| trimmed.starts_with('fatal error') {
-			return trimmed
+			diagnostic = trimmed
+		} else if offset := trimmed.index(': fatal error') {
+			diagnostic = trimmed[offset + 2..]
+		} else if offset := trimmed.index(': error') {
+			diagnostic = trimmed[offset + 2..]
 		}
-		if offset := trimmed.index(': fatal error') {
-			return trimmed[offset + 2..]
+		if c_error_report_is_exit_summary(diagnostic) {
+			// The exit summary alone cannot identify a compiler or linker defect.
+			continue
 		}
-		if offset := trimmed.index(': error') {
-			return trimmed[offset + 2..]
+		if diagnostic != '' {
+			return diagnostic
 		}
 	}
 	return ''
+}
+
+// c_error_report_is_exit_summary reports whether a diagnostic only repeats a subprocess exit
+// status, such as collect2's `ld returned 1 exit status` or GCC lto-wrapper's
+// `/usr/bin/cc returned 1 exit status` (which also names a local compiler path).
+// The underlying cause, when the toolchain printed one, appears on an earlier line.
+fn c_error_report_is_exit_summary(diagnostic string) bool {
+	if diagnostic.starts_with('error: linker command failed with exit code ')
+		|| diagnostic == 'error: lto-wrapper failed' {
+		return true
+	}
+	if !diagnostic.ends_with(' exit status') {
+		return false
+	}
+	message := if diagnostic.starts_with('error: ') {
+		diagnostic['error: '.len..]
+	} else if diagnostic.starts_with('fatal error: ') {
+		diagnostic['fatal error: '.len..]
+	} else {
+		return false
+	}
+	return message.contains(' returned ')
+}
+
+fn c_error_report_linker_message(message string) string {
+	// Linker messages can contain an input path instead of a symbol/library name.
+	// Do not upload those, source gutters, or arbitrarily long symbol descriptions.
+	if message.len > 1024 || message.contains('/') || message.contains('\\')
+		|| message.contains('|') {
+		return ''
+	}
+	return 'error: ${message}'
 }
 
 fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, compiler string, output string, is_test bool) {
@@ -3668,22 +3738,29 @@ fn resolve_v3_version_executable(version_name string) !string {
 	}
 	for name in names {
 		if found_path := os.find_abs_path_of_executable(name) {
-			return found_path
+			return os.real_path(found_path)
 		}
 	}
 	normalized := normalize_v3_vvmrc_version(raw_version)
-	mut paths := [os.join_path('/usr/lib/v', normalized, 'bin', 'v'),
-		os.join_path('/usr/local/bin', 'v${normalized}')]
+	mut exe_suffix := ''
+	$if windows {
+		exe_suffix = '.exe'
+	}
+	mut paths := []string{}
+	$if !windows {
+		paths << os.join_path('/usr/lib/v', normalized, 'bin', 'v')
+		paths << os.join_path('/usr/local/bin', 'v${normalized}')
+	}
 	for env_name in ['VVM_HOME', 'VVM_DIR'] {
 		vvm_root := os.getenv(env_name).trim_space()
 		if vvm_root.len > 0 {
-			paths << os.join_path(vvm_root, normalized, 'bin', 'v')
-			paths << os.join_path(vvm_root, 'versions', normalized, 'bin', 'v')
+			paths << os.join_path(vvm_root, normalized, 'bin', 'v' + exe_suffix)
+			paths << os.join_path(vvm_root, 'versions', normalized, 'bin', 'v' + exe_suffix)
 		}
 	}
 	for path in paths {
 		if os.is_file(path) {
-			return path
+			return os.real_path(path)
 		}
 	}
 	return error('V executable for `${raw_version}` was not found')
@@ -6161,6 +6238,17 @@ fn release_unreferenced_transform_helper_scopes(a &flat.FlatAst, scopes []voidpt
 		free_prealloc_scopes(scopes)
 	}
 	released <- !referenced
+}
+
+// stop_cgen_workers lets the pool shut down alongside the remaining C toolchain work.
+fn stop_cgen_workers(mut a flat.FlatAst, mut stats CObjectCacheStats) {
+	if !isnil(a.worker_pool) {
+		mut pool := a.worker_pool
+		a.worker_pool = unsafe { nil }
+		stats.link_plan_pool = unsafe { nil }
+		pool.stop()
+		track_release_thread(spawn join_stopped_worker_pool(pool))
+	}
 }
 
 // join_stopped_worker_pool waits for the threads of a stopped worker pool.
@@ -13811,7 +13899,6 @@ pub fn run(args []string) {
 	prefs.error_c_std_downgrade = error_downgrade
 	prefs.no_std = no_std
 	c_object_cache_stats.error_c_std_downgrade = error_downgrade
-	prefs.c99 = pref.c_std_is_strict(prefs.c_std, prefs.c_extensions)
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.enable_globals = enable_globals_compat
@@ -14688,6 +14775,8 @@ pub fn run(args []string) {
 			// The declarations of builtin and of those modules, collected once too.
 			prepared_config := TypeCheckerConfig{
 				user_files:                  prepared_user_files
+				omitted_test_files:          omitted_test_files_by_module(prepared_user_files,
+					prefs, backend)
 				input_file:                  input_file
 				backend:                     backend
 				enable_globals:              enable_globals_compat
@@ -15748,6 +15837,7 @@ pub fn run(args []string) {
 	mut program_instance_check := ProgramInstanceCheck{}
 	checker_config := TypeCheckerConfig{
 		user_files:                  user_files
+		omitted_test_files:          omitted_test_files_by_module(user_files, prefs, backend)
 		input_file:                  input_file
 		backend:                     backend
 		enable_globals:              enable_globals_compat
@@ -16193,7 +16283,11 @@ pub fn run(args []string) {
 				is_checker_fixture, fatal_errors, message_limit, skip_notices)
 		}
 		mut meta_monomorphized := false
-		if meta_mode {
+		// Type requests are complete before collection. Without value requests,
+		// let the regular transform specialize unrelated runtime generics.
+		type_requests_only := a.meta_type_annotations.len > 0
+			&& !a.nodes.any(it.kind == .paren && it.value in ['__v3_comptime', '__v3_comptime_value'])
+		if meta_mode && !type_requests_only {
 			// Compile-time execution in a generic body needs the concrete types and
 			// selected branches. Complete that check synchronously before evaluation.
 			pre_tc.meta_preserve_generics = true
@@ -16213,6 +16307,8 @@ pub fn run(args []string) {
 			// Evaluation above calls these instances by the names the check gave them;
 			// only the runtime program needs them lowered.
 			erase_meta_library_instances(mut a, &pre_tc)
+		}
+		if meta_mode {
 			if !is_repl && !pre_tc.valid_diagnostic_fast {
 				// A function used to compute a value is used source code, even though
 				// its execution is absent from the runtime dependency graph.
@@ -16245,7 +16341,7 @@ pub fn run(args []string) {
 				report_unused_declarations_of_check(a, mut pre_tc, no_skip_unused, test_files,
 					input_file.ends_with('.vsh') || is_checker_fixture)
 			}
-			monomorphized := if meta_mode {
+			monomorphized := if meta_mode && !type_requests_only {
 				meta_monomorphized
 			} else {
 				check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)
@@ -18489,13 +18585,8 @@ pub fn run(args []string) {
 			}
 			b.step('C object cache')
 		}
-		if !isnil(a.worker_pool) {
-			// Let the pool shut down alongside the remaining C toolchain work.
-			mut cgen_pool := a.worker_pool
-			a.worker_pool = unsafe { nil }
-			c_object_cache_stats.link_plan_pool = unsafe { nil }
-			cgen_pool.stop()
-			track_release_thread(spawn join_stopped_worker_pool(cgen_pool))
+		if !cache_state.manager.enabled {
+			stop_cgen_workers(mut a, mut c_object_cache_stats)
 		}
 		resolved_c_flags = v3_shared_object_compile_flags(resolved_c_flags, prefs.normalized_target_os(),
 			is_shared, is_liveshared)
@@ -19159,6 +19250,9 @@ pub fn run(args []string) {
 				cache_state.module_sources, project_flags, refresh_entry, show_test_stats) or {
 				trace_v3_cache_fallback('could not record the v up cache inventory: ${err}')
 			}
+			// Pass 2 can store checker metadata in a worker's prealloc arena.
+			// Keep the workers alive through interface queries in the module plan.
+			stop_cgen_workers(mut a, mut c_object_cache_stats)
 			// Refresh validates module objects for both live entries and temporary
 			// importers. Neither needs a program object, development dylib or link.
 			if os.getenv('V3_CACHE_REFRESH') == '1' {
@@ -23871,6 +23965,50 @@ fn v_test_batch_input_allowed(input_file string, extra []string, path string) bo
 	return os.real_path(os.dir(path)) == os.real_path(os.dir(input_file))
 }
 
+// omitted_test_files_by_module returns, per module, the test files beside the
+// compiled test files of `user_files` that declare the same module but are not
+// compiled by this build, such as the sibling tests of a single-file or
+// unbatched test run. The checker reads them only to tell whether a private
+// declaration is used there; they are never parsed or generated. Test files
+// the target cannot run do not count, exactly as a directory test run would
+// not compile them.
+fn omitted_test_files_by_module(user_files []string, prefs &pref.Preferences, backend string) map[string][]string {
+	mut result := map[string][]string{}
+	mut compiled := map[string]bool{}
+	mut dir_modules := map[string]map[string]bool{}
+	for file in user_files {
+		if !is_v3_test_file(file, backend, prefs.target) {
+			continue
+		}
+		compiled[os.real_path(file)] = true
+		dir := os.real_path(os.dir(file))
+		mut module_name := declared_module_in_file(file)
+		if module_name.len == 0 {
+			module_name = 'main'
+		}
+		if dir !in dir_modules {
+			dir_modules[dir] = map[string]bool{}
+		}
+		dir_modules[dir][module_name] = true
+	}
+	for dir, modules in dir_modules {
+		for sibling in pref.get_test_v_files_from_dir_for_target(dir, prefs.user_defines,
+			backend, prefs.target) {
+			if compiled[os.real_path(sibling)] {
+				continue
+			}
+			mut module_name := declared_module_in_file(sibling)
+			if module_name.len == 0 {
+				module_name = 'main'
+			}
+			if module_name in modules {
+				result[module_name] << sibling
+			}
+		}
+	}
+	return result
+}
+
 fn expand_single_test_file_inputs(mut a flat.FlatAst, user_files []string, prefs &pref.Preferences) []string {
 	mut expanded := []string{}
 	mut seen := map[string]bool{}
@@ -27665,6 +27803,7 @@ fn server_user_files(mut a flat.FlatAst, input_file string, prefs &pref.Preferen
 // its preferences.
 struct TypeCheckerConfig {
 	user_files                  []string
+	omitted_test_files          map[string][]string
 	input_file                  string
 	backend                     string
 	enable_globals              bool
@@ -27696,6 +27835,7 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 		tc.parallel_check_min_items = 2
 	}
 	tc.is_test = prefs.is_test
+	tc.omitted_test_files = cfg.omitted_test_files
 	tc.module_diagnostic_root = if os.is_dir(cfg.input_file) {
 		os.real_path(cfg.input_file)
 	} else {
@@ -27717,10 +27857,25 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 	tc.suppress_dump_output = 'nop_dump' in prefs.user_defines
 }
 
+// omitted_test_files_key summarizes the omitted test files of a configuration
+// for type_checker_config_key: which modules have some, and how many.
+fn omitted_test_files_key(omitted map[string][]string) string {
+	if omitted.len == 0 {
+		return ''
+	}
+	mut modules := omitted.keys()
+	modules.sort()
+	mut parts := []string{}
+	for module_name in modules {
+		parts << '${module_name}:${omitted[module_name].len}'
+	}
+	return parts.join(',')
+}
+
 // type_checker_config_key tells apart the configurations under which a
 // prepared collection of declarations would not be the one of the check.
 fn type_checker_config_key(prefs &pref.Preferences, cfg TypeCheckerConfig) string {
-	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}\n${prefs.c_std}\n${prefs.c_extensions}\n${prefs.cxx_std}'
+	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}\n${prefs.c_std}\n${prefs.c_extensions}\n${prefs.cxx_std}\n${omitted_test_files_key(cfg.omitted_test_files)}'
 }
 
 // incremental_completion_step is how many of the bodies an incremental check
@@ -30437,6 +30592,15 @@ fn resolve_ancestor_module_path(prefs &pref.Preferences, mod_name string, mod_pa
 				&& !module_dir_belongs_to_other_project(candidate, importer_vmod_root, mod_name) {
 				return candidate
 			}
+			// A `base_url` manifest moves the top module's submodules under its
+			// source folder, so `foo.bar` lives at `<level>/foo/src/bar`.
+			ancestor_redirected := pref.base_url_redirected_module_candidate(current, mod_name)
+			if ancestor_redirected != '' {
+				if module_path_has_v_sources(ancestor_redirected, prefs)
+					&& !module_dir_belongs_to_other_project(ancestor_redirected, importer_vmod_root, mod_name) {
+					return ancestor_redirected
+				}
+			}
 		}
 		// An explicit `.v.mod.stop` ends the walk: the directories above it are
 		// not part of this project, so a module up there is not what the import
@@ -30491,10 +30655,11 @@ fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string
 	}
 	// Standard-library dependencies must not resolve through the application's
 	// project root. Importer-local modules and explicit search paths still apply.
-	if project_root.len > 0
+	project_import := project_root.len > 0
 		&& (importing_file.len == 0
 			|| !real_path_is_in_dir(import_dir_real_path(os.dir(importing_file)),
-				import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib')))) {
+				import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib'))))
+	if project_import {
 		if alias_path := resolve_local_module_alias_path(project_root, top_name, mod_name) {
 			return alias_path
 		}
@@ -30502,14 +30667,69 @@ fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string
 		if module_path_has_v_sources(project_path, prefs) {
 			return project_path
 		}
+		// The project itself can be the imported module: with `base_url`, its
+		// submodules live under its source folder, not beside `v.mod`.
+		redirected := pref.base_url_submodule_candidate(project_root, mod_name)
+		if redirected != '' {
+			if module_path_has_v_sources(redirected, prefs) {
+				return redirected
+			}
+		}
 	}
 	// Preserve the existing resolver priority: explicit local `modules/` and
 	// project-root modules precede a module beside the importing file.
 	if importing_file.len > 0 {
-		relative_path := os.join_path_single(os.dir(importing_file), mod_path)
+		importer_dir := os.dir(importing_file)
+		relative_path := os.join_path_single(importer_dir, mod_path)
 		if module_path_has_v_sources(relative_path, prefs) {
 			return relative_path
 		}
+		relative_redirected := pref.base_url_redirected_module_candidate(importer_dir, mod_name)
+		if relative_redirected != '' {
+			if module_path_has_v_sources(relative_redirected, prefs) {
+				return relative_redirected
+			}
+		}
+	}
+	if project_import && importing_file.len > 0 {
+		return resolve_project_sibling_module_path(prefs, mod_path, importing_file, project_root)
+	}
+	return ''
+}
+
+// resolve_project_sibling_module_path keeps a project's adjacent modules ahead of
+// vlib even when the entry source is a test in just one of those modules.
+fn resolve_project_sibling_module_path(prefs &pref.Preferences, mod_path string, importing_file string, project_root string) string {
+	importer_dir := import_dir_real_path(os.dir(importing_file))
+	root := import_dir_real_path(project_root)
+	root_prefix := root.trim_right(os.path_separator) + os.path_separator
+	if importer_dir != root && !importer_dir.starts_with(root_prefix) {
+		// Installed dependencies retain their own existing lookup order.
+		return ''
+	}
+	parent := os.dir(importer_dir)
+	if parent == importer_dir || pref.is_module_search_stop_dir(importer_dir)
+		|| pref.is_retired_modules_namespace(parent, prefs.module_resolution_root) {
+		return ''
+	}
+	if parent != root && !parent.starts_with(root_prefix)
+		&& (os.is_file(os.join_path_single(root, 'v.mod'))
+			|| util.is_project_boundary_dir(importer_dir)) {
+		// An inferred entry directory may use its immediate siblings. A manifest
+		// or checkout boundary makes outside siblings separate projects instead.
+		return ''
+	}
+	path := os.join_path_single(parent, mod_path)
+	// A nested module may import a standard module with the same short name.
+	if path != importer_dir && module_path_has_v_sources(path, prefs) {
+		// A directory of programs (e.g. examples/wasm) must not shadow a library.
+		// Leave mixed or mismatched module declarations to normal validation.
+		files := module_dir_v_files(prefs, v3_directory_source_root(path))
+		if os.file_name(path) != 'main' && files.len > 0
+			&& files.all(declared_module_in_file(it) in ['', 'main']) {
+			return ''
+		}
+		return path
 	}
 	return ''
 }
@@ -30571,6 +30791,12 @@ fn resolve_module_path_in_roots(prefs &pref.Preferences, mod_name string, mod_pa
 		module_path := os.join_path_single(root, mod_path)
 		if module_path_has_v_sources(module_path, prefs) {
 			return module_path
+		}
+		global_redirected := pref.base_url_redirected_module_candidate(root, mod_name)
+		if global_redirected != '' {
+			if module_path_has_v_sources(global_redirected, prefs) {
+				return global_redirected
+			}
 		}
 	}
 	return ''
