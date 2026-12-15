@@ -2032,7 +2032,6 @@ vlib/v/tests/structs/struct_eq_op_test.v
 vlib/v/tests/structs/struct_equality_test.v
 vlib/v/tests/structs/struct_field_array_index_test.v
 vlib/v/tests/structs/struct_field_default_fn_type_value_init_test.v
-vlib/v/tests/structs/struct_field_default_global_test.v
 vlib/v/tests/structs/struct_field_default_union_of_structs_marked_with_noinit_test.v
 vlib/v/tests/structs/struct_field_default_value_interface_cast_test.v
 vlib/v/tests/structs/struct_field_default_value_optional_test.v
