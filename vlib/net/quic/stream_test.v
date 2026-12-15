@@ -193,12 +193,14 @@ fn test_send_half_reset_from_ready() {
 	assert h.error_code or { 0 } == 7
 }
 
+const recv_half_data = [u8(1), 2, 3, 4, 5]
+
 fn test_recv_half_state_transitions_data_then_fin() {
 	mut h := StreamRecvHalf{
 		reassembler: new_stream_reassembler()
 	}
 	assert h.state == .recv
-	h.note_data(0, [u8(1), 2, 3])!
+	h.note_data(0, recv_half_data[..3])!
 	assert h.state == .recv // final size still unknown
 
 	h.note_size_known(3)!
@@ -212,7 +214,7 @@ fn test_recv_half_state_transitions_fin_before_all_data() {
 	h.note_size_known(5)!
 	assert h.state == .size_known // final size known, but no data yet
 
-	h.note_data(0, [u8(1), 2, 3, 4, 5])!
+	h.note_data(0, recv_half_data)!
 	assert h.state == .data_recvd
 }
 
@@ -259,7 +261,7 @@ fn test_recv_half_reset_recvd_rejects_final_size_smaller_than_already_received()
 	mut h := StreamRecvHalf{
 		reassembler: new_stream_reassembler()
 	}
-	h.note_data(0, [u8(1), 2, 3, 4, 5])!
+	h.note_data(0, recv_half_data)!
 	h.mark_reset_recvd(4, 3) or {
 		assert err.msg().contains('FINAL_SIZE_ERROR')
 		return
@@ -290,7 +292,7 @@ fn test_recv_half_reset_recvd_is_not_clobbered_by_a_reordered_data_frame() {
 		reassembler: new_stream_reassembler()
 	}
 	h.mark_reset_recvd(4, 10)!
-	h.note_data(0, [u8(1), 2, 3, 4, 5])!
+	h.note_data(0, recv_half_data)!
 	assert h.state == .reset_recvd
 }
 

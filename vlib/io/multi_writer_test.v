@@ -21,25 +21,16 @@ fn test_multi_writer_write_error() {
 	assert false
 }
 
-struct TestWriter {
-pub mut:
-	bytes []u8
-}
+struct TestWriter {}
 
 fn (mut w TestWriter) write(buf []u8) !int {
-	w.bytes << buf
 	return buf.len
 }
 
-struct TestIncompleteWriter {
-pub mut:
-	bytes []u8
-}
+struct TestIncompleteWriter {}
 
 fn (mut w TestIncompleteWriter) write(buf []u8) !int {
-	b := buf[..buf.len - 1]
-	w.bytes << b
-	return b.len
+	return if buf.len > 0 { buf.len - 1 } else { 0 }
 }
 
 struct TestErrorWriter {}

@@ -1,0 +1,63 @@
+---
+name: v-doc
+description: Read, generate and audit V API docs with v doc, v missdoc and v check-md.
+license: MIT
+---
+
+# V documentation
+
+## Read a module or declaration
+
+Use a module name or a local directory. Add a declaration name to narrow the output.
+For example, use `v doc os File` to see the type and its methods.
+
+```sh
+v doc os
+v doc -no-color os File
+v doc -all mymod/              # include private declarations
+v doc -os cross mymod/         # include platform-specific declarations
+```
+
+## Export documentation
+
+Use `-o -` to send Markdown or JSON to standard output. Give HTML a directory
+to keep the module pages and search index together. Use `-m` on a parent directory
+to document its modules together.
+
+```sh
+v doc -f md -o - math
+v doc -f json -o - math
+v doc -f html -o docs/ math
+v doc -m -os cross -f html -o docs/ src/
+```
+
+Open the module's HTML page to browse its declarations. The links in
+`search_index.js` point to sections of those pages.
+
+## Write and check comments
+
+Put the comment immediately above the declaration and start it with the function name.
+Keep examples small enough to check independently.
+
+```v ignore
+// twice doubles a number.
+// Example: assert 1 + 1 == 2
+pub fn twice(n int) int {
+	return n * 2
+}
+```
+
+```sh
+v missdoc src/                # find undocumented public functions
+v missdoc -p src/             # include private functions
+v check-md README.md          # check V examples in Markdown
+v doc -check-examples mymod/  # compile example comments without running them
+```
+
+The CLI checks for this guide live in `vlib/v/skills/doc_workflow_test.v`.
+
+## Related skills
+
+- [V tools](../v-tools/SKILL.md)
+- [Build and test workflow](../v-workflow/SKILL.md)
+- [V language](../v-lang/SKILL.md)

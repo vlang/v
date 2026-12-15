@@ -168,30 +168,29 @@ static int program_of(pid_t pid, char *program, size_t size) {
 	return 1;
 }
 
-static void hold_test(pid_t pid) {
+/* Only fork needs to wait for exec. The command line can be empty during exec. */
+static int fork_started_test(pid_t pid, const char *name) {
+	char own[4096], other[4096];
+	if (!program_of(getpid(), own, sizeof(own))) {
+		return 0;
+	}
+	for (int i = 0; i < 500; i++) {
+		if (program_of(pid, other, sizeof(other)) && strcmp(own, other) != 0) {
+			return strstr(other, name) != 0;
+		}
+		short_pause();
+	}
+	return 0;
+}
+
+static void hold_test(pid_t pid, const char *program) {
 	const char *hold = getenv("VTEST_SPAWN_HOLD");
 	const char *name = getenv("VTEST_SPAWN_HOLD_NAME");
 	const char *ready = getenv("VTEST_SPAWN_HOLD_READY");
 	if (pid <= 0 || !hold || !name || !ready) {
 		return;
 	}
-	char own[4096], other[4096];
-	if (!program_of(getpid(), own, sizeof(own))) {
-		return;
-	}
-	/* until the child has become another program, it has the command line of this one */
-	int is_the_test = 0;
-	for (int i = 0; i < 500; i++) {
-		if (!program_of(pid, other, sizeof(other))) {
-			return;
-		}
-		if (strcmp(own, other) != 0) {
-			is_the_test = strstr(other, name) != 0;
-			break;
-		}
-		short_pause();
-	}
-	if (!is_the_test) {
+	if (program ? !strstr(program, name) : !fork_started_test(pid, name)) {
 		return;
 	}
 	for (int i = 0; i < 6000 && access(ready, F_OK) != 0; i++) {
@@ -213,7 +212,7 @@ static void hold_test(pid_t pid) {
 pid_t fork(void) {
 	pid_t (*real_fork)(void) = dlsym(RTLD_NEXT, "fork");
 	pid_t pid = real_fork();
-	if (pid > 0) hold_test(pid);
+	if (pid > 0) hold_test(pid, NULL);
 	return pid;
 }
 
@@ -221,7 +220,7 @@ int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *
 		const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
 	__typeof__(&posix_spawn) real_spawn = dlsym(RTLD_NEXT, "posix_spawn");
 	int rc = real_spawn(pid, path, actions, attr, argv, envp);
-	if (rc == 0 && pid) hold_test(*pid);
+	if (rc == 0 && pid) hold_test(*pid, path);
 	return rc;
 }
 '
@@ -279,7 +278,8 @@ fn test_interrupting_the_runner_while_it_starts_a_test_ends_that_test_too() {
 		runner.signal_pgkill()
 		runner.close()
 	}
-	assert held, 'the runner was not held after starting the test: ${runner.stdout_slurp()}'
+	// Reading the live runner's output to EOF here would block the cleanup above.
+	assert held, 'runner ${runner.pid} was not held (test ${test_pid}, child ${child_pid})'
 	assert child_pid > 0 && test_pid > 0
 	assert process_is_alive(test_pid) && process_is_alive(child_pid)
 	interrupt := interrupt_process_group(runner.pid)
