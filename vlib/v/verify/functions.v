@@ -111,6 +111,17 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		return g.failure(node, 'reference parameters do not support contracts or named returns')
 	}
 	result_name := node.typ_text()
+	if return_bindings.len == 0 && result_name.starts_with('(') && result_name.ends_with(')') {
+		// Unnamed slots are numbered. Contracts cannot name them.
+		for i, part in result_name[1..result_name.len - 1].split(',') {
+			typ := g.scalar(node, part.trim_space())!
+			if typ != .boolean && !typ.is_integer() && !typ.is_float() {
+				return g.failure(node, 'multiple returns require bool, integer or float slots')
+			}
+			return_bindings << ReturnBinding{ name: i.str(), typ: typ }
+		}
+		if return_bindings.len < 2 { return g.failure(node, 'unsupported multiple return type') }
+	}
 	mode := if result_name.starts_with('?') || result_name.starts_with('!') {
 		result_name[..1]
 	} else {
@@ -211,6 +222,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.validation_constants = []DeferredConstant{}
 	g.uses_arrays = false
 	g.uses_floats = false
+	g.uses_reals = false
 	g.constant_values = map[string]Value{}
 	g.constant_stack = []string{}
 	mut dependencies := []string{}
@@ -277,14 +289,32 @@ fn (mut g Generator) check_return(return_node &flat.Node, value Value, state Sta
 }
 
 fn (mut g Generator) check_named_return(node &flat.Node, mut state State) ! {
+	mut bindings := g.entry_bindings.clone()
+	if node.children_count == 1 && g.a.child_node(node, 0).kind == .call {
+		// Forward every slot of a multiple-return call.
+		mut outputs := []Value{}
+		g.call_with_results(g.a.child_node(node, 0), mut state, true, false, mut outputs)!
+		if outputs.len != g.return_bindings.len {
+			return g.failure(node, 'forwarded call returns the wrong number of values')
+		}
+		for i, slot in g.return_bindings {
+			if outputs[i].typ != slot.typ {
+				return g.failure(node, 'forwarded call returns different slot types')
+			}
+			bindings[slot.name] = Binding{ value: outputs[i] }
+		}
+		after := g.run_defers(state)!
+		mut post := State{ bindings: bindings, path: after.path }
+		g.check_postconditions(node, mut post)!
+		return
+	}
 	if node.children_count != g.return_bindings.len {
-		return g.failure(node, 'named returns require one explicit expression per slot')
+		return g.failure(node, 'multiple returns require one explicit expression per slot')
 	}
 	mut has_value_branch := false
 	for id in g.a.children_of(node) {
 		if g.contains_value_branch(id) { has_value_branch = true }
 	}
-	mut bindings := g.entry_bindings.clone()
 	for i, slot in g.return_bindings {
 		value := g.expression(g.a.child(node, i), mut state)!
 		if has_value_branch && value.promoted {
@@ -344,12 +374,15 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		return g.failure(node, 'calls through local bindings are unsupported')
 	}
 	argument_ids << g.a.children_of(node)[1..]
-	declaration := g.functions[target] or {
-		return g.failure(node, 'unknown function `${target}`')
+	is_group := target in g.override_groups
+	declaration := if is_group {
+		g.override_function(node, target)!
+	} else {
+		g.functions[target] or { return g.failure(node, 'unknown function `${target}`') }
 	}
 	function := if concrete == .void { declaration } else { declaration.specialize(concrete) }
 	if named != (function.return_bindings.len > 0) {
-		return g.failure(node, 'named multiple returns require direct destructuring of a contracted call')
+		return g.failure(node, 'multiple returns require direct destructuring or forwarding of the call')
 	}
 	if argument_ids.len != function.parameters.len {
 		return g.failure(node, 'wrong argument count for `${function.name}`')
@@ -389,6 +422,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	expand := callee.kind in [.selector, .index]
 		|| function.parameters.any(it.typ == .reference || it.record_name in g.interfaces)
 		|| (worker && function.requires.len + function.ensures.len == 0)
+	if is_group && (function.return_mode != '' || expand) {
+		return g.failure(node, 'calls to target-specific declarations cannot be expanded')
+	}
 	if function.return_mode != '' || (expand && function.result_type != .void) {
 		value := g.inline_result(function, mut contract)!
 		state.path = contract.path
@@ -459,4 +495,75 @@ fn (mut g Generator) check_descent(node &flat.Node, measure string, mut contract
 	}
 	g.obligation(node, 'recursive call decreases `${measure}` within the nonnegative integers', condition, contract.path)
 	contract.path = g.path_and(contract.path, condition)
+}
+
+// is_builtin_panic reports a direct call of V's builtin `panic` with one argument.
+// Declaring another `panic` in module main is a compiler error; other modules'
+// declarations are qualified before translation.
+fn (g &Generator) is_builtin_panic(call &flat.Node, local bool) bool {
+	if call.kind != .call || call.children_count != 2 || local || 'panic' in g.functions {
+		return false
+	}
+	callee := g.a.child_node(call, 0)
+	return callee.kind == .ident && callee.value == 'panic' && callee.children_count == 0
+}
+
+// builtin_panic evaluates the message and ends the path. A panic terminates the
+// program without running defers or postconditions; it is a specified outcome,
+// not a safety goal. Use a precondition to show that a panic is unreachable.
+fn (mut g Generator) builtin_panic(call &flat.Node, mut state State) ! {
+	if g.in_contract || g.constant_stack.len != 0 {
+		return g.failure(call, 'panic is unsupported in contracts and constants')
+	}
+	message := g.expression(g.a.child(call, 1), mut state)!
+	if message.typ != .text {
+		return g.failure(call, 'panic requires a string message')
+	}
+	state.path = 'false'
+}
+
+// override_function returns the shared interface of a function's target-specific
+// declarations. Callers use only this interface, never one particular body.
+fn (g &Generator) override_function(node &flat.Node, name string) !Function {
+	members := g.override_groups[name]
+	first := g.functions[members[0]] or {
+		return g.failure(node, 'unavailable declaration of `${name}`')
+	}
+	for member in members[1..] {
+		other := g.functions[member] or {
+			return g.failure(node, 'unavailable declaration of `${name}`')
+		}
+		if !g.same_interface(first, other) {
+			return g.failure(node, 'target-specific declarations of `${name}` differ in signature or contract')
+		}
+	}
+	return Function{
+		...first
+		name: name
+	}
+}
+
+fn (g &Generator) same_interface(a Function, b Function) bool {
+	if a.template_name != '' || b.template_name != '' || a.return_mode != b.return_mode
+		|| a.result_type != b.result_type || a.result_record != b.result_record
+		|| a.parameters.len != b.parameters.len || a.return_bindings != b.return_bindings
+		|| a.requires.len != b.requires.len || a.ensures.len != b.ensures.len {
+		return false
+	}
+	for i, p in a.parameters {
+		q := b.parameters[i]
+		if p.name != q.name || p.typ != q.typ || p.record_name != q.record_name
+			|| p.element_type != q.element_type || p.fixed_length != q.fixed_length {
+			return false
+		}
+	}
+	for i, clause in a.requires {
+		if g.source_text(g.a.node(clause)) != g.source_text(g.a.node(b.requires[i])) {
+			return false
+		}
+	}
+	for i, clause in a.ensures {
+		if g.source_text(g.a.node(clause)) != g.source_text(g.a.node(b.ensures[i])) { return false }
+	}
+	return true
 }

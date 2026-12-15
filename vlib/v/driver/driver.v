@@ -3378,20 +3378,90 @@ fn c_error_report_url(is_test bool) string {
 
 fn c_error_report_diagnostic(output string) string {
 	// Keep the primary diagnostic and leave the source excerpt printed below it local.
-	for line in output.split_into_lines() {
+	mut apple_undefined_symbols := false
+	lines: for line in output.split_into_lines() {
 		trimmed := line.trim_space()
+		if trimmed.starts_with('Undefined symbols for architecture ') {
+			apple_undefined_symbols = true
+			continue
+		}
+		if apple_undefined_symbols && trimmed.starts_with('"') {
+			if end := trimmed.index('", referenced from:') {
+				diagnostic := c_error_report_linker_message('undefined symbol: ${trimmed[1..end]}')
+				if diagnostic != '' {
+					return diagnostic
+				}
+				continue
+			}
+		}
+		// GNU ld does not prefix unresolved symbols or missing libraries with `error:`.
+		// Retain only the message after the location, never the object/source path.
+		for marker in ['undefined reference to ', 'undefined symbol: ', 'cannot find -l',
+			'library not found for -l', 'unable to find library -l'] {
+			if offset := trimmed.index(marker) {
+				if offset == 0 || trimmed[..offset].ends_with(': ') {
+					if trimmed.contains('|') {
+						continue lines
+					}
+					diagnostic := c_error_report_linker_message(trimmed[offset..])
+					if diagnostic != '' {
+						return diagnostic
+					}
+					// Do not let the generic error extractor return a rejected linker message.
+					continue lines
+				}
+			}
+		}
+		mut diagnostic := ''
 		if trimmed.starts_with('error:') || trimmed.starts_with('error ')
 			|| trimmed.starts_with('fatal error') {
-			return trimmed
+			diagnostic = trimmed
+		} else if offset := trimmed.index(': fatal error') {
+			diagnostic = trimmed[offset + 2..]
+		} else if offset := trimmed.index(': error') {
+			diagnostic = trimmed[offset + 2..]
 		}
-		if offset := trimmed.index(': fatal error') {
-			return trimmed[offset + 2..]
+		if c_error_report_is_exit_summary(diagnostic) {
+			// The exit summary alone cannot identify a compiler or linker defect.
+			continue
 		}
-		if offset := trimmed.index(': error') {
-			return trimmed[offset + 2..]
+		if diagnostic != '' {
+			return diagnostic
 		}
 	}
 	return ''
+}
+
+// c_error_report_is_exit_summary reports whether a diagnostic only repeats a subprocess exit
+// status, such as collect2's `ld returned 1 exit status` or GCC lto-wrapper's
+// `/usr/bin/cc returned 1 exit status` (which also names a local compiler path).
+// The underlying cause, when the toolchain printed one, appears on an earlier line.
+fn c_error_report_is_exit_summary(diagnostic string) bool {
+	if diagnostic.starts_with('error: linker command failed with exit code ')
+		|| diagnostic == 'error: lto-wrapper failed' {
+		return true
+	}
+	if !diagnostic.ends_with(' exit status') {
+		return false
+	}
+	message := if diagnostic.starts_with('error: ') {
+		diagnostic['error: '.len..]
+	} else if diagnostic.starts_with('fatal error: ') {
+		diagnostic['fatal error: '.len..]
+	} else {
+		return false
+	}
+	return message.contains(' returned ')
+}
+
+fn c_error_report_linker_message(message string) string {
+	// Linker messages can contain an input path instead of a symbol/library name.
+	// Do not upload those, source gutters, or arbitrarily long symbol descriptions.
+	if message.len > 1024 || message.contains('/') || message.contains('\\')
+		|| message.contains('|') {
+		return ''
+	}
+	return 'error: ${message}'
 }
 
 fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, compiler string, output string, is_test bool) {
@@ -3436,6 +3506,8 @@ fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, 
 // test compiles do not outlive it.
 fn run_test_binary(bin_file string, args []string) int {
 	mut environment := run_environment()
+	// Tests compile ordinary temporary programs too; keep their expected failures local.
+	environment[c_error_report_disabled_env] = '1'
 	mut session := testsession.begin_run(mut environment)
 	defer {
 		session.end()
@@ -3666,22 +3738,29 @@ fn resolve_v3_version_executable(version_name string) !string {
 	}
 	for name in names {
 		if found_path := os.find_abs_path_of_executable(name) {
-			return found_path
+			return os.real_path(found_path)
 		}
 	}
 	normalized := normalize_v3_vvmrc_version(raw_version)
-	mut paths := [os.join_path('/usr/lib/v', normalized, 'bin', 'v'),
-		os.join_path('/usr/local/bin', 'v${normalized}')]
+	mut exe_suffix := ''
+	$if windows {
+		exe_suffix = '.exe'
+	}
+	mut paths := []string{}
+	$if !windows {
+		paths << os.join_path('/usr/lib/v', normalized, 'bin', 'v')
+		paths << os.join_path('/usr/local/bin', 'v${normalized}')
+	}
 	for env_name in ['VVM_HOME', 'VVM_DIR'] {
 		vvm_root := os.getenv(env_name).trim_space()
 		if vvm_root.len > 0 {
-			paths << os.join_path(vvm_root, normalized, 'bin', 'v')
-			paths << os.join_path(vvm_root, 'versions', normalized, 'bin', 'v')
+			paths << os.join_path(vvm_root, normalized, 'bin', 'v' + exe_suffix)
+			paths << os.join_path(vvm_root, 'versions', normalized, 'bin', 'v' + exe_suffix)
 		}
 	}
 	for path in paths {
 		if os.is_file(path) {
-			return path
+			return os.real_path(path)
 		}
 	}
 	return error('V executable for `${raw_version}` was not found')
@@ -4132,6 +4211,11 @@ struct V3CCompilerFlagOptions {
 	static_link            bool
 	// race marks a `-race` build, which ThreadSanitizer instruments.
 	race bool
+	// Native split builds of the compiler can use the host linker for ThinLTO.
+	parallel_selfhost bool
+	// lto_link is how the link of a `-flto` build reads LLVM bitcode; see
+	// v3_windows_clang_lto_link.
+	lto_link V3LtoLink
 }
 
 struct V3CCompilerFlagPlan {
@@ -4254,14 +4338,7 @@ fn publish_v3_parallel_c_cache_object(local_object string, cache_object string) 
 		os.rm(temporary_path) or {}
 	}
 	os.cp(local_object, temporary_path)!
-	// Both paths are inside the cache directory, so rename cannot fall back to
-	// exposing a partially copied object across filesystems.
-	$if windows {
-		// `os.rename` cannot replace an object that another build published first.
-		windows_replace_file(temporary_path, cache_object)!
-	} $else {
-		os.rename(temporary_path, cache_object)!
-	}
+	os.rename(temporary_path, cache_object)!
 }
 
 fn v3_parallel_c_unit_source(header_path string, body string, owner bool, is_shared bool) string {
@@ -5294,6 +5371,10 @@ fn v3_shared_exports_data_names(a &flat.FlatAst) []string {
 	return names
 }
 
+fn v3_has_explicit_lto_flag(flags []string) bool {
+	return flags.any(it == '-flto' || it.starts_with('-flto=') || it == '-fno-lto')
+}
+
 fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	omit_libc := options.no_system_libc || (options.is_freestanding && !options.freestanding_with_libc)
 	mut before_inputs := options.environment_c_flags.clone()
@@ -5315,10 +5396,22 @@ fn v3_c_compiler_flag_plan(options V3CCompilerFlagOptions) V3CCompilerFlagPlan {
 	// clang 15 and older instrument struct copies as calls of the C library's `memcpy`,
 	// which link time optimization turns back into plain loads and stores, so the race
 	// detector would miss every race on a string, array or struct value.
-	before_inputs << if options.is_o || omit_libc || options.race {
-		optimization_flags.filter(it != '-flto')
-	} else {
-		optimization_flags
+	lto := '-flto' in optimization_flags && !options.is_o && !omit_libc && !options.race
+		&& options.lto_link != .without_lto
+	before_inputs << optimization_flags.filter(it != '-flto' || lto)
+	if lto && options.lto_link == .lld {
+		before_inputs << '-fuse-ld=lld'
+	}
+	// ThinLTO lets Clang inline hot compiler helpers across the generated C units.
+	// Honor explicit LTO flags from any of the compile or link flag sources.
+	if options.parallel_selfhost && options.parallel_cc && options.c_compiler == 'clang'
+		&& options.target_os == 'macos' && options.target_arch == 'arm64' && options.is_prod
+		&& !options.no_prod_options && !options.is_shared && !options.is_o && !omit_libc
+		&& !options.is_freestanding && !options.race
+		&& !v3_has_explicit_lto_flag(before_inputs)
+		&& !v3_has_explicit_lto_flag(options.dependencies)
+		&& !v3_has_explicit_lto_flag(options.link_ld_flags) {
+		before_inputs << '-flto=thin'
 	}
 	if options.pic_flag.len > 0 {
 		before_inputs << options.pic_flag
@@ -12038,6 +12131,7 @@ fn native_freestanding_uses_bare_dir(prefs &pref.Preferences) bool {
 pub fn run(args []string) {
 	apply_v3_default_diagnostic_color()
 	compiler_errors.set_json_output(false)
+	compiler_errors.set_agent_errors(false)
 	if args.len == 0 {
 		eprintln(cli_usage())
 		exit(1)
@@ -12729,6 +12823,10 @@ pub fn run(args []string) {
 		} else if args[i] == '-json-errors' {
 			// Prints each diagnostic as a line of JSON, for the tools that read them.
 			compiler_errors.set_json_output(true)
+			i++
+		} else if args[i] in ['-agent-errors', '-ai-diagnostics', '-agent-diagnostics'] {
+			// Prints each diagnostic as a self-contained agent diagnostic payload.
+			compiler_errors.set_agent_errors(true)
 			i++
 		} else if args[i] == '-apk' {
 			// Accepted V1 compatibility switches. V3 always emits direct C,
@@ -13790,7 +13888,6 @@ pub fn run(args []string) {
 	prefs.error_c_std_downgrade = error_downgrade
 	prefs.no_std = no_std
 	c_object_cache_stats.error_c_std_downgrade = error_downgrade
-	prefs.c99 = pref.c_std_is_strict(prefs.c_std, prefs.c_extensions)
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.enable_globals = enable_globals_compat
@@ -14431,6 +14528,10 @@ pub fn run(args []string) {
 	program_cache_enabled := !cache_with_tcc && persistent_program_cache
 	mut cache_no_parallel_cgen := current_no_parallel
 	mut p := parser.Parser.new(prefs)
+	mut source_owner := track_parser_sources(p)
+	defer {
+		source_owner.release()
+	}
 	p.enable_import_diagnostics()
 	// A diagnostics server only asks of its sources whether they still hold what
 	// it read (see token.File.index_lines_with_quick_sum): builtin too.
@@ -16185,6 +16286,9 @@ pub fn run(args []string) {
 					fatal_errors, check_only, message_limit, skip_notices)
 				exit(1)
 			}
+			// Evaluation above calls these instances by the names the check gave them;
+			// only the runtime program needs them lowered.
+			erase_meta_library_instances(mut a, &pre_tc)
 			if !is_repl && !pre_tc.valid_diagnostic_fast {
 				// A function used to compute a value is used source code, even though
 				// its execution is absent from the runtime dependency graph.
@@ -18583,7 +18687,7 @@ pub fn run(args []string) {
 			&& '-Werror=implicit-function-declaration' !in program_warn_args {
 			program_warn_args << '-Werror=implicit-function-declaration'
 		}
-		c_flag_options := V3CCompilerFlagOptions{
+		mut c_flag_options := V3CCompilerFlagOptions{
 			environment_c_flags:    environment_c_flags
 			link_ld_flags:          shared_link_ld_flags
 			target_args:            target_args
@@ -18616,8 +18720,22 @@ pub fn run(args []string) {
 			freestanding_with_libc: 'v_bare_libc' in prefs.user_defines
 			static_link:            'v_bare_static' in prefs.user_defines
 			race:                   race
+			parallel_selfhost:      cmd_v_build && use_parallel_c_compilation
+				&& host_target.os == target.os && host_target.arch == target.arch
 		}
-		c_flag_plan := v3_c_compiler_flag_plan(c_flag_options)
+		mut c_flag_plan := v3_c_compiler_flag_plan(c_flag_options)
+		if effective_c_compiler == 'clang' && prefs.normalized_target_os() == 'windows'
+			&& !c_only && !output_cross_c && '-flto' in c_flag_plan.before_inputs {
+			// Only a clang that targets MinGW is probed, and only for a `-flto` link.
+			lto_link := v3_windows_clang_lto_link(c_compiler, c_flag_options, cc_dir)
+			if lto_link != .default_linker {
+				c_flag_options = V3CCompilerFlagOptions{
+					...c_flag_options
+					lto_link: lto_link
+				}
+				c_flag_plan = v3_c_compiler_flag_plan(c_flag_options)
+			}
+		}
 		large_c_flag_options := V3CCompilerFlagOptions{
 			...c_flag_options
 			large_c_unit:   true
@@ -19796,6 +19914,11 @@ Please install the corresponding development package/libraries and make sure the
 		if program_executable_enabled && program_link_inputs.taken
 			&& v3_files_keep_identities(user_files, user_file_identities)
 			&& prepare_v3_cache_external_inputs(mut cache_state, &native_inputs, &native_closure) {
+			// A build-local object has no reusable dependency manifest and is
+			// deleted with the staging directory. It cannot certify a later link.
+			if c_object_cache_stats.temporary_objects.len > 0 && program_link_inputs.unknown.len == 0 {
+				program_link_inputs.unknown = v3_native_header_cache_bypass
+			}
 			if program_link_inputs.relative_paths && program_executable_output_dir.len == 0
 				&& program_link_inputs.unknown.len == 0 {
 				// What such a path names depends on where the output goes, and that
@@ -21384,6 +21507,11 @@ fn prune_cached_native_function_prototypes(source string, state &V3ModuleCacheSt
 			}
 		}
 	}
+	if declared_functions.len == 0 && prune_of_no_native_prototypes_keeps(source) {
+		// With no native function declared, the walk below would copy every line
+		// of the whole program's declarations, once for each such module.
+		return source
+	}
 	mut out := strings.new_builder(source.len)
 	mut start := 0
 	for start < source.len {
@@ -21417,6 +21545,17 @@ fn prune_cached_native_function_prototypes(source string, state &V3ModuleCacheSt
 		start = next
 	}
 	return out.str()
+}
+
+// prune_of_no_native_prototypes_keeps tells whether prune_cached_native_function_prototypes
+// returns `source` as it is when no native function is declared: no cache guard is there to
+// resolve, and every line ends with `\n` already, the last one included.
+fn prune_of_no_native_prototypes_keeps(source string) bool {
+	if source.len == 0 {
+		return true
+	}
+	return source[source.len - 1] == `\n` && !source.contains_u8(`\r`)
+		&& !source.contains('#ifndef V3CACHE_PROGRAM_UNIT')
 }
 
 fn cached_native_function_prototype_name(line string) string {
@@ -30428,10 +30567,11 @@ fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string
 	}
 	// Standard-library dependencies must not resolve through the application's
 	// project root. Importer-local modules and explicit search paths still apply.
-	if project_root.len > 0
+	project_import := project_root.len > 0
 		&& (importing_file.len == 0
 			|| !real_path_is_in_dir(import_dir_real_path(os.dir(importing_file)),
-				import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib')))) {
+				import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib'))))
+	if project_import {
 		if alias_path := resolve_local_module_alias_path(project_root, top_name, mod_name) {
 			return alias_path
 		}
@@ -30447,6 +30587,39 @@ fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string
 		if module_path_has_v_sources(relative_path, prefs) {
 			return relative_path
 		}
+	}
+	if project_import && importing_file.len > 0 {
+		return resolve_project_sibling_module_path(prefs, mod_path, importing_file, project_root)
+	}
+	return ''
+}
+
+// resolve_project_sibling_module_path keeps a project's adjacent modules ahead of
+// vlib even when the entry source is a test in just one of those modules.
+fn resolve_project_sibling_module_path(prefs &pref.Preferences, mod_path string, importing_file string, project_root string) string {
+	importer_dir := import_dir_real_path(os.dir(importing_file))
+	root := import_dir_real_path(project_root)
+	root_prefix := root.trim_right(os.path_separator) + os.path_separator
+	if importer_dir != root && !importer_dir.starts_with(root_prefix) {
+		// Installed dependencies retain their own existing lookup order.
+		return ''
+	}
+	parent := os.dir(importer_dir)
+	if parent == importer_dir || pref.is_module_search_stop_dir(importer_dir)
+		|| pref.is_retired_modules_namespace(parent, prefs.module_resolution_root) {
+		return ''
+	}
+	if parent != root && !parent.starts_with(root_prefix)
+		&& (os.is_file(os.join_path_single(root, 'v.mod'))
+			|| util.is_project_boundary_dir(importer_dir)) {
+		// An inferred entry directory may use its immediate siblings. A manifest
+		// or checkout boundary makes outside siblings separate projects instead.
+		return ''
+	}
+	path := os.join_path_single(parent, mod_path)
+	// A nested module may import a standard module with the same short name.
+	if path != importer_dir && module_path_has_v_sources(path, prefs) {
+		return path
 	}
 	return ''
 }

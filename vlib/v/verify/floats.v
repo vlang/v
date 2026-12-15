@@ -13,6 +13,7 @@ fn (typ Scalar) fp_format() string {
 }
 
 fn (g &Generator) logic() string {
+	if g.uses_reals { return 'ALL' }
 	if g.uses_floats { return if g.uses_arrays { 'ALL' } else { 'QF_FPBV' } }
 	return if g.uses_arrays { 'QF_AUFBV' } else { 'QF_BV' }
 }
@@ -21,6 +22,9 @@ fn (g &Generator) logic() string {
 // binary64. The single division rounds the literal once, to nearest-even.
 fn (mut g Generator) float_literal(node &flat.Node) !Value {
 	text := node.value.replace('_', '')
+	if text.contains_any('eE') || text.replace('.', '').len > 15 {
+		return g.exact_float_literal(node, text)
+	}
 	digits := text.replace('.', '')
 	if text.count('.') != 1 || digits.len == 0 || digits.len > 15 || !digits.bytes().all(it >= 48 && it <= 57) {
 		return g.failure(node, 'expected a decimal float with at most 15 digits and no exponent')
@@ -33,7 +37,43 @@ fn (mut g Generator) float_literal(node &flat.Node) !Value {
 	return g.define('((_ to_fp 11 53) (_ bv${bits} 64))', .float64)
 }
 
-fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left Value, right Value, mut state State) !Value {
+// exact_float_literal rounds the literal's exact rational value once, to
+// nearest-even binary64, as a correctly rounding C compiler does.
+fn (mut g Generator) exact_float_literal(node &flat.Node, text string) !Value {
+	mantissa := text.to_lower_ascii().all_before('e')
+	exponent_text := if text.to_lower_ascii().contains('e') {
+		text.to_lower_ascii().all_after('e')
+	} else {
+		'0'
+	}
+	if mantissa.count('.') > 1 || exponent_text.trim_left('+-').len == 0
+		|| !exponent_text.trim_left('+-').bytes().all(it.is_digit()) || exponent_text.len > 5 {
+		return g.failure(node, 'unsupported float literal')
+	}
+	fraction := mantissa.all_after('.')
+	mut digits := mantissa.replace('.', '').trim_left('0')
+	if digits == '' { digits = '0' }
+	if !digits.bytes().all(it.is_digit()) || (fraction != mantissa && !fraction.bytes().all(it.is_digit())) {
+		return g.failure(node, 'unsupported float literal')
+	}
+	scale := exponent_text.int() - if mantissa.contains('.') { fraction.len } else { 0 }
+	if scale > 400 || scale < -800 {
+		return g.failure(node, 'float literal exponent is out of range')
+	}
+	real := if scale >= 0 {
+		'${digits}${'0'.repeat(scale)}.0'
+	} else {
+		'(/ ${digits}.0 1${'0'.repeat(-scale)}.0)'
+	}
+	g.uses_floats = true
+	g.uses_reals = true
+	return g.define('((_ to_fp 11 53) RNE ${real})', .float64)
+}
+
+fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left_value Value, right_value Value, mut state State) !Value {
+	// C converts an integer operand to the floating-point type.
+	left := g.integer_as_float(left_value, right_value.typ)
+	right := g.integer_as_float(right_value, left_value.typ)
 	if left.typ != right.typ {
 		return g.failure(node, 'floating-point operands require identical types')
 	}
@@ -60,4 +100,11 @@ fn (mut g Generator) float_binary(node &flat.Node, op flat.Op, left Value, right
 	}
 	result := if op in [.lt, .le, .gt, .ge] { Scalar.boolean } else { left.typ }
 	return g.define('(fp.${operation} ${args})', result)
+}
+
+fn (mut g Generator) integer_as_float(value Value, other Scalar) Value {
+	if !value.typ.is_integer() || !other.is_float() { return value }
+	source := g.actual_type(value)
+	conversion := if source.is_unsigned() { 'to_fp_unsigned' } else { 'to_fp' }
+	return g.define('((_ ${conversion} ${other.fp_format()}) RNE ${value.term})', other)
 }

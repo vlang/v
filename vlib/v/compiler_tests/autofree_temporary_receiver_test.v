@@ -1,6 +1,8 @@
 import os
 
-const autofree_temporary_receiver_source = r"struct Num { digits []u64 }
+const autofree_temporary_receiver_source = r"import time
+
+struct Num { digits []u64 }
 struct OptionalReference {
 mut:
  digit ?&u64
@@ -106,7 +108,21 @@ fn manual_probe() {
 fn skipped(enabled bool) {
  if enabled && make_probe().read() { assert false }
 }
+fn date_parts(date string) int {
+ if date.starts_with('M') {
+  parts := date[1..].split('.')
+  if parts.len != 3 { return -1 }
+  return parts[1].int()
+ }
+ return 0
+}
 fn main() {
+ assert date_parts('M3.2.0') == 2
+ assert date_parts('M3.2') == -1
+ assert date_parts('J1') == 0
+ // Keep time.parse_posix_rule reachable. Its sibling error returns used
+ // to drop the split result declared only inside the month branch.
+ _ := time.load_location('UTC')!
  eprintln('BEGIN temporary')
  temporary()
  eprintln('END temporary')

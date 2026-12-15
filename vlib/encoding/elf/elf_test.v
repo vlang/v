@@ -151,7 +151,7 @@ fn test_elf_rejects_bad_input() {
 	for i in 0 .. minimal_elf().len {
 		assert_bad_elf(minimal_elf()[..i])
 	}
-	for offset in [u64(1), 2147483647, 0xffffffffffffffff] {
+	for offset in [u64(1), 2147483647, 0xffffffffffffffff]! {
 		mut bad := minimal_elf()
 		tput_u64_at(mut bad, 40, offset)
 		assert_bad_elf(bad)
@@ -185,7 +185,7 @@ fn test_elf_rejects_malformed_symbol_tables() {
 	base := minimal_elf()
 	shoff := int(read_u64(base, 40)!)
 	sym_header := shoff + 3 * 64
-	for stride in [u64(0), 1, 23, 25, 0xffffffffffffffff] {
+	for stride in [u64(0), 1, 23, 25, 0xffffffffffffffff]! {
 		mut bad := base.clone()
 		tput_u64_at(mut bad, sym_header + 56, stride)
 		f := parse_bytes(bad)!
@@ -193,7 +193,7 @@ fn test_elf_rejects_malformed_symbol_tables() {
 			assert false, 'bad stride ${stride} must error'
 		}
 	}
-	for size in [u64(23), 47, 0xffffffffffffffff] {
+	for size in [u64(23), 47, 0xffffffffffffffff]! {
 		mut bad := base.clone()
 		tput_u64_at(mut bad, sym_header + 32, size)
 		f := parse_bytes(bad)!

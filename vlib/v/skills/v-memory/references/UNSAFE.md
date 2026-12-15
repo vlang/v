@@ -43,6 +43,27 @@ fn main() {
 }
 ```
 
+## Casting nil to a typed pointer
+
+The compiler rejects a direct cast from `nil` to a typed pointer outside `unsafe`.
+
+```v failcompile
+struct Box {}
+
+x := &Box(nil)
+println(isnil(x))
+```
+
+If an API needs a null pointer, keep the `unsafe` block around the null value.
+
+```v
+struct Box {}
+
+// This sentinel is only checked for nil and never dereferenced.
+x := &Box(unsafe { nil })
+assert isnil(x)
+```
+
 ## The discipline
 
 The V repository's own rule, and a good one:
