@@ -1,14 +1,7 @@
 import os
 
-const autofree_array_assign_source = 'fn make(n int) []int {
-	mut a := []int{cap: n}
-	for i in 0 .. n {
-		a << i
-	}
-	return a
-}
-
-fn main() {
+// Put the caller first so even a serial check needs the return summary.
+const autofree_array_assign_source = 'fn main() {
 	eprintln("BEGIN assign")
 	mut t := 0
 	for i in 0 .. 10 {
@@ -23,7 +16,7 @@ fn main() {
 	assert t == 85
 	eprintln("BEGIN used_after")
 	mut u := 0
-	for i in 0 .. 3 {
+	for _ in 0 .. 3 {
 		mut a := make(2)
 		b := make(5)
 		unsafe {
@@ -33,6 +26,14 @@ fn main() {
 	}
 	eprintln("END used_after")
 	assert u == 30
+}
+
+fn make(n int) []int {
+	mut a := []int{cap: n}
+	for i in 0 .. n {
+		a << i
+	}
+	return a
 }
 '
 

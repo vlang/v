@@ -383,38 +383,6 @@ fn ownership_clone_scope_frames(frames []OwnershipScopeFrame) []OwnershipScopeFr
 	return cloned
 }
 
-// ownership_scope_frames_merged clones `restored` scope frames for a frame
-// restore, keeping declaration registrations made after the restored snapshot
-// was taken. Without this, a restore around a nested block (an `unsafe` block
-// in a loop body is one) forgets the loop body's declarations, and scope-exit
-// drop recording then misses their destructors. Drop entries are still built
-// only for names owned and not moved at pop time, so carrying a registration
-// across a restore cannot free a binding the merged state no longer owns.
-fn ownership_scope_frames_merged(restored []OwnershipScopeFrame, current []OwnershipScopeFrame) []OwnershipScopeFrame {
-	mut frames := ownership_clone_scope_frames(restored)
-	for i, cur in current {
-		if i >= frames.len || cur.cur_fn != restored[i].cur_fn
-			|| cur.scope_id != restored[i].scope_id {
-			break
-		}
-		// Most restores have no new declarations. Only index names when the lists differ.
-		if cur.decl_order.len == 0 || cur.decl_order == restored[i].decl_order {
-			continue
-		}
-		mut seen := map[string]bool{}
-		for name in restored[i].decl_order {
-			seen[name] = true
-		}
-		for name in cur.decl_order {
-			if name !in seen {
-				seen[name] = true
-				frames[i].decl_order << name
-			}
-		}
-	}
-	return frames
-}
-
 fn new_ownership_state() &OwnershipState {
 	return &OwnershipState{
 		owned_vars:                       map[string]flat.NodeId{}
@@ -4028,7 +3996,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 	}
 	if tc.autofree_mode && unalias_type(tc.parse_type(fn_node.typ)) is Array {
 		has_return, all_fresh := tc.ownership_prescan_fresh_array_returns(fn_node, local_types)
-		if has_return && all_fresh {
+		if has_return && (all_fresh || tc.ownership_prescan_returns_local_array(fn_node)) {
 			st.own_summaries()
 			st.fresh_array_returns['${fn_name}\x01${tc.ownership_fn_decl_file(fn_node)}'] = true
 			st.mark_fn_return_owned(fn_name)
@@ -4084,6 +4052,61 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 		has_return = has_return || found
 	}
 	return has_return, true
+}
+
+// A parallel worker may check a caller before the function that builds the array.
+// Recognize a single local with fresh storage, appended to and returned at the end.
+fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node) bool {
+	if fn_node.children_count < 2 {
+		return false
+	}
+	last := tc.a.child_node(&fn_node, fn_node.children_count - 1)
+	if last.kind != .return_stmt || last.children_count != 1 {
+		return false
+	}
+	result := tc.a.child_node(last, 0)
+	if result.kind != .ident {
+		return false
+	}
+	mut declared := false
+	for i in 0 .. fn_node.children_count - 1 {
+		child := tc.a.child_node(&fn_node, i)
+		if child.kind == .decl_assign && child.children_count == 2
+			&& tc.ownership_expr_names_local(tc.a.child(child, 0), result.value) {
+			rhs := tc.a.child(child, 1)
+			if declared || tc.a.node(rhs).kind !in [.array_init, .array_literal]
+				|| !tc.ownership_array_uses_only_append(*tc.a.node(rhs), result.value, false) {
+				return false
+			}
+			typ := unalias_type(tc.resolve_type(rhs))
+			if typ !is Array || typ.elem_type is Unknown
+				|| tc.ownership_type_requires_destruction(typ.elem_type) {
+				return false
+			}
+			declared = true
+		} else if !tc.ownership_array_uses_only_append(*child, result.value, declared) {
+			return false
+		}
+	}
+	return declared
+}
+
+// An earlier return, alias or reassignment invalidates the freshness proof.
+fn (tc &TypeChecker) ownership_array_uses_only_append(node flat.Node, name string, declared bool) bool {
+	if node.kind == .return_stmt || (node.kind in [.ident, .param] && node.value == name) {
+		return false
+	}
+	for i in 0 .. node.children_count {
+		child := tc.a.child_node(&node, i)
+		if declared && i == 0 && node.kind == .infix && node.op == .left_shift
+			&& child.kind == .ident && child.value == name {
+			continue
+		}
+		if !tc.ownership_array_uses_only_append(*child, name, declared) {
+			return false
+		}
+	}
+	return true
 }
 
 // ownership_prescan_fresh_string_returns reports whether a function returns, and whether each
@@ -8205,7 +8228,7 @@ fn (mut tc TypeChecker) ownership_restore_frame(frame OwnershipFrame) {
 	st.array_lengths = frame.array_lengths.clone()
 	st.ownership_fn_value_vars = frame.fn_value_vars.clone()
 	st.pointer_index_aliases = frame.pointer_aliases.clone()
-	st.scope_frames = ownership_scope_frames_merged(frame.scope_frames, st.scope_frames)
+	st.scope_frames = ownership_clone_scope_frames(frame.scope_frames)
 	st.path_active = frame.path_active
 }
 
@@ -8637,9 +8660,6 @@ fn ownership_loop_borrows_without_locals(base OwnershipFrame, snapshot Ownership
 				&& name in base.scope_frames[i].names {
 				continue
 			}
-			// A frame restore can retain a drop registration after the local's
-			// lifetime ended. Only a live binding can shadow an outer loan.
-			saved := scope.names[name] or { continue }
 			for source in borrowed_vars.keys() {
 				borrows := borrowed_vars[source] or { continue }
 				mut remaining := []BorrowInfo{}
@@ -8655,6 +8675,7 @@ fn ownership_loop_borrows_without_locals(base OwnershipFrame, snapshot Ownership
 					borrowed_vars[source] = remaining
 				}
 			}
+			saved := scope.names[name] or { continue }
 			for previous in saved.borrows {
 				mut borrows := (borrowed_vars[previous.var_name] or { []BorrowInfo{} }).clone()
 				if previous.borrow !in borrows {
