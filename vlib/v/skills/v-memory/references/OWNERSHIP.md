@@ -75,6 +75,10 @@ fn main() {
 }
 ```
 
+Under `-ownership`, scope cleanup for an owned `shared` local acts on the wrapped value.
+This includes embedded destructors, as checked by
+`vlib/v/skills/ownership_shared_cleanup_test.v`.
+
 ## Move semantics
 
 Assigning an owned value to another variable moves it, and the source becomes
@@ -93,6 +97,23 @@ bug that in most languages shows up as a corrupted read.
 
 ## Borrowing
 
+Builtin array searches and `[]string.join()` borrow their inputs under `-ownership`:
+
+```v
+fn main() {
+	item := 'one'.clone()
+	values := ['one', 'two']
+	assert values.contains(item)
+	assert values.index(item) == 0
+	assert values.last_index(item) == 0
+	assert item == 'one'
+	separator := ', '.clone()
+	assert values.join(separator) == 'one, two'
+	assert separator == ', '
+	assert values.len == 2
+}
+```
+
 When you only need to read an owned value, take a reference instead of taking
 ownership:
 
@@ -110,6 +131,19 @@ fn main() {
 
 Taking `s` rather than `&s` would move it into the function, and the caller would
 be unable to use it afterwards.
+
+A local reference can stop borrowing after its last read. Here the move is valid because
+`println(*r)` is the final use of `r`.
+
+```v
+fn main() {
+	text := 'hello'.clone()
+	r := &text
+	println(*r)
+	moved := text
+	println(moved)
+}
+```
 
 An optional-field guard through a pointer or `mut` parameter copies its owning payload
 in ownership mode. The field stays present for later calls:
@@ -134,6 +168,37 @@ fn main() {
 	}
 	assert holder.has_name()
 	assert holder.has_name()
+}
+```
+
+An immutable receiver can unwrap a borrowed optional interface field with `or` when
+its implementations can be copied independently. The field stays available for later calls.
+
+```v
+interface Signer {
+	name() string
+}
+
+struct EdSigner {}
+
+fn (s EdSigner) name() string {
+	return 'Ed'
+}
+
+struct Context {
+	signer ?Signer
+}
+
+fn (ctx &Context) signer() !Signer {
+	return ctx.signer or { error('missing signer') }
+}
+
+fn main() {
+	ctx := Context{
+		signer: EdSigner{}
+	}
+	assert ctx.signer()!.name() == 'Ed'
+	assert ctx.signer()!.name() == 'Ed'
 }
 ```
 
@@ -356,6 +421,20 @@ source tree builds both ways. The suffix selects source files; it does not mark 
 other file as incompatible with owned arguments. User functions with by-value string
 parameters consume owned strings, while supported standard APIs borrow arguments
 that cannot escape through their return values.
+
+Under `-ownership`, `sha256.sum` and `crc32.sum` borrow the same byte array without consuming it.
+
+```v
+import crypto.sha256
+import hash.crc32
+
+fn main() {
+	data := [u8(97), 98, 99]
+	assert sha256.sum(data).len == 32
+	assert crc32.sum(data) == 0x352441c2
+	assert data.len == 3
+}
+```
 
 ## Is it worth turning on
 

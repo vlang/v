@@ -311,8 +311,8 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	// In effect, it allows you to block threads, until the semaphore, is posted by another thread.
 	// See also .post().
 	pub fn (mut sem Semaphore) wait() {
-		$if vrace ? {
-			defer {
+		defer {
+			$if vrace ? {
 				vrace_acquire(&sem.sem)
 			}
 		}

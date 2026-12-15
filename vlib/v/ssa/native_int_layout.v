@@ -39,6 +39,14 @@ fn (mut b Builder) materialize_native_string_literals() {
 	}
 }
 
+struct StringLiteralInit {
+	value ValueID
+	start int
+	end   int
+mut:
+	block BlockID
+}
+
 fn (mut b Builder) materialize_function_string_literals(function Function) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	if function.blocks.len == 0 {
@@ -46,7 +54,9 @@ fn (mut b Builder) materialize_function_string_literals(function Function) {
 	}
 	entry := function.blocks[0]
 	original_entry := b.m.blocks[entry].instrs.clone()
-	mut replacements := map[ValueID]ValueID{}
+	mut replacements := map[ValueID]int{}
+	mut initializers := []StringLiteralInit{}
+	mut first_back_target := b.m.blocks.len
 	for block in function.blocks {
 		original := if block == entry { original_entry } else { b.m.blocks[block].instrs }
 		for instruction_id in original {
@@ -56,18 +66,37 @@ fn (mut b Builder) materialize_function_string_literals(function Function) {
 			mut operands := []ValueID{}
 			mut changed := false
 			for index, operand in instruction.operands {
-				if !instruction.is_value_operand(index) || operand <= 0 { continue }
+				if !instruction.is_value_operand(index) {
+					if instruction.is_successor_operand(index) && int(operand) <= int(block)
+						&& int(operand) < first_back_target {
+						first_back_target = int(operand)
+					}
+					continue
+				}
+				if operand <= 0 { continue }
 				literal := b.m.values[operand]
 				if literal.kind != .string_literal || literal.typ != b.str_type { continue }
-				mut replacement := replacements[operand] or { ValueID(0) }
-				if replacement == 0 {
+				// A phi reads its inputs on predecessor edges, before its block runs.
+				site := if instruction.op == .phi { entry } else { block }
+				mut slot := replacements[operand] or { -1 }
+				if slot < 0 {
 					data := b.m.add_value(.string_literal, ptr_i8, literal.name, 0)
 					length := b.m.get_or_add_const(b.i64_type, literal.name.len.str())
-					replacement = b.emit_make_string(entry, data, length, 1)
-					replacements[operand] = replacement
+					start := b.m.blocks[entry].instrs.len
+					replacement := b.emit_make_string(entry, data, length, 1)
+					slot = initializers.len
+					replacements[operand] = slot
+					initializers << StringLiteralInit{
+						value: replacement
+						start: start
+						end:   b.m.blocks[entry].instrs.len
+						block: site
+					}
+				} else if initializers[slot].block != site {
+					initializers[slot].block = entry
 				}
 				if !changed { operands = instruction.operands.clone() }
-				operands[index] = replacement
+				operands[index] = initializers[slot].value
 				changed = true
 			}
 			if changed {
@@ -79,10 +108,29 @@ fn (mut b Builder) materialize_function_string_literals(function Function) {
 			}
 		}
 	}
-	if replacements.len > 0 {
-		initializers := b.m.blocks[entry].instrs[original_entry.len..].clone()
-		b.m.blocks[entry].instrs = initializers
-		b.m.blocks[entry].instrs << original_entry
+	if initializers.len == 0 { return }
+	mut prefixes := map[BlockID][]ValueID{}
+	for init in initializers {
+		mut target := init.block
+		// No block before the earliest backward target can be in a cycle.
+		// Return blocks also run at most once, even in functions with loops.
+		if target != entry {
+			ids := b.m.blocks[target].instrs
+			first := b.m.values[ids[0]]
+			last := b.m.values[ids.last()]
+			if b.m.target.arch != 'arm64' || (first.kind == .instruction && b.m.instrs[first.index].op == .phi)
+				|| (int(target) >= first_back_target && (last.kind != .instruction || b.m.instrs[last.index].op != .ret)) {
+				target = entry
+			}
+		}
+		for id in b.m.blocks[entry].instrs[init.start..init.end] {
+			b.m.instrs[b.m.values[id].index].block = target
+			prefixes[target] << id
+		}
+	}
+	b.m.blocks[entry].instrs = original_entry
+	for target, prefix in prefixes {
+		b.m.blocks[target].instrs.prepend(prefix)
 	}
 }
 

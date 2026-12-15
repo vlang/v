@@ -316,8 +316,8 @@ MacOSX has no unnamed semaphores and no `timed_wait()` at all
 	// In effect, it allows you to block threads, until the semaphore, is posted by another thread.
 	// See also .post() .
 	pub fn (mut sem Semaphore) wait() {
-		$if vrace ? {
-			defer {
+		defer {
+			$if vrace ? {
 				vrace_acquire(&sem.count)
 			}
 		}
