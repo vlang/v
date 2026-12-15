@@ -228,6 +228,40 @@ fn test_scalar_arguments_stay_in_registers_only_until_a_call() {
 	}
 }
 
+fn test_madd_folds_only_adjacent_single_use_full_width_products() {
+	for mode in ['index', 'narrow', 'reuse', 'double', 'gap'] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		factor := if mode == 'narrow' { m.type_store.get_int(32) } else { word }
+		ptr := m.type_store.get_ptr(word)
+		f := m.new_function('index', ptr)
+		block := m.add_block(f, 'entry')
+		base := m.add_value(.argument, ptr, 'base', 0)
+		a := m.add_value(.argument, factor, 'index', 1)
+		b := m.add_value(.argument, factor, 'stride', 2)
+		for arg in [base, a, b] {
+			m.func_add_param(f, arg)
+		}
+		product := m.add_instr(.mul, block, factor, [a, b])
+		if mode == 'gap' {
+			m.add_instr(.add, block, word, [a, b])
+		}
+		lhs := if mode == 'double' { product } else { base }
+		mut result := m.add_instr(.add, block, ptr, [lhs, product])
+		if mode == 'reuse' {
+			result = m.add_instr(.add, block, ptr, [result, product])
+		}
+		m.add_instr(.ret, block, ssa.TypeID(0), [result])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		assert (g.value_home_reg(product) == folded_product_home) == (mode == 'index'), mode
+		if mode == 'index' {
+			assert asm_madd(Reg(14), Reg(1), Reg(2), Reg(0)) in g.text_words
+			assert g.stack_slot(product) == none
+		}
+	}
+}
+
 fn test_indirect_return_pairs_words_and_copies_tail() {
 	mut m := ssa.Module.new()
 	word := m.type_store.get_int(64)
