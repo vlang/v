@@ -47,8 +47,7 @@ pub fn (mut m Module) provide[T](lifetime Lifetime) ! {
 		token:    token
 		lifetime: lifetime
 		factory:  fn (mut cc Container) !voidptr {
-			mut inst := &T{}
-			cc.inject(mut inst)!
+			mut inst := cc.new_injected[T]()!
 			$if T is Initializable {
 				inst.on_init()!
 			}
@@ -92,8 +91,7 @@ pub fn (mut m Module) provide_named[T](token string, lifetime Lifetime) ! {
 		token:    token
 		lifetime: lifetime
 		factory:  fn (mut cc Container) !voidptr {
-			mut inst := &T{}
-			cc.inject(mut inst)!
+			mut inst := cc.new_injected[T]()!
 			$if T is Initializable {
 				inst.on_init()!
 			}

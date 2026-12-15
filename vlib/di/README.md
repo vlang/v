@@ -39,6 +39,9 @@ fn main() {
 resolves by named token. `@[inject: optional]` and `?&T` tolerate
 missing providers (`?&T` becomes `none`, `optional` on `&T` is skipped).
 
+Automatic providers preserve field defaults. A reference field without `@[inject]`
+needs a non-nil default or an explicit factory.
+
 Only `&T` and `?&T` fields can be auto-wired. Value fields with
 `@[inject]` return an error. Interface fields (`Repo`) cannot be
 rebuilt from a `voidptr`, so they return a guidance error; wire them

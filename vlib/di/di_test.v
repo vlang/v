@@ -447,3 +447,34 @@ fn test_scope_singleton_overrides_parent_provider() {
 	assert local.stop_count == 1
 	assert voidptr(root.resolve_by_token[TestLogger]('service')!) == voidptr(parent)
 }
+
+struct InjectedWithDefaults {
+pub mut:
+	logger &TestLogger @[inject]
+	label  string = 'default label'
+}
+
+struct UnwiredReference {
+pub mut:
+	logger &TestLogger
+}
+
+fn test_module_named_provider_preserves_defaults() ! {
+	mut services := new_module('services')
+	services.provide[TestLogger](.singleton)!
+	services.provide_named[InjectedWithDefaults]('service', .singleton)!
+	mut c := build_container([services])!
+	service := c.resolve_by_token[InjectedWithDefaults]('service')!
+	assert service.label == 'default label'
+	assert service.logger.prefix == 'test'
+}
+
+fn test_auto_provider_rejects_unwired_reference() ! {
+	mut c := new_container()
+	c.register_named[UnwiredReference]('service', .singleton)!
+	c.resolve_by_token[UnwiredReference]('service') or {
+		assert err.msg().contains('needs a default or an explicit factory')
+		return
+	}
+	assert false
+}

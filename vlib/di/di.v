@@ -192,8 +192,27 @@ pub fn (mut c Container) register_with_hooks(token string, lifetime Lifetime, fa
 	}
 }
 
+// The heap slot preserves T's field defaults while injection fills references.
+struct ProviderSlot[T] {
+mut:
+	value T
+}
+
+fn (mut c Container) new_injected[T]() !&T {
+	mut slot := &ProviderSlot[T]{}
+	$for field in T.fields {
+		$if field.typ is $pointer {
+			if !inject_token(field.attrs).enabled && isnil(slot.value.$(field.name)) {
+				return error('di: reference field `${typeof[T]().name}.${field.name}` needs a default or an explicit factory')
+			}
+		}
+	}
+	c.inject(mut slot.value)!
+	return &slot.value
+}
+
 // register registers type `T` under its default token (the type name).
-// The generated factory builds `&T{}`, injects `@[inject]` fields and
+// The generated factory preserves field defaults, injects `@[inject]` fields and
 // calls `on_init` when `T` implements `Initializable`.
 pub fn (mut c Container) register[T](lifetime Lifetime) ! {
 	token := default_token[T]()
@@ -216,8 +235,7 @@ pub fn (mut c Container) register[T](lifetime Lifetime) ! {
 		token:    token
 		lifetime: lifetime
 		factory:  fn (mut cc Container) !voidptr {
-			mut inst := &T{}
-			cc.inject(mut inst)!
+			mut inst := cc.new_injected[T]()!
 			$if T is Initializable {
 				inst.on_init()!
 			}
@@ -251,8 +269,7 @@ pub fn (mut c Container) register_named[T](token string, lifetime Lifetime) ! {
 		token:    token
 		lifetime: lifetime
 		factory:  fn (mut cc Container) !voidptr {
-			mut inst := &T{}
-			cc.inject(mut inst)!
+			mut inst := cc.new_injected[T]()!
 			$if T is Initializable {
 				inst.on_init()!
 			}
