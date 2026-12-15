@@ -316,9 +316,11 @@ fn startup_target_matches(t StartupTemplate, target_os string, target_arch strin
 // needs_generated_startup reports whether the C backend emits the process
 // entry point itself. It mirrors the builtin guard
 // `$if freestanding && !v_bare_no_startup ?`, and requires an executable
-// output whose target has a row in startup_templates().
+// output whose target has a row in startup_templates(). A custom bare
+// implementation owns its entry point, so none is generated beside it.
 fn (g &FlatGen) needs_generated_startup() bool {
-	if 'freestanding' !in g.compile_defines || 'v_bare_no_startup' in g.compile_defines {
+	if 'freestanding' !in g.compile_defines || 'v_bare_no_startup' in g.compile_defines
+		|| 'v_bare_custom_startup' in g.compile_defines {
 		return false
 	}
 	if g.is_shared || g.object_file_mode || g.suppress_main {

@@ -42,6 +42,16 @@ fn test_generated_startup_matrix() {
 	assert cross.count('globl _start') == startup_templates().len, cross
 }
 
+fn test_custom_bare_startup_owns_the_entry() {
+	mut g := FlatGen{
+		sb:              strings.new_builder(1024)
+		compile_defines: ['freestanding', 'v_bare_custom_startup']
+		target:          pref.target_from('linux', 'amd64') or { panic(err) }
+	}
+	g.gen_startup_entry()
+	assert g.sb.str() == ''
+}
+
 fn test_cross_output_guards_every_entry() {
 	mut g := FlatGen{
 		sb:              strings.new_builder(4096)
