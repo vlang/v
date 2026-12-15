@@ -115,6 +115,24 @@ fn test_sparse_codegen_slots_only_store_current_function_ids() {
 	assert g.block_offset(0) == none
 }
 
+fn test_local_address_selects_single_frame_relative_instruction() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new(m)
+	g.stack_size = 16384
+	g.transient_stack_size = 32
+	g.emit_lea_fp(8, -4095)
+	g.emit_lea_fp(9, -8192)
+	g.emit_lea_fp(10, -16376)
+	g.emit_lea_fp(11, -4097)
+	assert g.text_words == [
+		asm_sub_imm(Reg(8), fp, 4095),
+		asm_sub_imm_lsl12(Reg(9), fp, 2),
+		asm_add_imm(Reg(10), sp, 40),
+		asm_add_imm_lsl12(Reg(11), sp, 3),
+		asm_add_imm(Reg(11), Reg(11), 31),
+	]
+}
+
 fn test_zero_aggregate_uses_address_fallback_past_immediate_range() {
 	mut m := ssa.Module.new()
 	i64_type := m.type_store.get_int(64)
