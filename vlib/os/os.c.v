@@ -34,15 +34,16 @@ fn startup_arguments() []string {
 
 $if !gcboehm ?&& !vgc ?&& !prealloc {
 	fn free_startup_values() {
-		// These startup values own heap storage in builds without a collector.
+		// Free only the array buffers. The suffixes and environment names are literals,
+		// and the argument strings are released separately.
 		unsafe {
 			wd_at_startup.free()
-			array(windows_temp_env_names).free()
-			array(executable_suffixes).free()
+			(&array(&windows_temp_env_names)).free()
+			(&array(&executable_suffixes)).free()
 			for arg in args {
 				arg.free()
 			}
-			array(args).free()
+			(&array(&args)).free()
 		}
 	}
 }
