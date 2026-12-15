@@ -14933,6 +14933,20 @@ pub fn run(args []string) {
 			exit(1)
 		}
 	}
+	// Count explicit -file-list inputs, but not compiler-provided preludes.
+	if user_files.len == 0 && !parser_diagnostics_already_printed {
+		message := 'no V source files were found in directory `${input_file}` for this target'
+		severity := if effective_warns_are_errors { 'error:' } else { 'warning:' }
+		if compiler_errors.json_output() {
+			eprintln(compiler_errors.json_message(severity, message, []string{}))
+		} else {
+			eprintln('${severity} ${message}')
+		}
+		if effective_warns_are_errors {
+			exit(1)
+		}
+		v3_parser_diagnostics_printed(true)
+	}
 	if is_prof {
 		user_files << os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', 'profiled_program.v')
 	}
