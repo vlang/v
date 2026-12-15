@@ -1,0 +1,5 @@
+vlib/v/parser/tests/attribute_dollar_if_err.vv:1:3: error: use `if` instead of `$if` in a conditional attribute
+    1 | @[$if myflag ?]
+      |   ~~~
+    2 | fn myflag_print() {
+    3 |     println('Hello myflag')

@@ -92,6 +92,28 @@ fn test_include_singular_and_optional_relationships_are_explicit() {
 	}
 }
 
+fn test_implicit_optional_relation_distinguishes_missing_row_from_missing_column() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	db.exec('create table orm_include_optional_singular_roots (id integer primary key, name text, child_id integer)')!
+	db.exec("insert into orm_include_optional_singular_roots values (1, 'root', 1)")!
+	db.exec('create table orm_include_singular_children (id integer primary key, name text)')!
+	rows := sql db {
+		select from IncludeOptionalSqlRoot
+	}!
+	assert rows.len == 1
+	assert rows[0].child == none
+
+	db.exec('alter table orm_include_singular_children drop column name')!
+	_ := sql db {
+		select from IncludeOptionalSqlRoot
+	} or {
+		assert err.msg().contains('no such column: name')
+		return
+	}
+	assert false, 'expected the dropped child column to fail the parent query'
+}
+
 fn test_include_counts_queries_and_deduplicates_paths() {
 	mut db := new_include_database()!
 	defer { db.close() or {} }

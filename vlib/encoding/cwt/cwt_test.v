@@ -12,6 +12,8 @@ import encoding.cose
 // Sample claims from RFC 8392 Appendix A.1.
 const a1_payload_hex = 'a70175636f61703a2f2f61732e6578616d706c652e636f6d02656572696b77037818636f61703a2f2f6c696768742e6578616d706c652e636f6d041a5612aeb0051a5610d9f0061a5610d9f007420b71'
 
+const a1_payload = hex.decode(a1_payload_hex)!
+
 fn build_a1_claims() ClaimsSet {
 	mut c := ClaimsSet{}
 	c.iss = 'coap://as.example.com'
@@ -27,8 +29,7 @@ fn build_a1_claims() ClaimsSet {
 fn test_claims_set_encodes_to_rfc_appendix_a1_bytes() {
 	c := build_a1_claims()
 	got := c.encode()!
-	want := hex.decode(a1_payload_hex)!
-	assert got == want
+	assert got == a1_payload
 }
 
 fn test_claims_set_decode_roundtrip() {
@@ -45,7 +46,7 @@ fn test_claims_set_decode_roundtrip() {
 }
 
 fn test_claims_set_decode_real_appendix_a1_payload() {
-	got := ClaimsSet.decode(hex.decode(a1_payload_hex)!)!
+	got := ClaimsSet.decode(a1_payload)!
 	assert (got.iss or { '' }) == 'coap://as.example.com'
 	assert (got.sub or { '' }) == 'erikw'
 	assert got.aud == ['coap://light.example.com']
@@ -63,10 +64,11 @@ const a3_p256_y_hex = '60f7f1a780d8a783bfb7a2dd6b2796e8128dbbcef9d3d168db9529971
 const a3_p256_d_hex = '6c1382765aec5358f117733d281c1c7bdc39884d04a45a1e6c67c858bc206c19'
 const a3_signed_message_hex = 'D28443A10126A05850A70175636F61703A2F2F61732E6578616D706C652E636F6D02656572696B77037818636F61703A2F2F6C696768742E6578616D706C652E636F6D041A5612AEB0051A5610D9F0061A5610D9F007420B7158405427C1FF28D23FBAD1F29C4C7C6A555E601D6FA29F9179BC3D7438BACACA5ACD08C8D4D4F96131680C429A01F85951ECEE743A52B9B63632C57209120E1C9E30'
 
+const a3_p256_x = hex.decode(a3_p256_x_hex)!
+const a3_p256_y = hex.decode(a3_p256_y_hex)!
+
 fn test_verify_signed_cwt_appendix_a3() {
-	x := hex.decode(a3_p256_x_hex)!
-	y := hex.decode(a3_p256_y_hex)!
-	pub_key := cose.Key.ec2_public(.p_256, x, y)
+	pub_key := cose.Key.ec2_public(.p_256, a3_p256_x, a3_p256_y)
 	// The reference vector is NOT wrapped in tag 61, so verify accepts
 	// the raw COSE message.
 	token := hex.decode(a3_signed_message_hex)!
@@ -76,9 +78,7 @@ fn test_verify_signed_cwt_appendix_a3() {
 }
 
 fn test_verify_accepts_non_preferred_cwt_tag_encoding() {
-	x := hex.decode(a3_p256_x_hex)!
-	y := hex.decode(a3_p256_y_hex)!
-	pub_key := cose.Key.ec2_public(.p_256, x, y)
+	pub_key := cose.Key.ec2_public(.p_256, a3_p256_x, a3_p256_y)
 	// Tag 61 encoded with a two-byte argument instead of its preferred
 	// one-byte argument: d9 003d rather than d8 3d.
 	token := hex.decode('d9003d' + a3_signed_message_hex)!
@@ -87,11 +87,9 @@ fn test_verify_accepts_non_preferred_cwt_tag_encoding() {
 }
 
 fn test_sign_and_verify_cwt_roundtrip_es256() {
-	x := hex.decode(a3_p256_x_hex)!
-	y := hex.decode(a3_p256_y_hex)!
 	d := hex.decode(a3_p256_d_hex)!
-	priv := cose.Key.ec2_private(.p_256, x, y, d)
-	pub_key := cose.Key.ec2_public(.p_256, x, y)
+	priv := cose.Key.ec2_private(.p_256, a3_p256_x, a3_p256_y, d)
+	pub_key := cose.Key.ec2_public(.p_256, a3_p256_x, a3_p256_y)
 	mut hp := cose.Headers{}
 	hp.algorithm = .es256
 	claims := build_a1_claims()
@@ -105,29 +103,27 @@ fn test_sign_and_verify_cwt_roundtrip_es256() {
 const a4_key_hex = '403697de87af64611c1d32a05dab0fe1fcb715a86ab435f1ec99192d79569388'
 const a4_maced_message_hex = 'D18443A10104A05850A70175636F61703A2F2F61732E6578616D706C652E636F6D02656572696B77037818636F61703A2F2F6C696768742E6578616D706C652E636F6D041A5612AEB0051A5610D9F0061A5610D9F007420B7148093101EF6D789200'
 
+const a4_key = hex.decode(a4_key_hex)!
+const a4_maced_message = hex.decode(a4_maced_message_hex)!
+
 fn test_mac_cwt_matches_appendix_a4_vector() {
-	k := hex.decode(a4_key_hex)!
-	key := cose.Key.symmetric(k)
+	key := cose.Key.symmetric(a4_key)
 	mut hp := cose.Headers{}
 	hp.algorithm = .hmac_256_64
 	claims := build_a1_claims()
 	got := mac(claims, key, protected: hp, tagged_cwt: false)!
-	want := hex.decode(a4_maced_message_hex)!
-	assert got == want
+	assert got == a4_maced_message
 }
 
 fn test_verify_maced_cwt_appendix_a4() {
-	k := hex.decode(a4_key_hex)!
-	key := cose.Key.symmetric(k)
-	token := hex.decode(a4_maced_message_hex)!
-	claims := verify_mac(token, key)!
+	key := cose.Key.symmetric(a4_key)
+	claims := verify_mac(a4_maced_message, key)!
 	assert (claims.iss or { '' }) == 'coap://as.example.com'
 	assert (claims.cti or { []u8{} }) == [u8(0x0b), 0x71]
 }
 
 fn test_cwt_outer_tag_61_roundtrip() {
-	k := hex.decode(a4_key_hex)!
-	key := cose.Key.symmetric(k)
+	key := cose.Key.symmetric(a4_key)
 	mut hp := cose.Headers{}
 	hp.algorithm = .hmac_256_64
 	claims := build_a1_claims()
@@ -158,7 +154,7 @@ fn test_aud_rejects_multiple_values_and_array_form() {
 	} else {
 		assert err.msg().contains('at most one text value')
 	}
-	if _ := ClaimsSet.decode(hex.decode('a103816161')!) {
+	if _ := ClaimsSet.decode([u8(0xA1), 0x03, 0x81, 0x61, 0x61]) {
 		assert false, 'CWT audience array form must be rejected'
 	} else {
 		assert err.msg().contains('aud is not text')
@@ -166,7 +162,7 @@ fn test_aud_rejects_multiple_values_and_array_form() {
 }
 
 fn test_claims_set_rejects_present_empty_audience() {
-	if _ := ClaimsSet.decode(hex.decode('a10380')!) {
+	if _ := ClaimsSet.decode([u8(0xA1), 0x03, 0x80]) {
 		assert false, 'a present audience array must not be empty'
 	} else {
 		assert err.msg().contains('aud is not text')

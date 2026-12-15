@@ -93,9 +93,9 @@ fn asm_add_reg(rd Reg, rn Reg, rm Reg) u32 {
 	return 0x8B000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
 }
 
-// add rd, rn, rm, lsl #3 (for GEP: index * 8)
-fn asm_add_reg_lsl3(rd Reg, rn Reg, rm Reg) u32 {
-	return 0x8B000C00 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+// add rd, rn, rm, lsl #shift
+fn asm_add_reg_lsl(rd Reg, rn Reg, rm Reg, shift u32) u32 {
+	return asm_add_reg(rd, rn, rm) | (shift << 10)
 }
 
 // sub rd, rn, #imm12
@@ -306,6 +306,11 @@ fn asm_cset_lo(rd Reg) u32 {
 	return 0x9A9F27E0 | u32(rd)
 }
 
+// csel rd, rn, rm, cond
+fn asm_csel(rd Reg, rn Reg, rm Reg, cond u32) u32 {
+	return 0x9A800000 | (u32(rm) << 16) | (cond << 12) | (u32(rn) << 5) | u32(rd)
+}
+
 // csel rd, rn, xzr, lo selects zero when the unsigned comparison is out of range.
 fn asm_csel_lo_or_zero(rd Reg, rn Reg) u32 {
 	return 0x9A9F3000 | (u32(rn) << 5) | u32(rd)
@@ -399,6 +404,15 @@ fn asm_stp_offset(rt Reg, rt2 Reg, rn Reg, simm7 i32) u32 {
 // simm7 is byte offset / 8; range -512..504 step 8
 fn asm_ldp_offset(rt Reg, rt2 Reg, rn Reg, simm7 i32) u32 {
 	return 0xA9400000 | (u32(simm7 & 0x7F) << 15) | (u32(rt2) << 10) | (u32(rn) << 5) | u32(rt)
+}
+
+// Q-register pair offsets count 16-byte units, from -64 through 63.
+fn asm_ldp_q_offset(qt int, qt2 int, rn Reg, simm7 i32) u32 {
+	return 0xad400000 | (u32(simm7 & 0x7f) << 15) | (u32(qt2) << 10) | (u32(rn) << 5) | u32(qt)
+}
+
+fn asm_stp_q_offset(qt int, qt2 int, rn Reg, simm7 i32) u32 {
+	return 0xad000000 | (u32(simm7 & 0x7f) << 15) | (u32(qt2) << 10) | (u32(rn) << 5) | u32(qt)
 }
 
 // stur xt, [xn, #simm9] (unscaled 64-bit store)
@@ -562,6 +576,11 @@ fn asm_cbnz(rt Reg, rel19 i32) u32 {
 // cbz rt, #imm19
 fn asm_cbz(rt Reg, rel19 i32) u32 {
 	return 0xB4000000 | ((u32(rel19) & 0x7FFFF) << 5) | u32(rt)
+}
+
+// TBZ/TBNZ Xt, #63, #imm14
+fn asm_test_sign(rt Reg, negative bool, rel14 i32) u32 {
+	return 0xb6f80000 | (u32(negative) << 24) | ((u32(rel14) & 0x3fff) << 5) | u32(rt)
 }
 
 // b.cond #imm19 (conditional branch)

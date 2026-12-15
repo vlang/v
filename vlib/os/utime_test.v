@@ -2,7 +2,7 @@ import os
 
 fn test_utime_directory() {
 	dir := os.join_path(os.vtmp_dir(), 'utime_directory_${os.getpid()}')
-	os.mkdir_all(dir)!
+	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or { panic(err) }
 	}
@@ -22,7 +22,7 @@ fn test_utime_directory() {
 
 fn test_utime_unicode_file_and_directory() {
 	dir := os.join_path(os.vtmp_dir(), 'utime_世界_${os.getpid()}')
-	os.mkdir_all(dir)!
+	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or { panic(err) }
 	}
