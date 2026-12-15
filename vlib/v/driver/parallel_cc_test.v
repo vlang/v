@@ -13,7 +13,9 @@ fn v3_parallel_cc_test_compiler() string {
 }
 
 fn v3_parallel_cc_test_build(source string, output string, extra ...string) os.Result {
-	return v3_parallel_cc_test_compile(source, output, '-parallel-cc', '-showcc', ...extra)
+	mut flags := ['-parallel-cc', '-showcc']
+	flags << extra
+	return v3_parallel_cc_test_compile(source, output, ...flags)
 }
 
 fn v3_parallel_cc_test_compile(source string, output string, extra ...string) os.Result {
@@ -139,7 +141,7 @@ fn test_v3_parallel_cc_compiles_and_runs_a_split_c_fixture() {
 		}
 		mut stats := CObjectCacheStats{}
 		build := compile_v3_parallel_c(source, 'cc', &plan, &plan, []string{}, []string{}, '',
-			false, build_dir, output, false, false, 2, 2, false, false, pref.host_target(), @VEXEROOT, mut
+			'', false, build_dir, output, false, false, 2, 2, false, false, pref.host_target(), @VEXEROOT, mut
 			stats)
 		assert build.exit_code == 0, build.output
 		assert os.is_file(os.join_path(build_dir, 'unit_0.c'))

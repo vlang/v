@@ -138,6 +138,7 @@ and map iteration, so methods declared on the alias remain available.
 Match expressions retain the concrete return type of inferred generic calls in their arms,
 including imported struct values. Parentheses, `dump`, pointer dereferencing, and option/result
 unwrapping with `or` preserve that type. Arm order does not change the result's storage type.
+`dump` also preserves concrete types in sum type match arms and narrowing `if` branches.
 
 Inside `$for variant in T.variants`, a variant guard combined with `&&` retains its narrowed
 type for inferred generic calls in the then branch, including mutable sum type aliases.
@@ -204,15 +205,32 @@ are available on Linux.
 
 ## Profile-guided compiler build
 
-On macOS or Linux with Clang and a matching `llvm-profdata`, build an optimized standalone
-compiler with `./build_pgo.sh ../../v ./v-pgo` from this directory. The first argument is
-an existing V compiler; the second is the output path. Both arguments are optional. The
+On macOS and Linux, the V launcher automatically uses Clang profile-guided optimization
+for this standalone compiler build from `vlib/v` in the launcher's own source tree.
+
+```sh
+../../v -gc none -prealloc -prod -o v3 v.v
+./v3 -nocache -building-v -o v4 -v v.v
+```
+
+Building `v3` takes longer because V first builds and runs an instrumented compiler on
+`v.v`. It collects parallel and serial profiles (only serial with `VJOBS=1`), then uses
+`llvm-profdata` to merge them for the final build. If Clang or its profile tool is
+unavailable, or training fails, V falls back to the ordinary production build.
+
+Automatic training requires an explicit extensionless output and accepts `-prod`,
+`-gc none`, `-prealloc`, `-cc`, `-nocache`, and `-silent` before the source file.
+Other options, including `-no-prod-options`, `-parallel-cc`, custom C flags, and
+cross-compilation targets, bypass training. Ordinary application builds are unaffected.
+
+For manual control, run `./build_pgo.sh ../../v ./v-pgo` from this directory. The first
+argument is an existing V compiler and the second is the output path. Both are optional. The
 script builds an instrumented compiler, trains it on three uncached self-compilations, and
 rebuilds with the collected profile. It removes its temporary binaries and profiles when finished.
 
 Use `./v-pgo -nocache -building-v -o v-next v.v` for the self-build benchmark. Profile-guided gains
-are separate from ordinary `-prod` builds and depend on the workload. Rebuild the profile when
-compiler sources change. `CC` and `LLVM_PROFDATA` select the Clang and profile tools. Relative
+depend on the workload. Rebuild the profile when compiler sources change. For the script,
+`CC` and `LLVM_PROFDATA` select the Clang and profile tools. Relative
 tool paths resolve from the caller's working directory. macOS also supports finding
 `llvm-profdata` through `xcrun`. `V_PGO_CFLAGS` adds flags to the final build;
 `V3_PGO_CFLAGS` remains accepted for compatibility.

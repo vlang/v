@@ -1,9 +1,24 @@
 # verify
 
-`v.verify` generates and solves verification conditions for contracts, assertions, and
-arithmetic safety in the experimental `bool`/`int`/`u32` subset used by `v verify`.
+`v.verify` generates and solves verification conditions for contracts, assertions,
+arithmetic safety, recursive descent, indexed reads and writes, local maps, scalar Option and
+Result calls, private channel operations and worker waits in the experimental subset used by
+`v verify`.
 
-Use `v verify file.v` for end-to-end verification. See
+Map lookups track presence separately from the value. The verifier expands fallible callees
+with the actual arguments and checks handlers under the corresponding success or failure
+condition. Local references track updates to the same scalar or struct object. The model
+assumes live read-only reference inputs, successful allocation and isolated workers. It does
+not verify general heap lifetimes or thread scheduling. Fallible calls, read-only reference
+functions and workers without contracts share a 64-call expansion limit with value-returning
+methods.
+
+Explicit scalar generic specializations are checked over all inputs, with a shared dependency
+for each declaration. Field-only interface parameters use symbolic fields. Calls through
+interface methods require a concrete immutable receiver. Floating-point queries use IEEE 754
+operators and report counterexamples with the original input bits.
+
+Use `v verify file.v` or `v verify path/to/module` for end-to-end verification. See
 [formal verification](../../../doc/formal_verification.md) for syntax, examples, semantics,
 limitations, and solver configuration.
 
@@ -13,24 +28,71 @@ types. It does **not** replace the V compiler's full type checker: callers must 
 the same source bytes with the compiler before claiming verification of a valid V program.
 `word_bits` must be 32 or 64 and must match the target's V `int` width.
 
-Functions are checked under their `requires` clauses; `ensures` conditions bind `result` at
-each return. Same-file calls prove preconditions and use the callee's postconditions.
+`generate_partial(file, source, word_bits)` checks supported functions and returns explicit
+`SkippedFunction` records for unsupported bodies and their callers. `generate_sources(sources,
+word_bits)` accepts multiple `SourceFile` snapshots with resolved module/import identities.
+It checks cross-file calls and public imported contracts. Dependency files supply only reachable
+functions. `Program.functions` includes checked dependencies; `Program.selected_functions`
+counts only checked functions from the selection. Callers must report incomplete coverage;
+an empty or entirely skipped selection is not a successful verification result, even if a
+dependency was checked. The CLI uses exit status `3` for incomplete coverage.
+
+The model supports scalar `sizeof` at comparison, cast and local declaration boundaries.
+A unique declaration of `fn C.abs(x i32) i32` in a `.c.v` file enables the standard C
+absolute value model. The caller must ensure the linked symbol implements that model.
+Each call emits a safety check excluding the most negative 32-bit integer. Unique exact
+declarations of the GCC/Clang `__builtin_clz`, `__builtin_ctz` and `__builtin_popcount`
+builtins (and their `ll` variants) are modeled too; `clz` and `ctz` calls require a nonzero
+argument. Other C prototypes are not counted as functions; calls to them skip the caller.
+
+Statement `$if` chains are evaluated for the host C target. Flags the target does not decide,
+such as the C compiler or `-d` defines, become free Boolean atoms, so every allowed branch is
+checked. Declarations of one function in a file family such as `bits.v`, `bits.c.v` and
+`bits.arm64.v` are each checked and reported as `name@file`; calls depend on all of them.
+
+`prepare_c_translation(file, source)` models one unsigned bitwise function. Type-check
+the same snapshot and pass the complete function printed by the standard C backend
+to `translation.obligation(emitted)`. Solve the resulting obligation to check expression
+equivalence. The CLI handles these steps with `v verify --check-c-backend mix.v`.
+This check excludes the C toolchain and any other generated functions.
+
+Only exclusive literal ranges such as `for i in 0 .. 4` can be unrolled. Project verification
+skips functions containing inclusive `...` loops and their callers. V rejects that syntax
+during ordinary compilation.
+
+Functions are checked under their `requires` clauses; `ensures` conditions bind `result`
+or the named scalar return slots at each return. Calls prove preconditions and use the callee's
+postconditions.
+Direct recursive calls must decrease the first integer parameter and keep it nonnegative.
+They use the same function's postconditions by induction. A self-call does not add a circular
+dependency. The decrease and body obligations must all succeed.
 Obligations are emitted in callee-first order. An obligation's `dependencies` identify
 functions whose checks must all succeed before a caller's proof can be accepted. An isolated
 caller query is conditional on those dependencies, not an unconditional verification result.
+Functions with requirements also emit a `.precondition_satisfiable` obligation. It requires
+`sat`, whereas ordinary `.proof` obligations require `unsat`. Impossible preconditions must
+fail verification and block the function's body proofs. Do not treat every query as UNSAT work.
 
-`check(obligation, SolverConfig{})` runs Z3 with a bounded execution time. Select
+`check(obligation, SolverConfig{})` runs Z3 with a deterministic resource budget and an emergency
+wall-clock watchdog. Select
 `SolverConfig{kind: .cvc5, executable: 'cvc5'}` to use cvc5. Its result distinguishes
 `.proved`, `.disproved`, and `.unknown`; operational and protocol errors return an error.
 The default result status is `.unknown`, so an uninitialized result cannot count as a proof.
 The solver executable is a trusted part of the verification process.
+
+For multiple queries, use `mut solver := new_solver(config)!` and `solver.check(obligation)!`.
+This reuses solver identity work for an optional `cache_dir`. Keep the solver installation
+stable throughout the session; a new session hashes executable bytes and its reported version.
+Only exact successful UNSAT proof queries are cached. Feasibility queries, counterexamples,
+unknown answers, and failures are never cached. Cache contents are trusted local artifacts,
+not independently checked certificates. `CheckResult.cached` reports a cache hit.
 
 Run the tests from the repository root:
 
 ```sh
 v test vlib/v/verify
 Z3_EXE=/path/to/z3 v test vlib/v/verify
-CVC5_EXE=/path/to/cvc5 v test vlib/v/verify
+VVERIFY_TEST_SOLVER=cvc5 CVC5_EXE=/path/to/cvc5 v test vlib/v/verify
 ```
 
 Generator and fake-solver tests require no solver installation. Real-solver tests print an

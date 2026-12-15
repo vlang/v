@@ -1,0 +1,11 @@
+fn test() !string { if true { return error('test error') } return 'test' }
+
+fn main() {
+    mut a := 'a'
+    b := test() or {
+        a = 'new a'
+        'test error'
+    }
+    println(a)
+    println(b)
+}

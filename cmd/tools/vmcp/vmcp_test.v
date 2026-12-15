@@ -499,6 +499,20 @@ fn test_run_result_without_diagnostics_or_started_child() {
 	assert 'error_count' !in not_started
 }
 
+fn test_run_result_keeps_application_logs_out_of_the_diagnostic_counts() {
+	ws := probe_workspace()
+	output := '{"severity":"error","message":"database unavailable"}\n{"severity":"warning","message":"retrying"}\n'
+	answer := run_result_json(ws, probe_path('main.v'), CompilerRun{
+		output: output
+	}, 10)
+	parsed := json.decode[map[string]json.Any](answer) or { panic(err) }
+	assert parsed['ok']!.bool()
+	assert parsed['error_count']!.int() == 0
+	assert parsed['warning_count']!.int() == 0
+	assert 'diagnostics' !in parsed
+	assert parsed['output']!.str() == output.trim_space()
+}
+
 fn test_module_path_prefers_the_project_over_an_installed_module() {
 	root := probe_root()!
 	os.mkdir_all(os.join_path(root, 'mylib'))!
@@ -1205,6 +1219,40 @@ fn test_check_reports_a_warning_without_counting_an_error() {
 	assert field(flat, 'warning_count') == '1', answer
 	assert answer.contains('unused variable'), answer
 	assert !answer.contains('"output"'), answer
+}
+
+// A program printing JSON is not a compiler diagnostic. The compiler's agent
+// envelope (a supported severity, a message and an error_code) is what
+// separates the two; without it a successful
+// `println('{"message":"ready"}')` became a fabricated error.
+fn test_parse_diagnostics_does_not_read_application_json_as_a_diagnostic() {
+	items := parse_diagnostics('{"message":"ready"}\n')
+	assert items.len == 0, items.len.str()
+	assert count_errors(items) == 0
+	// An ordinary application log carries severity and message too.
+	logged := parse_diagnostics('{"severity":"error","message":"database unavailable"}\n{"severity":"warning","message":"retrying"}\n')
+	assert logged.len == 0, logged.len.str()
+	assert count_errors(logged) == 0
+	// A real compiler diagnostic, including one without a position, is kept.
+	located := parse_diagnostics('{"file":"main.v","line":2,"col":5,"severity":"error","message":"boom","error_code":"E_ERROR"}\n')
+	assert located.len == 1, located.len.str()
+	assert located[0].kind == 'error'
+	assert located[0].message == 'boom'
+	assert located[0].error_code == 'E_ERROR'
+	without_position := parse_diagnostics('{"severity":"warning","message":"careful","error_code":"E_WARNING"}\n')
+	assert without_position.len == 1, without_position.len.str()
+	assert without_position[0].kind == 'warning'
+	assert !without_position[0].parsed()
+}
+
+// The agent envelope is opt-in for the tools that parse diagnostics. Adding it
+// to every compiler invocation makes a PATH-resolved utility receive a flag it
+// does not understand.
+fn test_run_compiler_does_not_add_the_agent_flag_to_every_invocation() {
+	ws := Workspace{ compiler: @VEXE, root: os.real_path(probe_root()!) }
+	run := run_compiler(&ws, ['version'])
+	assert run.command.contains('version'), run.command
+	assert !run.command.contains('-agent-errors'), run.command
 }
 
 fn test_diagnostic_json_carries_the_fields_a_reader_needs() {
@@ -2509,4 +2557,16 @@ fn test_server_exe_resolves_the_selected_symlink() {
 		os.rm(executable) or {}
 	}
 	assert server_exe_for(link, @VEXE, false) == os.real_path(executable)
+}
+
+fn test_agent_diagnostic_preserves_span_and_call_sites_in_mixed_output() {
+	log := '{"severity":"error","message":"offline","error_code":"DB_TIMEOUT"}'
+	diagnostic := '{"severity":"error","message":"bad type","error_code":"E_CHECK_UNKNOWN_TYPE","file":"main.v","line":2,"col":5,"end_line":2,"end_col":8,"details":"in template","called_from":[{"file":"view.v","line":4,"col":2}]}'
+	other_log := '{"severity":"error","message":"offline","error_code":"E_NETWORK"}'
+	items := parse_diagnostics(log + '\n' + other_log + '\n' + diagnostic)
+	assert items.len == 1
+	assert items[0].end_column == 8
+	assert items[0].details == 'in template'
+	assert items[0].called_from.len == 1
+	assert items[0].called_from[0].path == 'view.v'
 }

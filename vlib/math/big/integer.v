@@ -853,11 +853,13 @@ pub fn (a Integer) left_shift(amount u32) Integer {
 // right_shift returns the integer `a` shifted right by `amount` bits.
 @[direct_array_access]
 pub fn (a Integer) right_shift(amount u32) Integer {
-	if a.signum == 0 {
-		return a
-	}
-	if amount == 0 {
-		return a
+	if a.signum == 0 || amount == 0 {
+		// -autofree frees each result, so it must not share the receiver's digits.
+		$if autofree ? {
+			return a.clone()
+		} $else {
+			return a
+		}
 	}
 	normalised_amount := amount % digit_bits
 	digit_offset := int(amount / digit_bits)
