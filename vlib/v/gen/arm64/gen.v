@@ -1877,6 +1877,30 @@ fn (mut g Gen) gen_instr(val_id int) {
 			if instr.operands.len < 3 {
 				return
 			}
+			if g.scalar_select(instr) {
+				home := g.value_home_reg(instr.operands[0])
+				mut cond := cond_ne
+				if home >= flags_home_base && home < float_home_base {
+					cond = u32(home - flags_home_base)
+				} else {
+					reg := g.load_val(instr.operands[0], 8)
+					g.emit32(asm_cmp_imm(Reg(reg), 0))
+				}
+				// Loading scalar operands preserves NZCV.
+				yes := if g.is_zero_const(instr.operands[1]) {
+					int(xzr)
+				} else {
+					g.load_val(instr.operands[1], 8)
+				}
+				no := if g.is_zero_const(instr.operands[2]) {
+					int(xzr)
+				} else {
+					g.load_val(instr.operands[2], 9)
+				}
+				g.emit32(asm_csel(Reg(8), Reg(yes), Reg(no), cond))
+				g.store_val(8, val_id)
+				return
+			}
 			cond_reg := g.load_val(instr.operands[0], 8)
 			g.emit32(asm_cbnz(Reg(cond_reg), 2))
 			false_jump := g.text_offset()
@@ -2072,6 +2096,15 @@ fn (mut g Gen) load_string_pair(id int, off int, data int, length int, typ ssa.T
 		return
 	}
 	g.emit_load_string_regs_from_fp(off, data, length, typ)
+}
+
+fn (g &Gen) scalar_select(instr ssa.Instruction) bool {
+	if instr.operands.len != 3 || instr.typ <= 0 || g.is_float_type(instr.typ) { return false }
+	for i in 1 .. 3 {
+		id := instr.operands[i]
+		if !g.regalloc_scalar(id) || g.m.values[id].typ != instr.typ { return false }
+	}
+	return true
 }
 
 // gen_string_eq compares native string descriptors in place. Keep the normal

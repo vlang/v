@@ -5626,7 +5626,7 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 	old_state := b.map_state_ptr(entry, m)
 	zero_state := b.m.get_or_add_const(ptr_state, '0')
 	has_state := b.block_instr2(.ne, entry, b.i1_type, old_state, zero_state)
-	blk_clone := b.m.add_block(func_id, 'map_clone_copy')
+	mut blk_clone := b.m.add_block(func_id, 'map_clone_copy')
 	blk_empty := b.m.add_block(func_id, 'map_clone_empty')
 	b.block_instr3(.br, entry, b.void_type, has_state, ValueID(blk_clone), ValueID(blk_empty))
 
@@ -5636,14 +5636,25 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 	new_state_raw := b.block_instr3(.call, blk_clone, ptr_i8, calloc_ref, one, state_size)
 	new_state := b.block_instr1(.bitcast, blk_clone, ptr_state, new_state_raw)
 
-	old_keys_ptr := b.map_state_field_ptr(blk_clone, old_state, 0)
-	old_vals_ptr := b.map_state_field_ptr(blk_clone, old_state, 1)
-	old_keys := b.block_instr1(.load, blk_clone, ptr_i8, old_keys_ptr)
-	old_vals := b.block_instr1(.load, blk_clone, ptr_i8, old_vals_ptr)
 	cap := b.map_state_load_i64(blk_clone, old_state, 2)
 	len := b.map_state_load_i64(blk_clone, old_state, 3)
 	key_size := b.map_state_load_i64(blk_clone, old_state, 4)
 	val_size := b.map_state_load_i64(blk_clone, old_state, 5)
+	// A fresh map has no dense storage. Keep its clone lazy too, while
+	// still copying the key callbacks and alignment metadata below.
+	mut ready := blk_clone
+	if b.m.target.arch == 'arm64' {
+		storage := b.m.add_block(func_id, 'map_clone_storage')
+		ready = b.m.add_block(func_id, 'map_clone_metadata')
+		zero := b.m.get_or_add_const(b.i64_type, '0')
+		empty := b.block_instr2(.eq, blk_clone, b.i1_type, cap, zero)
+		b.block_instr3(.br, blk_clone, b.void_type, empty, ValueID(ready), ValueID(storage))
+		blk_clone = storage
+	}
+	old_keys_ptr := b.map_state_field_ptr(blk_clone, old_state, 0)
+	old_vals_ptr := b.map_state_field_ptr(blk_clone, old_state, 1)
+	old_keys := b.block_instr1(.load, blk_clone, ptr_i8, old_keys_ptr)
+	old_vals := b.block_instr1(.load, blk_clone, ptr_i8, old_vals_ptr)
 	key_alignment_ptr := b.map_state_field_ptr(blk_clone, old_state, 13)
 	val_alignment_ptr := b.map_state_field_ptr(blk_clone, old_state, 14)
 	key_exponent8 := b.block_instr1(.load, blk_clone, b.u8_type, key_alignment_ptr)
@@ -5666,6 +5677,10 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 	new_vals_ptr := b.map_state_field_ptr(blk_clone, new_state, 1)
 	b.block_instr2(.store, blk_clone, b.void_type, new_keys, new_keys_ptr)
 	b.block_instr2(.store, blk_clone, b.void_type, new_vals, new_vals_ptr)
+	if blk_clone != ready {
+		b.block_instr1(.jmp, blk_clone, b.void_type, ValueID(ready))
+		blk_clone = ready
+	}
 	b.map_state_store_i64(blk_clone, new_state, 2, cap)
 	b.map_state_store_i64(blk_clone, new_state, 3, len)
 	b.map_state_store_i64(blk_clone, new_state, 4, key_size)
@@ -5716,7 +5731,17 @@ fn (mut b Builder) generate_map_clone_body(func_id int) {
 		b.block_instr1(.jmp, blk_bitmap, b.void_type, ValueID(blk_ready))
 	}
 
-	if b.m.target.ptr_size == 8 {
+	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		// calloc already gave the empty clone a valid zero-length index.
+		rebuild := b.m.add_block(func_id, 'map_clone_index')
+		done := b.m.add_block(func_id, 'map_clone_done')
+		zero := b.m.get_or_add_const(b.i64_type, '0')
+		empty := b.block_instr2(.eq, result_block, b.i1_type, len, zero)
+		b.block_instr3(.br, result_block, b.void_type, empty, ValueID(done), ValueID(rebuild))
+		b.invalidate_native_map_index(rebuild, new_state)
+		b.block_instr1(.jmp, rebuild, b.void_type, ValueID(done))
+		result_block = done
+	} else if b.m.target.ptr_size == 8 {
 		b.invalidate_native_map_index(result_block, new_state)
 	}
 	result_slot := b.block_instr0(.alloca, result_block, ptr_map)
