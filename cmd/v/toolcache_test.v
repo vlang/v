@@ -224,14 +224,20 @@ fn testsuite_begin() {
 // an optimized binary, and falls back to a plain build when production
 // compilation fails for the selected toolchain.
 fn test_prod_tool_build_args_appends_prod_once() {
-	plain := prod_tool_build_args(['-o', 'vfmt', 'cmd/tools/vfmt.v']) or {
+	plain := prod_tool_build_args('vfmt', ['-o', 'vfmt', 'cmd/tools/vfmt.v']) or {
 		assert false, 'a plain build should gain a production attempt'
 		return
 	}
 	assert plain.last() == '-prod', 'production is attempted first'
 	assert plain.count(it == '-prod') == 1, 'the flag is added exactly once'
-	with_prod := prod_tool_build_args(['-o', 'vfmt', '-prod', 'cmd/tools/vfmt.v'])
+	with_prod := prod_tool_build_args('vfmt', ['-o', 'vfmt', '-prod', 'cmd/tools/vfmt.v'])
 	assert with_prod == none, 'an explicit -prod is not duplicated'
+}
+
+fn test_self_helper_skips_implicit_production_build() {
+	args := external_tool_build_args('vself', [])
+	assert prod_tool_build_args('vself', args) == none
+	assert '-prod' in external_tool_build_args('vself', ['-prod'])
 }
 
 fn test_cached_tool_publishes_and_tracks_its_application_manifest() ! {
