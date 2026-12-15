@@ -1,16 +1,10 @@
 import os
 
-fn mmap_tmp(name string) string {
-	return os.join_path(os.vtmp_dir(), name)
-}
+const mmap_prefix = os.join_path(os.vtmp_dir(), 'v_mmap_${os.getpid()}')
+const mmap_read_path = os.join_path(@DIR, 'testdata', 'mmap', 'hello.bin')
 
 fn test_mmap_read_only() {
-	path := mmap_tmp('v_mmap_test_r.txt')
-	os.write_file(path, 'hello mmap') or { panic('must write: ${err}') }
-	defer {
-		os.rm(path) or {}
-	}
-	mut m := os.mmap_open(path, .read_only)!
+	mut m := os.mmap_open(mmap_read_path, .read_only)!
 	defer {
 		m.close()
 	}
@@ -20,7 +14,7 @@ fn test_mmap_read_only() {
 }
 
 fn test_mmap_write_and_sync() {
-	path := mmap_tmp('v_mmap_test_w.txt')
+	path := '${mmap_prefix}_test_w.txt'
 	os.write_file(path, 'aaaa') or { panic('must write: ${err}') }
 	defer {
 		os.rm(path) or {}
@@ -36,7 +30,7 @@ fn test_mmap_write_and_sync() {
 }
 
 fn test_mmap_create() {
-	path := mmap_tmp('v_mmap_test_c.bin')
+	path := '${mmap_prefix}_test_c.bin'
 	defer {
 		os.rm(path) or {}
 	}
@@ -52,7 +46,7 @@ fn test_mmap_create() {
 }
 
 fn test_mmap_create_replaces_existing_contents_with_zeroes() {
-	path := mmap_tmp('v_mmap_existing.bin')
+	path := '${mmap_prefix}_existing.bin'
 	os.write_file(path, 'nonzero contents')!
 	defer { os.rm(path) or {} }
 	mut m := os.mmap_create(path, 8)!
@@ -64,10 +58,7 @@ fn test_mmap_create_replaces_existing_contents_with_zeroes() {
 }
 
 fn test_mmap_sync_rejects_read_only_mapping() {
-	path := mmap_tmp('v_mmap_read_only_sync.bin')
-	os.write_file(path, 'read only')!
-	defer { os.rm(path) or {} }
-	mut m := os.mmap_open(path, .read_only)!
+	mut m := os.mmap_open(mmap_read_path, .read_only)!
 	defer { m.close() }
 	m.sync() or {
 		assert err.msg().contains('read-only')
@@ -77,7 +68,7 @@ fn test_mmap_sync_rejects_read_only_mapping() {
 }
 
 fn test_mmap_simultaneous_read_only_and_read_write_views() {
-	path := mmap_tmp('v_mmap_shared_views.bin')
+	path := '${mmap_prefix}_shared_views.bin'
 	os.write_file(path, 'aaaa')!
 	defer { os.rm(path) or {} }
 	mut reader := os.mmap_open(path, .read_only)!
@@ -101,11 +92,7 @@ fn test_mmap_simultaneous_read_only_and_read_write_views() {
 }
 
 fn test_mmap_empty_errors() {
-	path := mmap_tmp('v_mmap_test_e.txt')
-	os.write_file(path, '') or { panic('must write: ${err}') }
-	defer {
-		os.rm(path) or {}
-	}
+	path := os.join_path(@DIR, 'testdata', 'mmap', 'empty.bin')
 	os.mmap_open(path, .read_only) or {
 		assert err.msg().contains('empty')
 		return
@@ -114,7 +101,7 @@ fn test_mmap_empty_errors() {
 }
 
 fn test_mmap_invalid_create_preserves_file() {
-	path := mmap_tmp('v_mmap_invalid.bin')
+	path := '${mmap_prefix}_invalid.bin'
 	os.write_file(path, 'preserve')!
 	defer { os.rm(path) or {} }
 	for size in [u64(0), u64(max_int) + 1, ~u64(0)] {
@@ -127,14 +114,14 @@ fn test_mmap_invalid_create_preserves_file() {
 }
 
 fn test_mmap_missing_file() {
-	path := mmap_tmp('v_mmap_missing.bin')
+	path := '${mmap_prefix}_missing.bin'
 	os.rm(path) or {}
 	os.mmap_open(path, .read_only) or { return }
 	assert false, 'missing file must fail'
 }
 
 fn test_mmap_unicode_path() {
-	path := mmap_tmp('v_mmap_данные.bin')
+	path := '${mmap_prefix}_данные.bin'
 	defer { os.rm(path) or {} }
 	mut m := os.mmap_create(path, 4)!
 	// The view belongs to an open read-write mapping.

@@ -855,12 +855,42 @@ fn test_timeout_sweep_is_throttled_across_ready_batches() ! {
 	// Stay throttled even if the scheduler delays the next call on a loaded runner.
 	w.last_timeout_sweep_ns = time.sys_mono_now() + time.hour
 	previous_sweep := w.last_timeout_sweep_ns
-	sweep_timeouts(mut w)
+	sweep_timeouts(mut w, i64(time.sys_mono_now()))
 	assert w.last_timeout_sweep_ns == previous_sweep
 	assert unsafe { w.conns[sockets[0]] != nil }
 	w.last_timeout_sweep_ns = 0
-	sweep_timeouts(mut w)
+	sweep_timeouts(mut w, i64(time.sys_mono_now()))
 	assert w.last_timeout_sweep_ns > 0
+	assert unsafe { w.conns[sockets[0]] == nil }
+	assert w.parked == 0
+}
+
+fn test_timeout_sweep_judges_write_deadlines_at_poll_time() ! {
+	server := new_server(ServerConfig{
+		family:             .ip
+		port:               0
+		handler:            regression_handler
+		timeout_in_seconds: 1
+	})!
+	epoll_fd := C.epoll_create1(0)
+	assert epoll_fd >= 0
+	defer { C.close(epoll_fd) }
+	mut sockets := [2]i32{}
+	assert C.socketpair(C.AF_UNIX, C.SOCK_STREAM, 0, &sockets[0]) == 0
+	defer { C.close(sockets[1]) }
+	mut w := new_regression_worker(server, epoll_fd)
+	mut cs := state_for(mut w, sockets[0])
+	parked_at := i64(time.sys_mono_now()) - i64(2 * time.second)
+	cs.write_start_ns = parked_at
+	w.parked++
+	// Another request's handler kept the worker busy past the deadline, but
+	// epoll_wait returned before it expired: the parked peer may have drained its
+	// socket meanwhile, and only the next epoll_wait can report that.
+	sweep_timeouts(mut w, parked_at + i64(500 * time.millisecond))
+	assert w.last_timeout_sweep_ns > 0
+	assert unsafe { w.conns[sockets[0]] != nil }
+	w.last_timeout_sweep_ns = 0
+	sweep_timeouts(mut w, i64(time.sys_mono_now()))
 	assert unsafe { w.conns[sockets[0]] == nil }
 	assert w.parked == 0
 }

@@ -99,6 +99,60 @@ fn test_native_field_type_lookup_preserves_containers_through_pointer_receivers(
 	assert b.field_type_name(flat.source_type_id('&Checker'), 'missing') == u32(0)
 }
 
+fn test_fixed_array_tuple_fields_store_array_values() {
+	path := os.join_path(os.vtmp_dir(), 'ssa_fixed_array_tuple_${os.getpid()}.v')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, 'module main
+fn pair() ([3]u8, [3]u8) {
+	return [u8(10), 11, 12]!, [u8(20), 21, 22]!
+}
+
+fn main() {}
+')!
+	mut prefs := pref.new_preferences()
+	prefs.backend = 'arm64'
+	mut p := parser.Parser.new(prefs)
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	transform.transform(mut a, tc)
+	m := build_with_used(a, map[string]bool{}, tc)
+	f := m.funcs.filter(it.name == 'pair')[0]
+	mut array_stores := 0
+	for block in f.blocks {
+		for id in m.blocks[block].instrs {
+			instr := m.instrs[m.values[id].index]
+			if instr.op != .store {
+				continue
+			}
+			dest := m.values[instr.operands[1]]
+			if dest.kind != .instruction {
+				continue
+			}
+			field := m.instrs[dest.index]
+			if field.op != .get_element_ptr {
+				continue
+			}
+			base_type := m.type_store.types[m.values[field.operands[0]].typ]
+			if base_type.kind != .ptr_t || base_type.elem_type != f.typ {
+				continue
+			}
+			address_type := m.type_store.types[dest.typ]
+			value := m.values[instr.operands[0]]
+			actual_type := m.type_store.types[value.typ]
+			assert actual_type.kind == .array_t
+			assert value.typ == address_type.elem_type
+			array_stores++
+		}
+	}
+	assert array_stores == 2
+}
+
 // test_bench_runtime_stubs_include_macos_rss_helper validates this v3 regression case.
 fn test_bench_runtime_stubs_include_macos_rss_helper() {
 	assert 'bench.macos_rss_kb' in bench_runtime_stub_names
@@ -492,7 +546,7 @@ fn test_wasm32_and_native_string_layouts() {
 fn test_wasm32_global_constant_initializers() {
 	path := os.join_path(os.vtmp_dir(), 'ssa_wasm_global_initializers_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
-	os.write_file(path, 'const base = 10\n__global nested = int(u8(u16(300)))\n__global signed = int(i8(128))\n__global wrapped = int(u8(250) + u8(10))\n__global folded = base * 4 + 1\n__global half = u64(18446744073709551615) / u64(2)\n__global fractional = 1.5 + 2.0\n__global oversized64 = u64(1) << u64(64)\n__global oversized32 = u32(1) << u64(32)\n__global narrow_signed = int(i8(-1) >> u64(8))\n__global narrow_logical = int(i8(-5) >>> 1)\n')!
+	os.write_file(path, 'const base = 10\n__global nested = int(u8(u16(300)))\n__global signed = int(i8(128))\n__global wrapped = int(u8(250) + u8(10))\n__global folded = base * 4 + 1\n__global half = u64(18446744073709551615) / u64(2)\n__global fractional = 1.5 + 2.0\n__global oversized64 = u64(1) << u64(64)\n__global oversized32 = u32(1) << u64(32)\n__global narrow_signed = int(i8(-1) >> u64(8))\n__global narrow_sign_kept = int(i8(-1) >> u64(7))\n__global narrow_logical = int(i8(-5) >>> 1)\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -506,15 +560,17 @@ fn test_wasm32_global_constant_initializers() {
 		target: TargetData{ ptr_size: 4 }
 	})
 	expected := {
-		'nested':         i64(44)
-		'signed':         i64(-128)
-		'wrapped':        i64(4)
-		'folded':         i64(41)
-		'half':           i64(9223372036854775807)
-		'oversized64':    i64(0)
-		'oversized32':    i64(0)
-		'narrow_signed':  i64(-1)
-		'narrow_logical': i64(125)
+		'nested':           i64(44)
+		'signed':           i64(-128)
+		'wrapped':          i64(4)
+		'folded':           i64(41)
+		'half':             i64(9223372036854775807)
+		'oversized64':      i64(0)
+		'oversized32':      i64(0)
+		// Shifts use the width of the left operand, as at runtime: `i8 >> 8` shifts out every bit.
+		'narrow_signed':    i64(0)
+		'narrow_sign_kept': i64(-1)
+		'narrow_logical':   i64(125)
 	}
 	mut found := 0
 	for global in m.globals {
