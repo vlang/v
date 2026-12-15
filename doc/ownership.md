@@ -151,6 +151,8 @@ Base64 encoding and decoding borrow their input byte array or string.
 CSV writers borrow the record array when serializing its fields.
 `os.exec()` borrows its command argument array, allowing callers to reuse it.
 The `net.html.parse()` and `net.html.parse_checked()` functions borrow their input markup.
+The `x.markdown` conversion and parser APIs borrow their source text, including `to_html`,
+`to_plaintext`, `Markdown.convert`, `Markdown.convert_plaintext`, and `Markdown.parse`.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
