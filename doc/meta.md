@@ -118,6 +118,41 @@ An initializer that reads a constant or enum member computed from a C value is n
 whole; only the `$comptime(...)` expressions inside it are. Functions called during evaluation
 cannot read C values.
 
+## Returning a type
+
+An `@[comptime]` function can declare `type` as its return type. Return a type name from each
+branch. Use `$comptime(...)` where a declaration needs a type, including an alias, a struct
+field, a parameter, or a function result. All arguments must be known at compile time.
+
+```v
+@[comptime]
+fn word(bits int) type {
+	if bits <= 32 {
+		return u32
+	}
+	return u64
+}
+
+type Word = $comptime(word(32))
+
+struct Packet {
+	data $comptime(word(64))
+}
+
+fn widen(x $comptime(word(32))) $comptime(word(64)) {
+	return u64(x)
+}
+
+fn main() {
+	p := Packet{ data: widen(u32(42)) }
+	assert typeof(p.data).name == 'u64'
+	assert sizeof(Word) == 4
+}
+```
+
+The compiler resolves each call separately. `Word` follows the usual rules for a V type alias.
+A function returning `type` cannot be called at runtime.
+
 ## Constructing data
 
 Compile-time functions can build arrays, maps, and structs using normal V statements. The result
@@ -177,6 +212,43 @@ fn main() {
 	assert int(Capacity.large) == 16
 }
 ```
+
+## Loops and mutation
+
+Loops inside an evaluated function follow the same iteration rules as runtime loops. An array or
+string variable used as a loop source is read again at each step, including its current length.
+The loop observes elements written before it reaches them, array appends, and reassignment of the
+source variable. Shortening the source can end the loop early. Updates made through a mutable loop
+value before an append are preserved. The appended elements remain in the array and are visited:
+
+```v
+fn double_and_grow() []int {
+	mut values := [1, 2, 3]
+	for mut value in values {
+		value *= 2
+		if values.len < 5 {
+			values << 1
+		}
+	}
+	return values
+}
+
+fn main() {
+	assert double_and_grow() == [2, 4, 6, 2, 2]
+	assert $comptime(double_and_grow()) == double_and_grow()
+}
+```
+
+An ordinary map loop also observes updates to values and newly inserted entries. A loop containing
+a direct deletion from the iterated map uses a snapshot of its entries, following the runtime
+compiler's rules.
+
+A range end such as `end` or `values.len` is read again for each loop condition. Function calls and
+arithmetic expressions used as range ends, such as `bound()` or `end + 0`, are evaluated once before
+the loop.
+Calls and slices used as collection sources are also evaluated once: `text.split(',')` keeps its
+original result, and `values[..end]` keeps its original slice bounds. Keep changes to live sources
+and bounds finite; a nonterminating compile-time loop fails when it exhausts the evaluation budget.
 
 ## Strings and formatting
 
@@ -265,8 +337,9 @@ this interface.
 ## Testing meta code
 
 Compare a function's compile-time result with its runtime result when testing algorithms that
-depend on numeric widths, shifts, or floating-point rounding. Compiler regression tests also
-inspect generated C to verify that compile-time calls do not remain as startup computations.
+depend on numeric widths, shifts, floating-point rounding, or mutation during iteration.
+Compiler regression tests also inspect generated C to verify that compile-time calls do not remain
+as startup computations.
 
 Check the examples in this document with:
 
@@ -278,5 +351,5 @@ The integration suites cover execution, diagnostics, and comparisons with runtim
 
 ```sh
 v vlib/v/compiler_tests/meta_test.v
-v vlib/v/tests/meta_review_test.v
+v vlib/v/tests/failing_tests_and_meta_review_test.v
 ```

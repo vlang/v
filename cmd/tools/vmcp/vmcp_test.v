@@ -127,19 +127,20 @@ fn test_every_tool_is_named_and_described() {
 	// Every documented tool is present. A name here that no tool implements is a
 	// gap in the catalogue; a tool here that this list omits is a silent addition.
 	for expected in ['v_project_info', 'v_modules', 'v_files', 'v_ast', 'v_symbols', 'v_symbol_at',
-		'v_references', 'v_stdlib_doc', 'v_check', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills',
-		'v_run', 'v_eval', 'v_edit_replace', 'v_rename_symbol', 'v_format'] {
+		'v_references', 'v_stdlib_doc', 'v_check', 'v_build', 'v_fmt_check', 'v_vet', 'v_affected',
+		'v_repo_brief', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills', 'v_run', 'v_eval',
+		'v_edit_replace', 'v_rename_symbol', 'v_format'] {
 		assert expected in names, '${expected} is missing from the catalogue'
 	}
 }
 
 // Limit the unencoded catalogue strings separately from the complete response.
 // These are UTF-8 byte budgets, not model-specific token counts.
-const max_catalogue_content_bytes = 12000
+const max_catalogue_content_bytes = 14000
 
-// The current writable/read-only responses are 12,580/9,763 bytes including LF.
-// A 13,000-byte ceiling leaves 420 bytes of headroom for serialized metadata.
-const max_tools_list_response_bytes = 13000
+// The current writable response is 15,619 bytes including LF. A 17,000-byte
+// ceiling leaves about 1,400 bytes of headroom for serialized metadata.
+const max_tools_list_response_bytes = 17000
 
 fn test_tool_catalogue_stays_within_content_byte_budget() {
 	mut total := 0
@@ -499,6 +500,20 @@ fn test_run_result_without_diagnostics_or_started_child() {
 	assert 'error_count' !in not_started
 }
 
+fn test_run_result_keeps_application_logs_out_of_the_diagnostic_counts() {
+	ws := probe_workspace()
+	output := '{"severity":"error","message":"database unavailable"}\n{"severity":"warning","message":"retrying"}\n'
+	answer := run_result_json(ws, probe_path('main.v'), CompilerRun{
+		output: output
+	}, 10)
+	parsed := json.decode[map[string]json.Any](answer) or { panic(err) }
+	assert parsed['ok']!.bool()
+	assert parsed['error_count']!.int() == 0
+	assert parsed['warning_count']!.int() == 0
+	assert 'diagnostics' !in parsed
+	assert parsed['output']!.str() == output.trim_space()
+}
+
 fn test_module_path_prefers_the_project_over_an_installed_module() {
 	root := probe_root()!
 	os.mkdir_all(os.join_path(root, 'mylib'))!
@@ -708,6 +723,16 @@ fn test_skills_lists_the_catalog_and_the_install_state() {
 	assert answer.contains('"out_of_date"'), answer
 	assert answer.contains('"in_project"'), answer
 	assert answer.contains('"in_global"'), answer
+}
+
+fn test_bundled_skills_are_published_as_resources() {
+	// register_resources registers every bundled skill through the Skills
+	// extension; a collision, a bad SKILL.md frontmatter or an unreadable file
+	// would fail here. The mcp module's own tests cover the served wire shape.
+	ws := probe_workspace()
+	mut server := mcp.new_server(server_config(ws))
+	register_resources(mut server, ws) or { panic(err) }
+	assert skills.catalog(ws.vroot).len > 0
 }
 
 fn test_eval_runs_a_snippet() {
@@ -1197,6 +1222,40 @@ fn test_check_reports_a_warning_without_counting_an_error() {
 	assert !answer.contains('"output"'), answer
 }
 
+// A program printing JSON is not a compiler diagnostic. The compiler's agent
+// envelope (a supported severity, a message and an error_code) is what
+// separates the two; without it a successful
+// `println('{"message":"ready"}')` became a fabricated error.
+fn test_parse_diagnostics_does_not_read_application_json_as_a_diagnostic() {
+	items := parse_diagnostics('{"message":"ready"}\n')
+	assert items.len == 0, items.len.str()
+	assert count_errors(items) == 0
+	// An ordinary application log carries severity and message too.
+	logged := parse_diagnostics('{"severity":"error","message":"database unavailable"}\n{"severity":"warning","message":"retrying"}\n')
+	assert logged.len == 0, logged.len.str()
+	assert count_errors(logged) == 0
+	// A real compiler diagnostic, including one without a position, is kept.
+	located := parse_diagnostics('{"file":"main.v","line":2,"col":5,"severity":"error","message":"boom","error_code":"E_ERROR"}\n')
+	assert located.len == 1, located.len.str()
+	assert located[0].kind == 'error'
+	assert located[0].message == 'boom'
+	assert located[0].error_code == 'E_ERROR'
+	without_position := parse_diagnostics('{"severity":"warning","message":"careful","error_code":"E_WARNING"}\n')
+	assert without_position.len == 1, without_position.len.str()
+	assert without_position[0].kind == 'warning'
+	assert !without_position[0].parsed()
+}
+
+// The agent envelope is opt-in for the tools that parse diagnostics. Adding it
+// to every compiler invocation makes a PATH-resolved utility receive a flag it
+// does not understand.
+fn test_run_compiler_does_not_add_the_agent_flag_to_every_invocation() {
+	ws := Workspace{ compiler: @VEXE, root: os.real_path(probe_root()!) }
+	run := run_compiler(&ws, ['version'])
+	assert run.command.contains('version'), run.command
+	assert !run.command.contains('-agent-errors'), run.command
+}
+
 fn test_diagnostic_json_carries_the_fields_a_reader_needs() {
 	parsed := json.decode[map[string]json.Any](Diagnostic{
 		path:    'main.v'
@@ -1346,7 +1405,7 @@ fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 				properties := raw_tool.as_map()
 				assert 'title' !in properties, 'tools/list must omit the redundant title for ${properties['name']!.str()}'
 			}
-			expected := if read_only { 15 } else { 18 }
+			expected := if read_only { 20 } else { 23 }
 			assert response.result.tools.len == expected, line
 			for tool in response.result.tools {
 				schema_type := tool.input_schema['type'] or { panic('missing schema type for ${tool.name}') }
@@ -2499,4 +2558,163 @@ fn test_server_exe_resolves_the_selected_symlink() {
 		os.rm(executable) or {}
 	}
 	assert server_exe_for(link, @VEXE, false) == os.real_path(executable)
+}
+
+fn test_agent_diagnostic_preserves_span_and_call_sites_in_mixed_output() {
+	log := '{"severity":"error","message":"offline","error_code":"DB_TIMEOUT"}'
+	diagnostic := '{"severity":"error","message":"bad type","error_code":"E_CHECK_UNKNOWN_TYPE","file":"main.v","line":2,"col":5,"end_line":2,"end_col":8,"details":"in template","called_from":[{"file":"view.v","line":4,"col":2}]}'
+	other_log := '{"severity":"error","message":"offline","error_code":"E_NETWORK"}'
+	items := parse_diagnostics(log + '\n' + other_log + '\n' + diagnostic)
+	assert items.len == 1
+	assert items[0].end_column == 8
+	assert items[0].details == 'in template'
+	assert items[0].called_from.len == 1
+	assert items[0].called_from[0].path == 'view.v'
+}
+
+fn test_repo_brief_lists_the_probe_project() {
+	answer := call_tool('v_repo_brief', '{}')
+	assert answer.contains('main.v'), answer
+	assert answer.contains('probe'), answer
+	assert answer.contains('"totals_partial"'), answer
+	assert answer.contains('"truncated":\tfalse') || answer.contains('"truncated": false'), answer
+}
+
+fn test_repo_brief_reports_a_missing_directory() {
+	answer := call_tool('v_repo_brief', '{"path":"no_such_dir"}')
+	assert answer.contains('error'), answer
+}
+
+fn test_affected_with_an_explicit_test_path_returns_it() {
+	ws := probe_workspace()
+	os.write_file(os.join_path(ws.project_root, 'main_test.v'), 'module main\nfn test_probe() {\n\tassert true\n}\n')!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"main_test.v"}')
+	assert answer.contains('main_test.v'), answer
+	assert answer.contains('"count"'), answer
+}
+
+fn test_affected_expands_a_directory_seed() {
+	ws := probe_workspace()
+	os.write_file(os.join_path(ws.project_root, 'main_test.v'), 'module main\nfn test_probe() {\n\tassert true\n}\n')!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"."}')
+	assert answer.contains('main_test.v'), answer
+}
+
+fn test_affected_follows_block_imports_to_other_directories() {
+	ws := probe_workspace()
+	os.mkdir_all(os.join_path(ws.project_root, 'mymod'))!
+	os.write_file(os.join_path(ws.project_root, 'mymod', 'mymod.v'), "module mymod\npub fn hello() string {\n\treturn 'hi'\n}\n")!
+	os.write_file(os.join_path(ws.project_root, 'mymod', 'mymod_test.v'), "module mymod\nfn test_hello() {\n\tassert hello() == 'hi'\n}\n")!
+	os.mkdir_all(os.join_path(ws.project_root, 'other'))!
+	os.write_file(os.join_path(ws.project_root, 'other', 'other_test.v'), "module other\n\nimport (\n\tmymod\n)\n\nfn test_uses_mymod() {\n\tassert mymod.hello() == 'hi'\n}\n")!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"mymod/mymod.v"}')
+	// Same-module test, found through its directory.
+	assert answer.contains('mymod_test.v'), answer
+	// Cross-directory test, found through the parenthesised import block.
+	assert answer.contains('other_test.v'), answer
+}
+
+fn test_affected_without_git_explains_itself() {
+	// The probe fixture is not a git checkout, so the worktree default cannot work.
+	answer := call_tool('v_affected', '{}')
+	assert answer.contains('error'), answer
+	assert answer.contains('git'), answer
+}
+
+fn test_affected_includes_same_module_tests_of_transitively_reached_modules() {
+	ws := probe_workspace()
+	os.mkdir_all(os.join_path(ws.project_root, 'dep'))!
+	os.write_file(os.join_path(ws.project_root, 'dep', 'dep.v'), 'module dep\npub fn value() int {\n\treturn 1\n}\n')!
+	os.mkdir_all(os.join_path(ws.project_root, 'consumer'))!
+	os.write_file(os.join_path(ws.project_root, 'consumer', 'consumer.v'), 'module consumer\nimport dep\npub fn value() int {\n\treturn dep.value()\n}\n')!
+	os.write_file(os.join_path(ws.project_root, 'consumer', 'consumer_test.v'), 'module consumer\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"dep/dep.v"}')
+	// consumer_test.v imports nothing, but its module is reached through
+	// consumer.v, so the change can break it.
+	assert answer.contains('consumer/consumer_test.v'), answer
+	assert answer.contains('"count": 1') || answer.contains('"count":\t1'), answer
+}
+
+// git_affected_root creates an isolated git checkout for worktree-default
+// `v_affected` tests. Each caller uses its own directory so parallel cases
+// cannot share state.
+fn git_affected_root(name string) string {
+	root := os.join_path(os.vtmp_dir(), 'v_vmcp_affected_${name}_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	os.write_file(os.join_path(root, 'v.mod'), sample_manifest) or { panic(err) }
+	assert os.exec(['git', '-C', root, 'init']).exit_code == 0
+	os.exec(['git', '-C', root, 'config', 'user.email', 'test@example.com'])
+	os.exec(['git', '-C', root, 'config', 'user.name', 'Test'])
+	return os.real_path(root)
+}
+
+fn git_commit_all(root string) {
+	assert os.exec(['git', '-C', root, 'add', '-A']).exit_code == 0
+	commit := os.exec(['git', '-C', root, 'commit', '-m', 'fixture'])
+	assert commit.exit_code == 0, commit.output
+}
+
+fn test_affected_keeps_deleted_sources_in_the_seeds() {
+	root := git_affected_root('deleted')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'library.v'), 'module main\npub fn value() int {\n\treturn 1\n}\n')!
+	os.write_file(os.join_path(root, 'library_test.v'), 'module main\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	git_commit_all(root)
+	os.rm(os.join_path(root, 'library.v'))!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	// The remaining test depends on the removed function and must run, even
+	// though its worktree file is gone.
+	assert answer.contains('library_test.v'), answer
+	assert answer.contains('library.v'), answer
+}
+
+fn test_affected_expands_new_untracked_directories() {
+	root := git_affected_root('untracked')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() {}\n')!
+	git_commit_all(root)
+	os.mkdir_all(os.join_path(root, 'fresh'))!
+	os.write_file(os.join_path(root, 'fresh', 'fresh.v'), 'module fresh\npub fn value() int {\n\treturn 1\n}\n')!
+	os.write_file(os.join_path(root, 'fresh', 'fresh_test.v'), 'module fresh\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	// `git status --porcelain` collapses `fresh/` to one directory entry;
+	// the tool must still report the files inside it.
+	assert answer.contains('fresh/fresh_test.v') || answer.contains('fresh_test.v'), answer
+}
+
+fn test_changed_path_from_status_unquotes_quoted_paths() {
+	assert changed_path_from_status('?? "fresh file.v"') == 'fresh file.v'
+	assert changed_path_from_status(' M "a\\"b.v"') == 'a"b.v'
+	assert changed_path_from_status('R  old.v -> "new file.v"') == 'new file.v'
+}
+
+fn test_affected_tracks_deleted_modules_by_exact_directory() {
+	root := git_affected_root('deleted_module')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	for dir in ['foo', 'bar', 'foobar'] {
+		os.mkdir_all(os.join_path(root, dir))!
+	}
+	source := os.join_path(root, 'foo', 'foo.v')
+	os.write_file(source, 'module foo\n')!
+	os.write_file(os.join_path(root, 'bar', 'bar_test.v'), 'module bar\nimport foo\n')!
+	os.write_file(os.join_path(root, 'foobar', 'foobar.v'), 'module foobar\n')!
+	git_commit_all(root)
+	ws := new_workspace(@VEXEROOT, root, false)
+	unrelated := call_tool_on(ws, 'v_affected', '{"path":"foobar/foobar.v"}')
+	assert !unrelated.contains('bar_test.v'), unrelated
+	os.rm(source)!
+	os.rmdir(os.dir(source))!
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	assert answer.contains('bar_test.v'), answer
+	bad := call_tool_on(ws, 'v_affected', '{"base":"unknown-commit"}')
+	assert bad.contains('Could not determine changes'), bad
 }

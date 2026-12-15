@@ -51,6 +51,24 @@ fn main() {
 `meta_reference_test.v` checks this example using the regular compiler. See
 [`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
 
+To select a type for a declaration, mark the function `@[comptime]` and return `type`.
+
+```v
+@[comptime]
+fn word(bits int) type {
+	if bits == 32 {
+		return u32
+	}
+	return u64
+}
+
+type Word = $comptime(word(32))
+
+fn main() {
+	assert sizeof(Word) == 4
+}
+```
+
 Use ordinary formatted interpolation or `.str()` to build strings during meta evaluation.
 Arrays, maps, and default struct strings retain their runtime formatting, including nested
 values and pure V custom `str` methods. Widths and precisions must also be available at compile
@@ -74,11 +92,40 @@ produces a compilation error. `meta_reference_test.v` checks this for an alias o
 `ios`, `js`, `wasm32`, `tinyc`, `gc_boehm`, `gcc`, `clang`, `msvc`, `tcc`,
 `debug`, `prod`, and their negations with `!`.
 
+## Struct type checks
+
+Use `$if T is $struct` to select a concrete struct value. A pointer to a struct and an
+interface value, including `IError`, do not match.
+
+```v
+struct Item {
+	x int
+}
+
+fn kind[T](value T) string {
+	$if T is $struct {
+		return 'struct'
+	} $else {
+		return 'other'
+	}
+}
+
+fn main() {
+	item := Item{1}
+	assert kind(item) == 'struct'
+	assert kind(&item) == 'other'
+	assert kind(IError(none)) == 'other'
+}
+```
+
 ## Custom flags
 
 A flag you define needs the `?`. Without it, `$if my_feature {` reads the name as
 an identifier: it works while you build with `-d my_feature`, and the build fails
 with `undefined ident: my_feature` as soon as someone builds without it.
+The diagnostic suggests passing `-d my_feature` or using `$if my_feature ?`.
+Put default-on behavior in the optional condition's `$else` branch. These forms and
+the diagnostic are checked by `custom_flag_diagnostic_test.v` under `vlib/v/skills/`.
 
 ```v ignore
 // Enabled by: v -d my_feature

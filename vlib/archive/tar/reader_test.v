@@ -1,31 +1,18 @@
-@[has_globals]
 module tar
 
 import os
 
-fn testsuite_begin() {
-	os.chdir(@VMODROOT) or {}
-}
-
-const testdata = 'vlib/archive/tar/testdata'
-
-__global (
-	test_chunk_blocks [][]u8
-)
-
-fn collect_test_block(block []u8) !ReadResult {
-	test_chunk_blocks << block.clone()
-	return .continue
-}
+const testdata = os.join_path(@DIR, 'testdata')
 
 // files copied from golang: https://github.com/golang/go/blob/master/src/archive/tar/testdata/file-and-dir.tar	
 fn test_golang_testdata() {
 	// [ ] dir       | 0 bytes | folder
 	// [ ] small.txt | 5 bytes | file
+	kilts := 'Kilts'.bytes()
 	r1 := new_test_reader('file-and-dir.tar', false)!
 	assert r1.dirs[0] == 'dir/'
 	assert r1.files['small.txt'] == 5
-	assert r1.data['small.txt'] == 'Kilts'.bytes()
+	assert r1.data['small.txt'] == kilts
 	assert r1.other[0] == 'block:4 special:blank_1 continue'
 	assert r1.other[1] == 'block:5 special:blank_2 end_archive'
 
@@ -35,7 +22,7 @@ fn test_golang_testdata() {
 	assert r2.dirs.len == 0
 	assert r2.files['small.txt'] == 5
 	assert r2.files['small2.txt'] == 11
-	assert r2.data['small.txt'] == 'Kilts'.bytes()
+	assert r2.data['small.txt'] == kilts
 	assert r2.data['small2.txt'] == 'Google.com\n'.bytes()
 
 	// [ ] h1<?><?><?><?>bye | 0 bytes
@@ -87,16 +74,16 @@ fn test_long_long_short() {
 @[heap]
 struct ChunksCollector {
 mut:
-	blocks [][]u8
+	blocks [][]u8 = [][]u8{cap: 2}
+}
+
+fn (mut collector ChunksCollector) collect(block []u8) !ReadResult {
+	collector.blocks << block.clone()
+	return .continue
 }
 
 fn test_chunks_reader_keeps_pending_bytes_between_chunks() {
 	mut collector := &ChunksCollector{}
-	read_block := fn [mut collector] (block []u8) !ReadResult {
-		collector.blocks << block.clone()
-		return .continue
-	}
-
 	mut block1 := []u8{len: 512}
 	mut block2 := []u8{len: 512}
 	for i in 0 .. 512 {
@@ -104,12 +91,12 @@ fn test_chunks_reader_keeps_pending_bytes_between_chunks() {
 		block2[i] = u8((i * 7) % 251)
 	}
 
-	mut data := []u8{}
+	mut data := []u8{cap: block1.len + block2.len}
 	data << block1
 	data << block2
 
 	mut chunks := ChunksReader{
-		read_block_fn: read_block
+		read_block_fn: collector.collect
 	}
 
 	assert chunks.read_blocks(data[..700]) == .continue
@@ -205,17 +192,17 @@ fn test_chunks_reader_moves_pending_bytes_in_order() {
 		all[i] = u8(i % 251)
 	}
 
-	test_chunk_blocks = [][]u8{}
+	mut collector := &ChunksCollector{}
 	mut chunk_reader := ChunksReader{
-		read_block_fn: collect_test_block
+		read_block_fn: collector.collect
 	}
 	assert chunk_reader.read_blocks(all[0..700]) == .continue
 	assert chunk_reader.pending == 188
 	assert chunk_reader.read_blocks(all[700..]) == .continue
 	assert chunk_reader.pending == 0
-	assert test_chunk_blocks.len == 2
-	assert test_chunk_blocks[0] == all[0..512]
-	assert test_chunk_blocks[1] == all[512..]
+	assert collector.blocks.len == 2
+	assert collector.blocks[0] == all[0..512]
+	assert collector.blocks[1] == all[512..]
 }
 
 struct DiscardingReader {

@@ -17,12 +17,23 @@ import time
 // cut pools HTTP/1.1 connections (plain TCP and TLS); HTTP/2 requests run on
 // the existing one-shot driver until the multiplexed H2 connection lands.
 
-// transport_err_unsafe_retry tags a failed exchange on a transport connection
+// TransportUnsafeRetryError tags a failed exchange on a transport connection
 // for a non-idempotent method: the request bytes may have (partially) reached
 // the server — the write helpers cannot prove otherwise — so it must not be
 // replayed, neither by round_trip's inner loop nor the caller's outer retry
-// loop. is_no_need_retry_error recognizes this code so the outer loop honors it.
-const transport_err_unsafe_retry = -20013
+// loop. Keep the cause's code available to callers while the retry loop recognizes
+// the wrapper type independently.
+struct TransportUnsafeRetryError {
+	cause IError @[required]
+}
+
+fn (err TransportUnsafeRetryError) msg() string {
+	return err.cause.msg()
+}
+
+fn (err TransportUnsafeRetryError) code() int {
+	return err.cause.code()
+}
 
 // H1StreamConn abstracts a platform-specific streaming h1 connection that can
 // be pooled the same way H1PooledConn already pools ssl.SSLConn/net.TcpConn —
@@ -69,7 +80,7 @@ fn read_from_h1stream_cb(con voidptr, buf &u8, bufsize int) !int {
 // the same response-framing implementation via receive_all_data_from_cb_in_builder.
 fn (req &Request) h1_exchange_stream(mut conn H1StreamConn, raw string) !(Response, bool) {
 	conn.write(raw.bytes()) or {
-		return error('http.transport: connection write failed: ${err.msg()}')
+		return error_with_code('http.transport: connection write failed: ${err.msg()}', err.code())
 	}
 	mut content := strings.new_builder(4096)
 	mut box := &H1StreamConnBox{
@@ -129,9 +140,10 @@ fn (mut c H1PooledConn) refresh_timeouts(req &Request) {
 		if req.read_timeout > 0 {
 			c.ssl.set_read_timeout(req.read_timeout)
 		}
+		c.ssl.set_write_timeout(req.write_timeout)
 	} else if mut v := c.vsc {
-		// Unlike the ssl branch above (read-only, guarded on > 0 — 0 there
-		// means "leave whatever timeout this connection already has"), both
+		// Unlike the SSL read timeout above (guarded on > 0, where 0
+		// preserves the connection's existing read timeout), both
 		// directions are applied unconditionally here: SO_RCVTIMEO/SO_SNDTIMEO
 		// are independent Winsock options where 0 has its own well-defined
 		// meaning ("block indefinitely"), so forwarding it is correct, not a
@@ -316,13 +328,16 @@ fn transport_pool_key(req &Request, scheme string, host string, port int) string
 	// them), so keep the plain-http pool unsplit.
 	h2 := scheme == 'https' && req.enable_http2
 	h3 := scheme == 'https' && req.enable_http3
+	// Multiplexed streams share one TLS writer. Keep its timeout fixed for
+	// the connection, rather than changing it underneath another request.
+	write_timeout := if h2 { req.write_timeout } else { i64(0) }
 	// Length-prefix the free-form string fields (host and the TLS paths/PEM
 	// blobs) so a value containing the '|' separator cannot collide with a
 	// different field split — e.g. cert='a|b',cert_key='c' vs cert='a',
 	// cert_key='b|c' — which would let a request reuse a connection dialed with
 	// the wrong CA or client certificate. Bools and the int port cannot contain
 	// '|', and scheme is a fixed literal, so they need no prefixing.
-	return '${scheme}|${pk_part(host)}|${port}|${h2}|${h3}|${req.validate}|${pk_part(req.verify)}|${pk_part(req.cert)}|${pk_part(req.cert_key)}|${req.in_memory_verification}'
+	return '${scheme}|${pk_part(host)}|${port}|${h2}|${h3}|${req.validate}|${pk_part(req.verify)}|${pk_part(req.cert)}|${pk_part(req.cert_key)}|${req.in_memory_verification}|${write_timeout}'
 }
 
 // pk_part length-prefixes a string (`len:value`) so concatenated pool-key
@@ -776,7 +791,7 @@ fn (mut t Transport) round_trip(req &Request, method Method, scheme string, host
 			// effects). A pre-write dial failure, by contrast, propagates before
 			// this point and stays freely retryable.
 			if !transport_is_idempotent(method) {
-				return error_with_code(err.msg(), transport_err_unsafe_retry)
+				return TransportUnsafeRetryError{ cause: err }
 			}
 			if reused && req.max_retries > 0 {
 				// Drain stale pooled connections, then fall through to a fresh dial.
@@ -827,6 +842,7 @@ fn (mut t Transport) tls_fresh_round_trip_ssl(req &Request, key string, raw stri
 	if req.read_timeout > 0 {
 		ssl_conn.set_read_timeout(req.read_timeout)
 	}
+	ssl_conn.set_write_timeout(req.write_timeout)
 	if req.enable_http2 && ssl_conn.negotiated_alpn() == 'h2' {
 		return req.h2_do(mut ssl_conn, method, host, port, path, data, header)
 	}
@@ -845,7 +861,7 @@ fn (mut t Transport) tls_fresh_round_trip_ssl(req &Request, key string, raw stri
 		// retry loop. (A dial/handshake failure above propagates before this and
 		// stays retryable, since no request byte was sent.)
 		if !transport_is_idempotent(method) {
-			return error_with_code(err.msg(), transport_err_unsafe_retry)
+			return TransportUnsafeRetryError{ cause: err }
 		}
 		return err
 	}
