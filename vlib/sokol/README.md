@@ -24,6 +24,20 @@ block-based storage calculations instead of multiplying this field by the pixel 
 `sapp.TouchPoint.identifier` is a pointer-width `uint`. `sapp.MouseButton.invalid` has the
 native sentinel value `0x100`; the left, right and middle buttons have values 0, 1 and 2.
 
+## Remote control and media keys
+
+On Android, the D-pad sends arrow keys. Its center button, Enter and numpad Enter all
+send `.enter`. Menu and Escape send `.menu` and `.escape`. Key events include modifiers
+and report repeated presses through `key_repeat`.
+
+The first Android Back press sends an Escape key-down followed immediately by key-up.
+Call `sapp.consume_event()` during that key-down to keep the app open. Otherwise Back
+closes the app. Holding Back does not repeat the sequence.
+
+On Android, X11 and Wayland, `sapp.run()` and `gg.Context.run()` report `.media_play_pause`,
+`.media_stop`, `.media_next`, `.media_previous`, `.media_rewind` and `.media_fast_forward`.
+Separate Play and Pause buttons both send `.media_play_pause`.
+
 ## Windows graphics backend
 
 On Windows, sokol uses OpenGL by default. Compile with `-d sokol_d3d11` to opt in

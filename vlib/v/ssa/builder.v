@@ -1876,7 +1876,7 @@ fn (mut b Builder) global_constant_int(id flat.NodeId, depth int) i64 {
 		.sizeof_expr {
 			if node.children_count > 0 {
 				operand := b.a.child(&node, 0)
-				return b.sizeof_type_name(b.checked_expr_type_name(operand))
+				return b.sizeof_expr_operand(operand)
 			}
 			return b.sizeof_type_name(node.source_value_id())
 		}
@@ -2944,6 +2944,10 @@ fn (mut b Builder) collect_export_fn_shadows() {
 			continue
 		}
 		for raw in attr.generic_params() {
+			if b.m.target.arch == 'arm64' && !is_c_decl && raw.trim_space() == 'inline' {
+				b.m.inline_fns[fn_name] = true
+				continue
+			}
 			if !is_c_decl && raw.trim_space() == 'noinline' {
 				b.m.noinline_fns[fn_name] = true
 				continue
@@ -5378,7 +5382,7 @@ fn (mut b Builder) generate_map_reserve_body(func_id int) {
 		two := b.m.get_or_add_const(b.u32_type, '2')
 		even_index := b.block_instr2(.mul, grow, b.u32_type, n, two)
 		b.block_instr2(.store, grow, b.void_type, even_index, even_index_ptr)
-		b.invalidate_native_map_index(grow, state)
+		// Reserving storage moves the vectors but preserves every dense index.
 		deletes_ptr := b.map_dense_field_ptr(grow, state, 4)
 		deletes := b.block_instr1(.load, grow, b.u32_type, deletes_ptr)
 		has_deletes := b.block_instr2(.ne, grow, b.i1_type, deletes,
@@ -5435,8 +5439,14 @@ fn (mut b Builder) generate_map_clear_body(func_id int) {
 		deletes_ptr := b.map_dense_field_ptr(blk_clear, state, 4)
 		b.block_instr2(.store, blk_clear, b.void_type, b.m.get_or_add_const(b.u32_type, '0'),
 			deletes_ptr)
+		// Empty maps need no probe table until the next insert.
+		slots_ptr := b.map_state_field_ptr(blk_clear, state, 6)
+		slots := b.block_instr1(.load, blk_clear, ptr_i8, slots_ptr)
+		b.block_instr2(.call, blk_clear, b.void_type, free_ref, slots)
+		b.block_instr2(.store, blk_clear, b.void_type, b.m.get_or_add_const(ptr_i8, '0'), slots_ptr)
+		b.map_state_store_i64(blk_clear, state, 7, zero)
+		b.map_state_store_i64(blk_clear, state, 8, zero)
 	}
-	if b.m.target.ptr_size == 8 { b.invalidate_native_map_index(blk_clear, state) }
 	b.block_instr1(.jmp, blk_clear, b.void_type, ValueID(blk_done))
 
 	b.block_instr0(.ret, blk_done, b.void_type)
@@ -8091,21 +8101,11 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 		new_count := b.block_instr2(.add, blk_store, b.i32_type, count,
 			b.m.get_or_add_const(b.i32_type, '1'))
 		b.block_instr2(.store, blk_store, b.void_type, new_count, count_ptr)
-		deletes_ptr := b.map_dense_field_ptr(blk_store, state, 4)
-		deletes := b.block_instr1(.load, blk_store, b.u32_type, deletes_ptr)
-		has_deletes := b.block_instr2(.ne, blk_store, b.i1_type, deletes,
-			b.m.get_or_add_const(b.u32_type, '0'))
-		blk_invalidate := b.m.add_block(func_id, 'map_set_invalidate')
-		blk_finish := b.m.add_block(func_id, 'map_set_finish')
-		b.block_instr3(.br, blk_store, b.void_type, has_deletes, ValueID(blk_invalidate),
-			ValueID(blk_finish))
-		b.invalidate_native_map_index(blk_invalidate, state)
-		b.block_instr1(.jmp, blk_invalidate, b.void_type, ValueID(blk_finish))
-		b.update_native_map_index(blk_finish, state)
-		b.block_instr0(.ret, blk_finish, b.void_type)
-	} else {
-		b.block_instr0(.ret, blk_store, b.void_type)
+		// Inserts append at the dense length, even with tombstones. Lookups skip
+		// deleted positions and deleting a suffix already rebuilds the index.
+		b.update_native_map_index(blk_store, state)
 	}
+	b.block_instr0(.ret, blk_store, b.void_type)
 }
 
 // generate_array_new_body supports generate array new body handling for Builder.
@@ -10532,9 +10532,7 @@ fn (mut b Builder) build_multi_return_value(ret_type TypeID, node flat.Node) Val
 		field_ptr := b.block_struct_field_ptr(b.cur_block, alloca, ret_type, i)
 		mut value := b.build_expr(b.a.child(&node, i))
 		field_type := typ.fields[i]
-		if b.is_int_type(b.value_type(value)) && b.is_int_type(field_type) {
-			value = b.coerce_int_value(value, field_type)
-		}
+		value = b.coerce_value_for_type(value, field_type)
 		value = b.fixed_array_value(value, field_type)
 		b.emit2(.store, b.void_type, value, field_ptr)
 	}
@@ -11832,7 +11830,7 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			if node.children_count > 0 {
 				operand := b.a.child(&node, 0)
 				// sizeof uses the operand's type without evaluating its value.
-				size = b.sizeof_type_name(b.checked_expr_type_name(operand))
+				size = b.sizeof_expr_operand(operand)
 			} else if type_name_source_id := b.var_type_names.type_id(operand_text) {
 				type_name_source_id_2 := type_name_source_id
 
@@ -12878,6 +12876,59 @@ fn (b &Builder) is_decimal_int_text(text string) bool {
 		}
 	}
 	return true
+}
+
+// sizeof_expr_operand measures literal storage without generating code for the operand.
+fn (mut b Builder) sizeof_expr_operand(id flat.NodeId) int {
+	node := b.a.nodes[int(id)]
+	match node.kind {
+		.string_literal {
+			// Raw string literals also carry a scanner annotation, not a type name.
+			return b.m.type_size(b.str_type)
+		}
+		.char_literal {
+			if node.value_text().starts_with('c:') {
+				return decode_native_c_string(node.value_text()[2..]).len + 1
+			}
+			return 4
+		}
+		.bool_literal {
+			// The C backend emits true and false as C integer constants.
+			return 4
+		}
+		.paren {
+			if node.children_count == 1 {
+				return b.sizeof_expr_operand(b.a.child(&node, 0))
+			}
+		}
+		else {}
+	}
+	typ := b.checked_expr_type_name(id)
+	size := b.sizeof_type_name(typ)
+	if size != 0 {
+		return size
+	}
+	match node.kind {
+		.int_literal {
+			// Unsuffixed integer literals use the C literal width, not V's int width.
+			value := u64(global_integer_literal(node.value_text()))
+			text := node.value_text()
+			limit := if text.starts_with('0x') || text.starts_with('0X')
+				|| text.starts_with('0o') || text.starts_with('0O')
+				|| text.starts_with('0b') || text.starts_with('0B') {
+				u64(0xffffffff)
+			} else {
+				u64(0x7fffffff)
+			}
+			return if value <= limit { 4 } else { 8 }
+		}
+		.float_literal {
+			return b.m.type_size(b.float_literal_type(id, node))
+		}
+		else {
+			return 0
+		}
+	}
 }
 
 fn (mut b Builder) sizeof_type_name(type_name_id u32) int {
@@ -14752,16 +14803,26 @@ fn (mut b Builder) build_condition_branch(id flat.NodeId, yes BlockID, no BlockI
 
 fn (mut b Builder) build_short_circuit(node flat.Node) ValueID {
 	result_alloca := b.emit0(.alloca, b.m.type_store.get_ptr(b.i1_type))
-	lhs := b.build_expr(b.a.child(&node, 0))
+	and_op := node.op == .logical_and
+	left := b.a.child(&node, 0)
+	// The short edge has a known result. On ARM64 nested left operands
+	// can branch to it without carrying each boolean through a phi.
+	direct := b.m.target.arch == 'arm64'
+	lhs := if direct {
+		b.m.get_or_add_const(b.i1_type, if and_op { '0' } else { '1' })
+	} else {
+		b.build_expr(left)
+	}
 	b.emit2(.store, b.void_type, lhs, result_alloca)
 
 	rhs_block := b.m.add_block(b.cur_func, 'sc_rhs')
 	merge_block := b.m.add_block(b.cur_func, 'sc_merge')
-
-	if node.op == .logical_and {
-		b.emit3(.br, b.void_type, lhs, ValueID(rhs_block), ValueID(merge_block))
+	yes := if and_op { rhs_block } else { merge_block }
+	no := if and_op { merge_block } else { rhs_block }
+	if direct {
+		b.build_condition_branch(left, yes, no)
 	} else {
-		b.emit3(.br, b.void_type, lhs, ValueID(merge_block), ValueID(rhs_block))
+		b.emit3(.br, b.void_type, lhs, ValueID(yes), ValueID(no))
 	}
 
 	b.cur_block = rhs_block

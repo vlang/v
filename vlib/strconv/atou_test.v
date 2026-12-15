@@ -294,3 +294,18 @@ fn test_atou64() {
 		}
 	}
 }
+
+fn test_atou_negative_value_error_names_the_input() {
+	for input in ['-1', '-42', '-0'] {
+		strconv.atou(input) or {
+			assert err.msg() == 'strconv.atou: parsing "${input}": negative value'
+			continue
+		}
+		assert false, 'atou should fail for ${input}'
+	}
+	strconv.atou8('-7') or {
+		assert err.msg() == 'strconv.atou: parsing "-7": negative value'
+		return
+	}
+	assert false, 'atou8 should fail for -7'
+}

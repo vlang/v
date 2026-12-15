@@ -29,6 +29,8 @@ enum RetainedArgumentKind {
 	returned_value
 	local
 	local_fn_value
+	field_fn_value
+	local_field_fn_value
 	local_generic
 }
 
@@ -44,6 +46,10 @@ fn returned_callback(seed int) RetainedCallback {
 
 fn retain_callback(mut owner AnimationOwner, mut animation RetainedAnimation) {
 	owner.add(mut animation)
+}
+
+struct RetainingSlot {
+	retain fn (mut AnimationOwner, mut RetainedAnimation) @[required]
 }
 
 fn retain_callback_with_tag[T](mut owner AnimationOwner, mut animation RetainedAnimation, tag T) {
@@ -63,7 +69,18 @@ fn add_retained_callback(mut owner AnimationOwner, kind RetainedArgumentKind) {
 	owner.lifetime.frame(fn [mut owner, kind] () {
 		owner.lifetime.suspend(fn [mut owner, kind] () {
 			seed := 37
-			if kind == .local_fn_value {
+			if kind == .field_fn_value {
+				slot := RetainingSlot{ retain: retain_callback }
+				mut field_argument := returned_callback(seed)
+				slot.retain(mut owner, mut field_argument)
+				check_animation_aliases(mut owner, mut field_argument)
+			} else if kind == .local_field_fn_value {
+				slot := RetainingSlot{ retain: retain_callback }
+				mut local_argument := returned_callback(seed)
+				local_retain := slot.retain
+				local_retain(mut owner, mut local_argument)
+				check_animation_aliases(mut owner, mut local_argument)
+			} else if kind == .local_fn_value {
 				mut callback_argument := returned_callback(seed)
 				retain := retain_callback
 				retain(mut owner, mut callback_argument)
@@ -148,4 +165,9 @@ fn test_mutable_interface_fn_value_retains_original_local_payload() {
 
 fn test_mutable_interface_generic_call_retains_original_local_payload() {
 	check_retained_callback(.local_generic)
+}
+
+fn test_mutable_interface_callback_field_retains_original_local_payload() {
+	check_retained_callback(.field_fn_value)
+	check_retained_callback(.local_field_fn_value)
 }

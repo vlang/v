@@ -134,6 +134,27 @@ Signed numeric parsing preserves the caller's string while removing a leading si
 The standard MD5, SHA-1, SHA-2, SHA-3, BLAKE2, BLAKE3, Adler-32, CRC-32/64, FNV/FNV-1a and
 wyhash sum functions borrow their input bytes. For example, you can pass the same array to
 `sha256.sum(data)` and then `crc32.sum(data)` without cloning it.
+The read-only `crypto.md5.hexhash()` function borrows its source string as well.
+The read-only `crypto.sha256.hexhash()` function borrows its source string as well.
+The `encoding.html.escape()` and `encoding.html.unescape()` functions borrow their input strings.
+`strconv.atof64()` and `strconv.atof_quick()` borrow their input strings.
+The `time.parse()`, `time.parse_duration()` and `time.parse_format()` functions borrow strings.
+The `math.decimal.from_string()` parser borrows its input string.
+The `math.big.integer_from_string()` parser borrows its input string.
+The file path passed to `csv.new_reader_from_file()` is also borrowed; the reader owns
+the file contents rather than the path.
+Environment variable lookup, setting and removal also borrow their key and value strings.
+IPv4 address and CIDR parsers (`net.parse_ip` and `net.parse_cidr`) also borrow their input.
+The integer and floating-point endian readers in `encoding.binary` borrow their byte arrays.
+Hex encoding and decoding borrow their input byte array or string.
+Base64 encoding and decoding borrow their input byte array or string.
+CSV writers borrow the record array when serializing its fields.
+`os.exec()` borrows its command argument array, allowing callers to reuse it.
+The `net.html.parse()` and `net.html.parse_checked()` functions borrow their input markup.
+The `x.markdown` conversion and parser APIs borrow their source text, including `to_html`,
+`to_plaintext`, `Markdown.convert`, `Markdown.convert_plaintext`, and `Markdown.parse`.
+The `json2.decode`, `json2.decode_standard`, and `json2.decode_reuse` functions borrow their
+source text while producing independent decoded values.
 The standard `json2.encode` function borrows its input, so you can encode the same value twice.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with

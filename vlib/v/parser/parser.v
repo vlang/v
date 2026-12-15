@@ -110,6 +110,8 @@ mut:
 	cur_fn_offset                int = -1
 	unclosed_fn_offset           int = -1 // cur_fn_offset of the last function reported as missing its `}`
 	cur_fn_generic_params        []string
+	inside_type_fn               bool
+	public_type_fn               bool
 	cur_veb_ctx_name             string // source-level name of the active veb request context
 	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
 	has_veb_template             bool
@@ -2384,6 +2386,8 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	prev_fn := p.cur_fn
 	prev_fn_offset := p.cur_fn_offset
 	prev_fn_generic_params := p.cur_fn_generic_params
+	prev_type_fn := p.inside_type_fn
+	prev_public_type_fn := p.public_type_fn
 	prev_struct := p.cur_struct
 	prev_method_is_static := p.cur_method_is_static
 	prev_veb_ctx_name := p.cur_veb_ctx_name
@@ -2392,6 +2396,8 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	outer_nested_block_depth := p.nested_block_depth
 	p.cur_fn = name
 	p.cur_fn_generic_params = generic_params
+	p.inside_type_fn = ret_type == 'type'
+	p.public_type_fn = p.inside_type_fn && is_pub
 	// The declaration's node records `name_pos` as its position, so keying the
 	// names of its skipped bodies on it lets the checker find them again.
 	p.cur_fn_offset = name_pos
@@ -2446,6 +2452,8 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	p.cur_fn = prev_fn
 	p.cur_fn_offset = prev_fn_offset
 	p.cur_fn_generic_params = prev_fn_generic_params
+	p.inside_type_fn = prev_type_fn
+	p.public_type_fn = prev_public_type_fn
 	p.cur_struct = prev_struct
 	p.cur_method_is_static = prev_method_is_static
 	p.cur_veb_ctx_name = prev_veb_ctx_name
@@ -8500,6 +8508,13 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	}
 	dollar_pos := p.tok_pos
 	p.next() // skip $
+	if p.tok == .key_struct && p.peek() == .lpar {
+		if !p.inside_type_fn && !p.prefs.is_fmt {
+			p.record_diagnostic('`$struct()` requires a compile-time function returning `type`', dollar_pos)
+		}
+		p.next()
+		return p.add_node(flat.Node{ kind: .ident, value: '$struct', pos: p.span_to(dollar_pos) })
+	}
 	if p.prefs.is_fmt
 		&& p.tok in [.key_typeof, .key_sizeof, .key_isreftype, .key_offsetof, .key_dump] {
 		return p.parse_formatter_comptime_call(dollar_pos)
@@ -9809,7 +9824,11 @@ fn (mut p Parser) return_stmt() flat.NodeId {
 			p.next()
 		}
 	}
-	if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
+	if p.inside_type_fn && p.tok == .key_struct && p.peek() == .lcbr {
+		start := p.tok_pos
+		typ := p.parse_anonymous_aggregate_type(false, p.public_type_fn)
+		ids << p.add_node(flat.Node{ kind: .typeof_expr, source_value: typ, pos: p.span_to(start) })
+	} else if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
 		ids << p.expr(.lowest)
 		for p.tok == .comma {
 			p.next()
@@ -17617,7 +17636,7 @@ fn (mut p Parser) typeof_expr() flat.NodeId {
 	p.check(.lpar)
 	inner := p.expr(.lowest)
 	p.check(.rpar)
-	if p.unsafe_depth == 0 && !p.inside_array_init_type_expr && p.tok != .dot
+	if p.unsafe_depth == 0 && !p.inside_type_fn && !p.inside_array_init_type_expr && p.tok != .dot
 		&& (start == 0 || p.s.src[start - 1] != `$`)
 		&& p.line_nr_for_pos(start) == p.line_nr_for_pos(p.tok_pos) {
 		p.record_warning_span('use e.g. `typeof(expr).name` or `sum_type_instance.type_name()` instead', start, start + 'typeof'.len)
@@ -18650,7 +18669,7 @@ fn (mut p Parser) anonymous_union_type_for_literal(init flat.Node) ?u32 {
 			pos:   field_positions[i]
 		})
 	}
-	return p.register_anonymous_aggregate_type(fields, field_names, field_types, true, true, -1)
+	return p.register_anonymous_aggregate_type(fields, field_names, field_types, true, true, -1, false)
 }
 
 fn (mut p Parser) anonymous_struct_type_for_literal(init flat.Node) ?u32 {
@@ -18693,7 +18712,7 @@ fn (mut p Parser) anonymous_struct_type_for_literal(init flat.Node) ?u32 {
 				typ:   field_types[i]
 			})
 		}
-		return p.register_anonymous_aggregate_type(ids, field_names, field_types, true, false, -1)
+		return p.register_anonymous_aggregate_type(ids, field_names, field_types, true, false, -1, false)
 	}
 	if candidates := p.anonymous_struct_types.name_candidates(field_names) {
 		if candidates.len == 1
@@ -18855,7 +18874,7 @@ fn (mut p Parser) register_anonymous_struct_type(field_names []string, field_typ
 		p.apply_field_meta(field_id, true, false, false, false, []string{}, false)
 		ids << field_id
 	}
-	return p.register_anonymous_aggregate_type(ids, field_names, field_types, !allow_name_shape, false, -1)
+	return p.register_anonymous_aggregate_type(ids, field_names, field_types, !allow_name_shape, false, -1, false)
 }
 
 fn (p &Parser) infer_anonymous_struct_literal_type(node flat.Node) ?u32 {
@@ -18960,14 +18979,14 @@ fn (p &Parser) anonymous_struct_literal_field_type(value_id flat.NodeId) ?u32 {
 }
 
 fn (mut p Parser) parse_anonymous_struct_type() string {
-	return flat.source_type_name(p.parse_anonymous_aggregate_type(false))
+	return flat.source_type_name(p.parse_anonymous_aggregate_type(false, false))
 }
 
 fn (mut p Parser) parse_anonymous_union_type() string {
-	return flat.source_type_name(p.parse_anonymous_aggregate_type(true))
+	return flat.source_type_name(p.parse_anonymous_aggregate_type(true, false))
 }
 
-fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool) u32 {
+fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool, is_pub bool) u32 {
 	aggregate_start := p.span_start()
 	p.next() // skip `struct`
 	if p.tok != .lcbr {
@@ -19137,10 +19156,10 @@ fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool) u32 {
 		}
 	}
 	p.check(.rcbr)
-	return p.register_anonymous_aggregate_type(ids, field_names, field_types, false, is_union, aggregate_start)
+	return p.register_anonymous_aggregate_type(ids, field_names, field_types, false, is_union, aggregate_start, is_pub)
 }
 
-fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_names []string, field_types []u32, inferred bool, is_union bool, aggregate_start int) u32 {
+fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_names []string, field_types []u32, inferred bool, is_union bool, aggregate_start int, is_pub bool) u32 {
 	p.anonymous_struct_count++
 	name_prefix := if is_union { 'AnonUnion' } else { 'AnonStruct' }
 	name := '${name_prefix}_${p.anonymous_aggregate_file_scope()}_${p.anonymous_struct_count}'
@@ -19153,9 +19172,29 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 		// name another module's anonymous declaration outright.
 		p.a.contextual_anon_struct_types[name_id] = true
 	}
+	// Capture only parameters used by this layout, in declaration order.
+	// A reference to the anonymous type is then a normal generic application.
+	mut params := []string{}
+	mut instance_id := name_id
+	if p.inside_type_fn && !p.prefs.is_fmt && p.cur_fn_generic_params.len > 0 && !inferred {
+		mut parts := [name_id]
+		for param in p.cur_fn_generic_params {
+			param_id := flat.source_type_id(param)
+			if field_types.any(flat.source_type_contains_word(it, param_id)) {
+				params << param
+				parts << param_id
+			}
+		}
+		if params.len > 0 {
+			instance_id = flat.source_type_composition(.generic, parts)
+			p.a.synthesized_anon_struct_types[instance_id] = true
+		}
+	}
 	start := p.add_children(ids)
 	decl_id := p.add_node(flat.Node{
 		kind:           .struct_decl
+		payload:        flat.node_payload(params)
+		op:             if is_pub { .arrow } else { .none }
 		value:          name
 		typ:            (if p.parsing_c_struct_fields {
 			if is_union {
@@ -19182,6 +19221,10 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 		if source_end >= source_start {
 			p.a.formatter_sources[int(decl_id)] = p.s.src[source_start..source_end].clone()
 		}
+	}
+	// The file-wide literal lookup cannot reuse unbound function parameters.
+	if instance_id != name_id {
+		return instance_id
 	}
 	if is_union {
 		p.anonymous_union_types.append_typed(field_names, field_types, name_id)
