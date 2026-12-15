@@ -25,7 +25,8 @@ CLI accepts `--field=value`, `--field value`, and bare `--field` as `true`.
 Underscores in field names may be written as dashes; the last CLI value wins
 across both spellings. Nested fields use `--parent-child` (or
 `--parent.child`), with underscores and dashes interchangeable in each
-segment. Arrays use comma-separated values (`--tags=a,b`); maps use
+segment. The last value wins across all these spellings.
+Arrays use comma-separated values (`--tags=a,b`); maps use
 comma-separated pairs (`--limits=cpu=2,mem=4G`). Environment keys default to
 the prefix plus uppercase field name; `@[env: 'NAME']` uses that exact key
 instead. Nested fields use `PREFIX_PARENT_CHILD` (e.g. `APP_DB_HOST`), with the
@@ -39,11 +40,12 @@ Precedence is `defaults < file < env < cli`: a source overrides the merged
 result only when it provides the key. Empty strings are provided values.
 
 `@[default: 'value']` supplies a fallback parsed with the same strict rules as
-every other source. A native `= value` initializer wins over `@[default]` when
-no source provides the key; declare `@[default]` for values that must be
-visible to tooling, native initializers for plain code defaults. Missing fields
+every other source. A non-zero native `= value` initializer wins over `@[default]`
+when no source provides the key. Use `@[default]` for `false`, `0` or empty strings.
+Missing fields without a default
 return an error; `@[required]` provides a required-key diagnostic. Values are
-never silently substituted on parse failure.
+never silently substituted on parse failure. A required nested struct needs at
+least one recognized field from CLI, environment or TOML.
 
 `@[secret]` marks a sensitive field: its value is omitted from error output
 (see `config.redacted(cfg)` for a masked debug representation, which renders

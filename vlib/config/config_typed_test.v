@@ -559,3 +559,32 @@ fn test_config_required_nested_struct_dotted_cli_counts() {
 	)!
 	assert cfg.http_server.read_timeout == 90, 'dotted CLI must satisfy required nested struct'
 }
+
+fn test_config_nested_cli_last_spelling_wins() {
+	for args in [
+		['--http-server-read-timeout=91', '--http-server.read-timeout=92'],
+		['--http_server.read_timeout=bad', '--http-server-read-timeout', '92'],
+		['--http_server_read_timeout=bad', '--http-server.read_timeout=92'],
+	] {
+		cfg := load[RequiredUnderscoreConfig](cli: args, env_prefix: 'VLIB_TEST_USCORE_REQ_')!
+		assert cfg.http_server.read_timeout == 92
+	}
+}
+
+fn test_config_unknown_keys_do_not_satisfy_required_struct() {
+	prefix := 'VLIB_TEST_REQ_DB_'
+	os.setenv(prefix + 'DB_UNKNOWN', 'value', true)
+	defer { os.unsetenv(prefix + 'DB_UNKNOWN') }
+	path := os.join_path(os.temp_dir(), 'config_unknown_db_${os.getpid()}.toml')
+	os.write_file(path, '[db]\nunknown = 1\n')!
+	defer { os.rm(path) or {} }
+	load[RequiredDbConfig](
+		cli:        ['--db.unknown=2', '--db-wrong=3']
+		env_prefix: prefix
+		files:      [path]
+	) or {
+		assert err.msg().contains('`db` [missing]'), err.msg()
+		return
+	}
+	assert false, 'unrecognized fields must not satisfy a required struct'
+}

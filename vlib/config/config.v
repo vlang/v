@@ -129,7 +129,7 @@ pub fn redacted[T](cfg T) string {
 // toml_prefix locate nested fields (`db_` / `db.`); env_prefix is the current
 // environment base (already including parent segments); parent_secret marks
 // the whole subtree as sensitive.
-fn load_into[T](mut cfg T, cli_prefix string, toml_prefix string, env_prefix string, cli map[string]string, docs []toml.Doc, parent_secret bool) ! {
+fn load_into[T](mut cfg T, cli_prefix string, toml_prefix string, env_prefix string, cli map[string]CliArg, docs []toml.Doc, parent_secret bool) ! {
 	$for field in T.fields {
 		fname := field.name
 		full_name := cli_prefix + fname
@@ -177,15 +177,6 @@ fn load_into[T](mut cfg T, cli_prefix string, toml_prefix string, env_prefix str
 					child_env_prefix += '_'
 				}
 			}
-			if has_attr(field.attrs, 'required')
-				&& !subtree_provided(full_name, toml_key, child_env_prefix, cli, docs) {
-				return ConfigError{
-					setting:  toml_key
-					source:   'missing'
-					expected: 'struct'
-					reason:   'required key was not provided'
-				}
-			}
 			for doc in docs {
 				if v := doc.value_opt(toml_key) {
 					if v is map[string]toml.Any {
@@ -199,6 +190,15 @@ fn load_into[T](mut cfg T, cli_prefix string, toml_prefix string, env_prefix str
 					}
 				}
 			}
+			if has_attr(field.attrs, 'required')
+				&& !subtree_provided(cfg.$(field.name), child_cli_prefix, child_toml_prefix, child_env_prefix, cli, docs) {
+				return ConfigError{
+					setting:  toml_key
+					source:   'missing'
+					expected: 'struct'
+					reason:   'required key was not provided'
+				}
+			}
 			mut nested := cfg.$(field.name)
 			load_into(mut nested, child_cli_prefix, child_toml_prefix, child_env_prefix,
 				cli, docs, is_secret)!
@@ -209,29 +209,30 @@ fn load_into[T](mut cfg T, cli_prefix string, toml_prefix string, env_prefix str
 	}
 }
 
-// subtree_provided reports whether any source provides a value under the
-// nested table at toml_parent_key.
-fn subtree_provided(cli_full_name string, toml_parent_key string, child_env_prefix string, cli map[string]string, docs []toml.Doc) bool {
-	cli_base := '--' + cli_full_name.replace('_', '-')
-	for k in cli.keys() {
-		if k == cli_base || k.starts_with(cli_base + '-') || k.starts_with(cli_base + '.') {
-			return true
-		}
-	}
-	dot_cli := ('--' + toml_parent_key).replace('_', '-')
-	for k in cli.keys() {
-		if k == dot_cli || k.starts_with(dot_cli + '-') || k.starts_with(dot_cli + '.') {
-			return true
-		}
-	}
-	for k in os.environ().keys() {
-		if k.starts_with(child_env_prefix) {
-			return true
-		}
-	}
-	for doc in docs {
-		if _ := doc.value_opt(toml_parent_key) {
-			return true
+// A required struct needs a supplied field, even when its children have defaults.
+// Unknown keys sharing a prefix with the struct do not count.
+fn subtree_provided[T](cfg T, cli_prefix string, toml_prefix string, env_prefix string, cli map[string]CliArg, docs []toml.Doc) bool {
+	$for field in T.fields {
+		full_name := cli_prefix + field.name
+		toml_key := toml_prefix + field.name
+		env_name := attr_arg(field.attrs, 'env') or { env_prefix + field.name.to_upper() }
+		$if field.is_struct {
+			child_env := if env_name.ends_with('_') { env_name } else { env_name + '_' }
+			if subtree_provided(cfg.$(field.name), full_name + '_', toml_key + '.', child_env, cli, docs) {
+				return true
+			}
+		} $else {
+			if _ := cli_value(cli, full_name, toml_key) {
+				return true
+			}
+			if _ := os.getenv_opt(env_name) {
+				return true
+			}
+			for doc in docs {
+				if _ := doc.value_opt(toml_key) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -265,11 +266,8 @@ fn any_to_scalar_string(v toml.Any) string {
 }
 
 // load_string_field resolves one string field.
-fn load_string_field(current string, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]string, docs []toml.Doc) !string {
-	if v := cli['--' + full_name.replace('_', '-')] {
-		return v
-	}
-	if v := cli['--' + toml_key.replace('_', '-')] {
+fn load_string_field(current string, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]CliArg, docs []toml.Doc) !string {
+	if v := cli_value(cli, full_name, toml_key) {
 		return v
 	}
 	env_name := attr_arg(attrs, 'env') or { env_prefix + toml_key.all_after_last('.').to_upper() }
@@ -316,11 +314,8 @@ fn load_string_field(current string, full_name string, toml_key string, attrs []
 }
 
 // load_int_field resolves one int field.
-fn load_int_field(current int, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]string, docs []toml.Doc, is_secret bool) !int {
-	if v := cli['--' + full_name.replace('_', '-')] {
-		return parse_config_int(toml_key, v, 'cli', is_secret)!
-	}
-	if v := cli['--' + toml_key.replace('_', '-')] {
+fn load_int_field(current int, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]CliArg, docs []toml.Doc, is_secret bool) !int {
+	if v := cli_value(cli, full_name, toml_key) {
 		return parse_config_int(toml_key, v, 'cli', is_secret)!
 	}
 	env_name := attr_arg(attrs, 'env') or { env_prefix + toml_key.all_after_last('.').to_upper() }
@@ -368,11 +363,8 @@ fn load_int_field(current int, full_name string, toml_key string, attrs []string
 }
 
 // load_bool_field resolves one bool field.
-fn load_bool_field(current bool, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]string, docs []toml.Doc, is_secret bool) !bool {
-	if v := cli['--' + full_name.replace('_', '-')] {
-		return parse_config_bool(toml_key, v, 'cli', is_secret)!
-	}
-	if v := cli['--' + toml_key.replace('_', '-')] {
+fn load_bool_field(current bool, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]CliArg, docs []toml.Doc, is_secret bool) !bool {
+	if v := cli_value(cli, full_name, toml_key) {
 		return parse_config_bool(toml_key, v, 'cli', is_secret)!
 	}
 	env_name := attr_arg(attrs, 'env') or { env_prefix + toml_key.all_after_last('.').to_upper() }
@@ -420,11 +412,8 @@ fn load_bool_field(current bool, full_name string, toml_key string, attrs []stri
 }
 
 // load_u16_field resolves one u16 field.
-fn load_u16_field(current u16, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]string, docs []toml.Doc, is_secret bool) !u16 {
-	if v := cli['--' + full_name.replace('_', '-')] {
-		return parse_config_u16(toml_key, v, 'cli', is_secret)!
-	}
-	if v := cli['--' + toml_key.replace('_', '-')] {
+fn load_u16_field(current u16, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]CliArg, docs []toml.Doc, is_secret bool) !u16 {
+	if v := cli_value(cli, full_name, toml_key) {
 		return parse_config_u16(toml_key, v, 'cli', is_secret)!
 	}
 	env_name := attr_arg(attrs, 'env') or { env_prefix + toml_key.all_after_last('.').to_upper() }
@@ -472,11 +461,8 @@ fn load_u16_field(current u16, full_name string, toml_key string, attrs []string
 }
 
 // load_i64_field resolves one i64 field.
-fn load_i64_field(current i64, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]string, docs []toml.Doc, is_secret bool) !i64 {
-	if v := cli['--' + full_name.replace('_', '-')] {
-		return parse_config_i64(toml_key, v, 'cli', is_secret)!
-	}
-	if v := cli['--' + toml_key.replace('_', '-')] {
+fn load_i64_field(current i64, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]CliArg, docs []toml.Doc, is_secret bool) !i64 {
+	if v := cli_value(cli, full_name, toml_key) {
 		return parse_config_i64(toml_key, v, 'cli', is_secret)!
 	}
 	env_name := attr_arg(attrs, 'env') or { env_prefix + toml_key.all_after_last('.').to_upper() }
@@ -524,11 +510,8 @@ fn load_i64_field(current i64, full_name string, toml_key string, attrs []string
 }
 
 // load_f64_field resolves one f64 field.
-fn load_f64_field(current f64, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]string, docs []toml.Doc, is_secret bool) !f64 {
-	if v := cli['--' + full_name.replace('_', '-')] {
-		return parse_config_f64(toml_key, v, 'cli', is_secret)!
-	}
-	if v := cli['--' + toml_key.replace('_', '-')] {
+fn load_f64_field(current f64, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]CliArg, docs []toml.Doc, is_secret bool) !f64 {
+	if v := cli_value(cli, full_name, toml_key) {
 		return parse_config_f64(toml_key, v, 'cli', is_secret)!
 	}
 	env_name := attr_arg(attrs, 'env') or { env_prefix + toml_key.all_after_last('.').to_upper() }
@@ -578,12 +561,9 @@ fn load_f64_field(current f64, full_name string, toml_key string, attrs []string
 // load_array_field resolves one array field of supported primitives.
 // Cli, env and @[default] values are comma-separated; files read native
 // TOML arrays. An empty string means an empty array.
-fn load_array_field[T](current []T, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]string, docs []toml.Doc, is_secret bool) ![]T {
+fn load_array_field[T](current []T, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]CliArg, docs []toml.Doc, is_secret bool) ![]T {
 	$if T is string || T is bool || T is int || T is u16 || T is i64 || T is f64 {
-		if v := cli['--' + full_name.replace('_', '-')] {
-			return parse_array_string[T](v, toml_key, 'cli', is_secret)!
-		}
-		if v := cli['--' + toml_key.replace('_', '-')] {
+		if v := cli_value(cli, full_name, toml_key) {
 			return parse_array_string[T](v, toml_key, 'cli', is_secret)!
 		}
 		env_name := attr_arg(attrs, 'env') or { env_prefix + toml_key.all_after_last('.').to_upper() }
@@ -623,13 +603,10 @@ fn load_array_field[T](current []T, full_name string, toml_key string, attrs []s
 // load_map_field resolves one map field with string keys and primitive
 // values. Cli, env and @[default] values use `k=v,k2=v2` syntax; files read
 // native TOML tables. An empty string means an empty map.
-fn load_map_field[K, V](current map[K]V, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]string, docs []toml.Doc, is_secret bool) !map[K]V {
+fn load_map_field[K, V](current map[K]V, full_name string, toml_key string, attrs []string, env_prefix string, cli map[string]CliArg, docs []toml.Doc, is_secret bool) !map[K]V {
 	$if K is string {
 		$if V is string || V is bool || V is int || V is u16 || V is i64 || V is f64 {
-			if v := cli['--' + full_name.replace('_', '-')] {
-				return parse_map_string[K, V](v, toml_key, 'cli', is_secret)!
-			}
-			if v := cli['--' + toml_key.replace('_', '-')] {
+			if v := cli_value(cli, full_name, toml_key) {
 				return parse_map_string[K, V](v, toml_key, 'cli', is_secret)!
 			}
 			env_name := attr_arg(attrs, 'env') or { env_prefix + toml_key.all_after_last('.').to_upper() }
@@ -1217,21 +1194,46 @@ fn decode_any_map[K, V](any toml.Any, setting string, is_secret bool) !map[K]V {
 	}
 }
 
-// parse_cli_args folds raw args into a key->value map.
-fn parse_cli_args(args []string) map[string]string {
-	mut out := map[string]string{}
+struct CliArg {
+	position int
+	value    string
+}
+
+// Preserve the last argument across flat and dotted spellings. Keep dots
+// distinct until lookup so a literal underscore does not become a nesting level.
+fn cli_value(cli map[string]CliArg, full_name string, toml_key string) ?string {
+	flat_key := '--' + full_name.replace('_', '-')
+	dotted_key := '--' + toml_key.replace('_', '-')
+	if flat := cli[flat_key] {
+		if dotted := cli[dotted_key] {
+			if dotted.position > flat.position {
+				return dotted.value
+			}
+		}
+		return flat.value
+	}
+	if dotted := cli[dotted_key] {
+		return dotted.value
+	}
+	return none
+}
+
+fn parse_cli_args(args []string) map[string]CliArg {
+	mut out := map[string]CliArg{}
 	mut i := 0
 	for i < args.len {
 		a := args[i]
 		if a.starts_with('--') {
-			if eq := a.index('=') {
-				out[a[..eq].replace('_', '-')] = a[eq + 1..]
+			key := a.all_before('=').replace('_', '-')
+			value := if eq := a.index('=') {
+				a[eq + 1..]
 			} else if i + 1 < args.len && !args[i + 1].starts_with('--') {
-				out[a.replace('_', '-')] = args[i + 1]
 				i++
+				args[i]
 			} else {
-				out[a.replace('_', '-')] = 'true'
+				'true'
 			}
+			out[key] = CliArg{ position: i, value: value }
 		}
 		i++
 	}
