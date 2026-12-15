@@ -95,15 +95,17 @@ fn v3_pinned_web_native_interfaces_digests_cached(vroot string, mut digests map[
 // These compiler-shipped headers declare inline helpers over system types only:
 // `pthread_helper.h` (pthread wrappers whose out-of-line copies `v.workers` links
 // from the separate `pthread_helper.o` #flag object) and `cmdexec_poll.h` (a
-// `poll` wrapper). No cached unit owns native state through them. Like the
+// `poll` wrapper) and the Linux getrandom wrapper used by net.websocket.
+// No cached unit owns native state through them. Like the
 // mbedTLS contract above, this one is explicit: V never opens a header to infer it.
 // The digests pin their audited content for TinyCC, which cannot diagnose
 // date/time macros (see v3_pinned_web_native_interfaces). Editing a header keeps
 // the fallback with TinyCC until its ownership and determinism are reviewed and
 // its digest is updated.
 const v3_compiler_native_interfaces = {
-	'vlib/v/pthread_helper.h':       'bb67db81eb0b7cb4dffde870368b3bd9a5ed0cc7f9ae73ab7a14aca21a490f1c'
-	'vlib/v/cmdexec/cmdexec_poll.h': '84e10482377fb00a9b9e7705dea55d3797a07d2f7df459be2886b7933ab31e90'
+	'vlib/crypto/rand/internal/getrandom_linux.h': '8c24510ed13edae9dfbedea5340134303299f046fd00557e0070ba055c8a5663'
+	'vlib/v/pthread_helper.h':                     'bb67db81eb0b7cb4dffde870368b3bd9a5ed0cc7f9ae73ab7a14aca21a490f1c'
+	'vlib/v/cmdexec/cmdexec_poll.h':               '84e10482377fb00a9b9e7705dea55d3797a07d2f7df459be2886b7933ab31e90'
 }
 
 fn v3_compiler_native_interface_path(vroot string, relative string) string {

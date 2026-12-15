@@ -3048,11 +3048,21 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 				}
 				full_type := '${field_name}.${second}'
 				field_type := full_type + p.parse_type_generic_suffix()
+				// `mod.Type = mod.Type{...}`: an imported embed with a default value.
+				mut children_start := 0
+				mut children_count := 0
+				if p.tok == .assign {
+					p.next()
+					children_start = p.add_child(p.expr_with_context(.lowest, true))
+					children_count = 1
+				}
 				fid := p.add_node(flat.Node{
-					kind:  .field_decl
-					value: field_type
-					typ:   flat.source_type_id(field_type)
-					pos:   p.span_to(field_start)
+					kind:           .field_decl
+					value:          field_type
+					typ:            flat.source_type_id(field_type)
+					children_start: children_start
+					children_count: flat.child_count(children_count)
+					pos:            p.span_to(field_start)
 				})
 				p.validate_struct_embed(flat.source_type_id(field_type), field_start, p.prev_tok_end, embedding_allowed,
 					pending_attrs_start, mut embedded_types, mut embedded_names)
@@ -4812,10 +4822,9 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 				attr_name := piece
 				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
 					|| attr_name == 'repeatable')
-				// The formatter emits field and enum value pieces directly. Keep a schema call
-				// together so that its arguments still belong to it when the output is parsed.
-				preserve_call := track_call && p.prefs.is_fmt && !check_pending_decl_attrs
-					&& !single_group
+				// Field and enum attributes are emitted from these pieces. Preserve
+				// call syntax even when the name is not a schema candidate.
+				preserve_call := p.prefs.is_fmt && !check_pending_decl_attrs && !single_group
 				mut call_args := []string{}
 				call_attrs_start := attrs.len
 				mut has_base_arg := false

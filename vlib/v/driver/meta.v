@@ -380,6 +380,27 @@ fn meta_expression_error(node flat.Node, request MetaRequest, detail string) typ
 	}
 }
 
+// erase_meta_library_instances removes the instances of library generics that the meta
+// check cloned without lowering their bodies. Code generation emits each instance the
+// check keeps as it is, so their `$for` loops, matches and interpolations reached C
+// unlowered (`int__str(array)`). The transform stage specializes them again (see
+// transform.request_meta_library_instances).
+fn erase_meta_library_instances(mut a flat.FlatAst, tc &types.TypeChecker) {
+	for instance in tc.meta_library_instances {
+		if instance.node < 0 || instance.node >= a.nodes.len
+			|| !a.specialized_fn_nodes[instance.node] {
+			continue
+		}
+		a.specialized_fn_nodes.delete(instance.node)
+		a.specialized_fn_modules.delete(instance.node)
+		a.specialized_fn_files.delete(instance.node)
+		a.set_node(flat.NodeId(instance.node), flat.Node{
+			kind: .empty
+			pos:  a.nodes[instance.node].pos
+		})
+	}
+}
+
 // finish_meta_expressions removes checked source computations before reachability and
 // code generation. Only their materialized values belong in the runtime program.
 fn finish_meta_expressions(mut a flat.FlatAst) {

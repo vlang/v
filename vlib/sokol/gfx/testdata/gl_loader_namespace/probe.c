@@ -15,6 +15,11 @@ void APIENTRY glDeleteVertexArrays(int count, const unsigned int* arrays);
 #define _WIN32
 #endif
 #include "sokol_gfx.h"
+#include "../../../c/sokol_v_post.c"
+
+#ifdef glReadPixels
+#error "the readback shim leaked its private loader alias"
+#endif
 
 static unsigned int public_vao;
 static unsigned int public_program;
@@ -46,6 +51,12 @@ static void APIENTRY loaded_delete_vertex_arrays(int count, const unsigned int* 
     deleted_vao = arrays[0];
 }
 
+static void APIENTRY loaded_read_pixels(GLint x, GLint y, GLsizei width, GLsizei height,
+                                       GLenum format, GLenum type, void* pixels) {
+    assert(width == 1 && height == 1 && format == GL_RGBA && type == GL_UNSIGNED_BYTE);
+    ((unsigned char*)pixels)[0] = 42;
+}
+
 static void unused_proc(void) {
     assert(0 && "the test called an unexpected GL function");
 }
@@ -60,6 +71,9 @@ static PROC WINAPI lookup_gl(LPCSTR name) {
     }
     if (strcmp(name, "glDeleteVertexArrays") == 0) {
         return (PROC)loaded_delete_vertex_arrays;
+    }
+    if (strcmp(name, "glReadPixels") == 0) {
+        return (PROC)loaded_read_pixels;
     }
     return unused_proc;
 }
@@ -84,6 +98,9 @@ int FreeLibrary(HINSTANCE module) {
 int main(void) {
     _sg_gl_load_opengl();
     assert(lookups > 0);
+    unsigned char pixel[4] = {0};
+    assert(v_sapp_read_rgba_pixels(0, 0, 1, 1, pixel) == 0);
+    assert(pixel[0] == 42);
     _sg.gl.cache.prog = 11;
     _sg_gl_cache_invalidate_program(11);
     assert(loaded_program == 0);
