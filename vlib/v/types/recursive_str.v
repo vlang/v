@@ -1453,8 +1453,10 @@ fn (tc &TypeChecker) recursive_str_call_preserves_aggregate_elements(id flat.Nod
 	if receiver.elements.len == 0 || callee.kind != .selector || callee.value != 'clone' {
 		return false
 	}
-	resolved := tc.resolved_call_name(id) or { return callee.children_count > 0 }
-	return resolved in ['array.clone', 'map.clone']
+	if resolved := tc.resolved_call_name(id) {
+		return resolved in ['array.clone', 'map.clone']
+	}
+	return callee.children_count > 0
 		&& unalias_type(unwrap_pointer(tc.resolve_type(tc.a.child(&callee, 0)))) is Map
 }
 
