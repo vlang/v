@@ -3148,7 +3148,8 @@ fn (mut g FlatGen) struct_needs_default_init(type_name_id u32) bool {
 	return g.struct_needs_default_init_inner(type_name_id, mut visited)
 }
 
-fn (mut g FlatGen) struct_needs_default_init_inner(type_name_id u32, mut visited map[u32]bool) bool {
+fn (mut g FlatGen) struct_needs_default_init_inner(struct_name_id u32, mut visited map[u32]bool) bool {
+	type_name_id := g.resolved_struct_decl_name(struct_name_id)
 	if type_name_id in visited {
 		return false
 	}

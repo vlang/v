@@ -79,6 +79,28 @@ pub fn wrap_literal[T]() Wrap[T] {
 	return Wrap[T]{}
 }
 
+pub fn zero_typeof[T]() T {
+	return $zero(typeof[T]())
+}
+
+pub fn new_typeof[T]() &T {
+	return $new(typeof[T]())
+}
+
+pub fn zero_typeof_array_with_zero[T]() []T {
+	mut values := $zero(typeof[[]T]())
+	values << $zero(typeof[T]())
+	return values
+}
+
+pub fn zero_typeof_wrap[T]() Wrap[T] {
+	return $zero(typeof[Wrap[T]]())
+}
+
+pub fn zero_typeof_pair[T]() Pair[T, Doc] {
+	return $zero(typeof[Pair[T, Doc]]())
+}
+
 pub fn zero_pair[T]() Pair[T, Doc] {
 	return $zero(Pair[T, Doc])
 }

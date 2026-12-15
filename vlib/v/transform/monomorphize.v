@@ -11712,7 +11712,9 @@ fn (t &Transformer) generic_comptime_base_type(id NodeId, args_ids []u32) ?u32 {
 	if node.kind == .typeof_expr {
 		if typ := generic_type_name_from_marker(node.value_text()) {
 			idx := t.active_generic_param_index(typ)
-			if idx < args_ids.len { return args_ids[idx] }
+			if idx < args_ids.len {
+				return t.lock_colliding_main_generic_type_text(args_ids[idx], t.cur_module)
+			}
 		}
 	}
 	return none
@@ -11884,11 +11886,14 @@ fn (mut t Transformer) generic_comptime_typeof_target(node Node, args_ids []u32)
 	if narrowed := t.generic_typeof_smartcast(node) { return narrowed }
 	if typ := generic_type_name_from_marker(node.value_text()) {
 		idx := t.active_generic_param_index(typ)
-		if idx < args_ids.len { return args_ids[idx] }
+		if idx < args_ids.len {
+			return t.lock_colliding_main_generic_type_text(args_ids[idx], t.cur_module)
+		}
 	}
 	if node.value_text().len > 0 && !node.value_text().starts_with(generic_type_name_marker_prefix)
 		&& generic_text_contains_param(node.value_text(), t.active_generic_params) {
-		return t.resolve_substituted_type_text(t.subst_type(node.source_value_id(), args_ids))
+		substituted_id := t.subst_type(node.source_value_id(), args_ids)
+		return t.resolve_substituted_type_text(t.lock_colliding_main_substitution_type_text(node.source_value_id(), substituted_id, t.cur_module, t.active_generic_params))
 	}
 	if node.children_count == 0 { return none }
 	child_id := t.first_child(node)

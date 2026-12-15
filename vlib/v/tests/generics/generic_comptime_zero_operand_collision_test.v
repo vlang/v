@@ -42,6 +42,16 @@ fn test_a_generic_struct_of_the_module_keeps_the_callers_type() {
 	assert pair.b.root == 7
 }
 
+fn test_a_typeof_operand_keeps_the_callers_type() {
+	assert callee.zero_typeof[Doc]().title == 'untitled'
+	assert callee.new_typeof[Doc]().title == 'untitled'
+	assert callee.zero_typeof_array_with_zero[Doc]()[0].title == 'untitled'
+	assert callee.zero_typeof_wrap[Doc]().value.title == 'untitled'
+	pair := callee.zero_typeof_pair[Doc]()
+	assert pair.a.title == 'untitled'
+	assert pair.b.root == 7
+}
+
 fn test_a_generic_struct_of_the_module_in_the_program() {
 	wrap := callee.Wrap[Doc]{}
 	assert wrap.value.title == 'untitled'
