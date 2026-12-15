@@ -21,7 +21,7 @@ fn text_of(result mcp.ToolResult) string {
 fn fixture_root(name string) !string {
 	root := os.join_path(os.vtmp_dir(), 'mcp_filesystem_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
-	os.mkdir_all(root)!
+	os.mkdir(root)!
 	return os.real_path(root)
 }
 
@@ -30,7 +30,8 @@ fn test_reads_listing_and_info() ! {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	os.mkdir_all(os.join_path(root, 'nested', 'deeper'))!
+	os.mkdir(os.join_path(root, 'nested'))!
+	os.mkdir(os.join_path(root, 'nested', 'deeper'))!
 	os.write_file(os.join_path(root, 'hello.txt'), 'hello world')!
 	os.write_file(os.join_path(root, 'nested', 'note.md'), '# note')!
 	mut fs := new(Config{ root: root })!
@@ -74,14 +75,9 @@ fn test_reads_listing_and_info() ! {
 }
 
 fn test_binary_and_text_resources() ! {
-	root := fixture_root('binary')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
+	root := os.real_path(os.join_path(@DIR, 'testdata', 'files'))
 	text_path := os.join_path(root, 'text.txt')
-	os.write_file(text_path, 'plain text')!
 	binary_path := os.join_path(root, 'data.bin')
-	os.write_bytes(binary_path, [u8(0), 1, 2, 255])!
 	mut fs := new(Config{ root: root })!
 
 	text := fs.read_resource(file_uri(text_path))!
@@ -99,13 +95,9 @@ fn test_binary_and_text_resources() ! {
 }
 
 fn test_max_file_size_refusal() ! {
-	root := fixture_root('maxsize')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'big.txt'), '0123456789')!
+	root := os.real_path(os.join_path(@DIR, 'testdata', 'files'))
 	mut fs := new(Config{ root: root, max_file_size: 4 })!
-	fs.call_tool('read_file', '{"path":"big.txt"}') or {
+	fs.call_tool('read_file', '{"path":"text.txt"}') or {
 		assert err.msg().contains('max_file_size')
 		return
 	}
@@ -118,7 +110,7 @@ fn test_traversal_and_absolute_escape_rejected() ! {
 		os.rmdir_all(base) or {}
 	}
 	root := os.join_path(base, 'root')
-	os.mkdir_all(root)!
+	os.mkdir(root)!
 	os.write_file(os.join_path(base, 'secret.txt'), 'secret')!
 	mut fs := new(Config{ root: root })!
 
@@ -147,7 +139,7 @@ fn test_symlink_escape_rejected() ! {
 		os.rmdir_all(base) or {}
 	}
 	root := os.join_path(base, 'root')
-	os.mkdir_all(root)!
+	os.mkdir(root)!
 	outside := os.join_path(base, 'outside.txt')
 	os.write_file(outside, 'outside')!
 	link := os.join_path(root, 'link.txt')
@@ -236,7 +228,7 @@ fn test_search_files() ! {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	os.mkdir_all(os.join_path(root, 'src'))!
+	os.mkdir(os.join_path(root, 'src'))!
 	os.write_file(os.join_path(root, 'src', 'main.v'), 'fn main() {}\n')!
 	os.write_file(os.join_path(root, 'notes.md'), 'hello v mcp\n')!
 	mut fs := new(Config{ root: root })!
@@ -248,11 +240,8 @@ fn test_search_files() ! {
 	assert no_matches == 'no matches'
 }
 
-fn test_is_inside_rejects_prefix_siblings() ! {
-	root := fixture_root('inside')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
+fn test_is_inside_rejects_prefix_siblings() {
+	root := @DIR
 	assert is_inside(root, root)
 	assert is_inside(root, os.join_path(root, 'child'))
 	assert !is_inside(root, root + '_sibling')
@@ -262,13 +251,7 @@ fn test_is_inside_rejects_prefix_siblings() ! {
 }
 
 fn test_resources_and_template() ! {
-	root := fixture_root('resources')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.mkdir_all(os.join_path(root, 'sub'))!
-	os.write_file(os.join_path(root, 'a.txt'), 'a')!
-	os.write_file(os.join_path(root, 'sub', 'b.json'), '{}')!
+	root := os.real_path(os.join_path(@DIR, 'testdata', 'resources'))
 	mut fs := new(Config{ root: root })!
 	resources := fs.resources()
 	// root, a.txt, sub, sub/b.json

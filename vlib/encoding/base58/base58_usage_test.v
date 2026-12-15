@@ -1,4 +1,4 @@
-import encoding.base58
+module base58
 
 struct StringVector {
 	input    string
@@ -24,7 +24,7 @@ struct IntVector {
 	expected string
 }
 
-fn test_encode_int() {
+fn test_encode_int_vectors() {
 	for vector in [
 		IntVector{0x6263, '8VG'},
 		IntVector{0x61, '2g'},

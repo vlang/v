@@ -5,10 +5,7 @@ fn test_builder_append_copy_boundaries() {
 		mut b := strings.new_builder(initial_cap)
 		mut expected := []u8{}
 		for size in [0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65] {
-			mut payload := []u8{cap: size}
-			for i in 0 .. size {
-				payload << u8(i)
-			}
+			payload := []u8{len: size, init: u8(index)}
 			b.write_string(payload.bytestr())
 			expected << payload
 			unsafe { b.write_ptr(payload.data, payload.len) }
@@ -30,12 +27,21 @@ fn test_builder_append_exact_capacity_then_grows() {
 }
 
 fn test_builder_append_borrows_own_buffer() {
-	for initial_cap in [6, 32] {
+	for initial_cap in [6, 7, 32] {
 		mut b := strings.new_builder(initial_cap)
 		b.write_string('abcdef')
-		// Borrow the live bytes so both the in-capacity and growth paths append themselves.
-		borrowed := unsafe { tos(&u8(b.data), b.len) }
-		b.write_string(borrowed)
+		assert b.cap == initial_cap
+		unsafe {
+			data := &u8(b.data)
+			// Append the full buffer directly as bytes. With a spare byte,
+			// exercise write_string with a terminated view of the same storage.
+			if b.len == b.cap {
+				b.write_ptr(data, b.len)
+			} else {
+				data[b.len] = 0
+				b.write_string(tos(data, b.len))
+			}
+		}
 		assert b.len == 12
 		b.ensure_cap(32)
 		unsafe { b.write_ptr(&u8(b.data) + 2, 4) }
