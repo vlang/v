@@ -10629,7 +10629,9 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 	}
 	// An interpolation (or concatenation) always builds a new string when it
 	// allocates; a local holding it owns that buffer and drops it at scope end.
-	if tc.autofree_mode && tc.a.node(lhs_id).kind == .ident
+	// A literal is safe to return as a fresh value, but its static storage
+	// needs no cleanup. rhs_node already looks through parentheses.
+	if tc.autofree_mode && rhs_node.kind != .string_literal && tc.a.node(lhs_id).kind == .ident
 		&& unalias_type(lhs_type) is String && tc.ownership_expr_is_fresh_string(rhs_id) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return

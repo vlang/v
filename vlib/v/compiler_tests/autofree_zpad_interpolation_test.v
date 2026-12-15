@@ -59,3 +59,29 @@ fn test_autofree_frees_zero_padded_interpolation_results_and_temps() {
 		assert strfn.count('free ptr:') == 2, '${mode}: ${out.output}'
 	}
 }
+
+// Static literals must not introduce a runtime dependency on string__free.
+// Freestanding startup can use them before the allocator is available.
+fn test_autofree_keeps_literal_locals_borrowed() ! {
+	root := os.join_path(os.vtmp_dir(), 'autofree_literal_locals_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	output := os.join_path(root, 'main.c')
+	os.write_file(source, "fn main() {
+	direct_literal := 'hello'
+	wrapped_literal := ('world')
+	println(direct_literal)
+	println(wrapped_literal)
+}
+")!
+	result := os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', '-o', output, source])
+	assert result.exit_code == 0, result.output
+	code := os.read_file(output)!
+	body := code.all_after('string direct_literal = ').all_before('\n}')
+	assert code.contains('string direct_literal = ')
+	assert body.contains('string wrapped_literal = '), body
+	assert !body.contains('string__free('), body
+}
