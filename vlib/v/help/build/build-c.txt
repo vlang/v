@@ -617,6 +617,12 @@ see also `v help build`.
       the value. Only code outside vlib is checked, since the standard library relies on
       truncating casts. Functions tagged with `@[ignore_overflow]` are not checked.
 
+   -orm-schema <file>
+      Check ORM statements against a database schema snapshot: tables and columns
+      must exist, nullable columns should map to option fields, and column types
+      should match the V field types. Write a snapshot with `v orm dump`, or with
+      `schema_snapshot()` from `db.sqlite`, `db.pg` or `db.mysql` and `orm.schema`.
+
 Linux standalone C dependencies:
   -freestanding and -no-system-libc retain declared C libraries. Static pkg-config
   dependency closures are requested only for explicit -ldflags -static links.
