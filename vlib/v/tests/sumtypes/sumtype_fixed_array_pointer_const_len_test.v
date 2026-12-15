@@ -21,3 +21,11 @@ fn test_sumtype_fixed_array_pointers_with_const_sizes() {
 		assert false
 	}
 }
+
+type Slot = &&[3]int
+type Nested = &[2]Slot | bool
+
+fn test_sumtype_fixed_array_of_indirect_pointers() {
+	nested := Nested(true)
+	assert nested is bool
+}

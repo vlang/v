@@ -145,7 +145,10 @@ fn (mut g FlatGen) sum_pointer_slot_c_type(typ &types.Type) ?string {
 		g.tc.cur_module = module_from_source_type_name(flat.source_type_syntax(registry_name_id).generic_base())
 		for variant in g.tc.sum_types.type_ids(registry_name_id) or { []u32{} } {
 			candidate := g.tc.parse_canonical_type(variant)
-			if sum_pointer_needs_erased_storage(candidate) && g.sum_pointer_slot_type(candidate) == slot {
+			// Rendering an unrelated array such as [2]Slot can re-enter this lookup
+			// through its element when Slot is itself a pointer to a pointer.
+			if cgen_types_equal_after_alias_erasure(base, candidate)
+				&& g.sum_pointer_slot_type(candidate) == slot {
 				return '${slot}*'
 			}
 		}
