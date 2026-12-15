@@ -2944,6 +2944,10 @@ fn (mut b Builder) collect_export_fn_shadows() {
 			continue
 		}
 		for raw in attr.generic_params() {
+			if b.m.target.arch == 'arm64' && !is_c_decl && raw.trim_space() == 'inline' {
+				b.m.inline_fns[fn_name] = true
+				continue
+			}
 			if !is_c_decl && raw.trim_space() == 'noinline' {
 				b.m.noinline_fns[fn_name] = true
 				continue
