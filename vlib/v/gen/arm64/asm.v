@@ -4,6 +4,29 @@
 
 module arm64
 
+import math.bits
+
+// logical_imm_bits encodes a rotated run of ones repeated across a 64-bit word.
+fn logical_imm_bits(mask u64) ?u32 {
+	if mask == 0 || mask == ~u64(0) {
+		return none
+	}
+	// Rotate the first zero-to-one boundary down to bit zero.
+	start := bits.trailing_zeros_64(mask & ~((mask << 1) | (mask >> 63)))
+	pattern := if start == 0 { mask } else { bits.rotate_left_64(mask, -start) }
+	ones := bits.trailing_zeros_64(~pattern)
+	rest := pattern >> ones
+	width := if rest == 0 { 64 } else { ones + bits.trailing_zeros_64(rest) }
+	if width & (width - 1) != 0 || (width < 64 && bits.rotate_left_64(pattern, width) != pattern) {
+		return none
+	}
+	// N selects a 64-bit element. Smaller sizes are encoded in the high bits of imms.
+	n := if width == 64 { u32(1) << 22 } else { u32(0) }
+	immr := u32((width - start) & (width - 1))
+	imms := u32(((-2 * width) | (ones - 1)) & 63)
+	return n | (immr << 16) | (imms << 10)
+}
+
 // ARM64 Instruction Encoding Helpers
 // These functions provide type-safe instruction encoding for the ARM64 backend.
 

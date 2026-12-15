@@ -40,6 +40,9 @@ Nested arrays follow the same rule: `arrays.group([[1, 2], [3, 4]])` returns
 
 ## Stable sorting
 
+`timsort(mut array, less)` is a stable in-place sort that detects runs of ordered elements.
+It uses the same comparison rules as `stable_sort` and a temporary array for merging.
+
 `stable_sort(mut array, less)` sorts an array or slice in place, preserving the input order of
 elements that compare as equivalent. `less(a, b)` must define a consistent strict weak ordering:
 it returns true when `a` precedes `b`, and false in both directions for equivalent elements.
