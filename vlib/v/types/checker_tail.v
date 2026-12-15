@@ -2316,7 +2316,7 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_value(id flat.NodeId,
 		}
 		if node.kind == .call {
 			for source in tc.ownership_call_result_sources(id) {
-				return tc.returned_receiver_call_local_storage(id, source, '', typ, ancestors, local_sources) or { continue }
+				return tc.returned_receiver_call_local_storage(id, source, '', *typ, ancestors, local_sources) or { continue }
 			}
 		}
 		if node.kind == .ident {
