@@ -50,3 +50,56 @@ fn test_long_conditional_branch_rebuilds_call_relocation() {
 	assert g.macho.relocs.len == 1
 	assert g.macho.relocs[0].addr == middle * 4
 }
+
+fn test_integer_zero_comparison_fuses_into_conditional_branch() {
+	for op in [ssa.OpCode.eq, .ne] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		bit := m.type_store.get_int(1)
+		f := m.new_function('test_zero', word)
+		entry := m.add_block(f, 'entry')
+		body := m.add_block(f, 'body')
+		done := m.add_block(f, 'done')
+		arg := m.add_value(.argument, word, 'arg', 0)
+		m.func_add_param(f, arg)
+		zero := m.get_or_add_const(word, '0')
+		check := m.add_instr(op, entry, bit, [arg, zero])
+		m.add_instr(.br, entry, ssa.TypeID(0), [check, ssa.ValueID(body), ssa.ValueID(done)])
+		one := m.get_or_add_const(word, '1')
+		m.add_instr(.ret, body, ssa.TypeID(0), [one])
+		m.add_instr(.ret, done, ssa.TypeID(0), [zero])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		start := g.block_offset(entry)? / 4
+		end := g.block_offset(done)? / 4
+		assert g.block_offset(body)? / 4 == start + 1
+		offset := i32(end - start)
+		assert g.text_words[start] == if op == .eq {
+			asm_cbnz(Reg(0), offset)
+		} else {
+			asm_cbz(Reg(0), offset)
+		}
+	}
+}
+
+fn test_immediate_bool_call_branch_tests_w0() {
+	mut m := ssa.Module.new()
+	bit := m.type_store.get_int(1)
+	callee := m.new_function('predicate', bit)
+	m.funcs[callee].is_c_extern = true
+	target := m.add_value(.func_ref, bit, 'predicate', callee)
+	f := m.new_function('check', ssa.TypeID(0))
+	entry := m.add_block(f, 'entry')
+	body := m.add_block(f, 'body')
+	done := m.add_block(f, 'done')
+	check := m.add_instr(.call, entry, bit, [target])
+	m.add_instr(.br, entry, ssa.TypeID(0), [check, ssa.ValueID(body), ssa.ValueID(done)])
+	m.add_instr(.ret, body, ssa.TypeID(0), [])
+	m.add_instr(.ret, done, ssa.TypeID(0), [])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	start := g.block_offset(entry)? / 4
+	end := g.block_offset(done)? / 4
+	assert g.block_offset(body)? / 4 == start + 2
+	assert g.text_words[start + 1] == u32(0x34000000) | (u32(end - start - 1) << 5)
+}

@@ -48,12 +48,25 @@ ctx.flow()
 | `takes` | input paths |
 | `deps`  | []imp.Dep explicit dependencies |
 | `gives` | output paths |
+| `depfile` | file where the body writes discovered inputs |
 | `restat` | restore output mtimes when content is unchanged |
 | `check` | .mtime (default), .hash or .none |
 | `pre`   | []imp.FlowDep run before |
 | `post`  | []imp.FlowDep run after |
 | `flags` | []imp.Flag read with self.flag |
 | `flow`  | fn (self imp.Flow) ! |
+
+A body can discover inputs the build script did not know about, such as C
+headers from a compiler `-MD` file. Set `depfile` to the path where the body
+writes a Makefile-style dependency file; imp stores the paths on success and
+treats them as inputs from then on, both for skip checks and for linking the
+flows that produce them. Only the part after the target separator of each line
+is used (a `C:\` drive prefix stays part of the target), with line
+continuations folded away - a doubled trailing backslash is an escaped one -
+and Makefile escapes such as `\ ` and `$$` undone. A line without a separator
+is an error, as is a file ending in an unfolded continuation. If the stored
+dependencies are missing or unreadable, the flow runs rather than trusting a
+skip check that cannot see them.
 
 Set `restat: true` on a flow whose body may rewrite an output with identical
 content. After the body succeeds, imp compares the content of the file outputs
