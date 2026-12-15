@@ -194,8 +194,7 @@ fn unescape_with_query_compatibility(s_ string, mode EncodingMode, preserve_pars
 				// But https://tools.ietf.org/html/rfc6874#section-2
 				// introduces %25 being allowed to escape a percent sign
 				// in IPv6 scoped-address literals. Yay.
-				if i + 3 >= s.len && mode == .encode_host && unhex(s[i + 1]) < 8
-					&& s[i..i + 3] != '%25' {
+				if mode == .encode_host && unhex(s[i + 1]) < 8 && s[i..i + 3] != '%25' {
 					return error(error_msg(err_msg_escape, s[i..i + 3]))
 				}
 				if mode == .encode_zone {
