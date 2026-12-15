@@ -1,0 +1,10 @@
+diff --git a/lib/assets.v b/lib/assets.v
+--- a/lib/assets.v
++++ b/lib/assets.v
+@@ -353,5 +353,5 @@
+
+-	return T{}, AssetGetStatus.error
++	return $zero(T), AssetGetStatus.error
+ }
+
+ pub fn (mut a Assets) update() {

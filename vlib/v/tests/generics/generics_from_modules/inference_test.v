@@ -1,5 +1,3 @@
-module main
-
 import v.tests.generics.generics_from_modules.genericmodule
 
 fn test_generic_function_from_another_module() {

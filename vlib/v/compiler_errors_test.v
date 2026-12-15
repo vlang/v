@@ -476,11 +476,16 @@ fn (mut task TaskDescription) execute() {
 }
 
 // fixture_outputs lists the executables and macOS debug symbol bundles that exist next to
-// the `.vv` fixtures of `dirs`, which is where compiling a fixture writes them.
+// the `.vv` fixtures of `dirs`, which is where compiling a fixture writes them, and the
+// folders with the C source of debug builds.
 fn fixture_outputs(dirs []string) []string {
 	mut outputs := []string{}
 	for dir in dirs {
 		for entry in os.ls(dir) or { continue } {
+			if entry.starts_with('.') && entry.contains('.v3cc.') {
+				outputs << os.join_path(dir, entry)
+				continue
+			}
 			if !entry.ends_with('.vv') {
 				continue
 			}
