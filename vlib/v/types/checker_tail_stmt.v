@@ -2507,14 +2507,10 @@ fn (mut tc TypeChecker) check_match_branch_tail_type_diagnostics(id flat.NodeId,
 		multi_context = unalias_type(multi_context.base_type)
 	}
 	if multi_context is MultiReturn {
-		if context_type is OptionType || context_type is ResultType {
-			if _ := tc.wrapped_multi_return_value_groups(id, multi_context.types.len, false, context_type) {
-				return
-			}
-		} else {
-			if _ := tc.multi_expr_tail_value_groups(id, multi_context.types.len, false) {
-				return
-			}
+		if _ := tc.multi_return_value_groups(id, multi_context.types.len, false, context_type) {
+			return
+		}
+		if context_type !is OptionType && context_type !is ResultType {
 			// A branch can hand over the whole tuple at once — a call that returns it,
 			// say — instead of listing its parts, and then there are no separate value
 			// nodes to collect from that branch. Its types still line up with the ones

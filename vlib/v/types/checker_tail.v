@@ -3492,13 +3492,7 @@ fn (mut tc TypeChecker) multi_expr_tail_return_compatible(return_id flat.NodeId,
 	if !tc.multi_expr_tail_return_compat_supported(expr_id) {
 		return none
 	}
-	groups := if wrapper is OptionType || wrapper is ResultType {
-		tc.wrapped_multi_return_value_groups(expr_id, expected.len, false, wrapper) or {
-			return none
-		}
-	} else {
-		tc.multi_expr_tail_value_groups(expr_id, expected.len, false) or { return none }
-	}
+	groups := tc.multi_return_value_groups(expr_id, expected.len, false, wrapper)?
 	if groups.len == 0 {
 		if wrapper is OptionType || wrapper is ResultType {
 			return true
@@ -11177,80 +11171,7 @@ fn (tc &TypeChecker) generic_call_type_arg_names(index_node flat.Node) []u32 {
 }
 
 fn (tc &TypeChecker) generic_call_type_arg_name(id flat.NodeId) u32 {
-	if int(id) < 0 {
-		return u32(0)
-	}
-	node := tc.a.nodes[int(id)]
-	match node.kind {
-		.ident {
-			return node.source_value_id()
-		}
-		.selector {
-			if node.children_count == 0 {
-				return node.source_value_id()
-			}
-			base_source_id := tc.generic_call_type_arg_name(tc.a.child(&node, 0))
-			if base_source_id == 0 {
-				return node.source_value_id()
-			}
-			return flat.source_type_composition_two(.qualified, base_source_id, node.source_value_id())
-		}
-		.index {
-			if node.children_count < 2 || node.value == 'range' {
-				return u32(0)
-			}
-			base_source_id_2 := tc.generic_call_type_arg_name(tc.a.child(&node, 0))
-			if base_source_id_2 == 0 {
-				return u32(0)
-			}
-			mut args := [base_source_id_2]
-			for i in 1 .. node.children_count {
-				arg := tc.generic_call_type_arg_name(tc.a.child(&node, i))
-				if arg == 0 {
-					return u32(0)
-				}
-				args << arg
-			}
-			return flat.source_type_composition(.generic, args)
-		}
-		.array_init {
-			if node.typ != 0 {
-				return node.typ
-			}
-			if node.source_value_id() != 0 {
-				if flat.source_type_shape(node.source_value_id()).has(.leading_bracket) {
-					return node.source_value_id()
-				}
-				return flat.source_type_composition_one(.array, node.source_value_id())
-			}
-			return u32(0)
-		}
-		.map_init {
-			return node.source_value_id()
-		}
-		.struct_init {
-			return node.source_value_id()
-		}
-		.struct_decl {
-			return node.source_value_id()
-		}
-		.prefix {
-			if node.children_count == 0 {
-				return u32(0)
-			}
-			child_source_id := tc.generic_call_type_arg_name(tc.a.child(&node, 0))
-			if child_source_id == 0 {
-				return u32(0)
-			}
-			if node.op == .amp {
-				return flat.source_type_composition_one(.pointer, child_source_id)
-			}
-			return child_source_id
-		}
-		else {
-			return u32(0)
-		}
-	}
+	return tc.type_expr_source_id(id, false)
 }
 
 fn c_fn_module_signature_key(module_name string, fn_name string) string {
@@ -19255,29 +19176,13 @@ fn (tc &TypeChecker) infer_generic_type_text_from_text(param_id u32, actual_id u
 		tc.infer_generic_type_text_from_text(syntax.raw_base(), actual_syntax.pointer_raw_base(), generic_params, mut inferred)
 		return
 	}
-	if shape.has(.variadic) || actual_shape.has(.variadic) {
-		if shape.has(.variadic) && actual_shape.has(.variadic) {
-			tc.infer_generic_type_text_from_text(syntax.raw_base(), actual_syntax.raw_base(), generic_params, mut inferred)
+	for wrapper in [flat.SourceTypeShape.variadic, .array_type, .option_type, .result_type]! {
+		if shape.has(wrapper) || actual_shape.has(wrapper) {
+			if shape.has(wrapper) && actual_shape.has(wrapper) {
+				tc.infer_generic_type_text_from_text(syntax.raw_base(), actual_syntax.raw_base(), generic_params, mut inferred)
+			}
+			return
 		}
-		return
-	}
-	if shape.has(.array_type) || actual_shape.has(.array_type) {
-		if shape.has(.array_type) && actual_shape.has(.array_type) {
-			tc.infer_generic_type_text_from_text(syntax.raw_base(), actual_syntax.raw_base(), generic_params, mut inferred)
-		}
-		return
-	}
-	if shape.has(.option_type) || actual_shape.has(.option_type) {
-		if shape.has(.option_type) && actual_shape.has(.option_type) {
-			tc.infer_generic_type_text_from_text(syntax.raw_base(), actual_syntax.raw_base(), generic_params, mut inferred)
-		}
-		return
-	}
-	if shape.has(.result_type) || actual_shape.has(.result_type) {
-		if shape.has(.result_type) && actual_shape.has(.result_type) {
-			tc.infer_generic_type_text_from_text(syntax.raw_base(), actual_syntax.raw_base(), generic_params, mut inferred)
-		}
-		return
 	}
 	if shape.has(.map_type) || actual_shape.has(.map_type) {
 		if !shape.has(.map_type) || !actual_shape.has(.map_type)
@@ -22552,75 +22457,86 @@ fn (value &GenericCompileErrorInstantiation) concrete_args_text() []string {
 }
 
 fn (tc &TypeChecker) type_expr_name(id flat.NodeId) u32 {
+	return tc.type_expr_source_id(id, true)
+}
+
+// Generic call arguments keep their source spelling until binding.
+fn (tc &TypeChecker) type_expr_source_id(id flat.NodeId, resolve_imports bool) u32 {
 	if int(id) < 0 {
-		return u32(0)
+		return 0
 	}
 	node := tc.a.nodes[int(id)]
 	match node.kind {
 		.ident {
-			return tc.resolve_selective_import_type_symbol_text_id(node.value_text()) or { return node.source_value_id() }
+			if resolve_imports {
+				return tc.resolve_selective_import_type_symbol_text_id(node.value_text()) or { return node.source_value_id() }
+			}
+			return node.source_value_id()
 		}
 		.selector {
 			if node.children_count == 0 {
 				return node.source_value_id()
 			}
-			base_node_id := tc.a.child(&node, 0)
-			base_node := tc.a.nodes[int(base_node_id)]
-			base_id := if base_node.kind == .ident {
-				if resolved := tc.resolve_import_alias(base_node.value_text()) {
-					flat.source_type_id(resolved)
-				} else {
-					tc.type_expr_name(base_node_id)
+			base_id := tc.a.child(&node, 0)
+			if resolve_imports {
+				base := tc.a.nodes[int(base_id)]
+				if base.kind == .ident {
+					if resolved := tc.resolve_import_alias(base.value_text()) {
+						module_id := flat.source_type_id(resolved)
+						if module_id == 0 {
+							return node.source_value_id()
+						}
+						return flat.source_type_composition_two(.qualified, module_id, node.source_value_id())
+					}
 				}
-			} else {
-				tc.type_expr_name(base_node_id)
 			}
-			if base_id == 0 {
+			base := tc.type_expr_source_id(base_id, resolve_imports)
+			if base == 0 {
 				return node.source_value_id()
 			}
-			return flat.source_type_composition_two(.qualified, base_id, node.source_value_id())
+			return flat.source_type_composition_two(.qualified, base, node.source_value_id())
 		}
 		.index {
 			if node.children_count < 2 || node.value == 'range' {
-				return u32(0)
+				return 0
 			}
-			base_id := tc.type_expr_name(tc.a.child(&node, 0))
-			if base_id == 0 {
-				return u32(0)
-			}
-			mut parts := [base_id]
-			for i in 1 .. node.children_count {
-				arg_id := tc.type_expr_name(tc.a.child(&node, i))
-				if arg_id == 0 {
-					return u32(0)
+			mut parts := []u32{cap: node.children_count}
+			for i in 0 .. node.children_count {
+				part := tc.type_expr_source_id(tc.a.child(&node, i), resolve_imports)
+				if part == 0 {
+					return 0
 				}
-				parts << arg_id
+				parts << part
 			}
 			return flat.source_type_composition(.generic, parts)
 		}
 		.array_init {
-			if node.source_value_id() == 0 {
-				return u32(0)
+			if !resolve_imports && node.typ != 0 {
+				return node.typ
 			}
-			return flat.source_type_composition_one(.array, node.source_value_id())
+			elem := node.source_value_id()
+			if elem == 0 || (!resolve_imports && flat.source_type_shape(elem).has(.leading_bracket)) {
+				return elem
+			}
+			return flat.source_type_composition_one(.array, elem)
+		}
+		.map_init, .struct_init, .struct_decl {
+			if !resolve_imports {
+				return node.source_value_id()
+			}
 		}
 		.prefix {
-			if node.children_count == 0 {
-				return u32(0)
+			if node.children_count > 0 {
+				child := tc.type_expr_source_id(tc.a.child(&node, 0), resolve_imports)
+				if child != 0 && node.op == .amp {
+					return flat.source_type_composition_one(.pointer, child)
+				}
+				return child
 			}
-			child_id := tc.type_expr_name(tc.a.child(&node, 0))
-			if child_id == 0 {
-				return u32(0)
-			}
-			if node.op == .amp {
-				return flat.source_type_composition_one(.pointer, child_id)
-			}
-			return child_id
 		}
-		else {
-			return u32(0)
-		}
+		else {}
 	}
+	return 0
 }
 
 // flag_enum_method_call_info returns the call of the built-in method `method` of a flag enum,
@@ -22632,46 +22548,21 @@ fn flag_enum_method_call_info(receiver Type, base_type Type, method string) ?Cal
 	if flag_enum !is Enum || !(flag_enum as Enum).is_flag {
 		return none
 	}
-	return match method {
-		'has', 'all' {
-			CallInfo{
-				name:         ''
-				params:       tarr2(base_type, receiver)
-				return_type:  builtin_bool_type
-				has_receiver: true
-				params_known: true
-			}
+	params := match method {
+		'has', 'all', 'set', 'clear', 'toggle' { tarr2(base_type, receiver) }
+		'set_all', 'clear_all', 'is_empty' { tarr1(base_type) }
+		else { return none }
+	}
+	return CallInfo{
+		name:         ''
+		params:       params
+		return_type:  if method in ['has', 'all', 'is_empty'] {
+			builtin_bool_type
+		} else {
+			builtin_void_type
 		}
-		'set', 'clear', 'toggle' {
-			CallInfo{
-				name:         ''
-				params:       tarr2(base_type, receiver)
-				return_type:  builtin_void_type
-				has_receiver: true
-				params_known: true
-			}
-		}
-		'set_all', 'clear_all' {
-			CallInfo{
-				name:         ''
-				params:       tarr1(base_type)
-				return_type:  builtin_void_type
-				has_receiver: true
-				params_known: true
-			}
-		}
-		'is_empty' {
-			CallInfo{
-				name:         ''
-				params:       tarr1(base_type)
-				return_type:  builtin_bool_type
-				has_receiver: true
-				params_known: true
-			}
-		}
-		else {
-			none
-		}
+		has_receiver: true
+		params_known: true
 	}
 }
 

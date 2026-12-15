@@ -175,89 +175,43 @@ pub fn is_builtin_type_name_id(name_id u32) bool {
 
 // builtin_type_value returns the Type for a known builtin type name.
 pub fn builtin_type_value(name string) Type {
-	if name == 'bool' {
-		return builtin_bool_type
+	return match name {
+		'bool' { builtin_bool_type }
+		'int' { builtin_int_type }
+		'i8' { builtin_i8_type }
+		'i16' { builtin_i16_type }
+		'i32' { builtin_i32_type }
+		'i64' { builtin_i64_type }
+		'u8' { builtin_u8_type }
+		'u16' { builtin_u16_type }
+		'u32' { builtin_u32_type }
+		'u64' { builtin_u64_type }
+		'i128' { builtin_i128_type }
+		'u128' { builtin_u128_type }
+		'f32' { builtin_f32_type }
+		'f64' { builtin_f64_type }
+		'string' { builtin_string_type }
+		'char' { builtin_char_type }
+		'rune' { builtin_rune_type }
+		'isize' { builtin_isize_type }
+		'uint', 'usize' { builtin_usize_type }
+		'void' { builtin_void_type }
+		'voidptr' { builtin_voidptr_type }
+		'array' {
+			Type(Array{
+				elem_type: new_type_reference(Type(Void{}))
+			})
+		}
+		'charptr' { builtin_charptr_type }
+		'byteptr' { builtin_byteptr_type }
+		'nil' { builtin_nil_type }
+		'none' { builtin_none_type }
+		else {
+			Type(Unknown{
+				reason: 'unknown builtin type'
+			})
+		}
 	}
-	if name == 'int' {
-		return builtin_int_type
-	}
-	if name == 'i8' {
-		return builtin_i8_type
-	}
-	if name == 'i16' {
-		return builtin_i16_type
-	}
-	if name == 'i32' {
-		return builtin_i32_type
-	}
-	if name == 'i64' {
-		return builtin_i64_type
-	}
-	if name == 'u8' {
-		return builtin_u8_type
-	}
-	if name == 'u16' {
-		return builtin_u16_type
-	}
-	if name == 'u32' {
-		return builtin_u32_type
-	}
-	if name == 'u64' {
-		return builtin_u64_type
-	}
-	if name == 'i128' {
-		return builtin_i128_type
-	}
-	if name == 'u128' {
-		return builtin_u128_type
-	}
-	if name == 'f32' {
-		return builtin_f32_type
-	}
-	if name == 'f64' {
-		return builtin_f64_type
-	}
-	if name == 'string' {
-		return builtin_string_type
-	}
-	if name == 'char' {
-		return builtin_char_type
-	}
-	if name == 'rune' {
-		return builtin_rune_type
-	}
-	if name == 'isize' {
-		return builtin_isize_type
-	}
-	if name == 'uint' || name == 'usize' {
-		return builtin_usize_type
-	}
-	if name == 'void' {
-		return builtin_void_type
-	}
-	if name == 'voidptr' {
-		return builtin_voidptr_type
-	}
-	if name == 'array' {
-		return Type(Array{
-			elem_type: new_type_reference(Type(Void{}))
-		})
-	}
-	if name == 'charptr' {
-		return builtin_charptr_type
-	}
-	if name == 'byteptr' {
-		return builtin_byteptr_type
-	}
-	if name == 'nil' {
-		return builtin_nil_type
-	}
-	if name == 'none' {
-		return builtin_none_type
-	}
-	return Type(Unknown{
-		reason: 'unknown builtin type'
-	})
 }
 
 // builtin_type_value_id returns the Type for an exact interned builtin source spelling.

@@ -3666,7 +3666,7 @@ fn (mut tc TypeChecker) recursive_str_stmt_param_effect(id flat.NodeId, name str
 			mut effects := []RecursiveStrParamEffect{}
 			for i in 1 .. node.children_count {
 				branch_id := tc.a.child(node, i)
-				branch := tc.node_of_kind(branch_id, .match_branch) or { continue }
+				tc.node_of_kind(branch_id, .match_branch) or { continue }
 				effects << tc.recursive_str_stmt_param_effect(branch_id, name, depth)
 			}
 			if tc.match_has_else_or_exhaustive_coverage(*node) && effects.len > 0 {

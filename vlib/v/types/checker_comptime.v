@@ -2124,15 +2124,7 @@ fn (mut tc TypeChecker) comptime_static_eval_field_cond(cond string) ?bool {
 		if op_idx >= 0 {
 			left := trimmed_space(clean[..op_idx])
 			right := trimmed_space(clean[op_idx + op.len..])
-			// The condition text is source input; both sides enter as spellings.
-			left_id := flat.source_type_id(left)
-			right_id := flat.source_type_id(right)
-			matches := if left.starts_with('$') && !right.starts_with('$') {
-				tc.comptime_type_matches(right_id, left_id) or { return none }
-			} else {
-				tc.comptime_type_matches(left_id, right_id) or { return none }
-			}
-			return if op == ' is ' { matches } else { !matches }
+			return tc.eval_comptime_is(left, right, op)
 		}
 	}
 	for op in [' != ', ' == '] {
@@ -8492,37 +8484,7 @@ pub fn (tc &TypeChecker) threads_condition_value() bool {
 }
 
 fn (tc &TypeChecker) comptime_threads_condition_value(cond string) ?bool {
-	clean := comptime_condition_strip_outer_parens(cond)
-	if clean == 'threads' {
-		return tc.threads_condition_value()
-	}
-	if clean == 'true' {
-		return true
-	}
-	if clean == 'false' {
-		return false
-	}
-	or_idx := comptime_condition_top_level_index(clean, '||')
-	if or_idx >= 0 {
-		left := tc.comptime_threads_condition_value(clean[..or_idx]) or { return none }
-		if left {
-			return true
-		}
-		return tc.comptime_threads_condition_value(clean[or_idx + 2..])
-	}
-	and_idx := comptime_condition_top_level_index(clean, '&&')
-	if and_idx >= 0 {
-		left := tc.comptime_threads_condition_value(clean[..and_idx]) or { return none }
-		if !left {
-			return false
-		}
-		return tc.comptime_threads_condition_value(clean[and_idx + 2..])
-	}
-	if clean.starts_with('!') {
-		value := tc.comptime_threads_condition_value(clean[1..]) or { return none }
-		return !value
-	}
-	return none
+	return tc.eval_comptime_condition(cond, false)
 }
 
 fn (tc &TypeChecker) sizeof_is_comptime_reflection_var(id flat.NodeId, name string) bool {
@@ -8542,6 +8504,10 @@ fn (tc &TypeChecker) sizeof_is_comptime_reflection_var(id flat.NodeId, name stri
 }
 
 fn (tc &TypeChecker) comptime_type_condition_value(cond string) ?bool {
+	return tc.eval_comptime_condition(cond, true)
+}
+
+fn (tc &TypeChecker) eval_comptime_condition(cond string, allow_types bool) ?bool {
 	clean := comptime_condition_strip_outer_parens(cond)
 	if clean == 'threads' {
 		return tc.threads_condition_value()
@@ -8555,25 +8521,47 @@ fn (tc &TypeChecker) comptime_type_condition_value(cond string) ?bool {
 	// Portable C retains platform branches, but the parser loads declarations
 	// for one target. Validate that target's branch without discarding the
 	// other branches from the AST that the C preprocessor will select later.
-	if tc.cross_target_prefs != unsafe { nil } && pref.comptime_flag_is_target_dependent(clean) {
+	if allow_types && tc.cross_target_prefs != unsafe { nil } && pref.comptime_flag_is_target_dependent(clean) {
 		return pref.comptime_flag_value(tc.cross_target_prefs, clean)
 	}
 	or_idx := comptime_condition_top_level_index(clean, '||')
 	if or_idx >= 0 {
-		left := tc.comptime_type_condition_value(clean[..or_idx]) or { return none }
+		left := tc.eval_comptime_condition(clean[..or_idx], allow_types)?
 		if left {
 			return true
 		}
-		return tc.comptime_type_condition_value(clean[or_idx + 2..])
+		return tc.eval_comptime_condition(clean[or_idx + 2..], allow_types)
 	}
 	and_idx := comptime_condition_top_level_index(clean, '&&')
 	if and_idx >= 0 {
-		left := tc.comptime_type_condition_value(clean[..and_idx]) or { return none }
+		left := tc.eval_comptime_condition(clean[..and_idx], allow_types)?
 		if !left {
 			return false
 		}
-		return tc.comptime_type_condition_value(clean[and_idx + 2..])
+		return tc.eval_comptime_condition(clean[and_idx + 2..], allow_types)
 	}
+	if allow_types {
+		return tc.eval_comptime_type_term(clean)
+	}
+	if clean.starts_with('!') {
+		return !tc.comptime_threads_condition_value(clean[1..])?
+	}
+	return none
+}
+
+fn (tc &TypeChecker) eval_comptime_is(left string, right string, op string) ?bool {
+	// The condition text is source input; both sides enter as spellings.
+	left_id := flat.source_type_id(left)
+	right_id := flat.source_type_id(right)
+	matches := if left.starts_with('$') && !right.starts_with('$') {
+		tc.comptime_type_matches(right_id, left_id)?
+	} else {
+		tc.comptime_type_matches(left_id, right_id)?
+	}
+	return if op == ' is ' { matches } else { !matches }
+}
+
+fn (tc &TypeChecker) eval_comptime_type_term(clean string) ?bool {
 	if tc.type_param_texts.len > 0 {
 		if term := comptime_in_term(clean) {
 			return tc.instance_comptime_in_value(term)
@@ -8584,15 +8572,7 @@ fn (tc &TypeChecker) comptime_type_condition_value(cond string) ?bool {
 		if op_idx >= 0 {
 			left := trimmed_space(clean[..op_idx])
 			right := trimmed_space(clean[op_idx + op.len..])
-			// The condition text is source input; both sides enter as spellings.
-			left_id := flat.source_type_id(left)
-			right_id := flat.source_type_id(right)
-			matches := if left.starts_with('$') && !right.starts_with('$') {
-				tc.comptime_type_matches(right_id, left_id) or { return none }
-			} else {
-				tc.comptime_type_matches(left_id, right_id) or { return none }
-			}
-			return if op == ' is ' { matches } else { !matches }
+			return tc.eval_comptime_is(left, right, op)
 		}
 	}
 	for op in [' != ', ' == ', ' <= ', ' >= ', ' < ', ' > '] {
@@ -15868,12 +15848,7 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 			tc.record_error_with_details_at(.cannot_index, 'cannot infer from generic type `${flat.source_type_name(generic_name)}`', key_id, tc.node_value_diagnostic_pos(key_id), [
 				'type parameters defined by `next()` method should be bounded by method owner type',
 			])
-			if has_val {
-				tc.insert_loop_var(key_id, builtin_int_type)
-				tc.insert_loop_var(val_id, unknown_type('unbounded iterator generic'))
-			} else {
-				tc.insert_loop_var(key_id, unknown_type('unbounded iterator generic'))
-			}
+			tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, unknown_type('unbounded iterator generic'), false, false)
 		} else if elem_type := tc.iterator_for_in_elem_type(clean) {
 			if info := tc.iterator_for_in_next_call_info(clean) {
 				if info.is_unsafe_interface_method && tc.unsafe_depth == 0
@@ -15897,30 +15872,12 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 				}
 			} else if is_unresolved_name_type(clean) {
 				// The container did not resolve, and neither do the values it holds.
-				if has_val {
-					tc.insert_loop_var(key_id, builtin_int_type)
-					if node.op == .amp {
-						tc.insert_mut_loop_var(val_id, clean)
-					} else {
-						tc.insert_loop_var(val_id, clean)
-					}
-				} else {
-					tc.insert_loop_var(key_id, clean)
-				}
+				tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, clean, has_val && node.op == .amp, false)
 			} else if (clean is Unknown || clean is Void) && tc.expr_subtree_has_error(container_id) {
-				if has_val {
-					if container.kind == .selector {
-						tc.record_for_in_invalid_selector(container_id, container)
-					}
-					tc.insert_loop_var(key_id, builtin_int_type)
-					if node.op == .amp {
-						tc.insert_mut_loop_var(val_id, builtin_void_type)
-					} else {
-						tc.insert_loop_var(val_id, builtin_void_type)
-					}
-				} else {
-					tc.insert_loop_var(key_id, builtin_void_type)
+				if has_val && container.kind == .selector {
+					tc.record_for_in_invalid_selector(container_id, container)
 				}
+				tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, builtin_void_type, has_val && node.op == .amp, false)
 			} else if tc.should_diagnose(container_id) {
 				type_name := if container.kind == .int_literal {
 					'int literal'
@@ -15928,16 +15885,7 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 					clean.name()
 				}
 				tc.record_error(.cannot_index, 'for in: cannot index `${type_name}`', container_id)
-				if has_val {
-					tc.insert_loop_var(key_id, builtin_int_type)
-					if node.op == .amp {
-						tc.insert_mut_loop_var(val_id, builtin_void_type)
-					} else {
-						tc.insert_loop_var(val_id, builtin_void_type)
-					}
-				} else {
-					tc.insert_loop_var(key_id, builtin_void_type)
-				}
+				tc.insert_for_in_bindings(key_id, val_id, builtin_int_type, builtin_void_type, has_val && node.op == .amp, false)
 			}
 		}
 		$if ownership ? {
@@ -19101,7 +19049,7 @@ fn (tc &TypeChecker) match_multi_return_types(expr_id flat.NodeId, count int) ?[
 	mut saw_value_branch := false
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := *tc.node_of_kind(branch_id, .match_branch) or { continue }
+		tc.node_of_kind(branch_id, .match_branch) or { continue }
 		tail_id := tc.branch_tail_expr_id(branch_id)
 		tail := *tc.checked_node(tail_id) or { return none }
 		if tail.kind == .return_stmt || tc.branch_tail_never_returns(branch_id) {
@@ -19364,6 +19312,10 @@ fn (tc &TypeChecker) promoted_multi_tail_type(current Type, actual Type) ?Type {
 }
 
 fn (tc &TypeChecker) multi_expr_tail_value_groups(expr_id flat.NodeId, count int, explicit_comma_tail bool) ?[][]flat.NodeId {
+	return tc.multi_return_value_groups(expr_id, count, explicit_comma_tail, builtin_void_type)
+}
+
+fn (tc &TypeChecker) multi_return_value_groups(expr_id flat.NodeId, count int, explicit_comma_tail bool, wrapper Type) ?[][]flat.NodeId {
 	if count <= 0 || !tc.valid_node_id(expr_id) {
 		return none
 	}
@@ -19374,14 +19326,12 @@ fn (tc &TypeChecker) multi_expr_tail_value_groups(expr_id flat.NodeId, count int
 				return none
 			}
 			mut groups := [][]flat.NodeId{}
-			then_groups := tc.tuple_tail_value_groups(tc.a.child(&node, 1), count, explicit_comma_tail) or { return none }
+			then_groups := tc.multi_return_branch_groups(tc.a.child(&node, 1), count, explicit_comma_tail, wrapper, false)?
 			for group in then_groups {
 				groups << group
 			}
 			else_id := tc.a.child(&node, 2)
-			else_groups := tc.multi_expr_tail_value_groups(else_id, count, explicit_comma_tail) or {
-				return none
-			}
+			else_groups := tc.multi_return_branch_groups(else_id, count, explicit_comma_tail, wrapper, true)?
 			for group in else_groups {
 				groups << group
 			}
@@ -19392,12 +19342,9 @@ fn (tc &TypeChecker) multi_expr_tail_value_groups(expr_id flat.NodeId, count int
 				return none
 			}
 			mut groups := [][]flat.NodeId{}
+			// Match multi-value tails must be comma expressions, not adjacent statements.
 			for i in 1 .. node.children_count {
-				branch_id := tc.a.child(&node, i)
-				// Match multi-value tails must be comma expressions, not adjacent statements.
-				branch_groups := tc.tuple_tail_value_groups(branch_id, count, true) or {
-					return none
-				}
+				branch_groups := tc.multi_return_branch_groups(tc.a.child(&node, i), count, true, wrapper, false)?
 				for group in branch_groups {
 					groups << group
 				}
@@ -19405,16 +19352,16 @@ fn (tc &TypeChecker) multi_expr_tail_value_groups(expr_id flat.NodeId, count int
 			return groups
 		}
 		.block, .match_branch {
-			return tc.tuple_tail_value_groups(expr_id, count, explicit_comma_tail)
+			return tc.multi_return_branch_groups(expr_id, count, explicit_comma_tail, wrapper, false)
 		}
 		.lock_expr {
 			if node.children_count > 0 {
-				return tc.multi_expr_tail_value_groups(tc.a.child(&node, node.children_count - 1), count, explicit_comma_tail)
+				return tc.multi_return_value_groups(tc.a.child(&node, node.children_count - 1), count, explicit_comma_tail, wrapper)
 			}
 		}
 		.expr_stmt {
 			if node.children_count > 0 {
-				return tc.multi_expr_tail_value_groups(tc.a.child(&node, 0), count, explicit_comma_tail)
+				return tc.multi_return_value_groups(tc.a.child(&node, 0), count, explicit_comma_tail, wrapper)
 			}
 		}
 		else {}
@@ -19423,74 +19370,23 @@ fn (tc &TypeChecker) multi_expr_tail_value_groups(expr_id flat.NodeId, count int
 	return none
 }
 
-fn (tc &TypeChecker) wrapped_multi_return_value_groups(expr_id flat.NodeId, count int, explicit_comma_tail bool, wrapper Type) ?[][]flat.NodeId {
-	if count <= 0 || !tc.valid_node_id(expr_id) {
-		return none
+fn (tc &TypeChecker) multi_return_branch_groups(branch_id flat.NodeId, count int, explicit_comma_tail bool, wrapper Type, is_else bool) ?[][]flat.NodeId {
+	if wrapper is OptionType || wrapper is ResultType {
+		if !tc.valid_node_id(branch_id) {
+			return none
+		}
+		if tc.wrapped_multi_return_tail_is_error(branch_id, wrapper) {
+			return [][]flat.NodeId{}
+		}
+	} else if !is_else {
+		return tc.tuple_tail_value_groups(branch_id, count, explicit_comma_tail)
 	}
-	node := tc.a.nodes[int(expr_id)]
-	match node.kind {
-		.if_expr {
-			if node.children_count < 3 {
-				return none
-			}
-			mut groups := [][]flat.NodeId{}
-			then_groups := tc.wrapped_multi_return_branch_groups(tc.a.child(&node, 1), count, explicit_comma_tail, wrapper) or { return none }
-			for group in then_groups {
-				groups << group
-			}
-			else_id := tc.a.child(&node, 2)
-			else_groups := tc.wrapped_multi_return_branch_groups(else_id, count, explicit_comma_tail, wrapper) or { return none }
-			for group in else_groups {
-				groups << group
-			}
-			return groups
-		}
-		.match_stmt {
-			if node.children_count < 2 || !tc.match_has_else_or_exhaustive_coverage(node) {
-				return none
-			}
-			mut groups := [][]flat.NodeId{}
-			for i in 1 .. node.children_count {
-				branch_groups := tc.wrapped_multi_return_branch_groups(tc.a.child(&node, i), count, true, wrapper) or { return none }
-				for group in branch_groups {
-					groups << group
-				}
-			}
-			return groups
-		}
-		.block, .match_branch {
-			return tc.wrapped_multi_return_branch_groups(expr_id, count, explicit_comma_tail, wrapper)
-		}
-		.lock_expr {
-			if node.children_count > 0 {
-				return tc.wrapped_multi_return_value_groups(tc.a.child(&node, node.children_count - 1), count, explicit_comma_tail, wrapper)
-			}
-		}
-		.expr_stmt {
-			if node.children_count > 0 {
-				return tc.wrapped_multi_return_value_groups(tc.a.child(&node, 0), count, explicit_comma_tail, wrapper)
-			}
-		}
-		else {}
-	}
-
-	return none
-}
-
-fn (tc &TypeChecker) wrapped_multi_return_branch_groups(branch_id flat.NodeId, count int, explicit_comma_tail bool, wrapper Type) ?[][]flat.NodeId {
-	if !tc.valid_node_id(branch_id) {
-		return none
-	}
-	if tc.wrapped_multi_return_tail_is_error(branch_id, wrapper) {
-		return [][]flat.NodeId{}
-	}
+	// An else can be another if. Once a wrapped branch has been checked for
+	// error exits, collect its ordinary values without the outer wrapper.
 	return tc.multi_expr_tail_value_groups(branch_id, count, explicit_comma_tail)
 }
 
 fn (tc &TypeChecker) wrapped_multi_return_tail_is_error(branch_id flat.NodeId, wrapper Type) bool {
-	if wrapper !is OptionType && wrapper !is ResultType {
-		return false
-	}
 	tail_id := tc.branch_tail_expr_id(branch_id)
 	if !tc.valid_node_id(tail_id) {
 		return false
