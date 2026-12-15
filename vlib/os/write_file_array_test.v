@@ -7,7 +7,8 @@ fn test_write_file_array_closes_file_on_write_error() {
 	// descriptor is still open.
 	// See https://github.com/vlang/v/issues/30154
 	$if linux {
-		arr := []u8{len: 4 * 1024 * 1024, init: 0x41}
+		block := []u8{len: 4096, init: 0x41}
+		arr := block.repeat(1024)
 		before := os.ls('/proc/self/fd')!.len
 		mut failed := 0
 		for _ in 0 .. 10 {

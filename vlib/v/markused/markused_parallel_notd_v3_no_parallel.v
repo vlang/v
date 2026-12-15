@@ -9,6 +9,7 @@ module markused
 import os
 import runtime
 import v.flat
+import v.types
 import v.workers
 
 const max_markused_jobs = 17
@@ -113,12 +114,15 @@ fn markused_precollect_dispatch(pool &workers.Pool, tasks []workers.Task) {
 // others run out of work. The other bodies keep their AST order, so a piece
 // mostly holds declarations of one file.
 @[direct_array_access]
-fn markused_precollect_pieces(a &flat.FlatAst, body_ids []int) ([]int, []int) {
+fn markused_precollect_pieces(a &flat.FlatAst, body_ids []int, functions []types.FunctionCost) ([]int, []int) {
 	mut total := i64(0)
 	mut costs := []i64{cap: body_ids.len}
+	mut cursor := types.FunctionCostCursor{}
 	for i, id in body_ids {
 		next := if i + 1 < body_ids.len { body_ids[i + 1] } else { a.nodes.len }
-		cost := i64(next - id)
+		// Bodies precede their declarations in the parsed tree.
+		estimate := cursor.at(functions, id).transform
+		cost := if estimate > 0 { i64(estimate) } else { i64(next - id) }
 		costs << if cost > 0 { cost } else { i64(1) }
 		total += costs[i]
 	}
@@ -285,7 +289,8 @@ fn start_precollect_body_calls(collector CallCollector, body_ids []int, body_mod
 	}
 	// Scoped pieces fork a private checker each, so their immutable outer
 	// collector can be shared.
-	order, piece_starts := markused_precollect_pieces(collector.a, body_ids)
+	work := collector.tc.source_work(collector.a) or { types.SourceWork{} }
+	order, piece_starts := markused_precollect_pieces(collector.a, body_ids, work.functions)
 	piece_count := piece_starts.len - 1
 	queue := chan int{cap: piece_count}
 	for piece in 0 .. piece_count {

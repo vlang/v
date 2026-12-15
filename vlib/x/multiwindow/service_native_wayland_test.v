@@ -1,3 +1,5 @@
+// vtest build: linux && sokol_wayland?
+
 module multiwindow
 
 import os

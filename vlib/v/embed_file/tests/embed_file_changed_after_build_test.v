@@ -14,6 +14,7 @@
 // So the bytes that were read decide the size, and a build of the compiler carries
 // its embedded files instead of loading them.
 import os
+import v.cmdexec
 
 const program = "fn main() {
 	file := \$embed_file('data.txt')
@@ -47,8 +48,6 @@ struct Probe {
 
 // build_probe compiles the program with `flags`, while `data.txt` holds `text`.
 fn build_probe(name string, flags []string, text string) !Probe {
-	// The build under test is the one that the flags below describe.
-	os.unsetenv('VFLAGS')
 	dir := os.join_path(os.vtmp_dir(), 'embed_file_${name}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir)!
@@ -60,10 +59,11 @@ fn build_probe(name string, flags []string, text string) !Probe {
 	os.write_file(probe.data, text)!
 	source := os.join_path(dir, 'probe.v')
 	os.write_file(source, program)!
-	mut args := [@VEXE]
-	args << flags
+	mut args := flags.clone()
 	args << ['-o', probe.exe, source]
-	res := os.exec(args)
+	res := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+		'VFLAGS': ''
+	})
 	if res.exit_code != 0 {
 		return error('could not build ${source}:\n${res.output}')
 	}
@@ -74,6 +74,15 @@ fn (p Probe) run() string {
 	res := os.exec([p.exe])
 	assert res.exit_code == 0, res.output
 	return res.output
+}
+
+fn test_development_build_keeps_the_payload_alive_with_autofree() {
+	text := text_of('autofree', 20)
+	probe := build_probe('autofree', ['-gc', 'none', '-autofree'], text)!
+	defer { os.rmdir_all(probe.dir) or {} }
+	assert probe.run() == printed(text)
+	os.write_file(probe.data, '')!
+	assert probe.run() == printed('')
 }
 
 fn test_development_build_reads_the_file_as_it_is_when_the_program_runs() {

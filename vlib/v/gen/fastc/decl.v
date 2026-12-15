@@ -2638,7 +2638,7 @@ fn fastc_hoist_c_type_aliases(source string) string {
 	}
 	defines.write_string(fastc_order_function_typedefs(aliases.str() + function_aliases.str()))
 	defines.writeln('')
-	defines.write_string(bodies.str())
+	bodies.transfer_to(mut defines)
 	return defines.str()
 }
 
@@ -2993,6 +2993,7 @@ fn fastc_emit_source_type_declarations(source_file FastcSourceFile, prefs &pref.
 				tok = selected.tok
 				next_enum_is_flag = false
 				next_type_attrs = []string{}
+				struct_attributes = FastcDeclarationAttribute{ is_enabled: true }
 				continue
 			}
 		}
@@ -3026,6 +3027,7 @@ fn fastc_emit_source_type_declarations(source_file FastcSourceFile, prefs &pref.
 			next_enum_is_flag = false
 			next_type_attrs = []string{}
 			next_type_is_enabled = true
+			struct_attributes = FastcDeclarationAttribute{ is_enabled: true }
 			continue
 		}
 		if depth == 0 && tok in [.key_struct, .key_union] {
@@ -3040,18 +3042,21 @@ fn fastc_emit_source_type_declarations(source_file FastcSourceFile, prefs &pref.
 			next_enum_is_flag = false
 			next_type_attrs = []string{}
 			next_type_is_enabled = true
+			struct_attributes = FastcDeclarationAttribute{ is_enabled: true }
 			continue
 		}
 		if depth == 0 && tok == .key_interface {
 			tok = fastc_emit_interface_declaration(mut scan, source_file, mut out)!
 			next_type_attrs = []string{}
 			next_type_is_enabled = true
+			struct_attributes = FastcDeclarationAttribute{ is_enabled: true }
 			continue
 		}
 		if depth == 0 && tok == .key_type {
 			tok = fastc_emit_alias_declaration(mut scan, source_file, declared_types, declared_kinds, prefs.building_v, mut struct_fields, mut struct_field_info, mut composite_types, mut alias_base_types, mut fn_alias_return_types, mut sum_types, mut sum_type_variants, mut out)!
 			next_type_attrs = []string{}
 			next_type_is_enabled = true
+			struct_attributes = FastcDeclarationAttribute{ is_enabled: true }
 			continue
 		}
 		if tok == .lcbr {
@@ -3339,13 +3344,23 @@ fn fastc_emit_struct_declaration(mut scan scanner.Scanner, is_union bool, attrib
 	mut embedded_id := 0
 	mut fields_are_public := is_c_struct
 	mut fields_are_mutable := false
+	// Attributes written before a field name apply to the next field: whether there were any, and
+	// the flags they set.
+	mut has_leading_attributes := false
+	mut leading_is_required := false
+	mut leading_is_skip := false
 	for tok != .rcbr && tok != .eof {
 		if tok in [.semicolon, .comma] {
 			tok = scan.scan()
 			continue
 		}
 		if tok == .attribute {
-			tok = fastc_skip_attribute(mut scan)!
+			mut leading_attribute_required := false
+			mut leading_attribute_skip := false
+			tok, leading_attribute_required, leading_attribute_skip = fastc_skip_struct_field_attributes(mut scan, tok)!
+			has_leading_attributes = true
+			leading_is_required = leading_is_required || leading_attribute_required
+			leading_is_skip = leading_is_skip || leading_attribute_skip
 			continue
 		}
 		// `pub string` names a field `pub`; only `pub:` / `pub mut:` start a section.
@@ -3412,6 +3427,16 @@ fn fastc_emit_struct_declaration(mut scan scanner.Scanner, is_union bool, attrib
 			tok = scan.scan()
 		}
 		if tok in [.semicolon, .rcbr, .assign] {
+			// Without a default V refuses any attribute before an embedded field ("cannot use
+			// attributes on embedded structs"), so fastc does too. With a default V accepts them and
+			// lists them in the field's `attrs`; fastc records no flags on an embedded field, so its
+			// compile-time `attrs` do not show them. Either way the pending attributes end here.
+			if has_leading_attributes && tok != .assign {
+				return error('fastc parser does not support attributes on embedded field `${field_names[0]}` in ${source_file.path}')
+			}
+			has_leading_attributes = false
+			leading_is_required = false
+			leading_is_skip = false
 			embedded_key := if qualified_embed_key != 0 {
 				qualified_embed_key
 			} else {
@@ -3504,8 +3529,12 @@ fn fastc_emit_struct_declaration(mut scan scanner.Scanner, is_union bool, attrib
 		// Attributes may come before or after the default: `T @[a] = v` and `T = v @[a]`.
 		mut attribute_is_required := false
 		mut attribute_is_skip := false
-		mut is_required := false
-		mut is_skip := false
+		// Flags of leading attributes apply to this field; the pending copies are consumed here.
+		mut is_required := leading_is_required
+		mut is_skip := leading_is_skip
+		has_leading_attributes = false
+		leading_is_required = false
+		leading_is_skip = false
 		tok, attribute_is_required, attribute_is_skip = fastc_skip_struct_field_attributes(mut scan, tok)!
 		is_required = is_required || attribute_is_required
 		is_skip = is_skip || attribute_is_skip

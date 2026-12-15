@@ -9,6 +9,11 @@
  * support where available. If the compiler cannot find <sys/random.h>, use the
  * syscall as before. Both paths retain getrandom(2)'s return value and flags.
  */
+#if (defined(__V_HEADERLESS_LIBC) && __V_HEADERLESS_LIBC) || defined(CUSTOM_DEFINE_v3_headerless_bootstrap)
+// The bootstrap preamble supplies size_t and SYS_getrandom. System headers
+// would redeclare its libc types.
+long syscall(long, ...);
+#else
 #include <unistd.h>
 #include <sys/syscall.h>
 
@@ -17,6 +22,7 @@
 #if __has_include(<sys/random.h>)
 #include <sys/random.h>
 #define V_CRYPTO_RAND_LIBC_GETRANDOM 1
+#endif
 #endif
 #endif
 

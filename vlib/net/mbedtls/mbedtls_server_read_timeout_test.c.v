@@ -67,11 +67,17 @@ fn test_accepted_connections_have_independent_native_read_timeouts() ! {
 
 	mut data := []u8{len: 5}
 	mut first_error := 0
-	first_conn.read(mut data) or { first_error = err.code() }
-	assert first_error == C.MBEDTLS_ERR_SSL_TIMEOUT
+	first_conn.read(mut data) or {
+		first_error = err.code()
+		assert err.msg().contains('TLS code ${int(C.MBEDTLS_ERR_SSL_TIMEOUT)}')
+	}
+	assert first_error == net.err_timed_out_code
 	mut second_error := 0
-	second_conn.read(mut data) or { second_error = err.code() }
-	assert second_error == C.MBEDTLS_ERR_SSL_TIMEOUT
+	second_conn.read(mut data) or {
+		second_error = err.code()
+		assert err.msg().contains('TLS code ${int(C.MBEDTLS_ERR_SSL_TIMEOUT)}')
+	}
+	assert second_error == net.err_timed_out_code
 	// Deadline-bound reads must not leave the native configuration shortened.
 	assert C.v_mbedtls_test_active_read_timeout(&first_conn.ssl) == 120
 	assert C.v_mbedtls_test_active_read_timeout(&second_conn.ssl) == 240

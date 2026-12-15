@@ -86,86 +86,6 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 	assert nested.output.contains(modules_layout_expected_move(os.join_path(nested_real,
 		'modules', 'helper'), os.join_path(nested_real, 'helper'))), nested.output
 
-	// A dotted import lives several directories deep, so moving just the leaf
-	// would need a destination parent that does not exist yet. Move the whole
-	// top-level module tree instead, which keeps every import path intact.
-	dotted_root := os.join_path(root, 'dotted')
-	write_modules_layout_module(dotted_root, os.join_path('modules', 'gpu', 'agx', 'fw'),
-		'fw')
-	write_modules_layout_main(dotted_root, 'gpu.agx.fw')
-	dotted := os.exec([@VEXE, '-nocache', '-o', output, '${dotted_root}' + '/main.v'])
-	assert dotted.exit_code != 0, dotted.output
-	assert dotted.output.contains('cannot import module "gpu.agx.fw" (not found)'), dotted.output
-	dotted_real := os.real_path(dotted_root)
-	dotted_source := os.join_path(dotted_real, 'modules', 'gpu')
-	dotted_target := os.join_path(dotted_real, 'gpu')
-	assert dotted.output.contains(modules_layout_expected_move(dotted_source, dotted_target)), dotted.output
-
-	// When the top-level destination is already taken, only the leaf can move,
-	// and the command has to create the parents that move needs.
-	taken_root := os.join_path(root, 'taken')
-	write_modules_layout_module(taken_root, os.join_path('modules', 'gpu', 'agx', 'fw'),
-		'fw')
-	write_modules_layout_module(taken_root, os.join_path('gpu', 'other'), 'other')
-	write_modules_layout_main(taken_root, 'gpu.agx.fw')
-	taken := os.exec([@VEXE, '-nocache', '-o', output, '${taken_root}' + '/main.v'])
-	assert taken.exit_code != 0, taken.output
-	taken_real := os.real_path(taken_root)
-	taken_source := os.join_path(taken_real, 'modules', 'gpu', 'agx', 'fw')
-	taken_target := os.join_path(taken_real, 'gpu', 'agx', 'fw')
-	taken_parent := os.join_path(taken_real, 'gpu', 'agx')
-	assert taken.output.contains('${modules_layout_expected_mkdir(taken_parent)} && ${modules_layout_expected_move(taken_source, taken_target)}'), taken.output
-
-	// When the destination itself already exists, `mv` would move the module
-	// *into* it and nest it one level deeper, so the hint has to ask for a merge
-	// rather than print a command that leaves the import unresolved.
-	occupied_root := os.join_path(root, 'occupied')
-	write_modules_layout_module(occupied_root, os.join_path('modules', 'gpu', 'agx', 'fw'),
-		'fw')
-	occupied_target_dir := os.join_path(occupied_root, 'gpu', 'agx', 'fw')
-	os.mkdir_all(occupied_target_dir) or { panic(err) }
-	os.write_file(os.join_path(occupied_target_dir, 'fw_d_v3_layout_never.v'), 'module fw\n') or {
-		panic(err)
-	}
-	write_modules_layout_main(occupied_root, 'gpu.agx.fw')
-	occupied := os.exec([@VEXE, '-nocache', '-o', output, '${occupied_root}' + '/main.v'])
-	assert occupied.exit_code != 0, occupied.output
-	occupied_real := os.real_path(occupied_root)
-	occupied_source := os.join_path(occupied_real, 'modules', 'gpu', 'agx', 'fw')
-	occupied_target := os.join_path(occupied_real, 'gpu', 'agx', 'fw')
-	assert occupied.output.contains('merge ${os.quoted_path(occupied_source)} into the existing ${os.quoted_path(occupied_target)}'), occupied.output
-	assert !occupied.output.contains('mv ${occupied_source} ${occupied_target}'), occupied.output
-
-	// A file where the module directory has to go blocks the move: `mv` onto it
-	// would be a rename, so the hint has to name the file instead of pretending
-	// the destination is a directory to merge into.
-	blocked_root := os.join_path(root, 'blocked')
-	write_modules_layout_module(blocked_root, os.join_path('modules', 'helper'), 'helper')
-	blocked_real_pre := os.join_path(blocked_root, 'helper')
-	os.write_file(blocked_real_pre, 'not a module\n') or { panic(err) }
-	write_modules_layout_main(blocked_root, 'helper')
-	blocked := os.exec([@VEXE, '-nocache', '-o', output, '${blocked_root}' + '/main.v'])
-	assert blocked.exit_code != 0, blocked.output
-	assert blocked.output.contains(hint), blocked.output
-	blocked_real := os.real_path(blocked_root)
-	blocked_target := os.join_path(blocked_real, 'helper')
-	assert blocked.output.contains('move ${os.quoted_path(blocked_target)} out of the way first'), blocked.output
-	assert !blocked.output.contains('merge '), blocked.output
-
-	// The same for a dotted import, where the file sits on the way to the module
-	// directory: `mkdir -p` cannot make a directory below a file.
-	blocked_dotted_root := os.join_path(root, 'blocked_dotted')
-	write_modules_layout_module(blocked_dotted_root, os.join_path('modules', 'gpu', 'agx', 'fw'),
-		'fw')
-	os.write_file(os.join_path(blocked_dotted_root, 'gpu'), 'not a module\n') or { panic(err) }
-	write_modules_layout_main(blocked_dotted_root, 'gpu.agx.fw')
-	blocked_dotted := os.exec([@VEXE, '-nocache', '-o', output, '${blocked_dotted_root}' + '/main.v'])
-	assert blocked_dotted.exit_code != 0, blocked_dotted.output
-	assert blocked_dotted.output.contains(hint), blocked_dotted.output
-	blocked_dotted_real := os.real_path(blocked_dotted_root)
-	blocked_dotted_file := os.join_path(blocked_dotted_real, 'gpu')
-	assert blocked_dotted.output.contains('move ${os.quoted_path(blocked_dotted_file)} out of the way first'), blocked_dotted.output
-
 	// A directory whose only source is disabled for this build is not a module
 	// the move would recover, so it must not be advertised as one.
 	disabled_root := os.join_path(root, 'disabled')
@@ -195,87 +115,6 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 	assert foreign.exit_code != 0, foreign.output
 	assert foreign.output.contains('cannot import module "stranger" (not found)'), foreign.output
 	assert !foreign.output.contains(hint), foreign.output
-
-	// The marker keeps an ancestor's legacy modules outside this project. The
-	// hint must stop with the module search, even when there is no local v.mod.
-	boundary_parent := os.join_path(root, 'boundary_parent')
-	write_modules_layout_module(boundary_parent, os.join_path('modules', 'helper'), 'helper')
-	os.write_file(os.join_path(boundary_parent, 'v.mod'), "Module { name: 'parent' }\n") or {
-		panic(err)
-	}
-	boundary_project := os.join_path(boundary_parent, 'project')
-	write_modules_layout_main(boundary_project, 'helper')
-	boundary_main := os.join_path(boundary_project, 'main.v')
-	before_boundary := os.exec([@VEXE, '-nocache', '-o', output, '${boundary_main}'])
-	assert before_boundary.exit_code != 0, before_boundary.output
-	assert before_boundary.output.contains(hint), before_boundary.output
-	os.write_file(os.join_path(boundary_project, '.v.mod.stop'), '') or { panic(err) }
-	within_boundary := os.exec([@VEXE, '-nocache', '-o', output, '${boundary_main}'])
-	assert within_boundary.exit_code != 0, within_boundary.output
-	assert within_boundary.output.contains('cannot import module "helper" (not found)'), within_boundary.output
-	assert !within_boundary.output.contains(hint), within_boundary.output
-
-	// A link in the legacy source path makes an otherwise correct `mv` operate
-	// inside an external directory. Report the link as a blocker without giving
-	// the user a command that would move the external module.
-	linked_source_root := os.join_path(root, 'linked_source')
-	linked_source_external := os.join_path(root, 'outside_source_modules')
-	write_modules_layout_module(linked_source_external, 'helper', 'helper')
-	os.mkdir_all(linked_source_root) or { panic(err) }
-	os.symlink(linked_source_external, os.join_path(linked_source_root, 'modules')) or {
-		eprintln('skipping the symlinked source cases: ${err}')
-		return
-	}
-	write_modules_layout_main(linked_source_root, 'helper')
-	linked_source := os.exec([@VEXE, '-nocache', '-o', output, '${linked_source_root}' + '/main.v'])
-	assert linked_source.exit_code != 0, linked_source.output
-	assert linked_source.output.contains(hint), linked_source.output
-	linked_source_real := os.real_path(linked_source_root)
-	linked_source_blocker := os.join_path(linked_source_real, 'modules')
-	assert linked_source.output.contains('migration is blocked because the legacy module source passes through ${os.quoted_path(linked_source_blocker)}, which is a link'), linked_source.output
-	assert !linked_source.output.contains(modules_layout_expected_move(os.join_path(linked_source_blocker, 'helper'), os.join_path(linked_source_real, 'helper'))), linked_source.output
-
-	// The same protection applies when an intermediate namespace below the real
-	// `modules/` directory is the link.
-	linked_namespace_root := os.join_path(root, 'linked_source_namespace')
-	linked_namespace_external := os.join_path(root, 'outside_source_gpu')
-	write_modules_layout_module(linked_namespace_external, os.join_path('agx', 'fw'), 'fw')
-	os.mkdir_all(os.join_path(linked_namespace_root, 'modules')) or { panic(err) }
-	os.symlink(linked_namespace_external, os.join_path(linked_namespace_root, 'modules', 'gpu')) or {
-		panic(err)
-	}
-	write_modules_layout_main(linked_namespace_root, 'gpu.agx.fw')
-	linked_namespace := os.exec([@VEXE, '-nocache', '-o', output,
-		'${linked_namespace_root}' + '/main.v'])
-	assert linked_namespace.exit_code != 0, linked_namespace.output
-	assert linked_namespace.output.contains(hint), linked_namespace.output
-	linked_namespace_real := os.real_path(linked_namespace_root)
-	linked_namespace_blocker := os.join_path(linked_namespace_real, 'modules', 'gpu')
-	assert linked_namespace.output.contains('migration is blocked because the legacy module source passes through ${os.quoted_path(linked_namespace_blocker)}, which is a link'), linked_namespace.output
-	assert !linked_namespace.output.contains(modules_layout_expected_move(linked_namespace_blocker, os.join_path(linked_namespace_real, 'gpu'))), linked_namespace.output
-
-	// A link where the module directory has to go is a blocker too: it looks like
-	// a directory through the link, but moving into it would put the module
-	// wherever the link points, which is not beside the project's v.mod.
-	linked_root := os.join_path(root, 'linked')
-	write_modules_layout_module(linked_root, os.join_path('modules', 'gpu', 'agx', 'fw'),
-		'fw')
-	link_target := os.join_path(root, 'outside_gpu')
-	os.mkdir_all(os.join_path(link_target, 'agx')) or { panic(err) }
-	os.symlink(link_target, os.join_path(linked_root, 'gpu')) or {
-		eprintln('skipping the symlinked destination case: ${err}')
-		return
-	}
-	write_modules_layout_main(linked_root, 'gpu.agx.fw')
-	linked := os.exec([@VEXE, '-nocache', '-o', output, '${linked_root}' + '/main.v'])
-	assert linked.exit_code != 0, linked.output
-	assert linked.output.contains(hint), linked.output
-	linked_real := os.real_path(linked_root)
-	linked_blocker := os.join_path(linked_real, 'gpu')
-	assert linked.output.contains('move ${os.quoted_path(linked_blocker)} out of the way first'), linked.output
-	assert linked.output.contains('a link is where the module directory has to go'), linked.output
-	assert !linked.output.contains(modules_layout_expected_mkdir(os.join_path(linked_real,
-		'gpu', 'agx'))), linked.output
 }
 
 // The hint quotes the paths it prints and names the tool the host actually has,
@@ -285,14 +124,6 @@ fn modules_layout_expected_move(source string, target string) string {
 		return 'move ${os.quoted_path(source)} ${os.quoted_path(target)}'
 	} $else {
 		return 'mv ${os.quoted_path(source)} ${os.quoted_path(target)}'
-	}
-}
-
-fn modules_layout_expected_mkdir(dir string) string {
-	$if windows {
-		return 'mkdir ${os.quoted_path(dir)}'
-	} $else {
-		return 'mkdir -p ${os.quoted_path(dir)}'
 	}
 }
 

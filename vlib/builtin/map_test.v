@@ -1,15 +1,21 @@
 import rand
 
 const test_strings = unique_strings(7000, 10)
+const iteration_keys = []string{len: 1000, init: index.str()}
 
 fn unique_strings(arr_len int, str_len int) []string {
 	mut arr := []string{cap: arr_len}
+	mut seen := map[string]bool{}
+	seen.reserve(u32(arr_len))
 	for arr.len < arr_len {
 		str := rand.string(str_len)
-		if str !in arr {
+		if str !in seen {
+			seen[str] = true
 			arr << str
 		}
 	}
+	// The map owns copies of the keys. The original strings stay in arr.
+	unsafe { seen.free() }
 	return arr
 }
 
@@ -269,40 +275,36 @@ fn test_delete() {
 	mut m := map[string]int{}
 	m['one'] = 1
 	m['two'] = 2
-	println(m['two']) // => "2"
 	m.delete('two')
-	println(m['two'].str()) // => 0
 	assert ('two' in m) == false
-	println('two' in m) // => true, on Linux  and Windows  <-- wrong !
 }
 
 fn test_delete_size() {
-	arr := ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+	keys := ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']!
 	mut m := map[string]int{}
 	for _ in 0 .. 10 {
-		for i in 0 .. 10 {
-			m[arr[i]] = i
+		for i, key in keys {
+			m[key] = i
 		}
 		assert m.len == 10
-		println(m.len)
-		for i in 0 .. 10 {
-			m.delete(arr[i])
+		for key in keys {
+			m.delete(key)
 		}
 	}
 }
 
 fn test_nested_for_in() {
 	mut m := map[string]int{}
-	for i in 0 .. 1000 {
-		m[i.str()] = i
+	for i, key in iteration_keys {
+		m[key] = i
 	}
 	mut i := 0
 	for key1, _ in m {
-		assert key1 == i.str()
+		assert key1 == iteration_keys[i]
 		i++
 		mut j := 0
 		for key2, _ in m {
-			assert key2 == j.str()
+			assert key2 == iteration_keys[j]
 			j++
 		}
 	}
@@ -310,12 +312,12 @@ fn test_nested_for_in() {
 
 fn test_delete_in_for_in() {
 	mut m := map[string]string{}
-	for i in 0 .. 1000 {
-		m[i.str()] = i.str()
+	for key in iteration_keys {
+		m[key] = key
 	}
 	mut i := 0
 	for key, _ in m {
-		assert key == i.str()
+		assert key == iteration_keys[i]
 		m.delete(key)
 		i++
 	}
@@ -324,15 +326,16 @@ fn test_delete_in_for_in() {
 }
 
 fn test_set_in_for_in() {
+	keys := ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10']!
 	mut m := map[string]string{}
-	for i in 0 .. 10 {
-		m[i.str()] = i.str()
+	for key in keys[..10] {
+		m[key] = key
 	}
 	mut last_key := ''
 	mut i := 0
 	for key, _ in m {
 		m['10'] = '10'
-		assert key == i.str()
+		assert key == keys[i]
 		last_key = key
 		i++
 	}
@@ -341,14 +344,14 @@ fn test_set_in_for_in() {
 
 fn test_delete_and_set_in_for_in() {
 	mut m := map[string]string{}
-	for i in 0 .. 1000 {
-		m[i.str()] = i.str()
+	for key in iteration_keys {
+		m[key] = key
 	}
 	mut i := 0
 	for key, _ in m {
-		assert key == i.str()
+		assert key == iteration_keys[i]
 		m.delete(key)
-		m[key] = i.str()
+		m[key] = iteration_keys[i]
 		if i == 999 {
 			break
 		}
@@ -357,7 +360,7 @@ fn test_delete_and_set_in_for_in() {
 	assert m.len == 1000
 	i = 0
 	for key, _ in m {
-		assert m[key] == i.str()
+		assert m[key] == iteration_keys[i]
 		i++
 	}
 	assert i == 1000
