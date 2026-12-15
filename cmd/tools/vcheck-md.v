@@ -147,9 +147,9 @@ fn md_file_paths(dir string) MDPathScanResult {
 		if nfile.contains_any_substr(['/thirdparty/', 'CHANGELOG', '/testdata/']) {
 			continue
 		}
-		if skip_match := vcheckignore.skip_match(file) {
+		if skip_match := vcheckignore.skip_match(file.clone()) {
 			if is_verbose {
-				println('SKIP: ${vcheckignore.repo_relative_path(file)} (from ${vcheckignore.repo_relative_path(skip_match.ignore_file)}: ${skip_match.pattern})')
+				println('SKIP: ${vcheckignore.repo_relative_path(file.clone())} (from ${vcheckignore.repo_relative_path(skip_match.ignore_file)}: ${skip_match.pattern})')
 			}
 			skipped++
 			continue
@@ -175,7 +175,7 @@ fn find_repo_root(cwd string) string {
 		if os.exists(os.join_path(dir, '.git')) {
 			return dir
 		}
-		parent := os.dir(dir)
+		parent := os.dir(dir.clone())
 		if parent == dir || parent == '' {
 			return dir
 		}
@@ -184,9 +184,9 @@ fn find_repo_root(cwd string) string {
 	return dir
 }
 
-fn (ctx VCheckIgnoreContext) skip_match(file_path string) ?VCheckIgnoreMatch {
+fn (ctx &VCheckIgnoreContext) skip_match(file_path string) ?VCheckIgnoreMatch {
 	file := os.real_path(file_path).replace('\\', '/')
-	mut dir := os.dir(file)
+	mut dir := os.dir(file.clone())
 	repo_root := ctx.repo_root.replace('\\', '/')
 	for {
 		ignore_path := os.join_path(dir, '.vcheckignore')
@@ -197,8 +197,8 @@ fn (ctx VCheckIgnoreContext) skip_match(file_path string) ?VCheckIgnoreMatch {
 				if pattern == '' || pattern.starts_with('#') {
 					continue
 				}
-				if matches_vcheckignore_rule(file, VCheckIgnoreRule{
-					base_dir: dir
+				if matches_vcheckignore_rule(file.clone(), VCheckIgnoreRule{
+					base_dir: dir.clone()
 					pattern:  pattern
 				}) {
 					return VCheckIgnoreMatch{
@@ -211,7 +211,7 @@ fn (ctx VCheckIgnoreContext) skip_match(file_path string) ?VCheckIgnoreMatch {
 		if dir.replace('\\', '/') == repo_root {
 			break
 		}
-		parent := os.dir(dir)
+		parent := os.dir(dir.clone())
 		if parent == dir || parent == '' {
 			break
 		}
@@ -231,7 +231,7 @@ fn normalize_vcheckignore_line(line string) string {
 	return trimmed
 }
 
-fn (ctx VCheckIgnoreContext) repo_relative_path(file_path string) string {
+fn (ctx &VCheckIgnoreContext) repo_relative_path(file_path string) string {
 	file := os.real_path(file_path).replace('\\', '/')
 	root := ctx.repo_root.replace('\\', '/')
 	root_prefix := root + '/'
@@ -404,7 +404,7 @@ fn (mut f MDFile) check() CheckResult {
 	for j, line in f.lines {
 		// f.progress('line: ${j}')
 		if !f.skip_line_length_check {
-			ctx := CheckResultContext{f.path, j, line}
+			ctx := CheckResultContext{f.path.clone(), j, line.clone()}
 			if f.state == .vexample {
 				f.wcheck(line.len, too_long_line_length_example, ctx, 'example lines must be less than @ characters')
 			} else if f.state == .codeblock {
@@ -420,8 +420,8 @@ fn (mut f MDFile) check() CheckResult {
 			}
 		}
 		if f.state == .markdown {
-			anchor_data.add_links(j, line)
-			anchor_data.add_link_targets(j, line)
+			anchor_data.add_links(j, line.clone())
+			anchor_data.add_link_targets(j, line.clone())
 		}
 
 		f.parse_line(j, line)
@@ -442,7 +442,7 @@ fn (mut f MDFile) check() CheckResult {
 fn (mut f MDFile) parse_line(lnumber int, line string) {
 	// Only the first word of a fence info string names the language; anything after it
 	// (e.g. `title=example`) is metadata and must not affect the decision.
-	if line.starts_with('```v') && fence_language(line) !in non_v_fence_languages {
+	if line.starts_with('```v') && fence_language(line.clone()) !in non_v_fence_languages {
 		if f.state == .markdown {
 			f.state = .vexample
 			mut command := line.replace('```v', '').trim_space()
@@ -511,8 +511,8 @@ fn (mut ad AnchorData) add_links(line_number int, line string) {
 	res := re.find_all_str(line)
 
 	for elem in res {
-		re.match_string(elem)
-		link := re.get_group_by_name(elem, 'link')
+		re.match_string(elem.clone())
+		link := re.get_group_by_name(elem.clone(), 'link')
 		if link !in ad.links {
 			ad.links[link] = []AnchorLink{}
 		}
@@ -527,7 +527,7 @@ fn (mut ad AnchorData) add_link_targets(line_number int, line string) {
 	if line.trim_space().starts_with('#') {
 		if headline_start_pos := line.index(' ') {
 			headline := line.substr(headline_start_pos + 1, line.len)
-			link := create_ref_link(headline)
+			link := create_ref_link(headline.clone())
 			if link !in ad.anchors {
 				ad.anchors[link] = []AnchorTarget{}
 			}
@@ -543,8 +543,8 @@ fn (mut ad AnchorData) add_link_targets(line_number int, line string) {
 		res := re.find_all_str(line)
 
 		for elem in res {
-			re.match_string(elem)
-			link := re.get_group_by_name(elem, 'link')
+			re.match_string(elem.clone())
+			link := re.get_group_by_name(elem.clone(), 'link')
 			if link !in ad.anchors {
 				ad.anchors[link] = []AnchorTarget{}
 			}
@@ -560,7 +560,7 @@ fn (mut f MDFile) check_link_target_match(ad AnchorData) {
 	mut found_error_warning := false
 	for link, linkdata in ad.links {
 		if link in ad.anchors {
-			checked_headlines << link
+			checked_headlines << link.clone()
 			if ad.anchors[link].len > 1 {
 				found_error_warning = true
 				f.errors++
@@ -913,7 +913,7 @@ struct ExampleWasRewritten {
 	Error
 }
 
-fn (mut f MDFile) autofix_example(e VCodeExample, vfile string) ! {
+fn (mut f MDFile) autofix_example(e &VCodeExample, vfile string) ! {
 	eprintln('>>> AUTOFIXING f.path: ${f.path} | e.sline: ${e.sline} | vfile: ${vfile}')
 	res := cmdexecute('${os.quoted_path(vexe)} fmt -w ${os.quoted_path(vfile)}')
 	if res != 0 {
@@ -931,7 +931,7 @@ fn (mut f MDFile) autofix_example(e VCodeExample, vfile string) ! {
 }
 
 fn (mut f MDFile) update_examples(new_lines []string) ! {
-	os.write_file(f.path, new_lines.join('\n'))!
+	os.write_file(f.path, new_lines.clone().join('\n'))!
 	f.lines = new_lines
 	f.examples = []
 	f.current = VCodeExample{}

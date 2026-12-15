@@ -185,3 +185,31 @@ fn test_struct_updates_in_branches_keep_fields_of_a_base_read_afterwards() {
 	update_base_frees = 0
 	assert update_base_branches_read_after(8, false) == 36
 }
+
+struct UpdateAliasResource {
+	value int
+}
+
+fn (mut r UpdateAliasResource) free() {
+	if r.value == 1 {
+		update_base_frees++
+	}
+}
+
+struct UpdateAliasBox {
+	a UpdateAliasResource
+}
+
+fn test_struct_update_preserves_earlier_shallow_alias() {
+	update_base_frees = 0
+	first := UpdateAliasBox{ a: UpdateAliasResource{1} }
+	second := first
+	third := second
+	last := UpdateAliasBox{
+		...third
+		a: UpdateAliasResource{2}
+	}
+	assert update_base_frees == 0
+	assert first.a.value == 1
+	assert last.a.value == 2
+}
