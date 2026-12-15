@@ -1565,15 +1565,18 @@ pub fn parse_multipart_form(body string, boundary string) (map[string]string, ma
 		return form, files
 	}
 	field_start += boundary.len
+	// Only CRLF `--` boundary ends a part; the bare boundary text may occur inside one.
+	delimiter := '\r\n--' + boundary
 	mut line_segments := []LineSegmentIndexes{cap: 100}
 	for {
 		if field_start > body.len - boundary.len {
 			break
 		}
-		field_end := body.index_after_(boundary, field_start)
-		if field_end == -1 {
+		delimiter_start := body.index_after_(delimiter, field_start)
+		if delimiter_start == -1 {
 			break
 		}
+		field_end := delimiter_start + 4
 		line_segments.clear()
 		mut line_idx, mut line_start := 0, field_start
 		for cidx := field_start; cidx < field_end; cidx++ {

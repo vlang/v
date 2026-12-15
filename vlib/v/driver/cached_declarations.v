@@ -51,10 +51,10 @@ const cached_runtime_function_names = ['__as_cast', '__malloc', '__new_array', '
 	'new_builder', 'new_map', 'new_map_aligned', 'panic', 'panic_debug', 'panic_frame_done',
 	'panic_frame_pop', 'panic_frame_push', 'panic_frame_relink', 'panic_frames_reset',
 	'panic_recover_frame', 'parse_int', 'parse_uint', 'parser', 'print', 'println', 'ptr_str',
-	'quote', 'realloc_data', 'recover', 'repeat', 'repeat_string', 'string_plus_many', 'tos', 'tos2',
-	'tos3', 'tos4', 'tos5', 'v_arena_push', 'v_arena_scope_enter', 'v_fixed_index', 'v_fixed_index_i64',
-	'v_fixed_index_u64', 'v_gettid', 'v_realloc', 'vcalloc', 'vcalloc_noscan', 'vgc_scan_range',
-	'vmemcmp', 'vmemcpy', 'vmemmove', 'vmemset']
+	'quote', 'realloc_data', 'recover', 'repeat', 'repeat_string', 'string_plus_many', 'sum64',
+	'tos', 'tos2', 'tos3', 'tos4', 'tos5', 'v_arena_push', 'v_arena_scope_enter', 'v_fixed_index',
+	'v_fixed_index_i64', 'v_fixed_index_u64', 'v_gettid', 'v_realloc', 'vcalloc', 'vcalloc_noscan',
+	'vgc_scan_range', 'vmemcmp', 'vmemcpy', 'vmemmove', 'vmemset']
 
 // cached_module_function_names are the plain functions of the other modules of
 // vlib that a stage of the compiler spells in a string literal, with the name of
@@ -62,19 +62,26 @@ const cached_runtime_function_names = ['__as_cast', '__malloc', '__new_array', '
 // calls where a program can load a shared library, and leaves out without a word
 // where it is not declared. `cached_declarations_test.v` works this list out again
 // as well.
-const cached_module_function_names = ['debug.after_call_hook', 'debug.before_call_hook',
-	'dl.interface_export_find', 'embed_file.join_chunks', 'executable.add_live_monitored_file',
-	'executable.new_live_reload_info', 'executable.start_reloader', 'json2.decode', 'json2.encode',
-	'math.abs', 'math.fmod', 'math.min', 'orm.v_sql_query_data_add', 'orm.v_sql_query_data_parentheses',
-	'os.exists', 'os.exists_in_system_path', 'os.file_ext', 'os.file_name',
-	'os.find_abs_path_of_executable', 'os.getpid', 'os.is_abs_path', 'os.is_dir', 'os.is_drive_rooted',
-	'os.is_executable', 'os.is_file', 'os.is_normal_path', 'os.is_unc_path', 'os.join_path',
-	'os.join_path_single', 'os.kind_of_existing_path', 'os.ls', 'os.mkdir', 'os.mkdir_all',
-	'os.posix_get_error_msg', 'os.quoted_path', 'os.read_bytes', 'os.read_file', 'os.real_path',
-	'os.walk', 'os.win_volume_len', 'overflow.add_i8', 'rand.init', 'sync.channel_select',
-	'sync.channel_select_lang', 'sync.cpanic', 'sync.cpanic_errno', 'sync.new_channel_st',
-	'sync.should_be_zero', 'time.now', 'time.sleep', 'time.ticks', 'time.vpc_now', 'time.vpc_now_darwin',
-	'utf8.validate_str']
+const cached_module_function_names = ['adler32.checksum', 'adler32.sum', 'blake2b.sum160',
+	'blake2b.sum256', 'blake2b.sum384', 'blake2b.sum512', 'blake2s.sum128', 'blake2s.sum160',
+	'blake2s.sum224', 'blake2s.sum256', 'blake3.sum256', 'blake3.sum_derive_key256',
+	'blake3.sum_keyed256', 'crc32.sum', 'crc32.sum_crc32c', 'crc32.sum_crc32k', 'crc32.sum_crc32q',
+	'crc32.sum_with_poly', 'crc64.sum', 'crc64.sum_with_poly', 'debug.after_call_hook',
+	'debug.before_call_hook', 'dl.interface_export_find', 'embed_file.join_chunks',
+	'executable.add_live_monitored_file', 'executable.new_live_reload_info', 'executable.start_reloader',
+	'fnv.sum32', 'fnv.sum32a', 'fnv.sum64', 'fnv.sum64a', 'fnv1a.sum32', 'fnv1a.sum64', 'json2.decode',
+	'json2.encode', 'math.abs', 'math.fmod', 'math.min', 'md5.sum', 'orm.v_sql_query_data_add',
+	'orm.v_sql_query_data_parentheses', 'os.exists', 'os.exists_in_system_path', 'os.file_ext',
+	'os.file_name', 'os.find_abs_path_of_executable', 'os.getpid', 'os.is_abs_path', 'os.is_dir',
+	'os.is_drive_rooted', 'os.is_executable', 'os.is_file', 'os.is_normal_path', 'os.is_unc_path',
+	'os.join_path', 'os.join_path_single', 'os.kind_of_existing_path', 'os.ls', 'os.mkdir',
+	'os.mkdir_all', 'os.posix_get_error_msg', 'os.quoted_path', 'os.read_bytes', 'os.read_file',
+	'os.real_path', 'os.walk', 'os.win_volume_len', 'overflow.add_i8', 'rand.init', 'sha1.sum',
+	'sha256.sum', 'sha256.sum224', 'sha256.sum256', 'sha3.sum224', 'sha3.sum256', 'sha3.sum384',
+	'sha3.sum512', 'sha512.sum384', 'sha512.sum512', 'sha512.sum512_224', 'sha512.sum512_256',
+	'sync.channel_select', 'sync.channel_select_lang', 'sync.cpanic', 'sync.cpanic_errno',
+	'sync.new_channel_st', 'sync.should_be_zero', 'time.now', 'time.sleep', 'time.ticks', 'time.vpc_now',
+	'time.vpc_now_darwin', 'utf8.validate_str']
 
 // cached_function_name_patterns are the names that a stage of the compiler puts
 // together when it runs, as far as its string literals show them: a name with
@@ -87,10 +94,10 @@ const cached_module_function_names = ['debug.after_call_hook', 'debug.before_cal
 // something else: a temporary, a type, a keyword. `cached_declarations_test.v`
 // works this list out again too.
 const cached_function_name_patterns = ['*.after_call_hook', '*.arg*', '*.before_call_hook', '*.clone',
-	'*.free', '*.json', '*.len', '*_aligned', '*_break', '*_callback', '*_calls', '*_clone',
-	'*_continue', '*_free', '*_hash', '*_idx', '*_key_*', '*_map_key', '*_number_*', '*_object',
-	'*_source', '*_str', '*_thread_args', '*_value_*', '*data', '*defined', '*nil', '.arg*', 'arg*',
-	'main*', 'map_clone_int_*', 'map_eq_int_*', 'map_hash_int_*', 'ptr_*', 'vpc_*_*']
+	'*.free', '*.json', '*.len', '*__param_*', '*_aligned', '*_break', '*_callback', '*_calls',
+	'*_clone', '*_continue', '*_ctx', '*_free', '*_hash', '*_idx', '*_key_*', '*_map_key', '*_number_*',
+	'*_object', '*_source', '*_str', '*_thread_args', '*_value_*', '*data', '*defined', '*nil',
+	'.arg*', 'arg*', 'main*', 'map_clone_int_*', 'map_eq_int_*', 'map_hash_int_*', 'ptr_*', 'vpc_*_*']
 
 // module_lifecycle_function_names are the functions that a program calls for each
 // of its modules that has them, without a call in its source.
