@@ -103,15 +103,20 @@ fn test_eval_host_environment_preserves_missing_and_empty_values() {
 	defer {
 		if value := before { os.setenv(name, value, true) } else { os.unsetenv(name) }
 	}
+	// The bridge reports what the host does. On Windows, `os.setenv` stores through the CRT,
+	// where `_wputenv("NAME=")` removes the variable instead of keeping an empty value.
+	empty_value := $if windows { 'missing' } $else { '' }
+	os.setenv(name, '', true)
+	assert (os.getenv_opt(name) or { 'missing' }) == empty_value
 	os.unsetenv(name)
 	mut e := create()
-	e.set_script_args(['probe', name])
+	e.set_script_args(['probe', name, empty_value])
 	e.run_text('import os
 fn main() {
 	name := os.args[1]
 	assert (os.getenv_opt(name) or { "missing" }) == "missing"
 	assert os.setenv(name, "", true) == 0
-	assert (os.getenv_opt(name) or { "missing" }) == ""
+	assert (os.getenv_opt(name) or { "missing" }) == os.args[2]
 	assert os.setenv(name, "first", true) == 0
 	assert os.setenv(name, "second", false) == 0
 	assert os.getenv(name) == "first"

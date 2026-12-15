@@ -59,6 +59,12 @@ fn allocator_test_mock_runtime(declarations string) string {
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef V_NULL
+#define V_NULL ((void*)0)
+#endif
+#ifndef V_ALIGNOF
+#define V_ALIGNOF(x) __alignof__(x)
+#endif
 #define _WIN32 1
 #define _aligned_malloc mock_aligned_malloc
 #define _aligned_free mock_aligned_free
@@ -161,7 +167,7 @@ fn main() {
 	promoted := allocator_test_c_function(generated, 'main__Holder* promoted(void) {')
 	promoted_allocation := promoted.split_into_lines()[1].trim_space()
 	assert promoted_allocation.contains('v3_aligned_memdup('), promoted_allocation
-	assert promoted_allocation.contains('__alignof__(main__Holder)'), promoted_allocation
+	assert promoted_allocation.contains('V_ALIGNOF(main__Holder)'), promoted_allocation
 	// Run the emitted Windows allocator paths with CRT mocks that reject crossed
 	// allocation families, without requiring a Windows SDK on the test host.
 	mock_source := os.join_path(dir, 'allocator_mock.c')

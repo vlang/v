@@ -129,9 +129,10 @@ fn (mut c H1PooledConn) refresh_timeouts(req &Request) {
 		if req.read_timeout > 0 {
 			c.ssl.set_read_timeout(req.read_timeout)
 		}
+		c.ssl.set_write_timeout(req.write_timeout)
 	} else if mut v := c.vsc {
-		// Unlike the ssl branch above (read-only, guarded on > 0 — 0 there
-		// means "leave whatever timeout this connection already has"), both
+		// Unlike the SSL read timeout above (guarded on > 0, where 0
+		// preserves the connection's existing read timeout), both
 		// directions are applied unconditionally here: SO_RCVTIMEO/SO_SNDTIMEO
 		// are independent Winsock options where 0 has its own well-defined
 		// meaning ("block indefinitely"), so forwarding it is correct, not a
@@ -316,13 +317,16 @@ fn transport_pool_key(req &Request, scheme string, host string, port int) string
 	// them), so keep the plain-http pool unsplit.
 	h2 := scheme == 'https' && req.enable_http2
 	h3 := scheme == 'https' && req.enable_http3
+	// Multiplexed streams share one TLS writer. Keep its timeout fixed for
+	// the connection, rather than changing it underneath another request.
+	write_timeout := if h2 { req.write_timeout } else { i64(0) }
 	// Length-prefix the free-form string fields (host and the TLS paths/PEM
 	// blobs) so a value containing the '|' separator cannot collide with a
 	// different field split — e.g. cert='a|b',cert_key='c' vs cert='a',
 	// cert_key='b|c' — which would let a request reuse a connection dialed with
 	// the wrong CA or client certificate. Bools and the int port cannot contain
 	// '|', and scheme is a fixed literal, so they need no prefixing.
-	return '${scheme}|${pk_part(host)}|${port}|${h2}|${h3}|${req.validate}|${pk_part(req.verify)}|${pk_part(req.cert)}|${pk_part(req.cert_key)}|${req.in_memory_verification}'
+	return '${scheme}|${pk_part(host)}|${port}|${h2}|${h3}|${req.validate}|${pk_part(req.verify)}|${pk_part(req.cert)}|${pk_part(req.cert_key)}|${req.in_memory_verification}|${write_timeout}'
 }
 
 // pk_part length-prefixes a string (`len:value`) so concatenated pool-key
@@ -827,6 +831,7 @@ fn (mut t Transport) tls_fresh_round_trip_ssl(req &Request, key string, raw stri
 	if req.read_timeout > 0 {
 		ssl_conn.set_read_timeout(req.read_timeout)
 	}
+	ssl_conn.set_write_timeout(req.write_timeout)
 	if req.enable_http2 && ssl_conn.negotiated_alpn() == 'h2' {
 		return req.h2_do(mut ssl_conn, method, host, port, path, data, header)
 	}
