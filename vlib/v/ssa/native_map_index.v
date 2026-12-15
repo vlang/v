@@ -343,8 +343,7 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	b.update_native_map_index(reindex, state)
 	b.block_instr1(.jmp, reindex, b.void_type, ValueID(dispatch))
 
-	// Give the inliner a direct edge for the builtin string hasher. All
-	// other callbacks (including nil) retain the generic dispatch.
+	// Give the inliner a direct edge for the builtin string hasher.
 	mut hash := ValueID(0)
 	if direct_hash {
 		fallback := b.m.add_block(func_id, 'map_find_hash_other')
@@ -355,9 +354,24 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 		value := b.map_string_hash(hash_string, key)
 		b.block_instr2(.store, hash_string, b.void_type, value, result)
 		b.block_instr1(.jmp, hash_string, b.void_type, ValueID(lookup))
-		other := b.native_map_key_hash(fallback, state, key)
-		b.block_instr2(.store, fallback, b.void_type, other, result)
-		b.block_instr1(.jmp, fallback, b.void_type, ValueID(lookup))
+		// Reuse the callback already loaded for the string check. Only a
+		// map without a callback needs the generic key classification.
+		custom := b.m.add_block(func_id, 'map_find_hash_custom')
+		default := b.m.add_block(func_id, 'map_find_hash_default')
+		has_hash := b.block_instr2(.ne, fallback, b.i1_type, hash_fn, zero)
+		b.block_instr3(.br, fallback, b.void_type, has_hash, ValueID(custom), ValueID(default))
+		hash_type := b.m.type_store.register(Type{
+			kind:     .func_t
+			params:   [ptr_i8]
+			ret_type: b.i64_type
+		})
+		callable := b.block_instr1(.bitcast, custom, hash_type, hash_fn)
+		custom_hash := b.block_instr2(.call_indirect, custom, b.i64_type, callable, key)
+		b.block_instr2(.store, custom, b.void_type, custom_hash, result)
+		b.block_instr1(.jmp, custom, b.void_type, ValueID(lookup))
+		other := b.native_map_key_hash(default, state, key)
+		b.block_instr2(.store, default, b.void_type, other, result)
+		b.block_instr1(.jmp, default, b.void_type, ValueID(lookup))
 		hash = b.block_instr1(.load, lookup, b.i64_type, result)
 	} else {
 		hash = b.native_map_key_hash(lookup, state, key)
@@ -379,10 +393,10 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	b.block_instr3(.br, probe, b.void_type, occupied, ValueID(check), ValueID(missing))
 	mut index_word := encoded_position
 	if tagged {
-		high := b.m.get_or_add_const(b.i64_type, '-4294967296')
-		expected := b.block_instr2(.and_, check, b.i64_type, hash, high)
-		actual := b.block_instr2(.and_, check, b.i64_type, encoded_position, high)
-		matches := b.block_instr2(.eq, check, b.i1_type, actual, expected)
+		// Compare the high 32-bit hash tags without masking both operands.
+		diff := b.block_instr2(.xor, check, b.i64_type, hash, encoded_position)
+		tag_diff := b.block_instr2(.lshr, check, b.i64_type, diff, b.m.get_or_add_const(b.i64_type, '32'))
+		matches := b.block_instr2(.eq, check, b.i1_type, tag_diff, zero)
 		b.block_instr3(.br, check, b.void_type, matches, ValueID(compare), ValueID(next))
 		index_word = b.block_instr2(.and_, compare, b.i64_type, encoded_position, b.m.get_or_add_const(b.i64_type, '4294967295'))
 	}
