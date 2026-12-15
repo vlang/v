@@ -5392,15 +5392,18 @@ fn (tc &TypeChecker) expr_calls_fn_with_duplicate_parameters(id flat.NodeId) boo
 	return false
 }
 
-fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
-	mut declarations := map[string]flat.NodeId{}
-	mut stack := []flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(&fn_node, i)
+fn (tc &TypeChecker) push_fn_body_children(node &flat.Node, mut stack []flat.NodeId) {
+	for child_id in tc.a.children_of(node) {
 		if tc.a.node(child_id).kind != .param {
 			stack << child_id
 		}
 	}
+}
+
+fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
+	mut declarations := map[string]flat.NodeId{}
+	mut stack := []flat.NodeId{}
+	tc.push_fn_body_children(&fn_node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		node := tc.a.node(id)
@@ -5421,12 +5424,7 @@ fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
 		}
 	}
 	stack.clear()
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(&fn_node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&fn_node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		node := tc.a.node(id)
@@ -5697,11 +5695,7 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 	mut shadow_depth := map[string]int{}
 	mut shadow_names := []string{}
 	mut stack := []flat.NodeId{}
-	for child_id in tc.a.children_of(&node) {
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		if id == leave_lambda {
@@ -5842,11 +5836,7 @@ fn (tc &TypeChecker) fn_body_reflects_param_type(node flat.Node, param_type_id u
 		return false
 	}
 	mut stack := []flat.NodeId{}
-	for child_id in tc.a.children_of(&node) {
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		child := tc.a.node(id)
@@ -5897,12 +5887,7 @@ fn (mut tc TypeChecker) record_unused_fn_labels(node flat.Node) {
 	mut labels := []flat.NodeId{}
 	mut used := map[string]bool{}
 	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		current := tc.a.node(id)
@@ -6030,11 +6015,7 @@ fn asm_goto_lock_scopes_equal(a []int, b []int) bool {
 
 fn (tc &TypeChecker) fn_body_uses_ident(node flat.Node, name string) bool {
 	mut stack := []flat.NodeId{}
-	for child_id in tc.a.children_of(&node) {
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		child := tc.a.node(id)
@@ -6178,7 +6159,7 @@ fn (mut tc TypeChecker) precache_body_calls_for_termination(fn_id flat.NodeId) {
 }
 
 fn (mut tc TypeChecker) stmt_is_generic_comptime_return(id flat.NodeId, generic_params map[u32]bool) bool {
-	node := tc.checked_node_value(id) or { return false }
+	node := *tc.checked_node(id) or { return false }
 	if node.kind != .comptime_if
 		|| !comptime_condition_references_generic_param(node.value, generic_params) {
 		return false
@@ -6197,7 +6178,7 @@ fn (mut tc TypeChecker) generic_comptime_branch_terminates(id flat.NodeId) bool 
 	if tc.stmt_definitely_returns(id) {
 		return true
 	}
-	node := tc.checked_node_value(id) or { return false }
+	node := *tc.checked_node(id) or { return false }
 	match node.kind {
 		.block, .comptime_if {
 			for i in 0 .. node.children_count {
@@ -6235,7 +6216,7 @@ fn comptime_condition_references_generic_param(cond string, generic_params map[u
 }
 
 fn (mut tc TypeChecker) stmt_is_terminal_void_propagation(id flat.NodeId, mode string) bool {
-	node := tc.checked_node_value(id) or { return false }
+	node := *tc.checked_node(id) or { return false }
 	if node.kind == .or_expr {
 		return node.value == mode && tc.resolve_type(id) is Void
 	}
