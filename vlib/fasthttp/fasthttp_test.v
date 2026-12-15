@@ -173,12 +173,14 @@ fn test_response_takeover_mode_reusable_keeps_connection() {
 		}
 		handle := server.handle()
 		spawn server.run()
-		handle.wait_till_running(max_retries: 1000, retry_period_ms: 10) or {
+		handle.wait_till_running(max_retries: 10_000, retry_period_ms: 1) or {
 			assert false, 'server did not start: ${err}'
 			return
 		}
 		defer {
-			handle.shutdown(timeout: 5 * time.second) or {}
+			handle.shutdown(timeout: 5 * time.second, retry_period_ms: 1) or {
+				assert false, 'server did not shut down: ${err}'
+			}
 		}
 
 		mut conn := net.dial_tcp(reusable_takeover_addr)!

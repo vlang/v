@@ -257,6 +257,13 @@ Passing a fixed-array value to an `&[]T` parameter creates a separate dynamic ar
 durable element ownership. The original fixed-array storage does not escape. References
 inside the copied elements still borrow their original owners and cannot outlive them.
 
+An immutable receiver can return a value from an optional interface field with
+`return ctx.signer or { error('missing signer') }`. On success the accessor copies the
+concrete value into a new interface box. The original field stays present. The interface
+does not need a `clone()` method, but each possible implementation must support an
+independent copy. For example, a custom resource with an explicit `drop()` method
+needs a compatible clone.
+
 Mutable receiver methods can return a reference to their receiver in ownership mode.
 The returned reference borrows the caller's value; the value must remain alive while it is used.
 
@@ -552,6 +559,62 @@ fn main() {
 Some standard library types exist only in ownership mode, because they rely on owners being
 dropped at scope exit. Without `-ownership`, `import sync.arc` fails to compile, and
 `encoding.utf8` has no `View`.
+
+### Sending and sharing values across threads
+
+With `-ownership`, `Send` means that a value may cross a thread boundary. `Sync` means that
+multiple threads may access the same value through shared references. These are compiler checks.
+They do not create locks or extend the lifetime of a borrow.
+
+The compiler checks the arguments, method receiver, closure captures and return value of a
+`spawn` call. It also checks channel sends, including `try_push`. These checks apply to concrete
+types even when one generic function forwards an argument to another. A channel requires Send
+for its element type.
+
+A plain mutable argument cannot be shared with a worker. Passing `shared` storage to a worker
+requires Send for its contents. An exclusive `lock` permits a single thread to access them.
+An `rlock` allows concurrent readers, so its contents must also be Sync. This includes automatic
+read locks on shared maps. Use an explicit `lock` to read a Send-only value.
+
+The shared payload of `sync.arc.Arc[T]` and `sync.arc.Weak[T]` must be both Send and Sync.
+Atomic reference counting alone cannot protect the contents.
+
+V checks struct fields, sum variants, aliases, arrays, map keys and values, options, results
+and multiple return values recursively. Ordinary pointers, including those inside a struct,
+cannot establish safe cross-thread access. When sending an explicit `unsafe { &value }` or
+passing it to a worker, the author must ensure its lifetime and prevent conflicting accesses.
+This also applies through an immutable local bound to that expression. The pointed-to value
+must still be Send and Sync. A closure literal is checked through its captures.
+Opaque function values and interfaces lack enough information to verify their contents.
+
+Struct authors can override inference independently for each property.
+
+| Attribute | Effect |
+| --- | --- |
+| `@[no_send]` | Keep instances on their originating thread. |
+| `@[no_sync]` | Prevent concurrent shared access, even if moving the value is safe. |
+| `@[send]` | Guarantee that moving the value to another thread is safe. |
+| `@[sync]` | Guarantee that sharing the value across threads is safe. |
+
+Positive annotations are trusted promises for every instance, including every generic
+specialization. Use them only after checking the lifetime, synchronization and destruction
+rules of all fields. They can hide data races when used incorrectly.
+
+```v
+@[no_sync]
+struct WorkItem {
+	id int
+}
+
+fn process(item WorkItem) int {
+	return item.id
+}
+
+fn main() {
+	worker := spawn process(WorkItem{ id: 42 })
+	assert worker.wait() == 42
+}
+```
 
 ### Shared ownership with `sync.arc`
 

@@ -51,6 +51,24 @@ fn main() {
 `meta_reference_test.v` checks this example using the regular compiler. See
 [`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
 
+To select a type for a declaration, mark the function `@[comptime]` and return `type`.
+
+```v
+@[comptime]
+fn word(bits int) type {
+	if bits == 32 {
+		return u32
+	}
+	return u64
+}
+
+type Word = $comptime(word(32))
+
+fn main() {
+	assert sizeof(Word) == 4
+}
+```
+
 Use ordinary formatted interpolation or `.str()` to build strings during meta evaluation.
 Arrays, maps, and default struct strings retain their runtime formatting, including nested
 values and pure V custom `str` methods. Widths and precisions must also be available at compile
