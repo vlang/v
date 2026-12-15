@@ -43,7 +43,13 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 	mut requests := []MetaRequest{}
 	mut seen := map[int]bool{}
 	mut errors := []types.TypeError{}
-	for file in a.nodes {
+	// Type annotations refer to detached expressions by node id. The trailing
+	// file node supplies the module and import context for those expressions.
+	mut witnesses := []flat.NodeId{}
+	for index, file in a.nodes {
+		if isnil(tc) && file.kind == .paren && file.typ == 0 && file.value == '__v3_comptime_type' {
+			witnesses << flat.NodeId(index)
+		}
 		if file.kind != .file {
 			continue
 		}
@@ -55,6 +61,15 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 				break
 			}
 		}
+		for id in witnesses {
+			requests << MetaRequest{
+				id:          id
+				expression:  a.child(a.node(id), 0)
+				module_name: module_name
+				file_name:   file.value
+			}
+		}
+		witnesses.clear()
 		for i in 0 .. file.children_count {
 			collect_meta_requests(&a, a.child(&file, i), module_name, file.value,
 				tc, mut runner, mut seen, mut requests, mut errors)
@@ -84,6 +99,7 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 		return errors
 	}
 	runtime_bindings := meta_request_runtime_bindings(&a, requests, tc)
+	mut has_type_results := false
 	mut next := 0
 	for next < requests.len {
 		request := requests[next]
@@ -106,6 +122,15 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 				continue
 			}
 			errors << meta_expression_error(original, request, err.msg())
+			continue
+		}
+		if original.value == '__v3_comptime_type' {
+			if value is eval.TypeValue {
+				a.nodes[int(request.id)].typ = value.name
+				has_type_results = true
+			} else {
+				errors << meta_expression_error(original, request, 'expected a type in this annotation')
+			}
 			continue
 		}
 		// Make a separate literal and preserve the original source subtree, so a
@@ -134,7 +159,39 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 			pos:            original.pos
 		})
 	}
+	if has_type_results && errors.len == 0 {
+		resolve_meta_annotations(mut a)
+	}
 	return errors
+}
+
+// Publish concrete annotations before declaration collection so layout, reflection
+// and code generation see the same types. Keep ordinary typeof witnesses intact.
+fn resolve_meta_annotations(mut a flat.FlatAst) {
+	for i, node in a.nodes {
+		if node.typ == 0 || !flat.source_type_query(node.typ).has(.inferred_witness) {
+			continue
+		}
+		syntax := flat.source_type_syntax(node.typ)
+		mut parts := []u32{}
+		mut changed := false
+		for j, annotation in syntax.inferred_annotations() {
+			parts << syntax.inferred_parts()[j]
+			id := int(syntax.inferred_expr_ids()[j])
+			if id >= 0 && id < a.nodes.len && a.nodes[id].kind == .paren
+				&& a.nodes[id].value == '__v3_comptime_type' {
+				parts << a.nodes[id].typ
+				changed = true
+			} else {
+				parts << annotation
+			}
+		}
+		if changed {
+			parts << syntax.inferred_parts().last()
+			a.meta_type_annotations[i] = node.typ
+			a.nodes[i].typ = flat.source_type_composition(.concat, parts)
+		}
+	}
 }
 
 // Semantic checking caches expression types before the later annotation pass.
@@ -165,7 +222,7 @@ fn meta_annotate_request_types(mut a flat.FlatAst, root flat.NodeId, tc &types.T
 
 fn meta_has_possible_requests(a &flat.FlatAst) bool {
 	for node in a.nodes {
-		if node.kind == .paren && node.value == '__v3_comptime' {
+		if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_type'] {
 			return true
 		}
 		if node.kind == .directive && node.value.starts_with('@attributes:')
@@ -380,11 +437,36 @@ fn meta_expression_error(node flat.Node, request MetaRequest, detail string) typ
 	}
 }
 
+// erase_meta_library_instances removes the instances of library generics that the meta
+// check cloned without lowering their bodies. Code generation emits each instance the
+// check keeps as it is, so their `$for` loops, matches and interpolations reached C
+// unlowered (`int__str(array)`). The transform stage specializes them again (see
+// transform.request_meta_library_instances).
+fn erase_meta_library_instances(mut a flat.FlatAst, tc &types.TypeChecker) {
+	for instance in tc.meta_library_instances {
+		if instance.node < 0 || instance.node >= a.nodes.len
+			|| !a.specialized_fn_nodes[instance.node] {
+			continue
+		}
+		a.specialized_fn_nodes.delete(instance.node)
+		a.specialized_fn_modules.delete(instance.node)
+		a.specialized_fn_files.delete(instance.node)
+		a.set_node(flat.NodeId(instance.node), flat.Node{
+			kind: .empty
+			pos:  a.nodes[instance.node].pos
+		})
+	}
+}
+
 // finish_meta_expressions removes checked source computations before reachability and
 // code generation. Only their materialized values belong in the runtime program.
 fn finish_meta_expressions(mut a flat.FlatAst) {
 	mut sources := []flat.NodeId{}
-	for node in a.nodes {
+	for index, node in a.nodes {
+		if node.kind == .fn_decl && node.typ == flat.source_type_meta {
+			a.set_node(flat.NodeId(index), flat.Node{ kind: .empty, pos: node.pos })
+			continue
+		}
 		if node.kind == .paren && node.value == '__v3_comptime_value'
 			&& node.children_count == 2 {
 			sources << a.child(&node, 1)

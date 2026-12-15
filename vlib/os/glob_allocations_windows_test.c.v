@@ -12,7 +12,7 @@ import os
 fn C.rename_heap_watch(size u64)
 fn C.rename_heap_watch_text(ascii &char, size u64)
 fn C.rename_heap_live_count() int
-fn C.v_os_glob_test_handle_count(address voidptr, process voidptr, count &u32) i32
+fn C.v_os_glob_test_handle_count(address voidptr, process voidptr, count &C.DWORD) i32
 
 const calls = 100
 
@@ -24,7 +24,7 @@ fn glob_test_handles() int {
 	assert kernel32 != 0
 	address := C.GetProcAddress(kernel32, c'GetProcessHandleCount')
 	assert address != unsafe { nil }
-	mut count := u32(0)
+	mut count := C.DWORD(0)
 	assert C.v_os_glob_test_handle_count(address, C.GetCurrentProcess(), &count) != 0
 	return int(count)
 }

@@ -60,6 +60,8 @@ command line keeps it as `<output>.c`, and `-keepc` keeps it in the temporary fo
 
 Ordinary `v self` builds include only the C backend. The first `-b fastc` request automatically
 builds a full compiler in the tool cache and runs it; subsequent requests reuse that compiler.
+Cached and temporary tools keep the V root they were built from, even when their cache
+or temporary directory lies beneath another V checkout.
 Use `v -compile-backend fastc self` to include FastC in the main executable instead.
 Production self-builds (`v -o vprod -prod self`) include and PGO-train FastC automatically
 when using Clang, so FastC requests retain the production compiler's speed. Other production

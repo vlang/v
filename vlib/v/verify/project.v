@@ -1,5 +1,6 @@
 module verify
 
+import os
 import v.flat
 import v.parser
 import v.pref
@@ -128,6 +129,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut function_files := map[int]string{}
 	mut declarations := map[string]flat.NodeId{}
 	mut duplicate_functions := map[string]bool{}
+	mut declaration_groups := map[string][]flat.NodeId{}
 	mut public_functions := map[string]bool{}
 	mut constants := map[string]map[string]flat.NodeId{}
 	mut skipped := []SkippedFunction{}
@@ -179,6 +181,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 				name := qualified_function(module_name, node.value)
 				if name in declarations { duplicate_functions[name] = true }
 				declarations[name] = child
+				declaration_groups[name] << child
 				public_functions[name] = node.op == .arrow
 				functions << child
 				function_files[int(child)] = file
@@ -186,8 +189,10 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 				mut module_constants := constants[module_name]
 				for value_id in a.children_of(node) {
 					value := a.node(value_id)
-					if value.value in module_constants || attributes[int(child)].len > 0
-						|| attributes[int(value_id)].len > 0 {
+					// `markused` only keeps a declaration through dead-code elimination.
+					if value.value in module_constants
+						|| attributes[int(child)].any(it != 'markused')
+						|| attributes[int(value_id)].any(it != 'markused') {
 						module_constants[value.value] = flat.empty_node
 					} else if value.children_count == 1 {
 						module_constants[value.value] = a.child(value, 0)
@@ -216,7 +221,24 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		modules:    modules
 	}
 	g.collect_structs(false, attributes)!
-	abs_decl := g.standard_abs_decl()
+	c_decls := g.standard_c_decls()
+	// The compiler accepts one declaration per target-specific file of a family,
+	// such as `bits.v` and `bits.c.v`. Verify each declaration separately; a
+	// call depends on all of them, so the proof holds whichever one is built.
+	mut member_names := map[int]string{}
+	for name, ids in declaration_groups {
+		if ids.len < 2 || !ids.all(a.node(it).kind == .fn_decl) { continue }
+		files := ids.map(function_files[int(it)])
+		if !is_source_override_group(files) { continue }
+		duplicate_functions[name] = false
+		mut members := []string{}
+		for id in ids {
+			member := '${name}@${os.file_name(function_files[int(id)])}'
+			member_names[int(id)] = member
+			members << member
+		}
+		g.override_groups[name] = members
+	}
 	for file, module_name in modules {
 		g.constant_scopes[file] = constants[module_name]
 	}
@@ -228,7 +250,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		g.file = file
 		g.source = source_texts[file]
 		original := a.nodes[int(id)]
-		name := qualified_function(module_name, original.value)
+		name := member_names[int(id)] or { qualified_function(module_name, original.value) }
 		a.nodes[int(id)].value = name
 		function_modules[name] = module_name
 		if module_name in unsupported_modules {
@@ -243,9 +265,11 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			failures[name] = unsupported_files[file]
 			continue
 		}
-		if id == abs_decl && attributes[int(id)].len == 0 {
-			g.abs_modules[module_name] = true
-			continue
+		if builtin := c_decls[int(id)] {
+			if attributes[int(id)].len == 0 {
+				g.c_builtins[module_name][builtin] = true
+				continue
+			}
 		}
 		if original.kind != .fn_decl || original.value.contains(':') {
 			failures[name] = 'foreign function body is unavailable'
@@ -331,7 +355,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	}
 	for id in functions {
 		node := a.node(id)
-		if node.value !in failures { continue }
+		// A C prototype has no V body to check. A call to an unmodeled one
+		// skips its caller instead.
+		if node.value !in failures || node.kind == .c_fn_decl { continue }
 		file := function_files[int(id)]
 		if dependency_files[file] { continue }
 		line, column := source_position(source_texts[file], node.pos.offset)
@@ -339,6 +365,37 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	}
 	return Program{ functions: checked, selected_functions: selected_checked, obligations: g.obligations, skipped: skipped }
 }
+
+// is_source_override_group mirrors the compiler's acceptance of one declaration
+// per file of a family that differs only by a backend or architecture suffix.
+fn is_source_override_group(files []string) bool {
+	mut family := ''
+	mut specialized := false
+	mut seen := map[string]bool{}
+	for file in files {
+		if seen[file] || !file.ends_with('.v') { return false }
+		seen[file] = true
+		stem := file[..file.len - 2]
+		dot := stem.last_index_u8(`.`)
+		mut base := stem
+		if dot >= 0 && stem[dot + 1..] in source_override_suffixes {
+			base = stem[..dot]
+			specialized = true
+		}
+		if family == '' {
+			family = base
+		} else if base != family {
+			return false
+		}
+	}
+	return specialized
+}
+
+const source_override_suffixes = ['c', 'js', 'native', 'wasm', 'amd64', 'x64', 'x86_64', 'arm64',
+	'aarch64', 'x86', 'i386', 'i486', 'i586', 'i686', 'x32', 'x86_32', 'ia-32', 'ia32', 'arm32',
+	'aarch32', 'arm', 'armv7', 'armv7l', 'rv32', 'risc-v32', 'riscv32', 'rv64', 'risc-v64', 'risc-v',
+	'riscv', 'riscv64', 'ppc', 'ppc32', 'powerpc', 'ppc64', 'ppc64le', 's390x', 'loongarch64',
+	'sparc64', 'wasm32']
 
 fn qualified_function(module_name string, name string) string {
 	return if module_name in ['', 'main'] { name } else { '${module_name}.${name}' }
@@ -530,12 +587,18 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 	for {
 		tok := s.scan()
 		if tok == .eof { break }
-		if (previous == .lsbr && tok == .key_if) || tok in [.dollar, .attribute, .hash, .key_unsafe,
-			.key_static, .key_shared, .key_atomic, .key_volatile] || (tok == .name && s.lit.starts_with('@')) {
+		// Statement `$if` chains are preserved and evaluated for the host target.
+		if previous == .dollar && tok !in [.key_if, .key_else] {
+			return error('unsupported verification syntax `$${tok}`')
+		}
+		// `unsafe` blocks are preserved; translation accepts only bit reinterpretation.
+		if (previous == .lsbr && tok == .key_if) || tok in [.attribute, .hash, .key_static,
+			.key_shared, .key_atomic, .key_volatile] || (tok == .name && s.lit.starts_with('@')) {
 			return error('unsupported verification syntax `${tok}`')
 		}
 		previous = tok
 	}
+	if previous == .dollar { return error('unsupported verification syntax `$`') }
 }
 
 fn source_has_hash_directive(file string, source string, prefs &pref.Preferences) bool {

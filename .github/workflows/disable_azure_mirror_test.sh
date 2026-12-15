@@ -316,7 +316,7 @@ case "$*" in
         fi
         printf 'updated\n' >>"$V_CI_APT_ROOT/commands"
         ;;
-    'install -y libsqlite3-dev pkgconf xz-utils')
+    'install -y libsqlite3-dev pkgconf xz-utils linux-libc-dev')
         grep -Fxq updated "$V_CI_APT_ROOT/commands"
         printf 'install\n' >>"$V_CI_APT_ROOT/commands"
         ;;
