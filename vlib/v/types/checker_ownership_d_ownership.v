@@ -383,6 +383,28 @@ fn ownership_clone_scope_frames(frames []OwnershipScopeFrame) []OwnershipScopeFr
 	return cloned
 }
 
+// ownership_scope_frames_merged clones `restored` scope frames for a frame
+// restore, keeping declaration registrations made after the restored snapshot
+// was taken. Without this, a restore around a nested block (an `unsafe` block
+// in a loop body is one) forgets the loop body's declarations, and scope-exit
+// drop recording then misses their destructors. Drop entries are still built
+// only for names owned and not moved at pop time, so carrying a registration
+// across a restore cannot free a binding the merged state no longer owns.
+fn ownership_scope_frames_merged(restored []OwnershipScopeFrame, current []OwnershipScopeFrame) []OwnershipScopeFrame {
+	mut frames := ownership_clone_scope_frames(restored)
+	for i, cur in current {
+		if i >= frames.len {
+			break
+		}
+		for name in cur.decl_order {
+			if name !in frames[i].decl_order {
+				frames[i].decl_order << name
+			}
+		}
+	}
+	return frames
+}
+
 fn new_ownership_state() &OwnershipState {
 	return &OwnershipState{
 		owned_vars:                       map[string]flat.NodeId{}
@@ -8143,7 +8165,7 @@ fn (mut tc TypeChecker) ownership_end_fn() {
 	st.array_lengths = frame.array_lengths.clone()
 	st.ownership_fn_value_vars = frame.fn_value_vars.clone()
 	st.pointer_index_aliases = frame.pointer_aliases.clone()
-	st.scope_frames = ownership_clone_scope_frames(frame.scope_frames)
+	st.scope_frames = ownership_scope_frames_merged(frame.scope_frames, st.scope_frames)
 	st.path_active = frame.path_active
 }
 
@@ -8173,7 +8195,7 @@ fn (mut tc TypeChecker) ownership_restore_frame(frame OwnershipFrame) {
 	st.array_lengths = frame.array_lengths.clone()
 	st.ownership_fn_value_vars = frame.fn_value_vars.clone()
 	st.pointer_index_aliases = frame.pointer_aliases.clone()
-	st.scope_frames = ownership_clone_scope_frames(frame.scope_frames)
+	st.scope_frames = ownership_scope_frames_merged(frame.scope_frames, st.scope_frames)
 	st.path_active = frame.path_active
 }
 
