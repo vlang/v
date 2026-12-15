@@ -35,6 +35,33 @@ const wcc_op_rows = [
 	WhereOpRow{orm.OperationKind.not_in, 'NOT IN', true},
 ]
 
+const wcc_id_value = orm.QueryData{
+	fields: ['id']
+	data:   [orm.Primitive(7)]
+}
+
+const wcc_ids_in = orm.QueryData{
+	fields: ['ids']
+	kinds:  [.in]
+}
+
+const wcc_ab_and = orm.QueryData{
+	fields: ['a', 'b']
+	kinds:  [.eq, .eq]
+	is_and: [true]
+}
+
+fn wcc_condition(row WhereOpRow) orm.QueryData {
+	mut where := orm.QueryData{
+		...wcc_id_value
+		kinds: [row.kind]
+	}
+	if !row.consumes {
+		where.data = []
+	}
+	return where
+}
+
 // wcc_delete builds a single-table DELETE and returns the emitted SQL.
 fn wcc_delete(q string, num bool, qm string, start_pos int, where orm.QueryData) string {
 	query, _ := orm.orm_stmt_gen(.default, orm.Table{
@@ -45,13 +72,7 @@ fn wcc_delete(q string, num bool, qm string, start_pos int, where orm.QueryData)
 
 fn test_every_operation_kind_renders_its_own_keyword() {
 	for row in wcc_op_rows {
-		mut where := orm.QueryData{
-			fields: ['id']
-			kinds:  [row.kind]
-		}
-		if row.consumes {
-			where.data = [orm.Primitive(7)]
-		}
+		where := wcc_condition(row)
 		query := wcc_delete("'", false, '?', 0, where)
 		expected := if row.consumes {
 			"DELETE FROM 'Test' WHERE 'id' ${row.keyword} ?;"
@@ -64,13 +85,7 @@ fn test_every_operation_kind_renders_its_own_keyword() {
 
 fn test_every_operation_kind_renders_its_own_keyword_when_numbered() {
 	for row in wcc_op_rows {
-		mut where := orm.QueryData{
-			fields: ['id']
-			kinds:  [row.kind]
-		}
-		if row.consumes {
-			where.data = [orm.Primitive(7)]
-		}
+		where := wcc_condition(row)
 		query := wcc_delete("'", true, '?', 0, where)
 		expected := if row.consumes {
 			"DELETE FROM 'Test' WHERE 'id' ${row.keyword} ?0;"
@@ -101,11 +116,7 @@ fn test_the_quote_character_is_shared_by_the_table_and_every_column() {
 		WhereQuoteRow{'', 'DELETE FROM Test WHERE a = ? AND b = ?;'},
 	]
 	for row in rows {
-		query := wcc_delete(row.quote, false, '?', 0, orm.QueryData{
-			fields: ['a', 'b']
-			kinds:  [.eq, .eq]
-			is_and: [true]
-		})
+		query := wcc_delete(row.quote, false, '?', 0, wcc_ab_and)
 		assert query == row.expected, 'quote "${row.quote}": got "${query}"'
 	}
 }
@@ -143,9 +154,8 @@ fn test_two_parentheses_groups_keep_their_order() {
 
 fn test_a_group_may_wrap_a_single_field() {
 	query := wcc_delete("'", true, '?', 0, orm.QueryData{
-		fields:      ['a', 'b']
+		...wcc_ab_and
 		data:        [orm.Primitive(1), orm.Primitive(2)]
-		kinds:       [.eq, .eq]
 		is_and:      [false]
 		parentheses: [[0, 0], [1, 1]]
 	})
@@ -154,10 +164,9 @@ fn test_a_group_may_wrap_a_single_field() {
 
 fn test_placeholder_numbering_continues_from_start_pos() {
 	query := wcc_delete('"', true, '$', 5, orm.QueryData{
-		fields: ['a', 'b']
-		data:   [orm.Primitive(1), orm.Primitive([1, 2])]
-		kinds:  [.eq, .in]
-		is_and: [true]
+		...wcc_ab_and
+		data:  [orm.Primitive(1), orm.Primitive([1, 2])]
+		kinds: [.eq, .in]
 	})
 	// Measured: an IN array advances the counter once per element, so the first
 	// field after it starts at position 7 rather than 6.
@@ -166,9 +175,9 @@ fn test_placeholder_numbering_continues_from_start_pos() {
 
 fn test_not_in_expands_a_typed_int_array() {
 	query := wcc_delete("'", true, '?', 0, orm.QueryData{
-		fields: ['ids']
-		data:   [orm.Primitive([1, 2, 3])]
-		kinds:  [.not_in]
+		...wcc_ids_in
+		data:  [orm.Primitive([1, 2, 3])]
+		kinds: [.not_in]
 	})
 	assert query == "DELETE FROM 'Test' WHERE 'ids' NOT IN (?0, ?1, ?2);"
 }
@@ -184,9 +193,8 @@ fn test_in_expands_a_typed_string_array() {
 
 fn test_in_expands_an_array_of_primitives() {
 	query := wcc_delete("'", true, '?', 0, orm.QueryData{
-		fields: ['ids']
-		data:   [orm.Primitive([orm.Primitive(4), orm.Primitive(5)])]
-		kinds:  [.in]
+		...wcc_ids_in
+		data: [orm.Primitive([orm.Primitive(4), orm.Primitive(5)])]
 	})
 	assert query == "DELETE FROM 'Test' WHERE 'ids' IN (?0, ?1);"
 }
@@ -196,9 +204,8 @@ fn test_an_empty_array_expands_to_an_empty_placeholder_list() {
 	// the guard in `gen_where_clause` only checks the *kind*, not that the array
 	// has members, so an empty `[]int` still expands.
 	query := wcc_delete("'", true, '?', 0, orm.QueryData{
-		fields: ['ids']
-		data:   [orm.Primitive([]int{})]
-		kinds:  [.in]
+		...wcc_ids_in
+		data: [orm.Primitive([]int{})]
 	})
 	assert query == "DELETE FROM 'Test' WHERE 'ids' IN ();"
 }
@@ -210,9 +217,8 @@ fn test_in_with_a_scalar_value_emits_a_bare_placeholder() {
 	// `filter_value_matches_operator` (orm_scope.v:187); `gen_where_clause` does
 	// not, so the guard is the caller's job.
 	query := wcc_delete("'", true, '?', 0, orm.QueryData{
-		fields: ['id']
-		data:   [orm.Primitive(7)]
-		kinds:  [.in]
+		...wcc_id_value
+		kinds: [.in]
 	})
 	assert query == "DELETE FROM 'Test' WHERE 'id' IN ?0;"
 }
@@ -226,16 +232,11 @@ fn test_a_delete_without_where_fields_still_emits_the_keyword() {
 }
 
 fn test_adjacent_conditions_join_with_and_or_or() {
-	and_query := wcc_delete("'", false, '?', 0, orm.QueryData{
-		fields: ['a', 'b']
-		kinds:  [.eq, .eq]
-		is_and: [true]
-	})
+	and_query := wcc_delete("'", false, '?', 0, wcc_ab_and)
 	assert and_query == "DELETE FROM 'Test' WHERE 'a' = ? AND 'b' = ?;"
 
 	or_query := wcc_delete("'", false, '?', 0, orm.QueryData{
-		fields: ['a', 'b']
-		kinds:  [.eq, .eq]
+		...wcc_ab_and
 		is_and: [false]
 	})
 	assert or_query == "DELETE FROM 'Test' WHERE 'a' = ? OR 'b' = ?;"
