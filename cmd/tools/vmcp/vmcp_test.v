@@ -2694,3 +2694,27 @@ fn test_changed_path_from_status_unquotes_quoted_paths() {
 	assert changed_path_from_status(' M "a\\"b.v"') == 'a"b.v'
 	assert changed_path_from_status('R  old.v -> "new file.v"') == 'new file.v'
 }
+
+fn test_affected_tracks_deleted_modules_by_exact_directory() {
+	root := git_affected_root('deleted_module')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	for dir in ['foo', 'bar', 'foobar'] {
+		os.mkdir_all(os.join_path(root, dir))!
+	}
+	source := os.join_path(root, 'foo', 'foo.v')
+	os.write_file(source, 'module foo\n')!
+	os.write_file(os.join_path(root, 'bar', 'bar_test.v'), 'module bar\nimport foo\n')!
+	os.write_file(os.join_path(root, 'foobar', 'foobar.v'), 'module foobar\n')!
+	git_commit_all(root)
+	ws := new_workspace(@VEXEROOT, root, false)
+	unrelated := call_tool_on(ws, 'v_affected', '{"path":"foobar/foobar.v"}')
+	assert !unrelated.contains('bar_test.v'), unrelated
+	os.rm(source)!
+	os.rmdir(os.dir(source))!
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	assert answer.contains('bar_test.v'), answer
+	bad := call_tool_on(ws, 'v_affected', '{"base":"unknown-commit"}')
+	assert bad.contains('Could not determine changes'), bad
+}

@@ -281,10 +281,10 @@ fn tool_affected(ws &Workspace, arguments string) string {
 		p := ws.resolve(args.text('path', '')) or { return error_json(err.msg()) }
 		if os.is_dir(p) {
 			for f in ws.v_files(p) {
-				seed[os.real_path(f)] = true
+				seed[os.dir(os.real_path(f))] = true
 			}
 		} else if os.is_file(p) {
-			seed[os.real_path(p)] = true
+			seed[os.dir(os.real_path(p))] = true
 		} else {
 			return error_json('`${args.text('path', '')}` is not a file or directory')
 		}
@@ -292,30 +292,19 @@ fn tool_affected(ws &Workspace, arguments string) string {
 		if !is_git_repo(ws) {
 			return error_json('`${ws.relative(ws.project_root)}` is not a git checkout: pass `path` explicitly')
 		}
-		changed = affected_changed_files(ws, base)
+		changed = affected_changed_files(ws, base) or { return error_json(err.msg()) }
 		for f in changed {
-			seed[f] = true
+			seed[os.dir(f)] = true
 		}
 	}
-	graph := import_graph(ws)
-	reached := propagate(graph, seed)
-	// A reached file pulls in the tests of its whole module: a test file
-	// rarely imports its own module, so directory membership is the signal
-	// that the change can break it.
-	mut reached_dirs := map[string]bool{}
-	for r in reached.keys() {
-		reached_dirs[os.dir(r)] = true
-	}
+	files := ws.v_files(ws.project_root)
+	reached_dirs := propagate(importers_by_module(ws, files), seed)
 	mut tests := []string{}
-	for file in ws.v_files(ws.project_root) {
+	for file in files {
 		if !(file.ends_with('_test.v') || file.ends_with('_test.vsh')) {
 			continue
 		}
-		real := os.real_path(file)
-		// Same-module tests share a directory with a reached file, so they
-		// count even though they import nothing.
-		if real in reached || os.dir(real) in reached_dirs
-			|| file_imported_by_changed(real, reached, graph) {
+		if os.dir(os.real_path(file)) in reached_dirs {
 			tests << ws.relative(file)
 		}
 	}
@@ -338,7 +327,7 @@ fn is_git_repo(ws &Workspace) bool {
 	return res.exit_code == 0
 }
 
-fn affected_changed_files(ws &Workspace, base string) []string {
+fn affected_changed_files(ws &Workspace, base string) ![]string {
 	// `status --porcelain` covers staged, unstaged and untracked files at once,
 	// which is what `diff --name-only` misses. A non-default base still goes
 	// through `diff`, which only sees tracked files.
@@ -348,10 +337,11 @@ fn affected_changed_files(ws &Workspace, base string) []string {
 	res := if base == 'HEAD' {
 		os.exec(['git', '-C', ws.project_root, 'status', '--porcelain', '--untracked-files=all'])
 	} else {
-		os.exec(['git', '-C', ws.project_root, 'diff', '--name-only', base])
+		os.exec(['git', '-C', ws.project_root, 'diff', '--name-only', '--end-of-options', base,
+			'--'])
 	}
 	if res.exit_code != 0 {
-		return []string{}
+		return error('Could not determine changes for `${base}`: ${res.output.trim_space()}')
 	}
 	mut out := []string{}
 	for line in res.output.split_into_lines() {
@@ -453,18 +443,20 @@ fn unquote_git_path(p string) string {
 	return out.bytestr()
 }
 
-// import_graph maps a file to the project files it imports (by module dir match).
-fn import_graph(ws &Workspace) map[string][]string {
-	files := ws.v_files(ws.project_root)
+// Index module directories, including those whose last source was deleted.
+// A prefix match would incorrectly include sibling and nested modules.
+fn importers_by_module(ws &Workspace, files []string) map[string][]string {
 	mut graph := map[string][]string{}
 	for f in files {
-		real := os.real_path(f)
-		graph[real] = imported_project_files(ws, f, files)
+		importer := os.dir(os.real_path(f))
+		for dep in imported_module_dirs(ws, f) {
+			graph[dep] << importer
+		}
 	}
 	return graph
 }
 
-fn imported_project_files(ws &Workspace, file string, all []string) []string {
+fn imported_module_dirs(ws &Workspace, file string) []string {
 	src := os.read_file(file) or { return []string{} }
 	mut mods := []string{}
 	mut in_block := false
@@ -503,14 +495,8 @@ fn imported_project_files(ws &Workspace, file string, all []string) []string {
 	mut out := []string{}
 	for m in mods {
 		// Local module: a directory under project root with the module name.
-		cand := os.real_path(os.join_path_single(ws.project_root, m.split('.').join('/')))
-		if os.is_dir(cand) {
-			for f in all {
-				if os.real_path(f).starts_with(cand) {
-					out << os.real_path(f)
-				}
-			}
-		}
+		path := os.join_path_single(ws.project_root, m.split('.').join(os.path_separator))
+		out << if os.is_dir(path) { os.real_path(path) } else { path }
 	}
 	return out
 }
@@ -533,17 +519,10 @@ fn propagate(graph map[string][]string, seed map[string]bool) map[string]bool {
 	for k in seed.keys() {
 		reached[k] = true
 	}
-	// Reverse graph: dependency -> importers.
-	mut rev := map[string][]string{}
-	for importer, deps in graph {
-		for d in deps {
-			rev[d] << importer
-		}
-	}
 	mut stack := seed.keys()
 	for stack.len > 0 {
 		cur := stack.pop()
-		for importer in rev[cur] {
+		for importer in graph[cur] {
 			if importer !in reached {
 				reached[importer] = true
 				stack << importer
@@ -551,15 +530,4 @@ fn propagate(graph map[string][]string, seed map[string]bool) map[string]bool {
 		}
 	}
 	return reached
-}
-
-// file_imported_by_changed reports whether the file at `real` imports anything
-// the change reached, which makes a test in another directory affected.
-fn file_imported_by_changed(real string, reached map[string]bool, graph map[string][]string) bool {
-	for dep in graph[real] {
-		if dep in reached {
-			return true
-		}
-	}
-	return false
 }
