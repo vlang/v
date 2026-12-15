@@ -1,7 +1,7 @@
 module transform
 
 import os
-import v.flat
+import v.flat { NodeId, Node, source_type_id, source_type_syntax, source_type_shape }
 import v.types
 
 // LibraryBodies decides which instances of library generics a check clones
@@ -78,15 +78,9 @@ fn (mut t Transformer) library_instance_needs_body(args_ids []u32) bool {
 	if !t.library_bodies.ready {
 		t.prepare_library_bodies()
 	}
-	if t.library_bodies.keep_all != '' {
-		return true
-	}
+	if t.library_bodies.keep_all != '' { return true }
 	for arg_source_id in args_ids {
-		arg_source_id_2 := arg_source_id
-
-		if t.library_type_reaches_program(arg_source_id_2) {
-			return true
-		}
+		if t.library_type_reaches_program(arg_source_id) { return true }
 	}
 	return false
 }
@@ -98,15 +92,13 @@ fn (mut t Transformer) prepare_library_bodies() {
 		return
 	}
 	for _, decl in t.cached_generic_fn_decls() {
-		if decl.file !in t.tc.diagnostic_files || !decl.node.value.contains('.') {
-			continue
-		}
+		if decl.file !in t.tc.diagnostic_files || !decl.node.value.contains('.') { continue }
 		if t.generic_decl_receiver_is_generic(decl) {
 			t.keep_library_bodies('`${decl.key}` is a method of a generic type of the program')
 			return
 		}
 		receiver := generic_fn_decl_base_value(decl.node.value).all_before_last('.').trim_left('&')
-		t.library_bodies.receivers[library_type_key(flat.source_type_id(receiver), decl.module)] = true
+		t.library_bodies.receivers[library_type_key(source_type_id(receiver), decl.module)] = true
 	}
 	if reason := t.program_comptime_for() {
 		t.keep_library_bodies(reason)
@@ -118,9 +110,7 @@ fn (mut t Transformer) prepare_library_bodies() {
 	}
 	for key, _ in t.tc.fn_ret_types {
 		dot := key.last_index_u8(`.`)
-		if dot <= 0 {
-			continue
-		}
+		if dot <= 0 { continue }
 		receiver := key[..dot]
 		receiver_id := flat.source_type_existing_id(receiver) or { continue }
 		if receiver_id in t.tc.structs || t.tc.sum_types.contains(receiver_id)
@@ -140,9 +130,9 @@ fn (mut t Transformer) keep_library_bodies(reason string) {
 // its own only (`fn (r Runner) run[T](x T)`).
 fn (mut t Transformer) generic_decl_receiver_is_generic(decl GenericFnDecl) bool {
 	mut params := []string{}
-	decl_id := flat.source_type_id(decl.node.value)
-	receiver_id := if flat.source_type_shape(decl_id).has(.dotted) {
-		flat.source_type_syntax(decl_id).qualifier()
+	decl_id := source_type_id(decl.node.value)
+	receiver_id := if is_dotted_type(decl_id) {
+		source_type_syntax(decl_id).qualifier()
 	} else {
 		decl_id
 	}
@@ -160,10 +150,10 @@ fn (mut t Transformer) generic_decl_receiver_is_generic(decl GenericFnDecl) bool
 // library_type_key spells the type `name` declared in `module_name` as the
 // checker's maps key it: bare in `main` and `builtin`, qualified elsewhere.
 fn library_type_key(name_id u32, module_name string) u32 {
-	if module_name in ['', 'main', 'builtin'] || flat.source_type_shape(name_id).has(.dotted) {
+	if !qualifies_names(module_name) || is_dotted_type(name_id) {
 		return name_id
 	}
-	return flat.source_type_composition_two(.qualified, flat.source_type_id(module_name), name_id)
+	return type_in_module(module_name, name_id)
 }
 
 // program_comptime_for tells where a function of the program without type
@@ -187,22 +177,16 @@ fn (mut t Transformer) program_comptime_for() ?string {
 	return none
 }
 
-fn (t &Transformer) subtree_has_comptime_for(root flat.Node) bool {
-	mut pending := []flat.NodeId{cap: 64}
+fn (t &Transformer) subtree_has_comptime_for(root Node) bool {
+	mut pending := []NodeId{cap: 64}
 	for i in 0 .. root.children_count {
-		pending << t.a.child(&root, i)
+		pending << t.child(root, i)
 	}
 	for pending.len > 0 {
-		id := pending.pop()
-		if int(id) < 0 || int(id) >= t.a.nodes.len {
-			continue
-		}
-		node := t.a.nodes[int(id)]
-		if node.kind == .comptime_for {
-			return true
-		}
+		node := t.checked_node(pending.pop()) or { continue }
+		if node.kind == .comptime_for { return true }
 		for i in 0 .. node.children_count {
-			pending << t.a.child(&node, i)
+			pending << t.child(node, i)
 		}
 	}
 	return false
@@ -220,9 +204,7 @@ fn (t &Transformer) library_file_of_program_module() ?string {
 			modules[name.all_after_last('.')] = true
 		}
 	}
-	if modules.len == 0 {
-		return none
-	}
+	if modules.len == 0 { return none }
 	for file, name in t.tc.file_modules {
 		if file !in t.tc.diagnostic_files && name.all_after_last('.') in modules {
 			return '`${file}` is in the module `${name}` of the program'
@@ -257,7 +239,7 @@ fn (mut t Transformer) library_type_reaches_program(typ_id u32) bool {
 fn library_type_text(typ_id u32) u32 {
 	text := transform_trimmed_type_id(typ_id)
 	return if flat.source_type_query(text).has(.main_prefix) {
-		flat.source_type_syntax(text).main_base()
+		source_type_syntax(text).main_base()
 	} else {
 		text
 	}
@@ -267,8 +249,8 @@ fn library_type_text(typ_id u32) u32 {
 // library body, or none when the type keeps the body (see LibraryBodies) or is
 // not known here.
 fn (mut t Transformer) library_type_parts(text_id u32) ?[]u32 {
-	shape := flat.source_type_shape(text_id)
-	syntax := flat.source_type_syntax(text_id)
+	shape := source_type_shape(text_id)
+	syntax := source_type_syntax(text_id)
 	if shape.has(.mutable_type) || shape.has(.shared_type) || shape.has(.atomic_type)
 		|| shape.has(.variadic) || shape.has(.pointer) || shape.has(.optional)
 		|| shape.has(.array_type) || shape.has(.channel_type) || shape.has(.thread_type) {
@@ -287,14 +269,12 @@ fn (mut t Transformer) library_type_parts(text_id u32) ?[]u32 {
 		if !syntax.function_closed() { return none }
 		mut parts := []u32{cap: syntax.function_params().len + 1}
 		for param in syntax.function_params() {
-			parts << library_type_text(flat.source_type_syntax(param).generic_parameter_payload())
+			parts << library_type_text(source_type_syntax(param).generic_parameter_payload())
 		}
 		if syntax.function_result() != 0 { parts << library_type_text(syntax.function_result()) }
 		return parts
 	}
-	if syntax.tuple_like() {
-		return syntax.tuple_components().map(library_type_text(it))
-	}
+	if syntax.tuple_like() { return syntax.tuple_components().map(library_type_text(it)) }
 	query := flat.source_type_query(text_id)
 	if query.has(.c_prefix) || query.has(.js_prefix) || types.is_builtin_type_name_id(text_id) {
 		return []u32{}
@@ -328,8 +308,8 @@ fn (mut t Transformer) library_type_parts(text_id u32) ?[]u32 {
 		for variant_source_id in variants_source_ids {
 			parts << library_type_text(variant_source_id)
 		}
-	} else if target_source_id := t.tc.type_aliases.type_id(name_id) {
-		parts << library_type_text(target_source_id)
+	} else if target_id := t.tc.type_aliases.type_id(name_id) {
+		parts << library_type_text(target_id)
 	} else if name_id !in t.tc.enum_names {
 		return none
 	}
