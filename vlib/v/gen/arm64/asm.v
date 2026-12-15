@@ -578,6 +578,11 @@ fn asm_cbz(rt Reg, rel19 i32) u32 {
 	return 0xB4000000 | ((u32(rel19) & 0x7FFFF) << 5) | u32(rt)
 }
 
+// TBZ/TBNZ Xt, #63, #imm14
+fn asm_test_sign(rt Reg, negative bool, rel14 i32) u32 {
+	return 0xb6f80000 | (u32(negative) << 24) | ((u32(rel14) & 0x3fff) << 5) | u32(rt)
+}
+
 // b.cond #imm19 (conditional branch)
 fn asm_b_cond(cond u32, rel19 i32) u32 {
 	return 0x54000000 | ((u32(rel19) & 0x7FFFF) << 5) | cond

@@ -49,6 +49,8 @@ fn (ver RawVersion) is_valid() bool {
 		&& is_valid_number(ver.raw_ints[ver_patch]) && is_valid_string(ver.prerelease)
 		&& is_valid_string(ver.metadata) && has_no_empty_identifier(ver.prerelease, ver.has_prerelease)
 		&& has_no_empty_identifier(ver.metadata, ver.has_metadata)
+		&& !ver.raw_ints.any(has_leading_zero(it))
+		&& !ver.prerelease.split('.').any(has_leading_zero(it))
 }
 
 fn (ver RawVersion) is_missing(typ int) bool {

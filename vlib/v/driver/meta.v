@@ -126,6 +126,11 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 		}
 		if original.value == '__v3_comptime_type' {
 			if value is eval.TypeValue {
+				if value.name in runner.comptime_structs {
+					a.add_node(flat.Node{ kind: .file, value: request.file_name })
+					a.add_node(flat.Node{ kind: .module_decl, value: request.module_name })
+					register_meta_struct(mut a, &runner, value.name, original)
+				}
 				a.nodes[int(request.id)].typ = value.name
 				has_type_results = true
 			} else {
@@ -163,6 +168,31 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 		resolve_meta_annotations(mut a)
 	}
 	return errors
+}
+
+// Emit only the returned builder and its nested field types. The ordered maps
+// preserve the order of add_field calls, including calls made inside loops.
+fn register_meta_struct(mut a flat.FlatAst, runner &eval.Eval, name u32, original flat.Node) {
+	if name in a.synthesized_anon_struct_types { return }
+	a.synthesized_anon_struct_types[name] = true
+	fields := runner.comptime_structs[name]
+	for _, typ in fields {
+		if typ in runner.comptime_structs {
+			register_meta_struct(mut a, runner, typ, original)
+		}
+	}
+	start := a.children.len
+	for field, typ in fields {
+		id := a.add_node(flat.Node{ kind: .field_decl, value: field, typ: typ, pos: original.pos })
+		a.add_child(id)
+	}
+	a.add_node(flat.Node{
+		kind:           .struct_decl
+		value:          flat.source_type_name(name)
+		pos:            original.pos
+		children_start: i32(start)
+		children_count: flat.child_count(fields.len)
+	})
 }
 
 // Publish concrete annotations before declaration collection so layout, reflection

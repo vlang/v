@@ -285,6 +285,12 @@ fn test_formatter_preserves_multiline_call_struct_arguments() {
 		FormatOptions{}) == inline_named
 }
 
+fn test_formatter_keeps_generic_anonymous_return_layout() {
+	source := '@[comptime]\nfn values[T]() type {\n\treturn struct {\n\t\titems []T\n\t}\n}\n'
+	out := vfmt('anon_struct_return', source)
+	assert out == source, out
+}
+
 fn test_formatter_keeps_anonymous_struct_generic_type_arguments() {
 	source := 'fn main() {\n\tb := decode[struct {\n\t\ta string\n\t}](text)!.a\n\t_ = b\n}\n'
 	out := vfmt('anon_struct_type_arg', source)
