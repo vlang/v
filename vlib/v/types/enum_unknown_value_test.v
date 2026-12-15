@@ -1,15 +1,13 @@
 module types
 
-import os
 import v.parser
 import v.pref
 
 fn check_enum_value_source(name string, body string) TypeChecker {
-	path := os.join_path(os.vtmp_dir(), 'enum_unknown_value_${name}_${os.getpid()}.v')
-	os.write_file(path, 'enum Color2 { red green }\nfn show(c Color2) {}\nfn main() { ${body} }\n') or { panic(err) }
-	defer { os.rm(path) or {} }
+	path := 'enum_unknown_value_${name}.v'
 	mut p := parser.Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	p.keep_source_texts = true
+	a := p.parse_text(path, 'enum Color2 { red green }\nfn show(c Color2) {}\nfn main() { ${body} }\n')
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := TypeChecker.new(a)
 	tc.collect(a)

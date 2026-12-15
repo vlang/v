@@ -12,6 +12,11 @@ module main
 import crypto.blake2s
 import encoding.hex
 
+const abc_input = 'abc'
+// The digest methods only read the bytes of these shared fixtures.
+const abc_bytes = unsafe { abc_input.str.vbytes(abc_input.len) }
+const empty_bytes = []u8{}
+
 // UnkeyedVector is one (digest size, input, digest) triple. `input` is hex.
 struct UnkeyedVector {
 	size   int
@@ -262,7 +267,7 @@ fn test_unkeyed_vectors() {
 	for v in unkeyed_vectors {
 		got := sum_with_size(decode_hex(v.input), v.size)
 		assert got.len == v.size, 'input ${v.input}: got ${got.len} bytes, want ${v.size}'
-		assert got == decode_hex(v.output), 'input ${v.input} size ${v.size}'
+		assert got.hex() == v.output, 'input ${v.input} size ${v.size}'
 	}
 }
 
@@ -270,23 +275,24 @@ fn test_keyed_vectors() {
 	for v in keyed_vectors {
 		got := pmac_with_size(decode_hex(v.input), decode_hex(v.key), v.size)
 		assert got.len == v.size, 'input ${v.input}: got ${got.len} bytes, want ${v.size}'
-		assert got == decode_hex(v.output), 'input ${v.input} key ${v.key} size ${v.size}'
+		assert got.hex() == v.output, 'input ${v.input} key ${v.key} size ${v.size}'
 	}
 }
 
 fn test_block_boundary_lengths() {
+	input := pattern(boundary_vectors.last().len)
 	for v in boundary_vectors {
-		got := blake2s.sum256(pattern(v.len))
+		got := blake2s.sum256(input[..v.len])
 		assert got.len == blake2s.size256
-		assert got == decode_hex(v.output), 'length ${v.len}'
+		assert got.hex() == v.output, 'length ${v.len}'
 	}
 }
 
 fn test_multi_block_input() {
 	// 100000 bytes exercises the streaming loop well past the last block flush.
-	big := pattern(100_000)
+	big := []u8{len: 100_000, init: u8(index)}
 	got := blake2s.sum256(big)
-	assert got == decode_hex('306171e0afc389321a65792391173662539d7a859bf19ab0f7c4b500edd42b48')
+	assert got.hex() == '306171e0afc389321a65792391173662539d7a859bf19ab0f7c4b500edd42b48'
 }
 
 fn test_named_digest_constructors_match_sum() {
@@ -315,23 +321,22 @@ fn test_named_keyed_digest_constructors_match_pmac() {
 }
 
 fn test_new_digest_matches_named_constructors() {
-	abc := 'abc'.bytes()
-	for size in [blake2s.size128, blake2s.size160, blake2s.size224, blake2s.size256] {
+	for size in [blake2s.size128, blake2s.size160, blake2s.size224, blake2s.size256]! {
 		mut named := match size {
 			blake2s.size128 { blake2s.new128()! }
 			blake2s.size160 { blake2s.new160()! }
 			blake2s.size224 { blake2s.new224()! }
 			else { blake2s.new256()! }
 		}
-		named.write(abc)!
+		named.write(abc_bytes)!
 
-		mut generic := blake2s.new_digest(u8(size), []u8{})!
-		generic.write(abc)!
+		mut generic := blake2s.new_digest(u8(size), empty_bytes)!
+		generic.write(abc_bytes)!
 
 		want := named.checksum()
 		got := generic.checksum()
 		assert got == want, 'digest size ${size}'
-		assert got == sum_with_size(abc, size), 'digest size ${size}'
+		assert got == sum_with_size(abc_bytes, size), 'digest size ${size}'
 	}
 }
 
@@ -346,14 +351,13 @@ fn test_new_digest_matches_keyed_constructors() {
 }
 
 fn test_new_digest_accepts_every_size_1_to_32() {
-	abc := 'abc'.bytes()
 	for size in 1 .. blake2s.size256 + 1 {
-		mut d := blake2s.new_digest(u8(size), []u8{})!
-		d.write(abc)!
+		mut d := blake2s.new_digest(u8(size), empty_bytes)!
+		d.write(abc_bytes)!
 		assert d.checksum().len == size, 'digest size ${size}'
 	}
-	mut one := blake2s.new_digest(1, []u8{})!
-	one.write(abc)!
+	mut one := blake2s.new_digest(1, empty_bytes)!
+	one.write(abc_bytes)!
 	assert one.checksum() == [u8(0x0d)]
 }
 
@@ -381,28 +385,32 @@ fn test_new_digest_rejects_oversized_key() {
 
 fn test_empty_key_is_the_same_as_no_key() {
 	for v in unkeyed_vectors {
-		keyed := blake2s.pmac256(decode_hex(v.input), []u8{})
-		assert keyed == sum_with_size(decode_hex(v.input), blake2s.size256), 'input ${v.input}'
+		data := decode_hex(v.input)
+		want := sum_with_size(data, blake2s.size256)
+		keyed := blake2s.pmac256(data, empty_bytes)
+		assert keyed == want, 'input ${v.input}'
 
-		mut d := blake2s.new_pmac256([]u8{})!
-		d.write(decode_hex(v.input))!
-		assert d.checksum() == sum_with_size(decode_hex(v.input), blake2s.size256), 'input ${v.input}'
+		mut d := blake2s.new_pmac256(empty_bytes)!
+		d.write(data)!
+		assert d.checksum() == want, 'input ${v.input}'
 	}
 }
 
 fn test_streaming_writes_match_one_shot() {
-	abc := 'abc'.bytes()
 	mut repeated := blake2s.new256()!
 	for _ in 0 .. 3 {
-		repeated.write(abc)!
+		repeated.write(abc_bytes)!
 	}
-	assert repeated.checksum() == blake2s.sum256('abcabcabc'.bytes())
+	joined := 'abcabcabc'
+	// The one-shot hash reads the concatenated fixture without modifying it.
+	joined_bytes := unsafe { joined.str.vbytes(joined.len) }
+	assert repeated.checksum() == blake2s.sum256(joined_bytes)
 
 	mut byte_at_a_time := blake2s.new256()!
-	for i in 0 .. abc.len {
-		byte_at_a_time.write(abc[i..i + 1])!
+	for i in 0 .. abc_bytes.len {
+		byte_at_a_time.write(abc_bytes[i..i + 1])!
 	}
-	assert byte_at_a_time.checksum() == blake2s.sum256(abc)
+	assert byte_at_a_time.checksum() == blake2s.sum256(abc_bytes)
 
 	// Across a block boundary, in irregular chunks.
 	big := pattern(200)
@@ -415,8 +423,8 @@ fn test_streaming_writes_match_one_shot() {
 
 	// A zero length write is a no-op, not an extra empty block.
 	mut nothing := blake2s.new256()!
-	nothing.write([]u8{})!
-	assert nothing.checksum() == blake2s.sum256([]u8{})
+	nothing.write(empty_bytes)!
+	assert nothing.checksum() == blake2s.sum256(empty_bytes)
 }
 
 fn test_keyed_digest_pads_the_key_to_one_block() {

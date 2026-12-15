@@ -1,0 +1,24 @@
+module main
+
+@[comptime]
+fn meta_unreachable() int {
+	panic('unreachable meta call executed')
+}
+
+@[comptime]
+fn meta_unreachable_bool() bool {
+	panic('unreachable meta condition executed')
+}
+
+const meta_choice = if false { meta_unreachable() } else { 42 }
+const meta_false = false && meta_unreachable_bool()
+const meta_true = true || meta_unreachable_bool()
+const meta_explicit_choice = if false { $comptime(meta_unreachable()) } else { 23 }
+
+fn main() {
+	assert meta_choice == 42
+	assert !meta_false
+	assert meta_true
+	assert meta_explicit_choice == 23
+	println('meta short circuit ok')
+}

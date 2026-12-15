@@ -31,6 +31,9 @@ jobs:
           persist-credentials: false
       - name: Build V
         uses: ./.github/actions/setup-v
+        env:
+          # Snapshot validation generates both C files from the checkout.
+          V_CI_PREBUILT_TCC_ONLY: '1'
         with:
           symlink: false
       - name: Generate and check v.c and v_win.c
@@ -49,6 +52,8 @@ jobs:
         with:
           persist-credentials: false
           ref: master
+      # The only job of CI master that can build V: when master is ahead of the run's commit,
+      # no job of the run built a compiler of the commit that it publishes, and the action builds it.
       - name: Build V
         uses: ./.github/actions/setup-v
         with:

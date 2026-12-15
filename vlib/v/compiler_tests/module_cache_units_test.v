@@ -1,5 +1,5 @@
 import os
-import v.compiler_tests.module_cache_fixture { begin_module_cache_tests, changed_module_cache_objects, compile_module_cache_project, end_module_cache_tests, module_cache_artifact, module_cache_compiler, module_cache_object_hashes, run_module_cache_binary, write_module_cache_file }
+import v.compiler_tests.module_cache_fixture { begin_module_cache_tests, changed_module_cache_objects, compile_module_cache_project, create_module_cache_shipped_project, end_module_cache_tests, module_cache_artifact, module_cache_compiler, module_cache_object_hashes, run_module_cache_binary, write_module_cache_file }
 import v.flat
 import v.modulecache
 import v.types
@@ -132,12 +132,15 @@ fn test_cached_object_accepts_recorded_dependency_superset() {
 	manager := modulecache.new_manager(root, 'dependency-superset', true, '', '')
 	assert manager.ensure_dir()
 	compile_signature := 'flags'
-	entry := manager.object_entry('foo', [source], compile_signature)
-	os.write_file(entry.object, '') or { panic(err) }
-	manager.write_stamp('foo', [source], {
+	recorded_inputs := {
 		first_dependency: modulecache.file_signature(first_dependency)
 		extra_dependency: modulecache.file_signature(extra_dependency)
-	}, compile_signature) or { panic(err) }
+	}
+	entry := manager.object_publish_entry('foo', [source], compile_signature, recorded_inputs)
+	os.write_file(entry.object, '') or { panic(err) }
+	manager.write_object_stamp(entry, 'foo', [source], recorded_inputs, compile_signature) or {
+		panic(err)
+	}
 	_ := manager.valid_object_for_compile_signature('foo', [source], compile_signature, {
 		first_dependency: modulecache.file_signature(first_dependency)
 	}) or {
@@ -898,4 +901,310 @@ fn main() {
 	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '41'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
+}
+
+fn module_object_names(cache_dir string, module_name string) []string {
+	mut names := []string{}
+	for path in os.walk_ext(cache_dir, '.o') {
+		name := os.file_name(path)
+		if name.starts_with(module_name + '_') {
+			names << name
+		}
+	}
+	names.sort()
+	return names
+}
+
+// The name of a module's object has the hash of its C. What else a program consists of must not
+// show in that C: neither in the names of the functions that its closures become, nor in those of
+// the panic frames that a program with `recover()` links in every `defer`.
+fn test_the_c_of_a_module_does_not_depend_on_the_rest_of_the_program() {
+	v3_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v3_module_cache_stable_names_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	write_module_cache_file(root, 'shared_part/shared_part.v', 'module shared_part
+
+pub struct Log {
+pub mut:
+	lines []string
+}
+
+pub fn (mut l Log) add(text string) {
+	l.lines << text
+}
+
+pub fn run(mut l Log, name string, times int) int {
+	defer { l.add("done") }
+	defer(fn) { l.add("left") }
+	add := fn [name, mut l] (n int) int {
+		inner := fn [n] (m int) int { return n * m }
+		l.add(name)
+		return inner(2)
+	}
+	mut sum := 0
+	for i in 0 .. times {
+		defer { l.add("round") }
+		sum += add(i)
+	}
+	return sum
+}
+
+pub fn (l &Log) total(of fn (string) int) int {
+	count := fn [of] (text string) int { return of(text) }
+	mut sum := 0
+	for line in l.lines {
+		sum += count(line)
+	}
+	return sum
+}
+')
+	write_module_cache_file(root, 'early_part/early_part.v', 'module early_part
+
+pub fn run(name string) string {
+	defer { eprint("") }
+	first := fn [name] (s string) string { return name + s }
+	second := fn [first] (s string) string { return first(s) + "!" }
+	return second("?")
+}
+')
+	body := '
+	defer {
+		if message := recover() { println(message) }
+	}
+	mut l := shared_part.Log{}
+	println(shared_part.run(mut l, "x", 3))
+	println(l.lines)
+	println(l.total(fn (text string) int { return text.len }))
+	panic("end")
+}
+'
+	plain := os.join_path(root, 'plain.v')
+	write_module_cache_file(root, 'plain.v', 'module main
+
+import shared_part
+
+fn main() {' + body)
+	larger := os.join_path(root, 'larger.v')
+	write_module_cache_file(root, 'larger.v', 'module main
+
+import early_part
+import shared_part
+
+fn twice(f fn (int) int, x int) int {
+	defer { eprint("") }
+	return f(f(x))
+}
+
+fn main() {
+	println(early_part.run("a"))
+	println(twice(fn (x int) int { return x + 1 }, 3))' + body)
+	mut objects := [][]string{}
+	mut outputs := []string{}
+	for source in [plain, larger] {
+		name := os.file_name(source).all_before('.')
+		cache_dir := os.join_path(root, 'cache_' + name)
+		output := os.join_path(root, name)
+		compile_module_cache_project(v3_bin, cache_dir, source, output)
+		outputs << run_module_cache_binary(output)
+		objects << module_object_names(cache_dir, 'shared_part')
+	}
+	assert outputs[1].all_after('5\n') == outputs[0], outputs.str()
+	assert objects[0].len > 0
+	assert objects[1] == objects[0]
+}
+
+// Other implementers of an interface can need another object of a module that uses it. A build
+// knows those after its check, and starts over then, before it generates the C of the program.
+fn test_builds_start_over_for_a_missing_object_before_they_generate_c() {
+	v3_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v3_module_cache_early_misses_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	write_module_cache_file(root, 'checks/checks.v', 'module checks
+
+pub fn positive(n int) !int {
+	if n < 0 {
+		return error("negative")
+	}
+	return n
+}
+')
+	plain := 'module main
+
+import checks
+
+fn main() {
+	println(checks.positive(1) or { panic(err) })
+}
+'
+	with_error := 'module main
+
+import checks
+
+struct Refused {
+	Error
+}
+
+fn refuse() ! {
+	return Refused{}
+}
+
+fn main() {
+	refuse() or { println(err is Refused) }
+	println(checks.positive(2) or { panic(err) })
+}
+'
+	early := 'no build with these C compilation flags and interface implementations'
+	late := 'no object for these C compilation flags and interface implementations'
+	mut outputs := []string{}
+	for i, source in [plain, with_error, with_error.replace('positive(2)', 'positive(3)'),
+		plain.replace('positive(1)', 'positive(4)')] {
+		main_file := os.join_path(root, 'program_${i}', 'main.v')
+		write_module_cache_file(root, 'program_${i}/main.v', source)
+		write_module_cache_file(root, 'program_${i}/v.mod', "Module { name: 'program' }\n")
+		output := os.join_path(root, 'output_${i}')
+		built := os.exec(['env', 'V3CACHE=' + os.join_path(root, 'cache'), 'V3_CACHE_TRACE=1',
+			v3_bin, '-cc', 'cc', '-path', '${root}|@vlib|@vmodules', '-o', output, main_file])
+		assert built.exit_code == 0, built.output
+		assert built.output.contains('module=checks reason=${early}') == (i == 1), '${i}: ${built.output}'
+		assert !built.output.contains(late), '${i}: ${built.output}'
+		outputs << run_module_cache_binary(output)
+	}
+	assert outputs == ['1', 'true\n2', 'true\n3', '4']
+}
+
+// The C flags of a program are in the order in which it imports its modules. That must not give
+// its modules other objects.
+fn test_the_order_of_imports_does_not_change_the_objects_of_modules() {
+	v3_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v3_module_cache_flag_order_${os.getpid()}')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	for name in ['first', 'second'] {
+		write_module_cache_file(root, '${name}_headers/${name}.h', '#define ${name}_value VALUE_OF_${name}\n')
+		write_module_cache_file(root, '${name}/${name}.c.v', 'module ${name}
+
+#flag -I @DIR/../${name}_headers
+#flag -D VALUE_OF_${name}=${name.len}
+
+pub fn name() string {
+	return "${name}"
+}
+')
+	}
+	write_module_cache_file(root, 'plain/plain.v', 'module plain
+
+pub fn twice(n int) int {
+	return n * 2
+}
+')
+	mut outputs := []string{}
+	mut objects := [][]string{}
+	cache_dir := os.join_path(root, 'cache')
+	for i, imports in [['first', 'second'], ['second', 'first']] {
+		write_module_cache_file(root, 'main${i}.v', 'module main
+
+import ${imports[0]}
+import ${imports[1]}
+import plain
+
+fn main() {
+	println(first.name() + second.name() + plain.twice(${i + 1}).str())
+}
+')
+		output := os.join_path(root, 'output${i}')
+		built := os.exec(['env', 'V3CACHE=' + cache_dir, 'V3_CACHE_TRACE=1', v3_bin, '-cc', 'cc',
+			'-path', '${root}|@vlib|@vmodules', '-o', output, os.join_path(root, 'main${i}.v')])
+		assert built.exit_code == 0, built.output
+		assert i == 0 || !built.output.contains('object miss'), built.output
+		outputs << run_module_cache_binary(output)
+		objects << module_object_names(cache_dir, 'plain')
+	}
+	assert outputs == ['firstsecond2', 'firstsecond4']
+	assert objects[0].len == 1
+	assert objects[1] == objects[0]
+}
+
+fn test_cached_objects_of_conflicting_dependency_inputs_coexist() {
+	root := os.join_path(os.temp_dir(), 'v3_module_cache_dependency_variants_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	old_cache := os.getenv_opt('V3CACHE')
+	os.setenv('V3CACHE', root, true)
+	defer {
+		if value := old_cache {
+			os.setenv('V3CACHE', value, true)
+		} else {
+			os.unsetenv('V3CACHE')
+		}
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'foo.v')
+	write_module_cache_file(root, 'foo.v', 'module foo')
+	write_module_cache_file(root, 'shared.h', '#define SHARED 1')
+	write_module_cache_file(root, 'first.h', '#define FIRST 1')
+	write_module_cache_file(root, 'second.h', '#define SECOND 1')
+	shared := os.join_path(root, 'shared.h')
+	first := {
+		shared:                        modulecache.file_signature(shared)
+		os.join_path(root, 'first.h'): modulecache.file_signature(os.join_path(root, 'first.h'))
+	}
+	second := {
+		shared:                         modulecache.file_signature(shared)
+		os.join_path(root, 'second.h'): modulecache.file_signature(os.join_path(root, 'second.h'))
+	}
+	manager := modulecache.new_manager(root, 'dependency-variants', true, '', '')
+	assert manager.ensure_dir()
+	compile_signature := 'flags'
+	// Two programs generate the same C for the module, but include other native
+	// headers. The second must not replace the object of the first one.
+	first_entry := manager.object_publish_entry('foo', [source], compile_signature, first)
+	// Both builds choose their paths while the cache is cold, before either
+	// has published its object or stamp.
+	second_entry := manager.object_publish_entry('foo', [source], compile_signature, second)
+	assert second_entry.object != first_entry.object
+	os.write_file(first_entry.object, 'first') or { panic(err) }
+	manager.write_object_stamp(first_entry, 'foo', [source], first, compile_signature) or {
+		panic(err)
+	}
+	os.write_file(second_entry.object, 'second') or { panic(err) }
+	manager.write_object_stamp(second_entry, 'foo', [source], second, compile_signature) or {
+		panic(err)
+	}
+	for _ in 0 .. 2 {
+		found_first := manager.valid_object_for_compile_signature('foo', [source], compile_signature,
+			first) or {
+			assert false, 'the first program must keep its object'
+			return
+		}
+		assert found_first.object == first_entry.object
+		found_second := manager.valid_object_for_compile_signature('foo', [source],
+			compile_signature, second) or {
+			assert false, 'the second program must keep its object'
+			return
+		}
+		assert found_second.object == second_entry.object
+	}
+	// A build that reuses an object records its inputs without narrowing the stamp.
+	manager.write_reused_stamp('foo', [source], {
+		shared: modulecache.file_signature(shared)
+	}, compile_signature) or { panic(err) }
+	_ := manager.valid_object_for_compile_signature('foo', [source], compile_signature, first) or {
+		assert false, 'a reusing build must keep the stamp of the object it reused'
+		return
+	}
+	// An edited dependency cannot overwrite the old object used by a running build.
+	write_module_cache_file(root, 'first.h', '#define FIRST 2')
+	edited := {
+		shared:                        modulecache.file_signature(shared)
+		os.join_path(root, 'first.h'): modulecache.file_signature(os.join_path(root, 'first.h'))
+	}
+	assert manager.object_publish_entry('foo', [source], compile_signature, edited).object != first_entry.object
 }

@@ -3,6 +3,44 @@ module arm64
 import v.ssa
 import os
 
+fn arm64_constant_shift_words(op ssa.OpCode, width int, unsigned bool, count string) []u32 {
+	mut m := ssa.Module.new()
+	typ := if unsigned { m.type_store.get_uint(width) } else { m.type_store.get_int(width) }
+	count_type := m.type_store.get_int(64)
+	func_id := m.new_function('shift', typ)
+	block := m.add_block(func_id, 'entry')
+	lhs := m.add_value(.argument, typ, 'value', 0)
+	m.func_add_param(func_id, lhs)
+	rhs := m.get_or_add_const(count_type, count)
+	result := m.add_instr(op, block, typ, [lhs, rhs])
+	mut g := Gen.new(m)
+	g.reset_value_slots(&m.funcs[func_id])
+	g.set_stack_slot(lhs, -8)
+	g.set_stack_slot(result, -16)
+	g.gen_instr(result)
+	return g.text_words
+}
+
+fn test_constant_integer_shifts_emit_immediate_instructions() {
+	// ldur x8, [x29, #-8]; lsl/asr/lsr x8, x8, #17; stur x8, [x29, #-16]
+	for i, op in [ssa.OpCode.shl, .ashr, .lshr] {
+		shift := [u32(0xd36fb908), 0x9351fd08, 0xd351fd08][i]
+		assert arm64_constant_shift_words(op, 64, false, '17') == [u32(0xf85f83a8), shift, 0xf81f03a8]
+	}
+}
+
+fn test_constant_left_shift_wraps_to_byte_width() {
+	// ldur; lsl x8, x8, #7; sxtb/ubfx; stur
+	assert arm64_constant_shift_words(.shl, 8, false, '7') == [u32(0xf85f83a8), 0xd379e108, 0x93401d08,
+		0xf81f03a8]
+	assert arm64_constant_shift_words(.shl, 8, true, '7') == [u32(0xf85f83a8), 0xd379e108, 0xd3401d08,
+		0xf81f03a8]
+	// movz x8, #0; stur x8, [x29, #-16]
+	for count in ['8', '64', '-1'] {
+		assert arm64_constant_shift_words(.shl, 8, false, count) == [u32(0xd2800008), 0xf81f03a8]
+	}
+}
+
 fn test_pruning_keeps_exported_bodies_aliases_and_dependencies() {
 	mut m := ssa.Module.new()
 	m.target = ssa.TargetData{ os: 'linux', arch: 'arm64' }
@@ -84,7 +122,13 @@ fn test_zero_aggregate_uses_address_fallback_past_immediate_range() {
 	mut g := Gen.new(m)
 	g.emit_zero_aggregate(9, large_array, 0)
 	g.materialize_text()
-	assert g.macho.text_data.len == (4096 + 3) * 4
+	// STP covers the first 64 words. STR reaches word 4095 before it needs an address.
+	pairs := 32
+	singles := 4096 - 2 * pairs
+	assert g.macho.text_data.len == (pairs + singles + 3) * 4
+	assert read_u32_le(g.macho.text_data, (pairs - 1) * 4) == asm_stp_offset(xzr, xzr, Reg(9), 62)
+	assert read_u32_le(g.macho.text_data, pairs * 4) == asm_str_imm(xzr, Reg(9), 64)
+	assert read_u32_le(g.macho.text_data, (pairs + singles - 1) * 4) == asm_str_imm(xzr, Reg(9), 4095)
 	last := g.macho.text_data.len - 4
 	assert read_u32_le(g.macho.text_data, last) == asm_str(xzr, Reg(11))
 }
@@ -117,11 +161,9 @@ fn test_global_string_load_copies_both_words() {
 	g.gen_instr(result)
 	g.materialize_text()
 	assert g.macho.relocs.len == 2
-	assert g.macho.text_data.len == 24
-	assert read_u32_le(g.macho.text_data, 8) == asm_ldr(Reg(8), Reg(9))
-	assert read_u32_le(g.macho.text_data, 12) == asm_stur(Reg(8), fp, -16)
-	assert read_u32_le(g.macho.text_data, 16) == asm_ldr_imm(Reg(10), Reg(9), 1)
-	assert read_u32_le(g.macho.text_data, 20) == asm_stur(Reg(10), fp, -8)
+	assert g.macho.text_data.len == 16
+	assert read_u32_le(g.macho.text_data, 8) == asm_ldp_offset(Reg(10), Reg(11), Reg(9), 0)
+	assert read_u32_le(g.macho.text_data, 12) == asm_stp_offset(Reg(10), Reg(11), fp, -2)
 }
 
 fn test_signed_global_load_preserves_width_and_sign() {
