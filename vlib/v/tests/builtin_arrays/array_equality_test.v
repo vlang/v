@@ -184,3 +184,24 @@ fn test_array_address_operands_still_compare_addresses() {
 	assert &a != &b
 	assert &a == &a
 }
+
+// Preserve the operand parentheses that exercise C generation.
+// vfmt off
+fn same_parenthesized_arrays(mut a []int, mut b []int) bool {
+	return (a) == (b) && !((a) != (b))
+}
+
+fn same_parenthesized_pointers(a &[]int, b &[]int) bool {
+	return (a) == (b)
+}
+// vfmt on
+
+fn test_parentheses_preserve_array_parameter_equality() {
+	mut a := [1]
+	mut b := [1]
+	assert same_parenthesized_arrays(mut a, mut b)
+	assert !same_parenthesized_pointers(&a, &b)
+	assert same_parenthesized_pointers(&a, &a)
+	b[0] = 2
+	assert !same_parenthesized_arrays(mut a, mut b)
+}

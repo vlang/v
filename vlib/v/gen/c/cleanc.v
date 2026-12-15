@@ -21102,11 +21102,12 @@ fn (g &FlatGen) array_eq_operand_supported(id flat.NodeId, typ types.Type) bool 
 	if array_like_type(typ.base_type) == none {
 		return false
 	}
-	node := g.a.nodes[int(id)]
-	if node.kind != .ident {
-		return false
+	node := g.a.node(id)
+	if node.kind == .paren && node.children_count == 1 {
+		return g.array_eq_operand_supported(g.a.child(node, 0), typ)
 	}
-	return g.current_param_is_mut(node.value) && !g.current_param_is_mut_pointer(node.value)
+	return node.kind == .ident && g.current_param_is_mut(node.value)
+		&& !g.current_param_is_mut_pointer(node.value)
 }
 
 fn (g &FlatGen) array_equality_literal_elem_type(id flat.NodeId) ?types.Type {
