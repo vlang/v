@@ -258,3 +258,32 @@ fn test_sum_field_in_a_match_result() {
 	}
 	assert (options[0] as SeqStart).start.s == '55'
 }
+
+struct SingleOwner {
+	drops &int
+}
+
+fn (v &SingleOwner) free() {
+	// The test owns the counter and outlives the holder and its aliases.
+	unsafe { (*v.drops)++ }
+}
+
+struct ResourceRow {
+	resource SingleOwner
+	marker   ?int
+}
+
+fn read_resource_field(drops &int) {
+	row := ResourceRow{
+		resource: SingleOwner{drops}
+	}
+	value := row.resource
+	assert *value.drops == 0
+}
+
+// A compiler-generated copy cannot duplicate a custom resource without clone().
+fn test_dropped_struct_does_not_duplicate_resource_handles() {
+	mut drops := 0
+	read_resource_field(&drops)
+	assert drops == 1
+}
