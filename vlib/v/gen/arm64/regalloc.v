@@ -70,13 +70,14 @@ fn float_home_reg(home int) int {
 struct LiveInterval {
 	value int
 mut:
-	uses         int
-	start        int
-	end          int
-	crosses      bool
-	clobber_free bool
-	branch_use   bool
-	folded_home  u8
+	uses          int
+	start         int
+	end           int
+	crosses       bool
+	clobber_free  bool
+	branch_use    bool
+	after_clobber bool
+	folded_home   u8
 }
 
 struct ParamUse {
@@ -397,31 +398,28 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	// Resolve copies before allocating registers. Forwarding a pointer
 	// makes it live through the argument computations up to the call.
 	for iv in g.ra_list {
-		// A local base is always available, even across calls and joins.
-		if iv.folded_home == folded_address_home && (iv.crosses || iv.uses > 1) {
+		if iv.folded_home == folded_address_home {
+			// Rematerialize a field offset at each use. A parameter may need
+			// to survive calls even if the original address did not.
 			src := g.m.instrs[g.m.values[iv.value].index].operands[0]
 			base := g.m.values[src]
-			if base.kind == .instruction && g.m.instrs[base.index].op == .alloca {
-				g.regalloc_assign_home(iv.value, folded_address_home, 0)
+			if base.kind == .argument && base.index >= 0 && base.index < g.param_uses.len
+				&& func.params[base.index] == src && g.regalloc_scalar(src) {
+				g.param_uses[base.index].needs_slot = g.param_uses[base.index].needs_slot || iv.after_clobber
+				g.param_uses[base.index].count += iv.uses - 1
+			} else if base.kind == .instruction && g.m.instrs[base.index].op == .alloca {
+				// A local base is always available, even across calls and joins.
+			} else {
+				if iv.crosses || iv.end <= iv.start + 1 { continue }
+				index := g.regalloc_interval_index(src)
+				if index < 0 { continue }
+				g.ra_list[index].clobber_free = false
+				g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
 			}
+			g.regalloc_assign_home(iv.value, folded_address_home, 0)
 			continue
 		}
 		if iv.crosses || iv.end <= iv.start { continue }
-		if iv.folded_home == folded_address_home && iv.uses == 1 && iv.end > iv.start + 1 {
-			// A scaled load or store can use its original base even when the
-			// address calculation is separated from it by other instructions.
-			src := g.m.instrs[g.m.values[iv.value].index].operands[0]
-			index := g.regalloc_interval_index(src)
-			if index >= 0 {
-				// The delayed address use may cross a call in this block.
-				g.ra_list[index].clobber_free = false
-				g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
-			} else {
-				base := g.m.values[src]
-				if base.kind != .instruction || g.m.instrs[base.index].op != .alloca { continue }
-			}
-			g.regalloc_assign_home(iv.value, folded_address_home, 0)
-		}
 		if iv.folded_home != folded_copy_home { continue }
 		bi := g.ra_value_block[iv.value - g.slot_value_base]
 		first := g.ra_block_first[bi]
@@ -725,6 +723,7 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 		g.ra_list[index].uses++
 		address_use := (instr.op == .load && i == 0) || (instr.op == .store && i == 1
 			&& instr.operands[0] != operand_id)
+		if address_use && !incoming_live { g.ra_list[index].after_clobber = true }
 		if g.ra_list[index].folded_home == folded_address_home
 			&& (!address_use || !g.can_fold_address(operand, instr)) {
 			g.ra_list[index].folded_home = 0

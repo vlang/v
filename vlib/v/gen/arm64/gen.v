@@ -790,9 +790,9 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 			left, right := g.regalloc_successors(blk_id)
 			left_free := left >= 0 && (g.block_offset(left) or { -1 }) < 0
 			right_free := right >= 0 && (g.block_offset(right) or { -1 }) < 0
-			// Bounds checks branch to the failure block on true. Keep the
-			// normal path contiguous and emit the panic out of line.
-			next = if left_free && right_free && g.ends_in_trap(left) {
+			// Prefer the continuation of a conditional guard over its body.
+			// Keep a trapping successor out of line on either edge.
+			next = if left_free && right_free && !g.ends_in_trap(right) {
 				right
 			} else if left_free {
 				left
@@ -3412,19 +3412,33 @@ fn (mut g Gen) emit_phi_copy_value(src_id int, dst_id int) {
 
 // resolve_all_pending patches forward edges once all block offsets are known.
 fn (mut g Gen) resolve_all_pending() bool {
+	// Resolve unconditional jumps first so branches can skip empty blocks,
+	// including phi edges whose register copies disappeared.
 	for pj in g.pending_jmps {
-		if target := g.block_offset(pj.block_id) {
-			offset := (target - pj.text_pos) / 4
-			if pj.conditional {
-				// TBZ/TBNZ have imm14, while B.cond and CBZ/CBNZ have imm19.
-				sign_test := g.text_words[pj.text_pos / 4] & 0x7e000000 == 0x36000000
-				limit := if sign_test { 8192 } else { 262144 }
-				if offset < -limit || offset >= limit { return false }
-				g.text_words[pj.text_pos / 4] |= (u32(offset) & u32(2 * limit - 1)) << 5
-			} else {
-				g.patch_branch(pj.text_pos, offset)
+		if !pj.conditional {
+			if target := g.block_offset(pj.block_id) {
+				g.patch_branch(pj.text_pos, (target - pj.text_pos) / 4)
 			}
 		}
+	}
+	for pj in g.pending_jmps {
+		if !pj.conditional { continue }
+		target := g.block_offset(pj.block_id) or { continue }
+		pos := pj.text_pos / 4
+		// TBZ/TBNZ have imm14, while B.cond and CBZ/CBNZ have imm19.
+		sign_test := g.text_words[pos] & 0x7e000000 == 0x36000000
+		limit := if sign_test { 8192 } else { 262144 }
+		mut offset := target / 4 - pos
+		// Bound the walk even for cyclic control flow.
+		for _ in 0 .. 4 {
+			word := g.text_words[pos + offset] or { break }
+			if word >> 26 != 5 { break }
+			next := offset + (int(i32(word << 6) >> 6))
+			if next < -limit || next >= limit { break }
+			offset = next
+		}
+		if offset < -limit || offset >= limit { return false }
+		g.text_words[pos] |= (u32(offset) & u32(2 * limit - 1)) << 5
 	}
 	g.pending_jmps.clear()
 	return true
