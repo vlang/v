@@ -171,6 +171,8 @@ mut:
 	// C-allocated batch texts retained by unscoped parse chunks until source
 	// storage can be released after parsing and comptime declaration resolution.
 	batch_source_buffers []string
+	// C-owned sources that outlive parsing because source_texts still borrows them.
+	retained_source_buffers []string
 	// The files that the caller expects in the batch after the next one, and the
 	// parse of such files that the batch before this one did ahead of time (see
 	// speculate_next_batch).
@@ -458,7 +460,9 @@ pub fn (mut p Parser) release_source_storage() {
 		}
 	}
 	for src in p.batch_source_buffers {
-		if u64(voidptr(src.str)) !in kept_buffers {
+		if u64(voidptr(src.str)) in kept_buffers {
+			p.retained_source_buffers << borrowed_source(src)
+		} else {
 			unsafe { C.free(src.str) }
 		}
 	}
@@ -3044,11 +3048,21 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 				}
 				full_type := '${field_name}.${second}'
 				field_type := full_type + p.parse_type_generic_suffix()
+				// `mod.Type = mod.Type{...}`: an imported embed with a default value.
+				mut children_start := 0
+				mut children_count := 0
+				if p.tok == .assign {
+					p.next()
+					children_start = p.add_child(p.expr_with_context(.lowest, true))
+					children_count = 1
+				}
 				fid := p.add_node(flat.Node{
-					kind:  .field_decl
-					value: field_type
-					typ:   flat.source_type_id(field_type)
-					pos:   p.span_to(field_start)
+					kind:           .field_decl
+					value:          field_type
+					typ:            flat.source_type_id(field_type)
+					children_start: children_start
+					children_count: flat.child_count(children_count)
+					pos:            p.span_to(field_start)
 				})
 				p.validate_struct_embed(flat.source_type_id(field_type), field_start, p.prev_tok_end, embedding_allowed,
 					pending_attrs_start, mut embedded_types, mut embedded_names)
@@ -4808,10 +4822,9 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 				attr_name := piece
 				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
 					|| attr_name == 'repeatable')
-				// The formatter emits field and enum value pieces directly. Keep a schema call
-				// together so that its arguments still belong to it when the output is parsed.
-				preserve_call := track_call && p.prefs.is_fmt && !check_pending_decl_attrs
-					&& !single_group
+				// Field and enum attributes are emitted from these pieces. Preserve
+				// call syntax even when the name is not a schema candidate.
+				preserve_call := p.prefs.is_fmt && !check_pending_decl_attrs && !single_group
 				mut call_args := []string{}
 				call_attrs_start := attrs.len
 				mut has_base_arg := false
@@ -15367,6 +15380,15 @@ fn (mut p Parser) string_literal() flat.NodeId {
 	}
 	p.next()
 	if p.tok != .str_dollar {
+		if p.tok == .string && !p.is_translated && !p.prefs.is_fmt {
+			first_adjacent_pos := p.tok_pos
+			mut last_adjacent_end := p.tok_end
+			for p.tok == .string {
+				last_adjacent_end = p.tok_end
+				p.next()
+			}
+			p.record_diagnostic_span("adjacent string literals are not concatenated, use `+` to join strings, e.g. 'a' + 'b'", first_adjacent_pos, last_adjacent_end)
+		}
 		val := strip_quotes(lit)
 		return p.add_node(flat.Node{
 			kind:  .string_literal
@@ -15404,6 +15426,7 @@ fn (mut p Parser) string_interp(first_part string, quote u8, start_pos token.Pos
 			flags: first_part_flags
 		})
 	}
+	mut recovered_missing_rcbr := false
 	for p.tok == .str_dollar {
 		p.next() // skip $
 		p.check(.lcbr) // skip {
@@ -15426,6 +15449,7 @@ fn (mut p Parser) string_interp(first_part string, quote u8, start_pos token.Pos
 			p.s.str_parent_depths.clear()
 			p.has_peek = false
 			p.next()
+			recovered_missing_rcbr = true
 			break
 		}
 		mut part_id := expr_id
@@ -15468,6 +15492,16 @@ fn (mut p Parser) string_interp(first_part string, quote u8, start_pos token.Pos
 			}
 			// check for more interpolation after this string part
 		}
+	}
+
+	if !recovered_missing_rcbr && p.tok == .string && !p.is_translated && !p.prefs.is_fmt {
+		first_adjacent_pos := p.tok_pos
+		mut last_adjacent_end := p.tok_end
+		for p.tok == .string {
+			last_adjacent_end = p.tok_end
+			p.next()
+		}
+		p.record_diagnostic_span("adjacent string literals are not concatenated, use `+` to join strings, e.g. 'a' + 'b'", first_adjacent_pos, last_adjacent_end)
 	}
 
 	start := p.copy_pending_children(mark)
