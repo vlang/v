@@ -601,6 +601,27 @@ fn test_the_cache_key_covers_vflags() {
 	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends', '-d', 'ownership'], optional) != compiler_baseline
 }
 
+fn test_formatter_cache_reuses_host_build_across_target_preferences() {
+	previous := os.getenv_opt('VFLAGS')
+	defer {
+		if flags := previous {
+			os.setenv('VFLAGS', flags, true)
+		} else {
+			os.unsetenv('VFLAGS')
+		}
+	}
+	os.unsetenv('VFLAGS')
+	baseline := tool_cache_key(@VEXE, 'vfmt', [], ['-prod'])
+	for flags in [['-b', 'js'], ['-backend', 'js_node'], ['-path', 'custom']] {
+		os.setenv('VFLAGS', flags.join(' '), true)
+		args := external_tool_build_args('vfmt', flags)
+		assert args.len == 0
+		assert tool_cache_key(@VEXE, 'vfmt', [], [...args, '-prod']) == baseline
+	}
+	assert tool_cache_key(@VEXE, 'vfmt', [], []) != baseline
+	assert tool_cache_key(@VEXE, 'vfmt', [], ['-cc', 'clang', '-prod']) != baseline
+}
+
 // toolcache_fixture_build_start places a synthetic build after its newly written inputs.
 fn toolcache_fixture_build_start() i64 {
 	return time.now().unix() + 1
