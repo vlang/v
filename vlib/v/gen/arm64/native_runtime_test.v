@@ -177,6 +177,7 @@ fn main() {
 	}
 }
 
+@[unsafe]
 fn test_native_startup_preserves_the_process_arguments() {
 	$if macos && arm64 {
 		run_native_runtime_fixture('arguments', 'module main

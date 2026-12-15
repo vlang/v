@@ -106,6 +106,7 @@ fn test_archive_helpers_report_filesystem_errors() {
 	assert write_rejected
 }
 
+@[unsafe]
 fn test_chunked_writes_duplicates_names_and_append_preserve_entries() {
 	path := os.join_path(validation_fixture_root, 'chunks.zip')
 	mut z := szip.open(path, .best_compression, .write)!

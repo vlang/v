@@ -243,7 +243,7 @@ fn build_profiled_standalone(vexe string, args []string) bool {
 	mut helper := os.new_process(vexe)
 	defer { helper.close() }
 	helper.set_args(['self', '-v3-internal-standalone-pgo', ...args[..args.len - 1]])
-	mut environment := os.environ()
+	mut environment := unsafe { os.environ() }
 	environment['VFLAGS'] = ''
 	helper.set_environment(environment)
 	code := driver.wait_for_run(mut helper) or { return false }

@@ -58,6 +58,7 @@ fn on_terminating_signal(sig os.Signal) {
 // hook_signal makes `sig` restore the cursor and exit, unless the application
 // already has its own disposition for it (a handler, or "ignore"). Rely on
 // the at-exit hook when the application's handler exits normally.
+@[unsafe]
 fn hook_signal(sig os.Signal) {
 	$if windows {
 		prev := os.signal_opt(sig, on_terminating_signal) or { return }

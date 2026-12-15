@@ -33,6 +33,7 @@ $if !i386 {
 
 	// vlibc_sleep_ns requests a sleep duration in nanoseconds, retrying the
 	// unelapsed part when a signal handler interrupts nanosleep.
+	@[unsafe]
 	pub fn vlibc_sleep_ns(nsec u64) {
 		mut remaining := nsec
 		for remaining > 0 {

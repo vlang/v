@@ -39,6 +39,7 @@ fn check(e VlibcErrno) {
 	if e != .enoerror { exit(80) }
 }
 
+@[unsafe]
 fn main() {
 	if os.args[1] == '--os-files' {
 		check_vlibc_os_files(os.args[2..])!

@@ -32,6 +32,7 @@ typedef struct late_alias_desc {
 	return path
 }
 
+@[unsafe]
 fn test_c_callback_const_qualifier_codegen() {
 	src := const_cb_write_project('module main
 
@@ -242,6 +243,7 @@ fn main() {
 	assert !generated.contains('desc.cb = late_alias_event;'), generated
 }
 
+@[unsafe]
 fn test_c_callback_const_qualifier_parallel_worker_codegen() {
 	mut src := strings.new_builder(96 * 1024)
 	src.write_string('module main

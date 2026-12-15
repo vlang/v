@@ -26,7 +26,9 @@ pub fn is_main_thread() bool {
 	return g_main_thread_id == signal_thread_id()
 }
 
+@[unsafe]
 fn C.sigaddset(set &u32, signum i32) i32
+
 fn C.sigemptyset(set &u32)
 fn C.sigprocmask(how i32, set &u32, oldset &u32) i32
 

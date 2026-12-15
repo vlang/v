@@ -89,7 +89,7 @@ fn project_test_runs(args []string, command_index int) [][]string {
 fn run_project_tests(runs [][]string) int {
 	fail_fast_env := os.getenv('VTEST_FAIL_FAST') == '1'
 	// The command lines already hold the options of VFLAGS; the runs must not add them again.
-	mut environment := os.environ()
+	mut environment := unsafe { os.environ() }
 	environment.delete('VFLAGS')
 	mut status := 0
 	for run in runs {

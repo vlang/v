@@ -15,6 +15,7 @@ fn write_c_fn_redecl_project(root string, files map[string]string) ! {
 	}
 }
 
+@[unsafe]
 fn test_v3_c_fn_redeclarations_and_empty_struct_defaults() {
 	root := c_fn_redecl_fixture_dir('c_fn_conflict')!
 	defer { os.rmdir_all(root) or {} }

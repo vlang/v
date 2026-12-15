@@ -43,7 +43,7 @@ fn reuse_shared_test_compiler(args []string) bool {
 	// The runner counts these lines to report how many builds the shared compiler saved.
 	mut log := os.open_append(shared_compiler + '.reused') or { return true }
 	log.writeln(output) or {}
-	log.close()
+	unsafe { log.close() }
 	return true
 }
 

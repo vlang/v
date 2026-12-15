@@ -158,7 +158,7 @@ pub fn (mut s Scope) reset(parent &Scope) {
 // binding_scope returns the nearest scope from this one up to, but not
 // including, `stop` (the whole chain when `stop` is nil) that binds `id`, and
 // the index of that binding.
-@[direct_array_access; inline]
+@[direct_array_access; inline; unsafe]
 fn (s &Scope) binding_scope(id u32, stop &Scope) (&Scope, int) {
 	if id == 0 {
 		return unsafe { nil }, -1

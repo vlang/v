@@ -269,6 +269,7 @@ fn (mut t Transformer) transform_ierror_struct_literal_for_type(id NodeId, node 
 // `share_source` makes the boxed `_object` point at the source lvalue instead of a
 // heap copy; it is only safe when the source is guaranteed to outlive the box
 // (mut/reference call arguments, global initializers).
+@[unsafe]
 fn (mut t Transformer) transform_interface_value_for_type(id NodeId, target_type_id u32, share_source bool) ?NodeId {
 	return t.transform_interface_value_for_type_scoped(id, target_type_id, share_source, false)
 }

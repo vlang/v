@@ -351,7 +351,7 @@ fn tool_key_sources(tool_source string) []string {
 }
 
 fn collect_tool_key_sources(directory string, mut files []string) {
-	entries := os.ls(directory) or { return }
+	entries := unsafe { os.ls(directory) } or { return }
 	for entry in entries {
 		if entry.starts_with('.') || entry == 'tests' || entry == 'testdata' {
 			continue
@@ -391,7 +391,7 @@ const file_stamp_missing = 'missing'
 // modification time keeps it undisturbed by unrelated files that land next to the sources,
 // such as the `*.tmp.c` leftovers of a compilation.
 fn dir_stamp(path string) string {
-	mut names := os.ls(path) or { return 'missing' }
+	mut names := unsafe { os.ls(path) } or { return 'missing' }
 	names = names.filter(it.ends_with('.v') || it.ends_with('.vv') || it.ends_with('.vsh'))
 	names.sort()
 	return sha256.hexhash(names.join('\n'))
@@ -402,7 +402,7 @@ fn dir_stamp(path string) string {
 // It also remains readable for manifests written before exact module-directory stamps were
 // introduced.
 fn module_root_stamp(path string) string {
-	entries := os.ls(path) or { return 'missing' }
+	entries := unsafe { os.ls(path) } or { return 'missing' }
 	mut names := entries.filter(os.is_dir(os.join_path(path, it)))
 	names.sort()
 	return sha256.hexhash(names.join('\n'))
@@ -927,7 +927,7 @@ fn append_module_source_tree_inputs(source_root string, directory string, mut mo
 	}
 	module_roots[real_directory] = true
 	module_source_dirs[real_directory] = true
-	for entry in os.ls(real_directory) or { return } {
+	for entry in unsafe { os.ls(real_directory) } or { return } {
 		entry_path := os.join_path(real_directory, entry)
 		if os.is_dir(entry_path) {
 			append_module_source_tree_inputs(source_root, entry_path, mut module_dirs, mut module_roots, mut module_source_dirs, mut module_manifests, mut seen_dirs)
@@ -1189,7 +1189,7 @@ fn prune_stale_tool_binaries_locked(entry ToolCacheEntry) {
 	cache_entry.close()
 	directory := os.dir(entry.dir)
 	keep := os.file_name(entry.dir)
-	entries := os.ls(directory) or { return }
+	entries := unsafe { os.ls(directory) } or { return }
 	for name in entries {
 		if !is_cache_artifact_of(name, entry.name) {
 			continue
@@ -1303,7 +1303,7 @@ const tool_cache_build_lock_wait = 30 * time.minute
 
 // tool_build_environment keeps target link inputs out of the host compiler bootstrap.
 fn tool_build_environment(optional_compiler bool) map[string]string {
-	mut environment := os.environ()
+	mut environment := unsafe { os.environ() }
 	// A tool build already has any VFLAGS it needs in its explicit arguments.
 	environment['VFLAGS'] = ''
 	if optional_compiler {
@@ -1465,7 +1465,7 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	mut process := os.new_process(executable)
 	process.set_args(tool_args)
 	if is_updater {
-		mut environment := os.environ()
+		mut environment := unsafe { os.environ() }
 		environment['VUP_DEFER_CACHE_WIPE'] = '1'
 		process.set_environment(environment)
 	}
@@ -1640,7 +1640,7 @@ fn append_untrusted_tool_cache_siblings(candidate string, mut targets []string, 
 		return
 	}
 	prefix := '${os.file_name(candidate)}.untrusted-'
-	mut entries := os.ls(parent) or { return }
+	mut entries := unsafe { os.ls(parent) } or { return }
 	entries.sort()
 	for entry in entries {
 		if !entry.starts_with(prefix) {
@@ -2595,7 +2595,7 @@ fn tool_cache_spelled_as_listed(folder string, relative string) string {
 	mut parts := []string{}
 	for part in relative.split(os.path_separator) {
 		mut spelled := part
-		names := os.ls(current) or { []string{} }
+		names := unsafe { os.ls(current) } or { []string{} }
 		$if windows {
 			if part !in names {
 				if listed := tool_cache_listed_name(os.join_path(current, part)) {
@@ -3442,7 +3442,7 @@ fn (run ToolCacheWipeRun) wipe_cache_directory(path string, label string, recrea
 			others := run.others_in(path)
 			lines << 'Would wipe ${label} folder ${path}${wipe_except_text([], [], [], others.len)}.'
 			if opts.verbose {
-				mut entries := os.ls(path) or {
+				mut entries := unsafe { os.ls(path) } or {
 					// A folder that a wipe removed meanwhile has nothing left to list.
 					if os.exists(path) || os.is_link(path) {
 						return error('v wipe-cache: could not list ${label} folder ${path}: ${err}')
@@ -3478,7 +3478,7 @@ fn (run ToolCacheWipeRun) wipe_cache_directory(path string, label string, recrea
 		}
 	} else if os.is_dir(path) {
 		if opts.verbose {
-			mut entries := os.ls(path) or {
+			mut entries := unsafe { os.ls(path) } or {
 				// A folder that another wipe removed meanwhile has nothing left to list.
 				if os.exists(path) || os.is_link(path) {
 					return error('v wipe-cache: could not list ${label} folder ${path}: ${err}')

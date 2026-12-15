@@ -29,7 +29,7 @@ fn leave_hook() {
 	}
 }
 
-@[markused]
+@[markused; unsafe]
 pub fn on_call(fname string) {
 	if !enter_hook() { return }
 	defer { leave_hook() }

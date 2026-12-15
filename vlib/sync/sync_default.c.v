@@ -114,7 +114,7 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 
 	// init initialises the mutex. It should be called once before the mutex is used,
 	// since it creates the associated resources needed for the mutex to work properly.
-	@[inline]
+	@[inline; unsafe]
 	pub fn (mut m Mutex) init() {
 		C.pthread_mutex_init(&m.mutex, unsafe { nil })
 	}
@@ -380,6 +380,7 @@ $if !(freestanding && (linux || (macos && amd64)) && !native && !i386) {
 	// implementation sync_darwin.c.v uses on a native Apple build. They are compiled on
 	// every platform, so that the portable `-os cross` snapshot carries both implementations
 	// and lets the C preprocessor pick the one that the target's libc can actually run.
+	@[unsafe]
 	fn (mut sem Semaphore) cond_init(n u32) {
 		C.atomic_store_u32(&sem.count, n)
 		should_be_zero(C.pthread_mutex_init(&sem.mtx, unsafe { nil }))

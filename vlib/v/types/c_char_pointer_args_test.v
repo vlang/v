@@ -12,6 +12,7 @@ fn c_char_pointer_check(name string, files map[string]string) os.Result {
 	return os.exec([@VEXE, '-nocolor', '-check', root])
 }
 
+@[unsafe]
 fn test_c_calls_accept_character_pointers_of_the_same_depth() {
 	result := c_char_pointer_check('args', {
 		'main.v': 'module main
@@ -43,6 +44,7 @@ fn check_store() {
 }
 "
 
+@[unsafe]
 fn test_translated_code_stores_character_pointer_results() {
 	translated := c_char_pointer_check('translated', {
 		'main.v': '@[translated]\nmodule main\n' + c_char_pointer_store_source +
