@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { NodeId }
 
 // GenericFnSpecKey keeps source type arguments numeric while declaration symbols stay text.
 // The hash only chooses a bucket; full declaration and ordered argument equality decides identity.
@@ -94,7 +94,7 @@ fn (mut m GenericFnSpecBoolMap) clear() {
 
 struct GenericFnSpecNodeEntry {
 	key         GenericFnSpecKey
-	value       flat.NodeId
+	value       NodeId
 	write_order u64
 }
 
@@ -106,7 +106,7 @@ mut:
 	next_write_order u64
 }
 
-fn (m &GenericFnSpecNodeMap) get(key GenericFnSpecKey) ?flat.NodeId {
+fn (m &GenericFnSpecNodeMap) get(key GenericFnSpecKey) ?NodeId {
 	for entry in m.buckets[key.hash] {
 		if entry.key.matches(key) { return entry.value }
 	}
@@ -120,7 +120,7 @@ fn (m &GenericFnSpecNodeMap) contains(key GenericFnSpecKey) bool {
 	return false
 }
 
-fn (mut m GenericFnSpecNodeMap) set(key GenericFnSpecKey, value flat.NodeId) {
+fn (mut m GenericFnSpecNodeMap) set(key GenericFnSpecKey, value NodeId) {
 	m.next_write_order++
 	for i, entry in m.buckets[key.hash] {
 		if entry.key.matches(key) {

@@ -1,0 +1,22 @@
+module main
+import iteration_registry as registry
+__global own_values []int = [1, 2]
+fn main() {
+	for mut value in own_values { value += 10 }
+	assert own_values == [11, 12]
+	for mut value in shared_values { value += 10 }
+	for mut value in registry.shared_values { value += 100 }
+	assert shared_values == [113, 114]
+	registry.add_from_declaring_module()
+	assert registry.shared_values == [1113, 1114]
+	for mut item in shared_items { item.value += 20 }
+	for mut item in registry.shared_items { item.value += 100 }
+	assert shared_items[0].value == 125 && shared_items[1].value == 126
+	assert registry.item_value(0) == 125 && registry.item_value(1) == 126
+	for mut value in shared_holder.values { value += 10 }
+	for mut value in registry.shared_holder.values { value += 100 }
+	assert shared_holder.values == [117, 118]
+	shared_items := [&registry.Item{ value: 900 }]
+	assert shared_items[0].value == 900
+	assert registry.item_value(0) == 125
+}

@@ -8,6 +8,12 @@ fn test_current() {
 
 fn test_lookup_current() {
 	u := current()!
+	$if !windows {
+		if u.gid == '' {
+			// An environment fallback has no corresponding passwd entry.
+			return
+		}
+	}
 	u2 := lookup(u.username)!
 	assert u2.username == u.username
 }

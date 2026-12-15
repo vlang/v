@@ -1,4 +1,4 @@
-import rand
+import strconv
 
 interface Sample {
 mut:
@@ -25,17 +25,19 @@ fn (mut sample SampleB) get_next() int {
 	return sample.state
 }
 
-fn create_sampler() Sample {
-	return if rand.intn(1) or { 0 } == 0 { Sample(SampleA{}) } else { Sample(SampleB{}) }
+fn create_sampler(input string) Sample {
+	return if strconv.atoi(input) or { 0 } == 0 { Sample(SampleA{}) } else { Sample(SampleB{}) }
 }
 
 fn test_if_cond_with_option() {
-	mut sample := create_sampler()
-	mut ret := sample.get_next()
-	println(ret)
-	assert ret == 1
-
-	ret = sample.get_next()
-	println(ret)
-	assert ret == 2
+	cases := {
+		'0':       [1, 2]
+		'1':       [3, 5]
+		'invalid': [1, 2]
+	}
+	for input, expected in cases {
+		mut sample := create_sampler(input)
+		assert sample.get_next() == expected[0]
+		assert sample.get_next() == expected[1]
+	}
 }

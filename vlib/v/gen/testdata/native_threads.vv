@@ -1,0 +1,85 @@
+module main
+
+fn C.exit(int)
+fn C.alarm(u32) u32
+fn C.pipe(voidptr) i32
+$if macos {
+fn C.read(i32, voidptr, uint) C.ptrdiff_t
+} $else {
+fn C.read(i32, voidptr, uint) i64
+}
+$if macos {
+fn C.write(i32, voidptr, uint) C.ptrdiff_t
+} $else {
+fn C.write(i32, voidptr, uint) i64
+}
+fn C.close(i32) i32
+fn C.pthread_self() u64
+fn C.v3_pthread_is_current(u64) int
+struct Payload { first i64 second i64 third i64 }
+fn work(fd i32, parent u64) Payload {
+    if C.pthread_self() == parent { C.exit(1) }
+    if C.v3_pthread_is_current(parent) != 0 { C.exit(6) }
+    if C.v3_pthread_is_current(C.pthread_self()) == 0 { C.exit(7) }
+    mut marker := u8(0)
+    if C.read(fd, &marker, 1) != 1 { C.exit(2) }
+    return Payload{first: marker, second: 8, third: 9}
+}
+fn send(fd i32, parent u64) {
+    if C.pthread_self() == parent { C.exit(1) }
+    marker := u8(93)
+    if C.write(fd, &marker, 1) != 1 { C.exit(2) }
+}
+fn add(value i64) i64 { return value + 35 }
+fn launch(callback fn (i64) i64) i64 {
+    job := spawn callback(7)
+    return job.wait()
+}
+
+__global g_main_argc = int(0)
+__global g_main_argv = unsafe { nil }
+fn arguments() []string { return []string{} }
+
+fn check_aggregate() {
+    C.alarm(5)
+    if C.v3_pthread_is_current(C.pthread_self()) == 0 { C.exit(8) }
+    mut fds := [i32(0), i32(0)]!
+    if C.pipe(&fds[0]) != 0 { C.exit(3) }
+    job := spawn work(fds[0], C.pthread_self())
+    marker := u8(7)
+    if C.write(fds[1], &marker, 1) != 1 { C.exit(4) }
+    payload := job.wait()
+    if payload.first != 7 || payload.second != 8 || payload.third != 9 { C.exit(5) }
+    C.close(fds[0])
+    C.close(fds[1])
+    C.alarm(0)
+}
+
+fn check_detached() {
+    C.alarm(5)
+    mut fds := [i32(0), i32(0)]!
+    if C.pipe(&fds[0]) != 0 { C.exit(3) }
+    spawn send(fds[1], C.pthread_self())
+    mut marker := u8(0)
+    if C.read(fds[0], &marker, 1) != 1 || marker != 93 { C.exit(4) }
+    C.close(fds[0])
+    C.close(fds[1])
+    C.alarm(0)
+}
+
+fn check_callback() { if launch(add) != 42 { C.exit(1) } }
+
+fn main() {
+	args := arguments()
+	if args.len != 2 { C.exit(100) }
+	case_name := args[1]
+	if case_name == "aggregate" {
+		check_aggregate()
+	} else if case_name == "detached" {
+		check_detached()
+	} else if case_name == "callback" {
+		check_callback()
+	} else {
+		C.exit(101)
+	}
+}

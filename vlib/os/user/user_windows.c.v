@@ -2,6 +2,7 @@ module user
 
 import os
 
+// current returns the login name and profile directory with empty numeric IDs.
 pub fn current() !User {
 	mut username := os.loginname() or { '' }
 	if username == '' {
@@ -23,6 +24,7 @@ pub fn current() !User {
 	}
 }
 
+// lookup returns the current account if its login name matches.
 pub fn lookup(name string) !User {
 	u := current()!
 	if u.username != name {
@@ -31,6 +33,7 @@ pub fn lookup(name string) !User {
 	return u
 }
 
+// lookup_id returns the current account for the empty UID only.
 pub fn lookup_id(uid string) !User {
 	u := current()!
 	// current() reports uid '' on Windows (no numeric account IDs are

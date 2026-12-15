@@ -16,13 +16,14 @@ struct C.passwd {
 }
 
 fn C.geteuid() u32
-fn C.getpwnam_r(&char, &C.passwd, &char, usize, &&C.passwd) int
-fn C.getpwuid_r(u32, &C.passwd, &char, usize, &&C.passwd) int
+fn C.getpwnam_r(&char, &C.passwd, &char, uint, &&C.passwd) i32
+fn C.getpwuid_r(u32, &C.passwd, &char, uint, &&C.passwd) i32
 
 const max_passwd_buf = 1048576
 const init_passwd_buf = 16384
 
 fn make_user(pw &C.passwd) User {
+	// Copy strings before the caller releases the reentrant lookup buffer.
 	unsafe {
 		mut username := ''
 		if !isnil(pw.pw_name) {
@@ -56,9 +57,13 @@ fn lookup_by_uid(uid u32) !User {
 	mut buflen := init_passwd_buf
 	for {
 		mut buf := []u8{len: buflen}
+		defer {
+			// make_user copies every returned string out of this scratch buffer.
+			unsafe { buf.free() }
+		}
 		mut pwd := C.passwd{}
 		mut result := &C.passwd(unsafe { nil })
-		rc := C.getpwuid_r(uid, &pwd, unsafe { &char(buf.data) }, usize(buflen), &result)
+		rc := C.getpwuid_r(uid, &pwd, unsafe { &char(buf.data) }, uint(buflen), &result)
 		if rc == 0 && !isnil(result) {
 			return make_user(&pwd)
 		}
@@ -80,9 +85,13 @@ fn lookup_by_name(name string) !User {
 	mut buflen := init_passwd_buf
 	for {
 		mut buf := []u8{len: buflen}
+		defer {
+			// make_user copies every returned string out of this scratch buffer.
+			unsafe { buf.free() }
+		}
 		mut pwd := C.passwd{}
 		mut result := &C.passwd(unsafe { nil })
-		rc := C.getpwnam_r(name.str, &pwd, unsafe { &char(buf.data) }, usize(buflen), &result)
+		rc := C.getpwnam_r(name.str, &pwd, unsafe { &char(buf.data) }, uint(buflen), &result)
 		if rc == 0 && !isnil(result) {
 			return make_user(&pwd)
 		}
@@ -97,6 +106,7 @@ fn lookup_by_name(name string) !User {
 	}
 }
 
+// current returns the effective user, using environment data if the UID is unknown.
 pub fn current() !User {
 	uid := C.geteuid()
 	if u := lookup_by_uid(uid) {
@@ -123,11 +133,17 @@ pub fn current() !User {
 	}
 }
 
+// lookup returns the account with the given login name.
 pub fn lookup(name string) !User {
 	return lookup_by_name(name)
 }
 
+// lookup_id returns the account for a decimal unsigned 32-bit UID.
 pub fn lookup_id(uid string) !User {
+	return lookup_by_uid(parse_uid(uid)!)
+}
+
+fn parse_uid(uid string) !u32 {
 	if uid == '' {
 		return error('user: invalid uid ${uid}')
 	}
@@ -146,5 +162,5 @@ pub fn lookup_id(uid string) !User {
 		}
 		n = n * 10 + d
 	}
-	return lookup_by_uid(u32(n))
+	return u32(n)
 }
