@@ -635,8 +635,7 @@ fn (tc &TypeChecker) generic_body_combinations(node flat.Node, texts map[u32][]u
 	names := texts.keys()
 	mut seen := map[u64][]int{}
 	for i, combination in combinations {
-		key := type_param_combination_key(names, combination)
-		seen[key] << i
+		seen[type_param_combination_key(names, combination)] << i
 	}
 	classes := tc.type_param_branch_classes(node, texts, constraints)
 	for combination in type_param_way_combinations(names, classes, generic_body_instance_budget,
@@ -1033,9 +1032,8 @@ fn (tc &TypeChecker) statements_with_errors(fn_idx int) map[int]bool {
 		if int(err.node) < first || int(err.node) > fn_idx {
 			continue
 		}
-		if statement := tc.enclosing_body_statement(err.node, fn_idx) {
-			statements[int(statement)] = true
-		}
+		statement := tc.enclosing_body_statement(err.node, fn_idx) or { continue }
+		statements[int(statement)] = true
 	}
 	return statements
 }

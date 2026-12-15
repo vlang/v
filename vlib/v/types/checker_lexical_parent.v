@@ -292,10 +292,7 @@ fn (tc &TypeChecker) lexical_smartcasts_unused(idx int) bool {
 		// A function with many keys indexes them. An identifier's key is its
 		// own text, so its absence is answered without building anything;
 		// other expressions still take the keyed path.
-		node := tc.a.node(flat.NodeId(idx))
-		if node.kind != .ident {
-			return false
-		}
+		node := tc.node_of_kind(flat.NodeId(idx), .ident) or { return false }
 		key := node.value_text()
 		return key.len > 0 && valid_string_data(key) && key !in filter.index
 	}

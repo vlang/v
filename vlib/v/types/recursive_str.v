@@ -158,8 +158,7 @@ fn (mut tc TypeChecker) recursive_str_run_current_defer_scope(mut env RecursiveS
 	defer_stmts := env.defer_scopes[scope_index].clone()
 	env.defer_scopes[scope_index] = []flat.NodeId{}
 	for i := defer_stmts.len; i > 0; i-- {
-		defer_id := defer_stmts[i - 1]
-		defer_node := tc.checked_node(defer_id) or { continue }
+		defer_node := tc.checked_node(defer_stmts[i - 1]) or { continue }
 		for j in 0 .. defer_node.children_count {
 			tc.recursive_str_process_stmt(tc.a.child(defer_node, j), mut env, ctx)
 		}
@@ -671,8 +670,7 @@ fn (mut tc TypeChecker) recursive_str_process_loop_if(node flat.Node, source Rec
 	mut i := 0
 	for i < node.children_count {
 		child_id := tc.a.child(node, i)
-		child := tc.a.node(child_id)
-		if child.kind == .block {
+		if child := tc.node_of_kind(child_id, .block) {
 			has_else = true
 			flow := tc.recursive_str_process_loop_sequence(*child, 0, [
 				base.clone_env(),
@@ -685,8 +683,7 @@ fn (mut tc TypeChecker) recursive_str_process_loop_if(node flat.Node, source Rec
 		tc.recursive_str_eval_condition(child_id, mut condition_env, ctx)
 		condition_is_true, condition_is_false := tc.recursive_str_condition(child_id)
 		if i + 1 < node.children_count {
-			block := tc.a.child_node(&node, i + 1)
-			if block.kind == .block {
+			if block := tc.child_of_kind(&node, i + 1, .block) {
 				if !condition_is_false {
 					mut branch_env := condition_env.clone_env()
 					tc.recursive_str_apply_condition_facts(child_id, true, mut branch_env)
@@ -1375,8 +1372,7 @@ fn (mut tc TypeChecker) recursive_str_eval_call(id flat.NodeId, mut env Recursiv
 			if !recursive_str_binding_has_unprogressed_receiver(binding) {
 				continue
 			}
-			arg_id := tc.call_arg_value(tc.a.child(node, i + 1))
-			pos := tc.a.node(arg_id).pos
+			pos := tc.a.node(tc.call_arg_value(tc.a.child(node, i + 1))).pos
 			message := 'cannot call `str()` method recursively'
 			if !tc.errors.any(it.msg == message && it.pos == pos) {
 				tc.record_error_at(.unknown_fn, message, id, pos)
@@ -1547,8 +1543,7 @@ fn (mut tc TypeChecker) recursive_str_apply_builtin_array_mutator(call_id flat.N
 	}
 	tc.recursive_str_invalidate_value_facts(receiver_id, mut env)
 	if tc.a.node(receiver_id).kind == .ident {
-		name := tc.a.node(receiver_id).value
-		env.bindings[name] = binding
+		env.bindings[tc.a.node(receiver_id).value] = binding
 	} else {
 		tc.recursive_str_replace_aggregate_slot(receiver_id, binding, mut env)
 	}
@@ -1795,8 +1790,7 @@ fn (tc &TypeChecker) recursive_str_receiver_is_concrete_match_variant(call_id fl
 			}
 			condition_count := if parent.value.is_int() { parent.value.int() } else { 0 }
 			for i in 0 .. int_min(condition_count, int(parent.children_count)) {
-				pattern := tc.a.child_node(parent, i)
-				pattern_name_source_id := tc.match_type_pattern(pattern) or { continue }
+				pattern_name_source_id := tc.match_type_pattern(tc.a.child_node(parent, i)) or { continue }
 
 				pattern_type := unalias_and_unwrap_pointer_type(tc.parse_type(pattern_name_source_id))
 				if pattern_type !is Unknown && pattern_type.source_type_id() != expected.source_type_id() {
@@ -1882,8 +1876,7 @@ fn (mut tc TypeChecker) recursive_str_process_match_stmt(id flat.NodeId, mut env
 	base := env.clone_env()
 	mut branch_envs := []RecursiveStrEnv{}
 	exhaustive := tc.match_has_else_or_exhaustive_coverage(*node)
-	for i in 1 .. node.children_count {
-		branch_id := tc.a.child(node, i)
+	for branch_id in tc.children_from(node, 1) {
 		branch := tc.node_of_kind(branch_id, .match_branch) or { continue }
 		mut branch_env := base.clone_env()
 		tc.recursive_str_apply_match_branch_progress(tc.a.child(node, 0), *branch, mut branch_env,
@@ -1932,8 +1925,7 @@ fn (tc &TypeChecker) recursive_str_apply_match_branch_progress(subject_id flat.N
 	subject_type := unalias_type(unwrap_pointer(tc.resolve_type(subject_id)))
 	receiver_type := unalias_type(unwrap_pointer(ctx.receiver_type))
 	for i in 0 .. condition_count {
-		condition := tc.a.child_node(&branch, i)
-		pattern_source_id := tc.match_type_pattern(*condition) or { return }
+		pattern_source_id := tc.match_type_pattern(*tc.a.child_node(&branch, i)) or { return }
 		smartcast_id := if subject_type is SumType {
 			tc.sum_variant_type_for_pattern(subject_type.source_type_id(), pattern_source_id) or { return }
 		} else if is_ierror_type(subject_type) {
@@ -1979,9 +1971,7 @@ fn (mut tc TypeChecker) recursive_str_eval_if_expr(id flat.NodeId, mut env Recur
 		tc.recursive_str_eval_condition(child_id, mut condition_env, ctx)
 		condition_is_true, condition_is_false := tc.recursive_str_condition(child_id)
 		if i + 1 < node.children_count {
-			block_id := tc.a.child(node, i + 1)
-			block := tc.a.node(block_id)
-			if block.kind == .block {
+			if block := tc.node_of_kind(tc.a.child(node, i + 1), .block) {
 				if !condition_is_false {
 					mut branch_env := condition_env.clone_env()
 					tc.recursive_str_apply_condition_facts(child_id, true, mut branch_env)
@@ -2106,9 +2096,8 @@ fn (tc &TypeChecker) recursive_str_apply_condition_facts(id flat.NodeId, truth b
 		}
 	}
 	if node.kind == .selector && tc.resolve_type(id).source_type_id() == flat.source_type_bool {
-		if key := tc.recursive_str_condition_field_key(id) {
-			tc.recursive_str_set_value_fact(key, 'bool:${truth}', true, mut env)
-		}
+		key := tc.recursive_str_condition_field_key(id) or { return }
+		tc.recursive_str_set_value_fact(key, 'bool:${truth}', true, mut env)
 	}
 }
 
@@ -2252,9 +2241,8 @@ fn (tc &TypeChecker) recursive_str_merge_envs(envs []RecursiveStrEnv) RecursiveS
 	for name, _ in names {
 		mut bindings := []RecursiveStrBinding{}
 		for env in envs {
-			if binding := env.bindings[name] {
-				bindings << binding
-			}
+			binding := env.bindings[name] or { continue }
+			bindings << binding
 		}
 		result.bindings[name] = tc.recursive_str_merge_bindings(bindings)
 	}
@@ -2617,11 +2605,9 @@ fn (tc &TypeChecker) recursive_str_index_path(id flat.NodeId) ?[]flat.NodeId {
 
 fn (mut tc TypeChecker) recursive_str_apply_indexed_binding_mutation(indexes []flat.NodeId, depth int, target_id flat.NodeId, rhs_id flat.NodeId, op flat.Op, mut binding RecursiveStrBinding) bool {
 	if depth >= indexes.len {
-		if delta := tc.recursive_str_numeric_mutation_delta(rhs_id, op) {
-			target := tc.recursive_str_mutation_target_key(target_id)
-			return tc.recursive_str_apply_numeric_delta_to_binding(target, delta, mut binding)
-		}
-		return recursive_str_mark_binding_value_progress(mut binding)
+		delta := tc.recursive_str_numeric_mutation_delta(rhs_id, op) or { return recursive_str_mark_binding_value_progress(mut binding) }
+		target := tc.recursive_str_mutation_target_key(target_id)
+		return tc.recursive_str_apply_numeric_delta_to_binding(target, delta, mut binding)
 	}
 	element_index := tc.recursive_str_tracked_element_index(binding, indexes[depth]) or {
 		return false
@@ -2993,8 +2979,7 @@ fn (tc &TypeChecker) recursive_str_copy_binding(node flat.Node, fields []StructF
 			return aggregate
 		}
 		supplied[field_name] = true
-		value_id := tc.a.child(field, 0)
-		receiver_id := tc.recursive_str_struct_field_copy_receiver(value_id, field_name) or {
+		receiver_id := tc.recursive_str_struct_field_copy_receiver(tc.a.child(field, 0), field_name) or {
 			return aggregate
 		}
 		current_text := tc.source_text_for_node(receiver_id).trim_space()
@@ -3228,8 +3213,7 @@ fn (tc &TypeChecker) recursive_str_fn_decl_id(name string) ?flat.NodeId {
 			return none
 		}
 	}
-	short_name := name.all_after_last('.')
-	if idx := tc.fn_decl_short_name_ids[short_name] {
+	if idx := tc.fn_decl_short_name_ids[name.all_after_last('.')] {
 		id := flat.NodeId(idx)
 		if tc.recursive_str_fn_decl_matches(*tc.a.node(id), name) {
 			return id
@@ -3459,8 +3443,7 @@ fn (mut tc TypeChecker) recursive_str_stmt_param_effect(id flat.NodeId, name str
 		}
 		.match_stmt {
 			mut effects := []RecursiveStrParamEffect{}
-			for i in 1 .. node.children_count {
-				branch_id := tc.a.child(node, i)
+			for branch_id in tc.children_from(node, 1) {
 				tc.node_of_kind(branch_id, .match_branch) or { continue }
 				effects << tc.recursive_str_stmt_param_effect(branch_id, name, depth)
 			}
@@ -3592,11 +3575,9 @@ fn (mut tc TypeChecker) recursive_str_param_loop_if(node flat.Node, source Recur
 	mut i := 0
 	for i < node.children_count {
 		child_id := tc.a.child(&node, i)
-		child := tc.a.node(child_id)
-		if child.kind == .block {
+		if child := tc.node_of_kind(child_id, .block) {
 			has_else = true
-			flow := tc.recursive_str_param_loop_sequence(*child, 0, [source], name, depth)
-			combined.append_flow(flow)
+			combined.append_flow(tc.recursive_str_param_loop_sequence(*child, 0, [source], name, depth))
 			break
 		}
 		condition_is_true, condition_is_false := tc.recursive_str_condition(child_id)
@@ -3610,8 +3591,7 @@ fn (mut tc TypeChecker) recursive_str_param_loop_if(node flat.Node, source Recur
 			continue
 		}
 		if !condition_is_false {
-			flow := tc.recursive_str_param_loop_sequence(*block, 0, [source], name, depth)
-			combined.append_flow(flow)
+			combined.append_flow(tc.recursive_str_param_loop_sequence(*block, 0, [source], name, depth))
 		}
 		i += 2
 		if condition_is_true {
@@ -3630,8 +3610,7 @@ fn (mut tc TypeChecker) recursive_str_param_loop_match(node flat.Node, source Re
 	for i in 1 .. node.children_count {
 		branch := tc.child_of_kind(&node, i, .match_branch) or { continue }
 		start := if branch.value.is_int() { branch.value.int() } else { 0 }
-		flow := tc.recursive_str_param_loop_sequence(*branch, start, [source], name, depth)
-		combined.append_flow(flow)
+		combined.append_flow(tc.recursive_str_param_loop_sequence(*branch, start, [source], name, depth))
 	}
 	if !tc.match_has_else_or_exhaustive_coverage(node) {
 		combined.fallthrough << source
@@ -3643,8 +3622,7 @@ fn (mut tc TypeChecker) recursive_str_param_loop_select(node flat.Node, source R
 	mut combined := RecursiveStrParamLoopFlow{}
 	for i in 0 .. node.children_count {
 		branch := tc.child_of_kind(&node, i, .select_branch) or { continue }
-		flow := tc.recursive_str_param_loop_sequence(*branch, 0, [source], name, depth)
-		combined.append_flow(flow)
+		combined.append_flow(tc.recursive_str_param_loop_sequence(*branch, 0, [source], name, depth))
 	}
 	return combined
 }

@@ -313,8 +313,7 @@ fn (tc &TypeChecker) vls_expr_type(id flat.NodeId) ?Type {
 			return tc.vls_binding_type(id, tc.vls_implicit_type(binding)?)
 		}
 		decl_id := binding.decl_id
-		decl := tc.a.node(decl_id)
-		if decl.kind == .param {
+		if decl := tc.node_of_kind(decl_id, .param) {
 			return tc.vls_binding_type(id, tc.parse_type(decl.typ))
 		}
 		if elem := tc.vls_lambda_param_type(decl_id) {
@@ -511,10 +510,7 @@ fn (tc &TypeChecker) vls_narrowed_constraints(fn_node flat.Node, path []flat.Nod
 	scope := tc.type_param_scope(fn_node)
 	mut ways := []ComptimeWay{}
 	for i := path.len - 1; i >= 1; i-- {
-		node := tc.a.node(path[i])
-		if node.kind != .comptime_if || node.children_count == 0 {
-			continue
-		}
+		node := tc.nonempty_node_of_kind(path[i], .comptime_if) or { continue }
 		taken := tc.a.child(node, 0) == path[i - 1]
 		if !taken && (node.children_count < 2 || tc.a.child(node, 1) != path[i - 1]) {
 			continue
@@ -526,9 +522,8 @@ fn (tc &TypeChecker) vls_narrowed_constraints(fn_node flat.Node, path []flat.Nod
 			if tested_name in tested || generic_param_ids_contain_name(scope.names, tested_name) {
 				continue
 			}
-			if param := tc.vls_local_type_param(fn_node, tested_name, scope.names) {
-				tested[tested_name] = param
-			}
+			param := tc.vls_local_type_param(fn_node, tested_name, scope.names) or { continue }
+			tested[tested_name] = param
 		}
 		ways << ComptimeWay{
 			cond:  comptime_condition_on_type_params(node.value, tested)
@@ -543,15 +538,12 @@ fn (tc &TypeChecker) vls_narrowed_constraints(fn_node flat.Node, path []flat.Nod
 // `y := x` with `x T`.
 fn (tc &TypeChecker) vls_local_type_param(fn_node flat.Node, name string, names []u32) ?u32 {
 	for id in tc.vls_idents_named(fn_node, name) {
-		if typ := tc.vls_local_type(id) {
-			clean := unwrap_pointer(typ)
-			if clean is Unknown {
-				if clean.placeholder != 0 {
-					param_index := names.index(clean.placeholder)
-					if param_index >= 0 {
-						return names[param_index]
-					}
-				}
+		typ := tc.vls_local_type(id) or { continue }
+		clean := unwrap_pointer(typ)
+		if clean is Unknown && clean.placeholder != 0 {
+			param_index := names.index(clean.placeholder)
+			if param_index >= 0 {
+				return names[param_index]
 			}
 		}
 	}
@@ -570,9 +562,7 @@ fn (tc &TypeChecker) vls_local_named_type(fn_node flat.Node, name string) ?Type 
 		parent := tc.a.node(parent_id)
 		if (parent.kind == .decl_assign && id in tc.multi_assign_lhs_ids(parent))
 			|| parent.kind == .for_in_stmt {
-			if typ := tc.vls_local_type(id) {
-				return typ
-			}
+			return tc.vls_local_type(id) or { continue }
 		}
 	}
 	return none
@@ -899,10 +889,7 @@ fn (tc &TypeChecker) vls_unconstrained_type(id flat.NodeId) ?Type {
 			if decl.kind == .param && decl.typ != 0 {
 				return *tc.parse_type(decl.typ)
 			}
-			if elem := tc.vls_lambda_param_type(binding.decl_id) {
-				return elem
-			}
-			return tc.vls_local_type(binding.decl_id)
+			return tc.vls_lambda_param_type(binding.decl_id) or { return tc.vls_local_type(binding.decl_id) }
 		}
 	}
 	if node.kind == .index {
@@ -1153,16 +1140,14 @@ fn (tc &TypeChecker) vls_enum_receiver(receiver &flat.Node) ?u32 {
 		}
 	}
 	if receiver.kind == .selector && receiver.children_count > 0 {
-		module_node := tc.a.child_node(receiver, 0)
-		if module_node.kind == .ident {
+		if module_node := tc.child_of_kind(receiver, 0, .ident) {
 			// `mod.Enum`, by the module's name or by the alias that the file
 			// imports it as: `s.Enum` after `import a.b as s`.
 			for qualified in ['${module_node.value}.${receiver.value}',
 				tc.vls_member_name(module_node.value, receiver.value)] {
-				if name_id := flat.source_type_existing_id(qualified) {
-					if name_id in tc.enum_names {
-						return name_id
-					}
+				name_id := flat.source_type_existing_id(qualified) or { continue }
+				if name_id in tc.enum_names {
+					return name_id
 				}
 			}
 		}
@@ -1177,10 +1162,7 @@ fn (tc &TypeChecker) vls_module_member_declaration(module_name string, member st
 	if typ := tc.vls_const_type(qualified) {
 		return 'const ${member} ${tc.vls_type_text(typ)}'
 	}
-	if signature := tc.vls_fn_signature(qualified) {
-		return signature
-	}
-	return tc.vls_type_declaration(qualified)
+	return tc.vls_fn_signature(qualified) or { return tc.vls_type_declaration(qualified) }
 }
 
 // vls_member_name is `module.member` for a member of the module an import
@@ -1262,10 +1244,7 @@ fn (tc &TypeChecker) vls_declared_field_type(type_name_id u32, name string) ?Typ
 // the members of `typ`, or builtin's `array`, `string` and `map` for those types.
 fn (tc &TypeChecker) vls_member_owner(typ Type) ?u32 {
 	base := vls_unwrap_type(typ)
-	if base is Struct {
-		return base.source_type_id()
-	}
-	if base is Interface {
+	if base is Struct || base is Interface {
 		return base.source_type_id()
 	}
 	if base is Array || base is ArrayFixed {
@@ -1312,8 +1291,7 @@ fn (tc &TypeChecker) vls_const_type(name string) ?Type {
 	if name.contains('.') {
 		return tc.const_types[name] or { return none }
 	}
-	qualified := tc.qualify_name(name)
-	return tc.const_types[qualified] or { tc.const_types[name] or { return none } }
+	return tc.const_types[tc.qualify_name(name)] or { tc.const_types[name] or { return none } }
 }
 
 fn (tc &TypeChecker) vls_is_global(name string) bool {
@@ -1423,9 +1401,8 @@ fn (tc &TypeChecker) vls_type_declaration(name string) ?string {
 			texts := variants_source_ids.map(tc.vls_named_type_text(it))
 			return 'type ${short} = ${texts.join(' | ')}'
 		}
-		if parent_source_id := tc.type_aliases.type_id(key) {
-			return 'type ${short} = ${tc.vls_type_text(tc.parse_type(parent_source_id))}'
-		}
+		parent_source_id := tc.type_aliases.type_id(key) or { continue }
+		return 'type ${short} = ${tc.vls_type_text(tc.parse_type(parent_source_id))}'
 	}
 	return none
 }
@@ -1728,10 +1705,7 @@ fn (tc &TypeChecker) vls_type_text(t Type) string {
 		}
 		Unknown {
 			// A type parameter, in a generic body: by its name, `T`.
-			if param := generic_placeholder_from_unknown(t) {
-				return param
-			}
-			return t.name()
+			return generic_placeholder_from_unknown(t) or { return t.name() }
 		}
 		else {
 			return t.name()
@@ -1753,8 +1727,7 @@ fn (tc &TypeChecker) vls_named_type_text(name_id u32) string {
 		return name
 	}
 	index := tc.first_type_declaration_ids[name_id] or { return name }
-	node := tc.a.nodes[index]
-	file := tc.a.source_files[node.pos.id] or { return name }
+	file := tc.a.source_files[tc.a.nodes[index].pos.id] or { return name }
 	// A file without a `module` line belongs to `main`.
 	module_name := tc.file_modules[file.name] or { 'main' }
 	return if module_name == 'main' { 'main.${name}' } else { name }

@@ -394,9 +394,8 @@ fn (tc &TypeChecker) generic_constraints_of(decl flat.Node) map[u32]GenericConst
 			if constraints[i] == 0 {
 				continue
 			}
-			if constraint := tc.generic_constraint(decl, constraints[i]) {
-				interfaces[name] = constraint
-			}
+			constraint := tc.generic_constraint(decl, constraints[i]) or { continue }
+			interfaces[name] = constraint
 		}
 	}
 	if decl.children_count == 0 || !decl.value.contains('.') {
@@ -420,9 +419,8 @@ fn (tc &TypeChecker) generic_constraints_of(decl flat.Node) map[u32]GenericConst
 		if struct_constraints[i] == 0 || name in interfaces {
 			continue
 		}
-		if constraint := tc.generic_constraint(struct_decl, struct_constraints[i]) {
-			interfaces[name] = constraint
-		}
+		constraint := tc.generic_constraint(struct_decl, struct_constraints[i]) or { continue }
+		interfaces[name] = constraint
 	}
 	return interfaces
 }
@@ -443,11 +441,10 @@ fn (tc &TypeChecker) generic_type_decl(name_id u32) ?flat.Node {
 		name_id
 	}
 	for candidate in [qualified_id, name_id, main_base] {
-		if idx := tc.first_type_declaration_ids[candidate] {
-			node := tc.a.nodes[idx]
-			if node.kind in [.struct_decl, .interface_decl, .type_decl] {
-				return node
-			}
+		idx := tc.first_type_declaration_ids[candidate] or { continue }
+		node := tc.a.nodes[idx]
+		if node.kind in [.struct_decl, .interface_decl, .type_decl] {
+			return node
 		}
 	}
 	return none
@@ -610,8 +607,7 @@ fn (tc &TypeChecker) explicit_type_arg_pos(call flat.Node, k int) ?token.Pos {
 				for first < i && (source[first] == ` ` || source[first] == `\t`) {
 					first++
 				}
-				last := vls_blanks_start(source, i)
-				return token.new_span(call.pos.id, first, last)
+				return token.new_span(call.pos.id, first, vls_blanks_start(source, i))
 			}
 			if at_end {
 				return none
@@ -789,8 +785,7 @@ fn (mut tc TypeChecker) check_written_type_constraints(id flat.NodeId, text_id u
 		offset := int(syntax.written_application_offsets()[k])
 		end := offset + application_syntax.byte_len()
 		pos := if text_start := start {
-			node := tc.a.node(id)
-			token.new_span(node.pos.id, text_start + offset, text_start + end)
+			token.new_span(tc.a.node(id).pos.id, text_start + offset, text_start + end)
 		} else {
 			// Where a declaration writes its type, `keyed map[Box[int]]string`: at
 			// `Box`, not at `map`.
@@ -1605,9 +1600,8 @@ fn (tc &TypeChecker) type_param_scope(node flat.Node) TypeParamScope {
 	if texts.len == names.len {
 		for i, text_id in texts {
 			if text_id != 0 {
-				if constraint := tc.generic_constraint(node, text_id) {
-					constraints[names[i]] = constraint
-				}
+				constraint := tc.generic_constraint(node, text_id) or { continue }
+				constraints[names[i]] = constraint
 			}
 		}
 	}
@@ -1703,8 +1697,7 @@ fn (mut tc TypeChecker) check_generic_call_in_body(id flat.NodeId, node flat.Nod
 			if param_id == 0 || param_id !in scope.names {
 				continue
 			}
-			bound_ids := own.map(binding_type_id(binding, it))
-			display_id := subst_generic_text(need.name, bound_ids, own)
+			display_id := subst_generic_text(need.name, own.map(binding_type_id(binding, it)), own)
 			if reason := tc.constraint_unmet_reason(constraints, param_id, need, display_id) {
 				display := flat.source_type_name(display_id)
 				callee := binding.info.name.all_after_last('.')
@@ -1778,10 +1771,8 @@ fn (mut tc TypeChecker) check_inferred_struct_in_body(id flat.NodeId, node flat.
 // or a type.
 fn (tc &TypeChecker) constraint_walk_named_type(name_id u32) Type {
 	syntax := flat.source_type_syntax(name_id)
-	if syntax.trimmed() == name_id && syntax.bare_generic() {
-		if tc.active_generic_param_id(name_id) {
-			return generic_placeholder_type(name_id)
-		}
+	if syntax.trimmed() == name_id && syntax.bare_generic() && tc.active_generic_param_id(name_id) {
+		return generic_placeholder_type(name_id)
 	}
 	return *tc.parse_type(name_id)
 }
@@ -2226,8 +2217,7 @@ fn (tc &TypeChecker) constraint_walk_narrowed(node flat.Node, narrowed []string)
 			name = subject.value
 		}
 	} else if subject.kind == .is_expr && subject.children_count > 0 {
-		left := tc.a.child_node(subject, 0)
-		if left.kind == .ident {
+		if left := tc.child_of_kind(subject, 0, .ident) {
 			name = left.value
 		}
 	}
@@ -2976,9 +2966,8 @@ fn (tc &TypeChecker) constraint_assign_operator_pos(node flat.Node, op string) t
 		start := int(lhs.pos.end)
 		end := int_min(int(rhs.pos.offset), source.len)
 		if start >= 0 && start < end {
-			if relative := source[start..end].index(op) {
-				return token.new_span(lhs.pos.id, start + relative, start + relative + op.len)
-			}
+			relative := source[start..end].index(op) or { return node.pos }
+			return token.new_span(lhs.pos.id, start + relative, start + relative + op.len)
 		}
 	}
 	return node.pos

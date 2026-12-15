@@ -158,8 +158,7 @@ fn inline_asm_goto_labels(source string) []string {
 	block := inline_asm_mask_comments(source)
 	open := inline_asm_index_of(block, 0, block.len, `{`) or { return [] }
 	close := inline_asm_last_index_of(block, open, block.len, `}`) or { return [] }
-	header := util.parse_inline_asm_header(block[..open])
-	if !header.is_goto {
+	if !util.parse_inline_asm_header(block[..open]).is_goto {
 		return []
 	}
 	sections := inline_asm_section_ranges(block, open + 1, close)
@@ -646,8 +645,7 @@ fn inline_asm_intel_defined_flags(name string) u8 {
 }
 
 fn inline_asm_intel_static_shift_count(instruction InlineAsmIntelInstruction, name string, native_width int) int {
-	is_double_shift := inline_asm_intel_mnemonic_is_one_of(name, ['shld', 'shrd'])
-	if !is_double_shift && instruction.args.len == 1 {
+	if !inline_asm_intel_mnemonic_is_one_of(name, ['shld', 'shrd']) && instruction.args.len == 1 {
 		return 1
 	}
 	if instruction.args.len > 0 {

@@ -146,8 +146,7 @@ fn (mut i TypeInterner) own_value(t &Type) Type {
 		MultiReturn {
 			mut types := []Type{cap: t.types.len}
 			for typ in t.types {
-				value := i.own_child_locked(typ)
-				types << *value
+				types << *i.own_child_locked(typ)
 			}
 			Type(MultiReturn{ types: types })
 		}
@@ -332,8 +331,7 @@ fn (mut i TypeInterner) promote_from(start int, scope voidptr) {
 	i.types = []&Type{cap: previous.len}
 	i.entries = []&CanonicalTypeEntry{cap: previous.len}
 	for idx, typ in previous {
-		owned := i.own_value(typ)
-		canonical := new_type_reference(Type(owned))
+		canonical := new_type_reference(Type(i.own_value(typ)))
 		i.types << canonical
 		entry := &CanonicalTypeEntry{ id: TypeId(idx), typ: canonical }
 		i.entries << entry

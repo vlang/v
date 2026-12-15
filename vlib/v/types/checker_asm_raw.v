@@ -256,8 +256,7 @@ fn (t &InlineAsmRawTemplate) span(start int, end int) (int, int) {
 	if end <= start {
 		return t.starts[first], t.starts[first]
 	}
-	last := int_min(int_max(end - 1, 0), t.ends.len - 1)
-	return t.starts[first], t.ends[last]
+	return t.starts[first], t.ends[int_min(int_max(end - 1, 0), t.ends.len - 1)]
 }
 
 // inline_asm_raw_skip_literal returns the offset just past the assembler-level string or

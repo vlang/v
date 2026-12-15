@@ -722,8 +722,7 @@ fn (mut tc TypeChecker) compute_pass2_fn_prep(node flat.Node) Pass2FnPrep {
 // race the shared map across shards for no state change).
 fn (mut tc TypeChecker) collect_pass2_fn_range(start int, end int, mut preps []Pass2FnPrep) {
 	for pi in start .. end {
-		tl_idx := tc.top_level_idx[pi]
-		node := tc.a.nodes[tl_idx]
+		node := tc.a.nodes[tc.top_level_idx[pi]]
 		match node.kind {
 			.file {
 				tc.cur_file = node.value
@@ -811,10 +810,9 @@ fn (tc &TypeChecker) c_abi_fn_ptr_type_trivially_none(typ_id u32, mut seen map[u
 		if name_id in tc.type_alias_c_abi_fns {
 			return false
 		}
-		if target_source_id := tc.type_aliases.type_id(name_id) {
-			if !tc.c_abi_fn_ptr_type_trivially_none(target_source_id, mut seen) {
-				return false
-			}
+		target_source_id := tc.type_aliases.type_id(name_id) or { continue }
+		if !tc.c_abi_fn_ptr_type_trivially_none(target_source_id, mut seen) {
+			return false
 		}
 	}
 	return true
@@ -837,10 +835,8 @@ fn (mut tc TypeChecker) warm_pass2_decl(node flat.Node) {
 		.c_fn_decl {
 			tc.parse_type(node.typ)
 			for i in 0 .. node.children_count {
-				child := tc.a.child_node(&node, i)
-				if child.kind == .param {
-					tc.parse_type(child.typ)
-				}
+				child := tc.child_of_kind(&node, i, .param) or { continue }
+				tc.parse_type(child.typ)
 			}
 		}
 		.interface_decl {
@@ -858,10 +854,8 @@ fn (mut tc TypeChecker) warm_pass2_decl(node flat.Node) {
 					continue
 				}
 				for j in 0 .. f.children_count {
-					child := tc.a.child_node(f, j)
-					if child.kind == .param {
-						tc.parse_type(child.typ)
-					}
+					child := tc.child_of_kind(f, j, .param) or { continue }
+					tc.parse_type(child.typ)
 				}
 			}
 		}
@@ -1384,13 +1378,11 @@ fn pass2_fn_prep_promote_mask(prep &Pass2FnPrep, scope voidptr) u64 {
 	mut mask := u64(0)
 	// A local copy, like the argument of Pass2TypePromotion.promote: the slot
 	// in the lane's own list would always count as lane storage.
-	ret_type := prep.ret_type
-	if type_refers_to_scope(scope, ret_type) {
+	if type_refers_to_scope(scope, prep.ret_type) {
 		mask |= 1
 	}
 	for i in 0 .. prep.ptypes.len {
-		ptype := prep.ptypes[i]
-		if type_refers_to_scope(scope, ptype) {
+		if type_refers_to_scope(scope, prep.ptypes[i]) {
 			mask |= u64(1) << (i + 1)
 		}
 	}
@@ -2040,8 +2032,7 @@ pub fn (mut tc TypeChecker) check_semantics_selected(selected map[string]bool) {
 	mut selected_items := []CheckWorkItem{cap: selected.len}
 	for item in items {
 		node := tc.a.nodes[item.fn_idx]
-		qname := checker_qualified_fn_name(item.module, node.value)
-		if selected[qname] || selected[node.value] {
+		if selected[checker_qualified_fn_name(item.module, node.value)] || selected[node.value] {
 			selected_items << item
 		}
 	}
@@ -2073,8 +2064,7 @@ pub fn (mut tc TypeChecker) check_semantics_reachable(selected map[string]bool) 
 				tc.enter_module(node.value)
 			}
 			.fn_decl {
-				qname := checker_qualified_fn_name(tc.cur_module, node.value)
-				if selected[qname] || selected[node.value] {
+				if selected[checker_qualified_fn_name(tc.cur_module, node.value)] || selected[node.value] {
 					node_id := flat.NodeId(i)
 					tc.check_fn_declaration_name(node_id, node)
 					tc.check_main_fn_signature(node_id, node)
@@ -2156,10 +2146,9 @@ fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_key
 				// An explicit generic call, `helper[int](x)`, keeps its callee an index
 				// expression; the check resolved which function it calls.
 				if name := tc.resolved_call_name(flat.NodeId(i)) {
-					if hits := fn_keys[name] {
-						for cand_idx in hits {
-							alive[cand_idx] = true
-						}
+					hits := fn_keys[name] or { continue }
+					for cand_idx in hits {
+						alive[cand_idx] = true
 					}
 				}
 			}
@@ -4029,11 +4018,10 @@ fn (tc &TypeChecker) clone_local_holds_capturing_closure(fn_idx flat.NodeId, nam
 		if current_name in direct {
 			return true
 		}
-		if sources := alias_sources[current_name] {
-			for source in sources {
-				if source !in visited {
-					work << source
-				}
+		sources := alias_sources[current_name] or { continue }
+		for source in sources {
+			if source !in visited {
+				work << source
 			}
 		}
 	}
@@ -4604,8 +4592,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 	if !fast_valid_build {
 		mut parameter_names := map[string]bool{}
 		for param_id in tc.a.children_of(&node) {
-			param := tc.a.node(param_id)
-			if param.kind == .param {
+			if param := tc.node_of_kind(param_id, .param) {
 				if param.value.len > 0 && param.value != '_' {
 					if parameter_names[param.value] {
 						tc.record_value_error(.duplicate_decl, 'redefinition of parameter `${param.value}`', param_id)
@@ -4949,10 +4936,8 @@ fn (tc &TypeChecker) source_module_declares_type(type_name_id u32) bool {
 	qualified_base := flat.source_type_syntax(type_name_id).generic_base()
 	base_syntax := flat.source_type_syntax(qualified_base)
 	current_module := if tc.cur_module in ['', 'main'] { 'main' } else { tc.cur_module }
-	if flat.source_type_shape(qualified_base).has(.dotted) {
-		if !source_type_id_is_name(base_syntax.qualifier(), current_module) {
-			return false
-		}
+	if flat.source_type_shape(qualified_base).has(.dotted) && !source_type_id_is_name(base_syntax.qualifier(), current_module) {
+		return false
 	}
 	base_name := flat.source_type_name(base_syntax.unqualified())
 	// Ownership is indexed by module, independently of the method's source file.
@@ -5140,8 +5125,7 @@ fn (tc &TypeChecker) guard_binds_mut_param_payload(cond_id flat.NodeId, params m
 fn (tc &TypeChecker) expr_calls_fn_with_duplicate_parameters(id flat.NodeId) bool {
 	node := tc.checked_node(id) or { return false }
 	if node.kind == .call && node.children_count > 0 {
-		callee := tc.a.child_node(node, 0)
-		if callee.kind == .ident {
+		if callee := tc.child_of_kind(node, 0, .ident) {
 			name := (tc.resolved_call_name(id) or { callee.value }).all_after_last('.')
 			if decl_index := tc.fn_decl_short_name_ids[name] {
 				decl := tc.a.node(flat.NodeId(decl_index))
@@ -5202,10 +5186,8 @@ fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
 		if node.kind == .lambda_expr && node.children_count > 0 {
 			mut params := map[string]bool{}
 			for i in 0 .. node.children_count - 1 {
-				param := tc.a.child_node(node, i)
-				if param.kind == .ident {
-					params[param.value] = true
-				}
+				param := tc.child_of_kind(node, i, .ident) or { continue }
+				params[param.value] = true
 			}
 			body_id := tc.a.child(node, node.children_count - 1)
 			if capture_id := tc.lambda_capture_ident(body_id, params, declarations) {
@@ -5296,13 +5278,8 @@ fn (tc &TypeChecker) top_level_file_reads_ident(node flat.Node, name string, dec
 			return true
 		}
 		for i in 0 .. current.children_count {
-			if i % 2 == 0 && current.kind == .decl_assign {
+			if (i % 2 == 0 && current.kind == .decl_assign) || (i == 0 && current.kind == .assign && tc.a.child_node(current, i).kind == .ident) {
 				continue
-			}
-			if i == 0 && current.kind == .assign {
-				if tc.a.child_node(current, i).kind == .ident {
-					continue
-				}
 			}
 			stack << tc.a.child(current, i)
 		}
@@ -5460,11 +5437,10 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 					continue
 				}
 				if current.kind == .array_init {
-					if bound_id := fixed_array_bound_id(current.typ) {
-						if source_type_id_is_name(bound_id, name)
-							|| source_words_contain_name(flat.source_type_syntax(bound_id).symbols(), name) {
-							used_names[name] = true
-						}
+					bound_id := fixed_array_bound_id(current.typ) or { continue }
+					if source_type_id_is_name(bound_id, name)
+						|| source_words_contain_name(flat.source_type_syntax(bound_id).symbols(), name) {
+						used_names[name] = true
 					}
 				}
 			}
@@ -5478,20 +5454,12 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 			write_only_lhs_ids = tc.multi_assign_lhs_ids(current)
 		}
 		for i in 0 .. current.children_count {
-			if current.kind == .for_in_stmt && i < 2 {
+			if (current.kind == .for_in_stmt && i < 2) || (i % 2 == 0 && current.kind == .decl_assign && tc.a.child_node(current, i).kind == .ident) {
 				continue
 			}
-			if i % 2 == 0 && current.kind == .decl_assign {
-				lhs := tc.a.child_node(current, i)
-				if lhs.kind == .ident {
-					continue
-				}
-			}
 			child_id := tc.a.child(current, i)
-			if child_id in write_only_lhs_ids {
-				if tc.a.node(child_id).kind == .ident {
-					continue
-				}
+			if child_id in write_only_lhs_ids && tc.a.node(child_id).kind == .ident {
+				continue
 			}
 			stack << child_id
 		}
@@ -5771,8 +5739,7 @@ fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_p
 	mut last_stmt := flat.empty_node
 	for i := int(node.children_count) - 1; i >= 0; i-- {
 		child_id := tc.a.child(&node, i)
-		child := tc.a.nodes[int(child_id)]
-		if child.kind == .param {
+		if tc.a.nodes[int(child_id)].kind == .param {
 			continue
 		}
 		last_stmt = child_id
@@ -5854,12 +5821,7 @@ fn (mut tc TypeChecker) stmt_is_generic_comptime_return(id flat.NodeId, generic_
 	}
 	// A returning branch only makes completeness specialization-dependent. The
 	// monomorphizer rechecks the selected, pruned branch before emitting it.
-	for i in 0 .. node.children_count {
-		if tc.generic_comptime_branch_terminates(tc.a.child(&node, i)) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(&node).any(tc.generic_comptime_branch_terminates(it))
 }
 
 fn (mut tc TypeChecker) generic_comptime_branch_terminates(id flat.NodeId) bool {
@@ -6330,10 +6292,7 @@ fn (tc &TypeChecker) promote_check_type(typ Type) &Type {
 	if isnil(tc.type_interner) {
 		return new_type_reference(Type(clone_owned_type(typ)))
 	}
-	if canonical := tc.probe_intern_type(typ) {
-		return canonical
-	}
-	return tc.intern_type_reference(typ)
+	return tc.probe_intern_type(typ) or { return tc.intern_type_reference(typ) }
 }
 
 fn par_check_clone_enabled() bool {
@@ -6875,9 +6834,8 @@ fn (mut tc TypeChecker) collect_selected_file_called_fns_walk_parallel(master &T
 	mut reached := []bool{len: n_decls}
 	mut stack := []int{cap: 1024}
 	for name in tc.selected_file_worklist {
-		if di := decls.index[name] {
-			stack << di
-		}
+		di := decls.index[name] or { continue }
+		stack << di
 	}
 	tc.selected_file_worklist.clear()
 	mut reached_count := 0

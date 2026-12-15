@@ -1054,10 +1054,8 @@ fn (tc &TypeChecker) incremental_touches_generics(f IncrementalFunction, generic
 			}
 		}
 		cached_type_ref0 := tc.cached_expr_type_ref(id)
-		if !isnil(cached_type_ref0) {
-			if type_mentions_generic_application(cached_type_ref0) {
-				return true
-			}
+		if !isnil(cached_type_ref0) && type_mentions_generic_application(cached_type_ref0) {
+			return true
 		}
 	}
 	return false
@@ -1220,11 +1218,10 @@ pub fn (tc &TypeChecker) incremental_record(unhandled_start int) string {
 		// Only the unused imports of a file with selective imports read calls.
 		if selective[f.file_id] {
 			for idx in f.item.range_lo .. f.item.fn_idx + 1 {
-				if name := tc.resolved_call_name(flat.NodeId(idx)) {
-					entry.details.calls << IncrementalName{
-						back: f.item.fn_idx - idx
-						name: name
-					}
+				name := tc.resolved_call_name(flat.NodeId(idx)) or { continue }
+				entry.details.calls << IncrementalName{
+					back: f.item.fn_idx - idx
+					name: name
 				}
 			}
 		}
