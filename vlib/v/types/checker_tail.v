@@ -4267,7 +4267,46 @@ fn (mut tc TypeChecker) register_empty_return(id flat.NodeId) {
 
 // check_call validates check call state for types.
 @[direct_array_access]
+fn (mut tc TypeChecker) check_struct_builder_call(id flat.NodeId, node flat.Node) bool {
+	callee := tc.a.node(tc.a.child(&node, 0))
+	if callee.kind == .ident && callee.value == '$struct' {
+		if node.children_count != 1 {
+			tc.record_error(.call_arg_mismatch, '`$struct()` takes no arguments', id)
+		}
+		tc.register_synth_type(id, tc.fn_context.return_type)
+		return true
+	}
+	if callee.kind != .selector || callee.value != 'add_field' {
+		return false
+	}
+	receiver := tc.a.child(callee, 0)
+	if !tc.resolve_type(receiver).is_meta_type() {
+		return false
+	}
+	tc.check_node(receiver)
+	tc.check_builtin_array_mutable_receiver(receiver)
+	if node.children_count != 3 {
+		tc.record_error(.call_arg_mismatch, '`add_field` expects a name and a type', id)
+	} else {
+		name := tc.a.child(&node, 1)
+		typ := tc.a.child(&node, 2)
+		tc.check_node(name)
+		tc.check_node(typ)
+		if tc.resolve_type(name) !is String {
+			tc.record_error(.call_arg_mismatch, 'field name must be a string', name)
+		}
+		if !tc.resolve_type(typ).is_meta_type() && tc.a.node(typ).kind != .typeof_expr {
+			tc.record_error(.call_arg_mismatch, 'expected a field type', typ)
+		}
+	}
+	tc.remember_expr_type(id, builtin_void_type)
+	return true
+}
+
 fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+	if tc.fn_context.return_type.is_meta_type() && tc.check_struct_builder_call(id, node) {
+		return
+	}
 	// The callee's declared value type is asked for up to three times while
 	// this call is resolved (see selector_declared_value_type_at).
 	previous_callee := tc.sel_decl_memo_callee

@@ -69,6 +69,35 @@ fn main() {
 }
 ```
 
+For a fixed layout, return an anonymous struct directly. For a computed layout, start with
+`mut s := $struct()` and call `s.add_field(name, type)` in an ordinary `for` loop. Names must
+be unique V field identifiers. Fields keep their insertion order.
+
+```v
+@[comptime]
+fn point_type() type {
+	return struct { x int }
+}
+
+@[comptime]
+fn columns(n int) type {
+	mut s := $struct()
+	for i in 0 .. n {
+		s.add_field('col_${i}', int)
+	}
+	return s
+}
+
+type Point = $comptime(point_type())
+type Row = $comptime(columns(2))
+
+fn main() {
+	p := Point{ x: 20 }
+	row := Row{ col_0: p.x, col_1: 22 }
+	assert row.col_0 + row.col_1 == 42
+}
+```
+
 Use ordinary formatted interpolation or `.str()` to build strings during meta evaluation.
 Arrays, maps, and default struct strings retain their runtime formatting, including nested
 values and pure V custom `str` methods. Widths and precisions must also be available at compile

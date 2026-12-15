@@ -120,7 +120,7 @@ cannot read C values.
 
 ## Returning a type
 
-An `@[comptime]` function can declare `type` as its return type. Return a type name from each
+An `@[comptime]` function can declare `type` as its return type. Return a type from each
 branch. Use `$comptime(...)` where a declaration needs a type, including an alias, a struct
 field, a parameter, or a function result. All arguments must be known at compile time.
 
@@ -152,6 +152,35 @@ fn main() {
 
 The compiler resolves each call separately. `Word` follows the usual rules for a V type alias.
 A function returning `type` cannot be called at runtime.
+
+For a fixed layout, return an anonymous struct directly. For a computed layout, start with
+`mut s := $struct()` and call `s.add_field(name, type)` in an ordinary `for` loop. Names must
+be unique V field identifiers. Fields keep their insertion order.
+
+```v
+@[comptime]
+fn point_type() type {
+	return struct { x int }
+}
+
+@[comptime]
+fn columns(n int) type {
+	mut s := $struct()
+	for i in 0 .. n {
+		s.add_field('col_${i}', int)
+	}
+	return s
+}
+
+type Point = $comptime(point_type())
+type Row = $comptime(columns(2))
+
+fn main() {
+	p := Point{ x: 20 }
+	row := Row{ col_0: p.x, col_1: 22 }
+	assert row.col_0 + row.col_1 == 42
+}
+```
 
 ## Constructing data
 

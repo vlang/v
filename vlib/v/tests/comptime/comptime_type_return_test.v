@@ -69,3 +69,60 @@ fn test_type_requests_preserve_runtime_generic_branches() {
 	check_generic_value(42)
 	check_generic_value('ok')
 }
+
+@[comptime]
+fn point_type() type {
+	return struct { x int }
+}
+
+@[comptime]
+fn labeled_type() type { return typeof(struct { label string }{}) }
+
+@[comptime]
+fn record_type(names []string) type {
+	mut s := $struct()
+	for name in names {
+		s.add_field(name, int)
+	}
+	s.add_field('label', string)
+	return s
+}
+
+type Point = $comptime(point_type())
+type Labeled = $comptime(labeled_type())
+type Pair = $comptime(record_type(['left', 'right']))
+type Single = $comptime(record_type(['count']))
+
+fn test_comptime_struct_types() {
+	p := Point{ x: 20 }
+	l := Labeled{ label: 'sum' }
+	pair := Pair{ left: p.x, right: 22, label: l.label }
+	single := Single{ count: pair.left + pair.right, label: pair.label }
+	assert single.count == 42
+	assert single.label == 'sum'
+	assert sizeof(Pair) == sizeof(Single) + sizeof(int)
+}
+
+@[comptime]
+fn column_type[T](n int) type {
+	mut s := $struct()
+	for i in 0 .. n {
+		s.add_field('c_${i}', T)
+	}
+	return s
+}
+
+@[comptime]
+fn table_type() type {
+	mut s := $struct()
+	s.add_field('item', column_type[u16](2))
+	return s
+}
+
+type GeneratedTable = $comptime(table_type())
+
+fn test_nested_generated_fields() {
+	r := GeneratedTable{}
+	assert r.item.c_0 == 0
+	assert sizeof(r.item.c_1) == 2
+}

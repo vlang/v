@@ -110,6 +110,7 @@ mut:
 	cur_fn_offset                int = -1
 	unclosed_fn_offset           int = -1 // cur_fn_offset of the last function reported as missing its `}`
 	cur_fn_generic_params        []string
+	inside_type_fn               bool
 	cur_veb_ctx_name             string // source-level name of the active veb request context
 	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
 	has_veb_template             bool
@@ -2384,6 +2385,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	prev_fn := p.cur_fn
 	prev_fn_offset := p.cur_fn_offset
 	prev_fn_generic_params := p.cur_fn_generic_params
+	prev_type_fn := p.inside_type_fn
 	prev_struct := p.cur_struct
 	prev_method_is_static := p.cur_method_is_static
 	prev_veb_ctx_name := p.cur_veb_ctx_name
@@ -2392,6 +2394,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	outer_nested_block_depth := p.nested_block_depth
 	p.cur_fn = name
 	p.cur_fn_generic_params = generic_params
+	p.inside_type_fn = ret_type == 'type'
 	// The declaration's node records `name_pos` as its position, so keying the
 	// names of its skipped bodies on it lets the checker find them again.
 	p.cur_fn_offset = name_pos
@@ -2446,6 +2449,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	p.cur_fn = prev_fn
 	p.cur_fn_offset = prev_fn_offset
 	p.cur_fn_generic_params = prev_fn_generic_params
+	p.inside_type_fn = prev_type_fn
 	p.cur_struct = prev_struct
 	p.cur_method_is_static = prev_method_is_static
 	p.cur_veb_ctx_name = prev_veb_ctx_name
@@ -8500,6 +8504,13 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	}
 	dollar_pos := p.tok_pos
 	p.next() // skip $
+	if p.tok == .key_struct && p.peek() == .lpar {
+		if !p.inside_type_fn && !p.prefs.is_fmt {
+			p.record_diagnostic('`$struct()` requires a compile-time function returning `type`', dollar_pos)
+		}
+		p.next()
+		return p.add_node(flat.Node{ kind: .ident, value: '$struct', pos: p.span_to(dollar_pos) })
+	}
 	if p.prefs.is_fmt
 		&& p.tok in [.key_typeof, .key_sizeof, .key_isreftype, .key_offsetof, .key_dump] {
 		return p.parse_formatter_comptime_call(dollar_pos)
@@ -9809,7 +9820,11 @@ fn (mut p Parser) return_stmt() flat.NodeId {
 			p.next()
 		}
 	}
-	if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
+	if p.inside_type_fn && !p.prefs.is_fmt && p.tok == .key_struct && p.peek() == .lcbr {
+		start := p.tok_pos
+		typ := p.parse_anonymous_aggregate_type(false)
+		ids << p.add_node(flat.Node{ kind: .typeof_expr, source_value: typ, pos: p.span_to(start) })
+	} else if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
 		ids << p.expr(.lowest)
 		for p.tok == .comma {
 			p.next()
@@ -17617,7 +17632,7 @@ fn (mut p Parser) typeof_expr() flat.NodeId {
 	p.check(.lpar)
 	inner := p.expr(.lowest)
 	p.check(.rpar)
-	if p.unsafe_depth == 0 && !p.inside_array_init_type_expr && p.tok != .dot
+	if p.unsafe_depth == 0 && !p.inside_type_fn && !p.inside_array_init_type_expr && p.tok != .dot
 		&& (start == 0 || p.s.src[start - 1] != `$`)
 		&& p.line_nr_for_pos(start) == p.line_nr_for_pos(p.tok_pos) {
 		p.record_warning_span('use e.g. `typeof(expr).name` or `sum_type_instance.type_name()` instead', start, start + 'typeof'.len)
