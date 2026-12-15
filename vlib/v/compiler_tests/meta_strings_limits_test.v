@@ -26,8 +26,7 @@ fn test_meta_formatted_strings_enforce_limits_before_allocating() {
 const result = $comptime(render())
 fn main() { println(result) }
 ')!
-		result := cmdexec.run_with_timeout(@VEXE, ['-meta', '-o', os.join_path(root, 'program.c'),
-			source], 180_000)
+		result := cmdexec.run_with_timeout(@VEXE, ['-o', os.join_path(root, 'program.c'), source], 180_000)
 		os.rmdir_all(root)!
 		assert result.exit_code != 0, expression
 		assert !result.output.contains('timed out'), result.output
@@ -46,8 +45,7 @@ fn main() { println(render(4)) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	result := cmdexec.run_with_timeout(@VEXE, ['-meta', '-o', os.join_path(root, 'program.c'),
-		source], 180_000)
+	result := cmdexec.run_with_timeout(@VEXE, ['-o', os.join_path(root, 'program.c'), source], 180_000)
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('runtime binding `width`'), result.output
 }
@@ -69,8 +67,7 @@ fn main() { assert text == "ok" }
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	result := cmdexec.run_with_timeout(@VEXE, ['-meta', '-o', os.join_path(root, 'program'), 'run',
-		source], 180_000)
+	result := cmdexec.run_with_timeout(@VEXE, ['-o', os.join_path(root, 'program'), 'run', source], 180_000)
 	assert result.exit_code == 0, result.output
 }
 
@@ -90,8 +87,7 @@ fn main() { assert text.starts_with("002a|[1, 2, 3]|") }
 		os.rmdir_all(root) or {}
 	}
 	output := os.join_path(root, 'program')
-	result := cmdexec.run_with_timeout(@VEXE, ['-meta', '-nocache', '-b', 'c', '-o', output, 'run',
-		source], 180_000)
+	result := cmdexec.run_with_timeout(@VEXE, ['-nocache', '-b', 'c', '-o', output, 'run', source], 180_000)
 	assert result.exit_code == 0, result.output
 	c_source := os.read_file(output + '.c')!
 	for line in c_source.split_into_lines() {

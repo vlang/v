@@ -314,7 +314,7 @@ fn test_eval_implicit_slice_clones_match_native_and_comptime() ! {
 		expected += value + '\n'
 	}
 	os.write_file(path, implicit_slice_clone_program + implicit_slice_main(true))!
-	compiled := run_implicit_slice_program(['-meta', '-no-parallel', '-no-prealloc', '-cc', @CCOMPILER,
+	compiled := run_implicit_slice_program(['-no-parallel', '-no-prealloc', '-cc', @CCOMPILER,
 		'-gc', 'none', 'run', path])
 	assert compiled == expected
 	mut runtime := create()
@@ -426,7 +426,7 @@ fn unused_generic_caller() []int {
 fn answer() int { return 42 }
 fn main() { println(\$comptime(answer())) }
 ')!
-	compiled := run_implicit_slice_program(['-meta', '-no-parallel', '-no-prealloc', '-cc', @CCOMPILER,
+	compiled := run_implicit_slice_program(['-no-parallel', '-no-prealloc', '-cc', @CCOMPILER,
 		'-gc', 'none', 'run', path])
 	assert compiled == '42\n'
 }
