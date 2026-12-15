@@ -3378,20 +3378,69 @@ fn c_error_report_url(is_test bool) string {
 
 fn c_error_report_diagnostic(output string) string {
 	// Keep the primary diagnostic and leave the source excerpt printed below it local.
-	for line in output.split_into_lines() {
+	mut apple_undefined_symbols := false
+	lines: for line in output.split_into_lines() {
 		trimmed := line.trim_space()
+		if trimmed.starts_with('Undefined symbols for architecture ') {
+			apple_undefined_symbols = true
+			continue
+		}
+		if apple_undefined_symbols && trimmed.starts_with('"') {
+			if end := trimmed.index('", referenced from:') {
+				diagnostic := c_error_report_linker_message('undefined symbol: ${trimmed[1..end]}')
+				if diagnostic != '' {
+					return diagnostic
+				}
+				continue
+			}
+		}
+		// GNU ld does not prefix unresolved symbols or missing libraries with `error:`.
+		// Retain only the message after the location, never the object/source path.
+		for marker in ['undefined reference to ', 'undefined symbol: ', 'cannot find -l',
+			'library not found for -l', 'unable to find library -l'] {
+			if offset := trimmed.index(marker) {
+				if offset == 0 || trimmed[..offset].ends_with(': ') {
+					if trimmed.contains('|') {
+						continue lines
+					}
+					diagnostic := c_error_report_linker_message(trimmed[offset..])
+					if diagnostic != '' {
+						return diagnostic
+					}
+					// Do not let the generic error extractor return a rejected linker message.
+					continue lines
+				}
+			}
+		}
+		mut diagnostic := ''
 		if trimmed.starts_with('error:') || trimmed.starts_with('error ')
 			|| trimmed.starts_with('fatal error') {
-			return trimmed
+			diagnostic = trimmed
+		} else if offset := trimmed.index(': fatal error') {
+			diagnostic = trimmed[offset + 2..]
+		} else if offset := trimmed.index(': error') {
+			diagnostic = trimmed[offset + 2..]
 		}
-		if offset := trimmed.index(': fatal error') {
-			return trimmed[offset + 2..]
+		if diagnostic.starts_with('error: ld returned ')
+			|| diagnostic.starts_with('error: linker command failed with exit code ') {
+			// The exit summary alone cannot identify a compiler or linker defect.
+			continue
 		}
-		if offset := trimmed.index(': error') {
-			return trimmed[offset + 2..]
+		if diagnostic != '' {
+			return diagnostic
 		}
 	}
 	return ''
+}
+
+fn c_error_report_linker_message(message string) string {
+	// Linker messages can contain an input path instead of a symbol/library name.
+	// Do not upload those, source gutters, or arbitrarily long symbol descriptions.
+	if message.len > 1024 || message.contains('/') || message.contains('\\')
+		|| message.contains('|') {
+		return ''
+	}
+	return 'error: ${message}'
 }
 
 fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, compiler string, output string, is_test bool) {
@@ -4261,14 +4310,7 @@ fn publish_v3_parallel_c_cache_object(local_object string, cache_object string) 
 		os.rm(temporary_path) or {}
 	}
 	os.cp(local_object, temporary_path)!
-	// Both paths are inside the cache directory, so rename cannot fall back to
-	// exposing a partially copied object across filesystems.
-	$if windows {
-		// `os.rename` cannot replace an object that another build published first.
-		os.replace_file(temporary_path, cache_object)!
-	} $else {
-		os.rename(temporary_path, cache_object)!
-	}
+	os.rename(temporary_path, cache_object)!
 }
 
 fn v3_parallel_c_unit_source(header_path string, body string, owner bool, is_shared bool) string {
@@ -13818,7 +13860,6 @@ pub fn run(args []string) {
 	prefs.error_c_std_downgrade = error_downgrade
 	prefs.no_std = no_std
 	c_object_cache_stats.error_c_std_downgrade = error_downgrade
-	prefs.c99 = pref.c_std_is_strict(prefs.c_std, prefs.c_extensions)
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
 	prefs.enable_globals = enable_globals_compat
@@ -30498,10 +30539,11 @@ fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string
 	}
 	// Standard-library dependencies must not resolve through the application's
 	// project root. Importer-local modules and explicit search paths still apply.
-	if project_root.len > 0
+	project_import := project_root.len > 0
 		&& (importing_file.len == 0
 			|| !real_path_is_in_dir(import_dir_real_path(os.dir(importing_file)),
-				import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib')))) {
+				import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib'))))
+	if project_import {
 		if alias_path := resolve_local_module_alias_path(project_root, top_name, mod_name) {
 			return alias_path
 		}
@@ -30517,6 +30559,38 @@ fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string
 		if module_path_has_v_sources(relative_path, prefs) {
 			return relative_path
 		}
+	}
+	if project_import && importing_file.len > 0 {
+		return resolve_project_sibling_module_path(prefs, mod_path, importing_file, project_root)
+	}
+	return ''
+}
+
+// resolve_project_sibling_module_path keeps a project's adjacent modules ahead of
+// vlib even when the entry source is a test in just one of those modules.
+fn resolve_project_sibling_module_path(prefs &pref.Preferences, mod_path string, importing_file string, project_root string) string {
+	importer_dir := import_dir_real_path(os.dir(importing_file))
+	root := import_dir_real_path(project_root)
+	root_prefix := root.trim_right(os.path_separator) + os.path_separator
+	if importer_dir != root && !importer_dir.starts_with(root_prefix) {
+		// Installed dependencies retain their own existing lookup order.
+		return ''
+	}
+	parent := os.dir(importer_dir)
+	if parent == importer_dir || pref.is_module_search_stop_dir(importer_dir)
+		|| pref.is_retired_modules_namespace(parent, prefs.module_resolution_root) {
+		return ''
+	}
+	if parent != root && !parent.starts_with(root_prefix)
+		&& (os.is_file(os.join_path_single(root, 'v.mod'))
+			|| util.is_project_boundary_dir(importer_dir)) {
+		// An inferred entry directory may use its immediate siblings. A manifest
+		// or checkout boundary makes outside siblings separate projects instead.
+		return ''
+	}
+	path := os.join_path_single(parent, mod_path)
+	if module_path_has_v_sources(path, prefs) {
+		return path
 	}
 	return ''
 }

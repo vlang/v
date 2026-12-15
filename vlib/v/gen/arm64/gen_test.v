@@ -122,7 +122,13 @@ fn test_zero_aggregate_uses_address_fallback_past_immediate_range() {
 	mut g := Gen.new(m)
 	g.emit_zero_aggregate(9, large_array, 0)
 	g.materialize_text()
-	assert g.macho.text_data.len == (4096 + 3) * 4
+	// STP covers the first 64 words. STR reaches word 4095 before it needs an address.
+	pairs := 32
+	singles := 4096 - 2 * pairs
+	assert g.macho.text_data.len == (pairs + singles + 3) * 4
+	assert read_u32_le(g.macho.text_data, (pairs - 1) * 4) == asm_stp_offset(xzr, xzr, Reg(9), 62)
+	assert read_u32_le(g.macho.text_data, pairs * 4) == asm_str_imm(xzr, Reg(9), 64)
+	assert read_u32_le(g.macho.text_data, (pairs + singles - 1) * 4) == asm_str_imm(xzr, Reg(9), 4095)
 	last := g.macho.text_data.len - 4
 	assert read_u32_le(g.macho.text_data, last) == asm_str(xzr, Reg(11))
 }
@@ -155,11 +161,9 @@ fn test_global_string_load_copies_both_words() {
 	g.gen_instr(result)
 	g.materialize_text()
 	assert g.macho.relocs.len == 2
-	assert g.macho.text_data.len == 24
-	assert read_u32_le(g.macho.text_data, 8) == asm_ldr(Reg(8), Reg(9))
-	assert read_u32_le(g.macho.text_data, 12) == asm_stur(Reg(8), fp, -16)
-	assert read_u32_le(g.macho.text_data, 16) == asm_ldr_imm(Reg(10), Reg(9), 1)
-	assert read_u32_le(g.macho.text_data, 20) == asm_stur(Reg(10), fp, -8)
+	assert g.macho.text_data.len == 16
+	assert read_u32_le(g.macho.text_data, 8) == asm_ldp_offset(Reg(10), Reg(11), Reg(9), 0)
+	assert read_u32_le(g.macho.text_data, 12) == asm_stp_offset(Reg(10), Reg(11), fp, -2)
 }
 
 fn test_signed_global_load_preserves_width_and_sign() {
