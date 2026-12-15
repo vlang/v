@@ -171,3 +171,38 @@ fn test_json_rejects_unsupported_inputs() {
 		}
 	}
 }
+
+fn test_invalid_record_value_counts() {
+	for record in [Record{ name: 'empty' }, Record{ value: 0.0, bool_value: false },
+		Record{ string_value: '', data_value: []u8{}, sum: 0.0 }] {
+		p := Pack{ records: [record] }
+		if _ := p.encode_json() {
+			assert false, 'invalid JSON record encoded'
+		}
+		if _ := p.encode_cbor() {
+			assert false, 'invalid CBOR record encoded'
+		}
+	}
+	for text in ['[{"n":"empty"}]', '[{"v":0,"vb":false}]', '[{"vs":"","vd":"","s":0}]'] {
+		if _ := decode_json(text) {
+			assert false, text
+		}
+	}
+	// [{}], [{2: 0, 4: false}], [{3: "", 8: h'', 5: 0}]
+	for wire in [[u8(0x81), 0xa0], [u8(0x81), 0xa2, 2, 0, 4, 0xf4],
+		[u8(0x81), 0xa3, 3, 0x60, 8, 0x40, 5, 0]] {
+		if _ := decode_cbor(wire) {
+			assert false, 'invalid CBOR record decoded'
+		}
+	}
+}
+
+fn test_sum_with_and_without_value() ! {
+	p := Pack{ records: [Record{ name: 'a', sum: 0.0 }, Record{ name: 'b', sum: 1.0, value: 0.0 }] }
+	for pack in [decode_json(p.encode_json()!)!, decode_cbor(p.encode_cbor()!)!] {
+		assert pack.records[0].sum or { -1.0 } == 0.0
+		assert pack.records[0].value == none
+		assert pack.records[1].value or { -1.0 } == 0.0
+		assert pack.records[1].sum or { -1.0 } == 1.0
+	}
+}

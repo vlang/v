@@ -29,6 +29,21 @@ pub mut:
 	sum          ?f64
 }
 
+// RFC 8428 section 4.2 permits a missing value only when a sum is present.
+fn (r Record) check_values() ! {
+	mut count := 0
+	if r.value != none { count++ }
+	if r.string_value != none { count++ }
+	if r.bool_value != none { count++ }
+	if r.data_value != none { count++ }
+	if count > 1 {
+		return error('senml: record contains multiple value fields')
+	}
+	if count == 0 && r.sum == none {
+		return error('senml: record requires a value or sum')
+	}
+}
+
 // Pack is a batch of records sharing base fields.
 pub struct Pack {
 pub mut:
@@ -203,6 +218,7 @@ pub fn (p Pack) encode_json() !string {
 	mut sb := strings.new_builder(64)
 	sb.write_string('[')
 	for i, r in p.records {
+		r.check_values()!
 		if i > 0 {
 			sb.write_string(',')
 		}
@@ -253,6 +269,7 @@ pub fn decode_json(text string) !Pack {
 			check_base(key, p.records.len)!
 			apply_field(key, json_to_field_value(any)!, mut p, mut r)!
 		}
+		r.check_values()!
 		p.records << r
 	}
 	return p
@@ -313,6 +330,7 @@ pub fn (p Pack) encode_cbor() ![]u8 {
 	}
 	mut elements := []cbor.Value{}
 	for i, r in p.records {
+		r.check_values()!
 		mut pairs := []cbor.MapPair{}
 		for f in p.record_fields(i, r) {
 			pairs << cbor.MapPair{
@@ -374,6 +392,7 @@ pub fn decode_cbor(data []u8) !Pack {
 			}
 			apply_field(key, cbor_to_field_value(pair.value)!, mut p, mut r)!
 		}
+		r.check_values()!
 		p.records << r
 	}
 	return p
