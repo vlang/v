@@ -11,14 +11,14 @@ import v.ssa
 
 @[inline]
 fn cse_is_pure(op ssa.OpCode) bool {
-	return op in [.add, .sub, .mul, .and_, .or_, .xor, .shl, .ashr, .lshr, .fadd, .fsub, .fmul,
-		.fdiv, .lt, .gt, .le, .ge, .ult, .ugt, .ule, .uge, .eq, .ne, .neg, .zext, .sext, .trunc,
-		.bitcast, .fptoui, .fptosi, .uitofp, .sitofp, .get_element_ptr]
+	return op in [.add, .sub, .mul, .umulh, .and_, .or_, .xor, .shl, .ashr, .lshr, .fadd, .fsub,
+		.fmul, .fdiv, .lt, .gt, .le, .ge, .ult, .ugt, .ule, .uge, .eq, .ne, .neg, .zext, .sext,
+		.trunc, .bitcast, .fptoui, .fptosi, .uitofp, .sitofp, .get_element_ptr]
 }
 
 @[inline]
 fn cse_is_commutative(op ssa.OpCode) bool {
-	return op in [.add, .mul, .and_, .or_, .xor, .eq, .ne, .fadd, .fmul]
+	return op in [.add, .mul, .umulh, .and_, .or_, .xor, .eq, .ne, .fadd, .fmul]
 }
 
 fn cse_key(val_typ ssa.TypeID, instr ssa.Instruction) u64 {

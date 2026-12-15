@@ -107,7 +107,8 @@ $if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (ma
 		}
 		// Set the group in both processes so an immediate parent signal_pgkill
 		// cannot race the child's setpgid. An exec/exit racing this call is harmless.
-		if p.use_pgroup { bf_setpgid(pid, pid) }
+		// A session can only be created by the child itself (see fsys_process_child).
+		if p.use_pgroup && !p.use_setsid { bf_setpgid(pid, pid) }
 		if p.use_stdio_ctl {
 			if !p.has_stdin_path && !inherit_stdin {
 				p.stdio_fd[0] = pipes[1]
@@ -246,7 +247,13 @@ $if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (ma
 			fsys_process_redirect(pipes[3], 1, error_fd)
 			fsys_process_redirect(if p.merge_stdio { pipes[3] } else { pipes[5] }, 2, error_fd)
 		}
-		if p.use_pgroup {
+		if p.use_setsid {
+			// The new session has a new process group too; setpgid() would fail for its leader.
+			err := bf_setsid()
+			if err != 0 {
+				fsys_process_child_fail('os: failed to create a session', err, error_fd)
+			}
+		} else if p.use_pgroup {
 			err := bf_setpgid(0, 0)
 			if err != 0 {
 				fsys_process_child_fail('os: failed to set process group', err, error_fd)

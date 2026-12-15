@@ -1,5 +1,5 @@
 import os
-import rand
+import v.tempname
 import v.cmdexec
 
 fn test_new_compiler_shared_library_exports_only_tagged_functions() {
@@ -27,7 +27,7 @@ fn test_new_compiler_shared_library_exports_only_tagged_functions() {
 	visibility_env := {
 		'VFLAGS': visibility_vflags
 	}
-	workdir := os.join_path(os.vtmp_dir(), 'v_new_shared_visibility_${rand.ulid()}')
+	workdir := os.join_path(os.vtmp_dir(), 'v_new_shared_visibility_${tempname.unique_token()}')
 	os.mkdir_all(workdir)!
 	defer {
 		os.rmdir_all(workdir) or {}

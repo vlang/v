@@ -1,4 +1,4 @@
-import math
+import math.bits
 
 struct Tester {
 	b bool
@@ -95,11 +95,11 @@ fn test_array_of_alias_equality() {
 }
 
 fn test_float_array_equality_uses_element_values() {
-	negative_f32 := [math.f32_from_bits(0x80000000), f32(1)]
+	negative_f32 := [bits.f32_from_bits(0x80000000), f32(1)]
 	positive_f32 := [f32(0), f32(1)]
 	assert negative_f32 == positive_f32
 
-	negative_f64 := [math.copysign(0, -1), 1.0]
+	negative_f64 := [bits.f64_from_bits(0x8000000000000000), 1.0]
 	positive_f64 := [0.0, 1.0]
 	assert negative_f64 == positive_f64
 	assert negative_f64.equals(positive_f64)
@@ -107,7 +107,8 @@ fn test_float_array_equality_uses_element_values() {
 	assert negative_f64 != [0.0]
 	assert [negative_f64] == [positive_f64]
 
-	unordered := [math.nan()]
+	nan := bits.f64_from_bits(0x7ff8000000000001)
+	unordered := [nan]
 	assert unordered != unordered.clone()
 }
 
@@ -120,7 +121,7 @@ fn (box &EqualityBox[T]) to_array() []T {
 }
 
 fn test_float_array_equality_slices_of_generic_method_results() {
-	box := EqualityBox[f64]{ values: [math.copysign(0, -1), 1.0, 2.0] }
+	box := EqualityBox[f64]{ values: [bits.f64_from_bits(0x8000000000000000), 1.0, 2.0] }
 	other := EqualityBox[f64]{ values: [0.0, 1.0, 2.0] }
 	assert box.to_array()[0..2] == [0.0, 1.0]
 	assert [1.0, 2.0] == box.to_array()[1..3]
