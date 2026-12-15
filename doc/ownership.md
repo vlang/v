@@ -149,6 +149,7 @@ The integer and floating-point endian readers in `encoding.binary` borrow their 
 Hex encoding and decoding borrow their input byte array or string.
 Base64 encoding and decoding borrow their input byte array or string.
 CSV writers borrow the record array when serializing its fields.
+`os.exec()` borrows its command argument array, allowing callers to reuse it.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
