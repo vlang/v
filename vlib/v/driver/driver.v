@@ -17368,6 +17368,10 @@ pub fn run(args []string) {
 			})
 			b.step('ssa build')
 			if is_prod {
+				// Keep direct calls for the WASM sqrt instructions. Inlining
+				// math.sqrtf would promote the argument and call math.sqrt.
+				m.noinline_fns['math.sqrt'] = true
+				m.noinline_fns['math.sqrtf'] = true
 				optimize.optimize(mut m)
 				b.step('optimize')
 			}
