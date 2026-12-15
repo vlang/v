@@ -10890,6 +10890,12 @@ fn checker_qualified_fn_name(mod string, name string) string {
 	return '${mod}.${name}'
 }
 
+fn (mut tc TypeChecker) annotate_children(node &flat.Node) {
+	for i in 0 .. node.children_count {
+		tc.annotate_node(tc.a.child(node, i))
+	}
+}
+
 // annotate_node supports annotate node handling for TypeChecker.
 fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 	mut pending := [id]
@@ -10993,9 +10999,7 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 			.assign, .selector_assign, .index_assign {
 				if node.children_count > 0
 					&& tc.annotation_storage_path_has_unknown(tc.a.child(&node, 0)) {
-					for i in 0 .. node.children_count {
-						tc.annotate_node(tc.a.child(&node, i))
-					}
+					tc.annotate_children(&node)
 					continue
 				}
 				tc.annotate_assign_expected_exprs(node)
@@ -11009,9 +11013,7 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 					if dsl_name.len > 0 {
 						tc.push_array_dsl_scope(node, dsl_name)
 					}
-					for i in 0 .. node.children_count {
-						tc.annotate_node(tc.a.child(&node, i))
-					}
+					tc.annotate_children(&node)
 					// Keep the return type specialized from the call's own arguments;
 					// the open signature (`fn load[T](value &T) T`) would leave a local
 					// such as `value := load(&x)` unknown for later calls in the body.
@@ -11027,9 +11029,7 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 				// The call annotation above records a more precise return type for
 				// contextual builtins such as `map.move()`. Avoid replacing it with
 				// the parser's broad `map`/`array` placeholder below.
-				for i in 0 .. node.children_count {
-					tc.annotate_node(tc.a.child(&node, i))
-				}
+				tc.annotate_children(&node)
 				continue
 			}
 			.index {
@@ -11039,9 +11039,7 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 				}
 				if node.children_count > 0
 					&& type_contains_unknown(tc.resolve_type(tc.a.child(&node, 0))) {
-					for i in 0 .. node.children_count {
-						tc.annotate_node(tc.a.child(&node, i))
-					}
+					tc.annotate_children(&node)
 					continue
 				}
 			}
@@ -12268,7 +12266,14 @@ fn (tc &TypeChecker) in_check_range(idx int) bool {
 	return idx >= tc.check_range_lo && idx <= tc.check_range_hi
 }
 
-// cached_expr_type supports cached expr type handling for TypeChecker.
+// Probes never publish their observations. Parallel workers can only write
+// dense slots that already exist and belong to their current function.
+@[inline]
+fn (tc &TypeChecker) needs_sparse_node_write(idx int, capacity int) bool {
+	return !isnil(tc.storage_query_probe) || (tc.parallel_check_sparse
+		&& (!tc.in_check_range(idx) || idx >= capacity))
+}
+
 // invalidate_checked_expr_type drops the cached checked type for one node the
 // transformer rewrote in place, so a trust_checked_expr_types resolve cannot
 // return the pre-rewrite type (see resolve_type). Rewrites target ids inside
@@ -12339,29 +12344,13 @@ fn (tc &TypeChecker) cached_expr_type_ref(id flat.NodeId) &Type {
 @[direct_array_access]
 fn (tc &TypeChecker) cached_expr_type_ref_sparse(id flat.NodeId) &Type {
 	idx := int(id)
-	if !isnil(tc.storage_query_probe) {
-		if typ := tc.sparse_expr_type_values[idx] { return new_type_reference(typ) }
-		if !isnil(tc.storage_query_probe.read_base) {
-			base := tc.storage_query_probe.read_base.cached_expr_type_ref(id)
-			if isnil(base) {
-				return unsafe { nil }
-			}
-			return base
-		}
-		return unsafe { nil }
-	}
-	if tc.parallel_check_sparse {
-		if tc.in_check_range(idx) {
-			if idx < tc.expr_type_set.len && tc.expr_type_set[idx] {
-				return tc.expr_type_values[idx]
-			}
+	if typ := tc.sparse_expr_type_values[idx] { return new_type_reference(typ) }
+	if !isnil(tc.storage_query_probe) && !isnil(tc.storage_query_probe.read_base) {
+		base := tc.storage_query_probe.read_base.cached_expr_type_ref(id)
+		if isnil(base) {
 			return unsafe { nil }
 		}
-		if typ := tc.sparse_expr_type_values[idx] { return new_type_reference(typ) }
-		return unsafe { nil }
-	}
-	if idx >= 0 && idx < tc.expr_type_set.len && tc.expr_type_set[idx] {
-		return tc.expr_type_values[idx]
+		return base
 	}
 	return unsafe { nil }
 }
@@ -12385,13 +12374,7 @@ fn (tc &TypeChecker) cached_resolved_call(id flat.NodeId) ?SymbolId {
 			return sym
 		}
 	}
-	if tc.parallel_check_sparse {
-		if tc.in_check_range(idx) {
-			if idx < tc.resolved_call_set.len && tc.resolved_call_set[idx] {
-				return tc.resolved_calls[idx]
-			}
-			return none
-		}
+	if tc.parallel_check_sparse && !tc.in_check_range(idx) {
 		return tc.sparse_resolved_calls[idx] or { none }
 	}
 	if idx >= 0 && idx < tc.resolved_call_set.len && tc.resolved_call_set[idx] {
@@ -12978,16 +12961,7 @@ fn (mut tc TypeChecker) remember_resolved_call(id flat.NodeId, name string) {
 	}
 	sym := flat.source_type_id(name)
 	tc.record_direct_dependency(sym)
-	if !isnil(tc.storage_query_probe) {
-		tc.sparse_resolved_calls[idx] = sym
-		return
-	}
-	if tc.parallel_check_sparse {
-		if tc.in_check_range(idx) && idx < tc.resolved_calls.len {
-			tc.resolved_calls[idx] = sym
-			tc.resolved_call_set[idx] = true
-			return
-		}
+	if tc.needs_sparse_node_write(idx, tc.resolved_calls.len) {
 		tc.sparse_resolved_calls[idx] = sym
 		return
 	}
@@ -12997,7 +12971,9 @@ fn (mut tc TypeChecker) remember_resolved_call(id flat.NodeId, name string) {
 	if idx < tc.resolved_calls.len {
 		tc.resolved_calls[idx] = sym
 		tc.resolved_call_set[idx] = true
-		tc.note_check_tail_write(idx)
+		if !tc.parallel_check_sparse {
+			tc.note_check_tail_write(idx)
+		}
 	}
 }
 
@@ -13066,21 +13042,8 @@ fn (mut tc TypeChecker) remember_expr_type(id flat.NodeId, typ Type) {
 	cached_typ := if kind == .infix { tc.widen_mixed_integer_expr_type(id, typ) } else { typ }
 	if should_cache_expr_type(kind, cached_typ) {
 		idx := int(id)
-		if !isnil(tc.storage_query_probe) {
-			tc.sparse_expr_type_values[idx] = cached_typ
-			return
-		}
-		if idx < tc.fork_expr_type_base {
-			// The shared prefix must never retain types from this fork's arena.
-			tc.sparse_expr_type_values[idx] = cached_typ
-			return
-		}
-		if tc.parallel_check_sparse {
-			if tc.in_check_range(idx) && idx < tc.expr_type_values.len {
-				tc.expr_type_values[idx] = tc.intern_type_reference(cached_typ)
-				tc.expr_type_set[idx] = true
-				return
-			}
+		// The shared prefix must never retain types from this fork's arena.
+		if idx < tc.fork_expr_type_base || tc.needs_sparse_node_write(idx, tc.expr_type_values.len) {
 			tc.sparse_expr_type_values[idx] = cached_typ
 			return
 		}
@@ -13090,7 +13053,9 @@ fn (mut tc TypeChecker) remember_expr_type(id flat.NodeId, typ Type) {
 		if idx < tc.expr_type_values.len {
 			tc.expr_type_values[idx] = tc.intern_type_reference(cached_typ)
 			tc.expr_type_set[idx] = true
-			tc.note_check_tail_write(idx)
+			if !tc.parallel_check_sparse {
+				tc.note_check_tail_write(idx)
+			}
 		}
 	} else if tc.keep_placeholder_types && typ is Unknown {
 		if typ.placeholder != 0 {
@@ -13109,14 +13074,13 @@ fn should_cache_expr_type(kind flat.NodeKind, typ &Type) bool {
 		// so its type is kept, while other unknowns may still be resolved later.
 		return typ.reason == unresolved_name_reason
 	}
-	if typ is Array || typ is ArrayFixed || typ is Map || typ is Pointer || typ is FnType
-		|| typ is OptionType || typ is ResultType || typ is Struct || typ is Interface
-		|| typ is Enum || typ is SumType || typ is Alias || typ is MultiReturn {
+	if kind !in [.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal,
+		.nil_literal] {
 		return true
 	}
-	kind_id := int(kind)
-	return kind_id != 1 && kind_id != 2 && kind_id != 3 && kind_id != 4 && kind_id != 5
-		&& kind_id != 28
+	return typ is Array || typ is ArrayFixed || typ is Map || typ is Pointer || typ is FnType
+		|| typ is OptionType || typ is ResultType || typ is Struct || typ is Interface
+		|| typ is Enum || typ is SumType || typ is Alias || typ is MultiReturn
 }
 
 // check_semantics validates check semantics state for types.
@@ -22655,11 +22619,6 @@ fn (tc &TypeChecker) match_enum_condition_field(cond &flat.Node, enum_name_id u3
 	return none
 }
 
-// node_kind_id supports node kind id handling for types.
-fn node_kind_id(node flat.Node) int {
-	return int(node.kind)
-}
-
 struct ComptimeStaticFieldCase {
 	name          string
 	typ           u32
@@ -23940,9 +23899,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	}
 	if node.kind == .defer_stmt && loop_kind == 'fields'
 		&& tc.comptime_subtree_references_var(id, var_name) {
-		for i in 0 .. node.children_count {
-			tc.check_generic_body_node_global_shadowing(tc.a.child(&node, i))
-		}
+		tc.check_children_for_global_shadowing(&node)
 		tc.record_deferred_comptime_field_errors(id, var_name)
 		return
 	}
@@ -24089,9 +24046,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		return
 	}
 	if node.kind in [.assign, .selector_assign, .index_assign] {
-		for i in 0 .. node.children_count {
-			tc.check_generic_body_node_global_shadowing(tc.a.child(&node, i))
-		}
+		tc.check_children_for_global_shadowing(&node)
 		tc.check_comptime_static_assignment(node, var_name, field_cases)
 		return
 	}

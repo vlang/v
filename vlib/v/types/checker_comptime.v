@@ -2375,6 +2375,12 @@ fn (tc &TypeChecker) const_decl_is_in_top_level_comptime(id flat.NodeId) bool {
 	return true
 }
 
+fn (mut tc TypeChecker) check_children(node &flat.Node) {
+	for i in 0 .. node.children_count {
+		tc.check_node(tc.a.child(node, i))
+	}
+}
+
 // check_node validates check node state for types.
 @[direct_array_access; inline]
 fn (mut tc TypeChecker) check_node(id flat.NodeId) {
@@ -2389,20 +2395,12 @@ fn (mut tc TypeChecker) check_node(id flat.NodeId) {
 	// Leaf nodes cannot recurse. Keep them out of the large statement checker
 	// and its re-entry bookkeeping; their diagnostics still run on every visit.
 	node := tc.a.node(id)
-	if node.kind == .string_literal {
-		tc.check_string_literal_node(id, *node)
-		return
+	match node.kind {
+		.string_literal { tc.check_string_literal_node(id, *node) }
+		.int_literal { tc.check_untyped_integer_literal_overflow(id) }
+		.float_literal, .bool_literal, .char_literal, .nil_literal, .none_expr {}
+		else { tc.check_nonliteral_node(id) }
 	}
-	kind_id := int(node.kind)
-	if kind_id == 1 {
-		tc.check_untyped_integer_literal_overflow(id)
-		return
-	}
-	if kind_id == 2 || kind_id == 3 || kind_id == 4 || kind_id == 5 || kind_id == 28
-		|| kind_id == 29 {
-		return
-	}
-	tc.check_nonliteral_node(id)
 }
 
 fn (mut tc TypeChecker) check_string_literal_node(id flat.NodeId, node flat.Node) {
@@ -2414,23 +2412,13 @@ fn (mut tc TypeChecker) check_string_literal_node(id flat.NodeId, node flat.Node
 
 fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 	idx := int(id)
-	if tc.parallel_check_sparse {
-		if tc.in_check_range(idx) && idx < tc.checking_nodes.len {
-			if tc.checking_nodes[idx] {
-				return
-			}
-			tc.checking_nodes[idx] = true
-			defer {
-				tc.checking_nodes[idx] = false
-			}
-		} else {
-			if tc.sparse_checking_nodes[idx] {
-				return
-			}
-			tc.sparse_checking_nodes[idx] = true
-			defer {
-				tc.sparse_checking_nodes.delete(idx)
-			}
+	if tc.parallel_check_sparse && (!tc.in_check_range(idx) || idx >= tc.checking_nodes.len) {
+		if tc.sparse_checking_nodes[idx] {
+			return
+		}
+		tc.sparse_checking_nodes[idx] = true
+		defer {
+			tc.sparse_checking_nodes.delete(idx)
 		}
 	} else {
 		if idx >= tc.checking_nodes.len {
@@ -2467,7 +2455,6 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		}
 		return
 	}
-	kind_id := node_kind_id(node)
 	// A function literal's return type names its own parameters; it is checked
 	// after they are bound, in check_fn_literal.
 	if node.kind != .fn_literal {
@@ -2495,9 +2482,7 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 	}
 	if node.kind == .const_decl {
 		if tc.const_decl_is_in_top_level_comptime(id) {
-			for i in 0 .. node.children_count {
-				tc.check_node(tc.a.child(&node, i))
-			}
+			tc.check_children(&node)
 			return
 		}
 		tc.record_error_at(.duplicate_decl, 'const can only be defined at the top level (outside of functions)', id, token.new_span(node.pos.id, node.pos.offset, node.pos.offset + 5))
@@ -2517,273 +2502,195 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		}
 		return
 	}
-	if kind_id == 45 {
-		tc.check_block(id, node)
-		return
-	}
-	if node.kind == .comptime_if {
-		tc.check_comptime_if(id, node)
-		return
-	}
-	if node.kind == .comptime_for {
-		// The body references the loop variable (`field.name`, `field.typ_text()`, ...) which only
-		// exists once the transformer unrolls the loop against a concrete type, so it cannot
-		// be type-checked here. Validate the known compile-time member surface, then skip it;
-		// the unrolled statements are concrete.
-		tc.check_comptime_for_global_shadowing(id, node)
-		tc.check_comptime_for_members(id, node)
-		return
-	}
-	if node.kind == .asm_stmt {
-		tc.check_asm_stmt(id, node)
-		return
-	}
-	if node.kind == .sql_expr {
-		tc.check_sql_expr(id, node)
-		return
-	}
-	if node.kind == .lock_expr {
-		tc.check_lock_expr(id, node)
-		return
-	}
-	if kind_id == 46 {
-		tc.check_for_stmt(id, node)
-		return
-	}
-	if kind_id == 47 {
-		tc.check_for_in_stmt(node)
-		return
-	}
-	if kind_id == 41 {
-		tc.check_decl_assign(id, node)
-		return
-	}
-	if kind_id == 40 || kind_id == 42 || kind_id == 43 {
-		tc.check_assign(id, node)
-		return
-	}
-	if kind_id == 44 {
-		tc.check_return(id, node)
-		return
-	}
-	if kind_id == 12 {
-		tc.check_call(id, node)
-		if tc.errors.len > 0 {
-			tc.mark_unresolved_receiver_call(id, node)
+	match node.kind {
+		.block { tc.check_block(id, node) }
+		.comptime_if { tc.check_comptime_if(id, node) }
+		.comptime_for {
+			// The body references the loop variable (`field.name`, `field.typ_text()`, ...) which only
+			// exists once the transformer unrolls the loop against a concrete type, so it cannot
+			// be type-checked here. Validate the known compile-time member surface, then skip it;
+			// the unrolled statements are concrete.
+			tc.check_comptime_for_global_shadowing(id, node)
+			tc.check_comptime_for_members(id, node)
 		}
-		return
-	}
-	if kind_id == 21 {
-		tc.check_fn_literal(id, node)
-		return
-	}
-	if kind_id == 32 {
-		tc.check_lambda_expr(id, node)
-		return
-	}
-	if kind_id == 15 {
-		tc.check_if_expr(id, node)
-		return
-	}
-	if kind_id == 22 {
-		tc.check_or_expr(id, node)
-		return
-	}
-	if kind_id == 50 {
-		tc.check_match_stmt(id, node)
-		return
-	}
-	if kind_id == 37 {
-		tc.check_is_expr(id, node)
-		return
-	}
-	if kind_id == 10 {
-		tc.check_postfix(id, node)
-		return
-	}
-	if kind_id == 16 || kind_id == 26 {
-		tc.check_struct_init(id, node)
-		return
-	}
-	if kind_id == 13 {
-		tc.check_selector(id, node)
-		$if ownership ? {
-			tc.ownership_check_expr(id)
-		}
-		return
-	}
-	if kind_id == 14 {
-		tc.check_index(id, node)
-		$if ownership ? {
-			tc.ownership_check_expr(id)
-		}
-		return
-	}
-	if kind_id == 7 {
-		tc.check_ident(id, node)
-		return
-	}
-	if node.kind == .defer_result {
-		tc.check_defer_result(id, node)
-		return
-	}
-	if node.kind == .cast_expr {
-		tc.check_cast_expr(id, node)
-		return
-	}
-	if node.kind == .prefix {
-		tc.check_prefix_expr(id, node)
-		return
-	}
-	if node.kind == .as_expr {
-		tc.check_as_expr(id, node)
-		return
-	}
-	if node.kind == .sizeof_expr {
-		if node.children_count > 0 {
-			if tc.sizeof_arg_is_type(node) {
-				return
+		.asm_stmt { tc.check_asm_stmt(id, node) }
+		.sql_expr { tc.check_sql_expr(id, node) }
+		.lock_expr { tc.check_lock_expr(id, node) }
+		.for_stmt { tc.check_for_stmt(id, node) }
+		.for_in_stmt { tc.check_for_in_stmt(node) }
+		.decl_assign { tc.check_decl_assign(id, node) }
+		.assign, .selector_assign, .index_assign { tc.check_assign(id, node) }
+		.return_stmt { tc.check_return(id, node) }
+		.call {
+			tc.check_call(id, node)
+			if tc.errors.len > 0 {
+				tc.mark_unresolved_receiver_call(id, node)
 			}
-			tc.check_node(tc.a.child(&node, 0))
+		}
+		.fn_literal { tc.check_fn_literal(id, node) }
+		.lambda_expr { tc.check_lambda_expr(id, node) }
+		.if_expr { tc.check_if_expr(id, node) }
+		.or_expr { tc.check_or_expr(id, node) }
+		.match_stmt { tc.check_match_stmt(id, node) }
+		.is_expr { tc.check_is_expr(id, node) }
+		.postfix { tc.check_postfix(id, node) }
+		.struct_init, .assoc { tc.check_struct_init(id, node) }
+		.selector {
+			tc.check_selector(id, node)
+			$if ownership ? {
+				tc.ownership_check_expr(id)
+			}
+		}
+		.index {
+			tc.check_index(id, node)
+			$if ownership ? {
+				tc.ownership_check_expr(id)
+			}
+		}
+		.ident { tc.check_ident(id, node) }
+		.defer_result { tc.check_defer_result(id, node) }
+		.cast_expr { tc.check_cast_expr(id, node) }
+		.prefix { tc.check_prefix_expr(id, node) }
+		.as_expr { tc.check_as_expr(id, node) }
+		.sizeof_expr { tc.check_sizeof_expr_node(id, node) }
+		.in_expr { tc.check_in_expr(id, node) }
+		.dump_expr { tc.check_dump_expr(node) }
+		.assert_stmt { tc.check_assert_stmt(node) }
+		.array_init { tc.check_array_init_node(id, node) }
+		.select_stmt { tc.check_select_stmt(node) }
+		.defer_stmt { tc.check_defer_stmt_node(id, node) }
+		.spawn_expr { tc.check_spawn_expr(id, node) }
+		.string_interp { tc.check_string_interp_node(id, node) }
+		else { tc.check_node_with_children(id, node) }
+	}
+}
+
+fn (mut tc TypeChecker) check_sizeof_expr_node(id flat.NodeId, node flat.Node) {
+	if node.children_count > 0 {
+		if tc.sizeof_arg_is_type(node) {
 			return
 		}
-		if flat.source_type_syntax(node.source_value_id()).named_type() && !tc.type_name_known(node.source_value_id())
-			&& !tc.sizeof_value_selector_known(node.value_text())
-			&& !tc.sizeof_is_comptime_reflection_var(id, node.value_text()) {
-			pos := tc.sizeof_type_diagnostic_pos(id, node.value_text())
-			if node.value_text().len == 1 {
-				// v1 classifies a lone unresolved generic-looking placeholder
-				// in sizeof as a cgen error.
-				tc.record_error_severity_at(.compile_error, 'unknown type `${node.value_text()}`', id, pos, 'cgen error:')
+		tc.check_node(tc.a.child(&node, 0))
+		return
+	}
+	if flat.source_type_syntax(node.source_value_id()).named_type() && !tc.type_name_known(node.source_value_id())
+		&& !tc.sizeof_value_selector_known(node.value_text())
+		&& !tc.sizeof_is_comptime_reflection_var(id, node.value_text()) {
+		pos := tc.sizeof_type_diagnostic_pos(id, node.value_text())
+		if node.value_text().len == 1 {
+			// v1 classifies a lone unresolved generic-looking placeholder
+			// in sizeof as a cgen error.
+			tc.record_error_severity_at(.compile_error, 'unknown type `${node.value_text()}`', id, pos, 'cgen error:')
+		} else {
+			tc.record_error_at(.unknown_type, tc.unknown_type_message(node.value_text(), id), id, pos)
+		}
+	}
+}
+
+fn (mut tc TypeChecker) check_array_init_node(id flat.NodeId, node flat.Node) {
+	tc.check_missing_array_init_interface_type_args(id, node)
+	tc.check_array_init(id, node)
+	array_type := unalias_type(tc.resolve_type(id))
+	if array_type is Array && tc.array_init_may_allocate(node) {
+		tc.warn_alloc('array initialization', id, node.pos)
+	}
+	if array_type is Array || array_type is ArrayFixed {
+		// `[]datatypes.Set[S]{len: 1}` stores maps with a struct key.
+		mut seen := []u32{}
+		if key := tc.unsupported_struct_map_key(array_type, mut seen, 0) {
+			tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, node.pos)
+		}
+	}
+	$if ownership ? {
+		if !tc.ownership_aggregate_consumption_deferred(id) {
+			tc.ownership_consume_array_init_expr(node)
+		}
+	}
+}
+
+fn (mut tc TypeChecker) check_defer_stmt_node(id flat.NodeId, node flat.Node) {
+	if node.value.starts_with('invalid:') {
+		mode := node.value.all_after(':')
+		tc.record_error_at(.unknown_ident, 'unknown `defer` mode: `${mode}`', id, tc.defer_mode_diagnostic_pos(node, mode))
+		return
+	}
+	if node.value == 'function' && tc.fn_context.node_id >= 0 {
+		if tc.lock_depth > 0 {
+			tc.record_error_at(.assignment_mismatch, '`defer(fn)`s are not allowed in lock statements', id, node.pos)
+		} else if tc.cur_scope != unsafe { nil }
+			&& voidptr(tc.cur_scope.parent) == voidptr(tc.file_scope)
+			&& !tc.current_fn_has_invalid_defer_mode() {
+			tc.record_warning_at(.assignment_mismatch, '`defer` is already in function scope; just use `defer {` instead', id, node.pos)
+		}
+	}
+	unsafe_alias_state := tc.fn_context.unsafe_reference_alias_owners.clone()
+	pointer_alias_state :=
+		snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
+	$if ownership ? {
+		tc.ownership_check_defer_stmt(id, node)
+	} $else {
+		tc.check_defer_stmt(node)
+	}
+	tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_state.clone()
+	tc.fn_context.pointer_binding_value_keys =
+		snapshot_pointer_binding_value_keys(pointer_alias_state)
+}
+
+fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node) {
+	mut specialized_invalid_selector := false
+	for i in 0 .. node.children_count {
+		part_id := tc.a.child(&node, i)
+		part := tc.a.node(part_id)
+		expr_id := if part.kind == .directive && part.value == 'string_interp_format'
+			&& part.children_count > 0 {
+			tc.a.child(part, 0)
+		} else {
+			part_id
+		}
+		tc.check_node(expr_id)
+		if access := tc.unlocked_shared_read_access(expr_id) {
+			tc.record_error_at(.call_arg_mismatch, '`${access.name}` is `shared` and must be `rlock`ed or `lock`ed to be used as non-mut interpolation object', expr_id, access.pos)
+		}
+		expr := tc.a.node(expr_id)
+		expr_type := tc.resolve_type(expr_id)
+		invalid_selector := expr.kind == .selector && expr.children_count > 0
+			&& tc.resolve_type(tc.a.child(expr, 0)) !is Unknown
+			&& tc.selector_type(expr_id, *expr) == none
+		undefined_self_reference := expr_type is Unknown && expr.kind == .ident
+			&& tc.errors.any(it.node == expr_id && it.msg.starts_with('undefined variable:'))
+		if (expr_type is Void && !tc.expr_subtree_has_undefined_variable_error(expr_id))
+			|| (expr_type is MultiReturn && expr_type.types.len == 0)
+			|| invalid_selector
+			|| (expr_type is Unknown && expr.kind == .ident && tc.cur_scope.lookup_id(expr.name_id()) == none
+				&& !undefined_self_reference) {
+			message := if expr.kind == .ident && tc.ident_is_mutable_lvalue(expr.value) {
+				'no known default format for type `void`'
 			} else {
-				tc.record_error_at(.unknown_type, tc.unknown_type_message(node.value_text(), id), id, pos)
+				'expression does not return a value'
 			}
-		}
-		return
-	}
-	if node.kind == .in_expr {
-		tc.check_in_expr(id, node)
-		return
-	}
-	if node.kind == .dump_expr {
-		tc.check_dump_expr(node)
-		return
-	}
-	if node.kind == .assert_stmt {
-		tc.check_assert_stmt(node)
-		return
-	}
-	if node.kind == .array_init {
-		tc.check_missing_array_init_interface_type_args(id, node)
-		tc.check_array_init(id, node)
-		array_type := unalias_type(tc.resolve_type(id))
-		if array_type is Array && tc.array_init_may_allocate(node) {
-			tc.warn_alloc('array initialization', id, node.pos)
-		}
-		if array_type is Array || array_type is ArrayFixed {
-			// `[]datatypes.Set[S]{len: 1}` stores maps with a struct key.
-			mut seen := []u32{}
-			if key := tc.unsupported_struct_map_key(array_type, mut seen, 0) {
-				tc.record_error_at(.unknown_type, 'map key type `${key.name()}` not supported', id, node.pos)
-			}
-		}
-		$if ownership ? {
-			if !tc.ownership_aggregate_consumption_deferred(id) {
-				tc.ownership_consume_array_init_expr(node)
-			}
-		}
-		return
-	}
-	if node.kind == .select_stmt {
-		tc.check_select_stmt(node)
-		return
-	}
-	if node.kind == .defer_stmt {
-		if node.value.starts_with('invalid:') {
-			mode := node.value.all_after(':')
-			tc.record_error_at(.unknown_ident, 'unknown `defer` mode: `${mode}`', id, tc.defer_mode_diagnostic_pos(node, mode))
-			return
-		}
-		if node.value == 'function' && tc.fn_context.node_id >= 0 {
-			if tc.lock_depth > 0 {
-				tc.record_error_at(.assignment_mismatch, '`defer(fn)`s are not allowed in lock statements', id, node.pos)
-			} else if tc.cur_scope != unsafe { nil }
-				&& voidptr(tc.cur_scope.parent) == voidptr(tc.file_scope)
-				&& !tc.current_fn_has_invalid_defer_mode() {
-				tc.record_warning_at(.assignment_mismatch, '`defer` is already in function scope; just use `defer {` instead', id, node.pos)
-			}
-		}
-		unsafe_alias_state := tc.fn_context.unsafe_reference_alias_owners.clone()
-		pointer_alias_state :=
-			snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
-		$if ownership ? {
-			tc.ownership_check_defer_stmt(id, node)
-		} $else {
-			tc.check_defer_stmt(node)
-		}
-		tc.fn_context.unsafe_reference_alias_owners = unsafe_alias_state.clone()
-		tc.fn_context.pointer_binding_value_keys =
-			snapshot_pointer_binding_value_keys(pointer_alias_state)
-		return
-	}
-	if node.kind == .spawn_expr {
-		tc.check_spawn_expr(id, node)
-		return
-	}
-	if node.kind == .string_interp {
-		mut specialized_invalid_selector := false
-		for i in 0 .. node.children_count {
-			part_id := tc.a.child(&node, i)
-			part := tc.a.node(part_id)
-			expr_id := if part.kind == .directive && part.value == 'string_interp_format'
-				&& part.children_count > 0 {
-				tc.a.child(part, 0)
+			mut diagnostic_pos := if invalid_selector {
+				tc.node_value_diagnostic_pos(expr_id)
 			} else {
-				part_id
+				tc.string_interpolation_expr_pos(expr_id)
 			}
-			tc.check_node(expr_id)
-			if access := tc.unlocked_shared_read_access(expr_id) {
-				tc.record_error_at(.call_arg_mismatch, '`${access.name}` is `shared` and must be `rlock`ed or `lock`ed to be used as non-mut interpolation object', expr_id, access.pos)
-			}
-			expr := tc.a.node(expr_id)
-			expr_type := tc.resolve_type(expr_id)
-			invalid_selector := expr.kind == .selector && expr.children_count > 0
-				&& tc.resolve_type(tc.a.child(expr, 0)) !is Unknown
-				&& tc.selector_type(expr_id, *expr) == none
-			undefined_self_reference := expr_type is Unknown && expr.kind == .ident
-				&& tc.errors.any(it.node == expr_id && it.msg.starts_with('undefined variable:'))
-			if (expr_type is Void && !tc.expr_subtree_has_undefined_variable_error(expr_id))
-				|| (expr_type is MultiReturn && expr_type.types.len == 0)
-				|| invalid_selector
-				|| (expr_type is Unknown && expr.kind == .ident && tc.cur_scope.lookup_id(expr.name_id()) == none
-					&& !undefined_self_reference) {
-				message := if expr.kind == .ident && tc.ident_is_mutable_lvalue(expr.value) {
-					'no known default format for type `void`'
-				} else {
-					'expression does not return a value'
-				}
-				mut diagnostic_pos := if invalid_selector {
-					tc.node_value_diagnostic_pos(expr_id)
-				} else {
-					tc.string_interpolation_expr_pos(expr_id)
-				}
-				diagnostic_pos = tc.checker_fixture_template_ident_pos(expr_id, diagnostic_pos)
-				tc.record_error_at(.call_arg_mismatch, message, expr_id, diagnostic_pos)
-				specialized_invalid_selector = specialized_invalid_selector
-					|| (invalid_selector && tc.current_fn_is_specialized_generic())
-			} else if unalias_type(expr_type) is Char {
-				tc.record_error_at(.call_arg_mismatch, 'expression returning type `char` cannot be used in string interpolation directly, print its address or cast it to an integer instead', expr_id, tc.string_interpolation_expr_pos(expr_id))
-			}
-			if part.kind == .directive && part.value == 'string_interp_format' {
-				tc.check_string_interpolation_format(part_id, part, expr_id)
-			}
+			diagnostic_pos = tc.checker_fixture_template_ident_pos(expr_id, diagnostic_pos)
+			tc.record_error_at(.call_arg_mismatch, message, expr_id, diagnostic_pos)
+			specialized_invalid_selector = specialized_invalid_selector
+				|| (invalid_selector && tc.current_fn_is_specialized_generic())
+		} else if unalias_type(expr_type) is Char {
+			tc.record_error_at(.call_arg_mismatch, 'expression returning type `char` cannot be used in string interpolation directly, print its address or cast it to an integer instead', expr_id, tc.string_interpolation_expr_pos(expr_id))
 		}
-		if specialized_invalid_selector {
-			tc.record_enclosing_print_void(id)
+		if part.kind == .directive && part.value == 'string_interp_format' {
+			tc.check_string_interpolation_format(part_id, part, expr_id)
 		}
-		tc.warn_alloc('string interpolation', id, node.pos)
-		return
 	}
+	if specialized_invalid_selector {
+		tc.record_enclosing_print_void(id)
+	}
+	tc.warn_alloc('string interpolation', id, node.pos)
+}
+
+fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node) {
 	if node.kind == .paren && node.value == '__v3_comptime_d' && node.children_count > 0 {
 		default_id := tc.a.child(&node, 0)
 		default := tc.a.node(default_id)
@@ -8430,7 +8337,7 @@ fn (tc &TypeChecker) subtree_has_spawn_expr(id flat.NodeId) bool {
 	if node.kind == .comptime_if && comptime_condition_is_builtin_threads_guarded(node.value) {
 		return false
 	}
-	if node_kind_id(node) == int(flat.NodeKind.spawn_expr) {
+	if node.kind == .spawn_expr {
 		return true
 	}
 	for child_id in tc.a.children_of(&node) {
@@ -8492,7 +8399,7 @@ fn (tc &TypeChecker) scan_has_spawn_expr() bool {
 		for idx, node in tc.a.nodes[start..] {
 			absolute_idx := start + idx
 			if (ignored.len == 0 || !ignored[absolute_idx])
-				&& node_kind_id(node) == int(flat.NodeKind.spawn_expr) {
+				&& node.kind == .spawn_expr {
 				return true
 			}
 		}
@@ -10665,9 +10572,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 		tc.discard_unknown_type_errors_inside_node(node)
 		tc.record_error_at(.unsupported_generic, 'generic struct cannot be used in non-generic function', id, tc.array_init_head_pos(node))
 		tc.register_synth_type(id, unknown_type('generic struct in non-generic function'))
-		for i in 0 .. node.children_count {
-			tc.check_node(tc.a.child(&node, i))
-		}
+		tc.check_children(&node)
 		tc.discard_unknown_type_errors_inside_node(node)
 		return
 	}
@@ -14292,9 +14197,7 @@ fn (mut tc TypeChecker) ownership_record_or_fallback_error_return_drops(id flat.
 fn (mut tc TypeChecker) check_defer_stmt(node flat.Node) {
 	outer_defer_unsafe_depth := tc.defer_unsafe_depth
 	tc.defer_unsafe_depth = tc.unsafe_depth
-	for i in 0 .. node.children_count {
-		tc.check_node(tc.a.child(&node, i))
-	}
+	tc.check_children(&node)
 	tc.defer_unsafe_depth = outer_defer_unsafe_depth
 }
 
@@ -14308,9 +14211,7 @@ fn (mut tc TypeChecker) check_defer_body_at_lexical_unsafe_context(id flat.NodeI
 }
 
 fn (mut tc TypeChecker) check_asm_stmt(id flat.NodeId, node flat.Node) {
-	for i in 0 .. node.children_count {
-		tc.check_node(tc.a.child(&node, i))
-	}
+	tc.check_children(&node)
 	if !node.pos.is_valid() {
 		return
 	}

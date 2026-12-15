@@ -2806,9 +2806,7 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if tc.current_fn_has_invalid_literal_return_type() {
-		for i in 0 .. node.children_count {
-			tc.check_node(tc.a.child(&node, i))
-		}
+		tc.check_children(&node)
 		return
 	}
 	if tc.record_null_constant_return_errors(node, expected) {
@@ -8813,6 +8811,12 @@ pub fn (mut tc TypeChecker) check_specialized_fn_global_shadowing() {
 	tc.cur_module = old_module
 }
 
+fn (mut tc TypeChecker) check_children_for_global_shadowing(node &flat.Node) {
+	for i in 0 .. node.children_count {
+		tc.check_generic_body_node_global_shadowing(tc.a.child(node, i))
+	}
+}
+
 fn (mut tc TypeChecker) check_generic_body_node_global_shadowing(id flat.NodeId) {
 	if !tc.valid_node_id(id) {
 		return
@@ -8849,9 +8853,7 @@ fn (mut tc TypeChecker) check_generic_body_node_global_shadowing(id flat.NodeId)
 		}
 		.comptime_if {
 			if tc.global_shadow_probe {
-				for i in 0 .. node.children_count {
-					tc.check_generic_body_node_global_shadowing(tc.a.child(node, i))
-				}
+				tc.check_children_for_global_shadowing(node)
 				return
 			}
 			take_then := tc.comptime_type_condition_value(node.value) or {
@@ -8861,9 +8863,7 @@ fn (mut tc TypeChecker) check_generic_body_node_global_shadowing(id flat.NodeId)
 				if comptime_cond_has_target_flag(node.value)
 					&& !comptime_cond_has_type_test(node.value)
 					&& !comptime_cond_has_type_metadata(node.value) {
-					for i in 0 .. node.children_count {
-						tc.check_generic_body_node_global_shadowing(tc.a.child(node, i))
-					}
+					tc.check_children_for_global_shadowing(node)
 				}
 				return
 			}
@@ -8885,9 +8885,7 @@ fn (mut tc TypeChecker) check_generic_body_node_global_shadowing(id flat.NodeId)
 		}
 		else {}
 	}
-	for i in 0 .. node.children_count {
-		tc.check_generic_body_node_global_shadowing(tc.a.child(node, i))
-	}
+	tc.check_children_for_global_shadowing(node)
 }
 
 fn (tc &TypeChecker) current_fn_is_concrete_generic_receiver_specialization() bool {

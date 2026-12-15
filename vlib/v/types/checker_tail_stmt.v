@@ -52,14 +52,8 @@ fn (mut tc TypeChecker) mark_statement_context(id flat.NodeId) {
 	mut current := id
 	for tc.valid_node_id(current) {
 		idx := int(current)
-		if !isnil(tc.storage_query_probe) {
+		if tc.needs_sparse_node_write(idx, tc.statement_nodes.len) {
 			tc.sparse_statement_nodes[idx] = true
-		} else if tc.parallel_check_sparse {
-			if tc.in_check_range(idx) && idx < tc.statement_nodes.len {
-				tc.statement_nodes[idx] = true
-			} else {
-				tc.sparse_statement_nodes[idx] = true
-			}
 		} else {
 			if idx >= tc.statement_nodes.len {
 				tc.extend_node_caches(tc.a.nodes.len)
@@ -85,12 +79,8 @@ fn (tc &TypeChecker) is_statement_node(id flat.NodeId) bool {
 		}
 		return false
 	}
-	if tc.parallel_check_sparse {
-		if tc.in_check_range(idx) {
-			return idx < tc.statement_nodes.len && tc.statement_nodes[idx]
-		}
-		if recorded := tc.sparse_statement_nodes[idx] { return recorded }
-		return false
+	if tc.parallel_check_sparse && !tc.in_check_range(idx) {
+		return tc.sparse_statement_nodes[idx]
 	}
 	return idx >= 0 && idx < tc.statement_nodes.len && tc.statement_nodes[idx]
 }
@@ -4649,9 +4639,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		raw_source_type_text
 	}
 	if tc.record_invalid_type_module_qualifier(source_type_text, id) {
-		for i in 0 .. node.children_count {
-			tc.check_node(tc.a.child(&node, i))
-		}
+		tc.check_children(&node)
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
@@ -4667,9 +4655,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			}
 		}
 		tc.remember_expr_type(id, parsed_init_type)
-		for i in 0 .. node.children_count {
-			tc.check_node(tc.a.child(&node, i))
-		}
+		tc.check_children(&node)
 		return
 	}
 	if clean_parsed_init_type is Array || clean_parsed_init_type is ArrayFixed {
@@ -4715,9 +4701,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 				tc.record_error_at(.unsupported_generic, 'cannot use multi return as generic concrete type',
 					id, tc.type_diagnostic_pos_id(id, arg_id))
 				tc.register_synth_type(id, tc.parse_type(generic_base_id))
-				for i in 0 .. node.children_count {
-					tc.check_node(tc.a.child(&node, i))
-				}
+				tc.check_children(&node)
 				return
 			}
 		}
@@ -4729,9 +4713,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 				tc.record_error_at(.unsupported_generic, 'struct `${generic_base.all_after_last('.')}` is not a generic struct, cannot instantiate to the concrete types', id, tc.explicit_generic_args_diagnostic_pos(id))
 			}
 			tc.register_synth_type(id, tc.parse_type(generic_base_id))
-			for i in 0 .. node.children_count {
-				tc.check_node(tc.a.child(&node, i))
-			}
+			tc.check_children(&node)
 			return
 		}
 		params := tc.struct_generic_params[generic_base_id] or {
@@ -4752,9 +4734,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			}
 			tc.record_error_at(.unsupported_generic, message, id, pos)
 			tc.register_synth_type(id, tc.parse_type(generic_base_id))
-			for i in 0 .. node.children_count {
-				tc.check_node(tc.a.child(&node, i))
-			}
+			tc.check_children(&node)
 			return
 		}
 		if params.len > 0 && tc.fn_context.generic_params.len > 0 {
@@ -4765,9 +4745,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 					current := '(${generic_param_ids_join(tc.fn_context.generic_params, ',')})'
 					tc.record_error_at(.unsupported_generic, 'generic struct init type parameter `${arg}` must be within the parameters `${current}` of the current generic function', id, tc.struct_init_head_pos(node))
 					tc.register_synth_type(id, tc.parse_type(generic_base_id))
-					for i in 0 .. node.children_count {
-						tc.check_node(tc.a.child(&node, i))
-					}
+					tc.check_children(&node)
 					return
 				}
 			}
@@ -4791,9 +4769,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			&& !tc.type_symbol_known(init_type_id))) {
 		if init_syntax.trimmed() == init_type_id && init_syntax.bare_generic()
 			&& tc.unmentioned_generic_type_was_reported(init_type_text, id) {
-			for i in 0 .. node.children_count {
-				tc.check_node(tc.a.child(&node, i))
-			}
+			tc.check_children(&node)
 			tc.remember_expr_type(id, unknown_type_quoting('unmentioned generic', init_type_text))
 			return
 		}
@@ -4821,9 +4797,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			tc.record_error(.unknown_type, 'unknown struct `${node.value_text()}`', id)
 		}
 		tc.record_invalid_struct_init_print_error(id)
-		for i in 0 .. node.children_count {
-			tc.check_node(tc.a.child(&node, i))
-		}
+		tc.check_children(&node)
 		recovery_type := if tc.expected_expr_type !is Unknown && tc.expected_expr_type !is Void {
 			tc.expected_expr_type
 		} else {
@@ -5279,9 +5253,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			}
 		}
 	}
-	for i in 0 .. node.children_count {
-		tc.check_node(tc.a.child(&node, i))
-	}
+	tc.check_children(&node)
 	_ = id
 }
 
@@ -20806,11 +20778,10 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 		}
 		else {}
 	}
-	kind_id := int(node.kind)
 	if smart_type := tc.smartcast_type(id) {
 		return smart_type
 	}
-	if kind_id == 14 {
+	if node.kind == .index {
 		// A generic method named with its type arguments, `h.first[int]`: the
 		// type its check gave it (see check_generic_method_value), which the
 		// resolution of an index cannot tell from an index of the method value.
@@ -20828,7 +20799,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 	if node.kind == .infix && node.op in [.eq, .ne, .lt, .gt, .le, .ge, .logical_and, .logical_or] {
 		return builtin_bool_type
 	}
-	if !(tc.smartcasts.len > 0 && (kind_id == 7 || kind_id == 13)) {
+	if !(tc.smartcasts.len > 0 && node.kind in [.ident, .selector]) {
 		cached_type_ref2 := tc.cached_expr_type_ref(id)
 		if !isnil(cached_type_ref2) {
 			// A resolution-only annotation can cache `void` for a method whose
@@ -20838,7 +20809,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 				return *cached_type_ref2
 			}
 		}
-	} else if tc.comptime_static_depth > 0 && kind_id == 7 {
+	} else if tc.comptime_static_depth > 0 && node.kind == .ident {
 		// A variant-dependent local can carry an annotation from an earlier
 		// generic check. Its current preflight scope has the narrowed type.
 		if typ := tc.non_file_scope_type(node.value) {
@@ -20856,7 +20827,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 	if node.kind == .defer_result && node.typ == qualify_source_type_invalid {
 		return builtin_void_type
 	}
-	if node.typ != 0 && node.typ != flat.source_type_unknown && !(kind_id == 12
+	if node.typ != 0 && node.typ != flat.source_type_unknown && !(node.kind == .call
 		&& call_type_annotation_is_placeholder(node.typ)) {
 		return *tc.parse_type(node.typ)
 	}
