@@ -136,11 +136,10 @@ fn test_ulids_generated_in_the_same_millisecond_have_the_same_prefix() {
 }
 
 fn test_ulids_should_be_lexicographically_ordered_when_not_in_same_millisecond() {
-	ulid1 := rand.ulid()
-	time.sleep(1 * time.millisecond)
-	ulid2 := rand.ulid()
-	time.sleep(1 * time.millisecond)
-	ulid3 := rand.ulid()
+	// Cross a base32 digit boundary at consecutive millisecond timestamps.
+	ulid1 := rand.ulid_at_millisecond(31)
+	ulid2 := rand.ulid_at_millisecond(32)
+	ulid3 := rand.ulid_at_millisecond(33)
 	mut all := [ulid3, ulid2, ulid1]
 	// eprintln('all before: ${all}')
 	all.sort()

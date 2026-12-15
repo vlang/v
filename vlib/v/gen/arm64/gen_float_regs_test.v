@@ -59,9 +59,7 @@ fn collected_float_words(g &Gen) []u32 {
 	return words
 }
 
-// Two float constants are the shape where a value cannot be loaded from a slot:
-// the constant's bits are materialized into x8 either way, so the only saving
-// left is the store of the result.
+// The IEEE encodings of 1 and 2 are both logical immediates.
 fn const_binop_words(mut m ssa.Module, fop ssa.OpCode, width int) []u32 {
 	arg_type := m.type_store.get_float(width)
 	func_id := m.new_function('caller', arg_type)
@@ -134,28 +132,25 @@ fn test_f32_add_of_the_same_shape_stays_single_precision() {
 	assert words.len == 5
 }
 
-fn test_f64_add_of_two_constants_is_one_word_shorter() {
+fn test_f64_add_materializes_each_constant_in_one_instruction() {
 	mut m := ssa.Module.new()
 	words := const_binop_words(mut m, .fadd, 64)
-	// Measured: 9 words before this change, 8 after. Both constants still cost
-	// a movz, a movk and an `fmov` each, because a 64-bit bit pattern has no
-	// shorter route into a `d` register — what is gone is the `fmov` that copied
-	// the result back out through x8, so the result is stored from d0 itself.
+	assert u32(0xb24c27e8) in words
+	assert u32(0xb24203e8) in words
 	assert asm_fadd_d(0, 0, 1) in words
 	assert asm_str_d_imm(0, sp, 1) in words
 	assert asm_fmov_x_d(Reg(8), 0) !in words
-	assert words.len == 8
+	assert words.len == 6
 }
 
-fn test_f32_add_of_two_constants_keeps_its_word_count() {
+fn test_f32_add_materializes_each_constant_in_one_instruction() {
 	mut m := ssa.Module.new()
 	words := const_binop_words(mut m, .fadd, 32)
-	// Measured: 9 words before this change and 9 after. f32 constants are one
-	// movz/movk pair each rather than the double's three words, and the store is
-	// unchanged, so this shape is neither shorter nor longer.
+	assert u32(0xb2691be8) in words
+	assert u32(0xb26203e8) in words
 	assert asm_fadd_s(0, 0, 1) in words
 	assert asm_fcvt_s_d(0, 0) !in words
-	assert words.len == 9
+	assert words.len == 7
 }
 
 fn test_f64_comparison_loads_the_registers_fcmp_names() {
