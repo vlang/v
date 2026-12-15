@@ -1,5 +1,6 @@
 module arm64
 
+import math.bits as mathbits
 import v.ssa
 
 // Gen stores state for ARM64 code generation.
@@ -795,6 +796,18 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 		for i := 0; i < blk.instrs.len; i++ {
 			id := blk.instrs[i]
 			if g.value_home_reg(id) == literal_home { continue }
+			if g.value_home_reg(id) == extended_load_home {
+				g.current_instr_start = g.text_words.len
+				load := g.m.instrs[g.m.values[id].index]
+				extended := blk.instrs[i + 1]
+				ext := g.m.instrs[g.m.values[extended].index]
+				size := g.m.type_size(load.typ)
+				base, offset := g.memory_address(load.operands[0], size)
+				g.emit_integer_load(8, base, size, offset, ext.op == .sext)
+				g.store_val(8, extended)
+				i++
+				continue
+			}
 			if g.value_home_reg(id) == init_copy_home {
 				if off := g.alloca_slot(blk.instrs[i + 1]) {
 					g.set_stack_slot(id, off)
@@ -1398,15 +1411,27 @@ fn (mut g Gen) gen_instr(val_id int) {
 				g.gen_float_binop(fop, instr.operands[0], instr.operands[1], val_id)
 				return
 			}
-			if instr.op == .mul && g.value_home_reg(val_id) == folded_product_home {
+			if g.value_home_reg(val_id) == folded_product_home {
 				return
 			}
 			if instr.op == .add && g.value_home_reg(instr.operands[1]) == folded_product_home {
 				product := g.m.instrs[g.m.values[instr.operands[1]].index]
 				base := g.load_val(instr.operands[0], 8)
 				left := g.load_val(product.operands[0], 9)
-				right := g.load_val(product.operands[1], 10)
-				g.emit32(asm_madd(Reg(8), Reg(left), Reg(right), Reg(base)))
+				// ADD with a shifted register handles a power-of-two stride
+				// without materializing the multiplier for MADD.
+				scale := g.unsigned_imm12(product.operands[1]) or { 0 }
+				if product.op == .shl || (scale != 0 && scale & (scale - 1) == 0) {
+					shift := if product.op == .shl {
+						scale
+					} else {
+						u32(mathbits.trailing_zeros_64(scale))
+					}
+					g.emit32(asm_add_reg_lsl(Reg(8), Reg(base), Reg(left), shift))
+				} else {
+					right := g.load_val(product.operands[1], 10)
+					g.emit32(asm_madd(Reg(8), Reg(left), Reg(right), Reg(base)))
+				}
 				g.emit_wrap_to_width(8, val.typ)
 				g.store_val(8, val_id)
 				return
@@ -3636,24 +3661,27 @@ fn (mut g Gen) emit_load_typed(dst_reg int, ptr_reg int, typ ssa.TypeID) {
 }
 
 fn (mut g Gen) emit_load_offset(dst_reg int, ptr_reg int, typ ssa.TypeID, offset u32) {
-	size := g.m.type_size(typ)
+	g.emit_integer_load(dst_reg, ptr_reg, g.m.type_size(typ), offset, g.is_signed_int_type(typ))
+}
+
+fn (mut g Gen) emit_integer_load(dst_reg int, ptr_reg int, size int, offset u32, signed bool) {
 	match size {
 		1 {
-			if g.is_signed_int_type(typ) {
+			if signed {
 				g.emit32(asm_ldrsb_imm(Reg(dst_reg), Reg(ptr_reg), offset))
 			} else {
 				g.emit32(asm_ldr_imm_b(Reg(dst_reg), Reg(ptr_reg), offset))
 			}
 		}
 		2 {
-			if g.is_signed_int_type(typ) {
+			if signed {
 				g.emit32(asm_ldrsh_imm(Reg(dst_reg), Reg(ptr_reg), offset))
 			} else {
 				g.emit32(asm_ldr_imm_h(Reg(dst_reg), Reg(ptr_reg), offset))
 			}
 		}
 		4 {
-			if g.is_signed_int_type(typ) {
+			if signed {
 				g.emit32(asm_ldrsw_imm(Reg(dst_reg), Reg(ptr_reg), offset))
 			} else {
 				g.emit32(asm_ldr_imm_w(Reg(dst_reg), Reg(ptr_reg), offset))
