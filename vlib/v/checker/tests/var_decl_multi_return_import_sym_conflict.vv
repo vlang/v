@@ -1,0 +1,23 @@
+import os
+import strings
+
+fn pair() (string, string) {
+	return 'a', 'b'
+}
+
+fn from_or_block() string {
+	os, _ := 'a/b'.split_once('/') or { panic('') }
+	return os
+}
+
+fn from_call() string {
+	_, strings := pair()
+	return strings
+}
+
+fn main() {
+	println(os.args.len)
+	println(strings.repeat(`a`, 1))
+	println(from_or_block())
+	println(from_call())
+}

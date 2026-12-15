@@ -4,7 +4,8 @@
 //
 // For SHA512, the test vectors come from:
 //     SHA512ShortMsg.rsp
-import crypto.sha512
+module sha512
+
 import encoding.hex
 
 // This structure deals with short message tests
@@ -666,10 +667,16 @@ const short_cases = [
 fn test_short_messages() {
 	for c in short_cases {
 		message := hex.decode(c.message)!
-		expected_result := hex.decode(c.digest)!
 
-		actual_result := sha512.sum512(message)
+		actual_result := sum512(message)
 
-		assert actual_result == expected_result, 'failed ${c.name}'
+		actual_digest := actual_result.hex()
+		assert actual_digest == c.digest, 'failed ${c.name}'
+		// These intermediates are owned by this case.
+		unsafe {
+			actual_digest.free()
+			actual_result.free()
+			message.free()
+		}
 	}
 }

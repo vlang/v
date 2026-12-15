@@ -629,9 +629,112 @@ fn test_parse_anchor_and_alias_resolution() ! {
 	assert doc.value('list[1]').int() == 42
 }
 
-fn test_parse_unknown_alias_returns_null() ! {
-	doc := parse_text('a: *missing\n')!
-	assert doc.value('a') is Null
+fn test_parse_rejects_undefined_aliases() {
+	for src in ['*missing', 'copy: *missing', '- *missing', '[*missing]', '{copy: *missing}',
+		'copy: *missing\nbase: &missing 1'] {
+		if _ := parse_text(src) {
+			assert false, 'accepted undefined alias in ${src}'
+		} else {
+			assert err.msg() == "yaml: undefined alias '*missing'"
+		}
+	}
+}
+
+fn test_parse_resolves_aliases_inside_flow_collections() ! {
+	root := parse_text('[&n 7, *n]')!
+	assert root.value('[1]').int() == 7
+
+	doc := parse_text('base: &n 7\ncopy: [*n, &f {key: 8}, *f]\nlast: *f')!
+	assert doc.value('copy[0]').int() == 7
+	assert doc.value('copy[1].key').int() == 8
+	assert doc.value('copy[2].key').int() == 8
+	assert doc.value('last.key').int() == 8
+}
+
+fn test_flow_root_enforces_alias_expansion_depth() {
+	mut src := '[&a0 [0]'
+	for i in 1 .. max_nesting_depth {
+		src += ', &a${i} [*a${i - 1}]'
+	}
+	assert_nesting_error(src + ']', 'flow alias expansion')
+}
+
+fn test_parse_accepts_one_document_with_markers() ! {
+	doc := parse_text('# prefix\n--- # start\nname: app\n... # end\n\n# suffix\n')!
+	assert doc.value('name').string() == 'app'
+
+	inline_doc := parse_text('--- [1, 2]\n...\n')!
+	assert inline_doc.value('[0]').int() == 1
+	assert inline_doc.value('[1]').int() == 2
+
+	with_suffixes := parse_text('--- app\n... # first suffix\n...\n# end\n')!
+	assert with_suffixes.root.string() == 'app'
+
+	empty_doc := parse_text('---\n...\n')!
+	assert empty_doc.root is Null
+
+	folded := parse_text('message: >\n  alpha\n  ---\n  omega\n...\n')!
+	assert folded.value('message').string() == 'alpha --- omega\n'
+
+	plain := parse_text('alpha\n  ...\n  omega\n...\n')!
+	assert plain.root.string() == 'alpha ... omega'
+}
+
+fn test_parse_rejects_additional_documents() {
+	for src in ['left: 1\n--- # second document\nright: 2\n', 'left: 1\n--- right: 2', '- 1\n---\n- 2',
+		'[1]\n--- [2]', 'scalar\n---\nother', '---\n---'] {
+		if _ := parse_text(src) {
+			assert false, 'accepted a second document in ${src}'
+		} else {
+			assert err.msg() == 'yaml: multiple documents are not supported on line 2'
+		}
+	}
+}
+
+fn test_parse_rejects_content_after_document_end() {
+	for src in ['left: 1\n... # end\n# comment\nright: 2\n', 'left: 1\n...\n\n--- right: 2'] {
+		if _ := parse_text(src) {
+			assert false, 'accepted content after document end in ${src}'
+		} else {
+			assert err.msg() == 'yaml: unexpected content after document end on line 4'
+		}
+	}
+	if _ := parse_text('left: 1\n... right: 2') {
+		assert false, 'accepted content on the same line as the document end'
+	} else {
+		assert err.msg() == 'yaml: unexpected content after document end on line 2'
+	}
+}
+
+fn test_flow_collection_cannot_continue_across_document_markers() {
+	for src in ['[left,\n---\nright]', 'value: [left,\n...\nright]'] {
+		if _ := parse_text(src) {
+			assert false, 'accepted a document marker inside a flow collection'
+		} else {
+			assert err.msg() == 'yaml: unterminated flow collection'
+		}
+	}
+}
+
+fn test_parse_rejects_duplicate_mapping_keys() {
+	for src in ["key:\n'key': 2\n", '- key: 1\n  key: 2\n'] {
+		if _ := parse_text(src) {
+			assert false, 'accepted duplicate block key in ${src}'
+		} else {
+			assert err.msg() == "yaml: duplicate mapping key 'key' on line 2"
+		}
+	}
+	if _ := parse_text('{key: 1, "key": 2}') {
+		assert false, 'accepted duplicate flow key'
+	} else {
+		assert err.msg() == "yaml: duplicate mapping key 'key' in flow mapping"
+	}
+}
+
+fn test_parse_allows_repeated_keys_in_distinct_mappings() ! {
+	doc := parse_text('first: {same: 1}\nsecond: {same: 2}\n')!
+	assert doc.value('first.same').int() == 1
+	assert doc.value('second.same').int() == 2
 }
 
 fn test_parse_file_happy_path() ! {
@@ -671,4 +774,86 @@ fn test_hash_inside_a_plain_scalar_is_not_a_comment() ! {
 	assert items[0].string() == 'a#b'
 	assert items[1].string() == 'c'
 	assert doc.value('lead').string() == 'x'
+}
+
+fn test_parse_compact_nested_sequence() ! {
+	// `- - a` opens a sequence inside a sequence entry on the same line; its next
+	// entries line up with the inner `-`, so it must not read as bad indentation
+	doc := parse_text('pairs:\n  - - domain.site\n    - 1\n  - - b\n    - 2\n')!
+	assert doc.to_json() == '{"pairs":[["domain.site",1],["b",2]]}'
+	deep := parse_text('- - - x\n    - y\n  - z\n- w\n')!
+	assert deep.to_json() == '[[["x","y"],"z"],"w"]'
+	assert parse_text('- -\n  - b\n')!.to_json() == '[[null,"b"]]'
+	assert parse_text('- - a: 1\n    b: 2\n  - c\n')!.to_json() == '[[{"a":1,"b":2},"c"]]'
+	assert parse_text('-   - a # comment\n    - b\n')!.to_json() == '[["a","b"]]'
+	assert parse_text('- -1\n- - -2\n')!.to_json() == '[-1,[-2]]'
+}
+
+fn test_block_sequence_at_the_indentation_of_its_key() ! {
+	// YAML 1.2 §8.2.3: a sequence may be indented like the key it belongs to
+	// (`key:\n- item`), the form PyYAML writes by default.
+	doc := parse_text('a:\n  b:\n  - x\n  - y\n  c: 1\n')!
+	assert doc.value('a.b').array().len == 2
+	assert doc.value('a.b[0]').string() == 'x'
+	assert doc.value('a.b[1]').string() == 'y'
+	assert doc.value('a.c').int() == 1
+	top := parse_text('a:\n- x\nb: 1\n')!
+	assert top.value('a').array().len == 1
+	assert top.value('a[0]').string() == 'x'
+	assert top.value('b').int() == 1
+	// A comment or blank line between the key and its sequence, and a bare `-`.
+	gap := parse_text('a:\n# note\n\n-\n- y\n')!
+	items := gap.value('a').array()
+	assert items.len == 2
+	assert items[0] is Null
+	assert items[1].string() == 'y'
+	// An empty value followed by a sibling key stays null.
+	empty := parse_text('a:\nb: 1\n')!
+	assert empty.value('a') is Null
+	assert empty.value('b').int() == 1
+	anchored := parse_text('a: &l\n- x\nb: *l\n')!
+	assert anchored.value('b[0]').string() == 'x'
+}
+
+fn test_block_sequence_at_key_indentation_with_mapping_items() ! {
+	doc := parse_text('buses:\n- name: CAN1\n  ids:\n  - 1\n  - 2\n  rate: 500\n- name: CAN2\nend: true\n')!
+	buses := doc.value('buses').array()
+	assert buses.len == 2
+	assert doc.value('buses[0].name').string() == 'CAN1'
+	assert doc.value('buses[0].ids').array().len == 2
+	assert doc.value('buses[0].ids[1]').int() == 2
+	assert doc.value('buses[0].rate').int() == 500
+	assert doc.value('buses[1].name').string() == 'CAN2'
+	assert doc.value('end').bool()
+	// The same form inside a sequence item's own mapping.
+	item := parse_text('- a:\n  - x\n  b: 1\n- c\n')!
+	assert item.value('[0].a[0]').string() == 'x'
+	assert item.value('[0].b').int() == 1
+	assert item.value('[1]').string() == 'c'
+}
+
+fn nested_indentless_mapping_sequence(pairs int) string {
+	mut src := 'key0:\n'
+	for i in 1 .. pairs {
+		src += '${'  '.repeat(i - 1)}- key${i}:\n'
+	}
+	return src + '${'  '.repeat(pairs - 1)}- leaf\n'
+}
+
+fn test_indentless_sequences_share_the_existing_nesting_budget() ! {
+	// Each pair contributes one mapping and one sequence to the depth budget.
+	parse_text(nested_indentless_mapping_sequence(max_nesting_depth / 2))!
+	assert_nesting_error(nested_indentless_mapping_sequence(max_nesting_depth / 2 + 1),
+		'indentless mapping/sequence')
+	assert parse_text('left:\n- x\nright:\n- y\n')!.to_json() == '{"left":["x"],"right":["y"]}'
+}
+
+fn test_indentless_sequence_lookahead_respects_document_end() ! {
+	doc := parse_text('items:\n# same indentation\n- first\n...\n')!
+	assert doc.value('items').array()[0].string() == 'first'
+	if _ := parse_text('items:\n...\n- next\n') {
+		assert false, 'a sequence after the document end must be rejected'
+	} else {
+		assert err.msg().contains('unexpected content after document end')
+	}
 }

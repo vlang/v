@@ -65,10 +65,10 @@ fn run(args []string) !string {
 // test_toml_rs_toml_rs run though 'testdata/toml_rs/crates/test-suite/tests/*' if found.
 fn test_toml_rs_toml_rs() {
 	eprintln('> running ${@LOCATION}')
-	test_root := '${@VEXEROOT}/vlib/toml/tests/testdata/toml_rs/crates/test-suite/tests'
-	if os.is_dir(test_root) {
-		valid_test_files := os.walk_ext(os.join_path(test_root, 'valid'), '.toml')
-		invalid_test_files := os.walk_ext(os.join_path(test_root, 'invalid'), '.toml')
+	toml_rs_root := '${@VEXEROOT}/vlib/toml/tests/testdata/toml_rs/crates/test-suite/tests'
+	if os.is_dir(toml_rs_root) {
+		valid_test_files := os.walk_ext(os.join_path(toml_rs_root, 'valid'), '.toml')
+		invalid_test_files := os.walk_ext(os.join_path(toml_rs_root, 'invalid'), '.toml')
 		println('Testing ${valid_test_files.len} valid TOML files...')
 		mut valid := 0
 		mut e := 0
@@ -210,7 +210,7 @@ fn test_toml_rs_toml_rs() {
 			println('TODO Skipped parsing of ${invalid_exceptions.len} invalid TOML files...')
 		}
 	} else {
-		println('No test data directory found in "${test_root}"')
+		println('No test data directory found in "${toml_rs_root}"')
 		assert true
 	}
 }

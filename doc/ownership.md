@@ -78,6 +78,9 @@ In a C-style `for` loop, body defers and owned locals are cleaned before the upd
 An update that exits through `break`, `return`, or error propagation cleans only values still live.
 Map insertion and replacement cleanup preserves the lexical scopes of neighboring locals,
 including assignments through map-indexed fields and owned keys.
+Assigning `&item` to a `map[string]Item` entry copies the value. If `Item` contains only
+plain scalar fields and has no ownership obligations, you can immediately modify `item`.
+A `map[string]&Item` stores the pointer and keeps the borrow active.
 
 Map `clear()` and `free()` release owned entries through their stored values, including
 when the map is accessed through a pointer or a generic pointer parameter.
@@ -128,6 +131,9 @@ Standard string methods, numeric parsers, UTF-8 validation, path inspection and 
 and string-builder writes borrow string arguments that cannot escape through the return value.
 They also borrow when the compiler loads their declarations from the module cache.
 Signed numeric parsing preserves the caller's string while removing a leading sign.
+The standard MD5, SHA-1, SHA-2, SHA-3, BLAKE2, BLAKE3, Adler-32, CRC-32/64, FNV/FNV-1a and
+wyhash sum functions borrow their input bytes. For example, you can pass the same array to
+`sha256.sum(data)` and then `crc32.sum(data)` without cloning it.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
@@ -148,6 +154,19 @@ the garbage collector, so with `-gc none` they are not freed. Call sites in your
 unchanged: an owned value passed to a library function that does not borrow it is still moved, and
 the library does not free it. When library code passes a value to a `builtin` or program function
 whose parameter has taken ownership, that function receives an independent copy.
+
+A module outside `vlib` can opt into the same treatment by declaring `value_semantics: true` in
+its `v.mod`. Use it for libraries written for V's value semantics, such as UI toolkits, so that
+ownership programs can import them unchanged. The field applies to every file under that `v.mod`
+when another project imports it. The project being compiled is always checked, even when its own
+`v.mod` declares the field.
+
+```
+Module {
+	name: 'ui2'
+	value_semantics: true
+}
+```
 
 When storing a sum literal, ownership acquisition considers its active payload. Array views in that
 payload acquire independent storage; unrelated variants do not need storage checks. Runtime sum
@@ -203,6 +222,13 @@ println(s) // ok
 Replacing an owned value evaluates its replacement before destroying the previous value.
 This also applies when the local value has been moved to heap storage.
 
+An optional-field guard reached through a pointer or a `mut` parameter copies an owning
+payload. The caller keeps its option, so repeated calls can read the same field. The guard's
+binding owns the copy and releases it on scope exit, or transfers it when returned.
+A payload with custom destruction needs a compatible `clone()` method for this copy;
+otherwise the compiler reports the borrowed copy. Guards on directly owned local storage
+keep their move semantics.
+
 Pass `&variable` to borrow without moving. The original stays usable:
 
 ```v okfmt
@@ -217,6 +243,10 @@ fn main() {
 }
 ```
 
+Builtin array methods `contains()`, `index()`, and `last_index()` borrow the array and
+the search value. The builtin `[]string.join()` borrows the array and the separator.
+You can reuse both inputs after each call.
+
 Struct fields can borrow arrays using `&[]T` in ownership mode. Initializing such a
 field with `&values` borrows the existing array instead of creating an owned copy.
 Array-slice references such as `&values[1..]` keep the original elements and a stable slice
@@ -226,6 +256,13 @@ value or use `.clone()` when independent storage is needed.
 Passing a fixed-array value to an `&[]T` parameter creates a separate dynamic array with
 durable element ownership. The original fixed-array storage does not escape. References
 inside the copied elements still borrow their original owners and cannot outlive them.
+
+An immutable receiver can return a value from an optional interface field with
+`return ctx.signer or { error('missing signer') }`. On success the accessor copies the
+concrete value into a new interface box. The original field stays present. The interface
+does not need a `clone()` method, but each possible implementation must support an
+independent copy. For example, a custom resource with an explicit `drop()` method
+needs a compatible clone.
 
 Mutable receiver methods can return a reference to their receiver in ownership mode.
 The returned reference borrows the caller's value; the value must remain alive while it is used.
@@ -238,10 +275,11 @@ The same rule applies to references returned inside options, results, arrays, st
 interfaces, or sum-type payloads.
 
 A `drop()` method can release storage that its value reaches through pointer fields. When the
-receiver's type, or a field of it, has a `drop()` method, every reference that a method call
-returns borrows the receiver, even when it points to separate heap storage. For a function call,
-this applies to its only reference or `mut` parameter. Returning such a reference from the scope
-that owns the receiver is rejected:
+receiver's type has a `drop()` method, every reference that a method call returns borrows the
+receiver, even when it points to separate heap storage. When only a field or element of it has
+one, so does a reference to that value, or to a type that it holds or points to. For a function
+call, this applies to its only reference or `mut` parameter. Returning such a reference from the
+scope that owns the receiver is rejected:
 
 ```v okfmt
 @[heap]
@@ -327,6 +365,17 @@ borrow a request when it must remain available for another call. An independent 
 requires clone support: declare `Request implements IClone` for compiler-default cloning, or
 define a custom `clone()` method. The plain `Request` above has no `.clone()` method.
 
+An owning struct or array local is destroyed when it leaves scope, like an owned string,
+including on early returns, `break`, and `continue`. Scope cleanup skips every field that the
+function uses as a value anywhere in its body: a field passed to a function, returned,
+assigned, stored in a struct or array, pushed, or whose address is stored, belongs to its new
+owner, for example `read_name(request.name)` or `name := request.name`. The other fields are
+still released. Fields read in place, such as `request.name.len`, comparisons, interpolations
+with literal text or several parts, and `string` method calls, do not prevent their release.
+An interpolation of a single field, such as `'${request.name}'`, is that field itself. An
+array local whose element is used as a value is not released at scope exit. Parameters keep
+their previous cleanup.
+
 ### Struct ownership markers
 
 The `Owned`, `Copy`, and `Drop` markers can appear in a struct's `implements` list in
@@ -340,7 +389,9 @@ Declared types with these names still follow the usual interface checks.
 
 ### Explicit lifetimes
 
-Ownership mode also supports explicit named lifetimes with `'name`.
+Ownership mode also supports explicit named lifetimes with `'name`. The compiler recognizes
+these annotations only when ownership mode is enabled. `v fmt` also recognizes them so it can
+preserve annotations when formatting ownership source files.
 
 Use `&'a T` for a borrowed reference with an explicit lifetime and `['a]`
 in generic parameter and argument lists:
@@ -424,12 +475,29 @@ A borrowed variable cannot be moved or reassigned while the borrow is active:
 s := 'hello'.to_owned()
 r := &s
 s2 := s // error: cannot move `s` because it is borrowed
+println(*r)
 ```
 
 ```v okfmt
 mut s := 'hello'.to_owned()
 r := &s
 s = 'world'.to_owned() // error: cannot assign to `s` because it is borrowed
+println(*r)
+```
+
+A local reference can stop borrowing after its last read. This also applies to a reference
+stored in a local struct with no cleanup. The checker considers the current branch and
+the code after the branches join. It keeps the borrow active when it cannot rule out a
+later read, for example through an alias, a deferred statement or a loop back edge.
+
+```v
+fn main() {
+	text := 'hello'.clone()
+	r := &text
+	println(*r)
+	moved := text
+	println(moved)
+}
 ```
 
 ## Return value ownership
@@ -491,6 +559,62 @@ fn main() {
 Some standard library types exist only in ownership mode, because they rely on owners being
 dropped at scope exit. Without `-ownership`, `import sync.arc` fails to compile, and
 `encoding.utf8` has no `View`.
+
+### Sending and sharing values across threads
+
+With `-ownership`, `Send` means that a value may cross a thread boundary. `Sync` means that
+multiple threads may access the same value through shared references. These are compiler checks.
+They do not create locks or extend the lifetime of a borrow.
+
+The compiler checks the arguments, method receiver, closure captures and return value of a
+`spawn` call. It also checks channel sends, including `try_push`. These checks apply to concrete
+types even when one generic function forwards an argument to another. A channel requires Send
+for its element type.
+
+A plain mutable argument cannot be shared with a worker. Passing `shared` storage to a worker
+requires Send for its contents. An exclusive `lock` permits a single thread to access them.
+An `rlock` allows concurrent readers, so its contents must also be Sync. This includes automatic
+read locks on shared maps. Use an explicit `lock` to read a Send-only value.
+
+The shared payload of `sync.arc.Arc[T]` and `sync.arc.Weak[T]` must be both Send and Sync.
+Atomic reference counting alone cannot protect the contents.
+
+V checks struct fields, sum variants, aliases, arrays, map keys and values, options, results
+and multiple return values recursively. Ordinary pointers, including those inside a struct,
+cannot establish safe cross-thread access. When sending an explicit `unsafe { &value }` or
+passing it to a worker, the author must ensure its lifetime and prevent conflicting accesses.
+This also applies through an immutable local bound to that expression. The pointed-to value
+must still be Send and Sync. A closure literal is checked through its captures.
+Opaque function values and interfaces lack enough information to verify their contents.
+
+Struct authors can override inference independently for each property.
+
+| Attribute | Effect |
+| --- | --- |
+| `@[no_send]` | Keep instances on their originating thread. |
+| `@[no_sync]` | Prevent concurrent shared access, even if moving the value is safe. |
+| `@[send]` | Guarantee that moving the value to another thread is safe. |
+| `@[sync]` | Guarantee that sharing the value across threads is safe. |
+
+Positive annotations are trusted promises for every instance, including every generic
+specialization. Use them only after checking the lifetime, synchronization and destruction
+rules of all fields. They can hide data races when used incorrectly.
+
+```v
+@[no_sync]
+struct WorkItem {
+	id int
+}
+
+fn process(item WorkItem) int {
+	return item.id
+}
+
+fn main() {
+	worker := spawn process(WorkItem{ id: 42 })
+	assert worker.wait() == 42
+}
+```
 
 ### Shared ownership with `sync.arc`
 
@@ -615,6 +739,33 @@ it between them. Set `VTEST_SKIP_OWNERSHIP=1` to leave ownership tests out. See
 When compiling `cmd/v` with `-autofree`, the launcher first selects the ownership-enabled compiler.
 The regular compiler handles the initial `-d ownership cmd/v` support build directly.
 With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to its arena.
+Under `-autofree`, an owned array or aggregate also releases its builtin storage and nested
+fields at scope exit, even when its type has no explicit `free()` method. Borrowed aliases
+leave cleanup with the binding that owns the storage.
+For an owned `shared` local, cleanup releases the wrapped value before freeing the lock wrapper.
+This includes array elements and embedded struct fields that need destruction.
+A string local that is copied into a local declared in a nested scope, including that local's
+array elements and struct fields, is cloned. The nested copy is released with its scope, and the
+source stays valid after the scope ends.
+Multi-value declarations retain cleanup for each returned slot, including successful
+option/result payloads. Discarded owned slots (`_`) are released after the call; borrowed
+slots are copied before becoming independent owners.
+If return analysis cannot distinguish the ownership sources of temporary aliases, bind those
+arguments to named locals first. Their retained owners then make independent output copies safe.
+Parameter aliases require a proof that every successful path forwards a whole, unchanged
+parameter. When that proof is unavailable, including mixed fresh and borrowed returns, the
+multi-value declaration is rejected under `-autofree`. Return independent copies on every path.
+Function-valued calls without a resolved ownership contract are rejected for outputs that need
+destruction; use a resolved function for those declarations.
+Under `-autofree`, the builtin array `.filter()` creates an owned result, including copies of
+selected elements that need cleanup. A local filter result is released at scope exit; returning
+it transfers its cleanup to the caller. Filtering keeps the source array alive.
+The builtin array `.map()` result is owned the same way. A fresh mapped value, such as
+`it.str()` or an interpolation, is stored without a copy; any other value that needs cleanup,
+such as `it`, a field of `it`, or a captured local, is cloned into the result.
+Because an owned local array releases all of its elements, an element read from it that is
+returned or stored in another variable is copied, and `dst << src` with such a local appends
+copies of its elements.
 A `break` or `continue` at the end of an `or`, `if`, or `match` value branch runs cleanup
 before the jump. Only locals whose declarations have been reached are cleaned up.
 

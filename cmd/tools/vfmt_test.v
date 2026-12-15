@@ -2,8 +2,26 @@ import os
 
 const vexe = @VEXE
 const vfmt_test_tdir = os.join_path(os.vtmp_dir(), 'vfmt_test_25005')
+const fixture_formatter = resolve_fixture_formatter()
+
+// Reuse the formatter selected by the launcher for the hundreds of write
+// fixtures. The CLI tests still exercise the launcher and its flag handling.
+fn resolve_fixture_formatter() string {
+	probe := os.exec([vexe, 'fmt', '-verbose', '-help'])
+	for line in probe.output.split_into_lines() {
+		if line.starts_with('vfmt toolexe: ') {
+			path := line.all_after('vfmt toolexe: ')
+			if os.is_file(path) {
+				return path
+			}
+		}
+	}
+	// Uncached tools can disappear as soon as the command exits.
+	return vexe
+}
 
 fn testsuite_begin() {
+	os.setenv('VEXE', vexe, true)
 	os.rmdir_all(vfmt_test_tdir) or {}
 	os.mkdir_all(vfmt_test_tdir)!
 }
@@ -22,6 +40,17 @@ fn test_fmt_keeps_invalid_assert_source_unchanged() {
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('unexpected string `bye`, expecting `,`'), res.output
 	assert os.read_file(source_path)! == original
+}
+
+fn test_fmt_keeps_explicit_channel_generic_arguments() {
+	source_path := os.join_path(vfmt_test_tdir, 'explicit_channel_generic_args.v')
+	original := 'fn mk[T]() T {\n\treturn T{}\n}\n\nfn main() {\n\t_ := mk[chan int]()\n\t_ := mk[chan []int]()\n\t_ := mk[chan map[string][]int]()\n}\n'
+	os.write_file(source_path, original)!
+
+	res := os.exec([vexe, 'fmt', source_path])
+
+	assert res.exit_code == 0, res.output
+	assert res.output == original
 }
 
 fn test_fmt_preferences_respect_vflags() {
@@ -213,6 +242,60 @@ fn test_fmt_preserves_multiple_attribute_groups() {
 	res, unchanged := run_vfmt_write('invalid_attribute_group', invalid, '')
 	assert res.exit_code != 0, res.output
 	assert unchanged == invalid
+}
+
+fn test_fmt_preserves_schema_calls_on_fields_and_enum_values() {
+	source := "@[attribute]
+struct SingleTag {
+	value string
+	active bool
+}
+
+@[attribute; repeatable]
+struct Tag {
+	value string
+	active bool
+}
+
+struct Entry {
+	item int @[SingleTag('field', active: true); Tag('first', active: true); Tag('second', active: false)]
+}
+
+enum Status {
+	ready @[SingleTag('enum', active: false); Tag('first', active: false); Tag('second', active: true)]
+}
+
+fn main() {
+	mut tags := []string{}
+	\$for field in Entry.fields {
+		\$for attr in field.attributes {
+			\$if attr is SingleTag || attr is Tag {
+				tags << '\${attr.value}/\${attr.active}'
+			}
+		}
+	}
+	\$for value in Status.values {
+		\$for attr in value.attributes {
+			\$if attr is SingleTag || attr is Tag {
+				tags << '\${attr.value}/\${attr.active}'
+			}
+		}
+	}
+	assert tags == ['field/true', 'first/true', 'second/false', 'enum/false', 'first/false', 'second/true']
+}
+"
+	path := os.join_path(vfmt_test_tdir, 'member_schema_calls.v')
+	os.write_file(path, source)!
+	before := os.exec([vexe, 'run', path])
+	assert before.exit_code == 0, before.output
+	formatted := os.exec([vexe, 'fmt', '-w', path])
+	assert formatted.exit_code == 0, formatted.output
+	after := os.exec([vexe, 'run', path])
+	assert after.exit_code == 0, after.output
+	once := os.read_file(path)!
+	twice := os.exec([vexe, 'fmt', '-w', path])
+	assert twice.exit_code == 0, twice.output
+	assert os.read_file(path)! == once
 }
 
 fn test_fmt_preserves_duplicate_deprecated_message_arguments() {
@@ -482,8 +565,8 @@ fn run_vfmt_write(name string, source string, extra_args string) (os.Result, str
 	source_path := os.join_path(vfmt_test_tdir, '${name}.v')
 	os.write_file(source_path, source) or { panic(err) }
 	res :=
-		os.exec([vexe, 'fmt', '-w', '-verbose', ...(os.split_args(extra_args) or { panic(err) }),
-			source_path])
+		os.exec([fixture_formatter, 'fmt', '-w', '-verbose',
+			...(os.split_args(extra_args) or { panic(err) }), source_path])
 	formatted := os.read_file(source_path) or { panic(err) }
 	return res, formatted
 }
@@ -502,7 +585,7 @@ fn check_vfmt_write_batch(fixtures []VfmtWriteFixture, options string) ! {
 		os.write_file(path, fixture.source)!
 		paths << path
 	}
-	args := [vexe, 'fmt', '-w', ...os.split_args(options)!, ...paths]
+	args := [fixture_formatter, 'fmt', '-w', ...os.split_args(options)!, ...paths]
 	first := os.exec(args)
 	assert first.exit_code == 0, first.output
 	mut formatted := []string{cap: fixtures.len}
@@ -1139,6 +1222,20 @@ fn test_fmt_preserves_and_wraps_array_layout_with_v3() {
 	assert wrapped_twice == wrapped
 }
 
+fn test_fmt_keeps_no_trailing_comma_for_comma_less_array_with_v3() {
+	source := "const values = [
+	'x'
+	'y'
+]
+"
+	res, formatted := run_vfmt_write('comma_less_array_layout', source, '')
+	assert res.exit_code == 0, res.output
+	assert formatted == source, formatted
+	second_res, formatted_twice := run_vfmt_write('comma_less_array_layout_twice', formatted, '')
+	assert second_res.exit_code == 0, second_res.output
+	assert formatted_twice == formatted
+}
+
 fn test_fmt_preserves_multiline_map_layout_with_v3() {
 	source := "numbers := {'one': 1, 'twentytwo': 22}\n"
 	res, formatted := run_vfmt_write('multiline_map_layout', source, '')
@@ -1198,16 +1295,16 @@ fn test_fmt_preserves_inclusive_match_ranges_with_v3() {
 }
 
 fn test_fmt_preserves_lifetime_annotations_with_v3() {
-	source := 'interface Reader {\n\tread[\'a](value &\'a string) &\'a string\n}\n\nstruct Borrowed[\'a, T] {\n\tvalue &\'a T\n}\n\nfn Borrowed.new[\'a, T](value &\'a T) Borrowed[\'a, T] {\n\treturn Borrowed[\'a, T]{\n\t\tvalue: value\n\t}\n}\n\nfn (borrowed &\'a Borrowed[\'a, T]) get[\'a]() &\'a T {\n\treturn borrowed.value\n}\n'
+	source := "interface Reader {\n\tread['a](value &'a string) &'a string\n}\n\nstruct Borrowed['a, T] {\n\tvalue &'a T\n}\n\nfn Borrowed.new['a, T](value &'a T) Borrowed['a, T] {\n\treturn Borrowed['a, T]{\n\t\tvalue: value\n\t}\n}\n\nfn (borrowed &'a Borrowed['a, T]) get['a]() &'a T {\n\treturn borrowed.value\n}\n"
 	res, formatted := run_vfmt_write('lifetime_annotations', source, '')
 
 	assert res.exit_code == 0, res.output
-	assert formatted.contains('read[\'a](value &\'a string) &\'a string'), formatted
-	assert formatted.contains('struct Borrowed[\'a, T]'), formatted
-	assert formatted.contains('value &\'a T'), formatted
-	assert formatted.contains('fn Borrowed.new[\'a, T](value &\'a T) Borrowed[\'a, T]'), formatted
-	assert formatted.contains('return Borrowed[\'a, T]{'), formatted
-	assert formatted.contains('fn (borrowed &\'a Borrowed[\'a, T]) get[\'a]() &\'a T'), formatted
+	assert formatted.contains("read['a](value &'a string) &'a string"), formatted
+	assert formatted.contains("struct Borrowed['a, T]"), formatted
+	assert formatted.contains("value &'a T"), formatted
+	assert formatted.contains("fn Borrowed.new['a, T](value &'a T) Borrowed['a, T]"), formatted
+	assert formatted.contains("return Borrowed['a, T]{"), formatted
+	assert formatted.contains("fn (borrowed &'a Borrowed['a, T]) get['a]() &'a T"), formatted
 	second_res, formatted_twice := run_vfmt_write('lifetime_annotations_twice', formatted, '')
 	assert second_res.exit_code == 0, second_res.output
 	assert formatted_twice == formatted
@@ -1503,12 +1600,14 @@ fn test_fmt_json_lookup_with_path_flag_follows_the_compiler_with_v3() {
 	old_vmodules := os.getenv('VMODULES')
 	os.setenv('VMODULES', vmodules, true)
 	os.setenv('VFLAGS', '-path @vlib', true)
-	app_res := os.exec([vexe, 'fmt', '-w', app_file])
-	project_res := os.exec([vexe, 'fmt', '-w', project_file])
+	// VMODULES changes lookup at runtime. Going through the launcher here
+	// would also build another formatter for this temporary module directory.
+	app_res := os.exec([fixture_formatter, 'fmt', '-w', app_file])
+	project_res := os.exec([fixture_formatter, 'fmt', '-w', project_file])
 	os.unsetenv('VFLAGS')
 	app_copy := os.join_path(root, 'app', 'copy.v')
 	os.write_file(app_copy, source)!
-	with_vmodules_res := os.exec([vexe, 'fmt', '${app_copy}'])
+	with_vmodules_res := os.exec([fixture_formatter, 'fmt', app_copy])
 	for name, value in {
 		'VFLAGS':   old_vflags
 		'VMODULES': old_vmodules
@@ -1970,6 +2069,27 @@ fn test_fmt_preserves_json_migration_options_with_v3() {
 	assert keep_res.exit_code == 0, keep_res.output
 	assert kept.contains('import json\n')
 	assert kept.contains('json.encode(')
+}
+
+fn test_fmt_keeps_json_migration_specific_to_each_file_in_a_batch() {
+	first := os.join_path(vfmt_test_tdir, 'batch_json_first.v')
+	fixture := os.join_path(vfmt_test_tdir, 'batch_json_fixture.vv')
+	last := os.join_path(vfmt_test_tdir, 'batch_json_last.v')
+	source := 'import json\n\nfn main() { println(json.encode(1)) }\n'
+	os.write_file(first, source)!
+	os.write_file(fixture, source)!
+	os.write_file(last, source)!
+
+	list := os.exec([vexe, 'fmt', '-inprocess', '-l', first, fixture, last])
+	assert list.exit_code == 0, list.output
+	assert list.output.split_into_lines() == [
+		'File needs formatting: ${os.real_path(first)}',
+		'File needs formatting: ${os.real_path(last)}',
+	]
+
+	keep := os.exec([vexe, 'fmt', '-inprocess', '-l', '-no-migrate-json2', first, fixture, last])
+	assert keep.exit_code == 0, keep.output
+	assert keep.output == ''
 }
 
 fn test_fmt_preserves_for_in_binder_mutability_with_v3() {
