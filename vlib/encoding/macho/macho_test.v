@@ -343,6 +343,31 @@ fn test_short_load_commands_are_rejected() {
 	assert thin_error(single_command_image(0x80000028, 12)) == 'macho: truncated LC_MAIN'
 }
 
+fn test_load_command_limits_ignore_trailing_file_bytes() {
+	mut main_cmd := single_command_image(0x80000028, 16)
+	main_cmd << []u8{len: 8}
+	assert thin_error(main_cmd) == 'macho: truncated LC_MAIN'
+	mut encrypted := single_command_image(0x2c, 20)
+	encrypted << []u8{len: 4}
+	assert thin_error(encrypted) == 'macho: truncated encryption info command'
+	mut dylib := single_command_image(0xc, 16)
+	dylib << []u8{len: 16}
+	set_u32(mut dylib, 40, 12)
+	assert thin_error(dylib) == 'macho: truncated dylib command'
+	mut header_name := single_command_image(0xd, 32)
+	set_u32(mut header_name, 40, 20)
+	assert thin_error(header_name) == 'macho: dylib name overlaps command header'
+}
+
+fn test_encryption_info_sizes() {
+	mut info := single_command_image(0x21, 20)
+	set_u32(mut info, 48, 1)
+	assert parse_bytes(info)!.is_encrypted
+	mut info64 := single_command_image(0x2c, 24)
+	set_u32(mut info64, 48, 1)
+	assert parse_bytes(info64)!.is_encrypted
+}
+
 fn test_id_dylib_is_not_a_dependency() {
 	mut b := build_macho64()
 	// The fixture's last load command is LC_LOAD_DYLIB: the segment, symtab,

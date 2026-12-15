@@ -2,8 +2,7 @@
 
 `encoding.macho` parses Mach-O images (executables, dylibs, bundles, object
 files and fat binaries): the header, load commands, segments, sections and
-symbol table. It never loads or executes an image, so it is safe to point at
-untrusted files for triage and forensics.
+symbol table. It never loads or executes an image.
 
 ## Usage
 

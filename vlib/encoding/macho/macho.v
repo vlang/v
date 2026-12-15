@@ -210,13 +210,13 @@ fn (mut f File) parse_load_commands(ncmds u32, header_size int, sizeofcmds int) 
 				}
 			}
 			0x21, 0x2c {
-				if cmd_size < 20 {
+				if cmd_size < 20 || (cmd == 0x2c && cmd_size < 24) {
 					return error('macho: truncated encryption info command')
 				}
 				f.is_encrypted = read_u32(f.data, pos + 16)! != 0
 			}
 			0x80000028 {
-				if cmd_size < 16 {
+				if cmd_size < 24 {
 					return error('macho: truncated LC_MAIN')
 				}
 				f.entry_offset = read_u64(f.data, pos + 8)!
@@ -286,10 +286,13 @@ fn (mut f File) parse_uuid(pos int, cmd_size int) ! {
 }
 
 fn (mut f File) dylib_name(pos int, cmd_size int) !string {
-	if cmd_size < 12 {
+	if cmd_size < 24 {
 		return error('macho: truncated dylib command')
 	}
 	name_offset := read_u32(f.data, pos + 8)!
+	if name_offset < 24 {
+		return error('macho: dylib name overlaps command header')
+	}
 	return lc_string(f.data, pos, cmd_size, name_offset)!
 }
 
