@@ -17901,6 +17901,10 @@ fn (tc &TypeChecker) ownership_builtin_string_arg_escapes(fn_name string, param_
 // Hash sums read byte arrays without taking ownership of the input buffers.
 fn (tc &TypeChecker) ownership_standard_arg_is_borrowed(fn_name string, param_idx int, typ Type) bool {
 	arg_type := unalias_type(typ)
+	if param_idx == 0 && ((fn_name == 'hex.encode' && arg_type is Array)
+		|| (fn_name == 'hex.decode' && arg_type is String)) {
+		return tc.ownership_fn_declared_in_stdlib_module(fn_name, 'encoding/hex')
+	}
 	if arg_type is Array && is_byte_type(arg_type.elem_type) {
 		if param_idx == 0 && fn_name in [
 			'binary.big_endian_u16',
