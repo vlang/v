@@ -45,9 +45,9 @@ fn main() {
 
 `CanFrame.can_id()` packs the id with the SocketCAN flag bits
 (`CAN_EFF_FLAG`, `CAN_RTR_FLAG`, `CAN_ERR_FLAG`) and `frame_from_can_id()`
-unpacks it, applying `CAN_EFF_MASK` or `CAN_SFF_MASK` as appropriate.
+unpacks it, applying `CAN_ERR_MASK`, `CAN_EFF_MASK` or `CAN_SFF_MASK` as appropriate.
 `CanFrame.validate()` rejects ids above `0x7FF` (standard) or `0x1FFFFFFF`
-(extended), and payloads longer than 8 bytes.
+(extended or error), and payloads longer than 8 bytes.
 
 ## Transport
 

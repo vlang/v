@@ -122,3 +122,36 @@ fn test_unopened_bus_has_no_descriptor() {
 	bus := Bus{}
 	assert bus.fd == -1
 }
+
+fn test_error_class_mask_without_extended_flag() ! {
+	frame := frame_from_can_id(0x3fff_ffff, [])
+	assert frame.error
+	assert !frame.extended
+	assert frame.id == 0x1fff_ffff
+	frame.validate()!
+	assert frame.can_id() == 0x3fff_ffff
+}
+
+fn test_unopened_bus_operations() {
+	mut bus := Bus{}
+	closed := $if linux { 'can: bus is closed' } $else { 'can: only Linux SocketCAN is supported' }
+	if _ := bus.send(CanFrame{}) {
+		assert false
+	} else {
+		assert err.msg() == closed
+	}
+	if _ := bus.receive() {
+		assert false
+	} else {
+		assert err.msg() == closed
+	}
+	if _ := bus.close() {
+		assert false
+	} else {
+		$if linux {
+			assert err.msg() == 'can: bus is already closed'
+		} $else {
+			assert err.msg() == closed
+		}
+	}
+}
