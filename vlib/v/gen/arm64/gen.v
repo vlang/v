@@ -1821,6 +1821,43 @@ fn (mut g Gen) gen_sqrt_intrinsic(val_id int, instr ssa.Instruction, fn_name str
 	return true
 }
 
+// gen_string_eq compares native string descriptors in place. Keep the normal
+// runtime call when the target supplies its own memory comparison.
+fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
+	if instr.operands.len != 3 || g.freestanding || 'memcmp' in g.m.export_c_names {
+		return false
+	}
+	a := instr.operands[1]
+	b := instr.operands[2]
+	typ := g.m.values[a].typ
+	if typ <= 0 || typ >= g.m.type_store.types.len || typ != g.m.values[b].typ {
+		return false
+	}
+	layout := g.m.type_store.types[typ]
+	if layout.kind != .struct_t || layout.fields.len != 3
+		|| layout.field_names != ['str', 'len', 'is_lit'] || g.m.struct_field_size(typ, 1) != 8 {
+		return false
+	}
+	left := g.stack_slot(a) or { return false }
+	right := g.stack_slot(b) or { return false }
+	g.emit_load_string_regs_from_fp(left, 0, 2, typ)
+	g.emit_load_string_regs_from_fp(right, 1, 3, typ)
+	// All shortcuts reach CSET with the equality flag already correct.
+	// CBZ preserves the flags from the length comparison for empty strings.
+	g.emit32(asm_cmp_reg(Reg(2), Reg(3)))
+	g.emit32(asm_b_cond(cond_ne, 6))
+	g.emit32(asm_cbz(Reg(2), 5))
+	g.emit32(asm_cmp_reg(Reg(0), Reg(1)))
+	g.emit32(asm_b_cond(cond_eq, 3))
+	sym := g.macho.add_undefined('_' + g.c_symbol_name('memcmp', true))
+	g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_branch26, true)
+	g.emit32(asm_bl(0))
+	g.emit32(asm_cmp_imm_w(Reg(0), 0))
+	g.emit32(asm_cset_eq(Reg(0)))
+	g.store_val(0, val_id)
+	return true
+}
+
 // gen_array_get lowers the runtime address calculation. The caller already
 // emitted the bounds check. Read the descriptor in place, avoiding an ABI copy.
 fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
@@ -1875,6 +1912,9 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	mut fn_name := ''
 	if !is_indirect {
 		fn_name = fn_ref.name
+		if fn_name in ['string__eq', 'fast_string_eq'] && !is_c_extern && g.gen_string_eq(val_id, instr) {
+			return
+		}
 		if fn_name == 'array_get' && !is_c_extern && g.gen_array_get(val_id, instr) {
 			return
 		}
