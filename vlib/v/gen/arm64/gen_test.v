@@ -230,6 +230,25 @@ fn test_negative_zero_store_preserves_float_sign() {
 	]
 }
 
+fn test_vector_pair_copy_preserves_tail_and_unaligned_slot() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new(m)
+	g.stack_size = 64
+	g.emit_aggregate_words(9, -32, 4, true)
+	assert g.text_words == [u32(0xad404530), 0xad3f47b0] // ldp q16,q17,[x9]; stp q16,q17,[fp,#-32]
+	g.text_words.clear()
+	g.emit_aggregate_words(9, -56, 7, false)
+	assert g.text_words == [
+		asm_sub_imm(Reg(12), fp, 56),
+		asm_ldp_q_offset(16, 17, Reg(12), 0),
+		asm_stp_q_offset(16, 17, Reg(9), 0),
+		asm_ldp_offset(Reg(10), Reg(11), Reg(12), 4),
+		asm_stp_offset(Reg(10), Reg(11), Reg(9), 4),
+		asm_ldr_imm(Reg(10), sp, 7),
+		asm_str_imm(Reg(10), Reg(9), 6),
+	]
+}
+
 fn test_zero_aggregate_uses_address_fallback_past_immediate_range() {
 	mut m := ssa.Module.new()
 	i64_type := m.type_store.get_int(64)
@@ -237,13 +256,14 @@ fn test_zero_aggregate_uses_address_fallback_past_immediate_range() {
 	mut g := Gen.new(m)
 	g.emit_zero_aggregate(9, large_array, 0)
 	g.materialize_text()
-	// STP covers the first 64 words. STR reaches word 4095 before it needs an address.
+	// A zero vector and 32 pair stores cover the first 128 words.
 	pairs := 32
-	singles := 4096 - 2 * pairs
-	assert g.macho.text_data.len == (pairs + singles + 3) * 4
-	assert read_u32_le(g.macho.text_data, (pairs - 1) * 4) == asm_stp_offset(xzr, xzr, Reg(9), 62)
-	assert read_u32_le(g.macho.text_data, pairs * 4) == asm_str_imm(xzr, Reg(9), 64)
-	assert read_u32_le(g.macho.text_data, (pairs + singles - 1) * 4) == asm_str_imm(xzr, Reg(9), 4095)
+	singles := 4096 - 4 * pairs
+	assert g.macho.text_data.len == (1 + pairs + singles + 3) * 4
+	assert read_u32_le(g.macho.text_data, 0) == 0x4f00e410
+	assert read_u32_le(g.macho.text_data, pairs * 4) == asm_stp_q_offset(16, 16, Reg(9), 62)
+	assert read_u32_le(g.macho.text_data, (pairs + 1) * 4) == asm_str_imm(xzr, Reg(9), 128)
+	assert read_u32_le(g.macho.text_data, (pairs + singles) * 4) == asm_str_imm(xzr, Reg(9), 4095)
 	last := g.macho.text_data.len - 4
 	assert read_u32_le(g.macho.text_data, last) == asm_str(xzr, Reg(11))
 }
@@ -286,7 +306,7 @@ fn test_scalar_arguments_stay_in_registers_only_until_a_call() {
 		} else {
 			assert (g.stack_slot(a) or { 0 }) == 0
 			assert (g.stack_slot(b) or { 0 }) == 0
-			assert asm_add_reg(Reg(14), Reg(0), Reg(1)) in g.text_words
+			assert asm_add_reg(Reg(0), Reg(0), Reg(1)) in g.text_words
 			assert asm_str_imm(Reg(0), sp, 1) !in g.text_words
 			assert asm_str_imm(Reg(1), sp, 0) !in g.text_words
 		}
@@ -321,7 +341,7 @@ fn test_madd_folds_only_adjacent_single_use_full_width_products() {
 		g.gen_func(f)
 		assert (g.value_home_reg(product) == folded_product_home) == (mode == 'index'), mode
 		if mode == 'index' {
-			assert asm_madd(Reg(14), Reg(1), Reg(2), Reg(0)) in g.text_words
+			assert asm_madd(Reg(0), Reg(1), Reg(2), Reg(0)) in g.text_words
 			assert g.stack_slot(product) == none
 		}
 	}
@@ -775,4 +795,106 @@ fn test_argument_spill_pairs_respect_float_and_stack_arguments() {
 	assert asm_stp_offset(Reg(6), Reg(5), fp, -8) in g.text_words
 	assert asm_str_imm(Reg(7), sp, 1) in g.text_words
 	assert asm_ldr_imm(Reg(8), fp, 2) in g.text_words
+}
+
+fn test_aggregate_copy_loads_before_storing_and_preserves_reused_values() {
+	for reuse in [false, true] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		typ := m.type_store.get_array(word, 7)
+		ptr := m.type_store.get_ptr(typ)
+		f := m.new_function('copy', ssa.TypeID(0))
+		block := m.add_block(f, 'entry')
+		src := m.add_value(.argument, ptr, 'src', 0)
+		dst := m.add_value(.argument, ptr, 'dst', 1)
+		m.func_add_param(f, src)
+		m.func_add_param(f, dst)
+		value := m.add_instr(.load, block, typ, [src])
+		m.add_instr(.store, block, ssa.TypeID(0), [value, dst])
+		if reuse {
+			m.add_instr(.store, block, ssa.TypeID(0), [value, src])
+		}
+		m.add_instr(.ret, block, ssa.TypeID(0), [])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		if reuse {
+			assert g.value_home_reg(value) == 0
+			assert (g.stack_slot(value) or { 0 }) < 0
+		} else {
+			assert g.value_home_reg(value) == folded_copy_home
+			start := g.text_words.index(asm_ldp_q_offset(16, 17, Reg(0), 0))
+			assert start >= 0
+			assert g.text_words[start..start + 6] == [
+				asm_ldp_q_offset(16, 17, Reg(0), 0),
+				asm_ldr_q_imm(18, Reg(0), 2),
+				asm_ldr_imm(Reg(10), Reg(0), 6),
+				asm_stp_q_offset(16, 17, Reg(1), 0),
+				asm_str_q_imm(18, Reg(1), 2),
+				asm_str_imm(Reg(10), Reg(1), 6),
+			]
+		}
+	}
+}
+
+fn test_leaf_uses_incoming_argument_and_extended_load_across_edge() {
+	for signed in [true, false] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		narrow := if signed { m.type_store.get_int(32) } else { m.type_store.get_uint(32) }
+		f := m.new_function('extend', word)
+		entry := m.add_block(f, 'entry')
+		done := m.add_block(f, 'done')
+		p := m.add_value(.argument, m.type_store.get_ptr(narrow), 'p', 0)
+		m.func_add_param(f, p)
+		m.add_instr(.jmp, entry, ssa.TypeID(0), [ssa.ValueID(done)])
+		v := m.add_instr(.load, done, narrow, [p])
+		op := if signed { ssa.OpCode.sext } else { ssa.OpCode.zext }
+		extended := m.add_instr(op, done, word, [v])
+		m.add_instr(.ret, done, ssa.TypeID(0), [extended])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		assert g.stack_size == 0
+		assert g.macho.unwind_saved_pairs['_extend'] == unwind_frameless
+		assert g.text_words.len == 3
+		assert g.text_words.last() == asm_ret()
+		start := g.block_offset(done)? / 4
+		load := if signed { asm_ldrsw(Reg(14), Reg(0)) } else { asm_ldr_w(Reg(14), Reg(0)) }
+		assert g.text_words[start..start + 2] == [load, asm_mov_reg(Reg(0), Reg(14))]
+	}
+}
+
+fn test_immediately_returned_call_keeps_x0() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	callee := m.new_function('other', word)
+	target := m.add_value(.func_ref, word, 'other', callee)
+	f := m.new_function('forward', word)
+	entry := m.add_block(f, 'entry')
+	value := m.add_instr(.call, entry, word, [target])
+	m.add_instr(.ret, entry, ssa.TypeID(0), [value])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	start := g.block_offset(entry)? / 4
+	assert g.text_words[start..] == [asm_bl(0), asm_ldp_fp_lr_post(), asm_ret()]
+}
+
+fn test_local_aggregate_forwarding_excludes_c_calls() {
+	for external in [false, true] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		typ := m.type_store.get_array(word, 4)
+		ptr := m.type_store.get_ptr(typ)
+		callee := m.new_function('consume', ssa.TypeID(0))
+		m.funcs[callee].is_c_extern = external
+		target := m.add_value(.func_ref, ptr, 'consume', callee)
+		f := m.new_function('send', ssa.TypeID(0))
+		entry := m.add_block(f, 'entry')
+		local := m.add_instr(.alloca, entry, ptr, [])
+		value := m.add_instr(.load, entry, typ, [local])
+		m.add_instr(.call, entry, ssa.TypeID(0), [target, value])
+		m.add_instr(.ret, entry, ssa.TypeID(0), [])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		assert (g.stack_slot(value)? == g.alloca_slot(local)?) == !external
+	}
 }
