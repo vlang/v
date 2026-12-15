@@ -125,8 +125,7 @@ pub fn (g &AesGcm) decrypt(ciphertext []u8, nonce []u8, ad []u8) ![]u8 {
 	ghash_in << len_block(ad.len, ct.len)
 	s := g.ghash(zero_block, ghash_in)
 	expected := g.gctr(j0, s)
-	// Test for 0 (mismatch), not `!= 1`: the native backend currently computes
-	// constant_time_compare's u32 shift in 64 bits and returns -1 for a match.
+	// constant_time_compare returns 1 when the tags match and 0 when they differ.
 	if subtle.constant_time_compare(expected, tag) == 0 {
 		return error('AES-GCM authentication failed')
 	}
