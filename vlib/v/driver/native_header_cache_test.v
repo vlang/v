@@ -100,8 +100,8 @@ fn test_shipped_and_system_native_inputs_keep_the_caches() {
 
 fn test_parallel_c_generation_leaves_native_header_ownership_to_c_compiler() {
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "not_present/native.h"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
-	header, safe := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
-	assert !safe
+	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == 'native include "not_present/native.h" may contain shared state'
 	assert header.contains('#include "not_present/native.h"')
 	root := os.join_path(os.vtmp_dir(), 'parallel_user_header_${os.getpid()}_${time.now().unix_nano()}')
 	os.mkdir_all(root)!
@@ -111,28 +111,60 @@ fn test_parallel_c_generation_leaves_native_header_ownership_to_c_compiler() {
 	user_header := os.join_path(root, 'native.h')
 	os.write_file(user_header, 'static inline int native_value(void) { return 1; }\n')!
 	user_prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${user_header}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
-	_, user_safe := v3_parallel_c_declaration_header(user_prefix, @VEXEROOT)
-	assert !user_safe
+	_, user_reason := v3_parallel_c_declaration_header(user_prefix, @VEXEROOT)
+	assert user_reason == 'native include "${user_header}" may contain shared state'
 }
 
-fn test_parallel_c_generation_keeps_stateless_poll_interface() {
-	helper := os.join_path(@VEXEROOT, 'vlib', 'os', 'fd_poll.h')
-	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-	header, safe := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
-	assert safe
-	assert header.contains('#include "${helper}"')
-	assert !header.contains('v_os_fd_poll_revents')
-	// A Windows path can separate its parts with `\`, as `D:\v\vlib\os/fd_poll.h`.
-	windows_spelling := prefix.replace(helper, helper.replace('/', '\\'))
-	_, windows_safe := v3_parallel_c_declaration_header(windows_spelling, @VEXEROOT)
-	assert windows_safe
+fn test_parallel_c_generation_keeps_stateless_interfaces() {
+	for path in ['os/fd_poll.h', 'builtin/track_heap_checks.h'] {
+		helper := os.join_path(@VEXEROOT, 'vlib', path)
+		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
+		header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+		assert reason == ''
+		assert header.contains('#include "${helper}"')
+		assert !header.contains('v_os_fd_poll_revents')
+		// A Windows path can separate its parts with `\`, as `D:\v\vlib\os/fd_poll.h`.
+		windows_spelling := prefix.replace(helper, helper.replace('/', '\\'))
+		_, windows_reason := v3_parallel_c_declaration_header(windows_spelling, @VEXEROOT)
+		assert windows_reason == ''
+	}
+}
+
+fn test_parallel_c_generation_reports_first_opaque_include() {
+	prefix := '#include "outside_native_directives.h"\n/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include <stdio.h>\n# include "first.h"\n#include "second.h"\nstatic int native_state;\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
+	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == 'native include "first.h" may contain shared state'
+	assert header.contains('# include "first.h"')
+	assert header.contains('#include "second.h"')
+}
+
+fn test_parallel_c_generation_names_spaced_and_macro_includes() {
+	for argument in ['"native.h"', 'NATIVE_HEADER'] {
+		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n  # \tinclude\t${argument}\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
+		_, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+		assert reason == 'native include ${argument} may contain shared state'
+	}
+}
+
+fn test_parallel_c_generation_allows_angle_includes() {
+	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include <stdio.h>\n# include <stdint.h>\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
+	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == ''
+	assert header.contains('#include <stdio.h>')
+	assert header.contains('# include <stdint.h>')
+}
+
+fn test_parallel_c_generation_explains_native_static_state() {
+	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\nstatic int native_state;\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
+	_, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == 'native C declarations may contain shared state'
 }
 
 fn test_parallel_c_generation_keeps_shipped_headers_opaque() {
 	helper := os.join_path(@VEXEROOT, 'vlib', 'v', 'flat', 'flat_payload_helpers.h')
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n#include <stdio.h>\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
-	header, safe := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
-	assert !safe
+	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == 'native include "${helper}" may contain shared state'
 	assert header.contains('#include "${helper}"')
 	assert !header.contains('v_flat_payload_ptr_get')
 	assert header.contains('#include <stdio.h>')
@@ -163,8 +195,8 @@ fn test_parallel_c_generation_keeps_segfault_handler_state_in_owner() ! {
 	$if bsd || linux {
 		helper := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'segfault_handler_nix.h')
 		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-		header, safe := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
-		assert !safe
+		header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+		assert reason == 'native include "${helper}" may contain shared state'
 		assert header.contains('#include "${helper}"')
 		root := os.join_path(os.vtmp_dir(), 'parallel_segfault_header_${os.getpid()}_${time.now().unix_nano()}')
 		os.mkdir_all(root)!
@@ -201,8 +233,8 @@ fn test_parallel_c_generation_keeps_segfault_handler_state_in_owner() ! {
 fn test_parallel_c_generation_splits_with_the_segfault_handler() {
 	helper := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'segfault_handler_nix.h')
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-	header, safe := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
-	assert !safe
+	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	assert reason == 'native include "${helper}" may contain shared state'
 	assert header.contains('#include "${helper}"')
 	assert !header.contains('void v_install_segfault_handler(void* fallback, void* main_argv);')
 }
@@ -267,9 +299,9 @@ fn test_cached_signal_header_has_one_owner_with_shared_program_declarations() ! 
 		os.write_file(incremental_path, incremental_source)!
 		// A cached combined source may later be split for parallel compilation.
 		// The owner prelude copied into its declaration header cannot promote a body unit.
-		parallel_header, safe := v3_parallel_c_declaration_header(owner_source,
+		parallel_header, reason := v3_parallel_c_declaration_header(owner_source,
 			@VEXEROOT)
-		assert !safe
+		assert reason == 'native include "${header}" may contain shared state'
 		parallel_header_path := os.join_path(root, 'parallel.h')
 		os.write_file(parallel_header_path, parallel_header)!
 		parallel_source := v3_parallel_c_unit_source(parallel_header_path, body, false, false)

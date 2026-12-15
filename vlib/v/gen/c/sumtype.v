@@ -560,7 +560,7 @@ fn (mut g FlatGen) gen_recursive_default_sum_value(sum_type types.SumType, mut s
 	variant_field := string(sum_field_name(flat.source_type_name(variant)))
 	g.write(g.sum_initializer_prefix(sum_name, ct, g.sum_type_index(sum_name, variant), variant_field, false))
 	if variant_type is types.Pointer {
-		g.write('NULL')
+		g.write('V_NULL')
 		g.write(g.sum_initializer_suffix(false))
 		return
 	}

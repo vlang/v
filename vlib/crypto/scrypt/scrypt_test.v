@@ -4,6 +4,15 @@ import crypto.pbkdf2
 import crypto.sha256
 import encoding.binary
 
+const test_password = scrypt_fixture_bytes('pw')
+const test_salt = scrypt_fixture_bytes('salt')
+
+@[inline]
+fn scrypt_fixture_bytes(text string) []u8 {
+	// Derivation only reads the password and salt fixtures.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // words_of returns the little endian words that `bytes` consists of.
 fn words_of(bytes []u8) []u32 {
 	return []u32{len: bytes.len / 4, init: binary.little_endian_u32_at(bytes, index * 4)}
@@ -15,7 +24,7 @@ fn test_salsa20_8() {
 	// section 8.
 
 	// vfmt off
-    mut input_block := [
+    input_block := [
         u8(0x7e), 0x87, 0x9a, 0x21,   0x4f, 0x3e, 0xc9, 0x86,
            0x7c,  0xa9, 0x40, 0xe6,   0x41, 0x71, 0x8f, 0x26,
            0xba,  0xee, 0x55, 0x5b,   0x8c, 0x61, 0xc1, 0xb5,
@@ -23,7 +32,7 @@ fn test_salsa20_8() {
            0xee,  0x24, 0xf3, 0x19,   0xdf, 0x9b, 0x3d, 0x85,
            0x14,  0x12, 0x1e, 0x4b,   0x5a, 0xc5, 0xaa, 0x32,
            0x76,  0x02, 0x1d, 0x29,   0x09, 0xc7, 0x48, 0x29,
-           0xed,  0xeb, 0xc6, 0x8d,   0xb8, 0xb8, 0xc2, 0x5e]
+           0xed,  0xeb, 0xc6, 0x8d,   0xb8, 0xb8, 0xc2, 0x5e]!
 
     output_block := [
         u8(0xa4), 0x1f, 0x85, 0x9c,   0x66, 0x08, 0xcc, 0x99,
@@ -33,15 +42,17 @@ fn test_salsa20_8() {
            0xb4,  0x39, 0x31, 0x68,   0xe3, 0xc9, 0xe6, 0xbc,
            0xfe,  0x6b, 0xc5, 0xb7,   0xa0, 0x6d, 0x96, 0xba,
            0xe4,  0x24, 0xcc, 0x10,   0x2c, 0x91, 0x74, 0x5c,
-           0x24,  0xad, 0x67, 0x3d,   0xc7, 0x61, 0x8f, 0x81]
+           0x24,  0xad, 0x67, 0x3d,   0xc7, 0x61, 0x8f, 0x81]!
 	// vfmt on
 
 	// The state is XORed with the input, so a zero state leaves the input as it is.
 	mut state := [16]u32{}
 	mut output := []u32{len: 16}
-	salsa20_8_xor(mut state, words_of(input_block), 0, mut output, 0)
+	// Word conversion only reads the fixed byte fixtures.
+	input_words := words_of(unsafe { (&input_block[0]).vbytes(input_block.len) })
+	salsa20_8_xor(mut state, input_words, 0, mut output, 0)
 
-	expected := words_of(output_block)
+	expected := words_of(unsafe { (&output_block[0]).vbytes(output_block.len) })
 	for i in 0 .. 16 {
 		assert output[i] == expected[i], 'assertion failed for i: ${i}'
 		assert state[i] == expected[i], 'assertion failed for i: ${i}'
@@ -50,7 +61,7 @@ fn test_salsa20_8() {
 	// The words before and after the block are left alone.
 	mut padded := []u32{len: 20, init: 7}
 	state = [16]u32{}
-	salsa20_8_xor(mut state, [u32(1), 2, ...words_of(input_block)], 2, mut padded, 2)
+	salsa20_8_xor(mut state, [u32(1), 2, ...input_words], 2, mut padded, 2)
 	assert padded == [u32(7), 7, ...expected, 7, 7]
 }
 
@@ -60,7 +71,7 @@ fn test_block_mix() {
 	// section 9.
 
 	// vfmt off
-    mut input_block := [
+    input_block := [
         // B[0] - the first 64 bytes of input
         u8(0xf7), 0xce, 0x0b, 0x65,   0x3d, 0x2d, 0x72, 0xa4,
            0x10,  0x8c, 0xf5, 0xab,   0xe9, 0x12, 0xff, 0xdd,
@@ -78,7 +89,7 @@ fn test_block_mix() {
            0x67,  0xd2, 0x7c, 0x51,   0xce, 0x4a, 0xd5, 0xfe,
            0xd8,  0x29, 0xc9, 0x0b,   0x50, 0x5a, 0x57, 0x1b,
            0x7f,  0x4d, 0x1c, 0xad,   0x6a, 0x52, 0x3c, 0xda,
-           0x77,  0x0e, 0x67, 0xbc,   0xea, 0xaf, 0x7e, 0x89]
+           0x77,  0x0e, 0x67, 0xbc,   0xea, 0xaf, 0x7e, 0x89]!
 
     output_block := [
         // B'[0] - the first 64 bytes of output
@@ -98,15 +109,17 @@ fn test_block_mix() {
            0x7d,  0x3b, 0x3d, 0x80,   0x3b, 0x60, 0xe4, 0xab,
            0x92,  0x09, 0x96, 0xe5,   0x9b, 0x4d, 0x53, 0xb6,
            0x5d,  0x2a, 0x22, 0x58,   0x77, 0xd5, 0xed, 0xf5,
-           0x84,  0x2c, 0xb9, 0xf1,   0x4e, 0xef, 0xe4, 0x25]
+           0x84,  0x2c, 0xb9, 0xf1,   0x4e, 0xef, 0xe4, 0x25]!
 	// vfmt on
 
 	mut output := []u32{len: 32}
 
 	// for this test, r = 1
-	block_mix(words_of(input_block), mut output, 1)
+	// Word conversion only reads the fixed byte fixtures.
+	input_words := words_of(unsafe { (&input_block[0]).vbytes(input_block.len) })
+	block_mix(input_words, mut output, 1)
 
-	expected := words_of(output_block)
+	expected := words_of(unsafe { (&output_block[0]).vbytes(output_block.len) })
 	for i in 0 .. 32 {
 		assert output[i] == expected[i], 'assertion failed for i: ${i}'
 	}
@@ -134,7 +147,7 @@ fn test_smix() {
            0x67,  0xd2, 0x7c, 0x51,   0xce, 0x4a, 0xd5, 0xfe,
            0xd8,  0x29, 0xc9, 0x0b,   0x50, 0x5a, 0x57, 0x1b,
            0x7f,  0x4d, 0x1c, 0xad,   0x6a, 0x52, 0x3c, 0xda,
-           0x77,  0x0e, 0x67, 0xbc,   0xea, 0xaf, 0x7e, 0x89]
+           0x77,  0x0e, 0x67, 0xbc,   0xea, 0xaf, 0x7e, 0x89]!
 
     output_block := [
         u8(0x79), 0xcc, 0xc1, 0x93,   0x62, 0x9d, 0xeb, 0xca,
@@ -152,7 +165,7 @@ fn test_smix() {
            0xae,  0x12, 0xfd, 0x44,   0x38, 0xf2, 0x03, 0xa0,
            0xe4,  0xe1, 0xc4, 0x7e,   0xc3, 0x14, 0x86, 0x1f,
            0x4e,  0x90, 0x87, 0xcb,   0x33, 0x39, 0x6a, 0x68,
-           0x73,  0xe8, 0xf9, 0xd2,   0x53, 0x9a, 0x4b, 0x8e]
+           0x73,  0xe8, 0xf9, 0xd2,   0x53, 0x9a, 0x4b, 0x8e]!
 	// vfmt on
 
 	r := 1
@@ -163,7 +176,9 @@ fn test_smix() {
 	mut x_block := []u32{len: 32}
 	mut y_block := []u32{len: 32}
 
-	smix(mut input_block, r, n, mut v_block, mut x_block, mut y_block)
+	// SMix updates the fixed input block in place.
+	mut input := unsafe { (&input_block[0]).vbytes(input_block.len) }
+	smix(mut input, r, n, mut v_block, mut x_block, mut y_block)
 
 	for i in 0 .. 128 {
 		assert input_block[i] == output_block[i], 'assertion failed for i: ${i}'
@@ -198,52 +213,27 @@ fn test_pbkdf2_hmac_sha256() {
     ]
 	// vfmt on
 
-	d0 := pbkdf2.key('passwd'.bytes(), 'salt'.bytes(), 1, 64, sha256.new())!
+	d0 := pbkdf2.key(scrypt_fixture_bytes('passwd'), test_salt, 1, 64, sha256.new())!
 
 	assert d0 == output_block[0]
 
-	d1 := pbkdf2.key('Password'.bytes(), 'NaCl'.bytes(), 80000, 64, sha256.new())!
+	d1 := pbkdf2.key(scrypt_fixture_bytes('Password'), scrypt_fixture_bytes('NaCl'), 80000, 64,
+		sha256.new())!
 
 	assert d1 == output_block[1]
 }
 
-struct ScryptTestData {
-	name            string
-	password        []u8
-	salt            []u8
-	n               u64
-	r               u32
-	p               u32
-	dk_len          u64
-	expected_result []u8
-}
-
-// The scrypt test vectors are taken from
-// [RFC7914](https://datatracker.ietf.org/doc/html/rfc7914#section-12)
-// section 12.
-const scrypt_test_cases = [
-	ScryptTestData{
-		name:            'test case 1'
-		password:        ''.bytes()
-		salt:            ''.bytes()
-		n:               16
-		r:               1
-		p:               1
-		dk_len:          64
-		expected_result: [u8(0x77), 0xd6, 0x57, 0x62, 0x38, 0x65, 0x7b, 0x20, 0x3b, 0x19, 0xca,
-			0x42, 0xc1, 0x8a, 0x04, 0x97, 0xf1, 0x6b, 0x48, 0x44, 0xe3, 0x07, 0x4a, 0xe8, 0xdf,
-			0xdf, 0xfa, 0x3f, 0xed, 0xe2, 0x14, 0x42, 0xfc, 0xd0, 0x06, 0x9d, 0xed, 0x09, 0x48,
-			0xf8, 0x32, 0x6a, 0x75, 0x3a, 0x0f, 0xc8, 0x1f, 0x17, 0xe8, 0xd3, 0xe0, 0xfb, 0x2e,
-			0x0d, 0x36, 0x28, 0xcf, 0x35, 0xe2, 0x0c, 0x38, 0xd1, 0x89, 0x06]
-	},
-	// test cases 2, 3, and 4 are moved to the slow test repo.
-]
-
+// RFC 7914 section 12, test case 1. Cases 2, 3, and 4 are in the slow test repo.
 fn test_scrypt() {
-	for c in scrypt_test_cases {
-		results := scrypt(c.password, c.salt, c.n, c.r, c.p, c.dk_len)!
-		assert results == c.expected_result, '${c.name} failed'
-	}
+	expected_bytes := [u8(0x77), 0xd6, 0x57, 0x62, 0x38, 0x65, 0x7b, 0x20, 0x3b, 0x19, 0xca, 0x42,
+		0xc1, 0x8a, 0x04, 0x97, 0xf1, 0x6b, 0x48, 0x44, 0xe3, 0x07, 0x4a, 0xe8, 0xdf, 0xdf, 0xfa,
+		0x3f, 0xed, 0xe2, 0x14, 0x42, 0xfc, 0xd0, 0x06, 0x9d, 0xed, 0x09, 0x48, 0xf8, 0x32, 0x6a,
+		0x75, 0x3a, 0x0f, 0xc8, 0x1f, 0x17, 0xe8, 0xd3, 0xe0, 0xfb, 0x2e, 0x0d, 0x36, 0x28, 0xcf,
+		0x35, 0xe2, 0x0c, 0x38, 0xd1, 0x89, 0x06]!
+	// Compare the derived key with a read-only view of the expected bytes.
+	expected := unsafe { (&expected_bytes[0]).vbytes(expected_bytes.len) }
+	results := scrypt([]u8{}, []u8{}, 16, 1, 1, 64)!
+	assert results == expected, 'test case 1 failed'
 }
 
 fn test_scrypt_oversized_parameters_error() {
@@ -251,7 +241,7 @@ fn test_scrypt_oversized_parameters_error() {
 	// (here 2^67) and used to wrap the work buffer to 0 and panic in smix with
 	// 'array.slice: slice bounds out of range'. It now reports the buffer length.
 	r := u32(1) << 20
-	if _ := scrypt('pw'.bytes(), 'salt'.bytes(), u64(1) << 40, r, u32(1), 32) {
+	if _ := scrypt(test_password, test_salt, u64(1) << 40, r, u32(1), 32) {
 		assert false, 'scrypt with an oversized 128*r*n must fail, not succeed'
 	} else {
 		assert err is OutputBufferLengthError
@@ -259,7 +249,7 @@ fn test_scrypt_oversized_parameters_error() {
 	// the product guard is unchanged, and still fires on its own
 	r2 := u32(1) << 20
 	p2 := u32(1) << 20
-	if _ := scrypt('pw'.bytes(), 'salt'.bytes(), 2, r2, p2, 32) {
+	if _ := scrypt(test_password, test_salt, 2, r2, p2, 32) {
 		assert false, 'r*p >= 2^30 must fail'
 	} else {
 		assert err is BlocksizeParallelProductError
@@ -271,7 +261,7 @@ fn test_scrypt_rejects_buffers_that_do_not_fit_array_lengths() {
 	// exceeds V's signed int length. These must fail before any large allocation.
 	for parameters in [[u64(2), 1, 1, u64(1) << 31], [u64(1) << 24, 1, 1, 32],
 		[u64(2), u64(1) << 24, 1, 32], [u64(2), 1, u64(1) << 24, 32]] {
-		if _ := scrypt('pw'.bytes(), 'salt'.bytes(), parameters[0], u32(parameters[1]),
+		if _ := scrypt(test_password, test_salt, parameters[0], u32(parameters[1]),
 			u32(parameters[2]), parameters[3]) {
 			assert false, 'oversized array parameters must fail: ${parameters}'
 		} else {
@@ -283,7 +273,7 @@ fn test_scrypt_rejects_buffers_that_do_not_fit_array_lengths() {
 
 fn test_scrypt_rejects_zero_parameters() {
 	for parameters in [[u32(0), 1, 32], [u32(1), 0, 32], [u32(1), 1, 0]] {
-		if _ := scrypt('pw'.bytes(), 'salt'.bytes(), 2, parameters[0], parameters[1],
+		if _ := scrypt(test_password, test_salt, 2, parameters[0], parameters[1],
 			u64(parameters[2])) {
 			assert false, 'zero r, p and dk_len must fail'
 		} else {
@@ -295,7 +285,7 @@ fn test_scrypt_rejects_zero_parameters() {
 fn test_scrypt_output_can_exceed_the_parallel_buffer() {
 	// Independently generated with Node.js crypto.scryptSync('pw', 'salt', 160,
 	// { N: 2, r: 1, p: 1 }).toString('hex').
-	key := scrypt('pw'.bytes(), 'salt'.bytes(), 2, 1, 1, 160)!
+	key := scrypt(test_password, test_salt, 2, 1, 1, 160)!
 	assert key.hex() == 'a22ef056777184a8f40be275b0749299418e34463e09cfa1553dc200c17c06df5fbfbf2fb0e6bbf81c73282841772c1e6621eb21bd760c0fb3564731bd204c64a45a827a96614c2a67aea246f2184e6537da39bddacf0fd21026ef9c91f723613e60cf0af787d3fd0fc49f69ce176289d9acc2e0e4f6925b588503a9043c81fcdb118285b55e1e7a574e4e66daa064fe79094df356b9f2cbf526aebf3db4b125'
-	assert scrypt('pw'.bytes(), 'salt'.bytes(), 2, 1, 1, 32)! == key[..32]
+	assert scrypt(test_password, test_salt, 2, 1, 1, 32)! == key[..32]
 }
