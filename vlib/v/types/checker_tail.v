@@ -6777,30 +6777,26 @@ fn (tc &TypeChecker) method_name_suggestions(receiver_id u32) []string {
 	}
 	mut methods := []string{}
 	for key, _ in tc.fn_ret_types {
-		for prefix in prefixes {
-			full_prefix := '${prefix}.'
-			if key.starts_with(full_prefix) {
-				method := key[full_prefix.len..]
-				if !method.contains('.') && method !in methods {
-					methods << method
-				}
-			}
-		}
+		append_receiver_methods(key, prefixes, mut methods)
 	}
 	if syntax.application_valid() {
 		for key, _ in tc.fn_param_types {
-			for prefix in prefixes {
-				full_prefix := '${prefix}.'
-				if key.starts_with(full_prefix) {
-					method := key[full_prefix.len..]
-					if !method.contains('.') && method !in methods {
-						methods << method
-					}
-				}
-			}
+			append_receiver_methods(key, prefixes, mut methods)
 		}
 	}
 	return methods
+}
+
+fn append_receiver_methods(key string, prefixes []string, mut methods []string) {
+	for prefix in prefixes {
+		full_prefix := '${prefix}.'
+		if key.starts_with(full_prefix) {
+			method := key[full_prefix.len..]
+			if !method.contains('.') && method !in methods {
+				methods << method
+			}
+		}
+	}
 }
 
 fn (mut tc TypeChecker) record_unknown_method_call(id flat.NodeId, node flat.Node) bool {
@@ -9852,14 +9848,11 @@ fn (tc &TypeChecker) is_builtin_hex_receiver(typ &Type) bool {
 		return false
 	}
 	clean := typ
-	if clean is Alias {
-		return tc.is_builtin_hex_receiver(clean.base_type)
-	}
-	if clean is Array {
-		return is_byte_type(clean.elem_type)
-	}
-	if clean is String {
-		return true
+	match clean {
+		Alias { return tc.is_builtin_hex_receiver(clean.base_type) }
+		Array { return is_byte_type(clean.elem_type) }
+		String { return true }
+		else {}
 	}
 	if clean is Primitive {
 		return prim_c_source_type_id(clean.props, clean.size) in [flat.source_type_u8,
@@ -10931,13 +10924,11 @@ fn array_like_type_for_method(t Type, method string) ?Array {
 }
 
 fn map_type_from_receiver(t Type) ?Map {
-	if t is Map {
-		return t
+	return match t {
+		Map { t }
+		Alias { map_type_from_receiver(t.base_type) }
+		else { none }
 	}
-	if t is Alias {
-		return map_type_from_receiver(t.base_type)
-	}
-	return none
 }
 
 fn (tc &TypeChecker) map_type_from_alias_target(t Type) ?Map {
@@ -11341,12 +11332,12 @@ fn (tc &TypeChecker) ident_is_global_binding(name string) bool {
 		return false
 	}
 	if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {
-		return name in tc.global_names && tc.binding_owner_is_file_scope(owner)
+		return name in tc.global_names && tc.binding_owner_is_global(owner)
 	}
 	qname := tc.qualify_name(name)
 	if qname != name {
 		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(qname)) {
-			return qname in tc.global_names && tc.binding_owner_is_file_scope(owner)
+			return qname in tc.global_names && tc.binding_owner_is_global(owner)
 		}
 	}
 	return false
@@ -11355,19 +11346,6 @@ fn (tc &TypeChecker) ident_is_global_binding(name string) bool {
 fn (tc &TypeChecker) expr_root_is_global_binding(id flat.NodeId) bool {
 	root := tc.lvalue_root_ident(id) or { return false }
 	return tc.ident_is_global_binding(tc.a.node(root).value)
-}
-
-fn (tc &TypeChecker) binding_owner_is_file_scope(owner ScopeBindingOwner) bool {
-	// Parallel checker views put a private file scope in front of the collected
-	// program scope, so globals can belong to either that scope or an ancestor.
-	mut scope := unsafe { &Scope(tc.file_scope) }
-	for scope != unsafe { nil } {
-		if owner.belongs_to_scope(scope) {
-			return true
-		}
-		scope = scope.parent
-	}
-	return false
 }
 
 struct VisibleMutationFnDecl {
@@ -16554,13 +16532,10 @@ fn is_builtin_copy_call(node flat.Node, info CallInfo) bool {
 
 fn copy_arg_elem_type(typ Type) ?Type {
 	clean := unalias_and_unwrap_pointer_type(typ)
-	if clean is Array {
-		return *clean.elem_type
+	return match clean {
+		Array, ArrayFixed { *clean.elem_type }
+		else { none }
 	}
-	if clean is ArrayFixed {
-		return *clean.elem_type
-	}
-	return none
 }
 
 // builtin_array_fully_checked_methods lists the builtin array methods whose calls
@@ -18767,14 +18742,11 @@ fn pointer_builtin_receiver_type_id(typ &Type) u32 {
 	}
 	if typ is Pointer {
 		base := *typ.base_type
-		if base is Alias {
-			return pointer_builtin_receiver_type_id(base)
-		}
-		if base is Char {
-			return flat.source_type_charptr
-		}
-		if base is Void {
-			return flat.source_type_voidptr
+		match base {
+			Alias { return pointer_builtin_receiver_type_id(base) }
+			Char { return flat.source_type_charptr }
+			Void { return flat.source_type_voidptr }
+			else {}
 		}
 		if base is Primitive && base.source_type_id() == flat.source_type_u8 {
 			return flat.source_type_byteptr
@@ -19666,26 +19638,19 @@ fn is_fn_pointer_type(typ &Type) bool {
 
 // fn_type_from_type converts fn type from type data for types.
 fn fn_type_from_type(typ Type) ?FnType {
-	if typ is FnType {
-		return typ
+	return match typ {
+		FnType { typ }
+		Alias, Pointer { fn_type_from_type(typ.base_type) }
+		else { none }
 	}
-	if typ is Alias {
-		return fn_type_from_type(typ.base_type)
-	}
-	if typ is Pointer {
-		return fn_type_from_type(typ.base_type)
-	}
-	return none
 }
 
 fn struct_type_from_type(typ Type) ?Struct {
-	if typ is Struct {
-		return typ
+	return match typ {
+		Struct { typ }
+		Alias { struct_type_from_type(typ.base_type) }
+		else { none }
 	}
-	if typ is Alias {
-		return struct_type_from_type(typ.base_type)
-	}
-	return none
 }
 
 // selector_declared_value_type_at is selector_declared_value_type for the
@@ -20208,16 +20173,11 @@ fn array_elem_type(arr Array) Type {
 
 // array_like_elem_type returns the element type of an `Array` or `ArrayFixed`.
 fn array_like_elem_type(t Type) ?Type {
-	if t is Array {
-		return *t.elem_type
+	return match t {
+		Array, ArrayFixed { *t.elem_type }
+		Alias { array_like_elem_type(t.base_type) }
+		else { none }
 	}
-	if t is ArrayFixed {
-		return *t.elem_type
-	}
-	if t is Alias {
-		return array_like_elem_type(t.base_type)
-	}
-	return none
 }
 
 // if_chain_option_head_accepts reports whether the branches of the if-expression
@@ -20755,11 +20715,9 @@ fn (tc &TypeChecker) is_known_call(node flat.Node) bool {
 			return '${clean_type.name()}.${fn_node.value}' in tc.fn_ret_types
 				|| (fn_node.value == 'clone' && tc.type_has_compiler_default_clone(clean_type))
 		}
-		if clean_type is Interface {
-			return '${clean_type.name()}.${fn_node.value}' in tc.fn_ret_types
-		}
-		if clean_type is SumType {
-			return '${clean_type.name()}.${fn_node.value}' in tc.fn_ret_types
+		match clean_type {
+			Interface, SumType { return '${clean_type.name()}.${fn_node.value}' in tc.fn_ret_types }
+			else {}
 		}
 		if clean_type is Enum {
 			if fn_node.value == 'str' {

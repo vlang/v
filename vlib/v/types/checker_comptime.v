@@ -2425,7 +2425,7 @@ fn (mut tc TypeChecker) check_sizeof_expr_node(id flat.NodeId, node flat.Node) {
 	}
 	if flat.source_type_syntax(node.source_value_id()).named_type() && !tc.type_name_known(node.source_value_id())
 		&& !tc.sizeof_value_selector_known(node.value_text())
-		&& !tc.sizeof_is_comptime_reflection_var(id, node.value_text()) {
+		&& !tc.is_comptime_loop_variable(id, node.value_text()) {
 		pos := tc.sizeof_type_diagnostic_pos(id, node.value_text())
 		if node.value_text().len == 1 {
 			// v1 classifies a lone unresolved generic-looking placeholder
@@ -4777,7 +4777,7 @@ fn (tc &TypeChecker) fixed_array_reference_is_call_borrow(id flat.NodeId) bool {
 fn (tc &TypeChecker) fixed_array_reference_has_static_storage(id flat.NodeId) bool {
 	name := tc.checked_node(id) or { return false }.value
 	if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {
-		if !tc.binding_owner_is_file_scope(owner) {
+		if !tc.binding_owner_is_global(owner) {
 			return false
 		}
 	}
@@ -5655,7 +5655,7 @@ fn (tc &TypeChecker) interface_cast_is_readonly_receiver(id flat.NodeId, child_i
 	}
 	info := tc.resolve_call_info(call_id, *call) or { return false }
 	if !info.has_receiver || tc.call_param_is_mut(info, 0)
-		|| !readonly_interface_getter_scalar_type(info.return_type) {
+		|| !returned_value_is_scalar_copy(info.return_type) {
 		return false
 	}
 	decl_module := tc.fn_type_modules[info.name] or { tc.cur_module }
@@ -5683,12 +5683,6 @@ fn (tc &TypeChecker) interface_cast_is_readonly_receiver(id flat.NodeId, child_i
 		}
 	}
 	return returns == 1
-}
-
-fn readonly_interface_getter_scalar_type(typ Type) bool {
-	clean := unalias_type(typ)
-	return clean is Primitive || clean is Char || clean is Rune || clean is ISize
-		|| clean is USize || clean is Enum
 }
 
 fn (tc &TypeChecker) smartcast_wrapper_cast_payload_compatible(child_id flat.NodeId, actual Type, target Type) bool {
@@ -6006,14 +6000,11 @@ fn (tc &TypeChecker) interface_diagnostic_type_name(typ Type, alias_module strin
 		}
 		return 'fn (${params.join(', ')})${ret}'
 	}
-	if typ is OptionType {
-		return '?${tc.interface_diagnostic_type_name(typ.base_type, alias_module)}'
-	}
-	if typ is ResultType {
-		return '!${tc.interface_diagnostic_type_name(typ.base_type, alias_module)}'
-	}
-	if typ is Pointer {
-		return '&${tc.interface_diagnostic_type_name(typ.base_type, alias_module)}'
+	match typ {
+		OptionType { return '?${tc.interface_diagnostic_type_name(typ.base_type, alias_module)}' }
+		ResultType { return '!${tc.interface_diagnostic_type_name(typ.base_type, alias_module)}' }
+		Pointer { return '&${tc.interface_diagnostic_type_name(typ.base_type, alias_module)}' }
+		else {}
 	}
 	return typ.name()
 }
@@ -7416,13 +7407,11 @@ fn (mut tc TypeChecker) check_in_expr(id flat.NodeId, node flat.Node) {
 
 fn in_expr_sum_subject_type(typ Type) ?SumType {
 	clean := unalias_type(typ)
-	if clean is SumType {
-		return clean
+	return match clean {
+		SumType { clean }
+		Pointer { in_expr_sum_subject_type(clean.base_type) }
+		else { none }
 	}
-	if clean is Pointer {
-		return in_expr_sum_subject_type(clean.base_type)
-	}
-	return none
 }
 
 fn (mut tc TypeChecker) check_in_array_duplicate_items(array flat.Node) {
@@ -7874,10 +7863,8 @@ fn (mut tc TypeChecker) check_comptime_condition_diagnostics(id flat.NodeId, nod
 	return false
 }
 
-// comptime_condition_root_is_loop_metadata reports whether `root`, the identifier
-// before the first `.` of a `root.name` operand, is a variable declared by an
-// enclosing `$for` loop.
-fn (tc &TypeChecker) comptime_condition_root_is_loop_metadata(id flat.NodeId, root string) bool {
+// is_comptime_loop_variable reports whether an enclosing $for declares root.
+fn (tc &TypeChecker) is_comptime_loop_variable(id flat.NodeId, root string) bool {
 	mut parent_id := tc.direct_parent_id(id)
 	for tc.valid_node_id(parent_id) {
 		parent := tc.a.node(parent_id)
@@ -7959,11 +7946,11 @@ fn (tc &TypeChecker) comptime_initializer_is_static_depth(id flat.NodeId, depth 
 				'main'])
 			binding := tc.cur_scope.lookup_owner_id(node.name_id()) or { return false }
 			// A foreign global's bare cache entry does not override an owner constant.
-			if key !in tc.const_exprs || !same_owner || !tc.binding_owner_is_file_scope(binding) {
+			if key !in tc.const_exprs || !same_owner || !tc.binding_owner_is_global(binding) {
 				return false
 			}
 		}
-		if allow_locals && tc.comptime_condition_root_is_loop_metadata(id, node.value.all_before('.')) {
+		if allow_locals && tc.is_comptime_loop_variable(id, node.value.all_before('.')) {
 			return true
 		}
 		if allow_locals {
@@ -7985,7 +7972,7 @@ fn (tc &TypeChecker) comptime_initializer_is_static_depth(id flat.NodeId, depth 
 		base_id := tc.a.child(node, 0)
 		base := tc.a.node(base_id)
 		if base.kind == .ident && node.value in ['name', 'arg']
-			&& tc.comptime_condition_root_is_loop_metadata(id, base.value.all_before('.')) {
+			&& tc.is_comptime_loop_variable(id, base.value.all_before('.')) {
 			return true
 		}
 		if node.value == 'len' {
@@ -8291,22 +8278,6 @@ pub fn (tc &TypeChecker) threads_condition_value() bool {
 
 fn (tc &TypeChecker) comptime_threads_condition_value(cond string) ?bool {
 	return tc.eval_comptime_condition(cond, false)
-}
-
-fn (tc &TypeChecker) sizeof_is_comptime_reflection_var(id flat.NodeId, name string) bool {
-	mut parent_id := tc.direct_parent_id(id)
-	for tc.valid_node_id(parent_id) {
-		parent := tc.a.node(parent_id)
-		if parent.kind == .comptime_for && comptime_for_declares_var_in_value(parent.value, name) {
-			return true
-		}
-		next_parent := tc.direct_parent_id(parent_id)
-		if next_parent == parent_id {
-			break
-		}
-		parent_id = next_parent
-	}
-	return false
 }
 
 fn (tc &TypeChecker) comptime_type_condition_value(cond string) ?bool {
@@ -11666,11 +11637,9 @@ fn (tc &TypeChecker) or_expr_payload_type(source_id flat.NodeId) ?Type {
 	}
 	if source.kind == .match_stmt && source.children_count > 0 {
 		subject_type := unalias_type(tc.resolve_type(tc.a.child(source, 0)))
-		if subject_type is OptionType {
-			return *subject_type.base_type
-		}
-		if subject_type is ResultType {
-			return *subject_type.base_type
+		match subject_type {
+			OptionType, ResultType { return *subject_type.base_type }
+			else {}
 		}
 	}
 	if source.kind == .prefix && source.op == .amp && source.children_count > 0 {
@@ -11711,29 +11680,16 @@ fn (tc &TypeChecker) or_expr_payload_type(source_id flat.NodeId) ?Type {
 		}
 	}
 	source_type := unalias_type(tc.resolve_type(source_id))
-	if source_type is OptionType {
-		return *source_type.base_type
-	}
-	if source_type is ResultType {
-		return *source_type.base_type
+	match source_type {
+		OptionType, ResultType { return *source_type.base_type }
+		else {}
 	}
 	if source.kind == .selector {
 		if declared := tc.selector_declared_value_type(*source) {
 			clean_declared := unalias_type(declared)
-			if clean_declared is OptionType {
-				return *clean_declared.base_type
-			}
-			if clean_declared is ResultType {
-				return *clean_declared.base_type
-			}
-		}
-	}
-	if source.kind == .prefix && source.op == .amp && source.children_count > 0 {
-		index := tc.a.child_node(source, 0)
-		if index.kind == .index && index.children_count > 0 {
-			base_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(index, 0)))
-			if base_type is Map {
-				return make_pointer_type(base_type.value_type)
+			match clean_declared {
+				OptionType, ResultType { return *clean_declared.base_type }
+				else {}
 			}
 		}
 	}
@@ -13802,11 +13758,11 @@ fn (tc &TypeChecker) sql_aggregate_field_type(table_name string, field_name stri
 }
 
 fn sql_aggregate_optional_type_name(aggregate string, field_type Type) u32 {
-	if field_type is OptionType {
-		return sql_aggregate_optional_type_name(aggregate, field_type.base_type)
-	}
-	if field_type is Alias {
-		return sql_aggregate_optional_type_name(aggregate, field_type.base_type)
+	match field_type {
+		OptionType, Alias {
+			return sql_aggregate_optional_type_name(aggregate, field_type.base_type)
+		}
+		else {}
 	}
 	if aggregate == 'avg' {
 		return checker_source_option_f64
@@ -16907,11 +16863,9 @@ fn (tc &TypeChecker) builtin_receiver_collection_type(id flat.NodeId) ?Type {
 fn (tc &TypeChecker) collection_copy_shares_storage(collection Type) bool {
 	clean := unalias_type(collection)
 	mut seen := map[u32]bool{}
-	if clean is Array {
-		return tc.type_can_hold_shared_storage(clean.elem_type, mut seen)
-	}
-	if clean is ArrayFixed {
-		return tc.type_can_hold_shared_storage(clean.elem_type, mut seen)
+	match clean {
+		Array, ArrayFixed { return tc.type_can_hold_shared_storage(clean.elem_type, mut seen) }
+		else {}
 	}
 	if clean is Map {
 		return tc.type_can_hold_shared_storage(clean.key_type, mut seen)

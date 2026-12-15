@@ -358,7 +358,7 @@ fn inline_asm_raw_parse_instructions(t &InlineAsmRawTemplate, registers []string
 				end:       label_end
 				is_quoted: is_quoted
 			}
-			i = inline_asm_raw_skip_blanks(t.text, colon + 1, end)
+			i = inline_asm_skip_blanks(t.text, colon + 1, end)
 		}
 		if i >= end {
 			instructions << instruction
@@ -369,7 +369,7 @@ fn inline_asm_raw_parse_instructions(t &InlineAsmRawTemplate, registers []string
 			mnemonic_end++
 		}
 		mut mnemonic := t.text[i..mnemonic_end]
-		mut args_start := inline_asm_raw_skip_blanks(t.text, mnemonic_end, end)
+		mut args_start := inline_asm_skip_blanks(t.text, mnemonic_end, end)
 		mut prefix := mnemonic
 		for inline_asm_raw_is_prefix(prefix) && args_start < end {
 			mut second_end := args_start
@@ -379,7 +379,7 @@ fn inline_asm_raw_parse_instructions(t &InlineAsmRawTemplate, registers []string
 			prefix = t.text[args_start..second_end]
 			mnemonic += ' ' + prefix
 			mnemonic_end = second_end
-			args_start = inline_asm_raw_skip_blanks(t.text, second_end, end)
+			args_start = inline_asm_skip_blanks(t.text, second_end, end)
 		}
 		instruction.mnemonic = mnemonic
 		instruction.mnemonic_start = i
@@ -442,14 +442,6 @@ fn inline_asm_raw_label_end(text string, start int, end int) (int, int) {
 	return name_end, i
 }
 
-fn inline_asm_raw_skip_blanks(text string, start int, end int) int {
-	mut i := start
-	for i < end && text[i].is_space() {
-		i++
-	}
-	return i
-}
-
 // inline_asm_raw_parse_operands splits the operand list on commas outside `()`, `[]`,
 // `{}`, the GNU `%{ %}` brace escapes and string or character constants, then
 // classifies each operand.
@@ -482,7 +474,7 @@ fn inline_asm_raw_parse_operands(text string, start int, end int, registers []st
 			}
 		}
 		if at_end || (text[i] == `,` && depth <= 0) {
-			left := inline_asm_raw_skip_blanks(text, operand_start, i)
+			left := inline_asm_skip_blanks(text, operand_start, i)
 			mut right := i
 			for right > left && text[right - 1].is_space() {
 				right--

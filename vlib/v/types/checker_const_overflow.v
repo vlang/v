@@ -569,7 +569,7 @@ fn (tc &TypeChecker) const_int_shape(id flat.NodeId, budget int) int {
 			return 0
 		}
 		if owner := tc.cur_scope.lookup_owner_id(base.name_id()) {
-			if !tc.binding_owner_is_file_scope(owner) {
+			if !tc.binding_owner_is_global(owner) {
 				return 0
 			}
 		}
