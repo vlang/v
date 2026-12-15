@@ -30,14 +30,15 @@ struct ImageShaderCase {
 	fragment string
 }
 
-// The SHA-256 prefixes of the shaders Graphite compiles to draw a restored
-// layer (traced from saveLayer() scenes).
+// The SHA-256 prefixes of the shaders gg uses to draw a restored layer. They
+// started from Graphite's saveLayer() traces and add the alpha-mask color,
+// document image filtering, YUV and color-transform uniforms.
 const image_shader_cases = [
-	ImageShaderCase{.cover_bounds, false, '2df2a425a78e449c', '045d187189c38657'},
-	ImageShaderCase{.analytic_rrect, false, '265ca8e40a98f98e', 'bce37212a7e9b04c'},
-	ImageShaderCase{.analytic_rrect, true, '6bd167b773b51698', 'fa38f10477a8e205'},
-	ImageShaderCase{.cover_bounds, true, 'bd321cbf69fbe2d6', '4f8ff0b0d5e814c1'},
-	ImageShaderCase{.per_edge_aa_quad, false, '01bf3ddc467a63cb', '375f0e8b6f17d935'},
+	ImageShaderCase{.cover_bounds, false, '3424eb312ab70b1e', '885b2bbd4f0731db'},
+	ImageShaderCase{.analytic_rrect, false, '6a78ca53475e0d37', 'b305ff8db8297ab6'},
+	ImageShaderCase{.analytic_rrect, true, 'c3a36d69caaf4286', '8a420cf05f0f4293'},
+	ImageShaderCase{.cover_bounds, true, '7fcbb11be7ed469f', '08cce0752dd03b4e'},
+	ImageShaderCase{.per_edge_aa_quad, false, '1a27f6b6b7c85c28', '287ec87d6dd67d32'},
 ]
 
 fn test_image_shaders_match_graphite() {

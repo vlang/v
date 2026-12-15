@@ -102,6 +102,12 @@ fn test_vmodules_dir_without_home_falls_back_to_vtmp() {
 	os.unsetenv('HOME')
 	os.unsetenv('USERPROFILE')
 	os.unsetenv('VMODULES')
+	$if !windows {
+		if os.getuid() == 0 {
+			assert os.vmodules_dir() == '/var/lib/v/vmodules'
+			return
+		}
+	}
 	assert os.vmodules_dir() == os.join_path_single(os.vtmp_dir(), '.vmodules')
 }
 

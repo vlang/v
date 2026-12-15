@@ -1,5 +1,6 @@
 module log
 
+import io
 import sync
 
 // ThreadSafeLog embeds Log, and adds a mutex field.
@@ -54,6 +55,17 @@ pub fn (mut x ThreadSafeLog) set_always_flush(should_flush bool) {
 	}
 	x.mu.lock()
 	x.Log.set_always_flush(should_flush)
+	x.mu.unlock()
+}
+
+// set_output_stream changes the output stream, while no other thread is writing to it.
+// See `Log.set_output_stream` for who owns `stream`.
+pub fn (mut x ThreadSafeLog) set_output_stream(stream io.Writer) {
+	if unsafe { x.mu == 0 } {
+		return
+	}
+	x.mu.lock()
+	x.Log.set_output_stream(stream)
 	x.mu.unlock()
 }
 

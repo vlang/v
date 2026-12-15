@@ -13,14 +13,9 @@ fn restore_env(name string, value string, existed bool) {
 	}
 }
 
-fn test_distro_temp_and_module_paths() {
+fn test_distro_temp_and_module_paths() ! {
 	$if windows {
-		windows_default_checks() or { panic(err.msg()) }
-		return
-	}
-	// On Unix, the root branch deliberately uses /var paths, so only assert the
-	// unprivileged behaviour here.
-	if os.getuid() == 0 {
+		windows_default_checks()!
 		return
 	}
 	names := ['VTMP', 'XDG_CACHE_HOME', 'HOME', 'TMPDIR', 'VMODULES']
@@ -49,15 +44,32 @@ fn test_distro_temp_and_module_paths() {
 	os.unsetenv('VMODULES')
 	os.setenv('HOME', home, true)
 	os.setenv('XDG_CACHE_HOME', cache, true)
+	os.setenv('VTMP', tmpdir, true)
+	assert os.vtmp_dir() == tmpdir
 	os.unsetenv('VTMP')
 	assert os.vtmp_dir() == os.join_path(cache, 'v', 'tmp')
+	// A regular file where a cache directory should be prevents mkdir_all.
+	blocked := os.join_path(root, 'blocked')
+	os.write_file(blocked, 'not a directory')!
+	os.setenv('XDG_CACHE_HOME', blocked, true)
+	os.setenv('TMPDIR', tmpdir, true)
+	os.unsetenv('VTMP')
+	assert os.vtmp_dir() == os.join_path(os.temp_dir(), 'v_${os.getuid()}')
+	if os.getuid() == 0 {
+		assert os.vmodules_dir() == '/var/lib/v/vmodules'
+		return
+	}
 	assert os.vmodules_dir() == os.join_path(home, '.vmodules')
+
+	os.unsetenv('VTMP')
+	os.setenv('XDG_CACHE_HOME', 'relative', true)
+	assert os.vtmp_dir() == os.join_path(home, '.cache', 'v', 'tmp')
 
 	os.unsetenv('XDG_CACHE_HOME')
 	os.setenv('HOME', os.join_path(root, 'missing-home'), true)
 	os.setenv('TMPDIR', tmpdir, true)
 	os.unsetenv('VTMP')
-	assert os.vtmp_dir() == os.join_path(tmpdir, 'v_${os.getuid()}')
+	assert os.vtmp_dir() == os.join_path(os.temp_dir(), 'v_${os.getuid()}')
 	os.unsetenv('VTMP')
 	assert os.vmodules_dir() == os.join_path(os.vtmp_dir(), '.vmodules')
 }
@@ -85,11 +97,11 @@ fn windows_default_checks() ! {
 	}
 
 	os.unsetenv('VTMP')
-	os.unsetenv('XDG_CACHE_HOME')
+	os.setenv('XDG_CACHE_HOME', home, true)
 	os.unsetenv('VMODULES')
 	os.setenv('USERPROFILE', home, true)
 	os.setenv('TMPDIR', tmpdir, true)
-	assert os.vtmp_dir() == os.join_path(tmpdir, 'v_0')
+	assert os.vtmp_dir() == os.join_path(os.temp_dir(), 'v_0')
 	os.unsetenv('VTMP')
 	assert os.vmodules_dir() == os.join_path(home, '.vmodules')
 }

@@ -113,7 +113,7 @@ fn (value &Payload) clone() Payload {
 	return Payload{values: value.values.clone()}
 }
 
-fn path_view[^a](path &^a string) string {
+fn path_view[\'a](path &\'a string) string {
 	return normalize_view(*path)
 }
 
