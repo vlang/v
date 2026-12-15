@@ -1,7 +1,7 @@
 /*
  * h2_shim.c - JNI Invocation API bridge to the H2 JDBC driver.
  *
- * The JVM is created once per process. The path to jvm.dll comes from
+ * The JVM is created once per process. The path to the JVM library comes from
  * JAVA_HOME at runtime and the JDBC jar from H2_JAR (or the jar_path
  * argument of h2_open). No absolute paths are baked into this file.
  */
@@ -130,10 +130,23 @@ static JNIEnv *h2_get_env(const char *jar_path) {
 		}
 		create_fn = (CreateJavaVMFn)GetProcAddress((HMODULE)g_jvm_lib, "JNI_CreateJavaVM");
 #else
-		g_jvm_lib = dlopen("libjvm.so", RTLD_NOW | RTLD_GLOBAL);
-		if (g_jvm_lib != NULL) {
-			create_fn = (CreateJavaVMFn)dlsym(g_jvm_lib, "JNI_CreateJavaVM");
+		const char *home = getenv("JAVA_HOME");
+		char path[4096];
+		const char *lib = "libjvm.so";
+		if (home != NULL && *home != '\0') {
+			int n = snprintf(path, sizeof(path), "%s/lib/server/libjvm.so", home);
+			if (n < 0 || (size_t)n >= sizeof(path)) {
+				h2_set_error("h2: JAVA_HOME path too long");
+				return NULL;
+			}
+			lib = path;
 		}
+		g_jvm_lib = dlopen(lib, RTLD_NOW | RTLD_GLOBAL);
+		if (g_jvm_lib == NULL) {
+			h2_set_error(dlerror());
+			return NULL;
+		}
+		create_fn = (CreateJavaVMFn)dlsym(g_jvm_lib, "JNI_CreateJavaVM");
 #endif
 		if (create_fn == NULL) {
 			h2_set_error("h2: JNI_CreateJavaVM entry point not found");

@@ -7,6 +7,8 @@ module h2
  */
 
 #flag -I "$env('JAVA_HOME')/include"
+#flag linux -I "$env('JAVA_HOME')/include/linux"
+#flag linux -ldl
 #flag windows -I "$env('JAVA_HOME')/include/win32"
 #flag -I @VEXEROOT/vlib/db/h2
 #flag @VEXEROOT/vlib/db/h2/h2_shim.c

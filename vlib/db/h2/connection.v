@@ -21,8 +21,7 @@ mut:
 // Use ':memory:' (or an empty string) for a private in-memory database. Any
 // other path is opened as `jdbc:h2:<path>` and becomes a file-backed database.
 // The JDBC jar must be provided through the H2_JAR environment variable, and
-// JAVA_HOME must point at a JDK containing bin/server/jvm.dll plus the JNI
-// headers under include/ and include/win32/.
+// JAVA_HOME must point at a JDK with the JVM library and JNI headers for the host platform.
 pub fn connect(path string) !H2Connection {
 	jar := os.getenv('H2_JAR')
 	if jar == '' {

@@ -5,7 +5,7 @@ An H2 Database driver for V's ORM. It exposes `H2Connection`, which implements
 against an H2 database.
 
 The driver talks to H2 through JDBC using the JNI Invocation API. The JVM is
-created once per process; `jvm.dll` is loaded at runtime from `JAVA_HOME`, and
+created once per process. It loads the JVM library at runtime from `JAVA_HOME`, and
 the H2 jar is placed on the JVM classpath from `H2_JAR`. All C/JNI code lives
 in `h2_shim.c`, `h2_shim.h` and `shim.c.v`; the V compiler never parses
 `jni.h`.
@@ -15,7 +15,7 @@ in `h2_shim.c`, `h2_shim.h` and `shim.c.v`; the V compiler never parses
 - A JDK (17 or newer) whose `JAVA_HOME` contains:
   - `bin/server/jvm.dll` (Windows) or `lib/server/libjvm.so` (Linux)
   - `include/jni.h`
-  - `include/win32/jni_md.h` (Windows)
+  - `include/win32/jni_md.h` (Windows) or `include/linux/jni_md.h` (Linux)
 - The H2 jar (2.x), for example `h2-2.3.232.jar`.
 
 ## Setup
@@ -35,8 +35,7 @@ $env:JAVA_HOME = 'C:\path\to\jdk'
 $env:H2_JAR = 'C:\path\to\h2.jar'
 ```
 
-`H2_JAR` is read both at compile time (to place the jar on the classpath) and
-at run time. It must point to a real jar file.
+`H2_JAR` is read at runtime to place the jar on the classpath. It must point to a real jar file.
 
 ## Usage
 
@@ -80,7 +79,7 @@ file-backed database whose name is the supplied path.
 ## Implementation notes
 
 - Parameters are bound with `PreparedStatement.setString`, except for plain
-  integers (used by `setInt`) and SQL NULL (`setNull`), so H2 accepts
+  integers (`setLong`), floats (`setDouble`) and SQL NULL (`setNull`), so H2 accepts
   `LIMIT ?` / `OFFSET ?` placeholders.
 - `last_id()` uses JDBC generated keys (`RETURN_GENERATED_KEYS`) because H2 2.x
   no longer exposes `IDENTITY()` or `LAST_INSERT_ID()`.

@@ -41,3 +41,18 @@ fn test_h2_raw_jdbc_roundtrip() {
 	}
 	assert empty_rows.vals.len == 0
 }
+
+fn test_h2_rejects_integer_above_signed_long_range() ! {
+	mut conn := h2.connect(':memory:')!
+	defer {
+		conn.close()
+	}
+	query := 'SELECT CAST(? AS BIGINT)'
+	conn.exec_typed(query, ['9223372036854775808'], [false], [i64(1)]) or {
+		assert err.msg().contains('invalid integer parameter')
+		rows := conn.exec_typed(query, ['9223372036854775807'], [false], [i64(1)])!
+		assert rows.vals == [['9223372036854775807']]
+		return
+	}
+	assert false
+}
