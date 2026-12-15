@@ -2171,6 +2171,14 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		.index {
 			if node.children_count > 0 {
 				container_type := e.infer_expr_type_name(e.child(node, 0))
+				if node.value == 'range' {
+					// Slicing keeps the outer dimension. A fixed array yields a dynamic slice.
+					sliced := eval_pointer_base_type_id(container_type)
+					if is_fixed_array_type_name(sliced) {
+						return flat.source_type_composition_one(.array, fixed_array_elem_type_name(sliced))
+					}
+					return sliced
+				}
 				if container_type == flat.source_type_string { return flat.source_type_u8 }
 				if is_reference_type(container_type) {
 					return e.dereferenced_type_name(container_type)
@@ -3648,6 +3656,13 @@ fn (mut e Eval) eval_ident(name string) !Value {
 			name: name
 		}
 	}
+	if e.comptime_mode && e.current_return_type() == flat.source_type_meta {
+		id := flat.source_type_id(name)
+		bound := e.comptime_bound_type(id)
+		if bound != id || is_builtin_type_name(id) {
+			return TypeValue{ name: bound }
+		}
+	}
 	if e.has_type_name(e.current_module_name(), flat.source_type_id(name)) {
 		return TypeValue{
 			name: e.qualify_type_name(e.current_module_name(), flat.source_type_id(name))
@@ -4360,8 +4375,15 @@ fn (mut e Eval) bind_call_params(params []flat.NodeId, args []Value) ! {
 					continue
 				}
 			}
-			e.declare_node_var_typed(param_id, e.adapt_value_to_type_name(args[i], param_type),
-				param_type)
+			// A mutable array passed by value is written back after the call.
+			// Bind its array type, not the pointer used by the calling convention.
+			value_type := if param.is_mut && args[i] is ArrayValue && param.op != .amp {
+				eval_pointer_base_type_id(param_type)
+			} else {
+				param_type
+			}
+			e.declare_node_var_typed(param_id, e.adapt_value_to_type_name(args[i], value_type),
+				value_type)
 		}
 	}
 }

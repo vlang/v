@@ -1,8 +1,5 @@
 import time
 
-// Note: on CI jobs, especially msvc ones, sleep_ms may sleep for much more
-// time than you have specified. To avoid false positives from CI test
-// failures, some of the asserts will be run only if you pass `-d stopwatch`
 fn test_stopwatch_works_as_intended() {
 	mut sw := time.new_stopwatch()
 	// sample code that you want to measure:
@@ -14,23 +11,25 @@ fn test_stopwatch_works_as_intended() {
 }
 
 fn test_stopwatch_time_between_pause_and_start_should_be_skipped_in_elapsed() {
-	println('Testing pause function')
+	// Backdate the active intervals and allow for actual scheduling delays.
+	interval := 10 * time.millisecond
+	mut reference := time.new_stopwatch()
 	mut sw := time.new_stopwatch()
-	time.sleep(10 * time.millisecond) // A
-	eprintln('Elapsed after 10ms nap: ${sw.elapsed().milliseconds()}ms')
-	assert sw.elapsed().milliseconds() >= 8 // sometimes it sleeps for 9ms on windows..
+	sw.start -= u64(interval)
+	first := sw.elapsed()
+	assert first >= interval
+
 	sw.pause()
-	time.sleep(10 * time.millisecond)
-	eprintln('Elapsed after pause and another 10ms nap: ${sw.elapsed().milliseconds()}ms')
-	assert sw.elapsed().milliseconds() >= 8
-	$if stopwatch ? {
-		assert sw.elapsed().milliseconds() < 20
-	}
+	paused := sw.elapsed()
+	assert paused >= first
+	assert paused <= interval + reference.elapsed()
+	time.sleep(time.millisecond)
+	assert sw.elapsed() == paused
+
+	reference.restart()
 	sw.start()
-	time.sleep(10 * time.millisecond) // B
-	eprintln('Elapsed after resume and another 10ms nap: ${sw.elapsed().milliseconds()}ms')
-	assert sw.elapsed().milliseconds() >= 18
-	$if stopwatch ? {
-		assert sw.elapsed().milliseconds() < 30
-	}
+	sw.start -= u64(interval)
+	resumed := sw.elapsed()
+	assert resumed >= paused + interval
+	assert resumed <= paused + interval + reference.elapsed()
 }

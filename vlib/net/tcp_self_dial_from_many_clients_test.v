@@ -1,5 +1,3 @@
-module main
-
 import io
 import net
 import time

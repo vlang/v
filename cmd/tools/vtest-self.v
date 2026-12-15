@@ -637,6 +637,9 @@ fn main() {
 		vargs << os.args[1..args_idx]
 	}
 	os.unsetenv('VFLAGS')
+	// Nested builds a test drives itself can pass the session flags explicitly.
+	session_vargs := vtest.session_flags(vargs)
+	os.setenv('VTEST_VFLAGS', session_vargs, true)
 	targs := os.args#[args_idx + 1..]
 	cfg := Config.init(vargs, targs) or {
 		eprintln(err)
@@ -678,7 +681,7 @@ fn main() {
 	if cfg.run_just_essential {
 		all_test_files = essential_list.map(os.join_path(vroot, it))
 	}
-	mut tsession := testing.new_test_session(vargs.map(self_test_argument(it)).join(' '), true)
+	mut tsession := testing.new_test_session(session_vargs, true)
 	tsession.exec_mode = .compile_and_run
 	tsession.files << all_test_files.filter(!it.contains('testdata' + os.path_separator)
 		&& (shard.count == 1 || (shard_plan.assignments[it] or { self_test_shard_for_file(it, shard.count) }) == shard.index))
@@ -752,11 +755,4 @@ fn main() {
 		eprintln('\nError: failed ${tsession.benchmark.nfail} times.\n')
 		exit(1)
 	}
-}
-
-fn self_test_argument(arg string) string {
-	if arg != '' && !arg.contains_any(' \t\r\n\\\'"') {
-		return arg
-	}
-	return '"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"'
 }
