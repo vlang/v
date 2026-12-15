@@ -137,6 +137,7 @@ wyhash sum functions borrow their input bytes. For example, you can pass the sam
 The read-only `crypto.md5.hexhash()` function borrows its source string as well.
 The read-only `crypto.sha256.hexhash()` function borrows its source string as well.
 The `encoding.html.escape()` and `encoding.html.unescape()` functions borrow their input strings.
+`strconv.atof64()` and `strconv.atof_quick()` borrow their input strings.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
