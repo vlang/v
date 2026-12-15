@@ -2,8 +2,9 @@
 // Use of this source code is governed by an MIT license
 // that can be found in the LICENSE file.
 //
+module chacha20poly1305
+
 import encoding.hex
-import x.crypto.chacha20poly1305
 
 // Test from Developer-Friendly Test Vectors
 // See https://datatracker.ietf.org/doc/html/draft-arciszewski-xchacha#appendix-A.3
@@ -17,15 +18,15 @@ fn test_xchacha20poly1305_aead_rfc() ! {
 	tag := 'c0875924c1c7987947deafd8780acf49'
 	expected_output := hex.decode(ciphertext + tag)!
 
-	out := chacha20poly1305.encrypt(plaintext, key, nonce, aad)!
+	out := encrypt(plaintext, key, nonce, aad)!
 	assert out == expected_output
 
 	// decryption
-	decrypted_text := chacha20poly1305.decrypt(expected_output, key, nonce, aad)!
+	decrypted_text := decrypt(expected_output, key, nonce, aad)!
 	assert decrypted_text == plaintext
 
 	// With object-based approach
-	cipher := chacha20poly1305.new(key, nonce.len)!
+	cipher := new(key, nonce.len)!
 	encrypted_msg := cipher.encrypt(plaintext, nonce, aad)!
 	assert encrypted_msg == expected_output
 
@@ -56,7 +57,7 @@ fn test_xchacha20poly1305_invalid_tag() ! {
 	tag := encrypted[tag_start..]
 	expected_tag := '0518b3e73e52c3be2eaba76807b784e1'
 
-	mut c := chacha20poly1305.new(key, nonce.len)!
+	mut c := new(key, nonce.len)!
 	enc := c.encrypt(msg, nonce, aad)!
 	assert enc != encrypted
 	assert enc[0..enc.len - c.overhead()] == ct
@@ -88,15 +89,15 @@ fn test_xchacha20poly1305_aead_from_pycryptodome_with_valid_results() ! {
 		encrypted := hex.decode(item.ct + item.tag)!
 
 		// test raw encryption
-		out := chacha20poly1305.encrypt(msg, key, nonce, aad)!
+		out := encrypt(msg, key, nonce, aad)!
 		assert out == encrypted
 
 		// test raw decryption
-		decrypted_text := chacha20poly1305.decrypt(encrypted, key, nonce, aad)!
+		decrypted_text := decrypt(encrypted, key, nonce, aad)!
 		assert decrypted_text == msg
 
 		// test with object-based construct
-		mut c0 := chacha20poly1305.new(key, nonce.len)!
+		mut c0 := new(key, nonce.len)!
 		out0 := c0.encrypt(msg, nonce, aad)!
 		assert out0 == encrypted
 
@@ -104,7 +105,7 @@ fn test_xchacha20poly1305_aead_from_pycryptodome_with_valid_results() ! {
 		assert dec0 == msg
 
 		// Note: this is an experimental test with 64-bit counter construct
-		mut c1 := chacha20poly1305.new(key, nonce.len, use_64bit_counter: true)!
+		mut c1 := new(key, nonce.len, use_64bit_counter: true)!
 		out1 := c1.encrypt(msg, nonce, aad)!
 		assert out1 == encrypted
 
@@ -2770,13 +2771,13 @@ fn test_xchacha20poly1305_aead_from_pycryptodome_with_invalid_result() ! {
 		ct := encrypted[..tag_start]
 		tag := encrypted[tag_start..]
 
-		out := chacha20poly1305.encrypt(msg, key, nonce, aad)!
+		out := encrypt(msg, key, nonce, aad)!
 		// produces different result
 		assert out != encrypted
 		assert out[0..out.len - 16] == ct
 		assert out[out.len - 16..] != tag
 
-		mut c := chacha20poly1305.new(key, nonce.len)!
+		mut c := new(key, nonce.len)!
 		enc := c.encrypt(msg, nonce, aad)!
 		assert enc != encrypted
 		assert enc[0..enc.len - c.overhead()] == ct

@@ -131,9 +131,11 @@ fn main() {
     Invoke-Checked ./v.exe @('-cc', 'msvc', '-no-retry-compilation', '-o', $smokeExecutable, $smokeSource)
     Assert-ExecutableMachine $smokeExecutable 0xaa64
     Invoke-Checked $smokeExecutable @()
-    foreach ($tool in @('vup', 'vdoctor')) {
+    foreach ($tool in @('vup', 'vdoctor', 'vfmt')) {
         $executable = "cmd/tools/$tool.exe"
-        Invoke-Checked ./v.exe @('-prod', '-cc', 'msvc', '-no-retry-compilation', '-o', $executable, "cmd/tools/$tool.v")
+        $toolArgs = @('-prod', '-cc', 'msvc', '-no-retry-compilation')
+        if ($tool -eq 'vfmt') { $toolArgs += @('-dump-files', 'vfmt.inputs') }
+        Invoke-Checked ./v.exe ($toolArgs + @('-o', $executable, "cmd/tools/$tool.v"))
         Assert-ExecutableMachine (Join-Path $root $executable) 0xaa64
     }
     Invoke-Checked ./v.exe @('version')

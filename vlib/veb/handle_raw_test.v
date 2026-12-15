@@ -7,8 +7,22 @@
 // with no socket involved.
 module veb
 
+import bytes
 import net.http
 import os
+
+const raw_test_dir = os.join_path(os.vtmp_dir(), 'veb_handle_raw_${os.getpid()}')
+
+fn testsuite_begin() {
+	if os.exists(raw_test_dir) {
+		os.rmdir_all(raw_test_dir) or { panic(err) }
+	}
+	os.mkdir_all(raw_test_dir) or { panic(err) }
+}
+
+fn testsuite_end() {
+	os.rmdir_all(raw_test_dir) or {}
+}
 
 struct RawApp {
 	veb.StaticHandler
@@ -106,14 +120,18 @@ fn (mut app RawApp) file_response(mut ctx RawContext) Result {
 }
 
 fn test_handle_raw_file_bytes_and_pipelined_framing() {
-	path := os.join_path(os.temp_dir(), 'veb_handle_raw_binary_file.bin')
+	path := os.join_path(raw_test_dir, 'binary_file.bin')
 	data := [u8(0), 255, 13, 10, 65]
 	os.write_file_array(path, data) or { panic(err) }
-	defer { os.rm(path) or {} }
 	mut app := RawApp{ file_path: path }
 	out := handle_raw[RawApp, RawContext](mut app,
 		'GET /file HTTP/1.1\r\nHost: localhost\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes())
-	header_end := out.bytestr().index('\r\n\r\n') or { panic('missing headers') } + 4
+	separator := '\r\n\r\n'.bytes()
+	offset := bytes.index(out, separator)
+	if offset < 0 {
+		panic('missing headers')
+	}
+	header_end := offset + separator.len
 	assert out[header_end..header_end + data.len] == data
 	first := http.parse_response(out[..header_end + data.len].bytestr()) or { panic(err) }
 	assert first.status_code == 200
@@ -124,7 +142,7 @@ fn test_handle_raw_file_bytes_and_pipelined_framing() {
 }
 
 fn test_handle_raw_missing_file_is_a_complete_response() {
-	mut app := RawApp{ file_path: os.join_path(os.temp_dir(), 'veb_handle_raw_missing.dat') }
+	mut app := RawApp{ file_path: os.join_path(raw_test_dir, 'missing.dat') }
 	resp := http.parse_response(handle_raw[RawApp, RawContext](mut app,
 		'GET /file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()) or { panic(err) }
 	assert resp.status_code == 404
@@ -139,9 +157,8 @@ fn (mut app RawApp) deleted_file_response(mut ctx RawContext) Result {
 }
 
 fn test_handle_raw_file_read_failure_closes_with_complete_500() {
-	path := os.join_path(os.temp_dir(), 'veb_handle_raw_deleted_file.txt')
+	path := os.join_path(raw_test_dir, 'deleted_file.txt')
 	os.write_file(path, 'original contents') or { panic(err) }
-	defer { os.rm(path) or {} }
 	mut app := RawApp{ file_path: path }
 	out := handle_raw[RawApp, RawContext](mut app,
 		'GET /deleted HTTP/1.1\r\nHost: localhost\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n\r\n'.bytes()).bytestr()
@@ -152,19 +169,21 @@ fn test_handle_raw_file_read_failure_closes_with_complete_500() {
 	assert !out.contains('HTTP/1.1 200')
 }
 
-fn raw_sub_static_app() (RawApp, string) {
-	dir := os.join_path(os.temp_dir(), 'veb_handle_raw_sub_static')
-	os.mkdir_all(os.join_path(dir, 'sub')) or { panic(err) }
-	os.write_file(os.join_path(dir, 'index.html'), '<h1>index</h1>') or { panic(err) }
-	os.write_file(os.join_path(dir, 'sub', 'index.html'), '<h1>sub</h1>') or { panic(err) }
+// Share the read-only files, but register them on a fresh app for each request test.
+fn raw_static_app() RawApp {
+	dir := os.join_path(raw_test_dir, 'static')
+	if !os.exists(dir) {
+		os.mkdir_all(os.join_path(dir, 'sub')) or { panic(err) }
+		os.write_file(os.join_path(dir, 'index.html'), '<h1>index</h1>') or { panic(err) }
+		os.write_file(os.join_path(dir, 'sub', 'index.html'), '<h1>sub</h1>') or { panic(err) }
+	}
 	mut app := RawApp{}
 	app.handle_static(dir, true) or { panic(err) }
-	return app, dir
+	return app
 }
 
 fn test_handle_raw_static_dir_without_trailing_slash_serves_index() {
-	mut app, dir := raw_sub_static_app()
-	defer { os.rmdir_all(dir) or {} }
+	mut app := raw_static_app()
 	resp := http.parse_response(handle_raw[RawApp, RawContext](mut app,
 		'GET /sub HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()) or {
 		panic(err)
@@ -174,8 +193,7 @@ fn test_handle_raw_static_dir_without_trailing_slash_serves_index() {
 }
 
 fn test_handle_raw_static_dir_with_trailing_slash_serves_index() {
-	mut app, dir := raw_sub_static_app()
-	defer { os.rmdir_all(dir) or {} }
+	mut app := raw_static_app()
 	resp := http.parse_response(handle_raw[RawApp, RawContext](mut app,
 		'GET /sub/ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()) or {
 		panic(err)
@@ -184,20 +202,10 @@ fn test_handle_raw_static_dir_with_trailing_slash_serves_index() {
 	assert resp.body == '<h1>sub</h1>'
 }
 
-fn raw_head_static_app() (RawApp, string) {
-	dir := os.join_path(os.temp_dir(), 'veb_handle_raw_head_static')
-	os.mkdir_all(dir) or { panic(err) }
-	os.write_file(os.join_path(dir, 'index.html'), '<h1>index</h1>') or { panic(err) }
-	mut app := RawApp{}
-	app.handle_static(dir, true) or { panic(err) }
-	return app, dir
-}
-
 fn test_handle_raw_static_head_has_headers_but_no_body() {
 	// A HEAD response carries the GET-equivalent headers, including
 	// Content-Length and validators, but no content (RFC 9110 9.3.2).
-	mut app, dir := raw_head_static_app()
-	defer { os.rmdir_all(dir) or {} }
+	mut app := raw_static_app()
 	resp := http.parse_response(handle_raw[RawApp, RawContext](mut app,
 		'HEAD /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()) or {
 		panic(err)
@@ -210,8 +218,7 @@ fn test_handle_raw_static_head_has_headers_but_no_body() {
 
 fn test_handle_raw_static_head_conditional_match_is_304() {
 	// A matching validator on HEAD still answers 304 through send_file.
-	mut app, dir := raw_head_static_app()
-	defer { os.rmdir_all(dir) or {} }
+	mut app := raw_static_app()
 	resp := http.parse_response(handle_raw[RawApp, RawContext](mut app,
 		'HEAD /index.html HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: *\r\nConnection: close\r\n\r\n'.bytes()).bytestr()) or {
 		panic(err)
@@ -220,18 +227,8 @@ fn test_handle_raw_static_head_conditional_match_is_304() {
 	assert resp.body == ''
 }
 
-fn raw_static_app() (RawApp, string) {
-	dir := os.join_path(os.temp_dir(), 'veb_handle_raw_static')
-	os.mkdir_all(dir) or { panic(err) }
-	os.write_file(os.join_path(dir, 'index.html'), '<h1>index</h1>') or { panic(err) }
-	mut app := RawApp{}
-	app.handle_static(dir, true) or { panic(err) }
-	return app, dir
-}
-
 fn test_handle_raw_static_post_is_405_with_allow() {
-	mut app, dir := raw_static_app()
-	defer { os.rmdir_all(dir) or {} }
+	mut app := raw_static_app()
 	resp := http.parse_response(handle_raw[RawApp, RawContext](mut app,
 		'POST /index.html HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'.bytes()).bytestr()) or {
 		panic(err)
@@ -243,8 +240,7 @@ fn test_handle_raw_static_post_is_405_with_allow() {
 }
 
 fn test_handle_raw_static_delete_is_405() {
-	mut app, dir := raw_static_app()
-	defer { os.rmdir_all(dir) or {} }
+	mut app := raw_static_app()
 	resp := http.parse_response(handle_raw[RawApp, RawContext](mut app,
 		'DELETE /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()) or {
 		panic(err)
@@ -253,8 +249,7 @@ fn test_handle_raw_static_delete_is_405() {
 }
 
 fn test_handle_raw_static_get_still_serves_the_file() {
-	mut app, dir := raw_static_app()
-	defer { os.rmdir_all(dir) or {} }
+	mut app := raw_static_app()
 	resp := http.parse_response(handle_raw[RawApp, RawContext](mut app,
 		'GET /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()) or {
 		panic(err)
@@ -267,8 +262,7 @@ fn test_handle_raw_static_conditional_non_retrieval_is_405() {
 	// RFC 9110 section 13.2.1 gives the method check precedence over
 	// conditional evaluation, so conditional headers never smuggle a body
 	// out through a non-retrieval method.
-	mut app, dir := raw_static_app()
-	defer { os.rmdir_all(dir) or {} }
+	mut app := raw_static_app()
 	cases := [
 		'POST /index.html with Range',
 		'POST /index.html HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-2\r\nConnection: close\r\n\r\n',
