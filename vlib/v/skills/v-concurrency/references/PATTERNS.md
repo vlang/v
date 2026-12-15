@@ -127,6 +127,10 @@ still written afterwards needs its own lock.
 
 ## Lock discipline
 
+With `-ownership`, use an exclusive `lock` to read a `@[no_sync]` value.
+An `rlock` requires Sync because it permits simultaneous readers.
+See `vlib/v/skills/ownership_threads_test.v`.
+
 The three rules that keep a concurrent program readable:
 
 1. **One lock per piece of state.** A lock protects a named thing, not a function.
