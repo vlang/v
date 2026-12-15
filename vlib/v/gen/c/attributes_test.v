@@ -37,8 +37,8 @@ fn test_noinline_attribute_is_preserved_for_generic_specialization() {
 
 	assert g.fn_decl_c_attribute(template_id) == ''
 	assert g.fn_decl_c_attribute(specialization_id) == ''
-	assert g.fn_decl_inlining_prefix(template_id) == '__attribute__((noinline)) '
-	assert g.fn_decl_inlining_prefix(specialization_id) == '__attribute__((noinline)) '
+	assert g.fn_decl_inlining_prefix(template_id) == 'V_NOINLINE '
+	assert g.fn_decl_inlining_prefix(specialization_id) == 'V_NOINLINE '
 
 	g.ccompiler = 'msvc'
 	assert g.fn_decl_c_attribute(specialization_id) == ''

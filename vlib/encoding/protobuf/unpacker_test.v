@@ -1,7 +1,11 @@
 module protobuf
 
+// The byte views borrow exact-size static fixtures for the readers and assertions.
+const unpacker_tag_data = [u8(0x08), 0x96, 0x01]!
+const unpacker_tag_bytes = unsafe { (&unpacker_tag_data[0]).vbytes(unpacker_tag_data.len) }
+
 fn test_unpacker_reads_tag() {
-	mut u := new_unpacker([u8(0x08), u8(0x96), u8(0x01)], DecodeOpts{})
+	mut u := new_unpacker(unpacker_tag_bytes, DecodeOpts{})
 	number, wire_type := u.read_tag()!
 	assert number == 1
 	assert wire_type == .varint
@@ -10,8 +14,11 @@ fn test_unpacker_reads_tag() {
 	assert u.remaining() == 0
 }
 
+const unpacker_offsets_data = [u8(0x08), 0x01, 0x10, 0x02]!
+const unpacker_offsets_bytes = unsafe { (&unpacker_offsets_data[0]).vbytes(unpacker_offsets_data.len) }
+
 fn test_unpacker_offset_tracks_reads() {
-	mut u := new_unpacker([u8(0x08), u8(0x01), u8(0x10), u8(0x02)], DecodeOpts{})
+	mut u := new_unpacker(unpacker_offsets_bytes, DecodeOpts{})
 	assert u.offset() == 0
 	u.read_tag()!
 	assert u.offset() == 1
@@ -19,6 +26,9 @@ fn test_unpacker_offset_tracks_reads() {
 	assert u.offset() == 2
 	assert u.remaining() == 2
 }
+
+const unpacker_nonzero_bool_data = [u8(0x08), 0x02]!
+const unpacker_nonzero_bool_bytes = unsafe { (&unpacker_nonzero_bool_data[0]).vbytes(unpacker_nonzero_bool_data.len) }
 
 fn test_unpacker_bool_round_trip() {
 	// proto3 says any non-zero value is true, so a producer that wrote 2
@@ -31,7 +41,7 @@ fn test_unpacker_bool_round_trip() {
 		u.read_tag()!
 		assert u.read_bool()! == value
 	}
-	mut u := new_unpacker([u8(0x08), u8(0x02)], DecodeOpts{})
+	mut u := new_unpacker(unpacker_nonzero_bool_bytes, DecodeOpts{})
 	u.read_tag()!
 	assert u.read_bool()! == true
 }
@@ -108,21 +118,27 @@ fn test_unpacker_float_round_trip() {
 	assert u.read_double()! == f64(-2.25)
 }
 
+const unpacker_byte_payload_data = [u8(0xde), 0xad, 0xbe, 0xef]!
+const unpacker_byte_payload_bytes = unsafe { (&unpacker_byte_payload_data[0]).vbytes(unpacker_byte_payload_data.len) }
+
 fn test_unpacker_string_and_bytes() {
 	mut p := new_packer(EncodeOpts{ initial_cap: 13 })
 	p.write_string(1, 'hello')!
-	p.write_bytes(2, [u8(0xde), u8(0xad), u8(0xbe), u8(0xef)])
+	p.write_bytes(2, unpacker_byte_payload_bytes)
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
 	u.read_tag()!
 	assert u.read_string()! == 'hello'
 	u.read_tag()!
-	assert u.read_bytes()! == [u8(0xde), u8(0xad), u8(0xbe), u8(0xef)]
+	assert u.read_bytes()! == unpacker_byte_payload_bytes
 	assert u.eof()
 }
 
+const unpacker_invalid_utf8_data = [u8(0xff), 0xfe]!
+const unpacker_invalid_utf8_bytes = unsafe { (&unpacker_invalid_utf8_data[0]).vbytes(unpacker_invalid_utf8_data.len) }
+
 fn test_unpacker_read_string_rejects_bad_utf8_when_asked() {
 	mut p := new_packer(EncodeOpts{})
-	p.write_bytes(1, [u8(0xff), u8(0xfe)])
+	p.write_bytes(1, unpacker_invalid_utf8_bytes)
 	mut strict := new_unpacker(p.bytes(), DecodeOpts{ validate_utf8: true })
 	if number, _ := strict.read_tag() {
 		if _ := strict.read_string() {
@@ -137,7 +153,7 @@ fn test_unpacker_read_string_rejects_bad_utf8_when_asked() {
 	// the same payload is fine when validation is off
 	mut lax := new_unpacker(p.bytes(), DecodeOpts{})
 	lax.read_tag()!
-	assert lax.read_string()! == [u8(0xff), u8(0xfe)].bytestr()
+	assert lax.read_string()! == '\xff\xfe'
 }
 
 fn test_unpacker_len_delimited_bounds() {
@@ -152,13 +168,20 @@ fn test_unpacker_len_delimited_bounds() {
 	}
 }
 
+const unpacker_exact_length_data = [u8(0x02), 0x01, 0x02]!
+const unpacker_exact_length_bytes = unsafe { (&unpacker_exact_length_data[0]).vbytes(unpacker_exact_length_data.len) }
+const unpacker_pair_data = [u8(0x01), 0x02]!
+const unpacker_pair_bytes = unsafe { (&unpacker_pair_data[0]).vbytes(unpacker_pair_data.len) }
+const unpacker_zero_length_data = [u8(0x00)]!
+const unpacker_zero_length_bytes = unsafe { (&unpacker_zero_length_data[0]).vbytes(unpacker_zero_length_data.len) }
+
 fn test_unpacker_len_delimited_exact_and_zero() {
 	// a length of exactly what is left is fine
-	mut ok := new_unpacker([u8(0x02), u8(0x01), u8(0x02)], DecodeOpts{})
+	mut ok := new_unpacker(unpacker_exact_length_bytes, DecodeOpts{})
 	payload := ok.read_len_delimited()!
-	assert payload == [u8(0x01), u8(0x02)]
+	assert payload == unpacker_pair_bytes
 	// and so is a zero length
-	mut zero := new_unpacker([u8(0x00)], DecodeOpts{})
+	mut zero := new_unpacker(unpacker_zero_length_bytes, DecodeOpts{})
 	empty := zero.read_len_delimited()!
 	assert empty.len == 0
 }
@@ -238,7 +261,7 @@ fn test_unpacker_skip_covers_every_fixed_width() {
 	p.write_fixed32(12, 9)
 	p.write_fixed64(13, 9)
 	p.write_string(14, 'x')!
-	p.write_message(15, [u8(1), u8(2)])
+	p.write_message(15, unpacker_pair_bytes)
 
 	mut u := new_unpacker(p.bytes(), DecodeOpts{})
 	for _ in 0 .. 6 {
@@ -252,8 +275,10 @@ fn test_unpacker_rejects_group_wire_types() {
 	// start_group is tag ...| 3. A group's extent cannot be found without
 	// reading fields the reader does not understand, so it is refused.
 	for n in [3, 4] {
-		data := [u8(0x08 | n), u8(0x01)]
-		mut u := new_unpacker(data, DecodeOpts{})
+		data := [u8(0x08 | n), u8(0x01)]!
+		// The reader borrows exactly the two bytes of this case.
+		bytes := unsafe { (&data[0]).vbytes(data.len) }
+		mut u := new_unpacker(bytes, DecodeOpts{})
 		number, wire_type := u.read_tag()!
 		if _ := u.skip_field(number, wire_type) {
 			assert false, 'expected group wire type ${n} to be refused'
@@ -267,8 +292,10 @@ fn test_unpacker_rejects_unassigned_wire_types() {
 	// Six and seven were never assigned, so a tag naming one is malformed
 	// rather than merely unknown.
 	for n in [6, 7] {
-		data := [u8(0x08 | n), u8(0x01)]
-		mut u := new_unpacker(data, DecodeOpts{})
+		data := [u8(0x08 | n), u8(0x01)]!
+		// The reader borrows exactly the two bytes of this case.
+		bytes := unsafe { (&data[0]).vbytes(data.len) }
+		mut u := new_unpacker(bytes, DecodeOpts{})
 		if got, _ := u.read_tag() {
 			assert false, 'expected wire type ${n} to be rejected, got ${got}'
 		} else {
@@ -365,16 +392,19 @@ fn test_unpacker_enter_leave_track_depth() {
 	assert u.depth == 0
 }
 
+const unpacker_padded_varint_data = [u8(0x08), 0xac, 0x82, 0x00]!
+const unpacker_padded_varint_bytes = unsafe { (&unpacker_padded_varint_data[0]).vbytes(unpacker_padded_varint_data.len) }
+
 fn test_unpacker_nonminimal_varint_accepted_by_default() {
 	// 300 padded to three bytes must still read as 300, because the spec asks
 	// parsers to accept it.
-	mut u := new_unpacker([u8(0x08), u8(0xac), u8(0x82), u8(0x00)], DecodeOpts{})
+	mut u := new_unpacker(unpacker_padded_varint_bytes, DecodeOpts{})
 	u.read_tag()!
 	assert u.read_uint32()! == 300
 }
 
 fn test_unpacker_nonminimal_varint_rejected_when_asked() {
-	mut u := new_unpacker([u8(0x08), u8(0xac), u8(0x82), u8(0x00)],
+	mut u := new_unpacker(unpacker_padded_varint_bytes,
 		DecodeOpts{ reject_nonminimal_varint: true })
 	u.read_tag()!
 	if got := u.read_uint32() {
@@ -384,8 +414,11 @@ fn test_unpacker_nonminimal_varint_rejected_when_asked() {
 	}
 }
 
+const unpacker_minimal_varint_data = [u8(0x08), 0xac, 0x02]!
+const unpacker_minimal_varint_bytes = unsafe { (&unpacker_minimal_varint_data[0]).vbytes(unpacker_minimal_varint_data.len) }
+
 fn test_unpacker_minimal_varint_passes_strict_mode() {
-	mut u := new_unpacker([u8(0x08), u8(0xac), u8(0x02)],
+	mut u := new_unpacker(unpacker_minimal_varint_bytes,
 		DecodeOpts{ reject_nonminimal_varint: true })
 	u.read_tag()!
 	assert u.read_uint32()! == 300
@@ -393,7 +426,10 @@ fn test_unpacker_minimal_varint_passes_strict_mode() {
 
 fn test_unpacker_truncated_value_fails() {
 	// tag says varint, but the varint runs off the end
-	mut u := new_unpacker([u8(0x08), u8(0x80)], DecodeOpts{})
+	data := [u8(0x08), u8(0x80)]!
+	// Keep the original two-byte boundary when borrowing the fixture.
+	bytes := unsafe { (&data[0]).vbytes(data.len) }
+	mut u := new_unpacker(bytes, DecodeOpts{})
 	u.read_tag()!
 	if got := u.read_uint32() {
 		assert false, 'expected a truncated value to fail, got ${got}'

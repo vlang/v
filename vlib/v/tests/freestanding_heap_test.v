@@ -9,7 +9,12 @@ fn test_canonical_freestanding_heap_concurrency_and_alignment() ! {
 		for role in ['debug', 'prod'] {
 			program := os.join_path(work, role)
 			mut command := [@VEXE, '-freestanding', '-gc', 'none', '-enable-globals', '-d', 'vlibc']
-			if role == 'prod' { command << '-prod' }
+			if role == 'prod' {
+				command << '-prod'
+				if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+					command << '-O2'
+				}
+			}
 			command << ['-o', program, source]
 			compiled := os.exec(command)
 			assert compiled.exit_code == 0, '${role}: ${compiled.output}'
