@@ -132,9 +132,13 @@ static JNIEnv *h2_get_env(const char *jar_path) {
 #else
 		const char *home = getenv("JAVA_HOME");
 		char path[4096];
+#ifdef __APPLE__
+		const char *lib = "libjvm.dylib";
+#else
 		const char *lib = "libjvm.so";
+#endif
 		if (home != NULL && *home != '\0') {
-			int n = snprintf(path, sizeof(path), "%s/lib/server/libjvm.so", home);
+			int n = snprintf(path, sizeof(path), "%s/lib/server/%s", home, lib);
 			if (n < 0 || (size_t)n >= sizeof(path)) {
 				h2_set_error("h2: JAVA_HOME path too long");
 				return NULL;

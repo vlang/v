@@ -19,6 +19,10 @@ The compiler checks modules directly under the project root and beside the impor
 first, followed by adjacent modules inside that project. When the entry directory has no
 manifest or checkout boundary, its immediate sibling modules also have local priority.
 
+Sibling directories containing only programs in `module main` do not shadow libraries.
+For example, `examples/wasm_codegen/memory.v` imports the standard `wasm` module even though
+`examples/wasm/` contains V programs. A file without a module declaration belongs to `main`.
+
 A `v.mod`, `.git`, `.hg`, `.svn`, or `.v.mod.stop` at that entry directory prevents this
 local-priority lookup from crossing into a separate project. Explicit search paths, workspace
 members, installed dependencies, and the existing ancestor fallback retain their normal order
