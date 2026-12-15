@@ -14775,6 +14775,8 @@ pub fn run(args []string) {
 			// The declarations of builtin and of those modules, collected once too.
 			prepared_config := TypeCheckerConfig{
 				user_files:                  prepared_user_files
+				omitted_test_files:          omitted_test_files_by_module(prepared_user_files,
+					prefs, backend)
 				input_file:                  input_file
 				backend:                     backend
 				enable_globals:              enable_globals_compat
@@ -15835,6 +15837,7 @@ pub fn run(args []string) {
 	mut program_instance_check := ProgramInstanceCheck{}
 	checker_config := TypeCheckerConfig{
 		user_files:                  user_files
+		omitted_test_files:          omitted_test_files_by_module(user_files, prefs, backend)
 		input_file:                  input_file
 		backend:                     backend
 		enable_globals:              enable_globals_compat
@@ -23962,6 +23965,50 @@ fn v_test_batch_input_allowed(input_file string, extra []string, path string) bo
 	return os.real_path(os.dir(path)) == os.real_path(os.dir(input_file))
 }
 
+// omitted_test_files_by_module returns, per module, the test files beside the
+// compiled test files of `user_files` that declare the same module but are not
+// compiled by this build, such as the sibling tests of a single-file or
+// unbatched test run. The checker reads them only to tell whether a private
+// declaration is used there; they are never parsed or generated. Test files
+// the target cannot run do not count, exactly as a directory test run would
+// not compile them.
+fn omitted_test_files_by_module(user_files []string, prefs &pref.Preferences, backend string) map[string][]string {
+	mut result := map[string][]string{}
+	mut compiled := map[string]bool{}
+	mut dir_modules := map[string]map[string]bool{}
+	for file in user_files {
+		if !is_v3_test_file(file, backend, prefs.target) {
+			continue
+		}
+		compiled[os.real_path(file)] = true
+		dir := os.real_path(os.dir(file))
+		mut module_name := declared_module_in_file(file)
+		if module_name.len == 0 {
+			module_name = 'main'
+		}
+		if dir !in dir_modules {
+			dir_modules[dir] = map[string]bool{}
+		}
+		dir_modules[dir][module_name] = true
+	}
+	for dir, modules in dir_modules {
+		for sibling in pref.get_test_v_files_from_dir_for_target(dir, prefs.user_defines,
+			backend, prefs.target) {
+			if compiled[os.real_path(sibling)] {
+				continue
+			}
+			mut module_name := declared_module_in_file(sibling)
+			if module_name.len == 0 {
+				module_name = 'main'
+			}
+			if module_name in modules {
+				result[module_name] << sibling
+			}
+		}
+	}
+	return result
+}
+
 fn expand_single_test_file_inputs(mut a flat.FlatAst, user_files []string, prefs &pref.Preferences) []string {
 	mut expanded := []string{}
 	mut seen := map[string]bool{}
@@ -27756,6 +27803,7 @@ fn server_user_files(mut a flat.FlatAst, input_file string, prefs &pref.Preferen
 // its preferences.
 struct TypeCheckerConfig {
 	user_files                  []string
+	omitted_test_files          map[string][]string
 	input_file                  string
 	backend                     string
 	enable_globals              bool
@@ -27787,6 +27835,7 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 		tc.parallel_check_min_items = 2
 	}
 	tc.is_test = prefs.is_test
+	tc.omitted_test_files = cfg.omitted_test_files
 	tc.module_diagnostic_root = if os.is_dir(cfg.input_file) {
 		os.real_path(cfg.input_file)
 	} else {
@@ -27808,10 +27857,25 @@ fn configure_type_checker(mut tc types.TypeChecker, prefs &pref.Preferences, cfg
 	tc.suppress_dump_output = 'nop_dump' in prefs.user_defines
 }
 
+// omitted_test_files_key summarizes the omitted test files of a configuration
+// for type_checker_config_key: which modules have some, and how many.
+fn omitted_test_files_key(omitted map[string][]string) string {
+	if omitted.len == 0 {
+		return ''
+	}
+	mut modules := omitted.keys()
+	modules.sort()
+	mut parts := []string{}
+	for module_name in modules {
+		parts << '${module_name}:${omitted[module_name].len}'
+	}
+	return parts.join(',')
+}
+
 // type_checker_config_key tells apart the configurations under which a
 // prepared collection of declarations would not be the one of the check.
 fn type_checker_config_key(prefs &pref.Preferences, cfg TypeCheckerConfig) string {
-	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}\n${prefs.c_std}\n${prefs.c_extensions}\n${prefs.cxx_std}'
+	return '${prefs.vroot}\n${project_root_for_files(cfg.user_files)}\n${cfg.input_file}\n${cfg.backend}\n${cfg.enable_globals}\n${cfg.disable_explicit_mutability}\n${cfg.checker_fixture_mode}\n${cfg.warns_are_errors}\n${cfg.explicit_warns_are_errors}\n${cfg.notes_are_errors}\n${cfg.building_v}\n${prefs.is_test}\n${prefs.is_prod}\n${prefs.warn_about_allocs}\n${prefs.user_defines}\n${prefs.output_cross_c}\n${prefs.c_std}\n${prefs.c_extensions}\n${prefs.cxx_std}\n${omitted_test_files_key(cfg.omitted_test_files)}'
 }
 
 // incremental_completion_step is how many of the bodies an incremental check
