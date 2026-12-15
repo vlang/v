@@ -750,10 +750,47 @@ fn (mut g Gen) gen_func(func_idx int) {
 	}
 }
 
+// Layout can follow control flow when every block ends explicitly.
+// Leave the SSA order (and therefore the allocation intervals) untouched.
+fn (g &Gen) can_chain_blocks(func &ssa.Function) bool {
+	if func.blocks.len < 3 { return false }
+	for id in func.blocks {
+		ids := g.m.blocks[id].instrs
+		if ids.len == 0 { return false }
+		last := g.m.values[ids.last()]
+		if last.kind != .instruction || g.m.instrs[last.index].op !in [.jmp, .br, .ret] {
+			return false
+		}
+	}
+	return true
+}
+
 fn (mut g Gen) gen_blocks(func &ssa.Function) {
-	for bi, blk_id in func.blocks {
-		g.fallthrough_block = func.blocks[bi + 1] or { -1 }
+	chain := g.can_chain_blocks(func)
+	mut cursor := 0
+	mut next := -1
+	for bi in 0 .. func.blocks.len {
+		if next < 0 {
+			for (g.block_offset(func.blocks[cursor]) or { -1 }) >= 0 { cursor++ }
+			next = int(func.blocks[cursor])
+		}
+		blk_id := next
 		g.set_block_offset(blk_id, g.text_offset())
+		if chain {
+			// Follow an unplaced successor so jumps disappear and conditional
+			// branches need only one target. Restart at the first gap on a join.
+			left, right := g.regalloc_successors(blk_id)
+			next = if left >= 0 && (g.block_offset(left) or { -1 }) < 0 {
+				left
+			} else if right >= 0 && (g.block_offset(right) or { -1 }) < 0 {
+				right
+			} else {
+				-1
+			}
+		} else {
+			next = int(func.blocks[bi + 1] or { -1 })
+		}
+		g.fallthrough_block = next
 		blk := g.m.blocks[blk_id]
 		for i := 0; i < blk.instrs.len; i++ {
 			id := blk.instrs[i]
@@ -1774,7 +1811,15 @@ fn (mut g Gen) gen_instr(val_id int) {
 			test_true := branch_true != g.long_branches
 			skip := if g.long_branches { i32(2) } else { i32(0) }
 			home := g.value_home_reg(instr.operands[0])
-			if home == 1 && g.text_words.len >= 2 && g.text_words.last() == asm_cset_ne(Reg(0))
+			if home == 1 && g.text_words.len > 0 && g.text_words.last() == asm_cset_eq(Reg(0))
+				&& g.m.values[instr.operands[0]].kind == .instruction {
+				// String equality shortcuts all converge on this CSET.
+				g.text_words[g.text_words.len - 1] = asm_b_cond(if test_true {
+					cond_eq
+				} else {
+					cond_ne
+				}, skip)
+			} else if home == 1 && g.text_words.len >= 2 && g.text_words.last() == asm_cset_ne(Reg(0))
 				&& g.text_words[g.text_words.len - 2] == asm_cmp_imm_w(Reg(0), 0)
 				&& g.m.values[instr.operands[0]].kind == .instruction {
 				// Only the low 32 bits of a C boolean result are defined.
