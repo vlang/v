@@ -54,11 +54,11 @@ fn main() {
 	// A test that drives `@VEXE` itself can pass the flags this session
 	// compiles with explicitly, instead of inheriting a host compiler choice
 	// (or none) by accident through VFLAGS.
-	os.setenv('VTEST_VFLAGS', session_args.map(os.quoted_path).join(' '), true)
+	session_vargs := vtest.session_flags(session_args)
+	os.setenv('VTEST_VFLAGS', session_vargs, true)
 	// Only this session writes the list; a `v test` that a test runs must not.
 	failed_list := os.getenv('VTEST_FAILED_LIST')
 	os.unsetenv('VTEST_FAILED_LIST')
-	session_vargs := session_args.map(test_session_argument(it)).join(' ')
 
 	mut ts := testing.new_test_session(session_vargs, true)
 	ts.exec_mode = .compile_and_run
@@ -178,14 +178,6 @@ fn test_target_arch(args []string) string {
 		i++
 	}
 	return arch
-}
-
-// test_session_argument preserves literal argv through the runner's directive parser.
-fn test_session_argument(arg string) string {
-	if arg != '' && !arg.contains_any(' \t\r\n\\\'"') {
-		return arg
-	}
-	return '"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"'
 }
 
 fn show_usage() {
