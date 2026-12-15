@@ -93,9 +93,9 @@ fn asm_add_reg(rd Reg, rn Reg, rm Reg) u32 {
 	return 0x8B000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
 }
 
-// add rd, rn, rm, lsl #3 (for GEP: index * 8)
-fn asm_add_reg_lsl3(rd Reg, rn Reg, rm Reg) u32 {
-	return 0x8B000C00 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+// add rd, rn, rm, lsl #shift
+fn asm_add_reg_lsl(rd Reg, rn Reg, rm Reg, shift u32) u32 {
+	return asm_add_reg(rd, rn, rm) | (shift << 10)
 }
 
 // sub rd, rn, #imm12
@@ -304,6 +304,11 @@ fn asm_cset_hs(rd Reg) u32 {
 // cset rd, lo (unsigned less than)
 fn asm_cset_lo(rd Reg) u32 {
 	return 0x9A9F27E0 | u32(rd)
+}
+
+// csel rd, rn, rm, cond
+fn asm_csel(rd Reg, rn Reg, rm Reg, cond u32) u32 {
+	return 0x9A800000 | (u32(rm) << 16) | (cond << 12) | (u32(rn) << 5) | u32(rd)
 }
 
 // csel rd, rn, xzr, lo selects zero when the unsigned comparison is out of range.

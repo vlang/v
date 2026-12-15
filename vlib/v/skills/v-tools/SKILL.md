@@ -123,6 +123,10 @@ v clean                 # remove what a default build leaves behind
 v env                   # the environment variables that steer the compiler
 ```
 
+On Windows, `v up`, `v wipe-cache`, `v clean`, `v ls` and `v build-tools` can ask before
+stopping a running tool or program that blocks replacement. Use `--no-mcp` to skip the check.
+Use `--kill-mcp` only when you intend to stop matching processes without a prompt.
+
 `v env` is the first thing to read when the compiler or one of its tools behaves
 differently on another machine, because most of that behaviour is an environment
 variable. `v help build-c` documents the C-backend flags — `-cc`, `-glibc`,
