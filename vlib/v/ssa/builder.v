@@ -10532,9 +10532,7 @@ fn (mut b Builder) build_multi_return_value(ret_type TypeID, node flat.Node) Val
 		field_ptr := b.block_struct_field_ptr(b.cur_block, alloca, ret_type, i)
 		mut value := b.build_expr(b.a.child(&node, i))
 		field_type := typ.fields[i]
-		if b.is_int_type(b.value_type(value)) && b.is_int_type(field_type) {
-			value = b.coerce_int_value(value, field_type)
-		}
+		value = b.coerce_value_for_type(value, field_type)
 		value = b.fixed_array_value(value, field_type)
 		b.emit2(.store, b.void_type, value, field_ptr)
 	}
