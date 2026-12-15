@@ -1371,6 +1371,14 @@ struct WireToolListResponse {
 	result WireToolList
 }
 
+// Exercise the real launcher and server without spending the wire tests'
+// timeout on optimizing and linking a cold tool build.
+fn wire_server_args(root string, read_only bool) []string {
+	mut args := ['-no-prod-options', 'mcp', 'serve', '--root', root]
+	if read_only { args << '--read-only' }
+	return args
+}
+
 fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 	root := probe_root()!
 	input := os.join_path(root, 'mcp_requests.jsonl')
@@ -1378,10 +1386,8 @@ fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 		'{"jsonrpc":"2.0","method":"notifications/initialized"}\n' +
 		'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n')!
 	for read_only in [false, true] {
-		mut args := ['mcp', 'serve', '--root', root]
-		if read_only { args << '--read-only' }
 		mut process := os.new_process(@VEXE)
-		process.set_args(args)
+		process.set_args(wire_server_args(root, read_only))
 		process.set_redirect_stdio()
 		process.set_stdin_path(input)
 		process.run()
@@ -1478,10 +1484,8 @@ fn test_oversized_ast_wire_result_is_bounded_valid_json_in_both_modes() {
 		'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' +
 		'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"v_ast","arguments":{"path":"large.v"}}}\n')!
 	for read_only in [false, true] {
-		mut args := ['mcp', 'serve', '--root', root]
-		if read_only { args << '--read-only' }
 		mut process := os.new_process(@VEXE)
-		process.set_args(args)
+		process.set_args(wire_server_args(root, read_only))
 		process.set_redirect_stdio()
 		process.set_stdin_path(input)
 		process.run()
