@@ -48,7 +48,7 @@ For `import foo.bar`, in order:
 7. The parent folders of the importing file, so two sibling checkouts can import
    each other without being installed.
 
-`project_sibling_module_test.v` under `vlib/v/skills/` checks the sibling lookup with
+`compiler_profiling_and_sibling_module_test.v` under `vlib/v/skills/` checks the sibling lookup with
 and without a project manifest. A manifest or project boundary at the entry module
 keeps separate projects in the later lookup steps.
 
