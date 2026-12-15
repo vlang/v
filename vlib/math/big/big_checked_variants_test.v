@@ -18,10 +18,12 @@ fn test_abs() {
 }
 
 fn test_abs_cmp_compares_magnitudes_only() {
-	assert big.integer_from_int(3).abs_cmp(big.integer_from_int(5)) == -1
-	assert big.integer_from_int(5).abs_cmp(big.integer_from_int(3)) == 1
-	assert big.integer_from_int(-5).abs_cmp(big.integer_from_int(3)) == 1
-	assert big.integer_from_int(-5).abs_cmp(big.integer_from_int(-3)) == 1
+	five := big.integer_from_int(5)
+	minus_five := big.integer_from_int(-5)
+	assert big.three_int.abs_cmp(five) == -1
+	assert five.abs_cmp(big.three_int) == 1
+	assert minus_five.abs_cmp(big.three_int) == 1
+	assert minus_five.abs_cmp(big.integer_from_int(-3)) == 1
 	assert big.integer_from_int(4).abs_cmp(big.integer_from_int(4)) == 0
 	assert big.integer_from_int(-7).abs_cmp(big.integer_from_int(-7)) == 0
 	assert big.zero_int.abs_cmp(big.zero_int) == 0

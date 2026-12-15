@@ -21,7 +21,7 @@ fn test_pow_fractional_binary_powers() {
 		FractionalPowCase{16.0, -4.25, 0.00000762939453125},
 		FractionalPowCase{0.0625, 4.25, 0.00000762939453125},
 		FractionalPowCase{0.0625, -4.25, 131072.0},
-	]
+	]!
 	for tc in cases {
 		got := pow(tc.x, tc.y)
 		assert close(got, tc.want), 'pow(${tc.x}, ${tc.y}): got ${got}, want ${tc.want}'

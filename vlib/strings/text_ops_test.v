@@ -1,4 +1,4 @@
-module strings
+import strings { contains_rune, equal_fold, last_index_any, split_after }
 
 fn test_split_after() {
 	assert split_after('a.b.c', '.') == ['a.', 'b.', 'c']

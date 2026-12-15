@@ -1,5 +1,11 @@
 module quic
 
+const empty_frame_input = []u8{}
+const frame_payload = [u8(0xaa), 0xbb, 0xcc, 0xdd, 0xee]
+const ascending_bytes = []u8{len: 20, init: u8(index + 1)}
+const descending_bytes = [u8(9), 8, 7, 6, 5, 4, 3, 2]
+const one_byte_payload = frame_payload[..1]
+
 fn test_parse_frame_padding_collapses_run() {
 	buf := [u8(0x00), 0x00, 0x00, 0x01]
 	frame, n := parse_frame(buf)!
@@ -115,7 +121,8 @@ fn test_ack_frame_gap_math_matches_hand_derived_example() {
 	encoded := encode_ack_frame(ranges, 0, none)!
 	// type=0x02(ACK) largest_ack=0x0a(10) ack_delay=0x00 range_count=0x02
 	// first_ack_range=0x02 gap1=0x01 len1=0x01 gap2=0x01 len2=0x00
-	assert encoded == [u8(0x02), 0x0a, 0x00, 0x02, 0x02, 0x01, 0x01, 0x01, 0x00]
+	expected := [u8(0x02), 0x0a, 0x00, 0x02, 0x02, 0x01, 0x01, 0x01, 0x00]
+	assert encoded == expected
 
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
@@ -262,8 +269,11 @@ fn test_parse_frame_rejects_unknown_frame_type() {
 	// RFC 9000 §12.4: an unknown frame type is FRAME_ENCODING_ERROR. Every
 	// type RFC 9000 defines (0x00-0x1e) is now parsed, so 0x1f and an
 	// extension-range type stand in for "unknown".
-	for typ in [u8(0x1f), u8(0x30)] {
-		parse_frame([typ]) or {
+	types := [u8(0x1f), 0x30]!
+	mut buf := []u8{len: 1}
+	for typ in types {
+		buf[0] = typ
+		parse_frame(buf) or {
 			assert err.code() == int(quic_error_frame_encoding), err.msg()
 			assert err.msg().contains('unknown frame type')
 			continue
@@ -278,7 +288,7 @@ fn test_parse_frames_rejects_empty_payload() {
 	// PROTOCOL_VIOLATION." Unlike parse_frame (singular), parse_frames'
 	// own `for offset < buf.len` loop never calls into parse_frame at all
 	// when buf is empty, so this must be its own explicit check.
-	parse_frames([]u8{}) or {
+	parse_frames(empty_frame_input) or {
 		assert err.msg().contains('no frames')
 		return
 	}
@@ -286,15 +296,16 @@ fn test_parse_frames_rejects_empty_payload() {
 }
 
 fn test_parse_frame_rejects_empty_buffer() {
-	parse_frame([]u8{}) or { return }
+	parse_frame(empty_frame_input) or { return }
 	assert false, 'expected an empty buffer to be rejected'
 }
 
 fn test_parse_frames_multiple_in_sequence() {
-	mut buf := []u8{}
-	buf << [u8(0x00), 0x00] // 2 bytes of PADDING
-	buf << [u8(0x01)] // PING
-	buf << encode_crypto_frame(0, [u8(0xaa), 0xbb])!
+	data := frame_payload[..2]
+	crypto := encode_crypto_frame(0, data)!
+	mut buf := []u8{len: 2, cap: 3 + crypto.len} // 2 bytes of PADDING
+	buf << u8(0x01) // PING
+	buf << crypto
 
 	frames := parse_frames(buf)!
 	assert frames.len == 3
@@ -318,7 +329,7 @@ fn test_parse_frames_multiple_in_sequence() {
 	match frame2 {
 		CryptoFrame {
 			assert frame2.offset == 0
-			assert frame2.data == [u8(0xaa), 0xbb]
+			assert frame2.data == data
 		}
 		else {
 			assert false, 'expected frames[2] to be CryptoFrame'
@@ -327,10 +338,8 @@ fn test_parse_frames_multiple_in_sequence() {
 }
 
 fn test_parse_crypto_frame_rejects_length_exceeding_buffer() {
-	mut buf := encode_varint(u64(0x06))! // CRYPTO type
-	buf << encode_varint(0)! // offset
-	buf << encode_varint(100)! // length claims 100 bytes
-	buf << [u8(0x01), 0x02] // but only 2 bytes actually follow
+	// CRYPTO offset 0, declared length 100 (0x4064), only two bytes of data.
+	buf := [u8(0x06), 0, 0x40, 0x64, 1, 2]
 	parse_frame(buf) or {
 		assert err.msg().contains('exceeds remaining buffer')
 		return
@@ -343,7 +352,7 @@ fn test_encode_crypto_frame_rejects_offset_plus_length_exceeding_varint_max() {
 	// of the offset and data length -- cannot exceed 2^62-1." Both fields
 	// are individually encodable (offset == max_varint, data.len == 1) but
 	// their sum overflows the limit.
-	encode_crypto_frame(max_varint, [u8(0xaa)]) or {
+	encode_crypto_frame(max_varint, one_byte_payload) or {
 		assert err.msg().contains('2^62')
 		return
 	}
@@ -355,10 +364,8 @@ fn test_parse_crypto_frame_rejects_offset_plus_length_exceeding_varint_max() {
 	// side: a peer can send offset == max_varint with a small nonzero
 	// length -- each field individually fits in a varint, so only an
 	// explicit sum check catches it.
-	mut buf := encode_varint(u64(0x06))! // CRYPTO type
-	buf << encode_varint(max_varint)! // offset
-	buf << encode_varint(1)! // length
-	buf << [u8(0xaa)]
+	// CRYPTO with the maximum eight-byte offset, length 1 and one data byte.
+	buf := [u8(0x06), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0xaa]
 	parse_frame(buf) or {
 		assert err.msg().contains('2^62')
 		return
@@ -367,11 +374,8 @@ fn test_parse_crypto_frame_rejects_offset_plus_length_exceeding_varint_max() {
 }
 
 fn test_ack_frame_rejects_first_ack_range_exceeding_largest_acknowledged() {
-	mut buf := encode_varint(u64(0x02))! // ACK type
-	buf << encode_varint(5)! // largest_acknowledged = 5
-	buf << encode_varint(0)! // ack_delay
-	buf << encode_varint(0)! // ack_range_count
-	buf << encode_varint(10)! // first_ack_range = 10 > largest_acknowledged
+	// ACK with largest acknowledged 5, delay 0, no extra ranges and first range 10.
+	buf := [u8(0x02), 5, 0, 0, 10]
 	parse_frame(buf) or {
 		assert err.msg().contains('exceeds largest_acknowledged')
 		return
@@ -393,11 +397,8 @@ fn test_ack_frame_rejects_range_count_that_cannot_fit_in_buffer() {
 	// allocation for AckRange's two u64 fields) without being large enough
 	// to risk actually exhausting memory if the guard this test exists for
 	// were ever removed again.
-	mut buf := encode_varint(u64(0x02))! // ACK type
-	buf << encode_varint(1000)! // largest_acknowledged
-	buf << encode_varint(0)! // ack_delay
-	buf << encode_varint(u64(5_000_000))! // ack_range_count
-	buf << encode_varint(0)! // first_ack_range
+	// ACK with largest acknowledged 1000, delay 0, 5_000_000 extra ranges and first range 0.
+	buf := [u8(0x02), 0x43, 0xe8, 0, 0x80, 0x4c, 0x4b, 0x40, 0]
 	parse_frame(buf) or {
 		assert err.msg().contains('cannot fit')
 		return
@@ -433,7 +434,7 @@ fn test_scaled_ack_delay_micros() {
 }
 
 fn test_stream_frame_round_trip_implicit_offset_and_length() {
-	data := [u8(1), 2, 3, 4, 5]
+	data := ascending_bytes[..5]
 	encoded := encode_stream_frame(4, 0, data, false, true)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
@@ -451,7 +452,7 @@ fn test_stream_frame_round_trip_implicit_offset_and_length() {
 }
 
 fn test_stream_frame_with_explicit_offset_and_fin() {
-	data := [u8(9), 8, 7]
+	data := descending_bytes[..3]
 	encoded := encode_stream_frame(8, 200, data, true, true)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
@@ -473,9 +474,11 @@ fn test_stream_frame_without_length_consumes_rest_of_buffer_and_ends_packet() {
 	// packet (RFC 9000 §19.8) -- confirm parse_frames correctly treats it
 	// as consuming everything remaining, ending the loop cleanly rather
 	// than erroring or leaving bytes unconsumed.
-	data := [u8(0xaa), 0xbb, 0xcc, 0xdd]
-	mut buf := [u8(0x01)] // PING first
-	buf << encode_stream_frame(0, 0, data, false, false)!
+	data := frame_payload[..4]
+	stream := encode_stream_frame(0, 0, data, false, false)!
+	mut buf := []u8{cap: 1 + stream.len}
+	buf << u8(0x01) // PING first
+	buf << stream
 
 	frames := parse_frames(buf)!
 	assert frames.len == 2
@@ -498,10 +501,8 @@ fn test_stream_frame_without_length_consumes_rest_of_buffer_and_ends_packet() {
 }
 
 fn test_stream_frame_rejects_length_exceeding_buffer() {
-	mut buf := encode_varint(u64(0x0a))! // STREAM type, LEN bit set, no OFF, no FIN
-	buf << encode_varint(0)! // stream_id
-	buf << encode_varint(100)! // length claims 100 bytes
-	buf << [u8(0x01), 0x02] // but only 2 bytes actually follow
+	// STREAM with LEN set, stream ID 0, declared length 100 (0x4064) and two data bytes.
+	buf := [u8(0x0a), 0, 0x40, 0x64, 1, 2]
 	parse_frame(buf) or {
 		assert err.msg().contains('exceeds remaining buffer')
 		return
@@ -514,7 +515,7 @@ fn test_stream_frame_rejects_length_exceeding_buffer() {
 // test_encode_crypto_frame_rejects_offset_plus_length_exceeding_varint_max
 // (RFC 9000 §19.8 mirrors §19.6's identical requirement).
 fn test_encode_stream_frame_rejects_offset_plus_length_exceeding_varint_max() {
-	encode_stream_frame(0, max_varint, [u8(0xaa)], false, true) or {
+	encode_stream_frame(0, max_varint, one_byte_payload, false, true) or {
 		assert err.msg().contains('2^62')
 		return
 	}
@@ -530,7 +531,7 @@ fn test_encode_stream_frame_rejects_offset_plus_length_exceeding_varint_max() {
 // and wrap to a small value for an offset this close to u64::MAX, silently
 // passing the very check meant to reject it.
 fn test_encode_stream_frame_rejects_offset_near_u64_max_without_overflow() {
-	encode_stream_frame(0, max_u64 - 3, [u8(0xaa), 0xbb, 0xcc, 0xdd, 0xee], false, true) or {
+	encode_stream_frame(0, max_u64 - 3, frame_payload, false, true) or {
 		assert err.msg().contains('2^62')
 		return
 	}
@@ -538,11 +539,8 @@ fn test_encode_stream_frame_rejects_offset_near_u64_max_without_overflow() {
 }
 
 fn test_parse_stream_frame_rejects_offset_plus_length_exceeding_varint_max() {
-	mut buf := encode_varint(u64(0x0e))! // STREAM type, OFF+LEN bits set
-	buf << encode_varint(0)! // stream_id
-	buf << encode_varint(max_varint)! // offset
-	buf << encode_varint(1)! // length
-	buf << [u8(0xaa)]
+	// STREAM with OFF and LEN set, stream ID 0, maximum offset and length 1.
+	buf := [u8(0x0e), 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0xaa]
 	parse_frame(buf) or {
 		assert err.msg().contains('2^62')
 		return
@@ -554,10 +552,8 @@ fn test_parse_stream_frame_rejects_offset_plus_length_exceeding_varint_max() {
 // covers the LEN-bit-clear path, where the length is implicit (rest of
 // buffer) rather than an explicit wire field.
 fn test_parse_stream_frame_without_length_rejects_offset_plus_implicit_length_exceeding_varint_max() {
-	mut buf := encode_varint(u64(0x0c))! // STREAM type, OFF bit set, LEN bit clear
-	buf << encode_varint(0)! // stream_id
-	buf << encode_varint(max_varint)! // offset
-	buf << [u8(0xaa)] // implicit-length data: rest of buffer
+	// STREAM with OFF set, stream ID 0, maximum offset and one implicit data byte.
+	buf := [u8(0x0c), 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xaa]
 	parse_frame(buf) or {
 		assert err.msg().contains('2^62')
 		return
@@ -667,8 +663,8 @@ fn test_encode_max_streams_frame_rejects_value_above_2_pow_60() {
 }
 
 fn test_parse_max_streams_frame_rejects_value_above_2_pow_60() {
-	mut buf := encode_varint(u64(0x12))! // MAX_STREAMS bidi type
-	buf << encode_varint(max_initial_max_streams + 1)!
+	// Bidirectional MAX_STREAMS with the eight-byte varint for 2^60 + 1.
+	buf := [u8(0x12), 0xd0, 0, 0, 0, 0, 0, 0, 1]
 	parse_frame(buf) or {
 		assert err.msg().contains('2^60')
 		return
@@ -738,30 +734,34 @@ fn test_streams_blocked_frame_round_trip_both_directions() {
 
 fn frame_test_expect_encoding_error(buf []u8, what string) {
 	if _, _ := parse_frame(buf) {
-		assert false, '${what}: expected FRAME_ENCODING_ERROR, frame parsed'
+		assert false, '${what} (${buf.len} bytes): expected FRAME_ENCODING_ERROR, frame parsed'
 	} else {
-		assert err.code() == int(quic_error_frame_encoding), '${what}: got code ${err.code()} (${err.msg()})'
+		assert err.code() == int(quic_error_frame_encoding), '${what} (${buf.len} bytes): got code ${err.code()} (${err.msg()})'
+	}
+}
+
+fn frame_test_expect_truncation_errors(encoded []u8, what string) {
+	for cut in 1 .. encoded.len {
+		frame_test_expect_encoding_error(encoded[..cut], what)
 	}
 }
 
 fn test_new_token_frame_round_trip_and_rejections() {
-	token := [u8(0xaa), 0xbb, 0xcc]
+	token := frame_payload[..3]
 	encoded := encode_new_token_frame(token)!
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	assert (frame as NewTokenFrame).token == token
 	// Every truncation point, and an empty token (RFC 9000 §19.7).
-	for cut in 1 .. encoded.len {
-		frame_test_expect_encoding_error(encoded[..cut], 'NEW_TOKEN truncated to ${cut}')
-	}
+	frame_test_expect_truncation_errors(encoded, 'truncated NEW_TOKEN')
 	frame_test_expect_encoding_error([u8(0x07), 0x00], 'NEW_TOKEN empty token')
-	if _ := encode_new_token_frame([]u8{}) {
+	if _ := encode_new_token_frame(empty_frame_input) {
 		assert false, 'encoder accepted an empty token'
 	}
 }
 
 fn test_new_connection_id_frame_round_trip_and_rejections() {
-	cid := [u8(1), 2, 3, 4, 5, 6, 7, 8]
+	cid := ascending_bytes[..8]
 	token := []u8{len: 16, init: u8(index + 0x40)}
 	encoded := encode_new_connection_id_frame(5, 3, cid, token)!
 	frame, n := parse_frame(encoded)!
@@ -769,9 +769,7 @@ fn test_new_connection_id_frame_round_trip_and_rejections() {
 	f := frame as NewConnectionIdFrame
 	assert f.sequence_number == 5 && f.retire_prior_to == 3
 	assert f.connection_id == cid && f.stateless_reset_token == token
-	for cut in 1 .. encoded.len {
-		frame_test_expect_encoding_error(encoded[..cut], 'NEW_CONNECTION_ID truncated to ${cut}')
-	}
+	frame_test_expect_truncation_errors(encoded, 'truncated NEW_CONNECTION_ID')
 	// retire_prior_to > sequence_number, and connection ID lengths 0 and 21.
 	mut rpt := [u8(0x18), 0x01, 0x02, 0x04, 1, 2, 3, 4]
 	rpt << token
@@ -780,15 +778,22 @@ fn test_new_connection_id_frame_round_trip_and_rejections() {
 	zero_len << token
 	frame_test_expect_encoding_error(zero_len, 'NEW_CONNECTION_ID zero-length connection ID')
 	mut long := [u8(0x18), 0x01, 0x00, 21]
-	long << []u8{len: 21}
+	long_cid := []u8{len: 21}
+	long << long_cid
 	long << token
 	frame_test_expect_encoding_error(long, 'NEW_CONNECTION_ID 21-byte connection ID')
 	// The encoder enforces the same rules.
 	if _ := encode_new_connection_id_frame(1, 2, cid, token) {
 		assert false, 'encoder accepted retire_prior_to > sequence_number'
 	}
-	if _ := encode_new_connection_id_frame(1, 0, []u8{}, token) {
+	if _ := encode_new_connection_id_frame(1, 0, empty_frame_input, token) {
 		assert false, 'encoder accepted an empty connection ID'
+	}
+	if _ := encode_new_connection_id_frame(1, 0, long_cid, token) {
+		assert false, 'encoder accepted a 21-byte connection ID'
+	}
+	if _ := encode_new_connection_id_frame(1, 0, cid, ascending_bytes[..17]) {
+		assert false, 'encoder accepted a 17-byte reset token'
 	}
 	if _ := encode_new_connection_id_frame(1, 0, cid, token[..15]) {
 		assert false, 'encoder accepted a 15-byte reset token'
@@ -800,13 +805,11 @@ fn test_retire_connection_id_frame_round_trip_and_rejections() {
 	frame, n := parse_frame(encoded)!
 	assert n == encoded.len
 	assert (frame as RetireConnectionIdFrame).sequence_number == 300
-	for cut in 1 .. encoded.len {
-		frame_test_expect_encoding_error(encoded[..cut], 'RETIRE_CONNECTION_ID truncated to ${cut}')
-	}
+	frame_test_expect_truncation_errors(encoded, 'truncated RETIRE_CONNECTION_ID')
 }
 
 fn test_path_frames_round_trip_and_rejections() {
-	data := [u8(9), 8, 7, 6, 5, 4, 3, 2]
+	data := descending_bytes
 	challenge := encode_path_challenge_frame(data)!
 	response := encode_path_response_frame(data)!
 	cf, cn := parse_frame(challenge)!
@@ -814,10 +817,8 @@ fn test_path_frames_round_trip_and_rejections() {
 	assert cn == 9 && rn == 9
 	assert (cf as PathChallengeFrame).data == data
 	assert (rf as PathResponseFrame).data == data
-	for cut in 1 .. 9 {
-		frame_test_expect_encoding_error(challenge[..cut], 'PATH_CHALLENGE truncated to ${cut}')
-		frame_test_expect_encoding_error(response[..cut], 'PATH_RESPONSE truncated to ${cut}')
-	}
+	frame_test_expect_truncation_errors(challenge, 'truncated PATH_CHALLENGE')
+	frame_test_expect_truncation_errors(response, 'truncated PATH_RESPONSE')
 	if _ := encode_path_challenge_frame(data[..7]) {
 		assert false, 'encoder accepted 7 bytes of path data'
 	}
@@ -826,10 +827,11 @@ fn test_path_frames_round_trip_and_rejections() {
 // All five frame types are ack-eliciting (RFC 9000 §13.2: only ACK, PADDING
 // and CONNECTION_CLOSE are not).
 fn test_new_frame_types_are_ack_eliciting() {
-	for f in [QuicFrame(NewTokenFrame{
+	frames := [QuicFrame(NewTokenFrame{
 		token: [u8(1)]
 	}), QuicFrame(RetireConnectionIdFrame{}), QuicFrame(PathChallengeFrame{}),
-		QuicFrame(PathResponseFrame{}), QuicFrame(NewConnectionIdFrame{})] {
+		QuicFrame(PathResponseFrame{}), QuicFrame(NewConnectionIdFrame{})]!
+	for f in frames {
 		assert frame_is_ack_eliciting(f)
 	}
 }
@@ -837,11 +839,12 @@ fn test_new_frame_types_are_ack_eliciting() {
 // The connection ID length bounds are inclusive: 1 and 20 bytes are valid.
 fn test_new_connection_id_frame_accepts_length_bounds() {
 	token := []u8{len: 16, init: u8(index)}
-	for n in [1, 20] {
-		cid := []u8{len: n, init: u8(index + 1)}
-		encoded := encode_new_connection_id_frame(7, 0, cid, token)!
+	cid := ascending_bytes
+	lengths := [1, 20]!
+	for n in lengths {
+		encoded := encode_new_connection_id_frame(7, 0, cid[..n], token)!
 		frame, used := parse_frame(encoded)!
 		assert used == encoded.len
-		assert (frame as NewConnectionIdFrame).connection_id == cid, 'length ${n}'
+		assert (frame as NewConnectionIdFrame).connection_id == cid[..n], 'length ${n}'
 	}
 }

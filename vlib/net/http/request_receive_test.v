@@ -60,6 +60,24 @@ fn test_receive_all_data_from_cb_in_builder_propagates_non_eof_errors() {
 	panic('expected a timeout error')
 }
 
+fn test_receive_all_data_skips_interim_responses_across_reads() {
+	mut fixture := ReceiveAllDataFixture{
+		parts: [
+			'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 102 Processing\r\n\r\n',
+			'HTTP/1.1 103 Early',
+			' Hints\r\n\r\nHTT',
+			'P/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello',
+		]
+	}
+	req := Request{}
+	mut content := strings.new_builder(64)
+	info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(&fixture),
+		receive_all_data_fixture_cb)!
+	resp := parse_received_response(content.str(), info)!
+	assert resp.status_code == 200
+	assert resp.body == 'hello'
+}
+
 fn test_receive_all_data_from_cb_in_builder_stops_on_eof() {
 	mut req := Request{}
 	mut content := strings.new_builder(64)
