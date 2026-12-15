@@ -10314,6 +10314,17 @@ If you suspect your program does violate memory-safety, you have a head start on
 finding the cause: look at the `unsafe` blocks (and how they interact with
 surrounding code).
 
+### Checked unsafe mode
+
+`v -checked-unsafe ...` keeps the runtime bounds checks that `unsafe` blocks and
+`@[direct_array_access]` functions normally skip. Array, fixed array and string
+indexing inside `unsafe` still validates its index, so an out-of-bounds access
+panics instead of reading or writing adjacent memory. The mode is off by
+default, changes no semantics of valid accesses, and is meant for tests, fuzzing
+and hardening builds. It composes with `-gc none` and with sanitizer flags
+(`-cflags -fsanitize=address`), and does not affect `C.` calls, which stay
+outside V's bounds information.
+
 > [!NOTE]
 > This is work in progress.
 
