@@ -7996,8 +7996,19 @@ fn (mut g FlatGen) emit_struct(name string) {
 		if fields.len == 0 {
 			g.writeln('\tE_STRUCT_DECL;')
 		}
-		for f in fields {
-			g.write_struct_field(name, f)
+		if layout := g.tc.struct_layouts[name_id] {
+			for i, gap in layout.padding {
+				if gap > 0 {
+					g.writeln('\tunsigned char __v_padding_${i}[${gap}];')
+				}
+				if i < fields.len {
+					g.write_struct_field(name, fields[i])
+				}
+			}
+		} else {
+			for f in fields {
+				g.write_struct_field(name, f)
+			}
 		}
 		if has_align && g.ccompiler != 'msvc' {
 			g.writeln('} ${struct_decl_alignment_attr(align)};')

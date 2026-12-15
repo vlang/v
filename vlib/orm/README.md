@@ -845,6 +845,11 @@ queries retain their existing implicit loading, including selects without an
 explicit field list. `where` continues to filter the root entity; includes do not
 add joins or related-entity predicates.
 
+When a SQL-like query loads an optional struct relationship, a null lookup key or
+a missing related row leaves the field as `none`. If the lookup fails, for example
+because a column was dropped from the related table, the parent query returns the
+database error.
+
 When an explicit selection omits a lookup key, the query fetches it for hydration
 without populating that unselected scalar field in the result. With `distinct`,
 the lookup key must be selected explicitly to avoid changing distinctness. Errors
