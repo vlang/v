@@ -1221,7 +1221,7 @@ fn (t &Transformer) if_expr_branch_result_type(node Node) u32 {
 		else_type := if else_node.kind == .if_expr {
 			t.if_expr_result_type(else_id, else_node)
 		} else {
-			mut contexts := t.smartcast_contexts_from_is_exprs(t.extract_else_branch_smartcasts(t.first_child(node)))
+			mut contexts := t.smartcast_contexts_from_is_exprs(t.none_eq_chain_smartcasts(t.first_child(node)))
 			// Do not reuse entry narrowing for a binding written before the tail.
 			if else_node.kind == .block && else_node.children_count > 1 {
 				for i := contexts.len - 1; i >= 0; i-- {
@@ -1983,7 +1983,7 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
 	lhs_smartcasts := if cond.op == .logical_and {
 		t.extract_all_is_exprs(lhs_id)
 	} else {
-		t.extract_else_branch_smartcasts(lhs_id)
+		t.none_eq_chain_smartcasts(lhs_id)
 	}
 	for info in lhs_smartcasts {
 		t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
@@ -2488,11 +2488,7 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id NodeId) []IsExprInfo 
 		return t.extract_else_branch_smartcasts(t.first_child(cond))
 	}
 	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
-		// A disjunction is false only when both operands are false. This also
-		// carries earlier none checks into the tail of a left-associative ||.
-		mut contexts := t.extract_else_branch_smartcasts(t.first_child(cond))
-		contexts << t.extract_else_branch_smartcasts(t.child(cond, 1))
-		return contexts
+		return t.none_eq_chain_smartcasts(cond_id)
 	}
 	if cond.kind == .prefix && cond.op == .not && cond.children_count > 0 {
 		inner := t.child_value(cond, 0)
@@ -2520,6 +2516,24 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id NodeId) []IsExprInfo 
 		if info := t.option_none_cmp_info(cond) { return [info] }
 	}
 	return []IsExprInfo{}
+}
+
+// none_eq_chain_smartcasts carries none checks through the false path of ||.
+// A negated sum type check must not turn &value into a pointer to its payload.
+fn (t &Transformer) none_eq_chain_smartcasts(cond_id NodeId) []IsExprInfo {
+	if cond_id < 0 {
+		return []IsExprInfo{}
+	}
+	cond := t.node_value(cond_id)
+	if is_paren(cond) {
+		return t.none_eq_chain_smartcasts(t.first_child(cond))
+	}
+	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
+		mut contexts := t.none_eq_chain_smartcasts(t.first_child(cond))
+		contexts << t.none_eq_chain_smartcasts(t.child(cond, 1))
+		return contexts
+	}
+	return t.extract_none_eq_exprs(cond_id)
 }
 
 // extract_none_eq_exprs returns option-unwrap contexts that apply to the ELSE

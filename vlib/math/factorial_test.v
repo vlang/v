@@ -22,7 +22,7 @@ fn test_factoriali() {
 }
 
 fn test_factorial_overflow() {
-	for n in [171.0, 171.5, 172.0, 1e10, 1e300, max_f64, inf(1)] {
+	for n in [171.0, 171.5, 172.0, 1e10, 1e300, max_f64, inf(1)]! {
 		assert is_inf(factorial(n), 1), 'factorial(${n}) should overflow to +inf'
 	}
 }

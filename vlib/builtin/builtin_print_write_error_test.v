@@ -43,12 +43,10 @@ fn test_println_does_not_hang_on_failed_stdout_write() {
 		}
 		p.close()
 	}
-	max_wait_iterations := $if s390x || rv64 { 1200 } $else { 300 }
-	for _ in 0 .. max_wait_iterations {
-		if !p.is_alive() {
-			break
-		}
-		time.sleep(50 * time.millisecond)
+	timeout := $if s390x || rv64 { 60 * time.second } $else { 15 * time.second }
+	timer := time.new_stopwatch()
+	for p.is_alive() && timer.elapsed() < timeout {
+		time.sleep(time.millisecond)
 	}
 	if p.is_alive() {
 		p.signal_kill()
