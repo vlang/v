@@ -871,6 +871,12 @@ fn test_mux_invalid_enable_push_fails_connection() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
+		// Only after the request: a client that reads these SETTINGS before it has
+		// written its HEADERS fails the connection and never sends them.
+		ids := peer.wait_for_headers(1) or {
+			peer.fail('headers: ${err.msg()}')
+			return
+		}
 		peer.write_frame(H2SettingsFrame{
 			settings: [
 				H2Setting{
@@ -880,10 +886,6 @@ fn test_mux_invalid_enable_push_fails_connection() {
 			]
 		}) or {
 			peer.fail('settings: ${err.msg()}')
-			return
-		}
-		ids := peer.wait_for_headers(1) or {
-			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		peer.respond_headers(ids[0], true) or {}
@@ -1310,6 +1312,12 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 			peer.fail('preface: ${err.msg()}')
 			return
 		}
+		// Only after the request: a client that reads these SETTINGS before it has
+		// written its HEADERS fails the connection and never sends them.
+		ids := peer.wait_for_headers(1) or {
+			peer.fail('headers: ${err.msg()}')
+			return
+		}
 		peer.write_frame(H2SettingsFrame{
 			settings: [
 				H2Setting{
@@ -1319,10 +1327,6 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 			]
 		}) or {
 			peer.fail('settings: ${err.msg()}')
-			return
-		}
-		ids := peer.wait_for_headers(1) or {
-			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		// A perfectly valid response — the client must still have failed the
@@ -2181,15 +2185,16 @@ fn test_mux_read_timeout_excludes_upload_blocked_phase() {
 	}
 	mut out := &MuxResults{}
 	body_len := int(h2_default_initial_window) + 1
+	read_timeout := 150 * time.millisecond
 	mut workers := []thread{}
 	workers << spawn mux_worker(mut conn, H2ClientRequest{
 		method:       'POST'
 		authority:    't'
 		path:         '/up'
 		body:         []u8{len: body_len, init: `B`}
-		read_timeout: 150 * time.millisecond
+		read_timeout: read_timeout
 	}, mut out)
-	peer_thread := spawn fn [body_len] (mut peer MuxTestPeer) {
+	peer_thread := spawn fn [body_len, read_timeout] (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
 			return
@@ -2212,10 +2217,10 @@ fn test_mux_read_timeout_excludes_upload_blocked_phase() {
 				return
 			}
 		}
-		// Withhold credit well past read_timeout (150ms) to simulate a slow
+		// Withhold credit well past read_timeout to simulate a slow
 		// but healthy peer; the upload-blocked wait must not be charged
 		// against the response-read deadline.
-		time.sleep(400 * time.millisecond)
+		time.sleep(read_timeout + 100 * time.millisecond)
 		peer.write_frame(H2WindowUpdateFrame{
 			stream_id:             0
 			window_size_increment: u32(body_len)
@@ -2243,7 +2248,7 @@ fn test_mux_read_timeout_excludes_upload_blocked_phase() {
 			}
 		}
 		// Respond immediately once the body is fully received — well within
-		// a fresh 150ms window, but well past 150ms since the request began.
+		// a fresh read timeout, but past the deadline if measured from the start.
 		peer.respond_headers(id, true) or {
 			peer.fail('respond: ${err.msg()}')
 			return

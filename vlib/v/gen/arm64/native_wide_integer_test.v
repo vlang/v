@@ -1,3 +1,5 @@
+// vtest build: macos && arm64
+
 module arm64
 
 $if macos && arm64 {
@@ -37,6 +39,8 @@ fn check_conversions(signed i64, small i8, unsigned_scalar u64) {
     check_bits(&small_wide, 0xfffffffffffffffe, 0xffffffffffffffff, 2)
     unsigned_wide := i128(unsigned_scalar)
     check_bits(&unsigned_wide, 0xffffffffffffffff, 0, 3)
+    square := unsigned_wide * unsigned_wide
+    check_bits(&square, 1, 0xfffffffffffffffe, 42)
     wrapped := u128(signed)
     check_bits(&wrapped, 0xfffffffffffffffd, 0xffffffffffffffff, 4)
     positive_wide := i128(i64(7))
@@ -119,7 +123,10 @@ fn main() {
 		tc.annotate_types()
 		assert tc.errors.len == 0, tc.errors.str()
 		transform.transform(mut a, tc)
-		m := ssa.build_with_used(a, map[string]bool{}, tc)
+		m := ssa.build_with_options(a, map[string]bool{}, tc, ssa.BuildOptions{
+			target: ssa.TargetData{ os: 'macos', arch: 'arm64' }
+		})
+		assert m.instrs.any(it.op == .umulh)
 		mut g := Gen.new(m)
 		g.gen()
 		g.write_and_link(output)

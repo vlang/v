@@ -111,3 +111,14 @@ fn test_a_branch_result_with_a_custom_free_and_clone_is_cloned() {
 	assert closed.filter(it == 11).len == 1, '${closed}'
 	assert closed.filter(it == 1).len == 1, '${closed}'
 }
+
+@[manualfree]
+fn manual_handle(items []ClonedHandle, first bool) int {
+	picked := if first { items[0] } else { items[1] }
+	return picked.fd
+}
+
+fn test_manualfree_branch_read_does_not_clone() {
+	items := [ClonedHandle{1, 'a'.repeat(2)}, ClonedHandle{2, 'b'.repeat(2)}]
+	assert manual_handle(items, true) == 1
+}

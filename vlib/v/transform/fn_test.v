@@ -1524,7 +1524,7 @@ fn test_absorb_scoped_batch_replays_overlay_into_master_checker() {
 	tc.begin_sparse_transform_node_caches(0)
 	mut master := new_transformer(mut a, &tc, map[string]bool{})
 	mut batch_tc := tc.fork_for_parallel_transform(&a)
-	batch_tc.fork_overlay.resolved_call_names[10] = 'main.resolved_call'
+	batch_tc.fork_overlay.resolved_calls[10] = flat.source_type_id('main.resolved_call')
 	batch_tc.fork_overlay.resolved_fn_values[11] = 'main.resolved_fn_value'
 	batch_tc.ensure_private_transform_signatures()
 	batch_tc.fn_ret_types['main.generated'] = types.Type(types.bool_)
@@ -1536,7 +1536,7 @@ fn test_absorb_scoped_batch_replays_overlay_into_master_checker() {
 	assert 'main.generated' !in tc.fn_ret_types
 
 	master.absorb_scoped_batch(batch, unsafe { nil }, batch.a.nodes.len)
-	assert tc.sparse_resolved_call_names[10] == 'main.resolved_call'
+	assert flat.source_type_name(tc.sparse_resolved_calls[10]) == 'main.resolved_call'
 	assert tc.sparse_resolved_fn_values[11] == 'main.resolved_fn_value'
 	assert master.fn_ret_types.value_id('main.generated') == flat.source_type_bool
 	generated_ret := tc.fn_ret_types['main.generated'] or { types.Type(types.void_) }
@@ -1730,14 +1730,14 @@ fn test_merged_resolution_cache_initializes_gaps_and_preserves_entries() {
 	t.set_resolved_fn_value_entry(2, 'main.callback')
 	t.set_resolved_call_entry(4096, 'main.last')
 	t.set_resolved_fn_value_entry(8192, 'main.final_callback')
-	assert tc.resolved_call_names[1].value == 'main.first'
+	assert flat.source_type_name(tc.resolved_calls[1]) == 'main.first'
 	assert tc.resolved_call_set[1]
-	assert tc.resolved_call_names[4096].value == 'main.last'
+	assert flat.source_type_name(tc.resolved_calls[4096]) == 'main.last'
 	assert tc.resolved_call_set[4096]
 	assert tc.resolved_fn_value_name(2)? == 'main.callback'
 	assert tc.resolved_fn_value_name(8192)? == 'main.final_callback'
 	for i in 3 .. 4096 {
-		assert isnil(tc.resolved_call_names[i])
+		assert tc.resolved_calls[i] == 0
 		assert !tc.resolved_call_set[i]
 		assert tc.resolved_fn_value_name(i) == none
 	}
@@ -2123,4 +2123,20 @@ fn test_receiver_method_guard_preserves_direct_and_alias_candidates() {
 	assert t.receiver_method_matches_type_name('Thing.run', flat.source_type_id('main.AliasAgain'))
 	assert !t.receiver_method_matches_type_name('other.Thing.run', flat.source_type_id('Thing'))
 	assert !t.receiver_method_matches_type_name('Different.run', flat.source_type_id('AliasAgain'))
+}
+
+fn test_decimal_format_accepts_only_complete_precision_and_supported_suffixes() {
+	trimmed := decimal_format('.3') or { panic('missing trimmed format') }
+	assert trimmed.precision == 3
+	assert trimmed.suffix == 0
+	for suffix in ['f', 'e', 'E', 'g', 'G'] {
+		spec := decimal_format('-012.04' + suffix) or { panic(suffix) }
+		assert spec.width == 12
+		assert spec.precision == 4
+		assert spec.zero && spec.left
+		assert spec.suffix == suffix[0]
+	}
+	for invalid in ['', '.', 'g', '12f', '2.e', '.3F', '1.2fg', '3.2x'] {
+		assert decimal_format(invalid) == none
+	}
 }

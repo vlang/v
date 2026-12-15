@@ -5,6 +5,9 @@ module asn1
 // `ApplicationElement` and `PrivateELement`. All expected values were measured
 // on this tree from hand-built inputs.
 
+const integer_five_payload = [u8(0x05)]
+const sample_content = [u8(1)]
+
 // ---------------------------------------------------------------------------
 // CHOICE
 // ---------------------------------------------------------------------------
@@ -19,7 +22,7 @@ fn test_choice_delegates_tag_and_payload_to_the_chosen_element() {
 	assert c.tag().equal(el.tag())
 	assert c.tag().tag_number() == int(TagType.integer)
 	assert c.tag().tag_class() == .universal
-	assert c.payload()! == [u8(0x05)], 'payload ${c.payload()!.hex()}'
+	assert c.payload()! == integer_five_payload, 'payload ${c.payload()!.hex()}'
 }
 
 fn test_choice_new_rejects_an_empty_choices_list() {
@@ -88,7 +91,7 @@ fn test_optional_delegates_tag_and_payload_to_the_wrapped_element() {
 	opt := Optional.new(el, true)!
 	assert opt.tag().equal(el.tag())
 	assert opt.tag().tag_number() == int(TagType.integer)
-	assert opt.payload()! == [u8(0x05)], 'payload ${opt.payload()!.hex()}'
+	assert opt.payload()! == integer_five_payload, 'payload ${opt.payload()!.hex()}'
 }
 
 fn test_optional_new_rejects_a_nested_optional() {
@@ -212,7 +215,7 @@ fn test_any_defined_by_delegates_tag_and_payload_to_its_params() {
 
 	filled := AnyDefinedBy.new(Integer.from_int(5))
 	assert filled.tag().tag_number() == int(TagType.integer)
-	assert filled.payload()! == [u8(0x05)], 'payload ${filled.payload()!.hex()}'
+	assert filled.payload()! == integer_five_payload, 'payload ${filled.payload()!.hex()}'
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +233,7 @@ fn test_application_element_new_keeps_tag_and_content() {
 }
 
 fn test_application_element_new_rejects_a_tag_of_another_class() {
-	ApplicationElement.new(Tag.new(.private, true, 4)!, [u8(1)]) or {
+	ApplicationElement.new(Tag.new(.private, true, 4)!, sample_content) or {
 		assert err.msg() == 'Your tag is not .application'
 		return
 	}
@@ -245,7 +248,7 @@ fn test_application_element_from_element_wraps_in_both_modes() {
 	assert implicit.tag().tag_number() == 4
 	// IMPLICIT inherits the constructed bit of the wrapped INTEGER, so it stays primitive.
 	assert !implicit.tag().is_constructed()
-	assert implicit.payload()! == [u8(0x05)], 'implicit payload ${implicit.payload()!.hex()}'
+	assert implicit.payload()! == integer_five_payload, 'implicit payload ${implicit.payload()!.hex()}'
 
 	explicit := ApplicationElement.from_element(el, 4, .explicit)!
 	assert explicit.tag().tag_class() == .application
@@ -265,7 +268,7 @@ fn test_private_element_new_keeps_tag_and_content() {
 }
 
 fn test_private_element_new_rejects_a_tag_of_another_class() {
-	PrivateELement.new(Tag.new(.application, true, 4)!, [u8(1)]) or {
+	PrivateELement.new(Tag.new(.application, true, 4)!, sample_content) or {
 		assert err.msg() == 'Your tag is not private'
 		return
 	}
@@ -277,7 +280,7 @@ fn test_private_element_from_element_implicit_keeps_the_inner_content() {
 	assert prv.tag().tag_class() == .private
 	assert prv.tag().tag_number() == 4
 	assert !prv.tag().is_constructed()
-	assert prv.payload()! == [u8(0x05)], 'payload ${prv.payload()!.hex()}'
+	assert prv.payload()! == integer_five_payload, 'payload ${prv.payload()!.hex()}'
 }
 
 // ---------------------------------------------------------------------------
@@ -385,7 +388,7 @@ fn test_raw_element_inner_element_round_trips_an_implicit_wrapper() {
 	raw := RawElement.from_element(el, .context_specific, 5, .implicit)!
 	inner := raw.inner_element()!
 	assert inner.equal(el)
-	assert raw.payload()! == [u8(0x05)], 'content ${raw.payload()!.hex()}'
+	assert raw.payload()! == integer_five_payload, 'content ${raw.payload()!.hex()}'
 }
 
 fn test_raw_element_inner_element_round_trips_an_explicit_wrapper() {
@@ -397,7 +400,7 @@ fn test_raw_element_inner_element_round_trips_an_explicit_wrapper() {
 }
 
 fn test_raw_element_inner_element_requires_a_tag_and_a_non_universal_class() {
-	plain := RawElement.new(Tag.new(.private, false, 3)!, [u8(1)])!
+	plain := RawElement.new(Tag.new(.private, false, 3)!, sample_content)!
 	assert plain.inner_tag() == none
 	if _ := plain.inner_element() {
 		assert false, 'inner_element without an inner_tag should have failed'
@@ -405,7 +408,7 @@ fn test_raw_element_inner_element_requires_a_tag_and_a_non_universal_class() {
 		assert err.msg() == 'You dont set an inner_tag'
 	}
 
-	universal := RawElement.new(Tag.new(.universal, false, 2)!, [u8(1)])!
+	universal := RawElement.new(Tag.new(.universal, false, 2)!, sample_content)!
 	universal.inner_element() or {
 		assert err.msg() == 'inner element from universal class is not availables'
 		return
@@ -414,14 +417,14 @@ fn test_raw_element_inner_element_requires_a_tag_and_a_non_universal_class() {
 }
 
 fn test_raw_element_new_rejects_a_constructed_universal_tag_that_is_not_a_sequence() {
-	if _ := RawElement.new(Tag.new(.universal, true, 4)!, [u8(1)]) {
+	if _ := RawElement.new(Tag.new(.universal, true, 4)!, sample_content) {
 		assert false, 'RawElement.new with a constructed universal OCTET STRING tag should have failed'
 	} else {
 		assert err.msg() == 'unexpected_tag_value required sequence or set number'
 	}
 
 	// The same number in primitive form is accepted as a plain raw element.
-	RawElement.new(Tag.new(.universal, false, 4)!, [u8(1)]) or {
+	RawElement.new(Tag.new(.universal, false, 4)!, sample_content) or {
 		assert false, 'RawElement.new with a primitive universal tag failed: ${err.msg()}'
 		return
 	}

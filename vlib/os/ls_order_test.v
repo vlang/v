@@ -14,11 +14,14 @@ const nested_file = 'inner.txt'
 
 fn testsuite_begin() {
 	os.rmdir_all(tfolder) or {}
-	os.mkdir_all(os.join_path(tfolder, dir_name))!
+	os.mkdir(tfolder)!
+	os.mkdir(os.join_path(tfolder, dir_name))!
 	for name in file_names {
-		os.write_file(os.join_path(tfolder, name), name)!
+		mut file := os.create(os.join_path(tfolder, name))!
+		file.close()
 	}
-	os.write_file(os.join_path(tfolder, dir_name, nested_file), nested_file)!
+	mut nested := os.create(os.join_path(tfolder, dir_name, nested_file))!
+	nested.close()
 }
 
 fn testsuite_end() {

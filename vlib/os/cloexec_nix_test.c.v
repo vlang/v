@@ -1,10 +1,10 @@
 import os
 
-// The pipes of one Process must reach only its own child. A later child,
-// here a shell that reports which descriptors above 2 it can read from,
-// must not inherit the ends the parent keeps for the first process.
+// Compare the shell's descriptors before and after opening the first child's
+// pipes. Emulators and test runners can already have descriptors open.
 fn test_a_later_child_does_not_inherit_another_process_pipes() {
 	sh := os.find_abs_path_of_executable('sh')!
+	before := shell_readable_descriptors(sh)
 	mut held := os.new_process(sh)
 	held.set_args(['-c', 'read value'])
 	held.set_redirect_stdio()
@@ -14,6 +14,14 @@ fn test_a_later_child_does_not_inherit_another_process_pipes() {
 		held.wait()
 		held.close()
 	}
+	for fd in held.stdio_fd {
+		flags := C.fcntl(fd, C.F_GETFD)
+		assert flags >= 0 && flags & C.FD_CLOEXEC != 0
+	}
+	assert shell_readable_descriptors(sh) == before
+}
+
+fn shell_readable_descriptors(sh string) string {
 	mut probe := os.new_process(sh)
 	probe.set_args(['-c',
 		'for fd in 3 4 5 6 7 8 9; do (: <&\$fd) 2>/dev/null && printf "%s " \$fd; done; true'])
@@ -22,9 +30,7 @@ fn test_a_later_child_does_not_inherit_another_process_pipes() {
 	probe.wait()
 	inherited := probe.stdout_slurp().trim_space()
 	probe.close()
-	// The probe's own stdout pipe is descriptor 1 in it; nothing else should be open.
-	// (Descriptors from 10 up are the shell's own while it tests a redirection.)
-	assert inherited == '', 'inherited descriptors: ${inherited}'
+	return inherited
 }
 
 // Files V opens are close-on-exec as well: a program spawned by another

@@ -1,9 +1,10 @@
+module async
+
 import context
 import time
-import x.async as xasync
 
 fn test_with_cancel_sets_error_and_closes_done() {
-	mut ctx, cancel := xasync.with_cancel()
+	mut ctx, cancel := with_cancel()
 	cancel()
 	done := ctx.done()
 	select {
@@ -18,7 +19,7 @@ fn test_with_cancel_sets_error_and_closes_done() {
 
 fn test_group_success() {
 	parent := context.background()
-	mut group := xasync.new_group(parent)
+	mut group := new_group(parent)
 	done := chan int{cap: 2}
 	group.go(fn [done] (mut ctx context.Context) ! {
 		_ = ctx
@@ -34,7 +35,7 @@ fn test_group_success() {
 
 fn test_group_error_returns_first_error() {
 	parent := context.background()
-	mut group := xasync.new_group(parent)
+	mut group := new_group(parent)
 	group.go(fn (mut ctx context.Context) ! {
 		_ = ctx
 		return error('group failed')
@@ -47,7 +48,7 @@ fn test_group_error_returns_first_error() {
 }
 
 fn test_group_default_does_not_collect_errors() {
-	mut group := xasync.new_group(context.background())
+	mut group := new_group(context.background())
 	group.go(fn (mut ctx context.Context) ! {
 		_ = ctx
 		return error('group failed')
@@ -61,7 +62,7 @@ fn test_group_default_does_not_collect_errors() {
 }
 
 fn test_group_rejects_invalid_error_collection_config() {
-	xasync.new_group_with_config(context.background(), collect_errors: true, max_errors: 0) or {
+	new_group_with_config(context.background(), collect_errors: true, max_errors: 0) or {
 		assert err.msg() == 'async: group max_errors must be positive'
 		return
 	}
@@ -70,13 +71,13 @@ fn test_group_rejects_invalid_error_collection_config() {
 
 fn test_group_wait_without_tasks() {
 	parent := context.background()
-	mut group := xasync.new_group(parent)
+	mut group := new_group(parent)
 	group.wait()!
 }
 
 fn test_group_refuses_go_after_wait() {
 	parent := context.background()
-	mut group := xasync.new_group(parent)
+	mut group := new_group(parent)
 	group.wait()!
 	group.go(fn (mut ctx context.Context) ! {
 		_ = ctx
@@ -89,7 +90,7 @@ fn test_group_refuses_go_after_wait() {
 
 fn test_group_refuses_second_wait() {
 	parent := context.background()
-	mut group := xasync.new_group(parent)
+	mut group := new_group(parent)
 	group.wait()!
 	group.wait() or {
 		assert err.msg() == 'async: group wait was already called'
@@ -100,8 +101,8 @@ fn test_group_refuses_second_wait() {
 
 fn test_group_refuses_nil_job() {
 	parent := context.background()
-	mut group := xasync.new_group(parent)
-	nil_job := unsafe { xasync.JobFn(nil) }
+	mut group := new_group(parent)
+	nil_job := unsafe { JobFn(nil) }
 	group.go(nil_job) or {
 		assert err.msg() == 'async: job function is nil'
 		return
@@ -111,7 +112,7 @@ fn test_group_refuses_nil_job() {
 
 fn test_group_cancels_siblings_cooperatively() {
 	parent := context.background()
-	mut group := xasync.new_group(parent)
+	mut group := new_group(parent)
 	cancelled := chan bool{cap: 1}
 	group.go(fn (mut ctx context.Context) ! {
 		_ = ctx
@@ -134,7 +135,7 @@ fn test_group_cancels_siblings_cooperatively() {
 
 fn test_group_first_error_remains_stable_with_concurrent_secondary_errors() {
 	parent := context.background()
-	mut group := xasync.new_group(parent)
+	mut group := new_group(parent)
 	secondary_ready := chan bool{cap: 8}
 	for _ in 0 .. 8 {
 		group.go(fn [secondary_ready] (mut ctx context.Context) ! {
@@ -165,7 +166,7 @@ fn test_group_first_error_remains_stable_with_concurrent_secondary_errors() {
 }
 
 fn test_group_collects_errors_without_changing_wait_error() {
-	mut group := xasync.new_group_with_config(context.background(),
+	mut group := new_group_with_config(context.background(),
 		collect_errors: true
 		max_errors:     4
 	)!
@@ -202,7 +203,7 @@ fn test_group_collects_errors_without_changing_wait_error() {
 }
 
 fn test_group_error_collection_is_bounded_and_includes_first_error() {
-	mut group := xasync.new_group_with_config(context.background(),
+	mut group := new_group_with_config(context.background(),
 		collect_errors: true
 		max_errors:     2
 	)!
@@ -239,7 +240,7 @@ fn test_group_error_collection_is_bounded_and_includes_first_error() {
 }
 
 fn test_group_errors_returns_snapshot_copy() {
-	mut group := xasync.new_group_with_config(context.background(),
+	mut group := new_group_with_config(context.background(),
 		collect_errors: true
 		max_errors:     1
 	)!
@@ -262,7 +263,7 @@ fn test_group_errors_returns_snapshot_copy() {
 
 fn test_group_many_short_jobs_return_first_error() {
 	jobs := 64
-	mut group := xasync.new_group(context.background())
+	mut group := new_group(context.background())
 	done := chan int{cap: jobs}
 	for i in 0 .. jobs {
 		group.go(fn [done, i] (mut ctx context.Context) ! {
@@ -299,8 +300,8 @@ fn test_group_many_short_jobs_return_first_error() {
 }
 
 fn test_group_parent_cancellation_is_observed_by_cooperative_job() {
-	parent_ctx, cancel := xasync.with_cancel()
-	mut group := xasync.new_group(parent_ctx)
+	parent_ctx, cancel := with_cancel()
+	mut group := new_group(parent_ctx)
 	observed := chan string{cap: 1}
 	group.go(fn [observed] (mut ctx context.Context) ! {
 		done := ctx.done()

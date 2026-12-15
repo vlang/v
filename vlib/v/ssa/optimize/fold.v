@@ -1,5 +1,6 @@
 module optimize
 
+import math.bits as mathbits
 import v.ssa
 
 // constant_fold supports constant fold handling for optimize.
@@ -12,12 +13,39 @@ fn constant_fold(mut m ssa.Module) bool {
 					continue
 				}
 				instr := m.instrs[m.values[val_id].index]
+				if instr.op == .trunc && instr.operands.len == 1 {
+					if fold_integer_truncation(mut m, val_id, instr.operands[0]) {
+						changed = true
+					}
+					continue
+				}
 				if instr.operands.len != 2 {
 					continue
 				}
 				lhs := m.values[instr.operands[0]]
 				rhs := m.values[instr.operands[1]]
 
+				// Native GEP indices are byte displacements. Expose the combined
+				// field offset to ARM64's scaled load/store addressing modes.
+				if m.target.arch == 'arm64' && instr.op == .get_element_ptr && lhs.kind == .instruction
+					&& rhs.kind == .constant {
+					parent := m.instrs[lhs.index]
+					if parent.op == .get_element_ptr && parent.operands.len == 2 {
+						if m.values[parent.operands[1]].kind != .constant { continue }
+						a := integer_constant_value(m, m.values[parent.operands[1]]) or { continue }
+						b := integer_constant_value(m, rhs) or { continue }
+						if a >= 0 && b >= 0 && a <= 32767 && b <= 32767 - a
+							&& m.type_store.types[rhs.typ].width >= 32 {
+							offset := m.get_or_add_const(rhs.typ, (a + b).str())
+							m.rewrite_instruction(val_id, .get_element_ptr, [
+								parent.operands[0],
+								offset,
+							])
+							changed = true
+						}
+					}
+					continue
+				}
 				// Skip undef values - can't fold/simplify with undefined.
 				if lhs.kind == .constant && lhs.name == 'undef' {
 					continue
@@ -99,6 +127,14 @@ fn constant_fold(mut m ssa.Module) bool {
 					.mul {
 						result = i64(u64(l_int) * u64(r_int))
 						folded = true
+					}
+					.umulh {
+						if m.type_store.types[lhs.typ].width == 64
+							&& m.type_store.types[rhs.typ].width == 64 {
+							high, _ := mathbits.mul_64(u64(l_int), u64(r_int))
+							result = i64(high)
+							folded = true
+						}
 					}
 					.sdiv {
 						if r_int != 0 {
@@ -205,7 +241,8 @@ fn constant_fold(mut m ssa.Module) bool {
 
 				if folded {
 					typ := m.values[val_id].typ
-					const_val := m.get_or_add_const(typ, '${result}')
+					bits := canonical_integer_bits(u64(result), m.type_store.types[typ])
+					const_val := m.get_or_add_const(typ, bits.str())
 					m.replace_uses(val_id, const_val)
 					changed = true
 				}
@@ -213,6 +250,23 @@ fn constant_fold(mut m ssa.Module) bool {
 		}
 	}
 	return changed
+}
+
+fn fold_integer_truncation(mut m ssa.Module, val_id ssa.ValueID, operand_id ssa.ValueID) bool {
+	operand := m.values[operand_id]
+	if operand.kind != .constant {
+		return false
+	}
+	typ_id := m.values[val_id].typ
+	typ := m.type_store.types[typ_id]
+	if typ.kind != .int_t || typ.width <= 0 || typ.width >= 64 {
+		return false
+	}
+	value := integer_constant_value(m, operand) or { return false }
+	bits := canonical_integer_bits(u64(value), typ)
+	const_val := m.get_or_add_const(typ_id, bits.str())
+	m.replace_uses(val_id, const_val)
+	return true
 }
 
 // integer_constant_value preserves the full integer bit pattern, including
@@ -240,16 +294,21 @@ fn integer_constant_value(m &ssa.Module, value ssa.Value) ?i64 {
 		literal = literal[2..]
 	}
 	parsed := literal.parse_uint(base, 64) or { return none }
-	mut bits := if negative { u64(0) - parsed } else { parsed }
-	if typ.width < 64 {
-		mask := (u64(1) << typ.width) - 1
-		bits &= mask
-		// i1 represents a boolean, rather than a signed one-bit integer.
-		if !typ.is_unsigned && typ.width > 1 && bits & (u64(1) << (typ.width - 1)) != 0 {
-			bits |= ~mask
-		}
+	bits := if negative { u64(0) - parsed } else { parsed }
+	return canonical_integer_bits(bits, typ)
+}
+
+@[inline]
+fn canonical_integer_bits(bits u64, typ ssa.Type) i64 {
+	if typ.kind != .int_t || typ.width <= 0 || typ.width >= 64 {
+		return i64(bits)
 	}
-	return i64(bits)
+	mask := (u64(1) << typ.width) - 1
+	// The one-bit integer type stores boolean values.
+	if !typ.is_unsigned && typ.width > 1 && bits & (u64(1) << (typ.width - 1)) != 0 {
+		return i64(bits | ~mask)
+	}
+	return i64(bits & mask)
 }
 
 // try_algebraic_simplify implements identity/strength-reduction simplifications:
@@ -356,6 +415,22 @@ fn branch_fold(mut m ssa.Module) bool {
 			term := m.instrs[m.values[term_val_id].index]
 			if term.op == .br && term.operands.len >= 3 {
 				cond_val := m.values[term.operands[0]]
+				if m.target.arch == 'arm64' && cond_val.kind == .instruction {
+					// Branch on the original boolean. A comparison with false
+					// only changes which successor is taken.
+					cmp := m.instrs[cond_val.index]
+					if cmp.op in [.eq, .ne] && cmp.operands.len == 2 {
+						value := cmp.operands[0]
+						typ := m.type_store.types[m.values[value].typ]
+						rhs := m.values[cmp.operands[1]]
+						if typ.kind == .int_t && typ.width == 1 && rhs.kind == .constant && rhs.name == '0' {
+							yes := if cmp.op == .eq { 2 } else { 1 }
+							m.rewrite_instruction(term_val_id, .br, [value, term.operands[yes],
+								term.operands[3 - yes]])
+							changed = true
+						}
+					}
+				}
 				if cond_val.kind == .constant {
 					cond_int := cond_val.name.i64()
 					target := if cond_int != 0 { term.operands[1] } else { term.operands[2] }
@@ -384,12 +459,12 @@ fn rewrite_power_of_two(mut m ssa.Module, val_id ssa.ValueID, instr ssa.Instruct
 	if constant.kind != .constant || constant.name == 'undef' {
 		return false
 	}
-	value := integer_constant_value(m, constant) or { return false }
+	value := u64(integer_constant_value(m, constant) or { return false })
 	if value <= 1 || value & (value - 1) != 0 {
 		return false
 	}
 	mut shift := 0
-	for (i64(1) << shift) != value {
+	for (u64(1) << shift) != value {
 		shift++
 	}
 	typ := m.values[val_id].typ

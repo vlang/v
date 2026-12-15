@@ -32,14 +32,8 @@ fn (mut p PipeBuf) read(mut buf []u8) !int {
 	for {
 		p.mu.lock()
 		if p.data.len > 0 {
-			mut n := p.data.len
-			if n > buf.len {
-				n = buf.len
-			}
-			for i in 0 .. n {
-				buf[i] = p.data[i]
-			}
-			p.data = p.data[n..].clone()
+			n := copy(mut buf, p.data)
+			p.data.delete_many(0, n)
 			p.mu.unlock()
 			return n
 		}
@@ -200,8 +194,9 @@ fn (mut h BigBodyHandler) handle(req Request) Response {
 // leftover bytes between frames.
 struct FrameReader {
 mut:
-	end &PipeEnd
-	buf []u8
+	end     &PipeEnd
+	buf     []u8
+	scratch []u8 = []u8{len: 4096}
 }
 
 fn (mut r FrameReader) next() !H2Frame {
@@ -215,9 +210,8 @@ fn (mut r FrameReader) next() !H2Frame {
 				return f
 			}
 		}
-		mut tmp := []u8{len: 4096}
-		n := r.end.read(mut tmp)!
-		r.buf << tmp[..n]
+		n := r.end.read(mut r.scratch)!
+		r.buf << r.scratch[..n]
 	}
 	return error('unreachable')
 }
@@ -242,8 +236,7 @@ fn test_h2_server_respects_send_window() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/big'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
+	mut out := h2_client_preface.bytes()
 	out << H2Frame(H2SettingsFrame{
 		settings: [H2Setting{h2_settings_initial_window_size, 10}]
 	}).encode()
@@ -351,9 +344,7 @@ fn drive_until_rst_or_response(mut client_end PipeEnd, out []u8, label string) i
 fn malformed_headers_out(fields []H2HeaderField) []u8 {
 	mut enc := H2HpackEncoder{}
 	block := enc.encode(fields)
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -462,9 +453,7 @@ fn test_h2_server_rejects_content_length_mismatch() {
 		H2HeaderField{'content-length', '5'},
 	]
 	block := enc.encode(fields)
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -500,9 +489,7 @@ fn test_h2_server_rejects_conflicting_content_length() {
 		H2HeaderField{'content-length', '5'},
 		H2HeaderField{'content-length', '0'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -518,9 +505,7 @@ fn test_h2_server_rejects_conflicting_content_length() {
 // (GOAWAY COMPRESSION_ERROR), not a stream reset — the decoder's dynamic table is
 // desynced, so the whole connection must close.
 fn test_h2_server_hpack_error_closes_connection() {
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_and_settings()
 	// HEADERS with an invalid HPACK block: indexed header field with index 0
 	// (0x80), which RFC 7541 §6.1 forbids -> decode error.
 	out << H2Frame(H2HeadersFrame{
@@ -569,9 +554,7 @@ fn test_h2_server_rejects_trailers_without_end_stream() {
 	trailer_block := enc.encode([
 		H2HeaderField{'x-checksum', 'abc123'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    req_block
@@ -608,9 +591,7 @@ fn test_h2_server_accepts_post_with_trailers() {
 	trailer_block := enc.encode([
 		H2HeaderField{'x-checksum', 'abc123'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    req_block
@@ -711,9 +692,7 @@ fn test_h2_server_sends_trailers_as_separate_headers_block() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/stream'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -794,9 +773,7 @@ fn test_h2_server_trailers_only_response_is_single_frame() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/fail'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -1007,8 +984,7 @@ fn test_h2_server_skips_trailers_after_stream_reset_during_body() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/verify'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
+	mut out := h2_client_preface.bytes()
 	out << H2Frame(H2SettingsFrame{
 		settings: [H2Setting{h2_settings_initial_window_size, 10}]
 	}).encode()
@@ -1097,13 +1073,18 @@ fn drive_until_goaway_or_close(mut client_end PipeEnd, out []u8, label string) i
 	assert false, '${label}: server sent neither GOAWAY nor closed'
 }
 
+const client_preface_with_settings = build_preface_and_settings()
+
+fn build_preface_and_settings() []u8 {
+	mut out := h2_client_preface.bytes()
+	out << H2Frame(H2SettingsFrame{}).encode()
+	return out
+}
+
 // preface_and_settings returns the client preface followed by an empty SETTINGS
 // frame — the start of every scripted session.
 fn preface_and_settings() []u8 {
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
-	return out
+	return client_preface_with_settings.clone()
 }
 
 // RFC 9113 §5.1: a DATA frame on an idle stream (one never opened) is a
@@ -1715,8 +1696,7 @@ fn test_h2_server_stream_window_overflow_is_stream_error() {
 // RFC 9113 §6.5.2: SETTINGS_ENABLE_PUSH accepts only 0 or 1; any other value is
 // a connection error of type PROTOCOL_ERROR.
 fn test_h2_server_enable_push_out_of_range_is_connection_error() {
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
+	mut out := h2_client_preface.bytes()
 	out << H2Frame(H2SettingsFrame{
 		settings: [
 			H2Setting{h2_settings_enable_push, 2},

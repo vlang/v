@@ -41,20 +41,33 @@ fn self_test_shard_for_file(path string, count int) int {
 }
 
 struct SelfTestChunk {
-	key   string
-	files []string
+	key            string
+	files          []SelfTestShardFile
+	weight         int
+	needs_autofree bool
+}
+
+struct SelfTestShardFile {
+	path           string
+	source         string
+	weight         int
+	needs_autofree bool
+}
+
+struct SelfTestShardPlan {
+	assignments map[string]int
+	sources     map[string]string
 }
 
 // self_test_shards assigns `files`, every test file of the checkout below the tested
-// folders, to `count` shards. The runner builds the tests of one module in one folder
-// into shared binaries of up to testing.test_module_batch_size() files (other tests in
-// binaries of up to testing.test_batch_size() files), compiling the module
-// once for each. A shard therefore gets such tests in whole chunks of that size, the
-// largest first to the shard with the fewest files, instead of file by file: spread
-// over every shard, each batch would be compiled once per shard. `files` must not
-// depend on the runner (which files it can run), so that every runner computes the
-// same assignment.
-fn self_test_shards(files []string, count int) map[string]int {
+// folders, to `count` shards. The runner batches internal tests by module
+// and directory. Tests with no module clause or an explicit `module main` use the
+// smaller program batch limit by default. Shards get whole chunks in
+// decreasing order of weight. The weight is normally the file count and includes
+// estimated runtime for instrumented tests. When sharing the autofree compiler, pin
+// its probes together and reserve the cost of building it once. All runners compute
+// the same assignment and keep the sources for their shard so the test session can reuse them.
+fn self_test_shards(files []string, shard SelfTestShard, estimate_cost bool, share_autofree bool) SelfTestShardPlan {
 	main_chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
 	module_chunk_size := if testing.test_module_batch_size() > 1 {
 		testing.test_module_batch_size()
@@ -63,12 +76,13 @@ fn self_test_shards(files []string, count int) map[string]int {
 	}
 	mut sorted := files.clone()
 	sorted.sort()
-	mut groups := map[string][]string{}
+	mut groups := map[string][]SelfTestShardFile{}
 	mut group_keys := []string{}
 	for file in sorted {
-		module_name := self_test_file_module(file)
+		source := os.read_file(file) or { '' }
+		module_name := self_test_source_module(source)
 		group := if module_name in ['', 'main'] {
-			vtest.test_import_group(os.read_file(file) or { '' })
+			vtest.test_import_group(source)
 		} else {
 			''
 		}
@@ -76,49 +90,74 @@ fn self_test_shards(files []string, count int) map[string]int {
 		if key !in groups {
 			group_keys << key
 		}
-		groups[key] << file
+		groups[key] << SelfTestShardFile{
+			path:           file
+			source:         source
+			weight:         if estimate_cost { testing.test_file_weight(source) } else { 1 }
+			needs_autofree: share_autofree && testing.test_file_starts_autofree_compiler(source)
+		}
 	}
 	mut chunks := []SelfTestChunk{}
 	for key in group_keys {
 		group := groups[key]
-		// The key ends with the module of the files: none, or `main`, for programs.
+		// The key ends with the declared module, which is empty for standalone tests.
 		key_module := key.all_after_last('\n')
 		chunk_size := if key_module in ['', 'main'] { main_chunk_size } else { module_chunk_size }
 		for start := 0; start < group.len; start += chunk_size {
 			end := if start + chunk_size < group.len { start + chunk_size } else { group.len }
+			files_in_chunk := group[start..end]
+			mut weight := 0
+			for file in files_in_chunk {
+				weight += file.weight
+			}
 			chunks << SelfTestChunk{
-				key:   '${key}#${start / chunk_size}'
-				files: group[start..end]
+				key:            '${key}#${start / chunk_size}'
+				files:          files_in_chunk
+				weight:         weight
+				needs_autofree: files_in_chunk.any(it.needs_autofree)
 			}
 		}
 	}
 	chunks.sort_with_compare(fn (a &SelfTestChunk, b &SelfTestChunk) int {
-		if a.files.len != b.files.len {
-			return b.files.len - a.files.len
+		if a.needs_autofree != b.needs_autofree {
+			return if a.needs_autofree { -1 } else { 1 }
+		}
+		if a.weight != b.weight {
+			return b.weight - a.weight
 		}
 		return compare_strings(a.key, b.key)
 	})
-	mut loads := []int{len: count}
-	mut shards := map[string]int{}
+	mut loads := []int{len: shard.count}
+	if chunks.len > 0 && chunks[0].needs_autofree {
+		loads[0] = testing.test_unit_compiler_build_weight
+	}
+	mut assignments := map[string]int{}
+	mut sources := map[string]string{}
 	for chunk in chunks {
 		mut target := 0
-		for shard in 1 .. count {
-			if loads[shard] < loads[target] {
-				target = shard
+		if !chunk.needs_autofree {
+			for index in 1 .. shard.count {
+				if loads[index] < loads[target] {
+					target = index
+				}
 			}
 		}
-		loads[target] += chunk.files.len
+		loads[target] += chunk.weight
 		for file in chunk.files {
-			shards[file] = target
+			assignments[file.path] = target
+			if target == shard.index && file.source != '' {
+				sources[file.path] = file.source
+			}
 		}
 	}
-	return shards
+	return SelfTestShardPlan{
+		assignments: assignments
+		sources:     sources
+	}
 }
 
-// self_test_file_module returns the module that the test file at `path` declares in
-// its `module` clause, or '' for none. It only groups the files of a shard.
-fn self_test_file_module(path string) string {
-	source := os.read_file(path) or { return '' }
+// self_test_source_module returns the module declared in the test source, or '' if absent.
+fn self_test_source_module(source string) string {
 	// The clause comes before any code: read lines only up to the first other one.
 	mut start := 0
 	for start < source.len {
@@ -629,10 +668,11 @@ fn main() {
 			}
 		})
 	}
-	shards := if shard.count > 1 {
-		self_test_shards(shard_paths, shard.count)
+	shard_plan := if shard.count > 1 {
+		self_test_shards(shard_paths, shard, cfg.sanitize_memory || cfg.is_msan_compiler,
+			cfg.is_msan_compiler && !cfg.sanitize_memory)
 	} else {
-		map[string]int{}
+		SelfTestShardPlan{}
 	}
 	mut all_test_files := tpaths.keys()
 	if cfg.run_just_essential {
@@ -641,7 +681,7 @@ fn main() {
 	mut tsession := testing.new_test_session(vargs.map(self_test_argument(it)).join(' '), true)
 	tsession.exec_mode = .compile_and_run
 	tsession.files << all_test_files.filter(!it.contains('testdata' + os.path_separator)
-		&& (shard.count == 1 || (shards[it] or { self_test_shard_for_file(it, shard.count) }) == shard.index))
+		&& (shard.count == 1 || (shard_plan.assignments[it] or { self_test_shard_for_file(it, shard.count) }) == shard.index))
 	// The compiler tests have their own driver, so they are excluded from `v test-self`.
 	for test_dir in temporarily_disabled_self_test_vlib_dirs {
 		// `test_dir` is written with `/`; the test paths use the platform separator.
@@ -705,7 +745,7 @@ fn main() {
 	}
 	tsession.skip_files = tsession.skip_files.map(os.abs_path)
 	tsession.session_start(title)
-	tsession.test()
+	tsession.test_with_sources(shard_plan.sources)
 	tsession.session_stop(title)
 	flush_stdout()
 	if tsession.benchmark.nfail > 0 {
