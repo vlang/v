@@ -1112,6 +1112,7 @@ mut:
 	concrete_optional_abi_fns      map[string]bool // emitted fn names whose option/result params use __v_option_T ABI
 	fixed_array_typedefs_needed    map[string]FixedArrayTypedefInfo
 	fixed_array_typedefs_ready     bool
+	no_sum_pointer_slots           bool
 	fixed_array_map_key_types      map[string]types.ArrayFixed
 	fn_decl_param_types            map[string][]types.Type
 	fn_decl_variadic               map[string]bool
@@ -4368,6 +4369,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.concrete_optional_abi_fns.clear()
 	g.fixed_array_typedefs_needed.clear()
 	g.fixed_array_typedefs_ready = false
+	g.no_sum_pointer_slots = false
 	g.fixed_array_map_key_types.clear()
 	g.fn_decl_param_types.clear()
 	g.fn_decl_variadic.clear()
@@ -26479,7 +26481,7 @@ fn (mut g FlatGen) emit_fixed_array_typedef(name string, info FixedArrayTypedefI
 	}
 	if g.cached_support_identifiers[name] {
 		emitted[name] = true
-		g.sum_pointer_slot_typedefs_for_array(info.arr)
+		g.sum_pointer_slot_typedefs_for_array(name)
 		return
 	}
 	arr := info.arr
@@ -26492,7 +26494,7 @@ fn (mut g FlatGen) emit_fixed_array_typedef(name string, info FixedArrayTypedefI
 	g.tc.cur_module = old_module
 	emitted[name] = true
 	// Array-dependent pointer-slot aliases must precede structs/callbacks that use them.
-	g.sum_pointer_slot_typedefs_for_array(arr)
+	g.sum_pointer_slot_typedefs_for_array(name)
 }
 
 fn (mut g FlatGen) emit_fixed_array_elem_deps(elem types.Type, needed map[string]FixedArrayTypedefInfo, mut emitted map[string]bool) {
