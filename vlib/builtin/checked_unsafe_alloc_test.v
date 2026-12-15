@@ -1,0 +1,181 @@
+module builtin
+
+import os
+
+const alloc_roundtrip_source = '
+fn main() {
+	mut p := unsafe { malloc(64) }
+	unsafe {
+		p[0] = `a`
+		p[63] = `z`
+	}
+	q := unsafe { v_realloc(p, 128) }
+	unsafe {
+		assert q[0] == `a`
+		assert q[63] == `z`
+		q[127] = `b`
+		free(q)
+	}
+}
+'
+
+const alloc_double_free_source = '
+fn main() {
+	p := unsafe { malloc(16) }
+	unsafe { free(p) }
+	unsafe { free(p) }
+}
+'
+
+const alloc_interior_free_source = '
+fn main() {
+	p := unsafe { malloc(64) }
+	unsafe { free(p + 32) }
+}
+'
+
+const alloc_poison_source = '
+fn main() {
+	p := unsafe { malloc(16) }
+	unsafe { free(p) }
+	unsafe { assert p[0] == 0xFD }
+}
+'
+
+const alloc_stack_free_source = '
+fn main() {
+	x := 42
+	unsafe { free(&x) }
+	println(x)
+}
+'
+
+const alloc_realloc_freed_source = '
+fn main() {
+	p := unsafe { malloc(16) }
+	unsafe { free(p) }
+	unsafe { v_realloc(p, 32) }
+}
+'
+
+const alloc_calloc_source = '
+fn main() {
+	p := unsafe { vcalloc(32) }
+	unsafe {
+		for i in 0 .. 32 {
+			assert p[i] == 0
+		}
+		free(p)
+	}
+}
+'
+
+fn run_checked_alloc(source string, tag string) !os.Result {
+	dir := os.join_path(os.vtmp_dir(), 'checked_alloc_${tag}_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'main.v')
+	os.write_file(path, source)!
+	exe := os.join_path(dir, 'main' + if os.user_os() == 'windows' { '.exe' } else { '' })
+	compile := os.exec([@VEXE, '-gc', 'none', '-d', 'checked_unsafe', '-o', exe, path])
+	assert compile.exit_code == 0, compile.output
+	return os.exec([exe])
+}
+
+fn test_checked_alloc_roundtrip() {
+	res := run_checked_alloc(alloc_roundtrip_source, 'roundtrip')!
+	assert res.exit_code == 0, res.output
+}
+
+fn test_checked_alloc_calloc_is_zeroed() {
+	res := run_checked_alloc(alloc_calloc_source, 'calloc')!
+	assert res.exit_code == 0, res.output
+}
+
+fn test_checked_alloc_double_free_panics() {
+	res := run_checked_alloc(alloc_double_free_source, 'double')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: double free'), res.output
+}
+
+fn test_checked_alloc_interior_free_panics() {
+	res := run_checked_alloc(alloc_interior_free_source, 'interior')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: free of an interior pointer'), res.output
+}
+
+fn test_checked_alloc_poisons_freed_memory() {
+	res := run_checked_alloc(alloc_poison_source, 'poison')!
+	assert res.exit_code == 0, res.output
+}
+
+fn test_checked_alloc_rejects_stack_free() {
+	res := run_checked_alloc(alloc_stack_free_source, 'stack')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: free of a pointer that was not allocated by V'), res.output
+}
+
+fn test_checked_alloc_realloc_of_freed_panics() {
+	res := run_checked_alloc(alloc_realloc_freed_source, 'realloc_freed')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: realloc of a freed pointer'), res.output
+}
+
+const alloc_check_ok_source = '
+fn main() {
+	p := unsafe { malloc(64) }
+	unsafe {
+		cu_check_read(p, 64)
+		cu_check_write(p, 32)
+		free(p)
+	}
+}
+'
+
+const alloc_check_oob_source = '
+fn main() {
+	p := unsafe { malloc(16) }
+	unsafe { cu_check_read(p + 8, 16) }
+}
+'
+
+const alloc_check_uaf_source = '
+fn main() {
+	p := unsafe { malloc(16) }
+	unsafe {
+		free(p)
+		cu_check_read(p, 8)
+	}
+}
+'
+
+const alloc_check_null_source = '
+fn main() {
+	unsafe { cu_check_read(voidptr(0), 8) }
+}
+'
+
+fn test_checked_alloc_access_check_allows_in_bounds() {
+	res := run_checked_alloc(alloc_check_ok_source, 'check_ok')!
+	assert res.exit_code == 0, res.output
+}
+
+fn test_checked_alloc_access_check_rejects_oob() {
+	res := run_checked_alloc(alloc_check_oob_source, 'check_oob')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: out of bounds memory read'), res.output
+}
+
+fn test_checked_alloc_access_check_rejects_uaf() {
+	res := run_checked_alloc(alloc_check_uaf_source, 'check_uaf')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: use of freed memory'), res.output
+}
+
+fn test_checked_alloc_access_check_rejects_null() {
+	res := run_checked_alloc(alloc_check_null_source, 'check_null')!
+	assert res.exit_code != 0
+	assert res.output.contains('checked-unsafe: null pointer access'), res.output
+}
