@@ -1,0 +1,31 @@
+// A file header is not documentation for the first public function.
+
+module documentation
+
+pub fn missing() {}
+
+// documented has a documentation comment above its attributes.
+@[inline]
+@[markused]
+pub fn documented() {}
+
+// This comment is separated from the function by a blank line.
+
+@[inline]
+pub fn separated() {}
+
+// misplaced would be a matching comment if it were adjacent.
+
+// This adjacent comment omits the function name.
+pub fn misplaced() {}
+
+// legacy documents a deprecated function.
+@[deprecated: 'use the new
+function instead']
+pub fn legacy() {}
+
+// stacked has both a multiline attribute and a single-line attribute.
+@[deprecated: 'use an alternative
+for this function']
+@[inline]
+pub fn stacked() {}
