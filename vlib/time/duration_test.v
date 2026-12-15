@@ -46,6 +46,17 @@ fn test_duration_debug() {
 	assert (-time.Duration(169 * time.hour + 5 * time.minute + 7 * time.second)).debug() == 'Duration: - 7days, 1h, 5m, 7s'
 }
 
+fn test_duration_debug_whole_units() {
+	assert time.Duration(24 * time.hour).debug() == 'Duration: 1days'
+	assert time.hour.debug() == 'Duration: 1h'
+	assert time.minute.debug() == 'Duration: 1m'
+	assert time.second.debug() == 'Duration: 1s'
+	assert time.millisecond.debug() == 'Duration: 1ms'
+	assert time.microsecond.debug() == 'Duration: 1us'
+	assert time.Duration(2 * time.hour + time.second).debug() == 'Duration: 2h, 1s'
+	assert time.Duration(-(time.hour + time.minute)).debug() == 'Duration: - 1h, 1m'
+}
+
 fn test_duration_times() {
 	assert time.second.times(2) == 2 * time.second
 	assert time.minute.times(0.5) == 30 * time.second

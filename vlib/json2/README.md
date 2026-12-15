@@ -156,6 +156,8 @@ are removed, keys and strings use JSON quoting, and number literals retain their
 `parse` returns `json2.Any`; use `str()` and `as_array()` instead of `string()` and
 `array()`. `parse_text` returns a `Doc` with `value`, `value_opt`, `get`, `decode` and
 `reflect`. `get` distinguishes missing paths (`none`) from explicit `null` values.
+`value`, `value_opt`, `get`, and `to_any` borrow the document receiver, so the
+document remains usable after these calls in ownership mode.
 `decode_any` converts a dynamic tree with the same options as `decode`.
 `Doc.decode` keeps the options used to parse the document. `Doc.reflect` leaves
 missing or incompatible fields at their defaults.
