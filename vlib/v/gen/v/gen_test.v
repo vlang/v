@@ -802,6 +802,25 @@ fn combined() {}
 	assert vfmt('repeatable_attribute_order_twice', formatted) == formatted
 }
 
+// A field attribute written with call syntax (`@[Range(min: 1, max: 10)]`) carries
+// several arguments in one attribute. The formatter used to flatten it into
+// `@[Range; Range_min: 1; Range_max: 10]`, which the compiler then rejects with
+// `-W`/`-prod` as unknown attributes.
+fn test_formatter_keeps_multi_argument_field_attributes() {
+	source := "struct Config {\n\tport int @[Range(min: 1, max: 65535)]\n}\n\nstruct Named {\n\tname string @[json(name: 'user_name'); required]\n}\n"
+	out := vfmt('multi_argument_field_attributes', source)
+	assert out == source, out
+	assert vfmt('multi_argument_field_attributes_twice', out) == out
+}
+
+// Input that already uses the flattened form must keep formatting as it is.
+fn test_formatter_keeps_flattened_field_attributes() {
+	source := 'struct Config {\n\tport int @[Range; Range_min: 1; Range_max: 65535]\n}\n'
+	out := vfmt('flattened_field_attributes', source)
+	assert out == source, out
+	assert vfmt('flattened_field_attributes_twice', out) == out
+}
+
 fn test_formatter_keeps_comptime_branch_and_selective_import_comments_inside() {
 	source := "import sample {\n\tOne,\n\tTwo,\n\t// trailing import\n}\n\n\$if linux {\n\tprintln('first')\n\t// trailing first\n} \$else \$if windows {\n\t// comment-only second\n} \$else {\n\tprintln('last')\n\t// trailing last\n}\n"
 	out := vfmt('comptime_branch_selective_import_comments', source)
@@ -1912,6 +1931,13 @@ fn test_formatter_writes_embed_defaults_without_an_empty_type_column() {
 	formatted := vfmt('embed_default_input', input)
 	assert formatted == expected
 	assert vfmt('embed_default_twice', formatted) == formatted
+}
+
+// An imported embed is stored as an embed, not as a field without a type, and must keep its
+// default too.
+fn test_formatter_keeps_imported_embed_defaults() {
+	source := 'module main\n\nimport mod\n\nstruct One {\n\tmod.Type = mod.Type{\n\t\tidx: 8\n\t}\nmut:\n\tone int\n}\n'
+	assert vfmt('imported_embed_default', source) == source
 }
 
 // `typeof(expr)` in a type position is linked to its expression by the

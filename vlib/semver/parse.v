@@ -2,8 +2,10 @@ module semver
 
 // * Private structs and functions.
 struct RawVersion {
-	prerelease string
-	metadata   string
+	prerelease     string
+	metadata       string
+	has_prerelease bool
+	has_metadata   bool
 mut:
 	raw_ints []string
 }
@@ -31,9 +33,11 @@ fn parse(input string) RawVersion {
 	}
 	raw_ints := raw_version.split('.')
 	return RawVersion{
-		prerelease: prerelease
-		metadata:   metadata
-		raw_ints:   raw_ints
+		prerelease:     prerelease
+		metadata:       metadata
+		has_prerelease: hyphen_idx > 0
+		has_metadata:   plus_idx > 0
+		raw_ints:       raw_ints
 	}
 }
 
@@ -43,7 +47,8 @@ fn (ver RawVersion) is_valid() bool {
 	}
 	return is_valid_number(ver.raw_ints[ver_major]) && is_valid_number(ver.raw_ints[ver_minor])
 		&& is_valid_number(ver.raw_ints[ver_patch]) && is_valid_string(ver.prerelease)
-		&& is_valid_string(ver.metadata)
+		&& is_valid_string(ver.metadata) && has_no_empty_identifier(ver.prerelease, ver.has_prerelease)
+		&& has_no_empty_identifier(ver.metadata, ver.has_metadata)
 }
 
 fn (ver RawVersion) is_missing(typ int) bool {
@@ -64,9 +69,11 @@ fn (raw_ver RawVersion) complete() RawVersion {
 		raw_ints << '0'
 	}
 	return RawVersion{
-		prerelease: raw_ver.prerelease
-		metadata:   raw_ver.metadata
-		raw_ints:   raw_ints
+		prerelease:     raw_ver.prerelease
+		metadata:       raw_ver.metadata
+		has_prerelease: raw_ver.has_prerelease
+		has_metadata:   raw_ver.has_metadata
+		raw_ints:       raw_ints
 	}
 }
 
