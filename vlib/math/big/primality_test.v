@@ -7,11 +7,11 @@ fn parse(s string) big.Integer {
 }
 
 fn test_small_numbers() {
-	primes := [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61]
+	primes := [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61]!
 	for p in primes {
 		assert big.integer_from_int(p).is_probably_prime(20), '${p} should be prime'
 	}
-	composites := [0, 1, 4, 6, 8, 9, 10, 12, 15, 21, 25, 27, 33, 35, 39, 49, 51, 55, 57]
+	composites := [0, 1, 4, 6, 8, 9, 10, 12, 15, 21, 25, 27, 33, 35, 39, 49, 51, 55, 57]!
 	for c in composites {
 		assert !big.integer_from_int(c).is_probably_prime(20), '${c} should be composite'
 	}
@@ -28,7 +28,7 @@ fn test_carmichael_numbers() {
 	// Absolute pseudoprimes: composite, yet pass the Fermat test for every
 	// base coprime to them. A naive Fermat test reports these as prime.
 	carmichael := ['561', '1105', '1729', '2465', '2821', '6601', '8911', '10585', '15841', '29341',
-		'41041', '62745', '63973', '75361', '101101', '340561', '825265']
+		'41041', '62745', '63973', '75361', '101101', '340561', '825265']!
 	for c in carmichael {
 		assert !parse(c).is_probably_prime(20), '${c} is a Carmichael number'
 	}

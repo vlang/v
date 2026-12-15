@@ -47,7 +47,7 @@ fn test_unix_microsecond_goes_negative_before_the_epoch() {
 // `unix_microsecond` splits the epoch and the fraction apart, while
 // `unix_micro` takes a single packed microsecond count. They must agree.
 fn test_unix_microsecond_agrees_with_unix_micro() {
-	for unix_ts in [i64(0), 1, 999999, 1078058096, 1564366499, 1781531121, 4107542400] {
+	for unix_ts in [i64(0), 1, 999999, 1078058096, 1564366499, 1781531121, 4107542400]! {
 		for us in [0, 1, 123456, 500000, 999999] {
 			split := unix_microsecond(unix_ts, us)
 			packed := unix_micro(unix_ts * 1000000 + i64(us))

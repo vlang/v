@@ -864,7 +864,16 @@ fn test_vup_help_lists_the_flags_without_touching_anything() ! {
 		assert result.exit_code == 0, '${help}: ${result.output}'
 		// Every flag the tool reads is named, which is how `-skip_v_self` and
 		// `-skip_current` stop being invisible.
-		for flag in ['-v', '-prod', '-skills', '-skip_v_self', '-skip_current', '-h, -help, --help'] {
+		for flag in [
+			'-v',
+			'-prod',
+			'-skills',
+			'-skip_v_self',
+			'-skip_current',
+			'--no-mcp',
+			'--kill-mcp',
+			'-h, -help, --help',
+		] {
 			assert result.output.contains(flag), '${help}: ${flag} missing from:\n${result.output}'
 		}
 		// Asking how to use the command must not run it.
@@ -888,6 +897,21 @@ fn test_vup_help_survives_a_vexe_that_cannot_be_started() ! {
 		'VEXE=' + os.join_path(root, 'does-not-exist'), tool, '-h'])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('Usage: v up'), result.output
+	assert !os.exists(calls_log), os.read_file(calls_log) or { '' }
+}
+
+fn test_vup_rejects_conflicting_process_guard_flags() ! {
+	$if windows {
+		return
+	}
+	root, home, tool, bin_dir := vup_report_fixture()!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	calls_log := os.join_path(root, 'calls.log')
+	result := run_vup(root, home, tool, bin_dir, 'up', '--no-mcp', '--kill-mcp')!
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('cannot be used together'), result.output
 	assert !os.exists(calls_log), os.read_file(calls_log) or { '' }
 }
 
