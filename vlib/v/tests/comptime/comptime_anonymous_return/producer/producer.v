@@ -8,3 +8,12 @@ pub fn point_type() type {
 		x int
 	}
 }
+
+// box_type exposes a generic anonymous layout to another module.
+@[comptime]
+pub fn box_type[T]() type {
+	return struct {
+	pub:
+		value T
+	}
+}

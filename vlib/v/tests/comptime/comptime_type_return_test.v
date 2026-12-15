@@ -126,3 +126,21 @@ fn test_nested_generated_fields() {
 	assert r.item.c_0 == 0
 	assert sizeof(r.item.c_1) == 2
 }
+
+@[comptime]
+fn collection_type[A, B]() type {
+	return struct {
+		items []B
+		keys map[string]A
+	}
+}
+
+type Collection = $comptime(collection_type[u16, string]())
+
+fn test_generic_anonymous_return_substitutes_container_fields() {
+	c := Collection{ items: ['ok'], keys: {
+		'val': u16(23)
+	} }
+	assert c.items[0] == 'ok'
+	assert c.keys['val'] == 23
+}

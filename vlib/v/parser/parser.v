@@ -9824,7 +9824,7 @@ fn (mut p Parser) return_stmt() flat.NodeId {
 			p.next()
 		}
 	}
-	if p.inside_type_fn && !p.prefs.is_fmt && p.tok == .key_struct && p.peek() == .lcbr {
+	if p.inside_type_fn && p.tok == .key_struct && p.peek() == .lcbr {
 		start := p.tok_pos
 		typ := p.parse_anonymous_aggregate_type(false, p.public_type_fn)
 		ids << p.add_node(flat.Node{ kind: .typeof_expr, source_value: typ, pos: p.span_to(start) })
@@ -19172,9 +19172,28 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 		// name another module's anonymous declaration outright.
 		p.a.contextual_anon_struct_types[name_id] = true
 	}
+	// Capture only parameters used by this layout, in declaration order.
+	// A reference to the anonymous type is then a normal generic application.
+	mut params := []string{}
+	mut instance_id := name_id
+	if p.inside_type_fn && !p.prefs.is_fmt && p.cur_fn_generic_params.len > 0 && !inferred {
+		mut parts := [name_id]
+		for param in p.cur_fn_generic_params {
+			param_id := flat.source_type_id(param)
+			if field_types.any(flat.source_type_contains_word(it, param_id)) {
+				params << param
+				parts << param_id
+			}
+		}
+		if params.len > 0 {
+			instance_id = flat.source_type_composition(.generic, parts)
+			p.a.synthesized_anon_struct_types[instance_id] = true
+		}
+	}
 	start := p.add_children(ids)
 	decl_id := p.add_node(flat.Node{
 		kind:           .struct_decl
+		payload:        flat.node_payload(params)
 		op:             if is_pub { .arrow } else { .none }
 		value:          name
 		typ:            (if p.parsing_c_struct_fields {
@@ -19202,6 +19221,10 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 		if source_end >= source_start {
 			p.a.formatter_sources[int(decl_id)] = p.s.src[source_start..source_end].clone()
 		}
+	}
+	// The file-wide literal lookup cannot reuse unbound function parameters.
+	if instance_id != name_id {
+		return instance_id
 	}
 	if is_union {
 		p.anonymous_union_types.append_typed(field_names, field_types, name_id)

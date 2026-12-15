@@ -3300,7 +3300,7 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 				// An anonymous return belongs to its declaration, even when the
 				// caller publishes the result as an alias in another module.
 				if typ in e.a.synthesized_anon_struct_types {
-					e.qualify_type_name(e.current_module_name(), typ)
+					e.comptime_bound_type(e.qualify_type_name(e.current_module_name(), typ))
 				} else {
 					e.comptime_bound_type(typ)
 				}
