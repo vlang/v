@@ -78,6 +78,9 @@ In a C-style `for` loop, body defers and owned locals are cleaned before the upd
 An update that exits through `break`, `return`, or error propagation cleans only values still live.
 Map insertion and replacement cleanup preserves the lexical scopes of neighboring locals,
 including assignments through map-indexed fields and owned keys.
+Assigning `&item` to a `map[string]Item` entry copies the value. If `Item` contains only
+plain scalar fields and has no ownership obligations, you can immediately modify `item`.
+A `map[string]&Item` stores the pointer and keeps the borrow active.
 
 Map `clear()` and `free()` release owned entries through their stored values, including
 when the map is accessed through a pointer or a generic pointer parameter.
@@ -128,6 +131,9 @@ Standard string methods, numeric parsers, UTF-8 validation, path inspection and 
 and string-builder writes borrow string arguments that cannot escape through the return value.
 They also borrow when the compiler loads their declarations from the module cache.
 Signed numeric parsing preserves the caller's string while removing a leading sign.
+The standard MD5, SHA-1, SHA-2, SHA-3, BLAKE2, BLAKE3, Adler-32, CRC-32/64, FNV/FNV-1a and
+wyhash sum functions borrow their input bytes. For example, you can pass the same array to
+`sha256.sum(data)` and then `crc32.sum(data)` without cloning it.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
@@ -237,6 +243,10 @@ fn main() {
 }
 ```
 
+Builtin array methods `contains()`, `index()`, and `last_index()` borrow the array and
+the search value. The builtin `[]string.join()` borrows the array and the separator.
+You can reuse both inputs after each call.
+
 Struct fields can borrow arrays using `&[]T` in ownership mode. Initializing such a
 field with `&values` borrows the existing array instead of creating an owned copy.
 Array-slice references such as `&values[1..]` keep the original elements and a stable slice
@@ -246,6 +256,13 @@ value or use `.clone()` when independent storage is needed.
 Passing a fixed-array value to an `&[]T` parameter creates a separate dynamic array with
 durable element ownership. The original fixed-array storage does not escape. References
 inside the copied elements still borrow their original owners and cannot outlive them.
+
+An immutable receiver can return a value from an optional interface field with
+`return ctx.signer or { error('missing signer') }`. On success the accessor copies the
+concrete value into a new interface box. The original field stays present. The interface
+does not need a `clone()` method, but each possible implementation must support an
+independent copy. For example, a custom resource with an explicit `drop()` method
+needs a compatible clone.
 
 Mutable receiver methods can return a reference to their receiver in ownership mode.
 The returned reference borrows the caller's value; the value must remain alive while it is used.
@@ -372,7 +389,9 @@ Declared types with these names still follow the usual interface checks.
 
 ### Explicit lifetimes
 
-Ownership mode also supports explicit named lifetimes with `'name`.
+Ownership mode also supports explicit named lifetimes with `'name`. The compiler recognizes
+these annotations only when ownership mode is enabled. `v fmt` also recognizes them so it can
+preserve annotations when formatting ownership source files.
 
 Use `&'a T` for a borrowed reference with an explicit lifetime and `['a]`
 in generic parameter and argument lists:
@@ -456,12 +475,29 @@ A borrowed variable cannot be moved or reassigned while the borrow is active:
 s := 'hello'.to_owned()
 r := &s
 s2 := s // error: cannot move `s` because it is borrowed
+println(*r)
 ```
 
 ```v okfmt
 mut s := 'hello'.to_owned()
 r := &s
 s = 'world'.to_owned() // error: cannot assign to `s` because it is borrowed
+println(*r)
+```
+
+A local reference can stop borrowing after its last read. This also applies to a reference
+stored in a local struct with no cleanup. The checker considers the current branch and
+the code after the branches join. It keeps the borrow active when it cannot rule out a
+later read, for example through an alias, a deferred statement or a loop back edge.
+
+```v
+fn main() {
+	text := 'hello'.clone()
+	r := &text
+	println(*r)
+	moved := text
+	println(moved)
+}
 ```
 
 ## Return value ownership
@@ -650,6 +686,8 @@ With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to
 Under `-autofree`, an owned array or aggregate also releases its builtin storage and nested
 fields at scope exit, even when its type has no explicit `free()` method. Borrowed aliases
 leave cleanup with the binding that owns the storage.
+For an owned `shared` local, cleanup releases the wrapped value before freeing the lock wrapper.
+This includes array elements and embedded struct fields that need destruction.
 A string local that is copied into a local declared in a nested scope, including that local's
 array elements and struct fields, is cloned. The nested copy is released with its scope, and the
 source stays valid after the scope ends.

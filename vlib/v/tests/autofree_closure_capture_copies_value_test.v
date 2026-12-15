@@ -255,3 +255,30 @@ fn test_capture_of_a_sum_with_a_pointer_variant() {
 	}
 	lifetime.dispose()!
 }
+
+struct ManualCapture {
+	clones &int
+}
+
+fn (v &ManualCapture) clone() ManualCapture {
+	// The test keeps this counter alive until the closure is reclaimed.
+	unsafe { (*v.clones)++ }
+	return ManualCapture{v.clones}
+}
+
+fn (v &ManualCapture) free() {}
+
+// A manual cleanup body transfers the original handle into the closure.
+@[manualfree]
+fn manual_capture(clones &int) fn () int {
+	handle := ManualCapture{clones}
+	return fn [handle] () int {
+		return *handle.clones
+	}
+}
+
+fn test_manualfree_capture_keeps_the_explicit_transfer() {
+	mut clones := 0
+	f := manual_capture(&clones)
+	assert f() == 0
+}

@@ -309,6 +309,55 @@ fn cached_entry_dirs(directory string, tool string) []string {
 	return found
 }
 
+fn test_cached_tool_keeps_its_build_checkout_above_a_foreign_vroot() {
+	check_tool_build_vroot(true)!
+}
+
+fn test_uncached_tool_keeps_its_build_checkout_above_a_foreign_vroot() {
+	check_tool_build_vroot(false)!
+}
+
+fn check_tool_build_vroot(cached bool) ! {
+	directory := private_toolcache_test_dir('build_vroot_${cached}')
+	previous_cache := os.getenv_opt(tool_cache_dir_env)
+	previous_vtmp := os.getenv_opt('VTMP')
+	defer {
+		if value := previous_cache {
+			os.setenv(tool_cache_dir_env, value, true)
+		} else {
+			os.unsetenv(tool_cache_dir_env)
+		}
+		if value := previous_vtmp {
+			os.setenv('VTMP', value, true)
+		} else {
+			os.unsetenv('VTMP')
+		}
+		os.rmdir_all(directory) or {}
+	}
+	foreign_root := os.join_path(directory, 'foreign')
+	cache := os.join_path(foreign_root, 'tools')
+	os.mkdir_all(os.join_path(foreign_root, 'vlib', 'builtin'))!
+	os.mkdir_all(cache)!
+	os.chmod(cache, 0o700)!
+	os.setenv(tool_cache_dir_env, cache, true)
+	os.setenv('VTMP', os.join_path(foreign_root, 'temporary'), true)
+	source := os.join_path(directory, 'probe.v')
+	output := os.join_path(directory, 'root.txt')
+	os.write_file(source, 'import os\nimport v.pref\nfn main() { os.write_file(os.args[1], pref.new_preferences().vroot) or { panic(err) } }\n')!
+	root := os.real_path(@VMODROOT)
+	if cached {
+		entry := tool_cache_entry(@VEXE, root, 'vrootprobe', source, ['-gc', 'none'])!
+		assert os.real_path(os.dir(entry.dir)) == os.real_path(cache)
+		build_tool_binary(@VEXE, entry)!
+		result := cmdexec.run_in(entry.binary, [output], directory)
+		assert result.exit_code == 0, result.output
+	} else {
+		assert run_uncached_external_tool(@VEXE, 'vrootprobe', source, ['-gc', 'none'],
+			[output]) == 0
+	}
+	assert os.real_path(os.read_file(output)!) == root
+}
+
 // This is the property the whole cache exists for: `v test-cleancode` invokes `v fmt` and
 // `v vet` once per repository file, so the tool must be compiled once and then reused.
 fn test_a_second_invocation_of_a_tool_reuses_the_compiled_binary() {
@@ -9239,33 +9288,20 @@ fn test_a_dry_run_fails_on_a_lock_file_that_setting_its_mode_cannot_make_usable(
 		tool_cache_test_root(root)!
 		entry := tool_cache_test_entry(root, 'vfmt', 'c')!
 		lock_file := tool_cache_test_lock(root, 'vfmt')
-		os.write_file(lock_file, '')!
-		// Another program opens the file and lets others read it only, until it is killed.
-		held_file := os.join_path(directory, 'held')
-		opened := lock_file.replace("'", "''")
-		told := held_file.replace("'", "''")
-		mut holder := os.new_process(os.join_path(os.getenv('SystemRoot'), 'System32', 'WindowsPowerShell',
-			'v1.0', 'powershell.exe'))
-		holder.set_args(['-NoProfile', '-NonInteractive', '-Command',
-			"\$file = [IO.File]::Open('${opened}', 'Open', 'Read', 'Read'); [IO.File]::WriteAllText('${told}', 'x'); Start-Sleep -Seconds 120; \$file.Close()"])
-		holder.set_redirect_stdio()
-		holder.run()
-		deadline := time.now().add(time.minute)
-		for !os.exists(held_file) && holder.is_alive() && time.now() < deadline {
-			time.sleep(10 * time.millisecond)
-		}
-		is_held := os.exists(held_file) && holder.is_alive()
+		// On Windows a sidecar lock opens the file without sharing it. Keep that
+		// handle open across both attempts, independent of process startup timing.
+		mut holder := filelock.new(lock_file)
+		holder.acquire()!
 		mut dry_failure := ''
 		mut failure := ''
 		wipe_output('--tools', '--dry-run') or { dry_failure = err.msg() }
 		wipe_output('--tools') or { failure = err.msg() }
-		was_held := holder.is_alive()
-		holder.signal_kill()
-		said, _ := toolcache_test_finish(mut holder, time.minute)
-		assert is_held && was_held, said
+		assert holder.release()
 		assert failure.contains(lock_file), failure
 		assert dry_failure.contains(lock_file), dry_failure
 		assert os.is_dir(entry)
+		// Releasing the sidecar removes it. Recreate it for the read-only case.
+		os.write_file(lock_file, '')!
 		os.chmod(lock_file, 0o400)!
 		wipe_output('--tools', '--dry-run')!
 		wipe_output('--tools')!
