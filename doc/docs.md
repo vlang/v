@@ -129,44 +129,40 @@ project boundaries such as `.git`, `.hg`, `.svn`, and `.v.mod.stop`.
 
 ### Pinning a project
 
-Write the wanted version token into `.vvmrc`:
+To pin a project, write just the version to `.vvmrc`.
 
 ```sh
 printf '0.4.12\n' > .vvmrc
 ```
 
-Do not redirect `v --version`: it prints a banner such as `V 0.5.2 cb5b23e`,
-which the launcher would treat as an unknown version.
+Use the version number from the `v --version` banner. Redirecting the entire banner
+to the file would make V search for an executable named after the banner.
 
-The file holds a single version line (`0.4.12`; `v0.4.12` is also accepted).
-Keep it to that one line, with no comments, so that `vlang/setup-v` can read
-the same file. The pin applies to the folder that holds `.vvmrc` and all of
-its subfolders, for commands that compile, run or check V code (`v file.v`,
-`v run file.v`, `v -check file.v`). Commands that the launcher hands to a
-separate tool, such as `v fmt`, `v test`, `v vet`, `v doc` or `v repl`, do
-not read `.vvmrc` and use the current installation. Outside that scope the
-default V is used. The search stops at `.git`, `.hg`, `.svn`, and
-`.v.mod.stop`.
+V starts the search in the target directory or the directory containing the
+source file. The first `.vvmrc` it finds applies to commands such as `v file.v`,
+`v run file.v` and `v -check file.v`. Commands dispatched directly to separate
+tools, including `v fmt`, `v test`, `v vet`, `v doc` and `v repl`, use the current
+installation.
 
-When the pinned version is missing, `v` prints a warning naming the `.vvmrc`
-path and the requested version, then continues with the current compiler.
+If the requested compiler is missing, V prints a warning naming the pin file
+and requested version and continues with the current compiler.
 Set `V_SKIP_VVMRC=1` to bypass the pin.
 
 ### Installing and switching versions
 
-`v --version` prints the current compiler banner and returns; it does not
-install or select another compiler, and extra arguments are ignored. To use
-a pinned version, place a matching compiler where the lookup finds it: an
-executable named `<version>` or `v<version>` on `PATH`, `v<version>` under
-`/usr/local/bin`, `<version>/bin/v` under `/usr/lib/v`, or
-`<version>/bin/v` (`versions/<version>/bin/v`) under the directory named by
-`VVM_HOME` or `VVM_DIR`. Those variables are only consulted when explicitly
-set; no `~/.vvm` default is applied. Remove an installed version by deleting
-its directory.
+`v --version` prints the current compiler banner. To switch compilers, install
+the requested version and update the pin file. For a pin of `0.4.12`, V checks
+these locations in order.
+
+1. Executables named `0.4.12` or `v0.4.12` on `PATH`.
+2. `/usr/lib/v/0.4.12/bin/v` and `/usr/local/bin/v0.4.12`.
+3. `0.4.12/bin/v` and `versions/0.4.12/bin/v` under each of `VVM_HOME` and
+   `VVM_DIR`, when set.
 
 ### GitHub Actions
 
-`vlang/setup-v` already works with the pin file, with no extra steps:
+Keep the file to a single version line so that `vlang/setup-v` can read the
+same pin.
 
 ```yaml
 - uses: vlang/setup-v@v1.7
@@ -174,30 +170,24 @@ its directory.
     version-file: .vvmrc
 ```
 
-setup-v reads the same pin file, fetches the requested revision, and builds
-it from source when no matching executable is present.
-
 ### Docker
 
-Install the pinned version into the image at build time, not when the
-container starts.
+Copy `.vvmrc` into the image before installing V. Install the pinned release
+during the image build and run a small V program in the image to verify the
+compiler and its dependencies.
 
 ### Prebuilt binaries by platform
 
-Checked on 2026-10-28 for 0.4.12, 0.5.1 and 0.5.2:
-
-- Assets: `v_linux.zip`, `v_linux_arm64.zip`, `v_macos_arm64.zip`,
-  `v_macos_x86_64.zip` and `v_windows.zip` (x64 only).
-- Linux: glibc distributions only. The 0.5.2 x64 binary needs glibc 2.34
-  or newer (Debian 12+, Ubuntu 22.04+). Alpine / musl is not supported.
-- macOS: 0.5.1 and 0.5.2 need macOS 15.0 or newer. 0.4.12 needs 13.0 on
-  x86_64 and 14.0 on arm64.
-- Every other platform builds from source.
+Check the [V release assets](https://github.com/vlang/v/releases) for the
+pinned version and select an archive matching the operating system and CPU
+architecture. Run the unpacked compiler with `--version` on the target system
+to check that it starts. If there is no compatible archive, follow the source
+build instructions for that release.
 
 ### Migrating from `oldv`
 
-`doc/docs.md` previously documented `oldv --command`. Prefer the built-in
-`.vvmrc` workflow above; `oldv` remains available for historic checkouts.
+Use `.vvmrc` to select a compiler that is already installed. For historical
+checkouts, the `oldv` tool in `cmd/tools/oldv.v` can run commands at a chosen revision.
 
 ## The default compiler
 

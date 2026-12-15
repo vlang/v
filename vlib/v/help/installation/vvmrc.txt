@@ -1,33 +1,24 @@
 Pin a project to a specific V compiler version using a .vvmrc file.
 
-Write the wanted version token into .vvmrc (do not redirect `v --version`,
-which prints a banner such as `V 0.5.2 cb5b23e`):
+Write the version number from the compiler banner on a single line.
+
   printf '0.4.12\n' > .vvmrc
 
-The file holds one version line (0.4.12 or v0.4.12). Both forms are accepted.
-The aliases latest and current keep using the currently running compiler.
+Both 0.4.12 and v0.4.12 are accepted. The aliases latest and current
+keep using the currently running compiler.
 
-Scope: the folder that holds .vvmrc and all of its subfolders, for commands
-that compile, run or check V code (v file.v, v run file.v, v -check file.v).
-Commands handed to a separate tool, such as v fmt, v test, v vet, v doc or
-v repl, do not read .vvmrc and use the current installation. Outside that
-scope the default V is used. The search stops at .git, .hg, .svn and
-.v.mod.stop.
+For commands such as v file.v, v run file.v and v -check file.v, V searches
+upward from the target directory for the nearest .vvmrc. The search stops
+at .git, .hg, .svn and .v.mod.stop. Commands dispatched directly to tools
+such as v fmt, v test, v vet, v doc and v repl use the current installation.
 
-Missing version: v prints a warning naming the .vvmrc path and the requested
-version, then continues with the current compiler. Set V_SKIP_VVMRC=1 to
-bypass the pin.
+For a pin of 0.4.12, V looks for 0.4.12 or v0.4.12 on PATH, then checks
+/usr/lib/v/0.4.12/bin/v and /usr/local/bin/v0.4.12. It also checks
+0.4.12/bin/v and versions/0.4.12/bin/v under each of VVM_HOME and VVM_DIR
+when set.
 
-A pinned version resolves to an executable named <version> or v<version> on
-PATH, or to <version>/bin/v (or versions/<version>/bin/v) under the directory
-named by VVM_HOME or VVM_DIR. Those variables are only consulted when set;
-no ~/.vvm default is applied.
+If V cannot find the requested compiler, it prints a warning and continues
+with the current compiler. Set V_SKIP_VVMRC=1 to bypass the pin.
 
-GitHub Actions: vlang/setup-v works with the pin file:
-  - uses: vlang/setup-v@v1.7
-    with:
-      version-file: .vvmrc
-setup-v reads the pin file, fetches the requested revision, and builds it
-from source when no matching executable is present.
-
-See doc/docs.md for the full workflow, Docker guidance and prebuilt binaries.
+See doc/docs.md for examples with GitHub Actions and Docker and guidance
+on choosing a prebuilt binary.
