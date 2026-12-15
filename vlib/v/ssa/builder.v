@@ -18284,10 +18284,7 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 	header := b.index_header(&node, base, base_typ)
 	index := b.build_expr(b.a.child(&node, 1))
 	if base_typ == b.str_type {
-		if length := header.length {
-			b.emit_index_bounds_check(index, length, .string_at)
-		}
-		data := b.load_struct_field_from_value(base, b.str_type, 'str')
+		data := b.string_index_data(header, base, index)
 		elem_ptr := b.emit2(.add, b.m.type_store.get_ptr(b.u8_type), data, index)
 		return b.emit1(.load, b.u8_type, elem_ptr)
 	}
@@ -18468,10 +18465,7 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 	header := b.index_header(&node, base, base_typ)
 	index := b.build_expr(b.a.child(&node, 1))
 	if base_typ == b.str_type {
-		if length := header.length {
-			b.emit_index_bounds_check(index, length, .string_at)
-		}
-		data := b.load_struct_field_from_value(base, b.str_type, 'str')
+		data := b.string_index_data(header, base, index)
 		return b.emit2(.add, b.m.type_store.get_ptr(b.i8_type), data, index)
 	}
 	map_type_name := b.expr_type_name_for_map(base_id)
@@ -18506,6 +18500,16 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 	elem_ptr := b.array_index_address(header, base, index)
 	elem_type := b.index_elem_type(id, node)
 	return b.emit1(.bitcast, b.m.type_store.get_ptr(elem_type), elem_ptr)
+}
+
+fn (mut b Builder) string_index_data(header IndexHeader, base ValueID, index ValueID) ValueID {
+	if length := header.length {
+		b.emit_index_bounds_check(index, length, .string_at)
+	}
+	if header.data != 0 {
+		return header.data
+	}
+	return b.load_struct_field_from_value(base, b.str_type, 'str')
 }
 
 fn (mut b Builder) array_index_address(header IndexHeader, base ValueID, index ValueID) ValueID {
