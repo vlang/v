@@ -17,6 +17,6 @@ Note: this test runner can also be used to verify and keep from regressing
 but that still lead to codegen problems. To do that, put the V code that the
 checker can typecheck in a `.vv` file in this folder, then create a
 corresponding `.c.must_have` file in this folder too. It should have a single
-line in it: `// THE END.` . The V codegen will end every source that it
+line in it: `/* THE END. */` . The V codegen will end every source that it
 generates with that line, so its presence, effectively guarantees that cgen
 succeeded/ended, even if the produced C code can not be compiled yet.

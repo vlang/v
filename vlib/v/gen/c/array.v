@@ -162,7 +162,7 @@ fn (mut g FlatGen) array_allocation_expr(elem_type &types.Type, length string, c
 	ct := g.value_sizeof_target(elem_type)
 	layout := g.tc.allocation_layout(elem_type)
 	if layout.has(.aligned) {
-		return '__new_array_aligned(${length}, ${capacity}, sizeof(${ct}), __alignof__(${ct}))'
+		return '__new_array_aligned(${length}, ${capacity}, sizeof(${ct}), V_ALIGNOF(${ct}))'
 	}
 	if !layout.has(.scanned) {
 		return '__new_array_noscan(${length}, ${capacity}, sizeof(${ct}))'
@@ -220,7 +220,7 @@ fn (mut g FlatGen) gen_array_literal_value(node flat.Node, elem_type types.Type)
 		g.write(')')
 	}
 	if aligned {
-		g.write(', __alignof__(${sizeof_elem})')
+		g.write(', V_ALIGNOF(${sizeof_elem})')
 	}
 	g.write(')')
 }
@@ -281,6 +281,21 @@ fn (mut g FlatGen) gen_array_equality_literal_arg(names []string, arg_idx int, a
 	if arg_idx !in [0, 1] || node.kind != .array_literal
 		|| !names.any(it in ['__v3_array_eq_raw', '__v3_array_eq_string', '__v3_array_eq_array']) {
 		return false
+	}
+	// The string equality helper only reads data and len during this call.
+	// Borrow the compound literal instead of allocating an unowned array buffer.
+	if g.tc.autofree_mode && '__v3_array_eq_string' in names && g.ccompiler != 'cplusplus'
+		&& node.children_count > 0 {
+		count := node.children_count
+		g.write('((Array){.len = ${count}, .data = (string[${count}]){')
+		for i in 0 .. count {
+			if i > 0 {
+				g.write(', ')
+			}
+			g.gen_expr_with_expected_type(g.a.child(&node, i), types.Type(types.String{}))
+		}
+		g.write('}})')
+		return true
 	}
 	if arr := array_like_type(g.usable_expr_type(arg_id)) {
 		g.gen_array_literal_value(node, arr.elem_type)
@@ -737,7 +752,7 @@ fn (mut g FlatGen) gen_slice_expr(node flat.Node, base_id flat.NodeId, base_type
 		} else {
 			'new_array_from_c_array'
 		}
-		alignment_arg := if aligned { ', __alignof__(${c_elem})' } else { '' }
+		alignment_arg := if aligned { ', V_ALIGNOF(${c_elem})' } else { '' }
 		len_val := g.fixed_array_len_value(fixed)
 		copy_expr := '${allocator}(${len_val}, ${len_val}, sizeof(${c_elem}), &(${data_str})[0]${alignment_arg})'
 		if gated {
@@ -1330,18 +1345,55 @@ fn array_last_index_suffix(elem_type &types.Type) ?string {
 	}
 }
 
+// ArrayMethodNameIndex lists the names of the function signatures by the text after
+// their last `.`, in the order of the signature table, which it does not change.
+@[heap]
+struct ArrayMethodNameIndex {
+	signature_count int
+	names           map[string][]string
+}
+
+fn new_array_method_name_index(fn_param_types map[string][]types.Type) &ArrayMethodNameIndex {
+	mut names := map[string][]string{}
+	for mname, _ in fn_param_types {
+		dot := mname.last_index_u8(`.`)
+		if dot >= 0 {
+			names[mname[dot + 1..]] << mname
+		}
+	}
+	return &ArrayMethodNameIndex{
+		signature_count: fn_param_types.len
+		names:           names
+	}
+}
+
+// array_method_candidates returns, in signature table order, the signature names that
+// end with `.method`. Each fallback lookup otherwise scans the whole table.
+fn (g &FlatGen) array_method_candidates(method string) []string {
+	index := g.array_method_names
+	if !isnil(index) && index.signature_count == g.tc.fn_param_types.len
+		&& !method.contains('.') {
+		return index.names[method] or { []string{} }
+	}
+	suffix := '.${method}'
+	mut candidates := []string{}
+	for mname, _ in g.tc.fn_param_types {
+		if mname.ends_with(suffix) {
+			candidates << mname
+		}
+	}
+	return candidates
+}
+
 // array_method_fallback supports array method fallback handling for FlatGen.
 fn (mut g FlatGen) array_method_fallback(method string) string {
 	if method in g.array_method_cache {
 		return g.array_method_cache[method]
 	}
-	suffix := '.${method}'
 	mut best_mname := ''
-	for mname, _ in g.tc.fn_param_types {
-		if mname.ends_with(suffix) {
-			if best_mname.len == 0 || mname.len > best_mname.len {
-				best_mname = mname
-			}
+	for mname in g.array_method_candidates(method) {
+		if best_mname.len == 0 || mname.len > best_mname.len {
+			best_mname = mname
 		}
 	}
 	g.array_method_cache[method] = best_mname
@@ -1369,10 +1421,10 @@ fn (mut g FlatGen) array_method_fallback_for_receiver(method string, base_id fla
 			return alias_method
 		}
 	}
-	suffix := '.${method}'
 	mut best_mname := ''
-	for mname, ptypes in g.tc.fn_param_types {
-		if !mname.ends_with(suffix) || ptypes.len == 0 {
+	for mname in g.array_method_candidates(method) {
+		ptypes := g.tc.fn_param_types[mname] or { continue }
+		if ptypes.len == 0 {
 			continue
 		}
 		recv := types.unwrap_pointer(ptypes[0])
@@ -1993,18 +2045,9 @@ fn array_elem_can_use_scalar_store(elem_type types.Type) bool {
 		|| clean is types.ISize || clean is types.USize || clean is types.Enum
 }
 
-// scalar_array_helpers shares the typed fast paths without adding function calls
-// on C compilers that do not inline helpers. The call site's temporary number
-// keeps nested expansions disjoint, and source names cannot use this namespace.
-fn (mut g FlatGen) scalar_array_helpers() {
-	push_base := '__v3_internal_symbol_scalar_push_base_##N'
-	push_value := '__v3_internal_symbol_scalar_push_value_##N'
-	g.write('#define __v3_internal_symbol_scalar_push(T, N, A, V) do { Array* ${push_base} = (A); T ${push_value} = (V); ')
-	// len < cap also proves that incrementing the signed native-int len cannot overflow.
-	g.write('if (${push_base}->len >= 0 && ${push_base}->len < ${push_base}->cap && !(${push_base}->flags & ArrayFlags__is_slice)) { ')
-	g.write('((T*)${push_base}->data)[${push_base}->len] = ${push_value}; ${push_base}->len++; ')
-	g.writeln('} else { array_push(${push_base}, &${push_value}); } } while (0)')
-
+// scalar_array_store_helper shares the typed store path across call sites.
+// The call site's temporary number keeps nested expansions disjoint.
+fn (mut g FlatGen) scalar_array_store_helper() {
 	store_base := '__v3_internal_symbol_scalar_store_base_##N'
 	store_index := '__v3_internal_symbol_scalar_store_index_##N'
 	store_value := '__v3_internal_symbol_scalar_store_value_##N'
@@ -2044,6 +2087,15 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 	g.writeln('));')
 	return true
 }
+
+// Share the fast path across append sites. Block-local temporaries evaluate
+// the destination and value once, in order, before inspecting the buffer.
+// Since len and cap are signed native ints, len < cap also rules out overflow.
+const scalar_array_push_macro = '#define __v3_internal_symbol_scalar_array_push(T, dst, val) do { ' +
+	'Array* __v3_internal_symbol_a = dst; T __v3_internal_symbol_v = val; ' +
+	'if (__v3_internal_symbol_a->len >= 0 && __v3_internal_symbol_a->len < __v3_internal_symbol_a->cap && !(__v3_internal_symbol_a->flags & ArrayFlags__is_slice)) { ' +
+	'((T*)__v3_internal_symbol_a->data)[__v3_internal_symbol_a->len] = __v3_internal_symbol_v; __v3_internal_symbol_a->len++; ' +
+	'} else { array_push(__v3_internal_symbol_a, &__v3_internal_symbol_v); } } while (0)'
 
 // gen_scalar_array_push_call_stmt handles the scalar append calls produced by
 // transform, leaving growth, slice detachment and invalid lengths to the runtime.
@@ -2098,15 +2150,34 @@ fn (mut g FlatGen) gen_scalar_array_push_call_stmt(id flat.NodeId, node flat.Nod
 	if !array_elem_can_use_scalar_store(g.usable_expr_type(scalar_id)) {
 		return false
 	}
-	tmp := g.tmp_count
-	g.tmp_count++
-	c_elem := g.value_c_type(arr.elem_type)
-	g.write('__v3_internal_symbol_scalar_push(${c_elem}, ${tmp}, (')
+	// Parenthesize both arguments so commas in compound literals stay inside
+	// the argument when the C preprocessor expands the macro.
+	g.write('__v3_internal_symbol_scalar_array_push(${g.value_c_type(arr.elem_type)}, (')
 	g.gen_expr(array_id)
 	g.write('), (')
 	g.gen_expr_with_expected_type(scalar_id, arr.elem_type)
 	g.writeln('));')
 	return true
+}
+
+// Both array store paths cache the receiver. Use the operator signature for
+// both operands so reference parameters also work with a temporary RHS.
+fn (mut g FlatGen) gen_array_compound_operator(method_name string, lhs string, elem_type &types.Type, rhs_id flat.NodeId) {
+	params := g.param_types_for(method_name, method_name)
+	g.write('${g.cname(method_name)}(')
+	if params.len > 0 && unalias_type(params[0]) is types.Pointer
+		&& unalias_type(elem_type) !is types.Pointer {
+		g.write('&(${lhs})')
+	} else {
+		g.write(lhs)
+	}
+	g.write(', ')
+	if params.len > 1 && unalias_type(params[1]) is types.Pointer {
+		g.gen_arg_for_expected_type(rhs_id, params[1])
+	} else {
+		g.gen_expr_with_expected_type(rhs_id, elem_type)
+	}
+	g.write(')')
 }
 
 // gen_direct_array_elem_store writes an element store that goes straight through
@@ -2169,9 +2240,9 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 		}
 	}
 	if method_name := g.assign_struct_operator_method(elem_type, node.op) {
-		g.write('${value_text} = ${g.cname(method_name)}(${value_text}, ')
-		g.gen_expr_with_expected_type(rhs_id, elem_type)
-		g.writeln('); ${lhs_text} = ${value_text}; }')
+		g.write('${value_text} = ')
+		g.gen_array_compound_operator(method_name, value_text, elem_type, rhs_id)
+		g.writeln('; ${lhs_text} = ${value_text}; }')
 		return true
 	}
 	if assign_op == .power {
@@ -2324,7 +2395,6 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 					return
 				}
 			}
-			g.write('; array__set(_a${tmp}, _i${tmp}, &(${c_elem}[]){')
 			if _ := int128_assign_base_op(node.op) {
 				if signed := int128_signedness(arr_type.elem_type) {
 					// A 128-bit element has no C compound operator in the struct
@@ -2336,6 +2406,7 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 					// side effect twice.
 					rhs_id := g.a.child(&node, 1)
 					lhs_text := '*(${c_elem}*)array_get(*_a${tmp}, _i${tmp})'
+					g.write('; array__set(_a${tmp}, _i${tmp}, &(${c_elem}[]){')
 					g.gen_int128_compound_value(node.op, lhs_text, rhs_id, g.usable_expr_type(rhs_id),
 						signed, c_elem)
 					g.writeln('}); }')
@@ -2343,13 +2414,18 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 				}
 			}
 			if method_name := g.assign_struct_operator_method(arr_type.elem_type, node.op) {
-				// An element type that overloads the operator calls its method, the
-				// way a compound assignment on any other lvalue does.
-				lhs_text := '*(${c_elem}*)array_get(*_a${tmp}, _i${tmp})'
-				g.write('${g.cname(method_name)}(${lhs_text}, ')
-				g.gen_expr_with_expected_type(g.a.child(&node, 1), arr_type.elem_type)
-				g.write(')')
-			} else if node.op == .power_assign {
+				// The RHS can change the element or grow the array. Snapshot the
+				// receiver before evaluating it, just like a direct element store.
+				value_text := '__v3_internal_symbol_array_store_value_${tmp}'
+				g.write('; ${c_elem} ${value_text} = *(${c_elem}*)array_get(*_a${tmp}, _i${tmp}); ')
+				g.write('${value_text} = ')
+				g.gen_array_compound_operator(method_name, value_text, arr_type.elem_type,
+					g.a.child(&node, 1))
+				g.writeln('; array__set(_a${tmp}, _i${tmp}, &${value_text}); }')
+				return
+			}
+			g.write('; array__set(_a${tmp}, _i${tmp}, &(${c_elem}[]){')
+			if node.op == .power_assign {
 				lhs_text := '*(${c_elem}*)array_get(*_a${tmp}, _i${tmp})'
 				g.gen_power_expr_from_lhs_text(lhs_text, g.a.child(&node, 1), arr_type.elem_type)
 			} else if node.op in [.left_shift_assign, .right_shift_assign,

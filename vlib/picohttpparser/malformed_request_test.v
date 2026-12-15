@@ -116,8 +116,9 @@ const malformed_cases = [
 ]
 
 fn test_parse_request_malformed_table() {
+	blank := Request{}
 	for c in malformed_cases {
-		mut r := Request{}
+		mut r := blank
 		mut got_err := ''
 		mut n := r.parse_request(c.input) or {
 			got_err = err.msg()
@@ -181,10 +182,11 @@ fn test_parse_request_allows_an_empty_header_value() {
 }
 
 fn test_parse_request_reads_the_headers_after_an_empty_value() {
+	blank := Request{}
 	for empty in ['Accept:', 'Accept: ', 'Accept: \t '] {
 		for line_end in ['\r\n', '\n'] {
 			head := ['POST / HTTP/1.1', empty, 'Host: example', 'Content-Length: 4', '', ''].join(line_end)
-			mut r := Request{}
+			mut r := blank
 			n := r.parse_request(head + 'body') or {
 				assert false, 'unexpected error: ${err}'
 				0

@@ -2,32 +2,6 @@ import os
 import v.cmdexec
 import v.tempname
 
-// `v -meta` delegates to a helper compiler that the launcher builds with its own mode. CI
-// runs a `-prod` V, so the first `-meta` call builds an optimized cmd/v, which takes longer
-// than the test timeout. Build the same helper once, unoptimized, and call it directly.
-// The launcher itself is covered by cmd/v/tests/meta_compiler_test.v.
-const meta_compiler_dir = os.join_path(os.vtmp_dir(), 'meta_review_compiler_${tempname.unique_token()}')
-
-fn testsuite_end() {
-	os.rmdir_all(meta_compiler_dir) or {}
-}
-
-fn meta_compiler() string {
-	compiler := os.join_path(meta_compiler_dir, 'vmeta' + $if windows { '.exe' } $else { '' })
-	if os.exists(compiler) {
-		return compiler
-	}
-	os.mkdir_all(meta_compiler_dir) or { panic(err) }
-	// Like the launcher, build the helper without the VFLAGS of the programs it compiles.
-	build, timed_out := cmdexec.run_merged_timed_with_env(@VEXE, ['-d', 'vmeta', '-gc', 'none',
-		'-prealloc', '-o', compiler, os.join_path(@VEXEROOT, 'cmd', 'v')], 240_000, {
-		'VFLAGS': ''
-	}, false)
-	assert !timed_out, build.output
-	assert build.exit_code == 0, build.output
-	return compiler
-}
-
 struct MetaReviewFixture {
 	root   string
 	source string
@@ -54,14 +28,17 @@ fn new_meta_review_fixture(name string) !MetaReviewFixture {
 
 fn meta_review_build(fixture MetaReviewFixture, c_only bool) os.Result {
 	output := if c_only { fixture.output + '.c' } else { fixture.output }
-	mut args := ['-meta', '-nocache', '-b', 'c']
+	mut args := ['-nocache', '-b', 'c']
+	if c_only {
+		args << '-no-builtin'
+	}
 	$if linux {
 		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
 			args << '-glibc'
 		}
 	}
 	args << ['-o', output, fixture.source]
-	return cmdexec.run_with_timeout(meta_compiler(), args, 180_000)
+	return cmdexec.run_with_timeout(@VEXE, args, 180_000)
 }
 
 fn meta_review_assert_run(fixture MetaReviewFixture, expected string) {
@@ -173,5 +150,105 @@ fn test_meta_rejects_empty_layouts_and_error_alias_conversions() ! {
 	alias_source := os.read_file(os.join_path(@DIR, 'testdata', 'meta_review', 'error_alias.vv'))!
 	probes['error_alias'] = alias_source
 	diagnostics[meta_review_error_position(alias_source, 'error_alias.v')] = 'error alias'
-	meta_review_expect_batched_failures('layout', 'struct Empty {}', probes, diagnostics)!
+	// The alias probe needs the IError method set. The meta reference test also
+	// checks the same fixture against builtin.IError.
+	meta_review_expect_batched_failures('layout', 'struct Empty {}
+interface IError {
+	msg() string
+	code() int
+}', probes, diagnostics)!
+}
+
+fn test_json_builtin_named_fields_from_cached_import() ! {
+	$if windows {
+		return
+	}
+	os.find_abs_path_of_executable('cc') or { return }
+	root := os.join_path(os.vtmp_dir(), 'builtin_named_fields_cache_${os.getpid()}')
+	modules := os.join_path(root, 'modules')
+	module_dir := os.join_path(modules, 'namedfields')
+	os.mkdir_all(module_dir)!
+	cache := os.join_path(root, 'cache')
+	defer { os.rmdir_all(root) or {} }
+	// Select cache use explicitly; a parent test runner may pass -nocache in VFLAGS.
+	environment := {
+		'VFLAGS':                              ''
+		'VOSARGS':                             ''
+		'V3_CACHE_FORCE_SOURCE':               ''
+		'V3_CACHE_TRACE':                      '1'
+		'V3CACHE':                             cache
+		'VTMP':                                cache
+		'VMODULES':                            modules
+		'V3_CACHE_DISABLE_INCREMENTAL':        '1'
+		'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE': '1'
+	}
+	os.write_file(os.join_path(module_dir, 'namedfields.v'), 'module namedfields
+pub struct Fields {
+pub:
+	i64 i64 @[json: "number"]
+	string string
+	bool bool
+}
+pub fn value() Fields { return Fields{ i64: 42, string: "text", bool: true } }
+pub struct Embedded {
+	Fields
+pub:
+	extra string
+}
+')!
+	source := os.join_path(root, 'main.v')
+	program := 'import json2
+import namedfields
+import os
+fn main() {
+	assert os.getpid() > 0
+	value := namedfields.value()
+	println(json2.encode(value))
+	println(json2.encode(namedfields.Embedded{ Fields: value, extra: "more" }))
+	\$for field in namedfields.Fields.fields { assert !field.is_embed }
+}
+'
+	// The warm build also checks os's implicit closure runtime after an entry edit.
+	warm_program := program.replace('os.getpid() > 0', 'positive(os.getpid())') +
+		'\nfn positive(n int) bool { return n > 0 }\n'
+	expected := '{"number":42,"string":"text","bool":true}\n' +
+		'{"number":42,"string":"text","bool":true,"extra":"more"}'
+	output := os.join_path(root, 'program')
+	mut compiler_args := ['-memory-limit', '2048M', '-gc', 'none', '-cc', 'cc', '-show-timings']
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		asan_glibc := $if glibc ? { job == 'sanitize-address-clang-without-gc' } $else { false }
+		if job == 'sanitize-memory-clang' || asan_glibc {
+			compiler_args << ['-d', 'glibc']
+		}
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// These JSON cache builds do not exercise signal handling.
+			compiler_args << ['-d', 'no_segfault_handler']
+		}
+	}
+	for mode in ['uncached', 'cold', 'warm'] {
+		os.write_file(source, if mode == 'warm' { warm_program } else { program })!
+		mut args := compiler_args.clone()
+		if mode == 'uncached' { args << '-nocache' }
+		args << ['-o', output, source]
+		build := cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
+		assert build.exit_code == 0, '${mode}: ${build.output}'
+		parsed := build.output.all_after_last('parsed .v files').trim_space().all_before(' ').int()
+		if mode == 'cold' {
+			assert parsed > 1, build.output
+			assert build.output.contains('Caching module namedfields...'), build.output
+			assert os.walk_ext(cache, '.vh').any(os.file_name(it).starts_with('namedfields_'))
+		} else if mode == 'warm' {
+			assert !build.output.contains('Caching module '), build.output
+			assert !build.output.contains('V3 module cache miss'), build.output
+			assert !build.output.contains('V3 module cache object miss'), build.output
+			assert !build.output.contains('V3 module cache dependency miss'), build.output
+			assert !build.output.contains('V3 module cache fallback'), build.output
+			// Only the entry should be parsed from source; imports must use cached headers.
+			assert parsed == 1, build.output
+		}
+		run := cmdexec.run_in_merged_with_env(output, [], '', environment)
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == expected, '${mode}: ${run.output}'
+	}
 }
