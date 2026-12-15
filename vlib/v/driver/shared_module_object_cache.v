@@ -174,7 +174,7 @@ fn v3_link_cache_artifact(source string, destination string) ! {
 // sharing it, which is waited out.
 fn v3_place_cache_file(temporary string, destination string) ! {
 	for attempt in 0 .. 20 {
-		v3_replace_cache_file(temporary, destination) or {
+		os.rename(temporary, destination) or {
 			if v3_same_file_contents(temporary, destination) {
 				os.rm(temporary) or {}
 				return
@@ -187,17 +187,6 @@ fn v3_place_cache_file(temporary string, destination string) ! {
 			continue
 		}
 		return
-	}
-}
-
-// v3_replace_cache_file renames `source` to `destination`, replacing the file that is there.
-// Cache files can be hard links that other cache entries share, so `destination` gets another
-// file, not other contents: `os.mv` copies into a file that exists on Windows.
-fn v3_replace_cache_file(source string, destination string) ! {
-	$if windows {
-		windows_replace_file(source, destination)!
-	} $else {
-		os.rename(source, destination)!
 	}
 }
 

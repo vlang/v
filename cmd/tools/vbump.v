@@ -61,7 +61,7 @@ fn replace_with_increased_major_version(_re regex.RE, input string, start int, e
 	return version.increment(.major).str()
 }
 
-fn get_replacement_function(options Options) ReplacementFunction {
+fn get_replacement_function(options &Options) ReplacementFunction {
 	if options.patch {
 		return replace_with_increased_patch_version
 	} else if options.minor {
@@ -72,7 +72,7 @@ fn get_replacement_function(options Options) ReplacementFunction {
 	return replace_with_increased_patch_version
 }
 
-fn process_file(input_file string, options Options) ! {
+fn process_file(input_file string, options &Options) ! {
 	lines := os.read_lines(input_file) or { return error('Failed to read file: ${input_file}') }
 
 	mut re := regex.regex_opt(semver_query) or { return error('Could not create a RegEx parser.') }
@@ -160,7 +160,7 @@ Try ${tool_name} -h for more help...')
 		exit(0)
 	}
 
-	validate_options(options) or {
+	validate_options(&options) or {
 		eprintln(fp.usage())
 		exit(1)
 	}
@@ -172,7 +172,7 @@ Try ${tool_name} -h for more help...')
 			eprintln('v.mod does not exist. You can create one using "v init".')
 			exit(1)
 		}
-		process_file('v.mod', options) or {
+		process_file('v.mod', &options) or {
 			eprintln('Failed to process v.mod: ${err}')
 			exit(1)
 		}
@@ -183,14 +183,14 @@ Try ${tool_name} -h for more help...')
 			eprintln('File not found: ${input_file}')
 			exit(1)
 		}
-		process_file(input_file, options) or {
+		process_file(input_file.clone(), &options) or {
 			eprintln('Failed to process ${input_file}: ${err}')
 			exit(1)
 		}
 	}
 }
 
-fn validate_options(options Options) ! {
+fn validate_options(options &Options) ! {
 	if options.patch && options.major {
 		return error('Cannot specify both --patch and --major.')
 	}

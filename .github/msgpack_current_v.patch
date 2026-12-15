@@ -1,0 +1,12 @@
+diff --git a/codec.v b/codec.v
+--- a/codec.v
++++ b/codec.v
+@@ -226,7 +226,7 @@
+ 		unpack_map_into(mut u, mut out)!
+ 		return out
+ 	} $else $if T is $struct {
+-		mut out := T{}
++		mut out := $zero(T)
+ 		u.unpack_struct_into(mut out)!
+ 		return out
+ 	} $else $if T is IError {
