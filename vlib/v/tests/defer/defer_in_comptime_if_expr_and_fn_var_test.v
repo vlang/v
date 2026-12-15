@@ -3,6 +3,9 @@
 // the same as in a statement block. Both `$if` branches log the same text, so the
 // expectations hold on every platform.
 
+@[has_globals]
+module main
+
 struct Point {
 	x int
 	y int
@@ -1019,4 +1022,39 @@ fn test_block_ending_in_none_in_a_multi_value_return() {
 	assert c == none
 	assert d == 3
 	assert log == ['stmt', 'inner', 'outer']
+}
+
+__global fcall_count = int(0)
+
+fn f1() {
+	println(1)
+	fcall_count++
+}
+
+fn f2() {
+	println(2)
+	fcall_count++
+}
+
+fn f3(f fn ()) {
+	f()
+}
+
+fn func_defer() {
+	mut func := f1
+	println('Before')
+	defer {
+		func()
+	}
+	defer {
+		f3(func)
+	}
+	func = f2
+	println('After')
+	assert true
+}
+
+fn test_defer_with_fn_var() {
+	func_defer()
+	assert fcall_count == 2
 }

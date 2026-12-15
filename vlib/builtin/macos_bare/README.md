@@ -133,8 +133,8 @@ and validation token across the callback, including nested signal delivery.
 Registration and the entry exclude profiling and call tracing. ARM64 keeps its
 libSystem signal implementation.
 
-`vlib/v/compiler_tests/ierror_free_payload_and_macos_signal_test.v` checks the
-generated V policy through an independent C ABI consumer and a raw-dispatch
+`vlib/v/compiler_tests/ierror_payload_macos_signal_and_inline_asm_test.v` checks
+the generated V policy through an independent C ABI consumer and a raw-dispatch
 substitute. Its native Mac test checks repeated and nested delivery, mask
 restoration, previous handlers, inherited ignored dispositions, errno
 separation, and a blocking read restarted after a V handler runs on a worker
