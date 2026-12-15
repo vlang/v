@@ -36,6 +36,22 @@ fn test_tracev_skill_note_reports_retirement() {
 	assert result.output.contains('`v tracev` is retired'), result.output
 }
 
+fn test_sibling_programs_do_not_shadow_a_standard_module() {
+	root := os.join_path(os.vtmp_dir(), 'skill_sibling_programs_${os.getpid()}')
+	examples := os.join_path(root, 'examples')
+	programs := os.join_path(examples, 'wasm')
+	consumer := os.join_path(examples, 'wasm_codegen', 'memory.v')
+	os.mkdir_all(programs)!
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(os.dir(consumer))!
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'sample' }\n")!
+	os.write_file(os.join_path(programs, 'add.v'), 'module main\nfn main() {}\n')!
+	os.write_file(os.join_path(programs, 'hello.v'), 'fn main() {}\n')!
+	os.write_file(consumer, 'import wasm\nfn main() { _ := wasm.Module{} }\n')!
+	result := os.exec([@VEXE, '-check', consumer])
+	assert result.exit_code == 0, result.output
+}
+
 fn test_project_sibling_module_is_the_same_in_full_builds_and_submodule_tests() {
 	root := os.join_path(os.vtmp_dir(), 'skill_project_sibling_${os.getpid()}')
 	os.mkdir_all(root)!

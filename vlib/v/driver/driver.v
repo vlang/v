@@ -30722,6 +30722,13 @@ fn resolve_project_sibling_module_path(prefs &pref.Preferences, mod_path string,
 	path := os.join_path_single(parent, mod_path)
 	// A nested module may import a standard module with the same short name.
 	if path != importer_dir && module_path_has_v_sources(path, prefs) {
+		// A directory of programs (e.g. examples/wasm) must not shadow a library.
+		// Leave mixed or mismatched module declarations to normal validation.
+		files := module_dir_v_files(prefs, v3_directory_source_root(path))
+		if os.file_name(path) != 'main' && files.len > 0
+			&& files.all(declared_module_in_file(it) in ['', 'main']) {
+			return ''
+		}
 		return path
 	}
 	return ''

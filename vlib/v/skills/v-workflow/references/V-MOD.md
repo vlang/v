@@ -39,6 +39,8 @@ For `import foo.bar`, in order:
 3. Sibling modules beside the importing module inside the same project. An entry
    module without a manifest or checkout boundary also checks its immediate siblings.
    Thus testing `src/api` can import `src/config` just as building all of `src` can.
+   Sibling directories containing only programs with explicit or implicit `module main`
+   do not shadow standard library modules.
 4. `vlib/` of the V source tree, for the standard library.
 5. Members declared by the nearest workspace root's `workspaces` list, matched
    by their `v.mod` names. A declared member takes priority over an installed copy.
