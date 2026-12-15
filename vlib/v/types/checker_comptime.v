@@ -1841,10 +1841,7 @@ fn (tc &TypeChecker) comptime_static_enum_field_ref_value(field_ref string, enum
 }
 
 fn (tc &TypeChecker) comptime_static_enum_selector_ref_field(id flat.NodeId, enum_module string, enum_name u32) ?string {
-	node := *tc.checked_node(id) or { return none }
-	if node.kind != .selector || node.children_count == 0 {
-		return none
-	}
+	node := *tc.nonempty_node_of_kind(id, .selector) or { return none }
 	prefix := tc.comptime_static_enum_selector_base_text(tc.a.child(&node, 0))
 	if !comptime_static_enum_ref_prefix_matches(flat.source_type_id(prefix), flat.source_type_id(enum_module), enum_name) {
 		return none
@@ -7178,10 +7175,7 @@ fn (tc &TypeChecker) result_call_is_deferred_to_or_expr(call_id flat.NodeId) boo
 }
 
 fn (mut tc TypeChecker) record_unhandled_result_call(call_id flat.NodeId, result_type ResultType) {
-	call := *tc.checked_node(call_id) or { return }
-	if call.kind != .call {
-		return
-	}
+	call := *tc.node_of_kind(call_id, .call) or { return }
 	parent_id := tc.direct_parent_id(call_id)
 	if tc.valid_node_id(parent_id) {
 		parent := tc.a.node(parent_id)
@@ -10170,10 +10164,7 @@ fn (tc &TypeChecker) wrapped_operand_diagnostic_pos(id flat.NodeId) token.Pos {
 }
 
 fn (tc &TypeChecker) array_append_diagnostic_rhs_type(rhs_id flat.NodeId, fallback Type) Type {
-	rhs := *tc.checked_node(rhs_id) or { return fallback }
-	if rhs.kind != .array_literal || rhs.children_count == 0 {
-		return fallback
-	}
+	rhs := *tc.nonempty_node_of_kind(rhs_id, .array_literal) or { return fallback }
 	return tc.array_of(tc.array_literal_elem_type(rhs))
 }
 
@@ -10400,10 +10391,7 @@ fn (mut tc TypeChecker) check_select_stmt(node flat.Node) {
 	mut duplicate_timeout_id := flat.empty_node
 	for i in 0 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := *tc.checked_node(branch_id) or { continue }
-		if branch.kind != .select_branch {
-			continue
-		}
+		branch := *tc.node_of_kind(branch_id, .select_branch) or { continue }
 		if branch.value == 'else' {
 			if has_timeout && int(conflict_id) < 0 {
 				conflict_id = branch_id
@@ -14094,10 +14082,7 @@ fn (tc &TypeChecker) sql_aggregate_or_expr_type(node flat.Node) ?Type {
 		return none
 	}
 	child_id := tc.a.child(&node, 0)
-	child := *tc.checked_node(child_id) or { return none }
-	if child.kind != .sql_expr {
-		return none
-	}
+	child := *tc.node_of_kind(child_id, .sql_expr) or { return none }
 	tokens := child.value.split(' ')
 	for start, token in tokens {
 		if token != 'select' {
@@ -19116,10 +19101,7 @@ fn (tc &TypeChecker) match_multi_return_types(expr_id flat.NodeId, count int) ?[
 	mut saw_value_branch := false
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := *tc.checked_node(branch_id) or { continue }
-		if branch.kind != .match_branch {
-			continue
-		}
+		branch := *tc.node_of_kind(branch_id, .match_branch) or { continue }
 		tail_id := tc.branch_tail_expr_id(branch_id)
 		tail := *tc.checked_node(tail_id) or { return none }
 		if tail.kind == .return_stmt || tc.branch_tail_never_returns(branch_id) {
@@ -20912,10 +20894,7 @@ fn (tc &TypeChecker) prefix_operator_pos(id flat.NodeId, op string) token.Pos {
 }
 
 fn (tc &TypeChecker) anonymous_struct_assignment_mismatch(expr_id flat.NodeId, actual Type, expected Type) bool {
-	expr := *tc.checked_node(expr_id) or { return false }
-	if expr.kind != .struct_init {
-		return false
-	}
+	expr := *tc.node_of_kind(expr_id, .struct_init) or { return false }
 	expected_struct := struct_type_from_type(expected) or { return false }
 	actual_is_anonymous := if actual_struct := struct_type_from_type(actual) {
 		is_anonymous_struct_id(actual_struct.source_type_id())
@@ -20957,10 +20936,7 @@ fn (tc &TypeChecker) empty_map_literal_diagnostic_pos(id flat.NodeId) token.Pos 
 }
 
 fn (tc &TypeChecker) assignment_rhs_is_void_selector(rhs_id flat.NodeId) bool {
-	rhs := *tc.checked_node(rhs_id) or { return false }
-	if rhs.kind != .selector || rhs.children_count == 0 {
-		return false
-	}
+	rhs := *tc.nonempty_node_of_kind(rhs_id, .selector) or { return false }
 	if tc.errors.any(it.node == rhs_id && it.kind == .unknown_field
 		&& it.msg.starts_with('ambiguous field `')) {
 		return true

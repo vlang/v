@@ -407,10 +407,7 @@ fn (tc &TypeChecker) generic_constraints_of(decl flat.Node) map[u32]GenericConst
 	if decl.children_count == 0 || !decl.value.contains('.') {
 		return interfaces
 	}
-	receiver := tc.a.child_node(&decl, 0)
-	if receiver.kind != .param {
-		return interfaces
-	}
+	receiver := tc.child_of_kind(&decl, 0, .param) or { return interfaces }
 	receiver_id := flat.source_type_syntax(receiver.typ).constraint_receiver_base()
 	receiver_syntax := flat.source_type_syntax(receiver_id)
 	if !flat.source_type_shape(receiver_id).has(.bracketed) || !receiver_syntax.closing_bracket() {
@@ -571,10 +568,7 @@ fn (tc &TypeChecker) generic_param_binding_site(call_id flat.NodeId, call flat.N
 	mut arg_index := 1 + info.arg_offset
 	mut source_param_index := 0
 	for i in 0 .. decl.children_count {
-		param := tc.a.child_node(&decl, i)
-		if param.kind != .param {
-			continue
-		}
+		param := tc.child_of_kind(&decl, i, .param) or { continue }
 		if info.has_receiver && source_param_index == 0 {
 			source_param_index++
 			continue
@@ -1304,10 +1298,7 @@ fn (mut tc TypeChecker) constraint_walk_interface_method_type(node flat.Node) ?T
 	if node.children_count == 0 {
 		return none
 	}
-	callee := tc.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0 {
-		return none
-	}
+	callee := tc.nonempty_child_of_kind(&node, 0, .selector) or { return none }
 	receiver := unwrap_pointer(tc.constraint_walk_value_type(tc.a.child(callee, 0)))
 	if receiver !is Interface {
 		return none

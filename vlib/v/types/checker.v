@@ -7855,6 +7855,22 @@ pub fn (mut tc TypeChecker) disable_resolution_type_view_cache() {
 	tc.resolution_type_views = unsafe { nil }
 }
 
+// The outer prefix determines how to rebuild a type after transforming its base.
+@[inline]
+fn source_type_wrapper(shape flat.SourceTypeShape) ?flat.SourceTypeComposition {
+	if shape.has(.pointer) { return flat.SourceTypeComposition.pointer }
+	if shape.has(.option_type) { return flat.SourceTypeComposition.option }
+	if shape.has(.result_type) { return flat.SourceTypeComposition.result }
+	if shape.has(.variadic) { return flat.SourceTypeComposition.variadic_parameter }
+	if shape.has(.mutable_type) { return flat.SourceTypeComposition.mutable_parameter }
+	if shape.has(.shared_type) { return flat.SourceTypeComposition.shared_type }
+	if shape.has(.atomic_type) { return flat.SourceTypeComposition.atomic_type }
+	if shape.has(.channel_type) { return flat.SourceTypeComposition.channel }
+	if shape.has(.thread_type) { return flat.SourceTypeComposition.thread }
+	if shape.has(.array_type) { return flat.SourceTypeComposition.array }
+	return none
+}
+
 fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic_params []u32) u32 {
 	clean_id := trimmed_source_type_id(typ_id)
 	if clean_id == 0 {
@@ -7868,47 +7884,24 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 	if syntax.typeof_expr_prefix() {
 		return clean_id
 	}
-	if shape.has(.pointer) {
-		return flat.source_type_composition_one(.pointer, tc.qualify_type_text_impl(syntax.raw_base(), resolution, generic_params))
-	}
-	if shape.has(.mutable_type) {
-		inner := tc.qualify_type_text_impl(syntax.raw_base(), resolution, generic_params)
-		return if flat.source_type_shape(inner).has(.pointer) {
-			inner
-		} else {
-			flat.source_type_composition_one(.pointer, inner)
-		}
-	}
-	if shape.has(.shared_type) {
-		return flat.source_type_composition_one(.shared_type, tc.qualify_type_text_impl(syntax.raw_base(), resolution, generic_params))
-	}
-	if shape.has(.atomic_type) {
-		return flat.source_type_composition_one(.atomic_type, tc.qualify_type_text_impl(syntax.raw_base(), resolution, generic_params))
-	}
-	if shape.has(.option_type) {
-		return flat.source_type_composition_one(.option, tc.qualify_type_text_impl(syntax.raw_base(), resolution, generic_params))
-	}
-	if shape.has(.result_type) {
-		return flat.source_type_composition_one(.result, tc.qualify_type_text_impl(syntax.raw_base(), resolution, generic_params))
-	}
-	if shape.has(.variadic) {
-		return flat.source_type_composition_one(.variadic_parameter, tc.qualify_type_text_impl(syntax.raw_base(), resolution, generic_params))
-	}
-	if shape.has(.array_type) {
-		return flat.source_type_composition_one(.array, tc.qualify_type_text_impl(syntax.raw_base(), resolution, generic_params))
-	}
 	if clean_id == checker_source_chan || clean_id == checker_source_thread {
 		return clean_id
 	}
-	if shape.has(.channel_type) {
-		if flat.source_type_shape(syntax.raw_base()).has(.mutable_type) {
-			inner := flat.source_type_syntax(syntax.raw_base()).raw_base()
+	if wrapper := source_type_wrapper(shape) {
+		base := syntax.raw_base()
+		if wrapper == .channel && flat.source_type_shape(base).has(.mutable_type) {
+			inner := flat.source_type_syntax(base).raw_base()
 			return flat.source_type_composition_one(.mutable_channel, tc.qualify_type_text_impl(inner, resolution, generic_params))
 		}
-		return flat.source_type_composition_one(.channel, tc.qualify_type_text_impl(syntax.raw_base(), resolution, generic_params))
-	}
-	if shape.has(.thread_type) {
-		return flat.source_type_composition_one(.thread, tc.qualify_type_text_impl(syntax.raw_base(), resolution, generic_params))
+		inner := tc.qualify_type_text_impl(base, resolution, generic_params)
+		if wrapper == .mutable_parameter {
+			return if flat.source_type_shape(inner).has(.pointer) {
+				inner
+			} else {
+				flat.source_type_composition_one(.pointer, inner)
+			}
+		}
+		return flat.source_type_composition_one(wrapper, inner)
 	}
 	if shape.has(.map_type) && syntax.bracket_closed() {
 		key := tc.qualify_type_text_impl(syntax.bracket_raw_inner(), resolution, generic_params)
@@ -22150,10 +22143,7 @@ fn (tc &TypeChecker) call_never_returns(id flat.NodeId) bool {
 	if tc.resolved_call_never_returns(id) {
 		return true
 	}
-	call := *tc.checked_node(id) or { return false }
-	if call.kind != .call || call.children_count == 0 {
-		return false
-	}
+	call := *tc.nonempty_node_of_kind(id, .call) or { return false }
 	callee := tc.a.child_node(&call, 0)
 	if callee.kind == .ident {
 		if callee.value in ['panic', 'exit'] && (tc.no_return_builtin_is_shadowed(callee.value)
@@ -22199,10 +22189,7 @@ fn (mut tc TypeChecker) call_never_returns_resolving(id flat.NodeId) bool {
 	if tc.resolved_call_never_returns(id) {
 		return true
 	}
-	node := *tc.checked_node(id) or { return false }
-	if node.kind != .call {
-		return false
-	}
+	node := *tc.node_of_kind(id, .call) or { return false }
 	info := tc.resolve_call_info(id, node) or { return false }
 	if info.name.len > 0 && !is_array_dsl_call_name(info.name) {
 		tc.remember_resolved_call(id, info.name)

@@ -997,10 +997,7 @@ fn (tc &TypeChecker) negated_is_smartcast(cond_id flat.NodeId) ?LocalBinding {
 		return none
 	}
 	inner_id := tc.a.child(&cond, 0)
-	inner := *tc.checked_node(inner_id) or { return none }
-	if inner.kind != .is_expr || inner.children_count == 0 {
-		return none
-	}
+	inner := *tc.nonempty_node_of_kind(inner_id, .is_expr) or { return none }
 	expr_id := tc.a.child(&inner, 0)
 	if tc.nonmut_mutable_interface_smartcast(expr_id, inner.source_value_id()) {
 		return none
@@ -3976,10 +3973,7 @@ fn (tc &TypeChecker) match_expr_tail_type(id flat.NodeId) Type {
 	mut incompatible_wrapper_void := builtin_void_type
 	for i in 1 .. node.children_count {
 		branch_id := tc.a.child(&node, i)
-		branch := *tc.checked_node(branch_id) or { continue }
-		if branch.kind != .match_branch {
-			continue
-		}
+		branch := *tc.node_of_kind(branch_id, .match_branch) or { continue }
 		branch_type := if subject_key.len > 0 && valid_string_data(subject_key) {
 			// Only the `smartcasts` binding needs isolation here (see
 			// branch_tail_never_returns); avoid the ~11KB full struct copy.
@@ -4079,10 +4073,7 @@ fn (mut tc TypeChecker) branches_compatible_with(id flat.NodeId, expected Type) 
 		mut saw_branch := false
 		for i in 1 .. node.children_count {
 			branch_id := tc.a.child(&node, i)
-			branch := *tc.checked_node(branch_id) or { continue }
-			if branch.kind != .match_branch {
-				continue
-			}
+			branch := *tc.node_of_kind(branch_id, .match_branch) or { continue }
 			// A branch that leaves the expression has no value to constrain. Its
 			// return payload is checked against the enclosing function separately.
 			if tc.branch_tail_never_returns(branch_id) {
@@ -6165,10 +6156,7 @@ fn (tc &TypeChecker) bound_method_node_source_type_text(node flat.Node) string {
 	mut params := []string{}
 	mut skipped_receiver := false
 	for child_id in tc.a.children_of(&node) {
-		param := tc.a.node(child_id)
-		if param.kind != .param {
-			continue
-		}
+		param := tc.node_of_kind(child_id, .param) or { continue }
 		if !skipped_receiver {
 			skipped_receiver = true
 			continue
@@ -6194,10 +6182,7 @@ fn (tc &TypeChecker) bound_method_node_source_type_text(node flat.Node) string {
 fn (tc &TypeChecker) fn_node_source_type_text(node flat.Node) string {
 	mut params := []string{}
 	for child_id in tc.a.children_of(&node) {
-		param := tc.a.node(child_id)
-		if param.kind != .param {
-			continue
-		}
+		param := tc.node_of_kind(child_id, .param) or { continue }
 		mut typ := param.typ_text()
 		if param.op == .dot && !typ.starts_with('...') {
 			typ = '...${typ}'
@@ -6979,10 +6964,7 @@ fn (tc &TypeChecker) source_struct_field_decls(struct_name_id u32) []SourceStruc
 fn (tc &TypeChecker) source_struct_decl_fields(decl flat.Node) []SourceStructFieldDecl {
 	mut fields := []SourceStructFieldDecl{}
 	for child_id in tc.a.children_of(&decl) {
-		field := tc.a.node(child_id)
-		if field.kind != .field_decl {
-			continue
-		}
+		field := tc.node_of_kind(child_id, .field_decl) or { continue }
 		field_type_id := if field.typ != 0 {
 			field.typ
 		} else {
@@ -16673,10 +16655,7 @@ fn (tc &TypeChecker) promoted_method_owner(receiver_type Type, method string) ?u
 // promoted_method_value_owner is promoted_method_owner for the receiver of the
 // selector `id`, a method named without a call: `Base` for `p.describe`.
 pub fn (tc &TypeChecker) promoted_method_value_owner(id flat.NodeId) ?u32 {
-	node := *tc.checked_node(id) or { return none }
-	if node.kind != .selector || node.children_count == 0 {
-		return none
-	}
+	node := *tc.nonempty_node_of_kind(id, .selector) or { return none }
 	return tc.promoted_method_owner(tc.resolve_type(tc.a.child(&node, 0)), node.value)
 }
 
@@ -16684,10 +16663,7 @@ pub fn (tc &TypeChecker) promoted_method_value_owner(id flat.NodeId) ?u32 {
 // without a call, as selector_type gives it: `fn () User` for `s.get` with
 // `s Shelf[User]`, the method of an alias before the ones of its struct.
 pub fn (tc &TypeChecker) method_value_selector_type(id flat.NodeId) ?Type {
-	node := *tc.checked_node(id) or { return none }
-	if node.kind != .selector || node.children_count == 0 {
-		return none
-	}
+	node := *tc.nonempty_node_of_kind(id, .selector) or { return none }
 	base_type := tc.resolve_type(tc.a.child(&node, 0))
 	receiver := unwrap_pointer(base_type)
 	if receiver is Alias && '${receiver.name()}.${node.value}' in tc.fn_param_types {
@@ -16707,10 +16683,7 @@ pub fn (tc &TypeChecker) method_value_selector_type(id flat.NodeId) ?Type {
 // without a call: `Alias` for `a.describe` with `fn (a Alias) describe()`, and none
 // when the method is the one of the aliased type.
 pub fn (tc &TypeChecker) alias_method_value_receiver(id flat.NodeId) ?u32 {
-	node := *tc.checked_node(id) or { return none }
-	if node.kind != .selector || node.children_count == 0 {
-		return none
-	}
+	node := *tc.nonempty_node_of_kind(id, .selector) or { return none }
 	receiver := unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0)))
 	if receiver !is Alias {
 		return none
@@ -23236,45 +23209,14 @@ pub fn subst_generic_text(type_id u32, args []u32, params []u32) u32 {
 		return clean
 	}
 	shape := flat.source_type_shape(clean)
-	if shape.has(.pointer) {
-		return flat.source_type_composition_one(.pointer, subst_generic_text(flat.source_type_syntax(clean).raw_base(), args, params))
-	}
-	if shape.has(.mutable_type) {
-		return flat.source_type_composition_one(.mutable_parameter, subst_generic_text(flat.source_type_syntax(clean).raw_base(), args, params))
-	}
-	if shape.has(.option_type) || shape.has(.result_type) {
+	if wrapper := source_type_wrapper(shape) {
 		inner := subst_generic_text(flat.source_type_syntax(clean).raw_base(), args, params)
-		inner_shape := flat.source_type_shape(inner)
-		if shape.has(.option_type) {
-			return if inner_shape.has(.option_type) {
-				inner
-			} else {
-				flat.source_type_composition_one(.option, inner)
-			}
+		// A substitution can already carry the same option or result prefix.
+		if (wrapper == .option && flat.source_type_shape(inner).has(.option_type))
+			|| (wrapper == .result && flat.source_type_shape(inner).has(.result_type)) {
+			return inner
 		}
-		return if inner_shape.has(.result_type) {
-			inner
-		} else {
-			flat.source_type_composition_one(.result, inner)
-		}
-	}
-	if shape.has(.variadic) {
-		return flat.source_type_composition_one(.variadic_parameter, subst_generic_text(flat.source_type_syntax(clean).raw_base(), args, params))
-	}
-	if shape.has(.shared_type) {
-		return flat.source_type_composition_one(.shared_type, subst_generic_text(flat.source_type_syntax(clean).raw_base(), args, params))
-	}
-	if shape.has(.atomic_type) {
-		return flat.source_type_composition_one(.atomic_type, subst_generic_text(flat.source_type_syntax(clean).raw_base(), args, params))
-	}
-	if shape.has(.channel_type) {
-		return flat.source_type_composition_one(.channel, subst_generic_text(flat.source_type_syntax(clean).raw_base(), args, params))
-	}
-	if shape.has(.thread_type) {
-		return flat.source_type_composition_one(.thread, subst_generic_text(flat.source_type_syntax(clean).raw_base(), args, params))
-	}
-	if shape.has(.array_type) {
-		return flat.source_type_composition_one(.array, subst_generic_text(flat.source_type_syntax(clean).raw_base(), args, params))
+		return flat.source_type_composition_one(wrapper, inner)
 	}
 	syntax := flat.source_type_syntax(clean)
 	if syntax.tuple_like() && syntax.contains_comma() {
