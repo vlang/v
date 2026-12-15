@@ -271,6 +271,12 @@ fn test_hash_flow_reruns_when_cmd_changes() {
 	assert contents('log') == 'h h '
 }
 
+fn test_context_literal_tracks_the_running_program() {
+	c := Context{}
+	assert c.tool_key != ''
+	assert c.tool_key == new().tool_key
+}
+
 // test_hash_flow_reruns_when_tool_key_changes checks that recompiling the build
 // program invalidates a hash flow even when inputs are untouched.
 fn test_hash_flow_reruns_when_tool_key_changes() {
@@ -332,7 +338,7 @@ import os
 import imp
 
 fn main() {
-	mut ctx := imp.new()
+	mut ctx := imp.Context{}
 	ctx.add_flow(
 		id: 'build'
 		gives: ['out']

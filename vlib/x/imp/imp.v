@@ -111,14 +111,12 @@ mut:
 	defaults []string
 	enabled  []string
 	flags    []Flag
-	tool_key string // identity of the running build program
+	tool_key string = tool_identity(os.executable()) // identity of the running build program
 }
 
 // new returns an empty build context.
 pub fn new() Context {
-	return Context{
-		tool_key: tool_identity(os.executable())
-	}
+	return Context{}
 }
 
 // tool_identity returns a digest of the build program at `exe`. Rebuilding the
