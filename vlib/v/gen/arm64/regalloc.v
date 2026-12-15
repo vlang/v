@@ -56,6 +56,12 @@ mut:
 	address_use bool
 }
 
+struct ParamUse {
+mut:
+	count      int
+	needs_slot bool
+}
+
 // RaLink is a node of the per-interval lists of use and definition blocks.
 struct RaLink {
 	next  int
@@ -226,6 +232,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	}
 	mut has_unmodeled_flow := false
 	mut entry_has_predecessor := false
+	mut entry_prefix := 0
 	for bi, blk_id in func.blocks {
 		g.ra_block_index[int(blk_id) - g.block_offset_base] = bi + 1
 	}
@@ -246,6 +253,9 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			if instr.op in [.call, .call_indirect, .call_sret, .atomic_load, .atomic_store,
 				.atomic_xchg, .atomic_add, .atomic_sub, .cmpxchg] {
 				g.ra_clobbers << pos
+			}
+			if bi == 0 && g.ra_clobbers.len == 0 {
+				entry_prefix = pos + 1
 			}
 			if instr.op == .assign && instr.operands.len >= 2 {
 				// A phi lowered to copies: the destination has one definition per
@@ -294,7 +304,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	// the original parameter values on each visit.
 	if !entry_has_predecessor && !has_unmodeled_flow {
 		for _ in func.params {
-			g.param_uses << 0
+			g.param_uses << ParamUse{}
 		}
 	}
 	pos = 0
@@ -302,7 +312,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		for val_id in g.m.blocks[blk_id].instrs {
 			val := g.m.values[val_id]
 			if val.kind == .instruction {
-				g.regalloc_scan_operands(g.m.instrs[val.index], pos, bi)
+				g.regalloc_scan_operands(g.m.instrs[val.index], pos, bi, pos < entry_prefix)
 			}
 			pos++
 		}
@@ -388,7 +398,7 @@ fn (g &Gen) can_fold_address(id int, consumer ssa.Instruction) bool {
 
 // regalloc_scan_operands extends the intervals of an instruction's operands to
 // `pos` and records the blocks that use a value outside its own block.
-fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int) {
+fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, incoming_live bool) {
 	for i, operand_id in instr.operands {
 		operand := int(operand_id)
 		if !regalloc_operand_is_value(instr.op, i) || (instr.op == .assign && i == 0) {
@@ -399,7 +409,11 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int) {
 			if g.param_uses.len > 0 && operand > 0 && operand < g.m.values.len {
 				arg := g.m.values[operand]
 				if arg.kind == .argument && arg.index >= 0 && arg.index < g.param_uses.len {
-					g.param_uses[arg.index]++
+					g.param_uses[arg.index].count++
+					// Initial stores may share the prologue spill with a local.
+					if !incoming_live || instr.op == .phi || (instr.op == .store && i == 0) {
+						g.param_uses[arg.index].needs_slot = true
+					}
 				}
 			}
 			continue

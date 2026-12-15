@@ -24,7 +24,7 @@ mut:
 	value_home_ids      []int
 	// Register allocation tables, reused across functions (see regalloc.v).
 	ra_interval          []int
-	param_uses           []int
+	param_uses           []ParamUse
 	ra_value_block       []int
 	ra_block_index       []int
 	ra_block_first       []int
@@ -636,7 +636,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 	mut reg_idx := 0
 	mut float_reg_idx := 0
 	mut stack_arg_off := 16
-	for _, pid in func.params {
+	for pi, pid in func.params {
 		param_val := g.m.values[pid]
 		param_size := g.m.type_size(param_val.typ)
 		if g.is_float_type(param_val.typ) {
@@ -663,6 +663,16 @@ fn (mut g Gen) gen_func(func_idx int) {
 				g.emit_aggregate_words(8, off, (param_size + 7) / 8, true)
 				stack_arg_off += 8
 			}
+			continue
+		}
+		// Incoming integer registers remain intact until the first clobber.
+		if reg_idx < 8 && pi < g.param_uses.len && param_val.index == pi
+			&& !g.param_uses[pi].needs_slot && g.regalloc_scalar(pid) {
+			// Encode x0-x7 as 1-8 since zero means no register home.
+			g.regalloc_assign_home(pid, reg_idx, 1)
+			// Slot-based consumers must not read an uninitialized spill.
+			g.set_stack_slot(pid, 0)
+			reg_idx++
 			continue
 		}
 		n_words := if param_size > 8 { (param_size + 7) / 8 } else { 1 }
@@ -712,7 +722,7 @@ fn (g &Gen) initial_param_slot(local int, next int, typ ssa.TypeID, alignment in
 	id := store.operands[0]
 	arg := g.m.values[id]
 	if arg.kind != .argument || arg.typ != typ || arg.index < 0 || arg.index >= g.param_uses.len
-		|| g.param_uses[arg.index] != 1 {
+		|| g.param_uses[arg.index].count != 1 {
 		return none
 	}
 	off := g.stack_slot(id) or { return none }
@@ -2426,6 +2436,9 @@ fn (mut g Gen) load_val(val_id int, reg int) int {
 	}
 	home := g.value_home_reg(val_id)
 	if home != 0 {
+		if home <= 8 {
+			return home - 1
+		}
 		if is_float_home(home) {
 			g.emit32(asm_fmov_x_d(Reg(reg), float_home_reg(home)))
 			return reg

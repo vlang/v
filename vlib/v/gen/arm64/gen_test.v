@@ -504,3 +504,35 @@ fn test_c_variadic_argument_registers_follow_target_abi() {
 		assert (asm_fmov_d_x(0, Reg(9)) in words) == (target_os == 'linux')
 	}
 }
+
+fn test_scalar_arguments_stay_in_registers_only_until_a_call() {
+	for with_call in [false, true] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		f := m.new_function('sum', word)
+		block := m.add_block(f, 'entry')
+		a := m.add_value(.argument, word, 'a', 0)
+		b := m.add_value(.argument, word, 'b', 1)
+		m.func_add_param(f, a)
+		m.func_add_param(f, b)
+		if with_call {
+			callee := m.new_function('other', word)
+			ref := m.add_value(.func_ref, word, 'other', callee)
+			m.add_instr(.call, block, word, [ref, b, a])
+		}
+		sum := m.add_instr(.add, block, word, [a, b])
+		m.add_instr(.ret, block, ssa.TypeID(0), [sum])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		if with_call {
+			assert g.value_home_reg(a) == 0
+			assert g.value_home_reg(b) == 0
+		} else {
+			assert (g.stack_slot(a) or { 0 }) == 0
+			assert (g.stack_slot(b) or { 0 }) == 0
+			assert asm_add_reg(Reg(14), Reg(0), Reg(1)) in g.text_words
+			assert asm_str_imm(Reg(0), sp, 1) !in g.text_words
+			assert asm_str_imm(Reg(1), sp, 0) !in g.text_words
+		}
+	}
+}
