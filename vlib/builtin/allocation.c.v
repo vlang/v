@@ -95,15 +95,6 @@ pub fn malloc(n int) &u8 {
 	} else if n == 0 {
 		return &u8(unsafe { nil })
 	}
-	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
-		$if builtin_arena ? {
-			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) == 0) {
-				return cu_alloc(n)
-			}
-		} $else {
-			return cu_alloc(n)
-		}
-	}
 	mut res := &u8(unsafe { nil })
 	$if !prealloc && !no_builtin_arena ? {
 		// A scoped arena of the current thread (see arena_notd_no_builtin_arena.c.v)
@@ -114,6 +105,9 @@ pub fn malloc(n int) &u8 {
 				return res
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
 	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
@@ -163,15 +157,6 @@ pub fn malloc_noscan(n int) &u8 {
 	if n < 0 {
 		_memory_panic(@FN, n)
 	}
-	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
-		$if builtin_arena ? {
-			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) == 0) {
-				return cu_alloc(n)
-			}
-		} $else {
-			return cu_alloc(n)
-		}
-	}
 	mut res := &u8(unsafe { nil })
 	$if !prealloc && !no_builtin_arena ? {
 		if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
@@ -180,6 +165,9 @@ pub fn malloc_noscan(n int) &u8 {
 				return res
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
 	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
@@ -294,6 +282,9 @@ pub fn malloc_uncollectable(n int) &u8 {
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
+	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
 	} $else $if vgc ? {
@@ -338,15 +329,6 @@ pub fn v_realloc(b &u8, n int) &u8 {
 	$if trace_realloc ? {
 		C.fprintf(C.stderr, c'v_realloc %6d\n', n)
 	}
-	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
-		$if builtin_arena ? {
-			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) == 0) {
-				return cu_realloc(b, n)
-			}
-		} $else {
-			return cu_realloc(b, n)
-		}
-	}
 	mut new_ptr := &u8(unsafe { nil })
 	$if !prealloc && !no_builtin_arena ? {
 		// Arena memory never reaches the C allocator; see arena_realloc.
@@ -356,6 +338,9 @@ pub fn v_realloc(b &u8, n int) &u8 {
 				return new_ptr
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_realloc(b, n)
 	}
 	$if prealloc {
 		if !prealloc_heap_active() {
@@ -524,15 +509,6 @@ fn vcalloc_scoped_impl(n int, use_arena bool, use_prealloc bool, can_fail bool) 
 	} else if n == 0 {
 		return &u8(unsafe { nil })
 	}
-	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
-		$if builtin_arena ? {
-			if !use_arena || _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) == 0) {
-				return cu_calloc(n)
-			}
-		} $else {
-			return cu_calloc(n)
-		}
-	}
 	$if !prealloc && !no_builtin_arena ? {
 		if use_arena && _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
 			arena_ptr := g_arena_alloc_hook(n, 0)
@@ -542,6 +518,9 @@ fn vcalloc_scoped_impl(n int, use_arena bool, use_prealloc bool, can_fail bool) 
 				return arena_ptr
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_calloc(n, can_fail)
 	}
 	$if prealloc {
 		if use_prealloc {
@@ -703,7 +682,7 @@ fn free_impl(ptr voidptr, use_prealloc bool) {
 		// the block to the C allocator, and it mirrors where _ht_alloc fires, so
 		// report the free here (after the nil / none__ / nop / GC guards above).
 		_ht_free(ptr)
-		$if checked_unsafe ? {
+		$if checked_unsafe && !prealloc ? {
 			cu_free(ptr)
 		} $else $if freestanding {
 			unsafe { __free(ptr) }
@@ -824,6 +803,9 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 				return C.memcpy(arena_ptr, src, sz)
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return C.memcpy(cu_alloc_aligned(n, align, false), src, sz)
 	}
 	mut res := &u8(unsafe { nil })
 	$if prealloc {
