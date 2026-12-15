@@ -59,7 +59,7 @@ fn test_block_header_from_round_trips_every_known_byte() {
 fn test_block_header_from_rejects_unknown_bytes() {
 	// A NUL byte is what a data block carries at offset 156, which is why an
 	// unknown typeflag has to be tolerated.
-	for raw in [u8(0), `7`, `9`, `a`, `x`, `z`, 255] {
+	for raw in [u8(0), `7`, `9`, `a`, `x`, `z`, 255]! {
 		mut failed := false
 		BlockHeader.from(raw) or { failed = true }
 		assert failed, 'BlockHeader.from(${raw}) should fail'

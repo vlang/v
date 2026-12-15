@@ -10,8 +10,14 @@ fn start_listening(mut s Server) !int {
 	spawn fn [mut s] () {
 		s.listen() or { panic('websocket server could not listen, err: ${err}') }
 	}()
+	timer := time.new_stopwatch()
+	mut delay := time.millisecond
 	for s.get_state() != .open {
-		time.sleep(10 * time.millisecond)
+		if timer.elapsed() >= 3 * time.second {
+			return error('websocket server did not start on ${s.listen_address()}')
+		}
+		time.sleep(delay)
+		delay = 10 * time.millisecond
 	}
 	addr := s.ls.addr()!
 	return int(addr.port()!)

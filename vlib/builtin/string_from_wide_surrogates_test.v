@@ -64,7 +64,7 @@ const wide_cases = [
 fn test_string_from_wide2_decodes_surrogate_pairs() {
 	for c in wide_cases {
 		s := unsafe { string_from_wide2(c.units.data, c.units.len) }
-		assert s.bytes().hex() == c.hex, c.units.str()
+		assert s.hex() == c.hex, c.units.str()
 	}
 }
 
@@ -73,15 +73,15 @@ fn test_string_from_wide_decodes_surrogate_pairs() {
 		mut terminated := c.units.clone()
 		terminated << u16(0)
 		s := unsafe { string_from_wide(terminated.data) }
-		assert s.bytes().hex() == c.hex, c.units.str()
+		assert s.hex() == c.hex, c.units.str()
 	}
 }
 
 fn test_string_from_wide2_stops_at_the_given_length() {
 	units := [u16(`a`), 0xd83d, 0xde00, u16(`b`)]
 	// The low surrogate is outside of the given length: the high one is unpaired.
-	assert unsafe { string_from_wide2(units.data, 2) }.bytes().hex() == '61eda0bd'
-	assert unsafe { string_from_wide2(units.data, 3) }.bytes().hex() == '61f09f9880'
+	assert unsafe { string_from_wide2(units.data, 2) }.hex() == '61eda0bd'
+	assert unsafe { string_from_wide2(units.data, 3) }.hex() == '61f09f9880'
 	assert unsafe { string_from_wide2(units.data, 4) } == 'a😀b'
 }
 

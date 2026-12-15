@@ -72,6 +72,9 @@ const process_poll_interval = 5 * time.millisecond
 const default_client_name = 'v.mcp'
 const default_client_version = 'dev'
 
+// default_max_stdio_frame_bytes is the default inbound stdio frame limit (16 MiB).
+pub const default_max_stdio_frame_bytes = 16 * 1024 * 1024
+
 // ResponseError is the JSON-RPC error payload used by MCP responses.
 pub struct ResponseError {
 pub:
@@ -353,6 +356,9 @@ pub mut:
 	}
 	capabilities     string = '{}'
 	headers          map[string]string
+	// max_stdio_frame_bytes limits inbound stdio bytes before the LF delimiter.
+	// Nonpositive values use the default.
+	max_stdio_frame_bytes int = default_max_stdio_frame_bytes
 	// stateless_2026 selects the sessionless 2026-07-28 client: no initialize
 	// handshake, every request carries its version in `_meta`, and the HTTP
 	// transport adds the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`
@@ -415,7 +421,7 @@ pub fn connect_http(url string, config ClientConfig) !Client {
 
 // connect_stdio creates an MCP client that talks to a local stdio server process.
 pub fn connect_stdio(command string, args []string, config ClientConfig) !Client {
-	transport := new_process_transport(command, args)!
+	transport := new_process_transport(command, args, config.max_stdio_frame_bytes)!
 	return new_client(transport, config)
 }
 
@@ -950,22 +956,6 @@ fn encode_initialize_params(params InitializeParams) string {
 	return '{"protocolVersion":${json.encode(params.protocol_version)},"capabilities":${normalize_capabilities(params.capabilities)},"clientInfo":${json.encode(params.client_info)}}'
 }
 
-struct NoFrameError {}
-
-fn (err NoFrameError) msg() string {
-	return 'no complete frame available'
-}
-
-fn (err NoFrameError) code() int {
-	return 0
-}
-
-// FrameExtraction holds a single stdio message and the unconsumed buffer remainder.
-struct FrameExtraction {
-	message   string
-	remaining string
-}
-
 // DiscoverResult is what `server/discover` answers with: the revisions the
 // server speaks and the capabilities it offers.
 pub struct DiscoverResult {
@@ -1130,10 +1120,10 @@ fn (mut transport HttpTransport) close() {
 struct ProcessTransport {
 mut:
 	process &os.Process
-	buffer  string
+	framer  StdioFramer
 }
 
-fn new_process_transport(command string, args []string) !ProcessTransport {
+fn new_process_transport(command string, args []string, max_frame_bytes int) !ProcessTransport {
 	if command == '' {
 		return error('mcp.connect_stdio: empty command')
 	}
@@ -1143,6 +1133,7 @@ fn new_process_transport(command string, args []string) !ProcessTransport {
 	process.run()
 	return ProcessTransport{
 		process: process
+		framer:  new_stdio_framer(max_frame_bytes)
 	}
 }
 
@@ -1152,34 +1143,21 @@ fn (mut transport ProcessTransport) send(message string) ! {
 
 fn (mut transport ProcessTransport) receive() !string {
 	for {
-		frame := try_extract_stdio_message(transport.buffer) or {
-			if err.msg() != NoFrameError{}.msg() {
-				return err
-			}
-			FrameExtraction{}
+		message := transport.framer.next()!
+		if message != '' {
+			return message
 		}
-		if frame.message.len != 0 {
-			transport.buffer = frame.remaining
-			return frame.message
-		}
-		if transport.process.is_pending(.stdout) {
-			chunk := transport.process.stdout_read()
-			if chunk.len != 0 {
-				transport.buffer += chunk
-				continue
-			}
+		chunk := transport.process.stdout_read()
+		if chunk != '' {
+			transport.framer.chunk = chunk.bytes()
+			continue
 		}
 		if !transport.process.is_alive() {
-			transport.buffer += transport.process.stdout_slurp()
-			frame_after_exit := try_extract_stdio_message(transport.buffer) or {
-				if err.msg() != NoFrameError{}.msg() {
-					return err
-				}
-				FrameExtraction{}
-			}
-			if frame_after_exit.message.len != 0 {
-				transport.buffer = frame_after_exit.remaining
-				return frame_after_exit.message
+			// A last write can land between the first read and the exit check.
+			chunk_after_exit := transport.process.stdout_read()
+			if chunk_after_exit != '' {
+				transport.framer.chunk = chunk_after_exit.bytes()
+				continue
 			}
 			stderr_output := transport.process.stderr_slurp().trim_space()
 			if stderr_output.len != 0 {
@@ -1299,28 +1277,82 @@ fn encode_stdio_message(message string) string {
 	return message.replace('\r', '').replace('\n', '') + '\n'
 }
 
-// try_extract_stdio_message consumes the next newline-delimited frame from
-// `buffer`, returning the message body without its trailing newline.
-fn try_extract_stdio_message(buffer string) !FrameExtraction {
-	newline := buffer.index('\n') or { return NoFrameError{} }
-	mut end := newline
-	if end > 0 && buffer[end - 1] == `\r` {
-		end--
-	}
-	message := buffer[..end].trim_space()
-	remaining := if newline + 1 >= buffer.len { '' } else { buffer[newline + 1..] }
-	if message.len == 0 {
-		return try_extract_stdio_message(remaining) or {
-			if err.msg() == NoFrameError{}.msg() {
-				return NoFrameError{}
-			}
-			err
+struct StdioFramer {
+	max_frame_bytes int
+mut:
+	chunk       []u8
+	offset      int
+	pending     []u8
+	frame_bytes int
+	discarding  bool
+}
+
+fn new_stdio_framer(max_frame_bytes int) StdioFramer {
+	return StdioFramer{
+		max_frame_bytes: if max_frame_bytes > 0 {
+			max_frame_bytes
+		} else {
+			default_max_stdio_frame_bytes
 		}
 	}
-	return FrameExtraction{
-		message:   message
-		remaining: remaining
+}
+
+// next scans the current chunk once. An empty result means the caller can
+// supply another chunk; after an oversized frame, skip through its delimiter.
+fn (mut f StdioFramer) next() !string {
+	for f.offset < f.chunk.len {
+		mut start := f.offset
+		for f.offset < f.chunk.len && f.chunk[f.offset] != `\n` {
+			f.offset++
+		}
+		end := f.offset
+		complete := end < f.chunk.len
+		if complete {
+			f.offset++
+		}
+		if f.discarding {
+			f.discarding = !complete
+			continue
+		}
+		if end - start > f.max_frame_bytes - f.frame_bytes {
+			f.pending.clear()
+			f.frame_bytes = 0
+			f.discarding = !complete
+			return ResponseError{
+				code:    invalid_request.code
+				message: 'mcp.stdio: frame exceeds ${f.max_frame_bytes} bytes'
+			}
+		}
+		f.frame_bytes += end - start
+		if f.pending.len == 0 {
+			for start < end && is_stdio_space(f.chunk[start]) {
+				start++
+			}
+		}
+		if start < end {
+			f.pending << f.chunk[start..end]
+		}
+		if complete {
+			f.frame_bytes = 0
+			mut trimmed_end := f.pending.len
+			for trimmed_end > 0 && is_stdio_space(f.pending[trimmed_end - 1]) {
+				trimmed_end--
+			}
+			if trimmed_end > 0 {
+				f.pending.trim(trimmed_end)
+				message := f.pending.bytestr()
+				f.pending.clear()
+				return message
+			}
+		}
 	}
+	f.chunk = []
+	f.offset = 0
+	return ''
+}
+
+fn is_stdio_space(b u8) bool {
+	return b == ` ` || (b >= `\t` && b <= `\r`)
 }
 
 fn encode_id[I](id I) string {

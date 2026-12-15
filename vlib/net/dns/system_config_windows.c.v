@@ -61,7 +61,10 @@ fn system_config() !ResolvConf {
 	$if i386 {
 		return error('not supported on 32-bit x86 Windows')
 	}
-	library := C.LoadLibraryW('iphlpapi.dll'.to_wide())
+	library_name := 'iphlpapi.dll'.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(library_name) } }
+	library := C.LoadLibraryW(library_name)
 	if library == unsafe { nil } {
 		return error('cannot load iphlpapi.dll')
 	}
