@@ -63,6 +63,11 @@ fn test_project_sibling_modules_keep_local_priority_and_project_boundaries() {
 	assert resolve_project_or_pref_module_path_cached(prefs, 'config', importer, project,
 		mut cache) == local
 
+	// The importer itself is not a sibling. The nested config module can
+	// explicitly import the standard config module by its short name.
+	assert resolve_project_or_pref_module_path_cached(prefs, 'config', os.join_path(local,
+		'config.v'), project, mut cache) == stdlib
+
 	// A manifest or boundary on the entry module must not promote a separate
 	// project outside it ahead of the standard library.
 	for marker in ['v.mod', '.git', '.hg', '.svn', pref.module_search_stop_marker] {
