@@ -3,7 +3,7 @@ module arm64
 import v.ssa
 import os
 
-fn arm64_constant_shift_words(op ssa.OpCode, width int, unsigned bool, count string) []u32 {
+fn arm64_constant_rhs_words(op ssa.OpCode, width int, unsigned bool, count string) []u32 {
 	mut m := ssa.Module.new()
 	typ := if unsigned { m.type_store.get_uint(width) } else { m.type_store.get_int(width) }
 	count_type := m.type_store.get_int(64)
@@ -21,23 +21,55 @@ fn arm64_constant_shift_words(op ssa.OpCode, width int, unsigned bool, count str
 	return g.text_words
 }
 
+fn test_logical_immediate_masks() {
+	for width in [2, 4, 8, 16, 32, 64] {
+		for ones in 1 .. width {
+			for rotation in 0 .. width {
+				mut mask := u64(0)
+				for bit in 0 .. 64 {
+					if (bit + rotation) % width < ones {
+						mask |= u64(1) << bit
+					}
+				}
+				fields := logical_imm_bits(mask) or { panic('unrecognized mask ${mask:x}') }
+				assert fields >> 22 == u32(width == 64)
+				assert (fields >> 16) & 63 == rotation
+				assert (fields >> 10) & 63 == (64 - width * 2 + ones - 1) & 63
+			}
+		}
+	}
+	for mask in [u64(0), ~u64(0), 0x1234, 0x11, 0x5555555555555551] {
+		assert logical_imm_bits(mask) == none
+	}
+}
+
+fn test_constant_logical_ops_emit_immediates() {
+	for i, op in [ssa.OpCode.and_, .or_, .xor] {
+		mask := ['255', '1', '0x5555555555555555'][i]
+		word := [u32(0x92401d08), 0xb2400108, 0xd200f108][i]
+		assert arm64_constant_rhs_words(op, 64, true, mask) == [u32(0xf85f83a8), word, 0xf81f03a8]
+		assert instruction_writes_rd(word)
+	}
+	assert arm64_constant_rhs_words(.and_, 64, true, '0x1234').len == 4
+}
+
 fn test_constant_integer_shifts_emit_immediate_instructions() {
 	// ldur x8, [x29, #-8]; lsl/asr/lsr x8, x8, #17; stur x8, [x29, #-16]
 	for i, op in [ssa.OpCode.shl, .ashr, .lshr] {
 		shift := [u32(0xd36fb908), 0x9351fd08, 0xd351fd08][i]
-		assert arm64_constant_shift_words(op, 64, false, '17') == [u32(0xf85f83a8), shift, 0xf81f03a8]
+		assert arm64_constant_rhs_words(op, 64, false, '17') == [u32(0xf85f83a8), shift, 0xf81f03a8]
 	}
 }
 
 fn test_constant_left_shift_wraps_to_byte_width() {
 	// ldur; lsl x8, x8, #7; sxtb/ubfx; stur
-	assert arm64_constant_shift_words(.shl, 8, false, '7') == [u32(0xf85f83a8), 0xd379e108, 0x93401d08,
+	assert arm64_constant_rhs_words(.shl, 8, false, '7') == [u32(0xf85f83a8), 0xd379e108, 0x93401d08,
 		0xf81f03a8]
-	assert arm64_constant_shift_words(.shl, 8, true, '7') == [u32(0xf85f83a8), 0xd379e108, 0xd3401d08,
+	assert arm64_constant_rhs_words(.shl, 8, true, '7') == [u32(0xf85f83a8), 0xd379e108, 0xd3401d08,
 		0xf81f03a8]
 	// movz x8, #0; stur x8, [x29, #-16]
 	for count in ['8', '64', '-1'] {
-		assert arm64_constant_shift_words(.shl, 8, false, count) == [u32(0xd2800008), 0xf81f03a8]
+		assert arm64_constant_rhs_words(.shl, 8, false, count) == [u32(0xd2800008), 0xf81f03a8]
 	}
 }
 
@@ -115,6 +147,24 @@ fn test_sparse_codegen_slots_only_store_current_function_ids() {
 	assert g.block_offset(0) == none
 }
 
+fn test_local_address_selects_single_frame_relative_instruction() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new(m)
+	g.stack_size = 16384
+	g.transient_stack_size = 32
+	g.emit_lea_fp(8, -4095)
+	g.emit_lea_fp(9, -8192)
+	g.emit_lea_fp(10, -16376)
+	g.emit_lea_fp(11, -4097)
+	assert g.text_words == [
+		asm_sub_imm(Reg(8), fp, 4095),
+		asm_sub_imm_lsl12(Reg(9), fp, 2),
+		asm_add_imm(Reg(10), sp, 40),
+		asm_add_imm_lsl12(Reg(11), sp, 3),
+		asm_add_imm(Reg(11), Reg(11), 31),
+	]
+}
+
 fn test_zero_aggregate_uses_address_fallback_past_immediate_range() {
 	mut m := ssa.Module.new()
 	i64_type := m.type_store.get_int(64)
@@ -176,6 +226,31 @@ fn test_scalar_arguments_stay_in_registers_only_until_a_call() {
 			assert asm_str_imm(Reg(1), sp, 0) !in g.text_words
 		}
 	}
+}
+
+fn test_indirect_return_pairs_words_and_copies_tail() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	typ := m.type_store.get_tuple([word, word, word])
+	func_id := m.new_function('identity', typ)
+	block := m.add_block(func_id, 'entry')
+	arg := m.add_value(.argument, typ, 'value', 0)
+	m.func_add_param(func_id, arg)
+	ret := m.add_instr(.ret, block, ssa.TypeID(0), [arg])
+	mut g := Gen.new(m)
+	g.reset_value_slots(&m.funcs[func_id])
+	g.stack_size = 32
+	g.cur_func_ret_type = typ
+	g.cur_func_sret_offset = -8
+	g.set_stack_slot(arg, -32)
+	g.gen_instr(ret)
+	assert g.text_words[..5] == [
+		asm_ldr_imm(Reg(9), sp, 3),
+		asm_ldp_offset(Reg(10), Reg(11), fp, -4),
+		asm_stp_offset(Reg(10), Reg(11), Reg(9), 0),
+		asm_ldr_imm(Reg(10), sp, 2),
+		asm_str_imm(Reg(10), Reg(9), 2),
+	]
 }
 
 fn test_global_string_load_copies_both_words() {
@@ -535,4 +610,29 @@ fn test_c_variadic_argument_registers_follow_target_abi() {
 		}
 		assert (asm_fmov_d_x(0, Reg(9)) in words) == (target_os == 'linux')
 	}
+}
+
+fn test_argument_spill_pairs_respect_float_and_stack_arguments() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	float_type := m.type_store.get_float(64)
+	f := m.new_function('mixed_args', word)
+	block := m.add_block(f, 'entry')
+	mut last := ssa.ValueID(0)
+	for i in 0 .. 10 {
+		typ := if i == 1 { float_type } else { word }
+		last = m.add_value(.argument, typ, 'arg${i}', i)
+		m.func_add_param(f, last)
+	}
+	m.add_instr(.ret, block, ssa.TypeID(0), [last])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	// The float separates x0 and x1. The ninth integer arrives on the stack.
+	assert asm_str_imm(Reg(0), sp, 9) in g.text_words
+	assert asm_fmov_x_d(Reg(8), 0) in g.text_words
+	assert asm_stp_offset(Reg(2), Reg(1), fp, -4) in g.text_words
+	assert asm_stp_offset(Reg(4), Reg(3), fp, -6) in g.text_words
+	assert asm_stp_offset(Reg(6), Reg(5), fp, -8) in g.text_words
+	assert asm_str_imm(Reg(7), sp, 1) in g.text_words
+	assert asm_ldr_imm(Reg(8), fp, 2) in g.text_words
 }

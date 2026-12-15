@@ -9070,10 +9070,12 @@ fn (mut b Builder) generate_wyhash64_body(func_id int) {
 
 // wymum_pair_inline supports wymum pair inline handling for Builder.
 fn (mut b Builder) wymum_pair_inline(block_id BlockID, a ValueID, b_val ValueID) (ValueID, ValueID) {
+	lo := b.block_instr2(.mul, block_id, b.i64_type, a, b_val)
+	if b.m.target.arch == 'arm64' {
+		return lo, b.block_instr2(.umulh, block_id, b.i64_type, a, b_val)
+	}
 	mask32 := b.m.get_or_add_const(b.i64_type, '4294967295')
 	c32 := b.m.get_or_add_const(b.i64_type, '32')
-
-	lo := b.block_instr2(.mul, block_id, b.i64_type, a, b_val)
 
 	x0 := b.block_instr2(.and_, block_id, b.i64_type, a, mask32)
 	x1 := b.block_instr2(.lshr, block_id, b.i64_type, a, c32)
@@ -13265,9 +13267,12 @@ fn (mut b Builder) wide_integer_complement(value ValueID) ValueID {
 }
 
 // u64_mul_high returns the high 64 bits of the 128-bit product of two u64
-// values, from four 32-bit partial products.
+// values. Targets without UMULH use four 32-bit partial products.
 fn (mut b Builder) u64_mul_high(x ValueID, y ValueID) ValueID {
 	u64t := b.u64_type
+	if b.m.target.arch == 'arm64' {
+		return b.emit2(.umulh, u64t, x, y)
+	}
 	mask := b.m.get_or_add_const(u64t, '4294967295')
 	thirty_two := b.m.get_or_add_const(u64t, '32')
 	x0 := b.emit2(.and_, u64t, x, mask)
@@ -18271,17 +18276,16 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 	if node.children_count < 2 {
 		return b.m.get_or_add_const(b.i64_type, '0')
 	}
-	bounds_len := b.index_bounds_len(&node, base, base_typ)
+	header := b.index_header(&node, base, base_typ)
 	index := b.build_expr(b.a.child(&node, 1))
 	if base_typ == b.str_type {
-		if length := bounds_len {
+		if length := header.length {
 			b.emit_index_bounds_check(index, length, .string_at)
 		}
 		data := b.load_struct_field_from_value(base, b.str_type, 'str')
 		elem_ptr := b.emit2(.add, b.m.type_store.get_ptr(b.u8_type), data, index)
 		return b.emit1(.load, b.u8_type, elem_ptr)
 	}
-	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	map_type_name := b.expr_type_name_for_map(base_id)
 	if flat.source_type_shape(map_type_name).has(.map_type) {
 		key_type_name, val_type_name := map_type_parts(map_type_name)
@@ -18292,9 +18296,8 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 		}
 	}
 	if fixed_elem_type_name := b.indexed_fixed_array_elem_type_name(base_id) {
-		b.emit_array_value_bounds_check(bounds_len, index, .array_get)
-		fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
-		elem_ptr := b.emit3(.call, ptr_i8, fn_ref, base, index)
+		b.emit_array_value_bounds_check(header.length, index, .array_get)
+		elem_ptr := b.array_index_address(header, base, index)
 		return b.emit1(.bitcast, b.resolve_type(fixed_elem_type_name), elem_ptr)
 	}
 	if base_typ > 0 && base_typ < b.m.type_store.types.len {
@@ -18320,9 +18323,8 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 			return b.emit1(.load, elem_type, elem_ptr)
 		}
 	}
-	b.emit_array_value_bounds_check(bounds_len, index, .array_get)
-	fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
-	elem_ptr := b.emit3(.call, ptr_i8, fn_ref, base, index)
+	b.emit_array_value_bounds_check(header.length, index, .array_get)
+	elem_ptr := b.array_index_address(header, base, index)
 	elem_type := b.index_elem_type(id, node)
 	typed_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(elem_type), elem_ptr)
 	return b.emit1(.load, elem_type, typed_ptr)
@@ -18458,10 +18460,10 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 	}
 	base := b.build_expr(base_id)
 	base_typ := b.value_type(base)
-	bounds_len := b.index_bounds_len(&node, base, base_typ)
+	header := b.index_header(&node, base, base_typ)
 	index := b.build_expr(b.a.child(&node, 1))
 	if base_typ == b.str_type {
-		if length := bounds_len {
+		if length := header.length {
 			b.emit_index_bounds_check(index, length, .string_at)
 		}
 		data := b.load_struct_field_from_value(base, b.str_type, 'str')
@@ -18495,12 +18497,20 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 			return b.emit2(.add, base_typ, base, offset)
 		}
 	}
-	b.emit_array_value_bounds_check(bounds_len, index, check_kind)
-	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
-	fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
-	elem_ptr := b.emit3(.call, ptr_i8, fn_ref, base, index)
+	b.emit_array_value_bounds_check(header.length, index, check_kind)
+	elem_ptr := b.array_index_address(header, base, index)
 	elem_type := b.index_elem_type(id, node)
 	return b.emit1(.bitcast, b.m.type_store.get_ptr(elem_type), elem_ptr)
+}
+
+fn (mut b Builder) array_index_address(header IndexHeader, base ValueID, index ValueID) ValueID {
+	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
+	if header.data != 0 {
+		offset := b.emit2(.mul, b.i64_type, index, header.element_size)
+		return b.emit2(.add, ptr_i8, header.data, offset)
+	}
+	fn_ref := b.m.add_value(.func_ref, ptr_i8, 'array_get', b.runtime_fn_id('array_get'))
+	return b.emit3(.call, ptr_i8, fn_ref, base, index)
 }
 
 fn (b &Builder) fixed_array_expr_type_name(id flat.NodeId) ?u32 {

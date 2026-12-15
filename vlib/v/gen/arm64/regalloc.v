@@ -250,9 +250,15 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			if instr.op == .inline_asm {
 				return 0
 			}
-			if instr.op in [.call, .call_indirect, .call_sret, .atomic_load, .atomic_store,
-				.atomic_xchg, .atomic_add, .atomic_sub, .cmpxchg] {
-				g.ra_clobbers << pos
+			// Even positions separate operand reads from result writes. Calls
+			// clobber x14-x17 only between those events. Atomic retry loops
+			// also need their operands intact while using x14-x16 as scratch.
+			if instr.op in [.call, .call_indirect, .call_sret] {
+				g.ra_clobbers << 2 * pos
+			} else if instr.op in [.atomic_load, .atomic_store, .atomic_xchg, .atomic_add, .atomic_sub,
+				.cmpxchg] {
+				g.ra_clobbers << 2 * pos - 1
+				g.ra_clobbers << 2 * pos + 1
 			}
 			if bi == 0 && g.ra_clobbers.len == 0 {
 				entry_prefix = pos + 1
@@ -348,10 +354,10 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			g.ra_floats << iv
 			continue
 		}
-		for clobber < g.ra_clobbers.len && g.ra_clobbers[clobber] < iv.start {
+		for clobber < g.ra_clobbers.len && g.ra_clobbers[clobber] <= 2 * iv.start {
 			clobber++
 		}
-		if !iv.crosses && (clobber == g.ra_clobbers.len || iv.end < g.ra_clobbers[clobber]) {
+		if !iv.crosses && (clobber == g.ra_clobbers.len || 2 * iv.end <= g.ra_clobbers[clobber]) {
 			mut assigned := false
 			for i in 0 .. busy_until.len {
 				if busy_until[i] <= iv.start {
@@ -697,6 +703,8 @@ fn instruction_writes_rd(word u32) bool {
 		// add, sub, and, orr, eor, mul, variable shifts, div, csel/cset,
 		// sign and zero extends
 		0x8b, 0xcb, 0x0b, 0x4b, 0x8a, 0xaa, 0xca, 0x9b, 0x9a, 0x93, 0x53, 0xd3, 0x91, 0xd1 { true }
+		// Logical immediates share their top byte with move-wide instructions.
+		0x92, 0xb2, 0xd2 { word & (1 << 23) == 0 }
 		// ldr x, w, h, b (unsigned offset)
 		0xf9 { word & (1 << 22) != 0 }
 		// Include sign-extending loads. Only opc=00 is a store here.
