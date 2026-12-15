@@ -97,6 +97,24 @@ fn test_string_indexes_use_checked_helpers_without_narrowing() {
 	}
 }
 
+fn test_narrow_string_index_does_not_keep_wide_formatters() {
+	os.mkdir_all(index_codegen_root)!
+	path := os.join_path(index_codegen_root, 'narrow.v')
+	c_path := os.join_path(index_codegen_root, 'narrow.c')
+	os.write_file(path, '
+fn byte_at(s string, i int) u8 { return s[i] }
+fn main() { println(byte_at("abc", 1)) }
+')!
+	compiler := os.getenv_opt('V3_TEST_UNIT_SHARED_V3') or { @VEXE }
+	compiled := os.exec([compiler, '-gc', 'none', '-nocache', '-o', c_path, path])
+	assert compiled.exit_code == 0, compiled.output
+	generated := os.read_file(c_path)!
+	assert generated.contains('string__at(s, i)')
+	for name in ['string__at_i128(', 'string__at_u128(', 'u128__str('] {
+		assert !generated.contains(name), name
+	}
+}
+
 // The 0.5.2 compatibility compiler (launch_v1 fallback) checks the current
 // vlib but has no i128/u128 types: its checker rejects any unguarded builtin
 // declaration mentioning them. Files selected only with -d v3_backend stay
