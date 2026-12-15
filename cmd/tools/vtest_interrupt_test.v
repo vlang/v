@@ -19,6 +19,15 @@ fn process_is_alive(pid int) bool {
 	return result.exit_code == 0 && state != '' && !state.starts_with('Z')
 }
 
+fn interrupt_process_group(pid int) os.Result {
+	$if openbsd {
+		// OpenBSD parses every argument after the signal as a process ID.
+		return os.exec(['/bin/kill', '-INT', '-${pid}'])
+	} $else {
+		return os.exec(['/bin/kill', '-INT', '--', '-${pid}'])
+	}
+}
+
 fn run_v_test(args []string, env map[string]string) (os.Result, time.Duration) {
 	mut cmd_args := [vexe, '-silent', 'test']
 	cmd_args << args
@@ -99,7 +108,7 @@ fn test_interrupting_the_runner_ends_the_tests_it_started() {
 	}
 	assert child_pid > 0 && test_pid > 0, 'the test did not start: ${runner.stdout_slurp()}'
 	assert process_is_alive(test_pid) && process_is_alive(child_pid)
-	interrupt := os.exec(['/bin/kill', '-INT', '--', '-${runner.pid}'])
+	interrupt := interrupt_process_group(runner.pid)
 	assert interrupt.exit_code == 0, interrupt.output
 	mut runner_gone := false
 	for _ in 0 .. 100 {
@@ -122,13 +131,14 @@ fn test_interrupting_the_runner_ends_the_tests_it_started() {
 	assert left.len == 0, 'still running after the runner was interrupted: ${left} (the test is ${test_pid}, its child ${child_pid})'
 }
 
-// A fork() that holds the runner right after it has started the test: once the child of the
-// fork has become the test program and the test has started its own child, it says so and
+// Hold the runner after either process creation path starts the test. Once the test
+// has started its own child, the shim signals that it is ready and
 // waits to be released. The runner is then interrupted when it has a test running that it has
-// not yet noted anywhere. Other forks (the compiler's) pass through. It changes no result.
+// not yet noted anywhere. Other processes pass through. It changes no result.
 const holding_fork_source = '#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -158,33 +168,30 @@ static int program_of(pid_t pid, char *program, size_t size) {
 	return 1;
 }
 
-pid_t fork(void) {
-	pid_t (*real_fork)(void) = dlsym(RTLD_NEXT, "fork");
-	pid_t pid = real_fork();
+/* Only fork needs to wait for exec. The command line can be empty during exec. */
+static int fork_started_test(pid_t pid, const char *name) {
+	char own[4096], other[4096];
+	if (!program_of(getpid(), own, sizeof(own))) {
+		return 0;
+	}
+	for (int i = 0; i < 500; i++) {
+		if (program_of(pid, other, sizeof(other)) && strcmp(own, other) != 0) {
+			return strstr(other, name) != 0;
+		}
+		short_pause();
+	}
+	return 0;
+}
+
+static void hold_test(pid_t pid, const char *program) {
 	const char *hold = getenv("VTEST_SPAWN_HOLD");
 	const char *name = getenv("VTEST_SPAWN_HOLD_NAME");
 	const char *ready = getenv("VTEST_SPAWN_HOLD_READY");
 	if (pid <= 0 || !hold || !name || !ready) {
-		return pid;
+		return;
 	}
-	char own[4096], other[4096];
-	if (!program_of(getpid(), own, sizeof(own))) {
-		return pid;
-	}
-	/* until the child has become another program, it has the command line of this one */
-	int is_the_test = 0;
-	for (int i = 0; i < 500; i++) {
-		if (!program_of(pid, other, sizeof(other))) {
-			return pid;
-		}
-		if (strcmp(own, other) != 0) {
-			is_the_test = strstr(other, name) != 0;
-			break;
-		}
-		short_pause();
-	}
-	if (!is_the_test) {
-		return pid;
+	if (program ? !strstr(program, name) : !fork_started_test(pid, name)) {
+		return;
 	}
 	for (int i = 0; i < 6000 && access(ready, F_OK) != 0; i++) {
 		short_pause();
@@ -200,7 +207,21 @@ pid_t fork(void) {
 	for (int i = 0; i < 60000 && access(path, F_OK) != 0; i++) {
 		short_pause();
 	}
+}
+
+pid_t fork(void) {
+	pid_t (*real_fork)(void) = dlsym(RTLD_NEXT, "fork");
+	pid_t pid = real_fork();
+	if (pid > 0) hold_test(pid, NULL);
 	return pid;
+}
+
+int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
+		const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
+	__typeof__(&posix_spawn) real_spawn = dlsym(RTLD_NEXT, "posix_spawn");
+	int rc = real_spawn(pid, path, actions, attr, argv, envp);
+	if (rc == 0 && pid) hold_test(*pid, path);
+	return rc;
 }
 '
 
@@ -221,7 +242,9 @@ fn test_interrupting_the_runner_while_it_starts_a_test_ends_that_test_too() {
 	shim_source := os.join_path(dir, 'holding_fork.c')
 	shim := os.join_path(dir, 'holding_fork.so')
 	os.write_file(shim_source, holding_fork_source)!
-	shim_build := os.exec([gcc, '-shared', '-fPIC', '-o', shim, shim_source, '-ldl'])
+	// Both the musl runner and its glibc tools inherit LD_PRELOAD. Resolve symbols
+	// from each process so the shim does not require GCC's libc or dynamic loader.
+	shim_build := os.exec([gcc, '-shared', '-fPIC', '-nostdlib', '-o', shim, shim_source])
 	assert shim_build.exit_code == 0, shim_build.output
 	hold := os.join_path(dir, 'hold')
 	os.setenv('VCOLORS', 'never', true)
@@ -255,10 +278,11 @@ fn test_interrupting_the_runner_while_it_starts_a_test_ends_that_test_too() {
 		runner.signal_pgkill()
 		runner.close()
 	}
-	assert held, 'the runner was not held after starting the test: ${runner.stdout_slurp()}'
+	// Reading the live runner's output to EOF here would block the cleanup above.
+	assert held, 'runner ${runner.pid} was not held (test ${test_pid}, child ${child_pid})'
 	assert child_pid > 0 && test_pid > 0
 	assert process_is_alive(test_pid) && process_is_alive(child_pid)
-	interrupt := os.exec(['/bin/kill', '-INT', '--', '-${runner.pid}'])
+	interrupt := interrupt_process_group(runner.pid)
 	assert interrupt.exit_code == 0, interrupt.output
 	// the interrupt has arrived while the runner is held; now the runner goes on
 	time.sleep(300 * time.millisecond)

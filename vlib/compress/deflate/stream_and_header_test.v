@@ -65,7 +65,7 @@ fn (mut w StreamBitWriter) finish() []u8 {
 // fixed_huffman_stream builds a raw DEFLATE stream from fixed-Huffman
 // lit/len symbols. Each entry is `[symbol, distance_symbol]`, with -1 meaning
 // the symbol is a literal that carries no distance code.
-fn fixed_huffman_stream(pairs [][]int) []u8 {
+fn fixed_huffman_stream(pairs [][2]int) []u8 {
 	mut w := StreamBitWriter{}
 	w.write(1, 1) // BFINAL
 	w.write(1, 2) // BTYPE=01, fixed Huffman
@@ -104,6 +104,14 @@ fn stored_block_stream(payloads [][]u8, final_on_last bool) []u8 {
 		out << payload
 	}
 	return out
+}
+
+fn free_stored_block_payloads(payloads [][]u8) {
+	// The stream builder copies each test-owned payload into the stream.
+	for payload in payloads {
+		unsafe { payload.free() }
+	}
+	unsafe { payloads.free() }
 }
 
 // GzipAllFields is a RFC 1952 stream whose header sets FEXTRA, FNAME, FCOMMENT
@@ -190,41 +198,55 @@ fn count_first_chunk_only(chunk []u8, mut acc ChunkAcc) int {
 }
 
 fn test_stored_block_roundtrip() {
-	stored := stored_block_stream([[`a`, `b`, `c`]], true)
-	assert stored == [u8(0x01), 0x03, 0x00, 0xfc, 0xff, `a`, `b`, `c`]
+	payloads := [[u8(`a`), `b`, `c`]]
+	stored := stored_block_stream(payloads, true)
+	free_stored_block_payloads(payloads)
+	expected_encoded := [u8(0x01), 0x03, 0x00, 0xfc, 0xff, `a`, `b`, `c`]
+	assert stored == expected_encoded
 	decoded := decompress(stored)!
-	assert decoded == [u8(`a`), `b`, `c`]
-	// The test owns the encoded and decoded buffers.
+	expected_decoded := [u8(`a`), `b`, `c`]
+	assert decoded == expected_decoded
+	// The test owns the encoded, decoded, and expected buffers.
 	unsafe {
+		expected_encoded.free()
+		expected_decoded.free()
 		stored.free()
 		decoded.free()
 	}
 }
 
 fn test_multiple_stored_blocks_roundtrip() {
-	stored := stored_block_stream([[`h`, `i`], [`!`]], true)
+	payloads := [[u8(`h`), `i`], [u8(`!`)]]
+	stored := stored_block_stream(payloads, true)
+	free_stored_block_payloads(payloads)
 	res := decompress_raw_with_consumed(stored)!
-	assert res.decoded == [u8(`h`), `i`, `!`]
+	expected_decoded := [u8(`h`), `i`, `!`]
+	assert res.decoded == expected_decoded
 	assert res.consumed == stored.len
-	// The test owns the encoded and decoded buffers.
+	// The test owns the encoded, decoded, and expected buffers.
 	unsafe {
+		expected_decoded.free()
 		stored.free()
 		res.decoded.free()
 	}
 }
 
 fn test_decompress_raw_with_consumed_counts_input_bytes() {
-	stored := stored_block_stream([[`h`, `i`], [`!`]], true)
+	payloads := [[u8(`h`), `i`], [u8(`!`)]]
+	stored := stored_block_stream(payloads, true)
+	free_stored_block_payloads(payloads)
 	mut with_junk := []u8{cap: stored.len + 2}
 	with_junk << stored
 	with_junk << u8(0xde)
 	with_junk << u8(0xad)
 	res := decompress_raw_with_consumed(with_junk)!
-	assert res.decoded == [u8(`h`), `i`, `!`]
+	expected_decoded := [u8(`h`), `i`, `!`]
+	assert res.decoded == expected_decoded
 	assert res.consumed == stored.len
 	assert res.consumed < with_junk.len
-	// The test owns the encoded and decoded buffers.
+	// The test owns the encoded, decoded, and expected buffers.
 	unsafe {
+		expected_decoded.free()
 		stored.free()
 		with_junk.free()
 		res.decoded.free()
@@ -233,21 +255,26 @@ fn test_decompress_raw_with_consumed_counts_input_bytes() {
 
 fn test_manual_fixed_huffman_stream_roundtrip() {
 	// 'A' followed by a length 3 / distance 1 match repeats it three more times.
-	stream := fixed_huffman_stream([[0x41, -1], [257, 0]])
-	assert stream == [u8(0x73), 0x04, 0x02, 0x00]
+	pairs := [[0x41, -1]!, [257, 0]!]!
+	stream := fixed_huffman_stream(pairs[..])
+	expected_encoded := [u8(0x73), 0x04, 0x02, 0x00]
+	assert stream == expected_encoded
 	res := decompress_raw_with_consumed(stream)!
-	assert res.decoded == 'AAAA'.bytes()
+	expected_decoded := 'AAAA'.bytes()
+	assert res.decoded == expected_decoded
 	assert res.consumed == stream.len
-	// The test owns the encoded and decoded buffers.
+	// The test owns the encoded and decoded buffers and their expected values.
 	unsafe {
+		expected_encoded.free()
+		expected_decoded.free()
 		stream.free()
 		res.decoded.free()
 	}
 }
 
 fn test_inflate_rejects_bad_stored_block_length() {
-	bad := [u8(0x01), 0x03, 0x00, 0x00, 0x00, `a`, `b`, `c`]
-	decompress(bad) or {
+	bad := [u8(0x01), 0x03, 0x00, 0x00, 0x00, `a`, `b`, `c`]!
+	decompress(bad[..]) or {
 		assert err.msg() == 'inflate: bad stored block length'
 		return
 	}
@@ -263,8 +290,8 @@ fn test_inflate_rejects_reserved_block_type() {
 }
 
 fn test_inflate_rejects_truncated_stored_block() {
-	truncated := [u8(0x01), 0x05, 0x00, 0xfa, 0xff, 0x61]
-	decompress(truncated) or {
+	truncated := [u8(0x01), 0x05, 0x00, 0xfa, 0xff, 0x61]!
+	decompress(truncated[..]) or {
 		assert err.msg() == 'inflate: unexpected end of stream'
 		return
 	}
@@ -273,7 +300,8 @@ fn test_inflate_rejects_truncated_stored_block() {
 
 fn test_inflate_rejects_distance_past_output_start() {
 	// A length/distance pair emitted before any literal exists.
-	stream := fixed_huffman_stream([[257, 0]])
+	pairs := [[257, 0]!]!
+	stream := fixed_huffman_stream(pairs[..])
 	assert stream == [u8(0x03), 0x02, 0x00]
 	decompress(stream) or {
 		assert err.msg() == 'inflate: distance past output start'
@@ -285,7 +313,8 @@ fn test_inflate_rejects_distance_past_output_start() {
 fn test_inflate_rejects_invalid_length_symbol() {
 	// Symbol 286 has no RFC 1951 meaning, although it is a valid code point in
 	// the fixed lit/len tree.
-	stream := fixed_huffman_stream([[286, -1]])
+	pairs := [[286, -1]!]!
+	stream := fixed_huffman_stream(pairs[..])
 	assert stream == [u8(0x1b), 0x03, 0x00]
 	decompress(stream) or {
 		assert err.msg() == 'inflate: invalid length symbol 286'
@@ -309,13 +338,13 @@ fn test_validate_zlib_header_reports_payload_start() {
 
 fn test_validate_zlib_header_rejects_preset_dictionary() {
 	// 0x78bb satisfies (CMF*256+FLG) % 31 == 0 while setting FDICT.
-	preset := [u8(0x78), 0xbb, 0x03, 0x00, 0x00, 0x00, 0x01]
-	if _ := validate_zlib_header(preset) {
+	preset := [u8(0x78), 0xbb, 0x03, 0x00, 0x00, 0x00, 0x01]!
+	if _ := validate_zlib_header(preset[..]) {
 		assert false, 'header should reject a preset dictionary'
 	} else {
 		assert err.msg() == 'invalid zlib stream: preset dictionary not supported'
 	}
-	decompress(preset) or {
+	decompress(preset[..]) or {
 		assert err.msg() == 'invalid zlib stream: preset dictionary not supported'
 		return
 	}
@@ -323,15 +352,15 @@ fn test_validate_zlib_header_rejects_preset_dictionary() {
 }
 
 fn test_validate_zlib_header_rejects_malformed_headers() {
-	for data in [[]u8{}, [u8(0x78)]] {
+	for data in [[]u8{}, [u8(0x78)]]! {
 		if _ := validate_zlib_header(data) {
 			assert false, 'truncated header must be rejected'
 		} else {
 			assert err.msg() == 'invalid zlib stream: too short'
 		}
 	}
-	for i, data in [[u8(0x79), 0x9c], [u8(0x78), 0x9d]] {
-		if _ := validate_zlib_header(data) {
+	for i, data in [[u8(0x79), 0x9c]!, [u8(0x78), 0x9d]!]! {
+		if _ := validate_zlib_header(data[..]) {
 			assert false, 'malformed header must be rejected'
 		} else {
 			expected := ['unsupported compression method', 'bad header checksum'][i]
@@ -342,8 +371,8 @@ fn test_validate_zlib_header_rejects_malformed_headers() {
 
 fn test_validate_zlib_header_rejects_cinfo_above_7() {
 	// Both headers have a valid FCHECK, so validation must reject CINFO.
-	for data in [[u8(0x88), 0x1c], [u8(0xf8), 0x00]] {
-		if _ := validate_zlib_header(data) {
+	for data in [[u8(0x88), 0x1c]!, [u8(0xf8), 0x00]!]! {
+		if _ := validate_zlib_header(data[..]) {
 			assert false, 'invalid CINFO must be rejected: ${data}'
 		} else {
 			assert err.msg() == 'invalid zlib stream: invalid compression info'
@@ -387,10 +416,14 @@ fn test_validate_gzip_header_parses_all_optional_fields() {
 	assert header.modification_time == 0x12345678
 	assert header.operating_system == 0x03
 	assert header.extra == [u8(`A`), `B`, `C`, `D`, `E`]
-	assert header.filename == 'hi.txt'.bytes()
-	assert header.comment == 'note'.bytes()
+	expected_filename := 'hi.txt'.bytes()
+	expected_comment := 'note'.bytes()
+	assert header.filename == expected_filename
+	assert header.comment == expected_comment
 	// The extra field borrows the stream through the header checks.
 	unsafe {
+		expected_filename.free()
+		expected_comment.free()
 		header.filename.free()
 		header.comment.free()
 		stream.free()
@@ -467,8 +500,10 @@ fn test_validate_gzip_header_accepts_valid_fhcrc() {
 
 fn repeat_byte_block(block string, count int) []u8 {
 	mut data := []u8{len: block.len * count}
-	for offset := 0; offset < data.len; offset += block.len {
-		copy(mut data[offset..], block)
+	mut filled := copy(mut data, block)
+	// Copy the filled prefix into the remaining space, doubling it until full.
+	for filled < data.len {
+		filled += copy(mut data[filled..], data[..filled])
 	}
 	return data
 }
@@ -478,16 +513,27 @@ fn test_roundtrip_varied_input_sizes() {
 		[]u8{},
 		[u8(0x41)],
 		[]u8{len: 256, init: u8(index)},
-		repeat_byte_block('A'.repeat(1_000), 100),
+		repeat_byte_block('A', 100_000),
 	]!
 	for data in inputs {
 		defer {
 			// Each input is owned by this iteration.
 			unsafe { data.free() }
 		}
-		assert_zlib_roundtrip(data)!
-		assert_gzip_roundtrip(data)!
-		assert_raw_roundtrip(data)!
+		// Only the large fixture justifies starting workers.
+		if data.len > 256 {
+			gzip_job := spawn compress_gzip(data)
+			raw_job := spawn compress_raw(data)
+			assert_zlib_roundtrip(data) or { panic(err) }
+			gzip_data := gzip_job.wait() or { panic(err) }
+			raw_data := raw_job.wait()!
+			assert_gzip_roundtrip(data, gzip_data)!
+			assert_raw_roundtrip(data, raw_data)!
+		} else {
+			assert_zlib_roundtrip(data)!
+			assert_gzip_roundtrip(data, compress_gzip(data)!)!
+			assert_raw_roundtrip(data, compress_raw(data)!)!
+		}
 	}
 }
 
@@ -508,14 +554,13 @@ fn assert_zlib_roundtrip(data []u8) ! {
 	unsafe { decoded.free() }
 }
 
-fn assert_gzip_roundtrip(data []u8) ! {
-	g := compress_gzip(data)!
+fn assert_gzip_roundtrip(data []u8, g []u8) ! {
 	defer {
 		// The round trip owns the compressed buffer.
 		unsafe { g.free() }
 	}
-	assert g[..4] == [u8(0x1f), 0x8b, 0x08, 0x00]
-	assert g[4..8] == [u8(0), 0, 0, 0] // MTIME
+	assert binary.big_endian_u32_at(g, 0) == 0x1f8b0800 // ID1, ID2, CM, FLG
+	assert binary.big_endian_u32_at(g, 4) == 0 // MTIME
 	assert g[8] == 0x00 // XFL
 	assert g[9] == 0xff // OS
 	assert binary.little_endian_u32_at(g, g.len - 8) == crc32.sum(data)
@@ -529,8 +574,7 @@ fn assert_gzip_roundtrip(data []u8) ! {
 	unsafe { decoded.free() }
 }
 
-fn assert_raw_roundtrip(data []u8) ! {
-	r := compress_raw(data)!
+fn assert_raw_roundtrip(data []u8, r []u8) ! {
 	defer {
 		// The round trip owns the compressed buffer.
 		unsafe { r.free() }
@@ -542,53 +586,68 @@ fn assert_raw_roundtrip(data []u8) ! {
 	unsafe { res.decoded.free() }
 }
 
+const stream_formats = [CompressFormat.zlib, .gzip, .raw_deflate]
+
+fn compress_test_stream(data []u8, format CompressFormat) []u8 {
+	return compress(data, format: format) or { panic(err) }
+}
+
+struct StreamRoundtrip {
+	compressed_len int
+	decoded        []u8
+}
+
+fn roundtrip_test_stream(data []u8, format CompressFormat) StreamRoundtrip {
+	compressed := compress_test_stream(data, format)
+	defer {
+		// Only the encoded size is needed after decoding.
+		unsafe { compressed.free() }
+	}
+	decoded := decompress(compressed) or { panic(err) }
+	return StreamRoundtrip{compressed.len, decoded}
+}
+
+fn roundtrip_test_streams(data []u8) []StreamRoundtrip {
+	mut jobs := []thread StreamRoundtrip{cap: stream_formats.len}
+	for format in stream_formats {
+		jobs << spawn roundtrip_test_stream(data, format)
+	}
+	return jobs.wait()
+}
+
 fn test_roundtrip_incompressible_data() {
 	data := noise_bytes(64 * 1024)
 	defer {
 		// All format checks share this generated input.
 		unsafe { data.free() }
 	}
-	for fmt in [CompressFormat.zlib, .gzip, .raw_deflate] {
-		c := compress(data, format: fmt)!
-		defer {
-			// Each format produces its own compressed buffer.
-			unsafe { c.free() }
+	for i, result in roundtrip_test_streams(data) {
+		assert result.decoded == data
+		if stream_formats[i] == .raw_deflate {
+			assert result.compressed_len <= data.len + data.len / 4
 		}
-		decoded := decompress(c)!
-		assert decoded == data
 		// The round trip owns the decoded buffer.
-		unsafe { decoded.free() }
+		unsafe { result.decoded.free() }
 	}
-	compressed := compress_raw(data)!
-	assert compressed.len <= data.len + data.len / 4
-	// The buffer was allocated for the size check.
-	unsafe { compressed.free() }
 }
 
 fn test_roundtrip_highly_compressible_data() {
-	data := repeat_byte_block('abcabc'.repeat(200), 100)
+	data := repeat_byte_block('abcabc', 20_000)
 	defer {
 		// All format checks share this generated input.
 		unsafe { data.free() }
 	}
-	for fmt in [CompressFormat.zlib, .gzip, .raw_deflate] {
-		c := compress(data, format: fmt)!
-		defer {
-			// Each format produces its own compressed buffer.
-			unsafe { c.free() }
-		}
-		assert c.len < data.len
-		decoded := decompress(c)!
-		assert decoded == data
+	for result in roundtrip_test_streams(data) {
+		assert result.compressed_len < data.len
+		assert result.decoded == data
 		// The round trip owns the decoded buffer.
-		unsafe { decoded.free() }
+		unsafe { result.decoded.free() }
 	}
 }
 
 fn test_decompress_routes_by_magic_bytes() {
-	z := compress('same payload'.repeat(4).bytes())!
-	g := compress('same payload'.repeat(4).bytes(), format: .gzip)!
-	decompress([z[0], z[1]]) or {
+	magic := [u8(0x78), 0x9c]!
+	decompress(magic[..]) or {
 		assert err.msg() == 'invalid zlib stream: too short'
 		return
 	}
@@ -596,41 +655,52 @@ fn test_decompress_routes_by_magic_bytes() {
 }
 
 fn test_decompress_rejects_two_byte_gzip_magic() {
-	g := compress('same payload'.repeat(4).bytes(), format: .gzip)!
-	decompress([g[0], g[1]]) or {
+	magic := [u8(0x1f), 0x8b]!
+	decompress(magic[..]) or {
 		assert err.msg() == 'invalid gzip stream: too short'
 		return
 	}
 	assert false
 }
 
+struct CallbackRoundtrip {
+	total   int
+	full    ChunkAcc
+	partial int
+	stopped ChunkAcc
+}
+
+fn callback_roundtrip(data []u8, format CompressFormat) CallbackRoundtrip {
+	stream := compress_test_stream(data, format)
+	defer {
+		// Both callbacks borrow this worker's compressed stream.
+		unsafe { stream.free() }
+	}
+	mut full := ChunkAcc{}
+	total := decompress_with_callback(stream, count_chunk, &full) or { panic(err) }
+	mut stopped := ChunkAcc{ limit: 1 }
+	partial := decompress_with_callback(stream, count_first_chunk_only, &stopped) or { panic(err) }
+	return CallbackRoundtrip{total, full, partial, stopped}
+}
+
 fn test_decompress_with_callback() {
-	// Build each stream once after the compressor's lookup tables are initialized.
-	data := repeat_byte_block('321323'.repeat(100), 100)
+	data := repeat_byte_block('321323', 10_000)
 	defer {
 		// All format checks share this generated input.
 		unsafe { data.free() }
 	}
-	for format in [CompressFormat.zlib, .gzip, .raw_deflate] {
-		stream := compress(data, format: format)!
-		defer {
-			// Both callbacks borrow this stream during decompression.
-			unsafe { stream.free() }
+	mut jobs := []thread CallbackRoundtrip{cap: stream_formats.len}
+	for format in stream_formats {
+		jobs << spawn callback_roundtrip(data, format)
+	}
+	for i, result in jobs.wait() {
+		assert result.total == data.len
+		assert result.full.total == data.len
+		if stream_formats[i] == .gzip {
+			assert result.full.chunks == 2
 		}
-		mut acc := ChunkAcc{}
-		n := decompress_with_callback(stream, count_chunk, &acc)!
-		assert n == data.len
-		assert acc.total == data.len
-		if format == .gzip {
-			assert acc.chunks == 2
-		}
-
-		mut stop_acc := ChunkAcc{
-			limit: 1
-		}
-		partial := decompress_with_callback(stream, count_first_chunk_only, &stop_acc)!
-		assert partial == 32768 // one inflate_callback_chunk_size chunk
-		assert stop_acc.chunks == 1
-		assert stop_acc.total == 32768
+		assert result.partial == 32768 // one inflate_callback_chunk_size chunk
+		assert result.stopped.chunks == 1
+		assert result.stopped.total == 32768
 	}
 }

@@ -22,3 +22,15 @@ fn test_json_any_array() {
 	json_value := to.json_any(toml_doc.value('values'))
 	assert json_value.json_str() == '["one","two"]'
 }
+
+const fprefix = os.join_path(os.dir(@FILE), 'testdata', 'json_encoding_test')
+
+fn test_parse_json_encoding() {
+	toml_doc := toml.parse_file(os.real_path(fprefix + '.toml'))!
+
+	toml_json := to.json(toml_doc)
+	println(toml_json)
+
+	out_file_json := os.read_file(os.real_path(fprefix + '.out'))!
+	assert toml_json == out_file_json
+}

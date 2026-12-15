@@ -1,4 +1,4 @@
-module urllib
+import net.urllib { join_host_port, split_host_port }
 
 fn test_join_host_port() {
 	assert join_host_port('localhost', '8080') == 'localhost:8080'
