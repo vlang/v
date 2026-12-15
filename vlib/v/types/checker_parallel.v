@@ -4245,12 +4245,7 @@ fn (tc &TypeChecker) operator_operands_are_plain(id flat.NodeId) bool {
 	if node.kind !in [.infix, .prefix] || node.children_count == 0 {
 		return false
 	}
-	for child_id in tc.a.children_of(node) {
-		if !tc.operand_is_plain(child_id) {
-			return false
-		}
-	}
-	return true
+	return tc.a.children_of(node).all(tc.operand_is_plain(it))
 }
 
 // is_concrete_if_guard_error reports whether `msg` says that an `if x := a`
@@ -5215,12 +5210,7 @@ fn (tc &TypeChecker) expr_calls_fn_with_duplicate_parameters(id flat.NodeId) boo
 	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 		return false
 	}
-	for child_id in tc.a.children_of(node) {
-		if tc.expr_calls_fn_with_duplicate_parameters(child_id) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(node).any(tc.expr_calls_fn_with_duplicate_parameters(it))
 }
 
 fn (tc &TypeChecker) push_fn_body_children(node &flat.Node, mut stack []flat.NodeId) {
@@ -5341,12 +5331,7 @@ fn (tc &TypeChecker) expr_contains_nil_deref(id flat.NodeId) bool {
 		&& tc.a.child_node(node, 0).kind == .nil_literal {
 		return true
 	}
-	for child_id in tc.a.children_of(node) {
-		if tc.expr_contains_nil_deref(child_id) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(node).any(tc.expr_contains_nil_deref(it))
 }
 
 fn (tc &TypeChecker) top_level_file_reads_ident(node flat.Node, name string, decl_id flat.NodeId) bool {
@@ -5887,12 +5872,7 @@ fn sql_text_contains_ident(text string, name string) bool {
 	if name == '' {
 		return false
 	}
-	for token in text.split(' ') {
-		if token == name {
-			return true
-		}
-	}
-	return false
+	return name in text.split(' ')
 }
 
 fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_params map[u32]bool) bool {
@@ -5935,7 +5915,7 @@ fn (tc &TypeChecker) fn_body_contains_return(node flat.Node) bool {
 		if tc.a.node(child_id).kind == .param {
 			continue
 		}
-		if tc.subtree_contains_return(child_id) {
+		if tc.subtree_contains_kind(child_id, .return_stmt) {
 			return true
 		}
 	}

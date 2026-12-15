@@ -1260,10 +1260,5 @@ fn node_value_names_any(node &flat.Node, names map[u32]bool) bool {
 	if value_id != 0 || node.kind != .call {
 		return type_id_names_any(value_id, names)
 	}
-	for arg in node.call_type_args() {
-		if type_id_names_any(arg, names) {
-			return true
-		}
-	}
-	return false
+	return node.call_type_args().any(type_id_names_any(it, names))
 }

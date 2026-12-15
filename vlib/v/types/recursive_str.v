@@ -2617,12 +2617,12 @@ fn (mut tc TypeChecker) recursive_str_apply_mutation(target_id flat.NodeId, rhs_
 		return
 	}
 	tc.recursive_str_invalidate_value_facts(target_id, mut env)
-	if tc.recursive_str_expr_contains_index(target_id)
+	if tc.subtree_contains_kind(target_id, .index)
 		&& tc.recursive_str_apply_indexed_mutation(name, target_id, rhs_id, op, mut env) {
 		return
 	}
 	if delta := tc.recursive_str_numeric_mutation_delta(rhs_id, op) {
-		if tc.recursive_str_expr_contains_index(target_id) {
+		if tc.subtree_contains_kind(target_id, .index) {
 			tc.recursive_str_mark_shared_progress(name, mut env)
 		} else {
 			target := tc.recursive_str_mutation_target_key(target_id)
@@ -2630,7 +2630,7 @@ fn (mut tc TypeChecker) recursive_str_apply_mutation(target_id flat.NodeId, rhs_
 		}
 		return
 	}
-	if tc.recursive_str_expr_contains_index(target_id) {
+	if tc.subtree_contains_kind(target_id, .index) {
 		tc.recursive_str_mark_shared_progress(name, mut env)
 	} else {
 		tc.recursive_str_mark_value_progress(name, mut env)
@@ -2830,19 +2830,6 @@ fn (tc &TypeChecker) recursive_str_root_ident(id flat.NodeId) ?string {
 		return tc.recursive_str_root_ident(tc.a.child(node, 0))
 	}
 	return none
-}
-
-fn (tc &TypeChecker) recursive_str_expr_contains_index(id flat.NodeId) bool {
-	node := tc.checked_node(id) or { return false }
-	if node.kind == .index {
-		return true
-	}
-	for child_id in tc.a.children_of(node) {
-		if tc.recursive_str_expr_contains_index(child_id) {
-			return true
-		}
-	}
-	return false
 }
 
 fn (tc &TypeChecker) recursive_str_mark_value_progress(name string, mut env RecursiveStrEnv) {
@@ -3444,7 +3431,7 @@ fn (tc &TypeChecker) recursive_str_write_effect(target_id flat.NodeId, name stri
 		return RecursiveStrParamEffect{}
 	}
 	return RecursiveStrParamEffect{
-		kind: if tc.recursive_str_expr_contains_index(target_id) { .shared } else { .value }
+		kind: if tc.subtree_contains_kind(target_id, .index) { .shared } else { .value }
 	}
 }
 

@@ -8366,21 +8366,11 @@ fn (mut tc TypeChecker) record_unused_import_warning(id flat.NodeId, node flat.N
 }
 
 fn (tc &TypeChecker) node_has_unused_import_warning(id flat.NodeId) bool {
-	for warning in tc.notices {
-		if warning.node == id && warning.msg.contains('is imported but never used') {
-			return true
-		}
-	}
-	return false
+	return tc.notices.any(it.node == id && it.msg.contains('is imported but never used'))
 }
 
 fn (tc &TypeChecker) node_has_error(id flat.NodeId) bool {
-	for err in tc.errors {
-		if err.node == id && err.severity != 'builder error:' {
-			return true
-		}
-	}
-	return false
+	return tc.errors.any(it.node == id && it.severity != 'builder error:')
 }
 
 fn (mut tc TypeChecker) check_import_source_syntax(id flat.NodeId, node flat.Node) {
@@ -16968,12 +16958,7 @@ fn (tc &TypeChecker) local_type_name_known(name string) bool {
 fn (tc &TypeChecker) unmentioned_generic_type_was_reported(name string, node_id flat.NodeId) bool {
 	needle := 'generic type name `${name}` is not mentioned in fn '
 	enclosing_fn := tc.diagnostic_enclosing_fn(node_id)
-	for err in tc.errors {
-		if err.msg.starts_with(needle) && tc.diagnostic_enclosing_fn(err.node) == enclosing_fn {
-			return true
-		}
-	}
-	return false
+	return tc.errors.any(it.msg.starts_with(needle) && tc.diagnostic_enclosing_fn(it.node) == enclosing_fn)
 }
 
 fn (tc &TypeChecker) diagnostic_enclosing_fn(node_id flat.NodeId) flat.NodeId {
@@ -18049,12 +18034,7 @@ fn (tc &TypeChecker) node_tree_contains(root_id flat.NodeId, target_id flat.Node
 		return false
 	}
 	root := tc.a.nodes[int(root_id)]
-	for child_id in tc.a.children_of(&root) {
-		if tc.node_tree_contains(child_id, target_id, depth + 1) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(&root).any(tc.node_tree_contains(it, target_id, depth + 1))
 }
 
 fn (tc &TypeChecker) known_type_name_candidates() []string {
@@ -18412,12 +18392,7 @@ fn (tc &TypeChecker) type_text_has_generic_struct_placeholder_application(typ_id
 		&& syntax.application_args().any(tc.type_text_has_generic_placeholder(it)) {
 		return true
 	}
-	for arg in syntax.application_args() {
-		if tc.type_text_has_generic_struct_placeholder_application(arg) {
-			return true
-		}
-	}
-	return false
+	return syntax.application_args().any(tc.type_text_has_generic_struct_placeholder_application(it))
 }
 
 // source_type_is_bare_generic_param preserves the untrimmed one-letter query.
@@ -20821,22 +20796,12 @@ fn (tc &TypeChecker) node_contains_runtime_call(id flat.NodeId) bool {
 		}
 		return true
 	}
-	for child_id in tc.a.children_of(&node) {
-		if tc.node_contains_runtime_call(child_id) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(&node).any(tc.node_contains_runtime_call(it))
 }
 
 // declaration_has_attribute reports whether a declaration has the named attribute.
 pub fn (tc &TypeChecker) declaration_has_attribute(node_id flat.NodeId, name string) bool {
-	for raw in tc.declaration_attributes[int(node_id)] {
-		if attribute_name_is(raw, name) {
-			return true
-		}
-	}
-	return false
+	return tc.declaration_attributes[int(node_id)].any(attribute_name_is(it, name))
 }
 
 // attribute_name_is reports whether `raw.all_before(':').trim_space() == name`,
@@ -21445,7 +21410,7 @@ fn (mut tc TypeChecker) check_noreturn_fn_semantics(id flat.NodeId, node flat.No
 			continue
 		}
 		tail_id = child_id
-		if tc.subtree_contains_return(child_id) {
+		if tc.subtree_contains_kind(child_id, .return_stmt) {
 			has_return = true
 		}
 	}
@@ -21454,7 +21419,7 @@ fn (mut tc TypeChecker) check_noreturn_fn_semantics(id flat.NodeId, node flat.No
 	}
 	valid_tail := tc.valid_node_id(tail_id)
 		&& (tc.stmt_definitely_returns(tail_id) || tc.expr_never_returns_resolving(tail_id))
-		&& !tc.subtree_contains_return(tail_id)
+		&& !tc.subtree_contains_kind(tail_id, .return_stmt)
 	if valid_tail {
 		return
 	}
@@ -21493,17 +21458,14 @@ fn (mut tc TypeChecker) check_unreachable_after_noreturn_call(node flat.Node) {
 	}
 }
 
-fn (tc &TypeChecker) subtree_contains_return(id flat.NodeId) bool {
+// This walk includes nested scopes. For example, a break in an inner loop
+// conservatively prevents the outer loop from being considered infinite.
+fn (tc &TypeChecker) subtree_contains_kind(id flat.NodeId, kind flat.NodeKind) bool {
 	node := tc.checked_node(id) or { return false }
-	if node.kind == .return_stmt {
+	if node.kind == kind {
 		return true
 	}
-	for child_id in tc.a.children_of(node) {
-		if tc.subtree_contains_return(child_id) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(node).any(tc.subtree_contains_kind(it, kind))
 }
 
 fn (tc &TypeChecker) noreturn_invalid_tail_pos(id flat.NodeId) token.Pos {
@@ -21713,7 +21675,7 @@ fn (tc &TypeChecker) stmt_definitely_returns(id flat.NodeId) bool {
 				return false
 			}
 			for i in 3 .. node.children_count {
-				if tc.subtree_contains_break(tc.a.child(&node, i)) {
+				if tc.subtree_contains_kind(tc.a.child(&node, i), .break_stmt) {
 					return false
 				}
 			}
@@ -21723,22 +21685,6 @@ fn (tc &TypeChecker) stmt_definitely_returns(id flat.NodeId) bool {
 			return false
 		}
 	}
-}
-
-// subtree_contains_break reports whether any node under id is a `break`.
-// Conservative: a break in a nested inner loop also counts, so an infinite
-// outer loop is only treated as no-fallthrough when its body has no break at all.
-fn (tc &TypeChecker) subtree_contains_break(id flat.NodeId) bool {
-	node := *(tc.checked_node(id) or { return false })
-	if node.kind == .break_stmt {
-		return true
-	}
-	for child_id in tc.a.children_of(&node) {
-		if tc.subtree_contains_break(child_id) {
-			return true
-		}
-	}
-	return false
 }
 
 fn (tc &TypeChecker) call_never_returns(id flat.NodeId) bool {

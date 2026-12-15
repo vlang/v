@@ -756,12 +756,7 @@ fn (tc &TypeChecker) expr_names_visible_local(id flat.NodeId) bool {
 	if node.kind == .ident {
 		return tc.visible_local_scope_owns_name(node.value)
 	}
-	for child_id in tc.a.children_of(node) {
-		if tc.expr_names_visible_local(child_id) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(node).any(tc.expr_names_visible_local(it))
 }
 
 // Signs and parentheses preserve literal assignment compatibility.
@@ -2021,26 +2016,8 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 				}
 			}
 			for source in sources {
-				if tc.returned_receiver_call_source_materializes_storage(id, source.arg_id) {
-					if local := tc.returned_receiver_local_storage_in_value(source.arg_id, ancestors, local_sources) {
-						return local
-					}
-					continue
-				}
-				projected_type := tc.returned_receiver_projection_type(tc.resolve_type(id), source.target_suffix) or {
-					if tc.returned_receiver_call_source_borrows_storage(id, source.arg_id) {
-						if local := tc.returned_receiver_local_storage_source(source.arg_id, source.source_suffix, ancestors, local_sources) {
-							return local
-						}
-					} else if local := tc.returned_receiver_local_storage_in_value(source.arg_id, ancestors, local_sources) {
-						return local
-					}
-					continue
-				}
-				if projected_type is Pointer {
-					if local := tc.returned_receiver_local_storage_source(source.arg_id, source.source_suffix, ancestors, local_sources) {
-						return local
-					}
+				if local := tc.returned_receiver_call_local_storage(id, source, '', none, ancestors, local_sources) {
+					return local
 				}
 			}
 			if node.kind == .call {
@@ -2244,6 +2221,46 @@ fn (mut tc TypeChecker) returned_reference_param_borrows(info CallInfo, idx int)
 	return false
 }
 
+// A value walk supplies the unwrapped payload type. Reference and projection
+// walks resolve the call type only when the source did not materialize storage.
+fn (mut tc TypeChecker) returned_receiver_call_local_storage(id flat.NodeId, source OwnershipCallResultSource, suffix string, value_type ?Type, ancestors []flat.NodeId, local_sources map[string]flat.NodeId) ?string {
+	$if ownership ? {
+		arg := source.arg_id
+		if tc.returned_receiver_call_source_materializes_storage(id, arg) {
+			return tc.returned_receiver_local_storage_in_value(arg, ancestors, local_sources)
+		}
+		typ := value_type or { tc.resolve_type(id) }
+		target := if suffix.len == 0 { source.target_suffix } else { suffix + source.target_suffix }
+		projected_type := tc.returned_receiver_projection_type(typ, target) or {
+			// A boxed interface or sum may hide the concrete payload field. Its recorded
+			// return alias still needs to outlive the caller's local storage.
+			if tc.returned_receiver_call_source_borrows_storage(id, arg) {
+				return tc.returned_receiver_local_storage_source(arg, source.source_suffix, ancestors, local_sources)
+			}
+			// Owning arguments transfer their payload. Inspect only references within it.
+			return tc.returned_receiver_local_storage_in_value(arg, ancestors, local_sources)
+		}
+		if projected_type is Pointer {
+			return tc.returned_receiver_local_storage_source(arg, source.source_suffix, ancestors, local_sources)
+		}
+		if suffix.len > 0 {
+			if source.target_suffix.len == 0 {
+				return tc.returned_receiver_local_storage_in_projection(arg, source.source_suffix, ancestors, local_sources)
+			}
+			return tc.returned_receiver_local_storage_in_value(arg, ancestors, local_sources)
+		}
+		if value_type != none {
+			if source.source_suffix.len == 0 {
+				return tc.returned_receiver_local_storage_in_value(arg, ancestors, local_sources)
+			}
+			if projected := tc.ownership_aggregate_projection_expr(arg, source.source_suffix) {
+				return tc.returned_receiver_local_storage_in_value(projected, ancestors, local_sources)
+			}
+		}
+	}
+	return none
+}
+
 // Returned wrappers and aggregates can contain the same borrowed pointers as a direct return.
 fn (mut tc TypeChecker) returned_receiver_local_storage_in_projection(id flat.NodeId, suffix string, visited []flat.NodeId, local_sources map[string]flat.NodeId) ?string {
 	$if ownership ? {
@@ -2276,31 +2293,7 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_projection(id flat.No
 		}
 		if node.kind == .call {
 			for source in tc.ownership_call_result_projection_sources(id, suffix) {
-				if tc.returned_receiver_call_source_materializes_storage(id, source.arg_id) {
-					if local := tc.returned_receiver_local_storage_in_value(source.arg_id, ancestors, local_sources) {
-						return local
-					}
-					continue
-				}
-				projected_type := tc.returned_receiver_projection_type(tc.resolve_type(id), suffix + source.target_suffix) or {
-					if tc.returned_receiver_call_source_borrows_storage(id, source.arg_id) {
-						if local := tc.returned_receiver_local_storage_source(source.arg_id, source.source_suffix, ancestors, local_sources) {
-							return local
-						}
-					} else if local := tc.returned_receiver_local_storage_in_value(source.arg_id, ancestors, local_sources) {
-						return local
-					}
-					continue
-				}
-				if projected_type is Pointer {
-					if local := tc.returned_receiver_local_storage_source(source.arg_id, source.source_suffix, ancestors, local_sources) {
-						return local
-					}
-				} else if source.target_suffix.len == 0 {
-					if local := tc.returned_receiver_local_storage_in_projection(source.arg_id, source.source_suffix, ancestors, local_sources) {
-						return local
-					}
-				} else if local := tc.returned_receiver_local_storage_in_value(source.arg_id, ancestors, local_sources) {
+				if local := tc.returned_receiver_call_local_storage(id, source, suffix, none, ancestors, local_sources) {
 					return local
 				}
 			}
@@ -2338,11 +2331,7 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_value(id flat.NodeId,
 			return none
 		}
 		for typ is OptionType || typ is ResultType {
-			typ = if typ is OptionType {
-				unalias_type(typ.base_type)
-			} else {
-				unalias_type((typ as ResultType).base_type)
-			}
+			typ = unalias_type(unwrap_option_or_result(typ))
 		}
 		node := tc.a.node(id)
 		// An expected reference type can annotate an implicitly boxed literal.
@@ -2391,40 +2380,8 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_value(id flat.NodeId,
 		}
 		if node.kind == .call {
 			for source in tc.ownership_call_result_sources(id) {
-				if tc.returned_receiver_call_source_materializes_storage(id, source.arg_id) {
-					if local := tc.returned_receiver_local_storage_in_value(source.arg_id, ancestors, local_sources) {
-						return local
-					}
-					continue
-				}
-				projected_type := tc.returned_receiver_projection_type(typ, source.target_suffix) or {
-					// A boxed interface or sum may hide the concrete payload field. Its recorded
-					// return alias still needs to outlive the caller's local storage.
-					if tc.returned_receiver_call_source_borrows_storage(id, source.arg_id) {
-						if local := tc.returned_receiver_local_storage_source(source.arg_id, source.source_suffix, ancestors, local_sources) {
-							return local
-						}
-					} else {
-						// Owning value arguments transfer their payload rather than borrowing
-						// the argument's stack slot. Inspect only references within that value.
-						if local := tc.returned_receiver_local_storage_in_value(source.arg_id, ancestors, local_sources) {
-							return local
-						}
-					}
-					continue
-				}
-				if projected_type is Pointer {
-					if local := tc.returned_receiver_local_storage_source(source.arg_id, source.source_suffix, ancestors, local_sources) {
-						return local
-					}
-				} else if source.source_suffix.len == 0 {
-					if local := tc.returned_receiver_local_storage_in_value(source.arg_id, ancestors, local_sources) {
-						return local
-					}
-				} else if projected := tc.ownership_aggregate_projection_expr(source.arg_id, source.source_suffix) {
-					if local := tc.returned_receiver_local_storage_in_value(projected, ancestors, local_sources) {
-						return local
-					}
+				if local := tc.returned_receiver_call_local_storage(id, source, '', typ, ancestors, local_sources) {
+					return local
 				}
 			}
 		}
@@ -3422,12 +3379,7 @@ fn (tc &TypeChecker) result_return_uses_multi_tail(expr_id flat.NodeId, expected
 }
 
 fn tuple_tail_return_lowering_allowed(expected []Type) bool {
-	for typ in expected {
-		if tuple_tail_return_type_allows_lowering(typ) {
-			return true
-		}
-	}
-	return false
+	return expected.any(tuple_tail_return_type_allows_lowering(it))
 }
 
 fn tuple_tail_return_type_allows_lowering(typ &Type) bool {
@@ -6873,12 +6825,7 @@ fn (tc &TypeChecker) wrapped_receiver_has_method(payload &Type, method string) b
 	if clean !is Struct {
 		return false
 	}
-	for candidate in receiver_method_name_candidates(clean, method, tc.cur_module) {
-		if candidate in tc.fn_ret_types {
-			return true
-		}
-	}
-	return false
+	return receiver_method_name_candidates(clean, method, tc.cur_module).any(it in tc.fn_ret_types)
 }
 
 fn (mut tc TypeChecker) check_call_deprecation(id flat.NodeId, node flat.Node, info CallInfo) {
@@ -7751,12 +7698,7 @@ fn (tc &TypeChecker) array_accessor_type_has_custom_str_method(typ &Type) bool {
 fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) bool {
 	node := tc.checked_node(id) or { return false }
 	if node.kind == .directive && node.value == 'string_interp_format' {
-		for child_id in tc.a.children_of(node) {
-			if !tc.array_accessor_borrow_sibling_is_stable(child_id) {
-				return false
-			}
-		}
-		return true
+		return tc.a.children_of(node).all(tc.array_accessor_borrow_sibling_is_stable(it))
 	}
 	if node.kind == .field_init {
 		return node.children_count == 1
@@ -7766,12 +7708,7 @@ fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) boo
 		return false
 	}
 	if node.kind in [.struct_init, .assoc, .array_literal, .array_init, .map_init] {
-		for child_id in tc.a.children_of(node) {
-			if !tc.array_accessor_borrow_sibling_is_stable(child_id) {
-				return false
-			}
-		}
-		return true
+		return tc.a.children_of(node).all(tc.array_accessor_borrow_sibling_is_stable(it))
 	}
 	if node.kind == .prefix && node.value == '...' && node.children_count > 0 {
 		spread_type := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
@@ -7815,12 +7752,7 @@ fn (tc &TypeChecker) array_accessor_borrow_sibling_is_stable(id flat.NodeId) boo
 	if node.kind == .infix && tc.array_accessor_consumer_has_overloaded_operator(node) {
 		return false
 	}
-	for child_id in tc.a.children_of(node) {
-		if !tc.array_accessor_borrow_sibling_is_stable(child_id) {
-			return false
-		}
-	}
-	return true
+	return tc.a.children_of(node).all(tc.array_accessor_borrow_sibling_is_stable(it))
 }
 
 fn (tc &TypeChecker) array_accessor_struct_init_defaults_are_stable(id flat.NodeId, node &flat.Node) bool {
@@ -8172,12 +8104,7 @@ fn shadow_roots_own_resolved_file(abs_file string, real_file string, diagnostic_
 	if shadow_root_owns_file(abs_file, real_file, diagnostic_root, dependency_roots) {
 		return true
 	}
-	for root in explicit_roots {
-		if shadow_root_owns_file(abs_file, real_file, root, dependency_roots) {
-			return true
-		}
-	}
-	return false
+	return explicit_roots.any(shadow_root_owns_file(abs_file, real_file, it, dependency_roots))
 }
 
 fn shadow_root_owns_file(abs_file string, real_file string, root string, dependency_roots []string) bool {
@@ -11785,12 +11712,7 @@ fn (tc &TypeChecker) storage_expr_contains_target_pointer(id flat.NodeId, aliase
 	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 		return false
 	}
-	for child_id in tc.a.children_of(&node) {
-		if tc.storage_expr_contains_target_pointer(child_id, aliases, target_param_idx) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(&node).any(tc.storage_expr_contains_target_pointer(it, aliases, target_param_idx))
 }
 
 fn (tc &TypeChecker) storage_node_contains_return(id flat.NodeId) bool {
@@ -11801,12 +11723,7 @@ fn (tc &TypeChecker) storage_node_contains_return(id flat.NodeId) bool {
 	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 		return false
 	}
-	for child_id in tc.a.children_of(&node) {
-		if tc.storage_node_contains_return(child_id) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(&node).any(tc.storage_node_contains_return(it))
 }
 
 fn (tc &TypeChecker) storage_write_can_be_bypassed_by_goto(pos token.Pos, gotos []flat.NodeId, labels map[string][]flat.NodeId) bool {
@@ -11934,21 +11851,13 @@ fn (tc &TypeChecker) collect_param_storage_sources(id flat.NodeId, target_name s
 		exited_defer_counts << active_defer_count
 		return
 	}
-	if node.kind in [.break_stmt, .continue_stmt] {
+	if node.kind in [.break_stmt, .continue_stmt, .goto_stmt] {
 		loop_exits << StorageParamLoopExit{
 			aliases:     storage_param_sources_clone(aliases)
 			writes:      storage_param_sources_clone(writes)
 			label:       node.value
 			is_continue: node.kind == .continue_stmt
-		}
-		return
-	}
-	if node.kind == .goto_stmt {
-		loop_exits << StorageParamLoopExit{
-			aliases: storage_param_sources_clone(aliases)
-			writes:  storage_param_sources_clone(writes)
-			label:   node.value
-			is_goto: true
+			is_goto:     node.kind == .goto_stmt
 		}
 		return
 	}
@@ -12060,58 +11969,6 @@ fn (tc &TypeChecker) collect_param_storage_sources(id flat.NodeId, target_name s
 		}
 		return
 	}
-	if node.kind == .or_expr {
-		if node.children_count == 0 {
-			return
-		}
-		// The wrapped expression runs on both paths. The fallback runs only on failure, so
-		// retain storage sources written either by the success state or by the fallback.
-		tc.collect_param_storage_sources(tc.a.child(&node, 0), target_name, target_type_id, target_param_idx, decl_mod, mut aliases, mut visiting, mut writes, mut exited_writes, mut loop_exits, mut exited_aliases, active_defer_count, mut exited_defer_counts)
-		before := storage_param_sources_clone(aliases)
-		mut merged := storage_param_sources_clone(aliases)
-		before_writes := storage_param_sources_clone(writes)
-		mut merged_writes := storage_param_sources_clone(writes)
-		for i in 1 .. node.children_count {
-			mut fallback_aliases := storage_param_sources_clone(before)
-			mut fallback_writes := storage_param_sources_clone(before_writes)
-			tc.collect_param_storage_sources(tc.a.child(&node, i), target_name, target_type_id, target_param_idx, decl_mod, mut fallback_aliases, mut visiting, mut fallback_writes, mut exited_writes, mut loop_exits, mut exited_aliases, active_defer_count, mut exited_defer_counts)
-			storage_param_sources_merge(mut merged, fallback_aliases)
-			storage_param_writes_merge(mut merged_writes, fallback_writes)
-		}
-		aliases = merged.move()
-		writes = merged_writes.move()
-		return
-	}
-	if node.kind == .if_expr {
-		if node.children_count > 0 {
-			tc.collect_param_storage_sources(tc.a.child(&node, 0), target_name, target_type_id, target_param_idx, decl_mod, mut aliases, mut visiting, mut writes, mut exited_writes, mut loop_exits, mut exited_aliases, active_defer_count, mut exited_defer_counts)
-		}
-		before := storage_param_sources_clone(aliases)
-		mut merged := storage_param_sources_clone(aliases)
-		before_writes := storage_param_sources_clone(writes)
-		mut merged_writes := if node.children_count > 2 {
-			map[string][]int{}
-		} else {
-			storage_param_sources_clone(writes)
-		}
-		if node.children_count > 1 {
-			mut then_aliases := storage_param_sources_clone(before)
-			mut then_writes := storage_param_sources_clone(before_writes)
-			tc.collect_param_storage_sources(tc.a.child(&node, 1), target_name, target_type_id, target_param_idx, decl_mod, mut then_aliases, mut visiting, mut then_writes, mut exited_writes, mut loop_exits, mut exited_aliases, active_defer_count, mut exited_defer_counts)
-			storage_param_sources_merge(mut merged, then_aliases)
-			storage_param_writes_merge(mut merged_writes, then_writes)
-		}
-		if node.children_count > 2 {
-			mut else_aliases := storage_param_sources_clone(before)
-			mut else_writes := storage_param_sources_clone(before_writes)
-			tc.collect_param_storage_sources(tc.a.child(&node, 2), target_name, target_type_id, target_param_idx, decl_mod, mut else_aliases, mut visiting, mut else_writes, mut exited_writes, mut loop_exits, mut exited_aliases, active_defer_count, mut exited_defer_counts)
-			storage_param_sources_merge(mut merged, else_aliases)
-			storage_param_writes_merge(mut merged_writes, else_writes)
-		}
-		aliases = merged.move()
-		writes = merged_writes.move()
-		return
-	}
 	if node.kind == .comptime_if {
 		if take_then := tc.comptime_type_condition_value(node.value) {
 			branch_idx := if take_then { 0 } else { 1 }
@@ -12120,48 +11977,34 @@ fn (tc &TypeChecker) collect_param_storage_sources(id flat.NodeId, target_name s
 			}
 			return
 		}
-		before := storage_param_sources_clone(aliases)
-		mut merged := storage_param_sources_clone(aliases)
-		before_writes := storage_param_sources_clone(writes)
-		mut merged_writes := storage_param_sources_clone(writes)
-		for i in 0 .. node.children_count {
-			mut branch_aliases := storage_param_sources_clone(before)
-			mut branch_writes := storage_param_sources_clone(before_writes)
-			tc.collect_param_storage_sources(tc.a.child(&node, i), target_name, target_type_id, target_param_idx, decl_mod, mut branch_aliases, mut visiting, mut branch_writes, mut exited_writes, mut loop_exits, mut exited_aliases, active_defer_count, mut exited_defer_counts)
-			storage_param_sources_merge(mut merged, branch_aliases)
-			storage_param_writes_merge(mut merged_writes, branch_writes)
-		}
-		aliases = merged.move()
-		writes = merged_writes.move()
-		return
 	}
-	if node.kind == .match_stmt {
-		if node.children_count > 0 {
+	if node.kind in [.or_expr, .if_expr, .comptime_if, .match_stmt, .select_stmt] {
+		if node.kind == .or_expr && node.children_count == 0 {
+			return
+		}
+		// Conditions, subjects and wrapped expressions run before any branch.
+		start := if node.kind in [.select_stmt, .comptime_if] { 0 } else { 1 }
+		if start == 1 && node.children_count > 0 {
 			tc.collect_param_storage_sources(tc.a.child(&node, 0), target_name, target_type_id, target_param_idx, decl_mod, mut aliases, mut visiting, mut writes, mut exited_writes, mut loop_exits, mut exited_aliases, active_defer_count, mut exited_defer_counts)
 		}
-		before := storage_param_sources_clone(aliases)
+		// An or expression can succeed without its fallback. An if without
+		// an else and unresolved comptime conditions can also skip the body.
+		keep_writes := node.kind in [.or_expr, .comptime_if]
+			|| (node.kind == .if_expr && node.children_count <= 2)
 		mut merged := storage_param_sources_clone(aliases)
-		before_writes := storage_param_sources_clone(writes)
-		mut merged_writes := map[string][]int{}
-		for i in 1 .. node.children_count {
-			mut branch_aliases := storage_param_sources_clone(before)
-			mut branch_writes := storage_param_sources_clone(before_writes)
-			tc.collect_param_storage_sources(tc.a.child(&node, i), target_name, target_type_id, target_param_idx, decl_mod, mut branch_aliases, mut visiting, mut branch_writes, mut exited_writes, mut loop_exits, mut exited_aliases, active_defer_count, mut exited_defer_counts)
-			storage_param_sources_merge(mut merged, branch_aliases)
-			storage_param_writes_merge(mut merged_writes, branch_writes)
+		mut merged_writes := if keep_writes {
+			storage_param_sources_clone(writes)
+		} else {
+			map[string][]int{}
 		}
-		aliases = merged.move()
-		writes = merged_writes.move()
-		return
-	}
-	if node.kind == .select_stmt {
-		before := storage_param_sources_clone(aliases)
-		mut merged := storage_param_sources_clone(aliases)
-		before_writes := storage_param_sources_clone(writes)
-		mut merged_writes := map[string][]int{}
-		for i in 0 .. node.children_count {
-			mut branch_aliases := storage_param_sources_clone(before)
-			mut branch_writes := storage_param_sources_clone(before_writes)
+		end := if node.kind == .if_expr && node.children_count > 3 {
+			3
+		} else {
+			int(node.children_count)
+		}
+		for i in start .. end {
+			mut branch_aliases := storage_param_sources_clone(aliases)
+			mut branch_writes := storage_param_sources_clone(writes)
 			tc.collect_param_storage_sources(tc.a.child(&node, i), target_name, target_type_id, target_param_idx, decl_mod, mut branch_aliases, mut visiting, mut branch_writes, mut exited_writes, mut loop_exits, mut exited_aliases, active_defer_count, mut exited_defer_counts)
 			storage_param_sources_merge(mut merged, branch_aliases)
 			storage_param_writes_merge(mut merged_writes, branch_writes)
@@ -13399,12 +13242,7 @@ fn (tc &TypeChecker) container_selector_fn_value_param_is_mut(id flat.NodeId, pa
 	if node.kind == .selector && tc.selector_fn_value_param_is_mut(node, param_idx) {
 		return true
 	}
-	for child_id in tc.a.children_of(node) {
-		if tc.container_selector_fn_value_param_is_mut(child_id, param_idx) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(node).any(tc.container_selector_fn_value_param_is_mut(it, param_idx))
 }
 
 fn (tc &TypeChecker) container_fn_literal_param_is_mut(id flat.NodeId, param_idx int) ?bool {
@@ -14275,12 +14113,7 @@ fn (mut tc TypeChecker) check_valid_call_arg_types(id flat.NodeId, node flat.Nod
 // call's selector child rather than a `mut` argument.
 fn (tc &TypeChecker) type_has_mut_receiver_method(recv_type &Type, method string) bool {
 	clean := unwrap_all_pointers(unalias_type(recv_type))
-	for mname in receiver_method_name_candidates(clean, method, tc.cur_module) {
-		if tc.mut_receiver_methods[mname] {
-			return true
-		}
-	}
-	return false
+	return receiver_method_name_candidates(clean, method, tc.cur_module).any(tc.mut_receiver_methods[it])
 }
 
 // sum_type_has_mut_receiver_method reports whether `method` is a `mut` receiver
@@ -14452,12 +14285,7 @@ fn (tc &TypeChecker) subtree_can_rebind_mut_parameter(id flat.NodeId, name strin
 			}
 		}
 	}
-	for child_id in tc.a.children_of(node) {
-		if tc.subtree_can_rebind_mut_parameter(child_id, name, typ) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(node).any(tc.subtree_can_rebind_mut_parameter(it, name, typ))
 }
 
 // check_c_callback_abi_args rejects passing a forwarded/dynamic function value to a
@@ -18599,12 +18427,7 @@ fn (tc &TypeChecker) expr_uses_ident(id flat.NodeId, name string) bool {
 			return false
 		}
 	}
-	for child_id in tc.a.children_of(&node) {
-		if tc.expr_uses_ident(child_id, name) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(&node).any(tc.expr_uses_ident(it, name))
 }
 
 // array_map_result_borrows_element reports whether a mapper result must be made

@@ -755,12 +755,7 @@ fn (tc &TypeChecker) expr_is_multi_assignment_tail_value(expr_id flat.NodeId) bo
 				groups := tc.multi_expr_tail_value_groups(rhs_id, expected.types.len, false) or {
 					return false
 				}
-				for group in groups {
-					if expr_id in group {
-						return true
-					}
-				}
-				return false
+				return groups.any(expr_id in it)
 			}
 		}
 		if parent.kind in [.assign, .decl_assign] {
@@ -772,12 +767,7 @@ fn (tc &TypeChecker) expr_is_multi_assignment_tail_value(expr_id flat.NodeId) bo
 			groups := tc.multi_expr_tail_value_groups(rhs_id, lhs_ids.len, false) or {
 				return false
 			}
-			for group in groups {
-				if expr_id in group {
-					return true
-				}
-			}
-			return false
+			return groups.any(expr_id in it)
 		}
 		if parent.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 			return false
@@ -1157,12 +1147,7 @@ fn (tc &TypeChecker) expr_contains_invalid_variable_binding(id flat.NodeId) bool
 			}
 		}
 	}
-	for child_id in tc.a.children_of(node) {
-		if tc.expr_contains_invalid_variable_binding(child_id) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(node).any(tc.expr_contains_invalid_variable_binding(it))
 }
 
 fn (tc &TypeChecker) condition_type_is_bool_like(typ &Type) bool {
@@ -2763,12 +2748,7 @@ fn (tc &TypeChecker) type_name_is_direct_sum_variant(actual &Type, expected SumT
 		return true
 	}
 	actual_short_id := flat.source_type_syntax(actual_id).unqualified()
-	for variant_source_id in variants {
-		if actual_short_id == flat.source_type_syntax(variant_source_id).unqualified() {
-			return true
-		}
-	}
-	return false
+	return variants.any(actual_short_id == flat.source_type_syntax(it).unqualified())
 }
 
 fn (tc &TypeChecker) type_is_same_sum_type(actual &Type, expected SumType) bool {
@@ -5498,12 +5478,7 @@ fn struct_field_has_attr(field flat.Node, name string) bool {
 	if meta.len < 2 {
 		return false
 	}
-	for attr in meta[1..] {
-		if attribute_name_is(attr, name) {
-			return true
-		}
-	}
-	return false
+	return meta[1..].any(attribute_name_is(it, name))
 }
 
 // source_struct_decl_for_name returns the source struct declaration for a spelling ID.
@@ -7061,12 +7036,7 @@ fn (tc &TypeChecker) concrete_generic_receiver_args(receiver_base_id u32, arg_co
 }
 
 fn type_id_mentions_any_generic_param(typ u32, params []u32) bool {
-	for param in params {
-		if flat.source_type_legacy_generic_param_matches(typ, param) {
-			return true
-		}
-	}
-	return false
+	return params.any(flat.source_type_legacy_generic_param_matches(typ, it))
 }
 
 fn generic_pointer_value_mismatch(lhs u32, rhs u32) bool {
@@ -7204,12 +7174,7 @@ fn (tc &TypeChecker) method_value_has_stack_mut_receiver(id flat.NodeId) bool {
 	} else {
 		receiver_method_name_candidates(clean, node.value, tc.cur_module)
 	}
-	for method_name in method_names {
-		if tc.mut_receiver_methods[method_name] {
-			return true
-		}
-	}
-	return false
+	return method_names.any(tc.mut_receiver_methods[it])
 }
 
 // reject_stored_method_value rejects the remaining unsafe method-value escape:
@@ -11038,12 +11003,7 @@ fn (tc &TypeChecker) enum_member_is_callable(enum_name_id u32, base_id u32, memb
 		return true
 	}
 	enum_type := tc.declared_enum_type(enum_name_id)
-	for mname in receiver_method_name_candidates(enum_type, member, tc.cur_module) {
-		if mname in tc.fn_ret_types {
-			return true
-		}
-	}
-	return false
+	return receiver_method_name_candidates(enum_type, member, tc.cur_module).any(it in tc.fn_ret_types)
 }
 
 // resolve_enum_name resolves resolve enum name information for types.

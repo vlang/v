@@ -341,12 +341,7 @@ fn (tc &TypeChecker) generic_constraint_accepts(constraint GenericConstraint, ac
 	if actual is Unknown {
 		return true
 	}
-	for member in constraint.types {
-		if tc.constraint_family_holds(constraint, member, actual) {
-			return true
-		}
-	}
-	return false
+	return constraint.types.any(tc.constraint_family_holds(constraint, it, actual))
 }
 
 // record_generic_constraint_error reports that `actual`, the type argument of
