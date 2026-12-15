@@ -842,7 +842,7 @@ fn test_every_value_kind_through_every_way_out_of_a_block() {
 		void_through_block(mut log, exit)
 		rows['void'] = log.clone()
 		// The other variants of types.Type that a value can have: each primitive, char, rune,
-		// isize, usize, enum, sum type, alias, channel and Result.
+		// int, uint, enum, sum type, alias, channel and Result.
 		same_value_row(mut rows, 'i8', exit, i8(-3))
 		same_value_row(mut rows, 'i16', exit, i16(-300))
 		same_value_row(mut rows, 'i32', exit, i32(-70000))
@@ -856,8 +856,8 @@ fn test_every_value_kind_through_every_way_out_of_a_block() {
 		same_value_row(mut rows, 'bool', exit, true)
 		same_value_row(mut rows, 'char', exit, char(`z`))
 		same_value_row(mut rows, 'rune', exit, `é`)
-		same_value_row(mut rows, 'isize', exit, isize(-9))
-		same_value_row(mut rows, 'usize', exit, usize(9))
+		same_value_row(mut rows, 'negative int', exit, int(-9))
+		same_value_row(mut rows, 'uint', exit, uint(9))
 		same_value_row(mut rows, 'enum', exit, BlockExit.break_)
 		same_value_row(mut rows, 'sum type', exit, Number('six'))
 		same_value_row(mut rows, 'alias', exit, Meters(11))

@@ -75,6 +75,24 @@ fn test_short_build_dir_stays_when_the_output_name_fits_nowhere() {
 	assert !over_moved
 }
 
+fn test_failed_link_does_not_truncate_an_existing_dll() ! {
+	root := os.join_path(os.vtmp_dir(), 'v3_dll_staging_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	// Use a short real filename and simulate a long build directory on every host.
+	name := 'library.dll'
+	output := os.join_path(root, name)
+	dir := dir_of_len(v3_max_path - name.len)
+	assert v3_staged_output_for(dir, name, output, true) == output
+	os.write_file(output, 'previous DLL')!
+	staged := v3_staged_output_for(dir, name, output, true)
+	assert staged == os.join_path_single(dir, name)
+	assert staged != output
+	assert v3_compiler_output_too_long(staged, true, true)
+	assert !v3_compiler_output_too_long(staged, false, true)
+	assert os.read_file(output)! == 'previous DLL'
+}
+
 // test_staged_output_for_a_long_dir_that_moved is a directory too long for tcc, which moves
 // whatever the output's name, with a DLL name that is still too long in the short root.
 fn test_staged_output_for_a_long_dir_that_moved() {

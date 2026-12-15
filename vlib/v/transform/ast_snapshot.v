@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node }
 
 struct AstBufferSnapshot {
 	data    voidptr
@@ -17,13 +17,13 @@ struct TransformCloneStorage {
 fn (t &Transformer) snapshot_ast_base(base_nodes int, base_children int) ?(&flat.FlatAst, TransformCloneStorage) {
 	nodes_cap := base_nodes + base_nodes / 4
 	children_cap := base_children + base_children / 4
-	node_snapshot := snapshot_ast_buffer(t.a.nodes.data, u64(base_nodes) * sizeof(flat.Node), u64(nodes_cap) * sizeof(flat.Node)) or { return none }
-	child_snapshot := snapshot_ast_buffer(t.a.children.data, u64(base_children) * sizeof(flat.NodeId), u64(children_cap) * sizeof(flat.NodeId)) or {
+	node_snapshot := snapshot_ast_buffer(t.a.nodes.data, u64(base_nodes) * sizeof(Node), u64(nodes_cap) * sizeof(Node)) or { return none }
+	child_snapshot := snapshot_ast_buffer(t.a.children.data, u64(base_children) * sizeof(NodeId), u64(children_cap) * sizeof(NodeId)) or {
 		release_ast_buffer_snapshot(node_snapshot)
 		return none
 	}
-	mut nodes := []flat.Node{}
-	mut children := []flat.NodeId{}
+	mut nodes := []Node{}
+	mut children := []NodeId{}
 	// The mappings are owned by TransformCloneStorage. These array views have
 	// no managed-array header and may grow into normal arena allocations.
 	unsafe {

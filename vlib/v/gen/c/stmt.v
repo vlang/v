@@ -1127,8 +1127,13 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 			local_depth := cgen_c_type_pointer_depth(local_ct)
 			expected_depth := cgen_c_type_pointer_depth(expected_ct)
 			if local_depth > expected_depth {
-				for _ in 0 .. local_depth - expected_depth {
-					expr = '*(${expr})'
+				if g.local_storage_is_shared(entry.name) {
+					// Drop the payload, leaving the wrapper address for the storage release.
+					expr = '${cname}->val'
+				} else {
+					for _ in 0 .. local_depth - expected_depth {
+						expr = '*(${expr})'
+					}
 				}
 				free_pointer_storage = true
 			}
@@ -2168,6 +2173,15 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 					g.writeln('${result}._object = memdup(&${value}, sizeof(${concrete_ct}));')
 					g.writeln('${result}._object_is_boxed = true;')
 				}
+			} else if fields := g.tc.ownership_ierror_string_fields(concrete_type) {
+				value := '_clone_ierror_value${tmp}'
+				g.writeln('${concrete_ct} ${value} = *((${concrete_ct}*)${object});')
+				for name in fields {
+					field := g.field_c_name(concrete_type, name)
+					g.writeln('${value}.${field} = string__clone(${value}.${field});')
+				}
+				g.writeln('${result}._object = memdup(&${value}, sizeof(${concrete_ct}));')
+				g.writeln('${result}._object_is_boxed = true;')
 			} else if g.ownership_type_requires_destruction(concrete_type, 0) {
 				message := 'cannot retain borrowed Result error: `${flat.source_type_name(concrete_id)}` requires ownership destruction but has no compatible `clone()` method'
 				g.writeln('v_panic(${g.interface_str_lit(message)});')
@@ -2188,7 +2202,7 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 }
 
 fn (mut g FlatGen) gen_ownership_ierror_clone_method_call(method string, receiver string, params []types.Type) {
-	g.write('${g.cname(method)}(${receiver}')
+	g.write('${g.interface_method_call_cname(method)}(${receiver}')
 	is_variadic := (g.tc.fn_variadic[method] or { false }) || g.fn_decl_is_variadic(method,
 		method)
 	for i in 1 .. params.len {
@@ -7603,12 +7617,18 @@ fn (mut g FlatGen) gen_generated_variant_access_selector(node flat.Node, base_id
 		g.write(')')
 	}
 	generated_base_type := g.generated_variant_access_type(base_id) or { base_type }
-	g.write(if node.op == .arrow || base_type is types.Pointer
-		|| generated_base_type is types.Pointer {
-		'->'
+	// A sum value is emitted as a C struct, so its variant fields must be
+	// selected with `.`. The transform can leave an `.arrow` hint on a generated
+	// variant access for a pointer sum even when the accessed base is the sum
+	// value itself; the resolved types decide the operator in that case.
+	base_is_sum_value := unalias_type(base_type) is types.SumType
+	generated_is_sum_value := unalias_type(generated_base_type) is types.SumType
+	use_arrow := if base_is_sum_value && generated_is_sum_value {
+		false
 	} else {
-		'.'
-	})
+		node.op == .arrow || base_type is types.Pointer || generated_base_type is types.Pointer
+	}
+	g.write(if use_arrow { '->' } else { '.' })
 	g.write(g.field_c_name(generated_base_type, node.value))
 	return true
 }

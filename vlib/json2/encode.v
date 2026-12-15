@@ -844,7 +844,7 @@ fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
 }
 
 fn get_value_from_optional[T](val ?T) T {
-	return val or { T{} }
+	return val or { default_value[T]() }
 }
 
 fn check_not_empty[T](val T) ?bool {
@@ -902,7 +902,7 @@ fn check_not_empty[T](val T) ?bool {
 	} $else $if T.unaliased_typ is $struct || T.unaliased_typ is $sumtype {
 		// Like the removed `json` module, a struct or sum type value is empty when it
 		// is its type's default value (a struct with its field defaults).
-		return val != T{}
+		return val != default_value[T]()
 	}
 	return true
 }
