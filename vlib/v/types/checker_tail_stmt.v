@@ -6117,7 +6117,7 @@ fn (tc &TypeChecker) expr_raw_fn_type_id(id flat.NodeId) ?u32 {
 				}
 				if decl.value == candidate
 					|| checker_qualified_fn_name(module_name, decl.value) == candidate {
-					return flat.source_type_id(tc.bound_method_node_source_type_text(decl))
+					return flat.source_type_id(tc.fn_signature_text(decl, true))
 				}
 			}
 		}
@@ -6152,37 +6152,19 @@ fn (tc &TypeChecker) expr_raw_fn_type_id(id flat.NodeId) ?u32 {
 	return none
 }
 
-fn (tc &TypeChecker) bound_method_node_source_type_text(node flat.Node) string {
-	mut params := []string{}
-	mut skipped_receiver := false
-	for child_id in tc.a.children_of(&node) {
-		param := tc.node_of_kind(child_id, .param) or { continue }
-		if !skipped_receiver {
-			skipped_receiver = true
-			continue
-		}
-		mut typ := param.typ_text()
-		if param.op == .dot && !typ.starts_with('...') {
-			typ = '...${typ}'
-		}
-		prefix := if param.is_mut && !typ.starts_with('mut ') { 'mut ' } else { '' }
-		if param.value.len > 0 {
-			params << '${prefix}${param.value} ${typ}'
-		} else {
-			params << '${prefix}${typ}'
-		}
-	}
-	return 'fn (${params.join(', ')})${if node.typ != 0 && node.typ != flat.source_type_void {
-		' ${node.typ_text()}'
-	} else {
-		''
-	}}'
+fn (tc &TypeChecker) fn_node_source_type_text(node flat.Node) string {
+	return tc.fn_signature_text(node, false)
 }
 
-fn (tc &TypeChecker) fn_node_source_type_text(node flat.Node) string {
+fn (tc &TypeChecker) fn_signature_text(node flat.Node, bound_method bool) string {
 	mut params := []string{}
+	mut skip_receiver := bound_method
 	for child_id in tc.a.children_of(&node) {
 		param := tc.node_of_kind(child_id, .param) or { continue }
+		if skip_receiver {
+			skip_receiver = false
+			continue
+		}
 		mut typ := param.typ_text()
 		if param.op == .dot && !typ.starts_with('...') {
 			typ = '...${typ}'

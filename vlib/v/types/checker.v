@@ -12151,83 +12151,55 @@ fn call_type_annotation_is_placeholder(typ u32) bool {
 		|| typ == qualify_source_type_map || typ == flat.source_type_unknown
 }
 
-@[direct_array_access]
 fn (tc &TypeChecker) call_expr_type(id flat.NodeId) ?Type {
-	if t := tc.resolved_call_type(id) {
-		return t
+	if typ := tc.resolved_call_type(id) {
+		return typ
 	}
-	if int(id) >= 0 {
-		node := tc.a.nodes[int(id)]
-		if node.kind == .call && node.typ != 0 && !call_type_annotation_is_placeholder(node.typ) {
-			return *tc.parse_type(node.typ)
-		}
-	}
-	cached_type_ref0 := tc.cached_expr_type_ref(id)
-	if !isnil(cached_type_ref0) {
-		return *cached_type_ref0
-	}
-	return none
+	return *tc.call_annotation_or_cache(id)?
 }
 
-@[direct_array_access]
 fn (tc &TypeChecker) call_expr_type_reference(id flat.NodeId) ?&Type {
-	if t := tc.resolved_call_type_reference(id) {
-		return t
-	}
-	if int(id) >= 0 {
-		node := tc.a.nodes[int(id)]
-		if node.kind == .call && node.typ != 0 && !call_type_annotation_is_placeholder(node.typ) {
-			return tc.parse_type(node.typ)
-		}
-	}
-	cached_type_ref0 := tc.cached_expr_type_ref(id)
-	if !isnil(cached_type_ref0) {
-		return cached_type_ref0
-	}
-	return none
-}
-
-// resolved_call_type supports resolved call type handling for TypeChecker.
-@[direct_array_access]
-fn (tc &TypeChecker) resolved_call_type(id flat.NodeId) ?Type {
-	if int(id) < 0 {
-		return none
-	}
-	node := tc.a.nodes[int(id)]
-	if node.kind != .call {
-		return none
-	}
-	if node.children_count == 3 && tc.c_va_macro_call_name(node) == 'C.va_arg' {
-		type_arg_id := tc.call_arg_value(tc.a.child(&node, 1))
-		type_name_source_id := tc.generic_call_type_arg_name(type_arg_id)
-		if type_name_source_id != 0 {
-			target_type := tc.parse_type(type_name_source_id)
-			if target_type !is Unknown && !type_contains_unknown(target_type) {
-				return *target_type
-			}
-		}
-	}
-	cached_type_ref1 := tc.cached_expr_type_ref(id)
-	if !isnil(cached_type_ref1) && cached_type_ref1 !is Void {
-		return *cached_type_ref1
+	if typ := tc.call_result_reference(id) {
+		return typ
 	}
 	if name := tc.resolved_call_name(id) {
-		if t := tc.fn_ret_types[name] {
-			return t
+		if typ := tc.fn_ret_types[name] {
+			return new_type_reference(typ)
 		}
+	}
+	return tc.call_annotation_or_cache(id)
+}
+
+// Only expression queries may fall back to a written annotation or cached void.
+@[direct_array_access]
+fn (tc &TypeChecker) call_annotation_or_cache(id flat.NodeId) ?&Type {
+	typ := tc.a.nodes[int(id)].typ
+	if typ != 0 && !call_type_annotation_is_placeholder(typ) {
+		return tc.parse_type(typ)
+	}
+	cached := tc.cached_expr_type_ref(id)
+	if !isnil(cached) {
+		return cached
 	}
 	return none
 }
 
+fn (tc &TypeChecker) resolved_call_type(id flat.NodeId) ?Type {
+	if !tc.valid_node_id(id) || tc.a.node(id).kind != .call {
+		return none
+	}
+	if typ := tc.call_result_reference(id) {
+		return *typ
+	}
+	name := tc.resolved_call_name(id) or { return none }
+	return tc.fn_ret_types[name] or { none }
+}
+
+// Callers already checked the node kind. Keep named return types out of this
+// lookup so value queries can read the map without allocating a reference.
 @[direct_array_access]
-fn (tc &TypeChecker) resolved_call_type_reference(id flat.NodeId) ?&Type {
-	if int(id) < 0 {
-		return none
-	}
+fn (tc &TypeChecker) call_result_reference(id flat.NodeId) ?&Type {
 	node := tc.a.nodes[int(id)]
-	if node.kind != .call {
-		return none
-	}
 	if node.children_count == 3 && tc.c_va_macro_call_name(node) == 'C.va_arg' {
 		type_arg_id := tc.call_arg_value(tc.a.child(&node, 1))
 		type_name_source_id := tc.generic_call_type_arg_name(type_arg_id)
@@ -12238,16 +12210,9 @@ fn (tc &TypeChecker) resolved_call_type_reference(id flat.NodeId) ?&Type {
 			}
 		}
 	}
-	cached_type_ref1 := tc.cached_expr_type_ref(id)
-	if !isnil(cached_type_ref1) {
-		if cached_type_ref1 !is Void {
-			return cached_type_ref1
-		}
-	}
-	if name := tc.resolved_call_name(id) {
-		if t := tc.fn_ret_types[name] {
-			return new_type_reference(t)
-		}
+	cached := tc.cached_expr_type_ref(id)
+	if !isnil(cached) && cached !is Void {
+		return cached
 	}
 	return none
 }
@@ -13076,7 +13041,111 @@ fn should_cache_expr_type(kind flat.NodeKind, typ &Type) bool {
 		|| typ is Enum || typ is SumType || typ is Alias || typ is MultiReturn
 }
 
-// check_semantics validates check semantics state for types.
+fn (mut tc TypeChecker) check_top_level_signature(node_id flat.NodeId, node flat.Node) {
+	match node.kind {
+		.module_decl {
+			tc.check_invalid_test_file_name(node_id, node)
+			if tc.should_check_source_name(node_id) && !snake_case_name_is_valid(node.value) {
+				tc.check_snake_case_name(node_id, node.value, 'module name', tc.declaration_keyword_name_pos(node_id, 'module'))
+			}
+		}
+		.struct_decl {
+			tc.check_type_declaration_conflict(node_id, node)
+			if comma_attr_text_has(node.typ_text(), 'typedef') && !node.value.starts_with('C.') {
+				tc.record_error_at(.assignment_mismatch, '`typedef` attribute can only be used with C structs', node_id, tc.declaration_keyword_name_pos(node_id, 'struct'))
+			}
+			if tc.should_check_type_declaration_name(node_id, node)
+				&& !pascal_case_name_is_valid(node.value) {
+				tc.check_pascal_case_name(node_id, node.value, 'struct name', tc.declaration_keyword_name_pos(node_id, 'struct'))
+			}
+			tc.check_decl_type_strings(node_id, node)
+			tc.check_struct_implements(node_id, node)
+		}
+		.type_decl, .interface_decl {
+			tc.check_attribute_marker_target(node_id, node)
+			tc.check_type_declaration_conflict(node_id, node)
+			if node.kind == .interface_decl {
+				if tc.should_check_type_declaration_name(node_id, node)
+					&& !pascal_case_name_is_valid(node.value) {
+					tc.check_pascal_case_name(node_id, node.value, 'interface name', tc.source_line_declaration_pos(node_id))
+				}
+				tc.check_interface_member_names(node)
+			} else {
+				type_kind := if node.children_count > 0 {
+					'sum type'
+				} else if flat.source_type_syntax(node.typ).fn_prefix() {
+					'fn type'
+				} else {
+					'type alias'
+				}
+				if tc.should_check_type_declaration_name(node_id, node)
+					&& !pascal_case_name_is_valid(node.value) {
+					tc.check_pascal_case_name(node_id, node.value, type_kind, tc.declaration_keyword_name_pos(node_id, 'type'))
+				}
+			}
+			tc.check_decl_type_strings(node_id, node)
+		}
+		.enum_decl {
+			tc.check_attribute_marker_target(node_id, node)
+			tc.check_type_declaration_conflict(node_id, node)
+			if tc.should_check_type_declaration_name(node_id, node)
+				&& !pascal_case_name_is_valid(node.value) {
+				tc.check_pascal_case_name(node_id, node.value, 'enum name', tc.declaration_keyword_name_pos(node_id, 'enum'))
+			}
+		}
+		.global_decl {
+			tc.check_global_decl_semantics(node_id, node)
+		}
+		.fn_decl {
+			tc.check_attribute_marker_target(node_id, node)
+			tc.check_fn_declaration_name(node_id, node)
+			tc.check_method_field_name_collision(node_id, node)
+			tc.check_main_fn_signature(node_id, node)
+			tc.check_init_fn_signature(node_id, node)
+			tc.check_str_method_signature(node_id, node)
+			tc.check_free_method_signature(node_id, node)
+			tc.check_sumtype_builtin_method_override(node_id, node)
+			tc.check_test_fn_signature(node_id, node)
+			tc.check_decl_type_strings(node_id, node)
+		}
+		.c_fn_decl {
+			tc.check_main_fn_signature(node_id, node)
+			if tc.reject_unsupported_generics {
+				tc.check_decl_type_strings(node_id, node)
+			}
+		}
+		else {}
+	}
+}
+
+fn (mut tc TypeChecker) check_top_level_values(node_id flat.NodeId, node flat.Node) {
+	match node.kind {
+		.file { tc.check_top_level_file_statements(node) }
+		.struct_decl { tc.check_struct_field_defaults(node_id, node) }
+		.enum_decl {
+			tc.check_enum_backing_type(node_id, node)
+			tc.check_enum_field_values(node_id, node)
+		}
+		.const_decl { tc.check_const_field_values(node) }
+		.global_decl { tc.check_const_global_initializers(node) }
+		else {}
+	}
+}
+
+fn (mut tc TypeChecker) check_global_permission(node_id flat.NodeId, node flat.Node) {
+	if !tc.enable_globals && !tc.has_globals_files[tc.cur_file]
+		&& !tc.node_is_from_translated_file(node) {
+		tc.record_error_at(.duplicate_decl, 'use `v -enable-globals ...` to enable globals', node_id, tc.source_line_declaration_pos(node_id))
+	}
+}
+
+fn (mut tc TypeChecker) check_struct_attribute_schema(node_id flat.NodeId, node flat.Node) {
+	if tc.declaration_has_attribute(node_id, 'attribute') {
+		tc.check_attribute_schema_decl(node_id, node)
+	}
+}
+
+// check_semantics checks declarations and function bodies in source order.
 pub fn (mut tc TypeChecker) check_semantics() {
 	tc.resolution_type_mode = false
 	tc.checked_const_names = map[string]bool{}
@@ -13104,115 +13173,30 @@ pub fn (mut tc TypeChecker) check_semantics() {
 		} else if skip_file_semantics && node.kind != .module_decl {
 			continue
 		}
-		match node.kind {
-			.file {
-				tc.enter_file(node.value)
-				if !skip_file_semantics {
-					tc.check_top_level_file_statements(node)
-				}
+		node_id := flat.NodeId(i)
+		if node.kind == .file {
+			tc.enter_file(node.value)
+			if skip_file_semantics {
+				continue
 			}
-			.module_decl {
-				tc.enter_module(node.value)
-				node_id := flat.NodeId(i)
-				tc.check_invalid_test_file_name(node_id, node)
-				if tc.should_check_source_name(node_id) && !snake_case_name_is_valid(node.value) {
-					tc.check_snake_case_name(node_id, node.value, 'module name', tc.declaration_keyword_name_pos(node_id, 'module'))
-				}
-			}
-			.struct_decl {
-				node_id := flat.NodeId(i)
-				tc.check_type_declaration_conflict(node_id, node)
-				if comma_attr_text_has(node.typ_text(), 'typedef') && !node.value.starts_with('C.') {
-					tc.record_error_at(.assignment_mismatch, '`typedef` attribute can only be used with C structs', node_id, tc.declaration_keyword_name_pos(node_id, 'struct'))
-				}
-				if tc.should_check_type_declaration_name(node_id, node)
-					&& !pascal_case_name_is_valid(node.value) {
-					tc.check_pascal_case_name(node_id, node.value, 'struct name', tc.declaration_keyword_name_pos(node_id, 'struct'))
-				}
-				tc.check_decl_type_strings(flat.NodeId(i), node)
-				tc.check_struct_implements(flat.NodeId(i), node)
-				tc.check_struct_field_defaults(node_id, node)
-				if tc.declaration_has_attribute(node_id, 'attribute') {
-					tc.check_attribute_schema_decl(node_id, node)
-				}
-			}
-			.type_decl, .interface_decl {
-				node_id := flat.NodeId(i)
-				tc.check_attribute_marker_target(node_id, node)
-				tc.check_type_declaration_conflict(node_id, node)
-				if node.kind == .interface_decl {
-					if tc.should_check_type_declaration_name(node_id, node)
-						&& !pascal_case_name_is_valid(node.value) {
-						tc.check_pascal_case_name(node_id, node.value, 'interface name', tc.source_line_declaration_pos(node_id))
-					}
-					tc.check_interface_member_names(node)
-				} else {
-					type_kind := if node.children_count > 0 {
-						'sum type'
-					} else if flat.source_type_syntax(node.typ).fn_prefix() {
-						'fn type'
-					} else {
-						'type alias'
-					}
-					if tc.should_check_type_declaration_name(node_id, node)
-						&& !pascal_case_name_is_valid(node.value) {
-						tc.check_pascal_case_name(node_id, node.value, type_kind, tc.declaration_keyword_name_pos(node_id, 'type'))
-					}
-				}
-				tc.check_decl_type_strings(flat.NodeId(i), node)
-			}
-			.enum_decl {
-				node_id := flat.NodeId(i)
-				tc.check_attribute_marker_target(node_id, node)
-				tc.check_type_declaration_conflict(node_id, node)
-				if tc.should_check_type_declaration_name(node_id, node)
-					&& !pascal_case_name_is_valid(node.value) {
-					tc.check_pascal_case_name(node_id, node.value, 'enum name', tc.declaration_keyword_name_pos(node_id, 'enum'))
-				}
-				tc.check_enum_backing_type(flat.NodeId(i), node)
-				tc.check_enum_field_values(flat.NodeId(i), node)
-			}
-			.const_decl {
-				tc.check_const_field_values(node)
-			}
-			.global_decl {
-				if !tc.enable_globals && !tc.has_globals_files[tc.cur_file]
-					&& !tc.node_is_from_translated_file(node) {
-					tc.record_error_at(.duplicate_decl, 'use `v -enable-globals ...` to enable globals', flat.NodeId(i), tc.source_line_declaration_pos(flat.NodeId(i)))
-				}
-				tc.check_global_decl_semantics(flat.NodeId(i), node)
-				tc.check_const_global_initializers(node)
-			}
-			.fn_decl {
-				tc.check_attribute_marker_target(flat.NodeId(i), node)
-				tc.check_fn_declaration_name(flat.NodeId(i), node)
-				tc.check_method_field_name_collision(flat.NodeId(i), node)
-				tc.check_main_fn_signature(flat.NodeId(i), node)
-				tc.check_init_fn_signature(flat.NodeId(i), node)
-				tc.check_str_method_signature(flat.NodeId(i), node)
-				tc.check_free_method_signature(flat.NodeId(i), node)
-				tc.check_sumtype_builtin_method_override(flat.NodeId(i), node)
-				tc.check_test_fn_signature(flat.NodeId(i), node)
-				tc.check_decl_type_strings(flat.NodeId(i), node)
-				if tc.skips_library_body(node) {
-					continue
-				}
-				if tc.scope_parallel_check_workers {
-					tc.check_fn_decl_semantics_scoped(i, range_lo, tc.cur_file, tc.cur_module)
-				} else {
-					tc.check_fn_decl_semantics(i, node, tc.cur_file, tc.cur_module)
-				}
-			}
-			.c_fn_decl {
-				tc.check_main_fn_signature(flat.NodeId(i), node)
-				if tc.reject_unsupported_generics {
-					tc.check_decl_type_strings(flat.NodeId(i), node)
-				}
-			}
-			else {}
+		} else if node.kind == .module_decl {
+			tc.enter_module(node.value)
+		} else if node.kind == .global_decl {
+			tc.check_global_permission(node_id, node)
 		}
-
-		_ = i
+		// Keep the sequential diagnostic order. The parallel pass handles
+		// attribute schemas with signatures and global permissions with values.
+		tc.check_top_level_signature(node_id, node)
+		tc.check_top_level_values(node_id, node)
+		if node.kind == .struct_decl {
+			tc.check_struct_attribute_schema(node_id, node)
+		} else if node.kind == .fn_decl && !tc.skips_library_body(node) {
+			if tc.scope_parallel_check_workers {
+				tc.check_fn_decl_semantics_scoped(i, range_lo, tc.cur_file, tc.cur_module)
+			} else {
+				tc.check_fn_decl_semantics(i, node, tc.cur_file, tc.cur_module)
+			}
+		}
 	}
 	tc.check_test_file_has_test_fn()
 	tc.check_selective_builtin_import_diagnostics()

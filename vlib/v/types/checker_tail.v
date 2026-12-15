@@ -6042,8 +6042,7 @@ fn (mut tc TypeChecker) record_uninferred_generic_method_type(id flat.NodeId, no
 			if owner_source_id := tc.promoted_method_owner(receiver_type, callee.value) {
 				receiver_type = tc.parse_type(owner_source_id)
 			}
-			tc.infer_generic_type_text_from_type(param_texts[0], receiver_type, generic_params, mut inferred)
-			tc.infer_generic_type_value_from_type(param_texts[0], receiver_type, generic_params, mut inferred_types)
+			tc.infer_generic_bindings(param_texts[0], receiver_type, generic_params, .both, mut inferred, mut inferred_types)
 		}
 		first_param_idx = 1
 	}
@@ -6065,14 +6064,12 @@ fn (mut tc TypeChecker) record_uninferred_generic_method_type(id flat.NodeId, no
 			param_syntax := flat.source_type_syntax(param_texts[param_idx])
 			if param_syntax.application_valid() {
 				if field_text_source_id := tc.field_init_struct_field_type(param_syntax.application_base(), param_texts[param_idx], raw_arg.value) {
-					tc.infer_generic_type_text_from_type(field_text_source_id, actual, generic_params, mut inferred)
-					tc.infer_generic_type_value_from_type(field_text_source_id, actual, generic_params, mut inferred_types)
+					tc.infer_generic_bindings(field_text_source_id, actual, generic_params, .both, mut inferred, mut inferred_types)
 				}
 				continue
 			}
 		}
-		tc.infer_generic_type_text_from_type(param_texts[param_idx], actual, generic_params, mut inferred)
-		tc.infer_generic_type_value_from_type(param_texts[param_idx], actual, generic_params, mut inferred_types)
+		tc.infer_generic_bindings(param_texts[param_idx], actual, generic_params, .both, mut inferred, mut inferred_types)
 	}
 	// A type parameter that only the constraint of another one names, `T` of
 	// `[C Container[T], T Named]`, from the type bound to that one, as in a call
@@ -6813,42 +6810,7 @@ fn (mut tc TypeChecker) prepare_local_decl_rhs_index(fn_id flat.NodeId) {
 		&& !tc.has_goto_nodes {
 		return
 	}
-	if tc.check_range_lo >= 0 && tc.check_range_hi == int(fn_id) {
-		for idx in tc.check_range_lo .. int(fn_id) {
-			if tc.a.nodes[idx].kind == .goto_stmt {
-				tc.fn_context.has_goto_nodes = true
-				break
-			}
-		}
-		return
-	}
-	fn_node := tc.a.node(fn_id)
-	mut stack := []flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(fn_node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
-	mut seen := map[int]bool{}
-	for stack.len > 0 {
-		current_id := stack.pop()
-		if seen[int(current_id)] || !tc.valid_node_id(current_id) {
-			continue
-		}
-		seen[int(current_id)] = true
-		current := tc.a.node(current_id)
-		if current.kind == .goto_stmt {
-			tc.fn_context.has_goto_nodes = true
-			return
-		}
-		if current.kind in [.fn_literal, .lambda_expr] {
-			continue
-		}
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
-	}
+	tc.scan_local_declarations(fn_id, tc.check_range_lo, tc.check_range_hi, false)
 }
 
 fn (mut tc TypeChecker) index_local_decl_rhs(fn_id flat.NodeId) {
@@ -6859,6 +6821,11 @@ fn (mut tc TypeChecker) build_local_decl_rhs_index(fn_id flat.NodeId, range_lo i
 	tc.fn_context.local_decl_rhs_by_name.clear()
 	tc.fn_context.local_decl_rhs_indexed = true
 	tc.fn_context.local_decl_rhs_pending = false
+	tc.scan_local_declarations(fn_id, range_lo, range_hi, true)
+}
+
+// Preparation only needs to detect a goto. Build the RHS index lazily when requested.
+fn (mut tc TypeChecker) scan_local_declarations(fn_id flat.NodeId, range_lo int, range_hi int, index_rhs bool) {
 	if !tc.valid_node_id(fn_id) {
 		return
 	}
@@ -6870,22 +6837,17 @@ fn (mut tc TypeChecker) build_local_decl_rhs_index(fn_id flat.NodeId, range_lo i
 			current := tc.a.nodes[idx]
 			if current.kind == .goto_stmt {
 				tc.fn_context.has_goto_nodes = true
+				if !index_rhs { return }
 			}
-			if current.kind == .decl_assign
+			if index_rhs && current.kind == .decl_assign
 				&& !tc.local_decl_is_in_nested_function(flat.NodeId(idx), fn_id) {
 				tc.index_local_decl_rhs_node(current)
 			}
 		}
 		return
 	}
-	fn_node := tc.a.node(fn_id)
 	mut stack := []flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(fn_node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(tc.a.node(fn_id), mut stack)
 	mut seen := map[int]bool{}
 	for stack.len > 0 {
 		current_id := stack.pop()
@@ -6896,8 +6858,9 @@ fn (mut tc TypeChecker) build_local_decl_rhs_index(fn_id flat.NodeId, range_lo i
 		current := tc.a.node(current_id)
 		if current.kind == .goto_stmt {
 			tc.fn_context.has_goto_nodes = true
+			if !index_rhs { return }
 		}
-		if current.kind == .decl_assign {
+		if index_rhs && current.kind == .decl_assign {
 			tc.index_local_decl_rhs_node(current)
 		}
 		if current.kind in [.fn_literal, .lambda_expr] {
@@ -18554,8 +18517,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 			} else {
 				resolved_receiver
 			}
-			tc.infer_generic_type_text_from_type(param_texts[0], actual, generic_params, mut inferred)
-			tc.infer_generic_type_value_from_type(param_texts[0], actual, generic_params, mut inferred_types)
+			tc.infer_generic_bindings(param_texts[0], actual, generic_params, .both, mut inferred, mut inferred_types)
 			first_param_idx = 1
 		}
 	}
@@ -18641,8 +18603,7 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 			}
 		}
 		if !defer_numeric_literal {
-			tc.infer_generic_type_text_from_type(param_type_id, actual, generic_params, mut inferred)
-			tc.infer_generic_type_value_from_type(param_type_id, actual, generic_params, mut inferred_types)
+			tc.infer_generic_bindings(param_type_id, actual, generic_params, .both, mut inferred, mut inferred_types)
 		}
 	}
 	mut concrete_args := []u32{cap: generic_params.len}
@@ -18997,7 +18958,27 @@ fn (tc &TypeChecker) generic_param_type_text(text_id u32) u32 {
 	return resolved
 }
 
+enum GenericInferenceMode {
+	text_only
+	values_only
+	both
+}
+
 fn (mut tc TypeChecker) infer_generic_type_text_from_type(param_id u32, actual Type, generic_params []u32, mut inferred map[u32]u32) {
+	mut unused := map[u32]Type{}
+	tc.infer_generic_bindings(param_id, actual, generic_params, .text_only, mut inferred, mut unused)
+}
+
+// infer_generic_type_value_from_type retains the resolved caller-side Type for
+// each generic placeholder. The text inference remains useful for reconstructing
+// named applications, but semantic substitution must not parse a caller-local or
+// canonical qualified name again in the callee's import context.
+fn (mut tc TypeChecker) infer_generic_type_value_from_type(param_id u32, actual Type, generic_params []u32, mut inferred map[u32]Type) {
+	mut unused := map[u32]u32{}
+	tc.infer_generic_bindings(param_id, actual, generic_params, .values_only, mut unused, mut inferred)
+}
+
+fn (mut tc TypeChecker) infer_generic_bindings(param_id u32, actual Type, generic_params []u32, mode GenericInferenceMode, mut inferred map[u32]u32, mut values map[u32]Type) {
 	clean_id := trimmed_source_type_id(param_id)
 	if clean_id == 0 {
 		return
@@ -19006,8 +18987,8 @@ fn (mut tc TypeChecker) infer_generic_type_text_from_type(param_id u32, actual T
 	syntax := flat.source_type_syntax(clean_id)
 	if shape.has(.map_type) {
 		if syntax.bracket_closed() && syntax.bracket_base() != 0 && actual is Map {
-			tc.infer_generic_type_text_from_type(syntax.bracket_inner(), actual.key_type, generic_params, mut inferred)
-			tc.infer_generic_type_text_from_type(syntax.bracket_base(), actual.value_type, generic_params, mut inferred)
+			tc.infer_generic_bindings(syntax.bracket_inner(), actual.key_type, generic_params, mode, mut inferred, mut values)
+			tc.infer_generic_bindings(syntax.bracket_base(), actual.value_type, generic_params, mode, mut inferred, mut values)
 		}
 		return
 	}
@@ -19015,33 +18996,32 @@ fn (mut tc TypeChecker) infer_generic_type_text_from_type(param_id u32, actual T
 		parts := syntax.checker_tuple_components()
 		if parts.len == actual.types.len {
 			for i, part in parts {
-				tc.infer_generic_type_text_from_type(part, actual.types[i], generic_params, mut inferred)
+				tc.infer_generic_bindings(part, actual.types[i], generic_params, mode, mut inferred, mut values)
 			}
 		}
 		return
 	}
 	if shape.has(.pointer) {
 		if actual is Pointer {
-			tc.infer_generic_type_text_from_type(syntax.raw_base(), actual.base_type, generic_params, mut inferred)
+			tc.infer_generic_bindings(syntax.raw_base(), actual.base_type, generic_params, mode, mut inferred, mut values)
 		} else {
-			tc.infer_generic_type_text_from_type(syntax.raw_base(), actual, generic_params, mut inferred)
+			tc.infer_generic_bindings(syntax.raw_base(), actual, generic_params, mode, mut inferred, mut values)
 		}
 		return
 	}
 	if shape.has(.mutable_type) || shape.has(.shared_type) {
-		tc.infer_generic_type_text_from_type(syntax.raw_base(), actual, generic_params, mut inferred)
+		tc.infer_generic_bindings(syntax.raw_base(), actual, generic_params, mode, mut inferred, mut values)
 		return
 	}
 	if shape.has(.variadic) || shape.has(.array_type) {
 		if actual_array := array_type_from_receiver(actual) {
-			tc.infer_generic_type_text_from_type(syntax.raw_base(), actual_array.elem_type, generic_params, mut inferred)
+			tc.infer_generic_bindings(syntax.raw_base(), actual_array.elem_type, generic_params, mode, mut inferred, mut values)
 		}
 		return
 	}
 	if shape.has(.channel_type) {
 		if actual is Channel {
-			tc.infer_generic_type_text_from_type(syntax.raw_base(), actual.elem_type, generic_params,
-				mut inferred)
+			tc.infer_generic_bindings(syntax.raw_base(), actual.elem_type, generic_params, mode, mut inferred, mut values)
 		}
 		return
 	}
@@ -19049,34 +19029,36 @@ fn (mut tc TypeChecker) infer_generic_type_text_from_type(param_id u32, actual T
 		// A thread handle keeps its payload type in its struct name (`thread string`,
 		// see parse_type), so `thread T` binds `T` from that payload.
 		if payload := thread_payload_type(actual) {
-			tc.infer_generic_type_text_from_type(syntax.raw_base(), tc.parse_type(payload),
-				generic_params, mut inferred)
+			tc.infer_generic_bindings(syntax.raw_base(), tc.parse_type(payload),
+				generic_params, mode, mut inferred, mut values)
 		}
 		return
 	}
 	if shape.has(.leading_bracket) {
 		if syntax.bracket_closed() && syntax.bracket_base() != 0 && actual is ArrayFixed {
-			tc.infer_generic_type_text_from_type(syntax.bracket_base(), actual.elem_type, generic_params, mut inferred)
+			tc.infer_generic_bindings(syntax.bracket_base(), actual.elem_type, generic_params, mode, mut inferred, mut values)
 		}
 		return
 	}
 	if shape.has(.option_type) {
 		if actual is OptionType {
-			tc.infer_generic_type_text_from_type(syntax.raw_base(), actual.base_type, generic_params, mut inferred)
+			tc.infer_generic_bindings(syntax.raw_base(), actual.base_type, generic_params, mode, mut inferred, mut values)
 		} else {
-			tc.infer_generic_type_text_from_type(syntax.raw_base(), actual, generic_params, mut inferred)
+			tc.infer_generic_bindings(syntax.raw_base(), actual, generic_params, mode, mut inferred, mut values)
 		}
 		return
 	}
 	if shape.has(.result_type) {
 		if actual is ResultType {
-			tc.infer_generic_type_text_from_type(syntax.raw_base(), actual.base_type, generic_params, mut inferred)
+			tc.infer_generic_bindings(syntax.raw_base(), actual.base_type, generic_params, mode, mut inferred, mut values)
 		}
 		return
 	}
 	if shape.has(.function_compact) || shape.has(.function_spaced) {
+		// Preserve caller-side types for placeholders bound only by a callback.
+		// Parsing a caller's Row in the callee can resolve a different Row.
 		if actual is FnType {
-			tc.infer_generic_fn_type_text_from_type(clean_id, actual, generic_params, mut inferred)
+			tc.infer_generic_callback_bindings(clean_id, actual, generic_params, mode, mut inferred, mut values)
 		}
 		return
 	}
@@ -19093,7 +19075,12 @@ fn (mut tc TypeChecker) infer_generic_type_text_from_type(param_id u32, actual T
 			if actual_syntax.application_valid() && tc.generic_type_base_matches(decl_base, actual_syntax.application_base())
 				&& param_args.len == actual_args.len {
 				for i in 0 .. param_args.len {
-					tc.infer_generic_type_text_from_text(param_args[i], actual_args[i], generic_params, mut inferred)
+					if mode != .values_only {
+						tc.infer_generic_type_text_from_text(param_args[i], actual_args[i], generic_params, mut inferred)
+					}
+					if mode != .text_only {
+						tc.infer_generic_type_value_from_type(param_args[i], *tc.parse_type(actual_args[i]), generic_params, mut values)
+					}
 				}
 				return
 			}
@@ -19101,24 +19088,30 @@ fn (mut tc TypeChecker) infer_generic_type_text_from_type(param_id u32, actual T
 				actual) {
 				if param_args.len == concrete_args.len {
 					for i in 0 .. param_args.len {
-						tc.infer_generic_type_text_from_type(param_args[i], concrete_args[i], generic_params, mut inferred)
+						tc.infer_generic_bindings(param_args[i], concrete_args[i], generic_params, mode, mut inferred, mut values)
 					}
 					return
 				}
 			}
 		}
-		tc.infer_generic_type_text_from_text(clean_id, actual_id, generic_params, mut inferred)
+		if mode != .values_only {
+			tc.infer_generic_type_text_from_text(clean_id, actual_id, generic_params, mut inferred)
+		}
 		return
 	}
-	for param in generic_params {
-		if param == clean_id && param !in inferred {
-			mut actual_id := tc.generic_infer_type_text(actual)
-			if actual_id == flat.source_type_unknown || actual_id == flat.source_type_generic {
-				actual_id = clean_id
-			}
-			inferred[param] = actual_id
-			return
+	if clean_id !in generic_params {
+		return
+	}
+	if mode != .values_only && clean_id !in inferred {
+		actual_id := tc.generic_infer_type_text(actual)
+		inferred[clean_id] = if actual_id in [flat.source_type_unknown, flat.source_type_generic] {
+			clean_id
+		} else {
+			actual_id
 		}
+	}
+	if mode != .text_only && clean_id !in values {
+		values[clean_id] = actual
 	}
 }
 
@@ -19156,127 +19149,6 @@ pub fn (tc &TypeChecker) infer_generic_reachability_type_args(fn_name string, pa
 	return inferred
 }
 
-// infer_generic_type_value_from_type retains the resolved caller-side Type for
-// each generic placeholder. The text inference remains useful for reconstructing
-// named applications, but semantic substitution must not parse a caller-local or
-// canonical qualified name again in the callee's import context.
-fn (mut tc TypeChecker) infer_generic_type_value_from_type(param_id u32, actual Type, generic_params []u32, mut inferred map[u32]Type) {
-	clean_id := trimmed_source_type_id(param_id)
-	if clean_id == 0 {
-		return
-	}
-	shape := flat.source_type_shape(clean_id)
-	syntax := flat.source_type_syntax(clean_id)
-	if shape.has(.map_type) {
-		if syntax.bracket_closed() && syntax.bracket_base() != 0 && actual is Map {
-			tc.infer_generic_type_value_from_type(syntax.bracket_inner(), actual.key_type, generic_params, mut inferred)
-			tc.infer_generic_type_value_from_type(syntax.bracket_base(), actual.value_type, generic_params, mut inferred)
-		}
-		return
-	}
-	if syntax.tuple_like() && actual is MultiReturn {
-		parts := syntax.checker_tuple_components()
-		if parts.len == actual.types.len {
-			for i, part in parts {
-				tc.infer_generic_type_value_from_type(part, actual.types[i], generic_params, mut inferred)
-			}
-		}
-		return
-	}
-	if shape.has(.pointer) {
-		if actual is Pointer {
-			tc.infer_generic_type_value_from_type(syntax.raw_base(), actual.base_type, generic_params, mut inferred)
-		} else {
-			tc.infer_generic_type_value_from_type(syntax.raw_base(), actual, generic_params, mut inferred)
-		}
-		return
-	}
-	if shape.has(.mutable_type) || shape.has(.shared_type) {
-		tc.infer_generic_type_value_from_type(syntax.raw_base(), actual, generic_params, mut inferred)
-		return
-	}
-	if shape.has(.variadic) || shape.has(.array_type) {
-		if actual_array := array_type_from_receiver(actual) {
-			tc.infer_generic_type_value_from_type(syntax.raw_base(), actual_array.elem_type, generic_params, mut inferred)
-		}
-		return
-	}
-	if shape.has(.channel_type) {
-		if actual is Channel {
-			tc.infer_generic_type_value_from_type(syntax.raw_base(), actual.elem_type, generic_params,
-				mut inferred)
-		}
-		return
-	}
-	if shape.has(.thread_type) {
-		if payload := thread_payload_type(actual) {
-			tc.infer_generic_type_value_from_type(syntax.raw_base(), tc.parse_type(payload),
-				generic_params, mut inferred)
-		}
-		return
-	}
-	if shape.has(.leading_bracket) {
-		if syntax.bracket_closed() && syntax.bracket_base() != 0 && actual is ArrayFixed {
-			tc.infer_generic_type_value_from_type(syntax.bracket_base(), actual.elem_type, generic_params, mut inferred)
-		}
-		return
-	}
-	if shape.has(.option_type) {
-		if actual is OptionType {
-			tc.infer_generic_type_value_from_type(syntax.raw_base(), actual.base_type, generic_params, mut inferred)
-		} else {
-			tc.infer_generic_type_value_from_type(syntax.raw_base(), actual, generic_params, mut inferred)
-		}
-		return
-	}
-	if shape.has(.result_type) {
-		if actual is ResultType {
-			tc.infer_generic_type_value_from_type(syntax.raw_base(), actual.base_type, generic_params, mut inferred)
-		}
-		return
-	}
-	if shape.has(.function_compact) || shape.has(.function_spaced) {
-		// A placeholder bound only by a callback parameter keeps the callback's
-		// caller-side type: re-parsing its text in the callee's module would turn
-		// a caller's `Row` into a same-named `Row` of the callee.
-		if actual is FnType {
-			tc.infer_generic_fn_type_value_from_type(clean_id, actual, generic_params, mut inferred)
-		}
-		return
-	}
-	if syntax.application_valid() {
-		param_args := syntax.application_args()
-		actual_syntax := flat.source_type_syntax(tc.generic_infer_type_text(actual))
-		actual_args := actual_syntax.application_args()
-		decl_base := tc.generic_param_type_text(syntax.application_base())
-		iface_name := tc.interface_metadata_name(decl_base)
-		if iface_name in tc.interface_names {
-			if actual_syntax.application_valid() && tc.generic_type_base_matches(decl_base, actual_syntax.application_base())
-				&& param_args.len == actual_args.len {
-				for i in 0 .. param_args.len {
-					tc.infer_generic_type_value_from_type(param_args[i], *tc.parse_type(actual_args[i]), generic_params, mut inferred)
-				}
-				return
-			}
-			if concrete_args := tc.generic_interface_implementation_type_args(iface_name,
-				actual) {
-				if param_args.len == concrete_args.len {
-					for i in 0 .. param_args.len {
-						tc.infer_generic_type_value_from_type(param_args[i], concrete_args[i], generic_params, mut inferred)
-					}
-				}
-			}
-		}
-		return
-	}
-	for param in generic_params {
-		if param == clean_id && param !in inferred {
-			inferred[param] = actual
-			return
-		}
-	}
-}
-
 // generic_interface_implementation_type_args derives an interface's concrete generic arguments
 // from the fields and method signatures of a concrete implementer.
 fn (mut tc TypeChecker) generic_interface_implementation_type_args(iface_name_id u32, actual Type) ?[]Type {
@@ -19302,8 +19174,7 @@ fn (mut tc TypeChecker) generic_interface_implementation_type_args(iface_name_id
 	for field in tc.interface_field_list(iface_name_id) {
 		actual_field := tc.interface_actual_field(actual_name, field.name) or { continue }
 		field_text := field.typ.source_type_id()
-		tc.infer_generic_type_text_from_type(field_text, actual_field.typ, interface_params, mut inferred_text)
-		tc.infer_generic_type_value_from_type(field_text, actual_field.typ, interface_params, mut inferred_types)
+		tc.infer_generic_bindings(field_text, actual_field.typ, interface_params, .both, mut inferred_text, mut inferred_types)
 	}
 	for method in tc.interface_abstract_method_names(iface_name_id) {
 		expected_key := tc.interface_method_signature_key(iface_name_id, method) or { continue }
@@ -19319,13 +19190,11 @@ fn (mut tc TypeChecker) generic_interface_implementation_type_args(iface_name_id
 			} else {
 				expected_params[i].source_type_id()
 			}
-			tc.infer_generic_type_text_from_type(param_text, actual_info.params[i], interface_params, mut inferred_text)
-			tc.infer_generic_type_value_from_type(param_text, actual_info.params[i], interface_params, mut inferred_types)
+			tc.infer_generic_bindings(param_text, actual_info.params[i], interface_params, .both, mut inferred_text, mut inferred_types)
 		}
 		expected_ret := tc.fn_ret_types[expected_key] or { builtin_void_type }
 		ret_text := tc.fn_ret_type_texts.type_id(expected_key) or { expected_ret.source_type_id() }
-		tc.infer_generic_type_text_from_type(ret_text, actual_info.return_type, interface_params, mut inferred_text)
-		tc.infer_generic_type_value_from_type(ret_text, actual_info.return_type, interface_params, mut inferred_types)
+		tc.infer_generic_bindings(ret_text, actual_info.return_type, interface_params, .both, mut inferred_text, mut inferred_types)
 	}
 	mut concrete_args := []Type{cap: interface_params.len}
 	for param in interface_params {
@@ -19443,7 +19312,7 @@ fn (tc &TypeChecker) infer_generic_type_text_from_text(param_id u32, actual_id u
 	}
 }
 
-fn (mut tc TypeChecker) infer_generic_fn_type_text_from_type(param_id u32, actual FnType, generic_params []u32, mut inferred map[u32]u32) {
+fn (mut tc TypeChecker) infer_generic_callback_bindings(param_id u32, actual FnType, generic_params []u32, mode GenericInferenceMode, mut inferred map[u32]u32, mut values map[u32]Type) {
 	syntax := flat.source_type_syntax(param_id)
 	if !syntax.function_closed() {
 		return
@@ -19452,28 +19321,10 @@ fn (mut tc TypeChecker) infer_generic_fn_type_text_from_type(param_id u32, actua
 		if i >= actual.params.len {
 			break
 		}
-		tc.infer_generic_type_text_from_type(flat.source_type_syntax(part).parameter_type(), fn_compatible_param_type(actual, i), generic_params, mut inferred)
+		tc.infer_generic_bindings(flat.source_type_syntax(part).parameter_type(), fn_compatible_param_type(actual, i), generic_params, mode, mut inferred, mut values)
 	}
 	if syntax.function_result() != 0 {
-		tc.infer_generic_type_text_from_type(syntax.function_result(), actual.return_type, generic_params, mut inferred)
-	}
-}
-
-// infer_generic_fn_type_value_from_type binds the placeholders of a callback
-// parameter type, `fn (T) U`, to the caller-side types of the callback passed.
-fn (mut tc TypeChecker) infer_generic_fn_type_value_from_type(param_id u32, actual FnType, generic_params []u32, mut inferred map[u32]Type) {
-	syntax := flat.source_type_syntax(param_id)
-	if !syntax.function_closed() {
-		return
-	}
-	for i, part in syntax.checker_function_params() {
-		if i >= actual.params.len {
-			break
-		}
-		tc.infer_generic_type_value_from_type(flat.source_type_syntax(part).parameter_type(), fn_compatible_param_type(actual, i), generic_params, mut inferred)
-	}
-	if syntax.function_result() != 0 {
-		tc.infer_generic_type_value_from_type(syntax.function_result(), actual.return_type, generic_params, mut inferred)
+		tc.infer_generic_bindings(syntax.function_result(), actual.return_type, generic_params, mode, mut inferred, mut values)
 	}
 }
 

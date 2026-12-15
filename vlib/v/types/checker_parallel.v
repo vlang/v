@@ -2480,130 +2480,23 @@ fn (mut tc TypeChecker) check_top_level_declarations_filtered(do_values bool, al
 			|| is_top_level_statement_kind(node.kind)) {
 			tc.check_written_nested_option_types(flat.NodeId(i), mut written_types)
 		}
-		match node.kind {
-			.file {
-				tc.enter_file(node.value)
-				if file_values {
-					tc.check_top_level_file_statements(node)
-				}
+		node_id := flat.NodeId(i)
+		if node.kind == .file {
+			tc.enter_file(node.value)
+		} else if node.kind == .module_decl {
+			tc.enter_module(node.value)
+		}
+		if do_signatures {
+			tc.check_top_level_signature(node_id, node)
+			if node.kind == .struct_decl {
+				tc.check_struct_attribute_schema(node_id, node)
 			}
-			.module_decl {
-				tc.enter_module(node.value)
-				if do_signatures {
-					node_id := flat.NodeId(i)
-					tc.check_invalid_test_file_name(node_id, node)
-					if tc.should_check_source_name(node_id)
-						&& !snake_case_name_is_valid(node.value) {
-						tc.check_snake_case_name(node_id, node.value, 'module name', tc.declaration_keyword_name_pos(node_id, 'module'))
-					}
-				}
+		}
+		if file_values {
+			if node.kind == .global_decl {
+				tc.check_global_permission(node_id, node)
 			}
-			.struct_decl {
-				node_id := flat.NodeId(i)
-				if do_signatures {
-					tc.check_type_declaration_conflict(node_id, node)
-					if comma_attr_text_has(node.typ_text(), 'typedef') && !node.value.starts_with('C.') {
-						tc.record_error_at(.assignment_mismatch, '`typedef` attribute can only be used with C structs', node_id, tc.declaration_keyword_name_pos(node_id, 'struct'))
-					}
-					if tc.should_check_type_declaration_name(node_id, node)
-						&& !pascal_case_name_is_valid(node.value) {
-						tc.check_pascal_case_name(node_id, node.value, 'struct name', tc.declaration_keyword_name_pos(node_id, 'struct'))
-					}
-					tc.check_decl_type_strings(flat.NodeId(i), node)
-					tc.check_struct_implements(flat.NodeId(i), node)
-					if tc.declaration_has_attribute(node_id, 'attribute') {
-						tc.check_attribute_schema_decl(node_id, node)
-					}
-				}
-				if file_values {
-					tc.check_struct_field_defaults(node_id, node)
-				}
-			}
-			.type_decl, .interface_decl {
-				if !do_signatures {
-					continue
-				}
-				node_id := flat.NodeId(i)
-				tc.check_attribute_marker_target(node_id, node)
-				tc.check_type_declaration_conflict(node_id, node)
-				if node.kind == .interface_decl {
-					if tc.should_check_type_declaration_name(node_id, node)
-						&& !pascal_case_name_is_valid(node.value) {
-						tc.check_pascal_case_name(node_id, node.value, 'interface name', tc.source_line_declaration_pos(node_id))
-					}
-					tc.check_interface_member_names(node)
-				} else {
-					type_kind := if node.children_count > 0 {
-						'sum type'
-					} else if flat.source_type_syntax(node.typ).fn_prefix() {
-						'fn type'
-					} else {
-						'type alias'
-					}
-					if tc.should_check_type_declaration_name(node_id, node)
-						&& !pascal_case_name_is_valid(node.value) {
-						tc.check_pascal_case_name(node_id, node.value, type_kind, tc.declaration_keyword_name_pos(node_id, 'type'))
-					}
-				}
-				tc.check_decl_type_strings(flat.NodeId(i), node)
-			}
-			.enum_decl {
-				if do_signatures {
-					node_id := flat.NodeId(i)
-					tc.check_attribute_marker_target(node_id, node)
-					tc.check_type_declaration_conflict(node_id, node)
-					if tc.should_check_type_declaration_name(node_id, node)
-						&& !pascal_case_name_is_valid(node.value) {
-						tc.check_pascal_case_name(node_id, node.value, 'enum name', tc.declaration_keyword_name_pos(node_id, 'enum'))
-					}
-				}
-				if file_values {
-					tc.check_enum_backing_type(flat.NodeId(i), node)
-					tc.check_enum_field_values(flat.NodeId(i), node)
-				}
-			}
-			.const_decl {
-				if file_values {
-					tc.check_const_field_values(node)
-				}
-			}
-			.global_decl {
-				if do_signatures {
-					tc.check_global_decl_semantics(flat.NodeId(i), node)
-				}
-				if file_values {
-					if !tc.enable_globals && !tc.has_globals_files[tc.cur_file]
-						&& !tc.node_is_from_translated_file(node) {
-						tc.record_error_at(.duplicate_decl, 'use `v -enable-globals ...` to enable globals', flat.NodeId(i), tc.source_line_declaration_pos(flat.NodeId(i)))
-					}
-					tc.check_const_global_initializers(node)
-				}
-			}
-			.fn_decl {
-				if !do_signatures {
-					continue
-				}
-				tc.check_attribute_marker_target(flat.NodeId(i), node)
-				tc.check_fn_declaration_name(flat.NodeId(i), node)
-				tc.check_method_field_name_collision(flat.NodeId(i), node)
-				tc.check_main_fn_signature(flat.NodeId(i), node)
-				tc.check_init_fn_signature(flat.NodeId(i), node)
-				tc.check_str_method_signature(flat.NodeId(i), node)
-				tc.check_free_method_signature(flat.NodeId(i), node)
-				tc.check_sumtype_builtin_method_override(flat.NodeId(i), node)
-				tc.check_test_fn_signature(flat.NodeId(i), node)
-				tc.check_decl_type_strings(flat.NodeId(i), node)
-			}
-			.c_fn_decl {
-				if !do_signatures {
-					continue
-				}
-				tc.check_main_fn_signature(flat.NodeId(i), node)
-				if tc.reject_unsupported_generics {
-					tc.check_decl_type_strings(flat.NodeId(i), node)
-				}
-			}
-			else {}
+			tc.check_top_level_values(node_id, node)
 		}
 	}
 	if do_signatures {
