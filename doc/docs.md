@@ -10641,6 +10641,33 @@ is CPU specific, and the compiler already usually will choose a good default for
 
 See also ["What Every Programmer Should Know About Memory", by Ulrich Drepper](https://people.freebsd.org/~lstewart/articles/cpumemory.pdf) .
 
+#### `@[size: N]` and `@[offset: N]`
+
+Use `@[size: N]` on a struct to set its exact size in bytes. Use `@[offset: N]` after a
+field to set its byte position from the start of the struct. You can use either attribute
+independently. Gaps are padding and do not add fields to reflection or struct literals.
+
+```v
+@[size: 16]
+struct Header {
+	kind u8
+	id   u32 @[offset: 8]
+}
+
+assert sizeof(Header) == 16
+assert __offsetof(Header, id) == 8
+```
+
+Use decimal integers from 0 to 2147483647. Fields stay in declaration order and
+cannot overlap. An unspecified offset follows the normal alignment rules. Use `@[packed]`
+for unaligned fields. The size must fit all fields and be a multiple of the struct alignment,
+including any increase from `@[aligned: N]`. Without `@[size]`, V rounds the end of the last
+field up to that alignment.
+
+The C, ARM64 and AMD64 backends support explicit layout for non-empty, non-generic V structs
+containing only booleans, characters, runes, integers, and floating-point numbers.
+Use fixed-width integers for layouts shared between targets since `int` and `uint` vary in size.
+
 #### `@[minify]`
 
 The `@[minify]` attribute can be added to a struct, allowing the compiler to reorder the fields in

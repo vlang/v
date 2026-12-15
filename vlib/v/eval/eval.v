@@ -3656,6 +3656,13 @@ fn (mut e Eval) eval_ident(name string) !Value {
 			name: name
 		}
 	}
+	if e.comptime_mode && e.current_return_type() == flat.source_type_meta {
+		id := flat.source_type_id(name)
+		bound := e.comptime_bound_type(id)
+		if bound != id || is_builtin_type_name(id) {
+			return TypeValue{ name: bound }
+		}
+	}
 	if e.has_type_name(e.current_module_name(), flat.source_type_id(name)) {
 		return TypeValue{
 			name: e.qualify_type_name(e.current_module_name(), flat.source_type_id(name))

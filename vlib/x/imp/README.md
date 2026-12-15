@@ -48,11 +48,34 @@ ctx.flow()
 | `takes` | input paths |
 | `deps`  | []imp.Dep explicit dependencies |
 | `gives` | output paths |
+| `depfile` | file where the body writes discovered inputs |
+| `restat` | restore output mtimes when content is unchanged |
 | `check` | .mtime (default), .hash or .none |
 | `pre`   | []imp.FlowDep run before |
 | `post`  | []imp.FlowDep run after |
 | `flags` | []imp.Flag read with self.flag |
 | `flow`  | fn (self imp.Flow) ! |
+
+A body can discover inputs the build script did not know about, such as C
+headers from a compiler `-MD` file. Set `depfile` to the path where the body
+writes a Makefile-style dependency file; imp stores the paths on success and
+treats them as inputs from then on, both for skip checks and for linking the
+flows that produce them. Only the part after the target separator of each line
+is used (a `C:\` drive prefix stays part of the target), with line
+continuations folded away - a doubled trailing backslash is an escaped one -
+and Makefile escapes such as `\ ` and `$$` undone. A line without a separator
+is an error, as is a file ending in an unfolded continuation. If the stored
+dependencies are missing or unreadable, the flow runs rather than trusting a
+skip check that cannot see them.
+
+Set `restat: true` on a flow whose body may rewrite an output with identical
+content. After the body succeeds, imp compares the content of the file outputs
+with their previous values and restores the original mtimes for the ones that
+did not change, so downstream mtime flows can still skip. Changed content is
+left alone. Directories and symlinks are not restatted. For an mtime flow, imp
+also records the successful run's input identity: paths and content hashes, not
+their mtimes. Restoring the output timestamp therefore does not make the producer
+itself run again until an input's content or an output actually changes.
 
 A flow is rebuilt not only when its inputs or set flags change, but also when
 the build program changes: recompiling the script, changing the flow's `cmd`
