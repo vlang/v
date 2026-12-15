@@ -368,10 +368,8 @@ fn (mut tc TypeChecker) check_unused_expression_statement(id flat.NodeId) {
 	if tc.expression_node_used_as_value(expr_id) {
 		return
 	}
-	if tc.expr_is_multi_assignment_tail_value(expr_id) || tc.expr_is_inside_string_interpolation(id) {
-		return
-	}
-	if semantic.kind == .empty {
+	if tc.expr_is_multi_assignment_tail_value(expr_id) || tc.expr_is_inside_string_interpolation(id)
+		|| semantic.kind == .empty {
 		return
 	}
 	if semantic.kind == .call {
@@ -936,10 +934,8 @@ fn (tc &TypeChecker) none_guard_fallthrough_unwraps_in_layer(id flat.NodeId, key
 				if tc.is_none_guard_exit_for_key(sibling_id, key) {
 					return true
 				}
-				if tc.subtree_assigns_key(sibling_id, key) {
-					return false
-				}
-				if stop_at_refinement && tc.statement_refines_type_of_key(sibling_id, key, 0) {
+				if tc.subtree_assigns_key(sibling_id, key)
+					|| (stop_at_refinement && tc.statement_refines_type_of_key(sibling_id, key, 0)) {
 					return false
 				}
 			}
@@ -1999,10 +1995,7 @@ fn (mut tc TypeChecker) check_match_type_pattern_subject(subject_id flat.NodeId,
 }
 
 fn (mut tc TypeChecker) check_match_alias_condition(subject_type Type, cond_id flat.NodeId) {
-	if subject_type !is Alias {
-		return
-	}
-	if unalias_and_unwrap_pointer_type(subject_type) is SumType {
+	if subject_type !is Alias || unalias_and_unwrap_pointer_type(subject_type) is SumType {
 		return
 	}
 	pattern := flat.source_type_name(tc.match_type_pattern(*tc.a.node(cond_id)) or { return })
@@ -5072,10 +5065,8 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 					&& unalias_type(expected) is ArrayFixed
 				clean_expected := unalias_type(expected)
 				clean_actual := unalias_type(actual)
-				if clean_expected is None {
-					continue
-				}
-				if tc.translated_c_string_fixed_array_compatible(value_id, expected) {
+				if clean_expected is None
+					|| tc.translated_c_string_fixed_array_compatible(value_id, expected) {
 					continue
 				}
 				if value_node.kind == .map_init && tc.map_literal_has_element_diagnostic(value_id) {
@@ -5498,8 +5489,7 @@ fn (tc &TypeChecker) anonymous_struct_is_inline_parameter_type(name_id u32) bool
 		if fn_node.kind != .fn_decl || fn_node.pos.id != decl.pos.id {
 			continue
 		}
-		for i in 0 .. fn_node.children_count {
-			child_id := tc.a.child(&fn_node, i)
+		for child_id in tc.a.children_of(&fn_node) {
 			child := tc.a.nodes[int(child_id)]
 			// An inline type is parsed after the parameter name, before its node.
 			// Referring to an existing generated name does not declare a parameter type.
@@ -7087,10 +7077,8 @@ pub fn (tc &TypeChecker) expr_is_method_value(id flat.NodeId) bool {
 			return true
 		}
 		sname := flat.source_type_name(sname_id)
-		if '${sname}.${node.value}' in tc.fn_param_types {
-			return true
-		}
-		if receiver is Alias && '${receiver.name()}.${node.value}' in tc.fn_param_types {
+		if '${sname}.${node.value}' in tc.fn_param_types
+			|| (receiver is Alias && '${receiver.name()}.${node.value}' in tc.fn_param_types) {
 			return true
 		}
 		if _ := tc.resolve_generic_struct_method(sname_id, node.value) {
@@ -9327,11 +9315,11 @@ fn (mut tc TypeChecker) check_index_overload_args(id flat.NodeId, node flat.Node
 			tc.check_index_overload_bound(tc.a.child(&node, i))
 		}
 	} else if !accepts_slice && !accepts_slice_array && node.children_count == 2 {
-		tc.check_index_overload_part_with_expected(tc.a.child(&node, 1), expected)
+		tc.check_index_overload_part(tc.a.child(&node, 1), expected)
 	} else {
 		for i in 1 .. node.children_count {
 			part_id := tc.a.child(&node, i)
-			tc.check_index_overload_part(part_id)
+			tc.check_index_overload_part(part_id, none)
 		}
 	}
 }
@@ -9342,55 +9330,37 @@ fn (mut tc TypeChecker) check_index_overload_args_ok(id flat.NodeId, node flat.N
 	return tc.errors.len == error_count
 }
 
-fn (mut tc TypeChecker) check_index_overload_part_with_expected(id flat.NodeId, expected Type) {
-	if int(id) < 0 {
-		return
-	}
-	part := tc.a.nodes[int(id)]
+fn (mut tc TypeChecker) check_index_overload_part(id flat.NodeId, expected ?Type) {
+	part := tc.checked_node(id) or { return }
 	if part.kind == .range {
-		for i in 0 .. part.children_count {
-			tc.check_index_overload_bound(tc.a.child(&part, i))
+		for child in tc.a.children_of(part) {
+			tc.check_index_overload_bound(child)
 		}
 		return
 	}
-	tc.check_node(id)
-	actual := tc.resolve_expr(id, expected)
-	if !tc.expr_receiver_compatible(id, actual, expected)
-		&& !tc.expr_compatible(id, actual, expected) {
-		tc.type_mismatch(.cannot_index, 'cannot use `${actual.name()}` as overloaded index; expected `${expected.name()}`', id)
-	}
-}
-
-fn (mut tc TypeChecker) check_index_overload_part(id flat.NodeId) {
-	if int(id) < 0 {
-		return
-	}
-	part := tc.a.nodes[int(id)]
-	if part.kind == .range {
-		for i in 0 .. part.children_count {
-			tc.check_index_overload_bound(tc.a.child(&part, i))
+	if typ := expected {
+		tc.check_node(id)
+		actual := tc.resolve_expr(id, typ)
+		if !tc.expr_receiver_compatible(id, actual, typ) && !tc.expr_compatible(id, actual, typ) {
+			tc.type_mismatch(.cannot_index, 'cannot use `${actual.name()}` as overloaded index; expected `${typ.name()}`', id)
 		}
 		return
 	}
-	tc.check_node(id)
-	part_type := unalias_type(tc.resolve_type(id))
-	if part_type !is Unknown && !part_type.is_integer() {
-		tc.type_mismatch(.cannot_index, 'index must be integer, not `${part_type.name()}`', id)
-	}
+	tc.check_integer_index(id, 'index')
 }
 
 fn (mut tc TypeChecker) check_index_overload_bound(id flat.NodeId) {
-	if int(id) < 0 {
-		return
+	bound := tc.checked_node(id) or { return }
+	if bound.kind != .empty {
+		tc.check_integer_index(id, 'slice bound')
 	}
-	bound := tc.a.nodes[int(id)]
-	if bound.kind == .empty {
-		return
-	}
+}
+
+fn (mut tc TypeChecker) check_integer_index(id flat.NodeId, label string) {
 	tc.check_node(id)
-	bound_type := unalias_type(tc.resolve_type(id))
-	if bound_type !is Unknown && !bound_type.is_integer() {
-		tc.type_mismatch(.cannot_index, 'slice bound must be integer, not `${bound_type.name()}`', id)
+	typ := unalias_type(tc.resolve_type(id))
+	if typ !is Unknown && !typ.is_integer() {
+		tc.type_mismatch(.cannot_index, '${label} must be integer, not `${typ.name()}`', id)
 	}
 }
 
@@ -9919,6 +9889,67 @@ fn (tc &TypeChecker) defer_result_type(node flat.Node) ?Type {
 	return ret
 }
 
+@[inline]
+fn (mut tc TypeChecker) adopt_expr_type(id flat.NodeId, typ Type) Type {
+	tc.register_synth_type(id, typ)
+	return typ
+}
+
+fn (mut tc TypeChecker) array_elements_fit(node flat.Node, expected Type) bool {
+	elem := match expected {
+		Array, ArrayFixed { *expected.elem_type }
+		else { return false }
+	}
+	if node.children_count == 0 {
+		return true
+	}
+	// Propagate the expected element type to context-dependent literals before
+	// checking length, even when the fixed array ultimately cannot be adopted.
+	for child_id in tc.a.children_of(&node) {
+		actual := tc.resolve_expr(child_id, elem)
+		if !tc.expr_receiver_compatible(child_id, actual, elem) {
+			return false
+		}
+	}
+	// Only adopt a fixed array when its known length matches. Otherwise the
+	// C backend could read past the end of a shorter compound literal.
+	if expected is ArrayFixed {
+		if length := tc.fixed_array_len_value(expected) {
+			return node.children_count == length
+		}
+	}
+	return true
+}
+
+fn (mut tc TypeChecker) map_entries_fit(node flat.Node, expected Type) bool {
+	target := map_type_from_receiver(expected) or { return false }
+	for i := 0; i < node.children_count; i += 2 {
+		key_id := tc.a.child(&node, i)
+		key := tc.a.nodes[int(key_id)]
+		if key.kind == .prefix && key.value == '...' && key.children_count > 0 {
+			update := map_type_from_receiver(tc.resolve_type(tc.a.child(&key, 0))) or { return false }
+			if !tc.receiver_compatible(update.key_type, target.key_type)
+				|| !tc.receiver_compatible(update.value_type, target.value_type)
+				|| tc.container_elem_layouts_differ(update.key_type, target.key_type)
+				|| tc.container_elem_layouts_differ(update.value_type, target.value_type) {
+				return false
+			}
+			continue
+		}
+		if i + 1 >= node.children_count {
+			return false
+		}
+		value_id := tc.a.child(&node, i + 1)
+		key_type := tc.resolve_expr(key_id, target.key_type)
+		value_type := tc.resolve_expr(value_id, target.value_type)
+		if !tc.expr_receiver_compatible(key_id, key_type, target.key_type)
+			|| !tc.expr_receiver_compatible(value_id, value_type, target.value_type) {
+			return false
+		}
+	}
+	return true
+}
+
 // resolve_expr resolves resolve expr information for types.
 fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	if int(id) < 0 {
@@ -9929,16 +9960,11 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	clean_expected := unalias_type(expected)
 	if clean_expected.is_float()
 		&& (tc.is_untyped_float_literal_expr(id) || tc.integer_literal_source(id) != none) {
-		tc.register_synth_type(id, expected_raw)
-		return expected_raw
+		return tc.adopt_expr_type(id, expected_raw)
 	}
-	if node.kind == .int_literal && clean_expected.is_integer() {
-		tc.register_synth_type(id, expected_raw)
-		return expected_raw
-	}
-	if tc.raw_string_literal_pointer_compatible(id, expected) {
-		tc.register_synth_type(id, expected_raw)
-		return expected_raw
+	if (node.kind == .int_literal && clean_expected.is_integer())
+		|| tc.raw_string_literal_pointer_compatible(id, expected) {
+		return tc.adopt_expr_type(id, expected_raw)
 	}
 	if node.kind == .field_init && node.children_count > 0 {
 		return tc.resolve_expr(tc.a.child(&node, 0), expected)
@@ -9946,19 +9972,13 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	if node.kind in [.paren, .expr_stmt] && node.children_count == 1 {
 		actual := tc.resolve_expr(tc.a.child(&node, 0), expected)
 		if tc.type_compatible(actual, expected) {
-			tc.register_synth_type(id, expected)
-			return expected
+			return tc.adopt_expr_type(id, expected)
 		}
 		return actual
 	}
 	if node.kind == .none_expr {
 		if expected is OptionType || expected is ResultType || is_ierror_type(expected) {
-			tc.register_synth_type(id, expected)
-			return expected
-		}
-		if is_ierror_type(expected) {
-			tc.register_synth_type(id, expected)
-			return expected
+			return tc.adopt_expr_type(id, expected)
 		}
 	}
 	if node.kind == .or_expr && node.children_count >= 2 && node.value !in ['!', '?']
@@ -9967,8 +9987,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 		// The `or` block of `match x {...} or {...}` unwraps `x`; the match is the value.
 		actual := tc.resolve_expr(tc.a.child(&node, 0), expected)
 		if tc.type_compatible(actual, expected) {
-			tc.register_synth_type(id, expected_raw)
-			return expected_raw
+			return tc.adopt_expr_type(id, expected_raw)
 		}
 	}
 	if node.kind == .or_expr && node.children_count >= 2
@@ -9982,8 +10001,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 		if tc.type_compatible(source_type, payload) && tc.valid_node_id(body_tail) {
 			body_type := tc.resolve_expr(body_tail, expected)
 			if tc.type_compatible(body_type, expected) || tc.type_compatible(body_type, payload) {
-				tc.register_synth_type(id, expected_raw)
-				return expected_raw
+				return tc.adopt_expr_type(id, expected_raw)
 			}
 		}
 	}
@@ -9995,8 +10013,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	}
 	if node.kind == .char_literal && node.value.starts_with('c:')
 		&& unalias_type(expected).is_integer() && c_char_literal_scalar_byte(node.value[2..]) {
-		tc.register_synth_type(id, expected_raw)
-		return expected_raw
+		return tc.adopt_expr_type(id, expected_raw)
 	}
 	if node.kind == .infix && node.op in [.pipe, .amp, .xor] && node.children_count >= 2 {
 		mut enum_expected := *unalias_type(expected)
@@ -10010,8 +10027,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 			rhs_type := tc.resolve_expr(rhs_id, enum_expected)
 			if tc.type_compatible(lhs_type, enum_expected)
 				&& tc.type_compatible(rhs_type, enum_expected) {
-				tc.register_synth_type(id, enum_expected)
-				return enum_expected
+				return tc.adopt_expr_type(id, enum_expected)
 			}
 		}
 	}
@@ -10034,8 +10050,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 		}
 		if enum_expected is Enum {
 			if tc.enum_value_matches(node.value, enum_expected.source_type_id()) {
-				tc.register_synth_type(id, enum_expected)
-				return enum_expected
+				return tc.adopt_expr_type(id, enum_expected)
 			}
 			tc.type_mismatch(.assignment_mismatch, 'unknown enum field `${node.value}` for `${enum_expected.name()}`', id)
 			return builtin_int_type
@@ -10046,8 +10061,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	// Its call/assignment/return context supplies the exact anonymous struct here.
 	if node.kind == .struct_init && tc.is_contextual_anonymous_struct_literal(node.source_value_id())
 		&& expected !is Pointer && tc.anonymous_struct_literal_compatible(node, expected) {
-		tc.register_synth_type(id, expected_raw)
-		return expected_raw
+		return tc.adopt_expr_type(id, expected_raw)
 	}
 	// A bare generic struct literal (`Box{...}` / `&Box{...}`) adopts a matching concrete
 	// expected instance (`Box[int]` / `&Box[int]`), so `fn make() Box[int] { return
@@ -10060,8 +10074,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	if node.kind == .struct_init && expected !is Pointer
 		&& tc.bare_generic_literal_adopts(node.source_value_id(), expected)
 		&& tc.generic_literal_fields_compatible(node, expected) {
-		tc.register_synth_type(id, expected_raw)
-		return expected_raw
+		return tc.adopt_expr_type(id, expected_raw)
 	}
 	if node.kind == .prefix && node.op == .amp && node.children_count == 1 && expected is Pointer {
 		child_id := tc.a.child(&node, 0)
@@ -10069,13 +10082,11 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 		if child.kind == .struct_init && tc.is_contextual_anonymous_struct_literal(child.source_value_id())
 			&& tc.anonymous_struct_literal_compatible(child, expected.base_type) {
 			tc.register_synth_type(child_id, expected.base_type)
-			tc.register_synth_type(id, expected_raw)
-			return expected_raw
+			return tc.adopt_expr_type(id, expected_raw)
 		}
 		if child.kind == .struct_init && tc.bare_generic_literal_adopts(child.source_value_id(), expected)
 			&& tc.generic_literal_fields_compatible(child, expected) {
-			tc.register_synth_type(id, expected_raw)
-			return expected_raw
+			return tc.adopt_expr_type(id, expected_raw)
 		}
 	}
 	if node.kind == .postfix && node.children_count == 1 {
@@ -10085,8 +10096,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 			array_expected := unwrap_option_or_result(expected)
 			actual := tc.resolve_expr(child_id, array_expected)
 			if tc.receiver_compatible(actual, array_expected) {
-				tc.register_synth_type(id, expected_raw)
-				return expected_raw
+				return tc.adopt_expr_type(id, expected_raw)
 			}
 			mut fixed_expected := array_expected
 			if fixed_expected is Pointer {
@@ -10095,117 +10105,25 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 			if fixed_expected is ArrayFixed {
 				fixed_actual := tc.resolve_expr(child_id, fixed_expected)
 				if tc.receiver_compatible(fixed_actual, fixed_expected) {
-					tc.register_synth_type(id, expected_raw)
-					return expected_raw
+					return tc.adopt_expr_type(id, expected_raw)
 				}
 				if fixed_actual is ArrayFixed && fixed_actual.len <= fixed_expected.len
 					&& tc.receiver_compatible(fixed_actual.elem_type, fixed_expected.elem_type) {
-					tc.register_synth_type(id, expected_raw)
-					return expected_raw
+					return tc.adopt_expr_type(id, expected_raw)
 				}
 			}
-			elem_type := if child.children_count > 0 {
-				tc.array_literal_elem_type(child)
-			} else {
-				builtin_int_type
-			}
+			elem_type := tc.array_literal_elem_type(child)
 			array_actual := tc.fixed_array_of(elem_type, int(child.children_count))
-			tc.register_synth_type(id, array_actual)
-			return array_actual
+			return tc.adopt_expr_type(id, array_actual)
 		}
 	}
-	if node.kind == .array_literal && tc.explicit_array_literal_type_fits(node, expected) {
-		mut elem_expected := builtin_void_type
-		mut expected_is_array := false
-		if expected is Array {
-			elem_expected = array_elem_type(expected)
-			expected_is_array = true
-		} else if expected is ArrayFixed {
-			elem_expected = fixed_array_elem_type(expected)
-			expected_is_array = true
-		}
-		if expected_is_array {
-			// Empty literal `[]` simply adopts the expected array type.
-			if node.children_count == 0 {
-				tc.register_synth_type(id, expected_raw)
-				return expected_raw
-			}
-			// Non-empty literal: propagate the expected element type down to each
-			// element so context-dependent elements (enum shorthand `[.foo]`, `none`,
-			// fn literals) type against it instead of defaulting to a fixed `int[N]`.
-			// Adopt the expected array type when every element fits.
-			mut all_ok := true
-			for i in 0 .. node.children_count {
-				child_id := tc.a.child(&node, i)
-				elem_actual := tc.resolve_expr(child_id, elem_expected)
-				if !tc.expr_receiver_compatible(child_id, elem_actual, elem_expected) {
-					all_ok = false
-					break
-				}
-			}
-			// A fixed-array expectation additionally requires the literal to have
-			// exactly the expected number of elements; otherwise `[1, 2]` would be
-			// accepted as e.g. `[4]int` and the C backend would copy/read past the
-			// compound literal. Element-type propagation above still happens either
-			// way; only the type adoption is gated. Unresolvable const lengths stay
-			// lenient (we cannot verify them here).
-			if all_ok && expected is ArrayFixed {
-				if expected_len := tc.fixed_array_len_value(expected) {
-					if node.children_count != expected_len {
-						all_ok = false
-					}
-				}
-			}
-			if all_ok {
-				tc.register_synth_type(id, expected_raw)
-				return expected_raw
-			}
-		}
+	if node.kind == .array_literal && tc.explicit_array_literal_type_fits(node, expected)
+		&& tc.array_elements_fit(node, expected) {
+		return tc.adopt_expr_type(id, expected_raw)
 	}
-	if node.kind == .map_init && tc.explicit_map_literal_type_fits(node, expected) {
-		if expected_map := map_type_from_receiver(expected) {
-			if node.children_count == 0 {
-				tc.register_synth_type(id, expected_raw)
-				return expected_raw
-			}
-			mut all_ok := true
-			mut i := 0
-			for i < node.children_count {
-				child_id := tc.a.child(&node, i)
-				child := tc.a.nodes[int(child_id)]
-				if child.kind == .prefix && child.value == '...' && child.children_count > 0 {
-					update_actual := map_type_from_receiver(tc.resolve_type(tc.a.child(&child, 0))) or {
-						all_ok = false
-						break
-					}
-					if !tc.receiver_compatible(update_actual.key_type, expected_map.key_type)
-						|| !tc.receiver_compatible(update_actual.value_type, expected_map.value_type)
-						|| tc.container_elem_layouts_differ(update_actual.key_type, expected_map.key_type)
-						|| tc.container_elem_layouts_differ(update_actual.value_type, expected_map.value_type) {
-						all_ok = false
-						break
-					}
-					i += 2
-					continue
-				}
-				if i + 1 >= node.children_count {
-					all_ok = false
-					break
-				}
-				key_actual := tc.resolve_expr(tc.a.child(&node, i), expected_map.key_type)
-				value_actual := tc.resolve_expr(tc.a.child(&node, i + 1), expected_map.value_type)
-				if !tc.expr_receiver_compatible(tc.a.child(&node, i), key_actual, expected_map.key_type)
-					|| !tc.expr_receiver_compatible(tc.a.child(&node, i + 1), value_actual, expected_map.value_type) {
-					all_ok = false
-					break
-				}
-				i += 2
-			}
-			if all_ok {
-				tc.register_synth_type(id, expected_raw)
-				return expected_raw
-			}
-		}
+	if node.kind == .map_init && tc.explicit_map_literal_type_fits(node, expected)
+		&& tc.map_entries_fit(node, expected) {
+		return tc.adopt_expr_type(id, expected_raw)
 	}
 	if node.kind == .match_stmt || node.kind == .if_expr {
 		// Match/if used as a value expression: propagate the expected type into
@@ -10213,46 +10131,39 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 		// against it (e.g. `return match s { 'a' { .foo } ... }` with an enum
 		// return type), then adopt the expected type when every branch fits.
 		if expected !is Void && expected !is Unknown && tc.branches_compatible_with(id, expected) {
-			tc.register_synth_type(id, expected_raw)
-			return expected_raw
+			return tc.adopt_expr_type(id, expected_raw)
 		}
 	}
 	if _ := fn_type_from_type(expected) {
 		if _ := tc.resolve_fn_value_name_for_expected(id, expected_raw) {
-			tc.register_synth_type(id, expected_raw)
-			return expected_raw
+			return tc.adopt_expr_type(id, expected_raw)
 		}
 	}
 	if node.kind == .fn_literal || node.kind == .lambda_expr {
 		if _ := fn_type_from_type(expected) {
 			actual_fn := tc.resolve_type(id)
 			if tc.fn_value_signature_compatible(actual_fn, expected) {
-				tc.register_synth_type(id, expected_raw)
-				return expected_raw
+				return tc.adopt_expr_type(id, expected_raw)
 			}
 			return actual_fn
 		}
 	}
 	if tc.expr_is_unsafe_nil(id) {
 		if _ := fn_type_from_type(expected) {
-			tc.register_synth_type(id, expected_raw)
-			return expected_raw
+			return tc.adopt_expr_type(id, expected_raw)
 		}
 		if expected is Pointer {
-			tc.register_synth_type(id, expected_raw)
-			return expected_raw
+			return tc.adopt_expr_type(id, expected_raw)
 		}
 		if expected is OptionType && unalias_type(expected.base_type) is Pointer {
-			tc.register_synth_type(id, expected_raw)
-			return expected_raw
+			return tc.adopt_expr_type(id, expected_raw)
 		}
 	}
 	if node.kind == .call {
 		if info := tc.resolve_call_info(id, node) {
 			call_info := tc.specialized_plain_generic_call_info(node, info)
 			if call_info.return_type !is Unknown && call_info.return_type !is Void {
-				tc.register_synth_type(id, call_info.return_type)
-				return call_info.return_type
+				return tc.adopt_expr_type(id, call_info.return_type)
 			}
 		}
 	}
@@ -10263,13 +10174,11 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	if tc.type_compatible(actual, expected) {
 		if semantic_types_equal(actual, expected)
 			|| tc.type_name(actual) == tc.type_name(expected) {
-			tc.register_synth_type(id, expected)
-			return expected
+			return tc.adopt_expr_type(id, expected)
 		}
 		if expected is OptionType || expected is ResultType {
 			if actual is OptionType || actual is ResultType {
-				tc.register_synth_type(id, expected_raw)
-				return expected_raw
+				return tc.adopt_expr_type(id, expected_raw)
 			}
 			return actual
 		}
@@ -10280,13 +10189,11 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 			return expected_raw
 		}
 		if expected is Enum {
-			tc.register_synth_type(id, expected_raw)
-			return expected_raw
+			return tc.adopt_expr_type(id, expected_raw)
 		}
 	}
 	if tc.expr_generic_expected_match(id, actual, expected) {
-		tc.register_synth_type(id, expected_raw)
-		return expected_raw
+		return tc.adopt_expr_type(id, expected_raw)
 	}
 	return actual
 }
@@ -11151,10 +11058,8 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 	if actual is ResultType && expected is OptionType {
 		return false
 	}
-	if actual is Unknown || expected is Unknown {
-		return true
-	}
-	if type_contains_unknown(actual) || type_contains_unknown(expected) {
+	if actual is Unknown || expected is Unknown
+		|| type_contains_unknown(actual) || type_contains_unknown(expected) {
 		return true
 	}
 	if actual is FnType && expected is FnType {
@@ -11190,16 +11095,12 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 		}
 		return tc.type_compatible(actual_raw, expected.base_type)
 	}
-	if expected is String && is_ierror_type(actual) {
+	if (expected is String && is_ierror_type(actual))
+		|| (actual is Array && is_runtime_array_type(expected)) {
 		return true
 	}
-	if actual is Array && is_runtime_array_type(expected) {
-		return true
-	}
-	if actual is Array && expected is Array && actual.elem_type is Void {
-		return true
-	}
-	if is_runtime_array_type(actual) && expected is Array {
+	if (actual is Array && expected is Array && actual.elem_type is Void)
+		|| (is_runtime_array_type(actual) && expected is Array) {
 		return true
 	}
 	if actual is None {
@@ -11250,10 +11151,7 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 			if expected.props.has(.boolean) || actual.props.has(.boolean) {
 				return expected.props.has(.boolean) && actual.props.has(.boolean)
 			}
-			if expected.props.has(.float) && actual.props.has(.integer) {
-				return true
-			}
-			if expected.props.has(.integer) && actual.props.has(.integer) {
+			if actual.props.has(.integer) && (expected.props.has(.float) || expected.props.has(.integer)) {
 				return true
 			}
 			if expected.props.has(.float) && actual.props.has(.float) {
@@ -11274,10 +11172,7 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 		return actual is Char || actual.source_type_id() == flat.source_type_u8
 	}
 	if expected is Pointer {
-		if actual is Nil {
-			return true
-		}
-		if expected.base_type is Void && actual is FnType {
+		if actual is Nil || (expected.base_type is Void && actual is FnType) {
 			return true
 		}
 		if actual is Pointer {
@@ -12546,10 +12441,7 @@ fn (tc &TypeChecker) type_implements_interface(actual Type, expected Interface) 
 
 fn type_implements_interface_guarded(tc &TypeChecker, actual &Type, expected Interface, visited []InterfaceSatisfactionPair) bool {
 	clean := unwrap_pointer(actual)
-	if clean is Unknown {
-		return true
-	}
-	if tc.interface_has_no_requirements(expected.source_type_id()) {
+	if clean is Unknown || tc.interface_has_no_requirements(expected.source_type_id()) {
 		return true
 	}
 	if clean is Interface {
@@ -14708,10 +14600,8 @@ fn (tc &TypeChecker) named_type_has_non_builtin_error_embed(concrete_name_id u32
 		}
 		embedded_type := embedded_field_type(field) or { continue }
 		embedded_name_id := method_type_name(unwrap_pointer(embedded_type))
-		if embedded_name_id == 0 {
-			continue
-		}
-		if tc.embedded_field_is_scoped_builtin_error(field, embedded_name_id, struct_file, struct_module) {
+		if embedded_name_id == 0
+			|| tc.embedded_field_is_scoped_builtin_error(field, embedded_name_id, struct_file, struct_module) {
 			continue
 		}
 		if embedded_field_names_bare_error(field.name, embedded_name_id) {
@@ -14918,10 +14808,8 @@ fn (tc &TypeChecker) resolve_unqualified_builtin_error_struct_name(name string) 
 // resolve_unqualified_builtin_error_struct_name_id returns the bare `Error` or
 // `MessageError` spelling ID when it names the builtin error struct here.
 fn (tc &TypeChecker) resolve_unqualified_builtin_error_struct_name_id(name_id u32) ?u32 {
-	if name_id !in [ierror_source_error_name, ierror_source_message_error_name] {
-		return none
-	}
-	if tc.unqualified_type_name_shadows_builtin(name_id) {
+	if name_id !in [ierror_source_error_name, ierror_source_message_error_name]
+		|| tc.unqualified_type_name_shadows_builtin(name_id) {
 		return none
 	}
 	if mod_name := tc.struct_modules[name_id] {
@@ -16681,10 +16569,8 @@ fn method_return_signature_compatible_guarded(tc &TypeChecker, actual &Type, exp
 	if !tc.fn_type_callconv_compatible(actual, expected) {
 		return false
 	}
-	if semantic_types_equal(actual, expected) {
-		return true
-	}
-	if fn_return_canonical_type_name(actual) == fn_return_canonical_type_name(expected) {
+	if semantic_types_equal(actual, expected)
+		|| fn_return_canonical_type_name(actual) == fn_return_canonical_type_name(expected) {
 		return true
 	}
 	actual_unaliased := unalias_type(actual)
@@ -17935,8 +17821,7 @@ fn (tc &TypeChecker) subtree_ends_narrowing(root flat.NodeId, key string, narrow
 			}
 		}
 	}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(node, i)
+	for child_id in tc.a.children_of(node) {
 		// Assignments and mutating calls always have children. Avoid recursing into
 		// the much more numerous ident/literal leaves, which cannot invalidate a
 		// smartcast on their own.
@@ -18808,6 +18693,22 @@ fn (tc &TypeChecker) parse_generic_alias_application(name_id u32, args []u32, su
 	})
 }
 
+fn enum_symbol_id(names map[u32]bool, qualified u32, source u32, allow_bare bool) ?u32 {
+	if qualified in names {
+		return qualified
+	}
+	if allow_bare && source in names {
+		return source
+	}
+	if flat.source_type_shape(source).has(.dotted) && source !in names {
+		short := flat.source_type_syntax(source).unqualified()
+		if short in names {
+			return short
+		}
+	}
+	return none
+}
+
 // parse_type_uncached reads parse type uncached input for types.
 fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 	if source_id == 0 {
@@ -18865,10 +18766,7 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 			}
 		}
 	}
-	if shape.has(.pointer) {
-		return make_pointer_type(tc.parse_type(syntax.raw_base()))
-	}
-	if shape.has(.mutable_type) {
+	if shape.has(.pointer) || shape.has(.mutable_type) {
 		return make_pointer_type(tc.parse_type(syntax.raw_base()))
 	}
 	if shape.has(.shared_type) || shape.has(.atomic_type) {
@@ -18914,10 +18812,7 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 		// The handle itself lowers to `void*` in C (see c_type).
 		return make_struct_type(source_id)
 	}
-	if shape.has(.variadic) {
-		return make_array_type(tc.parse_type(syntax.raw_base()))
-	}
-	if shape.has(.array_type) {
+	if shape.has(.variadic) || shape.has(.array_type) {
 		return make_array_type(tc.parse_type(syntax.raw_base()))
 	}
 	if shape.has(.map_type) {
@@ -19021,44 +18916,16 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 	if allow_bare_symbol && source_id in tc.structs {
 		return make_struct_type(source_id)
 	}
-	if qtyp_id in tc.flag_enums {
+	if flag_id := enum_symbol_id(tc.flag_enums, qtyp_id, source_id, allow_bare_symbol) {
 		return Type(Enum{
-			name_id: qtyp_id
+			name_id: flag_id
 			is_flag: true
 		})
 	}
-	if allow_bare_symbol && source_id in tc.flag_enums {
+	if enum_id := enum_symbol_id(tc.enum_names, qtyp_id, source_id, allow_bare_symbol) {
 		return Type(Enum{
-			name_id: source_id
-			is_flag: true
+			name_id: enum_id
 		})
-	}
-	if shape.has(.dotted) {
-		short_id := syntax.unqualified()
-		if qtyp_id !in tc.flag_enums && source_id !in tc.flag_enums && short_id in tc.flag_enums {
-			return Type(Enum{
-				name_id: short_id
-				is_flag: true
-			})
-		}
-	}
-	if qtyp_id in tc.enum_names {
-		return Type(Enum{
-			name_id: qtyp_id
-		})
-	}
-	if allow_bare_symbol && source_id in tc.enum_names {
-		return Type(Enum{
-			name_id: source_id
-		})
-	}
-	if shape.has(.dotted) {
-		short_id := syntax.unqualified()
-		if qtyp_id !in tc.enum_names && source_id !in tc.enum_names && short_id in tc.enum_names {
-			return Type(Enum{
-				name_id: short_id
-			})
-		}
 	}
 	if tc.sum_types.contains(qtyp_id) {
 		return make_sum_type(qtyp_id)
@@ -19081,25 +18948,8 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 					base_type: tc.parse_type(tc.type_aliases.value_id(resolved_source_id))
 				})
 			}
-			if resolved_source_id in tc.structs {
-				return make_struct_type(resolved_source_id)
-			}
-			if resolved_source_id in tc.interface_names {
-				return make_interface_type(resolved_source_id)
-			}
-			if resolved_source_id in tc.flag_enums {
-				return Type(Enum{
-					name_id: resolved_source_id
-					is_flag: true
-				})
-			}
-			if resolved_source_id in tc.enum_names {
-				return Type(Enum{
-					name_id: resolved_source_id
-				})
-			}
-			if tc.sum_types.contains(resolved_source_id) {
-				return make_sum_type(resolved_source_id)
+			if resolved_type := tc.non_alias_symbol_type(resolved_source_id) {
+				return resolved_type
 			}
 		}
 	}

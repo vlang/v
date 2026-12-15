@@ -550,10 +550,8 @@ fn (mut tc TypeChecker) check_comptime_static_call_metadata_arg_types(id flat.No
 			continue
 		}
 		if !tc.receiver_compatible(actual, expected) && !tc.type_compatible(actual, expected) {
-			if expected is Pointer && tc.expr_tail_is_nil(arg_id) {
-				continue
-			}
-			if tc.pointer_argument_compatible(info.name, arg_id, expected, actual) {
+			if (expected is Pointer && tc.expr_tail_is_nil(arg_id))
+				|| tc.pointer_argument_compatible(info.name, arg_id, expected, actual) {
 				continue
 			}
 			tc.type_mismatch(.call_arg_mismatch, 'cannot use `${actual.name()}` as argument ${param_idx + 1} to `${tc.call_display_name(node)}`; expected `${expected.name()}`', id)
@@ -563,10 +561,7 @@ fn (mut tc TypeChecker) check_comptime_static_call_metadata_arg_types(id flat.No
 
 fn (tc &TypeChecker) comptime_static_metadata_expr_type(id flat.NodeId, var_name string, loop_kind string) ?Type {
 	node := *(tc.checked_node(id) or { return none })
-	if node.kind == .paren && node.children_count > 0 {
-		return tc.comptime_static_metadata_expr_type(tc.a.child(&node, 0), var_name, loop_kind)
-	}
-	if node.kind == .index && node.value == 'range' && node.children_count > 0 {
+	if node.children_count > 0 && (node.kind == .paren || (node.kind == .index && node.value == 'range')) {
 		return tc.comptime_static_metadata_expr_type(tc.a.child(&node, 0), var_name, loop_kind)
 	}
 	if node.kind == .ident && node.value == var_name {
@@ -667,7 +662,7 @@ fn (mut tc TypeChecker) check_comptime_static_call_args(node flat.Node, var_name
 
 fn (mut tc TypeChecker) comptime_static_enum_value_cases(base_type_id u32) ComptimeStaticValueCases {
 	source_type := tc.comptime_static_for_base_type(base_type_id)
-	enum_name_id := tc.comptime_static_enum_name(source_type) or { return ComptimeStaticValueCases{} }
+	enum_name_id := tc.comptime_static_type_name(source_type, .enum_decl) or { return ComptimeStaticValueCases{} }
 	names := tc.enum_fields[enum_name_id] or {
 		return ComptimeStaticValueCases{
 			known: true
@@ -695,16 +690,22 @@ fn (mut tc TypeChecker) comptime_static_enum_value_cases(base_type_id u32) Compt
 	}
 }
 
-fn (tc &TypeChecker) comptime_static_enum_name(raw_id u32) ?u32 {
+fn (tc &TypeChecker) comptime_static_type_name(raw_id u32, kind flat.NodeKind) ?u32 {
 	mut cur := trimmed_source_type_id(raw_id)
 	mut seen := map[u32]bool{}
 	for cur != 0 && cur !in seen {
 		seen[cur] = true
 		for candidate in [cur, tc.qualify_type_name(cur)] {
-			if candidate in tc.enum_names { return candidate }
+			if (kind == .enum_decl && candidate in tc.enum_names)
+				|| (kind == .struct_decl && candidate in tc.structs) {
+				return candidate
+			}
 		}
 		if resolved_id := tc.resolve_selective_import_type_symbol_id(cur) {
-			if resolved_id in tc.enum_names { return resolved_id }
+			if (kind == .enum_decl && resolved_id in tc.enum_names)
+				|| (kind == .struct_decl && resolved_id in tc.structs) {
+				return resolved_id
+			}
 		}
 		next := tc.alias_target_type_text(cur) or { break }
 		if next == cur { break }
@@ -748,7 +749,7 @@ fn comptime_text_references_var(cond string, var_name string) bool {
 
 fn (mut tc TypeChecker) comptime_static_field_cases(base_type_id u32) ComptimeStaticFieldCases {
 	source_type := tc.comptime_static_for_base_type(base_type_id)
-	struct_name := tc.comptime_static_struct_name(source_type) or {
+	struct_name := tc.comptime_static_type_name(source_type, .struct_decl) or {
 		return ComptimeStaticFieldCases{}
 	}
 	fields := tc.structs[struct_name] or {
@@ -1740,7 +1741,7 @@ fn comptime_static_enum_ref_prefix_matches(prefix u32, enum_module u32, enum_nam
 }
 
 fn (tc &TypeChecker) comptime_static_for_field_source_type(owner_type_id u32, field_name string) ?u32 {
-	struct_name := tc.comptime_static_struct_name(owner_type_id) or { return none }
+	struct_name := tc.comptime_static_type_name(owner_type_id, .struct_decl) or { return none }
 	typ := tc.struct_field_type(struct_name, field_name) or { return none }
 	return comptime_static_source_type_name(typ)
 }
@@ -1763,24 +1764,6 @@ fn comptime_static_source_type_name(typ Type) u32 {
 		return cur.source_type_id()
 	}
 	return cur.source_type_id()
-}
-
-fn (tc &TypeChecker) comptime_static_struct_name(raw_id u32) ?u32 {
-	mut cur := trimmed_source_type_id(raw_id)
-	mut seen := map[u32]bool{}
-	for cur != 0 && cur !in seen {
-		seen[cur] = true
-		for candidate in [cur, tc.qualify_type_name(cur)] {
-			if candidate in tc.structs { return candidate }
-		}
-		if resolved_id := tc.resolve_selective_import_type_symbol_id(cur) {
-			if resolved_id in tc.structs { return resolved_id }
-		}
-		next := tc.alias_target_type_text(cur) or { break }
-		if next == cur { break }
-		cur = trimmed_source_type_id(next)
-	}
-	return none
 }
 
 fn (tc &TypeChecker) comptime_static_field_decl_metas(base_type_id u32) map[string]ComptimeStaticFieldDeclMeta {
@@ -4760,10 +4743,8 @@ fn (tc &TypeChecker) prefix_wraps_numeric_literal_str_call(node flat.Node) bool 
 }
 
 fn (tc &TypeChecker) unsafe_struct_pointer_cast(node flat.Node) bool {
-	if node.kind != .cast_expr || node.children_count == 0 {
-		return false
-	}
-	if struct_type_from_type(tc.parse_type(node.source_value_id())) == none {
+	if node.kind != .cast_expr || node.children_count == 0
+		|| struct_type_from_type(tc.parse_type(node.source_value_id())) == none {
 		return false
 	}
 	child_id := tc.a.child(&node, 0)
@@ -4872,10 +4853,7 @@ fn (tc &TypeChecker) address_operand_is_method_value(id flat.NodeId) bool {
 		operand := tc.nonempty_node_of_kind(operand_id, .paren) or { break }
 		operand_id = tc.a.child(operand, 0)
 	}
-	if !tc.valid_node_id(operand_id) {
-		return false
-	}
-	if tc.source_text_for_node(operand_id).contains('{') {
+	if !tc.valid_node_id(operand_id) || tc.source_text_for_node(operand_id).contains('{') {
 		return false
 	}
 	selector := tc.a.node(operand_id)
@@ -5455,10 +5433,8 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		tc.record_error_at(.assignment_mismatch, 'cannot cast `${tc.diagnostic_expr_type_name(child_id, actual)}` to `${target.name()}` (alias to `${target.base_type.name()}`)', id, node.pos)
 		return
 	}
-	if tc.check_cast_to_string(id, node, child_id, actual, target) {
-		return
-	}
-	if tc.check_cast_from_string(id, node, child_id, actual, target) {
+	if tc.check_cast_to_string(id, node, child_id, actual, target)
+		|| tc.check_cast_from_string(id, node, child_id, actual, target) {
 		return
 	}
 	if is_ierror_type(target)
@@ -6453,10 +6429,8 @@ fn (mut tc TypeChecker) check_cast_to_string(id flat.NodeId, node flat.Node, chi
 }
 
 fn (mut tc TypeChecker) check_cast_from_string(id flat.NodeId, node flat.Node, child_id flat.NodeId, actual Type, target Type) bool {
-	if unalias_type(actual) !is String || target is String {
-		return false
-	}
-	if tc.expr_is_synthetic_embed_file_value(id) {
+	if unalias_type(actual) !is String || target is String
+		|| tc.expr_is_synthetic_embed_file_value(id) {
 		return false
 	}
 	expr := tc.source_text_for_node(child_id)
@@ -10679,10 +10653,7 @@ fn (mut tc TypeChecker) record_uninitialized_reference_field_notices(struct_type
 	}
 	checked[struct_type.source_type_id()] = true
 	for field in tc.struct_fields_for_init(struct_type.source_type_id()) {
-		if field.has_default {
-			continue
-		}
-		if field.typ is OptionType {
+		if field.has_default || field.typ is OptionType {
 			continue
 		}
 		field_type := unalias_type(field.typ)
@@ -11724,10 +11695,7 @@ fn (tc &TypeChecker) enclosing_infix_type_for_or_expr(id flat.NodeId) ?Type {
 
 fn (tc &TypeChecker) or_expr_source_can_fail(id flat.NodeId) bool {
 	node := tc.checked_node(id) or { return false }
-	if node.kind == .match_stmt && node.children_count > 0 {
-		return tc.or_expr_source_can_fail(tc.a.child(node, 0))
-	}
-	if node.kind in [.paren, .expr_stmt, .or_expr] && node.children_count > 0 {
+	if node.kind in [.match_stmt, .paren, .expr_stmt, .or_expr] && node.children_count > 0 {
 		return tc.or_expr_source_can_fail(tc.a.child(node, 0))
 	}
 	if node.kind == .prefix && node.op == .amp && node.children_count > 0 {
@@ -14646,9 +14614,9 @@ fn (mut tc TypeChecker) check_for_stmt(id flat.NodeId, node flat.Node) {
 	tc.fn_context.pointer_alias_break_states << []map[string][]string{}
 	tc.fn_context.pointer_alias_continue_states << []map[string][]string{}
 	unreachable_id := tc.check_loop_statements(node, 3)
-	unsafe_alias_break_states := tc.take_unsafe_reference_alias_loop_break_states()
-	pointer_alias_break_states := tc.take_pointer_binding_loop_break_states()
-	pointer_alias_continue_states := tc.take_pointer_binding_loop_continue_states()
+	unsafe_alias_break_states := tc.fn_context.unsafe_alias_break_states.pop()
+	pointer_alias_break_states := tc.fn_context.pointer_alias_break_states.pop()
+	pointer_alias_continue_states := tc.fn_context.pointer_alias_continue_states.pop()
 	unsafe_alias_body := tc.fn_context.unsafe_reference_alias_owners.clone()
 	pointer_alias_body := snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
 	tc.report_unreachable_statement(unreachable_id)
@@ -14733,19 +14701,6 @@ fn (mut tc TypeChecker) record_unsafe_reference_alias_loop_break_state_at_depth(
 	tc.fn_context.unsafe_alias_break_states[index] << tc.fn_context.unsafe_reference_alias_owners.clone()
 }
 
-fn (mut tc TypeChecker) take_unsafe_reference_alias_loop_break_states() []map[string]bool {
-	if tc.fn_context.unsafe_alias_break_states.len == 0 {
-		return []map[string]bool{}
-	}
-	index := tc.fn_context.unsafe_alias_break_states.len - 1
-	mut result := []map[string]bool{cap: tc.fn_context.unsafe_alias_break_states[index].len}
-	for state in tc.fn_context.unsafe_alias_break_states[index] {
-		result << state.clone()
-	}
-	tc.fn_context.unsafe_alias_break_states.delete_last()
-	return result
-}
-
 fn (mut tc TypeChecker) record_pointer_binding_loop_break_state() {
 	tc.record_pointer_binding_loop_break_state_at_depth(0)
 }
@@ -14758,19 +14713,6 @@ fn (mut tc TypeChecker) record_pointer_binding_loop_break_state_at_depth(depth i
 	tc.fn_context.pointer_alias_break_states[index] << snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
 }
 
-fn (mut tc TypeChecker) take_pointer_binding_loop_break_states() []map[string][]string {
-	if tc.fn_context.pointer_alias_break_states.len == 0 {
-		return []map[string][]string{}
-	}
-	index := tc.fn_context.pointer_alias_break_states.len - 1
-	mut result := []map[string][]string{cap: tc.fn_context.pointer_alias_break_states[index].len}
-	for state in tc.fn_context.pointer_alias_break_states[index] {
-		result << snapshot_pointer_binding_value_keys(state)
-	}
-	tc.fn_context.pointer_alias_break_states.delete_last()
-	return result
-}
-
 fn (mut tc TypeChecker) record_pointer_binding_loop_continue_state() {
 	tc.record_pointer_binding_loop_continue_state_at_depth(0)
 }
@@ -14781,19 +14723,6 @@ fn (mut tc TypeChecker) record_pointer_binding_loop_continue_state_at_depth(dept
 		return
 	}
 	tc.fn_context.pointer_alias_continue_states[index] << snapshot_pointer_binding_value_keys(tc.fn_context.pointer_binding_value_keys)
-}
-
-fn (mut tc TypeChecker) take_pointer_binding_loop_continue_states() []map[string][]string {
-	if tc.fn_context.pointer_alias_continue_states.len == 0 {
-		return []map[string][]string{}
-	}
-	index := tc.fn_context.pointer_alias_continue_states.len - 1
-	mut result := []map[string][]string{cap: tc.fn_context.pointer_alias_continue_states[index].len}
-	for state in tc.fn_context.pointer_alias_continue_states[index] {
-		result << snapshot_pointer_binding_value_keys(state)
-	}
-	tc.fn_context.pointer_alias_continue_states.delete_last()
-	return result
 }
 
 fn (tc &TypeChecker) unsafe_alias_statement_sequence_may_break(node flat.Node, body_start int) bool {
@@ -15465,9 +15394,9 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 		}
 	}
 	unreachable_id := tc.check_loop_statements(node, header)
-	unsafe_alias_break_states := tc.take_unsafe_reference_alias_loop_break_states()
-	pointer_alias_break_states := tc.take_pointer_binding_loop_break_states()
-	pointer_alias_continue_states := tc.take_pointer_binding_loop_continue_states()
+	unsafe_alias_break_states := tc.fn_context.unsafe_alias_break_states.pop()
+	pointer_alias_break_states := tc.fn_context.pointer_alias_break_states.pop()
+	pointer_alias_continue_states := tc.fn_context.pointer_alias_continue_states.pop()
 	tc.report_unreachable_statement(unreachable_id)
 	$if ownership ? {
 		tc.ownership_record_current_loop_iteration_drops(false)
@@ -18646,16 +18575,12 @@ pub fn (tc &TypeChecker) multi_expr_tail_types_for_transform(expr_id flat.NodeId
 fn multi_tail_wrappers_match(current Type, actual Type) bool {
 	clean_current := unalias_type(current)
 	clean_actual := unalias_type(actual)
-	if clean_current is Nil || clean_actual is Nil {
+	if clean_current is Nil || clean_actual is Nil
+		|| (clean_current is None && clean_actual is OptionType) {
 		return true
 	}
-	if clean_current is None && clean_actual is OptionType {
-		return true
-	}
-	if clean_actual is None && clean_current is OptionType {
-		return true
-	}
-	if is_ierror_type(current) && clean_actual is ResultType {
+	if (clean_actual is None && clean_current is OptionType)
+		|| (is_ierror_type(current) && clean_actual is ResultType) {
 		return true
 	}
 	if is_ierror_type(actual) && clean_current is ResultType {
@@ -18799,10 +18724,8 @@ fn (tc &TypeChecker) wrapped_multi_return_tail_is_error(branch_id flat.NodeId, w
 	if !tc.valid_node_id(tail_id) {
 		return false
 	}
-	if tc.branch_tail_never_returns(branch_id) {
-		return true
-	}
-	if wrapper is OptionType && tc.branch_tail_is_none_literal(tail_id) {
+	if tc.branch_tail_never_returns(branch_id)
+		|| (wrapper is OptionType && tc.branch_tail_is_none_literal(tail_id)) {
 		return true
 	}
 	if wrapper is ResultType && tc.branch_tail_is_error_literal(tail_id) {
@@ -18828,10 +18751,7 @@ fn (tc &TypeChecker) tuple_tail_value_groups(body_id flat.NodeId, count int, exp
 		if last.kind in [.block, .match_branch, .if_expr, .match_stmt] {
 			return tc.multi_expr_tail_value_groups(last_id, count, explicit_comma_tail)
 		}
-		if last.kind == .return_stmt {
-			return [][]flat.NodeId{}
-		}
-		if tc.branch_tail_never_returns(body_id) {
+		if last.kind == .return_stmt || tc.branch_tail_never_returns(body_id) {
 			return [][]flat.NodeId{}
 		}
 	}

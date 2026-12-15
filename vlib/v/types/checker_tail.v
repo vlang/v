@@ -2464,10 +2464,8 @@ fn (tc &TypeChecker) returned_binding_history_has_no_local_sources_scoped(id fla
 			|| probe.storage_query_probe.uncertain {
 			return false
 		}
-		if !probe.valid_node_id(source) {
-			return false
-		}
-		if probe.returned_receiver_local_storage_in_value(source, visited, local_sources) != none {
+		if !probe.valid_node_id(source)
+			|| probe.returned_receiver_local_storage_in_value(source, visited, local_sources) != none {
 			return false
 		}
 		if probe.errors.len != error_count || probe.storage_query_probe.recheck_requested
@@ -4091,10 +4089,8 @@ fn (mut tc TypeChecker) invalid_ierror_return_expr_type_name(id flat.NodeId, exp
 		return none
 	}
 	payload_type := tc.resolve_expr(id, expected.base_type)
-	if tc.type_compatible(payload_type, expected.base_type) {
-		return none
-	}
-	if tc.pointer_value_compatible(payload_type, expected.base_type) {
+	if tc.type_compatible(payload_type, expected.base_type)
+		|| tc.pointer_value_compatible(payload_type, expected.base_type) {
 		return none
 	}
 	if expected.base_type is Pointer
@@ -4175,10 +4171,8 @@ fn (mut tc TypeChecker) invalid_ierror_return_expr_type_name(id flat.NodeId, exp
 			}
 		}
 		else {
-			if is_ierror_type(raw_type) || tc.type_compatible_with_ierror_payload(raw_type) {
-				return none
-			}
-			if raw_type is Unknown || raw_type is Void {
+			if is_ierror_type(raw_type) || tc.type_compatible_with_ierror_payload(raw_type)
+				|| raw_type is Unknown || raw_type is Void {
 				return none
 			}
 			return raw_type.name()
@@ -9483,10 +9477,8 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 			for mname in receiver_method_name_candidates(clean, fn_node.value, tc.cur_module) {
 				if mname in tc.fn_ret_types {
-					if array_pointers_fallback && mname == 'array.pointers' {
-						continue
-					}
-					if !tc.method_can_be_called_on_receiver(base_type, fn_node.value, mname) {
+					if (array_pointers_fallback && mname == 'array.pointers')
+						|| !tc.method_can_be_called_on_receiver(base_type, fn_node.value, mname) {
 						continue
 					}
 					if clean_map := map_type_from_receiver(clean) {
@@ -9589,10 +9581,8 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		if fn_node.value == 'free' && type_has_runtime_value(clean) {
 			return known_method_call('', tarr1(base_type), builtin_void_type)
 		}
-		if fn_node.value == 'str' {
-			return known_method_call('', tarr1(base_type), builtin_string_type)
-		}
-		if fn_node.value == 'hex' && tc.is_builtin_hex_receiver(base_type) {
+		if fn_node.value == 'str'
+			|| (fn_node.value == 'hex' && tc.is_builtin_hex_receiver(base_type)) {
 			return known_method_call('', tarr1(base_type), builtin_string_type)
 		}
 		return none
@@ -11162,10 +11152,8 @@ fn (tc &TypeChecker) ident_is_mutable_lvalue(name string) bool {
 	if name == '' {
 		return false
 	}
-	if tc.current_binding_is_shared(name) && tc.current_shared_lock_mode(name) == `w` {
-		return true
-	}
-	if tc.mut_param_binding_matches_lvalue(name) {
+	if (tc.current_binding_is_shared(name) && tc.current_shared_lock_mode(name) == `w`)
+		|| tc.mut_param_binding_matches_lvalue(name) {
 		return true
 	}
 	if tc.cur_scope == unsafe { nil } {
@@ -13851,10 +13839,7 @@ fn checker_ownership_drop_intrinsic_name(name string) bool {
 
 fn (tc &TypeChecker) expr_is_shared_arg(id flat.NodeId) bool {
 	node := *(tc.checked_node(id) or { return false })
-	if node.kind == .paren && node.children_count > 0 {
-		return tc.expr_is_shared_arg(tc.a.child(&node, 0))
-	}
-	if node.kind == .prefix && node.value == 'shared' && node.children_count > 0 {
+	if node.children_count > 0 && (node.kind == .paren || (node.kind == .prefix && node.value == 'shared')) {
 		return tc.expr_is_shared_arg(tc.a.child(&node, 0))
 	}
 	if node.kind == .selector && node.children_count > 0 {
@@ -16072,65 +16057,36 @@ fn (tc &TypeChecker) call_count_mismatch_details(node flat.Node, info CallInfo) 
 		actual_names << tc.diagnostic_expr_type_name(arg_id, actual)
 	}
 	mut expected_names := []string{}
-	if source_ids := tc.source_call_param_type_ids(info.name) {
-		param_start := if info.has_receiver && source_ids.len == info.params.len { 1 } else { 0 }
-		source_end := if info.is_variadic && source_ids.len > 0 {
-			source_ids.len - 1
-		} else {
-			source_ids.len
-		}
-		for i in param_start .. source_end {
-			source_id := source_ids[i]
-			source_name := flat.source_type_name(source_id)
-			source_type := if i < info.params.len {
-				unalias_type(info.params[i])
-			} else {
-				unalias_type(tc.parse_type(source_id))
-			}
-			source_is_interface := source_type is Interface || source_id in tc.interface_names
-				|| tc.qualify_type_name(source_id) in tc.interface_names
-				|| tc.interface_names.keys().any(flat.source_type_syntax(it).unqualified() == source_id)
-			if source_is_interface && !flat.source_type_shape(source_id).has(.dotted) {
-				raw_mod_name := tc.fn_type_modules[info.name] or {
-					if info.name.contains('.') {
-						info.name.all_before_last('.')
-					} else {
-						tc.cur_module
-					}
-				}
-				mod_name := if raw_mod_name.len > 0 { raw_mod_name } else { 'main' }
-				expected_names << '${mod_name}.${source_name}'
-			} else {
-				expected_names << source_name
-			}
-		}
+	source_ids := tc.source_call_param_type_ids(info.name) or { []u32{} }
+	has_source := source_ids.len > 0
+	count := if has_source { source_ids.len } else { info.params.len }
+	start := if info.has_receiver && count == info.params.len { 1 } else { 0 }
+	end := if info.is_variadic && count > 0 {
+		count - 1
+	} else if has_source {
+		count
 	} else {
-		param_start := if info.has_receiver { 1 } else { 0 }
-		param_end := if info.is_variadic && info.params.len > 0 {
-			info.params.len - 1
+		c_variadic_fixed_param_count(info)
+	}
+	for i in start .. end {
+		name_id := if has_source { source_ids[i] } else { info.params[i].source_type_id() }
+		name := flat.source_type_name(name_id)
+		typ := if i < info.params.len {
+			unalias_type(info.params[i])
 		} else {
-			c_variadic_fixed_param_count(info)
+			unalias_type(tc.parse_type(name_id))
 		}
-		for i in param_start .. param_end {
-			param_name_id := info.params[i].source_type_id()
-			param_name := flat.source_type_name(param_name_id)
-			param_type := unalias_type(info.params[i])
-			param_is_interface := param_type is Interface || param_name_id in tc.interface_names
-				|| tc.qualify_type_name(param_name_id) in tc.interface_names
-				|| tc.interface_names.keys().any(flat.source_type_syntax(it).unqualified() == param_name_id)
-			if param_is_interface && !flat.source_type_shape(param_name_id).has(.dotted) {
-				raw_mod_name := tc.fn_type_modules[info.name] or {
-					if info.name.contains('.') {
-						info.name.all_before_last('.')
-					} else {
-						tc.cur_module
-					}
-				}
-				mod_name := if raw_mod_name.len > 0 { raw_mod_name } else { 'main' }
-				expected_names << '${mod_name}.${param_name}'
-			} else {
-				expected_names << param_name
+		is_interface := typ is Interface || name_id in tc.interface_names
+			|| tc.qualify_type_name(name_id) in tc.interface_names
+			|| tc.interface_names.keys().any(flat.source_type_syntax(it).unqualified() == name_id)
+		if is_interface && !flat.source_type_shape(name_id).has(.dotted) {
+			raw_module := tc.fn_type_modules[info.name] or {
+				if info.name.contains('.') { info.name.all_before_last('.') } else { tc.cur_module }
 			}
+			module_name := if raw_module.len > 0 { raw_module } else { 'main' }
+			expected_names << '${module_name}.${name}'
+		} else {
+			expected_names << name
 		}
 	}
 	return [
@@ -18984,10 +18940,8 @@ fn (tc &TypeChecker) qualifier_relaxed_type_name_match(a_id u32, b_id u32) bool 
 	a_qualified := flat.source_type_shape(a_id).has(.dotted)
 	b_qualified := flat.source_type_shape(b_id).has(.dotted)
 	// Both bare (but unequal) or both qualified (but unequal) name different types.
-	if a_qualified == b_qualified {
-		return false
-	}
-	if flat.source_type_syntax(a_id).unqualified() != flat.source_type_syntax(b_id).unqualified() {
+	if a_qualified == b_qualified
+		|| flat.source_type_syntax(a_id).unqualified() != flat.source_type_syntax(b_id).unqualified() {
 		return false
 	}
 	bare := if a_qualified { b_id } else { a_id }
@@ -19065,10 +19019,8 @@ fn (tc &TypeChecker) generic_receiver_base_match(actual &Type, expected &Type) b
 	a_full := unwrap_pointer(actual).source_type_id()
 	e_full := unwrap_pointer(expected).source_type_id()
 	a := strip_generic_args_id(a_full)
-	if a == 0 || a != strip_generic_args_id(e_full) {
-		return false
-	}
-	if !(a in tc.struct_generic_params || tc.sum_params_for_base(a).len > 0) {
+	if a == 0 || a != strip_generic_args_id(e_full)
+		|| !(a in tc.struct_generic_params || tc.sum_params_for_base(a).len > 0) {
 		return false
 	}
 	if a_full == e_full {
@@ -20242,10 +20194,8 @@ fn optional_if_type_from_value(value Type) ?Type {
 		}
 		return value
 	}
-	if value is ResultType {
-		return none
-	}
-	if if_branch_type_needs_context(value) || value is Void || value is Unknown {
+	if value is ResultType
+		|| if_branch_type_needs_context(value) || value is Void || value is Unknown {
 		return none
 	}
 	return Type(OptionType{

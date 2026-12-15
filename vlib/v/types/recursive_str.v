@@ -1803,10 +1803,8 @@ fn (tc &TypeChecker) recursive_str_call_targets_current(call_id flat.NodeId, rec
 }
 
 fn (tc &TypeChecker) recursive_str_target_matches(call_id flat.NodeId, receiver_id flat.NodeId, resolved string, ctx RecursiveStrContext) bool {
-	if resolved != ctx.fn_name && tc.recursive_str_has_concrete_fn_decl(resolved) {
-		return false
-	}
-	if !tc.valid_node_id(receiver_id) {
+	if (resolved != ctx.fn_name && tc.recursive_str_has_concrete_fn_decl(resolved))
+		|| !tc.valid_node_id(receiver_id) {
 		return false
 	}
 	if tc.recursive_str_receiver_is_concrete_match_variant(call_id, receiver_id, ctx) {
@@ -1814,10 +1812,8 @@ fn (tc &TypeChecker) recursive_str_target_matches(call_id flat.NodeId, receiver_
 	}
 	actual := unalias_and_unwrap_pointer_type(tc.resolve_type(receiver_id))
 	expected := unalias_and_unwrap_pointer_type(ctx.receiver_type)
-	if actual is Unknown || expected is Unknown {
-		return true
-	}
-	if actual.source_type_id() == expected.source_type_id() {
+	if actual is Unknown || expected is Unknown
+		|| actual.source_type_id() == expected.source_type_id() {
 		return true
 	}
 	return actual is Interface && !tc.recursive_str_has_concrete_fn_decl(resolved)
@@ -3324,10 +3320,7 @@ fn (mut tc TypeChecker) recursive_str_guaranteed_param_effect(decl flat.Node, pa
 }
 
 fn (mut tc TypeChecker) recursive_str_guaranteed_param_effect_depth(decl flat.Node, param_index int, depth int) RecursiveStrParamEffect {
-	if depth >= 32 {
-		return RecursiveStrParamEffect{}
-	}
-	if param_index < 0 || param_index >= decl.children_count {
+	if depth >= 32 || param_index < 0 || param_index >= decl.children_count {
 		return RecursiveStrParamEffect{}
 	}
 	param := tc.child_of_kind(&decl, param_index, .param) or { return RecursiveStrParamEffect{} }

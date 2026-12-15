@@ -4146,8 +4146,7 @@ fn (tc &TypeChecker) locals_have_plain_initializers(id flat.NodeId, fn_idx int, 
 				}
 			}
 		}
-		for i in 0 .. node.children_count {
-			child := tc.a.child(node, i)
+		for child in tc.a.children_of(node) {
 			if tc.valid_node_id(child) {
 				stack << child
 			}
@@ -4226,8 +4225,7 @@ fn (tc &TypeChecker) value_is_type_tested(id flat.NodeId, fn_idx int) bool {
 				return true
 			}
 		}
-		for i in 0 .. node.children_count {
-			child := tc.a.child(node, i)
+		for child in tc.a.children_of(node) {
 			if tc.valid_node_id(child) {
 				stack << child
 			}
@@ -5144,7 +5142,7 @@ fn (mut tc TypeChecker) record_unused_fn_vars(node flat.Node) {
 		if tc.expr_calls_fn_with_duplicate_parameters(candidate.rhs_id) {
 			continue
 		}
-		if tc.expr_subtree_has_error_except(candidate.rhs_id, .if_branch_mismatch)
+		if tc.expr_has_blocking_unused_error(candidate.rhs_id)
 			&& !tc.expr_subtree_allows_unused_warning(candidate.rhs_id) {
 			continue
 		}
@@ -5366,37 +5364,51 @@ fn (tc &TypeChecker) top_level_file_reads_ident(node flat.Node, name string, dec
 	return false
 }
 
+fn (e &TypeError) applies_to_expr(id flat.NodeId, root &flat.Node) bool {
+	return e.node == id || (e.pos.id == root.pos.id && e.pos.offset >= root.pos.offset
+		&& e.pos.end <= root.pos.end)
+}
+
+fn (e &TypeError) blocks_unused_check() bool {
+	return e.kind != .if_branch_mismatch && e.msg != 'cannot type cast an Option'
+		&& !e.msg.starts_with('expression requires a non empty `or {}` block')
+}
+
 fn (tc &TypeChecker) expr_subtree_has_error(id flat.NodeId) bool {
 	root := tc.checked_node(id) or { return false }
-	for diagnostic in tc.errors {
-		if diagnostic.node == id {
-			return true
-		}
-		if diagnostic.pos.id == root.pos.id && diagnostic.pos.offset >= root.pos.offset
-			&& diagnostic.pos.end <= root.pos.end {
-			return true
-		}
+	if tc.errors.any(it.applies_to_expr(id, root)) {
+		return true
 	}
 	return tc.expr_subtree_has_node_error(id)
+}
+
+fn (tc &TypeChecker) expr_has_blocking_unused_error(id flat.NodeId) bool {
+	root := tc.checked_node(id) or { return false }
+	if tc.errors.any(it.applies_to_expr(id, root) && it.blocks_unused_check()) {
+		return true
+	}
+	return tc.has_descendant_error(id, true)
 }
 
 // expr_subtree_has_node_error reports errors attached to an expression's node IDs.
 // Source positions alone cannot distinguish separate generic instantiations.
 pub fn (tc &TypeChecker) expr_subtree_has_node_error(id flat.NodeId) bool {
-	if tc.errors.len == 0 || !tc.valid_node_id(id) {
+	return tc.valid_node_id(id) && tc.has_descendant_error(id, false)
+}
+
+fn (tc &TypeChecker) has_descendant_error(id flat.NodeId, blocking_only bool) bool {
+	if tc.errors.len == 0 {
 		return false
 	}
-	mut stack := []flat.NodeId{}
-	stack << id
+	mut stack := [id]
 	for stack.len > 0 {
 		current_id := stack.pop()
 		for diagnostic in tc.errors {
-			if diagnostic.node == current_id {
+			if diagnostic.node == current_id && (!blocking_only || diagnostic.blocks_unused_check()) {
 				return true
 			}
 		}
-		current := tc.a.node(current_id)
-		stack << tc.a.children_of(current)
+		stack << tc.a.children_of(tc.a.node(current_id))
 	}
 	return false
 }
@@ -5405,75 +5417,20 @@ fn (tc &TypeChecker) expr_subtree_has_undefined_ident_error(id flat.NodeId) bool
 	if !tc.valid_node_id(id) {
 		return false
 	}
-	for diagnostic in tc.errors {
-		if diagnostic.kind != .unknown_ident
-			|| (!diagnostic.msg.starts_with('undefined variable:')
-				&& !diagnostic.msg.starts_with('undefined ident:')
-				&& !(diagnostic.msg.starts_with('module `')
-					&& diagnostic.msg.ends_with('is not a value'))) {
-			continue
-		}
-		if diagnostic.node == id {
-			return true
-		}
-	}
-	return false
+	return tc.errors.any(it.node == id && it.kind == .unknown_ident
+		&& (it.msg.starts_with('undefined variable:') || it.msg.starts_with('undefined ident:')
+			|| (it.msg.starts_with('module `') && it.msg.ends_with('is not a value'))))
 }
 
 fn (tc &TypeChecker) expr_subtree_has_undefined_variable_error(id flat.NodeId) bool {
 	root := tc.checked_node(id) or { return false }
-	for diagnostic in tc.errors {
-		if diagnostic.kind != .unknown_ident || !diagnostic.msg.starts_with('undefined variable:') {
-			continue
-		}
-		if diagnostic.node == id {
-			return true
-		}
-		if diagnostic.pos.id == root.pos.id && diagnostic.pos.offset >= root.pos.offset
-			&& diagnostic.pos.end <= root.pos.end {
-			return true
-		}
-	}
-	return false
+	return tc.errors.any(it.kind == .unknown_ident && it.applies_to_expr(id, root)
+		&& it.msg.starts_with('undefined variable:'))
 }
 
 fn (tc &TypeChecker) expr_subtree_has_no_value_error(id flat.NodeId) bool {
 	root := tc.checked_node(id) or { return false }
-	return tc.errors.any(it.msg.contains('does not return a value') && (it.node == id
-		|| (it.pos.id == root.pos.id && it.pos.offset >= root.pos.offset
-			&& it.pos.end <= root.pos.end)))
-}
-
-fn (tc &TypeChecker) expr_subtree_has_error_except(id flat.NodeId, ignored TypeErrorKind) bool {
-	root := tc.checked_node(id) or { return false }
-	for diagnostic in tc.errors {
-		if diagnostic.kind == ignored || diagnostic.msg == 'cannot type cast an Option'
-			|| diagnostic.msg.starts_with('expression requires a non empty `or {}` block') {
-			continue
-		}
-		if diagnostic.node == id {
-			return true
-		}
-		if diagnostic.pos.id == root.pos.id && diagnostic.pos.offset >= root.pos.offset
-			&& diagnostic.pos.end <= root.pos.end {
-			return true
-		}
-	}
-	mut stack := []flat.NodeId{}
-	stack << id
-	for stack.len > 0 {
-		current_id := stack.pop()
-		for diagnostic in tc.errors {
-			if diagnostic.kind != ignored && diagnostic.msg != 'cannot type cast an Option'
-				&& !diagnostic.msg.starts_with('expression requires a non empty `or {}` block')
-				&& diagnostic.node == current_id {
-				return true
-			}
-		}
-		current := tc.a.node(current_id)
-		stack << tc.a.children_of(current)
-	}
-	return false
+	return tc.errors.any(it.applies_to_expr(id, root) && it.msg.contains('does not return a value'))
 }
 
 fn (tc &TypeChecker) expr_subtree_has_map_void_return_error(id flat.NodeId) bool {
@@ -5827,10 +5784,8 @@ fn (tc &TypeChecker) fn_body_uses_ident(node flat.Node, name string) bool {
 	for stack.len > 0 {
 		id := stack.pop()
 		child := tc.a.node(id)
-		if child.kind == .ident && child.value == name {
-			return true
-		}
-		if child.kind == .sql_expr && sql_text_contains_ident(child.value, name) {
+		if (child.kind == .ident && child.value == name)
+			|| (child.kind == .sql_expr && sql_text_contains_ident(child.value, name)) {
 			return true
 		}
 		if child.kind == .directive && child.value == 'string_interp_format'

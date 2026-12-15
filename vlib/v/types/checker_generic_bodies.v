@@ -1210,10 +1210,7 @@ fn (tc &TypeChecker) subtree_depends_on_type_params(id flat.NodeId, names map[st
 	for stack.len > 0 {
 		current := stack.pop()
 		node := tc.checked_node(current) or { continue }
-		if node.kind == .ident && node.value in names {
-			return true
-		}
-		if type_id_names_any(node.typ, params) {
+		if (node.kind == .ident && node.value in names) || type_id_names_any(node.typ, params) {
 			return true
 		}
 		if node.kind !in [.string_literal, .char_literal, .int_literal, .float_literal]

@@ -275,8 +275,7 @@ fn (tc &TypeChecker) const_int_certainly_evaluated(id flat.NodeId) bool {
 				if decl.op in [.logical_and, .logical_or] || decl.value == 'static' {
 					return false
 				}
-				for i in 0 .. decl.children_count {
-					other := tc.a.child(decl, i)
+				for other in tc.a.children_of(decl) {
 					if other != child && !tc.const_int_plain(other, mut plain) {
 						return false
 					}

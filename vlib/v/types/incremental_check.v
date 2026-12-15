@@ -335,8 +335,7 @@ fn (tc &TypeChecker) incremental_declarations(own map[string]bool) (u64, string)
 		if node.kind == .fn_decl {
 			// Its children are its parameters, then the statements of its body.
 			mut params := []flat.NodeId{}
-			for i in 0 .. node.children_count {
-				child_id := tc.a.child(&node, i)
+			for child_id in tc.a.children_of(&node) {
 				if tc.valid_node_id(child_id) && tc.a.node(child_id).kind == .param {
 					params << child_id
 				}

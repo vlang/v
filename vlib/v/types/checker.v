@@ -7673,10 +7673,8 @@ fn (tc &TypeChecker) qualify_type_text_impl(typ_id u32, resolution bool, generic
 	}
 	shape := flat.source_type_shape(clean_id)
 	syntax := flat.source_type_syntax(clean_id)
-	if syntax.typeof_expr_prefix() {
-		return clean_id
-	}
-	if clean_id == checker_source_chan || clean_id == checker_source_thread {
+	if syntax.typeof_expr_prefix()
+		|| clean_id == checker_source_chan || clean_id == checker_source_thread {
 		return clean_id
 	}
 	if wrapper := source_type_wrapper(shape) {
@@ -9238,6 +9236,10 @@ fn (tc &TypeChecker) type_from_known_symbol(name_id u32) ?Type {
 	if target_id := tc.type_aliases.type_id(name_id) {
 		return tc.parse_alias_type(name_id, target_id)
 	}
+	return tc.non_alias_symbol_type(name_id)
+}
+
+fn (tc &TypeChecker) non_alias_symbol_type(name_id u32) ?Type {
 	if name_id in tc.structs {
 		return make_struct_type(name_id)
 	}
@@ -13571,8 +13573,7 @@ fn (mut tc TypeChecker) check_interface_reserved_parameter_names() {
 fn (tc &TypeChecker) method_receiver_and_arity(node &flat.Node) (flat.NodeId, int) {
 	mut receiver_id := flat.empty_node
 	mut explicit_params := 0
-	for i in 0 .. node.children_count {
-		param_id := tc.a.child(node, i)
+	for param_id in tc.a.children_of(node) {
 		param := tc.a.node(param_id)
 		if param.kind != .param {
 			if tc.prefix_param_scan {
@@ -22886,7 +22887,7 @@ fn (tc &TypeChecker) comptime_static_method_cases(source_id u32) ComptimeStaticV
 	} else {
 		lookup_type_id
 	}
-	struct_name_id := tc.comptime_static_struct_name(canonical_lookup) or {
+	struct_name_id := tc.comptime_static_type_name(canonical_lookup, .struct_decl) or {
 		return ComptimeStaticValueCases{}
 	}
 	generic_params := if is_generic {

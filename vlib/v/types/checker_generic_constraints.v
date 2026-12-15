@@ -2781,31 +2781,13 @@ fn (mut tc TypeChecker) constraint_operand(id flat.NodeId, param u32) Constraint
 		}
 		return .unknown
 	}
-	clean := unalias_type(typ)
-	return match clean {
-		ISize, USize {
-			.int_val
-		}
-		Rune {
-			.rune_val
-		}
-		Primitive {
-			if clean.props.has(.boolean) {
-				ConstraintOperand.bool_val
-			} else if clean.props.has(.float) {
-				ConstraintOperand.float_val
-			} else if clean.props.has(.integer) {
-				ConstraintOperand.int_val
-			} else {
-				ConstraintOperand.unknown
-			}
-		}
-		String {
-			.str_val
-		}
-		else {
-			.unknown
-		}
+	return match tc.constraint_type_kind(typ) {
+		.integer, .isize { .int_val }
+		.rune { .rune_val }
+		.boolean { .bool_val }
+		.float { .float_val }
+		.string { .str_val }
+		else { .unknown }
 	}
 }
 
