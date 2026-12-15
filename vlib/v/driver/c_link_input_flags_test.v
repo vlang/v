@@ -379,6 +379,34 @@ fn test_option_only_link_preparation_does_not_probe_or_compile() {
 	}
 }
 
+fn test_bundled_libgc_only_caps_o3() {
+	mut stats := CObjectCacheStats{}
+	for compiler in ['gcc', 'clang', 'tcc', 'cl'] {
+		stats.tinycc_compilers[compiler] = compiler == 'tcc'
+		for source in ['thirdparty/libgc/gc.c', '/v/thirdparty/libgc/gc.c', 'other/gc.c'] {
+			for level in ['', '-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'] {
+				mut flags := ['-I', '-O3']
+				if level != '' {
+					flags << level
+				}
+				_, args := c_source_object_command(source, 'c', &V3NativeObjectMode{
+					c_compiler:   compiler
+					no_std:       true
+					object_flags: CObjectFlagPlan{
+						common_flags: flags
+					}
+				}, mut stats)
+				capped := compiler in ['gcc', 'clang'] && source != 'other/gc.c' && level == '-O3'
+				mut expected := ['-I', '-O3']
+				if level != '' {
+					expected << if capped { '-O2' } else { level }
+				}
+				assert args[args.index('-I')..args.index('-x')] == expected
+			}
+		}
+	}
+}
+
 fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	root := os.join_path(os.vtmp_dir(), 'v link manifest ${os.getpid()}_${time.now().unix_nano()}')
 	os.mkdir(root)!
@@ -426,7 +454,7 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	// A file used only as an option operand must not become a required object.
 	os.rm(operand)!
 	assert valid_c_link_plan(manifest, mut read_stats) != none
-	os.write_file(manifest, payload.replace(c_link_plan_manifest_format, 'format=v3-c-link-plan-v8'))!
+	os.write_file(manifest, payload.replace(c_link_plan_manifest_format, 'format=v3-c-link-plan-v9'))!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 	os.write_file(manifest, payload)!
 	os.rm(object)!

@@ -1099,7 +1099,7 @@ fn v3_c_link_plan_has_overrides(flags []string, reaches_every_helper bool) bool 
 fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagPlan, c_std string, cxx_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, compiler string, use_platform_non_c_compiler bool, mut stats CObjectCacheStats) string {
 	compiler_path, compiler_version := c_object_compiler_identity(compiler, mut stats)
 	mut hash := u64(1469598103934665603)
-	for identity in ['v3-c-link-plan-key-v9', os.getwd(), flags.join('\x00'),
+	for identity in ['v3-c-link-plan-key-v10', os.getwd(), flags.join('\x00'),
 		object_flags.environment_flags.join('\x00'), object_flags.primary_compiler,
 		object_flags.primary_compiler_flags.join('\x00'), object_flags.common_flags.join('\x00'),
 		c_std, cxx_std, no_std.str(), pic_flag, target_args.join('\x00'), compiler_path,
@@ -1111,7 +1111,7 @@ fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagP
 	return os.join_path(cache_dir, 'link_${hash.hex()}.manifest')
 }
 
-const c_link_plan_manifest_format = 'format=v3-c-link-plan-v9'
+const c_link_plan_manifest_format = 'format=v3-c-link-plan-v10'
 
 fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	content := os.read_file(plan_path) or { return none }
@@ -2403,13 +2403,16 @@ fn c_source_object_command(source_file string, source_language string, mode &V3N
 	args << '-w'
 	// A C helper does not inherit a standard intended for the C++ main unit.
 	args << c_language_standard_flags(mode.object_flags.flags_for_compiler(compiler), is_cpp)
-	if is_bundled_libgc_source(source_file) && !pref.ccompiler_is_tinycc(compiler)
-		&& !c_compiler_is_msvc(compiler) {
-		// GCC -O3 makes the bundled collector retain substantially more heap
-		// after a full collection than -O2 does for the same workload (issue
-		// #31910). The last -O wins for GCC and Clang, so cap just this one
-		// translation unit at -O2 without changing the program's own flags.
-		args << '-O2'
+	if is_bundled_libgc_source(source_file) && compiler_kind != 'tcc' && !c_compiler_is_msvc(compiler) {
+		// GCC -O3 can increase retained heap after collection (#31910).
+		// Replace only -O3, preserving lower levels and option operands.
+		for i := 0; i < args.len; i++ {
+			if c_flag_consumes_next_operand(args[i]) {
+				i++
+			} else if args[i] == '-O3' {
+				args[i] = '-O2'
+			}
+		}
 	}
 	if platform_gc && target.arch == 'arm64' {
 		// TinyCC's linker does not provide GCC's outlined atomic helpers.
