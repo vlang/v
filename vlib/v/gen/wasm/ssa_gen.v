@@ -990,10 +990,60 @@ fn (mut g SSAGen) emit_import_call(id int, instr ssa.Instruction, imp WasmImport
 	g.result(id)
 }
 
+// emit_inlined_array_get lowers `array_get(a, i)` to a direct address
+// computation. The generic SSA helper spills the array into a stack frame and
+// copies its header with memory.copy, which dominates hot element loops.
+fn (mut g SSAGen) emit_inlined_array_get(id int, instr ssa.Instruction, ops []int) !bool {
+	arr_id := ops[1]
+	idx_id := ops[2]
+	arr_typ := g.m.type_store.types[g.m.values[arr_id].typ]
+	mut array_type_id := g.m.values[arr_id].typ
+	if arr_typ.kind == .ptr_t {
+		array_type_id = arr_typ.elem_type
+	} else if arr_typ.kind != .struct_t {
+		return false
+	}
+	if array_type_id <= 0 || array_type_id >= g.m.type_store.types.len {
+		return false
+	}
+	arr := g.m.type_store.types[array_type_id]
+	if arr.kind != .struct_t || arr.fields.len < 6 {
+		return false
+	}
+	data_offset := g.m.struct_field_offset(array_type_id, 0)
+	elem_size_offset := g.m.struct_field_offset(array_type_id, 5)
+	idx_w := g.wtype(g.m.values[idx_id].typ)
+	if idx_w != .i32 && idx_w != .i64 {
+		return false
+	}
+	g.value(arr_id)!
+	g.cur.i32_load(data_offset) // data pointer
+	g.value(idx_id)!
+	if idx_w == .i64 {
+		g.convert(.i64, .i32, false)
+	}
+	g.value(arr_id)!
+	// element_size is declared `int`: read it at the field's own width, the way
+	// a generic SSA `.load` does. An i64.load here would read past the header.
+	elem_size_typ := arr.fields[5]
+	g.load_scalar(elem_size_typ, elem_size_offset)
+	g.convert(g.wtype(elem_size_typ), .i32, false)
+	g.cur.raw(0x6c) // i32.mul
+	g.cur.raw(0x6a) // i32.add
+	if g.wtype(instr.typ) != .void {
+		g.result(id)
+	}
+	return true
+}
+
 fn (mut g SSAGen) emit_call(id int, instr ssa.Instruction) ! {
 	ops := instr.operands
 	callee := g.m.values[ops[0]]
 	if instr.op != .call_indirect {
+		call_name := g.function_name(callee)
+		if call_name == 'array_get' && ops.len >= 3 && g.emit_inlined_array_get(id, instr, ops)! {
+			return
+		}
 		if name := g.intrinsic_name(callee) {
 			g.emit_intrinsic(id, instr, name)!
 			return

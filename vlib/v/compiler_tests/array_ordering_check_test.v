@@ -95,6 +95,17 @@ fn comptime_less[T](a T, b T) bool {
 	}
 }
 
+fn local_smartcast_less[T](a T, b T) bool {
+	if a is int {
+		if b is int {
+			left := a
+			right := b
+			return left < right
+		}
+	}
+	return false
+}
+
 fn smartcast_less[T](a T, b T) bool {
 	if a is int {
 		if b is int { return a < b }
@@ -128,6 +139,8 @@ fn main() {
 	assert !comptime_less([1], [2])
 	assert !comptime_less(Value(1), Value(2))
 	assert smartcast_less(Value(1), Value(2))
+	assert local_smartcast_less(Value(1), Value(2))
+	assert !local_smartcast_less(Value("x"), Value(2))
 }
 ')!
 	checked := cmdexec.run_in(@VEXE, ['-nocolor', '-check', 'main.v'], dir)

@@ -10,7 +10,6 @@ fn test_translated_assert_scalar_and_portable_int128_conditions() ! {
 	program := os.join_path(root, 'assert_condition' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, '@[translated]
 module main
-import os
 type Number = int
 type Callback = fn ()
 enum Flag { zero one }
@@ -54,11 +53,12 @@ fn check_true_conditions() {
 	println("passed")
 }
 fn main() {
-	if os.args.len == 1 {
+	args := arguments()
+	if args.len == 1 {
 		check_true_conditions()
 		return
 	}
-	match os.args[1] {
+	match args[1] {
 		"if" { value := 0; assert if value { true } else { false }, "translated condition failed" }
 		"integer" { assert 0, "translated condition failed" }
 		"float" { assert f64(0), "translated condition failed" }
@@ -71,7 +71,7 @@ fn main() {
 		"callback_match" { cb := unsafe { Callback(nil) }; assert match 1 { 1 { cb } else { cb } }, "translated condition failed" }
 		else {
 			\$if v3_no_native_int128 ? {
-				match os.args[1] {
+				match args[1] {
 					"unsigned_zero" { assert u128(0), "translated wide condition failed" }
 					"signed_zero" { assert i128(0), "translated wide condition failed" }
 					"if_zero" { assert if true { u128(0) } else { u128(1) }, "translated wide condition failed" }
@@ -84,12 +84,7 @@ fn main() {
 	}
 }
 ')!
-	portable_int128 := ['-d', 'v3_no_native_int128']
-	mut variations := [portable_int128, [...portable_int128, '-no-parallel']]
-	$if !windows {
-		// MSVC uses one-byte integer bool storage, without _Bool's conversion.
-		variations << ['-cflags', '-D_Bool=char']
-	}
+	mut portable_int128 := ['-d', 'v3_no_native_int128']
 	mut compiler := [@VEXE]
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
@@ -99,9 +94,16 @@ fn main() {
 			compiler << '-glibc'
 		}
 		if job == 'sanitize-memory-clang' {
-			// Assertion failures use panic without the segmentation fault handler.
 			compiler << ['-d', 'no_segfault_handler']
+			// The portable probes check exit status and messages, so omit backtrace data
+			// from the two executables compared byte for byte below.
+			portable_int128 << ['-d', 'no_backtrace']
 		}
+	}
+	mut variations := [portable_int128, [...portable_int128, '-no-parallel']]
+	$if !windows {
+		// MSVC uses one-byte integer bool storage, without _Bool's conversion.
+		variations << ['-cflags', '-D_Bool=char']
 	}
 	mut checked_portable_program := []u8{}
 	for flags in variations {

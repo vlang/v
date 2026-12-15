@@ -748,7 +748,14 @@ fn test_pkgconfig_files_follow_requirements() {
 	os.write_file(os.join_path(root, 'receipttop.pc'), 'Name: receipttop\nDescription: top\nVersion: 1\nRequires: receiptbase\nLibs: -lreceipttop\n')!
 	os.setenv('PKG_CONFIG_PATH', root, true)
 	found := v3_pkgconfig_files(['receipttop'])
-	assert found.ok
+	if cmdexec.run('pkg-config', ['--print-requires', 'receipttop']).exit_code != 0 {
+		// Perl's PkgConfig, the `pkg-config` of Strawberry Perl on the Windows
+		// runners, has no --print-requires: the requirements of a package are not
+		// known then, and a build that asks for it is not reused.
+		assert !found.ok
+		return
+	}
+	assert found.ok, found.reason
 	assert os.join_path(root, 'receipttop.pc') in found.files
 	assert os.join_path(root, 'receiptbase.pc') in found.files
 	assert root in found.dirs
@@ -857,6 +864,23 @@ fn receipt_project_compile(project string, executable string, cache string, cc s
 		exit_code: code
 		output:    output
 	}
+}
+
+// receipt_project_warm_build builds a project whose inputs did not change since its
+// last build, which the receipt is expected to replay. The receipt also signs the V
+// checkout, which holds the v.mod of vlib, and another test of a parallel run can add
+// or remove a file there; after such a miss, the build that recorded the new state
+// runs again.
+fn receipt_project_warm_build(project string, executable string, cache string, cc string) (string, string) {
+	checkout_changes := ['directory changed: ${@VEXEROOT}\n',
+		'directory changed: ${os.real_path(@VEXEROOT)}\n']
+	for _ in 0 .. 2 {
+		output, result := receipt_project_build(project, executable, cache, cc)
+		if !checkout_changes.any(output.contains(it)) {
+			return output, result
+		}
+	}
+	return receipt_project_build(project, executable, cache, cc)
 }
 
 fn receipt_project_build(project string, executable string, cache string, cc string) (string, string) {
@@ -973,7 +997,7 @@ fn test_receipt_rechecks_source_symlinks_in_the_output_directory() {
 		first_output, first := receipt_project_build(project, executable, cache, 'tcc')
 		assert first == 'one', first_output
 		assert first_output.contains('unchanged build cache recorded'), first_output
-		warm_output, warm := receipt_project_build(project, executable, cache, 'tcc')
+		warm_output, warm := receipt_project_warm_build(project, executable, cache, 'tcc')
 		assert warm == 'one', warm_output
 		assert warm_output.contains('unchanged build cache hit'), warm_output
 		// The selected path and the listing stay the same, but the formerly
@@ -984,7 +1008,7 @@ fn test_receipt_rechecks_source_symlinks_in_the_output_directory() {
 		assert after_alias == 'one', alias_output
 		assert alias_output.contains('source lookup changed: ${alias_path}'), alias_output
 		assert !alias_output.contains('unchanged build cache hit'), alias_output
-		stable_output, stable := receipt_project_build(project, executable, cache, 'tcc')
+		stable_output, stable := receipt_project_warm_build(project, executable, cache, 'tcc')
 		assert stable == 'one', stable_output
 		assert stable_output.contains('unchanged build cache hit'), stable_output
 		// Retarget the selected path without changing either source target.
@@ -994,7 +1018,7 @@ fn test_receipt_rechecks_source_symlinks_in_the_output_directory() {
 		assert changed == 'two', changed_output
 		assert changed_output.contains('source lookup changed: ${main}'), changed_output
 		assert !changed_output.contains('unchanged build cache hit'), changed_output
-		warm_changed_output, warm_changed := receipt_project_build(project, executable, cache, 'tcc')
+		warm_changed_output, warm_changed := receipt_project_warm_build(project, executable, cache, 'tcc')
 		assert warm_changed == 'two', warm_changed_output
 		assert warm_changed_output.contains('unchanged build cache hit'), warm_changed_output
 	}
@@ -1020,7 +1044,7 @@ fn test_receipt_replays_import_resolution_when_an_alias_changes() {
 		cache := os.join_path(root, 'cache')
 		_, first := receipt_project_build(project, executable, cache, 'tcc')
 		assert first == 'one'
-		warm_output, warm := receipt_project_build(project, executable, cache, 'tcc')
+		warm_output, warm := receipt_project_warm_build(project, executable, cache, 'tcc')
 		assert warm == 'one', warm_output
 		assert warm_output.contains('unchanged build cache hit'), warm_output
 		os.write_file(alias_file, "@[alias: '../selected']\nmodule pick\n")!
@@ -1028,7 +1052,7 @@ fn test_receipt_replays_import_resolution_when_an_alias_changes() {
 		assert changed == 'two', changed_output
 		assert changed_output.contains('an import resolved to a different directory'), changed_output
 		assert !changed_output.contains('unchanged build cache hit'), changed_output
-		warm_changed_output, warm_changed := receipt_project_build(project, executable, cache, 'tcc')
+		warm_changed_output, warm_changed := receipt_project_warm_build(project, executable, cache, 'tcc')
 		assert warm_changed == 'two', warm_changed_output
 		assert warm_changed_output.contains('unchanged build cache hit'), warm_changed_output
 		// Neither the alias declaration nor its targets changes in this step.
@@ -1059,7 +1083,7 @@ fn test_receipt_replays_nested_manifest_boundaries() {
 		cache := os.join_path(root, 'cache')
 		_, first := receipt_project_build(project, executable, cache, 'tcc')
 		assert first == 'one'
-		warm_output, warm := receipt_project_build(project, executable, cache, 'tcc')
+		warm_output, warm := receipt_project_warm_build(project, executable, cache, 'tcc')
 		assert warm == 'one', warm_output
 		assert warm_output.contains('unchanged build cache hit'), warm_output
 		os.rm(blocker)!
@@ -1089,7 +1113,7 @@ fn test_receipt_replays_the_project_root_for_an_explicit_source() {
 		cache := os.join_path(root, 'cache')
 		_, first := receipt_project_build(entry, executable, cache, 'tcc')
 		assert first == 'one'
-		warm_output, warm := receipt_project_build(entry, executable, cache, 'tcc')
+		warm_output, warm := receipt_project_warm_build(entry, executable, cache, 'tcc')
 		assert warm == 'one', warm_output
 		assert warm_output.contains('unchanged build cache hit'), warm_output
 		os.write_file(os.join_path(child, '.git'), 'gitdir: ../worktree\n')!

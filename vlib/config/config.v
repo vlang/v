@@ -48,7 +48,7 @@ pub fn load[T](opts LoadOptions) !T {
 			return error('config: cannot read `${path}`: ${err.msg()}')
 		}
 	}
-	mut cfg := T{}
+	mut cfg := $zero(T)
 	$for field in T.fields {
 		raw := resolve_raw(field.name, field.attrs, cli, opts.env_prefix, docs)!
 		$if field.typ is string {
