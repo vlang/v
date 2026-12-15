@@ -4,6 +4,29 @@
 
 module arm64
 
+import math.bits
+
+// logical_imm_bits encodes a rotated run of ones repeated across a 64-bit word.
+fn logical_imm_bits(mask u64) ?u32 {
+	if mask == 0 || mask == ~u64(0) {
+		return none
+	}
+	// Rotate the first zero-to-one boundary down to bit zero.
+	start := bits.trailing_zeros_64(mask & ~((mask << 1) | (mask >> 63)))
+	pattern := if start == 0 { mask } else { bits.rotate_left_64(mask, -start) }
+	ones := bits.trailing_zeros_64(~pattern)
+	rest := pattern >> ones
+	width := if rest == 0 { 64 } else { ones + bits.trailing_zeros_64(rest) }
+	if width & (width - 1) != 0 || (width < 64 && bits.rotate_left_64(pattern, width) != pattern) {
+		return none
+	}
+	// N selects a 64-bit element. Smaller sizes are encoded in the high bits of imms.
+	n := if width == 64 { u32(1) << 22 } else { u32(0) }
+	immr := u32((width - start) & (width - 1))
+	imms := u32(((-2 * width) | (ones - 1)) & 63)
+	return n | (immr << 16) | (imms << 10)
+}
+
 // ARM64 Instruction Encoding Helpers
 // These functions provide type-safe instruction encoding for the ARM64 backend.
 
@@ -70,9 +93,9 @@ fn asm_add_reg(rd Reg, rn Reg, rm Reg) u32 {
 	return 0x8B000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
 }
 
-// add rd, rn, rm, lsl #3 (for GEP: index * 8)
-fn asm_add_reg_lsl3(rd Reg, rn Reg, rm Reg) u32 {
-	return 0x8B000C00 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+// add rd, rn, rm, lsl #shift
+fn asm_add_reg_lsl(rd Reg, rn Reg, rm Reg, shift u32) u32 {
+	return asm_add_reg(rd, rn, rm) | (shift << 10)
 }
 
 // sub rd, rn, #imm12
@@ -88,6 +111,11 @@ fn asm_sub_imm_lsl12(rd Reg, rn Reg, imm u32) u32 {
 // sub rd, rn, rm
 fn asm_sub_reg(rd Reg, rn Reg, rm Reg) u32 {
 	return 0xCB000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+}
+
+// madd rd, rn, rm, ra
+fn asm_madd(rd Reg, rn Reg, rm Reg, ra Reg) u32 {
+	return 0x9B000000 | (u32(rm) << 16) | (u32(ra) << 10) | (u32(rn) << 5) | u32(rd)
 }
 
 // madd rd, rn, rm, xzr (multiply: rd = rn * rm)
@@ -278,6 +306,11 @@ fn asm_cset_lo(rd Reg) u32 {
 	return 0x9A9F27E0 | u32(rd)
 }
 
+// csel rd, rn, rm, cond
+fn asm_csel(rd Reg, rn Reg, rm Reg, cond u32) u32 {
+	return 0x9A800000 | (u32(rm) << 16) | (cond << 12) | (u32(rn) << 5) | u32(rd)
+}
+
 // csel rd, rn, xzr, lo selects zero when the unsigned comparison is out of range.
 fn asm_csel_lo_or_zero(rd Reg, rn Reg) u32 {
 	return 0x9A9F3000 | (u32(rn) << 5) | u32(rd)
@@ -373,6 +406,15 @@ fn asm_ldp_offset(rt Reg, rt2 Reg, rn Reg, simm7 i32) u32 {
 	return 0xA9400000 | (u32(simm7 & 0x7F) << 15) | (u32(rt2) << 10) | (u32(rn) << 5) | u32(rt)
 }
 
+// Q-register pair offsets count 16-byte units, from -64 through 63.
+fn asm_ldp_q_offset(qt int, qt2 int, rn Reg, simm7 i32) u32 {
+	return 0xad400000 | (u32(simm7 & 0x7f) << 15) | (u32(qt2) << 10) | (u32(rn) << 5) | u32(qt)
+}
+
+fn asm_stp_q_offset(qt int, qt2 int, rn Reg, simm7 i32) u32 {
+	return 0xad000000 | (u32(simm7 & 0x7f) << 15) | (u32(qt2) << 10) | (u32(rn) << 5) | u32(qt)
+}
+
 // stur xt, [xn, #simm9] (unscaled 64-bit store)
 fn asm_stur(rt Reg, rn Reg, simm9 i32) u32 {
 	return 0xF8000000 | (u32(simm9 & 0x1FF) << 12) | (u32(rn) << 5) | u32(rt)
@@ -441,6 +483,16 @@ fn asm_ldr_imm_h(rt Reg, rn Reg, imm12 u32) u32 {
 // imm12 is the byte offset; range 0..4095
 fn asm_ldr_imm_b(rt Reg, rn Reg, imm12 u32) u32 {
 	return 0x39400000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
+}
+
+// ldrsb xt, [rn, #imm12] sign-extends to 64 bits.
+fn asm_ldrsb_imm(rt Reg, rn Reg, imm12 u32) u32 {
+	return 0x39800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
+}
+
+// ldrsh xt, [rn, #imm12] sign-extends to 64 bits.
+fn asm_ldrsh_imm(rt Reg, rn Reg, imm12 u32) u32 {
+	return 0x79800000 | (imm12 << 10) | (u32(rn) << 5) | u32(rt)
 }
 
 // ldrsw xt, [rn, #imm12] (32-bit sign-extending load, unsigned offset scaled by 4)
@@ -533,6 +585,9 @@ fn asm_b_cond(cond u32, rel19 i32) u32 {
 
 // Condition codes for b.cond
 const cond_eq = u32(0x0) // equal
+const cond_hs = u32(0x2) // higher or same (unsigned)
+const cond_hi = u32(0x8) // higher (unsigned)
+const cond_ls = u32(0x9) // lower or same (unsigned)
 const cond_lo = u32(0x3) // lower (unsigned)
 
 const cond_ne = u32(0x1) // not equal

@@ -18,7 +18,7 @@ fn test_alternation_repetition_boundaries_and_utf8() {
 		AlternationBoundaryCase{'(é|😀)+', 'é😀x', 0, 6},
 		AlternationBoundaryCase{'((ab)|(cd)){2}', 'abcdx', 0, 4},
 		AlternationBoundaryCase{'((ab)|(cd)){2,3}', 'abcdabx', 0, 6},
-	]
+	]!
 	for item in cases {
 		mut re := regex.regex_opt(item.pattern)!
 		start, end := re.find(item.input)
@@ -31,9 +31,9 @@ fn test_alternation_repetition_boundaries_and_utf8() {
 }
 
 fn test_alternation_chain_matches_every_branch() {
-	for pattern in ['a|b|c', 'c|b|a', '(a)|(b)|(c)'] {
+	for pattern in ['a|b|c', 'c|b|a', '(a)|(b)|(c)']! {
 		mut re := regex.regex_opt(pattern)!
-		for input in ['a', 'b', 'c'] {
+		for input in ['a', 'b', 'c']! {
 			start, end := re.find(input)
 			assert start == 0, '${pattern} on ${input}'
 			assert end == input.len
@@ -43,7 +43,7 @@ fn test_alternation_chain_matches_every_branch() {
 
 fn test_quantified_alternation_preserves_previous_matches() {
 	mut repeated := regex.regex_opt('(a|b)+')!
-	for input in ['a', 'b', 'ab', 'baaba'] {
+	for input in ['a', 'b', 'ab', 'baaba']! {
 		start, end := repeated.find(input)
 		assert start == 0
 		assert end == input.len
@@ -59,12 +59,12 @@ fn test_quantified_alternation_preserves_previous_matches() {
 
 fn test_alternation_keeps_documented_token_semantics() {
 	mut re := regex.regex_opt('(cat|dog)')!
-	for input in ['catog', 'cadog'] {
+	for input in ['catog', 'cadog']! {
 		start, end := re.find(input)
 		assert start == 0
 		assert end == input.len
 	}
-	for input in ['cat', 'dog'] {
+	for input in ['cat', 'dog']! {
 		start, _ := re.find(input)
 		assert start == -1
 	}

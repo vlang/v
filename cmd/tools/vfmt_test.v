@@ -2,8 +2,26 @@ import os
 
 const vexe = @VEXE
 const vfmt_test_tdir = os.join_path(os.vtmp_dir(), 'vfmt_test_25005')
+const fixture_formatter = resolve_fixture_formatter()
+
+// Reuse the formatter selected by the launcher for the hundreds of write
+// fixtures. The CLI tests still exercise the launcher and its flag handling.
+fn resolve_fixture_formatter() string {
+	probe := os.exec([vexe, 'fmt', '-verbose', '-help'])
+	for line in probe.output.split_into_lines() {
+		if line.starts_with('vfmt toolexe: ') {
+			path := line.all_after('vfmt toolexe: ')
+			if os.is_file(path) {
+				return path
+			}
+		}
+	}
+	// Uncached tools can disappear as soon as the command exits.
+	return vexe
+}
 
 fn testsuite_begin() {
+	os.setenv('VEXE', vexe, true)
 	os.rmdir_all(vfmt_test_tdir) or {}
 	os.mkdir_all(vfmt_test_tdir)!
 }
@@ -547,8 +565,8 @@ fn run_vfmt_write(name string, source string, extra_args string) (os.Result, str
 	source_path := os.join_path(vfmt_test_tdir, '${name}.v')
 	os.write_file(source_path, source) or { panic(err) }
 	res :=
-		os.exec([vexe, 'fmt', '-w', '-verbose', ...(os.split_args(extra_args) or { panic(err) }),
-			source_path])
+		os.exec([fixture_formatter, 'fmt', '-w', '-verbose',
+			...(os.split_args(extra_args) or { panic(err) }), source_path])
 	formatted := os.read_file(source_path) or { panic(err) }
 	return res, formatted
 }
@@ -567,7 +585,7 @@ fn check_vfmt_write_batch(fixtures []VfmtWriteFixture, options string) ! {
 		os.write_file(path, fixture.source)!
 		paths << path
 	}
-	args := [vexe, 'fmt', '-w', ...os.split_args(options)!, ...paths]
+	args := [fixture_formatter, 'fmt', '-w', ...os.split_args(options)!, ...paths]
 	first := os.exec(args)
 	assert first.exit_code == 0, first.output
 	mut formatted := []string{cap: fixtures.len}
@@ -1582,12 +1600,14 @@ fn test_fmt_json_lookup_with_path_flag_follows_the_compiler_with_v3() {
 	old_vmodules := os.getenv('VMODULES')
 	os.setenv('VMODULES', vmodules, true)
 	os.setenv('VFLAGS', '-path @vlib', true)
-	app_res := os.exec([vexe, 'fmt', '-w', app_file])
-	project_res := os.exec([vexe, 'fmt', '-w', project_file])
+	// VMODULES changes lookup at runtime. Going through the launcher here
+	// would also build another formatter for this temporary module directory.
+	app_res := os.exec([fixture_formatter, 'fmt', '-w', app_file])
+	project_res := os.exec([fixture_formatter, 'fmt', '-w', project_file])
 	os.unsetenv('VFLAGS')
 	app_copy := os.join_path(root, 'app', 'copy.v')
 	os.write_file(app_copy, source)!
-	with_vmodules_res := os.exec([vexe, 'fmt', '${app_copy}'])
+	with_vmodules_res := os.exec([fixture_formatter, 'fmt', app_copy])
 	for name, value in {
 		'VFLAGS':   old_vflags
 		'VMODULES': old_vmodules

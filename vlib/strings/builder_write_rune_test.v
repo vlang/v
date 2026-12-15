@@ -65,7 +65,7 @@ const invalid_runes = [rune(0xd800), 0xdbff, 0xdc00, 0xdfff, 0x110000, 0x7ffffff
 	rune(-1)]
 
 fn hex_of(mut sb strings.Builder) string {
-	return sb.str().bytes().hex()
+	return sb.str().hex()
 }
 
 fn test_write_rune_keeps_valid_runes() {
@@ -92,12 +92,8 @@ fn test_write_rune_writes_the_replacement_character_for_an_invalid_rune() {
 }
 
 fn test_write_runes_keeps_valid_runes() {
-	mut runes := []rune{}
-	mut expected := ''
-	for v in valid_runes {
-		runes << v.r
-		expected += v.hex
-	}
+	runes := valid_runes.map(it.r)
+	expected := valid_runes.map(it.hex).join('')
 	mut sb := strings.new_builder(8)
 	sb.write_runes(runes)
 	assert hex_of(mut sb) == expected
@@ -142,7 +138,7 @@ fn test_write_repeated_rune_writes_the_replacement_character_for_an_invalid_rune
 }
 
 fn test_every_way_of_writing_a_rune_gives_the_same_bytes() {
-	mut all := []rune{}
+	mut all := []rune{cap: valid_runes.len + invalid_runes.len}
 	for v in valid_runes {
 		all << v.r
 	}
@@ -157,7 +153,7 @@ fn test_every_way_of_writing_a_rune_gives_the_same_bytes() {
 		expected := hex_of(mut one)
 		assert hex_of(mut many) == expected, 'rune 0x${u32(r):x}'
 		assert hex_of(mut repeated) == expected, 'rune 0x${u32(r):x}'
-		assert r.str().bytes().hex() == expected, 'rune 0x${u32(r):x}'
-		assert [r].string().bytes().hex() == expected, 'rune 0x${u32(r):x}'
+		assert r.str().hex() == expected, 'rune 0x${u32(r):x}'
+		assert [r].string().hex() == expected, 'rune 0x${u32(r):x}'
 	}
 }
