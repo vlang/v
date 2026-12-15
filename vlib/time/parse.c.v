@@ -779,18 +779,7 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 			&char(&plus_min_z))
 	}
 	if count == 5 && plus_min_z == `Z` {
-		// normalise the nanoseconds:
-		mut ndigits := 0
-		if mut pos := s.index('.') {
-			pos++
-			for ; pos < s.len && s[pos].is_digit(); pos++ {
-				ndigits++
-			}
-		}
-		for ndigits < 9 {
-			nanosecond_ *= 10
-			ndigits++
-		}
+		nanosecond_ = iso8601_fraction_nanoseconds(s, nanosecond_)
 		microsecond_ = nanosecond_ / 1000
 	} else {
 		count = unsafe {
@@ -808,7 +797,8 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 		if count < 4 {
 			return error_invalid_time(10, 'malformed date')
 		}
-		nanosecond_ = microsecond_ * 1000
+		nanosecond_ = iso8601_fraction_nanoseconds(s, microsecond_)
+		microsecond_ = nanosecond_ / 1000
 	}
 	is_local_time := plus_min_z == `a` && count == 4
 	is_utc := plus_min_z == `Z` && count == 5
@@ -831,6 +821,24 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 	}
 	// eprintln('parse_iso8601_time s: ${s} | hour_: ${hour_} | minute_: ${minute_} | second_: ${second_} | microsecond_: ${microsecond_} | nanosecond_: ${nanosecond_} | unix_offset: ${unix_offset} | is_local: ${is_local_time}')
 	return hour_, minute_, second_, microsecond_, nanosecond_, unix_offset, is_local_time
+}
+
+// iso8601_fraction_nanoseconds scales `fraction`, the value of the digits after
+// the `.` in `s`, to nanoseconds by the number of those digits.
+fn iso8601_fraction_nanoseconds(s string, fraction int) int {
+	mut nanosecond := fraction
+	mut ndigits := 0
+	if mut pos := s.index('.') {
+		pos++
+		for ; pos < s.len && s[pos].is_digit(); pos++ {
+			ndigits++
+		}
+	}
+	for ndigits < 9 {
+		nanosecond *= 10
+		ndigits++
+	}
+	return nanosecond
 }
 
 fn validate_timezone_offset(hours int, minutes int) ! {
