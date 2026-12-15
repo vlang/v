@@ -2183,7 +2183,7 @@ vlib/v/ssa/builder_test.v
 vlib/v/compiler_tests/c_anonymous_param_codegen_test.v
 vlib/v/compiler_tests/c_callback_const_qualifier_codegen_test.v
 vlib/v/compiler_tests/c_directive_order_codegen_test.v
-vlib/v/compiler_tests/c_flag_target_filter_and_backend_skips_test.v
+vlib/v/compiler_tests/c_flag_target_filter_and_backend_dispatch_test.v
 vlib/v/compiler_tests/c_global_c_type_storage_codegen_test.v
 vlib/v/compiler_tests/c_global_static_codegen_test.v
 vlib/v/compiler_tests/c_identifier_hygiene_codegen_test.v
@@ -2230,7 +2230,7 @@ vlib/v/compiler_tests/qualified_positional_struct_init_test.v
 vlib/v/compiler_tests/review_checker_regressions_test.v
 vlib/v/compiler_tests/review_transform_regressions_test.v
 vlib/v/compiler_tests/selective_imports_and_anonymous_structs_test.v
-vlib/v/compiler_tests/selfhost_backend_prune_test.v
+vlib/v/compiler_tests/selfhost_backend_prune_and_tcc_cold_cache_test.v
 vlib/v/compiler_tests/sha3_issue_compile_test.v
 vlib/v/compiler_tests/sizeof_global_selector_codegen_test.v
 vlib/v/compiler_tests/spawn_args_test.v
