@@ -62,6 +62,13 @@ shows each flow's `takes` and `gives` on stderr. Both add a
 Options may appear anywhere, like flow flags. A script or flow that declares
 `verbose` or `dry-run` keeps its long flag. Use `-v` or `-n` for the built-in mode in that case.
 
+## state directory
+Flow state lives under `.imp` by default. Set `ctx.cache_dir` to keep it
+elsewhere, or pass `--cache-dir=<path>` on the command line. Empty paths are rejected.
+Choose a dedicated directory. The input scan skips its entire contents, so using the
+project root would exclude source files from the scan. A fresh state directory has
+no cached digests or dirty markers.
+
 ## dependencies
 `imp.Dep{path: 'gen.txt'}` links the flow producing that path and makes the
 change to it invalidate the skip check. `imp.Dep{id: 'lint'}` links a flow by

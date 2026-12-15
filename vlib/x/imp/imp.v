@@ -103,6 +103,8 @@ pub fn (f Flow) display_name() string {
 
 // Context holds the targets, flows and flags of a build script.
 pub struct Context {
+pub mut:
+	cache_dir string = default_cache_dir // where flow state is kept, relative to the working directory
 mut:
 	targets  []string
 	flows    []Flow
@@ -234,9 +236,14 @@ fn (mut c Context) execute(args []string) ! {
 			c.dry_run = true
 		} else if arg in ['-v', '--verbose'] {
 			c.verbose = true
+		} else if arg.starts_with('--cache-dir=') {
+			c.cache_dir = arg['--cache-dir='.len..]
 		} else {
 			argv << arg
 		}
+	}
+	if c.cache_dir == '' {
+		return error('cache directory cannot be empty')
 	}
 	if argv.len > 0 && argv[0] in ['help', '-h', '--help'] {
 		if !c.flows.any(it.id == 'help') {
@@ -771,10 +778,12 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	// checked here and not earlier: a required pre hook or a dependency may
 	// have just removed or rebuilt the outputs
 	digest := if f.check == .hash { c.digest(f) } else { '' }
-	skip := !os.exists(dirty_path(f)) && !dep_inputs(f).any(pass.plans_input(it))
+	skip := !os.exists(dirty_path(f, c.cache_dir)) && !dep_inputs(f).any(pass.plans_input(it))
 		&& !f.gives.any(pass.plans_input(it)) && match f.check {
-		.mtime { !f.flags.any(it.id in c.enabled) && is_up_to_date(f) }
-		.hash { is_unchanged(f, digest) }
+		.mtime {
+			!f.flags.any(it.id in c.enabled) && is_up_to_date(f, c.cache_dir)
+		}
+		.hash { is_unchanged(f, digest, c.cache_dir) }
 		.none { false }
 	}
 	if skip {
@@ -813,8 +822,8 @@ fn (c &Context) run_body(f Flow, digest string) ! {
 	if f.check != .none {
 		// marked first, so that a failed or interrupted run, which may have left
 		// newer or partial outputs, is never mistaken for a good one
-		os.mkdir_all(os.dir(dirty_path(f)))!
-		os.write_file(dirty_path(f), '')!
+		os.mkdir_all(os.dir(dirty_path(f, c.cache_dir)))!
+		os.write_file(dirty_path(f, c.cache_dir), '')!
 	}
 	runnable := Flow{
 		...f
@@ -830,25 +839,25 @@ fn (c &Context) run_body(f Flow, digest string) ! {
 		}
 	}
 	if f.check == .hash {
-		os.mkdir_all(os.dir(stamp_path(f)))!
-		os.write_file(stamp_path(f), digest)!
+		os.mkdir_all(os.dir(stamp_path(f, c.cache_dir)))!
+		os.write_file(stamp_path(f, c.cache_dir), digest)!
 	}
 	if f.check != .none {
-		os.rm(dirty_path(f))!
+		os.rm(dirty_path(f, c.cache_dir))!
 	}
 }
 
-// stamp_dir holds the state of flows between runs, relative to the working
+// default_cache_dir holds flow state between runs, relative to the working
 // directory. It is never an input, or keeping state would itself be a change.
-const stamp_dir = '.imp'
+const default_cache_dir = '.imp'
 
-// state_file names the file of a flow under a subdirectory of `stamp_dir`. Bytes
+// state_file names the file of a flow under a subdirectory of `cache_dir`. Bytes
 // of the id other than lowercase letters, digits, `-` and `_` are percent-encoded,
 // so that distinct ids never share a file, even on a case-insensitive file system.
 // A name longer than `max_state_name` is cut short and ends in `+` and a digest
 // of the whole id instead, as file systems limit the length of a name, commonly
 // to 255 bytes. Encoding never produces `+`, so the two forms cannot meet.
-fn state_file(kind string, f Flow) string {
+fn state_file(kind string, f Flow, cache_dir string) string {
 	mut name := ''
 	for b in f.id {
 		name += if (b >= `a` && b <= `z`) || b.is_digit() || b in [`-`, `_`] {
@@ -867,7 +876,7 @@ fn state_file(kind string, f Flow) string {
 		}
 		name = '${head}+${digest}'
 	}
-	return os.join_path(stamp_dir, kind, name)
+	return os.join_path(cache_dir, kind, name)
 }
 
 // max_state_name is the longest state file name, well under the limits of common
@@ -875,20 +884,20 @@ fn state_file(kind string, f Flow) string {
 const max_state_name = 128
 
 // stamp_path is where a hash flow keeps the digest of its last successful run.
-fn stamp_path(f Flow) string {
-	return state_file('digest', f)
+fn stamp_path(f Flow, cache_dir string) string {
+	return state_file('digest', f, cache_dir)
 }
 
 // dirty_path marks a flow whose body started but did not finish successfully.
-fn dirty_path(f Flow) string {
-	return state_file('dirty', f)
+fn dirty_path(f Flow, cache_dir string) string {
+	return state_file('dirty', f, cache_dir)
 }
 
 // excluded_keys are the paths left out of the inputs of `f`: its outputs, and
 // the state imp keeps.
-fn excluded_keys(f Flow) []string {
+fn excluded_keys(f Flow, cache_dir string) []string {
 	mut keys := f.gives.map(path_key(it))
-	keys << path_key(stamp_dir)
+	keys << path_key(cache_dir)
 	return keys
 }
 
@@ -897,7 +906,7 @@ fn excluded_keys(f Flow) []string {
 // enough for inputs of hundreds of megabytes.
 fn (c &Context) digest(f Flow) string {
 	mut lines := []string{}
-	excluded := excluded_keys(f)
+	excluded := excluded_keys(f, c.cache_dir)
 	for path in dep_inputs(f) {
 		hash_path(path, path_key(path), excluded, mut lines)
 	}
@@ -932,11 +941,11 @@ fn hash_path(path string, key string, excluded []string, mut lines []string) {
 
 // is_unchanged reports whether a hash flow can be skipped. Like mtime flows, it
 // needs outputs and all inputs present.
-fn is_unchanged(f Flow, digest string) bool {
+fn is_unchanged(f Flow, digest string, cache_dir string) bool {
 	if f.gives.len == 0 || dep_inputs(f).any(!os.exists(it)) || f.gives.any(!os.exists(it)) {
 		return false
 	}
-	return (os.read_file(stamp_path(f)) or { '' }) == digest
+	return (os.read_file(stamp_path(f, cache_dir)) or { '' }) == digest
 }
 
 // is_up_to_date reports whether an mtime flow can be skipped. It needs outputs
@@ -947,11 +956,11 @@ fn is_unchanged(f Flow, digest string) bool {
 // inside an input directory is not an input to itself. mtimes have a resolution
 // of one second, so a tie counts as out of date: a needless rebuild beats a
 // stale binary.
-fn is_up_to_date(f Flow) bool {
+fn is_up_to_date(f Flow, cache_dir string) bool {
 	if f.gives.len == 0 || dep_inputs(f).any(!os.exists(it)) || f.gives.any(!os.exists(it)) {
 		return false
 	}
-	excluded := excluded_keys(f)
+	excluded := excluded_keys(f, cache_dir)
 	mut oldest_output := max_i64
 	for path in f.gives {
 		oldest_output = min_i64_of(oldest_output, oldest_mtime(path))
