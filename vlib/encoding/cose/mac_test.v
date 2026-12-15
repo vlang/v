@@ -4,6 +4,10 @@ module cose
 import encoding.base64
 import encoding.cbor
 
+const mac_direct_key = base64.url_decode('hJtXIZ2uSN5kbQfbtTNWbpdmhkV8FJG-Onbc6mxCcYg')
+const mac_test_key = []u8{len: 32, init: 1}
+const mac_test_payload = 'payload'.bytes()
+
 fn encode_mac_unchecked(m MacMessage) ![]u8 {
 	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
 	p.pack_tag(tag_mac)
@@ -27,8 +31,7 @@ fn encode_mac_unchecked(m MacMessage) ![]u8 {
 }
 
 fn test_mac_direct_recipient_roundtrip() {
-	k := base64.url_decode('hJtXIZ2uSN5kbQfbtTNWbpdmhkV8FJG-Onbc6mxCcYg')
-	key := Key.symmetric(k)
+	key := Key.symmetric(mac_direct_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
 	mut hu_recip := Headers{}
@@ -55,11 +58,10 @@ fn test_mac_direct_recipient_roundtrip() {
 }
 
 fn test_mac_rejects_no_recipients() {
-	k := base64.url_decode('hJtXIZ2uSN5kbQfbtTNWbpdmhkV8FJG-Onbc6mxCcYg')
-	key := Key.symmetric(k)
+	key := Key.symmetric(mac_direct_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
-	if _ := mac('payload'.bytes(), key, protected: hp) {
+	if _ := mac(mac_test_payload, key, protected: hp) {
 		assert false, 'must reject zero recipients'
 	} else {
 		assert err.msg().contains('exactly one recipient')
@@ -67,10 +69,10 @@ fn test_mac_rejects_no_recipients() {
 }
 
 fn test_mac_direct_mode_rejects_multiple_recipients() {
-	key := Key.symmetric([]u8{len: 32, init: 1})
+	key := Key.symmetric(mac_test_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
-	if _ := mac('payload'.bytes(), key,
+	if _ := mac(mac_test_payload, key,
 		protected:  hp
 		recipients: [
 			Recipient{},
@@ -82,7 +84,7 @@ fn test_mac_direct_mode_rejects_multiple_recipients() {
 		assert err.msg().contains('exactly one recipient')
 	}
 
-	signed := mac('payload'.bytes(), key, protected: hp, recipients: [Recipient{}])!
+	signed := mac(mac_test_payload, key, protected: hp, recipients: [Recipient{}])!
 	mut decoded := MacMessage.decode(signed)!
 	decoded.recipients << decoded.recipients[0]
 	if _ := decoded.encode(true) {
@@ -100,7 +102,7 @@ fn test_mac_direct_mode_rejects_multiple_recipients() {
 fn test_mac_decode_rejects_huge_recipients_count() {
 	// COSE_Mac with a recipients-array length declared as 4 billion;
 	// the sanity cap must reject it without allocating that much memory.
-	mut bad := []u8{}
+	mut bad := []u8{cap: 12}
 	bad << 0xD8 // tag
 	bad << 0x61 // tag 97
 	bad << 0x85 // array(5)
@@ -122,8 +124,7 @@ fn test_mac_decode_rejects_huge_recipients_count() {
 }
 
 fn test_mac_recipient_alg_direct_auto_added() {
-	k := base64.url_decode('hJtXIZ2uSN5kbQfbtTNWbpdmhkV8FJG-Onbc6mxCcYg')
-	key := Key.symmetric(k)
+	key := Key.symmetric(mac_direct_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
 	mut hu_recip := Headers{}
@@ -149,7 +150,7 @@ fn test_mac_recipient_alg_direct_auto_added() {
 }
 
 fn test_mac_rejects_non_direct_recipient_algorithm() {
-	key := Key.symmetric([]u8{len: 32, init: 1})
+	key := Key.symmetric(mac_test_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
 	for recipient in [
@@ -164,7 +165,7 @@ fn test_mac_rejects_non_direct_recipient_algorithm() {
 			}
 		},
 	] {
-		if _ := mac('payload'.bytes(), key, protected: hp, recipients: [recipient]) {
+		if _ := mac(mac_test_payload, key, protected: hp, recipients: [recipient]) {
 			assert false, 'only direct recipient algorithms are supported'
 		} else {
 			assert err.msg().contains('protected headers must be empty')
@@ -174,7 +175,7 @@ fn test_mac_rejects_non_direct_recipient_algorithm() {
 }
 
 fn test_mac_rejects_nonempty_direct_recipient_protected_headers() {
-	key := Key.symmetric([]u8{len: 32, init: 1})
+	key := Key.symmetric(mac_test_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
 	for protected in [
@@ -188,7 +189,7 @@ fn test_mac_rejects_nonempty_direct_recipient_protected_headers() {
 			kid: 'routing'.bytes()
 		},
 	] {
-		if _ := mac('payload'.bytes(), key,
+		if _ := mac(mac_test_payload, key,
 			protected:  hp
 			recipients: [Recipient{
 				protected: protected
@@ -202,10 +203,10 @@ fn test_mac_rejects_nonempty_direct_recipient_protected_headers() {
 }
 
 fn test_mac_rejects_nonempty_direct_encrypted_key() {
-	key := Key.symmetric([]u8{len: 32, init: 1})
+	key := Key.symmetric(mac_test_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
-	if _ := mac('payload'.bytes(), key,
+	if _ := mac(mac_test_payload, key,
 		protected:  hp
 		recipients: [Recipient{
 			encrypted_key: [u8(1)]
@@ -216,7 +217,7 @@ fn test_mac_rejects_nonempty_direct_encrypted_key() {
 		assert err.msg().contains('empty encrypted_key')
 	}
 
-	signed := mac('payload'.bytes(), key, protected: hp, recipients: [Recipient{}])!
+	signed := mac(mac_test_payload, key, protected: hp, recipients: [Recipient{}])!
 	mut msg := MacMessage.decode(signed)!
 	msg.recipients[0].encrypted_key = [u8(1)]
 	if _ := msg.encode(true) {
@@ -227,10 +228,10 @@ fn test_mac_rejects_nonempty_direct_encrypted_key() {
 }
 
 fn test_verify_mac_requires_direct_recipient_algorithm() {
-	key := Key.symmetric([]u8{len: 32, init: 1})
+	key := Key.symmetric(mac_test_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
-	signed := mac('payload'.bytes(), key, protected: hp, recipients: [Recipient{}])!
+	signed := mac(mac_test_payload, key, protected: hp, recipients: [Recipient{}])!
 	mut msg := MacMessage.decode(signed)!
 	msg.recipients[0].unprotected = Headers{}
 	if _ := msg.encode(true) {
@@ -246,12 +247,13 @@ fn test_verify_mac_requires_direct_recipient_algorithm() {
 }
 
 fn test_mac_decodes_indefinite_length_arrays() {
-	mut p := cbor.new_packer(cbor.EncodeOpts{})
+	tag := [u8(1)]
+	mut p := cbor.new_packer(cbor.EncodeOpts{ initial_cap: 14 })
 	p.pack_array_indef()!
 	p.pack_bytes([]u8{})
 	p.pack_value(Headers{}.to_value())!
 	p.pack_null()
-	p.pack_bytes([u8(1)])
+	p.pack_bytes(tag)
 	p.pack_array_indef()!
 	p.pack_array_indef()!
 	p.pack_bytes([]u8{})
@@ -262,6 +264,6 @@ fn test_mac_decodes_indefinite_length_arrays() {
 	p.pack_break()!
 	msg := MacMessage.decode(p.bytes())!
 	assert msg.payload == none
-	assert msg.tag == [u8(1)]
+	assert msg.tag == tag
 	assert msg.recipients.len == 1
 }

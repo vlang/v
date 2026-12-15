@@ -75,18 +75,23 @@ fn exploding_decode(mut _r PeekReader) !Image {
 	return error('decoder exploded')
 }
 
+fn peek_fixture_bytes(text string) []u8 {
+	// Only static strings are passed here, and the test readers and assertions never modify them.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_peek_leaves_the_reader_where_it_was() {
 	mut r := as_reader(FixedSrc{
-		data: 'HELLOWORLD'.bytes()
+		data: peek_fixture_bytes('HELLOWORLD')
 	})
-	assert r.peek(5)! == 'HELLO'.bytes()
+	assert r.peek(5)! == peek_fixture_bytes('HELLO')
 	mut buf := []u8{len: 5}
 	assert r.read(mut buf)! == 5
-	assert buf.bytestr() == 'HELLO'
-	assert r.peek(5)! == 'WORLD'.bytes()
+	assert buf == peek_fixture_bytes('HELLO')
+	assert r.peek(5)! == peek_fixture_bytes('WORLD')
 	mut rest := []u8{len: 5}
 	assert r.read(mut rest)! == 5
-	assert rest.bytestr() == 'WORLD'
+	assert rest == peek_fixture_bytes('WORLD')
 	if _ := r.peek(1) {
 		assert false, 'peek past the end succeeded'
 	}
@@ -97,17 +102,17 @@ fn test_peek_leaves_the_reader_where_it_was() {
 // read sees the unconsumed bytes rather than the whole stream again.
 fn test_peek_and_read_share_one_buffered_cursor() {
 	mut r := as_reader(FixedSrc{
-		data: 'HELLOWORLD'.bytes()
+		data: peek_fixture_bytes('HELLOWORLD')
 	})
 	mut head := []u8{len: 3}
 	assert r.read(mut head)! == 3
-	assert head.bytestr() == 'HEL'
-	assert r.peek(7)! == 'LOWORLD'.bytes()
-	assert r.peek(7)! == 'LOWORLD'.bytes()
+	assert head == peek_fixture_bytes('HEL')
+	assert r.peek(7)! == peek_fixture_bytes('LOWORLD')
+	assert r.peek(7)! == peek_fixture_bytes('LOWORLD')
 	mut tail := []u8{len: 4}
 	assert r.read(mut tail)! == 4
-	assert tail.bytestr() == 'LOWO'
-	assert r.peek(3)! == 'RLD'.bytes()
+	assert tail == peek_fixture_bytes('LOWO')
+	assert r.peek(3)! == peek_fixture_bytes('RLD')
 	if _ := r.peek(4) {
 		assert false, 'peek past the end succeeded'
 	}
@@ -115,9 +120,9 @@ fn test_peek_and_read_share_one_buffered_cursor() {
 
 fn test_read_refills_from_a_reader_that_returns_tiny_chunks() {
 	mut r := as_reader(DripSrc{
-		data: 'ABCDEFGH'.bytes()
+		data: peek_fixture_bytes('ABCDEFGH')
 	})
-	assert r.peek(4)! == 'ABCD'.bytes()
+	assert r.peek(4)! == peek_fixture_bytes('ABCD')
 	mut buf := []u8{len: 8}
 	mut total := 0
 	for total < 8 {
@@ -126,21 +131,21 @@ fn test_read_refills_from_a_reader_that_returns_tiny_chunks() {
 		total += n
 	}
 	assert total == 8
-	assert buf.bytestr() == 'ABCDEFGH'
+	assert buf == peek_fixture_bytes('ABCDEFGH')
 }
 
 fn test_peek_of_zero_bytes_returns_an_empty_slice() {
 	mut r := as_reader(FixedSrc{
-		data: 'AB'.bytes()
+		data: peek_fixture_bytes('AB')
 	})
 	assert r.peek(0)!.len == 0
 	assert r.peek(0)!.len == 0
-	assert r.peek(1)! == 'A'.bytes()
+	assert r.peek(1)! == peek_fixture_bytes('A')
 }
 
 fn test_peek_past_the_end_of_the_reader_errors() {
 	mut r := as_reader(FixedSrc{
-		data: 'AB'.bytes()
+		data: peek_fixture_bytes('AB')
 	})
 	if _ := r.peek(3) {
 		assert false, 'peek beyond EOF succeeded'
@@ -159,16 +164,16 @@ fn test_peek_past_the_end_of_the_reader_errors() {
 
 fn test_read_with_an_empty_buffer_reads_nothing() {
 	mut r := as_reader(FixedSrc{
-		data: 'AB'.bytes()
+		data: peek_fixture_bytes('AB')
 	})
 	mut buf := []u8{}
 	assert r.read(mut buf)! == 0
-	assert r.peek(2)! == 'AB'.bytes()
+	assert r.peek(2)! == peek_fixture_bytes('AB')
 }
 
 fn test_read_stops_at_the_end_of_the_underlying_reader() {
 	mut r := as_reader(FixedSrc{
-		data: 'AB'.bytes()
+		data: peek_fixture_bytes('AB')
 	})
 	mut buf := []u8{len: 4}
 	assert r.read(mut buf)! == 2
@@ -183,15 +188,15 @@ fn test_match_magic_wildcards_and_lengths() {
 	// NOTE: a zero length magic matches the zero bytes that peek(0) returns, so
 	// an empty magic would match every payload.
 	assert match_magic('', []u8{})
-	assert match_magic('A', 'A'.bytes())
-	assert match_magic('?', 'A'.bytes())
-	assert match_magic('??', 'AB'.bytes())
-	assert match_magic('A?', 'AB'.bytes())
-	assert match_magic('A?C', 'ABC'.bytes())
-	assert !match_magic('A?C', 'ABD'.bytes())
-	assert !match_magic('A?C', 'AB'.bytes())
-	assert !match_magic('A?C', 'ABCD'.bytes())
-	assert !match_magic('A', 'B'.bytes())
+	assert match_magic('A', peek_fixture_bytes('A'))
+	assert match_magic('?', peek_fixture_bytes('A'))
+	assert match_magic('??', peek_fixture_bytes('AB'))
+	assert match_magic('A?', peek_fixture_bytes('AB'))
+	assert match_magic('A?C', peek_fixture_bytes('ABC'))
+	assert !match_magic('A?C', peek_fixture_bytes('ABD'))
+	assert !match_magic('A?C', peek_fixture_bytes('AB'))
+	assert !match_magic('A?C', peek_fixture_bytes('ABCD'))
+	assert !match_magic('A', peek_fixture_bytes('B'))
 	assert !match_magic('AB', [])
 }
 
@@ -202,14 +207,14 @@ fn test_sniff_uses_the_magic_length_of_each_registered_format() {
 	register_format('long', 'SHORTER!', payload_decode, payload_decode_config)
 
 	mut reader := FixedSrc{
-		data: 'SHORTLY'.bytes()
+		data: peek_fixture_bytes('SHORTLY')
 	}
 	img, name := decode(reader)!
 	assert name == 'short'
 	assert img.bounds() == rect(0, 0, 1, 1)
 
 	mut config_reader := FixedSrc{
-		data: 'SHORTLY'.bytes()
+		data: peek_fixture_bytes('SHORTLY')
 	}
 	config, config_name := decode_config(config_reader)!
 	assert config_name == 'short'
@@ -223,7 +228,7 @@ fn test_sniff_skips_registered_formats_that_do_not_match() {
 	register_format('beta', 'QR', payload_decode, payload_decode_config)
 
 	mut reader := FixedSrc{
-		data: 'QRSOMETHING'.bytes()
+		data: peek_fixture_bytes('QRSOMETHING')
 	}
 	_, name := decode(reader)!
 	assert name == 'beta'
