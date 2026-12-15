@@ -2,18 +2,32 @@ module sync
 
 import time
 
-fn wait_for_phaser_arrival(mut p Phaser, expected u64) {
-	deadline := time.now().add(5 * time.second)
+fn start_phaser_waiter(mut p Phaser) !chan u64 {
+	ready := chan bool{cap: 1}
+	done := chan u64{cap: 1}
+	spawn fn [mut p, ready, done] () {
+		ready <- true
+		done <- p.arrive_and_wait()
+	}()
+	sw := time.new_stopwatch()
+	select {
+		_ := <-ready {
+		}
+		5 * time.second {
+			return error('phaser waiter did not start')
+		}
+	}
+	// The worker may still be acquiring the phaser mutex after signalling readiness.
 	for {
 		p.mutex.lock()
 		arrived := p.arrived
 		phase := p.phase
 		p.mutex.unlock()
 		assert phase == 0, 'phase advanced before every remaining party arrived'
-		if arrived == expected {
-			return
+		if arrived == 1 {
+			return done
 		}
-		assert time.now() < deadline, 'arrival did not reach the barrier'
+		assert sw.elapsed() < 5 * time.second, 'arrival did not reach the barrier'
 		time.sleep(time.millisecond)
 	}
 }
@@ -25,11 +39,7 @@ fn test_phaser_deregister_does_not_double_count_arrival() {
 	}
 	assert p.arrive_and_deregister() == 0
 	assert p.phase_number() == 0
-	done := chan u64{cap: 1}
-	spawn fn [mut p, done] () {
-		done <- p.arrive_and_wait()
-	}()
-	wait_for_phaser_arrival(mut p, 1)
+	done := start_phaser_waiter(mut p)!
 	assert p.arrive_and_wait() == 0
 	assert <-done == 0
 	assert p.phase_number() == 1
@@ -47,11 +57,7 @@ fn test_phaser_deregister_releases_already_arrived_party() {
 	for _ in 0 .. 3 {
 		p.register()
 	}
-	done := chan u64{cap: 1}
-	spawn fn [mut p, done] () {
-		done <- p.arrive_and_wait()
-	}()
-	wait_for_phaser_arrival(mut p, 1)
+	done := start_phaser_waiter(mut p)!
 	assert p.arrive_and_deregister() == 0
 	assert p.phase_number() == 0
 	assert p.arrive_and_deregister() == 0

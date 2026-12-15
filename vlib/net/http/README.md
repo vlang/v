@@ -407,6 +407,9 @@ new streams, lets active streams finish, and stops its reader when idle.
 
 If a non-idempotent request fails after transmission starts, the client returns an error
 without replaying it: a missing response does not prove that the server ignored the request.
+The error retains the underlying failure's message and code. In particular, read timeouts use
+`net.err_timed_out_code` for both GET and POST, including with the mbedTLS backend. The internal
+decision to suppress retries does not replace that code.
 The outer request loop retries unpooled requests (including requests through a proxy)
 only for idempotent methods. For HTTP/1.1, setting `max_retries` to `0` sends the
 initial request without replaying a failed exchange.
@@ -421,6 +424,10 @@ Errors after sending a request do not trigger this backend fallback.
 
 The retry preserves certificate validation, configured certificates, HTTP/2 negotiation,
 request headers, method, and body. `-d no_vschannel` continues to select `net.ssl` directly.
+
+With connection reuse disabled, Schannel applies `read_timeout` and `write_timeout` separately
+after the TLS handshake. A stalled HTTPS upload reports a write timeout even if the server
+keeps the connection open.
 
 Redirect responses without a `Location` header, or with an empty `Location`, are returned
 to the caller without following another URL.

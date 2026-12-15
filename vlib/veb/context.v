@@ -6,6 +6,7 @@ import hash
 import net
 import net.http
 import os
+import rand
 import time
 import json2 as json
 
@@ -396,19 +397,27 @@ fn (mut ctx Context) send_file(content_type string, file_path string) Result {
 		}
 		// No pre-compressed file available: create one if file is small enough
 		if file_size < max_size_bytes {
-			// Load, compress, save, and serve
+			// Pin the cache key before the read. A replacement during compression
+			// must never receive a previous version's compressed bytes.
+			cache_base := static_compression_cache_path(file_path, '')
 			data := os.read_file(file_path) or {
 				eprintln('[veb] error while trying to read file: ${err.msg()}')
 				return ctx.server_error('could not read resource')
 			}
+			// If the source changed during the read, serve this response from memory.
+			target := if cache_base == static_compression_cache_path(file_path, '') {
+				cache_base
+			} else {
+				''
+			}
 			// Try zstd first if enabled, then gzip
 			if use_zstd {
-				if result := ctx.serve_compressed_static(content_type, file_path, data, .zstd) {
+				if result := ctx.serve_compressed_static(content_type, target, data, .zstd) {
 					return result
 				}
 			}
 			if use_gzip {
-				if result := ctx.serve_compressed_static(content_type, file_path, data, .gzip) {
+				if result := ctx.serve_compressed_static(content_type, target, data, .gzip) {
 					return result
 				}
 			}
@@ -514,11 +523,18 @@ fn sanitize_cache_path_component(component string) string {
 
 fn static_compression_cache_path(file_path string, ext string) string {
 	real_file_path := os.real_path(file_path)
-	path_hash := hash.sum64_string(real_file_path, 0).hex_full()
+	// A restored file can be older than the cache while containing different data.
+	source := os.stat(real_file_path) or { return '' }
+	source_version := '${real_file_path}:${source.size}:${source.mtime}'
+	path_hash := hash.sum64_string(source_version, 0).hex_full()
 	app_dir_name := sanitize_cache_path_component(os.base(os.getwd()))
 	static_dir_name := sanitize_cache_path_component(os.base(os.dir(real_file_path)))
 	file_name := sanitize_cache_path_component(os.file_name(real_file_path))
-	return os.join_path(os.cache_dir(), 'veb', 'static_compression', app_dir_name, static_dir_name,
+	// Resolve the same location as os.cache_dir() without its directory-creation panic.
+	// Cache writes already handle directory errors by serving the response from memory.
+	cache_home := os.getenv('XDG_CACHE_HOME')
+	cache_root := if cache_home != '' { cache_home } else { os.join_path(os.home_dir(), '.cache') }
+	return os.join_path(cache_root, 'veb', 'static_compression', app_dir_name, static_dir_name,
 		'${file_name}.${path_hash}${ext}')
 }
 
@@ -559,12 +575,34 @@ fn (mut ctx Context) serve_precompressed_file(content_type string, file_path str
 	}
 	// Then try veb-managed cache files under os.cache_dir().
 	cached_path := static_compression_cache_path(file_path, ext)
-	return ctx.serve_compressed_path_if_fresh(content_type, cached_path, encoding_name, orig_mtime)
+	return cached_path != '' && ctx.serve_compressed_path_if_fresh(content_type, cached_path, encoding_name, orig_mtime)
+}
+
+fn write_static_compression_cache(compressed_path string, compressed []u8) ! {
+	if os.is_dir(compressed_path) {
+		return error('cache path is a directory')
+	}
+	temporary_path := os.join_path(os.dir(compressed_path), '.veb-compressed-${rand.uuid_v4()}.tmp')
+	mut file := os.open_file(temporary_path, 'wbx', 0o600)!
+	defer {
+		file.close()
+		os.rm(temporary_path) or {}
+	}
+	if file.write(compressed)! != compressed.len {
+		return error('incomplete compressed cache write')
+	}
+	file.close()
+	if os.file_size(temporary_path) != u64(compressed.len) {
+		return error('incomplete compressed cache write')
+	}
+	// Publish only the completed file, preserving any readers of the old cache.
+	// If replacement is unsupported, the caller serves this response from memory.
+	os.rename(temporary_path, compressed_path)!
 }
 
 // serve_compressed_static compresses data and serves it, optionally caching to disk.
 // Returns Result on success, none on compression failure.
-fn (mut ctx Context) serve_compressed_static(content_type string, file_path string, data string, encoding ContentEncoding) ?Result {
+fn (mut ctx Context) serve_compressed_static(content_type string, cache_base string, data string, encoding ContentEncoding) ?Result {
 	compressed, ext, encoding_name := match encoding {
 		.zstd {
 			c := zstd.compress(data.bytes()) or { return none }
@@ -579,16 +617,18 @@ fn (mut ctx Context) serve_compressed_static(content_type string, file_path stri
 		return result
 	}
 
-	compressed_path := static_compression_cache_path(file_path, ext)
+	compressed_path := cache_base + ext
 	// Try to save compressed version for future requests
-	mut write_success := true
-	cache_dir := os.dir(compressed_path)
-	os.mkdir_all(cache_dir) or {
-		eprintln('[veb] warning: could not create static compression cache dir `${cache_dir}`: ${err.msg()}')
-		write_success = false
+	mut write_success := cache_base != ''
+	if write_success {
+		cache_dir := os.dir(compressed_path)
+		os.mkdir_all(cache_dir) or {
+			eprintln('[veb] warning: could not create static compression cache dir `${cache_dir}`: ${err.msg()}')
+			write_success = false
+		}
 	}
 	if write_success {
-		os.write_file(compressed_path, compressed.bytestr()) or {
+		write_static_compression_cache(compressed_path, compressed) or {
 			eprintln('[veb] warning: could not save ${ext} file in static compression cache: ${err.msg()}')
 			write_success = false
 		}
@@ -682,6 +722,17 @@ pub fn (mut ctx Context) redirect(url string, params RedirectParams) Result {
 // For more control over the request, use the explicit Middleware
 // support described in https://modules.vlang.io/veb.html#middleware .
 pub fn (mut ctx Context) before_request() {
+}
+
+// teardown_request closes a routed request: it runs once, however the request
+// ends - a normal return, a middleware response, a 404, a 405, a panic, a
+// deferred response - after the after-middleware and, unless the handler took
+// the connection over, before the response is sent, so headers may still be
+// adjusted. A panic here is logged, not fatal. A static file registered on the
+// app and an unparsable request are answered before routing and run neither
+// hook; a controller's static files are served inside dispatch and run both. A
+// deferred callback runs after it, and a taken-over connection outlives it.
+pub fn (mut ctx Context) teardown_request() {
 }
 
 // returns a HTTP 404 response

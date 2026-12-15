@@ -93,8 +93,7 @@ pub mut:
 	remote_addr string
 	user_ptr    voidptr
 	proxy       &HttpProxy = unsafe { nil }
-	// NOT implemented for ssl connections
-	// time = -1 for no timeout
+	// Read and write timeouts are independent on HTTP and HTTPS connections.
 	read_timeout  i64 = 30 * time.second
 	write_timeout i64 = 30 * time.second
 
@@ -458,7 +457,7 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 		mut transport := default_transport()
 		for i in 0 .. attempts {
 			res := transport.round_trip(req, method, scheme, host_name, nport, path, data, header) or {
-				if i == attempts - 1 || is_no_need_retry_error(err.code()) {
+				if i == attempts - 1 || is_no_need_retry(err) {
 					return err
 				}
 				continue
@@ -474,7 +473,7 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 		// println('ssl_do( ${nport}, ${method}, ${host_name}, ${path} )')
 		for i in 0 .. unpooled_attempts {
 			res := req.ssl_do(nport, method, host_name, path, data, header) or {
-				if i == unpooled_attempts - 1 || is_no_need_retry_error(err.code()) {
+				if i == unpooled_attempts - 1 || is_no_need_retry(err) {
 					return err
 				}
 				continue
@@ -485,7 +484,7 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 		// println('http_do( ${nport}, ${method}, ${host_name}, ${path} )')
 		for i in 0 .. unpooled_attempts {
 			res := req.http_do('${host_name}:${nport}', method, path, data, header) or {
-				if i == unpooled_attempts - 1 || is_no_need_retry_error(err.code()) {
+				if i == unpooled_attempts - 1 || is_no_need_retry(err) {
 					return err
 				}
 				continue
@@ -495,7 +494,7 @@ fn (req &Request) method_and_url_to_response(method Method, url urllib.URL, data
 	} else if req.proxy != unsafe { nil } {
 		for i in 0 .. unpooled_attempts {
 			res := req.proxy.http_do(url, method, path, req, data, header) or {
-				if i == unpooled_attempts - 1 || is_no_need_retry_error(err.code()) {
+				if i == unpooled_attempts - 1 || is_no_need_retry(err) {
 					return err
 				}
 				continue
@@ -634,7 +633,7 @@ fn (req &Request) http_do(host string, method Method, path string, data string, 
 // can safely carry another request (see ReceivedResponseInfo.reusable).
 fn (req &Request) h1_exchange_tcp(mut client net.TcpConn, raw string) !(Response, bool) {
 	client.write(raw.bytes()) or {
-		return error('http.transport: connection write failed: ${err.msg()}')
+		return error_with_code('http.transport: connection write failed: ${err.msg()}', err.code())
 	}
 	response_data := req.read_all_from_client_connection(client)!
 	response_text := response_data.data.bytestr()
@@ -1566,15 +1565,18 @@ pub fn parse_multipart_form(body string, boundary string) (map[string]string, ma
 		return form, files
 	}
 	field_start += boundary.len
+	// Only CRLF `--` boundary ends a part; the bare boundary text may occur inside one.
+	delimiter := '\r\n--' + boundary
 	mut line_segments := []LineSegmentIndexes{cap: 100}
 	for {
 		if field_start > body.len - boundary.len {
 			break
 		}
-		field_end := body.index_after_(boundary, field_start)
-		if field_end == -1 {
+		delimiter_start := body.index_after_(delimiter, field_start)
+		if delimiter_start == -1 {
 			break
 		}
+		field_end := delimiter_start + 4
 		line_segments.clear()
 		mut line_idx, mut line_start := 0, field_start
 		for cidx := field_start; cidx < field_end; cidx++ {
@@ -1670,13 +1672,16 @@ fn parse_disposition(line string) map[string]string {
 	return data
 }
 
+fn is_no_need_retry(err IError) bool {
+	return err is TransportUnsafeRetryError || is_no_need_retry_error(err.code())
+}
+
 fn is_no_need_retry_error(err_code int) bool {
 	return err_code in [
 		net.err_port_out_of_range.code(),
 		net.err_no_udp_remote.code(),
 		net.err_connect_timed_out.code(),
 		net.err_timed_out_code,
-		transport_err_unsafe_retry,
 		progress_callback_error_code,
 		response_decompression_limit_error_code,
 		response_content_encoding_layer_limit_error_code,
