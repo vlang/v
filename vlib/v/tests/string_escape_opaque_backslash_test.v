@@ -117,7 +117,8 @@ fn test_attr_name_and_combined_string_with_decoded_backslash_via_comptime() {
 		for a in field.attrs {
 			if field.name == 'a' {
 				// combined "name: 'arg'" display string built by cgen_attrs()
-				assert a.bytes() == [u8(109), 121, 116, 97, 103, 58, 32, 39, 65, 92, 110, 66, 39]
+				assert a.bytes() == [u8(99), 111, 109, 109, 101, 110, 116, 58, 32, 39, 65, 92,
+					110, 66, 39]
 				seen++
 			}
 			if field.name == 'b' {

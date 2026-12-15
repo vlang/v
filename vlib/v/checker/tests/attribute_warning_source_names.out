@@ -1,40 +1,40 @@
 vlib/v/checker/tests/attribute_warning_source_names.vv:4:3: error: unknown attribute `legacy` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
     2 | struct QuotedMetadata {}
-    3 | 
+    3 |
     4 | @[legacy]
       |   ~~~~~~
     5 | struct BareMetadata {}
     6 |
 vlib/v/checker/tests/attribute_warning_source_names.vv:11:8: error: unknown attribute `foo_bar` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
     9 | struct MoreQuotedMetadata {}
-   10 | 
+   10 |
    11 | @[foo; foo_bar]
       |        ~~~~~~~
    12 | fn independent_names() {}
    13 |
 vlib/v/checker/tests/attribute_warning_source_names.vv:11:3: error: unknown attribute `foo` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
     9 | struct MoreQuotedMetadata {}
-   10 | 
+   10 |
    11 | @[foo; foo_bar]
       |   ~~~
    12 | fn independent_names() {}
    13 |
 vlib/v/checker/tests/attribute_warning_source_names.vv:14:3: error: unknown attribute `NoSchema` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
    12 | fn independent_names() {}
-   13 | 
+   13 |
    14 | @[NoSchema('first', named: 'value', 'second')]
       |   ~~~~~~~~
    15 | fn flattened_arguments() {}
    16 |
 vlib/v/checker/tests/attribute_warning_source_names.vv:18:19: error: unknown attribute `foo_bar` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
-   16 | 
+   16 |
    17 | struct FieldMetadata {
    18 |     value int @[foo; foo_bar]
       |                      ~~~~~~~
    19 |     quoted string @['legacy']
    20 |     call int @[NoSchema('first', named: 'value')]
 vlib/v/checker/tests/attribute_warning_source_names.vv:18:14: error: unknown attribute `foo` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
-   16 | 
+   16 |
    17 | struct FieldMetadata {
    18 |     value int @[foo; foo_bar]
       |                 ~~~
@@ -49,7 +49,7 @@ vlib/v/checker/tests/attribute_warning_source_names.vv:20:13: error: unknown att
    22 |
 vlib/v/checker/tests/attribute_warning_source_names.vv:23:2: error: unknown attribute `legacy_bare` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
    21 | }
-   22 | 
+   22 |
    23 | [legacy_bare]
       |  ~~~~~~~~~~~
    24 | struct OldDeclaration {}
@@ -83,7 +83,7 @@ vlib/v/checker/tests/attribute_warning_source_names.vv:42:7: error: unknown attr
    43 |     leading int
    44 | }
 vlib/v/checker/tests/attribute_warning_source_names.vv:51:7: error: unknown attribute `lead_enum` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
-   49 | 
+   49 |
    50 | enum LegacyValues {
    51 |     @[lead_enum]
       |       ~~~~~~~~~
@@ -112,20 +112,20 @@ vlib/v/checker/tests/attribute_warning_source_names.vv:56:12: error: unknown att
    58 |     five
 vlib/v/checker/tests/attribute_warning_source_names.vv:61:3: error: unknown attribute `LongCall` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
    59 | }
-   60 | 
+   60 |
    61 | @[LongCall('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')]
       |   ~~~~~~~~
    62 | fn long_argument() {}
    63 |
 vlib/v/checker/tests/attribute_warning_source_names.vv:64:3: error: unknown attribute `pub_unknown` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
    62 | fn long_argument() {}
-   63 | 
+   63 |
    64 | @[pub_unknown]
       |   ~~~~~~~~~~~
    65 | pub fn public_function() {}
    66 |
 vlib/v/checker/tests/attribute_warning_source_names.vv:68:7: error: unknown attribute `before_mut` Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.
-   66 | 
+   66 |
    67 | struct InlineFieldAttributes {
    68 |     @[before_mut]
       |       ~~~~~~~~~~
