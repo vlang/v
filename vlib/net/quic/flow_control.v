@@ -69,6 +69,7 @@ mut:
 	read          u64 // bytes the application has consumed (frees window)
 	advertised    u64 // the limit we've told the peer via MAX_DATA/MAX_STREAM_DATA
 	initial_limit u64
+	read_advanced bool // application consumed more data since the last limit increase
 }
 
 // new_receive_window constructs a receive-side flow-control window,
@@ -86,16 +87,21 @@ pub fn (w &ReceiveWindow) advertised_limit() u64 {
 	return w.advertised
 }
 
-// note_received records that the peer has sent data up to
-// `new_total_received` (a cumulative offset, not a delta), checking
-// against the CURRENTLY advertised limit -- a peer exceeding what we
-// advertised is a FLOW_CONTROL_ERROR. Non-regressing: an out-of-order
-// frame reporting a smaller cumulative total than already recorded is not
-// an error, just a no-op (the larger total already reflects it).
-pub fn (mut w ReceiveWindow) note_received(new_total_received u64) ! {
+// RFC 9000 §20.1, FLOW_CONTROL_ERROR.
+const quic_error_flow_control = u64(0x03)
+
+fn (w &ReceiveWindow) check_received(new_total_received u64) ! {
 	if new_total_received > w.advertised {
-		return error('quic: FLOW_CONTROL_ERROR: peer sent data up to offset ${new_total_received}, exceeding the advertised limit of ${w.advertised}')
+		return error_with_code('quic: FLOW_CONTROL_ERROR: peer sent data up to offset ${new_total_received}, exceeding the advertised limit of ${w.advertised}',
+			int(quic_error_flow_control))
 	}
+}
+
+// note_received records the highest cumulative offset received from the peer.
+// It returns FLOW_CONTROL_ERROR (0x03) without changing the window if the
+// offset exceeds the advertised limit. Duplicate or lower offsets are ignored.
+pub fn (mut w ReceiveWindow) note_received(new_total_received u64) ! {
+	w.check_received(new_total_received)!
 	if new_total_received > w.received {
 		w.received = new_total_received
 	}
@@ -112,25 +118,26 @@ pub fn (mut w ReceiveWindow) note_read(new_total_read u64) {
 	capped := if new_total_read > w.received { w.received } else { new_total_read }
 	if capped > w.read {
 		w.read = capped
+		w.read_advanced = true
 	}
 }
 
-// should_advertise_more reports whether it's time to raise and send a new
-// MAX_DATA/MAX_STREAM_DATA limit to the peer: once the application has
-// consumed at least half of the currently-advertised window. A simple,
-// standard auto-tuning heuristic that keeps the peer from ever actually
-// hitting zero available window in ordinary steady-state use (avoiding a
-// throughput stall) while still bounding how much unread data this
-// endpoint commits to buffering at once.
+// should_advertise_more reports whether the application has read at least
+// half the advertised limit, rounded up, and the window can still grow.
+// Each increase requires new bytes read since the preceding increase.
+// A zero initial limit disables automatic increases.
 pub fn (w &ReceiveWindow) should_advertise_more() bool {
-	return w.read >= w.advertised / 2
+	return w.read_advanced && w.initial_limit > 0 && w.advertised < max_varint
+		&& w.read >= (w.advertised + 1) / 2
 }
 
-// next_advertised_limit returns the new limit to advertise, once
-// should_advertise_more() is true -- extends the window by another
-// initial_limit's worth. The caller sends the corresponding MAX_DATA/
-// MAX_STREAM_DATA frame and then calls mark_advertised to commit it.
+// next_advertised_limit increases the advertised limit by the initial window
+// size, capped at the largest value a QUIC variable-length integer can encode.
+// Call mark_advertised after sending the new MAX_DATA or MAX_STREAM_DATA.
 pub fn (w &ReceiveWindow) next_advertised_limit() u64 {
+	if w.advertised >= max_varint || w.initial_limit >= max_varint - w.advertised {
+		return max_varint
+	}
 	return w.advertised + w.initial_limit
 }
 
@@ -140,6 +147,7 @@ pub fn (w &ReceiveWindow) next_advertised_limit() u64 {
 pub fn (mut w ReceiveWindow) mark_advertised(new_limit u64) {
 	if new_limit > w.advertised {
 		w.advertised = new_limit
+		w.read_advanced = false
 	}
 }
 
