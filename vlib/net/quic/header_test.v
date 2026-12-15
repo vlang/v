@@ -1,5 +1,17 @@
 module quic
 
+const four_byte_ids = QuicLongHeader{
+	dcid: [u8(1), 2, 3, 4]
+	scid: [u8(5), 6, 7, 8]
+}
+const single_byte_ids = QuicLongHeader{
+	dcid: [u8(1)]
+	scid: [u8(2)]
+}
+const short_header_fixed_bit = [u8(0x40)]
+const short_header_dcid = [u8(0xDE), 0xAD, 0xBE, 0xEF]
+const quic_v1_bytes = [u8(0), 0, 0, 1]
+
 fn test_long_header_initial_round_trip() {
 	h := QuicLongHeader{
 		typ:     .initial
@@ -22,10 +34,9 @@ fn test_long_header_initial_round_trip() {
 
 fn test_long_header_handshake_has_no_token() {
 	h := QuicLongHeader{
+		...four_byte_ids
 		typ:     .handshake
 		version: quic_v1
-		dcid:    [u8(1), 2, 3, 4]
-		scid:    [u8(5), 6, 7, 8]
 		length:  512
 	}
 	encoded := encode_long_header(h, 0, 1)!
@@ -52,13 +63,12 @@ fn test_long_header_zero_length_connection_ids() {
 }
 
 fn test_long_header_type_bits_round_trip_all_types() {
-	types := [LongPacketType.initial, LongPacketType.zero_rtt, LongPacketType.handshake]
+	types := [LongPacketType.initial, LongPacketType.zero_rtt, LongPacketType.handshake]!
 	for t in types {
 		h := QuicLongHeader{
+			...single_byte_ids
 			typ:     t
 			version: quic_v1
-			dcid:    [u8(1)]
-			scid:    [u8(2)]
 			length:  10
 		}
 		encoded := encode_long_header(h, 0, 0)!
@@ -73,9 +83,9 @@ fn test_long_header_rejects_oversized_token_len_without_truncation() {
 	// length down to something tiny, letting the parser "succeed" with a
 	// corrupted result instead of rejecting the packet. Regression for a
 	// truncation bug caught in /vreview before this landed.
-	mut buf := []u8{}
+	mut buf := []u8{cap: 7 + 8 + 3}
 	buf << u8(0x80 | 0x40) // long header, fixed bit, type=initial (00), rest 0
-	buf << [u8(0), 0, 0, 1] // version = quic_v1
+	buf << quic_v1_bytes // version = quic_v1
 	buf << u8(0) // dcid_len = 0
 	buf << u8(0) // scid_len = 0
 	// token_len varint encoding 0x100000001 (2^32 + 1) as an 8-byte varint:
@@ -93,7 +103,8 @@ fn test_long_header_rejects_oversized_token_len_without_truncation() {
 }
 
 fn test_long_header_rejects_truncated_buffer() {
-	parse_long_header([u8(0x80), 0, 0, 0]) or {
+	buf := [u8(0x80), 0, 0, 0]
+	parse_long_header(buf) or {
 		assert err.msg().contains('too short')
 		return
 	}
@@ -111,16 +122,8 @@ fn test_long_header_rejects_truncated_buffer() {
 fn test_long_header_rejects_clear_fixed_bit() {
 	// Header Form set (0x80), Fixed Bit CLEAR, type bits = 00 (initial),
 	// otherwise a well-formed v1 header.
-	mut buf := []u8{}
-	buf << u8(0x80)
-	buf << u8(0)
-	buf << u8(0)
-	buf << u8(0)
-	buf << u8(1) // version = quic_v1
-	buf << u8(0) // dcid_len
-	buf << u8(0) // scid_len
-	buf << u8(0) // token_len varint
-	buf << u8(0) // length varint
+	// Version 1 followed by zero DCID, SCID, token and payload lengths.
+	buf := [u8(0x80), 0, 0, 0, 1, 0, 0, 0, 0]
 	parse_long_header(buf) or {
 		assert err.msg().contains('Fixed Bit')
 		return
@@ -130,7 +133,8 @@ fn test_long_header_rejects_clear_fixed_bit() {
 
 fn test_short_header_rejects_clear_fixed_bit() {
 	// Header Form clear (0), Fixed Bit ALSO clear -- 0x00.
-	parse_short_header([u8(0x00)], 0) or {
+	buf := [u8(0x00)]
+	parse_short_header(buf, 0) or {
 		assert err.msg().contains('Fixed Bit')
 		return
 	}
@@ -163,14 +167,12 @@ fn test_parse_long_header_rejects_v1_cid_over_20_bytes() {
 	// Hand-build a long header with a 21-byte dcid_len byte -- the wire
 	// format itself has no problem with this (up to 255), only QUIC v1's
 	// own protocol limit does.
-	mut buf := []u8{}
+	mut buf := []u8{cap: 7 + 21}
 	buf << u8(0x80 | 0x40) // long header, Initial type bits = 00
-	buf << u8(quic_v1 >> 24)
-	buf << u8(quic_v1 >> 16)
-	buf << u8(quic_v1 >> 8)
-	buf << u8(quic_v1)
-	buf << u8(21) // dcid_len
-	buf << []u8{len: 21, init: 0xCD}
+	buf << quic_v1_bytes
+	dcid := []u8{len: 21, init: 0xCD}
+	buf << u8(dcid.len)
+	buf << dcid
 	buf << u8(0) // scid_len
 	parse_long_header(buf) or {
 		assert err.msg().contains('20')
@@ -180,16 +182,8 @@ fn test_parse_long_header_rejects_v1_cid_over_20_bytes() {
 }
 
 fn test_parse_long_header_rejects_unsupported_version() {
-	mut buf := []u8{}
-	buf << u8(0x80 | 0x40)
-	// A hypothetical QUIC v2 (0x6b3343cf is the actual registered v2
-	// value, RFC 9369 -- any nonzero, non-v1 value proves the point).
-	buf << u8(0x6b)
-	buf << u8(0x33)
-	buf << u8(0x43)
-	buf << u8(0xcf)
-	buf << u8(0) // dcid_len
-	buf << u8(0) // scid_len
+	// QUIC v2 (RFC 9369) with empty connection IDs.
+	buf := [u8(0x80 | 0x40), 0x6b, 0x33, 0x43, 0xcf, 0, 0]
 	parse_long_header(buf) or {
 		assert err.msg().contains('unsupported')
 		return
@@ -208,10 +202,9 @@ fn test_parse_long_header_rejects_unsupported_version() {
 // outright (test_parse_long_header_rejects_unsupported_version above).
 fn test_encode_long_header_rejects_unsupported_version() {
 	h := QuicLongHeader{
+		...four_byte_ids
 		typ:     .initial
 		version: u32(0x6b3343cf) // QUIC v2's registered version value
-		dcid:    [u8(1), 2, 3, 4]
-		scid:    [u8(5), 6, 7, 8]
 		length:  10
 	}
 	encode_long_header(h, 0, 0) or {
@@ -232,10 +225,9 @@ fn test_encode_long_header_rejects_unsupported_version() {
 // landing inside the packet number field instead of past it.
 fn test_encode_long_header_rejects_length_shorter_than_packet_number() {
 	h := QuicLongHeader{
+		...four_byte_ids
 		typ:     .initial
 		version: quic_v1
-		dcid:    [u8(1), 2, 3, 4]
-		scid:    [u8(5), 6, 7, 8]
 		length:  1
 	}
 	encode_long_header(h, 0, 3) or {
@@ -251,10 +243,9 @@ fn test_encode_long_header_rejects_length_shorter_than_packet_number() {
 // larger.
 fn test_encode_long_header_accepts_length_equal_to_packet_number() {
 	h := QuicLongHeader{
+		...four_byte_ids
 		typ:     .initial
 		version: quic_v1
-		dcid:    [u8(1), 2, 3, 4]
-		scid:    [u8(5), 6, 7, 8]
 		length:  4
 	}
 	encoded := encode_long_header(h, 0, 3)!
@@ -264,13 +255,14 @@ fn test_encode_long_header_accepts_length_equal_to_packet_number() {
 fn test_short_header_round_trip_and_zero_length_dcid() {
 	// Zero-length DCID short header: 1 byte total before the (still
 	// protected) packet number.
-	buf := [u8(0x40)]
+	buf := short_header_fixed_bit
 	parsed, consumed := parse_short_header(buf, 0)!
 	assert consumed == 1
 	assert parsed.dcid.len == 0
 
-	dcid := [u8(0xDE), 0xAD, 0xBE, 0xEF]
-	mut buf2 := [u8(0x40)]
+	dcid := short_header_dcid
+	mut buf2 := []u8{cap: 1 + dcid.len}
+	buf2 << buf
 	buf2 << dcid
 	parsed2, consumed2 := parse_short_header(buf2, dcid.len)!
 	assert consumed2 == 1 + dcid.len
@@ -278,7 +270,7 @@ fn test_short_header_round_trip_and_zero_length_dcid() {
 }
 
 fn test_encode_short_header_round_trips_through_parse() {
-	dcid := [u8(0xDE), 0xAD, 0xBE, 0xEF]
+	dcid := short_header_dcid
 	encoded := encode_short_header(dcid, true, 0, true, 0x3)!
 	assert encoded.len == 1 + dcid.len
 	// Protected low bits (reserved+key_phase+pn_length) are checked directly
@@ -336,28 +328,32 @@ fn test_short_header_rejects_negative_dcid_len() {
 // §6) could never detect the rotation.
 fn test_short_header_decodes_spin_bit_and_key_phase() {
 	// 0x40 = Fixed Bit only (spin=0, key_phase=0) -- the baseline.
-	parsed_off, _ := parse_short_header([u8(0x40)], 0)!
+	parsed_off, _ := parse_short_header(short_header_fixed_bit, 0)!
 	assert parsed_off.spin_bit == false
 	assert parsed_off.key_phase == false
 
 	// 0x40 | 0x20 (spin bit) | 0x04 (key phase) -- both set.
-	parsed_on, _ := parse_short_header([u8(0x40 | 0x20 | 0x04)], 0)!
+	both := [u8(0x40 | 0x20 | 0x04)]
+	parsed_on, _ := parse_short_header(both, 0)!
 	assert parsed_on.spin_bit == true
 	assert parsed_on.key_phase == true
 
 	// Spin bit alone.
-	parsed_spin_only, _ := parse_short_header([u8(0x40 | 0x20)], 0)!
+	spin_only := [u8(0x40 | 0x20)]
+	parsed_spin_only, _ := parse_short_header(spin_only, 0)!
 	assert parsed_spin_only.spin_bit == true
 	assert parsed_spin_only.key_phase == false
 
 	// Key phase alone.
-	parsed_kp_only, _ := parse_short_header([u8(0x40 | 0x04)], 0)!
+	key_phase_only := [u8(0x40 | 0x04)]
+	parsed_kp_only, _ := parse_short_header(key_phase_only, 0)!
 	assert parsed_kp_only.spin_bit == false
 	assert parsed_kp_only.key_phase == true
 }
 
 fn test_short_header_rejects_long_header_bytes() {
-	parse_short_header([u8(0x80), 1, 2, 3], 0) or {
+	buf := [u8(0x80), 1, 2, 3]
+	parse_short_header(buf, 0) or {
 		assert err.msg().contains('not a short header')
 		return
 	}
@@ -365,25 +361,27 @@ fn test_short_header_rejects_long_header_bytes() {
 }
 
 fn test_peek_header_form() {
-	assert peek_header_form([u8(0x80)])! == HeaderForm.long
-	assert peek_header_form([u8(0x40)])! == HeaderForm.short
+	long_header := [u8(0x80)]
+	assert peek_header_form(long_header)! == HeaderForm.long
+	assert peek_header_form(short_header_fixed_bit)! == HeaderForm.short
 }
 
 fn test_version_negotiation_parse() {
-	mut buf := []u8{}
+	dcid := four_byte_ids.dcid
+	scid := [u8(5), 6]
+	// First byte, version, two ID lengths, both IDs and two supported versions.
+	mut buf := []u8{cap: 7 + dcid.len + scid.len + 8}
 	buf << u8(0x80) // form bit set, rest of byte is unspecified for VN
 	buf << u8(0) // version = 0 (4 bytes)
 	buf << u8(0)
 	buf << u8(0)
 	buf << u8(0)
-	dcid := [u8(1), 2, 3, 4]
-	scid := [u8(5), 6]
 	buf << u8(dcid.len)
 	buf << dcid
 	buf << u8(scid.len)
 	buf << scid
 	// supported versions list: quic_v1 and a made-up future version
-	buf << [u8(0), 0, 0, 1]
+	buf << quic_v1_bytes
 	buf << [u8(0xFF), 0, 0, 1]
 
 	vn := parse_version_negotiation(buf)!
@@ -396,10 +394,9 @@ fn test_version_negotiation_parse() {
 
 fn test_version_negotiation_rejects_nonzero_version() {
 	h := QuicLongHeader{
+		...single_byte_ids
 		typ:     .initial
 		version: quic_v1
-		dcid:    [u8(1)]
-		scid:    [u8(2)]
 		length:  10
 	}
 	encoded := encode_long_header(h, 0, 0)!
@@ -419,12 +416,8 @@ fn test_version_negotiation_rejects_nonzero_version() {
 // the server supports; one listing zero is not a meaningful negotiation
 // offer.
 fn test_version_negotiation_rejects_empty_versions_list() {
-	mut buf := []u8{}
-	buf << u8(0x80)
-	buf << [u8(0), 0, 0, 0]
-	buf << u8(0) // dcid_len = 0
-	buf << u8(0) // scid_len = 0
-	// no versions follow
+	// Version zero, empty connection IDs and no supported versions.
+	buf := [u8(0x80), 0, 0, 0, 0, 0, 0]
 	parse_version_negotiation(buf) or {
 		assert err.msg().contains('no supported versions')
 		return

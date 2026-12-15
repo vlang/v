@@ -1,0 +1,32 @@
+module main
+
+import arrays
+import benchmark
+import math
+
+struct MetaRuntimeBox[T] {
+	value T
+}
+
+fn meta_identity[T](value T) T {
+	return value
+}
+
+const folded = $comptime(meta_identity[int](2))
+
+fn main() {
+	assert folded == 2
+	assert math.fmod(5.0, 2.0) == 1.0
+	// Both this call and benchmark.total_message need arrays.sum[f64].
+	// Checking the meta expression must preserve their runtime specialization.
+	assert (arrays.sum([1.0, 2.0, 3.0]) or { 0.0 }) == 6.0
+	mut bench := benchmark.new_benchmark()
+	bench.stop()
+	assert bench.total_message('library generics').contains('library generics')
+	boxes := [MetaRuntimeBox[int]{value: 7}, MetaRuntimeBox[int]{value: 11}]
+	chunks := arrays.chunk(boxes, 1)
+	assert chunks.len == 2
+	assert chunks[0][0].value == 7
+	assert chunks[1][0].value == 11
+	println('library generics ok')
+}

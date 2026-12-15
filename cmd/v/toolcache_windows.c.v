@@ -48,9 +48,6 @@ struct WindowsToolCacheFileInformation {
 	file_index_low        u32
 }
 
-// MOVEFILE_REPLACE_EXISTING, the flag that makes `MoveFileExW` overwrite the destination
-// instead of failing. `os.rename` cannot express this: on Windows it is `_wrename`, which
-// fails outright whenever the destination already exists.
 const movefile_replace_existing = u32(0x00000001)
 const toolcache_windows_file_share_all = u32(0x00000001 | 0x00000002 | 0x00000004)
 const toolcache_windows_file_share_read_write = u32(0x00000001 | 0x00000002)
@@ -292,8 +289,7 @@ fn windows_binary_file_identity(path string) ?string {
 // a half written one, and never has the executable it is starting truncated underneath it.
 // `destination` regularly already exists: a tool whose own sources and compiler are
 // unchanged keeps its cache key, so a rebuild triggered by an imported vlib module lands
-// in the very same slot. Replacing it is what `replace_file_atomically` is for; a plain
-// `os.rename` would fail there on Windows.
+// in the very same slot. A running tool may need to be displaced first.
 fn publish_atomically(staged string, destination string) bool {
 	if !replace_file_atomically(staged, destination) {
 		os.rm(staged) or {}
@@ -451,7 +447,13 @@ fn tool_cache_listed_name(path string) ?string {
 // `path` finds, when its long or its short name is `want`, ignoring case, and none otherwise.
 fn tool_cache_searched_name(path string, want string) ?string {
 	mut name := [261]u16{}
-	if C.v_toolcache_listed_name(path.to_wide(), want.to_wide(), &name[0], name.len) == 0 {
+	wpath := path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wpath) } }
+	wwant := want.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wwant) } }
+	if C.v_toolcache_listed_name(wpath, wwant, &name[0], name.len) == 0 {
 		return none
 	}
 	// The helper wrote a name that ends in a zero into `name`, which `string_from_wide` reads up to.
@@ -661,7 +663,10 @@ fn (dir ToolCacheWipeDir) try_lock(name string) ToolCacheWipeLock {
 			state: .absent
 		}
 	}
-	handle := C.v_toolcache_create_file_w(path.to_wide(),
+	wpath := path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wpath) } }
+	handle := C.v_toolcache_create_file_w(wpath,
 		toolcache_windows_generic_read | toolcache_windows_generic_write, toolcache_windows_file_share_all,
 		toolcache_windows_open_existing, toolcache_windows_file_attribute_normal)
 	if handle == voidptr(-1) {

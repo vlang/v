@@ -21,7 +21,7 @@ runs:
   steps:
     - name: Configure apt mirrors and download retries
       shell: bash
-      run: bash .github/workflows/disable_azure_mirror.sh
+      run: bash .github/workflows/disable_azure_mirror.sh --skip-microsoft-prod
     - name: Refresh apt package lists
       shell: bash
       run: bash .github/workflows/refresh_apt_package_lists.sh

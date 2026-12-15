@@ -14,10 +14,10 @@ mut:
 	signaled               bool
 }
 
-fn new_admission_probe_context() &AdmissionProbeContext {
+fn new_admission_probe_context(entered chan bool) &AdmissionProbeContext {
 	return &AdmissionProbeContext{
 		done_ch:                chan int{}
-		entered_admission_wait: chan bool{cap: 1}
+		entered_admission_wait: entered
 		mutex:                  sync.new_mutex()
 	}
 }
@@ -63,8 +63,8 @@ fn test_many_producers_submit_bounded_work() {
 
 	for i in 0 .. producer_count {
 		producers << spawn fn [mut ex, attempting, accepted, ran, i] () {
-			attempting <- true
-			ex.post_with_context(context.background(), fn [ran, i] () ! {
+			probe := new_admission_probe_context(attempting)
+			ex.post_with_context(context.Context(probe), fn [ran, i] () ! {
 				ran <- i
 			}) or {
 				accepted <- false
@@ -82,7 +82,13 @@ fn test_many_producers_submit_bounded_work() {
 	for _ in 0 .. queue_size {
 		assert wait_for_bool(accepted, 'producer did not finish admission')
 	}
-	assert_no_bool(accepted, 'producer was admitted before capacity opened')
+	// The probe signals under the executor lock. Acquire it to let the extra
+	// producer finish checking capacity before inspecting the queue.
+	ex.mutex.lock()
+	queued := ex.queue.len
+	ex.mutex.unlock()
+	assert queued == queue_size
+	assert accepted.len == 0, 'producer was admitted before capacity opened'
 	assert ex.drain_pending(queue_size)! == queue_size
 
 	mut total := 0
@@ -110,7 +116,7 @@ fn test_many_producers_submit_bounded_work() {
 
 fn test_stop_wakes_waiting_submitter_without_accepting_job() {
 	mut ex := new(queue_size: 1)!
-	probe := new_admission_probe_context()
+	probe := new_admission_probe_context(chan bool{cap: 1})
 	result := chan string{cap: 1}
 	ran := chan bool{cap: 1}
 
@@ -130,8 +136,10 @@ fn test_stop_wakes_waiting_submitter_without_accepting_job() {
 	ex.stop()
 	msg := wait_for_string(result, 'waiting submitter was not woken by stop')
 	assert msg == 'executor: executor is closed'
-	assert_no_bool(ran, 'job was accepted after stop')
 	submitter.wait()
+	assert ex.run_one()!
+	ex.wait()!
+	assert ran.len == 0, 'job was accepted after stop'
 }
 
 fn wait_for_bool(signal chan bool, message string) bool {
@@ -181,14 +189,4 @@ fn executor_stress_signal_timeout() time.Duration {
 		return 5 * time.second
 	}
 	return 1 * time.second
-}
-
-fn assert_no_bool(signal chan bool, message string) {
-	select {
-		_ := <-signal {
-			assert false, message
-		}
-		50 * time.millisecond {
-		}
-	}
 }
