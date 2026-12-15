@@ -495,6 +495,32 @@ fn main() {
 	assert local_scan.needs_sync
 }
 
+fn test_channel_generic_type_arguments_require_sync_runtime() {
+	for type_arg in ['chan int', 'int', 'string'] {
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('generic_channel.v', 'module main
+struct Holder[T] {
+	v T
+}
+fn mk[T]() Holder[T] {
+	return Holder[T]{}
+}
+fn main() {
+	q := mk[${type_arg}]()
+	println(typeof(q).name)
+	println("chan int")
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		needs_sync := type_arg == 'chan int'
+		mut scan := ImplicitImportScan{}
+		scan_implicit_imports(a, a.nodes.len, mut scan)
+		assert scan.needs_sync == needs_sync, type_arg
+		flags := implicit_import_file_flags(a, 0, a.nodes.len)
+		assert (flags & implicit_file_needs_sync != 0) == needs_sync, type_arg
+	}
+}
+
 fn test_known_fields_and_call_returns_do_not_require_closure_runtime() {
 	scan := scan_implicit_import_source('known_fields', '
 type Builder = []u8

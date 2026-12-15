@@ -24,6 +24,17 @@ fn test_fmt_keeps_invalid_assert_source_unchanged() {
 	assert os.read_file(source_path)! == original
 }
 
+fn test_fmt_keeps_explicit_channel_generic_arguments() {
+	source_path := os.join_path(vfmt_test_tdir, 'explicit_channel_generic_args.v')
+	original := 'fn mk[T]() T {\n\treturn T{}\n}\n\nfn main() {\n\t_ := mk[chan int]()\n\t_ := mk[chan []int]()\n\t_ := mk[chan map[string][]int]()\n}\n'
+	os.write_file(source_path, original)!
+
+	res := os.exec([vexe, 'fmt', source_path])
+
+	assert res.exit_code == 0, res.output
+	assert res.output == original
+}
+
 fn test_fmt_preferences_respect_vflags() {
 	source_path := os.join_path(vfmt_test_tdir, 'vflags_backend_js.v')
 	os.write_file(source_path, "fn main() {\n\tx := 'abc'.str\n}\n")!

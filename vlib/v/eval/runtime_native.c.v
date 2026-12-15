@@ -2,12 +2,12 @@ module eval
 
 import v.flat
 
-#flag @VEXEROOT/vlib/v/modulecache/file_metadata.o
+#flag @VMODROOT/vlib/v/modulecache/file_metadata.o
 
 fn C.v3_modulecache_file_metadata(&char, int, &u64, &u64, &u64, &u64, &u64, &u64, &u64) int
 
 $if !windows {
-	#flag @VEXEROOT/vlib/v/bench/peak_rss.o
+	#flag @VMODROOT/vlib/v/bench/peak_rss.o
 
 	fn C.v3_bench_peak_rss_kb() i64
 }

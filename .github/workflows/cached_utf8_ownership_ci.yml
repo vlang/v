@@ -7,8 +7,15 @@ on:
       - 'vlib/v/driver/cached_declarations_test.v'
       - 'vlib/v/types/checker_ownership_d_ownership.v'
       - 'vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v'
+      - 'vlib/v/compiler_tests/autofree_filter_result_test.v'
+      - 'vlib/v/compiler_tests/autofree_conditional_string_test.v'
+      - 'vlib/v/compiler_tests/autofree_builder_cleanup_test.v'
       - '.github/workflows/cached_utf8_ownership_ci.yml'
   workflow_dispatch:
+
+concurrency:
+  group: cached-ownership-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -23,21 +30,50 @@ jobs:
       - uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
-      - name: Rebuild and verify original cache declaration invariant
+      - name: Rebuild compiler
+        id: rebuild
+        run: ./v self
+      - name: Verify builder storage and copied strings
         run: |
-          ./v self
+          ./v fmt -w vlib/v/compiler_tests/autofree_builder_cleanup_test.v vlib/v/types/checker_ownership_d_ownership.v
+          git diff --exit-code
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_builder_cleanup_test.v
+          VTEST_AUTOFREE_ASAN=1 ASAN_OPTIONS=detect_leaks=1 VFLAGS='-cc clang' \
+            ./v -cc clang -silent vlib/v/compiler_tests/autofree_builder_cleanup_test.v
+      - name: Verify conditional string ownership
+        run: |
+          ./v fmt -verify vlib/v/compiler_tests/autofree_conditional_string_test.v
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_conditional_string_test.v
+          VTEST_AUTOFREE_ASAN=1 ASAN_OPTIONS=detect_leaks=1 VFLAGS='-cc clang' \
+            ./v -cc clang -silent vlib/v/compiler_tests/autofree_conditional_string_test.v
+      - name: Verify builtin filter ownership and borrowed controls
+        run: |
+          ./v fmt -verify vlib/v/compiler_tests/autofree_filter_result_test.v vlib/v/types/checker_ownership_d_ownership.v
+          ./v check-md doc/ownership.md
+          ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_filter_result_test.v
+          VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_filter_result_test.v
+      - name: Verify anonymous cleanup from the merged dependency
+        run: |
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_fn_literal_cleanup_test.v
+          VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_fn_literal_cleanup_test.v
+      - name: Install native compiler-test dependencies
+        id: dependencies
+        run: |
+          .github/workflows/disable_azure_mirror.sh
+          ./v retry -- sudo apt update
+          ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
+      - name: Compiler diagnostic validation
+        run: ./v -silent vlib/v/compiler_errors_test.v
+      - name: Full compiler validation
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' && steps.dependencies.outcome == 'success' }}
+        run: ./v -silent test vlib/v/
+      - name: Verify original cache declaration invariant
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: |
           ./v fmt -w vlib/v/driver/cached_declarations.v
           git diff --exit-code
           ./v fmt -verify vlib/v/driver/cached_declarations.v
           ./v -cc gcc -silent vlib/v/driver/cached_declarations_test.v
           ./v -cc clang -silent vlib/v/driver/cached_declarations_test.v
           ./v -cc clang -silent vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v
-      - name: Install native compiler-test dependencies
-        run: |
-          .github/workflows/disable_azure_mirror.sh
-          ./v retry -- sudo apt update
-          ./v retry -- sudo apt install -y gobjc libobjc-14-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl-dev libegl-dev libgl1-mesa-dri
-      - name: Full compiler validation
-        run: |
-          ./v -silent vlib/v/compiler_errors_test.v
-          ./v -silent test vlib/v/

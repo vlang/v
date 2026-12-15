@@ -1,4 +1,5 @@
 import arrays
+import math
 
 const a = [1, 5, 5, 1, 5, 2, 1, 1, 9, 2]
 
@@ -19,6 +20,24 @@ fn test_uniq() {
 	assert arrays.uniq(astrings) == ['b', 'a', 'b', 'z', 'a', 'd']
 	assert arrays.uniq(sstrings) == ['a', 'b', 'd', 'z']
 	assert arrays.uniq(many_repeats) == [1, 2, 5, 9, 1, 9, 5]
+}
+
+fn test_uniq_nan() {
+	single := arrays.uniq([math.nan()])
+	assert single.len == 1
+	assert math.is_nan(single[0])
+
+	values := arrays.uniq([math.nan(), 1.0, 1.0, math.nan(), math.nan(), 2.0, 2.0])
+	assert values.len == 5
+	assert math.is_nan(values[0])
+	assert values[1] == 1.0
+	assert math.is_nan(values[2])
+	assert math.is_nan(values[3])
+	assert values[4] == 2.0
+
+	single_f32 := arrays.uniq([f32(math.nan())])
+	assert single_f32.len == 1
+	assert math.is_nan(single_f32[0])
 }
 
 fn test_uniq_only() {

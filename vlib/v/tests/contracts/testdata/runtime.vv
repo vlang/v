@@ -1,0 +1,176 @@
+fn maximum(a u32, b u32) u32
+requires
+	a >= u32(0)
+ensures
+	result >= a
+	result >= b
+	result == a || result == b
+{
+	return if a >= b { a } else { b }
+}
+
+fn counted(value int) int {
+	println('evaluated')
+	return value
+}
+
+fn once(value int) int ensures result == value {
+	return counted(value)
+}
+
+fn saved(value int) int ensures result == value {
+	mut result := value
+	defer { result = value + 1 }
+	return result
+}
+
+fn scalar() {
+	println(maximum(u32(0xffffffff), u32(7)))
+	println(maximum(u32(8), u32(0xffffffff)))
+	println(once(42))
+	println(saved(7))
+}
+
+struct Record {
+	name string
+	amount int
+}
+
+fn first(values []int) int
+requires values.len > 0
+ensures result == values[0]
+{ return values[0] }
+
+fn tail(values []int) []int
+requires values.len > 0
+ensures result == values[1..], result.len == values.len - 1
+{ return values[1..] }
+
+fn same_fixed(values [2]int) [2]int
+ensures result == values, result[..] == values[..]
+{ return values }
+
+fn suffix(value string) string
+requires value.len > 1
+ensures result == value[1..], result[0] == value[1]
+{ return value[1..] }
+
+fn is_member(value int, values []int) bool
+ensures result == (value in values)
+{ return value in values }
+
+fn greeting(value string) string
+ensures result == 'hello ' + value
+{ return 'hello ' + value }
+
+fn counted_record(value Record) Record {
+	println('struct evaluated')
+	return value
+}
+
+fn record(value Record) Record
+requires value.amount >= 0, value.name.len > 0
+ensures result == value, result.amount == value.amount, result.name == value.name
+{ return counted_record(value) }
+
+fn count(values map[string]int) int
+ensures result == values.len
+{ return values.len }
+
+fn wider(value u64) u64 ensures result == u64(value) { return value }
+
+fn fraction(value f64) f64 ensures result == value + f64(0) { return value }
+
+fn values() {
+	println(first([3, 5, 8]))
+	println(tail([3, 5, 8]))
+	println(same_fixed([7, 9]!)[1])
+	println(suffix('abc'))
+	println(is_member(5, [3, 5, 8]))
+	println(greeting('V'))
+	item := record(Record{name: 'item', amount: 7})
+	println(item.amount)
+	println(count({'one': 1, 'two': 2}))
+	println(wider(u64(9)))
+	println(fraction(1.5))
+}
+
+struct FormattedRecord { value int }
+
+fn (value FormattedRecord) str() string {
+	println('formatter reached')
+	return 'record'
+}
+
+fn same(a FormattedRecord, b FormattedRecord) requires a == b {}
+
+fn check_bounds(values []int) requires values[1] == 1 {}
+
+fn unchecked_values(values []int, text string) string
+requires values[100] == 1, text[100..] == 'missing'
+ensures result == text + '!'
+{ return text }
+
+@[inline]
+fn inline_checked(value int) int
+requires value > 0
+ensures result > value
+{
+	println('body')
+	return value
+}
+
+fn positive(value int) int
+requires value > 0
+ensures result > 0
+{
+	println('body reached')
+	return value
+}
+
+fn bad(value int) int
+ensures result > value
+{
+	defer { println('outer defer') }
+	if value == 0 {
+		defer (fn) { println('inner defer') }
+		return value
+	}
+	return value
+}
+
+fn void_fallthrough(ok bool) ensures ok {
+	println('body')
+}
+
+fn void_return(ok bool) ensures ok {
+	println('body')
+	return
+}
+
+fn unchecked(value int) int
+requires false
+ensures false
+{
+	defer { println('user defer') }
+	return value
+}
+
+fn main() {
+	match arguments()[1] {
+		'scalar' { scalar() }
+		'values' { values() }
+		'formatter' { same(FormattedRecord{value: 1}, FormattedRecord{value: 2}) }
+		'bounds' { check_bounds([1]) }
+		'value_production' { println(unchecked_values([1], 'ok')) }
+		'inline_0' { println(inline_checked(0)) }
+		'inline_1' { println(inline_checked(1)) }
+		'requires' { println(positive(0)) }
+		'early_0' { println(bad(0)) }
+		'early_1' { println(bad(1)) }
+		'void_fallthrough' { void_fallthrough(false) }
+		'void_return' { void_return(false) }
+		'production' { println(unchecked(7)) }
+		else { panic('unknown contract case') }
+	}
+}
