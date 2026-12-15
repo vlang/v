@@ -276,7 +276,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			// Even positions separate operand reads from result writes. Calls
 			// clobber x14-x17 only between those events. Atomic retry loops
 			// also need their operands intact while using x14-x16 as scratch.
-			if instr.op in [.call, .call_indirect, .call_sret] {
+			if instr.op in [.call, .call_indirect, .call_sret] && !g.array_get_is_inline(instr) {
 				g.ra_clobbers << 2 * pos
 			} else if instr.op in [.atomic_load, .atomic_store, .atomic_xchg, .atomic_add, .atomic_sub,
 				.cmpxchg] {
@@ -637,7 +637,8 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 		] {
 			value := g.m.values[operand]
 			if value.kind == .instruction && !g.is_float_type(value.typ)
-				&& (instr.op == .ret || g.m.instrs[value.index].op in [.call, .call_indirect]) {
+				&& (instr.op == .ret || (g.m.instrs[value.index].op in [.call, .call_indirect]
+					&& !g.array_get_is_inline(g.m.instrs[value.index]))) {
 				// Compute an immediate return in x0, or keep a call result there
 				// when the next instruction reads it before any argument setup.
 				g.ra_list[index].folded_home = 1

@@ -2109,7 +2109,28 @@ fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
 			g.emit_mov_imm(3, length)
 			g.emit32(asm_cmp_reg(Reg(2), Reg(3)))
 		}
-		if length != 0 {
+		literal := g.m.values[init.operands[0]].name
+		if length in [1, 2, 4, 8] && length == literal.len {
+			// A single unaligned load covers these literals exactly. The
+			// length guard must skip it when the other string is shorter.
+			branch := g.text_words.len
+			g.emit32(0)
+			g.emit32(match length {
+				1 { asm_ldr_imm_b(Reg(0), Reg(0), 0) }
+				2 { asm_ldr_imm_h(Reg(0), Reg(0), 0) }
+				4 { asm_ldr_imm_w(Reg(0), Reg(0), 0) }
+				else { asm_ldr(Reg(0), Reg(0)) }
+			})
+			mut bits := u64(0)
+			for i, ch in literal { bits |= u64(ch) << (8 * i) }
+			if bits < 4096 {
+				g.emit32(asm_cmp_imm(Reg(0), u32(bits)))
+			} else {
+				g.emit_mov_imm(1, i64(bits))
+				g.emit32(asm_cmp_reg(Reg(0), Reg(1)))
+			}
+			g.text_words[branch] = asm_b_cond(cond_ne, i32(g.text_words.len - branch))
+		} else if length != 0 {
 			g.emit32(asm_b_cond(cond_ne, 5))
 			g.emit_string_address(init.operands[0], 1)
 			sym := g.macho.add_undefined('_' + g.c_symbol_name('memcmp', true))
@@ -2168,9 +2189,20 @@ fn (mut g Gen) gen_empty_array(val_id int, instr ssa.Instruction, name string) b
 	return true
 }
 
-// gen_array_get lowers the runtime address calculation. The caller already
-// emitted the bounds check. Read the descriptor in place, avoiding an ABI copy.
-fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
+// array_get_is_inline lets allocation account for the same descriptor
+// layout as emission. Only loaded descriptors are guaranteed a home here.
+fn (g &Gen) array_get_is_inline(instr ssa.Instruction) bool {
+	if instr.op != .call || instr.operands.len != 3 { return false }
+	ref := g.m.values[instr.operands[0]]
+	if ref.kind != .func_ref || ref.name != 'array_get' || ref.index < 0
+		|| ref.index >= g.m.funcs.len || g.m.funcs[ref.index].is_c_extern {
+		return false
+	}
+	arr := g.m.values[instr.operands[1]]
+	return arr.kind == .instruction && g.m.instrs[arr.index].op == .load && g.array_get_layout(instr)
+}
+
+fn (g &Gen) array_get_layout(instr ssa.Instruction) bool {
 	if instr.operands.len != 3 {
 		return false
 	}
@@ -2188,6 +2220,16 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 	if size_width !in [4, 8] || g.m.struct_field_offset(typ, 5) % size_width != 0 {
 		return false
 	}
+	return true
+}
+
+// gen_array_get lowers the runtime address calculation. The caller already
+// emitted the bounds check. Read the descriptor in place, avoiding an ABI copy.
+fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
+	if !g.array_get_layout(instr) { return false }
+	arr := instr.operands[1]
+	typ := g.m.values[arr].typ
+	size_width := g.m.struct_field_size(typ, 5)
 	off := g.stack_slot(arr) or { return false }
 	size_off := off + g.m.struct_field_offset(typ, 5)
 	sp_off := g.stack_size + g.transient_stack_size + size_off
