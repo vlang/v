@@ -41,6 +41,11 @@ fn test_passes_after_forty_seconds() {
 }
 "
 
+fn testsuite_begin() {
+	// Keep other suites' vtest builds out of our timed runs.
+	os.setenv('VTOOLS_CACHE_DIR', os.join_path(timeout_root, 'tools'), true)
+}
+
 fn testsuite_end() {
 	os.rmdir_all(timeout_root) or {}
 }
@@ -68,7 +73,8 @@ fn process_is_alive(pid int) bool {
 }
 
 fn run_v_test(args []string, env map[string]string) (os.Result, time.Duration) {
-	mut cmd_args := [vexe, '-silent', 'test']
+	// A cold build of the test runner counts against the elapsed time too.
+	mut cmd_args := [vexe, '-no-prod-options', '-silent', 'test']
 	cmd_args << args
 	os.setenv('VCOLORS', 'never', true)
 	os.setenv('VJOBS', '1', true)
@@ -149,7 +155,7 @@ fn test_a_stats_retry_is_under_the_limit_too() {
 			os.setenv('VTEST_RETRY_TIMEOUT', '1', true)
 		}
 		sw := time.new_stopwatch()
-		mut cmd_args := [vexe, '-stats', '-silent', 'test']
+		mut cmd_args := [vexe, '-no-prod-options', '-stats', '-silent', 'test']
 		cmd_args << flags
 		cmd_args << file
 		result := os.exec(cmd_args)
@@ -186,7 +192,7 @@ fn test_a_limited_run_gets_the_per_test_environment() {
 		os.setenv('VJOBS', '1', true)
 		os.unsetenv('VTEST_ONLY_FN')
 		os.unsetenv('VTEST_TIMEOUT')
-		mut cmd_args := [vexe]
+		mut cmd_args := [vexe, '-no-prod-options']
 		if mode != '' {
 			cmd_args << mode
 		}
@@ -235,7 +241,7 @@ fn test_a_retry_that_times_out_is_not_retried_either() {
 			os.unsetenv('VTEST_ONLY_FN')
 			os.unsetenv('VTEST_TIMEOUT')
 			os.unsetenv('VTEST_RETRY_TIMEOUT')
-			mut cmd_args := [vexe]
+			mut cmd_args := [vexe, '-no-prod-options']
 			if mode != '' {
 				cmd_args << mode
 			}

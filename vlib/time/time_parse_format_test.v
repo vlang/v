@@ -1,0 +1,218 @@
+import time
+
+fn test_parse_format_rejects_trailing_input() {
+	for suffix in ['xyz', ' ', '\n', '0'] {
+		time.parse_format('2024-07-15${suffix}', 'YYYY-MM-DD') or {
+			assert err.msg().contains('extra text: ${suffix}')
+			continue
+		}
+		assert false, 'trailing input ${suffix} must be rejected'
+	}
+}
+
+fn test_parse_format_consumes_literals_and_complete_input() {
+	t := time.parse_format('2024-07-15--', 'YYYY-MM-DD--')!
+	assert t.year == 2024 && t.month == 7 && t.day == 15
+	assert time.parse_format('2024', 'YYYY')!.year == 2024
+	time.parse_format('2024', '') or {
+		assert err.msg().contains('extra text: 2024')
+		return
+	}
+	assert false, 'an empty format cannot consume nonempty input'
+}
+
+fn test_parse_format_day_31_defaults_to_january() {
+	for format in ['D', 'DD'] {
+		parsed := time.parse_format('31', format)!
+		assert parsed.month == 1 && parsed.day == 31
+	}
+	parsed := time.parse_format('2024 31', 'YYYY DD')!
+	assert parsed.year == 2024 && parsed.month == 1 && parsed.day == 31
+}
+
+fn test_parse_format_day_31_rejects_explicit_short_months() {
+	for month in [2, 4, 6, 9, 11] {
+		time.parse_format('2024-${month:02}-31', 'YYYY-MM-DD') or { continue }
+		assert false, 'month ${month} does not have 31 days'
+	}
+	for month in [1, 3, 5, 7, 8, 10, 12] {
+		assert time.parse_format('2024-${month:02}-31', 'YYYY-MM-DD')!.day == 31
+	}
+}
+
+fn test_parse_format_preserves_february_validation() {
+	assert time.parse_format('2024-02-29', 'YYYY-MM-DD')!.day == 29
+	time.parse_format('2023-02-29', 'YYYY-MM-DD') or { return }
+	assert false, 'February 29 needs a leap year'
+}
+
+fn test_parse_format_terminal_month_names() {
+	for i, month in time.long_months {
+		assert time.parse_format(month, 'MMMM')!.month == i + 1
+		assert time.parse_format(month[..3], 'MMM')!.month == i + 1
+		assert time.parse_format('2024 ${month}', 'YYYY MMMM')!.month == i + 1
+		assert time.parse_format('2024 ${month[..3]}', 'YYYY MMM')!.month == i + 1
+	}
+}
+
+fn test_parse_format_terminal_weekday_names() {
+	for day in time.long_days {
+		for format, name in {
+			'dddd': day
+			'ddd':  day[..3]
+			'dd':   day[..2]
+		} {
+			assert time.parse_format(name, format)!.day == 1
+			parsed := time.parse_format('2024-07-15 ${name}', 'YYYY-MM-DD ${format}')!
+			assert parsed.year == 2024 && parsed.month == 7 && parsed.day == 15
+		}
+	}
+}
+
+fn test_parse_format_rejects_incomplete_terminal_names() {
+	for name in ['Ju', 'Jux', 'Januar'] {
+		time.parse_format(name, 'MMMM') or { continue }
+		assert false, 'invalid month name ${name} must be rejected'
+	}
+	for format, name in {
+		'dddd': 'Monda'
+		'ddd':  'Mo'
+		'dd':   'M'
+	} {
+		time.parse_format(name, format) or { continue }
+		assert false, 'incomplete weekday name ${name} must be rejected'
+	}
+}
+
+fn test_parse_format_meridiem_hours() {
+	for hour in 1 .. 13 {
+		for marker in ['AM', 'PM', 'am', 'pm'] {
+			token := if marker in ['AM', 'PM'] { 'A' } else { 'a' }
+			expected := hour % 12 + if marker in ['PM', 'pm'] { 12 } else { 0 }
+			for hour_token in ['h', 'hh'] {
+				input_hour := if hour_token == 'hh' { '${hour:02}' } else { hour.str() }
+				parsed := time.parse_format('${input_hour}:30:45${marker}', '${hour_token}:mm:ss${token}')!
+				assert parsed.hour == expected && parsed.minute == 30 && parsed.second == 45
+			}
+		}
+	}
+}
+
+fn test_parse_format_meridiem_before_hour() {
+	assert time.parse_format('PM 02:30', 'A hh:mm')!.hour == 14
+	assert time.parse_format('am 12:00', 'a hh:mm')!.hour == 0
+}
+
+fn test_parse_format_rejects_invalid_meridiem() {
+	for input in ['12:00:00A', '12:00:00XM', '00:00:00AM', '13:00:00PM', '12:00:00am'] {
+		time.parse_format(input, 'hh:mm:ssA') or { continue }
+		assert false, 'invalid meridiem time ${input} must be rejected'
+	}
+	time.parse_format('12:00:00AM', 'hh:mm:ssa') or { return }
+	assert false, 'lowercase meridiem requires lowercase input'
+}
+
+fn test_parse_format_preserves_unmarked_hours() {
+	assert time.parse_format('00:00', 'hh:mm')!.hour == 0
+	assert time.parse_format('23:30', 'hh:mm')!.hour == 23
+}
+
+fn test_parse_unpadded_clock_round_trip() {
+	for clock in [[0, 0, 0], [3, 4, 5], [9, 9, 9], [10, 10, 10], [23, 40, 50], [23, 59, 59]] {
+		value := time.new(
+			year:   2024
+			month:  7
+			day:    15
+			hour:   clock[0]
+			minute: clock[1]
+			second: clock[2]
+		)
+		for layout in ['YYYY-MM-DD k:m:s', 'YYYY-MM-DD H:m:s', 'YYYY-MM-DD h:m:sA', 'YYYY-MM-DD k:mm:ss',
+			'YYYY-MM-DD HH:m:ss', 'YYYY-MM-DD HH:mm:s'] {
+			// custom_format uses 24 at midnight for k, while parse_format documents 0..23.
+			if clock[0] == 0 && layout.contains('k') {
+				continue
+			}
+			encoded := value.custom_format(layout)
+			decoded := time.parse_format(encoded, layout)!
+			assert decoded == value, '${layout}: ${encoded}'
+		}
+	}
+}
+
+fn test_unpadded_clock_accepts_leading_zero() {
+	value := time.parse_format('2024-07-15 03:04:05', 'YYYY-MM-DD k:m:s')!
+	assert value.hour == 3 && value.minute == 4 && value.second == 5
+	zero := time.parse_format('2024-07-15 0:0:0', 'YYYY-MM-DD k:m:s')!
+	assert zero.hour == 0 && zero.minute == 0 && zero.second == 0
+}
+
+fn test_unpadded_clock_rejects_invalid_values() {
+	for input in ['24:0:0', '0:60:0', '0:0:60', '123:0:0', '0:123:0', '0:0:123', ':0:0', '0::0',
+		'0:0:', 'x:0:0', '0:x:0', '0:0:x'] {
+		if value := time.parse_format(input, 'k:m:s') {
+			assert false, '${input}: ${value}'
+		}
+	}
+	for layout in ['kk:m:s', 'k:mm:s', 'k:m:ss'] {
+		if value := time.parse_format('3:4:5', layout) {
+			assert false, '${layout}: ${value}'
+		}
+	}
+}
+
+fn test_custom_format_pads_four_digit_years() {
+	for year, expected in {
+		0:     '0000'
+		1:     '0001'
+		9:     '0009'
+		99:    '0099'
+		100:   '0100'
+		999:   '0999'
+		1000:  '1000'
+		2024:  '2024'
+		9999:  '9999'
+		10000: '10000'
+	} {
+		t := time.Time{ year: year, month: 1, day: 1 }
+		assert t.custom_format('YYYY') == expected
+		assert t.custom_format('YYYY-MM-DD') == '${expected}-01-01'
+	}
+}
+
+fn test_custom_format_pads_last_two_year_digits() {
+	for year, expected in {
+		0:     '00'
+		1:     '01'
+		99:    '99'
+		100:   '00'
+		999:   '99'
+		2024:  '24'
+		12345: '45'
+	} {
+		assert time.Time{ year: year }.custom_format('YY') == expected
+	}
+}
+
+fn test_custom_format_small_year_roundtrip() {
+	for year in [0, 1, 100, 999] {
+		t := time.new(year: year, month: 1, day: 1)
+		assert time.parse_format(t.custom_format('YYYY-MM-DD'), 'YYYY-MM-DD')!.year == year
+	}
+}
+
+fn test_custom_format_preserves_negative_years() {
+	for year, expected in {
+		-1:     '-1|'
+		-99:    '-99|9'
+		-100:   '-100|00'
+		-999:   '-999|99'
+		-2024:  '-2024|02'
+		-99999: '-99999|99'
+	} {
+		t := time.Time{ year: year }
+		assert t.custom_format('YYYY|YY') == expected
+		assert t.custom_format('N YYYY|YY') == 'AD ${expected}'
+		assert t.custom_format('NN YYYY|YY') == 'Anno Domini ${expected}'
+	}
+}

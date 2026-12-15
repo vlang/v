@@ -4,6 +4,9 @@ fn test_optional_compiler_inherits_launcher_build_mode() {
 	for base_args in [ownership_compiler_build_args, ['-all-backends', '-gc', 'none']] {
 		args := optional_compiler_build_args(base_args, '')
 		msan := optional_compiler_build_args(base_args, 'sanitize-memory-clang')
+		// Other CI jobs build the helper inside a test's time limit.
+		ci := optional_compiler_build_args(base_args, 'tcc-linux')
+		assert ci == base_args
 		$if prod {
 			assert args == [...base_args, '-prod']
 			assert msan == [...args, '-cc', 'clang', '-parallel-cc', '-no-prod-options', '-cflags',
@@ -79,5 +82,8 @@ fn test_vlibc_reaches_driver_without_full_compiler_dispatch() {
 		] {
 			assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
 		}
+	}
+	$if skip_ppc64le ?|| skip_ssa ? {
+		assert full_compiler_is_required(['-b', 'ppc64le', 'main.v'])
 	}
 }

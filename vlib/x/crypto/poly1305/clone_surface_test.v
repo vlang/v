@@ -1,5 +1,6 @@
+module poly1305
+
 import encoding.hex
-import x.crypto.poly1305
 
 // Coverage for Poly1305.clone, which poly1305_test.v, usage_test.v and
 // custom.v never reach.
@@ -49,11 +50,11 @@ fn ladder_msg() []u8 {
 
 fn tag_of(msg []u8, key []u8) ![]u8 {
 	mut out := []u8{len: 16}
-	poly1305.create_tag(mut out, msg, key)!
+	create_tag(mut out, msg, key)!
 	return out
 }
 
-fn finish_of(mut po poly1305.Poly1305) []u8 {
+fn finish_of(mut po Poly1305) []u8 {
 	mut out := []u8{len: 16}
 	po.finish(mut out)
 	return out
@@ -61,7 +62,7 @@ fn finish_of(mut po poly1305.Poly1305) []u8 {
 
 fn test_poly1305_clone_of_fresh_instance() ! {
 	key := rfc8439_key()!
-	mut po := poly1305.new(key)!
+	mut po := new(key)!
 	mut cl := po.clone()
 
 	// Both are the tag of the empty message, which for that key is the s half
@@ -79,7 +80,7 @@ fn test_poly1305_clone_absorbs_from_the_fork() ! {
 	for n in [0, 1, 8, 15, 16, 17, 31, 32, 33, 64] {
 		full := tag_of(msg, key)!
 
-		mut po := poly1305.new(key)!
+		mut po := new(key)!
 		po.update(msg[..n])
 		mut cl := po.clone()
 		cl.update(msg[n..])
@@ -96,7 +97,7 @@ fn test_poly1305_clone_leaves_the_parent_intact() ! {
 	for n in [0, 1, 8, 15, 16, 17, 31, 32, 33, 64] {
 		full := tag_of(msg, key)!
 
-		mut po := poly1305.new(key)!
+		mut po := new(key)!
 		po.update(msg[..n])
 		_ := po.clone()
 		po.update(msg[n..])
@@ -112,7 +113,7 @@ fn test_poly1305_clone_converges_on_published_vector() ! {
 	msg := rfc8439_msg()
 
 	half := msg.len / 2
-	mut po := poly1305.new(key)!
+	mut po := new(key)!
 	po.update(msg[..half])
 	mut cl := po.clone()
 	cl.update(msg[half..])
@@ -127,7 +128,7 @@ fn test_poly1305_clone_preserves_verify() ! {
 	msg := ladder_msg()
 	tag := tag_of(msg, key)!
 
-	mut po := poly1305.new(key)!
+	mut po := new(key)!
 	po.update(msg)
 	mut cl := po.clone()
 	assert cl.verify(tag)
@@ -138,7 +139,7 @@ fn test_poly1305_clone_preserves_verify() ! {
 	// A wrong tag must not verify, whichever instance it is checked against.
 	mut bad := tag.clone()
 	bad[0] ^= 0xff
-	mut fresh := poly1305.new(key)!
+	mut fresh := new(key)!
 	fresh.update(msg)
 	assert !fresh.verify(bad)
 	fresh_clone := fresh.clone()
@@ -151,7 +152,7 @@ fn test_poly1305_clone_of_clone() ! {
 	key := ladder_key()!
 	msg := ladder_msg()
 
-	mut a := poly1305.new(key)!
+	mut a := new(key)!
 	a.update(msg[..8])
 	mut b := a.clone()
 	a.update(msg[8..16])
@@ -170,7 +171,7 @@ fn test_poly1305_clone_has_an_independent_buffer() ! {
 	for n in [0, 8, 16] {
 		full := tag_of(msg, key)!
 
-		mut po := poly1305.new(key)!
+		mut po := new(key)!
 		po.update(msg[..n])
 		mut cl := po.clone()
 		po.update(msg[n..])

@@ -63,16 +63,16 @@ fn send_deadline_probe(addr string, delay time.Duration, cancel chan bool) {
 }
 
 fn test_select_deadline_retries_chunks_and_preserves_unset_sentinels() ! {
+	chunk := $if windows { 5 * time.millisecond } $else { time.millisecond }
 	future := time.parse_iso8601('9999-12-31T23:59:59Z')!
 	for deadline in [time.Time{}, time.unix(0), future] {
 		mut listener := listen_udp('127.0.0.1:0')!
 		defer {
 			listener.close() or {}
 		}
-		delay := if deadline == future { 50 * time.millisecond } else { time.Duration(0) }
+		delay := if deadline == future { 10 * chunk } else { time.Duration(0) }
 		writer := spawn send_deadline_probe(listener.sock.address()!.str(), delay, chan bool{cap: 1})
-		ready := select_deadline_chunked(listener.sock.handle, .read, deadline,
-			5 * time.millisecond)!
+		ready := select_deadline_chunked(listener.sock.handle, .read, deadline, chunk)!
 		writer.wait()
 		assert ready
 		mut buf := []u8{len: 16}
@@ -86,10 +86,11 @@ fn test_select_deadline_chunks_still_expire_at_the_real_deadline() ! {
 	defer {
 		listener.close() or {}
 	}
+	chunk := $if windows { 5 * time.millisecond } $else { time.millisecond }
 	cancel := chan bool{cap: 1}
 	writer := spawn send_deadline_probe(listener.sock.address()!.str(), 50 * time.millisecond, cancel)
 	ready := select_deadline_chunked(listener.sock.handle, .read,
-		time.now().add(20 * time.millisecond), 5 * time.millisecond) or {
+		time.now().add(4 * chunk), chunk) or {
 		assert err.code() == err_timed_out.code()
 		false
 	}
