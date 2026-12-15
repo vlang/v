@@ -42,7 +42,7 @@ const folded_copy_home = 50
 // An aggregate passed from a local without an intervening write.
 const local_copy_home = 51
 
-// A call result consumed only by the initialization of a new local.
+// A call or load consumed only by the initialization of a new local.
 const init_copy_home = 52
 
 // Constant string descriptors used exclusively as direct call arguments.
@@ -278,8 +278,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			// also need their operands intact while using x14-x16 as scratch.
 			if instr.op in [.call, .call_indirect, .call_sret] && !g.array_get_is_inline(instr) {
 				g.ra_clobbers << 2 * pos
-			} else if instr.op in [.atomic_load, .atomic_store, .atomic_xchg, .atomic_add, .atomic_sub,
-				.cmpxchg] {
+			} else if instr.op in [.atomic_xchg, .atomic_add, .atomic_sub, .cmpxchg] {
 				g.ra_clobbers << 2 * pos - 1
 				g.ra_clobbers << 2 * pos + 1
 			}
@@ -518,8 +517,8 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	return g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
 }
 
-// initializes_local recognizes call, alloca, store. The destination has no
-// address before the call and the store is the only use of its result.
+// initializes_local recognizes a call or load followed by alloca and store.
+// The new slot can double as the temporary result when the store is its only use.
 fn (g &Gen) initializes_local(id int, ids []ssa.ValueID, i int) bool {
 	slot := g.m.values[ids[i + 1]]
 	next := g.m.values[ids[i + 2]]
@@ -540,6 +539,9 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 	user := g.m.values[ids[end]]
 	if user.kind != .instruction || src.kind == .string_literal { return none }
 	consumer := g.m.instrs[user.index]
+	if consumer.op == .store && end == start + 2 && g.initializes_local(id, ids, start) {
+		return init_copy_home
+	}
 	if consumer.op == .ret && end == start + 1 && g.is_large_struct_type(load.typ)
 		&& load.typ == g.cur_func_ret_type {
 		size := g.m.type_size(load.typ)
@@ -644,7 +646,8 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 				g.ra_list[index].folded_home = 1
 			}
 		}
-		if instr.op == .br {
+		if instr.op == .br || (instr.op == .select && i == 0 && g.scalar_select(instr)
+			&& operand_id != instr.operands[1] && operand_id != instr.operands[2]) {
 			g.ra_list[index].branch_use = true
 		} else if g.ra_list[index].uses == 1 && ((instr.op == .load && i == 0)
 			|| (instr.op == .store && i == 1 && instr.operands[0] != operand_id)) {
@@ -937,8 +940,10 @@ fn instruction_writes_rd(word u32) bool {
 		// add, sub, and, orr, eor, mul, variable shifts, div, csel/cset,
 		// sign and zero extends
 		0x8b, 0xcb, 0x0b, 0x4b, 0x8a, 0xaa, 0xca, 0x9b, 0x9a, 0x93, 0x53, 0xd3, 0x91, 0xd1 { true }
-		// Logical immediates share their top byte with move-wide instructions.
-		0x92, 0xb2, 0xd2 { word & (1 << 23) == 0 }
+		// MOVZ and MOVN define all bits. MOVK (0xf2) needs its original destination.
+		0x92, 0xb2, 0xd2 { true }
+		// LDAR writes its low five-bit destination.
+		0x08, 0x48, 0x88, 0xc8 { word & 0x3ffffc00 == 0x08dffc00 }
 		// ldr x, w, h, b (unsigned offset)
 		0xf9 { word & (1 << 22) != 0 }
 		// Include sign-extending loads. Only opc=00 is a store here.
