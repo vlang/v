@@ -3,26 +3,28 @@ module io
 // ShortReader returns at most 2 bytes per read call, exercising the
 // short-read looping of read_exact.
 struct ShortReader {
+	data string
 mut:
-	data []u8
+	pos int
 }
 
 fn (mut r ShortReader) read(mut buf []u8) !int {
-	if r.data.len == 0 {
+	if r.pos == r.data.len {
 		return Eof{}
 	}
 	want := if buf.len < 2 { buf.len } else { 2 }
-	n := if r.data.len < want { r.data.len } else { want }
+	remaining := r.data.len - r.pos
+	n := if remaining < want { remaining } else { want }
 	for i in 0 .. n {
-		buf[i] = r.data[i]
+		buf[i] = r.data[r.pos + i]
 	}
-	r.data = r.data[n..]
+	r.pos += n
 	return n
 }
 
 fn test_read_exact_fills_across_short_reads() {
 	mut r := ShortReader{
-		data: 'hello world'.bytes()
+		data: 'hello world'
 	}
 	mut buf := []u8{len: 11}
 	read_exact(mut r, mut buf)!
@@ -31,7 +33,7 @@ fn test_read_exact_fills_across_short_reads() {
 
 fn test_read_exact_errors_on_short_stream() {
 	mut r := ShortReader{
-		data: 'hi'.bytes()
+		data: 'hi'
 	}
 	mut buf := []u8{len: 5}
 	read_exact(mut r, mut buf) or {
@@ -43,21 +45,22 @@ fn test_read_exact_errors_on_short_stream() {
 
 fn test_read_exact_empty_buffer_succeeds() {
 	mut r := ShortReader{
-		data: 'hi'.bytes()
+		data: 'hi'
 	}
 	mut buf := []u8{len: 0}
 	read_exact(mut r, mut buf)!
-	assert r.data.len == 2, 'empty read must not consume input'
+	assert r.pos == 0, 'empty read must not consume input'
 }
 
 struct ExactCountReader {
-mut:
 	counts []int
+mut:
+	pos int
 }
 
-fn (mut r ExactCountReader) read(mut buf []u8) !int {
-	n := r.counts[0]
-	r.counts.delete(0)
+fn (mut r ExactCountReader) read(mut _ []u8) !int {
+	n := r.counts[r.pos]
+	r.pos++
 	return n
 }
 

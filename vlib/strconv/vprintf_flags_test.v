@@ -1,4 +1,5 @@
 import strconv
+import math
 
 fn test_space_flag_stands_for_the_sign_of_a_non_negative_number() {
 	unsafe {
@@ -107,12 +108,12 @@ fn test_hex_keeps_all_64_bits_only_with_a_long_length_field() {
 
 fn test_char_is_written_as_utf8() {
 	unsafe {
-		assert strconv.v_sprintf('%c', rune(233)).bytes() == [u8(0xc3), 0xa9]
+		assert strconv.v_sprintf('%c', rune(233)) == '\xc3\xa9'
 		assert strconv.v_sprintf('%c', rune(233)) == 'é'
 		assert strconv.v_sprintf('%c', `é`) == 'é'
-		assert strconv.v_sprintf('%c', `€`).bytes() == [u8(0xe2), 0x82, 0xac]
+		assert strconv.v_sprintf('%c', `€`) == '\xe2\x82\xac'
 		assert strconv.v_sprintf('%c', `€`) == '€'
-		assert strconv.v_sprintf('%c', `😀`).bytes() == [u8(0xf0), 0x9f, 0x98, 0x80]
+		assert strconv.v_sprintf('%c', `😀`) == '\xf0\x9f\x98\x80'
 		assert strconv.v_sprintf('%c', `😀`) == '😀'
 		assert strconv.v_sprintf('[%c%c%c%c]', `a`, `é`, `€`, `😀`) == '[aé€😀]'
 		r := `ñ`
@@ -129,7 +130,7 @@ fn test_char_takes_a_rune_or_a_byte() {
 		assert strconv.v_sprintf('%c', b) == 'z'
 		assert strconv.v_sprintf('%c', 'hello'[1]) == 'e'
 		assert strconv.v_sprintf('%c%c|%c', u8(97), `b`, 99) == 'ab|c'
-		assert strconv.v_sprintf('%c', u8(0)).bytes() == [u8(0)]
+		assert strconv.v_sprintf('%c', u8(0)) == '\x00'
 		// a byte is a code point too, never a part of an UTF-8 sequence
 		assert strconv.v_sprintf('%c', u8(233)) == 'é'
 	}
@@ -137,13 +138,13 @@ fn test_char_takes_a_rune_or_a_byte() {
 
 fn test_char_that_is_not_a_code_point_is_replaced() {
 	unsafe {
-		replacement := [u8(0xef), 0xbf, 0xbd] // U+FFFD
-		assert strconv.v_sprintf('%c', 0x110000).bytes() == replacement
-		assert strconv.v_sprintf('%c', 0xd800).bytes() == replacement
-		assert strconv.v_sprintf('%c', 0xdfff).bytes() == replacement
-		assert strconv.v_sprintf('%c', -1).bytes() == replacement
-		assert strconv.v_sprintf('%c', 0xd7ff).bytes() == [u8(0xed), 0x9f, 0xbf]
-		assert strconv.v_sprintf('%c', 0x10ffff).bytes() == [u8(0xf4), 0x8f, 0xbf, 0xbf]
+		replacement := '\xef\xbf\xbd' // U+FFFD
+		assert strconv.v_sprintf('%c', 0x110000) == replacement
+		assert strconv.v_sprintf('%c', 0xd800) == replacement
+		assert strconv.v_sprintf('%c', 0xdfff) == replacement
+		assert strconv.v_sprintf('%c', -1) == replacement
+		assert strconv.v_sprintf('%c', 0xd7ff) == '\xed\x9f\xbf'
+		assert strconv.v_sprintf('%c', 0x10ffff) == '\xf4\x8f\xbf\xbf'
 	}
 }
 
@@ -187,14 +188,14 @@ fn test_string_precision() {
 fn test_string_precision_counts_runes() {
 	unsafe {
 		assert strconv.v_sprintf('%.2s', 'héllo') == 'hé'
-		assert strconv.v_sprintf('%.2s', 'héllo').bytes() == [u8(`h`), 0xc3, 0xa9]
+		assert strconv.v_sprintf('%.2s', 'héllo') == '\x68\xc3\xa9'
 		assert strconv.v_sprintf('%.3s', '日本語テキスト') == '日本語'
 		assert strconv.v_sprintf('%.1s', '😀😀') == '😀'
 		assert strconv.v_sprintf('%.9s', 'héllo') == 'héllo'
 		assert strconv.v_sprintf('[%5.2s]', 'héllo') == '[   hé]'
 		assert strconv.v_sprintf('[%-5.2s]', 'héllo') == '[hé   ]'
 		// a sequence that is cut short by the end of the string, is not read past that end
-		assert strconv.v_sprintf('%.2s', 'a\xe6').bytes() == [u8(`a`), 0xe6]
+		assert strconv.v_sprintf('%.2s', 'a\xe6') == '\x61\xe6'
 	}
 }
 
@@ -256,4 +257,133 @@ fn test_space_flag_preserves_a_single_negative_zero_sign() {
 		assert strconv.v_sprintf('[% 010.2f]', -0.0) == '[-000000.00]'
 		assert strconv.v_sprintf('% f % e % g', 0.0, 0.0, 0.0) == ' 0.000000  0.000000e+00  0'
 	}
+}
+
+struct SignedZeroCase {
+	format string
+	pos    string // expected for +0.0
+	neg    string // expected for -0.0
+}
+
+// The expected strings are the output of C's `printf` for the same format and value.
+const signed_zero_cases = [
+	SignedZeroCase{'%e', '0.000000e+00', '-0.000000e+00'},
+	SignedZeroCase{'%.0e', '0e+00', '-0e+00'},
+	SignedZeroCase{'%.2e', '0.00e+00', '-0.00e+00'},
+	SignedZeroCase{'%10.2e', '  0.00e+00', ' -0.00e+00'},
+	SignedZeroCase{'%-10.2e', '0.00e+00  ', '-0.00e+00 '},
+	SignedZeroCase{'%+e', '+0.000000e+00', '-0.000000e+00'},
+	SignedZeroCase{'%+.2e', '+0.00e+00', '-0.00e+00'},
+	SignedZeroCase{'%010.2e', '000.00e+00', '-00.00e+00'},
+	SignedZeroCase{'%E', '0.000000E+00', '-0.000000E+00'},
+	SignedZeroCase{'%.0E', '0E+00', '-0E+00'},
+	SignedZeroCase{'%.2E', '0.00E+00', '-0.00E+00'},
+	SignedZeroCase{'%10.2E', '  0.00E+00', ' -0.00E+00'},
+	SignedZeroCase{'%-10.2E', '0.00E+00  ', '-0.00E+00 '},
+	SignedZeroCase{'%+E', '+0.000000E+00', '-0.000000E+00'},
+	SignedZeroCase{'%+.2E', '+0.00E+00', '-0.00E+00'},
+	SignedZeroCase{'%010.2E', '000.00E+00', '-00.00E+00'},
+	SignedZeroCase{'%f', '0.000000', '-0.000000'},
+	SignedZeroCase{'%.0f', '0', '-0'},
+	SignedZeroCase{'%.2f', '0.00', '-0.00'},
+	SignedZeroCase{'%10.2f', '      0.00', '     -0.00'},
+	SignedZeroCase{'%-10.2f', '0.00      ', '-0.00     '},
+	SignedZeroCase{'%+f', '+0.000000', '-0.000000'},
+	SignedZeroCase{'%+.2f', '+0.00', '-0.00'},
+	SignedZeroCase{'%010.2f', '0000000.00', '-000000.00'},
+	SignedZeroCase{'%F', '0.000000', '-0.000000'},
+	SignedZeroCase{'%.0F', '0', '-0'},
+	SignedZeroCase{'%.2F', '0.00', '-0.00'},
+	SignedZeroCase{'%10.2F', '      0.00', '     -0.00'},
+	SignedZeroCase{'%-10.2F', '0.00      ', '-0.00     '},
+	SignedZeroCase{'%+F', '+0.000000', '-0.000000'},
+	SignedZeroCase{'%+.2F', '+0.00', '-0.00'},
+	SignedZeroCase{'%010.2F', '0000000.00', '-000000.00'},
+	SignedZeroCase{'%g', '0', '-0'},
+	SignedZeroCase{'%.0g', '0', '-0'},
+	SignedZeroCase{'%.2g', '0', '-0'},
+	SignedZeroCase{'%10.2g', '         0', '        -0'},
+	SignedZeroCase{'%-10.2g', '0         ', '-0        '},
+	SignedZeroCase{'%+g', '+0', '-0'},
+	SignedZeroCase{'%+.2g', '+0', '-0'},
+	SignedZeroCase{'%010.2g', '0000000000', '-000000000'},
+	SignedZeroCase{'%G', '0', '-0'},
+	SignedZeroCase{'%.0G', '0', '-0'},
+	SignedZeroCase{'%.2G', '0', '-0'},
+	SignedZeroCase{'%10.2G', '         0', '        -0'},
+	SignedZeroCase{'%-10.2G', '0         ', '-0        '},
+	SignedZeroCase{'%+G', '+0', '-0'},
+	SignedZeroCase{'%+.2G', '+0', '-0'},
+	SignedZeroCase{'%010.2G', '0000000000', '-000000000'},
+]
+
+fn test_v_sprintf_signed_zero() {
+	pos_zero := 0.0
+	neg_zero := -0.0
+	assert !math.signbit(pos_zero)
+	assert math.signbit(neg_zero)
+	for c in signed_zero_cases {
+		assert unsafe { strconv.v_sprintf(c.format, pos_zero) } == c.pos, '`${c.format}` of +0.0'
+		assert unsafe { strconv.v_sprintf(c.format, neg_zero) } == c.neg, '`${c.format}` of -0.0'
+	}
+}
+
+// sprintf3 formats `x` three times, for a format with three float verbs.
+fn sprintf3(format string, x f64) string {
+	return unsafe { strconv.v_sprintf(format, x, x, x) }
+}
+
+fn test_v_sprintf_negative_zero_from_other_sources() {
+	from_bits := math.f64_from_bits(u64(0x8000_0000_0000_0000))
+	assert sprintf3('%f %e %g', from_bits) == '-0.000000 -0.000000e+00 -0'
+	assert sprintf3('[%5.1f|%-8.1e|%+g]', from_bits) == '[ -0.0|-0.0e+00|-0]'
+	assert sprintf3('%.1f %.1e %g', math.copysign(0.0, -1.0)) == '-0.0 -0.0e+00 -0'
+	// a negative product that underflows keeps its sign
+	tiny := -1e-200
+	underflow := tiny * 1e-200
+	assert underflow == 0.0
+	assert sprintf3('%f %e %g', underflow) == '-0.000000 -0.000000e+00 -0'
+	// an f32 is promoted to f64 with its sign
+	single := f32(-0.0)
+	assert unsafe { strconv.v_sprintf('%.2f %.2e %g', single, single, single) } == '-0.00 -0.00e+00 -0'
+}
+
+fn test_v_sprintf_sign_of_other_values_is_unchanged() {
+	assert sprintf3('%f %e %g', 1.5) == '1.500000 1.500000e+00 1.5'
+	assert sprintf3('%f %e %g', -1.5) == '-1.500000 -1.500000e+00 -1.5'
+	assert sprintf3('%+.1f %+.1e %+g', 1.5) == '+1.5 +1.5e+00 +1.5'
+	assert sprintf3('%+.1f %+.1e %+g', -1.5) == '-1.5 -1.5e+00 -1.5'
+	assert unsafe { strconv.v_sprintf('[%08.2f] [%010.2e]', -1.5, -1.5) } == '[-0001.50] [-01.50e+00]'
+	// a negative value that rounds to zero keeps its sign too
+	assert unsafe { strconv.v_sprintf('%.2f', -0.001) } == '-0.00'
+	assert unsafe { strconv.v_sprintf('%.2f', 0.001) } == '0.00'
+	// `%g` still switches to the scientific notation for small and large values
+	assert unsafe { strconv.v_sprintf('%g %g', 1e-7, -1e-7) } == '1e-07 -1e-07'
+	assert unsafe { strconv.v_sprintf('%g %g', 1e10, -1e10) } == '1e+10 -1e+10'
+}
+
+fn test_v_sprintf_nan_has_the_sign_of_its_sign_bit() {
+	nan := math.nan()
+	assert !math.signbit(nan)
+	assert sprintf3('%f %e %g', nan) == 'nan nan nan'
+}
+
+fn test_format_fl_and_format_es_write_the_sign_passed_in_the_params() {
+	neg_zero := -0.0
+	assert strconv.format_fl(neg_zero, strconv.BF_param{ len1: 2, positive: false }) == '-0.00'
+	assert strconv.format_es(neg_zero, strconv.BF_param{ len1: 2, positive: false }) == '-0.00e+00'
+	assert strconv.format_fl_old(neg_zero, strconv.BF_param{ len1: 2, positive: false }) == '-0.00'
+}
+
+fn test_format_fl_old_does_not_leak_negative_zero_into_unsigned_digits() {
+	negative_zero := math.f64_from_bits(u64(0x8000_0000_0000_0000))
+	assert strconv.format_fl_old(negative_zero, strconv.BF_param{ len1: 2, positive: true }) == '0.00'
+	assert strconv.format_fl_old(negative_zero, strconv.BF_param{ len1: 2, positive: true, sign_flag: true }) == '+0.00'
+}
+
+fn test_v_sprintf_negative_nan_keeps_one_sign() {
+	negative_nan := math.f64_from_bits(u64(0xfff8_0000_0000_0001))
+	assert math.signbit(negative_nan)
+	assert sprintf3('%f %e %g', negative_nan) == '-nan -nan -nan'
+	assert sprintf3('%+f %+e %+g', negative_nan) == '-nan -nan -nan'
 }
