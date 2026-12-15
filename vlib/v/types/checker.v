@@ -23359,15 +23359,19 @@ fn comptime_cond_name_char(ch u8) bool {
 	return ch.is_letter() || ch.is_digit() || ch == `_`
 }
 
+fn (mut tc TypeChecker) check_comptime_static_children(node flat.Node, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
+	for i in 0 .. node.children_count {
+		tc.check_comptime_static_body(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
+	}
+}
+
 fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
 	node := *(tc.checked_node(id) or { return })
 	if node.kind == .block {
 		// Locals registered while walking this block (declarations whose RHS
 		// references the loop var) must not leak past it.
 		tc.push_scope()
-		for i in 0 .. node.children_count {
-			tc.check_comptime_static_body(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
-		}
+		tc.check_comptime_static_children(node, var_name, loop_kind, field_cases, value_cases)
 		tc.pop_scope()
 		return
 	}
@@ -23417,9 +23421,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 		return
 	}
 	if node.kind in [.expr_stmt, .return_stmt] {
-		for i in 0 .. node.children_count {
-			tc.check_comptime_static_body(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
-		}
+		tc.check_comptime_static_children(node, var_name, loop_kind, field_cases, value_cases)
 		return
 	}
 	if node.kind == .comptime_if && loop_kind == 'variants'
@@ -23460,9 +23462,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 	}
 	if node.kind == .for_stmt {
 		tc.push_scope()
-		for i in 0 .. node.children_count {
-			tc.check_comptime_static_body(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
-		}
+		tc.check_comptime_static_children(node, var_name, loop_kind, field_cases, value_cases)
 		tc.pop_scope()
 		return
 	}

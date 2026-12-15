@@ -74,9 +74,7 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 		return
 	}
 	if !field_cases.known {
-		for i in 0 .. node.children_count {
-			tc.check_comptime_static_body(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
-		}
+		tc.check_comptime_static_children(node, var_name, loop_kind, field_cases, value_cases)
 		return
 	}
 	mut then_cases := []ComptimeStaticFieldCase{}
@@ -127,9 +125,7 @@ fn (mut tc TypeChecker) check_comptime_static_metadata_if(node flat.Node, var_na
 
 fn (mut tc TypeChecker) check_comptime_static_value_metadata_if(node flat.Node, var_name string, loop_kind string, field_cases ComptimeStaticFieldCases, value_cases ComptimeStaticValueCases) {
 	if !value_cases.known {
-		for i in 0 .. node.children_count {
-			tc.check_comptime_static_body(tc.a.child(&node, i), var_name, loop_kind, field_cases, value_cases)
-		}
+		tc.check_comptime_static_children(node, var_name, loop_kind, field_cases, value_cases)
 		return
 	}
 	mut check_then := false
@@ -5678,9 +5674,7 @@ fn (tc &TypeChecker) interface_cast_is_readonly_receiver(id flat.NodeId, child_i
 		if stmt.kind == .return_stmt {
 			returns++
 		}
-		for i in 0 .. stmt.children_count {
-			stack << tc.a.child(stmt, i)
-		}
+		stack << tc.a.children_of(stmt)
 	}
 	return returns == 1
 }
@@ -13396,10 +13390,7 @@ fn (mut tc TypeChecker) check_sql_bulk_pointer_arrays(id flat.NodeId, node flat.
 fn (tc &TypeChecker) sql_ident_is_pointer_array(name string) bool {
 	typ := tc.cur_scope.lookup_id(flat.source_type_id(name)) or { return false }
 	clean := unalias_type(typ)
-	if clean is Array {
-		return unalias_type(clean.elem_type) is Pointer
-	}
-	return false
+	return clean is Array && unalias_type(clean.elem_type) is Pointer
 }
 
 fn (mut tc TypeChecker) check_sql_like_operands(id flat.NodeId, node flat.Node, tokens []string) {
@@ -14187,9 +14178,7 @@ fn (tc &TypeChecker) fn_literal_body_uses_ident(node flat.Node, name string) boo
 		if child.kind == .ident && child.value == name {
 			return true
 		}
-		for i in 0 .. child.children_count {
-			stack << tc.a.child(child, i)
-		}
+		stack << tc.a.children_of(child)
 	}
 	return false
 }
@@ -14228,10 +14217,7 @@ fn (mut tc TypeChecker) check_invalid_fn_literal_generic_calls(node flat.Node, g
 }
 
 fn (mut tc TypeChecker) check_generic_fn_literal_capture_types(node flat.Node) {
-	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		stack << tc.a.child(&node, i)
-	}
+	mut stack := tc.a.children_of(&node).clone()
 	for stack.len > 0 {
 		id := stack.pop()
 		child := tc.a.node(id)
@@ -14272,9 +14258,7 @@ fn (mut tc TypeChecker) check_generic_fn_literal_capture_types(node flat.Node) {
 			}
 			continue
 		}
-		for i in 0 .. child.children_count {
-			stack << tc.a.child(child, i)
-		}
+		stack << tc.a.children_of(child)
 	}
 }
 
@@ -14315,9 +14299,7 @@ fn (mut tc TypeChecker) record_invalid_comptime_for_type(decl VisibleMutationFnD
 			tc.record_error_at(.unknown_type, '\$for expects a type name or variable name to be used here, but ${generic_name} is not a type or variable name', id, pos)
 			return true
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 	return false
 }

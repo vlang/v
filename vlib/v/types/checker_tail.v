@@ -3413,10 +3413,7 @@ fn (tc &TypeChecker) multi_expr_tail_return_compat_supported(expr_id flat.NodeId
 	if node.kind in [.if_expr, .match_stmt] {
 		return true
 	}
-	if node.kind == .expr_stmt && node.children_count > 0 {
-		return tc.multi_expr_tail_return_compat_supported(tc.a.child(&node, 0))
-	}
-	return false
+	return node.kind == .expr_stmt && node.children_count > 0 && tc.multi_expr_tail_return_compat_supported(tc.a.child(&node, 0))
 }
 
 fn (tc &TypeChecker) result_return_uses_multi_tail(expr_id flat.NodeId, expected &Type) bool {
@@ -3437,10 +3434,7 @@ fn tuple_tail_return_type_allows_lowering(typ &Type) bool {
 	if typ is ArrayFixed || typ is Struct {
 		return true
 	}
-	if typ is Alias {
-		return tuple_tail_return_type_allows_lowering(typ.base_type)
-	}
-	return false
+	return typ is Alias && tuple_tail_return_type_allows_lowering(typ.base_type)
 }
 
 fn (tc &TypeChecker) tuple_tail_return_error(expr_id flat.NodeId, expected []Type) ?string {
@@ -3785,10 +3779,7 @@ fn c_pointer_to_voidptr_arg_compatible(actual &Type, expected &Type) bool {
 	if clean_actual !is Pointer {
 		return false
 	}
-	if clean_expected is Pointer {
-		return fn_param_is_voidptr_type(clean_expected.base_type)
-	}
-	return false
+	return clean_expected is Pointer && fn_param_is_voidptr_type(clean_expected.base_type)
 }
 
 fn pointer_value_base_can_match(typ &Type) bool {
@@ -5667,9 +5658,7 @@ fn (mut tc TypeChecker) check_generic_fn_chained_bare_struct_method_inference(no
 				has_receiver: true
 			})
 		}
-		for i in 0 .. child.children_count {
-			stack << tc.a.child(child, i)
-		}
+		stack << tc.a.children_of(child)
 	}
 }
 
@@ -5698,8 +5687,7 @@ fn (tc &TypeChecker) chained_bare_struct_call_uses_open_param(call flat.Node) bo
 	if !known_method {
 		return false
 	}
-	mut stack := []flat.NodeId{}
-	stack << tc.a.children_of(receiver)
+	mut stack := tc.a.children_of(receiver).clone()
 	for stack.len > 0 {
 		id := stack.pop()
 		child := tc.a.node(id)
@@ -6252,10 +6240,7 @@ fn (tc &TypeChecker) instantiated_generic_decl_expr_type(id flat.NodeId, decl fl
 
 fn (mut tc TypeChecker) check_instantiated_generic_as_casts(info CallInfo, instantiation GenericCompileErrorInstantiation) {
 	fn_node := tc.a.node(instantiation.decl_id)
-	mut stack := []flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		stack << tc.a.child(fn_node, i)
-	}
+	mut stack := tc.a.children_of(fn_node).clone()
 	for stack.len > 0 {
 		node_id := stack.pop()
 		node := tc.a.node(node_id)
@@ -6277,9 +6262,7 @@ fn (mut tc TypeChecker) check_instantiated_generic_as_casts(info CallInfo, insta
 		if node.kind in [.fn_literal, .lambda_expr] {
 			continue
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 }
 
@@ -6291,10 +6274,7 @@ fn (mut tc TypeChecker) check_instantiated_generic_noinit_structs(call_id flat.N
 			declaration_module = tc.file_modules[source_file.name] or { '' }
 		}
 	}
-	mut stack := []flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		stack << tc.a.child(fn_node, i)
-	}
+	mut stack := tc.a.children_of(fn_node).clone()
 	for stack.len > 0 {
 		node_id := stack.pop()
 		node := tc.a.node(node_id)
@@ -6319,9 +6299,7 @@ fn (mut tc TypeChecker) check_instantiated_generic_noinit_structs(call_id flat.N
 				}
 			}
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 }
 
@@ -6547,9 +6525,7 @@ fn (mut tc TypeChecker) scan_local_declarations(fn_id flat.NodeId, range_lo int,
 		if current.kind in [.fn_literal, .lambda_expr] {
 			continue
 		}
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
+		stack << tc.a.children_of(current)
 	}
 }
 
@@ -6640,9 +6616,7 @@ fn (tc &TypeChecker) local_decl_rhs_before(name string, use_id flat.NodeId) ?fla
 		if current.kind in [.fn_literal, .lambda_expr] {
 			continue
 		}
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
+		stack << tc.a.children_of(current)
 	}
 	if best_id != flat.empty_node {
 		return best_id
@@ -12700,9 +12674,7 @@ fn (mut tc TypeChecker) prepare_array_map_callee_storage_sources(fn_id flat.Node
 				maps_array = true
 			}
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(&node, i)
-		}
+		stack << tc.a.children_of(&node)
 	}
 	if !maps_array {
 		return
@@ -14160,10 +14132,7 @@ fn (tc &TypeChecker) selector_is_shared_arg(node flat.Node) bool {
 		tc.cached_expr_type(base_id) or { tc.resolve_type(base_id) }
 	}
 	clean := unalias_and_unwrap_pointer_type(base_type)
-	if clean is Struct {
-		return tc.struct_field_is_shared(clean.source_type_id(), node.value)
-	}
-	return false
+	return clean is Struct && tc.struct_field_is_shared(clean.source_type_id(), node.value)
 }
 
 fn (tc &TypeChecker) selector_has_shared_elements(node flat.Node) bool {
@@ -14175,10 +14144,7 @@ fn (tc &TypeChecker) selector_has_shared_elements(node flat.Node) bool {
 		tc.cached_expr_type(base_id) or { tc.resolve_type(base_id) }
 	}
 	clean := unalias_and_unwrap_pointer_type(base_type)
-	if clean is Struct {
-		return tc.struct_field_has_shared_elements(clean.source_type_id(), node.value)
-	}
-	return false
+	return clean is Struct && tc.struct_field_has_shared_elements(clean.source_type_id(), node.value)
 }
 
 // struct_field_is_shared checks shared storage using the field owner spelling ID.
@@ -17273,10 +17239,7 @@ fn enum_from_input_arg_compatible(typ &Type) bool {
 
 fn (tc &TypeChecker) shared_arg_pointer_compatible(actual &Type, expected &Type) bool {
 	clean := unalias_type(actual)
-	if clean is Pointer {
-		return tc.type_compatible(clean.base_type, expected)
-	}
-	return false
+	return clean is Pointer && tc.type_compatible(clean.base_type, expected)
 }
 
 fn (tc &TypeChecker) unresolved_array_dsl_call_name(node flat.Node) string {
@@ -17468,10 +17431,7 @@ fn (tc &TypeChecker) c_scalar_byte_literal_arg(id flat.NodeId) bool {
 	if node.kind == .char_literal {
 		return c_literal_is_single_byte(node.value)
 	}
-	if node.kind == .paren && node.children_count > 0 {
-		return tc.c_scalar_byte_literal_arg(tc.a.child(&node, 0))
-	}
-	return false
+	return node.kind == .paren && node.children_count > 0 && tc.c_scalar_byte_literal_arg(tc.a.child(&node, 0))
 }
 
 fn c_literal_is_single_byte(value string) bool {
@@ -17525,10 +17485,7 @@ fn (tc &TypeChecker) c_literal_arg(id flat.NodeId) bool {
 	if node.kind == .char_literal {
 		return node.value.starts_with('c:')
 	}
-	if node.kind == .paren && node.children_count > 0 {
-		return tc.c_literal_arg(tc.a.child(&node, 0))
-	}
-	return false
+	return node.kind == .paren && node.children_count > 0 && tc.c_literal_arg(tc.a.child(&node, 0))
 }
 
 fn voidptr_arg_compatible(expected &Type, actual &Type) bool {
@@ -17541,10 +17498,7 @@ fn voidptr_arg_type_passes_direct(typ &Type) bool {
 }
 
 fn variadic_elem_accepts_any(typ &Type) bool {
-	if typ is Pointer {
-		return typ.base_type is Void
-	}
-	return false
+	return typ is Pointer && typ.base_type is Void
 }
 
 fn variadic_any_arg_has_value(typ &Type) bool {
@@ -18802,10 +18756,7 @@ fn (tc &TypeChecker) is_params_struct_type(typ &Type) bool {
 	// A `&Cfg` param (pointer to an `@[params]` struct, e.g. `audio.setup(desc
 	// &C.saudio_desc)`) is still optional: a zero-arg or `key: value` call
 	// constructs a default and passes its address, matching v1.
-	if typ is Pointer {
-		return tc.is_params_struct_type(typ.base_type)
-	}
-	return false
+	return typ is Pointer && tc.is_params_struct_type(typ.base_type)
 }
 
 // call_arg_needs_array_dsl_scope updates call arg needs array dsl scope state for TypeChecker.
@@ -19142,10 +19093,7 @@ fn (tc &TypeChecker) receiver_compatible(actual &Type, expected &Type) bool {
 		}
 		return expected.base_type !is Pointer && tc.type_compatible(actual, expected.base_type)
 	}
-	if actual is Pointer {
-		return tc.pointer_base_value_compatible(actual.base_type, expected)
-	}
-	return false
+	return actual is Pointer && tc.pointer_base_value_compatible(actual.base_type, expected)
 }
 
 // call_arg_embeds_expected reports whether the argument type `actual` (a struct, or a
@@ -20457,17 +20405,11 @@ fn inferred_contextual_if_type(a Type, b Type) ?Type {
 }
 
 fn is_option_void_type(typ &Type) bool {
-	if typ is OptionType {
-		return typ.base_type is Void
-	}
-	return false
+	return typ is OptionType && typ.base_type is Void
 }
 
 fn is_result_void_type(typ &Type) bool {
-	if typ is ResultType {
-		return typ.base_type is Void
-	}
-	return false
+	return typ is ResultType && typ.base_type is Void
 }
 
 fn optional_if_type_from_value(value Type) ?Type {
@@ -20541,11 +20483,6 @@ fn fixed_array_elem_type(arr ArrayFixed) Type {
 // map_value_type supports map value type handling for types.
 fn map_value_type(m Map) Type {
 	return *m.value_type
-}
-
-// pointer_base_type supports pointer base type handling for types.
-fn pointer_base_type(p Pointer) Type {
-	return *p.base_type
 }
 
 // fn_param_type supports fn param type handling for types.
@@ -21690,10 +21627,7 @@ fn (tc &TypeChecker) if_branch_error_has_result_context(a &Type, b &Type) bool {
 	if is_ierror_type(a) {
 		return b !is Void && !is_ierror_type(b)
 	}
-	if is_ierror_type(b) {
-		return a !is Void && !is_ierror_type(a)
-	}
-	return false
+	return is_ierror_type(b) && a !is Void && !is_ierror_type(a)
 }
 
 // match_branch_error_value_mix reports whether unifying `expected` (from the
@@ -21708,10 +21642,7 @@ fn (tc &TypeChecker) match_branch_error_value_mix(expected Type, actual Type) bo
 	if is_ierror_type(clean_expected) {
 		return match_branch_tail_is_concrete_value(clean_actual)
 	}
-	if is_ierror_type(clean_actual) {
-		return match_branch_tail_is_concrete_value(clean_expected)
-	}
-	return false
+	return is_ierror_type(clean_actual) && match_branch_tail_is_concrete_value(clean_expected)
 }
 
 // match_branch_tail_is_concrete_value reports whether a branch tail type is a

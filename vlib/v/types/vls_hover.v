@@ -601,10 +601,7 @@ fn (tc &TypeChecker) vls_local_named_type(fn_node flat.Node, name string) ?Type 
 // no shadowing: they all stand for one binding.
 fn (tc &TypeChecker) vls_idents_named(fn_node flat.Node, name string) []flat.NodeId {
 	mut found := []flat.NodeId{}
-	mut stack := []flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		stack << tc.a.child(&fn_node, i)
-	}
+	mut stack := tc.a.children_of(&fn_node).clone()
 	for stack.len > 0 {
 		id := stack.pop()
 		if !tc.valid_node_id(id) {
@@ -614,9 +611,7 @@ fn (tc &TypeChecker) vls_idents_named(fn_node flat.Node, name string) []flat.Nod
 		if node.kind == .ident && node.value == name {
 			found << id
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 	return found
 }

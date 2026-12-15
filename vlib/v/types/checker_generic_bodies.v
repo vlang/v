@@ -493,8 +493,7 @@ fn (tc &TypeChecker) comptime_conditions_on(node flat.Node, param u32, names []u
 	// The locals whose values come from the type parameters, `y := x`.
 	dependent := tc.type_param_dependent_names(node, name_set)
 	mut conditions := []string{}
-	mut stack := []flat.NodeId{}
-	stack << tc.a.children_of(&node)
+	mut stack := tc.a.children_of(&node).clone()
 	for stack.len > 0 {
 		id := stack.pop()
 		current := tc.checked_node(id) or { continue }
@@ -1125,9 +1124,7 @@ fn (tc &TypeChecker) type_param_dependent_names(fn_node flat.Node, params map[u3
 				}
 				else {}
 			}
-			for i in 0 .. node.children_count {
-				stack << tc.a.child(node, i)
-			}
+			stack << tc.a.children_of(node)
 		}
 		if !changed {
 			break

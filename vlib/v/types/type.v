@@ -546,10 +546,7 @@ pub fn unsigned_shift_result_type(t Type) Type {
 // is_float reports whether is float applies in types.
 @[inline]
 pub fn (t &Type) is_float() bool {
-	if t is Primitive {
-		return t.props.has(.float)
-	}
-	return false
+	return t is Primitive && t.props.has(.float)
 }
 
 // name returns name data for Type.

@@ -2806,10 +2806,7 @@ fn (tc &TypeChecker) recursive_str_mutation_is_noop(rhs_id flat.NodeId, op flat.
 		.right_shift_assign, .right_shift_unsigned_assign] {
 		return numeric_literal_is_zero(node.value)
 	}
-	if op in [.mul_assign, .div_assign, .power_assign] {
-		return numeric_literal_is_one(node.value)
-	}
-	return false
+	return op in [.mul_assign, .div_assign, .power_assign] && numeric_literal_is_one(node.value)
 }
 
 fn numeric_literal_is_one(value string) bool {
@@ -3126,9 +3123,7 @@ fn (tc &TypeChecker) recursive_str_returned_params(decl flat.Node) ?[]RecursiveS
 			}
 			continue
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 	if returned.len > 0 {
 		return returned

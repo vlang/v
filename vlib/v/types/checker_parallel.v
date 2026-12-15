@@ -5116,9 +5116,7 @@ fn (mut tc TypeChecker) record_unused_fn_vars(node flat.Node) {
 				candidate_names[lhs.value] = true
 			}
 		}
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
+		stack << tc.a.children_of(current)
 	}
 	if candidates.len == 0 {
 		return
@@ -5252,9 +5250,7 @@ fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
 				}
 			}
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 	stack.clear()
 	tc.push_fn_body_children(&fn_node, mut stack)
@@ -5285,9 +5281,7 @@ fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
 				}
 			}
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 }
 
@@ -5679,9 +5673,7 @@ fn (tc &TypeChecker) fn_body_reflects_param_type(node flat.Node, param_type_id u
 		if child.kind == .comptime_if && comptime_cond_mentions_type(child.value, flat.source_type_name(param_type_id)) {
 			return true
 		}
-		for i in 0 .. child.children_count {
-			stack << tc.a.child(child, i)
-		}
+		stack << tc.a.children_of(child)
 	}
 	return false
 }
@@ -5733,9 +5725,7 @@ fn (mut tc TypeChecker) record_unused_fn_labels(node flat.Node) {
 				used[label] = true
 			}
 		}
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
+		stack << tc.a.children_of(current)
 	}
 	labels.sort(a < b)
 	for label_id in labels {
@@ -5862,9 +5852,7 @@ fn (tc &TypeChecker) fn_body_uses_ident(node flat.Node, name string) bool {
 			&& string_interp_format_uses_ident(child.typ_text(), name) {
 			return true
 		}
-		for i in 0 .. child.children_count {
-			stack << tc.a.child(child, i)
-		}
+		stack << tc.a.children_of(child)
 	}
 	return false
 }
