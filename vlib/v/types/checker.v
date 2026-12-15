@@ -20180,15 +20180,7 @@ fn (tc &TypeChecker) struct_field_type_pos(field flat.Node) token.Pos {
 	if !field.pos.is_valid() || field.typ == 0 {
 		return field.pos
 	}
-	source := tc.source_for_file(field.pos.id) or { return field.pos }
-	start := int_max(0, int_min(field.pos.offset, source.len))
-	end := int_max(start, int_min(field.pos.end, source.len))
-	if start >= end {
-		return field.pos
-	}
-	relative := source[start..end].index(field.typ_text()) or { return field.pos }
-	type_start := start + relative
-	return token.new_span(field.pos.id, type_start, type_start + field.typ_text().len)
+	return tc.source_part_pos(field.pos, '', field.typ_text())
 }
 
 fn (tc &TypeChecker) struct_field_declaration_pos(field flat.Node) token.Pos {
@@ -22264,7 +22256,7 @@ fn (mut tc TypeChecker) check_comptime_for_global_shadowing(id flat.NodeId, node
 	if parts.len != 2 || parts[0].len == 0 || !tc.global_names[parts[0]] {
 		return
 	}
-	tc.record_global_shadow_error_at(id, parts[0], tc.comptime_for_variable_pos(node, parts[0]))
+	tc.record_global_shadow_error_at(id, parts[0], tc.source_part_pos(node.pos, '\$for ', parts[0]))
 }
 
 fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.Node) {
@@ -22300,7 +22292,7 @@ fn (mut tc TypeChecker) check_comptime_for_members(_id flat.NodeId, node flat.No
 	}
 	if !is_regular_v_test_file(tc.cur_file)
 		&& !tc.comptime_subtree_references_var(body_id, parts[0]) {
-		tc.record_warning_at(.unknown_ident, 'unused variable: `${parts[0]}`', _id, tc.comptime_for_variable_pos(node, parts[0]))
+		tc.record_warning_at(.unknown_ident, 'unused variable: `${parts[0]}`', _id, tc.source_part_pos(node.pos, '\$for ', parts[0]))
 	}
 	if tc.check_comptime_for_source_type(_id, node) {
 		return
@@ -22609,27 +22601,19 @@ fn (mut tc TypeChecker) check_comptime_selectors_outside_loop(id flat.NodeId, lo
 	}
 }
 
-fn (tc &TypeChecker) comptime_for_variable_pos(node flat.Node, var_name string) token.Pos {
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	if relative := source[start..end].index('\$for ${var_name}') {
-		var_start := start + relative + '\$for '.len
-		return token.new_span(node.pos.id, var_start, var_start + var_name.len)
+fn (tc &TypeChecker) source_part_pos(pos token.Pos, prefix string, part string) token.Pos {
+	text, start := tc.source_view(pos) or { return pos }
+	needle := if prefix.len == 0 { part } else { prefix + part }
+	if needle.len == 0 {
+		return pos
 	}
-	return node.pos
+	relative := text.index(needle) or { return pos }
+	offset := start + relative + prefix.len
+	return token.new_span(pos.id, offset, offset + part.len)
 }
 
 fn (tc &TypeChecker) comptime_for_source_pos(node flat.Node) token.Pos {
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	needle := ' in ${node.typ_text()}'
-	if relative := source[start..end].index(needle) {
-		source_start := start + relative + ' in '.len
-		return token.new_span(node.pos.id, source_start, source_start + node.typ_text().len)
-	}
-	return node.pos
+	return tc.source_part_pos(node.pos, ' in ', node.typ_text())
 }
 
 fn (mut tc TypeChecker) check_comptime_reflection_condition_types(id flat.NodeId, loop_var string) {
@@ -22650,7 +22634,7 @@ fn (mut tc TypeChecker) check_comptime_reflection_condition_types(id flat.NodeId
 			typ := node.value[type_start..type_end]
 			if typ.len > 0 && !typ.starts_with('\$') && !typ.starts_with('${loop_var}.')
 				&& !tc.comptime_reflection_condition_type_known(flat.source_type_id(typ)) {
-				tc.record_error_at(.unknown_type, 'unknown type `${typ}`', id, tc.comptime_condition_type_pos(*node, typ))
+				tc.record_error_at(.unknown_type, 'unknown type `${typ}`', id, tc.source_part_pos(node.pos, 'is ', typ))
 			}
 			offset = int_max(type_end, type_start + 1)
 		}
@@ -22687,18 +22671,6 @@ fn (tc &TypeChecker) comptime_reflection_condition_type_known(typ_id u32) bool {
 			&& tc.comptime_reflection_condition_type_known(syntax.bracket_base())
 	}
 	return tc.type_name_known(clean_id)
-}
-
-fn (tc &TypeChecker) comptime_condition_type_pos(node flat.Node, typ string) token.Pos {
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	needle := 'is ${typ}'
-	if relative := source[start..end].index(needle) {
-		type_start := start + relative + 'is '.len
-		return token.new_span(node.pos.id, type_start, type_start + typ.len)
-	}
-	return node.pos
 }
 
 // Attribute member validation walks every expression, including initializers and

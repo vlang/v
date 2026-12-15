@@ -5242,8 +5242,8 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			first_variant_source_id := tc.concrete_sum_variant_name(clean_init_type.source_type_id(), variants[0])
 
 			if first_struct := struct_type_from_type(unalias_type(tc.parse_type(first_variant_source_id))) {
-				for diagnostic_index, missing in tc.missing_reference_struct_fields(first_struct.source_type_id(),
-					map[string]bool{}, []u32{}) {
+				for diagnostic_index, missing in tc.missing_struct_fields(first_struct.source_type_id(),
+					map[string]bool{}, []u32{}, false, true).references {
 					message := if missing.has_part {
 						'reference field `${missing.path}` must be initialized (part of struct `${missing.owner_text()}`)'
 					} else {
@@ -6393,21 +6393,36 @@ fn struct_decl_field_init_name(field &flat.Node, is_embed bool) string {
 	return flat.source_type_name(flat.source_type_syntax(base_id).unqualified())
 }
 
-fn (tc &TypeChecker) missing_reference_struct_fields(struct_name_id u32, supplied map[string]bool, path_ids []u32) []MissingReferenceField {
+struct MissingStructFields {
+mut:
+	required   []string
+	references []MissingReferenceField
+}
+
+fn (tc &TypeChecker) missing_required_struct_fields(struct_name_id u32, supplied map[string]bool, path_ids []u32) []string {
+	return tc.missing_struct_fields(struct_name_id, supplied, path_ids, true, false).required
+}
+
+fn (tc &TypeChecker) missing_struct_fields(struct_name_id u32, supplied map[string]bool, path_ids []u32, check_required bool, check_references bool) MissingStructFields {
+	required := check_required && (tc.has_required_fields || tc.required_fields_ast_nodes != tc.a.nodes.len)
+	if !required && !check_references {
+		return MissingStructFields{}
+	}
 	clean_name_id := trimmed_source_type_id(struct_name_id)
 	if clean_name_id == 0 || clean_name_id in path_ids || path_ids.len >= 16 {
-		return []MissingReferenceField{}
+		return MissingStructFields{}
 	}
-	decl := tc.source_struct_decl_for_name(clean_name_id) or { return []MissingReferenceField{} }
-	if decl.value.starts_with('C.') || comma_attr_text_has(decl.typ_text(), 'c_anon') {
-		return []MissingReferenceField{}
+	decl := tc.source_struct_decl_for_name(clean_name_id) or { return MissingStructFields{} }
+	references := check_references && !decl.value.starts_with('C.') && !comma_attr_text_has(decl.typ_text(), 'c_anon')
+	if !required && !references {
+		return MissingStructFields{}
 	}
 	display_name := decl.value.all_after_last('.')
 	mut embed_supplied := map[string]bool{}
 	mut embed_supplied_ready := false
 	mut next_path := path_ids.clone()
 	next_path << clean_name_id
-	mut missing := []MissingReferenceField{}
+	mut missing := MissingStructFields{}
 	for i in 0 .. decl.children_count {
 		field := tc.child_of_kind(&decl, i, .field_decl) or { continue }
 		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
@@ -6416,7 +6431,10 @@ fn (tc &TypeChecker) missing_reference_struct_fields(struct_name_id u32, supplie
 		})
 		is_embed := source_field_decl_is_embed(field, field_type_id)
 		init_name := struct_decl_field_init_name(field, is_embed)
-		if field_type is Pointer {
+		if required && struct_field_has_attr(*field, 'required') && init_name !in supplied {
+			missing.required << '${display_name}.${field.value}'
+		}
+		if references && field_type is Pointer {
 			if tc.struct_field_has_shared_elements(clean_name_id, field.value) {
 				continue
 			}
@@ -6443,20 +6461,15 @@ fn (tc &TypeChecker) missing_reference_struct_fields(struct_name_id u32, supplie
 				}
 			}
 			if field.children_count == 0 && init_name !in supplied {
-				missing << MissingReferenceField{
+				missing.references << MissingReferenceField{
 					path:  '${display_name}.${field.value}'
 					owner: flat.source_type_id(display_name)
 				}
 			}
 			continue
 		}
-		if field_type !is Struct || field.children_count > 0 {
-			continue
-		}
-		if init_name in supplied {
-			// An explicitly initialized field is checked on its own, and an embedded
-			// struct literal reports its own missing reference fields. Re-checking the
-			// embedded struct here would duplicate those diagnostics at the outer literal.
+		// Explicit initializers report missing fields at their own literal.
+		if field_type !is Struct || field.children_count > 0 || init_name in supplied {
 			continue
 		}
 		if is_embed && !embed_supplied_ready {
@@ -6468,20 +6481,31 @@ fn (tc &TypeChecker) missing_reference_struct_fields(struct_name_id u32, supplie
 		} else {
 			map[string]bool{}
 		}
-		child_missing := tc.missing_reference_struct_fields(field_type.source_type_id(), child_supplied, next_path)
-		for nested in child_missing {
+		child := tc.missing_struct_fields(field_type.source_type_id(), child_supplied, next_path, required, references)
+		if is_embed {
+			for nested in child.required {
+				outer := '${display_name}.${nested.all_after_last('.')}'
+				if outer !in missing.required {
+					missing.required << outer
+				}
+				missing.required << nested
+			}
+		} else {
+			missing.required << child.required
+		}
+		for nested in child.references {
 			suffix := nested.path.all_after('.')
 			outer_path := if is_embed {
 				'${display_name}.${suffix}'
 			} else {
 				'${display_name}.${field.value}.${suffix}'
 			}
-			missing << MissingReferenceField{
+			missing.references << MissingReferenceField{
 				path:     outer_path
 				owner:    nested.owner
 				has_part: !is_embed
 			}
-			missing << nested
+			missing.references << nested
 		}
 	}
 	return missing
@@ -6601,121 +6625,52 @@ fn (mut tc TypeChecker) check_struct_init_shape(id flat.NodeId, node flat.Node, 
 }
 
 fn (mut tc TypeChecker) check_uninitialized_struct_fields(id flat.NodeId, node flat.Node, init_type_id u32, init_name_id u32, supplied_fields map[string]bool, specialized bool) {
-	for missing in tc.missing_required_struct_fields(init_name_id, supplied_fields, []u32{}) {
-		tc.record_struct_init_error(specialized, .assignment_mismatch, 'field `${missing}` must be initialized', id, tc.struct_init_head_pos(node))
-	}
-	mut seen_missing_references := map[string]bool{}
 	// Match V1's generic recheck behavior: a concrete generic struct literal can
 	// acquire pointer fields only after substituting its type arguments, so those
 	// fields retain their zero/default initialization unless explicitly supplied.
-	if !flat.source_type_shape(init_type_id).has(.bracketed) && !tc.node_is_in_translated_file(id) {
-		for diagnostic_index, missing in tc.missing_reference_struct_fields(init_name_id, supplied_fields, []u32{}) {
-			if seen_missing_references[missing.path] {
-				continue
-			}
-			seen_missing_references[missing.path] = true
-			message := if missing.has_part {
-				'reference field `${missing.path}` must be initialized (part of struct `${missing.owner_text()}`)'
-			} else {
-				'reference field `${missing.path}` must be initialized'
-			}
-			if specialized {
-				tc.record_transform_error(id, tc.struct_init_head_pos(node), message)
-			} else {
-				tc.record_ordered_error_at(.assignment_mismatch, message, id,
-					tc.struct_init_head_pos(node), diagnostic_index + 1)
-			}
-		}
+	references := !flat.source_type_shape(init_type_id).has(.bracketed) && !tc.node_is_in_translated_file(id)
+	fields := tc.missing_struct_fields(init_name_id, supplied_fields, []u32{}, true, references)
+	for missing in fields.required {
+		tc.record_struct_init_error(specialized, .assignment_mismatch, 'field `${missing}` must be initialized', id, tc.struct_init_head_pos(node))
 	}
-}
-
-fn (tc &TypeChecker) missing_required_struct_fields(struct_name_id u32, supplied map[string]bool, path_ids []u32) []string {
-	if !tc.has_required_fields && tc.required_fields_ast_nodes == tc.a.nodes.len {
-		return []string{}
-	}
-	clean_name_id := trimmed_source_type_id(struct_name_id)
-	if clean_name_id == 0 || clean_name_id in path_ids || path_ids.len >= 16 {
-		return []string{}
-	}
-	decl := tc.source_struct_decl_for_name(clean_name_id) or { return []string{} }
-	display_name := decl.value.all_after_last('.')
-	mut embed_supplied := map[string]bool{}
-	mut embed_supplied_ready := false
-	mut next_path := path_ids.clone()
-	next_path << clean_name_id
-	mut missing := []string{}
-	for i in 0 .. decl.children_count {
-		field := tc.child_of_kind(&decl, i, .field_decl) or { continue }
-		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
-		is_embed := source_field_decl_is_embed(field, field_type_id)
-		init_name := struct_decl_field_init_name(field, is_embed)
-		if struct_field_has_attr(*field, 'required') && init_name !in supplied {
-			missing << '${display_name}.${field.value}'
-		}
-		field_type := unalias_type(tc.struct_field_type(clean_name_id, field.value) or {
-			*tc.parse_type(field_type_id)
-		})
-		if field_type !is Struct || field.children_count > 0 {
+	mut seen_missing_references := map[string]bool{}
+	for diagnostic_index, missing in fields.references {
+		if seen_missing_references[missing.path] {
 			continue
 		}
-		if init_name in supplied {
-			// An explicitly initialized field is checked on its own, and an embedded
-			// struct literal reports its own missing required fields. Re-checking the
-			// embedded struct here would duplicate those diagnostics at the outer literal.
-			continue
-		}
-		if is_embed && !embed_supplied_ready {
-			embed_supplied = tc.supplied_fields_for_embeds(decl, supplied)
-			embed_supplied_ready = true
-		}
-		child_supplied := if is_embed {
-			embed_supplied
+		seen_missing_references[missing.path] = true
+		message := if missing.has_part {
+			'reference field `${missing.path}` must be initialized (part of struct `${missing.owner_text()}`)'
 		} else {
-			map[string]bool{}
+			'reference field `${missing.path}` must be initialized'
 		}
-		child_missing := tc.missing_required_struct_fields(field_type.source_type_id(), child_supplied, next_path)
-		if is_embed {
-			for nested in child_missing {
-				leaf := nested.all_after_last('.')
-				outer := '${display_name}.${leaf}'
-				if outer !in missing {
-					missing << outer
-				}
-				missing << nested
-			}
+		if specialized {
+			tc.record_transform_error(id, tc.struct_init_head_pos(node), message)
 		} else {
-			missing << child_missing
+			tc.record_ordered_error_at(.assignment_mismatch, message, id,
+				tc.struct_init_head_pos(node), diagnostic_index + 1)
 		}
 	}
-	return missing
 }
 
 fn (tc &TypeChecker) struct_init_head_pos(node flat.Node) token.Pos {
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	if start < end {
-		if relative := source[start..end].index('{') {
-			mut head_end := start + relative + 1
-			if head_end < end && source[head_end] == `}` {
-				head_end++
-			}
-			return token.new_span(node.pos.id, start, head_end)
-		}
+	text, start := tc.source_view(node.pos) or { return node.pos }
+	relative := text.index('{') or { return node.pos }
+	mut head_end := relative + 1
+	if head_end < text.len && text[head_end] == `}` {
+		head_end++
 	}
-	return node.pos
+	return token.new_span(node.pos.id, start, start + head_end)
 }
 
 fn (tc &TypeChecker) unknown_qualified_struct_init_pos(node flat.Node) token.Pos {
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
+	text, start := tc.source_view(node.pos) or { return node.pos }
 	// Only the type name holds the module qualifier; the field values and generic
 	// arguments after it can contain dots of their own (`baz.Foo{bar.MyData{}}`).
-	type_name := source[start..end].all_before('{').all_before('[')
+	type_name := text.all_before('{').all_before('[')
 	dot := type_name.last_index_u8(`.`)
 	if dot >= 0 {
-		return token.new_span(node.pos.id, start + dot + 1, end)
+		return token.new_span(node.pos.id, start + dot + 1, start + text.len)
 	}
 	return node.pos
 }

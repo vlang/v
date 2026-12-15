@@ -331,59 +331,44 @@ fn (tc &TypeChecker) node_is_c_source(id flat.NodeId) bool {
 	return file.name.ends_with('.c.v')
 }
 
-// node_source_starts_with reports whether the node's source span, after
-// skipping leading whitespace, starts with prefix — the in-place equivalent of
-// source_text_for_node(id).starts_with(prefix), without the span substr copy
-// (this runs for every `&x` prefix expression and unsafe-argument check).
+// Return the untrimmed source span and its absolute start. Missing source and
+// an empty span have different fallbacks in the caller.
+fn (tc &TypeChecker) source_view(pos token.Pos) ?(string, int) {
+	source := tc.source_for_file(pos.id) or { return none }
+	start := int_max(0, int_min(pos.offset, source.len))
+	end := int_max(start, int_min(pos.end, source.len))
+	// Both bounds are clamped. The checker owns the backing file for this view.
+	return unsafe { source.substr_unsafe(start, end) }, start
+}
+
 fn (tc &TypeChecker) node_source_starts_with(id flat.NodeId, prefix string) bool {
-	node := *(tc.checked_node(id) or { return ''.starts_with(prefix) })
-	source := tc.source_for_file(node.pos.id) or { return node.value.starts_with(prefix) }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	if end <= start {
+	node := tc.checked_node(id) or { return ''.starts_with(prefix) }
+	text, _ := tc.source_view(node.pos) or { return node.value.starts_with(prefix) }
+	if text.len == 0 {
 		return node.value.starts_with(prefix)
 	}
-	mut i := start
-	for i < end && source[i] in [` `, `\t`, `\n`, `\r`] {
+	mut i := 0
+	for i < text.len && text[i] in [` `, `\t`, `\n`, `\r`] {
 		i++
 	}
-	if end - i < prefix.len {
+	if text.len - i < prefix.len {
 		return false
 	}
 	for j in 0 .. prefix.len {
-		if unsafe { source.str[i + j] != prefix.str[j] } {
+		if text[i + j] != prefix[j] {
 			return false
 		}
 	}
 	return true
 }
 
-// node_source_contains reports whether the node's source span contains needle,
-// scanning the file text in place: substr-copying a large span (a match
-// statement can cover thousands of lines) per query multiplies into megabytes.
-// The span is not trimmed; a needle match in leading/trailing whitespace is
-// impossible for identifier-like needles.
 fn (tc &TypeChecker) node_source_contains(id flat.NodeId, needle string) bool {
-	if needle == '' || !tc.valid_node_id(id) {
+	if needle == '' {
 		return false
 	}
-	node := tc.a.nodes[int(id)]
-	source := tc.source_for_file(node.pos.id) or { return node.value.contains(needle) }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	if end - start < needle.len {
-		return false
-	}
-	for i := start; i <= end - needle.len; i++ {
-		mut j := 0
-		for j < needle.len && unsafe { source.str[i + j] == needle.str[j] } {
-			j++
-		}
-		if j == needle.len {
-			return true
-		}
-	}
-	return false
+	node := tc.checked_node(id) or { return false }
+	text, _ := tc.source_view(node.pos) or { return node.value.contains(needle) }
+	return text.contains(needle)
 }
 
 fn (mut tc TypeChecker) check_import_symbol_conflict(id flat.NodeId, name string) {
@@ -4435,24 +4420,38 @@ fn (mut tc TypeChecker) check_compile_diagnostic(id flat.NodeId, node &flat.Node
 			return
 		}
 	}
-	mut message := if node.children_count > 1 { tc.a.child_node(node, 1).value } else { '' }
-	if message.len == 0 {
-		message = match name {
-			'__v_compile_error' { 'compile-time error' }
-			'__v_compile_notice' { 'compile-time notice' }
-			else { 'compile-time warning' }
-		}
-	}
+	message := tc.compile_diagnostic_message(node, name)
 	if is_error {
 		if !tc.has_type_error(.compile_error, message, id) {
 			tc.record_error_unfiltered(.compile_error, message, id)
 		}
-	} else if !tc.has_type_notice(.compile_error, message, id) {
-		if name == '__v_compile_notice' {
-			tc.record_notice_at(.compile_error, message, id, node.pos)
-		} else {
-			tc.record_warning_at(.compile_error, message, id, node.pos)
+	} else {
+		tc.report_compile_warning(id, node.pos, message, name == '__v_compile_notice')
+	}
+}
+
+fn (tc &TypeChecker) compile_diagnostic_message(node &flat.Node, name string) string {
+	if node.children_count > 1 {
+		message := tc.a.child_node(node, 1).value
+		if message.len > 0 {
+			return message
 		}
+	}
+	return match name {
+		'__v_compile_error' { 'compile-time error' }
+		'__v_compile_notice' { 'compile-time notice' }
+		else { 'compile-time warning' }
+	}
+}
+
+fn (mut tc TypeChecker) report_compile_warning(id flat.NodeId, pos token.Pos, message string, is_notice bool) {
+	if tc.has_type_notice(.compile_error, message, id) {
+		return
+	}
+	if is_notice {
+		tc.record_notice_at(.compile_error, message, id, pos)
+	} else {
+		tc.record_warning_at(.compile_error, message, id, pos)
 	}
 }
 
@@ -5946,45 +5945,17 @@ struct GenericCompileErrorInstantiation {
 	symbol_types   flat.TypeTextBindings
 }
 
-struct InstantiatedCompileWarning {
-	message   string
-	node      flat.NodeId
-	pos       token.Pos
-	is_notice bool
-}
-
 // Reuse the immutable binding while the walks leave diagnostics unchanged.
 // An error can affect resolution of invalid expressions, so retain fresh
 // instantiation queries for the remaining walks after one is reported.
 fn (mut tc TypeChecker) check_instantiated_generic_diagnostics(call_id flat.NodeId, call flat.Node, info CallInfo) {
-	instantiation := tc.generic_compile_error_instantiation(call, info) or { return }
+	mut instantiation := tc.generic_compile_error_instantiation(call, info) or { return }
 	error_count := tc.errors.len
 	tc.check_instantiated_generic_as_casts(info, instantiation)
-	if tc.errors.len != error_count {
-		tc.check_instantiated_generic_diagnostics_after_error(call_id, call, info, 1)
-		return
-	}
-	tc.check_instantiated_generic_noinit_structs(call_id, info, instantiation)
-	if tc.errors.len != error_count {
-		tc.check_instantiated_generic_diagnostics_after_error(call_id, call, info, 2)
-		return
-	}
-	tc.check_instantiated_generic_ordering_ops(call, info, instantiation)
-	if tc.errors.len != error_count {
-		tc.check_instantiated_generic_diagnostics_after_error(call_id, call, info, 3)
-		return
-	}
-	tc.check_instantiated_generic_compile_errors(call_id, call, instantiation)
-	if tc.errors.len != error_count {
-		tc.check_instantiated_generic_diagnostics_after_error(call_id, call, info, 4)
-		return
-	}
-	tc.check_instantiated_generic_compile_warnings(instantiation)
-}
-
-fn (mut tc TypeChecker) check_instantiated_generic_diagnostics_after_error(call_id flat.NodeId, call flat.Node, info CallInfo, first int) {
-	for index in first .. 5 {
-		instantiation := tc.generic_compile_error_instantiation(call, info) or { continue }
+	for index in 1 .. 5 {
+		if tc.errors.len != error_count {
+			instantiation = tc.generic_compile_error_instantiation(call, info) or { continue }
+		}
 		match index {
 			1 { tc.check_instantiated_generic_noinit_structs(call_id, info, instantiation) }
 			2 { tc.check_instantiated_generic_ordering_ops(call, info, instantiation) }
@@ -5996,9 +5967,10 @@ fn (mut tc TypeChecker) check_instantiated_generic_diagnostics_after_error(call_
 }
 
 fn (mut tc TypeChecker) check_instantiated_generic_compile_errors(call_id flat.NodeId, call flat.Node, instantiation GenericCompileErrorInstantiation) {
-	mut messages := []string{}
-	tc.collect_instantiated_compile_errors(instantiation.decl_id, instantiation, mut messages)
-	for message in messages {
+	mut calls := []flat.NodeId{}
+	tc.collect_instantiated_diagnostics(instantiation.decl_id, instantiation, true, mut calls)
+	for id in calls {
+		message := tc.compile_diagnostic_message(tc.a.node(id), '__v_compile_error')
 		if !tc.has_type_error(.compile_error, message, call_id) {
 			tc.record_error_at(.compile_error, message, call_id, call.pos)
 		}
@@ -6006,16 +5978,12 @@ fn (mut tc TypeChecker) check_instantiated_generic_compile_errors(call_id flat.N
 }
 
 fn (mut tc TypeChecker) check_instantiated_generic_compile_warnings(instantiation GenericCompileErrorInstantiation) {
-	mut warnings := []InstantiatedCompileWarning{}
-	tc.collect_instantiated_compile_warnings(instantiation.decl_id, instantiation, mut warnings)
-	for warning in warnings {
-		if !tc.has_type_notice(.compile_error, warning.message, warning.node) {
-			if warning.is_notice {
-				tc.record_notice_at(.compile_error, warning.message, warning.node, warning.pos)
-			} else {
-				tc.record_warning_at(.compile_error, warning.message, warning.node, warning.pos)
-			}
-		}
+	mut calls := []flat.NodeId{}
+	tc.collect_instantiated_diagnostics(instantiation.decl_id, instantiation, false, mut calls)
+	for id in calls {
+		node := tc.a.node(id)
+		tc.report_compile_warning(id, node.pos, tc.instantiated_compile_warning_message(id, instantiation),
+			tc.a.child_node(node, 0).value == '__v_compile_notice')
 	}
 }
 
@@ -6233,69 +6201,35 @@ fn (tc &TypeChecker) instantiated_comptime_branch(node &flat.Node, instantiation
 	return tc.a.child(node, index)
 }
 
-fn (mut tc TypeChecker) collect_instantiated_compile_warnings(id flat.NodeId, instantiation GenericCompileErrorInstantiation, mut warnings []InstantiatedCompileWarning) {
+fn (tc &TypeChecker) collect_instantiated_diagnostics(id flat.NodeId, instantiation GenericCompileErrorInstantiation, errors bool, mut calls []flat.NodeId) {
 	node := tc.checked_node(id) or { return }
 	if node.kind == .comptime_if {
 		if branch := tc.instantiated_comptime_branch(node, instantiation) {
-			tc.collect_instantiated_compile_warnings(branch, instantiation, mut warnings)
+			tc.collect_instantiated_diagnostics(branch, instantiation, errors, mut calls)
 		}
 		return
 	}
 	if node.kind == .call && node.children_count > 0 {
 		callee := tc.a.child_node(node, 0)
-		if callee.kind == .ident && callee.value in ['__v_compile_warn', '__v_compile_notice'] {
-			message := tc.instantiated_compile_warning_message(id, instantiation)
-			if !warnings.any(it.node == id && it.message == message) {
-				warnings << InstantiatedCompileWarning{
-					message:   message
-					node:      id
-					pos:       node.pos
-					is_notice: callee.value == '__v_compile_notice'
-				}
-			}
-			return
-		}
-	}
-	if node.kind in [.fn_literal, .lambda_expr] && id != instantiation.decl_id {
-		return
-	}
-	for i in 0 .. node.children_count {
-		tc.collect_instantiated_compile_warnings(tc.a.child(node, i), instantiation, mut warnings)
-	}
-}
-
-fn (mut tc TypeChecker) collect_instantiated_compile_errors(id flat.NodeId, instantiation GenericCompileErrorInstantiation, mut messages []string) {
-	node := tc.checked_node(id) or { return }
-	if node.kind == .comptime_if {
-		if branch := tc.instantiated_comptime_branch(node, instantiation) {
-			tc.collect_instantiated_compile_errors(branch, instantiation, mut messages)
-		}
-		return
-	}
-	if node.kind == .call && node.children_count > 0 {
-		callee := tc.a.child_node(node, 0)
-		if callee.kind == .ident && callee.value == '__v_compile_error' {
-			message := if node.children_count > 1 {
-				arg := tc.a.child_node(node, 1)
-				if arg.value.len > 0 {
-					arg.value
-				} else {
-					'compile-time error'
-				}
+		if callee.kind == .ident {
+			selected := if errors {
+				callee.value == '__v_compile_error'
 			} else {
-				'compile-time error'
+				callee.value in ['__v_compile_warn', '__v_compile_notice']
 			}
-			if message !in messages {
-				messages << message
+			if selected {
+				if id !in calls {
+					calls << id
+				}
+				return
 			}
-			return
 		}
 	}
 	if node.kind in [.fn_literal, .lambda_expr] && id != instantiation.decl_id {
 		return
 	}
-	for i in 0 .. node.children_count {
-		tc.collect_instantiated_compile_errors(tc.a.child(node, i), instantiation, mut messages)
+	for child in tc.a.children_of(node) {
+		tc.collect_instantiated_diagnostics(child, instantiation, errors, mut calls)
 	}
 }
 

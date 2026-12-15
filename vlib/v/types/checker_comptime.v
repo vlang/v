@@ -3852,20 +3852,10 @@ fn (mut tc TypeChecker) check_array_literal_element_types(id flat.NodeId, node f
 }
 
 fn (tc &TypeChecker) fixed_array_value_list_pos(node flat.Node) token.Pos {
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	if start < end {
-		first := source[start..end].index('[') or { return node.pos }
-		after_first := start + first + 1
-		if after_first < end {
-			if second := source[after_first..end].index('[') {
-				value_start := after_first + second
-				return token.new_span(node.pos.id, value_start, end)
-			}
-		}
-	}
-	return node.pos
+	text, start := tc.source_view(node.pos) or { return node.pos }
+	first := text.index('[') or { return node.pos }
+	second := text.index_after('[', first + 1) or { return node.pos }
+	return token.new_span(node.pos.id, start + second, start + text.len)
 }
 
 fn (tc &TypeChecker) array_element_value_pos(id flat.NodeId) token.Pos {
@@ -3878,14 +3868,9 @@ fn (tc &TypeChecker) array_element_value_pos(id flat.NodeId) token.Pos {
 
 fn (tc &TypeChecker) index_suffix_diagnostic_pos(id flat.NodeId) token.Pos {
 	node := tc.checked_node(id) or { return token.Pos{} }
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	if relative := source[start..end].last_index('[') {
-		suffix_start := start + relative
-		return token.new_span(node.pos.id, suffix_start, end)
-	}
-	return node.pos
+	text, start := tc.source_view(node.pos) or { return node.pos }
+	relative := text.last_index('[') or { return node.pos }
+	return token.new_span(node.pos.id, start + relative, start + text.len)
 }
 
 fn (tc &TypeChecker) slice_expr_base_is_mutable(id flat.NodeId) bool {
@@ -8065,16 +8050,7 @@ fn (tc &TypeChecker) comptime_initializer_is_static_depth(id flat.NodeId, depth 
 }
 
 fn (tc &TypeChecker) comptime_condition_part_pos(node flat.Node, part string) token.Pos {
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	if part != '' {
-		if relative := source[start..end].index(part) {
-			part_start := start + relative
-			return token.new_span(node.pos.id, part_start, part_start + part.len)
-		}
-	}
-	return node.pos
+	return tc.source_part_pos(node.pos, '', part)
 }
 
 fn (tc &TypeChecker) mark_inactive_comptime_subtree(id flat.NodeId, mut inactive []bool) {
@@ -10575,15 +10551,9 @@ fn (mut tc TypeChecker) discard_unknown_type_errors_inside_node(node flat.Node) 
 }
 
 fn (tc &TypeChecker) array_init_head_pos(node flat.Node) token.Pos {
-	source := tc.source_for_file(node.pos.id) or { return node.pos }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	if start < end {
-		if relative := source[start..end].index('{') {
-			return token.new_span(node.pos.id, start, start + relative + 1)
-		}
-	}
-	return node.pos
+	text, start := tc.source_view(node.pos) or { return node.pos }
+	relative := text.index('{') or { return node.pos }
+	return token.new_span(node.pos.id, start, start + relative + 1)
 }
 
 // fixed_array_bound_type_diagnostic explains why the bound `bound` (spelling `bound_id`)
@@ -14289,10 +14259,7 @@ fn (mut tc TypeChecker) check_invalid_fn_literal_generic_calls(node flat.Node, g
 	if generic_params.len == 0 || !node.pos.is_valid() {
 		return
 	}
-	source := tc.source_for_file(node.pos.id) or { return }
-	start := int_max(0, int_min(node.pos.offset, source.len))
-	end := int_max(start, int_min(node.pos.end, source.len))
-	literal_source := source[start..end]
+	literal_source, _ := tc.source_view(node.pos) or { return }
 	for generic_name in generic_params {
 		needle := '[${generic_name}]'
 		mut search_start := 0
@@ -14399,10 +14366,8 @@ fn (mut tc TypeChecker) record_invalid_comptime_for_type(decl VisibleMutationFnD
 		id := stack.pop()
 		node := tc.a.node(id)
 		if node.kind == .comptime_for && node.typ != 0 {
-			source := tc.source_for_file(node.pos.id) or { return false }
-			start := int_max(0, int_min(node.pos.offset, source.len))
-			end := int_max(start, int_min(node.pos.end, source.len))
-			relative := source[start..end].index('${node.typ_text()}.') or { -1 }
+			text, start := tc.source_view(node.pos) or { return false }
+			relative := text.index('${node.typ_text()}.') or { -1 }
 			pos := if relative >= 0 {
 				token.new_span(node.pos.id, start + relative, start + relative + node.typ_text().len)
 			} else {
