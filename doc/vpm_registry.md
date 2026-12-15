@@ -214,7 +214,7 @@ replacing `index.json` underneath a running server has no effect until restart.
   deliberately excluded**, because `Change.occurred_at` is wall-clock time:
   including it would make an unchanged registry produce a different signature on
   every run, even though the metadata being signed had not moved. A test in
-  `registry_feed_test.v` asserts that a longer log leaves the signature
+  `registry_client_test.v` asserts that a longer log leaves the signature
   unchanged.
 - The signature is hex encoded, and is served at `GET /signature.sig` inside a
   JSON string. Measured with no key configured, that endpoint's body is `""`,
