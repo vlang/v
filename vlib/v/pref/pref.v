@@ -61,29 +61,29 @@ pub mut:
 	force_bounds_checking bool
 	// checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
 	// `[direct_array_access]` functions, for auditing and hardening builds.
-	checked_unsafe        bool
-	check_overflow        bool // require panic-on-overflow semantics for integer arithmetic
-	enable_globals        bool
-	vroot                 string = detect_vroot()
-	vexe                  string = detect_vexe()
-	vhash                 string
-	vcurrent_hash         string
-	selfhost              bool
-	building_v            bool // compiling the V compiler itself: no generics, skip monomorphization
-	is_prod               bool
-	warn_about_allocs     bool
-	is_debug              bool
-	is_test               bool // at least one compatible user test file is being compiled
-	is_fmt                bool // preserve source-only syntax needed by the V formatter
-	meta_limit            u64 = 1_000_000 // maximum interpreter steps per compile-time expression
-	migrate_json2         bool // rewrite supported legacy json calls while formatting
-	is_livemain           bool
-	is_liveshared         bool
-	is_shared             bool
-	subsystem             Subsystem
-	no_builtin            bool
-	no_preludes           bool
-	module_search_paths   []string
+	checked_unsafe      bool
+	check_overflow      bool // require panic-on-overflow semantics for integer arithmetic
+	enable_globals      bool
+	vroot               string = detect_vroot()
+	vexe                string = detect_vexe()
+	vhash               string
+	vcurrent_hash       string
+	selfhost            bool
+	building_v          bool // compiling the V compiler itself: no generics, skip monomorphization
+	is_prod             bool
+	warn_about_allocs   bool
+	is_debug            bool
+	is_test             bool // at least one compatible user test file is being compiled
+	is_fmt              bool // preserve source-only syntax needed by the V formatter
+	meta_limit          u64 = 1_000_000 // maximum interpreter steps per compile-time expression
+	migrate_json2       bool // rewrite supported legacy json calls while formatting
+	is_livemain         bool
+	is_liveshared       bool
+	is_shared           bool
+	subsystem           Subsystem
+	no_builtin          bool
+	no_preludes         bool
+	module_search_paths []string
 	// module_resolution_root is the directory that owns the entry sources. It
 	// distinguishes a project's retired `modules/` lookup level from a project
 	// whose own root happens to carry that name.
