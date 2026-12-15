@@ -1,4 +1,4 @@
-module maps
+import maps { filter, flat_map, from_array, grow, invert, merge, merge_in_place, to_array, to_map }
 
 interface TestValue {
 	value() string

@@ -9,150 +9,58 @@
 // unchanged.
 module ecdsa
 
-fn test_ecdsa() {
-	// Generate key pair
-	pub_key, priv_key := generate_key() or { panic(err) }
-
-	// Sign a message
-	message := 'Hello, ECDSA!'.bytes()
-	signature := priv_key.sign(message) or { panic(err) }
-
-	// Verify the signature
-	is_valid := pub_key.verify(message, signature) or { panic(err) }
-	println('Signature valid: ${is_valid}')
-	assert is_valid
-
-	priv_key.free()
-	pub_key.free()
-}
-
-fn test_ecdsa_signing_with_recommended_hash_options() {
-	// Generate key pair
-	pub_key, priv_key := generate_key() or { panic(err) }
-
-	// Sign a message
-	message := 'Hello, ECDSA!'.bytes()
-	signature := priv_key.sign(message) or { panic(err) }
-
-	// Verify the signature
-	is_valid := pub_key.verify(message, signature) or { panic(err) }
-	println('Signature valid: ${is_valid}')
-	assert is_valid
-	pub_key.free()
-	priv_key.free()
-}
-
-fn test_generate_key() ! {
-	// Test key generation actually produced a usable key pair -- backend-
-	// neutral (no direct access to either backend's own internal key-handle
-	// field): a successful sign+verify round trip proves both halves are
-	// real, live keys, not just that generate_key() returned without error.
-	pub_key, priv_key := generate_key() or { panic(err) }
-	message := 'generate_key produced a usable pair'.bytes()
-	signature := priv_key.sign(message) or { panic(err) }
-	assert pub_key.verify(message, signature) or { panic(err) }
-
-	priv_key.free()
-	pub_key.free()
-}
-
-fn test_sign_and_verify() ! {
-	// Test signing and verifying a message
-	pub_key, priv_key := generate_key() or { panic(err) }
-	message := 'Test message'.bytes()
-	signature := priv_key.sign(message) or { panic(err) }
-	is_valid := pub_key.verify(message, signature) or { panic(err) }
-	assert is_valid
-
-	priv_key.free()
-	pub_key.free()
-}
-
-fn test_seed() ! {
-	// Test retrieving the seed from a private key
-	pub_key, priv_key := generate_key() or { panic(err) }
-	seed := priv_key.bytes() or { panic(err) }
-	assert seed.len > 0
-	priv_key.free()
-	pub_key.free()
-}
-
-fn test_public_key() ! {
-	// Test getting the public key from a private key
-	pubkk, priv_key := generate_key() or { panic(err) }
-	pub_key1 := priv_key.public_key() or { panic(err) }
-	pub_key2, privkk := generate_key() or { panic(err) }
-	assert !pub_key1.equal(pub_key2)
-
-	pubkk.free()
-	privkk.free()
-	priv_key.free()
-	pub_key1.free()
-	pub_key2.free()
-}
-
-fn test_public_key_equal() ! {
-	// Test public key equality
-	pbk, priv_key := generate_key() or { panic(err) }
-	pub_key1 := priv_key.public_key() or { panic(err) }
-	pub_key2 := priv_key.public_key() or { panic(err) }
-	assert pub_key1.equal(pub_key2)
-	pbk.free()
-	priv_key.free()
-	pub_key1.free()
-	pub_key2.free()
-}
-
-fn test_invalid_signature() ! {
-	// Test verifying an invalid signature
-	pub_key, pvk := generate_key() or { panic(err) }
-	message := 'Test message'.bytes()
-	invalid_signature := [u8(1), 2, 3] // Deliberately invalid
-	result := pub_key.verify(message, invalid_signature) or {
-		// Expecting verification to fail
-		assert err.msg() == 'Failed to verify signature'
+fn test_generated_key_sign_and_verify() ! {
+	pub_key, priv_key := generate_key()!
+	defer {
 		pub_key.free()
-		pvk.free()
+		priv_key.free()
+	}
+
+	// Check that the default and explicit recommended hash interoperate.
+	greeting := 'Hello, ECDSA!'.bytes()
+	signature := priv_key.sign(greeting)!
+	assert pub_key.verify(greeting, signature)!
+	assert pub_key.verify(greeting, signature, hash_config: .with_recommended_hash)!
+
+	payload := 'generate_key produced a usable pair'.bytes()
+	explicit_signature := priv_key.sign(payload, hash_config: .with_recommended_hash)!
+	assert pub_key.verify(payload, explicit_signature)!
+
+	message := 'Test message'.bytes()
+	valid_signature := priv_key.sign(message)!
+	assert pub_key.verify(message, valid_signature)!
+	// Backends can reject malformed input with an error or a false result.
+	result := pub_key.verify(message, [u8(1), 2, 3]) or {
+		assert err.msg() == 'Failed to verify signature'
 		return
 	}
 	assert !result
-	pub_key.free()
-	pvk.free()
 }
 
-fn test_different_keys_not_equal() ! {
-	// Test that different keys are not equal
-	pbk1, priv_key1 := generate_key() or { panic(err) }
-	pbk2, priv_key2 := generate_key() or { panic(err) }
-	assert !priv_key1.equal(priv_key2)
-	pbk1.free()
-	pbk2.free()
-	priv_key1.free()
-	priv_key2.free()
-}
+fn test_generated_key_pair_equality() ! {
+	pub_a, priv_a := generate_key()!
+	defer {
+		pub_a.free()
+		priv_a.free()
+	}
+	pub_b, priv_b := generate_key()!
+	defer {
+		pub_b.free()
+		priv_b.free()
+	}
+	derived := priv_a.public_key()!
+	defer {
+		derived.free()
+	}
+	derived_again := priv_a.public_key()!
+	defer {
+		derived_again.free()
+	}
 
-fn test_private_key_new() ! {
-	priv_key := PrivateKey.new()!
-	assert priv_key.ks_flag == .fixed
-	// PrivateKey.new()'s default curve is prime256v1 (P-256): a .fixed-
-	// flagged key's .bytes() always returns exactly the curve's native
-	// size (32 bytes) -- backend-neutral equivalent of directly checking
-	// the OpenSSL-only evp_key_size(priv_key.evpkey) helper.
-	size := priv_key.bytes()!.len
-	assert size == 32
-	pubkey := priv_key.public_key()!
-
-	message := 'Another test message'.bytes()
-	signature := priv_key.sign(message)!
-	is_valid := pubkey.verify(message, signature)!
-	assert is_valid
-
-	// The new_key_from_seed-based continuation of this test (recreating this
-	// same key from its own .bytes(), on the same and a different curve, and
-	// comparing) lives in test_private_key_new_seed_roundtrip below.
-
-	priv_key.free()
-	pubkey.free()
+	assert pub_a.equal(derived)
+	assert derived.equal(derived_again)
+	assert !derived.equal(pub_b)
+	assert !priv_a.equal(priv_b)
 }
 
 // See https://discord.com/channels/592103645835821068/592114487759470596/1334319744098107423
@@ -185,15 +93,6 @@ fn test_key_with_msg_exceed_key_size() ! {
 // implement it now (fix #28505), so they live here with the rest of the
 // backend-neutral tests again.
 
-fn test_new_key_from_seed() ! {
-	// Test generating a key from a seed
-	seed := [u8(1), 2, 3, 4, 5]
-	priv_key := new_key_from_seed(seed) or { panic(err) }
-	retrieved_seed := priv_key.bytes() or { panic(err) }
-	assert seed == retrieved_seed
-	priv_key.free()
-}
-
 fn test_new_key_from_seed_with_leading_zeros_bytes() ! {
 	// Test generating a key from a seed
 	seed := [u8(0), u8(1), 2, 3, 4, 5]
@@ -203,75 +102,60 @@ fn test_new_key_from_seed_with_leading_zeros_bytes() ! {
 	priv_key.free()
 }
 
-fn test_private_key_equal() ! {
-	// Test private key equality
-	pbk, priv_key1 := generate_key() or { panic(err) }
-	seed := priv_key1.bytes() or { panic(err) }
-	priv_key2 := new_key_from_seed(seed) or { panic(err) }
-	assert priv_key1.equal(priv_key2)
-
-	pbk.free()
-	priv_key1.free()
-	priv_key2.free()
-}
-
-fn test_private_key_equality_on_different_curve() ! {
-	// default group
-	pbk, priv_key1 := generate_key() or { panic(err) }
-	seed := priv_key1.bytes() or { panic(err) }
-	// using different group
-	priv_key2 := new_key_from_seed(seed, nid: .secp384r1) or { panic(err) }
-	assert !priv_key1.equal(priv_key2)
-	pbk.free()
-	priv_key1.free()
-	priv_key2.free()
-}
-
 fn test_sign_with_new_key_from_seed() ! {
-	// Test signing with a key generated from a seed
-	seed := [u8(10), 20, 30, 40, 50]
-	priv_key := new_key_from_seed(seed) or { panic(err) }
-	message := 'Another test message'.bytes()
-	signature := priv_key.sign(message) or { panic(err) }
-	pub_key := priv_key.public_key() or { panic(err) }
-	is_valid := pub_key.verify(message, signature) or { panic(err) }
-	assert is_valid
-	priv_key.free()
-	pub_key.free()
-}
+	seed := [u8(1), 2, 3, 4, 5]
+	priv_key := new_key_from_seed(seed)!
+	defer {
+		priv_key.free()
+	}
+	assert priv_key.bytes()! == seed
 
-// test_private_key_new_seed_roundtrip is the new_key_from_seed-dependent
-// continuation of ecdsa_test.v's own test_private_key_new (which keeps the
-// backend-neutral half: keygen, curve-size check, sign/verify).
-fn test_private_key_new_seed_roundtrip() ! {
-	priv_key := PrivateKey.new()!
-	pubkey := priv_key.public_key()!
 	message := 'Another test message'.bytes()
 	signature := priv_key.sign(message)!
+	pub_key := priv_key.public_key()!
+	defer {
+		pub_key.free()
+	}
+	assert pub_key.verify(message, signature)!
+}
 
-	// new private key, recreated from this same key's own seed bytes
-	seed := priv_key.bytes()!
-	priv_key2 := new_key_from_seed(seed)!
-	pubkey2 := priv_key2.public_key()!
-	assert priv_key.equal(priv_key2)
-	assert pubkey.equal(pubkey2)
-	is_valid2 := pubkey2.verify(message, signature)!
-	assert is_valid2
+fn test_private_key_new_seed_roundtrip() ! {
+	pub_key, original := generate_key()!
+	defer {
+		pub_key.free()
+		original.free()
+	}
+	assert original.ks_flag == .fixed
+	seed := original.bytes()!
+	assert seed.len == 32 // Default P-256 keys use a fixed-width seed.
+	message := 'Another test message'.bytes()
+	signature := original.sign(message)!
+	assert pub_key.verify(message, signature)!
 
-	// generates new key with different curve
-	priv_key3 := new_key_from_seed(seed, nid: .secp384r1)!
-	pubkey3 := priv_key3.public_key()!
-	assert !priv_key3.equal(priv_key2)
-	assert !pubkey3.equal(pubkey2)
-	is_valid3 := pubkey3.verify(message, signature)!
-	assert !is_valid3
+	reloaded := new_key_from_seed(seed)!
+	defer {
+		reloaded.free()
+	}
+	reloaded_pub := reloaded.public_key()!
+	defer {
+		reloaded_pub.free()
+	}
+	assert original.equal(reloaded)
+	assert pub_key.equal(reloaded_pub)
+	assert reloaded_pub.verify(message, signature)!
 
-	priv_key.free()
-	priv_key2.free()
-	priv_key3.free()
-	pubkey.free()
-	pubkey2.free()
-	pubkey3.free()
+	other_curve := new_key_from_seed(seed, nid: .secp384r1)!
+	defer {
+		other_curve.free()
+	}
+	other_pub := other_curve.public_key()!
+	defer {
+		other_pub.free()
+	}
+	assert !original.equal(other_curve)
+	assert !other_curve.equal(reloaded)
+	assert !other_pub.equal(reloaded_pub)
+	assert !other_pub.verify(message, signature)!
 }
 
 // test_new_key_from_seed_fixed_size_roundtrip_all_curves is the exact
