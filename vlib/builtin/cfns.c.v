@@ -329,7 +329,13 @@ fn C.WTERMSIG(status i32) i32
 @[trusted]
 fn C.isatty(fd i32) i32
 
-fn C.syscall(number i32, va ...voidptr) i32
+// Linux libc uses long for both the syscall number and its return value.
+// x32 covers every 32-bit target, including RV32 and PowerPC.
+$if linux && !x32 {
+	fn C.syscall(number i64, va ...voidptr) i64
+} $else {
+	fn C.syscall(number i32, va ...voidptr) i32
+}
 
 fn C.sysctl(name &i32, namelen u32, oldp voidptr, oldlenp voidptr, newp voidptr, newlen uint) i32
 
@@ -464,7 +470,7 @@ fn C.LocalFree(voidptr)
 
 fn C.FindFirstFileW(lpFileName &u16, lpFindFileData voidptr) voidptr
 
-fn C.FindFirstFile(lpFileName &u8, lpFindFileData voidptr) voidptr
+fn C.FindFirstFile(lpFileName &u16, lpFindFileData voidptr) voidptr
 
 fn C.FindNextFile(hFindFile voidptr, lpFindFileData voidptr) i32
 
