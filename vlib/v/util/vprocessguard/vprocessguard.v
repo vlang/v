@@ -259,8 +259,7 @@ pub fn rebuild_mcp_tool(vexe string) {
 
 // reconnect_hint tells the user what stopping the server means.
 pub fn reconnect_hint() {
-	eprintln('The V MCP server was stopped. Restart your MCP client to reconnect;')
-	eprintln('its cached binary has been rebuilt for the updated V.')
+	eprintln('The V MCP server was stopped. Restart your MCP client to reconnect.')
 }
 
 // ask_default is the interactive prompt. Killing is opt-in: only y or yes

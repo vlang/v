@@ -27,9 +27,9 @@ so the running executable does not block cleanup. Cleanup failures are returned
 by the launcher. Before a wipe, `v up` lists running processes whose executable
 is a V-managed binary, such as `vmcp` or `vls`, and asks whether to stop them.
 The answer defaults to no; `--kill-mcp` stops them without asking, and
-`--no-mcp` skips the check. If a cached MCP server was stopped, its binary is
-rebuilt after the wipe and the user is told to restart the MCP client to
-reconnect.
+`--no-mcp` skips the check. If the updater stopped a cached MCP server,
+it tries to rebuild the server after the wipe and reports any failure.
+Restart your MCP client to reconnect.
 
 It also reports the agent skills installed for this user, in ~/.agents/skills,
 that the new revision left behind. Skills with local changes, and skills
