@@ -98,6 +98,7 @@ fn cu_alloc(n int) &u8 {
 	h.upper = h.lower + u64(n)
 	h.size = u32(n)
 	h.pad = 0
+	_ht_alloc(payload, n)
 	C.checked_unsafe_lock_acquire()
 	cu_registry_insert(h.lower, h.upper)
 	C.checked_unsafe_lock_release()
@@ -129,6 +130,7 @@ fn cu_realloc(b &u8, n int) &u8 {
 	}
 	old_lower := h.lower
 	old_upper := h.upper
+	_ht_free(voidptr(b))
 	C.checked_unsafe_lock_acquire()
 	new_base := cu_platform_realloc(voidptr(h), n + cu_header_size)
 	if new_base == unsafe { nil } {
@@ -144,7 +146,9 @@ fn cu_realloc(b &u8, n int) &u8 {
 	cu_registry_remove(old_lower, old_upper)
 	cu_registry_insert(nh.lower, nh.upper)
 	C.checked_unsafe_lock_release()
-	return unsafe { &u8(nh) + cu_header_size }
+	payload := unsafe { &u8(nh) + cu_header_size }
+	_ht_alloc(payload, n)
+	return payload
 }
 
 // cu_free validates and poisons a tracked block, then quarantines it.
