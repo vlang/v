@@ -102,6 +102,15 @@ pub fn check() {
 	overwritten := owned_storage_overwrite_fixture('Holder{target: local.reference()}',
 		'store_number(mut holder, 42)', 'pub fn check()')
 	run_owned_storage_checks(root, {
+		'map_value_copy':    'struct Item { mut: value int }
+pub fn check() {
+	mut values := map[string]Item{}
+	mut source := Item{value: 2}
+	values["key"] = &source
+	source.value = 3
+	assert values["key"].value == 2
+}
+'
 		'field_projections': owned_storage_field_projections_fixture()
 		'local_return':      local_return
 		'mutable_return':    mutable_return
@@ -138,6 +147,26 @@ fn test_ownership_storage_rejects_escaping_local_references() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	mut cases := []OwnedStorageRejection{}
+	for value_type, field in {
+		'&Item': ''
+		'Item':  'target &int = unsafe { nil } // Only the pointer type matters here.'
+		'Entry': 'text string'
+	} {
+		item_type := value_type.trim_left('&')
+		cases << OwnedStorageRejection{'struct ${item_type} {
+mut:
+	value int
+	${field}
+}
+fn main() {
+	mut values := map[string]${value_type}{}
+	mut source := ${item_type}{value: 2}
+	values["key"] = &source
+	source.value = 3
+	assert values["key"].value == 2
+}
+', ['cannot assign to `source.value` because `source` is borrowed by `values[key]`']}
+	}
 	for borrowed in ['local.reference()', 'ptr'] {
 		pointer_type := if borrowed == 'ptr' { '&&Builder' } else { '&Builder' }
 		pointer_binding := if borrowed == 'ptr' { 'ptr := &local' } else { '' }
