@@ -26,7 +26,7 @@ fn main() {
 	assert reused.name == "one"
 	assert text == "replacement"
 	json5 := "{name: \'two\'}".to_owned()
-	other := json2.decode[Item](json5, json5: true)!
+	other := json2.decode_reuse[Item](json5, mut buffer, json5: true)!
 	assert json5 == "{name: \'two\'}"
 	assert other.name == "two"
 }
