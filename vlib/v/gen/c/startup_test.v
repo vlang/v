@@ -32,6 +32,11 @@ fn test_generated_startup_matrix() {
 		code := generate_c(['-os', 'linux', '-arch', arch, '-freestanding'], source)
 		assert code.count('_start:') == 1, code
 	}
+	for target_os in ['android', 'termux', 'vinix'] {
+		code := generate_c(['-os', target_os, '-arch', 'amd64', '-freestanding'], source)
+		assert code.count('_start:') == 1, target_os
+		assert code.contains(startup_linux_amd64()), target_os
+	}
 	// Hosted builds keep the CRT entry.
 	assert generate_c([], source).count('_start:') == 0
 	// So do library, object and explicitly disabled startup builds.
@@ -64,4 +69,19 @@ fn test_cross_output_guards_every_entry() {
 	assert code.count('globl _start') == startup_templates().len, code
 	assert code.contains('#if defined(__linux__) && defined(__x86_64__)'), code
 	assert code.contains('#if defined(__APPLE__) && defined(__x86_64__)'), code
+}
+
+fn test_cross_asm_in_an_implicit_architecture_branch_keeps_its_guard() {
+	source := r'$if amd64 || arm64 {
+		fn main() {
+			$if amd64 {
+				asm amd64 { nop }
+			} $else {
+				asm arm64 { mov x0, x1 }
+			}
+		}
+	}'
+	code := generate_c(['-cross', '-os', 'linux', '-arch', 'amd64'], source)
+	assert code.contains('mov x0, x1')
+	assert code.all_before('mov x0, x1').all_after_last('#if ').starts_with('defined(__V_arm64)')
 }

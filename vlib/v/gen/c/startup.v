@@ -305,13 +305,14 @@ fn startup_macos_amd64() string {
 );'
 }
 
-// startup_target_matches accepts the internal target spellings, including
-// darwin for macOS.
+// startup_target_matches follows the bare runtime selected by the driver.
 fn startup_target_matches(t StartupTemplate, target_os string, target_arch string) bool {
-	if t.os == target_os && t.arch == target_arch {
-		return true
+	runtime_os := match target_os {
+		'darwin' { 'macos' }
+		'android', 'termux', 'vinix' { 'linux' }
+		else { target_os }
 	}
-	return t.os == 'macos' && target_os == 'darwin' && t.arch == target_arch
+	return t.os == runtime_os && t.arch == target_arch
 }
 
 // needs_generated_startup reports whether the C backend emits the process
