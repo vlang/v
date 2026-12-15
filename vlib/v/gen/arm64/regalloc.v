@@ -683,6 +683,8 @@ fn instruction_writes_rd(word u32) bool {
 		// add, sub, and, orr, eor, mul, variable shifts, div, csel/cset,
 		// sign and zero extends
 		0x8b, 0xcb, 0x0b, 0x4b, 0x8a, 0xaa, 0xca, 0x9b, 0x9a, 0x93, 0x53, 0xd3, 0x91, 0xd1 { true }
+		// Logical immediates share their top byte with move-wide instructions.
+		0x92, 0xb2, 0xd2 { word & (1 << 23) == 0 }
 		// ldr x, w, h, b (unsigned offset)
 		0xf9 { word & (1 << 22) != 0 }
 		// Include sign-extending loads. Only opc=00 is a store here.

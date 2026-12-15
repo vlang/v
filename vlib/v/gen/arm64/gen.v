@@ -1274,6 +1274,21 @@ fn (mut g Gen) gen_instr(val_id int) {
 					return
 				}
 			}
+			if instr.op in [.and_, .or_, .xor] {
+				rhs := g.m.values[instr.operands[1]]
+				if rhs.kind == .constant && !g.is_float_type(rhs.typ) {
+					if imm := logical_imm_bits(u64(parse_arm64_int(rhs.name))) {
+						opcode := match instr.op {
+							.and_ { u32(0x92000000) }
+							.or_ { u32(0xb2000000) }
+							else { u32(0xd2000000) }
+						}
+						g.emit32(opcode | imm | (u32(lhs_reg) << 5) | 8)
+						g.store_val(8, val_id)
+						return
+					}
+				}
+			}
 			rhs_reg := g.load_val(instr.operands[1], 9)
 			if check_shift_count {
 				// ARM64 masks the count. An unsigned comparison also rejects negative counts.

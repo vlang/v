@@ -3,7 +3,7 @@ module arm64
 import v.ssa
 import os
 
-fn arm64_constant_shift_words(op ssa.OpCode, width int, unsigned bool, count string) []u32 {
+fn arm64_constant_rhs_words(op ssa.OpCode, width int, unsigned bool, count string) []u32 {
 	mut m := ssa.Module.new()
 	typ := if unsigned { m.type_store.get_uint(width) } else { m.type_store.get_int(width) }
 	count_type := m.type_store.get_int(64)
@@ -21,23 +21,55 @@ fn arm64_constant_shift_words(op ssa.OpCode, width int, unsigned bool, count str
 	return g.text_words
 }
 
+fn test_logical_immediate_masks() {
+	for width in [2, 4, 8, 16, 32, 64] {
+		for ones in 1 .. width {
+			for rotation in 0 .. width {
+				mut mask := u64(0)
+				for bit in 0 .. 64 {
+					if (bit + rotation) % width < ones {
+						mask |= u64(1) << bit
+					}
+				}
+				fields := logical_imm_bits(mask) or { panic('unrecognized mask ${mask:x}') }
+				assert fields >> 22 == u32(width == 64)
+				assert (fields >> 16) & 63 == rotation
+				assert (fields >> 10) & 63 == (64 - width * 2 + ones - 1) & 63
+			}
+		}
+	}
+	for mask in [u64(0), ~u64(0), 0x1234, 0x11, 0x5555555555555551] {
+		assert logical_imm_bits(mask) == none
+	}
+}
+
+fn test_constant_logical_ops_emit_immediates() {
+	for i, op in [ssa.OpCode.and_, .or_, .xor] {
+		mask := ['255', '1', '0x5555555555555555'][i]
+		word := [u32(0x92401d08), 0xb2400108, 0xd200f108][i]
+		assert arm64_constant_rhs_words(op, 64, true, mask) == [u32(0xf85f83a8), word, 0xf81f03a8]
+		assert instruction_writes_rd(word)
+	}
+	assert arm64_constant_rhs_words(.and_, 64, true, '0x1234').len == 4
+}
+
 fn test_constant_integer_shifts_emit_immediate_instructions() {
 	// ldur x8, [x29, #-8]; lsl/asr/lsr x8, x8, #17; stur x8, [x29, #-16]
 	for i, op in [ssa.OpCode.shl, .ashr, .lshr] {
 		shift := [u32(0xd36fb908), 0x9351fd08, 0xd351fd08][i]
-		assert arm64_constant_shift_words(op, 64, false, '17') == [u32(0xf85f83a8), shift, 0xf81f03a8]
+		assert arm64_constant_rhs_words(op, 64, false, '17') == [u32(0xf85f83a8), shift, 0xf81f03a8]
 	}
 }
 
 fn test_constant_left_shift_wraps_to_byte_width() {
 	// ldur; lsl x8, x8, #7; sxtb/ubfx; stur
-	assert arm64_constant_shift_words(.shl, 8, false, '7') == [u32(0xf85f83a8), 0xd379e108, 0x93401d08,
+	assert arm64_constant_rhs_words(.shl, 8, false, '7') == [u32(0xf85f83a8), 0xd379e108, 0x93401d08,
 		0xf81f03a8]
-	assert arm64_constant_shift_words(.shl, 8, true, '7') == [u32(0xf85f83a8), 0xd379e108, 0xd3401d08,
+	assert arm64_constant_rhs_words(.shl, 8, true, '7') == [u32(0xf85f83a8), 0xd379e108, 0xd3401d08,
 		0xf81f03a8]
 	// movz x8, #0; stur x8, [x29, #-16]
 	for count in ['8', '64', '-1'] {
-		assert arm64_constant_shift_words(.shl, 8, false, count) == [u32(0xd2800008), 0xf81f03a8]
+		assert arm64_constant_rhs_words(.shl, 8, false, count) == [u32(0xd2800008), 0xf81f03a8]
 	}
 }
 
