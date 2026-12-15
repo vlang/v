@@ -93,6 +93,9 @@ fn cu_alloc(n int) &u8 {
 	h.upper = h.lower + u64(n)
 	h.size = u32(n)
 	h.pad = 0
+	C.checked_unsafe_lock_acquire()
+	cu_registry_insert(h.lower, h.upper)
+	C.checked_unsafe_lock_release()
 	return payload
 }
 
@@ -119,8 +122,12 @@ fn cu_realloc(b &u8, n int) &u8 {
 	if h.lower != unsafe { u64(b) } {
 		cu_panic('realloc of an interior pointer')
 	}
+	old_lower := h.lower
+	old_upper := h.upper
+	C.checked_unsafe_lock_acquire()
 	new_base := cu_platform_realloc(voidptr(h), n + cu_header_size)
 	if new_base == unsafe { nil } {
+		C.checked_unsafe_lock_release()
 		_memory_panic('realloc', n)
 	}
 	nh := unsafe { &CheckedHeader(new_base) }
@@ -129,6 +136,9 @@ fn cu_realloc(b &u8, n int) &u8 {
 	nh.upper = nh.lower + u64(n)
 	nh.size = u32(n)
 	nh.pad = 0
+	cu_registry_remove(old_lower, old_upper)
+	cu_registry_insert(nh.lower, nh.upper)
+	C.checked_unsafe_lock_release()
 	return unsafe { &u8(nh) + cu_header_size }
 }
 
@@ -142,14 +152,25 @@ fn cu_free(ptr voidptr) {
 		if h.lower != unsafe { u64(ptr) } {
 			cu_panic('free of an interior pointer')
 		}
+		lower := h.lower
+		upper := h.upper
 		unsafe { C.memset(ptr, 0xFD, int(h.size)) }
 		h.magic = cu_freed_magic
 		h.upper = h.lower
-		cu_quarantine_push(ptr)
+		C.checked_unsafe_lock_acquire()
+		cu_registry_mark_freed(lower, upper)
+		cu_quarantine_push_locked(ptr, lower, upper)
+		C.checked_unsafe_lock_release()
 		return
 	}
 	if h.magic == cu_freed_magic {
 		cu_panic('double free')
+	}
+	C.checked_unsafe_lock_acquire()
+	r := cu_registry_find(unsafe { u64(ptr) })
+	C.checked_unsafe_lock_release()
+	if r.kind != .none {
+		cu_panic('free of an interior pointer')
 	}
 	$if checked_unsafe_allow_foreign_free ? {
 		cu_platform_free(ptr)
@@ -158,14 +179,17 @@ fn cu_free(ptr voidptr) {
 	}
 }
 
-fn cu_quarantine_push(ptr voidptr) {
-	C.checked_unsafe_lock_acquire()
+// cu_quarantine_push_locked keeps a freed block unreachable for as long as
+// possible. The caller holds the checked-unsafe lock. When the ring is full the
+// block is returned to the platform allocator and its range is forgotten,
+// because the memory may be reused.
+fn cu_quarantine_push_locked(ptr voidptr, lower u64, upper u64) {
 	idx := cu_quarantine_len
 	if idx < u32(cu_quarantine_slots) {
 		cu_quarantine[int(idx)] = ptr
 		cu_quarantine_len = idx + 1
 	} else {
+		cu_registry_remove(lower, upper)
 		cu_platform_free(ptr)
 	}
-	C.checked_unsafe_lock_release()
 }
