@@ -1493,6 +1493,13 @@ fn (mut g Gen) gen_instr(val_id int) {
 								}
 							}
 						}
+						// Preserve the widened value modulo the unsigned destination width.
+						if dest_typ_id > 0 && dest_typ_id < g.m.type_store.types.len {
+							dest_typ := g.m.type_store.types[dest_typ_id]
+							if dest_typ.kind == .int_t && dest_typ.is_unsigned {
+								g.canonicalize_narrow_int(dest_typ)
+							}
+						}
 					}
 					g.store_reg_to_val(0, val_id)
 				}

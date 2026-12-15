@@ -818,6 +818,9 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 				size := g.m.type_size(load.typ)
 				base, offset := g.memory_address(load.operands[0], size)
 				g.emit_integer_load(8, base, size, offset, ext.op == .sext)
+				if ext.op == .sext && !g.is_signed_int_type(ext.typ) {
+					g.emit_wrap_to_width(8, ext.typ)
+				}
 				g.store_val(8, extended)
 				g.fold_adjacent_load(block_start)
 				i++
@@ -1731,7 +1734,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 				if src.kind == .instruction && g.m.instrs[src.index].op in [.load, .call,
 					.call_indirect]
 					&& g.narrow_int_width(src_typ) != 0 && g.is_signed_int_type(src_typ) {
-					g.store_val(src_reg, val_id)
+					g.store_sign_extended(src_reg, val_id)
 					return
 				}
 				src_width := if src_typ > 0 && src_typ < g.m.type_store.types.len {
@@ -1756,7 +1759,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 					}
 				}
 
-				g.store_val(8, val_id)
+				g.store_sign_extended(8, val_id)
 			}
 		}
 		.trunc {
@@ -3251,6 +3254,19 @@ fn (g &Gen) find_global_idx_by_name(name string) int {
 		}
 	}
 	return -1
+}
+
+// Sign extension fills the register, but an unsigned destination keeps only
+// its own low bits. Use scratch x8 so other users still see the signed source.
+fn (mut g Gen) store_sign_extended(reg int, val_id int) {
+	typ := g.m.values[val_id].typ
+	width := g.narrow_int_width(typ)
+	if width != 0 && !g.is_signed_int_type(typ) {
+		g.emit32(asm_ubfx_lower(Reg(8), Reg(reg), u32(width)))
+		g.store_val(8, val_id)
+	} else {
+		g.store_val(reg, val_id)
+	}
 }
 
 // emit_wrap_to_width wraps `reg` to the width of the 8, 16 or 32-bit integer
