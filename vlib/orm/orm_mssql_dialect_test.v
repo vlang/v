@@ -21,6 +21,19 @@ fn test_mssql_select_limit_only_adds_order_by() {
 	assert query == 'SELECT "id" FROM "users" ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT ? ROWS ONLY;', query
 }
 
+fn test_mssql_distinct_pagination_orders_by_a_selected_column() {
+	cfg := orm.SelectConfig{
+		table:        orm.Table{ name: 'users' }
+		fields:       ['id']
+		types:        [orm.type_idx['int']]
+		has_distinct: true
+		has_limit:    true
+		has_offset:   true
+	}
+	query := orm.orm_select_gen_with_dialect(.mssql, cfg, '"', false, '?', 1, orm.QueryData{})
+	assert query == 'SELECT DISTINCT "id" FROM "users" ORDER BY 1 OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;', query
+}
+
 fn test_mssql_select_keeps_existing_order_by() {
 	cfg := orm.SelectConfig{
 		table:      orm.Table{ name: 'users' }

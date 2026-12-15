@@ -1282,7 +1282,8 @@ pub fn orm_select_gen_with_dialect(sql_dialect SQLDialect, cfg SelectConfig, q s
 		// positional markers must bind the offset value before the limit value.
 		if cfg.has_limit || cfg.has_offset {
 			if !cfg.has_order {
-				str += ' ORDER BY (SELECT NULL)'
+				// DISTINCT requires each ordering expression to appear in the select list.
+				str += if cfg.has_distinct { ' ORDER BY 1' } else { ' ORDER BY (SELECT NULL)' }
 			}
 			offset_value := if cfg.has_offset { offset_qm } else { '0' }
 			str += ' OFFSET ${offset_value} ROWS'

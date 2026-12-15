@@ -18,7 +18,8 @@ A ready-made `orm.Connection` driver for vsql ships with the
 
 For `.mssql`, a limit uses `OFFSET n ROWS FETCH NEXT n ROWS ONLY`; pass `qm: '?'` with
 `num: false` and bind the offset value before the limit value, since the offset marker appears
-first in the statement. Use `alternative: true` with `orm_table_gen` for the SQL Server
+first in the statement. Pagination without an explicit order uses the first selected column
+for `DISTINCT` queries. Use `alternative: true` with `orm_table_gen` for the SQL Server
 `IF NOT EXISTS (... sysobjects ...)` table-creation guard.
 
 ## Deprecation notice: orm_fn
