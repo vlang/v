@@ -397,6 +397,15 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	// Resolve copies before allocating registers. Forwarding a pointer
 	// makes it live through the argument computations up to the call.
 	for iv in g.ra_list {
+		// A local base is always available, even across calls and joins.
+		if iv.folded_home == folded_address_home && (iv.crosses || iv.uses > 1) {
+			src := g.m.instrs[g.m.values[iv.value].index].operands[0]
+			base := g.m.values[src]
+			if base.kind == .instruction && g.m.instrs[base.index].op == .alloca {
+				g.regalloc_assign_home(iv.value, folded_address_home, 0)
+			}
+			continue
+		}
 		if iv.crosses || iv.end <= iv.start { continue }
 		if iv.folded_home == folded_address_home && iv.uses == 1 && iv.end > iv.start + 1 {
 			// A scaled load or store can use its original base even when the
@@ -714,6 +723,12 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			continue
 		}
 		g.ra_list[index].uses++
+		address_use := (instr.op == .load && i == 0) || (instr.op == .store && i == 1
+			&& instr.operands[0] != operand_id)
+		if g.ra_list[index].folded_home == folded_address_home
+			&& (!address_use || !g.can_fold_address(operand, instr)) {
+			g.ra_list[index].folded_home = 0
+		}
 		if g.ra_list[index].folded_home != folded_copy_home && g.ra_list[index].start == pos - 1
 			&& instr.op in [.br, .ret, .load, .store, .get_element_ptr, .bitcast, .trunc, .zext,
 				.sext, .add, .sub, .and_, .or_, .xor, .eq, .ne, .lt, .gt, .le, .ge, .ult, .ugt,
@@ -730,8 +745,7 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 		if instr.op == .br || (instr.op == .select && i == 0 && g.scalar_select(instr)
 			&& operand_id != instr.operands[1] && operand_id != instr.operands[2]) {
 			g.ra_list[index].branch_use = true
-		} else if g.ra_list[index].uses == 1 && ((instr.op == .load && i == 0)
-			|| (instr.op == .store && i == 1 && instr.operands[0] != operand_id)) {
+		} else if g.ra_list[index].uses == 1 && address_use {
 			if g.can_fold_address(operand, instr) {
 				g.ra_list[index].folded_home = folded_address_home
 			}

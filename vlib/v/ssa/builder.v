@@ -2944,6 +2944,10 @@ fn (mut b Builder) collect_export_fn_shadows() {
 			continue
 		}
 		for raw in attr.generic_params() {
+			if b.m.target.arch == 'arm64' && !is_c_decl && raw.trim_space() == 'inline' {
+				b.m.inline_fns[fn_name] = true
+				continue
+			}
 			if !is_c_decl && raw.trim_space() == 'noinline' {
 				b.m.noinline_fns[fn_name] = true
 				continue
@@ -5378,7 +5382,7 @@ fn (mut b Builder) generate_map_reserve_body(func_id int) {
 		two := b.m.get_or_add_const(b.u32_type, '2')
 		even_index := b.block_instr2(.mul, grow, b.u32_type, n, two)
 		b.block_instr2(.store, grow, b.void_type, even_index, even_index_ptr)
-		b.invalidate_native_map_index(grow, state)
+		// Reserving storage moves the vectors but preserves every dense index.
 		deletes_ptr := b.map_dense_field_ptr(grow, state, 4)
 		deletes := b.block_instr1(.load, grow, b.u32_type, deletes_ptr)
 		has_deletes := b.block_instr2(.ne, grow, b.i1_type, deletes,
@@ -5435,8 +5439,14 @@ fn (mut b Builder) generate_map_clear_body(func_id int) {
 		deletes_ptr := b.map_dense_field_ptr(blk_clear, state, 4)
 		b.block_instr2(.store, blk_clear, b.void_type, b.m.get_or_add_const(b.u32_type, '0'),
 			deletes_ptr)
+		// Empty maps need no probe table until the next insert.
+		slots_ptr := b.map_state_field_ptr(blk_clear, state, 6)
+		slots := b.block_instr1(.load, blk_clear, ptr_i8, slots_ptr)
+		b.block_instr2(.call, blk_clear, b.void_type, free_ref, slots)
+		b.block_instr2(.store, blk_clear, b.void_type, b.m.get_or_add_const(ptr_i8, '0'), slots_ptr)
+		b.map_state_store_i64(blk_clear, state, 7, zero)
+		b.map_state_store_i64(blk_clear, state, 8, zero)
 	}
-	if b.m.target.ptr_size == 8 { b.invalidate_native_map_index(blk_clear, state) }
 	b.block_instr1(.jmp, blk_clear, b.void_type, ValueID(blk_done))
 
 	b.block_instr0(.ret, blk_done, b.void_type)
@@ -8091,21 +8101,11 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 		new_count := b.block_instr2(.add, blk_store, b.i32_type, count,
 			b.m.get_or_add_const(b.i32_type, '1'))
 		b.block_instr2(.store, blk_store, b.void_type, new_count, count_ptr)
-		deletes_ptr := b.map_dense_field_ptr(blk_store, state, 4)
-		deletes := b.block_instr1(.load, blk_store, b.u32_type, deletes_ptr)
-		has_deletes := b.block_instr2(.ne, blk_store, b.i1_type, deletes,
-			b.m.get_or_add_const(b.u32_type, '0'))
-		blk_invalidate := b.m.add_block(func_id, 'map_set_invalidate')
-		blk_finish := b.m.add_block(func_id, 'map_set_finish')
-		b.block_instr3(.br, blk_store, b.void_type, has_deletes, ValueID(blk_invalidate),
-			ValueID(blk_finish))
-		b.invalidate_native_map_index(blk_invalidate, state)
-		b.block_instr1(.jmp, blk_invalidate, b.void_type, ValueID(blk_finish))
-		b.update_native_map_index(blk_finish, state)
-		b.block_instr0(.ret, blk_finish, b.void_type)
-	} else {
-		b.block_instr0(.ret, blk_store, b.void_type)
+		// Inserts append at the dense length, even with tombstones. Lookups skip
+		// deleted positions and deleting a suffix already rebuilds the index.
+		b.update_native_map_index(blk_store, state)
 	}
+	b.block_instr0(.ret, blk_store, b.void_type)
 }
 
 // generate_array_new_body supports generate array new body handling for Builder.
@@ -14752,16 +14752,26 @@ fn (mut b Builder) build_condition_branch(id flat.NodeId, yes BlockID, no BlockI
 
 fn (mut b Builder) build_short_circuit(node flat.Node) ValueID {
 	result_alloca := b.emit0(.alloca, b.m.type_store.get_ptr(b.i1_type))
-	lhs := b.build_expr(b.a.child(&node, 0))
+	and_op := node.op == .logical_and
+	left := b.a.child(&node, 0)
+	// The short edge has a known result. On ARM64 nested left operands
+	// can branch to it without carrying each boolean through a phi.
+	direct := b.m.target.arch == 'arm64'
+	lhs := if direct {
+		b.m.get_or_add_const(b.i1_type, if and_op { '0' } else { '1' })
+	} else {
+		b.build_expr(left)
+	}
 	b.emit2(.store, b.void_type, lhs, result_alloca)
 
 	rhs_block := b.m.add_block(b.cur_func, 'sc_rhs')
 	merge_block := b.m.add_block(b.cur_func, 'sc_merge')
-
-	if node.op == .logical_and {
-		b.emit3(.br, b.void_type, lhs, ValueID(rhs_block), ValueID(merge_block))
+	yes := if and_op { rhs_block } else { merge_block }
+	no := if and_op { merge_block } else { rhs_block }
+	if direct {
+		b.build_condition_branch(left, yes, no)
 	} else {
-		b.emit3(.br, b.void_type, lhs, ValueID(merge_block), ValueID(rhs_block))
+		b.emit3(.br, b.void_type, lhs, ValueID(yes), ValueID(no))
 	}
 
 	b.cur_block = rhs_block

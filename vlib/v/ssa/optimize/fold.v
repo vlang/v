@@ -25,6 +25,27 @@ fn constant_fold(mut m ssa.Module) bool {
 				lhs := m.values[instr.operands[0]]
 				rhs := m.values[instr.operands[1]]
 
+				// Native GEP indices are byte displacements. Expose the combined
+				// field offset to ARM64's scaled load/store addressing modes.
+				if m.target.arch == 'arm64' && instr.op == .get_element_ptr && lhs.kind == .instruction
+					&& rhs.kind == .constant {
+					parent := m.instrs[lhs.index]
+					if parent.op == .get_element_ptr && parent.operands.len == 2 {
+						if m.values[parent.operands[1]].kind != .constant { continue }
+						a := integer_constant_value(m, m.values[parent.operands[1]]) or { continue }
+						b := integer_constant_value(m, rhs) or { continue }
+						if a >= 0 && b >= 0 && a <= 32767 && b <= 32767 - a
+							&& m.type_store.types[rhs.typ].width >= 32 {
+							offset := m.get_or_add_const(rhs.typ, (a + b).str())
+							m.rewrite_instruction(val_id, .get_element_ptr, [
+								parent.operands[0],
+								offset,
+							])
+							changed = true
+						}
+					}
+					continue
+				}
 				// Skip undef values - can't fold/simplify with undefined.
 				if lhs.kind == .constant && lhs.name == 'undef' {
 					continue
@@ -394,6 +415,22 @@ fn branch_fold(mut m ssa.Module) bool {
 			term := m.instrs[m.values[term_val_id].index]
 			if term.op == .br && term.operands.len >= 3 {
 				cond_val := m.values[term.operands[0]]
+				if m.target.arch == 'arm64' && cond_val.kind == .instruction {
+					// Branch on the original boolean. A comparison with false
+					// only changes which successor is taken.
+					cmp := m.instrs[cond_val.index]
+					if cmp.op in [.eq, .ne] && cmp.operands.len == 2 {
+						value := cmp.operands[0]
+						typ := m.type_store.types[m.values[value].typ]
+						rhs := m.values[cmp.operands[1]]
+						if typ.kind == .int_t && typ.width == 1 && rhs.kind == .constant && rhs.name == '0' {
+							yes := if cmp.op == .eq { 2 } else { 1 }
+							m.rewrite_instruction(term_val_id, .br, [value, term.operands[yes],
+								term.operands[3 - yes]])
+							changed = true
+						}
+					}
+				}
 				if cond_val.kind == .constant {
 					cond_int := cond_val.name.i64()
 					target := if cond_int != 0 { term.operands[1] } else { term.operands[2] }
