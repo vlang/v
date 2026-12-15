@@ -292,3 +292,25 @@ fn test_checked_deref_rejects_one_past_the_end() {
 	assert res.exit_code != 0, res.output
 	assert res.output.contains('checked-unsafe: out of bounds pointer access'), res.output
 }
+
+const alloc_threads_source = '
+fn worker() {
+	for _ in 0 .. 1000 {
+		p := unsafe { malloc(64) }
+		unsafe { free(p) }
+	}
+}
+
+fn main() {
+	mut threads := []thread{}
+	for _ in 0 .. 4 {
+		threads << spawn worker()
+	}
+	threads.wait()
+}
+'
+
+fn test_checked_alloc_is_thread_safe() {
+	res := run_checked_alloc(alloc_threads_source, 'threads')!
+	assert res.exit_code == 0, res.output
+}
