@@ -158,11 +158,11 @@ then follows this same termination path. It accepts Darwin's null and legacy
 minus-one function pointers. These exports exclude profiling and tracing.
 ARM64 and embedding hosts keep their system I/O and abnormal-termination ABI.
 
-`vlib/v/compiler_tests/macos_libc_abi_test.v` executes the generated V helpers
-against an independent LP64 SDK model at `-O0` and `-O3`, including `-autofree`,
-short/interrupted I/O, terminal fallback, protected memory boundaries, and real
-Linux signal termination through substituted kernel transport. Its separate
-Mac fixture uses SDK-typed calls and a hosted wait-status controller to check
-native SIGABRT, worker and simultaneous callers, pre-initialization assertions,
-and the absence of libSystem imports. Linux transport tests do not establish
-native Darwin execution.
+`vlib/v/compiler_tests/freestanding_process_and_macos_libc_abi_test.v` executes
+the generated V helpers against an independent LP64 SDK model at `-O0` and
+`-O3`, including `-autofree`, short/interrupted I/O, terminal fallback,
+protected memory boundaries, and real Linux signal termination through
+substituted kernel transport. Its separate Mac fixture uses SDK-typed calls and
+a hosted wait-status controller to check native SIGABRT, worker and simultaneous
+callers, pre-initialization assertions, and the absence of libSystem imports.
+Linux transport tests do not establish native Darwin execution.
