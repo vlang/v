@@ -13074,8 +13074,8 @@ pub fn run(args []string) {
 		// diagnostics server.
 		os.setenv('V_CHECK_SELECTED_FILES_ONLY', '1', false)
 	}
-	if force_bounds_checking {
-		// This option wins regardless of its ordering relative to
+	if force_bounds_checking || checked_unsafe {
+		// These options win regardless of their ordering relative to
 		// `-no-bounds-checking`, matching the established parser contract.
 		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'no_bounds_checking')
 	}

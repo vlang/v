@@ -100,3 +100,12 @@ fn test_checked_unsafe_forces_checked_codegen() {
 	assert checked.contains('array_get(my_unique_arr, my_unique_idx)'), 'checked build did not emit a checked access'
 	assert !unchecked.contains('array_get(my_unique_arr, my_unique_idx)'), 'unchecked build emitted a checked access'
 }
+
+fn test_checked_unsafe_overrides_no_bounds_checking() {
+	res := checked_unsafe_compile_and_run(unsafe_array_read_source, [
+		'-checked-unsafe',
+		'-no-bounds-checking',
+	], 'override')!
+	assert res.exit_code != 0
+	assert res.output.contains('index out of range'), res.output
+}
