@@ -1,12 +1,12 @@
 import regex
 
 fn test_char_class_literal_hyphens() {
-	for pattern in ['^[a-z-]+$', '^[a-z0-9-]+$', '^[a-z0-9_-]+$', '^[-a-z]+$', r'^[a-z\-]+$'] {
+	for pattern in ['^[a-z-]+$', '^[a-z0-9-]+$', '^[a-z0-9_-]+$', '^[-a-z]+$', r'^[a-z\-]+$']! {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
-		for text in ['-', 'a-c', 'abc', '---'] {
+		for text in ['-', 'a-c', 'abc', '---']! {
 			assert re.matches_string(text), '${pattern}: ${text}'
 		}
-		for text in ['', 'A', 'a+c'] {
+		for text in ['', 'A', 'a+c']! {
 			assert !re.matches_string(text), '${pattern}: ${text}'
 		}
 	}
@@ -47,14 +47,14 @@ fn test_char_class_minus_after_range() {
 
 fn test_char_class_minus_after_range_with_uppercase_and_negation() {
 	positive := regex.regex_opt('^[a-z-A-Z]+$') or { panic(err) }
-	for text in ['AZ', 'az', 'a-Z', '-'] {
+	for text in ['AZ', 'az', 'a-Z', '-']! {
 		assert positive.matches_string(text)
 	}
 	negative := regex.regex_opt('^[^a-z-0-9]+$') or { panic(err) }
-	for text in ['A', '_', '!'] {
+	for text in ['A', '_', '!']! {
 		assert negative.matches_string(text)
 	}
-	for text in ['a', 'z', '-', '0', '9', 'A-a'] {
+	for text in ['a', 'z', '-', '0', '9', 'A-a']! {
 		assert !negative.matches_string(text)
 	}
 }
@@ -72,10 +72,10 @@ fn test_char_class_minus_after_range_preserves_escapes_and_class_boundaries() {
 
 fn test_char_class_minus_after_unicode_range() {
 	re := regex.regex_opt('^[α-γ-0-9]+$') or { panic(err) }
-	for text in ['αβγ', 'α-12', '-'] {
+	for text in ['αβγ', 'α-12', '-']! {
 		assert re.matches_string(text)
 	}
-	for text in ['δ', 'A', '_'] {
+	for text in ['δ', 'A', '_']! {
 		assert !re.matches_string(text)
 	}
 }

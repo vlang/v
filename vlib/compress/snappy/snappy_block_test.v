@@ -57,7 +57,7 @@ fn test_two_bytes() {
 
 fn test_all_zeros() {
 	// Highly compressible — long run of the same byte.
-	input := []u8{len: 4096, init: 0}
+	input := []u8{len: 4096}
 	compressed := compress(input)
 	decompressed := decompress(compressed) or { panic(err) }
 	assert decompressed == input, 'all-zeros round-trip failed'
@@ -128,15 +128,20 @@ fn test_multi_block() {
 	round_trip('multi-block', block_test_input) or { panic(err) }
 }
 
+fn check_compressed_bound(n int, compressed []u8) {
+	bound := max_compressed_length(n)
+	assert compressed.len <= bound, 'max_compressed_length(${n})=${bound} exceeded by ${compressed.len}'
+	// Each call receives a fresh compression result.
+	unsafe { compressed.free() }
+}
+
 fn test_max_compressed_length_bound() {
-	for n in [0, 1, 100, 1000, 65536, 200_000] {
-		bound := max_compressed_length(n)
-		input := block_test_input[..n]
-		compressed := compress(input)
-		assert compressed.len <= bound, 'max_compressed_length(${n})=${bound} exceeded by ${compressed.len}'
-		// Each iteration owns its compressed output.
-		unsafe { compressed.free() }
+	// Compress the largest input while checking the smaller prefixes.
+	largest := spawn compress(block_test_input)
+	for n in [0, 1, 100, 1000, 65536] {
+		check_compressed_bound(n, compress(block_test_input[..n]))
 	}
+	check_compressed_bound(block_test_input.len, largest.wait())
 }
 
 fn test_decompress_invalid_varint() {

@@ -773,10 +773,7 @@ fn (mut tc TypeChecker) warm_pass2_struct_decl(node flat.Node) u64 {
 	old_generic_params := tc.fn_context.generic_params
 	tc.fn_context.generic_params = generic_param_ids(node.generic_params())
 	for i in 0 .. node.children_count {
-		f := tc.a.child_node(&node, i)
-		if f.kind != .field_decl {
-			continue
-		}
+		f := tc.child_of_kind(&node, i, .field_decl) or { continue }
 		field_typ_id := if f.typ != 0 { f.typ } else { f.source_value_id() }
 		if generic {
 			tc.parse_scope_param_type(field_typ_id)
@@ -834,10 +831,7 @@ fn (mut tc TypeChecker) warm_pass2_decl(node flat.Node) {
 	match node.kind {
 		.const_decl {
 			for i in 0 .. node.children_count {
-				f := tc.a.child_node(&node, i)
-				if f.kind != .const_field {
-					continue
-				}
+				f := tc.child_of_kind(&node, i, .const_field) or { continue }
 				tc.qualify_name(f.value)
 				if f.children_count == 0 && f.typ != 0 {
 					tc.parse_type(f.typ)
@@ -4343,17 +4337,11 @@ fn (tc &TypeChecker) is_concrete_pointer_call_arg_error(err TypeError, fn_idx in
 	for tc.a.node(value_id).kind == .paren && tc.a.node(value_id).children_count == 1 {
 		value_id = tc.a.child(tc.a.node(value_id), 0)
 	}
-	value := tc.a.node(value_id)
-	if value.kind != .ident {
-		return false
-	}
+	value := tc.node_of_kind(value_id, .ident) or { return false }
 	mut current := value_id
 	for _ in 0 .. 128 {
 		parent_id := tc.direct_parent_id(current)
-		if !tc.valid_node_id(parent_id) {
-			return false
-		}
-		parent := tc.a.node(parent_id)
+		parent := tc.checked_node(parent_id) or { return false }
 		if parent.kind == .for_in_stmt && parent.children_count >= 3 {
 			for i in 0 .. 2 {
 				binding := tc.a.child_node(parent, i)
@@ -4598,10 +4586,7 @@ fn (tc &TypeChecker) locals_have_plain_initializers(id flat.NodeId, fn_idx int, 
 // plain_value_root_name returns the name that the plain value at `id` (see
 // operand_is_plain) reads or is a field of, and '' for a literal.
 fn (tc &TypeChecker) plain_value_root_name(id flat.NodeId) string {
-	if !tc.valid_node_id(id) {
-		return ''
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return '' }
 	if node.kind == .ident {
 		return if valid_string_data(node.value) { node.value } else { '' }
 	}
@@ -4684,10 +4669,7 @@ fn (tc &TypeChecker) value_is_type_tested(id flat.NodeId, fn_idx int) bool {
 // types, where the result of a call can still have the type of the open body
 // (`1 + leaf.left.size()` in a method of a generic sum type).
 fn (tc &TypeChecker) operator_operands_are_plain(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return false }
 	if node.kind !in [.infix, .prefix] || node.children_count == 0 {
 		return false
 	}
@@ -4720,10 +4702,7 @@ fn is_concrete_non_exhaustive_error(err TypeError) bool {
 // operand_is_plain reports whether `id` is a name, a literal, or a field, a
 // prefix or a parenthesized form of one of them.
 fn (tc &TypeChecker) operand_is_plain(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return false }
 	return match node.kind {
 		.ident, .int_literal, .float_literal, .bool_literal, .char_literal, .string_literal {
 			true
@@ -5200,11 +5179,13 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 		return_type_is_open_generic := generic_params.len > 0
 			&& tc.fn_context.return_type is Unknown && type_id_names_any(node.typ, generic_params)
 		// A naked function supplies its ABI return in assembly.
-		if has_body && !tc.declaration_has_attribute(flat.NodeId(fn_idx), '_naked')
+		if has_body
 			&& (tc.fn_context.return_type !is Unknown || return_type_is_open_generic)
 			&& !type_allows_implicit_return(tc.fn_context.return_type)
 			&& !tc.fn_body_definitely_returns(node) && !is_disabled_stub
 			&& !has_deferred_generic_return
+			&& !tc.declaration_has_attribute(flat.NodeId(fn_idx), '_naked')
+			&& !tc.declaration_has_attribute(flat.NodeId(fn_idx), 'naked')
 			&& !tc.fn_body_terminates_with_resolved_noreturn(node, flat.NodeId(fn_idx))
 			&& tc.should_diagnose(flat.NodeId(fn_idx)) {
 			message := 'missing return at end of function `${node.value.all_after_last('.')}`'
@@ -5659,10 +5640,7 @@ fn param_source_type_is_option(source_id u32) bool {
 // guard_binds_mut_param_payload reports whether `cond_id` is `mut v := a` with `a` one of
 // `params`.
 fn (tc &TypeChecker) guard_binds_mut_param_payload(cond_id flat.NodeId, params map[string]bool) bool {
-	if !tc.valid_node_id(cond_id) {
-		return false
-	}
-	cond := tc.a.node(cond_id)
+	cond := tc.checked_node(cond_id) or { return false }
 	if cond.kind != .decl_assign || cond.children_count != 2 {
 		return false
 	}
@@ -5678,10 +5656,7 @@ fn (tc &TypeChecker) guard_binds_mut_param_payload(cond_id flat.NodeId, params m
 }
 
 fn (tc &TypeChecker) expr_calls_fn_with_duplicate_parameters(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return false }
 	if node.kind == .call && node.children_count > 0 {
 		callee := tc.a.child_node(node, 0)
 		if callee.kind == .ident {
@@ -5782,10 +5757,7 @@ fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
 }
 
 fn (tc &TypeChecker) lambda_capture_ident(id flat.NodeId, params map[string]bool, declarations map[string]flat.NodeId) ?flat.NodeId {
-	if !tc.valid_node_id(id) {
-		return none
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return none }
 	if node.kind == .ident && !params[node.value] {
 		if declaration_id := declarations[node.value] {
 			if tc.a.node(declaration_id).pos.offset < node.pos.offset {
@@ -5809,10 +5781,7 @@ fn (mut tc TypeChecker) record_unused_top_level_vars(node flat.Node) {
 		return
 	}
 	for i in 0 .. node.children_count {
-		child := tc.a.child_node(&node, i)
-		if child.kind != .decl_assign {
-			continue
-		}
+		child := tc.child_of_kind(&node, i, .decl_assign) or { continue }
 		for j := 0; j + 1 < child.children_count; j += 2 {
 			lhs_id := tc.a.child(child, j)
 			lhs := tc.a.node(lhs_id)
@@ -5838,10 +5807,7 @@ fn (mut tc TypeChecker) record_unused_top_level_vars(node flat.Node) {
 }
 
 fn (tc &TypeChecker) expr_contains_nil_deref(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return false }
 	if node.kind == .prefix && node.op == .mul && node.children_count > 0
 		&& tc.a.child_node(node, 0).kind == .nil_literal {
 		return true
@@ -5888,10 +5854,7 @@ fn (tc &TypeChecker) top_level_file_reads_ident(node flat.Node, name string, dec
 }
 
 fn (tc &TypeChecker) expr_subtree_has_error(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	root := tc.a.node(id)
+	root := tc.checked_node(id) or { return false }
 	for diagnostic in tc.errors {
 		if diagnostic.node == id {
 			return true
@@ -5947,10 +5910,7 @@ fn (tc &TypeChecker) expr_subtree_has_undefined_ident_error(id flat.NodeId) bool
 }
 
 fn (tc &TypeChecker) expr_subtree_has_undefined_variable_error(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	root := tc.a.node(id)
+	root := tc.checked_node(id) or { return false }
 	for diagnostic in tc.errors {
 		if diagnostic.kind != .unknown_ident || !diagnostic.msg.starts_with('undefined variable:') {
 			continue
@@ -5967,20 +5927,14 @@ fn (tc &TypeChecker) expr_subtree_has_undefined_variable_error(id flat.NodeId) b
 }
 
 fn (tc &TypeChecker) expr_subtree_has_no_value_error(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	root := tc.a.node(id)
+	root := tc.checked_node(id) or { return false }
 	return tc.errors.any(it.msg.contains('does not return a value') && (it.node == id
 		|| (it.pos.id == root.pos.id && it.pos.offset >= root.pos.offset
 			&& it.pos.end <= root.pos.end)))
 }
 
 fn (tc &TypeChecker) expr_subtree_has_error_except(id flat.NodeId, ignored TypeErrorKind) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	root := tc.a.node(id)
+	root := tc.checked_node(id) or { return false }
 	for diagnostic in tc.errors {
 		if diagnostic.kind == ignored || diagnostic.msg == 'cannot type cast an Option'
 			|| diagnostic.msg.starts_with('expression requires a non empty `or {}` block') {
@@ -6014,10 +5968,7 @@ fn (tc &TypeChecker) expr_subtree_has_error_except(id flat.NodeId, ignored TypeE
 }
 
 fn (tc &TypeChecker) expr_subtree_has_map_void_return_error(id flat.NodeId) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	root := tc.a.node(id)
+	root := tc.checked_node(id) or { return false }
 	return tc.errors.any(it.msg.starts_with('type mismatch, `')
 		&& it.msg.ends_with('` does not return anything') && it.pos.id == root.pos.id
 		&& it.pos.offset >= root.pos.offset && it.pos.end <= root.pos.end)
@@ -6027,10 +5978,7 @@ fn (tc &TypeChecker) expr_subtree_allows_unused_warning(id flat.NodeId) bool {
 	if tc.expr_subtree_has_map_void_return_error(id) {
 		return true
 	}
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	root := tc.a.node(id)
+	root := tc.checked_node(id) or { return false }
 	return tc.errors.any(it.pos.id == root.pos.id && it.pos.offset >= root.pos.offset
 		&& it.pos.end <= root.pos.end && (it.msg == 'map value cannot be only `none`'
 		|| it.msg == 'cannot assign global variable to shared variable'
@@ -6164,10 +6112,7 @@ fn (mut tc TypeChecker) record_unused_fn_params(node flat.Node) {
 			|| param.value.starts_with('_') {
 			continue
 		}
-		if tc.fn_body_uses_ident(node, param.value) {
-			continue
-		}
-		if tc.fn_body_reflects_param_type(node, param.typ) {
+		if tc.fn_body_uses_ident(node, param.value) || tc.fn_body_reflects_param_type(node, param.typ) {
 			continue
 		}
 		if tc.comptime_skipped_body_uses(node, param.value) {
@@ -6480,10 +6425,7 @@ fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_p
 	} else {
 		return false
 	}
-	if !type_contains_unknown(tc.fn_context.return_type) {
-		return false
-	}
-	return tc.stmt_is_terminal_void_propagation(last_stmt, mode)
+	return type_contains_unknown(tc.fn_context.return_type) && tc.stmt_is_terminal_void_propagation(last_stmt, mode)
 }
 
 // fn_body_contains_return reports whether the body of the function `node`
@@ -6541,10 +6483,7 @@ fn (mut tc TypeChecker) precache_body_calls_for_termination(fn_id flat.NodeId) {
 }
 
 fn (mut tc TypeChecker) stmt_is_generic_comptime_return(id flat.NodeId, generic_params map[u32]bool) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind != .comptime_if
 		|| !comptime_condition_references_generic_param(node.value, generic_params) {
 		return false
@@ -6563,10 +6502,7 @@ fn (mut tc TypeChecker) generic_comptime_branch_terminates(id flat.NodeId) bool 
 	if tc.stmt_definitely_returns(id) {
 		return true
 	}
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	match node.kind {
 		.block, .comptime_if {
 			for i in 0 .. node.children_count {
@@ -6604,10 +6540,7 @@ fn comptime_condition_references_generic_param(cond string, generic_params map[u
 }
 
 fn (mut tc TypeChecker) stmt_is_terminal_void_propagation(id flat.NodeId, mode string) bool {
-	if !tc.valid_node_id(id) {
-		return false
-	}
-	node := tc.a.nodes[int(id)]
+	node := tc.checked_node_value(id) or { return false }
 	if node.kind == .or_expr {
 		return node.value == mode && tc.resolve_type(id) is Void
 	}

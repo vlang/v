@@ -4,7 +4,7 @@ import os
 import runtime
 import sync
 import time
-import v.flat
+import v.flat { NodeId, Node }
 import v.types
 import v.workers
 
@@ -870,7 +870,7 @@ struct WorkerScopeFreeArgs {
 // `scopes`. `lo`/`hi` bound the union of the arenas' address ranges: nearly
 // every text lives outside them, so the per-arena search is rarely needed.
 @[inline]
-fn node_has_any_scoped_text(node &flat.Node, scopes []voidptr, lo uint, hi uint, mut gap ScopedTextInterval) bool {
+fn node_has_any_scoped_text(node &Node, scopes []voidptr, lo uint, hi uint, mut gap ScopedTextInterval) bool {
 	if node.value.len > 0 && text_pointer_in_scopes(node.value.str, scopes, lo, hi, mut gap) {
 		return true
 	}
@@ -906,8 +906,7 @@ fn node_has_any_scoped_text(node &flat.Node, scopes []voidptr, lo uint, hi uint,
 fn text_pointer_in_scopes(ptr voidptr, scopes []voidptr, lo uint, hi uint, mut gap ScopedTextInterval) bool {
 	addr := uint(ptr)
 	if addr < lo || addr >= hi { return false }
-	if addr >= gap.lo && addr < gap.hi { return false }
-	return scan_text_pointer(ptr, scopes, mut gap)
+	return !(addr >= gap.lo && addr < gap.hi) && scan_text_pointer(ptr, scopes, mut gap)
 }
 
 // Adjacent nodes often borrow text from the same source buffer. Intersect the
@@ -1094,7 +1093,7 @@ fn literal_decl_scan_thread(arg voidptr) voidptr {
 		// a local receiver from a `mut` parameter of the enclosing function.
 		mut may_escape := node.kind == .prefix && node.op == .amp
 		if !may_escape && node.kind == .call && node.children_count > 1 {
-			name := a.tc.resolved_call_name(flat.NodeId(i)) or {
+			name := a.tc.resolved_call_name(NodeId(i)) or {
 				unsafe {
 					escape_flags[i - a.base] = 1
 				}
@@ -1270,7 +1269,7 @@ fn scan_literal_decl_flags_parallel(t &Transformer, limit int, mut flags []u8, m
 // possible placeholder in the signature texts. Fn decls failing it can never
 // need erasure.
 @[inline]
-fn fn_decl_generic_candidate_prescreen(a &flat.FlatAst, node &flat.Node, prefix_param_scan bool) bool {
+fn fn_decl_generic_candidate_prescreen(a &flat.FlatAst, node &Node, prefix_param_scan bool) bool {
 	if node.payload != 0 && node.generic_params().len > 0 { return true }
 	if type_id_may_have_generic_placeholder(node.typ) || generic_placeholder_prescreen(node.value_text()) {
 		return true
@@ -1596,7 +1595,7 @@ struct MonomorphChunkArgs {
 	struct_decls  map[u32]GenericStructDecl
 	sum_decls     map[u32]GenericSumDecl
 mut:
-	roots         []flat.NodeId
+	roots         []NodeId
 	emitted_specs []PendingGenericFnSpec
 	generated     []string
 	scan_nodes    []int
@@ -1653,7 +1652,7 @@ fn monomorph_chunk_thread(arg voidptr) voidptr {
 	w.defer_nested_generic_emissions = true
 	w.generic_clone_children.ensure_cap(65536)
 	generated_start := w.a.nodes.len
-	mut roots := []flat.NodeId{cap: 64}
+	mut roots := []NodeId{cap: 64}
 	mut emitted_specs := []PendingGenericFnSpec{cap: 64}
 	mut generated := []string{}
 	mut struct_specs := map[u32]u32{}
@@ -1857,8 +1856,7 @@ fn (mut t Transformer) run_parallel_monomorphize_specs(specs []PendingGenericFnS
 
 @[unsafe]
 fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGenericFnSpec, struct_decls map[u32]GenericStructDecl, sum_decls map[u32]GenericSumDecl, mut emitted GenericFnSpecBoolMap, mut generated []string, allow_direct bool) bool {
-	if specs.len == 0 { return false }
-	if allow_direct && t.emits_directly(specs) { return false }
+	if specs.len == 0 || (allow_direct && t.emits_directly(specs)) { return false }
 	if isnil(t.a.worker_pool) {
 		worker_count := runtime.nr_jobs() - 1
 		if worker_count <= 0 { return false }
@@ -2110,7 +2108,7 @@ fn (mut t Transformer) run_parallel_monomorphize_specs_impl(specs []PendingGener
 		}
 		t.ensure_node_context_map_capacity()
 		for idx, spec in args[ci].emitted_specs {
-			root := flat.NodeId(int(args[ci].roots[idx]) + node_shift)
+			root := NodeId(int(args[ci].roots[idx]) + node_shift)
 			// A chunk worker can emit a specialization another worker discovered, so
 			// the declaration it carries can live in that worker's scratch arena.
 			// Publish a copy the master arena owns instead (vlang/v#28489).
@@ -2312,7 +2310,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		w.generic_signatures_pre_registered = false
 		w.defer_nested_generic_emissions = true
 		w.generic_clone_children.ensure_cap(65536)
-		mut roots := []flat.NodeId{cap: end - start}
+		mut roots := []NodeId{cap: end - start}
 		mut emitted_specs := []PendingGenericFnSpec{cap: end - start}
 		mut generated_names := []string{}
 		for spec in specs[start..end] {
@@ -2376,7 +2374,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 				pending.args.ids)
 		}
 		for idx, spec in owned_emitted_specs {
-			root := flat.NodeId(int(roots[idx]) + node_shift)
+			root := NodeId(int(roots[idx]) + node_shift)
 			// Re-record the spec from the master: `record_monomorph_cache_spec`
 			// copies the numeric argument array into the arena that is current here
 			// (the parent), while the worker's copies die with `scope`.
@@ -2458,7 +2456,7 @@ mut:
 
 // sorted_unique_written_base_nodes returns the distinct logged node ids below
 // `base_nodes` in ascending order, the order of a full AST publication pass.
-fn sorted_unique_written_base_nodes(log []flat.NodeId, base_nodes int) []int {
+fn sorted_unique_written_base_nodes(log []NodeId, base_nodes int) []int {
 	mut ids := []int{cap: log.len}
 	for id in log {
 		idx := int(id)
@@ -2606,32 +2604,32 @@ fn monomorph_private_region_cap(current_len int, headroom int) int {
 	return if grown > required { grown } else { required }
 }
 
-fn clone_monomorph_node_region(source []flat.Node, base_count int, region_start int, new_cap int) []flat.Node {
+fn clone_monomorph_node_region(source []Node, base_count int, region_start int, new_cap int) []Node {
 	// The gap between the immutable base and this worker's region belongs to
 	// other workers in shared storage. Keep it empty in the private copy: some
 	// generic helpers scan the full AST and must not observe uninitialized nodes.
-	mut result := []flat.Node{len: source.len, cap: new_cap}
+	mut result := []Node{len: source.len, cap: new_cap}
 	unsafe {
 		if base_count > 0 {
-			vmemcpy(result.data, source.data, base_count * int(sizeof(flat.Node)))
+			vmemcpy(result.data, source.data, base_count * int(sizeof(Node)))
 		}
 		own_count := source.len - region_start
 		if own_count > 0 {
-			vmemcpy(&result[region_start], &source[region_start], own_count * int(sizeof(flat.Node)))
+			vmemcpy(&result[region_start], &source[region_start], own_count * int(sizeof(Node)))
 		}
 	}
 	return result
 }
 
-fn clone_monomorph_child_region(source []flat.NodeId, base_count int, region_start int, new_cap int) []flat.NodeId {
-	mut result := []flat.NodeId{len: source.len, cap: new_cap}
+fn clone_monomorph_child_region(source []NodeId, base_count int, region_start int, new_cap int) []NodeId {
+	mut result := []NodeId{len: source.len, cap: new_cap}
 	unsafe {
 		if base_count > 0 {
-			vmemcpy(result.data, source.data, base_count * int(sizeof(flat.NodeId)))
+			vmemcpy(result.data, source.data, base_count * int(sizeof(NodeId)))
 		}
 		own_count := source.len - region_start
 		if own_count > 0 {
-			vmemcpy(&result[region_start], &source[region_start], own_count * int(sizeof(flat.NodeId)))
+			vmemcpy(&result[region_start], &source[region_start], own_count * int(sizeof(NodeId)))
 		}
 	}
 	return result
@@ -2858,13 +2856,13 @@ fn (mut t Transformer) promote_scoped_ast_storage(scope voidptr) {
 		eprintln('  [leakcheck] pas: nodes ${u64(t.a.nodes.data)}/${t.a.nodes.len}/${t.a.nodes.cap} owned ${owns_nodes} children ${u64(t.a.children.data)}/${t.a.children.len}/${t.a.children.cap} owned ${owns_children}')
 	}
 	if owns_nodes {
-		mut nodes := []flat.Node{cap: t.a.nodes.len + t.a.nodes.len / 4 + 1024}
+		mut nodes := []Node{cap: t.a.nodes.len + t.a.nodes.len / 4 + 1024}
 		nodes << t.a.nodes
 		t.a.nodes = nodes
 		t.a.file_node_ids = []i32{}
 	}
 	if owns_children {
-		mut children := []flat.NodeId{cap: t.a.children.len + t.a.children.len / 4 + 1024}
+		mut children := []NodeId{cap: t.a.children.len + t.a.children.len / 4 + 1024}
 		children << t.a.children
 		t.a.children = children
 	}
@@ -2944,7 +2942,7 @@ fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, ne
 		t.promote_scoped_node_to_current(int(idx), scope)
 	}
 	for idx in batch.scoped_owned_base_nodes.keys() {
-		t.scoped_owned_base_log << flat.NodeId(idx)
+		t.scoped_owned_base_log << NodeId(idx)
 	}
 	t.scoped_owned_base_log << batch.scoped_owned_base_log
 	t.clone_base_write_log << batch.clone_base_write_log
@@ -3227,7 +3225,7 @@ fn (mut t Transformer) transform_late_candidates_scoped(candidate_index map[stri
 			}
 			t.cur_file = candidates[ci].file
 			t.cur_module = candidates[ci].module
-			for call_name in t.generated_fn_body_call_names(flat.NodeId(idx)) {
+			for call_name in t.generated_fn_body_call_names(NodeId(idx)) {
 				t.enqueue_late_used_call_name(call_name, log_start, mut late, mut pending, mut queued)
 			}
 			for j in node_starts[si] .. node_starts[si + 1] {
@@ -3236,7 +3234,7 @@ fn (mut t Transformer) transform_late_candidates_scoped(candidate_index map[stri
 					|| !transform_is_generated_fn_after_markused(generated.value) {
 					continue
 				}
-				for call_name in t.generated_fn_body_call_names(flat.NodeId(j)) {
+				for call_name in t.generated_fn_body_call_names(NodeId(j)) {
 					t.enqueue_late_used_call_name(call_name, log_start, mut late, mut pending, mut queued)
 				}
 			}
@@ -3272,7 +3270,7 @@ fn (mut t Transformer) clone_deferred_worker_writes_from(start int) {
 				DeferredBaseWrite{
 					idx:  write.idx
 					kind: write.kind
-					node: flat.Node{
+					node: Node{
 						value:          t.promote_scoped_result_text(write.node.value)
 						source_value:   write.node.source_value
 						typ:            write.node.typ
@@ -3584,8 +3582,8 @@ fn shared_region_view_lazy_parents(a &flat.FlatAst, nstart int, nend int, cstart
 }
 
 fn shared_region_view_without_parents(a &flat.FlatAst, nstart int, nend int, cstart int, cend int) &flat.FlatAst {
-	mut nodes := []flat.Node{}
-	mut children := []flat.NodeId{}
+	mut nodes := []Node{}
+	mut children := []NodeId{}
 	unsafe {
 		nodes.data = a.nodes.data
 		nodes.len = nstart
@@ -4313,8 +4311,7 @@ fn (mut t Transformer) scan_late_call_names_dispatch(cands []LateFnCandidate, us
 		// No AST clone: the scan never appends nodes. Only the checker is
 		// forked (private type_cache) and the Transformer's per-function
 		// context is private to the fork.
-		wtc := t.tc.fork_for_parallel_transform(t.a)
-		ww := t.fork_scan_worker(wtc)
+		ww := t.fork_scan_worker(t.tc.fork_for_parallel_transform(t.a))
 		scan_workers[ci] = voidptr(ww)
 		args[ci + 1] = LateScanChunkArgs{
 			worker:          scan_workers[ci]

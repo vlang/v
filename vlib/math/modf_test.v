@@ -48,7 +48,7 @@ fn test_modf_parts_share_the_sign_of_the_input() {
 
 fn test_modf_integer_plus_fraction_reconstructs_the_input() {
 	for x in [f64(0.0), 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 123.456, -123.456, 1e10, -1e10, 0.1, -0.1,
-		3.141592653589793] {
+		3.141592653589793]! {
 		i, f := modf(x)
 		assert i == trunc(x)
 		assert i + f == x
@@ -101,7 +101,7 @@ fn test_modf_large_values_are_already_integers() {
 	assert pi == maxpowtwo - 1.0
 	assert pf == 0.0
 	// Above the threshold the input is passed through untouched.
-	for x in [f64(1.0e16), 1.0e17, 1.0e100, max_f64, -1.0e17] {
+	for x in [f64(1.0e16), 1.0e17, 1.0e100, max_f64, -1.0e17]! {
 		i, f := modf(x)
 		assert i == x
 		assert f == 0.0

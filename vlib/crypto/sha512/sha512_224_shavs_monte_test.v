@@ -4,7 +4,8 @@
 //
 // For SHA512_224, the test vectors come from:
 //     SHA512_224Monte.rsp
-import crypto.sha512
+module sha512
+
 import encoding.hex
 
 const seed = '2e325bf8c98c0be54493d04c329e706343aebe4968fdd33b37da9c0a'
@@ -525,10 +526,12 @@ fn test_monte_messages() {
 	mut message := []u8{len: 3 * digest_size}
 	// Finalization writes into the last third of the message without resizing it.
 	mut latest := unsafe { message[last_digest..] }
+	// Borrow the live suffix for each shift. The buffer is never resized.
+	last_two := unsafe { message[digest_size..] }
 	copy(mut latest, initial_seed)
 	// The message now owns a copy of the initial seed.
 	unsafe { initial_seed.free() }
-	mut digest := sha512.new512_224()
+	mut digest := new512_224()
 	defer {
 		// The test owns the digest state and message buffer.
 		unsafe {
@@ -546,7 +549,7 @@ fn test_monte_messages() {
 			digest.write(message)!
 			// The digest has consumed the message. Shift its last two digests down,
 			// then write the new digest directly into the vacated slot.
-			copy(mut message, message[digest_size..])
+			copy(mut message, last_two)
 			digest.checksum_into(mut latest)
 		}
 

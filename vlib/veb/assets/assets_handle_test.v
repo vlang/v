@@ -10,22 +10,24 @@ import veb.assets
 import time
 
 const fixture_name = 'veb_assets_handle_test_${os.getpid()}'
+const fixture_root = os.join_path(os.temp_dir(), fixture_name)
 
-fn write_fixture(path string, contents string) {
-	os.mkdir_all(os.dir(path)) or { panic(err) }
-	os.write_file(path, contents) or { panic(err) }
+fn testsuite_begin() {
+	if os.exists(fixture_root) {
+		os.rmdir_all(fixture_root) or { panic(err) }
+	}
+	sub := os.join_path(fixture_root, 'sub')
+	os.mkdir_all(sub) or { panic(err) }
+	os.write_file(os.join_path(fixture_root, 'a.css'), '.a {\n\tcolor: red;\n}\n') or { panic(err) }
+	os.write_file(os.join_path(fixture_root, 'b.js'), '{"b": 2}\n') or { panic(err) }
+	os.write_file(os.join_path(fixture_root, 'notes.txt'), 'not an asset\n') or { panic(err) }
+	os.write_file(os.join_path(sub, 'c.css'), '.c {\n\tcolor: blue;\n}\n') or { panic(err) }
+	os.write_file(os.join_path(sub, 'd.js'), '{"d": 4}\n') or { panic(err) }
+	os.write_file(os.join_path(sub, 'e.png'), 'not an asset either\n') or { panic(err) }
 }
 
-fn build_tree() string {
-	root := os.join_path(os.temp_dir(), fixture_name)
-	os.rmdir_all(root) or {}
-	write_fixture(os.join_path(root, 'a.css'), '.a {\n\tcolor: red;\n}\n')
-	write_fixture(os.join_path(root, 'b.js'), '{"b": 2}\n')
-	write_fixture(os.join_path(root, 'notes.txt'), 'not an asset\n')
-	write_fixture(os.join_path(root, 'sub', 'c.css'), '.c {\n\tcolor: blue;\n}\n')
-	write_fixture(os.join_path(root, 'sub', 'd.js'), '{"d": 4}\n')
-	write_fixture(os.join_path(root, 'sub', 'e.png'), 'not an asset either\n')
-	return root
+fn testsuite_end() {
+	os.rmdir_all(fixture_root) or {}
 }
 
 fn include_names(items []assets.Asset) []string {
@@ -38,12 +40,8 @@ fn include_names(items []assets.Asset) []string {
 }
 
 fn test_handle_assets_collects_css_and_js_recursively() {
-	root := build_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut am := assets.AssetManager{}
-	am.handle_assets(root) or {
+	am.handle_assets(fixture_root) or {
 		assert false, 'handle_assets failed: ${err}'
 		return
 	}
@@ -54,12 +52,8 @@ fn test_handle_assets_collects_css_and_js_recursively() {
 }
 
 fn test_handle_assets_records_the_file_it_read() {
-	root := build_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut am := assets.AssetManager{}
-	am.handle_assets(root) or {
+	am.handle_assets(fixture_root) or {
 		assert false, 'handle_assets failed: ${err}'
 		return
 	}
@@ -95,12 +89,8 @@ fn test_handle_assets_reports_a_missing_directory() {
 }
 
 fn test_handle_assets_at_prefixes_the_include_names() {
-	root := build_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut am := assets.AssetManager{}
-	am.handle_assets_at(root, 'bundles/') or {
+	am.handle_assets_at(fixture_root, 'bundles/') or {
 		assert false, 'handle_assets_at failed: ${err}'
 		return
 	}
@@ -115,26 +105,18 @@ fn test_handle_assets_at_prefixes_the_include_names() {
 }
 
 fn test_handle_assets_at_trims_a_trailing_slash() {
-	root := build_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut with_slash := assets.AssetManager{}
-	with_slash.handle_assets_at(root, 'bundles/') or { panic(err) }
+	with_slash.handle_assets_at(fixture_root, 'bundles/') or { panic(err) }
 	mut without_slash := assets.AssetManager{}
-	without_slash.handle_assets_at(root, 'bundles') or { panic(err) }
+	without_slash.handle_assets_at(fixture_root, 'bundles') or { panic(err) }
 	assert include_names(with_slash.get_assets(.all)) == include_names(without_slash.get_assets(.all))
 }
 
 fn test_handle_assets_at_with_an_empty_prefix_matches_handle_assets() {
-	root := build_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut plain := assets.AssetManager{}
-	plain.handle_assets(root) or { panic(err) }
+	plain.handle_assets(fixture_root) or { panic(err) }
 	mut prefixed := assets.AssetManager{}
-	prefixed.handle_assets_at(root, '') or { panic(err) }
+	prefixed.handle_assets_at(fixture_root, '') or { panic(err) }
 	assert include_names(plain.get_assets(.all)) == include_names(prefixed.get_assets(.all))
 	assert include_names(plain.get_assets(.all)) == ['a.css', 'b.js', os.join_path('sub', 'c.css'),
 		os.join_path('sub', 'd.js')]
@@ -145,12 +127,8 @@ fn test_handle_assets_at_with_an_empty_prefix_matches_handle_assets() {
 // `assets_test.v` already asserts for a path passed straight to `add`, so the
 // directory-walking entry points produce hrefs that are not URLs at all.
 fn test_include_emits_the_absolute_file_path_of_a_walked_asset() {
-	root := build_tree()
-	defer {
-		os.rmdir_all(root) or {}
-	}
 	mut am := assets.AssetManager{}
-	am.handle_assets_at(root, 'static') or { panic(err) }
+	am.handle_assets_at(fixture_root, 'static') or { panic(err) }
 	mut css_path := ''
 	mut js_path := ''
 	for a in am.get_assets(.all) {
