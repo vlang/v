@@ -509,13 +509,7 @@ mut:
 }
 
 fn new_visible_mutation_cache() &VisibleMutationCache {
-	return &VisibleMutationCache{
-		decls:          map[string]VisibleMutationFnDecl{}
-		global_decls:   map[string]VisibleMutationFnDecl{}
-		decl_misses:    map[string]bool{}
-		results:        map[u64]bool{}
-		rebind_results: map[u64]bool{}
-	}
+	return &VisibleMutationCache{}
 }
 
 // Recent probes are private to each short-lived checker view; map caches
@@ -1820,161 +1814,26 @@ pub fn (tc &TypeChecker) scoped_parallel_workers_enabled() bool {
 	return tc.scope_parallel_check_workers
 }
 
-// TypeChecker.new creates a TypeChecker value for types.
+// new initializes a checker for a flat AST. The node caches start empty.
+// collect sizes them via reset_node_caches, and extend_node_caches grows
+// them on demand when the checker is used without a collect call.
 pub fn TypeChecker.new(a &flat.FlatAst) TypeChecker {
 	fs := new_scope(unsafe { nil })
 	type_interner := new_type_interner()
 	return TypeChecker{
-		a:                                       a
-		fast_parse_recent:                       os.getenv('V3_NO_FAST_PARSE_RECENT') == ''
-		fast_type_text_refs:                     os.getenv('V3_NO_TYPE_TEXT_REFS') == ''
-		fast_c_type_recent:                      os.getenv('V3_NO_FAST_C_TYPE_RECENT') == ''
-		memo_call_info:                          os.getenv('V3_NO_CALL_INFO_MEMO') == ''
-		method_suffix_prescreen:                 os.getenv('V3_NO_METHOD_SUFFIX_PRESCREEN') == ''
-		prefix_param_scan:                       os.getenv('V3_NO_PREFIX_PARAM_SCAN') == ''
-		fn_ret_types:                            map[string]Type{}
-		fn_param_types:                          map[string][]Type{}
-		c_fn_module_ret_types:                   map[string]Type{}
-		c_fn_module_param_types:                 map[string][]Type{}
-		c_fn_referenced_types:                   map[u32]bool{}
-		c_fn_module_variadic:                    map[string]bool{}
-		c_fn_abi_variadic_prefixes:              map[string]int{}
-		fn_shared_params:                        map[string][]bool{}
-		mut_receiver_methods:                    map[string]bool{}
-		source_no_body_fns:                      map[string]bool{}
-		source_no_body_fn_suffixes:              map[string]bool{}
-		source_no_body_method_names:             map[string]bool{}
-		unsafe_fn_modules:                       map[string][]string{}
-		unsafe_c_fns:                            map[string]bool{}
-		fn_ret_type_texts:                       flat.TypeTextBindings{}
-		fn_param_type_texts:                     flat.TypeTextListBindings{}
-		fn_type_files:                           map[string]string{}
-		fn_ownership_names:                      map[string]string{}
-		fn_type_modules:                         map[string]string{}
-		fn_generic_params:                       map[string][]u32{}
-		specialized_generic_fns:                 map[string]bool{}
-		fn_variadic:                             map[string]bool{}
-		c_variadic_fns:                          map[string]bool{}
-		fn_implicit_veb_ctx:                     map[string]bool{}
-		receiver_method_suffix_index:            map[u32]u32{}
-		receiver_method_short_names:             map[string]bool{}
-		collection_method_short_names:           map[string]bool{}
-		generic_receiver_method_index:           map[string][]string{}
-		structs:                                 map[u32][]StructField{}
-		c_struct_scoped_fields:                  map[u64][]StructField{}
-		struct_modules:                          map[u32]string{}
-		struct_files:                            map[u32]string{}
-		soa_structs:                             map[u32]bool{}
-		declared_type_scope_keys:                map[u64]bool{}
-		concrete_type_scope_keys:                map[u64]bool{}
-		struct_error_embeds_shadow_builtin:      map[u32]bool{}
-		struct_generic_params:                   map[u32][]u32{}
-		struct_implements:                       flat.SourceTypeListBindings{}
-		struct_shared_fields:                    map[u32]map[string]bool{}
-		struct_shared_element_fields:            map[u32]map[string]bool{}
-		struct_field_c_abi_fns:                  map[u32]map[string]string{}
-		generic_method_value_info:               map[u32]map[string]CallInfo{}
-		params_structs:                          map[u32]bool{}
-		c_typedef_structs:                       map[u32]bool{}
-		unions:                                  map[u32]bool{}
-		type_aliases:                            flat.SourceTypeBindings{}
-		type_alias_modules:                      map[u32]string{}
-		type_alias_generic_params:               map[u32][]u32{}
-		type_alias_c_abi_fns:                    map[u32]string{}
-		sum_types:                               flat.SourceTypeListBindings{}
-		sum_generic_params:                      map[u32][]u32{}
-		enum_names:                              map[u32]bool{}
-		enum_fields:                             map[u32][]string{}
-		flag_enums:                              map[u32]bool{}
-		non_exhaustive_enums:                    map[u32]bool{}
-		non_exhaustive_sums:                     map[u32]bool{}
-		enum_modules:                            map[u32]string{}
-		sum_modules:                             map[u32]string{}
-		interface_names:                         map[u32]bool{}
-		interface_generic_params:                map[u32][]u32{}
-		interface_fields:                        map[u32][]StructField{}
-		interface_embeds:                        flat.SourceTypeListBindings{}
-		interface_abstract_methods:              map[u32][]string{}
-		interface_impl_name_snapshots:           map[u32]flat.TypeTextList{}
-		interface_impl_candidates_at_snapshot:   map[u32]bool{}
-		interface_impl_candidates_at_index:      map[u32]bool{}
-		interface_method_names_index:            map[u32][]string{}
-		interface_abstract_index:                map[u32][]string{}
-		interface_field_list_index:              map[u32][]StructField{}
-		interface_impl_indexes:                  map[u32]&InterfaceImplIndex{}
-		c_globals:                               map[string]Type{}
-		global_names:                            map[string]bool{}
-		shared_global_names:                     map[string]bool{}
-		const_types:                             map[string]Type{}
-		const_exprs:                             map[string]flat.NodeId{}
-		const_modules:                           map[string]string{}
-		const_files:                             map[string]string{}
-		const_suffixes:                          map[string]string{}
-		declaration_visibility:                  map[string]DeclarationVisibility{}
-		imports:                                 map[string]string{}
-		file_imports:                            map[string]string{}
-		file_imports_by_file:                    map[string]&FileImportInfo{}
-		selective_import_files:                  map[string]&FileImportInfo{}
-		file_modules:                            map[string]string{}
-		translated_files:                        map[string]bool{}
-		generated_files:                         map[string]bool{}
-		has_globals_files:                       map[string]bool{}
-		deprecated_symbols:                      map[string]DeprecationInfo{}
-		deprecated_modules:                      map[string]DeprecationInfo{}
-		file_scope:                              fs
-		cur_scope:                               fs
-		// The node-indexed cache arrays start empty: collect() sizes them via
-		// reset_node_caches (allocating them here too paid for everything
-		// twice), and extend_node_caches grows them on demand for any checker
-		// used without a collect() call.
-		resolved_calls:                          []SymbolId{}
-		resolved_call_set:                       []bool{}
-		statement_nodes:                         []bool{}
-		method_values_by_fn:                     map[int][]string{}
-		method_value_locals:                     map[string]bool{}
-		method_value_local_depth:                map[string]int{}
-		capturing_fn_literal_locals:             map[string]bool{}
-		capturing_fn_literal_local_depth:        map[string]int{}
-		capturing_fn_literal_return_unsupported: map[string]bool{}
-		cur_fn_mut_param_base_types:             map[string]Type{}
-		cur_fn_mut_param_binding_owners:         map[string]ScopeBindingOwner{}
-		cur_fn_mut_local_binding_owners:         map[string]ScopeBindingOwner{}
-		cur_fn_shared_binding_owners:            map[string]ScopeBindingOwner{}
-		expr_type_values:                        []&Type{}
-		expr_type_set:                           []bool{}
-		lexical_smartcast_misses:                []bool{}
-		checking_nodes:                          []bool{}
-		sparse_resolved_calls:                   map[int]SymbolId{}
-		sparse_resolved_fn_values:               map[int]string{}
-		sparse_statement_nodes:                  map[int]bool{}
-		sparse_expr_type_values:                 map[int]Type{}
-		sparse_checking_nodes:                   map[int]bool{}
-		diagnostic_files:                        map[string]bool{}
-		multiple_module_import_lines:            map[u64]bool{}
-		source_texts_by_file:                    map[string]string{}
-		selected_file_called_fns:                map[string]bool{}
-		smartcasts:                              map[string]Type{}
-		type_cache:                              new_type_cache(false)
-		resolution_type_views:                   &ResolutionTypeViewCache{
-			by_file: map[string]&TypeChecker{}
-		}
-		visible_mutation_cache:                  new_visible_mutation_cache()
-		type_interner:                           type_interner
-		enclosing_generic_params_by_node:        map[int][]u32{}
-		declaration_attributes:                  map[int][]string{}
-		attribute_schemas:                       map[string][]AttributeSchema{}
-		noalloc_terminal_functions:              map[string]bool{}
-		type_declaration_ids:                    map[u32][]int{}
-		strings_builder_bindings:                map[string]bool{}
-		static_associated_fn_keys:               map[string]bool{}
-		declaration_param_mutability:            map[string][]bool{}
-		strict_map_index_files:                  map[string]bool{}
-		fn_decl_short_name_ids:                  map[string]int{}
-		recursive_str_fn_decl_ids:               map[string]int{}
-		file_bare_fn_names:                      map[string]bool{}
-		file_import_alias_paths:                 map[string]string{}
-		file_import_suffix_paths:                map[string]string{}
-		struct_embed_receivers:                  flat.SourceTypeListBindings{}
+		a:                       a
+		fast_parse_recent:       os.getenv('V3_NO_FAST_PARSE_RECENT') == ''
+		fast_type_text_refs:     os.getenv('V3_NO_TYPE_TEXT_REFS') == ''
+		fast_c_type_recent:      os.getenv('V3_NO_FAST_C_TYPE_RECENT') == ''
+		memo_call_info:          os.getenv('V3_NO_CALL_INFO_MEMO') == ''
+		method_suffix_prescreen: os.getenv('V3_NO_METHOD_SUFFIX_PRESCREEN') == ''
+		prefix_param_scan:       os.getenv('V3_NO_PREFIX_PARAM_SCAN') == ''
+		file_scope:              fs
+		cur_scope:               fs
+		type_cache:              new_type_cache(false)
+		resolution_type_views:   &ResolutionTypeViewCache{}
+		visible_mutation_cache:  new_visible_mutation_cache()
+		type_interner:           type_interner
 	}
 }
 
@@ -2237,9 +2096,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		callback_param_flows:                  tc.callback_param_flows
 		selfhost:                              tc.selfhost
 		fn_context:                            new_function_check_context()
-		resolution_type_views:                 &ResolutionTypeViewCache{
-			by_file: map[string]&TypeChecker{}
-		}
+		resolution_type_views:                 &ResolutionTypeViewCache{}
 		visible_mutation_cache:                tc.visible_mutation_cache
 		storage_query_probe:                   tc.storage_query_probe
 		storage_query_probe_scopes:            tc.storage_query_probe_scopes
@@ -7798,9 +7655,7 @@ fn context_independent_type(source_id u32) bool {
 // reset_resolution_type_view_cache discards lookup views that may have been
 // created inside a completed scoped parallel phase.
 pub fn (mut tc TypeChecker) reset_resolution_type_view_cache() {
-	tc.resolution_type_views = &ResolutionTypeViewCache{
-		by_file: map[string]&TypeChecker{}
-	}
+	tc.resolution_type_views = &ResolutionTypeViewCache{}
 }
 
 // disable_resolution_type_view_cache prevents a scoped cache from escaping the

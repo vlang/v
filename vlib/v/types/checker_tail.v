@@ -4456,6 +4456,12 @@ fn (mut tc TypeChecker) check_compile_diagnostic(id flat.NodeId, node &flat.Node
 	}
 }
 
+fn (mut tc TypeChecker) register_empty_return(id flat.NodeId) {
+	tc.register_synth_type(id, Type(MultiReturn{
+		types: []Type{}
+	}))
+}
+
 // check_call validates check call state for types.
 @[direct_array_access]
 fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
@@ -4533,9 +4539,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.unknown_fn, 'cannot call the ${indexed_kind} of the ${tc.non_function_index_container_name(callee)}, it is not a function', id, pos)
 			tc.record_error_at(.unknown_fn, 'unknown function:', id, pos)
 			tc.check_explicit_call_args(node)
-			tc.register_synth_type(id, Type(MultiReturn{
-				types: []Type{}
-			}))
+			tc.register_empty_return(id)
 			return
 		}
 		if callee.kind == .ident && callee.value !in tc.a.disabled_fns
@@ -4567,9 +4571,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 					}
 					tc.record_error_at(.unknown_type, 'expected enum, but `${display_name}` is struct', id,
 						node.pos)
-					tc.register_synth_type(id, Type(MultiReturn{
-						types: []Type{}
-					}))
+					tc.register_empty_return(id)
 					return
 				}
 				tc.record_error_at(.unknown_type, 'unknown enum `${receiver.value}`', id, node.pos)
@@ -4587,9 +4589,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 						module_name := display_name.all_before_last('.')
 						tc.record_error_at(.unknown_type, 'module `${module_name}` type `${display_name}` is private',
 							id, node.pos)
-						tc.register_synth_type(id, Type(MultiReturn{
-							types: []Type{}
-						}))
+						tc.register_empty_return(id)
 						return
 					}
 					arg_count := node.children_count - 1
@@ -4729,9 +4729,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 						if tc.fn_signature_known(key) && !tc.fn_key_is_static_associated(key)
 							&& tc.static_assoc_type_known(type_name_id) {
 							tc.record_error(.unknown_fn, 'unknown function: ${base.value}.${callee.value}', id)
-							tc.register_synth_type(id, Type(MultiReturn{
-								types: []Type{}
-							}))
+							tc.register_empty_return(id)
 							tc.record_enclosing_print_void(id)
 							return
 						}
@@ -4748,9 +4746,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 					}
 					if !c_name_known {
 						tc.record_error_at(.unknown_fn, 'unknown C function: `${c_name}`. `C.` calls are external C calls; declare the function with `fn ${c_name}(...)` and include/link the C header/library that provides it.', id, tc.method_call_name_pos(node, callee))
-						tc.register_synth_type(id, Type(MultiReturn{
-							types: []Type{}
-						}))
+						tc.register_empty_return(id)
 						return
 					}
 				}
@@ -4894,9 +4890,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 					tc.record_error(.unknown_fn,
 						'`${receiver_name}` has no method `wait()` (only thread handles and arrays of them have)',
 						receiver_id)
-					tc.register_synth_type(id, Type(MultiReturn{
-						types: []Type{}
-					}))
+					tc.register_empty_return(id)
 					return
 				}
 			}
@@ -5121,9 +5115,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 				'unknown function: ${display}'
 			}
 			tc.record_error(.unknown_fn, message, id)
-			tc.register_synth_type(id, Type(MultiReturn{
-				types: []Type{}
-			}))
+			tc.register_empty_return(id)
 		}
 	}
 	dsl_name := tc.unresolved_array_dsl_call_name(node)
@@ -5284,9 +5276,7 @@ fn (mut tc TypeChecker) record_void_receiver_method_call(id flat.NodeId, node fl
 	}
 	name_pos := tc.method_call_name_pos(node, callee)
 	tc.record_error_severity_at(.compile_error, 'checker bug; CallExpr.receiver_type is 0 in method_call', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end), 'cgen error:')
-	tc.register_synth_type(id, Type(MultiReturn{
-		types: []Type{}
-	}))
+	tc.register_empty_return(id)
 	return true
 }
 
@@ -6568,9 +6558,7 @@ fn (mut tc TypeChecker) record_unknown_import_function_call(id flat.NodeId, node
 	}
 	message := util.new_suggestion(display, candidates).say('unknown function: ${display} ')
 	tc.record_error_at(.unknown_fn, message, id, tc.method_call_name_pos(node, callee))
-	tc.register_synth_type(id, Type(MultiReturn{
-		types: []Type{}
-	}))
+	tc.register_empty_return(id)
 	return true
 }
 
@@ -6922,9 +6910,7 @@ fn (mut tc TypeChecker) record_unknown_method_call(id flat.NodeId, node flat.Nod
 		util.new_suggestion(callee.value, tc.method_name_suggestions(receiver_name_id)).say(base)
 	}
 	tc.record_error_at(.unknown_fn, message, id, tc.method_call_name_pos(node, callee))
-	tc.register_synth_type(id, Type(MultiReturn{
-		types: []Type{}
-	}))
+	tc.register_empty_return(id)
 	return true
 }
 
@@ -9059,10 +9045,8 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		&& fn_node.typ != 0 {
 		return CallInfo{
 			name:         fn_node.value
-			params:       []Type{}
 			return_type:  tc.parse_type(fn_node.typ)
 			has_receiver: true
-			params_known: false
 		}
 	}
 	if info := tc.resolve_generic_call_info(id, fn_node, false) {
@@ -9094,10 +9078,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		}
 		if unresolved_generic_receiver_type(fn_type) {
 			return CallInfo{
-				name:         ''
-				params:       []Type{}
-				return_type:  unknown_type('generic callable')
-				params_known: false
+				return_type: unknown_type('generic callable')
 			}
 		}
 	}
@@ -9148,10 +9129,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		}
 		if fn_type is Unknown || unresolved_generic_receiver_type(fn_type) {
 			return CallInfo{
-				name:         ''
-				params:       []Type{}
-				return_type:  unknown_type('generic callable')
-				params_known: false
+				return_type: unknown_type('generic callable')
 			}
 		}
 	}
@@ -9257,7 +9235,6 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				if fn_node.value == 'from_string' {
 					if enum_name_source_id := tc.resolve_enum_name(base_node.source_value_id()) {
 						return CallInfo{
-							name:         ''
 							params:       tarr1(builtin_string_type)
 							return_type:  Type(OptionType{
 								base_type: tc.intern_type_reference(Type(Enum{
@@ -9271,8 +9248,6 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				}
 				if fn_node.value == 'zero' && qbase in tc.flag_enums {
 					return CallInfo{
-						name:         ''
-						params:       []Type{}
 						return_type:  Type(Enum{
 							name_id: qbase
 							is_flag: true
@@ -9282,7 +9257,6 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				}
 				if fn_node.value == 'from' && tc.active_generic_param(base_node.value) {
 					return CallInfo{
-						name:         ''
 						params:       tarr1(unknown_type('enum from input'))
 						// A generic parameter name is never empty.
 						return_type:  tc.parse_type(flat.source_type_composition_one(.result,
@@ -9327,7 +9301,6 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				if fn_node.value == 'from_string' {
 					if enum_name_source_id := tc.resolve_enum_name(type_name_id) {
 						return CallInfo{
-							name:         ''
 							params:       tarr1(builtin_string_type)
 							return_type:  Type(OptionType{
 								base_type: tc.intern_type_reference(Type(Enum{
@@ -9363,7 +9336,6 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		clean := unwrap_all_pointers(base_type)
 		if fn_node.value in ['type_name', 'type_idx'] && tc.receiver_is_sum_type(clean) {
 			return CallInfo{
-				name:         ''
 				params:       tarr1(base_type)
 				return_type:  if fn_node.value == 'type_name' {
 					builtin_string_type
@@ -9804,10 +9776,8 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 				&& tc.struct_has_middleware_receiver(type_name) {
 				return CallInfo{
 					name:         '${flat.source_type_name(type_name)}.use'
-					params:       []Type{}
 					return_type:  builtin_void_type
 					has_receiver: true
-					params_known: false
 				}
 			}
 		}
@@ -9915,10 +9885,8 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		}
 		if is_builtin_void_call_name(fn_node.value) {
 			return CallInfo{
-				name:         fn_node.value
-				params:       []Type{}
-				return_type:  builtin_void_type
-				params_known: false
+				name:        fn_node.value
+				return_type: builtin_void_type
 			}
 		}
 	}
@@ -10005,7 +9973,6 @@ fn (tc &TypeChecker) expr_is_strings_new_builder_call(id flat.NodeId) bool {
 
 fn (tc &TypeChecker) enum_from_call_info(enum_name_id u32) CallInfo {
 	return CallInfo{
-		name:         ''
 		// Enum.from accepts one of two type families. The marker is validated
 		// after resolving the argument in check_call_arg_types.
 		params:       tarr1(unknown_type('enum from input'))
@@ -10401,10 +10368,7 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 			mut parts := [type_name_id]
 			parts << type_args_source_ids
 			return CallInfo{
-				name:         ''
-				params:       []Type{}
-				return_type:  tc.parse_type(flat.source_type_composition(.generic, parts))
-				params_known: false
+				return_type: tc.parse_type(flat.source_type_composition(.generic, parts))
 			}
 		}
 		return none
@@ -10426,7 +10390,6 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 			return_type:   Type(ResultType{
 				base_type: tc.parse_type(type_args_source_ids[0])
 			})
-			has_receiver:  false
 			is_variadic:   tc.fn_variadic[call_name] or { false }
 			is_c_variadic: tc.c_variadic_fns[call_name] or { false }
 			params_known:  call_name in tc.fn_param_types
@@ -10703,10 +10666,8 @@ fn (mut tc TypeChecker) explicit_generic_arg_count_mismatch(name string, type_ar
 
 fn (tc &TypeChecker) failed_explicit_generic_call_info(name string) CallInfo {
 	return CallInfo{
-		name:         name
-		params:       []Type{}
-		return_type:  unknown_type_quoting('invalid explicit generic call', name)
-		params_known: false
+		name:        name
+		return_type: unknown_type_quoting('invalid explicit generic call', name)
 	}
 }
 
@@ -22207,7 +22168,6 @@ fn flag_enum_method_call_info(receiver Type, base_type Type, method string) ?Cal
 		else { return none }
 	}
 	return CallInfo{
-		name:         ''
 		params:       params
 		return_type:  if method in ['has', 'all', 'is_empty'] {
 			builtin_bool_type
