@@ -109,6 +109,12 @@ fn new_tls_server(o TlsOptions, logs bool, h2 bool) !&TlsServer {
 	C.mbedtls_entropy_init(&s.entropy)
 	C.mbedtls_ctr_drbg_init(&s.drbg)
 	C.mbedtls_ssl_config_init(&s.conf)
+	defer {
+		// The pair is installed only after all startup steps succeed.
+		if isnil(s.pair) {
+			s.free()
+		}
+	}
 	if C.viltrum_tls_seed(&s.drbg, &s.entropy) != 0 {
 		return error('viltrum: TLS random generator failed to seed')
 	}

@@ -236,9 +236,8 @@ fn (tc &TypeChecker) collect_smartcast_keys(mut filter SmartcastKeyFilter) {
 	filter.ready = true
 }
 
-// node_outside_unsafe_blocks reports that the node `idx` of the function being
-// checked has no `unsafe` block around it, as that function has none.
-fn (tc &TypeChecker) node_outside_unsafe_blocks(idx int) bool {
+@[inline]
+fn (tc &TypeChecker) ensure_smartcast_filter(idx int) bool {
 	if isnil(tc.smartcast_key_filter) {
 		return false
 	}
@@ -249,24 +248,20 @@ fn (tc &TypeChecker) node_outside_unsafe_blocks(idx int) bool {
 	if !filter.ready {
 		tc.collect_smartcast_keys(mut filter)
 	}
-	return !filter.has_unsafe_block
+	return true
+}
+
+// node_outside_unsafe_blocks reports that the node `idx` of the function being
+// checked has no `unsafe` block around it, as that function has none.
+fn (tc &TypeChecker) node_outside_unsafe_blocks(idx int) bool {
+	return tc.ensure_smartcast_filter(idx) && !tc.smartcast_key_filter.has_unsafe_block
 }
 
 // lexical_smartcast_key_unused reports that no lexical smartcast of the
 // function being checked can narrow `key` at the node `idx`.
 @[inline]
 fn (tc &TypeChecker) lexical_smartcast_key_unused(idx int, key string) bool {
-	if isnil(tc.smartcast_key_filter) {
-		return false
-	}
-	mut filter := tc.smartcast_key_filter
-	if idx < filter.lo || idx > filter.hi || filter.lo < 0 {
-		return false
-	}
-	if !filter.ready {
-		tc.collect_smartcast_keys(mut filter)
-	}
-	return !filter.has(key)
+	return tc.ensure_smartcast_filter(idx) && !tc.smartcast_key_filter.has(key)
 }
 
 // fn_range_lacks_bare_generic_ident reports that no identifier of the function
@@ -274,17 +269,7 @@ fn (tc &TypeChecker) lexical_smartcast_key_unused(idx int, key string) bool {
 // (see expr_has_unresolved_generic_name_ident).
 @[inline]
 fn (tc &TypeChecker) fn_range_lacks_bare_generic_ident(idx int) bool {
-	if isnil(tc.smartcast_key_filter) {
-		return false
-	}
-	mut filter := tc.smartcast_key_filter
-	if idx < filter.lo || idx > filter.hi || filter.lo < 0 {
-		return false
-	}
-	if !filter.ready {
-		tc.collect_smartcast_keys(mut filter)
-	}
-	return !filter.has_bare_generic_ident
+	return tc.ensure_smartcast_filter(idx) && !tc.smartcast_key_filter.has_bare_generic_ident
 }
 
 // fn_range_lacks_multi_pattern_match reports that no match branch of the
@@ -292,48 +277,24 @@ fn (tc &TypeChecker) fn_range_lacks_bare_generic_ident(idx int) bool {
 // (see ident_is_multi_pattern_match_subject).
 @[inline]
 fn (tc &TypeChecker) fn_range_lacks_multi_pattern_match(idx int) bool {
-	if isnil(tc.smartcast_key_filter) {
-		return false
-	}
-	mut filter := tc.smartcast_key_filter
-	if idx < filter.lo || idx > filter.hi || filter.lo < 0 {
-		return false
-	}
-	if !filter.ready {
-		tc.collect_smartcast_keys(mut filter)
-	}
-	return !filter.has_multi_pattern_match_branch
+	return tc.ensure_smartcast_filter(idx) && !tc.smartcast_key_filter.has_multi_pattern_match_branch
 }
 
 // lexical_smartcasts_unused rules out lexical narrowing of this expression
 // without allocating its composite key when the function has few smartcasts.
 @[inline]
 fn (tc &TypeChecker) lexical_smartcasts_unused(idx int) bool {
-	if isnil(tc.smartcast_key_filter) {
+	if !tc.ensure_smartcast_filter(idx) {
 		return false
 	}
-	mut filter := tc.smartcast_key_filter
-	if idx < filter.lo || idx > filter.hi || filter.lo < 0 {
-		return false
-	}
-	if !filter.ready {
-		tc.collect_smartcast_keys(mut filter)
-	}
+	filter := tc.smartcast_key_filter
 	if filter.index.len > 0 {
 		// A function with many keys indexes them. An identifier's key is its
 		// own text, so its absence is answered without building anything;
 		// other expressions still take the keyed path.
-		node := tc.a.node(flat.NodeId(idx))
-		if node.kind != .ident {
-			return false
-		}
+		node := tc.node_of_kind(flat.NodeId(idx), .ident) or { return false }
 		key := node.value_text()
 		return key.len > 0 && valid_string_data(key) && key !in filter.index
 	}
-	for key in filter.keys {
-		if tc.expr_key_matches(flat.NodeId(idx), key) {
-			return false
-		}
-	}
-	return true
+	return !filter.keys.any(tc.expr_key_matches(flat.NodeId(idx), it))
 }

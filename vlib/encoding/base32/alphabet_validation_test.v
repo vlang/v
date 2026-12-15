@@ -2,13 +2,13 @@ module base32
 
 fn test_validate_encoding_alphabet() {
 	validate_encoding_alphabet(std_alphabet, std_padding)!
-	for alphabet in [std_alphabet[..31], std_alphabet.repeat(2), []u8{len: 32, init: `A`}] {
+	for alphabet in [std_alphabet[..31], std_alphabet.repeat(2), []u8{len: 32, init: `A`}]! {
 		mut rejected := false
 		validate_encoding_alphabet(alphabet, std_padding) or { rejected = true }
 		assert rejected, 'accepted malformed alphabet'
 	}
 	mut alphabet := std_alphabet.clone()
-	for ch in [u8(`\r`), `\n`, std_padding] {
+	for ch in [u8(`\r`), `\n`, std_padding]! {
 		alphabet[0] = ch
 		mut rejected := false
 		validate_encoding_alphabet(alphabet, std_padding) or { rejected = true }
