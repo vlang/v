@@ -72,3 +72,11 @@ fn test_jaro_winkler_similarity() {
 	assert strings.jaro_winkler_similarity('wich', 'wichita') == 0.9142857142857143
 	assert strings.jaro_winkler_similarity('a', 'a') == 1
 }
+
+fn test_jaro_winkler_similarity_counts_only_the_common_prefix() {
+	// The prefix bonus stops at the first differing character.
+	assert strings.jaro_winkler_similarity('xbcd', 'ybcd') == strings.jaro_similarity('xbcd',
+		'ybcd')
+	assert strings.jaro_winkler_similarity('xbcd', 'ybcd') == 0.8333333333333334
+	assert strings.jaro_winkler_similarity('abxd', 'abyd') == 0.8666666666666667
+}

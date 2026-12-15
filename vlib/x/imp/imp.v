@@ -2,6 +2,7 @@ module imp
 
 import hash
 import os
+import time
 
 // Check selects how a flow decides whether it can be skipped.
 pub enum Check {
@@ -73,6 +74,7 @@ pub:
 	id      string @[required]
 	name    string // display name, derived from the id when unset
 	help    string
+	cmd     string   // command identity; bump when the body changes, to defeat skips
 	takes   []string // input files and directories
 	deps    []Dep    // explicit dependencies, beyond those inferred from takes
 	gives   []string // output files and directories
@@ -85,6 +87,7 @@ pub:
 mut:
 	enabled      []string // the flags set on the command line
 	script_flags []string // the ids declared with `Context.flag`
+	removes      []string // files the flow deletes, so a dry run can plan them
 }
 
 // flag reports whether `--id` was given. Reading a flag declared neither by the
@@ -103,6 +106,8 @@ pub fn (f Flow) display_name() string {
 
 // Context holds the targets, flows and flags of a build script.
 pub struct Context {
+pub mut:
+	cache_dir string = default_cache_dir // where flow state is kept, relative to the working directory
 mut:
 	targets  []string
 	flows    []Flow
@@ -110,11 +115,45 @@ mut:
 	defaults []string
 	enabled  []string
 	flags    []Flag
+	planned  []string // outputs a dry run would update, carried between passes
+	dry_run  bool     // print the plan without running bodies or writing state
+	verbose  bool     // print each flow's inputs and outputs
+	ran      int
+	skipped  int
+	failed   int
+	tool_key string = tool_identity(os.executable()) // identity of the running build program
 }
 
 // new returns an empty build context.
 pub fn new() Context {
 	return Context{}
+}
+
+// tool_identity returns a digest of the build program at `exe`. Rebuilding the
+// script or upgrading the compiler changes it, so that a flow cannot be skipped
+// on the strength of its inputs alone when the program that produces the
+// output has changed. The invoked name is not enough: a tool found through
+// PATH does not exist in the project directory, so callers pass the resolved
+// executable. Size and whole-second mtime are not enough either: a rebuild can
+// replace an executable with different contents at the same path in the same
+// second, so the identity hashes the contents themselves. A missing or
+// unreadable executable gets an unstable identity, making every later run miss
+// the cache rather than trust a stale one.
+fn tool_identity(exe string) string {
+	if exe == '' || !os.exists(exe) {
+		return 'unstable ${time.now().unix_nano()}'
+	}
+	content := os.read_file(exe) or {
+		return 'unstable ${time.now().unix_nano()}'
+	}
+	content_hash := hash.sum64_string(content, 0).hex_full()
+	return hash.sum64_string('${@VHASH}\n${exe}\n${content_hash}', 0).hex_full()
+}
+
+// identity returns the part of a flow's cache key that comes from the build
+// program and the flow's own command declaration, rather than from its inputs.
+fn (c &Context) identity(f Flow) string {
+	return '${c.tool_key}\n${f.cmd}'
 }
 
 // add_target registers a build product, for the auto flows to act on.
@@ -152,13 +191,25 @@ pub fn (mut c Context) default(ids []string) {
 
 // flow executes the flows named on the command line, or the defaults. Given
 // `help`, `-h` or `--help` first, it prints the flows and flags instead, unless
-// the script has a flow called help, which then runs. On failure it reports the
-// error and exits with status 1.
+// the script has a flow called help, which then runs. `-n`/`--dry-run` prints
+// the flows that would run without changing files, `-v`/`--verbose` shows each
+// flow's inputs and outputs, and either adds a summary. On failure it reports
+// the error and exits with status 1.
 pub fn (mut c Context) flow() {
 	c.resolve_auto_flows()
 	c.execute(os.args[1..]) or {
+		c.print_summary()
 		eprintln('imp: ${err.msg()}')
 		exit(1)
+	}
+	c.print_summary()
+}
+
+// print_summary reports what the build did, when the user asked for the extra
+// detail carried by dry-run or verbose mode.
+pub fn (c &Context) print_summary() {
+	if c.dry_run || c.verbose {
+		println('summary: ${c.ran} run, ${c.skipped} skipped, ${c.failed} failed')
 	}
 }
 
@@ -171,10 +222,11 @@ fn (mut c Context) resolve_auto_flows() {
 		match kind {
 			.clean {
 				c.add_flow(
-					id:    'clean'
-					help:  'delete the targets'
-					check: .none
-					flow:  fn [targets] (_ Flow) ! {
+					id:      'clean'
+					help:    'delete the targets'
+					check:   .none
+					removes: targets
+					flow:    fn [targets] (_ Flow) ! {
 						for target in targets {
 							remove(target)!
 						}
@@ -203,7 +255,27 @@ fn (mut c Context) resolve_auto_flows() {
 
 // execute parses the command line arguments and runs the flows they name.
 fn (mut c Context) execute(args []string) ! {
-	mut argv := args.clone()
+	c.dry_run = false
+	c.verbose = false
+	c.planned.clear()
+	mut argv := []string{}
+	for arg in args {
+		// Keep existing build scripts in control of their declared flags.
+		if arg.starts_with('--') && c.declares_flag(arg[2..]) {
+			argv << arg
+		} else if arg in ['-n', '--dry-run'] {
+			c.dry_run = true
+		} else if arg in ['-v', '--verbose'] {
+			c.verbose = true
+		} else if arg.starts_with('--cache-dir=') {
+			c.cache_dir = arg['--cache-dir='.len..]
+		} else {
+			argv << arg
+		}
+	}
+	if c.cache_dir == '' {
+		return error('cache directory cannot be empty')
+	}
 	if argv.len > 0 && argv[0] in ['help', '-h', '--help'] {
 		if !c.flows.any(it.id == 'help') {
 			c.print_help()
@@ -214,7 +286,7 @@ fn (mut c Context) execute(args []string) ! {
 	}
 	c.enabled = argv.filter(it.starts_with('--')).map(it.all_after('--'))
 	for id in c.enabled {
-		if !c.flags.any(it.id == id) && !c.flows.any(it.flags.any(it.id == id)) {
+		if !c.declares_flag(id) {
 			return error('unknown flag `--${id}`')
 		}
 	}
@@ -230,10 +302,30 @@ fn (mut c Context) execute(args []string) ! {
 	c.validate()!
 	for id in ids {
 		// each requested flow is its own pass, so `clean run` rechecks build
-		mut pass := Pass{}
-		c.visit(id, [], mut pass)!
-		c.drain(mut pass)!
+		mut pass := Pass{ planned: c.planned.clone() }
+		c.visit(id, [], mut pass) or {
+			c.add_pass(&pass)
+			return err
+		}
+		c.drain(mut pass) or {
+			c.add_pass(&pass)
+			return err
+		}
+		c.add_pass(&pass)
 	}
+}
+
+fn (c &Context) declares_flag(id string) bool {
+	return c.flags.any(it.id == id) || c.flows.any(it.flags.any(it.id == id))
+}
+
+// add_pass keeps the progress of a pass, including a failing one. Errors leave
+// the pass before its counters are folded in, so this is called on both paths.
+fn (mut c Context) add_pass(pass &Pass) {
+	c.ran += pass.ran
+	c.skipped += pass.skipped
+	c.failed += pass.failed
+	c.planned = pass.planned.clone()
 }
 
 // print_help lists the flows with their flags, then the script-level flags.
@@ -317,7 +409,7 @@ fn (c &Context) producers(flow Flow) []string {
 		if other.id == flow.id {
 			continue
 		}
-		if all_inputs(flow).any(overlaps_any(it, other.gives)) {
+		if all_inputs(flow, c.cache_dir).any(overlaps_any(it, other.gives)) {
 			ids << other.id
 			continue
 		}
@@ -341,6 +433,13 @@ fn overlaps_any(path string, others []string) bool {
 fn paths_overlap(a string, b string) bool {
 	x, y := path_key(a), path_key(b)
 	return contains_path(x, y) || contains_path(y, x)
+}
+
+// plans_input reports whether a dry run has already scheduled an update to a
+// path this flow reads. The filesystem still shows the old file, so an ordinary
+// skip check would disagree with the real build.
+fn (pass &Pass) plans_input(path string) bool {
+	return pass.planned.any(paths_overlap(it, path))
 }
 
 // path_key is the absolute, normalised form of `path`, so that relative and
@@ -454,6 +553,10 @@ fn finish_after_work(steps []Step) []Step {
 // Pass is the progress of one requested flow and everything it pulls in.
 struct Pass {
 mut:
+	ran      int
+	skipped  int
+	failed   int
+	planned  []string // outputs a dry run would update, so consumers cannot skip
 	state    map[string]FlowState
 	stack    []string            // the active flows, outermost first
 	deferred map[string][][]Step // sequences waiting for the body of an active flow
@@ -705,32 +808,63 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 	}
 	// checked here and not earlier: a required pre hook or a dependency may
 	// have just removed or rebuilt the outputs
-	mut digest := if f.check == .hash { c.digest(f) } else { '' }
-	skip := !os.exists(dirty_path(f)) && deps_state_available(f) && match f.check {
-		.mtime { !f.flags.any(it.id in c.enabled) && is_up_to_date(f) }
-		.hash { is_unchanged(f, digest) }
-		.none { false }
-	}
+	digest := if f.check == .hash { c.digest(f) } else { '' }
+	skip := !os.exists(dirty_path(f, c.cache_dir)) && deps_state_available(f, c.cache_dir)
+		&& !dep_inputs(f).any(pass.plans_input(it)) && !f.gives.any(pass.plans_input(it))
+		&& match f.check {
+			.mtime {
+				!f.flags.any(it.id in c.enabled) && is_up_to_date(f, c.cache_dir) && c.identity_unchanged(f)
+			}
+			.hash { is_unchanged(f, digest, c.cache_dir) }
+			.none { false }
+		}
 	if skip {
 		println('>> ${f.display_name()} (skip)')
+		pass.skipped++
 		return f.post.filter(it.required).map(it.id)
 	}
 	for hook in f.pre.filter(!it.required) {
 		c.visit(hook.id, [], mut pass)!
 	}
+	if c.verbose {
+		eprintln('  takes: ${f.takes.join(', ')}')
+		eprintln('  gives: ${f.gives.join(', ')}')
+	}
+	if c.dry_run {
+		// report the plan, but leave the file system and all state untouched;
+		// consumers must still see the producer's planned output as stale
+		println('>> ${f.display_name()} (would run)')
+		pass.ran++
+		pass.planned << f.gives.clone()
+		// a flow that deletes its outputs must invalidate them for consumers too
+		pass.planned << f.removes.clone()
+		return f.post.map(it.id)
+	}
 	println('>> ${f.display_name()}')
+	pass.ran++
+	c.run_body(f, digest) or {
+		pass.failed++
+		return err
+	}
+	return f.post.map(it.id)
+}
+
+// run_body includes the state changes so their failures count in the summary.
+fn (c &Context) run_body(f Flow, digest string) ! {
 	if f.check != .none {
 		// marked first, so that a failed or interrupted run, which may have left
 		// newer or partial outputs, is never mistaken for a good one
-		os.mkdir_all(os.dir(dirty_path(f)))!
-		os.write_file(dirty_path(f), '')!
+		os.mkdir_all(os.dir(dirty_path(f, c.cache_dir)))!
+		os.write_file(dirty_path(f, c.cache_dir), '')!
 	}
 	runnable := Flow{
 		...f
 		enabled:      c.enabled
 		script_flags: c.flags.map(it.id)
 	}
-	f.flow(runnable) or { return error('flow `${f.id}` failed: ${err.msg()}') }
+	f.flow(runnable) or {
+		return error('flow `${f.id}` failed: ${err.msg()}')
+	}
 	for path in f.gives {
 		if !os.exists(path) {
 			return error('flow `${f.id}` did not produce `${path}`')
@@ -742,35 +876,39 @@ fn (c &Context) run(f Flow, mut pass Pass) ![]string {
 		paths := parse_depfile(f.depfile) or {
 			return error('flow `${f.id}` has a bad depfile: ${err.msg()}')
 		}
-		os.mkdir_all(os.dir(deps_path(f)))!
-		os.write_file(deps_path(f), paths.join('\n'))!
+		os.mkdir_all(os.dir(deps_path(f, c.cache_dir)))!
+		os.write_file(deps_path(f, c.cache_dir), paths.join('\n'))!
 	}
 	if f.check == .hash {
+		mut stamp_digest := digest
 		if f.depfile != '' {
 			// the first run discovers inputs that were absent from the key above;
 			// store a digest that already includes them so the next run can skip
-			digest = c.digest(f)
+			stamp_digest = c.digest(f)
 		}
-		os.mkdir_all(os.dir(stamp_path(f)))!
-		os.write_file(stamp_path(f), digest)!
+		os.mkdir_all(os.dir(stamp_path(f, c.cache_dir)))!
+		os.write_file(stamp_path(f, c.cache_dir), stamp_digest)!
+	}
+	if f.check == .mtime {
+		os.mkdir_all(os.dir(identity_path(f, c.cache_dir)))!
+		os.write_file(identity_path(f, c.cache_dir), c.identity(f))!
 	}
 	if f.check != .none {
-		os.rm(dirty_path(f))!
+		os.rm(dirty_path(f, c.cache_dir))!
 	}
-	return f.post.map(it.id)
 }
 
-// stamp_dir holds the state of flows between runs, relative to the working
+// default_cache_dir holds flow state between runs, relative to the working
 // directory. It is never an input, or keeping state would itself be a change.
-const stamp_dir = '.imp'
+const default_cache_dir = '.imp'
 
-// state_file names the file of a flow under a subdirectory of `stamp_dir`. Bytes
+// state_file names the file of a flow under a subdirectory of `cache_dir`. Bytes
 // of the id other than lowercase letters, digits, `-` and `_` are percent-encoded,
 // so that distinct ids never share a file, even on a case-insensitive file system.
 // A name longer than `max_state_name` is cut short and ends in `+` and a digest
 // of the whole id instead, as file systems limit the length of a name, commonly
 // to 255 bytes. Encoding never produces `+`, so the two forms cannot meet.
-fn state_file(kind string, f Flow) string {
+fn state_file(kind string, f Flow, cache_dir string) string {
 	mut name := ''
 	for b in f.id {
 		name += if (b >= `a` && b <= `z`) || b.is_digit() || b in [`-`, `_`] {
@@ -789,7 +927,7 @@ fn state_file(kind string, f Flow) string {
 		}
 		name = '${head}+${digest}'
 	}
-	return os.join_path(stamp_dir, kind, name)
+	return os.join_path(cache_dir, kind, name)
 }
 
 // max_state_name is the longest state file name, well under the limits of common
@@ -797,43 +935,58 @@ fn state_file(kind string, f Flow) string {
 const max_state_name = 128
 
 // stamp_path is where a hash flow keeps the digest of its last successful run.
-fn stamp_path(f Flow) string {
-	return state_file('digest', f)
+fn stamp_path(f Flow, cache_dir string) string {
+	return state_file('digest', f, cache_dir)
 }
 
 // dirty_path marks a flow whose body started but did not finish successfully.
-fn dirty_path(f Flow) string {
-	return state_file('dirty', f)
+fn dirty_path(f Flow, cache_dir string) string {
+	return state_file('dirty', f, cache_dir)
+}
+
+// identity_path is where an mtime flow keeps the build program identity of its
+// last successful run. Hash flows carry the same information inside their
+// digest instead.
+fn identity_path(f Flow, cache_dir string) string {
+	return state_file('identity', f, cache_dir)
+}
+
+// identity_unchanged reports whether the build program that last produced the
+// outputs is the one running now. A missing stamp means the flow has never
+// completed, so it cannot be skipped.
+fn (c &Context) identity_unchanged(f Flow) bool {
+	stored := os.read_file(identity_path(f, c.cache_dir)) or { return false }
+	return stored == c.identity(f)
 }
 
 // deps_path is where a flow keeps the inputs discovered from its depfile.
-fn deps_path(f Flow) string {
-	return state_file('deps', f)
+fn deps_path(f Flow, cache_dir string) string {
+	return state_file('deps', f, cache_dir)
 }
 
 // deps_state_available reports whether the discovered dependencies of a
 // depfile flow are known. A missing or unreadable state is a cache miss: the
 // flow must run, because its skip check would otherwise trust only `takes`.
-fn deps_state_available(f Flow) bool {
+fn deps_state_available(f Flow, cache_dir string) bool {
 	if f.depfile == '' {
 		return true
 	}
-	_ := os.read_file(deps_path(f)) or { return false }
+	_ := os.read_file(deps_path(f, cache_dir)) or { return false }
 	return true
 }
 
 // discovered_deps returns the paths recorded from the flow's last successful
 // depfile. They are implicit inputs: changes in them defeat the skip check.
-fn discovered_deps(f Flow) []string {
-	content := os.read_file(deps_path(f)) or { return []string{} }
+fn discovered_deps(f Flow, cache_dir string) []string {
+	content := os.read_file(deps_path(f, cache_dir)) or { return []string{} }
 	return content.split('\n').filter(it != '')
 }
 
 // all_inputs is every path whose content or mtime can affect the flow's output:
 // declared inputs, explicit path dependencies, and depfile-discovered inputs.
-fn all_inputs(f Flow) []string {
+fn all_inputs(f Flow, cache_dir string) []string {
 	mut inputs := dep_inputs(f)
-	inputs << discovered_deps(f)
+	inputs << discovered_deps(f, cache_dir)
 	return inputs
 }
 
@@ -949,22 +1102,22 @@ fn depfile_words(text string) []string {
 
 // excluded_keys are the paths left out of the inputs of `f`: its outputs, and
 // the state imp keeps.
-fn excluded_keys(f Flow) []string {
+fn excluded_keys(f Flow, cache_dir string) []string {
 	mut keys := f.gives.map(path_key(it))
-	keys << path_key(stamp_dir)
+	keys << path_key(cache_dir)
 	if f.depfile != '' {
 		keys << path_key(f.depfile)
 	}
 	return keys
 }
 
-// digest identifies the inputs of a flow and the flags that can affect it.
-// wyhash is not cryptographic, but it only has to notice changes, and is fast
-// enough for inputs of hundreds of megabytes.
+// digest identifies the inputs of a flow, the flags that can affect it and the
+// build program that produces it. wyhash is not cryptographic, but it only has
+// to notice changes, and is fast enough for inputs of hundreds of megabytes.
 fn (c &Context) digest(f Flow) string {
 	mut lines := []string{}
-	excluded := excluded_keys(f)
-	for path in all_inputs(f) {
+	excluded := excluded_keys(f, c.cache_dir)
+	for path in all_inputs(f, c.cache_dir) {
 		hash_path(path, path_key(path), excluded, mut lines)
 	}
 	lines.sort()
@@ -973,6 +1126,7 @@ fn (c &Context) digest(f Flow) string {
 	})
 	flags.sort()
 	lines << 'flags ${flags.join(' ')}'
+	lines << 'identity ${c.identity(f)}'
 	return hash.sum64_string(lines.join('\n'), 0).hex_full()
 }
 
@@ -998,12 +1152,12 @@ fn hash_path(path string, key string, excluded []string, mut lines []string) {
 
 // is_unchanged reports whether a hash flow can be skipped. Like mtime flows, it
 // needs outputs and all inputs present.
-fn is_unchanged(f Flow, digest string) bool {
-	if f.gives.len == 0 || f.gives.any(!os.exists(it))
-		|| (all_inputs(f)).any(!os.exists(it)) {
+fn is_unchanged(f Flow, digest string, cache_dir string) bool {
+	if f.gives.len == 0 || all_inputs(f, cache_dir).any(!os.exists(it))
+		|| f.gives.any(!os.exists(it)) {
 		return false
 	}
-	return (os.read_file(stamp_path(f)) or { '' }) == digest
+	return (os.read_file(stamp_path(f, cache_dir)) or { '' }) == digest
 }
 
 // is_up_to_date reports whether an mtime flow can be skipped. It needs outputs
@@ -1014,18 +1168,18 @@ fn is_unchanged(f Flow, digest string) bool {
 // inside an input directory is not an input to itself. mtimes have a resolution
 // of one second, so a tie counts as out of date: a needless rebuild beats a
 // stale binary.
-fn is_up_to_date(f Flow) bool {
-	if f.gives.len == 0 || f.gives.any(!os.exists(it))
-		|| (all_inputs(f)).any(!os.exists(it)) {
+fn is_up_to_date(f Flow, cache_dir string) bool {
+	if f.gives.len == 0 || all_inputs(f, cache_dir).any(!os.exists(it))
+		|| f.gives.any(!os.exists(it)) {
 		return false
 	}
-	excluded := excluded_keys(f)
+	excluded := excluded_keys(f, cache_dir)
 	mut oldest_output := max_i64
 	for path in f.gives {
 		oldest_output = min_i64_of(oldest_output, oldest_mtime(path))
 	}
 	mut newest_input := i64(0)
-	for path in all_inputs(f) {
+	for path in all_inputs(f, cache_dir) {
 		newest_input = max_i64_of(newest_input, newest_mtime(path, path_key(path), excluded))
 	}
 	return newest_input < oldest_output

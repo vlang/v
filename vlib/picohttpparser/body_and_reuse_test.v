@@ -55,9 +55,11 @@ const body_cases = [
 	},
 ]
 
+// test_parse_request_body_table checks the header length and body for each request.
 pub fn test_parse_request_body_table() {
+	blank := Request{}
 	for c in body_cases {
-		mut r := Request{}
+		mut r := blank
 		mut got_err := ''
 		n := r.parse_request(c.input) or {
 			got_err = err.msg()
@@ -69,18 +71,12 @@ pub fn test_parse_request_body_table() {
 	}
 }
 
+// test_parse_request_body_keeps_binary_bytes checks that a NUL does not truncate the body.
 pub fn test_parse_request_body_keeps_binary_bytes() {
-	mut raw := []u8{}
-	for c in 'POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\n'.bytes() {
-		raw << c
-	}
-	raw << 0
-	raw << 1
-	raw << 2
-
+	raw := 'POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\n\x00\x01\x02'
 	mut r := Request{}
 	mut got_err := ''
-	n := r.parse_request(raw.bytestr()) or {
+	n := r.parse_request(raw) or {
 		got_err = err.msg()
 		-99
 	}

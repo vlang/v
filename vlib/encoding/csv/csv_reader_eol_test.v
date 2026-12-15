@@ -1,11 +1,11 @@
-import encoding.csv
+module csv
 
 fn test_no_ending() {
 	data := 'x,y,d
 a,b
 w'
-	mut parser := csv.new_reader(data)
-	mut arr := []string{}
+	mut parser := new_reader(data)
+	mut arr := []string{cap: 3}
 	for {
 		items := parser.read() or { break }
 		arr << items.join('-')
@@ -21,8 +21,8 @@ fn test_with_ending() {
 a,b
 w
 '
-	mut parser := csv.new_reader(data)
-	mut arr := []string{}
+	mut parser := new_reader(data)
+	mut arr := []string{cap: 3}
 	for {
 		items := parser.read() or { break }
 		arr << items.join('-')

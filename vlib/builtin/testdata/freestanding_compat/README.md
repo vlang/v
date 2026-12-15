@@ -5,13 +5,17 @@ C declarations. The normal regression links the actual bare allocator, TLS, star
 syscalls, and thread runtime. Run it from the repository root:
 
 ```sh
-env -u VEXE -u VFLAGS ./v -silent vlib/v/compiler_tests/freestanding_compat_test.v
+env -u VEXE -u VFLAGS ./v -silent test vlib/v/compiler_tests/freestanding_compat_test.v \
+  vlib/v/compiler_tests/freestanding_compat_vlibc_test.v \
+  vlib/v/compiler_tests/freestanding_compat_format_resolver_test.v
 ```
 
 The regression requires Linux amd64 or arm64, GCC, Clang, Python 3, and local socket access.
 It checks 16 combinations of C compiler, production/debug mode, `-d vlibc`, and
-`-target-libc-headers`. These explicitly static fixture ELFs are checked for absent dynamic
-and interpreter segments. The flags must not contain a hosted pthread library dependency.
+`-target-libc-headers`; the first two files hold the combinations without and with
+`-d vlibc`, and the third the formatter and resolver checks below. These explicitly static
+fixture ELFs are checked for absent dynamic and interpreter segments. The flags must not
+contain a hosted pthread library dependency.
 
 The ABI probe checks file metadata and sparse offsets, descriptor errors, IPv4/IPv6,
 socket pairs, TCP accept flags, sendfile, epoll/eventfd, signals and masks, allocation,

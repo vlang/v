@@ -44,6 +44,7 @@ ctx.flow()
 |---------|------------|
 | `name`  | display name |
 | `help`  | help text |
+| `cmd`   | command identity; bump it when the body changes |
 | `takes` | input paths |
 | `deps`  | []imp.Dep explicit dependencies |
 | `gives` | output paths |
@@ -65,6 +66,27 @@ and Makefile escapes such as `\ ` and `$$` undone. A line without a separator
 is an error, as is a file ending in an unfolded continuation. If the stored
 dependencies are missing or unreadable, the flow runs rather than trusting a
 skip check that cannot see them.
+
+A flow is rebuilt not only when its inputs or set flags change, but also when
+the build program changes: recompiling the script, changing the flow's `cmd`
+identity, or upgrading the compiler all defeat the skip check. mtime flows keep
+this identity under `identity` in the state directory. Hash flows include it in their digest.
+
+## command line
+`-n` / `--dry-run` prints the flows that would run without writing outputs or
+state. A planned producer update is carried through the plan, so a consumer
+that would see a changed input is not reported as skipped. `-v` / `--verbose`
+shows each flow's `takes` and `gives` on stderr. Both add a
+`summary: N run, N skipped, N failed` line, including flows in a failed pass.
+Options may appear anywhere, like flow flags. A script or flow that declares
+`verbose` or `dry-run` keeps its long flag. Use `-v` or `-n` for the built-in mode in that case.
+
+## state directory
+Flow state lives under `.imp` by default. Set `ctx.cache_dir` to keep it
+elsewhere, or pass `--cache-dir=<path>` on the command line. Empty paths are rejected.
+Choose a dedicated directory. The input scan skips its entire contents, so using the
+project root would exclude source files from the scan. A fresh state directory has
+no cached digests or dirty markers.
 
 ## dependencies
 `imp.Dep{path: 'gen.txt'}` links the flow producing that path and makes the

@@ -3,10 +3,24 @@ module main
 import os
 import v.cmdexec
 import v.pref
+import v.util.vtest.native_fixture
+
+const native_literal_compiler = os.join_path(os.vtmp_dir(), 'native_literal_v_${os.getpid()}')
+
+fn testsuite_end() {
+	os.rm(native_literal_compiler) or {}
+}
 
 fn supports_native_literal_output_tests() bool {
 	return (os.user_os() == 'linux' && pref.host_arch() in ['amd64', 'arm64'])
 		|| (os.user_os() == 'macos' && pref.host_arch() == 'arm64')
+}
+
+fn compile_native_literal(args []string) os.Result {
+	return native_fixture.run(pref.host_arch(), @VEXE, native_literal_compiler, [
+		@VEXE,
+		...args,
+	])
 }
 
 fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
@@ -33,7 +47,7 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 			mut args := ['-b', 'native', '-gc', 'none', '-o', output]
 			if mode != '' { args << mode }
 			args << source
-			compiled := cmdexec.run(@VEXE, args)
+			compiled := compile_native_literal(args)
 			assert compiled.exit_code == 0, compiled.output
 			out := os.join_path(root, 'stdout')
 			err := os.join_path(root, 'stderr')
@@ -42,7 +56,20 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 			assert run.exit_code == 0, run.output
 			assert os.read_file(out)! == stdout[index], '${index}: ${mode}'
 			assert os.read_file(err)! == stderr[index], '${index}: ${mode}'
-			assert os.file_size(output) < 65536, '${index}: ${mode}: runtime grew'
+			$if linux && arm64 {
+				// The ELF linker may add a 64 KiB segment alignment gap. Bound the
+				// runtime sections directly so the gap does not count as runtime.
+				sections := cmdexec.run('size', ['-B', output])
+				assert sections.exit_code == 0, sections.output
+				lines := sections.output.split_into_lines()
+				assert lines.len >= 2, sections.output
+				columns := lines[1].fields()
+				assert columns.len >= 4, sections.output
+				section_size := columns[3].int()
+				assert section_size > 0 && section_size < 16 * 1024, '${index}: ${mode}: runtime grew'
+			} $else {
+				assert os.file_size(output) < 65536, '${index}: ${mode}: runtime grew'
+			}
 			binaries << os.file_name(output)
 		}
 	}
@@ -52,6 +79,9 @@ fn test_native_literal_output_preserves_bytes_streams_and_reduced_runtime() {
 		assert !line.contains('array_get'), line
 		assert !line.contains('__autostr'), line
 		assert !line.contains('print_backtrace'), line
+		$if linux && arm64 {
+			assert !line.ends_with(' v_memory_panic'), line
+		}
 	}
 }
 
@@ -74,7 +104,7 @@ fn test_native_nonliteral_and_debug_programs_keep_ordinary_runtime() {
 		mut args := ['-b', 'native', '-o', output]
 		if index == 2 { args << '-g' }
 		args << source
-		compiled := cmdexec.run(@VEXE, args)
+		compiled := compile_native_literal(args)
 		assert compiled.exit_code == 0, compiled.output
 		run := cmdexec.run(output, []string{})
 		assert run.exit_code == 0, run.output
@@ -82,14 +112,19 @@ fn test_native_nonliteral_and_debug_programs_keep_ordinary_runtime() {
 		artifacts << os.file_name(output)
 	}
 	object := os.join_path(root, 'hello.o')
-	compiled := cmdexec.run(@VEXE, ['-b', 'native', '-o', object, source])
+	compiled := compile_native_literal(['-b', 'native', '-o', object, source])
 	assert compiled.exit_code == 0, compiled.output
 	artifacts << os.file_name(object)
 	symbols := cmdexec.run_in('nm', ['-A', ...artifacts], root)
 	assert symbols.exit_code == 0, symbols.output
 	lines := symbols.output.split_into_lines()
 	for artifact in artifacts {
-		assert lines.any(it.starts_with('${artifact}:') && it.contains('print_backtrace')), artifact
+		$if linux && arm64 {
+			// ARM64 executable dead stripping can remove the backtrace function.
+			assert lines.any(it.starts_with('${artifact}:') && it.ends_with(' v_memory_panic')), artifact
+		} $else {
+			assert lines.any(it.starts_with('${artifact}:') && it.contains('print_backtrace')), artifact
+		}
 	}
 }
 
@@ -138,7 +173,7 @@ ssize_t write(int fd, const void *p, size_t n) {
 		mut args := ['-b', 'native', '-o', output]
 		if mode != '' { args << mode }
 		args << source
-		compiled := cmdexec.run(@VEXE, args)
+		compiled := compile_native_literal(args)
 		assert compiled.exit_code == 0, compiled.output
 		out := os.join_path(root, 'stdout')
 		err := os.join_path(root, 'stderr')

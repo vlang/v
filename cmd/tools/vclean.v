@@ -73,9 +73,9 @@ fn classify_all(paths []string) []Input {
 	mut inputs := []Input{}
 	for path in targets {
 		inputs << Input{
-			path:     path
-			kind:     classify(path)
-			bin_file: bin_file_for(path)
+			path:     path.clone()
+			kind:     classify(path.clone())
+			bin_file: bin_file_for(path.clone())
 		}
 	}
 	return inputs
@@ -84,7 +84,7 @@ fn classify_all(paths []string) []Input {
 // report_refused names every path whose output cannot be worked out. The rest of
 // the arguments are still cleaned, but the caller has to learn that these were
 // left alone.
-fn report_refused(inputs []Input) bool {
+fn report_refused(inputs &[]Input) bool {
 	mut refused := false
 	for input in inputs {
 		if input.kind == .unsupported {
@@ -97,7 +97,7 @@ fn report_refused(inputs []Input) bool {
 
 // report_nothing names the paths that have no build output, which is the common
 // case for a project that was never built in place.
-fn report_nothing(inputs []Input) {
+fn report_nothing(inputs &[]Input) {
 	for input in inputs {
 		if input.kind != .unsupported && !os.is_file(input.bin_file) {
 			println('nothing to clean for `${input.path}`')
@@ -170,8 +170,8 @@ fn main() {
 		exit(1)
 	}
 	inputs := classify_all(paths)
-	mut failed := report_refused(inputs)
-	report_nothing(inputs)
+	mut failed := report_refused(&inputs)
+	report_nothing(&inputs)
 	for input in inputs {
 		if !remove_one(input, dry_run, verbose) {
 			failed = true

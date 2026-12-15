@@ -6,12 +6,17 @@ on:
       - 'vlib/v/compiler_tests/**'
       - 'vlib/v/gen/amd64/native_float_literal_test.v'
       - '.github/workflows/master_ci_regressions.yml'
+      - '.github/workflows/bootstrapping_ci.yml'
+      - '.github/workflows/compiler_ci.yml'
       - '.github/workflows/build_on_ubuntu_25_ci.yml'
       - '.github/workflows/linux_ci.yml'
       - '.github/workflows/macos_ci.yml'
+      - '.github/workflows/openbsd_ci.yml'
       - '.github/workflows/other_ci.yml'
       - '.github/workflows/tools_ci.yml'
       - '.github/workflows/riscv64_linux_ci.yml'
+      - '.github/workflows/s390x_linux_ci.yml'
+      - '.github/workflows/bootstrap_emulated*'
       - '.github/workflows/sanitized_ci.yml'
       - '.github/workflows/build_msan_*'
       - '.github/workflows/fetch_msan_source.sh'
@@ -30,6 +35,8 @@ on:
       - '.github/actions/save-msan-library-cache/**'
       - 'ci/linux_ci.vsh'
       - 'ci/linux_ci_resume_test.sh'
+      - 'ci/openbsd_ci.vsh'
+      - 'ci/openbsd_ci_test.sh'
       - 'makev.bat'
       - 'GNUmakefile'
       - 'cmd/tools/vtest_test.v'
@@ -59,10 +66,14 @@ jobs:
         run: python3 .github/workflows/ci_timeout_contract_test.py
       - name: Check optimized compiler artifact reuse
         run: python3 .github/workflows/prepare_v_test.py
+      - name: Check emulated bootstrap handoffs
+        run: python3 .github/workflows/bootstrap_emulated_test.py
       - name: Build V
         uses: ./.github/actions/setup-v
         with:
           symlink: 'false'
+      - name: Check OpenBSD task coverage and failure reporting
+        run: sh ci/openbsd_ci_test.sh
       - name: Validate fixed-array heap sum defaults with GCC and Clang
         timeout-minutes: 10
         run: |
