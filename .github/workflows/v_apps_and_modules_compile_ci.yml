@@ -242,6 +242,13 @@ jobs:
         run: |
           echo "Install msgpack"
           v retry -- v install msgpack
+          # Remove once the decoder uses $zero(T) to populate required fields.
+          msgpack_patch="$GITHUB_WORKSPACE/.github/msgpack_current_v.patch"
+          if git -C ~/.vmodules/msgpack apply --check "$msgpack_patch"; then
+            git -C ~/.vmodules/msgpack apply "$msgpack_patch"
+          else
+            git -C ~/.vmodules/msgpack apply --reverse --check "$msgpack_patch"
+          fi
           echo "Build msgpack"
           v -shared ~/.vmodules/msgpack/
           echo "Run msgpack tests"
