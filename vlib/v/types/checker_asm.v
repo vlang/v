@@ -283,7 +283,6 @@ fn (tc &TypeChecker) inline_asm_intel_type_is_signed(typ Type) bool {
 	clean := unalias_type(typ)
 	return match clean {
 		Primitive { clean.props.has(.integer) && !clean.props.has(.unsigned) }
-		Char, Rune, USize, Pointer { false }
 		ISize { true }
 		Enum {
 			tc.inline_asm_intel_type_is_signed(tc.inline_asm_enum_backing_type(clean.source_type_id()))
@@ -603,17 +602,31 @@ fn inline_asm_intel_instruction_read_flags(instruction string) u8 {
 	return 0
 }
 
-fn inline_asm_intel_instruction_set_flags(instruction string) u8 {
-	name := inline_asm_intel_normalized_instruction_name(instruction)
-	if inline_asm_intel_mnemonic_is_one_of(name, ['adcx']) {
+// These instructions preserve part of the status register. Their defined
+// flags and their overwritten flags are identical.
+fn inline_asm_intel_partial_flags(name string) u8 {
+	if name in ['clc', 'cmc', 'stc'] || inline_asm_intel_mnemonic_is_one_of(name, ['adcx']) {
 		return asm_intel_flag_cf
 	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['adox']) {
-		return asm_intel_flag_of
+	if name == 'sahf' {
+		return asm_intel_status_flags & ~asm_intel_flag_of
 	}
 	if inline_asm_intel_mnemonic_is_one_of(name, ['inc', 'dec']) {
 		return asm_intel_status_flags & ~asm_intel_flag_cf
 	}
+	if inline_asm_intel_mnemonic_is_one_of(name, ['adox']) {
+		return asm_intel_flag_of
+	}
+	return 0
+}
+
+fn inline_asm_intel_instruction_set_flags(instruction string) u8 {
+	name := inline_asm_intel_normalized_instruction_name(instruction)
+	partial := inline_asm_intel_partial_flags(name)
+	return if partial != 0 { partial } else { inline_asm_intel_defined_flags(name) }
+}
+
+fn inline_asm_intel_defined_flags(name string) u8 {
 	if inline_asm_intel_mnemonic_is_one_of(name, ['and', 'or', 'test', 'xor']) {
 		return asm_intel_status_flags & ~asm_intel_flag_af
 	}
@@ -632,17 +645,8 @@ fn inline_asm_intel_instruction_set_flags(instruction string) u8 {
 	if inline_asm_intel_mnemonic_is_one_of(name, ['imul', 'mul']) {
 		return asm_intel_flag_cf | asm_intel_flag_of
 	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['popcnt']) {
-		return asm_intel_status_flags
-	}
-	if name in ['clc', 'cmc', 'stc'] {
-		return asm_intel_flag_cf
-	}
-	if name == 'sahf' {
-		return asm_intel_status_flags & ~asm_intel_flag_of
-	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['add', 'adc', 'cmp', 'cmpxchg', 'neg', 'sbb',
-		'sub', 'xadd']) {
+	if inline_asm_intel_mnemonic_is_one_of(name, ['popcnt', 'add', 'adc', 'cmp', 'cmpxchg', 'neg',
+		'sbb', 'sub', 'xadd']) {
 		return asm_intel_status_flags
 	}
 	return 0
@@ -683,20 +687,9 @@ fn inline_asm_intel_instruction_overwritten_flags(instruction InlineAsmIntelInst
 	if name in ['popf', 'popfd', 'popfq'] {
 		return asm_intel_status_flags
 	}
-	if name in ['clc', 'cmc', 'stc'] {
-		return asm_intel_flag_cf
-	}
-	if name == 'sahf' {
-		return asm_intel_status_flags & ~asm_intel_flag_of
-	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['inc', 'dec']) {
-		return asm_intel_status_flags & ~asm_intel_flag_cf
-	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['adcx']) {
-		return asm_intel_flag_cf
-	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['adox']) {
-		return asm_intel_flag_of
+	partial := inline_asm_intel_partial_flags(name)
+	if partial != 0 {
+		return partial
 	}
 	if inline_asm_intel_mnemonic_is_one_of(name, ['div', 'idiv']) {
 		return asm_intel_status_flags
@@ -710,7 +703,7 @@ fn inline_asm_intel_instruction_overwritten_flags(instruction InlineAsmIntelInst
 			return asm_intel_status_flags
 		}
 	}
-	if inline_asm_intel_instruction_set_flags(name) != 0 {
+	if inline_asm_intel_defined_flags(name) != 0 {
 		return asm_intel_status_flags
 	}
 	return 0

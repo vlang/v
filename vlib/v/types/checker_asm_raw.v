@@ -397,10 +397,7 @@ fn inline_asm_raw_parse_instructions(t &InlineAsmRawTemplate, registers []string
 // bare prefix words in GNU syntax, and `vextracti128`-style mnemonics start with them.
 fn inline_asm_raw_is_prefix(word string) bool {
 	lower := word.to_lower_ascii()
-	if lower in inline_asm_raw_prefixes {
-		return true
-	}
-	if lower.starts_with('{') && lower.ends_with('}') {
+	if lower in inline_asm_raw_prefixes || lower.starts_with('{') && lower.ends_with('}') {
 		return true
 	}
 	return lower == 'rex' || lower.starts_with('rex.') || lower.starts_with('rex64')
@@ -736,9 +733,9 @@ fn (tc &TypeChecker) inline_asm_att_type_width(typ Type, arch_bits int) int {
 // inline_asm_att_operand_width returns the register width that a raw AT&T operand fixes, or 0
 // when it fixes none. Immediates, memory operands, floats and unbound names fix no width.
 fn (tc &TypeChecker) inline_asm_att_operand_width(operand InlineAsmRawOperand, types map[string]Type, arch_bits int) int {
-	match operand.kind {
+	return match operand.kind {
 		.register {
-			return inline_asm_att_register_width(operand.name, arch_bits)
+			inline_asm_att_register_width(operand.name, arch_bits)
 		}
 		.operand_ref {
 			// Modifiers do not establish a register width for memory or mixed constraints.
@@ -746,10 +743,10 @@ fn (tc &TypeChecker) inline_asm_att_operand_width(operand InlineAsmRawOperand, t
 			if operand.modifier != 0 {
 				return inline_asm_att_modifier_width(operand.modifier)
 			}
-			return tc.inline_asm_att_type_width(typ, arch_bits)
+			tc.inline_asm_att_type_width(typ, arch_bits)
 		}
 		else {
-			return 0
+			0
 		}
 	}
 }

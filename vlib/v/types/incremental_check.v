@@ -1089,22 +1089,16 @@ fn incremental_names_generic_fn(name string, generic_fns map[string]bool) bool {
 // instance of a generic type, as `Box[int]` and `[]Box[int]` do.
 fn type_mentions_generic_application(typ &Type) bool {
 	return match typ {
-		Struct { flat.source_type_shape(typ.source_type_id()).has(.bracketed) }
-		Interface { flat.source_type_shape(typ.source_type_id()).has(.bracketed) }
-		SumType { flat.source_type_shape(typ.source_type_id()).has(.bracketed) }
+		Struct, Interface, SumType { flat.source_type_shape(typ.source_type_id()).has(.bracketed) }
 		Alias {
 			flat.source_type_shape(typ.source_type_id()).has(.bracketed) || type_mentions_generic_application(typ.base_type)
 		}
-		Array { type_mentions_generic_application(typ.elem_type) }
-		ArrayFixed { type_mentions_generic_application(typ.elem_type) }
-		Channel { type_mentions_generic_application(typ.elem_type) }
+		Array, ArrayFixed, Channel { type_mentions_generic_application(typ.elem_type) }
 		Map {
 			type_mentions_generic_application(typ.key_type)
 				|| type_mentions_generic_application(typ.value_type)
 		}
-		Pointer { type_mentions_generic_application(typ.base_type) }
-		OptionType { type_mentions_generic_application(typ.base_type) }
-		ResultType { type_mentions_generic_application(typ.base_type) }
+		Pointer, OptionType, ResultType { type_mentions_generic_application(typ.base_type) }
 		FnType {
 			typ.params.any(type_mentions_generic_application(it.typ))
 				|| type_mentions_generic_application(typ.return_type)

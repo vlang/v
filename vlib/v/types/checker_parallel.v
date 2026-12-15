@@ -4607,8 +4607,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 	mut duplicate_parameter_ids := map[int]bool{}
 	if !fast_valid_build {
 		mut parameter_names := map[string]bool{}
-		for pi in 0 .. node.children_count {
-			param_id := tc.a.child(&node, pi)
+		for param_id in tc.a.children_of(&node) {
 			param := tc.a.node(param_id)
 			if param.kind == .param {
 				if param.value.len > 0 && param.value != '_' {
@@ -4651,8 +4650,7 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 	if !fast_valid_build && !node.value.contains('.') && tc.has_explicit_import(node.value) {
 		tc.record_error_at(.duplicate_decl, 'duplicate of an import symbol `${node.value}`', flat.NodeId(fn_idx), tc.fn_declaration_diagnostic_pos(node))
 	}
-	for pi in 0 .. node.children_count {
-		param_id := tc.a.child(&node, pi)
+	for param_id in tc.a.children_of(&node) {
 		if duplicate_parameter_ids[int(param_id)] {
 			continue
 		}
@@ -4865,8 +4863,7 @@ fn (mut tc TypeChecker) check_fn_receiver_and_operator_return(node flat.Node, id
 		return
 	}
 	mut param_ids := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		if tc.a.node(child_id).kind == .param {
 			param_ids << child_id
 		}
@@ -4991,40 +4988,15 @@ fn (tc &TypeChecker) operator_receiver_without_mut_pos(node flat.Node) token.Pos
 	return pos
 }
 
-// comptime_skipped_body_uses reports whether `name` is spelled inside a `$if`
-// branch or a `$match` arm of `node` that this build does not take. Such a body
-// is skipped at the token level and never parsed, so no node of it reaches the
-// walks above, and reporting the name as unused would be wrong for the build
-// that does take the branch. The parser records what it skipped over, which is
-// what keeps strings, comments and interpolations out of the answer: by then
-// the scanner has already decided what is a name.
-fn (tc &TypeChecker) comptime_skipped_body_uses(node flat.Node, name string) bool {
-	if name == '' || tc.a.comptime_skipped_names.len == 0 {
+// Skipped $if branches and $match arms have no AST nodes. Use the parser's
+// separate indexes for all mentions, reads excluding write-only assignments,
+// and goto targets so each unused-name check can query the right one.
+fn (tc &TypeChecker) skipped_body_contains(node flat.Node, name string, index map[string]bool) bool {
+	if name == '' || index.len == 0 {
 		return false
 	}
 	file := tc.a.source_files[node.pos.id] or { return false }
-	return '${file.name}:${node.pos.offset}|${name}' in tc.a.comptime_skipped_names
-}
-
-// comptime_skipped_body_reads reports whether `name` is read inside a skipped
-// compile-time branch. Unlike comptime_skipped_body_uses, write-only plain
-// assignment targets do not count.
-fn (tc &TypeChecker) comptime_skipped_body_reads(node flat.Node, name string) bool {
-	if name == '' || tc.a.comptime_skipped_read_names.len == 0 {
-		return false
-	}
-	file := tc.a.source_files[node.pos.id] or { return false }
-	return '${file.name}:${node.pos.offset}|${name}' in tc.a.comptime_skipped_read_names
-}
-
-// comptime_skipped_body_uses_goto_label reports whether a skipped compile-time
-// branch jumps to `name`.
-fn (tc &TypeChecker) comptime_skipped_body_uses_goto_label(node flat.Node, name string) bool {
-	if name == '' || tc.a.comptime_skipped_goto_labels.len == 0 {
-		return false
-	}
-	file := tc.a.source_files[node.pos.id] or { return false }
-	return '${file.name}:${node.pos.offset}|${name}' in tc.a.comptime_skipped_goto_labels
+	return '${file.name}:${node.pos.offset}|${name}' in index
 }
 
 fn (mut tc TypeChecker) record_unused_fn_vars(node flat.Node) {
@@ -5043,8 +5015,7 @@ fn (mut tc TypeChecker) record_unused_fn_vars(node flat.Node) {
 	mut candidate_names := map[string]bool{}
 	mut stack := []flat.NodeId{}
 	mut mut_option_params := map[string]bool{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		child := tc.a.node(child_id)
 		if child.kind != .param {
 			stack << child_id
@@ -5140,7 +5111,7 @@ fn (mut tc TypeChecker) record_unused_fn_vars(node flat.Node) {
 			&& !tc.expr_subtree_allows_unused_warning(candidate.rhs_id) {
 			continue
 		}
-		if tc.comptime_skipped_body_reads(node, candidate.name) {
+		if tc.skipped_body_contains(node, candidate.name, tc.a.comptime_skipped_read_names) {
 			continue
 		}
 		tc.record_warning_at(.unknown_ident, 'unused variable: `${candidate.name}`', candidate.lhs_id, tc.node_value_diagnostic_pos(candidate.lhs_id))
@@ -5268,7 +5239,7 @@ fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
 }
 
 fn (tc &TypeChecker) lambda_capture_ident(id flat.NodeId, params map[string]bool, declarations map[string]flat.NodeId) ?flat.NodeId {
-	node := tc.checked_node(id) or { return none }
+	node := tc.checked_node(id)?
 	if node.kind == .ident && !params[node.value] {
 		if declaration_id := declarations[node.value] {
 			if tc.a.node(declaration_id).pos.offset < node.pos.offset {
@@ -5280,9 +5251,7 @@ fn (tc &TypeChecker) lambda_capture_ident(id flat.NodeId, params map[string]bool
 		return none
 	}
 	for child_id in tc.a.children_of(node) {
-		if capture := tc.lambda_capture_ident(child_id, params, declarations) {
-			return capture
-		}
+		return tc.lambda_capture_ident(child_id, params, declarations) or { continue }
 	}
 	return none
 }
@@ -5560,8 +5529,7 @@ fn (mut tc TypeChecker) record_unused_fn_params(node flat.Node) {
 		|| (is_regular_v_test_file(tc.cur_file) && is_v_test_fn_name(node.value)) {
 		return
 	}
-	for i in 0 .. node.children_count {
-		param_id := tc.a.child(&node, i)
+	for param_id in tc.a.children_of(&node) {
 		param := tc.a.node(param_id)
 		if param.kind != .param || param.op == .dot || param.value.len == 0 || param.value == '_'
 			|| param.value.starts_with('_') {
@@ -5570,7 +5538,7 @@ fn (mut tc TypeChecker) record_unused_fn_params(node flat.Node) {
 		if tc.fn_body_uses_ident(node, param.value) || tc.fn_body_reflects_param_type(node, param.typ) {
 			continue
 		}
-		if tc.comptime_skipped_body_uses(node, param.value) {
+		if tc.skipped_body_contains(node, param.value, tc.a.comptime_skipped_names) {
 			continue
 		}
 		mut has_param_error := false
@@ -5670,7 +5638,7 @@ fn (mut tc TypeChecker) record_unused_fn_labels(node flat.Node) {
 			continue
 		}
 		if !used[label.value]
-			&& !tc.comptime_skipped_body_uses_goto_label(node, label.value) {
+			&& !tc.skipped_body_contains(node, label.value, tc.a.comptime_skipped_goto_labels) {
 			tc.record_warning_at(.unknown_ident, 'label `${label.value}` defined and not used', label_id, tc.a.node(label_id).pos)
 		}
 	}
@@ -5690,8 +5658,7 @@ mut:
 // position; this turns that into a positioned compiler diagnostic.
 fn (mut tc TypeChecker) check_asm_goto_lock_scopes(node flat.Node) {
 	mut scan := AsmGotoLockScan{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		if tc.a.node(child_id).kind != .param {
 			tc.collect_asm_goto_lock_scopes(child_id, []int{}, mut scan)
 		}
@@ -5733,8 +5700,7 @@ fn (mut tc TypeChecker) collect_asm_goto_lock_scopes(id flat.NodeId, scopes []in
 		// and report its body independently against an empty scope path -- the
 		// enclosing function's locks are not active inside it.
 		mut nested := AsmGotoLockScan{}
-		for i in 0 .. node.children_count {
-			child_id := tc.a.child(node, i)
+		for child_id in tc.a.children_of(node) {
 			if tc.a.node(child_id).kind != .param {
 				tc.collect_asm_goto_lock_scopes(child_id, []int{}, mut nested)
 			}
@@ -5899,8 +5865,7 @@ fn (mut tc TypeChecker) precache_body_calls_for_termination(fn_id flat.NodeId) {
 		if node.kind == .call {
 			_ = tc.call_never_returns_resolving(id)
 		}
-		for i in 0 .. node.children_count {
-			child := tc.a.child(node, i)
+		for child in tc.a.children_of(node) {
 			if tc.valid_node_id(child) {
 				stack << child
 			}
@@ -6395,8 +6360,7 @@ fn (tc &TypeChecker) promote_check_type(typ Type) &Type {
 	if canonical := tc.probe_intern_type(typ) {
 		return canonical
 	}
-	canonical := tc.intern_type_reference(typ)
-	return canonical
+	return tc.intern_type_reference(typ)
 }
 
 fn par_check_clone_enabled() bool {

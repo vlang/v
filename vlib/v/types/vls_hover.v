@@ -29,12 +29,12 @@ fn (mut tc TypeChecker) vls_hover_declaration(target VlsTarget) string {
 			return tc.vls_fn_signature(resolved) or { '' }
 		}
 	}
-	match node.kind {
+	return match node.kind {
 		.ident {
-			return tc.vls_hover_ident(id, node)
+			tc.vls_hover_ident(id, node)
 		}
 		.selector {
-			return tc.vls_hover_selector(node)
+			tc.vls_hover_selector(node)
 		}
 		.enum_val {
 			typ := tc.expr_type(id) or { tc.vls_match_subject_type(id) or { return '' } }
@@ -42,7 +42,7 @@ fn (mut tc TypeChecker) vls_hover_declaration(target VlsTarget) string {
 			if enum_type is Enum {
 				return tc.vls_enum_value_hover(enum_type.name_id, node.value)
 			}
-			return '${tc.vls_type_text(typ).all_after_last('.')}.${node.value}'
+			'${tc.vls_type_text(typ).all_after_last('.')}.${node.value}'
 		}
 		.enum_field {
 			decl_id := tc.vls_parent_id(id)
@@ -53,28 +53,28 @@ fn (mut tc TypeChecker) vls_hover_declaration(target VlsTarget) string {
 			value := tc.vls_enum_values(decl)[node.value] or {
 				return '${decl.value}.${node.value}'
 			}
-			return '${decl.value}.${node.value} = ${value}'
+			'${decl.value}.${node.value} = ${value}'
 		}
 		.cast_expr, .struct_init, .is_expr, .as_expr {
 			if text := tc.vls_type_param_hover(id, node.value_text()) {
 				return text
 			}
-			return tc.vls_type_declaration(node.value_text()) or { '' }
+			tc.vls_type_declaration(node.value_text()) or { '' }
 		}
 		.param {
 			declared := tc.parse_type(node.typ)
 			if type_contains_unknown(declared) {
 				return tc.vls_generic_value_text(id, node.value, node.typ)
 			}
-			return '${node.value} ${tc.vls_type_text(declared)}'
+			'${node.value} ${tc.vls_type_text(declared)}'
 		}
 		.field_init {
 			owner := tc.vls_field_init_owner(id) or { return '' }
 			typ := tc.vls_field_type(owner, node.value) or { return '' }
-			return '${node.value} ${tc.vls_type_text(typ)}'
+			'${node.value} ${tc.vls_type_text(typ)}'
 		}
 		else {
-			return ''
+			''
 		}
 	}
 }
@@ -316,7 +316,7 @@ fn (tc &TypeChecker) vls_expr_type(id flat.NodeId) ?Type {
 		// `it`, `a`, `b` or `err` in a body the checker did not type, as that
 		// of a generic function.
 		if binding.implicit {
-			typ := tc.vls_implicit_type(binding) or { return none }
+			typ := tc.vls_implicit_type(binding)?
 			if constrained := tc.vls_constrained_type(id, typ) {
 				return constrained
 			}
@@ -441,7 +441,7 @@ fn (tc &TypeChecker) vls_array_method_elem(call flat.Node) ?Type {
 	if call.kind != .call || call.children_count == 0 || tc.unresolved_array_dsl_call_name(call) == '' {
 		return none
 	}
-	callee := tc.nonempty_child_of_kind(&call, 0, .selector) or { return none }
+	callee := tc.nonempty_child_of_kind(&call, 0, .selector)?
 	receiver := unalias_type(unwrap_pointer(tc.vls_value_type(tc.a.child(callee, 0))?))
 	return if receiver is Array { receiver.elem_type } else { none }
 }
@@ -811,8 +811,7 @@ fn (tc &TypeChecker) vls_local_type(id flat.NodeId) ?Type {
 		rhs_id := tc.multi_assign_rhs_id(decl, 0)
 		value := tc.vls_unconstrained_type(rhs_id) or { tc.vls_expr_type(rhs_id)? }
 		base := match value {
-			OptionType { *value.base_type }
-			ResultType { *value.base_type }
+			OptionType, ResultType { *value.base_type }
 			else { value }
 		}
 		if base is MultiReturn {
@@ -844,10 +843,7 @@ fn (tc &TypeChecker) vls_local_type(id flat.NodeId) ?Type {
 	}
 	// What the check of a generic body with its type parameters open gave the
 	// variable (see vls_type_generic_body).
-	if typ := tc.vls_open_types[int(id)] {
-		return typ
-	}
-	return none
+	return tc.vls_open_types[int(id)] or { return none }
 }
 
 // vls_loop_variable_type is the type of the variable `id` of the `for ... in`
@@ -940,21 +936,14 @@ fn (tc &TypeChecker) vls_unconstrained_type(id flat.NodeId) ?Type {
 	// `f() or { ... }`: what the option holds.
 	if node.kind == .or_expr && node.children_count > 0 {
 		held := unalias_type(tc.vls_unconstrained_type(tc.a.child(node, 0))?)
-		return match held {
-			OptionType { *held.base_type }
-			ResultType { *held.base_type }
-			else { *held }
-		}
+		return unwrap_option_or_result(held)
 	}
 	// What the check of a generic body with its type parameters open gives it
 	// (see vls_type_generic_body).
 	if typ := tc.vls_open_types[int(id)] {
 		return typ
 	}
-	if typ := tc.vls_value_type(id) {
-		return typ
-	}
-	return tc.vls_operation_type(*node)
+	return tc.vls_value_type(id) or { return tc.vls_operation_type(*node) }
 }
 
 // vls_operation_type is the type of `node`, an operation that the checker kept
@@ -1015,8 +1004,7 @@ fn (tc &TypeChecker) vls_element_type(node flat.Node) ?Type {
 	}
 	base := unalias_type(unwrap_pointer(container))
 	return match base {
-		Array { *base.elem_type }
-		ArrayFixed { *base.elem_type }
+		Array, ArrayFixed { *base.elem_type }
 		Map { *base.value_type }
 		String { Type(u8_) }
 		else { none }
@@ -1139,10 +1127,8 @@ fn (mut tc TypeChecker) vls_hover_ident(id flat.NodeId, node flat.Node) string {
 	}
 	// A module name before one of its members stands for that member, as
 	// V1's `module.Type` was one node.
-	if member := tc.vls_module_receiver_member(id) {
-		return tc.vls_module_member_declaration(name, member) or { '' }
-	}
-	return ''
+	member := tc.vls_module_receiver_member(id) or { return '' }
+	return tc.vls_module_member_declaration(name, member) or { '' }
 }
 
 fn (mut tc TypeChecker) vls_hover_selector(node flat.Node) string {
@@ -1221,7 +1207,7 @@ fn (tc &TypeChecker) vls_import_symbol_module(id flat.NodeId) ?string {
 	if !tc.valid_node_id(parent_id) {
 		return none
 	}
-	parent := tc.node_of_kind(parent_id, .import_decl) or { return none }
+	parent := tc.node_of_kind(parent_id, .import_decl)?
 	return parent.value
 }
 
@@ -1682,53 +1668,39 @@ fn (tc &TypeChecker) vls_written_type_text(text_id u32) string {
 // vls_type_text writes a type as V1's hover did: the program's own types with
 // their `main.` module, a library's types with theirs, builtin types bare.
 fn (tc &TypeChecker) vls_type_text(t Type) string {
-	match t {
-		Struct {
-			return tc.vls_named_type_text(t.name_id)
-		}
-		Interface {
-			return tc.vls_named_type_text(t.name_id)
-		}
-		Enum {
-			return tc.vls_named_type_text(t.name_id)
-		}
-		SumType {
-			return tc.vls_named_type_text(t.name_id)
-		}
-		Alias {
-			return tc.vls_named_type_text(t.name_id)
-		}
+	return match t {
+		Struct, Interface, Enum, SumType, Alias { tc.vls_named_type_text(t.name_id) }
 		Pointer {
 			if t.base_type is Void {
 				return 'voidptr'
 			}
-			return '&${tc.vls_type_text(t.base_type)}'
+			'&${tc.vls_type_text(t.base_type)}'
 		}
 		Array {
-			return '[]${tc.vls_type_text(t.elem_type)}'
+			'[]${tc.vls_type_text(t.elem_type)}'
 		}
 		ArrayFixed {
 			len_text := if t.len_expr.len > 0 { t.len_expr } else { t.len.str() }
-			return '[${len_text}]${tc.vls_type_text(t.elem_type)}'
+			'[${len_text}]${tc.vls_type_text(t.elem_type)}'
 		}
 		Map {
-			return 'map[${tc.vls_type_text(t.key_type)}]${tc.vls_type_text(t.value_type)}'
+			'map[${tc.vls_type_text(t.key_type)}]${tc.vls_type_text(t.value_type)}'
 		}
 		OptionType {
 			// A function that returns only an error is written `!`, not `!void`.
 			if t.base_type is Void {
 				return '?'
 			}
-			return '?${tc.vls_type_text(t.base_type)}'
+			'?${tc.vls_type_text(t.base_type)}'
 		}
 		ResultType {
 			if t.base_type is Void {
 				return '!'
 			}
-			return '!${tc.vls_type_text(t.base_type)}'
+			'!${tc.vls_type_text(t.base_type)}'
 		}
 		Channel {
-			return 'chan ${tc.vls_type_text(t.elem_type)}'
+			'chan ${tc.vls_type_text(t.elem_type)}'
 		}
 		FnType {
 			// V1 wrote a function type with a space: `fn (int) string`.
@@ -1748,17 +1720,14 @@ fn (tc &TypeChecker) vls_type_text(t Type) string {
 				}
 			}
 			ret := if t.return_type is Void { '' } else { ' ${tc.vls_type_text(t.return_type)}' }
-			return 'fn (${params.join(', ')})${ret}'
+			'fn (${params.join(', ')})${ret}'
 		}
 		Unknown {
 			// A type parameter, in a generic body: by its name, `T`.
-			if param := generic_placeholder_from_unknown(t) {
-				return param
-			}
-			return t.name()
+			generic_placeholder_from_unknown(t) or { t.name() }
 		}
 		else {
-			return t.name()
+			t.name()
 		}
 	}
 }
