@@ -17909,6 +17909,9 @@ fn (tc &TypeChecker) ownership_standard_arg_is_borrowed(fn_name string, param_id
 		|| (fn_name == 'base64.decode' && arg_type is String)) {
 		return tc.ownership_fn_declared_in_stdlib_module(fn_name, 'encoding/base64')
 	}
+	if fn_name == 'csv.Writer.write' && param_idx == 1 && arg_type is Array {
+		return tc.ownership_fn_declared_in_stdlib_module(fn_name, 'encoding/csv')
+	}
 	if arg_type is Array && is_byte_type(arg_type.elem_type) {
 		if param_idx == 0 && fn_name in [
 			'binary.big_endian_u16',
