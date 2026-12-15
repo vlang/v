@@ -15327,7 +15327,7 @@ fn (mut tc TypeChecker) collect_selected_file_decl_assign_called_fns(node &flat.
 }
 
 fn (mut tc TypeChecker) insert_selected_file_decl_binding(lhs_id flat.NodeId, rhs_id flat.NodeId, node &flat.Node) {
-	lhs := tc.binding_ident(lhs_id) or { return }
+	_ := tc.binding_ident(lhs_id) or { return }
 	typ := if node.children_count == 2 && node.typ != 0 {
 		*tc.parse_type(node.typ)
 	} else {
@@ -15549,6 +15549,17 @@ fn (tc &TypeChecker) selected_file_method_suffix_known(method string) bool {
 	return method in tc.receiver_method_short_names
 }
 
+// Attribute passes track the module of the last source marker, even when a
+// declaration check temporarily switches the checker to another file.
+fn (mut tc TypeChecker) attribute_module(node &flat.Node, current string) string {
+	match node.kind {
+		.file { tc.enter_file(node.value) }
+		.module_decl { tc.enter_module(node.value) }
+		else { return current }
+	}
+	return tc.cur_module
+}
+
 fn (mut tc TypeChecker) check_export_attrs() {
 	if tc.valid_diagnostic_fast {
 		return
@@ -15564,153 +15575,115 @@ fn (mut tc TypeChecker) check_export_attrs() {
 	mut cur_module := ''
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
-		match node.kind {
-			.file {
-				tc.enter_file(node.value)
-				cur_module = tc.cur_module
-			}
-			.module_decl {
-				cur_module = node.value
-				tc.enter_module(node.value)
-			}
-			.fn_decl {
-				qname := export_qualified_fn_name(cur_module, node.value)
-				natural_symbol := export_natural_c_symbol(cur_module, node.value)
-				natural_symbols[natural_symbol] = qname
-				natural_symbol_modules[natural_symbol] = cur_module
-			}
-			else {}
+		cur_module = tc.attribute_module(&node, cur_module)
+		if node.kind != .fn_decl {
+			continue
 		}
+		qname := export_qualified_fn_name(cur_module, node.value)
+		natural_symbol := export_natural_c_symbol(cur_module, node.value)
+		natural_symbols[natural_symbol] = qname
+		natural_symbol_modules[natural_symbol] = cur_module
 	}
 	mut export_symbols := map[string]string{}
-	cur_module = ''
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
-		match node.kind {
-			.file {
-				tc.enter_file(node.value)
-				cur_module = tc.cur_module
+		tc.attribute_module(&node, '')
+		if node.kind != .const_decl {
+			continue
+		}
+		export_name := tc.declaration_attribute_value(flat.NodeId(i), 'export') or {
+			continue
+		}
+		for field_idx in 0 .. node.children_count {
+			field_id := tc.a.child(&node, field_idx)
+			field := tc.node_of_kind(field_id, .const_field) or { continue }
+			name := if export_name.len > 0 { export_name } else { field.value }
+			if !is_valid_export_c_name(name) {
+				tc.record_value_error(.unsupported_generic, 'export name `${name}` should be a valid identifier', field_id)
 			}
-			.module_decl {
-				cur_module = node.value
-				tc.enter_module(node.value)
+			if name in export_symbols {
+				tc.record_value_error(.unsupported_generic, 'duplicate export name `${name}`', field_id)
+			} else {
+				export_symbols[name] = field.value
 			}
-			.const_decl {
-				export_name := tc.declaration_attribute_value(flat.NodeId(i), 'export') or {
-					continue
-				}
-				for field_idx in 0 .. node.children_count {
-					field_id := tc.a.child(&node, field_idx)
-					field := tc.node_of_kind(field_id, .const_field) or { continue }
-					name := if export_name.len > 0 { export_name } else { field.value }
-					if !is_valid_export_c_name(name) {
-						tc.record_value_error(.unsupported_generic, 'export name `${name}` should be a valid identifier', field_id)
-					}
-					if name in export_symbols {
-						tc.record_value_error(.unsupported_generic, 'duplicate export name `${name}`', field_id)
-					} else {
-						export_symbols[name] = field.value
-					}
-				}
+		}
+	}
+	for i in tc.top_level_idx {
+		node := tc.a.nodes[i]
+		tc.attribute_module(&node, '')
+		if node.kind != .global_decl {
+			continue
+		}
+		for field_idx in 0 .. node.children_count {
+			field_id := tc.a.child(&node, field_idx)
+			field := tc.a.node(field_id)
+			if field.value in export_symbols {
+				tc.record_value_error(.unsupported_generic, 'duplicate export name `${field.value}`', field_id)
 			}
-			else {}
 		}
 	}
 	cur_module = ''
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
-		match node.kind {
-			.file {
-				tc.enter_file(node.value)
-				cur_module = tc.cur_module
-			}
-			.module_decl {
-				cur_module = node.value
-				tc.enter_module(node.value)
-			}
-			.global_decl {
-				for field_idx in 0 .. node.children_count {
-					field_id := tc.a.child(&node, field_idx)
-					field := tc.a.node(field_id)
-					if field.value in export_symbols {
-						tc.record_value_error(.unsupported_generic, 'duplicate export name `${field.value}`', field_id)
-					}
-				}
-			}
-			else {}
+		cur_module = tc.attribute_module(&node, cur_module)
+		if node.kind != .fn_decl {
+			continue
 		}
-	}
-	cur_module = ''
-	for i in tc.top_level_idx {
-		node := tc.a.nodes[i]
-		match node.kind {
-			.file {
-				tc.enter_file(node.value)
-				cur_module = tc.cur_module
+		qname := export_qualified_fn_name(cur_module, node.value)
+		if pos := tc.declaration_attribute_without_value_pos(flat.NodeId(i), 'export') {
+			tc.record_error_at(.unsupported_generic, 'missing argument for @[export] attribute', flat.NodeId(i), pos)
+			continue
+		}
+		// The parser records the exports of main and builtin under their bare
+		// names, which `qname` already is there. In another module, the bare
+		// name belongs to a different function: `dlmalloc.realloc` must not
+		// take the export of builtin's `realloc`.
+		export_name := tc.a.export_fn_names[qname] or {
+			tc.a.export_fn_names['${cur_module}.${node.value}'] or { continue }
+		}
+		if export_name.len == 0 {
+			tc.record_error_unfiltered(.unsupported_generic, 'empty export name for `${qname}`', flat.NodeId(i))
+			continue
+		}
+		if !is_valid_export_c_name(export_name) {
+			message := if cur_module.len == 0 {
+				'export name `${export_name}` should be a valid identifier for `${qname}`'
+			} else {
+				'export name `${export_name}` should be a valid identifier'
 			}
-			.module_decl {
-				cur_module = node.value
-				tc.enter_module(node.value)
+			tc.record_error_at(.unsupported_generic, message, flat.NodeId(i), tc.fn_declaration_diagnostic_pos(node))
+		}
+		if synthetic_main_reserved && export_name == 'main' {
+			tc.record_error_unfiltered(.unsupported_generic, 'export name `main` for `${qname}` collides with synthetic entry point `main`', flat.NodeId(i))
+		}
+		if node.generic_params().len > 0 {
+			tc.record_error_unfiltered(.unsupported_generic, 'generic function `${qname}` cannot be exported', flat.NodeId(i))
+		}
+		for pi in 0 .. node.children_count {
+			p := tc.a.child_node(&node, pi)
+			if p.kind != .param {
+				if tc.prefix_param_scan {
+					break
+				}
+				continue
 			}
-			.fn_decl {
-				qname := export_qualified_fn_name(cur_module, node.value)
-				if pos := tc.declaration_attribute_without_value_pos(flat.NodeId(i), 'export') {
-					tc.record_error_at(.unsupported_generic, 'missing argument for @[export] attribute', flat.NodeId(i), pos)
-					continue
-				}
-				// The parser records the exports of main and builtin under their bare
-				// names, which `qname` already is there. In another module, the bare
-				// name belongs to a different function: `dlmalloc.realloc` must not
-				// take the export of builtin's `realloc`.
-				export_name := tc.a.export_fn_names[qname] or {
-					tc.a.export_fn_names['${cur_module}.${node.value}'] or { continue }
-				}
-				if export_name.len == 0 {
-					tc.record_error_unfiltered(.unsupported_generic, 'empty export name for `${qname}`', flat.NodeId(i))
-					continue
-				}
-				if !is_valid_export_c_name(export_name) {
-					message := if cur_module.len == 0 {
-						'export name `${export_name}` should be a valid identifier for `${qname}`'
-					} else {
-						'export name `${export_name}` should be a valid identifier'
-					}
-					tc.record_error_at(.unsupported_generic, message, flat.NodeId(i), tc.fn_declaration_diagnostic_pos(node))
-				}
-				if synthetic_main_reserved && export_name == 'main' {
-					tc.record_error_unfiltered(.unsupported_generic, 'export name `main` for `${qname}` collides with synthetic entry point `main`', flat.NodeId(i))
-				}
-				if node.generic_params().len > 0 {
-					tc.record_error_unfiltered(.unsupported_generic, 'generic function `${qname}` cannot be exported', flat.NodeId(i))
-				}
-				for pi in 0 .. node.children_count {
-					p := tc.a.child_node(&node, pi)
-					if p.kind != .param {
-						if tc.prefix_param_scan {
-							break
-						}
-						continue
-					}
-					if p.value.len == 0 || p.typ == 0 {
-						tc.record_error_unfiltered(.unsupported_generic, 'exported function `${qname}` must name all parameters', flat.NodeId(i))
-					}
-				}
-				if existing := export_symbols[export_name] {
-					if existing != qname {
-						tc.record_error_at(.unsupported_generic, 'duplicate export name `${export_name}`', flat.NodeId(i), tc.fn_declaration_diagnostic_pos(node))
-					}
-				} else {
-					export_symbols[export_name] = qname
-				}
-				if existing := natural_symbols[export_name] {
-					// A main-module function can be prefixed in C when an explicit export
-					// owns its otherwise natural symbol, matching the established backend.
-					if existing != qname && natural_symbol_modules[export_name] !in ['', 'main'] {
-						tc.record_error_unfiltered(.unsupported_generic, 'export name `${export_name}` for `${qname}` collides with `${existing}`', flat.NodeId(i))
-					}
-				}
+			if p.value.len == 0 || p.typ == 0 {
+				tc.record_error_unfiltered(.unsupported_generic, 'exported function `${qname}` must name all parameters', flat.NodeId(i))
 			}
-			else {}
+		}
+		if existing := export_symbols[export_name] {
+			if existing != qname {
+				tc.record_error_at(.unsupported_generic, 'duplicate export name `${export_name}`', flat.NodeId(i), tc.fn_declaration_diagnostic_pos(node))
+			}
+		} else {
+			export_symbols[export_name] = qname
+		}
+		if existing := natural_symbols[export_name] {
+			// A main-module function can be prefixed in C when an explicit export
+			// owns its otherwise natural symbol, matching the established backend.
+			if existing != qname && natural_symbol_modules[export_name] !in ['', 'main'] {
+				tc.record_error_unfiltered(.unsupported_generic, 'export name `${export_name}` for `${qname}` collides with `${existing}`', flat.NodeId(i))
+			}
 		}
 	}
 	for qname, export_name in tc.a.export_fn_names {
@@ -19320,55 +19293,46 @@ fn (mut tc TypeChecker) collect_attribute_schemas() {
 	mut cur_module := ''
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
-		match node.kind {
-			.file {
-				tc.enter_file(node.value)
-				cur_module = tc.cur_module
-			}
-			.module_decl {
-				cur_module = node.value
-				tc.enter_module(node.value)
-			}
-			.struct_decl {
-				node_id := flat.NodeId(i)
-				if !tc.declaration_has_attribute(node_id, 'attribute') {
-					continue
-				}
-				short := node.value.all_after_last('.')
-				module := if node.value.contains('.') {
-					node.value.all_before_last('.')
-				} else {
-					cur_module
-				}
-				mut schema := AttributeSchema{
-					name:       short
-					module:     module
-					repeatable: tc.has_repeatable_attribute_marker(node_id)
-				}
-				for j in 0 .. node.children_count {
-					field := tc.child_of_kind(&node, j, .field_decl) or { continue }
-					type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
-					if source_field_decl_is_embed(field, type_id) {
-						continue
-					}
-					schema.fields << AttributeSchemaField{
-						name:    field.value
-						type_id: trimmed_source_type_id(type_id)
-					}
-				}
-				for raw in tc.declaration_attributes[int(node_id)] {
-					if !attribute_name_is(raw, 'attribute') || !raw.contains(':') {
-						continue
-					}
-					target := attribute_string_unquote(raw.all_after(':').trim_space())
-					if target.len > 0 {
-						schema.targets << target
-					}
-				}
-				tc.attribute_schemas[short] << schema
-			}
-			else {}
+		cur_module = tc.attribute_module(&node, cur_module)
+		if node.kind != .struct_decl {
+			continue
 		}
+		node_id := flat.NodeId(i)
+		if !tc.declaration_has_attribute(node_id, 'attribute') {
+			continue
+		}
+		short := node.value.all_after_last('.')
+		module := if node.value.contains('.') {
+			node.value.all_before_last('.')
+		} else {
+			cur_module
+		}
+		mut schema := AttributeSchema{
+			name:       short
+			module:     module
+			repeatable: tc.has_repeatable_attribute_marker(node_id)
+		}
+		for j in 0 .. node.children_count {
+			field := tc.child_of_kind(&node, j, .field_decl) or { continue }
+			type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
+			if source_field_decl_is_embed(field, type_id) {
+				continue
+			}
+			schema.fields << AttributeSchemaField{
+				name:    field.value
+				type_id: trimmed_source_type_id(type_id)
+			}
+		}
+		for raw in tc.declaration_attributes[int(node_id)] {
+			if !attribute_name_is(raw, 'attribute') || !raw.contains(':') {
+				continue
+			}
+			target := attribute_string_unquote(raw.all_after(':').trim_space())
+			if target.len > 0 {
+				schema.targets << target
+			}
+		}
+		tc.attribute_schemas[short] << schema
 	}
 }
 
@@ -19480,82 +19444,48 @@ fn (mut tc TypeChecker) check_custom_attribute_uses() {
 	mut cur_module := ''
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
+		cur_module = tc.attribute_module(&node, cur_module)
+		node_id := flat.NodeId(i)
 		match node.kind {
-			.file {
-				tc.enter_file(node.value)
-				cur_module = tc.cur_module
-			}
-			.module_decl {
-				cur_module = node.value
-				tc.enter_module(node.value)
-				lo, hi := attribute_use_window(node)
-				tc.check_attribute_use_pieces(flat.NodeId(i), node, cur_module,
-					tc.declaration_attributes[i], lo, hi, mut warning_heads)
-			}
-			.const_decl, .global_decl, .c_fn_decl {
-				lo, hi := attribute_use_window(node)
-				tc.check_attribute_use_pieces(flat.NodeId(i), node, cur_module,
-					tc.declaration_attributes[i], lo, hi, mut warning_heads)
-			}
+			.module_decl, .const_decl, .global_decl, .c_fn_decl {}
 			.fn_decl, .struct_decl, .enum_decl, .type_decl, .interface_decl {
-				node_id := flat.NodeId(i)
 				if !tc.should_check_source_name(node_id) {
 					continue
 				}
-				lo, hi := attribute_use_window(node)
-				tc.check_attribute_use_pieces(node_id, node, cur_module, tc.declaration_attributes[int(node_id)], lo, hi, mut warning_heads)
 			}
-			else {}
+			else { continue }
 		}
-		if node.kind == .struct_decl {
-			for j in 0 .. node.children_count {
-				field_id := tc.a.child(&node, j)
-				field := tc.child_of_kind(&node, j, .field_decl) or { continue }
-				meta := field.generic_params()
-				if meta.len < 2 || !tc.should_check_source_name(field_id) {
-					continue
-				}
-				lo, hi := attribute_child_window(
-					if j > 0 {
-						int(tc.a.child_node(&node, j - 1).pos.end)
-					} else {
-						int(node.pos.offset)
-					},
-					int(field.pos.offset),
-					if j + 1 < node.children_count {
-						int(tc.a.child_node(&node, j + 1).pos.offset)
-					} else {
-						int(node.pos.end)
-					},
-					int(field.pos.end),
-				)
-				tc.check_attribute_use_pieces(field_id, field, cur_module, meta[1..].clone(), lo, hi, mut warning_heads)
-			}
+		lo, hi := attribute_use_window(node)
+		tc.check_attribute_use_pieces(node_id, node, cur_module, tc.declaration_attributes[i], lo, hi, mut warning_heads)
+		if node.kind !in [.struct_decl, .enum_decl] {
+			continue
 		}
-		if node.kind == .enum_decl {
-			for j in 0 .. node.children_count {
-				value_id := tc.a.child(&node, j)
-				value := tc.child_of_kind(&node, j, .enum_field) or { continue }
-				meta := value.generic_params()
-				if meta.len == 0 || !tc.should_check_source_name(value_id) {
-					continue
-				}
-				lo, hi := attribute_child_window(
-					if j > 0 {
-						int(tc.a.child_node(&node, j - 1).pos.end)
-					} else {
-						int(node.pos.offset)
-					},
-					int(value.pos.offset),
-					if j + 1 < node.children_count {
-						int(tc.a.child_node(&node, j + 1).pos.offset)
-					} else {
-						int(node.pos.end)
-					},
-					int(value.pos.end),
-				)
-				tc.check_attribute_use_pieces(value_id, value, cur_module, meta.clone(), lo, hi, mut warning_heads)
+		is_struct := node.kind == .struct_decl
+		kind := if is_struct { flat.NodeKind.field_decl } else { flat.NodeKind.enum_field }
+		// Struct field metadata starts with the type. Enum metadata is all attributes.
+		first := if is_struct { 1 } else { 0 }
+		for j in 0 .. node.children_count {
+			field_id := tc.a.child(&node, j)
+			field := tc.node_of_kind(field_id, kind) or { continue }
+			meta := field.generic_params()
+			if meta.len <= first || !tc.should_check_source_name(field_id) {
+				continue
 			}
+			field_lo, field_hi := attribute_child_window(
+				if j > 0 {
+					int(tc.a.child_node(&node, j - 1).pos.end)
+				} else {
+					int(node.pos.offset)
+				},
+				int(field.pos.offset),
+				if j + 1 < node.children_count {
+					int(tc.a.child_node(&node, j + 1).pos.offset)
+				} else {
+					int(node.pos.end)
+				},
+				int(field.pos.end),
+			)
+			tc.check_attribute_use_pieces(field_id, field, cur_module, meta[first..].clone(), field_lo, field_hi, mut warning_heads)
 		}
 	}
 }
@@ -22127,11 +22057,7 @@ fn (tc &TypeChecker) branch_tail_never_returns(branch_id flat.NodeId) bool {
 	if branch.kind !in [.block, .match_branch] {
 		return tc.expr_never_returns(tail_id)
 	}
-	body_start := if branch.kind == .match_branch {
-		if branch.value == 'else' { 0 } else { branch.value.int() }
-	} else {
-		0
-	}
+	body_start := block_body_start(branch)
 	// Only the `smartcasts` binding needs isolation here: a full `*tc` copy
 	// shares every map's backing storage anyway and memmoves the ~11KB
 	// TypeChecker per call, so swap in a scratch clone and restore instead.
@@ -22157,12 +22083,15 @@ fn (tc &TypeChecker) match_covers_all_enum_variants(node flat.Node) bool {
 		return false
 	}
 	subject_type := unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0)))
-	mut enum_name := u32(0)
-	if subject_type is Enum {
-		enum_name = subject_type.source_type_id()
-	} else {
+	if subject_type !is Enum {
 		return false
 	}
+	return tc.enum_match_covered(node, subject_type.source_type_id(), false)
+}
+
+// Return analysis requires explicit, well-formed enum conditions. Ownership
+// analysis also accepts an else branch and ignores unrecognized conditions.
+fn (tc &TypeChecker) enum_match_covered(node flat.Node, enum_name u32, explicit_only bool) bool {
 	// A `[flag]` enum value can hold combined or zero bits (`.read | .write`, `0`) that
 	// no single-field branch covers, so listing every field is NOT exhaustive — such a
 	// match needs an explicit `else`.
@@ -22177,13 +22106,18 @@ fn (tc &TypeChecker) match_covers_all_enum_variants(node flat.Node) bool {
 	for i in 1 .. node.children_count {
 		branch := tc.child_of_kind(&node, i, .match_branch) or { return false }
 		if branch.value == 'else' {
-			return true
+			return !explicit_only
 		}
 		n_conds := branch.value.int()
+		if explicit_only && (n_conds <= 0 || n_conds > branch.children_count) {
+			return false
+		}
 		for j in 0 .. n_conds {
 			cond := tc.a.child_node(branch, j)
 			if field := tc.match_enum_condition_field(cond, enum_name) {
 				covered[field] = true
+			} else if explicit_only {
+				return false
 			}
 		}
 	}
@@ -22298,35 +22232,7 @@ fn (tc &TypeChecker) match_without_else_exhaustive_enum_returns(node flat.Node) 
 	subject_type := unwrap_pointer(tc.resolve_type(tc.a.child(&node, 0)))
 	if subject_type is Enum {
 		enum_name := tc.resolve_enum_name(subject_type.source_type_id()) or { subject_type.source_type_id() }
-		if subject_type.is_flag || enum_name in tc.flag_enums {
-			return false
-		}
-		fields := tc.comptime_static_enum_decl_value_cases(enum_name).map(it.name)
-		if fields.len == 0 {
-			return false
-		}
-		mut covered := map[string]bool{}
-		for i in 1 .. node.children_count {
-			branch := tc.a.child_node(&node, i)
-			if branch.kind != .match_branch || branch.value == 'else' {
-				return false
-			}
-			n_conds := branch.value.int()
-			if n_conds <= 0 || n_conds > branch.children_count {
-				return false
-			}
-			for j in 0 .. n_conds {
-				cond := tc.a.child_node(branch, j)
-				field := tc.match_enum_condition_field(cond, enum_name) or { return false }
-				covered[field] = true
-			}
-		}
-		for field in fields {
-			if field !in covered {
-				return false
-			}
-		}
-		return true
+		return !subject_type.is_flag && tc.enum_match_covered(node, enum_name, true)
 	}
 	return false
 }
@@ -23944,7 +23850,7 @@ fn (mut tc TypeChecker) check_comptime_static_body(id flat.NodeId, var_name stri
 			// reflection metadata, but nested source bindings still need diagnostics.
 			tc.check_generic_body_node_global_shadowing(rhs_id)
 			lhs_id := tc.a.child(&node, i)
-			lhs := tc.binding_ident(lhs_id) or { continue }
+			_ := tc.binding_ident(lhs_id) or { continue }
 			rhs_typ := tc.comptime_static_method_call_return_type(rhs_id, var_name, loop_kind, value_cases) or { tc.resolve_type(rhs_id) }
 			typ := if rhs_typ is Unknown {
 				tc.comptime_static_reflected_field_expr_type(rhs_id, var_name, field_cases) or {

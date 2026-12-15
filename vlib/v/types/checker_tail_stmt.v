@@ -4207,7 +4207,7 @@ fn (mut tc TypeChecker) insert_branch_tail_locals(branch_id flat.NodeId, outer &
 	if node.kind != .block && node.kind != .match_branch {
 		return
 	}
-	first := if node.kind == .match_branch && node.value != 'else' { node.value.int() } else { 0 }
+	first := block_body_start(node)
 	if node.children_count <= first {
 		return
 	}
@@ -8671,57 +8671,20 @@ fn (tc &TypeChecker) lowered_sum_selector_type(sum SumType, field string) ?Type 
 	return none
 }
 
-// sum_shared_field_type supports sum shared field type handling for TypeChecker.
 fn (tc &TypeChecker) sum_shared_field_type(sum SumType, field string) ?Type {
 	mut visited := map[u32]bool{}
-	return tc.sum_shared_field_type_inner(sum.source_type_id(), field, mut visited)
-}
-
-fn (tc &TypeChecker) sum_shared_field_type_inner(sum_name_id u32, field string, mut visited map[u32]bool) ?Type {
-	base_id := tc.sum_base_name(sum_name_id)
-	if visited[base_id] {
-		return none
-	}
-	visited[base_id] = true
-	defer {
-		visited.delete(base_id)
-	}
-	variants := tc.sum_types.type_ids(base_id) or { return none }
-	if variants.len == 0 {
-		return none
-	}
-	mut has_common := false
-	mut common_typ := builtin_void_type
-	for variant_id in variants {
-		concrete_source_id_2 := tc.concrete_sum_variant_name(sum_name_id, variant_id)
-
-		variant_type := unalias_type(tc.parse_type(concrete_source_id_2))
-		variant_field := if variant_type is SumType {
-			tc.sum_shared_field_type_inner(variant_type.source_type_id(), field, mut visited) or { return none }
-		} else if variant_type is Struct {
-			tc.struct_field_type(variant_type.source_type_id(), field) or { return none }
-		} else {
-			return none
-		}
-		if !has_common {
-			common_typ = variant_field
-			has_common = true
-			continue
-		}
-		if variant_field.source_type_id() != common_typ.source_type_id() {
-			return none
-		}
-	}
-	return common_typ
+	return tc.sum_field_type(sum.source_type_id(), field, false, mut visited)
 }
 
 fn (tc &TypeChecker) sum_unique_variant_field_type(sum SumType, field string) ?Type {
 	mut visited := map[u32]bool{}
-	return tc.sum_unique_variant_field_type_inner(sum.source_type_id(), field, mut visited)
+	return tc.sum_field_type(sum.source_type_id(), field, true, mut visited)
 }
 
-fn (tc &TypeChecker) sum_unique_variant_field_type_inner(sum_name_id u32, field string, mut visited map[u32]bool) ?Type {
-	base_id := tc.sum_base_name(sum_name_id)
+// Shared fields need the same type in every variant. A unique field must
+// occur in exactly one variant, applying the same rule inside nested sums.
+fn (tc &TypeChecker) sum_field_type(sum_id u32, field string, unique bool, mut visited map[u32]bool) ?Type {
+	base_id := tc.sum_base_name(sum_id)
 	if visited[base_id] {
 		return none
 	}
@@ -8730,29 +8693,36 @@ fn (tc &TypeChecker) sum_unique_variant_field_type_inner(sum_name_id u32, field 
 		visited.delete(base_id)
 	}
 	variants := tc.sum_types.type_ids(base_id) or { return none }
-	mut found := builtin_void_type
-	mut found_count := 0
+	mut found := false
+	mut result := builtin_void_type
 	for variant_id in variants {
-		concrete_source_id_3 := tc.concrete_sum_variant_name(sum_name_id, variant_id)
-
-		variant_type := unalias_type(tc.parse_type(concrete_source_id_3))
-		variant_field := if variant_type is SumType {
-			tc.sum_unique_variant_field_type_inner(variant_type.source_type_id(), field, mut visited) or {
+		concrete := tc.concrete_sum_variant_name(sum_id, variant_id)
+		variant := unalias_type(tc.parse_type(concrete))
+		field_type := tc.variant_field_type(variant, field, unique, mut visited) or {
+			if unique {
 				continue
 			}
-		} else if variant_type is Struct {
-			tc.struct_field_type(variant_type.source_type_id(), field) or { continue }
-		} else {
-			continue
+			return none
 		}
-		found = variant_field
-		found_count++
-		if found_count > 1 {
+		if !found {
+			result = field_type
+			found = true
+		} else if unique || field_type.source_type_id() != result.source_type_id() {
 			return none
 		}
 	}
-	if found_count == 1 {
-		return found
+	if !found {
+		return none
+	}
+	return result
+}
+
+fn (tc &TypeChecker) variant_field_type(variant Type, field string, unique bool, mut visited map[u32]bool) ?Type {
+	if variant is SumType {
+		return tc.sum_field_type(variant.source_type_id(), field, unique, mut visited)
+	}
+	if variant is Struct {
+		return tc.struct_field_type(variant.source_type_id(), field)
 	}
 	return none
 }
@@ -22632,35 +22602,52 @@ pub fn (tc &TypeChecker) resolve_generic_struct_method(type_name_id u32, method 
 	if generic_base == 0 || params.len == 0 || params.len != concrete_args.len {
 		return none
 	}
+	return tc.generic_method_signature(generic_key, concrete_args, params, type_name_id, base_id, generic_base)
+}
+
+// Sum methods use textual substitution. Struct methods additionally retain
+// the concrete receiver and semantic placeholders from the caller.
+fn (tc &TypeChecker) generic_method_signature(generic_key string, concrete_args []u32, params []u32,
+	type_name_id u32, base_id u32, generic_base u32) ?CallInfo {
+	is_struct := generic_base != 0
 	// Resolve arguments in the caller's file/module before parsing any part of
 	// the generic declaration's signature. A caller-local alias such as `Pair`
 	// must not be reinterpreted as `gr.Pair` in the method's declaring module.
-	mut concrete_types := []Type{cap: concrete_args.len}
-	for arg in concrete_args {
-		concrete_types << tc.parse_type(arg)
+	mut concrete_types := []Type{}
+	if is_struct {
+		concrete_types = []Type{cap: concrete_args.len}
+		for arg in concrete_args {
+			concrete_types << tc.parse_type(arg)
+		}
 	}
 	ret := tc.fn_ret_types[generic_key] or { return none }
 	// Prefer substituting the original signature TEXT: parsing `Box[T]` collapses the
 	// non-concrete application to the bare `Box`, so substituting the already-parsed type
 	// cannot recover `Box[int]`. Re-substituting the text and re-parsing does.
 	mut sub_ret := tc.substitute_generic_type(ret, concrete_args, params)
-	if generic_semantic_type_has_placeholder(ret) {
+	if is_struct && generic_semantic_type_has_placeholder(ret) {
 		sub_ret = tc.substitute_generic_type_values(ret, concrete_types, params)
 	} else if ret_text_source_id := tc.fn_ret_type_texts.type_id(generic_key) {
 		sub_ret = tc.parse_fn_signature_type(generic_key, subst_generic_text(ret_text_source_id, concrete_args, params))
 	}
 	mut sub_params := []Type{}
 	if param_texts_source_ids := tc.fn_param_type_texts.type_ids(generic_key) {
-		param_types := tc.fn_param_types[generic_key] or { []Type{} }
+		param_types := if is_struct {
+			tc.fn_param_types[generic_key] or { []Type{} }
+		} else {
+			[]Type{}
+		}
 		for i, pt_source_id in param_texts_source_ids {
-			receiver_clean := trimmed_source_type_id(flat.source_type_syntax(trimmed_source_type_id(pt_source_id)).pointer_raw_base())
-			receiver_base := flat.source_type_syntax(receiver_clean).generic_base()
-			if i == 0 && (receiver_base == generic_base
-				|| receiver_base == flat.source_type_syntax(generic_base).unqualified()
-				|| receiver_base == base_id
-				|| receiver_base == flat.source_type_syntax(base_id).unqualified()) {
-				sub_params << tc.generic_method_receiver_param(type_name_id, pt_source_id)
-				continue
+			if is_struct && i == 0 {
+				receiver_clean := trimmed_source_type_id(flat.source_type_syntax(trimmed_source_type_id(pt_source_id)).pointer_raw_base())
+				receiver_base := flat.source_type_syntax(receiver_clean).generic_base()
+				if receiver_base == generic_base
+					|| receiver_base == flat.source_type_syntax(generic_base).unqualified()
+					|| receiver_base == base_id
+					|| receiver_base == flat.source_type_syntax(base_id).unqualified() {
+					sub_params << tc.generic_method_receiver_param(type_name_id, pt_source_id)
+					continue
+				}
 			}
 			if i < param_types.len && generic_semantic_type_has_placeholder(param_types[i]) {
 				sub_params << tc.substitute_generic_param_type(param_types[i], pt_source_id, concrete_types,
@@ -23004,30 +22991,7 @@ pub fn (tc &TypeChecker) resolve_generic_sum_method(type_name_id u32, method str
 	if generic_key.len == 0 {
 		return none
 	}
-	ret := tc.fn_ret_types[generic_key] or { return none }
-	mut sub_ret := tc.substitute_generic_type(ret, concrete_args, params)
-	if ret_text_source_id := tc.fn_ret_type_texts.type_id(generic_key) {
-		sub_ret = tc.parse_fn_signature_type(generic_key, subst_generic_text(ret_text_source_id, concrete_args, params))
-	}
-	mut sub_params := []Type{}
-	if param_texts_source_ids := tc.fn_param_type_texts.type_ids(generic_key) {
-		for pt_source_id in param_texts_source_ids {
-			sub_params << tc.parse_fn_signature_type(generic_key, subst_generic_signature_param_type(pt_source_id, concrete_args, params))
-		}
-	} else if ptypes := tc.fn_param_types[generic_key] {
-		for pt in ptypes {
-			sub_params << tc.substitute_generic_type(pt, concrete_args, params)
-		}
-	}
-	return CallInfo{
-		name:          generic_key
-		params:        sub_params
-		shared_params: tc.fn_shared_params[generic_key] or { []bool{} }
-		return_type:   sub_ret
-		has_receiver:  true
-		is_variadic:   tc.fn_variadic[generic_key] or { false }
-		params_known:  true
-	}
+	return tc.generic_method_signature(generic_key, concrete_args, params, type_name_id, base_id, 0)
 }
 
 fn (tc &TypeChecker) generic_method_receiver_param(type_name_id u32, param_type_id u32) Type {

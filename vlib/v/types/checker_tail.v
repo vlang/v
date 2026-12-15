@@ -1957,6 +1957,25 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_name(name string) ?strin
 	return none
 }
 
+fn (tc &TypeChecker) branch_local_sources(node &flat.Node, local_sources map[string]flat.NodeId) ?map[string]flat.NodeId {
+	body_start := block_body_start(node)
+	if int(node.children_count) <= body_start {
+		return none
+	}
+	mut branch_sources := local_sources.clone()
+	for i in body_start .. int(node.children_count) - 1 {
+		statement := tc.a.child_node(node, i)
+		if statement.kind in [.decl_assign, .assign] && statement.children_count == 2 {
+			lhs := tc.a.child_node(statement, 0)
+			if lhs.kind == .ident && (statement.kind == .decl_assign
+				|| lhs.value in branch_sources) {
+				branch_sources[lhs.value] = tc.a.child(statement, 1)
+			}
+		}
+	}
+	return branch_sources
+}
+
 // A pointer returned through a receiver call or addressed array/string range still borrows
 // its source storage. Local value storage cannot escape its ownership scope.
 fn (mut tc TypeChecker) returned_receiver_local_storage(id flat.NodeId, visited []flat.NodeId, through_call bool, local_sources map[string]flat.NodeId) ?string {
@@ -1986,25 +2005,7 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_with_entry_guard(id flat
 			return tc.returned_receiver_local_storage_in_value(tc.a.child(node, 0), ancestors, local_sources)
 		}
 		if node.kind in [.block, .match_branch] {
-			mut branch_sources := local_sources.clone()
-			body_start := if node.kind == .match_branch && node.value != 'else' {
-				node.value.int()
-			} else {
-				0
-			}
-			if int(node.children_count) <= body_start {
-				return none
-			}
-			for i in body_start .. int(node.children_count) - 1 {
-				statement := tc.a.child_node(node, i)
-				if statement.kind in [.decl_assign, .assign] && statement.children_count == 2 {
-					lhs := tc.a.child_node(statement, 0)
-					if lhs.kind == .ident && (statement.kind == .decl_assign
-						|| lhs.value in branch_sources) {
-						branch_sources[lhs.value] = tc.a.child(statement, 1)
-					}
-				}
-			}
+			branch_sources := tc.branch_local_sources(node, local_sources)?
 			return tc.returned_receiver_local_storage(tc.a.child(node, node.children_count - 1), ancestors,
 				through_call, branch_sources)
 		}
@@ -2398,24 +2399,7 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_value(id flat.NodeId,
 			return tc.returned_receiver_local_storage_in_value(tc.a.child(node, 0), ancestors, local_sources)
 		}
 		if node.kind in [.block, .match_branch] {
-			mut branch_sources := local_sources.clone()
-			body_start := if node.kind == .match_branch && node.value != 'else' {
-				node.value.int()
-			} else {
-				0
-			}
-			if int(node.children_count) <= body_start {
-				return none
-			}
-			for i in body_start .. int(node.children_count) - 1 {
-				statement := tc.a.child_node(node, i)
-				if statement.kind in [.decl_assign, .assign] && statement.children_count == 2 {
-					lhs := tc.a.child_node(statement, 0)
-					if lhs.kind == .ident && (statement.kind == .decl_assign || lhs.value in branch_sources) {
-						branch_sources[lhs.value] = tc.a.child(statement, 1)
-					}
-				}
-			}
+			branch_sources := tc.branch_local_sources(node, local_sources)?
 			return tc.returned_receiver_local_storage_in_value(tc.a.child(node, node.children_count - 1), ancestors, branch_sources)
 		}
 		if node.kind == .assoc && typ is Struct && node.children_count > 0 {
@@ -3471,7 +3455,7 @@ fn (tc &TypeChecker) multi_expr_tail_return_compat_supported(expr_id flat.NodeId
 
 fn (tc &TypeChecker) result_return_uses_multi_tail(expr_id flat.NodeId, expected &Type) bool {
 	multi := multi_return_payload_type(expected) or { return false }
-	return tc.expr_has_tuple_tail_values(expr_id, multi.types.len)
+	return tc.expr_has_tuple_tail_values(expr_id, multi.types.len, true)
 }
 
 fn tuple_tail_return_lowering_allowed(expected []Type) bool {
@@ -3506,12 +3490,12 @@ fn (tc &TypeChecker) tuple_tail_return_error(expr_id flat.NodeId, expected []Typ
 			}
 		}
 		.if_expr {
-			if tc.expr_has_noncomma_tuple_tail_values(expr_id, count) {
+			if tc.expr_has_tuple_tail_values(expr_id, count, false) {
 				return 'if expression branches cannot produce multiple return values'
 			}
 		}
 		.match_stmt {
-			if tc.expr_has_noncomma_tuple_tail_values(expr_id, count) {
+			if tc.expr_has_tuple_tail_values(expr_id, count, false) {
 				return 'match expression branches cannot produce multiple return values'
 			}
 		}

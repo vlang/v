@@ -1489,7 +1489,7 @@ fn (tc &TypeChecker) comptime_static_enum_call_value(id flat.NodeId, enum_module
 				if stmt.children_count != 2 || (stmt.kind == .assign && stmt.op != .assign) {
 					return none
 				}
-				lhs := tc.binding_ident(tc.a.child(stmt, 0)) or { return none }
+				_ := tc.binding_ident(tc.a.child(stmt, 0)) or { return none }
 			}
 			.return_stmt {
 				if stmt.children_count != 1 {
@@ -10526,7 +10526,6 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 		tc.record_error_at(.unknown_type, 'cannot use type `any` here', id, token.new_span(node.pos.id, node.pos.offset, end))
 	}
 	tc.check_array_elements_initialized(id, node)
-	tc.check_array_element_reference_fields(id, node)
 	declared_array_type := unalias_type(tc.parse_type(node.typ))
 	if array_type_has_void_element(declared_array_type) {
 		tc.record_error_at(.assignment_mismatch, 'invalid void array element type', id,
@@ -10786,24 +10785,9 @@ fn (tc &TypeChecker) fixed_array_bound_pos(node flat.Node, bound string) token.P
 }
 
 fn (mut tc TypeChecker) check_array_elements_initialized(id flat.NodeId, node flat.Node) {
-	if tc.unsafe_depth > 0 || tc.translated_files[tc.cur_file] {
-		return
-	}
-	container_type := unalias_type(tc.resolve_type(id))
-	mut elem_type := unknown_type('not an array')
-	mut is_fixed := false
-	match container_type {
-		Array {
-			elem_type = container_type.elem_type
-		}
-		ArrayFixed {
-			elem_type = container_type.elem_type
-			is_fixed = true
-		}
-		else {
-			return
-		}
-	}
+	container := unalias_type(tc.resolve_type(id))
+	elem_type := array_like_elem_type(container) or { return }
+	is_fixed := container is ArrayFixed
 	mut has_len := false
 	mut has_init := false
 	for i in 0 .. node.children_count {
@@ -10814,9 +10798,22 @@ fn (mut tc TypeChecker) check_array_elements_initialized(id flat.NodeId, node fl
 			has_init = true
 		}
 	}
-	if has_init || (!is_fixed && !has_len) {
+	if !is_fixed && !has_len {
 		return
 	}
+	// Reference-field notices also apply to initialized and unsafe arrays.
+	if !has_init && tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file] {
+		tc.warn_uninitialized_array(id, node, elem_type, is_fixed)
+	}
+	clean_elem := unalias_type(elem_type)
+	if clean_elem is Struct {
+		pos := if is_fixed { node.pos } else { tc.array_init_type_prefix_pos(node) }
+		mut checked := map[u32]bool{}
+		tc.record_uninitialized_reference_field_notices(clean_elem, clean_elem.name(), id, pos, mut checked)
+	}
+}
+
+fn (mut tc TypeChecker) warn_uninitialized_array(id flat.NodeId, node flat.Node, elem_type Type, is_fixed bool) {
 	mut seen := map[u32]bool{}
 	mut category := tc.array_uninitialized_element_category(elem_type, mut seen)
 	if category.len == 0 && flat.source_type_syntax(node.typ).shared_fragment() {
@@ -10884,49 +10881,6 @@ fn (tc &TypeChecker) array_uninitialized_element_category(typ Type, mut seen map
 			''
 		}
 	}
-}
-
-fn (mut tc TypeChecker) check_array_element_reference_fields(id flat.NodeId, node flat.Node) {
-	container_type := unalias_type(tc.resolve_type(id))
-	mut elem_type := unknown_type('not an array')
-	mut is_fixed := false
-	match container_type {
-		Array {
-			elem_type = container_type.elem_type
-		}
-		ArrayFixed {
-			elem_type = container_type.elem_type
-			is_fixed = true
-		}
-		else {
-			return
-		}
-	}
-	if !is_fixed {
-		mut has_len := false
-		for i in 0 .. node.children_count {
-			child := tc.a.child_node(&node, i)
-			if child.kind == .field_init && child.value == 'len' {
-				has_len = true
-				break
-			}
-		}
-		if !has_len {
-			return
-		}
-	}
-	clean_elem := unalias_type(elem_type)
-	if clean_elem !is Struct {
-		return
-	}
-	struct_elem := clean_elem as Struct
-	pos := if is_fixed {
-		node.pos
-	} else {
-		tc.array_init_type_prefix_pos(node)
-	}
-	mut checked := map[u32]bool{}
-	tc.record_uninitialized_reference_field_notices(struct_elem, struct_elem.name(), id, pos, mut checked)
 }
 
 fn (tc &TypeChecker) array_init_type_prefix_pos(node flat.Node) token.Pos {
@@ -16660,9 +16614,11 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		$if ownership ? {
 			tc.ownership_after_decl_assign(lhs_id, rhs_id, expected, id)
 		}
-		tc.track_method_value_local(lhs_id, rhs_id)
-		tc.track_variadic_fn_value_local(lhs_id, rhs_id)
-		tc.track_capturing_fn_literal_local(lhs_id, rhs_id, owner)
+		if is_binding_ident(&lhs_node) {
+			tc.track_method_value_local(lhs_node.value, rhs_id, tc.expr_is_method_value(rhs_id))
+			tc.track_variadic_fn_value_local(lhs_node.value, rhs_id)
+			tc.track_capturing_fn_literal_local(&lhs_node, rhs_id, owner, tc.expr_is_capturing_fn_literal_value(rhs_id))
+		}
 		i += 2
 	}
 }
@@ -17935,24 +17891,26 @@ fn clone_scope_binding_owner_map(src map[string][]ScopeBindingOwner) map[string]
 	return out
 }
 
+fn is_binding_ident(lhs &flat.Node) bool {
+	return lhs.kind == .ident && lhs.value.len > 0 && lhs.value != '_'
+}
+
 fn (tc &TypeChecker) binding_ident(id flat.NodeId) ?&flat.Node {
-	lhs := tc.node_of_kind(id, .ident)?
-	if lhs.value.len == 0 || lhs.value == '_' {
+	lhs := tc.checked_node(id)?
+	if !is_binding_ident(lhs) {
 		return none
 	}
 	return lhs
 }
 
 // A local bound to a method value retains its mutable receiver's lifetime hazard.
-fn (mut tc TypeChecker) track_method_value_local(lhs_id flat.NodeId, rhs_id flat.NodeId) {
-	lhs := tc.binding_ident(lhs_id) or { return }
-	tc.track_function_value_binding(lhs.value, tc.expr_is_method_value(rhs_id), mut tc.fn_context.method_value_locals,
+fn (mut tc TypeChecker) track_method_value_local(name string, rhs_id flat.NodeId, marked bool) {
+	tc.track_function_value_binding(name, marked, mut tc.fn_context.method_value_locals,
 		mut tc.fn_context.method_value_local_depth, mut tc.fn_context.method_value_local_owners, true, rhs_id)
 }
 
-fn (mut tc TypeChecker) track_variadic_fn_value_local(lhs_id flat.NodeId, rhs_id flat.NodeId) {
-	lhs := tc.binding_ident(lhs_id) or { return }
-	tc.track_function_value_binding(lhs.value, tc.expr_is_variadic_fn_value(rhs_id), mut tc.fn_context.fn_value_variadic_locals,
+fn (mut tc TypeChecker) track_variadic_fn_value_local(name string, rhs_id flat.NodeId) {
+	tc.track_function_value_binding(name, tc.expr_is_variadic_fn_value(rhs_id), mut tc.fn_context.fn_value_variadic_locals,
 		mut tc.fn_context.fn_value_variadic_local_depth, mut tc.fn_context.fn_value_variadic_local_owners, false, rhs_id)
 }
 
@@ -18069,12 +18027,7 @@ fn (tc &TypeChecker) current_binding_is_variadic_fn_value_local(name string) boo
 		return true
 	}
 	owners := tc.fn_context.fn_value_variadic_local_owners[name] or { return true }
-	for owner in owners {
-		if tc.cur_scope.nearest_binding_owned_by_id(flat.source_type_id(name), owner) {
-			return true
-		}
-	}
-	return false
+	return tc.current_binding_in(name, owners)
 }
 
 fn (mut tc TypeChecker) mark_shared_binding_owner(name string, owner ScopeBindingOwner) {
@@ -18110,12 +18063,7 @@ fn (tc &TypeChecker) current_binding_is_shared(name string) bool {
 		}
 	}
 	owners := tc.fn_context.shared_owners[name] or { return false }
-	for owner in owners {
-		if tc.cur_scope.nearest_binding_owned_by_id(flat.source_type_id(name), owner) {
-			return true
-		}
-	}
-	return false
+	return tc.current_binding_in(name, owners)
 }
 
 fn (tc &TypeChecker) current_binding_is_shared_array(name string) bool {
@@ -18136,11 +18084,15 @@ fn (tc &TypeChecker) current_binding_has_shared_elements(name string) bool {
 	if name == '' || tc.cur_scope == unsafe { nil } {
 		return false
 	}
-	if owners := tc.fn_context.shared_array_owners[name] {
-		for owner in owners {
-			if tc.cur_scope.nearest_binding_owned_by_id(flat.source_type_id(name), owner) {
-				return true
-			}
+	owners := tc.fn_context.shared_array_owners[name] or { return false }
+	return tc.current_binding_in(name, owners)
+}
+
+fn (tc &TypeChecker) current_binding_in(name string, owners []ScopeBindingOwner) bool {
+	id := flat.source_type_id(name)
+	for owner in owners {
+		if tc.cur_scope.nearest_binding_owned_by_id(id, owner) {
+			return true
 		}
 	}
 	return false
@@ -18249,17 +18201,16 @@ fn (tc &TypeChecker) expr_is_variadic_fn_value(id flat.NodeId) bool {
 	}
 }
 
-fn (mut tc TypeChecker) track_capturing_fn_literal_local(lhs_id flat.NodeId, rhs_id flat.NodeId, owner ScopeBindingOwner) {
-	lhs := tc.binding_ident(lhs_id) or { return }
-	mut binding_owner := owner
-	if binding_owner.storage_key().len == 0 {
-		binding_owner = tc.cur_scope.lookup_owner_id(lhs.name_id()) or { ScopeBindingOwner{} }
+fn (mut tc TypeChecker) track_capturing_fn_literal_local(lhs &flat.Node, rhs_id flat.NodeId, owner ScopeBindingOwner, capturing bool) {
+	mut binding_key := owner.storage_key()
+	if binding_key.len == 0 {
+		current := tc.cur_scope.lookup_owner_id(lhs.name_id()) or { return }
+		binding_key = current.storage_key()
+		if binding_key.len == 0 {
+			return
+		}
 	}
-	if binding_owner.storage_key().len == 0 {
-		return
-	}
-	binding_key := binding_owner.storage_key()
-	if tc.expr_is_capturing_fn_literal_value(rhs_id) {
+	if capturing {
 		tc.capturing_fn_literal_locals[binding_key] = true
 		tc.capturing_fn_literal_local_depth[binding_key] = tc.cur_scope_depth()
 		tc.capturing_fn_literal_return_unsupported[binding_key] =
@@ -18647,7 +18598,7 @@ fn (mut tc TypeChecker) check_multi_return_branches(id flat.NodeId, node flat.No
 			}
 		}
 		rhs_type := tc.resolve_type(rhs_id)
-		if rhs_type !is MultiReturn || tc.expr_has_tuple_tail_values(rhs_id, lhs_ids.len) {
+		if rhs_type !is MultiReturn || tc.expr_has_tuple_tail_values(rhs_id, lhs_ids.len, true) {
 			if tc.should_diagnose(id) {
 				tc.record_error(.assignment_mismatch, 'multi-return assignment mismatch: expression branches must all produce ${lhs_ids.len} compatible values', id)
 			}
@@ -18949,116 +18900,69 @@ fn (tc &TypeChecker) match_has_incompatible_multi_return_branches(expr_id flat.N
 	return false
 }
 
+fn (tc &TypeChecker) has_tuple_group(id flat.NodeId, count int) bool {
+	groups := tc.tuple_tail_value_groups(id, count, false) or { return false }
+	return groups.len > 0
+}
+
 fn (tc &TypeChecker) match_has_tuple_tail_values(expr_id flat.NodeId, count int) bool {
-	if count <= 0 || !tc.valid_node_id(expr_id) {
-		return false
-	}
-	node := tc.a.nodes[int(expr_id)]
-	if node.kind != .match_stmt || node.children_count < 2 {
-		return false
-	}
+	node := tc.node_of_kind(expr_id, .match_stmt) or { return false }
 	for i in 1 .. node.children_count {
-		branch_id := tc.a.child(&node, i)
-		if groups := tc.tuple_tail_value_groups(branch_id, count, false) {
-			if groups.len > 0 {
-				return true
-			}
+		if tc.has_tuple_group(tc.a.child(node, i), count) {
+			return true
 		}
 	}
 	return false
 }
 
-fn (tc &TypeChecker) expr_has_noncomma_tuple_tail_values(expr_id flat.NodeId, count int) bool {
-	if count <= 0 || !tc.valid_node_id(expr_id) {
+fn (tc &TypeChecker) expr_has_tuple_tail_values(expr_id flat.NodeId, count int, allow_comma bool) bool {
+	if count <= 0 {
 		return false
 	}
-	node := tc.a.nodes[int(expr_id)]
+	node := tc.checked_node(expr_id) or { return false }
 	match node.kind {
-		.if_expr {
-			if node.children_count > 1
-				&& tc.expr_has_noncomma_tuple_tail_values(tc.a.child(&node, 1), count) {
-				return true
+		.if_expr, .match_stmt {
+			if allow_comma && node.kind == .match_stmt {
+				return tc.match_has_tuple_tail_values(expr_id, count)
 			}
-			return node.children_count > 2
-				&& tc.expr_has_noncomma_tuple_tail_values(tc.a.child(&node, 2), count)
-		}
-		.match_stmt {
 			for i in 1 .. node.children_count {
-				if tc.expr_has_noncomma_tuple_tail_values(tc.a.child(&node, i), count) {
+				if node.kind == .if_expr && i > 2 {
+					break
+				}
+				if tc.expr_has_tuple_tail_values(tc.a.child(node, i), count, allow_comma) {
 					return true
 				}
 			}
 		}
 		.block, .match_branch {
-			body_start := if node.kind == .match_branch {
-				if node.value == 'else' { 0 } else { node.value.int() }
-			} else {
-				0
-			}
-			if node.children_count <= body_start {
+			if node.children_count <= block_body_start(node) {
 				return false
 			}
-			last_id := tc.a.child(&node, node.children_count - 1)
-			last := tc.a.nodes[int(last_id)]
-			if last.kind in [.block, .match_branch, .if_expr, .match_stmt] {
-				return tc.expr_has_noncomma_tuple_tail_values(last_id, count)
-			}
-			if node.value == 'comma_exprs' {
-				return false
-			}
-			if groups := tc.tuple_tail_value_groups(expr_id, count, false) {
-				if groups.len > 0 {
-					return true
+			last_id := tc.a.child(node, node.children_count - 1)
+			if !allow_comma {
+				// Nested tails have their own comma marker.
+				last := tc.a.node(last_id)
+				if last.kind in [.block, .match_branch, .if_expr, .match_stmt] {
+					return tc.expr_has_tuple_tail_values(last_id, count, false)
+				}
+				if node.value == 'comma_exprs' {
+					return false
 				}
 			}
-			return tc.expr_has_noncomma_tuple_tail_values(last_id, count)
+			return tc.has_tuple_group(expr_id, count)
+				|| tc.expr_has_tuple_tail_values(last_id, count, allow_comma)
 		}
 		.expr_stmt {
 			return node.children_count > 0
-				&& tc.expr_has_noncomma_tuple_tail_values(tc.a.child(&node, 0), count)
+				&& tc.expr_has_tuple_tail_values(tc.a.child(node, 0), count, allow_comma)
 		}
 		else {}
 	}
 	return false
 }
 
-fn (tc &TypeChecker) expr_has_tuple_tail_values(expr_id flat.NodeId, count int) bool {
-	if count <= 0 || !tc.valid_node_id(expr_id) {
-		return false
-	}
-	if groups := tc.tuple_tail_value_groups(expr_id, count, false) {
-		if groups.len > 0 {
-			return true
-		}
-	}
-	node := tc.a.nodes[int(expr_id)]
-	match node.kind {
-		.if_expr {
-			if node.children_count > 1 && tc.expr_has_tuple_tail_values(tc.a.child(&node, 1), count) {
-				return true
-			}
-			return node.children_count > 2
-				&& tc.expr_has_tuple_tail_values(tc.a.child(&node, 2), count)
-		}
-		.match_stmt {
-			return tc.match_has_tuple_tail_values(expr_id, count)
-		}
-		.block, .match_branch {
-			body_start := if node.kind == .match_branch {
-				if node.value == 'else' { 0 } else { node.value.int() }
-			} else {
-				0
-			}
-			return node.children_count > body_start && tc.expr_has_tuple_tail_values(tc.a.child(&node, node.children_count - 1), count)
-		}
-		.expr_stmt {
-			return node.children_count > 0
-				&& tc.expr_has_tuple_tail_values(tc.a.child(&node, 0), count)
-		}
-		else {
-			return false
-		}
-	}
+fn block_body_start(body &flat.Node) int {
+	return if body.kind == .match_branch && body.value != 'else' { body.value.int() } else { 0 }
 }
 
 // multi_expr_tail_types_for_transform returns promoted multi-expression tail
@@ -19242,11 +19146,7 @@ fn (tc &TypeChecker) tuple_tail_value_groups(body_id flat.NodeId, count int, exp
 		return none
 	}
 	body := tc.a.nodes[int(body_id)]
-	body_start := if body.kind == .match_branch {
-		if body.value == 'else' { 0 } else { body.value.int() }
-	} else {
-		0
-	}
+	body_start := block_body_start(&body)
 	if body.kind !in [.block, .match_branch] || body.children_count <= body_start {
 		return none
 	}
@@ -20033,25 +19933,30 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 			ownership_rhs_types << rhs_type
 		}
 		if node.kind in [.assign, .selector_assign, .index_assign] {
-			if tc.expr_is_method_value(rhs_id) && !tc.lvalue_is_local_var(lhs_id) {
+			binding := is_binding_ident(&lhs_node)
+			method := tc.expr_is_method_value(rhs_id)
+			if method && !tc.lvalue_is_local_var(lhs_id) {
 				// Storing a method value into a struct field (`h.cb = ..`), an array/map element
 				// (`cbs[i] = ..`), or a global lets it outlive the per-site static `_mvctx_N`
 				// receiver slot, which the next evaluation of the same site overwrites — so every
 				// stored callback would use the last receiver. Reject it like the other escapes.
 				tc.reject_stored_method_value(rhs_id)
-			} else {
-				tc.track_method_value_local(lhs_id, rhs_id)
+			} else if binding {
+				tc.track_method_value_local(lhs_node.value, rhs_id, method)
 			}
-			if tc.expr_is_capturing_fn_literal_value(rhs_id) && !tc.lvalue_is_local_var(lhs_id) {
+			capturing := tc.expr_is_capturing_fn_literal_value(rhs_id)
+			if capturing && !tc.lvalue_is_local_var(lhs_id) {
 				if node.kind == .index_assign {
 					tc.reject_stored_capturing_fn_literal(rhs_id)
 				} else {
 					tc.reject_stored_or_returned_capturing_fn_literal(rhs_id)
 				}
-			} else {
-				tc.track_capturing_fn_literal_local(lhs_id, rhs_id, ScopeBindingOwner{})
+			} else if binding {
+				tc.track_capturing_fn_literal_local(&lhs_node, rhs_id, ScopeBindingOwner{}, capturing)
 			}
-			tc.track_variadic_fn_value_local(lhs_id, rhs_id)
+			if binding {
+				tc.track_variadic_fn_value_local(lhs_node.value, rhs_id)
+			}
 		}
 		tc.update_unsafe_reference_alias_assignment(lhs_id, rhs_id, expected_type, node.op)
 		rhs_alias_state := if is_cross_assignment {
