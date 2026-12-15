@@ -951,7 +951,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 					continue
 				}
 				c_source_from_object_file(clean) or { continue }
-			} else if clean.ends_with('.mm') {
+			} else if c_flag_is_c_source_file(clean) {
 				clean
 			} else {
 				continue
@@ -1118,7 +1118,7 @@ fn v3_c_link_plan_has_overrides(flags []string, reaches_every_helper bool) bool 
 			return true
 		}
 		if language !in ['', 'c', 'none'] && !flag.starts_with('-')
-			&& (c_flag_is_object_file(flag) || flag.ends_with('.mm')) {
+			&& (c_flag_is_object_file(flag) || c_flag_is_c_source_file(flag)) {
 			return true
 		}
 		i += if c_flag_consumes_next_operand(flag) { 2 } else { 1 }

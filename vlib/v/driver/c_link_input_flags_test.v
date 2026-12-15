@@ -481,9 +481,12 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object], false)
 	assert v3_c_link_plan_has_overrides(['-x'], false)
 	assert v3_c_link_plan_has_overrides(['-x', 'c++', object], false)
-	// A macOS main unit selects Objective-C for itself alone; its helpers keep their plan.
+	// Resetting the language before any input leaves the compiler choice unchanged.
 	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none', object], false)
-	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
+	// Bare C-family inputs are now compiled separately, even before a reset.
+	assert v3_c_link_plan_has_overrides(['-x', 'c++', 'helper.c', '-xnone', object], false)
+	assert v3_c_link_plan_has_overrides(['-xobjective-c', 'helper.cpp', '-xnone', object], false)
+	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
 		false)
 	assert v3_c_link_plan_has_overrides(['-xobjective-c', 'main.c', object], false)
 	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', 'bridge.mm'], false)
