@@ -37,8 +37,13 @@ mut:
 	pad   u32
 }
 
-__global cu_quarantine = [cu_quarantine_slots]voidptr{}
-__global cu_quarantine_len = u32(0)
+// Declared without initializers on purpose: V initializes globals in _vinit,
+// and _vinit itself allocates, so an initializer would zero this state after
+// the allocator has already used it. C zero-initializes it before any code.
+__global (
+	cu_quarantine     [cu_quarantine_slots]voidptr
+	cu_quarantine_len u32
+)
 
 // cu_panic reports a checked-unsafe violation through V's normal panic path.
 @[noreturn]
@@ -147,36 +152,38 @@ fn cu_free(ptr voidptr) {
 	if ptr == unsafe { nil } {
 		return
 	}
-	h := cu_header(ptr)
-	if h.magic == cu_live_magic {
-		if h.lower != unsafe { u64(ptr) } {
-			cu_panic('free of an interior pointer')
-		}
-		lower := h.lower
-		upper := h.upper
-		unsafe { C.memset(ptr, 0xFD, int(h.size)) }
-		h.magic = cu_freed_magic
-		h.upper = h.lower
-		C.checked_unsafe_lock_acquire()
-		cu_registry_mark_freed(lower, upper)
-		cu_quarantine_push_locked(ptr, lower, upper)
-		C.checked_unsafe_lock_release()
-		return
-	}
-	if h.magic == cu_freed_magic {
-		cu_panic('double free')
-	}
+	// Resolve the pointer in the registry first: the lookup only reads our own
+	// table, while reading a header just below an arbitrary pointer could fault.
 	C.checked_unsafe_lock_acquire()
 	r := cu_registry_find(unsafe { u64(ptr) })
 	C.checked_unsafe_lock_release()
-	if r.kind != .none {
+	if r.kind == .none {
+		$if checked_unsafe_allow_foreign_free ? {
+			cu_platform_free(ptr)
+		} $else {
+			cu_panic('free of a pointer that was not allocated by V (use -d checked_unsafe_allow_foreign_free to pass foreign memory through)')
+		}
+		return
+	}
+	if r.kind == .freed {
+		cu_panic('double free or use after free')
+	}
+	if unsafe { u64(ptr) } != r.lower {
 		cu_panic('free of an interior pointer')
 	}
-	$if checked_unsafe_allow_foreign_free ? {
-		cu_platform_free(ptr)
-	} $else {
-		cu_panic('free of a pointer that was not allocated by V (interior, stack or foreign memory; use -d checked_unsafe_allow_foreign_free to pass foreign memory through)')
+	h := cu_header(ptr)
+	if h.magic != cu_live_magic {
+		cu_panic('corrupt allocation header')
 	}
+	lower := r.lower
+	upper := r.upper
+	unsafe { C.memset(ptr, 0xFD, int(h.size)) }
+	h.magic = cu_freed_magic
+	h.upper = h.lower
+	C.checked_unsafe_lock_acquire()
+	cu_registry_mark_freed(lower, upper)
+	cu_quarantine_push_locked(ptr, lower, upper)
+	C.checked_unsafe_lock_release()
 }
 
 // cu_quarantine_push_locked keeps a freed block unreachable for as long as
@@ -190,6 +197,7 @@ fn cu_quarantine_push_locked(ptr voidptr, lower u64, upper u64) {
 		cu_quarantine_len = idx + 1
 	} else {
 		cu_registry_remove(lower, upper)
-		cu_platform_free(ptr)
+		// The platform allocator owns the header base, not the payload.
+		cu_platform_free(unsafe { voidptr(u64(ptr) - u64(cu_header_size)) })
 	}
 }

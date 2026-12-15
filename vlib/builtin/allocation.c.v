@@ -421,6 +421,9 @@ pub fn realloc_data(old_data &u8, old_size int, new_size int) &u8 {
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc && !freestanding && !v_bare_libc ? {
+		return cu_realloc(old_data, new_size)
+	}
 	$if debug_realloc ? {
 		// Note: this is slower, but helps debugging memory problems.
 		// The main idea is to always force reallocating:

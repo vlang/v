@@ -8,14 +8,18 @@ module builtin
 // turns "not allocated by V" into "interior pointer" or "use after free", and
 // it is the substrate for access-site checks (cu_check_read/cu_check_write).
 //
-// The table is static (no allocation, so it cannot recurse into the checked
-// allocator), bounded, and protected by the checked-unsafe lock. When the node
-// pool is exhausted, new ranges are simply not recorded: checks degrade to
-// "unknown pointer", never to a false panic.
+// The page table is static, while range nodes live in chunks allocated from the
+// platform allocator (never the checked allocator, so there is no recursion).
+// Everything is protected by the checked-unsafe lock. Nodes are recycled once
+// quarantined blocks are released; if a chunk cannot be allocated, new ranges
+// are not recorded and checks degrade to "unknown pointer", never to a false
+// panic.
 
 const cu_page_shift = 12
 const cu_page_slots = 1 << 16
-const cu_range_slots = 1 << 17
+const cu_range_chunk_shift = 16
+const cu_range_chunk_nodes = 1 << cu_range_chunk_shift
+const cu_range_max_chunks = 256
 
 enum CuRangeKind {
 	none
@@ -27,7 +31,7 @@ struct CheckedRange {
 mut:
 	lower u64
 	upper u64
-	next  u32 // 1-based pool index; 0 terminates the chain
+	next  u32 // 1-based node index; 0 terminates the chain
 	freed u32
 }
 
@@ -37,26 +41,63 @@ struct CuRangeLookup {
 	upper u64
 }
 
-__global cu_page_heads = [cu_page_slots]u32{}
-__global cu_range_pool = [cu_range_slots]CheckedRange{}
-__global cu_range_pool_len = u32(0)
-__global cu_range_free = u32(0) // 1-based free-list head; 0 = empty
+// Declared without initializers on purpose: V initializes globals in _vinit,
+// and _vinit itself allocates, so an initializer would zero this state after
+// the allocator has already used it. C zero-initializes it before any code.
+__global (
+	cu_page_heads     [cu_page_slots]u32
+	cu_range_chunks   [cu_range_max_chunks]&CheckedRange
+	cu_range_pool_len u32
+	cu_range_free     u32
+)
+
+@[inline]
+fn cu_range_get(idx u32) CheckedRange {
+	chunk := int((idx - 1) >> cu_range_chunk_shift)
+	offset := int((idx - 1) & u32(cu_range_chunk_nodes - 1))
+	// Deliberately a dereference, not `ptr[offset]`: pointer indexing is
+	// instrumented with cu_checked_index in checked builds, which would try to
+	// take the registry lock recursively.
+	return unsafe { *(cu_range_chunks[chunk] + offset) }
+}
+
+@[inline]
+fn cu_range_put(idx u32, r CheckedRange) {
+	chunk := int((idx - 1) >> cu_range_chunk_shift)
+	offset := int((idx - 1) & u32(cu_range_chunk_nodes - 1))
+	unsafe {
+		*(cu_range_chunks[chunk] + offset) = r
+	}
+}
 
 fn cu_range_new() u32 {
 	if cu_range_free != 0 {
 		idx := cu_range_free
-		cu_range_free = cu_range_pool[int(idx) - 1].next
+		cu_range_free = cu_range_get(idx).next
 		return idx
 	}
-	if cu_range_pool_len >= u32(cu_range_slots) {
-		return 0
+	chunk := int(cu_range_pool_len >> cu_range_chunk_shift)
+	offset := int(cu_range_pool_len & u32(cu_range_chunk_nodes - 1))
+	if offset == 0 {
+		if chunk >= cu_range_max_chunks {
+			return 0
+		}
+		chunk_bytes := int(sizeof(CheckedRange)) * cu_range_chunk_nodes
+		mem := cu_platform_malloc(chunk_bytes)
+		if mem == unsafe { nil } {
+			return 0
+		}
+		unsafe { C.memset(mem, 0, chunk_bytes) }
+		cu_range_chunks[chunk] = unsafe { &CheckedRange(voidptr(mem)) }
 	}
 	cu_range_pool_len++
 	return cu_range_pool_len
 }
 
 fn cu_range_release(idx u32) {
-	cu_range_pool[int(idx) - 1].next = cu_range_free
+	mut r := cu_range_get(idx)
+	r.next = cu_range_free
+	cu_range_put(idx, r)
 	cu_range_free = idx
 }
 
@@ -74,12 +115,12 @@ fn cu_registry_insert(lower u64, upper u64) {
 			return
 		}
 		slot := int(page & u64(cu_page_slots - 1))
-		cu_range_pool[int(idx) - 1] = CheckedRange{
+		cu_range_put(idx, CheckedRange{
 			lower: lower
 			upper: upper
 			next:  cu_page_heads[slot]
 			freed: 0
-		}
+		})
 		cu_page_heads[slot] = idx
 		page++
 	}
@@ -98,10 +139,12 @@ fn cu_registry_mark_freed(lower u64, upper u64) {
 		slot := int(page & u64(cu_page_slots - 1))
 		mut idx := cu_page_heads[slot]
 		for idx != 0 {
-			if cu_range_pool[int(idx) - 1].lower == lower {
-				cu_range_pool[int(idx) - 1].freed = 1
+			mut r := cu_range_get(idx)
+			if r.lower == lower {
+				r.freed = 1
+				cu_range_put(idx, r)
 			}
-			idx = cu_range_pool[int(idx) - 1].next
+			idx = r.next
 		}
 		page++
 	}
@@ -120,12 +163,15 @@ fn cu_registry_remove(lower u64, upper u64) {
 		mut prev := u32(0)
 		mut idx := cu_page_heads[slot]
 		for idx != 0 {
-			nxt := cu_range_pool[int(idx) - 1].next
-			if cu_range_pool[int(idx) - 1].lower == lower {
+			r := cu_range_get(idx)
+			nxt := r.next
+			if r.lower == lower {
 				if prev == 0 {
 					cu_page_heads[slot] = nxt
 				} else {
-					cu_range_pool[int(prev) - 1].next = nxt
+					mut pr := cu_range_get(prev)
+					pr.next = nxt
+					cu_range_put(prev, pr)
 				}
 				cu_range_release(idx)
 			} else {
@@ -143,7 +189,7 @@ fn cu_registry_find(ptr u64) CuRangeLookup {
 	slot := int((ptr >> cu_page_shift) & u64(cu_page_slots - 1))
 	mut idx := cu_page_heads[slot]
 	for idx != 0 {
-		r := cu_range_pool[int(idx) - 1]
+		r := cu_range_get(idx)
 		if ptr >= r.lower && ptr < r.upper {
 			return CuRangeLookup{
 				kind:  if r.freed != 0 { .freed } else { .live }
