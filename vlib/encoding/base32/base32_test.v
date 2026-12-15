@@ -1,4 +1,4 @@
-import encoding.base32
+module base32
 
 // TODO: add more tests
 
