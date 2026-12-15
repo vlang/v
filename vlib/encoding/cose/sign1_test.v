@@ -13,16 +13,23 @@ import encoding.hex
 // EdDSA ed25519-sig-01 from cose-wg/Examples (Unlicense).
 const eddsa_d_hex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 const eddsa_x_hex = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
-const eddsa_sig01_message = 'D28445A201270300A10442313154546869732069732074686520636F6E74656E742E58407142FD2FF96D56DB85BEE905A76BA1D0B7321A95C8C4D3607C5781932B7AFB8711497DFA751BF40B58B3BCC32300B1487F3DB34085EEF013BF08F4A44D6FEF0D'
+const eddsa_d = hex.decode(eddsa_d_hex)!
+const eddsa_x = hex.decode(eddsa_x_hex)!
+const eddsa_sig01_message_hex = 'D28445A201270300A10442313154546869732069732074686520636F6E74656E742E58407142FD2FF96D56DB85BEE905A76BA1D0B7321A95C8C4D3607C5781932B7AFB8711497DFA751BF40B58B3BCC32300B1487F3DB34085EEF013BF08F4A44D6FEF0D'
+const eddsa_sig01_message = hex.decode(eddsa_sig01_message_hex)!
 
 // ECDSA ecdsa-sig-01 from cose-wg/Examples.
 const ecdsa_p256_x_b64u = 'usWxHK2PmfnHKwXPS54m0kTcGJ90UiglWiGahtagnv8'
 const ecdsa_p256_y_b64u = 'IBOL-C3BttVivg-lSreASjpkttcsz-1rb7btKLv8EX4'
 const ecdsa_p256_d_b64u = 'V8kgd2ZBRuh2dgyVINBUqpPDr7BOMGcF22CQMIUHtNM'
+const ecdsa_p256_x = base64.url_decode(ecdsa_p256_x_b64u)
+const ecdsa_p256_y = base64.url_decode(ecdsa_p256_y_b64u)
+const ecdsa_p256_d = base64.url_decode(ecdsa_p256_d_b64u)
 const ecdsa_sig01_message = 'D28445A201260300A10442313154546869732069732074686520636F6E74656E742E58406520BBAF2081D7E0ED0F95F76EB0733D667005F7467CEC4B87B9381A6BA1EDE8E00DF29F32A37230F39A842A54821FDD223092819D7728EFB9D3A0080B75380B'
 const key_bound_unprotected_alg_message = 'D28440A201260442313154546869732069732074686520636F6E74656E742E584087DB0D2E5571843B78AC33ECB2830DF7B6E0A4D5B7376DE336B23C591C90C425317E56127FBE04370097CE347087B233BF722B64072BEB4486BDA4031D27244F'
 
-const sample_text = 'This is the content.'
+const sample_payload = 'This is the content.'.bytes()
+const test_payload = 'payload'.bytes()
 
 fn sign1_unchecked(payload []u8, key Key, protected Headers, unprotected Headers) ![]u8 {
 	body_protected := protected.encode_protected()!
@@ -40,64 +47,52 @@ fn sign1_unchecked(payload []u8, key Key, protected Headers, unprotected Headers
 
 fn test_sign1_eddsa_matches_reference_vector() {
 	// EdDSA is deterministic, so we can match the reference bytes-exact.
-	d := hex.decode(eddsa_d_hex)!
-	x := hex.decode(eddsa_x_hex)!
-	key := Key.okp_private(.ed25519, x, d)
+	key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	hp.content_type_int = u64(0)
 	mut hu := Headers{}
 	hu.kid = '11'.bytes()
-	got := sign1(sample_text.bytes(), key, protected: hp, unprotected: hu)!
-	want := hex.decode(eddsa_sig01_message)!
-	assert got == want
+	got := sign1(sample_payload, key, protected: hp, unprotected: hu)!
+	assert got == eddsa_sig01_message
 }
 
 fn test_verify1_accepts_reference_eddsa_message() {
-	x := hex.decode(eddsa_x_hex)!
-	pub_key := Key.okp_public(.ed25519, x)
-	msg := hex.decode(eddsa_sig01_message)!
-	payload := verify1(msg, pub_key)!
-	assert payload == sample_text.bytes()
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
+	payload := verify1(eddsa_sig01_message, pub_key)!
+	assert payload == sample_payload
 }
 
 fn test_verify1_accepts_reference_ecdsa_p256_message() {
-	x := base64.url_decode(ecdsa_p256_x_b64u)
-	y := base64.url_decode(ecdsa_p256_y_b64u)
-	pub_key := Key.ec2_public(.p_256, x, y)
+	pub_key := Key.ec2_public(.p_256, ecdsa_p256_x, ecdsa_p256_y)
 	msg := hex.decode(ecdsa_sig01_message)!
 	payload := verify1(msg, pub_key)!
-	assert payload == sample_text.bytes()
+	assert payload == sample_payload
 }
 
 fn test_verify1_accepts_key_bound_unprotected_algorithm() {
-	x := base64.url_decode(ecdsa_p256_x_b64u)
-	y := base64.url_decode(ecdsa_p256_y_b64u)
-	mut key := Key.ec2_public(.p_256, x, y)
+	mut key := Key.ec2_public(.p_256, ecdsa_p256_x, ecdsa_p256_y)
 	key.alg = .es256
 	payload := verify1(hex.decode(key_bound_unprotected_alg_message)!, key)!
-	assert payload == sample_text.bytes()
+	assert payload == sample_payload
 }
 
 fn test_sign1_ecdsa_p256_roundtrip() {
-	x := base64.url_decode(ecdsa_p256_x_b64u)
-	y := base64.url_decode(ecdsa_p256_y_b64u)
-	d := base64.url_decode(ecdsa_p256_d_b64u)
-	priv_key := Key.ec2_private(.p_256, x, y, d)
-	pub_key := Key.ec2_public(.p_256, x, y)
+	payload := 'hello'.bytes()
+	priv_key := Key.ec2_private(.p_256, ecdsa_p256_x, ecdsa_p256_y, ecdsa_p256_d)
+	pub_key := Key.ec2_public(.p_256, ecdsa_p256_x, ecdsa_p256_y)
 	mut hp := Headers{}
 	hp.algorithm = .es256
 	mut hu := Headers{}
 	hu.kid = '11'.bytes()
-	signed := sign1('hello'.bytes(), priv_key, protected: hp, unprotected: hu)!
+	signed := sign1(payload, priv_key, protected: hp, unprotected: hu)!
 	got := verify1(signed, pub_key)!
-	assert got == 'hello'.bytes()
+	assert got == payload
 }
 
 fn test_verify1_rejects_tampered_payload() {
-	x := hex.decode(eddsa_x_hex)!
-	pub_key := Key.okp_public(.ed25519, x)
-	mut msg := hex.decode(eddsa_sig01_message)!
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
+	mut msg := eddsa_sig01_message.clone()
 	// Find the last byte of the payload bstr and flip a bit. The payload
 	// "This is the content." (20 bytes) starts after the unprotected
 	// map. We flip the first content byte by scanning for the bstr
@@ -122,8 +117,7 @@ fn test_verify1_rejects_wrong_key() {
 	// message — it must fail.
 	wrong_x := []u8{len: 32, init: 0}
 	pub_key := Key.okp_public(.ed25519, wrong_x)
-	msg := hex.decode(eddsa_sig01_message)!
-	if _ := verify1(msg, pub_key) {
+	if _ := verify1(eddsa_sig01_message, pub_key) {
 		assert false, 'wrong key must not verify'
 	} else {
 		assert err is VerificationFailed
@@ -134,14 +128,12 @@ fn test_verify1_rejects_unknown_critical_label() {
 	// Per RFC 9052 §3.1, a verifier MUST fail when `crit` lists a
 	// label it does not understand. Build a message whose protected
 	// header carries a crit list referencing label 99 (unknown).
-	x := hex.decode(eddsa_x_hex)!
-	d := hex.decode(eddsa_d_hex)!
-	priv_key := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	priv_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	hp.critical = [i64(99)]
-	signed := sign1_unchecked('payload'.bytes(), priv_key, hp, Headers{})!
+	signed := sign1_unchecked(test_payload, priv_key, hp, Headers{})!
 	if _ := verify1(signed, pub_key) {
 		assert false, 'must reject unknown crit label'
 	} else {
@@ -153,28 +145,24 @@ fn test_verify1_rejects_unknown_critical_label() {
 fn test_verify1_accepts_known_critical_label() {
 	// `crit` listing only known labels (e.g. label 1 = alg) must
 	// not block verification.
-	x := hex.decode(eddsa_x_hex)!
-	d := hex.decode(eddsa_d_hex)!
-	priv_key := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	priv_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	hp.critical = [i64(1)]
-	signed := sign1('payload'.bytes(), priv_key, protected: hp)!
+	signed := sign1(test_payload, priv_key, protected: hp)!
 	got := verify1(signed, pub_key)!
-	assert got == 'payload'.bytes()
+	assert got == test_payload
 }
 
 fn test_verify1_rejects_critical_in_unprotected_header() {
-	x := hex.decode(eddsa_x_hex)!
-	d := hex.decode(eddsa_d_hex)!
-	priv_key := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	priv_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	mut hu := Headers{}
 	hu.critical = [i64(1)]
-	signed := sign1_unchecked('payload'.bytes(), priv_key, hp, hu)!
+	signed := sign1_unchecked(test_payload, priv_key, hp, hu)!
 	if _ := verify1(signed, pub_key) {
 		assert false, 'crit in unprotected headers must be rejected'
 	} else {
@@ -184,16 +172,14 @@ fn test_verify1_rejects_critical_in_unprotected_header() {
 }
 
 fn test_verify1_rejects_critical_label_missing_from_protected_header() {
-	x := hex.decode(eddsa_x_hex)!
-	d := hex.decode(eddsa_d_hex)!
-	priv_key := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	priv_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	hp.critical = [i64(4)]
 	mut hu := Headers{}
 	hu.kid = 'kid-1'.bytes()
-	signed := sign1_unchecked('payload'.bytes(), priv_key, hp, hu)!
+	signed := sign1_unchecked(test_payload, priv_key, hp, hu)!
 	if _ := verify1(signed, pub_key) {
 		assert false, 'crit labels must be present in protected headers'
 	} else {
@@ -205,13 +191,11 @@ fn test_verify1_rejects_critical_label_missing_from_protected_header() {
 fn test_sign1_rejects_key_alg_mismatch() {
 	// A key declaring `alg = ES256` must not be silently used for an
 	// EdDSA signing call: this catches a common copy-paste mistake.
-	x := hex.decode(eddsa_x_hex)!
-	d := hex.decode(eddsa_d_hex)!
-	mut key := Key.okp_private(.ed25519, x, d)
+	mut key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 	key.alg = .es256 // wrong intent for an OKP key
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	if _ := sign1('payload'.bytes(), key, protected: hp) {
+	if _ := sign1(test_payload, key, protected: hp) {
 		assert false, 'must reject alg mismatch'
 	} else {
 		assert err is AlgorithmMismatch
@@ -219,9 +203,7 @@ fn test_sign1_rejects_key_alg_mismatch() {
 }
 
 fn test_sign1_rejects_invalid_header_buckets_on_creation() {
-	x := hex.decode(eddsa_x_hex)!
-	d := hex.decode(eddsa_d_hex)!
-	key := Key.okp_private(.ed25519, x, d)
+	key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 	mut protected := Headers{}
 	protected.algorithm = .eddsa
 	for unprotected in [
@@ -232,7 +214,7 @@ fn test_sign1_rejects_invalid_header_buckets_on_creation() {
 			critical: [i64(1)]
 		},
 	] {
-		if _ := sign1('payload'.bytes(), key,
+		if _ := sign1(test_payload, key,
 			protected:   protected
 			unprotected: unprotected
 		) {
@@ -257,58 +239,57 @@ fn test_sign1_decode_preserves_text_algorithm() {
 }
 
 fn test_sign1_external_aad_changes_signature() {
-	x := hex.decode(eddsa_x_hex)!
-	d := hex.decode(eddsa_d_hex)!
-	key := Key.okp_private(.ed25519, x, d)
+	key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	a := sign1('payload'.bytes(), key, protected: hp)!
-	b := sign1('payload'.bytes(), key, protected: hp, external_aad: 'context'.bytes())!
+	a := sign1(test_payload, key, protected: hp)!
+	b := sign1(test_payload, key, protected: hp, external_aad: 'context'.bytes())!
 	assert a != b
 }
 
 fn test_sign1_detached_payload_omits_payload_in_message() {
-	x := hex.decode(eddsa_x_hex)!
-	d := hex.decode(eddsa_d_hex)!
-	priv_key := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	detached := 'remote payload'.bytes()
+	priv_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	signed := sign1([]u8{}, priv_key,
 		protected:        hp
-		detached_payload: 'remote payload'.bytes()
+		detached_payload: detached
 	)!
 	// The encoded message must contain a CBOR null where the payload
 	// would normally be. Decode and check.
 	msg := Sign1Message.decode(signed)!
 	assert msg.payload == none
 	// Verifier needs the detached bytes back.
-	got := verify1(signed, pub_key, detached_payload: 'remote payload'.bytes())!
-	assert got == 'remote payload'.bytes()
+	got := verify1(signed, pub_key, detached_payload: detached)!
+	assert got == detached
 }
 
 fn test_verify1_rejects_detached_override_of_attached_payload() {
-	d := hex.decode(eddsa_d_hex)!
-	x := hex.decode(eddsa_x_hex)!
+	attached := 'attached'.bytes()
+	other := 'other'.bytes()
+	priv_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	signed := sign1('attached'.bytes(), Key.okp_private(.ed25519, x, d), protected: hp)!
-	if _ := verify1(signed, Key.okp_public(.ed25519, x), detached_payload: 'other'.bytes()) {
+	signed := sign1(attached, priv_key, protected: hp)!
+	if _ := verify1(signed, pub_key, detached_payload: other) {
 		assert false, 'detached input must not override an attached payload'
 	} else {
 		assert err.msg().contains('cannot be used when the message contains an attached payload')
 	}
 	msg := Sign1Message.decode(signed)!
-	if _ := msg.verify(Key.okp_public(.ed25519, x), 'other'.bytes(), []u8{}) {
+	if _ := msg.verify(pub_key, other, []u8{}) {
 		assert false, 'low-level verification must not override an attached payload'
 	} else {
 		assert err.msg().contains('does not match the attached message payload')
 	}
 	mut unsigned := Sign1Message{
 		protected: hp
-		payload:   'attached'.bytes()
+		payload:   attached
 	}
-	if _ := unsigned.sign(Key.okp_private(.ed25519, x, d), 'other'.bytes(), []u8{}) {
+	if _ := unsigned.sign(priv_key, other, []u8{}) {
 		assert false, 'low-level signing must not override an attached payload'
 	} else {
 		assert err.msg().contains('does not match the attached message payload')
@@ -316,34 +297,30 @@ fn test_verify1_rejects_detached_override_of_attached_payload() {
 }
 
 fn test_sign1_untagged_roundtrip() {
-	x := hex.decode(eddsa_x_hex)!
-	d := hex.decode(eddsa_d_hex)!
-	priv_key := Key.okp_private(.ed25519, x, d)
-	pub_key := Key.okp_public(.ed25519, x)
+	priv_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
+	pub_key := Key.okp_public(.ed25519, eddsa_x)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	signed := sign1('payload'.bytes(), priv_key, protected: hp, untagged: true)!
+	signed := sign1(test_payload, priv_key, protected: hp, untagged: true)!
 	// First byte must be 0x84 (array(4)), not 0xD2 (tag 18).
 	assert signed[0] == 0x84
 	got := verify1(signed, pub_key)!
-	assert got == 'payload'.bytes()
+	assert got == test_payload
 }
 
 fn test_sign1_enforces_key_operations() {
-	x := hex.decode(eddsa_x_hex)!
-	d := hex.decode(eddsa_d_hex)!
-	mut signing_key := Key.okp_private(.ed25519, x, d)
+	mut signing_key := Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 	signing_key.key_ops = [.verify]
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	if _ := sign1('payload'.bytes(), signing_key, protected: hp) {
+	if _ := sign1(test_payload, signing_key, protected: hp) {
 		assert false, 'key_ops without sign must reject signing'
 	} else {
 		assert err.msg().contains('key_ops')
 	}
 
-	signed := sign1('payload'.bytes(), Key.okp_private(.ed25519, x, d), protected: hp)!
-	mut verification_key := Key.okp_public(.ed25519, x)
+	signed := sign1(test_payload, Key.okp_private(.ed25519, eddsa_x, eddsa_d), protected: hp)!
+	mut verification_key := Key.okp_public(.ed25519, eddsa_x)
 	verification_key.key_ops = [.sign]
 	if _ := verify1(signed, verification_key) {
 		assert false, 'key_ops without verify must reject verification'
@@ -353,8 +330,7 @@ fn test_sign1_enforces_key_operations() {
 }
 
 fn test_sign1_rejects_ed25519_public_key_mismatching_seed() {
-	d := hex.decode(eddsa_d_hex)!
-	key := Key.okp_private(.ed25519, []u8{len: 32}, d)
+	key := Key.okp_private(.ed25519, []u8{len: 32}, eddsa_d)
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	if _ := key.encode() {
@@ -368,7 +344,7 @@ fn test_sign1_rejects_ed25519_public_key_mismatching_seed() {
 	} else {
 		assert err.msg().contains('does not match private seed')
 	}
-	if _ := sign1('payload'.bytes(), key, protected: hp) {
+	if _ := sign1(test_payload, key, protected: hp) {
 		assert false, 'Ed25519 x must correspond to d'
 	} else {
 		assert err.msg().contains('does not match private seed')
@@ -380,29 +356,30 @@ fn test_sign1_derives_public_key_when_private_okp_x_is_absent() {
 	key := Key.decode(decoded.encode()!)!
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
-	signed := sign1('payload'.bytes(), key, protected: hp)!
-	public_key := Key.okp_public(.ed25519, hex.decode(eddsa_x_hex)!)
-	assert verify1(signed, public_key)! == 'payload'.bytes()
-	assert verify1(signed, key)! == 'payload'.bytes()
+	signed := sign1(test_payload, key, protected: hp)!
+	public_key := Key.okp_public(.ed25519, eddsa_x)
+	assert verify1(signed, public_key)! == test_payload
+	assert verify1(signed, key)! == test_payload
 }
 
 fn test_sign1_rejects_ec_public_coordinates_mismatching_scalar() {
-	mut x := base64.url_decode(ecdsa_p256_x_b64u)
-	y := base64.url_decode(ecdsa_p256_y_b64u)
-	d := base64.url_decode(ecdsa_p256_d_b64u)
+	mut x := ecdsa_p256_x.clone()
 	x[0] ^= 1
-	key := Key.ec2_private(.p_256, x, y, d)
+	key := Key.ec2_private(.p_256, x, ecdsa_p256_y, ecdsa_p256_d)
 	mut hp := Headers{}
 	hp.algorithm = .es256
-	if _ := sign1('payload'.bytes(), key, protected: hp) {
+	if _ := sign1(test_payload, key, protected: hp) {
 		assert false, 'EC2 x/y must correspond to d'
 	} else {
 		assert err.msg().contains('do not match private scalar')
 	}
 }
 
+const key_32_hex = '11'.repeat(32)
+const y_32_hex = '22'.repeat(32)
+
 fn test_key_decode_preserves_unsupported_curve() {
-	encoded := hex.decode('a301012004215820' + '11'.repeat(32))!
+	encoded := hex.decode('a301012004215820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
 	if _ := verify_with_key(.eddsa, roundtripped, []u8{}, []u8{}) {
@@ -413,7 +390,7 @@ fn test_key_decode_preserves_unsupported_curve() {
 }
 
 fn test_key_decode_preserves_text_curve() {
-	encoded := hex.decode('a301012068582d637573746f6d215820' + '11'.repeat(32))!
+	encoded := hex.decode('a301012068582d637573746f6d215820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
 	assert roundtripped.raw_curve_text == ?string('X-custom')
@@ -428,7 +405,7 @@ fn test_key_decode_rejects_incomplete_asymmetric_keys() {
 	for encoded in [
 		hex.decode('a10102')!,
 		hex.decode('a201022001')!,
-		hex.decode('a301022001215820' + '11'.repeat(32))!,
+		hex.decode('a301022001215820' + key_32_hex)!,
 		hex.decode('a201012006')!,
 	] {
 		if _ := Key.decode(encoded) {
@@ -451,8 +428,8 @@ fn test_key_rejects_curve_incompatible_with_key_type() {
 		}
 	}
 	for encoded in [
-		hex.decode('a401022006215820' + '11'.repeat(32) + '225820' + '22'.repeat(32))!,
-		hex.decode('a301012001215820' + '11'.repeat(32))!,
+		hex.decode('a401022006215820' + key_32_hex + '225820' + y_32_hex)!,
+		hex.decode('a301012001215820' + key_32_hex)!,
 	] {
 		if _ := Key.decode(encoded) {
 			assert false, 'decoded keys must reject curves from another key family'
@@ -463,12 +440,14 @@ fn test_key_rejects_curve_incompatible_with_key_type() {
 }
 
 fn test_key_encode_pads_ec2_coordinates_to_curve_width() {
+	short_x := [u8(1)]
+	short_y := [u8(2)]
 	for curve, width in {
 		Curve.p_256: 32
 		Curve.p_384: 48
 		Curve.p_521: 66
 	} {
-		key := Key.ec2_public(curve, [u8(1)], [u8(2)])
+		key := Key.ec2_public(curve, short_x, short_y)
 		decoded := Key.decode(key.encode()!)!
 		x := decoded.x or { panic('missing x') }
 		y := decoded.y or { panic('missing y') }
@@ -481,8 +460,8 @@ fn test_key_encode_pads_ec2_coordinates_to_curve_width() {
 
 fn test_key_decode_rejects_non_fixed_width_ec2_coordinates() {
 	for encoded in [
-		hex.decode('a40102200121581f' + '11'.repeat(31) + '225820' + '22'.repeat(32))!,
-		hex.decode('a401022001215820' + '11'.repeat(32) + '22581f' + '22'.repeat(31))!,
+		hex.decode('a40102200121581f' + '11'.repeat(31) + '225820' + y_32_hex)!,
+		hex.decode('a401022001215820' + key_32_hex + '22581f' + '22'.repeat(31))!,
 	] {
 		if _ := Key.decode(encoded) {
 			assert false, 'decoded EC2 coordinates must use their fixed curve width'
@@ -522,7 +501,7 @@ fn test_key_codec_rejects_invalid_ec2_private_scalar_width() {
 	} else {
 		assert err.msg().contains('private scalar d must be 32 bytes')
 	}
-	encoded := hex.decode('a501022001215820' + '11'.repeat(32) + '225820' + '22'.repeat(32) +
+	encoded := hex.decode('a501022001215820' + key_32_hex + '225820' + y_32_hex +
 		'234101')!
 	if _ := Key.decode(encoded) {
 		assert false, 'decoded EC2 private scalar must use the curve width'
@@ -552,7 +531,7 @@ fn test_key_codec_rejects_incompatible_algorithm_constraints() {
 		}
 	}
 	for encoded in [
-		hex.decode('a301040326205820' + '11'.repeat(32))!,
+		hex.decode('a301040326205820' + key_32_hex)!,
 		hex.decode('a5010203262002215830' + '11'.repeat(48) + '225830' + '22'.repeat(48))!,
 	] {
 		if _ := Key.decode(encoded) {
