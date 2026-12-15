@@ -1,0 +1,42 @@
+import generic_struct_arg_iface_module as m
+
+fn test_builtin_then_generic_struct() {
+	p := m.twin()
+	assert p.x == 4 && p.y == 4
+}
+
+fn test_array_then_generic_struct() {
+	p := m.first_and_len()
+	assert p.x == [1, 2, 3]
+	assert p.y == 3
+}
+
+fn test_generic_struct_first_then_builtin() {
+	assert m.sum() == 5
+}
+
+fn test_generic_struct_first_then_module_struct() {
+	assert m.total().n == 5
+}
+
+fn test_builtin_then_map_of_generic_struct() {
+	keyed := m.keyed()
+	p := keyed['k'] or { panic('missing key') }
+	assert p.x == 4 && p.y == 5
+}
+
+fn test_map_of_generic_struct_then_builtin() {
+	assert m.keyed_sum() == 5
+}
+
+fn test_builtin_then_pointer_to_generic_struct() {
+	p := m.boxed()
+	assert p.x == 4 && p.y == 8
+}
+
+fn test_two_instantiations_pick_their_own_specialization() {
+	a := m.int_pair()
+	b := m.string_pair()
+	assert a.x == 4 && a.y == 1
+	assert b.x == 4 && b.y == 'four'
+}

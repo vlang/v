@@ -2993,6 +2993,7 @@ fn fastc_emit_source_type_declarations(source_file FastcSourceFile, prefs &pref.
 				tok = selected.tok
 				next_enum_is_flag = false
 				next_type_attrs = []string{}
+				struct_attributes = FastcDeclarationAttribute{ is_enabled: true }
 				continue
 			}
 		}
@@ -3026,6 +3027,7 @@ fn fastc_emit_source_type_declarations(source_file FastcSourceFile, prefs &pref.
 			next_enum_is_flag = false
 			next_type_attrs = []string{}
 			next_type_is_enabled = true
+			struct_attributes = FastcDeclarationAttribute{ is_enabled: true }
 			continue
 		}
 		if depth == 0 && tok in [.key_struct, .key_union] {
@@ -3040,18 +3042,21 @@ fn fastc_emit_source_type_declarations(source_file FastcSourceFile, prefs &pref.
 			next_enum_is_flag = false
 			next_type_attrs = []string{}
 			next_type_is_enabled = true
+			struct_attributes = FastcDeclarationAttribute{ is_enabled: true }
 			continue
 		}
 		if depth == 0 && tok == .key_interface {
 			tok = fastc_emit_interface_declaration(mut scan, source_file, mut out)!
 			next_type_attrs = []string{}
 			next_type_is_enabled = true
+			struct_attributes = FastcDeclarationAttribute{ is_enabled: true }
 			continue
 		}
 		if depth == 0 && tok == .key_type {
 			tok = fastc_emit_alias_declaration(mut scan, source_file, declared_types, declared_kinds, prefs.building_v, mut struct_fields, mut struct_field_info, mut composite_types, mut alias_base_types, mut fn_alias_return_types, mut sum_types, mut sum_type_variants, mut out)!
 			next_type_attrs = []string{}
 			next_type_is_enabled = true
+			struct_attributes = FastcDeclarationAttribute{ is_enabled: true }
 			continue
 		}
 		if tok == .lcbr {

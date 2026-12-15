@@ -23,10 +23,30 @@ fn test_basic() {
 	assert slen == 3, '_, len := leb128.decode_i64([u8(0xc0), 0xbb, 0x78]) == 3'
 }
 
+// Compare the encoded bytes with the lowercase hexadecimal fixture in place.
+fn matches_leb128_hex(bytes []u8, expected string) bool {
+	if expected.len != bytes.len * 2 {
+		return false
+	}
+	digits := '0123456789abcdef'
+	// The length check guarantees two expected digits per byte, and each nibble is in 0..15.
+	data := unsafe { &u8(bytes.data) }
+	for i in 0 .. bytes.len {
+		b := unsafe { data[i] }
+		matches := unsafe {
+			expected.str[2 * i] == digits.str[b >> 4] && expected.str[2 * i + 1] == digits.str[b & 0x0f]
+		}
+		if !matches {
+			return false
+		}
+	}
+	return true
+}
+
 fn test_unsigned_data() {
 	for x in unsigned_data {
 		bytes := leb128.encode_u64(x.value)
-		assert bytes.hex() == x.encoded, 'leb128.encode_u64( ${x.value} )  == ${x.encoded}'
+		assert matches_leb128_hex(bytes, x.encoded), 'leb128.encode_u64(${x.value}): expected ${x.encoded}, got ${bytes.hex()}'
 		val, len := leb128.decode_u64(bytes)
 		assert val == x.value, 'val, _ := leb128.decode_u64( ${x.encoded} ) == ${x.value}'
 		assert len == bytes.len, '_, len := leb128.decode_u64( ${x.encoded} ) = ${bytes.len}'
@@ -36,7 +56,7 @@ fn test_unsigned_data() {
 fn test_signed_data() {
 	for x in signed_data {
 		bytes := leb128.encode_i64(x.value)
-		assert bytes.hex() == x.encoded, 'k: ${x.value} | v: ${x.encoded}'
+		assert matches_leb128_hex(bytes, x.encoded), 'leb128.encode_i64(${x.value}): expected ${x.encoded}, got ${bytes.hex()}'
 		val, len := leb128.decode_i64(bytes)
 		assert val == x.value, 'val, _ := leb128.decode_i64( ${x.encoded} ) == ${x.value}'
 		assert len == bytes.len, '_, len := leb128.decode_i64( ${x.encoded} ) == ${x.value}'
