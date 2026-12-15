@@ -76,7 +76,7 @@ pub fn (e ConfigError) code() int {
 // ```
 pub fn load[T](opts LoadOptions) !T {
 	cli := parse_cli_args(opts.cli)
-	mut cfg := T{}
+	mut cfg := $zero(T)
 	contains_secret := has_secret_value(cfg)
 	mut docs := []toml.Doc{}
 	for path in opts.files {
