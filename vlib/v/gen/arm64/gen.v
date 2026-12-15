@@ -39,6 +39,7 @@ mut:
 	ra_list              []LiveInterval
 	ra_live              []LiveInterval
 	ra_clobbers          []int
+	ra_clobber_start     []int
 	ra_integers          []LiveInterval
 	ra_floats            []LiveInterval
 	ra_crossing          []int
@@ -759,11 +760,17 @@ fn (g &Gen) can_chain_blocks(func &ssa.Function) bool {
 		ids := g.m.blocks[id].instrs
 		if ids.len == 0 { return false }
 		last := g.m.values[ids.last()]
-		if last.kind != .instruction || g.m.instrs[last.index].op !in [.jmp, .br, .ret] {
+		if last.kind != .instruction || g.m.instrs[last.index].op !in [.jmp, .br, .ret, .unreachable] {
 			return false
 		}
 	}
 	return true
+}
+
+// can_chain_blocks has already checked for explicit terminators.
+fn (g &Gen) ends_in_trap(block int) bool {
+	last := g.m.blocks[block].instrs.last()
+	return g.m.instrs[g.m.values[last].index].op == .unreachable
 }
 
 fn (mut g Gen) gen_blocks(func &ssa.Function) {
@@ -781,9 +788,15 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 			// Follow an unplaced successor so jumps disappear and conditional
 			// branches need only one target. Restart at the first gap on a join.
 			left, right := g.regalloc_successors(blk_id)
-			next = if left >= 0 && (g.block_offset(left) or { -1 }) < 0 {
+			left_free := left >= 0 && (g.block_offset(left) or { -1 }) < 0
+			right_free := right >= 0 && (g.block_offset(right) or { -1 }) < 0
+			// Bounds checks branch to the failure block on true. Keep the
+			// normal path contiguous and emit the panic out of line.
+			next = if left_free && right_free && g.ends_in_trap(left) {
+				right
+			} else if left_free {
 				left
-			} else if right >= 0 && (g.block_offset(right) or { -1 }) < 0 {
+			} else if right_free {
 				right
 			} else {
 				-1
@@ -1282,6 +1295,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 			ptr_id := instr.operands[1]
 
 			src_val := g.m.values[src_id]
+			if g.value_home_reg(src_id) == literal_home {
+				base := g.load_val(ptr_id, 9)
+				g.store_string_literal(src_id, base)
+				return
+			}
 			if src_val.kind == .argument {
 				if off := g.alloca_slot(ptr_id) {
 					if off == (g.stack_slot(src_id) or { 0 }) {
@@ -1765,7 +1783,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 				n_words := (ret_size + 7) / 8
 				g.emit_load_fp(9, g.cur_func_sret_offset)
 				ret_id := instr.operands[0] or { ssa.ValueID(0) }
-				if off := g.stack_slot(ret_id) {
+				if g.value_home_reg(ret_id) == literal_home {
+					g.store_string_literal(ret_id, 9)
+				} else if off := g.stack_slot(ret_id) {
 					g.emit_aggregate_words(9, off, n_words, false)
 				} else {
 					for wi in 0 .. n_words {
@@ -3099,6 +3119,18 @@ fn (mut g Gen) string_symbol(content string) int {
 	return symbol
 }
 
+// Write a constant native string directly into its final descriptor.
+// The base is held in x9 or an allocated register.
+fn (mut g Gen) store_string_literal(id int, base int) {
+	init := g.m.instrs[g.m.values[id].index]
+	g.emit_string_address(init.operands[0], 8)
+	length := g.load_val(init.operands[1], 10)
+	g.emit32(asm_stp_offset(Reg(8), Reg(length), Reg(base), 0))
+	flag := init.operands[2]
+	reg := if g.is_zero_const(flag) { int(xzr) } else { g.load_val(flag, 10) }
+	g.emit32(asm_str_imm(Reg(reg), Reg(base), 2))
+}
+
 fn (mut g Gen) emit_string_address(val_id int, reg int) {
 	str_sym_idx := g.string_symbol(g.m.values[val_id].name)
 
@@ -3267,6 +3299,11 @@ fn (mut g Gen) emit_phi_copy_value(src_id int, dst_id int) {
 	dst := g.m.values[dst_id]
 	if dst.typ > 0 && dst.typ < g.m.type_store.types.len && g.is_aggregate_type(dst.typ) {
 		dst_off := g.stack_slot(dst_id) or { return }
+		if g.value_home_reg(src_id) == literal_home {
+			g.emit_lea_fp(9, dst_off)
+			g.store_string_literal(src_id, 9)
+			return
+		}
 		size := g.m.type_size(dst.typ)
 		n_words := (size + 7) / 8
 		src := g.m.values[src_id]
