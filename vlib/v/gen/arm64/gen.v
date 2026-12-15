@@ -1578,10 +1578,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 				if instr.operands.len > 0 && instr.operands[0] > 0 {
 					ret_id := instr.operands[0]
 					if off := g.stack_slot(ret_id) {
-						for wi in 0 .. n_words {
-							g.emit_load_fp(8, off + wi * 8)
-							g.emit_store_reg_offset(Reg(8), Reg(9), wi * 8)
-						}
+						g.emit_aggregate_words(9, off, n_words, false)
 					} else {
 						g.emit_mov_imm(8, 0)
 						for wi in 0 .. n_words {

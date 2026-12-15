@@ -196,6 +196,31 @@ fn test_external_global_address_uses_got_load_relocations() {
 	assert read_u32_le(g.macho.text_data, 4) == asm_ldr_pageoff(Reg(8))
 }
 
+fn test_indirect_return_pairs_words_and_copies_tail() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	typ := m.type_store.get_tuple([word, word, word])
+	func_id := m.new_function('identity', typ)
+	block := m.add_block(func_id, 'entry')
+	arg := m.add_value(.argument, typ, 'value', 0)
+	m.func_add_param(func_id, arg)
+	ret := m.add_instr(.ret, block, ssa.TypeID(0), [arg])
+	mut g := Gen.new(m)
+	g.reset_value_slots(&m.funcs[func_id])
+	g.stack_size = 32
+	g.cur_func_ret_type = typ
+	g.cur_func_sret_offset = -8
+	g.set_stack_slot(arg, -32)
+	g.gen_instr(ret)
+	assert g.text_words[..5] == [
+		asm_ldr_imm(Reg(9), sp, 3),
+		asm_ldp_offset(Reg(10), Reg(11), fp, -4),
+		asm_stp_offset(Reg(10), Reg(11), Reg(9), 0),
+		asm_ldr_imm(Reg(10), sp, 2),
+		asm_str_imm(Reg(10), Reg(9), 2),
+	]
+}
+
 fn test_global_string_load_copies_both_words() {
 	mut m := ssa.Module.new()
 	i8_type := m.type_store.get_int(8)
