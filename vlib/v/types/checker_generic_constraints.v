@@ -2263,10 +2263,7 @@ fn (tc &TypeChecker) constraint_walk_narrowed(node flat.Node, narrowed []string)
 // such values only, and the instance for that type does not build. `$if value
 // is f64 {` tests the type of `T`. `negated` is for the `is` of a `!is`.
 fn (mut tc TypeChecker) check_constraint_runtime_is(id flat.NodeId, node flat.Node, constraints map[u32]GenericConstraint, negated bool) {
-	if node.children_count == 0 {
-		return
-	}
-	subject_id := tc.a.child(&node, 0)
+	subject_id := tc.first_child_id(&node) or { return }
 	// The subject is tested before an `if` around it decides its type.
 	param_id := tc.constraint_walk_param(subject_id, constraints, []string{}) or { return }
 	constraint := constraints[param_id] or { return }

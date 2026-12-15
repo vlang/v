@@ -11276,10 +11276,7 @@ fn (mut tc TypeChecker) annotate_call_expected_exprs(id flat.NodeId, node flat.N
 }
 
 fn (tc &TypeChecker) builtin_array_annotation_expected_type(node flat.Node, arg_index int) Type {
-	if node.children_count == 0 {
-		return builtin_void_type
-	}
-	mut callee := tc.a.node(tc.a.child(&node, 0))
+	mut callee := tc.first_child_node(&node) or { return builtin_void_type }
 	if callee.kind == .index && callee.children_count > 0 {
 		callee = tc.a.child_node(callee, 0)
 	}
@@ -20160,7 +20157,7 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 				continue
 			}
 			actual_name := if unknown_struct_init { 'void' } else { actual.name() }
-			tc.type_mismatch(.assignment_mismatch, 'cannot initialize field `${field.value}` with `${actual_name}`; expected `${field_type}`', default_id)
+			tc.record_error(.assignment_mismatch, 'cannot initialize field `${field.value}` with `${actual_name}`; expected `${field_type}`', default_id)
 		}
 	}
 	tc.fn_context.generic_params = saved_generic_params
@@ -20425,10 +20422,11 @@ fn (mut tc TypeChecker) check_backed_enum_field_value_ranges(node flat.Node, bac
 			if !is_flag {
 				if literal := tc.integer_literal_source(expr_id) {
 					clean_literal := literal.replace('_', '')
-					if enum_backing_literal_overflows(clean_literal, bounds) {
+					overflows, at_max := enum_backing_literal_status(clean_literal, bounds)
+					if overflows {
 						tc.record_error_at(.assignment_mismatch, 'enum value `${clean_literal}` overflows the enum type `${backing}`, values of which have to be in [${enum_backing_min_text(bounds)}, ${enum_backing_max_text(bounds)}]', expr_id, tc.a.nodes[int(expr_id)].pos)
 					}
-					previous_is_max = enum_backing_literal_becomes_max(clean_literal, bounds)
+					previous_is_max = at_max
 				} else {
 					expr_type := tc.resolve_type(expr_id)
 					if expr_type !is Unknown && !expr_type.is_integer() {
@@ -20492,31 +20490,18 @@ fn enum_backing_max_text(bounds EnumBackingValueBounds) string {
 	}
 }
 
-fn enum_backing_literal_overflows(literal string, bounds EnumBackingValueBounds) bool {
-	if literal == '' {
-		return false
-	}
-	is_negative := literal[0] == `-`
-	mut magnitude := literal
-	if literal[0] == `-` || literal[0] == `+` {
-		magnitude = literal[1..]
-	}
-	if magnitude.len == 0 {
-		return false
-	}
+// Parse once for both the explicit value diagnostic and the next implicit value.
+fn enum_backing_literal_status(literal string, bounds EnumBackingValueBounds) (bool, bool) {
+	magnitude := integer_literal_magnitude(literal) or { return false, false }
+	negative := literal[0] == `-`
 	value, parse_error := strconv.common_parse_uint2(magnitude, util.v_literal_parse_base(magnitude), 64)
-	if parse_error == -3 {
-		return true
-	}
 	if parse_error != 0 {
-		return false
+		overflow := parse_error == -3
+		return overflow, overflow && !negative && !bounds.is_unsigned && bounds.bits == 64
 	}
 	if bounds.is_unsigned {
-		if is_negative {
-			return true
-		}
 		maximum := enum_backing_unsigned_max(bounds.bits)
-		return value > maximum
+		return negative || value > maximum, !negative && value == maximum
 	}
 	minimum_magnitude := if bounds.bits >= 64 {
 		u64(1) << 63
@@ -20525,40 +20510,12 @@ fn enum_backing_literal_overflows(literal string, bounds EnumBackingValueBounds)
 	} else {
 		u64(0)
 	}
-	maximum := if bounds.bits >= 64 {
-		u64(max_i64)
-	} else if bounds.bits > 0 {
-		(u64(1) << (bounds.bits - 1)) - 1
-	} else {
-		u64(0)
+	if negative {
+		return value > minimum_magnitude, false
 	}
-	if is_negative {
-		return value > minimum_magnitude
-	}
-	// v1 historically rejects the signed maximum when it is written explicitly.
-	return value >= maximum
-}
-
-fn enum_backing_literal_becomes_max(literal string, bounds EnumBackingValueBounds) bool {
-	if literal == '' || literal[0] == `-` {
-		return false
-	}
-	mut magnitude := literal
-	if literal[0] == `+` {
-		magnitude = literal[1..]
-	}
-	value, parse_error := strconv.common_parse_uint2(magnitude, util.v_literal_parse_base(magnitude), 64)
-	if bounds.is_unsigned {
-		return parse_error == 0 && value == enum_backing_unsigned_max(bounds.bits)
-	}
-	maximum := if bounds.bits >= 64 {
-		u64(max_i64)
-	} else if bounds.bits > 0 {
-		(u64(1) << (bounds.bits - 1)) - 1
-	} else {
-		u64(0)
-	}
-	return (parse_error == 0 && value == maximum) || (bounds.bits == 64 && (parse_error == -3 || (parse_error == 0 && value > maximum)))
+	maximum := if bounds.bits > 0 { minimum_magnitude - 1 } else { u64(0) }
+	// V1 historically rejects the signed maximum when it is written explicitly.
+	return value >= maximum, value == maximum || (bounds.bits == 64 && value > maximum)
 }
 
 fn enum_backing_unsigned_max(bits int) u64 {
@@ -20654,7 +20611,7 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 			if node.enum_backing_type_id() != 0 {
 				if bounds := enum_backing_value_bounds(tc.parse_type(node.enum_backing_type_id())) {
 					if literal := tc.integer_literal_source(value_id) {
-						value_overflows_backing = enum_backing_literal_overflows(literal.replace('_', ''), bounds)
+						value_overflows_backing, _ = enum_backing_literal_status(literal.replace('_', ''), bounds)
 					}
 				}
 			}

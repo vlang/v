@@ -554,7 +554,7 @@ fn (mut tc TypeChecker) check_comptime_static_call_metadata_arg_types(id flat.No
 				|| tc.pointer_argument_compatible(info.name, arg_id, expected, actual) {
 				continue
 			}
-			tc.type_mismatch(.call_arg_mismatch, 'cannot use `${actual.name()}` as argument ${param_idx + 1} to `${tc.call_display_name(node)}`; expected `${expected.name()}`', id)
+			tc.record_error(.call_arg_mismatch, 'cannot use `${actual.name()}` as argument ${param_idx + 1} to `${tc.call_display_name(node)}`; expected `${expected.name()}`', id)
 		}
 	}
 }
@@ -1273,10 +1273,7 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 			return tc.comptime_static_enum_call_value(id, enum_module, enum_name, mut field_values, field_exprs, mut resolving)
 		}
 		.prefix {
-			if node.children_count == 0 {
-				return none
-			}
-			value := tc.comptime_static_enum_field_value(tc.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
+			value := tc.comptime_static_enum_field_value(tc.first_child_id(&node)?, enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
 			return match node.op {
 				.minus { -value }
 				.plus { value }
@@ -1546,10 +1543,7 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
 			return i64(tc.const_int_value_in_module(node.value, enum_module, []string{}) or { return none })
 		}
 		.paren, .cast_expr {
-			if node.children_count == 0 {
-				return none
-			}
-			value := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 0), locals, local_types, enum_module) or { return none }
+			value := tc.comptime_static_enum_local_expr_value(tc.first_child_id(node)?, locals, local_types, enum_module) or { return none }
 			return if node.kind == .cast_expr {
 				comptime_enum_integer_cast(value, unalias_type(tc.parse_type(node.source_value_id())).source_type_id())
 			} else {
@@ -1557,10 +1551,7 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
 			}
 		}
 		.prefix {
-			if node.children_count == 0 {
-				return none
-			}
-			value := tc.comptime_static_enum_local_expr_value(tc.a.child(node, 0), locals, local_types, enum_module) or { return none }
+			value := tc.comptime_static_enum_local_expr_value(tc.first_child_id(node)?, locals, local_types, enum_module) or { return none }
 			result := match node.op {
 				.plus { value }
 				.minus { -value }
@@ -1718,10 +1709,8 @@ fn (tc &TypeChecker) comptime_static_enum_selector_base_text(id flat.NodeId) str
 			return node.value_text()
 		}
 		.selector {
-			if node.children_count == 0 {
-				return node.value_text()
-			}
-			base := tc.comptime_static_enum_selector_base_text(tc.a.child(&node, 0))
+			node_child_id := tc.first_child_id(&node) or { return node.value_text() }
+			base := tc.comptime_static_enum_selector_base_text(node_child_id)
 			if base.len == 0 {
 				return node.value_text()
 			}
@@ -3904,17 +3893,23 @@ fn integer_literal_loses_bits(literal string, bits int) bool {
 	return integer_literal_exceeds(literal, 64, (u64(1) << bits) - 1, u64(1) << (bits - 1), false)
 }
 
+fn integer_literal_magnitude(literal string) ?string {
+	if literal.len == 0 {
+		return none
+	}
+	if literal[0] in [`-`, `+`] {
+		if literal.len == 1 {
+			return none
+		}
+		return literal[1..]
+	}
+	return literal
+}
+
 // A parse overflow exceeds every range checked here. Invalid literals are diagnosed separately.
 fn integer_literal_exceeds(literal string, bits int, positive_limit u64, negative_limit u64, unsigned bool) bool {
-	if literal == '' { return false }
+	magnitude := integer_literal_magnitude(literal) or { return false }
 	is_negative := literal[0] == `-`
-	mut magnitude := literal
-	if literal[0] == `-` || literal[0] == `+` {
-		magnitude = literal[1..]
-	}
-	if magnitude.len == 0 {
-		return false
-	}
 	value, parse_error := strconv.common_parse_uint2(magnitude, util.v_literal_parse_base(magnitude), bits)
 	if parse_error == -3 {
 		return true
@@ -6520,17 +6515,8 @@ fn (mut tc TypeChecker) check_integer_literal_cast_overflow(id flat.NodeId, node
 	}
 	mut literal := tc.integer_literal_source(child_id) or { return }
 	literal = literal.replace('_', '')
-	if literal.len == 0 {
-		return
-	}
+	magnitude := integer_literal_magnitude(literal) or { return }
 	is_negative := literal[0] == `-`
-	mut magnitude := literal
-	if literal[0] == `-` || literal[0] == `+` {
-		magnitude = literal[1..]
-	}
-	if magnitude.len == 0 {
-		return
-	}
 	bit_size := if clean_target.size == 0 { platform_int_bits() } else { int(clean_target.size) }
 	target_name := target.name()
 	radix := integer_literal_radix(magnitude)
@@ -6731,17 +6717,8 @@ fn (mut tc TypeChecker) check_untyped_integer_literal_overflow(id flat.NodeId) {
 	}
 	mut literal := tc.integer_literal_source(id) or { return }
 	literal = literal.replace('_', '')
-	if literal.len == 0 {
-		return
-	}
+	magnitude := integer_literal_magnitude(literal) or { return }
 	is_negative := literal[0] == `-`
-	mut magnitude := literal
-	if literal[0] in [`-`, `+`] {
-		magnitude = literal[1..]
-	}
-	if magnitude.len == 0 {
-		return
-	}
 	value, parse_error := strconv.common_parse_uint2(magnitude, util.v_literal_parse_base(magnitude), 64)
 	overflows := parse_error == -3 || (parse_error == 0 && is_negative && value > (u64(1) << 63))
 	if overflows {
@@ -10190,7 +10167,7 @@ fn (mut tc TypeChecker) check_select_stmt(node flat.Node) {
 					tc.check_node(recv_id)
 					rhs_type := tc.resolve_expr(recv_id, expected_type)
 					if !tc.assignment_types_compatible(recv_id, rhs_type, expected_type, .assign) {
-						tc.type_mismatch(.assignment_mismatch, 'cannot assign `${rhs_type.name()}` to `${expected_type.name()}`', branch_id)
+						tc.record_error(.assignment_mismatch, 'cannot assign `${rhs_type.name()}` to `${expected_type.name()}`', branch_id)
 					}
 					lhs_key := tc.expr_key(var_id)
 					if lhs_key.len > 0 {
@@ -15197,10 +15174,8 @@ fn (tc &TypeChecker) shared_lock_key(id flat.NodeId) string {
 			return node.value
 		}
 		.selector {
-			if node.children_count == 0 {
-				return node.value
-			}
-			base := tc.shared_lock_key(tc.a.child(node, 0))
+			node_child_id := tc.first_child_id(node) or { return node.value }
+			base := tc.shared_lock_key(node_child_id)
 			return if base.len > 0 { '${base}.${node.value}' } else { node.value }
 		}
 		.paren {
@@ -16216,7 +16191,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 			rhs_type = tc.resolve_expr(rhs_id, expected)
 			if !tc.expr_compatible(rhs_id, rhs_type, expected)
 				&& !tc.pointer_value_compatible(rhs_type, expected) {
-				tc.type_mismatch(.assignment_mismatch, 'cannot assign `${rhs_type.name()}` to `${expected.name()}`', id)
+				tc.record_error(.assignment_mismatch, 'cannot assign `${rhs_type.name()}` to `${expected.name()}`', id)
 			}
 		}
 		owner := tc.insert_decl_lhs(lhs_id, expected, lhs_is_mut)
@@ -16612,10 +16587,7 @@ fn (mut tc TypeChecker) lvalue_inline_storage_type(id flat.NodeId) ?Type {
 	if node.kind == .ident {
 		return *unalias_type(tc.resolve_type(id))
 	}
-	if node.children_count == 0 {
-		return none
-	}
-	base_type := tc.lvalue_inline_storage_type(tc.a.child(node, 0))?
+	base_type := tc.lvalue_inline_storage_type(tc.first_child_id(node)?)?
 	if node.kind == .selector {
 		if base_type is Struct {
 			return *unalias_type(tc.struct_field_type(base_type.source_type_id(), node.value)?)
@@ -18138,9 +18110,7 @@ fn (mut tc TypeChecker) check_multi_return_branches(id flat.NodeId, node flat.No
 	tc.check_node(rhs_id)
 	if rhs.kind == .match_stmt {
 		if !tc.match_has_else_or_exhaustive_coverage(rhs) {
-			if tc.should_diagnose(id) {
-				tc.record_error(.assignment_mismatch, 'match expression must be exhaustive for multi-return assignment', id)
-			}
+			tc.record_error(.assignment_mismatch, 'match expression must be exhaustive for multi-return assignment', id)
 			if is_decl {
 				tc.insert_match_multi_return_recovery_bindings(rhs, lhs_ids, node)
 			}
@@ -18414,7 +18384,7 @@ fn (mut tc TypeChecker) multi_expr_tail_assign_types(id flat.NodeId, expr_id fla
 		for i, value_id in group {
 			actual := tc.resolve_expr(value_id, lhs_types[i])
 			if !tc.type_compatible(actual, lhs_types[i]) {
-				tc.type_mismatch(.assignment_mismatch, 'cannot assign `${actual.name()}` to `${lhs_types[i].name()}`', id)
+				tc.record_error(.assignment_mismatch, 'cannot assign `${actual.name()}` to `${lhs_types[i].name()}`', id)
 			}
 		}
 	}
@@ -19085,9 +19055,7 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 	}
 	if node.kind == .index_assign && tc.reject_unlowered_map_mutation
 		&& tc.index_assign_lhs_is_map(node) {
-		if tc.should_diagnose(id) {
-			tc.record_error(.assignment_mismatch, 'internal compiler error: unlowered map index assignment reached post-transform checker', id)
-		}
+		tc.record_error(.assignment_mismatch, 'internal compiler error: unlowered map index assignment reached post-transform checker', id)
 		for i := 1; i < node.children_count; i += 2 {
 			tc.check_node(tc.a.child(&node, i))
 		}

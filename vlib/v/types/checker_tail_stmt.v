@@ -3107,10 +3107,7 @@ fn (tc &TypeChecker) match_condition_literal_int_value(id flat.NodeId) ?int {
 			return tc.match_condition_int_value(id)
 		}
 		.paren, .cast_expr, .prefix {
-			if node.children_count == 0 {
-				return none
-			}
-			_ = tc.match_condition_literal_int_value(tc.a.child(node, 0)) or { return none }
+			_ = tc.match_condition_literal_int_value(tc.first_child_id(node)?) or { return none }
 			return tc.match_condition_int_value(id)
 		}
 		else {
@@ -8708,7 +8705,7 @@ fn (mut tc TypeChecker) check_index_overload_arg(id flat.NodeId, node flat.Node,
 	expected_key := info.params[1]
 	actual_key := tc.resolve_expr(index_id, expected_key)
 	if !tc.type_compatible(actual_key, expected_key) {
-		tc.type_mismatch(.cannot_index, 'index must be `${expected_key.name()}`, not `${actual_key.name()}`', index_id)
+		tc.record_error(.cannot_index, 'index must be `${expected_key.name()}`, not `${actual_key.name()}`', index_id)
 		return false
 	}
 	return true
@@ -8920,7 +8917,7 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 					} else {
 						'non-integer index `${type_name}` (array type `${base_type.name()}`)'
 					}
-					tc.type_mismatch(.cannot_index, message, bound_id)
+					tc.record_error(.cannot_index, message, bound_id)
 				} else if !tc.check_js_index_type(bound_id, bound_type, base_type) {
 					if node.op != .gated_index {
 						if value := tc.index_literal_value(bound_id) {
@@ -9016,11 +9013,11 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 		index_type := unalias_type(tc.resolve_type(index_id))
 		if index_type is Unknown && tc.new_error_kind_since(index_error_count, .unknown_ident)
 			&& (base_type is Array || base_type is ArrayFixed) {
-			tc.type_mismatch(.cannot_index, 'non-integer index `void` (array type `${base_type.name()}`)', index_id)
+			tc.record_error(.cannot_index, 'non-integer index `void` (array type `${base_type.name()}`)', index_id)
 		} else if index_type !is Unknown && index_type !is Enum && !index_type.is_integer()
 			&& !(tc.node_is_in_translated_file(index_id) && translated_integer_type(index_type)) {
 			if index_type is OptionType || index_type is ResultType {
-				tc.type_mismatch(.cannot_index, 'cannot use Option or Result as index (array type `${base_type.name()}`)', index_id)
+				tc.record_error(.cannot_index, 'cannot use Option or Result as index (array type `${base_type.name()}`)', index_id)
 			} else {
 				type_name := tc.diagnostic_expr_type_name(index_id, index_type)
 				message := if base_type is String {
@@ -9028,7 +9025,7 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 				} else {
 					'non-integer index `${type_name}` (array type `${base_type.name()}`)'
 				}
-				tc.type_mismatch(.cannot_index, message, index_id)
+				tc.record_error(.cannot_index, message, index_id)
 			}
 		} else if tc.check_js_index_type(index_id, index_type, base_type) {
 			// The JavaScript backend requires explicit narrowing to its `int` index type.
@@ -9299,15 +9296,11 @@ fn (mut tc TypeChecker) check_index_overload_args(id flat.NodeId, node flat.Node
 	part_count := if node.value == 'range' { 1 } else { node.children_count - 1 }
 	has_range := tc.index_overload_has_range_part(node)
 	if part_count > 1 && !accepts_slice_array {
-		if tc.should_diagnose(id) {
-			tc.record_error(.cannot_index, 'multi-index expressions on overloaded `[]` require a `[]SliceIndex` parameter', id)
-		}
+		tc.record_error(.cannot_index, 'multi-index expressions on overloaded `[]` require a `[]SliceIndex` parameter', id)
 		return
 	}
 	if has_range && !accepts_slice && !accepts_slice_array {
-		if tc.should_diagnose(id) {
-			tc.record_error(.cannot_index, 'slice expressions on overloaded `[]` require `SliceIndex` or `[]SliceIndex` parameters', id)
-		}
+		tc.record_error(.cannot_index, 'slice expressions on overloaded `[]` require `SliceIndex` or `[]SliceIndex` parameters', id)
 		return
 	}
 	if node.value == 'range' {
@@ -9342,7 +9335,7 @@ fn (mut tc TypeChecker) check_index_overload_part(id flat.NodeId, expected ?Type
 		tc.check_node(id)
 		actual := tc.resolve_expr(id, typ)
 		if !tc.expr_receiver_compatible(id, actual, typ) && !tc.expr_compatible(id, actual, typ) {
-			tc.type_mismatch(.cannot_index, 'cannot use `${actual.name()}` as overloaded index; expected `${typ.name()}`', id)
+			tc.record_error(.cannot_index, 'cannot use `${actual.name()}` as overloaded index; expected `${typ.name()}`', id)
 		}
 		return
 	}
@@ -9360,7 +9353,7 @@ fn (mut tc TypeChecker) check_integer_index(id flat.NodeId, label string) {
 	tc.check_node(id)
 	typ := unalias_type(tc.resolve_type(id))
 	if typ !is Unknown && !typ.is_integer() {
-		tc.type_mismatch(.cannot_index, '${label} must be integer, not `${typ.name()}`', id)
+		tc.record_error(.cannot_index, '${label} must be integer, not `${typ.name()}`', id)
 	}
 }
 
@@ -9782,31 +9775,23 @@ fn (mut tc TypeChecker) check_defer_result(id flat.NodeId, node flat.Node) {
 		return
 	}
 	idx := defer_result_index(node) or {
-		if tc.should_diagnose(id) {
-			tc.record_error(.unknown_type, 'invalid `res` expression', id)
-		}
+		tc.record_error(.unknown_type, 'invalid `res` expression', id)
 		tc.register_synth_type(id, unknown_type('invalid `res` expression'))
 		return
 	}
 	ret := tc.fn_context.return_type
 	if ret is Void {
-		if tc.should_diagnose(id) {
-			tc.record_error(.unknown_type, '`res` can only be used in functions that returns something', id)
-		}
+		tc.record_error(.unknown_type, '`res` can only be used in functions that returns something', id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
 	if ret is ResultType {
-		if tc.should_diagnose(id) {
-			tc.record_error(.unknown_type, '`res` cannot be used in functions that returns a Result', id)
-		}
+		tc.record_error(.unknown_type, '`res` cannot be used in functions that returns a Result', id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
 	if msg := defer_result_index_error_message(ret, idx) {
-		if tc.should_diagnose(id) {
-			tc.record_error(.unknown_type, msg, id)
-		}
+		tc.record_error(.unknown_type, msg, id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
 	}
@@ -10052,7 +10037,7 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 			if tc.enum_value_matches(node.value, enum_expected.source_type_id()) {
 				return tc.adopt_expr_type(id, enum_expected)
 			}
-			tc.type_mismatch(.assignment_mismatch, 'unknown enum field `${node.value}` for `${enum_expected.name()}`', id)
+			tc.record_error(.assignment_mismatch, 'unknown enum field `${node.value}` for `${enum_expected.name()}`', id)
 			return builtin_int_type
 		}
 	}
@@ -12329,10 +12314,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			return tc.const_sizeof_type_value(node.source_value_id())
 		}
 		.prefix {
-			if node.children_count == 0 {
-				return none
-			}
-			value := tc.const_int_expr(tc.a.child(&node, 0), module_name, seen) or { return none }
+			value := tc.const_int_expr(tc.first_child_id(&node)?, module_name, seen) or { return none }
 			return match node.op {
 				.minus { -value }
 				.plus { value }
@@ -17226,13 +17208,6 @@ fn short_type_name(name string) string {
 	return name
 }
 
-// type_mismatch returns type mismatch data for TypeChecker.
-fn (mut tc TypeChecker) type_mismatch(kind TypeErrorKind, msg string, node flat.NodeId) {
-	if tc.should_diagnose(node) {
-		tc.record_error(kind, msg, node)
-	}
-}
-
 // expr_key supports expr key handling for TypeChecker.
 @[inline]
 fn (tc &TypeChecker) expr_key(id flat.NodeId) string {
@@ -19299,10 +19274,8 @@ fn (tc &TypeChecker) resolve_array_literal_type(node flat.Node, fixed bool) Type
 }
 
 fn (tc &TypeChecker) array_literal_elem_type(node flat.Node) Type {
-	if node.children_count == 0 {
-		return builtin_int_type
-	}
-	elem_type := tc.array_literal_child_elem_type(tc.a.child(&node, 0))
+	node_child_id := tc.first_child_id(&node) or { return builtin_int_type }
+	elem_type := tc.array_literal_child_elem_type(node_child_id)
 	mut all_numeric := true
 	mut has_f32 := false
 	mut has_f64 := false
@@ -19431,10 +19404,8 @@ fn (tc &TypeChecker) untyped_numeric_literal_node_info(id flat.NodeId, mut state
 	node := tc.a.node(id)
 	match node.kind {
 		.paren, .expr_stmt {
-			if node.children_count == 0 {
-				return false, false
-			}
-			return tc.untyped_numeric_literal_expr_info(tc.a.child(node, 0), mut states)
+			node_child_id := tc.first_child_id(node) or { return false, false }
+			return tc.untyped_numeric_literal_expr_info(node_child_id, mut states)
 		}
 		.float_literal {
 			return true, true

@@ -3971,10 +3971,7 @@ fn (tc &TypeChecker) clone_call_callee_has_checked_arity(call_id flat.NodeId, fn
 		return false
 	}
 	call := tc.a.nodes[int(call_id)]
-	if call.children_count == 0 {
-		return false
-	}
-	mut callee_id := tc.a.child(&call, 0)
+	mut callee_id := tc.first_child_id(&call) or { return false }
 	mut callee := tc.a.node(callee_id)
 	if callee.kind == .index && callee.children_count > 0 {
 		callee_id = tc.a.child(callee, 0)
@@ -4933,10 +4930,7 @@ fn (mut tc TypeChecker) check_fn_receiver_and_operator_return(node flat.Node, id
 // equality for an interface). An alias of an enum can still overload
 // operators, as in V 0.5.2. Sum types are not rejected: their `==` is lowered.
 fn (tc &TypeChecker) operator_method_receiver_can_overload(node flat.Node) bool {
-	if node.children_count == 0 {
-		return true
-	}
-	receiver := tc.a.child_node(&node, 0)
+	receiver := tc.first_child_node(&node) or { return true }
 	if receiver.kind != .param || receiver.op != .dot {
 		return true
 	}

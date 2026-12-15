@@ -126,10 +126,7 @@ fn (tc &TypeChecker) vls_match_subject_type(id flat.NodeId) ?Type {
 		return none
 	}
 	match_node := tc.a.node(match_id)
-	if match_node.children_count == 0 {
-		return none
-	}
-	return tc.expr_type(tc.a.child(match_node, 0))
+	return tc.expr_type(tc.first_child_id(match_node)?)
 }
 
 // vls_enter_file makes names resolve as they do in the file the query is about.
@@ -276,10 +273,7 @@ fn (tc &TypeChecker) vls_expr_type(id flat.NodeId) ?Type {
 		if typ := tc.vls_array_method_call_type(node) {
 			return typ
 		}
-		if node.children_count == 0 {
-			return none
-		}
-		target := tc.vls_call_target(id, tc.a.child(node, 0)) or { return none }
+		target := tc.vls_call_target(id, tc.first_child_id(node)?) or { return none }
 		// Builtin declares the methods of arrays and maps over `voidptr`: the
 		// checker types their calls itself.
 		if target.starts_with('array.') || target.starts_with('map.') {
@@ -447,10 +441,7 @@ fn (tc &TypeChecker) vls_array_method_elem(call flat.Node) ?Type {
 	if call.kind != .call || call.children_count == 0 || tc.unresolved_array_dsl_call_name(call) == '' {
 		return none
 	}
-	callee := tc.a.child_node(&call, 0)
-	if callee.kind != .selector || callee.children_count == 0 {
-		return none
-	}
+	callee := tc.nonempty_child_of_kind(&call, 0, .selector) or { return none }
 	receiver := unalias_type(unwrap_pointer(tc.vls_value_type(tc.a.child(callee, 0))?))
 	return if receiver is Array { receiver.elem_type } else { none }
 }
@@ -1018,10 +1009,7 @@ fn (tc &TypeChecker) vls_operation_type(node flat.Node) ?Type {
 // none: an element of an array or a map, a byte of a string, or for a slice,
 // `xs[1..]`, the container itself.
 fn (tc &TypeChecker) vls_element_type(node flat.Node) ?Type {
-	if node.children_count == 0 {
-		return none
-	}
-	container := tc.vls_unconstrained_type(tc.a.child(&node, 0))?
+	container := tc.vls_unconstrained_type(tc.first_child_id(&node)?)?
 	if node.value == 'range' {
 		return container
 	}
@@ -1233,10 +1221,7 @@ fn (tc &TypeChecker) vls_import_symbol_module(id flat.NodeId) ?string {
 	if !tc.valid_node_id(parent_id) {
 		return none
 	}
-	parent := tc.a.node(parent_id)
-	if parent.kind != .import_decl {
-		return none
-	}
+	parent := tc.node_of_kind(parent_id, .import_decl) or { return none }
 	return parent.value
 }
 
