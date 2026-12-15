@@ -3421,8 +3421,7 @@ fn c_error_report_diagnostic(output string) string {
 		} else if offset := trimmed.index(': error') {
 			diagnostic = trimmed[offset + 2..]
 		}
-		if diagnostic.starts_with('error: ld returned ')
-			|| diagnostic.starts_with('error: linker command failed with exit code ') {
+		if c_error_report_is_exit_summary(diagnostic) {
 			// The exit summary alone cannot identify a compiler or linker defect.
 			continue
 		}
@@ -3431,6 +3430,28 @@ fn c_error_report_diagnostic(output string) string {
 		}
 	}
 	return ''
+}
+
+// c_error_report_is_exit_summary reports whether a diagnostic only repeats a subprocess exit
+// status, such as collect2's `ld returned 1 exit status` or GCC lto-wrapper's
+// `/usr/bin/cc returned 1 exit status` (which also names a local compiler path).
+// The underlying cause, when the toolchain printed one, appears on an earlier line.
+fn c_error_report_is_exit_summary(diagnostic string) bool {
+	if diagnostic.starts_with('error: linker command failed with exit code ')
+		|| diagnostic == 'error: lto-wrapper failed' {
+		return true
+	}
+	if !diagnostic.ends_with(' exit status') {
+		return false
+	}
+	message := if diagnostic.starts_with('error: ') {
+		diagnostic['error: '.len..]
+	} else if diagnostic.starts_with('fatal error: ') {
+		diagnostic['fatal error: '.len..]
+	} else {
+		return false
+	}
+	return message.contains(' returned ')
 }
 
 fn c_error_report_linker_message(message string) string {
