@@ -1,4 +1,5 @@
-import io
+module io
+
 import rand
 
 fn small_amount() int {
@@ -12,13 +13,8 @@ pub mut:
 
 // implement io.Writer
 fn (mut aw ArrayWriter) write(buf []u8) !int {
-	len := buf.len
-	mut res := 0
-	for i := 0; i < len; i++ {
-		aw.result << buf[i]
-		res++
-	}
-	return res
+	aw.result << buf
+	return buf.len
 }
 
 struct ChunkedArrayWriter {
@@ -32,9 +28,7 @@ fn (mut cw ChunkedArrayWriter) write(buf []u8) !int {
 		return 0
 	}
 	n := if buf.len < cw.chunk { buf.len } else { cw.chunk }
-	for i := 0; i < n; i++ {
-		cw.result << buf[i]
-	}
+	cw.result << buf[..n]
 	return n
 }
 
@@ -53,9 +47,7 @@ fn (mut fw FailOnceChunkedWriter) write(buf []u8) !int {
 	}
 	fw.writes++
 	n := if buf.len < fw.chunk { buf.len } else { fw.chunk }
-	for i := 0; i < n; i++ {
-		fw.result << buf[i]
-	}
+	fw.result << buf[..n]
 	return n
 }
 
@@ -67,7 +59,7 @@ fn (mut w ZeroProgressWriter) write(buf []u8) !int {
 
 // write less than max bytes, returns number of bytes written
 // data is written in chunks.
-fn write_random_data(mut aw ArrayWriter, mut bw io.BufferedWriter, max int) !int {
+fn write_random_data(mut aw ArrayWriter, mut bw BufferedWriter, max int) !int {
 	less_than_max := max - 255 // guarantee 1 full u8 less than max
 	mut total := 0
 	for total < less_than_max {
@@ -82,7 +74,7 @@ fn write_random_data(mut aw ArrayWriter, mut bw io.BufferedWriter, max int) !int
 fn test_flush() {
 	mut aw := ArrayWriter{}
 	max := 65536
-	mut bw := io.new_buffered_writer(writer: &aw, cap: max)!
+	mut bw := new_buffered_writer(writer: &aw, cap: max)!
 
 	// write less data than buffer capacity, the underlying writer should receive no data.
 	written := write_random_data(mut aw, mut bw, 65536)!
@@ -98,7 +90,7 @@ fn test_flush() {
 fn test_write() {
 	mut aw := ArrayWriter{}
 	max := 65536
-	mut bw := io.new_buffered_writer(writer: &aw, cap: max)!
+	mut bw := new_buffered_writer(writer: &aw, cap: max)!
 
 	// write less data than buffer capacity, the underlying writer should receive no data.
 	written := write_random_data(mut aw, mut bw, 65536)!
@@ -118,7 +110,7 @@ fn test_write() {
 fn test_write_big() {
 	mut aw := ArrayWriter{}
 	max := 65536
-	mut bw := io.new_buffered_writer(writer: &aw, cap: max)!
+	mut bw := new_buffered_writer(writer: &aw, cap: max)!
 
 	more_than_max := max + small_amount()
 	big_source := rand.bytes(more_than_max)!
@@ -141,7 +133,7 @@ fn create_data(n int) []u8 {
 
 fn test_simple_write() {
 	mut aw := ArrayWriter{}
-	mut bw := io.new_buffered_writer(writer: &aw, cap: 10)!
+	mut bw := new_buffered_writer(writer: &aw, cap: 10)!
 	mut data := create_data(6)
 	w1 := bw.write(data)!
 
@@ -171,7 +163,7 @@ fn test_simple_write() {
 
 fn test_simple_flush() {
 	mut aw := ArrayWriter{}
-	mut bw := io.new_buffered_writer(writer: &aw, cap: 10)!
+	mut bw := new_buffered_writer(writer: &aw, cap: 10)!
 	data := create_data(6)
 	w := bw.write(data)!
 
@@ -187,7 +179,7 @@ fn test_flush_handles_partial_writes() {
 	mut cw := ChunkedArrayWriter{
 		chunk: 2
 	}
-	mut bw := io.new_buffered_writer(writer: &cw, cap: 8)!
+	mut bw := new_buffered_writer(writer: &cw, cap: 8)!
 	data := 'abcdefg'.bytes()
 
 	written := bw.write(data)!
@@ -204,7 +196,7 @@ fn test_flush_preserves_unwritten_data_on_error() {
 	mut fw := FailOnceChunkedWriter{
 		chunk: 3
 	}
-	mut bw := io.new_buffered_writer(writer: &fw, cap: 8)!
+	mut bw := new_buffered_writer(writer: &fw, cap: 8)!
 	data := 'abcdefg'.bytes()
 	_ = bw.write(data)!
 
@@ -224,7 +216,7 @@ fn test_flush_preserves_unwritten_data_on_error() {
 
 fn test_write_returns_error_for_zero_progress_writes() {
 	mut zw := ZeroProgressWriter{}
-	mut bw := io.new_buffered_writer(writer: &zw, cap: 4)!
+	mut bw := new_buffered_writer(writer: &zw, cap: 4)!
 
 	if _ := bw.write('12345'.bytes()) {
 		assert false

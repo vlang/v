@@ -1,4 +1,5 @@
-import pool
+module pool
+
 import sync
 import time
 
@@ -12,7 +13,7 @@ fn (mut c ConcurrentPoolConn) close() ! {}
 
 fn (mut c ConcurrentPoolConn) reset() ! {}
 
-fn concurrent_pool_factory() !&pool.ConnectionPoolable {
+fn concurrent_pool_factory() !&ConnectionPoolable {
 	return &ConcurrentPoolConn{}
 }
 
@@ -34,19 +35,19 @@ fn test_repeated_concurrent_pool_use_and_shutdown() {
 
 	// Repeat in one process to exercise maintenance thread shutdown and later pools.
 	for _ in 0 .. 12 {
-		config := pool.ConnectionPoolConfig{
+		config := ConnectionPoolConfig{
 			max_conns:      64
 			min_idle_conns: 4
 			idle_timeout:   100 * time.millisecond
 			get_timeout:    2 * time.second
 		}
-		mut p := pool.new_connection_pool(concurrent_pool_factory, config)!
+		mut p := new_connection_pool(concurrent_pool_factory, config)!
 		mut wg := sync.new_waitgroup()
 		worker_count := 20
 		mut phase := sync.new_barrier(worker_count + 2)
 		for _ in 0 .. worker_count {
 			wg.add(1)
-			spawn fn (mut p pool.ConnectionPool, mut wg sync.WaitGroup, mut phase sync.Barrier) {
+			spawn fn (mut p ConnectionPool, mut wg sync.WaitGroup, mut phase sync.Barrier) {
 				defer { wg.done() }
 				phase.wait()
 				for i in 0 .. 8 {
@@ -61,7 +62,7 @@ fn test_repeated_concurrent_pool_use_and_shutdown() {
 			}(mut p, mut wg, mut phase)
 		}
 		wg.add(1)
-		spawn fn [worker_count] (mut p pool.ConnectionPool, mut wg sync.WaitGroup, mut phase sync.Barrier) {
+		spawn fn [worker_count] (mut p ConnectionPool, mut wg sync.WaitGroup, mut phase sync.Barrier) {
 			defer { wg.done() }
 			phase.wait()
 			phase.wait()
@@ -76,7 +77,7 @@ fn test_repeated_concurrent_pool_use_and_shutdown() {
 			}
 		}(mut p, mut wg, mut phase)
 		wg.add(1)
-		spawn fn (mut p pool.ConnectionPool, mut wg sync.WaitGroup, mut phase sync.Barrier, config pool.ConnectionPoolConfig) {
+		spawn fn (mut p ConnectionPool, mut wg sync.WaitGroup, mut phase sync.Barrier, config ConnectionPoolConfig) {
 			defer { wg.done() }
 			phase.wait()
 			phase.wait()

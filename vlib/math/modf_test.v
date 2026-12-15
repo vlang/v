@@ -48,7 +48,7 @@ fn test_modf_parts_share_the_sign_of_the_input() {
 
 fn test_modf_integer_plus_fraction_reconstructs_the_input() {
 	for x in [f64(0.0), 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 123.456, -123.456, 1e10, -1e10, 0.1, -0.1,
-		3.141592653589793] {
+		3.141592653589793]! {
 		i, f := modf(x)
 		assert i == trunc(x)
 		assert i + f == x
@@ -101,7 +101,7 @@ fn test_modf_large_values_are_already_integers() {
 	assert pi == maxpowtwo - 1.0
 	assert pf == 0.0
 	// Above the threshold the input is passed through untouched.
-	for x in [f64(1.0e16), 1.0e17, 1.0e100, max_f64, -1.0e17] {
+	for x in [f64(1.0e16), 1.0e17, 1.0e100, max_f64, -1.0e17]! {
 		i, f := modf(x)
 		assert i == x
 		assert f == 0.0
@@ -121,4 +121,27 @@ fn test_modf_boundary_at_maxpowtwo() {
 	bi, bf := modf(at)
 	assert bi == at
 	assert bf == 0.0
+}
+
+fn test_modf_preserves_zero_signs() {
+	for value in [0.0, -0.0, 2.0, -2.0]! {
+		integer, fraction := modf(value)
+		assert integer == value
+		assert fraction == 0.0
+		assert signbit(integer) == signbit(value)
+		assert signbit(fraction) == signbit(value)
+	}
+	for value in [0.25, -0.25]! {
+		integer, fraction := modf(value)
+		assert integer == 0.0
+		assert fraction == value
+		assert signbit(integer) == signbit(value)
+	}
+}
+
+fn test_log_gamma_negative_infinity() {
+	assert is_inf(log_gamma(inf(-1)), 1)
+	value, sign := log_gamma_sign(inf(-1))
+	assert is_inf(value, 1)
+	assert sign == 1
 }

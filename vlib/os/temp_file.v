@@ -4,25 +4,6 @@
 
 module os
 
-$if windows || js {
-	import crypto.rand.internal
-}
-
-// Keep Unix os consumers independent of the platform headers used by crypto.rand.
-fn temp_file_suffix() !string {
-	$if windows || js {
-		return internal.bytes(16)!.hex()
-	} $else {
-		mut source := open('/dev/urandom')!
-		defer { source.close() }
-		mut bytes := []u8{len: 16}
-		if source.read(mut bytes)! != bytes.len {
-			return error('os.create_temp_file: incomplete random data')
-		}
-		return bytes.hex()
-	}
-}
-
 // create_temp_file creates a new uniquely named file in `dir` (or in
 // `temp_dir()` when `dir` is empty), opens it for reading and writing, and
 // returns its path and handle.

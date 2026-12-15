@@ -5,15 +5,21 @@ import time
 fn test_latch_releases_at_zero() {
 	n := 4
 	mut l := sync.new_latch(n)
-	done_ch := chan bool{cap: n}
+	ready := chan bool{cap: n}
+	done_ch := chan int{cap: n}
 	defer {
+		ready.close()
 		done_ch.close()
 	}
 	for _ in 0 .. n {
-		spawn fn [mut l, done_ch] () {
+		spawn fn [mut l, ready, done_ch] () {
+			ready <- true
 			l.wait()
-			done_ch <- true
+			done_ch <- l.count()
 		}()
+	}
+	for _ in 0 .. n {
+		_ := <-ready
 	}
 	for i in 0 .. n - 1 {
 		l.count_down()
@@ -24,13 +30,14 @@ fn test_latch_releases_at_zero() {
 		_ := <-done_ch {
 			assert false, 'latch opened before the final countdown'
 		}
-		20 * time.millisecond {
+		2 * time.millisecond {
 		}
 	}
 	assert l.count() == 1, 'counter must be 1 before the last countdown'
 	l.count_down()
 	for _ in 0 .. n {
-		_ := <-done_ch
+		observed := <-done_ch
+		assert observed == 0, 'waiter returned with count ${observed}'
 	}
 	assert l.count() == 0, 'counter must stay at zero'
 }
