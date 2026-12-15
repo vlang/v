@@ -734,7 +734,7 @@ fn self_source(mut target Box) { target.value = target.value }
 	}
 }
 
-fn test_storage_query_views_keep_parent_identity_tables_private() {
+fn test_storage_query_views_isolate_types_and_share_symbols() {
 	$if prealloc {
 		mut a := flat.FlatAst.new()
 		a.has_vsh_source = true
@@ -751,12 +751,11 @@ fn test_storage_query_views_keep_parent_identity_tables_private() {
 		scope := unsafe { prealloc_scope_begin() }
 		view := tc.fork_storage_query_view()
 		child_type := Type(ArrayFixed{ elem_type: builtin_string_type, len: 3 })
-		// Each table's first TypeId and SymbolId can be identical while their
-		// semantic values differ. ID-indexed caches must remain table-local.
+		// Type caches remain private to each view, while symbol identities are shared.
 		assert view.c_type(child_type) == view.c_type_uncached(child_type)
 		assert view.c_type(child_type) != parent_c
 		child_symbol, child_name := view.intern_symbol('child_symbol')
-		assert child_symbol == parent_symbol
+		assert child_symbol != parent_symbol
 		assert child_name == 'child_symbol'
 		assert tc.symbol_name(parent_symbol) == 'parent_symbol'
 		assert view.type_name(view.parse_type(flat.source_type_id('[]u8'))) == parent_array.source_type_id()
@@ -769,7 +768,8 @@ fn test_storage_query_views_keep_parent_identity_tables_private() {
 		assert tc.type_count() == parent_type_count
 		assert tc.type_cache.c_entries.len == parent_c_count
 		assert tc.c_type(parent_type) == parent_c
-		assert tc.symbols.names == ['parent_symbol']
+		assert tc.symbol_name(parent_symbol) == 'parent_symbol'
+		assert tc.symbol_name(child_symbol) == 'child_symbol'
 	}
 }
 

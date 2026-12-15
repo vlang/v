@@ -10,31 +10,37 @@ fn test_frame_utf8_every_alignment_length_and_byte_matches_validator() {
 		byte_value := u8(value)
 		expected[value] = utf8.validate(&byte_value, 1)
 	}
-	for alignment in 0 .. 16 {
-		for length in 0 .. 257 {
-			mut storage := []u8{len: alignment + length + 16, init: u8(0x5a)}
+	alignment_count := 16
+	max_length := 256
+	trailing_bytes := 16
+	pattern := []u8{len: alignment_count - 1 + max_length + trailing_bytes, init: u8(0x5a)}
+	for alignment in 0 .. alignment_count {
+		for length in 0 .. max_length + 1 {
+			original := pattern[..alignment + length + trailing_bytes]
+			mut storage := original.clone()
 			mut payload := unsafe { storage[alignment..alignment + length] }
 			assert frame_text_valid(payload)
 			if length > 0 {
 				// Exercise the beginning, an interior word and the scalar tail.
 				positions := [0, length / 2, length - 1]!
-				for value, valid in expected {
-					for position in positions {
+				for position in positions {
+					for value, valid in expected {
 						payload[position] = u8(value)
 						assert frame_text_valid(payload) == valid
-						payload[position] = 0x5a
 					}
+					payload[position] = 0x5a
 				}
 			}
-			assert storage.all(it == 0x5a)
+			assert storage == original
 		}
 	}
 }
 
 fn test_frame_utf8_unicode_truncations_and_random_inputs_match_validator() {
 	for prefix in 0 .. 32 {
+		padding := 'a'.repeat(prefix)
 		for text in ['مرحبا 👋 café', '中文', '\u0000', 'a😀z'] {
-			bytes := ('a'.repeat(prefix) + text).bytes()
+			bytes := (padding + text).bytes()
 			for cut in 0 .. bytes.len + 1 {
 				payload := bytes[..cut]
 				assert frame_text_valid(payload) == utf8.validate(payload.data, payload.len)
@@ -42,26 +48,31 @@ fn test_frame_utf8_unicode_truncations_and_random_inputs_match_validator() {
 		}
 	}
 	mut random := u32(19378541)
+	mut buffer := []u8{len: 512}
 	for iteration in 0 .. 20000 {
-		length := iteration % 513
-		mask := if iteration % 2 == 0 { u8(0xff) } else { u8(0x7f) }
-		mut payload := []u8{len: length}
+		length := iteration % (buffer.len + 1)
+		ascii := iteration % 2 != 0
+		mask := if ascii { u8(0x7f) } else { u8(0xff) }
 		for i in 0 .. length {
 			random ^= random << 13
 			random ^= random >> 17
 			random ^= random << 5
-			payload[i] = u8(random) & mask
+			buffer[i] = u8(random) & mask
 		}
-		assert frame_text_valid(payload) == utf8.validate(payload.data, payload.len)
+		expected := ascii || utf8.validate(buffer.data, length)
+		assert frame_text_valid(buffer[..length]) == expected
 	}
 }
 
 fn test_frame_utf8_word_boundaries_with_no_trailing_allocation() {
-	for alignment in 0 .. 16 {
-		for length in [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 511, 512,
-			513, 1023, 1024, 1025, 16383, 16384, 16385] {
+	alignment_count := 16
+	lengths := [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 511, 512, 513,
+		1023, 1024, 1025, 16383, 16384, 16385]
+	zeros := []u8{len: alignment_count - 1 + lengths.last()}
+	for alignment in 0 .. alignment_count {
+		for length in lengths {
 			// No readable suffix after the slice: ASan catches reads beyond its end.
-			mut storage := []u8{len: alignment + length, cap: alignment + length, init: u8(0)}
+			mut storage := []u8{len: alignment + length, cap: alignment + length}
 			mut payload := unsafe { storage[alignment..] }
 			assert frame_text_valid(payload)
 			if length > 0 {
@@ -71,7 +82,7 @@ fn test_frame_utf8_word_boundaries_with_no_trailing_allocation() {
 				assert !frame_text_valid(payload)
 				payload[length - 1] = 0
 			}
-			assert storage.all(it == 0)
+			assert storage == zeros[..storage.len]
 		}
 	}
 }
@@ -92,7 +103,7 @@ fn test_frame_utf8_rejects_invalid_sequences_after_ascii_prefixes() {
 	]
 	for prefix in 0 .. 33 {
 		for sequence in invalid {
-			mut payload := []u8{len: prefix, init: u8(`a`)}
+			mut payload := []u8{len: prefix, cap: prefix + sequence.len + 1, init: u8(`a`)}
 			payload << sequence
 			assert !utf8.validate(payload.data, payload.len)
 			assert !frame_text_valid(payload)

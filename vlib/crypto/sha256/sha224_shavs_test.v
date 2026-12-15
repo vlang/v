@@ -5,7 +5,8 @@
 // For SHA224, the test vectors come from:
 //     SHA224ShortMsg.rsp
 //     SHA224LongMsg.rsp
-import crypto.sha256
+module sha256
+
 import encoding.hex
 
 // This structure deals with both the short message and long message tests
@@ -361,21 +362,33 @@ const long_cases = [
 fn test_short_messages() {
 	for c in short_cases {
 		message := hex.decode(c.message)!
-		expected_result := hex.decode(c.digest)!
 
-		actual_result := sha256.sum224(message)
+		actual_result := sum224(message)
 
-		assert actual_result == expected_result, 'failed ${c.name}'
+		actual_digest := actual_result.hex()
+		assert actual_digest == c.digest, 'failed ${c.name}'
+		// These intermediates are owned by this case.
+		unsafe {
+			actual_digest.free()
+			actual_result.free()
+			message.free()
+		}
 	}
 }
 
 fn test_long_messages() {
 	for c in long_cases {
 		message := hex.decode(c.message)!
-		expected_result := hex.decode(c.digest)!
 
-		actual_result := sha256.sum224(message)
+		actual_result := sum224(message)
 
-		assert actual_result == expected_result, 'failed ${c.name}'
+		actual_digest := actual_result.hex()
+		assert actual_digest == c.digest, 'failed ${c.name}'
+		// These intermediates are owned by this case.
+		unsafe {
+			actual_digest.free()
+			actual_result.free()
+			message.free()
+		}
 	}
 }

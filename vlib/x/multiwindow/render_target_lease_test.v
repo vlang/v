@@ -1,3 +1,5 @@
+// vtest build: gg_multiwindow? || x_multiwindow_render?
+
 module multiwindow
 
 $if gg_multiwindow ?|| x_multiwindow_render ? {

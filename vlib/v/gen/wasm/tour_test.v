@@ -1,6 +1,8 @@
 module wasm
 
 import os
+import time
+import v.cmdexec
 
 // This suite proves the driver path, not just the code generator. Every other
 // file here drives SSAGen directly, which cannot catch a regression in file
@@ -65,6 +67,7 @@ const tour_expected = [
 const tour_host_mjs = "
 import { readFileSync } from 'node:fs';
 const bytes = readFileSync(process.argv[2]);
+const entry = process.argv[3];
 class ProcExit extends Error {
 	constructor(code) {
 		super(String(code));
@@ -100,6 +103,9 @@ try {
 	const out = await WebAssembly.instantiate(bytes, wasi);
 	instance = out.instance;
 	instance.exports._start();
+	if (entry !== '_start') {
+		instance.exports[entry]();
+	}
 } catch (e) {
 	if (e instanceof ProcExit) {
 		console.error('PROC_EXIT=' + e.code);
@@ -127,6 +133,32 @@ fn tour_node_bin() ?string {
 	return node
 }
 
+// CI's optimized launcher can spend most of the test timeout building its full
+// optional compiler. Build only the WASM backend once for these driver probes.
+const tour_fixture_compiler = os.join_path(os.vtmp_dir(), 'wasm_tour_compiler_${os.getpid()}' + $if windows { '.exe' } $else { '' })
+
+fn testsuite_begin() {
+	if os.getenv('CI') != 'true' {
+		return
+	}
+	source := os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v')
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-compile-backend', 'wasm',
+		'-o', tour_fixture_compiler, source],
+		'', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
+	assert build.exit_code == 0, build.output
+}
+
+fn testsuite_end() {
+	os.rm(tour_fixture_compiler) or {}
+}
+
+fn tour_compiler() string {
+	return if os.getenv('CI') == 'true' { tour_fixture_compiler } else { @VEXE }
+}
+
 // tour_compile runs the real compiler on one program and returns the module.
 fn tour_compile(tag string, source string) ![]u8 {
 	dir := os.join_path(tour_workspace(), tag)
@@ -136,14 +168,26 @@ fn tour_compile(tag string, source string) ![]u8 {
 	// V appends .exe on Windows, but the derive here is the wasm module, so the
 	// output name is used exactly as given.
 	out := os.join_path(dir, '${tag}.c')
-	res := os.exec([@VEXE, '-gc', 'none', '-b', 'wasm', '-o', out, src])
+	res := os.exec([tour_compiler(), '-gc', 'none', '-b', 'wasm', '-o', out, src])
 	if res.exit_code != 0 {
 		return error('v -b wasm failed: ${res.output}')
 	}
 	return os.read_bytes(out)!
 }
 
-fn tour_run(tag string, module []u8) (string, int) {
+// The runtime and import checks use exactly the same source and compiler flags.
+const tour_shared_tag = 'tour_${os.getpid()}_${time.now().unix_nano()}'
+const tour_values_tag = '${tour_shared_tag}_values'
+
+fn tour_compile_cached(tag string, source string) ![]u8 {
+	path := os.join_path(tour_workspace(), tag, '${tag}.c')
+	if os.is_file(path) {
+		return os.read_bytes(path)!
+	}
+	return tour_compile(tag, source)
+}
+
+fn tour_run(tag string, module []u8, entry string) (string, int) {
 	node := tour_node_bin() or { return '', -1 }
 	dir := os.join_path(tour_workspace(), tag, 'node')
 	os.mkdir_all(dir) or { panic(err) }
@@ -151,7 +195,7 @@ fn tour_run(tag string, module []u8) (string, int) {
 	os.write_file_array(wasm, module) or { panic(err) }
 	host := os.join_path(dir, 'host.mjs')
 	os.write_file(host, tour_host_mjs) or { panic(err) }
-	res := os.exec([node, host, wasm])
+	res := os.exec([node, host, wasm, entry])
 	return res.output, res.exit_code
 }
 
@@ -160,7 +204,7 @@ fn tour_run(tag string, module []u8) (string, int) {
 // an array with for-in, recursion, a range loop and a struct literal of
 // primitives, each interpolated into a line of stdout.
 fn test_tour_driver_path_emits_a_runnable_module() {
-	module := tour_compile('tour', tour_program) or {
+	module := tour_compile_cached(tour_shared_tag, tour_program) or {
 		assert false, 'the wasm build refused a program the gates should admit: ${err.msg()}'
 		return
 	}
@@ -174,7 +218,7 @@ fn test_tour_driver_path_emits_a_runnable_module() {
 		eprintln('> node unavailable; the module was validated but not executed')
 		return
 	}
-	out, code := tour_run('tour', module)
+	out, code := tour_run('tour', module, '_start')
 	// The host prints its own PROC_EXIT marker to stderr, which os.exec merges
 	// into the same stream, so it is stripped before the guest's lines are read.
 	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
@@ -192,7 +236,7 @@ fn test_tour_driver_path_emits_a_runnable_module() {
 // missing fd_write. The string is present only if the compiler synthesised the
 // print path rather than leaving an unresolved external.
 fn test_tour_module_declares_the_wasi_import_it_prints_through() {
-	module := tour_compile('imports', tour_program) or {
+	module := tour_compile_cached(tour_shared_tag, tour_program) or {
 		assert false, 'the wasm build refused the import probe: ${err.msg()}'
 		return
 	}
@@ -221,48 +265,23 @@ fn main() {
 	src := os.join_path(dir, 'float.v')
 	os.write_file(src, source) or { panic(err) }
 	out := os.join_path(dir, 'float.c')
-	res := os.exec([@VEXE, '-gc', 'none', '-b', 'wasm', '-o', out, src])
+	res := os.exec([tour_compiler(), '-gc', 'none', '-b', 'wasm', '-o', out, src])
 	assert res.exit_code != 0, 'a float program compiled, so the gap may be closed: ${res.output}'
 	assert res.output.contains('f64.str'), 'a float program failed for another reason: ${res.output}'
+}
+
+fn tour_check_value(name string, expected string) {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or { panic(err) }
+	_ := tour_node_bin() or { return }
+	out, code := tour_run(name, module, name)
+	assert code == 0, out
+	assert out.split_into_lines() == [expected], out
 }
 
 // Struct parameters and results use aggregate pointers and hidden sret slots.
 // Runtime values verify that both sides of each function boundary agree.
 fn test_tour_struct_parameter_lowers_as_the_pointer_it_is() {
-	// An aggregate arrives as a pointer, and on a 32-bit target a pointer is the
-	// i32 the signature already described, so a struct parameter is admitted the
-	// same way a primitive one is. The assertion is on the value, because a
-	// parameter that arrives as garbage would compile just as happily.
-	param := '
-struct P {
-	x int
-	y int
-}
-
-fn use(p P) int {
-	return p.x * 100 + p.y
-}
-
-fn main() {
-	q := P{
-		x: 30
-		y: 4
-	}
-	println(use(q).str())
-}
-'
-	dir := os.join_path(tour_workspace(), 'structparam')
-	os.mkdir_all(dir) or { panic(err) }
-	src := os.join_path(dir, 'structparam.v')
-	os.write_file(src, param) or { panic(err) }
-	out := os.join_path(dir, 'structparam.c')
-	res := os.exec([@VEXE, '-gc', 'none', '-b', 'wasm', '-o', out, src])
-	assert res.exit_code == 0, 'a struct parameter was refused: ${res.output}'
-	if node := tour_node_bin() {
-		wout, _ := tour_run('structparam', os.read_bytes(out)!)
-		guest := wout.split_into_lines().filter(it.len > 0 && !it.contains('PROC_EXIT'))
-		assert guest.len == 1 && guest[0] == '3004', 'struct parameter gave `${wout}`, want 3004'
-	}
+	tour_check_value('structparam', '3004')
 }
 
 // A struct return travels through a hidden sret pointer: the caller supplies
@@ -271,73 +290,17 @@ fn main() {
 // the build succeeding, because a return that arrived as garbage would compile
 // just as happily.
 fn test_tour_struct_return_lowers_through_the_sret_slot() {
-	ret := '
-struct P {
-	x int
-	y int
-}
-
-fn mk() P {
-	return P{
-		x: 30
-		y: 4
-	}
-}
-
-fn main() {
-	p := mk()
-	println((p.x * 100 + p.y).str())
-}
-'
-	dir := os.join_path(tour_workspace(), 'structret')
-	os.mkdir_all(dir) or { panic(err) }
-	src := os.join_path(dir, 'structret.v')
-	os.write_file(src, ret) or { panic(err) }
-	out := os.join_path(dir, 'structret.c')
-	res := os.exec([@VEXE, '-gc', 'none', '-b', 'wasm', '-o', out, src])
-	assert res.exit_code == 0, 'a struct return was refused: ${res.output}'
-	if node := tour_node_bin() {
-		wout, _ := tour_run('structret', os.read_bytes(out)!)
-		guest := wout.split_into_lines().filter(it.len > 0 && !it.contains('PROC_EXIT'))
-		assert guest.len == 1 && guest[0] == '3004', 'struct return gave `${wout}`, want 3004'
-	}
+	tour_check_value('structret', '3004')
 }
 
 // An option return takes the same shape, because an option is a struct_t in SSA
 // with a leading `ok`. The value proves the payload survived the sret copy.
 fn test_tour_option_return_carries_its_payload() {
-	ret := '
-fn get() ?int {
-	return 42
-}
-
-fn main() {
-	if v := get() {
-		println(v.str())
-	}
-}
-'
-	dir := os.join_path(tour_workspace(), 'optret')
-	os.mkdir_all(dir) or { panic(err) }
-	src := os.join_path(dir, 'optret.v')
-	os.write_file(src, ret) or { panic(err) }
-	out := os.join_path(dir, 'optret.c')
-	res := os.exec([@VEXE, '-gc', 'none', '-b', 'wasm', '-o', out, src])
-	assert res.exit_code == 0, 'an option return was refused: ${res.output}'
-	if node := tour_node_bin() {
-		wout, _ := tour_run('optret', os.read_bytes(out)!)
-		guest := wout.split_into_lines().filter(it.len > 0 && !it.contains('PROC_EXIT'))
-		assert guest.len == 1 && guest[0] == '42', 'option return gave `${wout}`, want 42'
-	}
+	tour_check_value('optret', '42')
 }
 
 fn test_tour_struct_primitive_pointer_field_roundtrips() {
-	source := 'struct Reading {\n\tvalue &int\n}\nfn main() {\n\tvalue := 42\n\treading := Reading{value: &value}\n\tprintln(*reading.value)\n}\n'
-	module := tour_compile('primitive_pointer', source) or { panic(err) }
-	_ := tour_node_bin() or { return }
-	out, code := tour_run('primitive_pointer', module)
-	assert code == 0, out
-	assert out.trim_space() == '42', out
+	tour_check_value('primitive_pointer', '42')
 }
 
 fn test_tour_fixed_float_is_refused_not_misanswered() {
@@ -350,8 +313,66 @@ fn test_tour_fixed_float_is_refused_not_misanswered() {
 	assert false, 'fixed float formatting must be rejected until it is implemented'
 }
 
-const fold_print_program = '
-fn main() {
+const tour_values_program = '
+struct ParameterPoint {
+	x int
+	y int
+}
+
+fn use(p ParameterPoint) int {
+	return p.x * 100 + p.y
+}
+
+@[export: "structparam"]
+fn structparam() {
+	q := ParameterPoint{
+		x: 30
+		y: 4
+	}
+	println(use(q).str())
+}
+
+struct ReturnedPoint {
+	x int
+	y int
+}
+
+fn mk() ReturnedPoint {
+	return ReturnedPoint{
+		x: 30
+		y: 4
+	}
+}
+
+@[export: "structret"]
+fn structret() {
+	p := mk()
+	println((p.x * 100 + p.y).str())
+}
+
+fn get() ?int {
+	return 42
+}
+
+@[export: "optret"]
+fn optret() {
+	if v := get() {
+		println(v.str())
+	}
+}
+
+struct Reading {
+	value &int
+}
+@[export: "primitive_pointer"]
+fn primitive_pointer() {
+	value := 42
+	reading := Reading{value: &value}
+	println(*reading.value)
+}
+
+@[export: "fold_print"]
+fn fold_print() {
 	r := "ab".repeat(3)
 	println("fold repeat=\${r}")
 	r0 := "ab".repeat(0)
@@ -368,6 +389,8 @@ fn main() {
 	iopt := "hello".index("zz")
 	println("fold indexopt=\${iopt}")
 }
+
+fn main() {}
 '
 
 const fold_print_expected = [
@@ -381,7 +404,7 @@ const fold_print_expected = [
 ]
 
 fn test_fold_print_wasm_matches_native_text() {
-	module := tour_compile('fold_print', fold_print_program) or {
+	module := tour_compile_cached(tour_values_tag, tour_values_program) or {
 		assert false, 'the wasm build refused a folded print program: ${err.msg()}'
 		return
 	}
@@ -393,7 +416,7 @@ fn test_fold_print_wasm_matches_native_text() {
 		eprintln('> node unavailable; the module was validated but not executed')
 		return
 	}
-	out, code := tour_run('fold_print', module)
+	out, code := tour_run('fold_print', module, 'fold_print')
 	guest := out.split_into_lines().filter(it.len > 0 && !it.starts_with('PROC_EXIT='))
 	assert guest.len == fold_print_expected.len, 'expected ${fold_print_expected.len} lines, got ${guest.len}: ${out}'
 	for i, want in fold_print_expected {
@@ -403,35 +426,15 @@ fn test_fold_print_wasm_matches_native_text() {
 }
 
 fn test_shared_array_text_requires_runtime_formatting() {
-	mutations := [
-		'mut view := unsafe { values[..] }; view[0] = 9',
-		'change(values)',
-		'alias := values; change(alias)',
-		'ArrayTextInts(values).change()',
-	]
-	for i, mutation in mutations {
-		for j, print_expr in ['println("\${values}")', 'println(values.str())'] {
-			source := '
-fn change(values []int) {
-	mut view := unsafe { values[..] }
-	view[0] = 9
-}
-type ArrayTextInts = []int
-fn (values ArrayTextInts) change() {
-	change(values)
-}
-fn main() {
-	values := [1, 2]
-	${mutation}
-	${print_expr}
-}
-'
-			tour_compile('shared_array_text_${i}_${j}', source) or {
-				assert err.msg().contains('error: the V wasm backend does not support runtime value formatting yet'), err.msg()
-				assert !err.msg().contains('panic'), err.msg()
-				continue
-			}
-			assert false, 'shared array text unexpectedly compiled; check that runtime formatting supports [9, 2]'
+	template := $embed_file('../testdata/wasm_shared_array_text.vv').to_string()
+	for i, print_expr in ['println("\${values}")', 'println(values.str())'] {
+		source := template.replace_once('// mutation', 'ArrayTextInts(values).change()').replace_once('// print',
+			print_expr)
+		tour_compile('shared_array_text_${i}', source) or {
+			assert err.msg().contains('error: the V wasm backend does not support runtime value formatting yet'), err.msg()
+			assert !err.msg().contains('panic'), err.msg()
+			continue
 		}
+		assert false, 'shared array text unexpectedly compiled; check that runtime formatting supports [9, 2]'
 	}
 }

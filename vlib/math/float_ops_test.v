@@ -52,8 +52,8 @@ fn test_floor_div() {
 	assert floor_div(5.5, 2.0) == 2.0
 	assert floor_div(-5.5, 2.0) == -3.0
 	// Quotient/remainder invariant: q * y + r == x.
-	for x in [-10.0, -5.5, -1.0, 0.0, 1.0, 5.5, 10.0] {
-		for y in [-7.0, -3.0, -1.5, 1.5, 3.0, 7.0] {
+	for x in [-10.0, -5.5, -1.0, 0.0, 1.0, 5.5, 10.0]! {
+		for y in [-7.0, -3.0, -1.5, 1.5, 3.0, 7.0]! {
 			q := floor_div(x, y)
 			r := floor_mod(x, y)
 			assert q * y + r == x
@@ -99,8 +99,8 @@ fn test_floor_div() {
 	assert floor_div(-10.0, e) == -4.0 // -3.68 floored toward -inf
 	assert approx(floor_mod(-10.0, e), 4.0 * e - 10.0)
 	// The invariant still holds for these divisors, allowing for f64 rounding.
-	for x in [-10.0, -1.0, 1.0, 10.0] {
-		for y in [y3, pi, e] {
+	for x in [-10.0, -1.0, 1.0, 10.0]! {
+		for y in [y3, pi, e]! {
 			q := floor_div(x, y)
 			r := floor_mod(x, y)
 			assert approx(q * y + r, x)
@@ -167,17 +167,14 @@ fn test_ieee_remainder_large_quotients_and_zero() {
 fn test_fma_single_rounding_and_finite_overflow_cancellation() {
 	x := 1.0 + exp2(-27.0)
 	y := 1.0 - exp2(-27.0)
-	// Excluding math/*.c.v selects the two-round portable fallback even on C.
-	$if @BACKEND == 'c' && !pure_v_math ? {
-		assert fma(x, y, -1.0) == -exp2(-54.0)
-		assert fma(max_f64, 2.0, -max_f64) == max_f64
-	}
+	assert fma(x, y, -1.0) == -exp2(-54.0)
+	assert fma(max_f64, 2.0, -max_f64) == max_f64
 	assert is_nan(fma(0.0, inf(1), 1.0))
 	assert signbit(fma(-0.0, 2.0, -0.0))
 }
 
 fn test_lgamma_existing_special_values_and_large_inputs() {
-	for x in [inf(-1), inf(1), -1000000.5, 1000000.0, -0.0000000001] {
+	for x in [inf(-1), inf(1), -1000000.5, 1000000.0, -0.0000000001]! {
 		assert lgamma(x) == log_gamma(x)
 	}
 	assert is_nan(lgamma(nan()))

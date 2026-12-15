@@ -1,4 +1,4 @@
-import io
+module io
 
 struct StringReader {
 	data []u8
@@ -11,16 +11,14 @@ fn (mut s StringReader) read(mut buf []u8) !int {
 		eprintln('>>>> StringReader.read output buf.len: ${buf.len}')
 	}
 	// An exhausted input returns zero bytes to exercise the buffered reader's retries.
-	read := copy(mut buf, s.data[s.place..])
+	read := copy_bytes(mut buf, s.data[s.place..])
 	s.place += read
 	return read
 }
 
-fn read_one_byte_at_a_time(data []u8, capacity int) []u8 {
-	mut stream := io.new_buffered_reader(reader: StringReader{ data: data }, cap: capacity)
+fn read_one_byte_at_a_time(data []u8, capacity int, mut buf []u8, mut res []u8) {
+	mut stream := new_buffered_reader(reader: StringReader{ data: data }, cap: capacity)
 
-	mut buf := []u8{len: 1}
-	mut res := []u8{cap: data.len}
 	mut i := 0
 	for {
 		z := stream.read(mut buf) or { break }
@@ -30,15 +28,18 @@ fn read_one_byte_at_a_time(data []u8, capacity int) []u8 {
 		}
 		i++
 	}
-	return res
 }
 
 // test_reading_from_a_string checks byte-by-byte reads across a range of buffer capacities.
 pub fn test_reading_from_a_string() {
 	inputs := ['a', 'ab', 'abc', 'abcde', 'x'.repeat(1000)].map(it.bytes())
+	mut buf := []u8{len: 1}
+	mut res := []u8{cap: inputs.last().len}
 	for capacity in 1 .. 1000 {
 		for input in inputs {
-			assert read_one_byte_at_a_time(input, capacity) == input, 'capacity ${capacity}, input of ${input.len} bytes'
+			res.clear()
+			read_one_byte_at_a_time(input, capacity, mut buf, mut res)
+			assert res == input, 'capacity ${capacity}, input of ${input.len} bytes'
 		}
 	}
 }
@@ -47,11 +48,11 @@ pub fn test_reading_from_a_string() {
 pub fn test_buffered_reader_readline() {
 	text := 'hello\nworld'
 	want := text.split_into_lines()
-	mut stream := io.new_buffered_reader(reader: StringReader{ data: text.bytes() })
+	mut stream := new_buffered_reader(reader: StringReader{ data: text.bytes() }, cap: 32)
 	mut i := 0
 	for {
 		line := stream.read_line() or {
-			assert err is io.Eof
+			assert err is Eof
 			break
 		}
 		assert i < want.len

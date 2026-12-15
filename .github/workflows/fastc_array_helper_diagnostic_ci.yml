@@ -29,10 +29,14 @@ jobs:
           mkdir -p "$root"
           failed=0
           for cc in gcc tcc; do
-            for test in vlib/v/tests/compiler_processes/fastc_nil_context_test.v vlib/v/gen/fastc/integer_variant_and_option_test.v vlib/v/gen/fastc/vox_constructs_test.v vlib/v/gen/fastc/main_type_capture_test.v vlib/v/gen/fastc/vox_review_test.v; do
+            for test in vlib/v/tests/compiler_processes/fastc_nil_context_test.v vlib/v/gen/fastc/backend_value_lifetime_test.v vlib/v/gen/fastc/integer_variant_and_option_test.v vlib/v/gen/fastc/vox_constructs_test.v vlib/v/gen/fastc/main_type_capture_test.v vlib/v/gen/fastc/vox_review_test.v; do
               label="$cc-$(basename "$test" .v)"
               rc=0
-              ./v -cc "$cc" -no-retry-compilation -silent "$test" >"$root/$label.log" 2>&1 || rc=$?
+              only_fn=
+              if [ "$test" = vlib/v/gen/fastc/backend_value_lifetime_test.v ]; then
+                only_fn=test_fastc_nil_uses_concrete_expected_types
+              fi
+              VTEST_ONLY_FN="$only_fn" ./v -cc "$cc" -no-retry-compilation -silent "$test" >"$root/$label.log" 2>&1 || rc=$?
               cat "$root/$label.log"
               printf '%s %s\n' "$label" "$rc" >>"$root/original-status.txt"
               if [ "$rc" -ne 0 ]; then failed=1; fi
@@ -112,10 +116,14 @@ jobs:
               fi
             done
           done
-          for test in vlib/v/tests/compiler_processes/fastc_nil_context_test.v vlib/v/gen/fastc/integer_variant_and_option_test.v vlib/v/gen/fastc/vox_constructs_test.v vlib/v/gen/fastc/main_type_capture_test.v vlib/v/gen/fastc/vox_review_test.v; do
+          for test in vlib/v/tests/compiler_processes/fastc_nil_context_test.v vlib/v/gen/fastc/backend_value_lifetime_test.v vlib/v/gen/fastc/integer_variant_and_option_test.v vlib/v/gen/fastc/vox_constructs_test.v vlib/v/gen/fastc/main_type_capture_test.v vlib/v/gen/fastc/vox_review_test.v; do
             rc=0
             label=$(basename "$test" .v)
-            ./v-diagnostic -silent "$test" >"$root/$label.instrumented.log" 2>&1 || rc=$?
+            only_fn=
+            if [ "$test" = vlib/v/gen/fastc/backend_value_lifetime_test.v ]; then
+              only_fn=test_fastc_nil_uses_concrete_expected_types
+            fi
+            VTEST_ONLY_FN="$only_fn" ./v-diagnostic -silent "$test" >"$root/$label.instrumented.log" 2>&1 || rc=$?
             cat "$root/$label.instrumented.log"
             printf '%s %s\n' "$label" "$rc" >>"$root/instrumented-status.txt"
             if [ "$rc" -ne 0 ]; then failed=1; fi
@@ -163,7 +171,7 @@ jobs:
             exit 1
           fi
           exit "$rc"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: fastc-array-helper-declarations
