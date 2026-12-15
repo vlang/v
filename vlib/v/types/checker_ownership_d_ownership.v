@@ -17947,13 +17947,29 @@ fn (tc &TypeChecker) ownership_standard_string_arg_is_borrowed(fn_name string, p
 		'os.win_volume_len', 'os.exists', 'os.is_file', 'os.is_dir', 'os.is_executable', 'os.mkdir',
 		'os.mkdir_all', 'os.file_ext', 'os.read_file', 'os.read_bytes', 'os.ls', 'os.real_path',
 		'os.walk', 'os.kind_of_existing_path', 'os.join_path', 'os.join_path_single',
-		'os.find_abs_path_of_executable', 'os.exists_in_system_path'] {
+		'os.find_abs_path_of_executable', 'os.exists_in_system_path', 'os.getenv', 'os.getenv_opt',
+		'os.setenv', 'os.unsetenv'] {
 		standard_module = 'os'
 	} else if fn_name in ['strconv.parse_uint', 'strconv.parse_int', 'strconv.common_parse_uint',
-		'strconv.common_parse_uint2', 'strconv.common_parse_int', 'strconv.atoi', 'strconv.atol'] {
+		'strconv.common_parse_uint2', 'strconv.common_parse_int', 'strconv.atoi', 'strconv.atol',
+		'strconv.atof64', 'strconv.atof_quick'] {
 		standard_module = 'strconv'
 	} else if fn_name in ['strings.Builder.write_string', 'strings.Builder.write_string2'] {
 		standard_module = 'strings'
+	} else if fn_name == 'md5.hexhash' {
+		standard_module = 'crypto/md5'
+	} else if fn_name == 'sha256.hexhash' {
+		standard_module = 'crypto/sha256'
+	} else if fn_name in ['html.escape', 'html.unescape'] {
+		standard_module = 'encoding/html'
+	} else if fn_name in ['time.parse', 'time.parse_duration', 'time.parse_format'] {
+		standard_module = 'time'
+	} else if fn_name == 'decimal.from_string' {
+		standard_module = 'math/decimal'
+	} else if fn_name == 'big.integer_from_string' {
+		standard_module = 'math/big'
+	} else if fn_name == 'csv.new_reader_from_file' && param_idx == 0 {
+		standard_module = 'encoding/csv'
 	} else if fn_name in ['net.parse_ip', 'net.parse_cidr'] && param_idx == 0 {
 		standard_module = 'net'
 	} else if fn_name == 'utf8.validate_str' {

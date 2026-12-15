@@ -1219,11 +1219,12 @@ fn test_a_server_child_answers_no_more_once_a_file_changes() {
 	p.wait()
 	assert p.code == 0
 	// No child outlives the server.
-	for _ in 0 .. 200 {
+	kept_gone_wait := time.new_stopwatch()
+	for kept_gone_wait.elapsed() < 2 * time.second {
 		if !os.exists('/proc/${kept}') {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert !os.exists('/proc/${kept}')
 }
@@ -1298,14 +1299,15 @@ fn test_a_server_child_answers_no_more_once_a_module_appears_at_the_project_root
 // after it, which is why the unguarded version failed to build off Linux.
 fn release_child(fifo string) {
 	$if linux {
-		for _ in 0 .. 500 {
+		fifo_wait := time.new_stopwatch()
+		for fifo_wait.elapsed() < 5 * time.second {
 			fd := C.open(&char(fifo.str), C.O_WRONLY | C.O_NONBLOCK)
 			if fd >= 0 {
 				C.write(fd, c'go', 2)
 				C.close(fd)
 				return
 			}
-			time.sleep(10 * time.millisecond)
+			time.sleep(time.millisecond)
 		}
 	}
 }
@@ -1336,11 +1338,12 @@ fn test_a_child_whose_server_ended_before_the_child_followed_it_ends() {
 	p.wait()
 	// Writing to the FIFO lets the child go on.
 	release_child(fifo)
-	for _ in 0 .. 1000 {
+	child_gone_wait := time.new_stopwatch()
+	for child_gone_wait.elapsed() < 10 * time.second {
 		if !os.exists('/proc/${child}') {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert !os.exists('/proc/${child}'), 'the child ${child} is still running'
 	mut printed := ''
@@ -2324,11 +2327,12 @@ fn test_a_server_keeps_the_children_of_the_last_versions_of_a_program() {
 	third, checked_third := server_check(mut p, 'v2')
 	assert third !in children
 	assert checked_third == expected[2]
-	for _ in 0 .. 200 {
+	gone_wait := time.new_stopwatch()
+	for gone_wait.elapsed() < 2 * time.second {
 		if !os.exists('/proc/${children[1]}') {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert !os.exists('/proc/${children[1]}')
 	os.write_file(path, versions[1])!

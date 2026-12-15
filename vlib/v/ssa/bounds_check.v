@@ -190,7 +190,7 @@ mut:
 	element_size ValueID
 }
 
-// Capture fields before evaluating the index, which can replace the array.
+// Capture fields before evaluating the index, which can replace the array or string.
 // Only the immediately preceding load is known to still match its storage.
 fn (mut b Builder) index_header(node &flat.Node, base ValueID, base_typ TypeID) IndexHeader {
 	mut header := IndexHeader{}
@@ -198,7 +198,7 @@ fn (mut b Builder) index_header(node &flat.Node, base ValueID, base_typ TypeID) 
 		return header
 	}
 	checked := b.index_needs_bounds_check(node)
-	direct := base_typ == b.array_type && b.m.target.arch == 'arm64'
+	direct := b.m.target.arch == 'arm64'
 	value := b.m.values[base]
 	if value.kind == .instruction && (checked || direct) {
 		instr := b.m.instrs[value.index]
@@ -211,9 +211,11 @@ fn (mut b Builder) index_header(node &flat.Node, base ValueID, base_typ TypeID) 
 				header.length = b.array_ptr_len(ptr)
 			}
 			if direct {
-				data_ptr := b.get_field_ptr(ptr, 'data')
+				data_ptr := b.get_field_ptr(ptr, if base_typ == b.str_type { 'str' } else { 'data' })
 				header.data = b.emit1(.load, b.m.type_store.get_ptr(b.i8_type), data_ptr)
-				header.element_size = b.block_load_array_int_field(b.cur_block, ptr, 5)
+				if base_typ == b.array_type {
+					header.element_size = b.block_load_array_int_field(b.cur_block, ptr, 5)
+				}
 			}
 			return header
 		}
