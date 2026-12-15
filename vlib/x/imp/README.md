@@ -55,9 +55,10 @@ ctx.flow()
 
 ## state directory
 Flow state lives under `.imp` by default. Set `ctx.cache_dir` to keep it
-elsewhere, or pass `--cache-dir=<path>` on the command line. The path is never
-an input to a flow, so changing it does not itself cause a rebuild; a fresh
-directory simply has no state and runs every flow once.
+elsewhere, or pass `--cache-dir=<path>` on the command line. Empty paths are rejected.
+Choose a dedicated directory. The input scan skips its entire contents, so using the
+project root would exclude source files from the scan. A fresh state directory has
+no cached digests or dirty markers.
 
 ## dependencies
 `imp.Dep{path: 'gen.txt'}` links the flow producing that path and makes the

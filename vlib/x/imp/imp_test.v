@@ -2820,3 +2820,29 @@ fn test_clean_removes_targets_added_later() {
 	assert !os.exists('bin') && !os.exists('dist') && os.exists('keep')
 	c.execute(['clean'])!
 }
+
+fn test_literal_context_uses_default_state_and_rejects_an_empty_path() {
+	sandbox('literal_context')
+	mut c := Context{}
+	c.add_flow(
+		id:    'build'
+		takes: ['.']
+		gives: ['out', 'log']
+		check: .hash
+		flow:  fn (_ Flow) ! {
+			os.write_file('out', 'built')!
+			mut log := os.open_append('log')!
+			defer { log.close() }
+			log.write_string('x')!
+		}
+	)
+	c.execute(['build'])!
+	c.execute(['build'])!
+	assert contents('log') == 'x'
+	assert os.exists(os.join_path('.imp', 'digest', 'build'))
+	c.execute(['build', '--cache-dir=']) or {
+		assert err.msg() == 'cache directory cannot be empty'
+		return
+	}
+	assert false, 'accepted empty state directory'
+}

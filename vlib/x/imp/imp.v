@@ -103,7 +103,7 @@ pub fn (f Flow) display_name() string {
 // Context holds the targets, flows and flags of a build script.
 pub struct Context {
 pub mut:
-	cache_dir string // where flow state is kept, relative to the working directory
+	cache_dir string = default_cache_dir // where flow state is kept, relative to the working directory
 mut:
 	targets  []string
 	flows    []Flow
@@ -115,9 +115,7 @@ mut:
 
 // new returns an empty build context.
 pub fn new() Context {
-	return Context{
-		cache_dir: '.imp'
-	}
+	return Context{}
 }
 
 // add_target registers a build product, for the auto flows to act on.
@@ -209,10 +207,13 @@ fn (mut c Context) execute(args []string) ! {
 	mut argv := []string{}
 	for arg in args {
 		if arg.starts_with('--cache-dir=') {
-			c.cache_dir = arg.all_after('--cache-dir=')
+			c.cache_dir = arg['--cache-dir='.len..]
 		} else {
 			argv << arg
 		}
+	}
+	if c.cache_dir == '' {
+		return error('cache directory cannot be empty')
 	}
 	if argv.len > 0 && argv[0] in ['help', '-h', '--help'] {
 		if !c.flows.any(it.id == 'help') {
