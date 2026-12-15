@@ -19,11 +19,19 @@ $if vrace ? {
 		vrace_thread_exit()
 	}
 
+	// vrace_test_word returns zeroed storage for the accesses of a test, which
+	// frees it. A local whose address a `spawn` argument takes would move to the
+	// heap as well, but nothing would free it in this `-gc none` test.
+	fn vrace_test_word() voidptr {
+		return unsafe { vcalloc(8) }
+	}
+
 	fn test_vrace_reports_unsynchronised_writes() {
 		vrace_reset()
-		mut value := u64(0)
-		vrace_write(&value)
-		t := spawn vrace_test_access(&value, true)
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
+		vrace_write(value)
+		t := spawn vrace_test_access(value, true)
 		t.wait()
 		assert vrace_report_count() == 1
 		assert !vrace_capacity_exceeded()
@@ -31,40 +39,46 @@ $if vrace ? {
 
 	fn test_vrace_reports_read_write_conflict() {
 		vrace_reset()
-		mut value := u64(0)
-		vrace_read(&value)
-		t := spawn vrace_test_access(&value, true)
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
+		vrace_read(value)
+		t := spawn vrace_test_access(value, true)
 		t.wait()
 		assert vrace_report_count() == 1
 	}
 
 	fn test_vrace_concurrent_reads_are_quiet() {
 		vrace_reset()
-		mut value := u64(0)
-		vrace_read(&value)
-		t := spawn vrace_test_access(&value, false)
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
+		vrace_read(value)
+		t := spawn vrace_test_access(value, false)
 		t.wait()
 		assert vrace_report_count() == 0
 	}
 
 	fn test_vrace_release_acquire_orders_accesses() {
 		vrace_reset()
-		mut value := u64(0)
-		mut token := u8(0)
-		vrace_write(&value)
-		vrace_release(&token)
-		t := spawn vrace_test_acquire_write(&value, &token)
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
+		token := vrace_test_word()
+		defer { unsafe { free(token) } }
+		vrace_write(value)
+		vrace_release(token)
+		t := spawn vrace_test_acquire_write(value, token)
 		t.wait()
 		assert vrace_report_count() == 0
 	}
 
 	fn test_vrace_adjacent_tokens_do_not_share_an_edge() {
 		vrace_reset()
-		mut value := u64(0)
-		mut tokens := [2]u8{}
-		vrace_write(&value)
-		vrace_release(&tokens[0])
-		t := spawn vrace_test_acquire_write(&value, &tokens[1])
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
+		tokens := vrace_test_word()
+		defer { unsafe { free(tokens) } }
+		vrace_write(value)
+		vrace_release(tokens)
+		t := spawn vrace_test_acquire_write(value, unsafe { &u8(tokens) + 1 })
 		t.wait()
 		assert vrace_report_count() == 1
 	}
@@ -82,43 +96,47 @@ $if vrace ? {
 
 	fn test_vrace_empty_ranges_do_not_record_accesses() {
 		vrace_reset()
-		mut value := u64(0)
-		vrace_writerange(&value, 0)
-		vrace_writerange(&value, -1)
-		t := spawn vrace_test_access(&value, false)
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
+		vrace_writerange(value, 0)
+		vrace_writerange(value, -1)
+		t := spawn vrace_test_access(value, false)
 		t.wait()
 		assert vrace_report_count() == 0
 	}
 
 	fn test_vrace_suppression_preserves_access_history() {
 		vrace_reset()
-		mut value := u64(0)
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
 		vrace_disable()
-		vrace_write(&value)
-		t := spawn vrace_test_access(&value, true)
+		vrace_write(value)
+		t := spawn vrace_test_access(value, true)
 		t.wait()
 		assert vrace_report_count() == 0
 		vrace_enable()
-		vrace_read(&value)
+		vrace_read(value)
 		assert vrace_report_count() == 1
 	}
 
 	fn test_vrace_retired_identity_does_not_inherit_history() {
 		vrace_reset()
-		mut value := u64(0)
-		vrace_write(&value)
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
+		vrace_write(value)
 		vrace_thread_exit()
 		// Model a new thread lifetime with the same operating-system ID.
-		vrace_read(&value)
+		vrace_read(value)
 		assert vrace_report_count() == 1
 	}
 
 	fn test_vrace_reports_exhausted_thread_capacity() {
 		vrace_reset()
-		mut value := u64(0)
-		vrace_read(&value)
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
+		vrace_read(value)
 		for _ in 0 .. vrace_max_threads {
-			t := spawn vrace_test_access(&value, false)
+			t := spawn vrace_test_access(value, false)
 			t.wait()
 		}
 		assert vrace_capacity_exceeded()
@@ -132,9 +150,10 @@ $if vrace ? {
 		vrace_reset()
 		vrace_disable()
 		vrace_reset()
-		mut value := u64(0)
-		vrace_write(&value)
-		t := spawn vrace_test_access(&value, true)
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
+		vrace_write(value)
+		t := spawn vrace_test_access(value, true)
 		t.wait()
 		assert vrace_report_count() == 1
 	}

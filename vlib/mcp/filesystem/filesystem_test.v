@@ -15,12 +15,14 @@ fn text_of(result mcp.ToolResult) string {
 	return blocks.map(it.text).join('')
 }
 
-// fixture_root creates an empty, unique directory for one test.
+// fixture_root creates an empty, unique directory for one test and returns its real path.
+// The provider resolves its root (macOS's /tmp is a link to /private/tmp), so URIs and
+// paths built from the fixture must use the resolved path to match the provider's.
 fn fixture_root(name string) !string {
 	root := os.join_path(os.vtmp_dir(), 'mcp_filesystem_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
-	return root
+	return os.real_path(root)
 }
 
 fn test_reads_listing_and_info() ! {

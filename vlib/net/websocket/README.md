@@ -71,6 +71,8 @@ socket to wake the reader. The listener then closes the descriptor, releases TLS
 fragment state, and emits the close event. Join the listener before reconnecting or
 disposing the client. Closing a client without a running listener performs cleanup
 synchronously. Pending frame writes finish before the socket is released.
+Winsock does not wake a blocked wait when another thread shuts the socket down, so on
+Windows a plain socket reader rechecks for `close()` every 100 ms while it waits.
 
 Plain `ws://` clients and accepted server connections do not create TLS contexts.
 Only `wss://` clients allocate them, including the fresh context retained for reconnection
