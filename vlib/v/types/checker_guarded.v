@@ -189,44 +189,47 @@ fn (tc &TypeChecker) guarded_lock_held(key string) bool {
 	return (tc.fn_context.held_mutex_locks[key] or { 0 }) > 0
 }
 
-// guarded_lock_key_depends_on reports whether the textual lock identity
-// `key` mentions `name` as a path segment: `stores[idx]` depends on both
-// `stores` and `idx`, while `idx2` does not depend on `idx`. The owner
-// storage suffix (after the separator) is not a source path and is ignored.
-fn guarded_lock_key_depends_on(name string, key string) bool {
-	if name.len == 0 || key.len == 0 {
-		return false
-	}
-	mut textual := key
-	if i := textual.index('\x00') {
-		textual = textual[..i]
-	}
-	for part in textual.split('[') {
-		for seg in part.split('.') {
-			for token in seg.split(']') {
-				if token == name {
-					return true
-				}
-			}
-		}
-	}
-	return false
+// A direct write can replace the lock owner. A mutable call on the owner
+// can update guarded data without changing the owner, so only invalidate
+// indices for calls. For example, advance(mut idx) may change idx.value in
+// stores[idx.value].mu, while stores[idx.value].put() keeps its own lock.
+fn (mut tc TypeChecker) invalidate_guarded_locks_for_write(id flat.NodeId) {
+	tc.invalidate_guarded_lock_paths(tc.expr_key(id), false)
 }
 
-// invalidate_guarded_locks_for_rebinding drops held-mutex facts whose
-// identity mentions the rebound variable `name`. A textual path plus its
-// scope owner does not establish a stable object identity when an index is
-// mutable: after `idx = 1`, `stores[idx].mu` names a different mutex than
-// the one the earlier `stores[idx].mu.lock()` acquired.
-fn (mut tc TypeChecker) invalidate_guarded_locks_for_rebinding(name string) {
-	if name.len == 0 || tc.fn_context.held_mutex_locks.len == 0 {
+fn (mut tc TypeChecker) invalidate_guarded_lock_paths(path string, indices_only bool) {
+	if path == '' || path == '_' {
 		return
 	}
 	for key in tc.fn_context.held_mutex_locks.keys() {
-		if guarded_lock_key_depends_on(name, key) {
+		text := key.all_before('\x00')
+		mut changed := !indices_only && write_key_invalidates_key(path, text)
+		mut start := 0
+		for !changed {
+			open := text.index_after('[', start) or { break }
+			start = open + 1
+			index := text[start..].all_before(']').trim_space()
+			changed = write_key_invalidates_key(path, index)
+		}
+		if changed {
 			tc.fn_context.held_mutex_locks.delete(key)
 			tc.fn_context.held_mutex_modes.delete(key)
 		}
+	}
+}
+
+fn (mut tc TypeChecker) invalidate_guarded_indices_after_call(node flat.Node, info CallInfo) {
+	if info.has_receiver && info.params.len > 0 {
+		if callee := tc.nonempty_child_of_kind(&node, 0, .selector) {
+			if tc.type_has_mut_receiver_method(info.params[0], callee.value) {
+				tc.invalidate_guarded_lock_paths(tc.expr_key(tc.a.child(callee, 0)), true)
+			}
+		}
+	}
+	for i in 1 + info.arg_offset .. node.children_count {
+		arg := tc.call_arg_value(tc.a.child(&node, i))
+		path := tc.expr_mut_arg_key(arg) or { continue }
+		tc.invalidate_guarded_lock_paths(path, true)
 	}
 }
 
@@ -494,6 +497,11 @@ fn (mut tc TypeChecker) push_held_mutex_lock(key string, mode u8) {
 	if key.len == 0 {
 		return
 	}
+	// Empty snapshots share their maps. Detach both before the first write.
+	if tc.fn_context.held_mutex_locks.len == 0 {
+		tc.fn_context.held_mutex_locks = map[string]int{}
+		tc.fn_context.held_mutex_modes = map[string][]u8{}
+	}
 	tc.fn_context.held_mutex_locks[key]++
 	mut modes := (tc.fn_context.held_mutex_modes[key] or { []u8{} }).clone()
 	modes << mode
@@ -545,15 +553,21 @@ fn (tc &TypeChecker) guarded_write_lock_held(key string) bool {
 	return false
 }
 
-// snapshot_held_mutex_locks clones the current held-mutex facts so an `if`
-// branch or a `defer` body can be checked without leaking its acquisitions.
+// snapshot_held_mutex_locks shares empty maps until push_held_mutex_lock
+// records a lock. Most branches and deferred bodies have no held mutexes.
 fn (tc &TypeChecker) snapshot_held_mutex_locks() (map[string]int, map[string][]u8) {
+	if tc.fn_context.held_mutex_locks.len == 0 {
+		return tc.fn_context.held_mutex_locks, tc.fn_context.held_mutex_modes
+	}
 	return tc.fn_context.held_mutex_locks.clone(), tc.fn_context.held_mutex_modes.clone()
 }
 
 // restore_held_mutex_locks replaces the current held-mutex facts with a
 // snapshot taken before a branch or a `defer` body.
 fn (mut tc TypeChecker) restore_held_mutex_locks(locks map[string]int, modes map[string][]u8) {
+	if locks.len == 0 && tc.fn_context.held_mutex_locks.len == 0 {
+		return
+	}
 	tc.fn_context.held_mutex_locks = locks.clone()
 	tc.fn_context.held_mutex_modes = modes.clone()
 }
@@ -563,6 +577,11 @@ fn (mut tc TypeChecker) restore_held_mutex_locks(locks map[string]int, modes map
 // a surviving read guard still allows reads but rejects writes fail-closed.
 fn (mut tc TypeChecker) intersect_held_mutex_locks(a_locks map[string]int, a_modes map[string][]u8,
 	b_locks map[string]int, b_modes map[string][]u8) {
+	if a_locks.len == 0 || b_locks.len == 0 {
+		tc.fn_context.held_mutex_locks.clear()
+		tc.fn_context.held_mutex_modes.clear()
+		return
+	}
 	mut merged_locks := map[string]int{}
 	mut merged_modes := map[string][]u8{}
 	for key, a_count in a_locks {

@@ -183,30 +183,50 @@ fn (mut b Builder) emit_fixed_array_bounds_check(node &flat.Node, index ValueID,
 	b.emit_index_bounds_check(index, length, .fixed_array)
 }
 
-// index_bounds_len returns the `len` of the array or string value `base` when
-// its index `node` is checked. It is read before the index is evaluated, from
-// the same snapshot as the value that the element is read from.
-fn (mut b Builder) index_bounds_len(node &flat.Node, base ValueID, base_typ TypeID) ?ValueID {
-	if (base_typ != b.array_type && base_typ != b.str_type) || !b.index_needs_bounds_check(node) {
-		return none
+struct IndexHeader {
+mut:
+	length       ?ValueID
+	data         ValueID
+	element_size ValueID
+}
+
+// Capture fields before evaluating the index, which can replace the array or string.
+// Only the immediately preceding load is known to still match its storage.
+fn (mut b Builder) index_header(node &flat.Node, base ValueID, base_typ TypeID) IndexHeader {
+	mut header := IndexHeader{}
+	if base_typ != b.array_type && base_typ != b.str_type {
+		return header
 	}
-	// A value loaded by the last instruction still has its `len` in that storage:
-	// read the field from there instead of spilling the whole header to a slot.
+	checked := b.index_needs_bounds_check(node)
+	direct := b.m.target.arch == 'arm64'
 	value := b.m.values[base]
-	if value.kind == .instruction {
+	if value.kind == .instruction && (checked || direct) {
 		instr := b.m.instrs[value.index]
 		block := b.m.blocks[b.cur_block]
 		if instr.op == .load && instr.operands.len == 1 && block.instrs.len > 0
 			&& block.instrs.last() == base
 			&& b.value_type(instr.operands[0]) == b.m.type_store.get_ptr(base_typ) {
-			return b.array_ptr_len(instr.operands[0])
+			ptr := instr.operands[0]
+			if checked {
+				header.length = b.array_ptr_len(ptr)
+			}
+			if direct {
+				data_ptr := b.get_field_ptr(ptr, if base_typ == b.str_type { 'str' } else { 'data' })
+				header.data = b.emit1(.load, b.m.type_store.get_ptr(b.i8_type), data_ptr)
+				if base_typ == b.array_type {
+					header.element_size = b.block_load_array_int_field(b.cur_block, ptr, 5)
+				}
+			}
+			return header
 		}
 	}
-	return b.load_struct_field_from_value(base, base_typ, 'len')
+	if checked {
+		header.length = b.load_struct_field_from_value(base, base_typ, 'len')
+	}
+	return header
 }
 
-// emit_array_value_bounds_check checks `index` against `length`, the result of
-// index_bounds_len, when the index is checked.
+// emit_array_value_bounds_check checks the index when a length was captured.
 fn (mut b Builder) emit_array_value_bounds_check(length ?ValueID, index ValueID, kind IndexCheckKind) {
 	if len_value := length {
 		b.emit_index_bounds_check(index, len_value, kind)

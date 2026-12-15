@@ -118,6 +118,41 @@ An initializer that reads a constant or enum member computed from a C value is n
 whole; only the `$comptime(...)` expressions inside it are. Functions called during evaluation
 cannot read C values.
 
+## Returning a type
+
+An `@[comptime]` function can declare `type` as its return type. Return a type name from each
+branch. Use `$comptime(...)` where a declaration needs a type, including an alias, a struct
+field, a parameter, or a function result. All arguments must be known at compile time.
+
+```v
+@[comptime]
+fn word(bits int) type {
+	if bits <= 32 {
+		return u32
+	}
+	return u64
+}
+
+type Word = $comptime(word(32))
+
+struct Packet {
+	data $comptime(word(64))
+}
+
+fn widen(x $comptime(word(32))) $comptime(word(64)) {
+	return u64(x)
+}
+
+fn main() {
+	p := Packet{ data: widen(u32(42)) }
+	assert typeof(p.data).name == 'u64'
+	assert sizeof(Word) == 4
+}
+```
+
+The compiler resolves each call separately. `Word` follows the usual rules for a V type alias.
+A function returning `type` cannot be called at runtime.
+
 ## Constructing data
 
 Compile-time functions can build arrays, maps, and structs using normal V statements. The result

@@ -1,0 +1,28 @@
+vlib/v/checker/tests/guarded_by_index_mutation_err.vv:37:22: error: `h.stores[idx.value].value` is guarded by `mu` and needs explicit lock `h.stores[idx.value].mu`
+   35 |     h.stores[idx.value].value = 1
+   36 |     advance(mut idx)
+   37 |     h.stores[idx.value].value = 2
+      |                         ~~~~~
+   38 |     h.stores[0].mu.unlock()
+   39 |
+vlib/v/checker/tests/guarded_by_index_mutation_err.vv:43:22: error: `h.stores[idx.value].value` is guarded by `mu` and needs explicit lock `h.stores[idx.value].mu`
+   41 |     h.stores[idx.value].mu.lock()
+   42 |     idx.step()
+   43 |     h.stores[idx.value].value = 3
+      |                         ~~~~~
+   44 |     h.stores[0].mu.unlock()
+   45 |
+vlib/v/checker/tests/guarded_by_index_mutation_err.vv:49:22: error: `h.stores[idx.value].value` is guarded by `mu` and needs explicit lock `h.stores[idx.value].mu`
+   47 |     h.stores[idx.value].mu.lock()
+   48 |     idx.value++
+   49 |     h.stores[idx.value].value = 4
+      |                         ~~~~~
+   50 |     h.stores[0].mu.unlock()
+   51 |
+vlib/v/checker/tests/guarded_by_index_mutation_err.vv:55:22: error: `h.stores[idx.value].value` is guarded by `mu` and needs explicit lock `h.stores[idx.value].mu`
+   53 |     h.stores[idx.value].mu.lock()
+   54 |     idx.value = 1
+   55 |     h.stores[idx.value].value = 5
+      |                         ~~~~~
+   56 |     h.stores[0].mu.unlock()
+   57 | }

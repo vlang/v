@@ -275,8 +275,7 @@ fn (tc &TypeChecker) const_int_certainly_evaluated(id flat.NodeId) bool {
 				if decl.op in [.logical_and, .logical_or] || decl.value == 'static' {
 					return false
 				}
-				for i in 0 .. decl.children_count {
-					other := tc.a.child(decl, i)
+				for other in tc.a.children_of(decl) {
 					if other != child && !tc.const_int_plain(other, mut plain) {
 						return false
 					}
@@ -339,16 +338,10 @@ fn (tc &TypeChecker) const_int_sure(id flat.NodeId, names bool, file string, dir
 			}
 		}
 		.paren {
-			if node.children_count == 0 {
-				return none
-			}
-			return tc.const_int_sure(tc.a.child(node, 0), names, file, direct, mut budget)
+			return tc.const_int_sure(tc.first_child_id(node)?, names, file, direct, mut budget)
 		}
 		.cast_expr {
-			if node.children_count == 0 {
-				return none
-			}
-			inner := tc.const_int_sure(tc.a.child(node, 0), names, file, direct, mut budget)?
+			inner := tc.const_int_sure(tc.first_child_id(node)?, names, file, direct, mut budget)?
 			name := node.value_text()
 			if name in ['i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32', 'u64'] {
 				return const_int_val(inner.value, name[1..].int(), name[0] == `u`, false)
@@ -534,10 +527,7 @@ fn (tc &TypeChecker) const_int_leaf(id flat.NodeId) bool {
 				return node.children_count == 1 && tc.a.child_node(node, 0).kind == .ident
 			}
 			.paren, .cast_expr {
-				if node.children_count == 0 {
-					return false
-				}
-				inner = tc.a.child(node, 0)
+				inner = tc.first_child_id(node) or { return false }
 			}
 			else {
 				return false
@@ -569,7 +559,7 @@ fn (tc &TypeChecker) const_int_shape(id flat.NodeId, budget int) int {
 			return 0
 		}
 		if owner := tc.cur_scope.lookup_owner_id(base.name_id()) {
-			if !tc.binding_owner_is_file_scope(owner) {
+			if !tc.binding_owner_is_global(owner) {
 				return 0
 			}
 		}

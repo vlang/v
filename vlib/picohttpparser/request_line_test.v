@@ -82,9 +82,11 @@ const request_line_cases = [
 	},
 ]
 
+// test_parse_request_path_table checks the method, path, and result for each request line.
 pub fn test_parse_request_path_table() {
+	blank := Request{}
 	for c in request_line_cases {
-		mut r := Request{}
+		mut r := blank
 		mut got_err := ''
 		mut n := r.parse_request_path(c.input) or {
 			got_err = err.msg()
@@ -100,9 +102,11 @@ pub fn test_parse_request_path_table() {
 	}
 }
 
+// test_parse_request_path_rejects_control_characters checks control bytes in the method and path.
 pub fn test_parse_request_path_rejects_control_characters() {
-	for raw in ['GE\x01T /a HTTP/1.1\r\n\r\n', 'GET /a\x7fb HTTP/1.1\r\n\r\n'] {
-		mut r := Request{}
+	blank := Request{}
+	for raw in ['GE\x01T /a HTTP/1.1\r\n\r\n', 'GET /a\x7fb HTTP/1.1\r\n\r\n']! {
+		mut r := blank
 		mut got_err := ''
 		r.parse_request_path(raw) or { got_err = err.msg() }
 		assert got_err != '', 'expected a parse error for "${raw}"'
@@ -162,13 +166,15 @@ pub fn test_pipeline_single_request_sets_prev_len() {
 }
 
 fn test_pipeline_delimiter_bounds_at_all_alignments() {
+	blank := Request{}
 	for offset in 0 .. 4 {
-		for suffix in ['', '\r', '\r\n', '\r\n\r', '\r\n\r\n'] {
+		padding := 'x'.repeat(offset)
+		for suffix in ['', '\r', '\r\n', '\r\n\r', '\r\n\r\n']! {
 			request := 'GET /aligned HTTP/1.1\r\nX: value' + suffix
-			buffer := ('x'.repeat(offset) + request + '\r\n\r\n').bytes()
+			buffer := (padding + request + '\r\n\r\n').bytes()
 			// A delimiter beyond the string's declared end must not complete it.
 			input := unsafe { tos(&buffer[offset], request.len) }
-			mut r := Request{}
+			mut r := blank
 			mut parse_error := ''
 			n := r.parse_request_path_pipeline(input) or {
 				parse_error = err.msg()

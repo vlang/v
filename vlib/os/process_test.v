@@ -100,7 +100,7 @@ fn run_process_io_fixture(name string) bool {
 	return true
 }
 
-const echo_wait_timeout = 5 // seconds
+const echo_wait_timeout = 5 * time.second
 
 fn testsuite_begin() {
 	// Copies of the test binary use the filename to select an I/O fixture
@@ -455,7 +455,7 @@ fn test_run() {
 
 	p.stdin_write('continue\n')
 	sw := time.new_stopwatch()
-	for p.is_alive() && sw.elapsed() < echo_wait_timeout * time.second {
+	for p.is_alive() && sw.elapsed() < echo_wait_timeout {
 		$if trace_process_output ? {
 			os.system_args(['ps', '-opid=', '-oppid=', '-ouser=', '-onice=', '-of=', '-ovsz=',
 				'-orss=', '-otime=', '-oargs=', '-p', '${p.pid}'])
@@ -509,19 +509,16 @@ fn test_slurping_output() {
 fn echo(mut p os.Process, echo_string string) {
 	// append `\n`, as `echo.exe` use `read_line()`
 	p.stdin_write(echo_string + '\n')
-	mut got_echo_back := false
+	timer := time.new_stopwatch()
 	mut echo_back := ''
-	mut timeout := 0
-	for p.is_alive() && timeout < echo_wait_timeout * 1000 / 50 {
-		echo_back = p.stdout_read()
-		if echo_back.len > 0 {
-			got_echo_back = true
+	for p.is_alive() && timer.elapsed() < echo_wait_timeout {
+		echo_back += p.stdout_read()
+		if echo_back.ends_with('\n') {
 			break
 		}
-		time.sleep(50 * time.millisecond)
-		timeout++
+		time.sleep(time.millisecond)
 	}
-	assert got_echo_back
+	assert echo_back.ends_with('\n'), echo_back
 	assert echo_back.trim_space() == echo_string.trim_space()
 }
 
@@ -620,19 +617,18 @@ fn test_pipe_read_while_process_is_alive() {
 	defer { p.close() }
 	mut stdout_output := ''
 	mut stderr_output := ''
-	mut timeout := 0
-	for p.is_alive() && timeout < echo_wait_timeout * 1000 / 20 {
+	timer := time.new_stopwatch()
+	for p.is_alive() && timer.elapsed() < echo_wait_timeout {
 		if out := p.pipe_read(.stdout) {
 			stdout_output += out
 		}
 		if err := p.pipe_read(.stderr) {
 			stderr_output += err
 		}
-		if stdout_output.len > 0 && stderr_output.len > 0 {
+		if stdout_output.contains('stdout, start') && stderr_output.contains('stderr, start') {
 			break
 		}
-		time.sleep(20 * time.millisecond)
-		timeout++
+		time.sleep(time.millisecond)
 	}
 	assert p.is_alive(), 'child must stay alive until the pipe reads finish'
 	assert stdout_output.contains('stdout, start'), stdout_output

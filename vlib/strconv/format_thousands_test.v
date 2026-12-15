@@ -95,7 +95,7 @@ fn test_format_thousands_float_non_finite() {
 	// gives '+inf'/'-inf'/'nan'; on the JS backend it gives
 	// 'Infinity'/'-Infinity'/'NaN'. Either way, format_thousands() must
 	// leave it exactly as `value.str()` produced it.
-	for value in [math.inf(1), math.inf(-1), math.nan()] {
+	for value in [math.inf(1), math.inf(-1), math.nan()]! {
 		assert format_thousands(value, ',') == value.str()
 	}
 }

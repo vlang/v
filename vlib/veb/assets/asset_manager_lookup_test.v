@@ -10,39 +10,26 @@
 import os
 import veb.assets
 
-const base_cache_dir = os.join_path(os.vtmp_dir(), 'veb_assets_lookup_test_${os.getpid()}')
+const lookup_dir = os.join_path(os.vtmp_dir(), 'veb_assets_lookup_test_${os.getpid()}')
+const lookup_css = os.join_path(lookup_dir, 'in.css')
+const lookup_js = os.join_path(lookup_dir, 'in.js')
 
 fn testsuite_begin() {
-	os.mkdir_all(base_cache_dir) or { panic(err) }
+	os.mkdir_all(lookup_dir) or { panic(err) }
+	os.write_file(lookup_css, '.a { color: red; }') or { panic(err) }
+	os.write_file(lookup_js, 'var a = 1;') or { panic(err) }
 }
 
 fn testsuite_end() {
-	os.rmdir_all(base_cache_dir) or {}
+	os.rmdir_all(lookup_dir) or {}
 }
 
-// unique_dir returns a cache directory owned by one test, so a stray file from
-// another test cannot be mistaken for this one's.
-fn unique_dir(name string) string {
-	dir := os.join_path(base_cache_dir, name)
-	os.rmdir_all(dir) or {}
-	return dir
-}
-
-// manager_with writes `css` and `js` fixtures into a fresh cache directory and
-// registers both, returning the asset manager and the two source paths.
-fn manager_with(name string) !(assets.AssetManager, string, string) {
-	dir := unique_dir(name)
-	os.mkdir_all(dir) or { panic(err) }
-	css_path := os.join_path(dir, 'in.css')
-	os.write_file(css_path, '.a { color: red; }') or { panic(err) }
-	js_path := os.join_path(dir, 'in.js')
-	os.write_file(js_path, 'var a = 1;') or { panic(err) }
-	mut am := assets.AssetManager{
-		cache_dir: dir
-	}
-	am.add(.css, css_path, 'a.css')!
-	am.add(.js, js_path, 'a.js')!
-	return am, css_path, js_path
+// Without minification, each manager can register the same read-only sources.
+fn lookup_manager() !assets.AssetManager {
+	mut am := assets.AssetManager{ cache_dir: lookup_dir }
+	am.add(.css, lookup_css, 'a.css')!
+	am.add(.js, lookup_js, 'a.js')!
+	return am
 }
 
 // ---------------------------------------------------------------------
@@ -50,13 +37,13 @@ fn manager_with(name string) !(assets.AssetManager, string, string) {
 // ---------------------------------------------------------------------
 
 fn test_exists_finds_a_registered_include_name() {
-	am, _, _ := manager_with('test_exists')!
+	am := lookup_manager()!
 	assert am.exists(.css, 'a.css') == true
 	assert am.exists(.js, 'a.js') == true
 }
 
 fn test_exists_rejects_an_unregistered_include_name() {
-	am, _, _ := manager_with('test_exists_missing')!
+	am := lookup_manager()!
 	assert am.exists(.css, 'a.js') == false
 	assert am.exists(.js, 'a.css') == false
 	assert am.exists(.css, 'not-registered.css') == false
@@ -64,7 +51,7 @@ fn test_exists_rejects_an_unregistered_include_name() {
 }
 
 fn test_exists_is_keyed_by_asset_type() {
-	am, _, _ := manager_with('test_exists_type')!
+	am := lookup_manager()!
 	// The same include name under a different type is a different asset.
 	assert am.exists(.css, 'a.css') == true
 	assert am.exists(.js, 'a.css') == false
@@ -82,7 +69,7 @@ fn test_exists_is_keyed_by_asset_type() {
 // ---------------------------------------------------------------------
 
 fn test_get_assets_returns_only_the_requested_type() {
-	am, css_path, js_path := manager_with('test_get_assets')!
+	am := lookup_manager()!
 	css_assets := am.get_assets(.css)
 	assert css_assets.len == 1
 	assert css_assets[0].include_name == 'a.css'
@@ -91,12 +78,12 @@ fn test_get_assets_returns_only_the_requested_type() {
 	assert js_assets[0].include_name == 'a.js'
 	// Without `minify` set, `add` registers the path it was given, so the
 	// cache directory is not involved at all.
-	assert css_assets[0].file_path == css_path
-	assert js_assets[0].file_path == js_path
+	assert css_assets[0].file_path == lookup_css
+	assert js_assets[0].file_path == lookup_js
 }
 
 fn test_get_assets_of_all_is_css_then_js() {
-	am, _, _ := manager_with('test_get_assets_all')!
+	am := lookup_manager()!
 	every := am.get_assets(.all)
 	assert every.len == 2
 	assert every[0].kind == .css
