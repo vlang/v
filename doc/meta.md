@@ -380,5 +380,5 @@ The integration suites cover execution, diagnostics, and comparisons with runtim
 
 ```sh
 v vlib/v/compiler_tests/meta_test.v
-v vlib/v/tests/failing_tests_and_meta_review_test.v
+v vlib/v/tests/android_eval_failing_tests_and_meta_review_test.v
 ```

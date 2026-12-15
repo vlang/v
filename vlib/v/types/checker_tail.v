@@ -5752,6 +5752,11 @@ struct GenericCompileErrorInstantiation {
 fn (mut tc TypeChecker) check_instantiated_generic_diagnostics(call_id flat.NodeId, call flat.Node, info CallInfo) {
 	mut instantiation := tc.generic_compile_error_instantiation(call, info) or { return }
 	error_count := tc.errors.len
+	$if ownership ? {
+		if tc.ownership_checks_threads() && !tc.ownership_file_keeps_value_semantics(instantiation.decl_file) {
+			tc.ownership_check_generic_threads(call_id, info, instantiation)
+		}
+	}
 	tc.check_instantiated_generic_as_casts(info, instantiation)
 	for index in 1 .. 5 {
 		if tc.errors.len != error_count {
@@ -14616,6 +14621,11 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			if channel_param is Pointer {
 				expected_base := *channel_param.base_type
 				push := channel_method == .try_push
+				$if ownership ? {
+					if push && tc.ownership_checks_threads() {
+						tc.ownership_require_thread_type(arg_id, expected_base, .send, 'channel send')
+					}
+				}
 				keep_pointer := if push {
 					tc.type_compatible(channel_arg, expected_base)
 				} else {
