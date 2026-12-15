@@ -4,9 +4,9 @@ module c
 // freestanding executables. `_start` is the real ELF entry: it hands the
 // initial stack to the V bare runtime and then calls the generated `main`.
 struct StartupTemplate {
-	os    string
-	arch  string
-	guard string
+	os     string
+	arch   string
+	guard  string
 	c_text string
 }
 
@@ -16,57 +16,63 @@ struct StartupTemplate {
 fn startup_templates() []StartupTemplate {
 	return [
 		StartupTemplate{
-			os: 'linux'
-			arch: 'amd64'
-			guard: 'defined(__linux__) && defined(__x86_64__)'
+			os:     'linux'
+			arch:   'amd64'
+			guard:  'defined(__linux__) && defined(__x86_64__)'
 			c_text: startup_linux_amd64()
 		},
 		StartupTemplate{
-			os: 'linux'
-			arch: 'arm64'
-			guard: 'defined(__linux__) && defined(__aarch64__)'
+			os:     'linux'
+			arch:   'arm64'
+			guard:  'defined(__linux__) && defined(__aarch64__)'
 			c_text: startup_linux_arm64()
 		},
 		StartupTemplate{
-			os: 'freebsd'
-			arch: 'amd64'
-			guard: 'defined(__FreeBSD__) && defined(__x86_64__)'
+			os:     'linux'
+			arch:   'x86'
+			guard:  'defined(__linux__) && defined(__i386__)'
+			c_text: startup_linux_i386()
+		},
+		StartupTemplate{
+			os:     'freebsd'
+			arch:   'amd64'
+			guard:  'defined(__FreeBSD__) && defined(__x86_64__)'
 			c_text: startup_freebsd_amd64()
 		},
 		StartupTemplate{
-			os: 'freebsd'
-			arch: 'arm64'
-			guard: 'defined(__FreeBSD__) && defined(__aarch64__)'
+			os:     'freebsd'
+			arch:   'arm64'
+			guard:  'defined(__FreeBSD__) && defined(__aarch64__)'
 			c_text: startup_freebsd_arm64()
 		},
 		StartupTemplate{
-			os: 'netbsd'
-			arch: 'amd64'
-			guard: 'defined(__NetBSD__) && defined(__x86_64__)'
+			os:     'netbsd'
+			arch:   'amd64'
+			guard:  'defined(__NetBSD__) && defined(__x86_64__)'
 			c_text: startup_netbsd_amd64()
 		},
 		StartupTemplate{
-			os: 'netbsd'
-			arch: 'arm64'
-			guard: 'defined(__NetBSD__) && defined(__aarch64__)'
+			os:     'netbsd'
+			arch:   'arm64'
+			guard:  'defined(__NetBSD__) && defined(__aarch64__)'
 			c_text: startup_netbsd_arm64()
 		},
 		StartupTemplate{
-			os: 'dragonfly'
-			arch: 'amd64'
-			guard: 'defined(__DragonFly__) && defined(__x86_64__)'
+			os:     'dragonfly'
+			arch:   'amd64'
+			guard:  'defined(__DragonFly__) && defined(__x86_64__)'
 			c_text: startup_dragonfly_amd64()
 		},
 		StartupTemplate{
-			os: 'solaris'
-			arch: 'amd64'
-			guard: 'defined(__sun) && defined(__x86_64__)'
+			os:     'solaris'
+			arch:   'amd64'
+			guard:  'defined(__sun) && defined(__x86_64__)'
 			c_text: startup_solaris_amd64()
 		},
 		StartupTemplate{
-			os: 'macos'
-			arch: 'amd64'
-			guard: 'defined(__APPLE__) && defined(__x86_64__)'
+			os:     'macos'
+			arch:   'amd64'
+			guard:  'defined(__APPLE__) && defined(__x86_64__)'
 			c_text: startup_macos_amd64()
 		},
 	]
@@ -126,6 +132,28 @@ fn startup_linux_arm64() string {
 	"mov x0, x19\n\t"
 	"mov x8, #94\n\t"
 	"svc #0\n\t"
+	".popsection\n\t"
+);'
+}
+
+// startup_linux_i386 returns the 32-bit ELF entry for Linux i386: argc is at
+// the initial stack pointer, argv follows it, and cdecl passes both to main.
+fn startup_linux_i386() string {
+	return r'__asm__ (
+	".pushsection .text\n\t"
+	".globl _start\n\t"
+	"_start:\n\t"
+	"xor %ebp, %ebp\n\t"
+	"mov (%esp), %eax\n\t"
+	"lea 4(%esp), %edx\n\t"
+	"and $-16, %esp\n\t"
+	"sub $8, %esp\n\t"
+	"push %edx\n\t"
+	"push %eax\n\t"
+	"call main\n\t"
+	"mov %eax, %ebx\n\t"
+	"mov $1, %eax\n\t"
+	"int $0x80\n\t"
 	".popsection\n\t"
 );'
 }
