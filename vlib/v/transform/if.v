@@ -18,13 +18,6 @@ fn (mut t Transformer) transform_if_guard_wrapper_source(rhs_id NodeId, rhs_type
 			&& t.a.nodes[source_id].children_count == 1 {
 			source_id = t.child(&t.a.nodes[source_id], 0)
 		}
-		// A `mut a ?T` view parameter refers to the caller's payload: read it as
-		// the `?T` the body sees, and leave the caller's option in place.
-		if t.a.nodes[int(source_id)].kind == .ident {
-			if view_param := t.mut_optional_view_param(t.a.nodes[int(source_id)].value) {
-				return t.mut_optional_view_read(view_param), flat.empty_node
-			}
-		}
 		if t.selector_chain_has_sum_shared_field(source_id) {
 			wrapper := t.transform_optional_wrapper_expr(rhs_id)
 			clear := t.make_assign_without_ownership_drop(source_id, t.make_optional_none(rhs_type_id))
