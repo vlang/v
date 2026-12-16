@@ -3629,7 +3629,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			g.gen_loop_control_copybacks(node.value)
 			defer_end := g.gen_branch_lock_cleanup(node.value)
 			if node.skip_ownership_drops() {
-				// A generated condition break has no checker cleanup snapshot.
+				// A generated break has no checker cleanup snapshot.
 				g.gen_loop_control_defers(node.value, defer_end)
 			} else {
 				g.gen_loop_control_cleanup(node.value, defer_end)
