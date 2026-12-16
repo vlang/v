@@ -315,8 +315,7 @@ vlib/net/html/parser_test.v
 vlib/net/http/chunked/dechunk_test.v
 vlib/net/http/cookie_test.v
 vlib/net/http/h2_client_test.v
-vlib/net/http/h2_frame_test.v
-vlib/net/http/h2_hpack_test.v
+vlib/net/http/h2_frame_and_hpack_test.v
 vlib/net/http/head_with_content_length_test.v
 vlib/net/http/header_test.v
 vlib/net/http/http_httpbin_test.v
