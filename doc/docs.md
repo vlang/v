@@ -3425,12 +3425,13 @@ For these more rare cases, you can use: `defer(fn) {}` instead of just `defer {}
 
 #### Recovering from panics
 
-In a program that calls `recover()`, a panic runs the pending `defer` blocks of
-every function on the stack, newest first. Calling `recover()` directly in one
-of these blocks stops the panic, and returns its message. The function that
-deferred the block then runs its other deferred blocks, and returns normally,
-with the zero value of its result type. `recover()` itself works like `recover`
-in Go.
+On supported C backend targets (the default), in a program that calls
+`recover()`, a panic runs the pending `defer` blocks of every function on the
+stack, newest first. Calling `recover()` directly in one of these blocks stops
+the panic, and returns its message. The function that deferred the block then
+runs its other deferred blocks, and returns normally, with the zero value of its
+result type. This is how `recover` works in Go, except that Go runs the deferred
+calls of every panic.
 
 ```v
 fn parse_age(s string) int {
@@ -3456,14 +3457,21 @@ fn main() {
 directly in a deferred block that runs because of the panic (for example, in a
 function that such a block calls). A block can also run cleanup code without
 calling `recover()` itself: the panic then goes on to the callers, and if
-nothing recovers it, the program prints the message and exits once all deferred
-blocks ran. Runtime errors that panic, like an array index out of range, can be
-recovered as well. Signals, like a segmentation fault, cannot.
+nothing recovers it, the program prints the message and exits once all pending
+deferred blocks ran. Runtime errors that panic, like an array index out of range,
+can be recovered as well. Signals, like a segmentation fault, cannot.
 
-Any call to `recover()` that `main` can reach counts, even one in a branch that
-is never taken. With `-no-skip-unused`, such a call in a function that nothing calls
-counts too. In a program without one, a panic runs no deferred blocks: the
-program prints the message and exits.
+The compiler enables panic recovery if a function it keeps calls `recover()`
+or takes `recover` as a function value. The code need never run. For example,
+a call in a branch that is never taken still counts. The compiler keeps a
+function if the program calls it, takes it as a function value, or marks it
+with `@[markused]`.
+
+With `-no-skip-unused`, the compiler keeps every function. The module cache,
+enabled by default on supported targets, can also make a call to `recover()`
+in an unused function of an imported module count. Use `-nocache` to disable
+the cache. When panic recovery is disabled, a panic prints the message and
+exits without running deferred blocks.
 
 ### Goto
 
