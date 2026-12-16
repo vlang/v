@@ -1297,10 +1297,12 @@ fn test_reader_empty_and_comment_only_documents() {
 	}
 }
 
+const leading_whitespace_cases = [' ', '\t', '\v', '\f', '\u0085', '\u00a0', '\u1680', '\u2000',
+	'\u2009', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000']!
+
 fn test_encoding_csv_writer_leading_whitespace() {
 	mut record := ['', 'b']
-	for whitespace in [' ', '\t', '\v', '\f', '\u0085', '\u00a0', '\u1680', '\u2000', '\u2009',
-		'\u2028', '\u2029', '\u202f', '\u205f', '\u3000']! {
+	for whitespace in leading_whitespace_cases {
 		for field in [whitespace, whitespace + 'value']! {
 			record[0] = field
 			mut csv_writer := new_writer()
@@ -1322,9 +1324,12 @@ fn test_encoding_csv_writer_leading_whitespace() {
 	assert csv_reader.read()! == ['   ', '\tvalue', 'b']
 }
 
+const unquoted_field_cases = ['', 'value ', 'some value', 'value\t', 'évalue', '\u200bvalue',
+	'\xa0']!
+
 fn test_encoding_csv_writer_without_leading_whitespace() {
 	mut record := ['', 'b']
-	for field in ['', 'value ', 'some value', 'value\t', 'évalue', '\u200bvalue', '\xa0']! {
+	for field in unquoted_field_cases {
 		record[0] = field
 		mut csv_writer := new_writer()
 		csv_writer.write(record)!
@@ -1332,10 +1337,12 @@ fn test_encoding_csv_writer_without_leading_whitespace() {
 	}
 }
 
+const writer_crlf_modes = [false, true]!
+
 fn test_writer_single_empty_field() {
 	single_empty := ['']
 	two_empty := ['', '']
-	for use_crlf in [false, true] {
+	for use_crlf in writer_crlf_modes {
 		mut writer := new_writer(use_crlf: use_crlf)
 		writer.write(single_empty)!
 		writer.write(two_empty)!
@@ -1359,14 +1366,17 @@ fn test_writer_leading_comment_marker() {
 	assert reader.read()! == ['head', '# value']
 }
 
+const embedded_line_ending_cases = ['a\rb', 'a\nb', 'a\r\nb', 'a\r\r\nb', 'a"\rb']!
+
 fn test_writer_embedded_line_endings() {
 	mut record := ['prefix', '', 'suffix']
-	for use_crlf in [false, true] {
-		for field in ['a\rb', 'a\nb', 'a\r\nb', 'a\r\r\nb', 'a"\rb']! {
-			record[1] = field
+	for field in embedded_line_ending_cases {
+		record[1] = field
+		escaped := field.replace('"', '""')
+		expected := field.replace('\r\n', '\n')
+		for use_crlf in writer_crlf_modes {
 			mut writer := new_writer(use_crlf: use_crlf)
 			writer.write(record)!
-			escaped := field.replace('"', '""')
 			encoded := if use_crlf {
 				escaped.replace('\r\n', '\n').replace('\n', '\r\n')
 			} else {
@@ -1376,7 +1386,6 @@ fn test_writer_embedded_line_endings() {
 			output := writer.str()
 			assert output == 'prefix,"${encoded}",suffix${ending}'
 			mut reader := new_reader(output)
-			expected := field.replace('\r\n', '\n')
 			row := reader.read()!
 			assert row.len == 3
 			assert row[0] == 'prefix'
@@ -1418,16 +1427,19 @@ fn test_encoding_csv_writer_delimiter() {
 	assert csv_writer.str() == 'name email phone other\njoe joe@blow.com 0400000000 test\nsam sam@likesham.com 0433000000 "needs, quoting"\n'
 }
 
+const carriage_return_cases = ['a\rb', '\rvalue', 'value\r', '\r', 'a"\rb']!
+
 fn test_encoding_csv_writer_preserves_carriage_returns() {
 	mut record := ['', 'c']
-	for field in ['a\rb', '\rvalue', 'value\r', '\r', 'a"\rb']! {
+	for field in carriage_return_cases {
 		record[0] = field
-		for use_crlf in [false, true] {
+		escaped := field.replace('"', '""')
+		for use_crlf in writer_crlf_modes {
 			mut csv_writer := new_writer(use_crlf: use_crlf)
 			csv_writer.write(record)!
 			data := csv_writer.str()
 			line_ending := if use_crlf { '\r\n' } else { '\n' }
-			assert data == '"${field.replace('"', '""')}",c${line_ending}'
+			assert data == '"${escaped}",c${line_ending}'
 			mut csv_reader := new_reader(data)
 			row := csv_reader.read()!
 			assert row.len == 2
