@@ -51,6 +51,7 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		mut promotable := []int{}
 		mut fields := []FieldSlot{}
 		func := m.funcs[fi]
+		if m.target.arch == 'arm64' { share_struct_slots(mut m, &func) }
 		// First assign a compact slot to every promotable alloca.
 		for blk_id in func.blocks {
 			blk := m.blocks[blk_id]
@@ -208,6 +209,91 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	// Updating unique use lists after every step is quadratic for common values;
 	// rebuild the complete use-def chains once after all functions are promoted.
 	rebuild_use_lists(mut m)
+}
+
+// A private struct can share its source slot when its only write initializes
+// it and all other accesses are reads of the value or its fields.
+fn immutable_struct_init(m &ssa.Module, slot ssa.ValueID, entry int) ?ssa.ValueID {
+	v := m.values[slot]
+	if v.kind != .instruction || v.uses.len > 32 { return none }
+	alloc := m.instrs[v.index]
+	if alloc.op != .alloca || alloc.block != entry || alloc.operands.len != 0 { return none }
+	mut init := ssa.ValueID(0)
+	for id in v.uses {
+		u := m.values[id]
+		if u.kind != .instruction { return none }
+		op := m.instrs[u.index]
+		match op.op {
+			.store {
+				if init != 0 || op.operands[1] != slot || op.operands[0] == slot { return none }
+				init = id
+			}
+			.get_element_ptr {
+				if op.operands.len != 2 || op.operands[0] != slot || op.operands[1] == slot {
+					return none
+				}
+				for use in u.uses {
+					reader := m.values[use]
+					if reader.kind != .instruction || m.instrs[reader.index].op != .load {
+						return none
+					}
+				}
+			}
+			.load {}
+			else { return none }
+		}
+	}
+	if init == 0 { return none }
+	// The initializer must dominate every read, including on loop backedges.
+	block := m.instrs[m.values[init].index].block
+	for id in v.uses {
+		if id == init { continue }
+		mut b := m.instrs[m.values[id].index].block
+		for b != block {
+			if b < 0 || m.blocks[b].idom == b { return none }
+			b = m.blocks[b].idom
+		}
+	}
+	for id in m.blocks[block].instrs {
+		if id == init { return init }
+		if id in v.uses { return none }
+	}
+	return none
+}
+
+// Inlining a by-value parameter can leave a load and a store between two
+// immutable slots of identical type. Redirect the reads before promotion.
+fn share_struct_slots(mut m ssa.Module, f &ssa.Function) {
+	if f.blocks.len == 0 { return }
+	entry := f.blocks[0]
+	if m.blocks[entry].preds.len != 0 { return }
+	for bid in f.blocks {
+		for i := m.blocks[bid].instrs.len - 1; i >= 0; i-- {
+			id := m.blocks[bid].instrs[i]
+			v := m.values[id]
+			if v.kind != .instruction { continue }
+			store := m.instrs[v.index]
+			if store.op != .store { continue }
+			value := m.values[store.operands[0]]
+			if value.kind != .instruction || m.type_store.types[value.typ].kind != .struct_t {
+				continue
+			}
+			load := m.instrs[value.index]
+			if load.op != .load { continue }
+			src := load.operands[0]
+			dst := store.operands[1]
+			if src == dst || m.values[src].typ != m.values[dst].typ { continue }
+			ptr := m.type_store.types[m.values[src].typ]
+			if ptr.kind != .ptr_t || ptr.elem_type != value.typ { continue }
+			if (immutable_struct_init(m, dst, entry) or { continue }) != id { continue }
+			// A store in a loop could change the source after the copy.
+			init := immutable_struct_init(m, src, entry) or { continue }
+			if m.instrs[m.values[init].index].block != entry { continue }
+			m.detach_instruction_uses(id)
+			m.blocks[bid].instrs.delete(i)
+			m.replace_uses(dst, src)
+		}
+	}
 }
 
 struct FieldSlot {
