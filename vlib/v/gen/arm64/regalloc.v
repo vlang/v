@@ -343,6 +343,15 @@ fn (g &Gen) regalloc_interval_index(val_id int) int {
 	return g.ra_interval[index] - 1
 }
 
+// An AND used only for its zero flag can use TST without a result register.
+fn (g &Gen) can_test_mask(instr ssa.Instruction) bool {
+	if instr.op != .and_ || instr.operands.len != 2 { return false }
+	mask := g.m.values[instr.operands[1]]
+	if mask.kind != .constant || g.is_float_type(mask.typ) { return false }
+	if _ := logical_imm_bits(u64(parse_arm64_int(mask.name))) { return true }
+	return false
+}
+
 // branch_condition matches the CSET conditions in gen_instr, including
 // the ordered float comparisons where NaN must fail both LT and LE.
 fn (g &Gen) branch_condition(id int) ?u32 {
@@ -351,6 +360,7 @@ fn (g &Gen) branch_condition(id int) ?u32 {
 		return none
 	}
 	instr := g.m.instrs[value.index]
+	if g.can_test_mask(instr) { return cond_ne }
 	return match instr.op {
 		.eq { cond_eq }
 		.ne { cond_ne }
@@ -986,6 +996,12 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 		} else if g.ra_list[index].uses == 1 && address_use {
 			if g.can_fold_address(operand, instr) {
 				g.ra_list[index].folded_home = folded_address_home
+			}
+		} else if i == 0 && instr.op in [.eq, .ne] && g.ra_list[index].start == pos - 1
+			&& g.is_zero_const(instr.operands[1]) {
+			value := g.m.values[operand]
+			if value.kind == .instruction && g.can_test_mask(g.m.instrs[value.index]) {
+				g.ra_list[index].folded_home = flags_home_base + int(cond_ne)
 			}
 		} else if instr.op in [.zext, .sext] && g.ra_list[index].start == pos - 1 {
 			src := g.m.values[operand]

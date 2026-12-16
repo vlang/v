@@ -1786,6 +1786,10 @@ fn (mut g Gen) gen_instr(val_id int) {
 						return
 					}
 					if imm := logical_imm_bits(u64(mask)) {
+						if instr.op == .and_ && g.value_home_reg(val_id) == flags_home_base + int(cond_ne) {
+							g.emit32(0xf200001f | imm | (u32(lhs_reg) << 5)) // TST Xn, #mask
+							return
+						}
 						opcode := match instr.op {
 							.and_ { u32(0x92000000) }
 							.or_ { u32(0xb2000000) }
@@ -1905,6 +1909,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 					}
 					g.emit32(asm_fcmp_d(Reg(lhs_reg), Reg(rhs_reg)))
 				}
+			} else if instr.op in [.eq, .ne]
+				&& g.value_home_reg(instr.operands[0]) == flags_home_base + int(cond_ne) {
+				// TST already set Z for the comparison with zero.
 			} else if !g.emit_extended_operand(instr) {
 				lhs_reg := g.load_val(instr.operands[0], 8)
 				if imm := g.arithmetic_immediate(instr.operands[1]) {
@@ -2193,9 +2200,13 @@ fn (mut g Gen) gen_instr(val_id int) {
 						asm_cbnz(reg, skip)
 					}
 					if cmp == asm_cmp_imm_w(reg, 0) { g.text_words[last] &= 0x7fffffff }
+				} else if cond in [cond_eq, cond_ne] && reg != sp && cmp & 0xffc0fc1f == 0xf240001f {
+					// TST with N=1 and imms=0 rotates a single set bit right by immr.
+					bit := (64 - ((cmp >> 16) & 63)) & 63
+					g.text_words[last] = asm_test_bit(reg, bit, cond == cond_ne, skip)
 				} else if cond in [cond_lt, cond_ge] && reg != sp && cmp == asm_cmp_imm(reg, 0) {
 					// Signed comparisons with zero depend only on bit 63.
-					g.text_words[last] = asm_test_sign(reg, cond == cond_lt, skip)
+					g.text_words[last] = asm_test_bit(reg, 63, cond == cond_lt, skip)
 				} else {
 					g.emit32(asm_b_cond(cond, skip))
 				}
@@ -3916,8 +3927,8 @@ fn (mut g Gen) resolve_all_pending() bool {
 		target := g.block_offset(pj.block_id) or { continue }
 		pos := pj.text_pos / 4
 		// TBZ/TBNZ have imm14, while B.cond and CBZ/CBNZ have imm19.
-		sign_test := g.text_words[pos] & 0x7e000000 == 0x36000000
-		limit := if sign_test { 8192 } else { 262144 }
+		bit_test := g.text_words[pos] & 0x7e000000 == 0x36000000
+		limit := if bit_test { 8192 } else { 262144 }
 		mut offset := target / 4 - pos
 		// Bound the walk even for cyclic control flow.
 		for _ in 0 .. 4 {

@@ -582,9 +582,10 @@ fn asm_cbz(rt Reg, rel19 i32) u32 {
 	return 0xB4000000 | ((u32(rel19) & 0x7FFFF) << 5) | u32(rt)
 }
 
-// TBZ/TBNZ Xt, #63, #imm14
-fn asm_test_sign(rt Reg, negative bool, rel14 i32) u32 {
-	return 0xb6f80000 | (u32(negative) << 24) | ((u32(rel14) & 0x3fff) << 5) | u32(rt)
+// TBZ/TBNZ split the bit index between bit 31 and bits 23:19.
+fn asm_test_bit(rt Reg, bit u32, nonzero bool, rel14 i32) u32 {
+	return 0x36000000 | ((bit & 32) << 26) | (u32(nonzero) << 24) | ((bit & 31) << 19) |
+		((u32(rel14) & 0x3fff) << 5) | u32(rt)
 }
 
 // b.cond #imm19 (conditional branch)
