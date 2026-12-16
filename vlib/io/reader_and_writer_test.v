@@ -21,7 +21,7 @@ fn (mut b Buf) read(mut buf []u8) !int {
 }
 
 fn test_read_all() {
-	data := '123123123123123123123123123123'.bytes()
+	data := copy_fixture_bytes('123123123123123123123123123123')
 	res := read_all(reader: Buf{ bytes: data }) or {
 		assert false
 		''.bytes()
@@ -58,7 +58,7 @@ fn (mut r ZeroReadAfterDataReader) read(mut buf []u8) !int {
 	match r.call_count {
 		0 {
 			r.call_count++
-			return copy_bytes(mut buf, 'hello'.bytes())
+			return copy_bytes(mut buf, copy_fixture_bytes('hello'))
 		}
 		1 {
 			r.call_count++
@@ -183,7 +183,7 @@ fn test_totalread_read() {
 }
 
 fn test_buffered_reader_retries_zero_length_reads() {
-	data := 'Some testing text'.bytes()
+	data := copy_fixture_bytes('Some testing text')
 	s := ZeroThenDataReader{
 		source: Buf{ bytes: data }
 	}
@@ -1234,7 +1234,7 @@ fn test_peek_does_not_advance_offset() {
 }
 
 fn test_buffered_counts_only_unread_bytes_already_in_memory() {
-	mut reader := new_array_buffered_reader('abcdef'.bytes(), 4)
+	mut reader := new_array_buffered_reader(copy_fixture_bytes('abcdef'), 4)
 	defer { reader.free() }
 	assert reader.buffered() == 0
 	assert reader.peek(2)! == expected_bytes('ab')
@@ -1421,7 +1421,7 @@ fn test_read_handles_eof_with_unread_data() {
 fn test_read_line_handles_eof_with_unread_data() {
 	// Keep the payload delimiter-free; random bytes can contain `\n` and make
 	// read_line correctly return a shorter first line.
-	data := 'abcdefgh\n'.bytes()
+	data := copy_fixture_bytes('abcdefgh\n')
 	mut br := new_one_byte_buffered_reader(data, 16)
 	mut p := br.peek(10)!
 	assert p.len == 9
@@ -1436,17 +1436,17 @@ fn test_read_line_handles_eof_with_unread_data() {
 }
 
 fn test_read_line_respects_max_len() {
-	mut within := new_one_byte_buffered_reader('1234\r\n'.bytes(), 8)
+	mut within := new_one_byte_buffered_reader(copy_fixture_bytes('1234\r\n'), 8)
 	assert within.read_line(max_len: 4)! == '1234'
 
-	mut over := new_one_byte_buffered_reader('12345\n'.bytes(), 8)
+	mut over := new_one_byte_buffered_reader(copy_fixture_bytes('12345\n'), 8)
 	if _ := over.read_line(max_len: 4) {
 		assert false, 'read_line accepted a line above max_len'
 	} else {
 		assert err is ReadLineLimitError
 	}
 
-	mut eof := new_one_byte_buffered_reader('12345'.bytes(), 8)
+	mut eof := new_one_byte_buffered_reader(copy_fixture_bytes('12345'), 8)
 	if _ := eof.read_line(max_len: 4) {
 		assert false, 'read_line accepted an unterminated line above max_len'
 	} else {
@@ -1475,7 +1475,7 @@ fn test_peek_does_not_return_stale_bytes() {
 		data: short_reader_input
 	}
 	mut reader := new_buffered_reader(reader: source, cap: 4)
-	assert reader.peek(4)! == 'abc'.bytes()
+	assert reader.peek(4)! == expected_bytes('abc')
 }
 
 // SmallChunkReader serves its input in small fixed chunks, forcing the
@@ -1504,7 +1504,8 @@ fn collect_lines(mut it LineIterator) []string {
 
 fn test_lines_iterator_across_buffer_refills() {
 	mut cr := SmallChunkReader{
-		chunks: ['ab\nc'.bytes(), 'd\nef'.bytes(), '\ngh\n'.bytes()]
+		chunks: [copy_fixture_bytes('ab\nc'), copy_fixture_bytes('d\nef'),
+			copy_fixture_bytes('\ngh\n')]
 	}
 	mut br := new_buffered_reader(reader: cr, cap: 8)
 	defer {
@@ -1516,7 +1517,7 @@ fn test_lines_iterator_across_buffer_refills() {
 
 fn test_lines_iterator_last_line_without_newline() {
 	mut cr := SmallChunkReader{
-		chunks: ['one\ntwo'.bytes()]
+		chunks: [copy_fixture_bytes('one\ntwo')]
 	}
 	mut br := new_buffered_reader(reader: cr, cap: 8)
 	defer {
@@ -1528,7 +1529,7 @@ fn test_lines_iterator_last_line_without_newline() {
 
 fn test_lines_iterator_crlf_and_empty_input() {
 	mut cr := SmallChunkReader{
-		chunks: ['a\r\nb\r\n'.bytes()]
+		chunks: [copy_fixture_bytes('a\r\nb\r\n')]
 	}
 	mut br := new_buffered_reader(reader: cr, cap: 8)
 	defer {
