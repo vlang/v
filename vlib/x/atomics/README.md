@@ -2,8 +2,7 @@
 
 Low-level atomic operations for V implemented with native inline assembly where V supports it, and
 a documented C `stdatomic` fallback elsewhere. The module remains experimental (`x.` namespace).
-This PR only extends the module; it does not migrate `sync` or `builtin` to use it, remove the C
-atomic path, or change any existing un-suffixed function.
+The `sync` and `builtin` modules continue to use their existing C atomics.
 
 ## Architecture matrix
 
@@ -14,11 +13,17 @@ atomic path, or change any existing un-suffixed function.
 | arm64 | native LL/SC (`ldaxr`/`stlxr`) | acquire/release; `dmb ish` for seq_cst |
 | rv64 | native `lr`/`sc` with `.aqrl` | fences per ordering |
 | ppc (32-bit) | native `lwarx`/`stwcx.` for 32-bit; C fallback for 64-bit | full barrier when non-relaxed |
-| arm32, rv32, ppc64, ppc64le, s390x, loongarch64, sparc64 | documented C `stdatomic` fallback (`atomics.fallback.c.v`) | C seq_cst for every ordering |
+| arm32 | native `ldrex`/`strex` for 32-bit; C fallback for 64-bit | `dmb ish` when non-relaxed |
+| ppc64, ppc64le | native `lwarx`/`ldarx` with `stwcx.`/`stdcx.` | `sync` when non-relaxed |
+| s390x | native `cs`/`csg` | `bcr 15,0` when non-relaxed |
+| loongarch64 | native `ll`/`sc` | `dbar 0` when non-relaxed |
+| sparc64 | native `cas`/`casx` | `membar #Sync` when non-relaxed |
+| rv32 | documented C `stdatomic` fallback (`atomics.fallback.c.v`) | C seq_cst for every ordering |
 | wasm32 | unsupported: neither inline asm nor the fallback is available; using the module fails at compile time | — |
 
-The fallback reuses the existing bundled C atomic headers and `libatomic` linkage; it does not
-remove or alter any existing C atomic path.
+The C fallback (all word operations on rv32, and the 64-bit operations on arm32 and ppc) reuses
+the existing bundled C atomic headers and `libatomic` linkage; it does not remove or alter any
+existing C atomic path.
 
 ## Types and operations
 
