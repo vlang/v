@@ -1,0 +1,7 @@
+vlib/v/checker/tests/wire_embed_err.vv:9:2: error: wire struct `BadEmbed` cannot embed structs
+    7 | @[wire: 'little_endian']
+    8 | struct BadEmbed {
+    9 |     Base
+      |     ~~~~
+   10 |     y u8
+   11 | }
