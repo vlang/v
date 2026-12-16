@@ -108,7 +108,6 @@ vlib/crypto/argon2/argon2_test.v
 vlib/crypto/bcrypt/bcrypt_test.v
 vlib/crypto/blake2b/blake2b_test.v
 vlib/crypto/blake2s/blake2s_test.v
-vlib/crypto/blake3/blake3_block_test.v
 vlib/crypto/blake3/blake3_test.v
 vlib/crypto/blowfish/blowfish_test.v
 vlib/crypto/cipher/cipher_modes_test.v
@@ -259,7 +258,7 @@ vlib/json2/tests/json_optional_both_type_field_test.v
 vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v
 vlib/json2/tests/scanner_test.v
 vlib/log/default_test.v
-vlib/log/file_log_test.v
+vlib/log/file_log_and_structured_test.v
 vlib/log/log_test.v
 vlib/maps/maps_test.v
 vlib/math/big/array_ops_test.v
