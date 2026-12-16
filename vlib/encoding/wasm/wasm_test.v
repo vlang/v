@@ -19,11 +19,9 @@ fn tleb_u32(mut b []u8, v u32) {
 	}
 }
 
-fn tname(s string) []u8 {
-	mut b := []u8{}
+fn tname(mut b []u8, s string) {
 	tleb_u32(mut b, u32(s.len))
 	b << s.bytes()
-	return b
 }
 
 fn tsection(mut b []u8, id u8, payload []u8) {
@@ -40,30 +38,31 @@ fn tsection(mut b []u8, id u8, payload []u8) {
 fn minimal_module() []u8 {
 	mut b := wasm_header()
 	// custom section "producers" with payload 1, 2, 3
-	mut custom := tname('producers')
+	mut custom := []u8{cap: 13}
+	tname(mut custom, 'producers')
 	custom << [u8(1), 2, 3]
 	tsection(mut b, 0, custom)
 	// type section: two empty function types
-	mut types := []u8{}
+	mut types := []u8{cap: 7}
 	tleb_u32(mut types, 2)
 	types << [u8(0x60), 0x00, 0x00]
 	types << [u8(0x60), 0x00, 0x00]
 	tsection(mut b, 1, types)
 	// imports: env.log (function type 0), env.memory (memory 1..2)
-	mut imports := []u8{}
+	mut imports := []u8{cap: 26}
 	tleb_u32(mut imports, 2)
-	imports << tname('env')
-	imports << tname('log')
-	imports << [u8(0x00)]
+	tname(mut imports, 'env')
+	tname(mut imports, 'log')
+	imports << u8(0x00)
 	tleb_u32(mut imports, 0)
-	imports << tname('env')
-	imports << tname('memory')
+	tname(mut imports, 'env')
+	tname(mut imports, 'memory')
 	imports << [u8(0x02), 0x01]
 	tleb_u32(mut imports, 1)
 	tleb_u32(mut imports, 2)
 	tsection(mut b, 2, imports)
 	// functions: two defined functions of types 0 and 1
-	mut functions := []u8{}
+	mut functions := []u8{cap: 3}
 	tleb_u32(mut functions, 2)
 	tleb_u32(mut functions, 0)
 	tleb_u32(mut functions, 1)
@@ -75,13 +74,13 @@ fn minimal_module() []u8 {
 	// global: one immutable i32 with an init expression
 	tsection(mut b, 6, [u8(0x01), 0x7F, 0x00, 0x41, 0x00, 0x0B])
 	// exports: "run" (function 1), "mem" (memory 1)
-	mut exports := []u8{}
+	mut exports := []u8{cap: 13}
 	tleb_u32(mut exports, 2)
-	exports << tname('run')
-	exports << [u8(0x00)]
+	tname(mut exports, 'run')
+	exports << u8(0x00)
 	tleb_u32(mut exports, 1)
-	exports << tname('mem')
-	exports << [u8(0x02)]
+	tname(mut exports, 'mem')
+	exports << u8(0x02)
 	tleb_u32(mut exports, 1)
 	tsection(mut b, 7, exports)
 	// start function 1
@@ -91,7 +90,7 @@ fn minimal_module() []u8 {
 	// data count says one data segment
 	tsection(mut b, 12, [u8(0x01)])
 	// two code bodies
-	mut code := []u8{}
+	mut code := []u8{cap: 9}
 	tleb_u32(mut code, 2)
 	tleb_u32(mut code, 4)
 	code << [u8(0x00), 0x41, 0x2A, 0x0B]
@@ -178,8 +177,12 @@ fn test_export_lookup() {
 
 fn test_custom_sections_may_repeat() {
 	mut b := wasm_header()
-	tsection(mut b, 0, tname('a'))
-	tsection(mut b, 0, tname('b'))
+	mut name := []u8{cap: 2}
+	for s in ['a', 'b']! {
+		name.clear()
+		tname(mut name, s)
+		tsection(mut b, 0, name)
+	}
 	m := parse_bytes(b)!
 	assert m.custom_sections.len == 2
 	assert m.custom_sections[0].name == 'a'
@@ -218,17 +221,18 @@ fn test_rejects_section_past_eof() {
 }
 
 fn test_rejects_duplicate_and_out_of_order_sections() {
+	empty_vector := [u8(0x00)]
 	mut dup := wasm_header()
-	tsection(mut dup, 1, [u8(0x00)])
-	tsection(mut dup, 1, [u8(0x00)])
+	tsection(mut dup, 1, empty_vector)
+	tsection(mut dup, 1, empty_vector)
 	assert_bad(dup)
 	mut out_of_order := wasm_header()
-	tsection(mut out_of_order, 7, [u8(0x00)])
-	tsection(mut out_of_order, 1, [u8(0x00)])
+	tsection(mut out_of_order, 7, empty_vector)
+	tsection(mut out_of_order, 1, empty_vector)
 	assert_bad(out_of_order)
 	mut late_data_count := wasm_header()
-	tsection(mut late_data_count, 10, [u8(0x00)])
-	tsection(mut late_data_count, 12, [u8(0x00)])
+	tsection(mut late_data_count, 10, empty_vector)
+	tsection(mut late_data_count, 12, empty_vector)
 	assert_bad(late_data_count)
 }
 
@@ -306,10 +310,10 @@ fn test_rejects_data_count_mismatch() {
 
 fn test_rejects_out_of_range_indices() {
 	mut export_bad := wasm_header()
-	mut export_payload := []u8{}
+	mut export_payload := []u8{cap: 5}
 	tleb_u32(mut export_payload, 1)
-	export_payload << tname('f')
-	export_payload << [u8(0x00)]
+	tname(mut export_payload, 'f')
+	export_payload << u8(0x00)
 	tleb_u32(mut export_payload, 0)
 	tsection(mut export_bad, 7, export_payload)
 	assert_bad(export_bad)
@@ -324,10 +328,10 @@ fn test_rejects_out_of_range_indices() {
 
 // import_only wraps a single import descriptor in a module.
 fn import_only(desc []u8) []u8 {
-	mut payload := []u8{}
+	mut payload := []u8{cap: 5 + desc.len}
 	tleb_u32(mut payload, 1)
-	payload << tname('m')
-	payload << tname('f')
+	tname(mut payload, 'm')
+	tname(mut payload, 'f')
 	payload << desc
 	mut b := wasm_header()
 	tsection(mut b, 2, payload)
@@ -345,30 +349,31 @@ fn test_rejects_bad_import_descriptors() {
 }
 
 fn test_rejects_trailing_bytes_in_sections() {
+	payload := [u8(0x00), 0x00]
 	mut start := wasm_header()
-	tsection(mut start, 8, [u8(0x00), 0x00])
+	tsection(mut start, 8, payload)
 	assert_bad(start)
 	mut exports := wasm_header()
-	tsection(mut exports, 7, [u8(0x00), 0x00])
+	tsection(mut exports, 7, payload)
 	assert_bad(exports)
 	mut imports := wasm_header()
-	tsection(mut imports, 2, [u8(0x00), 0x00])
+	tsection(mut imports, 2, payload)
 	assert_bad(imports)
 	mut data_count := wasm_header()
-	tsection(mut data_count, 12, [u8(0x00), 0x00])
+	tsection(mut data_count, 12, payload)
 	assert_bad(data_count)
 }
 
 fn test_rejects_duplicate_export_name() {
 	mut b := wasm_header()
 	tsection(mut b, 5, [u8(0x01), 0x00, 0x01])
-	mut exports := []u8{}
+	mut exports := []u8{cap: 9}
 	tleb_u32(mut exports, 2)
-	exports << tname('m')
-	exports << [u8(0x02)]
+	tname(mut exports, 'm')
+	exports << u8(0x02)
 	tleb_u32(mut exports, 0)
-	exports << tname('m')
-	exports << [u8(0x02)]
+	tname(mut exports, 'm')
+	exports << u8(0x02)
 	tleb_u32(mut exports, 0)
 	tsection(mut b, 7, exports)
 	assert_bad(b)
