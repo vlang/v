@@ -606,6 +606,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 		g.set_stack_slot(pid, -slot_offset)
 	}
 
+	mut direct_copies := []ssa.ValueID{}
 	for blk_id in func.blocks {
 		blk := g.m.blocks[blk_id]
 		for vi, val_id in blk.instrs {
@@ -655,14 +656,26 @@ fn (mut g Gen) gen_func(func_idx int) {
 				slot_offset = (slot_offset + 15) & ~0xF
 				slot_offset += storage_size
 				g.set_alloca_slot(val_id, -slot_offset, alloc_size, alignment)
+			} else if g.value_home_reg(val_id) == folded_copy_home {
+				direct_copies << val_id
+				direct_copies << blk.instrs[vi + 1]
 			} else if instr.op != .store && instr.op != .ret && instr.op != .br && instr.op != .jmp
-				&& instr.op != .unreachable && g.value_home_reg(val_id) in [0, folded_copy_home,
-				literal_home, indirect_arg_home] {
+				&& instr.op != .unreachable && g.value_home_reg(val_id) in [0, literal_home,
+				indirect_arg_home] {
 				slot_offset = g.reserve_value_stack_slot(val_id, slot_offset)
 			}
 		}
 	}
 
+	// Check projections after all local sizes are known. Only narrowed
+	// copies need a temporary slot for padding or a partial store.
+	for i := 0; i < direct_copies.len; i += 2 {
+		id := direct_copies[i]
+		if !g.can_copy_directly(id, direct_copies[i + 1]) {
+			g.value_homes[id - g.slot_value_base] = 0
+			slot_offset = g.reserve_value_stack_slot(id, slot_offset)
+		}
+	}
 	g.stack_size = (slot_offset + 15) & ~0xF
 
 	fn_start := g.text_offset()
@@ -943,8 +956,8 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 					continue
 				}
 			}
-			if g.value_home_reg(id) == folded_copy_home
-				&& g.emit_direct_copy(id, blk.instrs[i + 1]) {
+			if g.value_home_reg(id) == folded_copy_home {
+				g.emit_direct_copy(id, blk.instrs[i + 1])
 				i++
 				continue
 			}
@@ -3275,19 +3288,26 @@ fn (mut g Gen) emit_value_address(val_id int, reg int) bool {
 	return false
 }
 
-// emit_direct_copy reads the entire value
-// before writing any bytes to a possibly overlapping destination.
-// Narrowed union projections need the stack path for padding or partial stores.
-fn (mut g Gen) emit_direct_copy(id int, next int) bool {
+fn (g &Gen) can_copy_directly(id int, next int) bool {
+	value := g.m.values[id]
+	src := g.m.instrs[value.index].operands[0]
+	consumer := g.m.instrs[g.m.values[next].index]
+	size := g.m.type_size(value.typ)
+	if g.aggregate_load_size(src, value.typ) != size { return false }
+	if consumer.op == .ret {
+		return g.cur_func_sret_offset != 0 || g.cur_func_sret_reg != 0
+	}
+	return g.aggregate_store_size(consumer.operands[1], value.typ) == size
+}
+
+// emit_direct_copy reads the entire value before writing any bytes to a
+// possibly overlapping destination.
+fn (mut g Gen) emit_direct_copy(id int, next int) {
 	value := g.m.values[id]
 	src := g.m.instrs[value.index].operands[0]
 	consumer := g.m.instrs[g.m.values[next].index]
 	returning := consumer.op == .ret
 	size := g.m.type_size(value.typ)
-	if g.aggregate_load_size(src, value.typ) != size || (returning && g.cur_func_sret_offset == 0 && g.cur_func_sret_reg == 0)
-		|| (!returning && g.aggregate_store_size(consumer.operands[1], value.typ) != size) {
-		return false
-	}
 	from := Reg(g.load_val(src, 9))
 	for i := 0; i < size / 16 - 1; i += 2 {
 		g.emit32(asm_ldp_q_offset(16 + i, 17 + i, from, i32(i)))
@@ -3316,13 +3336,54 @@ fn (mut g Gen) emit_direct_copy(id int, next int) bool {
 		g.emit32(asm_str_imm(Reg(10), to, u32(size / 8 - 1)))
 	}
 	if returning { g.emit_function_return() }
-	return true
+}
+
+// emit_large_copy keeps vector pairs in range by advancing two scratch
+// pointers after each 256-byte chunk. Leave the original pointer intact
+// for callers that still need to copy a partial word.
+fn (mut g Gen) emit_large_copy(ptr int, off int, words int, to_stack bool) {
+	g.emit_lea_fp(12, off)
+	g.emit32(asm_mov_reg(Reg(13), Reg(ptr)))
+	src := if to_stack { Reg(13) } else { Reg(12) }
+	dst := if to_stack { Reg(12) } else { Reg(13) }
+	g.emit_mov_imm(10, i64(words / 32))
+	start := g.text_words.len
+	for i in 0 .. 8 {
+		g.emit32(asm_ldp_q_offset(16, 17, src, i32(i * 2)))
+		g.emit32(asm_stp_q_offset(16, 17, dst, i32(i * 2)))
+	}
+	g.emit32(asm_add_imm(src, src, 256))
+	g.emit32(asm_add_imm(dst, dst, 256))
+	g.emit32(asm_sub_imm(Reg(10), Reg(10), 1))
+	g.emit32(asm_cbnz(Reg(10), i32(start - g.text_words.len)))
+	remaining := words % 32
+	mut wi := 0
+	for wi + 3 < remaining {
+		g.emit32(asm_ldp_q_offset(16, 17, src, i32(wi / 2)))
+		g.emit32(asm_stp_q_offset(16, 17, dst, i32(wi / 2)))
+		wi += 4
+	}
+	if wi + 1 < remaining {
+		g.emit32(asm_ldp_offset(Reg(10), Reg(11), src, i32(wi)))
+		g.emit32(asm_stp_offset(Reg(10), Reg(11), dst, i32(wi)))
+		wi += 2
+	}
+	if wi < remaining {
+		g.emit32(asm_ldr_imm(Reg(10), src, u32(wi)))
+		g.emit32(asm_str_imm(Reg(10), dst, u32(wi)))
+	}
 }
 
 // emit_aggregate_words copies whole words between an SSA slot and a pointer.
 // Use caller-saved q16/q17 outside the argument and allocated float registers.
 // Integer pairs and individual words handle the tail and freestanding targets.
 fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) {
+	// The first 128 words fit the vector pair offsets. Switch to a loop
+	// when another complete vector pair would otherwise need scalar copies.
+	if !g.freestanding && words >= 132 {
+		g.emit_large_copy(ptr, off, words, to_stack)
+		return
+	}
 	mut wi := 0
 	if words >= 2 {
 		mut base := sp
