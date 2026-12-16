@@ -15948,7 +15948,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 	if lowered := t.try_lower_sum_shared_field_assign(node) { return lowered }
 	if lowered := t.try_lower_interface_field_assign(node) { return lowered }
 	if lowered := t.try_lower_optional_selector_lvalue_assign(node) { return lowered }
-	if lowered := t.try_lower_pointer_value_assign(node) { return lowered }
+	if lowered := t.try_lower_pointer_value_assign(id, node) { return lowered }
 	if lowered := t.try_lower_map_index_fixed_array_assign(node) { return lowered }
 	if lowered := t.try_lower_map_index_selector_assign(node) { return lowered }
 	if lowered := t.try_lower_map_index_assign(id, node) { return lowered }
@@ -15958,6 +15958,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 	if expanded := t.try_lower_struct_compound_assign(id, node) { return expanded }
 	// string `s += x` on a plain ident -> `s = string__plus(s, x)` (only when detectable as string)
 	if expanded := t.try_lower_string_compound_assign(id, node) { return expanded }
+	// Decide which replaced fields a self struct update may drop before lowering rewrites them.
+	assoc_drop_fields := if node.op == .assign && node.children_count == 2 && !isnil(t.tc)
+		&& node.kind in [.assign, .selector_assign, .index_assign] {
+		t.assoc_target_overwritten_fields(t.child(node, 1), t.first_child(node))
+	} else {
+		?[]string(none)
+	}
 	mut new_children := []NodeId{cap: node.children_count}
 	mut index_lhs_pending_end := 0
 	for i in 0 .. node.children_count {
@@ -16189,13 +16196,18 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 					t.make_ident(tmp_name)], flat.source_type_void)
 				result << t.make_expr_stmt(replace)
 			} else {
-				drop_call := t.make_call_typed('drop_owned', [lvalue], flat.source_type_void)
+				mut drops := []NodeId{}
+				if fields := assoc_drop_fields {
+					t.append_assoc_target_field_drops(lvalue, lhs_type_name, fields, mut drops)
+				} else {
+					drops << t.make_expr_stmt(t.make_call_typed('drop_owned', [lvalue], flat.source_type_void))
+				}
 				fallback := t.tc.ownership_map_fallback_index(lhs_id)
 				if fallback > 0 {
-					result << t.make_if_with_skip_ownership_drops(t.make_ident('__map_fallback_${fallback}'), t.make_block([t.make_expr_stmt(drop_call)]), t.make_empty())
+					result << t.make_if_with_skip_ownership_drops(t.make_ident('__map_fallback_${fallback}'), t.make_block(drops), t.make_empty())
 					result << t.make_named_assign('__map_fallback_${fallback}', t.make_bool_literal(true))
 				} else {
-					result << t.make_expr_stmt(drop_call)
+					result << drops
 				}
 				result << t.make_assign_after_owned_drop(lvalue, t.make_ident(tmp_name))
 			}
@@ -16291,6 +16303,147 @@ fn (t &Transformer) assignment_reuses_owned_storage(node flat.Node) bool {
 		return t.autofree_index_value_reuses_storage(rhs_id, lhs_id)
 	}
 	return t.tc.ownership_expr_moves_storage(rhs_id, lhs_id)
+}
+
+// assoc_target_overwritten_fields reports the fields to drop when `rhs_id` is a struct
+// update spreading the assignment target (`h = T{...h, f: v}`). The replacement shares
+// every retained field with the old value, so only fields replaced by unrelated values
+// may be dropped. A plain struct literal that moves fields of the target
+// (`h = T{f: v, g: h.g}`) is handled the same way through
+// struct_init_target_overwritten_fields. It returns none when `rhs_id` reuses no storage
+// of the target, and must run before lowering rewrites the replacement expressions.
+fn (t &Transformer) assoc_target_overwritten_fields(rhs_id NodeId, lhs_id NodeId) ?[]string {
+	src_id := t.unwrap_parens(rhs_id)
+	if src_id < 0 { return none }
+	node := t.node_value(src_id)
+	if node.kind == .struct_init {
+		return t.struct_init_target_overwritten_fields(src_id, node, lhs_id)
+	}
+	if node.kind != .assoc || node.children_count == 0 { return none }
+	base_id := t.unwrap_parens(t.first_child(node))
+	if !t.tc.ownership_expr_moves_storage(base_id, lhs_id) { return none }
+	mut fields := []string{}
+	if t.tc.autofree_enabled() && t.tc.ownership_assoc_base_moves_value(base_id) {
+		// The struct update lowering already drops the moved base's replaced fields.
+		return fields
+	}
+	base_key := t.expr_key(base_id)
+	if base_key.len == 0 { return fields }
+	info := t.lookup_struct_info(t.trim_pointer_type(t.node_type(src_id))) or { StructInfo{} }
+	for i in 1 .. node.children_count {
+		field := t.a.child_node(node, i)
+		if !is_field_init(field) { continue }
+		field_keys := t.target_field_reuse_keys(info, field.value, base_key)
+		mut retained := false
+		for j in 1 .. node.children_count {
+			replacement := t.a.child_node(node, j)
+			if is_field_init(replacement)
+				&& t.replacement_retains_any_field_key(t.first_child(replacement), field_keys) {
+				retained = true
+				break
+			}
+		}
+		if !retained {
+			fields << field.value
+		}
+	}
+	return fields
+}
+
+// struct_init_target_overwritten_fields reports the fields of the assignment target to
+// drop when the struct literal `node` replaces it while moving some of its fields
+// (`h = T{name: n, list: h.list}`). Fields whose old values the literal reuses must not
+// be dropped before the store. It returns none when the literal reuses no target field,
+// so the whole old value is dropped as usual.
+fn (t &Transformer) struct_init_target_overwritten_fields(init_id NodeId, node Node, lhs_id NodeId) ?[]string {
+	if node.children_count == 0 { return none }
+	target_key := t.expr_key(lhs_id)
+	if target_key.len == 0 { return none }
+	info := t.lookup_struct_info(t.trim_pointer_type(t.node_type(init_id))) or { return none }
+	mut fields := []string{}
+	mut reuses_target := false
+	for field in info.fields {
+		field_keys := t.target_field_reuse_keys(info, field.name, target_key)
+		mut retained := false
+		for i in 0 .. node.children_count {
+			value := t.a.child_node(node, i)
+			if is_field_init(value)
+				&& t.replacement_retains_any_field_key(t.first_child(value), field_keys) {
+				retained = true
+				break
+			}
+		}
+		if retained {
+			reuses_target = true
+		} else {
+			fields << field.name
+		}
+	}
+	if !reuses_target { return none }
+	return fields
+}
+
+// target_field_reuse_keys returns the storage keys through which a replacement can read
+// the field `name` of the struct `info` stored at `target_key`. An embedded struct is also
+// read through its promoted fields: `h.blist` reuses the storage of `h.Base`.
+fn (t &Transformer) target_field_reuse_keys(info StructInfo, name string, target_key string) []string {
+	mut keys := ['${target_key}.${name}']
+	for field in info.fields {
+		if field.name != name {
+			continue
+		}
+		if field.is_embedded {
+			mut promoted := []string{}
+			t.collect_promoted_field_names(field.typ, 0, mut promoted)
+			for promoted_name in promoted {
+				// A field of the outer struct shadows a promoted field of the same name.
+				if info.fields.any(it.name == promoted_name) {
+					continue
+				}
+				keys << '${target_key}.${promoted_name}'
+			}
+		}
+		break
+	}
+	return keys
+}
+
+// collect_promoted_field_names appends the names of the fields of the struct `typ`,
+// including those promoted from its own embedded structs.
+fn (t &Transformer) collect_promoted_field_names(typ u32, depth int, mut names []string) {
+	if depth > 16 {
+		return
+	}
+	info := t.lookup_struct_info(t.trim_pointer_type(typ)) or { return }
+	for field in info.fields {
+		if field.name !in names {
+			names << field.name
+		}
+		if field.is_embedded {
+			t.collect_promoted_field_names(field.typ, depth + 1, mut names)
+		}
+	}
+}
+
+// replacement_retains_any_field_key reports whether the replacement `id` reuses the
+// storage named by any of `keys` (see assoc_replacement_retains_field).
+fn (t &Transformer) replacement_retains_any_field_key(id NodeId, keys []string) bool {
+	for key in keys {
+		if t.assoc_replacement_retains_field(id, key) {
+			return true
+		}
+	}
+	return false
+}
+
+// append_assoc_target_field_drops drops the old values of `fields` in the struct
+// stored at `lvalue` before a struct update spreading that storage replaces it.
+fn (mut t Transformer) append_assoc_target_field_drops(lvalue NodeId, struct_type u32, fields []string, mut result []NodeId) {
+	for name in fields {
+		field_type := t.lookup_struct_field_type(struct_type, name) or { continue }
+		t.append_owned_lvalue_drop_before_assign(t.make_selector(lvalue, name, field_type),
+			field_type, mut result)
+	}
 }
 
 fn (t &Transformer) autofree_index_value_reuses_storage(id flat.NodeId, target_id flat.NodeId) bool {
@@ -18146,7 +18299,7 @@ fn (mut t Transformer) transform_sum_value_with_storage(rhs_id NodeId, sum_targe
 }
 
 // try_lower_pointer_value_assign supports try lower pointer value assign handling for Transformer.
-fn (mut t Transformer) try_lower_pointer_value_assign(node Node) ?[]NodeId {
+fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]NodeId {
 	if node.kind != .assign || node.children_count != 2 { return none }
 	lhs_id := t.first_child(node)
 	lhs := t.node_value(lhs_id)
@@ -18201,9 +18354,35 @@ fn (mut t Transformer) try_lower_pointer_value_assign(node Node) ?[]NodeId {
 		return none
 	}
 	new_lhs := t.make_prefix(.mul, t.make_ident(lhs.value_text()))
+	assoc_drop_fields := if isnil(t.tc) {
+		?[]string(none)
+	} else {
+		t.assoc_target_overwritten_fields(rhs_id, lhs_id)
+	}
 	value := t.transform_expr_for_type(rhs_id, lhs_value_type_raw)
+	cloned_value := t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)
+	if !node.skip_ownership_drops() && !t.cur_fn_manualfree && !t.cur_fn_value_semantics
+		&& !isnil(t.tc)
+		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_value_type_raw))
+		&& !t.tc.ownership_assignment_reinitializes_moved_value(id)
+		&& (!t.assignment_reuses_owned_storage(node)
+			|| (t.tc.autofree_enabled()
+				&& t.borrowed_projection_clone_required(rhs_id, lhs_value_type_raw))
+			|| t.autofree_call_returns_fresh_owned(rhs_id)) {
+		mut result := []NodeId{}
+		t.drain_pending(mut result)
+		tmp_name := t.new_temp('drop_assign')
+		result << t.make_decl_assign_typed(tmp_name, cloned_value, lhs_value_type_raw)
+		if fields := assoc_drop_fields {
+			t.append_assoc_target_field_drops(new_lhs, lhs_value_type_raw, fields, mut result)
+		} else {
+			t.append_owned_lvalue_drop_before_assign(new_lhs, lhs_value_type_raw, mut result)
+		}
+		result << t.make_assign_after_owned_drop(new_lhs, t.make_ident(tmp_name))
+		return result
+	}
 	return [
-		t.make_assign(new_lhs, t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)),
+		t.make_assign(new_lhs, cloned_value),
 	]
 }
 
