@@ -379,7 +379,6 @@ vlib/strings/strings_test.v
 vlib/strings/textscanner/textscanner_test.v
 vlib/sync/barrier_phaser_latch_and_once_test.v
 vlib/sync/channel_close_test.v
-vlib/sync/channel_init_and_fill_test.v
 vlib/sync/channel_polling_and_select_5_test.v
 vlib/sync/channel_select_2_test.v
 vlib/sync/channel_select_3_test.v
@@ -403,12 +402,11 @@ vlib/term/ui/draw_and_mouse_config_test.v
 vlib/term/ui/termios_nix_test.v
 vlib/term/ui/ui_test.v
 vlib/time/date_ops_and_formats_test.v
-vlib/time/duration_and_arithmetic_test.v
+vlib/time/duration_arithmetic_and_format_test.v
 vlib/time/misc/misc_test.v
 vlib/time/parse_autofree_test.v
 vlib/time/parse_and_unix_negative_test.v
 vlib/time/timer_and_ticker_test.v
-vlib/time/time_format_test.v
 vlib/time/time_test.v
 vlib/toml/scanner/scanner_test.v
 vlib/toml/tests/array_of_tables_2_level_test.v
@@ -2141,7 +2139,7 @@ vlib/x/executor/lifecycle_test.v
 vlib/x/executor/stress_test.v
 vlib/x/executor/sync_call_test.v
 vlib/x/markdown/markdown_test.v
-vlib/x/sessions/tests/memory_store_test.v
+vlib/x/sessions/tests/session_storage_test.v
 vlib/x/templating/dtm/dynamic_template_manager_behavior_and_cache_test.v
 vlib/x/templating/dtm/dynamic_template_manager_test.v
 vlib/x/templating/dtm2/dynamic_template_manager2_test.v
