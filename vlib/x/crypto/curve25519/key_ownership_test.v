@@ -94,3 +94,57 @@ fn test_private_key_new_from_seed_refuses_bad_size() {
 		}
 	}
 }
+
+// RFC 7748, section 5 fixes five bits of a scalar. This scalar has all of them the other way.
+fn scalar_with_wrong_fixed_bits() []u8 {
+	mut scalar := []u8{len: scalar_size, init: u8(index + 1)}
+	scalar[0] = 0x07
+	scalar[31] = 0x80
+	return scalar
+}
+
+fn test_x25519_keeps_the_callers_scalar() ! {
+	original := scalar_with_wrong_fixed_bits()
+	mut clamped := original.clone()
+	clamp(mut clamped)!
+	assert clamped != original
+	peer := []u8{len: point_size, init: 7}
+	for point in [base_point, peer] {
+		mut scalar := original.clone()
+		out := x25519(mut scalar, point)!
+		assert scalar == original
+		// the fixed bits still count as RFC 7748 says
+		from_clamped := x25519(mut clamped, point)!
+		assert out == from_clamped
+	}
+	// refused points leave it unchanged too
+	mut low_order := []u8{len: point_size}
+	low_order[0] = 1
+	for point in [low_order, []u8{len: point_size}, []u8{len: point_size - 1, init: 7}] {
+		mut scalar := original.clone()
+		if _ := x25519(mut scalar, point) {
+			assert false, 'accepted ${point.hex()}'
+		}
+		assert scalar == original
+	}
+}
+
+fn test_x25519_refuses_zero_scalar() {
+	for point in [base_point, []u8{len: point_size, init: 7}] {
+		mut scalar := []u8{len: scalar_size}
+		if _ := x25519(mut scalar, point) {
+			assert false, 'accepted a scalar of zeros'
+		}
+	}
+}
+
+fn test_x25519_refuses_bad_scalar_size() {
+	for size in [0, scalar_size - 1, scalar_size + 1] {
+		for point in [base_point, []u8{len: point_size, init: 7}] {
+			mut scalar := []u8{len: size, init: 1}
+			if _ := x25519(mut scalar, point) {
+				assert false, 'accepted ${size} bytes'
+			}
+		}
+	}
+}

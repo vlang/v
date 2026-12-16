@@ -3461,15 +3461,17 @@ nothing recovers it, the program prints the message and exits once all pending
 deferred blocks ran. Runtime errors that panic, like an array index out of range,
 can be recovered as well. Signals, like a segmentation fault, cannot.
 
-A call to `recover()`, or a use of `recover` as a function value, counts if the
-function that holds it is used, that is, called by the program or marked
-`@[markused]`, even if the call itself never runs, like one in a branch that is
-never taken. One in a function that nothing calls does not count, except with
-`-no-skip-unused`, which keeps every function. With the module cache, which is
-on by default where it is supported, a call in a function of an imported module
-can count even when nothing calls that function (`-nocache` turns the cache
-off). In a program where none counts, a panic runs no deferred blocks: the
-program prints the message and exits.
+The compiler enables panic recovery if a function it keeps calls `recover()`
+or takes `recover` as a function value. The code need never run. For example,
+a call in a branch that is never taken still counts. The compiler keeps a
+function if the program calls it, takes it as a function value, or marks it
+with `@[markused]`.
+
+With `-no-skip-unused`, the compiler keeps every function. The module cache,
+enabled by default on supported targets, can also make a call to `recover()`
+in an unused function of an imported module count. Use `-nocache` to disable
+the cache. When panic recovery is disabled, a panic prints the message and
+exits without running deferred blocks.
 
 ### Goto
 

@@ -58,3 +58,27 @@ fn test_encode_decode_struct_with_f64_array_roundtrips() ! {
 	assert encoded == '{"arr":[0.9716157205240175,0.9336099585062241]}'
 	assert json2.decode[F64ArrayPayload](encoded)! == original
 }
+
+struct Base {
+	options  Options
+	profiles Profiles
+}
+
+struct Options {
+	cfg [6]u8
+}
+
+struct Profiles {
+	cfg [4][7]u8
+}
+
+fn test_main() {
+	a := json2.encode(Base{}, escape_unicode: true)
+	println(a)
+	assert a.contains('"cfg":[[0,0,0,0,0,0,0],[0,0,0,0,0,0,0],[0,0,0,0,0,0,0],[0,0,0,0,0,0,0]]')
+
+	b := json2.decode[Base](a)!
+	assert b.options.cfg.len == 6
+	assert b.profiles.cfg.len == 4
+	assert b.profiles.cfg[0].len == 7
+}

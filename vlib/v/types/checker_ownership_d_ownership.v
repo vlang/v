@@ -3252,6 +3252,14 @@ fn (tc &TypeChecker) ownership_assoc_local_reads(id flat.NodeId, name string, de
 		}
 		if !tc.valid_node_id(parent) { return false }
 		p := tc.a.nodes[int(parent)]
+		// A builtin string clone reads the old field but owns its own buffer.
+		// User-defined clone methods may keep a reference to the receiver.
+		if p.kind == .call && p.children_count == 1 && tc.a.child(&p, 0) == child {
+			receiver := tc.ownership_clone_receiver_id(parent)
+			if !tc.valid_node_id(receiver) { return false }
+			typ := tc.expr_type(receiver) or { return false }
+			return typ is String
+		}
 		if p.kind == .prefix && p.op == .mul {
 			// As in the projection scan, arithmetic and comparison operands
 			// are read in place. An array append can store its right operand.

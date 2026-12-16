@@ -262,6 +262,7 @@ pub fn derive_shared_secret(mut local PrivateKey, remote PublicKey, opt SharedOp
 // outputs are 32-bytes length (for X25519).
 // scalar can be generated at random, for example with `crypto.rand` and point should
 // be either `base_point` or the output of another `x25519` call.
+// scalar is not changed: the bits that RFC 7748 fixes are set and cleared while it is read.
 @[direct_array_access]
 pub fn x25519(mut scalar []u8, point []u8) ![]u8 {
 	// likes the previous comment, we add zeroes point check here
@@ -270,8 +271,6 @@ pub fn x25519(mut scalar []u8, point []u8) ![]u8 {
 		return error('x25519: unallowed zeros/scalar point')
 	}
 	mut dst := []u8{len: 32}
-	// we do bytes clamping here, to make sure scalar was ready to use
-	clamp(mut scalar)!
 	return x25519_generic(mut dst, mut scalar, point)
 }
 
@@ -281,10 +280,6 @@ fn x25519_generic(mut dst []u8, mut scalar []u8, point []u8) ![]u8 {
 	// on the underlying scalar_mult routine
 	if is_base_point(point) {
 		scalar_base_mult(mut dst, mut scalar)!
-		// check for base_point result
-		if is_base_point(dst) {
-			return error('dst: get base_point')
-		}
 	} else {
 		scalar_mult(mut dst, mut scalar, point)!
 		// check for zeros point result
@@ -305,6 +300,7 @@ fn scalar_base_mult(mut dst []u8, mut scalar []u8) ! {
 // for performance reason, scalar marked as mutable.
 // scalar_mult is the main routine to perform scalar multiplication
 // between scalar key and point on the curve25519 curve.
+// It clamps the scalar itself, without changing it.
 @[direct_array_access; inline]
 fn scalar_mult(mut dst []u8, mut scalar []u8, point []u8) ! {
 	if dst.len != point_size {
@@ -316,8 +312,6 @@ fn scalar_mult(mut dst []u8, mut scalar []u8, point []u8) ! {
 	if point.len != point_size {
 		return error('point.lenght != 32')
 	}
-	// Note: we  dont clamping scalar here, and responsible to the caller
-	// to do the clamping. Its assumed scalar has been clamped.
 	mut x1 := edwards25519.Element{}
 	mut x2 := edwards25519.Element{}
 	mut z2 := edwards25519.Element{}
@@ -335,6 +329,13 @@ fn scalar_mult(mut dst []u8, mut scalar []u8, point []u8) ! {
 	for pos := 254; pos >= 0; pos-- {
 		mut b := scalar[pos / 8] >> u32(pos & 7)
 		b &= 1
+		// Clamp the scalar while reading it (RFC 7748, section 5), see `clamp`. This way the
+		// caller's scalar stays as it is, and there is no copy of it to wipe.
+		if pos == 254 {
+			b = 1
+		} else if pos < 3 {
+			b = 0
+		}
 		swap = swap ^ int(b)
 		x2.swap(mut x3, swap)
 		z2.swap(mut z3, swap)
