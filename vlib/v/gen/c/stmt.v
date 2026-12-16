@@ -1152,6 +1152,10 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 				escaped_paths << path
 			}
 		}
+		if entry.map_fallback > 0 {
+			g.writeln('if (__map_fallback_${entry.map_fallback}) {')
+			g.indent++
+		}
 		if optional_wrapper {
 			if entry.moved_paths.len == 0 && escaped_paths.len == 0 {
 				g.writeln('if ((${expr}).ok) {')
@@ -1164,6 +1168,10 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 			g.gen_ownership_partial_drop_value(typ, expr, entry.moved_paths, escaped_paths)
 		} else {
 			g.gen_ownership_drop_value(typ, expr, 0)
+		}
+		if entry.map_fallback > 0 {
+			g.indent--
+			g.writeln('}')
 		}
 		if free_pointer_storage && !address_escaped {
 			free_fn := if g.pointer_free_needs_aligned_free(g.tc.parse_type(flat.source_type_composition_one(.pointer, entry.type_name))) {
@@ -10503,12 +10511,6 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 					i += 2
 					continue
 				}
-				if g.gen_checked_integer_division_assign(lhs_id, rhs_id, lhs_type, rhs_type,
-					node.op) {
-					g.expected_enum = 0
-					i += 2
-					continue
-				}
 				if method_name := g.assign_struct_operator_method(lhs_type, node.op) {
 					g.gen_expr(lhs_id)
 					g.write(' = ${g.cname(method_name)}(')
@@ -10516,6 +10518,12 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 					g.write(', ')
 					g.gen_expr(rhs_id)
 					g.writeln(');')
+					i += 2
+					continue
+				}
+				if g.gen_checked_integer_division_assign(lhs_id, rhs_id, lhs_type, rhs_type,
+					node.op) {
+					g.expected_enum = 0
 					i += 2
 					continue
 				}
@@ -10734,16 +10742,38 @@ fn (mut g FlatGen) gen_checked_integer_assign(lhs_id flat.NodeId, rhs_id flat.No
 	return true
 }
 
-// gen_checked_integer_division_assign writes `x /= y` and `x %= y` under
-// `-check-overflow` the way `x = x / y` is written: a zero divisor panics, and so
-// does a signed `min / -1`.
+// compound_division_operands selects the divisor type and signed overflow bound
+// shared by scalar assignments and both dynamic array store paths.
+fn (mut g FlatGen) compound_division_operands(lhs_id flat.NodeId, rhs_id flat.NodeId, value_type types.Type, rhs_type types.Type) ?(types.Type, string) {
+	if !g.has_builtins || g.expr_is_in_translated_file(lhs_id) {
+		return none
+	}
+	// Positive literals that fit even i8 cannot cause either panic. Keep
+	// freestanding startup code independent of the panic runtime.
+	rhs := g.a.node(rhs_id)
+	if rhs.kind == .int_literal {
+		if divisor := g.tc.const_int_value(rhs.value, []) {
+			if divisor > 0 && divisor <= max_i8 {
+				return none
+			}
+		}
+	}
+	// Preserve the divisor's width until the quotient or remainder is stored.
+	// Checked arithmetic uses the destination type's overflow helper.
+	operand_type := if g.overflow_checks_active() { value_type } else { rhs_type }
+	divisor := g.checked_int_kind(operand_type) or { return none }
+	bounds := g.checked_integer_bounds(value_type) or { return none }
+	return operand_type, if divisor.unsigned { '' } else { bounds.min_value }
+}
+
+// gen_checked_integer_division_assign applies the same checks as / and %,
+// evaluating the assignment target once.
 fn (mut g FlatGen) gen_checked_integer_division_assign(lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type types.Type, rhs_type types.Type, op flat.Op) bool {
-	if op !in [.div_assign, .mod_assign] || !g.has_builtins || !g.overflow_checks_active()
-		|| g.expr_is_in_translated_file(lhs_id) {
+	if op !in [.div_assign, .mod_assign] {
 		return false
 	}
 	value_type := g.assign_rhs_expected_type(lhs_id, lhs_type)
-	g.checked_int_kind(value_type) or { return false }
+	operand_type, min_value := g.compound_division_operands(lhs_id, rhs_id, value_type, rhs_type) or { return false }
 	c_type := g.value_c_type(value_type)
 	if c_type.len == 0 {
 		return false
@@ -10755,8 +10785,8 @@ fn (mut g FlatGen) gen_checked_integer_division_assign(lhs_id flat.NodeId, rhs_i
 	}
 	gen_expr_lvalue(mut g, lhs_id)
 	g.write('); *${address} = ({ ')
-	g.gen_checked_integer_division_value('*${address}', g.tmp_name(), rhs_id, value_type,
-		c_type, op, true)
+	g.gen_checked_integer_division_value('*${address}', g.tmp_name(), rhs_id, operand_type,
+		c_type, op, min_value, true)
 	g.writeln('; }); }')
 	return true
 }
@@ -12058,7 +12088,7 @@ fn (mut g FlatGen) gen_test_propagation_failure(node flat.Node, is_result bool) 
 	err_msg := g.tmp_name()
 	message := if is_result { 'IError__msg(&err)' } else { g.interface_str_lit('none') }
 	g.write('string ${err_msg} = ${message}; ')
-	g.write('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(position.filename)}", ${position.line}, "${c_escape(g.cur_fn_name)}", ${err_msg}.len, ${err_msg}.str); ')
+	g.write('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(position.filename)}", ${position.line}, "${c_escape(g.cur_fn_name)}", ${test_error_printf_args(err_msg)}); ')
 	g.write('__test_failures++; return;')
 }
 

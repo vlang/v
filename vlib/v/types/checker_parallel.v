@@ -1631,7 +1631,7 @@ fn promote_pass2_fn_prep_range(mut preps []Pass2FnPrep, start int, end int, mut 
 struct UnusedAliveScanArgs {
 	tc         voidptr // &TypeChecker
 	fn_keys    map[string][]int
-	const_keys map[string][]int
+	const_keys map[string][]PrivateConstCandidate
 	start      int
 	end        int
 mut:
@@ -2099,23 +2099,30 @@ pub fn (mut tc TypeChecker) check_semantics_reachable(selected map[string]bool) 
 	tc.resolution_type_mode = true
 }
 
+// Use source positions because a parallel shard may start inside a file.
+fn (tc &TypeChecker) mark_private_const_hits(file_id int, hits []PrivateConstCandidate, mut alive []bool) {
+	file := tc.a.source_files[file_id] or { return }
+	file_module := tc.file_modules[file.name] or { 'main' }
+	for hit in hits {
+		if hit.file_module == file_module {
+			alive[hit.index] = true
+		}
+	}
+}
+
 // scan_unused_alive_range probes one node range against the candidate-key maps.
 @[direct_array_access]
-fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_keys map[string][]int, start int, end int, mut alive []bool) {
+fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_keys map[string][]PrivateConstCandidate, start int, end int, mut alive []bool) {
 	for i in start .. end {
 		node := tc.a.nodes[i]
 		if node.kind in [.ident, .selector] && node.value.len > 0 {
 			if hits := const_keys[node.value] {
-				for cand_idx in hits {
-					alive[cand_idx] = true
-				}
+				tc.mark_private_const_hits(node.pos.id, hits, mut alive)
 			}
 			short_name := short_name_view(node.value)
 			if short_name.len != node.value.len {
 				if hits := const_keys[short_name] {
-					for cand_idx in hits {
-						alive[cand_idx] = true
-					}
+					tc.mark_private_const_hits(node.pos.id, hits, mut alive)
 				}
 			}
 			if resolved := tc.resolved_fn_value_name(flat.NodeId(i)) {
@@ -2158,19 +2165,14 @@ fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_key
 // scan_unused_candidate_references dispatches the reference scan over the
 // worker pool when available; hit-flag OR-merging keeps the result identical
 // to the serial scan regardless of shard boundaries.
-fn (mut tc TypeChecker) scan_unused_candidate_references(fn_keys map[string][]int, const_keys map[string][]int, mut alive []bool) {
+fn (mut tc TypeChecker) scan_unused_candidate_references(fn_keys map[string][]int, const_keys map[string][]PrivateConstCandidate, mut alive []bool) {
 	n_nodes := tc.a.nodes.len
 	start := tc.prepared_names_start()
 	if start > 0 {
 		// The prepared nodes were scanned once, before the first check.
 		prepared := tc.prepared_collect
-		for key, hits in const_keys {
-			if key in prepared.named {
-				for cand_idx in hits {
-					alive[cand_idx] = true
-				}
-			}
-		}
+		// Prepared modules are disjoint from the checked ones, so their
+		// identifiers cannot reference a checked module's private constants.
 		for key, hits in fn_keys {
 			if key in prepared.called || key in prepared.function_named {
 				for cand_idx in hits {
