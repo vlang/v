@@ -214,6 +214,8 @@ fn test_typed_openapi_matches_dispatcher_and_mounts() {
 	assert response.res.body == '42'
 }
 
+const typed_error_codes = ['400', '500', '401', '403', '422']!
+
 fn test_typed_openapi_schema_requests_responses_and_security() {
 	mut doc := typed_document()!
 	_ = doc.schema[TypedApiNode]()
@@ -224,7 +226,7 @@ fn test_typed_openapi_schema_requests_responses_and_security() {
 	assert api_at(post, 'description').str() == 'First line\nSecond line'
 	assert api_at(post, 'responses', '201', 'description').str() == 'Created'
 	assert '200' !in api_at(post, 'responses').as_map()
-	for code in ['400', '500', '401', '403', '422'] {
+	for code in typed_error_codes {
 		assert code in api_at(post, 'responses').as_map()
 	}
 	assert api_at(post, 'responses', '201', 'content', 'application/json', 'schema', 'properties', 'data', 'type').str() == 'array'
@@ -434,6 +436,8 @@ fn (app &ImplicitIndexApi) index(mut ctx TypedApiContext) Result {
 	return ctx.text('implicit index')
 }
 
+const implicit_index_paths = ['/', '/index', '/users', '/users/index']!
+
 fn test_typed_openapi_implicit_index_aliases_match_dispatch() {
 	mut app := &ImplicitIndexApi{}
 	mut child := &ImplicitIndexApi{}
@@ -441,7 +445,7 @@ fn test_typed_openapi_implicit_index_aliases_match_dispatch() {
 	mut doc := new_openapi(title: 'Index aliases')!
 	doc.add_app[ImplicitIndexApi, TypedApiContext](app)!
 	paths := api_at(json2.decode[json2.Any](doc.json(false)!)!, 'paths').as_map()
-	for path in ['/', '/index', '/users', '/users/index'] {
+	for path in implicit_index_paths {
 		response := render_request[ImplicitIndexApi, TypedApiContext](mut app, http.Request{ url: path })!
 		assert response.res.body == 'implicit index'
 		assert path in paths
