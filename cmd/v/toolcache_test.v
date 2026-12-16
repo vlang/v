@@ -3,11 +3,13 @@
 // that can be found in the LICENSE file.
 module main
 
+import crypto.sha256
 import os
 import os.filelock
 import time
 import v.cmdexec
 import v.util
+import v.util.vprocessguard
 
 // The tests use the target's full errno definitions.
 $if !windows {
@@ -27,6 +29,123 @@ const toolcache_lock_release_env = 'VTEST_TOOLCACHE_LOCK_RELEASE'
 const toolcache_wipe_child_env = 'VTEST_TOOLCACHE_WIPE_CHILD'
 const toolcache_wipe_ready_env = 'VTEST_TOOLCACHE_WIPE_READY'
 const toolcache_lock_probe_env = 'VTEST_TOOLCACHE_LOCK_PROBE'
+
+// A release ships its tools built alongside the compiler. The launcher must
+// use such a binary instead of rebuilding the tool, but must ignore one left
+// over from an older build, which need not match the current sources.
+fn test_bundled_tool_binary_release_and_stale() {
+	mut saved := map[string]string{}
+	for key in ambient_build_variables {
+		if value := os.getenv_opt(key) {
+			saved[key] = value
+			os.unsetenv(key)
+		}
+	}
+	defer {
+		for key, value in saved {
+			os.setenv(key, value, true)
+		}
+	}
+	base := os.join_path(os.vtmp_dir(), 'vls_bundled_${os.getpid()}_${time.now().unix_nano()}')
+	os.mkdir_all(os.join_path(base, 'cmd', 'tools')) or { panic(err) }
+	defer {
+		os.rmdir_all(base) or {}
+	}
+	compiler := os.join_path(base, 'v' + tool_exe_suffix())
+	tool := os.join_path(base, 'cmd', 'tools', 'vfmt' + tool_exe_suffix())
+	source := os.join_path(base, 'cmd', 'tools', 'vfmt.v')
+	os.write_file(compiler, 'compiler') or { panic(err) }
+	os.write_file(tool, 'tool') or { panic(err) }
+	os.write_file(source, 'fn main() {}\n') or { panic(err) }
+	$if !windows {
+		os.chmod(tool, 0o755)!
+	}
+	now := time.now().unix()
+	os.utime(compiler, now - 10, now - 10) or { panic(err) }
+	os.utime(tool, now, now) or { panic(err) }
+	os.utime(source, now - 20, now - 20) or { panic(err) }
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	dep := os.join_path(base, 'vlib', 'fmt', 'fmt.v')
+	os.mkdir_all(os.dir(dep))!
+	os.write_file(dep, 'module fmt\n')!
+	manifest := os.join_path(base, 'cmd', 'tools', 'vfmt.sources')
+	gc_dir := os.join_path(base, 'thirdparty', 'libgc')
+	os.mkdir_all(gc_dir)!
+	gc := os.join_path(gc_dir, 'gc.c')
+	os.write_file(gc, 'original')!
+	os.utime(gc, now - 20, now - 20)!
+	mut rows := [
+		'f ${sha256.hexhash(os.read_file(source)!)} cmd/tools/vfmt.v',
+		'f ${sha256.hexhash(os.read_file(dep)!)} vlib/fmt/fmt.v',
+		'd ${dir_stamp(os.dir(dep))} vlib/fmt',
+	]
+	v_only := rows.join('\n')
+	os.write_file(manifest, v_only + '\nend\n')!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.write_file(manifest, '${v_only}\nend ${sha256.hexhash(v_only)}\n')!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	rows << 'f ${sha256.hexhash('original')} thirdparty/libgc/gc.c'
+	rows << 'n ${sha256.hexhash('gc.c')} thirdparty/libgc'
+	body := rows.join('\n')
+	footer := 'end ${sha256.hexhash(body)}\n'
+	os.write_file(manifest, rows[..rows.len - 1].join('\n') + '\n' + footer)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.write_file(manifest, body + '\n' + footer)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, [])? == tool
+	os.write_file(gc, 'modified')!
+	os.utime(gc, now - 20, now - 20)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.write_file(gc, 'original')!
+	header := os.join_path(gc_dir, 'extra.h')
+	os.write_file(header, '')!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.rm(header)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, ['-g']) == none
+	// Archive extraction can give different contents the same modification time.
+	os.utime(dep, now - 20, now - 20)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, [])? == tool
+	os.write_file(dep, 'module xyz\n')!
+	os.utime(dep, now - 20, now - 20)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.write_file(dep, 'module fmt\n')!
+	extra := os.join_path(os.dir(dep), 'extra.v')
+	os.write_file(extra, 'module fmt\n')!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none
+	os.rm(extra)!
+	found := bundled_tool_binary(base, 'vfmt', source, compiler, []) or {
+		assert false, 'a release tool must be found'
+		return
+	}
+	assert found == tool, 'the bundled tool is used directly'
+	// Editing a tool source after packaging must invalidate the bundle even
+	// though the compiler timestamp did not change.
+	os.utime(source, now + 1, now + 1) or { panic(err) }
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'a bundle with newer sources is ignored'
+	os.utime(source, now - 20, now - 20) or { panic(err) }
+	os.utime(tool, now - 20, now - 20) or { panic(err) }
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'a stale bundled tool is ignored'
+	saved_tool := tool + '.saved'
+	os.mv(tool, saved_tool)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'a missing tool is not found'
+	// access(X_OK) also accepts a directory on Unix; that must not be launched.
+	os.mkdir(tool)!
+	os.utime(tool, now, now)!
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'a directory is not a bundled tool'
+	os.rmdir(tool)!
+	os.mv(saved_tool, tool)!
+	// An explicit cache opt-out must bypass the bundle as well.
+	previous := os.getenv_opt(tool_cache_disable_env) or { '' }
+	os.setenv(tool_cache_disable_env, '1', true)
+	defer {
+		if previous == '' {
+			os.unsetenv(tool_cache_disable_env)
+		} else {
+			os.setenv(tool_cache_disable_env, previous, true)
+		}
+	}
+	os.utime(tool, now + 10, now + 10) or { panic(err) }
+	assert bundled_tool_binary(base, 'vfmt', source, compiler, []) == none, 'VTOOLS_NO_CACHE bypasses a bundle'
+}
 
 // Reuse the test executable for a bounded pruning probe. Reading a planted FIFO used to
 // block indefinitely while holding the tool's lock, so run that work in a child process.
@@ -100,6 +219,26 @@ fn testsuite_begin() {
 		})
 		exit(0)
 	}
+}
+
+// The cached tool build tries `-prod` first so frequently invoked tools run
+// an optimized binary, and falls back to a plain build when production
+// compilation fails for the selected toolchain.
+fn test_prod_tool_build_args_appends_prod_once() {
+	plain := prod_tool_build_args('vfmt', ['-o', 'vfmt', 'cmd/tools/vfmt.v']) or {
+		assert false, 'a plain build should gain a production attempt'
+		return
+	}
+	assert plain.last() == '-prod', 'production is attempted first'
+	assert plain.count(it == '-prod') == 1, 'the flag is added exactly once'
+	with_prod := prod_tool_build_args('vfmt', ['-o', 'vfmt', '-prod', 'cmd/tools/vfmt.v'])
+	assert with_prod == none, 'an explicit -prod is not duplicated'
+}
+
+fn test_self_helper_skips_implicit_production_build() {
+	args := external_tool_build_args('vself', [])
+	assert prod_tool_build_args('vself', args) == none
+	assert '-prod' in external_tool_build_args('vself', ['-prod'])
 }
 
 fn test_cached_tool_publishes_and_tracks_its_application_manifest() ! {
@@ -309,6 +448,55 @@ fn cached_entry_dirs(directory string, tool string) []string {
 	return found
 }
 
+fn test_cached_tool_keeps_its_build_checkout_above_a_foreign_vroot() {
+	check_tool_build_vroot(true)!
+}
+
+fn test_uncached_tool_keeps_its_build_checkout_above_a_foreign_vroot() {
+	check_tool_build_vroot(false)!
+}
+
+fn check_tool_build_vroot(cached bool) ! {
+	directory := private_toolcache_test_dir('build_vroot_${cached}')
+	previous_cache := os.getenv_opt(tool_cache_dir_env)
+	previous_vtmp := os.getenv_opt('VTMP')
+	defer {
+		if value := previous_cache {
+			os.setenv(tool_cache_dir_env, value, true)
+		} else {
+			os.unsetenv(tool_cache_dir_env)
+		}
+		if value := previous_vtmp {
+			os.setenv('VTMP', value, true)
+		} else {
+			os.unsetenv('VTMP')
+		}
+		os.rmdir_all(directory) or {}
+	}
+	foreign_root := os.join_path(directory, 'foreign')
+	cache := os.join_path(foreign_root, 'tools')
+	os.mkdir_all(os.join_path(foreign_root, 'vlib', 'builtin'))!
+	os.mkdir_all(cache)!
+	os.chmod(cache, 0o700)!
+	os.setenv(tool_cache_dir_env, cache, true)
+	os.setenv('VTMP', os.join_path(foreign_root, 'temporary'), true)
+	source := os.join_path(directory, 'probe.v')
+	output := os.join_path(directory, 'root.txt')
+	os.write_file(source, 'import os\nimport v.pref\nfn main() { os.write_file(os.args[1], pref.new_preferences().vroot) or { panic(err) } }\n')!
+	root := os.real_path(@VMODROOT)
+	if cached {
+		entry := tool_cache_entry(@VEXE, root, 'vrootprobe', source, ['-gc', 'none'])!
+		assert os.real_path(os.dir(entry.dir)) == os.real_path(cache)
+		build_tool_binary(@VEXE, entry)!
+		result := cmdexec.run_in(entry.binary, [output], directory)
+		assert result.exit_code == 0, result.output
+	} else {
+		assert run_uncached_external_tool(@VEXE, 'vrootprobe', source, ['-gc', 'none'],
+			[output]) == 0
+	}
+	assert os.real_path(os.read_file(output)!) == root
+}
+
 // This is the property the whole cache exists for: `v test-cleancode` invokes `v fmt` and
 // `v vet` once per repository file, so the tool must be compiled once and then reused.
 fn test_a_second_invocation_of_a_tool_reuses_the_compiled_binary() {
@@ -418,6 +606,27 @@ fn test_the_cache_key_covers_vflags() {
 	// The optional compilers are built without VFLAGS: one build serves all of its values.
 	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional) == compiler_baseline
 	assert tool_cache_key(vexe, 'v3_full', [source], ['-all-backends', '-d', 'ownership'], optional) != compiler_baseline
+}
+
+fn test_formatter_cache_reuses_host_build_across_target_preferences() {
+	previous := os.getenv_opt('VFLAGS')
+	defer {
+		if flags := previous {
+			os.setenv('VFLAGS', flags, true)
+		} else {
+			os.unsetenv('VFLAGS')
+		}
+	}
+	os.unsetenv('VFLAGS')
+	baseline := tool_cache_key(@VEXE, 'vfmt', [], ['-prod'])
+	for flags in [['-b', 'js'], ['-backend', 'js_node'], ['-path', 'custom']] {
+		os.setenv('VFLAGS', flags.join(' '), true)
+		args := external_tool_build_args('vfmt', flags)
+		assert args.len == 0
+		assert tool_cache_key(@VEXE, 'vfmt', [], [...args, '-prod']) == baseline
+	}
+	assert tool_cache_key(@VEXE, 'vfmt', [], []) != baseline
+	assert tool_cache_key(@VEXE, 'vfmt', [], ['-cc', 'clang', '-prod']) != baseline
 }
 
 // toolcache_fixture_build_start places a synthetic build after its newly written inputs.
@@ -9239,33 +9448,20 @@ fn test_a_dry_run_fails_on_a_lock_file_that_setting_its_mode_cannot_make_usable(
 		tool_cache_test_root(root)!
 		entry := tool_cache_test_entry(root, 'vfmt', 'c')!
 		lock_file := tool_cache_test_lock(root, 'vfmt')
-		os.write_file(lock_file, '')!
-		// Another program opens the file and lets others read it only, until it is killed.
-		held_file := os.join_path(directory, 'held')
-		opened := lock_file.replace("'", "''")
-		told := held_file.replace("'", "''")
-		mut holder := os.new_process(os.join_path(os.getenv('SystemRoot'), 'System32', 'WindowsPowerShell',
-			'v1.0', 'powershell.exe'))
-		holder.set_args(['-NoProfile', '-NonInteractive', '-Command',
-			"\$file = [IO.File]::Open('${opened}', 'Open', 'Read', 'Read'); [IO.File]::WriteAllText('${told}', 'x'); Start-Sleep -Seconds 120; \$file.Close()"])
-		holder.set_redirect_stdio()
-		holder.run()
-		deadline := time.now().add(time.minute)
-		for !os.exists(held_file) && holder.is_alive() && time.now() < deadline {
-			time.sleep(10 * time.millisecond)
-		}
-		is_held := os.exists(held_file) && holder.is_alive()
+		// On Windows a sidecar lock opens the file without sharing it. Keep that
+		// handle open across both attempts, independent of process startup timing.
+		mut holder := filelock.new(lock_file)
+		holder.acquire()!
 		mut dry_failure := ''
 		mut failure := ''
 		wipe_output('--tools', '--dry-run') or { dry_failure = err.msg() }
 		wipe_output('--tools') or { failure = err.msg() }
-		was_held := holder.is_alive()
-		holder.signal_kill()
-		said, _ := toolcache_test_finish(mut holder, time.minute)
-		assert is_held && was_held, said
+		assert holder.release()
 		assert failure.contains(lock_file), failure
 		assert dry_failure.contains(lock_file), dry_failure
 		assert os.is_dir(entry)
+		// Releasing the sidecar removes it. Recreate it for the read-only case.
+		os.write_file(lock_file, '')!
 		os.chmod(lock_file, 0o400)!
 		wipe_output('--tools', '--dry-run')!
 		wipe_output('--tools')!
@@ -9296,4 +9492,55 @@ fn test_a_file_that_appears_at_a_cache_folder_before_its_removal_goes_with_it() 
 		assert output.contains('V cache folder ${vcache} was wiped.'), output
 		assert os.is_dir(vcache), output
 	})!
+}
+
+fn test_split_guard_options_strips_flags_from_either_slice() {
+	guard, prefix_rest, command_rest := split_guard_options(['-v'], ['--tools', '--kill-mcp'])!
+	assert guard.auto_kill && !guard.skip_check
+	assert prefix_rest == ['-v']
+	assert command_rest == ['--tools']
+}
+
+fn test_split_guard_options_rejects_conflicting_flags_across_slices() {
+	if _, _, _ := split_guard_options(['--no-mcp'], ['--kill-mcp']) {
+		assert false, 'expected conflict error'
+	} else {
+		assert err.msg().contains('cannot be used together'), err.msg()
+	}
+}
+
+fn test_split_guard_options_keeps_delimiter_remainder() {
+	guard, _, command_rest := split_guard_options([], ['--', '--kill-mcp'])!
+	assert !guard.auto_kill
+	assert !guard.skip_check
+	assert command_rest == ['--', '--kill-mcp']
+}
+
+fn test_rebuild_marker_lives_outside_wipe_targets() {
+	// The deferred wipe recreates vtmp_dir, so a marker inside it would not
+	// survive for the post-wipe pending_rebuild check.
+	assert !vprocessguard.path_in_roots(rebuild_marker_path(), [os.vtmp_dir()])
+}
+
+fn test_rebuild_request_round_trip_through_marker_file() {
+	previous := os.getenv_opt(vprocessguard.rebuild_marker_env)
+	defer {
+		if v := previous {
+			os.setenv(vprocessguard.rebuild_marker_env, v, true)
+		} else {
+			os.unsetenv(vprocessguard.rebuild_marker_env)
+		}
+	}
+	marker := os.join_path(os.temp_dir(), 'v-mcp-rebuild-test-${os.getpid()}')
+	os.rm(marker) or {}
+	defer {
+		os.rm(marker) or {}
+	}
+	os.setenv(vprocessguard.rebuild_marker_env, marker, true)
+	assert !vprocessguard.pending_rebuild()
+	vprocessguard.request_rebuild()
+	assert vprocessguard.pending_rebuild()
+	vprocessguard.clear_rebuild()
+	assert !vprocessguard.pending_rebuild()
+	assert !os.is_file(marker)
 }

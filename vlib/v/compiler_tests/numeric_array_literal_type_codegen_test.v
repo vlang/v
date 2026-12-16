@@ -112,8 +112,25 @@ fn add_all[T](items []T) T {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'program')
-	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
+	for force_bounds in [false, true] {
+		check_numeric_array_literals(src, os.join_path(root, 'program_${force_bounds}'), force_bounds)
+	}
+}
+
+fn numeric_loop_load(typ string, name string, force_bounds bool) string {
+	if force_bounds {
+		return '(*(${typ}*)array_get(${name},'
+	}
+	return '(*((${typ}*)((${name}).data) + ('
+}
+
+fn check_numeric_array_literals(src string, bin string, force_bounds bool) {
+	mut args := [@VEXE, '-b', 'c', '-o', bin]
+	if force_bounds {
+		args << '-force-bounds-checking'
+	}
+	args << src
+	compile := os.exec(args)
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 
@@ -124,19 +141,19 @@ fn add_all[T](items []T) T {
 	c_code := os.read_file(bin + '.c') or { panic(err) }
 	c_compact := numeric_array_literal_compact_c(c_code)
 	assert c_compact.contains('__new_array_noscan(0,6,sizeof(double))'), c_code
-	assert c_code.contains('double x = *(double*)(array_get(xs,'), c_code
+	assert c_code.contains('double x = ' + numeric_loop_load('double', 'xs', force_bounds)), c_code
 	assert c_compact.contains('new_array_from_c_array(3,3,sizeof(i64)'), c_code
-	assert !c_code.contains('i64 x = *(i64*)(array_get(xs,'), c_code
+	assert !c_code.contains('i64 x = ' + numeric_loop_load('i64', 'xs', force_bounds)), c_code
 	assert c_compact.contains('__new_array_noscan(0,2,sizeof(float))'), c_code
-	assert c_code.contains('float z = *(float*)(array_get(zs,'), c_code
-	assert c_code.contains('float w = *(float*)(array_get(ws,'), c_code
+	assert c_code.contains('float z = ' + numeric_loop_load('float', 'zs', force_bounds)), c_code
+	assert c_code.contains('float w = ' + numeric_loop_load('float', 'ws', force_bounds)), c_code
 	assert c_compact.contains('__new_array_noscan(0,4,sizeof(float))'), c_code
-	assert c_code.contains('float f = *(float*)(array_get(fs,'), c_code
-	assert c_code.contains('float g = *(float*)(array_get(gs,'), c_code
-	assert c_code.contains('float h = *(float*)(array_get(hs,'), c_code
-	assert c_code.contains('float deep_value = *(float*)(array_get(deep,'), c_code
-	assert c_code.contains('double d = *(double*)(array_get(ds,'), c_code
-	assert c_code.contains('double e = *(double*)(array_get(es,'), c_code
+	assert c_code.contains('float f = ' + numeric_loop_load('float', 'fs', force_bounds)), c_code
+	assert c_code.contains('float g = ' + numeric_loop_load('float', 'gs', force_bounds)), c_code
+	assert c_code.contains('float h = ' + numeric_loop_load('float', 'hs', force_bounds)), c_code
+	assert c_code.contains('float deep_value = ' + numeric_loop_load('float', 'deep', force_bounds)), c_code
+	assert c_code.contains('double d = ' + numeric_loop_load('double', 'ds', force_bounds)), c_code
+	assert c_code.contains('double e = ' + numeric_loop_load('double', 'es', force_bounds)), c_code
 	assert c_code.contains('add_all_T_MyAlias'), c_code
 	assert !c_code.contains('add_all_T_i64'), c_code
 	assert c_code.contains('__v3_internal_symbol_op_MyAlias__plus'), c_code

@@ -1,0 +1,20 @@
+## Description
+
+`image.decoders.png` decodes PNG images.
+
+- `decode(data)` returns the image as a `common.Image`.
+- `decode_animation(data)` returns all frames as a `common.Animation` for
+  animated PNGs.
+- `decode_color_corrected(data, target_gamma)` applies gamma correction for a
+  target display gamma.
+
+```v
+import image.decoders.png
+import os
+
+fn main() {
+	data := os.read_bytes('image.png') or { return }
+	img := png.decode(data) or { panic(err) }
+	println('${img.width}x${img.height}')
+}
+```
