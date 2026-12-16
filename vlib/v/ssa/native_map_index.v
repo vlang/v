@@ -574,9 +574,12 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 	} else {
 		hash = b.native_map_key_hash(lookup, state, key)
 	}
-	slots_ptr := b.map_state_field_ptr(lookup, state, 6)
+	// Reload the table pointer on collisions in two-argument ARM64 probes
+	// that retain a dense position. This frees a saved register pair.
+	table := if tagged && mode in [.index, .get_check] { probe } else { lookup }
+	slots_ptr := b.map_state_field_ptr(table, state, 6)
 	cap_ptr := b.map_state_field_ptr(lookup, state, 7)
-	slots := b.block_instr1(.load, lookup, ptr_i8, slots_ptr)
+	slots := b.block_instr1(.load, table, ptr_i8, slots_ptr)
 	cap := b.block_instr1(.load, lookup, b.i64_type, cap_ptr)
 	mask := b.block_instr2(.sub, lookup, b.i64_type, cap, one)
 	initial_slot := b.block_instr2(.and_, lookup, b.i64_type, hash, mask)
