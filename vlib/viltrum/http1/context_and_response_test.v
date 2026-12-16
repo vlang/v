@@ -870,7 +870,7 @@ fn test_render_does_not_allocate() {
 	t := parse_template('{{#rows}}<tr><td>{{id}}</td><td>{{message}}</td></tr>{{/rows}}') or {
 		panic(err)
 	}
-	mut rows := []TRow{}
+	mut rows := []TRow{cap: 200}
 	for k in 0 .. 200 {
 		rows << TRow{k, 'a & b < "c"'}
 	}
@@ -890,19 +890,19 @@ fn test_render_does_not_allocate() {
 	assert out.len > 200 * 40
 }
 
-fn noise(n int, seed u32) []u8 {
-	mut out := []u8{len: n}
+fn fill_noise(mut out []u8, n int, seed u32) {
+	out.clear()
 	mut x := seed
-	for i in 0 .. n {
+	for _ in 0 .. n {
 		x = x * 1664525 + 1013904223
-		out[i] = u8(x >> 16)
+		out << u8(x >> 16)
 	}
-	return out
 }
 
 fn test_sha1_matches_the_standard_library() {
+	mut src := []u8{cap: 120}
 	for n in 0 .. 120 {
-		src := noise(n, u32(n + 1))
+		fill_noise(mut src, n, u32(n + 1))
 		mut d := [20]u8{}
 		sha1(src.data, n, mut d)
 		assert d[..] == vsha1.sum(src), 'length ${n}'
@@ -922,19 +922,25 @@ fn test_ws_key_shape() {
 	assert !valid_ws_key('dGhlIHNhbXBsZSBub25jZ!==')
 }
 
-// encode is a reference UTF-8 encoder for one scalar value.
-fn encode(r u32) []u8 {
+// encode_scalar writes the reference UTF-8 bytes, including surrogate test cases.
+fn encode_scalar(mut b []u8, r u32) {
+	b.clear()
 	if r < 0x80 {
-		return [u8(r)]
+		b << u8(r)
+		return
 	}
 	if r < 0x800 {
-		return [u8(0xc0 | r >> 6), u8(0x80 | r & 0x3f)]
+		b << u8(0xc0 | r >> 6)
+	} else {
+		if r < 0x10000 {
+			b << u8(0xe0 | r >> 12)
+		} else {
+			b << u8(0xf0 | r >> 18)
+			b << u8(0x80 | (r >> 12) & 0x3f)
+		}
+		b << u8(0x80 | (r >> 6) & 0x3f)
 	}
-	if r < 0x10000 {
-		return [u8(0xe0 | r >> 12), u8(0x80 | (r >> 6) & 0x3f), u8(0x80 | r & 0x3f)]
-	}
-	return [u8(0xf0 | r >> 18), u8(0x80 | (r >> 12) & 0x3f), u8(0x80 | (r >> 6) & 0x3f),
-		u8(0x80 | r & 0x3f)]
+	b << u8(0x80 | r & 0x3f)
 }
 
 fn utf8_ok(b []u8) bool {
@@ -942,15 +948,18 @@ fn utf8_ok(b []u8) bool {
 }
 
 fn test_valid_utf8_every_scalar_value() {
+	mut b := []u8{cap: 4}
+	mut s := []u8{cap: 26}
 	for r := u32(0); r <= 0x10ffff; r++ {
-		b := encode(r)
+		encode_scalar(mut b, r)
 		surrogate := r >= 0xd800 && r <= 0xdfff
 		assert utf8_ok(b) == !surrogate, 'U+${r:04X}'
 		// also inside an ASCII run, so the 8-byte path hands over correctly
 		if r % 4099 == 0 {
-			mut s := 'abcdefghij'.bytes()
+			s.clear()
+			append_str(mut s, 'abcdefghij')
 			s << b
-			s << 'klmnopqrstuv'.bytes()
+			append_str(mut s, 'klmnopqrstuv')
 			assert utf8_ok(s) == !surrogate
 		}
 	}
@@ -984,9 +993,12 @@ fn test_valid_utf8_rejects_malformed() {
 
 fn test_unmask_round_trips_every_length() {
 	mask := [u8(0x12), 0x34, 0x56, 0x78]
+	mut src := []u8{cap: 40}
+	mut b := []u8{cap: 40}
 	for n in 0 .. 40 {
-		src := noise(n, u32(n + 7))
-		mut b := src.clone()
+		fill_noise(mut src, n, u32(n + 7))
+		b.clear()
+		b << src
 		ws_unmask(b.data, n, mask.data)
 		for i in 0 .. n {
 			assert b[i] == src[i] ^ mask[i & 3]
@@ -997,9 +1009,10 @@ fn test_unmask_round_trips_every_length() {
 }
 
 fn test_frame_header_lengths() {
-	for n in [0, 125, 126, 65535, 65536] {
+	payload := []u8{len: 65536, init: u8(index)}
+	for n in [0, 125, 126, 65535, payload.len] {
 		mut out := []u8{}
-		p := []u8{len: n, init: u8(index)}
+		p := payload[..n]
 		ws_frame(mut out, ws_binary, p.data, n)
 		assert out[0] == 0x82
 		h := if n < 126 {
@@ -1023,13 +1036,19 @@ fn test_frame_header_lengths() {
 // msg is a backend message: type, length, body.
 fn msg(t u8, body []u8) []u8 {
 	n := body.len + 4
-	mut b := [t, u8(n >> 24), u8(n >> 16), u8(n >> 8), u8(n)]
+	mut b := []u8{cap: 1 + n}
+	b << t
+	b << u8(n >> 24)
+	b << u8(n >> 16)
+	b << u8(n >> 8)
+	b << u8(n)
 	b << body
 	return b
 }
 
 fn cstr(s string) []u8 {
-	mut b := s.bytes()
+	mut b := []u8{cap: s.len + 1}
+	append_str(mut b, s)
 	b << 0
 	return b
 }
@@ -1041,7 +1060,7 @@ fn data_row(cols []?string) []u8 {
 		if v := c {
 			n := v.len
 			b << [u8(n >> 24), u8(n >> 16), u8(n >> 8), u8(n)]
-			b << v.bytes()
+			append_str(mut b, v)
 		} else {
 			b << [u8(0xff), 0xff, 0xff, 0xff]
 		}
@@ -1116,7 +1135,7 @@ fn test_binds() {
 	c.bind_str('hi')
 	c.bind_null()
 	c.bind_bool(true)
-	assert c.nq == 4 && c.qparams.bytestr() == '-42hitrue'
+	assert c.nq == 4 && output_view(c.qparams) == '-42hitrue'
 	assert c.qlens[0] == 3 && c.qlens[1] == 2 && c.qlens[2] == -1 && c.qlens[3] == 4
 	c.db_query(Statement{0, 1}, fn (mut c Ctx, arg u64) {}, 0)
 	assert c.deferred && c.querying && c.query_stmt.idx == 1
