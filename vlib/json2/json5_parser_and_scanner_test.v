@@ -960,13 +960,17 @@ fn check_metadata_tokens(input string, buffer &DecodeBuffer) {
 	}
 }
 
+const metadata_string_sizes = [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 255, 1023, 1024, 4096]!
+const metadata_special_strings = ['', '"', '\\', '\x00\b\f\n\r\t', 'é😀', '/']!
+const metadata_escape_modes = [false, true]!
+
 fn test_string_metadata_roundtrips_boundaries_unicode_and_escape_positions() ! {
 	mut buffer := DecodeBuffer{}
-	for size in [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 255, 1023, 1024, 4096] {
+	for size in metadata_string_sizes {
 		plain := 'x'.repeat(size)
-		for special in ['', '"', '\\', '\x00\b\f\n\r\t', 'é😀', '/'] {
+		for special in metadata_special_strings {
 			for text in [special + plain, plain + special, plain + special + plain]! {
-				for escape_unicode in [false, true] {
+				for escape_unicode in metadata_escape_modes {
 					wire := ' \t' + encode(text, escape_unicode: escape_unicode)
 					assert decode[string](wire)! == text, 'size ${size}'
 					assert decode_reuse[string](wire, mut buffer)! == text, 'size ${size}'
@@ -977,12 +981,14 @@ fn test_string_metadata_roundtrips_boundaries_unicode_and_escape_positions() ! {
 	}
 }
 
+const metadata_messages = [r'{"te\u0078t":"hello","nonce":"\u0061"}', '{"text":"hello","nonce":"a"}',
+	r'{"ignored":["\n",{"\u006b":"\t"},false,1,null],"text":"hello","nonce":"a"}',
+	'{"text":"hello","nonce":"a","ignored":[{},[],"",0]}']!
+
 fn test_string_metadata_tracks_keys_nested_values_and_reused_slots() ! {
 	mut buffer := DecodeBuffer{}
 	for _ in 0 .. 20 {
-		for wire in [r'{"te\u0078t":"hello","nonce":"\u0061"}', '{"text":"hello","nonce":"a"}',
-			r'{"ignored":["\n",{"\u006b":"\t"},false,1,null],"text":"hello","nonce":"a"}',
-			'{"text":"hello","nonce":"a","ignored":[{},[],"",0]}'] {
+		for wire in metadata_messages {
 			value := decode_reuse[MetadataMessage](wire, mut buffer)!
 			assert value == MetadataMessage{ text: 'hello', nonce: 'a' }
 			check_metadata_tokens(wire, buffer)
@@ -995,10 +1001,13 @@ fn test_string_metadata_tracks_keys_nested_values_and_reused_slots() ! {
 	}
 }
 
+const malformed_metadata_inputs = [r'"\x"', r'"\u12"', r'"\uQQQQ"', r'{"text":"unterminated', r'["\n"',
+	r'{"text":"a\"']!
+
 fn test_string_metadata_recovers_after_malformed_escapes_and_preserves_values() ! {
 	mut buffer := DecodeBuffer{}
 	retained := decode_reuse[MetadataMessage](r'{"text":"\ud83d\ude00","nonce":"old"}', mut buffer)!
-	for input in [r'"\x"', r'"\u12"', r'"\uQQQQ"', r'{"text":"unterminated', r'["\n"', r'{"text":"a\"'] {
+	for input in malformed_metadata_inputs {
 		mut rejected := false
 		decode_reuse[Any](input, mut buffer) or { rejected = true }
 		assert rejected
@@ -1057,9 +1066,11 @@ fn assert_json5_decode_error_context[T](input string, line int, character int, c
 	assert false, 'expected a typed JSON5 decoding error'
 }
 
+const preview_multibyte_chars = ['é', '界', '🎼']!
+
 fn test_json5_typed_error_preview_trims_prefix_by_code_points() {
 	padding := ' '.repeat(53)
-	for ch in ['é', '界', '🎼'] {
+	for ch in preview_multibyte_chars {
 		input := "{'" + ch.repeat(75) + "': false}"
 		context := '...' + ch.repeat(47) + "': \\e[31mfalse\\e[0m}\n" +
 			padding + '\\e[31m~~~~~\\e[0m'
@@ -1074,8 +1085,10 @@ fn test_json5_typed_error_preview_trims_prefix_by_code_points() {
 		'\\e[31mfalse\\e[0m\n\\e[31m~~~~~\\e[0m')
 }
 
+const preview_prefix_lengths = [44, 45, 46]!
+
 fn test_json5_typed_error_preview_prefix_cutoff_boundary() {
-	for count in [44, 45, 46] {
+	for count in preview_prefix_lengths {
 		key := 'é'.repeat(count)
 		input := "{'" + key + "': false}"
 		prefix := if count == 46 { "...'" } else { "{'" }
@@ -1088,7 +1101,7 @@ fn test_json5_typed_error_preview_prefix_cutoff_boundary() {
 
 fn test_json5_typed_error_preview_highlight_and_suffix_end_on_rune_boundaries() {
 	underline := '~'.repeat(50)
-	for ch in ['é', '界', '🎼'] {
+	for ch in preview_multibyte_chars {
 		input := "'" + ch.repeat(60) + "'"
 		context := "\\e[31m'" + ch.repeat(49) + '\\e[0m' + ch.repeat(5) + '\n' +
 			'\\e[31m' + underline + '\\e[0m'
@@ -1099,8 +1112,10 @@ fn test_json5_typed_error_preview_highlight_and_suffix_end_on_rune_boundaries() 
 	}
 }
 
+const preview_tab_counts = [1, 6, 7, 64]!
+
 fn test_json5_typed_error_preview_tabs_use_visible_padding() {
-	for count in [1, 6, 7, 64] {
+	for count in preview_tab_counts {
 		cutoff := count > 6
 		padding := if cutoff { 51 } else { count * 8 }
 		prefix := if cutoff { '...' } else { '' }
@@ -1188,9 +1203,12 @@ fn test_json5_typed_error_columns_count_code_points() {
 	}
 }
 
+const json5_source_mapping_inputs = ['// heading\n{count: false,}',
+	"/* heading */ {name:'\\x41',count:false}"]!
+
 fn test_json5_error_source_mapping_is_independent_of_reused_token_storage() {
 	mut buffer := DecodeBuffer{}
-	for input in ['// heading\n{count: false,}', "/* heading */ {name:'\\x41',count:false}"] {
+	for input in json5_source_mapping_inputs {
 		decode_reuse[Json5ErrorFields](input, mut buffer, json5: true) or {
 			if err is JsonDecodeError {
 				assert err.context.contains('count:')
