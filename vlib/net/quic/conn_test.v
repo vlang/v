@@ -3261,35 +3261,36 @@ fn test_receive_credit_tracks_reads_independently_across_streams() {
 	defer {
 		c.handshake.free()
 	}
-	mut payload := encode_stream_frame(1, 0, 'abcd'.bytes(), false, true)!
-	payload << encode_stream_frame(5, 0, 'efgh'.bytes(), false, true)!
+	mut payload := encode_stream_frame(1, 0, conn_bytes('abcd'), false, true)!
+	payload << encode_stream_frame(5, 0, conn_bytes('efgh'), false, true)!
 	received := cid_test_send(mut c, payload, now)!
 	assert event_test_frames(mut c, .application_data, received)!.len == 0
 
-	assert c.read_stream(1)! == 'abcd'.bytes()
+	assert c.read_stream(1)! == conn_bytes('abcd')
 	first := c.poll(none, now + 1)!
 	assert event_test_frames(mut c, .application_data, first)! == ['MAX_DATA 16', 'MAX_STREAM_DATA 1 8']
 
-	assert c.read_stream(5)! == 'efgh'.bytes()
+	assert c.read_stream(5)! == conn_bytes('efgh')
 	second := c.poll(none, now + 2)!
 	assert event_test_frames(mut c, .application_data, second)! == ['MAX_DATA 24', 'MAX_STREAM_DATA 5 8']
 
 	// Reading one more byte on stream 1 leaves the connection below its threshold.
-	cid_test_send(mut c, encode_stream_frame(1, 4, 'i'.bytes(), false, true)!, now + 3)!
-	assert c.read_stream(1)! == 'i'.bytes()
+	cid_test_send(mut c, encode_stream_frame(1, 4, conn_bytes('i'), false, true)!, now + 3)!
+	assert c.read_stream(1)! == conn_bytes('i')
 	third := c.poll(none, now + 4)!
 	assert event_test_frames(mut c, .application_data, third)! == ['MAX_STREAM_DATA 1 12']
 	assert c.poll(none, now + 5)!.outgoing.len == 0
 
 	// Stream 5 still has a limit of 8 even though stream 1 can receive 12
 	// and the connection can receive 24. Fill its last four bytes.
-	cid_test_send(mut c, encode_stream_frame(5, 4, 'jklm'.bytes(), false, true)!, now + 6)!
+	cid_test_send(mut c, encode_stream_frame(5, 4, conn_bytes('jklm'), false, true)!, now + 6)!
 	check_stream_credit_rejection(mut c, 5, 8, 13, now + 7)!
 }
 
 // Each four-byte read on the server's first bidirectional stream raises
 // the selected eight-byte window. Only the latest limit needs a probe.
 fn test_receive_window_raise_supersedes_queued_probe_and_bounds_reset() {
+	data := conn_bytes('abcd')
 	for limit in ['MAX_DATA', 'MAX_STREAM_DATA 1'] {
 		mut own := generous_transport_params()
 		if limit == 'MAX_DATA' {
@@ -3301,7 +3302,6 @@ fn test_receive_window_raise_supersedes_queued_probe_and_bounds_reset() {
 		defer {
 			c.handshake.free()
 		}
-		data := 'abcd'.bytes()
 		cid_test_send(mut c, encode_stream_frame(1, 0, data, false, true)!, now)!
 		assert c.read_stream(1)! == data
 		first := c.poll(none, now)!
@@ -3354,7 +3354,7 @@ fn test_receive_credit_after_final_size_and_reordered_stream_data() {
 	defer {
 		c.handshake.free()
 	}
-	data := 'abcd'.bytes()
+	data := conn_bytes('abcd')
 
 	// Each peer stream gets its own eight-byte window. Connection credit
 	// advances twice per stream and carries over from FIN to RESET_STREAM.
@@ -3408,7 +3408,7 @@ fn test_receive_credit_after_final_size_and_reordered_stream_data() {
 	// A late FIN cannot shorten the final size set by RESET_STREAM.
 	// Run this last because the conflicting FIN closes the connection.
 	assert c.conn_recv_window.received == 32
-	short_fin := encode_stream_frame(17, 0, 'abcd'.bytes(), true, true)!
+	short_fin := encode_stream_frame(17, 0, data, true, true)!
 	check_reset_final_size_conflict(mut c, 17, short_fin, now)!
 }
 
