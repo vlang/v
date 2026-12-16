@@ -1592,6 +1592,8 @@ fn (mut t Transformer) array_lvalue_value(value NodeId, typ_id u32) NodeId {
 fn (mut t Transformer) detach_owned_array_slice_for_mutation(array_value NodeId, array_type_id u32, changes NodeId) {
 	elem_type := raw_base(array_type_id)
 	if !t.owned_array_slice_detach_needed(elem_type) { return }
+	// A nested selector through a sumtype may lack a receiver type.
+	t.annotate(array_value, array_type_id)
 	is_slice := t.make_method_call(array_value, 'is_slice_view', []NodeId{})
 	t.annotate(is_slice, flat.source_type_bool)
 	t.mark_fn_used('array.is_slice_view')
