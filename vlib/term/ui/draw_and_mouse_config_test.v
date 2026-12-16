@@ -59,6 +59,17 @@ fn test_config_defaults() {
 	assert cfg.reset.len == 11
 }
 
+@[manualfree]
+fn assert_print_buffer(ctx &Context, expected string) {
+	// Borrow the buffer only for this comparison. Like flush, avoid freeing it under -autofree.
+	actual := if ctx.print_buf.len == 0 {
+		''
+	} else {
+		unsafe { tos(ctx.print_buf.data, ctx.print_buf.len) }
+	}
+	assert actual == expected
+}
+
 fn test_write_ignores_an_empty_string() {
 	mut ctx := Context{}
 	ctx.write('')
@@ -108,62 +119,62 @@ fn test_clear_erases_the_screen_and_the_scrollback() {
 fn test_draw_point_positions_the_cursor_then_writes_a_space() {
 	mut ctx := Context{}
 	ctx.draw_point(2, 4)
-	assert ctx.print_buf.bytestr() == '\x1b[4;2H '
+	assert_print_buffer(ctx, '\x1b[4;2H ')
 }
 
 fn test_draw_text_positions_the_cursor_then_writes_the_string() {
 	mut ctx := Context{}
 	ctx.draw_text(1, 2, 'abc')
-	assert ctx.print_buf.bytestr() == '\x1b[2;1Habc'
+	assert_print_buffer(ctx, '\x1b[2;1Habc')
 }
 
 fn test_draw_line_of_equal_rows_is_one_position_and_spaces() {
 	mut ctx := Context{}
 	ctx.draw_line(0, 3, 5, 3)
-	assert ctx.print_buf.bytestr() == '\x1b[3;0H      '
+	assert_print_buffer(ctx, '\x1b[3;0H      ')
 }
 
 fn test_draw_line_walks_every_point_of_the_segment() {
 	mut ctx := Context{}
 	ctx.draw_line(0, 0, 3, 3)
-	assert ctx.print_buf.bytestr() == '\x1b[0;0H \x1b[1;1H \x1b[2;2H \x1b[3;3H '
+	assert_print_buffer(ctx, '\x1b[0;0H \x1b[1;1H \x1b[2;2H \x1b[3;3H ')
 }
 
 fn test_draw_line_walks_backwards_too() {
 	mut ctx := Context{}
 	ctx.draw_line(3, 3, 0, 0)
-	assert ctx.print_buf.bytestr() == '\x1b[3;3H \x1b[2;2H \x1b[1;1H \x1b[0;0H '
+	assert_print_buffer(ctx, '\x1b[3;3H \x1b[2;2H \x1b[1;1H \x1b[0;0H ')
 }
 
 fn test_draw_dashed_line_skips_every_other_point() {
 	mut ctx := Context{}
 	ctx.draw_dashed_line(0, 0, 4, 4)
-	assert ctx.print_buf.bytestr() == '\x1b[0;0H \x1b[2;2H \x1b[4;4H '
+	assert_print_buffer(ctx, '\x1b[0;0H \x1b[2;2H \x1b[4;4H ')
 }
 
 fn test_draw_rect_fills_every_row() {
 	mut ctx := Context{}
 	ctx.draw_rect(0, 0, 2, 2)
-	assert ctx.print_buf.bytestr() == '\x1b[0;0H   \x1b[1;0H   \x1b[2;0H   '
+	assert_print_buffer(ctx, '\x1b[0;0H   \x1b[1;0H   \x1b[2;0H   ')
 }
 
 fn test_draw_empty_rect_draws_the_four_edges() {
 	mut ctx := Context{}
 	ctx.draw_empty_rect(0, 0, 2, 2)
-	assert ctx.print_buf.bytestr() == '\x1b[0;0H   \x1b[2;0H   \x1b[0;0H \x1b[1;0H \x1b[2;0H \x1b[0;2H \x1b[1;2H \x1b[2;2H '
+	assert_print_buffer(ctx, '\x1b[0;0H   \x1b[2;0H   \x1b[0;0H \x1b[1;0H \x1b[2;0H \x1b[0;2H \x1b[1;2H \x1b[2;2H ')
 }
 
 fn test_draw_empty_dashed_rect_draws_dashed_edges() {
 	mut ctx := Context{}
 	ctx.draw_empty_dashed_rect(0, 0, 3, 3)
-	assert ctx.print_buf.bytestr() == '\x1b[0;0H \x1b[0;2H \x1b[0;0H \x1b[2;0H \x1b[3;1H \x1b[3;3H \x1b[1;3H \x1b[3;3H '
+	assert_print_buffer(ctx, '\x1b[0;0H \x1b[0;2H \x1b[0;0H \x1b[2;0H \x1b[3;1H \x1b[3;3H \x1b[1;3H \x1b[3;3H ')
 }
 
 fn test_horizontal_separator_spans_the_window_width() {
 	mut ctx := Context{}
 	ctx.window_width = 5
 	ctx.horizontal_separator(2)
-	assert ctx.print_buf.bytestr() == '\x1b[2;0H-----'
+	assert_print_buffer(ctx, '\x1b[2;0H-----')
 }
 
 fn test_horizontal_separator_of_a_zero_width_window_writes_no_separator() {
