@@ -14540,6 +14540,15 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		}
 		return b.convert_wide_integer(value, target_type, signed)
 	}
+	// A pointer cast to a string alias takes a copy of the string value,
+	// not the address encoded in the first word of its header.
+	if from_type == b.str_type && b.is_pointer_type(target_type)
+		&& b.m.type_store.types[target_type].elem_type == b.str_type {
+		base := flat.source_type_syntax(target_name_id).raw_base()
+		if _ := b.type_alias_target(base) {
+			return b.heap_copy_value(value, from_type)
+		}
+	}
 	if b.is_pointer_type(target_type) || b.is_pointer_type(from_type) {
 		return b.emit1(.bitcast, target_type, value)
 	}
