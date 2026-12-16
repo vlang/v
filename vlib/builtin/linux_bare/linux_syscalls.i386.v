@@ -158,19 +158,12 @@ fn sys_call1(scn uint, arg1 uint) uint {
 fn sys_call2(scn uint, arg1 uint, arg2 uint) uint {
 	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		; eax
-		  ebx
-		  ecx
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		; memory
 	}
 	return res
 }
@@ -178,22 +171,13 @@ fn sys_call2(scn uint, arg1 uint, arg2 uint) uint {
 fn sys_call3(scn uint, arg1 uint, arg2 uint, arg3 uint) uint {
 	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
-		mov edx, arg3
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		  r (arg3)
-		; eax
-		  ebx
-		  ecx
-		  edx
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		  d (arg3)
+		; memory
 	}
 	return res
 }
@@ -201,25 +185,14 @@ fn sys_call3(scn uint, arg1 uint, arg2 uint, arg3 uint) uint {
 fn sys_call4(scn uint, arg1 uint, arg2 uint, arg3 uint, arg4 uint) uint {
 	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
-		mov edx, arg3
-		mov esi, arg4
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		  r (arg3)
-		  r (arg4)
-		; eax
-		  ebx
-		  ecx
-		  edx
-		  esi
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		  d (arg3)
+		  S (arg4)
+		; memory
 	}
 	return res
 }
@@ -227,28 +200,15 @@ fn sys_call4(scn uint, arg1 uint, arg2 uint, arg3 uint, arg4 uint) uint {
 fn sys_call5(scn uint, arg1 uint, arg2 uint, arg3 uint, arg4 uint, arg5 uint) uint {
 	mut res := uint(0)
 	asm volatile i386 {
-		mov eax, scn
-		mov ebx, arg1
-		mov ecx, arg2
-		mov edx, arg3
-		mov esi, arg4
-		mov edi, arg5
 		int 0x80
-		mov res, eax
-		; =r (res)
-		; r (scn)
-		  r (arg1)
-		  r (arg2)
-		  r (arg3)
-		  r (arg4)
-		  r (arg5)
-		; eax
-		  ebx
-		  ecx
-		  edx
-		  esi
-		  edi
-		  memory
+		; =a (res)
+		; a (scn)
+		  b (arg1)
+		  c (arg2)
+		  d (arg3)
+		  S (arg4)
+		  D (arg5)
+		; memory
 	}
 	return res
 }

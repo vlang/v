@@ -322,8 +322,14 @@ fn test_syscalls_is_rejected_where_it_is_not_supported() {
 		openbsd := os.exec([vexe, '-nocache', flag, '-os', 'openbsd', '-o', exe, source])
 		assert openbsd.exit_code != 0
 		assert openbsd.output.contains('not supported for an openbsd target'), openbsd.output
-		i386 := os.exec([vexe, '-nocache', flag, '-os', 'linux', '-arch', 'i386', '-o', exe, source])
-		assert i386.exit_code != 0
-		assert i386.output.contains('not supported for a linux i386 target'), i386.output
 	}
+	i386_freestanding := os.exec([vexe, '-nocache', '-freestanding', '-os', 'linux', '-arch', 'i386',
+		'-o', exe, source])
+	assert i386_freestanding.exit_code != 0
+	assert i386_freestanding.output.contains('not supported for a linux i386 target'), i386_freestanding.output
+	// -syscalls keeps libc for startup, threads and atomics, while the bf_* surface
+	// provides the syscall paths, so i386 can build it.
+	i386_syscalls := os.exec([vexe, '-nocache', '-syscalls', '-os', 'linux', '-arch', 'i386', '-o',
+		os.join_path(root, 'i386_syscalls.c'), source])
+	assert i386_syscalls.exit_code == 0, i386_syscalls.output
 }

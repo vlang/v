@@ -11,7 +11,7 @@ module builtin
 // restart inside bb_read/bf_write/bf_nanosleep where the callers of zstd
 // expect it, so the checker sees plain errno values.
 
-$if (freestanding || syscalls) && !i386 {
+$if freestanding || syscalls {
 
 	// Linux syscall numbers, per architecture. arm64 (asm-generic) has no legacy
 	// path calls: mkdir, unlink, rmdir, rename and readlink take their *at forms there,
