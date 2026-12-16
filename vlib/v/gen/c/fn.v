@@ -17528,24 +17528,21 @@ fn (mut g FlatGen) gen_flag_enum_zero_call(id flat.NodeId, fn_node flat.Node, no
 	if fn_node.kind != .selector || fn_node.value != 'zero' || node.children_count != 1 {
 		return false
 	}
-	base := g.a.child_node(&fn_node, 0)
-	if base.kind != .ident || g.selector_base_is_value(base.value)
-		|| g.selector_call_resolves_to_user_fn(id, base.source_value_id(), fn_node.value) {
+	base_id := g.a.child(&fn_node, 0)
+	base := g.a.nodes[int(base_id)]
+	if base.kind == .ident && g.selector_base_is_value(base.value) {
 		return false
 	}
-	enum_name := g.enum_selector_base_name(base.source_value_id()) or { return false }
-	if enum_name !in g.tc.flag_enums {
+	// Check static methods on the resolved enum. A local type with the same
+	// short name can declare its own zero() without affecting mod.Enum.zero().
+	enum_name := g.enum_from_selector_base_name(base_id) or { return false }
+	if enum_name !in g.tc.flag_enums
+		|| g.selector_call_resolves_to_user_fn(id, enum_name, fn_node.value) {
 		return false
 	}
-	mut typ := *g.usable_expr_type(id)
-	if typ is types.Alias {
-		typ = typ.base_type
-	}
-	if typ is types.Enum && (typ.source_type_id() == enum_name || g.tc.qualify_type_name(typ.source_type_id()) == enum_name) {
-		g.write('((${g.tc.c_type(typ)})0)')
-		return true
-	}
-	return false
+	typ := g.tc.parse_type(enum_name)
+	g.write('((${g.tc.c_type(typ)})0)')
+	return true
 }
 
 fn (mut g FlatGen) gen_flag_enum_from_call(id flat.NodeId, fn_node flat.Node, node flat.Node) bool {
