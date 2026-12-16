@@ -1521,7 +1521,7 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 	// Stream 1 (an auto-created sibling, never itself named in any frame)
 	// is a real bidi stream from the client's perspective -- writing to it
 	// must eventually reach the wire, not silently vanish.
-	sibling_data := 'sibling data'.bytes()
+	sibling_data := conn_bytes('sibling data')
 	c.write_stream(1, sibling_data, true)!
 	result2 := c.poll(none, now)!
 	write_keys := c.app_write_keys or { panic('unreachable: established asserts this') }
@@ -1653,7 +1653,7 @@ fn test_one_rtt_ack_ranges_duplicate_packets_and_cid_retransmission() {
 	// the server's and a carrier's packet number differs from the Largest
 	// Acknowledged it carried.
 	stream_id := c.open_stream(true)!
-	stream_data := 'x'.bytes()
+	stream_data := conn_bytes('x')
 	for _ in 0 .. 3 {
 		c.write_stream(stream_id, stream_data, false)!
 		c.poll(none, now)!
@@ -2231,7 +2231,7 @@ fn check_lost_retirement_before_new_stream_data(mut c QuicConn, now u64) ! {
 	pn := retire_test_rotate(mut c, 2, now)!
 	event_test_lose(mut c, .application_data, pn, now)!
 	stream_id := c.open_stream(true)!
-	c.write_stream(stream_id, 'new'.bytes(), true)!
+	c.write_stream(stream_id, conn_bytes('new'), true)!
 	result := c.poll(none, now)!
 	assert event_test_frames(mut c, .application_data, result)! == ['RETIRE 2',
 		'STREAM ${stream_id} 0 new true']
@@ -2888,7 +2888,7 @@ fn stream_test_send(mut c QuicConn, kind string, now u64) !(string, u64) {
 	id := c.open_stream(true)!
 	match kind {
 		'STREAM' {
-			c.write_stream(id, 'hello'.bytes(), true)!
+			c.write_stream(id, conn_bytes('hello'), true)!
 		}
 		'RESET' {
 			c.handle_stop_sending_frame(StopSendingFrame{
@@ -3178,10 +3178,10 @@ fn check_stream_probe_ack(mut c QuicConn, now u64) !u64 {
 // closes the connection, and nothing else is sent after that in the same call.
 fn check_failed_stream_probe(mut c QuicConn, now u64) ! {
 	id := c.open_stream(true)!
-	c.write_stream(id, 'data'.bytes(), false)!
+	c.write_stream(id, conn_bytes('data'), false)!
 	sent := c.poll(none, now)!
 	assert event_test_frames(mut c, .application_data, sent)! == ['STREAM ${id} 0 data false']
-	c.write_stream(id, 'more'.bytes(), false)!
+	c.write_stream(id, conn_bytes('more'), false)!
 	c.pn_spaces.application_data.next_send_pn = max_packet_number + 1
 	deadline := c.compute_next_timeout() or { panic('no timer armed') }
 	result := c.process_timeouts(deadline)!
@@ -3413,7 +3413,7 @@ fn test_receive_credit_after_final_size_and_reordered_stream_data() {
 }
 
 fn conn_bytes(text string) []u8 {
-	// Frame encoding copies the payload and assertions only read these literal views.
+	// Frame encoding and stream writes copy these literal views. Assertions only read them.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
@@ -3741,7 +3741,7 @@ fn check_queued_write_waits_for_both_windows(mut c QuicConn, empty u64, id u64, 
 		'STREAM ${empty} 0  true',
 	]
 
-	c.write_stream(id, 'twelve bytes'.bytes(), false)!
+	c.write_stream(id, conn_bytes('twelve bytes'), false)!
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [
 		'STREAM ${id} 0 twelve byte false',
 	]
@@ -3753,7 +3753,7 @@ fn check_queued_write_waits_for_both_windows(mut c QuicConn, empty u64, id u64, 
 	]
 
 	assert c.conn_send_window.available() == 11
-	c.write_stream(id, 'second write'.bytes(), false)!
+	c.write_stream(id, conn_bytes('second write'), false)!
 	assert event_test_frames(mut c, .application_data, c.poll(none, now)!)! == [
 		'STREAM ${id} 12 second writ false',
 	]
@@ -4581,9 +4581,9 @@ fn test_pto_in_poll_sends_a_probe_with_a_full_congestion_window() {
 		c.handshake.free()
 	}
 	id := c.open_stream(true)!
-	c.write_stream(id, 'data'.bytes(), false)!
+	c.write_stream(id, conn_bytes('data'), false)!
 	c.poll(none, now)!
-	c.write_stream(id, 'more'.bytes(), false)!
+	c.write_stream(id, conn_bytes('more'), false)!
 	large_write_fill_window(mut c)
 	deadline := c.compute_next_timeout() or { panic('no timer armed') }
 	shown := event_test_frames(mut c, .application_data, c.process_timeouts(deadline)!)!
