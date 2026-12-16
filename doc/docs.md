@@ -966,6 +966,59 @@ Use `uint` for pointer addresses and C `size_t` values to preserve
 the full unsigned range. Existing spellings still compile with deprecation warnings.
 Pointer subtraction returns `int`, including in translated C code.
 
+### Arbitrary-width integers
+
+Write `uN` for an unsigned integer with exactly `N` bits of precision and `iN` for a signed
+two's-complement integer. Replace `N` with a decimal width from 1 to 65535, without leading
+zeroes. For example, `u24` holds 0 through 16777215, and `i7` holds -64 through 63.
+`i1` holds -1 and 0. The standard integer types keep their existing representations.
+
+```v
+fn main() {
+	mut color := u24(0xff_ffff)
+	color++
+	assert color == 0
+	assert bitsof(u24) == 24
+	assert sizeof(u24) == 3
+
+	flag := u257(1) << 256
+	assert flag >> 256 == 1
+	assert i7(-1) >>> 1 == u7(63)
+}
+```
+
+`bitsof` takes a fixed-width integer type name and returns the precision as a compile-time
+constant. On the C backend an integer occupies the smallest whole number of bytes that can
+hold it. For example, `u24` uses three bytes and `u129` uses seventeen. Arithmetic uses a
+scalar or fixed 64-bit words and needs no heap allocation.
+
+Ordinary arrays give each element its own bytes. `$packed([N]T)` lays out fixed-width
+integers back to back in a fixed array. The first element begins at the low bit of the
+first byte. Padding occurs only after the final element. Indexing reads and writes a value,
+so you cannot take a pointer to a bit-packed element.
+
+```v
+fn main() {
+	mut samples := $packed([8]u7){}
+	samples[1] = 100
+	samples[2] = 17
+	assert samples[1] == 100
+	assert samples[2] == 17
+	assert sizeof($packed([8]u7)) == 7
+	assert sizeof([8]u7) == 8
+}
+```
+
+Arithmetic wraps at the declared width. Signed division truncates toward zero.
+`>>` preserves the sign of a signed value. `>>>` fills with zeros and returns the unsigned
+type of the same width. An explicit cast can narrow a runtime value. Use `-check-casts` to
+trap lossy conversions and `-check-overflow` to trap arithmetic overflow on the C backend.
+Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
+
+The C backend supports all these widths. Native and WebAssembly support custom scalar
+widths up to 64 bits. The JavaScript compatibility generator accepts self-contained
+custom integer expressions as arguments to `println` using JavaScript `BigInt`.
+
 ### 128-bit integers
 
 The native ARM64 backend compares `i128` and `u128` using both 64-bit limbs.
