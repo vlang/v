@@ -12067,6 +12067,22 @@ fn (mut tc TypeChecker) ownership_append_many_source_type(array_id flat.NodeId, 
 fn (mut tc TypeChecker) ownership_mark_array_append_element(array_name string, array_id flat.NodeId, elem_id flat.NodeId, pos flat.NodeId) {
 	elem_key := tc.ownership_array_append_key(array_name)
 	elem_type := tc.ownership_array_append_elem_type(array_id, elem_id)
+	// A loop binding may be dropped immediately after the append. Keep its
+	// projected field alive in the destination array.
+	if tc.autofree_mode {
+		name := tc.ownership_expr_ident_name(elem_id)
+		if name.contains('.') {
+			root := name.all_before('.').all_before('[')
+			if binding := tc.ownership_state().owned_vars[root] {
+				parent := tc.direct_parent_id(binding)
+				if tc.valid_node_id(parent) && tc.a.node(parent).kind == .for_in_stmt
+					&& tc.ownership_clone_autofree_owned_field_read(elem_id, name, elem_type) {
+					tc.ownership_mark_owned(elem_key, elem_type, pos)
+					return
+				}
+			}
+		}
+	}
 	if tc.ownership_mark_storage_from_expr(elem_key, elem_id, elem_type, pos) {
 		return
 	}
