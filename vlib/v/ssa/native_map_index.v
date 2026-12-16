@@ -383,13 +383,14 @@ fn (mut b Builder) compare_map_strings(id int, entry BlockID, left ValueID, righ
 	b.block_instr3(.br, long, b.void_type, match_long, ValueID(found), ValueID(next))
 }
 
-fn (mut b Builder) generate_native_map_find_body(func_id int) {
+fn (mut b Builder) generate_native_map_find_body(func_id int, inserting bool) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
 	ptr_map := b.m.type_store.get_ptr(b.map_type)
 	entry := b.m.add_block(func_id, 'map_find_entry')
 	map_ptr := b.func_add_argument(func_id, ptr_map, 'map')
 	key := b.func_add_argument(func_id, ptr_i8, 'key')
+	tag_out := if inserting { b.func_add_argument(func_id, ptr_i64, 'tag') } else { ValueID(0) }
 	slot_slot := b.block_instr0(.alloca, entry, ptr_i64)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	one := b.m.get_or_add_const(b.i64_type, '1')
@@ -493,7 +494,31 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	slot_ptr := b.block_instr2(.add, probe, ptr_i64, slots, slot_offset)
 	encoded_position := b.block_instr1(.load, probe, b.i64_type, slot_ptr)
 	occupied := b.block_instr2(.ne, probe, b.i1_type, encoded_position, zero)
-	b.block_instr3(.br, probe, b.void_type, occupied, ValueID(check), ValueID(missing))
+	// Only the setter can reuse a vacant slot. Its private probe returns
+	// -2-slot and the hash tag, leaving -1 for the normal indexing path.
+	vacant := if inserting { b.m.add_block(func_id, 'map_insert_vacant') } else { missing }
+	b.block_instr3(.br, probe, b.void_type, occupied, ValueID(check), ValueID(vacant))
+	if inserting {
+		hint := b.m.add_block(func_id, 'map_insert_hint')
+		// Preserve the second hash call for custom callbacks. The builtin
+		// string hash is unchanged by cloning the key into dense storage.
+		callback_fn := b.block_instr1(.load, vacant, b.i64_type, b.map_state_field_ptr(vacant, state, 9))
+		mut reusable := b.block_instr2(.eq, vacant, b.i1_type, callback_fn, zero)
+		if direct_hash {
+			ref := b.m.add_value(.func_ref, b.i64_type, 'map_hash_string', b.runtime_fn_ids['map_hash_string'])
+			standard := b.block_instr2(.eq, vacant, b.i1_type, callback_fn, ref)
+			reusable = b.block_instr2(.or_, vacant, b.i1_type, reusable, standard)
+		}
+		// At half capacity the append needs a new table.
+		twice := b.block_instr2(.add, vacant, b.i64_type, len, len)
+		room := b.block_instr2(.lt, vacant, b.i1_type, twice, cap)
+		can_reuse := b.block_instr2(.and_, vacant, b.i1_type, reusable, room)
+		b.block_instr3(.br, vacant, b.void_type, can_reuse, ValueID(hint), ValueID(missing))
+		tag := b.block_instr2(.and_, hint, b.i64_type, hash, b.m.get_or_add_const(b.i64_type, '-4294967296'))
+		b.block_instr2(.store, hint, b.void_type, tag, tag_out)
+		code := b.block_instr2(.sub, hint, b.i64_type, b.m.get_or_add_const(b.i64_type, '-2'), slot)
+		b.block_instr1(.ret, hint, b.void_type, code)
+	}
 	mut index_word := encoded_position
 	if tagged {
 		// Compare the high 32-bit hash tags without masking both operands.
