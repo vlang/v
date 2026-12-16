@@ -63,6 +63,20 @@ struct OwnershipMovedConflict {
 	info MovedVar
 }
 
+enum OwnershipAssocRelease {
+	keep
+	immediate
+	delayed
+	local_alias
+}
+
+// OwnershipAssocBaseMove is a struct update base that moved the owner `name`.
+struct OwnershipAssocBaseMove {
+	replaced map[string]bool
+	name     string
+	base_id  flat.NodeId
+}
+
 struct OwnershipBorrowerSnapshot {
 	var_name string
 	borrow   BorrowInfo
@@ -146,6 +160,8 @@ struct OwnershipCaptureBinding {
 // generators consume these snapshots at lexical and function exits.
 pub struct OwnershipDropEntry {
 pub:
+	assoc_guard      int
+	assoc_value      int
 	map_fallback     int
 	name             string
 	type_name        u32
@@ -297,7 +313,9 @@ mut:
 	sum_return_local_sources       map[string][]OwnershipDropEntry
 	sum_value_transfer_sources     map[int]string
 	sum_move_reads                 map[int]bool
-	assoc_move_reads               map[int]bool
+	assoc_guards                   map[int]int
+	assoc_move_reads               map[int]OwnershipAssocRelease
+	moved_assoc_base_owners        map[string][]OwnershipAssocBaseMove
 	sum_outer_store_local_sources  map[string][]OwnershipDropEntry
 	sum_local_heap_sources         map[string][]OwnershipDropEntry
 	sum_promoted_local_bindings    map[string]bool
@@ -480,7 +498,8 @@ fn new_ownership_state() &OwnershipState {
 		sum_return_local_sources:         map[string][]OwnershipDropEntry{}
 		sum_value_transfer_sources:       map[int]string{}
 		sum_move_reads:                   map[int]bool{}
-		assoc_move_reads:                 map[int]bool{}
+		assoc_move_reads:                 map[int]OwnershipAssocRelease{}
+		moved_assoc_base_owners:          map[string][]OwnershipAssocBaseMove{}
 		sum_outer_store_local_sources:    map[string][]OwnershipDropEntry{}
 		sum_local_heap_sources:           map[string][]OwnershipDropEntry{}
 		sum_promoted_local_bindings:      map[string]bool{}
@@ -661,7 +680,8 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		sum_return_local_sources:         src.sum_return_local_sources
 		sum_value_transfer_sources:       src.sum_value_transfer_sources
 		sum_move_reads:                   map[int]bool{}
-		assoc_move_reads:                 map[int]bool{}
+		assoc_move_reads:                 map[int]OwnershipAssocRelease{}
+		moved_assoc_base_owners:          map[string][]OwnershipAssocBaseMove{}
 		sum_outer_store_local_sources:    src.sum_outer_store_local_sources
 		sum_local_heap_sources:           src.sum_local_heap_sources
 		sum_promoted_local_bindings:      src.sum_promoted_local_bindings
@@ -971,7 +991,9 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.index_move_reads = src.index_move_reads.clone()
 	result.owned_sum_drop_reads = src.owned_sum_drop_reads.clone()
 	result.sum_move_reads = src.sum_move_reads.clone()
+	result.assoc_guards = src.assoc_guards.clone()
 	result.assoc_move_reads = src.assoc_move_reads.clone()
+	result.moved_assoc_base_owners = ownership_clone_assoc_base_moves(src.moved_assoc_base_owners)
 	result.receiver_alias_clone_reads = src.receiver_alias_clone_reads.clone()
 	result.borrowed_projection_actions = src.borrowed_projection_actions.clone()
 	result.multi_return_owned_slots = src.multi_return_owned_slots.clone()
@@ -1447,8 +1469,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	for expr, moved in src.sum_move_reads {
 		if moved { dst.sum_move_reads[expr] = true }
 	}
+	for expr, guard in src.assoc_guards { dst.assoc_guards[expr] = guard }
 	for expr, moved in src.assoc_move_reads {
-		if moved { dst.assoc_move_reads[expr] = true }
+		if moved == .immediate { dst.assoc_move_reads[expr] = .immediate }
 	}
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_propagations, src.drop_at_propagations)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_loop_controls, src.drop_at_loop_controls)
@@ -2032,6 +2055,10 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		name := frame.decl_order[i - 1]
 		if entry := tc.ownership_live_drop_entry_in_scope(name, true) {
 			entries << entry
+		} else if tc.autofree_mode && st.moved_assoc_base_owners.len > 0 {
+			if move := st.moved_vars[name] {
+				tc.ownership_delayed_assoc_drops(name, move, mut entries)
+			}
 		}
 	}
 	if entries.len > 0 {
@@ -3138,7 +3165,127 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 			entries << entry
 		}
 	}
+	if tc.autofree_mode && st.moved_assoc_base_owners.len > 0 {
+		for name, move in st.moved_vars {
+			if tc.ownership_decl_frame_index(name) >= 0 {
+				tc.ownership_delayed_assoc_drops(name, move, mut entries)
+			}
+		}
+	}
 	return entries
+}
+
+// ownership_assoc_guard identifies a branch-dependent update and its local base.
+pub fn (tc &TypeChecker) ownership_assoc_guard(id flat.NodeId) int {
+	if isnil(tc.ownership) { return 0 }
+	return tc.ownership.assoc_guards[int(id)]
+}
+
+// A later read prevents disposal at the update. On exit release only fields
+// replaced by the actual update, leaving inherited storage to its new owner.
+fn (mut tc TypeChecker) ownership_delayed_assoc_drops(name string, move MovedVar, mut entries []OwnershipDropEntry) {
+	mut st := tc.ownership_state()
+	moves := st.moved_assoc_base_owners[ownership_assoc_base_owner_key(st.cur_fn, name)] or { return }
+	if name in st.owned_vars || tc.parse_type(move.type_name) !is Struct
+		|| tc.ownership_type_has_explicit_drop(move.type_name) {
+		return
+	}
+	mut varies := false
+	mut check_alias := tc.ident_is_mutable_lvalue(name)
+	for update in moves {
+		release := st.assoc_move_reads[int(update.base_id)]
+		check_alias = check_alias || release == .local_alias
+		if update.name != name || release in [.keep, .immediate] {
+			return
+		}
+		if update.replaced != moves[0].replaced { varies = true }
+	}
+	// A custom destructor may own a raw pointer that escapes through a field.
+	escapes := tc.ownership_target_escaped_paths(OwnershipDropTarget{ local_aggregate: true }, name, flat.NodeId(-1))
+	if (check_alias || escapes.len > 0) && !tc.ownership_assoc_local_reads(flat.NodeId(tc.cur_fn_node_id), name, flat.NodeId(-1), moves[0].base_id) {
+		return
+	}
+	decls := st.projection_escapes.decl_ids[name] or { return }
+	if decls.len != 1 { return }
+	decl := decls[0]
+	if varies {
+		// Lowering introduces the guard alongside a single local declaration.
+		parent := tc.direct_parent_id(flat.NodeId(decl))
+		if !tc.valid_node_id(parent) || tc.a.nodes[int(parent)].kind != .decl_assign
+			|| tc.a.nodes[int(parent)].children_count != 2 {
+			return
+		}
+	}
+	fields := tc.struct_fields_for_type(move.type_name)
+	for update in moves {
+		mut inherited := []string{}
+		for field in fields {
+			if field.name !in update.replaced { inherited << '.' + field.name }
+		}
+		if inherited.len == fields.len { continue }
+		if varies {
+			st.assoc_guards[decl] = decl + 1
+			st.assoc_guards[int(update.base_id)] = decl + 1
+		}
+		entries << OwnershipDropEntry{
+			name:        name
+			type_name:   move.type_name
+			moved_paths: inherited
+			assoc_guard: if varies { decl + 1 } else { 0 }
+			assoc_value: int(update.base_id) + 1
+		}
+		if !varies { break }
+	}
+}
+
+// A projection assigned to a local alias is still a borrow if all of its
+// subsequent uses read a scalar in place. An escaping alias keeps the field.
+fn (tc &TypeChecker) ownership_assoc_local_reads(id flat.NodeId, name string, decl flat.NodeId, base flat.NodeId) bool {
+	if !tc.valid_node_id(id) || id == decl { return true }
+	node := tc.a.nodes[int(id)]
+	if node.kind == .ident && node.value == name {
+		mut child := id
+		mut parent := tc.direct_parent_id(child)
+		for tc.valid_node_id(parent) && tc.a.nodes[int(parent)].kind == .selector {
+			child = parent
+			parent = tc.direct_parent_id(child)
+		}
+		if !tc.valid_node_id(parent) { return false }
+		p := tc.a.nodes[int(parent)]
+		if p.kind == .prefix && p.op == .mul {
+			// As in the projection scan, arithmetic and comparison operands
+			// are read in place. An array append can store its right operand.
+			use := tc.direct_parent_id(parent)
+			if !tc.valid_node_id(use) { return false }
+			consumer := tc.a.nodes[int(use)]
+			if consumer.kind == .infix { return consumer.op != .left_shift }
+			return consumer.kind == .return_stmt
+				&& returned_value_is_scalar_copy(tc.expr_type(parent) or { return false })
+		}
+		// A direct field assignment before the update can only affect the
+		// value that the update will consume. Later writes invalidate this proof.
+		if tc.valid_node_id(base) && child != id && p.kind in [.assign, .selector_assign]
+			&& p.children_count == 2 && tc.a.child(&p, 0) == child {
+			stmt := tc.direct_parent_id(tc.direct_parent_id(base))
+			return tc.valid_node_id(stmt) && tc.direct_parent_id(stmt) == tc.direct_parent_id(parent)
+				&& p.pos.is_valid() && p.pos.offset < tc.a.nodes[int(base)].pos.offset
+		}
+		if tc.valid_node_id(base) && p.kind == .assoc && tc.a.child(&p, 0) == id { return true }
+		if tc.valid_node_id(base) && p.kind == .decl_assign && p.children_count == 2 {
+			lhs := tc.a.child(&p, 0)
+			if lhs == id { return true }
+			alias := tc.a.nodes[int(lhs)]
+			if alias.kind == .ident && alias.value != name {
+				return tc.ownership_assoc_local_reads(flat.NodeId(tc.cur_fn_node_id), alias.value, lhs, flat.NodeId(-1))
+			}
+		}
+		return false
+	}
+	if node.kind in [.fn_literal, .lambda_expr] { return false }
+	for i in 0 .. node.children_count {
+		if !tc.ownership_assoc_local_reads(tc.a.child(&node, i), name, decl, base) { return false }
+	}
+	return true
 }
 
 // ownership_drop_methods_for_type lists the concrete receiver types whose
@@ -10079,6 +10226,7 @@ fn (mut tc TypeChecker) ownership_check_expr(id flat.NodeId) {
 	// still useful for choosing one cleanup owner, but ordinary reads through a
 	// previous alias remain valid until that cleanup runs.
 	if tc.autofree_mode {
+		tc.ownership_keep_read_assoc_base_fields(id)
 		return
 	}
 	name := tc.ownership_expr_ident_name(id)
@@ -12375,7 +12523,7 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 		if base_name in st.owned_vars {
 			source_type := tc.ownership_type_for_var(base_name, init_type)
 			if tc.ownership_move_var_result(base_name, lhs_name, pos, false, '', true) {
-				st.assoc_move_reads[int(base_id)] = true
+				tc.ownership_note_moved_assoc_base(base_name, base_id, explicit_fields)
 				tc.ownership_mark_owned(lhs_name, source_type, pos)
 				marked = true
 			}
@@ -13214,7 +13362,7 @@ fn (mut tc TypeChecker) ownership_mark_fn_param_assoc_base_descendants(fn_name s
 		tc.ownership_reject_global_move(base_name, pos, fn_name, true)
 		type_name := tc.ownership_type_name_for_var(base_name)
 		if tc.ownership_move_var_result(base_name, fn_name, pos, true, fn_name, true) {
-			st.assoc_move_reads[int(base_id)] = true
+			tc.ownership_note_moved_assoc_base(base_name, base_id, explicit_fields)
 			tc.ownership_mark_call_param_owned(fn_name, param_idx, base_suffix, type_name)
 			marked = true
 		}
@@ -13453,7 +13601,7 @@ fn (mut tc TypeChecker) ownership_mark_return_assoc_base_descendants(fn_name str
 		tc.ownership_reject_global_move(base_name, pos, fn_name, true)
 		type_name := tc.ownership_type_name_for_var(base_name)
 		if tc.ownership_move_var_result(base_name, fn_name, pos, true, fn_name, false) {
-			st.assoc_move_reads[int(base_id)] = true
+			tc.ownership_note_moved_assoc_base(base_name, base_id, explicit_fields)
 			if base_suffix == '' {
 				st.mark_fn_return_owned(fn_name)
 				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
@@ -16776,11 +16924,99 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 	}
 }
 
+// ownership_note_moved_assoc_base records that the struct update with base `base_id`
+// moved the local `name` into its result. A local that lives outside an enclosing
+// loop is read again by later iterations, so its replaced fields are kept.
+fn (mut tc TypeChecker) ownership_note_moved_assoc_base(name string, base_id flat.NodeId, replaced map[string]bool) {
+	mut st := tc.ownership_state()
+	for group in st.branch_groups {
+		if group.is_loop && name in group.base.owned_vars {
+			return
+		}
+	}
+	// Autofree permits reads through earlier shallow aliases. Even a chain
+	// of moves has a final transfer into this base. Keep its fields alive
+	// when the old name can still refer to their storage.
+	if tc.autofree_mode {
+		for _, move in st.moved_vars {
+			if !move.is_fn_call && ownership_storage_keys_overlap(move.moved_to, name) {
+				return
+			}
+		}
+	}
+	st.assoc_move_reads[int(base_id)] = .immediate
+	if tc.autofree_mode {
+		// A projection saved before the update can still refer to replaced
+		// storage even if there are no further reads through the base name.
+		escapes := tc.ownership_target_escaped_paths(OwnershipDropTarget{ local_aggregate: true }, name, flat.NodeId(-1))
+		for path in escapes {
+			if path in ['', '&'] || path.trim_left('&.').all_before('.').all_before('[').trim_right('!') in replaced {
+				st.assoc_move_reads[int(base_id)] = .delayed
+				break
+			}
+		}
+	}
+	// Every update that may have run is kept, for example one in each branch of an `if`.
+	st.moved_assoc_base_owners[ownership_assoc_base_owner_key(st.cur_fn, name)] << OwnershipAssocBaseMove{
+		replaced: replaced
+		name:     name
+		base_id:  base_id
+	}
+}
+
+fn ownership_assoc_base_owner_key(fn_name string, name string) string {
+	return '${fn_name}\x01${name.all_before('.').all_before('[')}'
+}
+
+fn ownership_clone_assoc_base_moves(src map[string][]OwnershipAssocBaseMove) map[string][]OwnershipAssocBaseMove {
+	mut cloned := map[string][]OwnershipAssocBaseMove{}
+	for key, moves in src {
+		cloned[key] = moves.clone()
+	}
+	return cloned
+}
+
+// ownership_keep_read_assoc_base_fields keeps the replaced fields of struct update
+// bases that are read after the update moved them. Autofree still allows such reads.
+// The read does not consult the moved state, which branch merges may have restored.
+fn (mut tc TypeChecker) ownership_keep_read_assoc_base_fields(id flat.NodeId) {
+	mut st := tc.ownership_state()
+	if st.moved_assoc_base_owners.len == 0 {
+		return
+	}
+	name := tc.ownership_expr_ident_name(id)
+	if name.len == 0 {
+		return
+	}
+	moves := st.moved_assoc_base_owners[ownership_assoc_base_owner_key(st.cur_fn, name)] or {
+		return
+	}
+	for move in moves {
+		if move.base_id == id || tc.ownership_move_site_contains(move.base_id, id)
+			|| !ownership_storage_keys_overlap(name, move.name) {
+			continue
+		}
+		// A selector or a local copy can postpone a release until exit.
+		// Other whole-value uses may transfer the old storage again.
+		kind := tc.direct_parent_kind(id)
+		idx := int(move.base_id)
+		if name == move.name && kind != .selector && !(kind == .assoc && name in st.owned_vars) {
+			if kind == .decl_assign && st.assoc_move_reads[idx] != .keep {
+				st.assoc_move_reads[idx] = .local_alias
+			} else {
+				st.assoc_move_reads[idx] = .keep
+			}
+		} else if st.assoc_move_reads[idx] == .immediate {
+			st.assoc_move_reads[idx] = .delayed
+		}
+	}
+}
+
 // ownership_assoc_base_moves_value reports whether a struct update consumes its whole base.
 // Inherited fields move into the result; lowering must release fields that are replaced.
 pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(id flat.NodeId) bool {
 	return int(id) >= 0 && tc.ownership != unsafe { nil }
-		&& tc.ownership.assoc_move_reads[int(id)]
+		&& tc.ownership.assoc_move_reads[int(id)] == .immediate
 }
 
 // ownership_index_read_moves_value reports whether ownership analysis consumed the

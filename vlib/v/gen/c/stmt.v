@@ -1157,7 +1157,10 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 				escaped_paths << path
 			}
 		}
-		if entry.map_fallback > 0 {
+		if entry.assoc_guard > 0 {
+			g.writeln('if (__assoc_guard_${entry.assoc_guard} == ${entry.assoc_value}) {')
+			g.indent++
+		} else if entry.map_fallback > 0 {
 			g.writeln('if (__map_fallback_${entry.map_fallback}) {')
 			g.indent++
 		}
@@ -1174,7 +1177,7 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 		} else {
 			g.gen_ownership_drop_value(typ, expr, 0)
 		}
-		if entry.map_fallback > 0 {
+		if entry.map_fallback > 0 || entry.assoc_guard > 0 {
 			g.indent--
 			g.writeln('}')
 		}

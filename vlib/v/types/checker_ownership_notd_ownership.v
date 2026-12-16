@@ -4,6 +4,11 @@ import v.flat
 
 struct OwnershipState {}
 
+// ownership_assoc_guard returns no update guard without ownership checking.
+pub fn (tc &TypeChecker) ownership_assoc_guard(_ flat.NodeId) int {
+	return 0
+}
+
 // ownership_map_fallback_index returns no guard without ownership analysis.
 pub fn (tc &TypeChecker) ownership_map_fallback_index(_ flat.NodeId) int {
 	return 0
@@ -16,6 +21,8 @@ pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(_ flat.NodeId, _ stri
 
 pub struct OwnershipDropEntry {
 pub:
+	assoc_guard      int
+	assoc_value      int
 	map_fallback     int
 	name             string
 	type_name        u32

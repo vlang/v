@@ -33,6 +33,10 @@ at the end of the owning value's lexical scope, on every exit path.
   explicit `.clone()`) creates a new owner.
 * Passing or returning an owned value to a consumer transfers ownership. The
   source becomes moved and is no longer destroyed.
+* When a struct update consumes its base, the result owns the inherited fields.
+  The update releases replaced fields after evaluating all replacements. If a
+  later read needs a replaced field, cleanup waits until the last use is over.
+  A field returned to the caller stays alive for the caller.
 * A field or index read from storage that remains live borrows its source.
   A local that copies a cloneable struct field from a by-value parameter owns
   an independent copy. Destroying the local leaves the caller's value intact.

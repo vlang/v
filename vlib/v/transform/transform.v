@@ -19090,6 +19090,12 @@ fn (mut t Transformer) try_lower_string_compound_assign(id NodeId, node Node) ?[
 @[direct_array_access]
 fn (mut t Transformer) transform_decl_assign_stmt(id NodeId, node Node) []NodeId {
 	if node.children_count == 2 && !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree {
+		guard := t.tc.ownership_assoc_guard(t.first_child(node))
+		if guard > 0 {
+			mut stmts := [t.make_decl_assign_typed('__assoc_guard_${guard}', t.make_int_literal(0), flat.source_type_int)]
+			stmts << t.transform_decl_assign_body(id, node)
+			return stmts
+		}
 		index := t.tc.ownership_map_fallback_index(t.first_child(node))
 		if index > 0 {
 			previous := t.map_fallback_index
