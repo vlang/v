@@ -1,0 +1,150 @@
+module arm64
+
+import v.ssa
+
+// The first word replaces the normal pointer argument. Remaining words use
+// spare argument registers after the last parameter, without moving scalars
+// or disturbing x8 (the indirect result pointer).
+struct DescriptorArg {
+	index int
+	extra int
+	words int
+}
+
+fn (a DescriptorArg) reg(word int) int {
+	return if word == 0 { a.index } else { a.extra + word - 1 }
+}
+
+fn (g &Gen) descriptor_words(typ ssa.TypeID) int {
+	if !g.is_large_struct_type(typ) { return 0 }
+	layout := g.m.type_store.types[typ]
+	size := g.m.type_size(typ)
+	if size == 24 && layout.field_names == ['str', 'len', 'is_lit'] { return 3 }
+	if size == 48 && layout.field_names == ['data', 'offset', 'len', 'cap', 'flags', 'element_size'] {
+		return 6
+	}
+	return 0
+}
+
+fn (g &Gen) descriptor_arg(f &ssa.Function) DescriptorArg {
+	n := f.params.len
+	if !g.descriptor_args || n == 0 || n > 6 || g.freestanding || f.is_c_extern || f.is_prototype
+		|| f.is_variadic || f.blocks.len == 0 || f.name == 'main' || f.name in g.m.export_aliases {
+		return DescriptorArg{}
+	}
+	mut arg := DescriptorArg{}
+	for i, id in f.params {
+		typ := g.m.values[id].typ
+		if g.regalloc_scalar(id) && !g.is_float_type(typ) { continue }
+		words := g.descriptor_words(typ)
+		if arg.words != 0 || words == 0 || n + words - 1 > 8 { return DescriptorArg{} }
+		arg = DescriptorArg{ index: i, extra: n, words: words }
+	}
+	return arg
+}
+
+fn descriptor_entry(index int) string {
+	return 'l_v_descriptor_${index}'
+}
+
+// Load high words first so the pointer may also be the first destination.
+fn (mut g Gen) unpack_descriptor(base int, arg DescriptorArg) {
+	if arg.words == 3 {
+		g.emit32(asm_ldr_imm(Reg(arg.reg(2)), Reg(base), 2))
+	}
+	for i := arg.words / 2 - 1; i >= 0; i-- {
+		g.emit32(asm_ldp_offset(Reg(arg.reg(2 * i)), Reg(arg.reg(2 * i + 1)), Reg(base), i32(2 * i)))
+	}
+}
+
+fn (g &Gen) direct_descriptor_arg(call ssa.Instruction) DescriptorArg {
+	if !g.descriptor_args || call.op != .call || call.operands.len < 2 || call.operands.len > 7 {
+		return DescriptorArg{}
+	}
+	ref := g.m.values[call.operands[0]]
+	if ref.kind != .func_ref || ref.index < 0 || ref.index >= g.m.funcs.len {
+		return DescriptorArg{}
+	}
+	f := g.m.funcs[ref.index]
+	if f.name != ref.name || f.params.len + 1 != call.operands.len || f.name in g.m.export_c_names {
+		return DescriptorArg{}
+	}
+	arg := g.descriptor_arg(f)
+	if arg.words == 0 { return arg }
+	for i, param in f.params {
+		if g.m.values[param].typ != g.m.values[call.operands[i + 1]].typ { return DescriptorArg{} }
+	}
+	id := call.operands[arg.index + 1]
+	if g.value_home_reg(id) !in [literal_home, indirect_arg_home] {
+		_ := g.stack_slot(id) or { return DescriptorArg{} }
+	}
+	return arg
+}
+
+fn (mut g Gen) pass_descriptor(id int, arg DescriptorArg) {
+	if g.value_home_reg(id) == literal_home {
+		init := g.m.instrs[g.m.values[id].index]
+		g.emit_string_address(init.operands[0], arg.index)
+		g.load_val(init.operands[1], arg.reg(1))
+		g.load_val(init.operands[2], arg.reg(2))
+		return
+	}
+	if g.value_home_reg(id) == indirect_arg_home {
+		g.emit_value_address(id, 9)
+		g.unpack_descriptor(9, arg)
+		return
+	}
+	off := g.stack_slot(id) or { panic('missing descriptor slot') }
+	for i := 0; i + 1 < arg.words; i += 2 {
+		if base, index := g.pair_slot(off + 8 * i) {
+			g.emit32(asm_ldp_offset(Reg(arg.reg(i)), Reg(arg.reg(i + 1)), base, index))
+		} else {
+			g.emit_load_fp(arg.reg(i), off + 8 * i)
+			g.emit_load_fp(arg.reg(i + 1), off + 8 * (i + 1))
+		}
+	}
+	if arg.words == 3 { g.emit_load_fp(arg.reg(2), off + 16) }
+}
+
+// A descriptor sometimes initializes a local for field reads and is also
+// forwarded by value. The local can share the incoming spill if neither its
+// address nor a field pointer escapes, and all other argument uses are reads.
+fn (g &Gen) read_only_descriptor(f &ssa.Function, arg int, local int, init int) bool {
+	for bid in f.blocks {
+		for id in g.m.blocks[bid].instrs {
+			if id == init { continue }
+			v := g.m.values[id]
+			if v.kind != .instruction { continue }
+			ins := g.m.instrs[v.index]
+			for i, op in ins.operands {
+				if !regalloc_operand_is_value(ins.op, i) { continue }
+				if op == arg {
+					if ins.op != .call || i == 0 { return false }
+					ref := g.m.values[ins.operands[0]]
+					if ref.kind != .func_ref || ref.index < 0 || ref.index >= g.m.funcs.len {
+						return false
+					}
+					callee := g.m.funcs[ref.index]
+					if callee.name != ref.name || callee.is_c_extern || callee.is_variadic || callee.is_prototype
+						|| callee.blocks.len == 0 || i > callee.params.len
+						|| g.m.values[callee.params[i - 1]].typ != g.m.values[arg].typ {
+						return false
+					}
+				}
+				if op == local {
+					if i != 0 || ins.op != .get_element_ptr || g.value_home_reg(id) != folded_address_home {
+						return false
+					}
+				}
+			}
+			if ins.op == .store && ins.operands.len == 2 {
+				addr := g.m.values[ins.operands[1]]
+				if addr.kind == .instruction {
+					gep := g.m.instrs[addr.index]
+					if gep.op == .get_element_ptr && gep.operands[0] == local { return false }
+				}
+			}
+		}
+	}
+	return true
+}
