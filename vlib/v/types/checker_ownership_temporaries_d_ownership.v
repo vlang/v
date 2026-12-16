@@ -157,7 +157,7 @@ fn (tc &TypeChecker) ownership_local_use_preserves_storage(id flat.NodeId, name 
 		}
 		return true
 	}
-	return tc.ownership_loan_uses_safe(id, name, true, false, 0, mut budget)
+	return tc.ownership_loan_uses_safe(id, name, true, false, OwnershipLoanScan{}, 0, mut budget)
 }
 
 // A returned local transfers its initializer's storage if no intervening use
