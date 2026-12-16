@@ -44,8 +44,8 @@ Hello from V on Cortex-M!
 1 + 2 = 3
 ```
 
-QEMU may report a nonzero exit code on some hosts even when the firmware exits
-cleanly; judge by the output.
+The firmware uses semihosting `SYS_EXIT_EXTENDED` to return status 0 on success
+and status 2 if the default fault handler runs.
 
 ## How it works
 

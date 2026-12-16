@@ -57,7 +57,7 @@ pub fn PrivateKey.new_from_seed(seed []u8) !&PrivateKey {
 	if seed.len != scalar_size {
 		return error('invalid scalar size')
 	}
-	mut bytes := seed.clone()
+	mut bytes := seed[..scalar_size].clone()
 	clamp(mut bytes)!
 
 	if is_zero_point(bytes) || is_base_point(bytes) {
@@ -124,7 +124,8 @@ pub fn (pv PrivateKey) bytes() ![]u8 {
 	return pv.key.clone()
 }
 
-// free releases underlying key. Dont use the key after calling .free
+// free overwrites the underlying key with zeros, then releases it.
+// Dont use the key after calling .free
 @[unsafe]
 pub fn (mut pv PrivateKey) free() {
 	// when private key has been marked as done (freed),
@@ -133,6 +134,7 @@ pub fn (mut pv PrivateKey) free() {
 	if pv.done {
 		return
 	}
+	subtle.secure_zero(mut pv.key)
 	unsafe { pv.key.free() }
 	// sets flag to finish
 	pv.done = true
@@ -146,7 +148,7 @@ mut:
 	key []u8
 }
 
-// new_from_bytes creates a new Curve25519 public key from provided bytes.
+// new_from_bytes creates a new Curve25519 public key from a copy of the provided bytes.
 pub fn PublicKey.new_from_bytes(bytes []u8) !&PublicKey {
 	if bytes.len != point_size {
 		return error('PublicKey.new: bad bytes length')
@@ -165,9 +167,9 @@ pub fn PublicKey.new_from_bytes(bytes []u8) !&PublicKey {
 		return error('PublicKey.new: get zeros bytes')
 	}
 
-	// otherwise, we can return it
+	// otherwise, we can return it. It is a copy, so later changes to bytes dont change the key.
 	return &PublicKey{
-		key: bytes
+		key: bytes[..point_size].clone()
 	}
 }
 

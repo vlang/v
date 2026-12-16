@@ -698,7 +698,7 @@ fn (mut g Gen) collect_implied_imports(fnode &flat.Node) {
 	}
 	mut implied := map[string]bool{}
 	mut vlib_dirs := map[string]bool{}
-	mut vlib_listed := false
+	mut vlib := ''
 	for id, n in g.a.nodes {
 		if n.pos.id != g.file_id || n.kind != .selector || n.children_count == 0 {
 			continue
@@ -711,13 +711,15 @@ fn (mut g Gen) collect_implied_imports(fnode &flat.Node) {
 			// and on a case-insensitive one (macOS, Windows) `vlib/Time` is the `time` module —
 			// so a static call on a type named `Time` implied a bogus `import Time`, which the
 			// formatter then wrote into the file and broke the build.
-			if !vlib_listed {
-				vlib_listed = true
-				for entry in os.ls(os.join_path(@VEXEROOT, 'vlib')) or { []string{} } {
+			if vlib == '' {
+				// The launcher sets VEXE to the installed compiler, even for cached tools.
+				vexe := os.getenv('VEXE')
+				vlib = os.join_path(if vexe != '' { os.dir(vexe) } else { @VEXEROOT }, 'vlib')
+				for entry in os.ls(vlib) or { []string{} } {
 					vlib_dirs[entry] = true
 				}
 			}
-			if vlib_dirs[name] && os.is_dir(os.join_path(@VEXEROOT, 'vlib', name)) {
+			if vlib_dirs[name] && os.is_dir(os.join_path(vlib, name)) {
 				implied[name] = true
 			}
 		}
@@ -913,7 +915,7 @@ fn (mut g Gen) stmt(id flat.NodeId) {
 		.import_decl {
 			g.import_decl(id)
 		}
-		.fn_decl, .c_fn_decl {
+		.fn_decl, .c_fn_decl, .spec_fn_decl {
 			g.fn_decl(id)
 		}
 		.struct_decl {
@@ -1266,7 +1268,9 @@ fn (mut g Gen) expr(id flat.NodeId) {
 			}
 		}
 		.typeof_expr {
-			if n.source_value_id() != 0 {
+			if n.source_value_id() in g.a.synthesized_anon_struct_types {
+				g.write(g.type_text(n.value_text()))
+			} else if n.source_value_id() != 0 {
 				g.write('typeof[${g.type_text(n.value_text())}]()')
 			} else {
 				g.write('typeof(')
@@ -4272,9 +4276,20 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		params << children[i]
 		i++
 	}
+	mut contracts := []flat.NodeId{}
+	mut named_returns := []flat.NodeId{}
+	for i < children.len && g.a.node(children[i]).kind == .fn_contract {
+		clause := g.a.node(children[i])
+		if clause.value == 'returns' {
+			named_returns = g.a.children_of(clause)
+		} else {
+			contracts << children[i]
+		}
+		i++
+	}
 	body := children[i..]
 	// A declaration's position starts at its name, after `pub fn (receiver) `.
-	is_inline := n.kind == .fn_decl && g.braced_body_is_inline(g.source_line_start(n.pos.offset),
+	is_inline := contracts.len == 0 && n.kind == .fn_decl && g.braced_body_is_inline(g.source_line_start(n.pos.offset),
 		body, g.a.formatter_node_ends[int(id)] or { n.pos.end })
 	g.emit_attrs(id)
 	if n.op == .arrow {
@@ -4285,7 +4300,7 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		recv = params[0]
 		params = unsafe { params[1..] }
 	}
-	g.write('fn ')
+	g.write(if n.kind == .spec_fn_decl { 'spec fn ' } else { 'fn ' })
 	name := n.value
 	if int(recv) >= 0 {
 		rn := g.a.node(recv)
@@ -4342,15 +4357,44 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 	}
 	g.write_generic_params(n)
 	g.params(id, params)
-	if n.typ_text().len > 0 && n.typ_text() != 'void' {
+	if named_returns.len > 0 {
+		g.write(' (')
+		for j, rid in named_returns {
+			if j > 0 {
+				g.write(', ')
+			}
+			binding := g.a.node(rid)
+			g.write('${binding.value} ${g.type_text(binding.typ_text())}')
+		}
+		g.write(')')
+	} else if n.typ_text().len > 0 && n.typ_text() != 'void' {
 		g.write(' ${g.type_text(n.typ_text())}')
 	}
 	if n.kind == .c_fn_decl {
 		g.writeln('')
 		return
 	}
+	if contracts.len > 0 {
+		g.writeln('')
+		base_indent := g.indent
+		mut mode := ''
+		for cid in contracts {
+			clause := g.a.node(cid)
+			if clause.value != mode {
+				g.indent = base_indent + 1
+				g.emit_comments_before(clause.pos.offset)
+				g.writeln(clause.value)
+				mode = clause.value
+			}
+			g.indent = base_indent + 2
+			g.emit_comments_before(clause.pos.offset)
+			g.expr(g.a.child(clause, 0))
+			g.writeln('')
+		}
+		g.indent = base_indent
+	}
 	formatter_end := g.a.formatter_node_ends[int(id)] or { n.pos.end }
-	if body.len == 0 && g.empty_braced_body_is_compact(n, formatter_end)
+	if contracts.len == 0 && body.len == 0 && g.empty_braced_body_is_compact(n, formatter_end)
 		&& !g.has_comment_between(n.pos.offset, formatter_end) {
 		g.writeln(' {}')
 		return
@@ -4359,7 +4403,7 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		g.writeln('')
 		return
 	}
-	g.writeln(' {')
+	g.writeln(if contracts.len > 0 { '{' } else { ' {' })
 	g.stmt_list_ids(body)
 	g.indent++
 	g.emit_comments_before(formatter_end)
@@ -4388,6 +4432,9 @@ fn (mut g Gen) params(parent_id flat.NodeId, ids []flat.NodeId) {
 	g.indent++
 	parent := g.a.node(parent_id)
 	mut previous_end := parent.pos.offset
+	if parent.kind == .interface_field && parent.flags & flat.node_flag_unsafe_interface_method != 0 {
+		previous_end += (g.a.formatter_sources[int(parent_id)] or { '' }).len
+	}
 	for i, pid in ids {
 		p := g.a.node(pid)
 		line_break := g.source_has_line_break_between(previous_end, p.pos.offset)
@@ -4596,6 +4643,11 @@ fn (mut g Gen) struct_fields(fields []flat.NodeId, body_start int, end int, comp
 		pads_comment := int(fid) in comment_align && !preserve_attr_suffix
 		if is_embed {
 			g.write(g.type_text(f.value))
+			// An imported embed keeps its default (`mod.Inner = mod.Inner{}`).
+			if f.children_count > 0 {
+				g.write(' = ')
+				g.expr(g.a.child(f, 0))
+			}
 		} else {
 			prefix := inline_field_access(flags)
 			g.write(prefix)
@@ -4971,7 +5023,8 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 	if n.op == .arrow {
 		g.write('pub ')
 	}
-	g.write('interface ${n.value}')
+	is_spec := (n.flags & flat.node_flag_spec_interface) != 0
+	g.write(if is_spec { 'spec interface ${n.value}' } else { 'interface ${n.value}' })
 	g.write_generic_params(n)
 	fields := g.a.children_of(n)
 	if fields.len == 0 && g.empty_braced_body_is_compact(n, n.pos.end)
@@ -5013,14 +5066,47 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 		}
 		if f.op == .dot {
 			// method
+			if f.flags & flat.node_flag_unsafe_interface_method != 0 {
+				g.writeln('@[unsafe]')
+				signature_start := f.pos.offset + (g.a.formatter_sources[int(fid)] or { '' }).len
+				g.emit_comments_before(signature_start)
+				g.source_end = int_max(g.source_end, signature_start)
+			}
 			g.write(f.value)
 			mgp := f.generic_params()
 			if mgp.len > 0 {
 				g.write('[${mgp.join(', ')}]')
 			}
-			g.params(fid, g.a.children_of(f))
+			members := g.a.children_of(f)
+			mut parameter_count := 0
+			for parameter_count < members.len && g.a.node(members[parameter_count]).kind == .param {
+				parameter_count++
+			}
+			g.params(fid, members[..parameter_count])
 			if f.typ_text().len > 0 {
 				g.write(' ${g.type_text(f.typ_text())}')
+			}
+			if is_spec {
+				g.writeln(' {')
+				base_indent := g.indent
+				mut mode := ''
+				for cid in members[parameter_count..] {
+					clause := g.a.node(cid)
+					if clause.value != mode {
+						g.indent = base_indent + 1
+						g.emit_comments_before(clause.pos.offset)
+						g.writeln(clause.value)
+						mode = clause.value
+					}
+					g.indent = base_indent + 2
+					g.emit_comments_before(clause.pos.offset)
+					g.expr(g.a.child(clause, 0))
+					g.writeln('')
+				}
+				g.indent = base_indent + 1
+				g.emit_comments_before(f.pos.end)
+				g.indent = base_indent
+				g.write('}')
 			}
 			suffix_width = g.node_source_width(fid)
 		} else {
@@ -5057,7 +5143,11 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 // and 0 otherwise.
 fn (g &Gen) node_source_width(id flat.NodeId) int {
 	n := g.a.node(id)
-	if source := g.source_span(n.pos.offset, n.pos.end) {
+	mut start := n.pos.offset
+	if n.kind == .interface_field && n.flags & flat.node_flag_unsafe_interface_method != 0 {
+		start += (g.a.formatter_sources[int(id)] or { '' }).len
+	}
+	if source := g.source_span(start, n.pos.end) {
 		trimmed := source.trim_space()
 		if !trimmed.contains('\n') && !trimmed.contains('\r') {
 			return trimmed.len
@@ -5085,11 +5175,23 @@ fn (mut g Gen) interface_comment_alignments(fields []flat.NodeId) map[int]int {
 			previous = flat.empty_node
 			continue
 		}
-		line := g.source_line(f.pos.offset)
+		mut line := g.source_line(f.pos.offset)
 		has_break := g.field_alignment_break(previous, fid)
 		if g.has_trailing_comment(f.pos.end) {
 			if f.op == .dot {
-				method_align.add_info(g.node_source_width(fid), line, has_break)
+				width := g.node_source_width(fid)
+				if f.flags & flat.node_flag_unsafe_interface_method != 0 {
+					// The formatter always puts the attribute on its own line. Start an
+					// alignment group at the signature even if the input put them together.
+					if width == 0 {
+						previous = fid
+						continue
+					}
+					line = g.source_line(f.pos.end)
+					method_align.add_new_info(width, line)
+				} else {
+					method_align.add_info(width, line, has_break)
+				}
 			} else {
 				width := if f.typ_text().len > 0 {
 					g.type_text(f.typ_text()).len
@@ -5638,14 +5740,28 @@ fn (mut g Gen) emit_attrs(id flat.NodeId) {
 	if source := g.attr_sources[int(id)] {
 		groups := formatter_attribute_groups(source)
 		if groups.len > 0 {
+			parts_by_group := groups.map(formatter_attribute_parts(it))
+			mut schema_names := map[string]bool{}
+			mut has_repeated_schema := false
+			for parts in parts_by_group {
+				for part in parts {
+					name := part.all_before('(').all_before(':').trim_space()
+					if name.len == 0 || name[0] in [`'`, `"`]
+						|| !flat.attribute_schema_name_candidate(name) {
+						continue
+					}
+					short := name.all_after_last('.')
+					has_repeated_schema = has_repeated_schema || schema_names[short]
+					schema_names[short] = true
+				}
+			}
 			mut argument_groups := []string{}
 			mut bare_attrs := []string{}
-			for group in groups {
-				parts := formatter_attribute_parts(group)
+			for parts in parts_by_group {
 				if parts.len == 0 {
 					continue
 				}
-				if parts.all(is_bare_formatter_attribute(it)) {
+				if !has_repeated_schema && parts.all(is_bare_formatter_attribute(it)) {
 					bare_attrs << parts
 				} else {
 					argument_groups << parts.join('; ')

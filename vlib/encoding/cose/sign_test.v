@@ -9,16 +9,18 @@ const sign_p256_x = 'usWxHK2PmfnHKwXPS54m0kTcGJ90UiglWiGahtagnv8'
 const sign_p256_y = 'IBOL-C3BttVivg-lSreASjpkttcsz-1rb7btKLv8EX4'
 const sign_p256_d = 'V8kgd2ZBRuh2dgyVINBUqpPDr7BOMGcF22CQMIUHtNM'
 
-const sign_eddsa_x = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
-const sign_eddsa_d = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
+const sign_eddsa_x_hex = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
+const sign_eddsa_d_hex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
+
+const sign_eddsa_x = hex.decode(sign_eddsa_x_hex)!
+const sign_eddsa_d = hex.decode(sign_eddsa_d_hex)!
+const sign_payload = 'payload'.bytes()
 
 fn test_sign_two_signers_roundtrip() {
 	// One ES256 signer + one EdDSA signer over the same payload.
 	x_ec := base64.url_decode(sign_p256_x)
 	y_ec := base64.url_decode(sign_p256_y)
 	d_ec := base64.url_decode(sign_p256_d)
-	x_ed := hex.decode(sign_eddsa_x)!
-	d_ed := hex.decode(sign_eddsa_d)!
 
 	mut hp_ec := Headers{}
 	hp_ec.algorithm = .es256
@@ -35,7 +37,7 @@ fn test_sign_two_signers_roundtrip() {
 	mut hu_ed := Headers{}
 	hu_ed.kid = 'ed'.bytes()
 	signer_ed := Signer{
-		key:         Key.okp_private(.ed25519, x_ed, d_ed)
+		key:         Key.okp_private(.ed25519, sign_eddsa_x, sign_eddsa_d)
 		protected:   hp_ed
 		unprotected: hu_ed
 	}
@@ -54,18 +56,16 @@ fn test_sign_two_signers_roundtrip() {
 		assert err.msg().contains('cannot be used when the message contains an attached payload')
 	}
 	// Verify the Ed signer
-	pub_ed := Key.okp_public(.ed25519, x_ed)
+	pub_ed := Key.okp_public(.ed25519, sign_eddsa_x)
 	msg.verify(1, pub_ed)!
 }
 
 fn test_sign_rejects_signer_without_alg() {
-	x := hex.decode(sign_eddsa_x)!
-	d := hex.decode(sign_eddsa_d)!
 	bad_signer := Signer{
-		key: Key.okp_private(.ed25519, x, d)
+		key: Key.okp_private(.ed25519, sign_eddsa_x, sign_eddsa_d)
 		// no protected.algorithm
 	}
-	if _ := sign('payload'.bytes(), [bad_signer]) {
+	if _ := sign(sign_payload, [bad_signer]) {
 		assert false, 'must reject signer without algorithm'
 	} else {
 		assert err.msg().contains('must declare an algorithm')
@@ -73,7 +73,7 @@ fn test_sign_rejects_signer_without_alg() {
 }
 
 fn test_sign_rejects_more_than_max_signers() {
-	if _ := sign('payload'.bytes(), []Signer{len: max_signers + 1}) {
+	if _ := sign(sign_payload, []Signer{len: max_signers + 1}) {
 		assert false, 'creation must not exceed the decoder signer limit'
 	} else {
 		assert err.msg().contains('at most ${max_signers} signers')
@@ -91,7 +91,7 @@ fn test_sign_decode_rejects_huge_signers_count() {
 	// Hand-built COSE_Sign with a signatures-array length declared as
 	// 0x1A 0xFFFFFFFF (≈ 4 billion). Without a cap this would trigger
 	// a multi-GB allocation. With the cap we should fail fast.
-	mut bad := []u8{}
+	mut bad := []u8{cap: 11}
 	bad << 0xD8 // tag
 	bad << 0x62 // tag 98
 	bad << 0x84 // array(4)
@@ -112,15 +112,13 @@ fn test_sign_decode_rejects_huge_signers_count() {
 }
 
 fn test_sign_verify_wrong_signer_fails() {
-	x := hex.decode(sign_eddsa_x)!
-	d := hex.decode(sign_eddsa_d)!
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	signer := Signer{
-		key:       Key.okp_private(.ed25519, x, d)
+		key:       Key.okp_private(.ed25519, sign_eddsa_x, sign_eddsa_d)
 		protected: hp
 	}
-	signed := sign('payload'.bytes(), [signer])!
+	signed := sign(sign_payload, [signer])!
 	msg := SignMessage.decode(signed)!
 	wrong := Key.okp_public(.ed25519, []u8{len: 32, init: 0})
 	if _ := msg.verify(0, wrong) {

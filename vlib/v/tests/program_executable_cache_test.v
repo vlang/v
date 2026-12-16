@@ -301,6 +301,9 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 			continue
 		}
 		assert_rebuilt(cold.output)
+		cold_bypassed := native_headers_prevent_reuse(cold.output)
+		expected_cold := kept_for_others + if cold_bypassed { 0 } else { 1 }
+		assert cached_executables(flags).len == expected_cold, cached_executables(flags).str()
 		cold_mode := os.stat(cold_path)!.mode & 0o777
 		assert cold_mode == 0o700, cold.output
 		assert run_built(root, 'cold') == '42'
@@ -308,8 +311,18 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		// Re-saving the same source and changing the output path preserve the cache hit.
 		write_cache_fixture_source(main_file, program)!
 		same_path := os.join_path(root, 'same')
-		same := os.exec([...with_umask, same_path, main_file])
+		mut same := os.exec([...with_umask, same_path, main_file])
 		assert same.exit_code == 0, same.output
+		// A cold build may lack a native dependency manifest. When the next
+		// link can publish an executable, check reuse on the following build.
+		same_bypassed := native_headers_prevent_reuse(same.output)
+		if cold_bypassed && !same_bypassed {
+			assert_rebuilt(same.output)
+			assert os.stat(same_path)!.mode & 0o777 == cold_mode, same.output
+			assert run_built(root, 'same') == '42'
+			same = os.exec([...with_umask, same_path, main_file])
+			assert same.exit_code == 0, same.output
+		}
 		assert_reused_or_native_header_rebuild(same.output)
 		assert os.stat(same_path)!.mode & 0o777 == cold_mode, same.output
 		if restored(same.output) {
@@ -345,11 +358,10 @@ fn test_unchanged_program_restores_its_executable_and_a_changed_one_does_not() {
 		if can_reuse_plain {
 			assert_reused_or_native_header_rebuild(build(root, flags, main_file, 'back_again'))
 		}
-		expected_kept := kept_for_others + if native_headers_prevent_reuse(cold.output) {
-			0
-		} else {
-			1
-		}
+		// A later bypass leaves an earlier cached executable in place.
+		never_cached := cold_bypassed && same_bypassed
+			&& native_headers_prevent_reuse(changed) && !can_reuse_plain
+		expected_kept := kept_for_others + if never_cached { 0 } else { 1 }
 		assert cached_executables(flags).len == expected_kept, cached_executables(flags).str()
 		assert_executable_cache_input_changes(root, flags, main_file, can_reuse_plain)!
 	}

@@ -29,9 +29,9 @@ void semihost_write0(const char *s) {
 }
 
 void semihost_exit(int code) {
-    /* ADP_Stopped_ApplicationExit with the exit code as subcode. */
+    /* SYS_EXIT_EXTENDED takes an ADP_Stopped_ApplicationExit reason and exit code. */
     struct { int reason; int code; } args = { 0x20026, code };
-    semihost(0x18, &args);
+    semihost(0x20, &args);
     for (;;) {
     }
 }
