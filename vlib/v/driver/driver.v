@@ -18403,6 +18403,7 @@ pub fn run(args []string) {
 			g.set_track_heap('track_heap' in prefs.user_defines)
 			g.set_cache_split(cache_state.manager.enabled || use_parallel_c_compilation)
 			g.set_cache_stable_symbols(cache_state.manager.enabled)
+			g.set_keep_unused_constants(no_skip_unused || environment_c_flags.len > 0 || link_ld_flags.len > 0)
 			if no_skip_unused {
 				g.set_program_uses_recover(kept_code_uses_recover)
 			}
@@ -18526,6 +18527,7 @@ pub fn run(args []string) {
 			g.set_track_heap('track_heap' in prefs.user_defines)
 			g.set_cache_split(cache_state.manager.enabled || use_parallel_c_compilation)
 			g.set_cache_stable_symbols(cache_state.manager.enabled)
+			g.set_keep_unused_constants(no_skip_unused || environment_c_flags.len > 0 || link_ld_flags.len > 0)
 			if no_skip_unused {
 				g.set_program_uses_recover(kept_code_uses_recover)
 			}

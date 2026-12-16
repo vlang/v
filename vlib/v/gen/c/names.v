@@ -778,6 +778,7 @@ fn c_escape_into(mut out strings.Builder, s string) {
 
 // c_escape_bytes_into can restrict literal bodies to ASCII without changing
 // the filename spelling used by C include and line directives.
+@[direct_array_access]
 fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 	// Copy runs of bytes that need no escape in one write; literal tables are
 	// mostly plain text, and a per-byte write dominated emitting them.
@@ -818,7 +819,11 @@ fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 			}
 		}
 	}
-	out.write_string(s[run_start..])
+	if run_start == 0 {
+		out.write_string(s)
+	} else if run_start < s.len {
+		out.write_string(s[run_start..])
+	}
 }
 
 // c_literal_escape_into splits escaped literal bodies between complete escapes.
@@ -826,6 +831,10 @@ fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 // UTF-8 that MSVC cannot preprocess. Each escape fits within the source-line bound.
 fn c_literal_escape_into(mut out strings.Builder, s string) {
 	max_bytes := c_string_literal_chunk_len / 4
+	if s.len <= max_bytes {
+		c_escape_bytes_into(mut out, s, true)
+		return
+	}
 	mut start := 0
 	for start < s.len {
 		if start > 0 {
