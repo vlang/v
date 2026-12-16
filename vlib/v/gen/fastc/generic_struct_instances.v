@@ -742,6 +742,27 @@ fn (mut m FastcStructMono) scan_text(path string, source string, file_ctx FastcS
 	mut scope_depth := -1
 	mut tok := s.scan()
 	for tok != .eof {
+		// Only the selected top-level declarations have types on this target.
+		// Specializing a struct from another platform would append its methods
+		// outside the guard, where their parameter types are undefined.
+		if depth == 0 && tok == .dollar {
+			mut look := s
+			if selected := fastc_scan_selected_comptime_branch(mut look, look.scan(), path, m.prefs) {
+				if selected.source.len > 0 && selected.offset + selected.source.len > min_offset {
+					for ref in m.scan_text(path, selected.source, ctx, int_max(0, min_offset - selected.offset)) {
+						refs << FastcStructRef{
+							start:    selected.offset + ref.start
+							end:      selected.offset + ref.end
+							instance: ref.instance
+						}
+					}
+				}
+				s = look
+				tok = selected.tok
+				previous = .unknown
+				continue
+			}
+		}
 		if tok == .lcbr {
 			depth++
 		} else if tok == .rcbr {

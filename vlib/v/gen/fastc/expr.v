@@ -2574,7 +2574,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 		&& !g.dollar_keyword_is('zero') && !g.dollar_keyword_is('new') && !g.dollar_keyword_is('sizeof') {
 		return g.read_comptime_if_expression()!
 	}
-	if prefix == '' && g.tok == .key_spawn {
+	if prefix == '' && g.tok in [.key_spawn, .key_go] {
 		return g.read_spawn_expression()!
 	}
 	if prefix == '' && g.tok == .name && g.lit == 'sql' && 'sql' !in g.locals {
@@ -3021,7 +3021,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			continue
 		}
 		mut spawn_is_field_name := false
-		if g.selfhost && g.tok == .key_spawn && previous_token != .dot {
+		if g.selfhost && g.tok in [.key_spawn, .key_go] && previous_token != .dot {
 			mut spawn_probe := g.s
 			// `spawn:` (a struct-field/map key named `spawn`) is a field name, not the
 			// `spawn` keyword.
@@ -3036,7 +3036,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			mut keyword_field_probe := g.s
 			keyword_is_field_name = keyword_field_probe.scan() == .colon
 		}
-		if g.selfhost && g.tok == .key_spawn && previous_token != .dot && !spawn_is_field_name {
+		if g.selfhost && g.tok in [.key_spawn, .key_go] && previous_token != .dot && !spawn_is_field_name {
 			spawned := g.read_spawn_expression()!
 			spawned_type_source_id := g.last_expression_type
 
