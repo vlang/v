@@ -16,19 +16,25 @@ fn pe_image() []u8 {
 	return b
 }
 
+fn detect_fixture(signature string) Kind {
+	// detect only reads the bytes while the signature is alive.
+	data := unsafe { signature.str.vbytes(signature.len) }
+	return detect(data)
+}
+
 fn test_detect_formats() {
 	assert detect(pe_image()) == .pe
-	assert detect('\x7fELF\x02\x01\x01'.bytes()) == .elf
-	assert detect('\xfe\xed\xfa\xcf'.bytes()) == .macho
-	assert detect('\xfe\xed\xfa\xce'.bytes()) == .macho
+	assert detect_fixture('\x7fELF\x02\x01\x01') == .elf
+	assert detect_fixture('\xfe\xed\xfa\xcf') == .macho
+	assert detect_fixture('\xfe\xed\xfa\xce') == .macho
 	// Little-endian 64-bit and 32-bit Mach-O images.
-	assert detect('\xcf\xfa\xed\xfe'.bytes()) == .macho
-	assert detect('\xce\xfa\xed\xfe'.bytes()) == .macho
-	assert detect('\xca\xfe\xba\xbe\x00\x00\x00\x02'.bytes()) == .macho_fat
-	assert detect('\xca\xfe\xba\xbe\x00\x00\x00\x34'.bytes()) == .java_class
-	assert detect('\x00asm\x01\x00\x00\x00'.bytes()) == .wasm
-	assert detect('dex\n035\x00'.bytes()) == .dex
-	assert detect('SQLite format 3\x00'.bytes()) == .sqlite
+	assert detect_fixture('\xcf\xfa\xed\xfe') == .macho
+	assert detect_fixture('\xce\xfa\xed\xfe') == .macho
+	assert detect_fixture('\xca\xfe\xba\xbe\x00\x00\x00\x02') == .macho_fat
+	assert detect_fixture('\xca\xfe\xba\xbe\x00\x00\x00\x34') == .java_class
+	assert detect_fixture('\x00asm\x01\x00\x00\x00') == .wasm
+	assert detect_fixture('dex\n035\x00') == .dex
+	assert detect_fixture('SQLite format 3\x00') == .sqlite
 	assert detect('PK\x03\x04\x14\x00'.bytes()) == .zip
 	assert detect('PK\x05\x06\x00\x00'.bytes()) == .zip
 	assert detect('\x1f\x8b\x08\x00'.bytes()) == .gzip
