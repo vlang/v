@@ -145,6 +145,10 @@ lexical scope. They run on normal exit, `return`, `break`, `continue`, and on
 failed `?`/`!` propagation. A failed propagation destroys only locals that were
 already initialized inside the scope where the failure occurred.
 
+An `or` block can release an error on exit when the compiler proves that a function
+in the same file created a fresh error. An empty block, a type or code check, or
+printing the error permits cleanup. Returning or storing `err` keeps it alive.
+
 Nested blocks in deferred code keep their own cleanup scopes. When a `match`
 arm handles several sum type variants, each variant releases its own locals.
 Cleanup in nested blocks and on a failed propagation stays in that variant.

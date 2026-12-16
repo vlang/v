@@ -420,6 +420,7 @@ mut:
 	type_alias_short_index                 &TypeAliasShortIndex = unsafe { nil }
 	local_decl_nodes_by_name               map[string][]int
 	fn_decl_offsets_by_file                map[int][]int
+	fresh_error_fns                        map[i32]map[string]bool
 	if_expr_nodes_by_file                  map[int][]int
 	struct_field_decl_metas_cache          map[u32]map[string]FieldDeclMeta
 	comptime_field_metas_cache             map[u32][]FieldMeta
@@ -6392,6 +6393,7 @@ fn (t &Transformer) fork_program_view(ast &flat.FlatAst, wtc &types.TypeChecker,
 		type_alias_short_index:                 t.type_alias_short_index
 		local_decl_nodes_by_name:               t.local_decl_nodes_by_name
 		fn_decl_offsets_by_file:                t.fn_decl_offsets_by_file
+		fresh_error_fns:                        t.fresh_error_fns
 		if_expr_nodes_by_file:                  t.if_expr_nodes_by_file
 		struct_field_decl_metas_cache:          t.struct_field_decl_metas_cache
 		comptime_field_metas_cache:             map[u32][]FieldMeta{}
@@ -21652,6 +21654,10 @@ fn (mut t Transformer) build_source_parent_index() {
 		}
 		if node.kind == .fn_decl && node.pos.is_valid() {
 			fn_offsets[node.pos.id] << node.pos.offset
+			if !isnil(t.tc) && t.tc.autofree_mode && source_type_name(node.typ).starts_with('!')
+				&& t.returns_fresh_errors(*node, *node) {
+				t.fresh_error_fns[node.pos.id][node.value_text()] = true
+			}
 		}
 		if node.kind in [.param, .field_decl] && has_shape(node.typ, .shared_type) {
 			has_shared_decls = true
