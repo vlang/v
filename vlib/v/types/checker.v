@@ -20305,7 +20305,7 @@ fn (mut tc TypeChecker) check_backed_enum_field_value_ranges(node flat.Node, bac
 			field_exprs[field.value] = tc.a.child(&field, 0)
 		}
 	}
-	mut next_val := 0
+	mut next_val := i64(0)
 	mut has_previous := false
 	mut previous_is_max := false
 	for field_id in field_ids {
@@ -20359,8 +20359,7 @@ fn (mut tc TypeChecker) check_backed_enum_field_value_ranges(node flat.Node, bac
 			if !unsigned_high_bit && !enum_backing_value_fits(val, bounds, false) {
 				tc.record_error_at(.assignment_mismatch, 'enum value `${val}` overflows the enum type `${backing}`, values of which have to be in [${enum_backing_min_text(bounds)}, ${enum_backing_max_text(bounds)}]', expr_id, tc.a.nodes[int(expr_id)].pos)
 			}
-			previous_is_max = (unsigned_high_bit && u64(val) == max_u64)
-				|| enum_backing_int_is_max(val, bounds)
+			previous_is_max = (val >= 0 || unsigned_high_bit) && enum_backing_int_is_max(val, bounds)
 		}
 		has_previous = has_checked_value
 		next_val = val + 1
@@ -20437,11 +20436,13 @@ fn enum_backing_unsigned_max(bits int) u64 {
 	return (u64(1) << bits) - 1
 }
 
-fn enum_backing_int_is_max(value int, bounds EnumBackingValueBounds) bool {
-	return bounds.has_max && value == bounds.max
+fn enum_backing_int_is_max(value i64, bounds EnumBackingValueBounds) bool {
+	// The maximum unsigned 64-bit value has all bits set in the folded i64.
+	return (bounds.is_unsigned && bounds.bits == 64 && value == -1)
+		|| (bounds.has_max && value == bounds.max)
 }
 
-fn enum_backing_value_fits(value int, bounds EnumBackingValueBounds, is_flag bool) bool {
+fn enum_backing_value_fits(value i64, bounds EnumBackingValueBounds, is_flag bool) bool {
 	if is_flag {
 		if value < 0 || bounds.bits <= 0 {
 			return false
