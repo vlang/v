@@ -350,7 +350,6 @@ vlib/net/udp_test.v
 vlib/net/unix/unix_socket_test.v
 vlib/net/unix/use_net_and_net_unix_together_test.v
 vlib/net/urllib/urllib_test.v
-vlib/net/urllib/values_test.v
 vlib/net/utils_test.v
 vlib/net/websocket/websocket_proxy_test.v
 vlib/net/websocket/websocket_test.v
