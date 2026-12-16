@@ -1039,7 +1039,10 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 				match op {
 					.load, .store { g.fold_adjacent_memory(block_start, previous, id) }
 					.eq, .ne { g.fold_pair_equality(block_start, blk.instrs, i) }
-					.trunc, .bitcast, .sext, .zext { g.fold_adjacent_extension(block_start) }
+					.trunc, .bitcast, .sext, .zext {
+						g.fold_adjacent_extension(block_start)
+						g.fold_cast_move(block_start, id)
+					}
 					else {}
 				}
 				// A coalesced cast can share a live register without emitting a move.
@@ -1049,6 +1052,36 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 			}
 		}
 	}
+}
+
+// A cast that emits only MOV can use the preceding scalar producer's
+// destination field when the cast is its only user.
+fn (mut g Gen) fold_cast_move(block_start int, id int) {
+	i := g.current_instr_start
+	if i <= block_start || g.text_words.len != i + 1 { return }
+	mov := g.text_words[i]
+	if mov & 0xffe0ffe0 != 0xaa0003e0 { return }
+	prev := g.text_words[i - 1]
+	if prev & 31 != (mov >> 16) & 31 || !instruction_writes_rd(prev) { return }
+	cast := g.m.instrs[g.m.values[id].index]
+	if cast.operands.len != 1 { return }
+	src := cast.operands[0]
+	index := g.regalloc_interval_index(src)
+	if index < 0 { return }
+	iv := g.ra_list[index]
+	if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { return }
+	value := g.m.values[src]
+	if value.kind != .instruction || g.m.instrs[value.index].op !in [.add, .sub, .mul, .and_, .or_,
+		.xor, .load, .get_element_ptr] {
+		return
+	}
+	home := g.value_home_reg(src)
+	if home == 0 || home > last_allocatable_reg { return }
+	// Argument registers x0..x7 are encoded as homes 1..8.
+	reg := if home <= 8 { home - 1 } else { home }
+	if int(prev & 31) != reg { return }
+	g.text_words[i - 1] = (prev & ~u32(31)) | (mov & 31)
+	g.text_words.delete_last()
 }
 
 // A zero test of (a ^ b) | (c ^ d) only needs the Z flag from two
