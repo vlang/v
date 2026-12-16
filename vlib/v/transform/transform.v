@@ -15320,7 +15320,13 @@ fn (mut t Transformer) transform_return_child(child_id NodeId, child_index int, 
 		return t.clone_borrowed_storage_projection(return_child_id, t.transform_sum_value_for_storage(return_child_id, sum_storage_type_source_id), sum_storage_type_source_id)
 	}
 	if target_type != 0 && !t.is_optional_type_name(target_type) {
-		return t.clone_borrowed_storage_projection(return_child_id, t.transform_expr_for_type(return_child_id, target_type), target_type)
+		clone_const_map := is_map_type(t.normalize_type_alias(target_type))
+			&& t.returned_const_map(return_child_id)
+		value := t.transform_expr_for_type(return_child_id, target_type)
+		if clone_const_map {
+			return t.make_compiler_default_borrowed_clone_value(value, target_type, true)
+		}
+		return t.clone_borrowed_storage_projection(return_child_id, value, target_type)
 	}
 	return t.wrap_sum_return_expr(return_child_id)
 }

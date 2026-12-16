@@ -4683,8 +4683,8 @@ Global variables can infer their types from constants, including constants initi
 Global pointers to fixed-array literals are initialized at startup, including nested elements
 computed by function calls.
 
-Constant values can never be changed. You can also declare a single
-constant separately:
+Constant values can never be changed. Returning a map constant by value copies its entries
+into a separate map. You can also declare a single constant separately:
 
 ```v
 const e = 2.71828
