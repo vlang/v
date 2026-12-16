@@ -47,6 +47,10 @@ v vet -W path/to/file.v        # suspicious constructs, failures as errors
 v verify path/to/file.v       # prove contracts and arithmetic (needs a solver)
 ```
 
+Use the same formatting commands for LF and CRLF files. Checks ignore that line-ending
+difference, and `v fmt -w` preserves consistent CRLF line endings. The regression in
+`../fmt_line_endings_test.v` exercises both check and write modes.
+
 For **library** code rather than a `main` module, `-check` needs `-shared`, or it
 fails with *"project must include a `main` module or be a shared library"*:
 
