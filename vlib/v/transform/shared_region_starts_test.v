@@ -1,5 +1,29 @@
 module transform
 
+import v.flat
+import v.types
+
+fn test_shared_region_checks_space_in_each_array_before_lowering() {
+	item := FnWorkItem{ cost: 30 }
+	room := 2 * item.cost + 1024
+	mut a := flat.FlatAst.new()
+	a.nodes = []flat.Node{len: 3, cap: 3 + room}
+	a.children = []flat.NodeId{len: 5, cap: 5 + room}
+	tc := types.TypeChecker.new(&a)
+	t := new_transformer(mut a, &tc, map[string]bool{})
+	a.nodes.flags.set(.nogrow)
+	a.children.flags.set(.nogrow)
+	assert t.item_fits_region(item)
+	a.children << flat.empty_node
+	assert !t.item_fits_region(item)
+	a.children.delete_last()
+	a.nodes << flat.Node{}
+	assert !t.item_fits_region(item)
+	a.nodes.flags.clear(.nogrow)
+	a.children.flags.clear(.nogrow)
+	assert t.item_fits_region(item)
+}
+
 // cost_only_starts is the partition used before margins: each region its cost share of the pool.
 fn cost_only_starts(base int, pool int, costs []i64, floor i64) []int {
 	mut total := i64(0)
