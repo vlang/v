@@ -154,7 +154,11 @@ fn wire_decode_value[T](mut r WireReader, zero T, big bool) !T {
 	} $else $if T is i8 {
 		return i8(r.next(1, big)!)
 	} $else $if T is bool {
-		return r.next(1, big)! != 0
+		raw := r.next(1, big)!
+		if raw > 1 {
+			return error('encoding.binary: wire decode invalid bool byte ${raw}')
+		}
+		return raw == 1
 	} $else $if T is u16 {
 		return u16(r.next(2, big)!)
 	} $else $if T is i16 {

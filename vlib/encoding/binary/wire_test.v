@@ -133,7 +133,10 @@ fn test_wire_truncated_fails() {
 			assert err.msg().contains('out of range')
 		}
 	}
-	if _ := decode_wire[WirePacket](enc) {
+	// A valid prefix of a compound value, so the failure is truncation and not
+	// a rejected field value.
+	inner := encode_wire(WireInnerLE{.alpha, 1})
+	if _ := decode_wire[WireInnerLE](inner[..3]) {
 		assert false, 'decode must fail for a short buffer'
 	} else {
 		assert err.msg().contains('out of range')
@@ -162,5 +165,82 @@ fn test_wire_trailing_bytes_fail() {
 		assert false, 'decode must fail for empty input'
 	} else {
 		assert err.msg().contains('out of range')
+	}
+}
+
+@[wire: 'little_endian']
+struct WireFlag {
+	flag bool
+}
+
+@[wire: 'little_endian']
+struct WireNestedArray {
+	items [2]WireInnerLE
+}
+
+enum WireSigned as i8 {
+	neg = -1
+	pos = 1
+}
+
+@[wire: 'little_endian']
+struct WireSignedHolder {
+	value WireSigned
+}
+
+@[wire: 'little_endian']
+struct WireEmpty {}
+
+struct WireNotAnnotated {
+	value u8
+}
+
+fn test_wire_bool_rejects_non_canonical_bytes() {
+	assert decode_wire[WireFlag]([u8(0)])! == WireFlag{false}
+	assert decode_wire[WireFlag]([u8(1)])! == WireFlag{true}
+	for raw in [u8(2), 0x80, 0xFF] {
+		if _ := decode_wire[WireFlag]([raw]) {
+			assert false, 'decode must reject bool byte ${raw}'
+		} else {
+			assert err.msg().contains('invalid bool byte')
+		}
+	}
+}
+
+fn test_wire_nested_struct_array_roundtrip() {
+	value := WireNestedArray{
+		items: [WireInnerLE{.alpha, 1}, WireInnerLE{.beta, 2}]!
+	}
+	enc := encode_wire(value)
+	assert enc.len == 10
+	assert wire_size(value) == 10
+	assert decode_wire[WireNestedArray](enc)! == value
+}
+
+fn test_wire_signed_enum_roundtrip() {
+	value := WireSignedHolder{.neg}
+	enc := encode_wire(value)
+	assert enc == [u8(0xFF)]
+	assert decode_wire[WireSignedHolder](enc)! == value
+}
+
+fn test_wire_empty_struct_roundtrip() {
+	empty := WireEmpty{}
+	assert encode_wire(empty) == []u8{}
+	assert wire_size(empty) == 0
+	assert decode_wire[WireEmpty]([]u8{})! == empty
+	// A byte for a zero-sized struct is a trailing byte.
+	if _ := decode_wire[WireEmpty]([u8(0)]) {
+		assert false, 'decode must reject trailing bytes'
+	} else {
+		assert err.msg().contains('trailing bytes')
+	}
+}
+
+fn test_wire_decode_rejects_unannotated_struct() {
+	if _ := decode_wire[WireNotAnnotated]([u8(1)]) {
+		assert false, 'decode must require @[wire]'
+	} else {
+		assert err.msg().contains('must carry @[wire')
 	}
 }
