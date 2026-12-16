@@ -1585,8 +1585,8 @@ fn main() {
 }
 
 fn test_formatter_preserves_modified_and_grouped_double_reference_fields() {
-	fields := ['pub value', 'mut value', 'pub mut value', 'pub module_mut value',
-		'x, y', 'pub mut x, y', 'pub: x, y']
+	fields := ['pub value', 'mut value', 'pub mut value', 'pub module_mut value', 'x, y', 'pub mut x, y',
+		'pub: x, y']
 	for i, field in fields {
 		source := "struct Holder['a] {\n\t${field} &&'a int\n\tlabel string = '+'\n}\n"
 		name := 'modified_double_reference_${i}'

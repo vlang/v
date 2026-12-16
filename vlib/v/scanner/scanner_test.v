@@ -504,7 +504,7 @@ interface Reader {
 			mut file := files.add_file('grouped_member_defaults.v', source.len)
 			file.index_lines(source)
 			mut lexer := new_scanner(&pref.Preferences{
-				is_fmt: is_fmt
+				is_fmt:       is_fmt
 				user_defines: defines
 			}, mode)
 			lexer.init(file, source)
@@ -528,18 +528,18 @@ interface Reader {
 
 fn test_double_reference_lifetimes_on_modified_and_grouped_fields() {
 	fields := [
-		"pub value",
-		"mut value",
-		"pub mut value",
-		"pub module_mut value",
-		"pub volatile value",
+		'pub value',
+		'mut value',
+		'pub mut value',
+		'pub module_mut value',
+		'pub volatile value',
 		"pub @[tag: 'a] b'] value",
-		"x, y",
-		"x, /* field */ y",
-		"x,\n y",
-		"pub mut x, y",
-		"pub: x, y",
-		"mut, y",
+		'x, y',
+		'x, /* field */ y',
+		'x,\n y',
+		'pub mut x, y',
+		'pub: x, y',
+		'mut, y',
 	]
 	for is_fmt in [false, true] {
 		defines := if is_fmt { []string{} } else { ['ownership'] }
@@ -551,7 +551,7 @@ fn test_double_reference_lifetimes_on_modified_and_grouped_fields() {
 				mut file := files.add_file('modified_member_lifetimes.v', source.len)
 				file.index_lines(source)
 				mut lexer := new_scanner(&pref.Preferences{
-					is_fmt: is_fmt
+					is_fmt:       is_fmt
 					user_defines: defines
 				}, mode)
 				lexer.init(file, source)
@@ -577,6 +577,8 @@ fn test_double_reference_lifetimes_on_modified_and_grouped_fields() {
 fn test_field_prefixes_do_not_give_initializer_operands_lifetime_priority() {
 	fields := [
 		"pub active bool = enabled && 'a b'.contains('b')",
+		"active bool = accepts(flag: yes() && 'a b'.contains('b'))",
+		"active bool = accepts(flag: check(enabled && 'a b'.contains('b')))",
 		"pub mut active bool = accepts(first, second && 'a b'.contains('b'))",
 		"active bool = (yes()\n && 'a b'.contains('b'))",
 	]
@@ -588,7 +590,7 @@ fn test_field_prefixes_do_not_give_initializer_operands_lifetime_priority() {
 			mut file := files.add_file('modified_member_defaults.v', source.len)
 			file.index_lines(source)
 			mut lexer := new_scanner(&pref.Preferences{
-				is_fmt: is_fmt
+				is_fmt:       is_fmt
 				user_defines: defines
 			}, .normal)
 			lexer.init(file, source)

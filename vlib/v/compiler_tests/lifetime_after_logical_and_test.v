@@ -51,6 +51,24 @@ fn deref_terminator['a](offset int, p &&'a int) int {
 	return deref(p) + offset
 }
 
+fn deref_modified['a](mut p &&'a int) int {
+	println('+')
+	return unsafe { **p }
+}
+
+fn deref_multiline['a](
+	offset int
+	p &&'a int
+) int {
+	println('+')
+	return unsafe { **p } + offset
+}
+
+fn nested['a](p map[string]&&'a int) int {
+	println('+')
+	return p.len
+}
+
 fn accepts(ok bool) bool {
 	return ok
 }
@@ -69,6 +87,10 @@ const enabled_by_default = true
 struct Holder['a] {
 	active bool =
 		enabled_by_default && 'a b'.contains('b')
+	continued bool = enabled_by_default
+		&& 'a b'.contains('b')
+	continued_call bool = yes()
+		&& 'a b'.contains('b')
 	grouped bool = (yes()
 		&& 'grouped value'.contains('value'))
 	nested bool = ((yes()

@@ -978,16 +978,12 @@ fn (s &Scanner) lifetime_generic_opening(left int) int {
 	return -1
 }
 
-// lifetime_member checks that a name starts a field or method, outside default expressions.
-fn (s &Scanner) lifetime_member(before int) bool {
-	return s.member_depth == 1 && (before <= s.member_boundary || s.src[before] == `:`)
-}
-
-// lifetime_field recognizes a field name after a member boundary, including
-// inline access modifiers, attributes and grouped names. A comma in a call or
-// a name after an initializer's '=' is not a field declaration.
-fn (s &Scanner) lifetime_field(name_start int) bool {
-	if s.member_depth != 1 || s.member_group_depth != 0 { return false }
+// lifetime_member recognizes a field or method name after a member boundary,
+// including inline access modifiers, attributes and grouped names. A comma or
+// named argument in a call does not start a member declaration.
+fn (s &Scanner) lifetime_member(name_start int) bool {
+	// A leading infix operator can continue the previous line's initializer.
+	if s.member_depth != 1 || name_start <= s.member_boundary { return false }
 	if s.lifetime_before(name_start) <= s.member_boundary { return true }
 	// Reuse the lexer for the prefix so comments and attribute literals cannot
 	// masquerade as commas, modifiers or closing brackets.
@@ -1044,7 +1040,7 @@ fn (s &Scanner) lifetime_declaration(opening int, parameters bool) bool {
 			continue
 		}
 		word, _ := s.lifetime_word_before(i)
-		if s.lifetime_member(i) { return true }
+		if s.lifetime_member(start) { return true }
 		// Outside a type body a bare name from the previous statement cannot declare a function.
 		if parameters && i >= 0 && s.src[i] != `)` {
 			return word == 'fn'
@@ -1082,6 +1078,11 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 					depth--
 				}
 				prev = s.lifetime_before(prev)
+			}
+			// Include the map prefix when walking back from a value type.
+			if prev >= 0 {
+				prefix, start := s.lifetime_word_before(prev)
+				if prefix == 'map' { prev = s.lifetime_before(start) }
 			}
 			continue
 		}
@@ -1127,10 +1128,22 @@ fn (s &Scanner) lifetime_reference_type(left int) bool {
 		// In `p && 'a ...`, p may also be the left operand of logical AND.
 		// Give declared fields and parameters priority over a possible string.
 		if s.src[left] != `&` || left == 0 || s.src[left - 1] != `&` { return true }
-		if s.lifetime_field(start) { return true }
-		prev = s.lifetime_before(start)
+		if s.member_group_depth == 0 && s.lifetime_member(start) { return true }
+		// Parameter modifiers precede the name. Newlines can separate parameters too.
+		mut param_start := start
+		prev = s.lifetime_before(param_start)
+		for prev >= 0 {
+			modifier, modifier_start := s.lifetime_word_before(prev)
+			if modifier !in ['mut', 'shared', 'atomic'] { break }
+			param_start = modifier_start
+			prev = s.lifetime_before(param_start)
+		}
+		if prev < 0 || (s.src[prev] !in [`(`, `,`] && !s.src[prev + 1..param_start].contains('\n')) {
+			return false
+		}
+	} else if prev < 0 || s.src[prev] !in [`(`, `,`] {
+		return false
 	}
-	if prev < 0 || s.src[prev] !in [`(`, `,`] { return false }
 	// C declarations and function types may have unnamed parameters.
 	mut depth := 0
 	for prev >= 0 {
