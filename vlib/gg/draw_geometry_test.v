@@ -201,10 +201,13 @@ fn filled_rect_coverage_matches(a render.Frame, b render.Frame) bool {
 	return true
 }
 
+const filled_rect_scales = [f32(0.75), 1, 1.25, 1.5, 1.75, 2, 2.5]!
+const filled_rect_batch_modes = [false, true]!
+
 fn test_one_pixel_filled_rectangles_have_position_independent_thickness() {
 	samples := filled_rect_samples()
-	for scale in [f32(0.75), 1, 1.25, 1.5, 1.75, 2, 2.5]! {
-		for batched in [false, true] {
+	for scale in filled_rect_scales {
+		for batched in filled_rect_batch_modes {
 			frame := filled_rect_frame(scale, batched, samples[..4], none)
 			expected := int(math.round(scale))
 			for x in [47, 50] {
@@ -231,8 +234,8 @@ fn test_one_pixel_filled_rectangles_have_position_independent_thickness() {
 
 fn test_one_pixel_filled_rectangles_fit_matching_logical_scissors() {
 	samples := filled_rect_samples()
-	for scale in [f32(0.75), 1, 1.25, 1.5, 1.75, 2, 2.5]! {
-		for batched in [false, true] {
+	for scale in filled_rect_scales {
+		for batched in filled_rect_batch_modes {
 			for rect in samples {
 				unclipped := filled_rect_frame(scale, batched, [rect], none)
 				clipped := filled_rect_frame(scale, batched, [rect], rect)
@@ -245,8 +248,8 @@ fn test_one_pixel_filled_rectangles_fit_matching_logical_scissors() {
 
 fn test_one_pixel_filled_rectangles_preserve_coverage_when_extents_are_reversed() {
 	samples := filled_rect_samples()
-	for scale in [f32(0.75), 1, 1.25, 1.5, 1.75, 2, 2.5]! {
-		for batched in [false, true] {
+	for scale in filled_rect_scales {
+		for batched in filled_rect_batch_modes {
 			for rect in samples {
 				reference := filled_rect_frame(scale, batched, [rect], none)
 				// Reverse each axis separately, then both axes together.
@@ -276,7 +279,7 @@ fn test_one_pixel_filled_rectangles_preserve_coverage_when_extents_are_reversed(
 fn test_scissors_enclose_fractional_edges() {
 	rect := DrawRectParams{ x: 40, y: 40, w: 40, h: 40, color: red }
 	clip := DrawRectParams{ x: 47, y: 50, w: 2, h: 2 }
-	for batched in [false, true] {
+	for batched in filled_rect_batch_modes {
 		frame := filled_rect_frame(1.5, batched, [rect], clip)
 		for y in 0 .. frame.height {
 			for x in 0 .. frame.width {
@@ -290,7 +293,7 @@ fn test_scissors_enclose_fractional_edges() {
 fn test_scissors_with_nonpositive_dimensions_remain_empty() {
 	rect := DrawRectParams{ x: 40, y: 40, w: 40, h: 40, color: red }
 	for scale in [f32(0.75), 1, 1.5, 2.5]! {
-		for batched in [false, true] {
+		for batched in filled_rect_batch_modes {
 			for size in [0, -1] {
 				for horizontal in [false, true] {
 					clip := DrawRectParams{
@@ -316,9 +319,9 @@ fn test_one_pixel_filled_rectangles_keep_full_thickness_at_framebuffer_edges() {
 		DrawRectParams{ x: 99, y: 99, w: 1, h: 1, color: red },
 	]!
 	mut rects := []DrawRectParams{len: edges.len}
-	for scale in [f32(0.75), 1, 1.25, 1.5, 1.75, 2, 2.5]! {
+	for scale in filled_rect_scales {
 		thickness := int(math.round(scale))
-		for batched in [false, true] {
+		for batched in filled_rect_batch_modes {
 			for axes in 0 .. 4 {
 				for i, rect in edges {
 					rects[i] = DrawRectParams{
