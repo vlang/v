@@ -39,11 +39,13 @@ fn test_render_trims_tabs_and_keeps_whitespace_inside_a_value() {
 	}
 }
 
+const test_whitespace_values = [' ', '\t', '   ', ' \t \t ']!
+
 fn test_a_value_of_only_whitespace_renders_like_an_empty_value() {
 	mut empty := new_header()
 	empty.add_custom('X-Foo', '')!
 	assert empty.render() == 'X-Foo: \r\n'
-	for value in [' ', '\t', '   ', ' \t \t '] {
+	for value in test_whitespace_values {
 		mut h := new_header()
 		h.add_custom('X-Foo', value)!
 		assert h.render() == empty.render()
@@ -169,20 +171,27 @@ fn mechanical_name(name string) string {
 	return res.bytestr()
 }
 
+const test_www_authenticate_spellings = ['www-authenticate', 'Www-Authenticate', 'WWW-Authenticate',
+	'WWW-AUTHENTICATE']!
+const test_etag_spellings = ['etag', 'Etag', 'ETag', 'ETAG']!
+const test_te_spellings = ['te', 'Te', 'tE', 'TE']!
+const test_expect_ct_spellings = ['expect-ct', 'Expect-Ct', 'Expect-CT', 'EXPECT-CT']!
+const test_dnt_spellings = ['dnt', 'Dnt', 'DNT']!
+
 fn test_canonicalize_keeps_the_common_header_spelling_of_the_issue_names() {
-	for name in ['www-authenticate', 'Www-Authenticate', 'WWW-Authenticate', 'WWW-AUTHENTICATE'] {
+	for name in test_www_authenticate_spellings {
 		assert canonical_name(name) == 'WWW-Authenticate'
 	}
-	for name in ['etag', 'Etag', 'ETag', 'ETAG'] {
+	for name in test_etag_spellings {
 		assert canonical_name(name) == 'ETag'
 	}
-	for name in ['te', 'Te', 'tE', 'TE'] {
+	for name in test_te_spellings {
 		assert canonical_name(name) == 'TE'
 	}
-	for name in ['expect-ct', 'Expect-Ct', 'Expect-CT', 'EXPECT-CT'] {
+	for name in test_expect_ct_spellings {
 		assert canonical_name(name) == 'Expect-CT'
 	}
-	for name in ['dnt', 'Dnt', 'DNT'] {
+	for name in test_dnt_spellings {
 		assert canonical_name(name) == 'DNT'
 	}
 }
@@ -410,9 +419,11 @@ fn request_with_cookie(name string, value string) Request {
 	return req
 }
 
+const test_ordinary_cookie_values = ['abc123', '', 'dGVzdA==', 'a+b/c=d',
+	'eyJhbGciOiJIUzI1NiJ9.e30.x-y_z', 'a%20b%3B', '1|2|3', "it's", '[1:2]{3}<4>(5)?@*!#$&^`~']!
+
 fn test_ordinary_request_cookies_are_written_unchanged() {
-	for value in ['abc123', '', 'dGVzdA==', 'a+b/c=d', 'eyJhbGciOiJIUzI1NiJ9.e30.x-y_z', 'a%20b%3B',
-		'1|2|3', "it's", '[1:2]{3}<4>(5)?@*!#$&^`~'] {
+	for value in test_ordinary_cookie_values {
 		req := request_with_cookie('sid', value)
 		assert req.cookie_header_value() == 'sid=${value}'
 		assert h1_request(req) == h1_expected('Cookie: sid=${value}\r\n')
@@ -495,14 +506,17 @@ fn test_request_cookie_value_drops_the_bytes_a_cookie_value_cannot_hold() {
 	}
 }
 
+const test_cookie_values_requiring_quotes = [' a', 'a ', ',a', 'a,', ' ', ',']!
+const test_cookie_values_with_inner_separators = ['a b', 'a,b', 'Mon, 02 Jan 2006', 'a, b c']!
+
 fn test_request_cookie_value_keeps_spaces_and_commas() {
 	// A space or comma at either end needs quotes to survive; the reader strips them.
-	for value in [' a', 'a ', ',a', 'a,', ' ', ','] {
+	for value in test_cookie_values_requiring_quotes {
 		req := request_with_cookie('c', value)
 		assert req.cookie_header_value() == 'c="${value}"'
 		assert sent_cookies(req) == ['c=${value}']
 	}
-	for value in ['a b', 'a,b', 'Mon, 02 Jan 2006', 'a, b c'] {
+	for value in test_cookie_values_with_inner_separators {
 		req := request_with_cookie('c', value)
 		assert req.cookie_header_value() in ['c=${value}', 'c="${value}"']
 		assert sent_cookies(req) == ['c=${value}']
@@ -524,9 +538,11 @@ fn test_request_cookie_with_an_unusable_name_is_left_out() {
 	}
 }
 
+const test_cookie_token_names = ['sid', 'SID', '__Host-id', '__Secure-id', 'a.b', 'a-b_c', '0',
+	"!#$%&'*+-.^_`|~", 'azAZ09']!
+
 fn test_request_cookie_token_name_is_written_unchanged() {
-	for name in ['sid', 'SID', '__Host-id', '__Secure-id', 'a.b', 'a-b_c', '0', "!#$%&'*+-.^_`|~",
-		'azAZ09'] {
+	for name in test_cookie_token_names {
 		req := request_with_cookie(name, 'v')
 		assert req.cookie_header_value() == '${name}=v'
 		assert h1_request(req) == h1_expected('Cookie: ${name}=v\r\n')
