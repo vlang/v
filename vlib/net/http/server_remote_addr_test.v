@@ -17,13 +17,28 @@ fn (mut h RemoteAddrHandler) handle(req Request) Response {
 	}
 }
 
-fn remote_addr_server() &Server {
-	return &Server{
+fn start_remote_addr_server() !(&Server, thread) {
+	ready := chan bool{cap: 1}
+	mut server := &Server{
+		worker_num:           1
 		accept_timeout:       ratimeout
 		handler:              RemoteAddrHandler{}
 		addr:                 ''
 		show_startup_message: false
+		on_running:           fn [ready] (mut server Server) {
+			ready <- true
+		}
 	}
+	t := spawn server.listen_and_serve()
+	select {
+		_ := <-ready {
+		}
+		time.second {
+			server.close()
+			return error('remote address test server did not start')
+		}
+	}
+	return server, t
 }
 
 // raw_request writes `head` verbatim to a fresh connection to `addr` and
@@ -55,12 +70,7 @@ fn raw_request(addr string, head string) !string {
 // real ip:port, that remote_ip() drops the port, and that the historical
 // `Remote-Addr` header still carries the bare ip.
 fn test_remote_addr_is_the_peer_address() {
-	mut server := remote_addr_server()
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		assert false, 'server did not start: ${err}'
-		return
-	}
+	mut server, t := start_remote_addr_server()!
 	defer {
 		server.close()
 		t.wait()
@@ -82,12 +92,7 @@ fn test_remote_addr_is_the_peer_address() {
 // canonical and a lowercase spelling are checked, since header names are
 // case-insensitive on the wire.
 fn test_remote_addr_cannot_be_spoofed_by_a_client_header() {
-	mut server := remote_addr_server()
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		assert false, 'server did not start: ${err}'
-		return
-	}
+	mut server, t := start_remote_addr_server()!
 	defer {
 		server.close()
 		t.wait()
@@ -108,12 +113,7 @@ fn test_remote_addr_cannot_be_spoofed_by_a_client_header() {
 // the mirrored `Remote-Addr`. The field must still be set (and adding it must
 // not index past the end of the array).
 fn test_remote_addr_survives_a_full_header_table() {
-	mut server := remote_addr_server()
-	t := spawn server.listen_and_serve()
-	server.wait_till_running() or {
-		assert false, 'server did not start: ${err}'
-		return
-	}
+	mut server, t := start_remote_addr_server()!
 	defer {
 		server.close()
 		t.wait()

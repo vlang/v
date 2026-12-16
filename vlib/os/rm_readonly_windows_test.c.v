@@ -122,6 +122,16 @@ fn deny_rights(path string, rights string) {
 	assert made.exit_code == 0, made.output
 }
 
+// Run the single test file directly. Sending each define through `v test`
+// also rebuilds the test runner for each of the six variants.
+fn run_disposition_tests(define string, filter string) {
+	binary := os.join_path(os.vtmp_dir(), 'disposition_${os.getpid()}.exe')
+	defer { os.rm(binary) or {} }
+	res := os.exec([@VEXE, '-cc', @CCOMPILER, '-d', define, '-run-only', filter, '-o', binary,
+		'run', @FILE])
+	assert res.exit_code == 0, '${define}: ${res.output}'
+}
+
 fn test_the_fallback_passes_this_file() {
 	$if v_os_force_disposition_fallback ? {
 		return
@@ -129,8 +139,7 @@ fn test_the_fallback_passes_this_file() {
 	// The fallback (clear the read-only flag, FileDispositionInfo, put the attributes back) runs
 	// only where FileDispositionInfoEx is refused, which NTFS never does: run every test here
 	// again with the define that makes os.rmdir take it.
-	res := os.exec([@VEXE, '-d', force_fallback, 'test', @FILE])
-	assert res.exit_code == 0, res.output
+	run_disposition_tests(force_fallback, 'test_*')
 }
 
 fn test_rm_restores_read_only_file_attributes_after_a_sharing_failure() {
@@ -394,14 +403,30 @@ fn test_rmdir_keeps_a_read_only_directory_whose_attributes_may_not_be_written() 
 }
 
 fn test_rmdir_keeps_a_directory_that_may_not_be_deleted() {
-	dir := fresh('os_rmdir_no_delete')
+	base := fresh('os_rmdir_no_delete')
+	dir := os.join_path(base, 'dir')
+	probe := os.join_path(base, 'probe')
 	os.mkdir_all(dir)!
+	os.mkdir_all(probe)!
 	defer {
-		clear_fixture(dir)
+		clear_fixture(base)
 	}
 	attrs := u32(C.FILE_ATTRIBUTE_READONLY)
 	set_attributes_of(dir, attrs)
+	// NTFS grants DELETE also when the parent grants FILE_DELETE_CHILD, whatever the object's own
+	// ACL says ([MS-FSA] 2.1.5.1.2.1), and the temporary folder usually gives this account full
+	// control, which includes it: deny FILE_DELETE_CHILD on `base`, so that only the denial counts.
+	deny_rights(base, 'DC')
 	deny_rights(dir, 'DE')
+	deny_rights(probe, 'DE')
+	// RemoveDirectoryW refuses `probe`, which is not read-only, only when the fixture denies its
+	// deletion and no enabled privilege (SeRestorePrivilege) of this process overrides that.
+	wprobe := probe.to_wide()
+	probe_removed := C.RemoveDirectoryW(wprobe)
+	probe_code := C.GetLastError()
+	// The test owns the wide path used by the Windows API.
+	unsafe { free(wprobe) }
+	assert !probe_removed && probe_code == 5, 'the fixture does not deny deletion: ${probe_code}'
 	os.rmdir(dir) or {
 		assert err.code() == 5, err.msg() // ERROR_ACCESS_DENIED
 		assert os.is_dir(dir)
@@ -722,9 +747,7 @@ fn test_rmdir_takes_the_fallback_only_for_its_triggers() {
 		// No local file system refuses FileDispositionInfoEx with 50 or 1: run this test again with
 		// os.rmdir taking each code as that call's error, a trigger or not.
 		for code in [87, 50, 1, 5, 32] {
-			res := os.exec([@VEXE, '-d', 'v_os_force_disposition_code=${code}', '-run-only', @FN,
-				'test', @FILE])
-			assert res.exit_code == 0, '${code}: ${res.output}'
+			run_disposition_tests('v_os_force_disposition_code=${code}', @FN)
 		}
 		return
 	}

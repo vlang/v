@@ -112,7 +112,7 @@ pub fn open_file(path string, mode string, options ...int) !File {
 	$if freestanding || syscalls {
 		fd, e := bf_openat(p.str, u64(flags), u64(permission))
 		if e != 0 {
-			return error_with_code('Failed to open or create file "${path}": errno ${e}', e)
+			return error_with_code('Failed to open or create file "${path}": ${posix_get_error_msg(e)}', e)
 		}
 		mut f_res := File{
 			fd:        fd
@@ -125,10 +125,15 @@ pub fn open_file(path string, mode string, options ...int) !File {
 		return f_res
 	}
 	$if !freestanding && !syscalls {
-		fd := $if windows {
-			C._wopen(p.to_wide(), flags, permission)
+		mut fd := -1
+		// A `defer` in a branch of an `$if` expression does not run, so this is a block.
+		$if windows {
+			w_path := p.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			fd = C._wopen(w_path, flags, permission)
 		} $else {
-			C.open(&char(p.str), flags | C.O_CLOEXEC, permission)
+			fd = C.open(&char(p.str), flags | C.O_CLOEXEC, permission)
 		}
 		if fd == -1 {
 			return error_posix()
@@ -158,7 +163,7 @@ pub fn open(path string) !File {
 	$if freestanding || syscalls {
 		fd, e := bf_openat(path.str, u64(o_rdonly), u64(0))
 		if e != 0 {
-			return error_with_code('failed to open file "${path}": errno ${e}', e)
+			return error_with_code('failed to open file "${path}": ${posix_get_error_msg(e)}', e)
 		}
 		return File{
 			fd:        fd
@@ -169,7 +174,7 @@ pub fn open(path string) !File {
 		/*
 	$if linux {
 		$if !android {
-			fd := C.syscall(sys_open, path.str, 511)
+			fd := int(C.syscall(sys_open, path.str, 511))
 			if fd == -1 {
 				return error('failed to open file "${path}"')
 			}
@@ -197,7 +202,7 @@ pub fn create(path string) !File {
 		// the 0o666 mode is reduced by the process umask, as with the libc path
 		fd, e := bf_openat(path.str, u64(o_wronly | o_create | o_trunc), u64(0o666))
 		if e != 0 {
-			return error_with_code('failed to create file "${path}": errno ${e}', e)
+			return error_with_code('failed to create file "${path}": ${posix_get_error_msg(e)}', e)
 		}
 		return File{
 			fd:        fd
@@ -289,7 +294,13 @@ pub fn (mut f File) reopen(path string, mode string) ! {
 		p := fix_windows_path(path)
 		mut cfile := &C.FILE(unsafe { nil })
 		$if windows {
-			cfile = C._wfreopen(p.to_wide(), mode.to_wide(), f.cfile)
+			w_path := p.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			w_mode := mode.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_mode) } }
+			cfile = C._wfreopen(w_path, w_mode, f.cfile)
 		} $else {
 			cfile = C.freopen(&char(p.str), &char(mode.str), f.cfile)
 		}
@@ -316,7 +327,7 @@ pub fn (f &File) read(mut buf []u8) !int {
 		}
 		if e != 0 {
 			return NotExpected{
-				cause: 'unexpected error from read: errno ${e}'
+				cause: 'unexpected error from read: ${posix_get_error_msg(e)}'
 				code:  e
 			}
 		}
@@ -374,7 +385,7 @@ pub fn (mut f File) write(buf []u8) !int {
 	$if linux {
 		$if !android {
 			res := C.syscall(sys_write, f.fd, s.str, s.len)
-			return res
+			return int(res)
 		}
 	}
 	*/

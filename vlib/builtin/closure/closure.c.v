@@ -88,7 +88,15 @@ mut:
 	lifetime_state_allocs    u64
 }
 
-__global g_closure = Closure{}
+__global g_closure = closure_runtime_state()
+
+fn closure_runtime_state() Closure {
+	// Empty maps already own headers. Construct them under the same allocation
+	// policy used for every later growth, including before closure_init runs.
+	previous_allocator := closure_allocator_begin()
+	defer { closure_allocator_end(previous_allocator) }
+	return Closure{}
+}
 
 enum MemoryProtectAtrr {
 	read_exec
@@ -868,13 +876,11 @@ fn closure_alloc() {
 			unsafe { x += closure_size }
 		}
 		closure_memory_protect_platform(g_closure.closure_ptr, g_closure.v_page_size, .read_exec)
-		$if freestanding && (linux || macos) && !native && (amd64 || arm64) {
-			// Managed-slot validation reserves slot zero on every page. Keep later
-			// pages consistent so lifetime reclamation can reuse all published slots.
-			if g_closure.pages.next != unsafe { nil } {
-				g_closure.closure_ptr = unsafe { &u8(g_closure.closure_ptr) + closure_size }
-				g_closure.closure_cap--
-			}
+		// Managed-slot validation reserves slot zero on every page. Keep later
+		// pages consistent so lifetime reclamation can reuse all published slots.
+		if g_closure.pages.next != unsafe { nil } {
+			g_closure.closure_ptr = unsafe { &u8(g_closure.closure_ptr) + closure_size }
+			g_closure.closure_cap--
 		}
 	}
 }

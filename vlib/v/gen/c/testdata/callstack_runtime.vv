@@ -51,6 +51,11 @@ fn main() {
 	a.wait()
 	b.wait()
 	assert debug.callstack(0) == none
+	values := sample()
+	assert values[0] == 7
+	assert values[1] == 11
+	assert sample()[1] == 11
+	assert debug.callstack(0) == none
 }
 
 fn probe() int {
@@ -99,4 +104,11 @@ fn worker_leaf(ready chan int, proceed chan bool) {
 	after := debug.callstack(0) or { panic('lost worker frame') }
 	assert after.name == frame.name
 	assert debug.callstack(1) == none
+}
+
+fn sample() [2]int {
+	frame := debug.callstack(0) or { panic('missing fixed-array call frame') }
+	assert frame.name == 'main.main'
+	assert debug.callstack(1) == none
+	return [7, 11]!
 }

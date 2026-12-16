@@ -38,9 +38,6 @@ fn (mut g FlatGen) gen_callstack_call(id flat.NodeId, node &flat.Node, fn_node &
 			return false
 		}
 	}
-	if _ := array_fixed_type(ret_type) {
-		return false
-	}
 	old_call_id := g.callstack_call_id
 	g.callstack_call_id = id
 	call_expr := g.expr_to_string(id)
@@ -62,7 +59,13 @@ fn (mut g FlatGen) gen_callstack_call(id flat.NodeId, node &flat.Node, fn_node &
 	if ret_type is types.Void {
 		g.write('${call_expr}; ${restore}(_callstack_depth_${tmp}); })')
 	} else {
-		g.write('${g.value_c_type(ret_type)} _callstack_ret_${tmp} = ${call_expr}; ${restore}(_callstack_depth_${tmp}); _callstack_ret_${tmp}; })')
+		// Keep a fixed array in its ABI wrapper until the checkpoint is restored.
+		result_type := if _ := array_fixed_type(ret_type) {
+			g.fn_return_type_name(ret_type)
+		} else {
+			g.value_c_type(ret_type)
+		}
+		g.write('${result_type} _callstack_ret_${tmp} = ${call_expr}; ${restore}(_callstack_depth_${tmp}); _callstack_ret_${tmp}; })')
 	}
 	return true
 }

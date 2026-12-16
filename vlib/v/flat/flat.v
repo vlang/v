@@ -166,7 +166,20 @@ pub enum NodeKind as u8 {
 	// A `$dbg;` statement. Keep new node kinds at the end because the hot phase
 	// dispatchers use stable numeric ids for the older kinds.
 	debugger_stmt
+	// A source function contract clause. Verification and formatting preserve
+	// this node; ordinary compilation lowers it to checked runtime assertions.
+	fn_contract
+	// Formatter-only declaration of an erased specification predicate.
+	spec_fn_decl
 }
+
+// fn_contract_runtime_marker identifies compiler-generated contract checks.
+pub const fn_contract_runtime_marker = '__v_fn_contract'
+
+// These flags are kind-specific; the same bit is used by unrelated nodes.
+pub const node_flag_spec_interface = u8(64)
+pub const node_flag_spec_contract_struct = u8(64)
+pub const node_flag_inherited_spec_contract = u8(64)
 
 // Op lists op values used by flat.
 pub enum Op as u8 {
@@ -414,6 +427,8 @@ pub const node_flag_static_type_method = u8(2)
 pub const node_flag_embed_payload = u8(4)
 // node_flag_freed_assignment marks an assignment annotated with `@[freed]`.
 pub const node_flag_freed_assignment = u8(8)
+// node_flag_unsafe_interface_method marks an interface method declared `@[unsafe]`.
+pub const node_flag_unsafe_interface_method = u8(8)
 // node_flag_borrowed_map_key marks a generated read-only map iteration whose
 // key cannot escape. The bit is shared with the assignment-only flag above.
 pub const node_flag_borrowed_map_key = u8(8)
@@ -436,6 +451,8 @@ pub const node_flag_implicit_slice_clone = u8(16)
 // node_flag_literal_interpolation_text marks a string literal whose source token
 // contained `${...}` as literal text (for example, `\${name}` or a raw string).
 pub const node_flag_literal_interpolation_text = u8(32)
+// node_flag_specialized_struct_init marks a literal whose struct type was bound by specialization.
+pub const node_flag_specialized_struct_init = u8(32)
 // node_flag_implicit_result_error_decl marks a synthesized Result error declaration.
 pub const node_flag_implicit_result_error_decl = u8(32)
 // node_flag_result_error_message marks a generated call that reads a panic message from a Result.
@@ -443,9 +460,24 @@ pub const node_flag_result_error_message = u8(32)
 // node_flag_detached_spawn marks a `spawn` whose thread handle is discarded, so the
 // backend starts its thread detached (see Node.is_detached_spawn()).
 pub const node_flag_detached_spawn = u8(64)
+// node_flag_deferred_generic_init defers the struct field checks until the literal is lowered.
+pub const node_flag_deferred_generic_init = u8(64)
 // node_flag_variadic_call preserves the checker's V variadic call selection,
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)
+
+// top_level_scope_block is the value of a `{ ... }` block written at file level.
+// The parser also stores a compile-time-selected top-level branch as a block, but
+// only a written block opens its own scope in the synthetic main.
+pub const top_level_scope_block = 'top_level_scope'
+
+// opens_top_level_scope reports whether a block at file level is written source,
+// a plain or `unsafe` block, whose locals stay inside it instead of joining the
+// synthetic main's scope like a compile-time-selected branch.
+@[inline]
+pub fn (n &Node) opens_top_level_scope() bool {
+	return n.kind == .block && (n.value == top_level_scope_block || n.value == 'unsafe')
+}
 
 // node_flags packs rare node bools into Node.flags.
 @[inline]
@@ -978,8 +1010,11 @@ pub mut:
 	parents_fork           []NodeId
 	parents_fork_rewritten bool
 	parents_fork_own       int
-	parent_pages           &voidptr = unsafe { nil }
-	parent_page_capacity   int
+	// parents_fork_source is the tree a lazy fork takes its snapshot from, on its
+	// first parent lookup or edge rewrite (see fork_parents_lazily_to).
+	parents_fork_source  &FlatAst = unsafe { nil }
+	parent_pages         &voidptr = unsafe { nil }
+	parent_page_capacity int
 	// parsed_node_count is the number of nodes the parser produced, or 0 when
 	// it was not recorded. Later stages append synthesized nodes past it, in an
 	// order that can depend on how their work was split across threads.
@@ -1112,6 +1147,8 @@ pub mut:
 	// the checker that an expected type really is one it may adopt a bare
 	// `struct { ... }` literal into.
 	synthesized_anon_struct_types map[u32]bool
+	// Original annotations retained for checking calls after type evaluation.
+	meta_type_annotations map[int]u32
 	// specialized_fn_nodes identifies program-specific monomorphized function
 	// declarations appended after parsing. Module-cache cgen keeps them with main.
 	specialized_fn_nodes   map[int]bool
@@ -1855,6 +1892,7 @@ pub fn (mut a FlatAst) install_parent_index(parents []NodeId) {
 	// A fork can still have an unmaterialized base when installing a dense index.
 	a.parents_fork = []NodeId{}
 	a.parents_fork_own = 0
+	a.parents_fork_source = unsafe { nil }
 	if parents.len > a.parents.cap {
 		unsafe { free_parent_storage(mut a.parents) }
 		a.parents = parent_storage(parents.len)
@@ -1873,6 +1911,9 @@ pub fn (mut a FlatAst) install_parent_index(parents []NodeId) {
 // parents. After an edit that renumbers nodes or moves children blocks, call
 // reset_parents instead.
 pub fn (mut a FlatAst) index_parents() {
+	if a.parents_fork_source != unsafe { nil } {
+		a.take_lazy_parent_fork()
+	}
 	n := a.nodes.len
 	if a.parents_indexed > n || a.parents.len > n {
 		a.reset_parents()
@@ -1911,10 +1952,29 @@ pub fn (mut a FlatAst) fork_parents_to(mut worker FlatAst, own_start int) {
 	}
 	worker.reset_parents()
 	worker.parents_fork = a.parents_snapshot
-	// This C-allocated buffer has no V array allocation header.
+	// parent_storage gives this buffer no V array allocation header.
 	unsafe { worker.parents_fork.len = int_min(own_start, a.parents_snapshot.len) }
 	worker.parents_fork_rewritten = a.parents_rewritten
 	worker.parents_fork_own = own_start
+}
+
+// fork_parents_lazily_to is fork_parents_to for a fork that runs on this thread
+// while this tree is idle. Indexing this tree and copying the snapshot are
+// deferred to the fork's first parent lookup or edge rewrite, and skipped for a
+// fork that needs neither.
+pub fn (mut a FlatAst) fork_parents_lazily_to(mut worker FlatAst, own_start int) {
+	worker.reset_parents()
+	worker.parents_fork = []NodeId{}
+	worker.parents_fork_own = own_start
+	worker.parents_fork_source = a
+}
+
+// take_lazy_parent_fork takes the snapshot that fork_parents_lazily_to deferred.
+@[noinline]
+fn (mut a FlatAst) take_lazy_parent_fork() {
+	mut source := a.parents_fork_source
+	a.parents_fork_source = unsafe { nil }
+	source.fork_parents_to(mut a, a.parents_fork_own)
 }
 
 @[direct_array_access; inline]
@@ -2000,10 +2060,10 @@ fn (mut a FlatAst) grow_parent_pages(n int) {
 	}
 	new_cap := int_max(count, old_cap + old_cap / 2)
 	unsafe {
-		grown := &voidptr(C.calloc(uint(new_cap), sizeof(voidptr)))
+		grown := parent_page_table_alloc(new_cap)
 		if old_cap > 0 {
 			vmemcpy(grown, a.parent_pages, old_cap * int(sizeof(voidptr)))
-			C.free(a.parent_pages)
+			parent_storage_free(a.parent_pages)
 		}
 		a.parent_pages = grown
 	}
@@ -2014,15 +2074,14 @@ fn (mut a FlatAst) free_parent_pages() {
 	if a.parent_page_capacity == 0 {
 		return
 	}
-	// Both the pages and the table come from the C allocator.
 	unsafe {
 		for i in 0 .. a.parent_page_capacity {
 			page := a.parent_pages[i]
 			if page != nil {
-				C.free(page)
+				parent_storage_free(page)
 			}
 		}
-		C.free(a.parent_pages)
+		parent_storage_free(a.parent_pages)
 		a.parent_pages = nil
 	}
 	a.parent_page_capacity = 0
@@ -2030,6 +2089,10 @@ fn (mut a FlatAst) free_parent_pages() {
 
 @[direct_array_access]
 fn (mut a FlatAst) index_parent_range(from int, to int) {
+	if a.parents_fork_own == 0 && !a.parents_rewritten {
+		a.index_dense_parent_range(from, to)
+		return
+	}
 	n := a.nodes.len
 	for parent_idx in from .. to {
 		node := unsafe { &a.nodes[parent_idx] }
@@ -2049,14 +2112,45 @@ fn (mut a FlatAst) index_parent_range(from int, to int) {
 	}
 }
 
-// The storage of the parent index comes from the C allocator: a worker's
-// scoped arena would release it when the tree outlives the worker, and nothing
-// in it points to managed memory.
+// index_dense_parent_range is index_parent_range for a dense index without
+// rewritten edges. There note_parent records a parent unless the node has one,
+// and the arrays cannot change while the range is indexed, so their bases and
+// lengths are read once instead of for every edge.
+@[direct_array_access]
+fn (mut a FlatAst) index_dense_parent_range(from int, to int) {
+	n := a.nodes.len
+	children_len := a.children.len
+	nodes := unsafe { &Node(a.nodes.data) }
+	children := unsafe { &NodeId(a.children.data) }
+	mut parents := unsafe { &NodeId(a.parents.data) }
+	for parent_idx in from .. to {
+		node := unsafe { &nodes[parent_idx] }
+		start := int(node.children_start)
+		end := start + int(node.children_count)
+		if node.children_count <= 0 || start < 0 || end > children_len {
+			continue
+		}
+		for slot in start .. end {
+			cidx := int(unsafe { children[slot] })
+			if u64(cidx) >= u64(n) || cidx == parent_idx {
+				continue
+			}
+			unsafe {
+				if parents[cidx] == empty_node {
+					parents[cidx] = NodeId(parent_idx)
+				}
+			}
+		}
+	}
+}
+
+// parent_storage returns storage for `n` parent entries that outlives the
+// arena of the calling worker (see parent_storage_alloc).
 fn parent_storage(n int) []NodeId {
 	mut storage := []NodeId{}
 	if n > 0 {
 		unsafe {
-			storage.data = C.malloc(uint(n) * sizeof(NodeId))
+			storage.data = parent_storage_alloc(uint(n) * sizeof(NodeId))
 			storage.cap = n
 			storage.len = n
 			storage.flags.set(.nofree)
@@ -2068,7 +2162,7 @@ fn parent_storage(n int) []NodeId {
 @[unsafe]
 fn free_parent_storage(mut storage []NodeId) {
 	if storage.cap > 0 {
-		unsafe { C.free(storage.data) }
+		unsafe { parent_storage_free(storage.data) }
 	}
 	storage = []NodeId{}
 }
@@ -2105,6 +2199,7 @@ pub fn (mut a FlatAst) free_parents() {
 	a.parents_snapshot_version = 0
 	a.parents_fork = []NodeId{}
 	a.parents_fork_own = 0
+	a.parents_fork_source = unsafe { nil }
 	a.parents_version++
 	C.atomic_store_u32(&a.parents_published, max_u32)
 }
@@ -2117,6 +2212,7 @@ pub fn (mut a FlatAst) reset_parents() {
 		a.free_parent_pages()
 		a.parents_fork = []NodeId{}
 		a.parents_fork_own = 0
+		a.parents_fork_source = unsafe { nil }
 	}
 	a.free_retired_parent_snapshots()
 	a.parents_indexed = 0
