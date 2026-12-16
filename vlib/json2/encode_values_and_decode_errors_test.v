@@ -1,6 +1,7 @@
 module json2
 
 import math
+import strings as strutil
 import time
 
 enum AppendKind {
@@ -361,28 +362,34 @@ fn test_float_notation_preserves_round_trip_and_special_values() {
 	assert f32(1e-7).str() == '1e-07'
 }
 
+const truncated_nested_inputs = ['[0', '[12', '[true', '[false', '[null', '["text"', '[[1]', '[[]',
+	'[{}', '{"a":0', '{"a":12', '{"a":true', '{"a":null', '{"a":"text"', '{"a":{}', '{"a":[1]',
+	'{"a":{"b":2}', '[{"a":[1]}']!
+
 fn test_truncated_nested_values_require_their_parent_delimiters() {
-	for input in ['[0', '[12', '[true', '[false', '[null', '["text"', '[[1]', '[[]', '[{}', '{"a":0',
-		'{"a":12', '{"a":true', '{"a":null', '{"a":"text"', '{"a":{}', '{"a":[1]', '{"a":{"b":2}',
-		'[{"a":[1]}'] {
+	for input in truncated_nested_inputs {
 		mut rejected := false
 		decode[Any](input) or { rejected = true }
 		assert rejected, input
 	}
 }
 
+const complete_nested_inputs = ['[0]', '[12]', '[true]', '[false]', '[null]', '["text"]', '[[1]]',
+	'[[]]', '[{}]', '{"a":0}', '{"a":12}', '{"a":true}', '{"a":null}', '{"a":"text"}', '{"a":{}}',
+	'{"a":[1]}', '{"a":{"b":2}}', '[{"a":[1]}]']!
+
 fn test_nested_values_with_distinct_parent_delimiters_remain_valid() ! {
-	for input in ['[0]', '[12]', '[true]', '[false]', '[null]', '["text"]', '[[1]]', '[[]]', '[{}]',
-		'{"a":0}', '{"a":12}', '{"a":true}', '{"a":null}', '{"a":"text"}', '{"a":{}}', '{"a":[1]}',
-		'{"a":{"b":2}}', '[{"a":[1]}]'] {
+	for input in complete_nested_inputs {
 		_ := decode[Any](input)!
 	}
 }
 
+const diagnostic_prefixes = ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']!
+const diagnostic_tabs = ['\t'.repeat(7), '\t'.repeat(8), '\t'.repeat(16), '\t'.repeat(64)]!
+
 fn test_tab_expansion_cannot_make_syntax_error_context_start_negative() {
-	tab_runs := ['\t'.repeat(7), '\t'.repeat(8), '\t'.repeat(16), '\t'.repeat(64)]!
-	for prefix in ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']! {
-		for tabs in tab_runs {
+	for prefix in diagnostic_prefixes {
+		for tabs in diagnostic_tabs {
 			input := prefix + '"' + tabs
 			mut decoder := Decoder{ json: input, checker_idx: prefix.len }
 			mut rejected := false
@@ -399,23 +406,26 @@ fn test_tab_expansion_cannot_make_syntax_error_context_start_negative() {
 	}
 }
 
+const tab_error_prefixes = ['', '\n']!
+
 fn test_decode_returns_errors_for_tab_heavy_malformed_and_mismatched_input() {
-	for prefix in ['', '\n'] {
+	tabs := '\t'.repeat(8)
+	for prefix in tab_error_prefixes {
 		mut syntax_rejected := false
-		decode[Any](prefix + '"' + '\t'.repeat(8)) or { syntax_rejected = true }
+		decode[Any](prefix + '"' + tabs) or { syntax_rejected = true }
 		assert syntax_rejected
 		mut type_rejected := false
-		decode[int](prefix + '\t'.repeat(8) + '{}') or { type_rejected = true }
+		decode[int](prefix + tabs + '{}') or { type_rejected = true }
 		assert type_rejected
 	}
 }
 
 fn test_tab_expansion_cannot_make_decode_error_context_start_negative() {
-	for prefix in ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']! {
+	for prefix in diagnostic_prefixes {
 		// Leading non-whitespace would be a syntax error; position the decoder directly
 		// after it to exercise the decoding diagnostic independently.
-		for tabs in [7, 8, 16, 64] {
-			input := prefix + '\t'.repeat(tabs) + '{}'
+		for tabs in diagnostic_tabs {
+			input := prefix + tabs + '{}'
 			mut decoder := Decoder{
 				json:        input
 				values_info: [ValueInfo{ position: input.len - 2, length: 2, value_kind: .object }]
@@ -666,8 +676,10 @@ fn test_dynamic_any_depth_error_does_not_poison_reused_buffer() {
 	assert value is map[string]Any
 }
 
+const scratch_array_sizes = [0, 1, 7, 8, 9, 31, 32, 33, 1024]!
+
 fn test_decode_scratch_storage_spills_and_releases_on_errors() {
-	for count in [0, 1, 7, 8, 9, 31, 32, 33, 1024] {
+	for count in scratch_array_sizes {
 		values := []string{len: count, init: '"entry"'}
 		source := '[' + values.join(',') + ']'
 		decoded := decode[[]string](source)!
@@ -833,11 +845,13 @@ fn test_container_counts_and_skips_match_nested_boundaries() {
 	assert decoder.next_value(0) == decoder.values_info.len
 }
 
+const additional_map_keys = ['c', 'd', 'e', 'f', 'g', 'h', 'i']!
+
 fn test_reserved_maps_keep_duplicates_and_allow_later_mutation() {
 	mut values := decode[map[string]Any]('{"a":1,"a":2,"b":[3]}')!
 	assert values.len == 2
 	assert (values['a'] or { panic('missing key') }) == Any(f64(2))
-	for key in ['c', 'd', 'e', 'f', 'g', 'h', 'i'] {
+	for key in additional_map_keys {
 		values[key] = key
 	}
 	values.delete('a')
@@ -1230,11 +1244,16 @@ struct BigItem {
 
 fn test_decode_big_array_with_skipped_values() {
 	n := 20000
-	mut parts := []string{cap: n}
+	mut builder := strutil.new_builder(n * 100)
+	builder.write_u8(`[`)
 	for i in 0 .. n {
-		parts << '{"skipped": {"deep": [1, [2, {"x": null}]]}, "id": ${i}, "name": "item ${i}", "tags": ["a", "b"]}'
+		if i > 0 {
+			builder.write_u8(`,`)
+		}
+		builder.write_string('{"skipped": {"deep": [1, [2, {"x": null}]]}, "id": ${i}, "name": "item ${i}", "tags": ["a", "b"]}')
 	}
-	json := '[' + parts.join(',') + ']'
+	builder.write_u8(`]`)
+	json := builder.str()
 	items := decode[[]BigItem](json)!
 	assert items.len == n
 	for i in [0, 1, n / 2, n - 1] {
