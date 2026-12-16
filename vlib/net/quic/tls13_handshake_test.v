@@ -878,7 +878,7 @@ fn test_x25519_client_hello_and_server_hello_agree() ! {
 
 // build_fake_hello_retry_request_with builds an HRR selecting `group` and
 // carrying `cookie` (RFC 8446 §4.1.4), the shape a retry-aware server sends.
-fn build_fake_hello_retry_request_with(group u16, cookie []u8) ![]u8 {
+fn build_fake_hello_retry_request_with(group ?u16, cookie []u8) ![]u8 {
 	mut body := []u8{}
 	body << u8(0x03)
 	body << u8(0x03)
@@ -893,14 +893,18 @@ fn build_fake_hello_retry_request_with(group u16, cookie []u8) ![]u8 {
 	sv << u8(tls_version_1_3)
 	ext << encode_extension(ext_supported_versions, sv)!
 	mut ks := []u8{}
-	ks << u8(group >> 8)
-	ks << u8(group)
-	ext << encode_extension(ext_key_share, ks)!
+	if g := group {
+		ks << u8(g >> 8)
+		ks << u8(g)
+		ext << encode_extension(ext_key_share, ks)!
+	}
 	mut ck := []u8{}
-	ck << u8(cookie.len >> 8)
-	ck << u8(cookie.len)
-	ck << cookie
-	ext << encode_extension(ext_cookie, ck)!
+	if cookie.len > 0 {
+		ck << u8(cookie.len >> 8)
+		ck << u8(cookie.len)
+		ck << cookie
+		ext << encode_extension(ext_cookie, ck)!
+	}
 	body << u8(ext.len >> 8)
 	body << u8(ext.len)
 	body << ext
@@ -968,6 +972,36 @@ fn test_client_completes_hello_retry_with_cookie_and_new_group() ! {
 	assert secrets.handshake_secret == expected.handshake_secret
 	assert secrets.client_secret == expected.client_secret
 	assert secrets.server_secret == expected.server_secret
+}
+
+// A cookie-only HelloRetryRequest changes nothing about the client's key
+// share (RFC 8446 §4.1.4: ClientHello2 keeps key_share unless the HRR
+// selected a group).
+fn test_cookie_only_hello_retry_keeps_the_key_share() ! {
+	params := ClientHandshakeParams{
+		random:               []u8{len: 32, init: 0x11}
+		server_name:          'example.com'
+		transport_parameters: QuicTransportParameters{
+			initial_source_connection_id: []u8{len: 8}
+		}
+		ca_bundle_pem:        ''
+		alpn_protocols:       ['h3']
+		group:                named_group_x25519
+	}
+	mut h, client_hello1 := Tls13ClientHandshake.start(params)!
+	defer {
+		h.free()
+	}
+	first_key := extract_client_hello_key_exchange_for_group(client_hello1, named_group_x25519)!
+	hrr := build_fake_hello_retry_request_with(none, 'cookie-only'.bytes())!
+	hrr_msg, _ := parse_handshake_message(hrr)!
+	retry := h.process_server_hello_or_retry(hrr_msg, hrr)!
+	client_hello2 := match retry {
+		ClientHelloRetry { retry.client_hello }
+		else { panic('expected ClientHello2') }
+	}
+	second_key := extract_client_hello_key_exchange_for_group(client_hello2, named_group_x25519)!
+	assert second_key == first_key
 }
 
 fn test_process_server_hello_rejects_unoffered_cipher_suite() {

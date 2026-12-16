@@ -194,6 +194,7 @@ mut:
 	// message_hash transcript substitution (RFC 8446 §4.4.1).
 	client_hello1        []u8
 	client_hello_random  []u8
+	ecdhe_public_key     []u8
 	supported_groups     []u16
 	transport_parameters QuicTransportParameters
 	ephemeral            EphemeralKey
@@ -377,6 +378,7 @@ pub fn Tls13ClientHandshake.start(p ClientHandshakeParams) !(&Tls13ClientHandsha
 		ephemeral:            ephemeral
 		client_hello1:        client_hello.clone()
 		client_hello_random:  p.random.clone()
+		ecdhe_public_key:     ecdhe_public_bytes
 		supported_groups:     groups
 		transport_parameters: p.transport_parameters
 		ca_bundle_pem:        p.ca_bundle_pem
@@ -455,13 +457,18 @@ pub fn (mut h Tls13ClientHandshake) process_server_hello_or_retry(msg HandshakeM
 				return handshake_error(.illegal_parameter, 'quic: HelloRetryRequest neither requested a new group nor a cookie')
 			}
 
-			// The old ephemeral key can no longer be used: ClientHello2
-			// carries a fresh keypair for the selected group.
-			h.ephemeral.free()
-			ephemeral, public_bytes := generate_ephemeral_key(target_group) or {
-				return handshake_error(.handshake_failure, err.msg())
+			mut public_bytes := h.ecdhe_public_key.clone()
+			if target_group != h.ephemeral.group {
+				// A new group was selected: the old key can no longer be
+				// used, and ClientHello2 carries a fresh keypair.
+				h.ephemeral.free()
+				ephemeral, fresh_public_bytes := generate_ephemeral_key(target_group) or {
+					return handshake_error(.handshake_failure, err.msg())
+				}
+				h.ephemeral = ephemeral
+				public_bytes = fresh_public_bytes.clone()
+				h.ecdhe_public_key = public_bytes.clone()
 			}
-			h.ephemeral = ephemeral
 			client_hello2 := build_client_hello(ClientHelloParams{
 				random:               h.client_hello_random
 				server_name:          h.server_name
