@@ -116,7 +116,6 @@ vlib/context/onecontext/onecontext_test.v
 vlib/context/value_test.v
 vlib/crypto/aes/aes_gcm_test.v
 vlib/crypto/aes/aes_test.v
-vlib/crypto/aes/block_generic_test.v
 vlib/crypto/argon2/argon2_test.v
 vlib/crypto/bcrypt/bcrypt_test.v
 vlib/crypto/blake2b/blake2b_block_test.v
@@ -164,7 +163,6 @@ vlib/crypto/sha256/sha256_test.v
 vlib/crypto/sha3/sha3_state_test.v
 vlib/crypto/sha3/sha3_test.v
 vlib/crypto/sha3/usage_test.v
-vlib/crypto/sha3/xof_test.v
 vlib/crypto/sha512/sha384_shavs_monte_test.v
 vlib/crypto/sha512/sha384_shavs_test.v
 vlib/crypto/sha512/sha512_224_shavs_monte_test.v
@@ -203,8 +201,6 @@ vlib/dl/loader/loader_test.v
 vlib/dl/rtld_next_test.v
 vlib/encoding/base32/base32_test.v
 vlib/encoding/base58/base58_test.v
-vlib/encoding/base58/base58_usage_test.v
-vlib/encoding/base64/base64_memory_test.v
 vlib/encoding/base64/base64_test.v
 vlib/encoding/binary/big_endian_test.v
 vlib/encoding/binary/little_endian_test.v
@@ -220,7 +216,6 @@ vlib/encoding/cbor/tests/security_test.v
 vlib/encoding/cbor/tests/smoke_test.v
 vlib/encoding/cbor/tests/embed_struct_and_time_test.v
 vlib/encoding/cbor/tests/upstream_appendix_a_test.v
-vlib/encoding/csv/csv_reader_eol_test.v
 vlib/encoding/csv/csv_reader_test.v
 vlib/encoding/csv/reader_test.v
 vlib/encoding/csv/utils_test.v
@@ -288,7 +283,7 @@ vlib/io/custom_string_reading_test.v
 vlib/io/fs/fs_test.v
 vlib/io/io_cp_test.v
 vlib/io/io_test.v
-vlib/io/multi_writer_test.v
+vlib/io/writer_test.v
 vlib/io/os_file_reader_test.v
 vlib/io/reader_test.v
 vlib/io/string_reader/string_reader_test.v
@@ -343,7 +338,6 @@ vlib/json2/tests/scanner_test.v
 vlib/log/default_test.v
 vlib/log/file_log_test.v
 vlib/log/log_test.v
-vlib/maps/maps_clone_test.v
 vlib/maps/maps_test.v
 vlib/math/big/array_ops_test.v
 vlib/math/big/big_division_test.v
@@ -356,6 +350,7 @@ vlib/math/bits/bits_test.v
 vlib/math/complex/complex_test.v
 vlib/math/decimal/decimal_test.v
 vlib/math/easing/easing_test.v
+vlib/math/basic_arithmetic_test.v
 vlib/math/erf_test.v
 vlib/math/factorial_test.v
 vlib/math/floor_test.v
@@ -366,9 +361,7 @@ vlib/math/invhyp_test.v
 vlib/math/log_test.v
 vlib/math/math_bench_test.v
 vlib/math/math_test.v
-vlib/math/min_max_abs_test.v
 vlib/math/modulo_test.v
-vlib/math/square_test.v
 vlib/math/stats/stats_test.v
 vlib/math/unsigned/uint128_and_uint256_test.v
 vlib/math/vec/vec2_test.v
@@ -540,7 +533,6 @@ vlib/term/ui/mouse_config_test.v
 vlib/term/ui/termios_nix_test.v
 vlib/term/ui/ui_test.v
 vlib/time/chrono_test.v
-vlib/time/custom_format_test.v
 vlib/time/duration_test.v
 vlib/time/misc/misc_test.v
 vlib/time/operator_test.v
