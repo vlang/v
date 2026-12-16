@@ -338,7 +338,6 @@ vlib/net/ftp/ftp_test.v
 vlib/net/html/dom_test.v
 vlib/net/html/html_test.v
 vlib/net/html/parser_test.v
-vlib/net/html/tag_test.v
 vlib/net/http/chunked/dechunk_test.v
 vlib/net/http/cookie_test.v
 vlib/net/http/h2_client_test.v

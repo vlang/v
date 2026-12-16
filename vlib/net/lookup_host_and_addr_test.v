@@ -44,3 +44,41 @@ fn assert_lookup_host_rejected(name string) {
 	net.lookup_host(name) or { return }
 	assert false, 'host name `${name}` must be rejected'
 }
+
+fn test_lookup_addr_rejects_empty() {
+	if _ := net.lookup_addr('') {
+		assert false, 'expected error for empty address'
+	} else {
+		assert err.msg().contains('empty address')
+	}
+}
+
+fn test_lookup_addr_rejects_nul() {
+	if _ := net.lookup_addr('127.0.0\x001') {
+		assert false, 'expected error for NUL byte'
+	} else {
+		assert err.msg().contains('NUL byte')
+	}
+}
+
+fn test_lookup_addr_rejects_hostname() {
+	// Host names must be rejected without touching DNS.
+	if _ := net.lookup_addr('example.com') {
+		assert false, 'expected error for host name'
+	} else {
+		assert err.msg().contains('invalid IP address')
+	}
+}
+
+fn test_lookup_addr_rejects_garbage() {
+	if _ := net.lookup_addr('999.1.1.1') {
+		assert false, 'expected error for invalid IPv4'
+	} else {
+		assert err.msg().contains('invalid IP address')
+	}
+	if _ := net.lookup_addr(':::') {
+		assert false, 'expected error for invalid IPv6'
+	} else {
+		assert err.msg().contains('invalid IP address')
+	}
+}
