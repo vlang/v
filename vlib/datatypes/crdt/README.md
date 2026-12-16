@@ -163,3 +163,23 @@ m1.merge(&m2)
 println(m1.get('count') or { -1 }) // 2
 println(m1.contains('obsolete')) // false
 ```
+
+#### ORMap[K, V] (Observed-Removed Map / Add-Wins Map)
+A map where every write to a key gets a unique tag and removing a key removes
+only the tags observed by that replica. Concurrent writes to the same key are all
+preserved, and a concurrent write wins over a removal that did not observe it.
+
+```v nofmt
+import datatypes.crdt
+
+mut m1 := crdt.new_ormap[string, string]()
+mut m2 := crdt.new_ormap[string, string]()
+
+m1.set('doc', 'from_a')
+m2.set('doc', 'from_b')
+m1.merge(&m2)
+
+println(m1.values('doc')) // ['from_a', 'from_b']
+m1.remove('doc')
+println(m1.contains('doc')) // false
+```
