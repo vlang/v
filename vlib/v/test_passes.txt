@@ -124,9 +124,8 @@ vlib/crypto/blake3/blake3_block_test.v
 vlib/crypto/blake3/blake3_test.v
 vlib/crypto/blowfish/blowfish_test.v
 vlib/crypto/cipher/aes_modes_test.v
-vlib/crypto/cipher/ctr_test.v
+vlib/crypto/cipher/ctr_and_ofb_test.v
 vlib/crypto/cipher/des_modes_test.v
-vlib/crypto/cipher/ofb_test.v
 vlib/crypto/des/des_test.v
 vlib/crypto/ecdsa/ecdsa_test.v
 vlib/crypto/ecdsa/example/ecdsa_seed_test.v
@@ -371,13 +370,10 @@ vlib/net/mbedtls/mbedtls_read_timeout_test.v
 vlib/net/mbedtls/mbedtls_sslconn_shutdown_does_not_panic_test.v
 vlib/net/mbedtls/mbedtls_tcc_arm64_compiles_test.v
 vlib/net/raw_test.v
-vlib/net/s3/bucket_test.v
+vlib/net/s3/bucket_and_fetch_test.v
 vlib/net/s3/credentials_test.v
-vlib/net/s3/encoding_test.v
-vlib/net/s3/errors_test.v
-vlib/net/s3/fetch_test.v
 vlib/net/s3/integration_test.v
-vlib/net/s3/list_test.v
+vlib/net/s3/list_and_errors_test.v
 vlib/net/s3/signer_test.v
 vlib/net/smtp/smtp_internal_test.v
 vlib/net/smtp/smtp_test.v
