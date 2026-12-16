@@ -77,3 +77,97 @@ fn test_self_assigning_mut_loop_binding_keeps_storage_valid() {
 	}
 	assert values == ['abab', 'cdcd']
 }
+
+struct SpreadNames {
+mut:
+	name string
+	list []string
+}
+
+fn replace_name_through_spread(mut h SpreadNames) {
+	h = SpreadNames{
+		...h
+		name: 'n'.repeat(2)
+	}
+}
+
+fn test_spreading_mut_param_keeps_retained_fields() {
+	mut h := SpreadNames{
+		name: 'a'.repeat(3)
+		list: ['x'.repeat(2), 'y'.repeat(2)]
+	}
+	replace_name_through_spread(mut h)
+	replacement := ['q'.repeat(2), 'r'.repeat(2)]
+	assert h.name == 'nn'
+	assert h.list == ['xx', 'yy']
+	assert replacement == ['qq', 'rr']
+}
+
+struct SpreadHolder {
+mut:
+	name    string
+	list    []string
+	kept    DropCounter
+	changed DropCounter
+}
+
+fn test_spreading_mut_loop_binding_drops_only_replaced_fields() {
+	mut drops := 0
+	mut hs := [
+		SpreadHolder{
+			name:    'b'.repeat(2)
+			list:    ['z'.repeat(2)]
+			kept:    DropCounter{
+				drops: &drops
+			}
+			changed: DropCounter{
+				drops: &drops
+			}
+		},
+	]
+	for mut x in hs {
+		x = SpreadHolder{
+			...x
+			name:    'c'.repeat(2)
+			changed: DropCounter{
+				drops: &drops
+			}
+		}
+	}
+	assert drops == 1
+	assert hs[0].name == 'cc'
+	assert hs[0].list == ['zz']
+	for mut x in hs {
+		x = SpreadHolder{
+			...x
+			name: 'd'.repeat(2)
+			list: x.list
+		}
+	}
+	assert drops == 1
+	assert hs[0].name == 'dd'
+	assert hs[0].list == ['zz']
+}
+
+fn test_spreading_local_drops_only_replaced_fields() {
+	mut drops := 0
+	mut h := SpreadHolder{
+		name:    'e'.repeat(2)
+		list:    ['w'.repeat(2)]
+		kept:    DropCounter{
+			drops: &drops
+		}
+		changed: DropCounter{
+			drops: &drops
+		}
+	}
+	h = SpreadHolder{
+		...h
+		changed: DropCounter{
+			drops: &drops
+		}
+	}
+	assert drops == 1
+	assert h.name == 'ee'
+	assert h.list == ['ww']
+}
