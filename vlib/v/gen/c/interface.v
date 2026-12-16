@@ -979,7 +979,7 @@ fn (g &FlatGen) ierror_promoted_method_call(concrete_id u32, method string, mut 
 }
 
 fn (g &FlatGen) ierror_method_receiver_expr(concrete_id u32, path []types.StructField, recv_is_ptr bool) string {
-	concrete_ct := g.tc.c_type(g.tc.parse_canonical_type(concrete_id))
+	concrete_ct := g.interface_concrete_storage_c_type(concrete_id)
 	object := '(${concrete_ct}*)i->_object'
 	if path.len == 0 {
 		return if recv_is_ptr { object } else { '*${object}' }
@@ -1099,7 +1099,7 @@ fn (mut g FlatGen) ierror_from_expr_string_with_type(id flat.NodeId, actual type
 		return none
 	}
 	expr := g.expr_to_string(id)
-	concrete_ct := g.tc.c_type(g.tc.parse_canonical_type(concrete_id))
+	concrete_ct := g.interface_concrete_storage_c_type(concrete_id)
 	pointer_object_is_owned := actual is types.Pointer
 		&& g.ierror_pointer_payload_creates_owned_object(node)
 	object := if actual is types.Pointer {
