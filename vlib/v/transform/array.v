@@ -770,6 +770,12 @@ fn (mut t Transformer) transform_owned_array_literal_element_from_source(elem_id
 	} else {
 		t.transform_expr_for_type(elem_id, elem_type_id)
 	}
+	// Substituting `index` detaches the initializer from its field. A single
+	// interpolated string can then lower to the borrowed value itself.
+	if elem_id != source_id && t.a.node(source_id).kind == .string_interp
+		&& t.string_interp_part_borrows_string(value) {
+		return t.make_compiler_default_clone_value(value, flat.source_type_string, false)
+	}
 	// Index substitution creates nodes without the checker's ownership decisions.
 	// Consult the original initializer while cloning the substituted runtime value.
 	return t.clone_borrowed_storage_projection(source_id, value, elem_type_id)
