@@ -67,3 +67,29 @@ struct DefaultServer {
 	map_accepted := os.exec([@VEXE, '-check', source])
 	assert map_accepted.exit_code == 0, map_accepted.output
 }
+
+fn test_refined_alias_chain_must_narrow_its_base_range() {
+	root := os.join_path(os.vtmp_dir(), 'refined_nested_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, "@[range: '0..100']
+type Inner = i16
+@[range: '0..200']
+type Outer = Inner
+fn main() {}
+")!
+	rejected := os.exec([@VEXE, '-check', source])
+	assert rejected.exit_code != 0, rejected.output
+	assert rejected.output.contains('must be within the range of `Inner`'), rejected.output
+	os.write_file(source, "@[range: '0..200']
+type Wide = i16
+@[range: '0..100']
+type Narrow = Wide
+fn main() {}
+")!
+	accepted := os.exec([@VEXE, '-check', source])
+	assert accepted.exit_code == 0, accepted.output
+}

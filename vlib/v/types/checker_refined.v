@@ -281,6 +281,17 @@ fn (mut tc TypeChecker) register_refined_alias_range(node flat.Node, decl_id int
 		tc.record_error_at(.unknown_type, 'invalid range `${range_text}` on type `${decl_name}`: expected `lo..hi`, `lo..<hi`, `lo<..hi`, or `nonzero`', flat.NodeId(decl_id), node.pos)
 		return
 	}
+	if node.typ != 0 {
+		base := tc.parse_type(node.typ)
+		if base_info := tc.refined_alias_info(base) {
+			if !base_info.range_.contains_range(bound) {
+				base_name := flat.source_type_name(base_info.name_id)
+				tc.record_error_at(.unknown_type, 'refinement `range` on type `${decl_name}` must be within the range of `${base_name}` (`${base_info.range_.raw_text}`)',
+					flat.NodeId(decl_id), node.pos)
+				return
+			}
+		}
+	}
 	tc.refined_aliases[qname_id] = RefinedAliasDecl{
 		range_:  bound
 		decl_id: decl_id
@@ -372,6 +383,32 @@ fn (mut tc TypeChecker) check_refined_array_init(id flat.NodeId, node flat.Node,
 	}
 	tc.record_error_at(.assignment_mismatch, 'zero value is outside the range of `${elem.name()}`; initialize elements with `init:`',
 		id, tc.array_init_head_pos(node))
+}
+
+// contains_range reports whether every value in `other` is also in `r`.
+fn (r RefinedRange) contains_range(other RefinedRange) bool {
+	if r.exclude_zero && other.contains_value(false, '0') {
+		return false
+	}
+	if r.has_lo {
+		if !other.has_lo {
+			return false
+		}
+		order := compare_refined_magnitudes(other.lo_negative, other.lo_mag, r.lo_negative, r.lo_mag)
+		if order < 0 || (order == 0 && !other.lo_exclusive && r.lo_exclusive) {
+			return false
+		}
+	}
+	if r.has_hi {
+		if !other.has_hi {
+			return false
+		}
+		order := compare_refined_magnitudes(other.hi_negative, other.hi_mag, r.hi_negative, r.hi_mag)
+		if order > 0 || (order == 0 && !other.hi_exclusive && r.hi_exclusive) {
+			return false
+		}
+	}
+	return true
 }
 
 // refined_static_int_value evaluates `value_id` when it is an integer literal
