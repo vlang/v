@@ -43,7 +43,7 @@ fn main() {
 	}
 	// Vector-form commands retain their literal arguments. The string form explicitly
 	// requests shell syntax and is passed to the selected shell unchanged.
-	cmd := command_args.join(' ')
+	cmd := if fp.idx_dashdash < 0 { command_args.clone().join(' ') } else { '' }
 
 	spawn fn (context Context) {
 		time.sleep(context.timeout)
@@ -54,11 +54,11 @@ fn main() {
 	mut res := 0
 	for i in 0 .. context.retries {
 		res = os.system_args(if fp.idx_dashdash >= 0 {
-			command_args
+			command_args.clone()
 		} else if os.user_os() == 'windows' {
-			['cmd.exe', '/d', '/s', '/c', cmd]
+			['cmd.exe', '/d', '/s', '/c', cmd.clone()]
 		} else {
-			['sh', '-c', cmd]
+			['sh', '-c', cmd.clone()]
 		})
 		if res == 0 {
 			break

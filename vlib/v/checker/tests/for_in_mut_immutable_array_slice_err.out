@@ -1,0 +1,56 @@
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:7:19: error: `values` is immutable, it cannot be changed
+    5 | fn main() {
+    6 |     values := [1, 2, 3]
+    7 |     for mut value in values[1..] {
+      |                      ~~~~~~
+    8 |         value = 23
+    9 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:10:20: error: `values` is immutable, it cannot be changed
+    8 |         value = 23
+    9 |     }
+   10 |     for mut value in (values[1..])[..1] {
+      |                       ~~~~~~
+   11 |         value = 23
+   12 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:14:23: error: `fixed` is immutable, it cannot be changed
+   12 |     }
+   13 |     fixed := [1, 2, 3]!
+   14 |     for i, mut value in (fixed[1..]) {
+      |                          ~~~~~
+   15 |         value = i
+   16 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:18:24: error: field `RangeData.values` is immutable, it cannot be changed
+   16 |     }
+   17 |     data := RangeData{}
+   18 |     for mut value in data.values[1..] {
+      |                           ~~~~~~
+   19 |         value = 23
+   20 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:22:19: error: `matrix` is immutable, it cannot be changed
+   20 |     }
+   21 |     matrix := [2][3]int{}
+   22 |     for mut value in matrix[1][..2] {
+      |                      ~~~~~~
+   23 |         value = 6
+   24 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:26:19: error: `rows` is immutable, it cannot be changed
+   24 |     }
+   25 |     rows := [[1, 2], [3, 4]]
+   26 |     for mut value in rows[0][1..] {
+      |                      ~~~~
+   27 |         value = 5
+   28 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:30:19: error: `fixed_rows` is immutable, it cannot be changed
+   28 |     }
+   29 |     fixed_rows := [[1, 2], [3, 4]]!
+   30 |     for mut value in fixed_rows[..][0][1..] {
+      |                      ~~~~~~~~~~
+   31 |         value = 23
+   32 |     }
+vlib/v/checker/tests/for_in_mut_immutable_array_slice_err.vv:34:19: error: `by_name` is immutable, it cannot be changed
+   32 |     }
+   33 |     by_name := {'a': [1, 2]}
+   34 |     for mut value in by_name['a'][1..] {
+      |                      ~~~~~~~
+   35 |         value = 23
+   36 |     }

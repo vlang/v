@@ -133,7 +133,7 @@ pub fn (d Duration) debug() string {
 		'ms':   millisecond
 		'us':   microsecond
 	} {
-		if x > v {
+		if x >= v {
 			xx := x / v
 			x = x % v
 			res << xx.str() + label

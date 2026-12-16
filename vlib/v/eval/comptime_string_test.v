@@ -159,3 +159,79 @@ const answer = show()
 	}
 	assert false, 'implicit conversion silently discarded a mutable receiver'
 }
+
+fn test_comptime_string_reads_mutated_map_alias_storage() {
+	value := comptime_string_test_value('
+fn show_alias() string {
+	mut values := {"first": 1, "second": 2}
+	alias := values
+	values["first"] = 9
+	values["third"] = 3
+	before := alias.str()
+	values.delete("second")
+	return before + "|" + alias.str()
+}
+const answer = show_alias()
+', 0)!
+	assert value == Value("{'first': 9, 'second': 2, 'third': 3}|{'first': 9, 'third': 3}")
+}
+
+fn test_comptime_string_preserves_generic_attributes_in_embedding() ! {
+	mut runner := create()
+	runner.run_text('
+@[autostr: allowrecurse]
+struct GenericStringNode[T] {
+	value T
+	hidden string @[str: skip]
+	children []GenericStringNode[T]
+}
+fn sample() GenericStringNode[int] {
+	return GenericStringNode[int]{
+		value: 1
+		hidden: "outer-secret"
+		children: [GenericStringNode[int]{value: 2, hidden: "inner-secret"}]
+	}
+}
+fn main() {}
+')!
+	value := runner.call_function('main', 'sample', [])!.values[0]
+	text := runner.comptime_display_string(value, runner.runtime_type_id(value))!
+	assert text.contains('value: 1'), text
+	assert text.contains('value: 2'), text
+	assert !text.contains('hidden'), text
+	assert !text.contains('secret'), text
+	assert !text.contains('<circular>'), text
+}
+
+fn test_comptime_string_dispatches_generic_custom_methods() {
+	value := comptime_string_test_value('
+struct GenericStringLabel[T] { value T }
+fn (label GenericStringLabel[T]) str() string {
+	return "custom:" + label.value.str()
+}
+fn show_label() string {
+	label := GenericStringLabel[int]{value: 7}
+	return label.str() + "|" + "\${label}"
+}
+const answer = show_label()
+', 0)!
+	assert value == Value('custom:7|custom:7')
+}
+
+fn test_comptime_string_reads_native_array_view_contents() ! {
+	mut runner := create()
+	owner := ArrayValue{
+		elem_type_name: flat.source_type_int
+		values:         [Value(i64(1)), Value(i64(2)), Value(i64(3))]
+	}
+	data := runner.array_data_reference(owner)!
+	view := ArrayValue{
+		elem_type_name:  flat.source_type_int
+		has_native_data: true
+		native_data:     runner.reference_offset(data, 1)!
+		native_len:      2
+		native_cap:      2
+	}
+	runner.reference_write(runner.reference_offset(data, 1)!, Value(i64(9)))!
+	assert runner.comptime_display_string(view, flat.source_type_id('[]int'))! == '[9, 3]'
+}

@@ -2,7 +2,7 @@ import time
 
 fn test_main() {
 	select {
-		1 * time.second {
+		1 * time.millisecond {
 		}
 	}
 	assert true

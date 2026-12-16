@@ -9,6 +9,9 @@ files write while they are being run, aggregates them, and prints a
 report. Directories are searched for coverage files automatically;
 individual coverage files can be given too.
 
+Line-counter rows must have three fields. Rows with another field count
+are skipped; -v reports the invalid row and its coverage file.
+
 Options:
   -h, --help              Show this help text.
   -P, --percentages       Show coverage percentage per file.
