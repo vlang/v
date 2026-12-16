@@ -3472,6 +3472,14 @@ fn (mut g Gen) emit_direct_copy(id int, next int) {
 	returning := consumer.op == .ret
 	size := g.m.type_size(value.typ)
 	from := Reg(g.load_val(src, 9))
+	if !g.freestanding && size in [24, 48, 64] {
+		// Finish the load before reusing x9 for the destination.
+		g.emit32(asm_vector_group(from, size, true))
+		to := if returning { g.result_pointer(9) } else { g.load_val(consumer.operands[1], 9) }
+		g.emit32(asm_vector_group(Reg(to), size, false))
+		if returning { g.emit_function_return() }
+		return
+	}
 	for i := 0; i < size / 16 - 1; i += 2 {
 		g.emit32(asm_ldp_q_offset(16 + i, 17 + i, from, i32(i)))
 	}
@@ -3545,6 +3553,19 @@ fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) 
 	// when another complete vector pair would otherwise need scalar copies.
 	if !g.freestanding && words >= 132 {
 		g.emit_large_copy(ptr, off, words, to_stack)
+		return
+	}
+	if !g.freestanding && words in [3, 6, 8] && ptr != 12 {
+		// LD1/ST1 have no displacement. Use SP directly for the bottom slot.
+		mut slot := sp
+		if g.stack_size + g.transient_stack_size + off != 0 {
+			slot = Reg(12)
+			g.emit_lea_fp(12, off)
+		}
+		src := if to_stack { Reg(ptr) } else { slot }
+		dst := if to_stack { slot } else { Reg(ptr) }
+		g.emit32(asm_vector_group(src, words * 8, true))
+		g.emit32(asm_vector_group(dst, words * 8, false))
 		return
 	}
 	mut wi := 0

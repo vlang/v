@@ -443,9 +443,11 @@ fn test_aggregate_copy_uses_vector_pairs_and_preserves_tails() {
 	]
 	g.text_words.clear()
 	g.emit_aggregate_words(9, -64, 8, false)
-	assert g.text_words.len == 4
-	assert g.text_words[2] == 0xad7f47b0 // ldp q16, q17, [fp, #-32]
-	assert g.text_words[3] == 0xad014530 // stp q16, q17, [x9, #32]
+	assert g.text_words == [
+		asm_sub_imm(Reg(12), fp, 64),
+		u32(0x4c402190), // ld1 {v16.16b-v19.16b}, [x12]
+		u32(0x4c002130), // st1 {v16.16b-v19.16b}, [x9]
+	]
 	g.text_words.clear()
 	g.emit_aggregate_words(9, -40, 4, true)
 	assert g.text_words.len == 4
@@ -455,6 +457,17 @@ fn test_aggregate_copy_uses_vector_pairs_and_preserves_tails() {
 	g.emit_aggregate_words(9, -64, 4, true)
 	assert g.text_words.len == 4
 	assert g.text_words[0] == asm_ldp_offset(Reg(10), Reg(11), Reg(9), 0)
+}
+
+fn test_vector_group_copies_exact_descriptor_sizes() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new(m)
+	g.stack_size = 64
+	g.emit_aggregate_words(9, -64, 3, true)
+	assert g.text_words == [u32(0x0c406130), 0x0c0063f0]
+	g.text_words.clear()
+	g.emit_aggregate_words(9, -64, 6, false)
+	assert g.text_words == [u32(0x4c4063f0), 0x4c006130]
 }
 
 fn test_aggregate_copy_stops_before_vector_pair_offset_wraps() {
