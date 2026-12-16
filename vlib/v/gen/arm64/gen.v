@@ -582,6 +582,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 	// Even a void main must supply the process exit status.
 	g.cur_func_void = func.typ == 0 && func.name != 'main'
 	g.saved_callee_pairs = g.regalloc_function(&func)
+	spare := g.reuse_saved_pair(&func)
 	mut slot_offset := (g.saved_callee_pairs + g.saved_float_pairs) * 16
 	g.cur_func_sret_offset = 0
 	g.cur_func_sret_reg = 0
@@ -591,6 +592,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 		if g.frameless && g.ra_clobbers.len == 0 {
 			g.cur_func_sret_reg = g.free_leaf_register()
 		}
+		if g.cur_func_sret_reg == 0 { g.cur_func_sret_reg = spare }
 		if g.cur_func_sret_reg == 0 {
 			slot_offset += 8
 			g.cur_func_sret_offset = -slot_offset
@@ -871,6 +873,32 @@ fn (mut g Gen) gen_func(func_idx int) {
 		g.gen_blocks(&func)
 		g.resolve_all_pending()
 	}
+}
+
+// The last saved pair can have an unused register. Prefer a repeatedly
+// read scalar parameter, leaving the register for the result pointer otherwise.
+fn (mut g Gen) reuse_saved_pair(func &ssa.Function) int {
+	if g.saved_callee_pairs == 0 { return 0 }
+	reg := first_allocatable_reg + 2 * g.saved_callee_pairs - 1
+	for index in g.value_home_ids {
+		if g.value_homes[index] == reg { return 0 }
+	}
+	mut best := 0
+	mut reads := 1
+	// Match the scalar prefix used by parameter allocation. Single-use
+	// parameters can already share their spill slot with an initial store.
+	for pi, use in g.param_uses {
+		id := func.params[pi]
+		if pi >= 8 || !g.regalloc_scalar(id) || g.is_float_type(g.m.values[id].typ) { break }
+		if use.needs_slot && use.count > reads && g.m.values[id].index == pi
+			&& g.value_home_reg(id) == 0 {
+			best = int(id)
+			reads = use.count
+		}
+	}
+	if best == 0 { return reg }
+	g.regalloc_assign_home(best, reg, 0)
+	return 0
 }
 
 fn (g &Gen) free_leaf_register() int {
@@ -3416,7 +3444,8 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 
 	if ret_indirect {
 		if g.value_home_reg(val_id) == return_buffer_home {
-			g.emit_load_fp(8, g.cur_func_sret_offset)
+			src := g.result_pointer(8)
+			if src != 8 { g.emit32(asm_mov_reg(Reg(8), Reg(src))) }
 		} else if off := g.stack_slot(val_id) {
 			g.emit_lea_fp(8, off)
 		}
