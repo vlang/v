@@ -522,12 +522,20 @@ fn (mut b Builder) register_types() {
 	}
 
 	cur_module = ''
-	for node in b.a.nodes {
+	for node_idx, node in b.a.nodes {
 		if node.kind == .module_decl {
 			cur_module = b.source_module_name(node)
 			continue
 		}
 		if node.kind == .struct_decl {
+			mut is_packed := 'packed' in node.typ_text().split(',')
+			if node_idx + 1 < b.a.nodes.len {
+				attr := b.a.nodes[node_idx + 1]
+				if attr.kind == .directive && attr.value.starts_with('@attributes:') {
+					attrs := attr.generic_params()
+					is_packed = is_packed || 'packed' in attrs || '_packed' in attrs
+				}
+			}
 			if b.tc != unsafe { nil } && node.value.contains('[') {
 				checker_fields := b.tc.struct_fields_for_type(flat.source_type_id(node.value))
 				if checker_fields.len > 0 {
@@ -550,6 +558,7 @@ fn (mut b Builder) register_types() {
 						kind:        .struct_t
 						fields:      concrete_fields
 						field_names: concrete_names
+						is_packed:   is_packed
 					}
 					continue
 				}
@@ -628,7 +637,7 @@ fn (mut b Builder) register_types() {
 				fields:        field_types
 				field_names:   field_names
 				is_union:      'union' in node.typ_text().split(',')
-				is_packed:     'packed' in node.typ_text().split(',')
+				is_packed:     is_packed
 				alignment:     c_align
 				size:          c_size
 				field_offsets: c_offsets
@@ -13445,6 +13454,7 @@ fn (mut b Builder) wide_integer_type() TypeID {
 		kind:        .struct_t
 		fields:      [b.u64_type, b.u64_type]
 		field_names: ['low', 'high']
+		alignment:   16
 	})
 	b.note_lazy_type(b.wide_int_type, LazyTypeRequest{
 		kind: .wide_integer
