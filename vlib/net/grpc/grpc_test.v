@@ -119,7 +119,7 @@ fn expect_status(status_code int, h http.Header, body []u8, want Code, msg_part 
 }
 
 fn test_client_ok_response() ! {
-	payload := 'response bytes'.bytes()
+	payload := fixture_bytes('response bytes')
 	body := encode_frame(payload, false)
 	got := parse_unary_response(200, grpc_hdr(grpc_ok_hdr), body)!
 	assert got == payload
@@ -663,7 +663,7 @@ fn (mut e EchoSvc) grpc_call(path string, reqs [][]u8, mut ctx ServerContext) !(
 	}
 }
 
-const grpc_x_body = encode_frame('x'.bytes(), false).bytestr()
+const grpc_x_body = encode_frame(fixture_bytes('x'), false).bytestr()
 
 fn grpc_framed_request(path string, body string) http.Request {
 	mut h := http.new_header()
@@ -700,7 +700,7 @@ fn new_grpc_test_server() GrpcServer {
 
 fn test_grpc_ok_frames_reply_and_sets_status_trailer() {
 	mut s := new_grpc_test_server()
-	msg := 'hello world'.bytes()
+	msg := fixture_bytes('hello world')
 	resp := s.handle(grpc_request('/echo.Echo/Ok', msg))
 
 	assert resp.status_code == 200
@@ -725,7 +725,7 @@ fn test_grpc_metadata_leading_vs_trailing() {
 
 fn test_grpc_server_streaming_fans_out_frames() {
 	mut s := new_grpc_test_server()
-	msg := 'tick'.bytes()
+	msg := fixture_bytes('tick')
 	resp := s.handle(grpc_request('/echo.Echo/Fan', msg))
 	assert resp.status_code == 200
 	// one request -> three response frames, then grpc-status: 0
@@ -739,13 +739,13 @@ fn test_grpc_server_streaming_fans_out_frames() {
 
 fn test_grpc_client_streaming_reads_every_request_frame() {
 	mut s := new_grpc_test_server()
-	payloads := ['a'.bytes(), 'bb'.bytes(), 'ccc'.bytes()]
+	payloads := [fixture_bytes('a'), fixture_bytes('bb'), fixture_bytes('ccc')]
 	resp := s.handle(grpc_request_multi('/echo.Echo/Ok', payloads))
 	// server saw all three request messages (Ok echoes them straight back)
 	frames := decode_frames(resp.body.bytes()) or { panic(err) }
 	assert frames.len == 3
-	assert frames[0].payload == 'a'.bytes()
-	assert frames[2].payload == 'ccc'.bytes()
+	assert frames[0].payload == fixture_bytes('a')
+	assert frames[2].payload == fixture_bytes('ccc')
 }
 
 fn test_grpc_error_is_trailers_only_with_encoded_message() {
@@ -802,7 +802,7 @@ fn test_grpc_rejects_compressed_request() {
 		method: .post
 		url:    '/echo.Echo/Ok'
 		header: h
-		data:   encode_frame('x'.bytes(), true).bytestr()
+		data:   encode_frame(fixture_bytes('x'), true).bytestr()
 	})
 	assert (resp.trailers.get_custom('grpc-status') or { '' }) == '12' // unimplemented
 	assert (resp.trailers.get_custom('grpc-message') or { '' }).contains('compressed')
