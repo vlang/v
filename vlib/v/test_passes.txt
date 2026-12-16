@@ -315,9 +315,8 @@ vlib/net/mbedtls/mbedtls_read_timeout_test.v
 vlib/net/mbedtls/mbedtls_sslconn_shutdown_does_not_panic_test.v
 vlib/net/mbedtls/mbedtls_tcc_arm64_compiles_test.v
 vlib/net/raw_test.v
-vlib/net/s3/bucket_and_object_operations_test.v
 vlib/net/s3/integration_test.v
-vlib/net/s3/signer_test.v
+vlib/net/s3/signer_and_operations_test.v
 vlib/net/smtp/smtp_internal_test.v
 vlib/net/smtp/smtp_test.v
 vlib/net/smtp/smtp_timeout_test.v
