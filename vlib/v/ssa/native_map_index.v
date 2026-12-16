@@ -185,25 +185,36 @@ fn (mut b Builder) generate_native_map_hash_body(func_id int) {
 		b.block_instr1(.ret, string_block, b.void_type, string_hash)
 	}
 	if b.m.target.arch == 'arm64' {
-		// With no callback, byte equality permits hashing a single unaligned
-		// word directly. Both probes and index construction use this helper.
-		for width in [4, 8] {
-			word := b.m.add_block(func_id, 'map_hash_word_${width}')
-			next := b.m.add_block(func_id, 'map_hash_other_${width}')
-			fits := b.block_instr2(.eq, bytes_block, b.i1_type, size, b.m.get_or_add_const(b.i64_type, width.str()))
-			b.block_instr3(.br, bytes_block, b.void_type, fits, ValueID(word), ValueID(next))
-			value := if width == 4 {
-				b.block_instr1(.zext, word, b.i64_type, b.block_instr1(.load, word, b.u32_type, key))
-			} else {
-				b.block_instr1(.load, word, b.i64_type, key)
-			}
-			mixed := b.wymix_inline(word, value, b.m.get_or_add_const(b.i64_type, '10067880064238660809'))
-			b.block_instr1(.ret, word, b.void_type, mixed)
-			bytes_block = next
-		}
+		bytes_block = b.native_map_word_hashes(func_id, bytes_block, size, key, ValueID(0), BlockID(0))
 	}
 	bytes_hash := b.m.add_instr(.call, bytes_block, b.i64_type, [ref, key, size, zero, secret])
 	b.block_instr1(.ret, bytes_block, b.void_type, bytes_hash)
+}
+
+// Without a callback, index construction and lookup must mix the same
+// unaligned word. Return the block for all other byte widths.
+fn (mut b Builder) native_map_word_hashes(func_id int, start BlockID, size ValueID, key ValueID, result ValueID, lookup BlockID) BlockID {
+	mut bytes_block := start
+	for width in [4, 8] {
+		word := b.m.add_block(func_id, 'map_hash_word_${width}')
+		next := b.m.add_block(func_id, 'map_hash_other_${width}')
+		fits := b.block_instr2(.eq, bytes_block, b.i1_type, size, b.m.get_or_add_const(b.i64_type, width.str()))
+		b.block_instr3(.br, bytes_block, b.void_type, fits, ValueID(word), ValueID(next))
+		value := if width == 4 {
+			b.block_instr1(.zext, word, b.i64_type, b.block_instr1(.load, word, b.u32_type, key))
+		} else {
+			b.block_instr1(.load, word, b.i64_type, key)
+		}
+		mixed := b.wymix_inline(word, value, b.m.get_or_add_const(b.i64_type, '10067880064238660809'))
+		if result == 0 {
+			b.block_instr1(.ret, word, b.void_type, mixed)
+		} else {
+			b.block_instr2(.store, word, b.void_type, mixed, result)
+			b.block_instr1(.jmp, word, b.void_type, ValueID(lookup))
+		}
+		bytes_block = next
+	}
+	return bytes_block
 }
 
 fn (mut b Builder) generate_native_map_index_body(func_id int) {
@@ -366,20 +377,18 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	// Give the inliner a direct edge for the builtin string hasher.
 	mut hash := ValueID(0)
 	if direct_hash {
-		fallback := b.m.add_block(func_id, 'map_find_hash_other')
+		classify := b.m.add_block(func_id, 'map_find_hash_callback')
+		custom := b.m.add_block(func_id, 'map_find_hash_custom')
+		default := b.m.add_block(func_id, 'map_find_hash_default')
 		hash_fn := b.block_instr1(.load, dispatch, b.i64_type, b.map_state_field_ptr(dispatch, state, 9))
+		has_hash := b.block_instr2(.ne, dispatch, b.i1_type, hash_fn, zero)
+		b.block_instr3(.br, dispatch, b.void_type, has_hash, ValueID(classify), ValueID(default))
 		ref := b.m.add_value(.func_ref, b.i64_type, 'map_hash_string', b.runtime_fn_ids['map_hash_string'])
-		builtin := b.block_instr2(.eq, dispatch, b.i1_type, hash_fn, ref)
-		b.block_instr3(.br, dispatch, b.void_type, builtin, ValueID(hash_string), ValueID(fallback))
+		builtin := b.block_instr2(.eq, classify, b.i1_type, hash_fn, ref)
+		b.block_instr3(.br, classify, b.void_type, builtin, ValueID(hash_string), ValueID(custom))
 		value := b.map_string_hash(hash_string, key)
 		b.block_instr2(.store, hash_string, b.void_type, value, result)
 		b.block_instr1(.jmp, hash_string, b.void_type, ValueID(lookup))
-		// Reuse the callback already loaded for the string check. Only a
-		// map without a callback needs the generic key classification.
-		custom := b.m.add_block(func_id, 'map_find_hash_custom')
-		default := b.m.add_block(func_id, 'map_find_hash_default')
-		has_hash := b.block_instr2(.ne, fallback, b.i1_type, hash_fn, zero)
-		b.block_instr3(.br, fallback, b.void_type, has_hash, ValueID(custom), ValueID(default))
 		hash_type := b.m.type_store.register(Type{
 			kind:     .func_t
 			params:   [ptr_i8]
@@ -389,9 +398,16 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 		custom_hash := b.block_instr2(.call_indirect, custom, b.i64_type, callable, key)
 		b.block_instr2(.store, custom, b.void_type, custom_hash, result)
 		b.block_instr1(.jmp, custom, b.void_type, ValueID(lookup))
-		other := b.native_map_key_hash(default, state, key)
-		b.block_instr2(.store, default, b.void_type, other, result)
-		b.block_instr1(.jmp, default, b.void_type, ValueID(lookup))
+		// The callback is known to be null. Share the direct string path
+		// and avoid another dispatch through the generic hasher for word keys.
+		byte_keys := b.m.add_block(func_id, 'map_find_hash_bytes')
+		size := b.map_state_load_i64(default, state, 4)
+		string_key := b.native_map_key_is_string(default, state, size)
+		b.block_instr3(.br, default, b.void_type, string_key, ValueID(hash_string), ValueID(byte_keys))
+		generic := b.native_map_word_hashes(func_id, byte_keys, size, key, result, lookup)
+		other := b.native_map_key_hash(generic, state, key)
+		b.block_instr2(.store, generic, b.void_type, other, result)
+		b.block_instr1(.jmp, generic, b.void_type, ValueID(lookup))
 		hash = b.block_instr1(.load, lookup, b.i64_type, result)
 	} else {
 		hash = b.native_map_key_hash(lookup, state, key)
@@ -441,15 +457,15 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	stored_key := b.block_instr2(.add, compare_live, ptr_i8, keys, key_offset)
 	eq_fn_ptr := b.map_state_field_ptr(compare_live, state, 10)
 	eq_fn := b.block_instr1(.load, compare_live, b.i64_type, eq_fn_ptr)
+	has_eq_fn := b.block_instr2(.ne, compare_live, b.i1_type, eq_fn, zero)
 	if direct_eq {
+		b.block_instr3(.br, compare_live, b.void_type, has_eq_fn, ValueID(callback), ValueID(typed_compare))
 		ref := b.m.add_value(.func_ref, b.i64_type, 'map_eq_string', b.runtime_fn_ids['map_eq_string'])
-		builtin := b.block_instr2(.eq, compare_live, b.i1_type, eq_fn, ref)
-		b.block_instr3(.br, compare_live, b.void_type, builtin, ValueID(string_compare), ValueID(callback))
+		builtin := b.block_instr2(.eq, callback, b.i1_type, eq_fn, ref)
+		b.block_instr3(.br, callback, b.void_type, builtin, ValueID(string_compare), ValueID(custom_compare))
+	} else {
+		b.block_instr3(.br, compare_live, b.void_type, has_eq_fn, ValueID(custom_compare), ValueID(typed_compare))
 	}
-	has_eq_fn := b.block_instr2(.ne, callback, b.i1_type, eq_fn,
-		b.m.get_or_add_const(b.i64_type, '0'))
-	b.block_instr3(.br, callback, b.void_type, has_eq_fn, ValueID(custom_compare),
-		ValueID(typed_compare))
 	eq_fn_type := b.m.type_store.register(Type{
 		kind:     .func_t
 		params:   [ptr_i8, ptr_i8]
