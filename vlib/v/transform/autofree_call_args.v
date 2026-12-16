@@ -140,6 +140,13 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 	return result
 }
 
+fn (t &Transformer) autofree_builtin_split(name string) bool {
+	if name != 'string.split' { return false }
+	file := t.tc.fn_type_files[name] or { return false }
+	source := (t.a.cached_header_sources[file] or { file }).replace('\\', '/')
+	return source.starts_with('vlib/builtin/') || source.contains('/vlib/builtin/')
+}
+
 // Slot zero represents a method receiver, which is nested in the callee selector
 // rather than listed among the call's explicit arguments.
 fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name string, param_type types.Type) u32 {
@@ -156,15 +163,68 @@ fn (mut t Transformer) autofree_call_receiver_type(id NodeId, call Node, name st
 		|| !t.tc.ownership_type_requires_destruction(receiver_type)
 		|| t.receiver_selector_is_fn_field(t.normalize_type_alias(t.trim_pointer_type(receiver_type.source_type_id())), selector.value)
 		|| (!t.autofree_temporary_call_is_fresh(receiver)
+			&& !t.autofree_receiver_is_fresh(receiver)
 			&& !(receiver_node.kind in [.struct_init, .assoc]
 				&& t.autofree_value_has_independent_storage(receiver, receiver_type.source_type_id(), []NodeId{}, 0))
 			&& t.autofree_temporary_projection_root(receiver) == none)
 		|| (!(receiver_type is types.String
-			&& t.autofree_independent_builtin_call(name, flat.source_type_string))
-			&& !t.autofree_call_parameter_does_not_escape(id, call, name, 0, param_type, 0)) {
+			&& (t.autofree_independent_builtin_call(name, flat.source_type_string) || t.autofree_builtin_split(name)))
+			&& !t.autofree_call_parameter_does_not_escape(id, call, name, 0, param_type, 0)
+			&& !t.autofree_scalar_receiver_read(id, call, name, param_type)) {
 		return 0
 	}
 	return receiver_type.source_type_id()
+}
+
+fn (t &Transformer) autofree_receiver_result_is_value(typ types.Type) bool {
+	mut seen := map[u32]bool{}
+	return t.autofree_receiver_value_type(typ, mut seen)
+}
+
+// Aggregate value slots can implicitly borrow an addressable scalar when an
+// Option or Result payload expects a reference. Prove every nested slot instead
+// of treating the aggregate's outer value type as an ownership guarantee.
+fn (t &Transformer) autofree_receiver_value_type(typ types.Type, mut seen map[u32]bool) bool {
+	match typ {
+		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
+		types.Void, types.String {
+			return true
+		}
+		types.Alias, types.OptionType, types.ResultType {
+			return t.autofree_receiver_value_type(typ.base_type, mut seen)
+		}
+		types.Array, types.ArrayFixed {
+			return t.autofree_receiver_value_type(typ.elem_type, mut seen)
+		}
+		types.Map {
+			return t.autofree_receiver_value_type(typ.key_type, mut seen)
+				&& t.autofree_receiver_value_type(typ.value_type, mut seen)
+		}
+		types.Struct {
+			type_id := typ.source_type_id()
+			if type_id in seen { return false }
+			seen[type_id] = true
+			for field in t.tc.struct_fields_for_type(type_id) {
+				if !t.autofree_receiver_value_type(field.typ, mut seen) { return false }
+			}
+			seen.delete(type_id)
+			return true
+		}
+		types.MultiReturn {
+			for item in typ.types {
+				if !t.autofree_receiver_value_type(item, mut seen) { return false }
+			}
+			return true
+		}
+		else { return false }
+	}
+}
+
+// Aliases and enums may dispatch user-defined operators. Only builtin scalar
+// operands prove that an operation consumes a value without borrowing its slot.
+fn autofree_receiver_builtin_scalar(typ types.Type) bool {
+	return typ is types.Primitive || typ is types.Char || typ is types.Rune
+		|| typ is types.ISize || typ is types.USize
 }
 
 fn (mut t Transformer) autofree_call_parameter_does_not_escape(id NodeId, call Node, name string, param_index int, param_type types.Type, depth int) bool {
@@ -706,4 +766,132 @@ fn (mut t Transformer) finish_autofree_call_args(call NodeId, typ u32, drops []N
 	t.pending_stmts << t.make_decl_assign_typed(name, call, typ)
 	t.pending_stmts << drops
 	return t.make_ident_typed(name, typ)
+}
+
+fn (mut t Transformer) autofree_receiver_is_fresh(receiver flat.NodeId) bool {
+	if !t.autofree_call_arg_is_fresh(receiver) { return false }
+	node := t.a.node(receiver)
+	if node.kind == .index && index_node_is_range(t.a, node) && t.tc.resolve_type(receiver) is types.String {
+		return true
+	}
+	if node.kind != .call || !t.autofree_call_has_independent_storage(receiver) { return false }
+	for source in t.tc.ownership_call_result_source_args(receiver) {
+		if !escape_type_is_scalar_value(t.tc.resolve_type(source)) { return false }
+	}
+	return true
+}
+
+fn (mut t Transformer) autofree_scalar_receiver_read(id flat.NodeId, call flat.Node, name string, param_type types.Type) bool {
+	if !t.autofree_receiver_result_is_value(t.tc.resolve_type(id)) { return false }
+	decl := t.fixed_array_call_param_ref(name, call, 0) or { return false }
+	declaration := flat.NodeId(decl.decl)
+	if int(declaration) < 0 || int(declaration) >= t.a.nodes.len { return false }
+	fn_node := t.a.node(declaration)
+	if fn_node.skip_ownership_drops() || t.tc.declaration_has_attribute(declaration, 'manualfree') {
+		return false
+	}
+	mut parameter := ''
+	mut has_body := false
+	for j in 0 .. fn_node.children_count {
+		body := t.a.child(fn_node, j)
+		child := t.a.node(body)
+		if child.kind == .param {
+			if parameter == '' {
+				if child.is_mut || child.op == .amp { return false }
+				parameter = child.value
+			}
+			continue
+		}
+		if parameter == '' || !t.autofree_scalar_read(body, parameter, param_type) { return false }
+		has_body = true
+	}
+	return has_body
+}
+
+fn (t &Transformer) autofree_scalar_read(id flat.NodeId, parameter string, param_type types.Type) bool {
+	if !t.fixed_array_expr_mentions_param(id, parameter) { return true }
+	node := t.a.node(id)
+	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .asm_stmt, .sql_expr]
+		|| (node.kind == .prefix && node.op == .amp) {
+		return false
+	}
+	match node.kind {
+		.assign, .selector_assign, .index_assign {
+			// An assignment may implicitly create a reference in its destination.
+			return false
+		}
+		.decl_assign {
+			// Serial lowering stages numeric array elements in typed scalar locals.
+			// Permit those copies without following aliases through other locals.
+			if node.children_count != 2 { return false }
+			lhs := t.a.child(node, 0)
+			if t.a.node(lhs).kind != .ident
+				|| !autofree_receiver_builtin_scalar(t.tc.resolve_type(lhs)) {
+				return false
+			}
+		}
+		.struct_init, .assoc, .array_literal, .array_init, .map_init, .cast_expr,
+		.as_expr {
+			if !t.autofree_receiver_result_is_value(t.tc.resolve_type(id)) { return false }
+		}
+		.infix {
+			if node.children_count != 2
+				|| node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .left_shift,
+					.right_shift, .right_shift_unsigned, .eq, .ne, .lt, .le, .gt, .ge, .logical_and,
+					.logical_or] {
+				return false
+			}
+			for i in 0 .. node.children_count {
+				if !autofree_receiver_builtin_scalar(t.tc.resolve_type(t.a.child(node, i))) {
+					return false
+				}
+			}
+		}
+		.prefix {
+			if node.children_count != 1 || node.op !in [.plus, .minus, .bit_not, .not]
+				|| !autofree_receiver_builtin_scalar(t.tc.resolve_type(t.a.child(node, 0))) {
+				return false
+			}
+		}
+		.block, .return_stmt, .expr_stmt, .field_init, .paren, .if_expr, .match_stmt,
+		.match_branch, .assert_stmt, .ident, .selector, .index {
+		}
+		else { return false }
+	}
+	// A builtin container length cannot carry a reference to its storage, even
+	// though an arbitrary machine-sized integer can encode an address.
+	if node.kind == .selector && node.value == 'len' && node.children_count == 1 {
+		if base := t.autofree_param_projection_type(t.a.child(node, 0), parameter, param_type) {
+			clean := types.unalias_type(base)
+			if clean is types.String || clean is types.Array || clean is types.Map { return true }
+		}
+	}
+	// Reading a scalar array element copies its value, not the array's storage.
+	// Check index expressions too: computing an index can itself retain the receiver.
+	if node.kind == .index && node.children_count == 2
+		&& !index_node_is_range(t.a, node)
+		&& !t.expr_is_overloaded_index_result(id) {
+		if base := t.autofree_param_projection_type(t.a.child(node, 0), parameter, param_type) {
+			clean := types.unalias_type(base)
+			if clean is types.Array {
+				if autofree_receiver_builtin_scalar(clean.elem_type) {
+					return t.autofree_scalar_read(t.a.child(node, 1), parameter, param_type)
+				}
+			} else if clean is types.ArrayFixed {
+				if autofree_receiver_builtin_scalar(clean.elem_type) {
+					return t.autofree_scalar_read(t.a.child(node, 1), parameter, param_type)
+				}
+			}
+		}
+	}
+	if node.kind in [.ident, .selector, .index] {
+		typ := t.autofree_param_projection_type(id, parameter, param_type) or { return false }
+		return escape_type_is_scalar_value(typ) && !escape_scalar_result_can_encode_address(typ)
+	}
+	for i in 0 .. node.children_count {
+		if !t.autofree_scalar_read(t.a.child(node, i), parameter, param_type) {
+			return false
+		}
+	}
+	return true
 }

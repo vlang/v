@@ -122,6 +122,22 @@ scalar fields. Other errors with owned storage need a compatible `clone()`
 method. The checker considers all possible implementations when the concrete
 error type is unknown.
 
+## Temporary method receivers
+
+A fresh owned value used as a method receiver is released after the call when
+the compiler can prove that the method does not retain or return its storage.
+The receiver is evaluated once, before the explicit arguments, and the result
+is saved before releasing the receiver. This includes numeric array reads in
+methods such as `new_num(10).twice()` and an allocating string slice followed
+by the builtin `.split()`.
+
+Named receivers keep their normal scope lifetime. When a method returns an
+independent clone of the receiver or its array field, the temporary can be
+released after the call. The clone stays live until its own scope ends.
+Borrowed views and references into receiver storage keep the receiver alive,
+including references wrapped in options or stored in other values. Unproven
+cases remain conservative.
+
 ## Interop and opt-outs
 
 * `@[manualfree]` on a function, or `manualfree` as a global flag, disables all

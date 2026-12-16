@@ -4763,6 +4763,24 @@ fn (tc &TypeChecker) ownership_subtree_rebinds_parameter(id flat.NodeId, name st
 	return false
 }
 
+// A direct array field returned from a by-value receiver is cloned during
+// body checking. Record its owner before parallel callers are checked.
+fn (tc &TypeChecker) ownership_copies_receiver_array_field(fn_name string, id flat.NodeId, node flat.Node, local_types map[string]Type) bool {
+	if !tc.autofree_mode || node.kind != .selector || node.children_count != 1 { return false }
+	result := tc.fn_ret_types[fn_name] or { return false }
+	if result !is Array { return false }
+	base := tc.a.child_node(&node, 0)
+	if base.kind != .ident { return false }
+	typ := local_types[base.value] or { return false }
+	if typ !is Struct { return false }
+	field := tc.struct_field_type(typ.source_type_id(), node.value) or { return false }
+	if !semantic_types_equal(field, result) { return false }
+	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
+	if !tc.a.node(flat.NodeId(decl.idx)).value.contains('.') { return false }
+	receiver := tc.visible_mutation_fn_param(decl, 0) or { return false }
+	return base.value == receiver.value && tc.ownership_autofree_copies_parameter_storage(fn_name, 0, id, field)
+}
+
 // A returned struct value receiver borrows the caller's fields. Give the result
 // the same independent storage as an aggregate that stores the receiver.
 fn (tc &TypeChecker) ownership_autofree_copies_returned_receiver(fn_name string, id flat.NodeId, typ Type) bool {
@@ -4846,7 +4864,8 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.Nod
 			} else if fn_value := tc.ownership_fn_return_fn_value_from_call(expr_id) {
 				tc.ownership_note_fn_return_fn_value(fn_name, fn_value)
 			}
-			if tc.ownership_prescan_return_copies_mut_array(fn_name, expr_id, param_names, local_types) {
+			if tc.ownership_prescan_return_copies_mut_array(fn_name, expr_id, param_names, local_types)
+				|| tc.ownership_copies_receiver_array_field(fn_name, clean_expr_id, expr_node, local_types) {
 				tc.ownership_state().mark_fn_return_owned(fn_name)
 				tc.ownership_add_fn_return_slot(fn_name, i)
 				continue
@@ -14624,6 +14643,7 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 	}
 	if tc.ownership_expr_is_owned_clone_call(call_id)
 		|| tc.ownership_expr_is_owned_filter_call(call_id)
+		|| tc.ownership_expr_is_owned_split_call(call_id)
 		|| tc.ownership_expr_is_owned_map_call(call_id) {
 		tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
 		return true
@@ -15178,7 +15198,7 @@ fn (mut tc TypeChecker) ownership_expr_is_owned_clone_call(id flat.NodeId) bool 
 pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool {
 	if !tc.valid_node_id(id) { return false }
 	if tc.autofree_mode {
-		if tc.ownership_autofree_array_removal(id) || tc.ownership_fresh_string_conditional(id) {
+		if tc.ownership_autofree_array_removal(id) || tc.ownership_fresh_string_conditional(id) || tc.ownership_expr_is_owned_split_call(id) {
 			return true
 		}
 		name := tc.ownership_call_name(id)
@@ -15663,6 +15683,21 @@ fn (tc &TypeChecker) ownership_map_call_is_owned(call_id flat.NodeId, recv_type 
 		else { return false }
 	}
 	return tc.ownership_default_clone_missing_method(elem_type) == none
+}
+
+// The builtin split returns an independently allocated array of copied strings.
+// Its loop-built return does not satisfy the array-literal freshness prescan.
+// Record the root owner, not only returned element descendants, for autofree.
+fn (tc &TypeChecker) ownership_expr_is_owned_split_call(id flat.NodeId) bool {
+	if !tc.autofree_mode {
+		return false
+	}
+	call_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(call_id) || tc.a.node(call_id).kind != .call {
+		return false
+	}
+	name := tc.resolved_call_name(call_id) or { return false }
+	return name == 'string.split' && tc.ownership_fn_declared_in_builtin(name)
 }
 
 fn (tc &TypeChecker) ownership_type_uses_builtin_filter(recv_type Type) bool {

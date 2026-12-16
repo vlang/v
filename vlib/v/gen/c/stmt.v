@@ -1029,7 +1029,12 @@ fn (mut g FlatGen) take_return_stmt_ownership_drops(node flat.Node, id flat.Node
 	// scope locals, so only add the scope drops it does not name, or they are freed twice.
 	mut combined := []types.OwnershipDropEntry{}
 	for pending in g.pending_return_scope_drops {
-		if !entries.any(it.name == pending.name) {
+		if entries.any(it.name == pending.name) {
+			continue
+		}
+		// Lowering can shift positional scope entries past a sibling branch.
+		// Only supplement the return snapshot with locals still in scope.
+		if _ := g.local_storage_owner(pending.name) {
 			combined << pending
 		}
 	}
