@@ -5,6 +5,7 @@ module http
 
 import io
 import net
+import sync
 import time
 import runtime
 
@@ -43,10 +44,24 @@ const http1_request_head_too_large_response = 'HTTP/1.1 431 Request Header Field
 
 const http1_bad_request_response = 'HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
 
+@[heap]
 pub struct Server {
 mut:
 	state           ServerStatus = .closed
 	listener_opened bool
+	// worker_ch carries accepted connections to the workers. It is created
+	// by listen_and_serve and closed by shutdown, which lets idle workers
+	// finish.
+	worker_ch chan &net.TcpConn
+	// worker_threads runs the workers created by listen_and_serve, so
+	// shutdown can wait for them.
+	worker_threads []thread
+	// active_conns tracks the connections workers are currently serving,
+	// keyed by socket handle, so shutdown can abort them.
+	active_conns map[int]bool
+	// conn_mu protects state, active handles and nonblocking queue pushes
+	// so none can race with shutdown closing the worker channel.
+	conn_mu &sync.Mutex = sync.new_mutex()
 pub mut:
 	addr         string        = ':${default_server_port}'
 	handler      Handler       = DebugHandler{}
@@ -131,12 +146,12 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 	s.listener.set_accept_timeout(s.accept_timeout)
 
 	// Create tcp connection channel
-	ch := chan &net.TcpConn{cap: s.pool_channel_slots}
+	s.worker_ch = chan &net.TcpConn{cap: s.pool_channel_slots}
 	// Create workers
-	mut ws := []thread{cap: s.worker_num}
+	s.worker_threads = []thread{cap: s.worker_num}
 	for wid in 0 .. s.worker_num {
-		ws << new_handler_worker(wid, ch, s.handler, s.max_keep_alive_requests, s.enable_http2,
-			s.max_http1_request_body_size, s.read_header_timeout, head_observer)
+		s.worker_threads << new_handler_worker(wid, s.worker_ch, s.handler, s.max_keep_alive_requests,
+			s.enable_http2, s.max_http1_request_body_size, s.read_header_timeout, head_observer, s)
 	}
 
 	if s.show_startup_message {
@@ -145,11 +160,13 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 	}
 
 	time.sleep(20 * time.millisecond)
+	s.conn_mu.lock()
 	s.state = .running
+	s.conn_mu.unlock()
 	if s.on_running != unsafe { nil } {
 		s.on_running(mut s)
 	}
-	for s.state == .running {
+	for s.status() == .running {
 		mut conn := s.listener.accept_only() or {
 			if err.code() == net.err_timed_out_code {
 				// Skip network timeouts, they are normal
@@ -161,9 +178,35 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 		}
 		conn.set_read_timeout(s.read_timeout)
 		conn.set_write_timeout(s.write_timeout)
-		ch <- conn
+		// Push without ever blocking while holding conn_mu: shutdown takes
+		// the same mutex to close the channel, so a full queue can never
+		// delay it. The state is re-checked under the mutex, so a connection
+		// accepted just before the close is dropped here instead.
+		mut queued := false
+		for {
+			s.conn_mu.lock()
+			if s.state != .running {
+				s.conn_mu.unlock()
+				break
+			}
+			res := s.worker_ch.try_push(conn)
+			s.conn_mu.unlock()
+			if res == .success {
+				queued = true
+				break
+			}
+			if res == .closed {
+				break
+			}
+			// Every worker slot is busy: wait for one to drain the queue.
+			time.sleep(1 * time.millisecond)
+		}
+		if !queued {
+			conn.close() or {}
+			break
+		}
 	}
-	if s.state == .stopped {
+	if s.status() == .stopped {
 		s.close()
 	}
 }
@@ -171,7 +214,9 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 // stop signals the server that it should not respond anymore.
 @[inline]
 pub fn (mut s Server) stop() {
+	s.conn_mu.lock()
 	s.state = .stopped
+	s.conn_mu.unlock()
 	if s.on_stopped != unsafe { nil } {
 		s.on_stopped(mut s)
 	}
@@ -181,7 +226,9 @@ pub fn (mut s Server) stop() {
 // A successfully closed listener is cleared so listen_and_serve can reopen it.
 @[inline]
 pub fn (mut s Server) close() {
+	s.conn_mu.lock()
 	s.state = .closed
+	s.conn_mu.unlock()
 	if s.listener_opened {
 		s.listener.close() or { return }
 		s.listener.sock.handle = -1
@@ -192,9 +239,84 @@ pub fn (mut s Server) close() {
 	}
 }
 
+// shutdown closes the listener, aborts every accepted connection, and waits
+// for the workers to finish, so no request - including one sent on an
+// already-accepted keep-alive connection - is served after it returns.
+// Unlike close, which only closes the listener, a shut down server is fully
+// idle: workers parked in a keep-alive read observe the closed socket and
+// return, queued connections are drained and closed without being served,
+// and idle workers leave on the closed worker channel. Calling shutdown on a
+// server that never listened is safe, and a server can be listened on again
+// afterwards.
+pub fn (mut s Server) shutdown() {
+	s.conn_mu.lock()
+	s.state = .closed
+	// Workers own the descriptors. Wake their reads while holding conn_mu
+	// so no worker can unregister, close and release a handle for reuse.
+	for handle, _ in s.active_conns {
+		net.shutdown(handle)
+	}
+	workers := s.worker_threads
+	s.worker_threads = []thread{}
+	if workers.len > 0 {
+		s.worker_ch.close()
+	}
+	s.conn_mu.unlock()
+	if s.listener_opened {
+		s.listener.close() or {}
+		s.listener.sock.handle = -1
+		s.listener_opened = false
+	}
+	for wt in workers {
+		wt.wait()
+	}
+	if workers.len > 0 {
+		// Workers drain queued connections before leaving; anything left
+		// here was never picked up by a worker.
+		for {
+			conn := <-s.worker_ch or { break }
+			conn.close() or {}
+		}
+	}
+}
+
+// register_conn tracks a connection its worker is about to serve. It returns
+// false once the server is closed: shutdown takes its abort snapshot under
+// the same mutex, so a connection is either registered before the snapshot
+// (and aborted by it) or refused here (and closed by the worker without
+// being served).
+fn (mut s Server) register_conn(conn &net.TcpConn) bool {
+	s.conn_mu.lock()
+	defer {
+		s.conn_mu.unlock()
+	}
+	if s.state != .running {
+		return false
+	}
+	if s.active_conns.len == 0 {
+		s.active_conns = map[int]bool{}
+	}
+	s.active_conns[conn.handle] = true
+	return true
+}
+
+// unregister_conn stops tracking a connection its worker finished serving.
+fn (mut s Server) unregister_conn(handle int) {
+	s.conn_mu.lock()
+	defer {
+		s.conn_mu.unlock()
+	}
+	if handle in s.active_conns {
+		s.active_conns.delete(handle)
+	}
+}
+
 // status indicates whether the server is running, stopped, or closed.
 @[inline]
 pub fn (s &Server) status() ServerStatus {
+	mut mu := s.conn_mu
+	mu.lock()
+	defer { mu.unlock() }
 	return s.state
 }
 
@@ -231,11 +353,12 @@ struct HandlerWorker {
 	max_http1_request_body_size int
 	read_header_timeout         time.Duration
 	head_observer               fn (string) = unsafe { nil }
+	server                      &Server
 pub mut:
 	handler Handler
 }
 
-fn new_handler_worker(wid int, ch chan &net.TcpConn, handler Handler, max_keep_alive_requests int, enable_http2 bool, max_http1_request_body_size int, read_header_timeout time.Duration, head_observer fn (string)) thread {
+fn new_handler_worker(wid int, ch chan &net.TcpConn, handler Handler, max_keep_alive_requests int, enable_http2 bool, max_http1_request_body_size int, read_header_timeout time.Duration, head_observer fn (string), server &Server) thread {
 	mut w := &HandlerWorker{
 		id:                          wid
 		ch:                          ch
@@ -245,6 +368,7 @@ fn new_handler_worker(wid int, ch chan &net.TcpConn, handler Handler, max_keep_a
 		max_http1_request_body_size: max_http1_request_body_size
 		read_header_timeout:         read_header_timeout
 		head_observer:               head_observer
+		server:                      server
 	}
 	return spawn w.process_requests()
 }
@@ -262,11 +386,22 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 		eprintln('set_sock() failed: ${err}')
 		return
 	}
+	if !w.server.register_conn(&conn) {
+		// The server was shut down after this connection was queued: close
+		// it without serving it.
+		conn.close() or {}
+		return
+	}
 	defer {
-		conn.close() or { eprintln('close() failed: ${err}') }
+		w.server.unregister_conn(conn.handle)
+		conn.close() or {}
 	}
 
-	mut reader := io.new_buffered_reader(reader: &conn)
+	mut reader := $if windows {
+		io.new_buffered_reader(reader: &ServerSocketReader{ server: w.server, conn: &conn })
+	} $else {
+		io.new_buffered_reader(reader: &conn)
+	}
 	defer {
 		unsafe {
 			reader.free()

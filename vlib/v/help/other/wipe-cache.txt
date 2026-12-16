@@ -12,5 +12,7 @@ Options:
       --vcache    Wipe only the V module/object cache (VCACHE or ~/.vmodules/.cache).
       --vtmp      Wipe only the V temporary folder (VTMP).
       --v3cache   Wipe only the V3 module and object caches (V3CACHE).
+      --no-mcp    Do not stop running V processes before wiping caches.
+      --kill-mcp  Stop them without asking. The default answer is no.
   -h, --help      Display this help message.
 

@@ -5,7 +5,7 @@ import os
 fn file_meta_root() string {
 	root := os.join_path(os.vtmp_dir(), 'os_file_meta_tests_${os.getpid()}')
 	os.rmdir_all(root) or {}
-	os.mkdir_all(root) or { panic(err) }
+	os.mkdir(root) or { panic(err) }
 	return root
 }
 
@@ -60,8 +60,10 @@ fn test_walk_ext_finds_matching_files_recursively() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	deep := os.join_path(root, 'nested', 'deeper')
-	os.mkdir_all(deep) or { panic(err) }
+	nested := os.join_path(root, 'nested')
+	deep := os.join_path(nested, 'deeper')
+	os.mkdir(nested)!
+	os.mkdir(deep)!
 	os.write_file(os.join_path(root, 'top.v'), 'a')!
 	os.write_file(os.join_path(root, 'top.txt'), 'b')!
 	os.write_file(os.join_path(deep, 'deep.v'), 'c')!
@@ -91,7 +93,8 @@ fn test_cp_all_copies_a_tree_and_rejects_a_missing_source() {
 	}
 	src := os.join_path(root, 'src')
 	src_sub := os.join_path(src, 'sub')
-	os.mkdir_all(src_sub) or { panic(err) }
+	os.mkdir(src)!
+	os.mkdir(src_sub)!
 	os.write_file(os.join_path(src, 'x.txt'), 'X')!
 	os.write_file(os.join_path(src_sub, 'y.txt'), 'Y')!
 
@@ -112,11 +115,8 @@ fn test_cp_all_copies_a_tree_and_rejects_a_missing_source() {
 }
 
 // If a child copy fails, cleanup can also fail because the destination already
-// contains files. Report the copy error, not that secondary cleanup error.
+// contains files. Preserve the original copy error.
 fn test_cp_all_preserves_child_error_when_destination_is_nonempty() {
-	$if windows {
-		return
-	}
 	root := file_meta_root()
 	defer {
 		os.rmdir_all(root) or {}
@@ -125,22 +125,20 @@ fn test_cp_all_preserves_child_error_when_destination_is_nonempty() {
 	dst := os.join_path(root, 'dst')
 	src_child := os.join_path(src, 'child')
 	dst_child := os.join_path(dst, 'child')
-	os.mkdir_all(src_child) or { panic(err) }
-	os.mkdir_all(dst_child) or { panic(err) }
+	os.mkdir(src)!
+	os.mkdir(src_child)!
+	os.mkdir(dst)!
+	os.mkdir(dst_child)!
 	os.write_file(os.join_path(dst_child, 'sentinel.txt'), 'retained') or { panic(err) }
-	// A dangling source entry fails while copying child. The populated
-	// destination child makes the outer cleanup rmdir fail with ENOTEMPTY.
-	os.symlink(os.join_path(src_child, 'missing.txt'), os.join_path(src_child, 'dangling')) or {
-		panic(err)
-	}
-	os.cp_all(src, dst, true) or {
-		// Recursive copies build child paths from the resolved parent directory.
-		missing := os.join_path(os.real_path(src_child), 'dangling')
-		assert err.msg() == "Source path doesn't exist: ${missing}", err.msg()
+	// A file conflict stops the child copy. The populated destination
+	// child makes the outer directory cleanup fail as well.
+	os.write_file(os.join_path(src_child, 'sentinel.txt'), 'replacement')!
+	os.cp_all(src, dst, false) or {
+		assert err.msg() == 'Destination file path already exist', err.msg()
 		assert os.read_file(os.join_path(dst_child, 'sentinel.txt'))! == 'retained'
 		return
 	}
-	assert false, 'a copy of a dangling symlink should fail'
+	assert false, 'an existing file should prevent copying without overwrite'
 }
 
 fn test_mv_by_cp_moves_files_and_folders() {
@@ -149,7 +147,7 @@ fn test_mv_by_cp_moves_files_and_folders() {
 		os.rmdir_all(root) or {}
 	}
 	src := os.join_path(root, 'mvdir')
-	os.mkdir_all(src) or { panic(err) }
+	os.mkdir(src)!
 	os.write_file(os.join_path(src, 'z.txt'), 'Z')!
 
 	dst := os.join_path(root, 'moved')
@@ -210,4 +208,66 @@ fn test_disk_usage_total_matches_df() {
 	total := os.disk_usage(dir)!.total
 	diff := if total > df_total { total - df_total } else { df_total - total }
 	assert diff * 100 <= df_total, 'disk_usage total ${total} vs df ${df_total}'
+}
+
+fn test_utime_directory() {
+	dir := os.join_path(os.vtmp_dir(), 'utime_directory_${os.getpid()}')
+	os.mkdir(dir)!
+	defer {
+		os.rmdir_all(dir) or { panic(err) }
+	}
+	child := os.join_path(dir, 'child.txt')
+	os.write_file(child, 'keep the directory contents')!
+	atime := i64(2_147_483_648)
+	mtime := i64(2_306_102_494)
+	os.utime(dir, atime, mtime)!
+	assert os.file_last_mod_unix(dir) == mtime
+	$if !windows {
+		assert (os.stat(dir)!).atime == atime
+	}
+	assert os.read_file(child)! == 'keep the directory contents'
+	os.utime(dir, atime, 1_704_067_200)!
+	assert os.file_last_mod_unix(dir) == 1_704_067_200
+}
+
+fn test_utime_unicode_file_and_directory() {
+	dir := os.join_path(os.vtmp_dir(), 'utime_世界_${os.getpid()}')
+	os.mkdir(dir)!
+	defer {
+		os.rmdir_all(dir) or { panic(err) }
+	}
+	file := os.join_path(dir, 'étoile.txt')
+	os.write_file(file, 'contents')!
+	mtime := i64(2_306_102_494)
+	os.utime(file, 1_704_067_200, mtime)!
+	assert os.file_last_mod_unix(file) == mtime
+	assert os.read_file(file)! == 'contents'
+	os.utime(dir, 1_704_067_200, mtime)!
+	assert os.file_last_mod_unix(dir) == mtime
+}
+
+fn test_utime_missing_path() {
+	missing := os.join_path(os.vtmp_dir(), 'utime_missing_${os.getpid()}', 'file.txt')
+	assert !os.exists(missing)
+	if _ := os.utime(missing, 1_704_067_200, 1_704_067_200) {
+		assert false, 'utime must not create a missing file'
+	} else {
+		assert os.is_not_exist(err)
+	}
+	assert !os.exists(missing)
+}
+
+fn test_data_dir() {
+	d := os.data_dir()
+	assert d.len > 0
+}
+
+fn test_state_dir() {
+	d := os.state_dir()
+	assert d.len > 0
+}
+
+fn test_local_bin_dir() {
+	d := os.local_bin_dir()
+	assert d.len > 0
 }

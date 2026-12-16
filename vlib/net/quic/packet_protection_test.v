@@ -1,6 +1,5 @@
 module quic
 
-import crypto.rand
 import encoding.hex
 
 // quiche_client_initial_capture is the raw bytes of the very first UDP
@@ -17,6 +16,7 @@ import encoding.hex
 // packet_protection.v/header_protection.v a REAL independent-implementation
 // packet to decrypt, not just a self-round-trip.
 const quiche_client_initial_capture = 'cd0000000110a38666b5dd3bb8eb36857f2e457adaf214d7af43d3ec88a36d745b07a58c8cd29bffa3158400412083db96d220e31b0a0c77efaee5a1d1f6fa78f754c7dae50bb0c2313b2d69a6ccb42f63137431eb6d044cbcb845170e42e1c34c3d311c155ab7b0e19cc7e5b2ed5d984bb6e161ca1c898e3594d9faf092ab6214d834c0ba075a08a6854eae840f6468bdaea98ca99758c40ea933ae2cbed77cdff84a02e5648260758dcbfcb4c1f6f42345404cc893808ecd003ccf8152877a4051fe8f88f3a9f308c7b2cc0854427f1a8ed9c704840452f31d7d1dd8a2dbcd3a8f4bb51954871f69fecda9a3aee950c3345a26a3f29efb495784d487a6bbfd1264acb114820f4870e2c5149b7682d102da2daff0dbb751231f7d30c8f65ce4694c9b169a07c9975fd8ff86d9d33f204bc51eea14ea60b635399269db1ed37f7476dd6ed9a54448402c5a98a0240000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000'
+const quiche_client_initial_bytes = hex.decode(quiche_client_initial_capture)!
 
 // RFC 9001 Appendix A.1 vectors, same values already used directly against
 // hkdf_expand_label in initial_secrets_test.v -- duplicated here (rather than
@@ -56,7 +56,7 @@ const real_capture_client_hello = '010001070303aae46c569ed2c383818039c15f2b9b213
 // this checks containment of the known-good bytes within the decrypted
 // payload rather than re-implementing frame parsing here.
 fn test_packet_protection_decrypts_real_quiche_client_initial_capture() {
-	raw := hex.decode(quiche_client_initial_capture)!
+	raw := quiche_client_initial_bytes
 
 	long_header, header_len := parse_long_header(raw)!
 	assert long_header.typ == .initial
@@ -90,7 +90,7 @@ fn test_packet_protection_decrypts_real_quiche_client_initial_capture() {
 // plaintext) -- the plan's explicitly requested negative test, run against
 // genuine captured bytes rather than self-crafted ones.
 fn test_packet_protection_real_capture_rejects_tampered_payload() {
-	raw := hex.decode(quiche_client_initial_capture)!
+	raw := quiche_client_initial_bytes
 	long_header, header_len := parse_long_header(raw)!
 	// Trim to exactly this one packet's own bytes -- see the sibling
 	// positive-path test's comment for why the full 1200-byte UDP datagram
@@ -106,35 +106,37 @@ fn test_packet_protection_real_capture_rejects_tampered_payload() {
 	assert false, 'expected AEAD authentication to fail on tampered ciphertext'
 }
 
-// test_derive_packet_protection_keys_matches_rfc9001_initial_vectors chains
-// derive_initial_secrets (already vector-tested in initial_secrets_test.v)
-// into derive_packet_protection_keys and checks the result against the SAME
-// RFC 9001 Appendix A.1 vectors that file already validates directly against
-// hkdf_expand_label -- confirming this Phase 3 function is just correctly
-// wiring three already-proven-correct derivations together, not scope creep
-// re-deriving anything new.
-fn test_derive_packet_protection_keys_matches_rfc9001_initial_vectors() {
-	client_dcid := hex.decode(rfc9001_client_dcid)!
-	secrets := derive_initial_secrets(client_dcid)!
+const packet_test_payload = []u8{len: 50, init: u8(index)}
 
-	client_keys := derive_packet_protection_keys(secrets.client)!
+const packet_test_initial_header = QuicLongHeader{
+	dcid:    hex.decode(rfc9001_client_dcid)!
+	scid:    hex.decode('0102030405060708')!
+	typ:     .initial
+	version: quic_v1
+}
+
+const packet_test_secrets = derive_initial_secrets(packet_test_initial_header.dcid)!
+const packet_test_client_keys = derive_packet_protection_keys(packet_test_secrets.client)!
+const packet_test_server_keys = derive_packet_protection_keys(packet_test_secrets.server)!
+
+// Check the keys used by the synthetic packet tests against RFC 9001 Appendix A.1.
+fn test_derive_packet_protection_keys_matches_rfc9001_initial_vectors() {
+	client_keys := packet_test_client_keys
 	assert client_keys.key == hex.decode(rfc9001_client_quic_key)!
 	assert client_keys.iv == hex.decode(rfc9001_client_quic_iv)!
 	assert client_keys.hp == hex.decode(rfc9001_client_quic_hp)!
 
-	server_keys := derive_packet_protection_keys(secrets.server)!
+	server_keys := packet_test_server_keys
 	assert server_keys.key == hex.decode(rfc9001_server_quic_key)!
 	assert server_keys.iv == hex.decode(rfc9001_server_quic_iv)!
 	assert server_keys.hp == hex.decode(rfc9001_server_quic_hp)!
 }
 
-fn truncate_packet_number(full_pn u64, pn_length int) []u8 {
-	mut out := []u8{len: pn_length}
+fn append_packet_number(mut header []u8, full_pn u64, pn_length int) {
 	for i in 0 .. pn_length {
 		shift := u32((pn_length - 1 - i) * 8)
-		out[i] = u8(full_pn >> shift)
+		header << u8(full_pn >> shift)
 	}
-	return out
 }
 
 fn contains_subslice(haystack []u8, needle []u8) bool {
@@ -160,37 +162,30 @@ fn contains_subslice(haystack []u8, needle []u8) bool {
 }
 
 fn test_protect_packet_then_unprotect_packet_round_trips_long_header_all_pn_lengths() {
-	secret := rand.bytes(32)!
-	keys := derive_packet_protection_keys(secret)!
-	dcid := rand.bytes(8)!
-	scid := rand.bytes(8)!
-	payload := rand.bytes(50)!
+	keys := packet_test_client_keys
+	payload := packet_test_payload
 
 	// (pn_length, packet_number) pairs, each packet number sized to fit
 	// exactly within its paired encoded length so the round trip's decoded
 	// value (with largest_pn: none, i.e. "first packet in this space") is
 	// exactly recoverable without truncation ambiguity.
-	cases := [[u64(1), u64(200)], [u64(2), u64(50000)], [u64(3), u64(12_000_000)],
-		[u64(4), u64(3_000_000_000)]]
+	cases := [[u64(1), 200]!, [u64(2), 50000]!, [u64(3), 12_000_000]!, [u64(4), 3_000_000_000]!]!
 
 	for c in cases {
 		pn_length := int(c[0])
 		packet_number := c[1]
 
 		h := QuicLongHeader{
-			typ:     .initial
-			version: quic_v1
-			dcid:    dcid
-			scid:    scid
-			token:   []u8{}
-			length:  u64(pn_length) + u64(payload.len) + 16 // + AEAD tag
+			...packet_test_initial_header
+			length: u64(pn_length) + u64(payload.len) + 16 // + AEAD tag
 		}
 		mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-		header << truncate_packet_number(packet_number, pn_length)
+		append_packet_number(mut header, packet_number, pn_length)
 		pn_offset := header.len - pn_length
 
 		mut packet := protect_packet(header, .long, packet_number, pn_length, payload, keys)!
 		unprotected := unprotect_packet(mut packet, pn_offset, .long, keys, none)!
+		assert unprotected.header == header
 		assert unprotected.packet_number == packet_number
 		assert unprotected.payload == payload
 	}
@@ -203,9 +198,9 @@ fn test_encrypt_packet_payload_rejects_iv_shorter_than_a_packet_number() {
 	// packet_protection_nonce index out of bounds trying to XOR a full
 	// 8-byte packet number into fewer than 8 bytes of IV.
 	keys := QuicPacketProtectionKeys{
-		key: rand.bytes(16)!
-		iv:  rand.bytes(4)!
-		hp:  rand.bytes(16)!
+		key: []u8{len: 16}
+		iv:  []u8{len: 4}
+		hp:  []u8{len: 16}
 	}
 	encrypt_packet_payload(keys, 1, []u8{len: 8}, []u8{len: 10}) or {
 		assert err.msg().contains('IV')
@@ -215,44 +210,41 @@ fn test_encrypt_packet_payload_rejects_iv_shorter_than_a_packet_number() {
 }
 
 fn test_protect_packet_then_unprotect_packet_round_trips_short_header() {
-	secret := rand.bytes(32)!
-	keys := derive_packet_protection_keys(secret)!
-	dcid := rand.bytes(8)!
-	payload := rand.bytes(40)!
+	keys := packet_test_server_keys
+	payload := packet_test_payload[..40]
 	pn_length := 2
 	packet_number := u64(12345)
 
-	mut header := []u8{}
+	mut header := []u8{cap: 1 + packet_test_initial_header.dcid.len + pn_length}
 	header << u8(0x40 | (pn_length - 1))
-	header << dcid
-	header << truncate_packet_number(packet_number, pn_length)
+	header << packet_test_initial_header.dcid
+	append_packet_number(mut header, packet_number, pn_length)
 	pn_offset := header.len - pn_length
 
 	mut packet := protect_packet(header, .short, packet_number, pn_length, payload, keys)!
+	// Independently computed with Node.js AES-128-GCM and AES-128-ECB using the
+	// RFC 9001 A.1 server keys, packet number 12345 and payload bytes 0 through 39.
+	expected := hex.decode('5e8394c8f03e515708ff338aa3b1854e1190b17d1a67e07fbe418c1a3dfbb24a573c' +
+		'aa9532e21682dcafdad3539b037eaf128df64b4604e845224bbf7b15082151d4c1')!
+	assert packet == expected
 	unprotected := unprotect_packet(mut packet, pn_offset, .short, keys, none)!
+	assert unprotected.header == header
 	assert unprotected.packet_number == packet_number
 	assert unprotected.payload == payload
 }
 
 fn test_unprotect_packet_rejects_tampered_ciphertext() {
-	secret := rand.bytes(32)!
-	keys := derive_packet_protection_keys(secret)!
-	dcid := rand.bytes(8)!
-	scid := rand.bytes(8)!
-	payload := rand.bytes(50)!
+	keys := packet_test_client_keys
+	payload := packet_test_payload
 	pn_length := 2
 	packet_number := u64(7)
 
 	h := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    dcid
-		scid:    scid
-		token:   []u8{}
-		length:  u64(pn_length) + u64(payload.len) + 16
+		...packet_test_initial_header
+		length: u64(pn_length) + u64(payload.len) + 16
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-	header << truncate_packet_number(packet_number, pn_length)
+	append_packet_number(mut header, packet_number, pn_length)
 	pn_offset := header.len - pn_length
 
 	mut packet := protect_packet(header, .long, packet_number, pn_length, payload, keys)!
@@ -263,34 +255,202 @@ fn test_unprotect_packet_rejects_tampered_ciphertext() {
 }
 
 fn test_unprotect_packet_rejects_wrong_direction_keys() {
-	secret := rand.bytes(32)!
-	client_keys := derive_packet_protection_keys(secret)!
-	// A different random secret stands in for the OTHER side's traffic
-	// secret -- client and server secrets are always distinct PRKs (see
-	// tls13_keyschedule.v), so using the wrong side's keys must fail closed,
-	// not silently decrypt with the wrong material.
-	other_secret := rand.bytes(32)!
-	wrong_keys := derive_packet_protection_keys(other_secret)!
-
-	dcid := rand.bytes(8)!
-	scid := rand.bytes(8)!
-	payload := rand.bytes(50)!
+	client_keys := packet_test_client_keys
+	wrong_keys := packet_test_server_keys
+	payload := packet_test_payload
 	pn_length := 2
 	packet_number := u64(9)
 
 	h := QuicLongHeader{
-		typ:     .initial
-		version: quic_v1
-		dcid:    dcid
-		scid:    scid
-		token:   []u8{}
-		length:  u64(pn_length) + u64(payload.len) + 16
+		...packet_test_initial_header
+		length: u64(pn_length) + u64(payload.len) + 16
 	}
 	mut header := encode_long_header(h, 0, u8(pn_length - 1))!
-	header << truncate_packet_number(packet_number, pn_length)
+	append_packet_number(mut header, packet_number, pn_length)
 	pn_offset := header.len - pn_length
 
 	mut packet := protect_packet(header, .long, packet_number, pn_length, payload, client_keys)!
 	unprotect_packet(mut packet, pn_offset, .long, wrong_keys, none) or { return }
 	assert false, 'expected decryption with the wrong direction keys to fail'
+}
+
+// RFC 9001 Appendix A.1 test inputs.
+const client_hp_key = hex.decode('9f50449e04a0e810283a1e9933adedd2')!
+const server_hp_key = hex.decode('c206b8d9b9f0f37644430b490eeaa314')!
+const test_dcid = hex.decode('8394c8f03e515708')!
+
+// Initial with no reserved bits and a one-byte packet number.
+const long_header_prefix = [u8(0xc0), 0xaa, 0xbb, 0xcc, 0xdd]
+const long_header_packet = make_long_header_packet()
+
+fn make_long_header_packet() []u8 {
+	payload := []u8{len: 32, init: 0x11}
+	mut packet := []u8{cap: long_header_prefix.len + 1 + payload.len}
+	packet << long_header_prefix
+	packet << u8(0x99)
+	packet << payload
+	return packet
+}
+
+fn test_protect_header_then_unprotect_header_round_trips_long_header_all_pn_lengths() {
+	header_bytes := [u8(0xde), 0xad, 0xbe, 0xef] // stand-in for the version/dcid/scid/length bytes
+	// The sample is sixteen 0x43 bytes for every packet number length.
+	// Expected protected bytes were calculated independently with OpenSSL AES-128-ECB.
+	payload := []u8{len: 32, init: 0x43}
+	protected_pn := [u8(0xc7), 0xb8, 0x21, 0xfb]!
+	mut packet := []u8{cap: 1 + header_bytes.len + 4 + payload.len}
+	mut original := []u8{cap: packet.cap}
+	for pn_length in 1 .. 5 {
+		packet.clear()
+		packet << u8(0xc0 | (pn_length - 1)) // long header, Initial type; low bits carry pn_length-1
+		packet << header_bytes
+		pn_offset := packet.len
+		for i in 0 .. pn_length {
+			packet << u8(0x10 + i) // arbitrary plaintext packet-number bytes
+		}
+		packet << payload // stand-in AEAD ciphertext (>= 4+16 bytes past pn_offset)
+		original.clear()
+		original << packet
+
+		protect_header(mut packet, pn_offset, pn_length, client_hp_key, .long)!
+		assert packet[0] == original[0] ^ 0x0e
+		assert packet[1..pn_offset] == header_bytes
+		assert packet[pn_offset + pn_length..] == payload
+		for i in 0 .. pn_length {
+			assert packet[pn_offset + i] == protected_pn[i]
+		}
+		recovered_pn_length := unprotect_header(mut packet, pn_offset, client_hp_key, .long)!
+		assert recovered_pn_length == pn_length
+		assert packet == original
+	}
+}
+
+fn test_protect_header_then_unprotect_header_round_trips_short_header_all_pn_lengths() {
+	// The sample is sixteen 0x79 bytes for every packet number length.
+	// Expected protected bytes were calculated independently with OpenSSL AES-128-ECB.
+	payload := []u8{len: 32, init: 0x79}
+	protected_pn := [u8(0x22), 0xb9, 0xb4, 0x8a]!
+	mut packet := []u8{cap: 1 + test_dcid.len + 4 + payload.len}
+	mut original := []u8{cap: packet.cap}
+	for pn_length in 1 .. 5 {
+		packet.clear()
+		packet << u8(0x40 | (pn_length - 1)) // short header; fixed bit set, form bit clear
+		packet << test_dcid
+		pn_offset := packet.len
+		for i in 0 .. pn_length {
+			packet << u8(0x20 + i)
+		}
+		packet << payload
+		original.clear()
+		original << packet
+
+		protect_header(mut packet, pn_offset, pn_length, server_hp_key, .short)!
+		assert packet[0] == original[0] ^ 0x1a
+		assert packet[1..pn_offset] == test_dcid
+		assert packet[pn_offset + pn_length..] == payload
+		for i in 0 .. pn_length {
+			assert packet[pn_offset + i] == protected_pn[i]
+		}
+		recovered_pn_length := unprotect_header(mut packet, pn_offset, server_hp_key, .short)!
+		assert recovered_pn_length == pn_length
+		assert packet == original
+	}
+}
+
+fn test_protect_header_only_touches_declared_bits() {
+	// Header protection for a long header must only ever touch the low 4
+	// bits of the first byte (reserved + pn-length) -- never the header
+	// form, fixed, or long-header-type bits (top 4 bits), which are always
+	// sent in the clear.
+	mut packet := long_header_packet.clone()
+	pn_offset := long_header_prefix.len
+
+	protect_header(mut packet, pn_offset, 1, client_hp_key, .long)!
+	assert packet[0] & 0xf0 == 0xc0
+}
+
+fn test_protect_header_rejects_invalid_pn_length() {
+	mut packet := []u8{len: 64}
+	protect_header(mut packet, 5, 0, client_hp_key, .long) or {
+		assert err.msg().contains('invalid packet number length')
+		return
+	}
+	assert false, 'expected an error for pn_length 0'
+}
+
+fn test_protect_header_rejects_pn_length_over_four() {
+	mut packet := []u8{len: 64}
+	protect_header(mut packet, 5, 5, client_hp_key, .long) or {
+		assert err.msg().contains('invalid packet number length')
+		return
+	}
+	assert false, 'expected an error for pn_length 5'
+}
+
+fn test_protect_header_rejects_packet_too_short_to_sample() {
+	// pn_offset=5, pn_length=2, but only 10 bytes total: not enough room for
+	// the mandatory 4+16-byte sample window past pn_offset.
+	mut packet := []u8{len: 10}
+	protect_header(mut packet, 5, 2, client_hp_key, .long) or {
+		assert err.msg().contains('too short')
+		return
+	}
+	assert false, 'expected an error for a too-short packet'
+}
+
+fn test_unprotect_header_rejects_packet_too_short_to_sample() {
+	mut packet := []u8{len: 10}
+	unprotect_header(mut packet, 5, client_hp_key, .long) or {
+		assert err.msg().contains('too short')
+		return
+	}
+	assert false, 'expected an error for a too-short packet'
+}
+
+fn test_unprotect_header_rejects_non_zero_reserved_bits_long_header() {
+	mut packet := long_header_packet.clone()
+	pn_offset := long_header_prefix.len
+
+	protect_header(mut packet, pn_offset, 1, client_hp_key, .long)!
+	// Flip one of the two reserved-bit positions (0x0c) directly on the
+	// still-protected byte -- XOR commutes, so this has the same effect as
+	// if the ORIGINAL plaintext packet had carried a non-zero reserved bit
+	// (RFC 9000 §17.2 requires senders always zero these; a receiver seeing
+	// a non-zero value after unmasking must treat it as PROTOCOL_VIOLATION,
+	// not accept the packet).
+	packet[0] ^= 0x04
+
+	unprotect_header(mut packet, pn_offset, client_hp_key, .long) or {
+		assert err.msg().contains('reserved bits')
+		return
+	}
+	assert false, 'expected non-zero reserved bits to be rejected'
+}
+
+fn test_unprotect_header_rejects_non_zero_reserved_bits_short_header() {
+	mut packet := []u8{cap: 1 + test_dcid.len + 1 + 32}
+	packet << u8(0x40) // short header, reserved=00, key_phase=0, pn_length_bits=0
+	packet << test_dcid
+	pn_offset := packet.len
+	packet << u8(0x22)
+	payload := []u8{len: 32, init: 0x33}
+	packet << payload
+
+	protect_header(mut packet, pn_offset, 1, server_hp_key, .short)!
+	packet[0] ^= 0x08 // one of the short-header reserved bits (0x18)
+
+	unprotect_header(mut packet, pn_offset, server_hp_key, .short) or {
+		assert err.msg().contains('reserved bits')
+		return
+	}
+	assert false, 'expected non-zero reserved bits to be rejected'
+}
+
+fn test_header_protection_mask_rejects_wrong_key_length() {
+	mut packet := []u8{len: 64}
+	protect_header(mut packet, 0, 1, []u8{len: 32}, .long) or {
+		assert err.msg().contains('16 bytes')
+		return
+	}
+	assert false, 'expected an error for a non-16-byte header protection key'
 }

@@ -367,3 +367,26 @@ pub const second_value = 2
 	values := doc.generate(mod_dir, true, true, .cross, 'first_value', 'second_value')!
 	assert values.contents['Constants'].children[0].content.contains('second_value')
 }
+
+fn test_bodyless_functions_and_methods() {
+	dir := os.join_path(os.vtmp_dir(), 'vdoc_bodyless_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	os.write_file(os.join_path(dir, 'sample.c.v'), 'module sample
+
+pub struct Demo {}
+
+pub fn (d Demo) view(x int) string // method
+fn C.external(int) int
+pub fn external(y int) string')!
+	d := doc.generate(dir, false, true, .auto, 'Demo.view', 'external')!
+	method := d.contents['Demo']!.children.first()
+	assert method.name == 'view'
+	assert method.return_type == 'string'
+	assert method.content == 'pub fn (d Demo) view(x int) string'
+	external := d.contents['external']!
+	assert external.return_type == 'string'
+	assert external.content == 'pub fn external(y int) string'
+	all := doc.generate(dir, false, true, .auto)!
+	assert all.contents.len == 2
+}

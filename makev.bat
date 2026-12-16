@@ -363,7 +363,9 @@ if !ERRORLEVEL! NEQ 0 goto :compile_error
 goto :success
 
 :download_tcc
-if exist "%tcc_dir%" (
+REM Update only a checkout of its own. Without a .git there, git pull would search
+REM upward and run in the V repository, and TCC would never be cloned.
+if exist "%tcc_dir%\.git" (
 	pushd "%tcc_dir%"
 	if !ERRORLEVEL! NEQ 0 exit /b !ERRORLEVEL!
 	echo Updating TCC
@@ -377,6 +379,15 @@ if exist "%tcc_dir%" (
 	)
 	popd
 ) else (
+	REM Like GNUmakefile's fresh_tcc: a folder that is not a checkout is replaced.
+	if exist "%tcc_dir%" (
+		echo  ^> "%tcc_dir%" is not a git checkout, removing it
+		rmdir /s /q "%tcc_dir%"
+		if exist "%tcc_dir%" (
+			echo  ^> Could not remove "%tcc_dir%"
+			exit /b 1
+		)
+	)
 	call :bootstrap_tcc
 	if !ERRORLEVEL! NEQ 0 exit /b !ERRORLEVEL!
 )
