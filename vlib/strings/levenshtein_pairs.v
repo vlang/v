@@ -112,7 +112,8 @@ fn lev_pairs_batch(words []string, mut result []int) {
 			}
 			for j in start + 1 .. patterns.len {
 				t := patterns[j].index
-				d := lev_pair_short(words[t], masks, last)
+				mut d := [32]int{}
+				lev_pair_short(words[t], masks, last, mut d)
 				for i in start .. min2(j, stop) {
 					result[lev_pair_index(words.len, patterns[i].index, t)] = d[i - start]
 				}
@@ -165,7 +166,8 @@ fn lev_pairs_batch(words []string, mut result []int) {
 		for j in start + 1 .. patterns.len {
 			t := patterns[j].index
 			active := patterns[min2(j, stop) - 1].blocks
-			d := lev_pair_lanes(words[t], ids, masks, blocks, active, last)
+			mut d := [8]int{}
+			lev_pair_lanes(words[t], ids, masks, blocks, active, last, mut d)
 			for i in start .. min2(j, stop) {
 				a := patterns[i].index
 				result[lev_pair_index(words.len, a, t)] = d[i - start]
@@ -193,7 +195,7 @@ fn lev_pair_step(p u64, m u64, e u64, plus u64, minus u64) (u64, u64, u64, u64) 
 // Myers' vertical differences start at +1. Past the last pattern byte,
 // zero equality bits act like a suffix of symbols absent from the text.
 @[direct_array_access; ignore_overflow; noinline]
-fn lev_pair_lanes(text string, ids [256]int, masks [][8]u64, stride int, blocks int, last [16][8]u64) [8]int {
+fn lev_pair_lanes(text string, ids [256]int, masks [][8]u64, stride int, blocks int, last [16][8]u64, mut out [8]int) {
 	mut pos := [16][8]u64{init: [8]u64{init: ~u64(0)}}
 	mut neg := [16][8]u64{}
 	// Advance three columns together, reusing the block while it is in registers.
@@ -233,7 +235,6 @@ fn lev_pair_lanes(text string, ids [256]int, masks [][8]u64, stride int, blocks 
 	}
 	// The top cell costs text.len. Sum the vertical differences down to
 	// each actual pattern length, excluding padding from shorter lanes.
-	mut out := [8]int{}
 	for k in 0 .. blocks {
 		for lane in 0 .. 8 {
 			mask := last[k][lane]
@@ -243,11 +244,10 @@ fn lev_pair_lanes(text string, ids [256]int, masks [][8]u64, stride int, blocks 
 	for lane in 0 .. 8 {
 		out[lane] += text.len
 	}
-	return out
 }
 
 @[direct_array_access; ignore_overflow; noinline]
-fn lev_pair_short(text string, masks [][32]u64, last [32]u64) [32]int {
+fn lev_pair_short(text string, masks [][32]u64, last [32]u64, mut dist [32]int) {
 
 	// A single block needs no carry between rows.
 	mut p := [32]u64{init: ~u64(0)}
@@ -262,9 +262,7 @@ fn lev_pair_short(text string, masks [][32]u64, last [32]u64) [32]int {
 			m[i] = ~s & x
 		}
 	}
-	mut dist := [32]int{}
 	for i in 0 .. 32 {
 		dist[i] = text.len + (bits.ones_count_64(p[i] & last[i]) - bits.ones_count_64(m[i] & last[i]))
 	}
-	return dist
 }
