@@ -200,14 +200,18 @@ mut:
 }
 
 fn frame(typ u8, flags u8, stream u32, payload []u8) []u8 {
-	mut out := []u8{}
-	http2.write_frame_header(mut out, payload.len, typ, flags, stream)
-	out << payload
+	mut out := []u8{cap: http2.frame_header_len + payload.len}
+	append_frame(mut out, typ, flags, stream, payload)
 	return out
 }
 
+fn append_frame(mut out []u8, typ u8, flags u8, stream u32, payload []u8) {
+	http2.write_frame_header(mut out, payload.len, typ, flags, stream)
+	out << payload
+}
+
 fn settings(params [][]u32) []u8 {
-	mut p := []u8{}
+	mut p := []u8{cap: 6 * params.len}
 	for kv in params {
 		p << u8(kv[0] >> 8)
 		p << u8(kv[0])
@@ -572,7 +576,7 @@ fn test_parallel_uploads_finish() {
 	mut open := []u8{}
 	for k in 0 .. n {
 		id := u32(2 * k + 1)
-		open << frame(http2.frame_headers, http2.flag_end_headers, id, u.cl.block([
+		append_frame(mut open, http2.frame_headers, http2.flag_end_headers, id, u.cl.block([
 			':method: POST',
 			':scheme: http',
 			':path: /echo',
@@ -582,8 +586,9 @@ fn test_parallel_uploads_finish() {
 		u.win[id] = u.init_win
 	}
 	feed(mut w, mut c, open)
+	mut round := []u8{cap: n * (http2.frame_header_len + http2.default_frame_size)}
 	for _ in 0 .. 10000 {
-		mut round := []u8{}
+		round.clear()
 		for k in 0 .. n {
 			id := u32(2 * k + 1)
 			mut amount := i64(size - sent[k])
@@ -596,7 +601,11 @@ fn test_parallel_uploads_finish() {
 				continue
 			}
 			end := sent[k] + int(amount) == size
-			round << frame(http2.frame_data, if end { http2.flag_end_stream } else { u8(0) }, id, body[sent[k]..sent[k] + int(amount)])
+			append_frame(mut round, http2.frame_data, if end {
+				http2.flag_end_stream
+			} else {
+				u8(0)
+			}, id, body[sent[k]..sent[k] + int(amount)])
 			sent[k] += int(amount)
 			u.win[id] = (u.win[id] or { 0 }) - amount
 			u.conn_win -= amount
@@ -1002,7 +1011,7 @@ fn test_stream_limit() {
 	mut b := []u8{}
 	for i in 0 .. h2_max_streams + 1 {
 		// bodies that never come keep the streams open
-		b << frame(http2.frame_headers, http2.flag_end_headers, u32(2 * i + 1), cl.block([
+		append_frame(mut b, http2.frame_headers, http2.flag_end_headers, u32(2 * i + 1), cl.block([
 			':method: POST',
 			':scheme: http',
 			':path: /echo',
@@ -1073,15 +1082,12 @@ fn test_connection_errors() {
 fn test_ping_and_flood() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
-	feed(mut w, mut c, frame(http2.frame_ping, 0, 0, 'abcdefgh'.bytes()))
+	ping := frame(http2.frame_ping, 0, 0, 'abcdefgh'.bytes())
+	feed(mut w, mut c, ping)
 	fs := parse(take(mut w, mut c))
 	assert fs.len == 1 && fs[0].typ == http2.frame_ping && fs[0].flags == http2.flag_ack
 	assert fs[0].payload == 'abcdefgh'.bytes()
-	mut b := []u8{}
-	for _ in 0 .. h2_flood + 1 {
-		b << frame(http2.frame_ping, 0, 0, 'abcdefgh'.bytes())
-	}
-	feed(mut w, mut c, b)
+	feed(mut w, mut c, ping.repeat(h2_flood + 1))
 	assert goaway_code(parse(take(mut w, mut c))) == http2.err_enhance_your_calm
 }
 
@@ -1640,7 +1646,7 @@ fn test_bodies_at_once_are_bounded() {
 	fit := int(c.h2.budget / c.h2.stream_win) // 16 at the defaults
 	mut b := []u8{}
 	for i in 0 .. fit + 1 {
-		b << frame(http2.frame_headers, http2.flag_end_headers, u32(2 * i + 1), cl.block([
+		append_frame(mut b, http2.frame_headers, http2.flag_end_headers, u32(2 * i + 1), cl.block([
 			':method: POST',
 			':scheme: http',
 			':path: /echo',
@@ -1677,7 +1683,7 @@ fn test_small_bodies_at_once_are_served() {
 	n := 100
 	mut b := []u8{}
 	for i in 0 .. n {
-		b << frame(http2.frame_headers, http2.flag_end_headers, u32(2 * i + 1), cl.block([
+		append_frame(mut b, http2.frame_headers, http2.flag_end_headers, u32(2 * i + 1), cl.block([
 			':method: POST',
 			':scheme: http',
 			':path: /echo',
@@ -1685,8 +1691,9 @@ fn test_small_bodies_at_once_are_served() {
 			'content-length: 9',
 		]))
 	}
+	payload := 'ninebytes'.bytes()
 	for i in 0 .. n {
-		b << frame(http2.frame_data, http2.flag_end_stream, u32(2 * i + 1), 'ninebytes'.bytes())
+		append_frame(mut b, http2.frame_data, http2.flag_end_stream, u32(2 * i + 1), payload)
 	}
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
