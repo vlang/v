@@ -72,6 +72,13 @@ fn test_static_type_method_c_names_preserve_ambiguous_source_spellings() {
 	assert ambiguous != c_name(ambiguous)
 }
 
+fn test_shortest_source_spelling_of_static_c_prefix() {
+	assert !word_name_needs_internal_namespace('static')
+	assert word_name_needs_internal_namespace('static.')
+	assert c_name_needs_internal_namespace('static.')
+	assert c_name('static.') == '${internal_symbol_c_prefix}source_static__'
+}
+
 fn test_source_names_cannot_sanitize_to_static_method_c_names() {
 	static_name := c_name('pkg@static@method')
 	for name in ['pkg__static__method', 'pkg.static.method', 'pkg__static.method', 'pkg.static__method',
@@ -242,4 +249,73 @@ fn test_plain_name_filter_admits_every_reserved_word_and_libc_collision() {
 		}
 	}
 	assert passed > 0
+}
+
+fn test_standard_math_function_names_do_not_collide_with_libc() {
+	for base in [
+		'acos',
+		'asin',
+		'atan',
+		'atan2',
+		'cos',
+		'sin',
+		'tan',
+		'acosh',
+		'asinh',
+		'atanh',
+		'cosh',
+		'sinh',
+		'tanh',
+		'exp',
+		'exp2',
+		'expm1',
+		'frexp',
+		'ldexp',
+		'log',
+		'log10',
+		'log1p',
+		'log2',
+		'logb',
+		'modf',
+		'scalbn',
+		'scalbln',
+		'cbrt',
+		'fabs',
+		'hypot',
+		'pow',
+		'sqrt',
+		'erf',
+		'erfc',
+		'lgamma',
+		'tgamma',
+		'ceil',
+		'floor',
+		'nearbyint',
+		'rint',
+		'lrint',
+		'llrint',
+		'round',
+		'lround',
+		'llround',
+		'trunc',
+		'fmod',
+		'remainder',
+		'remquo',
+		'copysign',
+		'nan',
+		'nextafter',
+		'nexttoward',
+		'fdim',
+		'fmax',
+		'fmin',
+		'fma',
+	] {
+		for suffix in ['', 'f', 'l'] {
+			name := base + suffix
+			assert is_libc_collision(name), name
+			assert plain_name_may_be_reserved(name), name
+			assert c_name(name) == 'v_${name}', name
+			assert c_name('C.${name}') == name, name
+		}
+	}
 }

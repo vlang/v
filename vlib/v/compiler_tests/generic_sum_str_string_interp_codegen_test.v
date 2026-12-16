@@ -50,7 +50,7 @@ fn test_monomorphization_synthesizes_late_auto_str_helpers() {
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	vlib_dir := os.dir(os.dir(os.dir(@FILE)))
-	src := os.join_path(vlib_dir, 'toml', 'tests', 'reflect_test.v')
+	src := os.join_path(vlib_dir, 'toml', 'tests', 'encode_and_decode_test.v')
 	bin := os.join_path(root, 'v3_late_auto_str_test')
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output

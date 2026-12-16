@@ -550,8 +550,11 @@ fn new_map_update_init(update &map, n int, key_bytes int, value_bytes int, keys 
 
 // move moves the map to a new location in memory and resets the old location
 // to an empty map.
+// The existing storage is transferred without cloning, including with -autofree.
+@[manualfree]
 pub fn (mut m map) move() map {
-	r := *m
+	// Assign the header directly because copying *m under -autofree clones the map.
+	r := map{ data: m.data }
 	if m.data == unsafe { nil } || m.data == &map_empty_data {
 		m.data = &map_empty_data
 	} else {

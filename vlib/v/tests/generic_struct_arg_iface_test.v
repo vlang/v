@@ -40,3 +40,39 @@ fn test_two_instantiations_pick_their_own_specialization() {
 	assert a.x == 4 && a.y == 1
 	assert b.x == 4 && b.y == 'four'
 }
+
+fn test_sum_type_then_generic_struct() {
+	p := m.shape_then_pair()
+	assert p.x == 4 && p.y == 4
+}
+
+fn test_generic_struct_then_sum_type() {
+	sh := m.pair_then_shape()
+	assert sh is m.Circle
+	if sh is m.Circle {
+		assert sh.r == 5
+	}
+}
+
+fn test_alias_then_generic_struct() {
+	p := m.count_then_pair()
+	assert p.x == 4 && p.y == 5
+}
+
+fn test_generic_struct_then_alias() {
+	assert int(m.pair_then_count()) == 6
+}
+
+fn test_function_type_then_generic_struct() {
+	p := m.fn_then_pair()
+	assert p.x == 2 && p.y == 4
+}
+
+fn test_fixed_array_then_generic_struct() {
+	p := m.fixed_then_pair()
+	assert p.x == 1 && p.y == 3
+}
+
+fn test_generic_struct_then_fixed_array() {
+	assert m.pair_then_fixed() == [2, 3, 5]!
+}

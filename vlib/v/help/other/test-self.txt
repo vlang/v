@@ -19,3 +19,7 @@ Environment variables used by CI:
         based on a hash of each test file's path.
   VTEST_JUST_ESSENTIAL
         reduce the suite to its essential test files only.
+
+The runner clears VFLAGS and exports the session compiler flags in
+VTEST_VFLAGS. A test that invokes V can opt in to these flags by passing
+the arguments from `os.split_args(os.getenv('VTEST_VFLAGS'))!` to that build.

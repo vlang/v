@@ -254,11 +254,12 @@ fn test_interrupted_test_runs_remove_their_sessions() {
 		process.set_environment(environment)
 		process.use_pgroup = true
 		process.run()
-		for _ in 0 .. 1200 {
+		ready_wait := time.new_stopwatch()
+		for ready_wait.elapsed() < 60 * time.second {
 			if os.exists(os.join_path(root, 'ready')) {
 				break
 			}
-			time.sleep(50 * time.millisecond)
+			time.sleep(time.millisecond)
 		}
 		assert os.exists(os.join_path(root, 'ready'))
 		session := os.read_file(os.join_path(root, 'session_path'))!

@@ -4730,6 +4730,11 @@ fn fastc_comparison_operand_is_plain_call(tokens []FastcExpressionToken) bool {
 }
 
 fn (g &Parser) render_comparison_operand(tokens []FastcExpressionToken, expected_type_source_id u32) ?string {
+	if expected_type_source_id == flat.source_type_string {
+		if reflected := g.render_typeof_name_expression(tokens) {
+			return reflected.source
+		}
+	}
 	if g.selfhost && fastc_tokens_contain_chained_index(tokens) {
 		// The operand is itself a comparison with a chained index (`a[i][j] == c`, e.g. the right
 		// side of an `&&`); render it through render_guard_comparison so the nested string/array

@@ -133,3 +133,102 @@ pub fn string_pair() Pair[int, string] {
 	})
 	return s.get()
 }
+
+pub type Count = int
+
+pub struct Circle {
+pub:
+	r int
+}
+
+pub struct Square {
+pub:
+	side int
+}
+
+pub type Shape = Circle | Square
+
+struct Counter {}
+
+fn (c Counter) get() Count {
+	return Count(4)
+}
+
+struct Shaper {}
+
+fn (s Shaper) get() Shape {
+	return Shape(Square{4})
+}
+
+// A sum type, then a generic struct.
+pub fn shape_then_pair() Pair[int, int] {
+	s := mapped[Shape, Pair[int, int]](Shaper{}, fn (sh Shape) Pair[int, int] {
+		return match sh {
+			Circle { Pair[int, int]{sh.r, 0} }
+			Square { Pair[int, int]{sh.side, sh.side} }
+		}
+	})
+	return s.get()
+}
+
+// A generic struct, then a sum type.
+pub fn pair_then_shape() Shape {
+	s := mapped[Pair[int, int], Shape](Pairs{}, fn (p Pair[int, int]) Shape {
+		return Shape(Circle{p.x + p.y})
+	})
+	return s.get()
+}
+
+// An alias, then a generic struct.
+pub fn count_then_pair() Pair[int, int] {
+	s := mapped[Count, Pair[int, int]](Counter{}, fn (c Count) Pair[int, int] {
+		return Pair[int, int]{int(c), int(c) + 1}
+	})
+	return s.get()
+}
+
+// A generic struct, then an alias.
+pub fn pair_then_count() Count {
+	s := mapped[Pair[int, int], Count](Pairs{}, fn (p Pair[int, int]) Count {
+		return Count(p.x * p.y)
+	})
+	return s.get()
+}
+
+struct Doubler {}
+
+fn (d Doubler) get() fn (int) int {
+	return fn (n int) int {
+		return n * 2
+	}
+}
+
+// A function type, then a generic struct.
+pub fn fn_then_pair() Pair[int, int] {
+	s := mapped[fn (int) int, Pair[int, int]](Doubler{}, fn (f fn (int) int) Pair[int, int] {
+		return Pair[int, int]{f(1), f(2)}
+	})
+	return s.get()
+}
+
+struct Triple {}
+
+fn (t Triple) get() [3]int {
+	return [1, 2, 3]!
+}
+
+// A fixed array, then a generic struct.
+pub fn fixed_then_pair() Pair[int, int] {
+	s := mapped[[3]int, Pair[int, int]](Triple{}, fn (a [3]int) Pair[int, int] {
+		return Pair[int, int]{a[0], a[2]}
+	})
+	return s.get()
+}
+
+// A generic struct, then a fixed array.
+pub fn pair_then_fixed() [3]int {
+	s := mapped[Pair[int, int], [3]int](Pairs{}, fn (p Pair[int, int]) [3]int {
+		return [p.x, p.y, p.x + p.y]!
+	})
+	return s.get()
+}

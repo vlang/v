@@ -228,11 +228,166 @@ const libc_collisions = {
 	'y0':           true
 	'y1':           true
 	'yn':           true
+	// Standard <math.h> functions, including float and long-double variants.
+	'acosf':        true
+	'acosh':        true
+	'acoshf':       true
+	'acoshl':       true
+	'acosl':        true
+	'asin':         true
+	'asinf':        true
+	'asinh':        true
+	'asinhf':       true
+	'asinhl':       true
+	'asinl':        true
+	'atan':         true
+	'atan2':        true
+	'atan2f':       true
+	'atan2l':       true
+	'atanf':        true
+	'atanh':        true
+	'atanhf':       true
+	'atanhl':       true
+	'atanl':        true
+	'cbrt':         true
+	'cbrtf':        true
+	'cbrtl':        true
+	'ceill':        true
+	'copysign':     true
+	'copysignf':    true
+	'copysignl':    true
+	'cosf':         true
+	'cosh':         true
+	'coshf':        true
+	'coshl':        true
+	'cosl':         true
+	'erf':          true
+	'erfc':         true
+	'erfcf':        true
+	'erfcl':        true
+	'erff':         true
+	'erfl':         true
+	'exp':          true
+	'exp2':         true
+	'exp2f':        true
+	'exp2l':        true
+	'expf':         true
+	'expl':         true
+	'expm1':        true
+	'expm1f':       true
+	'expm1l':       true
+	'fabsf':        true
+	'fabsl':        true
+	'fdim':         true
+	'fdimf':        true
+	'fdiml':        true
+	'floorl':       true
+	'fma':          true
+	'fmaf':         true
+	'fmal':         true
+	'fmax':         true
+	'fmaxf':        true
+	'fmaxl':        true
+	'fmin':         true
+	'fminf':        true
+	'fminl':        true
+	'fmodf':        true
+	'fmodl':        true
+	'frexp':        true
+	'frexpf':       true
+	'frexpl':       true
+	'hypot':        true
+	'hypotf':       true
+	'hypotl':       true
+	'ldexpf':       true
+	'ldexpl':       true
+	'lgamma':       true
+	'lgammaf':      true
+	'lgammal':      true
+	'llrint':       true
+	'llrintf':      true
+	'llrintl':      true
+	'llround':      true
+	'llroundf':     true
+	'llroundl':     true
+	'log10':        true
+	'log10f':       true
+	'log10l':       true
+	'log1p':        true
+	'log1pf':       true
+	'log1pl':       true
+	'log2':         true
+	'log2f':        true
+	'log2l':        true
+	'logb':         true
+	'logbf':        true
+	'logbl':        true
+	'logf':         true
+	'logl':         true
+	'lrint':        true
+	'lrintf':       true
+	'lrintl':       true
+	'lround':       true
+	'lroundf':      true
+	'lroundl':      true
+	'modf':         true
+	'modff':        true
+	'modfl':        true
+	'nan':          true
+	'nanf':         true
+	'nanl':         true
+	'nearbyint':    true
+	'nearbyintf':   true
+	'nearbyintl':   true
+	'nextafter':    true
+	'nextafterf':   true
+	'nextafterl':   true
+	'nexttoward':   true
+	'nexttowardf':  true
+	'nexttowardl':  true
+	'powf':         true
+	'powl':         true
+	'remainder':    true
+	'remainderf':   true
+	'remainderl':   true
+	'remquo':       true
+	'remquof':      true
+	'remquol':      true
+	'rintf':        true
+	'rintl':        true
+	'roundf':       true
+	'roundl':       true
+	'scalbln':      true
+	'scalblnf':     true
+	'scalblnl':     true
+	'scalbn':       true
+	'scalbnf':      true
+	'scalbnl':      true
+	'sin':          true
+	'sinf':         true
+	'sinh':         true
+	'sinhf':        true
+	'sinhl':        true
+	'sinl':         true
+	'sqrtf':        true
+	'sqrtl':        true
+	'tan':          true
+	'tanf':         true
+	'tanh':         true
+	'tanhf':        true
+	'tanhl':        true
+	'tanl':         true
+	'tgamma':       true
+	'tgammaf':      true
+	'tgammal':      true
+	'trunc':        true
+	'truncf':       true
+	'truncl':       true
 }
 
 // c_name returns the C identifier used for a V symbol or type name.
 pub fn c_name(name string) string {
-	if name.contains(static_type_method_name_marker) {
+	if name.contains_u8(`@`) && name.contains(static_type_method_name_marker) {
 		return static_type_method_c_name(name)
 	}
 	if name.starts_with('C.') {
@@ -285,8 +440,7 @@ pub fn c_name(name string) string {
 	// spelling that a source-level name can sanitize to.
 	// Enum members are lowered separately and then appended to their type with
 	// two underscores. Reserve the suffix that would complete a static marker.
-	if result.starts_with(internal_symbol_c_prefix) || result.contains(static_type_method_c_marker)
-		|| result.starts_with('static__') {
+	if result.starts_with(internal_symbol_c_prefix) || has_static_c_marker(result) {
 		return '${internal_symbol_c_prefix}source_${result}'
 	}
 	return result
@@ -295,8 +449,9 @@ pub fn c_name(name string) string {
 // c_name_needs_internal_namespace reports names that cannot use cgen's direct
 // identifier fast paths because c_name reserves internal and static method names.
 pub fn c_name_needs_internal_namespace(name string) bool {
-	return name.contains(static_type_method_name_marker)
-		|| word_name_needs_internal_namespace(name) || is_operator_method_name(name)
+	return name.starts_with(internal_symbol_c_prefix) || is_operator_method_name(name)
+		|| (name.len >= 7 && name.contains('static')
+			&& (name.contains(static_type_method_name_marker) || has_static_c_marker(sanitize(name))))
 }
 
 // word_name_needs_internal_namespace is c_name_needs_internal_namespace for a name
@@ -304,9 +459,17 @@ pub fn c_name_needs_internal_namespace(name string) bool {
 // marker and does not end in an operator, leaving the reserved C namespaces.
 @[inline]
 pub fn word_name_needs_internal_namespace(name string) bool {
+	// The shortest source spelling that can lower to a reserved prefix is `static.`.
 	return name.starts_with(internal_symbol_c_prefix)
-		|| (name.contains('static') && (sanitize(name).contains(static_type_method_c_marker)
-			|| sanitize(name).starts_with('static__')))
+		|| (name.len >= 7 && name.contains('static') && has_static_c_marker(sanitize(name)))
+}
+
+@[inline]
+fn has_static_c_marker(name string) bool {
+	// A leading underscore is common in lowered C names. Search for the
+	// distinctive suffix first, then verify the boundary on the left.
+	return name.len >= 8 && name.contains('static__')
+		&& (name.starts_with('static__') || name.contains(static_type_method_c_marker))
 }
 
 // is_operator_method_name reports whether name is the V name of an operator
