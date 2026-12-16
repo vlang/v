@@ -921,7 +921,7 @@ fn test_stream_reassembler_gap_fill_checks_limit_before_appending() {
 
 fn test_stream_reassembler_readable_growth_reserves_distant_pending_data() {
 	mut r := new_stream_reassembler()
-	r.add(u64(1) << 30, 'x'.bytes())!
+	r.add(u64(1) << 30, fixture_bytes('x'))!
 	head := []u8{len: int(max_stream_buffered_bytes)}
 	r.add(0, head) or {
 		assert err.msg().contains('buffering limit')
