@@ -703,3 +703,27 @@ fn test_unknown_enum_map_key_returns_error() {
 		assert err.msg().contains('does not match any field in enum')
 	}
 }
+
+struct Response[T] {
+	code int
+	msg  string
+	data ?T
+}
+
+struct UserInfo {
+	name string
+	age  int
+}
+
+fn g[T]() string {
+	return 'abc'
+}
+
+fn response_to_string[T]() string {
+	return g[T]()
+}
+
+fn test_main() {
+	res := response_to_string[UserInfo]()
+	assert res == 'abc'
+}

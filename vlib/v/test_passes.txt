@@ -244,7 +244,6 @@ vlib/json2/tests/json2_tests/json_module_compatibility_test/json_decode_todo_tes
 vlib/json2/tests/json2_tests/json_module_compatibility_test/json_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_args_test.v
 vlib/json2/tests/json_module_compatibility_test/json_test.v
-vlib/json2/tests/json_optional_both_type_field_test.v
 vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v
 vlib/json2/tests/scanner_and_decoder_test.v
 vlib/log/default_test.v
@@ -312,7 +311,7 @@ vlib/net/smtp/smtp_internal_test.v
 vlib/net/smtp/smtp_send_test.v
 vlib/net/smtp/smtp_test.v
 vlib/net/socks/socks5_test.v
-vlib/net/ssl/ssl_alpn_test.v
+vlib/net/ssl/ssl_alpn_and_read_timeout_test.v
 vlib/net/ssl/ssl_compiles_test.v
 vlib/net/ssl/ssl_read_all_test.v
 vlib/net/tcp_non_blocking_test.v
