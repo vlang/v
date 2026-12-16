@@ -1,0 +1,28 @@
+import os
+import v.cmdexec
+
+// The v-tools skill says that `v check-md` runs an example that contains an `assert`,
+// and that `v norun` keeps such an example compile-only.
+fn check_md(name string, markdown string) os.Result {
+	root := os.join_path(os.vtmp_dir(), 'skills_check_md_runs_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	path := os.join_path(root, '${name}.md')
+	os.write_file(path, markdown) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	return cmdexec.run_with_timeout(@VEXE, ['check-md', '-silent', path], 180_000)
+}
+
+fn test_check_md_runs_an_example_that_asserts() {
+	holds := check_md('holds', '```v\nassert [1, 2, 3].len == 3\n```\n')
+	assert holds.exit_code == 0, holds.output
+	fails := check_md('fails', '```v\nassert [1, 2, 3].len == 4\n```\n')
+	assert fails.exit_code != 0, fails.output
+	assert fails.output.contains('failed when it was run'), fails.output
+}
+
+fn test_check_md_does_not_run_a_norun_example() {
+	res := check_md('norun', '```v norun\nassert [1, 2, 3].len == 4\n```\n')
+	assert res.exit_code == 0, res.output
+}

@@ -79,6 +79,17 @@ fn main() {
 }
 ```
 
+If saving the state fails, fix the storage error and retry on the same `FileSlot`.
+Rollback records its intent in `state.json` and keeps the slot pending while
+restoring the previous image. Reopening the slot completes an interrupted
+rollback before returning. A missing pending image also triggers rollback, so an
+interrupted first write returns to an empty active slot. A missing bootable
+image remains an error.
+
+Keep enough space for a temporary copy of the old
+image during restoration. Use one writer per directory. Recovery assumes
+atomic file replacement and does not guarantee durability after power loss.
+
 ## Security notes
 
 - The image is authenticated with Ed25519 before anything is written to a

@@ -75,7 +75,7 @@ pub fn new_bug_report(file_path string, generated_file string, user_args string,
 }
 
 // issue_form_fields must stay aligned with `.github/ISSUE_TEMPLATE/bug-report.yml`.
-fn issue_form_fields(report BugReport) []IssueFormField {
+fn issue_form_fields(report &BugReport) []IssueFormField {
 	return [
 		IssueFormField{
 			name:  'description'
@@ -120,7 +120,7 @@ fn issue_form_fields(report BugReport) []IssueFormField {
 	]
 }
 
-fn github_issue_form_uri(report BugReport) string {
+fn github_issue_form_uri(report &BugReport) string {
 	mut query_params := []string{}
 	for field in issue_form_fields(report) {
 		query_params << '${field.name}=${urllib.query_escape(field.value)}'
@@ -128,7 +128,7 @@ fn github_issue_form_uri(report BugReport) string {
 	return '${github_bug_issue_form_base_uri}&${query_params.join('&')}'
 }
 
-fn bug_report_markdown(report BugReport) string {
+fn bug_report_markdown(report &BugReport) string {
 	mut lines := [
 		'# V Bug Report',
 		'',

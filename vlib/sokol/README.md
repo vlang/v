@@ -9,6 +9,12 @@ Each `.h` file in the sokol source code is well-documented as can be seen here:
 
 [sokol_audio.h](https://github.com/floooh/sokol/blob/master/sokol_audio.h)
 
+## Module dependencies
+
+Import `sokol.sgl` to use the immediate-mode drawing API, or `sokol.sfons` for its font renderer.
+These modules import their graphics and drawing dependencies and include the native headers in
+dependency order. Applications do not need an extra `sokol.sapp` import to establish that order.
+
 ## Native input and pixel format values
 
 `gfx.PixelFormatInfo` includes `compressed` and `bytes_per_pixel`. The latter is an `i32`,
@@ -17,6 +23,20 @@ block-based storage calculations instead of multiplying this field by the pixel 
 
 `sapp.TouchPoint.identifier` is a pointer-width `uint`. `sapp.MouseButton.invalid` has the
 native sentinel value `0x100`; the left, right and middle buttons have values 0, 1 and 2.
+
+## Remote control and media keys
+
+On Android, the D-pad sends arrow keys. Its center button, Enter and numpad Enter all
+send `.enter`. Menu and Escape send `.menu` and `.escape`. Key events include modifiers
+and report repeated presses through `key_repeat`.
+
+The first Android Back press sends an Escape key-down followed immediately by key-up.
+Call `sapp.consume_event()` during that key-down to keep the app open. Otherwise Back
+closes the app. Holding Back does not repeat the sequence.
+
+On Android, X11 and Wayland, `sapp.run()` and `gg.Context.run()` report `.media_play_pause`,
+`.media_stop`, `.media_next`, `.media_previous`, `.media_rewind` and `.media_fast_forward`.
+Separate Play and Pause buttons both send `.media_play_pause`.
 
 ## Windows graphics backend
 
@@ -30,6 +50,9 @@ v -d sokol_d3d11 examples/gg/minimal.v
 This selects `SOKOL_D3D11` and links D3D11/DXGI without changing the default
 Windows OpenGL path. Screenshot/readback uses the selected backend, but real
 D3D11 pixel correctness should be validated on Windows.
+
+The selected backend clears conflicting Sokol backend macros inherited through `CFLAGS`,
+including `SOKOL_WGPU`. Neither Windows backend requires WebGPU headers.
 
 ## Example from `@VEXEROOT/examples/sokol/sounds/simple_sin_tones.v`
 

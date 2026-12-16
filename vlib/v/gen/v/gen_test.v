@@ -59,10 +59,12 @@ fn vfmt_with_json_migration(name string, source string) string {
 }
 
 // reparse_diagnostics reports how many parse diagnostics `src` produces.
-fn reparse_diagnostics(name string, src string) int {
+fn reparse_diagnostics(name string, src string, user_defines ...string) int {
 	path := os.join_path(os.temp_dir(), 'v3_vfmt_rp_${name}_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
-	mut p := parser.Parser.new(pref.new_preferences())
+	mut prefs := pref.new_preferences()
+	prefs.user_defines << user_defines
+	mut p := parser.Parser.new(prefs)
 	p.parse_file(path)
 	os.rm(path) or {}
 	return p.diagnostics.len
@@ -281,6 +283,12 @@ fn test_formatter_preserves_multiline_call_struct_arguments() {
 	inline_named := "value := encode(Payload{\n\tname: 'item'\n}, escape_unicode: true)\n"
 	assert vfmt_with_options('inline_named_after_multiline_struct', inline_named,
 		FormatOptions{}) == inline_named
+}
+
+fn test_formatter_keeps_generic_anonymous_return_layout() {
+	source := '@[comptime]\nfn values[T]() type {\n\treturn struct {\n\t\titems []T\n\t}\n}\n'
+	out := vfmt('anon_struct_return', source)
+	assert out == source, out
 }
 
 fn test_formatter_keeps_anonymous_struct_generic_type_arguments() {
@@ -786,6 +794,39 @@ fn test_formatter_keeps_module_qualified_attribute_names() {
 	assert vfmt('module_qualified_attribute_names_twice', out) == out
 }
 
+fn test_formatter_keeps_repeatable_attribute_order() {
+	source := "@[left.Flag(param: 'first', default_value: true)]
+@[inline]
+@[right.Flag(param: 'second', default_value: false)]
+fn separate() {}
+
+@[Flag(param: 'first', default_value: true); inline; Flag(param: 'second', default_value: false)]
+fn combined() {}
+"
+	formatted := vfmt('repeatable_attribute_order', source)
+	assert formatted == source, formatted
+	assert vfmt('repeatable_attribute_order_twice', formatted) == formatted
+}
+
+// A field attribute written with call syntax (`@[Range(min: 1, max: 10)]`) carries
+// several arguments in one attribute. The formatter used to flatten it into
+// `@[Range; Range_min: 1; Range_max: 10]`, which the compiler then rejects with
+// `-W`/`-prod` as unknown attributes.
+fn test_formatter_keeps_multi_argument_field_attributes() {
+	source := "struct Config {\n\tport int @[Range(min: 1, max: 65535)]\n}\n\nstruct Named {\n\tname string @[json(name: 'user_name'); required]\n}\n"
+	out := vfmt('multi_argument_field_attributes', source)
+	assert out == source, out
+	assert vfmt('multi_argument_field_attributes_twice', out) == out
+}
+
+// Input that already uses the flattened form must keep formatting as it is.
+fn test_formatter_keeps_flattened_field_attributes() {
+	source := 'struct Config {\n\tport int @[Range; Range_min: 1; Range_max: 65535]\n}\n'
+	out := vfmt('flattened_field_attributes', source)
+	assert out == source, out
+	assert vfmt('flattened_field_attributes_twice', out) == out
+}
+
 fn test_formatter_keeps_comptime_branch_and_selective_import_comments_inside() {
 	source := "import sample {\n\tOne,\n\tTwo,\n\t// trailing import\n}\n\n\$if linux {\n\tprintln('first')\n\t// trailing first\n} \$else \$if windows {\n\t// comment-only second\n} \$else {\n\tprintln('last')\n\t// trailing last\n}\n"
 	out := vfmt('comptime_branch_selective_import_comments', source)
@@ -943,6 +984,27 @@ fn test_formatter_does_not_import_lexical_binders() {
 	assert !out.contains('import time'), out
 	assert !out.contains('import json'), out
 	assert vfmt('lexical_binder_imports_twice', out) == out
+}
+
+fn test_formatter_uses_relocated_vlib_for_implied_imports() ! {
+	root := os.join_path(os.vtmp_dir(), 'vfmt_relocated_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'vlib', 'relocatedmod'))!
+	previous := os.getenv_opt('VEXE')
+	defer {
+		if old := previous {
+			os.setenv('VEXE', old, true)
+		} else {
+			os.unsetenv('VEXE')
+		}
+		os.rmdir_all(root) or {}
+	}
+	os.setenv('VEXE', os.join_path(root, 'v'), true)
+	source := 'fn main() {\n\trelocatedmod.run()\n\tprintln(time.now())\n}\n'
+	out := vfmt('relocated_import', source)
+	assert out.contains('import relocatedmod'), out
+	assert !out.contains('import time'), out
+	os.mkdir(os.join_path(root, 'vlib', 'time'))!
+	assert vfmt('relocated_time', source).contains('import time')
 }
 
 fn test_formatter_resolves_implied_imports_in_selector_scope() {
@@ -1520,14 +1582,78 @@ fn test_formatter_preserves_lifetime_annotations() {
 	assert vfmt('lifetime_annotations_twice', out) == out
 }
 
+fn test_formatter_distinguishes_logical_and_from_double_reference_lifetimes() {
+	source := "fn yes() bool {
+	return true
+}
+
+fn deref['a](p &&'a int) int {
+	return unsafe { **p }
+}
+
+interface Reader {
+	first() int
+	second['a](p &'a int) &'a int
+}
+
+const enabled_by_default = true
+
+struct Holder['a] {
+	active bool =
+		enabled_by_default && 'a b'.contains('b')
+	grouped bool = (yes()
+		&& 'grouped value'.contains('value'))
+	nested []bool = [(yes()
+		&& 'nested value'.contains('value'))]
+	value && 'a int
+	label string = '+'
+}
+
+fn main() {
+	p := ['a b', 'c d']
+	assert 'a b' in p && 'c d' in p
+	assert p.len > 0 && 'c d' in p
+	println('+')
+}
+"
+	assert reparse_diagnostics('logical_and_lifetime_source', source, 'ownership') == 0
+	out := vfmt('logical_and_lifetime', source)
+	assert out.contains("'a b' in p && 'c d' in p"), out
+	assert out.contains("p.len > 0 && 'c d' in p"), out
+	assert out.contains("enabled_by_default && 'a b'.contains('b')"), out
+	assert out.contains("'grouped value'.contains('value')"), out
+	assert out.contains("'nested value'.contains('value')"), out
+	assert out.contains("second['a](p &'a int) &'a int"), out
+	assert out.replace(' ', '').contains("value&&'aint"), out
+	assert out.replace(' ', '').contains("p&&'aint"), out
+	assert reparse_diagnostics('logical_and_lifetime_formatted', out, 'ownership') == 0, out
+	assert vfmt('logical_and_lifetime_twice', out) == out
+}
+
+fn test_formatter_preserves_modified_and_grouped_double_reference_fields() {
+	fields := ['pub value', 'mut value', 'pub mut value', 'pub module_mut value', 'x, y', 'pub mut x, y',
+		'pub: x, y']
+	for i, field in fields {
+		source := "struct Holder['a] {\n\t${field} &&'a int\n\tlabel string = '+'\n}\n"
+		name := 'modified_double_reference_${i}'
+		assert reparse_diagnostics(name, source, 'ownership') == 0, source
+		out := vfmt(name, source)
+		last_field := if field.contains(',') { 'y' } else { 'value' }
+		assert out.replace(' ', '').replace('\t', '').contains("${last_field}&&'aint"), out
+		assert out.contains("'+'"), out
+		assert reparse_diagnostics(name + '_formatted', out, 'ownership') == 0, out
+		assert vfmt(name + '_twice', out) == out
+	}
+}
+
 fn test_formatter_preserves_lifetimes_inside_interpolation() {
 	source := 'struct Slot[\'a] {\n\tvalue int\n}\n\nfn main() {\n\tprintln("prefix \${Slot[\'a]{value: 7}.value} suffix")\n}\n'
-	assert reparse_diagnostics('lifetime_interpolation_source', source) == 0
+	assert reparse_diagnostics('lifetime_interpolation_source', source, 'ownership') == 0
 	out := vfmt('lifetime_interpolation', source)
 	assert out.contains("Slot['a]{ value: 7 }.value"), out
 	assert out.contains('prefix ') && out.contains(' suffix'), out
 	// Normalizing the outer quotes must not turn the inner lifetime into a string opener.
-	assert reparse_diagnostics('lifetime_interpolation_formatted', out) == 0, out
+	assert reparse_diagnostics('lifetime_interpolation_formatted', out, 'ownership') == 0, out
 	assert vfmt('lifetime_interpolation_twice', out) == out
 }
 
@@ -1863,7 +1989,8 @@ fn test_json_migration_matches_formatter_fixtures() {
 
 fn test_source_preservation_matches_formatter_fixtures() {
 	fixture_dir := os.join_path(@VEXEROOT, 'vlib/v/fmt/tests')
-	for name in ['conditional_import', 'struct_decl_with_comments', 'vfmt_off_vfmt_on_with_crlf'] {
+	for name in ['conditional_import', 'struct_decl_with_comments', 'unsafe_interface_method',
+		'vfmt_off_vfmt_on_with_crlf'] {
 		input := os.join_path(fixture_dir, '${name}_input.vv')
 		expected_path := os.join_path(fixture_dir, '${name}_expected.vv')
 		expected := os.read_file(expected_path) or { panic(err) }
@@ -1895,6 +2022,13 @@ fn test_formatter_writes_embed_defaults_without_an_empty_type_column() {
 	formatted := vfmt('embed_default_input', input)
 	assert formatted == expected
 	assert vfmt('embed_default_twice', formatted) == formatted
+}
+
+// An imported embed is stored as an embed, not as a field without a type, and must keep its
+// default too.
+fn test_formatter_keeps_imported_embed_defaults() {
+	source := 'module main\n\nimport mod\n\nstruct One {\n\tmod.Type = mod.Type{\n\t\tidx: 8\n\t}\nmut:\n\tone int\n}\n'
+	assert vfmt('imported_embed_default', source) == source
 }
 
 // `typeof(expr)` in a type position is linked to its expression by the

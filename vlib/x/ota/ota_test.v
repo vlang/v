@@ -461,3 +461,124 @@ fn test_update_surfaces_rollback_failure() ! {
 	assert err_msg.contains('disk full'), err_msg
 	assert err_msg.contains('rollback failed: backup missing'), err_msg
 }
+
+fn test_failed_mark_bootable_preserves_pending_state() ! {
+	for step in ['state_write', 'state_commit'] {
+		dir := temp_slot_dir('mark_' + step)
+		defer { os.rmdir_all(dir) or {} }
+		mut slot := prepare_active_slot(dir)!
+		slot.write_image('next firmware'.bytes())!
+		os.setenv('V_OTA_FAIL_AT', step, true)
+		mut msg := ''
+		slot.mark_bootable() or { msg = err.msg() }
+		os.unsetenv('V_OTA_FAIL_AT')
+		assert msg.contains('injected failure at ' + step), msg
+		assert slot.state() == .pending
+		assert new_file_slot(dir)!.state() == .pending
+		slot.mark_bootable()!
+		assert slot.state() == .bootable
+		assert new_file_slot(dir)!.state() == .bootable
+	}
+}
+
+fn test_failed_rollback_preserves_retry_on_same_slot() ! {
+	for step in ['state_write', 'state_commit', 'rollback_restore'] {
+		dir := temp_slot_dir('rollback_' + step)
+		defer { os.rmdir_all(dir) or {} }
+		mut slot := prepare_active_slot(dir)!
+		slot.write_image('next firmware'.bytes())!
+		os.setenv('V_OTA_FAIL_AT', step, true)
+		mut msg := ''
+		slot.rollback() or { msg = err.msg() }
+		os.unsetenv('V_OTA_FAIL_AT')
+		assert msg.contains('injected failure at ' + step), msg
+		assert slot.state() == .pending
+		assert new_file_slot(dir)!.state() == .pending
+		slot.rollback()!
+		assert slot.state() == .active
+		reopened := new_file_slot(dir)!
+		assert reopened.state() == .active
+		assert reopened.read_image()! == 'old firmware'.bytes()
+	}
+}
+
+fn test_reopen_resumes_interrupted_rollback() ! {
+	for step in ['rollback_started', 'rollback_restored'] {
+		for with_backup in [true, false] {
+			dir := temp_slot_dir('${step}_${with_backup}')
+			defer { os.rmdir_all(dir) or {} }
+			mut slot := if with_backup { prepare_active_slot(dir)! } else { new_file_slot(dir)! }
+			slot.write_image('next firmware'.bytes())!
+			slot.mark_bootable()!
+			os.setenv('V_OTA_FAIL_AT', step, true)
+			mut msg := ''
+			slot.rollback() or { msg = err.msg() }
+			os.unsetenv('V_OTA_FAIL_AT')
+			assert msg.contains('injected failure at ' + step), msg
+			assert slot.state() == .pending
+			mut mark_error := ''
+			slot.mark_bootable() or { mark_error = err.msg() }
+			assert mark_error.contains('rollback'), mark_error
+			mut reopened := new_file_slot(dir)!
+			assert reopened.state() == .active
+			reopened.rollback()!
+			if with_backup {
+				assert reopened.read_image()! == 'old firmware'.bytes()
+			} else {
+				assert !os.exists(os.join_path(dir, image_file_name))
+			}
+			assert new_file_slot(dir)!.state() == .active
+		}
+	}
+}
+
+fn test_retry_after_restoring_image_but_failing_final_commit() ! {
+	dir := temp_slot_dir('rollback_final_commit')
+	defer { os.rmdir_all(dir) or {} }
+	mut slot := prepare_active_slot(dir)!
+	slot.write_image('next firmware'.bytes())!
+	for step in ['rollback_started', 'state_commit'] {
+		os.setenv('V_OTA_FAIL_AT', step, true)
+		mut msg := ''
+		slot.rollback() or { msg = err.msg() }
+		os.unsetenv('V_OTA_FAIL_AT')
+		assert msg.contains('injected failure at ' + step), msg
+		assert slot.state() == .pending
+	}
+	assert slot.read_image()! == 'old firmware'.bytes()
+	assert os.exists(os.join_path(dir, previous_file_name))
+	slot.rollback()!
+	assert slot.state() == .active
+	assert slot.read_image()! == 'old firmware'.bytes()
+	assert !os.exists(os.join_path(dir, previous_file_name))
+}
+
+fn test_reopen_after_interrupted_first_write() ! {
+	dir := temp_slot_dir('first_write')
+	defer { os.rmdir_all(dir) or {} }
+	mut slot := new_file_slot(dir)!
+	// A first write records pending before atomically installing image.bin.
+	slot.save_state(.pending)!
+	os.write_file(os.join_path(dir, temp_file_name), 'incomplete')!
+	mut reopened := new_file_slot(dir)!
+	assert reopened.state() == .active
+	assert !os.exists(os.join_path(dir, temp_file_name))
+	assert !os.exists(os.join_path(dir, image_file_name))
+	reopened.write_image('first firmware'.bytes())!
+	reopened.mark_bootable()!
+	assert reopened.read_image()! == 'first firmware'.bytes()
+}
+
+fn test_missing_bootable_image_is_still_an_error() ! {
+	dir := temp_slot_dir('missing_bootable')
+	defer { os.rmdir_all(dir) or {} }
+	mut slot := new_file_slot(dir)!
+	slot.write_image('first firmware'.bytes())!
+	slot.mark_bootable()!
+	os.rm(os.join_path(dir, image_file_name))!
+	new_file_slot(dir) or {
+		assert err.msg().contains('image.bin is missing'), err.msg()
+		return
+	}
+	assert false, 'expected an error for a missing bootable image'
+}

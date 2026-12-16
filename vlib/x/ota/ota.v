@@ -61,11 +61,13 @@ pub struct FileSlot {
 pub:
 	dir string
 mut:
-	slot_state SlotState
+	slot_state   SlotState
+	rolling_back bool
 }
 
 struct SlotStateFile {
-	state string
+	state        string
+	rolling_back bool
 }
 
 // parse_manifest parses and validates a JSON manifest. The version, url,
@@ -172,7 +174,7 @@ fn fetch_text(url string) !string {
 }
 
 // new_file_slot opens (or creates) a FileSlot in `dir`, restoring its state
-// from `state.json` when the directory already holds a slot.
+// from `state.json` and resuming interrupted rollbacks or incomplete first writes.
 pub fn new_file_slot(dir string) !FileSlot {
 	os.mkdir_all(dir)!
 	mut slot := FileSlot{
@@ -181,12 +183,17 @@ pub fn new_file_slot(dir string) !FileSlot {
 	}
 	state_path := os.join_path(dir, state_file_name)
 	if os.exists(state_path) {
-		slot.slot_state = read_slot_state(state_path)!
-		if slot.slot_state != .active && !os.exists(os.join_path(dir, image_file_name)) {
+		slot.slot_state, slot.rolling_back = read_slot_state(state_path)!
+		// A first write can stop after saving pending but before installing
+		// image.bin. Discard any partial temporary file in that case.
+		missing := !os.exists(os.join_path(dir, image_file_name))
+		if slot.rolling_back || (slot.slot_state == .pending && missing) {
+			slot.rollback()!
+		} else if slot.slot_state == .bootable && missing {
 			return error('ota: slot state is ${slot.slot_state} but ${image_file_name} is missing')
 		}
 	} else {
-		slot.save_state()!
+		slot.save_state(.active)!
 	}
 	return slot
 }
@@ -204,6 +211,9 @@ pub fn (slot &FileSlot) read_image() ![]u8 {
 // write_image stores `data` as the pending image, keeping the current image
 // for a later rollback.
 pub fn (mut slot FileSlot) write_image(data []u8) ! {
+	if slot.rolling_back {
+		return error('ota: complete the interrupted rollback first')
+	}
 	if data.len == 0 {
 		return error('ota: refusing to write an empty image')
 	}
@@ -217,22 +227,20 @@ pub fn (mut slot FileSlot) write_image(data []u8) ! {
 		slot.check_step('backup_copy')!
 		os.cp(image_path, backup)!
 		slot.check_step('backup_rename')!
-		os.mv(backup, previous_path)!
+		os.rename(backup, previous_path)!
 	}
 	// Record the pending state before replacing the image. If the write below
 	// fails, the active image and its backup are still on disk and a rollback can
 	// restore them; the reverse order would leave a new, unverified image that
 	// the persisted active state claims is already running.
 	active_state := slot.slot_state
-	slot.slot_state = .pending
-	slot.save_state() or {
-		slot.slot_state = active_state
-		return err
-	}
+	slot.save_state(.pending)!
 	slot.store_pending_image(data) or {
-		slot.slot_state = active_state
-		slot.save_state() or {}
-		return err
+		write_error := err
+		slot.save_state(active_state) or {
+			return error('${write_error.msg()}; could not restore slot state: ${err.msg()}')
+		}
+		return write_error
 	}
 }
 
@@ -243,7 +251,7 @@ fn (mut slot FileSlot) store_pending_image(data []u8) ! {
 	slot.check_step('image_write')!
 	os.write_file(temp_path, data.bytestr())!
 	slot.check_step('image_replace')!
-	os.mv(temp_path, image_path)!
+	os.rename(temp_path, image_path)!
 }
 
 // check_step fails when a test injected a failure for `step` through
@@ -258,11 +266,13 @@ fn (slot &FileSlot) check_step(step string) ! {
 
 // mark_bootable marks the pending image as bootable.
 pub fn (mut slot FileSlot) mark_bootable() ! {
+	if slot.rolling_back {
+		return error('ota: complete the interrupted rollback first')
+	}
 	if slot.slot_state == .active {
 		return error('ota: no pending image to mark bootable')
 	}
-	slot.slot_state = .bootable
-	slot.save_state()!
+	slot.save_state(.bootable)!
 }
 
 // activate confirms the bootable image and discards the previous one.
@@ -273,12 +283,7 @@ pub fn (mut slot FileSlot) activate() ! {
 	// Commit the active state before deleting the backup: an interruption between
 	// the two steps leaves a harmless stale backup, never an active-sounding
 	// state whose backup is already gone.
-	bootable_state := slot.slot_state
-	slot.slot_state = .active
-	slot.save_state() or {
-		slot.slot_state = bootable_state
-		return err
-	}
+	slot.save_state(.active)!
 	previous_path := os.join_path(slot.dir, previous_file_name)
 	if os.exists(previous_path) {
 		slot.check_step('activate_remove_backup')!
@@ -286,21 +291,32 @@ pub fn (mut slot FileSlot) activate() ! {
 	}
 }
 
-// rollback restores the image that was active before the last write and
-// returns the slot to the active state.
+// rollback restores the previously active image. It can be retried after a
+// failure, even when the process stopped after replacing the image.
 pub fn (mut slot FileSlot) rollback() ! {
-	image_path := os.join_path(slot.dir, image_file_name)
-	previous_path := os.join_path(slot.dir, previous_file_name)
 	if slot.slot_state != .active {
-		// Commit the active state before restoring the files: if the restore then
-		// fails, the slot still reports active and a second rollback cannot
-		// mistake the restored image for a pending one and delete it.
-		slot.slot_state = .active
-		slot.save_state()!
+		slot.check_step('rollback_restore')!
+		if !slot.rolling_back {
+			// A restart must finish restoring the image before it can be activated.
+			slot.commit_state(.pending, true)!
+		}
+		slot.check_step('rollback_started')!
+		image_path := os.join_path(slot.dir, image_file_name)
+		previous_path := os.join_path(slot.dir, previous_file_name)
 		if os.exists(previous_path) {
-			os.mv(previous_path, image_path)!
+			// Retain the backup until the final state commit. Moving it directly
+			// would make a retry indistinguishable from an initially empty slot.
+			temp_path := os.join_path(slot.dir, temp_file_name)
+			defer { os.rm(temp_path) or {} }
+			os.cp(previous_path, temp_path)!
+			os.rename(temp_path, image_path)!
 		} else if os.exists(image_path) {
 			os.rm(image_path)!
+		}
+		slot.check_step('rollback_restored')!
+		slot.save_state(.active)!
+		if os.exists(previous_path) {
+			os.rm(previous_path)!
 		}
 	}
 	temp_path := os.join_path(slot.dir, temp_file_name)
@@ -311,27 +327,38 @@ pub fn (mut slot FileSlot) rollback() ! {
 
 // save_state persists the slot state. The state file is replaced atomically so
 // an interrupted or failed write cannot leave a truncated state behind.
-fn (slot &FileSlot) save_state() ! {
+// Publish the new state in memory only after persistence succeeds, so a failed
+// transition can be retried using the same FileSlot.
+fn (mut slot FileSlot) save_state(next SlotState) ! {
+	slot.commit_state(next, false)!
+}
+
+fn (mut slot FileSlot) commit_state(next SlotState, rolling_back bool) ! {
 	state_path := os.join_path(slot.dir, state_file_name)
 	temp_path := os.join_path(slot.dir, state_temp_file_name)
 	slot.check_step('state_write')!
-	os.write_file(temp_path, '{"state":"${slot.slot_state}"}')!
+	os.write_file(temp_path, '{"state":"${next}","rolling_back":${rolling_back}}')!
 	slot.check_step('state_commit')!
-	os.mv(temp_path, state_path)!
+	os.rename(temp_path, state_path)!
+	slot.slot_state = next
+	slot.rolling_back = rolling_back
 }
 
-fn read_slot_state(path string) !SlotState {
+fn read_slot_state(path string) !(SlotState, bool) {
 	text := os.read_file(path)!
 	stored := json2.decode[SlotStateFile](text, json2.DecoderOptions{})!
+	if stored.rolling_back && stored.state != 'pending' {
+		return error('ota: invalid slot state during rollback')
+	}
 	match stored.state {
 		'active' {
-			return SlotState.active
+			return SlotState.active, stored.rolling_back
 		}
 		'pending' {
-			return SlotState.pending
+			return SlotState.pending, stored.rolling_back
 		}
 		'bootable' {
-			return SlotState.bootable
+			return SlotState.bootable, stored.rolling_back
 		}
 		else {
 			return error('ota: unknown slot state: ${stored.state}')
