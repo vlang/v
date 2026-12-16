@@ -1340,7 +1340,7 @@ fn (b &Builder) interface_dispatch_id(interface_type TypeID, source_type_id u32)
 	return b.interface_concrete_type_id(source_type_id)
 }
 
-fn (mut b Builder) interface_init_concrete_type(node flat.Node, interface_type TypeID) ?int {
+fn (mut b Builder) interface_init_concrete_type(node flat.Node, interface_type TypeID, preserve_function_tag bool) ?int {
 	for index in 0 .. node.children_count {
 		field := b.a.child_node(&node, index)
 		if field.value != '_object' || field.children_count == 0 {
@@ -1348,6 +1348,11 @@ fn (mut b Builder) interface_init_concrete_type(node flat.Node, interface_type T
 		}
 		object_expr_id := b.a.child(field, 0)
 		if name_id := b.interface_object_concrete_type_name(object_expr_id) {
+			// Function boxes already carry the transformer's canonical dispatch tag.
+			// The object cast may use a different spelling of the function signature.
+			if preserve_function_tag && b.is_function_type_name(name_id) {
+				return none
+			}
 			return b.interface_dispatch_id(interface_type, name_id)
 		}
 	}
@@ -19169,7 +19174,7 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 					mut field_val := b.build_storable_field_value(field_expr_id,
 						field_type_name_source_id, field_type)
 					if b.is_interface_type_id(typ_id) && fname == '_typ' {
-						if concrete_type := b.interface_init_concrete_type(node, typ_id) {
+						if concrete_type := b.interface_init_concrete_type(node, typ_id, true) {
 							field_val = b.m.get_or_add_const(field_type, '${concrete_type}')
 						}
 					}
@@ -19196,7 +19201,7 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 				if fname == '_typ' && b.is_interface_type_id(typ_id) {
 					// The transformer leaves `_typ` out of `I(x)` when `x` is a generic
 					// instance; without it every method dispatch takes the default case.
-					if concrete_type := b.interface_init_concrete_type(node, typ_id) {
+					if concrete_type := b.interface_init_concrete_type(node, typ_id, false) {
 						default_value = b.m.get_or_add_const(field_type, '${concrete_type}')
 					}
 				}
@@ -19632,7 +19637,7 @@ fn (mut b Builder) build_heap_struct_init(id flat.NodeId, node flat.Node) ValueI
 					mut field_val := b.build_storable_field_value(field_expr_id,
 						field_type_name_source_id, field_type)
 					if b.is_interface_type_id(typ_id) && fname == '_typ' {
-						if concrete_type := b.interface_init_concrete_type(node, typ_id) {
+						if concrete_type := b.interface_init_concrete_type(node, typ_id, true) {
 							field_val = b.m.get_or_add_const(field_type, '${concrete_type}')
 						}
 					}
@@ -19656,7 +19661,7 @@ fn (mut b Builder) build_heap_struct_init(id flat.NodeId, node flat.Node) ValueI
 				if fname == '_typ' && b.is_interface_type_id(typ_id) {
 					// The transformer leaves `_typ` out of `I(x)` when `x` is a generic
 					// instance; without it every method dispatch takes the default case.
-					if concrete_type := b.interface_init_concrete_type(node, typ_id) {
+					if concrete_type := b.interface_init_concrete_type(node, typ_id, false) {
 						default_value = b.m.get_or_add_const(field_type, '${concrete_type}')
 					}
 				}
