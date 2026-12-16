@@ -229,7 +229,13 @@ fn check_c_output_arguments_and_power_assignments_c(c_code string) {
 	array_body := review_cgen_body(c_code, 'void array_power_assign__exercise(')
 	array_compact := array_body.replace('\t', '').replace(' ', '').replace('\n', '')
 	assert array_compact.contains('array__set(_a0,_i0,&(i64[]){((i64)__v_pow_i64('), array_body
-	assert array_compact.contains('array__set(_a1,_i1,&(array_power_assign__Exponent[]){__v3_internal_symbol_op_array_power_assign__Exponent__pow(*(array_power_assign__Exponent*)array_get(*_a1,_i1),'), array_body
+	// Read the receiver before evaluating the right operand, which may mutate the array.
+	snapshot := '__v3_internal_symbol_array_store_value_1'
+	power := '__v3_internal_symbol_op_array_power_assign__Exponent__pow'
+	expected := 'array_power_assign__Exponent${snapshot}=*(array_power_assign__Exponent*)array_get(*_a1,_i1);' +
+		'${snapshot}=${power}(${snapshot},(array_power_assign__Exponent){.value=5});' +
+		'array__set(_a1,_i1,&${snapshot});'
+	assert array_compact.contains(expected), array_body
 	assert array_compact.contains('__v3_internal_symbol_op_array_power_assign__IntList__op_index_set('), array_body
 	assert array_compact.contains('__v3_internal_symbol_op_array_power_assign__ExponentList__op_index_set('), array_body
 	assert array_compact.contains('__v3_internal_symbol_op_array_power_assign__Exponent__pow('), array_body

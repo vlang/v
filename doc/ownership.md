@@ -4,6 +4,10 @@ V has an optional ownership system inspired by Rust that tracks owned values and
 use-after-move bugs at compile time. It tracks strings and other owning values, including
 aggregates, and is enabled with the `-ownership` flag.
 
+Use [`-autofree`](autofree-semantics.md) for the experimental compatibility policy
+of the same checker. It infers cleanup while preserving ordinary V copies where possible.
+The default memory manager remains the GC.
+
 ## Quick start
 
 ```v okfmt
@@ -78,6 +82,9 @@ In a C-style `for` loop, body defers and owned locals are cleaned before the upd
 An update that exits through `break`, `return`, or error propagation cleans only values still live.
 Map insertion and replacement cleanup preserves the lexical scopes of neighboring locals,
 including assignments through map-indexed fields and owned keys.
+Assigning `&item` to a `map[string]Item` entry copies the value. If `Item` contains only
+plain scalar fields and has no ownership obligations, you can immediately modify `item`.
+A `map[string]&Item` stores the pointer and keeps the borrow active.
 
 Map `clear()` and `free()` release owned entries through their stored values, including
 when the map is accessed through a pointer or a generic pointer parameter.
@@ -128,6 +135,32 @@ Standard string methods, numeric parsers, UTF-8 validation, path inspection and 
 and string-builder writes borrow string arguments that cannot escape through the return value.
 They also borrow when the compiler loads their declarations from the module cache.
 Signed numeric parsing preserves the caller's string while removing a leading sign.
+The standard MD5, SHA-1, SHA-2, SHA-3, BLAKE2, BLAKE3, Adler-32, CRC-32/64, FNV/FNV-1a and
+wyhash sum functions borrow their input bytes. For example, you can pass the same array to
+`sha256.sum(data)` and then `crc32.sum(data)` without cloning it.
+The read-only `crypto.md5.hexhash()` function borrows its source string as well.
+The read-only `crypto.sha256.hexhash()` function borrows its source string as well.
+The `encoding.html.escape()` and `encoding.html.unescape()` functions borrow their input strings.
+`strconv.atof64()` and `strconv.atof_quick()` borrow their input strings.
+The `time.parse()`, `time.parse_duration()` and `time.parse_format()` functions borrow strings.
+The `math.decimal.from_string()` parser borrows its input string.
+The `math.big.integer_from_string()` parser borrows its input string.
+The file path passed to `csv.new_reader_from_file()` is also borrowed; the reader owns
+the file contents rather than the path.
+Environment variable lookup, setting and removal also borrow their key and value strings.
+IPv4 address and CIDR parsers (`net.parse_ip` and `net.parse_cidr`) also borrow their input.
+The integer and floating-point endian readers in `encoding.binary` borrow their byte arrays.
+Hex encoding and decoding borrow their input byte array or string.
+Base64 encoding and decoding borrow their input byte array or string.
+CSV writers borrow the record array when serializing its fields.
+`os.exec()` borrows its command argument array, allowing callers to reuse it.
+The `net.html.parse()` and `net.html.parse_checked()` functions borrow their input markup.
+The `x.markdown` conversion and parser APIs borrow their source text, including `to_html`,
+`to_plaintext`, `Markdown.convert`, `Markdown.convert_plaintext`, and `Markdown.parse`.
+The `json2.decode`, `json2.decode_standard`, and `json2.decode_reuse` functions borrow their
+source text while producing independent decoded values.
+The standard `json2.encode` function borrows its input, so you can encode the same value twice.
+The standard `toml.encode` function borrows its input, so you can encode the same value twice.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
@@ -237,6 +270,10 @@ fn main() {
 }
 ```
 
+Builtin array methods `contains()`, `index()`, and `last_index()` borrow the array and
+the search value. The builtin `[]string.join()` borrows the array and the separator.
+You can reuse both inputs after each call.
+
 Struct fields can borrow arrays using `&[]T` in ownership mode. Initializing such a
 field with `&values` borrows the existing array instead of creating an owned copy.
 Array-slice references such as `&values[1..]` keep the original elements and a stable slice
@@ -246,6 +283,13 @@ value or use `.clone()` when independent storage is needed.
 Passing a fixed-array value to an `&[]T` parameter creates a separate dynamic array with
 durable element ownership. The original fixed-array storage does not escape. References
 inside the copied elements still borrow their original owners and cannot outlive them.
+
+An immutable receiver can return a value from an optional interface field with
+`return ctx.signer or { error('missing signer') }`. On success the accessor copies the
+concrete value into a new interface box. The original field stays present. The interface
+does not need a `clone()` method, but each possible implementation must support an
+independent copy. For example, a custom resource with an explicit `drop()` method
+needs a compatible clone.
 
 Mutable receiver methods can return a reference to their receiver in ownership mode.
 The returned reference borrows the caller's value; the value must remain alive while it is used.
@@ -372,7 +416,9 @@ Declared types with these names still follow the usual interface checks.
 
 ### Explicit lifetimes
 
-Ownership mode also supports explicit named lifetimes with `'name`.
+Ownership mode also supports explicit named lifetimes with `'name`. The compiler recognizes
+these annotations only when ownership mode is enabled. `v fmt` also recognizes them so it can
+preserve annotations when formatting ownership source files.
 
 Use `&'a T` for a borrowed reference with an explicit lifetime and `['a]`
 in generic parameter and argument lists:
@@ -419,6 +465,9 @@ fn main() {
 ```
 
 A lifetime is an apostrophe followed by a name, with no closing apostrophe.
+In a parameter or field declaration, `p &&'a int` gives a double reference a lifetime.
+In an expression such as `enabled && 'a b' in names`, the quoted text is a string.
+
 Single-quoted string literals (such as `'a'` and `'hello'`) and bitwise XOR (`^`)
 keep their existing spelling. The previous `^name` lifetime spelling is replaced.
 
@@ -456,12 +505,29 @@ A borrowed variable cannot be moved or reassigned while the borrow is active:
 s := 'hello'.to_owned()
 r := &s
 s2 := s // error: cannot move `s` because it is borrowed
+println(*r)
 ```
 
 ```v okfmt
 mut s := 'hello'.to_owned()
 r := &s
 s = 'world'.to_owned() // error: cannot assign to `s` because it is borrowed
+println(*r)
+```
+
+A local reference can stop borrowing after its last read. This also applies to a reference
+stored in a local struct with no cleanup. The checker considers the current branch and
+the code after the branches join. It keeps the borrow active when it cannot rule out a
+later read, for example through an alias, a deferred statement or a loop back edge.
+
+```v
+fn main() {
+	text := 'hello'.clone()
+	r := &text
+	println(*r)
+	moved := text
+	println(moved)
+}
 ```
 
 ## Return value ownership
@@ -523,6 +589,62 @@ fn main() {
 Some standard library types exist only in ownership mode, because they rely on owners being
 dropped at scope exit. Without `-ownership`, `import sync.arc` fails to compile, and
 `encoding.utf8` has no `View`.
+
+### Sending and sharing values across threads
+
+With `-ownership`, `Send` means that a value may cross a thread boundary. `Sync` means that
+multiple threads may access the same value through shared references. These are compiler checks.
+They do not create locks or extend the lifetime of a borrow.
+
+The compiler checks the arguments, method receiver, closure captures and return value of a
+`spawn` call. It also checks channel sends, including `try_push`. These checks apply to concrete
+types even when one generic function forwards an argument to another. A channel requires Send
+for its element type.
+
+A plain mutable argument cannot be shared with a worker. Passing `shared` storage to a worker
+requires Send for its contents. An exclusive `lock` permits a single thread to access them.
+An `rlock` allows concurrent readers, so its contents must also be Sync. This includes automatic
+read locks on shared maps. Use an explicit `lock` to read a Send-only value.
+
+The shared payload of `sync.arc.Arc[T]` and `sync.arc.Weak[T]` must be both Send and Sync.
+Atomic reference counting alone cannot protect the contents.
+
+V checks struct fields, sum variants, aliases, arrays, map keys and values, options, results
+and multiple return values recursively. Ordinary pointers, including those inside a struct,
+cannot establish safe cross-thread access. When sending an explicit `unsafe { &value }` or
+passing it to a worker, the author must ensure its lifetime and prevent conflicting accesses.
+This also applies through an immutable local bound to that expression. The pointed-to value
+must still be Send and Sync. A closure literal is checked through its captures.
+Opaque function values and interfaces lack enough information to verify their contents.
+
+Struct authors can override inference independently for each property.
+
+| Attribute | Effect |
+| --- | --- |
+| `@[no_send]` | Keep instances on their originating thread. |
+| `@[no_sync]` | Prevent concurrent shared access, even if moving the value is safe. |
+| `@[send]` | Guarantee that moving the value to another thread is safe. |
+| `@[sync]` | Guarantee that sharing the value across threads is safe. |
+
+Positive annotations are trusted promises for every instance, including every generic
+specialization. Use them only after checking the lifetime, synchronization and destruction
+rules of all fields. They can hide data races when used incorrectly.
+
+```v
+@[no_sync]
+struct WorkItem {
+	id int
+}
+
+fn process(item WorkItem) int {
+	return item.id
+}
+
+fn main() {
+	worker := spawn process(WorkItem{ id: 42 })
+	assert worker.wait() == 42
+}
+```
 
 ### Shared ownership with `sync.arc`
 
@@ -650,6 +772,8 @@ With `-prealloc`, automatic cleanup runs destructors and leaves boxed storage to
 Under `-autofree`, an owned array or aggregate also releases its builtin storage and nested
 fields at scope exit, even when its type has no explicit `free()` method. Borrowed aliases
 leave cleanup with the binding that owns the storage.
+For an owned `shared` local, cleanup releases the wrapped value before freeing the lock wrapper.
+This includes array elements and embedded struct fields that need destruction.
 A string local that is copied into a local declared in a nested scope, including that local's
 array elements and struct fields, is cloned. The nested copy is released with its scope, and the
 source stays valid after the scope ends.
@@ -667,8 +791,8 @@ Under `-autofree`, the builtin array `.filter()` creates an owned result, includ
 selected elements that need cleanup. A local filter result is released at scope exit; returning
 it transfers its cleanup to the caller. Filtering keeps the source array alive.
 The builtin array `.map()` result is owned the same way. A fresh mapped value, such as
-`it.str()` or an interpolation, is stored without a copy; any other value that needs cleanup,
-such as `it`, a field of `it`, or a captured local, is cloned into the result.
+`it.str()` for an integer, goes directly into the result. A borrowed string, including a
+single string interpolation such as `'${word}'`, needs a separate copy for each element.
 Because an owned local array releases all of its elements, an element read from it that is
 returned or stored in another variable is copied, and `dst << src` with such a local appends
 copies of its elements.

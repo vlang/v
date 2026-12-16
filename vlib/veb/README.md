@@ -748,6 +748,9 @@ When enabled, veb will serve compressed versions of your static files to clients
 support compression, reducing bandwidth usage and improving load times. Zstd is preferred
 over gzip when the client supports both.
 
+Cache entries become available only after writing finishes; in-flight downloads keep
+reading the previous complete entry while it is replaced.
+
 **How it works:**
 
 Static sidecars and generated compressed files honor case insensitive `Accept-Encoding` offers,
@@ -759,10 +762,14 @@ coding is refused or no header is sent, veb serves the original file.
 2. **Lazy compression cache**: Files smaller than the threshold are automatically compressed
    on first request and cached under `os.cache_dir()/veb/static_compression/`
    (zstd preferred when the client supports it). The source directory stays unchanged.
-3. **Cache validation**: If the original file is modified, the compressed cache is
-   automatically regenerated on the next request.
+3. **Cache validation**: Generated cache entries track the original file's size and modification
+   time. A change to either regenerates the compressed cache on the next request, including when
+   an older version of the original file is restored.
 4. **Streaming for large files**: Files larger than the threshold are served uncompressed in
    streaming mode (unless a manual `.zst` or `.gz` file exists).
+
+If the cache directory cannot be created or written, the compressed response is served
+from memory without caching it.
 
 **Example:**
 
@@ -1018,6 +1025,66 @@ Deferred responses receive an independent heap snapshot before a timer starts.
 Controller dispatch and nested use of a busy writer slot keep the allocating path.
 Other memory modes, including `-gc none`, `-prealloc`, autofree and ownership mode,
 keep the response-body copying path.
+
+## Request teardown
+
+`before_request` and `teardown_request` bracket a routed request: the first runs before
+the global middleware, the second once, at the end of dispatch, however the request ends -
+a normal return, a response a middleware sent, a 404, a 405, a panicking handler, a
+deferred `Context.after()`. Without it the same cleanup belongs in the after-middleware,
+the halting middleware, `not_found`, `server_error` and the deferred callback.
+
+Use it for what is cheap to hold and must be released anyway: a scratch file or
+directory, a buffer written out once at the end, a handle opened deep in the handler.
+Not for a connection pool or an HTTP client: the teardown runs after the handler, so a
+connection would stay checked out until the response is ready. Acquire those right
+before the queries that need them and release them right after.
+
+It runs after the after-middleware and, unless the handler took the connection over,
+before the response is sent, so headers may still be adjusted; a panic in it is logged,
+not fatal. A timer callback runs after teardown. When `after` runs inline, including in
+`render_request`, the callback runs before teardown. A timer callback or a handler that
+takes over a connection must keep its own resources. Static files registered on the app
+and unparsable requests bypass both hooks. Count those with
+[request activity hooks](#request-activity-hooks). A controller's static files are served
+inside dispatch, so they run both. Metrics fit: the teardown sees the status of the
+response, except for a deferred response, whose callback answers later; time the request
+from `before_request` if you need the duration.
+
+```v
+module main
+
+import time
+import veb
+
+pub struct Context {
+	veb.Context
+mut:
+	start i64
+}
+
+pub struct App {}
+
+fn (mut ctx Context) before_request() {
+	ctx.start = time.ticks()
+}
+
+// teardown_request runs once, however a routed request ends.
+fn (mut ctx Context) teardown_request() {
+	elapsed := time.ticks() - ctx.start
+	println('${ctx.req.method} ${ctx.req.url} -> ${ctx.res.status_code} in ${elapsed}ms')
+}
+
+@['/']
+fn (mut app App) index(mut ctx Context) veb.Result {
+	return ctx.text('Hello')
+}
+
+fn main() {
+	mut app := &App{}
+	veb.run[App, Context](mut app, 8080)
+}
+```
 
 ## Middleware
 
