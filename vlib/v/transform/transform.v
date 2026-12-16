@@ -16308,12 +16308,17 @@ fn (t &Transformer) assignment_reuses_owned_storage(node flat.Node) bool {
 // assoc_target_overwritten_fields reports the fields to drop when `rhs_id` is a struct
 // update spreading the assignment target (`h = T{...h, f: v}`). The replacement shares
 // every retained field with the old value, so only fields replaced by unrelated values
-// may be dropped. It returns none when `rhs_id` does not spread the target, and must run
-// before lowering rewrites the replacement expressions.
+// may be dropped. A plain struct literal that moves fields of the target
+// (`h = T{f: v, g: h.g}`) is handled the same way through
+// struct_init_target_overwritten_fields. It returns none when `rhs_id` reuses no storage
+// of the target, and must run before lowering rewrites the replacement expressions.
 fn (t &Transformer) assoc_target_overwritten_fields(rhs_id NodeId, lhs_id NodeId) ?[]string {
 	src_id := t.unwrap_parens(rhs_id)
 	if src_id < 0 { return none }
 	node := t.node_value(src_id)
+	if node.kind == .struct_init {
+		return t.struct_init_target_overwritten_fields(src_id, node, lhs_id)
+	}
 	if node.kind != .assoc || node.children_count == 0 { return none }
 	base_id := t.unwrap_parens(t.first_child(node))
 	if !t.tc.ownership_expr_moves_storage(base_id, lhs_id) { return none }
@@ -16341,6 +16346,39 @@ fn (t &Transformer) assoc_target_overwritten_fields(rhs_id NodeId, lhs_id NodeId
 			fields << field.value
 		}
 	}
+	return fields
+}
+
+// struct_init_target_overwritten_fields reports the fields of the assignment target to
+// drop when the struct literal `node` replaces it while moving some of its fields
+// (`h = T{name: n, list: h.list}`). Fields whose old values the literal reuses must not
+// be dropped before the store. It returns none when the literal reuses no target field,
+// so the whole old value is dropped as usual.
+fn (t &Transformer) struct_init_target_overwritten_fields(init_id NodeId, node Node, lhs_id NodeId) ?[]string {
+	if node.children_count == 0 { return none }
+	target_key := t.expr_key(lhs_id)
+	if target_key.len == 0 { return none }
+	info := t.lookup_struct_info(t.trim_pointer_type(t.node_type(init_id))) or { return none }
+	mut fields := []string{}
+	mut reuses_target := false
+	for field in info.fields {
+		field_key := '${target_key}.${field.name}'
+		mut retained := false
+		for i in 0 .. node.children_count {
+			value := t.a.child_node(node, i)
+			if is_field_init(value)
+				&& t.assoc_replacement_retains_field(t.first_child(value), field_key) {
+				retained = true
+				break
+			}
+		}
+		if retained {
+			reuses_target = true
+		} else {
+			fields << field.name
+		}
+	}
+	if !reuses_target { return none }
 	return fields
 }
 

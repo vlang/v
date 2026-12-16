@@ -171,3 +171,63 @@ fn test_spreading_local_drops_only_replaced_fields() {
 	assert h.name == 'ee'
 	assert h.list == ['ww']
 }
+
+fn test_struct_literal_reusing_mut_loop_binding_fields_drops_only_replaced_fields() {
+	mut drops := 0
+	mut hs := [
+		SpreadHolder{
+			name:    'b'.repeat(2)
+			list:    ['z'.repeat(2)]
+			kept:    DropCounter{
+				drops: &drops
+			}
+			changed: DropCounter{
+				drops: &drops
+			}
+		},
+	]
+	for mut x in hs {
+		x = SpreadHolder{
+			name:    'd'.repeat(2)
+			list:    x.list
+			kept:    x.kept
+			changed: DropCounter{
+				drops: &drops
+			}
+		}
+	}
+	assert drops == 1
+	assert hs[0].name == 'dd'
+	assert hs[0].list == ['zz']
+	replacement := ['q'.repeat(2), 'r'.repeat(2)]
+	assert hs[0].list == ['zz']
+	assert replacement == ['qq', 'rr']
+}
+
+fn test_struct_literal_reusing_local_fields_drops_only_replaced_fields() {
+	mut drops := 0
+	mut h := SpreadHolder{
+		name:    'e'.repeat(2)
+		list:    ['w'.repeat(2)]
+		kept:    DropCounter{
+			drops: &drops
+		}
+		changed: DropCounter{
+			drops: &drops
+		}
+	}
+	h = SpreadHolder{
+		name:    'f'.repeat(2)
+		list:    h.list
+		kept:    h.kept
+		changed: DropCounter{
+			drops: &drops
+		}
+	}
+	assert drops == 1
+	assert h.name == 'ff'
+	assert h.list == ['ww']
+	replacement := ['q'.repeat(2), 'r'.repeat(2)]
+	assert h.list == ['ww']
+	assert replacement == ['qq', 'rr']
+}
