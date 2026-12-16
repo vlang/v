@@ -6730,7 +6730,10 @@ fn (mut tc TypeChecker) check_untyped_integer_literal_overflow(id flat.NodeId) {
 
 fn (tc &TypeChecker) implicit_int_literal_overflows(id flat.NodeId) bool {
 	literal := tc.integer_literal_source(id) or { return false }
-	return integer_literal_exceeds(literal.replace('_', ''), 32, 2_147_483_647, 2_147_483_648, false)
+	// Translated files retain the 32-bit C int range.
+	bits := if tc.node_is_in_translated_file(id) { 32 } else { platform_int_bits() }
+	limit := u64(1) << u64(bits - 1)
+	return integer_literal_exceeds(literal.replace('_', ''), bits, limit - 1, limit, false)
 }
 
 struct IntegerTypeRange {
