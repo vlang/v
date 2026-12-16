@@ -1001,9 +1001,14 @@ fn assert_missing(mut cache Cache, uri string) {
 	}
 }
 
+fn fixture_bytes(text string) []u8 {
+	// String literals outlive the cache, and these tests never mutate the stored bytes.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_put_and_get() {
 	mut cache := new_test_cache(4, 1024, 100)
-	assert cache.put('a', 'alpha'.bytes())
+	assert cache.put('a', fixture_bytes('alpha'))
 	entry := must_get(mut cache, 'a')
 	assert_vfs_bytes(entry.data, 'alpha')
 	assert entry.stored_at == 1000
@@ -1011,7 +1016,7 @@ fn test_put_and_get() {
 
 fn test_expiry() {
 	mut cache := new_test_cache(4, 1024, 100)
-	assert cache.put('a', 'alpha'.bytes())
+	assert cache.put('a', fixture_bytes('alpha'))
 	cache.now_override = 1099
 	must_get(mut cache, 'a')
 	cache.now_override = 1100
@@ -1055,11 +1060,11 @@ fn test_per_entry_ttl_takes_precedence() {
 
 fn test_lru_eviction_by_bytes() {
 	mut cache := new_test_cache(10, 10, 1000)
-	assert cache.put('a', 'aaaa'.bytes())
-	assert cache.put('b', 'bbbb'.bytes())
+	assert cache.put('a', fixture_bytes('aaaa'))
+	assert cache.put('b', fixture_bytes('bbbb'))
 	must_get(mut cache, 'a')
 	// b is now the least recently used entry and the only one that can go.
-	assert cache.put('c', 'cccc'.bytes())
+	assert cache.put('c', fixture_bytes('cccc'))
 	assert cache.stats().entries == 2
 	assert_missing(mut cache, 'b')
 	must_get(mut cache, 'a')
@@ -1079,7 +1084,7 @@ fn test_entry_capacity() {
 
 fn test_oversized_entry_is_not_cached() {
 	mut cache := new_test_cache(4, 4, 1000)
-	assert !cache.put('big', '12345'.bytes())
+	assert !cache.put('big', fixture_bytes('12345'))
 	stats := cache.stats()
 	assert stats.entries == 0
 	assert stats.evictions == 0
@@ -1087,7 +1092,7 @@ fn test_oversized_entry_is_not_cached() {
 
 fn test_invalidate() {
 	mut cache := new_test_cache(4, 1024, 1000)
-	assert cache.put('a', 'x'.bytes())
+	assert cache.put('a', fixture_bytes('x'))
 	cache.invalidate('a')
 	assert_missing(mut cache, 'a')
 	cache.invalidate('missing')
@@ -1096,7 +1101,7 @@ fn test_invalidate() {
 
 fn test_clear_keeps_counters() {
 	mut cache := new_test_cache(4, 1024, 1000)
-	assert cache.put('a', 'x'.bytes())
+	assert cache.put('a', fixture_bytes('x'))
 	entry := must_get(mut cache, 'a')
 	assert entry.uri == 'a'
 	cache.clear()
@@ -1108,8 +1113,8 @@ fn test_clear_keeps_counters() {
 
 fn test_stats() {
 	mut cache := new_test_cache(1, 100, 1000)
-	assert cache.put('a', 'aaa'.bytes())
-	assert cache.put('b', 'bb'.bytes())
+	assert cache.put('a', fixture_bytes('aaa'))
+	assert cache.put('b', fixture_bytes('bb'))
 	entry := must_get(mut cache, 'b')
 	assert_vfs_bytes(entry.data, 'bb')
 	assert_missing(mut cache, 'a')
