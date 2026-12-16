@@ -119,3 +119,66 @@ fn test_orm_schema_check_rejects_an_invalid_schema_file() ! {
 	assert result.exit_code != 0
 	assert result.output.contains('invalid ORM schema file')
 }
+
+const orm_schema_sub_struct_source = "import db.sqlite
+struct Addr {
+	id   int    @[primary; sql: serial]
+	city string
+}
+struct User {
+	id   int    @[primary; sql: serial]
+	name string
+	addr Addr   @[sql: 'home']
+}
+fn main() {
+	db := sqlite.connect(':memory:')!
+	sql db {
+		create table Addr
+		create table User
+	}!
+	users := sql db {
+		select from User
+	}!
+	println(users.len)
+}
+"
+
+fn orm_schema_sub_struct_schema(user_columns []string) string {
+	addr := schema_text('addr', ['id\tINTEGER\t0\t1\t0\t', 'city\tTEXT\t0\t0\t0\t'])
+	user := schema_text('user', user_columns).all_after('orm-schema\t1\tsqlite\n')
+	return addr + user
+}
+
+fn test_orm_schema_check_uses_the_field_name_for_sub_struct_columns() ! {
+	dir := orm_schema_test_dir()!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	// The columns `v orm dump` reports for a database created by the ORM: a
+	// sub-struct field is stored in a column named after the field (or its
+	// `@[sql: 'name']` override), not `<field>_id`.
+	result := orm_schema_check(dir, orm_schema_sub_struct_schema([
+		'id\tINTEGER\t0\t1\t0\t',
+		'name\tTEXT\t0\t0\t0\t',
+		'home\tINTEGER\t0\t0\t0\t',
+	]), orm_schema_sub_struct_source)!
+	assert result.exit_code == 0, result.output
+	assert !result.output.contains('ORM:')
+
+	plain_source := orm_schema_sub_struct_source.replace("addr Addr   @[sql: 'home']",
+		'addr Addr')
+	result2 := orm_schema_check(dir, orm_schema_sub_struct_schema([
+		'id\tINTEGER\t0\t1\t0\t',
+		'name\tTEXT\t0\t0\t0\t',
+		'addr\tINTEGER\t0\t0\t0\t',
+	]), plain_source)!
+	assert result2.exit_code == 0, result2.output
+	assert !result2.output.contains('ORM:')
+
+	result3 := orm_schema_check(dir, orm_schema_sub_struct_schema([
+		'id\tINTEGER\t0\t1\t0\t',
+		'name\tTEXT\t0\t0\t0\t',
+	]), plain_source)!
+	assert result3.exit_code != 0
+	assert result3.output.contains('column `user.addr` (field `addr`)')
+}

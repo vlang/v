@@ -11956,11 +11956,13 @@ fn (tc &TypeChecker) sql_orm_schema_fields(table_name string) []SqlOrmSchemaFiel
 			is_option = true
 			field_typ = clean.base_type
 		}
+		// A sub-struct field stores the child's primary key in a column named
+		// after the field itself (or its `@[sql: 'name']` override).
 		column_name := sql_orm_schema_field_column_name(field)
 		if tc.sql_orm_field_is_sub_struct(info.base_name) {
 			fields << SqlOrmSchemaField{
 				field_name:  field.value
-				column_name: '${column_name}_id'
+				column_name: column_name
 				typ:         field_typ
 				is_option:   is_option
 			}
