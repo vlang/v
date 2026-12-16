@@ -176,6 +176,8 @@ jobs:
       # running the whole suite to completion; the remaining files
       # add no signal.
       VTEST_FAIL_FAST: '1'
+      # These shards run nested compiler builds and repository fixtures on slower toolchains.
+      VTEST_TIMEOUT: '900'
       # Use the same worker count as the dedicated Windows CI jobs.
       # The automatic memory budget selects one worker on these runners.
       VJOBS: '4'
@@ -277,6 +279,8 @@ jobs:
       # running the whole suite to completion; the remaining files
       # add no signal.
       VTEST_FAIL_FAST: '1'
+      # These shards run nested compiler builds and repository fixtures on slower toolchains.
+      VTEST_TIMEOUT: '900'
       VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
       VTEST_SELF_SHARD_COUNT: '2'
       VTEST_SHOW_START: '1'
@@ -287,7 +291,9 @@ jobs:
       env:
         V_CI_MUSL: 1
         V_CI_UBUNTU_MUSL: 1
-        VFLAGS: -cc musl-gcc -gc none
+        # GCC 9 crashes in input.h:subspan tracking the v3_eprintf macro in
+        # toolcache_test's large C translation unit. Keep diagnostics at the call site.
+        VFLAGS: -cc musl-gcc -gc none -cflags -ftrack-macro-expansion=0
       volumes:
         - ${{github.workspace}}:/opt/vlang
     steps:
@@ -345,7 +351,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Start FreeBSD VM
-        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
           operating_system: freebsd
           version: '15.1'
@@ -416,7 +422,7 @@ jobs:
           sha256sum --check v.sha256
 
       - name: Start FreeBSD VM with ${{ matrix.cc }}
-        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
           operating_system: freebsd
           version: '15.1'
@@ -493,7 +499,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Start OpenBSD VM
-        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
           operating_system: openbsd
           version: '7.8'
@@ -567,11 +573,12 @@ jobs:
           sha256sum --check v.sha256
 
       - name: Start OpenBSD VM with ${{ matrix.cc }}
-        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
           operating_system: openbsd
           version: '7.8'
-          memory: 8G
+          # Concurrent Clang tool builds exhausted swap in the 8 GiB guest.
+          memory: ${{ matrix.cc == 'clang' && '12G' || '8G' }}
           cpu_count: 2
           sync_files: runner-to-vm
           environment_variables: VFLAGS V_CI_SUITE VTEST_SELF_SHARD_INDEX VTEST_SELF_SHARD_COUNT VTEST_SHOW_START VTEST_SHOW_LONGEST_BY_TOTALTIME
@@ -581,6 +588,8 @@ jobs:
         run: |
           # A custom VM shell does not imply GitHub's usual fail-fast options.
           set -eu
+          # vwatch alone allows five minutes for its first veb build before testing reloads.
+          export VTEST_TIMEOUT=900
           sudo pkg_add git sqlite3 gmake boehm-gc libiconv openssl
           # Mandatory: hostname not set in VM => some tests fail
           sudo hostname -s openbsd-ci
@@ -591,9 +600,12 @@ jobs:
           echo "::group::Build V"
           git config --global --add safe.directory .
           printf "VFLAGS = %s\n" "$VFLAGS"
-          # Cold V3 builds reserve more than 4 GiB of data; give compiler arenas
-          # 6 GiB within this 8 GiB VM, matching the main OpenBSD workflow.
-          ulimit -d 6291456
+          # Match the per-process data limit to the memory of each guest.
+          if [ "$VFLAGS" = "-cc clang" ]; then
+            ulimit -d 8388608
+          else
+            ulimit -d 6291456
+          fi
           # The tests run with an optimized driver; they use the matrix compiler.
           # tools-openbsd-compiler built it from this commit. The jobs do not build V.
           gmake latest_vc latest_tcc

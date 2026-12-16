@@ -49,6 +49,8 @@ V supports the following commands:
   test                         Run all test files in the provided directory.
   fmt                          Format the V code provided.
   vet                          Report suspicious code constructs.
+  verify                       Prove scalar contracts, assertions, and arithmetic
+                               safety with Z3 or cvc5 (experimental).
   doc                          Generate the documentation for a V module.
                                example: `v doc strings`
   vlib-docs                    Generate and open the documentation of all the
@@ -81,6 +83,8 @@ V supports the following commands:
   upgrade                      Upgrade all the outdated modules.
   list                         List all installed modules.
   outdated                     List installed modules that need updates.
+  audit                        Check installed modules for known
+                               security advisories.
   show                         Display information about a module on vpm
   why                          Explain why a module is in a project's
                                dependency graph.

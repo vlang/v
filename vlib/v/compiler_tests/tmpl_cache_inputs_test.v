@@ -1,4 +1,5 @@
 import os
+import v.compiler_tests.module_cache_fixture { write_module_cache_file }
 
 // The files that `$tmpl` reads are inputs of the program, like its sources. Each fixture
 // has its own cache, changes nothing but a template and runs what the next build links.
@@ -63,7 +64,7 @@ fn new_template_project(name string) TemplateProject {
 	root := os.join_path(os.real_path(os.temp_dir()), 'v3_tmpl_cache_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'templates' }\n") or { panic(err) }
+	write_module_cache_file(root, 'v.mod', "Module { name: 'templates' }\n")
 	return TemplateProject{
 		root:   root
 		main:   os.join_path(root, 'main.v')
@@ -73,9 +74,7 @@ fn new_template_project(name string) TemplateProject {
 }
 
 fn (p TemplateProject) write(relative_path string, content string) {
-	path := os.join_path(p.root, relative_path)
-	os.mkdir_all(os.dir(path)) or { panic(err) }
-	os.write_file(path, content) or { panic(err) }
+	write_module_cache_file(p.root, relative_path, content)
 }
 
 fn (p TemplateProject) build_with_executable_cache(use_cache bool, compiler_flags ...string) TemplateBuild {
