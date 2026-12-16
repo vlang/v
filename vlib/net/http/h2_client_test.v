@@ -884,7 +884,7 @@ fn test_h2_conn_continuation() {
 	}).encode()
 	inbound << H2Frame(H2DataFrame{
 		stream_id:  1
-		data:       'ok'.bytes()
+		data:       h2_test_chunk('ok')
 		end_stream: true
 	}).encode()
 	mut t := &MockTransport{
@@ -1061,35 +1061,19 @@ fn test_h2_fetch_glue_roundtrip() {
 	assert (resp.header.get_custom('content-type') or { '' }) == 'text/plain'
 }
 
+fn h2_test_chunk(text string) []u8 {
+	// DATA encoding copies these static literals into the frame buffer.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // build_streamed_response builds a server stream that delivers the response
 // body in fixed-size chunks, useful for streaming tests.
 fn build_streamed_response(status string, content_length string, chunks [][]u8) []u8 {
-	mut senc := H2HpackEncoder{}
 	mut fields := [H2HeaderField{':status', status}]
 	if content_length != '' {
 		fields << H2HeaderField{'content-length', content_length}
 	}
-	hdr := senc.encode(fields)
-	mut out := []u8{cap: h2_response_capacity(hdr.len, chunks)}
-	out << h2c_empty_settings
-	out << H2Frame(H2SettingsFrame{
-		ack: true
-	}).encode()
-	last_is_headers := chunks.len == 0
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    hdr
-		end_headers: true
-		end_stream:  last_is_headers
-	}).encode()
-	for i, chunk in chunks {
-		out << H2Frame(H2DataFrame{
-			stream_id:  1
-			data:       chunk
-			end_stream: i == chunks.len - 1
-		}).encode()
-	}
-	return out
+	return build_server_stream(fields, chunks)
 }
 
 // ChunkCapture records on_data invocations via a reference captured by the
@@ -1116,9 +1100,9 @@ fn make_capture_fn(cap &ChunkCapture) H2DataFn {
 fn test_h2_on_data_fires_per_chunk() {
 	mut cap := &ChunkCapture{}
 	inbound := build_streamed_response('200', '14', [
-		'foo'.bytes(),
-		'bar'.bytes(),
-		'baz quux'.bytes(),
+		h2_test_chunk('foo'),
+		h2_test_chunk('bar'),
+		h2_test_chunk('baz quux'),
 	])
 	mut t := &MockTransport{
 		inbound: inbound
@@ -1146,9 +1130,9 @@ fn test_h2_on_data_fires_per_chunk() {
 fn test_h2_stop_copying_limit_caps_body_but_keeps_callback() {
 	mut cap := &ChunkCapture{}
 	inbound := build_streamed_response('200', '', [
-		'AAAA'.bytes(),
-		'BBBB'.bytes(),
-		'CCCC'.bytes(),
+		h2_test_chunk('AAAA'),
+		h2_test_chunk('BBBB'),
+		h2_test_chunk('CCCC'),
 	])
 	mut t := &MockTransport{
 		inbound: inbound
@@ -1174,9 +1158,9 @@ fn test_h2_stop_copying_limit_caps_body_but_keeps_callback() {
 fn test_h2_stop_receiving_limit_breaks_early() {
 	mut cap := &ChunkCapture{}
 	inbound := build_streamed_response('200', '', [
-		'XXXX'.bytes(),
-		'YYYY'.bytes(),
-		'ZZZZ'.bytes(), // should never be delivered
+		h2_test_chunk('XXXX'),
+		h2_test_chunk('YYYY'),
+		h2_test_chunk('ZZZZ'), // should never be delivered
 	])
 	mut t := &MockTransport{
 		inbound: inbound
