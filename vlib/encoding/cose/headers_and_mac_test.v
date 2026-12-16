@@ -770,10 +770,8 @@ fn sign1_with_split_protected(structure_protected []u8, wire_protected []u8, pay
 }
 
 fn test_empty_protected_bucket_keeps_its_spelling_but_not_its_bytes() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
 	mut pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	pub_key.alg = .eddsa
-	payload := nc_text.bytes()
 
 	// RFC 9052 §3 lets a sender spell an empty protected map instead of
 	// the preferred zero-length bstr, and requires recipients to accept
@@ -783,20 +781,20 @@ fn test_empty_protected_bucket_keeps_its_spelling_but_not_its_bytes() {
 	// shortest of those spellings: the indefinite-length form and the
 	// non-minimal length prefixes mean the same thing.
 	for spelling in [[u8(0xa0)], [u8(0xbf), 0xff], [u8(0xb8), 0x00]] {
-		msg := sign1_with_split_protected([]u8{}, spelling, payload, priv)!
+		msg := sign1_with_split_protected([]u8{}, spelling, nc_payload, nc_private_key)!
 		decoded := Sign1Message.decode(msg)!
 		assert decoded.protected.is_empty()
 		assert decoded.protected.encode_protected()! == []u8{}
 		assert decoded.wire_protected_bytes()! == spelling
 		assert decoded.structure_protected_bytes()! == []u8{}
 		assert decoded.encode(true)! == msg
-		assert verify1(msg, pub_key)! == payload
+		assert verify1(msg, pub_key)! == nc_payload
 	}
 
 	// The converse must not hold: a signature computed over the spelled
 	// bytes is not a signature over the structure the RFC prescribes, and
 	// accepting both would make the choice a fallback rather than a rule.
-	wrong := sign1_with_split_protected([u8(0xa0)], [u8(0xa0)], payload, priv)!
+	wrong := sign1_with_split_protected([u8(0xa0)], [u8(0xa0)], nc_payload, nc_private_key)!
 	if _ := verify1(wrong, pub_key) {
 		assert false, 'a signature computed over the empty-map spelling must not verify'
 	}
@@ -807,20 +805,16 @@ fn test_empty_protected_bucket_keeps_its_spelling_but_not_its_bytes() {
 const nc_body_protected = [u8(0xa2), 0x04, 0x41, 0x6b, 0x03, 0x00]
 
 fn test_sign_uses_the_received_protected_bytes_for_body_and_signer() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
-	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
-	payload := nc_text.bytes()
-
 	// COSE_Sign feeds both the body and the per-signer bucket into the
 	// Sig_structure, so both have to survive the decode.
-	tbs := sig_structure_sign(nc_body_protected, nc_sign1_protected, []u8{}, payload)
-	sig := sign_with_key(.eddsa, priv, tbs)!
+	tbs := sig_structure_sign(nc_body_protected, nc_sign1_protected, []u8{}, nc_payload)
+	sig := sign_with_key(.eddsa, nc_private_key, tbs)!
 	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
 	p.pack_tag(tag_sign)
 	p.pack_array_header(4)
 	p.pack_bytes(nc_body_protected)
 	p.pack_value(Headers{}.to_value())!
-	p.pack_bytes(payload)
+	p.pack_bytes(nc_payload)
 	p.pack_array_header(1)
 	p.pack_array_header(3)
 	p.pack_bytes(nc_sign1_protected)
@@ -829,7 +823,7 @@ fn test_sign_uses_the_received_protected_bytes_for_body_and_signer() {
 	msg := p.bytes()
 
 	decoded := SignMessage.decode(msg)!
-	decoded.verify(0, pub_key)!
+	decoded.verify(0, nc_public_key)!
 	assert decoded.wire_protected_bytes()! == nc_body_protected
 	assert decoded.signatures[0].wire_protected_bytes()! == nc_sign1_protected
 	assert decoded.encode(true)! == msg
@@ -840,7 +834,7 @@ fn test_sign_uses_the_received_protected_bytes_for_body_and_signer() {
 	} else {
 		assert err.msg().contains('modified after decoding')
 	}
-	if _ := modified.verify(0, pub_key) {
+	if _ := modified.verify(0, nc_public_key) {
 		assert false, 'Sign verification must reject a mutated signer protected view'
 	} else {
 		assert err.msg().contains('modified after decoding')
@@ -848,19 +842,16 @@ fn test_sign_uses_the_received_protected_bytes_for_body_and_signer() {
 }
 
 fn test_mac_uses_the_received_protected_bytes_for_body() {
-	key := Key.symmetric([]u8{len: 32, init: 0x42})
-	payload := nc_text.bytes()
-
 	// Only the body bucket is covered by the MAC_structure. A direct
 	// recipient is required to have an empty protected bucket.
-	tbm := mac_structure_mac(nc_mac0_protected, []u8{}, payload)
-	tag := compute_mac(.hmac_256_256, key, tbm)!
+	tbm := mac_structure_mac(nc_mac0_protected, []u8{}, nc_payload)
+	tag := compute_mac(.hmac_256_256, nc_mac_key, tbm)!
 	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
 	p.pack_tag(tag_mac)
 	p.pack_array_header(5)
 	p.pack_bytes(nc_mac0_protected)
 	p.pack_value(Headers{}.to_value())!
-	p.pack_bytes(payload)
+	p.pack_bytes(nc_payload)
 	p.pack_bytes(tag)
 	p.pack_array_header(1)
 	p.pack_array_header(3)
@@ -876,7 +867,7 @@ fn test_mac_uses_the_received_protected_bytes_for_body() {
 	p.pack_bytes([]u8{})
 	msg := p.bytes()
 
-	assert verify_mac(msg, key)! == payload
+	assert verify_mac(msg, nc_mac_key)! == nc_payload
 	decoded := MacMessage.decode(msg)!
 	assert decoded.wire_protected_bytes()! == nc_mac0_protected
 	assert decoded.recipients[0].wire_protected_bytes()! == []u8{}
@@ -892,12 +883,11 @@ fn test_mac_uses_the_received_protected_bytes_for_body() {
 
 fn test_mac0_empty_protected_bucket_uses_a_zero_length_structure() {
 	key := Key.symmetric([]u8{len: 32, init: u8(index)})
-	payload := nc_text.bytes()
 
 	// RFC 9052 §6.3 states the MAC_structure rule in the same terms as
 	// §4.4 does for Sig_structure: no protected attributes means a
 	// zero-length bstr, whatever spelling reached the wire.
-	tbm := mac_structure_mac0([]u8{}, []u8{}, payload)
+	tbm := mac_structure_mac0([]u8{}, []u8{}, nc_payload)
 	tag := compute_mac(.hmac_256_256, key, tbm)!
 	mut unprotected := Headers{}
 	unprotected.algorithm = .hmac_256_256
@@ -906,7 +896,7 @@ fn test_mac0_empty_protected_bucket_uses_a_zero_length_structure() {
 	p.pack_array_header(4)
 	p.pack_bytes([u8(0xa0)])
 	p.pack_value(unprotected.to_value())!
-	p.pack_bytes(payload)
+	p.pack_bytes(nc_payload)
 	p.pack_bytes(tag)
 	msg := p.bytes()
 
@@ -916,19 +906,17 @@ fn test_mac0_empty_protected_bucket_uses_a_zero_length_structure() {
 	assert decoded.wire_protected_bytes()! == [u8(0xa0)]
 	assert decoded.structure_protected_bytes()! == []u8{}
 	assert decoded.encode(true)! == msg
-	assert verify_mac0(msg, bound)! == payload
+	assert verify_mac0(msg, bound)! == nc_payload
 }
 
 fn test_sign_empty_protected_buckets_use_zero_length_structures() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
 	mut pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	pub_key.alg = .eddsa
-	payload := nc_text.bytes()
 
 	// The body and the per-signer bucket each get the rule applied on
 	// their own; here both arrive spelled as the empty map.
-	tbs := sig_structure_sign([]u8{}, []u8{}, []u8{}, payload)
-	sig := sign_with_key(.eddsa, priv, tbs)!
+	tbs := sig_structure_sign([]u8{}, []u8{}, []u8{}, nc_payload)
+	sig := sign_with_key(.eddsa, nc_private_key, tbs)!
 	mut unprotected := Headers{}
 	unprotected.algorithm = .eddsa
 	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
@@ -936,7 +924,7 @@ fn test_sign_empty_protected_buckets_use_zero_length_structures() {
 	p.pack_array_header(4)
 	p.pack_bytes([u8(0xa0)])
 	p.pack_value(Headers{}.to_value())!
-	p.pack_bytes(payload)
+	p.pack_bytes(nc_payload)
 	p.pack_array_header(1)
 	p.pack_array_header(3)
 	p.pack_bytes([u8(0xbf), 0xff])
