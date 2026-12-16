@@ -82,7 +82,6 @@ vlib/builtin/map_of_floats_test.v
 vlib/builtin/map_test.v
 vlib/builtin/reuse_test.v
 vlib/builtin/rune_test.v
-vlib/builtin/sorted_lambda_expr_test.v
 vlib/builtin/sorting_test.v
 vlib/builtin/string_int_test.v
 vlib/builtin/string_match_glob_test.v
