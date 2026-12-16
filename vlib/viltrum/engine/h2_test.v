@@ -309,6 +309,7 @@ fn take_into(mut w Worker, mut c Conn, mut out []u8) {
 	}
 }
 
+// Frame payloads are read-only slices of the captured output.
 fn parse(b []u8) []Frame {
 	mut fs := []Frame{}
 	mut p := 0
@@ -319,7 +320,7 @@ fn parse(b []u8) []Frame {
 			typ:     fh.typ
 			flags:   fh.flags
 			stream:  fh.stream
-			payload: b[p + 9..p + 9 + fh.length].clone()
+			payload: b[p + 9..p + 9 + fh.length]
 		}
 		p += 9 + fh.length
 	}
@@ -339,14 +340,20 @@ mut:
 // responses decodes the frames per stream, in order.
 fn (mut cl Client) responses(fs []Frame) map[u32]Response {
 	mut r := map[u32]Response{}
+	cl.collect_responses(fs, mut r)
+	return r
+}
+
+fn (mut cl Client) collect_responses(fs []Frame, mut r map[u32]Response) {
+	mut out := []u8{}
+	mut flds := http2.Fields{}
 	for f in fs {
 		if f.stream == 0 {
 			continue
 		}
 		mut x := r[f.stream] or { Response{} }
 		if f.typ == http2.frame_headers {
-			mut out := []u8{}
-			mut flds := http2.Fields{}
+			out.clear()
 			assert cl.dec.decode(f.payload, mut out, mut flds, 1 << 20) == http2.hpack_ok
 			for k in 0 .. flds.n {
 				h := flds.f[k]
@@ -368,7 +375,6 @@ fn (mut cl Client) responses(fs []Frame) map[u32]Response {
 		}
 		r[f.stream] = x
 	}
-	return r
 }
 
 fn goaway_code(fs []Frame) i64 {
@@ -410,8 +416,9 @@ fn test_repeated_blocks_follow_the_table() {
 			http2.flag_end_headers | http2.flag_end_stream, id, again))
 	}
 	mut r := cl.responses(parse(take(mut w, mut c)))
+	expected := '2'.bytes()
 	for id in [u32(1), 3, 5, 7] {
-		assert r[id].status == '200' && r[id].body == '2'.bytes(), 'stream ${id}'
+		assert r[id].status == '200' && r[id].body == expected, 'stream ${id}'
 	}
 	assert c.h2.memo_bn == again.len // streams 5 and 7 came from it
 	// a new :path entry: the same four bytes now name it and :authority
@@ -442,8 +449,9 @@ fn test_remembered_head_outlives_other_requests() {
 	feed(mut w, mut a, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
 		5, again))
 	ra := ca.responses(parse(take(mut w, mut a)))
+	expected := '2'.bytes()
 	for id in [u32(1), 3, 5] {
-		assert ra[id].status == '200' && ra[id].body == '2'.bytes(), 'stream ${id}'
+		assert ra[id].status == '200' && ra[id].body == expected, 'stream ${id}'
 	}
 	assert cb.responses(parse(take(mut w, mut b)))[1].body == '42'.bytes()
 }
@@ -568,18 +576,7 @@ fn (mut u Uploader) apply(fs []Frame) bool {
 			grew = true
 		}
 	}
-	for id, r in u.cl.responses(fs) {
-		mut x := u.resp[id] or { Response{} }
-		if r.status != '' {
-			x.status = r.status
-		}
-		x.body << r.body
-		x.ended = x.ended || r.ended
-		if r.reset != 0xffffffff {
-			x.reset = r.reset
-		}
-		u.resp[id] = x
-	}
+	u.cl.collect_responses(fs, mut u.resp)
 	return grew
 }
 
@@ -612,6 +609,7 @@ fn test_parallel_uploads_finish() {
 			'content-length: ${size}',
 		]))
 		u.win[id] = u.init_win
+		u.resp[id] = Response{ body: []u8{cap: size} }
 	}
 	feed(mut w, mut c, open)
 	mut round := []u8{cap: n * (http2.frame_header_len + http2.default_frame_size)}
@@ -1176,8 +1174,9 @@ fn test_deferred_and_404() {
 	assert w.timers.a.len == 2 && w.timers.a[0].due >= t0 + 10 * u64(time.millisecond)
 	assert fire(mut w, mut c) == 4 // stream 5 waited three times
 	r2 := cl.responses(parse(take(mut w, mut c)))
+	expected := 'late'.bytes()
 	for id in [u32(1), 5] {
-		assert r2[id].status == '200' && r2[id].body == 'late'.bytes() && r2[id].ended
+		assert r2[id].status == '200' && r2[id].body == expected && r2[id].ended
 		assert 'x-dropped' !in r2[id].headers
 	}
 	assert c.h2.open == 0 && c.h2.waiting == 0 && !c.h2_waits() && !c.close_after
@@ -1242,8 +1241,13 @@ fn test_reset_streams_keep_counting_until_due() {
 	assert w.timers.a.len == h2_max_streams
 	// the streams past the limit were refused
 	fs := parse(take(mut w, mut c))
-	refused := fs.filter(it.typ == http2.frame_rst_stream)
-	assert refused.len == 150 - h2_max_streams
+	mut refused := 0
+	for f in fs {
+		if f.typ == http2.frame_rst_stream {
+			refused++
+		}
+	}
+	assert refused == 150 - h2_max_streams
 	// once the timers are due the connection takes requests again
 	assert fire(mut w, mut c) == 0
 	assert c.h2.orphans == 0
@@ -1741,7 +1745,7 @@ fn test_small_bodies_at_once_are_served() {
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r.len == n
 	for _, x in r {
-		assert x.status == '200' && x.body == 'ninebytes'.bytes() && x.ended
+		assert x.status == '200' && x.body == payload && x.ended
 	}
 	assert c.h2.bodies == 0 && c.h2.reserved == 0 && c.h2.open == 0
 	// more than it said: reset at the frame that goes past, not at the end
