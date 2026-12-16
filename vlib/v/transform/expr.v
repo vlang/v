@@ -840,8 +840,9 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 	}
 	lhs_node := t.node_value(lhs_id)
 	lhs_is_mut_value_param := lhs_node.kind == .ident && t.mut_param_values[lhs_node.value]
-	lhs_is_pointer := is_pointer_type(lhs_type) || is_pointer_type(checker_lhs_type)
-		|| lhs_is_mut_value_param
+	lhs_is_explicit_pointer := (is_pointer_type(lhs_type) || is_pointer_type(checker_lhs_type))
+		&& !lhs_is_mut_value_param
+	lhs_is_pointer := lhs_is_explicit_pointer || lhs_is_mut_value_param
 	if lhs_is_pointer {
 		if node.op in [.eq, .ne] { return none }
 		if is_pointer_type(lhs_type) {
@@ -850,6 +851,7 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 	}
 	mut struct_type := u32(0)
 	mut is_alias_operator := false
+	mut is_sum_operator := false
 	if alias_type := t.operator_alias_type_for_operand(lhs_id, node.op) {
 		struct_type = alias_type
 		is_alias_operator = true
@@ -861,6 +863,15 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 		// so the operator lowers to the monomorphized method (`vec.Vec4[f32].+`).
 		struct_type = t.generic_struct_instance_name(lhs_type)
 	}
+	if struct_type == 0 && !lhs_is_explicit_pointer {
+		// An operator declared on a sum type is called like a struct operator.
+		// Explicit `&Sum` pointers keep standard pointer arithmetic (`&Sum - &Sum`, `&Sum + int`).
+		unaliased_lhs := t.normalize_type_alias(lhs_type)
+		if t.is_sum_type_name(unaliased_lhs) {
+			struct_type = t.resolve_sum_name(unaliased_lhs)
+			is_sum_operator = true
+		}
+	}
 	if struct_type == 0 { return none }
 	// V1's concrete generic symbols do not inherit the generic base's equality
 	// method when generating the structural helper used by `!=`. Keep direct
@@ -871,7 +882,7 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 	// they resolve reliably, and an alias name (`SimdFloat4`) vs the resolved form
 	// (`vec.Vec4[f32]`) would otherwise spuriously fail the comparison.
 	if !t.validating_generic_spec && checker_lhs_type != 0 && !has_smartcast && !lhs_is_pointer
-		&& !has_shape(struct_type, .bracketed) && !is_alias_operator {
+		&& !has_shape(struct_type, .bracketed) && !is_alias_operator && !is_sum_operator {
 		checker_struct_type := t.struct_lookup_name(checker_lhs_type)
 		if checker_struct_type != 0 && checker_struct_type != struct_type { return none }
 		if checker_struct_type == 0 && checker_lhs_type != lhs_type { return none }
@@ -899,6 +910,12 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 				lhs = t.make_prefix(.mul, lhs)
 				t.annotate(lhs, lhs_type)
 			}
+			if is_sum_operator {
+				// Evaluate the dereferenced sum operand once, left to right, before the RHS.
+				lhs_tmp := t.new_temp('sum_op_lhs')
+				t.pending_stmts << t.make_decl_assign_typed(lhs_tmp, lhs, lhs_type)
+				lhs = t.make_ident(lhs_tmp)
+			}
 			rhs := if ordered {
 				t.stable_expr_for_reuse(rhs_id)
 			} else {
@@ -906,7 +923,11 @@ fn (mut t Transformer) transform_infix_struct_ops_with_order(_id NodeId, node No
 			}
 			mut call_lhs := lhs
 			mut call_rhs := rhs
-			if call_info.reverse {
+			if is_sum_operator {
+				rhs_tmp := t.new_temp('sum_op_rhs')
+				t.pending_stmts << t.make_decl_assign_typed(rhs_tmp, rhs, t.node_type(rhs_id))
+				call_rhs = t.make_ident(rhs_tmp)
+			} else if call_info.reverse {
 				call_lhs = t.stable_transformed_expr_for_reuse(lhs, lhs_type, 'op_lhs')
 				call_rhs = t.stable_transformed_expr_for_reuse(rhs, t.node_type(t.a.children[node.children_start + 1]), 'op_rhs')
 			}

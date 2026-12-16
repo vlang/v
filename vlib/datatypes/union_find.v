@@ -5,8 +5,12 @@ module datatypes
 // constant amortized time.
 pub struct UnionFind[T] {
 mut:
-	parent map[T]T
-	size   map[T]int
+	// Compare integer indices so identity always follows map key semantics,
+	// even for floating-point keys such as NaNs and signed zeros.
+	indices  map[T]int
+	elements []T
+	parent   []int
+	size     []int
 }
 
 // new_union_find creates an empty UnionFind.
@@ -16,15 +20,18 @@ pub fn new_union_find[T]() UnionFind[T] {
 
 // add inserts element as a singleton set if it is not already present.
 pub fn (mut uf UnionFind[T]) add(element T) {
-	if element !in uf.parent {
-		uf.parent[element] = element
-		uf.size[element] = 1
+	if element !in uf.indices {
+		index := uf.elements.len
+		uf.indices[element] = index
+		uf.elements << element
+		uf.parent << index
+		uf.size << 1
 	}
 }
 
 // contains reports whether element is present in the structure.
 pub fn (uf &UnionFind[T]) contains(element T) bool {
-	return element in uf.parent
+	return element in uf.indices
 }
 
 // len returns the number of elements in the structure.
@@ -50,6 +57,8 @@ pub fn (uf &UnionFind[T]) components() int {
 
 // clear removes all elements and their sets.
 pub fn (mut uf UnionFind[T]) clear() {
+	uf.indices.clear()
+	uf.elements.clear()
 	uf.parent.clear()
 	uf.size.clear()
 }
@@ -57,20 +66,18 @@ pub fn (mut uf UnionFind[T]) clear() {
 // find returns the representative of the set containing element, or none if
 // element is not present. The path to the representative is compressed.
 pub fn (mut uf UnionFind[T]) find(element T) ?T {
-	if element !in uf.parent {
+	if element !in uf.indices {
 		return none
 	}
-	return uf.root_of(element)
+	root := uf.root_of(element)
+	return uf.elements[root]
 }
 
 // connected reports whether element_a and element_b belong to the same set.
 // Returns false if either element is not present.
 pub fn (mut uf UnionFind[T]) connected(element_a T, element_b T) bool {
-	if element_a !in uf.parent || element_b !in uf.parent {
+	if element_a !in uf.indices || element_b !in uf.indices {
 		return false
-	}
-	if element_a == element_b {
-		return true
 	}
 	return uf.root_of(element_a) == uf.root_of(element_b)
 }
@@ -94,10 +101,11 @@ pub fn (mut uf UnionFind[T]) union(element_a T, element_b T) bool {
 	return true
 }
 
-// root_of returns the representative of element, which must be present, and
+// root_of returns the representative index of element, which must be present, and
 // compresses the path to it.
-fn (mut uf UnionFind[T]) root_of(element T) T {
-	mut root := element
+fn (mut uf UnionFind[T]) root_of(element T) int {
+	index := uf.indices[element]
+	mut root := index
 	for {
 		parent := uf.parent[root]
 		if parent == root {
@@ -105,7 +113,7 @@ fn (mut uf UnionFind[T]) root_of(element T) T {
 		}
 		root = parent
 	}
-	mut current := element
+	mut current := index
 	for current != root {
 		next := uf.parent[current]
 		uf.parent[current] = root

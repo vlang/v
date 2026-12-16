@@ -373,8 +373,8 @@ Conversions of type aliases implementing `IError` to interfaces produce a compil
 during evaluation. This applies to aliases of scalar and aggregate types.
 A native pointer cannot be transferred from the compiler process to the generated program.
 
-Compile-time execution evaluates values. Type-valued functions and an AST macro API are outside
-this interface.
+A function [returning a type](#returning-a-type) can supply the type for a declaration.
+The evaluator cannot generate syntax trees.
 
 ## Testing meta code
 

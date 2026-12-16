@@ -1,5 +1,7 @@
 module datatypes
 
+import math
+
 fn test_union_find_initial_state() {
 	mut uf := new_union_find[string]()
 	assert uf.len() == 0
@@ -257,4 +259,25 @@ fn test_union_find_deterministic_random_partition() {
 			assert uf.connected(a, b) == (labels[a] == labels[b])
 		}
 	}
+}
+
+fn test_union_find_floating_point_keys_match_map_identity() {
+	mut uf := new_union_find[f64]()
+	nan := math.nan()
+	uf.add(nan)
+	uf.add(nan)
+	assert uf.components() == 1
+	assert uf.connected(nan, nan)
+	assert math.is_nan(uf.find(nan) or { panic('missing NaN') })
+	assert !uf.union(nan, nan)
+	negative_zero := math.f64_from_bits(u64(1) << 63)
+	uf.add(negative_zero)
+	uf.add(0.0)
+	assert uf.components() == 3
+	assert !uf.connected(negative_zero, 0.0)
+	assert uf.union(nan, negative_zero)
+	assert uf.connected(negative_zero, nan)
+	assert !uf.connected(0.0, nan)
+	assert uf.union(0.0, negative_zero)
+	assert uf.components() == 1
 }

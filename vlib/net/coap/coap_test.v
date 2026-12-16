@@ -121,7 +121,11 @@ fn serve_server(mut server Server) {
 fn test_client_server_loopback() ! {
 	mut server := new_server('127.0.0.1:0', handle)!
 	port := server.local_addr()!.str().all_after_last(':').int()
-	spawn serve_server(mut server)
+	worker := spawn serve_server(mut server)
+	defer {
+		server.stop()
+		worker.wait()
+	}
 	// A quiet period longer than the UDP polling timeout must not end serve().
 	time.sleep(200 * time.millisecond)
 	mut client := new_client('127.0.0.1:${port}', ClientOptions{
@@ -144,7 +148,6 @@ fn test_client_server_loopback() ! {
 
 	wrong_method := client.get('/echo')!
 	assert wrong_method.code == code_method_not_allowed
-	server.stop()
 }
 
 fn test_empty_message_and_option_bounds() {
@@ -226,27 +229,31 @@ fn observe_handler(request Message, _addr net.Addr) Message {
 	}
 }
 
-fn serve_observe(mut server Server) {
-	server.serve() or {}
-}
-
 struct Notification {
 	seq     u32
 	payload string
 }
 
-struct ObserveServer {
+struct TestServer {
 mut:
 	server &Server = unsafe { nil }
 	port   int
+	worker thread
 }
 
-fn start_observe_server() !ObserveServer {
+fn (mut ts TestServer) stop() {
+	ts.server.stop()
+	// A pending UDP read can otherwise resume on a descriptor reused by the next test.
+	ts.worker.wait()
+}
+
+fn start_observe_server() !TestServer {
 	mut server := new_server('127.0.0.1:0', observe_handler, ServerOptions{})!
 	server.set_observable('/temp')
 	port := server.local_addr()!.str().all_after_last(':').int()
-	spawn serve_observe(mut server)
-	return ObserveServer{
+	worker := spawn serve_server(mut server)
+	return TestServer{
+		worker: worker
 		server: server
 		port:   port
 	}
@@ -259,7 +266,7 @@ fn test_observe_notifications_and_cancel() ! {
 	})!
 	defer {
 		client.close() or {}
-		ts.server.stop()
+		ts.stop()
 	}
 	notifications := chan Notification{cap: 8}
 	mut handle := client.observe('/temp', fn [notifications] (msg Message) {
@@ -308,7 +315,7 @@ fn test_observe_requires_observable_resource() ! {
 	})!
 	defer {
 		client.close() or {}
-		ts.server.stop()
+		ts.stop()
 	}
 	if _ := client.observe('/missing', fn (msg Message) {
 		_ = msg
@@ -344,21 +351,12 @@ fn block_handler(request Message, _addr net.Addr) Message {
 	}
 }
 
-fn serve_block(mut server Server) {
-	server.serve() or {}
-}
-
-struct BlockServer {
-mut:
-	server &Server = unsafe { nil }
-	port   int
-}
-
-fn start_block_server(options ServerOptions) !BlockServer {
+fn start_block_server(options ServerOptions) !TestServer {
 	mut server := new_server('127.0.0.1:0', block_handler, options)!
 	port := server.local_addr()!.str().all_after_last(':').int()
-	spawn serve_block(mut server)
-	return BlockServer{
+	worker := spawn serve_server(mut server)
+	return TestServer{
+		worker: worker
 		server: server
 		port:   port
 	}
@@ -398,7 +396,7 @@ fn test_block_option_roundtrip() {
 fn test_server_slices_block2() ! {
 	mut ts := start_block_server(ServerOptions{})!
 	defer {
-		ts.server.stop()
+		ts.stop()
 	}
 	mut conn := net.dial_udp('127.0.0.1:${ts.port}')!
 	defer {
@@ -428,7 +426,7 @@ fn test_block2_download_large_payload() ! {
 	})!
 	defer {
 		client.close() or {}
-		ts.server.stop()
+		ts.stop()
 	}
 	resp := client.get('/large')!
 	assert resp.code == code_content
@@ -444,7 +442,7 @@ fn test_block1_upload() ! {
 	})!
 	defer {
 		client.close() or {}
-		ts.server.stop()
+		ts.stop()
 	}
 	resp := client.post('/upload', large_body(), ?u16(format_application_octet_stream))!
 	assert resp.code == code_changed
@@ -458,7 +456,7 @@ fn test_blockwise_roundtrip_echo() ! {
 	})!
 	defer {
 		client.close() or {}
-		ts.server.stop()
+		ts.stop()
 	}
 	resp := client.post('/echo', large_body(), ?u16(format_application_octet_stream))!
 	assert resp.code == code_changed
@@ -472,7 +470,7 @@ fn test_block2_reassembly_cap() ! {
 	})!
 	defer {
 		client.close() or {}
-		ts.server.stop()
+		ts.stop()
 	}
 	if _ := client.get_with('/large', RequestOptions{ max_payload_size: 512 }) {
 		assert false
@@ -484,7 +482,7 @@ fn test_block2_reassembly_cap() ! {
 fn test_mismatched_block1_rejected() ! {
 	mut ts := start_block_server(ServerOptions{})!
 	defer {
-		ts.server.stop()
+		ts.stop()
 	}
 	mut conn := net.dial_udp('127.0.0.1:${ts.port}')!
 	defer {
@@ -515,7 +513,7 @@ fn test_block1_reassembly_cap() ! {
 	})!
 	defer {
 		client.close() or {}
-		ts.server.stop()
+		ts.stop()
 	}
 	resp := client.request(code_post, '/upload', RequestOptions{
 		payload:    [u8(1)].repeat(1024)
@@ -527,7 +525,7 @@ fn test_block1_reassembly_cap() ! {
 fn test_block2_out_of_range_rejected() ! {
 	mut ts := start_block_server(ServerOptions{})!
 	defer {
-		ts.server.stop()
+		ts.stop()
 	}
 	mut conn := net.dial_udp('127.0.0.1:${ts.port}')!
 	defer {

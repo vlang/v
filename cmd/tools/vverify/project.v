@@ -12,6 +12,14 @@ struct VerificationProject {
 	import_directories map[string]string
 }
 
+// c_backend_source reports whether `path` belongs to a source family that the
+// C backend compiles. The snapshot is type-checked as C, so copying another
+// backend's family (for example `*.wasm.v` beside `*.c.v`) would turn two
+// alternative implementations into duplicate project declarations.
+fn c_backend_source(path string) bool {
+	return !path.ends_with('.wasm.v') && !path.ends_with('.native.v')
+}
+
 fn load_verification_project(paths []string) !VerificationProject {
 	mut prefs := pref.new_preferences()
 	mut pending := []string{}
@@ -37,7 +45,7 @@ fn load_verification_project(paths []string) !VerificationProject {
 	}
 	for path in paths {
 		directory := os.real_path(if os.is_dir(path) { path } else { os.dir(path) })
-		selected := pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c', prefs.target)
+		selected := pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c', prefs.target).filter(c_backend_source(it))
 		if !os.is_dir(path) && os.real_path(path) !in selected {
 			return error('`${path}` is not selected by the host C backend; explicit inputs must be compatible non-test source files')
 		}
@@ -85,7 +93,8 @@ fn load_verification_project(paths []string) !VerificationProject {
 			aliases[imported.alias] = module_name
 			// Unused imports remain compiler context, without requesting their proofs.
 			if imported.functions.len == 0 { continue }
-			for input in pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c', prefs.target) {
+			for input in pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c',
+				prefs.target).filter(c_backend_source(it)) {
 				dependency := os.real_path(input)
 				if dependency in file_modules { continue }
 				file_modules[dependency] = module_name

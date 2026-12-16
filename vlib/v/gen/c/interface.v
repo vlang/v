@@ -1659,7 +1659,7 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 			ret_type := g.interface_dispatch_return_type(iface_name_id, decl_key, sig_key)
 			sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 			storage_cn := g.interface_storage_c_name(iface_name_id)
-			g.write('${g.interface_dispatch_linkage()}${g.fn_return_type_name(ret_type)} ${cn}__${method}(${storage_cn}* i')
+			g.write('${g.interface_dispatch_linkage()}${g.fn_return_type_name(ret_type)} ${g.cname(mname)}(${storage_cn}* i')
 			for pi := 1; pi < sig_params.len; pi++ {
 				pct := g.interface_dispatch_param_c_type(sig_params[pi])
 				g.write(', ${pct} _a${pi - 1}')
@@ -1839,7 +1839,7 @@ fn (mut g FlatGen) interface_dispatch_signature(iface_name_id u32, cn string, me
 	ret_ct := g.fn_return_type_name(ret_type)
 	sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 	storage_cn := g.interface_storage_c_name(iface_name_id)
-	mut sig := '${ret_ct} ${cn}__${method}(${storage_cn}* i'
+	mut sig := '${ret_ct} ${g.cname(mname)}(${storage_cn}* i'
 	for pi := 1; pi < sig_params.len; pi++ {
 		pct := g.interface_dispatch_param_c_type(sig_params[pi])
 		sig += ', ${pct} _a${pi - 1}'
@@ -1937,7 +1937,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 	mut sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 	mut arg_names := []string{}
 	storage_cn := g.interface_storage_c_name(iface_name_id)
-	g.write('${g.interface_dispatch_linkage()}${ret_ct} ${cn}__${method}(${storage_cn}* i')
+	g.write('${g.interface_dispatch_linkage()}${ret_ct} ${g.cname(mname)}(${storage_cn}* i')
 	for pi := 1; pi < sig_params.len; pi++ {
 		pct := g.interface_dispatch_param_c_type(sig_params[pi])
 		an := '_a${pi - 1}'
@@ -1989,7 +1989,8 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 				}
 				g.write('\t\tcase ${id}: ')
 				dispatched_ids << id
-				mut call := '${g.cname(concrete)}__${method}(${recv}'
+				target_name := '${concrete}.${method}'
+				mut call := '${g.cname(target_name)}(${recv}'
 				for ai, an in arg_names {
 					arg_idx := ai + 1
 					concrete_param := if arg_idx < concrete_params.len {
@@ -2096,7 +2097,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 	if panic_on_default {
 		if g.is_shared {
 			for id in dispatched_ids {
-				g.interface_exports << '\t{"${cn}", "${method}", ${id}u, (void*)${cn}__${method}},'
+				g.interface_exports << '\t{"${cn}", "${method}", ${id}u, (void*)${g.cname(mname)}},'
 			}
 		}
 		g.gen_interface_dispatch_export_lookup(cn, method, ret_ct, storage_cn, sig_params,

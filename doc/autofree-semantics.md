@@ -163,6 +163,10 @@ Borrowed views and references into receiver storage keep the receiver alive,
 including references wrapped in options or stored in other values. Unproven
 cases remain conservative.
 
+A struct without a custom V `free()` method is cleaned up through its owning fields.
+The same applies to struct elements in an array, including an alias of that array.
+A native declaration such as `C.free` is not a destructor for a V struct named `C`.
+
 ## Interop and opt-outs
 
 * `@[manualfree]` on a function, or `manualfree` as a global flag, disables all
