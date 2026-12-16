@@ -80,26 +80,26 @@ fn test_write_appends_to_the_print_buffer() {
 	mut ctx := Context{}
 	ctx.write('ab')
 	ctx.write('cd')
-	assert ctx.print_buf.bytestr() == 'abcd'
+	assert_print_buffer(ctx, 'abcd')
 }
 
 fn test_set_cursor_position_writes_row_then_column() {
 	mut ctx := Context{}
 	ctx.set_cursor_position(3, 7)
-	assert ctx.print_buf.bytestr() == '\x1b[7;3H'
+	assert_print_buffer(ctx, '\x1b[7;3H')
 }
 
 fn test_bold_sets_the_sgr_bold_attribute() {
 	mut ctx := Context{}
 	ctx.bold()
-	assert ctx.print_buf.bytestr() == '\x1b[1m'
+	assert_print_buffer(ctx, '\x1b[1m')
 }
 
 fn test_cursor_visibility_uses_the_dectcem_parameter() {
 	mut ctx := Context{}
 	ctx.show_cursor()
 	ctx.hide_cursor()
-	assert ctx.print_buf.bytestr() == '\x1b[?25h\x1b[?25l'
+	assert_print_buffer(ctx, '\x1b[?25h\x1b[?25l')
 }
 
 fn test_the_resets_restore_the_defaults() {
@@ -107,13 +107,13 @@ fn test_the_resets_restore_the_defaults() {
 	ctx.reset()
 	ctx.reset_color()
 	ctx.reset_bg_color()
-	assert ctx.print_buf.bytestr() == '\x1b[0m\x1b[39m\x1b[49m'
+	assert_print_buffer(ctx, '\x1b[0m\x1b[39m\x1b[49m')
 }
 
 fn test_clear_erases_the_screen_and_the_scrollback() {
 	mut ctx := Context{}
 	ctx.clear()
-	assert ctx.print_buf.bytestr() == '\x1b[2J\x1b[3J'
+	assert_print_buffer(ctx, '\x1b[2J\x1b[3J')
 }
 
 fn test_draw_point_positions_the_cursor_then_writes_a_space() {
@@ -180,7 +180,7 @@ fn test_horizontal_separator_spans_the_window_width() {
 fn test_horizontal_separator_of_a_zero_width_window_writes_no_separator() {
 	mut ctx := Context{}
 	ctx.horizontal_separator(0)
-	assert ctx.print_buf.bytestr() == '\x1b[0;0H'
+	assert_print_buffer(ctx, '\x1b[0;0H')
 }
 
 fn test_flush_writes_the_buffer_and_clears_it() {
@@ -344,7 +344,7 @@ fn test_set_color_writes_a_24_bit_sequence_when_rgb_is_enabled() {
 		g: 2
 		b: 3
 	})
-	assert ctx.print_buf.bytestr() == '\x1b[38;2;12;34;56m\x1b[48;2;1;2;3m'
+	assert_print_buffer(ctx, '\x1b[38;2;12;34;56m\x1b[48;2;1;2;3m')
 }
 
 fn test_set_color_writes_a_256_colour_sequence_by_default() {
@@ -359,7 +359,7 @@ fn test_set_color_writes_a_256_colour_sequence_by_default() {
 		g: 0
 		b: 255
 	})
-	assert ctx.print_buf.bytestr() == '\x1b[38;5;196m\x1b[48;5;21m'
+	assert_print_buffer(ctx, '\x1b[38;5;196m\x1b[48;5;21m')
 }
 
 fn test_set_color_falls_back_to_the_basic_palette() {
@@ -375,7 +375,7 @@ fn test_set_color_falls_back_to_the_basic_palette() {
 		g: 0
 		b: 255
 	})
-	assert ctx.print_buf.bytestr() == '\x1b[31m\x1b[44m'
+	assert_print_buffer(ctx, '\x1b[31m\x1b[44m')
 }
 
 fn test_mouse_tracking_is_disabled_by_default() {
