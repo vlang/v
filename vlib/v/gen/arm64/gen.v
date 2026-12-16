@@ -24,6 +24,7 @@ mut:
 	saved_float_pairs   int
 	current_instr_start int
 	last_spill_end      int
+	last_extension      int
 	value_homes         []u8
 	value_home_ids      []int
 	// Register allocation tables, reused across functions (see regalloc.v).
@@ -986,6 +987,7 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 		blk := g.m.blocks[blk_id]
 		block_start := g.text_words.len
 		g.last_spill_end = 0
+		g.last_extension = 0
 		mut address := 0
 		for i := 0; i < blk.instrs.len; i++ {
 			previous := address
@@ -1040,6 +1042,12 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 					.load, .store { g.fold_adjacent_memory(block_start, previous, id) }
 					.eq, .ne { g.fold_pair_equality(block_start, blk.instrs, i) }
 					.trunc, .bitcast, .sext, .zext {
+						// A coalesced cast can emit nothing and leave another value's
+						// extension at the end of the block.
+						if g.text_words.len > g.current_instr_start
+							&& g.text_words.last() & 0xbfff0000 == 0x93400000 {
+							g.last_extension = int(id)
+						}
 						g.fold_adjacent_extension(block_start)
 						g.fold_cast_move(block_start, id)
 					}
@@ -1160,17 +1168,39 @@ fn (mut g Gen) fold_adjacent_extension(block_start int) {
 			g.text_words.trim(last - 1)
 			return
 		}
+		if last - 1 > block_start && (direct >> 5) & 31 == dst {
+			// A move through scratch can hide an extension of the same width.
+			field := g.text_words[last - 2]
+			if field & 0xbffffc1f == ((op & 0xbffffc00) | dst) {
+				g.text_words[last - 2] = op | (field & 0x3ff)
+				g.text_words.trim(last - 1)
+				return
+			}
+		}
 		g.text_words[last - 1] = direct
+	} else if prev & 0xbfc00000 == 0x93400000 {
+		// A non-wrapping SBFM/UBFM extracts bits immr..imms. If the
+		// extension reads only those bits, it determines the signedness.
+		start := (prev >> 16) & 63
+		end := (prev >> 10) & 63
+		last_bit := start + ((op >> 10) & 63)
+		if last_bit <= end {
+			g.text_words[last - 1] = (op & 0xffc00000) | (prev & 0x003f03e0) | (last_bit << 10) | dst
+		} else if start <= end && prev & 0x40000000 != 0 {
+			// A shorter unsigned field already has zeros above its top bit.
+			g.text_words[last - 1] = (prev & ~u32(31)) | dst
+		} else {
+			return
+		}
 	} else {
 		if g.fold_unsigned_load(last - 1, ext) {
 			g.text_words.delete_last()
 			return
 		}
-		// A repeated extension is idempotent. An unshifted MOVZ fits
-		// either word extension but can overflow a byte or halfword.
+		// An unshifted MOVZ fits either word extension but may overflow smaller widths.
 		word := op in [u32(0x93407c00), 0xd3407c00]
 		low_mask := prev & 0xffff8000 == 0x92400000
-		if prev & 0xfffffc00 != op && !(word && prev & 0xffe00000 == 0xd2800000)
+		if !(word && prev & 0xffe00000 == 0xd2800000)
 			&& !(op == 0xd3407c00 && low_mask) {
 			return
 		}
@@ -1179,22 +1209,30 @@ fn (mut g Gen) fold_adjacent_extension(block_start int) {
 	g.text_words.delete_last()
 }
 
-// Testing the low word of an XOR for zero is a 32-bit equality comparison.
-// Only the Z flag is consumed. Keep the EOR if its result has another use.
-fn (mut g Gen) fold_low_word_xor_test(id int, reg int) bool {
+// Fold a single-use producer into a test of its low bits.
+fn (mut g Gen) fold_mask_test(id int, reg int, mask u64, imm u32) bool {
 	if g.current_instr_start == 0 || g.text_words.len != g.current_instr_start { return false }
 	word := g.text_words.last()
-	// EOR Xd, Xn, Xm without a shift. A 64-bit shift could bring high bits
-	// into the low word before the test.
-	if word & 0xffe0fc00 != 0xca000000 || int(word & 31) != reg { return false }
+	if int(word & 31) != reg { return false }
 	index := g.regalloc_interval_index(id)
 	if index < 0 { return false }
 	iv := g.ra_list[index]
 	if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { return false }
 	value := g.m.values[id]
-	if value.kind != .instruction || g.m.instrs[value.index].op != .xor { return false }
-	g.text_words[g.current_instr_start - 1] = asm_cmp_reg_w(Reg((word >> 5) & 31), Reg((word >> 16) & 31))
-	return true
+	if value.kind != .instruction { return false }
+	op := g.m.instrs[value.index].op
+	if op == .xor && mask == 0xffffffff && word & 0xffe0fc00 == 0xca000000 {
+		// Comparing the low words is equivalent to testing an unshifted XOR.
+		g.text_words[g.current_instr_start - 1] = asm_cmp_reg_w(Reg((word >> 5) & 31), Reg((word >> 16) & 31))
+		return true
+	}
+	// SBFM/UBFM with immr=0 preserves the low imms+1 bits.
+	if g.last_extension == id && word & 0xbfff0000 == 0x93400000
+		&& (mask >> ((word >> 10) & 63)) <= 1 {
+		g.text_words[g.current_instr_start - 1] = 0xf200001f | imm | (word & 0x3e0)
+		return true
+	}
+	return false
 }
 
 // The preceding instruction must define the base exclusively for this access.
@@ -2112,7 +2150,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 					}
 					if imm := logical_imm_bits(u64(mask)) {
 						if instr.op == .and_ && g.value_home_reg(val_id) == flags_home_base + int(cond_ne) {
-							if mask == 0xffffffff && g.fold_low_word_xor_test(instr.operands[0], lhs_reg) {
+							if g.fold_mask_test(instr.operands[0], lhs_reg, u64(mask), imm) {
 								return
 							}
 							g.emit32(0xf200001f | imm | (u32(lhs_reg) << 5)) // TST Xn, #mask
