@@ -121,6 +121,21 @@ fn test_operator_c_names_differ_from_method_c_names() {
 	}
 }
 
+fn test_autofree_main_operators_keep_distinct_call_symbols() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	tc.autofree_mode = true
+	mut g := FlatGen.new()
+	g.a = &a
+	g.tc = &tc
+	for op in ['+', '-', '<', '==', '[]', '[]='] {
+		name := 'Value.${op}'
+		assert g.qualified_fn_name_in_module_c('main', name) == g.cname(name)
+		assert g.qualified_fn_name_in_module_c('', 'main.${name}') == g.cname(name)
+	}
+	assert g.qualified_fn_name_in_module_c('main', 'Value.plus') == 'main__Value_plus'
+}
+
 // The builtin `string` operators keep the C names the runtime calls them by.
 fn test_builtin_string_operators_keep_runtime_c_names() {
 	assert c_name('string.==') == 'string__eq'

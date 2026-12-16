@@ -128,7 +128,7 @@ fn main() {}
 
 // The asserts below record, beside a u32 or i32 (and in the first list also a rune): the literals
 // at and past each 32-bit edge in the first list (above 2147483647 in decimal, above 0x7fff_ffff beside an i32, above
-// 0xffff_ffff beside a u32, and the leading-0 literal 020000000000) give 64 bits; so
+// 0xffff_ffff beside a u32, with or without leading zeros) give 64 bits; so
 // `v - 0x100000000` in sub_2_32 subtracts at 64 bits, and the result is -1 for v 0xffff_ffff, as
 // under C. The literals in the last list (2147483647, 0x7fff_ffff beside an i32, 0xffff_ffff
 // beside a u32, in octal and binary, under parentheses or a plus, and `+1`, `0`) give 32 bits. The
@@ -188,6 +188,12 @@ fn ffff_left_u32(x u32) u64 { return 0xffff_ffff - x }
 fn ffff_left_i32(x i32) i64 { return 0xffff_ffff - x }
 fn e_oct0_u32(x u32) u64 { return x + 020000000000 }
 fn e_oct0_i32(x i32) i64 { return x + 020000000000 }
+fn e_lead0_fit_i32(x i32) i64 { return x + 02147483647 }
+fn e_lead0_big_i32(x i32) i64 { return x + 02147483648 }
+fn e_lead0_big_u32(x u32) u64 { return x + 017777777777 }
+fn e_lead0_2g_u32(x u32) u64 { return x + 02147483648 }
+fn e_over_64_u32(x u32) u64 { return x + 0x1_0000_0000_0000_0000 }
+fn neg_lead0_big_i32(x i32) i64 { return x + -02147483648 }
 fn main() {}
 ',
 		['sub_2_32', 'add_big_u32', 'add_big_u32_d', 'mul_big_i32', 'mul_big_i32_h', 'big_left_u32',
@@ -198,35 +204,35 @@ fn main() {}
 			'neg_7fff_hex_u32', 'neg_7fff_dec_i32', 'neg_8000_hex_u32', 'neg_paren_u32', 'neg_lead0_u32',
 			'plus_ffff_u32', 'paren_ffff_i32', 'e_oct_i32', 'e_bin_u32', 'e_paren_fit', 'e_oct_big_i32',
 			'e_dec_fit_u32', 'e_dec_big_u32', 'plus_u32', 'zero_u32', 'ffff_left_u32', 'ffff_left_i32',
-			'e_oct0_u32', 'e_oct0_i32'])
+			'e_oct0_u32', 'e_oct0_i32', 'e_lead0_fit_i32', 'e_lead0_big_i32', 'e_lead0_big_u32',
+			'e_lead0_2g_u32', 'e_over_64_u32', 'neg_lead0_big_i32'])
 	for name in ['sub_2_32', 'add_big_u32', 'add_big_u32_d', 'mul_big_i32', 'mul_big_i32_h',
 		'big_left_u32', 'big_left_u32_d', 'and_ffff_i32', 'and_ffff_i32_d', 'and_8000_i32',
 		'and_8000_i32_d', 'add_2g_i32', 'add_2g_i32_h', 'rune_big', 'rune_big_d', 'e_ffff_dec',
 		'e_paren_big', 'e_oct_big_i32', 'e_dec_big_u32', 'ffff_left_i32', 'e_oct0_u32', 'e_oct0_i32',
-		'paren_ffff_i32'] {
+		'paren_ffff_i32', 'e_lead0_big_i32', 'e_lead0_big_u32', 'e_lead0_2g_u32', 'e_over_64_u32'] {
 		assert widths[name] == [64], '${name}: ${widths}'
 	}
 	// A negative literal is built as a 64-bit `0 - literal` first, then the operation. In the
-	// first list the operation is 64 bits: literals above 0x7fff_ffff under the minus, and `-010`
-	// (C reads `010` as octal 8, the native backends as decimal 10). In the second it is 32 bits:
-	// `-1` in `+` and `-`, `-2` in `*`, `(-1)` in `+`, and `-0x7fff_ffff` / `-2147483647` in `+`.
-	for name in ['e_neg_min', 'e_neg_min_h', 'e_neg_below', 'neg_8000_hex_u32', 'neg_lead0_u32'] {
+	// first list the operation is 64 bits: literals above 0x7fff_ffff under the minus. In the second
+	// it is 32 bits: `-010` (decimal 10), `-1` in `+` and `-`, `-2` in `*`, `(-1)` in `+`, and
+	// `-0x7fff_ffff` / `-2147483647` in `+`.
+	for name in ['e_neg_min', 'e_neg_min_h', 'e_neg_below', 'neg_8000_hex_u32', 'neg_lead0_big_i32'] {
 		assert widths[name] == [64, 64], '${name}: ${widths}'
 	}
 	for name in ['neg_u32', 'neg_i32', 'neg_add_i32', 'neg_mul_i32', 'neg_sub_i32', 'neg_paren_i32',
-		'neg_7fff_hex_u32', 'neg_7fff_dec_i32', 'neg_paren_u32'] {
+		'neg_7fff_hex_u32', 'neg_7fff_dec_i32', 'neg_paren_u32', 'neg_lead0_u32'] {
 		assert widths[name] == [64, 32], '${name}: ${widths}'
 	}
 	for name in ['e_7fff_hex', 'e_7fff_dec', 'e_ffff_hex', 'e_oct_i32', 'e_bin_u32', 'e_paren_fit',
-		'e_dec_fit_u32', 'plus_u32', 'zero_u32', 'ffff_left_u32', 'plus_ffff_u32'] {
+		'e_dec_fit_u32', 'plus_u32', 'zero_u32', 'ffff_left_u32', 'plus_ffff_u32', 'e_lead0_fit_i32'] {
 		assert widths[name] == [32], '${name}: ${widths}'
 	}
 }
 
-// The asserts below record: `0_7`, `00_7` and `007`, which are 7 both in C and natively, give a
-// 32-bit operation on the right of a u32, `0_7` also on the left of an i32 and under a minus
-// (neg_lead0_us_u32);
-// `0_10`, which is 8 in C and 10 natively, gives 64 bits.
+// The asserts below record: V reads a literal with leading zeros as decimal, and the C backend
+// writes it without them, so `0_7`, `00_7`, `007`, `0_10` and `0_08` give a 32-bit operation on the
+// right of a u32, `0_7` also on the left of an i32 and under a minus (neg_lead0_us_u32).
 fn test_a_leading_0_literal_with_underscores_is_read_without_them() {
 	widths := op_widths('module main
 fn lead0_us_u32(x u32) u64 { return x - 0_7 }
@@ -235,15 +241,16 @@ fn lead00_u32(x u32) u64 { return x - 007 }
 fn lead0_us_i32(x i32) i64 { return 0_7 - x }
 fn neg_lead0_us_u32(x u32) u64 { return x + -0_7 }
 fn lead0_us_10_u32(x u32) u64 { return x - 0_10 }
+fn lead0_us_08_u32(x u32) u64 { return x - 0_08 }
 fn main() {}
 ',
 		['lead0_us_u32', 'lead00_us_u32', 'lead00_u32', 'lead0_us_i32', 'neg_lead0_us_u32',
-			'lead0_us_10_u32'])
-	for name in ['lead0_us_u32', 'lead00_us_u32', 'lead00_u32', 'lead0_us_i32'] {
+			'lead0_us_10_u32', 'lead0_us_08_u32'])
+	for name in ['lead0_us_u32', 'lead00_us_u32', 'lead00_u32', 'lead0_us_i32', 'lead0_us_10_u32',
+		'lead0_us_08_u32'] {
 		assert widths[name] == [32], '${name}: ${widths}'
 	}
 	assert widths['neg_lead0_us_u32'] == [64, 32], widths.str()
-	assert widths['lead0_us_10_u32'] == [64], widths.str()
 }
 
 const minus_shapes = 'module main
@@ -336,66 +343,66 @@ const crossing_shifts = {
 }
 const crossing_count_types = ['u8', 'u16', 'u32', 'i32', 'u64', 'i64']
 const crossing_widths = {
-	'normal + u32 left':        '336333663333'
-	'normal + u32 right':       '336333663333'
-	'normal + i32 left':        '336366663363'
-	'normal + i32 right':       '336366663363'
+	'normal + u32 left':        '336333633333'
+	'normal + u32 right':       '336333633333'
+	'normal + i32 left':        '336366633363'
+	'normal + i32 right':       '336366633363'
 	'normal + i64 left':        '666666666666'
 	'normal + i64 right':       '666666666666'
 	'normal + u8 left':         '666666666666'
 	'normal + u8 right':        '666666666666'
-	'normal - u32 left':        '336333663333'
-	'normal - u32 right':       '336333663333'
-	'normal - i32 left':        '336366663363'
-	'normal - i32 right':       '336366663363'
+	'normal - u32 left':        '336333633333'
+	'normal - u32 right':       '336333633333'
+	'normal - i32 left':        '336366633363'
+	'normal - i32 right':       '336366633363'
 	'normal - i64 left':        '666666666666'
 	'normal - i64 right':       '666666666666'
 	'normal - u8 left':         '666666666666'
 	'normal - u8 right':        '666666666666'
-	'normal * u32 left':        '336333663333'
-	'normal * u32 right':       '336333663333'
-	'normal * i32 left':        '336366663363'
-	'normal * i32 right':       '336366663363'
+	'normal * u32 left':        '336333633333'
+	'normal * u32 right':       '336333633333'
+	'normal * i32 left':        '336366633363'
+	'normal * i32 right':       '336366633363'
 	'normal * i64 left':        '666666666666'
 	'normal * i64 right':       '666666666666'
 	'normal * u8 left':         '666666666666'
 	'normal * u8 right':        '666666666666'
-	'normal / u32 left':        '336333663333'
-	'normal / u32 right':       '336333663333'
-	'normal / i32 left':        '336366663363'
-	'normal / i32 right':       '336366663363'
+	'normal / u32 left':        '336333633333'
+	'normal / u32 right':       '336333633333'
+	'normal / i32 left':        '336366633363'
+	'normal / i32 right':       '336366633363'
 	'normal / i64 left':        '666666666666'
 	'normal / i64 right':       '666666666666'
 	'normal / u8 left':         '666666666666'
 	'normal / u8 right':        '666666666666'
-	'normal % u32 left':        '336333663333'
-	'normal % u32 right':       '336333663333'
-	'normal % i32 left':        '336366663363'
-	'normal % i32 right':       '336366663363'
+	'normal % u32 left':        '336333633333'
+	'normal % u32 right':       '336333633333'
+	'normal % i32 left':        '336366633363'
+	'normal % i32 right':       '336366633363'
 	'normal % i64 left':        '666666666666'
 	'normal % i64 right':       '666666666666'
 	'normal % u8 left':         '666666666666'
 	'normal % u8 right':        '666666666666'
-	'normal & u32 left':        '336333663333'
-	'normal & u32 right':       '336333663333'
-	'normal & i32 left':        '336366663363'
-	'normal & i32 right':       '336366663363'
+	'normal & u32 left':        '336333633333'
+	'normal & u32 right':       '336333633333'
+	'normal & i32 left':        '336366633363'
+	'normal & i32 right':       '336366633363'
 	'normal & i64 left':        '666666666666'
 	'normal & i64 right':       '666666666666'
 	'normal & u8 left':         '666666666666'
 	'normal & u8 right':        '666666666666'
-	'normal | u32 left':        '336333663333'
-	'normal | u32 right':       '336333663333'
-	'normal | i32 left':        '336366663363'
-	'normal | i32 right':       '336366663363'
+	'normal | u32 left':        '336333633333'
+	'normal | u32 right':       '336333633333'
+	'normal | i32 left':        '336366633363'
+	'normal | i32 right':       '336366633363'
 	'normal | i64 left':        '666666666666'
 	'normal | i64 right':       '666666666666'
 	'normal | u8 left':         '666666666666'
 	'normal | u8 right':        '666666666666'
-	'normal ^ u32 left':        '336333663333'
-	'normal ^ u32 right':       '336333663333'
-	'normal ^ i32 left':        '336366663363'
-	'normal ^ i32 right':       '336366663363'
+	'normal ^ u32 left':        '336333633333'
+	'normal ^ u32 right':       '336333633333'
+	'normal ^ i32 left':        '336366633363'
+	'normal ^ i32 right':       '336366633363'
 	'normal ^ i64 left':        '666666666666'
 	'normal ^ i64 right':       '666666666666'
 	'normal ^ u8 left':         '666666666666'
@@ -418,66 +425,66 @@ const crossing_widths = {
 	'normal >>> i32 count':     '3336633'
 	'normal >>> u64 count':     '3336633'
 	'normal >>> i64 count':     '3336633'
-	'translated + u32 left':    '336333663333'
-	'translated + u32 right':   '336333663333'
+	'translated + u32 left':    '336333633333'
+	'translated + u32 right':   '336333633333'
 	'translated + i32 left':    '666666666666'
-	'translated + i32 right':   '336366663363'
+	'translated + i32 right':   '336366633363'
 	'translated + i64 left':    '666666666666'
 	'translated + i64 right':   '666666666666'
 	'translated + u8 left':     '666666666666'
 	'translated + u8 right':    '666666666666'
-	'translated - u32 left':    '336333663333'
-	'translated - u32 right':   '336333663333'
+	'translated - u32 left':    '336333633333'
+	'translated - u32 right':   '336333633333'
 	'translated - i32 left':    '666666666666'
-	'translated - i32 right':   '336366663363'
+	'translated - i32 right':   '336366633363'
 	'translated - i64 left':    '666666666666'
 	'translated - i64 right':   '666666666666'
 	'translated - u8 left':     '666666666666'
 	'translated - u8 right':    '666666666666'
-	'translated * u32 left':    '336333663333'
-	'translated * u32 right':   '336333663333'
+	'translated * u32 left':    '336333633333'
+	'translated * u32 right':   '336333633333'
 	'translated * i32 left':    '666666666666'
-	'translated * i32 right':   '336366663363'
+	'translated * i32 right':   '336366633363'
 	'translated * i64 left':    '666666666666'
 	'translated * i64 right':   '666666666666'
 	'translated * u8 left':     '666666666666'
 	'translated * u8 right':    '666666666666'
-	'translated / u32 left':    '336333663333'
-	'translated / u32 right':   '336333663333'
+	'translated / u32 left':    '336333633333'
+	'translated / u32 right':   '336333633333'
 	'translated / i32 left':    '666666666666'
-	'translated / i32 right':   '336366663363'
+	'translated / i32 right':   '336366633363'
 	'translated / i64 left':    '666666666666'
 	'translated / i64 right':   '666666666666'
 	'translated / u8 left':     '666666666666'
 	'translated / u8 right':    '666666666666'
-	'translated % u32 left':    '336333663333'
-	'translated % u32 right':   '336333663333'
+	'translated % u32 left':    '336333633333'
+	'translated % u32 right':   '336333633333'
 	'translated % i32 left':    '666666666666'
-	'translated % i32 right':   '336366663363'
+	'translated % i32 right':   '336366633363'
 	'translated % i64 left':    '666666666666'
 	'translated % i64 right':   '666666666666'
 	'translated % u8 left':     '666666666666'
 	'translated % u8 right':    '666666666666'
-	'translated & u32 left':    '336333663333'
-	'translated & u32 right':   '336333663333'
+	'translated & u32 left':    '336333633333'
+	'translated & u32 right':   '336333633333'
 	'translated & i32 left':    '666666666666'
-	'translated & i32 right':   '336366663363'
+	'translated & i32 right':   '336366633363'
 	'translated & i64 left':    '666666666666'
 	'translated & i64 right':   '666666666666'
 	'translated & u8 left':     '666666666666'
 	'translated & u8 right':    '666666666666'
-	'translated | u32 left':    '336333663333'
-	'translated | u32 right':   '336333663333'
+	'translated | u32 left':    '336333633333'
+	'translated | u32 right':   '336333633333'
 	'translated | i32 left':    '666666666666'
-	'translated | i32 right':   '336366663363'
+	'translated | i32 right':   '336366633363'
 	'translated | i64 left':    '666666666666'
 	'translated | i64 right':   '666666666666'
 	'translated | u8 left':     '666666666666'
 	'translated | u8 right':    '666666666666'
-	'translated ^ u32 left':    '336333663333'
-	'translated ^ u32 right':   '336333663333'
+	'translated ^ u32 left':    '336333633333'
+	'translated ^ u32 right':   '336333633333'
 	'translated ^ i32 left':    '666666666666'
-	'translated ^ i32 right':   '336366663363'
+	'translated ^ i32 right':   '336366633363'
 	'translated ^ i64 left':    '666666666666'
 	'translated ^ i64 right':   '666666666666'
 	'translated ^ u8 left':     '666666666666'

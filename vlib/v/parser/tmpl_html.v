@@ -656,7 +656,7 @@ fn (mut p Parser) typed_template_fn_name(path string, params string) string {
 	if name := p.typed_template_names[key] {
 		return name
 	}
-	name := '__html_${p.typed_template_counter}'
+	name := '__v3_html_${p.typed_template_counter}'
 	p.typed_template_counter++
 	p.typed_template_names[key] = name
 	return name

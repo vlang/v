@@ -204,3 +204,25 @@ fn test_writer_rejects_sibling_prefixes_and_symlink_destinations() ! {
 		assert !os.exists(missing_target)
 	}
 }
+
+fn test_malformed_line_counter_rows_do_not_discard_valid_counters() ! {
+	root := os.join_path(os.vtmp_dir(), 'vcover-invalid-lines-${rand.ulid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	file := os.join_path(root, 'source.v')
+	os.write_file(os.join_path(root, 'sample.json'), json2.encode(MetaData{
+		file:   file
+		points: [10, 20]
+	}))!
+	mut ctx := Context{}
+	ctx.load_meta(root)
+	counters := os.join_path(root, 'vcounters_sample.csv')
+	os.write_file(counters, 'meta,point,hits\nsample,0,2\nsample\nsample,0\nsample,0,100,extra\nsample,1,3\nsample,0,5\n')!
+	ctx.process_target(counters)!
+	assert ctx.processed_points == 3
+	assert ctx.counters['${file}:10:'] == 7
+	assert ctx.counters['${file}:20:'] == 3
+	assert ctx.lines_per_file[file].len == 2
+}

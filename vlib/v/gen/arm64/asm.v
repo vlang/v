@@ -201,6 +201,18 @@ fn asm_lsrv(rd Reg, rn Reg, rm Reg) u32 {
 	return 0x9AC02400 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
 }
 
+// RBIT reverses all bits in a W or X register.
+fn asm_rbit(rd Reg, rn Reg, width int) u32 {
+	base := if width == 32 { u32(0x5ac00000) } else { u32(0xdac00000) }
+	return base | (u32(rn) << 5) | u32(rd)
+}
+
+// CLZ returns the register width on zero.
+fn asm_clz(rd Reg, rn Reg, width int) u32 {
+	base := if width == 32 { u32(0x5ac01000) } else { u32(0xdac01000) }
+	return base | (u32(rn) << 5) | u32(rd)
+}
+
 // lsl xd, xn, #shift (alias for UBFM)
 fn asm_lsl_imm(rd Reg, rn Reg, shift u32) u32 {
 	immr := (64 - shift) & 0x3f
