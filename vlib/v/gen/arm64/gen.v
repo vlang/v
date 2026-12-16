@@ -3489,10 +3489,24 @@ fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) 
 	mut wi := 0
 	if words >= 2 {
 		mut base := sp
-		mut start := (g.stack_size + g.transient_stack_size + off) / 8
+		from_sp := g.stack_size + g.transient_stack_size + off
+		mut start := from_sp / 8
 		if off >= -512 && off < 0 && off % 8 == 0 && off / 8 + words <= 64 {
 			base = g.local_base()
 			start = off / 8
+		} else if !g.freestanding && words in [2, 3] && start + words > 64
+			&& from_sp >= 0 && from_sp < 65536 && from_sp % 16 == 0 {
+			// A single Q access reaches beyond the signed integer pair range.
+			// Leave the third word to the scalar tail for 24-byte strings.
+			index := u32(from_sp / 16)
+			if to_stack {
+				g.emit32(asm_ldr_q_imm(16, Reg(ptr), 0))
+				g.emit32(asm_str_q_imm(16, sp, index))
+			} else {
+				g.emit32(asm_ldr_q_imm(16, sp, index))
+				g.emit32(asm_str_q_imm(16, Reg(ptr), 0))
+			}
+			wi = 2
 		} else if off % 8 != 0 || start < 0 || start + words > 64 {
 			base = Reg(12)
 			start = 0
