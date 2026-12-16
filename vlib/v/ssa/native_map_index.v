@@ -377,20 +377,19 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	// Give the inliner a direct edge for the builtin string hasher.
 	mut hash := ValueID(0)
 	if direct_hash {
-		fallback := b.m.add_block(func_id, 'map_find_hash_other')
+		// Avoid materializing the builtin address for callback-free maps.
+		check_hash := b.m.add_block(func_id, 'map_find_check_hash')
+		custom := b.m.add_block(func_id, 'map_find_hash_custom')
+		default := b.m.add_block(func_id, 'map_find_hash_default')
 		hash_fn := b.block_instr1(.load, dispatch, b.i64_type, b.map_state_field_ptr(dispatch, state, 9))
+		has_hash := b.block_instr2(.ne, dispatch, b.i1_type, hash_fn, zero)
+		b.block_instr3(.br, dispatch, b.void_type, has_hash, ValueID(check_hash), ValueID(default))
 		ref := b.m.add_value(.func_ref, b.i64_type, 'map_hash_string', b.runtime_fn_ids['map_hash_string'])
-		builtin := b.block_instr2(.eq, dispatch, b.i1_type, hash_fn, ref)
-		b.block_instr3(.br, dispatch, b.void_type, builtin, ValueID(hash_string), ValueID(fallback))
+		builtin := b.block_instr2(.eq, check_hash, b.i1_type, hash_fn, ref)
+		b.block_instr3(.br, check_hash, b.void_type, builtin, ValueID(hash_string), ValueID(custom))
 		value := b.map_string_hash(hash_string, key)
 		b.block_instr2(.store, hash_string, b.void_type, value, result)
 		b.block_instr1(.jmp, hash_string, b.void_type, ValueID(lookup))
-		// Reuse the callback already loaded for the string check. Only a
-		// map without a callback needs the generic key classification.
-		custom := b.m.add_block(func_id, 'map_find_hash_custom')
-		default := b.m.add_block(func_id, 'map_find_hash_default')
-		has_hash := b.block_instr2(.ne, fallback, b.i1_type, hash_fn, zero)
-		b.block_instr3(.br, fallback, b.void_type, has_hash, ValueID(custom), ValueID(default))
 		hash_type := b.m.type_store.register(Type{
 			kind:     .func_t
 			params:   [ptr_i8]
@@ -459,15 +458,15 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	stored_key := b.block_instr2(.add, compare_live, ptr_i8, keys, key_offset)
 	eq_fn_ptr := b.map_state_field_ptr(compare_live, state, 10)
 	eq_fn := b.block_instr1(.load, compare_live, b.i64_type, eq_fn_ptr)
+	has_eq_fn := b.block_instr2(.ne, compare_live, b.i1_type, eq_fn, zero)
 	if direct_eq {
+		b.block_instr3(.br, compare_live, b.void_type, has_eq_fn, ValueID(callback), ValueID(typed_compare))
 		ref := b.m.add_value(.func_ref, b.i64_type, 'map_eq_string', b.runtime_fn_ids['map_eq_string'])
-		builtin := b.block_instr2(.eq, compare_live, b.i1_type, eq_fn, ref)
-		b.block_instr3(.br, compare_live, b.void_type, builtin, ValueID(string_compare), ValueID(callback))
+		builtin := b.block_instr2(.eq, callback, b.i1_type, eq_fn, ref)
+		b.block_instr3(.br, callback, b.void_type, builtin, ValueID(string_compare), ValueID(custom_compare))
+	} else {
+		b.block_instr3(.br, compare_live, b.void_type, has_eq_fn, ValueID(custom_compare), ValueID(typed_compare))
 	}
-	has_eq_fn := b.block_instr2(.ne, callback, b.i1_type, eq_fn,
-		b.m.get_or_add_const(b.i64_type, '0'))
-	b.block_instr3(.br, callback, b.void_type, has_eq_fn, ValueID(custom_compare),
-		ValueID(typed_compare))
 	eq_fn_type := b.m.type_store.register(Type{
 		kind:     .func_t
 		params:   [ptr_i8, ptr_i8]
