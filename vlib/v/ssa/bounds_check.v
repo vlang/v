@@ -143,9 +143,22 @@ fn (mut b Builder) take_index_check_kind() IndexCheckKind {
 // emit_index_bounds_check branches to a panic when `index` is not below `length`.
 fn (mut b Builder) emit_index_bounds_check(index ValueID, length ValueID, kind IndexCheckKind) {
 	fn_id := b.runtime_fn_lookup(bounds_panic_fn_name) or { return }
-	index64 := b.coerce_int_value(index, b.i64_type)
+	zero := b.arm64_zero_index(index)
+	index64 := if zero {
+		b.m.get_or_add_const(b.i64_type, '0')
+	} else {
+		b.coerce_int_value(index, b.i64_type)
+	}
 	length64 := b.coerce_int_value(length, b.i64_type)
-	out_of_range := b.emit2(.uge, b.i1_type, index64, length64)
+	// Put constants on the right for ARM64 immediate comparisons. At
+	// index zero the unsigned check reduces to a branch on an empty length.
+	out_of_range := if zero {
+		b.emit2(.eq, b.i1_type, length64, index64)
+	} else if b.m.values[index64].kind == .constant && b.m.target.arch == 'arm64' {
+		b.emit2(.ule, b.i1_type, length64, index64)
+	} else {
+		b.emit2(.uge, b.i1_type, index64, length64)
+	}
 	fail := b.m.add_block(b.cur_func, 'bounds_fail')
 	ok := b.m.add_block(b.cur_func, 'bounds_ok')
 	b.emit3(.br, b.void_type, out_of_range, ValueID(fail), ValueID(ok))
@@ -155,6 +168,11 @@ fn (mut b Builder) emit_index_bounds_check(index ValueID, length ValueID, kind I
 	b.emit4(.call, b.void_type, fn_ref, kind_value, index64, length64)
 	b.emit0(.unreachable, b.void_type)
 	b.cur_block = ok
+}
+
+fn (b &Builder) arm64_zero_index(index ValueID) bool {
+	value := b.m.values[index]
+	return value.kind == .constant && value.name == '0' && b.m.target.arch == 'arm64'
 }
 
 // array_ptr_len loads the `len` of the array or string header at `array_ptr`.
