@@ -983,7 +983,7 @@ fn worker_writer_job(label int) int {
 }
 
 fn test_worker_writer_threads_keep_request_state_independent() {
-	mut jobs := []thread int{}
+	mut jobs := []thread int{cap: 4}
 	for i in 0 .. 4 { jobs << spawn worker_writer_job(i) }
 	for job in jobs {
 		assert job.wait() == 32

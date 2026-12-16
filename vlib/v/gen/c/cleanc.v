@@ -1229,6 +1229,7 @@ mut:
 	decl_attrs                    map[int][]string
 	decl_attrs_by_source_position map[u64][]string
 	c_decl_abi_names              map[string]string
+	c_decl_callconvs              map[string]string
 	c_extern_forced_decls         map[string]bool
 	export_c_abi_decls            map[string]flat.NodeId
 	main_export_owners            map[string][]string
@@ -2233,6 +2234,7 @@ pub fn FlatGen.new() FlatGen {
 		decl_attrs:                         map[int][]string{}
 		decl_attrs_by_source_position:      map[u64][]string{}
 		c_decl_abi_names:                   map[string]string{}
+		c_decl_callconvs:                   map[string]string{}
 		c_extern_forced_decls:              map[string]bool{}
 		export_c_abi_decls:                 map[string]flat.NodeId{}
 		main_export_owners:                 map[string][]string{}
@@ -4510,6 +4512,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.decl_attrs.clear()
 	g.decl_attrs_by_source_position.clear()
 	g.c_decl_abi_names.clear()
+	g.c_decl_callconvs.clear()
 	g.c_extern_forced_decls.clear()
 	g.export_c_abi_decls.clear()
 	g.main_export_owners.clear()
@@ -9927,14 +9930,24 @@ fn c_stdint_header_text() string {
 typedef signed char int8_t;
 typedef short int16_t;
 typedef int int32_t;
+#ifdef __INT64_TYPE__
+typedef __INT64_TYPE__ int64_t;
+#else
 typedef long long int64_t;
+#endif
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned int uint32_t;
+#ifdef __UINT64_TYPE__
+typedef __UINT64_TYPE__ uint64_t;
+#else
 typedef unsigned long long uint64_t;
+#endif
 #ifndef _INTMAX_T
 #define _INTMAX_T
-#if defined(__APPLE__) && defined(__LP64__)
+#ifdef __INTMAX_TYPE__
+typedef __INTMAX_TYPE__ intmax_t;
+#elif defined(__APPLE__) && defined(__LP64__)
 typedef long intmax_t;
 #else
 typedef long long intmax_t;
@@ -9942,17 +9955,31 @@ typedef long long intmax_t;
 #endif
 #ifndef _UINTMAX_T
 #define _UINTMAX_T
-#if defined(__APPLE__) && defined(__LP64__)
+#ifdef __UINTMAX_TYPE__
+typedef __UINTMAX_TYPE__ uintmax_t;
+#elif defined(__APPLE__) && defined(__LP64__)
 typedef unsigned long uintmax_t;
 #else
 typedef unsigned long long uintmax_t;
 #endif
 #endif
 #ifndef INTMAX_MAX
+#if defined(__INTMAX_TYPE__) && defined(__INTMAX_MAX__)
+#define INTMAX_MAX __INTMAX_MAX__
+#elif defined(__APPLE__) && defined(__LP64__)
+#define INTMAX_MAX 9223372036854775807L
+#else
 #define INTMAX_MAX 9223372036854775807LL
 #endif
+#endif
 #ifndef UINTMAX_MAX
+#if defined(__UINTMAX_TYPE__) && defined(__UINTMAX_MAX__)
+#define UINTMAX_MAX __UINTMAX_MAX__
+#elif defined(__APPLE__) && defined(__LP64__)
+#define UINTMAX_MAX 18446744073709551615UL
+#else
 #define UINTMAX_MAX 18446744073709551615ULL
+#endif
 #endif
 #ifndef INT8_MIN
 #define INT8_MIN (-128)
@@ -9964,7 +9991,7 @@ typedef unsigned long long uintmax_t;
 #define INT32_MIN (-2147483647 - 1)
 #endif
 #ifndef INT64_MIN
-#define INT64_MIN (-9223372036854775807LL - 1)
+#define INT64_MIN (-INT64_MAX - 1)
 #endif
 #ifndef INT8_MAX
 #define INT8_MAX 127
@@ -9976,7 +10003,7 @@ typedef unsigned long long uintmax_t;
 #define INT32_MAX 2147483647
 #endif
 #ifndef INT64_MAX
-#define INT64_MAX 9223372036854775807LL
+#define INT64_MAX INT64_C(9223372036854775807)
 #endif
 #ifndef UINT8_MAX
 #define UINT8_MAX 255U
@@ -9988,7 +10015,7 @@ typedef unsigned long long uintmax_t;
 #define UINT32_MAX 4294967295U
 #endif
 #ifndef UINT64_MAX
-#define UINT64_MAX 18446744073709551615ULL
+#define UINT64_MAX UINT64_C(18446744073709551615)
 #endif
 #ifndef INT32_C
 #define INT32_C(c) c
@@ -9996,11 +10023,28 @@ typedef unsigned long long uintmax_t;
 #ifndef UINT32_C
 #define UINT32_C(c) c ## U
 #endif
+#define __V_STDINT_JOIN_(c, suffix) c ## suffix
+#define __V_STDINT_JOIN(c, suffix) __V_STDINT_JOIN_(c, suffix)
 #ifndef INT64_C
+#if defined(__INT64_TYPE__) && defined(__INT64_C)
+#define INT64_C(c) __INT64_C(c)
+#elif defined(__INT64_TYPE__) && defined(__INT64_C_SUFFIX__)
+#define INT64_C(c) __V_STDINT_JOIN(c, __INT64_C_SUFFIX__)
+#elif defined(__INT64_TYPE__) && defined(__TINYC__) && defined(__LP64__) && !defined(__APPLE__)
+/* LP64 TinyCC uses long except on Darwin, where int64_t is long long. */
+#define INT64_C(c) c ## L
+#else
 #define INT64_C(c) c ## LL
 #endif
+#endif
 #ifndef UINT64_C
+#if defined(__UINT64_TYPE__) && defined(__UINT64_C)
+#define UINT64_C(c) __UINT64_C(c)
+#elif defined(__UINT64_TYPE__) && defined(__UINT64_C_SUFFIX__)
+#define UINT64_C(c) __V_STDINT_JOIN(c, __UINT64_C_SUFFIX__)
+#else
 #define UINT64_C(c) c ## ULL
+#endif
 #endif
 #endif'
 }
@@ -14022,6 +14066,9 @@ fn (mut g FlatGen) index_c_decl_attributes(target_idx int, module_name string, a
 		raw_name := target.value.trim_string_left('C.')
 		qualified := qualify_name_in_module(module_name, raw_name)
 		names := [raw_name, 'C.${raw_name}', qualified, g.cname(raw_name), g.cname(qualified)]
+		if callconv := cgen_decl_attr_arg(attrs, 'callconv') {
+			g.c_decl_callconvs['C.${raw_name}'] = callconv
+		}
 		if abi_name := cgen_decl_attr_arg(attrs, 'c') {
 			for name in names {
 				g.c_decl_abi_names[name] = abi_name
@@ -21780,13 +21827,19 @@ fn (mut g FlatGen) preamble() {
 	// Heap copies of `@[aligned]` structs ask for their alignment with GCC's spelling.
 	g.writeln('#define __alignof__(x) __alignof(x)')
 	g.writeln('#endif')
+	g.writeln('#ifndef VCALLCONV')
+	g.writeln('#if defined(_MSC_VER) && defined(_M_IX86)')
+	g.writeln('#define VCALLCONV(name) __##name')
+	g.writeln('#elif defined(__i386__) && (defined(__GNUC__) || defined(__TINYC__))')
+	g.writeln('#define VCALLCONV(name) __attribute__((name))')
+	g.writeln('#else')
+	g.writeln('#define VCALLCONV(name)')
+	g.writeln('#endif')
+	g.writeln('#endif')
 	if use_system_libc {
 		g.writeln('typedef char* charptr;')
 		g.writeln('typedef unsigned char* byteptr;')
 		g.writeln('typedef int (*qsort_callback_func)(const void*, const void*);')
-		g.writeln('#ifndef VCALLCONV')
-		g.writeln('#define VCALLCONV(x)')
-		g.writeln('#endif')
 		// TCC does not predefine __GLIBC__. Let glibc's feature header identify the
 		// active libc before V1's compatible manual stdio declarations choose between
 		// the glibc and musl stream qualifiers.
@@ -25617,6 +25670,9 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		if g.can_use_fixed_float_buffer() {
 			g.writeln('static inline string v3_f64_fixed_buf(double x, int precision, u8* out);')
 		}
+		// v3_float_fraction_digits counts the significant digits after the decimal point of a
+		// float printed by f64__str, such as `1.5e-07` (8) or `8.06828515e+12` (-4).
+		g.writeln("static inline int v3_float_fraction_digits(string s) { int fraction = 0, zeros = 0, dot = 0, exponent = 0, sign = 1; for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; if (c == '.') { dot = 1; } else if (c >= '0' && c <= '9') { if (dot) { fraction++; zeros = c == '0' ? zeros + 1 : 0; } } else if (c == 'e' || c == 'E') { if (++i < s.len && (s.str[i] == '-' || s.str[i] == '+')) { sign = s.str[i] == '-' ? -1 : 1; ++i; } for (; i < s.len; ++i) exponent = exponent * 10 + s.str[i] - '0'; break; } } return fraction - zeros - sign * exponent; }")
 		g.writeln('static inline string v3_f64_fixed(double x, int precision) {')
 		g.writeln('\tif (precision < 0) precision = 6;')
 		g.writeln('\tif (!isfinite(x)) return f64__str(x);')
@@ -25625,7 +25681,9 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		}
 		g.writeln('\tint clamped_precision = precision > 35 ? 35 : precision;')
 		g.writeln('\tdouble rounder = 0.5 * pow(10.0, -clamped_precision);')
-		g.writeln('\tstring decimal = f64__str(fabs(x) + rounder);')
+		// Round only when the shortest digits go past the precision; see fixed_float_buffer_helper.
+		g.writeln('\tstring decimal = f64__str(fabs(x));')
+		g.writeln('\tif (v3_float_fraction_digits(decimal) > precision) decimal = f64__str(fabs(x) + rounder);')
 		g.writeln('\tu8 digits[32];')
 		g.writeln('\tint digit_count = 0;')
 		g.writeln('\tint decimal_pos = -1;')

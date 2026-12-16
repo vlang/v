@@ -2060,6 +2060,8 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id NodeId, node Node) 
 		// `unsafe { record(); nil } == opt`: the left operand is evaluated first.
 		t.lower_discarded_nil_operand_effects(nil_id)
 	}
+	// Look up the declared wrapper even when parentheses surround a smartcast payload.
+	opt_id = t.unwrap_parens(opt_id)
 	mut opt_type := t.normalize_type_alias(t.optional_result_expr_type_name(opt_id))
 	if opt_type == 0 {
 		opt_type = t.node_type(opt_id)

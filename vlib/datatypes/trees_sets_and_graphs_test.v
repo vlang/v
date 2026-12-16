@@ -718,7 +718,7 @@ fn test_btree_range_and_iterate() {
 	assert m.range_keys(99, 99) == [99]
 	assert m.range_keys(50, 40) == []
 	mut it := m.iterate(20, 22)
-	mut got := []string{}
+	mut got := []string{cap: 3}
 	for {
 		e := it.next() or { break }
 		got << '${e.key}=${e.value}'
@@ -830,7 +830,7 @@ fn test_get_index() {
 // a 100x100 tree, so every point lands in exactly one quadrant and the stored
 // count has to match the inserted count.
 fn quadtree_grid() []AABB {
-	mut points := []AABB{}
+	mut points := []AABB{cap: 9 * 9}
 	for i in 0 .. 9 {
 		for j in 0 .. 9 {
 			points << AABB{
@@ -1162,7 +1162,7 @@ fn test_heap_len() {
 fn test_heapify_matches_sorted() {
 	mut h := heapify([5, 3, 8, 1, 9, 2, 7])
 	assert h.len() == 7
-	mut drained := []int{}
+	mut drained := []int{cap: h.len()}
 	for {
 		drained << h.pop() or { break }
 	}

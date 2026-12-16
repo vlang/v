@@ -1281,6 +1281,11 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 	if shape.has(.result_type) {
 		return result_of(t.normalize_type_alias(raw_base(type_id)))
 	}
+	// The alias carries callback ABI metadata that the bare function type cannot represent.
+	if t.tc.type_aliases.contains(type_id)
+		&& t.tc.type_alias_attribute_value(type_id, 'callconv') != none {
+		return type_id
+	}
 	if expanded_id := t.expand_generic_type_alias(type_id) {
 		return t.normalize_type_alias(expanded_id)
 	}
@@ -1299,6 +1304,9 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 	// `tast.Value` must retain their exact canonical module identities.
 	if imported_id := t.resolve_imported_type_name(type_id) {
 		if target_id := t.tc.type_aliases.type_id(imported_id) {
+			if t.tc.type_alias_attribute_value(imported_id, 'callconv') != none {
+				return imported_id
+			}
 			return t.normalize_type_alias(target_id)
 		}
 		if t.type_authority_has(imported_id) { return imported_id }
@@ -1306,7 +1314,12 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 	if !shape.has(.dotted) && t.cur_module.len > 0 && t.cur_module != 'main'
 		&& t.cur_module != 'builtin' {
 		qualified_id := type_in_module(t.cur_module, type_id)
-		if target_id := t.tc.type_aliases.type_id(qualified_id) { return target_id }
+		if target_id := t.tc.type_aliases.type_id(qualified_id) {
+			if t.tc.type_alias_attribute_value(qualified_id, 'callconv') != none {
+				return qualified_id
+			}
+			return target_id
+		}
 		if t.type_authority_has(qualified_id) { return qualified_id }
 	}
 	// Imported aliases are indexed by their short spelling. A main-module struct
@@ -1319,7 +1332,12 @@ fn (t &Transformer) normalize_type_alias_uncached(type_id u32) u32 {
 	if !shape.has(.dotted) && t.cur_module.len > 0 && t.cur_module != 'main'
 		&& t.cur_module != 'builtin' {
 		qualified_id := type_in_module(t.cur_module, type_id)
-		if target_id := t.tc.type_aliases.type_id(qualified_id) { return target_id }
+		if target_id := t.tc.type_aliases.type_id(qualified_id) {
+			if t.tc.type_alias_attribute_value(qualified_id, 'callconv') != none {
+				return qualified_id
+			}
+			return target_id
+		}
 	}
 	if !shape.has(.dotted) {
 		if unique_target := t.type_alias_suffixes[type_id] {

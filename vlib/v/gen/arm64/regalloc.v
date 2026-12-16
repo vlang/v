@@ -179,6 +179,7 @@ struct ParamUse {
 mut:
 	count      int
 	needs_slot bool
+	stored     bool
 }
 
 // RaLink is a node of the per-interval lists of use and definition blocks.
@@ -1088,7 +1089,10 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 				if arg.kind == .argument && arg.index >= 0 && arg.index < g.param_uses.len {
 					g.param_uses[arg.index].count++
 					// Initial stores may share the prologue spill with a local.
-					if !incoming_live || instr.op == .phi || (instr.op == .store && i == 0) {
+					if instr.op == .store && i == 0 {
+						g.param_uses[arg.index].stored = true
+					}
+					if !incoming_live || instr.op == .phi || g.param_uses[arg.index].stored {
 						g.param_uses[arg.index].needs_slot = true
 					}
 				}

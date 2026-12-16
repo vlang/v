@@ -156,9 +156,9 @@ v -show-instructions file.v
 
 `-v` includes a verbose parsed-source inventory. `-show-timings` prints the stage summary;
 `-show-instructions` also reports retired CPU instructions on macOS, and timings elsewhere.
-`-show-regalloc-stats` reports register allocation statistics for the native backends
-(`-b amd64`, `-b arm64`): intervals, register and stack homes, evictions, folded values
-and saved pairs.
+`-show-regalloc-stats` reports register allocation totals for native backends.
+With `-b arm64`, add `-v` to see per-function statistics.
+With `-b amd64`, use `-prod` to enable register allocation. AMD64 reports totals only.
 The old `v tracev` command is retired and exits with an error directing you to these options.
 They report aggregate stages, not the old detailed parser, checker, or generated-C traces.
 

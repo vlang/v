@@ -27,7 +27,7 @@ fn set_u64(mut b []u8, pos int, v u64) {
 
 fn set_section_name(mut b []u8, pos int, name string) {
 	assert name.len <= 8
-	for i, c in name.bytes() {
+	for i, c in name {
 		b[pos + i] = c
 	}
 }

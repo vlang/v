@@ -1390,10 +1390,10 @@ fn test_asm_arch_hints_use_spellings_that_compile() {
 	assert generate.output.contains('`asm x86_64` block in a build for the `arm64` target; guard the block with `\$if amd64 {}` or build with `-arch amd64`'), generate.output
 	assert generate.output.contains('`asm ia-32` block in a build for the `arm64` target; guard the block with `\$if i386 {}` or build with `-arch x86`'), generate.output
 	assert generate.output.contains('`asm rv64` block in a build for the `arm64` target; guard the block with `\$if rv64 {}` or build with `-arch riscv64`'), generate.output
-	// The C backend does not lower these, so `-arch` is not offered.
+	// riscv32 still has no C lowering, so `-arch` is not offered for it.
 	assert generate.output.contains('`asm riscv32` block in a build for the `arm64` target; guard the block with `\$if rv32 {}`\n'), generate.output
-	assert generate.output.contains('`asm arm32` block in a build for the `arm64` target; guard the block with `\$if arm32 {}`\n'), generate.output
-	assert generate.output.contains('`asm ppc64le` block in a build for the `arm64` target; guard the block with `\$if ppc64le {}`\n'), generate.output
+	assert generate.output.contains('`asm arm32` block in a build for the `arm64` target; guard the block with `\$if arm32 {}` or build with `-arch arm32`'), generate.output
+	assert generate.output.contains('`asm ppc64le` block in a build for the `arm64` target; guard the block with `\$if ppc64le {}` or build with `-arch ppc64le`'), generate.output
 	assert !generate.output.contains('-arch riscv32'), generate.output
 	// `x32` is not a spelling the header accepts for x86, so `-arch x86` alone would not help.
 	assert generate.output.contains('`asm x32` block in a build for the `arm64` target; guard the block with `\$if i386 {}`, or write `asm x86 { ... }` and build with `-arch x86`'), generate.output
@@ -1493,4 +1493,47 @@ fn test_asm_without_an_arch_asks_for_one() {
 ', 'amd64')
 	assert generate.exit_code != 0, generate.output
 	assert generate.output.contains('inline assembly must name its architecture, for example `asm amd64 { ... }`'), generate.output
+}
+
+struct MoreArchAsmCase {
+	arch        string
+	instruction string
+	expected    string
+}
+
+fn test_inline_asm_c_lowering_more_arches() {
+	cases := [
+		MoreArchAsmCase{'arm32', 'ldr out, [ptr]', 'ldr %[out], [%[ptr]]'},
+		MoreArchAsmCase{'arm32', 'add out, ptr, 1', 'add %[out], %[ptr], #1'},
+		MoreArchAsmCase{'ppc64', 'ld out, [ptr]', 'ld %[out], 0(%[ptr])'},
+		MoreArchAsmCase{'ppc64le', 'ld out, [ptr + 8]', 'ld %[out], 8(%[ptr])'},
+		MoreArchAsmCase{'s390x', 'lg out, [ptr]', 'lg %[out], 0(%[ptr])'},
+		MoreArchAsmCase{'loongarch64', 'll.w out, [ptr], 0', 'll.w %[out], %[ptr], 0'},
+		MoreArchAsmCase{'loongarch64', 'ld.d out, [ptr + 8]', 'ld.d %[out], %[ptr], 8'},
+		MoreArchAsmCase{'loongarch64', 'ld.d out, [ptr]', 'ld.d %[out], %[ptr], 0'},
+		MoreArchAsmCase{'sparc64', 'ldx [ptr], out', 'ldx [%[ptr]], %[out]'},
+	]
+	for i, case in cases {
+		source := 'struct Words {
+	first u64
+	second u64
+}
+fn main() {
+	n := Words{}
+	mut out := uint(0)
+	ptr := &n
+	asm volatile ${case.arch} {
+		${case.instruction}
+		; =r (out)
+		; r (ptr)
+		; memory
+	}
+	_ = out
+}
+'
+		generate, c_source := generate_inline_asm_c_for_arch('more_arches_${i}', source, case.arch)
+		assert generate.exit_code == 0, '${case.arch}: ${generate.output}'
+		assert c_source.contains(case.expected), '${case.arch}: expected ${case.expected}'
+		assert !c_source.contains(case.expected + ','), '${case.arch}: unexpected extra operand'
+	}
 }

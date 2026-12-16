@@ -2442,7 +2442,8 @@ fn (t &Transformer) collect_is_exprs(cond_id NodeId, mut result []IsExprInfo) {
 		expr_id := t.first_child(cond)
 		ek := t.expr_key(expr_id)
 		if ek.len > 0 && cond.source_value_id() != 0 {
-			expr_type := t.original_expr_type(expr_id)
+			expr_type := t.chained_is_expr_subject_type(expr_id, ek, cond.source_value_id(),
+				result)
 			stn_id := t.sum_type_for_is_expr(expr_type, cond.source_value_id())
 			if stn_id != 0 {
 				result << IsExprInfo{
@@ -2471,6 +2472,7 @@ fn (t &Transformer) collect_is_exprs(cond_id NodeId, mut result []IsExprInfo) {
 		}
 	}
 	if cond.kind == .infix && cond.op == .logical_and && cond.children_count >= 2 {
+		// The right operand sees the left operand's narrowing through `result`.
 		t.collect_is_exprs(t.first_child(cond), mut result)
 		t.collect_is_exprs(t.child(cond, 1), mut result)
 	}
@@ -2534,7 +2536,7 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id NodeId) []IsExprInfo 
 			expr_id := t.first_child(inner)
 			ek := t.expr_key(expr_id)
 			if ek.len > 0 && inner.source_value_id() != 0 {
-				expr_type := t.original_expr_type(expr_id)
+				expr_type := t.is_expr_subject_type(expr_id, inner.source_value_id())
 
 				stn_id := t.sum_type_for_is_expr(expr_type, inner.source_value_id())
 				if stn_id != 0 {
@@ -2600,7 +2602,7 @@ fn (t &Transformer) extract_is_expr(cond_id NodeId) IsExprInfo {
 		expr_id := t.first_child(cond)
 		ek := t.expr_key(expr_id)
 		if ek.len > 0 && cond.source_value_id() != 0 {
-			expr_type := t.original_expr_type(expr_id)
+			expr_type := t.is_expr_subject_type(expr_id, cond.source_value_id())
 
 			return IsExprInfo{
 				type_texts:    t.var_type_texts
@@ -2618,6 +2620,49 @@ fn (t &Transformer) extract_is_expr(cond_id NodeId) IsExprInfo {
 		return t.extract_is_expr(t.child(cond, 1))
 	}
 	return IsExprInfo{}
+}
+
+// is_expr_subject_type returns the type whose runtime tag an `is` condition tests,
+// for branch smartcasts.
+fn (t &Transformer) is_expr_subject_type(expr_id NodeId, pattern_id u32) u32 {
+	if sc := t.find_smartcast_for_expr(expr_id) {
+		if sum_type := t.smartcasted_sum_is_subject_type_in(expr_id, sc, pattern_id) {
+			return sum_type
+		}
+	}
+	if narrowed := t.narrowed_sum_interface_for_is(expr_id) {
+		if t.is_pattern_tested_on_narrowed_interface(pattern_id, narrowed) {
+			return narrowed
+		}
+	}
+	return t.original_expr_type(expr_id)
+}
+
+// chained_is_expr_subject_type returns the `is` subject type for a later `&&` operand.
+// Condition lowering installs the narrowing of an earlier operand on the same subject
+// before it lowers a later one, so branch contexts must test under that narrowing too.
+fn (t &Transformer) chained_is_expr_subject_type(expr_id NodeId, key string, pattern_id u32, earlier []IsExprInfo) u32 {
+	for i := earlier.len - 1; i >= 0; i-- {
+		info := earlier[i]
+		if info.expr_name != key { continue }
+		sc := SmartcastContext{
+			type_texts:    t.var_type_texts
+			expr_name:     info.expr_name
+			variant_name:  info.variant_name
+			sum_type_name: info.sum_type_name
+		}
+		if sum_type := t.smartcasted_sum_is_subject_type_in(expr_id, sc, pattern_id) {
+			return sum_type
+		}
+		if t.is_sum_stored_is_subject(expr_id) {
+			narrowed := t.smartcast_target_type(sc)
+			if t.is_pattern_tested_on_narrowed_interface(pattern_id, narrowed) {
+				return narrowed
+			}
+		}
+		return t.original_expr_type(expr_id)
+	}
+	return t.is_expr_subject_type(expr_id, pattern_id)
 }
 
 // sum_type_for_is_expr supports sum type for is expr handling for Transformer.
