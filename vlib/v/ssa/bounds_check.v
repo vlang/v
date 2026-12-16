@@ -208,6 +208,24 @@ mut:
 	element_size ValueID
 }
 
+// A checked primitive array has the same stride used by array construction.
+// Expose it as a constant so ARM64 can fold the scale into the address.
+fn (mut b Builder) arm64_array_stride(node &flat.Node, ptr ValueID) ValueID {
+	container := b.checked_expr_type_name(b.a.child(node, 0))
+	if flat.source_type_shape(container).has(.array_type) {
+		elem := indexed_elem_type_name(container)
+		if elem in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
+			flat.source_type_i32, flat.source_type_i64, flat.source_type_u8, flat.source_type_u16,
+			flat.source_type_u32, flat.source_type_u64, flat.source_type_f32, flat.source_type_f64,
+			flat.source_type_bool] {
+			typ := b.resolve_type(elem)
+			size := b.m.type_size(typ)
+			return b.m.get_or_add_const(b.i64_type, size.str())
+		}
+	}
+	return b.block_load_array_int_field(b.cur_block, ptr, 5)
+}
+
 // Capture fields before evaluating the index, which can replace the array or string.
 // Only the immediately preceding load is known to still match its storage.
 fn (mut b Builder) index_header(node &flat.Node, base ValueID, base_typ TypeID) IndexHeader {
@@ -232,7 +250,7 @@ fn (mut b Builder) index_header(node &flat.Node, base ValueID, base_typ TypeID) 
 				data_ptr := b.get_field_ptr(ptr, if base_typ == b.str_type { 'str' } else { 'data' })
 				header.data = b.emit1(.load, b.m.type_store.get_ptr(b.i8_type), data_ptr)
 				if base_typ == b.array_type {
-					header.element_size = b.block_load_array_int_field(b.cur_block, ptr, 5)
+					header.element_size = b.arm64_array_stride(node, ptr)
 				}
 			}
 			return header
