@@ -86,16 +86,12 @@ fn make_router() &router.Router {
 	return r
 }
 
-fn run[T](mut w Worker, mut c Conn, req T) {
+fn run(mut w Worker, mut c Conn, req string) {
 	unsafe {
 		c.rbuf.len = 0
 		c.wbuf.len = 0
 	}
-	$if T is string {
-		http1.append_str(mut c.rbuf, req)
-	} $else {
-		http1.append_bytes(mut c.rbuf, req)
-	}
+	http1.append_str(mut c.rbuf, req)
 	c.close_after = false
 	c.frame.reset()
 	w.process(mut c)
@@ -142,8 +138,7 @@ fn test_each_shape_is_answered() {
 fn test_hot_path_allocates_nothing() {
 	mut w := new_worker(make_router(), Options{}, 0)
 	mut c := new_conn()
-	for name, raw in shapes {
-		req := raw.bytes()
+	for name, req in shapes {
 		for _ in 0 .. 200 {
 			run(mut w, mut c, req)
 		}
@@ -294,14 +289,14 @@ fn test_deferred_response_with_close() {
 fn test_deferred_zero_answers_at_once() {
 	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
 	mut c := new_conn()
-	run(mut w, mut c, 'GET /delay/0 HTTP/1.1\r\nHost: x\r\n\r\n'.bytes())
-	assert !c.waiting && c.wbuf.bytestr().ends_with('\r\n\r\n0') && w.timers.a.len == 0
+	run(mut w, mut c, 'GET /delay/0 HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert !c.waiting && response_view(c).ends_with('\r\n\r\n0') && w.timers.a.len == 0
 }
 
 fn test_deferred_response_allocates_nothing() {
 	mut w := new_worker(make_router(), Options{}, 0)
 	mut c := new_conn()
-	req := 'GET /delay/10 HTTP/1.1\r\nHost: x\r\n\r\n'.bytes()
+	req := 'GET /delay/10 HTTP/1.1\r\nHost: x\r\n\r\n'
 	for _ in 0 .. 200 {
 		run(mut w, mut c, req)
 		w.resume(mut c)
@@ -337,8 +332,8 @@ fn test_file_answers_allocate_nothing() {
 	]) or { panic(err) }
 	mut w := new_worker(r, Options{}, 0)
 	mut c := new_conn()
-	run(mut w, mut c, 'GET /s/a.css HTTP/1.1\r\nHost: x\r\n\r\n'.bytes())
-	etag := c.wbuf.bytestr().all_after('ETag: ').all_before('\r\n')
+	run(mut w, mut c, 'GET /s/a.css HTTP/1.1\r\nHost: x\r\n\r\n')
+	etag := response_view(c).all_after('ETag: ').all_before('\r\n')
 	reqs := {
 		'small': 'GET /s/a.css HTTP/1.1\r\nHost: x\r\n\r\n'
 		'304':   'GET /s/a.css HTTP/1.1\r\nHost: x\r\nIf-None-Match: ${etag}\r\n\r\n'
@@ -347,8 +342,7 @@ fn test_file_answers_allocate_nothing() {
 		'big':   'GET /s/big.bin HTTP/1.1\r\nHost: x\r\n\r\n'
 		'404':   'GET /s/missing.txt HTTP/1.1\r\nHost: x\r\n\r\n'
 	}
-	for name, raw in reqs {
-		req := raw.bytes()
+	for name, req in reqs {
 		for _ in 0 .. 200 {
 			run(mut w, mut c, req)
 			c.end_file()
@@ -360,9 +354,9 @@ fn test_file_answers_allocate_nothing() {
 		}
 		assert http1.allocated_bytes() - before == 0, '${name} allocates'
 	}
-	run(mut w, mut c, reqs['304'].bytes())
-	assert c.wbuf.bytestr().starts_with('HTTP/1.1 304 ')
-	run(mut w, mut c, reqs['big'].bytes())
+	run(mut w, mut c, reqs['304'])
+	assert response_view(c).starts_with('HTTP/1.1 304 ')
+	run(mut w, mut c, reqs['big'])
 	assert c.file_fd >= 0 && c.file_left == http1.file_inline_max + 1
 	c.end_file()
 }
@@ -498,10 +492,10 @@ fn test_max_headers_limit() {
 		}
 	}, 0)
 	mut c := new_conn()
-	run(mut w, mut c, 'GET /pipeline HTTP/1.1\r\nHost: x\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\n'.bytes())
+	run(mut w, mut c, 'GET /pipeline HTTP/1.1\r\nHost: x\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\n')
 	assert response_view(c).ends_with('ok') && !c.close_after
 	run(mut w, mut c,
-		'GET /pipeline HTTP/1.1\r\nHost: x\r\nA: 1\r\nB: 2\r\nC: 3\r\nD: 4\r\n\r\n'.bytes())
+		'GET /pipeline HTTP/1.1\r\nHost: x\r\nA: 1\r\nB: 2\r\nC: 3\r\nD: 4\r\n\r\n')
 	assert response_view(c).starts_with('HTTP/1.1 431 ') && c.close_after
 }
 
@@ -1068,6 +1062,11 @@ fn after_head(b []u8) []u8 {
 	return b[i + 4..]
 }
 
+fn feed_request(mut w Worker, mut c Conn, req string) {
+	http1.append_str(mut c.rbuf, req)
+	process_input(mut w, mut c)
+}
+
 fn feed(mut w Worker, mut c Conn, b []u8) {
 	unsafe { c.rbuf.push_many(b.data, b.len) }
 	process_input(mut w, mut c)
@@ -1282,8 +1281,8 @@ fn test_open_close_params_and_subprotocol() {
 	mut seen := &Seen{}
 	mut w := new_worker(ws_router(mut seen), Options{ send_date: false }, 0)
 	mut c := new_conn()
-	feed(mut w, mut c,
-		upgrade_req('/room/blue', 'Sec-WebSocket-Protocol: chat, v2.chat\r\n').bytes())
+	feed_request(mut w, mut c,
+		upgrade_req('/room/blue', 'Sec-WebSocket-Protocol: chat, v2.chat\r\n'))
 	assert response_view(c).contains('Sec-WebSocket-Protocol: v2.chat\r\n')
 	assert seen.opened == 1 && seen.room == 'blue'
 	// on_open's message follows the 101 in the same output
@@ -1301,7 +1300,7 @@ fn test_open_close_params_and_subprotocol() {
 	w.ws_end(mut c)
 	assert seen.closed == [1001] && c.wbuf.len == 0 && isnil(c.ws)
 	mut c2 := new_conn()
-	feed(mut w, mut c2, upgrade_req('/room/red', '').bytes())
+	feed_request(mut w, mut c2, upgrade_req('/room/red', ''))
 	assert !response_view(c2).contains('Sec-WebSocket-Protocol')
 	assert seen.opened == 2 && seen.room == 'red'
 	// a connection that ends without a Close reports 1006
@@ -1327,7 +1326,7 @@ fn test_bad_upgrades_are_refused() {
 			c.wbuf.len = 0
 		}
 		c.reset(3)
-		feed(mut w, mut c, raw.bytes())
+		feed_request(mut w, mut c, raw)
 		s := response_view(c)
 		assert s.starts_with('HTTP/1.1 ${code} '), raw
 		assert isnil(c.ws), raw
@@ -1336,7 +1335,7 @@ fn test_bad_upgrades_are_refused() {
 		c.wbuf.len = 0
 	}
 	c.reset(3)
-	feed(mut w, mut c, upgrade_req('/ws', '').replace('Version: 13', 'Version: 8').bytes())
+	feed_request(mut w, mut c, upgrade_req('/ws', '').replace('Version: 13', 'Version: 8'))
 	assert response_view(c).contains('Sec-WebSocket-Version: 13\r\n')
 }
 
@@ -1346,7 +1345,7 @@ fn test_backpressure_pauses_reading_frames() {
 		max_pending: 100
 	})
 	mut c := new_conn()
-	feed(mut w, mut c, upgrade_req('/ws', '').bytes())
+	feed_request(mut w, mut c, upgrade_req('/ws', ''))
 	unsafe {
 		c.wbuf.len = 0
 	}
@@ -1402,7 +1401,7 @@ fn joined(mut w Worker, fd int, mut conns []&Conn) &Conn {
 	w.gen++
 	c.gen = w.gen
 	conns[fd] = c
-	feed(mut w, mut c, upgrade_req('/chat', '').bytes())
+	feed_request(mut w, mut c, upgrade_req('/chat', ''))
 	unsafe {
 		c.wbuf.len = 0
 	}
