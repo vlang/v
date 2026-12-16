@@ -73,7 +73,7 @@ const test_data_no_pem = [
 	'-----BEGIN',
 	'-----BEGIN -----',
 	'-----END',
-]
+]!
 
 // https://datatracker.ietf.org/doc/html/rfc7468#section-4
 const test_data_rfc1421 = [
@@ -797,7 +797,7 @@ const invalid_bodies = [
 	'====', // only padding
 	'QUJD\vQUJD', // whitespace that PEM does not skip
 	'SGVsbG8s-_BFTSE=', // the URL-safe alphabet
-]
+]!
 
 fn test_invalid_base64_body_is_rejected() {
 	for body in invalid_bodies {
@@ -840,10 +840,8 @@ fn test_valid_base64_bodies_are_decoded() {
 
 fn test_long_body_round_trip() {
 	mut original := Block.new('TEST')
-	for i in 0 .. 1000 {
-		original.data << u8(i * 7)
-	}
-	for length in [1000, 64, 31, 3] {
+	original.data = []u8{len: 1000, init: u8(index * 7)}
+	for length in [1000, 64, 31, 3]! {
 		encoded := original.encode(line_length: length, line_ending: '\r\n') or {
 			assert false, 'encode failed'
 			return
@@ -852,6 +850,7 @@ fn test_long_body_round_trip() {
 	}
 }
 
+const line_endings = ['\n', '\r\n']!
 const folded_header_body = 'Hello, PEM!'
 const decoded_body = 'ABCDEF'
 // The comparisons only read these fixture bytes.
@@ -868,8 +867,8 @@ fn test_encoded_folded_headers_round_trip_with_lf_and_crlf() {
 		}
 		data:       data
 	}
-	for ending in ['\n', '\r\n'] {
-		for width in [16, 32] {
+	for ending in line_endings {
+		for width in [16, 32]! {
 			encoded := original.encode(line_length: width, line_ending: ending) or {
 				panic(err)
 			}
@@ -903,7 +902,7 @@ fn test_crlf_folded_headers_do_not_bypass_body_validation() {
 }
 
 fn test_blank_lines_in_headerless_body_with_lf_and_crlf() {
-	for ending in ['\n', '\r\n'] {
+	for ending in line_endings {
 		input := '-----BEGIN TEST-----${ending}QUJD${ending}${ending}REVG${ending}-----END TEST-----${ending}'
 		block, rest := decode(input) or {
 			assert false, 'decode failed for headerless body with ${ending.bytes()}'
@@ -967,7 +966,7 @@ fn test_lf_headers_with_a_crlf_blank_line() {
 }
 
 fn test_empty_block_keeps_header_like_trailing_input() {
-	for ending in ['\n', '\r\n'] {
+	for ending in line_endings {
 		trailer := '${ending}trailer: value${ending}${ending}remaining'
 		block, rest := decode('-----BEGIN TEST-----${ending}-----END TEST-----' + trailer) or {
 			assert false, 'decode failed for an empty block with ${ending.bytes()}'
@@ -979,7 +978,7 @@ fn test_empty_block_keeps_header_like_trailing_input() {
 }
 
 fn test_empty_block_followed_by_a_block_with_headers() {
-	for ending in ['\n', '\r\n'] {
+	for ending in line_endings {
 		second := '-----BEGIN TEST-----${ending}Proc-Type: 4,ENCRYPTED${ending}${ending}REVG${ending}-----END TEST-----'
 		first, rest := decode('-----BEGIN TEST-----${ending}-----END TEST-----${ending}${second}') or {
 			assert false, 'decode failed for an empty first block with ${ending.bytes()}'
@@ -1076,7 +1075,7 @@ const mismatched_end_lines = [
 	'-----BEGIN TEST-----\nQUJD\n-----END -----\n',
 	'-----BEGIN TEST-----\n-----END OTHER-----\n',
 	'-----BEGIN TEST-----\nProc-Type: 4,ENCRYPTED\n\nQUJD\n-----END OTHER-----\n',
-]
+]!
 
 fn test_mismatched_end_type_is_rejected() {
 	for input in mismatched_end_lines {
