@@ -3,6 +3,7 @@ module http1
 import compress.gzip as vgzip
 import os
 import time
+import strings
 
 // again readies c, which keeps its file cache, for the next request raw.
 fn again(mut c Ctx, raw string) {
@@ -244,15 +245,16 @@ fn test_round_trips_mixed() {
 
 fn test_round_trips_json_pages() {
 	mut d := new_deflater()
-	mut page := '{"items":['
+	mut page := strings.new_builder(50 * 200)
+	page.write_string('{"items":[')
 	for i in 0 .. 50 {
 		if i > 0 {
-			page += ','
+			page.write_u8(`,`)
 		}
-		page += '{"id":${i},"name":"Item ${i * 7 % 13}","category":"tools","price":${i * 31 % 500},"quantity":${i % 9},"active":${i % 2 == 0},"tags":["sale","new"],"rating":{"score":${i % 50},"count":${i * 3}},"total":${i * 977}}'
+		page.write_string('{"id":${i},"name":"Item ${i * 7 % 13}","category":"tools","price":${i * 31 % 500},"quantity":${i % 9},"active":${i % 2 == 0},"tags":["sale","new"],"rating":{"score":${i % 50},"count":${i * 3}},"total":${i * 977}}')
 	}
-	page += '],"count":50}'
-	src := page.bytes()
+	page.write_string('],"count":50}')
+	src := page.str().bytes()
 	round_trip(mut d, src, 'json page')
 	packed := d.gzip(src)!
 	assert packed.len * 4 < src.len // compresses like JSON should
@@ -771,11 +773,13 @@ fn test_host_values() {
 }
 
 fn test_too_many_fields_is_431() {
-	mut raw := 'GET / HTTP/1.1\r\nHost: x\r\n'
+	mut raw := strings.new_builder(32 * 12)
+	raw.write_string('GET / HTTP/1.1\r\nHost: x\r\n')
 	for i in 0 .. 32 {
-		raw += 'X-${i}: v\r\n'
+		raw.write_string('X-${i}: v\r\n')
 	}
-	parse_msg(raw + '\r\n') or {
+	raw.write_string('\r\n')
+	parse_msg(raw.str()) or {
 		assert err.code() == 431
 		return
 	}
@@ -783,11 +787,13 @@ fn test_too_many_fields_is_431() {
 }
 
 fn test_exactly_max_fields_is_accepted() {
-	mut raw := 'GET / HTTP/1.1\r\nHost: x\r\n'
+	mut raw := strings.new_builder(max_fields * 12)
+	raw.write_string('GET / HTTP/1.1\r\nHost: x\r\n')
 	for i in 1 .. max_fields {
-		raw += 'X-${i}: v\r\n'
+		raw.write_string('X-${i}: v\r\n')
 	}
-	h := parse_msg(raw + '\r\n')!
+	raw.write_string('\r\n')
+	h := parse_msg(raw.str())!
 	assert h.nfields == max_fields
 }
 

@@ -1039,6 +1039,24 @@ fn (mut g Gen) fold_adjacent_extension(block_start int) {
 	g.text_words.delete_last()
 }
 
+// Testing the low word of an XOR for zero is a 32-bit equality comparison.
+// Only the Z flag is consumed. Keep the EOR if its result has another use.
+fn (mut g Gen) fold_low_word_xor_test(id int, reg int) bool {
+	if g.current_instr_start == 0 || g.text_words.len != g.current_instr_start { return false }
+	word := g.text_words.last()
+	// EOR Xd, Xn, Xm without a shift. A 64-bit shift could bring high bits
+	// into the low word before the test.
+	if word & 0xffe0fc00 != 0xca000000 || int(word & 31) != reg { return false }
+	index := g.regalloc_interval_index(id)
+	if index < 0 { return false }
+	iv := g.ra_list[index]
+	if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { return false }
+	value := g.m.values[id]
+	if value.kind != .instruction || g.m.instrs[value.index].op != .xor { return false }
+	g.text_words[g.current_instr_start - 1] = asm_cmp_reg_w(Reg((word >> 5) & 31), Reg((word >> 16) & 31))
+	return true
+}
+
 // The preceding instruction must define the base exclusively for this access.
 fn (g &Gen) single_use_address(ptr int, id int, reg u32) bool {
 	index := g.regalloc_interval_index(ptr)
@@ -1916,6 +1934,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 					}
 					if imm := logical_imm_bits(u64(mask)) {
 						if instr.op == .and_ && g.value_home_reg(val_id) == flags_home_base + int(cond_ne) {
+							if mask == 0xffffffff && g.fold_low_word_xor_test(instr.operands[0], lhs_reg) {
+								return
+							}
 							g.emit32(0xf200001f | imm | (u32(lhs_reg) << 5)) // TST Xn, #mask
 							return
 						}

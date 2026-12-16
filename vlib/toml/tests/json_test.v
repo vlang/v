@@ -96,3 +96,21 @@ fn test_parse_json_encoding() {
 	out_file_json := os.read_file(os.real_path(fprefix + '.out'))!
 	assert toml_json == out_file_json
 }
+
+// Instructions for developers:
+// The large (1MB) TOML file can be obtained by doing:
+// `wget https://gist.githubusercontent.com/Larpon/89b0e3d94c6903851ff15559e5df7a05/raw/62a1f87a4e37bf157f2e0bfb32d85d840c98e422/large_toml_file_test.toml`
+// `mv large_toml_file_test.toml vlib/toml/tests/testdata/`
+
+const large_toml_path = os.join_path_single(@VEXEROOT,
+	'vlib/toml/tests/testdata/large_toml_file_test.toml')
+
+fn test_large_file() {
+	if !os.exists(large_toml_path) {
+		eprintln('skipping ${@FILE} since ${large_toml_path} is missing.')
+		return
+	}
+	println('Testing parsing of large (${os.file_size(large_toml_path)} bytes) "${large_toml_path}"...')
+	_ := toml.parse_file(large_toml_path) or { panic(err) }
+	assert true
+}
