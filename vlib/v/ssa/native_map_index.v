@@ -284,6 +284,15 @@ fn (mut b Builder) grow_native_map_slots(id int, start BlockID, state ValueID, o
 	return release
 }
 
+// The dense length is a signed 32-bit field, so a zero-based position fits
+// in bits 33..63. Set bit 32 to keep position zero distinct from an empty word
+// even when the cached low hash word is zero.
+fn (mut b Builder) arm64_map_slot(block BlockID, position ValueID, tag ValueID) ValueID {
+	occupied := b.block_instr2(.or_, block, b.i64_type, tag, b.m.get_or_add_const(b.i64_type, '4294967296'))
+	upper := b.block_instr2(.shl, block, b.i64_type, position, b.m.get_or_add_const(b.i64_type, '33'))
+	return b.block_instr2(.or_, block, b.i64_type, occupied, upper)
+}
+
 fn (mut b Builder) generate_native_map_index_body(func_id int) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
@@ -373,17 +382,15 @@ fn (mut b Builder) generate_native_map_index_body(func_id int) {
 	next_slot := b.block_instr2(.and_, probe_next, b.i64_type, advanced, mask)
 	b.block_instr2(.store, probe_next, b.void_type, next_slot, slot_slot)
 	b.block_instr1(.jmp, probe_next, b.void_type, ValueID(probe))
-	encoded_position := b.block_instr2(.add, store, b.i64_type, i, one)
-	// The entry count is a 32-bit field. Keep the low half of the hash
-	// alongside the one-based position without increasing the slot size.
-	mut entry_word := encoded_position
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+	next_index := b.block_instr2(.add, store, b.i64_type, i, one)
+	entry_word := if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
 		tag := b.block_instr2(.and_, store, b.i64_type, hash, b.m.get_or_add_const(b.i64_type, '4294967295'))
-		upper := b.block_instr2(.shl, store, b.i64_type, encoded_position, b.m.get_or_add_const(b.i64_type, '32'))
-		entry_word = b.block_instr2(.or_, store, b.i64_type, upper, tag)
+		b.arm64_map_slot(store, i, tag)
+	} else {
+		next_index
 	}
 	b.block_instr2(.store, store, b.void_type, entry_word, slot_ptr)
-	b.block_instr2(.store, store, b.void_type, encoded_position, i_slot)
+	b.block_instr2(.store, store, b.void_type, next_index, i_slot)
 	b.block_instr1(.jmp, store, b.void_type, ValueID(loop))
 	b.block_instr2(.store, finish, b.void_type, len, indexed_len_ptr)
 	b.block_instr0(.ret, finish, b.void_type)
@@ -585,16 +592,16 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, inserting bool) {
 		code := b.block_instr2(.sub, hint, b.i64_type, b.m.get_or_add_const(b.i64_type, '-2'), slot)
 		b.block_instr1(.ret, hint, b.void_type, code)
 	}
-	mut index_word := encoded_position
-	if tagged {
+	position := if tagged {
 		// Compare the low 32-bit hash tags without masking both operands.
 		diff := b.block_instr2(.xor, check, b.i64_type, hash, encoded_position)
 		tag_diff := b.block_instr2(.and_, check, b.i64_type, diff, b.m.get_or_add_const(b.i64_type, '4294967295'))
 		matches := b.block_instr2(.eq, check, b.i1_type, tag_diff, zero)
 		b.block_instr3(.br, check, b.void_type, matches, ValueID(compare), ValueID(next))
-		index_word = b.block_instr2(.lshr, compare, b.i64_type, encoded_position, b.m.get_or_add_const(b.i64_type, '32'))
+		b.block_instr2(.lshr, compare, b.i64_type, encoded_position, b.m.get_or_add_const(b.i64_type, '33'))
+	} else {
+		b.block_instr2(.sub, compare, b.i64_type, encoded_position, one)
 	}
-	position := b.block_instr2(.sub, compare, b.i64_type, index_word, one)
 	deletes_ptr := b.map_dense_field_ptr(compare, state, 4)
 	deletes := b.block_instr1(.load, compare, b.u32_type, deletes_ptr)
 	has_deletes := b.block_instr2(.ne, compare, b.i1_type, deletes,
