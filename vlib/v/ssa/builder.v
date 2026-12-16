@@ -10268,7 +10268,7 @@ fn ssa_pointer_base_source_type(type_id u32) u32 {
 // for_in_container_type_name supports for in container type name handling for Builder.
 fn (b &Builder) for_in_container_type_name(container_id flat.NodeId) u32 {
 	if b.tc != unsafe { nil } && b.valid_node_id(container_id) {
-		resolved_type := b.tc.resolve_type(container_id)
+		resolved_type := types.unalias_type(b.tc.resolve_type(container_id))
 		resolved_id := resolved_type.source_type_id()
 		resolved_name := flat.source_type_name(resolved_id).trim_left('&')
 		if resolved_id != 0 && resolved_id != flat.source_type_unknown && resolved_name.len > 0 {
