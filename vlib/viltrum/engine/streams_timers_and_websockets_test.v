@@ -992,7 +992,8 @@ fn append_client_header(mut out []u8, op u8, fin bool, n int) {
 	out << client_mask
 }
 
-fn append_cframe(mut out []u8, op u8, fin bool, payload []u8) {
+// Mask strings and byte arrays directly into the outgoing frame.
+fn append_cframe[T](mut out []u8, op u8, fin bool, payload T) {
 	// A masked frame header occupies at most 14 bytes.
 	out.ensure_cap(out.len + 14 + payload.len)
 	append_client_header(mut out, op, fin, payload.len)
@@ -1002,14 +1003,14 @@ fn append_cframe(mut out []u8, op u8, fin bool, payload []u8) {
 }
 
 // cframe is a client frame: masked, as RFC 6455 requires.
-fn cframe(op u8, fin bool, payload []u8) []u8 {
+fn cframe[T](op u8, fin bool, payload T) []u8 {
 	mut out := []u8{cap: 14 + payload.len}
 	append_cframe(mut out, op, fin, payload)
 	return out
 }
 
 fn ctext(s string) []u8 {
-	return cframe(http1.ws_text, true, s.bytes())
+	return cframe(http1.ws_text, true, s)
 }
 
 fn cclose(code int) []u8 {
@@ -1103,7 +1104,7 @@ fn test_echo_text_binary_and_burst() {
 	mut b := ctext('hello')
 	append_cframe(mut b, http1.ws_binary, true, bin)
 	for i in 0 .. 5 {
-		append_cframe(mut b, http1.ws_text, true, 'msg-${i}'.bytes())
+		append_cframe(mut b, http1.ws_text, true, 'msg-${i}')
 	}
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
@@ -1120,7 +1121,7 @@ fn test_frames_behind_the_upgrade_in_one_read() {
 	mut w := new_ws_worker(Options{ send_date: false })
 	mut c := new_conn()
 	mut b := upgrade_req('/ws', '').bytes()
-	append_cframe(mut b, http1.ws_text, true, 'early'.bytes())
+	append_cframe(mut b, http1.ws_text, true, 'early')
 	feed(mut w, mut c, b)
 	f := sframes(after_head(c.wbuf))
 	assert f.len == 1 && f[0].text() == 'early'
@@ -1193,7 +1194,7 @@ fn test_pong_is_absorbed() {
 fn test_client_close_is_answered() {
 	mut w, mut c := fresh('/ws')
 	mut b := cclose(1000)
-	append_cframe(mut b, http1.ws_text, true, 'after close'.bytes())
+	append_cframe(mut b, http1.ws_text, true, 'after close')
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
 	assert f.len == 1 && f[0].op == http1.ws_close && f[0].data == [u8(0x03), 0xe8]
@@ -1227,7 +1228,7 @@ fn test_protocol_errors_close_the_connection() {
 	fails_with(cframe(http1.ws_ping, true, []u8{len: 126}), 1002)
 	fails_with(cframe(0, true, 'x'.bytes()), 1002)
 	mut two_starts := cframe(http1.ws_text, false, 'a'.bytes())
-	append_cframe(mut two_starts, http1.ws_text, true, 'b'.bytes())
+	append_cframe(mut two_starts, http1.ws_text, true, 'b')
 	fails_with(two_starts, 1002)
 	fails_with(cframe(http1.ws_close, true, [u8(3)]), 1002)
 	fails_with(cclose(1005), 1002)
@@ -1251,7 +1252,7 @@ fn test_protocol_errors_close_the_connection() {
 fn test_server_close_waits_for_the_client() {
 	mut w, mut c := fresh('/ws')
 	mut b := ctext('bye')
-	append_cframe(mut b, http1.ws_text, true, 'ignored'.bytes())
+	append_cframe(mut b, http1.ws_text, true, 'ignored')
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
 	assert f.len == 1 && f[0].op == http1.ws_close && f[0].text()[2..] == 'done'
