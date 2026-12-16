@@ -14636,6 +14636,18 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		value = b.m.get_or_add_const(b.u64_type, child.value_text())
 	}
 	from_type := b.value_type(value)
+	if child.kind == .prefix && child.op == .amp && b.is_pointer_type(target_type)
+		&& b.m.type_store.types[target_type].elem_type != b.array_type
+		&& b.storage_points_to_array(value) && b.tc != unsafe { nil } {
+		target := types.unalias_type(b.tc.parse_type(target_name_id))
+		if target is types.Pointer && types.unalias_type(target.base_type) !is types.Void {
+			// A typed cast from &array points at the elements. A voidptr or
+			// array pointer cast still addresses the header.
+			data_ptr := b.get_field_ptr(value, 'data')
+			data := b.emit1(.load, b.deref_type(data_ptr), data_ptr)
+			return b.emit1(.bitcast, target_type, data)
+		}
+	}
 	if child.kind == .array_literal && b.is_fixed_array_type_name(target_name_id)
 		&& b.is_fixed_array_type_name(checked_name_source_id) && b.is_pointer_type(from_type)
 		&& b.is_pointer_type(target_type) && target_type != from_type {
