@@ -363,7 +363,7 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 	}
 	if elem != 0 && m.type_store.types[elem].kind == .array_t { return false }
 	single_store := elem != 0 && m.type_store.types[elem].kind in [.ptr_t, .struct_t]
-	if single_store && (m.target.arch != 'arm64' || !entry || m.instrs[alloc.index].operands.len != 0) {
+	if single_store && (m.target.arch != 'arm64' || m.instrs[alloc.index].operands.len != 0) {
 		return false
 	}
 	mut initializer := ssa.ValueID(0)
@@ -408,6 +408,15 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 	}
 	if single_store {
 		if initializer == 0 { return false }
+		// A branch or loop can create a fresh local on each visit. Require
+		// immediate initialization on every path through the allocation.
+		if !entry {
+			block := m.instrs[alloc.index].block
+			ids := m.blocks[block].instrs
+			if init_block != block || position + 1 >= ids.len || ids[position + 1] != initializer {
+				return false
+			}
+		}
 		// Inlining hoists the slot, but its only store can stay inside
 		// the caller's branch. Check dominance there as well as local order.
 		mut local_read := false
@@ -418,7 +427,7 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 				local_read = true
 				continue
 			}
-			if init_block == m.instrs[alloc.index].block { continue }
+			if entry && init_block == m.instrs[alloc.index].block { continue }
 			for block != init_block {
 				if block < 0 || m.blocks[block].idom == block { return false }
 				block = m.blocks[block].idom
