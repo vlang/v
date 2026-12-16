@@ -1714,6 +1714,20 @@ fn (mut b Builder) register_globals() {
 							flat.source_type_id('[]int')
 						} else if expr.kind == .map_init {
 							flat.source_type_id('map[string]int')
+						} else if expr.kind == .ident {
+							if key := b.native_const_key(expr.value_text(), cur_module) {
+								owner := if key.contains('.') { key.all_before_last('.') } else { 'main' }
+								// Qualified constant references may lack a checker type. Recover
+								// the array header type from its initializer before scalar inference.
+								const_type := b.native_const_storage_type_name(flat.Node{}, b.const_exprs[key], owner)
+								if flat.source_type_shape(const_type).has(.array_type) {
+									const_type
+								} else {
+									b.infer_v_type(expr_id)
+								}
+							} else {
+								b.infer_v_type(expr_id)
+							}
 						} else {
 							b.infer_v_type(expr_id)
 						}
