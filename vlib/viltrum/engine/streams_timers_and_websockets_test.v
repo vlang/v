@@ -97,6 +97,11 @@ fn run(mut w Worker, mut c Conn, req []u8) {
 	w.process(mut c)
 }
 
+// response_view borrows the output until the next write or buffer reset.
+fn response_view(c &Conn) string {
+	return http1.str_view(c.wbuf, 0, c.wbuf.len)
+}
+
 const shapes = {
 	'get':          'GET /baseline11?a=13&b=42 HTTP/1.1\r\nHost: x\r\n\r\n'
 	'get_escaped':  'GET /baseline11?%61=1%33&b=4%32 HTTP/1.1\r\nHost: x\r\n\r\n'
@@ -112,19 +117,19 @@ fn test_each_shape_is_answered() {
 	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c, shapes['get'].bytes())
-	assert c.wbuf.bytestr() == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\n55'
+	assert response_view(c) == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\n55'
 	run(mut w, mut c, shapes['get_escaped'].bytes())
-	assert c.wbuf.bytestr().ends_with('\r\n\r\n55')
+	assert response_view(c).ends_with('\r\n\r\n55')
 	run(mut w, mut c, shapes['post_cl'].bytes())
-	assert c.wbuf.bytestr().ends_with('\r\n\r\n75')
+	assert response_view(c).ends_with('\r\n\r\n75')
 	run(mut w, mut c, shapes['post_chunked'].bytes())
-	assert c.wbuf.bytestr().ends_with('\r\n\r\n75')
+	assert response_view(c).ends_with('\r\n\r\n75')
 	run(mut w, mut c, shapes['pipelined'].bytes())
-	assert c.wbuf.bytestr().count('\r\n\r\nok') == 16
+	assert response_view(c).count('\r\n\r\nok') == 16
 	run(mut w, mut c, shapes['json'].bytes())
-	assert c.wbuf.bytestr().contains('"count":10}')
+	assert response_view(c).contains('"count":10}')
 	run(mut w, mut c, shapes['json_gzip'].bytes())
-	assert c.wbuf.bytestr().contains('Content-Encoding: gzip\r\n')
+	assert response_view(c).contains('Content-Encoding: gzip\r\n')
 	assert c.rbuf.len == 0 && !c.close_after
 }
 
@@ -152,7 +157,7 @@ fn test_silent_handler_gets_500_and_close() {
 	mut c := new_conn()
 	run(mut w, mut c,
 		'GET /silent HTTP/1.1\r\nHost: x\r\n\r\nGET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n'.bytes())
-	s := c.wbuf.bytestr()
+	s := response_view(c)
 	assert s.starts_with('HTTP/1.1 500 Internal Server Error\r\n')
 	assert s.contains('Connection: close\r\n') && s.count('HTTP/1.1') == 1
 	assert c.close_after
@@ -163,7 +168,7 @@ fn test_bad_request_mid_pipeline() {
 	mut c := new_conn()
 	ok := 'GET /pipeline HTTP/1.1\r\nHost: x\r\n\r\n'
 	run(mut w, mut c, (ok + ok + 'GET /pipeline HTTP/1.1\r\nHost : x\r\n\r\n' + ok).bytes())
-	s := c.wbuf.bytestr()
+	s := response_view(c)
 	assert s.count('\r\n\r\nok') == 2
 	assert s.contains('HTTP/1.1 400 Bad Request\r\n') && s.ends_with('bad header name')
 	assert c.close_after && c.rbuf.len == 0
@@ -174,14 +179,14 @@ fn test_expect_continue_and_partial_requests() {
 	mut c := new_conn()
 	run(mut w, mut c,
 		'POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n'.bytes())
-	assert c.wbuf.bytestr() == 'HTTP/1.1 100 Continue\r\n\r\n'
+	assert response_view(c) == 'HTTP/1.1 100 Continue\r\n\r\n'
 	assert c.reading && c.rbuf.len > 0
 	unsafe {
 		c.wbuf.len = 0
 	}
 	c.rbuf << '20'.bytes()
 	w.process(mut c)
-	assert c.wbuf.bytestr().ends_with('\r\n\r\n23')
+	assert response_view(c).ends_with('\r\n\r\n23')
 	assert !c.reading && c.rbuf.len == 0
 }
 
@@ -190,10 +195,11 @@ fn test_no_continue_for_http10() {
 	mut c := new_conn()
 	run(mut w, mut c,
 		'POST /baseline11?a=1&b=2 HTTP/1.0\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n'.bytes())
-	assert !c.wbuf.bytestr().contains('100 Continue')
+	assert !response_view(c).contains('100 Continue')
 	c.rbuf << '20'.bytes()
 	w.process(mut c)
-	assert c.wbuf.bytestr().ends_with('\r\n\r\n23') && !c.wbuf.bytestr().contains('100 Continue')
+	s := response_view(c)
+	assert s.ends_with('\r\n\r\n23') && !s.contains('100 Continue')
 }
 
 fn test_empty_lines_before_a_request_are_ignored() {
@@ -203,7 +209,7 @@ fn test_empty_lines_before_a_request_are_ignored() {
 	// a CRLF after a POST body, and two before the next request
 	post := 'POST /baseline11?a=1&b=2 HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n20'
 	run(mut w, mut c, (post + '\r\n\r\n\r\n' + ok).bytes())
-	s := c.wbuf.bytestr()
+	s := response_view(c)
 	assert s.count('HTTP/1.1 200 OK') == 2 && s.contains('\r\n\r\n23') && s.ends_with('\r\n\r\nok')
 	assert c.rbuf.len == 0 && !c.reading && !c.close_after
 	// only empty lines buffered: nothing to answer, nothing partial
@@ -214,7 +220,7 @@ fn test_empty_lines_before_a_request_are_ignored() {
 	assert c.wbuf.len == 0 && c.reading
 	c.rbuf << ('\n' + ok).bytes()
 	w.process(mut c)
-	assert c.wbuf.bytestr().ends_with('\r\n\r\nok') && c.rbuf.len == 0
+	assert response_view(c).ends_with('\r\n\r\nok') && c.rbuf.len == 0
 	// an HTTP/1.0 request behind an empty line still gets no 100 Continue
 	run(mut w, mut c,
 		'\r\nPOST /baseline11?a=1&b=2 HTTP/1.0\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n'.bytes())
@@ -225,13 +231,13 @@ fn test_misses_and_missing_host() {
 	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
 	mut c := new_conn()
 	run(mut w, mut c, 'GET /nope HTTP/1.1\r\nHost: x\r\n\r\n'.bytes())
-	assert c.wbuf.bytestr().starts_with('HTTP/1.1 404 Not Found\r\n')
+	assert response_view(c).starts_with('HTTP/1.1 404 Not Found\r\n')
 	run(mut w, mut c, 'DELETE /pipeline HTTP/1.1\r\nHost: x\r\n\r\n'.bytes())
-	assert c.wbuf.bytestr().starts_with('HTTP/1.1 405 Method Not Allowed\r\n')
+	assert response_view(c).starts_with('HTTP/1.1 405 Method Not Allowed\r\n')
 	run(mut w, mut c, 'GET /pipeline HTTP/1.1\r\n\r\n'.bytes())
-	assert c.wbuf.bytestr().starts_with('HTTP/1.1 400 Bad Request\r\n') && c.close_after
+	assert response_view(c).starts_with('HTTP/1.1 400 Bad Request\r\n') && c.close_after
 	run(mut w, mut c, 'GET /pipeline HTTP/1.0\r\n\r\n'.bytes())
-	assert c.wbuf.bytestr().ends_with('ok') && c.close_after
+	assert response_view(c).ends_with('ok') && c.close_after
 }
 
 fn test_pipelining_pauses_at_max_pending() {
@@ -241,7 +247,7 @@ fn test_pipelining_pauses_at_max_pending() {
 	}, 0)
 	mut c := new_conn()
 	run(mut w, mut c, shapes['pipelined'].bytes())
-	first := c.wbuf.bytestr().count('\r\n\r\nok')
+	first := response_view(c).count('\r\n\r\nok')
 	assert first > 0 && first < 16
 	mut total := first
 	for total < 16 {
@@ -249,7 +255,7 @@ fn test_pipelining_pauses_at_max_pending() {
 			c.wbuf.len = 0
 		}
 		w.process(mut c)
-		total += c.wbuf.bytestr().count('\r\n\r\nok')
+		total += response_view(c).count('\r\n\r\nok')
 	}
 	assert total == 16 && c.rbuf.len == 0
 }
@@ -263,7 +269,7 @@ fn test_deferred_response_keeps_pipeline_order() {
 	assert w.timers.a.len == 1 && w.timers.a[0].fd == c.fd && w.timers.a[0].gen == c.gen
 	w.resume(mut c)
 	w.process(mut c)
-	assert c.wbuf.bytestr() ==
+	assert response_view(c) ==
 		'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 1\r\n\r\n5' +
 			'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\nok'
 	assert !c.waiting && c.rbuf.len == 0
@@ -276,7 +282,7 @@ fn test_deferred_response_with_close() {
 	run(mut w, mut c, 'GET /rdelay/7 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'.bytes())
 	assert c.waiting && !c.close_after
 	w.resume(mut c)
-	s := c.wbuf.bytestr()
+	s := response_view(c)
 	assert s.contains('Connection: close\r\n') && s.ends_with('\r\n\r\n7') && c.close_after
 }
 
