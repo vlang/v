@@ -3465,6 +3465,13 @@ fn c_error_report_linker_message(message string) string {
 }
 
 fn report_c_compiler_error(build_dir string, c_file string, target pref.Target, compiler string, output string, is_test bool) {
+	missing_headers := c_error_missing_headers(output)
+	if missing_headers.len > 0 {
+		for header in missing_headers {
+			eprintln(c_error_missing_header_hint(header, target.os))
+		}
+		return
+	}
 	url := c_error_report_url(is_test)
 	if url == '' {
 		return
@@ -16071,9 +16078,8 @@ pub fn run(args []string) {
 			&& !incremental_cache_hit && !generic_cache_hit && !cache_state.manager.enabled
 			&& vls_line_info == '' && !served.from_server && !served.shares_checks()
 			&& a.missing_imports.len == 0 && os.getenv('V_CHECK_LIBRARY_BODIES') != 'all'
-		// Ownership cleanup seeds depend on the complete checked-body metadata.
+		// Autofree needs the complete checked-body metadata before markused.
 		library_body_frontiers := skip_library_bodies && effective_c_compiler != 'msvc'
-			&& !ownership_mode && 'ownership' !in prefs.user_defines
 			&& 'autofree' !in prefs.user_defines
 		mut check_was_parallel := false
 		mut check_may_be_parallel := false
@@ -25711,7 +25717,8 @@ fn v3_library_source_files(a &flat.FlatAst, tc &types.TypeChecker, vroot string)
 		return files
 	}
 	real_vlib := os.real_path(os.join_path(vroot, 'vlib'))
-	for node in a.nodes {
+	for idx in tc.top_level_idx {
+		node := &a.nodes[idx]
 		if node.kind != .file || node.value.len == 0 || node.value in tc.diagnostic_files
 			|| types.is_module_cache_header(node.value) {
 			continue

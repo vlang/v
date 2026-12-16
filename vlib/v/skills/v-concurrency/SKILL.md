@@ -1,6 +1,6 @@
 ---
 name: v-concurrency
-description: Use V threads, channels, locks, sync.TaskGroup, atomics and parallel maps.
+description: V threads, channels, locks, sync.TaskGroup, atomics, parallel maps and race detection.
 license: MIT
 ---
 
@@ -299,11 +299,12 @@ of the loop.
 
 ## Experimental explicit access hooks
 
-Use `-d vrace -gc none` only when testing the experimental manual-hook runtime.
+Use `-d vrace -gc none` only when testing the experimental V-native runtime.
 Annotate accesses with `vrace_read` / `vrace_write`, model actual handoffs with
 `vrace_release` / `vrace_acquire`, and call `vrace_thread_exit()` before an annotated
 worker returns. Check `vrace_capacity_exceeded()` before relying on a quiet run.
-The compiler adds no hooks for this flag, and ordinary `-race` behavior is unchanged.
+The C backend can report a blank read of a global variable after an unordered write.
+See [access hooks](../../../../doc/vrace_reads.md) for current coverage.
 Read [the runtime design](../../../../doc/vrace.md) before using it; fixed capacities
 and eight-byte shadow words limit its accuracy.
 

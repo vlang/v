@@ -582,6 +582,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 	// Even a void main must supply the process exit status.
 	g.cur_func_void = func.typ == 0 && func.name != 'main'
 	g.saved_callee_pairs = g.regalloc_function(&func)
+	spare := g.reuse_saved_pair(&func)
 	mut slot_offset := (g.saved_callee_pairs + g.saved_float_pairs) * 16
 	g.cur_func_sret_offset = 0
 	g.cur_func_sret_reg = 0
@@ -591,6 +592,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 		if g.frameless && g.ra_clobbers.len == 0 {
 			g.cur_func_sret_reg = g.free_leaf_register()
 		}
+		if g.cur_func_sret_reg == 0 { g.cur_func_sret_reg = spare }
 		if g.cur_func_sret_reg == 0 {
 			slot_offset += 8
 			g.cur_func_sret_offset = -slot_offset
@@ -873,6 +875,33 @@ fn (mut g Gen) gen_func(func_idx int) {
 	}
 }
 
+// The last saved pair can have an unused register. Prefer a repeatedly
+// read scalar parameter, leaving the register for the result pointer otherwise.
+fn (mut g Gen) reuse_saved_pair(func &ssa.Function) int {
+	if g.saved_callee_pairs == 0 { return 0 }
+	reg := first_allocatable_reg + 2 * g.saved_callee_pairs - 1
+	for index in g.value_home_ids {
+		if g.value_homes[index] == reg { return 0 }
+	}
+	mut best := 0
+	// Prefer the result pointer to a single read. An initial store can
+	// already share the parameter spill slot, so keep that slot intact.
+	mut reads := int(g.is_large_struct_type(func.typ))
+	for pi, use in g.param_uses {
+		id := func.params[pi]
+		if pi >= 8 || !g.regalloc_scalar(id) || g.is_float_type(g.m.values[id].typ) { break }
+		if use.count == 1 && use.stored { continue }
+		if use.needs_slot && use.count > reads && g.m.values[id].index == pi
+			&& g.value_home_reg(id) == 0 {
+			best = int(id)
+			reads = use.count
+		}
+	}
+	if best == 0 { return reg }
+	g.regalloc_assign_home(best, reg, 0)
+	return 0
+}
+
 fn (g &Gen) free_leaf_register() int {
 	mut used := u32(0)
 	for index in g.value_home_ids {
@@ -1039,6 +1068,24 @@ fn (mut g Gen) fold_adjacent_extension(block_start int) {
 	g.text_words.delete_last()
 }
 
+// Testing the low word of an XOR for zero is a 32-bit equality comparison.
+// Only the Z flag is consumed. Keep the EOR if its result has another use.
+fn (mut g Gen) fold_low_word_xor_test(id int, reg int) bool {
+	if g.current_instr_start == 0 || g.text_words.len != g.current_instr_start { return false }
+	word := g.text_words.last()
+	// EOR Xd, Xn, Xm without a shift. A 64-bit shift could bring high bits
+	// into the low word before the test.
+	if word & 0xffe0fc00 != 0xca000000 || int(word & 31) != reg { return false }
+	index := g.regalloc_interval_index(id)
+	if index < 0 { return false }
+	iv := g.ra_list[index]
+	if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { return false }
+	value := g.m.values[id]
+	if value.kind != .instruction || g.m.instrs[value.index].op != .xor { return false }
+	g.text_words[g.current_instr_start - 1] = asm_cmp_reg_w(Reg((word >> 5) & 31), Reg((word >> 16) & 31))
+	return true
+}
+
 // The preceding instruction must define the base exclusively for this access.
 fn (g &Gen) single_use_address(ptr int, id int, reg u32) bool {
 	index := g.regalloc_interval_index(ptr)
@@ -1149,8 +1196,14 @@ fn (mut g Gen) gen_product_pair(lo int, hi int) bool {
 		return false
 	}
 	args := g.m.instrs[v.index].operands
-	dst := g.value_home_reg(lo)
-	if dst < 14 || dst > 28 || args != g.m.instrs[w.index].operands { return false }
+	home := g.value_home_reg(lo)
+	// Argument registers x0-x7 are encoded as homes 1-8. Both inputs stay
+	// live through UMULH, so the low product has a distinct register.
+	if home <= 0 || (home > 8 && home < 14) || home > last_allocatable_reg
+		|| args != g.m.instrs[w.index].operands {
+		return false
+	}
+	dst := if home <= 8 { home - 1 } else { home }
 	a := g.load_val(args[0], 8)
 	b := g.load_val(args[1], 9)
 	g.emit32(asm_mul(Reg(dst), Reg(a), Reg(b)))
@@ -1557,6 +1610,32 @@ fn (g &Gen) extract_width(shift ssa.Instruction, mask_id int) u32 {
 	return if offset <= 64 - width { width } else { 0 }
 }
 
+// LSLV, LSRV and ASRV on X registers already use only the low six bits.
+// Removing an in-place AND Xn, Xn, #63 keeps the count in its assigned register.
+fn (mut g Gen) fold_shift_count_mask(id int) {
+	if g.current_instr_start == 0 || g.text_words.len != g.current_instr_start { return }
+	reg := g.value_home_reg(id)
+	if reg < 14 || reg > last_allocatable_reg { return }
+	if g.text_words.last() != (u32(0x92401400) | (u32(reg) << 5) | u32(reg)) { return }
+	index := g.regalloc_interval_index(id)
+	if index < 0 { return }
+	iv := g.ra_list[index]
+	if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { return }
+	g.text_words.delete_last()
+	g.current_instr_start--
+}
+
+// AND with a nonnegative mask bounds the count even when the input is negative.
+fn (g &Gen) shift_count_in_range(count ssa.Value, width int) bool {
+	if count.kind != .instruction { return false }
+	producer := g.m.instrs[count.index]
+	if producer.op != .and_ || producer.operands.len != 2 { return false }
+	mask := g.unsigned_imm12(producer.operands[1]) or {
+		g.unsigned_imm12(producer.operands[0]) or { return false }
+	}
+	return mask < u32(width)
+}
+
 fn (mut g Gen) gen_constant_shift(op ssa.OpCode, lhs_id int, count u64, width int, result_id int) {
 	if count >= u64(width) {
 		g.emit_mov_imm(8, 0)
@@ -1864,7 +1943,10 @@ fn (mut g Gen) gen_instr(val_id int) {
 					}
 					g.emit32(op | (kind << 22) | (scale << 10))
 				}
-				g.emit_wrap_to_width(8, val.typ)
+				// Match the unfused logical operation for narrow right shifts.
+				if g.narrow_int_width(g.m.values[id].typ) == 0 {
+					g.emit_wrap_to_width(8, val.typ)
+				}
 				g.store_val(8, val_id)
 				return
 			}
@@ -1886,7 +1968,10 @@ fn (mut g Gen) gen_instr(val_id int) {
 						u64(parse_arm64_int(count.name)), shift_width, val_id)
 					return
 				}
-				check_shift_count = true
+				check_shift_count = !g.shift_count_in_range(count, shift_width)
+				if !check_shift_count && shift_width == 64 {
+					g.fold_shift_count_mask(instr.operands[1])
+				}
 			}
 			lhs_reg := g.load_val(instr.operands[0], 8)
 			if instr.op in [.add, .sub] {
@@ -1916,6 +2001,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 					}
 					if imm := logical_imm_bits(u64(mask)) {
 						if instr.op == .and_ && g.value_home_reg(val_id) == flags_home_base + int(cond_ne) {
+							if mask == 0xffffffff && g.fold_low_word_xor_test(instr.operands[0], lhs_reg) {
+								return
+							}
 							g.emit32(0xf200001f | imm | (u32(lhs_reg) << 5)) // TST Xn, #mask
 							return
 						}
@@ -2263,11 +2351,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 								g.emit_load_string_regs_from_fp(off, 0, 1, ret_val.typ)
 							} else {
 								n_words := (ret_size + 7) / 8
-								for wi in 0 .. n_words {
-									if wi < 8 {
-										g.emit_load_fp(wi, off + wi * 8)
-									}
-								}
+								g.emit_load_argument_words(off, 0, arm64_min_int(n_words, 8))
 							}
 						}
 					} else {
@@ -2893,20 +2977,43 @@ fn (mut g Gen) emit_array_push_leaf(func &ssa.Function) bool {
 				4 { asm_str_imm_w(Reg(5), Reg(4), 0) }
 				else { asm_str(Reg(5), Reg(4)) }
 			})
+		} else if width == 16 {
+			g.emit32(asm_ldr_q_imm(16, Reg(1), 0))
+			g.emit32(asm_str_q_imm(16, Reg(4), 0))
+		} else if width == 32 {
+			g.emit32(asm_ldp_q_offset(16, 17, Reg(1), 0))
+			g.emit32(asm_stp_q_offset(16, 17, Reg(4), 0))
 		} else {
-			for i in 0 .. width / 16 {
-				g.emit32(asm_ldr_q_imm(16 + i, Reg(1), u32(i)))
-			}
-			if width == 24 { g.emit32(asm_ldr_imm(Reg(5), Reg(1), 2)) }
-			for i in 0 .. width / 16 {
-				g.emit32(asm_str_q_imm(16 + i, Reg(4), u32(i)))
-			}
-			if width == 24 { g.emit32(asm_str_imm(Reg(5), Reg(4), 2)) }
+			g.emit32(asm_vector_group(Reg(1), width, true))
+			g.emit32(asm_vector_group(Reg(4), width, false))
 		}
 		g.emit32(asm_str_imm(Reg(2), Reg(0), 2))
 		g.emit32(asm_ret())
 		g.text_words[next] = asm_b_cond(cond_ne, i32(g.text_words.len - next))
 	}
+	// An unsigned range check admits 64..512 bytes. Keep x1 intact
+	// until the last fallback branch, then advance it with each load.
+	g.emit32(asm_sub_imm(Reg(5), Reg(3), 64))
+	g.emit32(asm_cmp_imm(Reg(5), 512 - 64))
+	outside := g.text_words.len
+	g.emit32(0)
+	exact := g.text_words.len
+	g.emit32(0)
+	start := g.text_words.len
+	g.emit32(asm_vector_group_post(Reg(1), 16, true))
+	g.emit32(asm_vector_group_post(Reg(4), 16, false))
+	g.emit32(asm_sub_imm(Reg(5), Reg(5), 64) | u32(0x20000000)) // SUBS
+	g.emit32(asm_b_cond(cond_gt, i32(start - g.text_words.len)))
+	// x5 is now in [-63, 0]. End the last group exactly at the element
+	// boundary, overlapping the previous group for nonmultiples of 64.
+	g.emit32(asm_add_reg(Reg(1), Reg(1), Reg(5)))
+	g.emit32(asm_add_reg(Reg(4), Reg(4), Reg(5)))
+	g.text_words[exact] = asm_cbz(Reg(5), i32(g.text_words.len - exact))
+	g.emit32(asm_vector_group(Reg(1), 64, true))
+	g.emit32(asm_vector_group(Reg(4), 64, false))
+	g.emit32(asm_str_imm(Reg(2), Reg(0), 2))
+	g.emit32(asm_ret())
+	g.text_words[outside] = asm_b_cond(cond_hi, i32(g.text_words.len - outside))
 	g.text_words[full] = asm_b_cond(cond_ge, i32(g.text_words.len - full))
 	// TBNZ w4, #6, fallback tests ArrayFlags.is_slice.
 	g.text_words[slice] = u32(0x37300004) | (u32(g.text_words.len - slice) << 5)
@@ -3310,9 +3417,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 					n_words := (arg_size + 7) / 8
 					if arg_reg + n_words <= 8 {
 						if off := g.stack_slot(arg_id) {
-							for wi in 0 .. n_words {
-								g.emit_load_fp(arg_reg + wi, off + wi * 8)
-							}
+							g.emit_load_argument_words(off, arg_reg, n_words)
 						} else {
 							src_reg := g.load_val(arg_id, arg_reg)
 							if src_reg != arg_reg {
@@ -3369,7 +3474,8 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 
 	if ret_indirect {
 		if g.value_home_reg(val_id) == return_buffer_home {
-			g.emit_load_fp(8, g.cur_func_sret_offset)
+			src := g.result_pointer(8)
+			if src != 8 { g.emit32(asm_mov_reg(Reg(8), Reg(src))) }
 		} else if off := g.stack_slot(val_id) {
 			g.emit_lea_fp(8, off)
 		}
@@ -3681,6 +3787,48 @@ fn (g &Gen) can_copy_directly(id int, next int) bool {
 	return g.aggregate_store_size(consumer.operands[1], value.typ) == size
 }
 
+// Up to 256 bytes fit in v16-v31, so a direct copy can load the entire
+// source before storing.
+fn (mut g Gen) emit_grouped_copy(base Reg, size int, load bool) {
+	mut i := 4
+	// Three or more groups pay for a scratch pointer. ADD also accepts SP.
+	// Keep the original base for the offset tail and any partial word.
+	if size >= 192 && base != Reg(13) {
+		g.emit32(asm_add_imm(Reg(13), base, 0))
+		i = 0
+		for i + 4 <= size / 16 {
+			g.emit32(asm_vector_group_post(Reg(13), 16 + i, load))
+			i += 4
+		}
+	} else {
+		g.emit32(asm_vector_group(base, arm64_min_int(size, 64), load))
+		if size <= 64 { return }
+	}
+	for i + 1 < size / 16 {
+		g.emit32(if load {
+			asm_ldp_q_offset(16 + i, 17 + i, base, i32(i))
+		} else {
+			asm_stp_q_offset(16 + i, 17 + i, base, i32(i))
+		})
+		i += 2
+	}
+	if i < size / 16 {
+		g.emit32(if load {
+			asm_ldr_q_imm(16 + i, base, u32(i))
+		} else {
+			asm_str_q_imm(16 + i, base, u32(i))
+		})
+		i++
+	}
+	if size & 8 != 0 {
+		g.emit32(if load {
+			asm_ldr_d_imm(16 + i, base, u32(i * 2))
+		} else {
+			asm_str_d_imm(16 + i, base, u32(i * 2))
+		})
+	}
+}
+
 // emit_direct_copy reads the entire value before writing any bytes to a
 // possibly overlapping destination.
 fn (mut g Gen) emit_direct_copy(id int, next int) {
@@ -3697,11 +3845,11 @@ fn (mut g Gen) emit_direct_copy(id int, next int) {
 		}
 	}
 	from := Reg(g.load_val(src, 9))
-	if !g.freestanding && size in [24, 48, 64] {
-		// Finish the load before reusing x9 for the destination.
-		g.emit32(asm_vector_group(from, size, true))
+	if !g.freestanding && (size in [24, 48] || (size >= 64 && size <= 256)) {
+		// Finish all loads before reusing x9 or writing overlapping data.
+		g.emit_grouped_copy(from, size, true)
 		to := if returning { g.result_pointer(9) } else { g.load_val(consumer.operands[1], 9) }
-		g.emit32(asm_vector_group(Reg(to), size, false))
+		g.emit_grouped_copy(Reg(to), size, false)
 		if returning { g.emit_function_return() }
 		return
 	}
@@ -3734,25 +3882,30 @@ fn (mut g Gen) emit_direct_copy(id int, next int) {
 	if returning { g.emit_function_return() }
 }
 
-// emit_large_copy keeps vector pairs in range by advancing two scratch
-// pointers after each 256-byte chunk. Leave the original pointer intact
-// for callers that still need to copy a partial word.
+// Advance scratch pointers so callers can still copy a partial word.
 fn (mut g Gen) emit_large_copy(ptr int, off int, words int, to_stack bool) {
 	g.emit_lea_fp(12, off)
 	g.emit32(asm_mov_reg(Reg(13), Reg(ptr)))
 	src := if to_stack { Reg(13) } else { Reg(12) }
 	dst := if to_stack { Reg(12) } else { Reg(13) }
-	g.emit_mov_imm(10, i64(words / 32))
-	start := g.text_words.len
-	for i in 0 .. 8 {
-		g.emit32(asm_ldp_q_offset(16, 17, src, i32(i * 2)))
-		g.emit32(asm_stp_q_offset(16, 17, dst, i32(i * 2)))
+	// Unroll a single chunk and its tail without setting up a loop.
+	mut remaining := words
+	if words >= 64 {
+		g.emit_mov_imm(10, i64(words / 32))
+		start := g.text_words.len
+		for _ in 0 .. 4 {
+			g.emit32(asm_vector_group_post(src, 16, true))
+			g.emit32(asm_vector_group_post(dst, 16, false))
+		}
+		g.emit32(asm_sub_imm(Reg(10), Reg(10), 1))
+		g.emit32(asm_cbnz(Reg(10), i32(start - g.text_words.len)))
+		remaining %= 32
 	}
-	g.emit32(asm_add_imm(src, src, 256))
-	g.emit32(asm_add_imm(dst, dst, 256))
-	g.emit32(asm_sub_imm(Reg(10), Reg(10), 1))
-	g.emit32(asm_cbnz(Reg(10), i32(start - g.text_words.len)))
-	remaining := words % 32
+	for remaining >= 8 {
+		g.emit32(asm_vector_group_post(src, 16, true))
+		g.emit32(asm_vector_group_post(dst, 16, false))
+		remaining -= 8
+	}
 	mut wi := 0
 	for wi + 3 < remaining {
 		g.emit32(asm_ldp_q_offset(16, 17, src, i32(wi / 2)))
@@ -3771,16 +3924,15 @@ fn (mut g Gen) emit_large_copy(ptr int, off int, words int, to_stack bool) {
 }
 
 // emit_aggregate_words copies whole words between an SSA slot and a pointer.
-// Use caller-saved q16/q17 outside the argument and allocated float registers.
+// Use caller-saved v16-v31 outside the argument and allocated float registers.
 // Integer pairs and individual words handle the tail and freestanding targets.
 fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) {
-	// The first 128 words fit the vector pair offsets. Switch to a loop
-	// when another complete vector pair would otherwise need scalar copies.
-	if !g.freestanding && words >= 132 {
+	// Beyond v16-v31 capacity, stream 64 bytes at a time.
+	if !g.freestanding && words > 32 {
 		g.emit_large_copy(ptr, off, words, to_stack)
 		return
 	}
-	if !g.freestanding && words in [3, 6, 8] && ptr != 12 {
+	if !g.freestanding && (words in [3, 6] || words >= 8) && ptr != 12 {
 		// LD1/ST1 have no displacement. Use SP directly for the bottom slot.
 		mut slot := sp
 		if g.stack_size + g.transient_stack_size + off != 0 {
@@ -3789,8 +3941,8 @@ fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) 
 		}
 		src := if to_stack { Reg(ptr) } else { slot }
 		dst := if to_stack { slot } else { Reg(ptr) }
-		g.emit32(asm_vector_group(src, words * 8, true))
-		g.emit32(asm_vector_group(dst, words * 8, false))
+		g.emit_grouped_copy(src, words * 8, true)
+		g.emit_grouped_copy(dst, words * 8, false)
 		return
 	}
 	mut wi := 0
@@ -4172,16 +4324,13 @@ fn (mut g Gen) store_entry_arg_to_global(reg int, global_name string) {
 
 // emit_branch_to_block converts emit branch to block data for arm64.
 fn (mut g Gen) emit_branch_to_block(blk_id int) {
-	if target := g.block_offset(blk_id) {
-		offset := (target - g.text_offset()) / 4
-		g.emit32(asm_b(i32(offset)))
-	} else {
-		g.pending_jmps << PendingJmp{
-			text_pos: g.text_offset()
-			block_id: blk_id
-		}
-		g.emit32(asm_b(0))
+	// Keep backward edges for jump threading too. Their destinations may
+	// start with forward branches that have not been patched yet.
+	g.pending_jmps << PendingJmp{
+		text_pos: g.text_offset()
+		block_id: blk_id
 	}
+	g.emit32(asm_b(0))
 }
 
 // emit_phi_edge_copies emits emit phi edge copies output for arm64.
@@ -4285,12 +4434,17 @@ fn (mut g Gen) resolve_all_pending() bool {
 		}
 	}
 	for pj in g.pending_jmps {
-		if !pj.conditional { continue }
 		target := g.block_offset(pj.block_id) or { continue }
 		pos := pj.text_pos / 4
-		// TBZ/TBNZ have imm14, while B.cond and CBZ/CBNZ have imm19.
+		// B has imm26, TBZ/TBNZ have imm14, and B.cond and CBZ/CBNZ have imm19.
 		bit_test := g.text_words[pos] & 0x7e000000 == 0x36000000
-		limit := if bit_test { 8192 } else { 262144 }
+		limit := if !pj.conditional {
+			1 << 25
+		} else if bit_test {
+			8192
+		} else {
+			262144
+		}
 		mut offset := target / 4 - pos
 		// Bound the walk even for cyclic control flow.
 		for _ in 0 .. 4 {
@@ -4301,7 +4455,11 @@ fn (mut g Gen) resolve_all_pending() bool {
 			offset = next
 		}
 		if offset < -limit || offset >= limit { return false }
-		g.text_words[pos] |= (u32(offset) & u32(2 * limit - 1)) << 5
+		if pj.conditional {
+			g.text_words[pos] |= (u32(offset) & u32(2 * limit - 1)) << 5
+		} else if pos + offset != target / 4 {
+			g.patch_branch(pj.text_pos, offset)
+		}
 	}
 	g.pending_jmps.clear()
 	return true
@@ -4451,6 +4609,23 @@ fn (g &Gen) pair_slot(off int) ?(Reg, i32) {
 		return sp, i32(from_sp / 8)
 	}
 	return none
+}
+
+// Load consecutive argument or result registers in pairs where the frame
+// displacement fits. Keep the scalar path for odd tails and distant slots.
+fn (mut g Gen) emit_load_argument_words(off int, first int, count int) {
+	mut i := 0
+	for i < count {
+		if i + 1 < count {
+			if base, index := g.pair_slot(off + i * 8) {
+				g.emit32(asm_ldp_offset(Reg(first + i), Reg(first + i + 1), base, index))
+				i += 2
+				continue
+			}
+		}
+		g.emit_load_fp(first + i, off + i * 8)
+		i++
+	}
 }
 
 fn (mut g Gen) emit_store_pair_fp(first int, second int, off int) {

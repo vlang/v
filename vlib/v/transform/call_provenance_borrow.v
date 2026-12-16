@@ -361,6 +361,15 @@ fn (mut t Transformer) scalar_result_return_is_pure(id NodeId, param string, mut
 	return true
 }
 
+// Only a resolved, direct C call can use the declaration author's promise.
+fn (t &Transformer) c_noescape_summary(id NodeId, call &Node) ?[]bool {
+	if t.tc.c_noescape_params.len == 0 { return none }
+	name := t.tc.resolved_call_name(id) or { return none }
+	summary := t.tc.c_noescape_params[name] or { return none }
+	if call.children_count != summary.len + 1 { return none }
+	return summary
+}
+
 // scalar_result_call_consumes_param accepts a direct call whose declared result
 // is a narrow scalar Result when every argument mentioning `param` is a pure
 // expression handed to a callee parameter. The success value cannot carry an
@@ -369,6 +378,16 @@ fn (mut t Transformer) scalar_result_return_is_pure(id NodeId, param string, mut
 fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string, mut dependencies []BorrowParamRef) bool {
 	call := t.a.node(id)
 	if call.children_count == 0 { return false }
+	if summary := t.c_noescape_summary(id, call) {
+		for i in 1 .. call.children_count {
+			arg := t.child(call, i)
+			if !t.fixed_array_expr_mentions_param(arg, param) { continue }
+			if !summary[i - 1] || !t.scalar_result_return_is_pure(arg, param, mut dependencies) {
+				return false
+			}
+		}
+		return true
+	}
 	// Most calls do not return a narrow Result: reject them before resolving.
 	result := t.fixed_array_borrow_type(id) or { return false }
 	if !scalar_result_is_narrow(result) { return false }
@@ -428,6 +447,7 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string
 fn (t &Transformer) scalar_result_call_summary(id NodeId) ?[]bool {
 	call := t.a.node(id)
 	if !is_call(call) { return none }
+	if summary := t.c_noescape_summary(id, call) { return summary }
 	name := t.call_name_for_node(id, *call)
 	decl := t.fixed_array_call_param_ref(name, *call, 0) or { return none }
 	params := t.call_param_types_decl_cache[decl.decl] or { return none }

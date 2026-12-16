@@ -412,7 +412,8 @@ fn test_coherence() {
 	cell_count := u64(rows * columns)
 	file_path_str := os.join_path(os.temp_dir(), 'test_csv.csv')
 	{
-		mut f := os.open_file(file_path_str, 'w')!
+		// The row offsets and parser expect LF even when the Windows CRT writes the file.
+		mut f := os.open_file(file_path_str, 'wb')!
 		defer {
 			f.close()
 		}

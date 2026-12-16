@@ -1,5 +1,7 @@
 module arrays
 
+const single_one = [1]
+const one_to_two = [1, 2]
 const one_to_three = [1, 2, 3]
 const one_to_five = [1, 2, 3, 4, 5]
 const one_to_six = [1, 2, 3, 4, 5, 6]
@@ -148,7 +150,7 @@ fn test_chunk() {
 	y := ['a', 'b', 'c', 'd', 'e', 'f']
 
 	z1 := chunk[int](one_to_five, 2)
-	assert z1 == [[1, 2], [3, 4], [5]]
+	assert z1 == [one_to_two, [3, 4], [5]]
 	z2 := chunk[string](y, 3)
 	assert z2 == [['a', 'b', 'c'], ['d', 'e', 'f']]
 	assert chunk[int]([]int{}, 2) == [][]int{}
@@ -175,13 +177,13 @@ fn test_chunk_while() {
 }
 
 fn test_window_with_large_step() {
-	assert window(one_to_three, size: 2, step: max_int) == [[1, 2]]
-	assert window(one_to_six, size: 2, step: 4) == [[1, 2], [5, 6]]
+	assert window(one_to_three, size: 2, step: max_int) == [one_to_two]
+	assert window(one_to_six, size: 2, step: 4) == [one_to_two, [5, 6]]
 }
 
 fn test_window() {
-	assert window[int](one_to_six, size: 3) == [[1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6]]
-	assert window[int](one_to_six, size: 3, step: 2) == [[1, 2, 3], [3, 4, 5]]
+	assert window[int](one_to_six, size: 3) == [one_to_three, [2, 3, 4], [3, 4, 5], four_to_six]
+	assert window[int](one_to_six, size: 3, step: 2) == [one_to_three, [3, 4, 5]]
 	assert window[int]([]int{}, size: 2) == [][]int{}
 	assert window(one_to_three, size: 2, step: 0) == [][]int{}
 	assert window(one_to_three, size: 2, step: -1) == [][]int{}
@@ -466,7 +468,7 @@ fn test_array_append_empty_struct() {
 
 fn test_index_of_first() {
 	// vfmt off
-	assert index_of_first([1], fn (idx int, x int) bool { return x == 0 }) == -1
+	assert index_of_first(single_one, fn (idx int, x int) bool { return x == 0 }) == -1
 	assert index_of_first(two_zeros, fn (idx int, x int) bool { return x == 0 }) == 2
 	assert index_of_first(two_zeros, fn (idx int, x int) bool { return x == 4 }) == 0
 	// vfmt on
@@ -474,7 +476,7 @@ fn test_index_of_first() {
 
 fn test_index_of_last() {
 	// vfmt off
-	assert index_of_last([1], fn (idx int, x int) bool { return x == 0 }) == -1
+	assert index_of_last(single_one, fn (idx int, x int) bool { return x == 0 }) == -1
 	assert index_of_last(two_zeros, fn (idx int, x int) bool { return x == 0 }) == 4
 	assert index_of_last(two_zeros, fn (idx int, x int) bool { return x == 4 }) == 0
 	// vfmt on
@@ -483,7 +485,7 @@ fn test_index_of_last() {
 fn test_map_of_indexes() {
 	// vfmt off
 	assert arrays.map_of_indexes([]int{}) == {}
-	assert arrays.map_of_indexes([1]) == {1: [0]}
+	assert arrays.map_of_indexes(single_one) == {1: [0]}
 	assert arrays.map_of_indexes([1, 2, 3, 999]) == {1: [0], 2: [1], 3: [2], 999: [3]}
 	assert arrays.map_of_indexes([999, 1, 2, 3]) == {1: [1], 2: [2], 3: [3], 999: [0]}
 	assert arrays.map_of_indexes(repeated_numbers) == {1: [0, 6], 2: [1, 5], 3: [2], 4: [3, 4, 7, 8], 999: [9]}
@@ -498,7 +500,7 @@ fn test_map_of_indexes() {
 fn test_map_of_counts() {
 	// vfmt off
 	assert map_of_counts([]int{}) == {}
-	assert map_of_counts([1]) == {1: 1}
+	assert map_of_counts(single_one) == {1: 1}
 	assert map_of_counts([1, 2, 3, 999]) == {1: 1, 2: 1, 3: 1, 999: 1}
 	assert map_of_counts([999, 1, 2, 3]) == {1: 1, 2: 1, 3: 1, 999: 1}
 	assert map_of_counts(repeated_numbers) == {1: 2, 2: 2, 3: 1, 4: 4, 999: 1}
@@ -640,11 +642,11 @@ fn sorted_copy(values []int) []int {
 }
 
 fn test_permutations_count_and_content() {
-	res := permutations([1, 2, 3])
+	res := permutations(one_to_three)
 	assert res.len == 6
 	mut seen := map[string]bool{}
 	for row in res {
-		assert sorted_copy(row) == [1, 2, 3], 'every row must permute the input'
+		assert sorted_copy(row) == one_to_three, 'every row must permute the input'
 		seen[row.str()] = true
 	}
 	assert seen.len == 6, 'all permutations must be distinct'
@@ -660,23 +662,23 @@ fn test_permutations_edge_cases() {
 fn test_combinations_exact_order() {
 	res := combinations([1, 2, 3, 4], 2)
 	assert res.len == 6
-	assert res[0] == [1, 2]
+	assert res[0] == one_to_two
 	assert res[2] == [1, 4]
 	assert res[5] == [3, 4]
-	full := combinations([1, 2], 2)
-	assert full.len == 1 && full[0] == [1, 2]
-	assert combinations([1, 2, 3], 0).len == 1
-	assert combinations([1, 2], 3).len == 0
-	assert combinations([1, 2], -1).len == 0
+	full := combinations(one_to_two, 2)
+	assert full.len == 1 && full[0] == one_to_two
+	assert combinations(one_to_three, 0).len == 1
+	assert combinations(one_to_two, 3).len == 0
+	assert combinations(one_to_two, -1).len == 0
 }
 
 fn test_product() {
-	res := product([1, 2], [10, 20])
+	res := product(one_to_two, [10, 20])
 	assert res.len == 4
 	assert res[0] == [1, 10]
 	assert res[1] == [1, 20]
 	assert res[2] == [2, 10]
 	assert res[3] == [2, 20]
-	assert product([]int{}, [1]).len == 0
-	assert product([1], []int{}).len == 0
+	assert product([]int{}, single_one).len == 0
+	assert product(single_one, []int{}).len == 0
 }

@@ -255,3 +255,13 @@ fn test_trie_randomized_set_delete_and_prefix() {
 		assert t.has_prefix(prefix) == (expected_prefix.len > 0)
 	}
 }
+
+fn test_trie_long_keys_do_not_use_the_call_stack() {
+	mut t := new_trie[int]()
+	key := 'a'.repeat(65536)
+	t.set(key, 1)
+	t.set('ab', 2)
+	t.set('z', 3)
+	assert t.keys() == [key, 'ab', 'z']
+	assert t.keys_with_prefix('a') == [key, 'ab']
+}

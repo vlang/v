@@ -28,6 +28,7 @@ println(stack)
 - [x] Min heap (priority queue)
 - [x] Set
 - [x] Trie (prefix tree)
+- [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
 - [x] Quadtree
 - [x] Bloom filter
@@ -59,6 +60,17 @@ prunes nodes that no longer lead to any key, and reports whether the key was pre
 matching keys in the same order, `has_prefix(prefix)` reports whether any key matches,
 and `longest_prefix(key)` returns the longest stored key that prefixes `key`. Keys are
 walked byte by byte, so prefix queries follow UTF-8 byte order. `clear()` resets the trie.
+
+## Union-find
+
+`new_union_find[T]()` creates an empty disjoint-set structure over V map keys.
+`add(element)` inserts a singleton set, `contains(element)`, `len()`, and `is_empty()`
+inspect membership, and `components()` returns the number of disjoint sets.
+`union(a, b)` merges the sets containing `a` and `b`, inserting missing elements as
+singletons first; it returns `true` only when two distinct sets were merged.
+`connected(a, b)` reports whether both present elements share a set and does not add
+missing elements. `find(element)` returns an optional representative and compresses
+the path to it. `clear()` removes all elements while keeping the structure usable.
 
 ## Ordered B-trees
 

@@ -1808,7 +1808,18 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 				if arg_node.kind == .prefix && arg_node.value == '...'
 					&& arg_node.children_count > 0 {
 					spread_id := t.first_child(arg_node)
-					new_children << t.transform_variadic_spread_arg_for_param(spread_id, variadic_type, param_type)
+					mut spread_arg := t.transform_variadic_spread_arg_for_param(spread_id, variadic_type, param_type)
+					if is_generic_variadic {
+						// Monomorphization infers this call again from its lowered
+						// arguments, in a later stage that does not keep packed-tail
+						// marks. A `__varargs_` temporary still reads as a packed tail
+						// there, so `...arr` is not taken as one element of type `[]T`.
+						array_type := t.semantic_type_name(variadic_type)
+						tmp_name := t.new_temp('varargs')
+						t.pending_stmts << t.make_decl_assign_typed(tmp_name, spread_arg, array_type)
+						spread_arg = t.make_ident(tmp_name)
+					}
+					new_children << spread_arg
 					i++
 					break
 				}
@@ -11507,7 +11518,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 				method_name := t.resolve_collection_receiver_method_name(base_id, fn_node.value,
 					clean_base_type)
 				if method_name.len > 0 && method_name != array_builtin_method
-					&& method_name != 'Array_string__join'
+					&& method_name !in ['Array_string__join', '[]string.join']
 					&& !t.receiver_method_name_is_open_generic(method_name) {
 					args := t.transform_receiver_method_args(node, base_id, method_name)
 					ret_type_source_id_join := t.receiver_method_return_type(method_name, node.typ)
@@ -11518,7 +11529,8 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 			}
 			receiver := t.transform_expr(base_id)
 			if t.validating_generic_spec {
-				if t.normalize_type_alias(t.array_elem_type(t.node_type(receiver))) != flat.source_type_string {
+				receiver_type := t.trim_pointer_type(t.node_type(receiver))
+				if t.normalize_type_alias(t.array_elem_type(receiver_type)) != flat.source_type_string {
 					base_name := if base_node.kind == .ident && base_node.value.len > 0 {
 						base_node.value
 					} else {
@@ -12816,7 +12828,8 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 			// An immutable `.amp` parameter was inferred for a pipe lambda and retains
 			// the source language's auto-dereferenced value semantics. Adapted function
 			// literals preserve their source parameter operator instead.
-			if !param.is_mut && param.op != .amp && resolved_param_type_shape.has(.pointer) {
+			if !param.is_mut && param.op != .amp && !param.is_generic_value_param()
+				&& resolved_param_type_shape.has(.pointer) {
 				t.mark_var_as_ref_param(param.value)
 			}
 			if t.is_fixed_array_type(param.typ) {

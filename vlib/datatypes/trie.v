@@ -177,15 +177,36 @@ pub fn (t &Trie[V]) longest_prefix(key string) ?string {
 	return key[0..best_len]
 }
 
-fn (t &Trie[V]) collect_keys(node &TrieNode[V], mut path []u8, mut result []string) {
-	if node.has_value {
-		result << path.bytestr()
-	}
-	mut bytes := node.children.keys()
-	bytes.sort()
-	for b in bytes {
-		path << b
-		t.collect_keys(node.children[b], mut path, mut result)
-		path.pop()
+struct TrieBranch[V] {
+	node  &TrieNode[V]
+	depth int
+	edge  u8
+}
+
+fn (t &Trie[V]) collect_keys(start &TrieNode[V], mut path []u8, mut result []string) {
+	mut pending := []TrieBranch[V]{}
+	mut node := start
+	for {
+		if node.has_value {
+			result << path.bytestr()
+		}
+		// Stack siblings in reverse order so the smallest byte is visited first.
+		mut bytes := node.children.keys()
+		bytes.sort()
+		for i := bytes.len - 1; i >= 0; i-- {
+			edge := bytes[i]
+			pending << TrieBranch[V]{
+				node:  node.children[edge]
+				depth: path.len
+				edge:  edge
+			}
+		}
+		if pending.len == 0 {
+			break
+		}
+		branch := pending.pop()
+		path.trim(branch.depth)
+		path << branch.edge
+		node = branch.node
 	}
 }

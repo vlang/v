@@ -4557,6 +4557,13 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'cannot dereference to void', id, tc.prefix_operator_pos(id, '*'))
 			return
 		}
+		// A none check can narrow ?&T after *p cached the option wrapper.
+		// Ordinary dereferences must retain their resolved pointer depth.
+		if declared := tc.declared_smartcast_receiver_type(tc.unwrap_paren_expr_id(child_id)) {
+			if unalias_type(declared) is OptionType {
+				tc.register_synth_type(id, *child_type.base_type)
+			}
+		}
 	}
 	if node.op == .mul && child_type is OptionType {
 		payload := unalias_type(child_type.base_type)
@@ -6967,6 +6974,8 @@ fn (mut tc TypeChecker) check_as_expr(id flat.NodeId, node flat.Node) {
 			declared_type = tc.cur_scope.lookup_id(child.name_id()) or { Type(Unknown{}) }
 		} else if child.kind == .selector {
 			declared_type = tc.selector_declared_value_type(*child) or { Type(Unknown{}) }
+		} else if child.kind in [.index, .paren] {
+			declared_type = tc.declared_receiver_expr_type(child_id) or { Type(Unknown{}) }
 		}
 		declared_type = unalias_type(unwrap_pointer(declared_type))
 		if declared_type is SumType || declared_type is Interface {
@@ -6975,7 +6984,8 @@ fn (mut tc TypeChecker) check_as_expr(id flat.NodeId, node flat.Node) {
 	}
 	if clean_child !is SumType && clean_child !is Interface {
 		target := unalias_type(tc.parse_type(node.source_value_id()))
-		if clean_child.source_type_id() == target.source_type_id() {
+		// A no-op cast must preserve pointer indirection as well as the value type.
+		if unalias_type(as_child_type).source_type_id() == target.source_type_id() {
 			return
 		}
 		suffix := if target is SumType {

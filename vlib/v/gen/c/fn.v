@@ -1808,6 +1808,11 @@ fn (g &FlatGen) qualified_fn_name_in_module_c(module_name string, name string) s
 	// normally shortens main-module symbols.
 	if (g.tc.autofree_mode || g.target.os == 'vinix') && module_name in ['', 'main'] {
 		clean_name := name.trim_string_left('main.')
+		// Keep the receiver and operator together. Sanitizing the operator
+		// alone loses its spelling and disagrees with indexed assignments.
+		if naming.is_operator_method_name(clean_name) {
+			return g.cname(clean_name)
+		}
 		if clean_name.contains('.') {
 			receiver := clean_name.all_before_last('.')
 			method := c_short_name_view(clean_name)
