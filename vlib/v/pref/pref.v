@@ -35,13 +35,16 @@ pub enum Subsystem {
 // Preferences represents preferences data used by pref.
 pub struct Preferences {
 pub mut:
-	verbose        bool
-	no_parallel    bool
-	output_file    string
-	target         Target = host_target()
-	user_defines   []string
-	compile_values map[string]string
-	backend        string = 'c'
+	verbose bool
+	// show_regalloc_stats asks the native backends to report register
+	// allocation statistics after code generation.
+	show_regalloc_stats bool
+	no_parallel         bool
+	output_file         string
+	target              Target = host_target()
+	user_defines        []string
+	compile_values      map[string]string
+	backend             string = 'c'
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge bool
 	ccompiler           string = 'gcc'
