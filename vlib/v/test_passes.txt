@@ -247,8 +247,7 @@ vlib/flag/flag_parse_test.v
 vlib/flag/flag_test.v
 vlib/flag/flag_to_doc_and_tail_test.v
 vlib/flag/flag_to_misc_test.v
-vlib/flag/posix_gnu_style_flags_test.v
-vlib/flag/v_style_flags_test.v
+vlib/flag/posix_and_v_style_flags_test.v
 vlib/gg/color_test.v
 vlib/gg/draw_fns_api_test.v
 vlib/gg/draw_rect_empty_test.v
@@ -263,7 +262,6 @@ vlib/hash/crc32/crc32_test.v
 vlib/hash/crc64/crc64_test.v
 vlib/hash/fnv1a/fnv1a_test.v
 vlib/compress/huffman/huffman_test.v
-vlib/io/custom_string_reading_test.v
 vlib/io/fs/fs_test.v
 vlib/io/io_cp_test.v
 vlib/io/io_test.v
@@ -2218,13 +2216,10 @@ vlib/veb/tests/static_handler_test.v
 vlib/veb/tests/veb_app_test.v
 vlib/veb/tests/veb_test.v
 vlib/veb/routing_static_handlers_and_translations_test.v
-vlib/wasm/tests/arith_test.v
+vlib/wasm/tests/arithmetic_and_variables_test.v
 vlib/wasm/tests/block_test.v
-vlib/wasm/tests/call_test.v
-vlib/wasm/tests/debug_test.v
-vlib/wasm/tests/patch_test.v
-vlib/wasm/tests/table_test.v
-vlib/wasm/tests/var_test.v
+vlib/wasm/tests/calls_and_tables_test.v
+vlib/wasm/tests/debug_and_patch_test.v
 vlib/x/async/context_internal_test.v
 vlib/x/async/group_test.v
 vlib/x/async/periodic_test.v
