@@ -1,7 +1,5 @@
 module mqtt
 
-import encoding.utf8
-
 // PropertyIdentifier names the MQTT 5 property keys. Their numeric values are
 // the wire identifiers.
 pub enum PropertyIdentifier {
@@ -120,28 +118,34 @@ pub fn encode_properties(props []Property) ![]u8 {
 		wire := property_wire_type(p.id)!
 		match wire {
 			'byte' {
-				body << (val as u8)
+				if val !is u8 { return err_bad_property }
+				body << val
 			}
 			'u16' {
-				body << u16_bytes(val as u16)
+				if val !is u16 { return err_bad_property }
+				body << u16_bytes(val)
 			}
-			'u32' {
-				body << u32_bytes(val as u32)
-			}
-			'varint' {
-				body << encode_variable_int(val as u32)
+			'u32', 'varint' {
+				if val !is u32 { return err_bad_property }
+				if wire == 'varint' {
+					if val == 0 || val > max_remaining_length { return err_bad_property }
+					body << encode_variable_int(val)
+				} else {
+					body << u32_bytes(val)
+				}
 			}
 			'utf8', 'binary' {
-				s := val as string
-				if wire == 'utf8' && (!utf8.validate_str(s) || s.contains('\x00')) {
-					return err_bad_utf8
+				if val !is string { return err_bad_property }
+				if wire == 'utf8' {
+					body << encode_utf8_string(val)!
+				} else {
+					body << encode_binary(val)!
 				}
-				body << encode_utf8_string(s)
 			}
 			'pair' {
-				pair := val as Pair
-				body << encode_utf8_string(pair.key)
-				body << encode_utf8_string(pair.value)
+				if val !is Pair { return err_bad_property }
+				body << encode_utf8_string(val.key)!
+				body << encode_utf8_string(val.value)!
 			}
 			else {
 				return err_bad_property
@@ -169,7 +173,8 @@ pub fn decode_properties(mut r PacketReader) ![]Property {
 			'u16' { PropertyValue(r.read_u16()!) }
 			'u32' { PropertyValue(r.read_u32()!) }
 			'varint' { PropertyValue(r.read_variable_int()!) }
-			'utf8', 'binary' { PropertyValue(r.read_string()!) }
+			'utf8' { PropertyValue(r.read_string()!) }
+			'binary' { PropertyValue(r.read_binary()!) }
 			'pair' {
 				PropertyValue(Pair{
 					key:   r.read_string()!

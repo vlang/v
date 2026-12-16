@@ -178,16 +178,22 @@ fn test_checked_scalar_store_has_a_typed_success_path() {
 
 fn test_scalar_append_has_a_typed_spare_capacity_path() {
 	generated := scalar_array_program(false)!
+	macro := '#define __v3_internal_symbol_scalar_array_push('
+	assert generated.count(macro) == 1
+	definition := generated.all_after(macro).all_before('\n')
+	assert definition.contains('->data'), definition
+	assert definition.contains('->len >= 0'), definition
+	assert definition.contains('->len <'), definition
+	assert definition.contains('->cap'), definition
+	assert definition.contains('ArrayFlags__is_slice'), definition
+	assert definition.contains('else { array_push('), definition
 	for name in ['append_scalar', 'append_alias'] {
 		body := scalar_array_body(generated, name)
-		assert body.contains('->data'), body
-		assert body.contains('->len <'), body
-		assert body.contains('->cap'), body
-		assert body.contains('ArrayFlags__is_slice'), body
-		assert body.contains('else { array_push('), body
+		assert body.count('__v3_internal_symbol_scalar_array_push(') == 1, body
+		assert !body.contains('->data'), body
 		assert !body.contains('[]){'), body
 	}
-	assert !scalar_array_body(generated, 'append_string').contains('->data')
+	assert !scalar_array_body(generated, 'append_string').contains('__v3_internal_symbol_scalar_array_push(')
 }
 
 fn test_scalar_store_respects_disabled_bounds_checking() {
@@ -202,16 +208,13 @@ fn test_user_array_push_call_keeps_its_qualified_function() {
 	generated := scalar_array_library()!
 	body := scalar_array_body(generated, 'scalar_callback__check_callback')
 	assert body.contains('scalar_callback__array_push('), body
-	assert !body.contains('scalar_push_base'), body
+	assert !body.contains('__v3_internal_symbol_scalar_array_push('), body
 }
 
 fn test_scalar_append_outside_main_has_a_typed_spare_capacity_path() {
 	generated := scalar_array_library()!
 	body := scalar_array_body(generated, 'scalar_library__append')
-	assert body.contains('scalar_push_base'), body
-	assert body.contains('->len <'), body
-	assert body.contains('ArrayFlags__is_slice'), body
-	assert body.contains('else { array_push('), body
+	assert body.contains('__v3_internal_symbol_scalar_array_push('), body
 	assert !body.contains('[]){'), body
 }
 
@@ -219,18 +222,17 @@ fn test_user_generic_array_push_call_keeps_its_qualified_function() {
 	generated := scalar_array_library()!
 	body := scalar_array_body(generated, 'scalar_generic__check_generic_callback')
 	assert body.contains('scalar_generic__array_push'), body
-	assert !body.contains('scalar_push_base'), body
+	assert !body.contains('__v3_internal_symbol_scalar_array_push('), body
 }
 
 fn test_global_array_push_callback_keeps_its_call() {
 	generated := scalar_array_global()!
 	body := scalar_array_body(generated, 'scalar_global__check')
 	assert body.contains('scalar_global__array_push('), body
-	assert !body.contains('scalar_push_base'), body
+	assert !body.contains('__v3_internal_symbol_scalar_array_push('), body
 	// An append lowered in that module is still an append, not a call of the global.
 	appended := scalar_array_body(generated, 'scalar_global__append')
-	assert appended.contains('scalar_push_base'), appended
-	assert appended.contains('else { array_push('), appended
+	assert appended.contains('__v3_internal_symbol_scalar_array_push('), appended
 	assert !appended.contains('scalar_global__array_push('), appended
 }
 

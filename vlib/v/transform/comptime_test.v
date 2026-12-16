@@ -1106,6 +1106,96 @@ fn test_comptime_method_metadata_observes_erased_generic_methods() {
 	assert after[1].attrs == ['concrete']
 }
 
+fn test_comptime_attribute_decl_reads_the_first_declaration_from_the_index() {
+	mut a := flat.FlatAst.new()
+	a.add_val(.module_decl, 'first')
+	first_app := a.add_val(.struct_decl, 'App')
+	a.add_val(.module_decl, 'second')
+	second_app := a.add_val(.struct_decl, 'App')
+	a.add_val(.struct_decl, 'App')
+	a.add_val(.module_decl, 'main')
+	main_only := a.add_val(.struct_decl, 'Only')
+	a.add_val(.int_literal, 'App')
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	no_loop := flat.NodeId(-1)
+	// A bare name is the declaration of the current module, in arena order.
+	t.cur_module = 'second'
+	mut idx, mut module_name := t.comptime_attribute_decl('App', no_loop) or { panic('no App') }
+	assert idx == int(second_app)
+	assert module_name == 'second'
+	idx, module_name = t.comptime_attribute_decl('first.App', no_loop) or { panic('no first.App') }
+	assert idx == int(first_app)
+	assert module_name == 'first'
+	t.cur_module = 'other'
+	assert t.comptime_attribute_decl('App', no_loop) == none
+	for name in ['Only', 'main.Only'] {
+		idx, module_name = t.comptime_attribute_decl(name, no_loop) or { panic('no ${name}') }
+		assert idx == int(main_only)
+		assert module_name == 'main'
+	}
+	// Declarations appended after the first lookup are indexed by the next one.
+	assert t.comptime_attribute_decl('Late', no_loop) == none
+	a.add_val(.module_decl, 'other')
+	late := a.add_val(.fn_decl, 'Late')
+	other_app := a.add_val(.struct_decl, 'App')
+	idx, module_name = t.comptime_attribute_decl('Late', no_loop) or { panic('no Late') }
+	assert idx == int(late)
+	assert module_name == 'other'
+	idx, _ = t.comptime_attribute_decl('App', no_loop) or { panic('no other.App') }
+	assert idx == int(other_app)
+	t.cur_module = 'second'
+	idx, _ = t.comptime_attribute_decl('App', no_loop) or { panic('no App') }
+	assert idx == int(second_app)
+	// A declaration erased after it was indexed gives way to the next match.
+	a.nodes[int(second_app)].kind = .empty
+	idx, module_name = t.comptime_attribute_decl('App', no_loop) or { panic('no second App') }
+	assert idx == int(second_app) + 1
+	assert module_name == 'second'
+}
+
+fn test_batch_worker_reads_the_comptime_index_of_its_parent() {
+	mut a := flat.FlatAst.new()
+	a.add_val(.module_decl, 'main')
+	app := a.add_val(.struct_decl, 'App')
+	add_comptime_test_method(mut a, 'App', 'first', 'int', '')
+	a.add_node(flat.Node{
+		kind:    .directive
+		value:   '@attributes:${int(app)}'
+		payload: flat.node_payload(['tagged'])
+	})
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.cur_module = 'main'
+	t.ensure_comptime_method_index()
+	parent_nodes := a.nodes.len
+	assert t.comptime_method_index_nodes == parent_nodes
+	mut w := new_transformer_view(a, &tc, map[string]bool{})
+	w.cur_module = 'main'
+	w.inherit_comptime_method_index(&t)
+	// The worker appends a specialization and a method while its parent is idle.
+	worker_decl := a.add_val(.struct_decl, 'Box_int')
+	add_comptime_test_method(mut a, 'App', 'second', 'string', '')
+	no_loop := flat.NodeId(-1)
+	mut idx, mut module_name := w.comptime_attribute_decl('App', no_loop) or { panic('no App') }
+	assert idx == int(app)
+	assert module_name == 'main'
+	idx, module_name = w.comptime_attribute_decl('Box_int', no_loop) or { panic('no Box_int') }
+	assert idx == int(worker_decl)
+	assert module_name == 'main'
+	assert w.comptime_node_raw_attribute_data(int(app)).attrs == ['tagged']
+	assert w.comptime_method_metas(flat.source_type_id('App')).map(it.name) == ['first', 'second']
+	// The worker indexed only the nodes that it appended.
+	assert w.comptime_method_index_nodes == a.nodes.len
+	assert 'App' !in w.comptime_decl_first_by_name
+	assert 'Box_int' in w.comptime_decl_first_by_name
+	// The parent is unchanged, and indexes the appended nodes on its next use.
+	assert t.comptime_method_index_nodes == parent_nodes
+	assert t.comptime_method_metas(flat.source_type_id('App')).map(it.name) == ['first', 'second']
+	idx, _ = t.comptime_attribute_decl('Box_int', no_loop) or { panic('no Box_int') }
+	assert idx == int(worker_decl)
+}
+
 fn test_comptime_method_scan_does_not_allocate_per_ast_node() {
 	$if gcboehm ? {
 		mut a := flat.FlatAst.new()
