@@ -124,7 +124,7 @@ fn test_h2_response_to_http() {
 	h2resp := H2ClientResponse{
 		status:  200
 		headers: [H2HeaderField{'content-type', 'text/plain'}, H2HeaderField{'x-foo', 'bar'}]
-		body:    'hi'.bytes()
+		body:    h2_test_chunk('hi')
 	}
 	resp := h2_response_to_http(h2resp)!
 	assert resp.status_code == 200
@@ -783,7 +783,7 @@ fn test_h2_conn_post_body() {
 		method:    'POST'
 		authority: 'h.example'
 		path:      '/submit'
-		body:      'payload-data'.bytes()
+		body:      h2_test_chunk('payload-data')
 	})!
 	assert resp.status == 201
 
@@ -1062,7 +1062,7 @@ fn test_h2_fetch_glue_roundtrip() {
 }
 
 fn h2_test_chunk(text string) []u8 {
-	// DATA encoding copies these static literals into the frame buffer.
+	// Borrow only for read-only use while text is alive. Frame encoding copies the payload.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
@@ -1709,7 +1709,7 @@ fn test_roundtrip_ping() {
 }
 
 fn test_roundtrip_goaway() {
-	debug_data := 'oops'.bytes()
+	debug_data := h2_test_chunk('oops')
 	got := roundtrip(H2GoawayFrame{
 		last_stream_id: 7
 		error_code:     u32(H2ErrorCode.protocol_error)
@@ -1816,7 +1816,7 @@ fn test_ping_bad_length_rejected() {
 }
 
 fn test_data_on_stream_zero_rejected() {
-	raw := h2_frame_bytes(h2_frame_data, 0, 0, 'x'.bytes())
+	raw := h2_frame_bytes(h2_frame_data, 0, 0, h2_test_chunk('x'))
 	h2_read_frame(raw) or { return }
 	assert false, 'expected DATA-on-stream-0 error'
 }
@@ -2365,7 +2365,7 @@ fn message_frames(mut enc H2HpackEncoder, id u32, fields []H2HeaderField, body s
 	if body != '' {
 		out << H2Frame(H2DataFrame{
 			stream_id:  id
-			data:       body.bytes()
+			data:       h2_test_chunk(body)
 			end_stream: trailers.len == 0
 		}).encode()
 	}

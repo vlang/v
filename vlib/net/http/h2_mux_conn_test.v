@@ -348,11 +348,7 @@ fn test_mux_concurrent_interleaved_streams() {
 				peer.mu.lock()
 				path := peer.paths[id] or { '' }
 				peer.mu.unlock()
-				peer.write_frame(H2DataFrame{
-					stream_id:  id
-					data:       '${path}#${round};'.bytes()
-					end_stream: round == 1
-				}) or {
+				peer.write_data(id, '${path}#${round};', round == 1) or {
 					peer.fail('data: ${err.msg()}')
 					return
 				}
@@ -980,11 +976,7 @@ fn test_mux_goaway_mid_flight() ! {
 		error_code:     u32(H2ErrorCode.no_error)
 	})!
 	peer.respond_headers(low, false)!
-	peer.write_frame(H2DataFrame{
-		stream_id:  low
-		data:       'survivor'.bytes()
-		end_stream: true
-	})!
+	peer.write_data(low, 'survivor', true)!
 	w1.wait()
 	w2.wait()
 	assert out.statuses['/g0'] == 200
@@ -1122,12 +1114,8 @@ fn test_mux_cancel_credits_all_received_data() {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
-		chunk := 'xxxxxxxxxx'.bytes()
 		for _ in 0 .. 3 {
-			peer.write_frame(H2DataFrame{
-				stream_id: ids[0]
-				data:      chunk
-			}) or {
+			peer.write_data(ids[0], 'xxxxxxxxxx', false) or {
 				peer.fail('data: ${err.msg()}')
 				return
 			}
@@ -2364,11 +2352,7 @@ fn test_mux_read_timeout_resets_on_response_progress() {
 			if i > 0 {
 				time.sleep(300 * time.millisecond)
 			}
-			peer.write_frame(H2DataFrame{
-				stream_id:  id
-				data:       'chunk${i};'.bytes()
-				end_stream: i == 3
-			}) or {
+			peer.write_data(id, 'chunk${i};', i == 3) or {
 				peer.fail('data${i}: ${err.msg()}')
 				return
 			}
@@ -2503,10 +2487,7 @@ fn test_mux_cancel_stream_stops_pending_watchdog() ! {
 	}
 	conn.smu.unlock()
 	peer.respond_headers(id, false)!
-	peer.write_frame(H2DataFrame{
-		stream_id: id
-		data:      'abcdefgh'.bytes()
-	})!
+	peer.write_data(id, 'abcdefgh', false)!
 	worker.wait()
 	phase_done := h2_response_phase_done(stream)
 	// Exercise the expiry path if the watchdog races with cancellation.
