@@ -702,6 +702,14 @@ fn test_h3_conn_server_opened_bidirectional_stream_is_a_connection_error() {
 	assert false, 'a server-opened bidirectional stream must close the connection'
 }
 
+fn h3_test_append_response_data(mut dst []u8, events []H3Event) {
+	for ev in events {
+		if ev.kind == .response_data {
+			dst << ev.data
+		}
+	}
+}
+
 // A DATA frame's payload reaches the caller as it arrives: the request
 // stream holds none of it while the rest of the frame is still to come.
 fn test_h3_conn_data_frame_payload_is_handed_on_as_it_arrives() {
@@ -718,26 +726,20 @@ fn test_h3_conn_data_frame_payload_is_handed_on_as_it_arrives() {
 	mut first := h3_test_status_200_headers_frame(stream_id)!
 	first << h3_test_frame_header(h3_frame_data, u64(payload.len))!
 	first << payload[..1000]
-	mut got := []u8{}
+	mut got := []u8{cap: payload.len}
 	r1 := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, first, false, now)!
 	assert r1.events.any(it.kind == .response_headers), r1.events.str()
-	for ev in r1.events.filter(it.kind == .response_data) {
-		got << ev.data
-	}
+	h3_test_append_response_data(mut got, r1.events)
 	assert got == payload[..1000], 'the first 1000 payload bytes must be handed on at once, got ${got.len}'
 	decoder := h.request_decoders[stream_id] or { panic('the stream is still open') }
 	assert decoder.pending_len() == 0
 	r2 := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, u64(first.len), payload[1000..2000], false,
 		now)!
-	for ev in r2.events.filter(it.kind == .response_data) {
-		got << ev.data
-	}
+	h3_test_append_response_data(mut got, r2.events)
 	assert got == payload[..2000]
 	r3 := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, u64(first.len + 1000), payload[2000..],
 		true, now)!
-	for ev in r3.events.filter(it.kind == .response_data) {
-		got << ev.data
-	}
+	h3_test_append_response_data(mut got, r3.events)
 	assert got == payload
 	assert r3.events.any(it.kind == .response_ended), r3.events.str()
 }
@@ -758,8 +760,9 @@ fn test_h3_conn_unknown_frame_payload_is_discarded_as_it_arrives() {
 	h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, first, false, now)!
 	decoder := h.request_decoders[stream_id] or { panic('the stream is still open') }
 	assert decoder.pending_len() < 16, 'held ${decoder.pending_len()} bytes of an unknown frame'
-	mut rest := []u8{len: 3000, init: u8(0xbb)}
-	rest << encode_data_frame('ok'.bytes())!
+	data_frame := encode_data_frame('ok'.bytes())!
+	mut rest := []u8{len: 3000, cap: 3000 + data_frame.len, init: u8(0xbb)}
+	rest << data_frame
 	r := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, u64(first.len), rest, true, now)!
 	data := r.events.filter(it.kind == .response_data)
 	assert data.len == 1, r.events.str()
@@ -1852,11 +1855,12 @@ fn read_request_stream(stream []u8, step int) !(int, int, []u8, int) {
 
 fn test_h3_request_stream_reader_gives_the_same_frames_for_every_split() {
 	stream := request_reader_stream()!
+	expected := 'abcde'.bytes()
 	for step in [stream.len, 1, 2, 3, 7] {
 		headers, starts, data, most := read_request_stream(stream, step)!
 		assert headers == 1, 'step ${step}'
 		assert starts == 3, 'step ${step}'
-		assert data == 'abcde'.bytes(), 'step ${step}'
+		assert data == expected, 'step ${step}'
 		if step == 1 {
 			// One byte at a time, only a frame header or the HEADERS payload is held.
 			assert most <= 9, 'held ${most} bytes'

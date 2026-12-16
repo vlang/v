@@ -3446,10 +3446,7 @@ fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) !u64 {
 		'MAX_STREAM_DATA ${id} 16']
 
 	tail := encode_stream_frame(id, 6, 'gh'.bytes(), false, true)!
-	mut payload := []u8{}
-	for _ in 0 .. max_stream_pending_fragments + 1 {
-		payload << tail
-	}
+	payload := tail.repeat(max_stream_pending_fragments + 1)
 	cid_test_send(mut c, payload, now + 2)!
 	assert c.state == .established
 	assert c.conn_recv_window.received == 32
@@ -4261,7 +4258,7 @@ fn large_write_data(n int) []u8 {
 // returns an error rather than asserting, so a failure names the test.
 fn large_write_streams(mut c QuicConn, result PollResult) ![]StreamFrame {
 	keys := c.app_write_keys or { return error('no 1-RTT keys') }
-	mut streams := []StreamFrame{}
+	mut streams := []StreamFrame{cap: result.outgoing.len}
 	for d in result.outgoing {
 		if d.bytes.len > int(max_datagram_size) {
 			return error('a ${d.bytes.len}-byte datagram')
@@ -4279,7 +4276,11 @@ fn large_write_streams(mut c QuicConn, result PollResult) ![]StreamFrame {
 // without gaps, with FIN on the last one only if `fin`, and returns their data.
 // Like large_write_streams it returns an error rather than asserting.
 fn large_write_join(frames []StreamFrame, stream_id u64, offset u64, fin bool) ![]u8 {
-	mut data := []u8{}
+	mut size := 0
+	for f in frames {
+		size += f.data.len
+	}
+	mut data := []u8{cap: size}
 	mut next := offset
 	for i, f in frames {
 		if f.stream_id != stream_id {
@@ -4872,7 +4873,7 @@ fn test_every_due_stream_limit_is_raised_in_one_poll() {
 	defer {
 		c.handshake.free()
 	}
-	mut want := []string{}
+	mut want := []string{cap: 2}
 	for _ in 0 .. 2 {
 		id := c.open_stream(true)!
 		mut rw := c.stream_recv_windows[id] or { panic('no window') }
