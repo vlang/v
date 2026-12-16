@@ -27,7 +27,11 @@ fn signed_parts(image []u8, private_key ed25519.PrivateKey) (string, string) {
 
 fn signed_manifest(image []u8, url string, private_key ed25519.PrivateKey) string {
 	digest, signature := signed_parts(image, private_key)
-	return '{"version":"2.1.0","url":"${url}","sha256":"${digest}","signature":"${signature}","size":${image.len}}'
+	return manifest_text(url, digest, signature, image.len)
+}
+
+fn manifest_text(url string, digest string, signature string, size int) string {
+	return '{"version":"2.1.0","url":"${url}","sha256":"${digest}","signature":"${signature}","size":${size}}'
 }
 
 fn expect_manifest_error(text string, fragment string) {
@@ -85,15 +89,41 @@ fn serve_responses(mut listener net.TcpListener, responses []string) {
 	}
 }
 
-fn update_from_test_server(image []u8, served_image []u8, signing_key ed25519.PrivateKey, public_key ed25519.PublicKey, mut slot Slot) !UpdateResult {
+struct SignedSample {
+	image      []u8
+	public_key ed25519.PublicKey
+	manifest   Manifest
+}
+
+const signed_sample = make_signed_sample()
+
+fn make_signed_sample() SignedSample {
+	image := sample_image()
+	public_key, private_key := seeded_key_pair(1)
+	digest, signature := signed_parts(image, private_key)
+	return SignedSample{
+		image:      image
+		public_key: public_key
+		manifest:   Manifest{
+			version:   '1.0.0'
+			url:       'http://example.com/fw.bin'
+			sha256:    digest
+			signature: signature
+			size:      u64(image.len)
+		}
+	}
+}
+
+fn update_from_test_server(served_image []u8, public_key ed25519.PublicKey, mut slot Slot) !UpdateResult {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	defer {
 		listener.close() or {}
 	}
 	port := listener.addr()!.port()!
 	image_url := 'http://127.0.0.1:${port}/image.bin'
-	manifest_text := signed_manifest(image, image_url, signing_key)
-	spawn serve_responses(mut listener, [http_ok(manifest_text), http_ok(served_image.bytestr())])
+	manifest := signed_sample.manifest
+	text := manifest_text(image_url, manifest.sha256, manifest.signature, signed_sample.image.len)
+	spawn serve_responses(mut listener, [http_ok(text), http_ok(served_image.bytestr())])
 	return update('http://127.0.0.1:${port}/manifest.json', public_key, mut slot)!
 }
 
@@ -132,66 +162,22 @@ fn test_parse_manifest_rejects_invalid_hex() {
 }
 
 fn test_verify_image_accepts_a_valid_signature() ! {
-	image := sample_image()
-	public_key, private_key := seeded_key_pair(1)
-	digest := sha256.sum(image)
-	signature := private_key.sign(digest)!
-	manifest := Manifest{
-		version:   '1.0.0'
-		url:       'http://example.com/fw.bin'
-		sha256:    digest.hex()
-		signature: signature.hex()
-		size:      u64(image.len)
-	}
-	verify_image(image, manifest, public_key)!
+	verify_image(signed_sample.image, signed_sample.manifest, signed_sample.public_key)!
 }
 
 fn test_verify_image_rejects_size_mismatch() {
-	image := sample_image()
-	public_key, private_key := seeded_key_pair(1)
-	digest := sha256.sum(image)
-	signature := private_key.sign(digest) or { panic(err) }
-	manifest := Manifest{
-		version:   '1.0.0'
-		url:       'http://example.com/fw.bin'
-		sha256:    digest.hex()
-		signature: signature.hex()
-		size:      u64(image.len)
-	}
-	expect_verify_error(image[..image.len - 1], manifest, public_key, 'size mismatch')
+	expect_verify_error(signed_sample.image[..signed_sample.image.len - 1], signed_sample.manifest, signed_sample.public_key, 'size mismatch')
 }
 
 fn test_verify_image_rejects_digest_mismatch() {
-	image := sample_image()
-	public_key, private_key := seeded_key_pair(1)
-	digest := sha256.sum(image)
-	signature := private_key.sign(digest) or { panic(err) }
-	manifest := Manifest{
-		version:   '1.0.0'
-		url:       'http://example.com/fw.bin'
-		sha256:    digest.hex()
-		signature: signature.hex()
-		size:      u64(image.len)
-	}
-	mut tampered := image.clone()
+	mut tampered := signed_sample.image.clone()
 	tampered[3] ^= 0xff
-	expect_verify_error(tampered, manifest, public_key, 'digest mismatch')
+	expect_verify_error(tampered, signed_sample.manifest, signed_sample.public_key, 'digest mismatch')
 }
 
 fn test_verify_image_rejects_bad_signature() {
-	image := sample_image()
-	_, private_key := seeded_key_pair(1)
 	other_public_key, _ := seeded_key_pair(99)
-	digest := sha256.sum(image)
-	signature := private_key.sign(digest) or { panic(err) }
-	manifest := Manifest{
-		version:   '1.0.0'
-		url:       'http://example.com/fw.bin'
-		sha256:    digest.hex()
-		signature: signature.hex()
-		size:      u64(image.len)
-	}
-	expect_verify_error(image, manifest, other_public_key, 'signature is invalid')
+	expect_verify_error(signed_sample.image, signed_sample.manifest, other_public_key, 'signature is invalid')
 }
 
 fn test_update_happy_path() ! {
@@ -200,17 +186,15 @@ fn test_update_happy_path() ! {
 		os.rmdir_all(dir) or {}
 	}
 	mut slot := new_file_slot(dir)!
-	public_key, private_key := seeded_key_pair(1)
-	image := sample_image()
-	result := update_from_test_server(image, image, private_key, public_key, mut slot)!
+	result := update_from_test_server(signed_sample.image, signed_sample.public_key, mut slot)!
 	assert result.version == '2.1.0'
-	assert result.image_size == image.len
+	assert result.image_size == signed_sample.image.len
 	assert slot.state() == .bootable
-	assert slot.read_image()! == image
+	assert slot.read_image()! == signed_sample.image
 	// The state is persisted, so a reopened slot sees the same image.
 	reopened := new_file_slot(dir)!
 	assert reopened.state() == .bootable
-	assert reopened.read_image()! == image
+	assert reopened.read_image()! == signed_sample.image
 }
 
 fn test_update_rejects_tampered_image() ! {
@@ -219,12 +203,10 @@ fn test_update_rejects_tampered_image() ! {
 		os.rmdir_all(dir) or {}
 	}
 	mut slot := prepare_active_slot(dir)!
-	public_key, private_key := seeded_key_pair(1)
-	image := sample_image()
-	mut tampered := image.clone()
+	mut tampered := signed_sample.image.clone()
 	tampered[7] ^= 0xff
 	mut err_msg := ''
-	update_from_test_server(image, tampered, private_key, public_key, mut slot) or {
+	update_from_test_server(tampered, signed_sample.public_key, mut slot) or {
 		err_msg = err.msg()
 	}
 	assert err_msg.contains('digest mismatch'), err_msg
@@ -238,11 +220,9 @@ fn test_update_rejects_wrong_key() ! {
 		os.rmdir_all(dir) or {}
 	}
 	mut slot := prepare_active_slot(dir)!
-	_, private_key := seeded_key_pair(1)
 	other_public_key, _ := seeded_key_pair(99)
-	image := sample_image()
 	mut err_msg := ''
-	update_from_test_server(image, image, private_key, other_public_key, mut slot) or {
+	update_from_test_server(signed_sample.image, other_public_key, mut slot) or {
 		err_msg = err.msg()
 	}
 	assert err_msg.contains('signature is invalid'), err_msg
@@ -256,11 +236,9 @@ fn test_update_rejects_truncated_download() ! {
 		os.rmdir_all(dir) or {}
 	}
 	mut slot := prepare_active_slot(dir)!
-	public_key, private_key := seeded_key_pair(1)
-	image := sample_image()
-	truncated := image[..image.len - 5]
+	truncated := signed_sample.image[..signed_sample.image.len - 5]
 	mut err_msg := ''
-	update_from_test_server(image, truncated, private_key, public_key, mut slot) or {
+	update_from_test_server(truncated, signed_sample.public_key, mut slot) or {
 		err_msg = err.msg()
 	}
 	assert err_msg.contains('size mismatch'), err_msg
@@ -284,11 +262,9 @@ fn (mut slot FailingSlot) rollback() ! {
 }
 
 fn test_update_rolls_back_on_write_failure() ! {
-	public_key, private_key := seeded_key_pair(1)
-	image := sample_image()
 	mut failing := FailingSlot{}
 	mut err_msg := ''
-	update_from_test_server(image, image, private_key, public_key, mut failing) or {
+	update_from_test_server(signed_sample.image, signed_sample.public_key, mut failing) or {
 		err_msg = err.msg()
 	}
 	assert err_msg.contains('disk full'), err_msg
@@ -453,11 +429,9 @@ fn (mut slot FailingRollbackSlot) rollback() ! {
 }
 
 fn test_update_surfaces_rollback_failure() ! {
-	public_key, private_key := seeded_key_pair(1)
-	image := sample_image()
 	mut failing := FailingRollbackSlot{}
 	mut err_msg := ''
-	update_from_test_server(image, image, private_key, public_key, mut failing) or {
+	update_from_test_server(signed_sample.image, signed_sample.public_key, mut failing) or {
 		err_msg = err.msg()
 	}
 	assert failing.rolled_back
