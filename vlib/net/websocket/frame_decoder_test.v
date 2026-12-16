@@ -10,6 +10,11 @@ const data_frame_opcodes = [u8(0x01), 0x02, 0x81, 0x82]!
 const nonpositive_limits = [-1, 0]!
 const decoder_test_mask = [u8(3), 7, 11, 13]
 
+fn fixture_bytes(text string) []u8 {
+	// Only the encoded frames are mutated. The payloads refer to string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn decoder_wire(payload []u8, opcode u8) []u8 {
 	// Reserve the payload and the largest masked frame header.
 	mut wire := []u8{cap: payload.len + 14}
@@ -52,9 +57,9 @@ fn test_decoder_tcp_splits_and_length_boundaries() {
 }
 
 fn test_decoder_fragmented_utf8_and_interleaved_controls() {
-	text := 'a 🌍 مرحبا café'.bytes()
+	text := fixture_bytes('a 🌍 مرحبا café')
 	ping_payload := [u8(0xff), 0]
-	next_payload := 'next'.bytes()
+	next_payload := fixture_bytes('next')
 	ping_wire := decoder_wire(ping_payload, 0x89)
 	next_wire := decoder_wire(next_payload, 0x81)
 	for split in 0 .. text.len + 1 {
@@ -80,17 +85,17 @@ fn test_decoder_declared_limits_and_terminal_failures() {
 	mut decoder := ServerFrameDecoder{ max_message_bytes: 128 }
 	mut oversize := [u8(0x81), 0xfe, 0, 129]
 	assert decoder.decode(mut oversize).close_code == 1009
-	mut valid := decoder_wire('valid'.bytes(), 0x81)
+	mut valid := decoder_wire(fixture_bytes('valid'), 0x81)
 	assert decoder.decode(mut valid).close_code == 1009
 	mut fragmented := ServerFrameDecoder{ max_message_bytes: 5 }
-	mut first := decoder_wire('abc'.bytes(), 0x01)
+	mut first := decoder_wire(fixture_bytes('abc'), 0x01)
 	assert fragmented.decode(mut first).kind == .fragment
 	mut next := [u8(0x80), 0x83]
 	assert fragmented.decode(mut next).close_code == 1009
 }
 
 fn test_decoder_invalid_headers_closes_and_utf8() {
-	x := 'x'.bytes()
+	x := fixture_bytes('x')
 	mut cases := [][]u8{cap: 10}
 	cases << [u8(0x81), 1, `x`]
 	cases << decoder_wire(x, 0xc1)
@@ -141,9 +146,10 @@ fn test_fragment_utf8_validator_matches_whole_string_validator() {
 }
 
 fn test_decoder_consumes_one_coalesced_frame_at_a_time() {
-	frames := [decoder_wire([]u8{}, 0x81), decoder_wire('hello'.bytes(), 0x81),
-		decoder_wire([]u8{}, 0x89), decoder_wire([u8(0xff), 0], 0x82), decoder_wire([]u8{}, 0x8a)]
-	payloads := [[]u8{}, 'hello'.bytes(), []u8{}, [u8(0xff), 0], []u8{}]
+	hello := fixture_bytes('hello')
+	frames := [decoder_wire([]u8{}, 0x81), decoder_wire(hello, 0x81), decoder_wire([]u8{}, 0x89),
+		decoder_wire([u8(0xff), 0], 0x82), decoder_wire([]u8{}, 0x8a)]
+	payloads := [[]u8{}, hello, []u8{}, [u8(0xff), 0], []u8{}]
 	opcodes := [OPCode.text_frame, .text_frame, .ping, .binary_frame, .pong]
 	mut wire := []u8{}
 	for frame in frames {
@@ -183,14 +189,14 @@ fn test_decoder_fragmented_binary_at_limit_with_empty_continuation() {
 	assert decoded.kind == .message
 	assert decoded.opcode == .binary_frame
 	assert decoded.payload == [u8(0xff), 0, 0xc0, 0xaf]
-	four := 'four'.bytes()
+	four := fixture_bytes('four')
 	mut next := decoder_wire(four, 0x81)
 	assert decoder.decode(mut next).payload == four
 }
 
 fn test_decoder_rejects_new_data_frames_during_fragmentation() {
-	first_wire := decoder_wire('first'.bytes(), 0x01)
-	next_payload := 'next'.bytes()
+	first_wire := decoder_wire(fixture_bytes('first'), 0x01)
+	next_payload := fixture_bytes('next')
 	for opcode in data_frame_opcodes {
 		mut decoder := ServerFrameDecoder{}
 		mut first := first_wire.clone()
