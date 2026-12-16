@@ -295,9 +295,14 @@ fn test_aead128_module_constants_are_128_bit() {
 	assert tag_size == 16
 }
 
+fn fixture_bytes(text string) []u8 {
+	// The AEAD functions only read these views of string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_aead128_rejects_wrong_key_size() {
 	nonce := kat_nonce()!
-	msg := 'ascon'.bytes()
+	msg := fixture_bytes('ascon')
 	ad := []u8{}
 
 	for n in [0, 15, 17, 32] {
@@ -317,7 +322,7 @@ fn test_aead128_rejects_wrong_key_size() {
 
 fn test_aead128_rejects_wrong_nonce_size() {
 	key := kat_key()!
-	msg := 'ascon'.bytes()
+	msg := fixture_bytes('ascon')
 	ad := []u8{}
 
 	for n in [0, 15, 17] {
@@ -359,7 +364,7 @@ fn test_aead128_ciphertext_length_is_message_plus_overhead() {
 fn test_aead128_rejects_ciphertext_shorter_than_tag() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'ascon'.bytes()
+	msg := fixture_bytes('ascon')
 	ct := encrypt(key, nonce, []u8{}, msg)!
 
 	for n in 0 .. ct.len - tag_size {
@@ -384,8 +389,8 @@ fn test_aead128_rejects_ciphertext_shorter_than_tag() {
 fn test_aead128_every_ciphertext_byte_is_authenticated() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'the quick brown fox'.bytes()
-	ad := 'associated data'.bytes()
+	msg := fixture_bytes('the quick brown fox')
+	ad := fixture_bytes('associated data')
 	ct := encrypt(key, nonce, ad, msg)!
 
 	// A single flipped bit anywhere must fail the tag check, in the ciphertext
@@ -405,8 +410,8 @@ fn test_aead128_every_ciphertext_byte_is_authenticated() {
 fn test_aead128_object_rejects_every_ciphertext_byte() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'the quick brown fox'.bytes()
-	ad := 'associated data'.bytes()
+	msg := fixture_bytes('the quick brown fox')
+	ad := fixture_bytes('associated data')
 	ct := encrypt(key, nonce, ad, msg)!
 	mut c := new_aead128(key) or { panic(err) }
 
@@ -425,8 +430,8 @@ fn test_aead128_object_rejects_every_ciphertext_byte() {
 fn test_aead128_rejects_wrong_associated_data() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'ascon associated data'.bytes()
-	ct := encrypt(key, nonce, 'original ad'.bytes(), msg)!
+	msg := fixture_bytes('ascon associated data')
+	ct := encrypt(key, nonce, fixture_bytes('original ad'), msg)!
 
 	// Associated data is covered by the tag, so a mismatch has to fail.
 	for other in ['original ae', 'original AD', '', 'original ad plus more'] {
@@ -438,7 +443,7 @@ fn test_aead128_rejects_wrong_associated_data() {
 	}
 
 	mut c := new_aead128(key) or { panic(err) }
-	c.decrypt(ct, nonce, 'wrong ad'.bytes()) or {
+	c.decrypt(ct, nonce, fixture_bytes('wrong ad')) or {
 		assert err.msg() == 'Aead128.decrypt: unmatching tag'
 		return
 	}
