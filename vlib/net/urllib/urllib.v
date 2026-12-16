@@ -194,8 +194,7 @@ fn unescape_with_query_compatibility(s_ string, mode EncodingMode, preserve_pars
 				// But https://tools.ietf.org/html/rfc6874#section-2
 				// introduces %25 being allowed to escape a percent sign
 				// in IPv6 scoped-address literals. Yay.
-				if i + 3 >= s.len && mode == .encode_host && unhex(s[i + 1]) < 8
-					&& s[i..i + 3] != '%25' {
+				if mode == .encode_host && unhex(s[i + 1]) < 8 && s[i..i + 3] != '%25' {
 					return error(error_msg(err_msg_escape, s[i..i + 3]))
 				}
 				if mode == .encode_zone {
@@ -545,8 +544,9 @@ fn parse_url(rawurl string, via_request bool) !URL {
 			}
 		}
 	}
+	// A scheme-less `//` stays a path, so a request for `//` can still be served.
 	if (url.scheme != '' || (!via_request && !rest.starts_with('///'))) && rest.starts_with('//')
-		&& rest.len > 2 {
+		&& (rest.len > 2 || url.scheme != '') {
 		authority, r := split(rest[2..], `/`, false)
 		rest = r
 		a := parse_authority(authority)!
@@ -901,7 +901,11 @@ fn resolve_path(base string, ref string) string {
 	}
 	mut dst := []string{}
 	src := full.split('/')
-	for _, elem in src {
+	for i, elem in src {
+		// The root slash is added below. All other empty segments belong to the path.
+		if i == 0 && elem == '' {
+			continue
+		}
 		match elem {
 			'.' {
 				// drop
@@ -921,7 +925,7 @@ fn resolve_path(base string, ref string) string {
 		// Add final slash to the joined path.
 		dst << ''
 	}
-	return '/' + dst.join('/').trim_left('/')
+	return '/' + dst.join('/')
 }
 
 // is_abs reports whether the URL is absolute.
@@ -939,11 +943,13 @@ pub fn (u &URL) parse(ref string) !URL {
 }
 
 // resolve_reference resolves a URI reference to an absolute URI from
-// an absolute base URI u, per RFC 3986 Section 5.2. The URI reference
+// an absolute base URI u, per RFC 3986 Section 5.2. A reference without a path
+// or query inherits the base query. A bare `?` sets an empty query. The URI reference
 // may be relative or absolute. resolve_reference always returns a new
 // URL instance, even if the returned URL is identical to either the
 // base or reference. If ref is an absolute URL, then resolve_reference
 // ignores base and returns a copy of ref.
+// Resolving dot segments preserves empty segments, including those next to the root.
 pub fn (u &URL) resolve_reference(ref &URL) !URL {
 	mut url := *ref
 	if ref.scheme == '' {
@@ -963,7 +969,8 @@ pub fn (u &URL) resolve_reference(ref &URL) !URL {
 		url.path = ''
 		return url
 	}
-	if ref.path == '' && ref.raw_query == '' {
+	if ref.path == '' && !ref.force_query && ref.raw_query == '' {
+		url.force_query = u.force_query
 		url.raw_query = u.raw_query
 		if ref.fragment == '' {
 			url.fragment = u.fragment

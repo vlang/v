@@ -50,3 +50,8 @@ fn test_html_directive_skips_escaped_calls_and_interpolation_strings() {
 	out := $html('tmpl_html/escaped_call.html')
 	assert out.trim_space() == "@html('missing.html') @html(missing) <li>&lt;x&gt;</li>"
 }
+
+fn test_typed_html_direct_struct_literal() {
+	out := $html('tmpl_html/card.html', Card{ name: '<x>' })
+	assert out.trim_space() == '<li>&lt;x&gt;</li>'
+}

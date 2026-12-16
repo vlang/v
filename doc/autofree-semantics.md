@@ -27,11 +27,15 @@ at the end of the owning value's lexical scope, on every exit path.
   explicit `.clone()`) creates a new owner.
 * Passing or returning an owned value to a consumer transfers ownership. The
   source becomes moved and is no longer destroyed.
-* A field or index projection read from storage that remains live is a borrow,
-  not a move. It must not be destroyed.
+* A field or index read from storage that remains live borrows its source.
+  A local that copies a cloneable struct field from a by-value parameter owns
+  an independent copy. Destroying the local leaves the caller's value intact.
 * A copy through a pointer, such as `c := unsafe { *p }` for a `&map`, shares
   the pointee's buffers, so it is a borrow too. To release a map handed over by
   pointer, call `unsafe { p.free() }`; it leaves an empty map for the owner.
+* A local initialized by an unsafe lookup through a map pointer borrows an existing
+  entry. On a miss, the local owns the default value created for that lookup.
+  Reassigning an existing local copies a hit into independent storage.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
 ## Borrows and last use
@@ -105,15 +109,24 @@ lexical scope. They run on normal exit, `return`, `break`, `continue`, and on
 failed `?`/`!` propagation. A failed propagation destroys only locals that were
 already initialized inside the scope where the failure occurred.
 
-Nested blocks in deferred code keep their own cleanup scopes. A duplicated
-lowerings of one source arm (a multi-type `match` branch) share the source
-cleanup entries: each lowered variant frees the same locals, without adding new
-cleanup sites.
+Nested blocks in deferred code keep their own cleanup scopes. When a `match`
+arm handles several sum type variants, each variant releases its own locals.
+Cleanup in nested blocks and on a failed propagation stays in that variant.
+
+## Stored errors
+
+Returning a borrowed `IError` field and cloning an `[]IError` array give the
+destination independent error objects. A copy keeps the concrete error type.
+The compiler can duplicate plain error structs that contain only strings and
+scalar fields. Other errors with owned storage need a compatible `clone()`
+method. The checker considers all possible implementations when the concrete
+error type is unknown.
 
 ## Interop and opt-outs
 
 * `@[manualfree]` on a function, or `manualfree` as a global flag, disables all
-  inserted cleanup for that body.
+  inserted cleanup for that body. Explicit map freeing releases the backing
+  storage. The caller manages the lifetimes of the entries.
 * C pointers are non-owning unless explicitly wrapped in an owning type.
 * Custom `free()` methods are destructor hooks; `unsafe` must not turn a
   borrowed value into an owner.
@@ -124,6 +137,4 @@ cleanup sites.
 
 Full CFG-based liveness is not implemented; the current analysis is block-local
 plus a conservative global check. Sum-type and interface payloads, closures,
-and cycles need explicit `trace`-style handling. The strict per-implementer
-`clone()` requirement for `IError` does not apply in autofree mode because error
-values are shared.
+and cycles need explicit `trace`-style handling.

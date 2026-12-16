@@ -52,6 +52,62 @@ fn main() {
 `meta_reference_test.v` checks this example using the regular compiler. See
 [`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
 
+To select a type for a declaration, mark the function `@[comptime]` and return `type`.
+
+```v
+@[comptime]
+fn word(bits int) type {
+	if bits == 32 {
+		return u32
+	}
+	return u64
+}
+
+type Word = $comptime(word(32))
+
+fn main() {
+	assert sizeof(Word) == 4
+}
+```
+
+For a fixed layout, return an anonymous struct directly. When exporting a type from a public
+function, place the fields that callers can access under `pub:`. A generic function can use
+its type parameters in the fields. Each call substitutes the supplied types into the layout.
+
+For a computed layout, start with `mut s := $struct()` and call `s.add_field(name, type)`
+in an ordinary `for` loop. Names must be unique V field identifiers. Fields keep their
+insertion order.
+
+```v
+@[comptime]
+pub fn point_type[T]() type {
+	return struct {
+	pub:
+		x T
+	}
+}
+
+@[comptime]
+fn columns(n int) type {
+	mut s := $struct()
+	for i in 0 .. n {
+		s.add_field('col_${i}', int)
+	}
+	return s
+}
+
+type Point = $comptime(point_type[int]())
+type SmallPoint = $comptime(point_type[u16]())
+type Row = $comptime(columns(2))
+
+fn main() {
+	assert sizeof(SmallPoint) == 2
+	p := Point{ x: 20 }
+	row := Row{ col_0: p.x, col_1: 22 }
+	assert row.col_0 + row.col_1 == 42
+}
+```
+
 Use ordinary formatted interpolation or `.str()` to build strings during meta evaluation.
 Arrays, maps, and default struct strings retain their runtime formatting, including nested
 values and pure V custom `str` methods. Widths and precisions must also be available at compile
@@ -106,6 +162,9 @@ fn main() {
 A flag you define needs the `?`. Without it, `$if my_feature {` reads the name as
 an identifier: it works while you build with `-d my_feature`, and the build fails
 with `undefined ident: my_feature` as soon as someone builds without it.
+The diagnostic suggests passing `-d my_feature` or using `$if my_feature ?`.
+Put default-on behavior in the optional condition's `$else` branch. These forms and
+the diagnostic are checked by `custom_flag_diagnostic_test.v` under `vlib/v/skills/`.
 
 ```v ignore
 // Enabled by: v -d my_feature

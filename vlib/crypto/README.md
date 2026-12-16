@@ -57,7 +57,7 @@ RSA modulus. `crypto.rand.safe_prime(bits)` additionally requires `(p - 1) / 2` 
 and is considerably slower. Both functions use the operating system's cryptographically
 secure random source and can return an error.
 
-```v
+```v norun
 import crypto.rand
 
 fn main() {
@@ -79,6 +79,21 @@ fn main() {
 	expected := [u8(1), 2, 3]
 	actual := [u8(1), 2, 3]
 	assert subtle.constant_time_compare(expected, actual) == 1
+}
+```
+
+### Wiping secrets
+
+Use `subtle.secure_zero` to wipe a secret once you are done with it.
+The C compiler cannot optimize these writes away:
+
+```v
+import crypto.subtle
+
+fn main() {
+	mut key := [u8(1), 2, 3]
+	subtle.secure_zero(mut key)
+	assert key == [u8(0), 0, 0]
 }
 ```
 

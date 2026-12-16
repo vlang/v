@@ -1332,8 +1332,8 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, mode
 		}
 		// Only HTML text lines reach here (simple/js/css states are emitted and continue
 		// above). `%key` / `%raw key` is veb's translation shorthand; `$html` has no
-		// translation hook, so expand it only in `.veb` mode.
-		line_to_render := if mode == .veb {
+		// translation hook. Preserve expansion for both legacy template modes.
+		line_to_render := if mode != .html {
 			expand_veb_tr_shorthand(line, p.veb_context_name())
 		} else {
 			line
@@ -1446,7 +1446,7 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 		}
 		args_span_end = args_end
 		if args_end > args_start {
-			args_src = p.s.src[args_start..args_end].trim_space()
+			args_src = p.s.src[args_start..args_end]
 		}
 	}
 	for p.tok != .rpar && p.tok != .eof && p.tok != .semicolon {
@@ -1518,7 +1518,7 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 	// untyped behavior and do not consume `@params`.
 	if mode == .html {
 		params := template_params(path)
-		if args_src.len > 0 && params.text.len == 0 {
+		if params.text.len == 0 && args_src.trim_space().len > 0 {
 			message := '`\$html` template "${arg}" has no `@params`; extra arguments are not supported'
 			if args_span_end > args_span_start {
 				p.record_diagnostic_span(message, args_span_start, args_span_end)
@@ -1543,7 +1543,7 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 				p.a.formatter_sources[int(id)] = source
 				return id
 			}
-			return p.parse_typed_template_call(helper, path, params, args_src, call_start)
+			return p.parse_typed_template_call(helper, path, params, args_src, args_span_start + 1, call_start)
 		}
 	}
 	typ := match mode {
@@ -1852,7 +1852,7 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	mut controls := []TemplateControlSourceMap{cap: source_lines.len}
 	mut has_control := []bool{cap: source_lines.len}
 	for source_line in source_lines {
-		mut expanded_template_line := if mode == .veb {
+		mut expanded_template_line := if mode != .html {
 			expand_veb_tr_shorthand(source_line.text, context_name)
 		} else {
 			source_line.text

@@ -16,7 +16,8 @@ Other less frequently used commands supported by V include:
 
   build-vbinaries  Test if V can be built with different configuration.
 
-  check-md         Check that V examples in markdown files are formatted and can compile.
+  check-md         Check that V examples in markdown files are formatted and can compile,
+                   and that the examples with an `assert` pass when they are run.
 
   clean            Remove the executables that a default V build leaves behind.
 
@@ -62,11 +63,6 @@ Other less frequently used commands supported by V include:
                    the tool modules of the project and the global module folders.
 
   translate        Translate C code to V.
-
-  tracev           Produce a tracing version of the v compiler.
-                   Use `tracev yourfile.v` when the compiler panics.
-                   NB: `tracev` is much slower and more verbose than ordinary `v`
-
 
   test-all         Run most checks, that the CI does locally.
                    It may take over 2 minutes, and it needs internet connectivity too,

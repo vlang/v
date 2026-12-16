@@ -629,7 +629,7 @@ fn split_template_params(params string) []string {
 fn template_param_names(params string) []string {
 	mut names := []string{}
 	for part in split_template_params(params) {
-		tokens := part.split(' ').filter(it.len > 0)
+		tokens := part.fields()
 		if tokens.len == 0 {
 			continue
 		}
@@ -706,18 +706,33 @@ fn (mut p Parser) ensure_typed_template(alias string, path string, params Templa
 	return fn_name
 }
 
-fn (mut p Parser) parse_typed_template_call(helper string, path string, params TemplateParams, args_src string, call_start int) flat.NodeId {
-	fn_name := p.ensure_typed_template(helper, path, params, p.span_to(call_start))
-	call_src := '${fn_name}(${args_src})'
-	tmpl := flat.Node{
-		value: path
-		pos:   p.span_to(call_start)
+fn (mut p Parser) parse_typed_template_call(helper string, path string, params TemplateParams, args_src string, args_start int, call_start int) flat.NodeId {
+	call_pos := p.span_to(call_start)
+	fn_name := p.ensure_typed_template(helper, path, params, call_pos)
+	saved := p.save_template_parser_state()
+	_, _, first_node, first_diagnostic := p.begin_generated_source('${fn_name}(${args_src})',
+		'<veb-template>', call_pos)
+	id := p.expr(.lowest)
+	p.restore_template_parser_state(saved)
+	// The checker reads a struct literal's type from its source span. Translate the
+	// verbatim argument offsets back to V source, keeping call diagnostics on $html.
+	delta := args_start - fn_name.len - 1
+	for i in first_node .. p.a.nodes.len {
+		node := p.a.nodes[i]
+		pos := if node.kind == .struct_init && node.pos.offset > fn_name.len {
+			token.new_span(call_pos.id, node.pos.offset + delta, node.pos.end + delta)
+		} else {
+			call_pos
+		}
+		p.a.nodes[i] = flat.Node{
+			...node
+			pos: pos
+		}
 	}
-	if node := p.parse_veb_template_replacement_expr(call_src, tmpl, []TemplateSourceLine{},
-		.html, helper) {
-		return node
+	for i in first_diagnostic .. p.diagnostics.len {
+		p.diagnostics[i] = p.template_call_site_diagnostic(p.diagnostics[i], call_pos)
 	}
-	return p.add_val_id(5, '')
+	return id
 }
 
 // template_user_call_site follows `template_call_sites` until the position names a real

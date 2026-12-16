@@ -19,3 +19,8 @@ fn test_typed_template_is_emitted_once_per_file() {
 	assert a.trim_space() == '<h1>a</h1><p>1</p>'
 	assert b.trim_space() == '<h1>b</h1><p>2</p>'
 }
+
+fn test_typed_html_param_with_tab_separator() {
+	out := $html('tmpl_html/params_tab.html', '<x>')
+	assert out.trim_space() == '<h1>&lt;x&gt;</h1>'
+}

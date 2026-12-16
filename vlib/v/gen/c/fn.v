@@ -790,6 +790,7 @@ fn (mut g FlatGen) c_main_declaration(force_main_console bool) string {
 }
 
 fn (mut g FlatGen) gen_synthetic_main_after_fns() {
+	g.gen_startup_entry()
 	if g.suppress_main {
 		if g.needs_no_main_runtime_init_caller() {
 			g.gen_no_main_runtime_init_caller()
@@ -1012,8 +1013,37 @@ fn (mut g FlatGen) gen_shared_runtime_callers() {
 	if g.coverage_dir.len > 0 {
 		g.writeln('\tv3_write_coverage_stats();')
 	}
+	if g.target.os == 'windows' {
+		// FlsFree invokes the destructors while their code still belongs to this image.
+		g.writeln('#if defined(__TINYC__)')
+		g.writeln('\t_v_tinyc_windows_thread_local_cleanup();')
+		g.writeln('#endif')
+	}
 	g.writeln('}')
 	g.writeln('')
+	if g.target.os == 'windows' && !g.has_exported_dll_main() {
+		g.writeln('BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {')
+		g.writeln('\t(void)instance;')
+		g.writeln('\tif (reason == DLL_PROCESS_ATTACH) {')
+		g.writeln('\t\t_vinit_caller();')
+		g.writeln('\t} else if (reason == DLL_PROCESS_DETACH && reserved == NULL) {')
+		// At process termination, other threads have already gone away and the
+		// image stays mapped. Run teardown only for an explicit FreeLibrary.
+		g.writeln('\t\t_vcleanup_caller();')
+		g.writeln('\t}')
+		g.writeln('\treturn TRUE;')
+		g.writeln('}')
+		g.writeln('')
+	}
+}
+
+fn (g &FlatGen) has_exported_dll_main() bool {
+	for _, name in g.a.export_fn_names {
+		if name == 'DllMain' {
+			return true
+		}
+	}
+	return false
 }
 
 fn (g &FlatGen) has_entry_main() bool {
@@ -1212,6 +1242,11 @@ fn (mut g FlatGen) should_emit_fn_node_in_module_known(node flat.Node, node_inde
 	// `array.pointers` is emitted as an intrinsic at call sites; the raw
 	// builtin body has an erased `array` receiver and generates invalid C.
 	if module_name == 'builtin' && node.value == 'array.pointers' {
+		return false
+	}
+	// The concrete error types are program-specific, including with cached builtins.
+	// Emit IError.free beside the interface dispatchers instead of its erased body.
+	if module_name == 'builtin' && node.value == 'IError.free' {
 		return false
 	}
 	// Concrete drop_owned calls are emitted as ownership intrinsics at every call
@@ -2750,6 +2785,17 @@ fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
 	return []string{}
 }
 
+// fn_decl_section_c_attribute returns the `section("...")` C attribute of a
+// function, used by ISRs and vector tables that the linker must place at a
+// fixed address. MSVC has no equivalent, so it gets nothing.
+fn (g &FlatGen) fn_decl_section_c_attribute(node_id flat.NodeId) ?string {
+	if int(node_id) < 0 || g.ccompiler == 'msvc' {
+		return none
+	}
+	section := cgen_decl_attr_arg(g.fn_decl_attributes(node_id), 'section') or { return none }
+	return 'section("${c_escape(section)}")'
+}
+
 // GCC requires function definition attributes to precede the declarator.
 fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 	if int(node_id) < 0 || g.ccompiler == 'msvc' {
@@ -2763,6 +2809,9 @@ fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 			'_destructor' { c_attrs << 'destructor' }
 			else {}
 		}
+	}
+	if section := g.fn_decl_section_c_attribute(node_id) {
+		c_attrs << section
 	}
 	if c_attrs.len == 0 {
 		return ''
@@ -2798,17 +2847,18 @@ fn (g &FlatGen) fn_decl_noreturn_prefix(node_id flat.NodeId) string {
 	return ''
 }
 
-// A `@[_naked]` body is the whole function: the compiler must not wrap it in a
-// prologue and epilogue, or the hand-written `ret` returns through a frame it
-// never set up. Keep it separate from fn_decl_c_attribute so body generation
-// can detect naked functions. MSVC is left out: its `__declspec(naked)` is
-// x86-only, and it has no inline assembly for the body to begin with.
+// A `@[naked]` (or the older `@[_naked]`) body is the whole function: the
+// compiler must not wrap it in a prologue and epilogue, or the hand-written
+// `ret` returns through a frame it never set up. Keep it separate from
+// fn_decl_c_attribute so body generation can detect naked functions. MSVC is
+// left out: its `__declspec(naked)` is x86-only, and it has no inline assembly
+// for the body to begin with.
 fn (g &FlatGen) fn_decl_naked_prefix(node_id flat.NodeId) string {
 	if g.ccompiler == 'msvc' {
 		return ''
 	}
 	for raw_attr in g.fn_decl_attributes(node_id) {
-		if cgen_attr_name_view(raw_attr) == '_naked' {
+		if cgen_attr_name_view(raw_attr) in ['naked', '_naked'] {
 			return '__attribute__((naked)) '
 		}
 	}
@@ -7047,6 +7097,12 @@ fn (mut g FlatGen) gen_test_file_suite_hook(c_name string) {
 	}
 }
 
+// test_error_printf_args supplies the C int precision and pointer for %.*s.
+// A negative precision is ignored, so cap long messages before narrowing.
+fn test_error_printf_args(message string) string {
+	return '${message}.len > 2147483647 ? 2147483647 : (int)${message}.len, (char*)${message}.str'
+}
+
 fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 	if test_fn.ret is types.OptionType || test_fn.ret is types.ResultType {
 		ct := g.optional_type_name(test_fn.ret)
@@ -7060,7 +7116,7 @@ fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 			g.interface_str_lit('none')
 		}
 		g.writeln('string __test_err_msg_${idx} = ${message};')
-		g.writeln('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(test_fn.failure_file)}", ${test_fn.failure_line}, "${c_escape(test_fn.name)}", __test_err_msg_${idx}.len, __test_err_msg_${idx}.str);')
+		g.writeln('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(test_fn.failure_file)}", ${test_fn.failure_line}, "${c_escape(test_fn.name)}", ${test_error_printf_args('__test_err_msg_${idx}')});')
 		g.writeln('__test_failures++;')
 		g.indent--
 		g.writeln('}')
@@ -7528,6 +7584,77 @@ fn (mut g FlatGen) gen_all_defers_range(start int, end int) {
 // gen_defers_from emits defers from output for c.
 fn (mut g FlatGen) gen_defers_from(start int) {
 	g.gen_defers_range(start, g.defers.len)
+}
+
+// gen_block_expr_value_then_defers ends a GNU statement expression whose block registered
+// defers from `defer_start`: it computes the value into a temporary, runs the defers, then
+// yields the temporary, so a defer can neither drop the value nor run before it. A fixed
+// array can be neither initialised from another array nor yielded by value, so it is
+// copied into the one member of a struct temporary; the caller then writes the returned
+// suffix (`.v`) after the closing `})` to read that member. A value whose type has no C
+// spelling cannot be held, so it is an error, returned before anything is written.
+fn (mut g FlatGen) gen_block_expr_value_then_defers(value_id flat.NodeId, defer_start int) !string {
+	if none_id := g.block_expr_none_value(value_id) {
+		// A `none` reads nothing and has no effect, so the defers may run before it. Its own
+		// type is the generic Option, not the one the context writes it as (`(?int, int)`
+		// writes `__v_option_i64`), so it gets no temporary. A nested block ending in `none`
+		// is run for its statements and defers first.
+		if none_id != value_id {
+			g.gen_expr(value_id)
+			g.writeln(';')
+		}
+		g.gen_defers_from(defer_start)
+		g.gen_expr(none_id)
+		return ''
+	}
+	value_type := g.usable_expr_type(value_id)
+	c_type := g.value_c_type(value_type)
+	if c_type == 'void' {
+		g.gen_expr(value_id)
+		g.writeln(';')
+		g.gen_defers_from(defer_start)
+		return ''
+	}
+	if c_type.len == 0 {
+		return error('no C type for the value of a block expression with a defer in ${g.cur_fn_name} (${g.cur_fn_source_file})')
+	}
+	if fixed := array_fixed_type(*value_type) {
+		holder := g.tmp_name()
+		g.write('struct { ${c_type} v; } ${holder}; memcpy(${holder}.v, ')
+		g.gen_fixed_array_copy_source(value_id, types.Type(fixed))
+		g.writeln(', sizeof(${holder}.v));')
+		g.gen_defers_from(defer_start)
+		g.write(holder)
+		return '.v'
+	}
+	tmp := g.tmp_name()
+	g.write('${c_type} ${tmp} = ')
+	g.gen_expr(value_id)
+	g.writeln(';')
+	g.gen_defers_from(defer_start)
+	g.write(tmp)
+	return ''
+}
+
+// block_expr_none_value returns the `none` that `id` yields, when `id` is a `none` or a
+// block whose last value is one, directly or through nested blocks.
+fn (g &FlatGen) block_expr_none_value(id flat.NodeId) ?flat.NodeId {
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return none
+	}
+	node := g.a.nodes[int(id)]
+	if node.kind == .none_expr {
+		return id
+	}
+	if node.kind != .block || node.children_count == 0 {
+		return none
+	}
+	last_id := g.a.child(&node, node.children_count - 1)
+	last := g.a.nodes[int(last_id)]
+	if last.kind == .expr_stmt && last.children_count == 1 {
+		return g.block_expr_none_value(g.a.child(&last, 0))
+	}
+	return g.block_expr_none_value(last_id)
 }
 
 fn (mut g FlatGen) gen_defers_range(start int, end int) {
@@ -8359,6 +8486,15 @@ fn (mut g FlatGen) c_call_is_int_out_arg(arg_id flat.NodeId, arg_idx int, param_
 
 fn c_type_is_pointer_to_platform_int(t &types.Type) bool {
 	if t is types.Pointer {
+		// Only V's own platform `int` (not a C typedef alias such as
+		// C.ptrdiff_t / C.intptr_t / C.ssize_t / C.SQLLEN, which are pointer-
+		// width on the C side) needs the 4-byte int-out copy. An alias to int
+		// (e.g. `type C.x = C.ptrdiff_t`) keeps its C width, so passing its
+		// address directly is correct; wrapping it in a C `int` truncates the
+		// value and can corrupt memory (see issue #31429).
+		if t.base_type is types.Alias {
+			return false
+		}
 		base := unalias_type(t.base_type)
 		if base is types.Primitive {
 			return base.size == 0 && base.props.has(.integer) && !base.props.has(.unsigned)
@@ -18009,6 +18145,12 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 				g.write(g.exported_symbol_attribute())
 			}
 		}
+		// Keep the prototype consistent with the definition for firmware
+		// attributes; both are valid on a C declaration.
+		g.write(g.fn_decl_naked_prefix(item.node_id))
+		if section := g.fn_decl_section_c_attribute(item.node_id) {
+			g.write('__attribute__((${section})) ')
+		}
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
 		g.write_macro_safe_v_function_name(qfn)
@@ -19771,6 +19913,7 @@ const c_winapi_extern_symbols = {
 	'DeleteFiber':                     true
 	'DeleteFileW':                     true
 	'DestroyWindow':                   true
+	'DeviceIoControl':                 true
 	'DisconnectNamedPipe':             true
 	'EmptyClipboard':                  true
 	'ExitProcess':                     true
@@ -19797,6 +19940,7 @@ const c_winapi_extern_symbols = {
 	'GetComputerNameW':                true
 	'GetConsoleMode':                  true
 	'GetConsoleScreenBufferInfo':      true
+	'GetConsoleTitleW':                true
 	'GetCurrentDirectoryW':            true
 	'GetCurrentProcess':               true
 	'GetCurrentProcessId':             true
@@ -21267,6 +21411,9 @@ fn (mut g FlatGen) fn_ptr_type_key(typ types.FnType) string {
 // fn_ptr_signature_type normalizes fixed arrays and nested callbacks while preserving pointer depth.
 fn (mut g FlatGen) fn_ptr_signature_type(typ types.Type) ?string {
 	if slot_type := g.sum_pointer_slot_c_type(typ) { return slot_type }
+	// Function definitions already use this for backed enums; fn-pointer typedefs must
+	// use it too, or a u64 enum is spelled `int` and loses every bit above 32.
+	if wide_ct := g.wide_enum_signature_c_type(typ) { return wide_ct }
 	if typ is types.OptionType || typ is types.ResultType {
 		return g.optional_type_name(typ)
 	}
