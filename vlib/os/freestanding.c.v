@@ -19,7 +19,7 @@ $if freestanding || syscalls {
 	fn fsys_read_file(path string) ![]u8 {
 		fd, e := bf_openat(path.str, u64(o_rdonly), u64(0))
 		if e != 0 {
-			return error_with_code('read_file failed: errno ${e}', e)
+			return error_with_code('read_file failed: ${posix_get_error_msg(e)}', e)
 		}
 		defer {
 			bf_close(fd)
@@ -34,7 +34,7 @@ $if freestanding || syscalls {
 			}
 			if re != 0 {
 				unsafe { data.free() }
-				return error_with_code('read_file failed: errno ${re}', re)
+				return error_with_code('read_file failed: ${posix_get_error_msg(re)}', re)
 			}
 			if nr == 0 {
 				break
@@ -51,7 +51,7 @@ $if freestanding || syscalls {
 		// As with create(), the kernel applies the process umask to new files.
 		fd, e := bf_openat(path.str, u64(o_wronly | o_create | o_trunc), u64(0o666))
 		if e != 0 {
-			return error_with_code('write_file failed: errno ${e}', e)
+			return error_with_code('write_file failed: ${posix_get_error_msg(e)}', e)
 		}
 		defer {
 			bf_close(fd)
@@ -64,7 +64,7 @@ $if freestanding || syscalls {
 				continue
 			}
 			if we != 0 {
-				return error_with_code('write_file failed: errno ${we}', we)
+				return error_with_code('write_file failed: ${posix_get_error_msg(we)}', we)
 			}
 			if nw == 0 {
 				return error_with_code('write_file failed: 0 bytes written', 0)
@@ -80,14 +80,14 @@ $if freestanding || syscalls {
 	fn fsys_ls(path string) ![]string {
 		fd, e := bf_openat_dir(path.str)
 		if e != 0 {
-			return error_with_code('ls() couldnt open dir "${path}": errno ${e}', e)
+			return error_with_code('ls() couldnt open dir "${path}": ${posix_get_error_msg(e)}', e)
 		}
 		defer {
 			bf_close(fd)
 		}
 		bf_entries, e2 := bf_readdir(fd)
 		if e2 != 0 {
-			return error_with_code('ls() failed: errno ${e2}', e2)
+			return error_with_code('ls() failed: ${posix_get_error_msg(e2)}', e2)
 		}
 		return bf_entries
 	}

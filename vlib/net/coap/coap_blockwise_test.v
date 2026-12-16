@@ -233,3 +233,89 @@ fn test_block2_out_of_range_rejected() ! {
 	resp := exchange_on(mut conn, request, time.second, 2, true)!
 	assert resp.code == code_bad_option
 }
+
+fn test_block2_payload_must_fit_advertised_range() {
+	assert !valid_block_payload(Block{ more: true, szx: 1 }, 31)
+	assert valid_block_payload(Block{ more: true, szx: 1 }, 32)
+	assert !valid_block_payload(Block{ szx: 1 }, 33)
+	assert valid_block_payload(Block{ szx: 1 }, 4)
+}
+
+fn test_server_rejects_invalid_block_ranges() ! {
+	mut server := new_server('127.0.0.1:0', block_handler)!
+	defer { server.stop() }
+	addr := server.local_addr()!
+	mut options := uri_path_options('/echo')
+	options << Block{ more: true }.option(opt_block1)
+	short := server.process(Message{
+		code:    code_post
+		options: options
+		payload: [u8(1)]
+	}, addr)
+	assert short.code == code_bad_option
+	assert server.block1.len == 0
+	for option in [Block{ num: 1 }.option(opt_block2),
+		Option{ number: opt_block2, value: [u8(0), 0, 0, 0] }] {
+		mut query := uri_path_options('/echo')
+		query << option
+		reply := server.process(Message{ code: code_post, options: query }, addr)
+		assert reply.code == code_bad_option
+	}
+}
+
+fn test_block2_followups_do_not_repeat_writes_or_mix_methods() ! {
+	mut server := new_server('127.0.0.1:0', block_handler)!
+	defer { server.stop() }
+	addr := server.local_addr()!
+	mut req := Message{
+		code:    code_post
+		options: uri_path_options('/large')
+		token:   [u8(8)]
+	}
+	assert server.process(req, addr).code == code_content
+	req.set_option(Block{ num: 1, szx: 6 }.option(opt_block2))
+	assert server.process(req, addr).payload == large_body()[1024..2048]
+	req.code = code_put
+	assert server.process(req, addr).code == code_bad_option
+	server.block2.clear()
+	req.code = code_post
+	assert server.process(req, addr).code == code_bad_option
+	req.code = code_get
+	assert server.process(req, addr).payload == large_body()[1024..2048]
+}
+
+fn test_block1_rejects_unmatched_continue() ! {
+	mut socket := net.listen_udp('127.0.0.1:0')!
+	mut client := new_client(socket.sock.address()!.str(), timeout: time.second, max_retransmit: 0)!
+	defer {
+		client.close() or {}
+		socket.close() or {}
+	}
+	for path in ['/missing', '/wrong_number', '/wrong_size', '/no_more'] {
+		t := spawn send_invalid_continue(mut socket)
+		if _ := client.request(code_post, path, payload: []u8{len: 17}, block_size: 16) {
+			assert false
+		} else {
+			assert err.msg() == err_block_mismatch.msg(), path
+		}
+		t.wait()!
+	}
+}
+
+fn send_invalid_continue(mut socket net.UdpConn) ! {
+	mut buf := []u8{len: 1500}
+	n, addr := socket.read(mut buf)!
+	request := decode(buf[..n])!
+	mut reply := response(code_continue, []u8{}, none)
+	match request.uri_path() {
+		'/wrong_number' { reply.set_option(Block{ num: 1, more: true }.option(opt_block1)) }
+		'/wrong_size' { reply.set_option(Block{ szx: 1, more: true }.option(opt_block1)) }
+		'/no_more' { reply.set_option(Block{}.option(opt_block1)) }
+		else {}
+	}
+	reply.msg_type = .ack
+	reply.message_id = request.message_id
+	reply.token = request.token
+	body := reply.encode()!
+	socket.write_to(addr, body)!
+}

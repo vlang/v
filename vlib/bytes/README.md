@@ -24,6 +24,8 @@ assert bytes.replace([u8(1), 2], []u8{}, [u8(0)], -1) == [u8(0), 1, 0, 2, 0]
   replaces every match, zero replaces none, and a positive `n` limits the replacements.
 - `split(s, [])` returns individual bytes. Splitting empty input with an empty
   separator returns no parts. With a nonempty separator, it returns one empty part.
+- `split_after` includes each separator in the preceding part and omits the trailing
+  empty part. An empty separator returns one copy of the whole input.
 - `split_n` returns no parts for `n == 0` and all parts for `n < 0`. For positive `n`,
   it returns at most `n` parts and keeps the unsplit remainder in the last part.
 - `repeat` returns an empty array for a nonpositive count or empty input.

@@ -2,7 +2,10 @@ import net
 import net.http
 import time
 
-struct StreamingHandler {}
+struct StreamingHandler {
+	first_sent chan bool = chan bool{cap: 1}
+	resume     chan bool = chan bool{cap: 1}
+}
 
 fn (h StreamingHandler) handle(req http.Request) http.Response {
 	if req.url == '/plain' {
@@ -23,14 +26,23 @@ fn (h StreamingHandler) handle(req http.Request) http.Response {
 	return http.Response{
 		status_code: 200
 		header:      header
-		stream:      fn (mut writer http.StreamWriter) ! {
+		stream:      fn [h] (mut writer http.StreamWriter) ! {
 			writer.write_event(http.SSEEvent{ event: 'first', data: 'one' })!
-			// Held open: another connection is answered meanwhile.
-			time.sleep(300 * time.millisecond)
+			// Keep the stream open until the other connection has been answered.
+			h.first_sent <- true
+			select {
+				_ := <-h.resume {
+				}
+				2 * time.second {
+					return error('stream was not released')
+				}
+			}
 			writer.write_event(http.SSEEvent{ event: 'second', data: 'two\nlines' })!
 		}
 	}
 }
+
+const answer_limit = time.second
 
 fn read_all(mut conn net.TcpConn) string {
 	mut all := []u8{}
@@ -45,20 +57,29 @@ fn read_all(mut conn net.TcpConn) string {
 	return all.bytestr()
 }
 
-fn start_server() !(&http.Server, thread, string) {
+fn start_server(handler StreamingHandler) !(&http.Server, thread, string) {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	address := listener.addr()!.str()
+	ready := chan bool{cap: 1}
 	mut server := &http.Server{
 		addr:                 address
 		listener:             listener
-		handler:              StreamingHandler{}
+		handler:              handler
 		worker_num:           2
 		accept_timeout:       100 * time.millisecond
 		show_startup_message: false
+		on_running:           fn [ready] (mut server http.Server) {
+			ready <- true
+		}
 	}
 	serving := spawn server.listen_and_serve()
-	for server.status() != .running {
-		time.sleep(10 * time.millisecond)
+	select {
+		_ := <-ready {
+		}
+		5 * time.second {
+			server.close()
+			return error('streaming test server did not start')
+		}
 	}
 	return server, serving, address
 }
@@ -74,18 +95,29 @@ fn request(address string, raw string) !string {
 }
 
 fn test_a_handler_streams_its_body_on_its_connection() {
-	mut server, serving, address := start_server()!
+	handler := StreamingHandler{}
+	mut server, serving, address := start_server(handler)!
 	defer {
-		server.stop()
+		server.close()
 		serving.wait()
 	}
 	mut conn := net.dial_tcp(address)!
+	defer { conn.close() or {} }
 	conn.set_read_timeout(5 * time.second)
 	conn.write_string('GET /events HTTP/1.1\r\nHost: test\r\n\r\n')!
+	select {
+		_ := <-handler.first_sent {
+		}
+		5 * time.second {
+			assert false, 'stream did not send its first event'
+			return
+		}
+	}
 	started := time.new_stopwatch()
 	plain := http.get('http://${address}/plain')!
 	assert plain.body == 'plain'
-	assert started.elapsed() < 250 * time.millisecond, 'another connection was answered while the stream was open'
+	assert started.elapsed() < answer_limit, 'another connection was answered while the stream was open'
+	handler.resume <- true
 	text := read_all(mut conn)
 	head := text.all_before('\r\n\r\n').to_lower()
 	body := text.all_after('\r\n\r\n')
@@ -97,14 +129,14 @@ fn test_a_handler_streams_its_body_on_its_connection() {
 }
 
 fn test_a_response_without_a_body_is_its_head_alone() {
-	mut server, serving, address := start_server()!
+	mut server, serving, address := start_server(StreamingHandler{})!
 	defer {
-		server.stop()
+		server.close()
 		serving.wait()
 	}
 	started := time.new_stopwatch()
 	head_text := request(address, 'HEAD /events HTTP/1.1\r\nHost: test\r\n\r\n')!
-	assert started.elapsed() < 250 * time.millisecond, 'HEAD started the stream'
+	assert started.elapsed() < answer_limit, 'HEAD started the stream'
 	head := head_text.all_before('\r\n\r\n').to_lower()
 	assert head.starts_with('http/1.1 200 ok')
 	assert head.contains('content-type: text/event-stream')

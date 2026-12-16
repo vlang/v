@@ -45,7 +45,8 @@ server.serve()!
 The server answers confirmable requests with a piggybacked ACK, deduplicates
 retransmissions, and caches responses. The client retransmits confirmable
 requests with exponential backoff and accepts both piggybacked and separate
-responses.
+responses. It matches empty ACKs and resets by peer and message ID, and matches
+responses by peer and token.
 
 ## Block-wise transfer
 
@@ -65,7 +66,11 @@ The server reassembles Block1 uploads per peer and token and slices a
 handler's response into Block2 blocks when it exceeds `ServerOptions.block_size`
 (default 1024). `coap.Block` is the option value itself: `encode()` packs it
 into a u32, `decode(value)` unpacks it, and `size()` returns the block size
-(16..1024 bytes).
+(16..1024 bytes). The server rejects short non-final upload blocks, oversized
+block options and requests past the end of a representation. A non-GET
+follow-up requires a cached response for the same method. The server rejects
+it after eviction to avoid repeating a write. A 2.31 Continue response must
+acknowledge the same Block1 number and size with the more flag set.
 
 ## Observe
 

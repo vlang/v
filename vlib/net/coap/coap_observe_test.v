@@ -65,6 +65,16 @@ fn test_observe_notifications_and_cancel() ! {
 	assert first.payload == '22.0'
 	assert second.payload == '23.0'
 	assert second.seq > first.seq
+	large := 'x'.repeat(2048)
+	assert ts.server.notify('/temp', large.bytes(), none)! == 1
+	select {
+		third := <-notifications {
+			assert third.payload == large
+		}
+		2 * time.second {
+			assert false, 'missing notification'
+		}
+	}
 	handle.cancel()!
 	assert ts.server.observer_count('/temp') == 0
 	assert ts.server.notify('/temp', '24.0'.bytes(), none)! == 0

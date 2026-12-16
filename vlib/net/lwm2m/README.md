@@ -13,10 +13,7 @@ The client connects to an **already-provisioned server**:
 - no bootstrap interface: the server address is configured directly,
 - no DTLS or OSCORE: the traffic is plain CoAP over UDP.
 
-The module depends on `net.coap` (block-wise transfer and observe included),
-added by PR [#33679](https://github.com/vlang/v/pull/33679) and its extension
-[#33795](https://github.com/vlang/v/pull/33795). It is not on master without
-them.
+The module uses `net.coap` for block-wise transfers and observations.
 
 ## Example
 
@@ -68,7 +65,7 @@ fn main() {
 - `ObjectTree` addresses them by path. `find('/3/0/0')` returns a value,
   `set('/3/0/0', value)` replaces it, `has(path)` tests a path, `to_tlv(path)`
   and `apply_tlv(path, data)` convert object, instance or resource subtrees to
-  and from TLV.
+  and from TLV. If any entry is invalid, the entire tree remains unchanged.
 
 ## TLV codec
 

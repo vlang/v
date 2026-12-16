@@ -1,7 +1,7 @@
 import os
 import v.cmdexec
 
-const runtime_panic_program = r'import os
+const runtime_panic_program = r'module main
 
 fn inner(x int) int {
 	if x > 2 {
@@ -20,6 +20,37 @@ fn divide(a int, b int) int {
 
 fn modulo(a int, b int) int {
 	return a % b
+}
+
+fn compound(divisor int, remainder bool) int {
+	mut value := 3
+	if remainder {
+		value %= divisor
+	} else {
+		value /= divisor
+	}
+	return value
+}
+
+fn array_compound(divisor i64, remainder bool) i64 {
+	mut values := [min_i64]
+	if remainder {
+		values[0] %= divisor
+	} else {
+		values[0] /= divisor
+	}
+	return values[0]
+}
+
+@[direct_array_access]
+fn direct_array_compound(divisor i64, remainder bool) i64 {
+	mut values := [min_i64]
+	if remainder {
+		values[0] %= divisor
+	} else {
+		values[0] /= divisor
+	}
+	return values[0]
 }
 
 fn backtrace_then_panic() {
@@ -55,14 +86,21 @@ fn check_scalar_array(mode string) {
 }
 
 fn main() {
-	if os.args.len == 1 {
+	args := arguments()
+	if args.len == 1 {
 		println(middle(2))
 		return
 	}
-	mode := os.args[1]
+	mode := args[1]
 	match mode {
 		"divide" { println(divide(1, 0)) }
 		"modulo" { println(modulo(3, 0)) }
+		"divide_assign" { println(compound(0, false)) }
+		"modulo_assign" { println(compound(0, true)) }
+		"array_divide" { println(array_compound(0, false)) }
+		"array_modulo" { println(array_compound(0, true)) }
+		"direct_array_divide" { println(direct_array_compound(0, false)) }
+		"direct_array_modulo" { println(direct_array_compound(0, true)) }
 		"backtrace" { backtrace_then_panic() }
 		"show_backtrace" { show() }
 		"addr2line" {
@@ -88,9 +126,15 @@ fn test_runtime_panics_and_backtraces() ! {
 		'VCOLORS': 'never'
 	}
 	messages := {
-		'divide':    'division by zero'
-		'modulo':    'modulo by zero'
-		'backtrace': 'after backtrace'
+		'divide':              'division by zero'
+		'modulo':              'modulo by zero'
+		'divide_assign':       'division by zero'
+		'modulo_assign':       'modulo by zero'
+		'array_divide':        'division by zero'
+		'array_modulo':        'modulo by zero'
+		'direct_array_divide': 'division by zero'
+		'direct_array_modulo': 'modulo by zero'
+		'backtrace':           'after backtrace'
 	}
 	suffix := $if windows { '.exe' } $else { '' }
 	mut build_flags := []string{}
@@ -116,7 +160,7 @@ fn test_runtime_panics_and_backtraces() ! {
 		compilation := cmdexec.run_in_merged_with_env(@VEXE, [...flags, ...build_flags, '-o', exe_path,
 			source_path], '', environment)
 		assert compilation.exit_code == 0, 'compilation failed: ${compilation.output}'
-		modes := if debug { ['divide'] } else { ['divide', 'modulo', 'backtrace'] }
+		modes := if debug { ['divide'] } else { messages.keys() }
 		for mode in modes {
 			result := cmdexec.run_in_merged_with_env(exe_path, [mode], '', environment)
 			assert result.exit_code != 0, '${mode} unexpectedly succeeded'

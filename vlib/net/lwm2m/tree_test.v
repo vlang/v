@@ -271,3 +271,36 @@ fn test_resource_write_requires_matching_id() {
 	tree.apply_tlv('/3/0/1', data)!
 	assert tree.find('/3/0/1')! as string == 'udp'
 }
+
+fn test_failed_instance_write_preserves_earlier_resources() {
+	mut tree := sample_tree()
+	data := encode_tlv([TlvEntry{
+		typ:   .resource_with_value
+		id:    0
+		value: [u8(23)]
+	}, TlvEntry{
+		typ:   .resource_with_value
+		id:    99
+		value: [u8(1)]
+	}])
+	assert apply_tlv_fails(mut tree, '/3/0', data)
+	assert value_equal(tree.find('/3/0/0')!, ResourceValue(i64(21)))
+}
+
+fn test_failed_object_write_preserves_earlier_instances() {
+	mut tree := sample_tree()
+	data := encode_tlv([TlvEntry{
+		typ:      .object_instance
+		id:       0
+		children: [TlvEntry{
+			typ:   .resource_with_value
+			id:    0
+			value: [u8(23)]
+		}]
+	}, TlvEntry{
+		typ: .object_instance
+		id:  99
+	}])
+	assert apply_tlv_fails(mut tree, '/3', data)
+	assert value_equal(tree.find('/3/0/0')!, ResourceValue(i64(21)))
+}

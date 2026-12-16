@@ -313,9 +313,15 @@ fn apply_resource_tlv(mut t ObjectTree, object_id u16, instance_id u16, entry Tl
 // Only existing objects, instances and resources are
 // written; creating instances from a server payload is not supported, because
 // the type of a new resource cannot be recovered from TLV bytes.
+// If any entry is invalid, the entire tree remains unchanged.
 pub fn (mut t ObjectTree) apply_tlv(path string, data []u8) ! {
 	ids := parse_path(path)!
 	entries := decode_tlv(data)!
+	// set replaces the arrays along the changed path. Stage those replacements
+	// separately so a later error cannot expose a partial write.
+	mut staged := ObjectTree{
+		objects: t.objects
+	}
 	match ids.len {
 		1 {
 			t.find_object(ids[0])!
@@ -325,14 +331,14 @@ pub fn (mut t ObjectTree) apply_tlv(path string, data []u8) ! {
 				}
 				t.find_instance(ids[0], entry.id)!
 				for child in entry.children {
-					apply_resource_tlv(mut t, ids[0], entry.id, child)!
+					apply_resource_tlv(mut staged, ids[0], entry.id, child)!
 				}
 			}
 		}
 		2 {
 			t.find_instance(ids[0], ids[1])!
 			for entry in entries {
-				apply_resource_tlv(mut t, ids[0], ids[1], entry)!
+				apply_resource_tlv(mut staged, ids[0], ids[1], entry)!
 			}
 		}
 		3 {
@@ -340,8 +346,9 @@ pub fn (mut t ObjectTree) apply_tlv(path string, data []u8) ! {
 			if entries.len != 1 || entries[0].id != ids[2] {
 				return err_tlv_type
 			}
-			apply_resource_tlv(mut t, ids[0], ids[1], entries[0])!
+			apply_resource_tlv(mut staged, ids[0], ids[1], entries[0])!
 		}
 		else { return err_bad_path }
 	}
+	t.objects = staged.objects
 }

@@ -42,9 +42,9 @@ pub fn (b Block) size() int {
 	return 16 << (b.szx & 0x07)
 }
 
-// is_valid reports whether the size exponent is one of the defined values.
+// is_valid reports whether the number and size exponent fit a UDP block option.
 pub fn (b Block) is_valid() bool {
-	return b.szx <= 6
+	return b.num <= 0xfffff && b.szx <= 6
 }
 
 // option encodes the block as a CoAP option with the given number
@@ -56,5 +56,8 @@ pub fn (b Block) option(number u16) Option {
 // block returns the Block1 or Block2 option of a message, if present.
 pub fn (m Message) block(number u16) ?Block {
 	opt := m.option(number) or { return none }
+	if opt.value.len > 3 {
+		return Block{ szx: 7 }
+	}
 	return Block{}.decode(option_uint(opt))
 }

@@ -128,6 +128,10 @@ jobs:
             V_CI_SOURCE_BUILD=1 V_CI_VPROD_STAGE=install sh .github/workflows/prepare_v.sh
             # V3 is the default compiler on Linux. Keep bootstrap fallback-compatible,
             # then make ordinary test compilation fail instead of silently retrying V1.
-            ./v test vlib/builtin vlib/os vlib/encoding/binary
+            # Like s390x, allow time for gc_production_test to rebuild the bundled GC
+            # with several optimization and threading settings under QEMU.
+            VTEST_RUN_TIMEOUT=3600 ./v test vlib/builtin
+            export VTEST_RUN_TIMEOUT=1800
+            ./v test vlib/os vlib/encoding/binary
             ./v test vlib/v/slow_tests/assembly
             VTEST_ONLY=closure ./v test vlib/v/tests

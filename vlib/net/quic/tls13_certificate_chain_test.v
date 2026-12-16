@@ -17,6 +17,17 @@ const chain_test_cert_pem = '-----BEGIN CERTIFICATE-----\nMIIEOTCCAyECFG64Q2g46j
 // chain_test_cert_pem above): `v test` compiles each _test.v file
 // independently, so a sibling file's const isn't visible here.
 const chain_test_p256_certificate_msg = '0b00018a000001860001813082017d30820123a003020102021445362cb8dc601b0f3ee50e3da9f2118f95871e36300a06082a8648ce3d04030230143112301006035504030c096c6f63616c686f7374301e170d3236303732303132313431375a170d3236303831393132313431375a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d030107034200047d89f3da057b835fca650463769596af45fe7a8181f834bf1604ecb286afe96bfbca9d11ea4c27d337909a09005ebbe81a01862457d7869f79c7d634f04f7566a3533051301d0603551d0e04160414e987a4681b949e0994a8aa2d76564aa9dd54f727301f0603551d23041830168014e987a4681b949e0994a8aa2d76564aa9dd54f727300f0603551d130101ff040530030101ff300a06082a8648ce3d0403020348003045022100ef425e98d88999e7f08989e14ea4a227db08a5a163e8f66f03df9df13a31dcf7022030d8e4e43d2fb2be5dd6f1a38b70a45088d177fd166759d584a0bde678f3b8ad0000'
+const chain_test_rsa_der = chain_test_pem_to_der(chain_test_cert_pem)
+const chain_test_rsa_certs = [chain_test_rsa_der]
+const chain_test_p256_certs = chain_test_p256_leaf_certs()!
+const chain_test_signature = []u8{len: 8, init: 0x11}
+const chain_test_transcript_hash = []u8{len: 32, init: 0xcd}
+
+fn chain_test_p256_leaf_certs() ![][]u8 {
+	cert_msg, _ := parse_handshake_message(hex.decode(chain_test_p256_certificate_msg)!)!
+	parsed_cert := parse_certificate(cert_msg.body)!
+	return [parsed_cert.certificate_list[0].cert_data]
+}
 
 fn chain_test_pem_to_der(pem string) []u8 {
 	body :=
@@ -32,12 +43,11 @@ fn chain_test_pem_to_der(pem string) []u8 {
 // CA:TRUE basic constraint) — proving this integration layer doesn't
 // alter that outcome by mishandling the DER bytes along the way.
 fn test_verify_server_certificate_chain_end_to_end() {
-	der := chain_test_pem_to_der(chain_test_cert_pem)
 	parsed := ParsedCertificate{
 		certificate_request_context: []u8{}
 		certificate_list:            [
 			CertificateEntry{
-				cert_data:  der
+				cert_data:  chain_test_rsa_der
 				extensions: []TlsExtension{}
 			},
 		]
@@ -85,8 +95,7 @@ fn test_verify_server_certificate_chain_rejects_malformed_der() {
 // second mbedtls_x509_crt_free call, not just "nothing crashed this
 // time"), not this test's outcome, for the actual guarantee.
 fn test_verified_certificate_chain_free_is_idempotent() {
-	der := chain_test_pem_to_der(chain_test_cert_pem)
-	real_chain := mbedtls.build_certificate_chain([der])!
+	real_chain := mbedtls.build_certificate_chain(chain_test_rsa_certs)!
 	mut vcc := &VerifiedCertificateChain{
 		chain: real_chain
 	}
@@ -107,8 +116,7 @@ fn test_verified_certificate_chain_free_is_idempotent() {
 // mbedtls_x509_crt). The guard added alongside this test checks
 // `c.chain == unsafe { nil }` before ever reaching get_leaf_public_key.
 fn test_verify_certificate_verify_signature_rejects_use_after_free() {
-	der := chain_test_pem_to_der(chain_test_cert_pem)
-	real_chain := mbedtls.build_certificate_chain([der])!
+	real_chain := mbedtls.build_certificate_chain(chain_test_rsa_certs)!
 	mut vcc := &VerifiedCertificateChain{
 		chain: real_chain
 	}
@@ -116,9 +124,9 @@ fn test_verify_certificate_verify_signature_rejects_use_after_free() {
 
 	cv := ParsedCertificateVerify{
 		algorithm: sig_scheme_rsa_pss_rsae_sha256
-		signature: []u8{len: 8, init: 0x11}
+		signature: chain_test_signature
 	}
-	vcc.verify_certificate_verify_signature(cv, .server, []u8{len: 32, init: 0xcd}) or {
+	vcc.verify_certificate_verify_signature(cv, .server, chain_test_transcript_hash) or {
 		assert err.msg().contains('freed VerifiedCertificateChain')
 		return
 	}
@@ -145,13 +153,12 @@ fn test_verify_certificate_verify_signature_rejects_use_after_free() {
 // certificate_verify_signed_content construction that feeds it, which this
 // test exercises via the reject path for all four schemes.
 fn test_verify_certificate_verify_signature_rejects_garbage() {
-	der := chain_test_pem_to_der(chain_test_cert_pem)
 	// Built directly (not via verify_server_certificate_chain), same as
 	// test_verified_certificate_chain_free_is_idempotent above: this cert
 	// isn't a CA, so the trust-validating constructor always fails for it,
 	// and trust validation is orthogonal to what this test exercises
 	// (signature verification against the leaf key).
-	real_chain := mbedtls.build_certificate_chain([der])!
+	real_chain := mbedtls.build_certificate_chain(chain_test_rsa_certs)!
 	mut vcc := &VerifiedCertificateChain{
 		chain: real_chain
 	}
@@ -179,8 +186,7 @@ fn test_verify_certificate_verify_signature_rejects_garbage() {
 // nothing stops a test (or a future caller who skips parse_certificate_verify)
 // from constructing directly with an out-of-range algorithm.
 fn test_verify_certificate_verify_signature_rejects_unknown_algorithm() {
-	der := chain_test_pem_to_der(chain_test_cert_pem)
-	real_chain := mbedtls.build_certificate_chain([der])!
+	real_chain := mbedtls.build_certificate_chain(chain_test_rsa_certs)!
 	mut vcc := &VerifiedCertificateChain{
 		chain: real_chain
 	}
@@ -190,9 +196,9 @@ fn test_verify_certificate_verify_signature_rejects_unknown_algorithm() {
 
 	cv := ParsedCertificateVerify{
 		algorithm: 0x9999
-		signature: []u8{len: 8, init: 0x11}
+		signature: chain_test_signature
 	}
-	vcc.verify_certificate_verify_signature(cv, .server, []u8{len: 32, init: 0xcd}) or {
+	vcc.verify_certificate_verify_signature(cv, .server, chain_test_transcript_hash) or {
 		assert err.msg().contains('no signature-verification dispatch')
 		return
 	}
@@ -217,19 +223,13 @@ fn test_verify_certificate_verify_signature_rejects_unknown_algorithm() {
 // own (unmodified) implementation is the practical verification available
 // here.
 fn test_check_server_cert_usage_accepts_existing_test_certs() {
-	rsa_der := chain_test_pem_to_der(chain_test_cert_pem)
-	rsa_chain := mbedtls.build_certificate_chain([rsa_der])!
+	rsa_chain := mbedtls.build_certificate_chain(chain_test_rsa_certs)!
 	defer {
 		mbedtls.free_certificate_chain(rsa_chain)
 	}
 	mbedtls.check_server_cert_usage(rsa_chain)!
 
-	cert_msg_bytes := hex.decode(chain_test_p256_certificate_msg)!
-	cert_msg, _ := parse_handshake_message(cert_msg_bytes)!
-	parsed_cert := parse_certificate(cert_msg.body)!
-	p256_chain := mbedtls.build_certificate_chain([
-		parsed_cert.certificate_list[0].cert_data,
-	])!
+	p256_chain := mbedtls.build_certificate_chain(chain_test_p256_certs)!
 	defer {
 		mbedtls.free_certificate_chain(p256_chain)
 	}
@@ -243,12 +243,7 @@ fn test_check_server_cert_usage_accepts_existing_test_certs() {
 // to sign anything with, but this is a real, independently-captured leaf
 // cert, not a synthetic one).
 fn test_public_key_curve_is_secp256r1_true() {
-	cert_msg_bytes := hex.decode(chain_test_p256_certificate_msg)!
-	cert_msg, _ := parse_handshake_message(cert_msg_bytes)!
-	parsed_cert := parse_certificate(cert_msg.body)!
-	chain := mbedtls.build_certificate_chain([
-		parsed_cert.certificate_list[0].cert_data,
-	])!
+	chain := mbedtls.build_certificate_chain(chain_test_p256_certs)!
 	defer {
 		mbedtls.free_certificate_chain(chain)
 	}
@@ -271,8 +266,7 @@ fn test_public_key_curve_is_secp256r1_true() {
 // it -- both exercise the exact same guard clause a wrong-curve EC key
 // would also hit.
 fn test_verify_certificate_verify_signature_rejects_wrong_key_type_for_ecdsa() {
-	der := chain_test_pem_to_der(chain_test_cert_pem)
-	rsa_chain := mbedtls.build_certificate_chain([der])!
+	rsa_chain := mbedtls.build_certificate_chain(chain_test_rsa_certs)!
 	rsa_pk := mbedtls.get_leaf_public_key(rsa_chain)
 	assert !mbedtls.public_key_curve_is_secp256r1(rsa_pk)
 
@@ -284,9 +278,9 @@ fn test_verify_certificate_verify_signature_rejects_wrong_key_type_for_ecdsa() {
 	}
 	cv := ParsedCertificateVerify{
 		algorithm: sig_scheme_ecdsa_secp256r1_sha256
-		signature: []u8{len: 8, init: 0x11}
+		signature: chain_test_signature
 	}
-	vcc.verify_certificate_verify_signature(cv, .server, []u8{len: 32, init: 0xcd}) or {
+	vcc.verify_certificate_verify_signature(cv, .server, chain_test_transcript_hash) or {
 		assert err.msg().contains('P-256')
 		return
 	}

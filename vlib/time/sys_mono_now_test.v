@@ -60,3 +60,12 @@ fn test_sys_mono_now_survives_a_long_running_loop() {
 	assert acc == 499999500000
 	assert elapsed >= 0
 }
+
+fn test_stopwatch_elapsed_uses_explicit_started_state() {
+	sw := StopWatch{
+		started: true
+		start:   0
+		end:     7
+	}
+	assert sw.elapsed() == 7
+}
