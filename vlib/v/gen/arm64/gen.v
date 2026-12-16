@@ -2891,8 +2891,8 @@ fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
 			g.emit32(asm_cmp_imm_w(Reg(0), 0))
 		}
 		if length != 0 { g.redirect_eq_shortcut(val_id, mismatch, false) }
-		g.emit32(asm_cset_eq(Reg(0)))
-		g.store_val(0, val_id)
+		g.emit32(asm_cset_eq(Reg(8)))
+		g.store_val(8, val_id)
 		return true
 	}
 	g.load_string_pair(a, left, 0, 2, typ)
@@ -2920,8 +2920,8 @@ fn (mut g Gen) emit_bytes_equal(val_id int, nonempty bool) {
 	} else {
 		g.compare_bytes_libc()
 	}
-	g.emit32(asm_cset_eq(Reg(0)))
-	g.store_val(0, val_id)
+	g.emit32(asm_cset_eq(Reg(8)))
+	g.store_val(8, val_id)
 }
 
 fn (mut g Gen) compare_bytes_libc() {

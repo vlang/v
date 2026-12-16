@@ -1115,9 +1115,11 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			if value.kind == .instruction && !g.is_float_type(value.typ)
 				&& (instr.op == .ret || (g.m.instrs[value.index].op in [.call, .call_indirect]
 					&& !g.call_is_inline(g.m.instrs[value.index]))) {
-				// Compute an immediate return in x0, or keep a call result there
-				// when the next instruction reads it before any argument setup.
-				g.ra_list[index].folded_home = 1
+				// Leave converted call results available to coalesce_copies so
+				// CSET and narrow extensions can write the phi register directly.
+				if instr.op != .assign || (!g.is_bool_type(value.typ) && g.narrow_int_width(value.typ) == 0) {
+					g.ra_list[index].folded_home = 1
+				}
 			}
 		}
 		if instr.op == .br || (instr.op == .select && i == 0 && g.scalar_select(instr)
