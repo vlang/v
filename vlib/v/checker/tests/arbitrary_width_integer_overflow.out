@@ -1,5 +1,5 @@
 vlib/v/checker/tests/arbitrary_width_integer_overflow.vv:4:6: error: value `16777216` overflows `u24`
-    2 | 
+    2 |
     3 | fn main() {
     4 |     _ = u24(16777216)
       |         ~~~~~~~~~~~~~
@@ -25,10 +25,24 @@ vlib/v/checker/tests/arbitrary_width_integer_overflow.vv:7:14: error: value `128
     7 |     _ = u7(1) + 128
       |                 ~~~
     8 |     take_small(128)
-    9 | }
+    9 |     _ = i1(1)
 vlib/v/checker/tests/arbitrary_width_integer_overflow.vv:8:13: error: value `128` overflows `u7`
     6 |     _ = u257(0x20000000000000000000000000000000000000000000000000000000000000000)
     7 |     _ = u7(1) + 128
     8 |     take_small(128)
       |                ~~~
-    9 | }
+    9 |     _ = i1(1)
+   10 |     _ = u65(36893488147419103232)
+vlib/v/checker/tests/arbitrary_width_integer_overflow.vv:9:6: error: value `1` overflows `i1`
+    7 |     _ = u7(1) + 128
+    8 |     take_small(128)
+    9 |     _ = i1(1)
+      |         ~~~~~
+   10 |     _ = u65(36893488147419103232)
+   11 | }
+vlib/v/checker/tests/arbitrary_width_integer_overflow.vv:10:6: error: value `36893488147419103232` overflows `u65`
+    8 |     take_small(128)
+    9 |     _ = i1(1)
+   10 |     _ = u65(36893488147419103232)
+      |         ~~~~~~~~~~~~~~~~~~~~~~~~~
+   11 | }

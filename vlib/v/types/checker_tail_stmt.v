@@ -8737,6 +8737,10 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if node.value == 'range' {
+		if base_type is ArrayFixed && base_type.is_packed {
+			tc.record_error(.cannot_index, 'cannot slice a bit-packed array', id)
+			return
+		}
 		// Slicing a string or a fixed array copies it; slicing an array shares
 		// the array's buffer.
 		if base_type is String {
@@ -11054,6 +11058,7 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 		}
 	}
 	if expected is Array {
+		if actual is ArrayFixed && actual.is_packed { return false }
 		match actual {
 			Array, ArrayFixed {
 				return tc.dynamic_array_elem_types_compatible(actual.elem_type, expected.elem_type)
@@ -11274,7 +11279,7 @@ fn (tc &TypeChecker) container_elem_layouts_differ_with_fn_scalar_abi(actual Typ
 		}
 		ArrayFixed {
 			if clean_actual is ArrayFixed {
-				return tc.container_elem_layouts_differ_with_fn_scalar_abi(clean_actual.elem_type, clean_expected.elem_type, allow_fn_scalar_abi)
+				return clean_actual.is_packed != clean_expected.is_packed || tc.container_elem_layouts_differ_with_fn_scalar_abi(clean_actual.elem_type, clean_expected.elem_type, allow_fn_scalar_abi)
 			}
 			return clean_actual is Array
 		}
@@ -11703,6 +11708,7 @@ fn is_runtime_array_type(t &Type) bool {
 
 // fixed_array_lengths_compatible supports fixed array lengths compatible handling for TypeChecker.
 fn (tc &TypeChecker) fixed_array_lengths_compatible(actual ArrayFixed, expected ArrayFixed) bool {
+	if actual.is_packed != expected.is_packed { return false }
 	if actual.len > 0 && expected.len > 0 {
 		return actual.len == expected.len
 	}

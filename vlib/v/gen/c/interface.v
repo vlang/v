@@ -2571,6 +2571,9 @@ struct InterfaceStringifyVisit {
 
 fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quote_string bool, mut stack []InterfaceStringifyVisit) ?string {
 	clean := g.interface_unaliased_type(typ)
+	if types.is_custom_integer(clean) {
+		return '${raw_integer_name(clean)}__str(${expr})'
+	}
 	if typ is types.Alias {
 		if custom := g.interface_custom_str_expr(typ.source_type_id(), typ, expr) {
 			return custom
@@ -2808,11 +2811,15 @@ fn (mut g FlatGen) interface_array_str_expr(arr types.Array, expr string, mut st
 }
 
 fn (mut g FlatGen) interface_fixed_array_str_expr(arr types.ArrayFixed, expr string, mut stack []InterfaceStringifyVisit) ?string {
-	elem_ct := g.interface_str_storage_c_type(arr.elem_type)
+	elem_ct := if arr.is_packed { 'u8' } else { g.interface_str_storage_c_type(arr.elem_type) }
 	tmp := g.interface_tmp('iface_str_fixed')
 	out := g.interface_tmp('iface_str_out')
 	idx := g.interface_tmp('iface_str_i')
-	item := '${tmp}[${idx}]'
+	item := if arr.is_packed {
+		width_pack('vbi_read_${raw_integer_name(arr.elem_type)}(${tmp}, ${idx})', arr.elem_type)
+	} else {
+		'${tmp}[${idx}]'
+	}
 	mut item_str := g.interface_implicit_str_expr(arr.elem_type, item, true, mut stack) or {
 		g.interface_str_lit('<array value>')
 	}

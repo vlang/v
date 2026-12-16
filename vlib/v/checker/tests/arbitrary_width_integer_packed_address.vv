@@ -1,6 +1,10 @@
+fn ordinary(values [8]u7) u7 { return values[0] }
+
 fn main() {
 	mut a := $packed([8]u7){}
 	a[0] = 3
 	p := &a[0]
 	println(p)
+	_ = a[0..4]
+	_ = ordinary(a)
 }

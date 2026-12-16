@@ -6287,6 +6287,9 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 	if normalized_stringify_type != clean_typ {
 		return t.wrap_string_conversion(expr, normalized_stringify_type)
 	}
+	if clean_shape.has(.bracketed) && flat.packed_element(source_type_name(clean_type_id)) != '' {
+		return t.make_call_typed('__v3_packed_array_str', [expr], flat.source_type_string)
+	}
 	if t.is_fixed_array_type(clean_type_id) {
 		if is_ref { return t.lower_ref_value_str(expr, typ_id, '&nil') }
 		array_type := array_of(fixed_array_elem_type(clean_typ))

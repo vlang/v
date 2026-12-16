@@ -162,6 +162,10 @@ fn test_compact_integer_storage_and_packed_arrays() {
 	assert a[3] == 41
 	assert a[6] == 84
 	assert a[7] == 92
+	for index, value in a {
+		assert value == a[index]
+	}
+	assert a.str() == '[1, 14, 27, 41, 53, 66, 84, 92]'
 	mut b := $packed([4]i9){}
 	b[2] = i9(-200)
 	b[1] = 100
@@ -208,4 +212,62 @@ fn test_integer_arrays_in_records_and_parameters() {
 	assert i17(-55555) >> 3 == -6945
 	assert u24(1) << 19 == 0x80000
 	assert u24(16777215).hex() == 'ffffff'
+}
+
+type Count = u24
+
+const boundary = u129(1) << 100
+
+fn optional_integer(value u24) ?u24 {
+	if value == 0 { return none }
+	return value
+}
+
+fn integer_result(value i129) !i129 {
+	if value == 0 { return error('zero') }
+	return value
+}
+
+fn increment_integer[T](a T) T { return a + T(1) }
+
+fn test_integer_alias_generic_option_result_and_conversion_boundaries() {
+	assert boundary == u129(1) << 100
+	n := Count(0xffffff)
+	assert n + 1 == 0
+	assert int(n) == 0xffffff
+	assert increment_integer(u24(0xffffff)) == 0
+	assert increment_integer(u257(0)) == 1
+	n1 := optional_integer(7) or { panic('bad') }
+	assert n1 == 7
+	n2 := integer_result(-5) or { panic(err) }
+	assert n2 == -5
+	assert u24(u65(-1)) == u24(-1)
+	assert u65(u24(-1)) == 16777215
+	assert i65(i24(-1)) == -1
+	assert i24(-123).str() == '-123'
+	assert u129(0x1ffffffffffffffffffffffffffffffff).hex() == '1ffffffffffffffffffffffffffffffff'
+}
+
+fn test_integer_stride_map_keys_and_packed_byte_boundary() {
+	mut pixels := [5]u24{}
+	pixels[1] = 0xff0000
+	pixels[2] = 0x00ff00
+	pixels[3] = 0x0000ff
+	pixels[1] += 0x010000
+	assert pixels[1] == 0
+	assert pixels[2] == u24(0x00ff00)
+	assert pixels[3] == u24(0xff)
+	assert sizeof(pixels) == 15
+	mut m := map[u24]string{}
+	m[u24(0x10000)] = 'one'
+	m[u24(0x20000)] = 'two'
+	assert m[u24(0x10000)] == 'one'
+	assert m[u24(0x20000)] == 'two'
+	mut z := $packed([16]u1){}
+	z[7] = 1
+	z[8] = 1
+	z[7] ^= 1
+	assert z[8] == 1
+	assert z[7] == 0
+	assert sizeof(z) == 2
 }

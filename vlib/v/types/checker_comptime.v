@@ -5100,6 +5100,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	actual := tc.resolve_type(child_id)
+	if actual is ArrayFixed && actual.is_packed && (target is Array || target is ArrayFixed) {
+		tc.record_error(.assignment_mismatch, 'cannot cast a bit-packed array to an ordinary array', id)
+		return
+	}
 	if actual is Void {
 		tc.record_error_at(.assignment_mismatch, 'expression does not return a value so it cannot be cast', child_id, tc.a.nodes[int(child_id)].pos)
 		return
@@ -15306,6 +15310,10 @@ fn (mut tc TypeChecker) check_for_in_mutable_container(loop flat.Node, key_id fl
 		return
 	}
 	binding_id := if tc.valid_node_id(val_id) { val_id } else { key_id }
+	if container_type is ArrayFixed && container_type.is_packed {
+		tc.record_error(.assignment_mismatch, 'cannot iterate by reference over a bit-packed array', binding_id)
+		return
+	}
 	if unalias_type(container_type) is String {
 		tc.record_error_at(.assignment_mismatch, 'string type is immutable, it cannot be changed', binding_id, tc.for_in_mut_keyword_pos(binding_id))
 		return
