@@ -352,3 +352,71 @@ fn test_struct_literal_moving_locals_into_mut_loop_binding_keeps_them() {
 	assert replacement == ['qq', 'rr']
 	assert other == ['ss', 'tt']
 }
+
+struct TaggedItem {
+mut:
+	name string
+	tags []string
+}
+
+fn first_mut_loop_binding(mut values []string) string {
+	for mut value in values {
+		return value
+	}
+	return ''
+}
+
+fn first_mut_loop_binding_name(mut items []TaggedItem) string {
+	for mut item in items {
+		return item.name
+	}
+	return ''
+}
+
+fn first_mut_loop_binding_tags(mut items []TaggedItem) []string {
+	for mut item in items {
+		return item.tags
+	}
+	return []string{}
+}
+
+fn test_returning_mut_loop_binding_or_field_copies_it() {
+	mut values := ['abc'.repeat(2), 'def'.repeat(2)]
+	first := first_mut_loop_binding(mut values)
+	values[0] = 'x'.repeat(2)
+	assert first == 'abcabc'
+	assert values == ['xx', 'defdef']
+
+	mut items := [TaggedItem{
+		name: 'n'.repeat(3)
+		tags: ['t'.repeat(2)]
+	}]
+	name := first_mut_loop_binding_name(mut items)
+	mut tags := first_mut_loop_binding_tags(mut items)
+	tags[0] = 'q'.repeat(2)
+	items[0] = TaggedItem{}
+	assert name == 'nnn'
+	assert tags == ['qq']
+	assert items.len == 1
+}
+
+fn drop_first_char_of_first(mut values []string) {
+	values[0] = values[0][1..]
+}
+
+fn drop_first_char_of_name(mut item TaggedItem) {
+	item.name = item.name[1..]
+}
+
+fn test_passing_mut_loop_binding_field_as_mut_argument_reborrows_it() {
+	mut items := [TaggedItem{
+		name: 'n'.repeat(2)
+		tags: ['t'.repeat(2)]
+	}]
+	for mut item in items {
+		drop_first_char_of_first(mut item.tags)
+		drop_first_char_of_name(mut item)
+	}
+	assert items[0].tags == ['t']
+	assert items[0].name == 'n'
+}

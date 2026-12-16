@@ -9867,6 +9867,22 @@ fn (tc &TypeChecker) ownership_projection_value_type(id flat.NodeId) Type {
 	return typ
 }
 
+// ownership_expr_reads_mut_loop_binding reports whether `id` reads a live `for mut` loop
+// binding or a field or element projected from it.
+fn (tc &TypeChecker) ownership_expr_reads_mut_loop_binding(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.nodes[int(cur)]
+		if node.kind in [.paren, .cast_expr, .expr_stmt, .selector, .index]
+			&& node.children_count > 0 {
+			cur = tc.a.child(&node, 0)
+			continue
+		}
+		return node.kind == .ident && tc.ownership_name_is_mut_loop_binding(node.value)
+	}
+	return false
+}
+
 // ownership_name_is_mut_loop_binding reports whether `name` is a live `for mut` loop
 // binding, recorded by ownership_bind_mut_for_in_var as a mutable borrow of its container
 // slot. Like a `mut` parameter, such a binding is a view of storage it does not own, so a
@@ -14179,7 +14195,10 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 		// `string`; passing `borrowed.tag` when it is an enum is a plain copy).
 		if _ := tc.ownership_borrowed_alias_source(arg_name, false) {
 			if tc.ownership_type_requires_destruction(tc.resolve_type(arg_id)) {
-				tc.ownership_reject_global_move(arg_name, arg_id, call_name, true)
+				// A `mut`/reference argument reborrows the borrowed storage; it moves nothing.
+				if expected !is Pointer {
+					tc.ownership_reject_global_move(arg_name, arg_id, call_name, true)
+				}
 				continue
 			}
 		} else {
@@ -14651,6 +14670,15 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			|| (projection_action == .clone_value && (is_string_view
 				|| (tc.autofree_mode && tc.ownership_expr_is_fixed_array_range(expr_id))
 				|| tc.ownership_expr_is_smartcast_variant_ident(tc.ownership_unwrap_expr(expr_id)))) {
+			st.mark_fn_return_owned(st.cur_fn)
+			for slot_idx in tc.ownership_return_slot_indices(expr_id, i, '') {
+				tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
+			}
+			continue
+		}
+		// A `for mut` binding borrows its container slot, so returning it (or a field
+		// of it) returns a copy, like a value read through a `mut` parameter.
+		if projection_action == .clone_value && tc.ownership_expr_reads_mut_loop_binding(expr_id) {
 			st.mark_fn_return_owned(st.cur_fn)
 			for slot_idx in tc.ownership_return_slot_indices(expr_id, i, '') {
 				tc.ownership_add_fn_return_slot(st.cur_fn, slot_idx)
