@@ -1223,7 +1223,7 @@ fn row_field_for_mapping(meta []TableField, fields []string, hydration_fields []
 
 // map_row map a row result into a struct
 fn (qb &QueryBuilder[T]) map_row(row []Primitive) !T {
-	mut instance := T{}
+	mut instance := $zero(T)
 
 	$for field in T.fields {
 		$if field.is_embed {
@@ -2366,12 +2366,7 @@ fn query_relation_one_optional_like[U](mut conn Connection, key Primitive, mode 
 		qb.relation_load_mode = mode
 		qb.include_paths = paths
 		primary := find_save_primary_field_name(qb.meta) or { return []U{} }
-		return qb.v_sql_where_primitive(primary, .eq, primitive_for_field[U](key, primary)).query() or {
-			if mode == .implicit {
-				return []U{}
-			}
-			return err
-		}
+		return qb.v_sql_where_primitive(primary, .eq, primitive_for_field[U](key, primary)).query()
 	} $else {
 		return []U{}
 	}
@@ -2917,7 +2912,7 @@ fn canonical_include_path[T](path []string) ![]string {
 	if !meta.any(it.name == relation) {
 		return error('include: field `${path[0]}` does not exist on `${table.name}`')
 	}
-	empty := T{}
+	empty := $zero(T)
 	$for field in T.fields {
 		if field.name == relation && !field.is_embed {
 			mut children := []string{}

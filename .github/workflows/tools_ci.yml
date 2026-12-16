@@ -176,6 +176,8 @@ jobs:
       # running the whole suite to completion; the remaining files
       # add no signal.
       VTEST_FAIL_FAST: '1'
+      # These shards run nested compiler builds and repository fixtures on slower toolchains.
+      VTEST_TIMEOUT: '900'
       # Use the same worker count as the dedicated Windows CI jobs.
       # The automatic memory budget selects one worker on these runners.
       VJOBS: '4'
@@ -277,6 +279,8 @@ jobs:
       # running the whole suite to completion; the remaining files
       # add no signal.
       VTEST_FAIL_FAST: '1'
+      # These shards run nested compiler builds and repository fixtures on slower toolchains.
+      VTEST_TIMEOUT: '900'
       VTEST_SELF_SHARD_INDEX: ${{ matrix.shard }}
       VTEST_SELF_SHARD_COUNT: '2'
       VTEST_SHOW_START: '1'
@@ -287,7 +291,9 @@ jobs:
       env:
         V_CI_MUSL: 1
         V_CI_UBUNTU_MUSL: 1
-        VFLAGS: -cc musl-gcc -gc none
+        # GCC 9 crashes in input.h:subspan tracking the v3_eprintf macro in
+        # toolcache_test's large C translation unit. Keep diagnostics at the call site.
+        VFLAGS: -cc musl-gcc -gc none -cflags -ftrack-macro-expansion=0
       volumes:
         - ${{github.workspace}}:/opt/vlang
     steps:
@@ -345,7 +351,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Start FreeBSD VM
-        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
           operating_system: freebsd
           version: '15.1'
@@ -416,7 +422,7 @@ jobs:
           sha256sum --check v.sha256
 
       - name: Start FreeBSD VM with ${{ matrix.cc }}
-        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
           operating_system: freebsd
           version: '15.1'
@@ -493,7 +499,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Start OpenBSD VM
-        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
           operating_system: openbsd
           version: '7.8'
@@ -567,7 +573,7 @@ jobs:
           sha256sum --check v.sha256
 
       - name: Start OpenBSD VM with ${{ matrix.cc }}
-        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
           operating_system: openbsd
           version: '7.8'

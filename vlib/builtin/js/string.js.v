@@ -1018,16 +1018,22 @@ pub fn (s string) limit(max int) string {
 	return u[0..max].string()
 }
 
-// is_title returns true if all words of the string is capitalized.
+// is_title returns true if the string has at least one word and all words are capitalized.
+// Words are separated by one or more spaces, as in the output of `title`.
 // Example: assert 'Hello V Developer'.is_title() == true
 pub fn (s string) is_title() bool {
 	words := s.split(' ')
+	mut has_word := false
 	for word in words {
+		if word == '' {
+			continue
+		}
 		if !word.is_capital() {
 			return false
 		}
+		has_word = true
 	}
-	return true
+	return has_word
 }
 
 // is_capital returns `true`, if the first character in the string `s`,

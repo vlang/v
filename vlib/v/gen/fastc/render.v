@@ -4730,6 +4730,11 @@ fn fastc_comparison_operand_is_plain_call(tokens []FastcExpressionToken) bool {
 }
 
 fn (g &Parser) render_comparison_operand(tokens []FastcExpressionToken, expected_type_source_id u32) ?string {
+	if expected_type_source_id == flat.source_type_string {
+		if reflected := g.render_typeof_name_expression(tokens) {
+			return reflected.source
+		}
+	}
 	if g.selfhost && fastc_tokens_contain_chained_index(tokens) {
 		// The operand is itself a comparison with a chained index (`a[i][j] == c`, e.g. the right
 		// side of an `&&`); render it through render_guard_comparison so the nested string/array
@@ -5981,8 +5986,13 @@ fn (g &Parser) render_slice_option_expression(tokens []FastcExpressionToken) ?Fa
 	} else {
 		g.render_membership_candidate(slice_tokens[open + 1..range_index], flat.source_type_id('int')) or { return none }
 	}
-	high := if range_index + 1 == close {
+	receiver_len := if !g.selfhost && is_string {
+		'strlen(__vf_slice_receiver ? __vf_slice_receiver : "")'
+	} else {
 		'__vf_slice_receiver.len'
+	}
+	high := if range_index + 1 == close {
+		receiver_len
 	} else {
 		g.render_membership_candidate(slice_tokens[range_index + 1..close], flat.source_type_id('int')) or { return none }
 	}
@@ -5997,7 +6007,7 @@ fn (g &Parser) render_slice_option_expression(tokens []FastcExpressionToken) ?Fa
 		'(Option){.data=__vf_slice_ok ? v_fastc_interface_box(&__vf_slice_value, sizeof(${flat.source_type_name(value_type)})) : NULL, .state=__vf_slice_ok ? 0 : 2}'
 	}
 	return FastcRenderedExpression{
-		source: '({ ${flat.source_type_name(value_type)} __vf_slice_receiver = (${receiver_source}); int __vf_slice_low = (${low}); int __vf_slice_high = (${high}); bool __vf_slice_ok = __vf_slice_low >= 0 && __vf_slice_low <= __vf_slice_high && __vf_slice_high <= __vf_slice_receiver.len; ${flat.source_type_name(value_type)} __vf_slice_value = __vf_slice_ok ? (${slice_value}) : (${flat.source_type_name(value_type)}){0}; ${result}; })'
+		source: '({ ${flat.source_type_name(value_type)} __vf_slice_receiver = (${receiver_source}); int __vf_slice_low = (${low}); int __vf_slice_high = (${high}); bool __vf_slice_ok = __vf_slice_low >= 0 && __vf_slice_low <= __vf_slice_high && __vf_slice_high <= ${receiver_len}; ${flat.source_type_name(value_type)} __vf_slice_value = __vf_slice_ok ? (${slice_value}) : (${flat.source_type_name(value_type)}){0}; ${result}; })'
 		typ:    value_type
 	}
 }
