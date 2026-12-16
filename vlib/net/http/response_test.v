@@ -4,6 +4,7 @@ import compress.brotli
 import compress.deflate
 import compress.gzip
 import compress.zlib
+import net
 
 fn test_normalize_server_response_preserves_unassigned_three_digit_status() {
 	mut resp := Response{
@@ -356,6 +357,10 @@ fn test_response_decompression_stage_budget_normalizes_large_limits() {
 	assert is_no_need_retry_error(stage_error.code())
 	assert stage_error.max_stage_decompressed_bytes == int32_stage_limit
 	assert stage_error.msg().contains('per-stage representation limit')
+}
+
+fn test_tls_certificate_error_is_not_retried() {
+	assert is_no_need_retry_error(net.err_tls_certificate_invalid_code)
 }
 
 fn test_response_decompression_limit_applies_to_all_codecs() {
