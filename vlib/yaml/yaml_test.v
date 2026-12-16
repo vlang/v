@@ -210,9 +210,11 @@ fn test_parse_normalizes_crlf_and_cr() ! {
 	assert b.value('b').int() == 2
 }
 
+const whitespace_documents = ['', '   ', '\n\n', '   \n  \n']!
+
 fn test_parse_empty_and_whitespace_only_documents() ! {
 	// Per YAML 1.2, a document with no content is the null node.
-	for src in ['', '   ', '\n\n', '   \n  \n'] {
+	for src in whitespace_documents {
 		doc := parse_text(src)!
 		assert doc.root is Null
 	}
@@ -223,15 +225,19 @@ struct EmptyDecodeTarget {
 	port int
 }
 
+const empty_decode_inputs = ['', '   ', '\n\n']!
+
 fn test_decode_empty_document_yields_default_struct() ! {
 	// An empty config file should decode to a zero-initialized struct, not
 	// raise an error — even though the YAML root is Null per spec.
-	for src in ['', '   ', '\n\n'] {
+	for src in empty_decode_inputs {
 		got := decode[EmptyDecodeTarget](src)!
 		assert got.name == ''
 		assert got.port == 0
 	}
 }
+
+const null_keys = ['a', 'b', 'c', 'd', 'e']!
 
 fn test_parse_null_variants() ! {
 	doc := parse_text('
@@ -241,11 +247,14 @@ c: Null
 d: NULL
 e:
 ')!
-	for k in ['a', 'b', 'c', 'd', 'e'] {
+	for k in null_keys {
 		v := doc.value(k)
 		assert v is Null, '${k} should be Null, got ${typeof(v).name}'
 	}
 }
+
+const yaml11_true_keys = ['t1', 't2', 't3', 't4', 't5', 't6', 't7']!
+const yaml11_false_keys = ['f1', 'f2', 'f3', 'f4', 'f5', 'f6']!
 
 fn test_parse_bool_yaml11_variants() ! {
 	doc := parse_text('
@@ -263,10 +272,10 @@ f4: NO
 f5: off
 f6: Off
 ')!
-	for k in ['t1', 't2', 't3', 't4', 't5', 't6', 't7'] {
+	for k in yaml11_true_keys {
 		assert doc.value(k).bool(), '${k} should be true'
 	}
-	for k in ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'] {
+	for k in yaml11_false_keys {
 		assert !doc.value(k).bool(), '${k} should be false'
 	}
 }
@@ -814,9 +823,11 @@ fn test_parse_anchor_and_alias_resolution() ! {
 	assert doc.value('list[1]').int() == 42
 }
 
+const undefined_alias_documents = ['*missing', 'copy: *missing', '- *missing', '[*missing]',
+	'{copy: *missing}', 'copy: *missing\nbase: &missing 1']!
+
 fn test_parse_rejects_undefined_aliases() {
-	for src in ['*missing', 'copy: *missing', '- *missing', '[*missing]', '{copy: *missing}',
-		'copy: *missing\nbase: &missing 1'] {
+	for src in undefined_alias_documents {
 		if _ := parse_text(src) {
 			assert false, 'accepted undefined alias in ${src}'
 		} else {
@@ -865,9 +876,11 @@ fn test_parse_accepts_one_document_with_markers() ! {
 	assert plain.root.string() == 'alpha ... omega'
 }
 
+const multiple_document_streams = ['left: 1\n--- # second document\nright: 2\n', 'left: 1\n--- right: 2',
+	'- 1\n---\n- 2', '[1]\n--- [2]', 'scalar\n---\nother', '---\n---']!
+
 fn test_parse_rejects_additional_documents() {
-	for src in ['left: 1\n--- # second document\nright: 2\n', 'left: 1\n--- right: 2', '- 1\n---\n- 2',
-		'[1]\n--- [2]', 'scalar\n---\nother', '---\n---'] {
+	for src in multiple_document_streams {
 		if _ := parse_text(src) {
 			assert false, 'accepted a second document in ${src}'
 		} else {
@@ -876,8 +889,11 @@ fn test_parse_rejects_additional_documents() {
 	}
 }
 
+const content_after_end_marker = ['left: 1\n... # end\n# comment\nright: 2\n',
+	'left: 1\n...\n\n--- right: 2']!
+
 fn test_parse_rejects_content_after_document_end() {
-	for src in ['left: 1\n... # end\n# comment\nright: 2\n', 'left: 1\n...\n\n--- right: 2'] {
+	for src in content_after_end_marker {
 		if _ := parse_text(src) {
 			assert false, 'accepted content after document end in ${src}'
 		} else {
@@ -891,8 +907,10 @@ fn test_parse_rejects_content_after_document_end() {
 	}
 }
 
+const flow_collections_across_markers = ['[left,\n---\nright]', 'value: [left,\n...\nright]']!
+
 fn test_flow_collection_cannot_continue_across_document_markers() {
-	for src in ['[left,\n---\nright]', 'value: [left,\n...\nright]'] {
+	for src in flow_collections_across_markers {
 		if _ := parse_text(src) {
 			assert false, 'accepted a document marker inside a flow collection'
 		} else {
@@ -901,8 +919,10 @@ fn test_flow_collection_cannot_continue_across_document_markers() {
 	}
 }
 
+const duplicate_key_documents = ["key:\n'key': 2\n", '- key: 1\n  key: 2\n']!
+
 fn test_parse_rejects_duplicate_mapping_keys() {
-	for src in ["key:\n'key': 2\n", '- key: 1\n  key: 2\n'] {
+	for src in duplicate_key_documents {
 		if _ := parse_text(src) {
 			assert false, 'accepted duplicate block key in ${src}'
 		} else {
