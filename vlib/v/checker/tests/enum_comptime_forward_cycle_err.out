@@ -1,0 +1,8 @@
+vlib/v/checker/tests/enum_comptime_forward_cycle_err.vv:7:10: error: compile-time evaluation failed: v.eval: cyclic enum initializer `main.CycleFirst.first`
+compile-time call stack: main.<comptime>
+    5 |
+    6 | enum CycleFirst {
+    7 |     first = enum_increment(int(CycleSecond.next))
+      |             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    8 | }
+    9 |

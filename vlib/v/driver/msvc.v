@@ -279,6 +279,15 @@ fn msvc_translate_cl_args(args []string, target_os string, generated bool, use_d
 	if selected_standard != '' {
 		compile << selected_standard
 	}
+	if !generated && selected_standard in ['/std:c11', '/std:c17'] && inputs.len == 1 {
+		// In C11 mode libatomic_ops uses GNU __alignof__ in its alignment assertions.
+		// These objects compile separately from V's generated MSVC compatibility macros.
+		source := '/' + inputs[0].replace('\\', '/')
+		if source.ends_with('/thirdparty/libatomic_ops/atomic_ops.c')
+			|| source.ends_with('/thirdparty/libgc/gc.c') {
+			compile << '/D__alignof__=__alignof'
+		}
+	}
 	if generated && !has_cpp {
 		// C11 mode also enables MSVC's conforming preprocessor. It defines `__STDC__`,
 		// which hides the POSIX names (`popen`, `fileno`, ...) that V calls.

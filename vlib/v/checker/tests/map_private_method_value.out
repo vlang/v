@@ -1,0 +1,27 @@
+vlib/v/checker/tests/map_private_method_value.vv:9:11: error: method `map.get` is private
+    7 | fn main() {
+    8 |     m := {'a': 1}
+    9 |     accept(m.get)
+      |              ~~~
+   10 |     f := m.get
+   11 |     _ = f
+vlib/v/checker/tests/map_private_method_value.vv:10:9: error: method `map.get` is private
+    8 |     m := {'a': 1}
+    9 |     accept(m.get)
+   10 |     f := m.get
+      |            ~~~
+   11 |     _ = f
+   12 |     p := &m
+vlib/v/checker/tests/map_private_method_value.vv:13:11: error: method `map.get` is private
+   11 |     _ = f
+   12 |     p := &m
+   13 |     accept(p.get)
+      |              ~~~
+   14 |     n := Numbers({'a': 1})
+   15 |     accept(n.get)
+vlib/v/checker/tests/map_private_method_value.vv:15:11: error: method `Numbers.get` is private
+   13 |     accept(p.get)
+   14 |     n := Numbers({'a': 1})
+   15 |     accept(n.get)
+      |              ~~~
+   16 | }

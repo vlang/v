@@ -143,9 +143,22 @@ fn (mut b Builder) take_index_check_kind() IndexCheckKind {
 // emit_index_bounds_check branches to a panic when `index` is not below `length`.
 fn (mut b Builder) emit_index_bounds_check(index ValueID, length ValueID, kind IndexCheckKind) {
 	fn_id := b.runtime_fn_lookup(bounds_panic_fn_name) or { return }
-	index64 := b.coerce_int_value(index, b.i64_type)
+	zero := b.arm64_zero_index(index)
+	index64 := if zero {
+		b.m.get_or_add_const(b.i64_type, '0')
+	} else {
+		b.coerce_int_value(index, b.i64_type)
+	}
 	length64 := b.coerce_int_value(length, b.i64_type)
-	out_of_range := b.emit2(.uge, b.i1_type, index64, length64)
+	// Put constants on the right for ARM64 immediate comparisons. At
+	// index zero the unsigned check reduces to a branch on an empty length.
+	out_of_range := if zero {
+		b.emit2(.eq, b.i1_type, length64, index64)
+	} else if b.m.values[index64].kind == .constant && b.m.target.arch == 'arm64' {
+		b.emit2(.ule, b.i1_type, length64, index64)
+	} else {
+		b.emit2(.uge, b.i1_type, index64, length64)
+	}
 	fail := b.m.add_block(b.cur_func, 'bounds_fail')
 	ok := b.m.add_block(b.cur_func, 'bounds_ok')
 	b.emit3(.br, b.void_type, out_of_range, ValueID(fail), ValueID(ok))
@@ -155,6 +168,11 @@ fn (mut b Builder) emit_index_bounds_check(index ValueID, length ValueID, kind I
 	b.emit4(.call, b.void_type, fn_ref, kind_value, index64, length64)
 	b.emit0(.unreachable, b.void_type)
 	b.cur_block = ok
+}
+
+fn (b &Builder) arm64_zero_index(index ValueID) bool {
+	value := b.m.values[index]
+	return value.kind == .constant && value.name == '0' && b.m.target.arch == 'arm64'
 }
 
 // array_ptr_len loads the `len` of the array or string header at `array_ptr`.
@@ -190,6 +208,40 @@ mut:
 	element_size ValueID
 }
 
+// Use the same target layout as array construction for known element types.
+// Expose it as a constant so ARM64 can fold the scale into the address.
+fn (mut b Builder) arm64_array_stride(node &flat.Node, ptr ValueID) ValueID {
+	container := b.checked_expr_type_name(b.a.child(node, 0))
+	if flat.source_type_shape(container).has(.array_type) {
+		elem := indexed_elem_type_name(container)
+		// Only explicit pointers have a guaranteed pointer stride. Fixed
+		// arrays also lower to pointers but store their elements inline.
+		if flat.source_type_shape(elem).has(.pointer) {
+			return b.m.get_or_add_const(b.i64_type, b.m.target.ptr_size.str())
+		}
+		base := b.type_alias_target(elem) or { elem }
+		if typ := b.primitive_type_id(base) {
+			// A local struct can shadow an alias from another module.
+			if typ != b.void_type && (base == elem || b.resolve_type(elem) == typ) {
+				size := b.m.type_size(typ)
+				return b.m.get_or_add_const(b.i64_type, size.str())
+			}
+		}
+		// Use the layout from array construction only when the registered
+		// name and module-local resolution agree on a populated struct.
+		if typ := b.struct_types[elem] {
+			layout := b.m.type_store.types[typ]
+			if layout.kind == .struct_t && layout.fields.len > 0 && b.resolve_type(elem) == typ {
+				size := b.m.type_size(typ)
+				if size > 0 {
+					return b.m.get_or_add_const(b.i64_type, size.str())
+				}
+			}
+		}
+	}
+	return b.block_load_array_int_field(b.cur_block, ptr, 5)
+}
+
 // Capture fields before evaluating the index, which can replace the array or string.
 // Only the immediately preceding load is known to still match its storage.
 fn (mut b Builder) index_header(node &flat.Node, base ValueID, base_typ TypeID) IndexHeader {
@@ -214,7 +266,7 @@ fn (mut b Builder) index_header(node &flat.Node, base ValueID, base_typ TypeID) 
 				data_ptr := b.get_field_ptr(ptr, if base_typ == b.str_type { 'str' } else { 'data' })
 				header.data = b.emit1(.load, b.m.type_store.get_ptr(b.i8_type), data_ptr)
 				if base_typ == b.array_type {
-					header.element_size = b.block_load_array_int_field(b.cur_block, ptr, 5)
+					header.element_size = b.arm64_array_stride(node, ptr)
 				}
 			}
 			return header
