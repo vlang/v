@@ -70,7 +70,7 @@ fn (mut h HStmt) reserve_param_indicators(n int) {
 }
 
 // bind_parameter binds one 1-based parameter marker. A none value is bound as SQL NULL.
-fn (mut h HStmt) bind_parameter(index int, value ?string) ! {
+fn (mut h HStmt) bind_parameter(index int, value ?string, is_row_count bool) ! {
 	if h.param_indicators.len < index {
 		h.param_indicators << []i64{len: index - h.param_indicators.len}
 	}
@@ -86,9 +86,15 @@ fn (mut h HStmt) bind_parameter(index int, value ?string) ! {
 		// SQL_NULL_DATA tells the driver to ignore value_ptr and store NULL.
 		h.param_indicators[index - 1] = i64(C.SQL_NULL_DATA)
 	}
+	// SQL Server requires integer OFFSET and FETCH parameters. Let ODBC convert
+	// the existing character buffer to a signed 64-bit integer on execution.
+	sql_type := if is_row_count { C.SQL_BIGINT } else { C.SQL_VARCHAR }
+	if is_row_count {
+		column_size = C.SQLULEN(19)
+	}
 	retcode := C.SQLBindParameter(h.hstmt, C.SQLUSMALLINT(index),
 		C.SQLSMALLINT(C.SQL_PARAM_INPUT), C.SQLSMALLINT(C.SQL_C_CHAR),
-		C.SQLSMALLINT(C.SQL_VARCHAR), column_size, C.SQLSMALLINT(0), value_ptr, buffer_length,
+		C.SQLSMALLINT(sql_type), column_size, C.SQLSMALLINT(0), value_ptr, buffer_length,
 		voidptr(&h.param_indicators[index - 1]))
 	check_error(retcode, 'SQLBindParameter()', C.SQLHANDLE(h.hstmt), C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
 }

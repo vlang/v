@@ -197,6 +197,10 @@ fn insert_batch_query(q string) string {
 // exec executes a sql query, binding one value per `?` marker. A none value is
 // bound as SQL NULL. The values stay alive until the statement has executed.
 pub fn (mut conn Connection) exec(q string, params []?string) !Result {
+	return conn.exec_with_pagination(q, params, 0)
+}
+
+fn (mut conn Connection) exec_with_pagination(q string, params []?string, pagination_params int) !Result {
 	mut hstmt := new_hstmt(conn.hdbc)!
 	defer {
 		hstmt.close()
@@ -212,7 +216,7 @@ pub fn (mut conn Connection) exec(q string, params []?string) !Result {
 		// binds are handed out.
 		hstmt.reserve_param_indicators(params.len)
 		for i, param in params {
-			hstmt.bind_parameter(i + 1, param)!
+			hstmt.bind_parameter(i + 1, param, i >= params.len - pagination_params)!
 		}
 		hstmt.execute()!
 	} else {
