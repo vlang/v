@@ -6295,6 +6295,15 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 	if t.is_fixed_array_type(clean_type_id) {
 		if is_ref { return t.lower_ref_value_str(expr, typ_id, '&nil') }
 		array_type := array_of(fixed_array_elem_type(clean_typ))
+		value := t.node_value(t.unwrap_parens(expr))
+		if is_call(value) && value.children_count > 0 {
+			callee := t.first_child_node(value)
+			if callee.kind == .ident && callee.value in ['array__clone', 'array__clone_to_depth'] {
+				// These calls already return a dynamic array header. Reading that
+				// header as fixed-array elements would print its pointer and flags.
+				return t.lower_fixed_array_str(expr, array_type)
+			}
+		}
 		arr := t.fixed_array_value_to_array(expr, clean_type_id, array_type)
 		return t.lower_fixed_array_str(arr, array_type)
 	}
