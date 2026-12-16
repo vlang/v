@@ -296,7 +296,7 @@ fn test_aead128_module_constants_are_128_bit() {
 }
 
 fn fixture_bytes(text string) []u8 {
-	// The AEAD functions only read these views of string literals.
+	// The Ascon functions only read these views of string literals.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
@@ -453,7 +453,7 @@ fn test_aead128_rejects_wrong_associated_data() {
 fn test_aead128_rejects_wrong_key() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'ascon key check'.bytes()
+	msg := fixture_bytes('ascon key check')
 	ct := encrypt(key, nonce, []u8{}, msg)!
 
 	wrong := hex.decode('0f0e0d0c0b0a09080706050403020100')!
@@ -467,8 +467,8 @@ fn test_aead128_rejects_wrong_key() {
 fn test_aead128_instance_is_reusable() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'reuse me'.bytes()
-	ad := 'ad'.bytes()
+	msg := fixture_bytes('reuse me')
+	ad := fixture_bytes('ad')
 
 	mut c := new_aead128(key) or { panic(err) }
 	first := c.encrypt(msg, nonce, ad)!
@@ -495,7 +495,7 @@ fn test_digest_size_matches_output_length() {
 	// Ascon-Hash256 always produces a 256-bit checksum.
 	assert hash256_size == 32
 
-	hash_msg := 'anything at all'.bytes()
+	hash_msg := fixture_bytes('anything at all')
 	mut h := new_hash256()
 	assert h.size() == 32
 	assert h.sum([]u8{}) == sum256([]u8{})
@@ -503,7 +503,7 @@ fn test_digest_size_matches_output_length() {
 	assert h.sum(hash_msg) == sum256(hash_msg)
 
 	// Ascon-XOF128 takes the output length at construction time.
-	msg := 'message'.bytes()
+	msg := fixture_bytes('message')
 	for size in [1, 8, 16, 64, 100, 4096] {
 		mut x := new_xof128(size)
 		assert x.size() == size, 'xof size ${size}'
@@ -518,7 +518,7 @@ fn test_digest_size_matches_output_length() {
 	mut d := new_xof128(default_xof_size)
 	assert d.size() == 64
 
-	cs := 'a customization string'.bytes()
+	cs := fixture_bytes('a customization string')
 	for size in [1, 8, 64, 300] {
 		mut cx := new_cxof128(size, cs)!
 		assert cx.size() == size, 'cxof size ${size}'
@@ -533,7 +533,7 @@ fn test_digest_block_size_is_eight_bytes() {
 
 	assert new_hash256().block_size() == 8
 	assert new_xof128(default_xof_size).block_size() == 8
-	assert new_cxof128(default_xof_size, 'cs'.bytes())!.block_size() == 8
+	assert new_cxof128(default_xof_size, fixture_bytes('cs'))!.block_size() == 8
 }
 
 fn test_xof128_rejects_size_above_max_hash_size() {
@@ -560,7 +560,7 @@ fn test_xof128_rejects_size_above_max_hash_size() {
 fn test_xof_constructors_disagree_on_bad_size() {
 	assert max_hash_size == 4096
 
-	if _ := new_cxof128(0, 'cs'.bytes()) {
+	if _ := new_cxof128(0, fixture_bytes('cs')) {
 		assert false, 'new_cxof128 accepted size 0'
 	} else {
 		assert err.msg() == 'CXof128: invalid size'
@@ -576,7 +576,7 @@ fn test_xof_constructors_disagree_on_bad_size() {
 // NOTE: Xof128.read() panics when dst.len exceeds max_hash_size (xof.v:118)
 // rather than returning an error, so only the accepted range is asserted.
 fn test_xof128_read_matches_read_fraction() {
-	msg := 'read fraction'.bytes()
+	msg := fixture_bytes('read fraction')
 
 	// .read() produces exactly the ask-for length, and agrees with a sum of the
 	// same length taken from the same message.
@@ -603,7 +603,7 @@ fn test_xof128_read_matches_read_fraction() {
 // The observable effect is Digest.done, which also makes write() panic, so the
 // flag is asserted rather than the panic exercised.
 fn test_digest_free_marks_digest_done() {
-	msg := 'message to absorb then free'.bytes()
+	msg := fixture_bytes('message to absorb then free')
 
 	mut h := new_hash256()
 	_ := h.write(msg)!
