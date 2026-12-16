@@ -1196,12 +1196,16 @@ fn lev_bytes(n int, alphabet int, mut rng LevRng) string {
 	return bytes.bytestr()
 }
 
+const lev_left_lengths = [0, 1, 7, 8, 9, 31, 32, 63, 64, 65, 66, 95, 96, 97, 127, 128, 129, 191,
+	192, 193, 255, 256, 257, 511, 512, 513]!
+const lev_right_lengths = [0, 1, 8, 9, 63, 64, 65, 127, 128, 129, 257, 513]!
+const lev_alphabet_sizes = [2, 26, 256]!
+
 fn test_levenshtein_adaptive_boundaries() {
 	mut rng := LevRng{ state: 0x345678abcd }
-	for m in [0, 1, 7, 8, 9, 31, 32, 63, 64, 65, 66, 95, 96, 97, 127, 128, 129, 191, 192, 193,
-		255, 256, 257, 511, 512, 513] {
-		for n in [0, 1, 8, 9, 63, 64, 65, 127, 128, 129, 257, 513] {
-			for alphabet in [2, 26, 256] {
+	for m in lev_left_lengths {
+		for n in lev_right_lengths {
+			for alphabet in lev_alphabet_sizes {
 				lev_check(lev_bytes(m, alphabet, mut rng), lev_bytes(n, alphabet, mut rng))
 			}
 		}
@@ -1229,11 +1233,14 @@ fn test_levenshtein_adaptive_wavefront_and_bytes() {
 	lev_check([u8(0), 255, 128, 1].bytestr(), [u8(0), 128, 255, 1].bytestr())
 }
 
+const lev_edit_lengths = [128, 256, 1024, 4096]!
+const lev_edit_counts = [9, 16, 32, 64, 96, 128]!
+
 fn test_levenshtein_intermediate_edits() {
 	mut rng := LevRng{ state: 0x45981f4d }
-	for n in [128, 256, 1024, 4096] {
+	for n in lev_edit_lengths {
 		a := lev_bytes(n, 256, mut rng)
-		for edits in [9, 16, 32, 64, 96, 128] {
+		for edits in lev_edit_counts {
 			if edits > n { continue }
 			mut b := a.bytes()
 			for i in 0 .. edits {
@@ -1250,9 +1257,11 @@ fn test_levenshtein_wide_affix_boundaries() {
 	for n in [0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129] {
 		prefix := lev_bytes(n, 256, mut rng)
 		suffix := lev_bytes(n + 1, 256, mut rng)
-		lev_check(prefix + 'a' + suffix, prefix + 'b' + suffix)
-		lev_check(prefix + 'ab' + suffix, prefix + 'x' + suffix)
-		lev_check(prefix + 'a' + suffix, prefix + 'ab' + suffix)
+		with_a := prefix + 'a' + suffix
+		with_ab := prefix + 'ab' + suffix
+		lev_check(with_a, prefix + 'b' + suffix)
+		lev_check(with_ab, prefix + 'x' + suffix)
+		lev_check(with_a, with_ab)
 	}
 }
 
@@ -1273,7 +1282,7 @@ fn test_levenshtein_mask_table_boundary() {
 fn check_pairs(words []string) {
 	before := words.clone()
 	got := strings.levenshtein_pairs(words) or { panic(err) }
-	mut expected := []int{}
+	mut expected := []int{cap: words.len * (words.len - 1) / 2}
 	for i, a in words {
 		for j in i + 1 .. words.len {
 			expected << strings.levenshtein_distance(a, words[j])
@@ -1292,10 +1301,12 @@ fn test_levenshtein_pairs_order_and_bytes() {
 	check_pairs([all, all.reverse(), all[1..], '', all[..64], all[64..], all.repeat(5)])
 }
 
+const lev_pair_lengths = [65, 1, 63, 127, 128, 129, 64, 7, 8, 9, 17, 18, 255, 256, 257, 1023, 1024,
+	1025, 1026, 130, 66, 67, 75, 90, 99, 100, 103, 111, 2, 3, 4, 5, 6]!
+
 fn test_levenshtein_pairs_batches_and_carries() {
-	mut words := []string{}
-	for n in [65, 1, 63, 127, 128, 129, 64, 7, 8, 9, 17, 18, 255, 256, 257, 1023, 1024, 1025, 1026,
-		130, 66, 67, 75, 90, 99, 100, 103, 111, 2, 3, 4, 5, 6] {
+	mut words := []string{cap: lev_pair_lengths.len}
+	for n in lev_pair_lengths {
 		words << []u8{len: n, init: u8((index * 17 + n) % 7)}.bytestr()
 	}
 	check_pairs(words)
