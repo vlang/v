@@ -5942,6 +5942,11 @@ fn (t &Transformer) promote_numeric_literal_infix_type(lhs_id NodeId, lhs_type u
 // constant that the integer type `other_type` can hold: `u8(255) + c` stays a u8 for
 // `const c = 3`, while a value out of range leaves the operation an `int`.
 fn (t &Transformer) promote_int_constant_infix_type(const_id NodeId, const_type u32, other_type u32) ?u32 {
+	if const_type in [flat.source_type_int, transform_identity_int_literal]
+		&& flat.is_custom_integer_name(source_type_name(other_type)) {
+		mut path := []NodeId{}
+		if _ := t.untyped_int_constant_value(const_id, mut path) { return other_type }
+	}
 	if const_type != flat.source_type_int || other_type !in [flat.source_type_u8, flat.source_type_u16,
 		flat.source_type_i8, flat.source_type_i16, flat.source_type_u32, flat.source_type_u64,
 		flat.source_type_uint] {
@@ -6042,7 +6047,10 @@ fn int_stringify_rank(typ u32) int {
 		flat.source_type_i64, flat.source_type_u64, flat.source_type_isize, flat.source_type_uint {
 			64
 		}
-		else { 32 }
+		else {
+			width := int(flat.integer_width(source_type_name(typ)))
+			if width == 0 { 32 } else { width }
+		}
 	}
 }
 
@@ -6055,7 +6063,7 @@ fn (t &Transformer) is_numeric_stringify_type(typ_id u32) bool {
 		transform_identity_float_literal, flat.source_type_rune] {
 		return true
 	}
-	return typ_id in t.enum_types
+	return typ_id in t.enum_types || flat.is_custom_integer_name(source_type_name(typ_id))
 }
 
 // is_enum_stringify_type reports whether is enum stringify type applies in transform.

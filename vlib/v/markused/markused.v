@@ -1012,6 +1012,12 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	for root in marked_roots {
 		enqueue(root, mut used, mut queue)
 	}
+	// Multiword operations become runtime calls after reachability analysis.
+	if 'v3_multi_cast' in fn_decls && needs_native_multiword_helpers(a, tc) {
+		for helper in ['cast', 'compare', 'binary', 'multiply', 'divide', 'shift', 'count', 'format'] {
+			enqueue('v3_multi_' + helper, mut used, mut queue)
+		}
+	}
 	// Overflow calls are introduced by C generation after reachability has been
 	// computed. The synthetic `builtin.overflow` import exists only for
 	// `-check-overflow` and `-check-casts`, so its declarations are the signal to retain the helper
@@ -12187,4 +12193,25 @@ fn markused_c_name(name string) string {
 		return name
 	}
 	return naming.sanitize(name)
+}
+
+// A literal cast can bypass the type interner. Check the original spelling
+// as well, excluding builtin's own u128 method bodies.
+fn needs_native_multiword_helpers(a &flat.FlatAst, tc &types.TypeChecker) bool {
+	if tc.custom_integer_widths().any(it > 64) { return true }
+	mut builtin := false
+	for i in 0 .. a.nodes.len {
+		node := &a.nodes[i]
+		// Scripts without an explicit module declaration still start a new module.
+		if node.kind == .file { builtin = false }
+		if node.kind == .module_decl { builtin = node.value == 'builtin' }
+		if builtin { continue }
+		id := if node.kind in [.cast_expr, .sizeof_expr] {
+			node.source_value_id()
+		} else {
+			node.typ
+		}
+		if id != 0 && flat.integer_width(flat.source_type_name(id)) > 64 { return true }
+	}
+	return false
 }

@@ -25168,7 +25168,9 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 	visited[idx] = true
 	node := a.nodes[idx]
 	if name := unsupported_integer_width(&node) {
-		return '${fallback_location}error: the V ${backend} backend does not support `${name}` yet'
+		if backend == 'wasm' || flat.packed_element(name) != '' {
+			return '${fallback_location}error: the V ${backend} backend does not support `${name}` yet'
+		}
 	}
 	if backend == 'wasm' && node.kind == .call
 		&& (node.flags & flat.node_flag_result_error_message) != 0 {

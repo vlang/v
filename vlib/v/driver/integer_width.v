@@ -96,7 +96,7 @@ fn js_integer_expr(a &flat.FlatAst, node &flat.Node) ?JsInteger {
 	return js_integer_wrap('(${lhs} ${op} ${rhs})', left.width, left.signed && !unsigned_shift)
 }
 
-// Reject multiword types before SSA can silently fall back to a scalar.
+// Report types that need backend-specific storage support before lowering.
 fn unsupported_integer_width(node &flat.Node) ?string {
 	id := if node.kind in [.cast_expr, .sizeof_expr] { node.source_value_id() } else { node.typ }
 	if id != 0 && flat.source_type_shape(id).has(.builtin_alias) {

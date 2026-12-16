@@ -8,7 +8,7 @@ import v.types
 fn (mut b Builder) integer_carrier(name string) ?TypeID {
 	if !flat.is_custom_integer_name(name) { return none }
 	width := int(flat.integer_width(name))
-	if width > 64 { return none }
+	if width > 64 { return b.m.type_store.multi_integer_type(width, name[0] == `u`) }
 	carrier := if width < 8 {
 		8
 	} else if width < 16 {
@@ -45,6 +45,7 @@ fn (mut b Builder) narrow_integer(value ValueID, name_id u32) ValueID {
 	name := flat.source_type_name(name_id)
 	carrier := b.integer_carrier(name) or { return value }
 	width := int(flat.integer_width(name))
+	if width > 64 { return b.multi_convert(value, carrier, false) }
 	mask := b.m.get_or_add_const(b.u64_type, ((u64(1) << width) - 1).str())
 	word := b.coerce_int_value(value, b.u64_type)
 	mut narrowed := b.emit2(.and_, b.u64_type, word, mask)
@@ -97,7 +98,7 @@ fn (mut m Module) compact_integer_access(op OpCode, block BlockID, typ TypeID, o
 		scalar = ptr.elem_type
 	}
 	t := m.type_store.types[scalar]
-	if t.integer_bits == 0 { return none }
+	if t.kind != .int_t || t.integer_bits == 0 { return none }
 	width := int(t.integer_bits)
 	bytes := (width + 7) / 8
 	raw := m.type_store.get_uint(t.width)
@@ -179,9 +180,12 @@ fn (mut m Module) compact_integer_access(op OpCode, block BlockID, typ TypeID, o
 fn (mut b Builder) custom_integer_format(name string, node flat.Node) ?ValueID {
 	typ := name.all_before('__')
 	method := name.all_after('__')
-	if !flat.is_custom_integer_name(typ) || method !in ['hex', 'bin', 'str_base'] { return none }
+	if !flat.is_custom_integer_name(typ) || method !in ['hex', 'bin', 'str_base', 'str'] {
+		return none
+	}
 	width := int(flat.integer_width(typ))
-	if width > 63 || node.children_count != (if method == 'str_base' { 3 } else { 2 }) {
+	if width > 64 { return b.multi_format(node, method, width, typ[0] == `i`) }
+	if method == 'str' || node.children_count != (if method == 'str_base' { 3 } else { 2 }) {
 		return none
 	}
 	value := b.coerce_int_value(b.build_expr(b.a.child(&node, 1)), b.i64_type)

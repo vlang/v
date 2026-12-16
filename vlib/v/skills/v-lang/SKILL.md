@@ -361,13 +361,16 @@ implicitly: `int(x)` says where the fraction is dropped. `int` follows the
 pointer width with the C backend, so 64 bits on a 64-bit target; use `i32` or
 `i64` when the width matters, as in a file format or a protocol.
 
-On the C backend, choose a fixed-width integer such as `u24` when arithmetic must wrap at that
-precision. Use `bitsof` for the declared width and `sizeof` for the number of bytes in storage.
+On C, AMD64 and ARM64, use a fixed-width integer such as `u24` or `u257` for arithmetic
+that wraps at that precision. Use `bitsof` for the declared width and `sizeof` for the
+number of bytes in storage. Bit-packed fixed arrays require C.
 
 ```v
 fn main() {
 	assert bitsof(u24) == 24
 	assert sizeof(u24) == 3
+	assert sizeof(u257) == 33
+	assert (u257(1) << 256) * 2 == 0
 	assert sizeof($packed([8]u7)) == 7
 	assert u24(0xff_ffff) + 1 == 0
 }

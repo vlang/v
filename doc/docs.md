@@ -1015,16 +1015,18 @@ type of the same width. An explicit cast can narrow a runtime value. Use `-check
 trap lossy conversions and `-check-overflow` to trap arithmetic overflow on the C backend.
 Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
 
-The C backend supports the full range of widths and bit-packed fixed arrays.
-Native, WebAssembly and the evaluator support custom scalar widths up to 64 bits.
-A `u24` uses three bytes on each of these backends. WebAssembly supports dynamic
-arrays of these integers. Its existing restriction on fixed arrays still applies.
+The C, native AMD64 and native ARM64 backends support the full range of integer widths.
+On both native targets, `u65` uses nine bytes and `u257` uses 33 bytes. Arithmetic on
+multiword integers uses temporary storage on the stack. Bit-packed fixed arrays require
+the C backend. WebAssembly and the evaluator support custom scalar widths up to 64 bits.
+WebAssembly supports dynamic arrays of these integers. Its existing restriction on fixed
+arrays still applies.
 The JavaScript compatibility generator accepts self-contained custom integer expressions
 in `println` using JavaScript `BigInt`. Fastc does not support custom integers.
 
 ### 128-bit integers
 
-The native ARM64 backend compares `i128` and `u128` using both 64-bit limbs.
+The native AMD64 and ARM64 backends compare `i128` and `u128` using both 64-bit limbs.
 Signed ordering uses the high limb's sign; equality compares every bit.
 Ordering follows the signedness of the leftmost 128-bit operand, as in the C backend.
 

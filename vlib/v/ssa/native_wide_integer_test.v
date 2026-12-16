@@ -12,6 +12,8 @@ fn test_wide_integer_lowering_keeps_scalar_instructions_on_limbs() {
 fn probe(signed i64, unsigned u64) {
     value := i128(signed)
     other := u128(unsigned)
+    above_u64 := u128(0x10000000000000000)
+    same := above_u64 == u128(18446744073709551616)
     arithmetic := value >> 65
     logical := value >>> 65
     combined := (value + i128(1)) ^ i128(other)
@@ -106,8 +108,6 @@ fn main() {
 		'fn probe() { mut x := [u128(1)]\nx[0] += u128(1) }',
 		'fn probe(mut x u128) { x += u128(1) }',
 		'fn probe() { mut x := u128(1)\np := &x\nunsafe { *p += u128(1) } }',
-		'fn probe() u128 { return u128(0x10000000000000000) }',
-		'fn probe() u128 { return u128(18446744073709551616) }',
 		'fn probe(i u128) int { a := [1, 2, 3]!\nreturn a[i] }',
 		'fn probe(i u128) int { a := [1, 2, 3]\nreturn a[i] }',
 		'fn probe(i u128) u8 { return "abc"[i] }',

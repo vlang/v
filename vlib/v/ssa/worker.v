@@ -620,6 +620,9 @@ fn (mut b Builder) intern_worker_type(mut worker FunctionWorker, local TypeID, m
 }
 
 fn (mut b Builder) intern_structural_type(mut worker FunctionWorker, t Type, mut anonymous_types map[string]TypeID) TypeID {
+	if t.integer_bits > 64 {
+		return b.m.type_store.multi_integer_type(int(t.integer_bits), t.is_unsigned)
+	}
 	match t.kind {
 		.int_t {
 			if t.integer_bits > 0 {

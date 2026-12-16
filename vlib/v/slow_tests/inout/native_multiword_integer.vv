@@ -1,0 +1,55 @@
+const above_u64 = u65(18446744073709551616)
+
+struct MultiwordRecord {
+mut:
+	start u8
+	low   u65
+	tag   u8
+	delta i129
+	last  u8
+}
+
+fn add_multiword(a u257, b u257) u257 {
+	return a + b
+}
+
+fn main() {
+	mut packet := MultiwordRecord{start: 71, tag: 83, last: 127}
+	packet.low = u65(-1)
+	packet.delta = i129(-17)
+	println(sizeof(MultiwordRecord))
+	println(packet.start)
+	println(packet.low)
+	println(packet.tag)
+	println(packet.delta)
+	println(packet.last)
+	packet.low++
+	packet.delta *= -3
+	println(packet.low)
+	println(packet.delta)
+	println(packet.tag)
+	println(packet.last)
+	println(above_u64 + 1)
+	println(above_u64 >> 64)
+	println(u128(340282366920938463463374607431768211455) / 3)
+	println(i129(-19) / 4)
+	println(i129(-19) % 4)
+	println(i129(-1) >>> 1)
+	println(i257(i65(-7)))
+	println(u64(i257(-1)))
+	mut a := [3]u257{}
+	a[2] = u257(1) << 256
+	a[1] = a[2] - 1
+	a[0] = add_multiword(a[1], a[2])
+	println(a[0].hex())
+	a[1]++
+	a[2] >>= 192
+	println(a[0] == u257(-1))
+	println(a[1] > a[2])
+	println(a[2])
+	println(sizeof(u257))
+	println(sizeof(u65535))
+	top := u65535(1) << 65534
+	println(u64(top >> 65534))
+	println((top + top) == 0)
+}

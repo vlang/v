@@ -118,6 +118,7 @@ mut:
 	map_type                 TypeID
 	map_state_type           TypeID
 	wide_int_type            TypeID
+	has_multi_integers       bool
 	fn_types                 map[string]TypeID
 	fn_ids                   map[string]int
 	const_exprs              map[string]flat.NodeId
@@ -462,6 +463,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 	b.register_globals()
 	b.global_vars = b.vars.locals.clone()
 	b.register_functions()
+	b.has_multi_integers = 'v3_multi_cast' in b.fn_ids
 	if b.m.target.ptr_size == 8 { b.register_native_initializers() }
 	b.build_functions()
 	if b.m.target.ptr_size == 8 {
@@ -11890,6 +11892,25 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 		return b.m.get_or_add_const(b.i64_type, '0')
 	}
 	node := b.a.nodes[int(id)]
+	if b.has_multi_integers {
+		if node.kind == .infix {
+			if result := b.multi_infix(id, node) { return result }
+		} else if node.kind == .cast_expr && node.children_count == 1 {
+			target := b.multi_expr_type(id)
+			if target != 0 { return b.multi_operand(b.a.child(&node, 0), target) }
+			child := b.a.child(&node, 0)
+			if b.multi_expr_type(child) != 0 {
+				dest := b.resolve_type(node.source_value_id())
+				if b.is_int_type(dest) || dest == b.wide_integer_type() {
+					value := b.multi_convert(b.build_expr(child), dest, false)
+					return b.narrow_integer(value, node.source_value_id())
+				}
+			}
+		} else if node.kind == .int_literal {
+			typ := b.multi_expr_type(id)
+			if typ != 0 { return b.multi_literal(node.value_text(), typ) }
+		}
+	}
 	if node.kind in [.int_literal, .infix, .prefix, .paren, .cast_expr]
 		&& b.is_wide_integer_expr(id) {
 		if value := b.build_wide_integer_expr(node) {
@@ -13669,19 +13690,11 @@ fn (b &Builder) wide_integer_literal_value(id flat.NodeId) ?string {
 	return none
 }
 
-fn check_wide_integer_literal(value string) u64 {
-	return strconv.parse_uint(value.trim_left('-'), 0, 64) or {
-		panic('ssa: unsupported 128-bit integer literal outside a single 64-bit limb')
-	}
-}
-
 fn (mut b Builder) wide_integer_from_literal(value string) ValueID {
-	magnitude := check_wide_integer_literal(value)
-	negative := value.starts_with('-') && magnitude != 0
-	low := if negative { u64(0) - magnitude } else { magnitude }
-	high := if negative { '18446744073709551615' } else { '0' }
-	return b.make_wide_integer(b.cur_block, b.m.get_or_add_const(b.u64_type, low.str()),
-		b.m.get_or_add_const(b.u64_type, high))
+	// Both limbs are significant even when the value fits in neither i64 nor u64.
+	limbs := util.integer_bits(value, 128, false) or { panic('ssa: invalid 128-bit literal `${value}`') }
+	return b.make_wide_integer(b.cur_block, b.m.get_or_add_const(b.u64_type, limbs[0].str()),
+		b.m.get_or_add_const(b.u64_type, limbs[1].str()))
 }
 
 fn (mut b Builder) wide_integer_from_scalar(value ValueID) ValueID {
@@ -13727,7 +13740,7 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 				return b.wide_integer_from_literal(literal)
 			}
 			if literal := b.const_int_literal_value(child_id) {
-				check_wide_integer_literal(literal)
+				return b.wide_integer_from_literal(literal)
 			}
 			target_id := if node.typ != 0 { node.typ } else { node.source_value_id() }
 			return b.convert_wide_integer(b.build_expr(child_id), b.wide_integer_type(),
@@ -13748,7 +13761,13 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 			if node.op in [.left_shift, .right_shift, .right_shift_unsigned] {
 				shift_text := b.const_int_literal_value(rhs_id) or {
 					lhs := b.build_expr(lhs_id)
-					count := b.coerce_numeric_value(b.build_expr(rhs_id), b.u64_type)
+					raw_count := b.build_expr(rhs_id)
+					count := if b.has_multi_integers && (b.is_multi_type(b.value_type(raw_count))
+						|| b.value_type(raw_count) == b.wide_integer_type()) {
+						b.multi_shift_count(raw_count)
+					} else {
+						b.coerce_numeric_value(raw_count, b.u64_type)
+					}
 					arithmetic := node.op == .right_shift && b.is_signed_wide_integer_expr(lhs_id)
 					return b.wide_integer_variable_shift(node.op == .left_shift, arithmetic,
 						lhs, count)
@@ -13814,6 +13833,14 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 				}
 				if node.op == .mul {
 					return b.wide_integer_mul(b.wide_integer_operand(lhs_id), b.wide_integer_operand(rhs_id))
+				}
+				if b.has_multi_integers {
+					dst := b.multi_slot(b.wide_integer_type())
+					a := b.multi_copy(b.wide_integer_operand(lhs_id))
+					rhs := b.multi_copy(b.wide_integer_operand(rhs_id))
+					b.emit_runtime_call('v3_multi_divide', b.void_type, [dst, a, rhs, b.multi_int(128),
+						b.multi_bool(signed), b.multi_bool(node.op == .mod)])
+					return b.emit1(.load, b.wide_integer_type(), dst)
 				}
 				helper := match node.op {
 					.div {
@@ -13972,6 +13999,22 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 	}
 	lhs_infix_type := b.value_type(lhs)
 	rhs_infix_type := b.value_type(rhs)
+	// Inlined constants can have no surviving source annotation. Use their
+	// actual storage type before entering the scalar promotion paths.
+	if b.is_multi_type(lhs_infix_type) || b.is_multi_type(rhs_infix_type) {
+		if !b.is_multi_type(lhs_infix_type) && node.op in [.left_shift, .right_shift,
+			.right_shift_unsigned] {
+			rhs = b.multi_shift_count(rhs)
+		} else {
+			typ := if node.op in [.left_shift, .right_shift, .right_shift_unsigned]
+				|| b.m.type_store.types[lhs_infix_type].integer_bits >= b.m.type_store.types[rhs_infix_type].integer_bits {
+				lhs_infix_type
+			} else {
+				rhs_infix_type
+			}
+			return b.multi_operation(node.op, b.multi_convert(lhs, typ, false), rhs, typ)
+		}
+	}
 	if node.op in [.plus, .minus] {
 		if b.is_pointer_type(lhs_infix_type) && b.is_int_type(rhs_infix_type) {
 			elem_size := b.m.type_size(b.deref_type(lhs))
@@ -15127,6 +15170,12 @@ fn (mut b Builder) build_prefix(node flat.Node, _id flat.NodeId) ValueID {
 		return b.build_expr(b.a.child(&child, 0))
 	}
 	val := b.build_expr(child_id)
+	if b.is_multi_type(b.value_type(val)) && node.op in [.minus, .plus, .bit_not] {
+		typ := b.value_type(val)
+		if node.op == .plus { return val }
+		if node.op == .bit_not { return b.multi_operation(.xor, val, b.multi_int(-1), typ) }
+		return b.multi_operation(.minus, b.multi_literal('0', typ), val, typ)
+	}
 	if b.value_type(val) == b.wide_integer_type() && node.op !in [.amp, .mul] {
 		match node.op {
 			.minus {
@@ -15233,6 +15282,12 @@ fn (mut b Builder) build_postfix(node flat.Node) ValueID {
 	value_type := b.deref_type(addr)
 	if value_type <= 0 {
 		return b.m.get_or_add_const(b.i64_type, '0')
+	}
+	if b.is_multi_type(value_type) {
+		cur := b.emit1(.load, value_type, addr)
+		next := b.multi_operation(if node.op == .inc { .plus } else { .minus }, cur, b.multi_int(1), value_type)
+		b.emit2(.store, b.void_type, next, addr)
+		return cur
 	}
 	if value_type == b.wide_integer_type() {
 		cur := b.emit1(.load, value_type, addr)
@@ -16813,6 +16868,9 @@ fn (mut b Builder) coerce_value_for_type(value ValueID, param_type TypeID) Value
 			array_ptr := b.emit1(.bitcast, b.m.type_store.get_ptr(param_type), value)
 			return b.emit1(.load, param_type, array_ptr)
 		}
+	}
+	if b.is_multi_type(param_type) {
+		return b.multi_convert(value, param_type, false)
 	}
 	if b.is_int_type(param_type) && b.is_int_type(value_type) {
 		return b.coerce_numeric_value(value, param_type)
@@ -20457,6 +20515,13 @@ fn (mut b Builder) emit4(op OpCode, typ TypeID, a ValueID, c ValueID, d ValueID,
 
 fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs ValueID, lhs_type_source_id u32) ValueID {
 	typ := b.value_type(current)
+	if b.is_multi_type(typ) { return b.multi_operation(op, current, rhs, typ) }
+	if b.has_multi_integers && typ == b.wide_integer_type() {
+		storage := b.m.type_store.multi_integer_type(128, lhs_type_source_id != ssa_i128_source_type)
+		lhs := b.multi_convert(current, storage, false)
+		value := b.multi_operation(op, lhs, rhs, storage)
+		return b.multi_convert(value, typ, false)
+	}
 	if typ == b.wide_integer_type() || b.value_type(rhs) == b.wide_integer_type() {
 		panic('ssa: unsupported 128-bit integer operation: compound ${op}')
 	}
