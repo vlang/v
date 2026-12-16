@@ -1,5 +1,6 @@
 module main
 
+import net
 import net.http
 import json2
 import os
@@ -45,6 +46,15 @@ fn testsuite_begin() {
 fn testsuite_end() {
 	os.chdir(srv_original_dir)!
 	os.rmdir_all(srv_root) or {}
+}
+
+fn test_registry_accepts_requests_after_an_empty_connection() {
+	mut running := start_registry(new_registry())!
+	defer { running.server.close() }
+	mut probe := net.dial_tcp(running.base.all_after('http://'))!
+	probe.close()!
+	response := http.get('${running.base}/config.json')!
+	assert response.status_code == 200
 }
 
 // A published module is reachable over the protocol, which is the only thing

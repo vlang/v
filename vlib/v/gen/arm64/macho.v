@@ -160,6 +160,8 @@ const n_sect = u8(0x0e)
 const s_regular = u32(0)
 const s_zerofill = u32(1)
 const s_attr_debug = u32(0x02000000)
+const unwind_frameless = -1
+const unwind_arm64_mode_frameless = u32(0x02000000)
 const unwind_arm64_mode_frame = u32(0x04000000)
 const s_attr_pure_instructions = u32(0x80000000)
 const s_attr_some_instructions = u32(0x00000400)
@@ -466,9 +468,9 @@ fn (m &MachOObject) compact_unwind_functions(shadowed []bool) []CompactUnwindFun
 }
 
 // compact_unwind returns the `__LD,__compact_unwind` entries of the object, one
-// per function, and their relocations. Every V function starts with
-// `stp x29, x30, [sp, #-16]!; mov x29, sp`, so each is described by the frame
-// mode encoding. With it the system linker builds `__unwind_info`, and an
+// per function, and their relocations. Stackless leaves use the frameless encoding with zero
+// stack adjustment. Other functions use the frame encoding. The linker builds
+// `__unwind_info` from these entries so an
 // Objective-C exception or an `_Unwind_Backtrace` can cross V frames. Layout as
 // in Zig's src/link/MachO/UnwindInfo.zig, which reads what compilers emit here.
 fn (m &MachOObject) compact_unwind(functions []CompactUnwindFunction, reloc_index []int) ([]u8, []u8) {
@@ -481,9 +483,13 @@ fn (m &MachOObject) compact_unwind(functions []CompactUnwindFunction, reloc_inde
 		write_u64_le(mut entries, 0) // the function: an external relocation's addend
 		write_u32_le(mut entries, function.length)
 		saved_pairs := m.unwind_saved_pairs[m.symbols[function.symbol].name] or { 0 }
-		x_pairs := u32(saved_pairs) & 0xf
-		d_pairs := (u32(saved_pairs) >> 4) & 0xf
-		write_u32_le(mut entries, unwind_arm64_mode_frame | ((u32(1) << x_pairs) - 1) | (((u32(1) << d_pairs) - 1) << 8))
+		if saved_pairs == unwind_frameless {
+			write_u32_le(mut entries, unwind_arm64_mode_frameless)
+		} else {
+			x_pairs := u32(saved_pairs) & 0xf
+			d_pairs := (u32(saved_pairs) >> 4) & 0xf
+			write_u32_le(mut entries, unwind_arm64_mode_frame | ((u32(1) << x_pairs) - 1) | (((u32(1) << d_pairs) - 1) << 8))
+		}
 		write_u64_le(mut entries, 0) // personality
 		write_u64_le(mut entries, 0) // LSDA
 	}

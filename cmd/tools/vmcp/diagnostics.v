@@ -2,14 +2,17 @@
 //
 // The compiler runs as a child process. `v_check` asks it for `-json-errors`,
 // one JSON object per diagnostic, which carries the whole span, the details and
-// the call sites. Everything else the compiler prints is read as text: the parser
+// the call sites. Tools that parse diagnostics also ask for `-agent-errors`,
+// which adds a stable code, the offending source line, an explanation and a
+// suggested fix to each JSON diagnostic. Everything else the compiler prints is
+// read as text: the parser
 // is deliberately strict about the `path:line:column: kind: message` shape
 // `v.errors.format` produces, folds the source context into a `raw` field, and
 // hands back the lines it does not recognise rather than dropping them: a message
 // that failed to parse must still reach the agent, even unparsed.
 module main
 
-import json2 as json
+import json2
 import os
 import v.astjson
 
@@ -39,7 +42,17 @@ pub mut:
 	// called_from lists the call sites the compiler reports for the diagnostic,
 	// like the `$tmpl` calls that lead to a line of a template.
 	called_from []CallSite
-	// raw is the source context printed after a text diagnostic.
+	// error_code is the stable agent diagnostic code, when available.
+	error_code string
+	// context_snippet is the offending source line, when available.
+	context_snippet string
+	// explanation is the rationale, when available.
+	explanation string
+	// suggested_fix is concrete guidance, when available.
+	suggested_fix string
+	// doc_url points at the SKILL.md anchor, when available.
+	doc_url string
+	// raw is the original line, for a diagnostic that could not be parsed.
 	raw string
 }
 
@@ -99,6 +112,26 @@ pub fn (d Diagnostic) to_json() string {
 			w.end_object()
 		}
 		w.end_array()
+	}
+	if d.error_code != '' {
+		w.key('error_code')
+		w.string(d.error_code)
+	}
+	if d.context_snippet != '' {
+		w.key('context_snippet')
+		w.string(d.context_snippet)
+	}
+	if d.explanation != '' {
+		w.key('explanation')
+		w.string(d.explanation)
+	}
+	if d.suggested_fix != '' {
+		w.key('suggested_fix')
+		w.string(d.suggested_fix)
+	}
+	if d.doc_url != '' {
+		w.key('doc_url')
+		w.string(d.doc_url)
 	}
 	if d.raw != '' {
 		w.key('raw')
@@ -175,6 +208,12 @@ struct JsonDiagnostic {
 	message     string
 	details     string
 	called_from []JsonCallSite
+	// The agent envelope is added by `-agent-errors` on top of `-json-errors`.
+	error_code      string
+	context_snippet string
+	explanation     string
+	suggested_fix   string
+	doc_url         string
 }
 
 // JsonCallSite is one entry of `called_from` in `-json-errors` output.
@@ -192,7 +231,7 @@ fn decode_json_diagnostic(line string) ?Diagnostic {
 	if !text.starts_with('{') || !text.ends_with('}') {
 		return none
 	}
-	decoded := json.decode[JsonDiagnostic](text) or { return none }
+	decoded := json2.decode[JsonDiagnostic](text) or { return none }
 	if decoded.severity !in diagnostic_kinds {
 		return none
 	}
@@ -205,16 +244,21 @@ fn decode_json_diagnostic(line string) ?Diagnostic {
 		}
 	}
 	return Diagnostic{
-		path:        decoded.file
-		line:        decoded.line
-		column:      decoded.col
-		end_line:    decoded.end_line
-		end_column:  decoded.end_col
-		kind:        decoded.severity
-		label:       decoded.label
-		message:     decoded.message
-		details:     decoded.details
-		called_from: called_from
+		path:            decoded.file
+		line:            decoded.line
+		column:          decoded.col
+		end_line:        decoded.end_line
+		end_column:      decoded.end_col
+		kind:            decoded.severity
+		label:           decoded.label
+		message:         decoded.message
+		details:         decoded.details
+		called_from:     called_from
+		error_code:      decoded.error_code
+		context_snippet: decoded.context_snippet
+		explanation:     decoded.explanation
+		suggested_fix:   decoded.suggested_fix
+		doc_url:         decoded.doc_url
 	}
 }
 
@@ -235,9 +279,16 @@ fn parse_text_diagnostics(lines []string) ([]Diagnostic, []string) {
 	mut out := []Diagnostic{}
 	mut unclaimed := []string{}
 	for line in lines {
+		trimmed := line.trim_space()
+		if trimmed.starts_with('{') {
+			if diagnostic := parse_json_diagnostic(trimmed) {
+				out << diagnostic
+				continue
+			}
+		}
 		if diagnostic := parse_diagnostic_line(line) {
 			out << diagnostic
-		} else if line.trim_space() != '' {
+		} else if trimmed != '' {
 			if out.len == 0 {
 				unclaimed << line
 				continue
@@ -249,6 +300,20 @@ fn parse_text_diagnostics(lines []string) ([]Diagnostic, []string) {
 		}
 	}
 	return out, unclaimed
+}
+
+// parse_json_diagnostic recognizes the compiler's agent codes in mixed output.
+// Reuse the check decoder so spans, labels, details and call sites survive.
+fn parse_json_diagnostic(line string) ?Diagnostic {
+	item := decode_json_diagnostic(line) or { return none }
+	if item.message == '' || (item.error_code !in ['E_ERROR', 'E_WARNING', 'E_NOTICE']
+		&& !item.error_code.starts_with('E_CHECK_') && !item.error_code.starts_with('E_PARSER_')) {
+		return none
+	}
+	return Diagnostic{
+		...item
+		raw: line
+	}
 }
 
 // parse_diagnostic_line reads one `<path>:<line>:<column>: <kind>: <message>`
@@ -353,6 +418,17 @@ pub:
 // started reports whether the compiler actually ran.
 pub fn (r CompilerRun) started() bool {
 	return r.launch_error == ''
+}
+
+// run_compiler_agent runs a compiler command whose output is read as diagnostics.
+//
+// Only the tools that parse diagnostics ask for the agent envelope. Passing the
+// flag to every invocation would hand it to programs that do not understand it,
+// for example a PATH-resolved utility used in place of the compiler.
+fn run_compiler_agent(ws &Workspace, args []string) CompilerRun {
+	mut all_args := ['-agent-errors']
+	all_args << args
+	return run_compiler(ws, all_args)
 }
 
 // run_compiler runs the workspace compiler with `args`.
