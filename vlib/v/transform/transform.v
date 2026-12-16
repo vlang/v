@@ -16329,15 +16329,16 @@ fn (t &Transformer) assoc_target_overwritten_fields(rhs_id NodeId, lhs_id NodeId
 	}
 	base_key := t.expr_key(base_id)
 	if base_key.len == 0 { return fields }
+	info := t.lookup_struct_info(t.trim_pointer_type(t.node_type(src_id))) or { StructInfo{} }
 	for i in 1 .. node.children_count {
 		field := t.a.child_node(node, i)
 		if !is_field_init(field) { continue }
-		field_key := '${base_key}.${field.value}'
+		field_keys := t.target_field_reuse_keys(info, field.value, base_key)
 		mut retained := false
 		for j in 1 .. node.children_count {
 			replacement := t.a.child_node(node, j)
 			if is_field_init(replacement)
-				&& t.assoc_replacement_retains_field(t.first_child(replacement), field_key) {
+				&& t.replacement_retains_any_field_key(t.first_child(replacement), field_keys) {
 				retained = true
 				break
 			}
@@ -16362,12 +16363,12 @@ fn (t &Transformer) struct_init_target_overwritten_fields(init_id NodeId, node N
 	mut fields := []string{}
 	mut reuses_target := false
 	for field in info.fields {
-		field_key := '${target_key}.${field.name}'
+		field_keys := t.target_field_reuse_keys(info, field.name, target_key)
 		mut retained := false
 		for i in 0 .. node.children_count {
 			value := t.a.child_node(node, i)
 			if is_field_init(value)
-				&& t.assoc_replacement_retains_field(t.first_child(value), field_key) {
+				&& t.replacement_retains_any_field_key(t.first_child(value), field_keys) {
 				retained = true
 				break
 			}
@@ -16380,6 +16381,59 @@ fn (t &Transformer) struct_init_target_overwritten_fields(init_id NodeId, node N
 	}
 	if !reuses_target { return none }
 	return fields
+}
+
+// target_field_reuse_keys returns the storage keys through which a replacement can read
+// the field `name` of the struct `info` stored at `target_key`. An embedded struct is also
+// read through its promoted fields: `h.blist` reuses the storage of `h.Base`.
+fn (t &Transformer) target_field_reuse_keys(info StructInfo, name string, target_key string) []string {
+	mut keys := ['${target_key}.${name}']
+	for field in info.fields {
+		if field.name != name {
+			continue
+		}
+		if field.is_embedded {
+			mut promoted := []string{}
+			t.collect_promoted_field_names(field.typ, 0, mut promoted)
+			for promoted_name in promoted {
+				// A field of the outer struct shadows a promoted field of the same name.
+				if info.fields.any(it.name == promoted_name) {
+					continue
+				}
+				keys << '${target_key}.${promoted_name}'
+			}
+		}
+		break
+	}
+	return keys
+}
+
+// collect_promoted_field_names appends the names of the fields of the struct `typ`,
+// including those promoted from its own embedded structs.
+fn (t &Transformer) collect_promoted_field_names(typ u32, depth int, mut names []string) {
+	if depth > 16 {
+		return
+	}
+	info := t.lookup_struct_info(t.trim_pointer_type(typ)) or { return }
+	for field in info.fields {
+		if field.name !in names {
+			names << field.name
+		}
+		if field.is_embedded {
+			t.collect_promoted_field_names(field.typ, depth + 1, mut names)
+		}
+	}
+}
+
+// replacement_retains_any_field_key reports whether the replacement `id` reuses the
+// storage named by any of `keys` (see assoc_replacement_retains_field).
+fn (t &Transformer) replacement_retains_any_field_key(id NodeId, keys []string) bool {
+	for key in keys {
+		if t.assoc_replacement_retains_field(id, key) {
+			return true
+		}
+	}
+	return false
 }
 
 // append_assoc_target_field_drops drops the old values of `fields` in the struct

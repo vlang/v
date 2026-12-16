@@ -231,3 +231,56 @@ fn test_struct_literal_reusing_local_fields_drops_only_replaced_fields() {
 	assert h.list == ['ww']
 	assert replacement == ['qq', 'rr']
 }
+
+struct EmbeddedNames {
+mut:
+	blist []string
+}
+
+struct EmbeddingHolder {
+	EmbeddedNames
+mut:
+	name string
+}
+
+fn test_struct_literal_reusing_promoted_field_of_mut_loop_binding_keeps_it() {
+	mut hs := [
+		EmbeddingHolder{
+			name:          'b'.repeat(2)
+			EmbeddedNames: EmbeddedNames{
+				blist: ['z'.repeat(2)]
+			}
+		},
+	]
+	for mut x in hs {
+		x = EmbeddingHolder{
+			name:          'd'.repeat(2)
+			EmbeddedNames: EmbeddedNames{
+				blist: x.blist
+			}
+		}
+	}
+	replacement := ['q'.repeat(2), 'r'.repeat(2)]
+	assert hs[0].name == 'dd'
+	assert hs[0].blist == ['zz']
+	assert replacement == ['qq', 'rr']
+}
+
+fn test_struct_literal_reusing_promoted_field_of_local_keeps_it() {
+	mut h := EmbeddingHolder{
+		name:          'b'.repeat(2)
+		EmbeddedNames: EmbeddedNames{
+			blist: ['z'.repeat(2)]
+		}
+	}
+	h = EmbeddingHolder{
+		name:          'd'.repeat(2)
+		EmbeddedNames: EmbeddedNames{
+			blist: h.blist
+		}
+	}
+	replacement := ['q'.repeat(2), 'r'.repeat(2)]
+	assert h.name == 'dd'
+	assert h.blist == ['zz']
+	assert replacement == ['qq', 'rr']
+}
