@@ -366,3 +366,15 @@ fn test_set_color_falls_back_to_the_basic_palette() {
 	})
 	assert ctx.print_buf.bytestr() == '\x1b[31m\x1b[44m'
 }
+
+fn test_mouse_tracking_is_disabled_by_default() {
+	cfg := Config{}
+	assert !cfg.mouse_enabled
+}
+
+fn test_mouse_tracking_can_be_enabled_explicitly() {
+	cfg := Config{
+		mouse_enabled: true
+	}
+	assert cfg.mouse_enabled
+}
