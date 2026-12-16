@@ -12,7 +12,6 @@ const known_folder_patterns_that_are_not_module_ones = [
 	'/testdata',
 	'/preludes_js',
 	'vlib/builtin/js', // TODO: fix compiler panic
-	'vlib/fontstash', // used by `gg`
 	'vlib/sokol/sfons', // used by `gg`, and by examples/sokol/fonts.v
 	'vlib/sokol/sapp', // used by `gg`, and many examples/
 	'vlib/sokol/gfx', // used by `gg`, `x.ttf`

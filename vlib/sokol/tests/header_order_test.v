@@ -26,19 +26,15 @@ fn test_sokol_module_headers_follow_their_dependencies() {
 		gl_header := '#include "util/sokol_gl.h"'
 		font_header := '#include "util/sokol_fontstash.h"'
 		gfx_pos := code.index(gfx_header) or { panic('missing ${gfx_header}') }
+		// sfons now rasterizes in V, so no import should pull in fontstash.
+		assert !code.contains(font_header)
 		if i == sources.len - 1 {
 			// Graphics-only programs must not acquire the immediate-mode renderer.
 			assert !code.contains(gl_header)
-			assert !code.contains(font_header)
 			continue
 		}
 		gl_pos := code.index(gl_header) or { panic('missing ${gl_header}') }
 		assert gfx_pos < gl_pos, 'case ${i}: sokol_gl.h precedes sokol_gfx.h'
 		assert code.count(gl_header) == 1
-		if source.contains('import sokol.sfons') {
-			font_pos := code.index(font_header) or { panic('missing ${font_header}') }
-			assert gl_pos < font_pos, 'case ${i}: sokol_fontstash.h precedes sokol_gl.h'
-			assert code.count(font_header) == 1
-		}
 	}
 }

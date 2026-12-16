@@ -275,8 +275,8 @@ fs_out main(fs_in inp)
 // The font atlas is a single-channel (r8) texture whose red channel holds the
 // glyph coverage. Sampling it with the generic shader above yields (r,0,0,1) —
 // white glyphs turn red and empty texels draw black. The font shader follows
-// sokol_fontstash: the red channel becomes the alpha coverage and rgb stays
-// white, so the vertex color survives the multiply unchanged.
+// the gg/text glyph atlas: the red channel becomes the alpha coverage and rgb
+// stays white, so the vertex color survives the multiply unchanged.
 
 const font_glsl330_fs = r"#version 330
 

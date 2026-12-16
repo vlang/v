@@ -1,0 +1,105 @@
+module main
+
+import borrowed
+
+#flag @DIR/hooks.c
+#include "@DIR/hooks.h"
+
+fn C.append_trace_begin()
+fn C.append_trace_end() i32
+
+struct Col { name string }
+
+fn fresh(n int) []Col {
+	return [Col{'a'.repeat(n)}, Col{'b'.repeat(n)}]
+}
+
+fn fresh_strings() []string {
+	return ['left'.repeat(5), 'right'.repeat(5)]
+}
+
+fn fresh_ints() []int { return [7, 8] }
+
+fn mixed(values []int, allocate bool) []int {
+	if allocate { return [99] }
+	return values
+}
+
+fn append_cols() {
+	mut all := []Col{cap: 4}
+	C.append_trace_begin()
+	all << fresh(20)
+	all << fresh(20)
+	assert C.append_trace_end() == 2
+	assert all.len == 4
+	assert all[0].name == 'a'.repeat(20)
+	assert all[3].name == 'b'.repeat(20)
+}
+
+fn append_strings() {
+	mut all := []string{cap: 2}
+	C.append_trace_begin()
+	all << fresh_strings()
+	assert C.append_trace_end() == 1
+	assert all == ['left'.repeat(5), 'right'.repeat(5)]
+}
+
+fn append_ints() {
+	mut all := []int{cap: 2}
+	C.append_trace_begin()
+	all << fresh_ints()
+	assert C.append_trace_end() == 1
+	assert all == [7, 8]
+}
+
+fn append_literal() {
+	mut all := []string{cap: 2}
+	C.append_trace_begin()
+	all << ['x'.repeat(20), 'y'.repeat(20)]
+	assert C.append_trace_end() == 1
+	assert all == ['x'.repeat(20), 'y'.repeat(20)]
+}
+
+struct OptionalRows {
+mut:
+	values ?[]int
+}
+
+fn append_optional() ? {
+	mut holder := OptionalRows{values: []int{cap: 2}}
+	C.append_trace_begin()
+	holder.values? << fresh_ints()
+	assert C.append_trace_end() == 1
+	assert holder.values? == [7, 8]
+}
+
+fn append_borrowed(values []int) {
+	mut all := []int{cap: 6}
+	C.append_trace_begin()
+	all << values
+	all << mixed(values, false)
+	all << borrowed.fresh_ints(values)
+	assert C.append_trace_end() == 0
+	assert values == [7, 8]
+	assert all == [7, 8, 7, 8, 7, 8]
+}
+
+fn append_shadowed(fresh_ints fn () []int) {
+	mut all := []int{cap: 2}
+	C.append_trace_begin()
+	all << fresh_ints()
+	assert C.append_trace_end() == 0
+	assert all == [7, 8]
+}
+
+fn main() {
+	append_cols()
+	append_strings()
+	append_ints()
+	append_literal()
+	append_optional() or { panic('missing optional') }
+	values := [7, 8]
+	append_borrowed(values)
+	append_shadowed(fn [values] () []int { return values })
+	assert values == [7, 8]
+}

@@ -111,8 +111,9 @@ fn (mut g Generator) loop_jump(node &flat.Node, mut state State) ! {
 	if node.value != '' || node.children_count != 0 {
 		return g.failure(node, 'labelled loop jumps are unsupported')
 	}
-	if g.loop_frames.len == 0 || !g.loop_frames.last().active || g.in_defer {
-		return g.failure(node, 'loop jumps are supported only in expanded conditional loops')
+	if g.loop_frames.len == 0 || !g.loop_frames.last().active || g.in_defer
+		|| g.in_value_branch {
+		return g.failure(node, 'loop jumps are supported only in expanded loops')
 	}
 	jumped := State{
 		bindings: state.bindings.clone()
