@@ -170,8 +170,9 @@ fn (mut tc TypeChecker) check_generic_fn_body(node flat.Node, fn_idx int, params
 // `int` or `string`.
 // Return arity is fixed by the declaration too. Concrete return types can be
 // checked here when the returned expression does not depend on a type parameter.
-// A local with an unresolved or invalid initializer can have a provisional type.
-// Leave that case to instantiation so the initializer diagnostic is preserved.
+// As in check_concrete_instance_members, calls and locals with unresolved
+// initializers can have provisional types. Defer them so the original method
+// or initializer diagnostic is preserved.
 fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx int, params map[u32]bool) {
 	open := tc.check_generic_fn_body_as(node, fn_idx, map[u32]u32{})
 	dependent := tc.type_param_dependent_names(node, params)
@@ -180,7 +181,7 @@ fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx 
 		if is_visibility_error(err.msg)
 			|| is_generic_return_arity_error(err)
 			|| (is_concrete_return_error(err) && !type_id_names_any(node.typ, params)
-				&& !tc.value_is_type_tested(err.node, fn_idx)
+				&& tc.operand_is_plain(err.node) && !tc.value_is_type_tested(err.node, fn_idx)
 				&& tc.locals_have_plain_initializers(err.node, fn_idx, 0)
 				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
 					statements))
