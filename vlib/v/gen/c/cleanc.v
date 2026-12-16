@@ -19831,7 +19831,13 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						force_check := g.checked_unsafe && !is_ptr
 						skip_bounds_check := !force_check
 							&& (g.direct_array_access || g.unsafe_depth > 0)
-						if skip_bounds_check || (node.is_in_range_index() && !g.force_bounds_checking) {
+						// Honor forced checks on generated loop accesses even in unsafe blocks.
+						direct := if node.is_in_range_index() {
+							!g.force_bounds_checking
+						} else {
+							skip_bounds_check
+						}
+						if direct {
 							g.write('(*((${c_elem}*)((')
 							g.gen_expr(base_id)
 							g.write(if is_ptr { ')->data' } else { ').data' })
