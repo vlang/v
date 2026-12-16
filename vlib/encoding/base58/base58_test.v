@@ -158,8 +158,11 @@ fn test_alphabets_map_names_each_builtin_alphabet() {
 	assert alphabets['ripple'].encode == ripple_alphabet.encode
 }
 
+const invalid_alphabet_lengths = [57, 59]!
+
 fn test_new_alphabet_rejects_a_length_other_than_58() ! {
-	for s in ['a'.repeat(57), 'a'.repeat(59)]! {
+	for length in invalid_alphabet_lengths {
+		s := 'a'.repeat(length)
 		if _ := new_alphabet(s) {
 			return error('new_alphabet accepted a ${s.len} character alphabet')
 		} else {
@@ -178,8 +181,10 @@ fn test_new_alphabet_rejects_repeating_characters() ! {
 	}
 }
 
+const round_trip_inputs = ['', 'hello world', '\x00\x00hello world']!
+
 fn test_each_named_alphabet_round_trips_its_own_output() {
-	for input in ['', 'hello world', '\x00\x00hello world'] {
+	for input in round_trip_inputs {
 		data := input.bytes()
 		for _, a in alphabets {
 			enc := encode_walpha_bytes(data, a)
@@ -198,21 +203,23 @@ fn test_named_alphabets_do_not_share_an_encoding() {
 }
 
 fn test_encode_bytes_agrees_with_encode_on_strings() {
-	for input in ['', 'hello world', '\x00\x00hello world'] {
+	for input in round_trip_inputs {
 		assert encode_bytes(input.bytes()) == encode(input).bytes(), '`${input}`'
 	}
 }
 
 fn test_decode_bytes_round_trips() {
-	for input in ['', 'hello world', '\x00\x00hello world'] {
+	for input in round_trip_inputs {
 		data := input.bytes()
 		dec := decode_bytes(encode_bytes(data)) or { panic(err) }
 		assert dec == data, '`${input}`'
 	}
 }
 
+const invalid_btc_digits = [`0`, `O`, `I`, `l`]!
+
 fn test_decode_bytes_reports_the_offending_byte_value() ! {
-	for c in [`0`, `O`, `I`, `l`] {
+	for c in invalid_btc_digits {
 		if _ := decode_bytes([c]) {
 			return error('decoded `${c}`, which the Bitcoin alphabet does not contain')
 		} else {
