@@ -69,8 +69,8 @@ pub fn (mut g SSAGen) declare_imports(imports []WasmImport) {
 	}
 }
 
-// declare_bits_intrinsics supplies the verified stdlib `math.bits` SSA function
-// names that lower directly to single WebAssembly MVP bit-count instructions.
+// declare_bits_intrinsics supplies the verified stdlib math SSA function
+// names that lower directly to single WebAssembly MVP unary instructions.
 pub fn (mut g SSAGen) declare_bits_intrinsics(intrinsics map[string]u8) {
 	g.bits_intrinsics = intrinsics.clone()
 }
@@ -1043,12 +1043,23 @@ fn (mut g SSAGen) emit_inlined_array_get(id int, instr ssa.Instruction, ops []in
 	return true
 }
 
-// emit_bits_intrinsic lowers pure math.bits count functions to single-instruction
-// WebAssembly MVP unary bit-count opcodes (clz, ctz, popcnt).
+// emit_bits_intrinsic lowers bit counts and square roots to single-instruction
+// WebAssembly MVP unary opcodes.
 fn (mut g SSAGen) emit_bits_intrinsic(id int, instr ssa.Instruction, ops []int) !bool {
 	op, ok := g.bits_intrinsic_op(instr)
 	if !ok {
 		return false
+	}
+	if op in [u8(0x91), 0x9f] {
+		width := if op == 0x91 { 32 } else { 64 }
+		g.value_as(ops[1], g.m.type_store.get_float(width))!
+		g.cur.raw(op)
+		if g.wtype(instr.typ) == .void {
+			g.cur.drop()
+		} else {
+			g.result(id)
+		}
+		return true
 	}
 	is_64 := op in [u8(0x79), 0x7a, 0x7b]
 	arg_t := if is_64 { g.m.type_store.get_uint(64) } else { g.m.type_store.get_uint(32) }
