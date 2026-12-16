@@ -170,7 +170,6 @@ vlib/encoding/cbor/tests/hardening_test.v
 vlib/encoding/cbor/tests/rfc8949_appendix_a_test.v
 vlib/encoding/cbor/tests/embed_struct_and_time_test.v
 vlib/encoding/cbor/tests/upstream_appendix_a_test.v
-vlib/encoding/csv/csv_reader_test.v
 vlib/encoding/csv/reader_and_writer_test.v
 vlib/encoding/hex/hex_test.v
 vlib/encoding/html/escape_test.v
@@ -274,6 +273,7 @@ vlib/mcp/mcp_test.v
 vlib/mcp/server_test.v
 vlib/mcp/spec_compliance_test.v
 vlib/ncurses/ncurses_test.v
+vlib/net/addresses_and_errors_test.v
 vlib/net/conv/conv_test.v
 vlib/net/dial_tcp_with_bind_test.v
 vlib/net/ftp/ftp_test.v
@@ -309,8 +309,8 @@ vlib/net/raw_test.v
 vlib/net/s3/integration_test.v
 vlib/net/s3/signer_and_operations_test.v
 vlib/net/smtp/smtp_internal_test.v
+vlib/net/smtp/smtp_send_test.v
 vlib/net/smtp/smtp_test.v
-vlib/net/smtp/smtp_timeout_test.v
 vlib/net/socks/socks5_test.v
 vlib/net/ssl/ssl_alpn_test.v
 vlib/net/ssl/ssl_compiles_test.v
@@ -324,7 +324,6 @@ vlib/net/udp_test.v
 vlib/net/unix/unix_socket_test.v
 vlib/net/unix/use_net_and_net_unix_together_test.v
 vlib/net/urllib/urllib_test.v
-vlib/net/utils_test.v
 vlib/net/websocket/websocket_proxy_test.v
 vlib/net/websocket/websocket_test.v
 vlib/os/cmdline/cmdline_test.v
@@ -385,10 +384,9 @@ vlib/sync/channel_select_3_test.v
 vlib/sync/channel_select_6_test.v
 vlib/sync/channel_select_test.v
 vlib/sync/channel_select_waiters_and_timers_test.v
-vlib/sync/mutex_and_spinlock_test.v
+vlib/sync/locks_test.v
 vlib/sync/once_test.v
 vlib/sync/pool/pool_test.v
-vlib/sync/rwmutex_and_array_rlock_test.v
 vlib/sync/select_close_test.v
 vlib/sync/stdatomic/atomic_test.v
 vlib/sync/thread_test.v

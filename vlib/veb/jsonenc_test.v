@@ -123,7 +123,7 @@ fn test_json_encode_into_reuses_buffer_capacity() {
 }
 
 fn jsonenc_ctx() Context {
-	// Same shape as the helper in context_response_test.v (helpers are not
+	// Same shape as the helper in middleware_response_lifetime_test.v (helpers are not
 	// shared across _test.v programs): no socket, response ready to fill.
 	return Context{
 		req:   http.Request{
