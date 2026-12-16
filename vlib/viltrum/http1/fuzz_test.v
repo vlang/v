@@ -404,11 +404,9 @@ const fuzz_tokens = [':', ' ', '\t', '\r', '\n', '\r\n', '\r\n\r\n', '\x00', '\x
 fn test_fuzz_parse() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
 	rand.seed([u32(0x5eed), 0x1])
+	mut b := []u8{}
 	for _ in 0 .. iters {
-		mut b := fuzz_seeds[rand.intn(fuzz_seeds.len) or { 0 }].bytes()
-		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
-			b = mutate(b)
-		}
+		mutate_seed(mut b, fuzz_seeds)
 		h := frame_and_parse(b) or { continue }
 		assert h.nfields <= max_fields
 		assert h.path.start + h.path.len <= b.len
@@ -438,11 +436,9 @@ fn parsed(n int, f Frame, h Head) string {
 fn test_fuzz_both_parse_paths_agree() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
 	rand.seed([u32(0x5eed), 0x9])
+	mut b := []u8{}
 	for _ in 0 .. iters {
-		mut b := fuzz_seeds[rand.intn(fuzz_seeds.len) or { 0 }].bytes()
-		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
-			b = mutate(b)
-		}
+		mutate_seed(mut b, fuzz_seeds)
 		mut f1 := Frame{}
 		mut h1 := Head{}
 		mut slow := 'refused'
@@ -483,11 +479,9 @@ const reply_seeds = [
 fn test_fuzz_reply() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int() / 4
 	rand.seed([u32(0x5eed), 0x4])
+	mut b := []u8{}
 	for _ in 0 .. iters {
-		mut b := reply_seeds[rand.intn(reply_seeds.len) or { 0 }].bytes()
-		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
-			b = mutate(b)
-		}
+		mutate_seed(mut b, reply_seeds)
 		eof := rand.intn(2) or { 0 } == 1
 		mut f := ReplyFrame{}
 		n := frame_reply(b, mut f, false, eof, 4096) or { continue }
@@ -519,8 +513,15 @@ fn test_fuzz_reply() {
 	}
 }
 
-fn mutate(b []u8) []u8 {
-	mut out := b.clone()
+fn mutate_seed(mut b []u8, seeds []string) {
+	b.clear()
+	append_str(mut b, seeds[rand.intn(seeds.len) or { 0 }])
+	for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
+		mutate(mut b)
+	}
+}
+
+fn mutate(mut out []u8) {
 	pos := if out.len == 0 { 0 } else { rand.intn(out.len) or { 0 } }
 	op := rand.intn(5) or { 0 }
 	match op {
@@ -541,16 +542,13 @@ fn mutate(b []u8) []u8 {
 			out.insert(pos, tok)
 		}
 		3 {
-			end := pos + (rand.intn(16) or { 0 })
-			out = out[..pos].clone()
-			out << b[if end < b.len { end } else { b.len }..]
+			n := rand.intn(16) or { 0 }
+			out.delete_many(pos, if n < out.len - pos { n } else { out.len - pos })
 		}
 		else {
-			out = out[..pos].clone()
+			out.trim(pos)
 		}
 	}
-
-	return out
 }
 
 // set_query makes the query string q the whole of c's request. It skips the request
@@ -577,15 +575,17 @@ fn test_fuzz_query_decode() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
 	rand.seed([u32(0x5eed), 0x2])
 	mut c := Ctx.new()
+	mut q := []u8{}
 	for _ in 0 .. iters {
-		mut q := query_seeds[rand.intn(query_seeds.len) or { 0 }].bytes()
+		q.clear()
+		append_str(mut q, query_seeds[rand.intn(query_seeds.len) or { 0 }])
 		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
 			pos := if q.len == 0 { 0 } else { rand.intn(q.len + 1) or { 0 } }
 			if rand.intn(3) or { 0 } == 0 {
 				tok := query_tokens[rand.intn(query_tokens.len) or { 0 }].bytes()
 				q.insert(pos, tok)
 			} else {
-				q = mutate(q)
+				mutate(mut q)
 			}
 		}
 		set_query(mut c, q)
@@ -604,9 +604,16 @@ fn test_fuzz_query_round_trip() {
 	rand.seed([u32(0x5eed), 0x3])
 	mut c := Ctx.new()
 	hex := '0123456789abcdef0123456789ABCDEF'
+	mut raw := []u8{cap: 24}
+	mut q := 'x=1&k='.bytes()
+	prefix_len := q.len
 	for _ in 0 .. iters {
-		raw := []u8{len: rand.intn(24) or { 0 }, init: u8(rand.intn(256) or { 0 })}
-		mut q := 'x=1&k='.bytes()
+		raw.clear()
+		n := rand.intn(24) or { 0 }
+		for _ in 0 .. n {
+			raw << u8(rand.intn(256) or { 0 })
+		}
+		q.trim(prefix_len)
 		for b in raw {
 			if b == ` ` && rand.intn(2) or { 0 } == 0 {
 				q << `+`
@@ -617,7 +624,7 @@ fn test_fuzz_query_round_trip() {
 			q << hex[up + (b >> 4)]
 			q << hex[up + (b & 0xf)]
 		}
-		q << '&k=second'.bytes()
+		append_str(mut q, '&k=second')
 		set_query(mut c, q)
 		got := c.query_param('k') or {
 			assert false, q.bytestr()
