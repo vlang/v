@@ -1482,3 +1482,33 @@ fn test_gc_pace_grows_the_heap_only_when_collections_come_often() {
 fn sh(cmd string) os.Result {
 	return os.exec(['/bin/sh', '-c', cmd])
 }
+
+// A request whose body arrives in two reads must be served with its own head, even
+// when other connections on the same worker were served in between.
+fn test_split_body_keeps_its_own_head() {
+	addr, mut stop := start(Options{})
+	defer {
+		stop.request()
+	}
+	mut a := dial(addr)
+	a.write_string('POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhe') or {
+		panic(err)
+	}
+	time.sleep(100 * time.millisecond)
+	for _ in 0 .. 8 {
+		mut b := dial(addr)
+		b.write_string('GET /p/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb HTTP/1.1\r\nHost: x\r\n\r\n') or {
+			panic(err)
+		}
+		mut rb := Reader{}
+		status_b, _ := rb.response(mut b) or { panic(err) }
+		assert status_b == 200
+		b.close() or {}
+	}
+	a.write_string('llo') or { panic(err) }
+	mut ra := Reader{}
+	status, body := ra.response(mut a) or { panic(err) }
+	assert status == 200
+	assert body == 'hello'
+	a.close() or {}
+}

@@ -40,6 +40,9 @@ mut:
 	exclude_newer string
 	// --minimum-release-age excludes tags newer than the given duration from resolution.
 	minimum_release_age string
+	// --advisories reads vulnerability advisories from a file or URL instead of
+	// the registry feed.
+	advisories string
 }
 
 // local_vmodules_path returns the directory `v install --local` installs into:
@@ -139,6 +142,7 @@ fn init_settings() VpmSettings {
 		is_dry_run:            '--dry-run' in opts
 		exclude_newer:         cmdline.option(args, '--exclude-newer', '')
 		minimum_release_age:   cmdline.option(args, '--minimum-release-age', '')
+		advisories:            cmdline.option(args, '--advisories', '')
 	}
 }
 

@@ -586,15 +586,15 @@ fn test_external_stdio_client_returns_after_acknowledgment() {
 	process.set_args([stdio_listen_probe, 'client'])
 	process.set_redirect_stdio()
 	process.run()
-	deadline := time.now().add(30 * time.second)
+	timer := time.new_stopwatch()
 	mut timed_out := false
 	for process.is_alive() {
-		if time.now() > deadline {
+		if timer.elapsed() >= 30 * time.second {
 			timed_out = true
 			process.signal_kill()
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	process.wait()
 	output := process.stdout_slurp() + process.stderr_slurp()

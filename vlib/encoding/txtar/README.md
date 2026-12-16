@@ -49,11 +49,11 @@ dump(os.args)
 -- bcd/def/another.v --
 dump(2+2)
 ')
-assert a.files.len == 2
+assert a.files.len == 3
 assert a.files[0].path == 'file.txt'
 assert a.files[2].path == 'bcd/def/another.v'
 
-tfolder := os.join_path(os.temp_dir(), 'xyz')
+tfolder := os.join_path(os.temp_dir(), 'txtar_example_${os.getpid()}')
 txtar.unpack(a, tfolder)!
 assert os.exists(os.join_path(tfolder, 'bcd/def/another.v'))
 b := txtar.pack(tfolder, '')!
