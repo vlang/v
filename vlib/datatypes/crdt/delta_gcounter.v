@@ -58,11 +58,15 @@ pub fn (mut g DeltaGCounter) increment_value(val int) {
 		panic('crdt: DeltaGCounter counter overflow for replica ${g.identity}')
 	}
 	next := previous + val
-	g.counter[g.identity] = next
-	pending := g.pending[g.identity] or { 0 }
+	mut updated_counter := g.counter.clone()
+	mut updated_pending := g.pending.clone()
+	updated_counter[g.identity] = next
+	pending := updated_pending[g.identity] or { 0 }
 	if next > pending {
-		g.pending[g.identity] = next
+		updated_pending[g.identity] = next
 	}
+	g.counter = updated_counter
+	g.pending = updated_pending
 }
 
 // value returns the total accumulated value across all known replicas.

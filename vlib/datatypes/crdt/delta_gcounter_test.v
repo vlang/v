@@ -303,6 +303,31 @@ fn test_delta_gcounter_delta_copies_pending_map() {
 	assert counter.value() == 3
 }
 
+fn test_delta_gcounter_copies_do_not_alias_maps() {
+	mut original := new_delta_gcounter_with_id('node_a')
+	original.increment_value(1)
+
+	mut copy := original
+	copy.increment_value(2)
+	assert original.value() == 1
+	assert copy.value() == 3
+	assert original.take_delta() == {
+		'node_a': 1
+	}
+	assert copy.take_delta() == {
+		'node_a': 3
+	}
+
+	mut pending_source := new_delta_gcounter_with_id('node_b')
+	pending_source.increment_value(4)
+	mut pending_copy := pending_source
+	_ := pending_copy.take_delta()
+	assert pending_copy.take_delta().len == 0
+	assert pending_source.take_delta() == {
+		'node_b': 4
+	}
+}
+
 fn test_delta_gcounter_rejects_negative_increment() {
 	mut counter := new_delta_gcounter_with_id('node_a')
 	counter.increment_value(2)
