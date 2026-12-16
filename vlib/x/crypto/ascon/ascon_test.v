@@ -611,7 +611,7 @@ fn test_digest_free_marks_digest_done() {
 	mut x := new_xof128(default_xof_size)
 	_ := x.write(msg)!
 
-	mut c := new_cxof128(default_xof_size, 'cs'.bytes())!
+	mut c := new_cxof128(default_xof_size, fixture_bytes('cs'))!
 	_ := c.write(msg)!
 
 	// free() needs an unsafe block at the call site.
@@ -638,7 +638,7 @@ fn test_digest_free_marks_digest_done() {
 fn test_digest_accessors_survive_free() {
 	mut h := new_hash256()
 	mut x := new_xof128(32)
-	mut c := new_cxof128(32, 'cs'.bytes())!
+	mut c := new_cxof128(32, fixture_bytes('cs'))!
 	unsafe {
 		h.free()
 		x.free()
@@ -655,7 +655,7 @@ fn test_digest_accessors_survive_free() {
 // reset restores the initial state after absorption, so the digest produces the
 // checksum of the message it is asked for again rather than accumulating.
 fn test_digest_reset_reinitializes_state() {
-	msg := 'absorbed'.bytes()
+	msg := fixture_bytes('absorbed')
 	mut h := new_hash256()
 	_ := h.write(msg)!
 	assert h.sum([]u8{}) != sum256([]u8{})
@@ -668,8 +668,8 @@ fn test_digest_reset_reinitializes_state() {
 }
 
 fn test_xof_reset_matches_fresh_instance() {
-	cs := 'cs for cxof'.bytes()
-	msg := 'absorbed then reset'.bytes()
+	cs := fixture_bytes('cs for cxof')
+	msg := fixture_bytes('absorbed then reset')
 
 	mut x := new_xof128(default_xof_size)
 	_ := x.write(msg)!
@@ -695,13 +695,13 @@ fn test_xof_reset_matches_fresh_instance() {
 // the squeeze phase emits successive rate blocks, so a 32-byte output is the
 // first half of a 64-byte output. This holds for both Xof128 and CXof128.
 fn test_xof_output_is_prefix_extendable() {
-	msg := 'prefix extension'.bytes()
+	msg := fixture_bytes('prefix extension')
 
 	mut short := new_xof128(32)
 	full := new_xof128(64)
 	assert short.sum(msg) == full.sum(msg)[..32]
 
-	cs := 'cs'.bytes()
+	cs := fixture_bytes('cs')
 	mut cshort := new_cxof128(32, cs)!
 	cfull := new_cxof128(64, cs)!
 	assert cshort.sum(msg) == cfull.sum(msg)[..32]
@@ -709,8 +709,8 @@ fn test_xof_output_is_prefix_extendable() {
 	// The 64-byte form is cxof128_64, so this is the same property checked
 	// against the module's other public entry point rather than against a
 	// published vector for this customization string.
-	kat_cs := 'LWC_CXOF128_TEST'.bytes()
-	kat_msg := 'the quick brown fox jumps over the lazy dog'.bytes()
+	kat_cs := fixture_bytes('LWC_CXOF128_TEST')
+	kat_msg := fixture_bytes('the quick brown fox jumps over the lazy dog')
 	mut k32 := new_cxof128(32, kat_cs)!
 	assert k32.sum(kat_msg) == cxof128_64(kat_msg, kat_cs)![..32]
 }
@@ -763,7 +763,7 @@ fn test_ascon_hash256_streaming_matches_one_shot() {
 }
 
 fn test_xof128_streaming_matches_one_shot() {
-	cs := 'cs'.bytes()
+	cs := fixture_bytes('cs')
 	for n in [1, 7, 8, 9, 64, 65] {
 		msg := []u8{len: n, init: u8(n)}
 		exp := xof128(msg, default_xof_size)!
