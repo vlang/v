@@ -8092,6 +8092,28 @@ sql db {
 
 For more examples and the docs, see [vlib/orm](https://github.com/vlang/v/tree/master/vlib/orm).
 
+### Checking ORM code against a database schema
+
+The compiler checks `sql db { ... }` statements against the V structs they name. To
+also check them against the database itself, pass a schema snapshot with
+`-orm-schema`:
+
+```sh
+v orm dump --sqlite mydb.sqlite -o orm-schema.txt
+v -orm-schema orm-schema.txt app.v
+```
+
+`v orm dump` reads the tables, columns, nullability and keys of a SQLite
+database. The `db.pg` and `db.mysql` drivers expose the same `schema_snapshot()`
+method, so a short program can dump their schemas too.
+
+With `-orm-schema`, the compiler reports a table or column that the model uses
+but the database does not have, and warns when a nullable column maps to a
+non-option field (its NULL value is silently dropped) or when a column type does
+not match the V field type. `v orm check --sqlite mydb.sqlite -check app.v`
+dumps the schema and runs the compiler in one step. Keep the snapshot in the
+repository and refresh it when migrations change.
+
 ### Troubleshooting compilation problems with SQLite
 
 On **any platform** (Windows, Linux, macOS), you can run:

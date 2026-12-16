@@ -47,6 +47,7 @@ const external_commands = [
 	'missdoc',
 	'mod',
 	'new',
+	'orm',
 	'outdated',
 	'pbgen',
 	'quest',
