@@ -15,7 +15,7 @@ import v.util.cache_refresh
 pub const builtin_bundle_imports = ['strconv', 'strings', 'hash', 'math.bits']
 pub const builtin_bundle_modules = ['builtin', 'strconv', 'strings', 'hash', 'bits', 'math.bits']
 
-const cache_format = 'v3-module-cache-59'
+const cache_format = 'v3-module-cache-61'
 const c_body_begin = '/* V3CACHE_BODY_BEGIN */'
 const c_body_end = '/* V3CACHE_BODY_END */'
 const c_module_prefix = '/* V3CACHE_MODULE '
@@ -275,6 +275,9 @@ pub struct Entry {
 	source_bodies       bool
 	source_bodies_known bool
 	calls_recover       bool
+	// auto_str_types lists the types of the auto-str helpers that the object of the
+	// module calls, see header_auto_str_types.
+	auto_str_types []string
 pub:
 	header         string
 	object         string
@@ -696,6 +699,9 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 		hash = hash_bytes(hash, digest.bytes())
 		hash = hash_bytes(hash, [u8(0xff)])
 		declared_modules << facts.declared_module
+		if facts.uses_spec_contracts {
+			cacheable = false
+		}
 		if facts.uses_build_pseudo {
 			uses_build_pseudo = true
 		}
@@ -812,6 +818,7 @@ struct SourceFileFacts {
 	uses_version_pseudo bool
 	uses_vmod_hash      bool
 	uses_vmod_root      bool
+	uses_spec_contracts bool
 	env_names           []string
 	pkgconfig_names     []string
 }
@@ -828,16 +835,17 @@ fn source_file_facts(path string) ?SourceFileFacts {
 
 // source_file_facts_kind names the facts in the memo of file hashes; it changes
 // with their encoding (encode_source_fact_names).
-const source_file_facts_kind = 'facts3'
+const source_file_facts_kind = 'facts4'
 
 fn source_file_facts_uncached(path string) string {
 	source := os.read_file(path) or { return '' }
-	mut flags := []u8{cap: 4}
+	mut flags := []u8{cap: 5}
 	for used in [
 		source_uses_pseudo(source, ['@BUILD_TIMESTAMP', '@BUILD_DATE', '@BUILD_TIME']),
 		source_uses_pseudo(source, ['@VHASH', '@VCURRENTHASH']),
 		source_uses_pseudo(source, ['@VMODHASH']),
 		source_uses_pseudo(source, ['@VMODROOT', '@VMOD_FILE', '@VROOT']),
+		source_contains_spec_contracts(source),
 	] {
 		flags << if used { u8(`1`) } else { u8(`0`) }
 	}
@@ -877,7 +885,7 @@ fn decode_source_fact_names(encoded string) ?[]string {
 
 fn decode_source_file_facts(encoded string) ?SourceFileFacts {
 	parts := encoded.split('|')
-	if parts.len != 4 || parts[0].len != 5 || parts[0][0] != `f` {
+	if parts.len != 4 || parts[0].len != 6 || parts[0][0] != `f` {
 		return none
 	}
 	flags := parts[0][1..]
@@ -888,6 +896,7 @@ fn decode_source_file_facts(encoded string) ?SourceFileFacts {
 		uses_version_pseudo: flags[1] == `1`
 		uses_vmod_hash:      flags[2] == `1`
 		uses_vmod_root:      flags[3] == `1`
+		uses_spec_contracts: flags[4] == `1`
 		env_names:           decode_source_fact_names(parts[1])?
 		pkgconfig_names:     decode_source_fact_names(parts[2])?
 	}
@@ -1789,6 +1798,7 @@ pub fn (m &Manager) valid_entry_with_metadata_cache(module_name string, source_f
 		source_bodies:       flags.source_bodies
 		source_bodies_known: true
 		calls_recover:       flags.calls_recover
+		auto_str_types:      flags.auto_str_types
 		source_digests:      source_digest_map(m.real_source_paths(source_files), source_details.source_digests)
 	}
 }
@@ -1820,6 +1830,7 @@ pub fn (m &Manager) valid_header(module_name string, source_files []string) ?Ent
 		source_bodies:       flags.source_bodies
 		source_bodies_known: true
 		calls_recover:       flags.calls_recover
+		auto_str_types:      flags.auto_str_types
 		source_digests:      source_digest_map(m.real_source_paths(source_files), source_details.source_digests)
 	}
 }
@@ -1844,6 +1855,14 @@ pub fn header_calls_recover(entry Entry) bool {
 		return header_text_calls_recover(header)
 	}
 	return entry.calls_recover
+}
+
+// header_auto_str_types returns the types of the auto-str helpers that the object
+// of the module of a valid header calls. The program unit defines every auto-str
+// helper, and a build that reads the module from its header does not lower the
+// code that asks for them, so it learns them from here.
+pub fn header_auto_str_types(entry Entry) []string {
+	return entry.auto_str_types
 }
 
 // header_text_calls_recover is header_calls_recover for the text of a header.
@@ -1920,6 +1939,13 @@ pub fn (m &Manager) write_entry(module_name string, source_files []string, heade
 
 // write_header commits one declaration-only module header and its source stamp.
 pub fn (m &Manager) write_header(module_name string, source_files []string, header string) !Entry {
+	return m.write_header_with_auto_str_types(module_name, source_files, header, []string{})
+}
+
+// write_header_with_auto_str_types is write_header for a module whose object calls
+// the auto-str helpers of `auto_str_types`, which the stamp of the header records
+// (see header_auto_str_types).
+pub fn (m &Manager) write_header_with_auto_str_types(module_name string, source_files []string, header string, auto_str_types []string) !Entry {
 	if !m.ensure_dir() {
 		return error('v3 module cache directory is unavailable')
 	}
@@ -1929,8 +1955,31 @@ pub fn (m &Manager) write_header(module_name string, source_files []string, head
 		os.rm(entry.header_stamp) or {}
 		return entry
 	}
-	write_atomic(entry.header_stamp, header_entry_stamp(m.salt, m.source_signature(source_files), header))!
+	write_atomic(entry.header_stamp, header_entry_stamp(m.salt, m.source_signature(source_files),
+		header) + auto_str_stamp_lines(auto_str_types))!
 	return entry
+}
+
+// auto_str_stamp_lines records the types of auto-str helpers in a header stamp,
+// one line for each, in a stable order.
+fn auto_str_stamp_lines(auto_str_types []string) string {
+	if auto_str_types.len == 0 {
+		return ''
+	}
+	mut sorted := auto_str_types.clone()
+	sorted.sort()
+	mut out := strings.new_builder(64 * sorted.len)
+	mut previous := ''
+	for name in sorted {
+		if name.len == 0 || name == previous || name.contains_any('\r\n') {
+			continue
+		}
+		previous = name
+		out.write_string(auto_str_stamp_prefix)
+		out.write_string(name)
+		out.write_u8(`\n`)
+	}
+	return out.str()
 }
 
 // valid_object_for_compile_signature reports whether the flag-specific object
@@ -2774,15 +2823,46 @@ fn header_entry_stamp(salt string, source_hash string, header string) string {
 
 // HeaderStampFlags is what the stamp of a header says about its text.
 struct HeaderStampFlags {
-	source_bodies bool
-	calls_recover bool
+	source_bodies  bool
+	calls_recover  bool
+	auto_str_types []string
 }
+
+// auto_str_stamp_prefix starts a line of a header stamp that names the type of an
+// auto-str helper that the object of the module calls.
+const auto_str_stamp_prefix = 'auto_str='
 
 fn header_stamp_flags(stamp string, expected_entry string) ?HeaderStampFlags {
 	if !stamp.starts_with(expected_entry) {
 		return none
 	}
-	rest := stamp[expected_entry.len..]
+	// The two flag lines come first; the types of auto-str helpers follow them.
+	first_end := stamp.index_after_('\n', expected_entry.len)
+	if first_end < 0 {
+		return none
+	}
+	flags_end := stamp.index_after_('\n', first_end + 1)
+	if flags_end < 0 {
+		return none
+	}
+	mut flags := header_stamp_flag_lines(stamp[expected_entry.len..flags_end + 1])?
+	if flags_end + 1 < stamp.len {
+		mut auto_str_types := []string{}
+		for line in stamp[flags_end + 1..].split_into_lines() {
+			if !line.starts_with(auto_str_stamp_prefix) || line.len == auto_str_stamp_prefix.len {
+				return none
+			}
+			auto_str_types << line[auto_str_stamp_prefix.len..]
+		}
+		flags = HeaderStampFlags{
+			...flags
+			auto_str_types: auto_str_types
+		}
+	}
+	return flags
+}
+
+fn header_stamp_flag_lines(rest string) ?HeaderStampFlags {
 	if rest == 'source_bodies=0\nrecover=0\n' {
 		return HeaderStampFlags{}
 	}
@@ -3128,10 +3208,14 @@ fn hash_text(value string) string {
 	return hash_string(u64(1469598103934665603), value).hex()
 }
 
+// hash_bytes continues the hash `initial` over `bytes`, as hash_string does over
+// the bytes of a string. It indexes the array as that one indexes the string:
+// `for c in bytes` calls array_get for each byte, also with direct_array_access.
+@[direct_array_access]
 fn hash_bytes(initial u64, bytes []u8) u64 {
 	mut hash := initial
-	for c in bytes {
-		hash = (hash ^ u64(c)) * u64(1099511628211)
+	for i in 0 .. bytes.len {
+		hash = (hash ^ u64(bytes[i])) * u64(1099511628211)
 	}
 	return hash
 }
@@ -8877,7 +8961,12 @@ fn interface_field_text(a &flat.FlatAst, field &flat.Node) string {
 			params << '${prefix}arg${pi} ${flat.source_type_name(param_type)}'
 		}
 		ret := if field.typ != 0 { ' ${field.typ_text()}' } else { '' }
-		return '\t${field.value}(${params.join(', ')})${ret}'
+		attr := if field.flags & flat.node_flag_unsafe_interface_method != 0 {
+			'\t@[unsafe]\n'
+		} else {
+			''
+		}
+		return '${attr}\t${field.value}(${params.join(', ')})${ret}'
 	}
 	if field.typ != 0 {
 		return '\t${field.value} ${field.typ_text()}'
@@ -9183,4 +9272,26 @@ fn c_string_expr_text(value string) string {
 	if escaped { out.write_string('\\\\') }
 	out.write_u8(`"`)
 	return out.str()
+}
+
+// Conservative lexical detection: false positives merely disable caching.
+// Declaration-only cache headers cannot yet carry inherited contract metadata.
+fn source_contains_spec_contracts(source string) bool {
+	mut offset := 0
+	for offset < source.len {
+		index := source.index_after('spec', offset) or { return false }
+		offset = index + 4
+		if index > 0 && signature_name_char(source[index - 1]) {
+			continue
+		}
+		if offset >= source.len || signature_name_char(source[offset]) {
+			continue
+		}
+		next := skip_signature_space_and_comments(source, offset)
+		if next < source.len && (source[next..].starts_with('fn')
+			|| source[next..].starts_with('interface')) {
+			return true
+		}
+	}
+	return false
 }

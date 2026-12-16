@@ -41,6 +41,25 @@ fn main() {
 }
 ```
 
+For a channel of pointers, pass a mutable pointer variable to receive the pointer value:
+
+```v
+struct Item {
+	x int
+}
+
+fn main() {
+	ch := chan &Item{cap: 1}
+	sent := &Item{ x: 7 }
+	ch <- sent
+	// try_pop writes the pointer slot, so the destination can start as nil.
+	mut received := &Item(unsafe { nil })
+	assert ch.try_pop(mut received) == .success
+	assert voidptr(received) == voidptr(sent)
+	assert received.x == 7
+}
+```
+
 ## Closing
 
 Close a channel, with the method `ch.close()`, when the producer is finished with

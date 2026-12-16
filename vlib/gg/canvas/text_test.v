@@ -1,16 +1,14 @@
 module canvas
 
-import crypto.sha256
 import os
 
 // The expected hashes were captured from LibWeb's Skia (m144, CPU raster)
 // drawing the same runs into BGRA8 premultiplied sRGB surfaces with the
 // Chromium text settings Vox uses (subpixel positioning, linear metrics,
-// zero contrast). The glyph masks come from CoreGraphics, so the hashes are
-// specific to the fonts, CoreGraphics and font-smoothing configuration of the
-// capturing host. That environment was not recorded with the captures. Keep
-// them as an opt-in reference-host comparison; the normal native tests below
-// check every run without assuming that another host has identical masks.
+// zero contrast). The glyph masks came from CoreGraphics, which the pure V
+// text backend no longer uses, so the hashes are kept only as a record of
+// the old native masks and are not compared. The tests below check every run
+// without assuming another host has identical masks.
 
 struct TextCase {
 	name       string
@@ -210,29 +208,7 @@ fn test_glyph_runs_preserve_pixels_across_cache_and_integer_translation() {
 			assert render_text_case(c, font, offset, 0)! == shifted, '${c.name}: integer translation ${offset}'
 		}
 	}
-	assert rendered > 0, 'none of the native glyph-run test fonts are installed'
-}
-
-fn test_glyph_runs_match_skia() {
-	$if !macos {
-		return
-	}
-	if os.getenv('V_CANVAS_TEXT_SKIA_GOLDENS') != '1' {
-		return
-	}
-	for c in text_cases() {
-		mut typeface := Typeface.from_file(c.font)!
-		defer { typeface.free() }
-		pixels := render_text_case(c, text_case_font(c, typeface), Point{}, 0)!
-		mut bytes := []u8{len: pixels.len * 4}
-		for i, p in pixels {
-			bytes[4 * i] = u8(p)
-			bytes[4 * i + 1] = u8(p >> 8)
-			bytes[4 * i + 2] = u8(p >> 16)
-			bytes[4 * i + 3] = u8(p >> 24)
-		}
-		assert sha256.sum(bytes).hex() == c.sha256, c.name
-	}
+	assert rendered > 0, 'none of the fixture glyph-run test fonts are installed'
 }
 
 fn test_gradient_text_is_rejected_without_changing_pixels() {
@@ -304,36 +280,10 @@ fn test_unsupported_text_reports_errors() {
 		[Point{1, 30}], Point{}, paint) or { assert err.msg().contains('bold') }
 }
 
-fn draw_arial_sample(typeface &Typeface) ![]u32 {
-	mut surface := new_raster_surface(width: 80, height: 32)!
-	surface.clear(0xffffffff)
-	font := Font{
-		typeface:       typeface
-		size:           16
-		subpixel:       true
-		linear_metrics: true
-		edging:         .subpixel_antialias
-	}
-	positions := [Point{4.25, 22}, Point{14.55, 22}, Point{25.95, 22}]
-	surface.draw_glyphs(font, [u16(36), 37, 38], positions, Point{}, Paint.rgba8(20, 60, 200,
-		255))!
-	return surface.pixels.clone()
-}
-
-fn test_typeface_from_ct_font_draws_like_its_source() {
-	$if !macos {
+fn test_typeface_from_ct_font_is_unsupported() {
+	Typeface.from_ct_font(unsafe { nil }) or {
+		assert err.msg().contains('CoreText')
 		return
 	}
-	Typeface.from_ct_font(unsafe { nil }) or { assert err.msg().contains('nil CTFont') }
-	path := '/System/Library/Fonts/Supplemental/Arial.ttf'
-	if !os.exists(path) {
-		return
-	}
-	source := Typeface.from_file(path)!
-	wrapped := Typeface.from_ct_font(source.ct_font)!
-	assert wrapped.id != source.id
-	assert wrapped.has_color_glyphs == source.has_color_glyphs
-	expected := draw_arial_sample(source)!
-	assert expected.any(it != u32(0xffffffff))
-	assert draw_arial_sample(wrapped)! == expected
+	assert false, 'CTFont wrapping succeeded without CoreText'
 }

@@ -54,9 +54,11 @@ The default requires 256 MiB of scrypt working memory. The maximum requires 1 Gi
 
 ## Errors
 
-Failures are reported as `age.AgeError`, whose `kind` field is one of
-`.header`, `.hmac`, `.no_match`, `.payload` or `.armor`. Decryption is
-all-or-nothing: no plaintext is returned for a file that fails authentication.
+File format and decryption errors use `age.AgeError`. Its `kind` field is
+`.header`, `.hmac`, `.no_match`, `.payload` or `.armor`. Invalid arguments,
+such as an empty recipient list, can return a plain error instead.
+
+Decryption returns no plaintext if authentication fails.
 
 ## Test vectors
 

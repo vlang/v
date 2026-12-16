@@ -99,6 +99,19 @@ fn slice_nested_values() []int {
 		snapshot[0][0]]
 }
 
+fn slice_append_and_shift(mut items []int) []int {
+	items << 3
+	snapshot := items[..]
+	return [items.len, items[0] << 1, snapshot[3] << 2]
+}
+
+fn slice_shift_values() []int {
+	rows := [[1, 2]]
+	mut copied := rows[..]
+	copied[0] << 2
+	return slice_append_and_shift(mut copied[0])
+}
+
 fn slice_clone_boundaries() []int {
 	values := [[1, 2]!]
 	mut copied := values[..]
@@ -268,6 +281,7 @@ const implicit_slice_clone_expectations = {
 	'slice_assoc_values':                 '[0, 1, 9, 2, 2]'
 	'slice_smartcast_values':             '[1, 3]'
 	'slice_nested_values':                '[1, 2, 9, 3, 1]'
+	'slice_shift_values':                 '[4, 2, 12]'
 	'slice_clone_boundaries':             '[1, 9, 1, 8]'
 	'slice_generic_values':               '[3, 8, 9, 5, 1, 7]'
 	'slice_unsafe_values':                '[6, 7, 9, 5, 7, 9]'
@@ -314,7 +328,7 @@ fn test_eval_implicit_slice_clones_match_native_and_comptime() ! {
 		expected += value + '\n'
 	}
 	os.write_file(path, implicit_slice_clone_program + implicit_slice_main(true))!
-	compiled := run_implicit_slice_program(['-meta', '-no-parallel', '-no-prealloc', '-cc', @CCOMPILER,
+	compiled := run_implicit_slice_program(['-no-parallel', '-no-prealloc', '-cc', @CCOMPILER,
 		'-gc', 'none', 'run', path])
 	assert compiled == expected
 	mut runtime := create()
@@ -426,7 +440,7 @@ fn unused_generic_caller() []int {
 fn answer() int { return 42 }
 fn main() { println(\$comptime(answer())) }
 ')!
-	compiled := run_implicit_slice_program(['-meta', '-no-parallel', '-no-prealloc', '-cc', @CCOMPILER,
+	compiled := run_implicit_slice_program(['-no-parallel', '-no-prealloc', '-cc', @CCOMPILER,
 		'-gc', 'none', 'run', path])
 	assert compiled == '42\n'
 }

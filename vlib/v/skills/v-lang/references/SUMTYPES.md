@@ -42,6 +42,27 @@ fn main() {
 }
 ```
 
+The subject of `match` is a full expression; parentheses may enclose only part of it.
+Separate `match` from a parenthesized subject with whitespace. An adjacent `match(...)`
+calls a function named `match`:
+
+```v
+fn match() int {
+	return 18
+}
+
+fn main() {
+	a := 1
+	b := 2
+	result := match (a << 4) | b {
+		18 { 'ok' }
+		else { 'else' }
+	}
+	assert result == 'ok'
+	assert match() == 18
+}
+```
+
 ## Exhaustiveness
 
 A `match` over a sum type must cover every variant. The diagnostic names what is
@@ -128,6 +149,30 @@ fn main() {
 		return
 	}
 	println(status)
+}
+```
+
+## Reassigning a narrowed value
+
+A multiple-return assignment replaces a sum variable as a whole, even inside a branch
+where that variable was narrowed to another variant:
+
+```v
+type Value = int | string
+
+fn next_value() (string, int) {
+	return 'updated', 1
+}
+
+fn main() {
+	mut value := Value(1)
+	mut count := 0
+	if value is int {
+		value, count = next_value()
+	}
+	assert value is string
+	assert (value as string) == 'updated'
+	assert count == 1
 }
 ```
 

@@ -1,0 +1,16 @@
+struct Box {}
+
+type BoxRef = &Box
+
+interface Sink {
+	put()
+}
+
+x := &Box(nil)
+println(isnil(x))
+_ := &u8((nil))
+_ := BoxRef(nil)
+_ := &Sink(nil)
+_ := &Box(unsafe { nil })
+_ := unsafe { &Box(nil) }
+_ := voidptr(nil)

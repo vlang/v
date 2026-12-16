@@ -2,6 +2,7 @@ module eval
 
 import strconv
 import v.flat
+import v.token
 import v.types as vtypes
 import v.util
 
@@ -113,7 +114,11 @@ pub fn (mut e Eval) evaluate_comptime(id flat.NodeId, module_name string, file_n
 		e.call_stack.clear()
 	}
 	e.comptime_result_type = e.infer_expr_type_name(id)
+	e.comptime_reads_c = false
 	value := e.eval_expr(id) or {
+		// The stack keeps the failing frame. Only a C value read by the requested
+		// expression itself, not by a function it calls, is reported to the caller.
+		e.comptime_reads_c = err is CInteropError && err.c_value && e.call_stack.len == 1
 		return error('${err.msg()}\ncompile-time call stack: ${e.call_stack_trace()}')
 	}
 	return value
@@ -984,4 +989,31 @@ fn (mut e Eval) exec_comptime_if(node &flat.Node) !FlowSignal {
 	selected := if e.comptime_type_condition(node.value)! { 0 } else { 1 }
 	if selected >= node.children_count { return normal_flow() }
 	return e.exec_stmt(e.child(node, selected))
+}
+
+fn (mut e Eval) add_comptime_field(builder u32, node &flat.Node) ! {
+	if node.children_count != 3 {
+		return error('vmeta: `add_field` expects a name and a type')
+	}
+	name := e.eval_expr(e.child(node, 1))!
+	if name !is string {
+		return error('vmeta: field name must be a string')
+	}
+	if name.len == 0 || name == '_' || token.Token.from_string_tinyv(name) != .name {
+		return error('vmeta: invalid field name `${name}`')
+	}
+	for i, ch in name {
+		if !ch.is_letter() && ch != `_` && (i == 0 || !ch.is_digit()) {
+			return error('vmeta: invalid field name `${name}`')
+		}
+	}
+	typ := e.eval_expr(e.child(node, 2))!
+	if typ !is TypeValue { return error('vmeta: expected a field type') }
+	if typ.name == builder {
+		return error('vmeta: a struct cannot contain itself')
+	}
+	if name in e.comptime_structs[builder] {
+		return error('vmeta: duplicate field `${name}`')
+	}
+	e.comptime_structs[builder][name] = typ.name
 }
