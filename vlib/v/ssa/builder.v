@@ -2940,6 +2940,19 @@ fn (mut b Builder) collect_export_fn_shadows() {
 		if !is_c_decl {
 			b.v_fn_decl_names[fn_name] = true
 		}
+		// Keep the standard library calls visible to ARM64 codegen. A user
+		// module named bits can have the same unqualified SSA names.
+		if b.m.target.arch == 'arm64' && !is_c_decl && module_name in ['bits', 'math.bits']
+			&& node.value_text() in ['trailing_zeros_32', 'trailing_zeros_64', 'leading_zeros_32',
+				'leading_zeros_64', 'ones_count_32', 'ones_count_64'] {
+			if file := b.a.source_files[node.pos.id] {
+				path := file.name.replace('\\', '/')
+				if path.ends_with('/vlib/math/bits/bits.v') || path.ends_with('/vlib/math/bits/bits.c.v') {
+					b.m.arm64_bit_counts[fn_name] = node.value_text()
+					b.m.noinline_fns[fn_name] = true
+				}
+			}
+		}
 		// The attribute node follows the declaration node; the same convention
 		// markused and the checker use.
 		attr_idx := i + 1

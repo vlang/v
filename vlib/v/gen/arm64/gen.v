@@ -2849,6 +2849,29 @@ fn (mut g Gen) emit_array_push_leaf(func &ssa.Function) bool {
 	return true
 }
 
+fn (mut g Gen) gen_bit_count(val_id int, arg int, op string) {
+	src := Reg(g.load_val(arg, 8))
+	width := if op.ends_with('_32') { 32 } else { 64 }
+	if op.starts_with('ones_count_') {
+		// Scalar FMOV clears the upper lanes. The byte sum fits even for all ones.
+		g.emit32(if width == 32 { asm_fmov_s_w(0, src) } else { asm_fmov_d_x(0, src) })
+		g.emit32(0x0e205800) // CNT v0.8b, v0.8b
+		g.emit32(0x0e31b800) // ADDV b0, v0.8b
+		g.emit32(asm_fmov_w_s(8, 0))
+	} else if op.starts_with('trailing_zeros_') {
+		g.emit32(asm_rbit(8, src, width))
+		g.emit32(asm_clz(8, 8, width))
+	} else {
+		g.emit32(asm_clz(8, src, width))
+	}
+	g.store_val(8, val_id)
+}
+
+fn (g &Gen) call_is_inline(instr ssa.Instruction) bool {
+	if _ := g.m.arm64_bit_count(instr) { return true }
+	return g.array_get_is_inline(instr)
+}
+
 // array_get_is_inline lets allocation account for the same descriptor
 // layout as emission. Only loaded descriptors are guaranteed a home here.
 fn (g &Gen) array_get_is_inline(instr ssa.Instruction) bool {
@@ -2995,6 +3018,10 @@ fn (mut g Gen) call_literal_slots(instr ssa.Instruction, assign bool) int {
 // gen_call emits call output for arm64.
 fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	if instr.operands.len < 1 {
+		return
+	}
+	if op := g.m.arm64_bit_count(instr) {
+		g.gen_bit_count(val_id, instr.operands[1], op)
 		return
 	}
 	fn_ref_id := instr.operands[0]
