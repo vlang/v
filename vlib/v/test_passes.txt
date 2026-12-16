@@ -2125,7 +2125,7 @@ vlib/veb/route_test.v
 vlib/veb/sse/sse_test.v
 vlib/veb/tests/catchall_route_order_regression_test.v
 vlib/veb/tests/chunked_multipart_upload_test.v
-vlib/veb/tests/content_type_header_regression_test.v
+vlib/veb/tests/binding_and_content_type_test.v
 vlib/veb/tests/context_ip_test.v
 vlib/veb/tests/graceful_shutdown_test.v
 vlib/veb/tests/handle_split_requests_in_chrome_test.v
@@ -2221,7 +2221,7 @@ vlib/veb/tests/cors_2_test.v
 vlib/veb/tests/cors_regression_test.v
 vlib/veb/tests/cors_test.v
 vlib/veb/tests/middleware_test.v
-vlib/veb/tests/nested_embedded_controller_regression_test.v
+vlib/veb/tests/register_host_controller_test.v
 vlib/veb/tests/veb_aliased_app_and_context_test.v
 vlib/veb/tests/controller_test.v
 vlib/veb/tests/static_compression_test.v
