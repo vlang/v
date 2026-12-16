@@ -3758,17 +3758,33 @@ fn (g &Gen) can_copy_directly(id int, next int) bool {
 	return g.aggregate_store_size(consumer.operands[1], value.typ) == size
 }
 
-// LD1/ST1 cover up to 64 bytes in v16-v19. Use v20-v21 for the
-// remaining 16 or 32 bytes without advancing the base register.
+// A 64-byte LD1/ST1 uses v16-v19. The remaining 192 bytes fit in
+// v20-v31, so a direct copy can load the entire source before storing.
 fn (mut g Gen) emit_grouped_copy(base Reg, size int, load bool) {
 	g.emit32(asm_vector_group(base, arm64_min_int(size, 64), load))
-	if size == 80 {
-		g.emit32(if load { asm_ldr_q_imm(20, base, 4) } else { asm_str_q_imm(20, base, 4) })
-	} else if size == 96 {
+	if size <= 64 { return }
+	mut i := 4
+	for i + 1 < size / 16 {
 		g.emit32(if load {
-			asm_ldp_q_offset(20, 21, base, 4)
+			asm_ldp_q_offset(16 + i, 17 + i, base, i32(i))
 		} else {
-			asm_stp_q_offset(20, 21, base, 4)
+			asm_stp_q_offset(16 + i, 17 + i, base, i32(i))
+		})
+		i += 2
+	}
+	if i < size / 16 {
+		g.emit32(if load {
+			asm_ldr_q_imm(16 + i, base, u32(i))
+		} else {
+			asm_str_q_imm(16 + i, base, u32(i))
+		})
+		i++
+	}
+	if size & 8 != 0 {
+		g.emit32(if load {
+			asm_ldr_d_imm(16 + i, base, u32(i * 2))
+		} else {
+			asm_str_d_imm(16 + i, base, u32(i * 2))
 		})
 	}
 }
@@ -3789,7 +3805,7 @@ fn (mut g Gen) emit_direct_copy(id int, next int) {
 		}
 	}
 	from := Reg(g.load_val(src, 9))
-	if !g.freestanding && size in [24, 48, 64, 80, 96] {
+	if !g.freestanding && (size in [24, 48] || (size >= 64 && size <= 256)) {
 		// Finish all loads before reusing x9 or writing overlapping data.
 		g.emit_grouped_copy(from, size, true)
 		to := if returning { g.result_pointer(9) } else { g.load_val(consumer.operands[1], 9) }
@@ -3863,7 +3879,7 @@ fn (mut g Gen) emit_large_copy(ptr int, off int, words int, to_stack bool) {
 }
 
 // emit_aggregate_words copies whole words between an SSA slot and a pointer.
-// Use caller-saved q16/q17 outside the argument and allocated float registers.
+// Use caller-saved v16-v31 outside the argument and allocated float registers.
 // Integer pairs and individual words handle the tail and freestanding targets.
 fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) {
 	// The first 128 words fit the vector pair offsets. Switch to a loop
@@ -3872,7 +3888,7 @@ fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) 
 		g.emit_large_copy(ptr, off, words, to_stack)
 		return
 	}
-	if !g.freestanding && words in [3, 6, 8, 10, 12] && ptr != 12 {
+	if !g.freestanding && (words in [3, 6] || (words >= 8 && words <= 32)) && ptr != 12 {
 		// LD1/ST1 have no displacement. Use SP directly for the bottom slot.
 		mut slot := sp
 		if g.stack_size + g.transient_stack_size + off != 0 {
