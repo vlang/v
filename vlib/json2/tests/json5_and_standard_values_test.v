@@ -412,9 +412,11 @@ struct DialectFields {
 	omit ?int @[omitempty]
 }
 
+const json5_syntax_examples = ['{a: 1}', r'{\u0061: 1}', "'value'", '[1,]', '// comment\n1', '0x10',
+	'+1', '.5', '5.', 'Infinity', 'NaN']!
+
 fn test_json5_syntax_is_opt_in() {
-	for text in ['{a: 1}', r'{\u0061: 1}', "'value'", '[1,]', '// comment\n1', '0x10', '+1', '.5',
-		'5.', 'Infinity', 'NaN'] {
+	for text in json5_syntax_examples {
 		json2.decode[json2.Any](text) or {
 			_ = json2.decode_json5[json2.Any](text)!
 			continue
@@ -449,9 +451,11 @@ fn test_json5_decode_unicode_escapes_in_unquoted_keys() {
 	assert doc.value('a').int() == 2
 }
 
+const escaped_value_keywords = [r'\u0074rue', r'f\u0061lse', r'\u006eull', r'Inf\u0069nity',
+	r'+Inf\u0069nity', r'N\u0061N', r'-N\u0061N']!
+
 fn test_json5_decode_rejects_escaped_value_keywords() {
-	for text in [r'\u0074rue', r'f\u0061lse', r'\u006eull', r'Inf\u0069nity', r'+Inf\u0069nity',
-		r'N\u0061N', r'-N\u0061N'] {
+	for text in escaped_value_keywords {
 		json2.decode_json5[json2.Any](text) or {
 			assert err is json2.JsonScanError
 			continue
@@ -460,9 +464,12 @@ fn test_json5_decode_rejects_escaped_value_keywords() {
 	}
 }
 
+const invalid_unquoted_keys = ['0', '42', '0x10', '0XAB', '1.25', '.5', '5.', '1e2', '+42', '-42',
+	'+0x10', '-0x10', '+.5', '-.5', '+Infinity', '-Infinity', '+NaN', '-NaN', '+Invalid', '-NaNother']!
+const json5_quotes = ['"', "'"]!
+
 fn test_json5_decode_rejects_numeric_and_signed_object_keys() {
-	for key in ['0', '42', '0x10', '0XAB', '1.25', '.5', '5.', '1e2', '+42', '-42', '+0x10', '-0x10',
-		'+.5', '-.5', '+Infinity', '-Infinity', '+NaN', '-NaN', '+Invalid', '-NaNother'] {
+	for key in invalid_unquoted_keys {
 		for text in ['{' + key + ':1}', '{before:0,' + key + ':1}', '{nested:{' + key + ':1}}',
 			'[{' + key + ':1}]'] {
 			json2.decode_json5[json2.Any](text) or {
@@ -473,7 +480,7 @@ fn test_json5_decode_rejects_numeric_and_signed_object_keys() {
 			assert false, 'expected invalid object key to fail: ${text}'
 		}
 		// Quoted numeric and signed keys remain ordinary strings.
-		for quote in ['"', "'"] {
+		for quote in json5_quotes {
 			values := json2.decode_json5[map[string]int]('{' + quote + key + quote + ':1}')!
 			assert values[key] == 1
 		}
@@ -482,9 +489,12 @@ fn test_json5_decode_rejects_numeric_and_signed_object_keys() {
 	}
 }
 
+const decimal_signs = ['', '+', '-']!
+const leading_zero_decimals = ['00', '01', '007', '08', '09', '00.5', '01.5', '00e1', '01e+2']!
+
 fn test_json5_decode_rejects_leading_zero_decimals() {
-	for sign in ['', '+', '-'] {
-		for digits in ['00', '01', '007', '08', '09', '00.5', '01.5', '00e1', '01e+2'] {
+	for sign in decimal_signs {
+		for digits in leading_zero_decimals {
 			literal := sign + digits
 			for text in [literal, '[' + literal + ']', '{a:' + literal + '}']! {
 				json2.decode_json5[json2.Any](text) or {
@@ -498,9 +508,11 @@ fn test_json5_decode_rejects_leading_zero_decimals() {
 	}
 }
 
+const ascii_newlines = ['\n', '\r', '\r\n']!
+
 fn test_json5_decode_rejects_unescaped_newlines() {
-	for quote in ['"', "'"] {
-		for separator in ['\n', '\r', '\r\n'] {
+	for quote in json5_quotes {
+		for separator in ascii_newlines {
 			literal := quote + 'a' + separator + 'b' + quote
 			for text in [literal, '{name:' + literal + '}', '{' + literal + ':1}']! {
 				json2.decode_json5[json2.Any](text) or {
@@ -514,9 +526,11 @@ fn test_json5_decode_rejects_unescaped_newlines() {
 	}
 }
 
+const unicode_line_separators = ['\u2028', '\u2029']!
+
 fn test_json5_decode_accepts_unescaped_unicode_line_separators() {
-	for quote in ['"', "'"] {
-		for separator in ['\u2028', '\u2029'] {
+	for quote in json5_quotes {
+		for separator in unicode_line_separators {
 			value := 'a' + separator + 'b'
 			literal := quote + value + quote
 			assert json2.decode_json5[string](literal)! == value
