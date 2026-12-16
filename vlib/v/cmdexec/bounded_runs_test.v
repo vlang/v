@@ -20,11 +20,12 @@ fn process_group_is_gone(pid int) bool {
 
 // wait_until_group_is_gone asks for up to two seconds.
 fn wait_until_group_is_gone(pid int) bool {
-	for _ in 0 .. 40 {
+	group_wait := time.new_stopwatch()
+	for group_wait.elapsed() < 2 * time.second {
 		if process_group_is_gone(pid) {
 			return true
 		}
-		time.sleep(50 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	return false
 }
@@ -41,12 +42,13 @@ fn start_a_long_bounded_command(marker string) (thread os.Result, int) {
 	os.rm(marker) or {}
 	run := spawn run_a_long_bounded_command(marker)
 	mut leader := 0
-	for _ in 0 .. 100 {
+	leader_wait := time.new_stopwatch()
+	for leader_wait.elapsed() < 5 * time.second {
 		leader = (os.read_file(marker) or { '' }).trim_space().int()
 		if leader > 0 {
 			break
 		}
-		time.sleep(50 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	return run, leader
 }

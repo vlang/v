@@ -105,14 +105,17 @@ fn test_watch_run_keeps_the_windows_manifest_after_reload() ! {
 	process.set_work_folder(vroot)
 	process.set_redirect_stdio()
 	process.use_pgroup = true
-	process.set_args(['watch', '-cc', 'tcc', 'run', source, marker])
+	process.set_args(['watch', '-cc', 'tcc', 'run', source, marker, 'longPathAware'])
 	mut errors := []string{}
 	for version in ['V1', 'V2'] {
 		write_watched_source(source, "module main
 import os
 fn main() {
-	manifest := os.read_file(os.executable() + '.manifest') or { panic(err) }
-	assert manifest.contains('longPathAware')
+	exe := os.executable()
+	// TinyCC builds embed the manifest, other builds may keep a sidecar. The needle is an
+	// argument, so no literal of the program can match it inside the executable.
+	manifest := os.read_file(exe + '.manifest') or { os.read_file(exe) or { panic(err) } }
+	assert manifest.contains(os.args[2])
 	os.write_file(os.args[1], '${version}') or { panic(err) }
 }
 ")!
@@ -273,8 +276,7 @@ fn test_watch_keeps_explicit_only_watch_for_reported_inputs() {
 	mut failure := wait_for_marker(marker_path, 'V1', 'the first run', mut process)
 	mut log := []string{}
 	if failure == '' {
-		time.sleep(1500 * time.millisecond)
-		os.write_file(page_path, 'V2\n')!
+		write_in_a_later_second(page_path, 'V2\n')!
 		// A wrong reload is logged when it starts, which takes a few scan periods at most.
 		time.sleep(2 * time.second)
 		drain_process_output(mut process, mut log)
@@ -324,12 +326,23 @@ fn stop_watch_process(mut process os.Process) string {
 	return output
 }
 
+// write_in_a_later_second writes `content` to `path` so that its modification time,
+// which os.file_last_mod_unix reports in whole seconds, differs from the previous one.
+// When the write lands in the same second, the time is moved one second on instead of
+// waiting for the clock.
+fn write_in_a_later_second(path string, content string) ! {
+	before := os.file_last_mod_unix(path)
+	os.write_file(path, content)!
+	if os.file_last_mod_unix(path) <= before {
+		later := before + 1
+		os.utime(path, later, later)!
+	}
+}
+
 // edit_and_wait changes a watched file, and returns what went wrong if the program
 // does not write `expected` to its marker after that.
 fn edit_and_wait(path string, content string, marker_path string, expected string, mut process os.Process) string {
-	// os.file_last_mod_unix has a 1 second resolution, so the edit has to land in a later second.
-	time.sleep(1500 * time.millisecond)
-	os.write_file(path, content) or { return err.msg() }
+	write_in_a_later_second(path, content) or { return err.msg() }
 	return wait_for_marker(marker_path, expected, 'the edit of `${os.file_name(path)}`', mut
 		process)
 }

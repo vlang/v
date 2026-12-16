@@ -14,12 +14,14 @@
 // v_os_posix_spawn starts `exe` with posix_spawn and returns the child pid, or -1 when the
 // spawn was refused and the caller has to fork instead.
 //   use_pgroup:   the child leads its own process group
+//   use_setsid:   the child leads a new session (and with it a new process group); where
+//                 <spawn.h> has no POSIX_SPAWN_SETSID, the caller forks and calls setsid()
 //   stdin_path:   when not NULL, the child's stdin is that file opened read-only
 //   redirect:     when not 0, dup2 stdin_fd (unless stdin_path is set), out_fd, err_fd onto 0, 1, 2
 //   close_fds:    descriptors above 2 that the child must not inherit (n_close entries)
 int v_os_posix_spawn(const char* exe, char* const* argv, char* const* envp, int use_pgroup,
-                     const char* stdin_path, int redirect, int stdin_fd, int out_fd, int err_fd,
-                     const int* close_fds, int n_close) {
+                     int use_setsid, const char* stdin_path, int redirect, int stdin_fd,
+                     int out_fd, int err_fd, const int* close_fds, int n_close) {
 	posix_spawn_file_actions_t actions;
 	posix_spawnattr_t attr;
 	if (posix_spawn_file_actions_init(&actions) != 0) {
@@ -30,7 +32,15 @@ int v_os_posix_spawn(const char* exe, char* const* argv, char* const* envp, int 
 		return -1;
 	}
 	int ok = 1;
-	if (use_pgroup) {
+	if (use_setsid) {
+		// setsid() makes the child the leader of a new process group too, and a later
+		// setpgid() would fail for a session leader, so POSIX_SPAWN_SETPGROUP is not added.
+#ifdef POSIX_SPAWN_SETSID
+		ok = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID) == 0;
+#else
+		ok = 0;
+#endif
+	} else if (use_pgroup) {
 		ok = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP) == 0 &&
 		     posix_spawnattr_setpgroup(&attr, 0) == 0;
 	}

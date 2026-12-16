@@ -303,8 +303,9 @@ fn test_synthetic_sum_cleanup_preserves_canonical_type_despite_file_aliases() {
 	g.a = &a
 	g.tc = &tc
 	mut names := map[u32]bool{}
-	mut visited := map[int]bool{}
-	g.ownership_collect_synthetic_drop_types(call, mut names, mut visited)
+	mut visited := []bool{len: a.nodes.len}
+	mut expanded_types := map[u32]bool{}
+	g.ownership_collect_synthetic_drop_types(call, mut names, mut visited, mut expanded_types)
 	assert names[sum_id]
 	assert !names[flat.source_type_id('x.foo.Choice')]
 	assert names[flat.source_type_id('foo.Item')]
