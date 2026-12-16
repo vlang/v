@@ -187,18 +187,19 @@ not active there; those lines render as text. Use real tags in `$html`.
 without one is reported with the intended name as a hint. Both resolve the path
 relative to the calling file (`$html`) or the including template (`@html`), then try
 that directory's `templates/` subdirectory, the nearest `templates/` root, and the
-nearest `v.mod` root. Template bodies and `@params` are compiled in
-the caller's file, so they see the caller's import aliases: a template that uses
-`html.raw`/`html.Html` needs the caller to import the module as `html`, or to use the
-same alias consistently. For shared templates, pass trusted values as params and keep
-one alias for the `html.Html` parameter type, or use a wrapper module. A nested
-`$html`/`$tmpl` call inside a template body (including `${...}`) is not supported; use
-`@html` for a typed partial (it is expanded before the generated V function is
-parsed). An optional `?html.Html` is trusted when present and renders as an empty
-string when `none`; `?string` is escaped and a `none`
-of any type renders as an empty string. `html.Html` and `veb.RawHtml` are distinct
-trust types: `$veb.html` trusts only `veb.RawHtml`, so an `html.raw(...)` value passed
-to `$veb.html` is escaped; convert explicitly when mixing the two primitives.
+nearest `v.mod` root. Every `$html` template becomes a function: without `@params` it
+takes no arguments and cannot see the caller's locals. Template bodies and `@params`
+are compiled in the caller's file, so they see the caller's import aliases: a template
+that uses `html.raw`/`html.Html` needs the caller to import the module as `html`, or
+to use the same alias consistently. For shared templates, pass trusted values as
+params and keep one alias for the `html.Html` parameter type, or use a wrapper module.
+A nested `$html`/`$tmpl` call inside a template body (including `${...}`) is not
+supported; use `@html` for a typed partial (it is expanded before the generated V
+function is parsed). An optional `?html.Html` is trusted when present and renders as
+an empty string when `none`; `?string` is escaped and a `none` of any type renders as
+an empty string. `html.Html` and `veb.RawHtml` are distinct trust types: `$veb.html`
+trusts only `veb.RawHtml`, so an `html.raw(...)` value passed to `$veb.html` is
+escaped; convert explicitly when mixing the two primitives.
 
 In `$tmpl`/`$veb.html`, expressions in `@{...}` and `${...}` can contain single-quoted
 or double-quoted strings, including escaped quotes and nested braces; `$html` uses

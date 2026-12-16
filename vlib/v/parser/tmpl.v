@@ -1519,24 +1519,24 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 			}
 			return p.add_val_id(5, '')
 		}
-		if params.text.len > 0 {
-			if p.prefs.is_fmt {
-				// vfmt keeps the directive and its argument list verbatim. Lowering to the
-				// generated function call here would rewrite `$html('x', a)` into a call to
-				// a compiler-private function that does not exist in the source.
-				end := clamp_source_offset(p.prev_tok_end, p.s.src.len)
-				source := p.s.src[call_start..end]
-				id := p.a.add_node(flat.Node{
-					kind:  .ident
-					value: source
-					typ:   flat.source_type_id('__v3_formatter_raw')
-					pos:   token.new_span(p.cur_file_id, call_start, end)
-				})
-				p.a.formatter_sources[int(id)] = source
-				return id
-			}
-			return p.parse_typed_template_call(helper, path, params, args_src, args_span_start + 1, call_start)
+		if p.prefs.is_fmt {
+			// vfmt keeps the directive and its argument list verbatim. Lowering to the
+			// generated function call here would rewrite `$html('x', a)` into a call to
+			// a compiler-private function that does not exist in the source.
+			end := clamp_source_offset(p.prev_tok_end, p.s.src.len)
+			source := p.s.src[call_start..end]
+			id := p.a.add_node(flat.Node{
+				kind:  .ident
+				value: source
+				typ:   flat.source_type_id('__v3_formatter_raw')
+				pos:   token.new_span(p.cur_file_id, call_start, end)
+			})
+			p.a.formatter_sources[int(id)] = source
+			return id
 		}
+		// Every `$html` template is a function: without `@params` it is a zero-argument
+		// function and cannot see the caller's locals.
+		return p.parse_typed_template_call(helper, path, params, args_src, args_span_start + 1, call_start)
 	}
 	typ := match mode {
 		.veb { 'veb' }
