@@ -450,3 +450,25 @@ fn test_worker_fresh_string_returns_are_private_until_merge() {
 		assert parent.ownership.fresh_string_returns['added']
 	}
 }
+
+fn test_nested_ownership_batch_changes_reach_parent() {
+	$if ownership ? {
+		mut a := flat.FlatAst.new()
+		mut parent := TypeChecker.new(&a)
+		parent.ownership = new_ownership_state()
+		mut worker := TypeChecker.new(&a)
+		worker.ownership_fork_for_parallel_check(parent, false)
+		mut batch := TypeChecker.new(&a)
+		batch.ownership_fork_for_parallel_check(worker, true)
+		batch.ownership.mark_fn_return_owned('nested')
+		batch.ownership.mark_fn_param_key_owned('nested__param_0')
+		batch.ownership_add_fn_return_slot('nested', 1)
+		assert 'nested' !in worker.ownership.ownership_fns
+		worker.ownership_merge_parallel_check_worker(batch)
+		assert 'nested' !in parent.ownership.ownership_fns
+		parent.ownership_merge_parallel_check_worker(worker)
+		assert parent.ownership.ownership_fns['nested']
+		assert parent.ownership.ownership_fn_params['nested__param_0']
+		assert parent.ownership.ownership_fn_return_slots['nested'] == [1]
+	}
+}

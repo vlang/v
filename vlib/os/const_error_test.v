@@ -1,12 +1,11 @@
 import os
 
-const tfolder = os.join_path(os.vtmp_dir(), 'os_const_error_tests')
+const tfolder = os.join_path(os.vtmp_dir(), 'os_const_error_tests_${os.getpid()}')
 
 fn testsuite_begin() {
 	os.rmdir_all(tfolder) or {}
 	assert !os.is_dir(tfolder)
 	os.mkdir_all(tfolder)!
-	os.chdir(tfolder)!
 	assert os.is_dir(tfolder)
 }
 
@@ -153,12 +152,14 @@ fn test_rename_reports_a_code_for_a_missing_source() {
 	os.rename(missing, dst) or {
 		failed = true
 		assert os.is_not_exist(err), 'got ${err.code()} for ${err.msg()}'
+		assert err.msg().ends_with(': ' + os.get_error_msg(err.code())), err.msg()
 	}
 	assert failed, 'os.rename of a missing file unexpectedly succeeded'
 	failed = false
 	os.rename_dir(missing, dst) or {
 		failed = true
 		assert os.is_not_exist(err), 'got ${err.code()} for ${err.msg()}'
+		assert err.msg().ends_with(': ' + os.posix_get_error_msg(err.code())), err.msg()
 	}
 	assert failed, 'os.rename_dir of a missing folder unexpectedly succeeded'
 }

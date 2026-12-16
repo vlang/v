@@ -380,6 +380,42 @@ fn test_client_fails_for_a_response_field_value_with_cr_lf_or_nul() {
 	}
 }
 
+fn test_client_fails_for_a_response_with_conflicting_content_length_values() {
+	// RFC 9110 section 8.6. The 4-byte body matches one of the two values.
+	for lengths in [['0', '4'], ['4', '0']] {
+		fields := response_with(H2HeaderField{'content-length', lengths[0]}, H2HeaderField{'content-length', lengths[1]})
+		for r in fetch_both(fields, 'body', []) {
+			assert !r.ok, '${lengths}: ${r.summary()}'
+			assert r.err_msg.contains('malformed response: conflicting content-length values ${lengths[0]} and ${lengths[1]}'), '${lengths}: ${r.summary()}'
+		}
+	}
+}
+
+fn test_client_fails_for_conflicting_content_length_values_past_the_u64_range() {
+	// A 304 response has no body length check that would reject them later.
+	lengths := ['18446744073709551616', '18446744073709551617']
+	for status in ['200', '304'] {
+		fields := [H2HeaderField{':status', status}, H2HeaderField{'content-length', lengths[0]},
+			H2HeaderField{'content-length', lengths[1]}]
+		for r in fetch_both(fields, '', []) {
+			assert !r.ok, '${status}: ${r.summary()}'
+			assert r.err_msg.contains('malformed response: conflicting content-length values ${lengths[0]} and ${lengths[1]}'), '${status}: ${r.summary()}'
+		}
+	}
+}
+
+fn test_client_delivers_a_response_with_repeated_equal_content_length_values() {
+	// Values that differ only in leading zeros are equal.
+	cases := [['4', '4', 'body'], ['04', '4', 'body'], ['4', '0004', 'body'], ['00', '0', '']]
+	for c in cases {
+		fields := response_with(H2HeaderField{'content-length', c[0]}, H2HeaderField{'content-length', c[1]})
+		for r in fetch_both(fields, c[2], []) {
+			assert r.ok, '${c}: ${r.summary()}'
+			assert r.resp.body == c[2]
+		}
+	}
+}
+
 fn test_client_fails_for_an_invalid_field_in_a_trailer_section() {
 	for name in undeliverable_names() {
 		for r in fetch_both(response_with(), 'body', [H2HeaderField{name, 'v'}]) {

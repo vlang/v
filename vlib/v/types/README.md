@@ -1,5 +1,10 @@
 # Type checking
 
+A local declaration cannot reuse an imported module name or its alias. This also applies
+to each name in a multi-return declaration such as `dir, file := split(path)`. Choose
+a different local name or use `_` to discard a value. The checker also reports conflicts
+with the current module name in files that declare a single-component module path.
+
 Compiler stages can retain a checked expression's semantic identity with
 `TypeChecker.checked_expr_type_id(node)`. The returned `TypeId` belongs to that checker's
 interner; a different worker can assign the same number to a different type.

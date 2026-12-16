@@ -415,3 +415,25 @@ fn test_closure_bounds_hold_for_every_value_the_cleanup_walk_accepts() {
 	}
 	assert accepted > 10
 }
+
+fn test_worker_ownership_name_for_prepublished_signature() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	name := 'main.make_string'
+	params := [types.Type(types.int_)]
+	tc.fn_ret_types[name] = types.Type(types.string_)
+	tc.register_generated_fn_param_types(name, params)
+	tc.fn_variadic[name] = false
+	tc.fn_type_modules[name] = 'main'
+	tc.fn_type_files[name] = 'main.v'
+	mut master := new_transformer(mut a, &tc, map[string]bool{})
+	worker_ast := master.clone_ast_base(master.a.nodes.len, master.a.children.len)
+	mut worker_tc := tc.fork_for_parallel_transform(worker_ast)
+	worker_tc.ensure_private_transform_signatures()
+	worker_tc.register_generated_fn_param_types(name, params)
+	worker_tc.fn_ownership_names[name] = 'main.make_string_generic'
+	worker := master.fork_worker(worker_ast, worker_tc)
+	master.merge_worker_signatures(worker)
+	assert master.tc.fn_ownership_names[name] == 'main.make_string_generic'
+	assert '' !in master.tc.fn_ownership_names
+}

@@ -741,14 +741,15 @@ pub fn (a Integer) get_bit(i u32) bool {
 	return (digit >> offset) & 1 != 0
 }
 
-// set_bit sets the bit at the given index to the given value.
+// set_bit changes a bit of the magnitude, preserving the sign unless the result is zero.
 pub fn (mut a Integer) set_bit(i u32, value bool) {
 	target_index := i / digit_bits
 	offset := i % digit_bits
 
 	if target_index >= a.digits.len {
 		if value {
-			a = one_int.left_shift(i).bitwise_or(a)
+			magnitude := one_int.left_shift(i).bitwise_or(a)
+			a = if a.signum < 0 { magnitude.neg() } else { magnitude }
 		}
 		return
 	}
@@ -759,6 +760,11 @@ pub fn (mut a Integer) set_bit(i u32, value bool) {
 		cloned[target_index] |= u64(1) << offset
 	} else {
 		cloned[target_index] &= ~(u64(1) << offset)
+		shrink_tail_zeros(mut cloned)
+		if cloned.len == 0 {
+			a = zero_int
+			return
+		}
 	}
 
 	a = Integer{

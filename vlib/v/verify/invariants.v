@@ -23,7 +23,14 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		}
 		end++
 	}
-	if end == 3 { return g.failure(node, 'unsupported conditional loop without an invariant') }
+	if end == 3 {
+		g.in_induction = saved
+		g.expanded_loop(node, parts[1], parts[3..], mut state)!
+		return
+	}
+	// Jumps out of an induction body are not modeled.
+	g.loop_frames << LoopFrame{}
+	defer { g.loop_frames.delete_last() }
 	invariants := parts[3..end]
 	body := parts[end..]
 	g.loop_conditions(invariants, 'entry', mut state)!
@@ -108,6 +115,13 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 	if node.kind == .expr_stmt && node.children_count == 1 {
 		expr := g.a.child_node(node, 0)
 		if is_append(expr) { writes[g.a.child_node(expr, 0).value] = true }
+		if expr.kind == .postfix && expr.op in [.inc, .dec] && expr.children_count == 1 {
+			writes[g.a.child_node(expr, 0).value] = true
+		}
+	}
+	if node.kind == .asm_stmt {
+		// Conservatively treat every asm operand as written, including inputs.
+		for child in g.a.children_of(node) { writes[g.a.node(child).value] = true }
 	}
 	if node.kind in [.assign, .selector_assign] && node.children_count == 2 {
 		lhs := g.a.child_node(node, 0)
