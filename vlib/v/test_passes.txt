@@ -137,7 +137,6 @@ vlib/crypto/sha512/sha384_shavs_test.v
 vlib/crypto/sha512/sha512_224_shavs_test.v
 vlib/crypto/sha512/sha512_256_shavs_monte_test.v
 vlib/crypto/sha512/sha512_shavs_monte_test.v
-vlib/crypto/sha512/sha512_shavs_test.v
 vlib/crypto/sha512/sha512_test.v
 vlib/crypto/subtle/comparison_test.v
 vlib/datatypes/sets_and_graphs_test.v
@@ -345,10 +344,10 @@ vlib/picohttpparser/request_and_response_test.v
 vlib/pool/connection_test.v
 vlib/rand/cuid2/cuid2_test.v
 vlib/rand/dist_test.v
+vlib/rand/identifiers_and_error_paths_test.v
 vlib/rand/mt19937/mt19937_test.v
 vlib/rand/musl/musl_rng_test.v
 vlib/rand/pcg32/pcg32_test.v
-vlib/rand/random_identifiers_test.v
 vlib/rand/random_numbers_test.v
 vlib/rand/splitmix64/splitmix64_test.v
 vlib/rand/sys/system_rng_test.v
@@ -378,9 +377,9 @@ vlib/sync/channel_select_2_test.v
 vlib/sync/channel_select_3_test.v
 vlib/sync/channel_select_6_test.v
 vlib/sync/channel_select_test.v
-vlib/sync/channel_select_waiters_and_timers_test.v
 vlib/sync/locks_and_concurrent_map_test.v
 vlib/sync/once_test.v
+vlib/sync/park_test.v
 vlib/sync/pool/pool_test.v
 vlib/sync/select_close_test.v
 vlib/sync/stdatomic/atomic_test.v
@@ -2126,10 +2125,9 @@ vlib/x/encoding/asn1/core_and_parser_test.v
 vlib/x/encoding/asn1/field_options_and_types_test.v
 vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/sequences_sets_and_keys_test.v
-vlib/x/executor/admission_test.v
+vlib/x/executor/admission_and_sync_call_test.v
 vlib/x/executor/lifecycle_test.v
 vlib/x/executor/stress_test.v
-vlib/x/executor/sync_call_test.v
 vlib/x/markdown/markdown_test.v
 vlib/x/sessions/tests/sessions_ctx_test.v
 vlib/x/templating/dtm/dynamic_template_manager_behavior_and_cache_test.v
@@ -2189,11 +2187,10 @@ vlib/json2/tests/json_module_compatibility_test/json_decode_args_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_sumtypes_and_embeds_test.v
 vlib/json2/tests/json_module_compatibility_test/json_encode_enum_and_option_struct_test.v
-vlib/json2/tests/json_module_compatibility_test/json_encode_primitives_and_embeds_test.v
+vlib/json2/tests/json_module_compatibility_test/json_encoding_and_mutability_test.v
 vlib/json2/tests/json_module_compatibility_test/json_omitempty_and_maps_test.v
 vlib/json2/tests/json_module_compatibility_test/json_option_none_test.v
 vlib/json2/tests/json_module_compatibility_test/json_option_test.v
-vlib/json2/tests/json_module_compatibility_test/json_pointer_values_and_mutability_test.v
 vlib/json2/tests/json_module_compatibility_test/json_sumtype_and_generic_decode_test.v
 vlib/json2/tests/json_module_compatibility_test/json_test.v
 vlib/json2/tests/legacy_json_edge_cases_test.v
