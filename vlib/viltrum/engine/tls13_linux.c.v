@@ -100,6 +100,17 @@ mut:
 	next u64        // the last session id handed out
 }
 
+// release runs after the last session. The free list only borrows entries from all.
+fn (mut c GcmCache) release() {
+	for k in c.all {
+		release_gcm(k.rx)
+		release_gcm(k.tx)
+	}
+	c.all.clear()
+	c.free.clear()
+	c.hand = 0
+}
+
 // take is a pair for a session: a free one, a new one while there are fewer than
 // gcm_cache_max, else the next unpinned one in turn, whose session expands its keys
 // again when it next needs them.

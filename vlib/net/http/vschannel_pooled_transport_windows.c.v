@@ -40,7 +40,6 @@ mut:
 	write_stall_limit time.Duration = h2_pooled_write_stall_limit
 }
 
-fn C.vschannel_set_io_timeouts(tls_ctx &C.TlsContext, recv_timeout_ms u32, send_timeout_ms u32)
 fn C.vschannel_wait_writable(tls_ctx &C.TlsContext, timeout_ms int) int
 
 // new_vschannel_pooled_transport dials host:port over SChannel, advertising
@@ -89,8 +88,7 @@ fn new_vschannel_pooled_transport(host string, port int, validate bool, alpn_pro
 // responsive) instead of dialing a second time.
 fn (mut t VSchannelPooledTransport) set_timeouts(read_timeout time.Duration, write_timeout time.Duration) {
 	t.write_stall_limit = write_timeout
-	C.vschannel_set_io_timeouts(&t.ctx, u32(read_timeout / time.millisecond),
-		u32(write_timeout / time.millisecond))
+	vschannel_set_timeouts(&t.ctx, read_timeout, write_timeout)
 }
 
 // negotiated_alpn returns the protocol SChannel selected during the
@@ -301,7 +299,7 @@ fn (mut t Transport) vschannel_fresh_round_trip(req &Request, key string, raw st
 		// retry loop. (A dial/handshake failure above propagates before this
 		// and stays retryable, since no request byte was sent.)
 		if !transport_is_idempotent(method) {
-			return error_with_code(err.msg(), transport_err_unsafe_retry)
+			return TransportUnsafeRetryError{ cause: err }
 		}
 		return err
 	}

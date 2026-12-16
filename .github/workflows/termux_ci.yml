@@ -43,6 +43,8 @@ jobs:
             test -f "$termux_mirror"
             ln -sfn "$termux_mirror" "$PREFIX/etc/termux/chosen_mirrors"
             bash .github/workflows/retry.sh pkg --check-mirror update -y
+            # Keep the base image libraries in sync with Git and OpenSSH.
+            bash .github/workflows/retry.sh apt-get -y -o Dpkg::Options::=--force-confold dist-upgrade
             bash .github/workflows/retry.sh pkg install -y clang libexecinfo libgc libgc-static make git
             git log -n4
             VFLAGS="-cc cc" make
@@ -88,6 +90,8 @@ jobs:
             test -f "$termux_mirror"
             ln -sfn "$termux_mirror" "$PREFIX/etc/termux/chosen_mirrors"
             bash .github/workflows/retry.sh pkg --check-mirror update -y
+            # Keep the base image libraries in sync with Git and OpenSSH.
+            bash .github/workflows/retry.sh apt-get -y -o Dpkg::Options::=--force-confold dist-upgrade
             bash .github/workflows/retry.sh pkg install -y clang libexecinfo libgc libgc-static make git gdb file
             git log -n4
             ulimit -c unlimited || true
@@ -171,6 +175,8 @@ jobs:
             cp -r /src ~/vproject; cd ~/vproject
             export TERMUX_VERSION=0.118.3
             bash .github/workflows/retry.sh pkg update -y
+            # Keep the base image libraries in sync with Git and OpenSSH.
+            bash .github/workflows/retry.sh apt-get -y -o Dpkg::Options::=--force-confold dist-upgrade
             bash .github/workflows/retry.sh pkg install -y clang make git libgc libgc-static
             bash .github/workflows/retry.sh git clone --depth 1 -b mob https://repo.or.cz/tinycc.git ~/tinycc
             cd ~/tinycc

@@ -1,5 +1,10 @@
 # Type checking
 
+A local declaration cannot reuse an imported module name or its alias. This also applies
+to each name in a multi-return declaration such as `dir, file := split(path)`. Choose
+a different local name or use `_` to discard a value. The checker also reports conflicts
+with the current module name in files that declare a single-component module path.
+
 Compiler stages can retain a checked expression's semantic identity with
 `TypeChecker.checked_expr_type_id(node)`. The returned `TypeId` belongs to that checker's
 interner; a different worker can assign the same number to a different type.
@@ -187,6 +192,12 @@ argument mismatch at the call. Spread arguments, embedded struct conversions, an
 by type tests or comptime field iteration retain their existing lowering and checking behavior.
 Loop bindings also retain the inferred types of their iterables, including local containers
 initialized from expressions whose types are resolved during lowering.
+
+Default `sort()` and `sorted()` require an ordering for aggregate element types. Arrays, maps,
+sum types, interfaces, and structs without `<` need a custom comparator. Concrete generic
+comparisons and `arrays.min`/`arrays.max` report unordered operands during checking, before C
+generation. Declared ordering operators, runtime smartcasts, and inactive comptime branches keep
+their normal behavior.
 
 Compiler integrations can prepare a `LibraryBodyFrontier` after the initial semantic check
 and pass reached declaration IDs to `TypeChecker.check_library_body_frontier_nodes`.
