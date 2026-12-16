@@ -781,15 +781,13 @@ fn test_create_and_verify_tag_with_poly1305_instance_in_incremental_updates() ! 
 // The r half of rfc8439_key clamps to zero, so that key tags every message with
 // the same value — the s half alone — and would let every assertion in this file
 // pass for the wrong reason.
-fn ladder_key() ![]u8 {
-	return hex.decode('01020304050607080000000000000000a0a1a2a3a4a5a6a7a8a9aaabacadaeaf')!
-}
+const ladder_key = hex.decode('01020304050607080000000000000000a0a1a2a3a4a5a6a7a8a9aaabacadaeaf')!
 
 // ladder_msg is 85 bytes, so it crosses the 16-byte block boundary repeatedly and
 // its final partial block is one byte long.
-fn ladder_msg() []u8 {
-	return 'Any submission to the IETF intended by the Contributor for publication as all or part'.bytes()
-}
+const ladder_msg = 'Any submission to the IETF intended by the Contributor for publication as all or part'.bytes()
+
+const ladder_offsets = [0, 1, 8, 15, 16, 17, 31, 32, 33, 64]!
 
 fn tag_of(msg []u8, key []u8) ![]u8 {
 	mut out := []u8{len: 16}
@@ -817,12 +815,11 @@ fn test_poly1305_clone_of_fresh_instance() ! {
 
 // The clone absorbs the whole message from the forked state across block boundaries.
 fn test_poly1305_clone_absorbs_from_the_fork() ! {
-	key := ladder_key()!
-	msg := ladder_msg()
+	key := ladder_key
+	msg := ladder_msg
+	full := tag_of(msg, key)!
 
-	for n in [0, 1, 8, 15, 16, 17, 31, 32, 33, 64] {
-		full := tag_of(msg, key)!
-
+	for n in ladder_offsets {
 		mut po := new(key)!
 		po.update(msg[..n])
 		mut cl := po.clone()
@@ -834,12 +831,11 @@ fn test_poly1305_clone_absorbs_from_the_fork() ! {
 
 // The parent finishes the message; the clone is left alone afterwards.
 fn test_poly1305_clone_leaves_the_parent_intact() ! {
-	key := ladder_key()!
-	msg := ladder_msg()
+	key := ladder_key
+	msg := ladder_msg
+	full := tag_of(msg, key)!
 
-	for n in [0, 1, 8, 15, 16, 17, 31, 32, 33, 64] {
-		full := tag_of(msg, key)!
-
+	for n in ladder_offsets {
 		mut po := new(key)!
 		po.update(msg[..n])
 		_ := po.clone()
@@ -867,8 +863,8 @@ fn test_poly1305_clone_converges_on_published_vector() ! {
 // verify() works on a copy of the instance and does not consume it, so a clone
 // taken before verification still verifies, and still finishes afterwards.
 fn test_poly1305_clone_preserves_verify() ! {
-	key := ladder_key()!
-	msg := ladder_msg()
+	key := ladder_key
+	msg := ladder_msg
 	tag := tag_of(msg, key)!
 
 	mut po := new(key)!
@@ -892,8 +888,8 @@ fn test_poly1305_clone_preserves_verify() ! {
 // A double fork. The clone of the clone finishes from the state it captured,
 // which is the prefix the chain has absorbed.
 fn test_poly1305_clone_of_clone() ! {
-	key := ladder_key()!
-	msg := ladder_msg()
+	key := ladder_key
+	msg := ladder_msg
 
 	mut a := new(key)!
 	a.update(msg[..8])
@@ -907,13 +903,12 @@ fn test_poly1305_clone_of_clone() ! {
 }
 
 fn test_poly1305_clone_has_an_independent_buffer() ! {
-	key := ladder_key()!
-	msg := ladder_msg()
+	key := ladder_key
+	msg := ladder_msg
+	full := tag_of(msg, key)!
 
 	// Interleaving writes on both sides must preserve the complete message.
 	for n in [0, 8, 16] {
-		full := tag_of(msg, key)!
-
 		mut po := new(key)!
 		po.update(msg[..n])
 		mut cl := po.clone()
