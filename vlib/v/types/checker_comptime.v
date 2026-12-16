@@ -3552,7 +3552,7 @@ fn (tc &TypeChecker) known_numeric_const_initializer(id flat.NodeId, typ Type) b
 	}
 	if elem !is Primitive || elem.props.has(.boolean)
 		|| (!elem.props.has(.integer) && !elem.props.has(.float))
-		|| (elem.size !in [u8(8), 16, 32, 64] && elem.size != 0) {
+		|| (elem.size !in [u16(8), 16, 32, 64] && elem.size != 0) {
 		return false
 	}
 	name_id := elem.source_type_id()
@@ -4986,10 +4986,10 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		&& target is Primitive && !target.props.has(.boolean)
 		&& !tc.node_is_from_translated_file(node) {
 		canonical_numeric_target := if target.props.has(.integer) {
-			target.size in [u8(8), 16, 32, 64]
+			target.size in [u16(8), 16, 32, 64]
 				|| (target.size == 0 && !target.props.has(.unsigned))
 		} else {
-			target.props.has(.float) && target.size in [u8(32), 64]
+			target.props.has(.float) && target.size in [u16(32), 64]
 		}
 		if canonical_numeric_target && target.source_type_id() == node.source_value_id()
 			&& node.source_value_id() !in tc.sum_generic_params && node.source_value_id() !in tc.interface_generic_params {

@@ -113,7 +113,7 @@ pub enum Properties {
 pub struct Primitive {
 pub:
 	props Properties
-	size  u8
+	size  u16
 }
 
 // Array represents array data used by types.
@@ -644,7 +644,7 @@ fn (t &Type) composite_source_type_id() u32 {
 }
 
 // prim_name_from supports prim name from handling for types.
-fn prim_name_from(props Properties, size u8) string {
+fn prim_name_from(props Properties, size u16) string {
 	if props.has(.boolean) {
 		return 'bool'
 	}
@@ -677,7 +677,7 @@ fn prim_name_from(props Properties, size u8) string {
 	return 'int'
 }
 
-fn primitive_source_type_id(props Properties, size u8) u32 {
+fn primitive_source_type_id(props Properties, size u16) u32 {
 	if props.has(.boolean) {
 		return flat.source_type_bool
 	}

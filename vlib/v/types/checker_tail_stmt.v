@@ -12200,7 +12200,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 fn (tc &TypeChecker) const_sizeof_type_value(type_name_id u32) ?int {
 	typ := unalias_type(tc.parse_type(type_name_id))
 	if typ is Primitive && typ.size > 0 {
-		return int(typ.size) / 8
+		return typ.storage_bytes()
 	}
 	if typ is Char {
 		return 1
@@ -22900,7 +22900,7 @@ pub fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, oth
 		return other_type
 	}
 	if clean_type is Primitive && clean_type.props.has(.integer)
-		&& clean_type.size in [u8(8), 16] {
+		&& clean_type.size in [u16(8), 16] {
 		if small_integer_type_accepts_int_literal(clean_type, value) {
 			return clean_type
 		}
@@ -23001,7 +23001,7 @@ fn (tc &TypeChecker) int_literal_value(id flat.NodeId) ?int {
 }
 
 fn small_integer_type_accepts_int_literal(t Primitive, value int) bool {
-	if t.size !in [u8(8), 16] || !t.props.has(.integer) {
+	if t.size !in [u16(8), 16] || !t.props.has(.integer) {
 		return false
 	}
 	if t.props.has(.unsigned) {
@@ -23044,14 +23044,14 @@ fn infix_operator_name(op flat.Op) ?string {
 }
 
 // prim_c_source_type_id is the spelling id of prim_c_type_from's C type name.
-fn prim_c_source_type_id(props Properties, size u8) u32 {
+fn prim_c_source_type_id(props Properties, size u16) u32 {
 	if props.has(.float) && !props.has(.boolean) && !props.has(.integer) {
 		return if size == 32 { checker_source_float } else { checker_source_double }
 	}
 	return primitive_source_type_id(props, size)
 }
 
-fn prim_c_type_from(props Properties, size u8) string {
+fn prim_c_type_from(props Properties, size u16) string {
 	if props.has(.float) && !props.has(.boolean) && !props.has(.integer) {
 		return if size == 32 { 'float' } else { 'double' }
 	}
