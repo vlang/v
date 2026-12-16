@@ -9850,6 +9850,42 @@ fn (mut tc TypeChecker) ownership_bind_mut_for_in_var(key_id flat.NodeId, val_id
 	tc.ownership_add_borrow(source_name, target_name, target_id, true)
 }
 
+// ownership_projection_value_type returns the type of the value read by `id`. A `for mut`
+// binding resolves to a pointer to its container slot, but reading it copies the element.
+fn (tc &TypeChecker) ownership_projection_value_type(id flat.NodeId) Type {
+	typ := tc.resolve_type(id)
+	if typ !is Pointer {
+		return typ
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	if tc.valid_node_id(clean_id) {
+		node := tc.a.nodes[int(clean_id)]
+		if node.kind == .ident && tc.ownership_name_is_mut_loop_binding(node.value) {
+			return unwrap_pointer(typ)
+		}
+	}
+	return typ
+}
+
+// ownership_name_is_mut_loop_binding reports whether `name` is a live `for mut` loop
+// binding, recorded by ownership_bind_mut_for_in_var as a mutable borrow of its container
+// slot. Like a `mut` parameter, such a binding is a view of storage it does not own, so a
+// by-value read of it or of its fields is an independent copy rather than a move or alias.
+fn (tc &TypeChecker) ownership_name_is_mut_loop_binding(name string) bool {
+	if name == '' || tc.ownership == unsafe { nil } || tc.ownership.borrowed_vars.len == 0 {
+		return false
+	}
+	for _, borrows in tc.ownership.borrowed_vars {
+		for borrow in borrows {
+			if borrow.is_mut && borrow.borrower == name && tc.valid_node_id(borrow.pos)
+				&& tc.a.node(tc.direct_parent_id(borrow.pos)).kind == .for_in_stmt {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) ownership_bind_array_dsl_element(node flat.Node, target_name string, elem_type Type) {
 	if tc.ownership_effects_disabled() || target_name == ''
 		|| !tc.ownership_type_requires_destruction(elem_type) || node.children_count == 0 {
@@ -11296,7 +11332,7 @@ fn (tc &TypeChecker) ownership_map_copies_pointee(lhs_id flat.NodeId, rhs_id fla
 
 fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name string, rhs_id flat.NodeId, lhs_type Type, assign_id flat.NodeId) {
 	if source := tc.ownership_borrowed_alias_source(lhs_name, true) {
-		tc.ownership_consume_expr(rhs_id, source, assign_id)
+		tc.ownership_consume_stored_expr(rhs_id, source, lhs_name, assign_id)
 		return
 	}
 	payload := tc.ownership_sum_constructor_payload(rhs_id) or { rhs_id }
@@ -11350,7 +11386,11 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		tc.ownership_mark_owned(lhs_name, tc.resolve_type(rhs_id), assign_id)
 		return
 	}
-	if tc.ownership_alias_storage(lhs_name, rhs_name, assign_id, pointer_projection) {
+	// A by-value copy of a `for mut` binding is cloned below, so it shares no loan.
+	copies_loop_binding := unalias_type(lhs_type) !is Pointer
+		&& tc.ownership_name_is_mut_loop_binding(rhs_name)
+	if !copies_loop_binding
+		&& tc.ownership_alias_storage(lhs_name, rhs_name, assign_id, pointer_projection) {
 		return
 	}
 	if tc.ownership_mark_borrow_from_call_return(lhs_name, rhs_id, assign_id) {
@@ -11415,7 +11455,7 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 			storage_type := if unalias_type(lhs_type) is SumType {
 				lhs_type
 			} else {
-				tc.resolve_type(rhs_id)
+				tc.ownership_projection_value_type(rhs_id)
 			}
 			tc.ownership_mark_owned(lhs_name, storage_type, assign_id)
 			return
@@ -14986,6 +15026,37 @@ fn (mut tc TypeChecker) ownership_consume_expr(expr_id flat.NodeId, target strin
 	tc.ownership_move_var(name, target, at, false, '', false)
 }
 
+// ownership_consume_stored_expr consumes a value stored through the mutable borrow
+// `borrower` into `target`. The values of struct literal fields move into the stored
+// struct, so their locals must not be dropped again at scope exit. A struct update keeps
+// its base, and a field read from `borrower` itself stays in the storage it replaces;
+// assignment lowering keeps such reused fields instead of dropping them.
+fn (mut tc TypeChecker) ownership_consume_stored_expr(expr_id flat.NodeId, target string, borrower string, at flat.NodeId) {
+	id := tc.ownership_unwrap_expr(expr_id)
+	if !tc.valid_node_id(id) {
+		tc.ownership_consume_expr(expr_id, target, at)
+		return
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind !in [.struct_init, .assoc] {
+		name := tc.ownership_expr_ident_name(id)
+		if ownership_storage_key_is_descendant(name, borrower) {
+			return
+		}
+		tc.ownership_consume_expr(expr_id, target, at)
+		return
+	}
+	first := if node.kind == .assoc { 1 } else { 0 }
+	for i in first .. node.children_count {
+		field := tc.a.child_node(&node, i)
+		if field.kind != .field_init || field.children_count == 0 {
+			continue
+		}
+		field_target := if field.value.len > 0 { '${target}.${field.value}' } else { target }
+		tc.ownership_consume_stored_expr(tc.a.child(field, 0), field_target, borrower, at)
+	}
+}
+
 // A local owned outside a branch or loop and moved inside it is moved on only some
 // paths, or more than once. The merged state cannot drop a value that only some
 // paths moved (it stays both owned and moved), and a second iteration would hand
@@ -17488,7 +17559,7 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 	if !retained && !is_string_view && !tc.ownership_expr_borrows_storage(id) {
 		return .not_borrowed
 	}
-	typ := tc.resolve_type(clean_id)
+	typ := tc.ownership_projection_value_type(clean_id)
 	mut action := OwnershipBorrowedProjectionAction.clone_value
 	if is_string_view {
 		action = .string_view
@@ -17574,7 +17645,8 @@ fn (mut tc TypeChecker) ownership_string_view_source_id(id flat.NodeId, mut visi
 		return tc.ownership_string_view_source_id(tc.branch_tail_expr_id(clean_id), mut visited)
 	}
 	if node.kind == .ident && tc.ownership != unsafe { nil }
-		&& node.value !in tc.ownership.owned_vars {
+		&& node.value !in tc.ownership.owned_vars
+		&& !tc.ownership_name_is_mut_loop_binding(node.value) {
 		for borrows in tc.ownership.borrowed_vars.values() {
 			if borrows.any(it.borrower == node.value) {
 				return clean_id
@@ -18051,14 +18123,18 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		return false
 	}
 	is_smartcast_variant := tc.ownership_expr_is_smartcast_variant_ident(clean_id)
-	if !is_field && !is_slice && !is_index && !is_deref && !is_variant_cast && !is_smartcast_variant && !is_const_read {
+	// A `for mut` binding reads its container slot through a pointer, like `*ptr`.
+	is_loop_binding := node.kind == .ident && tc.ownership_name_is_mut_loop_binding(node.value)
+	if !is_field && !is_slice && !is_index && !is_deref && !is_variant_cast && !is_smartcast_variant
+		&& !is_const_read && !is_loop_binding {
 		return false
 	}
-	typ := tc.resolve_type(clean_id)
+	typ := tc.ownership_projection_value_type(clean_id)
 	if !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}
-	if is_slice || is_deref || is_variant_cast || is_smartcast_variant || is_const_read {
+	if is_slice || is_deref || is_variant_cast || is_smartcast_variant || is_const_read
+		|| is_loop_binding {
 		return true
 	}
 	return (is_field && tc.ownership_autofree_array_field_is_borrowed(clean_id))
@@ -18391,7 +18467,8 @@ fn (tc &TypeChecker) ownership_projection_reads_through_pointer(id flat.NodeId) 
 			}
 			base_node := tc.a.nodes[int(base)]
 			if base_node.kind == .ident
-				&& tc.visible_mut_param_binding_owns_name(base_node.value) {
+				&& (tc.visible_mut_param_binding_owns_name(base_node.value)
+					|| tc.ownership_name_is_mut_loop_binding(base_node.value)) {
 				return true
 			}
 			cur = base

@@ -284,3 +284,71 @@ fn test_struct_literal_reusing_promoted_field_of_local_keeps_it() {
 	assert h.blist == ['zz']
 	assert replacement == ['qq', 'rr']
 }
+
+fn names_len(names []string) int {
+	return names.len
+}
+
+fn test_copying_mut_loop_binding_clones_it() {
+	mut values := ['a'.repeat(2), 'b'.repeat(2)]
+	mut copies := []string{}
+	for mut value in values {
+		copy := value
+		value = 'c'.repeat(2)
+		copies << copy
+	}
+	assert values == ['cc', 'cc']
+	assert copies == ['aa', 'bb']
+}
+
+fn test_copying_mut_loop_binding_field_clones_it() {
+	mut hs := [
+		SpreadNames{
+			name: 'b'.repeat(2)
+			list: ['z'.repeat(2)]
+		},
+	]
+	mut lens := 0
+	for mut x in hs {
+		list := x.list
+		lens += list.len + names_len(x.list)
+		x = SpreadNames{
+			name: 'd'.repeat(2)
+			list: ['y'.repeat(2)]
+		}
+		assert list == ['zz']
+	}
+	assert lens == 2
+	assert hs[0].name == 'dd'
+	assert hs[0].list == ['yy']
+}
+
+fn test_struct_literal_moving_locals_into_mut_loop_binding_keeps_them() {
+	mut hs := [
+		SpreadNames{
+			name: 'b'.repeat(2)
+			list: ['z'.repeat(2)]
+		},
+	]
+	for mut x in hs {
+		list := x.list
+		x = SpreadNames{
+			name: 'd'.repeat(2)
+			list: list
+		}
+	}
+	replacement := ['q'.repeat(2), 'r'.repeat(2)]
+	assert hs[0].list == ['zz']
+	for mut x in hs {
+		list := ['w'.repeat(2)]
+		x = SpreadNames{
+			name: 'e'.repeat(2)
+			list: list
+		}
+	}
+	other := ['s'.repeat(2), 't'.repeat(2)]
+	assert hs[0].name == 'ee'
+	assert hs[0].list == ['ww']
+	assert replacement == ['qq', 'rr']
+	assert other == ['ss', 'tt']
+}
