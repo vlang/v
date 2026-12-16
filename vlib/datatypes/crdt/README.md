@@ -98,3 +98,25 @@ orset.add('doc') // Re-added with a fresh unique tag
 println(orset.lookup('doc')) // true
 ```
 
+### Maps
+
+#### LWWMap[K, V] (Last-Write-Wins Map)
+A map where each key is a last-write-wins register. Reads and writes are per key;
+deletions are stored as tombstones so stale replicas cannot resurrect removed keys.
+Merging compares timestamps first and breaks ties by the greater writer identity.
+
+```v nofmt
+import datatypes.crdt
+
+mut m1 := crdt.new_lwwmap_with_id[string, int]('node_a')
+mut m2 := crdt.new_lwwmap_with_id[string, int]('node_b')
+
+m1.set_with_timestamp('count', 1, 10)
+m2.set_with_timestamp('count', 2, 20)
+m2.remove_with_timestamp('obsolete', 30)
+m1.merge(&m2)
+
+println(m1.get('count') or { -1 }) // 2
+println(m1.contains('obsolete')) // false
+```
+
