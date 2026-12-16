@@ -412,19 +412,19 @@ fn (mut b Builder) compare_map_strings(id int, entry BlockID, left ValueID, righ
 	same_len := b.block_instr2(.eq, entry, b.i1_type, length, right_len)
 	b.block_instr3(.br, entry, b.void_type, same_len, ValueID(check), ValueID(next))
 	same_data := b.block_instr2(.eq, check, b.i1_type, lhs, rhs)
-	check_len := b.m.add_block(id, 'map_string_empty')
-	b.block_instr3(.br, check, b.void_type, same_data, ValueID(found), ValueID(check_len))
-	empty := b.block_instr2(.eq, check_len, b.i1_type, length, zero)
-	dispatch := b.m.add_block(id, 'map_string_dispatch')
-	b.block_instr3(.br, check_len, b.void_type, empty, ValueID(found), ValueID(dispatch))
 	short := b.m.add_block(id, 'map_string_short')
+	b.block_instr3(.br, check, b.void_type, same_data, ValueID(found), ValueID(short))
+	// Only keys of at least eight bytes need the upper bound for inline comparison.
+	dispatch := b.m.add_block(id, 'map_string_dispatch')
+	wide := b.m.add_block(id, 'map_string_word_8')
 	mut small := short
 	for width in [8, 4, 2] {
-		word := b.m.add_block(id, 'map_string_word_${width}')
+		word := if width == 8 { wide } else { b.m.add_block(id, 'map_string_word_${width}') }
 		shorter := b.m.add_block(id, 'map_string_shorter_${width}')
 		size := b.m.get_or_add_const(b.i64_type, width.str())
-		full := b.block_instr2(.ge, small, b.i1_type, length, size)
-		b.block_instr3(.br, small, b.void_type, full, ValueID(word), ValueID(shorter))
+		too_short := b.block_instr2(.ult, small, b.i1_type, length, size)
+		full := if width == 8 { dispatch } else { word }
+		b.block_instr3(.br, small, b.void_type, too_short, ValueID(shorter), ValueID(full))
 		typ := if width == 8 {
 			b.i64_type
 		} else if width == 4 {
@@ -444,14 +444,18 @@ fn (mut b Builder) compare_map_strings(id int, entry BlockID, left ValueID, righ
 		b.block_instr3(.br, word, b.void_type, same, ValueID(found), ValueID(next))
 		small = shorter
 	}
-	byte_left := b.block_instr1(.load, small, b.u8_type, lhs)
-	byte_right := b.block_instr1(.load, small, b.u8_type, rhs)
-	same_byte := b.block_instr2(.eq, small, b.i1_type, byte_left, byte_right)
-	b.block_instr3(.br, small, b.void_type, same_byte, ValueID(found), ValueID(next))
+	// Only zero or one byte remains. Never dereference an empty key.
+	single := b.m.add_block(id, 'map_string_byte')
+	empty := b.block_instr2(.eq, small, b.i1_type, length, zero)
+	b.block_instr3(.br, small, b.void_type, empty, ValueID(found), ValueID(single))
+	byte_left := b.block_instr1(.load, single, b.u8_type, lhs)
+	byte_right := b.block_instr1(.load, single, b.u8_type, rhs)
+	same_byte := b.block_instr2(.eq, single, b.i1_type, byte_left, byte_right)
+	b.block_instr3(.br, single, b.void_type, same_byte, ValueID(found), ValueID(next))
 	// Place the fallback last to keep the short-key operands out of saved registers.
 	long := b.m.add_block(id, 'map_string_long')
-	fits := b.block_instr2(.ule, dispatch, b.i1_type, length, b.m.get_or_add_const(b.i64_type, '16'))
-	b.block_instr3(.br, dispatch, b.void_type, fits, ValueID(short), ValueID(long))
+	large := b.block_instr2(.ugt, dispatch, b.i1_type, length, b.m.get_or_add_const(b.i64_type, '16'))
+	b.block_instr3(.br, dispatch, b.void_type, large, ValueID(long), ValueID(wide))
 	ref := b.m.add_value(.func_ref, b.i64_type, 'memcmp', b.fn_ids['memcmp'])
 	result := b.block_instr4(.call, long, b.i64_type, ref, lhs, rhs, length)
 	match_long := b.block_instr2(.eq, long, b.i1_type, result, zero)
