@@ -3859,15 +3859,19 @@ fn (mut g Gen) emit_large_copy(ptr int, off int, words int, to_stack bool) {
 	g.emit32(asm_mov_reg(Reg(13), Reg(ptr)))
 	src := if to_stack { Reg(13) } else { Reg(12) }
 	dst := if to_stack { Reg(12) } else { Reg(13) }
-	g.emit_mov_imm(10, i64(words / 32))
-	start := g.text_words.len
-	for _ in 0 .. 4 {
-		g.emit32(asm_vector_group_post(src, 16, true))
-		g.emit32(asm_vector_group_post(dst, 16, false))
+	// Unroll a single chunk and its tail without setting up a loop.
+	mut remaining := words
+	if words >= 64 {
+		g.emit_mov_imm(10, i64(words / 32))
+		start := g.text_words.len
+		for _ in 0 .. 4 {
+			g.emit32(asm_vector_group_post(src, 16, true))
+			g.emit32(asm_vector_group_post(dst, 16, false))
+		}
+		g.emit32(asm_sub_imm(Reg(10), Reg(10), 1))
+		g.emit32(asm_cbnz(Reg(10), i32(start - g.text_words.len)))
+		remaining %= 32
 	}
-	g.emit32(asm_sub_imm(Reg(10), Reg(10), 1))
-	g.emit32(asm_cbnz(Reg(10), i32(start - g.text_words.len)))
-	mut remaining := words % 32
 	for remaining >= 8 {
 		g.emit32(asm_vector_group_post(src, 16, true))
 		g.emit32(asm_vector_group_post(dst, 16, false))
@@ -3894,13 +3898,12 @@ fn (mut g Gen) emit_large_copy(ptr int, off int, words int, to_stack bool) {
 // Use caller-saved v16-v31 outside the argument and allocated float registers.
 // Integer pairs and individual words handle the tail and freestanding targets.
 fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) {
-	// The first 128 words fit the vector pair offsets. Switch to a loop
-	// when another complete vector pair would otherwise need scalar copies.
-	if !g.freestanding && words >= 132 {
+	// Beyond v16-v31 capacity, stream 64 bytes at a time.
+	if !g.freestanding && words > 32 {
 		g.emit_large_copy(ptr, off, words, to_stack)
 		return
 	}
-	if !g.freestanding && (words in [3, 6] || (words >= 8 && words <= 32)) && ptr != 12 {
+	if !g.freestanding && (words in [3, 6] || words >= 8) && ptr != 12 {
 		// LD1/ST1 have no displacement. Use SP directly for the bottom slot.
 		mut slot := sp
 		if g.stack_size + g.transient_stack_size + off != 0 {
