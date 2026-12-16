@@ -106,6 +106,34 @@ fn test_default_output_resolves_extensionless_sources_and_symlinks_safely() {
 	assert default_bin_file_for_input(root) == os.join_path_single(os.real_path(root), os.file_name(root))
 }
 
+fn test_default_output_for_project_directory_avoids_child_directory_collision() {
+	root := implicit_output_test_root()!
+	defer {
+		os.rmdir_all(root) or { panic(err) }
+	}
+	project_dir := os.join_path(root, 'foo')
+	real_project_dir := os.real_path(project_dir)
+	child_dir := os.join_path(project_dir, 'foo')
+	os.mkdir_all(child_dir)!
+	os.write_file(os.join_path(child_dir, 'foo.v'), 'module foo\n')!
+
+	expected := os.join_path(real_project_dir, 'foo.out')
+	assert default_bin_file_for_input(project_dir) == expected
+
+	// If the fallback name is also a directory, keep choosing a free name.
+	os.mkdir_all(expected)!
+	assert default_bin_file_for_input(project_dir) == expected + '.out'
+
+	os.write_file(os.join_path(project_dir, 'main.v'), 'module main\n\nimport foo\n\nfn main() {\n\tprintln(foo.message())\n\texit(42)\n}\n')!
+	os.write_file(os.join_path(child_dir, 'foo.v'), "module foo\n\npub fn message() string {\n\treturn 'DIR_OUTPUT_RAN'\n}\n")!
+	os.rmdir_all(expected)!
+	run := implicit_output_compile(['run', project_dir])
+	assert run.exit_code == 42, run.output
+	assert run.output.contains('DIR_OUTPUT_RAN'), run.output
+	assert os.is_dir(child_dir)
+	assert !os.exists(expected)
+}
+
 fn test_compiling_extensionless_input_preserves_source_and_existing_run_output() {
 	root := implicit_output_test_root()!
 	defer {

@@ -4154,7 +4154,12 @@ fn input_is_legacy_diagnostic_fixture(input_file string) bool {
 fn default_bin_file_for_input(input_file string) string {
 	if os.is_dir(input_file) {
 		real_input := os.real_path(input_file)
-		return os.join_path_single(real_input, os.file_name(real_input))
+		mut bin_file := os.join_path_single(real_input, os.file_name(real_input))
+		// Avoid colliding with a child directory, e.g. module `foo` inside project `foo`.
+		for os.is_dir(bin_file) {
+			bin_file += '.out'
+		}
+		return bin_file
 	}
 	resolved_input := if os.exists(input_file) { os.real_path(input_file) } else { input_file }
 	filename := os.file_name(resolved_input).trim_space()
