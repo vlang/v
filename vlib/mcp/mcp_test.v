@@ -159,7 +159,7 @@ fn test_stdio_messages_strip_embedded_newlines() {
 fn test_stdio_messages_skip_blank_lines() {
 	payload := new_notification('ping', empty).encode()
 	mut framer := new_stdio_framer(0)
-	framer.chunk = '\n'.repeat(100_000).bytes()
+	framer.chunk = []u8{len: 100_000, init: `\n`}
 	assert framer.next()! == ''
 	framer.chunk = ' \t \r\n \t'.bytes()
 	assert framer.next()! == ''
@@ -171,10 +171,11 @@ fn test_stdio_messages_skip_blank_lines() {
 
 fn test_stdio_messages_accept_a_large_frame_at_the_byte_limit() {
 	payload := '{"jsonrpc":"2.0","method":"ping","params":{"padding":"${'x'.repeat(256 * 1024)}"}}'
+	data := payload.bytes()
 	mut framer := new_stdio_framer(payload.len)
 	for start := 0; start < payload.len; start += 4096 {
 		end := if start + 4096 < payload.len { start + 4096 } else { payload.len }
-		framer.chunk = payload[start..end].bytes()
+		framer.chunk = data[start..end]
 		assert framer.next()! == ''
 	}
 	framer.chunk = '\n'.bytes()
@@ -183,14 +184,15 @@ fn test_stdio_messages_accept_a_large_frame_at_the_byte_limit() {
 
 fn test_stdio_messages_count_whitespace_and_discard_oversized_frames() {
 	mut framer := new_stdio_framer(64)
-	framer.chunk = 'x'.repeat(64).bytes()
+	framer.chunk = []u8{len: 64, init: `x`}
 	assert framer.next()! == ''
 	framer.chunk = ' '.bytes()
 	framer.next() or { assert err.code() == invalid_request.code }
 	assert framer.pending.len == 0
 	capacity := framer.pending.cap
+	chunk := []u8{len: 4096, init: `x`}
 	for _ in 0 .. 64 {
-		framer.chunk = 'x'.repeat(4096).bytes()
+		framer.chunk = chunk
 		assert framer.next()! == ''
 		assert framer.pending.cap == capacity
 	}

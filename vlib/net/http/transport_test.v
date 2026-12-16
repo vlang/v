@@ -226,7 +226,7 @@ fn test_h1_plain_reuse() {
 
 fn test_h1_decompression_limit_error_is_not_retried() {
 	mut srv := &KaSrv{
-		body:             gzip.compress('x'.repeat(128).bytes())!.bytestr()
+		body:             gzip.compress([]u8{len: 128, init: `x`})!.bytestr()
 		content_encoding: 'gzip'
 		connection_close: true
 	}
@@ -251,7 +251,7 @@ fn test_h1_decompression_limit_error_is_not_retried() {
 
 fn test_h1_pooled_decompression_limit_error_is_not_retried() {
 	mut srv := &KaSrv{
-		compressed_body: gzip.compress('x'.repeat(128).bytes())!.bytestr()
+		compressed_body: gzip.compress([]u8{len: 128, init: `x`})!.bytestr()
 	}
 	port, mut listener, th := start_ka_srv(mut srv) or {
 		assert false, 'server: ${err}'
