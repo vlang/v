@@ -2,8 +2,14 @@ type StringMap = map[string]string
 type FloatMap = map[string]f64
 
 fn test_aliased_string_map_fixed_array_comparison() {
-	a := StringMap({'k': 'v', 'other': 'value'})
-	b := StringMap({'k': 'different', 'other': 'value'})
+	a := StringMap({
+		'k':     'v'
+		'other': 'value'
+	})
+	b := StringMap({
+		'k':     'different'
+		'other': 'value'
+	})
 	fa := [a, b]!
 	assert fa[0] == a
 	assert a == fa[0]
@@ -19,8 +25,12 @@ fn test_aliased_string_map_fixed_array_comparison() {
 }
 
 fn test_aliased_float_map_fixed_array_comparison() {
-	a := FloatMap({'k': 1.5})
-	b := FloatMap({'k': 2.5})
+	a := FloatMap({
+		'k': 1.5
+	})
+	b := FloatMap({
+		'k': 2.5
+	})
 	fa := [a, b]!
 	assert fa[0] == a
 	assert fa[1] != a
