@@ -171,7 +171,7 @@ vlib/datatypes/linked_list_test.v
 vlib/datatypes/lockfree/counter_test.v
 vlib/datatypes/lockfree/ringbuffer_test.v
 vlib/datatypes/queue_and_ringbuffer_test.v
-vlib/datatypes/set_test.v
+vlib/datatypes/graph_and_set_test.v
 vlib/db/pg/pg_double_test.v
 vlib/db/pg/pg_result_test.v
 vlib/db/pg/pg_test.v
@@ -188,9 +188,8 @@ vlib/dl/rtld_next_test.v
 vlib/encoding/base32/base32_test.v
 vlib/encoding/base58/base58_test.v
 vlib/encoding/base64/base64_test.v
-vlib/encoding/binary/big_endian_test.v
+vlib/encoding/binary/big_endian_and_serialize_test.v
 vlib/encoding/binary/little_endian_test.v
-vlib/encoding/binary/serialize_test.v
 vlib/encoding/binary/stream_test.v
 vlib/encoding/cbor/tests/canonical_and_cose_test.v
 vlib/encoding/cbor/tests/cbor_wg_test.v
@@ -405,7 +404,7 @@ vlib/os/xdg_test.v
 vlib/pico_http_parser/pico_http_parser_test.v
 vlib/picoev/picoev_test.v
 vlib/picohttpparser/misc_test.v
-vlib/picohttpparser/request_test.v
+vlib/picohttpparser/request_and_response_builder_test.v
 vlib/pool/connection_test.v
 vlib/rand/cuid2/cuid2_test.v
 vlib/rand/dist_test.v
@@ -473,14 +472,12 @@ vlib/term/ui/input_nix_test.v
 vlib/term/ui/mouse_config_test.v
 vlib/term/ui/termios_nix_test.v
 vlib/term/ui/ui_test.v
-vlib/time/date_ops_test.v
-vlib/time/duration_test.v
+vlib/time/date_ops_and_operators_test.v
+vlib/time/duration_and_stopwatch_test.v
 vlib/time/misc/misc_test.v
-vlib/time/operator_test.v
 vlib/time/parse_autofree_test.v
-vlib/time/parse_test.v
+vlib/time/parse_and_unix_negative_test.v
 vlib/time/sys_mono_now_test.v
-vlib/time/stopwatch_test.v
 vlib/time/time_arithmetic_and_conversion_test.v
 vlib/time/time_format_test.v
 vlib/time/time_test.v
@@ -2318,7 +2315,7 @@ vlib/json2/tests/json_module_compatibility_test/json_struct_option_test.v
 vlib/json2/tests/json_module_compatibility_test/json_sumtype_test.v
 vlib/json2/tests/json_module_compatibility_test/json_test.v
 vlib/orm/orm_aggregate_test.v
-vlib/orm/orm_complex_where_test.v
+vlib/orm/orm_complex_and_generic_queries_test.v
 vlib/orm/orm_create_and_drop_test.v
 vlib/orm/orm_custom_operators_test.v
 vlib/orm/orm_dynamic_test.v
@@ -2327,7 +2324,6 @@ vlib/orm/orm_fk_test.v
 vlib/orm/orm_fn_calls_test.v
 vlib/orm/orm_fn_test.v
 vlib/orm/orm_func_test.v
-vlib/orm/orm_generic_test.v
 vlib/orm/orm_generic_where_shadow_test.v
 vlib/orm/orm_insert_reserved_name_test.v
 vlib/orm/orm_insert_test.v
