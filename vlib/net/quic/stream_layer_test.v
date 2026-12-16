@@ -702,12 +702,12 @@ fn test_stream_reassembler_partial_overlap_counts_shared_bytes_once() {
 
 fn test_stream_reassembler_rejected_partial_merge_keeps_original() {
 	mut r := new_stream_reassembler()
-	r.add(1, 'ab'.bytes())!
+	r.add(1, fixture_bytes('ab'))!
 	data := []u8{len: int(max_stream_buffered_bytes), init: u8(98)}
 	r.add(2, data) or {
 		assert err.msg().contains('buffering limit')
-		r.add(0, '0'.bytes())!
-		assert r.data() == '0ab'.bytes()
+		r.add(0, fixture_bytes('0'))!
+		assert r.data() == fixture_bytes('0ab')
 		return
 	}
 	assert false, 'expected oversized merge to be rejected'
@@ -756,8 +756,8 @@ fn test_stream_reassembler_rejected_replacement_preserves_pending_data() {
 	copy(mut oversized[1..], stream_world)
 	r.add(1, oversized) or {
 		assert err.msg().contains('buffering limit')
-		r.add(0, 'ab'.bytes())!
-		assert r.data() == 'abworld'.bytes()
+		r.add(0, fixture_bytes('ab'))!
+		assert r.data() == fixture_bytes('abworld')
 		return
 	}
 	assert false, 'expected oversized replacement to be rejected'
@@ -766,7 +766,7 @@ fn test_stream_reassembler_rejected_replacement_preserves_pending_data() {
 fn test_stream_reassembler_larger_retransmission_preserves_conflicts() {
 	mut r := new_stream_reassembler()
 	r.add(5, stream_world[..2])!
-	r.add(7, 'XX'.bytes())!
+	r.add(7, fixture_bytes('XX'))!
 	r.add(9, stream_world[4..])!
 	r.add(5, stream_world)!
 	assert r.pending.len == 2
@@ -780,7 +780,7 @@ fn test_stream_reassembler_larger_retransmission_preserves_conflicts() {
 fn test_stream_reassembler_checks_bytes_of_contained_retransmission() {
 	mut r := new_stream_reassembler()
 	r.add(5, stream_world)!
-	r.add(6, 'XXX'.bytes())!
+	r.add(6, fixture_bytes('XXX'))!
 	r.add(0, stream_hello) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
@@ -791,7 +791,7 @@ fn test_stream_reassembler_checks_bytes_of_contained_retransmission() {
 fn test_stream_reassembler_rejects_mismatched_overlap() {
 	mut r := new_stream_reassembler()
 	r.add(0, stream_hello)!
-	r.add(3, 'XX world'.bytes()) or {
+	r.add(3, fixture_bytes('XX world')) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
 	}
@@ -804,7 +804,7 @@ fn test_stream_reassembler_rejects_mismatch_between_two_pending_fragments() {
 	second := []u8{len: 4, init: 0x42}
 	r.add(10, first)!
 	r.add(12, second)!
-	r.add(0, '0123456789'.bytes()) or {
+	r.add(0, fixture_bytes('0123456789')) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
 	}
@@ -856,7 +856,7 @@ fn test_stream_reassembler_validates_retransmission_straddling_the_discard_bound
 	// "hello" + "wor" -- the "hello" prefix is below base_offset (skipped),
 	// "wor" straddles into the still-held window and must still be
 	// validated against it.
-	r.add(0, 'helloXXX'.bytes()) or {
+	r.add(0, fixture_bytes('helloXXX')) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
 	}
