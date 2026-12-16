@@ -139,3 +139,29 @@ fn test_inline_asm_encoding_prefixes_keep_mnemonic_position() {
 		assert diagnostic.message == 'The lock prefix cannot be used on this instruction', '${prefix}: ${diagnostic}'
 	}
 }
+
+fn test_cross_asm_requires_matching_architecture_guard() {
+	mut prefs := pref.new_preferences()
+	prefs.target = pref.target_from('linux', 'amd64') or { panic(err) }
+	prefs.output_cross_c = true
+	prefs.supports_inline_asm = false
+	mut p := Parser.new(prefs)
+	p.parse_text('cross_guard.v', r'fn main() {
+		$if arm64 {
+			asm arm64 { mov x0, x1 }
+		} $else {
+			asm arm64 { mov x0, x1 }
+		}
+		$if linux {
+			asm arm64 { mov x0, x1 }
+		}
+		asm arm64 { mov x0, x1 }
+	}')
+	assert p.diagnostics.filter(it.message.contains('asm arm64')).len == 3, p.diagnostics.str()
+}
+
+fn test_cross_asm_pair_requires_an_exclusive_choice() {
+	assert cross_condition_limits_asm_pair('((linux && (amd64 || arm64)) && true)')
+	assert !cross_condition_limits_asm_pair('((amd64 || arm64) || i386)')
+	assert !cross_condition_limits_asm_pair('!(amd64 || arm64)')
+}

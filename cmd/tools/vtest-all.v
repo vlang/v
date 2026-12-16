@@ -4,6 +4,7 @@ import os
 import term
 import time
 import v.util.vflags
+import v.util.vtest
 
 type FnCheck = fn () !
 
@@ -31,6 +32,8 @@ fn main() {
 	}
 	os.unsetenv('VFLAGS')
 	compiler_flags := compiler_args.map(os.quoted_path(it)).join(' ')
+	// Nested builds a test drives itself can pass the session flags explicitly.
+	os.setenv('VTEST_VFLAGS', vtest.session_flags(compiler_args), true)
 	mut commands := []Command{}
 	for mut cmd in get_all_commands() {
 		if !cmd.v3_compatible {

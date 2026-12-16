@@ -272,13 +272,68 @@ fn (mut t Transformer) scalar_result_param_consumed(id NodeId, param string, sto
 	return true
 }
 
+// A builtin byte view exposes the dynamic array's backing through the
+// return value only. Restrict the proof to plain fields and integer offsets:
+// user methods and calls computing an offset or length may retain the owner.
+fn (t &Transformer) scalar_result_byte_view(id NodeId, call &Node, param string) bool {
+	if call.children_count != 2 { return false }
+	callee := t.first_child_node(call)
+	if callee.kind != .selector || callee.value != 'vbytes' || callee.children_count != 1 {
+		return false
+	}
+	name := t.tc.resolved_call_name(id) or { return false }
+	if name !in ['byteptr.vbytes', 'byteptr__vbytes', 'u8.vbytes', 'u8__vbytes'] { return false }
+	if !t.byte_view_count(t.child(call, 1), param) { return false }
+	mut ptr := t.unwrap_parens(t.first_child(callee))
+	for {
+		node := t.a.node(ptr)
+		typ := t.fixed_array_borrow_type(ptr) or { return false }
+		if typ !is types.Pointer { return false }
+		if !byte_view_u8(typ.base_type) { return false }
+		if node.kind == .cast_expr && node.children_count == 1 {
+			data := t.first_child_node(node)
+			if data.kind != .selector || data.value != 'data' || data.children_count != 1 {
+				return false
+			}
+			field := t.first_child_node(data)
+			if field.kind != .selector || field.children_count != 1 { return false }
+			owner := t.first_child_node(field)
+			if owner.kind != .ident || owner.value != param { return false }
+			array_type := t.fixed_array_borrow_type(t.first_child(data)) or { return false }
+			if array_type !is types.Array { return false }
+			return byte_view_u8(array_type.elem_type)
+		}
+		if node.kind != .infix || node.op !in [.plus, .minus] || node.children_count != 2
+			|| !t.byte_view_count(t.child(node, 1), param) {
+			return false
+		}
+		ptr = t.unwrap_parens(t.first_child(node))
+	}
+	return false
+}
+
+fn byte_view_u8(typ &types.Type) bool {
+	return typ is types.Primitive && typ.props.has(.integer) && typ.props.has(.unsigned) && typ.size == 8
+}
+
+fn (t &Transformer) byte_view_count(id NodeId, param string) bool {
+	node := t.a.node(id)
+	if node.kind == .int_literal { return true }
+	if node.kind != .selector || node.children_count != 1 { return false }
+	owner := t.first_child_node(node)
+	if owner.kind != .ident || owner.value != param { return false }
+	typ := t.fixed_array_borrow_type(id) or { return false }
+	return typ is types.Primitive && typ.props.has(.integer)
+}
+
 // Returning a value exports provenance through the result, not through an
-// independent side effect. Reject captures and overloaded operations, and calls
-// other than the narrow Result calls scalar_result_call_consumes_param accepts.
+// independent side effect. Reject captures, overloaded operations and calls
+// except for proven builtin byte views and narrow Result callees.
 fn (mut t Transformer) scalar_result_return_is_pure(id NodeId, param string, mut dependencies []BorrowParamRef) bool {
 	if !t.fixed_array_expr_mentions_param(id, param) { return true }
 	node := t.a.node(id)
 	if node.kind == .call {
+		if t.scalar_result_byte_view(id, node, param) { return true }
 		return t.scalar_result_call_consumes_param(id, param, mut dependencies)
 	}
 	// A loop binds aliases of the parameter's contents to names that later
@@ -306,6 +361,15 @@ fn (mut t Transformer) scalar_result_return_is_pure(id NodeId, param string, mut
 	return true
 }
 
+// Only a resolved, direct C call can use the declaration author's promise.
+fn (t &Transformer) c_noescape_summary(id NodeId, call &Node) ?[]bool {
+	if t.tc.c_noescape_params.len == 0 { return none }
+	name := t.tc.resolved_call_name(id) or { return none }
+	summary := t.tc.c_noescape_params[name] or { return none }
+	if call.children_count != summary.len + 1 { return none }
+	return summary
+}
+
 // scalar_result_call_consumes_param accepts a direct call whose declared result
 // is a narrow scalar Result when every argument mentioning `param` is a pure
 // expression handed to a callee parameter. The success value cannot carry an
@@ -314,6 +378,16 @@ fn (mut t Transformer) scalar_result_return_is_pure(id NodeId, param string, mut
 fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string, mut dependencies []BorrowParamRef) bool {
 	call := t.a.node(id)
 	if call.children_count == 0 { return false }
+	if summary := t.c_noescape_summary(id, call) {
+		for i in 1 .. call.children_count {
+			arg := t.child(call, i)
+			if !t.fixed_array_expr_mentions_param(arg, param) { continue }
+			if !summary[i - 1] || !t.scalar_result_return_is_pure(arg, param, mut dependencies) {
+				return false
+			}
+		}
+		return true
+	}
 	// Most calls do not return a narrow Result: reject them before resolving.
 	result := t.fixed_array_borrow_type(id) or { return false }
 	if !scalar_result_is_narrow(result) { return false }
@@ -373,6 +447,7 @@ fn (mut t Transformer) scalar_result_call_consumes_param(id NodeId, param string
 fn (t &Transformer) scalar_result_call_summary(id NodeId) ?[]bool {
 	call := t.a.node(id)
 	if !is_call(call) { return none }
+	if summary := t.c_noescape_summary(id, call) { return summary }
 	name := t.call_name_for_node(id, *call)
 	decl := t.fixed_array_call_param_ref(name, *call, 0) or { return none }
 	params := t.call_param_types_decl_cache[decl.decl] or { return none }
