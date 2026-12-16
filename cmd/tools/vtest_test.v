@@ -148,7 +148,9 @@ fn test_strict_v3_flags_apply_only_to_top_level_test_compilation() {
 // itself can pass the host C compiler choice explicitly. See #31589.
 fn test_vtest_vflags_exported_for_nested_builds() {
 	mut cc_name := ''
-	for cand in ['clang', 'gcc', 'cc'] {
+	// The clang shipped with Windows targets the MSVC ABI, which V rejects for MinGW builds.
+	candidates := $if windows { ['gcc', 'tcc'] } $else { ['clang', 'gcc', 'cc'] }
+	for cand in candidates {
 		if _ := os.find_abs_path_of_executable(cand) {
 			cc_name = cand
 			break
