@@ -17510,6 +17510,7 @@ pub fn run(args []string) {
 			// branches. output_file is the exact path requested via -o (or the
 			// <name>.wasm default).
 			mut metadata := wasmgen.Gen.new(a, pre_tc, used_fns)
+			metadata.set_vroot(prefs.vroot)
 			config := metadata.ssa_configuration() or {
 				eprintln(err.msg())
 				exit(1)
@@ -17523,6 +17524,7 @@ pub fn run(args []string) {
 			})
 			b.step('ssa build')
 			if is_prod {
+				wasmgen.mark_noinline_intrinsics(mut m, config.bits_intrinsics)
 				optimize.optimize(mut m)
 				b.step('optimize')
 			}
@@ -17542,6 +17544,7 @@ pub fn run(args []string) {
 			}
 			g.configure(exports, config.init_fns, main_fn)
 			g.declare_imports(config.imports)
+			g.declare_bits_intrinsics(config.bits_intrinsics)
 			g.gen() or {
 				eprintln(err.msg())
 				exit(1)
