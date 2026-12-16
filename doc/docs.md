@@ -1015,9 +1015,12 @@ type of the same width. An explicit cast can narrow a runtime value. Use `-check
 trap lossy conversions and `-check-overflow` to trap arithmetic overflow on the C backend.
 Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
 
-The C backend supports all these widths. Native and WebAssembly support custom scalar
-widths up to 64 bits. The JavaScript compatibility generator accepts self-contained
-custom integer expressions as arguments to `println` using JavaScript `BigInt`.
+The C backend supports the full range of widths and bit-packed fixed arrays.
+Native, WebAssembly and the evaluator support custom scalar widths up to 64 bits.
+A `u24` uses three bytes on each of these backends. WebAssembly supports dynamic
+arrays of these integers. Its existing restriction on fixed arrays still applies.
+The JavaScript compatibility generator accepts self-contained custom integer expressions
+in `println` using JavaScript `BigInt`. Fastc does not support custom integers.
 
 ### 128-bit integers
 

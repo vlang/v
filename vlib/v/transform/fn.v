@@ -6456,7 +6456,15 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 		}
 	}
 	if flat.is_custom_integer_name(source_type_name(clean_typ)) {
-		return t.make_call_typed(source_type_name(clean_typ) + '__str', [expr], flat.source_type_string)
+		name := source_type_name(clean_typ)
+		// Native and WebAssembly share the scalar formatters with the C backend.
+		if flat.integer_width(name) < 64 {
+			if name[0] == `u` {
+				return t.make_scalar_str_call('u64.str', [t.cast_to(flat.source_type_u64, expr)])
+			}
+			return t.make_scalar_str_call('i64.str', [t.cast_to(flat.source_type_i64, expr)])
+		}
+		return t.make_call_typed(name + '__str', [expr], flat.source_type_string)
 	}
 	match clean_typ {
 		flat.source_type_bool {

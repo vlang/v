@@ -25078,7 +25078,10 @@ const wasm_supported_array_types = [flat.source_type_id('[]int'), flat.source_ty
 // primitive elements the wasm backend lowers today. Single dimension only:
 // nested arrays need inner-header handling that does not exist yet.
 fn wasm_supported_array_elem(type_id u32) bool {
-	return type_id in wasm_supported_array_types
+	if type_id in wasm_supported_array_types { return true }
+	name := flat.source_type_name(type_id)
+	return name.starts_with('[]') && flat.is_custom_integer_name(name[2..])
+		&& flat.integer_width(name[2..]) < 64
 }
 
 // wasm_supported_struct reports whether every field of the named struct has a

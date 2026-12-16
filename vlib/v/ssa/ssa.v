@@ -129,19 +129,20 @@ pub enum TypeKind {
 // Type represents type data used by ssa.
 pub struct Type {
 pub:
-	kind        TypeKind
-	width       int
-	is_unsigned bool
-	elem_type   TypeID // For Ptr, Array
-	len         int    // For Array
-	fields      []TypeID
-	field_names []string
-	params      []TypeID
-	ret_type    TypeID
-	is_c_struct bool // True for C interop structs (raw field names, typedef to C struct)
-	is_union    bool // True for union types (all fields overlap at offset 0)
-	is_packed   bool // True when struct fields have byte alignment
-	alignment   int  // Explicit aggregate alignment in bytes; 0 uses the natural alignment
+	kind         TypeKind
+	width        int
+	is_unsigned  bool
+	integer_bits u16    // Precision of a compact integer held in a wider register.
+	elem_type    TypeID // For Ptr, Array
+	len          int    // For Array
+	fields       []TypeID
+	field_names  []string
+	params       []TypeID
+	ret_type     TypeID
+	is_c_struct  bool // True for C interop structs (raw field names, typedef to C struct)
+	is_union     bool // True for union types (all fields overlap at offset 0)
+	is_packed    bool // True when struct fields have byte alignment
+	alignment    int  // Explicit aggregate alignment in bytes; 0 uses the natural alignment
 	// A C struct laid out by the C compiler (cgo-style probe): its size and the
 	// offset of each field, -1 for a field the probe did not find.
 	size          int
@@ -151,8 +152,9 @@ pub:
 // TypeStore represents type store data used by ssa.
 pub struct TypeStore {
 pub mut:
-	types []Type
-	cache map[string]TypeID
+	types                []Type
+	cache                map[string]TypeID
+	has_compact_integers bool
 }
 
 const recursive_type_slot_size = 256
@@ -625,8 +627,11 @@ pub fn (mut m Module) add_value(kind ValueKind, typ TypeID, name string, index i
 	return id
 }
 
-// add_instr updates add instr state for Module.
+// add_instr appends an instruction and records its operands' uses.
 pub fn (mut m Module) add_instr(op OpCode, block BlockID, typ TypeID, operands []ValueID) ValueID {
+	if m.type_store.has_compact_integers && op in [.load, .store] {
+		if result := m.compact_integer_access(op, block, typ, operands) { return result }
+	}
 	instr_idx := m.instrs.len
 	m.instrs << Instruction{
 		op:       op
@@ -1031,7 +1036,8 @@ fn (m &Module) type_size_inner(typ_id TypeID, depth int, mut visiting []bool, mu
 		return typ.size
 	}
 	if typ.width > 0 {
-		size := (typ.width + 7) / 8
+		width := if typ.integer_bits > 0 { int(typ.integer_bits) } else { typ.width }
+		size := (width + 7) / 8
 		cache[typ_id] = size
 		return size
 	}

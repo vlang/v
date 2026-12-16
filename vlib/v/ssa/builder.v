@@ -15674,6 +15674,10 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 			return value
 		}
 	}
+	if fn_node.kind == .ident && fn_name.len > 6 && fn_name[0] in [`i`, `u`]
+		&& fn_name[1].is_digit() {
+		if result := b.custom_integer_format(fn_name, node) { return result }
+	}
 	if fn_node.kind == .ident && fn_name == '__v3_closure_current_data' {
 		for global_name in ['closure.g_closure', 'g_closure'] {
 			if closure_addr := b.global_vars[global_name] {

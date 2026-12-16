@@ -118,8 +118,9 @@ mut:
 // because every body is still to come.
 fn (m &Module) new_worker_module() &Module {
 	mut wts := TypeStore{
-		types: []Type{cap: m.type_store.types.len + 1024}
-		cache: m.type_store.cache.clone()
+		types:                []Type{cap: m.type_store.types.len + 1024}
+		cache:                m.type_store.cache.clone()
+		has_compact_integers: m.type_store.has_compact_integers
 	}
 	for t in m.type_store.types {
 		wts.types << t
@@ -621,6 +622,9 @@ fn (mut b Builder) intern_worker_type(mut worker FunctionWorker, local TypeID, m
 fn (mut b Builder) intern_structural_type(mut worker FunctionWorker, t Type, mut anonymous_types map[string]TypeID) TypeID {
 	match t.kind {
 		.int_t {
+			if t.integer_bits > 0 {
+				return b.m.type_store.compact_integer_type(int(t.integer_bits), t.is_unsigned)
+			}
 			return if t.is_unsigned {
 				b.m.type_store.get_uint(t.width)
 			} else {

@@ -1822,6 +1822,11 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 				}
 				if !found_direct {
 					short := callee.all_after_last('.')
+					// These methods are generated for the receiver's precision. A
+					// suffix search would also retain unrelated u128 helpers.
+					if short in ['hex', 'bin', 'str_base'] && flat.is_custom_integer_name(callee.all_before_last('.')) {
+						continue
+					}
 					qcallee := qualify_fn(fn_info.module, callee)
 					if qcallee == callee || call_seen_epoch[qcallee] != call_epoch {
 						module_calls.names[callee] = true

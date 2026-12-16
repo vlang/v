@@ -4,7 +4,7 @@ module flat
 // Zero indicates an unrelated identifier or an out-of-range spelling.
 @[direct_array_access]
 pub fn integer_width(name string) u16 {
-	if name.len > 0 && name[0] == `$` { return integer_width(packed_element(name)) }
+	if name != '' && name[0] == `$` { return integer_width(packed_element(name)) }
 	if name.len < 2 || name.len > 6 || name[0] !in [`u`, `i`] || name[1] == `0` { return 0 }
 	mut n := 0
 	for i in 1 .. name.len {

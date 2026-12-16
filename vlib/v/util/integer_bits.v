@@ -4,7 +4,7 @@ module util
 // The result is a little-endian sequence of 64-bit limbs with unused bits cleared.
 // Reject out-of-range magnitudes before taking the two's complement.
 pub fn integer_bits(text string, width int, signed bool) ?[]u64 {
-	if width < 1 || width > 65535 || text.len == 0 { return none }
+	if width < 1 || width > 65535 || text == '' { return none }
 	negative := text[0] == `-`
 	mut start := if negative || text[0] == `+` { 1 } else { 0 }
 	mut base := u64(10)
