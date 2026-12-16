@@ -139,13 +139,11 @@ vlib/crypto/sha512/sha512_256_shavs_monte_test.v
 vlib/crypto/sha512/sha512_shavs_monte_test.v
 vlib/crypto/sha512/sha512_test.v
 vlib/crypto/subtle/comparison_test.v
-vlib/datatypes/sets_and_graphs_test.v
-vlib/datatypes/trees_heaps_and_stacks_test.v
+vlib/datatypes/trees_sets_and_graphs_test.v
 vlib/datatypes/fsm/fsm_test.v
-vlib/datatypes/linked_list_test.v
+vlib/datatypes/lists_queues_and_ringbuffers_test.v
 vlib/datatypes/lockfree/counter_test.v
 vlib/datatypes/lockfree/ringbuffer_test.v
-vlib/datatypes/queue_and_ringbuffer_test.v
 vlib/db/pg/pg_double_test.v
 vlib/db/pg/pg_result_test.v
 vlib/db/pg/pg_test.v
@@ -226,7 +224,6 @@ vlib/io/util/util_test.v
 vlib/json2/json5_parser_and_scanner_test.v
 vlib/json2/tests/any_and_attributes_test.v
 vlib/json2/tests/autofree_json_test.v
-vlib/json2/tests/decode_arrays_strings_and_sumtypes_test.v
 vlib/json2/tests/decode_references_numbers_and_booleans_test.v
 vlib/json2/tests/encode_struct_test.v
 vlib/json2/tests/encode_test.v
@@ -238,7 +235,7 @@ vlib/json2/tests/json_module_compatibility_test/json_decode_args_test.v
 vlib/json2/tests/json_module_compatibility_test/json_test.v
 vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v
 vlib/json2/tests/scanner_and_decoder_test.v
-vlib/json2/tests/standard_values_and_maps_test.v
+vlib/json2/tests/json5_and_standard_values_test.v
 vlib/log/log_test.v
 vlib/maps/maps_test.v
 vlib/math/big/array_ops_test.v
@@ -263,7 +260,7 @@ vlib/mcp/mcp_test.v
 vlib/mcp/server_test.v
 vlib/mcp/spec_compliance_test.v
 vlib/ncurses/ncurses_test.v
-vlib/net/addresses_deadlines_and_errors_test.v
+vlib/net/addresses_and_connections_test.v
 vlib/net/conv/conv_test.v
 vlib/net/dial_tcp_with_bind_test.v
 vlib/net/ftp/ftp_test.v
@@ -305,7 +302,6 @@ vlib/net/ssl/ssl_alpn_and_read_timeout_test.v
 vlib/net/ssl/ssl_compiles_test.v
 vlib/net/ssl/ssl_read_all_test.v
 vlib/net/tcp_non_blocking_test.v
-vlib/net/tcp_connections_test.v
 vlib/net/tcp_simple_client_server_test.v
 vlib/net/tcp_test.v
 vlib/net/udp_test.v
@@ -2113,13 +2109,11 @@ vlib/x/crypto/slhdsa/slhdsa_sigver_test.v
 vlib/x/crypto/slhdsa/usage_test.v
 vlib/x/crypto/sm4/sm4_test.v
 vlib/x/dataframe/dataframe_test.v
-vlib/x/encoding/asn1/core_and_parser_test.v
 vlib/x/encoding/asn1/field_options_and_types_test.v
 vlib/x/encoding/asn1/public_api_test.v
-vlib/x/encoding/asn1/sequences_sets_and_keys_test.v
+vlib/x/encoding/asn1/asn1_test.v
 vlib/x/executor/admission_and_sync_call_test.v
 vlib/x/executor/lifecycle_test.v
-vlib/x/executor/stress_test.v
 vlib/x/markdown/markdown_test.v
 vlib/x/sessions/tests/sessions_ctx_test.v
 vlib/x/templating/dtm/dynamic_template_manager_behavior_and_cache_test.v
