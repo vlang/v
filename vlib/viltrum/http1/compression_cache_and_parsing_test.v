@@ -17,10 +17,11 @@ fn again(mut c Ctx, raw string) {
 	c.begin(view(buf, 0, n))
 }
 
+// static_get borrows the response until the next request on c.
 fn static_get(mut c Ctx, dir string, rel string, extra string) string {
 	again(mut c, 'GET /${rel} HTTP/1.1\r\nHost: x\r\n${extra}\r\n')
 	c.static_file(dir, rel, precompressed: true)
-	return c.out.bytestr()
+	return str_view(c.out, 0, c.out.len)
 }
 
 fn cache_dir(name string) string {
@@ -176,12 +177,16 @@ fn test_relative_paths() {
 // rand_bytes is a fixed pseudo-random sequence over the first k byte values.
 fn rand_bytes(n int, k int, seed u32) []u8 {
 	mut out := []u8{len: n}
+	fill_rand_bytes(mut out, n, k, seed)
+	return out
+}
+
+fn fill_rand_bytes(mut out []u8, n int, k int, seed u32) {
 	mut x := seed
 	for i in 0 .. n {
 		x = x * 1664525 + 1013904223
 		out[i] = u8((x >> 16) % u32(k))
 	}
-	return out
 }
 
 fn round_trip(mut d Deflater, src []u8, label string) {
@@ -195,8 +200,8 @@ fn round_trip(mut d Deflater, src []u8, label string) {
 // 8-byte words, and none up to the limit.
 fn test_match_len() {
 	base := rand_bytes(64, 256, 9)
+	mut other := base.clone()
 	for diff in 4 .. 41 {
-		mut other := base.clone()
 		other[diff] ^= 0x5a
 		for lim in [diff, diff + 1, 40, 41, 64] {
 			mut want := 4
@@ -205,6 +210,7 @@ fn test_match_len() {
 			}
 			assert match_len(&u8(base.data), &u8(other.data), lim) == want, 'diff ${diff} lim ${lim}'
 		}
+		other[diff] = base[diff]
 	}
 	same := rand_bytes(300, 256, 3)
 	assert match_len(&u8(same.data), &u8(same.data), 258) == 258
@@ -218,24 +224,29 @@ fn test_round_trips_edge_shapes() {
 		round_trip(mut d, []u8{len: n, init: `a`}, 'run ${n}')
 	}
 	round_trip(mut d, 'abcabcabcabcabcabcabcabcabcabcabcabcabcabcabc'.bytes(), 'period 3')
-	round_trip(mut d, '{"a":1}'.repeat(5000).bytes(), 'json repeat')
+	round_trip(mut d, '{"a":1}'.bytes().repeat(5000), 'json repeat')
 }
 
 fn test_round_trips_across_chunks() {
 	mut d := new_deflater()
-	for n in [max_chunk - 1, max_chunk, max_chunk + 1, 2 * max_chunk + 7, 200000] {
-		round_trip(mut d, rand_bytes(n, 256, u32(n)), 'random ${n}')
-		round_trip(mut d, rand_bytes(n, 4, u32(n)), 'alphabet 4, ${n}')
+	mut src := []u8{len: 200000}
+	for n in [max_chunk - 1, max_chunk, max_chunk + 1, 2 * max_chunk + 7, src.len] {
+		fill_rand_bytes(mut src, n, 256, u32(n))
+		round_trip(mut d, src[..n], 'random ${n}')
+		fill_rand_bytes(mut src, n, 4, u32(n))
+		round_trip(mut d, src[..n], 'alphabet 4, ${n}')
 	}
 }
 
 fn test_round_trips_mixed() {
 	mut d := new_deflater()
 	alphabets := [2, 3, 16, 64, 256]
+	mut src := []u8{len: 20000}
 	for seed in 0 .. 200 {
-		n := int((u32(seed) * 2654435761) % 20000)
+		n := int((u32(seed) * 2654435761) % u32(src.len))
 		k := alphabets[seed % alphabets.len]
-		round_trip(mut d, rand_bytes(n, k, u32(seed)), 'seed ${seed}')
+		fill_rand_bytes(mut src, n, k, u32(seed))
+		round_trip(mut d, src[..n], 'seed ${seed}')
 	}
 }
 
@@ -414,7 +425,7 @@ fn test_append_int_matches_str() {
 			out.len = 0
 		}
 		append_int(mut out, n)
-		assert out.bytestr() == n.str()
+		assert str_view(out, 0, out.len) == n.str()
 	}
 }
 
@@ -423,7 +434,7 @@ fn test_put_spare_full_and_slice() {
 	put(mut out, c'abc', 3) // spare capacity
 	put(mut out, c'defghij', 7) // past cap: grows
 	put(mut out, c'x', 0)
-	assert out.bytestr() == 'abcdefghij'
+	assert str_view(out, 0, out.len) == 'abcdefghij'
 	// a slice shares its parent's block: appending must not write into the parent
 	mut parent := 'abcdef'.bytes()
 	parent << `g` // leave spare capacity behind the slice
@@ -432,8 +443,8 @@ fn test_put_spare_full_and_slice() {
 		s.cap = 4 // V gives slices cap == len; spare room would make put write into parent
 	}
 	put(mut s, c'XY', 2)
-	assert s.bytestr() == 'abXY'
-	assert parent.bytestr() == 'abcdefg'
+	assert str_view(s, 0, s.len) == 'abXY'
+	assert str_view(parent, 0, parent.len) == 'abcdefg'
 }
 
 fn test_views_share_memory() {
@@ -554,7 +565,7 @@ fn test_multipart_parts() {
 	assert f.filename == 'C:\\docs\\a;b.txt'
 	assert f.safe_filename()? == 'a;b.txt'
 	assert f.content_type == 'text/plain'
-	assert f.data.bytestr() == 'line 1\r\nline 2 --XyZ not a delimiter\r\n'
+	assert str_view(f.data, 0, f.data.len) == 'line 1\r\nline 2 --XyZ not a delimiter\r\n'
 	e := c.form_file('empty')?
 	assert e.filename == '' && e.data.len == 0
 	if _ := e.safe_filename() {
@@ -581,7 +592,8 @@ fn test_multipart_boundary_forms() {
 	mut d := post('multipart/form-data; boundary=b', body2)!
 	assert d.form_value('z')? == 'yes'
 	mut it := d.form_parts()
-	assert it.next()?.data.bytestr() == 'yes'
+	data := it.next()?.data
+	assert str_view(data, 0, data.len) == 'yes'
 }
 
 fn test_malformed_multipart_stops() {
