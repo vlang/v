@@ -187,10 +187,9 @@ vlib/encoding/binary/little_endian_test.v
 vlib/encoding/binary/stream_test.v
 vlib/encoding/cbor/tests/canonical_and_cose_test.v
 vlib/encoding/cbor/tests/cbor_wg_test.v
-vlib/encoding/cbor/tests/generic_test.v
+vlib/encoding/cbor/tests/generic_and_security_test.v
 vlib/encoding/cbor/tests/hardening_test.v
 vlib/encoding/cbor/tests/rfc8949_appendix_a_test.v
-vlib/encoding/cbor/tests/security_test.v
 vlib/encoding/cbor/tests/embed_struct_and_time_test.v
 vlib/encoding/cbor/tests/upstream_appendix_a_test.v
 vlib/encoding/csv/csv_reader_test.v
@@ -2182,10 +2181,8 @@ vlib/wasm/tests/arithmetic_and_variables_test.v
 vlib/wasm/tests/block_test.v
 vlib/wasm/tests/calls_and_tables_test.v
 vlib/wasm/tests/debug_and_patch_test.v
-vlib/x/async/group_test.v
-vlib/x/async/periodic_test.v
-vlib/x/async/pool_test.v
-vlib/x/async/task_test.v
+vlib/x/async/group_and_task_test.v
+vlib/x/async/pool_and_periodic_test.v
 vlib/x/async/tests/mcp/mcp_integration_test.v
 vlib/x/async/tests/net_http/net_http_integration_test.v
 vlib/x/async/tests/net_websocket/net_websocket_integration_test.v
@@ -2321,7 +2318,6 @@ vlib/orm/orm_insert_test.v
 vlib/orm/orm_interface_test.v
 vlib/orm/orm_join_test.v
 vlib/orm/orm_last_id_test.v
-vlib/orm/orm_mut_connection_test.v
 vlib/orm/orm_mut_db_test.v
 vlib/orm/orm_nested_struct_test.v
 vlib/orm/orm_null_test.v
