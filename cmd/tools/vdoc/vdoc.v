@@ -514,6 +514,7 @@ fn (mut vd VDoc) generate_docs_from_file() {
 			println('Creating search index...')
 			vd.collect_search_index(out)
 			vd.render_search_index(out)
+			vd.copy_fonts(out)
 			// move favicons to target directory
 			println('Copying favicons...')
 			favicons_path := os.join_path(cfg.theme_dir, 'favicons')
