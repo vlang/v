@@ -53,7 +53,7 @@ pub fn (mut heap MinHeap[T]) pop() !T {
 }
 
 // peek gets the top-most element from the heap without removing it.
-pub fn (heap MinHeap[T]) peek() !T {
+pub fn (heap &MinHeap[T]) peek() !T {
 	if heap.data.len == 0 {
 		return error('Heap is empty')
 	}
@@ -61,13 +61,13 @@ pub fn (heap MinHeap[T]) peek() !T {
 }
 
 // len returns the number of elements in the heap.
-pub fn (heap MinHeap[T]) len() int {
+pub fn (heap &MinHeap[T]) len() int {
 	return heap.data.len
 }
 
 // left_child is a helper function that returns the index of the left
 // child given a parent idx, or none if there is no left child.
-fn (heap MinHeap[T]) left_child(idx int) !int {
+fn (heap &MinHeap[T]) left_child(idx int) !int {
 	child := 2 * idx + 1
 	if child >= heap.data.len {
 		return error('none')
@@ -77,7 +77,7 @@ fn (heap MinHeap[T]) left_child(idx int) !int {
 
 // right_child is a helper function that returns the index of the right
 // child given a parent idx, or none if there is no right child.
-fn (heap MinHeap[T]) right_child(idx int) !int {
+fn (heap &MinHeap[T]) right_child(idx int) !int {
 	child := 2 * idx + 2
 	if child >= heap.data.len {
 		return error('none')
@@ -86,6 +86,6 @@ fn (heap MinHeap[T]) right_child(idx int) !int {
 }
 
 // parent is a helper function that returns the parent index of the child.
-fn (heap MinHeap[T]) parent(idx int) int {
+fn (heap &MinHeap[T]) parent(idx int) int {
 	return (idx - 1) / 2
 }

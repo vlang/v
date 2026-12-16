@@ -1,5 +1,16 @@
 import os
+import sync
 import time
+
+// Defer loading until testsuite_begin has selected the bundled zoneinfo.
+const shanghai_fixture = sync.new_lazy_lock(fn () &time.Location {
+	return time.load_location('Asia/Shanghai') or { panic(err) }
+})
+
+fn shanghai_location() &time.Location {
+	mut location := shanghai_fixture
+	return location.get()
+}
 
 fn testsuite_begin() {
 	os.setenv('ZONEINFO', os.join_path(@VEXEROOT, 'vlib', 'time', 'tzdata', 'zoneinfo.zip'), true)
@@ -128,7 +139,7 @@ fn test_load_location_local() {
 }
 
 fn test_time_in_keeps_nanosecond() {
-	loc := time.load_location('Asia/Shanghai')!
+	loc := shanghai_location()
 	utc_time := time.unix_nanosecond(1_704_067_200, 123_456_789)
 	local := utc_time.in(loc)!
 	assert local.unix() == 1_704_067_200
@@ -142,7 +153,7 @@ fn test_time_in_keeps_nanosecond() {
 }
 
 fn test_location_time_utc_formats_use_instant() {
-	loc := time.load_location('Asia/Shanghai')!
+	loc := shanghai_location()
 	local := time.unix_nanosecond(1_704_067_200, 123_456_789).in(loc)!
 	assert local.year == 2024
 	assert local.hour == 8
@@ -153,7 +164,7 @@ fn test_location_time_utc_formats_use_instant() {
 }
 
 fn test_location_time_strftime_uses_wall_clock() {
-	loc := time.load_location('Asia/Shanghai')!
+	loc := shanghai_location()
 	local := time.unix(1_704_067_200).in(loc)!
 	assert local.strftime('%Y-%m-%d %H:%M:%S') == '2024-01-01 08:00:00'
 }
@@ -183,7 +194,7 @@ fn test_location_time_week_of_year_across_fall_back() {
 }
 
 fn test_location_time_custom_format_uses_location_offset() {
-	shanghai := time.load_location('Asia/Shanghai')!
+	shanghai := shanghai_location()
 	shanghai_time := time.unix(1_704_067_200).in(shanghai)!
 	assert shanghai_time.custom_format('YYYY-MM-DD HH:mm Z ZZ ZZZ') == '2024-01-01 08:00 +8 +0800 +08:00'
 
@@ -197,14 +208,14 @@ fn test_location_time_custom_format_uses_location_offset() {
 }
 
 fn test_location_time_is_not_utc() {
-	loc := time.load_location('Asia/Shanghai')!
+	loc := shanghai_location()
 	local := time.unix(1_704_067_200).in(loc)!
 	assert local.is_utc() == false
 	assert time.unix(1_704_067_200).is_utc() == true
 }
 
 fn test_location_time_add_keeps_instant_and_location() {
-	loc := time.load_location('Asia/Shanghai')!
+	loc := shanghai_location()
 	local := time.unix_nanosecond(1_704_067_200, 123_456_789).in(loc)!
 	added := local.add(1 * time.second)
 	added_loc := added.location() or { panic('missing location') }
@@ -220,7 +231,7 @@ fn test_location_time_add_keeps_instant_and_location() {
 }
 
 fn test_location_time_add_seconds_keeps_unix_epoch() {
-	loc := time.load_location('Asia/Shanghai')!
+	loc := shanghai_location()
 	local := time.unix(0).in(loc)!
 	added := local.add_seconds(1)
 	added_loc := added.location() or { panic('missing location') }
@@ -235,7 +246,7 @@ fn test_location_time_add_seconds_keeps_unix_epoch() {
 }
 
 fn test_location_time_equals_same_location_and_instant() {
-	loc := time.load_location('Asia/Shanghai')!
+	loc := shanghai_location()
 	utc_time := time.unix_nanosecond(1_704_067_200, 123_456_789)
 	zoned := utc_time.in(loc)!
 	zoned_again := utc_time.in(loc)!
@@ -244,7 +255,7 @@ fn test_location_time_equals_same_location_and_instant() {
 }
 
 fn test_location_time_equality_is_transitive() {
-	loc := time.load_location('Asia/Shanghai')!
+	loc := shanghai_location()
 	utc_time := time.unix_nanosecond(1_704_067_200, 123_456_789)
 	local := utc_time.utc_to_local()
 	zoned := utc_time.in(loc)!
@@ -341,7 +352,7 @@ fn test_fixed_offset_etc_gmt() {
 }
 
 fn test_location_time_is_not_is_local() {
-	loc := time.load_location('Asia/Shanghai')!
+	loc := shanghai_location()
 	local := time.unix(1_704_067_200).in(loc)!
 	assert local.is_local == false
 	assert local.location() != none

@@ -2,21 +2,20 @@
 import sokol.sapp
 import sokol.gfx
 import sokol.sgl
-import fontstash
 import sokol.sfons
 import os
 
 struct AppState {
 mut:
 	pass_action  gfx.PassAction
-	font_context &fontstash.Context
+	font_context &sfons.Context
 	font_normal  int
 }
 
 fn main() {
 	state := &AppState{
 		pass_action:  gfx.create_clear_pass_action(0.3, 0.3, 0.32, 1.0)
-		font_context: unsafe { nil } // &fontstash.Context(0)
+		font_context: unsafe { nil } // &sfons.Context(0)
 	}
 	title := 'V Metal/GL Text Rendering'
 	desc := sapp.Desc{

@@ -1808,7 +1808,18 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 				if arg_node.kind == .prefix && arg_node.value == '...'
 					&& arg_node.children_count > 0 {
 					spread_id := t.first_child(arg_node)
-					new_children << t.transform_variadic_spread_arg_for_param(spread_id, variadic_type, param_type)
+					mut spread_arg := t.transform_variadic_spread_arg_for_param(spread_id, variadic_type, param_type)
+					if is_generic_variadic {
+						// Monomorphization infers this call again from its lowered
+						// arguments, in a later stage that does not keep packed-tail
+						// marks. A `__varargs_` temporary still reads as a packed tail
+						// there, so `...arr` is not taken as one element of type `[]T`.
+						array_type := t.semantic_type_name(variadic_type)
+						tmp_name := t.new_temp('varargs')
+						t.pending_stmts << t.make_decl_assign_typed(tmp_name, spread_arg, array_type)
+						spread_arg = t.make_ident(tmp_name)
+					}
+					new_children << spread_arg
 					i++
 					break
 				}
@@ -3335,7 +3346,7 @@ fn (mut t Transformer) call_param_types_for_node(call_name string, node Node) []
 				'${flat.source_type_name(t.normalize_type_in_module(base_type, t.cur_module))}.${fn_node.value}'] {
 				if params := t.call_param_types_from_decl(candidate) { return params }
 			}
-			if params := t.fn_field_mut_optional_param_types(base_type, fn_node.value) {
+			if params := t.fn_field_mut_param_types(base_type, fn_node.value) {
 				return params
 			}
 		}
@@ -3609,23 +3620,25 @@ fn (mut t Transformer) prepare_parallel_call_param_types() {
 	mut items := []BorrowDeclItem{}
 	mut unresolved := []BorrowDeclItem{}
 	mut seen := map[int]bool{}
-	for name, decl in t.call_param_types_decl_index {
+	// The entries carry their keys: a walk over the keys would clone every one of them.
+	for _, decl in t.call_param_types_decl_index {
 		// A cached declaration needs no work: call_param_types_from_decl would only
 		// return the cached list. Monomorphization re-prepares after every round, and
 		// nearly all of the index is cached by then.
 		if decl.idx in t.call_param_types_decl_cache || seen[decl.idx] { continue }
 		seen[decl.idx] = true
-		params := t.call_param_types_from_decl(name) or {
+		params := t.call_param_types_from_decl(decl.name) or {
 			if lists_borrow_items {
 				unresolved << BorrowDeclItem{
-					name: name
+					name: decl.name.clone()
 					decl: decl
 				}
 			}
 			continue
 		}
 		if lists_borrow_items {
-			t.list_borrow_decl_item(name, decl, params, mut candidates, mut items)
+			t.list_borrow_decl_item(decl.name.clone(), decl, params, mut candidates, mut
+				items)
 		}
 	}
 	t.borrow_decl_items_listed = lists_borrow_items
@@ -3656,6 +3669,7 @@ fn (mut t Transformer) insert_call_param_types_decl_key(key string, idx int, fil
 	if key == '' { return false }
 	if key !in t.call_param_types_decl_index {
 		t.call_param_types_decl_index[key] = FnParamDeclRef{
+			name:   key.clone()
 			idx:    idx
 			file:   file
 			module: module_name
@@ -3664,6 +3678,7 @@ fn (mut t Transformer) insert_call_param_types_decl_key(key string, idx int, fil
 	cname := c_name(key)
 	if cname != key && cname !in t.call_param_types_decl_index {
 		t.call_param_types_decl_index[cname] = FnParamDeclRef{
+			name:   cname.clone()
 			idx:    idx
 			file:   file
 			module: module_name
@@ -4364,7 +4379,16 @@ fn (mut t Transformer) transform_call_arg_for_param_isolated(arg_id NodeId, para
 	}
 	if param_shape.has(.pointer) && t.is_sum_type_name(param_base_id) {
 		resolved_target_sum := t.resolve_sum_name(param_base_id)
-		arg_type_type := t.node_type(arg_id)
+		mut arg_type_type := t.node_type(arg_id)
+		if arg_node.kind == .call {
+			// A generic call's recorded type is still the declared return type
+			// (`&T`). Without the concrete type, a call that already returns
+			// `&Sum` would be wrapped again and passed as `Sum**`.
+			concrete_ret := t.concrete_generic_call_return_type(arg_id, *arg_node)
+			if concrete_ret != 0 {
+				arg_type_type = concrete_ret
+			}
+		}
 
 		arg_key := t.expr_key(arg_id)
 		has_smartcast := t.has_smartcast(arg_key)
@@ -7804,7 +7828,7 @@ fn (t &Transformer) struct_string_display_name(typ u32) string {
 	if flat.source_type_query(typ).has(.main_prefix) {
 		return source_type_name(syntax.unqualified())
 	}
-	return source_type_name(typ)
+	return source_type_name(type_text_without_main_locks(typ))
 }
 
 fn (t &Transformer) alias_string_display_name(alias_name_id u32, base_type_id u32) string {
@@ -8329,6 +8353,10 @@ fn (t &Transformer) stringify_aggregate_type_name(typ_id u32) ?u32 {
 		short_id := source_type_syntax(clean_id).main_base()
 		if short_id in t.structs || t.sum_types.contains(short_id)
 			|| (!isnil(t.tc) && (short_id in t.tc.structs || t.tc.sum_types.contains(short_id))) {
+			// The bare name would be the type of the current module when it has one too.
+			if t.lock_colliding_main_generic_type_text(short_id, t.cur_module) == clean_id {
+				return clean_id
+			}
 			clean_id = short_id
 		}
 	}
@@ -10066,7 +10094,11 @@ fn (t &Transformer) map_str_type_has_transform_conversion(typ_id u32) bool {
 		flat.source_type_byteptr, flat.source_type_charptr, transform_identity_ierror] {
 		return true
 	}
-	if clean in t.enum_types || clean in t.structs || t.sum_types.contains(clean) { return true }
+	// A `main.` lock is not part of the name that a program type is declared under.
+	declared := type_text_without_main_locks(clean)
+	if declared in t.enum_types || declared in t.structs || t.sum_types.contains(declared) {
+		return true
+	}
 	if _ := t.generic_struct_info_for_stringify(clean) { return true }
 	if !is_dotted_type(clean) && t.cur_module.len > 0 && t.cur_module != 'main'
 		&& t.cur_module != 'builtin' {
@@ -11486,7 +11518,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 				method_name := t.resolve_collection_receiver_method_name(base_id, fn_node.value,
 					clean_base_type)
 				if method_name.len > 0 && method_name != array_builtin_method
-					&& method_name != 'Array_string__join'
+					&& method_name !in ['Array_string__join', '[]string.join']
 					&& !t.receiver_method_name_is_open_generic(method_name) {
 					args := t.transform_receiver_method_args(node, base_id, method_name)
 					ret_type_source_id_join := t.receiver_method_return_type(method_name, node.typ)
@@ -11497,7 +11529,8 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 			}
 			receiver := t.transform_expr(base_id)
 			if t.validating_generic_spec {
-				if t.normalize_type_alias(t.array_elem_type(t.node_type(receiver))) != flat.source_type_string {
+				receiver_type := t.trim_pointer_type(t.node_type(receiver))
+				if t.normalize_type_alias(t.array_elem_type(receiver_type)) != flat.source_type_string {
 					base_name := if base_node.kind == .ident && base_node.value.len > 0 {
 						base_node.value
 					} else {
@@ -12155,22 +12188,25 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 	if map_method_needs_runtime_addr_only(fn_node.value) {
 		key_type_source_id_7, value_type_id := t.map_type_parts(clean_type)
 
-		if key_type_source_id_7 != 0 && value_type_id != 0 {
+		// Explicit free in a manualfree function only releases the map storage.
+		// Its entries can already have been released by the caller.
+		if key_type_source_id_7 != 0 && value_type_id != 0
+			&& !(fn_node.value == 'free' && t.cur_fn_manualfree) {
 			t.append_owned_map_entries_drop_before_reset(base, base_type, key_type_source_id_7, value_type_id, fn_node.value)
 		}
 		t.mark_fn_used('map__${fn_node.value}')
 		call := t.make_call_typed('map__${fn_node.value}', [
 			t.runtime_addr(base, base_type),
 		], flat.source_type_void)
-		if fn_node.value == 'free' && !isnil(t.tc)
+		if fn_node.value == 'free' && !t.cur_fn_manualfree && !isnil(t.tc)
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(clean_type)) {
 			mut map_value := base
 			if is_pointer_type(base_type) {
 				map_value = t.make_prefix(.mul, base)
 				t.annotate(map_value, clean_type)
 			}
-			// Keep scope-exit destruction safe after the raw runtime free leaves the
-			// original map header unchanged.
+			// Recreate writable storage for managed maps that can be reused before
+			// scope exit. A manualfree function has no drop for a replacement header.
 			t.pending_stmts << t.make_expr_stmt(call)
 			t.pending_stmts << t.make_assign(map_value, t.zero_value_for_type(clean_type))
 			return t.make_empty()
@@ -12792,7 +12828,8 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 			// An immutable `.amp` parameter was inferred for a pipe lambda and retains
 			// the source language's auto-dereferenced value semantics. Adapted function
 			// literals preserve their source parameter operator instead.
-			if !param.is_mut && param.op != .amp && resolved_param_type_shape.has(.pointer) {
+			if !param.is_mut && param.op != .amp && !param.is_generic_value_param()
+				&& resolved_param_type_shape.has(.pointer) {
 				t.mark_var_as_ref_param(param.value)
 			}
 			if t.is_fixed_array_type(param.typ) {
@@ -16008,18 +16045,18 @@ fn (t &Transformer) specialized_expr_is_none(id NodeId) bool {
 	return is_paren(node) && t.specialized_expr_is_none(t.first_child(node))
 }
 
-// fn_field_mut_optional_param_types returns the parameters of a fn-typed field that has a
-// `mut a ?T` parameter. Such an argument is passed like one of a named fn (see
-// transform_mut_optional_value_call_arg); the checker records no callee type for a field
-// call, so the transform has no parameters for it otherwise.
-fn (t &Transformer) fn_field_mut_optional_param_types(base_type_id u32, field string) ?[]types.Type {
+// fn_field_mut_param_types resolves fn fields with mutable optional or interface
+// arguments. The checker can omit the callee type for field calls, but these
+// arguments need the same storage and aliasing rules as named function calls.
+fn (t &Transformer) fn_field_mut_param_types(base_type_id u32, field string) ?[]types.Type {
 	if isnil(t.tc) { return none }
 	receiver_type_id := t.normalize_type_alias(t.trim_pointer_type(base_type_id))
 	field_type_id := t.lookup_struct_field_type(receiver_type_id, field)?
 	fn_type := transform_fn_type(t.tc.parse_type(t.normalize_type_alias(field_type_id)))?
 	for param in fn_type.params {
 		typ := *param.typ
-		if typ is types.Pointer && typ.base_type is types.OptionType && param.is_mut {
+		if param.is_mut && ((typ is types.Pointer && typ.base_type is types.OptionType)
+			|| escape_type_is_interface(typ)) {
 			return fn_type.params.map(*it.typ)
 		}
 	}
