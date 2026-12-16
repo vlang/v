@@ -728,7 +728,7 @@ fn test_server_rejects_oversized_http1_body_before_handler() {
 	malformed_conn.write_string('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: -1\r\n\r\n')!
 	malformed_response := read_http_response(mut malformed_conn)!
 	assert malformed_response.starts_with('HTTP/1.1 400 Bad Request\r\n')
-	assert malformed_response.to_lower().contains('connection: close\r\n')
+	assert malformed_response.to_lower_ascii().contains('connection: close\r\n')
 	malformed_conn.close() or {}
 
 	server.close()
@@ -822,7 +822,7 @@ fn read_http_response(mut conn net.TcpConn) !string {
 				// Parse Content-Length from headers
 				headers := response_str[..headers_end]
 				for line in headers.split('\r\n') {
-					if line.to_lower().starts_with('content-length:') {
+					if line.to_lower_ascii().starts_with('content-length:') {
 						content_length = line.all_after(':').trim_space().int()
 						break
 					}

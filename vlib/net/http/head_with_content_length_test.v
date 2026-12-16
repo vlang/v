@@ -937,7 +937,7 @@ fn read_redirect_test_request(mut conn net.TcpConn) string {
 fn authorization_values(request string) []string {
 	mut values := []string{}
 	for line in request.split('\r\n') {
-		if line.to_lower().starts_with('authorization:') {
+		if line.to_lower_ascii().starts_with('authorization:') {
 			values << line.all_after(':').trim_space()
 		}
 	}

@@ -1098,7 +1098,7 @@ fn test_a_handler_streams_its_body_on_its_connection() {
 	assert started.elapsed() < answer_limit, 'another connection was answered while the stream was open'
 	handler.resume <- true
 	text := read_all(mut conn)
-	head := text.all_before('\r\n\r\n').to_lower()
+	head := text.all_before('\r\n\r\n').to_lower_ascii()
 	body := text.all_after('\r\n\r\n')
 	assert head.starts_with('http/1.1 200 ok')
 	assert head.contains('content-type: text/event-stream')
@@ -1116,7 +1116,7 @@ fn test_a_response_without_a_body_is_its_head_alone() {
 	started := time.new_stopwatch()
 	head_text := request(address, 'HEAD /events HTTP/1.1\r\nHost: test\r\n\r\n')!
 	assert started.elapsed() < answer_limit, 'HEAD started the stream'
-	head := head_text.all_before('\r\n\r\n').to_lower()
+	head := head_text.all_before('\r\n\r\n').to_lower_ascii()
 	assert head.starts_with('http/1.1 200 ok')
 	assert head.contains('content-type: text/event-stream')
 	assert head.contains('connection: close')
@@ -1126,7 +1126,7 @@ fn test_a_response_without_a_body_is_its_head_alone() {
 	// 100 and 199 cover the whole informational class, not only 101 to 103.
 	for code in [100, 199, 204, 304] {
 		text := request(address, 'GET /status/${code} HTTP/1.1\r\nHost: test\r\n\r\n')!
-		status_head := text.all_before('\r\n\r\n').to_lower()
+		status_head := text.all_before('\r\n\r\n').to_lower_ascii()
 		assert status_head.starts_with('http/1.1 ${code}'), 'status ${code}'
 		assert !status_head.contains('content-length'), 'status ${code}'
 		assert text.all_after('\r\n\r\n') == '', 'status ${code} sent a body'
