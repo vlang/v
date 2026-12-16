@@ -691,10 +691,13 @@ fn (mut g Gen) gen_func(func_idx int) {
 		g.macho.add_symbol(sym_name, u64(g.text_offset()), false, 1)
 	}
 
-	descriptor := g.descriptor_arg(func)
-	if descriptor.words != 0 {
+	plan := g.descriptor_plan(func)
+	if plan.count != 0 {
 		// Indirect calls still enter with a pointer. Direct calls skip the loads.
-		g.unpack_descriptor(descriptor.index, descriptor)
+		for i in 0 .. plan.count {
+			descriptor := plan.args[i]
+			g.unpack_descriptor(descriptor.index, descriptor)
+		}
 		g.macho.unwind_saved_pairs[sym_name] = unwind_frameless
 		sym_name = descriptor_entry(func_idx)
 		g.macho.add_symbol(sym_name, u64(g.text_offset()), false, 1)
@@ -754,6 +757,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 		}
 		if g.is_large_struct_type(param_val.typ) {
 			off := g.stack_slot(pid) or { 0 }
+			descriptor := plan.for_param(pi)
 			if descriptor.words != 0 {
 				for i := 0; i + 1 < descriptor.words; i += 2 {
 					g.emit_store_pair_fp(descriptor.reg(i), descriptor.reg(i + 1), off + i * 8)
@@ -2834,7 +2838,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		&& g.m.values[fn_ref_id].kind == .func_ref && g.m.values[fn_ref_id].index >= 0
 		&& g.m.values[fn_ref_id].index < g.m.funcs.len
 		&& g.m.funcs[g.m.values[fn_ref_id].index].is_c_extern
-	descriptor := g.direct_descriptor_arg(instr)
+	plan := g.direct_descriptor_plan(instr)
 	if !is_indirect {
 		name := g.m.values[fn_ref_id].name
 		if name in ['string__eq', 'fast_string_eq'] && !is_c_extern && g.gen_string_eq(val_id, instr) {
@@ -2842,7 +2846,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		}
 		for i in 1 .. instr.operands.len {
 			arg := instr.operands[i]
-			if g.value_home_reg(arg) == literal_home && (descriptor.words == 0 || i != descriptor.index + 1) {
+			if g.value_home_reg(arg) == literal_home && plan.for_param(i - 1).words == 0 {
 				g.gen_instr(arg)
 			}
 		}
@@ -2888,7 +2892,8 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	for ai in 1 .. instr.operands.len {
 		arg_id := instr.operands[ai]
 		arg_val := g.m.values[arg_id]
-		if descriptor.words != 0 && ai == descriptor.index + 1 {
+		descriptor := plan.for_param(ai - 1)
+		if descriptor.words != 0 {
 			g.pass_descriptor(arg_id, descriptor)
 			arg_reg++
 			continue
@@ -3100,7 +3105,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	if is_indirect {
 		target_reg := g.load_val(fn_ref_id, 16)
 		g.emit32(asm_blr(Reg(target_reg)))
-	} else if descriptor.words != 0 {
+	} else if plan.count != 0 {
 		sym := g.macho.add_undefined(descriptor_entry(fn_ref.index))
 		g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_branch26, true)
 		g.emit32(asm_bl(0))
