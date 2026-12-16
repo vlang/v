@@ -29,9 +29,9 @@ fn test_multi_stream_interleaved_reassembly_and_flow_control() {
 	mut s0 := set.open_local_stream(.bidirectional) // becomes id 0
 	mut s4 := set.open_local_stream(.bidirectional) // becomes id 4
 
-	stream0_data := 'Hello World'.bytes()
-	stream3_data := 'FooBar'.bytes()
-	stream4_data := 'X'.bytes()
+	stream0_data := fixture_bytes('Hello World')
+	stream3_data := fixture_bytes('FooBar')
+	stream4_data := fixture_bytes('X')
 
 	// Delivered in a genuinely interleaved order -- not grouped by stream,
 	// and stream 3's FIN-bearing second chunk is processed before stream
@@ -634,10 +634,10 @@ fn test_recv_half_reset_recvd_is_not_clobbered_by_a_reordered_size_known_frame()
 	assert h.state == .reset_recvd
 }
 
-const stream_hello = 'hello'.bytes()
-const stream_world = 'world'.bytes()
-const stream_hello_world = 'helloworld'.bytes()
-const stream_hello_space_world = 'hello world'.bytes()
+const stream_hello = fixture_bytes('hello')
+const stream_world = fixture_bytes('world')
+const stream_hello_world = fixture_bytes('helloworld')
+const stream_hello_space_world = fixture_bytes('hello world')
 const final_size_fragment = [u8(1), 2, 3, 4]
 
 fn test_stream_reassembler_in_order() {
@@ -904,16 +904,16 @@ fn test_stream_reassembler_pending_shares_limit_with_readable_data() {
 fn test_stream_reassembler_gap_fill_checks_limit_before_appending() {
 	mut r := new_stream_reassembler()
 	head := []u8{len: int(max_stream_buffered_bytes) - 1}
-	r.add(max_stream_buffered_bytes - 1, 'xy'.bytes())!
+	r.add(max_stream_buffered_bytes - 1, fixture_bytes('xy'))!
 	r.add(0, head) or {
 		assert err.msg().contains('buffering limit')
 		assert r.consumed_len() == 0
 		assert r.pending.len == 1
 		r.add(0, head[..head.len - 1])!
 		r.discard(1)!
-		r.add(max_stream_buffered_bytes - 2, 'a'.bytes())!
+		r.add(max_stream_buffered_bytes - 2, fixture_bytes('a'))!
 		assert r.data().len == int(max_stream_buffered_bytes)
-		assert r.data()[r.data().len - 3..] == 'axy'.bytes()
+		assert r.data()[r.data().len - 3..] == fixture_bytes('axy')
 		return
 	}
 	assert false, 'expected filling the gap to exceed the byte limit'
