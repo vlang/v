@@ -132,7 +132,7 @@ vlib/crypto/md5/md5_test.v
 vlib/crypto/pbkdf2/pbkdf2_test.v
 vlib/crypto/pem/pem_test.v
 vlib/crypto/rand/crypto_rand_bytes_test.v
-vlib/crypto/rand/utils_test.v
+vlib/crypto/rand/prime_and_bigint_test.v
 vlib/crypto/rc4/rc4_test.v
 vlib/crypto/ripemd160/ripemd160_test.v
 vlib/crypto/scrypt/scrypt_test.v
@@ -220,8 +220,7 @@ vlib/flag/flag_autofree_test.v
 vlib/flag/flag_cli_test.v
 vlib/flag/flag_from_and_parse_test.v
 vlib/flag/flag_test.v
-vlib/flag/flag_to_doc_and_tail_test.v
-vlib/flag/flag_to_misc_test.v
+vlib/flag/flag_to_doc_and_struct_test.v
 vlib/flag/posix_and_v_style_flags_test.v
 vlib/gg/color_test.v
 vlib/gg/draw_fns_api_test.v
@@ -277,7 +276,6 @@ vlib/maps/maps_test.v
 vlib/math/big/array_ops_test.v
 vlib/math/big/big_test.v
 vlib/math/big/integer_operations_test.v
-vlib/math/big/large_number_arithmetic_test.v
 vlib/math/big/special_array_ops_test.v
 vlib/math/bits/bits_test.v
 vlib/math/complex/complex_test.v
@@ -285,7 +283,7 @@ vlib/math/decimal/decimal_test.v
 vlib/math/easing/easing_test.v
 vlib/math/arithmetic_and_interpolation_test.v
 vlib/math/float_extremes_test.v
-vlib/math/factorial_and_gcd_test.v
+vlib/math/powers_roots_and_factorials_test.v
 vlib/math/float_functions_test.v
 vlib/math/fractions/fraction_test.v
 vlib/math/math_bench_test.v
@@ -374,7 +372,7 @@ vlib/os/os_stat_test.v
 vlib/os/process_args_test.v
 vlib/os/process_test.v
 vlib/os/signal_test.v
-vlib/os/xdg_test.v
+vlib/os/os_file_meta_test.v
 vlib/pico_http_parser/pico_http_parser_test.v
 vlib/picoev/picoev_test.v
 vlib/picohttpparser/request_headers_body_and_formatting_test.v
@@ -2177,10 +2175,9 @@ vlib/x/dataframe/dataframe_test.v
 vlib/x/encoding/asn1/strings_test.v
 vlib/x/encoding/asn1/core_and_parser_test.v
 vlib/x/encoding/asn1/element_and_length_test.v
-vlib/x/encoding/asn1/extra1_test.v
+vlib/x/encoding/asn1/oid_and_keys_test.v
 vlib/x/encoding/asn1/field_options_and_wrapper_types_test.v
 vlib/x/encoding/asn1/integer_test.v
-vlib/x/encoding/asn1/oid_test.v
 vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/sequence_and_set_test.v
 vlib/x/encoding/asn1/time_test.v
