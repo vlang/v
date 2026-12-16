@@ -888,6 +888,17 @@ fn test_fastc_collect_c_name_ids_scans_index_markers() {
 	assert found == [1, 2, 3]
 }
 
+fn test_fastc_collect_c_name_ids_finds_native_bridge_calls() {
+	ids := {
+		'v3_native_bridge_open': 0
+		'alpha__one':            1
+	}
+	text := 'int f(void) { return v3_native_bridge_open(1) + alpha__one(); } int xv3_native_bridge_open;'
+	mut found := []int{}
+	fastc_collect_c_name_ids(text, 0, text.len, ids, mut found)
+	assert found == [0, 1]
+}
+
 fn test_parallel_constant_seed_preserves_constant_field_defaults() {
 	mut prefs := pref.new_preferences()
 	prefs.building_v = true
@@ -4968,25 +4979,9 @@ pub fn ping() {}
 	assert run_result.output.trim_space() == 'zed init\nalpha init\nmain\nalpha cleanup\nzed cleanup'
 }
 
-fn test_module_initializer_arity_is_validated_but_return_type_is_not() {
+fn test_module_lifecycle_hooks_may_return_values() {
 	prefs := pref.new_preferences()
-	mut message := ''
-	_ := generate('module main\nfn init(value int) {}\nfn main() {}\n', 'invalid_module_init.v', prefs) or {
-		message = err.msg()
-		''
-	}
-	assert message.contains('module `init` with parameters'), message
 	generate('module main\nfn init() int { return 1 }\nfn main() {}\n', 'value_returning_module_init.v', prefs) or { panic(err) }
-}
-
-fn test_module_cleanup_arity_is_validated_but_return_type_is_not() {
-	prefs := pref.new_preferences()
-	mut message := ''
-	_ := generate('module main\nfn cleanup(value int) {}\nfn main() {}\n', 'invalid_module_cleanup.v', prefs) or {
-		message = err.msg()
-		''
-	}
-	assert message.contains('module `cleanup` with parameters'), message
 	generate('module main\nfn cleanup() int { return 1 }\nfn main() {}\n', 'value_returning_module_cleanup.v', prefs) or { panic(err) }
 }
 

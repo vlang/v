@@ -11725,6 +11725,24 @@ $if !skip_fastc ? {
 		return aggregate_args
 	}
 
+	// fastc_pieces_have_native_includes reports a quoted `#include` in generated FastC C other
+	// than the builtin helper headers.
+	fn fastc_pieces_have_native_includes(pieces []string, vroot string) bool {
+		for piece in pieces {
+			mut start := 0
+			for {
+				index := piece.index_after('#include "', start) or { break }
+				line_end := piece.index_after('\n', index) or { piece.len }
+				include_arg := piece[index + '#include '.len..line_end].trim_space()
+				if !cgen.include_arg_is_builtin_abi_helper(include_arg, vroot) {
+					return true
+				}
+				start = line_end
+			}
+		}
+		return false
+	}
+
 	// compile_v3_fastc_clang_source keeps FastC generation and uses Clang for native interop.
 	fn compile_v3_fastc_clang_source(pieces []string, units fastc.FastcUnitLayout, bin_file string, prefs &pref.Preferences, environment_flags []string, source_flags []string, user_flags []string, link_flags []string, sdk_root string, compiler string, is_debug bool, uses_threads bool, c_opt_level string) V3FastCCompileResult {
 		build_dir := os.join_path_single(os.dir(os.abs_path(bin_file)), '.fastc-clang-${tempname.unique_token()}')
@@ -11763,10 +11781,15 @@ $if !skip_fastc ? {
 		if sdk_root != '' { compile_flags << ['-isysroot', sdk_root] }
 		if is_debug { compile_flags << '-g' }
 		compile_flags << c_object_compile_flags(flags)
-		if c_flags_need_objective_c(flags) { compile_flags << ['-x', 'objective-c'] }
+		// As cgen does for Darwin and a compiler other than TinyCC, a native include makes
+		// the program Objective-C without opening the header: Apple headers expose
+		// Objective-C declarations based on `__OBJC__`.
+		needs_objective_c := c_flags_need_objective_c(flags)
+			|| (prefs.normalized_target_os() in ['macos', 'ios'] && fastc_pieces_have_native_includes(pieces, prefs.vroot))
+		if needs_objective_c { compile_flags << ['-x', 'objective-c'] }
 		// Objective-C includes can define private helpers used throughout the V program.
 		// Keep their declarations and definitions in the same translation unit.
-		mut paths := fastc.fastc_write_c_units(os.join_path_single(build_dir, 'src'), pieces, units, if c_flags_need_objective_c(flags) {
+		mut paths := fastc.fastc_write_c_units(os.join_path_single(build_dir, 'src'), pieces, units, if needs_objective_c {
 			1
 		} else {
 			fastc.fastc_tcc_job_count(prefs)
@@ -11896,7 +11919,7 @@ $if !skip_fastc ? {
 		}
 		uses_zygote := zygote_plan.paths.len > 0
 		payload_compile := spawn fastc.fastc_payload_object(tcc_path, compile_args, payload.pieces,
-			build_dir, payload_cache_enabled)
+			build_dir, payload_cache_enabled, bin_file)
 		// The program's translation units are compiled by concurrent TinyCC
 		// processes and linked; a program that does not split is compiled as
 		// one file.
@@ -14294,10 +14317,11 @@ pub fn run(args []string) {
 					exit(1)
 				}
 			}
-			fastc_result := if c_compiler_explicit && effective_c_compiler == 'clang' {
+			use_clang := c_compiler_explicit && effective_c_compiler == 'clang'
+			fastc_result := if use_clang {
 				compile_v3_fastc_clang_source(fastc_pieces, fastc_generation.units, fastc_bin_file, prefs, environment_c_flags, fastc_generation.c_flags, user_c_flags, link_ld_flags, fastc_sdk_root, c_compiler, is_debug, fastc_generation.uses_threads, c_opt_level)
 			} else {
-				compile_v3_fastc_tcc_generation(&fastc_generation, fastc_bin_file, prefs, environment_c_flags, user_c_flags, link_ld_flags, fastc_sdk_root, is_debug, prefs.building_v && !is_debug && !no_cache && !fastc_bench, keep_c, parallel_cc, native_compiler_version, mut prestarted_fastc_units)
+				compile_v3_fastc_tcc_generation(&fastc_generation, fastc_bin_file, prefs, environment_c_flags, user_c_flags, link_ld_flags, fastc_sdk_root, is_debug, prefs.building_v && !is_debug && !no_cache && !fastc_bench, !no_cache && !fastc_bench, keep_c, parallel_cc, native_compiler_version, mut prestarted_fastc_units)
 			}
 
 			if os.getenv('FASTC_BENCH_PHASES') != '' {
@@ -14320,7 +14344,7 @@ pub fn run(args []string) {
 				}
 			}
 			if show_c_output && fastc_result.output.len > 0 {
-				header := '======== Output of ${if c_compiler_explicit && effective_c_compiler == 'clang' {
+				header := '======== Output of ${if use_clang {
 					'Clang'
 				} else {
 					'TinyCC'
@@ -14354,9 +14378,9 @@ pub fn run(args []string) {
 				total_us := driver_sw.elapsed().microseconds()
 				total_lines := source_file_line_count(fastc_generation.source_paths, map[int]&compiler_token.File{})
 				mloc_per_s := f64(total_lines) / f64(total_us)
-				eprintln('fastc-bench-total: files=${fastc_generation.source_paths.len} lines=${total_lines} total=${f64(total_us) / 1000.0:.2f}ms throughput=${mloc_per_s:.3f} MLOC/s (includes TinyCC)')
+				eprintln('fastc-bench-total: files=${fastc_generation.source_paths.len} lines=${total_lines} total=${f64(total_us) / 1000.0:.2f}ms throughput=${mloc_per_s:.3f} MLOC/s (includes ${if use_clang { 'Clang' } else { 'TinyCC' }})')
 			}
-			b.step('tcc')
+			b.step(if use_clang { 'clang' } else { 'tcc' })
 			b.metric('generated C size', fastc_generation.c_size(), 'bytes')
 			if retain_backend_c {
 				fastc.write_c_pieces(output_file, fastc_generation.c_pieces) or {

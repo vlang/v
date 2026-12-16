@@ -4,6 +4,7 @@ module driver
 // vfmt off
 $if !skip_fastc ? {
 	import os
+	import v.cmdexec
 	import v.pref
 	import v.gen.fastc
 }
@@ -638,5 +639,67 @@ fn test_fastc_native_bridge_keeps_every_declaration_when_clang_needs_an_unnamed_
 			libraries << bridge.library
 		}
 		assert libraries[0] == libraries[1]
+	}
+}
+
+fn test_fastc_native_owner_binds_only_called_bridges() {
+	used := v3_fastc_used_bridge_names([
+		'int f(void) { return v3_native_bridge_open(0) + 1; }',
+		'void g(void) { v3_native_bridge_args_draw(1, 2); }',
+		'int h; /* no bridge */',
+	])
+	assert 'open' in used
+	assert 'draw' in used
+	assert '__wasi_clock_time_get' !in used
+}
+
+fn test_fastc_native_owner_takes_the_link_inputs_of_ldflags() {
+	owner, program := v3_fastc_split_native_link_flags(['-Xlinker', '/w/libsimd.a', '-lc++',
+		'-framework', 'Metal', '-Wl,/w/libgc.a', '-Wl,-dead_strip_dylibs', '-Wl,-rpath,/w/lib',
+		'/w/extra.o'])
+	assert owner == ['-Xlinker', '/w/libsimd.a', '-lc++', '-framework', 'Metal', '-Wl,/w/libgc.a',
+		'/w/extra.o']
+	assert program == ['-Wl,-rpath,/w/lib']
+}
+
+fn test_fastc_native_bridge_validates_direct_link_inputs() ! {
+	$if macos && !skip_fastc ? {
+		root := os.join_path(os.vtmp_dir(), 'fastc_native_link_inputs_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		prefs := pref.Preferences{ vroot: @VEXEROOT, target: pref.host_target() }
+		source := os.join_path(root, 'value.c')
+		object := os.join_path(root, 'value.o')
+		archive := os.join_path(root, 'libvalue.a')
+		mut libraries := []string{}
+		for i, input in [object, object, archive, archive] {
+			os.write_file(source, 'int value(void) { return ${i}; }\n')!
+			member := if input == archive { os.join_path(root, 'member.o') } else { object }
+			cc := cmdexec.run('/usr/bin/clang', ['-c', source, '-o', member])
+			assert cc.exit_code == 0, cc.output
+			if input == archive {
+				ar := cmdexec.run('/usr/bin/ar', ['rcs', archive, member])
+				assert ar.exit_code == 0, ar.output
+			}
+			// Changing only the link path must also miss the preprocessed cache.
+			parts := V3FastcNativeOwnerParts{
+				dir:         root
+				bindings:    'extern int value(void); int call_value(void) { return value(); }\n'
+				link_inputs: [input]
+			}
+			for attempt in 0 .. 2 {
+				mut validation := V3FastcNativeValidation{}
+				bridge := v3_fastc_native_bridge_head(&prefs, [], '', &parts, [], mut validation)!
+				valid := validation.wait()
+				assert valid
+				assert input in bridge.dependencies
+				if attempt == 0 {
+					assert bridge.library !in libraries
+					libraries << bridge.library
+				} else {
+					assert bridge.library == libraries.last()
+				}
+			}
+		}
 	}
 }
