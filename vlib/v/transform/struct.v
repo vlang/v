@@ -1494,6 +1494,12 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		}
 	}
 	prelude << replacements
+	if !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree {
+		guard := t.tc.ownership_assoc_guard(base_id)
+		if guard > 0 {
+			prelude << t.make_named_assign('__assoc_guard_${guard}', t.make_int_literal(int(base_id) + 1))
+		}
+	}
 
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude

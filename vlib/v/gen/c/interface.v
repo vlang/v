@@ -979,7 +979,7 @@ fn (g &FlatGen) ierror_promoted_method_call(concrete_id u32, method string, mut 
 }
 
 fn (g &FlatGen) ierror_method_receiver_expr(concrete_id u32, path []types.StructField, recv_is_ptr bool) string {
-	concrete_ct := g.tc.c_type(g.tc.parse_canonical_type(concrete_id))
+	concrete_ct := g.interface_concrete_storage_c_type(concrete_id)
 	object := '(${concrete_ct}*)i->_object'
 	if path.len == 0 {
 		return if recv_is_ptr { object } else { '*${object}' }
@@ -1099,7 +1099,7 @@ fn (mut g FlatGen) ierror_from_expr_string_with_type(id flat.NodeId, actual type
 		return none
 	}
 	expr := g.expr_to_string(id)
-	concrete_ct := g.tc.c_type(g.tc.parse_canonical_type(concrete_id))
+	concrete_ct := g.interface_concrete_storage_c_type(concrete_id)
 	pointer_object_is_owned := actual is types.Pointer
 		&& g.ierror_pointer_payload_creates_owned_object(node)
 	object := if actual is types.Pointer {
@@ -1171,13 +1171,19 @@ fn (g &FlatGen) ierror_array_get_base_name(node flat.Node) ?string {
 	if clean.kind == .prefix && clean.op == .mul && clean.children_count > 0 {
 		clean = g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, 0))])
 	}
-	if clean.kind != .call || clean.children_count < 2 {
+	// Lowered array loops use an in-range index instead of an array_get call.
+	// Both forms must propagate the container's stack pointer aliases.
+	if (clean.kind != .call && !clean.is_in_range_index()) || clean.children_count < 2 {
 		return none
 	}
 	// Check the cheap base shape before resolving the call target name.
-	base := g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, 1))])
+	base_pos := if clean.kind == .index { 0 } else { 1 }
+	base := g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, base_pos))])
 	if base.kind != .ident || base.value.len == 0 {
 		return none
+	}
+	if clean.kind == .index {
+		return base.value
 	}
 	target := g.call_target_name(g.a.child(&clean, 0))
 	if target !in ['array_get', 'array__get'] {
@@ -1653,7 +1659,7 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 			ret_type := g.interface_dispatch_return_type(iface_name_id, decl_key, sig_key)
 			sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 			storage_cn := g.interface_storage_c_name(iface_name_id)
-			g.write('${g.interface_dispatch_linkage()}${g.fn_return_type_name(ret_type)} ${cn}__${method}(${storage_cn}* i')
+			g.write('${g.interface_dispatch_linkage()}${g.fn_return_type_name(ret_type)} ${g.cname(mname)}(${storage_cn}* i')
 			for pi := 1; pi < sig_params.len; pi++ {
 				pct := g.interface_dispatch_param_c_type(sig_params[pi])
 				g.write(', ${pct} _a${pi - 1}')
@@ -1833,7 +1839,7 @@ fn (mut g FlatGen) interface_dispatch_signature(iface_name_id u32, cn string, me
 	ret_ct := g.fn_return_type_name(ret_type)
 	sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 	storage_cn := g.interface_storage_c_name(iface_name_id)
-	mut sig := '${ret_ct} ${cn}__${method}(${storage_cn}* i'
+	mut sig := '${ret_ct} ${g.cname(mname)}(${storage_cn}* i'
 	for pi := 1; pi < sig_params.len; pi++ {
 		pct := g.interface_dispatch_param_c_type(sig_params[pi])
 		sig += ', ${pct} _a${pi - 1}'
@@ -1931,7 +1937,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 	mut sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 	mut arg_names := []string{}
 	storage_cn := g.interface_storage_c_name(iface_name_id)
-	g.write('${g.interface_dispatch_linkage()}${ret_ct} ${cn}__${method}(${storage_cn}* i')
+	g.write('${g.interface_dispatch_linkage()}${ret_ct} ${g.cname(mname)}(${storage_cn}* i')
 	for pi := 1; pi < sig_params.len; pi++ {
 		pct := g.interface_dispatch_param_c_type(sig_params[pi])
 		an := '_a${pi - 1}'
@@ -1983,7 +1989,8 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 				}
 				g.write('\t\tcase ${id}: ')
 				dispatched_ids << id
-				mut call := '${g.cname(concrete)}__${method}(${recv}'
+				target_name := '${concrete}.${method}'
+				mut call := '${g.cname(target_name)}(${recv}'
 				for ai, an in arg_names {
 					arg_idx := ai + 1
 					concrete_param := if arg_idx < concrete_params.len {
@@ -2090,7 +2097,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 	if panic_on_default {
 		if g.is_shared {
 			for id in dispatched_ids {
-				g.interface_exports << '\t{"${cn}", "${method}", ${id}u, (void*)${cn}__${method}},'
+				g.interface_exports << '\t{"${cn}", "${method}", ${id}u, (void*)${g.cname(mname)}},'
 			}
 		}
 		g.gen_interface_dispatch_export_lookup(cn, method, ret_ct, storage_cn, sig_params,
@@ -2428,9 +2435,21 @@ fn (g &FlatGen) interface_semantic_application_candidates(iface_name_id u32, _co
 	return result
 }
 
+// Explicit cdecl and the default convention have the same ABI, even in nested
+// callbacks. Keep their distinct typedefs and compare only the dispatch keys.
+fn (mut g FlatGen) interface_callbacks_compatible(actual types.Type, expected types.Type) bool {
+	left := g.fn_ptr_signature_type(actual) or { return false }
+	if !left.starts_with('fn_ptr:') {
+		return false
+	}
+	right := g.fn_ptr_signature_type(expected) or { return false }
+	return left.replace('fn_ptr:[cdecl]', 'fn_ptr:') == right.replace('fn_ptr:[cdecl]', 'fn_ptr:')
+}
+
 fn (mut g FlatGen) interface_dispatch_signature_compatible(method_key string, expected_ret types.Type, sig_params []types.Type) bool {
 	ret_type := g.tc.fn_ret_types[method_key] or { return false }
 	if g.fn_return_type_name(ret_type) != g.fn_return_type_name(expected_ret)
+		&& !g.interface_callbacks_compatible(ret_type, expected_ret)
 		&& !g.interface_dispatch_wrapped_return_can_adapt(expected_ret, ret_type) {
 		return false
 	}
@@ -2440,6 +2459,7 @@ fn (mut g FlatGen) interface_dispatch_signature_compatible(method_key string, ex
 	}
 	for i in 1 .. params.len {
 		if g.tc.c_type(params[i]) != g.tc.c_type(sig_params[i])
+			&& !g.interface_callbacks_compatible(params[i], sig_params[i])
 			&& g.interface_arg_conversion_expr('_iface_arg', sig_params[i], params[i]) == none {
 			return false
 		}

@@ -893,13 +893,11 @@ fn closure_alloc() {
 			unsafe { x += closure_size }
 		}
 		closure_memory_protect_platform(g_closure.closure_ptr, g_closure.v_page_size, .read_exec)
-		$if freestanding && (linux || macos) && !native && (amd64 || arm64) {
-			// Managed-slot validation reserves slot zero on every page. Keep later
-			// pages consistent so lifetime reclamation can reuse all published slots.
-			if g_closure.pages.next != unsafe { nil } {
-				g_closure.closure_ptr = unsafe { &u8(g_closure.closure_ptr) + closure_size }
-				g_closure.closure_cap--
-			}
+		// Managed-slot validation reserves slot zero on every page. Keep later
+		// pages consistent so lifetime reclamation can reuse all published slots.
+		if g_closure.pages.next != unsafe { nil } {
+			g_closure.closure_ptr = unsafe { &u8(g_closure.closure_ptr) + closure_size }
+			g_closure.closure_cap--
 		}
 	}
 }

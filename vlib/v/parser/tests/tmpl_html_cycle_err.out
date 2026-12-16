@@ -1,0 +1,4 @@
+vlib/v/parser/tests/tmpl_html_cycle_b.html:2:1: error: A recursive @html call is being made on template "tmpl_html_cycle_a.html"
+    1 | @params n int
+    2 | @html('tmpl_html_cycle_a.html', n)
+      | ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
