@@ -12533,7 +12533,10 @@ fn (mut b Builder) build_array_init(node flat.Node) ValueID {
 	mut len_val := b.m.get_or_add_const(b.i64_type, '0')
 	mut cap_val := b.m.get_or_add_const(b.i64_type, '0')
 	mut init_val := ValueID(0)
-	if flat.source_type_shape(elem_type_id).has(.leading_bracket) {
+	// A dynamic array element type (e.g. []int) is a complete array header.
+	// Do not strip its leading brackets as if they described a fixed length.
+	shape := flat.source_type_shape(elem_type_id)
+	if shape.has(.leading_bracket) && !shape.has(.array_type) {
 		syntax := flat.source_type_syntax(elem_type_id)
 		len_val = b.fixed_array_len_value(flat.source_type_name(syntax.first_bracket_source_inner()))
 		cap_val = len_val
