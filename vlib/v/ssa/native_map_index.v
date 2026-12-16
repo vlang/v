@@ -315,6 +315,66 @@ fn (mut b Builder) generate_native_map_index_body(func_id int) {
 	b.block_instr0(.ret, finish, b.void_type)
 }
 
+// compare_map_strings compares short ARM64 keys with up to two unaligned loads
+// per string. The first and last words may overlap but never cross either end.
+fn (mut b Builder) compare_map_strings(id int, entry BlockID, left ValueID, right ValueID,
+	found BlockID, next BlockID) {
+	ptr := b.m.type_store.get_ptr(b.i8_type)
+	zero := b.m.get_or_add_const(b.i64_type, '0')
+	lhs := b.block_instr1(.load, entry, ptr, b.block_struct_field_ptr(entry, left, b.str_type, 0))
+	length := b.block_load_native_int(entry, b.block_struct_field_ptr(entry, left, b.str_type, 1))
+	rhs := b.block_instr1(.load, entry, ptr, b.block_struct_field_ptr(entry, right, b.str_type, 0))
+	right_len := b.block_load_native_int(entry, b.block_struct_field_ptr(entry, right, b.str_type, 1))
+	check := b.m.add_block(id, 'map_string_check')
+	same_len := b.block_instr2(.eq, entry, b.i1_type, length, right_len)
+	b.block_instr3(.br, entry, b.void_type, same_len, ValueID(check), ValueID(next))
+	same_data := b.block_instr2(.eq, check, b.i1_type, lhs, rhs)
+	check_len := b.m.add_block(id, 'map_string_empty')
+	b.block_instr3(.br, check, b.void_type, same_data, ValueID(found), ValueID(check_len))
+	empty := b.block_instr2(.eq, check_len, b.i1_type, length, zero)
+	dispatch := b.m.add_block(id, 'map_string_dispatch')
+	b.block_instr3(.br, check_len, b.void_type, empty, ValueID(found), ValueID(dispatch))
+	short := b.m.add_block(id, 'map_string_short')
+	mut small := short
+	for width in [8, 4, 2] {
+		word := b.m.add_block(id, 'map_string_word_${width}')
+		shorter := b.m.add_block(id, 'map_string_shorter_${width}')
+		size := b.m.get_or_add_const(b.i64_type, width.str())
+		full := b.block_instr2(.ge, small, b.i1_type, length, size)
+		b.block_instr3(.br, small, b.void_type, full, ValueID(word), ValueID(shorter))
+		typ := if width == 8 {
+			b.i64_type
+		} else if width == 4 {
+			b.u32_type
+		} else {
+			b.u16_type
+		}
+		offset := b.block_instr2(.sub, word, b.i64_type, length, size)
+		first_left := b.block_instr1(.load, word, typ, lhs)
+		first_right := b.block_instr1(.load, word, typ, rhs)
+		last_left := b.block_instr1(.load, word, typ, b.block_instr2(.add, word, ptr, lhs, offset))
+		last_right := b.block_instr1(.load, word, typ, b.block_instr2(.add, word, ptr, rhs, offset))
+		first := b.block_instr2(.xor, word, typ, first_left, first_right)
+		last := b.block_instr2(.xor, word, typ, last_left, last_right)
+		diff := b.block_instr2(.or_, word, typ, first, last)
+		same := b.block_instr2(.eq, word, b.i1_type, diff, b.m.get_or_add_const(typ, '0'))
+		b.block_instr3(.br, word, b.void_type, same, ValueID(found), ValueID(next))
+		small = shorter
+	}
+	byte_left := b.block_instr1(.load, small, b.u8_type, lhs)
+	byte_right := b.block_instr1(.load, small, b.u8_type, rhs)
+	same_byte := b.block_instr2(.eq, small, b.i1_type, byte_left, byte_right)
+	b.block_instr3(.br, small, b.void_type, same_byte, ValueID(found), ValueID(next))
+	// Place the fallback last to keep the short-key operands out of saved registers.
+	long := b.m.add_block(id, 'map_string_long')
+	fits := b.block_instr2(.ule, dispatch, b.i1_type, length, b.m.get_or_add_const(b.i64_type, '16'))
+	b.block_instr3(.br, dispatch, b.void_type, fits, ValueID(short), ValueID(long))
+	ref := b.m.add_value(.func_ref, b.i64_type, 'memcmp', b.fn_ids['memcmp'])
+	result := b.block_instr4(.call, long, b.i64_type, ref, lhs, rhs, length)
+	match_long := b.block_instr2(.eq, long, b.i1_type, result, zero)
+	b.block_instr3(.br, long, b.void_type, match_long, ValueID(found), ValueID(next))
+}
+
 fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
@@ -345,7 +405,6 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	check := b.m.add_block(func_id, 'map_find_check')
 	compare := if tagged { b.m.add_block(func_id, 'map_find_compare') } else { check }
 	compare_live := b.m.add_block(func_id, 'map_find_compare_live')
-	string_compare := b.m.add_block(func_id, 'map_find_string')
 	found := b.m.add_block(func_id, 'map_find_found')
 	missing := b.m.add_block(func_id, 'map_find_missing')
 	next := b.m.add_block(func_id, 'map_find_next')
@@ -459,6 +518,8 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	stored_key := b.block_instr2(.add, compare_live, ptr_i8, keys, key_offset)
 	eq_fn_ptr := b.map_state_field_ptr(compare_live, state, 10)
 	eq_fn := b.block_instr1(.load, compare_live, b.i64_type, eq_fn_ptr)
+	// Keep the comparison blocks together so the key pointers do not span unrelated calls.
+	string_compare := b.m.add_block(func_id, 'map_find_string')
 	if direct_eq {
 		ref := b.m.add_value(.func_ref, b.i64_type, 'map_eq_string', b.runtime_fn_ids['map_eq_string'])
 		builtin := b.block_instr2(.eq, compare_live, b.i1_type, eq_fn, ref)
@@ -481,15 +542,19 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	is_string := b.native_map_key_is_string(typed_compare, state, key_size)
 	b.block_instr3(.br, typed_compare, b.void_type, is_string, ValueID(string_compare),
 		ValueID(bytes_compare))
-	ptr_string := b.m.type_store.get_ptr(b.str_type)
-	stored_string_ptr := b.block_instr1(.bitcast, string_compare, ptr_string, stored_key)
-	key_string_ptr := b.block_instr1(.bitcast, string_compare, ptr_string, key)
-	stored_string := b.block_instr1(.load, string_compare, b.str_type, stored_string_ptr)
-	key_string := b.block_instr1(.load, string_compare, b.str_type, key_string_ptr)
-	eq_ref := b.m.add_value(.func_ref, b.i1_type, 'fast_string_eq', b.fn_ids['fast_string_eq'])
-	equal_string := b.block_instr3(.call, string_compare, b.i1_type, eq_ref, stored_string,
-		key_string)
-	b.block_instr3(.br, string_compare, b.void_type, equal_string, ValueID(found), ValueID(next))
+	if tagged && b.m.struct_field_size(b.str_type, 1) == 8 {
+		b.compare_map_strings(func_id, string_compare, stored_key, key, found, next)
+	} else {
+		ptr_string := b.m.type_store.get_ptr(b.str_type)
+		stored_string_ptr := b.block_instr1(.bitcast, string_compare, ptr_string, stored_key)
+		key_string_ptr := b.block_instr1(.bitcast, string_compare, ptr_string, key)
+		stored_string := b.block_instr1(.load, string_compare, b.str_type, stored_string_ptr)
+		key_string := b.block_instr1(.load, string_compare, b.str_type, key_string_ptr)
+		eq_ref := b.m.add_value(.func_ref, b.i1_type, 'fast_string_eq', b.fn_ids['fast_string_eq'])
+		equal_string := b.block_instr3(.call, string_compare, b.i1_type, eq_ref, stored_string,
+			key_string)
+		b.block_instr3(.br, string_compare, b.void_type, equal_string, ValueID(found), ValueID(next))
+	}
 	if tagged {
 		// Unaligned integer comparison is exact for byte keys of these sizes.
 		for width in [4, 8] {
