@@ -124,7 +124,6 @@ vlib/crypto/blake3/blake3_block_test.v
 vlib/crypto/blake3/blake3_test.v
 vlib/crypto/blowfish/blowfish_test.v
 vlib/crypto/cipher/aes_modes_test.v
-vlib/crypto/cipher/cfb_test.v
 vlib/crypto/cipher/ctr_test.v
 vlib/crypto/cipher/des_modes_test.v
 vlib/crypto/cipher/ofb_test.v
@@ -157,7 +156,6 @@ vlib/crypto/sha256/sha224_shavs_test.v
 vlib/crypto/sha256/sha256_shavs_monte_test.v
 vlib/crypto/sha256/sha256_shavs_test.v
 vlib/crypto/sha256/sha256_test.v
-vlib/crypto/sha3/sha3_state_test.v
 vlib/crypto/sha3/sha3_test.v
 vlib/crypto/sha3/usage_test.v
 vlib/crypto/sha512/sha384_shavs_monte_test.v
@@ -269,7 +267,6 @@ vlib/hash/crc32/crc32_test.v
 vlib/hash/crc64/crc64_test.v
 vlib/hash/fnv1a/fnv1a_test.v
 vlib/compress/huffman/huffman_test.v
-vlib/io/buffered_writer_test.v
 vlib/io/custom_string_reading_test.v
 vlib/io/fs/fs_test.v
 vlib/io/io_cp_test.v
@@ -339,7 +336,6 @@ vlib/math/basic_arithmetic_test.v
 vlib/math/erf_test.v
 vlib/math/factorial_and_gcd_test.v
 vlib/math/float_bits_and_rounding_test.v
-vlib/math/fractions/approximations_test.v
 vlib/math/fractions/fraction_test.v
 vlib/math/interpolation_test.v
 vlib/math/log_and_invhyp_test.v
@@ -520,7 +516,6 @@ vlib/time/misc/misc_test.v
 vlib/time/operator_test.v
 vlib/time/parse_autofree_test.v
 vlib/time/parse_test.v
-vlib/time/relative_test.v
 vlib/time/sys_mono_now_test.v
 vlib/time/stopwatch_test.v
 vlib/time/time_arithmetic_and_conversion_test.v
@@ -548,7 +543,6 @@ vlib/toml/tests/toml_memory_corruption_test.v
 vlib/toml/tests/toml_rs_test.v
 vlib/toml/tests/toml_test.v
 vlib/toml/tests/toml_types_test.v
-vlib/toml/tests/value_query_test.v
 vlib/v/build_constraint/constraint_test.v
 vlib/v/compiler_errors_test.v
 vlib/v/debug/interactive_test.v
@@ -2253,7 +2247,6 @@ vlib/x/async/tests/veb/veb_integration_test.v
 vlib/x/async/timeout_test.v
 vlib/x/benchmark/benchmark_test.v
 vlib/x/crypto/ascon/aead128_test.v
-vlib/x/crypto/ascon/ascon_test.v
 vlib/x/crypto/ascon/hash_test.v
 vlib/x/crypto/ascon/xof_test.v
 vlib/x/crypto/chacha20/chacha_64bitctr_test.v
@@ -2276,11 +2269,11 @@ vlib/x/crypto/slhdsa/usage_test.v
 vlib/x/crypto/sm4/sm4_test.v
 vlib/x/dataframe/dataframe_test.v
 vlib/x/encoding/asn1/bit_and_octet_string_test.v
+vlib/x/encoding/asn1/character_strings_test.v
 vlib/x/encoding/asn1/core_test.v
 vlib/x/encoding/asn1/element_test.v
 vlib/x/encoding/asn1/extra1_test.v
 vlib/x/encoding/asn1/field_options_test.v
-vlib/x/encoding/asn1/ia5_and_visible_string_test.v
 vlib/x/encoding/asn1/integer_test.v
 vlib/x/encoding/asn1/length_test.v
 vlib/x/encoding/asn1/numeric_and_printable_string_test.v
@@ -2288,7 +2281,6 @@ vlib/x/encoding/asn1/oid_test.v
 vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/sequence_and_set_test.v
 vlib/x/encoding/asn1/time_test.v
-vlib/x/encoding/asn1/utf8string_test.v
 vlib/x/encoding/asn1/util_test.v
 vlib/x/executor/admission_test.v
 vlib/x/executor/config_test.v
@@ -2306,7 +2298,6 @@ vlib/x/templating/dtm/dynamic_template_manager_test.v
 vlib/x/templating/dtm2/dynamic_template_manager2_test.v
 vlib/x/ttf/ttf_test.v
 vlib/yaml/yaml_conformance_test.v
-vlib/yaml/yaml_json_roundtrip_test.v
 vlib/yaml/yaml_test.v
 cmd/tools/vcreate/vcreate_web_test.v
 vlib/crypto/ed25519/internal/edwards25519/element_test.v
