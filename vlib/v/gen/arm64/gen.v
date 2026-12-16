@@ -4219,16 +4219,13 @@ fn (mut g Gen) store_entry_arg_to_global(reg int, global_name string) {
 
 // emit_branch_to_block converts emit branch to block data for arm64.
 fn (mut g Gen) emit_branch_to_block(blk_id int) {
-	if target := g.block_offset(blk_id) {
-		offset := (target - g.text_offset()) / 4
-		g.emit32(asm_b(i32(offset)))
-	} else {
-		g.pending_jmps << PendingJmp{
-			text_pos: g.text_offset()
-			block_id: blk_id
-		}
-		g.emit32(asm_b(0))
+	// Keep backward edges for jump threading too. Their destinations may
+	// start with forward branches that have not been patched yet.
+	g.pending_jmps << PendingJmp{
+		text_pos: g.text_offset()
+		block_id: blk_id
 	}
+	g.emit32(asm_b(0))
 }
 
 // emit_phi_edge_copies emits emit phi edge copies output for arm64.
@@ -4332,12 +4329,17 @@ fn (mut g Gen) resolve_all_pending() bool {
 		}
 	}
 	for pj in g.pending_jmps {
-		if !pj.conditional { continue }
 		target := g.block_offset(pj.block_id) or { continue }
 		pos := pj.text_pos / 4
-		// TBZ/TBNZ have imm14, while B.cond and CBZ/CBNZ have imm19.
+		// B has imm26, TBZ/TBNZ have imm14, and B.cond and CBZ/CBNZ have imm19.
 		bit_test := g.text_words[pos] & 0x7e000000 == 0x36000000
-		limit := if bit_test { 8192 } else { 262144 }
+		limit := if !pj.conditional {
+			1 << 25
+		} else if bit_test {
+			8192
+		} else {
+			262144
+		}
 		mut offset := target / 4 - pos
 		// Bound the walk even for cyclic control flow.
 		for _ in 0 .. 4 {
@@ -4348,7 +4350,11 @@ fn (mut g Gen) resolve_all_pending() bool {
 			offset = next
 		}
 		if offset < -limit || offset >= limit { return false }
-		g.text_words[pos] |= (u32(offset) & u32(2 * limit - 1)) << 5
+		if pj.conditional {
+			g.text_words[pos] |= (u32(offset) & u32(2 * limit - 1)) << 5
+		} else if pos + offset != target / 4 {
+			g.patch_branch(pj.text_pos, offset)
+		}
 	}
 	g.pending_jmps.clear()
 	return true
