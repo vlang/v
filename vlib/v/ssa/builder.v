@@ -8975,7 +8975,7 @@ fn (mut b Builder) register_string_last_part_stubs() {
 	}
 }
 
-// generate_string_all_last_body supports generate string all last body handling for Builder.
+// generate_string_all_last_body searches backwards so the first match is the last occurrence.
 fn (mut b Builder) generate_string_all_last_body(func_id int, before bool) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
@@ -8986,7 +8986,6 @@ fn (mut b Builder) generate_string_all_last_body(func_id int, before bool) {
 	alloca_s := b.block_instr0(.alloca, entry, ptr_string)
 	alloca_sub := b.block_instr0(.alloca, entry, ptr_string)
 	alloca_i := b.block_instr0(.alloca, entry, ptr_i64)
-	alloca_last := b.block_instr0(.alloca, entry, ptr_i64)
 	b.block_instr2(.store, entry, b.void_type, s, alloca_s)
 	b.block_instr2(.store, entry, b.void_type, sub, alloca_sub)
 
@@ -9002,50 +9001,49 @@ fn (mut b Builder) generate_string_all_last_body(func_id int, before bool) {
 	sub_len := b.block_instr1(.zext, entry, b.i64_type, sub_len32)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	one := b.m.get_or_add_const(b.i64_type, '1')
-	minus_one := b.m.get_or_add_const(b.i64_type, '-1')
-	b.block_instr2(.store, entry, b.void_type, zero, alloca_i)
-	b.block_instr2(.store, entry, b.void_type, minus_one, alloca_last)
 
 	check_size := b.m.add_block(func_id, 'all_last_check_size')
+	prepare := b.m.add_block(func_id, 'all_last_prepare')
 	loop := b.m.add_block(func_id, 'all_last_loop')
-	body := b.m.add_block(func_id, 'all_last_body')
-	match_block := b.m.add_block(func_id, 'all_last_match')
+	candidate := b.m.add_block(func_id, 'all_last_candidate')
+	compare := b.m.add_block(func_id, 'all_last_compare')
 	next := b.m.add_block(func_id, 'all_last_next')
-	done := b.m.add_block(func_id, 'all_last_done')
 	return_match := b.m.add_block(func_id, 'all_last_return_match')
 	return_original := b.m.add_block(func_id, 'all_last_return_original')
 	has_sub := b.block_instr2(.gt, entry, b.i1_type, sub_len, zero)
 	b.block_instr3(.br, entry, b.void_type, has_sub, ValueID(check_size), ValueID(return_original))
-
 	sub_fits := b.block_instr2(.ge, check_size, b.i1_type, s_len, sub_len)
-	max_start := b.block_instr2(.sub, check_size, b.i64_type, s_len, sub_len)
-	b.block_instr3(.br, check_size, b.void_type, sub_fits, ValueID(loop), ValueID(return_original))
+	b.block_instr3(.br, check_size, b.void_type, sub_fits, ValueID(prepare), ValueID(return_original))
+
+	// Both strings have at least one byte. Start at the last offset where
+	// the entire delimiter fits, including overlapping occurrences.
+	first := b.block_instr1(.load, prepare, b.u8_type, sub_data)
+	max_start := b.block_instr2(.sub, prepare, b.i64_type, s_len, sub_len)
+	b.block_instr2(.store, prepare, b.void_type, max_start, alloca_i)
+	b.block_instr1(.jmp, prepare, b.void_type, ValueID(loop))
 
 	i := b.block_instr1(.load, loop, b.i64_type, alloca_i)
-	in_range := b.block_instr2(.le, loop, b.i1_type, i, max_start)
-	b.block_instr3(.br, loop, b.void_type, in_range, ValueID(body), ValueID(done))
+	slot := b.block_instr2(.add, loop, ptr_i8, s_data, i)
+	ch := b.block_instr1(.load, loop, b.u8_type, slot)
+	same := b.block_instr2(.eq, loop, b.i1_type, ch, first)
+	b.block_instr3(.br, loop, b.void_type, same, ValueID(candidate), ValueID(next))
 
-	slot := b.block_instr2(.add, body, ptr_i8, s_data, i)
+	single := b.block_instr2(.eq, candidate, b.i1_type, sub_len, one)
+	b.block_instr3(.br, candidate, b.void_type, single, ValueID(return_match), ValueID(compare))
 	memcmp_ref := b.m.add_value(.func_ref, b.void_type, 'memcmp', b.runtime_fn_id('memcmp'))
-	cmp := b.block_instr4(.call, body, b.i64_type, memcmp_ref, slot, sub_data, sub_len)
-	is_match := b.block_instr2(.eq, body, b.i1_type, cmp, zero)
-	b.block_instr3(.br, body, b.void_type, is_match, ValueID(match_block), ValueID(next))
+	cmp := b.block_instr4(.call, compare, b.i64_type, memcmp_ref, slot, sub_data, sub_len)
+	is_match := b.block_instr2(.eq, compare, b.i1_type, cmp, zero)
+	b.block_instr3(.br, compare, b.void_type, is_match, ValueID(return_match), ValueID(next))
 
-	b.block_instr2(.store, match_block, b.void_type, i, alloca_last)
-	b.block_instr1(.jmp, match_block, b.void_type, ValueID(next))
-
-	next_i := b.block_instr2(.add, next, b.i64_type, i, one)
-	b.block_instr2(.store, next, b.void_type, next_i, alloca_i)
-	b.block_instr1(.jmp, next, b.void_type, ValueID(loop))
-
-	last := b.block_instr1(.load, done, b.i64_type, alloca_last)
-	found := b.block_instr2(.ge, done, b.i1_type, last, zero)
-	b.block_instr3(.br, done, b.void_type, found, ValueID(return_match), ValueID(return_original))
+	prev := b.block_instr2(.sub, next, b.i64_type, i, one)
+	b.block_instr2(.store, next, b.void_type, prev, alloca_i)
+	more := b.block_instr2(.ne, next, b.i1_type, i, zero)
+	b.block_instr3(.br, next, b.void_type, more, ValueID(loop), ValueID(return_original))
 
 	result := if before {
-		b.emit_make_owned_string(return_match, s_data, last)
+		b.emit_make_owned_string(return_match, s_data, i)
 	} else {
-		start := b.block_instr2(.add, return_match, b.i64_type, last, sub_len)
+		start := b.block_instr2(.add, return_match, b.i64_type, i, sub_len)
 		result_data := b.block_instr2(.add, return_match, ptr_i8, s_data, start)
 		result_len := b.block_instr2(.sub, return_match, b.i64_type, s_len, start)
 		b.emit_make_owned_string(return_match, result_data, result_len)
