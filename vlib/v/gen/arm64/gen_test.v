@@ -367,7 +367,7 @@ fn test_madd_folds_only_adjacent_single_use_full_width_products() {
 	}
 }
 
-fn test_indirect_return_pairs_words_and_copies_tail() {
+fn test_indirect_return_copies_all_three_words() {
 	mut m := ssa.Module.new()
 	word := m.type_store.get_int(64)
 	typ := m.type_store.get_tuple([word, word, word])
@@ -383,12 +383,10 @@ fn test_indirect_return_pairs_words_and_copies_tail() {
 	g.cur_func_sret_offset = -8
 	g.set_stack_slot(arg, -32)
 	g.gen_instr(ret)
-	assert g.text_words[..5] == [
+	assert g.text_words[..3] == [
 		asm_ldr_imm(Reg(9), sp, 3),
-		asm_ldp_offset(Reg(10), Reg(11), fp, -4),
-		asm_stp_offset(Reg(10), Reg(11), Reg(9), 0),
-		asm_ldr_imm(Reg(10), sp, 2),
-		asm_str_imm(Reg(10), Reg(9), 2),
+		u32(0x0c4063f0), // ld1 {v16.8b-v18.8b}, [sp]
+		u32(0x0c006130), // st1 {v16.8b-v18.8b}, [x9]
 	]
 }
 
@@ -497,7 +495,9 @@ fn test_aggregate_bitcast_copies_every_word() {
 	g.set_stack_slot(result, -32)
 	g.gen_instr(result)
 	g.materialize_text()
-	assert g.macho.text_data.len == 16
+	assert g.macho.text_data.len == 8
+	assert read_u32_le(g.macho.text_data, 0) == asm_ldp_offset(Reg(8), Reg(9), fp, -2)
+	assert read_u32_le(g.macho.text_data, 4) == asm_stp_offset(Reg(8), Reg(9), fp, -4)
 }
 
 fn test_large_c_variadic_aggregate_passes_its_address() {
@@ -888,11 +888,9 @@ fn test_leaf_uses_incoming_argument_and_extended_load_across_edge() {
 		g.gen_func(f)
 		assert g.stack_size == 0
 		assert g.macho.unwind_saved_pairs['_extend'] == unwind_frameless
-		assert g.text_words.len == 3
-		assert g.text_words.last() == asm_ret()
-		start := g.block_offset(done)? / 4
-		load := if signed { asm_ldrsw(Reg(14), Reg(0)) } else { asm_ldr_w(Reg(14), Reg(0)) }
-		assert g.text_words[start..start + 2] == [load, asm_mov_reg(Reg(0), Reg(14))]
+		assert g.block_offset(done)? == 0
+		load := if signed { asm_ldrsw(Reg(0), Reg(0)) } else { asm_ldr_w(Reg(0), Reg(0)) }
+		assert g.text_words == [load, asm_ret()]
 	}
 }
 
