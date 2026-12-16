@@ -338,14 +338,14 @@ vlib/math/easing/easing_test.v
 vlib/math/basic_arithmetic_test.v
 vlib/math/erf_test.v
 vlib/math/factorial_and_gcd_test.v
-vlib/math/floor_test.v
+vlib/math/float_bits_and_rounding_test.v
 vlib/math/fractions/approximations_test.v
 vlib/math/fractions/fraction_test.v
 vlib/math/interpolation_test.v
 vlib/math/log_and_invhyp_test.v
 vlib/math/math_bench_test.v
 vlib/math/math_test.v
-vlib/math/modulo_test.v
+vlib/math/modulo_and_wrapping_test.v
 vlib/math/stats/stats_test.v
 vlib/math/unsigned/uint128_and_uint256_test.v
 vlib/math/vec/vec2_test.v
@@ -362,7 +362,6 @@ vlib/net/html/dom_test.v
 vlib/net/html/html_test.v
 vlib/net/html/parser_test.v
 vlib/net/html/tag_test.v
-vlib/net/http/build_request_headers_test.v
 vlib/net/http/chunked/dechunk_test.v
 vlib/net/http/cookie_test.v
 vlib/net/http/h2_client_test.v
@@ -374,6 +373,7 @@ vlib/net/http/http_httpbin_test.v
 vlib/net/http/http_proxy_test.v
 vlib/net/http/http_test.v
 vlib/net/http/mime/mime_test.v
+vlib/net/http/request_headers_test.v
 vlib/net/http/request_receive_test.v
 vlib/net/http/request_test.v
 vlib/net/http/response_test.v
