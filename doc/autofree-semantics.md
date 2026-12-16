@@ -12,6 +12,12 @@ shares the underlying string, array or map buffers. Therefore a copy that shares
 buffers with retained storage is a **borrow**, not a second owner. Exactly one
 value is responsible for freeing a given allocation.
 
+Both `-ownership` and `-autofree` use the ownership checker. The strict policy rejects
+a read after a move. The compatibility policy infers when a copy may borrow storage
+or needs its own copy. For example, after `a := 'hello'.to_owned()` and `b := a`,
+`-autofree` permits reading both strings. With both flags, the compatibility policy applies.
+A raw `-d autofree` alone selects conditional code without enabling reclamation.
+
 The ownership checker tracks three states per storage key:
 
 * owned -- this value frees its storage at scope exit.
@@ -57,13 +63,23 @@ non-owning for graph structures.
 
 ## Temporary call results
 
+Before lowering, the ownership checker records which parameters only borrow their
+arguments and which functions return independent storage. It distinguishes a fresh
+array buffer from independent elements. Lowering uses these facts for temporary
+arguments, projections, and bulk appends. A discarded call that returns a borrowed
+argument leaves cleanup with its owner. A comparison with `none` uses the same
+rule for the option payload. It releases a fresh payload after testing the flag
+and leaves a borrowed payload alive.
+
 A call result that is proven to own independent storage is materialized before
 a field read or a method call that only borrows its receiver. The temporary is
-destroyed after the read or call. A chain such as `make_row().name.len` reads
-the final scalar before destroying the row; it does not copy the intermediate
-string. Builtin string and scalar comparisons can borrow a selected field until
-the comparison finishes. Overloaded and aggregate comparisons keep their existing
-lifetimes unless their operands acquire independent storage.
+destroyed after the read or call. For a generic factory, the checker evaluates
+the fields of each concrete result type separately. A chain such as
+`make_row().name.len` reads the final scalar before destroying the row, without
+copying the intermediate string. Builtin string and scalar comparisons can borrow
+a selected field until the comparison finishes. Overloaded and aggregate
+comparisons keep their existing lifetimes unless their operands acquire
+independent storage.
 
 A retained field, such as `name := make_row().name`, receives an independent
 clone before the temporary row is destroyed. The retained value then follows
