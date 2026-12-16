@@ -1,6 +1,6 @@
 # net.mqtt
 
-MQTT 3.1.1 and 5.0 codec and client.
+MQTT 3.1.1 and 5.0 codec, client and broker.
 
 MQTT is the publish/subscribe protocol most IoT devices use. A broker
 decouples publishers from subscribers, and the compact binary packets fit
@@ -31,6 +31,39 @@ client.disconnect()!
 
 TLS uses the same client: build the connection with `net.ssl` and pass it to
 `mqtt.new_client`.
+
+## Broker
+
+`Broker` is an in-memory broker for tests and small local deployments:
+
+```v ignore
+import net.mqtt
+
+mut broker := mqtt.new_broker(mqtt.BrokerOptions{
+	address: '127.0.0.1:0' // port 0 binds an ephemeral port
+})!
+spawn broker.serve()
+println('listening on ${broker.port()}')
+// clients connect and exchange messages here
+broker.stop()
+```
+
+`serve` accepts connections until `stop` is called. `BrokerOptions` sets the
+listen address, `max_clients` and the per-client `max_queued` packet buffer.
+The broker implements CONNECT/CONNACK (a second connection with the same
+client id replaces the first), SUBSCRIBE/UNSUBSCRIBE with `+` and `#`
+wildcards (`$`-prefixed topics are not matched by a leading wildcard),
+MQTT 5 No Local and Retain As Published subscription options,
+PUBLISH routing at the granted QoS (QoS 0, 1 and 2 in both directions),
+retained messages (a zero-length payload clears them), last will publication
+and keep-alive timeouts (1.5x the keep-alive). `retained(topic)` exposes the
+stored message for inspection.
+
+Each connection has one reader thread and one writer thread that drains an
+outbox channel, so only one thread writes to a socket. Sessions live in
+memory for the lifetime of a connection: a reconnecting client starts with an
+empty subscription set. Pending deliveries for a previous session stay with
+that session. The broker assigns an unused client id to anonymous connections.
 
 ## Home Assistant discovery
 
@@ -94,5 +127,8 @@ The client handles CONNECT, PUBLISH (QoS 0, 1 and 2 in both directions),
 SUBSCRIBE, UNSUBSCRIBE, PINGREQ/PINGRESP and DISCONNECT, with MQTT 5 properties
 preserved by the codec. Binary properties can contain arbitrary bytes. MQTT 5 subscription
 options require version 5. Acknowledgements must match the packet identifier and type.
-The client releases pending operations on disconnect. Automatic reconnection, a broker and
-topic alias negotiation are outside the scope of this client.
+The client releases pending operations on disconnect. It does not reconnect automatically.
+Neither the client nor the broker implements topic alias negotiation or shared subscriptions.
+The broker does not persist sessions across reconnects, does
+not forward MQTT 5 properties, and publishes wills immediately (will delay is
+not honoured).

@@ -4,8 +4,8 @@
 // devices. A broker decouples publishers from subscribers, and the small
 // binary control packets keep per-message overhead low enough for constrained
 // links. This module implements versions 3.1.1 and 5.0 of the OASIS
-// specification: the packet codec, and a client that runs over any
-// `net.Connection` (TCP, TLS, or a Unix socket).
+// specification: the packet codec, a client that runs over any
+// `net.Connection` (TCP, TLS, or a Unix socket), and an in-memory broker.
 module mqtt
 
 import time
