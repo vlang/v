@@ -50,15 +50,7 @@ fn test_every_spelling_of_a_network_path() {
 	check_makes('/\\${share[2..]}/mixed\\a/b', 'mixed')
 }
 
-// mkdir drops the `\\?\` prefix, and with it the dot that the prefix is there to keep. Until it
-// does not, mkdir_all refuses these paths rather than make `name` for `name.`.
-fn test_a_path_with_a_device_prefix_makes_no_other_folder() {
-	for prefix in ['\\\\?\\', '\\\\.\\', '//?/'] {
-		mut failed := false
-		os.mkdir_all('${prefix}${root}\\dotted.\\a') or { failed = true }
-		assert failed, '`${prefix}` was accepted'
-		assert !os.exists(os.join_path(root, 'dotted')), '`${prefix}` made another folder'
-	}
+fn test_a_device_prefix_without_a_drive_makes_no_folder_on_this_drive() {
 	// What follows the prefix is no drive here, so it must not become a folder on this drive.
 	os.chdir(root)!
 	name := 'v_mkdir_all_${os.getpid()}'
@@ -110,23 +102,6 @@ fn test_a_server_without_a_share_is_an_error() {
 	check_fails('//${host}', '\\${host}')
 	// This one starts like the `\\.\` prefix, and is a server all the same.
 	check_fails('\\\\.${host}', '\\.${host}')
-}
-
-// These names look like the start of a `\\?\` or `\\.\` path and are servers, so the error is
-// the one that Windows gives for a server it can't find, not the one for a prefix.
-fn test_a_server_that_looks_like_a_prefix_is_a_server() {
-	prefix_error := error_message('\\\\?\\v_mkdir_all\\a').all_after('error: ')
-	assert prefix_error != ''
-	for server in ['.v-mkdir-all-${os.getpid()}', 'q'] {
-		message := error_message('\\\\${server}\\v_mkdir_all\\a')
-		assert message != '', server
-		assert !message.contains(prefix_error), message
-	}
-}
-
-fn error_message(path string) string {
-	os.mkdir_all(path) or { return err.msg() }
-	return ''
 }
 
 // Nothing follows the two separators or the prefix, so there is no folder to make.

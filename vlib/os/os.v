@@ -1393,7 +1393,8 @@ pub:
 }
 
 // mkdir_all creates all directories in `path`, allowing concurrent creation of the same directories.
-// On Windows, it returns an error for a missing directory whose path starts with `\\?\` or `\\.\`.
+// On Windows, the drive, share or volume that `path` starts with must exist, also after a `\\?\` or
+// `\\.\` prefix. See mkdir for what `\\?\` changes.
 pub fn mkdir_all(opath string, params MkdirParams) ! {
 	if exists(opath) {
 		if is_dir(opath) {
@@ -1403,13 +1404,18 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 	}
 	other_separator := $if windows { '/' } $else { '\\' }
 	path := opath.replace(other_separator, path_separator)
-	root_len := network_root_len(path)!
+	root_len := network_root_len(path)
 	mut p := path[..root_len]
 	if path[root_len..].starts_with(path_separator) {
 		p += path_separator
 	}
 	path_parts := path[root_len..].trim_left(path_separator).split(path_separator)
 	for subdir in path_parts {
+		// Windows takes no doubled separator after `\\?\`. A path that is only a root has one empty
+		// part, which is tried, so that a missing root is an error.
+		if subdir == '' && path_parts.len > 1 {
+			continue
+		}
 		p += subdir + path_separator
 		if exists(p) && is_dir(p) {
 			continue
@@ -1423,23 +1429,18 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 	}
 }
 
-// network_root_len returns the length of the `\\server\share` that a Windows network path
-// starts with, which mkdir_all can't make. A path that names a server and no share has nothing
+// network_root_len returns the length of the part of a Windows path that starts with two separators
+// which mkdir_all can't make: `\\server\share`, or what `\\?\` or `\\.\` is followed by, such as
+// `\\?\C:` and `\\?\UNC\server\share`. A path without such a part, such as `\\server`, has nothing
 // that can be made, so all of it counts. It is 0 for every other path, and outside Windows, where
-// `//server` is a plain folder. A path with the `\\?\` or `\\.\` prefix is an error: mkdir drops
-// the prefix, so it would make `a` for `\\?\C:\a.`, and a folder `UNC` for `\\.\UNC\server\share`.
-fn network_root_len(path string) !int {
+// `//server` is a plain folder.
+fn network_root_len(path string) int {
 	$if windows {
 		if path.len < 3 || !starts_w_slash_slash(path) || is_slash(path[2]) {
 			return 0
 		}
-		if path.len > 3 && path[2] in [`?`, `.`] && is_slash(path[3]) {
-			// 123 is ERROR_INVALID_NAME.
-			return error_with_code('folder: ${path}, error: mkdir_all can not make a folder from a path that starts with `\\\\?\\` or `\\\\.\\`',
-				123)
-		}
-		share_len := win_volume_len(path)
-		return if share_len > 0 { share_len } else { path.len }
+		root_len := win_root_len(path)
+		return if root_len > 0 { root_len } else { path.len }
 	}
 	return 0
 }

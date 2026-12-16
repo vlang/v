@@ -44,6 +44,13 @@ fn test_volume_name() {
 		assert volume_name('d:') == 'd:'
 		assert volume_name('//server/share/file') == '//server/share'
 		assert volume_name(r'\\?\UNC\server\share\file') == r'\\?\UNC\server\share'
+		assert volume_name(r'\\.\UNC\server\share\file') == r'\\.\UNC\server\share'
+		assert volume_name(r'\\.\unc\server\share\file') == r'\\.\unc\server\share'
+		assert volume_name(r'\\.\UNCx\a\b') == r'\\.\UNCx'
+		// Only the tag `UNC` after a prefix has a server behind it. `\\h\UNC` is a share.
+		for start in [r'\\h\UNC', r'\\.\XNC', r'\\.\UXC', r'\\.\UNX'] {
+			assert volume_name(start + r'\a\b') == start
+		}
 		assert volume_name('/Windows') == ''
 		assert volume_name('') == ''
 	} $else {
