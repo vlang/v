@@ -86,6 +86,12 @@ mut:
 pub struct Parser {
 	prefs &pref.Preferences
 mut:
+	spec_predicates              map[string]SpecPredicate
+	spec_interface_methods       map[string][]SpecInterfaceMethod
+	spec_struct_interfaces       map[string][]string
+	spec_struct_nodes            map[string]flat.NodeId
+	spec_inherited_methods       map[string]bool
+	parsing_spec_interface       bool
 	s                            scanner.Scanner
 	pending_children             []flat.NodeId
 	tok                          token.Token
@@ -115,6 +121,12 @@ mut:
 	cur_veb_ctx_name             string // source-level name of the active veb request context
 	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
 	has_veb_template             bool
+	generated_template_sources   []GeneratedTemplateSource
+	typed_template_names         map[string]string // typed-template key -> generated fn name, per file
+	typed_template_counter       int               // monotonic id for collision-free typed-template fn names
+	emitted_typed_templates      map[string]bool   // typed-template fns already emitted in this file
+	html_template_stack          []string          // active `@html`/`$html` typed templates, for cycle detection
+	in_generated_template        bool              // parsing generated template source, not a user file
 	pending_template_diagnostics []TemplateDiagnostic
 	may_have_local_types         bool
 	cur_struct                   string   // receiver type name of the current method, for `@STRUCT`
@@ -130,7 +142,8 @@ mut:
 	comptime_string_consts       map[string]bool
 	comptime_string_imports      map[string]string
 	comptime_local_values        map[string]string
-	imported_module_names        map[string]bool // import aliases in the current file; not captured by inlined template closures
+	imported_module_names        map[string]bool   // import aliases in the current file; not captured by inlined template closures
+	imported_module_aliases      map[string]string // import alias -> full module path, for alias-aware intrinsics
 	named_variant_import_types   map[u64]bool
 	named_variant_import_scans   map[string]bool
 	file_method_names            map[string]bool // qualified method names declared so far in the current file, for duplicate diagnostics
@@ -376,6 +389,9 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 		comptime_const_values:          map[string]string{}
 		comptime_local_values:          map[string]string{}
 		imported_module_names:          map[string]bool{}
+		imported_module_aliases:        map[string]string{}
+		typed_template_names:           map[string]string{}
+		emitted_typed_templates:        map[string]bool{}
 		file_method_names:              map[string]bool{}
 		local_binding_counts:           map[string]int{}
 		global_names:                   map[string]bool{}
@@ -541,6 +557,12 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.type_declaration_context = 0
 	p.cur_file_id = p.next_file_id
 	p.next_file_id++
+	p.spec_predicates.clear()
+	p.spec_interface_methods.clear()
+	p.spec_struct_interfaces.clear()
+	p.spec_struct_nodes.clear()
+	p.spec_inherited_methods.clear()
+	p.parsing_spec_interface = false
 	p.file_type_names.clear()
 	p.file_type_names_indexed = p.a.nodes.len
 	p.tok_pos = 0
@@ -577,6 +599,7 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.comptime_value_undos.clear()
 	p.comptime_value_scopes.clear()
 	p.imported_module_names.clear()
+	p.imported_module_aliases.clear()
 	p.file_method_names.clear()
 	if !p.prefs.is_fmt && p.is_vsh_path(path) {
 		// V script mode: `os` is in scope from the first statement on, so the alias
@@ -657,6 +680,10 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 		p.a.source_texts[p.cur_file_id] = stable_src
 	}
 	p.has_veb_template = false
+	p.generated_template_sources.clear()
+	p.typed_template_names.clear()
+	p.emitted_typed_templates.clear()
+	p.html_template_stack.clear()
 	p.may_have_local_types = source_has_struct_or_union(stable_src)
 	p.unsupported_inline_asm_guards.clear()
 	if !p.prefs.supports_inline_asm && !p.supports_c_inline_asm_lowering()
@@ -746,6 +773,25 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			}
 			continue
 		}
+		if p.tok == .name && p.lit == 'spec' {
+			if p.peek() == .key_fn {
+				id := p.parse_spec_predicate()
+				if int(id) >= 0 { ids << id }
+				continue
+			}
+			if p.peek() == .key_interface {
+				start := p.tok_pos
+				p.next()
+				p.parsing_spec_interface = true
+				id := p.interface_decl()
+				p.parsing_spec_interface = false
+				if int(id) >= 0 {
+					p.a.nodes[int(id)].pos = token.Pos{ ...p.a.nodes[int(id)].pos, offset: start }
+					ids << id
+				}
+				continue
+			}
+		}
 		stmt_start := p.tok_pos
 		stmt_end := p.tok_end
 		if p.tok == .rcbr {
@@ -774,6 +820,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			continue
 		}
 		if int(id) >= 0 {
+			p.remember_spec_struct(id)
 			if p.cur_module !in ['', 'main'] {
 				ids << id
 				continue
@@ -784,6 +831,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			ids << id
 		}
 	}
+	p.finish_spec_interface_implementations()
 	p.report_script_statements_after_main(mut script_mode)
 	p.end_local_binding_scope()
 	if !p.prefs.is_fmt && p.is_vsh_path(path) {
@@ -793,6 +841,15 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 		}
 		if implicit_os_id := p.vsh_implicit_os_import(ids) {
 			ids << implicit_os_id
+		}
+	}
+	// Typed templates used anywhere in this file become top-level functions here, after
+	// the file body is parsed. Appending them to `ids` keeps them in the file node, so
+	// the checker and codegen see ordinary declarations.
+	if !p.prefs.is_fmt {
+		for decl in p.generated_template_sources {
+			ids << p.parse_top_level_from_source(decl.source, decl.template_path,
+				decl.call_pos, decl.source_lines, decl.mode, decl.helper, decl.signature)
 		}
 	}
 	start := p.add_children(ids)
@@ -2301,7 +2358,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	}
 	mut contract_ids := []flat.NodeId{}
 	if p.is_fn_contract_keyword() {
-		contract_ids = p.parse_fn_contracts(param_ids, named_returns, ret_type)
+		contract_ids = p.parse_fn_contracts(param_ids, named_returns, ret_type, .lcbr)
 		p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
 			is_c_decl, generic_params.len > 0, disable_body, name_pos)
 	}
@@ -2318,6 +2375,20 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 				children_count: flat.child_count(named_returns.len)
 				pos:            token.new_pos(p.cur_file_id, ret_type_start)
 			}))
+		}
+	}
+	mut inherited_contract := false
+	if p.spec_struct_interfaces.len > 0 && is_method {
+		inherited := p.inherited_spec_contract(name, param_ids, ret_type,
+			is_c_decl, generic_params.len > 0, disable_body, name_pos)
+		if inherited.len > 0 {
+			inherited_contract = true
+			if contract_ids.len > 0 {
+				p.record_diagnostic('inherited interface contracts cannot be combined with local method contracts', name_pos)
+			}
+			if !p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
+				contract_ids << inherited
+			}
 		}
 	}
 	if !p.prefs.is_fmt && p.tok == .lcbr && !p.seen_default_param_value
@@ -2482,7 +2553,11 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		} else {
 			0
 		})
-		flags:          flat.node_flags(false, is_static_type_method)
+		flags:          flat.node_flags(false, is_static_type_method) | (if inherited_contract {
+			flat.node_flag_inherited_spec_contract
+		} else {
+			u8(0)
+		})
 	})
 	if p.prefs.is_fmt && formatter_end > 0 {
 		p.a.formatter_node_ends[int(id)] = formatter_end
@@ -4102,6 +4177,7 @@ fn is_name_char(c u8) bool {
 }
 
 fn (mut p Parser) interface_decl() flat.NodeId {
+	is_spec := p.parsing_spec_interface
 	interface_start := p.span_start()
 	is_pub := p.pending_decl_pub
 	p.pending_decl_pub = false
@@ -4129,6 +4205,10 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 	p.check(.lcbr)
 	mut ids := []flat.NodeId{}
 	mut method_names := map[string]bool{}
+	mut spec_methods := []SpecInterfaceMethod{}
+	if is_spec && (is_pub || generic_params.len > 0 || p.pending_decl_attrs.len > 0) {
+		p.record_diagnostic('specification interfaces must be private, non-generic and unattributed', interface_start)
+	}
 	mut fields_are_mut := false
 	for p.tok != .rcbr && p.tok != .eof {
 		if p.tok == .key_mut {
@@ -4288,10 +4368,39 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 			param_list_end := p.tok_pos
 			p.check(.rpar) // skip )
 			mut ret_type := u32(0)
-			if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
+			if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof
+				&& !(is_spec && p.tok == .lcbr) {
 				ret_type = p.parse_type_name()
 			}
-			start := p.add_children(params)
+			mut clauses := []flat.NodeId{}
+			if is_spec {
+				if p.tok == .semicolon && p.peek() == .lcbr { p.next() }
+				if p.tok != .lcbr {
+					p.record_diagnostic('specification interface methods require a contract block', method_start)
+				} else {
+					ret := if ret_type == 0 { 'void' } else { flat.source_type_name(ret_type) }
+					p.validate_fn_contract_signature(params, [], ret, fields_are_mut, false,
+						method_generic_params.len > 0, false, method_start)
+					p.next()
+					for p.tok == .semicolon { p.next() }
+					clauses = p.parse_fn_contracts(params, [], ret, .rcbr)
+					if clauses.len == 0 {
+						p.record_diagnostic('specification interface method contract cannot be empty', method_start)
+					}
+					p.check(.rcbr)
+					spec_methods << SpecInterfaceMethod{
+						name:     field_name
+						params:   params.clone()
+						ret_type: ret
+						clauses:  clauses.clone()
+					}
+				}
+			}
+			mut method_children := params.clone()
+			if is_spec && p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
+				method_children << clauses
+			}
+			start := p.add_children(method_children)
 			method_id := p.add_node(flat.Node{
 				kind:           .interface_field
 				op:             .dot
@@ -4301,7 +4410,7 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				typ:            ret_type
 				payload:        flat.node_payload(method_generic_params)
 				children_start: start
-				children_count: flat.child_count(params.len)
+				children_count: flat.child_count(method_children.len)
 				pos:            p.span_to(attr_start)
 			})
 			ids << method_id
@@ -4310,6 +4419,9 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				p.a.formatter_sources[int(method_id)] = p.s.src[attr_start..method_start].clone()
 			}
 		} else if p.tok == .semicolon || p.tok == .rcbr {
+			if is_spec {
+				p.record_diagnostic('specification interfaces cannot embed types or declare fields', method_start)
+			}
 			// embedded type or field without explicit type
 			ids << p.add_node(flat.Node{
 				kind:   .interface_field
@@ -4318,6 +4430,9 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				pos:    p.span_to(method_start)
 			})
 		} else {
+			if is_spec {
+				p.record_diagnostic('specification interfaces cannot declare fields', method_start)
+			}
 			// field: name type
 			ftype := p.parse_struct_field_type()
 			ids << p.add_node(flat.Node{
@@ -4333,9 +4448,16 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		}
 	}
 	p.check(.rcbr)
+	if is_spec {
+		if name in p.spec_interface_methods || spec_methods.len == 0 {
+			p.record_diagnostic('duplicate or empty specification interface', interface_start)
+		}
+		p.spec_interface_methods[name] = spec_methods
+	}
 	start := p.add_children(ids)
 	return p.add_node(flat.Node{
 		kind:           .interface_decl
+		flags:          if is_spec { flat.node_flag_spec_interface } else { u8(0) }
 		op:             if is_pub { .arrow } else { .none }
 		value:          name
 		payload:        flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
@@ -4364,6 +4486,7 @@ fn (mut p Parser) import_stmt() flat.NodeId {
 	// an inlined template closure does not try to capture it as if it were a local.
 	if alias.len > 0 {
 		p.imported_module_names[alias] = true
+		p.imported_module_aliases[alias] = name
 	}
 	// selective import: import mod { sym1, sym2 }
 	if p.tok == .lcbr {
@@ -8744,10 +8867,13 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	// placeholder that `expand_veb_template_stmt` (called from parse_block_body)
 	// lowers into inline builder statements at the enclosing statement.
 	if p.tok == .name && p.lit == 'tmpl' {
-		return p.parse_veb_template_expr(false)
+		return p.parse_template_expr(.text)
+	}
+	if p.tok == .name && p.lit == 'html' {
+		return p.parse_template_expr(.html)
 	}
 	if p.tok == .name && p.lit == 'veb' && p.peek() == .dot {
-		return p.parse_veb_template_expr(true)
+		return p.parse_template_expr(.veb)
 	}
 	for p.tok != .semicolon && p.tok != .eof {
 		p.next()

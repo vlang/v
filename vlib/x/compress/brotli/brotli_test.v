@@ -31,6 +31,22 @@ struct RoundtripCase {
 	data []u8
 }
 
+fn test_decompress_respects_max_output_size() {
+	plain := 'hello hello hello hello'.bytes()
+	compressed := compress(plain, CompressParams{})!
+	exact := decompress(compressed, DecompressParams{
+		max_output_size: u64(plain.len)
+	})!
+	assert exact == plain
+	limited := decompress(compressed, DecompressParams{
+		max_output_size: u64(plain.len - 1)
+	}) or {
+		assert err.msg().contains('max_output_size')
+		return
+	}
+	assert false, 'expected the output limit to refuse ${limited.len} bytes'
+}
+
 fn find_implicit_distance_copy_case(min_insert int) !ImplicitDistanceCopyCase {
 	for sym in 0 .. 704 {
 		cmd := cmd_lut(sym)
@@ -261,6 +277,23 @@ fn test_cost_based_lz_roundtrip() {
 	compressed := compress(data, quality: 8, window_size: 16)!
 	assert decompress(compressed)! == data
 	assert compressed.len < data.len
+}
+
+fn test_concatenated_streams_share_output_limit() {
+	plain := 'first stream'.bytes()
+	mut streams := compress(plain)!
+	params := DecompressParams{
+		concatenated:    true
+		max_output_size: u64(plain.len)
+	}
+	streams << u8(6) // An empty stream still fits the exhausted budget.
+	assert decompress(streams, params)! == plain
+	streams << compress('extra'.bytes())!
+	if _ := decompress(streams, params) {
+		assert false, 'a non-empty stream must respect the remaining output limit'
+	} else {
+		assert err.msg().contains('max_output_size')
+	}
 }
 
 fn test_concatenated_decompression() {

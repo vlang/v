@@ -1100,3 +1100,15 @@ fn main() {
 		}
 	}
 }
+
+fn test_similarly_named_initializer_does_not_keep_closure_map_helpers() {
+	a, tc := checked_runtime_helper_source('module main
+fn app_closure_runtime_state() int { return 1 }
+__global app_state = app_closure_runtime_state()
+fn main() { println(app_state) }
+')
+	used := mark_used(a, tc)
+	assert used['app_closure_runtime_state']
+	assert !used['new_map']
+	assert !used['map_free_nop']
+}

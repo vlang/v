@@ -87,13 +87,18 @@ unusable:
 ```v ignore
 fn main() {
 	s1 := 'hello'.to_owned()
-	s2 := s1        // moved
-	println(s1)     // error: use of moved value: `s1`
+	s2 := s1        // moved under -ownership
+	println(s1)     // error under -ownership: use of moved value: `s1`
+	println(s2)
 }
 ```
 
 The compiler catches this at compile time, which is the entire point: a class of
 bug that in most languages shows up as a corrupted read.
+
+With `-autofree`, the ownership checker allows both reads in this example. Combining
+`-ownership` and `-autofree` also selects this compatibility policy. The flag comparison
+runs in `vlib/v/skills/ownership_autofree_policy_test.v`.
 
 ## Borrowing
 
@@ -291,9 +296,9 @@ fn main() {
 ## Autofree map results
 
 With `-autofree`, the builtin array `.map()` also creates an owned result that is released
-at scope exit or transferred by a return. A fresh mapped value, such as `it.str()`, is
-stored without a copy; a borrowed value, such as `it` or a field of `it`, is cloned. The
-source array remains usable.
+at scope exit or transferred by a return. Fresh values from `it.str()` on integers and
+`it.bytes()` on strings are stored without another copy. Borrowed values, including
+a single interpolated string, are cloned into the result. The source array remains usable.
 
 ```v
 fn labels(values []int) []string {
@@ -306,6 +311,12 @@ fn main() {
 		names := labels(source)
 		copies := names.map(it)
 		assert copies == ['3', '11']
+		bytes := names.map(it.bytes())
+		assert bytes[1] == [u8(49), 49]
+		word := 'hello'.clone()
+		repeated := names.map('${word}')
+		assert repeated == ['hello', 'hello']
+		assert word == 'hello'
 	}
 	assert source == [3, 11]
 }
@@ -374,6 +385,43 @@ fn main() {
 	assert produce()[1] == 'bb'
 }
 ```
+
+## Autofree temporary method receivers
+
+With `-autofree`, a fresh temporary receiver is released after a method call
+when the compiler proves that its storage does not escape. The final owned
+result retains its normal cleanup at scope exit. A named receiver remains
+usable, and `@[manualfree]` suppresses automatic receiver cleanup.
+
+```v
+struct Num {
+	digits []u64
+}
+
+fn new_num(x u64) Num {
+	return Num{
+		digits: [x]
+	}
+}
+
+fn (n Num) twice() Num {
+	return Num{
+		digits: [n.digits[0] * 2]
+	}
+}
+
+fn main() {
+	value := new_num(10).twice().twice()
+	assert value.digits[0] == 40
+}
+```
+
+The same rule releases an allocating string slice used by builtin `.split()`.
+Do not apply it to returned receiver storage, references into that storage
+(including optional pointers inside containers or structs), or borrowed views
+such as `.substr_unsafe()`. The runtime lifetime checks are in
+`vlib/v/compiler_tests/autofree_temporary_receiver_test.v` and
+`vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v`.
 
 ## Autofree array replacement
 

@@ -404,7 +404,8 @@ pub fn (mut w Worker) process(mut c Conn) {
 			}
 		}
 		msg := http1.view(c.rbuf, off, c.rbuf.len - off)
-		n := http1.frame(msg, mut c.frame, w.opts.limits) or {
+		resumed := c.frame.head_end != 0
+		n := http1.frame_fast(msg, mut c.frame, mut w.ctx.head, w.opts.limits) or {
 			w.refuse(mut c, err)
 			off = c.rbuf.len
 			break
@@ -415,6 +416,13 @@ pub fn (mut w Worker) process(mut c Conn) {
 				c.frame.continue_sent = true
 			}
 			break
+		}
+		if resumed {
+			http1.parse_head(msg, c.frame.head_end, mut w.ctx.head) or {
+				w.refuse(mut c, err)
+				off = c.rbuf.len
+				break
+			}
 		}
 		w.serve(mut c, http1.view(msg, 0, n))
 		off += n
@@ -442,10 +450,7 @@ pub fn (mut w Worker) process(mut c Conn) {
 fn (mut w Worker) serve(mut c Conn, msg []u8) {
 	mut x := &w.ctx
 	w.park_names(mut c)
-	http1.parse_head(msg, c.frame.head_end, mut x.head) or {
-		w.refuse(mut c, err)
-		return
-	}
+	// head already parsed by frame_fast in the caller, do not re-parse
 	if x.head.nfields > w.opts.limits.max_headers {
 		w.refuse(mut c, http1.HttpError{
 			status: 431

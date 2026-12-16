@@ -1,6 +1,380 @@
 module image
 
 import image.color
+import io
+
+struct BytesReader {
+	data []u8
+mut:
+	pos int
+}
+
+fn (mut r BytesReader) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	n := copy(mut buf, r.data[r.pos..])
+	r.pos += n
+	return n
+}
+
+fn fake_decode(mut r PeekReader) !Image {
+	mut header := []u8{len: 5}
+	n := r.read(mut header)!
+	assert n == 5
+	assert header.bytestr() == 'VIMG1'
+	mut img := new_rgba(rect(0, 0, 1, 1))
+	img.set_rgba(0, 0, color.RGBA{
+		r: 10
+		g: 20
+		b: 30
+		a: 255
+	})
+	return img
+}
+
+fn fake_decode_config(mut r PeekReader) !Config {
+	mut header := []u8{len: 5}
+	n := r.read(mut header)!
+	assert n == 5
+	assert header.bytestr() == 'VIMG1'
+	return Config{
+		color_model: color.rgba_model
+		width:       1
+		height:      1
+	}
+}
+
+fn test_match_with_wildcard() {
+	assert match_magic('V?MG', 'VIMG'.bytes())
+	assert match_magic('V?MG', 'VXMG'.bytes())
+	assert !match_magic('V?MG', 'VIM'.bytes())
+	assert !match_magic('V?MG', 'WIMG'.bytes())
+}
+
+fn test_buffered_reader_delivers_bytes_before_pending_eof() {
+	mut reader := BufferedPeekReader{
+		reader: BytesReader{ data: 'abc'.bytes() }
+	}
+	if _ := reader.peek(4) {
+		assert false, 'accepted an incomplete peek'
+	} else {
+		assert err is io.Eof
+	}
+	mut buf := []u8{len: 5}
+	assert reader.read(mut buf)! == 3
+	assert buf[..3].bytestr() == 'abc'
+	if _ := reader.read(mut buf) {
+		assert false, 'lost the pending EOF'
+	} else {
+		assert err is io.Eof
+	}
+}
+
+fn test_register_decode_and_decode_config() {
+	register_format('vtest', 'VIMG?', fake_decode, fake_decode_config)
+
+	mut reader := BytesReader{
+		data: 'VIMG1payload'.bytes()
+	}
+	img, name := decode(reader)!
+	assert name == 'vtest'
+	assert img.bounds() == rect(0, 0, 1, 1)
+	assert img.at(0, 0) == color.Color(color.RGBA{
+		r: 10
+		g: 20
+		b: 30
+		a: 255
+	})
+
+	mut config_reader := BytesReader{
+		data: 'VIMG1payload'.bytes()
+	}
+	config, config_name := decode_config(config_reader)!
+	assert config_name == 'vtest'
+	assert config.width == 1
+	assert config.height == 1
+
+	mut unknown_reader := BytesReader{
+		data: 'NOPE'.bytes()
+	}
+	if _, _ := decode(unknown_reader) {
+		assert false, 'decode should reject unknown formats'
+	} else {
+		assert err.msg() == err_format
+	}
+}
+
+// FixedSrc serves a fixed buffer and reports EOF once it is drained.
+struct FixedSrc {
+	data []u8
+mut:
+	pos int
+}
+
+fn (mut r FixedSrc) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	n := copy(mut buf, r.data[r.pos..])
+	r.pos += n
+	return n
+}
+
+// DripSrc hands out at most two bytes per call, so BufferedPeekReader has to
+// refill from the underlying reader instead of getting the whole payload at once.
+struct DripSrc {
+	data []u8
+mut:
+	pos int
+}
+
+fn (mut r DripSrc) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	mut n := if buf.len < 2 {
+		buf.len
+	} else {
+		2
+	}
+	if n > r.data.len - r.pos {
+		n = r.data.len - r.pos
+	}
+	for i in 0 .. n {
+		buf[i] = r.data[r.pos + i]
+	}
+	r.pos += n
+	return n
+}
+
+fn payload_decode(mut r PeekReader) !Image {
+	mut header := []u8{len: 4}
+	n := r.read(mut header)!
+	assert n == 4
+	mut img := new_rgba(rect(0, 0, 1, 1))
+	img.set_rgba(0, 0, color.RGBA{
+		r: 10
+		g: 20
+		b: 30
+		a: 255
+	})
+	return img
+}
+
+fn payload_decode_config(mut r PeekReader) !Config {
+	mut header := []u8{len: 4}
+	n := r.read(mut header)!
+	assert n == 4
+	return Config{
+		color_model: color.rgba_model
+		width:       1
+		height:      1
+	}
+}
+
+fn exploding_decode(mut _r PeekReader) !Image {
+	return error('decoder exploded')
+}
+
+fn peek_fixture_bytes(text string) []u8 {
+	// Only static strings are passed here, and the test readers and assertions never modify them.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
+fn test_peek_leaves_the_reader_where_it_was() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('HELLOWORLD')
+	})
+	assert r.peek(5)! == peek_fixture_bytes('HELLO')
+	mut buf := []u8{len: 5}
+	assert r.read(mut buf)! == 5
+	assert buf == peek_fixture_bytes('HELLO')
+	assert r.peek(5)! == peek_fixture_bytes('WORLD')
+	mut rest := []u8{len: 5}
+	assert r.read(mut rest)! == 5
+	assert rest == peek_fixture_bytes('WORLD')
+	if _ := r.peek(1) {
+		assert false, 'peek past the end succeeded'
+	}
+}
+
+// The bytes a peek buffered stay buffered, so a read that stopped short of the
+// buffer length is still visible to the next peek, and the peek that follows a
+// read sees the unconsumed bytes rather than the whole stream again.
+fn test_peek_and_read_share_one_buffered_cursor() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('HELLOWORLD')
+	})
+	mut head := []u8{len: 3}
+	assert r.read(mut head)! == 3
+	assert head == peek_fixture_bytes('HEL')
+	assert r.peek(7)! == peek_fixture_bytes('LOWORLD')
+	assert r.peek(7)! == peek_fixture_bytes('LOWORLD')
+	mut tail := []u8{len: 4}
+	assert r.read(mut tail)! == 4
+	assert tail == peek_fixture_bytes('LOWO')
+	assert r.peek(3)! == peek_fixture_bytes('RLD')
+	if _ := r.peek(4) {
+		assert false, 'peek past the end succeeded'
+	}
+}
+
+fn test_read_refills_from_a_reader_that_returns_tiny_chunks() {
+	mut r := as_reader(DripSrc{
+		data: peek_fixture_bytes('ABCDEFGH')
+	})
+	assert r.peek(4)! == peek_fixture_bytes('ABCD')
+	mut buf := []u8{len: 8}
+	mut total := 0
+	for total < 8 {
+		n := r.read(mut buf[total..]) or { break }
+		assert n > 0
+		total += n
+	}
+	assert total == 8
+	assert buf == peek_fixture_bytes('ABCDEFGH')
+}
+
+fn test_peek_of_zero_bytes_returns_an_empty_slice() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('AB')
+	})
+	assert r.peek(0)!.len == 0
+	assert r.peek(0)!.len == 0
+	assert r.peek(1)! == peek_fixture_bytes('A')
+}
+
+fn test_peek_past_the_end_of_the_reader_errors() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('AB')
+	})
+	if _ := r.peek(3) {
+		assert false, 'peek beyond EOF succeeded'
+	} else {
+		assert err is io.Eof
+	}
+	mut empty := as_reader(FixedSrc{
+		data: []u8{}
+	})
+	if _ := empty.peek(1) {
+		assert false, 'peek of an empty reader succeeded'
+	} else {
+		assert err is io.Eof
+	}
+}
+
+fn test_read_with_an_empty_buffer_reads_nothing() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('AB')
+	})
+	mut buf := []u8{}
+	assert r.read(mut buf)! == 0
+	assert r.peek(2)! == peek_fixture_bytes('AB')
+}
+
+fn test_read_stops_at_the_end_of_the_underlying_reader() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('AB')
+	})
+	mut buf := []u8{len: 4}
+	assert r.read(mut buf)! == 2
+	if _ := r.read(mut buf) {
+		assert false, 'read past EOF succeeded'
+	} else {
+		assert err is io.Eof
+	}
+}
+
+fn test_match_magic_wildcards_and_lengths() {
+	// NOTE: a zero length magic matches the zero bytes that peek(0) returns, so
+	// an empty magic would match every payload.
+	assert match_magic('', []u8{})
+	assert match_magic('A', peek_fixture_bytes('A'))
+	assert match_magic('?', peek_fixture_bytes('A'))
+	assert match_magic('??', peek_fixture_bytes('AB'))
+	assert match_magic('A?', peek_fixture_bytes('AB'))
+	assert match_magic('A?C', peek_fixture_bytes('ABC'))
+	assert !match_magic('A?C', peek_fixture_bytes('ABD'))
+	assert !match_magic('A?C', peek_fixture_bytes('AB'))
+	assert !match_magic('A?C', peek_fixture_bytes('ABCD'))
+	assert !match_magic('A', peek_fixture_bytes('B'))
+	assert !match_magic('AB', [])
+}
+
+fn test_sniff_uses_the_magic_length_of_each_registered_format() {
+	// 'short' is registered first and its magic is a prefix of the payload, so
+	// a later, longer magic is never reached.
+	register_format('short', 'SH', payload_decode, payload_decode_config)
+	register_format('long', 'SHORTER!', payload_decode, payload_decode_config)
+
+	mut reader := FixedSrc{
+		data: peek_fixture_bytes('SHORTLY')
+	}
+	img, name := decode(reader)!
+	assert name == 'short'
+	assert img.bounds() == rect(0, 0, 1, 1)
+
+	mut config_reader := FixedSrc{
+		data: peek_fixture_bytes('SHORTLY')
+	}
+	config, config_name := decode_config(config_reader)!
+	assert config_name == 'short'
+	assert config.width == 1
+	assert config.height == 1
+	assert config.color_model == color.rgba_model
+}
+
+fn test_sniff_skips_registered_formats_that_do_not_match() {
+	register_format('alpha', 'ZZZZ', payload_decode, payload_decode_config)
+	register_format('beta', 'QR', payload_decode, payload_decode_config)
+
+	mut reader := FixedSrc{
+		data: peek_fixture_bytes('QRSOMETHING')
+	}
+	_, name := decode(reader)!
+	assert name == 'beta'
+}
+
+fn test_decode_reports_an_unknown_format_for_an_empty_reader() {
+	mut reader := FixedSrc{
+		data: []u8{}
+	}
+	if _, _ := decode(reader) {
+		assert false, 'decode accepted an empty reader'
+	} else {
+		assert err.msg() == err_format
+	}
+	if _, _ := decode_config(reader) {
+		assert false, 'decode_config accepted an empty reader'
+	} else {
+		assert err.msg() == err_format
+	}
+}
+
+fn test_decode_reports_an_unknown_format_for_a_short_reader() {
+	mut reader := FixedSrc{
+		data: 'AB'.bytes()
+	}
+	if _, _ := decode(reader) {
+		assert false, 'decode accepted a reader shorter than every magic'
+	} else {
+		assert err.msg() == err_format
+	}
+}
+
+fn test_decode_propagates_the_decoder_error() {
+	register_format('boom', 'BOOM', exploding_decode, payload_decode_config)
+
+	mut reader := FixedSrc{
+		data: 'BOOM!'.bytes()
+	}
+	if _, _ := decode(reader) {
+		assert false, 'decode swallowed the decoder error'
+	} else {
+		assert err.msg() == 'decoder exploded'
+	}
+}
 
 fn rect_in(f Rectangle, g Rectangle) bool {
 	if !f.inside(g) {
@@ -933,4 +1307,165 @@ fn test_nycbcra_opaque_walks_the_alpha_plane() {
 	assert img.opaque()
 	img.a[img.a_offset(types_rect.max.x - 1, types_rect.max.y - 1)] = 0xfe
 	assert !img.opaque()
+}
+
+// A rectangle whose origin is not the zero point, so offsets and mod results
+// cannot pass by accident on a rect anchored at (0,0).
+const geom_rect = rect(3, 5, 11, 13)
+
+fn test_point_vector_arithmetic() {
+	assert pt(3, 4).mul(2) == pt(6, 8)
+	assert pt(3, 4).mul(-1) == pt(-3, -4)
+	assert pt(3, 4).mul(0) == pt(0, 0)
+	assert pt(7, -7).div(2) == pt(3, -3)
+	assert pt(9, 9).div(3) == pt(3, 3)
+	assert pt(3, 4).eq(pt(3, 4))
+	assert !pt(3, 4).eq(pt(3, 5))
+	assert !pt(3, 4).eq(pt(4, 4))
+	assert pt(0, 0).add(pt(0, 0)) == pt(0, 0)
+	assert pt(1, 2).sub(pt(1, 2)) == pt(0, 0)
+}
+
+fn test_point_mod_maps_any_point_into_the_rectangle() {
+	points := [pt(0, 0), pt(-1, -1), pt(11, 13), pt(12, 14), pt(-7, 9), pt(100, -100), geom_rect.min,
+		geom_rect.max]
+	for p in points {
+		q := p.mod(geom_rect)
+		assert q.in_rect(geom_rect)
+		// mod wraps by the rectangle size, so the result only depends on the
+		// offset from the minimum corner.
+		assert p.mod(geom_rect).eq(q)
+	}
+	assert pt(3, 5).mod(geom_rect) == pt(3, 5)
+	// The max corner is outside the half-open rectangle, so it wraps to min.
+	assert pt(11, 13).mod(geom_rect) == pt(3, 5)
+	assert pt(-1, -1).mod(geom_rect) == pt(7, 7)
+}
+
+fn test_rectangle_str_and_size() {
+	assert geom_rect.str() == '(3,5)-(11,13)'
+	assert geom_rect.size() == pt(8, 8)
+	assert rect(0, 0, 5, 7).size() == pt(5, 7)
+	assert Rectangle{}.str() == '(0,0)-(0,0)'
+	assert Rectangle{}.size() == pt(0, 0)
+	assert Rectangle{}.dx() == 0
+	assert Rectangle{}.dy() == 0
+	assert geom_rect.add(pt(1, 1)) == rect(4, 6, 12, 14)
+	assert geom_rect.sub(pt(1, 1)) == rect(2, 4, 10, 12)
+	assert geom_rect.add(pt(0, 0)) == geom_rect
+}
+
+fn test_rectangle_canon_orders_min_before_max() {
+	assert geom_rect.canon() == geom_rect
+	assert Rectangle{}.canon() == Rectangle{}
+	swapped := Rectangle{
+		min: pt(5, 5)
+		max: pt(1, 1)
+	}
+	assert swapped.canon() == rect(1, 1, 5, 5)
+	assert !swapped.canon().empty()
+	both := Rectangle{
+		min: pt(9, 2)
+		max: pt(4, 8)
+	}
+	assert both.canon() == rect(4, 2, 9, 8)
+	assert both.canon().dx() == 5
+	assert both.canon().dy() == 6
+}
+
+fn test_rectangle_inset_grows_and_collapses() {
+	assert geom_rect.inset(0) == geom_rect
+	assert geom_rect.inset(2) == rect(5, 7, 9, 11)
+	assert geom_rect.inset(-2) == rect(1, 3, 13, 15)
+
+	// Inset past half the width collapses the axis onto its midpoint.
+	collapsed := geom_rect.inset(100)
+	assert collapsed.dx() == 0
+	assert collapsed.dy() == 0
+	assert collapsed.min == pt(7, 9)
+	assert collapsed.max == pt(7, 9)
+
+	// An inset rectangle of a non-empty rectangle stays inside it.
+	assert geom_rect.inset(3).inside(geom_rect)
+	// ... and a negative inset contains it.
+	assert geom_rect.inside(geom_rect.inset(-3))
+}
+
+fn test_rectangle_inset_collapses_one_axis_at_a_time() {
+	wide := rect(0, 0, 10, 2)
+	// 2n == dy exactly, so the height collapses while the width survives.
+	inset := wide.inset(1)
+	assert inset.dx() == 8
+	assert inset.dy() == 0
+	assert inset.min.y == 1
+	assert inset.max.y == 1
+
+	tall := rect(0, 0, 2, 10)
+	inset_tall := tall.inset(1)
+	assert inset_tall.dx() == 0
+	assert inset_tall.dy() == 8
+}
+
+fn test_rectangle_is_itself_an_image() {
+	assert geom_rect.bounds() == geom_rect
+	assert geom_rect.color_model() == color.alpha16_model
+	assert geom_rect.at(3, 5) == color.opaque
+	assert geom_rect.at(10, 12) == color.opaque
+	assert geom_rect.at(2, 5) == color.transparent
+	assert geom_rect.at(11, 13) == color.transparent
+	assert geom_rect.at(-1, -1) == color.transparent
+
+	assert geom_rect.rgba64_at(3, 5) == color.RGBA64{
+		r: 0xffff
+		g: 0xffff
+		b: 0xffff
+		a: 0xffff
+	}
+	assert geom_rect.rgba64_at(11, 13) == color.RGBA64{}
+	assert geom_rect.rgba64_at(-1, -1) == color.RGBA64{}
+}
+
+fn test_empty_rectangle_relations() {
+	assert Rectangle{}.inside(geom_rect)
+	assert geom_rect.inside(geom_rect)
+	assert !geom_rect.inside(Rectangle{})
+	assert !Rectangle{}.overlaps(geom_rect)
+	assert !geom_rect.overlaps(Rectangle{})
+	// Sharing only an edge is not an overlap.
+	assert !geom_rect.overlaps(rect(11, 5, 14, 13))
+	assert !geom_rect.overlaps(rect(0, 0, 3, 13))
+	assert geom_rect.overlaps(rect(10, 12, 20, 20))
+	assert !geom_rect.overlaps(geom_rect.add(pt(100, 0)))
+	// Equality treats every empty rectangle as equal to every other.
+	assert Rectangle{
+		min: pt(1, 1)
+		max: pt(1, 1)
+	}.eq(Rectangle{
+		min: pt(9, 9)
+		max: pt(8, 8)
+	})
+	assert !Rectangle{
+		min: pt(1, 1)
+		max: pt(1, 1)
+	}.eq(geom_rect)
+}
+
+fn test_rectangle_self_operations_are_the_identity() {
+	assert geom_rect.intersect(geom_rect) == geom_rect
+	assert geom_rect.union(geom_rect) == geom_rect
+	assert geom_rect.intersect(geom_rect.add(pt(100, 0))) == Rectangle{}
+	assert geom_rect.union(rect(0, 0, 1, 1)) == rect(0, 0, 11, 13)
+	assert Rectangle{}.union(geom_rect) == geom_rect
+	assert geom_rect.union(Rectangle{}) == geom_rect
+	assert Rectangle{}.intersect(geom_rect) == Rectangle{}
+}
+
+fn test_point_in_rect_half_open_on_both_axes() {
+	assert pt(3, 5).in_rect(geom_rect)
+	assert pt(10, 12).in_rect(geom_rect)
+	assert !pt(11, 12).in_rect(geom_rect)
+	assert !pt(10, 13).in_rect(geom_rect)
+	assert !pt(2, 5).in_rect(geom_rect)
+	assert !pt(3, 4).in_rect(geom_rect)
+	assert !pt(3, 5).in_rect(Rectangle{})
 }
