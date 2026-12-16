@@ -55,7 +55,7 @@ const cached_runtime_function_names = ['__as_cast', '__malloc', '__new_array', '
 	'repeat_string', 'string_plus_many', 'sum64', 'tos', 'tos2', 'tos3', 'tos4', 'tos5', 'v_arena_push',
 	'v_arena_scope_enter', 'v_fixed_index', 'v_fixed_index_i64', 'v_fixed_index_u64', 'v_gettid',
 	'v_realloc', 'vcalloc', 'vcalloc_noscan', 'vgc_scan_range', 'vmemcmp', 'vmemcpy', 'vmemmove',
-	'vmemset']
+	'vmemset', 'vrace_read', 'vrace_readrange', 'vrace_thread_exit', 'vrace_write', 'vrace_writerange']
 
 // cached_module_function_names are the plain functions of the other modules of
 // vlib that a stage of the compiler spells in a string literal, with the name of

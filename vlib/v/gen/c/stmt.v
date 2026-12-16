@@ -3273,6 +3273,10 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				if g.gen_autofree_discarded_owned_call(child_id, child) {
 					return
 				}
+				if g.vrace && child.kind == .postfix && child.op in [.inc, .dec]
+					&& child.children_count > 0 {
+					g.gen_vrace_write(g.a.child(&child, 0))
+				}
 				g.gen_expr(child_id)
 				g.writeln(';')
 			}
@@ -10292,6 +10296,11 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 		if node.op == .assign {
 			g.track_ierror_stack_pointer_alias_assign(lhs, rhs_for_alias)
 			g.track_local_pointer_alias_assign(lhs, rhs_id)
+		}
+		if g.vrace && node.op in [.assign, .plus_assign, .minus_assign, .mul_assign, .div_assign,
+			.mod_assign, .amp_assign, .pipe_assign, .xor_assign, .left_shift_assign,
+			.right_shift_assign, .right_shift_unsigned_assign, .power_assign] {
+			g.gen_vrace_write(lhs_id)
 		}
 		if lhs.kind == .ident && lhs.value == '_' {
 			if !g.gen_race_blank_read(rhs_id) {
