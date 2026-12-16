@@ -241,7 +241,6 @@ vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v
 vlib/json2/tests/scanner_and_decoder_test.v
 vlib/json2/tests/standard_values_and_maps_test.v
 vlib/log/default_test.v
-vlib/log/file_log_and_structured_test.v
 vlib/log/log_test.v
 vlib/maps/maps_test.v
 vlib/math/big/array_ops_test.v
@@ -340,8 +339,7 @@ vlib/picoev/picoev_test.v
 vlib/picohttpparser/request_and_response_test.v
 vlib/pool/connection_test.v
 vlib/rand/cuid2/cuid2_test.v
-vlib/rand/dist_test.v
-vlib/rand/identifiers_and_error_paths_test.v
+vlib/rand/distributions_and_identifiers_test.v
 vlib/rand/mt19937/mt19937_test.v
 vlib/rand/musl/musl_rng_test.v
 vlib/rand/pcg32/pcg32_test.v
