@@ -18,7 +18,7 @@ cmd/tools/vcover/testdata/simple/t2_test.v
 cmd/tools/vcreate/vcreate_init_test.v
 cmd/tools/vdoc/document/doc_private_fn_test.v
 cmd/tools/vdoc/document/doc_test.v
-cmd/tools/vdoc/document/get_parent_mod_issue_14224_test.v
+cmd/tools/vdoc/document/platforms_and_module_paths_test.v
 cmd/tools/vdoc/vdoc_file_test.v
 cmd/tools/vdoc/vdoc_run_examples_test.v
 cmd/tools/vdoc/vdoc_test.v
