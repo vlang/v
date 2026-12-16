@@ -706,9 +706,9 @@ fn test_cshake_with_empty_name_and_customization_is_shake() {
 }
 
 fn test_output_lengths() {
-	data := 'the quick brown fox'.bytes()
-	customization := 'application'.bytes()
-	key := 'key material'.bytes()
+	data := fixture_bytes('the quick brown fox')
+	customization := fixture_bytes('application')
+	key := fixture_bytes('key material')
 	full128 := cshake128(data, customization, 200)!
 	full256 := cshake256(data, customization, 200)!
 	for output_len in [0, 1, 32, 200] {
@@ -755,7 +755,7 @@ fn test_invalid_output_lengths() {
 
 fn test_cshake_padding_digest() {
 	mut d := new_digest(xof_rate_128, 32, padding: .cshake)!
-	d.write('abc'.bytes())!
+	d.write(fixture_bytes('abc'))!
 	assert d.checksum().len == 32
 
 	if _ := new_digest(rate_512, 32, padding: .cshake) {
@@ -778,7 +778,7 @@ fn test_sp800_185_encodings() {
 	assert right_encode(255) == [u8(0xFF), 0x01]
 	assert right_encode(256) == [u8(0x01), 0x00, 0x02]
 
-	assert encode_string('abc'.bytes()) == [u8(0x01), 0x18, 0x61, 0x62, 0x63]
+	assert encode_string(fixture_bytes('abc')) == [u8(0x01), 0x18, 0x61, 0x62, 0x63]
 	assert bytepad([u8(0x01), 0x02, 0x03], 8) == [u8(0x01), 0x08, 0x01, 0x02, 0x03, 0x00, 0x00,
 		0x00]
 }

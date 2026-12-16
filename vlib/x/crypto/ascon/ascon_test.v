@@ -719,15 +719,15 @@ fn test_xof_output_is_prefix_extendable() {
 // customization string length is absorbed first, so the two initial states
 // differ even with nothing to absorb.
 fn test_cxof128_empty_customization_is_not_xof128() {
-	msg := 'same message'.bytes()
+	msg := fixture_bytes('same message')
 
 	x := xof128(msg, default_xof_size)!
 	c := cxof128(msg, default_xof_size, []u8{})!
 	assert c != x
 
 	// Two customization strings of the same length but different content differ.
-	assert cxof128(msg, default_xof_size, 'a'.bytes())! != cxof128(msg,
-		default_xof_size, 'b'.bytes())!
+	assert cxof128(msg, default_xof_size, fixture_bytes('a'))! != cxof128(msg,
+		default_xof_size, fixture_bytes('b'))!
 }
 
 fn test_ascon_hash256_streaming_matches_one_shot() {

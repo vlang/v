@@ -505,11 +505,12 @@ fn test_new_hmac_reset() {
 }
 
 fn test_new_hmac_sum_into_a_longer_buffer() {
-	mut mac := new_hmac(sha512.new384, fixture_bytes('key'))
-	mac.write(fixture_bytes('data'))!
+	key := fixture_bytes('key')
+	msg := fixture_bytes('data')
+	mut mac := new_hmac(sha512.new384, key)
+	mac.write(msg)!
 	mut out := []u8{len: sha512.size384 + 3, init: 0xaa}
 	mac.sum_into(mut out)
-	assert out[..sha512.size384] == new('key'.bytes(), 'data'.bytes(), sha512.sum384,
-		sha512.block_size)
+	assert out[..sha512.size384] == new(key, msg, sha512.sum384, sha512.block_size)
 	assert out[sha512.size384..] == [u8(0xaa), 0xaa, 0xaa]
 }
