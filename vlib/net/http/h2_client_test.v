@@ -467,7 +467,7 @@ fn test_server_h2c_does_not_break_http1() {
 	conn.set_read_timeout(5 * time.second)
 	conn.set_write_timeout(5 * time.second)
 
-	conn.write('GET /plain HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'.bytes())!
+	conn.write_string('GET /plain HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n')!
 	mut resp := []u8{}
 	mut tmp := []u8{len: 4096}
 	for {
@@ -791,7 +791,7 @@ fn test_h2_conn_post_body() {
 	// END_STREAM, after a HEADERS frame that did not end the stream.
 	mut pos := h2_client_preface.len
 	mut saw_headers_open := false
-	mut data_payload := []u8{}
+	mut data_payload := []u8{cap: 'payload-data'.len}
 	mut data_end := false
 	for pos < t.outbound.len {
 		frame, n := h2_read_frame(t.outbound[pos..])!
@@ -951,7 +951,7 @@ fn test_h2_conn_splits_large_request_headers() {
 	mut pos := h2_client_preface.len
 	mut headers_open := false
 	mut continuation_end := false
-	mut block := []u8{}
+	mut block := []u8{cap: t.outbound.len}
 	for pos < t.outbound.len {
 		frame, n := h2_read_frame(t.outbound[pos..])!
 		pos += n
@@ -986,7 +986,7 @@ fn test_h2_conn_large_body_flow_control() {
 	// Body larger than the initial 64 KiB window: the client sends up to the
 	// window, waits, then resumes once the peer grows both the connection and
 	// stream windows.
-	body := 'a'.repeat(1_000).bytes().repeat(70)
+	body := []u8{len: 70_000, init: `a`}
 	mut inbound := []u8{cap: 64}
 	inbound << h2c_empty_settings
 	inbound << H2Frame(H2WindowUpdateFrame{
@@ -1846,7 +1846,7 @@ fn test_settings_on_nonzero_stream_rejected() {
 
 fn test_read_consecutive_frames() {
 	data := 'one'.bytes()
-	mut buf := []u8{}
+	mut buf := []u8{cap: 3 * h2_frame_header_len + data.len + 8}
 	buf << H2Frame(H2SettingsFrame{}).encode()
 	buf << H2Frame(H2DataFrame{
 		stream_id: 1
@@ -1877,12 +1877,19 @@ fn test_read_consecutive_frames() {
 
 // hexb parses a hex string (spaces allowed) into bytes.
 fn hexb(s string) []u8 {
-	clean := s.replace(' ', '').replace('\n', '')
-	mut out := []u8{cap: clean.len / 2}
-	for i := 0; i + 1 < clean.len; i += 2 {
-		hi := hex_nibble(clean[i])
-		lo := hex_nibble(clean[i + 1])
-		out << u8((hi << 4) | lo)
+	mut out := []u8{cap: s.len / 2}
+	mut hi := u8(0)
+	mut have_hi := false
+	for c in s {
+		if c == ` ` || c == `\n` {
+			continue
+		}
+		if have_hi {
+			out << (hi << 4) | hex_nibble(c)
+		} else {
+			hi = hex_nibble(c)
+		}
+		have_hi = !have_hi
 	}
 	return out
 }
@@ -1908,7 +1915,7 @@ fn assert_fields(got []H2HeaderField, want [][]string) {
 
 fn test_hpack_integer_examples() {
 	// C.1.1: encode 10 with a 5-bit prefix -> single byte 0x0a.
-	mut b := []u8{}
+	mut b := []u8{cap: 3}
 	h2_hpack_write_int(mut b, 10, 5, 0)
 	assert b == [u8(0x0a)]
 	mut r := H2HpackReader{
@@ -1917,7 +1924,7 @@ fn test_hpack_integer_examples() {
 	assert r.read_int(5)! == 10
 
 	// C.1.2: encode 1337 with a 5-bit prefix -> 0x1f 0x9a 0x0a.
-	b = []u8{}
+	b.clear()
 	h2_hpack_write_int(mut b, 1337, 5, 0)
 	assert b == [u8(0x1f), 0x9a, 0x0a]
 	r = H2HpackReader{
@@ -1926,7 +1933,7 @@ fn test_hpack_integer_examples() {
 	assert r.read_int(5)! == 1337
 
 	// C.1.3: encode 42 with an 8-bit prefix -> single byte 0x2a.
-	b = []u8{}
+	b.clear()
 	h2_hpack_write_int(mut b, 42, 8, 0)
 	assert b == [u8(0x2a)]
 	r = H2HpackReader{
@@ -2195,7 +2202,7 @@ fn test_hpack_rejects_truncating_size_update() {
 	mut d := H2HpackDecoder{}
 	// A size update of 2^63 narrows to 0 as a 32-bit int and to a negative
 	// 64-bit int, so it must be checked against the limit before narrowing.
-	mut block := []u8{}
+	mut block := []u8{cap: 10}
 	h2_hpack_write_int(mut block, u64(1) << 63, 5, 0x20)
 	d.decode(block) or {
 		assert d.dyn_table.max_size == h2_hpack_default_table_size
@@ -2210,7 +2217,7 @@ fn test_hpack_rejects_truncating_index() {
 	_ := d.decode(hexb('400a 6375 7374 6f6d 2d6b 6579 0d63 7573 746f 6d2d 6865 6164 6572'))!
 	// Indexed representation with idx = 2^32 + 62: it truncates to 62 (a valid
 	// dynamic index) when narrowed to a 32-bit int, but must be rejected.
-	mut block := []u8{}
+	mut block := []u8{cap: 6}
 	h2_hpack_write_int(mut block, u64(0x1_0000_0000) + 62, 7, 0x80)
 	d.decode(block) or { return }
 	assert false, 'expected out-of-range error for truncating index'
@@ -2218,7 +2225,7 @@ fn test_hpack_rejects_truncating_index() {
 
 fn test_hpack_rejects_truncating_string_length() {
 	mut d := H2HpackDecoder{}
-	mut block := []u8{}
+	mut block := []u8{cap: 8}
 	block << 0x00 // literal without indexing, name index 0
 	block << 0x00 // empty name (H=0, length 0)
 	// Value string length = 2^32 + 5, which truncates to 5 in a 32-bit int.
