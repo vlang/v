@@ -128,6 +128,28 @@ pn.decrement_value(4)
 println(pn.value()) // 6
 ```
 
+#### DeltaPNCounter (Delta-state Positive-Negative Counter)
+A delta-state counter that supports both increments and decrements by pairing
+positive and negative grow-only maps. `take_delta` returns pending
+`(positive, negative)` maps of absolute per-replica counters, so replicas can
+synchronize only changes. `merge_delta` applies such deltas idempotently, and
+full `merge` combines states. Remote changes absorbed through either merge method
+are also buffered for forwarding.
+
+```v nofmt
+import datatypes.crdt
+
+mut pn1 := crdt.new_delta_pncounter_with_id('node_a')
+mut pn2 := crdt.new_delta_pncounter_with_id('node_b')
+
+pn1.increment_value(5)
+pn1.decrement_value(2)
+positive, negative := pn1.take_delta()
+pn2.merge_delta(positive, negative)
+
+println(pn2.value()) // 3
+```
+
 ### Sets
 
 #### GSet[T] (Grow-only Set)
