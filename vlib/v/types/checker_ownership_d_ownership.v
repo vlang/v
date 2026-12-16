@@ -370,6 +370,9 @@ mut:
 	// prescan_map_returns tracks the returns of the -autofree map function being prescanned.
 	prescan_map_returns OwnershipPrescanMapReturns
 	prescan_map_locals  []string // map locals returned by the function being prescanned
+	// prescan_return_expr marks return expressions whose clone results count as owned
+	// under -ownership, without changing parameter ownership inference.
+	prescan_return_expr bool
 	// projection_escape_fn and projection_escapes cache ownership_scan_projection_escapes
 	// for the function being checked.
 	projection_escape_fn int = -1
@@ -5486,7 +5489,11 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.Nod
 				for pname in param_names {
 					return_owned_locals.delete(pname)
 				}
-				tc.ownership_prescan_expr_for_owned_calls(expr_id, mut return_owned_locals, mut return_local_types)
+				saved_prescan_return := tc.ownership_state().prescan_return_expr
+				tc.ownership_state().prescan_return_expr = true
+				owned := tc.ownership_prescan_expr_for_owned_calls(expr_id, mut return_owned_locals, mut return_local_types)
+				tc.ownership_state().prescan_return_expr = saved_prescan_return
+				owned
 			}
 			if tc.ownership_expr_is_to_owned_call(expr_id)
 				|| tc.ownership_expr_is_ownership_call(expr_id) || expr_owned
@@ -7734,9 +7741,9 @@ fn (mut tc TypeChecker) ownership_prescan_expr_is_owned_clone_call(id flat.NodeI
 	// declared clone methods through the prescan's local types instead of relying
 	// on a scope-dependent call type. Raw collection methods need their semantic
 	// receiver type, since their declarations return the untyped array/map header.
-	// Only autofree releases the storage these clones own; `-ownership` keeps the
-	// summaries it collected before.
-	if tc.autofree_mode {
+	// Under `-ownership`, recognize clones for return summaries without changing
+	// what a parameter receives (#33794).
+	if tc.autofree_mode || tc.ownership_state().prescan_return_expr {
 		if info := tc.ownership_prescan_call_info(tc.a.nodes[int(call_id)], local_types) {
 			if info.name !in ['array.clone', 'map.clone'] {
 				return tc.ownership_type_requires_destruction(info.return_type)
