@@ -95,6 +95,13 @@ fn main() {
 }
 ```
 
+## Reading HTTP/1 requests
+
+In `viltrum.http1`, `parse_head_fast` reads the first request head and returns its end offset.
+An error with code `-1` means the buffer needs more bytes. For an entire message, `frame_fast`
+returns the message length or `-1` while waiting for more bytes. Keep the same `Frame` and `Head`
+across reads of a message. Reset the frame before reading the next message.
+
 ## Documentation
 
 The guides (routing, middleware, streaming, WebSocket, TLS, HTTP/2 and HTTP/3, static files,

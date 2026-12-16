@@ -58,6 +58,7 @@ pub mut:
 	continue_sent   bool
 }
 
+// reset clears the framing state before the next message.
 pub fn (mut f Frame) reset() {
 	f.scanned = 0
 	f.head_end = 0
@@ -307,6 +308,9 @@ fn parse_content_length(b []u8) ?i64 {
 	return n
 }
 
+// frame_fast returns the message length, or -1 if more bytes are needed.
+// It fills h when the head first becomes complete. Keep h and f together
+// across partial reads and call f.reset() between messages.
 pub fn frame_fast(buf []u8, mut f Frame, mut h Head, lim Limits) !int {
 	if f.head_end == 0 {
 		head_end := parse_head_fast(buf, mut h) or {

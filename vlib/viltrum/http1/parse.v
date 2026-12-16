@@ -5,25 +5,6 @@ module http1
 // must never disagree about a request (smuggling), so ambiguity is refused.
 import math.bits
 
-$if amd64 && !tinyc {
-	#flag -msse2
-	#include <emmintrin.h>
-
-	@[typedef]
-	struct C.__m128i {}
-
-	fn C._mm_loadu_si128(p &u8) C.__m128i
-	fn C._mm_set1_epi8(b i8) C.__m128i
-	fn C._mm_setzero_si128() C.__m128i
-	fn C._mm_and_si128(a C.__m128i, b C.__m128i) C.__m128i
-	fn C._mm_andnot_si128(a C.__m128i, b C.__m128i) C.__m128i
-	fn C._mm_or_si128(a C.__m128i, b C.__m128i) C.__m128i
-	fn C._mm_cmpeq_epi8(a C.__m128i, b C.__m128i) C.__m128i
-	fn C._mm_cmpgt_epi8(a C.__m128i, b C.__m128i) C.__m128i
-	fn C._mm_cmplt_epi8(a C.__m128i, b C.__m128i) C.__m128i
-	fn C._mm_movemask_epi8(a C.__m128i) int
-}
-
 const byte_ones = u64(0x0101010101010101)
 const byte_highs = u64(0x8080808080808080)
 const lower_mask64 = u64(0x2020202020202020)
@@ -32,12 +13,20 @@ const lower_mask32 = u32(0x20202020)
 // load8 reads the 8 bytes at p (any alignment) as a word whose lowest byte is p[0].
 @[inline; unsafe]
 fn load8(p &u8) u64 {
-	return unsafe { *(&u64(p)) }
+	w := load64(p)
+	$if big_endian {
+		return bits.reverse_bytes_64(w)
+	}
+	return w
 }
 
 @[inline; unsafe]
 fn load4(p &u8) u32 {
-	return unsafe { *(&u32(p)) }
+	w := load32(p)
+	$if big_endian {
+		return bits.reverse_bytes_32(w)
+	}
+	return w
 }
 
 // zero8 sets the high bit of each zero byte of w. Only the lowest mark is exact (a
@@ -59,24 +48,14 @@ fn stop_mask8(w u64) u64 {
 	return ((~(x + u64(0x6060606060606060))) | (x + byte_ones)) & ~w & byte_highs
 }
 
-// value_end, SWAR only. No SSE setup per call. For wrk values 5-15 bytes
-// this is 1-2 loads, 2-3 ALU ops.
+// value_end scans 16 bytes with SSE2 where available, then eight bytes and the tail.
 @[direct_array_access]
 fn value_end(buf []u8, from int, limit int) int {
 	mut i := from
 	$if amd64 && !tinyc {
-		v_1f := C._mm_set1_epi8(0x1f)
-		v_7f := C._mm_set1_epi8(0x7f)
-		v_zero := C._mm_setzero_si128()
 		for i + 16 <= limit {
-			v := unsafe { C._mm_loadu_si128(&buf[i]) }
-			low := C._mm_and_si128(v, v_7f)
-			high_mask := C._mm_cmplt_epi8(v, v_zero)
-			is_low := C._mm_cmpgt_epi8(v_1f, low)
-			is_7f := C._mm_cmpeq_epi8(low, v_7f)
-			stop_raw := C._mm_or_si128(is_low, is_7f)
-			stop := C._mm_andnot_si128(high_mask, stop_raw)
-			mask := C._mm_movemask_epi8(stop)
+			// The loop bound guarantees a full unaligned SIMD load.
+			mask := unsafe { value_stop_mask16(&buf[i]) }
 			if mask == 0 {
 				i += 16
 				continue
@@ -407,20 +386,9 @@ fn parse_request_line(buf []u8, limit int, mut h Head) !int {
 	for k < limit {
 		mut sse2_handled := false
 		$if amd64 && !tinyc {
-			v_21 := C._mm_set1_epi8(0x21)
-			v_7f := C._mm_set1_epi8(0x7f)
-			v_qm := C._mm_set1_epi8(0x3f)
-			v_zero := C._mm_setzero_si128()
 			if k + 16 <= limit {
-				v := unsafe { C._mm_loadu_si128(&buf[k]) }
-				low := C._mm_and_si128(v, v_7f)
-				high_mask := C._mm_cmplt_epi8(v, v_zero)
-				is_le_20 := C._mm_cmpgt_epi8(v_21, low)
-				is_7f := C._mm_cmpeq_epi8(low, v_7f)
-				is_qm := C._mm_cmpeq_epi8(low, v_qm)
-				stop_raw := C._mm_or_si128(C._mm_or_si128(is_le_20, is_7f), is_qm)
-				stop := C._mm_or_si128(stop_raw, high_mask)
-				mask := C._mm_movemask_epi8(stop)
+				// The limit guarantees a full unaligned SIMD load.
+				mask := unsafe { request_stop_mask16(&buf[k]) }
 				if mask == 0 {
 					k += 16
 					continue
@@ -704,6 +672,8 @@ fn eq_ci_span(buf []u8, a Span, b string) bool {
 	return true
 }
 
+// parse_head_fast indexes the first request head in buf and returns its end offset.
+// An incomplete head returns an error with code -1.
 @[direct_array_access]
 pub fn parse_head_fast(buf []u8, mut h Head) !int {
 	h.nfields = 0

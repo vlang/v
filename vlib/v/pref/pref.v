@@ -57,32 +57,33 @@ pub mut:
 	// error_c_std_downgrade promotes per-compiler standard downgrades to errors.
 	error_c_std_downgrade bool
 	// no_std suppresses V's language-standard switch for C and C++ units.
-	no_std bool
-	// c99 is a deprecated compatibility mirror; c_std and c_extensions own selection.
-	c99                   bool
+	no_std                bool
 	force_bounds_checking bool
-	check_overflow        bool // require panic-on-overflow semantics for integer arithmetic
-	enable_globals        bool
-	vroot                 string = detect_vroot()
-	vexe                  string = detect_vexe()
-	vhash                 string
-	vcurrent_hash         string
-	selfhost              bool
-	building_v            bool // compiling the V compiler itself: no generics, skip monomorphization
-	is_prod               bool
-	warn_about_allocs     bool
-	is_debug              bool
-	is_test               bool // at least one compatible user test file is being compiled
-	is_fmt                bool // preserve source-only syntax needed by the V formatter
-	meta_limit            u64 = 1_000_000 // maximum interpreter steps per compile-time expression
-	migrate_json2         bool // rewrite supported legacy json calls while formatting
-	is_livemain           bool
-	is_liveshared         bool
-	is_shared             bool
-	subsystem             Subsystem
-	no_builtin            bool
-	no_preludes           bool
-	module_search_paths   []string
+	// checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
+	// `[direct_array_access]` functions, for auditing and hardening builds.
+	checked_unsafe      bool
+	check_overflow      bool // require panic-on-overflow semantics for integer arithmetic
+	enable_globals      bool
+	vroot               string = detect_vroot()
+	vexe                string = detect_vexe()
+	vhash               string
+	vcurrent_hash       string
+	selfhost            bool
+	building_v          bool // compiling the V compiler itself: no generics, skip monomorphization
+	is_prod             bool
+	warn_about_allocs   bool
+	is_debug            bool
+	is_test             bool // at least one compatible user test file is being compiled
+	is_fmt              bool // preserve source-only syntax needed by the V formatter
+	meta_limit          u64 = 1_000_000 // maximum interpreter steps per compile-time expression
+	migrate_json2       bool // rewrite supported legacy json calls while formatting
+	is_livemain         bool
+	is_liveshared       bool
+	is_shared           bool
+	subsystem           Subsystem
+	no_builtin          bool
+	no_preludes         bool
+	module_search_paths []string
 	// module_resolution_root is the directory that owns the entry sources. It
 	// distinguishes a project's retired `modules/` lookup level from a project
 	// whose own root happens to carry that name.
@@ -720,6 +721,71 @@ fn module_path_from_search_root(mod string, mod_path string, search_root string)
 	path := os.join_path_single(search_root, mod_path)
 	if dir_is_module(path) {
 		return path
+	}
+	// A `base_url` manifest moves the module's sources (submodules included)
+	// under its source folder, so `foo.bar` lives at `foo/src/bar`.
+	redirected := base_url_redirected_module_candidate(search_root, mod)
+	if redirected != '' {
+		if dir_is_module(redirected) {
+			return redirected
+		}
+	}
+	return none
+}
+
+// base_url_redirected_module_candidate maps `mod` to the directory its submodule
+// would live in when the top-level module below `search_root` redirects its
+// sources with `base_url` in its `v.mod`. It returns '' when no manifest below
+// `search_root` owns a prefix of `mod`. The longest prefix wins, so a dotted
+// manifest name resolves before a shorter one.
+pub fn base_url_redirected_module_candidate(search_root string, mod string) string {
+	if !mod.contains('.') {
+		return ''
+	}
+	parts := mod.split('.')
+	for prefix_len := parts.len - 1; prefix_len >= 1; prefix_len-- {
+		top_dir := os.join_path_single(search_root, parts[..prefix_len].join(os.path_separator))
+		candidate := base_url_submodule_candidate(top_dir, mod)
+		if candidate != '' {
+			if os.is_dir(candidate) {
+				return candidate
+			}
+		}
+	}
+	return ''
+}
+
+// base_url_submodule_candidate maps `mod` into the `base_url` source folder of
+// the module in `top_dir`. It returns '' when `top_dir` holds no `v.mod` with a
+// `base_url` that owns a prefix of `mod`.
+pub fn base_url_submodule_candidate(top_dir string, mod string) string {
+	if !mod.contains('.') {
+		return ''
+	}
+	vmod_path := os.join_path_single(top_dir, 'v.mod')
+	if !os.is_file(vmod_path) {
+		return ''
+	}
+	manifest := vmod.from_file(vmod_path) or { return '' }
+	if manifest.base_url == '' || manifest.name == '' {
+		return ''
+	}
+	tail := mod_tail_after_manifest_name(mod, manifest.name) or { return '' }
+	if tail == '' {
+		return ''
+	}
+	return os.join_path_single(manifest.source_root(top_dir), tail.replace('.', os.path_separator))
+}
+
+// mod_tail_after_manifest_name strips the owning manifest name from `mod`:
+// `foo.bar` under manifest `foo` leaves `bar`. Anything else is not owned by
+// that manifest.
+fn mod_tail_after_manifest_name(mod string, manifest_name string) ?string {
+	if mod == manifest_name {
+		return ''
+	}
+	if mod.starts_with(manifest_name + '.') {
+		return mod[manifest_name.len + 1..]
 	}
 	return none
 }

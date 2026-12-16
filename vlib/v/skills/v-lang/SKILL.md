@@ -42,6 +42,8 @@ v-tools).
 | Mutate the receiver | `fn (mut t T)` | `fn (mut t &T)` (rejected) |
 | Select or repeat code at compile time | `$if`, `$for` | a runtime `if` |
 | Execute a V function at compile time | `$comptime(expression)` | an ordinary call |
+| State what a caller must supply | `requires` | a comment |
+| State what a function promises | `ensures` over `result` | a comment |
 
 ## `?T` is not `!T`
 
@@ -115,6 +117,11 @@ fn main() {
 Variants are shared: `type Job = Status | string` is a sum type, and a `match`
 over it must handle both sides. See `references/SUMTYPES.md`.
 
+A public enum or sum type marked `@[non_exhaustive]` opts into an open contract:
+code in other modules must add an `else` branch even when it lists every current
+variant, so the defining module can add one later without breaking them. Inside
+the defining module, matching stays exhaustive without a fallback.
+
 ## mut is not optional
 
 Function arguments are immutable. A receiver is immutable unless it is declared
@@ -161,6 +168,44 @@ fn main() {
 	_ = maps.flat_map(values, fn (key string, value int) int {
 		return value
 	})
+}
+```
+
+## Required fields in generic literals
+
+A generic struct literal must satisfy the required fields of the concrete struct type.
+Code that intentionally needs a default value before populating those fields can use `$zero(T)`.
+
+```v failcompile
+struct Config {
+	name string @[required]
+}
+
+fn make_default[T]() T {
+	return T{}
+}
+
+fn main() {
+	_ = make_default[Config]()
+}
+```
+
+For a struct type, `?T{}` is `none`. Return `$zero(T)` as `?T` to create a present
+option containing the default value, including declared field defaults.
+`generic_optional_default_test.v` checks this example.
+
+```v ignore
+struct Config {
+	count int = 42
+}
+
+fn present_default[T]() ?T {
+	return $zero(T)
+}
+
+fn main() {
+	value := present_default[Config]() or { panic('missing value') }
+	assert value.count == 42
 }
 ```
 
@@ -273,6 +318,33 @@ Follow the diagnostic's `-d custom_flag` or `$if custom_flag ?` suggestion. Use 
 form's `$else` branch for behavior enabled by default. `custom_flag_diagnostic_test.v`
 checks the diagnostic and both flag states.
 `$d('name', default)` is different: it reads the value of `-d name=value`.
+
+## Contracts are checked, and can be proved
+
+`requires` and `ensures` are clauses of a function signature, not statements in
+its body. They use ordinary V Boolean expressions, and `result` exists only in
+`ensures`:
+
+```v
+fn successor(x u32) u32
+	requires
+		x < 100
+	ensures
+		result == x + 1
+{
+	return x + 1
+}
+
+fn main() {
+	assert successor(41) == 42
+}
+```
+
+A normal build checks preconditions at entry and postconditions on return;
+`-prod` erases the checks after type checking. `v verify` proves them for every
+allowed input with an SMT solver. See [v-verify](../v-verify/SKILL.md) for the
+prover and its subset: a contract the checker accepts may still be outside what
+the verifier can prove.
 
 ## Numeric conversions
 

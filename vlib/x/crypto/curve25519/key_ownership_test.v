@@ -1,0 +1,96 @@
+// Tests for who owns the key bytes: what `free` wipes, and what the constructors copy.
+module curve25519
+
+import os
+
+fn test_private_key_free_wipes_key() {
+	mut bytes := []u8{len: scalar_size, init: u8(index + 1)}
+	// unsafe: the key shares memory with `bytes`. `array.free` does not release a slice, so the
+	// wiped memory can still be read through `bytes` without reading freed memory.
+	mut key := &PrivateKey{
+		key: unsafe { bytes[..] }
+	}
+	unsafe { key.free() }
+	assert bytes.len == scalar_size
+	assert bytes.all(it == 0)
+	if _ := key.bytes() {
+		assert false, 'a freed key must not be readable'
+	}
+	// a second call does nothing, not even to memory that has been used again since
+	bytes[0] = 1
+	unsafe { key.free() }
+	assert bytes[0] == 1
+}
+
+// The test above uses a slice, which `array.free` leaves as it is, so it cannot see a wipe that
+// comes after the release. Reading released memory is not allowed, so this checks the order of
+// the two calls in the generated C instead.
+fn test_private_key_free_wipes_before_release() {
+	src := os.join_path(@DIR, 'testdata', 'private_key_free.vv')
+	// Ignore the caller's VFLAGS (for example -prod or -cc), which could change the generated C.
+	os.unsetenv('VFLAGS')
+	res := os.exec([@VEXE, '-o', '-', src])
+	assert res.exit_code == 0, res.output
+	header := 'PrivateKey__free(curve25519__PrivateKey* pv) {'
+	assert res.output.contains(header), 'PrivateKey.free is not in the generated C'
+	body := res.output.all_after(header).all_before('\n}')
+	wipe := body.index('subtle__secure_zero(&pv->key);') or { -1 }
+	release := body.index('array__free(&pv->key);') or { -1 }
+	assert wipe >= 0, body
+	assert release > wipe, body
+}
+
+fn test_public_key_new_from_bytes_copies_input() ! {
+	original := []u8{len: point_size, init: u8(index + 1)}
+	mut input := original.clone()
+	key := PublicKey.new_from_bytes(input)!
+	input[0] = 0xff
+	input[point_size - 1] = 0xff
+	assert key.bytes()! == original
+}
+
+fn test_public_key_new_from_bytes_refuses_bad_input() {
+	for bad in [[]u8{len: point_size - 1, init: 1}, []u8{len: point_size + 1, init: 1},
+		[]u8{len: point_size}] {
+		if _ := PublicKey.new_from_bytes(bad) {
+			assert false, 'accepted ${bad.len} bytes: ${bad.hex()}'
+		}
+	}
+}
+
+fn test_private_key_new_from_seed_copies_input() ! {
+	original := []u8{len: scalar_size, init: u8(index + 1)}
+	mut seed := original.clone()
+	key := PrivateKey.new_from_seed(seed)!
+	// clamping works on the copy, so the caller's seed is unchanged
+	assert seed == original
+	before := key.bytes()!
+	seed[1] = 0xff
+	assert key.bytes()! == before
+}
+
+fn test_private_key_new_from_seed_clamps() ! {
+	key := PrivateKey.new_from_seed([]u8{len: scalar_size, init: 0xff})!
+	mut expected := []u8{len: scalar_size, init: 0xff}
+	expected[0] = 248
+	expected[31] = 127
+	assert key.bytes()! == expected
+}
+
+// `array.clone` copies the whole capacity of an array, so bytes past the end of the caller's array
+// would end up in the key, where `free` does not reach them.
+fn test_constructors_copy_only_the_key_bytes() ! {
+	mut input := []u8{len: 64, init: u8(index + 1)}
+	input.trim(32)
+	assert input.cap == 64
+	assert PrivateKey.new_from_seed(input)!.key.cap == scalar_size
+	assert PublicKey.new_from_bytes(input)!.key.cap == point_size
+}
+
+fn test_private_key_new_from_seed_refuses_bad_size() {
+	for size in [scalar_size - 1, scalar_size + 1] {
+		if _ := PrivateKey.new_from_seed([]u8{len: size, init: 1}) {
+			assert false, 'accepted ${size} bytes'
+		}
+	}
+}

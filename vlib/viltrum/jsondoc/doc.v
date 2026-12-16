@@ -424,7 +424,11 @@ fn (mut d Doc) string_node() u32 {
 @[inline]
 fn special8(p &u8) u64 {
 	mut w := u64(0)
-	unsafe { C.memcpy(&w, p, 8) }
+	// Callers ensure eight readable bytes. The lowest byte must come first.
+	unsafe { vmemcpy(&w, p, 8) }
+	$if big_endian {
+		w = bits.reverse_bytes_64(w)
+	}
 	q := w ^ 0x2222222222222222
 	b := w ^ 0x5c5c5c5c5c5c5c5c
 	return ((w - 0x2020202020202020) & ~w | (q - 0x0101010101010101) & ~q | (b - 0x0101010101010101) & ~b) & 0x8080808080808080

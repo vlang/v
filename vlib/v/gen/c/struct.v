@@ -2759,7 +2759,7 @@ fn (g &FlatGen) generic_default_display_type_text(type_text string) string {
 	if specialized == type_text {
 		return type_text
 	}
-	return strip_main_module_qualifier(specialized)
+	return types.strip_main_module_qualifier(specialized)
 }
 
 // generic_default_param_type_name returns the display name (`T.name`) of the
@@ -2771,30 +2771,22 @@ fn (g &FlatGen) generic_default_param_type_name(name string) ?string {
 	}
 	for i, param in g.struct_default_generic_params {
 		if param == name {
-			return typeof_display_type_name(strip_main_module_qualifier(flat.source_type_name(g.struct_default_generic_args.ids[i])))
+			return typeof_display_type_name(types.strip_main_module_qualifier(flat.source_type_name(g.struct_default_generic_args.ids[i])))
 		}
 	}
 	return none
 }
 
-// strip_main_module_qualifier turns `main.Point` into `Point` everywhere in a
-// type text (`[]main.Point`, `map[string]main.Point`), but keeps `domain.Point`.
-fn strip_main_module_qualifier(name string) string {
-	if !name.contains('main.') {
-		return name
-	}
-	mut sb := strings.new_builder(name.len)
-	mut i := 0
-	for i < name.len {
-		if name[i] == `m` && name[i..].starts_with('main.') && (i == 0
-			|| !(name[i - 1].is_alnum() || name[i - 1] == `_` || name[i - 1] == `.`)) {
-			i += 5
-			continue
-		}
-		sb.write_u8(name[i])
-		i++
-	}
-	return sb.str()
+// resolved_struct_decl_name is the name that finds the declaration of a resolved struct type
+// in any module. A program struct has a bare name there, which a lookup in another module
+// takes for the struct of that module if it has one with the same name.
+fn (g &FlatGen) resolved_struct_decl_name(type_name_id u32) u32 {
+	if g.tc.cur_module in ['', 'main', 'builtin'] { return type_name_id }
+	shape := flat.source_type_shape(type_name_id)
+	if shape.has(.dotted) || shape.has(.bracketed) { return type_name_id }
+	decl_module := g.tc.struct_modules[type_name_id] or { return type_name_id }
+	if decl_module !in ['', 'main'] { return type_name_id }
+	return flat.source_type_composition_two(.qualified, flat.source_type_id('main'), type_name_id)
 }
 
 // gen_default_value_for_type emits default value for type output for c.
@@ -2905,8 +2897,8 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 		cpp_start := g.sb.len
 		g.write(g.default_aggregate_open(ct))
 		mut set_fields := map[string]bool{}
-		mut has_field := g.gen_struct_default_fields(clean_typ.source_type_id(), mut set_fields, false)
 		type_name_id := clean_typ.source_type_id()
+		mut has_field := g.gen_struct_default_fields(g.resolved_struct_decl_name(type_name_id), mut set_fields, false)
 		sname_id := if type_name_id in g.tc.structs {
 			type_name_id
 		} else {
@@ -3156,7 +3148,8 @@ fn (mut g FlatGen) struct_needs_default_init(type_name_id u32) bool {
 	return g.struct_needs_default_init_inner(type_name_id, mut visited)
 }
 
-fn (mut g FlatGen) struct_needs_default_init_inner(type_name_id u32, mut visited map[u32]bool) bool {
+fn (mut g FlatGen) struct_needs_default_init_inner(struct_name_id u32, mut visited map[u32]bool) bool {
+	type_name_id := g.resolved_struct_decl_name(struct_name_id)
 	if type_name_id in visited {
 		return false
 	}
@@ -3302,7 +3295,7 @@ fn (mut g FlatGen) can_use_global_brace_zero_init(typ types.Type, c_type string)
 // has_zero_sized_leading_init_slot reports whether has zero sized leading init slot applies in c.
 fn (mut g FlatGen) has_zero_sized_leading_init_slot(typ types.Type) bool {
 	clean := unalias_type(typ)
-	if clean !is types.Struct && clean !is types.ArrayFixed {
+	if clean !is types.Struct && clean !is types.ArrayFixed && clean !is types.MultiReturn {
 		return false
 	}
 	mut visited := map[u32]bool{}
@@ -3314,6 +3307,9 @@ fn (mut g FlatGen) has_zero_sized_leading_init_slot_inner(typ types.Type, mut vi
 	return match typ {
 		types.Alias {
 			g.has_zero_sized_leading_init_slot_inner(typ.base_type, mut visited)
+		}
+		types.MultiReturn {
+			typ.types.len == 0 || g.has_zero_sized_leading_init_slot_inner(typ.types[0], mut visited)
 		}
 		types.ArrayFixed {
 			if g.fixed_array_len_is_zero(typ) {
@@ -7993,8 +7989,19 @@ fn (mut g FlatGen) emit_struct(name string) {
 		if fields.len == 0 {
 			g.writeln('\tE_STRUCT_DECL;')
 		}
-		for f in fields {
-			g.write_struct_field(name, f)
+		if layout := g.tc.struct_layouts[name_id] {
+			for i, gap in layout.padding {
+				if gap > 0 {
+					g.writeln('\tunsigned char __v_padding_${i}[${gap}];')
+				}
+				if i < fields.len {
+					g.write_struct_field(name, fields[i])
+				}
+			}
+		} else {
+			for f in fields {
+				g.write_struct_field(name, f)
+			}
 		}
 		if has_align && g.ccompiler != 'msvc' {
 			g.writeln('} ${struct_decl_alignment_attr(align)};')
@@ -8244,16 +8251,16 @@ fn (mut g FlatGen) soa_field_c_type(struct_name_id u32, f types.StructField) str
 		field_type = f.typ.base_type
 	}
 	if field_type is types.Pointer {
-		if _ := fn_type_from(field_type.base_type) {
+		if fn_type := fn_type_from(field_type.base_type) {
 			c_abi_fn := g.struct_field_c_abi_fn_ptr_type(struct_name_id, f.name) or {
-				g.tc.c_type(field_type.base_type)
+				g.fn_ptr_type_key(fn_type)
 			}
 			return '${g.resolve_fn_ptr_type(c_abi_fn)}*'
 		}
 	}
 	if field_type is types.FnType {
 		c_abi_fn := g.struct_field_c_abi_fn_ptr_type(struct_name_id, f.name) or {
-			g.sum_slot_aware_field_type(field_type) or { g.tc.c_type(field_type) }
+			g.sum_slot_aware_field_type(field_type) or { g.fn_ptr_type_key(field_type) }
 		}
 		return g.resolve_fn_ptr_type(c_abi_fn)
 	}
@@ -8459,9 +8466,9 @@ fn (mut g FlatGen) write_struct_field(_struct_name string, f types.StructField) 
 	}
 	raw_field_type := field_type
 	if field_type is types.Pointer {
-		if _ := fn_type_from(field_type.base_type) {
+		if fn_type := fn_type_from(field_type.base_type) {
 			c_abi_fn := g.struct_field_c_abi_fn_ptr_type(flat.source_type_id(_struct_name), f.name) or {
-				g.tc.c_type(field_type.base_type)
+				g.fn_ptr_type_key(fn_type)
 			}
 			ct := g.resolve_fn_ptr_type(c_abi_fn)
 			g.writeln('\t${qualifier}${ct}* ${field_cn};')
@@ -8475,7 +8482,7 @@ fn (mut g FlatGen) write_struct_field(_struct_name string, f types.StructField) 
 	}
 	if field_type is types.FnType {
 		c_abi_fn := g.struct_field_c_abi_fn_ptr_type(flat.source_type_id(_struct_name), f.name) or {
-			g.sum_slot_aware_field_type(raw_field_type) or { g.tc.c_type(raw_field_type) }
+			g.sum_slot_aware_field_type(raw_field_type) or { g.fn_ptr_type_key(field_type) }
 		}
 		ct := g.resolve_fn_ptr_type(c_abi_fn)
 		g.writeln('\t${qualifier}${ct} ${field_cn};')

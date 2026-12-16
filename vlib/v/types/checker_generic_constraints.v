@@ -341,12 +341,7 @@ fn (tc &TypeChecker) generic_constraint_accepts(constraint GenericConstraint, ac
 	if actual is Unknown {
 		return true
 	}
-	for member in constraint.types {
-		if tc.constraint_family_holds(constraint, member, actual) {
-			return true
-		}
-	}
-	return false
+	return constraint.types.any(tc.constraint_family_holds(constraint, it, actual))
 }
 
 // record_generic_constraint_error reports that `actual`, the type argument of
@@ -399,18 +394,14 @@ fn (tc &TypeChecker) generic_constraints_of(decl flat.Node) map[u32]GenericConst
 			if constraints[i] == 0 {
 				continue
 			}
-			if constraint := tc.generic_constraint(decl, constraints[i]) {
-				interfaces[name] = constraint
-			}
+			constraint := tc.generic_constraint(decl, constraints[i]) or { continue }
+			interfaces[name] = constraint
 		}
 	}
 	if decl.children_count == 0 || !decl.value.contains('.') {
 		return interfaces
 	}
-	receiver := tc.a.child_node(&decl, 0)
-	if receiver.kind != .param {
-		return interfaces
-	}
+	receiver := tc.child_of_kind(&decl, 0, .param) or { return interfaces }
 	receiver_id := flat.source_type_syntax(receiver.typ).constraint_receiver_base()
 	receiver_syntax := flat.source_type_syntax(receiver_id)
 	if !flat.source_type_shape(receiver_id).has(.bracketed) || !receiver_syntax.closing_bracket() {
@@ -428,9 +419,8 @@ fn (tc &TypeChecker) generic_constraints_of(decl flat.Node) map[u32]GenericConst
 		if struct_constraints[i] == 0 || name in interfaces {
 			continue
 		}
-		if constraint := tc.generic_constraint(struct_decl, struct_constraints[i]) {
-			interfaces[name] = constraint
-		}
+		constraint := tc.generic_constraint(struct_decl, struct_constraints[i]) or { continue }
+		interfaces[name] = constraint
 	}
 	return interfaces
 }
@@ -451,11 +441,10 @@ fn (tc &TypeChecker) generic_type_decl(name_id u32) ?flat.Node {
 		name_id
 	}
 	for candidate in [qualified_id, name_id, main_base] {
-		if idx := tc.first_type_declaration_ids[candidate] {
-			node := tc.a.nodes[idx]
-			if node.kind in [.struct_decl, .interface_decl, .type_decl] {
-				return node
-			}
+		idx := tc.first_type_declaration_ids[candidate] or { continue }
+		node := tc.a.nodes[idx]
+		if node.kind in [.struct_decl, .interface_decl, .type_decl] {
+			return node
 		}
 	}
 	return none
@@ -571,10 +560,7 @@ fn (tc &TypeChecker) generic_param_binding_site(call_id flat.NodeId, call flat.N
 	mut arg_index := 1 + info.arg_offset
 	mut source_param_index := 0
 	for i in 0 .. decl.children_count {
-		param := tc.a.child_node(&decl, i)
-		if param.kind != .param {
-			continue
-		}
+		param := tc.child_of_kind(&decl, i, .param) or { continue }
 		if info.has_receiver && source_param_index == 0 {
 			source_param_index++
 			continue
@@ -621,8 +607,7 @@ fn (tc &TypeChecker) explicit_type_arg_pos(call flat.Node, k int) ?token.Pos {
 				for first < i && (source[first] == ` ` || source[first] == `\t`) {
 					first++
 				}
-				last := vls_blanks_start(source, i)
-				return token.new_span(call.pos.id, first, last)
+				return token.new_span(call.pos.id, first, vls_blanks_start(source, i))
 			}
 			if at_end {
 				return none
@@ -800,8 +785,7 @@ fn (mut tc TypeChecker) check_written_type_constraints(id flat.NodeId, text_id u
 		offset := int(syntax.written_application_offsets()[k])
 		end := offset + application_syntax.byte_len()
 		pos := if text_start := start {
-			node := tc.a.node(id)
-			token.new_span(node.pos.id, text_start + offset, text_start + end)
+			token.new_span(tc.a.node(id).pos.id, text_start + offset, text_start + end)
 		} else {
 			// Where a declaration writes its type, `keyed map[Box[int]]string`: at
 			// `Box`, not at `map`.
@@ -838,10 +822,7 @@ fn (tc &TypeChecker) written_type_start(node flat.Node, anchor flat.NodeId, type
 			if end <= 0 {
 				return none
 			}
-			mut line_start := end
-			for line_start > 0 && source[line_start - 1] != `\n` {
-				line_start--
-			}
+			line_start := source_line_start(source, end)
 			return source[line_start..end].last_index(text) or { return none } + line_start
 		}
 		.is_expr, .as_expr {
@@ -1176,8 +1157,7 @@ fn (mut tc TypeChecker) bind_constraint_walk_decl(node flat.Node, is_guard bool)
 		if lhs_ids.len == 1 {
 			rhs_type := unalias_type(tc.constraint_walk_value_type(tc.a.child(&node, 1)))
 			held := match rhs_type {
-				OptionType { rhs_type.base_type }
-				ResultType { rhs_type.base_type }
+				OptionType, ResultType { rhs_type.base_type }
 				else { rhs_type }
 			}
 			tc.bind_constraint_walk_local(lhs_ids[0], held)
@@ -1220,10 +1200,7 @@ fn (mut tc TypeChecker) bind_constraint_walk_loop(node flat.Node) {
 	mut key := Type(int_)
 	mut value := Type(u8_)
 	match container {
-		Array {
-			value = container.elem_type
-		}
-		ArrayFixed {
+		Array, ArrayFixed {
 			value = container.elem_type
 		}
 		Map {
@@ -1248,10 +1225,7 @@ fn (mut tc TypeChecker) bind_constraint_walk_loop(node flat.Node) {
 // in the body of `fn f[U Named](items []U)` is a `?U`, not the `?T` that `find`
 // declares, which would name a type parameter of the caller by chance.
 fn (mut tc TypeChecker) constraint_walk_value_type(id flat.NodeId) Type {
-	if !tc.valid_node_id(id) {
-		return tc.resolve_type(id)
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return tc.resolve_type(id) }
 	match node.kind {
 		.call {
 			if typ := tc.constraint_walk_call_type(id, *node) {
@@ -1266,12 +1240,7 @@ fn (mut tc TypeChecker) constraint_walk_value_type(id flat.NodeId) Type {
 		.or_expr {
 			// `f() or { ... }`: what the option holds.
 			if node.children_count > 0 {
-				held := unalias_type(tc.constraint_walk_value_type(tc.a.child(node, 0)))
-				return match held {
-					OptionType { *held.base_type }
-					ResultType { *held.base_type }
-					else { *held }
-				}
+				return unwrap_option_or_result(unalias_type(tc.constraint_walk_value_type(tc.a.child(node, 0))))
 			}
 		}
 		else {}
@@ -1307,17 +1276,14 @@ fn (mut tc TypeChecker) constraint_walk_interface_method_type(node flat.Node) ?T
 	if node.children_count == 0 {
 		return none
 	}
-	callee := tc.a.child_node(&node, 0)
-	if callee.kind != .selector || callee.children_count == 0 {
-		return none
-	}
+	callee := tc.nonempty_child_of_kind(&node, 0, .selector)?
 	receiver := unwrap_pointer(tc.constraint_walk_value_type(tc.a.child(callee, 0)))
 	if receiver !is Interface {
 		return none
 	}
 	syntax := flat.source_type_syntax(receiver.source_type_id())
 	if !syntax.application_valid() { return none }
-	decl := tc.generic_type_decl(syntax.application_base()) or { return none }
+	decl := tc.generic_type_decl(syntax.application_base())?
 	params := generic_param_ids(decl.generic_params()).map(trimmed_source_type_id(it))
 	if decl.kind != .interface_decl || params.len != syntax.application_args().len {
 		return none
@@ -1448,8 +1414,7 @@ fn (mut tc TypeChecker) constraint_walk_infer(param_id u32, actual Type, names [
 	if shape.has(.optional) {
 		held := unalias_type(actual)
 		base := match held {
-			OptionType { held.base_type }
-			ResultType { held.base_type }
+			OptionType, ResultType { held.base_type }
 			else { held }
 		}
 		tc.constraint_walk_infer(syntax.raw_base(), base, names, mut inferred)
@@ -1490,12 +1455,7 @@ pub fn (mut tc TypeChecker) infer_type_params_from_constraints(decl flat.Node, m
 			if text_id == 0 {
 				continue
 			}
-			mut missing := []u32{}
-			for other in names {
-				if other !in inferred && other in flat.source_type_syntax(text_id).words() {
-					missing << other
-				}
-			}
+			missing := names.filter(it !in inferred && it in flat.source_type_syntax(text_id).words())
 			if missing.len == 0 {
 				continue
 			}
@@ -1515,12 +1475,7 @@ pub fn (mut tc TypeChecker) infer_type_params_from_constraints(decl flat.Node, m
 // a call passes there: the types of its methods and fields against those of
 // the members of the interface, `User` for a `get() User` against `get() T`.
 pub fn (mut tc TypeChecker) infer_type_params_from_interface(param_id u32, actual_id u32, names []u32, mut inferred map[u32]u32) {
-	mut missing := []u32{}
-	for name in names {
-		if name !in inferred && name in flat.source_type_syntax(param_id).words() {
-			missing << name
-		}
-	}
+	missing := names.filter(it !in inferred && it in flat.source_type_syntax(param_id).words())
 	if missing.len == 0 || !flat.source_type_syntax(trimmed_source_type_id(param_id)).application_valid() {
 		return
 	}
@@ -1645,9 +1600,8 @@ fn (tc &TypeChecker) type_param_scope(node flat.Node) TypeParamScope {
 	if texts.len == names.len {
 		for i, text_id in texts {
 			if text_id != 0 {
-				if constraint := tc.generic_constraint(node, text_id) {
-					constraints[names[i]] = constraint
-				}
+				constraint := tc.generic_constraint(node, text_id) or { continue }
+				constraints[names[i]] = constraint
 			}
 		}
 	}
@@ -1743,11 +1697,7 @@ fn (mut tc TypeChecker) check_generic_call_in_body(id flat.NodeId, node flat.Nod
 			if param_id == 0 || param_id !in scope.names {
 				continue
 			}
-			mut bound_ids := []u32{cap: own.len}
-			for own_name in own {
-				bound_ids << binding_type_id(binding, own_name)
-			}
-			display_id := subst_generic_text(need.name, bound_ids, own)
+			display_id := subst_generic_text(need.name, own.map(binding_type_id(binding, it)), own)
 			if reason := tc.constraint_unmet_reason(constraints, param_id, need, display_id) {
 				display := flat.source_type_name(display_id)
 				callee := binding.info.name.all_after_last('.')
@@ -1821,10 +1771,8 @@ fn (mut tc TypeChecker) check_inferred_struct_in_body(id flat.NodeId, node flat.
 // or a type.
 fn (tc &TypeChecker) constraint_walk_named_type(name_id u32) Type {
 	syntax := flat.source_type_syntax(name_id)
-	if syntax.trimmed() == name_id && syntax.bare_generic() {
-		if tc.active_generic_param_id(name_id) {
-			return generic_placeholder_type(name_id)
-		}
+	if syntax.trimmed() == name_id && syntax.bare_generic() && tc.active_generic_param_id(name_id) {
+		return generic_placeholder_type(name_id)
 	}
 	return *tc.parse_type(name_id)
 }
@@ -1854,10 +1802,7 @@ fn (mut tc TypeChecker) constraint_walk_iterable_type(container_id flat.NodeId) 
 // bind_constraint_walk_local binds the local that `id` names, if it names one,
 // to `typ` in the scope of the walk.
 fn (mut tc TypeChecker) bind_constraint_walk_local(id flat.NodeId, typ Type) {
-	if !tc.valid_node_id(id) {
-		return
-	}
-	local := tc.a.node(id)
+	local := tc.checked_node(id) or { return }
 	if local.kind == .ident && local.value.len > 0 && local.value != '_' {
 		tc.cur_scope.insert_id(local.name_id(), local.value, typ)
 	}
@@ -2272,8 +2217,7 @@ fn (tc &TypeChecker) constraint_walk_narrowed(node flat.Node, narrowed []string)
 			name = subject.value
 		}
 	} else if subject.kind == .is_expr && subject.children_count > 0 {
-		left := tc.a.child_node(subject, 0)
-		if left.kind == .ident {
+		if left := tc.child_of_kind(subject, 0, .ident) {
 			name = left.value
 		}
 	}
@@ -2291,10 +2235,7 @@ fn (tc &TypeChecker) constraint_walk_narrowed(node flat.Node, narrowed []string)
 // such values only, and the instance for that type does not build. `$if value
 // is f64 {` tests the type of `T`. `negated` is for the `is` of a `!is`.
 fn (mut tc TypeChecker) check_constraint_runtime_is(id flat.NodeId, node flat.Node, constraints map[u32]GenericConstraint, negated bool) {
-	if node.children_count == 0 {
-		return
-	}
-	subject_id := tc.a.child(&node, 0)
+	subject_id := tc.first_child_id(&node) or { return }
 	// The subject is tested before an `if` around it decides its type.
 	param_id := tc.constraint_walk_param(subject_id, constraints, []string{}) or { return }
 	constraint := constraints[param_id] or { return }
@@ -2625,10 +2566,8 @@ fn (tc &TypeChecker) constraint_binary_allowed(typ Type, op string, other Constr
 		return true
 	}
 	kind := tc.constraint_type_kind(typ)
-	match kind {
-		.unchecked {
-			return true
-		}
+	return match kind {
+		.unchecked { true }
 		.integer, .isize, .rune {
 			if other == .same || other.is_int_like() {
 				return op in constraint_integer_ops
@@ -2636,35 +2575,30 @@ fn (tc &TypeChecker) constraint_binary_allowed(typ Type, op string, other Constr
 			if other.is_float() {
 				if kind == .integer {
 					// An alias that declares the operator takes only its own type on its right.
-					if !left && typ is Alias && tc.constraint_type_declares_operator(typ, op) {
-						return false
-					}
-					return op in constraint_float_ops
+					return (left || typ !is Alias || !tc.constraint_type_declares_operator(typ, op)) && op in constraint_float_ops
 				}
 				return op in constraint_float_ops && op !in ['==', '!=']
 			}
-			return kind == .rune && other.is_str() && !left && op == '+'
+			kind == .rune && other.is_str() && !left && op == '+'
 		}
 		.float {
 			if other == .same || other.is_float() || other.is_int() {
 				return op in constraint_float_ops
 			}
-			return other.is_rune() && op in constraint_float_ops && op !in ['==', '!=']
+			other.is_rune() && op in constraint_float_ops && op !in ['==', '!=']
 		}
 		.string {
 			if other == .same || other.is_str() {
 				return op in ['+', '<', '>', '<=', '>=', '==', '!=']
 			}
-			return other.is_rune() && left && op == '+'
+			other.is_rune() && left && op == '+'
 		}
-		.boolean {
-			return (other == .same || other.is_bool()) && op in ['==', '!=', '&&', '||']
-		}
+		.boolean { (other == .same || other.is_bool()) && op in ['==', '!=', '&&', '||'] }
 		.flag_enum {
 			if other == .same {
 				return op in ['==', '!=', '&', '|', '^']
 			}
-			return other.is_int() && op in ['==', '!=']
+			other.is_int() && op in ['==', '!=']
 		}
 		.other {
 			if other != .same {
@@ -2676,7 +2610,7 @@ fn (tc &TypeChecker) constraint_binary_allowed(typ Type, op string, other Constr
 			if op in constraint_order_ops || op in constraint_overloadable_ops {
 				return tc.constraint_type_declares_operator(typ, op)
 			}
-			return false
+			false
 		}
 	}
 }
@@ -2746,23 +2680,14 @@ fn (tc &TypeChecker) constraint_index_allowed(typ Type, index ConstraintOperand)
 		return true
 	}
 	clean := unalias_type(typ)
-	match clean {
-		Array, ArrayFixed, String {
-			return index.is_int()
-		}
-		Map {
-			return tc.constraint_operand_matches(clean.key_type, index)
-		}
+	return match clean {
+		Array, ArrayFixed, String { index.is_int() }
+		Map { tc.constraint_operand_matches(clean.key_type, index) }
 		Struct, Alias {
 			info := tc.index_overload_call_info(typ, false) or { return false }
-			if info.params.len < 2 {
-				return false
-			}
-			return tc.constraint_operand_matches(info.params[1], index)
+			info.params.len >= 2 && tc.constraint_operand_matches(info.params[1], index)
 		}
-		else {
-			return tc.constraint_type_kind(typ) == .unchecked
-		}
+		else { tc.constraint_type_kind(typ) == .unchecked }
 	}
 }
 
@@ -2780,10 +2705,7 @@ fn (tc &TypeChecker) constraint_operand_matches(typ Type, operand ConstraintOper
 // constraint_operand is what the operand `id` is to an operator whose other
 // operand is a value of the type parameter `param`.
 fn (mut tc TypeChecker) constraint_operand(id flat.NodeId, param u32) ConstraintOperand {
-	if !tc.valid_node_id(id) {
-		return .unknown
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id) or { return .unknown }
 	match node.kind {
 		.int_literal {
 			return .int_lit
@@ -2818,31 +2740,13 @@ fn (mut tc TypeChecker) constraint_operand(id flat.NodeId, param u32) Constraint
 		}
 		return .unknown
 	}
-	clean := unalias_type(typ)
-	return match clean {
-		ISize, USize {
-			.int_val
-		}
-		Rune {
-			.rune_val
-		}
-		Primitive {
-			if clean.props.has(.boolean) {
-				ConstraintOperand.bool_val
-			} else if clean.props.has(.float) {
-				ConstraintOperand.float_val
-			} else if clean.props.has(.integer) {
-				ConstraintOperand.int_val
-			} else {
-				ConstraintOperand.unknown
-			}
-		}
-		String {
-			.str_val
-		}
-		else {
-			.unknown
-		}
+	return match tc.constraint_type_kind(typ) {
+		.integer, .isize { .int_val }
+		.rune { .rune_val }
+		.boolean { .bool_val }
+		.float { .float_val }
+		.string { .str_val }
+		else { .unknown }
 	}
 }
 
@@ -2861,10 +2765,7 @@ fn (mut tc TypeChecker) constraint_operand_name(id flat.NodeId, operand Constrai
 // constraint_walk_param is the constrained type parameter whose value `id` is,
 // if it is one that `interfaces` constrains and no `is` has decided its type.
 fn (mut tc TypeChecker) constraint_walk_param(id flat.NodeId, interfaces map[u32]GenericConstraint, narrowed []string) ?u32 {
-	if !tc.valid_node_id(id) {
-		return none
-	}
-	node := tc.a.node(id)
+	node := tc.checked_node(id)?
 	if node.kind == .ident && node.value in narrowed {
 		return none
 	}
@@ -2984,8 +2885,7 @@ fn (mut tc TypeChecker) check_constraint_operator(id flat.NodeId, node flat.Node
 			constraint := interfaces[param]
 			for typ in tc.constraint_operator_types(constraint) {
 				if !tc.constraint_index_allowed(typ, index) {
-					base := tc.a.node(base_id)
-					pos := tc.constraint_bracket_pos(node, base)
+					pos := tc.constraint_bracket_pos(node, tc.a.node(base_id))
 					tc.record_constraint_operator_error(id, pos, 'type `${flat.source_type_name(param)}` cannot be indexed with `${tc.constraint_operand_name(index_id, index)}`', constraint, typ)
 					return
 				}
@@ -3066,9 +2966,8 @@ fn (tc &TypeChecker) constraint_assign_operator_pos(node flat.Node, op string) t
 		start := int(lhs.pos.end)
 		end := int_min(int(rhs.pos.offset), source.len)
 		if start >= 0 && start < end {
-			if relative := source[start..end].index(op) {
-				return token.new_span(lhs.pos.id, start + relative, start + relative + op.len)
-			}
+			relative := source[start..end].index(op) or { return node.pos }
+			return token.new_span(lhs.pos.id, start + relative, start + relative + op.len)
 		}
 	}
 	return node.pos
