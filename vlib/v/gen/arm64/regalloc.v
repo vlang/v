@@ -33,7 +33,7 @@ const flags_home_base = 32
 // An address consumed by the next load or store needs no register or spill.
 const folded_address_home = 48
 
-// The next ADD reads a shifted register or uses MADD directly.
+// The next instruction consumes a shifted register or uses MADD directly.
 const folded_product_home = 49
 
 // A single-use aggregate load can fold into the following store.
@@ -994,16 +994,20 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 				&& g.m.instrs[src.index].operands.len == 1 {
 				g.ra_list[index].folded_home = extended_load_home
 			}
-		} else if instr.op == .add && i == 1 && g.ra_list[index].start == pos - 1
-			&& instr.operands[0] != operand_id && !g.is_float_type(instr.typ) {
-			// Narrow products must wrap before being added to a wider base.
+		} else if instr.op in [.add, .sub, .and_, .or_, .xor] && g.ra_list[index].start == pos - 1
+			&& instr.operands[0] != instr.operands[1] && (i == 1 || instr.op != .sub)
+			&& !g.is_float_type(instr.typ) {
+			// Narrow results must wrap before a wider operation reads them.
 			value := g.m.values[operand]
 			if value.kind == .instruction {
 				producer := g.m.instrs[value.index]
 				typ := g.m.type_store.types[value.typ]
 				if typ.kind == .int_t && typ.width == 64 && producer.operands.len == 2
-					&& (producer.op == .mul || (producer.op == .shl
-						&& (g.unsigned_imm12(producer.operands[1]) or { 64 }) < 64)) {
+					&& ((producer.op == .mul && instr.op == .add && i == 1)
+						|| (producer.op in [.shl, .lshr, .ashr]
+							&& (g.unsigned_imm12(producer.operands[1]) or { 64 }) < 64
+							&& (i == 1 || g.m.values[instr.operands[1]].kind != .constant
+								|| (instr.op == .and_ && g.extract_width(producer, instr.operands[1]) > 0)))) {
 					g.ra_list[index].folded_home = folded_product_home
 				}
 			}
