@@ -5,7 +5,7 @@ import strings
 // Keep this marker synchronized with v.flat's static type-method name codec.
 const static_type_method_name_marker = '@static@'
 const static_type_method_c_marker = '__static__'
-const internal_symbol_c_prefix = '__v3_internal_symbol_'
+const internal_symbol_c_prefix = '__internal_symbol_'
 // operator_method_c_prefix starts the C name of an operator overload method
 // (`Vec.+`). sanitize spells an operator as a word (`Vec__plus`), and an ordinary
 // method of the same receiver can have that word as its name (`Vec.plus`). No
@@ -856,6 +856,26 @@ pub fn fn_ptr_encoded(ret string, params []string) string {
 	return sb.str()
 }
 
+// fn_ptr_with_callconv preserves calling conventions in signature identities without changing ordinary keys.
+pub fn fn_ptr_with_callconv(encoded string, callconv string) string {
+	if callconv == '' || !encoded.starts_with('fn_ptr:') {
+		return encoded
+	}
+	mut payload := encoded['fn_ptr:'.len..]
+	if payload.starts_with('[') {
+		payload = payload.all_after(']')
+	}
+	return 'fn_ptr:[${callconv}]${payload}'
+}
+
+// fn_ptr_callconv returns the calling convention stored in an encoded function-pointer signature.
+pub fn fn_ptr_callconv(encoded string) string {
+	if encoded.starts_with('fn_ptr:[') {
+		return encoded['fn_ptr:['.len..].all_before(']')
+	}
+	return ''
+}
+
 // fn_ptr_encoded_part spells a return or parameter C type the way it is embedded in
 // an enclosing `fn_ptr:ret|params` key. A nested `fn_ptr:` key is parenthesized:
 // spliced in as is, `fn (int, fn (int, int) int)` and `fn (int, fn (int) int, int)`
@@ -881,7 +901,10 @@ pub fn fn_ptr_encoded_unwrap(part string) string {
 // nested `fn_ptr:` key unwrapped) and its raw parameter list (see fn_ptr_encoded_params).
 // A key without a parameter list yields `void` parameters.
 pub fn fn_ptr_encoded_split(encoded string) (string, string) {
-	payload := if encoded.starts_with('fn_ptr:') { encoded['fn_ptr:'.len..] } else { encoded }
+	mut payload := if encoded.starts_with('fn_ptr:') { encoded['fn_ptr:'.len..] } else { encoded }
+	if payload.starts_with('[') {
+		payload = payload.all_after(']')
+	}
 	mut depth := 0
 	for i in 0 .. payload.len {
 		match payload[i] {

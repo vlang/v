@@ -6,8 +6,9 @@ import v.pref
 const v3_default_gc_mode = 'boehm_full_opt'
 
 // Select the bare hooks and report whether this build must omit the collector.
-fn v3_configure_runtime_gc(building_v bool, cross_output bool, target_os string, target_arch string, backend string, gc_mode string, mut defines []string, mut values map[string]string) bool {
-	disabled := v3_gc_is_disabled(building_v, cross_output, target_os, target_arch, backend, gc_mode)
+fn v3_configure_runtime_gc(building_v bool, cross_output bool, c_source_output bool, target_os string, target_arch string, backend string, gc_mode string, mut defines []string, mut values map[string]string) bool {
+	disabled := v3_gc_is_disabled_for_output(building_v, cross_output, c_source_output,
+		target_os, target_arch, backend, gc_mode)
 	if 'syscalls' !in defines { return disabled || 'freestanding' in defines }
 	boehm := !disabled && gc_mode.starts_with('boehm') && backend == 'c'
 		&& pref.normalized_os(target_os) == 'linux' && pref.normalized_arch(target_arch) in [
@@ -95,6 +96,21 @@ fn v3_gc_is_disabled(building_v bool, cross_output bool, target_os string, targe
 	host := pref.host_target()
 	return pref.normalized_os(target_os.trim_space().to_lower()) != host.os
 		|| pref.normalized_arch(target_arch.trim_space().to_lower()) != host.arch
+}
+
+// v3_gc_is_disabled_for_output is v3_gc_is_disabled for a build whose output is
+// `c_source_output` C source (`-o out.c`, `-cross` or `-os cross`) rather than an
+// executable. That C is compiled later, by the user, on the target, so the reason
+// to leave out a host collector does not apply: an explicit Boehm `-gc` mode is
+// kept, and the C compiler on the target supplies the collector. The compiler
+// itself is still built without one. The default mode still leaves the
+// collector out, so the C keeps compiling without libgc.
+fn v3_gc_is_disabled_for_output(building_v bool, cross_output bool, c_source_output bool, target_os string, target_arch string, backend string, gc_mode string) bool {
+	if !building_v && c_source_output && backend == 'c' && gc_mode.starts_with('boehm') {
+		return false
+	}
+	return v3_gc_is_disabled(building_v, cross_output, target_os, target_arch, backend,
+		gc_mode)
 }
 
 // v3_gc_cross_builds_bundled_boehm reports whether a cross build keeps Boehm

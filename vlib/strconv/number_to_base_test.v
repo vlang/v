@@ -37,6 +37,8 @@ fn test_format_uint() {
 	assert strconv.format_uint(683058467, 36) == 'baobab'
 }
 
+const radix_boundaries = [min_i64, min_i64 + 1, max_i64]!
+
 fn test_format_int_min_i64() {
 	assert strconv.format_int(min_i64, 2) == '-1000000000000000000000000000000000000000000000000000000000000000'
 	assert strconv.format_int(min_i64, 8) == '-1000000000000000000000'
@@ -44,7 +46,7 @@ fn test_format_int_min_i64() {
 	assert strconv.format_int(min_i64, 16) == '-8000000000000000'
 	assert strconv.format_int(min_i64, 36) == '-1y2p0ij32e8e8'
 	for radix in 2 .. 37 {
-		for value in [min_i64, min_i64 + 1, max_i64] {
+		for value in radix_boundaries {
 			assert strconv.parse_int(strconv.format_int(value, radix), radix, 64)! == value
 		}
 	}

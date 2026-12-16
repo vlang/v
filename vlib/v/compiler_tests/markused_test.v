@@ -2493,7 +2493,7 @@ fn main() {
 	mut g := cgen.FlatGen.new()
 	c_code := g.gen_with_used_options(a, used, tc, true)
 	assert c_code.contains('string__plus('), c_code
-	assert c_code.contains('v3_map_str('), c_code
+	assert c_code.contains('v_map_str('), c_code
 	assert c_code.contains('f64__str('), c_code
 }
 

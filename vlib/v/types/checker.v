@@ -4,6 +4,7 @@ import os
 import strconv
 import time
 import strings
+import orm.schema as orm_schema
 import v.errors as compiler_errors
 import v.flat
 import v.gen.c.naming
@@ -1519,20 +1520,22 @@ pub mut:
 	notes_are_errors              bool
 	is_prod                       bool
 	cross_target_prefs            &pref.Preferences = unsafe { nil }
-	suppress_dump_output          bool
-	diagnostic_files              map[string]bool
-	sel_decl_memo_callee          int = -1 // selector of the active check_call
-	sel_decl_memo_id              int = -1 // see selector_declared_value_type_at
-	sel_decl_memo_scope           voidptr
-	sel_decl_memo_names           int
-	sel_decl_memo_lifetime        int
-	sel_decl_memo_errors          int
-	sel_decl_memo_smartcasts      int
-	sel_decl_memo_fn              int
-	sel_decl_memo_base_cached     bool
-	sel_decl_memo_found           bool
-	sel_decl_memo_type            Type = Type(Void{})
-	skips_library_bodies          bool // see skip_unreachable_library_bodies
+	// orm_schema is the database snapshot behind `-orm-schema`, when it is given.
+	orm_schema                ?orm_schema.Schema
+	suppress_dump_output      bool
+	diagnostic_files          map[string]bool
+	sel_decl_memo_callee      int = -1 // selector of the active check_call
+	sel_decl_memo_id          int = -1 // see selector_declared_value_type_at
+	sel_decl_memo_scope       voidptr
+	sel_decl_memo_names       int
+	sel_decl_memo_lifetime    int
+	sel_decl_memo_errors      int
+	sel_decl_memo_smartcasts  int
+	sel_decl_memo_fn          int
+	sel_decl_memo_base_cached bool
+	sel_decl_memo_found       bool
+	sel_decl_memo_type        Type = Type(Void{})
+	skips_library_bodies      bool // see skip_unreachable_library_bodies
 	// The short names of the globals, constants, sum types and type aliases, and how
 	// many entries the tables had when they were taken (see prepare_check_name_filters), so that a
 	// selector or callee can be rejected without hashing its qualified spellings.
@@ -1863,6 +1866,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		valid_resolution_fast:                 tc.valid_resolution_fast
 		is_js_backend:                         tc.is_js_backend
 		cross_target_prefs:                    tc.cross_target_prefs
+		orm_schema:                            tc.orm_schema
 		enable_globals:                        tc.enable_globals
 		disable_explicit_mutability:           tc.disable_explicit_mutability
 		fn_ret_types:                          tc.fn_ret_types
@@ -7191,7 +7195,7 @@ fn (tc &TypeChecker) local_fn_decl_exists(name string) bool {
 }
 
 fn local_fn_decl_is_transform_created(name string) bool {
-	return name.starts_with('__v3_') || name.starts_with('__anon_fn_')
+	return name.starts_with('__v3_') || name.starts_with('__v_') || name.starts_with('__anon_fn_')
 		|| name.starts_with('__v_top_level_compile_') || name.contains('.__anon_fn_')
 		|| (name.contains('[') && name.contains(']'))
 }
@@ -11045,7 +11049,8 @@ fn (tc &TypeChecker) expected_context_for_expr(id flat.NodeId) ?Type {
 					continue
 				}
 				if expected_parent := tc.expected_context_for_expr(parent_id) {
-					if expected_map := map_type_from_receiver(expected_parent) {
+					context_type := contextual_payload_type(expected_parent) or { expected_parent }
+					if expected_map := map_type_from_receiver(context_type) {
 						return if i % 2 == 0 {
 							*expected_map.key_type
 						} else {
@@ -11353,7 +11358,9 @@ fn (tc &TypeChecker) builtin_array_annotation_expected_type(node flat.Node, arg_
 		return builtin_void_type
 	}
 	if !((callee.value == 'insert' && arg_index in [1, 2])
-		|| (callee.value == 'prepend' && arg_index == 1)) {
+		|| (callee.value == 'prepend' && arg_index == 1)
+		|| (callee.value == 'try_insert' && arg_index == 2)
+		|| (callee.value == 'try_push' && arg_index == 1)) {
 		return builtin_void_type
 	}
 	receiver_type := tc.resolve_type(tc.a.child(callee, 0))
@@ -11384,6 +11391,10 @@ fn (tc &TypeChecker) builtin_array_annotation_expected_type(node flat.Node, arg_
 		if tc.a.node(arg_id).kind == .array_literal && !tc.expr_is_empty_bare_array_literal(arg_id) {
 			return builtin_void_type
 		}
+		return *array_type.elem_type
+	}
+	if (callee.value == 'try_push' && arg_index == 1)
+		|| (callee.value == 'try_insert' && arg_index == 2) {
 		return *array_type.elem_type
 	}
 	return builtin_void_type
@@ -13631,8 +13642,9 @@ fn (mut tc TypeChecker) check_interface_reserved_parameter_names() {
 			continue
 		}
 		tc.check_interface_field_method_collisions(node)
+		iface_id := tc.qualify_decl_name_id(node.source_value_id())
+		tc.check_embedded_interface_method_conflicts(flat.NodeId(index), node, iface_id)
 		if tc.spec_interface_files.len > 0 {
-			iface_id := tc.qualify_decl_name_id(node.source_value_id())
 			for embed in tc.interface_embeds.type_ids(iface_id) or { []u32{} } {
 				if tc.interface_metadata_name(embed) in tc.spec_interface_files {
 					tc.record_error_at(.assignment_mismatch, 'specification interfaces cannot be embedded', flat.NodeId(index), node.pos)
@@ -13823,7 +13835,8 @@ fn (mut tc TypeChecker) check_snake_case_name(id flat.NodeId, name string, ident
 		tc.check_generated_value_name(id, name, identifier, pos)
 		return
 	}
-	if name.starts_with('__v3_') || source_name_is_numbered_string_symbol(name) {
+	if name.starts_with('__v3_') || name.starts_with('__internal_symbol_')
+		|| source_name_is_numbered_string_symbol(name) {
 		return
 	}
 	if name.len > 1 && (name[0] == `_` || name.contains('._')) {
@@ -13843,7 +13856,7 @@ fn (mut tc TypeChecker) check_generated_value_name(id flat.NodeId, name string, 
 	short_name := name.all_after_last('.')
 	// Like in ordinary files, the names the compiler itself declares are exempt.
 	if short_name.len == 0 || short_name == '_' || short_name.starts_with('__v3_')
-		|| source_name_is_numbered_string_symbol(short_name) {
+		|| short_name.starts_with('__internal_symbol_') || source_name_is_numbered_string_symbol(short_name) {
 		return
 	}
 	if short_name[0].is_capital() {
@@ -18744,6 +18757,7 @@ const builtin_attribute_names = [
 	'ignore_overflow',
 	'immutable',
 	'index',
+	'inject',
 	'inline',
 	'inner',
 	'json',
@@ -20298,7 +20312,7 @@ fn (mut tc TypeChecker) check_backed_enum_field_value_ranges(node flat.Node, bac
 			field_exprs[field.value] = tc.a.child(&field, 0)
 		}
 	}
-	mut next_val := 0
+	mut next_val := i64(0)
 	mut has_previous := false
 	mut previous_is_max := false
 	for field_id in field_ids {
@@ -20344,11 +20358,15 @@ fn (mut tc TypeChecker) check_backed_enum_field_value_ranges(node flat.Node, bac
 		}
 		if !is_flag && has_checked_value && field.children_count > 0
 			&& tc.integer_literal_source(tc.a.child(&field, 0)) == none {
-			if !enum_backing_value_fits(val, bounds, false) {
-				expr_id := tc.a.child(&field, 0)
+			expr_id := tc.a.child(&field, 0)
+			// The constant evaluator preserves unsigned 64-bit results as i64 bits.
+			// Only reinterpret a high bit when the expression itself is unsigned.
+			unsigned_high_bit := val < 0 && bounds.is_unsigned && bounds.bits == 64
+				&& type_is_unsigned_integer(tc.comptime_enum_local_expr_type(expr_id, map[string]Type{}))
+			if !unsigned_high_bit && !enum_backing_value_fits(val, bounds, false) {
 				tc.record_error_at(.assignment_mismatch, 'enum value `${val}` overflows the enum type `${backing}`, values of which have to be in [${enum_backing_min_text(bounds)}, ${enum_backing_max_text(bounds)}]', expr_id, tc.a.nodes[int(expr_id)].pos)
 			}
-			previous_is_max = enum_backing_int_is_max(val, bounds)
+			previous_is_max = (val >= 0 || unsigned_high_bit) && enum_backing_int_is_max(val, bounds)
 		}
 		has_previous = has_checked_value
 		next_val = val + 1
@@ -20425,11 +20443,13 @@ fn enum_backing_unsigned_max(bits int) u64 {
 	return (u64(1) << bits) - 1
 }
 
-fn enum_backing_int_is_max(value int, bounds EnumBackingValueBounds) bool {
-	return bounds.has_max && value == bounds.max
+fn enum_backing_int_is_max(value i64, bounds EnumBackingValueBounds) bool {
+	// The maximum unsigned 64-bit value has all bits set in the folded i64.
+	return (bounds.is_unsigned && bounds.bits == 64 && value == -1)
+		|| (bounds.has_max && value == bounds.max)
 }
 
-fn enum_backing_value_fits(value int, bounds EnumBackingValueBounds, is_flag bool) bool {
+fn enum_backing_value_fits(value i64, bounds EnumBackingValueBounds, is_flag bool) bool {
 	if is_flag {
 		if value < 0 || bounds.bits <= 0 {
 			return false

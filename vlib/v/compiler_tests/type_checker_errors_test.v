@@ -355,10 +355,10 @@ fn main() {
 	// Returning a pointer alias of an aligned local must use the aligned heap-copy helper, matching
 	// the free path for `&Aligned` values.
 	aligned_c := c_source.all_after('main__Aligned* make(void) {\n').all_before('\n}')
-	assert aligned_c.contains('v3_aligned_memdup('), aligned_c
+	assert aligned_c.contains('v_aligned_memdup('), aligned_c
 	assert !c_source.contains('memdup(p, sizeof(Aligned))'), c_source
 	aligned_run := c_source.all_after('void good_aligned_pointer_alias_heap_copy_run(void) {\n').all_before('\n}')
-	assert aligned_run.contains('v3_aligned_free(p)'), aligned_run
+	assert aligned_run.contains('v_aligned_free(p)'), aligned_run
 }
 
 fn test_parallel_checker_preserves_diagnostic_order() {

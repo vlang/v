@@ -293,6 +293,8 @@ fn test_h2_response_to_http_enforces_decoded_byte_limit() {
 // the same `enable_http2: true` server.
 const h2c_atimeout = 500 * time.millisecond
 
+const h2c_empty_settings = H2Frame(H2SettingsFrame{}).encode()
+
 struct H2cEchoHandler {}
 
 fn (mut h H2cEchoHandler) handle(req Request) Response {
@@ -400,9 +402,9 @@ fn test_server_h2c_prior_knowledge() {
 		H2HeaderField{':authority', server.addr},
 		H2HeaderField{':path', '/h2c'},
 	])
-	mut out := []u8{}
+	mut out := []u8{cap: h2_client_preface.len + h2c_empty_settings.len + h2_frame_header_len + block.len}
 	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	out << h2c_empty_settings
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -465,7 +467,7 @@ fn test_server_h2c_does_not_break_http1() {
 	conn.set_read_timeout(5 * time.second)
 	conn.set_write_timeout(5 * time.second)
 
-	conn.write('GET /plain HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'.bytes())!
+	conn.write_string('GET /plain HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n')!
 	mut resp := []u8{}
 	mut tmp := []u8{len: 4096}
 	for {
@@ -606,9 +608,9 @@ fn test_server_h2c_sets_remote_addr() {
 		H2HeaderField{':path', '/whoami'},
 		H2HeaderField{'remote-addr', '6.6.6.6'},
 	])
-	mut out := []u8{}
+	mut out := []u8{cap: h2_client_preface.len + h2c_empty_settings.len + h2_frame_header_len + block.len}
 	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	out << h2c_empty_settings
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -681,13 +683,22 @@ fn (mut m MockTransport) write(buf []u8) !int {
 	return buf.len
 }
 
+fn h2_response_capacity(header_len int, chunks [][]u8) int {
+	// SETTINGS, SETTINGS ACK, HEADERS and one DATA frame per chunk.
+	mut size := (3 + chunks.len) * h2_frame_header_len + header_len
+	for chunk in chunks {
+		size += chunk.len
+	}
+	return size
+}
+
 // build_server_stream encodes a server-side response on stream 1: SETTINGS, an
 // ACK of our SETTINGS, a HEADERS frame, and optional DATA frames.
 fn build_server_stream(resp_fields []H2HeaderField, body_chunks [][]u8) []u8 {
 	mut senc := H2HpackEncoder{}
 	hdr := senc.encode(resp_fields)
-	mut out := []u8{}
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := []u8{cap: h2_response_capacity(hdr.len, body_chunks)}
+	out << h2c_empty_settings
 	out << H2Frame(H2SettingsFrame{
 		ack: true
 	}).encode()
@@ -780,7 +791,7 @@ fn test_h2_conn_post_body() {
 	// END_STREAM, after a HEADERS frame that did not end the stream.
 	mut pos := h2_client_preface.len
 	mut saw_headers_open := false
-	mut data_payload := []u8{}
+	mut data_payload := []u8{cap: 'payload-data'.len}
 	mut data_end := false
 	for pos < t.outbound.len {
 		frame, n := h2_read_frame(t.outbound[pos..])!
@@ -809,8 +820,8 @@ fn test_h2_conn_post_body() {
 }
 
 fn test_h2_conn_goaway_errors() {
-	mut inbound := []u8{}
-	inbound << H2Frame(H2SettingsFrame{}).encode()
+	mut inbound := []u8{cap: 32}
+	inbound << h2c_empty_settings
 	inbound << H2Frame(H2GoawayFrame{
 		last_stream_id: 0
 		error_code:     u32(H2ErrorCode.protocol_error)
@@ -829,8 +840,8 @@ fn test_h2_conn_goaway_errors() {
 
 fn test_h2_conn_rst_stream_errors() {
 	mut senc := H2HpackEncoder{}
-	mut inbound := []u8{}
-	inbound << H2Frame(H2SettingsFrame{}).encode()
+	mut inbound := []u8{cap: 64}
+	inbound << h2c_empty_settings
 	inbound << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    senc.encode([H2HeaderField{':status', '200'}])
@@ -859,8 +870,8 @@ fn test_h2_conn_continuation() {
 		H2HeaderField{'x-test', 'continued'},
 	])
 	split := full.len / 2
-	mut inbound := []u8{}
-	inbound << H2Frame(H2SettingsFrame{}).encode()
+	mut inbound := []u8{cap: 64}
+	inbound << h2c_empty_settings
 	inbound << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    full[..split]
@@ -889,8 +900,8 @@ fn test_h2_conn_continuation() {
 fn test_h2_conn_ping_ack() {
 	// A server PING before the response must be answered with a PING ACK.
 	mut senc := H2HpackEncoder{}
-	mut inbound := []u8{}
-	inbound << H2Frame(H2SettingsFrame{}).encode()
+	mut inbound := []u8{cap: 64}
+	inbound << h2c_empty_settings
 	inbound << H2Frame(H2PingFrame{
 		data: [u8(1), 2, 3, 4, 5, 6, 7, 8]
 	}).encode()
@@ -940,7 +951,7 @@ fn test_h2_conn_splits_large_request_headers() {
 	mut pos := h2_client_preface.len
 	mut headers_open := false
 	mut continuation_end := false
-	mut block := []u8{}
+	mut block := []u8{cap: t.outbound.len}
 	for pos < t.outbound.len {
 		frame, n := h2_read_frame(t.outbound[pos..])!
 		pos += n
@@ -975,9 +986,9 @@ fn test_h2_conn_large_body_flow_control() {
 	// Body larger than the initial 64 KiB window: the client sends up to the
 	// window, waits, then resumes once the peer grows both the connection and
 	// stream windows.
-	body := 'a'.repeat(1_000).bytes().repeat(70)
-	mut inbound := []u8{}
-	inbound << H2Frame(H2SettingsFrame{}).encode()
+	body := []u8{len: 70_000, init: `a`}
+	mut inbound := []u8{cap: 64}
+	inbound << h2c_empty_settings
 	inbound << H2Frame(H2WindowUpdateFrame{
 		stream_id:             0
 		window_size_increment: 70000
@@ -1059,8 +1070,8 @@ fn build_streamed_response(status string, content_length string, chunks [][]u8) 
 		fields << H2HeaderField{'content-length', content_length}
 	}
 	hdr := senc.encode(fields)
-	mut out := []u8{}
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := []u8{cap: h2_response_capacity(hdr.len, chunks)}
+	out << h2c_empty_settings
 	out << H2Frame(H2SettingsFrame{
 		ack: true
 	}).encode()
@@ -1251,8 +1262,8 @@ fn test_h2_response_field_error_rejects_te() {
 // a final 200 HEADERS block that ends the stream.
 fn build_server_interim_stream(interim []H2HeaderField) []u8 {
 	mut senc := H2HpackEncoder{}
-	mut out := []u8{}
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := []u8{cap: 64}
+	out << h2c_empty_settings
 	out << H2Frame(H2SettingsFrame{
 		ack: true
 	}).encode()
@@ -1383,12 +1394,12 @@ fn h2_select_dial_worker(mut t Transport, key string) H2DialSelection {
 fn test_h2_dial_selection_reserves_only_one_concurrent_dial() {
 	mut t := new_transport()
 	key := 'concurrent-first-dial'
-	mut workers := []thread H2DialSelection{}
+	mut workers := []thread H2DialSelection{cap: 8}
 	for _ in 0 .. 8 {
 		workers << spawn h2_select_dial_worker(mut t, key)
 	}
 	mut dialers := 0
-	mut calls := []&H2DialCall{}
+	mut calls := []&H2DialCall{cap: workers.len}
 	for worker in workers {
 		selected := worker.wait()
 		if selected.dialer {
@@ -1835,7 +1846,7 @@ fn test_settings_on_nonzero_stream_rejected() {
 
 fn test_read_consecutive_frames() {
 	data := 'one'.bytes()
-	mut buf := []u8{}
+	mut buf := []u8{cap: 3 * h2_frame_header_len + data.len + 8}
 	buf << H2Frame(H2SettingsFrame{}).encode()
 	buf << H2Frame(H2DataFrame{
 		stream_id: 1
@@ -1866,12 +1877,19 @@ fn test_read_consecutive_frames() {
 
 // hexb parses a hex string (spaces allowed) into bytes.
 fn hexb(s string) []u8 {
-	clean := s.replace(' ', '').replace('\n', '')
-	mut out := []u8{cap: clean.len / 2}
-	for i := 0; i + 1 < clean.len; i += 2 {
-		hi := hex_nibble(clean[i])
-		lo := hex_nibble(clean[i + 1])
-		out << u8((hi << 4) | lo)
+	mut out := []u8{cap: s.len / 2}
+	mut hi := u8(0)
+	mut have_hi := false
+	for c in s {
+		if c == ` ` || c == `\n` {
+			continue
+		}
+		if have_hi {
+			out << (hi << 4) | hex_nibble(c)
+		} else {
+			hi = hex_nibble(c)
+		}
+		have_hi = !have_hi
 	}
 	return out
 }
@@ -1897,7 +1915,7 @@ fn assert_fields(got []H2HeaderField, want [][]string) {
 
 fn test_hpack_integer_examples() {
 	// C.1.1: encode 10 with a 5-bit prefix -> single byte 0x0a.
-	mut b := []u8{}
+	mut b := []u8{cap: 3}
 	h2_hpack_write_int(mut b, 10, 5, 0)
 	assert b == [u8(0x0a)]
 	mut r := H2HpackReader{
@@ -1906,7 +1924,7 @@ fn test_hpack_integer_examples() {
 	assert r.read_int(5)! == 10
 
 	// C.1.2: encode 1337 with a 5-bit prefix -> 0x1f 0x9a 0x0a.
-	b = []u8{}
+	b.clear()
 	h2_hpack_write_int(mut b, 1337, 5, 0)
 	assert b == [u8(0x1f), 0x9a, 0x0a]
 	r = H2HpackReader{
@@ -1915,7 +1933,7 @@ fn test_hpack_integer_examples() {
 	assert r.read_int(5)! == 1337
 
 	// C.1.3: encode 42 with an 8-bit prefix -> single byte 0x2a.
-	b = []u8{}
+	b.clear()
 	h2_hpack_write_int(mut b, 42, 8, 0)
 	assert b == [u8(0x2a)]
 	r = H2HpackReader{
@@ -2184,7 +2202,7 @@ fn test_hpack_rejects_truncating_size_update() {
 	mut d := H2HpackDecoder{}
 	// A size update of 2^63 narrows to 0 as a 32-bit int and to a negative
 	// 64-bit int, so it must be checked against the limit before narrowing.
-	mut block := []u8{}
+	mut block := []u8{cap: 10}
 	h2_hpack_write_int(mut block, u64(1) << 63, 5, 0x20)
 	d.decode(block) or {
 		assert d.dyn_table.max_size == h2_hpack_default_table_size
@@ -2199,7 +2217,7 @@ fn test_hpack_rejects_truncating_index() {
 	_ := d.decode(hexb('400a 6375 7374 6f6d 2d6b 6579 0d63 7573 746f 6d2d 6865 6164 6572'))!
 	// Indexed representation with idx = 2^32 + 62: it truncates to 62 (a valid
 	// dynamic index) when narrowed to a 32-bit int, but must be rejected.
-	mut block := []u8{}
+	mut block := []u8{cap: 6}
 	h2_hpack_write_int(mut block, u64(0x1_0000_0000) + 62, 7, 0x80)
 	d.decode(block) or { return }
 	assert false, 'expected out-of-range error for truncating index'
@@ -2207,7 +2225,7 @@ fn test_hpack_rejects_truncating_index() {
 
 fn test_hpack_rejects_truncating_string_length() {
 	mut d := H2HpackDecoder{}
-	mut block := []u8{}
+	mut block := []u8{cap: 8}
 	block << 0x00 // literal without indexing, name index 0
 	block << 0x00 // empty name (H=0, length 0)
 	// Value string length = 2^32 + 5, which truncates to 5 in a 32-bit int.
@@ -2396,7 +2414,7 @@ fn undeliverable_names() []string {
 // forbidden_values returns field values that contain CR, LF or NUL, at the
 // start, in the middle and at the end.
 fn forbidden_values() []string {
-	mut values := []string{}
+	mut values := []string{cap: 9}
 	for b in [u8(`\r`), `\n`, 0] {
 		values << with_byte('a', b, 'x-injected: 1')
 		values << with_byte('', b, 'a')
@@ -2547,7 +2565,7 @@ fn client_error(client string, err IError) ClientResult {
 
 // fetch_both runs the same exchange over both clients.
 fn fetch_both(fields []H2HeaderField, body string, trailers []H2HeaderField) []ClientResult {
-	mut results := []ClientResult{}
+	mut results := []ClientResult{cap: 2}
 	if resp := fetch_sync(fields, body, trailers) {
 		results << ClientResult{
 			client: 'H2Conn'
@@ -2874,11 +2892,13 @@ fn test_server_refuses_a_request_field_value_with_cr_lf_or_nul() {
 }
 
 fn test_server_refuses_an_invalid_field_in_a_trailer_section() {
-	mut bad := []H2HeaderField{}
-	for name in undeliverable_names() {
+	names := undeliverable_names()
+	values := forbidden_values()
+	mut bad := []H2HeaderField{cap: names.len + values.len}
+	for name in names {
 		bad << H2HeaderField{name, 'v'}
 	}
-	for value in forbidden_values() {
+	for value in values {
 		bad << H2HeaderField{'x-note', value}
 	}
 	for f in bad {

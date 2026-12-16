@@ -1012,8 +1012,10 @@ fn assert_csv_row(row []string, first string, second string, third string) {
 	assert row[2] == third
 }
 
+const bare_quote_cases = ['a"b,c\n', 'a,b"c,d\n', 'a,b"c\n', 'a, b"c,d\n', 'a,b""c,d\n']!
+
 fn test_reader_rejects_bare_quotes() {
-	for data in ['a"b,c\n', 'a,b"c,d\n', 'a,b"c\n', 'a, b"c,d\n', 'a,b""c,d\n'] {
+	for data in bare_quote_cases {
 		mut reader := new_reader(data)
 		reader.read() or {
 			assert err.msg() == 'encoding.csv: bare quote in non-quoted field'
@@ -1031,8 +1033,11 @@ fn test_reader_bare_quote_check_allows_quoted_fields() {
 	assert_csv_row(custom.read()!, 'a', 'b"c', 'd')
 }
 
+const invalid_closing_quote_at_eof_cases = ['a,"b"c,d', 'a,"b" ,c', 'a,"b"c', '"b"c,d', 'a,"b""c"d,e',
+	'a,"b\nc"d,e']!
+
 fn test_closing_quote_requires_delimiter_or_record_end() {
-	for data in ['a,"b"c,d', 'a,"b" ,c', 'a,"b"c', '"b"c,d', 'a,"b""c"d,e', 'a,"b\nc"d,e'] {
+	for data in invalid_closing_quote_at_eof_cases {
 		mut reader := new_reader(data)
 		reader.read() or {
 			assert err.msg() == 'encoding.csv: unexpected character after closing quote'
@@ -1042,9 +1047,11 @@ fn test_closing_quote_requires_delimiter_or_record_end() {
 	}
 }
 
+const semicolon_quote_error_cases = ['11,"12\n13"\n21,"2""2""\n23"\n"3""1""",32\n',
+	'a1,"b1",c1\n"a2",b2,c2\n', 'a;"b"c;d', '"b" ;c']!
+
 fn test_custom_delimiter_does_not_hide_bare_quotes() {
-	for data in ['11,"12\n13"\n21,"2""2""\n23"\n"3""1""",32\n', 'a1,"b1",c1\n"a2",b2,c2\n', 'a;"b"c;d',
-		'"b" ;c'] {
+	for data in semicolon_quote_error_cases {
 		mut reader := new_reader(data, delimiter: `;`)
 		reader.read() or {
 			expected := if data in ['a;"b"c;d', '"b" ;c'] {
@@ -1065,8 +1072,11 @@ fn test_closing_quotes_with_valid_record_boundaries() {
 	assert_csv_row(reader.read()!, 'e', 'f\ng', '')
 }
 
+const text_after_closing_quote_cases = ['a,"b"c,d\n', '"b"c,d\n', 'a,"b"c\n', 'a,"b" ,d\n',
+	'a,"b\nc"x,d\n', 'a,"b""c"d,e\n']!
+
 fn test_reader_rejects_text_after_closing_quote() {
-	for data in ['a,"b"c,d\n', '"b"c,d\n', 'a,"b"c\n', 'a,"b" ,d\n', 'a,"b\nc"x,d\n', 'a,"b""c"d,e\n'] {
+	for data in text_after_closing_quote_cases {
 		mut reader := new_reader(data)
 		reader.read() or {
 			assert err.msg() == 'encoding.csv: unexpected character after closing quote'
@@ -1094,8 +1104,10 @@ fn test_reader_closing_quote_allows_delimiter_or_end_of_record() {
 	assert row[1] == 'b'
 }
 
+const truncated_record_cases = ['"', '"""\n', 'a,b,"c', '"a\nb', '"a\n\n', '"a\n#comment\n']!
+
 fn test_unterminated_quoted_field_is_not_end_of_file() {
-	for input in ['"', '"""\n', 'a,b,"c', '"a\nb', '"a\n\n', '"a\n#comment\n'] {
+	for input in truncated_record_cases {
 		mut reader := new_reader(input)
 		if record := reader.read() {
 			assert false, 'accepted truncated record: ${record}'
@@ -1122,8 +1134,10 @@ fn test_complete_record_before_unterminated_quoted_field() {
 	}
 }
 
+const quoted_final_record_cases = ['""', '"a"', '"a\nb"', '"a""b"']!
+
 fn test_quoted_final_record_and_clean_end_of_file() {
-	for input in ['""', '"a"', '"a\nb"', '"a""b"'] {
+	for input in quoted_final_record_cases {
 		mut reader := new_reader(input)
 		assert reader.read()!.len == 1
 		if record := reader.read() {
@@ -1134,9 +1148,11 @@ fn test_quoted_final_record_and_clean_end_of_file() {
 	}
 }
 
+const unterminated_field_cases = ['"unterminated\n', 'a,"unterminated\n', '"first\nsecond', '"first\n\n',
+	'"first\n#comment\n', '"escaped""\n']!
+
 fn test_reader_reports_unterminated_quoted_fields() {
-	for data in ['"unterminated\n', 'a,"unterminated\n', '"first\nsecond', '"first\n\n',
-		'"first\n#comment\n', '"escaped""\n'] {
+	for data in unterminated_field_cases {
 		mut reader := new_reader(data)
 		reader.read() or {
 			assert err.msg() == 'encoding.csv: unterminated quoted field'
@@ -1168,8 +1184,10 @@ fn test_reader_completed_multiline_field_has_clean_eof() {
 	assert false, 'read an extra record after a completed field'
 }
 
+const quoted_comment_cases = ['"first\n#comment"\n', '"first\n#comment"', '"first\n#escaped""quote"\n']!
+
 fn test_completed_comment_like_continuation_is_quoted_data() {
-	for input in ['"first\n#comment"\n', '"first\n#comment"', '"first\n#escaped""quote"\n'] {
+	for input in quoted_comment_cases {
 		mut reader := new_reader(input)
 		expected := if input.contains('escaped') {
 			'first\n#escaped"quote'
@@ -1253,6 +1271,8 @@ fn test_reader_single_record_without_line_ending() {
 	}
 }
 
+const single_record_endings = ['', '\n', '\r', '\r\n']!
+
 fn test_single_record_is_independent_of_line_ending() {
 	cases := [
 		SingleRecordCase{'x', 1, ['x', '', '']!},
@@ -1261,7 +1281,7 @@ fn test_single_record_is_independent_of_line_ending() {
 		SingleRecordCase{'a,b,', 3, ['a', 'b', '']!},
 		SingleRecordCase{'"a,b","c""d",', 3, ['a,b', 'c"d', '']!},
 	]!
-	for ending in ['', '\n', '\r', '\r\n'] {
+	for ending in single_record_endings {
 		for record in cases {
 			mut reader := new_reader(record.input + ending)
 			assert_single_record(reader.read()!, record)
@@ -1286,8 +1306,10 @@ fn test_reader_single_field_without_line_ending() {
 	assert fields[1] == 'b'
 }
 
+const empty_document_cases = ['', '#comment']!
+
 fn test_reader_empty_and_comment_only_documents() {
-	for data in ['', '#comment'] {
+	for data in empty_document_cases {
 		mut reader := new_reader(data)
 		reader.read() or {
 			assert err.msg() == 'encoding.csv: end of file'
@@ -1297,10 +1319,12 @@ fn test_reader_empty_and_comment_only_documents() {
 	}
 }
 
+const leading_whitespace_cases = [' ', '\t', '\v', '\f', '\u0085', '\u00a0', '\u1680', '\u2000',
+	'\u2009', '\u2028', '\u2029', '\u202f', '\u205f', '\u3000']!
+
 fn test_encoding_csv_writer_leading_whitespace() {
 	mut record := ['', 'b']
-	for whitespace in [' ', '\t', '\v', '\f', '\u0085', '\u00a0', '\u1680', '\u2000', '\u2009',
-		'\u2028', '\u2029', '\u202f', '\u205f', '\u3000']! {
+	for whitespace in leading_whitespace_cases {
 		for field in [whitespace, whitespace + 'value']! {
 			record[0] = field
 			mut csv_writer := new_writer()
@@ -1322,9 +1346,12 @@ fn test_encoding_csv_writer_leading_whitespace() {
 	assert csv_reader.read()! == ['   ', '\tvalue', 'b']
 }
 
+const unquoted_field_cases = ['', 'value ', 'some value', 'value\t', 'évalue', '\u200bvalue',
+	'\xa0']!
+
 fn test_encoding_csv_writer_without_leading_whitespace() {
 	mut record := ['', 'b']
-	for field in ['', 'value ', 'some value', 'value\t', 'évalue', '\u200bvalue', '\xa0']! {
+	for field in unquoted_field_cases {
 		record[0] = field
 		mut csv_writer := new_writer()
 		csv_writer.write(record)!
@@ -1332,10 +1359,12 @@ fn test_encoding_csv_writer_without_leading_whitespace() {
 	}
 }
 
+const writer_crlf_modes = [false, true]!
+
 fn test_writer_single_empty_field() {
 	single_empty := ['']
 	two_empty := ['', '']
-	for use_crlf in [false, true] {
+	for use_crlf in writer_crlf_modes {
 		mut writer := new_writer(use_crlf: use_crlf)
 		writer.write(single_empty)!
 		writer.write(two_empty)!
@@ -1359,14 +1388,17 @@ fn test_writer_leading_comment_marker() {
 	assert reader.read()! == ['head', '# value']
 }
 
+const embedded_line_ending_cases = ['a\rb', 'a\nb', 'a\r\nb', 'a\r\r\nb', 'a"\rb']!
+
 fn test_writer_embedded_line_endings() {
 	mut record := ['prefix', '', 'suffix']
-	for use_crlf in [false, true] {
-		for field in ['a\rb', 'a\nb', 'a\r\nb', 'a\r\r\nb', 'a"\rb']! {
-			record[1] = field
+	for field in embedded_line_ending_cases {
+		record[1] = field
+		escaped := field.replace('"', '""')
+		expected := field.replace('\r\n', '\n')
+		for use_crlf in writer_crlf_modes {
 			mut writer := new_writer(use_crlf: use_crlf)
 			writer.write(record)!
-			escaped := field.replace('"', '""')
 			encoded := if use_crlf {
 				escaped.replace('\r\n', '\n').replace('\n', '\r\n')
 			} else {
@@ -1376,7 +1408,6 @@ fn test_writer_embedded_line_endings() {
 			output := writer.str()
 			assert output == 'prefix,"${encoded}",suffix${ending}'
 			mut reader := new_reader(output)
-			expected := field.replace('\r\n', '\n')
 			row := reader.read()!
 			assert row.len == 3
 			assert row[0] == 'prefix'
@@ -1418,16 +1449,19 @@ fn test_encoding_csv_writer_delimiter() {
 	assert csv_writer.str() == 'name email phone other\njoe joe@blow.com 0400000000 test\nsam sam@likesham.com 0433000000 "needs, quoting"\n'
 }
 
+const carriage_return_cases = ['a\rb', '\rvalue', 'value\r', '\r', 'a"\rb']!
+
 fn test_encoding_csv_writer_preserves_carriage_returns() {
 	mut record := ['', 'c']
-	for field in ['a\rb', '\rvalue', 'value\r', '\r', 'a"\rb']! {
+	for field in carriage_return_cases {
 		record[0] = field
-		for use_crlf in [false, true] {
+		escaped := field.replace('"', '""')
+		for use_crlf in writer_crlf_modes {
 			mut csv_writer := new_writer(use_crlf: use_crlf)
 			csv_writer.write(record)!
 			data := csv_writer.str()
 			line_ending := if use_crlf { '\r\n' } else { '\n' }
-			assert data == '"${field.replace('"', '""')}",c${line_ending}'
+			assert data == '"${escaped}",c${line_ending}'
 			mut csv_reader := new_reader(data)
 			row := csv_reader.read()!
 			assert row.len == 2

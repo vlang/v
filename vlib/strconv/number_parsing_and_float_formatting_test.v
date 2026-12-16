@@ -36,8 +36,10 @@ fn test_atof_quick_ignores_trailing_garbage() {
 	assert strconv.atof_quick('42abc') == 42.0
 }
 
+const test_invalid_i_words = ['invalid', 'indigo', 'info', 'infinity']!
+
 fn test_l_parse_rejects_words_beginning_with_i() {
-	for input in ['invalid', 'indigo', 'info', 'infinity'] {
+	for input in test_invalid_i_words {
 		assert strconv.fxx_to_str_l_parse(input) == 'Float conversion error!!'
 		assert strconv.fxx_to_str_l_parse_with_dot(input) == 'Float conversion error!!'
 	}
@@ -50,9 +52,12 @@ fn test_ftoa_long_64_uses_long_decimal_notation() {
 	assert strconv.ftoa_long_64(123.1234567891011121) == '123.12345678910111'
 }
 
+const test_f32_centers = [f32(1e-12), 1e-9, 1e-6, 1e-4, 0.1, 0.2, 0.5, 1, 2, 5, 10, 1e6, 1e7, 1e9,
+	1e12]!
+
 fn test_around() {
 	// do not pass 0
-	for f in [f32(1e-12), 1e-9, 1e-6, 1e-4, 0.1, 0.2, 0.5, 1, 2, 5, 10, 1e6, 1e7, 1e9, 1e12] {
+	for f in test_f32_centers {
 		check_around(f, 1000)
 	}
 }
@@ -131,12 +136,14 @@ fn test_v_sprintf_f_of_a_large_float_has_all_the_digits() {
 	assert unsafe { strconv.v_sprintf('%.0f|%.2f', 1e23, -1e24) } == '99999999999999991611392|-999999999999999983222784.00'
 }
 
+const test_negative_flags = [false, true]!
+
 fn test_fixed_notation_of_exact_integers() {
 	for x in exact_ints {
 		assert strconv.f64_to_str_lnd1(x.f, 0) == x.digits
 		assert strconv.f64_to_str_lnd1(x.f, 2) == x.digits + '.00'
 		assert strconv.f64_to_str_lnd1(x.f, 6) == x.digits + '.000000'
-		for neg in [false, true] {
+		for neg in test_negative_flags {
 			f := if neg { -x.f } else { x.f }
 			sign := if neg { '-' } else { '' }
 			// format_fl and format_fl_old take the sign from their parameters
@@ -196,11 +203,13 @@ fn dec_str(digits []u8) string {
 	return s.bytestr()
 }
 
+const test_f64_fractions = [u64(0), 0xfffffffffffff, 0x5555555555555, 0x999999999999a, 0x123456789abcd,
+	0x8000000000001]!
+
 // Every f64 from 2^52 on is `mant * 2^shift`, with a `mant` of 53 bits and a `shift` of 0 to 971.
 // The expected digits come from doubling the decimal digits of `mant`, `shift` times.
 fn test_exact_integers_of_every_exponent() {
-	for fraction in [u64(0), 0xfffffffffffff, 0x5555555555555, 0x999999999999a, 0x123456789abcd,
-		0x8000000000001] {
+	for fraction in test_f64_fractions {
 		mant := (u64(1) << 52) | fraction
 		mut digits := []u8{}
 		for m := mant; m > 0; m /= 10 {
@@ -243,12 +252,14 @@ fn test_floats_below_2_pow_52_keep_exact_binary_rounding() {
 	assert unsafe { strconv.v_sprintf('%f|%.2f', 123456.789, 1e15) } == '123456.789000|1000000000000000.00'
 }
 
+const test_special_float_strings = ['inf', '+inf', '-inf', 'nan']!
+
 // The special-value guard skipped the exponent letter only when the value
 // started with a sign, so unsigned inf puts its i at index 0 where the
 // guard did not look for it. Both l_parse functions then fell into the digit
 // parser and returned 'Float conversion error!!'.
 fn test_l_parse_passes_through_every_special_value() {
-	for input in ['inf', '+inf', '-inf', 'nan'] {
+	for input in test_special_float_strings {
 		assert strconv.fxx_to_str_l_parse(input) == input, input
 		assert strconv.fxx_to_str_l_parse_with_dot(input) == input, input
 	}
@@ -936,8 +947,10 @@ fn test_atou64() {
 	}
 }
 
+const test_negative_unsigned_inputs = ['-1', '-42', '-0']!
+
 fn test_atou_negative_value_error_names_the_input() {
-	for input in ['-1', '-42', '-0'] {
+	for input in test_negative_unsigned_inputs {
 		strconv.atou(input) or {
 			assert err.msg() == 'strconv.atou: parsing "${input}": negative value'
 			continue

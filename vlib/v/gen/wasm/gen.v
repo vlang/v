@@ -152,6 +152,26 @@ fn (g &Gen) bits_intrinsic_source_sig_ok(f FnInfo, width int) bool {
 	return false
 }
 
+fn (g &Gen) sqrt_intrinsic_op(f FnInfo) u8 {
+	if f.name !in ['sqrt', 'sqrtf'] || g.vroot.len == 0 || f.file.len == 0
+		|| os.real_path(f.file) != os.real_path(os.join_path(g.vroot, 'vlib', 'math', 'sqrt.v')) {
+		return 0
+	}
+	node := g.a.nodes[int(f.node_id)]
+	expected := if f.name == 'sqrt' { 'f64' } else { 'f32' }
+	if node.kind != .fn_decl || node.is_static_type_method() || node.generic_params().len > 0
+		|| node.typ_text() != expected || f.params.len != 1 {
+		return 0
+	}
+	for i in 0 .. node.children_count {
+		child := g.a.child_node(&node, i)
+		if child.kind == .param && child.typ_text() == expected {
+			return if f.name == 'sqrt' { u8(0x9f) } else { u8(0x91) }
+		}
+	}
+	return 0
+}
+
 // WasmImport is a host function that V source declared with
 // `@[wasm_import_namespace]` on a body-less fn in a `.wasm.v` file. To the
 // checker and to SSA it is an ordinary C extern; resolving it into a real wasm
@@ -226,7 +246,12 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 		key := qualified_fn_key(f.module, f.name)
 		exports[key] = g.explicit_export_fn_name(f) or { export_fn_name(f.module, f.name) }
 		used[key] = true
-		if f.module in ['bits', 'math.bits'] {
+		if f.module == 'math' {
+			op := g.sqrt_intrinsic_op(f)
+			if op != 0 {
+				bits_intrinsics[key] = op
+			}
+		} else if f.module in ['bits', 'math.bits'] {
 			op, width := bits_intrinsic_leaf_op(f.name)
 			if op != 0 && is_vlib_math_bits_file(f.file, g.vroot)
 				&& g.bits_intrinsic_source_sig_ok(f, width) {

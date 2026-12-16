@@ -99,7 +99,7 @@ fn check_spawn_free_arguments(c_code string, compact string) {
 	assert entry.contains('->a0=c;'), entry
 	// A discarded handle starts detached.
 	assert entry.contains('__v_thread_spawn_detached(free_args__add_args_thread_wrapper_detached,(void*)_sa'), entry
-	assert c_code.contains('free_args__add(__v3_spawn_args->a0, __v3_spawn_args->a1, __v3_spawn_args->a2)'), c_code
+	assert c_code.contains('free_args__add(__v_spawn_args->a0, __v_spawn_args->a1, __v_spawn_args->a2)'), c_code
 }
 
 // Spawn packs the receiver along with the explicit method arguments.
@@ -108,7 +108,7 @@ fn check_spawn_method_arguments(c_code string, compact string) {
 	assert compact.contains('typedefstruct{method_args__Counter*a0;i64a1;}method_args__Counter__bump_thread_args;'), c_code
 	assert entry.contains('->a0=c;'), entry
 	assert entry.contains('__v_thread_spawn_detached(method_args__Counter__bump_args_thread_wrapper_detached,(void*)_sa'), entry
-	assert c_code.contains('method_args__Counter__bump(__v3_spawn_args->a0, __v3_spawn_args->a1)'), c_code
+	assert c_code.contains('method_args__Counter__bump(__v_spawn_args->a0, __v_spawn_args->a1)'), c_code
 }
 
 // A by-value receiver is copied into the heap packet.
@@ -118,17 +118,17 @@ fn check_spawn_value_receiver(c_code string, compact string) {
 	assert entry.contains('->a0=g;'), entry
 	assert !entry.contains('->a0=&g;'), entry
 	assert entry.contains('__v_thread_spawn_detached(value_receiver__Greeter__greet_args_thread_wrapper_detached,(void*)_sa'), entry
-	assert c_code.contains('value_receiver__Greeter__greet(__v3_spawn_args->a0)'), c_code
+	assert c_code.contains('value_receiver__Greeter__greet(__v_spawn_args->a0)'), c_code
 	assert !c_code.contains('(value_receiver__Greeter)arg'), c_code
 }
 
 // Pointer rvalues are stored by value and addressed from the heap packet.
 fn check_spawn_pointer_rvalues(c_code string, compact string) {
 	assert compact.contains('typedefstruct{pointer_rvalues__Boxa0;}pointer_rvalues__Box__show_thread_args'), c_code
-	assert compact.contains('pointer_rvalues__Box__show(&__v3_spawn_args->a0)'), c_code
+	assert compact.contains('pointer_rvalues__Box__show(&__v_spawn_args->a0)'), c_code
 	assert !compact.contains('typedefstruct{pointer_rvalues__Box*a0;}pointer_rvalues__Box__show_thread_args'), c_code
 	assert compact.contains('typedefstruct{i64a0;}pointer_rvalues__takes_ptr_thread_args'), c_code
-	assert compact.contains('pointer_rvalues__takes_ptr(&__v3_spawn_args->a0)'), c_code
+	assert compact.contains('pointer_rvalues__takes_ptr(&__v_spawn_args->a0)'), c_code
 	assert !compact.contains('typedefstruct{i64*a0;}pointer_rvalues__takes_ptr_thread_args'), c_code
 }
 
@@ -136,7 +136,7 @@ fn check_spawn_mutable_local_address(c_code string, compact string) {
 	entry := spawn_args_compact_c(spawn_args_entry(c_code, 'local_address'))
 	assert compact.contains('typedefstruct{i64*a0;}local_address__takes_ptr_thread_args'), c_code
 	assert entry.contains('->a0=value;'), entry
-	assert compact.contains('local_address__takes_ptr(__v3_spawn_args->a0)'), c_code
+	assert compact.contains('local_address__takes_ptr(__v_spawn_args->a0)'), c_code
 	assert !compact.contains('typedefstruct{i64a0;}local_address__takes_ptr_thread_args'), c_code
 }
 
@@ -158,8 +158,8 @@ fn check_spawn_captured_fn_value(c_code string, compact string) {
 	assert entry.contains('fn_value_thread_args_'), entry
 	assert compact.contains('f;}fn_value_thread_args_'), c_code
 	wrapper := spawn_args_wrapper(c_code, wrapper_name)
-	assert wrapper.contains('__v3_spawn_args->f()'), wrapper
-	assert !spawn_args_compact_c(wrapper).contains('closure__closure_try_destroy((void*)__v3_spawn_args->f);'), wrapper
+	assert wrapper.contains('__v_spawn_args->f()'), wrapper
+	assert !spawn_args_compact_c(wrapper).contains('closure__closure_try_destroy((void*)__v_spawn_args->f);'), wrapper
 	assert !spawn_args_compact_c(entry).contains('closure__closure_try_destroy((void*)cb);'), entry
 }
 
@@ -176,14 +176,14 @@ fn check_discarded_spawn(c_code string, compact string) {
 	assert compact.count('__v_thread_spawn(discarded_spawn__answer_thread_wrapper,') == 3, c_code
 	assert compact.contains('__v_threadt=__v_thread_spawn(discarded_spawn__answer_thread_wrapper,'), c_code
 	array_wrapper := spawn_args_wrapper(c_code, 'discarded_spawn__make_array_thread_wrapper_detached')
-	assert array_wrapper.contains('(void)arg; void* __v3_signal_stack = __v_thread_signal_stack_enter(&arg); Array __tr = discarded_spawn__make_array();'), array_wrapper
+	assert array_wrapper.contains('(void)arg; void* __v_signal_stack = __v_thread_signal_stack_enter(&arg); Array __tr = discarded_spawn__make_array();'), array_wrapper
 	assert array_wrapper.contains('array__free(&(__tr));'), array_wrapper
-	assert c_code.contains('static void* discarded_spawn__make_array_thread_wrapper(void* arg) { (void)arg; void* __v3_signal_stack = __v_thread_signal_stack_enter(&arg); Array* __tr = (Array*)__v_thread_alloc(sizeof(Array));'), c_code
+	assert c_code.contains('static void* discarded_spawn__make_array_thread_wrapper(void* arg) { (void)arg; void* __v_signal_stack = __v_thread_signal_stack_enter(&arg); Array* __tr = (Array*)__v_thread_alloc(sizeof(Array));'), c_code
 	thread_wrapper := spawn_args_wrapper(c_code, 'discarded_spawn__make_thread_thread_wrapper_detached')
-	assert thread_wrapper.contains('(void)arg; void* __v3_signal_stack = __v_thread_signal_stack_enter(&arg); __v_thread __tr = discarded_spawn__make_thread();'), thread_wrapper
+	assert thread_wrapper.contains('(void)arg; void* __v_signal_stack = __v_thread_signal_stack_enter(&arg); __v_thread __tr = discarded_spawn__make_thread();'), thread_wrapper
 	assert thread_wrapper.contains('__v_thread_join(__tr);'), thread_wrapper
 	array_thread_wrapper := spawn_args_wrapper(c_code, 'discarded_spawn__make_array_thread_thread_wrapper_detached')
-	assert array_thread_wrapper.contains('(void)arg; void* __v3_signal_stack = __v_thread_signal_stack_enter(&arg); __v_thread __tr = discarded_spawn__make_array_thread();'), array_thread_wrapper
+	assert array_thread_wrapper.contains('(void)arg; void* __v_signal_stack = __v_thread_signal_stack_enter(&arg); __v_thread __tr = discarded_spawn__make_array_thread();'), array_thread_wrapper
 	assert array_thread_wrapper.contains('array__free(&(__tr_inner'), array_thread_wrapper
 	closure_wrapper := spawn_args_wrapper(c_code, 'discarded_spawn__make_closure_thread_wrapper_detached')
 	assert closure_wrapper.starts_with(' (void)arg;'), closure_wrapper

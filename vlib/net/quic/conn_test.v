@@ -3446,10 +3446,7 @@ fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) !u64 {
 		'MAX_STREAM_DATA ${id} 16']
 
 	tail := encode_stream_frame(id, 6, 'gh'.bytes(), false, true)!
-	mut payload := []u8{}
-	for _ in 0 .. max_stream_pending_fragments + 1 {
-		payload << tail
-	}
+	payload := tail.repeat(max_stream_pending_fragments + 1)
 	cid_test_send(mut c, payload, now + 2)!
 	assert c.state == .established
 	assert c.conn_recv_window.received == 32
@@ -4261,7 +4258,7 @@ fn large_write_data(n int) []u8 {
 // returns an error rather than asserting, so a failure names the test.
 fn large_write_streams(mut c QuicConn, result PollResult) ![]StreamFrame {
 	keys := c.app_write_keys or { return error('no 1-RTT keys') }
-	mut streams := []StreamFrame{}
+	mut streams := []StreamFrame{cap: result.outgoing.len}
 	for d in result.outgoing {
 		if d.bytes.len > int(max_datagram_size) {
 			return error('a ${d.bytes.len}-byte datagram')
@@ -4279,7 +4276,11 @@ fn large_write_streams(mut c QuicConn, result PollResult) ![]StreamFrame {
 // without gaps, with FIN on the last one only if `fin`, and returns their data.
 // Like large_write_streams it returns an error rather than asserting.
 fn large_write_join(frames []StreamFrame, stream_id u64, offset u64, fin bool) ![]u8 {
-	mut data := []u8{}
+	mut size := 0
+	for f in frames {
+		size += f.data.len
+	}
+	mut data := []u8{cap: size}
 	mut next := offset
 	for i, f in frames {
 		if f.stream_id != stream_id {
@@ -4297,14 +4298,17 @@ fn large_write_join(frames []StreamFrame, stream_id u64, offset u64, fin bool) !
 	return data
 }
 
+const conn_dcid_lengths = [0, 8, 20]!
+const conn_stream_start_offsets = [u64(0), 64, 16384, u64(1) << 30]!
+
 // RFC 9000 §14.2: without path MTU discovery a sender "SHOULD NOT send
 // datagrams larger than the smallest allowed maximum datagram size". A large
 // write goes out in chunks that each fit 1200 bytes and fill it to within the
 // bytes reserved for packet number and connection ID growth.
 fn test_large_write_is_sent_in_datagrams_that_fit() {
-	for dcid_len in [0, 8, 20] {
+	for dcid_len in conn_dcid_lengths {
 		// 64, 16384 and 1 << 30 are the first offsets with a 2-, 4- and 8-byte varint.
-		for start in [u64(0), 64, 16384, u64(1) << 30] {
+		for start in conn_stream_start_offsets {
 			mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 			defer {
 				c.handshake.free()
@@ -4330,10 +4334,12 @@ fn test_large_write_is_sent_in_datagrams_that_fit() {
 	}
 }
 
+const conn_flow_control_windows = ['stream', 'connection']!
+
 // A write larger than a send window sends what the window allows and keeps
 // the rest queued, FIN included, until the window grows.
 fn test_large_write_sends_what_the_windows_allow() {
-	for window in ['stream', 'connection'] {
+	for window in conn_flow_control_windows {
 		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 		defer {
 			c.handshake.free()
@@ -4392,12 +4398,14 @@ fn large_write_fill_window(mut c QuicConn) {
 	c.congestion_control.congestion_window = c.congestion_control.bytes_in_flight
 }
 
+const conn_application_packet_kinds = ['FIN', 'lost', 'RETIRE', 'PATH_RESPONSE', 'RESET', 'MAX_DATA',
+	'MAX_STREAM_DATA', 'STREAMS_BLOCKED']!
+
 // Every ack-eliciting 1-RTT packet but a probe waits for room in the window:
 // new stream data (FIN alone too), lost frames sent again, and each queued
 // control frame. Nothing is dropped: all of it goes once the window grows.
 fn test_every_application_packet_waits_for_the_congestion_window() {
-	for kind in ['FIN', 'lost', 'RETIRE', 'PATH_RESPONSE', 'RESET', 'MAX_DATA', 'MAX_STREAM_DATA',
-		'STREAMS_BLOCKED'] {
+	for kind in conn_application_packet_kinds {
 		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 		defer {
 			c.handshake.free()
@@ -4480,9 +4488,11 @@ fn test_lost_frames_held_by_the_window_keep_their_order() {
 	assert rest.map(it.offset) == [u64(900), 1800]
 }
 
+const conn_congestion_window_margins = [0, -1]!
+
 // A packet sent exactly up to the congestion window goes; one byte more waits.
 fn test_congestion_window_boundary() {
-	for spare in [0, -1] {
+	for spare in conn_congestion_window_margins {
 		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 		defer {
 			c.handshake.free()
@@ -4613,6 +4623,8 @@ fn retire_cap_start() !(&QuicConn, u64, u64) {
 	return c, pn, now
 }
 
+const conn_unacked_retirement_sequences = [u64(1), 2, 2, 1, 3]!
+
 // RFC 9000 §5.1.2: retirements not yet acknowledged are limited to twice this
 // endpoint's active_connection_id_limit (2 by default); one more is a
 // CONNECTION_ID_LIMIT_ERROR. A sequence number retired twice counts once.
@@ -4621,7 +4633,7 @@ fn test_unacknowledged_retirements_are_limited() {
 	defer {
 		c.handshake.free()
 	}
-	for seq in [u64(1), 2, 2, 1, 3] {
+	for seq in conn_unacked_retirement_sequences {
 		r := cid_test_send(mut c, cid_test_new_connection_id(seq, 0, [u8(seq), 1, 1, 1],
 			cid_test_token(u8(seq))), now)!
 		assert cid_test_close_code(r) == none, 'sequence ${seq}'
@@ -4632,6 +4644,8 @@ fn test_unacknowledged_retirements_are_limited() {
 		now)!
 	assert cid_test_close_code(r)? == 0x09
 }
+
+const conn_acked_retirement_sequences = [u64(1), 2, 3, 4]!
 
 // An acknowledged RETIRE_CONNECTION_ID ends its retirement: the room it took
 // is free again.
@@ -4644,7 +4658,7 @@ fn test_acknowledged_retirement_frees_its_room() {
 	resend_test_ack(mut c, .application_data, pn, pn, now)
 	assert c.retiring.len == 0
 	large_write_fill_window(mut c)
-	for seq in [u64(1), 2, 3, 4] {
+	for seq in conn_acked_retirement_sequences {
 		r := cid_test_send(mut c, cid_test_new_connection_id(seq, 0, [u8(seq), 1, 1, 1],
 			cid_test_token(u8(seq))), now)!
 		assert cid_test_close_code(r) == none, 'sequence ${seq}'
@@ -4710,11 +4724,13 @@ fn test_handshake_ack_does_not_end_a_retirement() {
 	assert 5 in c.retiring
 }
 
+const conn_handshake_spaces = [QuicPacketNumberSpace.initial, .handshake]!
+
 // The congestion window holds 1-RTT packets only: lost Initial and Handshake
 // frames are sent again with the window full, a full packet's worth and the
 // rest after it.
 fn test_lost_handshake_frames_are_sent_with_a_full_congestion_window() {
-	for space in [QuicPacketNumberSpace.initial, .handshake] {
+	for space in conn_handshake_spaces {
 		mut c, pn, now := event_test_start(space)!
 		want := event_test_expected_frame(c, space)
 		defer {
@@ -4751,11 +4767,13 @@ fn test_streams_blocked_is_queued_once_per_direction() {
 	assert c.pending_streams_blocked == [StreamDirection.bidirectional]
 }
 
+const conn_stream_directions = [true, false]!
+
 // RFC 9000 §19.14: STREAMS_BLOCKED is reported once per limit value. After the
 // frame is sent, another refused open_stream at the same limit queues nothing,
 // in each direction.
 fn test_streams_blocked_is_reported_once_per_limit_value() {
-	for bidi in [true, false] {
+	for bidi in conn_stream_directions {
 		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 		defer {
 			c.handshake.free()
@@ -4872,7 +4890,7 @@ fn test_every_due_stream_limit_is_raised_in_one_poll() {
 	defer {
 		c.handshake.free()
 	}
-	mut want := []string{}
+	mut want := []string{cap: 2}
 	for _ in 0 .. 2 {
 		id := c.open_stream(true)!
 		mut rw := c.stream_recv_windows[id] or { panic('no window') }
@@ -4940,8 +4958,10 @@ fn test_stop_sending_discards_the_unsent_suffix() {
 	assert reset.final_size == u64(first[0].data.len)
 }
 
+const conn_probe_modes = [false, true]!
+
 fn test_full_stream_frame_still_fits_after_dcid_growth() {
-	for probe in [false, true] {
+	for probe in conn_probe_modes {
 		mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
 		defer { c.handshake.free() }
 		c.dcid = [u8(1)]
@@ -4962,4 +4982,36 @@ fn test_full_stream_frame_still_fits_after_dcid_growth() {
 		}
 		assert large_write_streams(mut c, result)! == first
 	}
+}
+
+// test_new_connection_id_reused_stateless_reset_token_is_protocol_violation
+// salvages the one NEW_CONNECTION_ID check from the stale
+// default-ca-trust-store branch (vlang/v#28406) that current dev did not
+// already have: RFC 9000 §10.3's "An endpoint MUST NOT reuse a stateless
+// reset token within a connection." Current dev already rejects a reused
+// connection ID and a repeated sequence with different values, but a token
+// repeated under two DIFFERENT sequence numbers slipped through.
+fn test_new_connection_id_reused_stateless_reset_token_is_protocol_violation() {
+	mut params := generous_transport_params()
+	params.active_connection_id_limit = 3
+	mut c, _, now := drive_to_established(params, generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	mut result := PollResult{}
+	c.dispatch_one_rtt_frame(NewConnectionIdFrame{
+		sequence_number:       1
+		connection_id:         [u8(1)]
+		stateless_reset_token: []u8{len: stateless_reset_token_length, init: u8(0x11)}
+	}, now, mut result)!
+	c.dispatch_one_rtt_frame(NewConnectionIdFrame{
+		sequence_number:       2
+		connection_id:         [u8(2)]
+		stateless_reset_token: []u8{len: stateless_reset_token_length, init: u8(0x11)}
+	}, now, mut result) or {
+		assert err.code() == int(quic_error_protocol_violation)
+		assert err.msg().contains('stateless reset token')
+		return
+	}
+	assert false, 'expected a stateless reset token reused under a different sequence to be rejected'
 }

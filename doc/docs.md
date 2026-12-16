@@ -493,6 +493,7 @@ argument, e.g. `v new abc`.
     * [Stack and Heap](#stack-and-heap)
     * [Ownership](ownership.md)
 * [ORM](#orm)
+* [Dependency Injection](#dependency-injection)
 * [Writing documentation](#writing-documentation)
     * [Newlines in Documentation Comments](#newlines-in-documentation-comments)
 
@@ -615,6 +616,11 @@ a byte order mark outside a string or comment elsewhere in the file is rejected.
 Congratulations - you just wrote and executed your first V program!
 
 You can compile a program without execution with `v hello.v`.
+For a project directory, V normally names the executable after the directory.
+If the default executable path is a directory, V adds `.out` before any Windows `.exe`
+suffix until the path no longer names a directory. For example, on Linux, `v app/`
+writes `app/app.out` when `app/app/` exists.
+Use `-o` to choose a specific output path.
 See `v help` for all supported commands.
 
 From the example above, you can see that functions are declared with the `fn` keyword.
@@ -957,7 +963,9 @@ voidptr // this one is mostly used for [C interoperability](#v-and-c)
 > [!NOTE]
 > `int` is a platform-width signed integer: 64 bits on 64-bit targets and 32 bits on 32-bit
 > targets. Use `i32` or `i64` when you need a fixed width.
-> Integer literal casts to `int` are checked against the target platform's width.
+> Integer literals inferred as `int` or cast to `int` must fit the target platform's width.
+> For example, `n := 2147483648` is valid on a 64-bit target. On a 32-bit target, use
+> `n := i64(2147483648)`.
 > Native ARM64 builds use the same platform width for `int`, `min_int`, and `max_int`.
 > `uint` has the same width and is unsigned.
 
@@ -1933,6 +1941,9 @@ There are further built-in methods for arrays:
 * `a.insert(i, val)` inserts a new element `val` at index `i` and
   shifts all following elements to the right
 * `a.insert(i, [3, 4, 5])` inserts several elements
+* On the C backend, `a.try_push(val)` appends one element and `a.try_insert(i, val)` inserts
+  one element without growing the array. Both return `false` and leave the array unchanged
+  if it is full or is a slice. Insertion also fails if `i` is outside `0` through `a.len`.
 * `a.prepend(val)` inserts a value at the beginning, equivalent to `a.insert(0, val)`
 * `a.prepend(arr)` inserts elements of array `arr` at the beginning
 * `a.trim(new_len)` shortens the array to `new_len` elements. It panics for negative lengths
@@ -2305,6 +2316,11 @@ Postfix updates to a mutable map value field, such as `m[key].level++`, update t
 entry and insert a zero value first when the key is absent. The key is evaluated once.
 Internal map methods, such as `get`, are private and cannot be passed as function values.
 Use indexing (`m[key]`) and the public map operations to access entries.
+
+On the C backend, `m.try_put(key, value)` updates a mutable map without growing or rehashing
+its storage. Updating an existing entry succeeds even when the map is full. If a new entry
+would require growth or rehashing, it returns `false` and leaves the map unchanged.
+The map still clones new string keys.
 
 ```v
 mut m := map[string]int{} // a map with `string` keys and `int` values
@@ -3863,7 +3879,10 @@ This only works for functions that take a struct for the last argument.
 > [!NOTE]
 > Note the `[params]` tag is used to tell V, that the trailing struct parameter
 > can be omitted *entirely*, so that you can write `button := new_button()`.
-> Without it, you have to specify *at least* one of the field names, even if it
+> A struct with `@[required]` fields still needs those fields. You can supply them
+> by name after skipping optional parameters, as in `configure(value: 1)` for
+> `fn configure(opt ?int, config Config)`.
+> Without the `[params]` tag, you have to specify *at least* one of the field names, even if it
 > has its default value, otherwise the compiler will produce this error message,
 > when you call the function with no parameters:
 > `error: expected 1 arguments, but got 0`.
@@ -4446,6 +4465,9 @@ Lambda expressions in V are small anonymous functions, defined using
 the `|variables| expression` syntax. Note: this syntax is valid only inside calls to higher
 order functions.
 
+An array method's lambda parameter has its own scope. Reusing an enclosing local's name in
+`map`, `filter`, `any`, `all`, or `count` does not change that local's value or type.
+
 Here are some examples:
 ```v
 mut a := [1, 2, 3]
@@ -4532,6 +4554,10 @@ println(c()) // 1
 println(c()) // 2
 println(c()) // 3
 ```
+
+On wasm32, the C backend reserves 256 trampoline slots per closure signature by default.
+Use `-d closure_pool_size=512` to raise that limit to 512. Releasing a closure makes its
+slot available again. Creating a closure when all its slots are in use causes a panic.
 
 A callback's captured values remain available while the callback is stored in a
 struct field, including when that field is assigned through a pointer to the struct.
@@ -4718,8 +4744,8 @@ Global variables can infer their types from constants, including constants initi
 Global pointers to fixed-array literals are initialized at startup, including nested elements
 computed by function calls.
 
-Constant values can never be changed. You can also declare a single
-constant separately:
+Constant values can never be changed. Returning a map constant by value copies its entries
+into a separate map. You can also declare a single constant separately:
 
 ```v
 const e = 2.71828
@@ -5156,6 +5182,7 @@ println(int(color)) // prints 1
 ```
 
 The enum type can be any integer type, but can be omitted, if it is `int`: `enum Color {`.
+An enum backed by `u64` can use unsigned constant expressions such as `u64(1) << 63`.
 When a struct field expects an enum, its value can use the short `.field` form, including
 inside parentheses in a collapsed struct call argument.
 
@@ -5667,7 +5694,8 @@ fn main() {
 
 #### Embedded interface
 
-Interfaces support embedding, just like structs:
+Interfaces support embedding, just like structs. When embedded interfaces declare a method
+with the same name, their signatures must match:
 
 ```v
 pub interface Reader {
@@ -6102,6 +6130,9 @@ fn main() {
 
 An Option stores either a value or `none`. It has no error field and cannot carry an error as
 its failure state. A Result stores either a value or an `IError`.
+Compare an Option with `none` before unwrapping it. For example, `value() == none` checks an
+optional return value. In `value()? == none`, the `?` has already unwrapped the value, so the
+comparison is invalid.
 An `IError` may still be an ordinary Option payload, for example `?IError`.
 A concrete value implementing `IError` is also a successful Result payload when it is assignable
 to the declared payload type, including `!IError` and compatible interfaces. Otherwise, returning
@@ -6252,6 +6283,8 @@ Above, `http.get` returns a `!http.Response`. `resp` is only in scope for the fi
 V gives you the ability to define custom error types through the `IError` interface.
 The interface requires two methods: `msg() string` and `code() int`. Every type that
 implements these methods can be used as an error.
+This includes type aliases and enums with these methods; conversion to `IError` preserves
+their method dispatch and concrete type.
 
 When defining a custom error type it is recommended to embed the builtin `Error` default
 implementation. This provides an empty default implementation for both required methods,
@@ -6289,6 +6322,10 @@ is inferred from the callback.
 Cross-module privacy violations that do not depend on type parameters are diagnosed even
 in the program's unused generic functions and methods. Accesses that depend on type parameters
 are checked in concrete instances.
+
+Before instantiation, generic declarations check the number of explicit return values and
+compare simple values of known type with the declared concrete return type. Checks that
+depend on a type argument or on selection by `$if` or `$for` are deferred to instantiation.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.
@@ -8116,6 +8153,28 @@ sql db {
 
 For more examples and the docs, see [vlib/orm](https://github.com/vlang/v/tree/master/vlib/orm).
 
+### Checking ORM code against a database schema
+
+The compiler checks `sql db { ... }` statements against the V structs they name. To
+also check them against the database itself, pass a schema snapshot with
+`-orm-schema`:
+
+```sh
+v orm dump --sqlite mydb.sqlite -o orm-schema.txt
+v -orm-schema orm-schema.txt app.v
+```
+
+`v orm dump` reads the tables, columns, nullability and keys of a SQLite
+database. The `db.pg` and `db.mysql` drivers expose the same `schema_snapshot()`
+method, so a short program can dump their schemas too.
+
+With `-orm-schema`, the compiler reports a table or column that the model uses
+but the database does not have, and warns when a nullable column maps to a
+non-option field (its NULL value is silently dropped) or when a column type does
+not match the V field type. `v orm check --sqlite mydb.sqlite -check app.v`
+dumps the schema and runs the compiler in one step. Keep the snapshot in the
+repository and refresh it when migrations change.
+
 ### Troubleshooting compilation problems with SQLite
 
 On **any platform** (Windows, Linux, macOS), you can run:
@@ -8180,6 +8239,116 @@ instead of:
 import db.sqlite
 ```
 
+## Dependency Injection
+
+V ships a small dependency injection and service container in the `di`
+module, inspired by NestJS and Go's Fx/Dig/Wire. Services are registered
+by type or by named token, wired with `@[inject]` field attributes, and
+resolved with singleton, transient or request lifetimes, plus optional
+lifecycle hooks:
+
+```v
+import di
+
+struct Logger {
+pub mut:
+	prefix string = 'app'
+}
+
+struct UserService {
+pub mut:
+	logger &Logger @[inject]
+}
+
+fn main() {
+	mut c := di.new_container()
+	c.register[Logger](.singleton)!
+	c.register[UserService](.singleton)!
+	svc := c.resolve[UserService]()!
+	println(svc.logger.prefix) // app
+	c.dispose()!
+}
+```
+
+`register[T](lifetime)` registers `T` under its type name, derived with
+comptime metadata instead of runtime reflection. `register_named[T]`,
+`register_factory` and `use_instance` cover named bindings, manual
+factories and pre-built values such as test doubles.
+
+Typed registrations check the requested type before resolving or injecting a service.
+A type mismatch returns an error even for optional fields. With raw factories or
+`use_instance`, the caller must supply a pointer to the exact type that consumers expect.
+
+`@[inject]` resolves by field type name, `@[inject: 'token']` resolves
+by named token, while `@[inject: optional]` and `?&T` fields tolerate a
+missing provider. Only `&T` and `?&T` fields can be auto-wired.
+Interface fields cannot be rebuilt from a `voidptr`, so `inject` reports
+a guidance error for them; wire interfaces with an explicit factory:
+
+```v oksyntax
+c.register_factory('ctrl', .singleton, fn (mut cc di.Container) !voidptr {
+	mut ctrl := &Ctrl{}
+	ctrl.repo = cc.resolve_by_token[SqlRepo]('repo')!
+	return voidptr(ctrl)
+})!
+```
+
+Lifetimes:
+
+- `singleton`: one instance per container, shared with child scopes.
+- `transient`: a new instance on every resolve, never cached.
+- `request`: cached per scope (see below); behaves as transient on the root.
+
+`register[T]` also detects lifecycle interfaces with comptime checks:
+`on_init` runs after injection, `on_start` runs in `Container.start`,
+and `on_stop` runs in `Container.dispose` in reverse creation order:
+
+```v oksyntax
+pub interface Initializable {
+mut:
+	on_init() !
+}
+```
+
+Related services can be grouped into modules with visible exports and
+declared imports, then merged into one root container:
+
+```v oksyntax
+import di
+
+mut users := di.new_module('users')
+users.provide[UserService](.singleton)!
+users.export('UserService')!
+mut app := di.new_module('app')
+app.import_module('users')
+mut c := di.build_container([users, app])!
+```
+
+A resolution stack tracks the active chain, so dependency cycles fail
+with the full chain, e.g.
+`di: circular dependency detected: CycleA -> CycleB -> CycleA`.
+
+### Request scopes and veb
+
+`create_scope` returns a child container: singletons are shared with the
+parent, `request` instances are cached per scope, transients are never
+cached. A web server creates one scope per request, resolves its
+controllers from it, and disposes it afterwards. See `examples/veb/di/`
+for a runnable app:
+
+```v oksyntax
+mut scope := app.container.create_scope()
+defer {
+	scope.dispose() or {}
+}
+mut svc := scope.resolve[UserService]()!
+```
+
+`Container` performs no internal locking, so warm up singletons with
+`container.start()` before serving: handlers then only read the shared
+container, while `request` instances live and die inside their own scope.
+The full module documentation lives in `vlib/di/README.md`.
+
 ## Writing Documentation
 
 The way it works is very similar to Go. It's very simple: there's no need to
@@ -8241,6 +8410,9 @@ It's recommended to set up your editor, so that `v fmt -w` runs on every save.
 A vfmt run is usually pretty cheap (takes <30ms).
 
 Always run `v fmt -w file.v` before pushing your code.
+
+Formatting checks accept both LF and CRLF line endings. When rewriting a file with
+consistent CRLF line endings, `v fmt -w` preserves that style.
 
 The formatter checks syntax without requiring the code to pass semantic checks.
 For example, it preserves closure captures and loop binder mutability while you edit
@@ -8459,9 +8631,10 @@ v clean ./cmd/mytool    # one project folder
 v clean hello.v         # one source file
 ```
 
-For a directory the executable is named after the directory, and for a `.v`
-file after the file, which is exactly what the compiler does, so `v clean .`
-after a `v .` build removes the binary that build left:
+For a directory, `v clean` looks for the directory name. For a `.v` file, it uses the
+file name without the extension. It does not look for a fallback `.out` suffix when
+a child directory shares the project name. For a typical `v .` build, run `v clean .`
+to remove the binary:
 
 ```shell
 $ v clean .
@@ -9318,6 +9491,9 @@ pub struct C.Foo {}
 // Used to add a custom calling convention to a function, available calling convention: stdcall, fastcall and cdecl.
 // This list also applies for type aliases (see below).
 // For C interop only.
+// V callback functions can use the same attribute. The C backend preserves it on
+// function prototypes, definitions, and callback typedefs on 32-bit x86 targets.
+// Targets with a single calling convention keep their native ABI.
 @[callconv: 'stdcall']
 fn C.DefWindowProc(hwnd int, msg int, lparam int, wparam int)
 
@@ -9400,6 +9576,19 @@ fn main() {
 	assert answer == 144
 	assert next_answer == 145
 	assert $comptime(fibonacci(10)) == 55
+}
+```
+
+Use `$comptime { ... }` to split a computation into steps. The last expression supplies the
+value of the block. Local bindings are scoped to the block.
+
+```v
+fn main() {
+	text := $comptime {
+		n := 6 * 7
+		n.str()
+	}
+	assert text == '42'
 }
 ```
 
@@ -10298,6 +10487,10 @@ numeric value to be known to V; they are omitted for enums containing C-derived 
 
 You can read [Struct](#structs) attributes.
 
+A nested `$for attr in field.attributes` iterates only the current field's attributes.
+Generic calls inside an attribute `$if` branch are instantiated only for matching attributes.
+Fields without attributes do not instantiate calls in that loop.
+
 ```v
 @[COLOR]
 struct Foo {
@@ -10594,6 +10787,9 @@ be embedded via `$tmpl('path/to/template.txt')`:
 the path can also come from a compile-time string expression like concatenation,
 `os.path_separator`, or `os.join_path(...)`.
 
+Inside a template interpolation, braces in string and rune literals are part of the literal.
+For example, `` ${'abc'.contains_u8(`{`)} `` renders `false`.
+
 ```v ignore
 fn build() string {
 	name := 'Peter'
@@ -10649,7 +10845,7 @@ with `html.raw(...)`:
 import x.templating.html
 
 fn render(name string) html.Html {
-	return $html('page.html')
+	return $html('page.html', name)
 }
 
 fn main() {
@@ -10660,6 +10856,7 @@ fn main() {
 page.html:
 
 ```html
+@params name string
 <h1>${name}</h1>
 ```
 
@@ -10703,10 +10900,12 @@ one of them with `as` when a file needs both.
 
 #### Typed templates: `@params` and `@html`
 
-An `$html` template whose first non-comment, non-blank line is `@params` becomes a function.
-The line declares the parameter list and is not rendered. Only one `@params` line is
-allowed; a second one is a compile-time error. A leading HTML comment may precede it;
-a trailing `//` comment on the `@params` line is ignored:
+Every `$html` template becomes a function. An `$html` template whose first non-comment,
+non-blank line is `@params` declares its parameter list; without `@params` the template
+is a zero-argument function and cannot see the caller's locals. Passing arguments to a
+template without `@params` is a compile-time error. The `@params` line is not rendered.
+Only one `@params` line is allowed; a second one is a compile-time error. A leading HTML
+comment may precede it; a trailing `//` comment on the `@params` line is ignored:
 
 ```html
 @params name string, count int
@@ -10720,7 +10919,7 @@ out := $html('page.html', '<b>', 3)
 // <h1>&lt;b&gt;</h1><p>3</p>
 ```
 
-A typed `$html` template is emitted as a private function once per calling
+A `$html` template is emitted as a private function once per calling
 file, so calling it several times does not duplicate code. The parameters use
 ordinary V syntax on a single line, including a trailing `@[params]` struct for
 named slots. Multi-line `@params` declarations and `/* ... */` block comments are
@@ -10756,9 +10955,10 @@ Nested typed partials use `@html`:
 </ul>
 ```
 
-`card.html` must declare `@params`. `$html` has no `@include`: that directive is a
-textual paste that reads the caller's locals, so `$html` rejects it. Use `@html(...)`
-for typed partials; `@include` remains available in `$tmpl`/`$veb.html`. `@html`
+A partial without `@params` is called with no arguments; to pass arguments it must
+declare `@params`. `$html` has no `@include`: that directive is a textual paste that
+reads the caller's locals, so `$html` rejects it. Use `@html(...)` for typed partials;
+`@include` remains available in `$tmpl`/`$veb.html`. `@html`
 resolves the path relative to the including template, with a fallback to the nearest
 `templates/` root, and is available in `$html` templates only. `@html` calls are
 line-based; a call spanning multiple lines is not supported. A nested `$html`/`$tmpl` call
@@ -12027,6 +12227,11 @@ Example:
 v -os linux -cc cosmocc .
 ```
 
+For Emscripten, use `v -os wasm32_emscripten -cc emcc -o app.js .`.
+The generated launcher keeps its requested basename. Deploy its companion `.wasm` file
+and any generated data or worker files alongside it. An `.html` output also keeps the
+generated JavaScript file beside the HTML launcher.
+
 You will need to install Clang, LLD linker, and download a zip file with
 libraries and include files for Windows and Linux. V will provide you with a link.
 
@@ -12340,6 +12545,11 @@ was passed. For AMD64, `-prod` enables SSA optimization, scalar register
 allocation, and optimized C helpers. Very large AMD64 modules may skip the global SSA pass to
 bound compiler memory. The ARM64 backend retains its existing optimization behavior.
 ARM64 executable linking is silent by default; use `-stats` to display compiler stage timings.
+Pass `-show-regalloc-stats` to print register allocation totals.
+ARM64 reports live intervals, integer and floating-point register assignments, stack slots,
+evictions, folded values and saved pairs. Add `-v` for a breakdown by function on ARM64.
+AMD64 reports totals for functions, candidates, assignments, stack values and callee-saved
+registers. Its allocator only runs in `-prod` builds.
 ARM64 floating-point comparisons with NaN return false for `==`, `<`, `<=`, `>` and `>=`,
 and true for `!=`.
 ARM64 builds reject native source files included with `#include`, `#insert`, `#preinclude`, or
@@ -13299,6 +13509,11 @@ The C backend lowers `rv64` and `riscv64` blocks when building for `-arch riscv6
 Structured RISC-V assembly keeps destination-first operand order and lowers `[base]` and
 `[base + displacement]` to GNU memory operands. Floating-point registers such as `f1` retain
 their register names; quote a forward numeric label as `'1f'` to distinguish it from a register.
+
+The C backend also lowers structured assembly for `arm32`, `ppc64`, `ppc64le`, `s390x`,
+`loongarch64` and `sparc64`. Use the matching `-arch` target or guard the block with a
+compile-time condition such as `$if arm32 { ... }`. When the block targets another supported
+architecture, the diagnostic suggests the matching `-arch` option.
 
 The C backend also supports raw GNU assembly templates. In a `raw` block, V passes each
 double-quoted template string through unchanged and still checks the output, input, and clobber

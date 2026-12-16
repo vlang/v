@@ -53,6 +53,12 @@ at the end of the owning value's lexical scope, on every exit path.
   Reassigning an existing local copies a hit into independent storage.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
+When an array or map read would move a value out and clear its slot, `-autofree`
+can reject the read if the element or a nested struct defines `free()` without
+`clone()`. Implement `clone()` on the named type to allow independent copies.
+Structs with an integer, pointer or function field may hold a resource handle
+and retain their move semantics. A borrowed read leaves the slot intact.
+
 ## Borrows and last use
 
 A borrow ends at its **last use**, not necessarily at scope end. When a borrower
@@ -64,6 +70,11 @@ and the conservative diagnostic.
 Borrows to array elements, map values and string slices keep their root owner.
 `lent`-style accessors do not create owners. A `cursor` mark makes an edge
 non-owning for graph structures.
+
+When a local struct is destroyed as a whole, storing one of its cloneable
+fields gives the destination its own copy. This also applies to a loop variable
+destroyed at the end of each iteration. A field that owns a custom resource
+needs a compatible `clone()` method to be copied this way.
 
 ## Temporary call results
 
@@ -133,6 +144,10 @@ Destructors run in reverse declaration order, at the end of the declaring
 lexical scope. They run on normal exit, `return`, `break`, `continue`, and on
 failed `?`/`!` propagation. A failed propagation destroys only locals that were
 already initialized inside the scope where the failure occurred.
+
+An `or` block can release an error on exit when the compiler proves that a function
+in the same file created a fresh error. An empty block, a type or code check, or
+printing the error permits cleanup. Returning or storing `err` keeps it alive.
 
 Nested blocks in deferred code keep their own cleanup scopes. When a `match`
 arm handles several sum type variants, each variant releases its own locals.

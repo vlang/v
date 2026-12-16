@@ -3346,6 +3346,11 @@ fn (mut t Transformer) call_param_types_for_node(call_name string, node Node) []
 				'${flat.source_type_name(t.normalize_type_in_module(base_type, t.cur_module))}.${fn_node.value}'] {
 				if params := t.call_param_types_from_decl(candidate) { return params }
 			}
+			// A method of a generic interface instance (`Gen[int].draw`) is
+			// declared only on the open interface (`Gen[T].draw`).
+			if params := t.specialized_interface_method_call_param_types(node) {
+				return params
+			}
 			if params := t.fn_field_mut_param_types(base_type, fn_node.value) {
 				return params
 			}
@@ -6301,6 +6306,15 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 	if t.is_fixed_array_type(clean_type_id) {
 		if is_ref { return t.lower_ref_value_str(expr, typ_id, '&nil') }
 		array_type := array_of(fixed_array_elem_type(clean_typ))
+		value := t.node_value(t.unwrap_parens(expr))
+		if is_call(value) && value.children_count > 0 {
+			callee := t.first_child_node(value)
+			if callee.kind == .ident && callee.value in ['array__clone', 'array__clone_to_depth'] {
+				// These calls already return a dynamic array header. Reading that
+				// header as fixed-array elements would print its pointer and flags.
+				return t.lower_fixed_array_str(expr, array_type)
+			}
+		}
 		arr := t.fixed_array_value_to_array(expr, clean_type_id, array_type)
 		return t.lower_fixed_array_str(arr, array_type)
 	}
@@ -6398,7 +6412,7 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 	}
 	if clean_shape.has(.channel_type) {
 		channel_value := if is_ref { t.make_prefix(.mul, expr) } else { expr }
-		return t.make_call_typed('v3_chan_str', [channel_value,
+		return t.make_call_typed('v_chan_str', [channel_value,
 			t.make_string_literal(source_type_name(transform_trimmed_type_id(raw_base(clean_typ))))], flat.source_type_string)
 	}
 	if clean_shape.has(.function_compact) || clean_shape.has(.function_spaced) {
@@ -6510,7 +6524,7 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 			return t.make_scalar_str_call('i128.str', [expr])
 		}
 		flat.source_type_char {
-			return t.make_call_typed('v3_char_string', [
+			return t.make_call_typed('v_char_string', [
 				t.cast_to(flat.source_type_int, expr),
 			], flat.source_type_string)
 		}
@@ -6845,7 +6859,7 @@ fn compare_helper_source_types(a &u32, b &u32) int {
 }
 
 fn auto_str_helper_name(aggregate_id u32) string {
-	return '__v3_autostr_${c_name(flat.source_type_name(aggregate_id))}'
+	return '__v_autostr_${c_name(flat.source_type_name(aggregate_id))}'
 }
 
 fn (t &Transformer) auto_str_helper_owner_module(aggregate_id u32) string {
@@ -7144,7 +7158,7 @@ fn (mut t Transformer) lower_ref_str_guarded(expr NodeId, aggregate_id u32, pref
 		value_str
 	}
 	then_body << t.make_named_assign(res_name, non_nil)
-	if str_fn == '' || str_fn.starts_with('__v3_autostr_') {
+	if str_fn == '' || str_fn.starts_with('__v_autostr_') {
 		address := t.cast_to(flat.source_type_voidptr, t.make_ident(ptr_name))
 		address_type := t.make_int_literal(t.type_index(aggregate_id, t.cur_module))
 		mut live_body := [
@@ -8913,7 +8927,7 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 		// lowercase form first so width/zero-padding flags are honored, then
 		// upper-case the whole result.
 		lowered := t.wrap_formatted_string_conversion(expr, typ_id, format.replace('X', 'x'))
-		return t.make_call_typed('v3_string_upper_ascii', [lowered], flat.source_type_string)
+		return t.make_call_typed('v_string_upper_ascii', [lowered], flat.source_type_string)
 	}
 	mut clean_typ_id := typ_id
 	if is_pointer_type(clean_typ_id) {
@@ -8937,7 +8951,7 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			t.mark_fn_used('string__repeat')
 			repeated := t.make_call_typed('string__repeat', [expr, t.make_int_literal(repeat_count)], flat.source_type_string)
 			return if upper {
-				t.make_call_typed('v3_string_upper_ascii', [repeated], flat.source_type_string)
+				t.make_call_typed('v_string_upper_ascii', [repeated], flat.source_type_string)
 			} else {
 				repeated
 			}
@@ -9001,13 +9015,13 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			} else {
 				t.wrap_formatted_string_conversion(expr, typ_id, plus_format.core)
 			}
-			mut formatted := t.make_call_typed('v3_string_plus_sign', [converted], flat.source_type_string)
+			mut formatted := t.make_call_typed('v_string_plus_sign', [converted], flat.source_type_string)
 			if plus_format.width > 0 {
 				formatted = if plus_format.zero && !plus_format.left {
-					t.make_call_typed(if is_float { 'v3_f64_zpad' } else { 'v3_string_zpad' },
+					t.make_call_typed(if is_float { 'v_f64_zpad' } else { 'v_string_zpad' },
 						[formatted, t.make_int_literal(plus_format.width)], flat.source_type_string)
 				} else {
-					t.make_call_typed('v3_string_pad', [formatted,
+					t.make_call_typed('v_string_pad', [formatted,
 						t.make_int_literal(plus_format.width),
 						t.make_int_literal(if plus_format.left { 1 } else { 0 })], flat.source_type_string)
 				}
@@ -9024,19 +9038,19 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			}
 			precision := t.make_int_literal(spec.precision)
 			formatted := if spec.suffix in [`e`, `E`, `g`, `G`] {
-				name := if spec.suffix in [`e`, `E`] { 'v3_f64_exp' } else { 'v3_f64_general' }
+				name := if spec.suffix in [`e`, `E`] { 'v_f64_exp' } else { 'v_f64_general' }
 				upper := t.make_int_literal(int(spec.suffix in [`E`, `G`]))
 				t.make_call_typed(name, [arg, precision, upper], flat.source_type_string)
 			} else {
-				name := if spec.suffix == 0 { 'v3_f64_trimmed' } else { 'v3_f64_fixed' }
+				name := if spec.suffix == 0 { 'v_f64_trimmed' } else { 'v_f64_fixed' }
 				t.make_call_typed(name, [arg, precision], flat.source_type_string)
 			}
 			if spec.width <= 0 && !spec.left { return formatted }
 			width := t.make_int_literal(spec.width)
 			if spec.zero && !spec.left && spec.suffix in [u8(0), `f`] {
-				return t.make_call_typed('v3_f64_zpad', [formatted, width], flat.source_type_string)
+				return t.make_call_typed('v_f64_zpad', [formatted, width], flat.source_type_string)
 			}
-			return t.make_call_typed('v3_string_pad', [formatted, width,
+			return t.make_call_typed('v_string_pad', [formatted, width,
 				t.make_int_literal(int(spec.left))], flat.source_type_string)
 		}
 	}
@@ -9051,7 +9065,7 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 		t.mark_fn_used(fn_name)
 		formatted := t.make_call_typed(fn_name, [arg], flat.source_type_string)
 		return if format == 'G' {
-			t.make_call_typed('v3_string_upper_ascii', [formatted], flat.source_type_string)
+			t.make_call_typed('v_string_upper_ascii', [formatted], flat.source_type_string)
 		} else {
 			formatted
 		}
@@ -9069,9 +9083,9 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			} else {
 				t.cast_to(flat.source_type_int, expr)
 			}
-			mut converted := t.make_call_typed('v3_char_string', [arg], flat.source_type_string)
+			mut converted := t.make_call_typed('v_char_string', [arg], flat.source_type_string)
 			if char_format.width > 1 || char_format.left {
-				converted = t.make_call_typed('v3_string_pad', [converted,
+				converted = t.make_call_typed('v_string_pad', [converted,
 					t.make_int_literal(char_format.width), t.make_int_literal(if char_format.left {
 						1
 					} else {
@@ -9092,7 +9106,7 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			arg := t.widened_unsigned_format_arg(expr, clean_typ_id)
 			formatted := t.make_call_typed('strconv__format_uint', [arg, t.make_int_literal(base)], flat.source_type_string)
 			return if format == 'X' {
-				t.make_call_typed('v3_string_upper_ascii', [formatted], flat.source_type_string)
+				t.make_call_typed('v_string_upper_ascii', [formatted], flat.source_type_string)
 			} else {
 				formatted
 			}
@@ -9101,7 +9115,7 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			flat.source_type_i32, flat.source_type_i64, flat.source_type_isize, flat.source_type_rune] {
 			formatted := t.make_call_typed('strconv__format_int', [expr, t.make_int_literal(base)], flat.source_type_string)
 			return if format == 'X' {
-				t.make_call_typed('v3_string_upper_ascii', [formatted], flat.source_type_string)
+				t.make_call_typed('v_string_upper_ascii', [formatted], flat.source_type_string)
 			} else {
 				formatted
 			}
@@ -9123,11 +9137,11 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 		} else {
 			t.wrap_string_conversion(expr, typ_id)
 		}
-		return t.make_call_typed('v3_string_zpad', [converted, t.make_int_literal(base_format.width)], flat.source_type_string)
+		return t.make_call_typed('v_string_zpad', [converted, t.make_int_literal(base_format.width)], flat.source_type_string)
 	}
 	if width := left_zero_padded_decimal_width(format) {
 		converted := t.wrap_formatted_string_conversion(expr, typ_id, 'd')
-		return t.make_call_typed('v3_string_rpad_zero', [converted, t.make_int_literal(width)], flat.source_type_string)
+		return t.make_call_typed('v_string_rpad_zero', [converted, t.make_int_literal(width)], flat.source_type_string)
 	}
 	if width := zero_padded_decimal_width(format) {
 		if clean_typ_id in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
@@ -9137,7 +9151,7 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 			if clean_typ_id in [flat.source_type_u64, flat.source_type_uint, flat.source_type_u32,
 				flat.source_type_u16, flat.source_type_u8] {
 				arg := t.widened_unsigned_format_arg(expr, clean_typ_id)
-				return t.make_call_typed('v3_u64_zpad', [arg, t.make_int_literal(width)], flat.source_type_string)
+				return t.make_call_typed('v_u64_zpad', [arg, t.make_int_literal(width)], flat.source_type_string)
 			}
 			if clean_typ_id in [flat.source_type_i64, flat.source_type_isize, flat.source_type_i32,
 				flat.source_type_i16, flat.source_type_i8, flat.source_type_rune] {
@@ -9146,9 +9160,9 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 				} else {
 					t.cast_to(flat.source_type_i64, expr)
 				}
-				return t.make_call_typed('v3_i64_zpad', [arg, t.make_int_literal(width)], flat.source_type_string)
+				return t.make_call_typed('v_i64_zpad', [arg, t.make_int_literal(width)], flat.source_type_string)
 			}
-			return t.make_call_typed('v3_int_zpad', [expr, t.make_int_literal(width)], flat.source_type_string)
+			return t.make_call_typed('v_int_zpad', [expr, t.make_int_literal(width)], flat.source_type_string)
 		}
 	}
 	if width := static_format_width(format) {
@@ -9167,7 +9181,7 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 		} else {
 			t.wrap_string_conversion(expr, typ_id)
 		}
-		return t.make_call_typed('v3_string_pad', [converted, t.make_int_literal(width),
+		return t.make_call_typed('v_string_pad', [converted, t.make_int_literal(width),
 			t.make_int_literal(0)], flat.source_type_string)
 	}
 	return t.wrap_string_conversion(expr, typ_id)
@@ -9232,14 +9246,14 @@ fn (mut t Transformer) wide_integer_format_conversion(expr NodeId, typ_id u32, f
 				], flat.source_type_string)
 		}
 		if format == 'X' {
-			text = t.make_call_typed('v3_string_upper_ascii', [text], flat.source_type_string)
+			text = t.make_call_typed('v_string_upper_ascii', [text], flat.source_type_string)
 		}
 	}
 	if width > 0 {
 		text = if zero {
-			t.make_call_typed('v3_string_zpad', [text, t.make_int_literal(width)], flat.source_type_string)
+			t.make_call_typed('v_string_zpad', [text, t.make_int_literal(width)], flat.source_type_string)
 		} else {
-			t.make_call_typed('v3_string_pad', [text, t.make_int_literal(width), t.make_int_literal(0)], flat.source_type_string)
+			t.make_call_typed('v_string_pad', [text, t.make_int_literal(width), t.make_int_literal(0)], flat.source_type_string)
 		}
 	}
 	return text
@@ -9286,7 +9300,7 @@ fn (mut t Transformer) lower_pointer_format_s(expr NodeId, typ_id u32, elem_type
 fn (mut t Transformer) dynamic_format_conversion(expr NodeId, typ_id u32, clean_typ_id u32, format string) ?NodeId {
 	if width := t.dynamic_width_expr(format) {
 		converted := t.wrap_string_conversion(expr, typ_id)
-		return t.make_call_typed('v3_string_pad', [converted, width, t.make_int_literal(0)], flat.source_type_string)
+		return t.make_call_typed('v_string_pad', [converted, width, t.make_int_literal(0)], flat.source_type_string)
 	}
 	if width := t.dynamic_zero_width_expr(format) {
 		if clean_typ_id in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
@@ -9294,14 +9308,14 @@ fn (mut t Transformer) dynamic_format_conversion(expr NodeId, typ_id u32, clean_
 			flat.source_type_uint, flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
 			flat.source_type_u64] {
 			converted := t.wrap_formatted_string_conversion(expr, typ_id, 'd')
-			return t.make_call_typed('v3_string_zpad', [converted, width], flat.source_type_string)
+			return t.make_call_typed('v_string_zpad', [converted, width], flat.source_type_string)
 		}
 	}
 	if width := t.dynamic_plus_width_expr(format) {
 		if clean_typ_id in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
 			flat.source_type_i32, flat.source_type_i64, flat.source_type_isize, flat.source_type_rune] {
 			converted := t.signed_plus_string(expr, clean_typ_id)
-			return t.make_call_typed('v3_string_pad', [converted, width, t.make_int_literal(0)], flat.source_type_string)
+			return t.make_call_typed('v_string_pad', [converted, width, t.make_int_literal(0)], flat.source_type_string)
 		}
 	}
 	if width_name, precision_name := dynamic_float_width_precision(format) {
@@ -9311,8 +9325,8 @@ fn (mut t Transformer) dynamic_format_conversion(expr NodeId, typ_id u32, clean_
 			} else {
 				t.cast_to(flat.source_type_f64, expr)
 			}
-			formatted := t.make_call_typed('v3_f64_fixed', [arg, t.make_ident(precision_name)], flat.source_type_string)
-			return t.make_call_typed('v3_string_pad', [formatted, t.make_ident(width_name),
+			formatted := t.make_call_typed('v_f64_fixed', [arg, t.make_ident(precision_name)], flat.source_type_string)
+			return t.make_call_typed('v_string_pad', [formatted, t.make_ident(width_name),
 				t.make_int_literal(0)], flat.source_type_string)
 		}
 	}
@@ -10013,7 +10027,7 @@ fn (mut t Transformer) lower_map_str(map_expr NodeId, map_type_id u32) NodeId {
 	} else {
 		t.transform_expr_for_type(map_expr, map_type_id)
 	}
-	return t.make_call_typed('v3_map_str', [lowered, t.make_int_literal(key_kind),
+	return t.make_call_typed('v_map_str', [lowered, t.make_int_literal(key_kind),
 		t.make_int_literal(value_kind), t.make_int_literal(t.map_str_fixed_len_for_type(value_type))], flat.source_type_string)
 }
 
@@ -10031,7 +10045,7 @@ fn (t &Transformer) expr_is_transformed_deref(id NodeId) bool {
 	return node.kind == .prefix && node.op == .mul && node.children_count == 1
 }
 
-// lower_typed_map_str handles map interpolation when v3_map_str cannot stringify a typed
+// lower_typed_map_str handles map interpolation when v_map_str cannot stringify a typed
 // key/value directly. It mirrors lower_array_str by recursing through wrap_string_conversion.
 fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key_type_id u32, value_type_id u32) NodeId {
 	src := t.node_value(map_expr)
@@ -10079,7 +10093,7 @@ fn (mut t Transformer) lower_typed_map_str(map_expr NodeId, map_type_id u32, key
 fn (mut t Transformer) map_str_loop_piece(name string, typ_id u32, kind int, fixed_len int) NodeId {
 	typ_shape := source_type_shape(typ_id)
 	if kind != 0 {
-		return t.make_call_typed('v3_map_str_piece', [
+		return t.make_call_typed('v_map_str_piece', [
 			t.make_prefix(.amp, t.make_ident(name)),
 			t.make_int_literal(kind),
 			t.make_sizeof_type(typ_id),
@@ -10710,7 +10724,7 @@ fn (mut t Transformer) make_compiler_default_sum_clone_value(source NodeId, sum_
 }
 
 fn default_clone_helper_name(typ_id u32) string {
-	return '__v3_default_clone_${c_name(flat.source_type_name(typ_id))}'
+	return '__v_default_clone_${c_name(flat.source_type_name(typ_id))}'
 }
 
 fn (mut t Transformer) request_default_clone_helper(source NodeId, typ_id u32) NodeId {
@@ -11416,6 +11430,9 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 	if fn_node.value in ['prepend', 'insert'] {
 		return t.lower_array_insert_call(node, fn_node, base_type, elem_type_id)
 	}
+	if fn_node.value in ['try_push', 'try_insert'] {
+		return t.lower_array_try_push_call(node, fn_node, base_type, elem_type_id)
+	}
 	if fn_node.value == 'push_many' {
 		return t.lower_array_push_many_call(node, fn_node, base_type, elem_type_id)
 	}
@@ -11494,13 +11511,13 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 				return t.make_array_elementwise_eq_call(receiver, arg, elem_type_id, clean_base_type, clean_base_type, node)
 			}
 			if is_array_type(elem_type_id) {
-				return t.make_call_typed('__v3_array_eq_array', [receiver, arg,
+				return t.make_call_typed('__v_array_eq_array', [receiver, arg,
 					t.make_int_literal(array_nested_eq_depth(clean_base_type))], flat.source_type_bool)
 			}
 			if elem_type_id == flat.source_type_string {
-				return t.make_call_typed('__v3_array_eq_string', [receiver, arg], flat.source_type_bool)
+				return t.make_call_typed('__v_array_eq_string', [receiver, arg], flat.source_type_bool)
 			}
-			return t.make_call_typed('__v3_array_eq_raw', [receiver, arg,
+			return t.make_call_typed('__v_array_eq_raw', [receiver, arg,
 				t.make_sizeof_type(elem_type_id)], flat.source_type_bool)
 		}
 		else {}
@@ -11530,7 +11547,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 			receiver := t.transform_expr(base_id)
 			arg := t.transform_expr(arg_id)
 			suffix := if elem_type_id == flat.source_type_string { 'string' } else { 'int' }
-			fn_name := '__v3_array_${fn_node.value}_${suffix}'
+			fn_name := '__v_array_${fn_node.value}_${suffix}'
 			result_type := if fn_node.value == 'contains' {
 				flat.source_type_bool
 			} else {
@@ -12289,6 +12306,25 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 		}
 		return delete_call
 	}
+	if fn_node.value == 'try_put' {
+		if node.children_count < 3 { return none }
+		key_type_source_id, value_type := t.map_type_parts(clean_type)
+		if key_type_source_id == 0 || value_type == 0 { return none }
+		t.mark_fn_used('map__try_put')
+		key_id := t.child(node, 1)
+		value_id := t.child(node, 2)
+		key_name := t.new_temp('map_key')
+		value_name := t.new_temp('map_value')
+		t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id,
+			key_type_source_id), t.map_key_storage_type(key_type_source_id))
+		t.pending_stmts << t.make_decl_assign_typed(value_name, t.transform_expr_for_type(value_id,
+			value_type), value_type)
+		return t.make_call_typed('map__try_put', [
+			t.runtime_addr(base, base_type),
+			t.make_prefix(.amp, t.make_ident(key_name)),
+			t.make_prefix(.amp, t.make_ident(value_name)),
+		], flat.source_type_bool)
+	}
 	if fn_node.value !in ['keys', 'values'] { return none }
 	elem_type := (if fn_node.value == 'keys' {
 		t.map_key_type(clean_type)
@@ -12482,7 +12518,7 @@ fn map_method_is_lowered_by_transform(method string) bool {
 		4 { method == 'keys' || method == 'free' || method == 'move' }
 		5 { method == 'clear' || method == 'clone' }
 		6 { method == 'values' || method == 'delete' }
-		7 { method == 'reserve' }
+		7 { method == 'reserve' || method == 'try_put' }
 		else { false }
 	}
 }
@@ -14003,7 +14039,7 @@ fn (mut t Transformer) fixed_array_mut_arg(view NodeId, array_type_id u32, param
 	t.pending_stmts << t.make_decl_assign_typed(arg_name, view, array_type_id)
 	// A callee may legally retain `&values`, so the independent header must
 	// outlive this frame as well as the fixed elements it borrows.
-	return t.make_call_typed('v3_heap_array', [t.make_ident(arg_name)], param_type_id)
+	return t.make_call_typed('v_heap_array', [t.make_ident(arg_name)], param_type_id)
 }
 
 // fixed_array_mut_arg_backing borrows the fixed array's original storage. Local

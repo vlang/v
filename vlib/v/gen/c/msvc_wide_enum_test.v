@@ -127,7 +127,7 @@ fn test_msvc_consts_avoid_gnu_escapes_and_static_string_literals() {
 fn test_plain_enum_values_wider_than_c_int_keep_64_bits_for_msvc() {
 	msvc_c := c_abi_codegen(true)!
 	wide_decl := 'typedef i64 main__Wide;
-#define Wide____v3_internal_symbol_macro_small ((main__Wide)(1))
+#define Wide____internal_symbol_macro_small ((main__Wide)(1))
 #define Wide__big ((main__Wide)(1099511627776))
 #define Wide__after ((main__Wide)(1099511627777))
 '

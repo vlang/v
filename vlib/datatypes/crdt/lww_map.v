@@ -85,7 +85,7 @@ pub fn (mut m LWWMap[K, V]) set_with_timestamp(key K, value V, timestamp i64) {
 	}
 	m.entries[key] = LWWMapEntry[V]{
 		timestamp: timestamp
-		writer:    m.replica_id
+		writer:    m.replica_id.clone()
 		value:     value
 		deleted:   false
 	}
@@ -109,7 +109,7 @@ pub fn (mut m LWWMap[K, V]) remove_with_timestamp(key K, timestamp i64) {
 	}
 	m.entries[key] = LWWMapEntry[V]{
 		timestamp: timestamp
-		writer:    m.replica_id
+		writer:    m.replica_id.clone()
 		deleted:   true
 	}
 }
@@ -183,7 +183,7 @@ pub fn (mut m LWWMap[K, V]) merge(other &LWWMap[K, V]) {
 }
 
 // == checks whether two LWWMaps have the same entries and tombstones.
-pub fn (l LWWMap[K, V]) == (r LWWMap[K, V]) bool {
+pub fn (l &LWWMap[K, V]) == (r &LWWMap[K, V]) bool {
 	if l.entries.len != r.entries.len {
 		return false
 	}

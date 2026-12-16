@@ -1183,7 +1183,7 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 		}
 		if free_pointer_storage && !address_escaped {
 			free_fn := if g.pointer_free_needs_aligned_free(g.tc.parse_type(flat.source_type_composition_one(.pointer, entry.type_name))) {
-				'v3_aligned_free'
+				'v_aligned_free'
 			} else {
 				'v_free'
 			}
@@ -1425,16 +1425,16 @@ fn (g &FlatGen) ownership_free_call(ptr string) string {
 // ownership_sum_pointer_free_call matches the V allocation of owned pointer variants.
 fn (g &FlatGen) ownership_sum_pointer_free_call(typ &types.Type, ptr string) string {
 	if g.target.os == 'windows' || g.pointer_free_needs_aligned_free(typ) {
-		return 'v3_aligned_free(${ptr});'
+		return 'v_aligned_free(${ptr});'
 	}
 	return g.ownership_free_call(ptr)
 }
 
 fn (g &FlatGen) ownership_recursive_drop_helper_name(type_name_id u32) string {
 	prefix := if g.detached_spawn_drop {
-		'__v3_detached_ownership_drop_'
+		'__v_detached_ownership_drop_'
 	} else {
-		'__v3_ownership_drop_'
+		'__v_ownership_drop_'
 	}
 	return '${prefix}${g.cname(flat.source_type_name(type_name_id))}'
 }
@@ -3466,13 +3466,8 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 							g.gen_expr(ret_id)
 							g.writeln(';')
 						} else {
-							mut expr_value_type := expr_type
-							if expr_type is types.OptionType {
-								expr_value_type = expr_type.base_type
-							} else if expr_type is types.ResultType {
-								expr_value_type = expr_type.base_type
-							}
 							base_ct := g.value_c_type(base)
+							expr_value_type := g.return_payload_type(ret_id, expr_type, raw_expr_type, base_ct)
 							expr_ct := g.return_payload_compare_c_type(expr_value_type)
 							struct_init_ct := if ret_node.kind == .struct_init {
 								g.struct_init_c_type_name(ret_node.source_value_id())
@@ -3634,7 +3629,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			g.gen_loop_control_copybacks(node.value)
 			defer_end := g.gen_branch_lock_cleanup(node.value)
 			if node.skip_ownership_drops() {
-				// A generated condition break has no checker cleanup snapshot.
+				// A generated break has no checker cleanup snapshot.
 				g.gen_loop_control_defers(node.value, defer_end)
 			} else {
 				g.gen_loop_control_cleanup(node.value, defer_end)
@@ -4421,13 +4416,13 @@ fn assert_value_type_is_scalar(typ &types.Type) bool {
 // the V test runner.
 fn (mut g FlatGen) gen_test_assert_failure(node flat.Node) {
 	detail := g.assert_source_detail(node) or {
-		g.writeln('v3_eprint_lit("Assertion failed\\n");')
+		g.writeln('v_eprint_lit("Assertion failed\\n");')
 		return
 	}
 	expression := detail.expression
-	g.writeln('v3_eprint_lit("${c_escape('${detail.file}:${detail.line}: fn ${g.cur_fn_name}')}\\n");')
+	g.writeln('v_eprint_lit("${c_escape('${detail.file}:${detail.line}: fn ${g.cur_fn_name}')}\\n");')
 	lhs_id, rhs_id := g.assert_reported_value_ids(node) or {
-		g.writeln('v3_eprint_lit("    assert ${c_escape(expression)}\\n");')
+		g.writeln('v_eprint_lit("    assert ${c_escape(expression)}\\n");')
 		g.gen_test_assert_message(node)
 		return
 	}
@@ -4439,11 +4434,11 @@ fn (mut g FlatGen) gen_test_assert_failure(node flat.Node) {
 	g.write('string ${rhs} = ')
 	g.gen_assert_value_string(rhs_id)
 	g.writeln(';')
-	g.writeln('v3_eprint_lit("   > assert ${c_escape(expression)}\\n");')
-	g.writeln('v3_eprintf("     Left value (len: %lld): `%.*s`\\n", (long long)${lhs}.len, (int)${lhs}.len, (char*)${lhs}.str);')
-	g.writeln('v3_eprintf("    Right value (len: %lld): `%.*s`\\n", (long long)${rhs}.len, (int)${rhs}.len, (char*)${rhs}.str);')
+	g.writeln('v_eprint_lit("   > assert ${c_escape(expression)}\\n");')
+	g.writeln('v_eprintf("     Left value (len: %lld): `%.*s`\\n", (long long)${lhs}.len, (int)${lhs}.len, (char*)${lhs}.str);')
+	g.writeln('v_eprintf("    Right value (len: %lld): `%.*s`\\n", (long long)${rhs}.len, (int)${rhs}.len, (char*)${rhs}.str);')
 	g.gen_test_assert_message(node)
-	g.writeln('v3_eprint_lit("\\n");')
+	g.writeln('v_eprint_lit("\\n");')
 }
 
 fn (mut g FlatGen) gen_test_assert_message(node flat.Node) {
@@ -4452,7 +4447,7 @@ fn (mut g FlatGen) gen_test_assert_message(node flat.Node) {
 	g.write('string ${message} = ')
 	g.gen_expr(message_id)
 	g.writeln(';')
-	g.writeln('v3_eprintf("        Message: %.*s\\n", (int)${message}.len, (char*)${message}.str);')
+	g.writeln('v_eprintf("        Message: %.*s\\n", (int)${message}.len, (char*)${message}.str);')
 }
 
 // gen_assert_failure reports a failed assert outside of test builds, in the format of
@@ -4466,7 +4461,7 @@ fn (mut g FlatGen) gen_test_assert_message(node flat.Node) {
 fn (mut g FlatGen) gen_assert_failure(node flat.Node) {
 	if detail := g.assert_source_detail(node) {
 		header := '${detail.file}:${detail.line}: FAIL: fn ${g.assert_fn_name()}: assert ${detail.expression}'
-		g.writeln('v3_eprint_lit("${c_escape(header)}\\n");')
+		g.writeln('v_eprint_lit("${c_escape(header)}\\n");')
 		if lhs_id, rhs_id := g.assert_reported_value_ids(node) {
 			g.gen_assert_failure_value('   left value', lhs_id, detail.lhs_label)
 			g.gen_assert_failure_value('  right value', rhs_id, detail.rhs_label)
@@ -4477,10 +4472,10 @@ fn (mut g FlatGen) gen_assert_failure(node flat.Node) {
 		g.write('string ${message} = ')
 		g.gen_expr(message_id)
 		g.writeln(';')
-		g.writeln('v3_eprintf("      message: %.*s\\n", (int)${message}.len, (char*)${message}.str);')
+		g.writeln('v_eprintf("      message: %.*s\\n", (int)${message}.len, (char*)${message}.str);')
 	}
 	if !g.cur_fn_assert_continues {
-		g.writeln('v3_eprint_lit("V panic: Assertion failed...\\n");')
+		g.writeln('v_eprint_lit("V panic: Assertion failed...\\n");')
 	}
 }
 
@@ -4499,7 +4494,7 @@ fn (mut g FlatGen) gen_assert_failure_value(prefix string, id flat.NodeId, label
 	node := g.a.node(id)
 	if label.len > 0 && (g.is_numeric_literal_expr(id)
 		|| node.kind in [.bool_literal, .nil_literal, .none_expr]) {
-		g.writeln('v3_eprint_lit("${c_escape(prefix)}: ${c_escape(label)}\\n");')
+		g.writeln('v_eprint_lit("${c_escape(prefix)}: ${c_escape(label)}\\n");')
 		return
 	}
 	value := g.tmp_name()
@@ -4507,14 +4502,14 @@ fn (mut g FlatGen) gen_assert_failure_value(prefix string, id flat.NodeId, label
 	g.gen_assert_value_string(id)
 	g.writeln(';')
 	if label.len == 0 {
-		g.writeln('v3_eprintf("%s: %.*s\\n", "${c_escape(prefix)}", (int)${value}.len, (char*)${value}.str);')
+		g.writeln('v_eprintf("%s: %.*s\\n", "${c_escape(prefix)}", (int)${value}.len, (char*)${value}.str);')
 		return
 	}
 	escaped_label := c_escape(label)
 	g.writeln('if (${value}.len == ${label.len} && memcmp(${value}.str, "${escaped_label}", ${label.len}) == 0) {')
-	g.writeln('\tv3_eprint_lit("${c_escape(prefix)}: ${escaped_label}\\n");')
+	g.writeln('\tv_eprint_lit("${c_escape(prefix)}: ${escaped_label}\\n");')
 	g.writeln('} else {')
-	g.writeln('\tv3_eprintf("%s: %s = %.*s\\n", "${c_escape(prefix)}", "${escaped_label}", (int)${value}.len, (char*)${value}.str);')
+	g.writeln('\tv_eprintf("%s: %s = %.*s\\n", "${c_escape(prefix)}", "${escaped_label}", (int)${value}.len, (char*)${value}.str);')
 	g.writeln('}')
 }
 
@@ -5181,7 +5176,13 @@ fn lower_c_inline_asm_template_with_wide_aliases(source string, arch string, ali
 		operands.reverse_in_place()
 	}
 	mut lowered := []string{cap: operands.len}
-	for operand in operands {
+	for i, operand in operands {
+		// LoongArch permits a separate displacement after the base register.
+		if arch == 'loongarch64' && i + 1 < operands.len && operand.starts_with('[')
+			&& operand.ends_with(']') {
+			lowered << lower_c_inline_asm_atoms(operand[1..operand.len - 1].trim_space(), arch, aliases, is_extended)
+			continue
+		}
 		mut lowered_operand := lower_c_inline_asm_operand(operand, arch, aliases, is_extended, is_directive)
 		if is_c_inline_asm_x86_port_io_instruction(instruction) {
 			for alias, is_wide in wide_aliases {
@@ -5398,7 +5399,7 @@ fn lower_c_inline_asm_operand(source string, arch string, aliases map[string]boo
 	if is_c_inline_asm_number(operand) {
 		return if is_directive {
 			operand
-		} else if arch in ['arm64', 'aarch64'] {
+		} else if arch in ['arm64', 'aarch64', 'arm32', 'arm', 'aarch32'] {
 			'#${operand}'
 		} else if is_c_inline_asm_x86_arch(arch) {
 			'\$${operand}'
@@ -5454,11 +5455,22 @@ fn c_inline_asm_local_label_reference(source string) ?string {
 }
 
 fn lower_c_inline_asm_address(source string, arch string, aliases map[string]bool, is_extended bool) string {
-	if arch in ['arm64', 'aarch64'] {
+	if arch in ['arm64', 'aarch64', 'arm32', 'arm', 'aarch32', 'sparc64'] {
 		return '[${lower_c_inline_asm_atoms(source.trim_space(), arch, aliases, is_extended)}]'
 	}
-	if !is_c_inline_asm_x86_arch(arch) && arch !in ['rv64', 'riscv64'] {
-		return '[${source}]'
+	if arch in ['loongarch64', 'ppc64', 'ppc64le', 's390x'] {
+		parts := source.split_nth('+', 2)
+		base := lower_c_inline_asm_atoms(parts[0].trim_space(), arch, aliases, is_extended)
+		offset := if parts.len == 1 {
+			'0'
+		} else {
+			lower_c_inline_asm_atoms(parts[1].trim_space(), arch, aliases, is_extended)
+		}
+		return if arch == 'loongarch64' { '${base}, ${offset}' } else { '${offset}(${base})' }
+	}
+	if !is_c_inline_asm_x86_arch(arch)
+		&& arch !in ['rv64', 'riscv64'] {
+		return '[${lower_c_inline_asm_atoms(source, arch, aliases, is_extended)}]'
 	}
 	parts := source.split('+')
 	if parts.len == 1 {
@@ -5738,7 +5750,7 @@ fn (mut g FlatGen) gen_debugger_stmt(node flat.Node) {
 	position := g.a.source_position(node.pos) or { return }
 	vars := g.debugger_scope_vars()
 	smartcast_vars := g.debugger_smartcast_vars(node)
-	scope_name := '__v3_debug_scope_${g.tmp_count}'
+	scope_name := '__v_debug_scope_${g.tmp_count}'
 	g.tmp_count++
 	runtime_module := g.debugger_runtime_module_name()
 	info_type := g.cname('${runtime_module}.DebugContextInfo')
@@ -6053,6 +6065,28 @@ fn (mut g FlatGen) gen_noreturn_default_return_stmt() {
 	g.writeln('return (${abi_ct}){0};')
 }
 
+// For a specialized field, the checker's field table can retain another
+// instantiation. If the checked expression and the emitted field both match
+// the result payload, prefer that type over the field table lookup.
+fn (mut g FlatGen) return_payload_type(id flat.NodeId, expr_type &types.Type, checked_type types.Type, base_ct string) types.Type {
+	if g.a.nodes[int(id)].kind == .selector
+		&& g.return_payload_compare_c_type(checked_type) == base_ct
+		&& g.return_payload_compare_c_type(*expr_type) != base_ct {
+		if declared := g.selector_declared_type(id) {
+			if g.return_payload_compare_c_type(declared) == base_ct {
+				return checked_type
+			}
+		}
+	}
+	if expr_type is types.OptionType {
+		return *expr_type.base_type
+	}
+	if expr_type is types.ResultType {
+		return *expr_type.base_type
+	}
+	return *expr_type
+}
+
 // return_payload_compare_c_type spells a return expression's type the way
 // `value_c_type` spells the optional's payload, so the two are comparable.
 // `c_type` leaves a function type as its raw `fn_ptr:<signature>` key, which
@@ -6258,7 +6292,7 @@ fn (g &FlatGen) heap_local_memdup_expr(source_expr string, base_type &types.Type
 		if align := g.struct_decl_alignment_for_name(name_id) {
 			align_ct := g.struct_decl_alignment_c_type(clean_base.source_type_id(), base_ct)
 			align_arg := struct_decl_alignment_memdup_arg(align, align_ct)
-			return '(${base_ct}*)v3_aligned_memdup(${src}, sizeof(${base_ct}), ${align_arg})'
+			return '(${base_ct}*)v_aligned_memdup(${src}, sizeof(${base_ct}), ${align_arg})'
 		}
 	}
 	if base_ct.len > 0 {
@@ -6267,13 +6301,13 @@ fn (g &FlatGen) heap_local_memdup_expr(source_expr string, base_type &types.Type
 			if align := g.struct_decl_alignment_for_name(base_ct_id) {
 				align_ct := g.struct_decl_alignment_c_type(clean_base.source_type_id(), base_ct)
 				align_arg := struct_decl_alignment_memdup_arg(align, align_ct)
-				return '(${base_ct}*)v3_aligned_memdup(${src}, sizeof(${base_ct}), ${align_arg})'
+				return '(${base_ct}*)v_aligned_memdup(${src}, sizeof(${base_ct}), ${align_arg})'
 			}
 		}
 	}
 	mut seen := map[u32]bool{}
 	if g.tc.requires_aligned_allocation(clean_base) || g.global_fixed_array_type_has_aligned_struct(clean_base, mut seen) {
-		return '(${base_ct}*)v3_aligned_memdup(${src}, sizeof(${base_ct}), V_ALIGNOF(${base_ct}))'
+		return '(${base_ct}*)v_aligned_memdup(${src}, sizeof(${base_ct}), V_ALIGNOF(${base_ct}))'
 	}
 	return '(${base_ct}*)memdup(${src}, sizeof(${base_ct}))'
 }
@@ -6562,13 +6596,8 @@ fn (mut g FlatGen) return_expr_string(node flat.Node, ret_id flat.NodeId, ret_no
 				|| g.optional_result_matches_base(decl_ret_type, base)) {
 			return g.expr_to_string(ret_id)
 		}
-		mut expr_value_type := expr_type
-		if expr_type is types.OptionType {
-			expr_value_type = expr_type.base_type
-		} else if expr_type is types.ResultType {
-			expr_value_type = expr_type.base_type
-		}
 		base_ct := g.value_c_type(base)
+		expr_value_type := g.return_payload_type(ret_id, expr_type, raw_expr_type, base_ct)
 		expr_ct := g.return_payload_compare_c_type(expr_value_type)
 		struct_init_ct := if ret_node.kind == .struct_init {
 			g.struct_init_c_type_name(ret_node.source_value_id())
@@ -8430,7 +8459,7 @@ fn (mut g FlatGen) gen_static_local_lazy_init(lhs_id flat.NodeId, rhs_id flat.No
 		owner := g.tc.cur_scope.insert_with_owner_id(lhs.name_id(), lhs.value, var_type)
 		g.track_local_pointer_storage_decl(lhs, owner, var_type, ct)
 	}
-	guard := '${name}_v3_static_inited'
+	guard := '${name}_v_static_inited'
 	g.writeln('static ${ct} ${name};')
 	g.writeln('static bool ${guard} = false;')
 	g.writeln('if (!${guard}) {')
@@ -9147,7 +9176,8 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 				}
 				// A parameter or local (`show := callback` with `callback fn (T) string`)
 				// keeps its own type: a function of the same name has another one.
-				if should_infer_fn_value && !g.selector_base_is_local_value(rhs.value) {
+				if should_infer_fn_value && !g.selector_base_is_local_value(rhs.value)
+					&& g.tc.type_alias_attribute_value(v_type.source_type_id(), 'callconv') == none {
 					if fn_typ := g.fn_value_type_for_ident(rhs.value) {
 						v_type = fn_typ
 					}
@@ -11396,7 +11426,7 @@ fn (mut g FlatGen) precompute_c_typedef_shadow_names() {
 	mut plain := true
 	for name, _ in g.c_typedef_shadow_names {
 		if name.starts_with('v_') || name.starts_with('_v_') || name == 'int__str'
-			|| name.starts_with('__v3_internal_symbol_') {
+			|| name.starts_with('__internal_symbol_') {
 			plain = false
 			break
 		}
@@ -12119,7 +12149,7 @@ fn (mut g FlatGen) gen_test_propagation_failure(node flat.Node, is_result bool) 
 	err_msg := g.tmp_name()
 	message := if is_result { 'IError__msg(&err)' } else { g.interface_str_lit('none') }
 	g.write('string ${err_msg} = ${message}; ')
-	g.write('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(position.filename)}", ${position.line}, "${c_escape(g.cur_fn_name)}", ${test_error_printf_args(err_msg)}); ')
+	g.write('v_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(position.filename)}", ${position.line}, "${c_escape(g.cur_fn_name)}", ${test_error_printf_args(err_msg)}); ')
 	g.write('__test_failures++; return;')
 }
 

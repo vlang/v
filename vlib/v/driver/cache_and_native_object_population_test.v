@@ -857,11 +857,11 @@ static int specialization_adapter(int value) { return specialization_target(valu
 static int support_adapter(int value) { return support_target(value); }
 static int prefix_adapter(int value) { return prefix_target(value); }
 static int imported_adapter(int value) { return imported_target(value); }
-typedef void (*__v3_callback_identity_fn)(void);
-static __v3_callback_identity_fn __v3_callback_identity(__v3_callback_identity_fn __v3_identity_candidate) {
-	if (__v3_identity_candidate == (__v3_callback_identity_fn)main_adapter) { return (__v3_callback_identity_fn)main_target; }
-	if (__v3_identity_candidate == (__v3_callback_identity_fn)imported_adapter) { return (__v3_callback_identity_fn)imported_target; }
-	return __v3_identity_candidate;
+typedef void (*__v_callback_identity_fn)(void);
+static __v_callback_identity_fn __v_callback_identity(__v_callback_identity_fn __v_identity_candidate) {
+	if (__v_identity_candidate == (__v_callback_identity_fn)main_adapter) { return (__v_callback_identity_fn)main_target; }
+	if (__v_identity_candidate == (__v_callback_identity_fn)imported_adapter) { return (__v_callback_identity_fn)imported_target; }
+	return __v_identity_candidate;
 }
 /* V3CACHE_PROGRAM_WRAPPERS_END */
 static int (*prefix_callback)(int) = prefix_adapter;
@@ -873,7 +873,7 @@ int specialization(void) { return specialization_adapter(2); }
 int support(void) { return support_adapter(3); }
 /* V3CACHE_MODULE main */
 int main(void) {
-	__v3_callback_identity((__v3_callback_identity_fn)main_adapter);
+	__v_callback_identity((__v_callback_identity_fn)main_adapter);
 	return main_adapter(1) + specialization() + support() + prefix_helper(4);
 }
 /* V3CACHE_MODULE imported */
@@ -892,8 +892,8 @@ int imported(void) { return imported_adapter(5); }
 		}
 		assert source.contains('static int (*prefix_callback)(int) = prefix_adapter;'), source
 		assert source.contains('static int prefix_helper(int value)'), source
-		assert source.contains('(__v3_callback_identity_fn)main_adapter) { return'), source
-		assert source.contains('\treturn __v3_identity_candidate;'), source
+		assert source.contains('(__v_callback_identity_fn)main_adapter) { return'), source
+		assert source.contains('\treturn __v_identity_candidate;'), source
 	}
 }
 
@@ -1039,17 +1039,17 @@ fn test_shared_module_objects_ignore_unused_build_hash_literals() ! {
 	compiler := V3CachedObjectCompiler{ path: cc }
 	state := V3ModuleCacheState{ silent: true }
 	prefix := 'typedef struct { const char *str; int len; int is_lit; } string;\n'
-	old_literal := 'static const string _v3_lit_old = { "old hash", 8, 1 };\n'
-	new_literal := 'static const string _v3_lit_new = { "new hash", 8, 1 };\n'
+	old_literal := 'static const string _v_lit_old = { "old hash", 8, 1 };\n'
+	new_literal := 'static const string _v_lit_new = { "new hash", 8, 1 };\n'
 	body := 'int shared_value(void) { return 42; }\n'
 	assert compile_v3_cached_object(compiler, old, prefix + old_literal + body, '', '', '', '', [], false, {}, &state, 'sample')!
 	assert !compile_v3_cached_object(compiler, updated, prefix + new_literal + body, '', '', '', '', [], false, {}, &state, 'sample')!
 	assert os.read_file(old.c_source)! == os.read_file(updated.c_source)!
 	assert_shared_object_value(cc, root, updated.object, 42)!
 	// A module that actually returns the build hash must retain the new literal.
-	assert compile_v3_cached_object(compiler, updated, prefix + new_literal + 'int shared_value(void) { return _v3_lit_new.str[0]; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
+	assert compile_v3_cached_object(compiler, updated, prefix + new_literal + 'int shared_value(void) { return _v_lit_new.str[0]; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
 	assert_shared_object_value(cc, root, updated.object, int(`n`))!
-	assert compile_v3_cached_object(compiler, updated, prefix + old_literal + 'int shared_value(void) { return _v3_lit_old.str[0]; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
+	assert compile_v3_cached_object(compiler, updated, prefix + old_literal + 'int shared_value(void) { return _v_lit_old.str[0]; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
 	assert_shared_object_value(cc, root, updated.object, int(`o`))!
 }
 

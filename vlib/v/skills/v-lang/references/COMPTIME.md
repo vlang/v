@@ -29,9 +29,9 @@ import inside one is safe.
 ## Execute ordinary V functions
 
 Use `$comptime(expression)` when a result must be computed during compilation. The regular compiler
-evaluates it without an additional flag. Runtime locals are not inputs to the evaluator. Put loops
-and mutation inside the evaluated function and pass constants. Compilation fails when evaluation
-fails; there is no runtime fallback.
+evaluates it without an additional flag. Use `$comptime { ... }` for multiple steps.
+The last expression gives the block its value. Runtime locals are unavailable during evaluation.
+Compilation fails if evaluation fails.
 
 ```v
 fn sum_to(n int) int {
@@ -45,7 +45,11 @@ fn sum_to(n int) int {
 const total = $comptime(sum_to(10))
 
 fn main() {
-	assert total == 55
+	text := $comptime {
+		n := total
+		n.str()
+	}
+	assert text == '55'
 }
 ```
 
@@ -231,6 +235,41 @@ $for field in Config.fields {
 For reflection over types at runtime there is none — that is what `$for` is for.
 See `v-memory` for the `unsafe` escape hatch when you genuinely need a type
 parameter.
+
+Inside a field loop, use `$for attr in field.attributes` and `$if attr is Schema` to select
+custom attributes before instantiating generic calls. Fields with no matching attribute do not
+instantiate those calls:
+
+```v
+@[attribute]
+struct Enabled {}
+
+struct Item {}
+
+fn (i Item) run() int {
+	return 7
+}
+
+struct Config {
+	ignored int
+	item    Item @[Enabled]
+}
+
+fn run_item[T](item T) int {
+	return item.run()
+}
+
+fn main() {
+	config := Config{}
+	$for field in Config.fields {
+		$for attr in field.attributes {
+			$if attr is Enabled {
+				assert run_item(config.$(field.name)) == 7
+			}
+		}
+	}
+}
+```
 
 ## $embed_file
 

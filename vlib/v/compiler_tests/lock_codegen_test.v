@@ -580,9 +580,9 @@ pub:
 }
 '
 	})
-	assert c_code.contains('v3_map_str(guarded_record.values->val, 1, 1, 0)'), c_code
-	assert c_code.contains('v3_map_str(plain_record.values, 1, 1, 0)'), c_code
-	assert !c_code.contains('v3_map_str(plain_record.values->val,'), c_code
+	assert c_code.contains('v_map_str(guarded_record.values->val, 1, 1, 0)'), c_code
+	assert c_code.contains('v_map_str(plain_record.values, 1, 1, 0)'), c_code
+	assert !c_code.contains('v_map_str(plain_record.values->val,'), c_code
 }
 
 fn test_array_of_shared_append_boxes_payload() {

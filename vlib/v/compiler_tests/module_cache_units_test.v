@@ -514,7 +514,7 @@ fn module_cache_string_symbol(value string) string {
 	for c in value.bytes() {
 		hash = (hash ^ u64(c)) * u64(1099511628211)
 	}
-	return '_v3_lit_${value.len}_${hash.hex()}'
+	return '_v_lit_${value.len}_${hash.hex()}'
 }
 
 fn test_module_cache_materializes_cached_body_string_definitions() {

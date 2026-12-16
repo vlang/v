@@ -770,10 +770,8 @@ fn sign1_with_split_protected(structure_protected []u8, wire_protected []u8, pay
 }
 
 fn test_empty_protected_bucket_keeps_its_spelling_but_not_its_bytes() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
 	mut pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	pub_key.alg = .eddsa
-	payload := nc_text.bytes()
 
 	// RFC 9052 §3 lets a sender spell an empty protected map instead of
 	// the preferred zero-length bstr, and requires recipients to accept
@@ -783,20 +781,20 @@ fn test_empty_protected_bucket_keeps_its_spelling_but_not_its_bytes() {
 	// shortest of those spellings: the indefinite-length form and the
 	// non-minimal length prefixes mean the same thing.
 	for spelling in [[u8(0xa0)], [u8(0xbf), 0xff], [u8(0xb8), 0x00]] {
-		msg := sign1_with_split_protected([]u8{}, spelling, payload, priv)!
+		msg := sign1_with_split_protected([]u8{}, spelling, nc_payload, nc_private_key)!
 		decoded := Sign1Message.decode(msg)!
 		assert decoded.protected.is_empty()
 		assert decoded.protected.encode_protected()! == []u8{}
 		assert decoded.wire_protected_bytes()! == spelling
 		assert decoded.structure_protected_bytes()! == []u8{}
 		assert decoded.encode(true)! == msg
-		assert verify1(msg, pub_key)! == payload
+		assert verify1(msg, pub_key)! == nc_payload
 	}
 
 	// The converse must not hold: a signature computed over the spelled
 	// bytes is not a signature over the structure the RFC prescribes, and
 	// accepting both would make the choice a fallback rather than a rule.
-	wrong := sign1_with_split_protected([u8(0xa0)], [u8(0xa0)], payload, priv)!
+	wrong := sign1_with_split_protected([u8(0xa0)], [u8(0xa0)], nc_payload, nc_private_key)!
 	if _ := verify1(wrong, pub_key) {
 		assert false, 'a signature computed over the empty-map spelling must not verify'
 	}
@@ -807,20 +805,16 @@ fn test_empty_protected_bucket_keeps_its_spelling_but_not_its_bytes() {
 const nc_body_protected = [u8(0xa2), 0x04, 0x41, 0x6b, 0x03, 0x00]
 
 fn test_sign_uses_the_received_protected_bytes_for_body_and_signer() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
-	pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
-	payload := nc_text.bytes()
-
 	// COSE_Sign feeds both the body and the per-signer bucket into the
 	// Sig_structure, so both have to survive the decode.
-	tbs := sig_structure_sign(nc_body_protected, nc_sign1_protected, []u8{}, payload)
-	sig := sign_with_key(.eddsa, priv, tbs)!
+	tbs := sig_structure_sign(nc_body_protected, nc_sign1_protected, []u8{}, nc_payload)
+	sig := sign_with_key(.eddsa, nc_private_key, tbs)!
 	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
 	p.pack_tag(tag_sign)
 	p.pack_array_header(4)
 	p.pack_bytes(nc_body_protected)
 	p.pack_value(Headers{}.to_value())!
-	p.pack_bytes(payload)
+	p.pack_bytes(nc_payload)
 	p.pack_array_header(1)
 	p.pack_array_header(3)
 	p.pack_bytes(nc_sign1_protected)
@@ -829,7 +823,7 @@ fn test_sign_uses_the_received_protected_bytes_for_body_and_signer() {
 	msg := p.bytes()
 
 	decoded := SignMessage.decode(msg)!
-	decoded.verify(0, pub_key)!
+	decoded.verify(0, nc_public_key)!
 	assert decoded.wire_protected_bytes()! == nc_body_protected
 	assert decoded.signatures[0].wire_protected_bytes()! == nc_sign1_protected
 	assert decoded.encode(true)! == msg
@@ -840,7 +834,7 @@ fn test_sign_uses_the_received_protected_bytes_for_body_and_signer() {
 	} else {
 		assert err.msg().contains('modified after decoding')
 	}
-	if _ := modified.verify(0, pub_key) {
+	if _ := modified.verify(0, nc_public_key) {
 		assert false, 'Sign verification must reject a mutated signer protected view'
 	} else {
 		assert err.msg().contains('modified after decoding')
@@ -848,19 +842,16 @@ fn test_sign_uses_the_received_protected_bytes_for_body_and_signer() {
 }
 
 fn test_mac_uses_the_received_protected_bytes_for_body() {
-	key := Key.symmetric([]u8{len: 32, init: 0x42})
-	payload := nc_text.bytes()
-
 	// Only the body bucket is covered by the MAC_structure. A direct
 	// recipient is required to have an empty protected bucket.
-	tbm := mac_structure_mac(nc_mac0_protected, []u8{}, payload)
-	tag := compute_mac(.hmac_256_256, key, tbm)!
+	tbm := mac_structure_mac(nc_mac0_protected, []u8{}, nc_payload)
+	tag := compute_mac(.hmac_256_256, nc_mac_key, tbm)!
 	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
 	p.pack_tag(tag_mac)
 	p.pack_array_header(5)
 	p.pack_bytes(nc_mac0_protected)
 	p.pack_value(Headers{}.to_value())!
-	p.pack_bytes(payload)
+	p.pack_bytes(nc_payload)
 	p.pack_bytes(tag)
 	p.pack_array_header(1)
 	p.pack_array_header(3)
@@ -876,7 +867,7 @@ fn test_mac_uses_the_received_protected_bytes_for_body() {
 	p.pack_bytes([]u8{})
 	msg := p.bytes()
 
-	assert verify_mac(msg, key)! == payload
+	assert verify_mac(msg, nc_mac_key)! == nc_payload
 	decoded := MacMessage.decode(msg)!
 	assert decoded.wire_protected_bytes()! == nc_mac0_protected
 	assert decoded.recipients[0].wire_protected_bytes()! == []u8{}
@@ -892,12 +883,11 @@ fn test_mac_uses_the_received_protected_bytes_for_body() {
 
 fn test_mac0_empty_protected_bucket_uses_a_zero_length_structure() {
 	key := Key.symmetric([]u8{len: 32, init: u8(index)})
-	payload := nc_text.bytes()
 
 	// RFC 9052 §6.3 states the MAC_structure rule in the same terms as
 	// §4.4 does for Sig_structure: no protected attributes means a
 	// zero-length bstr, whatever spelling reached the wire.
-	tbm := mac_structure_mac0([]u8{}, []u8{}, payload)
+	tbm := mac_structure_mac0([]u8{}, []u8{}, nc_payload)
 	tag := compute_mac(.hmac_256_256, key, tbm)!
 	mut unprotected := Headers{}
 	unprotected.algorithm = .hmac_256_256
@@ -906,7 +896,7 @@ fn test_mac0_empty_protected_bucket_uses_a_zero_length_structure() {
 	p.pack_array_header(4)
 	p.pack_bytes([u8(0xa0)])
 	p.pack_value(unprotected.to_value())!
-	p.pack_bytes(payload)
+	p.pack_bytes(nc_payload)
 	p.pack_bytes(tag)
 	msg := p.bytes()
 
@@ -916,19 +906,17 @@ fn test_mac0_empty_protected_bucket_uses_a_zero_length_structure() {
 	assert decoded.wire_protected_bytes()! == [u8(0xa0)]
 	assert decoded.structure_protected_bytes()! == []u8{}
 	assert decoded.encode(true)! == msg
-	assert verify_mac0(msg, bound)! == payload
+	assert verify_mac0(msg, bound)! == nc_payload
 }
 
 fn test_sign_empty_protected_buckets_use_zero_length_structures() {
-	priv := Key.okp_private(.ed25519, nc_eddsa_x, nc_eddsa_d)
 	mut pub_key := Key.okp_public(.ed25519, nc_eddsa_x)
 	pub_key.alg = .eddsa
-	payload := nc_text.bytes()
 
 	// The body and the per-signer bucket each get the rule applied on
 	// their own; here both arrive spelled as the empty map.
-	tbs := sig_structure_sign([]u8{}, []u8{}, []u8{}, payload)
-	sig := sign_with_key(.eddsa, priv, tbs)!
+	tbs := sig_structure_sign([]u8{}, []u8{}, []u8{}, nc_payload)
+	sig := sign_with_key(.eddsa, nc_private_key, tbs)!
 	mut unprotected := Headers{}
 	unprotected.algorithm = .eddsa
 	mut p := cbor.new_packer(cbor.EncodeOpts{ canonical: true })
@@ -936,7 +924,7 @@ fn test_sign_empty_protected_buckets_use_zero_length_structures() {
 	p.pack_array_header(4)
 	p.pack_bytes([u8(0xa0)])
 	p.pack_value(Headers{}.to_value())!
-	p.pack_bytes(payload)
+	p.pack_bytes(nc_payload)
 	p.pack_array_header(1)
 	p.pack_array_header(3)
 	p.pack_bytes([u8(0xbf), 0xff])
@@ -955,7 +943,7 @@ fn test_sign_empty_protected_buckets_use_zero_length_structures() {
 
 // Tests for COSE_Mac — multi-recipient MACed messages (direct mode).
 
-const mac_direct_key = base64.url_decode('hJtXIZ2uSN5kbQfbtTNWbpdmhkV8FJG-Onbc6mxCcYg')
+const hmac_hs256_key = base64.url_decode('hJtXIZ2uSN5kbQfbtTNWbpdmhkV8FJG-Onbc6mxCcYg')
 const mac_test_key = []u8{len: 32, init: 1}
 const mac_test_payload = 'payload'.bytes()
 
@@ -982,7 +970,7 @@ fn encode_mac_unchecked(m MacMessage) ![]u8 {
 }
 
 fn test_mac_direct_recipient_roundtrip() {
-	key := Key.symmetric(mac_direct_key)
+	key := Key.symmetric(hmac_hs256_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
 	mut hu_recip := Headers{}
@@ -990,7 +978,7 @@ fn test_mac_direct_recipient_roundtrip() {
 	recip := Recipient{
 		unprotected: hu_recip
 	}
-	signed := mac('This is the content.'.bytes(), key,
+	signed := mac(sample_payload, key,
 		protected:  hp
 		recipients: [
 			recip,
@@ -1000,7 +988,7 @@ fn test_mac_direct_recipient_roundtrip() {
 	assert msg.recipients.len == 1
 	assert msg.tag.len == 32
 	got := verify_mac(signed, key)!
-	assert got == 'This is the content.'.bytes()
+	assert got == sample_payload
 	if _ := verify_mac(signed, key, detached_payload: 'other'.bytes()) {
 		assert false, 'detached input must not override an attached payload'
 	} else {
@@ -1009,7 +997,7 @@ fn test_mac_direct_recipient_roundtrip() {
 }
 
 fn test_mac_rejects_no_recipients() {
-	key := Key.symmetric(mac_direct_key)
+	key := Key.symmetric(hmac_hs256_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
 	if _ := mac(mac_test_payload, key, protected: hp) {
@@ -1075,7 +1063,7 @@ fn test_mac_decode_rejects_huge_recipients_count() {
 }
 
 fn test_mac_recipient_alg_direct_auto_added() {
-	key := Key.symmetric(mac_direct_key)
+	key := Key.symmetric(hmac_hs256_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
 	mut hu_recip := Headers{}
@@ -1223,24 +1211,20 @@ fn test_mac_decodes_indefinite_length_arrays() {
 // match the reference vector bytes-exactly.
 // HMAC-enc-01.json from cose-wg/Examples (Unlicense): HS256 mac0,
 // implicit "direct" recipient, empty unprotected, no external AAD.
-const hmac_hs256_key_b64u = 'hJtXIZ2uSN5kbQfbtTNWbpdmhkV8FJG-Onbc6mxCcYg'
-const hmac_enc01_message = 'D18443A10105A054546869732069732074686520636F6E74656E742E5820A1A848D3471F9D61EE49018D244C824772F223AD4F935293F1789FC3A08D8C58'
-
-const hmac_hs256_key = base64.url_decode(hmac_hs256_key_b64u)
+const hmac_enc01_message_hex = 'D18443A10105A054546869732069732074686520636F6E74656E742E5820A1A848D3471F9D61EE49018D244C824772F223AD4F935293F1789FC3A08D8C58'
+const hmac_enc01_message = hex.decode(hmac_enc01_message_hex)!
 
 fn test_mac0_hs256_matches_reference_vector() {
 	key := Key.symmetric(hmac_hs256_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
 	got := mac0(sample_payload, key, protected: hp)!
-	want := hex.decode(hmac_enc01_message)!
-	assert got == want
+	assert got == hmac_enc01_message
 }
 
 fn test_verify_mac0_accepts_reference_vector() {
 	key := Key.symmetric(hmac_hs256_key)
-	msg := hex.decode(hmac_enc01_message)!
-	payload := verify_mac0(msg, key)!
+	payload := verify_mac0(hmac_enc01_message, key)!
 	assert payload == sample_payload
 }
 
@@ -1308,8 +1292,7 @@ fn test_mac0_hs512_matches_reference_vector() {
 
 fn test_verify_mac0_rejects_wrong_key() {
 	wrong := Key.symmetric([u8(0x00)].repeat(32))
-	msg := hex.decode(hmac_enc01_message)!
-	if _ := verify_mac0(msg, wrong) {
+	if _ := verify_mac0(hmac_enc01_message, wrong) {
 		assert false, 'wrong key must not verify'
 	} else {
 		assert err is VerificationFailed
@@ -1318,7 +1301,7 @@ fn test_verify_mac0_rejects_wrong_key() {
 
 fn test_verify_mac0_rejects_tampered_tag() {
 	key := Key.symmetric(hmac_hs256_key)
-	mut msg := hex.decode(hmac_enc01_message)!
+	mut msg := hmac_enc01_message.clone()
 	// Last byte is the tail of the tag bstr; flip a bit.
 	msg[msg.len - 1] ^= 0x01
 	if _ := verify_mac0(msg, key) {
@@ -1349,7 +1332,7 @@ fn test_mac0_detached_payload() {
 }
 
 fn test_verify_mac0_rejects_detached_override_of_attached_payload() {
-	key := Key.symmetric([]u8{len: 32, init: 1})
+	key := Key.symmetric(mac_test_key)
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
 	maced := mac0('attached'.bytes(), key, protected: hp)!
@@ -1375,7 +1358,6 @@ fn test_verify_mac0_rejects_detached_override_of_attached_payload() {
 	}
 }
 
-const test_payload = 'payload'.bytes()
 const key_32_hex = '11'.repeat(32)
 
 fn test_mac0_rejects_undersized_hmac_keys() {
@@ -1384,7 +1366,7 @@ fn test_mac0_rejects_undersized_hmac_keys() {
 	for i, alg in algorithms {
 		mut hp := Headers{}
 		hp.algorithm = alg
-		if _ := mac0(test_payload, Key.symmetric([]u8{len: undersized[i]}), protected: hp) {
+		if _ := mac0(mac_test_payload, Key.symmetric([]u8{len: undersized[i]}), protected: hp) {
 			assert false, '${alg.name()} must reject an undersized key'
 		} else {
 			assert err.msg().contains('key of at least')
@@ -1395,17 +1377,16 @@ fn test_mac0_rejects_undersized_hmac_keys() {
 fn test_mac0_enforces_key_operations() {
 	mut hp := Headers{}
 	hp.algorithm = .hmac_256_256
-	key_bytes := []u8{len: 32, init: 1}
-	mut create_key := Key.symmetric(key_bytes)
+	mut create_key := Key.symmetric(mac_test_key)
 	create_key.key_ops = [.mac_verify]
-	if _ := mac0(test_payload, create_key, protected: hp) {
+	if _ := mac0(mac_test_payload, create_key, protected: hp) {
 		assert false, 'key_ops without mac_create must reject MAC creation'
 	} else {
 		assert err.msg().contains('key_ops')
 	}
 
-	signed := mac0(test_payload, Key.symmetric(key_bytes), protected: hp)!
-	mut verify_key := Key.symmetric(key_bytes)
+	signed := mac0(mac_test_payload, Key.symmetric(mac_test_key), protected: hp)!
+	mut verify_key := Key.symmetric(mac_test_key)
 	verify_key.key_ops = [.mac_create]
 	if _ := verify_mac0(signed, verify_key) {
 		assert false, 'key_ops without mac_verify must reject MAC verification'
@@ -1415,10 +1396,10 @@ fn test_mac0_enforces_key_operations() {
 }
 
 fn test_mac0_rejects_invalid_header_buckets_on_creation() {
-	key := Key.symmetric([]u8{len: 32, init: 1})
+	key := Key.symmetric(mac_test_key)
 	mut protected := Headers{}
 	protected.algorithm = .hmac_256_256
-	if _ := mac0(test_payload, key,
+	if _ := mac0(mac_test_payload, key,
 		protected:   protected
 		unprotected: Headers{
 			algorithm: .hmac_256_256
@@ -1434,7 +1415,7 @@ fn test_unknown_decoded_key_algorithm_remains_constrained() {
 	encoded := hex.decode('a30104031903e8205820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
-	if _ := compute_mac(.hmac_256_256, roundtripped, test_payload) {
+	if _ := compute_mac(.hmac_256_256, roundtripped, mac_test_payload) {
 		assert false, 'an unsupported decoded algorithm must not become unconstrained'
 	} else {
 		assert err.msg().contains('unsupported algorithm 1000')
@@ -1445,7 +1426,7 @@ fn test_text_decoded_key_algorithm_remains_constrained() {
 	encoded := hex.decode('a301040363666f6f205820' + key_32_hex)!
 	key := Key.decode(encoded)!
 	roundtripped := Key.decode(key.encode()!)!
-	if _ := compute_mac(.hmac_256_256, roundtripped, test_payload) {
+	if _ := compute_mac(.hmac_256_256, roundtripped, mac_test_payload) {
 		assert false, 'a text-valued decoded algorithm must not become unconstrained'
 	} else {
 		assert err.msg().contains('unsupported algorithm "foo"')

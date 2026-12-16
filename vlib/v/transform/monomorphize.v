@@ -1396,7 +1396,7 @@ fn is_operator_method_name(name string) bool {
 // record_called_fn_name records the callee name of a direct call so operator overloads
 // (lowered to direct calls before this pass) can be specialized only when actually
 // called. Operator method names are also recorded mangled
-// (`__v3_internal_symbol_op_Vec_int__plus`), matching the name
+// (`__internal_symbol_op_Vec_int__plus`), matching the name
 // `specialize_generic_struct_methods` would emit for that instance and operator.
 fn (t &Transformer) call_is_recorded_struct_operator(node Node) bool {
 	if node.children_count < 1 { return false }
@@ -1801,7 +1801,7 @@ fn (t &Transformer) generic_struct_method_used_for_spec(spec string, decl Generi
 	direct := '${spec}.${method}'
 	if t.used_fn_contains_name(direct) { return true }
 	// An operator's C name is in the internal namespace (`Vec_int.+` is
-	// `__v3_internal_symbol_op_Vec_int__plus`), so no alias of an ordinary method
+	// `__internal_symbol_op_Vec_int__plus`), so no alias of an ordinary method
 	// (`Vec_int.plus`, `Vec_int__plus`) can name an operator call.
 	if t.used_fn_contains_name(c_name(direct)) { return true }
 	mut aliases := specialized_generic_fn_signature_aliases(decl, args_ids)

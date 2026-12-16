@@ -1,8 +1,11 @@
+import bytes
 import net.http
 import io
 import net
 import time
 import strings
+
+const header_terminator = '\r\n\r\n'.bytes()
 
 // Names that are not valid HTTP field names (an RFC 9110 `token`). The first
 // five are the rows of issue #29970: empty, space, `=`, control byte and
@@ -158,7 +161,7 @@ fn test_str_drops_the_reported_names() {
 
 fn test_str_drops_a_name_with_any_separator() {
 	assert separators.len == 17
-	for sep in separators.bytes() {
+	for sep in separators {
 		s := sep.ascii_str()
 		for name in [s, s + 'a', 'a' + s, 'a' + s + 'b'] {
 			assert cookie_str(name) == '', 'name: ${name}'
@@ -168,7 +171,7 @@ fn test_str_drops_a_name_with_any_separator() {
 
 fn test_str_writes_every_token_character() {
 	assert token_punctuation.len == 15
-	for p in token_punctuation.bytes() {
+	for p in token_punctuation {
 		s := p.ascii_str()
 		for name in [s, s + 'a', 'a' + s, 'a' + s + 'b'] {
 			assert cookie_str(name) == '${name}=v'
@@ -925,7 +928,7 @@ fn serve_redirect_response(mut conn net.TcpConn, status http.Status) {
 		location = 'Location: /terminal\r\n'
 	}
 	response := 'HTTP/1.1 ${code} Status\r\nContent-Length: ${body.len}\r\nConnection: close\r\n${location}\r\n${body}'
-	conn.write(response.bytes()) or { panic(err) }
+	conn.write_string(response) or { panic(err) }
 }
 
 fn serve_redirect_fixture(mut listener net.TcpListener, status http.Status) {
@@ -1095,7 +1098,7 @@ fn test_a_handler_streams_its_body_on_its_connection() {
 	assert started.elapsed() < answer_limit, 'another connection was answered while the stream was open'
 	handler.resume <- true
 	text := read_all(mut conn)
-	head := text.all_before('\r\n\r\n').to_lower()
+	head := text.all_before('\r\n\r\n').to_lower_ascii()
 	body := text.all_after('\r\n\r\n')
 	assert head.starts_with('http/1.1 200 ok')
 	assert head.contains('content-type: text/event-stream')
@@ -1113,7 +1116,7 @@ fn test_a_response_without_a_body_is_its_head_alone() {
 	started := time.new_stopwatch()
 	head_text := request(address, 'HEAD /events HTTP/1.1\r\nHost: test\r\n\r\n')!
 	assert started.elapsed() < answer_limit, 'HEAD started the stream'
-	head := head_text.all_before('\r\n\r\n').to_lower()
+	head := head_text.all_before('\r\n\r\n').to_lower_ascii()
 	assert head.starts_with('http/1.1 200 ok')
 	assert head.contains('content-type: text/event-stream')
 	assert head.contains('connection: close')
@@ -1123,7 +1126,7 @@ fn test_a_response_without_a_body_is_its_head_alone() {
 	// 100 and 199 cover the whole informational class, not only 101 to 103.
 	for code in [100, 199, 204, 304] {
 		text := request(address, 'GET /status/${code} HTTP/1.1\r\nHost: test\r\n\r\n')!
-		status_head := text.all_before('\r\n\r\n').to_lower()
+		status_head := text.all_before('\r\n\r\n').to_lower_ascii()
 		assert status_head.starts_with('http/1.1 ${code}'), 'status ${code}'
 		assert !status_head.contains('content-length'), 'status ${code}'
 		assert text.all_after('\r\n\r\n') == '', 'status ${code} sent a body'
@@ -1150,7 +1153,7 @@ fn serve_once(mut listener net.TcpListener, parts []string) {
 		if n <= 0 {
 			return
 		}
-		if buf[..n].bytestr().contains('\r\n\r\n') {
+		if bytes.contains(buf[..n], header_terminator) {
 			break
 		}
 	}

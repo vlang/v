@@ -1,5 +1,6 @@
 module types
 
+import orm.schema as orm_schema
 import strconv
 import strings
 import v.errors as compiler_errors
@@ -3154,7 +3155,8 @@ fn (mut tc TypeChecker) check_map_literal_element_types(id flat.NodeId, node fla
 			expected_value = declared_map.value_type
 		}
 	} else if expected := tc.expected_context_for_expr(id) {
-		if expected_map := map_type_from_receiver(expected) {
+		context_type := contextual_payload_type(expected) or { expected }
+		if expected_map := map_type_from_receiver(context_type) {
 			expected_key = expected_map.key_type
 			expected_value = expected_map.value_type
 		}
@@ -4074,7 +4076,7 @@ fn (mut tc TypeChecker) assert_side_effect(id flat.NodeId, certain_only bool) ?(
 					recv_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(fn_node, 0)))
 					if (recv_type is Array && checker_builtin_array_method_mutates(fn_node.value))
 						|| (recv_type is Map
-							&& fn_node.value in ['clear', 'delete', 'move', 'reserve']) {
+							&& fn_node.value in ['clear', 'delete', 'move', 'reserve', 'try_put']) {
 						return id, 'a call that modifies its receiver'
 					}
 				}
@@ -5709,6 +5711,56 @@ fn (tc &TypeChecker) container_cast_reinterprets_elems(child_id flat.NodeId, act
 	return !tc.type_compatible(clean_actual, clean_target)
 }
 
+// check_embedded_interface_method_conflicts validates all declarations that supply
+// a method, before method lookup collapses them to a single name.
+fn (mut tc TypeChecker) check_embedded_interface_method_conflicts(id flat.NodeId, node flat.Node, iface_id u32) {
+	if tc.interface_embeds.type_ids(iface_id) == none {
+		return
+	}
+	mut pending := [iface_id]
+	mut seen := map[u32]bool{}
+	mut owners := map[string]u32{}
+	for pending.len > 0 {
+		candidate := pending.pop()
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		metadata := tc.interface_metadata_name(candidate)
+		for method in tc.interface_abstract_methods[metadata] or { []string{} } {
+			if owner := owners[method] {
+				if !tc.embedded_interface_method_signatures_match(owner, candidate, method) {
+					tc.record_error_at(.duplicate_decl, 'interface `${node.value}` has conflicting signatures for embedded method `${method}`', id, tc.source_line_declaration_pos(id))
+					return
+				}
+			} else {
+				owners[method] = candidate
+			}
+		}
+		pending << (tc.interface_embeds.type_ids(metadata) or { []u32{} })
+	}
+}
+
+fn (tc &TypeChecker) embedded_interface_method_signatures_match(left u32, right u32, method string) bool {
+	left_key := tc.interface_method_signature_key(left, method) or { return true }
+	right_key := tc.interface_method_signature_key(right, method) or { return true }
+	left_params, left_ret := tc.specialized_interface_method_signature(left, left_key)
+	right_params, right_ret := tc.specialized_interface_method_signature(right, right_key)
+	if left_params.len != right_params.len
+		|| (tc.fn_variadic[left_key] or { false }) != (tc.fn_variadic[right_key] or { false })
+		|| (tc.declaration_param_mutability[left_key] or { []bool{} }) != (tc.declaration_param_mutability[right_key] or { []bool{} })
+		|| (tc.fn_shared_params[left_key] or { []bool{} }) != (tc.fn_shared_params[right_key] or { []bool{} })
+		|| !semantic_types_equal(unalias_type(left_ret), unalias_type(right_ret)) {
+		return false
+	}
+	for i in 1 .. left_params.len {
+		if !semantic_types_equal(unalias_type(left_params[i]), unalias_type(right_params[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 fn (tc &TypeChecker) interface_embedding_exceeds(iface_name_id u32, depth int, mut path map[u32]bool) bool {
 	if depth > 100 {
 		return true
@@ -6634,7 +6686,10 @@ fn (mut tc TypeChecker) check_untyped_integer_literal_overflow(id flat.NodeId) {
 
 fn (tc &TypeChecker) implicit_int_literal_overflows(id flat.NodeId) bool {
 	literal := tc.integer_literal_source(id) or { return false }
-	return integer_literal_exceeds(literal.replace('_', ''), 32, 2_147_483_647, 2_147_483_648, false)
+	// Translated files retain the 32-bit C int range.
+	bits := if tc.node_is_in_translated_file(id) { 32 } else { platform_int_bits() }
+	limit := u64(1) << u64(bits - 1)
+	return integer_literal_exceeds(literal.replace('_', ''), bits, limit - 1, limit, false)
 }
 
 struct IntegerTypeRange {
@@ -11627,6 +11682,7 @@ fn (mut tc TypeChecker) check_sql_expr(id flat.NodeId, node flat.Node) {
 	}
 	tokens := node.value.split(' ')
 	tc.check_sql_orm_constraints(id, node, tokens)
+	tc.check_sql_orm_database_schema(id, node, tokens)
 	if tokens.len > 0 && tokens[0] == 'dynamic'
 		&& tc.check_dynamic_sql_query_data_fields(id, tokens) {
 		return
@@ -11720,6 +11776,401 @@ fn (mut tc TypeChecker) check_sql_orm_constraints(id flat.NodeId, node flat.Node
 		}
 		if field_count == 0 {
 			tc.record_error_at(.assignment_mismatch, 'ORM: select: empty fields in `${table_name}`', id, tc.sql_expr_text_pos(node, ' ${table_name}', 1, table_name.len))
+		}
+	}
+}
+
+// SqlOrmSchemaValueKind is the family of a V field type, for comparing it with
+// the columns of a database schema snapshot.
+enum SqlOrmSchemaValueKind {
+	integer
+	float
+	boolean
+	string
+	time
+	enum
+	array
+	struct_
+	unknown
+}
+
+// SqlOrmSchemaField is one ORM model field and the database column it maps to.
+struct SqlOrmSchemaField {
+	field_name  string
+	column_name string
+	typ         Type
+	is_option   bool
+	// is_plain is set for scalar columns; relation and foreign key fields are
+	// mapped differently and only checked for the column's existence.
+	is_plain bool
+}
+
+// SqlOrmSchemaFieldRef is a field name used by a statement. is_read is set when
+// the value is selected into the result struct, where a NULL can be dropped.
+struct SqlOrmSchemaFieldRef {
+	name    string
+	is_read bool
+}
+
+// check_sql_orm_database_schema compares a statement with the database schema
+// snapshot given by `-orm-schema`: its table and columns must exist, a nullable
+// column should be an option field, and column and V types should agree.
+fn (mut tc TypeChecker) check_sql_orm_database_schema(id flat.NodeId, node flat.Node, tokens []string) {
+	snapshot := tc.orm_schema or { return }
+	if tokens.len == 0 || tokens[0] == 'dynamic' {
+		// A dynamic statement carries its table and fields in a QueryData variable.
+		return
+	}
+	for table_name in sql_orm_table_names(tokens) {
+		creates := sql_orm_schema_statement_has(tokens, table_name, 'create')
+		if sql_orm_schema_statement_has(tokens, table_name, 'drop') {
+			continue
+		}
+		db_table_name := tc.sql_orm_schema_table_name(table_name)
+		table := snapshot.table(db_table_name) or {
+			if !creates {
+				tc.record_sql_error_at(.unknown_field,
+					'ORM: table `${db_table_name}` does not exist in the database schema',
+					id, tc.sql_expr_text_pos(node, ' ${table_name}', 1, table_name.len))
+			}
+			continue
+		}
+		fields := tc.sql_orm_schema_fields(table_name)
+		mut known := []string{cap: fields.len}
+		mut by_name := map[string]SqlOrmSchemaField{}
+		for field in fields {
+			known << field.field_name
+			if field.field_name !in by_name {
+				by_name[field.field_name] = field
+			}
+			if field.column_name !in by_name {
+				by_name[field.column_name] = field
+			}
+		}
+		refs := if creates {
+			// `create table` does nothing when the table already exists, so every
+			// model field must already be a column, or the table has drifted.
+			known.map(SqlOrmSchemaFieldRef{ name: it, is_read: true })
+		} else {
+			sql_orm_schema_field_refs(tokens, known)
+		}
+		for reference in refs {
+			field := by_name[reference.name] or { continue }
+			column := table.column(field.column_name) or {
+				tc.record_sql_error_at(.unknown_field,
+					'ORM: column `${db_table_name}.${field.column_name}` (field `${field.field_name}`) does not exist in the database schema',
+					id, tc.sql_expr_text_pos(node, ' ${reference.name} ', 1, reference.name.len))
+				continue
+			}
+			if !field.is_plain {
+				continue
+			}
+			if reference.is_read && column.nullable && !field.is_option {
+				tc.record_warning_at(.condition_mismatch,
+					'ORM: column `${db_table_name}.${column.name}` is nullable, but `${field.field_name}` is not an option; a NULL value is dropped and keeps its zero value',
+					id, tc.sql_expr_text_pos(node, ' ${reference.name} ', 1, reference.name.len))
+			}
+			tc.check_sql_orm_schema_column_type(id, node, reference, field, column, snapshot.dialect)
+		}
+	}
+}
+
+// sql_orm_schema_statement_has reports whether tokens contain
+// `<keyword> table <table_name>`.
+fn sql_orm_schema_statement_has(tokens []string, table_name string, keyword string) bool {
+	for i := 0; i + 2 < tokens.len; i++ {
+		if tokens[i] != keyword || tokens[i + 1] != 'table' {
+			continue
+		}
+		name, _ := sql_checker_table_type_token_from(tokens, i + 2) or { continue }
+		if name == table_name {
+			return true
+		}
+	}
+	return false
+}
+
+// sql_orm_schema_table_name returns the database table name of an ORM model,
+// following `@[table]` and the runtime's lowercase unqualified default.
+fn (tc &TypeChecker) sql_orm_schema_table_name(table_name string) string {
+	table_name_id := flat.source_type_id(table_name)
+	decl_id := tc.source_struct_decl_id_for_name(table_name_id) or {
+		return table_name.to_lower()
+	}
+	if name := tc.declaration_attribute_value(decl_id, 'table') {
+		return name
+	}
+	return flat.source_type_name(flat.source_type_syntax(table_name_id).unqualified()).to_lower()
+}
+
+// sql_orm_schema_fields returns the model fields that are stored as columns.
+fn (tc &TypeChecker) sql_orm_schema_fields(table_name string) []SqlOrmSchemaField {
+	mut fields := []SqlOrmSchemaField{}
+	decl := tc.source_struct_decl_for_name(flat.source_type_id(table_name)) or { return fields }
+	for i in 0 .. decl.children_count {
+		field := tc.a.child_node(&decl, i)
+		if field.kind != .field_decl || orm_field_is_skipped(field) {
+			continue
+		}
+		info := sql_orm_field_type_info(field.typ)
+		if info.is_array || sql_orm_field_is_embedded(field) {
+			// Arrays are stored as relations, and embedded fields flatten into
+			// the table under names this check does not reconstruct.
+			continue
+		}
+		parsed := tc.parse_type(field.typ)
+		clean := unalias_type(parsed)
+		mut field_typ := parsed
+		mut is_option := false
+		if clean is OptionType {
+			is_option = true
+			field_typ = clean.base_type
+		}
+		// A sub-struct field stores the child's primary key in a column named
+		// after the field itself (or its `@[sql: 'name']` override).
+		column_name := sql_orm_schema_field_column_name(field)
+		if tc.sql_orm_field_is_sub_struct(info.base_name) {
+			fields << SqlOrmSchemaField{
+				field_name:  field.value
+				column_name: column_name
+				typ:         field_typ
+				is_option:   is_option
+			}
+			continue
+		}
+		fields << SqlOrmSchemaField{
+			field_name:  field.value
+			column_name: column_name
+			typ:         field_typ
+			is_option:   is_option
+			is_plain:    true
+		}
+	}
+	return fields
+}
+
+// sql_orm_schema_field_column_name returns the `@[sql: 'name']` override of a
+// field, or its V name.
+fn sql_orm_schema_field_column_name(field flat.Node) string {
+	meta := field.generic_params()
+	if meta.len > 1 {
+		for attr in meta[1..] {
+			if attr.all_before(':').trim_space() != 'sql' || !attr.contains(':') {
+				continue
+			}
+			raw := attr.all_after(':').trim_space()
+			// `@[sql: serial]` sets the SQL type; only a quoted value names the column.
+			if raw.len < 2 || (raw[0] != `'` && raw[0] != `"`) {
+				continue
+			}
+			value := raw.trim('\'"')
+			if value != '' && value != '-' {
+				return value
+			}
+		}
+	}
+	return field.value
+}
+
+// sql_orm_schema_field_refs collects the model field names a statement reads or
+// writes: the select list, comparison left sides, order by, and update targets.
+fn sql_orm_schema_field_refs(tokens []string, known []string) []SqlOrmSchemaFieldRef {
+	mut refs := []SqlOrmSchemaFieldRef{}
+	for i := 0; i < tokens.len; i++ {
+		if tokens[i] != 'select' {
+			continue
+		}
+		mut j := i + 1
+		if j < tokens.len && tokens[j] == 'distinct' {
+			j++
+		}
+		if j < tokens.len && tokens[j] == 'from' {
+			for name in known {
+				refs << SqlOrmSchemaFieldRef{
+					name:    name
+					is_read: true
+				}
+			}
+			break
+		}
+		mut depth := 0
+		for j < tokens.len {
+			tok := tokens[j]
+			if depth == 0 && tok == 'from' {
+				break
+			}
+			if tok in ['(', '[', '{'] {
+				depth++
+			} else if tok in [')', ']', '}'] {
+				depth--
+			} else if tok in known && (j == 0 || tokens[j - 1] != '.')
+				&& (j + 1 >= tokens.len || tokens[j + 1] != '(') {
+				// Inside an aggregate call the value is not assigned to the field.
+				refs << SqlOrmSchemaFieldRef{
+					name:    tok
+					is_read: depth == 0
+				}
+			}
+			j++
+		}
+		break
+	}
+	for i := 0; i + 1 < tokens.len; i++ {
+		if tokens[i + 1] !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is', 'like',
+			'ilike'] {
+			continue
+		}
+		if tokens[i] in known {
+			refs << SqlOrmSchemaFieldRef{
+				name: tokens[i]
+			}
+		}
+	}
+	for i := 0; i + 1 < tokens.len; i++ {
+		if tokens[i] != 'order' || tokens[i + 1] != 'by' {
+			continue
+		}
+		for j := i + 2; j < tokens.len; j++ {
+			tok := tokens[j]
+			if tok in ['limit', 'offset', ';'] {
+				break
+			}
+			if tok in known && (j == 0 || tokens[j - 1] != '.') {
+				refs << SqlOrmSchemaFieldRef{
+					name: tok
+				}
+			}
+		}
+		break
+	}
+	for update_idx := 0; update_idx + 3 < tokens.len; update_idx++ {
+		if tokens[update_idx] != 'update' {
+			continue
+		}
+		_, table_end := sql_checker_table_type_token_from(tokens, update_idx + 1) or { continue }
+		if table_end >= tokens.len || tokens[table_end] != 'set' {
+			continue
+		}
+		mut end := table_end + 1
+		mut depth := 0
+		for end < tokens.len {
+			if depth == 0 && tokens[end] in ['where', ';'] {
+				break
+			}
+			if tokens[end] in ['{', '(', '['] {
+				depth++
+			} else if tokens[end] in ['}', ')', ']'] {
+				depth--
+			}
+			end++
+		}
+		for name in sql_update_assignment_fields(tokens[table_end + 1..end]) {
+			if name in known {
+				refs << SqlOrmSchemaFieldRef{
+					name: name
+				}
+			}
+		}
+	}
+	mut seen := map[string]bool{}
+	mut unique := []SqlOrmSchemaFieldRef{}
+	for reference in refs {
+		key := '${reference.name}\n${int(reference.is_read)}'
+		if key in seen {
+			continue
+		}
+		seen[key] = true
+		unique << reference
+	}
+	return unique
+}
+
+// check_sql_orm_schema_column_type warns when a column's database type cannot
+// represent the V field type that the ORM maps it to.
+fn (mut tc TypeChecker) check_sql_orm_schema_column_type(id flat.NodeId, node flat.Node, reference SqlOrmSchemaFieldRef, field SqlOrmSchemaField, column orm_schema.Column, dialect orm_schema.Dialect) {
+	column_kind := orm_schema.classify(dialect, column.sql_type)
+	if column_kind == .unknown {
+		return
+	}
+	value_kind := sql_orm_schema_value_kind(field.typ)
+	if value_kind == .unknown || sql_orm_schema_kinds_compatible(value_kind, column_kind, dialect) {
+		return
+	}
+	tc.record_warning_at(.assignment_mismatch,
+		'ORM: column `${column.name}` has type `${column.sql_type}`, which does not match `${field.typ.name()}`',
+		id, tc.sql_expr_text_pos(node, ' ${reference.name} ', 1, reference.name.len))
+}
+
+// sql_orm_schema_value_kind classifies a V field type.
+fn sql_orm_schema_value_kind(typ Type) SqlOrmSchemaValueKind {
+	clean := unalias_type(typ)
+	if clean is OptionType {
+		return sql_orm_schema_value_kind(clean.base_type)
+	}
+	if clean is Primitive {
+		primitive := clean as Primitive
+		if primitive.props.has(.boolean) {
+			return .boolean
+		}
+		if primitive.props.has(.float) {
+			return .float
+		}
+		if primitive.props.has(.integer) {
+			return .integer
+		}
+		return .unknown
+	}
+	if clean is String {
+		return .string
+	}
+	if clean is Enum {
+		return .enum
+	}
+	if clean is Array || clean is ArrayFixed {
+		return .array
+	}
+	if clean is Struct {
+		st := clean as Struct
+		if st.source_type_id() == comptime_source_type_time {
+			return .time
+		}
+		return .struct_
+	}
+	return .unknown
+}
+
+// sql_orm_schema_kinds_compatible reports whether a V type can be stored in and
+// read from a column of column_kind. It is deliberately loose: only clear
+// mismatches are reported, never a database's unusual but usable type.
+fn sql_orm_schema_kinds_compatible(value_kind SqlOrmSchemaValueKind, column_kind orm_schema.ColumnKind, dialect orm_schema.Dialect) bool {
+	return match value_kind {
+		.integer {
+			column_kind == .integer || (column_kind == .boolean && dialect != .pg)
+				|| (column_kind == .decimal && dialect == .sqlite)
+		}
+		.float {
+			column_kind in [.float, .integer, .decimal]
+		}
+		.boolean {
+			column_kind == .boolean || (column_kind == .integer && dialect != .pg)
+		}
+		.string {
+			column_kind in [.text, .json, .uuid, .time]
+		}
+		.time {
+			column_kind == .time || (column_kind == .integer && dialect == .sqlite)
+		}
+		.enum {
+			column_kind in [.integer, .text]
+		}
+		.array {
+			column_kind in [.text, .json]
+		}
+		.struct_ {
+			column_kind in [.text, .json]
+		}
+		else {
+			true
 		}
 	}
 }
@@ -14278,7 +14729,7 @@ fn (mut tc TypeChecker) check_block(id flat.NodeId, node flat.Node) {
 		}
 	} else {
 		value_tail := (is_unsafe && !tc.is_statement_node(id))
-			|| tc.block_is_comptime_expression_value(id)
+			|| node.value == 'comptime' || tc.block_is_comptime_expression_value(id)
 		tc.check_statement_sequence(node, 0, value_tail)
 		if value_tail && node.children_count > 0 {
 			// Preserve lexical smartcasts on expression-block tails. The parser's

@@ -13,7 +13,10 @@ fn test_documentation_workflow() {
 	out := os.join_path(root, 'docs')
 	os.mkdir_all(mod_dir)!
 	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(mod_dir, 'sample.v'), 'module sample
+	kinds := ['note', 'tip', 'warning', 'info', 'danger']
+	blocks := kinds.map('// ::: ${it} Title\n// Example.\n// :::').join('\n//\n')
+	os.write_file(os.join_path(mod_dir, 'sample.v'), '${blocks}
+module sample
 
 // twice doubles a number.
 // Example: assert 1 + 1 == 2
@@ -45,6 +48,10 @@ pub fn on_windows() {}
 	assert index.contains('${name}.html#undocumented'), index
 	page := os.read_file(os.join_path(out, '${name}.html'))!
 	assert page.contains('id="twice"') && page.contains('id="undocumented"')
+	for kind in kinds {
+		assert page.contains('<div class="admonition ${kind}">')
+	}
+	assert page.contains('<p class="admonition-title">Title</p>')
 	missing := doc_workflow_run('missdoc', mod_dir)
 	assert missing.contains('undocumented') && !missing.contains('hidden_func'), missing
 	assert doc_workflow_run('missdoc', '-p', mod_dir).contains('hidden_func')

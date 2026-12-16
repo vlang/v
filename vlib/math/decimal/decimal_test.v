@@ -81,16 +81,20 @@ fn test_from_string_exponent_notation() {
 	assert must_decimal('-0e-${zeros}').is_zero()
 }
 
+const malformed_exponents = ['1e', '1e+', '1e-', 'e1', '.e1', '-e1', '1e--2', '1e+-2', '1e-+2',
+	'1e++2', '1e2-', '1e2+', '1e2e3', '1E2E3', '1e2.0', '1 e2', '1e 2']!
+
 fn test_from_string_rejects_invalid_exponents() {
-	for input in ['1e', '1e+', '1e-', 'e1', '.e1', '-e1', '1e--2', '1e+-2', '1e-+2', '1e++2', '1e2-',
-		'1e2+', '1e2e3', '1E2E3', '1e2.0', '1 e2', '1e 2'] {
+	for input in malformed_exponents {
 		assert_parse_error(input, 'math.decimal: invalid decimal value `${input}`')
 	}
 }
 
+const out_of_range_exponents = ['1e101', '1e-101', '1e+101', '1e2147483648', '1e-2147483648',
+	'1e99999999999999999999', '1e-99999999999999999999', '1e00000000000000101', '1e-00000000000000101']!
+
 fn test_from_string_rejects_exponents_out_of_range() {
-	for input in ['1e101', '1e-101', '1e+101', '1e2147483648', '1e-2147483648', '1e99999999999999999999',
-		'1e-99999999999999999999', '1e00000000000000101', '1e-00000000000000101'] {
+	for input in out_of_range_exponents {
 		assert_parse_error(input, 'math.decimal: exponent out of range `${input}`')
 	}
 }
@@ -247,8 +251,9 @@ fn test_str_fixed_rounds_half_up_and_pads() {
 		['0.000', '4', '0.0000'], ['2.5', '0', '3'], ['-2.5', '0', '-3'],
 		['0.0000001', '8', '0.00000010']] {
 		value := must_decimal(row[0])
+		original_scale := value.scale()
 		assert value.str_fixed(row[1].int())! == row[2], row[0]
-		assert value.scale() == must_decimal(row[0]).scale()
+		assert value.scale() == original_scale
 	}
 	must_decimal('1.2').str_fixed(-1) or {
 		assert err.msg() == 'math.decimal: precision cannot be negative'
@@ -257,10 +262,14 @@ fn test_str_fixed_rounds_half_up_and_pads() {
 	assert false
 }
 
+const division_precision_inputs = ['0.000000000000000000012', '-0.000000000000000000012',
+	'1.000000000000000012']!
+const scaled_divisors = ['1', '1.0', '1.00']!
+
 fn test_division_precision_is_independent_of_operand_scale() {
-	for input in ['0.000000000000000000012', '-0.000000000000000000012', '1.000000000000000012'] {
+	for input in division_precision_inputs {
 		value := must_decimal(input)
-		for divisor in ['1', '1.0', '1.00'] {
+		for divisor in scaled_divisors {
 			result := value / must_decimal(divisor)
 			assert result == value.div_prec(decimal.from_int(1), decimal.default_division_precision)!
 			assert result.scale() == decimal.default_division_precision
@@ -321,9 +330,12 @@ fn test_to_minor_units_rejects_inexact_and_negative_precision() {
 	assert minor_units_error('1', -1) == 'math.decimal: precision cannot be negative'
 }
 
+const minor_unit_amounts = [i64(0), 1, -1, 1999, -123456789, max_i64, min_i64]!
+const minor_unit_precisions = [0, 2, 6]!
+
 fn test_minor_units_round_trip() {
-	for units in [i64(0), 1, -1, 1999, -123456789, max_i64, min_i64]! {
-		for precision in [0, 2, 6]! {
+	for units in minor_unit_amounts {
+		for precision in minor_unit_precisions {
 			assert decimal.from_minor_units(units, precision)!.to_minor_units(precision)! == units
 		}
 	}
@@ -453,9 +465,11 @@ fn test_from_json_number_and_string() {
 	assert b == d('-12.5')
 }
 
+const invalid_json_numbers = ['', 'abc', ' 10.50', '10.50 ', '+1', '.5', '5.', '007', '-', '1e',
+	'1e+', '0x10', '1_000', 'NaN', 'Infinity']!
+
 fn test_from_json_string_requires_json_number_syntax() {
-	for raw in ['', 'abc', ' 10.50', '10.50 ', '+1', '.5', '5.', '007', '-', '1e', '1e+', '0x10',
-		'1_000', 'NaN', 'Infinity'] {
+	for raw in invalid_json_numbers {
 		mut v := decimal.zero
 		v.from_json_string(raw) or {
 			assert err.msg() == 'math.decimal: invalid JSON number `${raw}`'
@@ -515,6 +529,10 @@ fn test_json2_rejects_invalid_values() {
 	}
 }
 
+const nonfinite_invoices = ['{total: Infinity, lines: []}', '{total: -Infinity, lines: []}',
+	'{total: NaN, lines: []}']!
+const invalid_hex_numbers = ['0x', '-0x', '0x-1', '0x+1', '0xg', '0x1.5']!
+
 fn test_json2_decodes_json5_numbers() {
 	cases := {
 		'{total: 0x1F, lines: []}':                               '31'
@@ -534,12 +552,11 @@ fn test_json2_decodes_json5_numbers() {
 		}
 		assert invoice.total.to_json() == expected, src
 	}
-	for src in ['{total: Infinity, lines: []}', '{total: -Infinity, lines: []}',
-		'{total: NaN, lines: []}'] {
+	for src in nonfinite_invoices {
 		json2.decode_json5[Invoice](src) or { continue }
 		assert false, 'decoding `${src}` should have failed'
 	}
-	for raw in ['0x', '-0x', '0x-1', '0x+1', '0xg', '0x1.5'] {
+	for raw in invalid_hex_numbers {
 		mut v := decimal.zero
 		v.from_json_number(raw) or {
 			assert err.msg() == 'math.decimal: invalid decimal value `${raw}`'

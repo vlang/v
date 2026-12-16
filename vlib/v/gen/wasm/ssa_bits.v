@@ -35,6 +35,13 @@ fn bits_intrinsic_signature_ok(m &ssa.Module, f &ssa.Function, op u8) bool {
 	if f.params.len != 1 {
 		return false
 	}
+	if op in [u8(0x91), 0x9f] {
+		width := if op == 0x91 { 32 } else { 64 }
+		param := m.type_store.types[m.values[f.params[0]].typ]
+		ret := m.type_store.types[f.typ]
+		return param.kind == .float_t && param.width == width && ret.kind == .float_t
+			&& ret.width == width
+	}
 	expect_w := bits_opcode_width(op)
 	if expect_w == 0 {
 		return false
@@ -48,7 +55,7 @@ fn bits_intrinsic_signature_ok(m &ssa.Module, f &ssa.Function, op u8) bool {
 }
 
 // mark_noinline_intrinsics prevents the SSA inliner from expanding verified
-// stdlib `math.bits` functions that SSAGen lowers directly to single Wasm opcodes.
+// stdlib math functions that SSAGen lowers directly to single Wasm opcodes.
 pub fn mark_noinline_intrinsics(mut m ssa.Module, intrinsics map[string]u8) {
 	if intrinsics.len == 0 {
 		return

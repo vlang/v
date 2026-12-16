@@ -239,7 +239,7 @@ fn v3_tcc_dylib_function_bindings(functions map[string]bool) V3TccDylibBindings 
 	for name in names {
 		// The native compiler checks and retains its exact type. The separate
 		// consumer declarations are generated from explicit V C bindings.
-		owner.writeln('__typeof__(&' + name + ') v3_native_bridge_' + name + ' = &' + name + ';')
+		owner.writeln('__typeof__(&' + name + ') v_native_bridge_' + name + ' = &' + name + ';')
 	}
 	return V3TccDylibBindings{ owner: owner.str() }
 }

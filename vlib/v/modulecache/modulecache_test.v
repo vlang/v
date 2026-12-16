@@ -478,15 +478,15 @@ fn test_cached_file_line_uses_source_file_name() {
 
 fn test_without_duplicate_static_string_definitions_keeps_new_literals() {
 	existing := '#include <Cocoa/Cocoa.h>
-static string _v3_lit_1_44bd55d473cd3ef7 = {".", 1, 1};
+static string _v_lit_1_44bd55d473cd3ef7 = {".", 1, 1};
 static inline int native_value(void) { return 42; }
 '
-	source := 'static string _v3_lit_1_44bd55d473cd3ef7 = {".", 1, 1};
-static string _v3_lit_1_44bd54d473cd3d44 = {"/", 1, 1};
+	source := 'static string _v_lit_1_44bd55d473cd3ef7 = {".", 1, 1};
+static string _v_lit_1_44bd54d473cd3d44 = {"/", 1, 1};
 '
 	cleaned := without_duplicate_static_string_definitions(source, existing)
-	assert !cleaned.contains('_v3_lit_1_44bd55d473cd3ef7')
-	assert cleaned.contains('_v3_lit_1_44bd54d473cd3d44')
+	assert !cleaned.contains('_v_lit_1_44bd55d473cd3ef7')
+	assert cleaned.contains('_v_lit_1_44bd54d473cd3d44')
 }
 
 fn test_cached_runtime_literal_rewrite_preserves_const_storage_and_sharing() {
@@ -507,13 +507,13 @@ fn test_cached_runtime_literal_rewrite_preserves_const_storage_and_sharing() {
 }
 
 fn test_static_const_body_literals_are_preserved_and_deduplicated() {
-	first := 'static const string _v3_lit_1_44bd55d473cd3ef7 = {".", 1, 1};\n'
-	second := 'static const string _v3_lit_1_44bd54d473cd3d44 = {"/", 1, 1};\n'
-	source := first + second + 'void main__main(void) { println(_v3_lit_1_44bd54d473cd3d44); }\n'
+	first := 'static const string _v_lit_1_44bd55d473cd3ef7 = {".", 1, 1};\n'
+	second := 'static const string _v_lit_1_44bd54d473cd3d44 = {"/", 1, 1};\n'
+	source := first + second + 'void main__main(void) { println(_v_lit_1_44bd54d473cd3d44); }\n'
 	assert static_string_definitions(source) == first + second
-	assert without_duplicate_static_string_definitions(source, first) == second + 'void main__main(void) { println(_v3_lit_1_44bd54d473cd3d44); }\n'
+	assert without_duplicate_static_string_definitions(source, first) == second + 'void main__main(void) { println(_v_lit_1_44bd54d473cd3d44); }\n'
 	assert materialize_cached_body_string_definitions('// V3CACHE_BASELINE ' + first + second) == first + second
-	assert !prune_unreferenced_static_string_definitions(source).contains('_v3_lit_1_44bd55d473cd3ef7')
+	assert !prune_unreferenced_static_string_definitions(source).contains('_v_lit_1_44bd55d473cd3ef7')
 }
 
 // split_literal_definition is how cgen writes a literal too long for one C source
@@ -528,7 +528,7 @@ fn test_split_literal_definitions_are_kept_or_dropped_whole() {
 		'cccc'])
 	used_symbol := cached_c_string_symbol('ddddeeee')
 	used := split_literal_definition(used_symbol, ['dddd', 'eeee'])
-	short := 'static const string _v3_lit_1_44bd55d473cd3ef7 = {".", 1, 1};\n'
+	short := 'static const string _v_lit_1_44bd55d473cd3ef7 = {".", 1, 1};\n'
 	body := 'void f(void) { println(${used_symbol}); }\n'
 	source := unused + short + used + body
 	assert prune_unreferenced_static_string_definitions(source) == used + body
@@ -2098,4 +2098,22 @@ fn test_source_fact_names_keep_spaces_and_separators() {
 	if _ := decode_source_fact_names('zz') {
 		assert false, 'a field that is not hexadecimal was read'
 	}
+}
+
+fn test_write_atomic_with_long_stamp_name() ! {
+	root := os.join_path(os.vtmp_dir(), 'v3_stamp_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	// The final file fits the ordinary Windows path limit, but repeating the
+	// basename and appending a per-writer suffix needlessly exceeds it.
+	name := 's'.repeat(240 - root.len - 1 - '.stamp'.len) + '.stamp'
+	path := os.join_path(root, name)
+	assert path.len == 240
+	write_atomic(path, 'first')!
+	assert os.read_file(path)! == 'first'
+	write_atomic(path, 'second')!
+	assert os.read_file(path)! == 'second'
+	assert os.ls(root)! == [name]
 }

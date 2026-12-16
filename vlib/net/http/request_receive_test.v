@@ -39,11 +39,13 @@ fn test_render_trims_tabs_and_keeps_whitespace_inside_a_value() {
 	}
 }
 
+const test_whitespace_values = [' ', '\t', '   ', ' \t \t ']!
+
 fn test_a_value_of_only_whitespace_renders_like_an_empty_value() {
 	mut empty := new_header()
 	empty.add_custom('X-Foo', '')!
 	assert empty.render() == 'X-Foo: \r\n'
-	for value in [' ', '\t', '   ', ' \t \t '] {
+	for value in test_whitespace_values {
 		mut h := new_header()
 		h.add_custom('X-Foo', value)!
 		assert h.render() == empty.render()
@@ -169,20 +171,27 @@ fn mechanical_name(name string) string {
 	return res.bytestr()
 }
 
+const test_www_authenticate_spellings = ['www-authenticate', 'Www-Authenticate', 'WWW-Authenticate',
+	'WWW-AUTHENTICATE']!
+const test_etag_spellings = ['etag', 'Etag', 'ETag', 'ETAG']!
+const test_te_spellings = ['te', 'Te', 'tE', 'TE']!
+const test_expect_ct_spellings = ['expect-ct', 'Expect-Ct', 'Expect-CT', 'EXPECT-CT']!
+const test_dnt_spellings = ['dnt', 'Dnt', 'DNT']!
+
 fn test_canonicalize_keeps_the_common_header_spelling_of_the_issue_names() {
-	for name in ['www-authenticate', 'Www-Authenticate', 'WWW-Authenticate', 'WWW-AUTHENTICATE'] {
+	for name in test_www_authenticate_spellings {
 		assert canonical_name(name) == 'WWW-Authenticate'
 	}
-	for name in ['etag', 'Etag', 'ETag', 'ETAG'] {
+	for name in test_etag_spellings {
 		assert canonical_name(name) == 'ETag'
 	}
-	for name in ['te', 'Te', 'tE', 'TE'] {
+	for name in test_te_spellings {
 		assert canonical_name(name) == 'TE'
 	}
-	for name in ['expect-ct', 'Expect-Ct', 'Expect-CT', 'EXPECT-CT'] {
+	for name in test_expect_ct_spellings {
 		assert canonical_name(name) == 'Expect-CT'
 	}
-	for name in ['dnt', 'Dnt', 'DNT'] {
+	for name in test_dnt_spellings {
 		assert canonical_name(name) == 'DNT'
 	}
 }
@@ -410,9 +419,11 @@ fn request_with_cookie(name string, value string) Request {
 	return req
 }
 
+const test_ordinary_cookie_values = ['abc123', '', 'dGVzdA==', 'a+b/c=d',
+	'eyJhbGciOiJIUzI1NiJ9.e30.x-y_z', 'a%20b%3B', '1|2|3', "it's", '[1:2]{3}<4>(5)?@*!#$&^`~']!
+
 fn test_ordinary_request_cookies_are_written_unchanged() {
-	for value in ['abc123', '', 'dGVzdA==', 'a+b/c=d', 'eyJhbGciOiJIUzI1NiJ9.e30.x-y_z', 'a%20b%3B',
-		'1|2|3', "it's", '[1:2]{3}<4>(5)?@*!#$&^`~'] {
+	for value in test_ordinary_cookie_values {
 		req := request_with_cookie('sid', value)
 		assert req.cookie_header_value() == 'sid=${value}'
 		assert h1_request(req) == h1_expected('Cookie: sid=${value}\r\n')
@@ -495,14 +506,17 @@ fn test_request_cookie_value_drops_the_bytes_a_cookie_value_cannot_hold() {
 	}
 }
 
+const test_cookie_values_requiring_quotes = [' a', 'a ', ',a', 'a,', ' ', ',']!
+const test_cookie_values_with_inner_separators = ['a b', 'a,b', 'Mon, 02 Jan 2006', 'a, b c']!
+
 fn test_request_cookie_value_keeps_spaces_and_commas() {
 	// A space or comma at either end needs quotes to survive; the reader strips them.
-	for value in [' a', 'a ', ',a', 'a,', ' ', ','] {
+	for value in test_cookie_values_requiring_quotes {
 		req := request_with_cookie('c', value)
 		assert req.cookie_header_value() == 'c="${value}"'
 		assert sent_cookies(req) == ['c=${value}']
 	}
-	for value in ['a b', 'a,b', 'Mon, 02 Jan 2006', 'a, b c'] {
+	for value in test_cookie_values_with_inner_separators {
 		req := request_with_cookie('c', value)
 		assert req.cookie_header_value() in ['c=${value}', 'c="${value}"']
 		assert sent_cookies(req) == ['c=${value}']
@@ -524,9 +538,11 @@ fn test_request_cookie_with_an_unusable_name_is_left_out() {
 	}
 }
 
+const test_cookie_token_names = ['sid', 'SID', '__Host-id', '__Secure-id', 'a.b', 'a-b_c', '0',
+	"!#$%&'*+-.^_`|~", 'azAZ09']!
+
 fn test_request_cookie_token_name_is_written_unchanged() {
-	for name in ['sid', 'SID', '__Host-id', '__Secure-id', 'a.b', 'a-b_c', '0', "!#$%&'*+-.^_`|~",
-		'azAZ09'] {
+	for name in test_cookie_token_names {
 		req := request_with_cookie(name, 'v')
 		assert req.cookie_header_value() == '${name}=v'
 		assert h1_request(req) == h1_expected('Cookie: ${name}=v\r\n')
@@ -1387,8 +1403,10 @@ fn (d DummyHandler) handle(req Request) Response {
 	return r
 }
 
+const test_redirect_codes = [301, 302, 303, 307, 308]!
+
 fn test_redirect() {
-	for code in [301, 302, 303, 307, 308] {
+	for code in test_redirect_codes {
 		r := redirect('/foo?next=%2Fbar', code)
 		assert r.status_code == code
 		assert r.http_version == '1.1'
@@ -1428,8 +1446,10 @@ fn test_response_helpers_preserve_unassigned_status_codes() {
 	}
 }
 
+const test_error_response_bodies = ['', 'échec\n<failure>']!
+
 fn test_error_response_preserves_body_and_counts_bytes() {
-	for body in ['', 'échec\n<failure>'] {
+	for body in test_error_response_bodies {
 		r := error_response(body, 400)
 		assert r.body == body
 		assert (r.header.get(.content_length) or { '' }) == body.len.str()
@@ -1575,9 +1595,12 @@ fn test_dump_request_headers_follow_selected_version() {
 	assert req.header.get_custom('X-Value') or { '' } == ' \tfirst\t '
 }
 
+const test_response_versions = ['1.0', '1.1', '2.0']!
+const test_reason_phrases = ['', 'Custom status']!
+
 fn test_dump_response_body_switch_preserves_header_prefix() {
-	for version in ['1.0', '1.1', '2.0'] {
-		for reason in ['', 'Custom status'] {
+	for version in test_response_versions {
+		for reason in test_reason_phrases {
 			mut resp := Response{
 				http_version: version
 				status_code:  299
@@ -1757,6 +1780,10 @@ fn test_receive_all_data_from_cb_in_builder_errors_on_incomplete_chunked_respons
 	panic('expected an early EOF error for an incomplete chunked response')
 }
 
+const test_header_split_modes = [false, true]!
+const test_body_copy_limits = [i64(-1), 0, 1, 8192, 16384, 32768, 50000, 100000, 150000, 200000,
+	250000]!
+
 fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
 	body := u8(`x`).repeat(200_000)
 	body_bytes := body.bytes()
@@ -1766,14 +1793,14 @@ fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
 		end := if offset + 16000 < body.len { offset + 16000 } else { body.len }
 		body_parts << body[offset..end]
 	}
-	for split_headers in [false, true] {
+	for split_headers in test_header_split_modes {
 		mut parts := if split_headers {
 			[headers[..headers.len - 2], headers[headers.len - 2..] + body[..1024]]
 		} else {
 			[headers + body[..1024]]
 		}
 		parts << body_parts
-		for limit in [i64(-1), 0, 1, 8192, 16384, 32768, 50000, 100000, 150000, 200000, 250000] {
+		for limit in test_body_copy_limits {
 			mut fixture := ReceiveAllDataFixture{ parts: parts }
 			mut capture := ProgressBodyCapture{}
 			mut req := Request{ stop_copying_limit: limit, on_progress_body: receive_all_data_progress_body_cb, user_ptr: voidptr(&capture) }
@@ -1792,8 +1819,10 @@ fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
 	}
 }
 
+const test_chunked_copy_limits = [i64(-1), 0, 1, 6, 10, 100]!
+
 fn test_receive_all_data_chunked_copy_limit_counts_decoded_bytes() {
-	for limit in [i64(-1), 0, 1, 6, 10, 100] {
+	for limit in test_chunked_copy_limits {
 		mut fixture := ReceiveAllDataFixture{
 			parts: ['HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n',
 				'6\r\npedia!\r\n0\r\n\r\n']
@@ -1862,8 +1891,12 @@ fn check_receive_compressed_body_with_copy_limit(body string, compressed []u8, e
 	}
 }
 
+const test_content_encodings = ['gzip', 'deflate', 'br']!
+const test_chunked_modes = [true, false]!
+const test_full_decode_limits = [i64(65536), -1, 0]!
+
 fn test_receive_all_data_copy_limit_preserves_content_encoding() ! {
-	for encoding in ['gzip', 'deflate', 'br'] {
+	for encoding in test_content_encodings {
 		if encoding == 'br' && !brotli.is_available() {
 			eprintln('skipping Brotli receive test; libbrotli is not available')
 			continue
@@ -1874,9 +1907,9 @@ fn test_receive_all_data_copy_limit_preserves_content_encoding() ! {
 				'deflate' { zlib.compress(body.bytes())! }
 				else { brotli.compress(body.bytes())! }
 			}
-			for is_chunked in [true, false] {
+			for is_chunked in test_chunked_modes {
 				// An ample limit must retain the same content decoding as unlimited reads.
-				for limit in [i64(65536), -1, 0] {
+				for limit in test_full_decode_limits {
 					check_receive_compressed_body_with_copy_limit(body, compressed, encoding, is_chunked, limit, body)!
 				}
 				// The complete encoded body can fit while decompression expands past the limit.

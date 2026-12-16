@@ -387,7 +387,7 @@ fn test_driver_only_monomorphizes_when_generics_are_used() {
 	assert !hello_c.contains('struct stdatomic__AtomicVal')
 	assert !hello_c.contains('struct sync__ThreadLocalStorage')
 	assert !hello_c.contains('struct sync__Channel {')
-	assert !hello_c.contains('v3_chan_str')
+	assert !hello_c.contains('v_chan_str')
 	assert !hello_c.contains('ChanState__autostr')
 
 	generic_source := os.join_path(root, 'generic.v')
@@ -487,13 +487,14 @@ fn test_v3_garbage_collector_modes() {
 		}
 	}
 
-	// Cross-target builds must not emit collector-dependent code. The target
-	// runtime/toolchain may not have Boehm headers or libraries available.
+	// C source for another target omits Boehm by default. An explicit mode
+	// requests the collector provided by the target toolchain.
 	host := pref.host_target()
 	cross_os := if host.os == 'linux' { 'macos' } else { 'linux' }
 	for mode in ['default', 'boehm'] {
 		output := os.join_path(root, 'gc_cross_${mode}.c')
-		mut args := ['-silent', '-os', cross_os]
+		// macOS can bundle the collector for Linux amd64 even in default mode.
+		mut args := ['-silent', '-os', cross_os, '-arch', 'arm64']
 		if mode != 'default' {
 			args << ['-gc', mode]
 		}
@@ -502,7 +503,8 @@ fn test_v3_garbage_collector_modes() {
 		assert result.exit_code == 0, '${mode}: ${result.output}'
 		generated := os.read_file(output)!
 		for marker in markers {
-			assert !generated.contains('v3_gc_marker_${marker}_28636'), 'cross ${mode}: marker ${marker} must be disabled'
+			selected := mode != 'default' && marker in cases[mode]
+			assert generated.contains('v3_gc_marker_${marker}_28636') == selected, 'cross ${mode}: marker ${marker}, expected ${selected}'
 		}
 	}
 	// vgc needs no library or header of the target's toolchain: it stays in.

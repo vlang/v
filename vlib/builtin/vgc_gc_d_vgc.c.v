@@ -7,7 +7,7 @@ module builtin
 
 #include "@VEXEROOT/vlib/builtin/vgc_scan.h"
 
-fn C.v3_vgc_mark_global_arrays()
+fn C.v_vgc_mark_global_arrays()
 fn C.vgc_data_ranges(lo &uint, hi &uint, max int) int
 fn C.vgc_read_candidate(address voidptr) uint
 fn C.vgc_current_fake_stack() voidptr
@@ -196,7 +196,7 @@ fn vgc_clear_mark_bits() {
 // since V compiles to C and we don't have precise type info at runtime.
 fn vgc_mark_roots() {
 	vgc_mark_data_segments()
-	C.v3_vgc_mark_global_arrays()
+	C.v_vgc_mark_global_arrays()
 	// Scan each registered thread's stack
 	for i in 0 .. vgc_heap.ncaches {
 		cache := unsafe { &vgc_heap.caches[i] }
