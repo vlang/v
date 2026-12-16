@@ -349,6 +349,11 @@ mut:
 	reset   u32 = 0xffffffff
 }
 
+// body_text borrows the response body until more data is appended.
+fn (r &Response) body_text() string {
+	return http1.str_view(r.body, 0, r.body.len)
+}
+
 // responses decodes the frames per stream, in order.
 fn (mut cl Client) responses(fs []Frame) map[u32]Response {
 	mut r := map[u32]Response{}
@@ -404,7 +409,7 @@ fn test_prior_knowledge_request() {
 	mut cl := Client{}
 	feed(mut w, mut c, cl.get(1, '/baseline2?a=13&b=42'))
 	r := cl.responses(parse(take(mut w, mut c)))
-	assert r[1].status == '200' && r[1].body == '55'.bytes() && r[1].ended
+	assert r[1].status == '200' && r[1].body_text() == '55' && r[1].ended
 	assert r[1].headers['content-type'] == 'text/plain; charset=utf-8'
 	assert r[1].headers['content-length'] == '2'
 	assert 'connection' !in r[1].headers
@@ -428,9 +433,8 @@ fn test_repeated_blocks_follow_the_table() {
 			http2.flag_end_headers | http2.flag_end_stream, id, again))
 	}
 	mut r := cl.responses(parse(take(mut w, mut c)))
-	expected := '2'.bytes()
 	for id in [u32(1), 3, 5, 7] {
-		assert r[id].status == '200' && r[id].body == expected, 'stream ${id}'
+		assert r[id].status == '200' && r[id].body_text() == '2', 'stream ${id}'
 	}
 	assert c.h2.memo_bn == again.len // streams 5 and 7 came from it
 	// a new :path entry: the same four bytes now name it and :authority
@@ -438,8 +442,8 @@ fn test_repeated_blocks_follow_the_table() {
 	feed(mut w, mut c, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
 		11, again))
 	r = cl.responses(parse(take(mut w, mut c)))
-	assert r[9].body == '42'.bytes()
-	assert r[11].status == '200' && r[11].body == '42'.bytes()
+	assert r[9].body_text() == '42'
+	assert r[11].status == '200' && r[11].body_text() == '42'
 }
 
 // The remembered head is parsed once and kept on its connection: another connection's
@@ -461,11 +465,10 @@ fn test_remembered_head_outlives_other_requests() {
 	feed(mut w, mut a, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
 		5, again))
 	ra := ca.responses(parse(take(mut w, mut a)))
-	expected := '2'.bytes()
 	for id in [u32(1), 3, 5] {
-		assert ra[id].status == '200' && ra[id].body == expected, 'stream ${id}'
+		assert ra[id].status == '200' && ra[id].body_text() == '2', 'stream ${id}'
 	}
-	assert cb.responses(parse(take(mut w, mut b)))[1].body == '42'.bytes()
+	assert cb.responses(parse(take(mut w, mut b)))[1].body_text() == '42'
 }
 
 fn test_http1_on_an_h2_listener() {
@@ -499,7 +502,7 @@ fn test_many_streams_in_one_read() {
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r.len == 100
 	for i in 0 .. 100 {
-		assert r[u32(2 * i + 1)].body == '${i + 1}'.bytes()
+		assert r[u32(2 * i + 1)].body_text() == '${i + 1}'
 	}
 }
 
@@ -548,7 +551,7 @@ fn test_content_length_must_match() {
 	assert r[1].reset == http2.err_protocol && r[1].status == ''
 	// the connection goes on
 	feed(mut w, mut c, cl.get(3, '/baseline2?a=1&b=1'))
-	assert cl.responses(parse(take(mut w, mut c)))[3].body == '2'.bytes()
+	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
 }
 
 // Uploader sends bodies the way a client must: within the windows the server gives.
@@ -674,7 +677,7 @@ fn test_body_past_the_limit() {
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
 	feed(mut w, mut c, cl.get(3, '/baseline2?a=1&b=1'))
-	assert cl.responses(parse(take(mut w, mut c)))[3].body == '2'.bytes()
+	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
 	assert c.h2.buffered == 0
 }
 
@@ -837,7 +840,7 @@ fn test_frames_after_our_reset_are_ignored() {
 	fs := parse(take(mut w, mut c))
 	assert goaway_code(fs) == -1 && !c.close_after
 	r2 := cl.responses(fs)
-	assert r2[3].body == '3'.bytes() && 1 !in r2
+	assert r2[3].body_text() == '3' && 1 !in r2
 }
 
 // A status HTTP/2 cannot carry ends the stream rather than the connection.
@@ -925,7 +928,7 @@ fn test_trailers_follow_the_body() {
 	assert fs.map(it.typ) == [http2.frame_headers, http2.frame_data, http2.frame_headers]
 	assert fs.map(it.flags & http2.flag_end_stream) == [u8(0), 0, http2.flag_end_stream]
 	mut r := cl.responses(fs)
-	assert r[1].body == 'body'.bytes() && r[1].ended
+	assert r[1].body_text() == 'body' && r[1].ended
 	assert r[1].headers['grpc-status'] == '0' && r[1].headers['grpc-message'] == 'ok'
 	// held back: the trailers wait for the last DATA
 	feed(mut w, mut c, cl.get(3, '/bigtr'))
@@ -989,7 +992,7 @@ fn test_continuation() {
 	append_frame(mut b, http2.frame_continuation, http2.flag_end_headers, 1, blk[9..])
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
-	assert r[1].body == 'example.org'.bytes()
+	assert r[1].body_text() == 'example.org'
 	assert r[1].headers['x-cookie'] == 'a=1; b=2; c=3'
 	assert r[1].headers['set-cookie'] == 'k=v'
 	// another frame inside a header block ends the connection
@@ -1032,7 +1035,7 @@ fn test_malformed_requests_reset_the_stream() {
 	assert cl.responses(parse(take(mut w, mut c)))[id].reset == http2.err_protocol
 	id += 2
 	feed(mut w, mut c, cl.get(id, '/baseline2?a=2&b=2'))
-	assert cl.responses(parse(take(mut w, mut c)))[id].body == '4'.bytes()
+	assert cl.responses(parse(take(mut w, mut c)))[id].body_text() == '4'
 }
 
 fn test_stream_limit() {
