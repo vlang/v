@@ -37,7 +37,7 @@ fn test_mkdir_all_accepts_concurrent_creation() {
 	for i in 0 .. 8 {
 		nested := os.join_path(base, i.str(), 'parent', 'leaf')
 		start := chan bool{}
-		mut workers := []thread{}
+		mut workers := []thread{cap: 8}
 		for _ in 0 .. 8 {
 			workers << spawn fn (start chan bool, nested string) {
 				_ := <-start or { false }

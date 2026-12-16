@@ -739,11 +739,11 @@ fn concurrent_spawn_noise(rounds int) int {
 fn test_concurrent_spawns_from_multiple_threads() {
 	eprintln(@FN)
 	spawns_per_thread := 8
-	mut noise := []thread int{}
+	mut noise := []thread int{cap: 2}
 	for _ in 0 .. 2 {
 		noise << spawn concurrent_spawn_noise(300000)
 	}
-	mut workers := []thread int{}
+	mut workers := []thread int{cap: 4}
 	for id in 0 .. 4 {
 		workers << spawn concurrent_spawn_worker(id, spawns_per_thread)
 	}

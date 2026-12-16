@@ -327,7 +327,7 @@ fn read_test_zoneinfo_loader_snapshots(count int) {
 
 fn test_zoneinfo_loader_registry_supports_concurrent_access() {
 	initial_count := zoneinfo_loaders_snapshot().len
-	mut threads := []thread{}
+	mut threads := []thread{cap: 4 * 2}
 	for _ in 0 .. 4 {
 		threads << spawn register_test_zoneinfo_loaders(25)
 		threads << spawn read_test_zoneinfo_loader_snapshots(100)
