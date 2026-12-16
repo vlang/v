@@ -246,6 +246,8 @@ fn (mut g Parser) parse_statement() !bool {
 				g.parse_comptime_for_statement()!
 			} else if g.dollar_keyword_is('match') {
 				g.parse_comptime_match_statement()!
+			} else if g.dollar_keyword_is('html') {
+				return g.unsupported('`\$html` templates are not supported by the FastC backend')
 			} else {
 				g.parse_comptime_if_statement()!
 			}
@@ -1284,8 +1286,13 @@ fn (mut g Parser) parse_return() !bool {
 	}
 	if g.tok == .dollar {
 		mut lookahead := g.s
-		if lookahead.scan() == .name && lookahead.lit == 'veb' {
-			return g.parse_veb_html_return()
+		if lookahead.scan() == .name {
+			if lookahead.lit == 'veb' {
+				return g.parse_veb_html_return()
+			}
+			if lookahead.lit == 'html' {
+				return g.unsupported('`\$html` templates are not supported by the FastC backend')
+			}
 		}
 	}
 	if g.tok == .semicolon && g.return_type !in [u32(0), flat.source_type_void, fastc_type_option,

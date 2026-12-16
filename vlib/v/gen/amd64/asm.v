@@ -955,6 +955,12 @@ fn asm_jb_rel32(mut g Gen) {
 	g.emit(0x82)
 }
 
+// jae rel32
+fn asm_jae_rel32(mut g Gen) {
+	g.emit(0x0F)
+	g.emit(0x83)
+}
+
 // === Call ===
 
 // call rel32
@@ -1178,10 +1184,15 @@ fn asm_cvtsd2ss_xmm0(mut g Gen) {
 
 // cvtss2sd xmm0, xmm0 (f32 to f64)
 fn asm_cvtss2sd_xmm0(mut g Gen) {
+	asm_cvtss2sd_xmm(mut g, 0)
+}
+
+// cvtss2sd xmmN, xmmN (f32 to f64, without clobbering earlier arguments)
+fn asm_cvtss2sd_xmm(mut g Gen, xmm u8) {
 	g.emit(0xF3)
 	g.emit(0x0F)
 	g.emit(0x5A)
-	g.emit(0xC0)
+	g.emit(0xC0 | ((xmm & 7) << 3) | (xmm & 7))
 }
 
 // movd xmm0, eax (move 32-bit int to xmm0)

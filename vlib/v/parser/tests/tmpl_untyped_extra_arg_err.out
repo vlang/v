@@ -1,0 +1,6 @@
+vlib/v/parser/tests/tmpl_untyped_extra_arg_err.vv:4:49: error: `$html` template "tmpl_untyped_extra_arg_err.html" has no `@params`; extra arguments are not supported
+    2 | 
+    3 | fn main() {
+    4 |     println($html('tmpl_untyped_extra_arg_err.html', 'x'))
+      |                                                    ~~~~~
+    5 | }

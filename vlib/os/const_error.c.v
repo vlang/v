@@ -10,9 +10,9 @@ module os
 //
 // On POSIX systems, the os.* functions report a C errno value. On Windows, the
 // functions built on the C runtime (for example `stat`, `rm`, `read_file`,
-// `open`, `create`, `write_file`, `chdir`, `truncate` and `rename`) report a C
+// `open`, `create`, `write_file`, `chdir` and `truncate`) report a C
 // errno value too, while the ones built on the Win32 API (`mkdir`, `rmdir`,
-// `ls`, `symlink`, `link` and `replace_file`) report a Win32 error code. The same
+// `ls`, `symlink`, `link` and `rename`) report a Win32 error code. The same
 // condition can therefore have different codes on Windows, so prefer the
 // predicates, which accept all of them, over comparing err.code() with the
 // constants below.

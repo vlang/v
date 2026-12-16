@@ -139,7 +139,7 @@ fn validate_shader_file(shader_file string) ! {
 
 // compile_shaders compiles all `*.glsl` files found in `input_path`
 // to their C header file representatives.
-fn compile_shaders(opt Options, input_path string) ! {
+fn compile_shaders(opt &Options, input_path string) ! {
 	mut path := os.real_path(input_path)
 	path = path.trim_right('/')
 	if os.is_file(path) {
@@ -147,7 +147,7 @@ fn compile_shaders(opt Options, input_path string) ! {
 	}
 
 	mut shader_files := []string{}
-	collect(path, mut shader_files)
+	collect(path.clone(), mut shader_files)
 
 	if shader_files.len == 0 {
 		if opt.verbose {
@@ -159,14 +159,14 @@ fn compile_shaders(opt Options, input_path string) ! {
 	for shader_file in shader_files {
 		// It could be the user has WIP shader files lying around not used,
 		// so we just report that there's something wrong
-		validate_shader_file(shader_file) or {
+		validate_shader_file(shader_file.clone()) or {
 			eprintln(err)
 			continue
 		}
 		co := CompileOptions{
 			verbose:     opt.verbose
-			slangs:      opt.slangs
-			invoke_path: path
+			slangs:      opt.slangs.clone()
+			invoke_path: path.clone()
 		}
 		// Currently sokol-shdc allows for multiple --input flags
 		// - but it's only the last entry that's actually compiled/used
@@ -179,7 +179,7 @@ fn compile_shaders(opt Options, input_path string) ! {
 fn compile_shader(opt CompileOptions, shader_file string) ! {
 	path := opt.invoke_path
 	// The output convention, for now, is to use the name of the .glsl file
-	mut out_file := os.file_name(shader_file).all_before_last('.') + '.h'
+	mut out_file := os.file_name(shader_file.clone()).all_before_last('.') + '.h'
 	out_file = os.join_path(path, out_file)
 
 	mut slangs := opt.slangs.clone()
@@ -193,12 +193,12 @@ fn compile_shader(opt CompileOptions, shader_file string) ! {
 	}
 
 	cmd :=
-		'${os.quoted_path(shdc_exe)} --input ${os.quoted_path(shader_file)} --output ${os.quoted_path(out_file)} --slang ' +
-			os.quoted_path(slangs.join(':'))
+		'${os.quoted_path(shdc_exe)} --input ${os.quoted_path(shader_file.clone())} --output ${os.quoted_path(out_file)} --slang ' +
+			os.quoted_path(slangs.clone().join(':'))
 	if opt.verbose {
 		eprintln('${tool_name} executing:\n${cmd}')
 	}
-	res := os.exec([shdc_exe, '--input', shader_file, '--output', out_file, '--slang',
+	res := os.exec([shdc_exe, '--input', shader_file.clone(), '--output', out_file, '--slang',
 		slangs.join(':')])
 	if res.exit_code != 0 {
 		eprintln('${tool_name} failed generating shader includes:\n        ${res.output}\n        ${cmd}')
@@ -231,7 +231,7 @@ fn collect(path string, mut list []string) {
 
 // ensure_external_tools returns nothing if the external
 // tools can be setup or is already in place.
-fn ensure_external_tools(opt Options) ! {
+fn ensure_external_tools(opt &Options) ! {
 	if !os.exists(cache_dir) {
 		os.mkdir_all(cache_dir)!
 	}
@@ -262,7 +262,7 @@ fn ensure_external_tools(opt Options) ! {
 }
 
 // download_shdc downloads the `sokol-shdc` tool to an OS specific cache directory.
-fn download_shdc(opt Options) ! {
+fn download_shdc(opt &Options) ! {
 	// We want to use the same, runtime, OS type as this tool is invoked on.
 	mut download_url := shdc_urls[runtime_os] or { '' }
 	$if arm64 && macos {
@@ -308,7 +308,7 @@ fn download_shdc(opt Options) ! {
 	os.write_file(shdc_version_file, shdc_version)!
 }
 
-fn download_shdc_file(download_url string, dtmp_path string, opt Options) ! {
+fn download_shdc_file(download_url string, dtmp_path string, opt &Options) ! {
 	for attempt in 0 .. shdc_download_attempts {
 		http.download_file(download_url, dtmp_path) or {
 			if os.exists(dtmp_path) {

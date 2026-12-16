@@ -43,6 +43,7 @@ mut:
 	nparams           int
 	cur_ret           ssa.TypeID
 	warnings          []string
+	bits_intrinsics   map[string]u8
 }
 
 // new creates a WebAssembly generator for an SSA module.
@@ -66,6 +67,12 @@ pub fn (mut g SSAGen) declare_imports(imports []WasmImport) {
 	for imp in imports {
 		g.imports[imp.qualified] = imp
 	}
+}
+
+// declare_bits_intrinsics supplies the verified stdlib math SSA function
+// names that lower directly to single WebAssembly MVP unary instructions.
+pub fn (mut g SSAGen) declare_bits_intrinsics(intrinsics map[string]u8) {
+	g.bits_intrinsics = intrinsics.clone()
 }
 
 // gen emits only functions reachable from the selected SSA entry points.
@@ -1036,6 +1043,39 @@ fn (mut g SSAGen) emit_inlined_array_get(id int, instr ssa.Instruction, ops []in
 	return true
 }
 
+// emit_bits_intrinsic lowers bit counts and square roots to single-instruction
+// WebAssembly MVP unary opcodes.
+fn (mut g SSAGen) emit_bits_intrinsic(id int, instr ssa.Instruction, ops []int) !bool {
+	op, ok := g.bits_intrinsic_op(instr)
+	if !ok {
+		return false
+	}
+	if op in [u8(0x91), 0x9f] {
+		width := if op == 0x91 { 32 } else { 64 }
+		g.value_as(ops[1], g.m.type_store.get_float(width))!
+		g.cur.raw(op)
+		if g.wtype(instr.typ) == .void {
+			g.cur.drop()
+		} else {
+			g.result(id)
+		}
+		return true
+	}
+	is_64 := op in [u8(0x79), 0x7a, 0x7b]
+	arg_t := if is_64 { g.m.type_store.get_uint(64) } else { g.m.type_store.get_uint(32) }
+	g.value_as(ops[1], arg_t)!
+	g.cur.raw(op)
+	from_w := if is_64 { WType.i64 } else { WType.i32 }
+	to_w := g.wtype(instr.typ)
+	if to_w == .void {
+		g.cur.drop()
+		return true
+	}
+	g.convert(from_w, to_w, false)
+	g.result(id)
+	return true
+}
+
 fn (mut g SSAGen) emit_call(id int, instr ssa.Instruction) ! {
 	ops := instr.operands
 	callee := g.m.values[ops[0]]
@@ -1044,21 +1084,7 @@ fn (mut g SSAGen) emit_call(id int, instr ssa.Instruction) ! {
 		if call_name == 'array_get' && ops.len >= 3 && g.emit_inlined_array_get(id, instr, ops)! {
 			return
 		}
-		// math.sqrt/sqrtf are pure IEEE square roots. WASM MVP has native
-		// instructions for them, so skip V's software bit-twiddling routine.
-		if call_name in ['math.sqrt', 'math.sqrtf'] && ops.len == 2 {
-			if call_name == 'math.sqrtf' {
-				g.value_as(ops[1], g.m.type_store.get_float(32))!
-				g.cur.raw(0x91) // f32.sqrt
-			} else {
-				g.value_as(ops[1], g.m.type_store.get_float(64))!
-				g.cur.raw(0x9f) // f64.sqrt
-			}
-			if g.wtype(instr.typ) == .void {
-				g.cur.drop()
-			} else {
-				g.result(id)
-			}
+		if g.emit_bits_intrinsic(id, instr, ops)! {
 			return
 		}
 		if name := g.intrinsic_name(callee) {
