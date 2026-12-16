@@ -15312,17 +15312,26 @@ fn (mut t Transformer) transform_return_child(child_id NodeId, child_index int, 
 		if t.sum_types.contains(resolved_payload_type) {
 			return t.clone_borrowed_storage_projection(return_child_id, t.wrap_sum_value_for_storage(return_child_id, resolved_payload_type), resolved_payload_type)
 		}
-		return t.clone_borrowed_storage_projection(return_child_id, t.transform_expr_for_type(return_child_id, payload_type), payload_type)
+		return t.transform_return_value_for_storage(return_child_id, payload_type)
 	}
 	resolved_target_type := t.resolve_sum_name(target_type)
 	if target_type != 0 && t.sum_types.contains(resolved_target_type) {
 		sum_storage_type_source_id, _ := t.concrete_sum_name_and_variants(target_type)
 		return t.clone_borrowed_storage_projection(return_child_id, t.transform_sum_value_for_storage(return_child_id, sum_storage_type_source_id), sum_storage_type_source_id)
 	}
-	if target_type != 0 && !t.is_optional_type_name(target_type) {
-		return t.clone_borrowed_storage_projection(return_child_id, t.transform_expr_for_type(return_child_id, target_type), target_type)
+	if target_type != 0 {
+		return t.transform_return_value_for_storage(return_child_id, target_type)
 	}
 	return t.wrap_sum_return_expr(return_child_id)
+}
+
+fn (mut t Transformer) transform_return_value_for_storage(source_id NodeId, target_type u32) NodeId {
+	clone_const_map := is_map_type(t.normalize_type_alias(target_type)) && t.returned_const_map(source_id)
+	value := t.transform_expr_for_type(source_id, target_type)
+	if clone_const_map {
+		return t.make_compiler_default_borrowed_clone_value(value, target_type, true)
+	}
+	return t.clone_borrowed_storage_projection(source_id, value, target_type)
 }
 
 fn (t &Transformer) return_child_target_type(child_index int, total_children int) u32 {

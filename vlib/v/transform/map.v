@@ -938,6 +938,22 @@ fn (t &Transformer) map_const_expr_for_ident(id NodeId) ?NodeId {
 	return expr_id
 }
 
+// returned_const_map recognizes direct reads of a constant map, including a
+// qualified import, without mistaking a local field or binding for a constant.
+fn (t &Transformer) returned_const_map(id NodeId) bool {
+	source_id := t.unwrap_parens(id)
+	node := t.node_value(source_id)
+	if node.kind == .ident {
+		// Lifted closure captures are registered as locals before lowering returns.
+		return t.var_type(node.value) == 0 && t.collection_const_expr_for_ident(source_id) != none
+	}
+	if node.kind != .selector || node.children_count != 1 { return false }
+	base := t.first_child_node(node)
+	if base.kind != .ident || t.var_type(base.value) != 0 { return false }
+	if base.value != 'main' && t.file_import_module(t.cur_file, base.value) == none { return false }
+	return t.const_expr_for_name('${base.value}.${node.value}') != none
+}
+
 fn (t &Transformer) sum_default_may_expand(typ_id u32) bool {
 	resolved_id := t.resolve_sum_name(t.normalize_type_alias(typ_id))
 	return resolved_id != 0
