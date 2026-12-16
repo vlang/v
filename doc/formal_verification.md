@@ -101,8 +101,10 @@ spec fn successor_of(x u32, y u32) bool {
 }
 
 fn increment(value u32) u32
-	requires bounded(value)
-	ensures successor_of(value, result)
+	requires
+		bounded(value)
+	ensures
+		successor_of(value, result)
 {
 	return value + 1
 }
@@ -501,7 +503,8 @@ The command stops at C source generation without running the user program.
 | Unsafe code | Same-size scalar reinterpretation `*unsafe { &T(&x) }` |
 | C translation | Optional equivalence check for a single unsigned bitwise function |
 | Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, returns, `panic` |
-| Loops | Literal ranges, invariant loops, expanded conditional loops with `break`/`continue` |
+| Loops | Bounded literal and symbolic ranges, immutable arrays and conditional loops |
+| Loop jumps | Unlabelled `break` and `continue` in expanded loops |
 | Defer | Direct function-body `defer` |
 | Structs | Local scalar fields, named literals, copies, field updates and value receivers |
 | References | Local addresses, read-only parameters, dereferences and plain struct allocations |
@@ -552,7 +555,25 @@ A zero-iteration loop still has its body checked for unsupported syntax but cont
 reachable body effects. Nested ranges count toward a shared budget of 64 expanded iterations
 per function (an empty range consumes one step for validation). Expansion during deferred
 block validation and on each translated exit also counts toward this same budget. Exceeding
-the budget skips the function. Symbolic range bounds and collection iteration remain unsupported.
+the exact expansion budget skips the function.
+
+Symbolic bounds may be immutable `int` bindings or `.len` of immutable arrays. The verifier
+expands a guarded iteration for every remaining step in the shared budget and emits a
+separate obligation that no running path can enter another iteration. This is a bounded
+proof, not an arbitrary-loop induction rule. Use a precondition such as `0 <= n && n <= 64`
+when verifying `for i in 0 .. n`. A failed expansion obligation means the bound was not
+proved, not necessarily that the program has a runtime error. A symbolic loop reserves all
+remaining steps; nested or subsequent expanded loops may therefore be skipped.
+
+Immutable scalar arrays support `for value in values` and `for index, value in values`.
+Fixed arrays use exact expansion; dynamic arrays require the same bound proof as symbolic
+ranges. The collection must be a direct immutable array binding. Mutable iteration, maps,
+strings and other collection expressions remain unsupported.
+
+Unlabelled `break` and `continue` in expanded loops capture the current path and values.
+Break paths rejoin after the loop; continue paths rejoin before the next iteration. Early
+returns still check their contracts. Labelled jumps and jumps in invariant loops, deferred
+blocks or value branches remain unsupported.
 
 ### Conditional loops and invariants
 

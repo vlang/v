@@ -32,6 +32,29 @@ unsigned ordering. There is no cross-target verification: the proof model and
 the compiler check use the standard C backend, and FastC, the native backends
 and alternative modes that change semantics are outside it.
 
+## Bounded loops
+
+The verifier expands immutable array loops and ranges with immutable `int` bounds.
+Here the first loop visits a fixed array. The second exits on its first iteration
+even when the upper bound is large.
+
+```v shared
+module properties
+
+pub fn check_loops(values [2]int, n int) {
+	for i, value in values {
+		if value == 0 {
+			continue
+		}
+		assert value == values[i]
+	}
+	for i in 0 .. n {
+		assert i == 0
+		break
+	}
+}
+```
+
 ## Skipped, with reasons
 
 Check the diagnostics for each function and its callers. See the
