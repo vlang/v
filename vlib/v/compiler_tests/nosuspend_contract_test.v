@@ -266,6 +266,21 @@ fn test_nosuspend_contracts_in_build_and_check() {
 			accepted: false
 			source:   'import time\nstruct Tick { n int }\nfn (a Tick) == (b Tick) bool { time.sleep(1)\nreturn a.n == b.n }\n@[nosuspend]\nfn handler(items []Tick, t Tick) bool { return t in items }\nfn main() { _ = handler([Tick{1}], Tick{1}) }'
 		},
+		NosuspendCase{
+			name:     'compound_assign_operator_pure'
+			accepted: true
+			source:   'struct Tick { n int }\nfn (a Tick) + (b Tick) Tick { return Tick{a.n + b.n} }\n@[nosuspend]\nfn handler(mut t Tick) { t += Tick{1} }\nfn main() { mut t := Tick{1}; handler(mut t); assert t.n == 2 }'
+		},
+		NosuspendCase{
+			name:     'recursion'
+			accepted: true
+			source:   '@[nosuspend]\nfn handler(n int) int { if n > 0 { return handler(n - 1) }; return 0 }\nfn main() { assert handler(3) == 0 }'
+		},
+		NosuspendCase{
+			name:     'rwmutex_rlock'
+			accepted: false
+			source:   'import sync\n@[nosuspend]\nfn handler(mut m sync.RwMutex) { m.rlock(); m.runlock() }\nfn main() { mut m := sync.RwMutex{}; handler(mut m) }'
+		},
 	]
 	// The standalone FastC parser must reject contracts it cannot check.
 	fastc_source := os.join_path(root, 'fastc.v')
