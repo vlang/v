@@ -6,6 +6,17 @@ import net.mbedtls
 import time
 import sync
 
+@[manualfree]
+fn assert_h2_text(buf []u8, expected string) {
+	// Borrow the bytes only for this assertion. The caller owns the buffer.
+	actual := if buf.len == 0 {
+		''
+	} else {
+		unsafe { tos(buf.data, buf.len) }
+	}
+	assert actual == expected
+}
+
 // Tests for the HTTP/2 <-> net.http conversion glue (h2_client.v). The
 // request/response conversions are pure and need no socket; the end-to-end
 // positive fetch test uses a loopback TLS server. Only the external-server
@@ -20,7 +31,7 @@ fn test_to_h2_request_pseudo_headers_and_body() {
 	assert h2req.scheme == 'https'
 	assert h2req.authority == 'example.com'
 	assert h2req.path == '/p?q=1'
-	assert h2req.body.bytestr() == 'hello'
+	assert_h2_text(h2req.body, 'hello')
 	// user-agent (from the request) and a synthesized content-length.
 	assert h2req.headers.any(it.name == 'user-agent' && it.value == 'v.http')
 	assert h2req.headers.any(it.name == 'content-length' && it.value == '5')
@@ -433,7 +444,7 @@ fn test_server_h2c_prior_knowledge() {
 		}
 	}
 	assert status == 200
-	assert body.bytestr() == 'h2c: GET /h2c'
+	assert_h2_text(body, 'h2c: GET /h2c')
 }
 
 // test_server_h2c_does_not_break_http1 confirms enabling h2c on the plain
@@ -712,12 +723,12 @@ fn test_h2_conn_basic_get() {
 		path:      '/'
 	})!
 	assert resp.status == 200
-	assert resp.body.bytestr() == ' hello'
+	assert_h2_text(resp.body, ' hello')
 	assert resp.headers.any(it.name == 'content-type' && it.value == 'text/plain')
 
 	// The client must open with the connection preface.
 	assert t.outbound.len > h2_client_preface.len
-	assert t.outbound[..h2_client_preface.len].bytestr() == h2_client_preface
+	assert_h2_text(t.outbound[..h2_client_preface.len], h2_client_preface)
 
 	// First client frame after the preface is its SETTINGS.
 	f1, n1 := h2_read_frame(t.outbound[h2_client_preface.len..])!
@@ -748,7 +759,7 @@ fn test_h2_conn_multi_data_frames() {
 	mut c := new_h2_conn(t)
 	resp := c.do(H2ClientRequest{ authority: 'h.example' })!
 	assert resp.status == 200
-	assert resp.body.bytestr() == 'foobarbaz'
+	assert_h2_text(resp.body, 'foobarbaz')
 }
 
 fn test_h2_conn_post_body() {
@@ -794,7 +805,7 @@ fn test_h2_conn_post_body() {
 	}
 	assert saw_headers_open
 	assert data_end
-	assert data_payload.bytestr() == 'payload-data'
+	assert_h2_text(data_payload, 'payload-data')
 }
 
 fn test_h2_conn_goaway_errors() {
@@ -871,7 +882,7 @@ fn test_h2_conn_continuation() {
 	mut c := new_h2_conn(t)
 	resp := c.do(H2ClientRequest{ authority: 'h.example' })!
 	assert resp.status == 200
-	assert resp.body.bytestr() == 'ok'
+	assert_h2_text(resp.body, 'ok')
 	assert resp.headers.any(it.name == 'x-test' && it.value == 'continued')
 }
 
@@ -1107,12 +1118,12 @@ fn test_h2_on_data_fires_per_chunk() {
 		on_data:   make_capture_fn(cap)
 	})!
 	assert resp.status == 200
-	assert resp.body.bytestr() == 'foobarbaz quux'
+	assert_h2_text(resp.body, 'foobarbaz quux')
 	// Three DATA frames -> three callback invocations.
 	assert cap.chunks.len == 3
-	assert cap.chunks[0].bytestr() == 'foo'
-	assert cap.chunks[1].bytestr() == 'bar'
-	assert cap.chunks[2].bytestr() == 'baz quux'
+	assert_h2_text(cap.chunks[0], 'foo')
+	assert_h2_text(cap.chunks[1], 'bar')
+	assert_h2_text(cap.chunks[2], 'baz quux')
 	// body_so_far is cumulative including the current chunk.
 	assert cap.running == [u64(3), u64(6), u64(14)]
 	// content-length is reported.
@@ -1138,13 +1149,13 @@ fn test_h2_stop_copying_limit_caps_body_but_keeps_callback() {
 		stop_copying_limit: 6
 	})!
 	// Body is capped at 6 bytes (4 from first chunk + 2 from second).
-	assert resp.body.bytestr() == 'AAAABB'
+	assert_h2_text(resp.body, 'AAAABB')
 	assert resp.body_truncated
 	// All three chunks still produced callbacks.
 	assert cap.chunks.len == 3
-	assert cap.chunks[0].bytestr() == 'AAAA'
-	assert cap.chunks[1].bytestr() == 'BBBB'
-	assert cap.chunks[2].bytestr() == 'CCCC'
+	assert_h2_text(cap.chunks[0], 'AAAA')
+	assert_h2_text(cap.chunks[1], 'BBBB')
+	assert_h2_text(cap.chunks[2], 'CCCC')
 	// body_so_far still reports the true cumulative size.
 	assert cap.running == [u64(4), u64(8), u64(12)]
 }
@@ -1167,10 +1178,10 @@ fn test_h2_stop_receiving_limit_breaks_early() {
 	})!
 	// Loop breaks after the second DATA frame (8 bytes >= limit 6); body
 	// contains both chunks delivered so far.
-	assert resp.body.bytestr() == 'XXXXYYYY'
+	assert_h2_text(resp.body, 'XXXXYYYY')
 	assert resp.body_truncated
 	assert cap.chunks.len == 2
-	assert cap.chunks[1].bytestr() == 'YYYY'
+	assert_h2_text(cap.chunks[1], 'YYYY')
 
 	// On early termination the client must send RST_STREAM(CANCEL) on the
 	// stream, and the connection must refuse further requests.
@@ -1940,7 +1951,7 @@ fn test_huffman_known_vector() {
 	// "www.example.com" Huffman-encoded, from RFC 7541 C.4.1.
 	enc := hexb('f1e3c2e5f23a6ba0ab90f4ff')
 	dec := h2_huffman_decode(enc)!
-	assert dec.bytestr() == 'www.example.com'
+	assert_h2_text(dec, 'www.example.com')
 }
 
 fn test_huffman_codes_rebuilt_from_lengths() {

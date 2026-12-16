@@ -1714,6 +1714,20 @@ fn (mut b Builder) register_globals() {
 							flat.source_type_id('[]int')
 						} else if expr.kind == .map_init {
 							flat.source_type_id('map[string]int')
+						} else if expr.kind == .ident {
+							if key := b.native_const_key(expr.value_text(), cur_module) {
+								owner := if key.contains('.') { key.all_before_last('.') } else { 'main' }
+								// Qualified constant references may lack a checker type. Recover
+								// the array header type from its initializer before scalar inference.
+								const_type := b.native_const_storage_type_name(flat.Node{}, b.const_exprs[key], owner)
+								if flat.source_type_shape(const_type).has(.array_type) {
+									const_type
+								} else {
+									b.infer_v_type(expr_id)
+								}
+							} else {
+								b.infer_v_type(expr_id)
+							}
 						} else {
 							b.infer_v_type(expr_id)
 						}
@@ -12722,6 +12736,11 @@ fn (b &Builder) is_fixed_array_type_name(type_name_id u32) bool {
 	}
 	if !shape.has(.bracketed) || !flat.source_type_query(type_name_id).has(.bracket_suffix)
 		|| syntax.generic_base() == 0 {
+		if target := b.type_alias_target(type_name_id) {
+			if target != type_name_id {
+				return b.is_fixed_array_type_name(target)
+			}
+		}
 		return false
 	}
 	// `Foo[N]` is a fixed array only when `N` is a length, not a generic argument.
@@ -12743,6 +12762,11 @@ fn (b &Builder) fixed_array_elem_type_name(type_name_id u32) u32 {
 		&& syntax.generic_base() != 0 {
 		return syntax.generic_base()
 	}
+	if target := b.type_alias_target(type_name_id) {
+		if target != type_name_id {
+			return b.fixed_array_elem_type_name(target)
+		}
+	}
 	return flat.source_type_u8
 }
 
@@ -12761,6 +12785,11 @@ fn (b &Builder) resolved_fixed_array_len_text(type_name_id u32) ?string {
 	}
 	raw_len := flat.source_type_name(raw_len_id)
 	if raw_len.len == 0 {
+		if target := b.type_alias_target(type_name_id) {
+			if target != type_name_id {
+				return b.resolved_fixed_array_len_text(target)
+			}
+		}
 		return none
 	}
 	clean_len := raw_len.replace('_', '')
@@ -12933,6 +12962,11 @@ fn (mut b Builder) fixed_array_literal_lengths(name_id u32, module_name string) 
 		syntax.first_bracket_raw_inner()
 	} else {
 		syntax.receiver_app_inner()
+	}
+	// Keep the declared alias name; its length and element type are resolved
+	// through the alias when selecting the storage layout.
+	if raw_len_id == 0 {
+		return name_id
 	}
 	raw_len := flat.source_type_name(raw_len_id)
 	elem_id := b.fixed_array_elem_type_name(name_id)
@@ -14587,6 +14621,15 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 			b.is_signed_wide_integer_expr(child_id)
 		}
 		return b.convert_wide_integer(value, target_type, signed)
+	}
+	// A pointer cast to a string alias takes a copy of the string value,
+	// not the address encoded in the first word of its header.
+	if from_type == b.str_type && b.is_pointer_type(target_type)
+		&& b.m.type_store.types[target_type].elem_type == b.str_type {
+		base := flat.source_type_syntax(target_name_id).raw_base()
+		if _ := b.type_alias_target(base) {
+			return b.heap_copy_value(value, from_type)
+		}
 	}
 	if b.is_pointer_type(target_type) || b.is_pointer_type(from_type) {
 		return b.emit1(.bitcast, target_type, value)
@@ -18902,6 +18945,9 @@ fn (mut b Builder) string_index_data(header IndexHeader, base ValueID, index Val
 fn (mut b Builder) array_index_address(header IndexHeader, base ValueID, index ValueID) ValueID {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	if header.data != 0 {
+		if b.arm64_zero_index(index) {
+			return header.data
+		}
 		offset := b.emit2(.mul, b.i64_type, index, header.element_size)
 		return b.emit2(.add, ptr_i8, header.data, offset)
 	}
@@ -19039,6 +19085,11 @@ fn (mut b Builder) build_storable_field_value(expr_id flat.NodeId, field_type_na
 
 fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 	type_id := node.source_value_id()
+	// A default-initialized alias of a fixed array is parsed as a struct
+	// literal. Allocate its element storage, not a null scalar pointer.
+	if node.children_count == 0 && b.is_fixed_array_type_name(type_id) {
+		return b.build_fixed_array_init(node)
+	}
 	type_shape := flat.source_type_shape(type_id)
 	if type_shape.has(.channel_type) && b.target_lowers_atomics() {
 		if channel := b.build_channel_init(node) {

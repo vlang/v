@@ -425,6 +425,10 @@ pub const node_flag_static_type_method = u8(2)
 // node_flag_embed_payload marks the string literal holding the bytes that
 // `$embed_file` materialized (see Node.is_embed_payload()).
 pub const node_flag_embed_payload = u8(4)
+// node_flag_generic_value_param marks a specialized by-value generic parameter.
+// A pointer substituted for T retains value equality instead of reference-parameter identity.
+// The bit is shared with the string-literal-only flag above.
+pub const node_flag_generic_value_param = u8(4)
 // node_flag_freed_assignment marks an assignment annotated with `@[freed]`.
 pub const node_flag_freed_assignment = u8(8)
 // node_flag_unsafe_interface_method marks an interface method declared `@[unsafe]`.
@@ -651,7 +655,7 @@ pub fn (n &Node) is_static_type_method() bool {
 // single source line.
 @[inline]
 pub fn (n &Node) is_embed_payload() bool {
-	return (n.flags & node_flag_embed_payload) != 0
+	return n.kind == .string_literal && (n.flags & node_flag_embed_payload) != 0
 }
 
 const veb_template_input_type = 'template_input'
@@ -706,6 +710,12 @@ pub fn (n &Node) needs_implicit_slice_clone() bool {
 @[inline]
 pub fn (n &Node) is_mut_builtin_pointer_param() bool {
 	return (n.flags & node_flag_mut_builtin_pointer_param) != 0
+}
+
+// is_generic_value_param reports whether this parameter was specialized from a bare type parameter.
+@[inline]
+pub fn (n &Node) is_generic_value_param() bool {
+	return n.kind == .param && (n.flags & node_flag_generic_value_param) != 0
 }
 
 // set_freed_assignment updates the assignment's `@[freed]` marker.

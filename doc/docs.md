@@ -2242,6 +2242,8 @@ Casting the map value itself with `voidptr(m)` is invalid, including inside `uns
 Methods and references on map iteration values address the stored element, including nested maps.
 Postfix updates to a mutable map value field, such as `m[key].level++`, update the stored
 entry and insert a zero value first when the key is absent. The key is evaluated once.
+Internal map methods, such as `get`, are private and cannot be passed as function values.
+Use indexing (`m[key]`) and the public map operations to access entries.
 
 ```v
 mut m := map[string]int{} // a map with `string` keys and `int` values
@@ -5306,6 +5308,10 @@ You can see the complete
 
 ### Interfaces
 
+An array boxed in an interface retains aliases in its element type. If `type Number = int`,
+a boxed `[]Number` satisfies `value is []Number` and the corresponding `match` branch.
+This also applies to nested arrays and fixed-size arrays.
+
 A mutable interface alias can use `mut value as OtherInterface` when its source is mutable.
 A narrowed interface value can be cast for an immediate scalar getter that only reads fields.
 Type tests joined by `||` do not narrow the value in the true branch; they do not require `mut`
@@ -5657,6 +5663,10 @@ println(sum)
 The built-in method `type_name` returns the name of the currently held
 type.
 
+When a sum declares both an alias and its base type as variants, `is` distinguishes them,
+just as `match` and `type_name()` do. For example, if `type Version = string` and
+`type Value = Version | string`, a `Value('plain')` does not satisfy `value is Version`.
+
 You can construct a sum directly from a function when exactly one of its function alias
 variants has the same signature. If multiple aliases share the signature, cast the
 function to the intended alias first. After narrowing the sum to a function variant,
@@ -5776,6 +5786,9 @@ fn main() {
 
 `as` will panic if `w` doesn't hold a `Mars` instance.
 A safer way is to use a smart cast.
+
+`as` does not dereference an ordinary struct pointer. Use `*p` to read a value from `p &T`;
+`p as T` is rejected when `T` is an ordinary struct.
 
 #### Smart casting
 
@@ -6288,7 +6301,8 @@ Editor hover and definition queries resolve generic type parameters within their
 A later declaration using a module type with the same name resolves to that module type.
 
 Generic calls keep the identity of caller types even when an imported module declares a type
-with the same short name.
+with the same short name. This includes imported interfaces: a program's `Connection` struct
+remains the table type in ORM queries even though `orm` declares a `Connection` interface.
 This also applies to iteration over a generic struct's `[]T` field: each loop variable
 keeps the concrete element type, including aliases, enums, interfaces, module names,
 and pointer modifiers.
@@ -8459,6 +8473,12 @@ v env -json
 `v env NAME` fails with an error naming the known settings if the name is not
 one of them. For a bug report, use `v doctor` instead: it also shows compiler
 versions, git state and C toolchain details.
+
+If the only C compiler errors are missing headers ending in `.h`, `.hh`, `.hpp` or `.hxx`,
+V prints a dependency hint
+instead of uploading an automatic C compiler bug report. Install the development files that
+provide the named headers or correct your C compiler's include path. The build still fails.
+Other C compilation errors continue through the usual diagnostic and reporting path.
 
 On Windows, V disables system loader dialogs for its child processes. A tool with a missing DLL
 can therefore fail without blocking commands such as `v doctor` on a popup. The tool's exit status

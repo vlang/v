@@ -441,6 +441,11 @@ fn asm_vector_group(base Reg, size int, load bool) u32 {
 	return op | (u32(load) << 22) | (u32(base) << 5)
 }
 
+// LD1/ST1 of four Q registers with a 64-byte post-increment.
+fn asm_vector_group_post(base Reg, first int, load bool) u32 {
+	return u32(0x4c9f2000) | (u32(load) << 22) | (u32(base) << 5) | u32(first)
+}
+
 // Q-register pair offsets count 16-byte units, from -64 through 63.
 fn asm_ldp_q_offset(qt int, qt2 int, rn Reg, simm7 i32) u32 {
 	return 0xad400000 | (u32(simm7 & 0x7f) << 15) | (u32(qt2) << 10) | (u32(rn) << 5) | u32(qt)

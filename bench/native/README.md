@@ -1,19 +1,8 @@
 # Native backend benchmarks
 
-This directory holds the portable workload suite used to compare V's backends:
-the C backend with pinned gcc/clang/tcc, and the native `amd64`/`arm64`
-backends. The harness is `cmd/tools/vnativebench.v`.
-
-The suite answers two questions:
-
-1. **Cross-backend quality** - how close is native codegen to a mature C
-   compiler on the same V source?
-2. **Longitudinal regression** - did a change make generated code worse than a
-   stored baseline?
-
-Instruction counts alone are a weak proxy. Reports carry wall time, retired
-instructions, cache and branch misses, IPC, code size and register allocation
-statistics together, and say explicitly which numbers are simulated.
+Use `cmd/tools/vnativebench.v` to compare the same V programs across C and native backends.
+The harness records elapsed time, checksums and available metrics for each backend.
+Save the JSON reports to compare results across revisions.
 
 ## Layout
 
@@ -24,14 +13,14 @@ bench/native/
   workloads/*.v      one standalone V program per workload
 ```
 
-Every workload:
+Every workload follows these rules.
 
-- is `module main` with stdlib imports only;
-- is deterministic (fixed seed and inputs);
-- reads an integer size from `os.args[1]`, defaulting to a small size;
+- is `module main` with stdlib imports only.
+- is deterministic (fixed seed and inputs).
+- reads an integer size from `os.args[1]`, defaulting to a small size.
 - prints exactly one `checksum=<u64>` line, computed from the results, so that
-  dead-code elimination cannot hide work;
-- does not time itself; the harness measures from outside.
+  dead-code elimination cannot hide work.
+- leaves timing to the harness.
 
 ## Running
 
@@ -72,29 +61,25 @@ arm64 Linux and macOS.
 | --- | --- |
 | `time` | monotonic clock around the workload |
 | `size` | `size`, `objdump -h` code sections, or the file size as a fallback |
-| `instructions` | valgrind callgrind, `perf`, or the platform rusage counter |
+| `instructions` | Valgrind Cachegrind (simulated) or `perf` |
 | `cache`, `branch` | valgrind cachegrind (simulated) or `perf` |
 | `ipc` | derived from `perf` cycles and instructions |
-| `regalloc` | compiler-emitted statistics (follow-up work) |
+| `regalloc` | reserved for future compiler statistics |
 
-Valgrind numbers are simulations and are labelled as such in every report.
-GitHub-hosted runners generally expose no performance counters, so `perf` is a
-local or self-hosted option; the deterministic CI lane uses valgrind, code size
-and register allocation statistics.
+The report marks simulated measurements. With both tools installed, Cachegrind collects
+instructions and misses, and `perf` supplies IPC when requested. Hardware counters may be
+unavailable on hosted runners. A missing measurement does not imply a zero count.
 
 ## Statistical protocol
 
-- One warmup per role before any measured series.
-- Alternating round-robin execution of all variants, so thermal drift and
-  background load hit every variant equally.
-- Report the median, the interquartile range and a bootstrap 95% confidence
-  interval of the median.
-- Aggregate per-workload speedups with the **geometric mean** and its bootstrap
-  confidence interval. Never use the arithmetic mean of ratios.
-- Preserve raw samples, input hashes, commands and the CPU/kernel/toolchain
-  versions with every report.
-- Deterministic metrics (instructions, code size) are reported exactly. Timing
-  claims include a minimum detectable effect and are advisory in CI.
+- The default is one warmup followed by five measured runs per backend.
+- Each round starts with the next backend in the list to spread the effects of thermal drift.
+- Timings include process startup. Reports include the median and its bootstrap 95% interval.
+- A checksum mismatch with the baseline stops the run. An incomplete baseline contributes no
+  speedup ratios. The summary uses a geometric mean of per-workload speedups and a bootstrap
+  confidence interval.
+- JSON includes raw timing samples, the host, platform, CPU and V version. Record compiler
+  flags, input hashes and tool versions separately when publishing a comparison.
 
 ## Adding a workload
 

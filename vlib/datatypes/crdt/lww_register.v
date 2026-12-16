@@ -78,8 +78,22 @@ pub fn (mut r LWWRegister[T]) set_with_timestamp(value T, timestamp i64) {
 	}
 	r.value = value
 	r.timestamp = timestamp
-	r.writer = r.replica_id
+	r.writer = r.replica_id.clone()
 	r.has_value = true
+}
+
+// clone_lww_value returns an independent copy for builtin owning values, since
+// generic field assignments do not get an ownership clone from the compiler.
+fn clone_lww_value[T](value T) T {
+	$if T is string {
+		return value.clone()
+	} $else $if T is $array {
+		return value.clone()
+	} $else $if T is $map {
+		return value.clone()
+	} $else {
+		return value
+	}
 }
 
 // merge combines another LWWRegister into this one, keeping the newer write.
@@ -89,9 +103,9 @@ pub fn (mut r LWWRegister[T]) merge(other &LWWRegister[T]) {
 		return
 	}
 	if r.is_newer(other.timestamp, other.writer) {
-		r.value = other.value
+		r.value = clone_lww_value(other.value)
 		r.timestamp = other.timestamp
-		r.writer = other.writer
+		r.writer = other.writer.clone()
 		r.has_value = true
 	}
 }

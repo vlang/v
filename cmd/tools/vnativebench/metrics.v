@@ -58,16 +58,21 @@ fn executable_exists(name string) bool {
 
 // parse_size_output parses GNU/LLVM `size` output (`text data bss dec hex
 // filename` rows) into one code_size Measurement per row, using the text bytes
-// and a `size:<filename>` source.
+// and a `size:<filename>` source. Apple size reports __TEXT without a filename.
 pub fn parse_size_output(text string) []Measurement {
 	mut out := []Measurement{}
+	mut apple := false
 	for line in text.split_into_lines() {
 		tokens := line.fields()
+		if tokens.len > 0 && tokens[0] == '__TEXT' {
+			apple = true
+			continue
+		}
 		if tokens.len < 6 {
 			continue
 		}
 		if value := parse_metric_number(tokens[0]) {
-			filename := tokens[5..].join(' ')
+			filename := if apple { '__TEXT' } else { tokens[5..].join(' ') }
 			out << code_size_measurement(value, 'size:${filename}')
 		}
 	}
@@ -159,7 +164,8 @@ pub fn parse_cachegrind_summary(text string) []Measurement {
 		summary := strip_valgrind_prefix(line)
 		colon := summary.index(':') or { continue }
 		label := normalize_label(summary[..colon])
-		value := parse_metric_number(summary[colon + 1..]) or { continue }
+		// Cachegrind appends read/write or conditional/indirect subtotals in parentheses.
+		value := parse_metric_number(summary[colon + 1..].all_before('(')) or { continue }
 		values[label] = value
 	}
 	if 'I refs' in values {

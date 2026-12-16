@@ -205,7 +205,7 @@ pub fn run(options Options) !Report {
 					''
 				}
 				elapsed := sw.elapsed().seconds()
-				if out == '' {
+				if variants[i].skipped {
 					continue
 				}
 				checksum := checksum_of(out) or {
@@ -227,12 +227,7 @@ pub fn run(options Options) !Report {
 				}
 			}
 		}
-		mut baseline_samples := []f64{}
-		for variant in variants {
-			if variant.spec == baseline.spec {
-				baseline_samples = variant.samples
-			}
-		}
+		baseline_samples := comparison_baseline(variants, baseline.spec, options.runs, workload.name)!
 		baseline_median := median(baseline_samples)
 		for i in 0 .. variants.len {
 			if variants[i].skipped || variants[i].samples.len == 0 {
@@ -328,6 +323,22 @@ pub fn run(options Options) !Report {
 	}
 }
 
+// Incomplete baselines must not contribute partial timings to a comparison.
+fn comparison_baseline(variants []Variant, baseline string, runs int, workload string) ![]f64 {
+	for reference in variants {
+		if reference.spec != baseline || reference.skipped || reference.samples.len != runs {
+			continue
+		}
+		for variant in variants {
+			if !variant.skipped && variant.samples.len == runs && variant.checksum != reference.checksum {
+				return error('checksum mismatch for ${workload} on ${variant.spec}: `${variant.checksum}` vs `${reference.checksum}` on ${baseline}')
+			}
+		}
+		return reference.samples
+	}
+	return []f64{}
+}
+
 fn compile(vbin string, backend Backend, src string, exe string, timeout_ms int) ! {
 	mut args := [vbin]
 	args << backend.vflags
@@ -357,7 +368,11 @@ fn checksum_of(output string) !string {
 	for line in output.split_into_lines() {
 		trimmed := line.trim_space()
 		if trimmed.starts_with('checksum=') {
-			return trimmed['checksum='.len..]
+			value := trimmed['checksum='.len..]
+			if value == '' {
+				return error('empty workload checksum')
+			}
+			return value
 		}
 	}
 	return error('no checksum= line in workload output')
@@ -373,14 +388,16 @@ fn collect_measurements(exe string, arg string, metrics []string, timeout_ms int
 			if res.exit_code == 0 {
 				measurements << parse_size_output(res.output)
 			}
-		} else if tools.objdump {
+		}
+		if measurements.len == 0 && tools.objdump {
 			res := util.exec_with_timeout(['objdump', '-h', exe], timeout_ms) or {
 				return error('objdump timed out after ${timeout_ms} ms')
 			}
 			if res.exit_code == 0 {
 				measurements << parse_objdump_sections(res.output)
 			}
-		} else {
+		}
+		if measurements.len == 0 {
 			measurements << Measurement{
 				kind:   .code_size
 				value:  f64(os.file_size(exe))
@@ -390,12 +407,15 @@ fn collect_measurements(exe string, arg string, metrics []string, timeout_ms int
 		}
 	}
 	needs_simulation := ('instructions' in metrics) || ('cache' in metrics) || ('branch' in metrics)
-	if needs_simulation && tools.valgrind {
+	use_cachegrind := needs_simulation && tools.valgrind
+	if use_cachegrind {
 		log_file := os.join_path(job_dir, '${tag}.cachegrind.log')
 		out_file := os.join_path(job_dir, '${tag}.cachegrind.out')
 		res := util.exec_with_timeout([
 			'valgrind',
 			'--tool=cachegrind',
+			'--cache-sim=yes',
+			'--branch-sim=yes',
 			'--log-file=${log_file}',
 			'--cachegrind-out-file=${out_file}',
 			exe,
@@ -405,7 +425,8 @@ fn collect_measurements(exe string, arg string, metrics []string, timeout_ms int
 			log := os.read_file(log_file)!
 			measurements << parse_cachegrind_summary(log)
 		}
-	} else if needs_simulation && tools.perf {
+	}
+	if tools.perf && ('ipc' in metrics || (needs_simulation && !use_cachegrind)) {
 		perf_file := os.join_path(job_dir, '${tag}.perf.csv')
 		res := util.exec_with_timeout([
 			'perf',
@@ -419,7 +440,11 @@ fn collect_measurements(exe string, arg string, metrics []string, timeout_ms int
 			arg,
 		], timeout_ms) or { return error('perf timed out') }
 		if res.exit_code == 0 && os.exists(perf_file) {
-			measurements << parse_perf_stat_csv(os.read_file(perf_file)!)
+			for counter in parse_perf_stat_csv(os.read_file(perf_file)!) {
+				if counter.kind == .ipc || (!use_cachegrind && counter.kind != .time) {
+					measurements << counter
+				}
+			}
 		}
 	}
 	mut filtered := []Measurement{}
@@ -471,7 +496,7 @@ fn cpu_model() string {
 	$if linux {
 		info := os.read_file('/proc/cpuinfo') or { '' }
 		for line in info.split_into_lines() {
-			if line.startsWith('model name') {
+			if line.starts_with('model name') {
 				return line.all_after(':').trim_space()
 			}
 		}

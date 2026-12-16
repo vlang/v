@@ -2033,12 +2033,10 @@ pub fn comptime_flag_is_target_dependent(name string) bool {
 // comptime_optional_flag_value supports comptime optional flag value handling for pref.
 pub fn comptime_optional_flag_value(p &Preferences, name string) bool {
 	if name == 'new_int' {
-		// SSA currently lowers `int` to i32, including array and string headers.
-		// Its builtin limits must use that width even on a 64-bit target.
+		// SSA lowers `int` to the target pointer width, just like the C backend.
 		if p.backend in ['arm64', 'amd64', 'x64'] {
-			return false
+			return p.target.pointer_bits == 64
 		}
-		// The C backend lowers `int` to the target pointer width.
 		return p.target.pointer_bits == 64 || name in p.user_defines
 	}
 	// Test mode is added internally to `user_defines`, but `$if test ?` only asks

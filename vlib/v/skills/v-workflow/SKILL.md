@@ -99,6 +99,11 @@ rather than the name.
 
 Do not fix a V error by reading the file again. Fix it from the span.
 
+When the only C compiler errors are missing headers with the suffix `.h`, `.hh`, `.hpp` or
+`.hxx`, V prints a dependency hint.
+Install the corresponding development files or correct the C compiler's include path.
+The build still fails. `missing_c_header_test.v` exercises this diagnostic.
+
 ## The V compiler's own tree
 
 The rules change when the change is inside the compiler itself. A compiler change
