@@ -5227,7 +5227,7 @@ fn (mut b Builder) register_map_runtime_stubs() {
 			ptr_i8,
 			ptr_i64,
 		])
-		b.generate_native_map_find_body(probe, true)
+		b.generate_native_map_find_body(probe, .insert)
 	}
 
 	mut p6 := []TypeID{}
@@ -7852,7 +7852,7 @@ fn (mut b Builder) generate_map_find_body(func_id int) {
 		not_found := b.m.get_or_add_const(b.i64_type, '-1')
 		b.block_instr1(.ret, blk_not_found, b.void_type, not_found)
 	} else {
-		b.generate_native_map_find_body(func_id, false)
+		b.generate_native_map_find_body(func_id, .index)
 	}
 }
 
@@ -7872,6 +7872,10 @@ fn (mut b Builder) generate_map_exists_body(func_id int) {
 
 // generate_map_get_body supports generate map get body handling for Builder.
 fn (mut b Builder) generate_map_get_body(func_id int) {
+	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		b.generate_native_map_find_body(func_id, .get)
+		return
+	}
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_map := b.m.type_store.get_ptr(b.map_type)
 	entry := b.m.add_block(func_id, 'entry')
@@ -7900,6 +7904,10 @@ fn (mut b Builder) generate_map_get_body(func_id int) {
 
 // generate_map_get_check_body supports generate map get check body handling for Builder.
 fn (mut b Builder) generate_map_get_check_body(func_id int) {
+	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		b.generate_native_map_find_body(func_id, .get_check)
+		return
+	}
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_map := b.m.type_store.get_ptr(b.map_type)
 	entry := b.m.add_block(func_id, 'entry')
