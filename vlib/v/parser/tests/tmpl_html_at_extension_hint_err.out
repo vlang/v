@@ -1,0 +1,4 @@
+vlib/v/parser/tests/tmpl_html_at_extension_hint_err.html:2:6: error: `@html` template "tmpl_html_after_call_card" not found; the path must include the file extension, did you mean "tmpl_html_after_call_card.html"?
+    1 | @params item string
+    2 | <div>@html('tmpl_html_after_call_card', item)</div>
+      |      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

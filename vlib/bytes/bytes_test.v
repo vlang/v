@@ -85,11 +85,10 @@ fn test_split_empty_separator_preserves_remainder() {
 }
 
 fn test_replace_empty_pattern_matches_byte_boundaries() {
-	zero := [u8(0)]
 	s := [u8(0xc3), 0xa9, 0xff]
-	assert replace(s, []u8{}, zero, -1) == [u8(0), 0xc3, 0, 0xa9, 0, 0xff, 0]
-	assert replace(s, []u8{}, zero, 2) == [u8(0), 0xc3, 0, 0xa9, 0xff]
-	assert replace(s, []u8{}, zero, 0) == s
+	assert replace(s, []u8{}, byte_zero, -1) == [u8(0), 0xc3, 0, 0xa9, 0, 0xff, 0]
+	assert replace(s, []u8{}, byte_zero, 2) == [u8(0), 0xc3, 0, 0xa9, 0xff]
+	assert replace(s, []u8{}, byte_zero, 0) == s
 	assert replace([]u8{}, []u8{}, [u8(7)], -1) == [u8(7)]
 	assert replace(s, []u8{}, []u8{}, -1) == s
 }
@@ -111,28 +110,26 @@ fn test_raw_bytes_and_empty_inputs() {
 	assert repeat(s, -1) == []u8{}
 	assert repeat([]u8{}, 100) == []u8{}
 	assert repeat([]u8{}, 2147483647) == []u8{}
-	assert join([][]u8{}, [u8(1)]) == []u8{}
-	assert replace(ones, pair, [u8(2)], -1) == [u8(2), 1]
+	assert join([][]u8{}, byte_one) == []u8{}
+	assert replace(ones, pair, byte_two, -1) == [u8(2), 1]
 	assert count(ones, pair) == 1
 }
 
 fn test_results_do_not_alias_inputs() {
-	missing := [u8(9)]
-	expected := [u8(1), 2, 3]
 	s := [u8(1), 2, 3]
-	mut copies := [clone(s), join([s], []u8{}), repeat(s, 1), replace(s, missing, []u8{}, -1),
+	mut copies := [clone(s), join([s], []u8{}), repeat(s, 1), replace(s, byte_nine, []u8{}, -1),
 		replace(s, []u8{}, []u8{}, 0), to_lower(s), to_upper(s), trim_space(s), trim(s, []u8{}),
-		trim_prefix(s, missing), trim_suffix(s, missing)]
+		trim_prefix(s, byte_nine), trim_suffix(s, byte_nine)]
 	for mut copy in copies {
 		copy[0] = 9
-		assert s == expected
+		assert s == bytes_123
 	}
 	mut parts := split_n(s, []u8{}, 2)
 	parts[1][0] = 9
-	assert s == expected
-	mut separated := split(s, [u8(2)])
+	assert s == bytes_123
+	mut separated := split(s, byte_two)
 	separated[0][0] = 9
-	assert s == expected
+	assert s == bytes_123
 }
 
 const bytes_overflow_probe_arg = '--vtest-bytes-overflow'
@@ -148,4 +145,73 @@ fn test_repeat_rejects_length_overflow() {
 	result := os.exec([os.executable(), bytes_overflow_probe_arg])
 	assert result.exit_code != 0
 	assert result.output.contains('bytes.repeat: length overflow'), result.output
+}
+
+fn literal_bytes(text string) []u8 {
+	// Tests only read these views of string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
+fn test_cut() {
+	before, after, found := cut(literal_bytes('a,b,c'), literal_bytes(','))
+	assert found
+	assert before == literal_bytes('a')
+	assert after == literal_bytes('b,c')
+	b2, a2, f2 := cut(literal_bytes('abc'), literal_bytes('z'))
+	assert !f2
+	assert b2 == literal_bytes('abc')
+	assert a2.len == 0
+}
+
+fn test_cut_prefix() {
+	s, ok := cut_prefix(literal_bytes('foobar'), literal_bytes('foo'))
+	assert ok
+	assert s == literal_bytes('bar')
+	s2, ok2 := cut_prefix(literal_bytes('foobar'), literal_bytes('baz'))
+	assert !ok2
+	assert s2 == literal_bytes('foobar')
+}
+
+fn test_cut_suffix() {
+	s, ok := cut_suffix(literal_bytes('foobar'), literal_bytes('bar'))
+	assert ok
+	assert s == literal_bytes('foo')
+	s2, ok2 := cut_suffix(literal_bytes('foobar'), literal_bytes('baz'))
+	assert !ok2
+	assert s2 == literal_bytes('foobar')
+}
+
+fn test_fields() {
+	assert fields(literal_bytes('  a b  c ')) == [literal_bytes('a'), literal_bytes('b'),
+		literal_bytes('c')]
+	assert fields([]u8{}) == [][]u8{}
+	assert fields(literal_bytes('   ')) == [][]u8{}
+}
+
+fn test_fields_is_ascii_only() {
+	// 0x85 and 0xA0 are treated as whitespace by u8.is_space, but they occur
+	// inside UTF-8 sequences: splitting on them would break a rune apart.
+	nbsp := [u8(`a`), 0xc2, 0xa0, u8(`b`)]
+	assert fields(nbsp) == [nbsp]
+	line_sep := [u8(`a`), 0xe2, 0x80, 0xa8, u8(`b`)]
+	assert fields(line_sep) == [line_sep]
+	// Every ASCII whitespace byte still separates.
+	ws := [u8(`a`), 0x0b, u8(`b`), 0x0c, u8(`c`), `\r`, `\n`, u8(`d`)]
+	assert fields(ws) == [literal_bytes('a'), literal_bytes('b'), literal_bytes('c'),
+		literal_bytes('d')]
+}
+
+fn test_split_after() {
+	parts := split_after(literal_bytes('a,b,'), literal_bytes(','))
+	assert parts.len == 2
+}
+
+fn test_split_after_adjacent_separators_and_final_fragment() {
+	assert split_after(literal_bytes('::::ab'), literal_bytes('::')) == [
+		literal_bytes('::'),
+		literal_bytes('::'),
+		literal_bytes('ab'),
+	]
+	assert split_after(literal_bytes('ab'), []u8{}) == [literal_bytes('ab')]
+	assert split_after([]u8{}, literal_bytes(',')).len == 0
 }

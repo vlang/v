@@ -288,32 +288,22 @@ fn to_toml_rs(value ast.Value, array_type int) string {
 			return '{ "type": "integer", "value": "${value.i64()}" }'
 		}
 		map[string]ast.Value {
-			mut str := '{ '
+			mut fields := []string{cap: value.len}
 			for key, val in value {
 				json_key := json2.Any(key).json_str()
-				str += ' ${json_key}: ${to_toml_rs(val, array_type)},'
+				fields << ' ${json_key}: ${to_toml_rs(val, array_type)}'
 			}
-			str = str.trim_right(',')
-			str += ' }'
-			return str
+			return '{ ${fields.join(',')} }'
 		}
 		[]ast.Value {
-			mut str := ''
-			if array_type == 1 {
-				str = '{ "type": "array", "value": [ '
-			} else {
-				str = '[ '
-			}
+			mut items := []string{cap: value.len}
 			for val in value {
-				str += ' ${to_toml_rs(val, array_type)},'
+				items << ' ${to_toml_rs(val, array_type)}'
 			}
-			str = str.trim_right(',')
 			if array_type == 1 {
-				str += ' ] }\n'
-			} else {
-				str += ' ]\n'
+				return '{ "type": "array", "value": [ ${items.join(',')} ] }\n'
 			}
-			return str
+			return '[ ${items.join(',')} ]\n'
 		}
 	}
 

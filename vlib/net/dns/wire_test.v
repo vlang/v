@@ -382,7 +382,7 @@ fn test_encode_rejects_label_too_long() {
 
 fn test_encode_rejects_total_name_too_long() {
 	// Build a name whose on-wire encoding exceeds 255 octets.
-	mut parts := []string{}
+	mut parts := []string{cap: 50}
 	for _ in 0 .. 50 {
 		parts << 'abcdef'
 	}

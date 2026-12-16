@@ -1689,9 +1689,14 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 	}
 	then_stmts << t.make_named_assign(val_tmp, then_value)
 	then_block := t.make_block_skip_scope_drops(then_stmts)
-	else_stmts := if multi_types := t.multi_return_types_for_expr(expr_id, 0) {
-		t.lower_or_body_to_multi_return_stmts(body_id, val_tmp, result_type, multi_types,
-			node.value, opt_tmp)
+	storage_type := if !isnil(t.tc) {
+		t.tc.parse_type(result_type)
+	} else {
+		types.empty_type
+	}
+	else_stmts := if storage_type is types.MultiReturn {
+		t.lower_or_body_to_multi_return_stmts(body_id, val_tmp, result_type,
+			storage_type.types, node.value, opt_tmp)
 	} else {
 		t.lower_or_body_to_stmts(body_id, val_tmp, result_type, node.value, opt_tmp)
 	}
