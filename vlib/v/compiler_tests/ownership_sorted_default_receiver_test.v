@@ -10,7 +10,29 @@ __global (
 	global_original = [6, 4, 5]
 	global_sorted   = global_source().sorted()
 	imported_sorted = defaults.source().sorted()
+	shared_name     = 'global'.clone()
 )
+
+struct Row {
+	name string
+	vals []int
+}
+
+fn (r Row) total() int {
+	return r.name.len + r.vals.len
+}
+
+// The struct literal borrows the global string, so the call result is not fresh.
+fn mixed_global_row() Row {
+	return Row{
+		name: shared_name
+		vals: [1, 2, 3]
+	}
+}
+
+fn row_length(row Row) int {
+	return row.name.len
+}
 
 fn global_source() []int {
 	return global_original
@@ -56,6 +78,13 @@ fn main() {
 	assert local_values == [1, 2]
 	appended := append_fresh().sorted()
 	assert appended == [1, 2]
+	for _ in 0 .. 3 {
+		mixed_global_row()
+		assert row_length(mixed_global_row()) == 6
+		assert mixed_global_row().name.len == 6
+		assert mixed_global_row().total() == 9
+	}
+	assert shared_name == 'global'
 	println('ok')
 }
 "

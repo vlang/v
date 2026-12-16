@@ -787,8 +787,7 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 		}
 		if tc.ownership_type_requires_destruction(tc.resolve_type(source))
 			&& tc.ownership_call_result_source_args(source).len == 0
-			&& (tc.ownership_expr_creates_owned_value(source)
-				|| tc.ownership_array_filter_call_is_fresh(source)
+			&& (tc.ownership_array_filter_call_is_fresh(source)
 				|| tc.ownership_array_map_call_is_fresh(source)
 				|| tc.ownership_string_split_call_is_fresh(source)
 				|| tc.ownership_independent_call_storage(source, []flat.NodeId{})) {
