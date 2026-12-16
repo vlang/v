@@ -150,6 +150,9 @@ fn test_synthesized_trace_hooks_keep_cached_declarations() {
 	mut a, root := parse_cached_interface('trace_hooks', '
 pub fn before_call_hook(name string)
 pub fn after_call_hook(name string)
+pub fn callstack(depth int)
+pub fn callstack_push()
+pub fn callstack_restore()
 pub fn irrelevant_hook(name string)
 ')
 	defer {
@@ -161,6 +164,9 @@ pub fn irrelevant_hook(name string)
 	kinds := function_kinds(a, header)
 	assert kinds['before_call_hook'] == .fn_decl
 	assert kinds['after_call_hook'] == .fn_decl
+	assert kinds['callstack'] == .fn_decl
+	assert kinds['callstack_push'] == .fn_decl
+	assert kinds['callstack_restore'] == .fn_decl
 	assert kinds['irrelevant_hook'] == .empty
 }
 

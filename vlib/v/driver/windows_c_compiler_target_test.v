@@ -1,6 +1,7 @@
 module driver
 
 import os
+import v.cmdexec
 
 fn test_mingw_target_arch_uses_the_compiler_triple() {
 	for triple, expected in {
@@ -51,4 +52,80 @@ fn test_unavailable_mingw_compiler_keeps_the_requested_architecture() {
 	assert !os.exists(missing)
 	assert v3_windows_c_compiler_target_arch(missing, 'amd64', [], []) == 'amd64'
 	assert v3_windows_c_compiler_target_arch(missing, 'arm64', [], []) == 'arm64'
+}
+
+fn windows_clang_prod_options(lto_link V3LtoLink) V3CCompilerFlagOptions {
+	return V3CCompilerFlagOptions{
+		environment_c_flags: ['--target=x86_64-w64-windows-gnu']
+		target_os:           'windows'
+		target_arch:         'amd64'
+		c_compiler:          'clang'
+		is_prod:             true
+		lto_link:            lto_link
+	}
+}
+
+fn test_lto_link_selects_lld_or_drops_lto() {
+	default_plan := v3_c_compiler_flag_plan(windows_clang_prod_options(.default_linker))
+	assert '-flto' in default_plan.before_inputs
+	assert !default_plan.before_inputs.any(it.starts_with('-fuse-ld='))
+	lld_plan := v3_c_compiler_flag_plan(windows_clang_prod_options(.lld))
+	assert '-flto' in lld_plan.before_inputs
+	assert '-fuse-ld=lld' in lld_plan.before_inputs
+	no_lto_plan := v3_c_compiler_flag_plan(windows_clang_prod_options(.without_lto))
+	assert '-flto' !in no_lto_plan.before_inputs
+	assert '-O3' in no_lto_plan.before_inputs
+	assert '-fuse-ld=lld' !in no_lto_plan.before_inputs
+	// A build that links no bitcode needs no linker for it.
+	object_plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		...windows_clang_prod_options(.lld)
+		is_o: true
+	})
+	assert '-flto' !in object_plan.before_inputs
+	assert '-fuse-ld=lld' !in object_plan.before_inputs
+}
+
+fn test_clang_rejects_lto_linker_reads_the_dry_run() {
+	assert v3_clang_rejects_lto_linker(os.Result{
+		exit_code: 1
+		output:    "clang: error: 'x86_64-w64-windows-gnu': unable to pass LLVM bit-code files to linker\n"
+	})
+	assert !v3_clang_rejects_lto_linker(os.Result{
+		exit_code: 1
+		output:    "clang: error: invalid linker name in argument '-fuse-ld=lld'\n"
+	})
+	assert !v3_clang_rejects_lto_linker(os.Result{
+		exit_code: 0
+		output:    ' "/usr/bin/ld.lld" "-m" "i386pep"\n'
+	})
+}
+
+fn test_windows_clang_lto_link_probes_the_mingw_toolchain() {
+	clang := os.find_abs_path_of_executable('clang') or {
+		eprintln('skipping: no clang on PATH')
+		return
+	}
+	dir := os.join_path(os.vtmp_dir(), 'v3_windows_clang_lto_link_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	// llvm-mingw and MSYS2 clang64 can already use lld by default.
+	options := windows_clang_prod_options(.default_linker)
+	probe := cmdexec.run_with_timeout(clang, ['--target=x86_64-w64-windows-gnu', '-flto', '-###',
+		'-x', 'c', '-'], 10000)
+	link := v3_windows_clang_lto_link(clang, options, dir)
+	if v3_clang_rejects_lto_linker(probe) {
+		assert link in [.lld, .without_lto]
+	} else {
+		assert link == .default_linker
+	}
+	assert !os.exists(os.join_path_single(dir, 'v_lto_probe.c'))
+	// A build that picks lld itself keeps its command: either clang links the bitcode, or
+	// it reports the missing lld as the user's own choice.
+	lld_options := V3CCompilerFlagOptions{
+		...options
+		environment_c_flags: ['--target=x86_64-w64-windows-gnu', '-fuse-ld=lld']
+	}
+	assert v3_windows_clang_lto_link(clang, lld_options, dir) == .default_linker
 }

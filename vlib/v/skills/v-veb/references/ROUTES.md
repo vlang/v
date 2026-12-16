@@ -123,6 +123,9 @@ pub fn (app &App) index(mut ctx Context) veb.Result {
 }
 ```
 
+Inside a template interpolation, a brace in a rune literal belongs to the literal.
+For example, `` ${'abc'.contains_u8(`{`)} `` renders `false`.
+
 Live reload is enabled by compiling with `-d veb_livereload` (for example
 `v watch -d veb_livereload run .`). It applies to every HTML response that ends
 with `</html>`, from `$veb.html()` and `ctx.html()` alike.
@@ -170,8 +173,7 @@ pub fn (mut app App) show(mut ctx Context, id string) veb.Result {
 
 ## Before_request
 
-For something that must run on every request, a `before_request` method on
-`Context` is the hook:
+Use `before_request` on the context for setup on each routed request.
 
 ```v ignore
 struct Context {
@@ -185,7 +187,7 @@ pub fn (ctx &Context) before_request() {
 }
 ```
 
-Keep it cheap. It runs on every request, and anything slow there is a slow server.
+Keep setup cheap. See [request cleanup](MIDDLEWARE.md#request-cleanup) for the matching hook.
 Middleware is usually the better home for anything non-trivial.
 
 ## Validation

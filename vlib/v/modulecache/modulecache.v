@@ -699,6 +699,9 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 		hash = hash_bytes(hash, digest.bytes())
 		hash = hash_bytes(hash, [u8(0xff)])
 		declared_modules << facts.declared_module
+		if facts.uses_spec_contracts {
+			cacheable = false
+		}
 		if facts.uses_build_pseudo {
 			uses_build_pseudo = true
 		}
@@ -815,6 +818,7 @@ struct SourceFileFacts {
 	uses_version_pseudo bool
 	uses_vmod_hash      bool
 	uses_vmod_root      bool
+	uses_spec_contracts bool
 	env_names           []string
 	pkgconfig_names     []string
 }
@@ -831,16 +835,17 @@ fn source_file_facts(path string) ?SourceFileFacts {
 
 // source_file_facts_kind names the facts in the memo of file hashes; it changes
 // with their encoding (encode_source_fact_names).
-const source_file_facts_kind = 'facts3'
+const source_file_facts_kind = 'facts4'
 
 fn source_file_facts_uncached(path string) string {
 	source := os.read_file(path) or { return '' }
-	mut flags := []u8{cap: 4}
+	mut flags := []u8{cap: 5}
 	for used in [
 		source_uses_pseudo(source, ['@BUILD_TIMESTAMP', '@BUILD_DATE', '@BUILD_TIME']),
 		source_uses_pseudo(source, ['@VHASH', '@VCURRENTHASH']),
 		source_uses_pseudo(source, ['@VMODHASH']),
 		source_uses_pseudo(source, ['@VMODROOT', '@VMOD_FILE', '@VROOT']),
+		source_contains_spec_contracts(source),
 	] {
 		flags << if used { u8(`1`) } else { u8(`0`) }
 	}
@@ -880,7 +885,7 @@ fn decode_source_fact_names(encoded string) ?[]string {
 
 fn decode_source_file_facts(encoded string) ?SourceFileFacts {
 	parts := encoded.split('|')
-	if parts.len != 4 || parts[0].len != 5 || parts[0][0] != `f` {
+	if parts.len != 4 || parts[0].len != 6 || parts[0][0] != `f` {
 		return none
 	}
 	flags := parts[0][1..]
@@ -891,6 +896,7 @@ fn decode_source_file_facts(encoded string) ?SourceFileFacts {
 		uses_version_pseudo: flags[1] == `1`
 		uses_vmod_hash:      flags[2] == `1`
 		uses_vmod_root:      flags[3] == `1`
+		uses_spec_contracts: flags[4] == `1`
 		env_names:           decode_source_fact_names(parts[1])?
 		pkgconfig_names:     decode_source_fact_names(parts[2])?
 	}
@@ -3202,10 +3208,14 @@ fn hash_text(value string) string {
 	return hash_string(u64(1469598103934665603), value).hex()
 }
 
+// hash_bytes continues the hash `initial` over `bytes`, as hash_string does over
+// the bytes of a string. It indexes the array as that one indexes the string:
+// `for c in bytes` calls array_get for each byte, also with direct_array_access.
+@[direct_array_access]
 fn hash_bytes(initial u64, bytes []u8) u64 {
 	mut hash := initial
-	for c in bytes {
-		hash = (hash ^ u64(c)) * u64(1099511628211)
+	for i in 0 .. bytes.len {
+		hash = (hash ^ u64(bytes[i])) * u64(1099511628211)
 	}
 	return hash
 }
@@ -3620,6 +3630,225 @@ pub fn prune_unreferenced_static_string_definitions(prefix string) string {
 		out.writeln(unit.text)
 	}
 	return out.str()
+}
+
+// StaticStringDefinitionSpan is one generated literal definition of an indexed
+// C text.
+struct StaticStringDefinitionSpan {
+	symbol     string
+	first_line int
+	end_line   int // just past the last line of the definition
+	references int // how often the indexed text names the symbol, the definition included
+}
+
+// StaticStringIndex is what prune_unreferenced_static_string_definitions reads
+// of a C text, taken down once. A build compiles each cached module with the
+// declarations of the whole program, so that text is the same for every module
+// while the code that follows it is not.
+pub struct StaticStringIndex {
+	source string
+	// False for a text that the index can not answer for: every query is `none`.
+	usable bool
+	// The offset that each line of `source` starts at, and `source.len` last.
+	line_starts []int
+	// For each line: -1, or the entry of `line_symbols` for the generated literals
+	// that a line outside a definition names.
+	line_symbol_index []int
+	line_symbols      [][]string
+	// For each line: 0 outside a definition, 1 inside one, 2 for the last line of
+	// a definition whose initializer does not end there.
+	line_kinds  []u8
+	definitions []StaticStringDefinitionSpan
+	references  map[string]int
+}
+
+// new_static_string_index indexes the generated literal definitions and
+// references of `source` for StaticStringIndex.prune_unreferenced.
+pub fn new_static_string_index(source string) &StaticStringIndex {
+	// Offsets stand for lines only in a text that writing its lines back, each
+	// with a newline, leaves as it is: one with no `\r`, and (see below) with a
+	// newline after its last line.
+	if source.contains_u8(`\r`) {
+		return &StaticStringIndex{
+			source: source
+		}
+	}
+	units := c_source_units(source)
+	mut line_starts := []int{cap: units.len + 1}
+	mut line_symbol_index := []int{cap: units.len}
+	mut line_symbols := [][]string{}
+	mut line_kinds := []u8{cap: units.len}
+	mut definitions := []StaticStringDefinitionSpan{}
+	mut references := map[string]int{}
+	mut offset := 0
+	for unit in units {
+		symbols := generated_string_symbols(unit.text)
+		for symbol in symbols {
+			references[symbol]++
+		}
+		first_line := line_symbol_index.len
+		line_starts << offset
+		for i in 0 .. unit.text.len {
+			if unit.text[i] == `\n` {
+				line_starts << offset + i + 1
+			}
+		}
+		offset += unit.text.len + 1
+		unit_lines := line_starts.len - first_line
+		if unit.symbol == '' {
+			if symbols.len > 0 {
+				line_symbol_index << line_symbols.len
+				line_symbols << symbols
+			} else {
+				line_symbol_index << -1
+			}
+			line_kinds << 0
+			continue
+		}
+		for _ in 0 .. unit_lines {
+			line_symbol_index << -1
+			line_kinds << 1
+		}
+		if !unit.text.trim_space().ends_with(';') {
+			line_kinds[line_kinds.len - 1] = 2
+		}
+		definitions << StaticStringDefinitionSpan{
+			symbol:     unit.symbol
+			first_line: first_line
+			end_line:   first_line + unit_lines
+		}
+	}
+	line_starts << offset
+	// The lines add up to the text when its last one ends with a newline. A
+	// definition that the text does not end could go on in what follows it.
+	if offset != source.len || (line_kinds.len > 0 && line_kinds[line_kinds.len - 1] == 2) {
+		return &StaticStringIndex{
+			source: source
+		}
+	}
+	for i, definition in definitions {
+		definitions[i] = StaticStringDefinitionSpan{
+			...definition
+			references: references[definition.symbol]
+		}
+	}
+	return &StaticStringIndex{
+		source:            source
+		usable:            true
+		line_starts:       line_starts
+		line_symbol_index: line_symbol_index
+		line_symbols:      line_symbols
+		line_kinds:        line_kinds
+		definitions:       definitions
+		references:        references
+	}
+}
+
+// prune_unreferenced returns what prune_unreferenced_static_string_definitions
+// returns for `prefix`, the indexed text without its lines `dropped_lines`, and
+// `body`, in that order. `dropped_lines` are line numbers of the indexed text,
+// from 0 and ascending. The result is `none` when the index can not tell: the
+// caller then prunes the joined text.
+@[direct_array_access]
+pub fn (x &StaticStringIndex) prune_unreferenced(prefix string, dropped_lines []int, body string) ?string {
+	if !x.usable || (prefix.len > 0 && prefix[prefix.len - 1] != `\n`) {
+		return none
+	}
+	line_count := x.line_kinds.len
+	// Taking a line out must leave every definition with the lines it had: no
+	// line of a definition goes, and no line that separates an unfinished
+	// definition from what could continue it.
+	mut previous := -2
+	for line in dropped_lines {
+		if line <= previous || line < 0 || line >= line_count || x.line_kinds[line] != 0 {
+			return none
+		}
+		if line > 0 && previous != line - 1 && x.line_kinds[line - 1] == 2 {
+			return none
+		}
+		previous = line
+	}
+	prefix_units := c_source_units(prefix)
+	if prefix_units.len > 0 {
+		last := prefix_units[prefix_units.len - 1]
+		if last.symbol != '' && !last.text.trim_space().ends_with(';') {
+			return none
+		}
+	}
+	body_units := c_source_units(body)
+	// How often the text around the indexed one names a literal, less what the
+	// dropped lines name.
+	mut outside := map[string]int{}
+	for unit in prefix_units {
+		for symbol in generated_string_symbols(unit.text) {
+			outside[symbol]++
+		}
+	}
+	for unit in body_units {
+		for symbol in generated_string_symbols(unit.text) {
+			outside[symbol]++
+		}
+	}
+	mut dropped_references := false
+	for line in dropped_lines {
+		index := x.line_symbol_index[line]
+		if index >= 0 {
+			dropped_references = true
+			for symbol in x.line_symbols[index] {
+				outside[symbol]--
+			}
+		}
+	}
+	mut out := strings.new_builder(prefix.len + x.source.len + body.len)
+	for unit in prefix_units {
+		if unit.symbol != '' && x.references[unit.symbol] + outside[unit.symbol] == 1 {
+			continue
+		}
+		out.writeln(unit.text)
+	}
+	// The kept lines of the indexed text are copied in runs. A dropped line is
+	// in no definition, so the two ascending lists merge into one.
+	mut run_start := 0
+	mut next_dropped := 0
+	for definition in x.definitions {
+		// A definition named twice in the indexed text stays unless a dropped
+		// line named it.
+		if definition.references != 1 && !dropped_references {
+			continue
+		}
+		if definition.references + outside[definition.symbol] != 1 {
+			continue
+		}
+		for next_dropped < dropped_lines.len && dropped_lines[next_dropped] < definition.first_line {
+			x.write_lines(mut out, run_start, dropped_lines[next_dropped])
+			run_start = dropped_lines[next_dropped] + 1
+			next_dropped++
+		}
+		x.write_lines(mut out, run_start, definition.first_line)
+		run_start = definition.end_line
+	}
+	for next_dropped < dropped_lines.len {
+		x.write_lines(mut out, run_start, dropped_lines[next_dropped])
+		run_start = dropped_lines[next_dropped] + 1
+		next_dropped++
+	}
+	x.write_lines(mut out, run_start, line_count)
+	for unit in body_units {
+		if unit.symbol != '' && x.references[unit.symbol] + outside[unit.symbol] == 1 {
+			continue
+		}
+		out.writeln(unit.text)
+	}
+	return out.str()
+}
+
+// write_lines appends the lines `first` up to `end` of the indexed text.
+@[direct_array_access]
+fn (x &StaticStringIndex) write_lines(mut out strings.Builder, first int, end int) {
+	if end > first {
+		// The lines are adjacent bytes of `source`: one copy, no string per line.
+		out.write_string(unsafe { x.source.substr_unsafe(x.line_starts[first], x.line_starts[end]) })
+	}
 }
 
 // static_string_definition_texts returns each generated literal definition of
@@ -9262,4 +9491,26 @@ fn c_string_expr_text(value string) string {
 	if escaped { out.write_string('\\\\') }
 	out.write_u8(`"`)
 	return out.str()
+}
+
+// Conservative lexical detection: false positives merely disable caching.
+// Declaration-only cache headers cannot yet carry inherited contract metadata.
+fn source_contains_spec_contracts(source string) bool {
+	mut offset := 0
+	for offset < source.len {
+		index := source.index_after('spec', offset) or { return false }
+		offset = index + 4
+		if index > 0 && signature_name_char(source[index - 1]) {
+			continue
+		}
+		if offset >= source.len || signature_name_char(source[offset]) {
+			continue
+		}
+		next := skip_signature_space_and_comments(source, offset)
+		if next < source.len && (source[next..].starts_with('fn')
+			|| source[next..].starts_with('interface')) {
+			return true
+		}
+	}
+	return false
 }
