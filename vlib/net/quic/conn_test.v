@@ -12,9 +12,9 @@ const conn_forged_scid = [u8(0x99), 0x99, 0x99, 0x99]
 const conn_server_random = []u8{len: 32, init: 0x22}
 const conn_retry_scid = [u8(0x51), 0x52, 0x53, 0x54]
 const conn_retry_token = [u8(0x70), 0x71, 0x72, 0x73]
-const conn_one_way_message = 'one way'.bytes()
-const conn_client_message = 'hello from client'.bytes()
-const conn_server_message = 'hello from server'.bytes()
+const conn_one_way_message = conn_bytes('one way')
+const conn_client_message = conn_bytes('hello from client')
+const conn_server_message = conn_bytes('hello from server')
 
 // Duplicated locally (rather than referenced from any other _test.v file)
 // deliberately, per this module's own established convention -- each
@@ -2629,7 +2629,7 @@ fn test_acknowledged_and_draining_frames_are_not_resent_in_every_space() {
 		}
 		offset := if space == .initial { c.client_hello.len } else { event_test_finished.len }
 		c.send_frames(space, [&SentFrame{
-			bytes: encode_crypto_frame(u64(offset), 'more'.bytes())!
+			bytes: encode_crypto_frame(u64(offset), conn_bytes('more'))!
 		}], now)!
 		event_test_lose(mut c, space, c.last_sent_pn(space), now)!
 		c.enter_draining(now)
@@ -2792,7 +2792,7 @@ fn test_initial_and_handshake_crypto_retransmission() {
 	// Lose fresh Initial CRYPTO after the ClientHello was acknowledged.
 	// Discarding the keys must cancel the queued retransmission.
 	c.send_frames(.initial, [&SentFrame{
-		bytes: encode_crypto_frame(u64(c.client_hello.len), 'more'.bytes())!
+		bytes: encode_crypto_frame(u64(c.client_hello.len), conn_bytes('more'))!
 	}], 1000)!
 	assert c.sent_frames(.initial).in_flight.len == 1
 	event_test_lose(mut c, .initial, c.last_sent_pn(.initial), 1000)!
@@ -3683,7 +3683,7 @@ fn check_probe_skips_obsolete_stream_frames(mut c QuicConn, now u64) ! {
 	mut ids := [3]u64{}
 	for i, text in texts {
 		id := c.open_stream(true)!
-		c.write_stream(id, text.bytes(), true)!
+		c.write_stream(id, conn_bytes(text), true)!
 		ids[i] = id
 	}
 	c.poll(none, now)!

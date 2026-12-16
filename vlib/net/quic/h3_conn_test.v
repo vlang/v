@@ -127,7 +127,7 @@ fn conn_test_build_fake_encrypted_extensions(server_transport_params QuicTranspo
 	encoded_tp := encode_transport_parameters(server_transport_params)!
 	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
 
-	name_bytes := 'h3'.bytes()
+	name_bytes := h3_test_payload('h3')
 	list_len := 1 + name_bytes.len
 	mut alpn_data := []u8{cap: 2 + list_len}
 	alpn_data << u8(list_len >> 8)
@@ -417,7 +417,7 @@ const h3_test_x_payload = h3_test_payload('x')
 const h3_test_x_frame = encode_data_frame(h3_test_x_payload)!
 
 fn h3_test_payload(text string) []u8 {
-	// These literals live for the entire test. DATA encoding copies them and assertions only read them.
+	// Encoders copy these static literals into their buffers. Assertions only read them.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
@@ -1820,11 +1820,11 @@ fn request_reader_stream() ![]u8 {
 	s << encode_varint(u64(0x21))!
 	s << encode_varint(u64(5))!
 	s << [u8(9), 9, 9, 9, 9]
-	s << encode_data_frame('abc'.bytes())!
+	s << encode_data_frame(h3_test_payload('abc'))!
 	s << [u8(0xc0), 0, 0, 0, 0, 0, 0x12, 0x34] // type 0x1234 as an 8-byte varint
 	s << encode_varint(u64(0))!
 	s << encode_data_frame([]u8{})!
-	s << encode_data_frame('de'.bytes())!
+	s << encode_data_frame(h3_test_payload('de'))!
 	return s
 }
 
@@ -1865,7 +1865,7 @@ fn read_request_stream(stream []u8, step int) !(int, int, []u8, int) {
 
 fn test_h3_request_stream_reader_gives_the_same_frames_for_every_split() {
 	stream := request_reader_stream()!
-	expected := 'abcde'.bytes()
+	expected := h3_test_payload('abcde')
 	for step in [stream.len, 1, 2, 3, 7] {
 		headers, starts, data, most := read_request_stream(stream, step)!
 		assert headers == 1, 'step ${step}'
