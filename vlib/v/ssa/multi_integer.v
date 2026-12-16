@@ -193,8 +193,9 @@ fn (mut b Builder) multi_shift_count(value ValueID) ValueID {
 		} else {
 			int(b.m.type_store.types[typ].integer_bits)
 		}
-		return b.emit_runtime_call('v3_multi_count', b.i64_type, [b.multi_copy(value),
-			b.multi_int(width)])
+		count := b.emit_runtime_call('v3_multi_count', b.resolve_type(flat.source_type_int),
+			[b.multi_copy(value), b.multi_int(width)])
+		return b.coerce_int_value(count, b.i64_type)
 	}
 	return b.coerce_int_value(value, b.i64_type)
 }
@@ -222,7 +223,8 @@ fn (mut b Builder) multi_operation(op flat.Op, left ValueID, right ValueID, typ 
 	}
 	rhs := b.multi_copy(b.multi_convert(right, typ, false))
 	if op in [.eq, .ne, .lt, .le, .gt, .ge] {
-		cmp := b.emit_runtime_call('v3_multi_compare', b.i64_type, [a, rhs, bits, signed])
+		native_int := b.resolve_type(flat.source_type_int)
+		cmp := b.emit_runtime_call('v3_multi_compare', native_int, [a, rhs, bits, signed])
 		code := match op {
 			.eq { OpCode.eq }
 			.ne { OpCode.ne }
@@ -231,7 +233,7 @@ fn (mut b Builder) multi_operation(op flat.Op, left ValueID, right ValueID, typ 
 			.gt { OpCode.gt }
 			else { OpCode.ge }
 		}
-		return b.emit2(code, b.i1_type, cmp, b.multi_int(0))
+		return b.emit2(code, b.i1_type, cmp, b.m.get_or_add_const(native_int, '0'))
 	}
 	dst := b.multi_slot(typ)
 	match op {

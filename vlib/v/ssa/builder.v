@@ -119,6 +119,7 @@ mut:
 	map_state_type           TypeID
 	wide_int_type            TypeID
 	has_multi_integers       bool
+	has_packed_arrays        bool
 	fn_types                 map[string]TypeID
 	fn_ids                   map[string]int
 	const_exprs              map[string]flat.NodeId
@@ -464,6 +465,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 	b.global_vars = b.vars.locals.clone()
 	b.register_functions()
 	b.has_multi_integers = 'v3_multi_cast' in b.fn_ids
+	b.has_packed_arrays = 'v3_packed_copy' in b.fn_ids
 	if b.m.target.ptr_size == 8 { b.register_native_initializers() }
 	b.build_functions()
 	if b.m.target.ptr_size == 8 {
@@ -965,6 +967,7 @@ fn (mut b Builder) ssa_type_from_checker_type(typ types.Type) TypeID {
 		return b.array_type
 	}
 	if typ is types.ArrayFixed {
+		if typ.is_packed { return b.m.type_store.packed_array_type(typ.packed_bytes()) }
 		return b.m.type_store.get_array(b.ssa_type_from_checker_type(typ.elem_type), typ.len)
 	}
 	if typ is types.Map {
@@ -10881,6 +10884,12 @@ fn (mut b Builder) build_index_assign(node flat.Node) {
 	for i < node.children_count {
 		lhs_id := b.a.child(&node, i)
 		rhs_id := b.a.child(&node, i + 1)
+		if b.has_packed_arrays {
+			if _ := b.packed_access(b.a.nodes[int(lhs_id)], node.op, rhs_id) {
+				i += 2
+				continue
+			}
+		}
 		addr := b.build_index_lvalue_addr(lhs_id, b.a.nodes[int(lhs_id)], node.op)
 		if node.op == .assign {
 			rhs_val := b.build_expr(rhs_id)
@@ -11052,15 +11061,21 @@ fn (mut b Builder) build_for_in_container_value(container_id flat.NodeId, contai
 
 // build_array_for_in builds array for in data for ssa.
 fn (mut b Builder) build_array_for_in(node flat.Node, key_id flat.NodeId, val_id flat.NodeId, container_id flat.NodeId, body_start int, container_type_id u32, label string) {
-	arr_val := b.build_for_in_container_value(container_id, b.array_type)
-	ptr_array := b.m.type_store.get_ptr(b.array_type)
-	arr_alloca := b.emit0(.alloca, ptr_array)
-	b.emit2(.store, b.void_type, arr_val, arr_alloca)
+	packed := b.packed_array_info(container_id) or { flat.PackedArray{} }
+	arr_alloca := if packed.bits > 0 {
+		b.build_lvalue_addr(container_id)
+	} else {
+		b.multi_copy(b.build_for_in_container_value(container_id, b.array_type))
+	}
 	idx_alloca := b.emit0(.alloca, b.m.type_store.get_ptr(b.i64_type))
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	b.emit2(.store, b.void_type, zero, idx_alloca)
 
-	mut elem_type_name_source_id := b.for_in_array_elem_type_name(container_id, container_type_id)
+	mut elem_type_name_source_id := if packed.bits > 0 {
+		packed.elem
+	} else {
+		b.for_in_array_elem_type_name(container_id, container_type_id)
+	}
 	mut elem_type := b.resolve_type(elem_type_name_source_id)
 	if b.tc != unsafe { nil } {
 		resolved_container := types.unalias_type(b.tc.resolve_type(container_id))
@@ -11117,7 +11132,11 @@ fn (mut b Builder) build_array_for_in(node flat.Node, key_id flat.NodeId, val_id
 
 	b.cur_block = cond_block
 	idx := b.emit1(.load, b.i64_type, idx_alloca)
-	len := b.block_load_array_int_field(cond_block, arr_alloca, 2)
+	len := if packed.bits > 0 {
+		b.multi_int(packed.len)
+	} else {
+		b.block_load_array_int_field(cond_block, arr_alloca, 2)
+	}
 	in_range := b.emit2(.lt, b.i1_type, idx, len)
 	b.emit3(.br, b.void_type, in_range, ValueID(body_block), ValueID(exit_block))
 
@@ -11127,7 +11146,11 @@ fn (mut b Builder) build_array_for_in(node flat.Node, key_id flat.NodeId, val_id
 		b.emit2(.store, b.void_type, body_idx, key_alloca)
 	}
 	if val_alloca > 0 {
-		if elem_type == b.wide_integer_type() {
+		if packed.bits > 0 {
+			bit := b.emit2(.mul, b.i64_type, body_idx, b.multi_int(packed.bits))
+			value := b.packed_read(packed, arr_alloca, bit)
+			b.emit2(.store, b.void_type, value, val_alloca)
+		} else if elem_type == b.wide_integer_type() {
 			elem_ptr := b.build_array_data_index_addr(arr_alloca, body_idx, elem_type)
 			elem_raw := b.emit1(.bitcast, b.m.type_store.get_ptr(b.i8_type), elem_ptr)
 			val_raw := b.emit1(.bitcast, b.m.type_store.get_ptr(b.i8_type), val_alloca)
@@ -12546,6 +12569,10 @@ fn (mut b Builder) build_array_literal(id flat.NodeId, node flat.Node) ValueID {
 }
 
 fn (mut b Builder) build_array_init(node flat.Node) ValueID {
+	if info := flat.packed_array(node.source_value_id()) {
+		typ := b.m.type_store.packed_array_type(info.bytes)
+		return b.emit1(.load, typ, b.packed_zero_slot(typ))
+	}
 	if b.is_fixed_array_type_name(node.source_value_id()) {
 		return b.build_fixed_array_init(node)
 	}
@@ -15278,6 +15305,11 @@ fn (mut b Builder) build_postfix(node flat.Node) ValueID {
 		return b.m.get_or_add_const(b.i64_type, '0')
 	}
 	child_id := b.a.child(&node, 0)
+	if b.has_packed_arrays {
+		if value := b.packed_access(b.a.nodes[int(child_id)], node.op, flat.empty_node) {
+			return value
+		}
+	}
 	addr := b.build_lvalue_addr(child_id)
 	value_type := b.deref_type(addr)
 	if value_type <= 0 {
@@ -15732,6 +15764,14 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	if fn_node.kind == .ident && fn_name.len > 6 && fn_name[0] in [`i`, `u`]
 		&& fn_name[1].is_digit() {
 		if result := b.custom_integer_format(fn_name, node) { return result }
+	}
+	if b.has_packed_arrays && fn_name == '__v3_packed_array_str' && node.children_count == 2 {
+		packed_id := b.a.child(&node, 1)
+		if info := b.packed_array_info(packed_id) {
+			base := b.build_lvalue_addr(packed_id)
+			return b.emit_runtime_call('v3_packed_format', b.str_type, [base, b.multi_int(info.len),
+				b.multi_int(info.bits), b.multi_bool(flat.source_type_name(info.elem)[0] == `i`)])
+		}
 	}
 	if fn_node.kind == .ident && fn_name == '__v3_closure_current_data' {
 		for global_name in ['closure.g_closure', 'g_closure'] {
@@ -17977,6 +18017,7 @@ fn ssa_raw_pointer_depth(type_id u32) int {
 
 fn indexed_elem_type_name(container_type_id u32) u32 {
 	clean := ssa_pointer_base_source_type(container_type_id)
+	if info := flat.packed_array(clean) { return info.elem }
 	shape := flat.source_type_shape(clean)
 	syntax := flat.source_type_syntax(clean)
 	if shape.has(.array_type) { return syntax.raw_base() }
@@ -18260,6 +18301,9 @@ fn (b &Builder) should_pass_ident_addr_for_ptr_param(addr ValueID, param_type Ty
 }
 
 fn (mut b Builder) build_selector(node flat.Node) ValueID {
+	if b.has_packed_arrays && node.value_text() == 'len' && node.children_count > 0 {
+		if info := b.packed_array_info(b.a.child(&node, 0)) { return b.multi_int(info.len) }
+	}
 	if b.target_lowers_atomics() && node.value_text() in ['closed', 'len', 'cap'] {
 		if property := b.build_channel_property(node) {
 			return property
@@ -18697,6 +18741,9 @@ fn (mut b Builder) check_wide_integer_index(node flat.Node) {
 
 fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 	b.check_wide_integer_index(node)
+	if b.has_packed_arrays {
+		if value := b.packed_access(node, .assign, flat.empty_node) { return value }
+	}
 	base_id := b.a.child(&node, 0)
 	if node.children_count >= 2 {
 		if base := b.build_const_i32_array_arg(base_id) {
@@ -19909,6 +19956,7 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 	if typ := b.primitive_type_id(name_id) {
 		return typ
 	}
+	if info := flat.packed_array(name_id) { return b.m.type_store.packed_array_type(info.bytes) }
 	if flat.source_type_shape(name_id).has(.channel_type) {
 		// A channel is a pointer to its sync.Channel, whatever it carries.
 		return b.m.type_store.get_ptr(b.i8_type)

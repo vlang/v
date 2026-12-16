@@ -29,3 +29,30 @@ pub fn packed_element(text string) string {
 	inner := text[8..text.len - 1]
 	return if inner[0] == `[` { inner.all_after(']') } else { inner }
 }
+
+// PackedArray describes a fixed array whose elements share storage bytes.
+pub struct PackedArray {
+pub:
+	elem  u32
+	len   int
+	bits  int
+	bytes int
+}
+
+// packed_array resolves a canonical, parser-validated packed array type.
+pub fn packed_array(id u32) ?PackedArray {
+	if id == 0 || !source_type_shape(id).has(.builtin_alias) { return none }
+	name := source_type_name(id)
+	if name.len < 14 || name[0] != `$` || name[8] != `[` { return none }
+	elem := packed_element(name)
+	width := int(integer_width(elem))
+	if width == 0 { return none }
+	count := name[9..].all_before(']').int()
+	if count <= 0 || count > 2147483640 / width { return none }
+	return PackedArray{
+		elem:  source_type_id(elem)
+		len:   count
+		bits:  width
+		bytes: (count * width + 7) / 8
+	}
+}

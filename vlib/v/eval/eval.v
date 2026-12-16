@@ -36,6 +36,7 @@ pub type Value = ArrayValue
 	| TupleValue
 	| TypeValue
 	| VoidValue
+	| WideInteger
 	| bool
 	| f64
 	| i64
@@ -46,6 +47,8 @@ mut:
 	storage         &ArrayStorage = &ArrayStorage{}
 	offset          int
 	is_fixed        bool
+	packed_type     u32
+	packed_data     []u8
 	native_data     ReferenceValue
 	has_native_data bool
 	native_len      int
@@ -2555,6 +2558,10 @@ fn (mut e Eval) set_index_value(container Value, index Value, value Value) !Valu
 			if idx < 0 || idx >= arr.array_len() {
 				return error('v.eval: array index out of bounds')
 			}
+			if arr.packed_type != 0 {
+				e.packed_set(mut arr, idx, value)!
+				return arr
+			}
 			if arr.has_native_data {
 				e.reference_write(e.reference_offset(arr.native_data, idx)!,
 					e.adapt_value_to_type_name(value, arr.elem_type_name))!
@@ -3285,6 +3292,7 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 			}
 		}
 		.cast_expr, .as_expr {
+			if result := e.wide_literal(node) { return result }
 			value := e.eval_expr(e.child(node, 0))!
 			return e.comptime_cast(value, node.source_value_id(), e.infer_expr_type_name(e.child(node, 0)))
 		}
@@ -3471,6 +3479,7 @@ fn (mut e Eval) eval_expr_flow(id flat.NodeId) !FlowSignal {
 			})
 		}
 		.cast_expr, .as_expr {
+			if result := e.wide_literal(node) { return value_flow(result) }
 			value_signal := e.eval_expr_flow(e.child(node, 0))!
 			if value_signal.kind != .normal {
 				return value_signal
@@ -5067,8 +5076,8 @@ fn (mut e Eval) eval_array_init(node &flat.Node) !Value {
 
 fn (mut e Eval) eval_array_init_flow(node &flat.Node) !FlowSignal {
 	array_type_name := if node.typ != 0 { node.typ } else { node.source_value_id() }
-	if flat.packed_element(flat.source_type_name(array_type_name)) != '' {
-		return error('v.eval: bit-packed arrays are unsupported')
+	if info := flat.packed_array(array_type_name) {
+		return value_flow(e.new_packed_array(array_type_name, info)!)
 	}
 	is_fixed_array := is_fixed_array_type_name(array_type_name)
 	elem_type_name := if is_fixed_array {
@@ -5167,6 +5176,7 @@ fn (mut e Eval) eval_array_init_values(len int, cap int, has_init bool, init_id 
 }
 
 fn is_fixed_array_type_name(type_name_id u32) bool {
+	if flat.packed_array(type_name_id) != none { return true }
 	shape := flat.source_type_shape(type_name_id)
 	if !shape.has(.bracketed) || shape.has(.array_type) || shape.has(.map_type) {
 		return false
@@ -5212,10 +5222,12 @@ fn fixed_array_len_literal(text string) ?int {
 }
 
 fn fixed_array_len_text(type_name_id u32) string {
+	if info := flat.packed_array(type_name_id) { return info.len.str() }
 	return flat.source_type_name(flat.source_type_syntax(type_name_id).first_bracket_length())
 }
 
 fn fixed_array_elem_type_name(type_name_id u32) u32 {
+	if info := flat.packed_array(type_name_id) { return info.elem }
 	syntax := flat.source_type_syntax(type_name_id)
 	if flat.source_type_shape(type_name_id).has(.leading_bracket) {
 		return if syntax.first_bracket_closed() {
@@ -5432,6 +5444,9 @@ fn (mut e Eval) eval_prefix(node &flat.Node) !Value {
 }
 
 fn (e &Eval) apply_prefix(op flat.Op, value Value) !Value {
+	if value is WideInteger && op in [.minus, .bit_not] {
+		return wide_infix(.minus, Value(if op == .minus { i64(0) } else { i64(-1) }), value)
+	}
 	if e.comptime_mode && op in [.amp, .mul] {
 		return error('vmeta: pointer operations are not available at compile time')
 	}
@@ -6653,6 +6668,9 @@ fn (mut e Eval) call_string_method(receiver string, method_name string, args []V
 }
 
 fn (mut e Eval) call_array_method(receiver ArrayValue, method_name string, args []Value) !Value {
+	if method_name == 'str' && receiver.packed_type != 0 {
+		return Value(e.display_string(receiver)!)
+	}
 	if method_name == 'clone' { return e.array_clone(receiver) }
 	values := e.array_values(receiver)!
 	match method_name {
@@ -6744,6 +6762,7 @@ fn (mut e Eval) call_map_method(receiver MapValue, method_name string, args []Va
 }
 
 fn (mut e Eval) apply_infix(op flat.Op, left Value, right Value) !Value {
+	if left is WideInteger || right is WideInteger { return wide_infix(op, left, right) }
 	if left is ReferenceValue && right is ReferenceValue {
 		if op == .minus { return Value(e.reference_difference(left, right)!) }
 		if op in [.lt, .le, .gt, .ge] {
@@ -7208,6 +7227,7 @@ fn (mut e Eval) zero_value_for_type_name_in_module(type_name_id u32, module_name
 	if _ := e.generic_struct_info(name, module_name) {
 		return e.zero_struct_value(e.qualify_nested_type_name(module_name, name), []string{})!
 	}
+	if info := flat.packed_array(name) { return e.new_packed_array(name, info)! }
 	if is_fixed_array_type_name(name) {
 		elem_type := e.qualify_nested_type_name(module_name, fixed_array_elem_type_name(name))
 		len := e.fixed_array_len_in_module(name, module_name) or { 0 }
@@ -7253,6 +7273,7 @@ fn (mut e Eval) zero_value_for_type_name_in_module(type_name_id u32, module_name
 fn (e &Eval) qualify_nested_type_name(module_name string, type_name_id u32) u32 {
 	name := eval_trimmed_source_type_id(e.comptime_bound_type(type_name_id))
 	if name == 0 { return 0 }
+	if flat.packed_array(name) != none { return name }
 	if e.sizeof_type_bindings.len > 0 && name in e.sizeof_type_bindings {
 		return name
 	}
@@ -7472,6 +7493,9 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 		&& value.type_name in [flat.source_type_id('array'), flat.source_type_id('builtin.array')] {
 		return e.array_from_header(value, type_name_id) or { return value }
 	}
+	if value is ArrayValue && value.packed_type != 0 && type_name_id == value.packed_type {
+		return ArrayValue{ ...value, packed_data: value.packed_data.clone() }
+	}
 	if is_fixed_array_type_name(type_name_id) && value is ArrayValue {
 		return ArrayValue{
 			elem_type_name: value.elem_type_name
@@ -7588,7 +7612,7 @@ fn (e &Eval) cast_value_in_module(value Value, type_name_id u32, module_name str
 		return Value(e.comptime_integer_cast(integer, name))
 	}
 	if flat.is_custom_integer_name(flat.source_type_name(name)) {
-		return error('v.eval: unsupported integer width `${flat.source_type_name(name)}`')
+		return wide_value(name, wide_number(source)!)
 	}
 	if name in [flat.source_type_f32, flat.source_type_f64] {
 		float_value := e.value_as_f64(source)!
@@ -7924,6 +7948,7 @@ fn (e &Eval) sizeof_type_layout(raw_name_id u32, module_name string, seen []Type
 		}, align)
 		return TypeLayout{ size: sizeof_aligned_size(1, align) + union_size, align: align }
 	}
+	if info := flat.packed_array(name_id) { return TypeLayout{ size: info.bytes, align: 1 } }
 	if is_fixed_array_type_name(name_id) && !e.sizeof_is_generic_aggregate(name_id, module_name) {
 		if len := e.sizeof_fixed_array_len(fixed_array_len_text(name_id), module_name, []) {
 			if len >= 0 {
@@ -8164,6 +8189,7 @@ fn (e &Eval) value_as_bool(value Value) !bool {
 
 fn (e &Eval) value_as_int(value Value) !i64 {
 	match value {
+		WideInteger { return value.low_word() }
 		i64 {
 			return value
 		}
@@ -8207,6 +8233,7 @@ fn (e &Eval) value_as_f64(value Value) !f64 {
 
 fn (e &Eval) value_string(value Value) string {
 	match value {
+		WideInteger { return value.number.str() }
 		ReferenceValue { return if is_nil_reference(value) { 'nil' } else { '<pointer>' } }
 		bool {
 			return value.str()
@@ -8368,6 +8395,7 @@ fn (e &Eval) enum_value_string(value EnumValue) string {
 
 fn (e &Eval) runtime_type_name(value Value) string {
 	match value {
+		WideInteger { return flat.source_type_name(value.typ) }
 		ReferenceValue { return flat.source_type_name(value.type_name) }
 		bool { return 'bool' }
 		i64 { return 'int' }
@@ -8389,6 +8417,7 @@ fn (e &Eval) runtime_type_name(value Value) string {
 
 fn (e &Eval) runtime_type_id(value Value) u32 {
 	return match value {
+		WideInteger { value.typ }
 		ReferenceValue { value.type_name }
 		bool { flat.source_type_bool }
 		i64 { flat.source_type_int }
@@ -8397,7 +8426,9 @@ fn (e &Eval) runtime_type_id(value Value) u32 {
 		string { flat.source_type_string }
 		VoidValue { flat.source_type_void }
 		ArrayValue {
-			if value.is_fixed {
+			if value.packed_type != 0 {
+				value.packed_type
+			} else if value.is_fixed {
 				flat.source_type_fixed_array(value.array_len(), '', value.elem_type_name, false)
 			} else {
 				flat.source_type_composition_one(.array, value.elem_type_name)

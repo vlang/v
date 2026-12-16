@@ -447,6 +447,7 @@ fn (mut e Eval) comptime_infix(node &flat.Node, left Value, right Value) !Value 
 }
 
 fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, source_type u32) !Value {
+	if left is WideInteger || right is WideInteger { return wide_infix(op, left, right) }
 	// Division and shifts use typed runtime helpers. Other scalar arithmetic
 	// keeps C's integer promotions until a conversion boundary is reached.
 	typ := if op in [.div, .mod, .left_shift, .right_shift, .right_shift_unsigned, .power] {

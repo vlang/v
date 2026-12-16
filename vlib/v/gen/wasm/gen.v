@@ -189,6 +189,14 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 	// SSA supplies its own runtime helpers. AST reachability includes C runtime
 	// implementations that are not dependencies of the selected WASM functions.
 	mut used := map[string]bool{}
+	// Integer operations and packed field copies become runtime calls in SSA,
+	// after the traversal of user function bodies. Keep the private helpers
+	// without adding them to the module's public exports.
+	for name, live in g.used_fns {
+		if live && (name.starts_with('v3_packed_') || name.starts_with('v3_multi_')) {
+			used[name] = true
+		}
+	}
 	mut module_init := map[string]string{}
 	mut main_fn := ''
 	mut source_modules := map[string]string{}
@@ -635,6 +643,9 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
 		types.String {
 			return true
+		}
+		types.ArrayFixed {
+			return typ.is_packed
 		}
 		types.Alias {
 			return wasm_aggregate_param_ok(tc, typ.base_type, depth)
@@ -2951,7 +2962,8 @@ fn prim_wtype(t_ types.Type) ?WType {
 			return if t.size == 32 { WType.f32 } else { WType.f64 }
 		}
 		if t.props.has(.integer) {
-			return if t.size == 64 { WType.i64 } else { WType.i32 }
+			if t.size > 64 { return none }
+			return if t.size > 32 { WType.i64 } else { WType.i32 }
 		}
 		if t.props.has(.boolean) {
 			return WType.i32

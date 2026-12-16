@@ -5865,6 +5865,13 @@ fn emit_v3_js_compat_program(input_file string, output_file string) ! {
 	emitted_global := has_globals
 		&& emit_v3_js_exported_global_aliases(v3_js_compat_source_without_comments(source, input_file), mut output)
 	mut emitted_statement := false
+	has_packed := a.nodes.any(it.kind in [.array_init, .field_decl, .param, .sizeof_expr]
+		&& flat.packed_array(if it.typ != 0 { it.typ } else { it.source_value_id() }) != none)
+	mut packed := JsPackedGen{ a: a }
+	if has_packed {
+		output.writeln(js_packed_runtime)
+		output.writeln(packed.functions_for_file(file))
+	}
 	// The global export fixture only needs the aliases. Its assertions are
 	// evaluated by the full JS backend.
 	if !emitted_global || !statements.all(a.node(it).kind == .assert_stmt) {
@@ -5876,6 +5883,13 @@ fn emit_v3_js_compat_program(input_file string, output_file string) ! {
 			}
 			if stmt.kind == .expr_stmt && stmt.children_count == 1 {
 				if code := v3_js_compat_call(a, a.child_node(stmt, 0), source) {
+					output.writeln(code)
+					emitted_statement = true
+					continue
+				}
+			}
+			if has_packed {
+				if code := packed.statement(stmt) {
 					output.writeln(code)
 					emitted_statement = true
 					continue
@@ -24815,8 +24829,8 @@ fn unsupported_arm64_c_source_error(a &flat.FlatAst) ?string {
 }
 
 fn unsupported_backend_error(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool, backend string) ?string {
-	// Outside wasm the reachable walk checks unsupported operators and integer widths.
-	// Most programs contain neither, so one read of the node array answers without
+	// Outside wasm the reachable walk checks unsupported operators.
+	// Most programs contain none, so one read of the node array answers without
 	// walking every reachable body and collecting the constants they mention.
 	if backend != 'wasm' && !ast_has_backend_rejected_operator(a) {
 		return none
@@ -25142,6 +25156,9 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 		types.String {
 			return true
 		}
+		types.ArrayFixed {
+			return typ.is_packed
+		}
 		types.OptionType {
 			return wasm_struct_field_supported(tc, typ.base_type, depth)
 		}
@@ -25167,11 +25184,6 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 	}
 	visited[idx] = true
 	node := a.nodes[idx]
-	if name := unsupported_integer_width(&node) {
-		if backend == 'wasm' || flat.packed_element(name) != '' {
-			return '${fallback_location}error: the V ${backend} backend does not support `${name}` yet'
-		}
-	}
 	if backend == 'wasm' && node.kind == .call
 		&& (node.flags & flat.node_flag_result_error_message) != 0 {
 		return '${fallback_location}error: the V wasm backend does not support using `!` to panic with a Result error value yet'
@@ -25199,7 +25211,7 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 			// lowering yet, and a silent miscompile would be worse than this
 			// error.
 			if (node.kind == .array_literal || node.kind == .array_init)
-				&& wasm_supported_array_elem(unsupported_type) {
+				&& (wasm_supported_array_elem(unsupported_type) || flat.packed_array(unsupported_type) != none) {
 				unsupported_type = 0
 			}
 			// Struct literals lower too, when every field has a lowering: the
@@ -25285,8 +25297,7 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 fn ast_has_backend_rejected_operator(a &flat.FlatAst) bool {
 	for idx in 0 .. a.nodes.len {
 		node := unsafe { &a.nodes[idx] }
-		if node.op == .power || node.op == .power_assign || node.kind == .defer_result
-			|| unsupported_integer_width(node) != none {
+		if node.op == .power || node.op == .power_assign || node.kind == .defer_result {
 			return true
 		}
 	}

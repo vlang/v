@@ -1817,6 +1817,10 @@ fn fastc_scan_type(mut scan scanner.Scanner, first token.Token, path string, mod
 
 fn fastc_scan_type_bytes(mut scan scanner.Scanner, first token.Token, path string, module_name string, imports map[string]string, declared_types map[u32]bool, allow_short_placeholders bool) !(string, token.Token) {
 	mut tok := first
+	if tok == .dollar {
+		info := fastc_scan_packed_type(mut scan)!
+		return fastc_packed_name(info), scan.scan()
+	}
 	mut optional := false
 	wrapper := if first == .not { '__v_result' } else { 'Option' }
 	if tok in [.question, .not] {
@@ -2103,6 +2107,15 @@ fn fastc_scan_type_bytes(mut scan scanner.Scanner, first token.Token, path strin
 		base = raw_type
 	} else {
 		base = fastc_primitive_c_type(raw_type) or { '' }
+		if base == '' && flat.is_custom_integer_name(raw_type) && scan.src.contains(r'$packed') {
+			base = if flat.integer_width(raw_type) > 64 {
+				'VfpValue'
+			} else if raw_type[0] == `i` {
+				'i64'
+			} else {
+				'u64'
+			}
+		}
 	}
 	if base == '' {
 		if !fastc_source_type_key_exists(declared_types, type_key) {

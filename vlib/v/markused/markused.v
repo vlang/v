@@ -1013,9 +1013,18 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		enqueue(root, mut used, mut queue)
 	}
 	// Multiword operations become runtime calls after reachability analysis.
-	if 'v3_multi_cast' in fn_decls && needs_native_multiword_helpers(a, tc) {
-		for helper in ['cast', 'compare', 'binary', 'multiply', 'divide', 'shift', 'count', 'format'] {
-			enqueue('v3_multi_' + helper, mut used, mut queue)
+	if 'v3_multi_cast' in fn_decls {
+		multi, packed := integer_runtime_helpers(a, tc)
+		if packed {
+			enqueue('v3_packed_copy', mut used, mut queue)
+			enqueue('v3_packed_offset', mut used, mut queue)
+			enqueue('v3_packed_format', mut used, mut queue)
+		}
+		if multi {
+			for helper in ['cast', 'compare', 'binary', 'multiply', 'divide', 'shift', 'count',
+				'format'] {
+				enqueue('v3_multi_' + helper, mut used, mut queue)
+			}
 		}
 	}
 	// Overflow calls are introduced by C generation after reachability has been
@@ -12197,8 +12206,9 @@ fn markused_c_name(name string) string {
 
 // A literal cast can bypass the type interner. Check the original spelling
 // as well, excluding builtin's own u128 method bodies.
-fn needs_native_multiword_helpers(a &flat.FlatAst, tc &types.TypeChecker) bool {
-	if tc.custom_integer_widths().any(it > 64) { return true }
+fn integer_runtime_helpers(a &flat.FlatAst, tc &types.TypeChecker) (bool, bool) {
+	mut multi := tc.custom_integer_widths().any(it > 64)
+	mut packed := false
 	mut builtin := false
 	for i in 0 .. a.nodes.len {
 		node := &a.nodes[i]
@@ -12211,7 +12221,14 @@ fn needs_native_multiword_helpers(a &flat.FlatAst, tc &types.TypeChecker) bool {
 		} else {
 			node.typ
 		}
-		if id != 0 && flat.integer_width(flat.source_type_name(id)) > 64 { return true }
+		if !multi && id != 0 && flat.integer_width(flat.source_type_name(id)) > 64 { multi = true }
+		if !packed && node.kind in [.array_init, .field_decl, .param, .type_decl, .fn_decl] {
+			if info := flat.packed_array(if id != 0 { id } else { node.source_value_id() }) {
+				packed = true
+				multi = multi || info.bits > 64
+			}
+		}
+		if packed && multi { break }
 	}
-	return false
+	return multi, packed
 }

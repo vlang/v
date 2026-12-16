@@ -1,7 +1,9 @@
-// Native SSA passes private, little-endian copies of each operand and an
+// Native and WebAssembly SSA pass private, little-endian copies of each operand and an
 // equally sized result slot. No operand aliases the user's storage. The top
 // byte is always masked, including after signed operations.
 module builtin
+
+import strings
 
 @[inline]
 fn v3_multi_get(data &u8, index int) int {
@@ -188,4 +190,46 @@ fn v3_multi_count(src &u8, bits int) int {
 		if v3_multi_get(src, i) != 0 { return 65535 }
 	}
 	return v3_multi_get(src, 0) | (v3_multi_get(src, 1) << 8)
+}
+
+// Copy a field between disjoint spans. A fragment ends at the next byte
+// boundary in either span, including the last partial byte of the array.
+fn v3_packed_copy(dst &u8, dst_bit int, src &u8, src_bit int, bits int) {
+	mut pos := 0
+	for pos < bits {
+		d := dst_bit + pos
+		s := src_bit + pos
+		mut count := 8 - (d & 7)
+		if count > 8 - (s & 7) { count = 8 - (s & 7) }
+		if count > bits - pos { count = bits - pos }
+		mask := ((1 << count) - 1) << (d & 7)
+		value := (v3_multi_get(src, s / 8) >> (s & 7)) << (d & 7)
+		old := v3_multi_get(dst, d / 8)
+		v3_multi_put(dst, d / 8, (old & ~mask) | (value & mask))
+		pos += count
+	}
+}
+
+// Some SSA targets do not register the general array bounds panic stub.
+// Validate the original index before multiplying it by the element width.
+fn v3_packed_offset(index i64, length int, bits int) i64 {
+	$if !no_bounds_checking ? {
+		if index < 0 || index >= i64(length) {
+			panic('fixed array index out of range')
+		}
+	}
+	return index * bits
+}
+
+fn v3_packed_format(src &u8, length int, bits int, signed bool) string {
+	mut out := strings.new_builder(32)
+	mut value := []u8{len: (bits + 7) / 8}
+	out.write_string('[')
+	for i in 0 .. length {
+		if i != 0 { out.write_string(', ') }
+		v3_packed_copy(value.data, 0, src, i * bits, bits)
+		out.write_string(v3_multi_format(value.data, bits, signed, 10))
+	}
+	out.write_string(']')
+	return out.str()
 }

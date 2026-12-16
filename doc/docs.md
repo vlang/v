@@ -1017,12 +1017,15 @@ Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
 
 The C, native AMD64 and native ARM64 backends support the full range of integer widths.
 On both native targets, `u65` uses nine bytes and `u257` uses 33 bytes. Arithmetic on
-multiword integers uses temporary storage on the stack. Bit-packed fixed arrays require
-the C backend. WebAssembly and the evaluator support custom scalar widths up to 64 bits.
-WebAssembly supports dynamic arrays of these integers. Its existing restriction on fixed
-arrays still applies.
-The JavaScript compatibility generator accepts self-contained custom integer expressions
-in `println` using JavaScript `BigInt`. Fastc does not support custom integers.
+multiword integers uses temporary storage on the stack.
+
+`$packed` fixed arrays support indexing, updates and iteration on C, native AMD64,
+native ARM64, WebAssembly, the evaluator, JavaScript and FastC. The byte layout is the
+same on each backend, including for elements wider than 64 bits. WebAssembly's restrictions
+on ordinary fixed arrays still apply. The JavaScript compatibility generator uses
+`Uint8Array` storage and `BigInt` arithmetic. FastC generates byte arrays and uses
+temporary words for arithmetic. Both support packed arrays within their existing subsets
+of V.
 
 ### 128-bit integers
 

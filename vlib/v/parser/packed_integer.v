@@ -33,8 +33,12 @@ fn (mut p Parser) packed_integer_type() string {
 		return 'u8'
 	}
 	inner := if array { '[${count}]${name}' } else { name }
-	// The standard widths already occupy an integral number of bytes.
-	if !p.prefs.is_fmt && (!array || !flat.is_custom_integer_name(name)) { return inner }
+	// Standard widths can use ordinary fixed arrays wherever those have a
+	// lowering. JS and WASM need the packed marker even for whole bytes.
+	if !p.prefs.is_fmt && (!array || (!flat.is_custom_integer_name(name)
+		&& p.prefs.backend !in ['js', 'wasm'])) {
+		return inner
+	}
 	return '\$packed(${inner})'
 }
 
