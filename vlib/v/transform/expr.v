@@ -234,7 +234,13 @@ fn (mut t Transformer) transform_infix_array_ops(_id NodeId, node Node) ?NodeId 
 	}
 	lhs_is_array_ptr := t.equality_type_is_array_pointer(effective_lhs_raw_type)
 	rhs_is_array_ptr := t.equality_type_is_array_pointer(effective_rhs_raw_type)
-	if lhs_is_array_ptr && rhs_is_array_ptr { return none }
+	// A mutable array parameter can carry an ABI pointer even though its
+	// checked type is the array value. Only source pointers compare addresses.
+	if lhs_is_array_ptr && rhs_is_array_ptr
+		&& !is_array_type(t.normalize_type_alias(checker_lhs_type))
+		&& !is_array_type(t.normalize_type_alias(checker_rhs_type)) {
+		return none
+	}
 	if _ := t.operator_alias_type_for_operand(lhs_id, node.op) { return none }
 	mut lhs_type := t.membership_container_type(effective_lhs_raw_type)
 	mut rhs_type := t.membership_container_type(effective_rhs_raw_type)
