@@ -3425,12 +3425,13 @@ For these more rare cases, you can use: `defer(fn) {}` instead of just `defer {}
 
 #### Recovering from panics
 
-In a program that calls `recover()`, a panic runs the pending `defer` blocks of
-every function on the stack, newest first. Calling `recover()` directly in one
-of these blocks stops the panic, and returns its message. The function that
-deferred the block then runs its other deferred blocks, and returns normally,
-with the zero value of its result type. `recover()` itself works like `recover`
-in Go.
+On supported C backend targets (the default), in a program that calls
+`recover()`, a panic runs the pending `defer` blocks of every function on the
+stack, newest first. Calling `recover()` directly in one of these blocks stops
+the panic, and returns its message. The function that deferred the block then
+runs its other deferred blocks, and returns normally, with the zero value of its
+result type. This is how `recover` works in Go, except that Go runs the deferred
+calls of every panic.
 
 ```v
 fn parse_age(s string) int {
@@ -3456,13 +3457,18 @@ fn main() {
 directly in a deferred block that runs because of the panic (for example, in a
 function that such a block calls). A block can also run cleanup code without
 calling `recover()` itself: the panic then goes on to the callers, and if
-nothing recovers it, the program prints the message and exits once all deferred
-blocks ran. Runtime errors that panic, like an array index out of range, can be
-recovered as well. Signals, like a segmentation fault, cannot.
+nothing recovers it, the program prints the message and exits once all pending
+deferred blocks ran. Runtime errors that panic, like an array index out of range,
+can be recovered as well. Signals, like a segmentation fault, cannot.
 
-Any call to `recover()` that `main` can reach counts, even one in a branch that
-is never taken. With `-no-skip-unused`, such a call in a function that nothing calls
-counts too. In a program without one, a panic runs no deferred blocks: the
+A call to `recover()`, or a use of `recover` as a function value, counts if the
+function that holds it is used, that is, called by the program or marked
+`@[markused]`, even if the call itself never runs, like one in a branch that is
+never taken. One in a function that nothing calls does not count, except with
+`-no-skip-unused`, which keeps every function. With the module cache, which is
+on by default where it is supported, a call in a function of an imported module
+can count even when nothing calls that function (`-nocache` turns the cache
+off). In a program where none counts, a panic runs no deferred blocks: the
 program prints the message and exits.
 
 ### Goto
