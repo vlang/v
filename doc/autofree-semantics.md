@@ -53,6 +53,12 @@ at the end of the owning value's lexical scope, on every exit path.
   Reassigning an existing local copies a hit into independent storage.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
+When an array or map read would move a value out and clear its slot, `-autofree`
+can reject the read if the element or a nested struct defines `free()` without
+`clone()`. Implement `clone()` on the named type to allow independent copies.
+Structs with an integer, pointer or function field may hold a resource handle
+and retain their move semantics. A borrowed read leaves the slot intact.
+
 ## Borrows and last use
 
 A borrow ends at its **last use**, not necessarily at scope end. When a borrower
