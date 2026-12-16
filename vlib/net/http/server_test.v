@@ -370,8 +370,9 @@ fn test_server_normalizes_invalid_handler_response() {
 	response := read_http_response(mut conn)!
 	lines := response.split('\r\n')
 	assert lines[0] == 'HTTP/1.1 200 OK'
-	assert response.to_lower().contains('content-type: text/plain')
-	assert response.to_lower().contains('content-length: 0')
+	lower_response := response.to_lower_ascii()
+	assert lower_response.contains('content-type: text/plain')
+	assert lower_response.contains('content-length: 0')
 
 	server.close()
 	t.wait()
@@ -532,7 +533,7 @@ fn test_server_keep_alive() {
 	mut resp1 := read_http_response(mut conn)!
 	log.info('Response 1: ${resp1}')
 	assert resp1.contains('request #1')
-	assert resp1.to_lower().contains('connection: keep-alive')
+	assert resp1.to_lower_ascii().contains('connection: keep-alive')
 
 	// Send second request on the same connection
 	request2 := 'GET /test2 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
@@ -540,7 +541,7 @@ fn test_server_keep_alive() {
 	mut resp2 := read_http_response(mut conn)!
 	log.info('Response 2: ${resp2}')
 	assert resp2.contains('request #2')
-	assert resp2.to_lower().contains('connection: keep-alive')
+	assert resp2.to_lower_ascii().contains('connection: keep-alive')
 
 	// Send third request with Connection: close to end the connection
 	request3 := 'GET /test3 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
@@ -548,7 +549,7 @@ fn test_server_keep_alive() {
 	mut resp3 := read_http_response(mut conn)!
 	log.info('Response 3: ${resp3}')
 	assert resp3.contains('request #3')
-	assert resp3.to_lower().contains('connection: close')
+	assert resp3.to_lower_ascii().contains('connection: close')
 
 	server.close()
 	t.wait()
@@ -587,7 +588,7 @@ fn test_server_keep_alive_many_requests() {
 		resp := read_http_response(mut conn)!
 		assert resp.contains('request #${i + 1}')
 		assert resp.contains(path)
-		assert resp.to_lower().contains('connection: keep-alive')
+		assert resp.to_lower_ascii().contains('connection: keep-alive')
 	}
 
 	request_done := 'GET /done HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
@@ -595,7 +596,7 @@ fn test_server_keep_alive_many_requests() {
 	resp_done := read_http_response(mut conn)!
 	assert resp_done.contains('request #${total_requests + 1}')
 	assert resp_done.contains('/done')
-	assert resp_done.to_lower().contains('connection: close')
+	assert resp_done.to_lower_ascii().contains('connection: close')
 
 	server.close()
 	t.wait()
@@ -634,7 +635,7 @@ fn test_server_max_keep_alive_requests() {
 	mut resp1 := read_http_response(mut conn)!
 	log.info('Response 1: ${resp1}')
 	assert resp1.contains('request #1')
-	assert resp1.to_lower().contains('connection: keep-alive')
+	assert resp1.to_lower_ascii().contains('connection: keep-alive')
 
 	// Send second request
 	request2 := 'GET /test2 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
@@ -642,7 +643,7 @@ fn test_server_max_keep_alive_requests() {
 	mut resp2 := read_http_response(mut conn)!
 	log.info('Response 2: ${resp2}')
 	assert resp2.contains('request #2')
-	assert resp2.to_lower().contains('connection: keep-alive')
+	assert resp2.to_lower_ascii().contains('connection: keep-alive')
 
 	// Send third request - should get Connection: close since max is reached
 	request3 := 'GET /test3 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
@@ -650,7 +651,7 @@ fn test_server_max_keep_alive_requests() {
 	mut resp3 := read_http_response(mut conn)!
 	log.info('Response 3: ${resp3}')
 	assert resp3.contains('request #3')
-	assert resp3.to_lower().contains('connection: close'), 'Expected connection: close after max requests reached'
+	assert resp3.to_lower_ascii().contains('connection: close'), 'Expected connection: close after max requests reached'
 
 	server.close()
 	t.wait()
@@ -711,8 +712,9 @@ fn test_server_rejects_oversized_http1_body_before_handler() {
 	oversized_conn.write_string('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\n')!
 	oversized_response := read_http_response(mut oversized_conn)!
 	assert oversized_response.starts_with('HTTP/1.1 413 Request Entity Too Large\r\n')
-	assert oversized_response.to_lower().contains('content-length: 0\r\n')
-	assert oversized_response.to_lower().contains('connection: close\r\n')
+	lower_response := oversized_response.to_lower_ascii()
+	assert lower_response.contains('content-length: 0\r\n')
+	assert lower_response.contains('connection: close\r\n')
 	mut extra := []u8{len: 1}
 	if n := oversized_conn.read(mut extra) {
 		assert n == 0, 'server kept an oversized request connection open'
