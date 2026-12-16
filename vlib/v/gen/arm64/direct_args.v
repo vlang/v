@@ -26,21 +26,38 @@ fn (g &Gen) descriptor_words(typ ssa.TypeID) int {
 	return 0
 }
 
-fn (g &Gen) descriptor_arg(f &ssa.Function) DescriptorArg {
+// At least three registers per descriptor leaves room for at most two in x0-x7.
+struct DescriptorPlan {
+mut:
+	args  [2]DescriptorArg
+	count int
+}
+
+fn (plan &DescriptorPlan) for_param(index int) DescriptorArg {
+	for i in 0 .. plan.count {
+		if plan.args[i].index == index { return plan.args[i] }
+	}
+	return DescriptorArg{}
+}
+
+fn (g &Gen) descriptor_plan(f &ssa.Function) DescriptorPlan {
 	n := f.params.len
 	if !g.descriptor_args || n == 0 || n > 6 || g.freestanding || f.is_c_extern || f.is_prototype
 		|| f.is_variadic || f.blocks.len == 0 || f.name == 'main' || f.name in g.m.export_aliases {
-		return DescriptorArg{}
+		return DescriptorPlan{}
 	}
-	mut arg := DescriptorArg{}
+	mut plan := DescriptorPlan{}
+	mut extra := n
 	for i, id in f.params {
 		typ := g.m.values[id].typ
 		if g.regalloc_scalar(id) && !g.is_float_type(typ) { continue }
 		words := g.descriptor_words(typ)
-		if arg.words != 0 || words == 0 || n + words - 1 > 8 { return DescriptorArg{} }
-		arg = DescriptorArg{ index: i, extra: n, words: words }
+		if words == 0 || extra + words - 1 > 8 { return DescriptorPlan{} }
+		plan.args[plan.count] = DescriptorArg{ index: i, extra: extra, words: words }
+		plan.count++
+		extra += words - 1
 	}
-	return arg
+	return plan
 }
 
 fn descriptor_entry(index int) string {
@@ -57,28 +74,30 @@ fn (mut g Gen) unpack_descriptor(base int, arg DescriptorArg) {
 	}
 }
 
-fn (g &Gen) direct_descriptor_arg(call ssa.Instruction) DescriptorArg {
+fn (g &Gen) direct_descriptor_plan(call ssa.Instruction) DescriptorPlan {
 	if !g.descriptor_args || call.op != .call || call.operands.len < 2 || call.operands.len > 7 {
-		return DescriptorArg{}
+		return DescriptorPlan{}
 	}
 	ref := g.m.values[call.operands[0]]
 	if ref.kind != .func_ref || ref.index < 0 || ref.index >= g.m.funcs.len {
-		return DescriptorArg{}
+		return DescriptorPlan{}
 	}
 	f := g.m.funcs[ref.index]
 	if f.name != ref.name || f.params.len + 1 != call.operands.len || f.name in g.m.export_c_names {
-		return DescriptorArg{}
+		return DescriptorPlan{}
 	}
-	arg := g.descriptor_arg(f)
-	if arg.words == 0 { return arg }
+	plan := g.descriptor_plan(f)
+	if plan.count == 0 { return plan }
 	for i, param in f.params {
-		if g.m.values[param].typ != g.m.values[call.operands[i + 1]].typ { return DescriptorArg{} }
+		if g.m.values[param].typ != g.m.values[call.operands[i + 1]].typ { return DescriptorPlan{} }
 	}
-	id := call.operands[arg.index + 1]
-	if g.value_home_reg(id) !in [literal_home, indirect_arg_home] {
-		_ := g.stack_slot(id) or { return DescriptorArg{} }
+	for i in 0 .. plan.count {
+		id := call.operands[plan.args[i].index + 1]
+		if g.value_home_reg(id) !in [literal_home, indirect_arg_home] {
+			_ := g.stack_slot(id) or { return DescriptorPlan{} }
+		}
 	}
-	return arg
+	return plan
 }
 
 fn (mut g Gen) pass_descriptor(id int, arg DescriptorArg) {
