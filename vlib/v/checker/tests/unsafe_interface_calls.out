@@ -1,0 +1,28 @@
+vlib/v/checker/tests/unsafe_interface_calls.vv:18:17: warning: method `Reader.read` must be called from an `unsafe` block
+   16 |
+   17 | fn read_all(reader ReaderAlias, embedded EmbeddedReader, generic GenericReader[int]) {
+   18 |     println(reader.read())
+      |                    ~~~~~~
+   19 |     println(embedded.read())
+   20 |     println(generic.read())
+vlib/v/checker/tests/unsafe_interface_calls.vv:19:19: warning: method `EmbeddedReader.read` must be called from an `unsafe` block
+   17 | fn read_all(reader ReaderAlias, embedded EmbeddedReader, generic GenericReader[int]) {
+   18 |     println(reader.read())
+   19 |     println(embedded.read())
+      |                      ~~~~~~
+   20 |     println(generic.read())
+   21 |     callback := reader.read
+vlib/v/checker/tests/unsafe_interface_calls.vv:20:18: warning: method `GenericReader[int].read` must be called from an `unsafe` block
+   18 |     println(reader.read())
+   19 |     println(embedded.read())
+   20 |     println(generic.read())
+      |                     ~~~~~~
+   21 |     callback := reader.read
+   22 |     println(callback())
+vlib/v/checker/tests/unsafe_interface_calls.vv:21:21: warning: method `Reader.read` must be referenced from an `unsafe` block
+   19 |     println(embedded.read())
+   20 |     println(generic.read())
+   21 |     callback := reader.read
+      |                        ~~~~
+   22 |     println(callback())
+   23 | }

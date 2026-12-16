@@ -79,21 +79,25 @@ fn test_scalar_generate() {
 
 //
 fn test_scalar_set_canonical_bytes() {
-	for i in 0 .. 10 {
-		mut buf := rand.bytes(32) or { panic(err) }
-		mut sc := generate_scalar(1000) or { panic(err) }
+	mut buf := []u8{len: 32}
+	for _ in 0 .. 10 {
+		rand.read(mut buf)
 		buf[buf.len - 1] &= (1 << 4) - 1
-		sc = sc.set_canonical_bytes(buf) or { panic(err) }
+		// The masked input has a smaller high byte than this starting value.
+		mut sc := sc_minus_one
+		decoded := sc.set_canonical_bytes(buf) or { panic(err) }
 
-		assert buf[..] == sc.bytes()
+		assert decoded == sc
+		assert buf == sc.bytes()
 		assert is_reduced(sc)
 	}
 }
 
 fn test_scalar_set_canonical_bytes_round_trip() {
-	for i in 0 .. 10 {
+	for _ in 0 .. 10 {
 		mut sc1 := generate_scalar(2)!
-		mut sc2 := generate_scalar(6)!
+		// Start from a different scalar so each round trip checks the overwrite.
+		mut sc2 := if sc1 == sc_minus_one { sc_one } else { sc_minus_one }
 		sc2.set_canonical_bytes(sc1.bytes()) or { panic(err) }
 
 		assert sc1 == sc2
@@ -141,52 +145,22 @@ fn bigint_from_le_bytes(b []u8) big.Integer {
 	return bg
 }
 
-fn test_scalar_set_bytes_with_clamping() {
+fn test_scalar_set_bytes_with_clamping() ! {
 	// Generated with libsodium.js 1.0.18 crypto_scalarmult_ed25519_base.
-	/*
-	random := "633d368491364dc9cd4c1bf891b1d59460face1644813240a313e61f2c88216e"
-	s, _ := new(Scalar).SetBytesWithClamping(decodeHex(random))
-	p := new(Point).ScalarBaseMult(s)
-	want := "1d87a9026fd0126a5736fe1628c95dd419172b5b618457e041c9c861b2494a94"
-	if got := hex.EncodeToString(p.Bytes()); got != want {
-		t.Errorf("random: got %q, want %q", got, want)
-	}*/
-	random := '633d368491364dc9cd4c1bf891b1d59460face1644813240a313e61f2c88216e'
-	random_bytes := hex.decode(random) or { []u8{} }
-
-	mut s0 := Scalar{}
-	s0.set_bytes_with_clamping(random_bytes) or { Scalar{} }
-
-	mut p0 := Point{}
-	p0.scalar_base_mult(mut s0)
-
-	want0 := '1d87a9026fd0126a5736fe1628c95dd419172b5b618457e041c9c861b2494a94'
-	got0 := hex.encode(p0.bytes())
-
-	assert got0 == want0
-
-	zero := '0000000000000000000000000000000000000000000000000000000000000000'
-	mut s1 := Scalar{}
-	zero_bytes := hex.decode(zero) or { []u8{} }
-	s1.set_bytes_with_clamping(zero_bytes) or { Scalar{} }
-	mut p1 := Point{}
-	p1.scalar_base_mult(mut s1)
-
-	want1 := '693e47972caf527c7883ad1b39822f026f47db2ab0e1919955b8993aa04411d1'
-	got1 := hex.encode(p1.bytes())
-	assert want1 == got1
-
-	one := 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'
-	mut s2 := Scalar{}
-	mut one_bytes := hex.decode(one) or { []u8{} }
-	s2.set_bytes_with_clamping(one_bytes) or { Scalar{} }
-	mut p2 := Point{}
-	p2.scalar_base_mult(mut s2)
-
-	want2 := '12e9a68b73fd5aacdbcaf3e88c46fea6ebedb1aa84eed1842f07f8edab65e3a7'
-	got2 := hex.encode(p2.bytes())
-
-	assert want2 == got2
+	vectors := {
+		'633d368491364dc9cd4c1bf891b1d59460face1644813240a313e61f2c88216e': '1d87a9026fd0126a5736fe1628c95dd419172b5b618457e041c9c861b2494a94'
+		'0000000000000000000000000000000000000000000000000000000000000000': '693e47972caf527c7883ad1b39822f026f47db2ab0e1919955b8993aa04411d1'
+		'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff': '12e9a68b73fd5aacdbcaf3e88c46fea6ebedb1aa84eed1842f07f8edab65e3a7'
+	}
+	// Multiply by the generator directly to avoid rebuilding the fixed-base table per vector.
+	b := new_generator_point()
+	for input, want in vectors {
+		mut s := Scalar{}
+		s.set_bytes_with_clamping(hex.decode(input)!)!
+		mut p := Point{}
+		p.scalar_mult(mut s, b)
+		assert hex.encode(p.bytes()) == want, input
+	}
 }
 
 fn test_scalar_multiply_distributes_over_add() {

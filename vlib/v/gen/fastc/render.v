@@ -1086,9 +1086,8 @@ fn (g &Parser) render_empty_struct_initializer(c_type_source_id u32) string {
 		if field_default == '' {
 			continue
 		}
-		rendered_field := if g.c_global_static_initializer
-			&& fastc_fixed_array_element_type(field.typ) != none {
-			'.${fastc_c_identifier(field.name)}=${fastc_static_fixed_array_initializer(field_default)}'
+		rendered_field := if g.c_global_static_initializer {
+			'.${fastc_c_identifier(field.name)}=${fastc_struct_field_initializer(field.typ, field_default)}'
 		} else {
 			'.${fastc_c_identifier(field.name)}=(${field_default})'
 		}
@@ -2570,8 +2569,10 @@ fn (g &Parser) render_overloaded_binary_expression(tokens []FastcExpressionToken
 		if rendered := g.render_overloaded_binary_expression(right_tokens) {
 			right_special = rendered
 		}
-		guarded_shift := g.translated && tokens[operator_index].tok in [.left_shift, .right_shift,
-			.right_shift_unsigned]
+		// `>>>` has no C spelling, so it is always lowered as the C backend does: a guarded
+		// shift of the operand's unsigned form (`i64(u64(x) >>> n)` in v.eval).
+		guarded_shift := tokens[operator_index].tok == .right_shift_unsigned
+			|| (g.translated && tokens[operator_index].tok in [.left_shift, .right_shift])
 		// An operand that propagates a result (`a.m()! + 1`) is lowered on its own.
 		operand_propagates := (left_tokens.len > 1 && left_tokens.last().tok in [.not, .question]
 			&& !fastc_trailing_not_marks_fixed_array_literal(left_tokens))
@@ -4729,6 +4730,11 @@ fn fastc_comparison_operand_is_plain_call(tokens []FastcExpressionToken) bool {
 }
 
 fn (g &Parser) render_comparison_operand(tokens []FastcExpressionToken, expected_type_source_id u32) ?string {
+	if expected_type_source_id == flat.source_type_string {
+		if reflected := g.render_typeof_name_expression(tokens) {
+			return reflected.source
+		}
+	}
 	if g.selfhost && fastc_tokens_contain_chained_index(tokens) {
 		// The operand is itself a comparison with a chained index (`a[i][j] == c`, e.g. the right
 		// side of an `&&`); render it through render_guard_comparison so the nested string/array
@@ -5980,8 +5986,13 @@ fn (g &Parser) render_slice_option_expression(tokens []FastcExpressionToken) ?Fa
 	} else {
 		g.render_membership_candidate(slice_tokens[open + 1..range_index], flat.source_type_id('int')) or { return none }
 	}
-	high := if range_index + 1 == close {
+	receiver_len := if !g.selfhost && is_string {
+		'strlen(__vf_slice_receiver ? __vf_slice_receiver : "")'
+	} else {
 		'__vf_slice_receiver.len'
+	}
+	high := if range_index + 1 == close {
+		receiver_len
 	} else {
 		g.render_membership_candidate(slice_tokens[range_index + 1..close], flat.source_type_id('int')) or { return none }
 	}
@@ -5996,7 +6007,7 @@ fn (g &Parser) render_slice_option_expression(tokens []FastcExpressionToken) ?Fa
 		'(Option){.data=__vf_slice_ok ? v_fastc_interface_box(&__vf_slice_value, sizeof(${flat.source_type_name(value_type)})) : NULL, .state=__vf_slice_ok ? 0 : 2}'
 	}
 	return FastcRenderedExpression{
-		source: '({ ${flat.source_type_name(value_type)} __vf_slice_receiver = (${receiver_source}); int __vf_slice_low = (${low}); int __vf_slice_high = (${high}); bool __vf_slice_ok = __vf_slice_low >= 0 && __vf_slice_low <= __vf_slice_high && __vf_slice_high <= __vf_slice_receiver.len; ${flat.source_type_name(value_type)} __vf_slice_value = __vf_slice_ok ? (${slice_value}) : (${flat.source_type_name(value_type)}){0}; ${result}; })'
+		source: '({ ${flat.source_type_name(value_type)} __vf_slice_receiver = (${receiver_source}); int __vf_slice_low = (${low}); int __vf_slice_high = (${high}); bool __vf_slice_ok = __vf_slice_low >= 0 && __vf_slice_low <= __vf_slice_high && __vf_slice_high <= ${receiver_len}; ${flat.source_type_name(value_type)} __vf_slice_value = __vf_slice_ok ? (${slice_value}) : (${flat.source_type_name(value_type)}){0}; ${result}; })'
 		typ:    value_type
 	}
 }
