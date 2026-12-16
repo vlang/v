@@ -384,14 +384,14 @@ fn run_bad_project(v3_bin string, name string, files map[string]string, inputs [
 fn test_compiler_vexe_env_uses_running_executable() {
 	v3_bin := build_v3()
 	c_source := gen_c(v3_bin, 'compiler_vexe_env', 'fn main() {}')
-	assert !c_source.contains('v3_vexe_target')
-	assert !c_source.contains('fopen(v3_src')
-	assert !c_source.contains('v3_checkout_vexe')
-	assert !c_source.contains('v3_arg0')
-	assert !c_source.contains('v3_src_real_result')
-	assert c_source.contains('const char* v3_vexe = "')
-	assert c_source.contains('_putenv_s("VEXE", v3_vexe);')
-	assert c_source.contains('setenv("VEXE", v3_vexe, 1);')
+	assert !c_source.contains('v_vexe_target')
+	assert !c_source.contains('fopen(v_src')
+	assert !c_source.contains('v_checkout_vexe')
+	assert !c_source.contains('v_arg0')
+	assert !c_source.contains('v_src_real_result')
+	assert c_source.contains('const char* v_vexe = "')
+	assert c_source.contains('_putenv_s("VEXE", v_vexe);')
+	assert c_source.contains('setenv("VEXE", v_vexe, 1);')
 }
 
 fn test_c_bool_parameter_accepts_integer_argument() {
