@@ -100,6 +100,14 @@ fn start_tls_server(port int, service TlsSvc) (&http.Server, thread) {
 	return srv, t
 }
 
+fn close_and_wake_tls_server(mut srv http.Server) {
+	srv.close()
+	// Wake the TLS accept loop without shortening the handshake budget.
+	// The listener may already have shut down before we connect.
+	mut wake := net.dial_tcp(srv.addr) or { return }
+	wake.close() or {}
+}
+
 // tls_client returns a Client pointed at the loopback server. Certificate
 // validation is off because the fixture's issuer is untrusted.
 fn tls_client(port int) Client {
@@ -132,7 +140,7 @@ fn test_integration_unary_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
@@ -165,12 +173,13 @@ fn test_integration_default_validate_rejects_untrusted_server() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := Client{
 		base_url: 'https://127.0.0.1:${port}'
 	}
+	assert c.validate
 	if _ := c.unary('/tls.Echo/Unary', 'ping'.bytes()) {
 		assert false, 'default validate must reject the untrusted server'
 	}
@@ -189,7 +198,7 @@ fn test_integration_server_stream_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
@@ -215,7 +224,7 @@ fn test_integration_client_stream_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
@@ -242,7 +251,7 @@ fn test_integration_error_status_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
@@ -268,7 +277,7 @@ fn test_integration_unknown_procedure_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
@@ -297,7 +306,7 @@ fn test_integration_deadline_over_tls_h2() {
 	mut srv, t := start_tls_server(port, TlsSvc{ release_slow_call: release_slow_call })
 	defer {
 		release_slow_call.close()
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
@@ -325,7 +334,7 @@ fn test_integration_client_requires_http2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut h := http.new_header()

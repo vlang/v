@@ -1,5 +1,3 @@
-module main
-
 interface Point {
 	coords() (int, int)
 }
@@ -64,4 +62,21 @@ fn test_pass_len_initialized_array_of_implements_struct_to_array_of_interface_pa
 fn test_pass_array_of_struct_pointers_to_array_of_interface_param() {
 	data := []&Data{len: 3, init: &Data{}}
 	assert print_first_last(data) == 'data:data'
+}
+
+interface IValue {}
+
+struct Null {}
+
+struct MyInt {
+	val int
+}
+
+fn test_array_init_with_interface_implicit_cast() {
+	// Test that array init with interface element type allows implicit cast
+	a := []IValue{len: 3, init: Null{}}
+	assert a.len == 3
+
+	b := []IValue{len: 2, init: MyInt{42}}
+	assert b.len == 2
 }
