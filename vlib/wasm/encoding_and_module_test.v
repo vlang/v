@@ -290,8 +290,14 @@ fn make_test_function() Function {
 	}
 }
 
+fn make_opcode_function(capacity int) Function {
+	return Function{
+		code: []u8{cap: capacity}
+	}
+}
+
 fn test_const_instructions_emit_opcode_then_operand() {
-	mut func := make_test_function()
+	mut func := make_opcode_function(9)
 
 	func.i32_const(-1)
 	// 0x41 i32.const, then the leb128 signed encoding of -1.
@@ -311,7 +317,7 @@ fn test_const_instructions_emit_opcode_then_operand() {
 }
 
 fn test_local_instructions_emit_opcode_then_index() {
-	mut func := make_test_function()
+	mut func := make_opcode_function(3)
 
 	func.local_get(0)
 	assert func.code == [u8(0x20), 0x00]
@@ -358,7 +364,7 @@ fn test_global_get_records_a_patch_for_a_local_global() {
 		}
 	}
 
-	func.code = []u8{}
+	func.code.clear()
 	func.global_set(GlobalIndex(1))
 	assert func.patches.len == 2
 }
@@ -376,7 +382,7 @@ fn test_drop_and_select_emit_bare_opcodes() {
 // The arithmetic families are contiguous per type, and the opcode depends on
 // the `NumType` passed in, so the four types must land in different blocks.
 fn test_arithmetic_opcodes_differ_per_type() {
-	mut func := make_test_function()
+	mut func := make_opcode_function(3)
 
 	func.add(.i32_t)
 	func.sub(.i32_t)
@@ -405,7 +411,7 @@ fn test_arithmetic_opcodes_differ_per_type() {
 }
 
 fn test_bitwise_opcodes_are_contiguous_per_type() {
-	mut func := make_test_function()
+	mut func := make_opcode_function(5)
 
 	func.b_and(.i32_t)
 	func.b_or(.i32_t)
@@ -428,7 +434,7 @@ fn test_bitwise_opcodes_are_contiguous_per_type() {
 }
 
 fn test_unary_count_opcodes() {
-	mut func := make_test_function()
+	mut func := make_opcode_function(3)
 
 	func.clz(.i32_t)
 	func.ctz(.i32_t)
@@ -444,7 +450,7 @@ fn test_unary_count_opcodes() {
 }
 
 fn test_comparison_opcodes_differ_per_type() {
-	mut func := make_test_function()
+	mut func := make_opcode_function(7)
 
 	func.eqz(.i32_t)
 	func.eq(.i32_t)
@@ -468,7 +474,7 @@ fn test_comparison_opcodes_differ_per_type() {
 }
 
 fn test_float_unary_opcodes_differ_per_type() {
-	mut func := make_test_function()
+	mut func := make_opcode_function(7)
 
 	func.abs(.f32_t)
 	func.neg(.f32_t)
@@ -501,7 +507,9 @@ fn test_control_flow_opcodes() {
 }
 
 fn test_new_local_returns_sequential_indices_and_stores_the_type() {
-	mut func := make_test_function()
+	mut func := Function{
+		locals: []FunctionLocal{cap: 3}
+	}
 
 	assert func.new_local(.i32_t) == 0
 	assert func.new_local(.i64_t) == 1
@@ -514,7 +522,9 @@ fn test_new_local_returns_sequential_indices_and_stores_the_type() {
 }
 
 fn test_new_local_named_keeps_the_name_for_debug_info() {
-	mut func := make_test_function()
+	mut func := Function{
+		locals: []FunctionLocal{cap: 1}
+	}
 
 	idx := func.new_local_named(.i32_t, 'counter')
 	assert idx == 0
