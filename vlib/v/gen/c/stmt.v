@@ -3366,11 +3366,14 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 						g.writeln('};')
 						return
 					}
-					if optional_id := g.optional_literal_wrapped_expr(ret_id, g.cur_fn_ret) {
-						g.write('return ')
-						g.gen_expr_with_expected_type(optional_id, g.cur_fn_ret)
-						g.writeln(';')
-						return
+					// A wrapper on the first tuple member belongs to that member.
+					if node.children_count == 1 {
+						if optional_id := g.optional_literal_wrapped_expr(ret_id, g.cur_fn_ret) {
+							g.write('return ')
+							g.gen_expr_with_expected_type(optional_id, g.cur_fn_ret)
+							g.writeln(';')
+							return
+						}
 					}
 					if base is types.MultiReturn && node.children_count > 1 {
 						base_ct := g.value_c_type(base)
@@ -6523,8 +6526,10 @@ fn (mut g FlatGen) return_expr_string(node flat.Node, ret_id flat.NodeId, ret_no
 			}
 			return '(${ct}){.ok = false, .err = ${err}}'
 		}
-		if optional_id := g.optional_literal_wrapped_expr(ret_id, g.cur_fn_ret) {
-			return g.expr_to_string_with_expected_type(optional_id, g.cur_fn_ret)
+		if node.children_count == 1 {
+			if optional_id := g.optional_literal_wrapped_expr(ret_id, g.cur_fn_ret) {
+				return g.expr_to_string_with_expected_type(optional_id, g.cur_fn_ret)
+			}
 		}
 		if base is types.MultiReturn && node.children_count > 1 {
 			base_ct := g.value_c_type(base)
