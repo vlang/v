@@ -1,0 +1,84 @@
+name: Native Backend Benchmarks
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
+
+concurrency:
+  group: native-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic-linux-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install measurement tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind binutils
+      - name: Build V
+        uses: ./.github/actions/setup-v
+      - name: Show tool versions
+        run: |
+          ./v version
+          gcc --version | head -n 1
+          clang --version | head -n 1
+          valgrind --version
+      - name: Run the deterministic benchmark lane
+        run: |
+          ./v run cmd/tools/vnativebench.v \
+            --backends c:gcc:prod,c:clang:prod,amd64:prod \
+            --baseline c:gcc:prod \
+            --metrics time,size,instructions,cache,branch \
+            --runs 3 --warmup 1 \
+            --json native-bench.json --md native-bench.md
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-bench-linux-amd64
+          path: |
+            native-bench.json
+            native-bench.md
+          if-no-files-found: warn
+
+  timing-macos-arm64:
+    # Hosted macOS 14 and later runners are Apple Silicon; the arm64 backend
+    # only produces runnable binaries on an arm64 host.
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build V
+        uses: ./.github/actions/setup-v
+      - name: Show tool versions
+        run: |
+          ./v version
+          clang --version | head -n 1
+      - name: Run the arm64 benchmark lane
+        run: |
+          ./v run cmd/tools/vnativebench.v \
+            --backends c:clang:prod,arm64:prod \
+            --baseline c:clang:prod \
+            --metrics time,size \
+            --runs 3 --warmup 1 \
+            --json native-bench.json --md native-bench.md
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-bench-macos-arm64
+          path: |
+            native-bench.json
+            native-bench.md
+          if-no-files-found: warn

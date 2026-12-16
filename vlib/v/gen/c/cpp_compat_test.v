@@ -1,6 +1,7 @@
 module c
 
 import os
+import time
 import v.cmdexec
 import v.flat
 import v.types
@@ -53,14 +54,7 @@ fn test_cpp_initializer_keeps_source_evaluation_order() {
 	assert c.sb.str() == original
 }
 
-fn test_cpp_reordered_fields_keep_temporaries_alive_through_the_consumer() {
-	$if !linux {
-		return
-	}
-	cpp := cpp_test_compiler() or { return }
-	root := os.join_path(os.vtmp_dir(), 'cgen_cpp_lifetime_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+fn cpp_lifetime_source() string {
 	mut helpers := cpp_test_gen()
 	helpers.cpp_runtime_helpers()
 	mut direct := cpp_test_gen()
@@ -70,7 +64,8 @@ fn test_cpp_reordered_fields_keep_temporaries_alive_through_the_consumer() {
 	nested.write('(Pair){.second = (Holder){.ptr = &(Watched){&alive}}, .first = next(3)}')
 	nested.cpp_order_struct_initializer(0, 'Pair', flat.source_type_id('Pair'))
 	copy_source := direct.cpp_copy_source('(int[2]){next(4), next(5)}')
-	program := '#include <cassert>
+	return '#include <cassert>
+namespace {
 ${helpers.sb.str()}
 static int effects;
 static int next(int value) { effects = effects * 10 + value; return value; }
@@ -95,20 +90,172 @@ static void run() {
 }
 }
 static int consume_array(const int* values) { return values[0] + values[1]; }
-int main() {
+}
+int check_lifetime() {
     direct_case::run();
     nested_case::run();
     assert(consume_array(${copy_source}) == 9);
     assert(effects == 2345);
+	return 0;
 }
 '
-	source := os.join_path(root, 'lifetime.cpp')
-	executable := os.join_path(root, 'lifetime')
-	os.write_file(source, program)!
-	compiled := cmdexec.run(cpp, ['-std=c++11', '-fpermissive', '-w', source, '-o', executable])
-	assert compiled.exit_code == 0, compiled.output
-	run := cmdexec.run(executable, [])
-	assert run.exit_code == 0, run.output
+}
+
+fn test_cpp_reordered_fields_keep_temporaries_alive_through_the_consumer() ! {
+	$if linux {
+		run_cpp_native_probes(['c++11'])!
+	}
+}
+
+const cpp_runtime_batch_root = os.join_path(os.vtmp_dir(),
+	'cgen_cpp_runtime_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+const cpp_native_batch_root = os.join_path(os.vtmp_dir(),
+	'cgen_cpp_native_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+fn testsuite_end() {
+	os.rmdir_all(cpp_runtime_batch_root) or {}
+	os.rmdir_all(cpp_native_batch_root) or {}
+}
+
+fn run_cpp_native_probes(standards []string) ! {
+	cpp := cpp_test_compiler() or { return }
+	configured_standards := cpp_test_standards()
+	for standard in standards {
+		mode := configured_standards.index(standard)
+		root := os.join_path(cpp_native_batch_root, 'mode_${mode}')
+		passed := os.join_path(root, 'passed')
+		if os.is_file(passed) {
+			continue
+		}
+		os.mkdir_all(root)!
+		mut sources := map[string]string{}
+		mut permissive := map[string]string{}
+		flags := ['-std=${standard}']
+		if standard in configured_standards {
+			sources['atomic_storage'] = cpp_atomic_storage_source()
+			$if !windows {
+				sources['native_cache'] = cpp_native_cache_source()
+			}
+			$if linux {
+				permissive['interface_metadata'] = cpp_interface_metadata_source()
+			}
+		}
+		$if linux {
+			if standard == 'c++11' {
+				permissive['lifetime'] = cpp_lifetime_source()
+			}
+		}
+		mut inputs := []string{cap: sources.len + permissive.len + 1}
+		mut declarations := ['#include <cstdio>']
+		mut calls := ['int main(int argc, char **argv) {', ' if (argc != 3) return 1;', ' (void)argv;']
+		if permissive.len > 0 {
+			mut units := []string{cap: permissive.len}
+			for name, source in permissive {
+				os.write_file(os.join_path(root, '${name}.cpp'), source)!
+				units << '${name}.cpp'
+				inputs << os.join_path(root, '${name}.o')
+				declarations << 'int check_${name}();'
+				calls << ' if (check_${name}()) return 1;'
+			}
+			// GCC needs -fpermissive for the generated address-of-temporary expressions.
+			// Keep it local to these translation units and link them into the strict build.
+			compiled := cmdexec.run_in_merged(cpp, [...flags, '-fpermissive', '-w', '-c', ...units],
+				root)
+			assert compiled.exit_code == 0, '${standard}: ${compiled.output}'
+		}
+		for name, source in sources {
+			if name != 'atomic_storage' {
+				path := os.join_path(root, '${name}.cpp')
+				os.write_file(path, source)!
+				inputs << path
+			}
+			has_paths := name == 'native_cache'
+			declarations << 'int check_${name}(${if has_paths {
+				'const char*, const char*'
+			} else {
+				''
+			}});'
+			args := if has_paths { 'argv[1], argv[2]' } else { '' }
+			calls << ' if (int code = check_${name}(${args})) { std::fprintf(stderr, "${name}: %d\\n", code); return code; }'
+		}
+		calls << [' return 0;', '}']
+		// Put the dispatcher in the atomic probe to avoid compiling another unit.
+		dispatch := os.join_path(root, 'main.cpp')
+		os.write_file(dispatch, sources['atomic_storage'] + '\n' + declarations.join('\n') + '\n' +
+			calls.join('\n') + '\n')!
+		inputs << dispatch
+		binary := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
+		thread_flags := if 'atomic_storage' in sources { ['-pthread'] } else { []string{} }
+		built := cmdexec.run(cpp, [...flags, ...thread_flags, ...inputs, '-o', binary])
+		assert built.exit_code == 0, '${standard}: ${built.output}'
+		ran := cmdexec.run(binary, [os.join_path(root, 'missing'), os.join_path(root, 'destination')])
+		assert ran.exit_code == 0, '${standard}: ${ran.output}'
+		os.write_file(passed, '')!
+	}
+}
+
+const cpp_runtime_dispatch = 'module main
+
+fn C.getenv(const_name &char) &char
+
+fn main() {
+	selected := unsafe { C.getenv(c"V_CPP_RUNTIME_CASE") }
+	if selected == unsafe { nil } { panic("missing C++ runtime case") }
+	match unsafe { cstring_to_vstring(selected) } {
+		"compat" { check_compat() }
+		"nested_sum" { check_nested_sum() }
+		"both" { check_compat(); check_nested_sum() }
+		else { panic("unknown C++ runtime case") }
+	}
+}
+'
+
+fn run_cpp_runtime_case(cpp string, name string) ! {
+	root := cpp_runtime_batch_root
+	main := os.join_path(root, 'main.v')
+	if !os.is_file(main) {
+		os.mkdir_all(root)!
+		for case, file in {
+			'compat':     'cpp_compat_runtime.vv'
+			'nested_sum': 'cpp_nested_sum_runtime.vv'
+		} {
+			text := os.read_file(os.join_path(@VMODROOT, 'vlib/v/gen/c/testdata', file))!
+			os.write_file(os.join_path(root, '${case}.v'),
+				text.replace_once('fn main() {', 'fn check_${case}() {'))!
+		}
+		os.write_file(main, cpp_runtime_dispatch)!
+	}
+	standards := cpp_test_standards()
+	mut modes := [][]string{}
+	for standard in standards {
+		modes << ['-cc', cpp, '-no-std', '-cflags', '-std=${standard}']
+	}
+	if gcc := os.find_abs_path_of_executable('gcc') {
+		modes << ['-cc', gcc]
+	}
+	for index, flags in modes {
+		program := os.join_path(root, 'program_${index}')
+		if !os.is_executable(program) {
+			args := ['-no-retry-compilation', '-gc', 'none', ...flags, '-o', program, root]
+			built := cmdexec.run(@VEXE, args)
+			assert built.exit_code == 0, '${flags}: ${built.output}'
+		}
+		// The C++ cases are standalone functions with side effects confined to
+		// their own fixtures. Keep the GCC runs independent.
+		is_cpp := index < standards.len
+		passed := '${program}.passed'
+		if is_cpp && os.is_file(passed) {
+			continue
+		}
+		run := cmdexec.run_in_merged_with_env(program, [], '', {
+			'V_CPP_RUNTIME_CASE': if is_cpp { 'both' } else { name }
+		})
+		assert run.exit_code == 0, '${flags}: ${run.output}'
+		if is_cpp {
+			os.write_file(passed, '')!
+		}
+	}
 }
 
 fn test_cpp_runtime_copy_order_names_and_thread_local_storage() {
@@ -116,28 +263,15 @@ fn test_cpp_runtime_copy_order_names_and_thread_local_storage() {
 		return
 	}
 	cpp := cpp_test_compiler() or { return }
+	run_cpp_runtime_case(cpp, 'compat')!
 	root := os.join_path(os.vtmp_dir(), 'cgen_cpp_compat_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
 	os.cp(os.join_path(@VMODROOT, 'vlib/v/gen/c/testdata/cpp_compat_runtime.vv'), source)!
-	mut modes := [][]string{}
-	for standard in cpp_test_standards() {
-		modes << ['-no-std', '-cflags', '-std=${standard}']
-	}
-	modes << ['-prealloc']
-	for flags in modes {
-		mut args := ['-new-compiler', '-no-retry-compilation', '-gc', 'none', '-cc', cpp]
-		args << flags
-		args << ['run', source]
-		result := cmdexec.run(@VEXE, args)
-		assert result.exit_code == 0, '${args}: ${result.output}'
-	}
-	if cc := os.find_abs_path_of_executable('gcc') {
-		result := cmdexec.run(@VEXE, ['-new-compiler', '-no-retry-compilation', '-gc', 'none',
-			'-cc', cc, 'run', source])
-		assert result.exit_code == 0, result.output
-	}
+	result := cmdexec.run(@VEXE, ['-no-retry-compilation', '-gc', 'none', '-cc', cpp, '-prealloc',
+		'run', source])
+	assert result.exit_code == 0, result.output
 }
 
 fn test_cpp_keyword_escaping_preserves_explicit_c_export_name() {
@@ -150,12 +284,15 @@ fn test_cpp_keyword_escaping_preserves_explicit_c_export_name() {
 fn exported_value() int { return 41 }
 fn main() { assert exported_value() == 41 }
 ")!
-	result := cmdexec.run(@VEXE, ['-new-compiler', '-no-retry-compilation', '-gc', 'none', '-cc',
-		'gcc', '-o', c_path, source])
+	result := cmdexec.run(@VEXE, ['-no-retry-compilation', '-gc', 'none', '-cc', 'gcc', '-o', c_path,
+		source])
 	assert result.exit_code == 0, result.output
 	generated := os.read_file(c_path)!
-	assert generated.contains(' operator(void) {')
-	assert !generated.contains('__v3_internal_symbol_cpp_operator(void) {')
+	// Exported names retain their C spelling and avoid function-like SDK macros.
+	assert generated.contains(' (operator)(void) {')
+	assert !generated.contains('__v3_internal_symbol_cpp_operator')
+	run := cmdexec.run(@VEXE, ['-no-retry-compilation', '-gc', 'none', '-cc', 'gcc', 'run', source])
+	assert run.exit_code == 0, run.output
 }
 
 fn test_cpp_nested_sum_initializers_preserve_values() {
@@ -163,31 +300,16 @@ fn test_cpp_nested_sum_initializers_preserve_values() {
 		return
 	}
 	cpp := cpp_test_compiler() or { return }
-	root := os.join_path(os.vtmp_dir(), 'cgen_cpp_nested_sum_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.v')
-	os.cp(os.join_path(@VMODROOT, 'vlib/v/gen/c/testdata/cpp_nested_sum_runtime.vv'), source)!
-	for standard in cpp_test_standards() {
-		result := cmdexec.run(@VEXE, ['-new-compiler', '-no-retry-compilation', '-gc', 'none',
-			'-cc', cpp, '-no-std', '-cflags', '-std=${standard}', 'run', source])
-		assert result.exit_code == 0, result.output
-	}
-	if cc := os.find_abs_path_of_executable('gcc') {
-		result := cmdexec.run(@VEXE, ['-new-compiler', '-no-retry-compilation', '-gc', 'none',
-			'-cc', cc, 'run', source])
-		assert result.exit_code == 0, result.output
+	run_cpp_runtime_case(cpp, 'nested_sum')!
+}
+
+fn test_cpp_interface_metadata_keeps_layout_lifetime_and_constant_initialization() ! {
+	$if linux {
+		run_cpp_native_probes(cpp_test_standards())!
 	}
 }
 
-fn test_cpp_interface_metadata_keeps_layout_lifetime_and_constant_initialization() {
-	$if !linux {
-		return
-	}
-	cpp := cpp_test_compiler() or { return }
-	root := os.join_path(os.vtmp_dir(), 'cgen_cpp_interface_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+fn cpp_interface_metadata_source() string {
 	owner := flat.source_type_id('IError')
 	mut declarations := cpp_test_gen()
 	declarations.interfaces[owner] = []string{}
@@ -204,8 +326,9 @@ fn test_cpp_interface_metadata_keeps_layout_lifetime_and_constant_initialization
 	constant.cpp_order_struct_initializer(0, 'IError', owner)
 	static_error := constant.cpp_ierror_initializer('&global_object', 9, false)
 	boxed_error := runtime.cpp_ierror_initializer('&global_object', 0x7fffffff, true)
-	program := '#include <cassert>
+	return '#include <cassert>
 #include <cstddef>
+namespace {
 typedef unsigned int u32;
 ${declarations.sb.str()}
 static int global_object;
@@ -235,7 +358,8 @@ static void consume(IError value) {
     assert(*object->alive == 1 && object->value == 4);
     assert(value._typ == 3 && value._object_is_boxed);
 }
-int main() {
+}
+int check_interface_metadata() {
     assert(observed_static_metadata);
     int alive = 1;
     consume(${runtime.sb.str()});
@@ -243,30 +367,20 @@ int main() {
     IError boxed = ${boxed_error};
     assert(boxed._object == &global_object);
     assert(boxed._typ == 0x7fffffff && boxed._object_is_boxed);
+    return 0;
 }
 '
-	source := os.join_path(root, 'metadata.cpp')
-	executable := os.join_path(root, 'metadata')
-	os.write_file(source, program)!
-	for standard in cpp_test_standards() {
-		compiled := cmdexec.run(cpp, ['-std=${standard}', '-fpermissive', '-w', source, '-o',
-			executable])
-		assert compiled.exit_code == 0, compiled.output
-		run := cmdexec.run(executable, [])
-		assert run.exit_code == 0, run.output
-	}
 }
 
-fn test_cpp_atomic_storage_and_pthread_c_linkage() {
-	cpp := cpp_test_compiler() or { return }
-	root := os.join_path(os.vtmp_dir(), 'cpp_pthread_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'main.cpp')
+fn test_cpp_atomic_storage_and_pthread_c_linkage() ! {
+	run_cpp_native_probes(cpp_test_standards())!
+}
+
+fn cpp_atomic_storage_source() string {
 	header := os.join_path(@VEXEROOT, 'vlib', 'v', 'pthread_helper.h').replace('\\', '/')
 	mut g := cpp_test_gen()
 	g.gnu_objc_compatible_stdatomic_header()
-	os.write_file(source, '#include <stdint.h>
+	return '#include <stdint.h>
 ${g.sb.str()}
 #include "${header}"
 extern "C" {
@@ -276,30 +390,22 @@ int v3_pthread_is_current(pthread_t);
 }
 struct ChannelStorage { atomic_uintptr_t adr; };
 static_assert(sizeof(atomic_uintptr_t) == sizeof(uintptr_t), "pointer storage ABI");
-int main() {
+int check_atomic_storage() {
  ChannelStorage channel = {};
  __atomic_store_n(&channel.adr, uintptr_t(42), __ATOMIC_SEQ_CST);
  if (__atomic_load_n(&channel.adr, __ATOMIC_SEQ_CST) != 42) return 1;
  return v3_pthread_is_current(pthread_self()) ? 0 : 1;
 }
-')!
-	for standard in cpp_test_standards() {
-		binary := os.join_path(root, 'program')
-		built := cmdexec.run(cpp, ['-std=${standard}', source, '-pthread', '-o', binary])
-		assert built.exit_code == 0, built.output
-		ran := cmdexec.run(binary, [])
-		assert ran.exit_code == 0, ran.output
+'
+}
+
+fn test_cpp_headerless_native_cache_libc_linkage() ! {
+	$if !windows {
+		run_cpp_native_probes(cpp_test_standards())!
 	}
 }
 
-fn test_cpp_headerless_native_cache_libc_linkage() {
-	$if windows {
-		return
-	}
-	cpp := cpp_test_compiler() or { return }
-	root := os.join_path(os.vtmp_dir(), 'cpp_native_cache_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
+fn cpp_native_cache_source() string {
 	mut g := cpp_test_gen()
 	g.compiler_vroot = @VEXEROOT
 	g.core_header_directives << DeferredCoreHeader{
@@ -307,27 +413,18 @@ fn test_cpp_headerless_native_cache_libc_linkage() {
 		directive:   CDirective{ module: 'driver', text: '#include "' + @VEXEROOT + '/vlib/v/driver/native_object_cache.h"' }
 	}
 	g.headerless_native_object_cache_helper()
-	source := os.join_path(root, 'main.cpp')
-	os.write_file(source, '#include <errno.h>
+	return '#include <errno.h>
 ${g.sb.str()}
 // Match the later gettid compatibility declaration in a compiler translation unit.
 #ifdef __linux__
 extern "C" { long syscall(long, ...); }
 #endif
-int main(int argc, char** argv) {
- if (argc != 3) return 1;
- if (v_native_object_cache_publish(argv[1], argv[2]) != ENOENT) return 2;
+int check_native_cache(const char* source, const char* destination) {
+ if (v_native_object_cache_publish(source, destination) != ENOENT) return 2;
 #ifdef __linux__
- if (v_native_object_cache_rename_noreplace(argv[1], argv[2]) != ENOENT) return 3;
+ if (v_native_object_cache_rename_noreplace(source, destination) != ENOENT) return 3;
 #endif
  return 0;
 }
-')!
-	for standard in cpp_test_standards() {
-		binary := os.join_path(root, 'program')
-		built := cmdexec.run(cpp, ['-std=${standard}', source, '-o', binary])
-		assert built.exit_code == 0, built.output
-		ran := cmdexec.run(binary, [os.join_path(root, 'missing'), os.join_path(root, 'destination')])
-		assert ran.exit_code == 0, ran.output
-	}
+'
 }

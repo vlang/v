@@ -1,0 +1,63 @@
+module main
+
+struct Leaf { value int }
+struct Link { next &Item }
+type Item = Leaf | Link
+type Scalar = int | string
+
+fn follow(value Item, enabled bool) int {
+	if value !is Link || !enabled { return -1 }
+	original := value
+	assert original is Link
+	mut current := value
+	mut depth := 0
+	for current is Link {
+		depth++
+		current = *current.next
+	}
+	if current is Leaf { return depth + current.value }
+	return -2
+}
+
+fn follow_mut(mut value Item) int {
+	if value !is Link { return -1 }
+	if value !is Link { return -2 }
+	mut current := value
+	mut depth := 0
+	for current is Link {
+		depth++
+		current = *current.next
+	}
+	assert value is Link
+	if current is Leaf { return depth + current.value }
+	return -3
+}
+
+fn positive(value Scalar) int {
+	if value is int {
+		mut local := value
+		local += 1
+		if value !is int { return -1 }
+		mut after := value
+		after += 2
+		return local + after
+	}
+	return -2
+}
+
+fn main() {
+	leaf := Item(Leaf{value: 40})
+	inner := Item(Link{next: &leaf})
+	outer := Item(Link{next: &inner})
+	assert follow(outer, true) == 42
+	assert follow(inner, true) == 41
+	assert follow(leaf, true) == -1
+	assert follow(outer, false) == -1
+	assert outer is Link
+	mut mutable_outer := outer
+	assert follow_mut(mut mutable_outer) == 42
+	assert mutable_outer is Link
+	assert positive(Scalar(10)) == 23
+	assert positive(Scalar("other")) == -2
+	println("guard copies work")
+}

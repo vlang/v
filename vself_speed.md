@@ -4,6 +4,33 @@ Every compiler fix must preserve or improve self-compilation efficiency. Agents 
 retired instructions before and after compiler changes and resolve regressions before merging.
 Keep correctness tests and generated-output checks alongside performance measurements.
 
+## Reference benchmark for new comparisons
+
+For the next compiler comparison, use the
+[measurement instructions](#measurement-instructions-for-agents) and the
+[fixed reference fixture](#current-self-compilation-fixture) below. The reference remains the
+`cmd/v`-to-C workload at fixture commit `2d1367e589ed30c03325e586a8ddfd3bc96c8c3d`, run with
+`VJOBS=1`. It stops after C generation, before the external C compiler and linker.
+
+The dated result sections are historical records of their stated inputs and commands. The newer
+November self-host results do not replace that reference:
+
+| Workload | Parsed `.v` lines | Input and output | Use |
+| --- | ---: | --- | --- |
+| Fixed reference | 559,990 | `cmd/v` to C | New fixed-fixture comparisons |
+| 2026-11-03 self-host | 492,696 | `vlib/v/v.v` to an executable | Historical results |
+| 2026-11-21 self-host | 505,109 | `vlib/v/v.v` to an executable | Historical results |
+
+The November command, `./v3 -nocache -building-v -o v4 -v v.v`, runs from `vlib/v` and includes
+the external C compilation; those reports also use their own worker settings. Their instruction
+totals and normalized scores must not be compared with the fixed reference's
+**50,399,100,000-instruction target**. That target is 90,000 instructions/line multiplied by the
+reference's 559,990 parsed lines, and applies only to that fixture and workload.
+
+To adopt a different reference, record its commit, content manifest, command, parsed-file list,
+and line count, and establish a new matched baseline. Do not infer a replacement fixture from
+the date of a result or copy a historical denominator into a new run.
+
 ## Stages outside tcc and peak memory, 2026-11-21
 
 The request was for the self-host command, the second line of
@@ -410,7 +437,7 @@ for `./v -cc /usr/bin/clang -gc none self` and the production build:
 
 ```sh
 env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u CC -u CFLAGS -u LDFLAGS \
-  VJOBS=4 SOURCE_DATE_EPOCH=0 V_MACOS_V3_NO_FALLBACK=1 \
+  VJOBS=4 SOURCE_DATE_EPOCH=0 \
   V_MACOS_V3_VHASH=f7e9ee96c22ca6db47b56d28332e7553715c659f \
   ./v -prod -cc /usr/bin/clang -gc none -no-memory-limit -prealloc \
   -compile-backend fastc -nocache -o ./v-perf cmd/v
@@ -420,7 +447,7 @@ Install each production binary as `./v` in the fixed fixture, then measure seria
 
 ```sh
 env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u CC -u CFLAGS -u LDFLAGS \
-  VJOBS=1 SOURCE_DATE_EPOCH=0 V_MACOS_V3_NO_FALLBACK=1 \
+  VJOBS=1 SOURCE_DATE_EPOCH=0 \
   V_MACOS_V3_VHASH=2d1367e589ed30c03325e586a8ddfd3bc96c8c3d \
   /usr/bin/time -l -o "$run_log" \
   ./v -nocache -gc none -prealloc -compile-backend fastc -building-v \
@@ -478,13 +505,13 @@ The fixed fixture, all 8,498 tracked file hashes, and the parsed inventory remai
 **559,990 physical lines in 562 parsed `.v` files**, with no parsed `.vh` files. Both roles run
 from the fixture directory using the same executable and output paths. The fixture executable is
 restored after measuring. A common `V_MACOS_V3_VHASH` controls only build metadata; both roles use
-`SOURCE_DATE_EPOCH=0`, `V_MACOS_V3_NO_FALLBACK=1`, and no inherited compiler overrides.
+`SOURCE_DATE_EPOCH=0` and no inherited compiler overrides.
 
 Both production builds use this recipe, outside the measured workload:
 
 ```sh
 env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u CC -u CFLAGS -u LDFLAGS \
-  VJOBS=4 SOURCE_DATE_EPOCH=0 V_MACOS_V3_NO_FALLBACK=1 \
+  VJOBS=4 SOURCE_DATE_EPOCH=0 \
   ./v -prod -cc /usr/bin/clang -gc none -no-memory-limit -prealloc \
   -compile-backend fastc -nocache -o ./v-perf cmd/v
 ```
@@ -493,7 +520,7 @@ Each role is installed as `./v` in the fixed fixture directory, then measured se
 
 ```sh
 env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u CC -u CFLAGS -u LDFLAGS \
-  VJOBS=1 SOURCE_DATE_EPOCH=0 V_MACOS_V3_NO_FALLBACK=1 \
+  VJOBS=1 SOURCE_DATE_EPOCH=0 \
   V_MACOS_V3_VHASH=2d1367e589ed30c03325e586a8ddfd3bc96c8c3d \
   /usr/bin/time -l -o "$run_log" \
   ./v -nocache -gc none -prealloc -compile-backend fastc -building-v \
@@ -589,7 +616,7 @@ The measured command, from the fixed fixture directory, is:
 
 ```sh
 env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u CC -u CFLAGS -u LDFLAGS \
-  VJOBS=1 SOURCE_DATE_EPOCH=0 V_MACOS_V3_NO_FALLBACK=1 \
+  VJOBS=1 SOURCE_DATE_EPOCH=0 \
   /usr/bin/time -l -o "$run_log" \
   ./v -nocache -gc none -prealloc -compile-backend fastc -building-v \
   -o /Volumes/v-speed-7pct-20261023/fixed-self.c cmd/v
@@ -898,18 +925,21 @@ accounting in [XNU Recount][recount].
 
 [recount]: https://github.com/apple-oss-distributions/xnu/blob/main/doc/observability/recount.md
 
-The workload compiles the full `cmd/v` compiler through C generation, matching the V stages of
-`v self`. It excludes the external C compiler, linker, replacement of `./v`, and execution of
-the resulting compiler. It includes parsing, checking, transforms, and C generation. Use one
-worker for the instruction comparison; validate default parallelism separately.
+The reference workload compiles the full `cmd/v` compiler through C generation, matching the V
+stages of `v self`. It excludes the external C compiler, linker, replacement of `./v`, and
+execution of the resulting compiler. It includes parsing, checking, transforms, and C generation.
+Use one worker for the instruction comparison; validate default parallelism separately.
 
 ## Measurement instructions for agents
+
+Use the [fixed reference fixture](#current-self-compilation-fixture) for both roles. These steps
+describe the `cmd/v`-to-C comparison, not the historical `vlib/v/v.v` self-host commands above.
 
 1. Start from a clean baseline and preserve its commit. Build baseline and candidate compilers
    outside measured runs with the same production command and C toolchain:
 
    ```sh
-   env -u VFLAGS -u VEXE SOURCE_DATE_EPOCH=0 V_MACOS_V3_NO_FALLBACK=1 \
+   env -u VFLAGS -u VEXE SOURCE_DATE_EPOCH=0 \
      ./v -prod -cc clang self
    ```
 
@@ -923,7 +953,6 @@ worker for the instruction comparison; validate default parallelism separately.
    ```sh
    benchmark_out=$(mktemp -d "${TMPDIR:-/tmp}/vself-speed.XXXXXX")
    env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE VJOBS=1 SOURCE_DATE_EPOCH=0 \
-     V_MACOS_V3_NO_FALLBACK=1 \
      ./v -nocache -gc none -prealloc -compile-backend fastc -building-v -v \
        -o "$benchmark_out/self.c" cmd/v \
      > "$benchmark_out/inventory.stdout" 2> "$benchmark_out/inventory.stderr"
@@ -937,7 +966,6 @@ worker for the instruction comparison; validate default parallelism separately.
 
    ```sh
    env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE VJOBS=1 SOURCE_DATE_EPOCH=0 \
-     V_MACOS_V3_NO_FALLBACK=1 \
      /usr/bin/time -l -o "$benchmark_out/time.txt" \
      ./v -nocache -gc none -prealloc -compile-backend fastc -building-v \
        -o "$benchmark_out/self.c" cmd/v \
@@ -949,7 +977,6 @@ worker for the instruction comparison; validate default parallelism separately.
 
    The measured input is a normal compiler build; `-prod` optimizes the compiler running the
    benchmark, not the input workload. `-nocache` disables V caches, not filesystem caches.
-   `V_MACOS_V3_NO_FALLBACK=1` prevents silent fallback to the legacy compiler.
    Reuse one output C path across all paired runs and keep distinct timing/stdout/stderr logs.
 5. Run one warmup per role, then ten measured pairs, alternating AB, BA, AB, BA, and so on.
    Run only one benchmark at a time. Do not wait for an idle host or pause unrelated work.
@@ -972,11 +999,13 @@ and protocol; do not compare its absolute counts with this machine's results.
 
 ## Current self-compilation fixture
 
-New comparisons use a detached checkout of merged master
+New comparisons following the reference protocol use a detached checkout of merged master
 `2d1367e589ed30c03325e586a8ddfd3bc96c8c3d`, including its standard library.
 It contains **559,990 parsed physical lines in 562 `.v` files**, with no `.vh` files.
 The 90,000 instructions/line target is **50,399,100,000 instructions** for this fixture.
 Keep this source and denominator fixed across baseline and candidate runs.
+This is the reference for the commands in the measurement instructions, not the source inventory
+of the historical November self-host runs. Those runs retain their own reported denominators.
 
 The older 257b fixture below is incompatible with the merged compiler's sum-type representation:
 it emits incomplete recursive C union fields for its old compiler types. A C-file hash match
@@ -995,6 +1024,46 @@ uses the encoding described below and has SHA-256:
 `f53a9b162657ba667fde1d8a00cd6f59c0f7e6c7f847985894d61189122a2966`.
 Its source inventory, syntax-check logs, build logs, binaries, and instruction samples remain in
 `/Users/alex/code/v3-self-90k-artifacts/`.
+
+### Compatibility run for compilers rejecting import shadowing
+
+At the pinned commit, three locals in `vlib/v/transform/transform.v` shadow the imported
+`v.errors` module. If the inventory reports `duplicate of an import symbol` for these bindings,
+use a separate compatibility workload. Start from a fresh detached checkout of
+`2d1367e589ed30c03325e586a8ddfd3bc96c8c3d`. From its root, rename only those three locals and their
+return references. Newer compilers also emit calls to three helpers absent from that checkout.
+Copy `split_next`, `to_lower_ascii_eq`, and `trim_space_eq` from a pinned revision so Clang can
+compile those calls. Both commits must be available locally.
+
+```sh
+(
+  set -eu
+  file=vlib/v/transform/transform.v
+  builtin=vlib/builtin/string.v
+  source=40680da291bb808536db67547aa411edc9e72ef1
+  test "$(git rev-parse HEAD)" = 2d1367e589ed30c03325e586a8ddfd3bc96c8c3d
+  test -z "$(git status --porcelain)"
+  git cat-file -e "$source:$builtin"
+  sed -e '1401,1403s/errors/issues/g' -e '1442,1443s/errors/issues/g' \
+      -e '2191,2192s/errors/issues/g' "$file" > "$file.tmp"
+  test "$(git hash-object "$file.tmp")" = 00cead7e84af3229a31d9f3d9a5c3766d3f39a45
+  cp "$builtin" "$builtin.tmp"
+  git show "$source:$builtin" | sed -n '1244,1271p;1935,1953p;2165,2183p' >> "$builtin.tmp"
+  test "$(git hash-object "$builtin.tmp")" = 90cebd59c645b20154fdcf6b589fc33adab24f5b
+  mv "$file.tmp" "$file"
+  mv "$builtin.tmp" "$builtin"
+)
+```
+
+The adjusted 8,498-file manifest SHA-256 is
+`3e209918dc2a8d5e0e1980d612d2b83ce85b1403994f85d0b20845ec6deee983`.
+On macOS arm64, compiler `f21f8318a6` parsed 527,160 lines in 472 `.v` files and no `.vh` files.
+The sorted list of fixture-relative paths with one newline per path has SHA-256
+`7bcbf2f3bf168665b400755b0336047f3eede62a7fa6c1494e98112b2e8e8273`.
+
+Use the same adjusted tree for both roles and repeat the inventory and paired measurements
+above. Validate the generated C with Clang. Report a separate baseline and the observed line
+count. The original target and historical scores apply only to the unmodified workload.
 
 ## Semantic interning cache comparison
 
@@ -1160,7 +1229,7 @@ The same production self-build command was used in each checkout, outside measur
 
 ```sh
 env -u VFLAGS -u VEXE -u LLVM_PROFILE_FILE -u VJOBS SOURCE_DATE_EPOCH=0 \
-  V_MACOS_V3_NO_FALLBACK=1 ./v -prod -cc /opt/homebrew/opt/llvm/bin/clang \
+  ./v -prod -cc /opt/homebrew/opt/llvm/bin/clang \
   -cflags '-mcpu=apple-m1' -o /absolute/path/to/role-v self
 ```
 
@@ -1288,7 +1357,7 @@ and equals-form `-cc=clang` options have the same last-option-wins behavior.
   Bundled TCC: `1d0ad0ecf70a91a1df64cebf215e683b1d5aedb5`; native support objects were warm.
 - Fixed executable and working directory: `/Users/alex/code/v3-self-speed-fixture/v` and its root.
 - Fixed output: `/Users/alex/code/v3-self-speed-artifacts/self.c`.
-- Environment: `SOURCE_DATE_EPOCH=0`, `V_MACOS_V3_NO_FALLBACK=1`;
+- Environment: `SOURCE_DATE_EPOCH=0`;
   `VFLAGS`, `VEXE`, and `LLVM_PROFILE_FILE` were unset.
   `VJOBS=1` for serial measurements and unset for default workers. `CC`, `CFLAGS`, and `LDFLAGS`
   were unset. Locale: `LANG=LC_ALL=C.UTF-8`; SDK: Command Line Tools `MacOSX.sdk`.

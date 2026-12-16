@@ -13,23 +13,27 @@ fn test_msvc_cl_args_translate_an_executable_build() {
 }
 
 fn test_msvc_cl_object_args_translate_a_third_party_object_build() {
-	args := msvc_cl_object_args(['-std=gnu11', '-w', '-DNDEBUG', '-x', 'c', '-o', 'C:/tmp/cJSON.obj',
-		'-c', 'C:/v/thirdparty/cJSON/cJSON.c'], 'windows')
+	args := msvc_cl_object_args(['-w', '-DNDEBUG', '-x', 'c', '-o', 'C:/tmp/cJSON.obj', '-c',
+		'C:/v/thirdparty/cJSON/cJSON.c'], 'windows')
 	assert args == ['/nologo', '/volatile:ms', '/bigobj', '/MD', '/w', '/DNDEBUG', '/c',
 		'/FoC:/tmp/cJSON.obj', 'C:/v/thirdparty/cJSON/cJSON.c']
+	debug := msvc_cl_object_args(['-g', '-o', 'C:/tmp/a.obj', '-c', 'C:/v/a.c'], 'windows')
+	assert debug == ['/nologo', '/volatile:ms', '/bigobj', '/MD', '/Z7', '/c', '/FoC:/tmp/a.obj',
+		'C:/v/a.c']
 }
 
 fn test_msvc_cl_args_translate_shared_and_debug_builds() {
 	args := msvc_cl_args(['-g', '-shared', '-o', 'out', 'src.c', '-mwindows'], 'windows')
 	assert '/LD' in args
-	assert '/Zi' in args
+	assert '/Z7' in args
+	assert '/Zi' !in args
 	assert '/Feout' in args
 	link := args[args.index('/link') + 1..]
 	assert link == ['/SUBSYSTEM:WINDOWS', '/DEBUG']
 }
 
 fn test_msvc_cl_args_keep_cpp_sources_out_of_c11_mode() {
-	args := msvc_cl_args(['-std=gnu++11', '-x', 'c++', '-o', 'x.obj', '-c', 'x.cpp'], 'windows')
+	args := msvc_cl_args(['-std=gnu++17', '-x', 'c++', '-o', 'x.obj', '-c', 'x.cpp'], 'windows')
 	assert '/std:c11' !in args
 	assert args.contains('x.cpp')
 }
@@ -128,4 +132,50 @@ fn test_msvc_checker_fixture_header_probe() {
 		assert !checker_fixture_header_exists('<v_missing_msvc_checker_fixture_header.h>', @FILE,
 			compiler)
 	}
+}
+
+fn test_msvc_selected_standard_is_not_overridden_by_generated_default() {
+	for standard in ['/std:c11', '/std:c17'] {
+		args := msvc_cl_args([standard, '-c', 'main.c'], 'windows')
+		assert args.filter(it.starts_with('/std:')) == [standard], args.str()
+	}
+	no_standard := msvc_translate_cl_args(['-c', 'main.c'], 'windows', true, false)
+	assert !no_standard.any(it.starts_with('/std:')), no_standard.str()
+	default_standard := msvc_cl_args(['-c', 'main.c'], 'windows')
+	assert default_standard.filter(it.starts_with('/std:')) == ['/std:c11']
+	for standard in ['-std=c17', '/std:c17'] {
+		args := msvc_cl_args(['-std=gnu11', standard, '-c', 'main.c'], 'windows')
+		assert args.filter(it.starts_with('/std:')) == ['/std:c17'], args.str()
+	}
+	legacy := msvc_translate_cl_args(['-std=c99', '-c', 'main.c'], 'windows', true, false)
+	assert !legacy.any(it.starts_with('/std:')), legacy.str()
+}
+
+fn test_msvc_native_boehm_objects_use_msvc_alignof_in_c11_and_c17() {
+	alias := '/D__alignof__=__alignof'
+	for source in [r'C:\v\thirdparty\libatomic_ops\atomic_ops.c', 'thirdparty/libgc/gc.c'] {
+		for standard in ['-std=c11', '-std=gnu11', '/std:c17'] {
+			args := msvc_cl_object_args([standard, '-c', source], 'windows')
+			assert alias in args, args.str()
+		}
+		assert alias !in msvc_cl_object_args(['-c', source], 'windows')
+	}
+	assert alias !in msvc_cl_object_args(['-std=c11', '-c', 'other/gc.c'], 'windows')
+	assert alias !in msvc_cl_args(['-std=c11', '-c', 'src.c'], 'windows')
+}
+
+fn test_msvc_native_cpp_standard_selection_reaches_cl() {
+	for standard in ['c++14', 'c++17', 'c++20', 'gnu++20'] {
+		flag := cxx_standard_flag_for_compiler(standard, false, 'cl')
+		args := msvc_cl_object_args([flag, '-x', 'c++', '-c', 'helper.cpp'], 'windows')
+		assert args.filter(it.starts_with('/std:')) == [
+			'/std:' + standard.replace('gnu++', 'c++'),
+		], args.str()
+	}
+	assert cxx_standard_flag_for_compiler('c++20', true, 'cl') == ''
+	assert cxx_standard_flag_for_compiler('', false, 'cl') == ''
+	mut stats := CObjectCacheStats{}
+	assert c_native_standard_flag('', false, 'cl', mut stats) == ''
+	raw := msvc_cl_object_args(['-std=c++20', '-c', 'helper.cpp'], 'windows')
+	assert raw.filter(it.starts_with('/std:')) == ['/std:c++20'], raw.str()
 }

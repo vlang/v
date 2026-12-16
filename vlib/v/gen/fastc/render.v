@@ -532,6 +532,13 @@ fn (g &Parser) render_embedded_map_reads(tokens []FastcExpressionToken) ?FastcRe
 		return none
 	}
 	source := g.render_raw_expression_tokens(rewritten) or { return none }
+	if rewritten[0].tok == .lpar && rewritten.last().tok == .rpar {
+		// A parenthesized method receiver can contain the map values that
+		// were just typed. Render the enclosing call before falling back to C.
+		if method := g.render_method_call_expression(rewritten, source) {
+			return method
+		}
+	}
 	return FastcRenderedExpression{
 		source: source
 		typ:    (g.infer_expression_type(tokens) or { u32(0) })
@@ -1079,9 +1086,8 @@ fn (g &Parser) render_empty_struct_initializer(c_type_source_id u32) string {
 		if field_default == '' {
 			continue
 		}
-		rendered_field := if g.c_global_static_initializer
-			&& fastc_fixed_array_element_type(field.typ) != none {
-			'.${fastc_c_identifier(field.name)}=${fastc_static_fixed_array_initializer(field_default)}'
+		rendered_field := if g.c_global_static_initializer {
+			'.${fastc_c_identifier(field.name)}=${fastc_struct_field_initializer(field.typ, field_default)}'
 		} else {
 			'.${fastc_c_identifier(field.name)}=(${field_default})'
 		}
@@ -2563,8 +2569,10 @@ fn (g &Parser) render_overloaded_binary_expression(tokens []FastcExpressionToken
 		if rendered := g.render_overloaded_binary_expression(right_tokens) {
 			right_special = rendered
 		}
-		guarded_shift := g.translated && tokens[operator_index].tok in [.left_shift, .right_shift,
-			.right_shift_unsigned]
+		// `>>>` has no C spelling, so it is always lowered as the C backend does: a guarded
+		// shift of the operand's unsigned form (`i64(u64(x) >>> n)` in v.eval).
+		guarded_shift := tokens[operator_index].tok == .right_shift_unsigned
+			|| (g.translated && tokens[operator_index].tok in [.left_shift, .right_shift])
 		// An operand that propagates a result (`a.m()! + 1`) is lowered on its own.
 		operand_propagates := (left_tokens.len > 1 && left_tokens.last().tok in [.not, .question]
 			&& !fastc_trailing_not_marks_fixed_array_literal(left_tokens))
@@ -3432,10 +3440,10 @@ fn (g &Parser) render_struct_comparison_expression(tokens []FastcExpressionToken
 	memo_key := fastc_comparison_memo_key(tokens, 0)
 	if memo_key != 0 {
 		if cached := g.comparison_memo[memo_key] {
-			if cached.source == '' {
+			if cached.result.source == '' {
 				return none
 			}
-			return cached
+			return cached.result
 		}
 	}
 	mut result := FastcRenderedExpression{}
@@ -3444,7 +3452,10 @@ fn (g &Parser) render_struct_comparison_expression(tokens []FastcExpressionToken
 	}
 	if memo_key != 0 {
 		mut w := unsafe { &Parser(g) }
-		w.comparison_memo[memo_key] = result
+		w.comparison_memo[memo_key] = FastcComparisonMemoEntry{
+			tokens: tokens.data
+			result: result
+		}
 	}
 	if result.source == '' {
 		return none
@@ -4335,10 +4346,10 @@ fn (g &Parser) render_mixed_integer_comparison_expression(tokens []FastcExpressi
 	memo_key := fastc_comparison_memo_key(tokens, 1)
 	if memo_key != 0 {
 		if cached := g.comparison_memo[memo_key] {
-			if cached.source == '' {
+			if cached.result.source == '' {
 				return none
 			}
-			return cached
+			return cached.result
 		}
 	}
 	mut result := FastcRenderedExpression{}
@@ -4347,7 +4358,10 @@ fn (g &Parser) render_mixed_integer_comparison_expression(tokens []FastcExpressi
 	}
 	if memo_key != 0 {
 		mut w := unsafe { &Parser(g) }
-		w.comparison_memo[memo_key] = result
+		w.comparison_memo[memo_key] = FastcComparisonMemoEntry{
+			tokens: tokens.data
+			result: result
+		}
 	}
 	if result.source == '' {
 		return none
@@ -4733,6 +4747,11 @@ fn fastc_comparison_operand_is_plain_call(tokens []FastcExpressionToken) bool {
 }
 
 fn (g &Parser) render_comparison_operand(tokens []FastcExpressionToken, expected_type_source_id u32) ?string {
+	if expected_type_source_id == flat.source_type_string {
+		if reflected := g.render_typeof_name_expression(tokens) {
+			return reflected.source
+		}
+	}
 	if g.selfhost && fastc_tokens_contain_chained_index(tokens) {
 		// The operand is itself a comparison with a chained index (`a[i][j] == c`, e.g. the right
 		// side of an `&&`); render it through render_guard_comparison so the nested string/array
@@ -5897,6 +5916,8 @@ fn (g &Parser) render_map_lookup_option_expression(tokens []FastcExpressionToken
 		needs_receiver_temp = true
 	} else if member := g.render_member_receiver(base_tokens) {
 		map_source = member
+		// A map field on a call result (`sheet().keyframes[name]`) is an rvalue.
+		needs_receiver_temp = base_tokens.any(it.tok == .lpar)
 	} else if call := g.render_missing_call_arguments(base_tokens) {
 		// A map produced by a call (`os.environ()[k]`) is an rvalue, so `&` needs a temp.
 		map_source = call.source
@@ -6012,8 +6033,13 @@ fn (g &Parser) render_slice_option_expression(tokens []FastcExpressionToken) ?Fa
 	} else {
 		g.render_membership_candidate(slice_tokens[open + 1..range_index], flat.source_type_id('int')) or { return none }
 	}
-	high := if range_index + 1 == close {
+	receiver_len := if !g.selfhost && is_string {
+		'strlen(__vf_slice_receiver ? __vf_slice_receiver : "")'
+	} else {
 		'__vf_slice_receiver.len'
+	}
+	high := if range_index + 1 == close {
+		receiver_len
 	} else {
 		g.render_membership_candidate(slice_tokens[range_index + 1..close], flat.source_type_id('int')) or { return none }
 	}
@@ -6028,7 +6054,7 @@ fn (g &Parser) render_slice_option_expression(tokens []FastcExpressionToken) ?Fa
 		'(Option){.data=__vf_slice_ok ? v_fastc_interface_box(&__vf_slice_value, sizeof(${flat.source_type_name(value_type)})) : NULL, .state=__vf_slice_ok ? 0 : 2}'
 	}
 	return FastcRenderedExpression{
-		source: '({ ${flat.source_type_name(value_type)} __vf_slice_receiver = (${receiver_source}); int __vf_slice_low = (${low}); int __vf_slice_high = (${high}); bool __vf_slice_ok = __vf_slice_low >= 0 && __vf_slice_low <= __vf_slice_high && __vf_slice_high <= __vf_slice_receiver.len; ${flat.source_type_name(value_type)} __vf_slice_value = __vf_slice_ok ? (${slice_value}) : (${flat.source_type_name(value_type)}){0}; ${result}; })'
+		source: '({ ${flat.source_type_name(value_type)} __vf_slice_receiver = (${receiver_source}); int __vf_slice_low = (${low}); int __vf_slice_high = (${high}); bool __vf_slice_ok = __vf_slice_low >= 0 && __vf_slice_low <= __vf_slice_high && __vf_slice_high <= ${receiver_len}; ${flat.source_type_name(value_type)} __vf_slice_value = __vf_slice_ok ? (${slice_value}) : (${flat.source_type_name(value_type)}){0}; ${result}; })'
 		typ:    value_type
 	}
 }
@@ -6778,6 +6804,11 @@ fn (g &Parser) render_method_receiver_expression(tokens []FastcExpressionToken) 
 		if call := g.render_missing_call_arguments(tokens) { return call }
 	}
 	receiver_type := g.infer_expression_type(tokens) or { return none }
+	if fastc_trim_pointer_type(g.underlying_alias_type(receiver_type)) == flat.source_type_string {
+		if concatenation := g.render_composed_string_concatenation(tokens) {
+			return concatenation
+		}
+	}
 	if tokens.len == 1 && tokens[0].has_source() {
 		// A pre-rendered synthetic receiver (e.g. an `or {}`-unwrap `({ ... })` used as
 		// `expr or { ... }.method()`) carries its full rendered form as its `source`;

@@ -5,7 +5,7 @@ import os
 import time
 import veb
 
-const https_port = 13013
+const https_port = 13093
 const https_timeout_seconds = 1
 const slow_head_close_limit = https_timeout_seconds * time.second + 800 * time.millisecond
 
@@ -42,8 +42,8 @@ pub fn (app &App) index(mut ctx Context) veb.Result {
 }
 
 fn test_veb_serves_https_requests() ! {
-	cert_path := os.join_path(@VMODROOT, 'examples', 'ssl_server', 'cert', 'server.crt')
-	key_path := os.join_path(@VMODROOT, 'examples', 'ssl_server', 'cert', 'server.key')
+	cert_path := os.join_path(@VMODROOT, 'vlib', 'net', 'testdata', 'localhost_test_cert.pem')
+	key_path := os.join_path(@VMODROOT, 'vlib', 'net', 'testdata', 'localhost_test_key.pem')
 	mut app := &App{}
 	app.use(handler: passthrough_middleware)
 	spawn veb.run_at[App, Context](mut app,

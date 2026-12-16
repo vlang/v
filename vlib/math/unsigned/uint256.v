@@ -425,6 +425,7 @@ pub fn (u_ Uint256) str() string {
 
 // uint256_from_dec_str creates a new `unsigned.Uint256` from the given string if possible
 // The `_` character is allowed as a separator.
+// It returns an error for a value that does not fit in 256 bits.
 pub fn uint256_from_dec_str(value string) !Uint256 {
 	mut res := uint256_zero
 	underscore := `_`
@@ -440,9 +441,14 @@ pub fn uint256_from_dec_str(value string) !Uint256 {
 			return error('invalid character "${b}"')
 		}
 
-		r := res.mul_128(uint128_from_64(10))
-
-		r2 := r.add_128(uint128_from_64(u64(b)))
+		hi, r := mul_256(res, uint256_from_64(10))
+		if !hi.is_zero() {
+			return error('invalid length')
+		}
+		r2, carry := r.overflowing_add(uint256_from_64(u64(b)))
+		if carry != 0 {
+			return error('invalid length')
+		}
 		res = r2
 	}
 	return res

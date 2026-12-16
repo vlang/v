@@ -26,10 +26,10 @@ fn test_tls_server_exits_when_no_client_connects() ! {
 	result_path := os.join_path(scratch, 'result')
 	cert_dir := os.join_path(@VMODROOT, 'examples', 'ssl_server', 'cert')
 	mut server := os.new_process(os.executable())
-	// No client will connect, so this probe can exercise the accept timeout
-	// without the longer startup budget used by the TLS client tests.
+	// The server publishes its port before accepting. With no client to wait
+	// for, only the timeout error matters here.
 	server.set_args([smtp_server_probe, 'starttls', '127.0.0.1', os.join_path(cert_dir, 'server.crt'),
-		os.join_path(cert_dir, 'server.key'), ready_path, result_path, '250'])
+		os.join_path(cert_dir, 'server.key'), ready_path, result_path, '25'])
 	server.set_redirect_stdio()
 	server.run()
 	defer {
@@ -40,17 +40,17 @@ fn test_tls_server_exits_when_no_client_connects() ! {
 		server.close()
 	}
 
-	started := time.now()
-	for !os.exists(ready_path) && server.is_alive() && time.since(started) < 5 * time.second {
+	mut timer := time.new_stopwatch()
+	for !os.exists(ready_path) && server.is_alive() && timer.elapsed() < 5 * time.second {
 		time.sleep(10 * time.millisecond)
 	}
 	assert os.exists(ready_path), 'SMTP TLS test server did not publish its port'
 	port := os.read_file(ready_path)!.int()
 	assert port > 0 && port <= 65535
 	assert !os.exists('${ready_path}.tmp')
-	exit_deadline := time.now().add(5 * time.second)
-	for server.is_alive() && time.now() < exit_deadline {
-		time.sleep(20 * time.millisecond)
+	timer.restart()
+	for server.is_alive() && timer.elapsed() < 5 * time.second {
+		time.sleep(time.millisecond)
 	}
 	assert !server.is_alive(), 'SMTP TLS test server waited indefinitely without a client'
 	server.wait()

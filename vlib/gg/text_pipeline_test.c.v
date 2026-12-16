@@ -1,22 +1,23 @@
 // vtest build: !msvc && !musl? && !self_ubuntu_musl_ci? // needs X11/GL
 module gg
 
-import fontstash
 import gg.render
 import sokol.gfx
 
+const embedded_pipeline_font = $embed_file('@VEXEROOT/examples/assets/fonts/RobotoMono-Regular.ttf')
+
 fn test_font_pipeline_restores_default_and_custom_selections() {
-	fons := fontstash.create_internal(&C.FONSparams{
-		width:  64
-		height: 64
-	})
-	assert fons != unsafe { nil }
-	defer {
-		fontstash.delete_internal(fons)
+	mut ft := &FT{
+		scale: 1.0
 	}
-	font := $embed_file('@VEXEROOT/examples/assets/fonts/RobotoMono-Regular.ttf')
-	font_id := fons.add_font_mem('pipeline-test', font.to_bytes().clone(), true)
-	assert font_id != fontstash.invalid
+	font_id := ft.add_font_bytes('pipeline-test', embedded_pipeline_font.to_bytes()) or {
+		panic('failed to load the embedded pipeline font')
+	}
+	ft.font_normal = font_id
+	ft.font_bold = font_id
+	ft.font_mono = font_id
+	ft.font_italic = font_id
+	ft.current = font_id
 	mut font_pipeline := render.Pipeline{
 		id:         80
 		blend_mode: .alpha
@@ -30,20 +31,17 @@ fn test_font_pipeline_restores_default_and_custom_selections() {
 			font:  font_pipeline
 			alpha: render.Pipeline{ id: 90 }
 		}
-		ft:          &FT{
-			fons:        fons
-			font_normal: font_id
-		}
+		ft:          ft
 		font_inited: true
 	}
-	mut target := FonsRenderTarget{
+	mut target := TextRenderTarget{
 		ctx:       ctx
 		atlas_img: gfx.Image{ id: 900 }
 		atlas_smp: gfx.Sampler{ id: 901 }
 	}
-	verts := [f32(0), 0, 1, 0, 0, 1]!
-	coords := [f32(0), 0, 1, 0, 0, 1]!
-	colors := [u32(0xffffffff), 0xffffffff, 0xffffffff]!
+	verts := [f32(0), 0, 1, 0, 0, 1]
+	coords := [f32(0), 0, 1, 0, 0, 1]
+	colors := [u32(0xffffffff), 0xffffffff, 0xffffffff]
 	for depth in [0, 2, render.max_stack_depth - 1] {
 		for _ in 0 .. depth {
 			ctx.r.push_pipeline()
@@ -62,7 +60,7 @@ fn test_font_pipeline_restores_default_and_custom_selections() {
 				ctx.r.rewind()
 				ctx.set_text_cfg(color: Color{ r: 255, a: alpha })
 				assert ctx.r.current_pipeline() == selected
-				fons_render_draw(&target, &verts[0], &coords[0], &colors[0], 3)
+				text_render_draw(&target, verts, coords, colors)
 				assert ctx.r.current_pipeline() == selected
 				ctx.r.begin_triangles()
 				ctx.r.v2f(0, 0)

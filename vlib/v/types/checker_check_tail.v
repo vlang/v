@@ -1,7 +1,5 @@
 module types
 
-import v.flat
-
 // CheckTailPrepared holds what a parallel check works out, while its pool checks
 // the bodies, for the scans of every node that follow the check on one thread:
 // warn_unhandled_result_calls and check_unused_import_diagnostics. Each scan
@@ -119,7 +117,7 @@ fn (tc &TypeChecker) call_may_return_result(idx int) bool {
 		}
 	}
 	if idx < tc.resolved_call_set.len && tc.resolved_call_set[idx] {
-		if ret := tc.fn_ret_types[tc.resolved_call_names[idx].value] {
+		if ret := tc.fn_ret_types[tc.symbol_name(tc.resolved_calls[idx])] {
 			return unalias_type(ret) is ResultType
 		}
 	}

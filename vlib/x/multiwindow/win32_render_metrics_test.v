@@ -1,3 +1,5 @@
+// vtest build: windows
+
 module multiwindow
 
 $if windows {
