@@ -421,10 +421,15 @@ fn control_length_send(mut ws Client, path int, opcode OPCode, payload []u8) ! {
 	}
 }
 
+const server_modes = [false, true]!
+const control_opcodes = [OPCode.ping, .pong, .close]!
+const oversized_control_lengths = [126, 200]!
+const masking_modes = [false, true]!
+
 fn test_control_boundaries_preserve_wire_payload_and_masking() ! {
-	for is_server in [false, true] {
+	for is_server in server_modes {
 		for path in 0 .. 3 {
-			for opcode in [OPCode.ping, .pong, .close] {
+			for opcode in control_opcodes {
 				mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 				mut socket := net.dial_tcp(listener.addr()!.str())!
 				mut peer := listener.accept()!
@@ -434,7 +439,7 @@ fn test_control_boundaries_preserve_wire_payload_and_masking() ! {
 				mut ws := Client{ is_server: is_server, conn: socket }
 				ws.set_state(.open)
 				payload := []u8{len: 125, init: u8(index % 127)}
-				for size in [126, 200] {
+				for size in oversized_control_lengths {
 					if _ := control_length_send(mut ws, path, opcode, []u8{len: size}) {
 						assert false, 'accepted control payload of ${size} bytes'
 					} else {
@@ -466,7 +471,7 @@ fn test_control_boundaries_preserve_wire_payload_and_masking() ! {
 
 fn test_write_control_rejects_before_dereferencing_socket() {
 	mut ws := Client{}
-	for opcode in [OPCode.ping, .pong, .close] {
+	for opcode in control_opcodes {
 		if _ := ws.write([]u8{len: 126}, opcode) {
 			assert false
 		} else {
@@ -496,7 +501,7 @@ fn close_length_callback(mut ws Client, code int, reason string, mut events Clos
 }
 
 fn test_public_close_reason_boundary_preserves_wire_and_lifecycle() ! {
-	for is_server in [false, true] {
+	for is_server in server_modes {
 		for reason_length in [123, 124] {
 			mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 			mut socket := net.dial_tcp(listener.addr()!.str())!
@@ -628,7 +633,7 @@ fn test_parse_frame_header_rejects_length_above_int_range() ! {
 }
 
 fn test_parse_frame_header_valid_64bit_length_and_int_boundary() ! {
-	for masked in [false, true] {
+	for masked in masking_modes {
 		for length in [u64(65536), u64(max_int)] {
 			mut client, mut sender := frame_header_pair()!
 			defer { sender.close() or {} }
@@ -812,7 +817,7 @@ fn test_header_reads_with_split_and_coalesced_frames() ! {
 	for length in lengths {
 		expected << []u8{len: length, init: u8((index * 31 + 7) % 251)}
 	}
-	for masked in [false, true] {
+	for masked in masking_modes {
 		mut frames := [][]u8{cap: lengths.len}
 		for payload in expected {
 			frames << header_test_frame(payload, masked, 0x82)
@@ -840,7 +845,7 @@ fn test_header_reads_with_split_and_coalesced_frames() ! {
 
 fn test_header_reads_with_fragmented_text_and_empty_control_frames() ! {
 	payload := 'hello 世界 🌍'.bytes()
-	for masked in [false, true] {
+	for masked in masking_modes {
 		// Split inside a UTF-8 code point, with an empty ping and continuation in between.
 		frames := [header_test_frame(payload[..7], masked, 0x01),
 			header_test_frame([]u8{}, masked, 0x89), header_test_frame([]u8{}, masked, 0x00),
@@ -934,7 +939,7 @@ fn test_client_and_server_options_set_message_limit() ! {
 }
 
 fn test_reader_rejects_declared_oversize_before_payload_and_sends_1009() ! {
-	for is_server in [false, true] {
+	for is_server in server_modes {
 		mut client, mut sender := header_test_pair(is_server)!
 		header := header_test_declared_frame(default_max_message_bytes + 1, is_server, 0x82)
 		assert sender.write(header)! == header.len
@@ -985,7 +990,7 @@ fn test_reader_releases_fragment_buffers_after_invalid_text() ! {
 }
 
 fn test_reader_rejects_invalid_fragment_sequences() ! {
-	for is_server in [false, true] {
+	for is_server in server_modes {
 		for invalid_sequence in [0, 1] {
 			mut client, mut sender := header_test_pair(is_server)!
 			// At most two one-byte frames with six-byte masked headers.
