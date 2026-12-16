@@ -4983,3 +4983,35 @@ fn test_full_stream_frame_still_fits_after_dcid_growth() {
 		assert large_write_streams(mut c, result)! == first
 	}
 }
+
+// test_new_connection_id_reused_stateless_reset_token_is_protocol_violation
+// salvages the one NEW_CONNECTION_ID check from the stale
+// default-ca-trust-store branch (vlang/v#28406) that current dev did not
+// already have: RFC 9000 §10.3's "An endpoint MUST NOT reuse a stateless
+// reset token within a connection." Current dev already rejects a reused
+// connection ID and a repeated sequence with different values, but a token
+// repeated under two DIFFERENT sequence numbers slipped through.
+fn test_new_connection_id_reused_stateless_reset_token_is_protocol_violation() {
+	mut params := generous_transport_params()
+	params.active_connection_id_limit = 3
+	mut c, _, now := drive_to_established(params, generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	mut result := PollResult{}
+	c.dispatch_one_rtt_frame(NewConnectionIdFrame{
+		sequence_number:       1
+		connection_id:         [u8(1)]
+		stateless_reset_token: []u8{len: stateless_reset_token_length, init: u8(0x11)}
+	}, now, mut result)!
+	c.dispatch_one_rtt_frame(NewConnectionIdFrame{
+		sequence_number:       2
+		connection_id:         [u8(2)]
+		stateless_reset_token: []u8{len: stateless_reset_token_length, init: u8(0x11)}
+	}, now, mut result) or {
+		assert err.code() == int(quic_error_protocol_violation)
+		assert err.msg().contains('stateless reset token')
+		return
+	}
+	assert false, 'expected a stateless reset token reused under a different sequence to be rejected'
+}

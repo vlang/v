@@ -1779,6 +1779,14 @@ fn (mut c QuicConn) handle_new_connection_id_frame(f NewConnectionIdFrame) ! {
 				return error_with_code('quic: PROTOCOL_VIOLATION: NEW_CONNECTION_ID repeats the connection ID of sequence ${seq} under sequence ${f.sequence_number} (RFC 9000 §19.15)',
 					int(quic_error_protocol_violation))
 			}
+			// RFC 9000 §10.3: "An endpoint MUST NOT reuse a stateless reset
+			// token within a connection." A token already known under a
+			// different sequence is a PROTOCOL_VIOLATION, same as a reused
+			// connection ID above.
+			if known.token.len > 0 && known.token == f.stateless_reset_token {
+				return error_with_code('quic: PROTOCOL_VIOLATION: NEW_CONNECTION_ID reuses the stateless reset token of sequence ${seq} under sequence ${f.sequence_number} (RFC 9000 §10.3)',
+					int(quic_error_protocol_violation))
+			}
 		}
 	}
 	// RFC 9000 §19.15: retire everything below an increased Retire Prior To
