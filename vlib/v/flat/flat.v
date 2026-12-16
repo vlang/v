@@ -169,10 +169,17 @@ pub enum NodeKind as u8 {
 	// A source function contract clause. Verification and formatting preserve
 	// this node; ordinary compilation lowers it to checked runtime assertions.
 	fn_contract
+	// Formatter-only declaration of an erased specification predicate.
+	spec_fn_decl
 }
 
 // fn_contract_runtime_marker identifies compiler-generated contract checks.
 pub const fn_contract_runtime_marker = '__v_fn_contract'
+
+// These flags are kind-specific; the same bit is used by unrelated nodes.
+pub const node_flag_spec_interface = u8(64)
+pub const node_flag_spec_contract_struct = u8(64)
+pub const node_flag_inherited_spec_contract = u8(64)
 
 // Op lists op values used by flat.
 pub enum Op as u8 {
