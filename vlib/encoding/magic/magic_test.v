@@ -16,10 +16,13 @@ fn pe_image() []u8 {
 	return b
 }
 
+fn fixture_bytes(text string) []u8 {
+	// The fixtures are string literals and both detect and has_at only read the view.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn detect_fixture(signature string) Kind {
-	// detect only reads the bytes while the signature is alive.
-	data := unsafe { signature.str.vbytes(signature.len) }
-	return detect(data)
+	return detect(fixture_bytes(signature))
 }
 
 fn test_detect_formats() {
@@ -45,12 +48,12 @@ fn test_detect_formats() {
 	assert detect_fixture('Rar!\x1a\x07\x00') == .rar
 	assert detect_fixture('%PDF-1.7') == .pdf
 	assert detect_fixture('\x89PNG\r\n\x1a\n') == .png
-	assert detect('\xff\xd8\xff\xe0'.bytes()) == .jpeg
-	assert detect('GIF89a'.bytes()) == .gif
-	assert detect('GIF87a'.bytes()) == .gif
-	assert detect('RIFF\x00\x00\x00\x00WEBPVP8 '.bytes()) == .webp
-	assert detect('\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1'.bytes()) == .ole_cfb
-	assert detect('-----BEGIN CERTIFICATE-----'.bytes()) == .pem
+	assert detect_fixture('\xff\xd8\xff\xe0') == .jpeg
+	assert detect_fixture('GIF89a') == .gif
+	assert detect_fixture('GIF87a') == .gif
+	assert detect_fixture('RIFF\x00\x00\x00\x00WEBPVP8 ') == .webp
+	assert detect_fixture('\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1') == .ole_cfb
+	assert detect_fixture('-----BEGIN CERTIFICATE-----') == .pem
 
 	mut tar := []u8{len: 512, init: 0}
 	for i, c in 'ustar' {
@@ -67,7 +70,7 @@ fn test_detect_formats() {
 
 fn test_unknown() {
 	assert detect([]u8{}) == .unknown
-	assert detect('hello world'.bytes()) == .unknown
+	assert detect_fixture('hello world') == .unknown
 	// A bare DOS stub without a PE header is not a PE image.
 	mut dos := []u8{len: 64, init: 0}
 	dos[0] = `M`
@@ -78,8 +81,8 @@ fn test_unknown() {
 	bad_pe[0x3c] = 0xff
 	assert detect(bad_pe) == .unknown
 	// Short input never indexes out of bounds.
-	assert detect('MZ'.bytes()) == .unknown
-	assert detect('\xca\xfe'.bytes()) == .unknown
+	assert detect_fixture('MZ') == .unknown
+	assert detect_fixture('\xca\xfe') == .unknown
 }
 
 fn test_names() {
@@ -99,5 +102,5 @@ fn test_detect_file() {
 }
 
 fn test_large_signature_offset_is_out_of_range() {
-	assert !has_at('abcd'.bytes(), max_int - 1, 'xyz'.bytes())
+	assert !has_at(fixture_bytes('abcd'), max_int - 1, fixture_bytes('xyz'))
 }
