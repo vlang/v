@@ -132,12 +132,16 @@ fn test_parse_range() {
 	}
 }
 
+const test_matching_etag_lists = ['"5f-1a"', 'W/"5f-1a"', '"x", "5f-1a"', '"x",W/"5f-1a"', '*',
+	' "5f-1a" ']!
+const test_nonmatching_etag_lists = ['"5f-1b"', '5f-1a', '', '"5f-1a', 'W/', '"5f-1a"x']!
+
 fn test_etag_lists() {
 	e := '"5f-1a"'
-	for list in ['"5f-1a"', 'W/"5f-1a"', '"x", "5f-1a"', '"x",W/"5f-1a"', '*', ' "5f-1a" '] {
+	for list in test_matching_etag_lists {
 		assert etag_listed(list, e), list
 	}
-	for list in ['"5f-1b"', '5f-1a', '', '"5f-1a', 'W/', '"5f-1a"x'] {
+	for list in test_nonmatching_etag_lists {
 		assert !etag_listed(list, e), list
 	}
 }
@@ -160,6 +164,9 @@ fn rel_path(rel string, dotfiles bool) ?string {
 	return c.pbuf.bytestr()
 }
 
+const test_invalid_relative_paths = ['..', 'a/../b', '%2e%2e', 'a/%2E%2E/b', '.', 'a/./b', '..%2fx',
+	'a%00b', 'a%5cb', 'a\\b', '%', '%2', '%g0', '.env', 'a/.git/config']!
+
 fn test_relative_paths() {
 	assert rel_path('a/b.txt', false) or { '' } == 'root/a/b.txt'
 	assert rel_path('', false) or { '' } == 'root/'
@@ -167,8 +174,7 @@ fn test_relative_paths() {
 	assert rel_path('a%20b', false) or { '' } == 'root/a b'
 	assert rel_path('a%2Fb', false) or { '' } == 'root/a/b'
 	assert rel_path('.well-known/x', true) or { '' } == 'root/.well-known/x'
-	for bad in ['..', 'a/../b', '%2e%2e', 'a/%2E%2E/b', '.', 'a/./b', '..%2fx', 'a%00b', 'a%5cb',
-		'a\\b', '%', '%2', '%g0', '.env', 'a/.git/config'] {
+	for bad in test_invalid_relative_paths {
 		assert rel_path(bad, false) == none, bad
 	}
 	assert rel_path('..', true) == none && rel_path('.', true) == none
@@ -216,11 +222,13 @@ fn test_match_len() {
 	assert match_len(&u8(same.data), &u8(same.data), 258) == 258
 }
 
+const test_deflate_lengths = [3, 4, 5, 257, 258, 259, 260, 1000, 70000]!
+
 fn test_round_trips_edge_shapes() {
 	mut d := new_deflater()
 	round_trip(mut d, []u8{}, 'empty')
 	round_trip(mut d, [u8(7)], 'one byte')
-	for n in [3, 4, 5, 257, 258, 259, 260, 1000, 70000] {
+	for n in test_deflate_lengths {
 		round_trip(mut d, []u8{len: n, init: `a`}, 'run ${n}')
 	}
 	round_trip(mut d, 'abcabcabcabcabcabcabcabcabcabcabcabcabcabcabc'.bytes(), 'period 3')
@@ -294,12 +302,14 @@ fn test_symbol_tables_cover_every_length_and_distance() {
 	}
 }
 
+const test_crc_offsets = [0, 1, 7, 15]!
+
 // crc32 takes the carry-less multiplication path for 64 bytes and up where the CPU
 // has it; every length and alignment around the block sizes must agree with the
 // plain table method.
 fn test_crc32_matches_the_table_method_at_every_length() {
 	src := rand_bytes(4096 + 64, 256, 77)
-	for off in [0, 1, 7, 15] {
+	for off in test_crc_offsets {
 		suffix := src[off..]
 		// Extend the reference CRC by one byte for each successive prefix.
 		mut c := u32(0xffffffff)
@@ -366,12 +376,15 @@ fn test_accepts_gzip() {
 	}
 }
 
+const test_compressible_types = ['text/plain; charset=utf-8', 'application/json',
+	'application/javascript', 'image/svg+xml', 'application/xml', 'Text/HTML']!
+const test_uncompressed_types = ['image/png', 'application/octet-stream', '']!
+
 fn test_compressible() {
-	for t in ['text/plain; charset=utf-8', 'application/json', 'application/javascript', 'image/svg+xml',
-		'application/xml', 'Text/HTML'] {
+	for t in test_compressible_types {
 		assert compressible(t), t
 	}
-	for t in ['image/png', 'application/octet-stream', ''] {
+	for t in test_uncompressed_types {
 		assert !compressible(t), t
 	}
 }
@@ -418,9 +431,12 @@ fn test_middleware_allocates_nothing() {
 	assert allocated_bytes() - before == 0
 }
 
+const test_append_int_values = [i64(0), 7, -7, 10, 99, 100, 1234567890, -9223372036854775807 - 1,
+	9223372036854775807]!
+
 fn test_append_int_matches_str() {
 	mut out := []u8{cap: 64}
-	for n in [i64(0), 7, -7, 10, 99, 100, 1234567890, -9223372036854775807 - 1, 9223372036854775807] {
+	for n in test_append_int_values {
 		unsafe {
 			out.len = 0
 		}
@@ -470,12 +486,14 @@ fn test_case_and_tokens() {
 	}
 }
 
+const test_invalid_integers = ['', ' ', '-', '1x', '0x10', '1234567890123456789']!
+
 fn test_parse_i64() {
 	assert parse_i64('42')? == 42
 	assert parse_i64(' -17 ')? == -17
 	assert parse_i64('+5')? == 5
 	assert parse_i64('20\r\n')? == 20
-	for bad in ['', ' ', '-', '1x', '0x10', '1234567890123456789'] {
+	for bad in test_invalid_integers {
 		if _ := parse_i64(bad) {
 			assert false, bad
 		}
@@ -535,8 +553,10 @@ fn test_chunked_form_body() {
 	assert c.form_value('a')? == '1'
 }
 
+const test_non_form_types = ['text/plain', 'application/x-www-form-urlencodedX', 'application/json']!
+
 fn test_form_needs_a_form_content_type() {
-	for ct in ['text/plain', 'application/x-www-form-urlencodedX', 'application/json'] {
+	for ct in test_non_form_types {
 		mut c := post(ct, 'a=1')!
 		if _ := c.form_value('a') {
 			assert false, ct
