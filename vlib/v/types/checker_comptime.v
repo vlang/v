@@ -4557,6 +4557,13 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'cannot dereference to void', id, tc.prefix_operator_pos(id, '*'))
 			return
 		}
+		// A none check can narrow ?&T after *p cached the option wrapper.
+		// Ordinary dereferences must retain their resolved pointer depth.
+		if declared := tc.declared_smartcast_receiver_type(tc.unwrap_paren_expr_id(child_id)) {
+			if unalias_type(declared) is OptionType {
+				tc.register_synth_type(id, *child_type.base_type)
+			}
+		}
 	}
 	if node.op == .mul && child_type is OptionType {
 		payload := unalias_type(child_type.base_type)
