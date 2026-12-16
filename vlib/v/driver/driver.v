@@ -3785,6 +3785,37 @@ fn input_implies_building_v(input_file string) bool {
 	return false
 }
 
+// A sibling file can provide an unqualified declaration, but cannot add
+// fields to a struct or supply a symbol in another module.
+fn could_be_sibling_symbol(msg string) bool {
+	if msg.starts_with('unknown function: ') {
+		return !msg['unknown function: '.len..].all_before(' ').contains('.')
+	}
+	for prefix in ['unknown type `', 'unknown struct `', 'unknown enum `', 'unknown identifier `',
+		'unknown const `'] {
+		if msg.starts_with(prefix) {
+			return !msg[prefix.len..].all_before('`').contains('.')
+		}
+	}
+	return false
+}
+
+// print_multiple_files_hint suggests compiling the folder, when a single file
+// of a multi-file project is compiled and the checker reported unknown symbols.
+// The errors about missing symbols are otherwise puzzling: the sibling files
+// exist, but V only compiles the explicitly supplied file.
+fn print_multiple_files_hint(input_file string, errors []types.TypeError) {
+	if input_file == '' || !input_file.ends_with('.v') || !os.is_file(input_file) {
+		return
+	}
+	if !errors.any(could_be_sibling_symbol(it.msg)) {
+		return
+	}
+	old_cmd := ansi.bold('v ${os.quoted_path(input_file)}')
+	new_cmd := ansi.bold('v ${os.quoted_path(os.dir(input_file))}')
+	eprintln(ansi.color('notice', 'If the code of your project is in a folder with multiple .v files, try `${new_cmd}` instead of `${old_cmd}`'))
+}
+
 // error_message_path shortens a path that lives under the current directory, so a
 // diagnostic reads `vlib/v/...` instead of a machine-specific absolute path.
 fn error_message_path(path string) string {
@@ -15972,7 +16003,7 @@ pub fn run(args []string) {
 			pre_tc.collect(a)
 		}
 		if has_conflicting_c_declaration_errors(pre_tc.errors) {
-			print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
+			print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
 				check_only, message_limit, skip_notices)
 			exit(1)
 		}
@@ -15987,7 +16018,7 @@ pub fn run(args []string) {
 			cvsw.restart()
 		}
 		if pre_tc.check_interface_embedding_limits() {
-			print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
+			print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
 				check_only, message_limit, skip_notices)
 			exit(1)
 		}
@@ -16257,7 +16288,7 @@ pub fn run(args []string) {
 				// An editor shows these while the errors are being fixed.
 				pre_tc.diagnose_unused_private_declarations_with_errors()
 			}
-			print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
+			print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
 				check_only, message_limit, skip_notices)
 			pre_tc.notices.clear()
 		}
@@ -16321,7 +16352,7 @@ pub fn run(args []string) {
 			meta_monomorphized = check_concrete_generic_bodies_of_check(mut a, mut pre_tc, true)
 			pre_tc.meta_preserve_generics = false
 			if pre_tc.errors.len > 0 {
-				print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture,
+				print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture,
 					fatal_errors, check_only, message_limit, skip_notices)
 				exit(1)
 			}
@@ -16356,7 +16387,7 @@ pub fn run(args []string) {
 			if pre_tc.errors.len > 0 {
 				restart_v3_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 					&pruned_declarations, checker_notices_printed)
-				print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
+				print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
 					check_only, message_limit, skip_notices)
 				exit(1)
 			}
@@ -16393,7 +16424,7 @@ pub fn run(args []string) {
 			if pre_tc.errors.len > 0 {
 				restart_v3_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 					&pruned_declarations, checker_notices_printed)
-				print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
+				print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
 					check_only, message_limit, skip_notices)
 				exit(1)
 			}
@@ -16580,7 +16611,7 @@ pub fn run(args []string) {
 			used_fns, uses_generics = markused.mark_used_with_generic_usage(a, markused_tc)
 		}
 		if library_body_frontiers && pre_tc.errors.len > 0 {
-			print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
+			print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
 				check_only, message_limit, skip_notices)
 			exit(1)
 		}
@@ -16635,7 +16666,7 @@ pub fn run(args []string) {
 				if pre_tc.errors.len > 0 {
 					restart_v3_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 						&pruned_declarations, checker_notices_printed)
-					print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
+					print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
 						check_only, message_limit, skip_notices)
 					exit(1)
 				}
@@ -17225,8 +17256,8 @@ pub fn run(args []string) {
 			cached_notices := restore_v3_type_diagnostics(mut a, cgen_cache_metadata.diagnostics)
 			// A build that starts again prints what it found once.
 			if !checker_notices_already_printed {
-				print_type_diagnostics(a, cached_notices, []types.TypeError{}, is_checker_fixture,
-					fatal_errors, check_only, message_limit, skip_notices)
+				print_checker_diagnostics(input_file, a, cached_notices, []types.TypeError{},
+					is_checker_fixture, fatal_errors, check_only, message_limit, skip_notices)
 				checker_notices_printed = v3_checker_notices_printed(true)
 			}
 			for notice in cached_notices {
@@ -17250,7 +17281,7 @@ pub fn run(args []string) {
 	if pre_tc.errors.len > 0 {
 		restart_v3_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 			&pruned_declarations, checker_notices_printed)
-		print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
+		print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
 			check_only, message_limit, skip_notices)
 		exit(1)
 	}
@@ -17357,7 +17388,7 @@ pub fn run(args []string) {
 			}
 			if pre_tc.errors.len > 0
 				|| (!checker_notices_already_printed && pre_tc.errors.len == 0) {
-				print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture,
+				print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture,
 					fatal_errors, check_only, message_limit, skip_notices)
 				checker_notices_printed = v3_checker_notices_printed(true)
 			}
@@ -17444,7 +17475,7 @@ pub fn run(args []string) {
 		if pre_tc.errors.len > 0 {
 			restart_v3_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 				&pruned_declarations, checker_notices_printed)
-			print_type_diagnostics(a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
+			print_checker_diagnostics(input_file, a, pre_tc.notices, pre_tc.errors, is_checker_fixture, fatal_errors,
 				check_only, message_limit, skip_notices)
 			exit(1)
 		}
@@ -24395,6 +24426,11 @@ fn serve_unchanged_imports(mut served diagserver.Request, digests map[string]str
 
 // print_type_diagnostics renders notices before fatal type errors.
 fn print_type_diagnostics(a &flat.FlatAst, notices []types.TypeError, type_errors []types.TypeError, all_errors bool, fatal_errors bool, check_only bool, message_limit int, skip_notices bool) {
+	print_checker_diagnostics('', a, notices, type_errors, all_errors, fatal_errors, check_only,
+		message_limit, skip_notices)
+}
+
+fn print_checker_diagnostics(input_file string, a &flat.FlatAst, notices []types.TypeError, type_errors []types.TypeError, all_errors bool, fatal_errors bool, check_only bool, message_limit int, skip_notices bool) {
 	if !check_only {
 		mut first_unused := -1
 		for i, err in type_errors {
@@ -24476,6 +24512,10 @@ fn print_type_diagnostics(a &flat.FlatAst, notices []types.TypeError, type_error
 	}
 	if message_limit < 0 && !fatal_errors && !all_errors && ordered_errors.len > max_errors {
 		eprintln('... and ${ordered_errors.len - max_errors} more errors')
+	}
+	if max_errors > 0 && !skip_notices && !compiler_errors.json_output()
+		&& (message_limit < 0 || printed_diagnostics + max_errors < message_limit) {
+		print_multiple_files_hint(input_file, ordered_errors[..max_errors])
 	}
 }
 
