@@ -99,8 +99,7 @@ vlib/compress/bzip2/bzip2_test.v
 vlib/compress/deflate/deflate_test.v
 vlib/compress/gzip/gzip_test.v
 vlib/compress/lz/lz_test.v
-vlib/compress/snappy/snappy_block_test.v
-vlib/compress/snappy/snappy_framing_test.v
+vlib/compress/snappy/snappy_block_and_framing_test.v
 vlib/compress/snappy/snappy_samples_test.v
 vlib/compress/szip/szip_test.v
 vlib/compress/zlib/zlib_test.v
@@ -441,8 +440,8 @@ vlib/strconv/atoi_test.v
 vlib/strconv/atou_test.v
 vlib/strconv/converter_test.v
 vlib/strconv/f32_f64_to_string_test.v
-vlib/strconv/f32_str_should_be_different_test.v
 vlib/strconv/float_notation_test.v
+vlib/strconv/float_parsing_and_formatting_test.v
 vlib/strconv/format_test.v
 vlib/strconv/number_to_base_test.v
 vlib/strings/builder_test.v
@@ -2204,7 +2203,6 @@ vlib/wasm/tests/arithmetic_and_variables_test.v
 vlib/wasm/tests/block_test.v
 vlib/wasm/tests/calls_and_tables_test.v
 vlib/wasm/tests/debug_and_patch_test.v
-vlib/x/async/context_internal_test.v
 vlib/x/async/group_test.v
 vlib/x/async/periodic_test.v
 vlib/x/async/pool_test.v
@@ -2250,10 +2248,8 @@ vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/sequence_and_set_test.v
 vlib/x/encoding/asn1/time_test.v
 vlib/x/executor/admission_test.v
-vlib/x/executor/config_and_owner_test.v
-vlib/x/executor/errors_test.v
+vlib/x/executor/config_and_errors_test.v
 vlib/x/executor/lifecycle_test.v
-vlib/x/executor/pump_test.v
 vlib/x/executor/stress_test.v
 vlib/x/executor/sync_call_test.v
 vlib/x/markdown/markdown_test.v
