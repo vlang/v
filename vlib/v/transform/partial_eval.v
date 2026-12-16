@@ -11,7 +11,8 @@
 // looked up in the module of the file being rewritten, and inside a function
 // every name bound locally (parameters, declarations, loop variables, closure
 // captures, lambda parameters and implicit `it`/`err`/`a`/`b`) is never
-// substituted, even outside the block that binds it.
+// substituted, even outside the block that binds it. Top-level statements of a
+// script-mode file form one such scope as well.
 module transform
 
 import strconv
@@ -50,7 +51,8 @@ pub fn partial_eval(mut a flat.FlatAst, config PartialEvalConfig) PartialEvalRes
 	for raw_id in a.file_node_ids {
 		root := flat.NodeId(raw_id)
 		scope := PartialEvalScope{
-			mod: file_module_name(a, root)
+			mod:    file_module_name(a, root)
+			locals: file_local_names(a, root)
 		}
 		partial_eval_node(mut a, root, config, scope, mut result)
 	}
@@ -98,6 +100,32 @@ fn fn_local_names(a &flat.FlatAst, fn_id flat.NodeId) map[string]bool {
 	collect_local_names(a, fn_id, mut names)
 	return names
 }
+
+// file_local_names collects every name bound by the top-level statements of a
+// script-mode file. Function bodies get their own scope from fn_local_names.
+fn file_local_names(a &flat.FlatAst, file_id flat.NodeId) map[string]bool {
+	mut names := map[string]bool{}
+	mut has_stmts := false
+	for child in a.children_of(a.node(file_id)) {
+		if a.node(child).kind in top_level_decl_kinds {
+			continue
+		}
+		has_stmts = true
+		collect_local_names(a, child, mut names)
+	}
+	if has_stmts {
+		for name in implicit_local_names {
+			names[name] = true
+		}
+	}
+	return names
+}
+
+// top_level_decl_kinds are file children that are declarations, not script
+// statements, and therefore bind no file-scope local names.
+const top_level_decl_kinds = [flat.NodeKind.module_decl, .import_decl, .fn_decl, .c_fn_decl,
+	.spec_fn_decl, .struct_decl, .global_decl, .const_decl, .enum_decl, .type_decl, .interface_decl,
+	.directive]
 
 fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]bool) {
 	node := a.node(id)
@@ -297,6 +325,21 @@ fn partial_eval_node(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfi
 		.if_expr {
 			return fold_if(mut a, id, config, scope, mut result)
 		}
+		.decl_assign {
+			// Declaration targets are bindings, never substituted; only the
+			// values are rewritten.
+			kids := a.children_of(node)
+			for i, kid in kids {
+				if is_decl_target(a, node, i, kid) {
+					continue
+				}
+				new_kid := partial_eval_node(mut a, kid, config, scope, mut result)
+				if new_kid != kid {
+					a.set_child_slot(id, int(node.children_start) + i, new_kid)
+				}
+			}
+			return id
+		}
 		.fn_decl {
 			fn_scope := PartialEvalScope{
 				mod:    scope.mod
@@ -313,6 +356,12 @@ fn partial_eval_node(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfi
 	}
 	partial_eval_children(mut a, id, config, scope, mut result)
 	return id
+}
+
+// is_decl_target reports whether child `i` of a decl_assign is a declared
+// name, using the same layout rule as collect_local_names.
+fn is_decl_target(a &flat.FlatAst, node flat.Node, i int, kid flat.NodeId) bool {
+	return (i == 0 || node.value_text() != '') && a.node(kid).kind == .ident
 }
 
 // partial_eval_children rewrites every child of `id` in place.
@@ -410,8 +459,7 @@ fn fold_if(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, scope &
 		}
 		return id
 	}
-	parent := a.parent(id)
-	if parent != flat.empty_node && a.node(parent).kind !in [.block, .fn_decl] {
+	if !is_stmt_position(a, id) {
 		return id
 	}
 	want_true := cond.value_text() == 'true'
@@ -422,6 +470,67 @@ fn fold_if(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, scope &
 	}
 	result.pruned_branches++
 	return partial_eval_node(mut a, chosen, config, scope, mut result)
+}
+
+// is_stmt_position reports whether the value of node `id` is discarded, so an
+// `if` there can be replaced by one of its branch blocks. The flat AST stores
+// the trailing value of an expression block (an `if` branch, an `or { }`
+// block, an `unsafe { }` or `lock { }` value) as a direct child of that block,
+// so the last child of a block is a statement only when the block itself is.
+fn is_stmt_position(a &flat.FlatAst, id flat.NodeId) bool {
+	parent := a.parent(id)
+	if parent == flat.empty_node {
+		return true
+	}
+	parent_node := a.node(parent)
+	match parent_node.kind {
+		.fn_decl {
+			return true
+		}
+		.block {
+			kids := a.children_of(parent_node)
+			if kids.len > 0 && kids[kids.len - 1] != id {
+				return true
+			}
+			return block_discards_value(a, parent)
+		}
+		else {
+			return false
+		}
+	}
+}
+
+// block_discards_value reports whether the value of the last statement of
+// `block_id` is unused by the block's parent.
+fn block_discards_value(a &flat.FlatAst, block_id flat.NodeId) bool {
+	parent := a.parent(block_id)
+	if parent == flat.empty_node {
+		return false
+	}
+	match a.node(parent).kind {
+		.fn_decl, .defer_stmt, .for_stmt, .for_in_stmt {
+			return true
+		}
+		.block {
+			return is_stmt_position(a, block_id)
+		}
+		.if_expr {
+			return if_discards_value(a, parent)
+		}
+		else {
+			return false
+		}
+	}
+}
+
+// if_discards_value reports whether an `if`, possibly an `else if` link of a
+// chain, is used as a statement.
+fn if_discards_value(a &flat.FlatAst, if_id flat.NodeId) bool {
+	parent := a.parent(if_id)
+	if parent != flat.empty_node && a.node(parent).kind == .if_expr {
+		return if_discards_value(a, parent)
+	}
+	return is_stmt_position(a, if_id)
 }
 
 // const_node appends a literal node for `value`.

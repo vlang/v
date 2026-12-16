@@ -361,3 +361,93 @@ fn main() {
 	assert 'main.raw' !in config.consts
 	assert config.consts['main.plain'].value == 'b'
 }
+
+const value_if_source = 'module main
+
+const dbg = true
+
+fn opt() ?int {
+	return none
+}
+
+fn main() {
+	mut v := 0
+	x := opt() or {
+		if dbg { 7 } else { 8 }
+	}
+	z := if x > 0 {
+		if dbg { 10 } else { 20 }
+	} else {
+		30
+	}
+	{
+		if dbg { v++ }
+	}
+	println(x + z + v)
+}
+'
+
+// trailing_if_blocks counts if expressions that are the last child of a block
+// whose parent is an or_expr or an if_expr, i.e. the value of that block.
+fn trailing_if_blocks(a &flat.FlatAst, id flat.NodeId) int {
+	node := a.node(id)
+	mut count := 0
+	if node.kind == .block {
+		kids := a.children_of(node)
+		parent := a.parent(id)
+		if kids.len > 0 && parent != flat.empty_node && a.node(parent).kind in [
+			.or_expr,
+			.if_expr,
+		]
+			&& a.node(kids[kids.len - 1]).kind == .if_expr {
+			count++
+		}
+	}
+	for child in a.children_of(node) {
+		count += trailing_if_blocks(a, child)
+	}
+	return count
+}
+
+fn test_value_if_in_block_is_not_pruned() {
+	mut a := parse_source(value_if_source)
+	config := collect_partial_eval_config(a)
+	res := partial_eval(mut a, config)
+	// Only the `if dbg { v++ }` statement in the plain block is pruned; the
+	// value of the `or { }` block and of the outer if branch stay if_exprs.
+	assert res.pruned_branches == 1
+	mut found := 0
+	for raw_id in a.file_node_ids {
+		found += trailing_if_blocks(a, flat.NodeId(raw_id))
+	}
+	assert found == 2
+	assert count_if_exprs(a) == 3
+}
+
+const script_shadow_source = 'const n = 3
+n := 5
+println(n)
+'
+
+fn test_script_locals_shadow_consts() {
+	mut a := parse_source(script_shadow_source)
+	config := collect_partial_eval_config(a)
+	assert config.consts['main.n'].value == '3'
+	res := partial_eval(mut a, config)
+	assert res.folded_idents == 0
+	mut idents := []string{}
+	for raw_id in a.file_node_ids {
+		collect_ident_names(a, flat.NodeId(raw_id), mut idents)
+	}
+	assert idents.filter(it == 'n').len == 2
+}
+
+fn collect_ident_names(a &flat.FlatAst, id flat.NodeId, mut out []string) {
+	node := a.node(id)
+	if node.kind == .ident {
+		out << node.value_text()
+	}
+	for child in a.children_of(node) {
+		collect_ident_names(a, child, mut out)
+	}
+}
