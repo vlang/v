@@ -2643,6 +2643,41 @@ fn (mut g Gen) compare_short_literal(literal string) {
 	}
 }
 
+// A loaded native string has a stack slot or an address retained through
+// the call. Comparing it with an empty literal only needs its length.
+fn (g &Gen) empty_string_operand(instr ssa.Instruction) ?int {
+	if instr.op != .call || instr.operands.len != 3 || g.freestanding { return none }
+	ref := g.m.values[instr.operands[0]]
+	if ref.kind != .func_ref || ref.name !in ['string__eq', 'fast_string_eq']
+		|| ref.index < 0 || ref.index >= g.m.funcs.len || g.m.funcs[ref.index].is_c_extern
+		|| 'memcmp' in g.m.export_c_names {
+		return none
+	}
+	for i in 1 .. 3 {
+		id := instr.operands[i]
+		value := g.m.values[id]
+		if value.kind != .instruction || g.m.instrs[value.index].op != .load { continue }
+		literal := g.m.values[instr.operands[3 - i]]
+		if value.typ != literal.typ || !g.native_string_eq_layout(value.typ) { return none }
+		if literal.kind == .string_literal && literal.name.len == 0 { return id }
+		if literal.kind != .instruction { return none }
+		init := g.m.instrs[literal.index]
+		if init.op == .inline_string_init && init.operands.len == 3
+			&& g.m.values[init.operands[0]].kind == .string_literal
+			&& g.is_zero_const(init.operands[1]) {
+			return id
+		}
+	}
+	return none
+}
+
+fn (g &Gen) native_string_eq_layout(typ ssa.TypeID) bool {
+	if typ <= 0 || typ >= g.m.type_store.types.len { return false }
+	layout := g.m.type_store.types[typ]
+	return layout.kind == .struct_t && layout.fields.len == 3
+		&& layout.field_names == ['str', 'len', 'is_lit'] && g.m.struct_field_size(typ, 1) == 8
+}
+
 // gen_string_eq compares native string descriptors in place. Keep the normal
 // runtime call when the target supplies its own memory comparison.
 fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
@@ -2652,14 +2687,7 @@ fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
 	a := instr.operands[1]
 	b := instr.operands[2]
 	typ := g.m.values[a].typ
-	if typ <= 0 || typ >= g.m.type_store.types.len || typ != g.m.values[b].typ {
-		return false
-	}
-	layout := g.m.type_store.types[typ]
-	if layout.kind != .struct_t || layout.fields.len != 3
-		|| layout.field_names != ['str', 'len', 'is_lit'] || g.m.struct_field_size(typ, 1) != 8 {
-		return false
-	}
+	if typ != g.m.values[b].typ || !g.native_string_eq_layout(typ) { return false }
 	left := g.descriptor_slot(a) or { return false }
 	right := g.descriptor_slot(b) or { return false }
 	if g.value_home_reg(a) == literal_home || g.value_home_reg(b) == literal_home {
@@ -2871,6 +2899,7 @@ fn (mut g Gen) gen_bit_count(val_id int, arg int, op string) {
 
 fn (g &Gen) call_is_inline(instr ssa.Instruction) bool {
 	if _ := g.m.arm64_bit_count(instr) { return true }
+	if _ := g.empty_string_operand(instr) { return true }
 	return g.array_get_is_inline(instr)
 }
 
@@ -3005,6 +3034,7 @@ fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fil
 // the same call need distinct slots. Stores and returns write directly to
 // their destinations. Use the same layout when sizing and emitting the call.
 fn (mut g Gen) call_literal_slots(instr ssa.Instruction, assign bool) int {
+	if _ := g.empty_string_operand(instr) { return 0 }
 	mut bytes := 0
 	for i in 1 .. instr.operands.len {
 		arg := instr.operands[i]
@@ -3020,6 +3050,22 @@ fn (mut g Gen) call_literal_slots(instr ssa.Instruction, assign bool) int {
 // gen_call emits call output for arm64.
 fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	if instr.operands.len < 1 {
+		return
+	}
+	if id := g.empty_string_operand(instr) {
+		if g.value_home_reg(id) == indirect_arg_home {
+			src := g.m.instrs[g.m.values[id].index].operands[0]
+			base := g.load_val(src, 9)
+			g.emit32(asm_ldr_imm(8, Reg(base), 1))
+		} else {
+			off := g.stack_slot(id) or { panic('missing string slot') }
+			g.emit_load_fp(8, off + 8)
+		}
+		g.emit32(asm_cmp_imm(8, 0))
+		if g.value_home_reg(val_id) != flags_home_base + int(cond_eq) {
+			g.emit32(asm_cset_eq(8))
+			g.store_val(8, val_id)
+		}
 		return
 	}
 	if op := g.m.arm64_bit_count(instr) {

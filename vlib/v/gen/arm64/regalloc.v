@@ -361,6 +361,7 @@ fn (g &Gen) branch_condition(id int) ?u32 {
 	}
 	instr := g.m.instrs[value.index]
 	if g.can_test_mask(instr) { return cond_ne }
+	if _ := g.empty_string_operand(instr) { return cond_eq }
 	return match instr.op {
 		.eq { cond_eq }
 		.ne { cond_ne }
