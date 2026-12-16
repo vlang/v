@@ -960,16 +960,16 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 	}
 }
 
-// Combine adjacent loads, or fold a shifted ADD when the load overwrites
+// Combine adjacent loads, or fold address arithmetic when the load overwrites
 // its address register. Never combine across a basic block boundary.
 fn (mut g Gen) fold_adjacent_load(block_start int) {
 	i := g.current_instr_start
 	if i <= block_start || g.text_words.len != i + 1 { return }
 	previous := g.text_words[i - 1]
 	load := g.text_words[i]
+	// Keep relocated ADD and GOT load immediates intact.
+	if g.macho.relocs.len != 0 && g.macho.relocs.last().addr >= (i - 1) * 4 { return }
 	if previous & 0xffc00000 == 0xf9400000 && load & 0xffc00000 == 0xf9400000 {
-		// A GOT load must retain the relocation on its immediate field.
-		if g.macho.relocs.len != 0 && g.macho.relocs.last().addr >= (i - 1) * 4 { return }
 		base := (load >> 5) & 31
 		first := previous & 31
 		second := load & 31
@@ -986,13 +986,36 @@ fn (mut g Gen) fold_adjacent_load(block_start int) {
 		g.text_words.delete_last()
 		return
 	}
-	add := previous
-	if add & 0xffe00000 != 0x8b000000 || load & 0x3f3ffc00 != 0x39000000
-		|| ((load >> 22) & 3) !in [1, 2] {
+	if load & 0x3f000000 != 0x39000000 || ((load >> 22) & 3) !in [1, 2] { return }
+	dst := previous & 31
+	if dst == 31 || load & 31 != dst || (load >> 5) & 31 != dst { return }
+	if previous & 0xffe0ffe0 == 0xaa0003e0 {
+		// MOV Xd, Xm uses register 31 as zero, whereas LDR uses SP.
+		src := (previous >> 16) & 31
+		if src == 31 { return }
+		g.text_words[i - 1] = (load & ~u32(0x3e0)) | (src << 5)
+		g.text_words.delete_last()
 		return
 	}
-	dst := add & 31
-	if dst == 31 || load & 31 != dst || (load >> 5) & 31 != dst || (add >> 5) & 31 == 31 { return }
+	if previous & 0xbfc00000 == 0x91000000 {
+		// ADD/SUB immediates are in bytes. LDR scales by the access width.
+		size := 1 << (load >> 30)
+		delta := int((previous >> 10) & 4095)
+		offset := int((load >> 10) & 4095) * size + if previous & 0x40000000 != 0 {
+			-delta
+		} else {
+			delta
+		}
+		if offset < -256 || offset >= 4096 * size || offset % size != 0 { return }
+		word := (load & 0xffc0001f) | (previous & 0x3e0)
+		g.text_words[i - 1] = memory_offset(word, size, offset / size)
+		g.text_words.delete_last()
+		return
+	}
+	add := previous
+	if add & 0xffe00000 != 0x8b000000 || load & 0x003ffc00 != 0 || (add >> 5) & 31 == 31 {
+		return
+	}
 	shift := (add >> 10) & 63
 	if shift != 0 && shift != load >> 30 { return }
 	// Keep the load width and sign extension, and use Xm with UXTX.
