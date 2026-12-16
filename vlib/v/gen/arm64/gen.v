@@ -824,7 +824,7 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 		block_start := g.text_words.len
 		for i := 0; i < blk.instrs.len; i++ {
 			id := blk.instrs[i]
-			if g.value_home_reg(id) == literal_home { continue }
+			if g.value_home_reg(id) in [literal_home, extended_operand_home] { continue }
 			if g.value_home_reg(id) == extended_load_home {
 				g.current_instr_start = g.text_words.len
 				load := g.m.instrs[g.m.values[id].index]
@@ -1076,6 +1076,20 @@ fn (g &Gen) unsigned_imm12(id int) ?u32 {
 	return u32(n)
 }
 
+// Encode the immediate fields common to ADD, SUB and CMP. A negative
+// constant flips bit 30 (ADD/SUB or CMP/CMN). Bit 22 shifts imm12 by 12.
+fn (g &Gen) arithmetic_immediate(id int) ?u32 {
+	val := g.m.values[id] or { return none }
+	if val.kind != .constant || g.is_float_type(val.typ) { return none }
+	n := parse_arm64_int(val.name)
+	if n < -0xfff000 || n > 0xfff000 { return none }
+	magnitude := u32(if n < 0 { -n } else { n })
+	flip := u32(n < 0) << 30
+	if magnitude < 4096 { return flip | (magnitude << 10) }
+	if magnitude & 4095 != 0 { return none }
+	return flip | (u32(1) << 22) | ((magnitude >> 12) << 10)
+}
+
 // is_zero_const reports whether is zero const applies in arm64.
 fn (g &Gen) is_zero_const(val_id int) bool {
 	if val_id <= 0 || val_id >= g.m.values.len {
@@ -1313,6 +1327,36 @@ fn (mut g Gen) gen_constant_shift(op ssa.OpCode, lhs_id int, count u64, width in
 	g.store_val(8, result_id)
 }
 
+// ADD/SUB extended register uses option bits 15:13 for UXTB/H/W or SXTB/H/W.
+// CMP is the flag-setting SUB with its result discarded.
+fn (mut g Gen) emit_extended_operand(instr ssa.Instruction) bool {
+	left := g.value_home_reg(instr.operands[0]) == extended_operand_home
+	if !left && g.value_home_reg(instr.operands[1]) != extended_operand_home { return false }
+	id := instr.operands[if left { 0 } else { 1 }]
+	other := instr.operands[if left { 1 } else { 0 }]
+	ext := g.m.instrs[g.m.values[id].index]
+	src := ext.operands[0]
+	width := g.narrow_int_width(g.m.values[src].typ)
+	if instr.op in [.eq, .ne] && width == 32 && g.is_zero_const(other) {
+		g.emit32(asm_cmp_imm_w(Reg(g.load_val(src, 8)), 0))
+		return true
+	}
+	rn := g.load_val(other, 8)
+	rm := g.load_val(src, 9)
+	option := u32(match width {
+		8 { 0 }
+		16 { 1 }
+		else { 2 }
+	}) | (u32(ext.op == .sext) << 2)
+	opcode := match instr.op {
+		.add { u32(0x8b200008) }
+		.sub { u32(0xcb200008) }
+		else { u32(0xeb20001f) }
+	}
+	g.emit32(opcode | (u32(rm) << 16) | (option << 13) | (u32(rn) << 5))
+	return true
+}
+
 // gen_instr emits instr output for arm64.
 fn (mut g Gen) gen_instr(val_id int) {
 	g.current_instr_start = g.text_words.len
@@ -1522,6 +1566,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 				g.store_val(8, val_id)
 				return
 			}
+			if instr.op in [.add, .sub] && g.emit_extended_operand(instr) {
+				g.emit_wrap_to_width(8, val.typ)
+				g.store_val(8, val_id)
+				return
+			}
 			mut check_shift_count := false
 			mut shift_width := 64
 			if instr.op in [.shl, .ashr, .lshr] {
@@ -1539,16 +1588,17 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 			lhs_reg := g.load_val(instr.operands[0], 8)
 			if instr.op in [.add, .sub] {
-				if imm := g.unsigned_imm12(instr.operands[1]) {
+				if imm := g.arithmetic_immediate(instr.operands[1]) {
 					if imm == 0 && g.narrow_int_width(val.typ) == 0 {
 						g.store_val(lhs_reg, val_id)
 						return
 					}
-					g.emit32(if instr.op == .add {
-						asm_add_imm(Reg(8), Reg(lhs_reg), imm)
+					base := if instr.op == .add {
+						asm_add_imm(Reg(8), Reg(lhs_reg), 0)
 					} else {
-						asm_sub_imm(Reg(8), Reg(lhs_reg), imm)
-					})
+						asm_sub_imm(Reg(8), Reg(lhs_reg), 0)
+					}
+					g.emit32(base ^ imm)
 					g.emit_wrap_to_width(8, val.typ)
 					g.store_val(8, val_id)
 					return
@@ -1683,10 +1733,10 @@ fn (mut g Gen) gen_instr(val_id int) {
 					}
 					g.emit32(asm_fcmp_d(Reg(lhs_reg), Reg(rhs_reg)))
 				}
-			} else {
+			} else if !g.emit_extended_operand(instr) {
 				lhs_reg := g.load_val(instr.operands[0], 8)
-				if imm := g.unsigned_imm12(instr.operands[1]) {
-					g.emit32(asm_cmp_imm(Reg(lhs_reg), imm))
+				if imm := g.arithmetic_immediate(instr.operands[1]) {
+					g.emit32(asm_cmp_imm(Reg(lhs_reg), 0) ^ imm)
 				} else {
 					rhs_reg := g.load_val(instr.operands[1], 9)
 					g.emit32(asm_cmp_reg(Reg(lhs_reg), Reg(rhs_reg)))
@@ -1957,12 +2007,16 @@ fn (mut g Gen) gen_instr(val_id int) {
 				last := g.text_words.len - 1
 				cmp := g.text_words[last]
 				reg := Reg((cmp >> 5) & 31)
-				if cond in [cond_eq, cond_ne] && reg != sp && cmp == asm_cmp_imm(reg, 0) {
+				if cond in [cond_eq, cond_ne] && reg != sp && cmp in [
+					asm_cmp_imm(reg, 0),
+					asm_cmp_imm_w(reg, 0),
+				] {
 					g.text_words[last] = if cond == cond_eq {
 						asm_cbz(reg, skip)
 					} else {
 						asm_cbnz(reg, skip)
 					}
+					if cmp == asm_cmp_imm_w(reg, 0) { g.text_words[last] &= 0x7fffffff }
 				} else if cond in [cond_lt, cond_ge] && reg != sp && cmp == asm_cmp_imm(reg, 0) {
 					// Signed comparisons with zero depend only on bit 63.
 					g.text_words[last] = asm_test_sign(reg, cond == cond_lt, skip)
