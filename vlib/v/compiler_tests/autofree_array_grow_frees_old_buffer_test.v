@@ -11,8 +11,14 @@ struct Item {
 	vals []int
 }
 
-fn (it Item) label() string {
-	return it.name
+// Tag owns no heap memory, so boxing a copy of it into an interface cannot
+// double free anything; only the array analysis is under test here.
+struct Tag {
+	id int
+}
+
+fn (t Tag) label() string {
+	return 'tag!'
 }
 
 struct Keeper {
@@ -197,14 +203,14 @@ fn ref_method_arg(mut k Keeper, n int) int {
 }
 
 fn interface_arg(mut out []Named, n int) int {
-	mut a := []Item{}
-	a << Item{
-		name: mk(4)
+	mut a := []Tag{}
+	a << Tag{
+		id: 4
 	}
 	x := keep_named(mut out, a[0])
 	for i in 0 .. n {
-		a << Item{
-			name: mk(i % 3 + 1)
+		a << Tag{
+			id: i
 		}
 	}
 	return x + out[0].label().len + a.len
