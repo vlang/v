@@ -724,8 +724,8 @@ fn (mut t Transformer) specialize_struct_default_expr(struct_type_id u32, defaul
 	return clone_id
 }
 
-// struct_default_expr_needs_lowering finds array intrinsics that have no runtime
-// method body. Their clone/sort statements must be lowered before C generation.
+// struct_default_expr_needs_lowering finds defaults that need transform-generated
+// code, including anonymous functions and array intrinsics.
 fn (t &Transformer) struct_default_expr_needs_lowering(id NodeId) bool {
 	mut visited := map[u32]bool{}
 	return t.struct_default_expr_needs_lowering_with_seen(id, mut visited)
@@ -733,6 +733,7 @@ fn (t &Transformer) struct_default_expr_needs_lowering(id NodeId) bool {
 
 fn (t &Transformer) struct_default_expr_needs_lowering_with_seen(id NodeId, mut visited map[u32]bool) bool {
 	node := t.checked_node(id) or { return false }
+	if node.kind in [.fn_literal, .lambda_expr] { return true }
 	if is_call(node) {
 		callee := t.first_child_node(node)
 		if callee.kind == .selector && callee.value == 'sorted' { return true }
