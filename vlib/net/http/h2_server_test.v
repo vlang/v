@@ -1133,6 +1133,13 @@ fn preface_and_settings() []u8 {
 	return client_preface_with_settings.clone()
 }
 
+// Allow 32 bytes per short frame, including its nine-byte header.
+fn preface_for_small_frames(frame_count int) []u8 {
+	mut out := []u8{cap: client_preface_with_settings.len + 32 * frame_count}
+	out << client_preface_with_settings
+	return out
+}
+
 // RFC 9113 §5.1: a DATA frame on an idle stream (one never opened) is a
 // connection error of type PROTOCOL_ERROR.
 fn test_h2_server_data_on_idle_stream_is_connection_error() {
@@ -1169,7 +1176,7 @@ fn test_h2_server_window_update_on_idle_stream_is_connection_error() {
 // RFC 9113 §5.1/§6.1: a DATA frame on a closed stream (one already served and
 // removed) is a STREAM error of type STREAM_CLOSED — the connection stays up.
 fn test_h2_server_data_on_closed_stream_is_stream_closed() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	// Open and immediately close stream 1 (HEADERS + END_STREAM -> served).
 	out << complete_get_on_stream_1
 	// Then DATA on the now-closed stream 1.
@@ -1200,7 +1207,7 @@ fn test_h2_server_data_on_closed_stream_is_stream_closed() {
 // Both streams omit END_STREAM so the first stays parked (open) when the second
 // arrives, exercising the concurrency check rather than serial processing.
 fn test_h2_server_refuses_stream_over_concurrency_limit() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	out << open_get_on_stream_1
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   3
@@ -1235,7 +1242,7 @@ fn test_h2_server_refuses_stream_over_concurrency_limit() {
 // STREAM_CLOSED stream error. Regression for the last_stream_id-parity miss
 // (Codex, #27589 discussion_r3488271404).
 fn test_h2_server_data_on_even_stream_is_connection_error() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	// Client opens odd stream 3 (served, advancing last_stream_id to 3)...
 	out << complete_get_on_stream_3
 	// ...then sends DATA on even stream 2, which is below last_stream_id but was
@@ -1332,7 +1339,7 @@ fn test_h2_server_refuses_over_limit_stream_during_window_stall() {
 // be 1 (the highest genuinely-processed/ambiguous stream), not 3 (the refused
 // one, whose fate is already known from its own RST_STREAM).
 fn test_h2_server_goaway_last_stream_id_excludes_refused_stream() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	// Stream 1: left open (no END_STREAM) so its outcome stays ambiguous.
 	out << open_get_on_stream_1
 	// Stream 3: refused (over concurrency limit) — never processed.
@@ -1380,7 +1387,7 @@ fn test_h2_server_goaway_last_stream_id_excludes_refused_stream() {
 // CONTINUATION — a RFC 9113 §6.10 connection error, unrelated to stream 1's
 // own content. The resulting GOAWAY must report last_stream_id 1, not 0.
 fn test_h2_server_goaway_last_stream_id_includes_mid_continuation_stream() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    valid_get_block
@@ -1623,7 +1630,7 @@ fn test_h2_server_zero_window_increment_on_connection_is_connection_error() {
 // RFC 9113 §6.9: a WINDOW_UPDATE with a zero increment on a stream is a STREAM
 // error of type PROTOCOL_ERROR — the stream is reset, the connection stays up.
 fn test_h2_server_zero_window_increment_on_stream_is_stream_error() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	// Open stream 1 without END_STREAM so it stays open when the frame arrives.
 	out << open_get_on_stream_1
 	out << H2Frame(H2WindowUpdateFrame{
@@ -1653,7 +1660,7 @@ fn test_h2_server_connection_window_overflow_is_flow_control_error() {
 // RFC 9113 §6.9.1: WINDOW_UPDATE growing a stream's flow-control window past
 // 2^31-1 is a STREAM error of type FLOW_CONTROL_ERROR.
 fn test_h2_server_stream_window_overflow_is_stream_error() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	out << open_get_on_stream_1
 	out << H2Frame(H2WindowUpdateFrame{
 		stream_id:             1
@@ -1715,7 +1722,7 @@ fn test_h2_server_priority_self_dependency_is_stream_error() {
 // §5.1 violation the self-dependency guard exists to police. Regression for
 // Codex P2 on #27627 (pullrequestreview-4620220448).
 fn test_h2_server_priority_self_dep_after_normal_completion_is_ignored() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	// Stream 1: a normal, complete GET request/response -- deleted from
 	// c.streams by run_request, never locally_reset.
 	out << complete_get_on_stream_1
@@ -1842,7 +1849,7 @@ fn test_h2_server_data_after_priority_self_dep_reset_is_drained() {
 // malformed, retry or not. Regression for Codex P2 on #27627
 // (pullrequestreview-4620412384).
 fn test_h2_server_self_dep_headers_over_concurrency_limit_is_protocol_error() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	// Stream 1 stays open (no END_STREAM) so it occupies the single concurrency
 	// slot (h2_server_max_concurrent_streams == 1) when stream 3 arrives.
 	out << open_get_on_stream_1
@@ -1881,7 +1888,7 @@ fn test_h2_server_self_dep_headers_over_concurrency_limit_is_protocol_error() {
 // RST_STREAM: after the first reset the stream is closed, and RFC 9113 §5.1
 // forbids sending further non-PRIORITY frames (a second RST) on it.
 fn test_h2_server_priority_self_dependency_rst_sent_once() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(4)
 	for _ in 0 .. 3 {
 		out << self_dependent_priority_on_stream_1
 	}
