@@ -9878,7 +9878,7 @@ with `html.raw(...)`:
 import x.templating.html
 
 fn render(name string) html.Html {
-	return $html('page.html')
+	return $html('page.html', name)
 }
 
 fn main() {
@@ -9889,6 +9889,7 @@ fn main() {
 page.html:
 
 ```html
+@params name string
 <h1>${name}</h1>
 ```
 
@@ -9932,10 +9933,12 @@ one of them with `as` when a file needs both.
 
 #### Typed templates: `@params` and `@html`
 
-An `$html` template whose first non-comment, non-blank line is `@params` becomes a function.
-The line declares the parameter list and is not rendered. Only one `@params` line is
-allowed; a second one is a compile-time error. A leading HTML comment may precede it;
-a trailing `//` comment on the `@params` line is ignored:
+Every `$html` template becomes a function. An `$html` template whose first non-comment,
+non-blank line is `@params` declares its parameter list; without `@params` the template
+is a zero-argument function and cannot see the caller's locals. Passing arguments to a
+template without `@params` is a compile-time error. The `@params` line is not rendered.
+Only one `@params` line is allowed; a second one is a compile-time error. A leading HTML
+comment may precede it; a trailing `//` comment on the `@params` line is ignored:
 
 ```html
 @params name string, count int
@@ -9949,7 +9952,7 @@ out := $html('page.html', '<b>', 3)
 // <h1>&lt;b&gt;</h1><p>3</p>
 ```
 
-A typed `$html` template is emitted as a private function once per calling
+A `$html` template is emitted as a private function once per calling
 file, so calling it several times does not duplicate code. The parameters use
 ordinary V syntax on a single line, including a trailing `@[params]` struct for
 named slots. Multi-line `@params` declarations and `/* ... */` block comments are
@@ -9985,9 +9988,10 @@ Nested typed partials use `@html`:
 </ul>
 ```
 
-`card.html` must declare `@params`. `$html` has no `@include`: that directive is a
-textual paste that reads the caller's locals, so `$html` rejects it. Use `@html(...)`
-for typed partials; `@include` remains available in `$tmpl`/`$veb.html`. `@html`
+A partial without `@params` is called with no arguments; to pass arguments it must
+declare `@params`. `$html` has no `@include`: that directive is a textual paste that
+reads the caller's locals, so `$html` rejects it. Use `@html(...)` for typed partials;
+`@include` remains available in `$tmpl`/`$veb.html`. `@html`
 resolves the path relative to the including template, with a fallback to the nearest
 `templates/` root, and is available in `$html` templates only. `@html` calls are
 line-based; a call spanning multiple lines is not supported. A nested `$html`/`$tmpl` call

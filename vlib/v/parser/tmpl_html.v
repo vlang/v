@@ -81,8 +81,8 @@ fn next_html_template_call(line string, start int) ?int {
 }
 
 // expand_html_template_calls replaces `@html('path', args)` with an interpolation of the
-// generated typed-template function. The partial must declare `@params`; untyped partials
-// keep using `@include`, which pastes the parent's scope.
+// generated typed-template function. A partial without `@params` is a zero-argument
+// function; passing arguments to it is rejected.
 // `report` selects the two consumers: compiling a template reports each rejected call and
 // emits the partial's function, while remapping a generated line only needs the same text
 // and must stay silent (a second report would duplicate every diagnostic, and a second
@@ -169,14 +169,14 @@ fn (mut p Parser) expand_html_template_calls(line string, source_file string, li
 			continue
 		}
 		params := template_params(resolved)
-		if params.text.len == 0 {
+		if params.text.len == 0 && args.trim_space().len > 0 {
 			if report {
 				p.pending_template_diagnostics << TemplateDiagnostic{
 					path:    source_file
 					line:    line_no
 					start:   pos
 					end:     close
-					message: '`@html` template "${path}" must declare @params; untyped partials are not supported in `$html`'
+					message: '`@html` template "${path}" has no `@params`; extra arguments are not supported'
 				}
 			}
 			i = close

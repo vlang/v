@@ -3,7 +3,7 @@ module main
 import x.templating.html
 
 fn render_escaped(name string) html.Html {
-	return $html('tmpl_html/escape.html')
+	return $html('tmpl_html/escape.html', name)
 }
 
 fn test_html_escapes_interpolations() {
@@ -20,7 +20,7 @@ fn test_html_static_text_and_percent_key() {
 
 fn test_tmpl_stays_raw() {
 	name := '<b>x</b>'
-	assert $tmpl('tmpl_html/escape.html').trim_space() == '<h1><b>x</b></h1><p><b>x</b></p>'
+	assert $tmpl('tmpl_html/tmpl_escape.html').trim_space() == '<h1><b>x</b></h1><p><b>x</b></p>'
 }
 
 fn test_html_end_aliases() {
@@ -32,13 +32,13 @@ fn test_html_end_aliases() {
 
 fn test_html_if_at_in_condition_is_literal() {
 	x := '@foo'
-	out := $html('tmpl_html/if_at_string.html')
+	out := $html('tmpl_html/if_at_string.html', x)
 	assert out.contains('<p>ok</p>')
 }
 
 fn test_html_binding() {
 	name := '<x>'
-	out := $html('tmpl_html/escape.html')
+	out := $html('tmpl_html/escape.html', name)
 	assert out.trim_space() == '<h1>&lt;x&gt;</h1><p>&lt;x&gt;</p>'
 }
 
@@ -75,7 +75,7 @@ fn test_html_on_txt_keeps_html_directive_literal() {
 // The `$html` examples in doc/docs.md are marked `v ignore`, so check-md never compiles
 // them. These two cases mirror those examples and pin their documented output.
 fn docs_render(name string) html.Html {
-	return $html('tmpl_html/docs_page.html')
+	return $html('tmpl_html/docs_page.html', name)
 }
 
 fn test_docs_example_untyped_page() {
