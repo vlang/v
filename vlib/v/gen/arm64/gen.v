@@ -230,6 +230,12 @@ pub fn (mut g Gen) write_object(output string) ! {
 
 // reset_value_slots updates reset value slots state for arm64.
 fn (mut g Gen) reset_value_slots(func &ssa.Function) {
+	// Keep intervals available through both emission passes. Clear their
+	// indices before switching to the next function's value numbering.
+	for iv in g.ra_list {
+		g.ra_interval[iv.value - g.slot_value_base] = 0
+	}
+	g.ra_list.clear()
 	for idx in g.slot_value_indices {
 		g.stack_offsets[idx] = 0
 		g.alloca_offsets[idx] = 0
@@ -940,7 +946,10 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 		g.fallthrough_block = next
 		blk := g.m.blocks[blk_id]
 		block_start := g.text_words.len
+		mut address := 0
 		for i := 0; i < blk.instrs.len; i++ {
+			previous := address
+			address = 0
 			id := blk.instrs[i]
 			if g.value_home_reg(id) in [literal_home, extended_operand_home] { continue }
 			if g.value_home_reg(id) == extended_load_home {
@@ -955,7 +964,7 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 					g.emit_wrap_to_width(8, ext.typ)
 				}
 				g.store_val(8, extended)
-				g.fold_adjacent_memory(block_start)
+				g.fold_adjacent_memory(block_start, previous, id)
 				i++
 				continue
 			}
@@ -986,10 +995,15 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 			}
 			g.gen_instr(id)
 			if g.m.values[id].kind == .instruction {
-				match g.m.instrs[g.m.values[id].index].op {
-					.load, .store { g.fold_adjacent_memory(block_start) }
+				op := g.m.instrs[g.m.values[id].index].op
+				match op {
+					.load, .store { g.fold_adjacent_memory(block_start, previous, id) }
 					.trunc, .bitcast, .sext, .zext { g.fold_adjacent_extension(block_start) }
 					else {}
+				}
+				// A coalesced cast can share a live register without emitting a move.
+				if op in [.add, .sub, .get_element_ptr, .bitcast] && g.text_words.len > g.current_instr_start {
+					address = int(id)
 				}
 			}
 		}
@@ -1025,9 +1039,22 @@ fn (mut g Gen) fold_adjacent_extension(block_start int) {
 	g.text_words.delete_last()
 }
 
+// The preceding instruction must define the base exclusively for this access.
+fn (g &Gen) single_use_address(ptr int, id int, reg u32) bool {
+	index := g.regalloc_interval_index(ptr)
+	if index < 0 { return false }
+	iv := g.ra_list[index]
+	if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { return false }
+	access := g.m.instrs[g.m.values[id].index]
+	operand := if access.op == .store { 1 } else { 0 }
+	if access.operands.len <= operand || access.operands[operand] != ptr { return false }
+	home := g.value_home_reg(ptr)
+	return home > 0 && home <= 28 && int(reg) == if home <= 8 { home - 1 } else { home }
+}
+
 // Pair adjacent accesses within a block, or fold address arithmetic when
-// a load overwrites its address register.
-fn (mut g Gen) fold_adjacent_memory(block_start int) {
+// a load overwrites its address register or the address dies at the access.
+fn (mut g Gen) fold_adjacent_memory(block_start int, ptr int, id int) {
 	i := g.current_instr_start
 	if i <= block_start || g.text_words.len != i + 1 { return }
 	previous := g.text_words[i - 1]
@@ -1064,43 +1091,50 @@ fn (mut g Gen) fold_adjacent_memory(block_start int) {
 		g.text_words.delete_last()
 		return
 	}
-	load := current
 	if g.macho.relocs.len != 0 && g.macho.relocs.last().addr >= (i - 1) * 4 { return }
-	if load & 0x3f000000 != 0x39000000 || ((load >> 22) & 3) !in [1, 2] { return }
+	if current & 0x3f000000 != 0x39000000 { return }
 	dst := previous & 31
-	if dst == 31 || load & 31 != dst || (load >> 5) & 31 != dst { return }
+	if dst == 31 || (current >> 5) & 31 != dst { return }
+	kind := (current >> 22) & 3
+	if kind == 3 || (kind == 2 && current >> 30 == 3) { return } // Exclude PRFM.
+	if kind == 0 || current & 31 != dst {
+		// A store must still have its original data register.
+		if current & 31 == dst || !g.single_use_address(ptr, id, dst) {
+			return
+		}
+	}
 	if previous & 0xffe0ffe0 == 0xaa0003e0 {
-		// MOV Xd, Xm uses register 31 as zero, whereas LDR uses SP.
+		// MOV Xd, Xm uses register 31 as zero, whereas memory accesses use SP.
 		src := (previous >> 16) & 31
 		if src == 31 { return }
-		g.text_words[i - 1] = (load & ~u32(0x3e0)) | (src << 5)
+		g.text_words[i - 1] = (current & ~u32(0x3e0)) | (src << 5)
 		g.text_words.delete_last()
 		return
 	}
 	if previous & 0xbfc00000 == 0x91000000 {
-		// ADD/SUB immediates are in bytes. LDR scales by the access width.
-		size := 1 << (load >> 30)
+		// ADD/SUB immediates are in bytes. LDR and STR scale by the access width.
+		size := 1 << (current >> 30)
 		delta := int((previous >> 10) & 4095)
-		offset := int((load >> 10) & 4095) * size + if previous & 0x40000000 != 0 {
+		offset := int((current >> 10) & 4095) * size + if previous & 0x40000000 != 0 {
 			-delta
 		} else {
 			delta
 		}
 		if offset < -256 || offset >= 4096 * size || offset % size != 0 { return }
-		word := (load & 0xffc0001f) | (previous & 0x3e0)
+		word := (current & 0xffc0001f) | (previous & 0x3e0)
 		g.text_words[i - 1] = memory_offset(word, size, offset / size)
 		g.text_words.delete_last()
 		return
 	}
 	add := previous
-	if add & 0xffe00000 != 0x8b000000 || load & 0x003ffc00 != 0 || (add >> 5) & 31 == 31 {
+	if add & 0xffe00000 != 0x8b000000 || current & 0x003ffc00 != 0 || (add >> 5) & 31 == 31 {
 		return
 	}
 	shift := (add >> 10) & 63
-	if shift != 0 && shift != load >> 30 { return }
-	// Keep the load width and sign extension, and use Xm with UXTX.
+	if shift != 0 && shift != current >> 30 { return }
+	// Keep the access width and opcode, and use Xm with UXTX.
 	scale := if shift == 0 { u32(0) } else { u32(0x1000) }
-	g.text_words[i - 1] = (load & 0xc0c0001f) | 0x38206800 | (add & 0x001f03e0) | scale
+	g.text_words[i - 1] = (current & 0xc0c0001f) | 0x38206800 | (add & 0x001f03e0) | scale
 	g.text_words.delete_last()
 }
 
