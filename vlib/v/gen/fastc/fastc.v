@@ -3881,6 +3881,7 @@ fn fastc_native_bridge_declarations(functions map[string]FastcFunctionSignature,
 				resolved_in_vlib
 			}
 			if !path_in_vlib || path.contains('/vlib/macos/')
+				|| (path.contains('/vlib/gg/canvas/') && path.ends_with('_darwin.c.v'))
 				|| (context.local_headers[path] or { []string{} }).any(it.ends_with('.m') || it.ends_with('.mm')) {
 				declarations[name] = fastc_native_function_declaration(name, signature)
 				break
