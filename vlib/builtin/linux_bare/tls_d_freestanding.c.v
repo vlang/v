@@ -102,7 +102,8 @@ $if !native && (amd64 || arm64) {
 			$if !v_bare_no_startup ? {
 				mut pointer := voidptr(unsafe { nil })
 				mut size := uint(0)
-				mapping := C.v_bare_loader_tls_allocate(&pointer, &size)
+				// These output addresses are used only during the call.
+				mapping := unsafe { C.v_bare_loader_tls_allocate(__addr(pointer), __addr(size)) }
 				if mapping == unsafe { nil } {
 					return BareTlsAllocation{}, unsafe { Errno(bf_native_errno_cell) }
 				}
