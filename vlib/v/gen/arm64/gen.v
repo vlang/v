@@ -1196,8 +1196,14 @@ fn (mut g Gen) gen_product_pair(lo int, hi int) bool {
 		return false
 	}
 	args := g.m.instrs[v.index].operands
-	dst := g.value_home_reg(lo)
-	if dst < 14 || dst > 28 || args != g.m.instrs[w.index].operands { return false }
+	home := g.value_home_reg(lo)
+	// Argument registers x0-x7 are encoded as homes 1-8. Both inputs stay
+	// live through UMULH, so the low product has a distinct register.
+	if home <= 0 || (home > 8 && home < 14) || home > last_allocatable_reg
+		|| args != g.m.instrs[w.index].operands {
+		return false
+	}
+	dst := if home <= 8 { home - 1 } else { home }
 	a := g.load_val(args[0], 8)
 	b := g.load_val(args[1], 9)
 	g.emit32(asm_mul(Reg(dst), Reg(a), Reg(b)))
