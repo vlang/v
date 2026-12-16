@@ -1,0 +1,109 @@
+module arm64
+
+import v.ssa
+
+fn test_conditional_branches_use_direct_forward_and_backward_offsets() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	bit := m.type_store.get_int(1)
+	f := m.new_function('branches', word)
+	entry := m.add_block(f, 'entry')
+	body := m.add_block(f, 'body')
+	done := m.add_block(f, 'done')
+	zero := m.get_or_add_const(word, '0')
+	one := m.get_or_add_const(word, '1')
+	equal := m.add_instr(.eq, entry, bit, [zero, one])
+	m.add_instr(.br, entry, ssa.TypeID(0), [equal, ssa.ValueID(done), ssa.ValueID(body)])
+	m.add_instr(.br, body, ssa.TypeID(0), [one, ssa.ValueID(entry), ssa.ValueID(done)])
+	m.add_instr(.ret, done, ssa.TypeID(0), [zero])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	start := g.block_offset(entry)? / 4
+	middle := g.block_offset(body)? / 4
+	end := g.block_offset(done)? / 4
+	assert g.text_words[middle - 1] == asm_b_cond(cond_eq, i32(end - middle + 1))
+	assert g.text_words[end - 1] == asm_cbnz(Reg(8), i32(start - end + 1))
+}
+
+fn test_long_conditional_branch_rebuilds_call_relocation() {
+	mut m := ssa.Module.new()
+	word := m.type_store.get_int(64)
+	f := m.new_function('far', word)
+	entry := m.add_block(f, 'entry')
+	body := m.add_block(f, 'body')
+	done := m.add_block(f, 'done')
+	one := m.get_or_add_const(word, '1')
+	// The false successor falls through, so the true edge must span the padded body.
+	m.add_instr(.br, entry, ssa.TypeID(0), [one, ssa.ValueID(done), ssa.ValueID(body)])
+	ptr := m.type_store.get_ptr(word)
+	callee := m.new_function('external', ptr)
+	ref := m.add_value(.func_ref, ptr, 'external', callee)
+	dest := m.add_instr(.call, body, ptr, [ref])
+	// Pad the body past the forward limit without building a huge SSA module.
+	pad := m.add_instr(.store, body, ssa.TypeID(0), [one, dest])
+	m.blocks[body].instrs << []ssa.ValueID{len: 1 << 18, init: pad}
+	m.add_instr(.jmp, body, ssa.TypeID(0), [ssa.ValueID(done)])
+	m.add_instr(.ret, done, ssa.TypeID(0), [one])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	middle := g.block_offset(body)? / 4
+	end := g.block_offset(done)? / 4
+	assert end - middle >= 1 << 18
+	assert g.text_words[middle - 2] == asm_cbz(Reg(8), 2)
+	assert g.text_words[middle - 1] == asm_b(i32(end - middle + 1))
+	assert g.macho.relocs.len == 1
+	assert g.macho.relocs[0].addr == middle * 4
+}
+
+fn test_integer_zero_comparison_fuses_into_conditional_branch() {
+	for op in [ssa.OpCode.eq, .ne] {
+		mut m := ssa.Module.new()
+		word := m.type_store.get_int(64)
+		bit := m.type_store.get_int(1)
+		f := m.new_function('test_zero', word)
+		entry := m.add_block(f, 'entry')
+		body := m.add_block(f, 'body')
+		done := m.add_block(f, 'done')
+		arg := m.add_value(.argument, word, 'arg', 0)
+		m.func_add_param(f, arg)
+		zero := m.get_or_add_const(word, '0')
+		check := m.add_instr(op, entry, bit, [arg, zero])
+		m.add_instr(.br, entry, ssa.TypeID(0), [check, ssa.ValueID(done), ssa.ValueID(body)])
+		one := m.get_or_add_const(word, '1')
+		m.add_instr(.ret, body, ssa.TypeID(0), [one])
+		m.add_instr(.ret, done, ssa.TypeID(0), [zero])
+		mut g := Gen.new(m)
+		g.gen_func(f)
+		start := g.block_offset(entry)? / 4
+		end := g.block_offset(done)? / 4
+		assert g.block_offset(body)? / 4 == start + 1
+		offset := i32(end - start)
+		assert g.text_words[start] == if op == .eq {
+			asm_cbz(Reg(0), offset)
+		} else {
+			asm_cbnz(Reg(0), offset)
+		}
+	}
+}
+
+fn test_immediate_bool_call_branch_tests_w0() {
+	mut m := ssa.Module.new()
+	bit := m.type_store.get_int(1)
+	callee := m.new_function('predicate', bit)
+	m.funcs[callee].is_c_extern = true
+	target := m.add_value(.func_ref, bit, 'predicate', callee)
+	f := m.new_function('check', ssa.TypeID(0))
+	entry := m.add_block(f, 'entry')
+	body := m.add_block(f, 'body')
+	done := m.add_block(f, 'done')
+	check := m.add_instr(.call, entry, bit, [target])
+	m.add_instr(.br, entry, ssa.TypeID(0), [check, ssa.ValueID(done), ssa.ValueID(body)])
+	m.add_instr(.ret, body, ssa.TypeID(0), [])
+	m.add_instr(.ret, done, ssa.TypeID(0), [])
+	mut g := Gen.new(m)
+	g.gen_func(f)
+	start := g.block_offset(entry)? / 4
+	end := g.block_offset(done)? / 4
+	assert g.block_offset(body)? / 4 == start + 2
+	assert g.text_words[start + 1] == u32(0x35000000) | (u32(end - start - 1) << 5)
+}

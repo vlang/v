@@ -104,3 +104,57 @@ fn test_gc_statistics_borrow_exception_requires_the_exact_direct_c_call() {
 		assert t.call_provenance_known_borrow(call, *a.node(call)) == (mode == 'c'), mode
 	}
 }
+
+fn test_byte_view_proof_rejects_user_methods_and_effectful_offsets_and_lengths() {
+	root := os.join_path(os.vtmp_dir(), 'byte_view_effects_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	output := os.join_path(root, 'output.c')
+	os.write_file(source, 'module main
+
+struct Cursor {
+ data []u8
+ pos int
+}
+
+__global (
+ kept &Cursor
+)
+fn (c &Cursor) vbytes(n int) []u8 {
+ kept = c
+ return c.data[..n]
+}
+fn (c &Cursor) side_effect() []u8 {
+ return c.vbytes(1)
+}
+fn keep(c &Cursor) int {
+ kept = c
+ return 1
+}
+fn (c &Cursor) effectful_length() []u8 {
+ return unsafe { (&u8(c.data.data) + c.pos).vbytes(keep(c)) }
+}
+fn (c &Cursor) effectful_offset() []u8 {
+ return unsafe { (&u8(c.data.data) + keep(c)).vbytes(1) }
+}
+fn read_byte() !u8 {
+ return 7
+}
+fn main() {
+ a := Cursor{data: [u8(1), 2]}
+ assert a.side_effect()[0] == 1
+ b := Cursor{data: a.data}
+ assert b.effectful_length()[0] == 1
+ c := Cursor{data: b.data}
+ assert c.effectful_offset()[0] == 2
+ assert read_byte()! == 7
+}
+')!
+	built := os.exec([@VEXE, '-enable-globals', '-nocache', '-o', output, source])
+	assert built.exit_code == 0, built.output
+	code := os.read_file(output)!
+	for name in ['a', 'b', 'c'] {
+		assert code.contains('main__Cursor* ${name} = '), name
+	}
+}
