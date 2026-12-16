@@ -9,6 +9,31 @@ and always converge to the same state when merged.
 
 ## Available Types
 
+### Clocks
+
+#### VClock (Vector Clock)
+A vector clock that maps each replica identity to a logical counter to track
+causality between events. `increment` advances one replica's counter, `merge`
+keeps the maximum counter for every replica, and `happens_before`,
+`happens_after`, and `concurrent_with` compare two clocks. Setting a counter to
+`0` removes that replica from the clock.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_vclock()
+mut b := crdt.new_vclock()
+
+a.increment('node_a')
+a.increment('node_a')
+b.merge(&a)
+b.increment('node_b')
+
+println(a.happens_before(&b)) // true
+println(b.get('node_a')) // 2
+println(a.get('node_b')) // 0
+```
+
 ### Registers
 
 #### LWWRegister[T] (Last-Write-Wins Register)
@@ -162,4 +187,26 @@ m1.merge(&m2)
 
 println(m1.get('count') or { -1 }) // 2
 println(m1.contains('obsolete')) // false
+```
+
+#### ORMap[K, V] (Observed-Removed Map / Add-Wins Map)
+A map where every write to a key gets a unique tag and removing a key removes
+only the tags observed by that replica. Concurrent writes to the same key are all
+preserved, and a concurrent write wins over a removal that did not observe it.
+When calling `set_with_tag`, use a fresh tag for each distinct write across all replicas.
+Replaying a tag already seen for that key has no effect, even after removal.
+
+```v nofmt
+import datatypes.crdt
+
+mut m1 := crdt.new_ormap[string, string]()
+mut m2 := crdt.new_ormap[string, string]()
+
+m1.set_with_tag('doc', 'from_a', 'a')
+m2.set_with_tag('doc', 'from_b', 'b')
+m1.merge(&m2)
+
+println(m1.values('doc')) // ['from_a', 'from_b']
+m1.remove('doc')
+println(m1.contains('doc')) // false
 ```

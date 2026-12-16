@@ -12,12 +12,17 @@ const astrings = ['b', 'b', 'a', 'b', 'z', 'a', 'a', 'd']
 
 const sstrings = ['a', 'a', 'a', 'b', 'b', 'b', 'd', 'z'] // astrings.sorted()
 
+const distinct_ints = [1, 2, 5, 9]
+const unequal_pair = [1, 5]
+const equal_pair = [5, 5]
+const one_to_four = [1, 2, 3, 4]
+
 fn test_uniq() {
 	assert uniq([]int{}) == []
 	assert uniq([1, 1]) == [1]
 	assert uniq([2, 1]) == [2, 1]
 	assert uniq(unsorted_ints) == [1, 5, 1, 5, 2, 1, 9, 2]
-	assert uniq(sorted_ints) == [1, 2, 5, 9]
+	assert uniq(sorted_ints) == distinct_ints
 	assert uniq(astrings) == ['b', 'a', 'b', 'z', 'a', 'd']
 	assert uniq(sstrings) == ['a', 'b', 'd', 'z']
 	assert uniq(many_repeats) == [1, 2, 5, 9, 1, 9, 5]
@@ -43,8 +48,8 @@ fn test_uniq_nan() {
 
 fn test_uniq_only() {
 	assert uniq_only([]int{}) == []
-	assert uniq_only([1, 5]) == [1, 5]
-	assert uniq_only([5, 5]) == []
+	assert uniq_only(unequal_pair) == [1, 5]
+	assert uniq_only(equal_pair) == []
 	assert uniq_only([5, 1, 1]) == [5]
 	assert uniq_only(unsorted_ints) == [1, 1, 5, 2, 9, 2]
 	assert uniq_only(sorted_ints) == [9]
@@ -55,8 +60,8 @@ fn test_uniq_only() {
 
 fn test_uniq_only_repeated() {
 	assert uniq_only_repeated([]int{}) == []
-	assert uniq_only_repeated([1, 5]) == []
-	assert uniq_only_repeated([5, 5]) == [5]
+	assert uniq_only_repeated(unequal_pair) == []
+	assert uniq_only_repeated(equal_pair) == [5]
 	assert uniq_only_repeated([5, 5, 5]) == [5]
 	assert uniq_only_repeated([5, 1, 1]) == [1]
 	assert uniq_only_repeated([1, 1, 5]) == [1]
@@ -82,8 +87,8 @@ fn test_uniq_only_repeated() {
 
 fn test_uniq_all_repeated() {
 	assert uniq_all_repeated([]int{}) == []
-	assert uniq_all_repeated([1, 5]) == []
-	assert uniq_all_repeated([5, 5]) == [5, 5]
+	assert uniq_all_repeated(unequal_pair) == []
+	assert uniq_all_repeated(equal_pair) == [5, 5]
 	assert uniq_all_repeated([5, 5, 5]) == [5, 5, 5]
 	assert uniq_all_repeated([5, 1, 1]) == [1, 1]
 	assert uniq_all_repeated([1, 1, 5]) == [1, 1]
@@ -110,8 +115,8 @@ fn test_uniq_all_repeated() {
 
 fn test_distinct() {
 	assert distinct(unsorted_ints) == distinct(sorted_ints)
-	assert distinct(unsorted_ints) == [1, 2, 5, 9]
-	assert distinct(many_repeats) == [1, 2, 5, 9]
+	assert distinct(unsorted_ints) == distinct_ints
+	assert distinct(many_repeats) == distinct_ints
 }
 
 struct Pair {
@@ -166,11 +171,8 @@ fn test_stable_sort_equal_elements_keep_input_order() {
 }
 
 fn test_stable_sort_duplicate_keys_across_merge_boundaries() {
-	mut a := []Pair{}
-	for i in 0 .. 257 {
-		a << Pair{(i * 17) % 13, i}
-	}
-	mut expected := []Pair{}
+	mut a := []Pair{len: 257, init: Pair{(index * 17) % 13, index}}
+	mut expected := []Pair{cap: a.len}
 	for key in 0 .. 13 {
 		for value in a {
 			if value.key == key {
@@ -193,7 +195,7 @@ fn test_stable_sort_slice_changes_only_its_range() {
 	// Keep the slice aliased so mutations must remain within its range in the parent.
 	mut part := unsafe { a[1..5] }
 	stable_sort(mut part, fn (x int, y int) bool { return x < y })
-	assert part == [1, 2, 3, 4]
+	assert part == one_to_four
 	assert a == [99, 1, 2, 3, 4, 88]
 }
 
@@ -251,8 +253,10 @@ fn test_timsort_stability() {
 }
 
 fn test_timsort_matches_merge_sort() {
-	for seed in 0 .. 300 {
-		n := 1 + (seed * 37) % 300
+	max_len := 300
+	mut aux := []int{len: max_len}
+	for seed in 0 .. max_len {
+		n := 1 + (seed * 37) % max_len
 		mut a := []int{len: n}
 		mut b := []int{len: n}
 		for i in 0 .. n {
@@ -261,7 +265,6 @@ fn test_timsort_matches_merge_sort() {
 			b[i] = v
 		}
 		timsort(mut a, fn (x int, y int) bool { return x < y })
-		mut aux := []int{len: n}
 		merge_sort(mut b, mut aux, 0, n, fn (x int, y int) bool { return x < y })
 		assert a == b
 	}
@@ -347,13 +350,14 @@ fn test_bisect_strings() {
 }
 
 fn test_insort_keeps_order() {
-	mut v := []int{}
-	for x in [5, 3, 9, 1, 7, 3] {
+	values := [5, 3, 9, 1, 7, 3]!
+	mut v := []int{cap: values.len}
+	for x in values {
 		insort_left(mut v, x)
 	}
 	assert v == [1, 3, 3, 5, 7, 9]
-	mut w := []int{}
-	for x in [5, 3, 9, 1, 7, 3] {
+	mut w := []int{cap: values.len}
+	for x in values {
 		insort_right(mut w, x)
 	}
 	assert w == [1, 3, 3, 5, 7, 9]
@@ -417,7 +421,7 @@ fn (w FoldWheel) id() int {
 }
 
 fn test_main() {
-	assert fold[int, []int]([1, 2, 3, 4], []int{}, fn (r []int, t int) []int {
+	assert fold[int, []int](one_to_four, []int{}, fn (r []int, t int) []int {
 		return merge(r, [t])
 	}) == [1, 2, 3, 4]
 	assert fold[string, []string](['a', 'b', 'c', 'd'], []string{}, fn (r []string, t string) []string {
@@ -429,7 +433,7 @@ fn test_main() {
 	assert fold[MyInt, []MyInt]([MyInt(0), 1], []MyInt{}, fn (r []MyInt, t MyInt) []MyInt {
 		return merge(r, [t])
 	}) == [MyInt(0), 1]
-	assert fold([1, 2, 3, 4], [5, 6, 7], fn (r []int, t int) []int {
+	assert fold(one_to_four, [5, 6, 7], fn (r []int, t int) []int {
 		return r.map(it * t)
 	}) == [120, 144, 168]
 }

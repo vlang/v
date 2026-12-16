@@ -979,7 +979,7 @@ fn (g &FlatGen) ierror_promoted_method_call(concrete_id u32, method string, mut 
 }
 
 fn (g &FlatGen) ierror_method_receiver_expr(concrete_id u32, path []types.StructField, recv_is_ptr bool) string {
-	concrete_ct := g.tc.c_type(g.tc.parse_canonical_type(concrete_id))
+	concrete_ct := g.interface_concrete_storage_c_type(concrete_id)
 	object := '(${concrete_ct}*)i->_object'
 	if path.len == 0 {
 		return if recv_is_ptr { object } else { '*${object}' }
@@ -1099,7 +1099,7 @@ fn (mut g FlatGen) ierror_from_expr_string_with_type(id flat.NodeId, actual type
 		return none
 	}
 	expr := g.expr_to_string(id)
-	concrete_ct := g.tc.c_type(g.tc.parse_canonical_type(concrete_id))
+	concrete_ct := g.interface_concrete_storage_c_type(concrete_id)
 	pointer_object_is_owned := actual is types.Pointer
 		&& g.ierror_pointer_payload_creates_owned_object(node)
 	object := if actual is types.Pointer {
@@ -2435,9 +2435,21 @@ fn (g &FlatGen) interface_semantic_application_candidates(iface_name_id u32, _co
 	return result
 }
 
+// Explicit cdecl and the default convention have the same ABI, even in nested
+// callbacks. Keep their distinct typedefs and compare only the dispatch keys.
+fn (mut g FlatGen) interface_callbacks_compatible(actual types.Type, expected types.Type) bool {
+	left := g.fn_ptr_signature_type(actual) or { return false }
+	if !left.starts_with('fn_ptr:') {
+		return false
+	}
+	right := g.fn_ptr_signature_type(expected) or { return false }
+	return left.replace('fn_ptr:[cdecl]', 'fn_ptr:') == right.replace('fn_ptr:[cdecl]', 'fn_ptr:')
+}
+
 fn (mut g FlatGen) interface_dispatch_signature_compatible(method_key string, expected_ret types.Type, sig_params []types.Type) bool {
 	ret_type := g.tc.fn_ret_types[method_key] or { return false }
 	if g.fn_return_type_name(ret_type) != g.fn_return_type_name(expected_ret)
+		&& !g.interface_callbacks_compatible(ret_type, expected_ret)
 		&& !g.interface_dispatch_wrapped_return_can_adapt(expected_ret, ret_type) {
 		return false
 	}
@@ -2447,6 +2459,7 @@ fn (mut g FlatGen) interface_dispatch_signature_compatible(method_key string, ex
 	}
 	for i in 1 .. params.len {
 		if g.tc.c_type(params[i]) != g.tc.c_type(sig_params[i])
+			&& !g.interface_callbacks_compatible(params[i], sig_params[i])
 			&& g.interface_arg_conversion_expr('_iface_arg', sig_params[i], params[i]) == none {
 			return false
 		}

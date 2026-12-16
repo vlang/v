@@ -627,7 +627,7 @@ fn test_many_producers_submit_bounded_work() {
 	attempting := chan bool{cap: producer_count}
 	accepted := chan bool{cap: producer_count}
 	ran := chan int{cap: producer_count}
-	mut producers := []thread{}
+	mut producers := []thread{cap: producer_count}
 
 	for i in 0 .. producer_count {
 		producers << spawn fn [mut ex, attempting, accepted, ran, i] () {

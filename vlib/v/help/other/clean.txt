@@ -14,6 +14,8 @@ Usage:
 
 With no PATH, the current directory is used. For a directory, the executable is
 named after the directory; for a `.v` file, after the file.
+The cleaner does not look for a fallback '.out' suffix when a child directory
+shares the project name.
 
 Options:
   -n, --dry-run    Print what would be removed, change nothing.

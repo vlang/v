@@ -2565,7 +2565,12 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 			} else {
 				'argument'
 			}
-			tc.record_noreturn_error(.return_mismatch, 'expected `${expected.name()}` ${noun}', id)
+			mut expected_name := expected.name()
+			if tc.fn_context.generic_params.len > 0 && type_contains_unknown(expected)
+				&& tc.valid_node_id(flat.NodeId(tc.fn_context.node_id)) {
+				expected_name = tc.a.node(flat.NodeId(tc.fn_context.node_id)).typ_text()
+			}
+			tc.record_noreturn_error(.return_mismatch, 'expected `${expected_name}` ${noun}', id)
 		}
 		return
 	}
@@ -13536,7 +13541,7 @@ fn checker_is_raw_collection_method_name(name string, prefix string) bool {
 
 fn checker_builtin_array_method_mutates(method string) bool {
 	return method in ['clear', 'delete', 'delete_last', 'insert', 'move', 'pop', 'pop_left', 'prepend',
-		'reverse_in_place', 'sort', 'sort_with_compare']
+		'reverse_in_place', 'sort', 'sort_with_compare', 'try_push', 'try_insert']
 }
 
 // is_print_style_fn_name reports whether is print style fn name applies in types.
@@ -14279,9 +14284,16 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		} else {
 			node.pos
 		}
+		// A short struct can follow skipped optional arguments, so its parameter
+		// index may be beyond the number of arguments written by the caller.
+		supplied_idx := if field_init_args > 0 {
+			tc.collapsed_call_arg_param_idx(node, info)
+		} else {
+			-1
+		}
 		for param_idx in actual_count .. info.params.len {
 			param := info.params[param_idx]
-			if !tc.is_params_struct_type(param) {
+			if param_idx == supplied_idx || !tc.is_params_struct_type(param) {
 				continue
 			}
 			param_struct := struct_type_from_type(unwrap_pointer(param)) or { continue }
@@ -14386,7 +14398,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		// A method that a map alias declares itself, such as `fn (m MyMap) delete(k string)`,
 		// is called instead of the builtin one and keeps its own receiver mutability.
 		builtin_map_mutating_receiver := unalias_and_unwrap_pointer_type(recv_type) is Map
-			&& fn_node.value in ['clear', 'delete', 'move', 'reserve']
+			&& fn_node.value in ['clear', 'delete', 'move', 'reserve', 'try_put']
 			&& (info.name.len == 0 || info.name.starts_with('map.'))
 		mutating_receiver := tc.mut_receiver_methods[info.name] || builtin_map_mutating_receiver
 		if mutating_receiver {
@@ -16373,7 +16385,8 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		}
 		return true
 	}
-	if method in ['clear', 'delete_last', 'reverse_in_place', 'sort', 'sort_with_compare'] {
+	if method in ['clear', 'delete_last', 'reverse_in_place', 'sort', 'sort_with_compare', 'try_push',
+		'try_insert'] {
 		tc.check_builtin_array_mutable_receiver(receiver_id)
 	}
 	return false

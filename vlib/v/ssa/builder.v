@@ -7872,6 +7872,10 @@ fn (mut b Builder) generate_map_find_body(func_id int) {
 
 // generate_map_exists_body supports generate map exists body handling for Builder.
 fn (mut b Builder) generate_map_exists_body(func_id int) {
+	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		b.generate_native_map_find_body(func_id, .exists)
+		return
+	}
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_map := b.m.type_store.get_ptr(b.map_type)
 	entry := b.m.add_block(func_id, 'entry')
@@ -18945,6 +18949,9 @@ fn (mut b Builder) string_index_data(header IndexHeader, base ValueID, index Val
 fn (mut b Builder) array_index_address(header IndexHeader, base ValueID, index ValueID) ValueID {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	if header.data != 0 {
+		if b.arm64_zero_index(index) {
+			return header.data
+		}
 		offset := b.emit2(.mul, b.i64_type, index, header.element_size)
 		return b.emit2(.add, ptr_i8, header.data, offset)
 	}

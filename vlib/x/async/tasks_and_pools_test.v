@@ -1202,7 +1202,7 @@ fn test_pool_bounded_submit_stress_waiting_submitters_are_released() {
 		wait_for_bool_signal(started, 'initial pool worker did not start')
 	}
 
-	mut submit_threads := []thread{}
+	mut submit_threads := []thread{cap: submitters}
 	for i in 0 .. submitters {
 		submit_threads << spawn fn [mut pool, attempting, accepted, ran, i] () {
 			attempting <- true
@@ -1276,7 +1276,7 @@ fn test_pool_bounded_submit_stress_waiting_submitters_rejected_on_close() {
 		wait_for_bool_signal(started, 'initial pool worker did not start')
 	}
 
-	mut submit_threads := []thread{}
+	mut submit_threads := []thread{cap: submitters}
 	for i in 0 .. submitters {
 		submit_threads << spawn fn [mut pool, attempting, result, ran, i] () {
 			attempting <- true
