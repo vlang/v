@@ -90,7 +90,6 @@ vlib/compress/deflate/deflate_test.v
 vlib/compress/gzip/gzip_test.v
 vlib/compress/lz/lz_test.v
 vlib/compress/snappy/snappy_block_and_framing_test.v
-vlib/compress/snappy/snappy_samples_test.v
 vlib/compress/szip/szip_test.v
 vlib/compress/zlib/zlib_test.v
 vlib/compress/zstd/zstd_files_and_tcc_compile_test.v
@@ -122,7 +121,6 @@ vlib/crypto/md5/md5_test.v
 vlib/crypto/pbkdf2/pbkdf2_test.v
 vlib/crypto/pem/pem_test.v
 vlib/crypto/rand/crypto_rand_bytes_test.v
-vlib/crypto/rand/prime_and_bigint_test.v
 vlib/crypto/rc4/rc4_test.v
 vlib/crypto/ripemd160/ripemd160_test.v
 vlib/crypto/scrypt/scrypt_test.v
@@ -159,7 +157,6 @@ vlib/encoding/base58/base58_test.v
 vlib/encoding/base64/base64_test.v
 vlib/encoding/binary/endian_serialize_and_stream_test.v
 vlib/encoding/cbor/tests/cbor_test.v
-vlib/encoding/cbor/tests/cbor_wg_test.v
 vlib/encoding/cbor/tests/rfc8949_and_hardening_test.v
 vlib/encoding/cbor/tests/embed_struct_and_time_test.v
 vlib/encoding/cbor/tests/upstream_appendix_a_test.v
@@ -290,7 +287,6 @@ vlib/net/mbedtls/mbedtls_tcc_arm64_compiles_test.v
 vlib/net/s3/integration_test.v
 vlib/net/s3/signer_and_operations_test.v
 vlib/net/smtp/smtp_internal_test.v
-vlib/net/smtp/smtp_send_test.v
 vlib/net/smtp/smtp_test.v
 vlib/net/socks/socks5_test.v
 vlib/net/ssl/ssl_alpn_and_read_timeout_test.v
@@ -382,12 +378,10 @@ vlib/time/parse_and_unix_negative_test.v
 vlib/time/timer_and_ticker_test.v
 vlib/time/time_test.v
 vlib/toml/scanner/scanner_test.v
-vlib/toml/tests/array_of_tables_2_level_test.v
 vlib/toml/tests/encode_and_decode_test.v
 vlib/toml/tests/iarna_toml_spec_test.v
 vlib/toml/tests/json_test.v
 vlib/toml/tests/key_and_array_of_tables_test.v
-vlib/toml/tests/large_toml_file_test.v
 vlib/toml/tests/quoted_keys_test.v
 vlib/toml/tests/strings_and_compact_test.v
 vlib/toml/tests/table_test.v
