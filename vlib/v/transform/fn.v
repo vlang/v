@@ -1808,7 +1808,18 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 				if arg_node.kind == .prefix && arg_node.value == '...'
 					&& arg_node.children_count > 0 {
 					spread_id := t.first_child(arg_node)
-					new_children << t.transform_variadic_spread_arg_for_param(spread_id, variadic_type, param_type)
+					mut spread_arg := t.transform_variadic_spread_arg_for_param(spread_id, variadic_type, param_type)
+					if is_generic_variadic {
+						// Monomorphization infers this call again from its lowered
+						// arguments, in a later stage that does not keep packed-tail
+						// marks. A `__varargs_` temporary still reads as a packed tail
+						// there, so `...arr` is not taken as one element of type `[]T`.
+						array_type := t.semantic_type_name(variadic_type)
+						tmp_name := t.new_temp('varargs')
+						t.pending_stmts << t.make_decl_assign_typed(tmp_name, spread_arg, array_type)
+						spread_arg = t.make_ident(tmp_name)
+					}
+					new_children << spread_arg
 					i++
 					break
 				}
@@ -3609,23 +3620,25 @@ fn (mut t Transformer) prepare_parallel_call_param_types() {
 	mut items := []BorrowDeclItem{}
 	mut unresolved := []BorrowDeclItem{}
 	mut seen := map[int]bool{}
-	for name, decl in t.call_param_types_decl_index {
+	// The entries carry their keys: a walk over the keys would clone every one of them.
+	for _, decl in t.call_param_types_decl_index {
 		// A cached declaration needs no work: call_param_types_from_decl would only
 		// return the cached list. Monomorphization re-prepares after every round, and
 		// nearly all of the index is cached by then.
 		if decl.idx in t.call_param_types_decl_cache || seen[decl.idx] { continue }
 		seen[decl.idx] = true
-		params := t.call_param_types_from_decl(name) or {
+		params := t.call_param_types_from_decl(decl.name) or {
 			if lists_borrow_items {
 				unresolved << BorrowDeclItem{
-					name: name
+					name: decl.name.clone()
 					decl: decl
 				}
 			}
 			continue
 		}
 		if lists_borrow_items {
-			t.list_borrow_decl_item(name, decl, params, mut candidates, mut items)
+			t.list_borrow_decl_item(decl.name.clone(), decl, params, mut candidates, mut
+				items)
 		}
 	}
 	t.borrow_decl_items_listed = lists_borrow_items
@@ -3656,6 +3669,7 @@ fn (mut t Transformer) insert_call_param_types_decl_key(key string, idx int, fil
 	if key == '' { return false }
 	if key !in t.call_param_types_decl_index {
 		t.call_param_types_decl_index[key] = FnParamDeclRef{
+			name:   key.clone()
 			idx:    idx
 			file:   file
 			module: module_name
@@ -3664,6 +3678,7 @@ fn (mut t Transformer) insert_call_param_types_decl_key(key string, idx int, fil
 	cname := c_name(key)
 	if cname != key && cname !in t.call_param_types_decl_index {
 		t.call_param_types_decl_index[cname] = FnParamDeclRef{
+			name:   cname.clone()
 			idx:    idx
 			file:   file
 			module: module_name
@@ -11503,7 +11518,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 				method_name := t.resolve_collection_receiver_method_name(base_id, fn_node.value,
 					clean_base_type)
 				if method_name.len > 0 && method_name != array_builtin_method
-					&& method_name != 'Array_string__join'
+					&& method_name !in ['Array_string__join', '[]string.join']
 					&& !t.receiver_method_name_is_open_generic(method_name) {
 					args := t.transform_receiver_method_args(node, base_id, method_name)
 					ret_type_source_id_join := t.receiver_method_return_type(method_name, node.typ)
@@ -11514,7 +11529,8 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 			}
 			receiver := t.transform_expr(base_id)
 			if t.validating_generic_spec {
-				if t.normalize_type_alias(t.array_elem_type(t.node_type(receiver))) != flat.source_type_string {
+				receiver_type := t.trim_pointer_type(t.node_type(receiver))
+				if t.normalize_type_alias(t.array_elem_type(receiver_type)) != flat.source_type_string {
 					base_name := if base_node.kind == .ident && base_node.value.len > 0 {
 						base_node.value
 					} else {
@@ -12172,22 +12188,25 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 	if map_method_needs_runtime_addr_only(fn_node.value) {
 		key_type_source_id_7, value_type_id := t.map_type_parts(clean_type)
 
-		if key_type_source_id_7 != 0 && value_type_id != 0 {
+		// Explicit free in a manualfree function only releases the map storage.
+		// Its entries can already have been released by the caller.
+		if key_type_source_id_7 != 0 && value_type_id != 0
+			&& !(fn_node.value == 'free' && t.cur_fn_manualfree) {
 			t.append_owned_map_entries_drop_before_reset(base, base_type, key_type_source_id_7, value_type_id, fn_node.value)
 		}
 		t.mark_fn_used('map__${fn_node.value}')
 		call := t.make_call_typed('map__${fn_node.value}', [
 			t.runtime_addr(base, base_type),
 		], flat.source_type_void)
-		if fn_node.value == 'free' && !isnil(t.tc)
+		if fn_node.value == 'free' && !t.cur_fn_manualfree && !isnil(t.tc)
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(clean_type)) {
 			mut map_value := base
 			if is_pointer_type(base_type) {
 				map_value = t.make_prefix(.mul, base)
 				t.annotate(map_value, clean_type)
 			}
-			// Keep scope-exit destruction safe after the raw runtime free leaves the
-			// original map header unchanged.
+			// Recreate writable storage for managed maps that can be reused before
+			// scope exit. A manualfree function has no drop for a replacement header.
 			t.pending_stmts << t.make_expr_stmt(call)
 			t.pending_stmts << t.make_assign(map_value, t.zero_value_for_type(clean_type))
 			return t.make_empty()
@@ -12809,7 +12828,8 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 			// An immutable `.amp` parameter was inferred for a pipe lambda and retains
 			// the source language's auto-dereferenced value semantics. Adapted function
 			// literals preserve their source parameter operator instead.
-			if !param.is_mut && param.op != .amp && resolved_param_type_shape.has(.pointer) {
+			if !param.is_mut && param.op != .amp && !param.is_generic_value_param()
+				&& resolved_param_type_shape.has(.pointer) {
 				t.mark_var_as_ref_param(param.value)
 			}
 			if t.is_fixed_array_type(param.typ) {

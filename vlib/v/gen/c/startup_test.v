@@ -47,6 +47,16 @@ fn test_generated_startup_matrix() {
 	assert cross.count('globl _start') == startup_templates().len, cross
 }
 
+fn test_standalone_vlibc_shim_owns_startup_without_main() {
+	for arch in ['amd64', 'arm64'] {
+		args := ['-os', 'linux', '-arch', arch, '-freestanding', '-gc', 'none', '-d', 'no_main']
+		assert generate_c(args, 'module main\n').count('_start:') == 0
+		shim := generate_c([...args, '-d', 'vlibc_shim_object'], 'module main\n')
+		assert shim.count('_start:') == 1
+		assert !shim.contains('int main(')
+	}
+}
+
 fn test_custom_bare_startup_owns_the_entry() {
 	mut g := FlatGen{
 		sb:              strings.new_builder(1024)

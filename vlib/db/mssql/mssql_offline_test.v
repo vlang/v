@@ -6,6 +6,21 @@ import orm
 // These tests need only the ODBC headers to compile; they run without a live
 // SQL Server. Network tests live in mssql_test.v and mssql_orm_test.v.
 
+fn test_select_pagination_parameter_order_and_count() {
+	data := orm.QueryData{
+		data: [orm.Primitive(2), orm.Primitive(1)]
+	}
+	params, count := mssql_select_data_params(orm.SelectConfig{ has_limit: true, has_offset: true }, data)
+	assert count == 2
+	assert (params[0] or { '' }) == '1'
+	assert (params[1] or { '' }) == '2'
+	limit := orm.QueryData{ data: [orm.Primitive(2)] }
+	_, limit_count := mssql_select_data_params(orm.SelectConfig{ has_limit: true }, limit)
+	assert limit_count == 1
+	_, no_count := mssql_select_data_params(orm.SelectConfig{}, orm.QueryData{})
+	assert no_count == 0
+}
+
 fn test_is_insert_stmt_detects_plain_inserts() {
 	assert is_insert_stmt('INSERT INTO "users" ("name") VALUES (?)')
 	assert is_insert_stmt('insert into "users" ("name") values (?)')

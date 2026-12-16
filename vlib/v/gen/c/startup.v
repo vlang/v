@@ -325,7 +325,8 @@ fn (g &FlatGen) needs_generated_startup() bool {
 		|| 'v_bare_custom_startup' in g.compile_defines {
 		return false
 	}
-	if g.is_shared || g.object_file_mode || g.suppress_main {
+	// The standalone vlibc shim supplies _start but calls the application's main.
+	if g.is_shared || g.object_file_mode || (g.suppress_main && 'vlibc_shim_object' !in g.compile_defines) {
 		return false
 	}
 	if g.output_cross_c {

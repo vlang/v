@@ -270,6 +270,31 @@ fn result_row(n int) !Row { return make_row(n) }
 fn option_row(n int) ?Row { return make_row(n) }
 fn result_array(n int) ![]int { return make_array(n) }
 fn option_array(n int) ?[]int { return make_array(n) }
+struct GenericRow[T] { values []T }
+fn make_generic_row[T]() GenericRow[T] {
+ return GenericRow[T]{values: []T{len: 2}}
+}
+fn (row GenericRow[T]) size() int { return row.values.len }
+fn borrow_generic_row[T](row GenericRow[T]) GenericRow[T] { return row }
+fn generic_temporary() {
+ assert make_generic_row[int]().values.len == 2
+ assert make_generic_row[int]().size() == 2
+ row := GenericRow[int]{values: [1, 2]}
+ assert borrow_generic_row[int](row).values.len == 2
+ assert row.values[1] == 2
+}
+struct GenericLabel[T] {
+ value T
+ text string
+}
+fn make_label[T](value T) GenericLabel[T] {
+ return GenericLabel[T]{value: value, text: "label".clone()}
+}
+fn (label GenericLabel[T]) size() int { return label.text.len }
+fn generic_scalar() {
+ assert make_label[int](1).text.len == 5
+ assert make_label[int](2).size() == 5
+}
 fn array_length() { assert make_array(3).len == 3 }
 fn receiver() { assert make_row(3).total() == 6 }
 fn nested_field() { assert make_row(3).name.len == 3 }
@@ -405,7 +430,10 @@ fn mixed_global_row() Row {
 fn mixed_parameter_row(name string) Row {
  return Row{name: name, vals: make_array(3)}
 }
+fn row_length(row Row) int { return row.name.len }
 fn mixed_global() {
+ mixed_global_row()
+ assert row_length(mixed_global_row()) == 6
  assert mixed_global_row().name.len == 6
  assert mixed_global_row().total() == 9
  assert projection_shared == "global"
@@ -448,6 +476,11 @@ fn (probe Probe) read_arg(value bool) bool { return probe.live && value }
 fn (probe Probe) identity() Probe { return probe }
 fn probe_projection() { assert make_probe().live }
 fn probe_receiver() { assert make_probe().read() }
+fn make_generic_probe[T](value T) Probe { return Probe{live: true} }
+fn generic_probe_temporaries() {
+ assert make_generic_probe[int](1).live
+ assert make_generic_probe(true).read()
+}
 fn result_argument(ok bool) !bool {
  if !ok { return error("argument failed") }
  return true
@@ -498,6 +531,12 @@ fn retained() {
 }
 fn main() {
  projection_shared = "global".clone()
+ eprintln("BEGIN generic_temporary")
+ generic_temporary()
+ eprintln("END generic_temporary")
+ eprintln("BEGIN generic_scalar")
+ generic_scalar()
+ eprintln("END generic_scalar")
  eprintln("BEGIN array_length")
  array_length()
  eprintln("END array_length")
@@ -576,6 +615,9 @@ fn main() {
  eprintln("BEGIN probe_receiver")
  probe_receiver()
  eprintln("END probe_receiver")
+ eprintln("BEGIN generic_probe_temporaries")
+ generic_probe_temporaries()
+ eprintln("END generic_probe_temporaries")
  eprintln("BEGIN receiver_arguments")
  receiver_arguments()
  eprintln("END receiver_arguments")
@@ -606,6 +648,8 @@ fn test_autofree_releases_temporary_projection_owners() {
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		assert !out.output.contains('double string.free() detected'), '${mode}: ${out.output}'
 		for region, expected in {
+			'generic_temporary':         3
+			'generic_scalar':            2
 			'array_length':              1
 			'receiver':                  2
 			'nested_field':              2
@@ -655,12 +699,13 @@ fn test_autofree_releases_temporary_projection_owners() {
 		comparison_trace := out.output.all_after('BEGIN overloaded_comparison\n').all_before('END overloaded_comparison\n')
 		assert !comparison_trace.contains('COMPARISON OWNER DROP'), '${mode}: ${out.output}'
 		for region, expected in {
-			'probe_projection':   1
-			'probe_receiver':     1
-			'receiver_arguments': 4
-			'manual':             0
-			'returned':           1
-			'retained':           1
+			'probe_projection':          1
+			'probe_receiver':            1
+			'generic_probe_temporaries': 2
+			'receiver_arguments':        4
+			'manual':                    0
+			'returned':                  1
+			'retained':                  1
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 			assert trace.count('PROBE DROP') == expected, '${mode} ${region}: ${out.output}'

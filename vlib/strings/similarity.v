@@ -39,6 +39,17 @@ fn abs2(a int, b int) int {
 // levenshtein_distance returns the byte-wise edit distance between `a` and `b`.
 @[direct_array_access]
 pub fn levenshtein_distance(a string, b string) int {
+	// The fast paths need exact u64 operations and a working vmemcmp.
+	$if native || tinyc || clang || gcc || msvc || mingw || cplusplus {
+		return levenshtein_adaptive(a, b)
+	} $else {
+		return levenshtein_dp(a, b)
+	}
+}
+
+// Keep the scalar implementation for the evaluator and other backends.
+@[direct_array_access]
+fn levenshtein_dp(a string, b string) int {
 	if a.len == 0 {
 		return b.len
 	}

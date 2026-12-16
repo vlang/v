@@ -955,6 +955,12 @@ fn asm_jb_rel32(mut g Gen) {
 	g.emit(0x82)
 }
 
+// jae rel32
+fn asm_jae_rel32(mut g Gen) {
+	g.emit(0x0F)
+	g.emit(0x83)
+}
+
 // === Call ===
 
 // call rel32

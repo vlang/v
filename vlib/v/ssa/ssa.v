@@ -341,6 +341,17 @@ pub:
 	clobbered   []string
 }
 
+// arm64_bit_count returns the math.bits operation lowered without a call or memory access.
+pub fn (m &Module) arm64_bit_count(instr &Instruction) ?string {
+	if instr.op != .call || instr.operands.len != 2 { return none }
+	ref := m.values[instr.operands[0]]
+	if ref.kind != .func_ref || ref.index < 0 || ref.index >= m.funcs.len
+		|| m.funcs[ref.index].is_c_extern {
+		return none
+	}
+	return m.arm64_bit_counts[ref.name] or { return none }
+}
+
 // asm_spec resolves the spec an inline_asm instruction points at. The id is
 // 1-based so the zero value means "no spec" without a lookup.
 pub fn (m &Module) asm_spec(instr &Instruction) ?&InlineAsmSpec {
@@ -540,8 +551,12 @@ pub mut:
 	noinline_fns map[string]bool
 	// Explicit inline hints can raise the budget for small accessors.
 	inline_fns map[string]bool
+	// SSA name -> math.bits operation for direct calls with native lowering.
+	arm64_bit_counts map[string]string
 	// Function name -> index, so registering a symbol does not scan funcs.
 	func_index map[string]int
+	// The synthesized array append helper, distinct from user functions.
+	array_push_id int = -1
 mut:
 	// A function worker builds one body at a time: constants are interned per
 	// function, and values of the worker's earlier functions are out of bounds.

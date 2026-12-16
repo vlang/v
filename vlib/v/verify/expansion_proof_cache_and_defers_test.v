@@ -65,6 +65,14 @@ fn odd(limit u8) u8 {
 	assert count == 2
 	return count
 }
+fn range_with_break() {
+	mut visited := 0
+	for i in 0 .. 3 {
+		if i == 1 { break }
+		visited++
+	}
+	assert visited == 1
+}
 fn long(a u32) u32 {
 	mut q := a
 	mut n := u32(0)
@@ -80,12 +88,12 @@ fn down(a u8) u8 {
 	return x
 }
 ', bits)!
-		assert program.functions == 4
+		assert program.functions == 5
 		assert program.obligations.any(it.description.starts_with('loop exits within 8 iterations'))
 		expect_results(program, ['long: loop exits within', 'down: subtraction does not overflow'])!
 	}
 	// Jumps outside expanded loops, labels and loops without a condition remain unsupported.
-	for source in ['fn f() { for i in 0 .. 3 { if i == 1 { break } } }',
+	for source in ['fn f() { outer: for i in 0 .. 3 { if i == 1 { break outer } } }',
 		"fn f(x int) { for x > 0 { assert x > 0, 'invariant'\n break } }", 'fn f() { for {} }',
 		'fn f(x int) { outer: for x > 0 { break outer } }'] {
 		rejected := generate_partial('jumps.v', source, 64)!

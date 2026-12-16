@@ -24,6 +24,10 @@ mut:
 	elf              &elf.ElfObject
 	optimize_runtime bool
 
+	division_zero_jumps []int
+	modulo_zero_jumps   []int
+	has_panic           bool
+
 	stack_map      map[int]int
 	alloca_offsets map[int]int
 	stack_size     int
@@ -168,9 +172,12 @@ pub fn (mut g Gen) gen() {
 	g.reg_use_counts = []int{len: value_count}
 	g.reg_use_stamps = []int{len: value_count}
 	g.reg_seen_stamps = []int{len: value_count}
+	g.has_panic = g.m.funcs.any(it.name == 'panic' && !it.is_c_extern && it.blocks.len > 0)
 	for func in g.m.funcs {
 		g.gen_func(func)
 	}
+	g.emit_integer_zero_panic(g.division_zero_jumps, 'division by zero')
+	g.emit_integer_zero_panic(g.modulo_zero_jumps, 'modulo by zero')
 	g.gen_post_pass()
 }
 
@@ -792,8 +799,43 @@ fn (mut g Gen) gen_instr(val_id int) {
 		.fptoui {
 			src_id := instr.operands[0]
 			g.load_float_bits_to_reg(src_id, 0)
-			if g.is_f32_type(g.m.values[src_id].typ) {
+			is_f32 := g.is_f32_type(g.m.values[src_id].typ)
+			if is_f32 {
 				asm_movd_xmm0_eax(mut g)
+			} else {
+				asm_movq_xmm0_rax(mut g)
+			}
+			// The 64-bit unsigned cast saturates, like the C backend helper.
+			// An unordered comparison (NaN) sets CF too, so jb also returns zero for NaN.
+			saturate := g.m.type_store.types[g.m.values[val_id].typ].width == 64
+			mut zero_disp := 0
+			mut max_disp := 0
+			if saturate {
+				asm_mov_reg_imm32(mut g, rax, 0)
+				if is_f32 {
+					asm_movd_xmm_eax(mut g, 1)
+					asm_ucomiss_xmm0_xmm1(mut g)
+				} else {
+					asm_movq_xmm_rax(mut g, 1)
+					asm_ucomisd_xmm0_xmm1(mut g)
+				}
+				asm_jb_rel32(mut g)
+				zero_disp = g.elf.text_data.len
+				g.emit_u32(0)
+				if is_f32 {
+					asm_mov_reg_imm32(mut g, rax, u32(0x5f800000)) // 2^64 as f32
+					asm_movd_xmm_eax(mut g, 1)
+					asm_ucomiss_xmm0_xmm1(mut g)
+				} else {
+					asm_mov_reg_imm64(mut g, rax, u64(0x43f0000000000000)) // 2^64 as f64
+					asm_movq_xmm_rax(mut g, 1)
+					asm_ucomisd_xmm0_xmm1(mut g)
+				}
+				asm_jae_rel32(mut g)
+				max_disp = g.elf.text_data.len
+				g.emit_u32(0)
+			}
+			if is_f32 {
 				asm_mov_reg_imm32(mut g, rax, u32(0x5f000000)) // 2^63 as f32
 				asm_movd_xmm_eax(mut g, 1)
 				asm_ucomiss_xmm0_xmm1(mut g)
@@ -813,7 +855,6 @@ fn (mut g Gen) gen_instr(val_id int) {
 				g.write_u32(jb_disp, u32(low_path - (jb_disp + 4)))
 				g.write_u32(jmp_disp, u32(done - (jmp_disp + 4)))
 			} else {
-				asm_movq_xmm0_rax(mut g)
 				asm_mov_reg_imm64(mut g, rax, u64(0x43e0000000000000)) // 2^63 as f64
 				asm_movq_xmm_rax(mut g, 1)
 				asm_ucomisd_xmm0_xmm1(mut g)
@@ -832,6 +873,18 @@ fn (mut g Gen) gen_instr(val_id int) {
 				done := g.elf.text_data.len
 				g.write_u32(jb_disp, u32(low_path - (jb_disp + 4)))
 				g.write_u32(jmp_disp, u32(done - (jmp_disp + 4)))
+			}
+			if saturate {
+				asm_jmp_rel32(mut g)
+				done_disp := g.elf.text_data.len
+				g.emit_u32(0)
+				max_path := g.elf.text_data.len
+				asm_mov_reg_imm64(mut g, rax, u64(0xffffffffffffffff))
+				done := g.elf.text_data.len
+				// The negative/NaN branch already has zero in RAX.
+				g.write_u32(zero_disp, u32(done - (zero_disp + 4)))
+				g.write_u32(max_disp, u32(max_path - (max_disp + 4)))
+				g.write_u32(done_disp, u32(done - (done_disp + 4)))
 			}
 			g.store_reg_to_val(0, val_id)
 		}
@@ -954,6 +1007,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 				g.load_val_to_reg(0, instr.operands[0]) // RAX
 				g.load_val_to_reg(1, instr.operands[1]) // RCX
+				if op in [.sdiv, .udiv, .srem, .urem] {
+					g.emit_integer_zero_check(op, instr.operands[1])
+				}
 
 				match op {
 					.add {
@@ -1902,6 +1958,59 @@ fn (mut g Gen) gen_integer_shift(op ssa.OpCode, lhs_id int, rhs_id int, result_i
 	g.write_u32(jae_disp, u32(oversized - (jae_disp + 4)))
 	g.write_u32(jmp_disp, u32(done - (jmp_disp + 4)))
 	g.store_reg_to_val(0, result_id)
+}
+
+// Branch to a shared cold panic path before executing hardware division.
+fn (mut g Gen) emit_integer_zero_check(op ssa.OpCode, divisor ssa.ValueID) {
+	// Standalone SSA modules need not supply V's runtime.
+	if !g.has_panic {
+		return
+	}
+	value := g.m.values[divisor]
+	if value.kind == .constant && g.integer_constant_value(value) != 0 {
+		return
+	}
+	asm_test_reg_reg(mut g, rcx)
+	asm_je_rel32(mut g)
+	offset := g.elf.text_data.len
+	g.emit_u32(0)
+	if op in [.srem, .urem] {
+		g.modulo_zero_jumps << offset
+	} else {
+		g.division_zero_jumps << offset
+	}
+}
+
+// The incoming stack is already aligned for calls. Build a native string
+// header on it and pass its address to the same panic used by V source code.
+fn (mut g Gen) emit_integer_zero_panic(jumps []int, message string) {
+	if jumps.len == 0 {
+		return
+	}
+	start := g.elf.text_data.len
+	for offset in jumps {
+		g.write_u32(offset, u32(start - (offset + 4)))
+	}
+	str_offset := g.elf.rodata.len
+	g.elf.rodata << message.bytes()
+	g.elf.rodata << 0
+	sym := g.elf.add_symbol('L_division_panic_${str_offset}', u64(str_offset), false, 3)
+	asm_xor_eax_eax(mut g)
+	asm_push(mut g, rax) // alignment padding
+	asm_mov_reg_imm32(mut g, rax, 1)
+	asm_push(mut g, rax) // is_lit
+	asm_mov_reg_imm32(mut g, rax, u32(message.len))
+	asm_push(mut g, rax) // len
+	asm_lea_reg_rip(mut g, rax)
+	g.elf.add_text_reloc(u64(g.elf.text_data.len), sym, 2, -4)
+	g.emit_u32(0)
+	asm_push(mut g, rax) // str
+	asm_mov_reg_reg(mut g, rdi, rsp)
+	asm_call_rel32(mut g)
+	panic_sym := g.elf.add_undefined(g.c_symbol('panic'))
+	g.elf.add_text_reloc(u64(g.elf.text_data.len), panic_sym, r_x86_64_plt32, -4)
+	g.emit_u32(0)
+	asm_ud2(mut g)
 }
 
 fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {

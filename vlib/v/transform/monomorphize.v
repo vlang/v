@@ -1031,6 +1031,9 @@ fn (t &Transformer) sorted_monomorph_cache_specs() []MonomorphCacheSpec {
 
 fn (mut t Transformer) drain_pending_generic_fn_specs(struct_decls map[u32]GenericStructDecl, sum_decls map[u32]GenericSumDecl, mut emitted GenericFnSpecBoolMap, mut generated []string) bool {
 	mut changed := false
+	defer {
+		t.free_mono_batch_scratch()
+	}
 	for t.pending_generic_fn_specs.len > 0 {
 		specs := t.pending_generic_fn_specs
 		t.pending_generic_fn_specs = []PendingGenericFnSpec{}
@@ -1608,21 +1611,95 @@ fn (t &Transformer) used_generic_method_names() map[string]bool {
 	mut methods := map[string]bool{}
 	for used_map in t.used_fn_maps() {
 		for name, used in *used_map {
-			if !used || name.len == 0 { continue }
-			if name.contains('.') {
-				methods[name.all_after_last('.')] = true
+			if !used || name.len == 0 {
+				continue
 			}
-			if name.contains('__') {
-				methods[name.all_after_last('__')] = true
-			}
+			add_used_method_tails(mut methods, name)
 		}
 	}
 	return methods
 }
 
+// add_used_method_tails adds the method names that the used function `name` can
+// name: its text after the last `.` and after the last `__`.
+fn add_used_method_tails(mut methods map[string]bool, name string) {
+	if name.len == 0 {
+		return
+	}
+	if name.contains('.') {
+		methods[name.all_after_last('.')] = true
+	}
+	if name.contains('__') {
+		methods[name.all_after_last('__')] = true
+	}
+}
+
+// UsedNameIndex lists the used set of a transformer that reads no other used set,
+// for the scans that walk all of it: every name marked used, in the order they
+// were found (a name can repeat), and the method names they can name (see
+// add_used_method_tails). record_used_fn_key, the only writer of used_fns, which
+// never clears an entry, keeps it current.
+struct UsedNameIndex {
+mut:
+	names        []string
+	method_tails map[string]bool
+	// dispatch remembers interface_dispatch_method_used scans by `iface.method`:
+	// a found name stays used, and a miss is resumed at the first unread name.
+	dispatch map[string]UsedDispatchScan
+}
+
+struct UsedDispatchScan {
+	found   bool
+	scanned int
+}
+
+// add_used_name records a name that became used.
+fn (mut index UsedNameIndex) add_used_name(name string) {
+	index.names << name.clone()
+	add_used_method_tails(mut index.method_tails, name)
+}
+
+// used_name_index returns the index of the used set, building it on first use, or
+// nil for a transformer that also reads the used set of another one.
+fn (mut t Transformer) used_name_index() &UsedNameIndex {
+	if !isnil(t.used_fns_parent) || !isnil(t.used_fns_root) {
+		return unsafe { nil }
+	}
+	if isnil(t.used_names) {
+		mut index := &UsedNameIndex{}
+		for name, used in t.used_fns {
+			if used && name.len > 0 {
+				index.names << name
+				add_used_method_tails(mut index.method_tails, name)
+			}
+		}
+		t.used_names = index
+	}
+	return t.used_names
+}
+
+// used_method_name reports whether a used function can name the method `method`:
+// through `index`, or through `fallback` when there is no index.
+fn used_method_name(index &UsedNameIndex, fallback map[string]bool, method string) bool {
+	if isnil(index) {
+		return fallback[method]
+	}
+	return index.method_tails[method]
+}
+
 fn (mut t Transformer) specialize_generic_struct_methods(specs map[u32]u32, decls map[string]GenericFnDecl, methods_by_receiver map[u32][]GenericFnDecl, method_level_params map[string]bool, interfaces_by_method map[string][]u32, mut interface_impl_cache map[u64]bool, mut emitted GenericFnSpecBoolMap) bool {
-	if !t.needs_generic_struct_method_specialization(decls) || specs.len == 0 { return false }
-	used_method_names := t.used_generic_method_names()
+	if !t.needs_generic_struct_method_specialization(decls) {
+		return false
+	}
+	if specs.len == 0 {
+		return false
+	}
+	index := t.used_name_index()
+	fallback_method_names := if isnil(index) {
+		t.used_generic_method_names()
+	} else {
+		map[string]bool{}
+	}
 	mut any := false
 	for spec_id, base_id in specs {
 		spec := source_type_name(spec_id)
@@ -1664,7 +1741,8 @@ fn (mut t Transformer) specialize_generic_struct_methods(specs map[u32]u32, decl
 				if !t.generic_struct_operator_call_seen(c_name('${spec}.${method}')) {
 					continue
 				}
-			} else if !fixture_expand_regular_methods && !used_method_names[method] {
+			} else if !fixture_expand_regular_methods
+				&& !used_method_name(index, fallback_method_names, method) {
 				continue
 			} else if !fixture_expand_regular_methods
 				&& !t.generic_struct_method_needed_for_interface(spec_id, method, interfaces_by_method, mut interface_impl_cache) {
@@ -1800,11 +1878,38 @@ fn (t &Transformer) interface_dispatch_method_used(iface_name_id u32, method str
 	if t.used_interface_dispatch_key(name) { return true }
 	semantic_prefix := '${iface_name}['
 	c_prefix := '${c_name(iface_name)}_'
-	for used_map in t.used_fn_maps() {
-		for used_name, used in *used_map {
-			if used && ((used_name.starts_with(semantic_prefix) && used_name.ends_with('.${method}'))
-				|| (used_name.starts_with(c_prefix) && used_name.ends_with('__${method}'))) {
-				return true
+	if !isnil(t.used_names) && isnil(t.used_fns_parent) && isnil(t.used_fns_root) {
+		mut index := t.used_names
+		mut scan := index.dispatch[name] or { UsedDispatchScan{} }
+		if !scan.found {
+			dot_method := '.${method}'
+			c_method := '__${method}'
+			mut found := false
+			for i in scan.scanned .. index.names.len {
+				used_name := index.names[i]
+				if (used_name.starts_with(semantic_prefix) && used_name.ends_with(dot_method))
+					|| (used_name.starts_with(c_prefix) && used_name.ends_with(c_method)) {
+					found = true
+					break
+				}
+			}
+			scan = UsedDispatchScan{
+				found:   found
+				scanned: index.names.len
+			}
+			index.dispatch[name] = scan
+		}
+		if scan.found {
+			return true
+		}
+	} else {
+		for used_map in t.used_fn_maps() {
+			for used_name, used in *used_map {
+				if used && ((used_name.starts_with(semantic_prefix)
+					&& used_name.ends_with('.${method}'))
+					|| (used_name.starts_with(c_prefix) && used_name.ends_with('__${method}'))) {
+					return true
+				}
 			}
 		}
 	}
@@ -5035,9 +5140,12 @@ fn (mut t Transformer) generated_decl_assign_binding_type(node Node, lhs Node, r
 // generated_fn_value_name_for_used names the function that a value node refers to. With
 // `filter_candidates`, the caller keeps a name only when it passes the late-name scan's
 // filter over `candidate_names`.
-fn (mut t Transformer) generated_fn_value_name_for_used(id NodeId, node Node, candidate_names &map[string]bool, filter_candidates bool) ?string {
-	if !isnil(t.tc) {
-		if name := t.tc.resolved_fn_value_name(id) { return name }
+fn (mut t Transformer) generated_fn_value_name_for_used(id flat.NodeId, node flat.Node, candidate_names &map[string]bool, filter_candidates bool) ?string {
+	// Few nodes are resolved function values; the filtered scan's gate knows them.
+	if !isnil(t.tc) && !(filter_candidates && t.late_scan_gate_has_no_fn_value(id)) {
+		if name := t.tc.resolved_fn_value_name(id) {
+			return name
+		}
 	}
 	// Every spelling probed below ends with this node's text: skip the probes when
 	// no name with that ending can pass the filter.
@@ -11435,6 +11543,10 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 		is_mut:         node.is_mut
 		flags:          flat.clone_node_flags(node, false)
 	}
+	if node.kind == .param && !node.is_mut && node.op != .amp
+		&& generic_param_id_is_named(node.typ, t.active_generic_params) {
+		cloned_node.flags |= flat.node_flag_generic_value_param
+	}
 	if specialized_struct_type != 0 {
 		cloned_node.flags |= flat.node_flag_specialized_struct_init
 		if node.kind == .assoc {
@@ -14079,6 +14191,19 @@ fn (t &Transformer) type_short_name_has_non_main_owner(name_id u32) bool {
 			source_type_id('builtin'),
 		] {
 			return true
+		}
+	}
+	if !isnil(t.tc) {
+		for candidate_id, _ in t.tc.interface_names {
+			syntax := flat.source_type_syntax(candidate_id)
+			if flat.source_type_shape(candidate_id).has(.dotted) && syntax.unqualified() == name_id
+				&& syntax.qualifier() !in [
+					u32(0),
+					generic_main_module_id,
+					flat.source_type_id('builtin'),
+				] {
+				return true
+			}
 		}
 	}
 	return false

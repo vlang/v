@@ -45,7 +45,8 @@ pub fn abs_path(path string) string {
 		sb.write_string(wd)
 		sb.write_string(path_separator)
 		sb.write_string(npath)
-		return norm_path(sb.str())
+		joined := sb.str()
+		return norm_path(joined)
 	}
 	return npath
 }
@@ -69,7 +70,8 @@ pub fn norm_path(path string) string {
 	if volume_len != 0 && volume.contains(fslash_str) {
 		volume = volume.replace(fslash_str, path_separator)
 	}
-	cpath := clean_path(path[volume_len..])
+	path_without_volume := path[volume_len..]
+	cpath := clean_path(path_without_volume)
 	if cpath == '' && volume_len == 0 {
 		return dot_str
 	}

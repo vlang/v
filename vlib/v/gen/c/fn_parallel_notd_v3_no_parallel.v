@@ -3992,6 +3992,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		is_prod:                            g.is_prod
 		is_debug:                           g.is_debug
 		race:                               g.race
+		vrace:                              g.vrace
 		line_directives:                    g.line_directives
 		vlines:                             g.vlines
 		uses_recover:                       g.uses_recover
@@ -4038,6 +4039,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		global_inits:                       g.global_inits
 		global_init_order:                  g.global_init_order
 		c_decl_abi_names:                   g.c_decl_abi_names
+		c_decl_callconvs:                   g.c_decl_callconvs
 		c_extern_forced_decls:              g.c_extern_forced_decls
 		export_c_abi_decls:                 g.export_c_abi_decls
 		main_export_owners:                 g.main_export_owners
@@ -4090,6 +4092,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		compile_defines:                    g.compile_defines
 		compile_values:                     g.compile_values
 		trace_calls:                        g.trace_calls
+		callstack:                          g.callstack
 		is_trace_calls:                     g.is_trace_calls
 		trace_fns:                          g.trace_fns
 		skip_generics:                      g.skip_generics
@@ -4246,6 +4249,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		generic_struct_context_ct_cache:    &TypeNameLookupCache{}
 		struct_cname_cache:                 &TypeNameLookupCache{}
 		unique_struct_ct_cache:             &TypeNameLookupCache{}
+		generic_init_ct_cache:              &TypeNameLookupCache{}
 		alias_method_cache:                 &AliasMethodLookupCache{}
 		import_alias_cache:                 &ContextStringLookupCache{}
 		enum_selector_cache:                &ContextSourceTypeLookupCache{}
@@ -4362,6 +4366,8 @@ fn (g &FlatGen) clone_parallel_type_checker_legacy() &types.TypeChecker {
 		enum_names:                            g.tc.enum_names
 		enum_fields:                           g.tc.enum_fields
 		flag_enums:                            g.tc.flag_enums
+		spec_interface_files:                  g.tc.spec_interface_files
+		spec_contract_structs:                 g.tc.spec_contract_structs
 		interface_names:                       g.tc.interface_names
 		interface_generic_params:              g.tc.interface_generic_params
 		interface_fields:                      g.tc.interface_fields

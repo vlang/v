@@ -19,6 +19,7 @@ import inside one is safe.
 | `$compile_warn` | report without stopping |
 | `$embed_file` | inline a file's bytes or text |
 | `$tmpl` | render a template |
+| `$html` | render an escaped HTML template |
 | `$env` | read an environment variable |
 | `$d` | read a `-d name=value` define |
 | `$res` | embed an Android resource |
@@ -124,6 +125,24 @@ these option errors.
 During compile-time evaluation, converting a type alias that implements `IError` to an interface
 produces a compilation error. `meta_reference_test.v` checks this for an alias of a struct.
 
+Compile-time evaluation can follow an enum initializer to an implicitly numbered member
+of an enum declared later.
+
+```v
+enum Early {
+	value = int(Later.next)
+}
+
+enum Later {
+	first = 40
+	next
+}
+
+fn main() {
+	assert $comptime(int(Early.value)) == 41
+}
+```
+
 ## Built-in `$if` conditions
 
 `windows`, `linux`, `macos`, `freebsd`, `openbsd`, `netbsd`, `dragonfly`, `android`,
@@ -212,6 +231,41 @@ $for field in Config.fields {
 For reflection over types at runtime there is none — that is what `$for` is for.
 See `v-memory` for the `unsafe` escape hatch when you genuinely need a type
 parameter.
+
+Inside a field loop, use `$for attr in field.attributes` and `$if attr is Schema` to select
+custom attributes before instantiating generic calls. Fields with no matching attribute do not
+instantiate those calls:
+
+```v
+@[attribute]
+struct Enabled {}
+
+struct Item {}
+
+fn (i Item) run() int {
+	return 7
+}
+
+struct Config {
+	ignored int
+	item    Item @[Enabled]
+}
+
+fn run_item[T](item T) int {
+	return item.run()
+}
+
+fn main() {
+	config := Config{}
+	$for field in Config.fields {
+		$for attr in field.attributes {
+			$if attr is Enabled {
+				assert run_item(config.$(field.name)) == 7
+			}
+		}
+	}
+}
+```
 
 ## $embed_file
 
