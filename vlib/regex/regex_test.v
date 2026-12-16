@@ -2823,10 +2823,13 @@ fn test_inverted_and_huge_bounds_compile() {
 	assert !huge.matches_string('aa')
 }
 
+const zero_width_quantifier_patterns = [r'a{0}', r'.{0}', r'\w{0}', r'[ab]{0}', r'(ab){0}']!
+const zero_width_quantifier_texts = ['', 'a', 'aaa', 'b']!
+
 fn test_zero_width_quantifier_does_not_consume_input() {
-	for pattern in [r'a{0}', r'.{0}', r'\w{0}', r'[ab]{0}', r'(ab){0}'] {
+	for pattern in zero_width_quantifier_patterns {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
-		for text in ['', 'a', 'aaa', 'b']! {
+		for text in zero_width_quantifier_texts {
 			start, end := re.match_string(text)
 			assert start == 0 && end == 0, '${pattern} on "${text}": ${start}, ${end}'
 			found_start, found_end := re.find(text)
@@ -2842,10 +2845,12 @@ fn test_zero_width_quantifier_does_not_consume_input() {
 	assert ok_start == 0 && ok_end == 1
 }
 
+const leading_quantifier_patterns = [r'*a', r'+a', r'?a', r'|a']!
+
 // A quantifier cannot be used at all in front of the first token: `pc > 0` is
 // false there, so `*a` compiles as a literal `*` followed by `a`.
 fn test_leading_quantifier_is_a_literal_character() {
-	for pattern in [r'*a', r'+a', r'?a', r'|a'] {
+	for pattern in leading_quantifier_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.compile_ok, 'pattern "${pattern}" gave ${re_err}'
 	}
@@ -2861,17 +2866,21 @@ fn test_greedy_star_runs_to_the_last_possible_match() {
 	assert start == 0 && end == 3
 }
 
+const zero_repeat_lookahead_patterns = [r'.*a{0}', r'.*(ab){0}', r'.*[ab]{0}', r'.*\w{0}', r'[b]*a{0}',
+	r'[b]*(ab){0}', r'\w*a{0}', r'\w*(ab){0}']!
+
 fn test_zero_repeat_tokens_do_not_control_lookahead() {
-	for pattern in [r'.*a{0}', r'.*(ab){0}', r'.*[ab]{0}', r'.*\w{0}', r'[b]*a{0}', r'[b]*(ab){0}',
-		r'\w*a{0}', r'\w*(ab){0}'] {
+	for pattern in zero_repeat_lookahead_patterns {
 		mut re := regex.regex_opt(pattern)!
 		start, end := re.match_string('bbb')
 		assert start == 0 && end == 3, '${pattern}: ${start}, ${end}'
 	}
 }
 
+const large_empty_group_patterns = [r'(a{0}){1000000000}', r'((a{0})){1000000000}']!
+
 fn test_large_empty_group_minimum_does_not_repeat_the_body() {
-	for pattern in [r'(a{0}){1000000000}', r'((a{0})){1000000000}'] {
+	for pattern in large_empty_group_patterns {
 		mut re := regex.regex_opt(pattern)!
 		start, end := re.match_string('')
 		assert start == 0 && end == 0, '${pattern}: ${start}, ${end}'
@@ -2908,10 +2917,13 @@ fn test_alternation_repetition_boundaries_and_utf8() {
 	assert start == -1
 }
 
+const alternation_chain_patterns = ['a|b|c', 'c|b|a', '(a)|(b)|(c)']!
+const alternation_chain_inputs = ['a', 'b', 'c']!
+
 fn test_alternation_chain_matches_every_branch() {
-	for pattern in ['a|b|c', 'c|b|a', '(a)|(b)|(c)']! {
+	for pattern in alternation_chain_patterns {
 		mut re := regex.regex_opt(pattern)!
-		for input in ['a', 'b', 'c']! {
+		for input in alternation_chain_inputs {
 			start, end := re.find(input)
 			assert start == 0, '${pattern} on ${input}'
 			assert end == input.len
@@ -2919,9 +2931,11 @@ fn test_alternation_chain_matches_every_branch() {
 	}
 }
 
+const quantified_alternation_inputs = ['a', 'b', 'ab', 'baaba']!
+
 fn test_quantified_alternation_preserves_previous_matches() {
 	mut repeated := regex.regex_opt('(a|b)+')!
-	for input in ['a', 'b', 'ab', 'baaba']! {
+	for input in quantified_alternation_inputs {
 		start, end := repeated.find(input)
 		assert start == 0
 		assert end == input.len
@@ -2935,14 +2949,17 @@ fn test_quantified_alternation_preserves_previous_matches() {
 	assert not_found == -1
 }
 
+const token_alternation_matches = ['catog', 'cadog']!
+const token_alternation_misses = ['cat', 'dog']!
+
 fn test_alternation_keeps_documented_token_semantics() {
 	mut re := regex.regex_opt('(cat|dog)')!
-	for input in ['catog', 'cadog']! {
+	for input in token_alternation_matches {
 		start, end := re.find(input)
 		assert start == 0
 		assert end == input.len
 	}
-	for input in ['cat', 'dog']! {
+	for input in token_alternation_misses {
 		start, _ := re.find(input)
 		assert start == -1
 	}
