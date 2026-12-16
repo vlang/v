@@ -124,7 +124,6 @@ vlib/crypto/blake2b/blake2b_test.v
 vlib/crypto/blake2s/blake2s_block_test.v
 vlib/crypto/blake2s/blake2s_test.v
 vlib/crypto/blake3/blake3_block_test.v
-vlib/crypto/blake3/blake3_chunk_test.v
 vlib/crypto/blake3/blake3_test.v
 vlib/crypto/blowfish/blowfish_test.v
 vlib/crypto/cipher/aes_modes_test.v
@@ -207,9 +206,7 @@ vlib/encoding/base58/base58_test.v
 vlib/encoding/base58/base58_usage_test.v
 vlib/encoding/base64/base64_memory_test.v
 vlib/encoding/base64/base64_test.v
-vlib/encoding/binary/big_endian_fixed_test.v
 vlib/encoding/binary/big_endian_test.v
-vlib/encoding/binary/little_endian_fixed_test.v
 vlib/encoding/binary/little_endian_test.v
 vlib/encoding/binary/serialize_test.v
 vlib/encoding/binary/stream_test.v
@@ -239,7 +236,6 @@ vlib/encoding/utf8/validate/encoding_utf8_test.v
 vlib/encoding/vorbis/vorbis_test.v
 vlib/encoding/xml/encoding_test.v
 vlib/encoding/xml/entity_test.v
-vlib/encoding/xml/newline_test.v
 vlib/encoding/xml/parser_test.v
 vlib/encoding/xml/query_test.v
 vlib/encoding/xml/test/gtk/gtk_test.v
@@ -2284,7 +2280,6 @@ vlib/x/async/timeout_test.v
 vlib/x/benchmark/benchmark_test.v
 vlib/x/crypto/ascon/aead128_test.v
 vlib/x/crypto/ascon/ascon_test.v
-vlib/x/crypto/ascon/cxof_test.v
 vlib/x/crypto/ascon/hash_test.v
 vlib/x/crypto/ascon/xof_test.v
 vlib/x/crypto/chacha20/chacha_64bitctr_test.v
@@ -2306,21 +2301,18 @@ vlib/x/crypto/slhdsa/slhdsa_sigver_test.v
 vlib/x/crypto/slhdsa/usage_test.v
 vlib/x/crypto/sm4/sm4_test.v
 vlib/x/dataframe/dataframe_test.v
-vlib/x/encoding/asn1/bitstring_test.v
+vlib/x/encoding/asn1/bit_and_octet_string_test.v
 vlib/x/encoding/asn1/boolean_test.v
 vlib/x/encoding/asn1/core_test.v
-vlib/x/encoding/asn1/element_decode_test.v
-vlib/x/encoding/asn1/element_encode_test.v
+vlib/x/encoding/asn1/element_codec_test.v
 vlib/x/encoding/asn1/element_test.v
 vlib/x/encoding/asn1/extra1_test.v
 vlib/x/encoding/asn1/field_options_test.v
-vlib/x/encoding/asn1/ia5string_test.v
+vlib/x/encoding/asn1/ia5_and_visible_string_test.v
 vlib/x/encoding/asn1/integer_test.v
 vlib/x/encoding/asn1/length_test.v
-vlib/x/encoding/asn1/numericstring_test.v
-vlib/x/encoding/asn1/octetstring_test.v
+vlib/x/encoding/asn1/numeric_and_printable_string_test.v
 vlib/x/encoding/asn1/oid_test.v
-vlib/x/encoding/asn1/printablestring_test.v
 vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/sequence_test.v
 vlib/x/encoding/asn1/set_test.v
@@ -2328,7 +2320,6 @@ vlib/x/encoding/asn1/tagged_test.v
 vlib/x/encoding/asn1/time_test.v
 vlib/x/encoding/asn1/utf8string_test.v
 vlib/x/encoding/asn1/util_test.v
-vlib/x/encoding/asn1/visiblestring_test.v
 vlib/x/executor/admission_test.v
 vlib/x/executor/config_test.v
 vlib/x/executor/errors_test.v
