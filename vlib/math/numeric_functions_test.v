@@ -1093,9 +1093,12 @@ fn test_fmod_follows_the_sign_of_the_dividend() {
 	assert fmod(-7.5, -2.5) == -0.0
 }
 
+const fmod_dividends = [f64(5.0), -5.0, 7.5, -7.5, 100.25, -100.25, 0.5, -0.5, 1e10]!
+const fmod_divisors = [f64(1.0), 2.0, 3.5, -2.5, 10.0]!
+
 fn test_fmod_result_is_smaller_in_magnitude_than_the_divisor() {
-	for x in [f64(5.0), -5.0, 7.5, -7.5, 100.25, -100.25, 0.5, -0.5, 1e10]! {
-		for y in [f64(1.0), 2.0, 3.5, -2.5, 10.0]! {
+	for x in fmod_dividends {
+		for y in fmod_divisors {
 			r := fmod(x, y)
 			assert abs(r) < abs(y)
 			// sign(fmod) is the sign of x only when x is not a multiple of y.
@@ -1309,10 +1312,12 @@ fn test_nextafter_steps_one_ulp_downwards() {
 	assert 0.5 - nextafter(0.5, 0.0) == pow(2.0, -54.0)
 }
 
+const nextafter_inputs = [f64(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0, 1e-300]!
+
 // A step towards y and a step straight back must be exact inverses, so a round trip
 // through the neighbouring value returns the starting value.
 fn test_nextafter_round_trips() {
-	for x in [f64(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0, 1e-300]! {
+	for x in nextafter_inputs {
 		assert nextafter(nextafter(x, inf(1)), x) == x
 		assert nextafter(nextafter(x, inf(-1)), x) == x
 	}
@@ -1410,8 +1415,10 @@ fn test_nextafter32_leaves_zero_into_the_subnormals() {
 	assert !signbit(f64(back))
 }
 
+const nextafter32_inputs = [f32(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0]!
+
 fn test_nextafter32_round_trips() {
-	for x in [f32(1.0), 1.5, 2.0, 3.75, 0.5, 1024.0]! {
+	for x in nextafter32_inputs {
 		assert nextafter32(nextafter32(x, f32(inf(1))), x) == x
 		assert nextafter32(nextafter32(x, f32(inf(-1))), x) == x
 	}
@@ -1427,15 +1434,23 @@ fn test_nextafter_and_nextafter32_agree() {
 	assert u32(f32_bits(nextafter32(f32(0.0), f32(1.0)))) == u32(1)
 }
 
+const ldexp_comparison_exponents = [-1074, -1000, -1022, -1023, -100, -52, -1, 0, 1, 52, 100, 1000,
+	1022, 1023]!
+const ldexp_comparison_values = [f64(1.0), -1.0, 1.5, -2.75, 0.5, 3.0]!
+
 // scalbn(x, n) is x * 2**n, and ldexp is documented as exactly that, so the two must
 // agree bit for bit for every exponent in the normal range.
 fn test_scalbn_matches_ldexp() {
-	for n in [-1074, -1000, -1022, -1023, -100, -52, -1, 0, 1, 52, 100, 1000, 1022, 1023]! {
-		for x in [f64(1.0), -1.0, 1.5, -2.75, 0.5, 3.0]! {
+	for n in ldexp_comparison_exponents {
+		for x in ldexp_comparison_values {
 			assert scalbn(x, n) == ldexp(x, n)
 		}
 	}
 }
+
+const scalbn_round_trip_exponents = [-60, -20, -1, 0, 1, 20, 60]!
+const scalbn_product_exponents = [-40, -3, 0, 5, 40]!
+const scalbn_product_values = [f64(1.25), 3.5, -7.75, 0.1]!
 
 // Powers of two must be exact: 1.0 scaled by n is exactly 2**n, and scaling by n and
 // then by -n returns the original value.
@@ -1446,7 +1461,7 @@ fn test_scalbn_scales_by_exact_powers_of_two() {
 	assert scalbn(1.0, -10) == 0.0009765625
 	assert scalbn(1.0, 52) == 4.503599627370496e+15
 	assert scalbn(1.0, -52) == pow(2.0, -52.0)
-	for n in [-60, -20, -1, 0, 1, 20, 60]! {
+	for n in scalbn_round_trip_exponents {
 		assert scalbn(1.0, n) == pow(2.0, f64(n))
 		assert scalbn(scalbn(1.0, n), -n) == 1.0
 	}
@@ -1455,9 +1470,10 @@ fn test_scalbn_scales_by_exact_powers_of_two() {
 	assert scalbn(-2.5, -4) == -0.15625
 	assert scalbn(-1.0, 3) == -8.0
 	assert scalbn(3.0, -1) == 1.5
-	for n in [-40, -3, 0, 5, 40]! {
-		for x in [f64(1.25), 3.5, -7.75, 0.1]! {
-			assert scalbn(x, n) == x * pow(2.0, f64(n))
+	for n in scalbn_product_exponents {
+		factor := pow(2.0, f64(n))
+		for x in scalbn_product_values {
+			assert scalbn(x, n) == x * factor
 		}
 	}
 }
