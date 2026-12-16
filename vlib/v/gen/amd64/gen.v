@@ -792,8 +792,43 @@ fn (mut g Gen) gen_instr(val_id int) {
 		.fptoui {
 			src_id := instr.operands[0]
 			g.load_float_bits_to_reg(src_id, 0)
-			if g.is_f32_type(g.m.values[src_id].typ) {
+			is_f32 := g.is_f32_type(g.m.values[src_id].typ)
+			if is_f32 {
 				asm_movd_xmm0_eax(mut g)
+			} else {
+				asm_movq_xmm0_rax(mut g)
+			}
+			// The 64-bit unsigned cast saturates, like the C backend helper.
+			// An unordered comparison (NaN) sets CF too, so jb also returns zero for NaN.
+			saturate := g.m.type_store.types[g.m.values[val_id].typ].width == 64
+			mut zero_disp := 0
+			mut max_disp := 0
+			if saturate {
+				asm_mov_reg_imm32(mut g, rax, 0)
+				if is_f32 {
+					asm_movd_xmm_eax(mut g, 1)
+					asm_ucomiss_xmm0_xmm1(mut g)
+				} else {
+					asm_movq_xmm_rax(mut g, 1)
+					asm_ucomisd_xmm0_xmm1(mut g)
+				}
+				asm_jb_rel32(mut g)
+				zero_disp = g.elf.text_data.len
+				g.emit_u32(0)
+				if is_f32 {
+					asm_mov_reg_imm32(mut g, rax, u32(0x5f800000)) // 2^64 as f32
+					asm_movd_xmm_eax(mut g, 1)
+					asm_ucomiss_xmm0_xmm1(mut g)
+				} else {
+					asm_mov_reg_imm64(mut g, rax, u64(0x43f0000000000000)) // 2^64 as f64
+					asm_movq_xmm_rax(mut g, 1)
+					asm_ucomisd_xmm0_xmm1(mut g)
+				}
+				asm_jae_rel32(mut g)
+				max_disp = g.elf.text_data.len
+				g.emit_u32(0)
+			}
+			if is_f32 {
 				asm_mov_reg_imm32(mut g, rax, u32(0x5f000000)) // 2^63 as f32
 				asm_movd_xmm_eax(mut g, 1)
 				asm_ucomiss_xmm0_xmm1(mut g)
@@ -813,7 +848,6 @@ fn (mut g Gen) gen_instr(val_id int) {
 				g.write_u32(jb_disp, u32(low_path - (jb_disp + 4)))
 				g.write_u32(jmp_disp, u32(done - (jmp_disp + 4)))
 			} else {
-				asm_movq_xmm0_rax(mut g)
 				asm_mov_reg_imm64(mut g, rax, u64(0x43e0000000000000)) // 2^63 as f64
 				asm_movq_xmm_rax(mut g, 1)
 				asm_ucomisd_xmm0_xmm1(mut g)
@@ -832,6 +866,18 @@ fn (mut g Gen) gen_instr(val_id int) {
 				done := g.elf.text_data.len
 				g.write_u32(jb_disp, u32(low_path - (jb_disp + 4)))
 				g.write_u32(jmp_disp, u32(done - (jmp_disp + 4)))
+			}
+			if saturate {
+				asm_jmp_rel32(mut g)
+				done_disp := g.elf.text_data.len
+				g.emit_u32(0)
+				max_path := g.elf.text_data.len
+				asm_mov_reg_imm64(mut g, rax, u64(0xffffffffffffffff))
+				done := g.elf.text_data.len
+				// The negative/NaN branch already has zero in RAX.
+				g.write_u32(zero_disp, u32(done - (zero_disp + 4)))
+				g.write_u32(max_disp, u32(max_path - (max_disp + 4)))
+				g.write_u32(done_disp, u32(done - (done_disp + 4)))
 			}
 			g.store_reg_to_val(0, val_id)
 		}

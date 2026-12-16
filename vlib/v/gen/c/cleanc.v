@@ -1287,6 +1287,8 @@ mut:
 	output_error                  string
 	c99_mode                      bool
 	trace_calls                   bool // -d trace: custom call-site hooks
+	callstack                     bool // -d callstack: V call-site frames
+	callstack_call_id             flat.NodeId
 	is_trace_calls                bool // -trace-calls: function-entry logging
 	trace_fns                     []string
 	track_heap                    bool
@@ -2672,6 +2674,7 @@ pub fn (mut g FlatGen) set_suppress_main(enabled bool) {
 pub fn (mut g FlatGen) set_compile_values(values map[string]string) {
 	g.compile_values = values.clone()
 	g.trace_calls = 'trace' in g.compile_values
+	g.callstack = 'callstack' in g.compile_values
 }
 
 // set_track_heap records whether user-provided heap tracking hooks are required.
@@ -18706,6 +18709,11 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			// (indexing, arg passing, memcpy into a destination).
 			ret_t := g.declared_call_return_type(id)
 			if _ := array_fixed_type(ret_t) {
+				// The outer expression unwraps a callstack-instrumented call once.
+				if id == g.callstack_call_id {
+					g.gen_call(id, node)
+					return
+				}
 				g.write('(')
 				g.gen_call(id, node)
 				g.write(').ret_arr')
@@ -26723,6 +26731,12 @@ fn (g &FlatGen) global_is_thread_local(name string) bool {
 	return name.contains('__anon_fn_') || g.is_builtin_autostr_addr_state(name)
 		|| g.is_builtin_panic_state(name) || g.is_builtin_arena_top(name)
 		|| g.is_builtin_errno_state(name) || g.is_trace_hook_state(name)
+		|| g.is_debug_callstack(name)
+}
+
+fn (g &FlatGen) is_debug_callstack(name string) bool {
+	return (name == 'g_callstack' || name.ends_with('.g_callstack'))
+		&& (g.global_modules[name] or { '' }) == g.trace_hook_module_name()
 }
 
 fn (g &FlatGen) is_trace_hook_state(name string) bool {

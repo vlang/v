@@ -62,3 +62,17 @@ fn test_alias_then_generic_struct() {
 fn test_generic_struct_then_alias() {
 	assert int(m.pair_then_count()) == 6
 }
+
+fn test_function_type_then_generic_struct() {
+	p := m.fn_then_pair()
+	assert p.x == 2 && p.y == 4
+}
+
+fn test_fixed_array_then_generic_struct() {
+	p := m.fixed_then_pair()
+	assert p.x == 1 && p.y == 3
+}
+
+fn test_generic_struct_then_fixed_array() {
+	assert m.pair_then_fixed() == [2, 3, 5]!
+}

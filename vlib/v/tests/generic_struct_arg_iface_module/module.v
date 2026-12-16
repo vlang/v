@@ -194,3 +194,41 @@ pub fn pair_then_count() Count {
 	})
 	return s.get()
 }
+
+struct Doubler {}
+
+fn (d Doubler) get() fn (int) int {
+	return fn (n int) int {
+		return n * 2
+	}
+}
+
+// A function type, then a generic struct.
+pub fn fn_then_pair() Pair[int, int] {
+	s := mapped[fn (int) int, Pair[int, int]](Doubler{}, fn (f fn (int) int) Pair[int, int] {
+		return Pair[int, int]{f(1), f(2)}
+	})
+	return s.get()
+}
+
+struct Triple {}
+
+fn (t Triple) get() [3]int {
+	return [1, 2, 3]!
+}
+
+// A fixed array, then a generic struct.
+pub fn fixed_then_pair() Pair[int, int] {
+	s := mapped[[3]int, Pair[int, int]](Triple{}, fn (a [3]int) Pair[int, int] {
+		return Pair[int, int]{a[0], a[2]}
+	})
+	return s.get()
+}
+
+// A generic struct, then a fixed array.
+pub fn pair_then_fixed() [3]int {
+	s := mapped[Pair[int, int], [3]int](Pairs{}, fn (p Pair[int, int]) [3]int {
+		return [p.x, p.y, p.x + p.y]!
+	})
+	return s.get()
+}

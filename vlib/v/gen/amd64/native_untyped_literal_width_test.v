@@ -110,6 +110,9 @@ fn up_bin_u32(x u32) u64 { return x + 0B1111_1111_1111_1111_1111_1111_1111_1111 
 fn sub_07_u32(x u32) u64 { return x - 07 }
 fn sub_007_u32(x u32) u64 { return x - 007 }
 fn sub_0_7_u32(x u32) u64 { return x - 0_7 }
+fn sub_010_u32(x u32) u64 { return x - 010 }
+fn neg_010_u32(x u32) u64 { return x + -010 }
+fn sub_lead0_2g_u32(x u32) u64 { return x - 02147483648 }
 fn main() {
     if byte_eq(3, 3) != 1 { C.exit(1) }
     if byte_eq(3, 4) != 0 { C.exit(2) }
@@ -172,6 +175,9 @@ fn main() {
     if sub_07_u32(0) != 4294967289 { C.exit(57) }
     if sub_007_u32(0) != 4294967289 { C.exit(58) }
     if sub_0_7_u32(0) != 4294967289 { C.exit(59) }
+    if sub_010_u32(0) != 4294967286 { C.exit(60) }
+    if neg_010_u32(0) != 4294967286 { C.exit(61) }
+    if sub_lead0_2g_u32(0) != 18446744071562067968 { C.exit(62) }
 }
 ')!
 		compiled := exec_native([@VEXE, '-gc', 'none', '-nocache', '-b', 'amd64', '-o', output,
