@@ -138,6 +138,11 @@ first scope block). Larger blocks reduce mmap/refill frequency at the cost of me
 On non-Windows targets, freed blocks are kept in a process-wide pool of power-of-two size
 classes, so a later request reuses the smallest fitting block instead of mapping a new one.
 
+With `-d prealloc_stats`, the exit report also prints the mapped bytes, the `-d prealloc_limits`
+cap when one is set, and a suggested cap: a quarter of headroom above the mapped reach, rounded
+up to a 4 KiB page. Under `-d prealloc_limits`, a rejected allocation prints the same suggestion
+before the panic, so a cap can be raised to fit the observed reach.
+
 `string.replace_each(pairs)` ignores pairs with an empty search string. An empty replacement
 string removes matches of a nonempty search string. Pairs are applied in order to disjoint matches
 of the original input; replacement text is not searched again. Input, search strings, and
