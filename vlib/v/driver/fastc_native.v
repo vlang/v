@@ -459,15 +459,33 @@ $if !skip_fastc ? {
 		prepared := prepare_c_flags_for_link(native_flags, [], [], ['-O0'], 'c99', 'c++17', false, '', [], prefs.target, '/usr/bin/clang', true, dir, mut validation.stats)!
 		mut link_flags := c_dylib_link_flags(prepared)
 		link_flags << parts.link_inputs
-		mut archives := c_dylib_named_static_archive_inputs(link_flags)
+		mut link_files := c_dylib_named_static_archive_inputs(link_flags)
 		for archive in c_dylib_force_loaded_static_archive_inputs(link_flags) {
-			if archive !in archives { archives << archive }
+			if archive !in link_files { link_files << archive }
+		}
+		// Direct -ldflags files need the same validation as resolved archives.
+		// Keep the ordered flags in both request keys even when Clang expands
+		// different owners to identical text or the same files occur twice.
+		mut manifest_flags := prepared.clone()
+		if parts.link_inputs.len > 0 {
+			manifest_flags << 'fastc-native-link-inputs-v1'
+			manifest_flags << parts.link_inputs
+			for flag in parts.link_inputs {
+				clean := flag.trim_space()
+				values := if clean.starts_with('-Wl,') { clean[4..].split(',') } else { [clean] }
+				for value in values {
+					if v3_fastc_is_link_input_path(value) {
+						input := os.abs_path(value)
+						if input !in link_files { link_files << input }
+					}
+				}
+			}
 		}
 		// Invalidate owners whose manifests did not validate the preprocessing snapshot.
 		// Archive paths also keep changed library searches from reusing an old owner.
 		mut hash := owner_hash
 		hash = c_hash_bytes(hash, prepared.join('\x00').bytes())
-		hash = c_hash_bytes(hash, archives.join('\x00').bytes())
+		hash = c_hash_bytes(hash, link_files.join('\x00').bytes())
 		hash = c_hash_bytes(hash, parts.link_inputs.join('\x00').bytes())
 		key := hash.hex()
 		path := os.join_path(dir, key + '.m')
@@ -483,7 +501,7 @@ $if !skip_fastc ? {
 			'-Wno-typedef-redefinition']
 		args << c_object_compile_flags(prepared)
 		args << ['-x', 'objective-c']
-		manifest := c_object_manifest_path(dir, path, '/usr/bin/clang', prepared, prefs.target, mut validation.stats)
+		manifest := c_object_manifest_path(dir, path, '/usr/bin/clang', manifest_flags, prefs.target, mut validation.stats)
 		if cached := v3_fastc_native_read_manifest(manifest) {
 			if validation.add(cached.dependencies, cached.signatures, [], fastc.fastc_tcc_job_count(prefs)) {
 				if bench_phases {
@@ -494,11 +512,11 @@ $if !skip_fastc ? {
 		}
 		// V macros such as @BUILD_TIMESTAMP can change without affecting native code.
 		// Only Clang may establish that equivalence: headers remain opaque to V.
-		preprocessed := v3_fastc_native_preprocessed_source(dir, path, args, archives, '/usr/bin/clang', mut validation.stats)!
+		preprocessed := v3_fastc_native_preprocessed_source(dir, path, args, link_files, '/usr/bin/clang', mut validation.stats)!
 		if bench_phases {
 			eprintln('fastc-phase native.preprocessed ${sw.elapsed().microseconds()}us')
 		}
-		preprocessed_manifest := c_object_manifest_path(dir, preprocessed.path, '/usr/bin/clang', prepared, prefs.target, mut validation.stats)
+		preprocessed_manifest := c_object_manifest_path(dir, preprocessed.path, '/usr/bin/clang', manifest_flags, prefs.target, mut validation.stats)
 		if cached := v3_fastc_native_cached_library(preprocessed_manifest, fastc.fastc_tcc_job_count(prefs)) {
 			if bench_phases {
 				eprintln('fastc-phase native.preprocessed_reuse ${sw.elapsed().microseconds()}us')
@@ -519,10 +537,10 @@ $if !skip_fastc ? {
 		for dependency in dependencies {
 			listed[dependency] = true
 		}
-		for archive in archives {
-			if !listed[archive] {
-				listed[archive] = true
-				dependencies << archive
+		for input in link_files {
+			if !listed[input] {
+				listed[input] = true
+				dependencies << input
 			}
 		}
 		// A program can link a hundred C sources (mbedtls). Each has its own headers,
@@ -565,12 +583,6 @@ $if !skip_fastc ? {
 			hash = c_hash_bytes(hash, (dependency + '\x00' + signature).bytes())
 		}
 		hash = c_hash_bytes(hash, v3_shared_c_compiler_identity('/usr/bin/clang').bytes())
-		// A rebuilt archive of the program's -ldflags must relink the owner.
-		for input in parts.link_inputs {
-			if input.ends_with('.a') || input.ends_with('.o') || input.ends_with('.dylib') {
-				hash = c_hash_bytes(hash, (input + '\x00' + v3_fastc_native_file_signature(input, false, mut validation.stats)).bytes())
-			}
-		}
 		if bench_phases {
 			eprintln('fastc-phase native.signed ${sw.elapsed().microseconds()}us dependencies=${dependencies.len}')
 		}
@@ -660,7 +672,7 @@ $if !skip_fastc ? {
 	// source and dependency paths. Unused macros disappear; macros used by a native
 	// header, including in conditional includes, still affect the result. The original
 	// dependency contents and native inputs are validated before either lookup reuses a library.
-	fn v3_fastc_native_preprocessed_source(dir string, source string, compile_args []string, archives []string, compiler string, mut stats CObjectCacheStats) !V3FastcNativePreprocessedSource {
+	fn v3_fastc_native_preprocessed_source(dir string, source string, compile_args []string, link_files []string, compiler string, mut stats CObjectCacheStats) !V3FastcNativePreprocessedSource {
 		staged := os.join_path(dir, 'preprocessed.tmp.' + tempname.unique_token())
 		depfile := staged + '.d'
 		defer {
@@ -703,7 +715,7 @@ $if !skip_fastc ? {
 		mut hash := c_hash_bytes(u64(1469598103934665603), 'v3-fastc-preprocessed-v3'.bytes())
 		hash = c_hash_bytes(hash, signature.bytes())
 		hash = c_hash_bytes(hash, deps.files.filter(it != source && it != canonical_source).join('\x00').bytes())
-		hash = c_hash_bytes(hash, archives.join('\x00').bytes())
+		hash = c_hash_bytes(hash, link_files.join('\x00').bytes())
 		path := os.join_path(dir, 'preprocessed_' + hash.hex() + '.mi')
 		if !os.is_file(path) { publish_native_c_object(staged, path)! }
 		return V3FastcNativePreprocessedSource{ path: path, dependencies: before.files, signatures: signatures }
