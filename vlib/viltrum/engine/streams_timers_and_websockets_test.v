@@ -1061,20 +1061,23 @@ fn feed(mut w Worker, mut c Conn, b []u8) {
 	}
 }
 
-fn fresh(path string, extra string) (&Worker, &Conn, string) {
+fn upgraded(path string) (&Worker, &Conn) {
 	mut w := new_ws_worker(Options{ send_date: false })
 	mut c := new_conn()
 	c.fd = 3
-	feed(mut w, mut c, upgrade_req(path, extra).bytes())
-	head := c.wbuf.bytestr()
-	unsafe {
-		c.wbuf.len = 0
-	}
-	return w, c, head
+	feed(mut w, mut c, upgrade_req(path, '').bytes())
+	return w, c
+}
+
+fn fresh(path string) (&Worker, &Conn) {
+	w, mut c := upgraded(path)
+	c.wbuf.clear()
+	return w, c
 }
 
 fn test_handshake() {
-	_, c, head := fresh('/ws', '')
+	_, c := upgraded('/ws')
+	head := c.wbuf.bytestr()
 	assert head.starts_with('HTTP/1.1 101 Switching Protocols\r\n')
 	assert head.contains('Upgrade: websocket\r\n') && head.contains('Connection: Upgrade\r\n')
 	assert head.contains('Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n')
@@ -1083,7 +1086,7 @@ fn test_handshake() {
 }
 
 fn test_echo_text_binary_and_burst() {
-	mut w, mut c, _ := fresh('/ws', '')
+	mut w, mut c := fresh('/ws')
 	bin := []u8{len: 256, init: u8(index * 7)}
 	mut b := ctext('hello')
 	append_cframe(mut b, http1.ws_binary, true, bin)
@@ -1112,7 +1115,7 @@ fn test_frames_behind_the_upgrade_in_one_read() {
 }
 
 fn test_frames_split_across_reads() {
-	mut w, mut c, _ := fresh('/ws', '')
+	mut w, mut c := fresh('/ws')
 	msg := 'x'.repeat(300) // 16-bit length
 	b := ctext(msg)
 	for i in 0 .. b.len {
@@ -1126,7 +1129,7 @@ fn test_frames_split_across_reads() {
 }
 
 fn test_large_message_uses_64_bit_length() {
-	mut w, mut c, _ := fresh('/ws', '')
+	mut w, mut c := fresh('/ws')
 	bin := []u8{len: 70000, init: u8(index)}
 	feed(mut w, mut c, cframe(http1.ws_binary, true, bin))
 	f := sframes(c.wbuf)
@@ -1135,7 +1138,7 @@ fn test_large_message_uses_64_bit_length() {
 }
 
 fn test_fragments_with_ping_between() {
-	mut w, mut c, _ := fresh('/ws', '')
+	mut w, mut c := fresh('/ws')
 	mut b := cframe(http1.ws_text, false, 'frag'.bytes())
 	append_cframe(mut b, 0, false, 'men'.bytes())
 	append_cframe(mut b, http1.ws_ping, true, 'p!'.bytes())
@@ -1152,7 +1155,7 @@ fn test_fragments_with_ping_between() {
 // together; a message that would pass it closes with 1013, and what a connection held
 // is given back when it completes its message or goes away.
 fn test_fragments_share_a_budget() {
-	mut w, mut c, _ := fresh('/ws', '')
+	mut w, mut c := fresh('/ws')
 	feed(mut w, mut c, cframe(http1.ws_text, false, 'abc'.bytes()))
 	assert w.ws_held == 3
 	feed(mut w, mut c, cframe(0, true, 'de'.bytes()))
@@ -1170,13 +1173,13 @@ fn test_fragments_share_a_budget() {
 }
 
 fn test_pong_is_absorbed() {
-	mut w, mut c, _ := fresh('/ws', '')
+	mut w, mut c := fresh('/ws')
 	feed(mut w, mut c, cframe(http1.ws_pong, true, []u8{}))
 	assert c.wbuf.len == 0 && !c.close_after
 }
 
 fn test_client_close_is_answered() {
-	mut w, mut c, _ := fresh('/ws', '')
+	mut w, mut c := fresh('/ws')
 	mut b := cclose(1000)
 	append_cframe(mut b, http1.ws_text, true, 'after close'.bytes())
 	feed(mut w, mut c, b)
@@ -1184,14 +1187,14 @@ fn test_client_close_is_answered() {
 	assert f.len == 1 && f[0].op == http1.ws_close && f[0].data == [u8(0x03), 0xe8]
 	assert c.close_after && c.ws_code == 1000 && c.rbuf.len == 0
 	// a Close without a code is answered without one
-	mut w2, mut c2, _ := fresh('/ws', '')
+	mut w2, mut c2 := fresh('/ws')
 	feed(mut w2, mut c2, cframe(http1.ws_close, true, []u8{}))
 	f2 := sframes(c2.wbuf)
 	assert f2.len == 1 && f2[0].data.len == 0 && c2.ws_code == 1005
 }
 
 fn fails_with(b []u8, code int) {
-	mut w, mut c, _ := fresh('/small', '')
+	mut w, mut c := fresh('/small')
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
 	assert f.len == 1 && f[0].op == http1.ws_close, b.hex()
@@ -1226,7 +1229,7 @@ fn test_protocol_errors_close_the_connection() {
 	append_cframe(mut grown, 0, true, []u8{len: 41})
 	fails_with(grown, 1009)
 	// the size check comes from the header alone, before the payload arrives
-	mut w, mut c, _ := fresh('/small', '')
+	mut w, mut c := fresh('/small')
 	mut header := []u8{cap: 14}
 	append_client_header(mut header, http1.ws_binary, true, 1 << 20)
 	feed(mut w, mut c, header)
@@ -1234,7 +1237,7 @@ fn test_protocol_errors_close_the_connection() {
 }
 
 fn test_server_close_waits_for_the_client() {
-	mut w, mut c, _ := fresh('/ws', '')
+	mut w, mut c := fresh('/ws')
 	mut b := ctext('bye')
 	append_cframe(mut b, http1.ws_text, true, 'ignored'.bytes())
 	feed(mut w, mut c, b)
@@ -1337,7 +1340,7 @@ fn test_backpressure_pauses_reading_frames() {
 }
 
 fn test_echo_allocates_nothing() {
-	mut w, mut c, _ := fresh('/ws', '')
+	mut w, mut c := fresh('/ws')
 	mut b := ctext('hello there')
 	append_cframe(mut b, http1.ws_binary, true, []u8{len: 300})
 	append_cframe(mut b, http1.ws_ping, true, 'p'.bytes())
