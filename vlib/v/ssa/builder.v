@@ -14042,7 +14042,17 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 			&& b.is_int_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs)) {
 			// The left operand determines the shift width. The checker also gives
 			// `>>>` its unsigned type and keeps untyped literals at 32 bits.
-			lhs = b.coerce_numeric_value(lhs, b.global_constant_type(id))
+			mut shift_type := b.global_constant_type(id)
+			// A lowered named constant may lose its checker type, leaving the
+			// shift expression untyped. Do not use the default i32 in that case.
+			if !lhs_literal && b.tc.resolve_type(id) is types.Unknown
+				&& (node.typ == 0 || node.typ == flat.source_type_unknown) {
+				shift_type = b.value_type(lhs)
+				if node.op == .right_shift_unsigned {
+					shift_type = b.m.type_store.get_uint(b.scalar_type_width(shift_type))
+				}
+			}
+			lhs = b.coerce_numeric_value(lhs, shift_type)
 		} else if node.op in [.eq, .ne, .lt, .gt, .le, .ge] {
 			if lhs_literal && !rhs_literal {
 				lhs = b.coerce_comparison_literal(lhs_id, lhs, b.value_type(rhs))
