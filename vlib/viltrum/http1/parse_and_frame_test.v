@@ -3,9 +3,9 @@ module http1
 fn parse_msg(raw string) !Head {
 	buf := raw.bytes()
 	mut f := Frame{}
-	n := frame(buf, mut f, Limits{})!
-	if n < 0 {
-		return error('incomplete')
+	frame(buf, mut f, Limits{})!
+	if f.head_end <= 0 {
+		return error_with_code('incomplete', -1)
 	}
 	mut h := Head{}
 	parse_head(buf, f.head_end, mut h)!
@@ -136,6 +136,72 @@ fn test_parse_allocates_nothing() {
 		parse_head(buf, f.head_end, mut h) or { panic(err) }
 	}
 	assert allocated_bytes() - before == 0
+}
+
+fn test_smuggling_cl_and_te_is_400() {
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n') == 400
+}
+
+fn test_te_value_must_be_chunked() {
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n') == 0
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n\r\n') == 0
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding:  chunked  \r\n\r\n') == 0
+	for v in ['gzip', 'identity', 'foo', 'chunked, gzip', 'gzip, chunked', 'chunked chunked', ''] {
+		assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: ${v}\r\n\r\n') == 400, v
+	}
+}
+
+fn test_duplicate_framing_is_400() {
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nHost: y\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nHOST: y\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\ncontent-length: 6\r\n\r\n') == 400
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n') == 400
+}
+
+fn test_cl_value_must_be_digits() {
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n') == 0
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n') == 0
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length:  5\r\n\r\n') == 0
+	assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5 \r\n\r\n') == 0
+	for v in ['abc', '5, 5', '5 5', '+5', '-1', '5.0', '', '0x5', '5\r\nContent-Length: 6'] {
+		assert parse_status('GET / HTTP/1.1\r\nHost: x\r\nContent-Length: ${v}\r\n\r\n') == 400, v
+	}
+}
+
+fn test_frame_fast_resumes_with_the_same_head() {
+	buf := 'POST /save HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nok'.bytes()
+	mut f := Frame{}
+	mut h := Head{}
+	for i in 0 .. buf.len {
+		assert frame_fast(buf[..i], mut f, mut h, Limits{})! == -1
+	}
+	assert f.head_end == buf.len - 2
+	assert h.content_length == 2
+	assert frame_fast(buf, mut f, mut h, Limits{})! == buf.len
+	f.reset()
+	assert f.head_end == 0
+	assert parse_head_fast(buf, mut h)! == buf.len - 2
+}
+
+fn test_scan_words_keep_input_byte_order() {
+	buf := 'x12345678'.bytes()
+	assert unsafe { load4(&buf[1]) } == 0x34333231
+	assert unsafe { load8(&buf[1]) } == 0x3837363534333231
+}
+
+fn test_value_end_matches_bytewise_control_boundary() {
+	for c in [u8(0x1f), 0x20, 0x7f, 0x80, 0x09] {
+		for offset in 0 .. 24 {
+			mut buf := []u8{len: 32, init: `a`}
+			buf[offset] = c
+			expected := if c == 0x1f || c == 0x7f { offset } else { buf.len }
+			assert value_end(buf, 0, buf.len) == expected
+		}
+	}
 }
 
 const chunked_req = 'POST /c HTTP/1.1\r\nHost: x\r\ntransfer-encoding: Chunked\r\n\r\n' +
