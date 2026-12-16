@@ -3758,12 +3758,23 @@ fn (g &Gen) can_copy_directly(id int, next int) bool {
 	return g.aggregate_store_size(consumer.operands[1], value.typ) == size
 }
 
-// A 64-byte LD1/ST1 uses v16-v19. The remaining 192 bytes fit in
-// v20-v31, so a direct copy can load the entire source before storing.
+// Up to 256 bytes fit in v16-v31, so a direct copy can load the entire
+// source before storing.
 fn (mut g Gen) emit_grouped_copy(base Reg, size int, load bool) {
-	g.emit32(asm_vector_group(base, arm64_min_int(size, 64), load))
-	if size <= 64 { return }
 	mut i := 4
+	// Three or more groups pay for a scratch pointer. ADD also accepts SP.
+	// Keep the original base for the offset tail and any partial word.
+	if size >= 192 && base != Reg(13) {
+		g.emit32(asm_add_imm(Reg(13), base, 0))
+		i = 0
+		for i + 4 <= size / 16 {
+			g.emit32(asm_vector_group_post(Reg(13), 16 + i, load))
+			i += 4
+		}
+	} else {
+		g.emit32(asm_vector_group(base, arm64_min_int(size, 64), load))
+		if size <= 64 { return }
+	}
 	for i + 1 < size / 16 {
 		g.emit32(if load {
 			asm_ldp_q_offset(16 + i, 17 + i, base, i32(i))
@@ -3842,9 +3853,7 @@ fn (mut g Gen) emit_direct_copy(id int, next int) {
 	if returning { g.emit_function_return() }
 }
 
-// emit_large_copy keeps vector pairs in range by advancing two scratch
-// pointers after each 256-byte chunk. Leave the original pointer intact
-// for callers that still need to copy a partial word.
+// Advance scratch pointers so callers can still copy a partial word.
 fn (mut g Gen) emit_large_copy(ptr int, off int, words int, to_stack bool) {
 	g.emit_lea_fp(12, off)
 	g.emit32(asm_mov_reg(Reg(13), Reg(ptr)))
@@ -3852,15 +3861,18 @@ fn (mut g Gen) emit_large_copy(ptr int, off int, words int, to_stack bool) {
 	dst := if to_stack { Reg(12) } else { Reg(13) }
 	g.emit_mov_imm(10, i64(words / 32))
 	start := g.text_words.len
-	for i in 0 .. 8 {
-		g.emit32(asm_ldp_q_offset(16, 17, src, i32(i * 2)))
-		g.emit32(asm_stp_q_offset(16, 17, dst, i32(i * 2)))
+	for _ in 0 .. 4 {
+		g.emit32(asm_vector_group_post(src, 16, true))
+		g.emit32(asm_vector_group_post(dst, 16, false))
 	}
-	g.emit32(asm_add_imm(src, src, 256))
-	g.emit32(asm_add_imm(dst, dst, 256))
 	g.emit32(asm_sub_imm(Reg(10), Reg(10), 1))
 	g.emit32(asm_cbnz(Reg(10), i32(start - g.text_words.len)))
-	remaining := words % 32
+	mut remaining := words % 32
+	for remaining >= 8 {
+		g.emit32(asm_vector_group_post(src, 16, true))
+		g.emit32(asm_vector_group_post(dst, 16, false))
+		remaining -= 8
+	}
 	mut wi := 0
 	for wi + 3 < remaining {
 		g.emit32(asm_ldp_q_offset(16, 17, src, i32(wi / 2)))
