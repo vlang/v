@@ -14730,6 +14730,14 @@ pub fn run(args []string) {
 		eprintln('(OpenBSD kills raw syscall instructions outside libc; see vlib/builtin/README.vlibc.md)')
 		exit(1)
 	}
+	// -syscalls also defines freestanding internally but keeps libc startup
+	// (v_bare_no_startup); only a libc-free i386 build is unsupported.
+	if prefs.target.os == 'linux' && prefs.target.arch == 'x86'
+		&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
+		eprintln('v: -freestanding is not supported for a linux i386 target yet')
+		eprintln('(the i386 bare runtime lacks TLS, threads and atomics; use -syscalls with libc)')
+		exit(1)
+	}
 	if 'syscalls' in prefs.user_defines {
 		if prefs.backend != 'c' {
 			eprintln('v: -syscalls is only supported by the C backend (-b c) for now')
