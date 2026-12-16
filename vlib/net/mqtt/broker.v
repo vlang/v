@@ -87,9 +87,10 @@ mut:
 
 // RouteTarget is one subscriber that matched a published topic.
 struct RouteTarget {
-	retain    bool
-	client_id string
-	qos       QoS
+	generation int
+	retain     bool
+	client_id  string
+	qos        QoS
 }
 
 // RetainedDelivery is a retained message queued for a new subscription.
@@ -259,8 +260,13 @@ fn (mut b Broker) open_session(guard &ConnHandle, options ConnectOptions) !&Clie
 			b.mu.unlock()
 			return err_client_id
 		}
-		b.anonymous++
-		client_id = 'v-broker-${b.anonymous}'
+		for {
+			b.anonymous++
+			client_id = 'v-broker-${b.anonymous}'
+			if client_id !in b.clients {
+				break
+			}
+		}
 	}
 	if b.clients.len >= b.options.max_clients && client_id !in b.clients {
 		b.mu.unlock()
@@ -420,25 +426,26 @@ fn (mut b Broker) route_message(publisher string, p Publish) {
 		}
 		if matched {
 			targets << RouteTarget{
-				retain:    retain
-				client_id: id
-				qos:       lower_qos(p.qos, granted)
+				generation: s.generation
+				retain:     retain
+				client_id:  id
+				qos:        lower_qos(p.qos, granted)
 			}
 		}
 	}
 	b.mu.unlock()
 	for t in targets {
-		b.deliver_to(t.client_id, p, t.qos, t.retain)
+		b.deliver_to(t.client_id, t.generation, p, t.qos, t.retain)
 	}
 }
 
 // deliver_to queues one message for one subscriber, setting up the broker's
 // side of the QoS 1 or 2 handshake.
-fn (mut b Broker) deliver_to(client_id string, p Publish, qos QoS, retain bool) {
+fn (mut b Broker) deliver_to(client_id string, generation int, p Publish, qos QoS, retain bool) {
 	b.mu.lock()
 	defer { b.mu.unlock() }
 	mut s := b.clients[client_id] or { return }
-	if s.closed {
+	if s.closed || s.generation != generation {
 		return
 	}
 	mut msg := Publish{
@@ -762,7 +769,7 @@ fn (mut b Broker) handle_subscribe(client_id string, generation int, p Subscribe
 	s.outbox.try_push(data)
 	b.mu.unlock()
 	for r in retained {
-		b.deliver_to(r.client_id, r.message, r.qos, true)
+		b.deliver_to(r.client_id, generation, r.message, r.qos, true)
 	}
 }
 

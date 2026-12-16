@@ -191,3 +191,27 @@ fn test_client_v5_session() ! {
 	client.publish('a/b', [u8(1), 2, 3], .at_most_once, false)!
 	client.disconnect()!
 }
+
+fn test_ack_type_and_disconnect_cleanup() ! {
+	port := start_broker()!
+	events := chan bool{cap: 2}
+	mut client := dial_tcp('127.0.0.1:${port}',
+		on_disconnect: fn [events] (reason ?IError) {
+			events.try_push(true)
+		}
+	)!
+	ch := chan Ack{cap: 1}
+	id := client.allocate_pending(ch)!
+	client.route_ack(Packet(PubAck{ packet_id: id }))
+	if _ := client.wait_ack(ch, .suback) {
+		assert false, 'accepted PUBACK as SUBACK'
+	}
+	client.handle_packet(Packet(Disconnect{}))!
+	assert !client.is_connected()
+	assert client.pending.len == 0
+	assert ch.len == 1
+	closed := <-ch
+	assert closed.closed
+	client.disconnect()!
+	assert events.len == 1
+}

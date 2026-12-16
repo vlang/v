@@ -497,3 +497,37 @@ fn test_broker_max_clients() ! {
 	assert dial_expect_error(port, 'second'), 'the broker accepted more than max_clients connections'
 	first.disconnect()!
 }
+
+// Register a session without a writer so queued publications remain observable.
+fn open_test_session(mut b Broker, id string) !&ClientSession {
+	conn := net.dial_tcp('127.0.0.1:${b.port()}')!
+	return b.open_session(new_conn_handle(conn), ConnectOptions{ client_id: id })
+}
+
+fn test_anonymous_session_avoids_existing_client_ids() ! {
+	mut b := new_broker(address: '127.0.0.1:0')!
+	defer { b.stop() }
+	first := open_test_session(mut b, 'v-broker-1')!
+	anonymous := open_test_session(mut b, '')!
+	assert anonymous.client_id != first.client_id
+	assert !first.closed
+	assert b.clients.len == 2
+}
+
+fn test_queued_delivery_ignores_replacement_session() ! {
+	mut b := new_broker(address: '127.0.0.1:0')!
+	defer { b.stop() }
+	first := open_test_session(mut b, 'subscriber')!
+	second := open_test_session(mut b, 'subscriber')!
+	assert first.closed
+	msg := Publish{ topic: 'test', payload: 'value'.bytes() }
+	// Simulate replacement between matching subscriptions and delivery.
+	for retain in [false, true] {
+		b.deliver_to(first.client_id, first.generation, msg, .at_least_once, retain)
+	}
+	assert second.outbox.len == 0
+	assert second.outgoing.len == 0
+	b.deliver_to(second.client_id, second.generation, msg, .at_least_once, false)
+	assert second.outbox.len == 1
+	assert second.outgoing.len == 1
+}

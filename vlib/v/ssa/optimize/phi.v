@@ -493,3 +493,60 @@ fn insert_before_terminator(mut m ssa.Module, blk_id int, new_values []int) {
 	blk.instrs = new_instrs
 	m.blocks[blk_id] = blk
 }
+
+// Thread short circuits through a join that only tests its incoming boolean.
+// A constant edge can go straight to the result. An unconditional edge can
+// test the incoming value at its definition, where flags may still be live.
+fn thread_boolean_join(mut m ssa.Module, block int) bool {
+	ids := m.blocks[block].instrs
+	if ids.len != 2 || m.values[ids[0]].kind != .instruction || m.values[ids[1]].kind != .instruction
+		|| m.values[ids[0]].uses.len != 1 || m.values[ids[0]].uses[0] != ids[1] {
+		return false
+	}
+	phi := m.instrs[m.values[ids[0]].index]
+	br := m.instrs[m.values[ids[1]].index]
+	if phi.op != .phi || br.op != .br || br.operands.len != 3 || br.operands[0] != ids[0]
+		|| phi.operands.len == 0
+		|| phi.operands.len != 2 * m.blocks[block].preds.len {
+		return false
+	}
+	// Changing incoming edges would also require updating successor phis.
+	for target in br.operands[1..] {
+		if target == block { return false }
+		for id in m.blocks[target].instrs {
+			if m.values[id].kind == .instruction && m.instrs[m.values[id].index].op == .phi {
+				return false
+			}
+		}
+	}
+	for i := 0; i < phi.operands.len; i += 2 {
+		pred := int(phi.operands[i + 1])
+		if pred == block || pred !in m.blocks[block].preds
+			|| m.values[phi.operands[i]].typ != phi.typ {
+			return false
+		}
+		end := m.blocks[pred].instrs.last()
+		term := m.instrs[m.values[end].index]
+		incoming := m.values[phi.operands[i]]
+		if term.op == .jmp && term.operands[0] == block { continue }
+		if term.op != .br || incoming.kind != .constant || incoming.name !in ['0', '1']
+			|| (term.operands[1] != block && term.operands[2] != block) {
+			return false
+		}
+	}
+	for i := 0; i < phi.operands.len; i += 2 {
+		value := phi.operands[i]
+		end := m.blocks[phi.operands[i + 1]].instrs.last()
+		term := m.instrs[m.values[end].index]
+		if term.op == .jmp {
+			m.rewrite_instruction(end, .br, [value, br.operands[1], br.operands[2]])
+		} else {
+			target := br.operands[if m.values[value].name == '1' { 1 } else { 2 }]
+			mut ops := term.operands.clone()
+			if ops[1] == block { ops[1] = target }
+			if ops[2] == block { ops[2] = target }
+			m.rewrite_instruction(end, .br, ops)
+		}
+	}
+	return true
+}

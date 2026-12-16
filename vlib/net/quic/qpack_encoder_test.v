@@ -1,5 +1,10 @@
 module quic
 
+fn (mut e QpackEncoder) encode_test_field(stream_id u64, line QpackFieldLine) !QpackEncodedFieldSection {
+	lines := [line]
+	return e.encode_field_section(stream_id, lines)
+}
+
 fn test_qpack_is_sensitive_matches_known_fields() {
 	assert qpack_is_sensitive('cookie')
 	assert qpack_is_sensitive('authorization')
@@ -16,13 +21,11 @@ fn test_encoder_never_index_line_matching_static_entry_uses_literal_with_name_re
 	// kept consistent across both compression schemes in this codebase.
 	mut e := new_qpack_encoder()
 	e.set_capacity(1000, 1000) or { panic('${err}') }
-	result := e.encode_field_section(0, [
-		QpackFieldLine{
-			name:        ':method'
-			value:       'GET'
-			never_index: true
-		},
-	]) or { panic('${err}') }
+	result := e.encode_test_field(0,
+		name:        ':method'
+		value:       'GET'
+		never_index: true
+	)!
 	mut expected := [u8(0x00), 0x00] // RIC=0, Base=0 -- no dynamic table reference at all
 	expected << encode_literal_with_name_ref(true, true, 15, 'GET') // static name index 15 = :method
 	assert result.field_section == expected
@@ -39,13 +42,11 @@ fn test_encoder_never_index_line_matching_static_entry_uses_literal_with_name_re
 fn test_encoder_never_index_line_is_not_inserted_into_dynamic_table() {
 	mut e := new_qpack_encoder()
 	e.set_capacity(1000, 1000) or { panic('${err}') }
-	result := e.encode_field_section(0, [
-		QpackFieldLine{
-			name:        'authorization'
-			value:       'Bearer secret-token'
-			never_index: true
-		},
-	]) or { panic('${err}') }
+	result := e.encode_test_field(0,
+		name:        'authorization'
+		value:       'Bearer secret-token'
+		never_index: true
+	)!
 	assert e.dynamic_table.insert_count() == 0
 	assert result.encoder_instructions.len == 0
 }
@@ -57,13 +58,11 @@ fn test_encoder_sensitive_field_never_inserted_even_without_caller_flag() {
 	// it inserted into the dynamic table.
 	mut e := new_qpack_encoder()
 	e.set_capacity(1000, 1000) or { panic('${err}') }
-	result := e.encode_field_section(0, [
-		QpackFieldLine{
-			name:  'cookie'
-			value: 'session=super-secret-value'
-			// never_index deliberately left false here.
-		},
-	]) or { panic('${err}') }
+	result := e.encode_test_field(0,
+		name:  'cookie'
+		value: 'session=super-secret-value'
+		// never_index deliberately left false here.
+	)!
 	assert e.dynamic_table.insert_count() == 0
 	assert result.encoder_instructions.len == 0
 
@@ -77,12 +76,10 @@ fn test_encoder_sensitive_field_never_inserted_even_without_caller_flag() {
 fn test_encoder_exact_static_match_never_touches_dynamic_table() {
 	mut e := new_qpack_encoder()
 	e.set_capacity(1000, 1000) or { panic('${err}') }
-	result := e.encode_field_section(0, [
-		QpackFieldLine{
-			name:  ':method'
-			value: 'GET'
-		},
-	]) or { panic('${err}') }
+	result := e.encode_test_field(0,
+		name:  ':method'
+		value: 'GET'
+	)!
 	assert e.dynamic_table.insert_count() == 0
 	assert result.field_section.len > 0
 	// Decode it back to confirm it round-trips through a fresh decoder.
@@ -95,12 +92,10 @@ fn test_encoder_exact_static_match_never_touches_dynamic_table() {
 fn test_encoder_zero_capacity_never_inserts_or_emits_instructions() {
 	mut e := new_qpack_encoder()
 	// peer_max_table_capacity defaults to 0 (never called set_capacity).
-	result := e.encode_field_section(0, [
-		QpackFieldLine{
-			name:  'x-custom'
-			value: 'value'
-		},
-	]) or { panic('${err}') }
+	result := e.encode_test_field(0,
+		name:  'x-custom'
+		value: 'value'
+	)!
 	assert e.dynamic_table.insert_count() == 0
 	assert result.encoder_instructions.len == 0
 }
@@ -130,13 +125,10 @@ fn test_encoder_full_round_trip_through_decoder_with_insertion() {
 	// "initial capacity is zero" applies independently on each side).
 	dec.apply_encoder_instruction(cap_instr) or { panic('${err}') }
 
-	lines := [
-		QpackFieldLine{
-			name:  'x-custom-header'
-			value: 'custom-value'
-		},
-	]
-	result := e.encode_field_section(5, lines) or { panic('${err}') }
+	result := e.encode_test_field(5,
+		name:  'x-custom-header'
+		value: 'custom-value'
+	)!
 	assert result.encoder_instructions.len > 0 // new name+value -> should insert
 
 	applied := dec.apply_encoder_instruction(result.encoder_instructions) or { panic('${err}') }
@@ -152,12 +144,10 @@ fn test_encoder_full_round_trip_through_decoder_with_insertion() {
 fn test_encoder_note_section_acknowledged_releases_references_and_advances_known_received_count() {
 	mut e := new_qpack_encoder()
 	e.set_capacity(1000, 1000) or { panic('${err}') }
-	result := e.encode_field_section(1, [
-		QpackFieldLine{
-			name:  'x-a'
-			value: '1'
-		},
-	]) or { panic('${err}') }
+	result := e.encode_test_field(1,
+		name:  'x-a'
+		value: '1'
+	)!
 	assert result.encoder_instructions.len > 0
 	assert e.unacked.len == 1
 	e.note_section_acknowledged(1) or { panic('${err}') }
@@ -177,12 +167,10 @@ fn test_encoder_note_section_acknowledged_errors_on_unknown_stream() {
 fn test_encoder_note_stream_cancelled_releases_without_advancing_known_received_count() {
 	mut e := new_qpack_encoder()
 	e.set_capacity(1000, 1000) or { panic('${err}') }
-	e.encode_field_section(2, [
-		QpackFieldLine{
-			name:  'x-b'
-			value: '2'
-		},
-	]) or { panic('${err}') }
+	e.encode_test_field(2,
+		name:  'x-b'
+		value: '2'
+	)!
 	before := e.known_received_count
 	e.note_stream_cancelled(2)
 	assert e.known_received_count == before
@@ -214,12 +202,10 @@ fn test_phase_r_dynamic_name_reference_without_insertion_tracks_required_insert_
 	mut dec := new_qpack_decoder(u64(entry_a_size))
 	dec.apply_encoder_instruction(cap_instr) or { panic('${err}') }
 
-	first := e.encode_field_section(1, [
-		QpackFieldLine{
-			name:  'x-custom'
-			value: 'original'
-		},
-	]) or { panic('${err}') }
+	first := e.encode_test_field(1,
+		name:  'x-custom'
+		value: 'original'
+	)!
 	assert first.encoder_instructions.len > 0 // confirms it actually got inserted
 
 	e.note_section_acknowledged(1) or { panic('${err}') }
@@ -231,12 +217,10 @@ fn test_phase_r_dynamic_name_reference_without_insertion_tracks_required_insert_
 	long_value := 'a-value-far-too-long-to-ever-fit-in-this-tiny-table'
 	assert qpack_entry_size('x-custom', long_value) > entry_a_size
 
-	second := e.encode_field_section(2, [
-		QpackFieldLine{
-			name:  'x-custom'
-			value: long_value
-		},
-	]) or { panic('${err}') }
+	second := e.encode_test_field(2,
+		name:  'x-custom'
+		value: long_value
+	)!
 
 	dec.apply_encoder_instruction(first.encoder_instructions) or { panic('${err}') }
 	result := dec.decode_field_section(2, second.field_section) or {
@@ -256,12 +240,10 @@ fn test_phase_r_set_capacity_rejects_reducing_below_a_referenced_entry() {
 	// before committing to it.
 	mut e := new_qpack_encoder()
 	e.set_capacity(100, 100) or { panic('${err}') }
-	e.encode_field_section(1, [
-		QpackFieldLine{
-			name:  'x'
-			value: '1'
-		},
-	]) or { panic('${err}') }
+	e.encode_test_field(1,
+		name:  'x'
+		value: '1'
+	)!
 	assert e.dynamic_table.insert_count() == 1
 
 	// abs 0 now has ref_count 1 (added by encode_field_section) and is
@@ -276,4 +258,165 @@ fn test_phase_r_set_capacity_rejects_reducing_below_a_referenced_entry() {
 	assert got.name == 'x'
 	assert got.value == '1'
 	assert e.dynamic_table.capacity() == 100 // the resize itself must not have taken effect
+}
+
+fn test_encode_decode_set_dynamic_table_capacity_roundtrip() {
+	capacities := [u64(0), 1, 63, 64, 220, 1_000_000]!
+	for cap in capacities {
+		buf := encode_qpack_set_dynamic_table_capacity(cap)
+		decoded := decode_qpack_encoder_instruction(buf) or { panic('cap=${cap}: ${err}') }
+		assert decoded.has_instruction
+		assert decoded.consumed == buf.len
+		match decoded.instr {
+			QpackSetDynamicTableCapacity {
+				assert decoded.instr.capacity == cap
+			}
+			else {
+				assert false, 'expected QpackSetDynamicTableCapacity'
+			}
+		}
+	}
+}
+
+fn test_encode_decode_insert_with_name_ref_static_roundtrip() {
+	buf := encode_qpack_insert_with_name_ref(true, 42, 'value here')
+	decoded := decode_qpack_encoder_instruction(buf) or { panic('${err}') }
+	assert decoded.has_instruction
+	assert decoded.consumed == buf.len
+	match decoded.instr {
+		QpackInsertWithNameRef {
+			assert decoded.instr.is_static
+			assert decoded.instr.name_index == 42
+			assert decoded.instr.value == 'value here'
+		}
+		else {
+			assert false, 'expected QpackInsertWithNameRef'
+		}
+	}
+}
+
+fn test_encode_decode_insert_with_name_ref_dynamic_roundtrip() {
+	buf := encode_qpack_insert_with_name_ref(false, 7, 'v')
+	decoded := decode_qpack_encoder_instruction(buf) or { panic('${err}') }
+	match decoded.instr {
+		QpackInsertWithNameRef {
+			assert !decoded.instr.is_static
+			assert decoded.instr.name_index == 7
+		}
+		else {
+			assert false, 'expected QpackInsertWithNameRef'
+		}
+	}
+}
+
+fn test_encode_decode_insert_with_literal_name_roundtrip() {
+	buf := encode_qpack_insert_with_literal_name('x-custom-header', 'a value')
+	decoded := decode_qpack_encoder_instruction(buf) or { panic('${err}') }
+	assert decoded.has_instruction
+	assert decoded.consumed == buf.len
+	match decoded.instr {
+		QpackInsertWithLiteralName {
+			assert decoded.instr.name == 'x-custom-header'
+			assert decoded.instr.value == 'a value'
+		}
+		else {
+			assert false, 'expected QpackInsertWithLiteralName'
+		}
+	}
+}
+
+fn test_encode_decode_duplicate_roundtrip() {
+	buf := encode_qpack_duplicate(9)
+	decoded := decode_qpack_encoder_instruction(buf) or { panic('${err}') }
+	assert decoded.has_instruction
+	assert decoded.consumed == buf.len
+	match decoded.instr {
+		QpackDuplicate {
+			assert decoded.instr.rel_index == 9
+		}
+		else {
+			assert false, 'expected QpackDuplicate'
+		}
+	}
+}
+
+fn test_decode_qpack_encoder_instruction_returns_not_complete_on_empty_buffer() {
+	decoded := decode_qpack_encoder_instruction([]u8{}) or { panic('${err}') }
+	assert !decoded.has_instruction
+}
+
+fn test_decode_qpack_encoder_instruction_returns_not_complete_on_partial_instruction() {
+	full := encode_qpack_insert_with_literal_name('name', 'value')
+	for n in 1 .. full.len {
+		decoded := decode_qpack_encoder_instruction(full[..n]) or {
+			panic('unexpected error with only ${n}/${full.len} bytes buffered: ${err}')
+		}
+		assert !decoded.has_instruction, 'expected not-yet-complete with only ${n}/${full.len} bytes buffered'
+	}
+	decoded := decode_qpack_encoder_instruction(full) or {
+		panic('expected success with full buffer')
+	}
+	assert decoded.has_instruction
+	assert decoded.consumed == full.len
+}
+
+fn test_four_instruction_bit_patterns_are_mutually_exclusive() {
+	// Sanity check the leading-bit-pattern dispatch doesn't misclassify.
+	set_cap := encode_qpack_set_dynamic_table_capacity(5)
+	insert_ref := encode_qpack_insert_with_name_ref(true, 5, 'v')
+	insert_lit := encode_qpack_insert_with_literal_name('n', 'v')
+	dup := encode_qpack_duplicate(5)
+
+	d1 := decode_qpack_encoder_instruction(set_cap) or { panic('${err}') }
+	d2 := decode_qpack_encoder_instruction(insert_ref) or { panic('${err}') }
+	d3 := decode_qpack_encoder_instruction(insert_lit) or { panic('${err}') }
+	d4 := decode_qpack_encoder_instruction(dup) or { panic('${err}') }
+
+	assert d1.instr is QpackSetDynamicTableCapacity
+	assert d2.instr is QpackInsertWithNameRef
+	assert d3.instr is QpackInsertWithLiteralName
+	assert d4.instr is QpackDuplicate
+}
+
+fn test_phase_r_malformed_huffman_value_is_not_silently_treated_as_incomplete() {
+	// Insert With Literal Name: pattern '01' + H=0 + NameLen(5+)=4, name="test",
+	// then H=1 + Len(7+)=4 + 4 bytes of Huffman data invalid for ANY valid
+	// symbol boundary within 30 bits.
+	buf := [u8(0x44), `t`, `e`, `s`, `t`, 0x84, 0xFF, 0xFF, 0xFF, 0xFF]
+
+	// First confirm the underlying primitive genuinely treats this as
+	// malformed (a real decode failure), not merely short -- i.e. this is
+	// not a false-alarm truncation case.
+	mut primitive_errored := false
+	mut primitive_msg := ''
+	if _, _, _ := decode_prefixed_string(buf[5..], 7) {
+	} else {
+		primitive_errored = true
+		primitive_msg = err.msg()
+	}
+	assert primitive_errored, 'expected decode_prefixed_string to reject invalid Huffman data'
+	assert primitive_msg.contains('huffman'), 'expected a Huffman-specific error, got: ${primitive_msg}'
+
+	// decode_qpack_encoder_instruction must now propagate this as a real
+	// error, carrying it up to QPACK_ENCODER_STREAM_ERROR at the
+	// apply_encoder_instruction layer -- NOT report "not yet complete".
+	if _ := decode_qpack_encoder_instruction(buf) {
+		assert false, 'expected a propagated error for malformed Huffman data, not success'
+	} else {
+		assert err.msg().contains('huffman'), 'expected the Huffman error to propagate through, got: ${err.msg()}'
+	}
+}
+
+fn test_decode_qpack_encoder_instruction_propagates_oversized_integer_error() {
+	// Set Dynamic Table Capacity: pattern '001', 5-bit prefix forcing
+	// continuation, with enough continuation bytes to exceed
+	// qpack_max_prefixed_int -- genuinely malformed, not truncated.
+	mut buf := []u8{len: 12, init: 0xff} // ten continuation bytes between prefix and terminator
+	buf[0] = 0x3f
+	buf[11] = 0x7f
+	if _ := decode_qpack_encoder_instruction(buf) {
+		assert false, 'expected a propagated error for an over-limit integer'
+	} else {
+		assert err.msg().contains('exceeds implementation limit')
+	}
 }

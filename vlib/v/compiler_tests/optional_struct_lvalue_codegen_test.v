@@ -173,7 +173,7 @@ fn main() {
 		panic(err)
 	}
 
-	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
+	compile := os.exec([@VEXE, '-ownership', '-b', 'c', '-o', bin, src])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 

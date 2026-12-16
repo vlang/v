@@ -62,7 +62,48 @@ stored message for inspection.
 Each connection has one reader thread and one writer thread that drains an
 outbox channel, so only one thread writes to a socket. Sessions live in
 memory for the lifetime of a connection: a reconnecting client starts with an
-empty subscription set.
+empty subscription set. Pending deliveries for a previous session stay with
+that session. The broker assigns an unused client id to anonymous connections.
+
+## Home Assistant discovery
+
+`DiscoveryConfig` describes one Home Assistant entity. `publish_discovery`
+sends its JSON payload retained at QoS 1 to
+`homeassistant/<component>/[<node_id>/]<object_id>/config`, so Home Assistant
+creates or updates the entity as soon as it subscribes. Use a nonempty object ID.
+Neither ID may contain a slash, a wildcard or a NUL byte. The method `remove_discovery`
+sends an empty retained payload to delete it again.
+
+```v ignore
+import net.mqtt
+
+mut client := mqtt.dial_tcp('broker.local:1883', mqtt.ClientOptions{
+	connect: mqtt.ConnectOptions{
+		client_id: 'living-room'
+	}
+})!
+config := mqtt.DiscoveryConfig{
+	component:  .sensor
+	object_id:  'temperature'
+	name:       'Living room temperature'
+	unique_id:  'living_room_temperature'
+	state_topic: 'home/living_room/temperature/state'
+	device_class: 'temperature'
+	unit_of_measurement: '°C'
+	device:     mqtt.DeviceInfo{
+		identifiers: ['living-room-sensor']
+		name:        'Living room sensor'
+		manufacturer: 'Acme'
+	}
+}
+client.publish_discovery(config)!
+client.publish_state(config, '21.5')!
+client.remove_discovery(config)!
+```
+
+Empty fields are left out of the payload, `extra` merges additional keys, and
+`publish_state`/`publish_command` write to the configured state and command
+topics.
 
 ## Codec
 
@@ -84,8 +125,10 @@ decoded := mqtt.decode_with_version(bytes, .v3_1_1)!
 
 The client handles CONNECT, PUBLISH (QoS 0, 1 and 2 in both directions),
 SUBSCRIBE, UNSUBSCRIBE, PINGREQ/PINGRESP and DISCONNECT, with MQTT 5 properties
-preserved by the codec. It does not reconnect automatically, and neither the
-client nor the broker implements topic alias negotiation or shared
-subscriptions. The broker does not persist sessions across reconnects, does
+preserved by the codec. Binary properties can contain arbitrary bytes. MQTT 5 subscription
+options require version 5. Acknowledgements must match the packet identifier and type.
+The client releases pending operations on disconnect. It does not reconnect automatically.
+Neither the client nor the broker implements topic alias negotiation or shared subscriptions.
+The broker does not persist sessions across reconnects, does
 not forward MQTT 5 properties, and publishes wills immediately (will delay is
 not honoured).
