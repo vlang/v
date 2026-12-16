@@ -4506,6 +4506,7 @@ fn (mut b Builder) register_array_runtime_stubs() {
 	p2 << ptr_array
 	p2 << ptr_i8
 	if array_push_id := b.register_runtime_function('array_push', b.void_type, p2) {
+		b.m.array_push_id = array_push_id
 		b.generate_array_push_body(array_push_id)
 	}
 
