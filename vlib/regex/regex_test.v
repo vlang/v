@@ -1100,8 +1100,10 @@ fn test_negated_char_class_matches_a_newline() {
 	assert nn_start == 0 && nn_end == 5
 }
 
+const unsupported_escape_patterns = [r'\n', r'\t', r'\r', r'\v', r'\f', r'\0']!
+
 fn test_newline_and_tab_escapes_are_not_supported() {
-	for pattern in [r'\n', r'\t', r'\r', r'\v', r'\f', r'\0'] {
+	for pattern in unsupported_escape_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.err_syntax_error, 'pattern "${pattern}" gave ${re_err}'
 	}
@@ -1150,20 +1152,26 @@ fn test_hex_escapes_are_not_parsed_inside_a_char_class() {
 	assert hex_range.matches_string('ABCD')
 }
 
+const unterminated_class_patterns = [r'[]', r'[]]', r'[^]', r'[a', r'[abc', r'[\d']!
+
 fn test_unterminated_char_class_is_a_syntax_error() {
-	for pattern in [r'[]', r'[]]', r'[^]', r'[a', r'[abc', r'[\d'] {
+	for pattern in unterminated_class_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.err_syntax_error, 'pattern "${pattern}" gave ${re_err}'
 	}
 }
 
+const literal_hyphen_patterns = ['^[a-z-]+$', '^[a-z0-9-]+$', '^[a-z0-9_-]+$', '^[-a-z]+$', r'^[a-z\-]+$']!
+const literal_hyphen_matches = ['-', 'a-c', 'abc', '---']!
+const literal_hyphen_misses = ['', 'A', 'a+c']!
+
 fn test_char_class_literal_hyphens() {
-	for pattern in ['^[a-z-]+$', '^[a-z0-9-]+$', '^[a-z0-9_-]+$', '^[-a-z]+$', r'^[a-z\-]+$']! {
+	for pattern in literal_hyphen_patterns {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
-		for text in ['-', 'a-c', 'abc', '---']! {
+		for text in literal_hyphen_matches {
 			assert re.matches_string(text), '${pattern}: ${text}'
 		}
-		for text in ['', 'A', 'a+c']! {
+		for text in literal_hyphen_misses {
 			assert !re.matches_string(text), '${pattern}: ${text}'
 		}
 	}
@@ -1202,16 +1210,20 @@ fn test_char_class_minus_after_range() {
 	}
 }
 
+const mixed_case_range_matches = ['AZ', 'az', 'a-Z', '-']!
+const negated_range_matches = ['A', '_', '!']!
+const negated_range_misses = ['a', 'z', '-', '0', '9', 'A-a']!
+
 fn test_char_class_minus_after_range_with_uppercase_and_negation() {
 	positive := regex.regex_opt('^[a-z-A-Z]+$') or { panic(err) }
-	for text in ['AZ', 'az', 'a-Z', '-']! {
+	for text in mixed_case_range_matches {
 		assert positive.matches_string(text)
 	}
 	negative := regex.regex_opt('^[^a-z-0-9]+$') or { panic(err) }
-	for text in ['A', '_', '!']! {
+	for text in negated_range_matches {
 		assert negative.matches_string(text)
 	}
-	for text in ['a', 'z', '-', '0', '9', 'A-a']! {
+	for text in negated_range_misses {
 		assert !negative.matches_string(text)
 	}
 }
@@ -1227,12 +1239,15 @@ fn test_char_class_minus_after_range_preserves_escapes_and_class_boundaries() {
 	assert !separate.matches_string('a')
 }
 
+const unicode_range_matches = ['αβγ', 'α-12', '-']!
+const unicode_range_misses = ['δ', 'A', '_']!
+
 fn test_char_class_minus_after_unicode_range() {
 	re := regex.regex_opt('^[α-γ-0-9]+$') or { panic(err) }
-	for text in ['αβγ', 'α-12', '-']! {
+	for text in unicode_range_matches {
 		assert re.matches_string(text)
 	}
-	for text in ['δ', 'A', '_']! {
+	for text in unicode_range_misses {
 		assert !re.matches_string(text)
 	}
 }
