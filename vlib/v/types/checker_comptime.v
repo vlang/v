@@ -3154,7 +3154,8 @@ fn (mut tc TypeChecker) check_map_literal_element_types(id flat.NodeId, node fla
 			expected_value = declared_map.value_type
 		}
 	} else if expected := tc.expected_context_for_expr(id) {
-		if expected_map := map_type_from_receiver(expected) {
+		context_type := contextual_payload_type(expected) or { expected }
+		if expected_map := map_type_from_receiver(context_type) {
 			expected_key = expected_map.key_type
 			expected_value = expected_map.value_type
 		}
