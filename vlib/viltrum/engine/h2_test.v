@@ -212,19 +212,29 @@ fn append_frame(mut out []u8, typ u8, flags u8, stream u32, payload []u8) {
 }
 
 fn settings(params [][]u32) []u8 {
-	mut p := []u8{cap: 6 * params.len}
+	mut out := []u8{cap: http2.frame_header_len + 6 * params.len}
+	append_settings(mut out, params)
+	return out
+}
+
+fn append_settings(mut out []u8, params [][]u32) {
+	http2.write_frame_header(mut out, 6 * params.len, http2.frame_settings, 0, 0)
 	for kv in params {
-		p << u8(kv[0] >> 8)
-		p << u8(kv[0])
-		http2.put_u32(mut p, kv[1])
+		out << u8(kv[0] >> 8)
+		out << u8(kv[0])
+		http2.put_u32(mut out, kv[1])
 	}
-	return frame(http2.frame_settings, 0, 0, p)
 }
 
 fn window_update(stream u32, n u32) []u8 {
-	mut p := []u8{}
-	http2.put_u32(mut p, n)
-	return frame(http2.frame_window_update, 0, stream, p)
+	mut out := []u8{cap: http2.frame_header_len + 4}
+	append_window_update(mut out, stream, n)
+	return out
+}
+
+fn append_window_update(mut out []u8, stream u32, n u32) {
+	http2.write_frame_header(mut out, 4, http2.frame_window_update, 0, stream)
+	http2.put_u32(mut out, n)
 }
 
 // block encodes fields given as 'name: value' strings.
@@ -261,7 +271,7 @@ fn open(mut w Worker, params [][]u32) &Conn {
 	mut c := new_conn()
 	c.h2_ok = true
 	mut b := http2.preface.bytes()
-	b << settings(params)
+	append_settings(mut b, params)
 	feed(mut w, mut c, b)
 	out := take(mut w, mut c)
 	fs := parse(out)
@@ -576,8 +586,8 @@ fn test_parallel_uploads_finish() {
 	c.h2_ok = true
 	mut b := http2.preface.bytes()
 	// the echoes come back whole: our windows for them are wide open
-	b << settings([[u32(http2.settings_initial_window_size), u32(http2.max_window)]])
-	b << window_update(0, u32(http2.max_window - http2.default_window))
+	append_settings(mut b, [[u32(http2.settings_initial_window_size), u32(http2.max_window)]])
+	append_window_update(mut b, 0, u32(http2.max_window - http2.default_window))
 	feed(mut w, mut c, b)
 	mut u := Uploader{}
 	u.apply(parse(take(mut w, mut c)))
@@ -676,7 +686,7 @@ fn test_window_given_during_the_body_reaches_the_response() {
 		':path: /echo',
 		':authority: x',
 	]))
-	b << window_update(1, 100000)
+	append_window_update(mut b, 1, 100000)
 	b.ensure_cap(b.len + 3 * http2.frame_header_len + body.len)
 	append_frame(mut b, http2.frame_data, 0, 1, body[..16000])
 	append_frame(mut b, http2.frame_data, 0, 1, body[16000..32000])
@@ -974,7 +984,7 @@ fn test_continuation() {
 	mut b2 := frame(http2.frame_headers, http2.flag_end_stream, 3, cl.block([
 		':method: GET',
 	]))
-	b2 << settings([])
+	append_settings(mut b2, [])
 	feed(mut w, mut c, b2)
 	assert goaway_code(parse(take(mut w, mut c))) == http2.err_protocol && c.close_after
 }
@@ -1173,7 +1183,7 @@ fn test_deferred_follows_window() {
 	feed(mut w, mut c, cl.get(1, '/defer'))
 	take(mut w, mut c)
 	mut b := settings([[u32(http2.settings_initial_window_size), 1]])
-	b << window_update(1, 2)
+	append_window_update(mut b, 1, 2)
 	feed(mut w, mut c, b)
 	take(mut w, mut c)
 	fire(mut w, mut c)
@@ -1236,12 +1246,12 @@ fn test_reset_streams_keep_counting_until_due() {
 // requests is n copies of frames on streams from id on, two apart: the client's
 // block is the same bytes once its encoder has indexed the fields.
 fn requests(mut cl Client, path string, id u32, n int, window bool) [][]u8 {
-	mut out := [][]u8{}
+	mut out := [][]u8{cap: n}
 	for k in 0 .. n {
 		sid := id + u32(2 * k)
 		mut b := cl.get(sid, path)
 		if window {
-			b << window_update(sid, 0x7fff0000)
+			append_window_update(mut b, sid, 0x7fff0000)
 		}
 		out << b
 	}
@@ -1568,8 +1578,8 @@ fn test_h2_slow_stream_is_reset() {
 	mut b := cl.get(1, '/sub')
 	cl.append_get(mut b, 3, '/sub')
 	cl.append_get(mut b, 5, '/sub')
-	b << window_update(1, 1 << 20)
-	b << window_update(5, 1 << 20)
+	append_window_update(mut b, 1, 1 << 20)
+	append_window_update(mut b, 5, 1 << 20)
 	feed(mut w, mut c, b)
 	flow(mut w, mut c)
 	mut conns := [c]
@@ -1616,8 +1626,8 @@ fn test_h2_stream_allocates_nothing() {
 	c.fd = 0
 	mut cl := Client{}
 	mut b := cl.get(1, '/sub')
-	b << window_update(0, 0x7fff0000)
-	b << window_update(1, 0x7fff0000)
+	append_window_update(mut b, 0, 0x7fff0000)
+	append_window_update(mut b, 1, 0x7fff0000)
 	feed(mut w, mut c, b)
 	flow(mut w, mut c)
 	mut conns := [c]
