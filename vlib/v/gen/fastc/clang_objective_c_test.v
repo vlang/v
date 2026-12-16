@@ -30,7 +30,7 @@ fn main() {
 	os.write_file(os.join_path(root, 'v.mod'), "Module {\n\tname: 'objc'\n}\n") or { panic(err) }
 	program := os.join_path(root, 'program')
 	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-cc', 'clang', '-nocache',
-		'-gc', 'none', '-o', program, root], os.real_path(os.join_path(@DIR, '../../../..')), {
+		'-show-timings', '-gc', 'none', '-o', program, root], os.real_path(os.join_path(@DIR, '../../../..')), {
 		'VEXE':                          @VEXE
 		'VFLAGS':                        ''
 		'VOSARGS':                       ''
@@ -38,6 +38,7 @@ fn main() {
 		'V_C_ERROR_BUG_REPORT_DISABLED': '1'
 	})
 	assert build.exit_code == 0, build.output
+	assert build.output.split_into_lines().any(it.trim_space().starts_with('clang ')), build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '42', run.output

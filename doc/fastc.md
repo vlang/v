@@ -3,6 +3,7 @@
 Select FastC with `v -b fastc run program.v`. It reads scanner tokens and emits C directly,
 without the regular parser, checker, or AST pipeline, then compiles with bundled TinyCC.
 Select `-cc clang` to compile the emitted C with Clang, including Objective-C interop on macOS.
+With `-show-timings`, the native compile and link stage is labeled `clang` or `tcc`.
 Ordinary default builds and explicit `-cc tcc` builds compile generated V code and link with
 TinyCC. FastC reports TinyCC compilation failures directly.
 TinyCC compiles the program as parallel units. Conditional blocks that hold only preprocessor

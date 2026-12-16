@@ -14310,7 +14310,8 @@ pub fn run(args []string) {
 					exit(1)
 				}
 			}
-			fastc_result := if c_compiler_explicit && effective_c_compiler == 'clang' {
+			use_clang := c_compiler_explicit && effective_c_compiler == 'clang'
+			fastc_result := if use_clang {
 				compile_v3_fastc_clang_source(fastc_pieces, fastc_generation.units, fastc_bin_file, prefs, environment_c_flags, fastc_generation.c_flags, user_c_flags, link_ld_flags, fastc_sdk_root, c_compiler, is_debug, fastc_generation.uses_threads, c_opt_level)
 			} else {
 				compile_v3_fastc_tcc_generation(&fastc_generation, fastc_bin_file, prefs, environment_c_flags, user_c_flags, link_ld_flags, fastc_sdk_root, is_debug, prefs.building_v && !is_debug && !no_cache && !fastc_bench, !no_cache && !fastc_bench, keep_c, parallel_cc, native_compiler_version, mut prestarted_fastc_units)
@@ -14336,7 +14337,7 @@ pub fn run(args []string) {
 				}
 			}
 			if show_c_output && fastc_result.output.len > 0 {
-				header := '======== Output of ${if c_compiler_explicit && effective_c_compiler == 'clang' {
+				header := '======== Output of ${if use_clang {
 					'Clang'
 				} else {
 					'TinyCC'
@@ -14370,9 +14371,9 @@ pub fn run(args []string) {
 				total_us := driver_sw.elapsed().microseconds()
 				total_lines := source_file_line_count(fastc_generation.source_paths, map[int]&compiler_token.File{})
 				mloc_per_s := f64(total_lines) / f64(total_us)
-				eprintln('fastc-bench-total: files=${fastc_generation.source_paths.len} lines=${total_lines} total=${f64(total_us) / 1000.0:.2f}ms throughput=${mloc_per_s:.3f} MLOC/s (includes TinyCC)')
+				eprintln('fastc-bench-total: files=${fastc_generation.source_paths.len} lines=${total_lines} total=${f64(total_us) / 1000.0:.2f}ms throughput=${mloc_per_s:.3f} MLOC/s (includes ${if use_clang { 'Clang' } else { 'TinyCC' }})')
 			}
-			b.step('tcc')
+			b.step(if use_clang { 'clang' } else { 'tcc' })
 			b.metric('generated C size', fastc_generation.c_size(), 'bytes')
 			if retain_backend_c {
 				fastc.write_c_pieces(output_file, fastc_generation.c_pieces) or {
