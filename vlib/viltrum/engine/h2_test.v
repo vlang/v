@@ -195,8 +195,9 @@ struct Frame {
 // Client is the test's side of a connection: its encoder and decoder.
 struct Client {
 mut:
-	enc &http2.Encoder = http2.new_encoder(http2.default_table_size)
-	dec &http2.Decoder = http2.new_decoder(http2.default_table_size)
+	enc         &http2.Encoder = http2.new_encoder(http2.default_table_size)
+	dec         &http2.Decoder = http2.new_decoder(http2.default_table_size)
+	get_headers []u8
 }
 
 fn frame(typ u8, flags u8, stream u32, payload []u8) []u8 {
@@ -238,12 +239,20 @@ fn (mut cl Client) block(fields []string) []u8 {
 }
 
 fn (mut cl Client) get(stream u32, path string) []u8 {
-	return frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, stream, cl.block([
-		':method: GET',
-		':scheme: http',
-		':path: ${path}',
-		':authority: x',
-	]))
+	mut out := []u8{}
+	cl.append_get(mut out, stream, path)
+	return out
+}
+
+fn (mut cl Client) append_get(mut out []u8, stream u32, path string) {
+	cl.get_headers.clear()
+	cl.enc.begin(mut cl.get_headers)
+	cl.enc.field(mut cl.get_headers, ':method', 'GET', .incremental)
+	cl.enc.field(mut cl.get_headers, ':scheme', 'http', .incremental)
+	cl.enc.field(mut cl.get_headers, ':path', path, .incremental)
+	cl.enc.field(mut cl.get_headers, ':authority', 'x', .incremental)
+	out.ensure_cap(out.len + http2.frame_header_len + cl.get_headers.len)
+	append_frame(mut out, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, stream, cl.get_headers)
 }
 
 // open is a fresh h2 connection: its preface and SETTINGS already read, our
@@ -448,7 +457,7 @@ fn test_many_streams_in_one_read() {
 	mut cl := Client{}
 	mut b := []u8{}
 	for i in 0 .. 100 {
-		b << cl.get(u32(2 * i + 1), '/baseline2?a=${i}&b=1')
+		cl.append_get(mut b, u32(2 * i + 1), '/baseline2?a=${i}&b=1')
 	}
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
@@ -687,7 +696,7 @@ fn test_held_output_is_bounded() {
 	mut cl := Client{}
 	mut b := []u8{}
 	for i in 0 .. 4 {
-		b << cl.get(u32(2 * i + 1), '/big')
+		cl.append_get(mut b, u32(2 * i + 1), '/big')
 	}
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
@@ -804,7 +813,7 @@ fn test_frames_after_our_reset_are_ignored() {
 	append_frame(mut b2, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
 		'x-trailer: t',
 	]))
-	b2 << cl.get(3, '/baseline2?a=1&b=2')
+	cl.append_get(mut b2, 3, '/baseline2?a=1&b=2')
 	feed(mut w, mut c, b2)
 	fs := parse(take(mut w, mut c))
 	assert goaway_code(fs) == -1 && !c.close_after
@@ -818,8 +827,8 @@ fn test_unsendable_status() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	mut b := cl.get(1, '/status/103')
-	b << cl.get(3, '/status/1000')
-	b << cl.get(5, '/status/204')
+	cl.append_get(mut b, 3, '/status/1000')
+	cl.append_get(mut b, 5, '/status/204')
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].reset == http2.err_internal && r[3].reset == http2.err_internal
@@ -1137,9 +1146,9 @@ fn test_deferred_and_404() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	mut b := cl.get(1, '/defer')
-	b << cl.get(3, '/nope')
-	b << cl.get(5, '/defer?n=2')
-	b << cl.get(7, '/baseline2?a=1&b=2')
+	cl.append_get(mut b, 3, '/nope')
+	cl.append_get(mut b, 5, '/defer?n=2')
+	cl.append_get(mut b, 7, '/baseline2?a=1&b=2')
 	t0 := time.sys_mono_now()
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
@@ -1204,7 +1213,7 @@ fn test_reset_streams_keep_counting_until_due() {
 	// 150 cancels and refusals in all: under h2_cancels, so the connection stays
 	for k in 0 .. 150 {
 		id := u32(2 * k + 1)
-		b << cl.get(id, '/defer')
+		cl.append_get(mut b, id, '/defer')
 		append_frame(mut b, http2.frame_rst_stream, 0, id, cancel_payload)
 	}
 	feed(mut w, mut c, b)
@@ -1419,9 +1428,9 @@ fn test_h2_streams_share_the_connection() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	mut b := cl.get(1, '/sse?n=1')
-	b << cl.get(3, '/sub')
-	b << cl.get(5, '/baseline2?a=1&b=2')
-	b << cl.get(7, '/sse?n=2')
+	cl.append_get(mut b, 3, '/sub')
+	cl.append_get(mut b, 5, '/baseline2?a=1&b=2')
+	cl.append_get(mut b, 7, '/sse?n=2')
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(flow(mut w, mut c)))
 	assert r[5].body == '3'.bytes() && r[5].ended
@@ -1492,7 +1501,7 @@ fn test_h2_stream_reset_by_the_client() {
 	mut cl := Client{}
 	closed := h2_counts.closed
 	mut b := cl.get(1, '/sub')
-	b << cl.get(3, '/sse')
+	cl.append_get(mut b, 3, '/sse')
 	feed(mut w, mut c, b)
 	flow(mut w, mut c)
 	assert c.h2.streaming == 2 && 'news' in w.topics
@@ -1513,8 +1522,8 @@ fn test_h2_send_and_publish_reach_streams() {
 	c.fd = 3
 	mut cl := Client{}
 	mut b := cl.get(1, '/sub')
-	b << cl.get(3, '/sub')
-	b << cl.get(5, '/gen')
+	cl.append_get(mut b, 3, '/sub')
+	cl.append_get(mut b, 5, '/gen')
 	feed(mut w, mut c, b)
 	flow(mut w, mut c)
 	mut conns := [unsafe { &Conn(nil) }, unsafe { nil }, unsafe { nil }, c]
@@ -1557,8 +1566,8 @@ fn test_h2_slow_stream_is_reset() {
 	mut cl := Client{}
 	closed := h2_counts.closed
 	mut b := cl.get(1, '/sub')
-	b << cl.get(3, '/sub')
-	b << cl.get(5, '/sub')
+	cl.append_get(mut b, 3, '/sub')
+	cl.append_get(mut b, 5, '/sub')
 	b << window_update(1, 1 << 20)
 	b << window_update(5, 1 << 20)
 	feed(mut w, mut c, b)
