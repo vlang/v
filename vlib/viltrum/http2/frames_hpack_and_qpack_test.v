@@ -8,13 +8,7 @@ fn qfields(src []u8) ([]string, int) {
 	mut out := []u8{}
 	mut fs := Fields{}
 	r := qpack_decode(src, mut out, mut fs, 1 << 20)
-	mut got := []string{}
-	for k in 0 .. fs.n {
-		f := fs.f[k]
-		got << out[f.name_off..f.name_off + f.name_len].bytestr() + ': ' +
-			out[f.value_off..f.value_off + f.value_len].bytestr()
-	}
-	return got, r
+	return list(out, fs), r
 }
 
 fn test_qpack_rfc9204_b1() {
@@ -108,13 +102,22 @@ struct RfcVector {
 	size   int
 }
 
+// field_text borrows a bounds-checked slice until list formats the field.
+fn field_text(b []u8) string {
+	if b.len == 0 {
+		return ''
+	}
+	// The decoder buffer stays alive and unchanged during interpolation.
+	return unsafe { tos(b.data, b.len) }
+}
+
 // list renders a decoded block as 'name: value' strings.
 fn list(out []u8, fs Fields) []string {
-	mut r := []string{}
+	mut r := []string{cap: fs.n}
 	for k in 0 .. fs.n {
 		f := fs.f[k]
-		name := out[f.name_off..f.name_off + f.name_len].bytestr()
-		value := out[f.value_off..f.value_off + f.value_len].bytestr()
+		name := field_text(out[f.name_off..f.name_off + f.name_len])
+		value := field_text(out[f.value_off..f.value_off + f.value_len])
 		r << '${name}: ${value}'
 	}
 	return r
