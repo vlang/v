@@ -19,11 +19,11 @@ fn noise_head(r int) []u8 {
 		if rand.intn(8) or { 0 } == 0 {
 			b << u8(rand.intn(256) or { 0 })
 		} else {
-			b << pieces[rand.intn(pieces.len) or { 0 }].bytes()
+			append_str(mut b, pieces[rand.intn(pieces.len) or { 0 }])
 		}
 	}
 	if r % 2 == 0 {
-		b << '\r\n\r\n'.bytes()
+		append_str(mut b, '\r\n\r\n')
 	}
 	return b
 }
@@ -91,11 +91,16 @@ fn test_fast_writer_matches_the_slow_one() {
 	types := ['', 'text/plain', 'bad\r\ntype']
 	mut fast := Ctx.new()
 	mut slow := Ctx.new()
+	fast.out = []u8{cap: 4096}
+	slow.out = []u8{cap: 4096}
+	writers := [&fast, &slow]
+	bodies := []string{len: 300, init: 'b'.repeat(index)}
+	header_names := ['X-K0', 'X-K1', 'X-K2']
 	for r in 0 .. 20_000 {
 		status := statuses[r % statuses.len]
-		for x in [&fast, &slow] {
+		for x in writers {
 			mut c := unsafe { x }
-			c.out = []u8{cap: 4096}
+			c.out.clear()
 			c.send_date = r % 3 != 0
 			c.server = if r % 5 == 0 { 'viltrum' } else { '' }
 			c.close_after = r % 7 == 0
@@ -103,11 +108,11 @@ fn test_fast_writer_matches_the_slow_one() {
 			c.head.method = if r % 13 == 0 { Method.head } else { Method.get }
 			c.nextra = 0
 			for k in 0 .. r % 4 {
-				c.extra[k] = HeaderPair{'X-K${k}', 'v${r}'}
+				c.extra[k] = HeaderPair{header_names[k], 'v${r}'}
 				c.nextra++
 			}
 		}
-		body := 'b'.repeat(r % 300)
+		body := bodies[r % bodies.len]
 		ct := types[r % types.len]
 		ce := if r % 6 == 0 { 'gzip' } else { '' }
 		assert fast.write_response_fast(status, ct, ce, body.str, body.len) == (status >= 100
@@ -265,18 +270,18 @@ fn test_request_line_and_line_end_match_the_byte_scans() {
 		mut b := []u8{}
 		// a usual line most of the time, then noise; lengths cross the 8-byte steps
 		if r % 3 == 0 {
-			b << 'GET /p${r % 97}?a=${r} HTTP/1.1'.bytes()
+			append_str(mut b, 'GET /p${r % 97}?a=${r} HTTP/1.1')
 		}
 		n := rand.intn(12) or { 0 }
 		for _ in 0 .. n {
 			if rand.intn(10) or { 0 } == 0 {
 				b << u8(rand.intn(256) or { 0 })
 			} else {
-				b << line_pieces[rand.intn(line_pieces.len) or { 0 }].bytes()
+				append_str(mut b, line_pieces[rand.intn(line_pieces.len) or { 0 }])
 			}
 		}
 		if r % 2 == 0 {
-			b << '\r\nHost: x\r\n\r\n'.bytes()
+			append_str(mut b, '\r\nHost: x\r\n\r\n')
 		}
 		mut h1 := Head{}
 		mut h2 := Head{}
@@ -295,10 +300,11 @@ fn test_request_line_and_line_end_match_the_byte_scans() {
 }
 
 fn test_valid_value_matches_the_byte_scan() {
+	special := [u8(`\r`), `\n`, 0, 0x7f, 0xff, `\t`]
 	for r in 0 .. 100_000 {
 		mut b := []u8{len: rand.intn(40) or { 0 }, init: u8(32 + rand.intn(95) or { 0 })}
 		if b.len > 0 && r % 2 == 0 {
-			b[rand.intn(b.len) or { 0 }] = [u8(`\r`), `\n`, 0, 0x7f, 0xff, `\t`][r % 6]
+			b[rand.intn(b.len) or { 0 }] = special[r % special.len]
 		}
 		s := b.bytestr()
 		ref := !b.any(it == `\r` || it == `\n` || it == 0)
