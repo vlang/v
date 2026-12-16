@@ -770,7 +770,7 @@ fn test_stream_limits_block_opening_and_queued_writes() {
 	// first stream. Only data beyond its reset final size is rejected.
 	assert c.conn_send_window.available() == 0
 	assert c.conn_recv_window.received == 0
-	extra := encode_stream_frame(1, 8, 'x'.bytes(), false, true)!
+	extra := encode_stream_frame(1, 8, conn_bytes('x'), false, true)!
 	check_reset_final_size_conflict(mut c, 1, extra, cleared + 1)!
 }
 
@@ -1237,7 +1237,7 @@ fn test_peer_ack_delay_exponent_and_idle_timeout() {
 	// a missing receive-side timer reset (RFC 9000 §10.1).
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
 	server_app_keys := read_keys.current_keys
-	stream_frame := encode_stream_frame(1, 0, 'keepalive'.bytes(), false, false)!
+	stream_frame := encode_stream_frame(1, 0, conn_bytes('keepalive'), false, false)!
 	incoming := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), stream_frame, server_app_keys, false)!
 
 	now += 1_000_000_000
@@ -1373,7 +1373,7 @@ fn check_wrong_destination_cid_rejected_on_short_header(mut c QuicConn, pn u64, 
 	// the parse itself is corrupted (a length mismatch, not a content
 	// mismatch), which would fail for an unrelated reason.
 	wrong_dcid := []u8{len: c.scid.len, init: 0xde}
-	stream_frame := encode_stream_frame(1, 0, 'forged'.bytes(), false, false)!
+	stream_frame := encode_stream_frame(1, 0, conn_bytes('forged'), false, false)!
 	forged_datagram := build_fake_one_rtt_packet(wrong_dcid, pn, stream_frame, server_app_keys, false)!
 	result := c.poll(forged_datagram.bytes, now)!
 	assert result.events.len == 0
@@ -1507,7 +1507,7 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 	// flow-control windows under the pre-fix code.
 	read_keys := c.app_read_keys or { panic('unreachable: established asserts this') }
 	server_app_keys := read_keys.current_keys
-	stream_frame := encode_stream_frame(9, 0, 'from server on stream 9'.bytes(), true, true)!
+	stream_frame := encode_stream_frame(9, 0, conn_bytes('from server on stream 9'), true, true)!
 	incoming := build_fake_one_rtt_packet(c.scid, pn, stream_frame, server_app_keys, false)!
 	result1 := c.poll(incoming.bytes, now)!
 	// Stream 9 was named directly by this frame, so it fires
@@ -1542,7 +1542,7 @@ fn test_write_stream_on_auto_created_sibling_stream_is_not_stuck() {
 
 	// Stream 5 already exists, but only its first directly addressed frame
 	// should announce it. Retransmitting that frame must not announce it again.
-	low_frame := encode_stream_frame(5, 0, 'low'.bytes(), true, true)!
+	low_frame := encode_stream_frame(5, 0, conn_bytes('low'), true, true)!
 	opened := cid_test_send(mut c, low_frame, now + 10)!
 	assert opened.events.len == 1, opened.events.str()
 	assert opened.events[0].kind == .peer_stream_opened
@@ -1575,14 +1575,14 @@ fn check_stream_recv_status(mut c QuicConn, now u64) ! {
 
 	// Stream 13: open (a non-FIN STREAM frame -- data arrived, no terminal
 	// condition yet) -> fin_received via a later FIN-carrying STREAM frame.
-	mid_frame := encode_stream_frame(fin_id, 0, 'partial'.bytes(), false, true)!
+	mid_frame := encode_stream_frame(fin_id, 0, conn_bytes('partial'), false, true)!
 	mid_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), mid_frame, server_app_keys, false)!
 	c.poll(mid_datagram.bytes, now)!
 	open_status := c.stream_recv_status(fin_id) or { panic('expected a status for a known stream') }
 	assert open_status.state == .open
 	assert open_status.reset_error == none
 
-	fin_frame := encode_stream_frame(fin_id, u64('partial'.len), 'complete'.bytes(), true, true)!
+	fin_frame := encode_stream_frame(fin_id, u64('partial'.len), conn_bytes('complete'), true, true)!
 	fin_datagram := build_fake_one_rtt_packet(c.scid, conn_test_next_app_pn(c), fin_frame, server_app_keys, false)!
 	c.poll(fin_datagram.bytes, now)!
 	fin_status := c.stream_recv_status(fin_id) or { panic('expected a status for a known stream') }
@@ -3223,7 +3223,7 @@ fn test_one_byte_receive_window_and_connection_credit_enforcement() {
 	defer {
 		c.handshake.free()
 	}
-	data := 'x'.bytes()
+	data := conn_bytes('x')
 	reply := cid_test_send(mut c, encode_stream_frame(id, 0, data, false, true)!, now)!
 	assert event_test_frames(mut c, .application_data, reply)!.len == 0
 	assert c.read_stream(id)! == data
@@ -3472,7 +3472,7 @@ fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) !u64 {
 fn check_reset_final_size_conflict(mut c QuicConn, id u64, conflict []u8, now u64) ! {
 	expected := c.conn_recv_window.received + 8
 	cid_test_send(mut c, encode_reset_stream_frame(id, 7, 8)!, now)!
-	cid_test_send(mut c, encode_stream_frame(id, 4, 'efgh'.bytes(), true, true)!, now + 1)!
+	cid_test_send(mut c, encode_stream_frame(id, 4, conn_bytes('efgh'), true, true)!, now + 1)!
 	assert c.state == .established
 	assert c.read_stream(id)!.len == 0
 	assert c.conn_recv_window.received == expected
@@ -3488,7 +3488,7 @@ fn check_reset_final_size_conflict(mut c QuicConn, id u64, conflict []u8, now u6
 fn check_stream_credit_rejection(mut c QuicConn, id u64, offset u64, total u64, now u64) ! {
 	assert c.state == .established
 	assert c.conn_recv_window.received == total
-	payload := encode_stream_frame(id, offset, 'e'.bytes(), false, true)!
+	payload := encode_stream_frame(id, offset, conn_bytes('e'), false, true)!
 	result := cid_test_send(mut c, payload, now)!
 	assert (cid_test_close_code(result) or { u64(0) }) == 0x03
 	window := c.stream_recv_windows[id] or { panic('missing stream window') }
