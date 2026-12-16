@@ -192,6 +192,11 @@ struct Frame {
 	payload []u8
 }
 
+// payload_text borrows the frame payload from the captured output.
+fn (f &Frame) payload_text() string {
+	return http1.str_view(f.payload, 0, f.payload.len)
+}
+
 // Client is the test's side of a connection: its encoder and decoder.
 struct Client {
 mut:
@@ -1142,7 +1147,7 @@ fn test_large_header_list_answers_431() {
 	// the decoder kept the table in step: the client's next block refers to entries
 	// the refused one added
 	feed(mut w, mut c, cl.get(3, '/baseline2?a=1&b=1'))
-	assert cl.responses(parse(take(mut w, mut c)))[3].body == '2'.bytes()
+	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
 }
 
 // fire answers every deferred response on c, as the event loop does once each is due,
@@ -1172,14 +1177,13 @@ fn test_deferred_and_404() {
 	t0 := time.sys_mono_now()
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
-	assert 1 !in r && 5 !in r && r[3].status == '404' && r[7].body == '3'.bytes()
+	assert 1 !in r && 5 !in r && r[3].status == '404' && r[7].body_text() == '3'
 	assert c.h2.waiting == 2 && c.h2.open == 2 && c.h2_waits() && !c.reading
 	assert w.timers.a.len == 2 && w.timers.a[0].due >= t0 + 10 * u64(time.millisecond)
 	assert fire(mut w, mut c) == 4 // stream 5 waited three times
 	r2 := cl.responses(parse(take(mut w, mut c)))
-	expected := 'late'.bytes()
 	for id in [u32(1), 5] {
-		assert r2[id].status == '200' && r2[id].body == expected && r2[id].ended
+		assert r2[id].status == '200' && r2[id].body_text() == 'late' && r2[id].ended
 		assert 'x-dropped' !in r2[id].headers
 	}
 	assert c.h2.open == 0 && c.h2.waiting == 0 && !c.h2_waits() && !c.close_after
@@ -1199,10 +1203,10 @@ fn test_deferred_follows_window() {
 	take(mut w, mut c)
 	fire(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
-	assert r[1].status == '200' && r[1].body == 'lat'.bytes() && !r[1].ended
+	assert r[1].status == '200' && r[1].body_text() == 'lat' && !r[1].ended
 	feed(mut w, mut c, window_update(1, 10))
 	fs := parse(take(mut w, mut c))
-	assert fs.len == 1 && fs[0].payload == 'e'.bytes() && fs[0].flags == http2.flag_end_stream
+	assert fs.len == 1 && fs[0].payload_text() == 'e' && fs[0].flags == http2.flag_end_stream
 	assert c.h2.open == 0
 }
 
@@ -1256,7 +1260,7 @@ fn test_reset_streams_keep_counting_until_due() {
 	assert c.h2.orphans == 0
 	feed(mut w, mut c, cl.get(601, '/baseline2?a=1&b=2'))
 	r := cl.responses(parse(take(mut w, mut c)))
-	assert r[601].body == '3'.bytes()
+	assert r[601].body_text() == '3'
 }
 
 // requests is n copies of frames on streams from id on, two apart: the client's
@@ -1444,11 +1448,11 @@ fn test_h2_sse_stream() {
 	assert r[1].headers['content-type'] == 'text/event-stream'
 	assert r[1].headers['cache-control'] == 'no-cache'
 	assert 'transfer-encoding' !in r[1].headers && 'content-length' !in r[1].headers
-	assert r[1].body == 'id: 1\nevent: hello\ndata: /sse\n\n'.bytes()
+	assert r[1].body_text() == 'id: 1\nevent: hello\ndata: /sse\n\n'
 	assert c.h2.streaming == 1 && c.h2.open == 1 && c.h2_waits()
 	fs := parse(ticks(mut w, mut c))
 	assert fs.len == 3 && fs.all(it.typ == http2.frame_data && it.stream == 1)
-	assert fs[0].payload == 'event: tick\ndata: x\n\n'.bytes() && fs[0].flags == 0
+	assert fs[0].payload_text() == 'event: tick\ndata: x\n\n' && fs[0].flags == 0
 	assert fs[2].payload.len == 0 && fs[2].flags == http2.flag_end_stream
 	assert c.h2.open == 0 && c.h2.streaming == 0 && !c.h2_waits()
 	assert h2_counts.closed == closed + 1 && !c.close_after
@@ -1466,15 +1470,15 @@ fn test_h2_streams_share_the_connection() {
 	cl.append_get(mut b, 7, '/sse?n=2')
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(flow(mut w, mut c)))
-	assert r[5].body == '3'.bytes() && r[5].ended
+	assert r[5].body_text() == '3' && r[5].ended
 	assert !r[1].ended && !r[3].ended && !r[7].ended && r[3].body.len == 0
 	assert c.h2.streaming == 3 && c.h2.open == 3
 	// a request after them is not held up either
 	feed(mut w, mut c, cl.get(9, '/baseline2?a=2&b=2'))
-	assert cl.responses(parse(flow(mut w, mut c)))[9].body == '4'.bytes()
+	assert cl.responses(parse(flow(mut w, mut c)))[9].body_text() == '4'
 	r2 := cl.responses(parse(ticks(mut w, mut c)))
-	assert r2[1].ended && r2[1].body == 'event: tick\ndata: x\n\n'.bytes()
-	assert r2[7].ended && r2[7].body == 'event: tick\ndata: x\n\n'.repeat(2).bytes()
+	assert r2[1].ended && r2[1].body_text() == 'event: tick\ndata: x\n\n'
+	assert r2[7].ended && r2[7].body_text() == 'event: tick\ndata: x\n\n'.repeat(2)
 	assert 3 !in r2 && c.h2.streaming == 1 && c.h2.open == 1
 	// the one left ends with its connection, and leaves its topic
 	closed := h2_counts.closed
@@ -1493,19 +1497,19 @@ fn test_h2_generated_stream_follows_the_window() {
 	feed(mut w, mut c, cl.get(1, '/gen'))
 	r := cl.responses(parse(flow(mut w, mut c)))
 	// a piece, then two bytes of the next; the next waits for the rest to go
-	assert r[1].status == '200' && r[1].body == 'chunkch'.bytes() && !r[1].ended
+	assert r[1].status == '200' && r[1].body_text() == 'chunkch' && !r[1].ended
 	assert c.h2.held == 3 && c.h2.sending == 1 && !c.h2_waits()
 	assert flow(mut w, mut c).len == 0
 	feed(mut w, mut c, window_update(1, 100))
 	fs := parse(flow(mut w, mut c))
-	expected := 'chunk'.repeat(5).bytes()
+	expected := 'chunk'.repeat(5)
 	mut body := []u8{cap: expected.len}
 	body << r[1].body
 	for f in fs {
 		assert f.typ == http2.frame_data && f.stream == 1
 		body << f.payload
 	}
-	assert body == expected && fs.last().flags == http2.flag_end_stream
+	assert http1.str_view(body, 0, body.len) == expected && fs.last().flags == http2.flag_end_stream
 	assert c.h2.open == 0 && c.h2.held == 0 && c.h2.sending == 0
 	assert h2_counts.closed == closed + 1
 }
@@ -1521,7 +1525,7 @@ fn test_h2_stream_ended_at_once_and_head() {
 	feed(mut w, mut c, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
 		3, cl.block([':method: HEAD', ':scheme: http', ':path: /sse', ':authority: x'])))
 	r := cl.responses(parse(flow(mut w, mut c)))
-	assert r[1].body == 'all'.bytes() && r[1].ended
+	assert r[1].body_text() == 'all' && r[1].ended
 	assert r[3].status == '200' && r[3].ended && r[3].body.len == 0
 	assert r[3].headers['content-type'] == 'text/event-stream'
 	assert c.h2.open == 0 && c.h2.streaming == 0 && h2_counts.closed == closed + 1
@@ -1585,8 +1589,8 @@ fn test_h2_send_and_publish_reach_streams() {
 	}
 	assert touched.len == 1 && c.touched
 	r := cl.responses(parse(flow(mut w, mut c)))
-	assert r[1].body == 'oneevent: e\ndata: three\n\n'.bytes()
-	assert r[3].body == 'twoevent: e\ndata: three\n\n'.bytes()
+	assert r[1].body_text() == 'oneevent: e\ndata: three\n\n'
+	assert r[3].body_text() == 'twoevent: e\ndata: three\n\n'
 	assert 5 !in r && !r[1].ended && !r[3].ended
 }
 
@@ -1634,7 +1638,7 @@ fn test_h2_heartbeat() {
 	assert !w.h2_heartbeats(mut c, last + 14000)
 	assert w.h2_heartbeats(mut c, last + 15000)
 	fs := parse(flow(mut w, mut c))
-	assert fs.len == 1 && fs[0].stream == 1 && fs[0].payload == ': \n\n'.bytes()
+	assert fs.len == 1 && fs[0].stream == 1 && fs[0].payload_text() == ': \n\n'
 	assert !w.h2_heartbeats(mut c, last + 16000) // the comment counts as output
 }
 
