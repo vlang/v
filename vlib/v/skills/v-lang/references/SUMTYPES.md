@@ -125,6 +125,32 @@ fn main() {
 `is` tests a variant and narrows the value inside the branch, so `as` is rarely
 needed; `v as string` unwraps explicitly, and panics on the wrong variant.
 
+## Common fields in generic functions
+
+Reading a field from a sum-typed local or parameter requires that every variant have the field
+with the same type. Generic functions and methods apply that rule when their concrete types are
+known. Narrow the value with `is` or `match` before reading a variant-specific field.
+
+```v failcompile
+struct FieldNumber {
+	value int
+}
+
+struct FieldNegation {
+	inner int
+}
+
+type FieldExpr = FieldNegation | FieldNumber
+
+fn read_field[T](e T) int {
+	return e.value
+}
+
+fn main() {
+	println(read_field(FieldExpr(FieldNumber{3})))
+}
+```
+
 ## Enums are not strings
 
 An enum variant is `.running`, not `'running'`. Comparisons like
