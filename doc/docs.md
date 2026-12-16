@@ -13239,6 +13239,11 @@ Structured RISC-V assembly keeps destination-first operand order and lowers `[ba
 `[base + displacement]` to GNU memory operands. Floating-point registers such as `f1` retain
 their register names; quote a forward numeric label as `'1f'` to distinguish it from a register.
 
+The C backend also lowers structured assembly for `arm32`, `ppc64`, `ppc64le`, `s390x`,
+`loongarch64` and `sparc64`. Use the matching `-arch` target or guard the block with a
+compile-time condition such as `$if arm32 { ... }`. When the block targets another supported
+architecture, the diagnostic suggests the matching `-arch` option.
+
 The C backend also supports raw GNU assembly templates. In a `raw` block, V passes each
 double-quoted template string through unchanged and still checks the output, input, and clobber
 lists. Operands can use GNU's named form or V's `constraint (expression) as alias` form:
