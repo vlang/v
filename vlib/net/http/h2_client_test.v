@@ -1394,12 +1394,12 @@ fn h2_select_dial_worker(mut t Transport, key string) H2DialSelection {
 fn test_h2_dial_selection_reserves_only_one_concurrent_dial() {
 	mut t := new_transport()
 	key := 'concurrent-first-dial'
-	mut workers := []thread H2DialSelection{}
+	mut workers := []thread H2DialSelection{cap: 8}
 	for _ in 0 .. 8 {
 		workers << spawn h2_select_dial_worker(mut t, key)
 	}
 	mut dialers := 0
-	mut calls := []&H2DialCall{}
+	mut calls := []&H2DialCall{cap: workers.len}
 	for worker in workers {
 		selected := worker.wait()
 		if selected.dialer {
@@ -2414,7 +2414,7 @@ fn undeliverable_names() []string {
 // forbidden_values returns field values that contain CR, LF or NUL, at the
 // start, in the middle and at the end.
 fn forbidden_values() []string {
-	mut values := []string{}
+	mut values := []string{cap: 9}
 	for b in [u8(`\r`), `\n`, 0] {
 		values << with_byte('a', b, 'x-injected: 1')
 		values << with_byte('', b, 'a')
@@ -2565,7 +2565,7 @@ fn client_error(client string, err IError) ClientResult {
 
 // fetch_both runs the same exchange over both clients.
 fn fetch_both(fields []H2HeaderField, body string, trailers []H2HeaderField) []ClientResult {
-	mut results := []ClientResult{}
+	mut results := []ClientResult{cap: 2}
 	if resp := fetch_sync(fields, body, trailers) {
 		results << ClientResult{
 			client: 'H2Conn'
@@ -2892,11 +2892,13 @@ fn test_server_refuses_a_request_field_value_with_cr_lf_or_nul() {
 }
 
 fn test_server_refuses_an_invalid_field_in_a_trailer_section() {
-	mut bad := []H2HeaderField{}
-	for name in undeliverable_names() {
+	names := undeliverable_names()
+	values := forbidden_values()
+	mut bad := []H2HeaderField{cap: names.len + values.len}
+	for name in names {
 		bad << H2HeaderField{name, 'v'}
 	}
-	for value in forbidden_values() {
+	for value in values {
 		bad << H2HeaderField{'x-note', value}
 	}
 	for f in bad {

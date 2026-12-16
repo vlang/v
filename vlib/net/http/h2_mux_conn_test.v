@@ -313,7 +313,7 @@ fn test_mux_concurrent_interleaved_streams() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
+	mut workers := []thread{cap: 3}
 	for i in 0 .. 3 {
 		workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/w${i}' }, mut out)
 	}
@@ -1400,7 +1400,7 @@ fn test_mux_conn_death_wakes_all_waiters() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
+	mut workers := []thread{cap: 4}
 	for i in 0 .. 4 {
 		workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/d${i}' }, mut out)
 	}

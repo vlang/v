@@ -400,7 +400,7 @@ fn test_h2_pool_alpn_fallback_avoids_hol_blocking() {
 		assert false, 'server: ${err}'
 		return
 	}
-	mut workers := []thread int{}
+	mut workers := []thread int{cap: 4}
 	for i in 0 .. 4 {
 		workers << spawn h2t_fetch_worker(port, '/w${i}')
 	}
@@ -422,7 +422,7 @@ fn test_h2_pool_alpn_fallback_avoids_hol_blocking() {
 	// Release every response even on failure so workers can finish and the
 	// listener can be shut down before reporting the concurrency assertion.
 	srv.h1_release.close()
-	mut statuses := []int{}
+	mut statuses := []int{cap: workers.len}
 	for w in workers {
 		statuses << w.wait()
 	}
@@ -552,7 +552,7 @@ fn test_h2_pool_dial_dedup_race() {
 		assert false, 'server: ${err}'
 		return
 	}
-	mut workers := []thread int{}
+	mut workers := []thread int{cap: 8}
 	for i in 0 .. 8 {
 		workers << spawn h2t_fetch_worker(port, '/race${i}')
 	}
