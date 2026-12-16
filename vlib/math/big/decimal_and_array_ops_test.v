@@ -359,7 +359,8 @@ fn test_fermat_little_theorem() {
 fn decimal_magnitude(value Integer) string {
 	divisor := integer_from_u64(1_000_000_000_000_000_000)
 	mut current := value
-	mut chunks := []string{}
+	// Each division by 10^18 removes at least 59 bits. Reserve the final chunk too.
+	mut chunks := []string{cap: value.digits.len * digit_bits / 59 + 1}
 	for current >= divisor {
 		quotient, remainder := current.div_mod(divisor)
 		block := remainder.digits[0] or { u64(0) }
@@ -390,11 +391,15 @@ fn power_of_two_boundary_texts(power Integer) []string {
 	return [prefix + (last - 1).ascii_str(), text, prefix + (last + 1).ascii_str()]
 }
 
+const decimal_boundary_exponents = [0, 1, 8, 9, 10, 17, 18, 19, 20, 99, 100, 143, 144, 145, 287,
+	288, 289, 575, 576, 577, 1000, 1151, 1152, 1153, 2000, 10_000]!
+const decimal_boundary_limbs = [1, 2, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 69, 70, 71, 359, 360,
+	361, 554]!
+
 fn test_decimal_boundaries() {
 	check_decimal_text(zero_int, '0')
 	ten := integer_from_int(10)
-	for exp in [0, 1, 8, 9, 10, 17, 18, 19, 20, 99, 100, 143, 144, 145, 287, 288, 289, 575, 576,
-		577, 1000, 1151, 1152, 1153, 2000, 10_000]! {
+	for exp in decimal_boundary_exponents {
 		power := ten.pow(u32(exp))
 		// The three decimal strings follow directly from the exponent.
 		zeros := '0'.repeat(exp)
@@ -402,7 +407,7 @@ fn test_decimal_boundaries() {
 		check_decimal_pair_text(power, '1' + zeros)
 		check_decimal_pair_text(power + one_int, if exp == 0 { '2' } else { '1' + zeros[1..] + '1' })
 	}
-	for limbs in [1, 2, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 69, 70, 71, 359, 360, 361, 554]! {
+	for limbs in decimal_boundary_limbs {
 		power := one_int.left_shift(u32(limbs * digit_bits))
 		texts := power_of_two_boundary_texts(power)
 		for i, value in [power - one_int, power, power + one_int]! {
@@ -422,9 +427,11 @@ fn test_decimal_large_boundaries() {
 	assert power.neg().str() == '-' + power_text
 }
 
+const random_decimal_limbs = [1, 2, 6, 15, 16, 17, 31, 32, 33, 56, 111, 554]!
+
 fn test_decimal_random() {
 	mut seed := u64(0x6a09e667f3bcc909)
-	for limbs in [1, 2, 6, 15, 16, 17, 31, 32, 33, 56, 111, 554]! {
+	for limbs in random_decimal_limbs {
 		mut digits := []u64{len: limbs}
 		for _ in 0 .. 5 {
 			for i in 0 .. limbs {
@@ -440,8 +447,11 @@ fn test_decimal_random() {
 	}
 }
 
+const radix_test_inputs = ['0', '1', '-1', '1234567890123456789012345678901234567890',
+	'-1000000000000000001']!
+
 fn test_decimal_other_radices() {
-	for text in ['0', '1', '-1', '1234567890123456789012345678901234567890', '-1000000000000000001'] {
+	for text in radix_test_inputs {
 		value := integer_from_string(text)!
 		assert value.str() == text
 		for radix in 2 .. 37 {
@@ -453,9 +463,11 @@ fn test_decimal_other_radices() {
 	}
 }
 
+const decimal_split_exponents = [144, 288, 576, 1152, 2304]!
+
 fn test_decimal_split_boundaries() {
 	ten := integer_from_int(10)
-	for exp in [144, 288, 576, 1152, 2304]! {
+	for exp in decimal_split_exponents {
 		power := ten.pow(u32(exp))
 		remainders := [zero_int, one_int, power - one_int]!
 		// Multiplication by 10^exp leaves exactly exp digits for the remainder.
@@ -476,8 +488,10 @@ fn test_decimal_split_boundaries() {
 	}
 }
 
+const decimal_signums = [-2, -1, 0, 1, 2]!
+
 fn test_decimal_signum_values() {
-	for signum in [-2, -1, 0, 1, 2] {
+	for signum in decimal_signums {
 		for value in [Integer{ signum: signum }, integer_from_bytes([u8(123)], signum: signum)] {
 			old := if signum == 0 { '0' } else { value.general_radix_str(10) }
 			assert value.str() == old
@@ -485,15 +499,18 @@ fn test_decimal_signum_values() {
 	}
 }
 
+const non_normalized_limbs = [1, 2, 3, 15, 16, 17, 32]!
+const non_normalized_low_digits = [u64(0), 1, 123, 999_999_999, 1_000_000_000, max_digit]!
+
 fn test_decimal_non_normalized_digits() {
-	for limbs in [1, 2, 3, 15, 16, 17, 32]! {
+	for limbs in non_normalized_limbs {
 		mut digits := []u64{len: limbs}
 		mut expected_digits := []u64{len: limbs}
-		for low in [u64(0), 1, 123, 999_999_999, 1_000_000_000, max_digit]! {
+		for low in non_normalized_low_digits {
 			digits[0] = low
 			expected_digits[0] = low
 			low_text := low.str()
-			for signum in [-2, -1, 0, 1, 2]! {
+			for signum in decimal_signums {
 				value := Integer{ digits: digits, signum: signum }
 				expected := if signum == 0 {
 					'0'
