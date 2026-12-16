@@ -318,6 +318,11 @@ fn test_to_h3_request_authority_from_host_header() {
 	assert h3req.authority == 'override.example:8443'
 }
 
+fn h3_test_body(text string) []u8 {
+	// Response conversion and gzip only read this view while the caller owns the text.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_h3_response_to_http() {
 	h3resp := H3ClientResponse{
 		status:  200
@@ -331,7 +336,7 @@ fn test_h3_response_to_http() {
 				value: 'bar'
 			},
 		]
-		body:    'hi'.bytes()
+		body:    h3_test_body('hi')
 	}
 	resp := h3_response_to_http(h3resp)!
 	assert resp.status_code == 200
@@ -343,7 +348,7 @@ fn test_h3_response_to_http() {
 }
 
 fn test_h3_proxy_preserves_content_encoded_body() {
-	compressed := gzip.compress('encoded upstream body'.bytes())!
+	compressed := gzip.compress(h3_test_body('encoded upstream body'))!
 	upstream := H3ClientResponse{
 		status:  200
 		headers: [quic.QpackFieldLine{ name: 'content-encoding', value: 'gzip' }]
@@ -356,7 +361,8 @@ fn test_h3_proxy_preserves_content_encoded_body() {
 }
 
 fn test_h3_response_to_http_enforces_decoded_byte_limit() {
-	compressed := gzip.compress('decoded body'.repeat(100).bytes())!
+	body := 'decoded body'.repeat(100)
+	compressed := gzip.compress(h3_test_body(body))!
 	upstream := H3ClientResponse{
 		status:  200
 		headers: [quic.QpackFieldLine{ name: 'content-encoding', value: 'gzip' }]
@@ -391,7 +397,7 @@ fn test_h3_response_that_fills_the_header_is_delivered() {
 	resp := h3_response_to_http(H3ClientResponse{
 		status:  200
 		headers: fields
-		body:    'hi'.bytes()
+		body:    h3_test_body('hi')
 	})!
 	assert resp.status_code == 200
 	assert resp.body == 'hi'
