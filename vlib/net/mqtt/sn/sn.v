@@ -88,7 +88,7 @@ pub const err_timeout = error('mqtt.sn: timed out waiting for a gateway response
 // err_no_gateway is returned when no gateway address is known.
 pub const err_no_gateway = error('mqtt.sn: no gateway address is configured')
 
-// err_unexpected is returned when a response does not match the request.
+// err_unexpected denotes an unexpected gateway response.
 pub const err_unexpected = error('mqtt.sn: unexpected gateway response')
 
 // err_closed is returned when the client socket is already closed.

@@ -201,9 +201,9 @@ fn (mut c Client) handle_pubrel(p PubRel) ! {
 	})!
 }
 
-// wait_for reads datagrams until a message of type expected arrives. Incoming
-// PUBLISH and PUBREL messages are handled on the way.
-fn (mut c Client) wait_for(expected MsgType) !Message {
+// wait_for ignores stale acknowledgments without extending the deadline.
+// Requests without a message ID pass zero.
+fn (mut c Client) wait_for(expected MsgType, msg_id u16) !Message {
 	deadline := time.now().add(c.options.timeout)
 	for {
 		remaining := deadline - time.now()
@@ -230,7 +230,19 @@ fn (mut c Client) wait_for(expected MsgType) !Message {
 			}
 			else {}
 		}
-		if msg.msg_type() == expected {
+		if msg.msg_type() != expected {
+			continue
+		}
+		reply_id := match msg {
+			RegAck { msg.msg_id }
+			SubAck { msg.msg_id }
+			UnsubAck { msg.msg_id }
+			PubAck { msg.msg_id }
+			PubRec { msg.msg_id }
+			PubComp { msg.msg_id }
+			else { u16(0) }
+		}
+		if reply_id == msg_id {
 			return msg
 		}
 	}
@@ -263,7 +275,7 @@ pub fn (mut c Client) connect(client_id string, clean_session bool, keep_alive t
 		duration:    u16(seconds)
 		client_id:   client_id
 	})!
-	reply := c.wait_for(.connack)!
+	reply := c.wait_for(.connack, 0)!
 	ack := reply as ConnAck
 	if ack.return_code != .accepted {
 		return error('mqtt.sn: connection refused (${ack.return_code})')
@@ -284,11 +296,8 @@ pub fn (mut c Client) register(topic string) !u16 {
 		msg_id:     msg_id
 		topic_name: topic
 	})!
-	reply := c.wait_for(.regack)!
+	reply := c.wait_for(.regack, msg_id)!
 	ack := reply as RegAck
-	if ack.msg_id != msg_id {
-		return err_unexpected
-	}
 	if ack.return_code != .accepted {
 		return error('mqtt.sn: register rejected (${ack.return_code})')
 	}
@@ -308,11 +317,8 @@ pub fn (mut c Client) subscribe(topic string, qos mqtt.QoS) !u16 {
 		msg_id:     msg_id
 		topic_name: topic
 	})!
-	reply := c.wait_for(.suback)!
+	reply := c.wait_for(.suback, msg_id)!
 	ack := reply as SubAck
-	if ack.msg_id != msg_id {
-		return err_unexpected
-	}
 	if ack.return_code != .accepted {
 		return error('mqtt.sn: subscription rejected (${ack.return_code})')
 	}
@@ -340,27 +346,18 @@ pub fn (mut c Client) publish(topic_id u16, payload []u8, qos mqtt.QoS, retain b
 	match qos {
 		.at_most_once {}
 		.at_least_once {
-			reply := c.wait_for(.puback)!
+			reply := c.wait_for(.puback, msg_id)!
 			ack := reply as PubAck
-			if ack.msg_id != msg_id {
-				return err_unexpected
-			}
 			if ack.return_code != .accepted {
 				return error('mqtt.sn: publish rejected (${ack.return_code})')
 			}
 		}
 		.exactly_once {
-			rec := c.wait_for(.pubrec)! as PubRec
-			if rec.msg_id != msg_id {
-				return err_unexpected
-			}
+			c.wait_for(.pubrec, msg_id)!
 			c.send(PubRel{
 				msg_id: msg_id
 			})!
-			comp := c.wait_for(.pubcomp)! as PubComp
-			if comp.msg_id != msg_id {
-				return err_unexpected
-			}
+			c.wait_for(.pubcomp, msg_id)!
 		}
 	}
 }
@@ -374,7 +371,7 @@ pub fn (mut c Client) unsubscribe_topic(topic string) ! {
 		msg_id:     msg_id
 		topic_name: topic
 	})!
-	c.wait_unsuback(msg_id)!
+	c.wait_for(.unsuback, msg_id)!
 }
 
 // unsubscribe cancels a subscription to a predefined topic ID.
@@ -388,15 +385,7 @@ pub fn (mut c Client) unsubscribe(topic_id u16) ! {
 		msg_id:   msg_id
 		topic_id: topic_id
 	})!
-	c.wait_unsuback(msg_id)!
-}
-
-fn (mut c Client) wait_unsuback(msg_id u16) ! {
-	reply := c.wait_for(.unsuback)!
-	ack := reply as UnsubAck
-	if ack.msg_id != msg_id {
-		return err_unexpected
-	}
+	c.wait_for(.unsuback, msg_id)!
 }
 
 // ping checks that the gateway is alive.
@@ -405,7 +394,7 @@ pub fn (mut c Client) ping() ! {
 		return err_closed
 	}
 	c.send(PingReq{})!
-	c.wait_for(.pingresp)!
+	c.wait_for(.pingresp, 0)!
 }
 
 // disconnect ends the session. The socket stays open until close.

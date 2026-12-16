@@ -13,12 +13,10 @@ struct TestRawStringifiedObject {
 fn test_raw_opt() {
 	test := TestOptionalRawString{
 		id:   1
-		data: 't
-e
-s
-t'
+		data: r'"t\ne\ns\nt"'
 	}
 	encoded := json2.encode(test, escape_unicode: true)
+	assert encoded == r'{"id":1,"data":"t\ne\ns\nt"}'
 	assert json2.decode[TestOptionalRawString](encoded)!.data? == r'"t\ne\ns\nt"'
 }
 

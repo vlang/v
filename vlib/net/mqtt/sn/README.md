@@ -39,8 +39,9 @@ CleanSession and TopicIdType. QoS values 0 to 2 use `net.mqtt.QoS`.
 ## Client
 
 `Client` is synchronous: each control method sends a request and reads
-datagrams until the matching response arrives. Any PUBLISH received while
-waiting is acknowledged and passed to the message handler.
+datagrams until the matching response arrives. The client ignores replies with
+a different message ID without resetting the timeout. Any PUBLISH received
+while waiting is acknowledged and passed to the message handler.
 
 ```v ignore
 import net.mqtt

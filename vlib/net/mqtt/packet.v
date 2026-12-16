@@ -340,7 +340,10 @@ pub fn (p Packet) encode(version ProtocolVersion) ![]u8 {
 			}
 		}
 		Publish {
-			body << encode_utf8_string(p.topic)
+			if (p.qos != .at_most_once && p.packet_id == 0) || (p.qos == .at_most_once && p.dup) {
+				return err_bad_packet_type
+			}
+			body << encode_utf8_string(p.topic)!
 			if p.qos != .at_most_once {
 				body << u16_bytes(p.packet_id)
 			}
@@ -367,7 +370,10 @@ pub fn (p Packet) encode(version ProtocolVersion) ![]u8 {
 				body << encode_properties(p.properties)!
 			}
 			for s in p.subscriptions {
-				body << encode_utf8_string(s.filter)
+				body << encode_utf8_string(s.filter)!
+				if s.retain_handling > 2 || (version == .v3_1_1 && (s.no_local || s.retain_as_published || s.retain_handling != 0)) {
+					return err_bad_packet_type
+				}
 				mut options := u8(s.qos)
 				if s.no_local {
 					options |= 0x04
@@ -392,7 +398,7 @@ pub fn (p Packet) encode(version ProtocolVersion) ![]u8 {
 				body << encode_properties(p.properties)!
 			}
 			for f in p.filters {
-				body << encode_utf8_string(f)
+				body << encode_utf8_string(f)!
 			}
 		}
 		UnsubAck {
@@ -410,9 +416,15 @@ pub fn (p Packet) encode(version ProtocolVersion) ![]u8 {
 			}
 		}
 		Auth {
+			if version != .v5_0 {
+				return err_bad_packet_type
+			}
 			body << p.reason_code
 			body << encode_properties(p.properties)!
 		}
+	}
+	if u32(body.len) > max_remaining_length {
+		return err_bad_remaining_length
 	}
 	return frame(p.packet_type(), p.flags(), body)
 }
@@ -429,7 +441,7 @@ fn encode_ack_body(packet_id u16, reason_code u8, properties []Property, version
 // encode serialises the CONNECT packet described by o.
 fn (o ConnectOptions) encode(version ProtocolVersion) ![]u8 {
 	mut body := []u8{}
-	body << encode_utf8_string('MQTT')
+	body << encode_utf8_string('MQTT')!
 	body << u8(version)
 	mut flags := u8(0)
 	if o.clean_start {
@@ -459,12 +471,12 @@ fn (o ConnectOptions) encode(version ProtocolVersion) ![]u8 {
 	body << u16_bytes(u16(seconds))
 	if version == .v5_0 {
 		mut props := o.properties.clone()
-		if o.session_expiry > 0 {
+		if o.session_expiry > 0 && !props.any(it.id == .session_expiry_interval) {
 			props << session_expiry_property(u32(o.session_expiry / time.second))
 		}
 		body << encode_properties(props)!
 	}
-	body << encode_utf8_string(o.client_id)
+	body << encode_utf8_string(o.client_id)!
 	if will := o.will {
 		if version == .v5_0 {
 			mut will_props := []Property{}
@@ -476,14 +488,14 @@ fn (o ConnectOptions) encode(version ProtocolVersion) ![]u8 {
 			}
 			body << encode_properties(will_props)!
 		}
-		body << encode_utf8_string(will.topic)
-		body << encode_utf8_string(will.payload.bytestr())
+		body << encode_utf8_string(will.topic)!
+		body << encode_binary(will.payload.bytestr())!
 	}
 	if o.username != '' {
-		body << encode_utf8_string(o.username)
+		body << encode_utf8_string(o.username)!
 	}
 	if o.password != '' {
-		body << encode_utf8_string(o.password)
+		body << encode_binary(o.password)!
 	}
 	return body
 }
@@ -534,6 +546,9 @@ pub fn decode_with_version(data []u8, version ProtocolVersion) !Packet {
 				return err_bad_packet_type
 			}
 			packet_id := r.read_u16()!
+			if packet_id == 0 {
+				return err_bad_packet_type
+			}
 			mut reason_code := u8(0)
 			mut props := []Property{}
 			if r.remaining() > 0 {
@@ -581,6 +596,9 @@ pub fn decode_with_version(data []u8, version ProtocolVersion) !Packet {
 				return err_bad_packet_type
 			}
 			packet_id := r.read_u16()!
+			if packet_id == 0 {
+				return err_bad_packet_type
+			}
 			mut props := []Property{}
 			if version == .v5_0 {
 				props = decode_properties(mut r)!
@@ -589,7 +607,7 @@ pub fn decode_with_version(data []u8, version ProtocolVersion) !Packet {
 			for r.remaining() > 0 {
 				filter := r.read_string()!
 				options := r.read_u8()!
-				if options & 0xc0 != 0 {
+				if options & 0xc0 != 0 || options & 0x30 == 0x30 || (version == .v3_1_1 && options & 0xfc != 0) {
 					return err_bad_packet_type
 				}
 				subs << Subscription{
@@ -611,6 +629,9 @@ pub fn decode_with_version(data []u8, version ProtocolVersion) !Packet {
 				return err_bad_packet_type
 			}
 			packet_id := r.read_u16()!
+			if packet_id == 0 {
+				return err_bad_packet_type
+			}
 			mut props := []Property{}
 			if version == .v5_0 {
 				props = decode_properties(mut r)!
@@ -626,6 +647,9 @@ pub fn decode_with_version(data []u8, version ProtocolVersion) !Packet {
 				return err_bad_packet_type
 			}
 			packet_id := r.read_u16()!
+			if packet_id == 0 {
+				return err_bad_packet_type
+			}
 			mut props := []Property{}
 			if version == .v5_0 {
 				props = decode_properties(mut r)!
@@ -645,6 +669,9 @@ pub fn decode_with_version(data []u8, version ProtocolVersion) !Packet {
 				return err_bad_packet_type
 			}
 			packet_id := r.read_u16()!
+			if packet_id == 0 {
+				return err_bad_packet_type
+			}
 			mut props := []Property{}
 			mut codes := []u8{}
 			if version == .v5_0 {
@@ -831,7 +858,17 @@ fn decode_connect(mut r PacketReader) !ConnectOptions {
 }
 
 // encode_utf8_string writes s with its two-byte length prefix.
-fn encode_utf8_string(s string) []u8 {
+fn encode_utf8_string(s string) ![]u8 {
+	if !utf8.validate_str(s) || s.contains('\x00') {
+		return err_bad_utf8
+	}
+	return encode_binary(s)
+}
+
+fn encode_binary(s string) ![]u8 {
+	if s.len > 0xffff {
+		return error('mqtt: field exceeds 65535 bytes')
+	}
 	mut out := []u8{cap: s.len + 2}
 	out << u16_bytes(u16(s.len))
 	out << s.bytes()

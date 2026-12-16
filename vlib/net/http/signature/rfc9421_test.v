@@ -6,7 +6,6 @@
 module signature
 
 import encoding.base64
-import encoding.hex
 
 const sample_request_date = 'Tue, 20 Apr 2021 02:07:55 GMT'
 
@@ -56,6 +55,8 @@ fn test_b26_ed25519_signature_matches_rfc() {
 	want_signature := 'sig-b26=:wqcAqbmYJ2ji2glfAMaRy4gruYYnx2nEFN2HN6jrnDnQCK1u02Gb04v9EDgwUPiu4A0w6vuQv5lIp5WPpBKRCw==:'
 	assert out.signature_input == want_input
 	assert out.signature == want_signature
+	parsed := parse_signature(out.signature)!
+	assert parsed['sig-b26'].len == 64 // RFC 8032
 }
 
 fn test_b26_ed25519_verify_roundtrip() {
@@ -152,14 +153,4 @@ fn b24_components() Components {
 			'content-length': ['23']
 		}
 	}
-}
-
-// Sanity check: the raw Ed25519 signature is exactly 64 bytes (RFC 8032).
-fn test_ed25519_signature_is_64_bytes() {
-	seed := b64u_decode('n4Ni-HpISpVObnQMW0wOhCKROaIKqKtW_2ZYb2p9KcU')
-	priv := Key.ed25519_private(seed)
-	base := signature_base_string(b26_components(), b26_params())!
-	raw := sign_base(base.bytes(), priv)!
-	assert raw.len == 64
-	_ = hex.encode(raw)
 }

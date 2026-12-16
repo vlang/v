@@ -60,14 +60,13 @@ struct SelfTestShardPlan {
 }
 
 // self_test_shards assigns `files`, every test file of the checkout below the tested
-// folders, to `count` shards. The runner builds the tests of one module in one folder
-// into shared binaries of up to testing.test_module_batch_size() files (other tests in
-// binaries of up to testing.test_batch_size() files), compiling the module
-// once for each. Shards get whole chunks in decreasing order of weight. The
-// weight is normally the file count and includes estimated runtime for
-// instrumented tests. When sharing the autofree compiler, pin its probes together and
-// reserve the cost of building it once. All runners compute the same assignment and
-// keep the sources for their own shard so the test session can reuse them.
+// folders, to `count` shards. The runner batches internal tests by module
+// and directory. Tests with no module clause or an explicit `module main` use the
+// smaller program batch limit by default. Shards get whole chunks in
+// decreasing order of weight. The weight is normally the file count and includes
+// estimated runtime for instrumented tests. When sharing the autofree compiler, pin
+// its probes together and reserve the cost of building it once. All runners compute
+// the same assignment and keep the sources for their shard so the test session can reuse them.
 fn self_test_shards(files []string, shard SelfTestShard, estimate_cost bool, share_autofree bool) SelfTestShardPlan {
 	main_chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
 	module_chunk_size := if testing.test_module_batch_size() > 1 {
@@ -101,7 +100,7 @@ fn self_test_shards(files []string, shard SelfTestShard, estimate_cost bool, sha
 	mut chunks := []SelfTestChunk{}
 	for key in group_keys {
 		group := groups[key]
-		// The key ends with the module of the files: none, or `main`, for programs.
+		// The key ends with the declared module, which is empty for standalone tests.
 		key_module := key.all_after_last('\n')
 		chunk_size := if key_module in ['', 'main'] { main_chunk_size } else { module_chunk_size }
 		for start := 0; start < group.len; start += chunk_size {
@@ -638,6 +637,9 @@ fn main() {
 		vargs << os.args[1..args_idx]
 	}
 	os.unsetenv('VFLAGS')
+	// Nested builds a test drives itself can pass the session flags explicitly.
+	session_vargs := vtest.session_flags(vargs)
+	os.setenv('VTEST_VFLAGS', session_vargs, true)
 	targs := os.args#[args_idx + 1..]
 	cfg := Config.init(vargs, targs) or {
 		eprintln(err)
@@ -679,7 +681,7 @@ fn main() {
 	if cfg.run_just_essential {
 		all_test_files = essential_list.map(os.join_path(vroot, it))
 	}
-	mut tsession := testing.new_test_session(vargs.map(self_test_argument(it)).join(' '), true)
+	mut tsession := testing.new_test_session(session_vargs, true)
 	tsession.exec_mode = .compile_and_run
 	tsession.files << all_test_files.filter(!it.contains('testdata' + os.path_separator)
 		&& (shard.count == 1 || (shard_plan.assignments[it] or { self_test_shard_for_file(it, shard.count) }) == shard.index))
@@ -753,11 +755,4 @@ fn main() {
 		eprintln('\nError: failed ${tsession.benchmark.nfail} times.\n')
 		exit(1)
 	}
-}
-
-fn self_test_argument(arg string) string {
-	if arg != '' && !arg.contains_any(' \t\r\n\\\'"') {
-		return arg
-	}
-	return '"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"'
 }

@@ -26,7 +26,8 @@ fn gateway_send(mut gw net.UdpConn, to net.Addr, msg Message) ! {
 }
 
 // run_gateway answers one scripted client session on the loopback interface.
-// It also pushes a QoS 1 PUBLISH to the client before answering PINGREQ, which
+// Each numbered reply follows a stale acknowledgment with another ID.
+// The gateway also pushes a QoS 1 PUBLISH to the client before answering PINGREQ, which
 // exercises the client's message handler.
 fn run_gateway(mut gw net.UdpConn, topic_id u16) {
 	mut normal_unsubscribed := false
@@ -48,11 +49,24 @@ fn run_gateway(mut gw net.UdpConn, topic_id u16) {
 			Register {
 				gateway_send(mut gw, from, Message(RegAck{
 					topic_id:    topic_id
+					msg_id:      msg.msg_id + 1
+					return_code: .rejected_congestion
+				})) or { return }
+				gateway_send(mut gw, from, Message(RegAck{
+					topic_id:    topic_id
 					msg_id:      msg.msg_id
 					return_code: .accepted
 				})) or { return }
 			}
 			Subscribe {
+				gateway_send(mut gw, from, Message(SubAck{
+					flags:       Flags{
+						qos: msg.flags.qos
+					}
+					topic_id:    topic_id
+					msg_id:      msg.msg_id + 1
+					return_code: .rejected_congestion
+				})) or { return }
 				gateway_send(mut gw, from, Message(SubAck{
 					flags:       Flags{
 						qos: msg.flags.qos
@@ -66,8 +80,26 @@ fn run_gateway(mut gw net.UdpConn, topic_id u16) {
 				if msg.flags.qos == .at_least_once {
 					gateway_send(mut gw, from, Message(PubAck{
 						topic_id:    msg.topic_id
+						msg_id:      msg.msg_id + 1
+						return_code: .rejected_congestion
+					})) or { return }
+					gateway_send(mut gw, from, Message(PubAck{
+						topic_id:    msg.topic_id
 						msg_id:      msg.msg_id
 						return_code: .accepted
+					})) or { return }
+				} else if msg.flags.qos == .exactly_once {
+					for id in [msg.msg_id + 1, msg.msg_id] {
+						gateway_send(mut gw, from, Message(PubRec{
+							msg_id: id
+						})) or { return }
+					}
+				}
+			}
+			PubRel {
+				for id in [msg.msg_id + 1, msg.msg_id] {
+					gateway_send(mut gw, from, Message(PubComp{
+						msg_id: id
 					})) or { return }
 				}
 			}
@@ -93,6 +125,9 @@ fn run_gateway(mut gw net.UdpConn, topic_id u16) {
 				} else if msg.flags.topic_id_type != .predefined || msg.topic_id != topic_id {
 					return
 				}
+				gateway_send(mut gw, from, Message(UnsubAck{
+					msg_id: msg.msg_id + 1
+				})) or { return }
 				gateway_send(mut gw, from, Message(UnsubAck{
 					msg_id: msg.msg_id
 				})) or { return }
@@ -130,6 +165,7 @@ fn test_client_against_fake_gateway() {
 	sub_topic_id := client.subscribe('test/topic', .at_least_once)!
 	assert sub_topic_id == 42
 	client.publish(topic_id, 'payload'.bytes(), .at_least_once, false)!
+	client.publish(topic_id, 'payload'.bytes(), .exactly_once, false)!
 	client.ping()!
 	client.unsubscribe_topic('test/topic')!
 	client.unsubscribe(topic_id)!
