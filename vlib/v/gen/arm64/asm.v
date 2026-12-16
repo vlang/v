@@ -208,6 +208,13 @@ fn asm_lsl_imm(rd Reg, rn Reg, shift u32) u32 {
 	return 0xD3400000 | (immr << 16) | (imms << 10) | (u32(rn) << 5) | u32(rd)
 }
 
+// lsl wd, wn, #shift (alias for 32-bit UBFM)
+fn asm_lsl_imm_w(rd Reg, rn Reg, shift u32) u32 {
+	immr := (32 - shift) & 0x1f
+	imms := 31 - shift
+	return 0x53000000 | (immr << 16) | (imms << 10) | (u32(rn) << 5) | u32(rd)
+}
+
 // asr xd, xn, #shift (alias for SBFM)
 fn asm_asr_imm(rd Reg, rn Reg, shift u32) u32 {
 	return 0x9340FC00 | (shift << 16) | (u32(rn) << 5) | u32(rd)
@@ -582,9 +589,10 @@ fn asm_cbz(rt Reg, rel19 i32) u32 {
 	return 0xB4000000 | ((u32(rel19) & 0x7FFFF) << 5) | u32(rt)
 }
 
-// TBZ/TBNZ Xt, #63, #imm14
-fn asm_test_sign(rt Reg, negative bool, rel14 i32) u32 {
-	return 0xb6f80000 | (u32(negative) << 24) | ((u32(rel14) & 0x3fff) << 5) | u32(rt)
+// TBZ/TBNZ split the bit index between bit 31 and bits 23:19.
+fn asm_test_bit(rt Reg, bit u32, nonzero bool, rel14 i32) u32 {
+	return 0x36000000 | ((bit & 32) << 26) | (u32(nonzero) << 24) | ((bit & 31) << 19) |
+		((u32(rel14) & 0x3fff) << 5) | u32(rt)
 }
 
 // b.cond #imm19 (conditional branch)

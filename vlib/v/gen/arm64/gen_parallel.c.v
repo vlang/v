@@ -202,6 +202,7 @@ fn arm64_gen_worker(arg voidptr) voidptr {
 	mut batch := unsafe { &Arm64GenBatch(arg) }
 	mut g := Gen.new(batch.parent.m)
 	g.freestanding = batch.parent.freestanding
+	g.descriptor_args = batch.parent.descriptor_args
 	g.gc_runtime = batch.parent.gc_runtime
 	unsafe {
 		g.global_index = batch.parent.global_index

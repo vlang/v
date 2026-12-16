@@ -1,3 +1,4 @@
+import crypto.sha256
 import math.big
 import rand
 import rand.splitmix64
@@ -441,4 +442,61 @@ fn test_jacobi() {
 	assert big.jacobi(big.integer_from_int(5), big.integer_from_int(21)) == 1
 	assert big.jacobi(big.integer_from_int(-1), big.integer_from_int(3)) == -1
 	assert big.jacobi(big.integer_from_int(-1), big.integer_from_int(5)) == 1
+}
+
+fn test_named_consts() {
+	assert big.zero_int == big.integer_from_int(0)
+	assert big.one_int == big.integer_from_int(1)
+	assert big.two_int == big.integer_from_int(2)
+	assert big.three_int == big.integer_from_int(3)
+}
+
+fn test_indexed_consts() {
+	assert big.c0 == big.integer_from_int(0)
+	assert big.c1 == big.integer_from_int(1)
+	assert big.c2 == big.integer_from_int(2)
+	assert big.c3 == big.integer_from_int(3)
+	assert big.c4 == big.integer_from_int(4)
+	assert big.c5 == big.integer_from_int(5)
+	assert big.c6 == big.integer_from_int(6)
+	assert big.c7 == big.integer_from_int(7)
+	assert big.c8 == big.integer_from_int(8)
+	assert big.c9 == big.integer_from_int(9)
+	assert big.c10 == big.integer_from_int(10)
+	assert big.c11 == big.integer_from_int(11)
+	assert big.c12 == big.integer_from_int(12)
+	assert big.c13 == big.integer_from_int(13)
+	assert big.c14 == big.integer_from_int(14)
+	assert big.c15 == big.integer_from_int(15)
+	assert big.c16 == big.integer_from_int(16)
+	assert big.c17 == big.integer_from_int(17)
+	assert big.c18 == big.integer_from_int(18)
+	assert big.c19 == big.integer_from_int(19)
+	assert big.c20 == big.integer_from_int(20)
+}
+
+fn test_exponentiation() {
+	exponent := u32(66_777)
+	result := big.integer_from_int(2).pow(exponent)
+	assert result == big.integer_from_int(1).left_shift(exponent)
+
+	decimal := result.str()
+	assert decimal.len == 20_102
+	// The hash covers every decimal digit. Generated with Python:
+	// hashlib.sha256(str(1 << 66777).encode()).hexdigest()
+	assert sha256.hexhash(decimal) == '52e360b1abe62e4949116fecc34f595d563ab39589e0b600bbc4a5bc49732732'
+}
+
+fn test_dividing_big_numbers() {
+	exponent := u32(249_999)
+	// Preserve the operands 4 * 10^exponent and 2 * 10^exponent.
+	// Build the power of two with a shift to keep the intermediate products smaller.
+	base := big.integer_from_int(5).pow(exponent)
+	a := base.left_shift(exponent + 2)
+	b := base.left_shift(exponent + 1)
+	assert a.bit_len() == 830481
+	assert b.bit_len() == 830480
+	c := a / b
+	assert c.str() == '2'
+	assert c.bit_len() == 2
 }

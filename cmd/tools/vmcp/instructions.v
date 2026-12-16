@@ -27,6 +27,8 @@ pub fn instructions(ws &Workspace) string {
 		'   "does it compile", and it returns records with file, line and column.\n' +
 		'4. `v_test_run` for behaviour. `v_check` will not catch a wrong result.\n' +
 		'   Run `v_affected` first to narrow the suite to the tests a change can reach.\n' +
+		'5. `v_verify` when the code has contracts or an arithmetic boundary: it\n' +
+		'   proves what `v_check` only type-checks. It needs a solver.\n' +
 		'\n' +
 		'## Before guessing, ask\n' +
 		'\n' +

@@ -3,6 +3,8 @@ module canvas
 
 import crypto.sha256
 
+const cache_font = $embed_file('@VEXEROOT/examples/assets/fonts/RobotoMono-Regular.ttf')
+
 const gradient_stops = [Color4f{1, 0, 0, 1}, Color4f{0, 1, 0, 1}, Color4f{0, 0, 1, 1}]
 
 fn gradient_scene_hash(mut ctx GpuContext, rotated_radial bool) !string {
@@ -151,26 +153,21 @@ fn test_inverse_fills_match_graphite_pixels() {
 	assert sha256.sum(px).hex()[..16] == '9b08627a29d8eb90'
 }
 
-fn C.CFGetRetainCount(ref voidptr) i64
-
-fn test_wrapped_typeface_releases_its_retained_font_and_rejects_reuse() {
+fn test_freed_typeface_rejects_reuse() {
 	$if macos {
-		mut face := Typeface.from_file('/System/Library/Fonts/Supplemental/Arial.ttf')!
-		defer { face.free() }
-		before := C.CFGetRetainCount(face.ct_font)
-		mut wrapped := Typeface.from_ct_font(face.ct_font)!
-		assert C.CFGetRetainCount(face.ct_font) == before + 1
-		wrapped.free()
-		wrapped.free()
-		assert C.CFGetRetainCount(face.ct_font) == before
+		mut face := Typeface.from_data(cache_font.to_bytes())!
+		assert face.is_live()
+		face.free()
+		face.free()
+		assert !face.is_live()
 		mut s := new_raster_surface(width: 40, height: 40)!
 		s.clear(0xff123456)
-		s.draw_glyphs(Font{ typeface: wrapped }, [u16(36)], [Point{2, 25}], Point{}, Paint{}) or {
+		s.draw_glyphs(Font{ typeface: face }, [u16(36)], [Point{2, 25}], Point{}, Paint{}) or {
 			assert err.msg().contains('freed')
 			assert s.pixels.all(it == 0xff123456)
 			return
 		}
-		assert false, 'a freed font was passed to CoreText'
+		assert false, 'a freed font was accepted'
 	}
 }
 
@@ -178,7 +175,7 @@ fn test_strike_cache_is_bounded_and_preserves_recently_used_entries() {
 	$if macos {
 		clear_text_cache()
 		defer { clear_text_cache() }
-		mut face := Typeface.from_file('/System/Library/Fonts/Supplemental/Arial.ttf')!
+		mut face := Typeface.from_data(cache_font.to_bytes())!
 		defer { face.free() }
 		mut s := new_raster_surface(width: 80, height: 80)!
 		for i in 0 .. max_text_strikes {
@@ -198,7 +195,7 @@ fn test_strike_cache_is_bounded_and_preserves_recently_used_entries() {
 		clear_text_cache()
 		clear_text_cache()
 		assert strike_cache.strikes.len == 0
-		// Clearing native strike resources does not close the caller's face.
+		// Clearing the strike cache does not close the caller's face.
 		s.draw_glyphs(Font{ typeface: face, size: 8 }, [u16(36)], [Point{1, 60}], Point{}, Paint{})!
 		assert strike_cache.strikes.len == 1
 	}
@@ -208,7 +205,7 @@ fn test_glyph_cache_limits_masks_and_regenerates_identical_pixels() {
 	$if macos {
 		clear_text_cache()
 		defer { clear_text_cache() }
-		mut face := Typeface.from_file('/System/Library/Fonts/Supplemental/Arial.ttf')!
+		mut face := Typeface.from_data(cache_font.to_bytes())!
 		defer { face.free() }
 		rec := make_rec(Font{ typeface: face, size: 128 }, 0xff000000,
 			SurfaceProps{}, RasterMatrix.identity())!
@@ -231,8 +228,8 @@ fn test_typeface_free_removes_only_its_owned_strikes() {
 	$if macos {
 		clear_text_cache()
 		defer { clear_text_cache() }
-		mut first := Typeface.from_file('/System/Library/Fonts/Supplemental/Arial.ttf')!
-		mut second := Typeface.from_ct_font(first.ct_font)!
+		mut first := Typeface.from_data(cache_font.to_bytes())!
+		mut second := Typeface.from_data(cache_font.to_bytes())!
 		defer { second.free() }
 		mut s := new_raster_surface(width: 40, height: 40)!
 		for face in [first, second] {
