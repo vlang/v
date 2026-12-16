@@ -1119,9 +1119,6 @@ fn (mut g Gen) ensure_regalloc_tables(func &ssa.Function) {
 }
 
 fn (mut g Gen) reset_regalloc_tables(func &ssa.Function) {
-	for iv in g.ra_list {
-		g.ra_interval[iv.value - g.slot_value_base] = 0
-	}
 	for blk_id in func.blocks {
 		g.ra_block_index[int(blk_id) - g.block_offset_base] = 0
 	}
