@@ -183,9 +183,14 @@ fn test_new_alphabet_rejects_repeating_characters() ! {
 
 const round_trip_inputs = ['', 'hello world', '\x00\x00hello world']!
 
+fn fixture_bytes(text string) []u8 {
+	// The round-trip inputs are static strings and the encoders only read the view.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_each_named_alphabet_round_trips_its_own_output() {
 	for input in round_trip_inputs {
-		data := input.bytes()
+		data := fixture_bytes(input)
 		for _, a in alphabets {
 			enc := encode_walpha_bytes(data, a)
 			dec := decode_walpha_bytes(enc, a) or { panic(err) }
@@ -204,13 +209,13 @@ fn test_named_alphabets_do_not_share_an_encoding() {
 
 fn test_encode_bytes_agrees_with_encode_on_strings() {
 	for input in round_trip_inputs {
-		assert encode_bytes(input.bytes()) == encode(input).bytes(), '`${input}`'
+		assert encode_bytes(fixture_bytes(input)) == encode(input).bytes(), '`${input}`'
 	}
 }
 
 fn test_decode_bytes_round_trips() {
 	for input in round_trip_inputs {
-		data := input.bytes()
+		data := fixture_bytes(input)
 		dec := decode_bytes(encode_bytes(data)) or { panic(err) }
 		assert dec == data, '`${input}`'
 	}
