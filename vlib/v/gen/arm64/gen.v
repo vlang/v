@@ -1592,9 +1592,12 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 				src_size := g.m.type_size(src_val.typ)
 				if src_size > 8 && g.is_value_aggregate_type(src_val.typ) {
-					ptr_reg := g.load_val(ptr_id, 9)
 					if src_off := g.stack_slot(src_id) {
 						copy_size := g.aggregate_store_size(ptr_id, src_val.typ)
+						if dst_off := g.copy_slot(ptr_id) {
+							if g.emit_slot_copy(src_off, dst_off, copy_size) { return }
+						}
+						ptr_reg := g.load_val(ptr_id, 9)
 						g.emit_aggregate_words(ptr_reg, src_off, copy_size / 8, false)
 						if copy_size % 8 != 0 {
 							// The stack slot is a whole number of words, so the
@@ -1604,6 +1607,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 								copy_size % 8)
 						}
 					} else {
+						ptr_reg := g.load_val(ptr_id, 9)
 						src_reg := g.load_val(src_id, 8)
 						g.emit32(asm_str(Reg(src_reg), Reg(ptr_reg)))
 					}
@@ -1635,14 +1639,18 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 			} else {
 				result_size := g.m.type_size(val.typ)
-				ptr_reg, offset := g.memory_address(ptr_id, result_size)
 				if result_size > 8 && g.is_value_aggregate_type(val.typ) {
 					if val.typ > 0 && val.typ < g.m.type_store.types.len {
 						if off := g.stack_slot(val_id) {
 							copy_size := g.aggregate_load_size(ptr_id, val.typ)
 							copy_words := (copy_size + 7) / 8
 							total_words := (result_size + 7) / 8
-							g.emit_aggregate_words(ptr_reg, off, copy_words, true)
+							if copy_size == result_size {
+								if src_off := g.copy_slot(ptr_id) {
+									if g.emit_slot_copy(src_off, off, copy_size) { return }
+								}
+							}
+							g.emit_aggregate_words(g.load_val(ptr_id, 9), off, copy_words, true)
 							for wi in copy_words .. total_words {
 								g.emit_store_fp(int(xzr), off + wi * 8)
 							}
@@ -1650,6 +1658,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 						return
 					}
 				}
+				ptr_reg, offset := g.memory_address(ptr_id, result_size)
 				g.emit_load_offset(8, ptr_reg, val.typ, offset)
 				g.store_val(8, val_id)
 			}
@@ -3471,6 +3480,13 @@ fn (mut g Gen) emit_direct_copy(id int, next int) {
 	consumer := g.m.instrs[g.m.values[next].index]
 	returning := consumer.op == .ret
 	size := g.m.type_size(value.typ)
+	if !returning {
+		if src_off := g.copy_slot(src) {
+			if dst_off := g.copy_slot(consumer.operands[1]) {
+				if g.emit_slot_copy(src_off, dst_off, size) { return }
+			}
+		}
+	}
 	from := Reg(g.load_val(src, 9))
 	if !g.freestanding && size in [24, 48, 64] {
 		// Finish the load before reusing x9 for the destination.
@@ -4165,6 +4181,27 @@ fn (mut g Gen) emit_mov_imm(reg int, val i64) {
 			g.emit32(asm_movk(Reg(reg), part, hw))
 		}
 	}
+}
+
+// Over-aligned locals require a runtime address adjustment.
+fn (g &Gen) copy_slot(id int) ?int {
+	off := g.alloca_slot(id) or { return none }
+	if (g.alloca_alignment(id) or { 0 }) > 16 { return none }
+	return off
+}
+
+// Copy small descriptors directly between frame offsets. Read the complete
+// source before writing anything, including the third word of a string.
+fn (mut g Gen) emit_slot_copy(src int, dst int, size int) bool {
+	if size !in [16, 24] { return false }
+	from, a := g.pair_slot(src) or { return false }
+	to, b := g.pair_slot(dst) or { return false }
+	if src == dst { return true }
+	g.emit32(asm_ldp_offset(Reg(8), Reg(9), from, a))
+	if size == 24 { g.emit_load_fp(10, src + 16) }
+	g.emit32(asm_stp_offset(Reg(8), Reg(9), to, b))
+	if size == 24 { g.emit_store_fp(10, dst + 16) }
+	return true
 }
 
 // pair_slot selects an address encodable by LDP/STP without a scratch register.
