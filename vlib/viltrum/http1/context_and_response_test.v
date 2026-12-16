@@ -390,10 +390,6 @@ struct Msg {
 	message string
 }
 
-fn out_of(c Ctx) string {
-	return c.out.bytestr()
-}
-
 fn test_request_accessors() {
 	mut c :=
 		test_ctx('POST /u/42/files?name=a%20b&flag&x=1+2&k%65y=v HTTP/1.1\r\nHost: h\r\nX-A: 1\r\nx-a: 2\r\nContent-Length: 3\r\n\r\n 7 ')!
@@ -461,32 +457,32 @@ fn test_chunked_body() {
 fn test_text_response() {
 	mut c := test_ctx('GET / HTTP/1.1\r\nHost: h\r\n\r\n')!
 	c.text(200, 'hi')
-	assert out_of(c) == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\nhi'
+	assert output_view(c.out) == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\n\r\nhi'
 	assert c.status == 200 && c.responded
 	c.text(500, 'again')
-	assert out_of(c).ends_with('\r\n\r\nhi')
+	assert output_view(c.out).ends_with('\r\n\r\nhi')
 }
 
 fn test_head_keeps_length_drops_body() {
 	mut c := test_ctx('HEAD / HTTP/1.1\r\nHost: h\r\n\r\n')!
 	c.text(200, 'hi')
-	assert out_of(c).ends_with('Content-Length: 2\r\n\r\n')
+	assert output_view(c.out).ends_with('Content-Length: 2\r\n\r\n')
 }
 
 fn test_connection_headers() {
 	mut a := test_ctx('GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n')!
 	a.text(200, 'x')
-	assert out_of(a).contains('Connection: keep-alive\r\n')
+	assert output_view(a.out).contains('Connection: keep-alive\r\n')
 	mut b := test_ctx('GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n')!
 	b.text(200, 'x')
-	assert out_of(b).contains('Connection: close\r\n') && b.close_after
+	assert output_view(b.out).contains('Connection: close\r\n') && b.close_after
 	mut d := test_ctx('GET / HTTP/1.1\r\nHost: h\r\n\r\n')!
 	d.close()
 	d.text(200, 'x')
-	assert out_of(d).contains('Connection: close\r\n') && d.close_after
+	assert output_view(d.out).contains('Connection: close\r\n') && d.close_after
 	mut e := test_ctx('GET / HTTP/1.1\r\nHost: h\r\n\r\n')!
 	e.text(200, 'x')
-	assert !out_of(e).contains('Connection:')
+	assert !output_view(e.out).contains('Connection:')
 }
 
 fn test_extra_headers_date_and_server() {
@@ -496,7 +492,7 @@ fn test_extra_headers_date_and_server() {
 	c.set_header('X-Id', '7')
 	assert c.has_header('x-id') && !c.has_header('vary')
 	c.no_content(204)
-	s := out_of(c)
+	s := output_view(c.out)
 	assert s.starts_with('HTTP/1.1 204 No Content\r\nX-Id: 7\r\nDate: ')
 	assert s.ends_with(' GMT\r\nServer: viltrum\r\n\r\n')
 	assert !s.contains('Content-Length')
@@ -505,13 +501,13 @@ fn test_extra_headers_date_and_server() {
 fn test_text_int_json_bytes() {
 	mut a := test_ctx('GET / HTTP/1.1\r\nHost: h\r\n\r\n')!
 	a.text_int(200, -42)
-	assert out_of(a).ends_with('Content-Length: 3\r\n\r\n-42')
+	assert output_view(a.out).ends_with('Content-Length: 3\r\n\r\n-42')
 	mut b := test_ctx('GET / HTTP/1.1\r\nHost: h\r\n\r\n')!
 	b.json(200, Msg{ message: 'Hello, World!' })
-	assert out_of(b) == 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 27\r\n\r\n{"message":"Hello, World!"}'
+	assert output_view(b.out) == 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 27\r\n\r\n{"message":"Hello, World!"}'
 	mut d := test_ctx('GET / HTTP/1.1\r\nHost: h\r\n\r\n')!
 	d.bytes(201, 'application/octet-stream', [u8(1), 2])
-	assert out_of(d).starts_with('HTTP/1.1 201 Created\r\nContent-Type: application/octet-stream\r\nContent-Length: 2\r\n')
+	assert output_view(d.out).starts_with('HTTP/1.1 201 Created\r\nContent-Type: application/octet-stream\r\nContent-Length: 2\r\n')
 }
 
 fn late_cb(mut c Ctx, arg u64) {
@@ -525,12 +521,12 @@ fn test_no_response_once_deferred() {
 	c.after(50, late_cb, 0)
 	c.text(200, 'early')
 	c.json(200, Msg{ message: 'early' })
-	assert out_of(c) == ''
+	assert c.out.len == 0
 	assert c.deferred && !c.responded
 	mut d := test_ctx('GET / HTTP/1.1\r\nHost: h\r\n\r\n')!
 	d.fetch(Upstream{ id: 0 }, .get, '/x', late_cb, 0)
 	d.text(200, 'early')
-	assert out_of(d) == ''
+	assert d.out.len == 0
 }
 
 fn test_invalid_headers_are_dropped() {
@@ -541,7 +537,7 @@ fn test_invalid_headers_are_dropped() {
 	c.set_header('', 'v')
 	c.set_header('X-Ok', 'fine')
 	c.bytes(200, 'text/plain\r\nX-Evil: 1', [u8(`a`)])
-	o := out_of(c)
+	o := output_view(c.out)
 	assert !o.contains('Set-Cookie') && !o.contains('X B') && !o.contains('X:B')
 		&& !o.contains('X-Evil')
 	assert o.contains('X-Ok: fine\r\n') && o.contains('Content-Type: application/octet-stream\r\n')
@@ -552,10 +548,10 @@ fn test_capture_holds_the_response() {
 	c.capture = true
 	c.text(201, 'captured')
 	assert c.out.len == 0
-	assert c.captured_body().bytestr() == 'captured'
+	assert output_view(c.captured_body()) == 'captured'
 	c.capture = false
 	c.send_captured(c.captured_body(), 'x-test')
-	s := out_of(c)
+	s := output_view(c.out)
 	assert s.starts_with('HTTP/1.1 201 Created\r\n')
 	assert s.contains('Content-Encoding: x-test\r\n') && s.ends_with('\r\n\r\ncaptured')
 }
@@ -578,7 +574,7 @@ fn test_chain_runs_in_order() {
 	mut c := test_ctx('GET / HTTP/1.1\r\nHost: h\r\n\r\n')!
 	c.chain = [Handler(mw_one), Handler(mw_two), Handler(final_handler)]
 	c.chain[0](mut c)
-	s := out_of(c)
+	s := output_view(c.out)
 	assert s.index('X-1')? < s.index('X-2')?
 	assert s.ends_with('done')
 }
@@ -630,7 +626,7 @@ fn test_seventeenth_header_is_dropped() {
 		c.set_header('X-N${i}', 'v')
 	}
 	c.text(200, 'ok')
-	out := out_of(c)
+	out := output_view(c.out)
 	assert out.contains('X-N15: v\r\n')
 	assert !out.contains('X-N16')
 }
