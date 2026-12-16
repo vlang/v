@@ -1172,6 +1172,9 @@ fn (m &Module) type_align_for_layout_inner(typ_id TypeID, depth int) int {
 		if size >= 4 {
 			return 4
 		}
+		if size >= 2 {
+			return 2
+		}
 		return 1
 	}
 	if typ.kind == .array_t {
