@@ -5,6 +5,8 @@ import v.pref
 
 fn test_fastc_rejects_contracts_instead_of_erasing_them() {
 	for source in [
+		'spec fn pred(x int) bool { return x > 0 }',
+		'spec interface Stepper { step(x u32) u32 { ensures result == x } }',
 		'fn identity(x int) int ensures result == x { return x }',
 		'fn identity(x int) int\nensures\nresult == x\n{ return x }',
 		'fn positive(x int) requires x > 0 {}',
@@ -18,7 +20,7 @@ fn test_fastc_rejects_contracts_instead_of_erasing_them() {
 				module_name: 'main'
 			}, prefs, []int{}, map[u32]bool{}, flat.TypeTextBindings{}, map[string]bool{},
 				mut functions) or {
-				assert err.msg().contains('function contracts'), err.msg()
+				assert err.msg().contains('contracts'), err.msg()
 				continue
 			}
 			assert false, 'fastc accepted a contract: ${source}'

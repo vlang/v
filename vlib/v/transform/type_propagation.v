@@ -1072,10 +1072,13 @@ fn (t &Transformer) normalize_field_type_with_owner_substitution(typ_id u32, own
 	if allow_owner_substitution && owner.generic_app_valid() && owner.generic_app_base() != 0 {
 		params := t.generic_struct_param_names_for_base_id(owner.generic_app_base())
 		// Arguments belong to the instantiation site, rather than the module
-		// declaring the generic field. Qualify them before owner substitution.
+		// declaring the generic field. Qualify them before owner substitution, and lock
+		// a program type that the declaring module has a type of the same name for.
+		owner_module := source_type_name(owner.field_owner_module())
 		mut qualified_args := []u32{cap: owner.generic_app_args().len}
 		for arg in owner.generic_app_args() {
-			qualified_args << t.qualify_generic_arg_for_decl_module(arg, t.cur_module)
+			qualified_arg := t.qualify_generic_arg_for_decl_module(arg, t.cur_module)
+			qualified_args << t.lock_colliding_main_generic_type_text(qualified_arg, owner_module)
 		}
 		substituted := if params.len > 0 {
 			substitute_generic_type_text_with_params(typ_id, qualified_args, params)

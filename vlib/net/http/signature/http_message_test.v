@@ -6,7 +6,6 @@
 module signature
 
 import crypto.ecdsa
-import crypto.ed25519
 import encoding.base64
 import net.http
 
@@ -84,9 +83,9 @@ fn test_verify_request_requires_content_digest_coverage_for_body_by_default() {
 }
 
 fn test_sign_and_verify_request_ed25519_roundtrip() {
-	seed := []u8{len: 32, init: u8(index)}
-	priv_obj := ed25519.new_key_from_seed(seed)
-	pub_bytes := []u8(priv_obj.public_key())
+	// Use the RFC 9421 Appendix B test key so verification has an independent public key.
+	seed := base64.url_decode('n4Ni-HpISpVObnQMW0wOhCKROaIKqKtW_2ZYb2p9KcU=')
+	pub_bytes := base64.url_decode('JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs=')
 
 	priv_key := Key.ed25519_private(seed).with_keyid('alice-ed25519')
 	pub_key := Key.ed25519_public(pub_bytes)

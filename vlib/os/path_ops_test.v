@@ -1,5 +1,16 @@
 module os
 
+const path_ops_root = join_path(vtmp_dir(), 'os_path_ops_${getpid()}')
+
+fn testsuite_begin() {
+	rmdir_all(path_ops_root) or {}
+	mkdir(path_ops_root)!
+}
+
+fn testsuite_end() {
+	rmdir_all(path_ops_root) or {}
+}
+
 fn test_is_absolute_and_separator() {
 	$if windows {
 		assert is_absolute('C:/Users/me')
@@ -42,16 +53,11 @@ fn test_volume_name() {
 }
 
 fn test_same_file() {
-	path := join_path(temp_dir(), 'v_os_samefile_a.txt')
-	copy_path := join_path(temp_dir(), 'v_os_samefile_link.txt')
-	other := join_path(temp_dir(), 'v_os_samefile_b.txt')
+	path := join_path(path_ops_root, 'v_os_samefile_a.txt')
+	copy_path := join_path(path_ops_root, 'v_os_samefile_link.txt')
+	other := join_path(path_ops_root, 'v_os_samefile_b.txt')
 	write_file(path, 'same content') or { panic('write: ${err}') }
 	write_file(other, 'same content') or { panic('write: ${err}') }
-	defer {
-		rm(path) or {}
-		rm(copy_path) or {}
-		rm(other) or {}
-	}
 	assert same_file(path, path)!
 	assert !same_file(path, other)!
 	// a byte-for-byte copy made by read/write is a distinct object ...
@@ -59,7 +65,7 @@ fn test_same_file() {
 	assert !same_file(path, copy_path)!, 'byte copies are distinct objects'
 	// ... while a hard link is the very same one (POSIX only)
 	$if !windows {
-		hard := join_path(temp_dir(), 'v_os_samefile_hard.txt')
+		hard := join_path(path_ops_root, 'v_os_samefile_hard.txt')
 		link(path, hard)!
 		assert same_file(path, hard)!
 		rm(hard)!
@@ -75,14 +81,10 @@ fn test_same_file() {
 }
 
 fn test_copy_file_preserves_mode_and_content() {
-	src := join_path(temp_dir(), 'v_os_copy_src.txt')
-	dst := join_path(temp_dir(), 'v_os_copy_dst.txt')
+	src := join_path(path_ops_root, 'v_os_copy_src.txt')
+	dst := join_path(path_ops_root, 'v_os_copy_dst.txt')
 	write_file(src, 'payload') or { panic('write: ${err}') }
 	chmod(src, 0o640) or {}
-	defer {
-		rm(src) or {}
-		rm(dst) or {}
-	}
 	copy_file(src, dst)!
 	assert read_file(dst) or { panic('read: ${err}') } == 'payload'
 	$if !windows {
@@ -146,9 +148,8 @@ fn test_user_dirs() {
 }
 
 fn test_same_file_unicode_and_directories() {
-	root := join_path(temp_dir(), 'v_same_file_é_目录')
-	mkdir_all(root)!
-	defer { rmdir_all(root) or {} }
+	root := join_path(path_ops_root, 'v_same_file_é_目录')
+	mkdir(root)!
 	path := join_path(root, 'café.txt')
 	write_file(path, 'payload')!
 	assert same_file(root, root)!
@@ -164,12 +165,9 @@ fn test_copy_file_uses_symbolic_link_target_mode() {
 	$if windows {
 		return
 	}
-	root := join_path(temp_dir(), 'v_copy_file_symlink_mode')
-	mkdir_all(root)!
-	defer { rmdir_all(root) or {} }
-	source := join_path(root, 'source')
-	symbolic := join_path(root, 'symbolic')
-	destination := join_path(root, 'destination')
+	source := join_path(path_ops_root, 'mode_source')
+	symbolic := join_path(path_ops_root, 'symbolic')
+	destination := join_path(path_ops_root, 'mode_destination')
 	write_file(source, 'content')!
 	chmod(source, 0o640)!
 	symlink(source, symbolic)!
@@ -179,11 +177,8 @@ fn test_copy_file_uses_symbolic_link_target_mode() {
 }
 
 fn test_copy_file_rejects_source_aliases() {
-	root := join_path(temp_dir(), 'v_copy_file_source_alias')
-	mkdir_all(root)!
-	defer { rmdir_all(root) or {} }
-	source := join_path(root, 'source')
-	alias := join_path(root, 'alias')
+	source := join_path(path_ops_root, 'alias_source')
+	alias := join_path(path_ops_root, 'alias')
 	write_file(source, 'preserved')!
 	link(source, alias)!
 	for destination in [source, alias] {
@@ -194,4 +189,102 @@ fn test_copy_file_rejects_source_aliases() {
 		assert false, 'copy to a source alias must fail'
 	}
 	assert read_file(source)! == 'preserved'
+}
+
+struct ExpandEnvSavedValue {
+	name  string
+	value ?string
+}
+
+fn set_expand_env_test_values(values map[string]string) []ExpandEnvSavedValue {
+	mut saved := []ExpandEnvSavedValue{}
+	for name, value in values {
+		saved << ExpandEnvSavedValue{name, getenv_opt(name)}
+		setenv(name, value, true)
+	}
+	return saved
+}
+
+fn restore_expand_env_test_values(saved []ExpandEnvSavedValue) {
+	for entry in saved {
+		if value := entry.value {
+			setenv(entry.name, value, true)
+		} else {
+			unsetenv(entry.name)
+		}
+	}
+}
+
+fn test_expand_env() {
+	saved := set_expand_env_test_values({
+		'V_TEST_EXPAND': 'hello'
+	})
+	defer { restore_expand_env_test_values(saved) }
+	assert expand_env('\$V_TEST_EXPAND') == 'hello'
+	assert expand_env('\${V_TEST_EXPAND}') == 'hello'
+	assert expand_env('x=\$V_TEST_EXPAND!') == 'x=hello!'
+	assert expand_env('\$V_TEST_EXPAND/\${V_TEST_EXPAND}') == 'hello/hello'
+	assert expand_env('no vars') == 'no vars'
+	assert expand_env('') == ''
+}
+
+fn test_expand_env_missing_empty_and_nonrecursive_values() {
+	saved := set_expand_env_test_values({
+		'V_TEST_EXPAND_MISSING': ''
+		'V_TEST_EXPAND_EMPTY':   ''
+		'V_TEST_EXPAND_LITERAL': '\$V_TEST_EXPAND_MISSING'
+	})
+	defer { restore_expand_env_test_values(saved) }
+	unsetenv('V_TEST_EXPAND_MISSING')
+	assert expand_env('a\$V_TEST_EXPAND_MISSING/b') == 'a/b'
+	assert expand_env('a\${V_TEST_EXPAND_EMPTY}b') == 'ab'
+	assert expand_env('\$V_TEST_EXPAND_LITERAL') == '\$V_TEST_EXPAND_MISSING'
+}
+
+fn test_expand_env_special_and_numeric_names() {
+	saved := set_expand_env_test_values({
+		'1':  'one'
+		'10': 'ten'
+		'*':  'star'
+		'#':  'count'
+		'$':  'dollar'
+		'@':  'args'
+		'!':  'bang'
+		'?':  'status'
+		'-':  'flags'
+	})
+	defer { restore_expand_env_test_values(saved) }
+	assert expand_env('\$10') == 'one0'
+	assert expand_env('\${10}') == 'ten'
+	assert expand_env('\$1suffix') == 'onesuffix'
+	assert expand_env('\$*\$#\$\$\$@\$!\$?\$-') == 'starcountdollarargsbangstatusflags'
+	assert expand_env('\${*}\${#}\${\$}\${@}\${!}\${?}\${-}') == 'starcountdollarargsbangstatusflags'
+}
+
+fn test_expand_env_malformed_braces_and_literal_dollars() {
+	assert expand_env('before\${}after') == 'beforeafter'
+	assert expand_env('before\${after') == 'beforeafter'
+	assert expand_env('\${') == ''
+	assert expand_env('\$') == '\$'
+	assert expand_env('a\$ b') == 'a\$ b'
+	assert expand_env('\$+\$%\$}') == '\$+\$%\$}'
+}
+
+fn test_expand_env_braced_names_and_unicode() {
+	saved := set_expand_env_test_values({
+		'V_TEST_EXPAND_WITH-DASH': 'dash'
+		'V_TEST_EXPAND_Büro':      'gebäude'
+	})
+	defer { restore_expand_env_test_values(saved) }
+	assert expand_env('\${V_TEST_EXPAND_WITH-DASH}') == 'dash'
+	assert expand_env('前\${V_TEST_EXPAND_Büro}後') == '前gebäude後'
+	assert expand_env('\$界') == '\$界'
+}
+
+fn test_expand_env_does_not_truncate_names_at_nul() {
+	saved := set_expand_env_test_values({
+		'V_TEST_EXPAND_NUL': 'prefix value'
+	})
+	defer { restore_expand_env_test_values(saved) }
+	assert expand_env('\${V_TEST_EXPAND_NUL\0suffix}') == ''
 }
