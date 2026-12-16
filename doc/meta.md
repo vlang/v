@@ -87,6 +87,10 @@ fn main() {
 Ordinary calls outside constant and enum initializers still execute at runtime. Use `$comptime(...)`
 at an individual call site when evaluation is required there.
 
+An enum initializer can read a member of an enum declared later, including an implicitly
+numbered member. Compile-time evaluation follows these dependencies by member. A reference
+back to a different member is valid if the initializers do not form a cycle.
+
 C values are known only to the C compiler. In an initializer that reads a `C.` name, the parts
 reading it are left to the C compiler, and each other part containing an `@[comptime]` call is
 evaluated separately. This includes both branches of a condition that reads a C value:
@@ -117,6 +121,79 @@ fn main() {
 An initializer that reads a constant or enum member computed from a C value is not evaluated as a
 whole; only the `$comptime(...)` expressions inside it are. Functions called during evaluation
 cannot read C values.
+
+## Returning a type
+
+An `@[comptime]` function can declare `type` as its return type. Return a type from each
+branch. Use `$comptime(...)` where a declaration needs a type, including an alias, a struct
+field, a parameter, or a function result. All arguments must be known at compile time.
+
+```v
+@[comptime]
+fn word(bits int) type {
+	if bits <= 32 {
+		return u32
+	}
+	return u64
+}
+
+type Word = $comptime(word(32))
+
+struct Packet {
+	data $comptime(word(64))
+}
+
+fn widen(x $comptime(word(32))) $comptime(word(64)) {
+	return u64(x)
+}
+
+fn main() {
+	p := Packet{ data: widen(u32(42)) }
+	assert typeof(p.data).name == 'u64'
+	assert sizeof(Word) == 4
+}
+```
+
+The compiler resolves each call separately. `Word` follows the usual rules for a V type alias.
+A function returning `type` cannot be called at runtime.
+
+For a fixed layout, return an anonymous struct directly. When exporting a type from a public
+function, place the fields that callers can access under `pub:`. A generic function can use
+its type parameters in the fields. Each call substitutes the supplied types into the layout.
+
+For a computed layout, start with `mut s := $struct()` and call `s.add_field(name, type)`
+in an ordinary `for` loop. Names must be unique V field identifiers. Fields keep their
+insertion order.
+
+```v
+@[comptime]
+pub fn point_type[T]() type {
+	return struct {
+	pub:
+		x T
+	}
+}
+
+@[comptime]
+fn columns(n int) type {
+	mut s := $struct()
+	for i in 0 .. n {
+		s.add_field('col_${i}', int)
+	}
+	return s
+}
+
+type Point = $comptime(point_type[int]())
+type SmallPoint = $comptime(point_type[u16]())
+type Row = $comptime(columns(2))
+
+fn main() {
+	assert sizeof(SmallPoint) == 2
+	p := Point{ x: 20 }
+	row := Row{ col_0: p.x, col_1: 22 }
+	assert row.col_0 + row.col_1 == 42
+}
+```
 
 ## Constructing data
 
@@ -296,8 +373,8 @@ Conversions of type aliases implementing `IError` to interfaces produce a compil
 during evaluation. This applies to aliases of scalar and aggregate types.
 A native pointer cannot be transferred from the compiler process to the generated program.
 
-Compile-time execution evaluates values. Type-valued functions and an AST macro API are outside
-this interface.
+A function [returning a type](#returning-a-type) can supply the type for a declaration.
+The evaluator cannot generate syntax trees.
 
 ## Testing meta code
 
@@ -316,5 +393,5 @@ The integration suites cover execution, diagnostics, and comparisons with runtim
 
 ```sh
 v vlib/v/compiler_tests/meta_test.v
-v vlib/v/tests/meta_review_test.v
+v vlib/v/tests/android_eval_failing_tests_and_meta_review_test.v
 ```

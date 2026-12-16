@@ -216,6 +216,12 @@ fn (c &Checker) check_number(num ast.Number) ! {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" (with exponent) can only have one exponent in ...${c.excerpt(num.pos)}...')
 		}
+		for ch in lit_sans_sign.to_lower().all_before('e') {
+			if !ch.is_digit() && ch !in [`_`, `.`] {
+				return error(@MOD + '.' + @STRUCT + '.' + @FN +
+					' invalid digit `${ch.ascii_str()}` before the exponent in "${lit}" in ...${c.excerpt(num.pos)}...')
+			}
+		}
 		start := if exponent.starts_with('+') || exponent.starts_with('-') { 1 } else { 0 }
 		if start == exponent.len || !exponent[start].is_digit() {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
@@ -245,7 +251,7 @@ fn (c &Checker) check_number(num ast.Number) ! {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" (float) can not have underscores before or after the decimal point in ...${c.excerpt(num.pos)}...')
 		}
-		if lit_lower_case.contains('e.') || lit.contains('.e') {
+		if lit_lower_case.contains('e.') || lit_lower_case.contains('.e') {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" (float) can not have decimal points on either side of the exponent notation in ...${c.excerpt(num.pos)}...')
 		}

@@ -39,12 +39,21 @@ fn joint_repo(case string, name string) !string {
 	return path.replace(os.path_separator, '/')
 }
 
+fn joint_tag_manifest(repo string, tag string, manifest string) ! {
+	path := os.join_path(repo, 'v.mod')
+	first := !os.exists(path)
+	os.write_file(path, manifest)!
+	// Only the first release needs git add. Commit subsequent edits by path.
+	if first {
+		joint_git(repo, ['add', 'v.mod'])
+	}
+	joint_git(repo, ['commit', '-m', tag, '--', 'v.mod'])
+	joint_git(repo, ['tag', tag])
+}
+
 fn joint_tag(repo string, name string, tag string, deps []string) !string {
 	dependencies := deps.map("'${it}'").join(', ')
-	os.write_file(os.join_path(repo, 'v.mod'), "Module { name: '${name}' version: '${tag.trim_string_left('v')}' dependencies: [${dependencies}] }\n")!
-	joint_git(repo, ['add', 'v.mod'])
-	joint_git(repo, ['commit', '-m', tag])
-	joint_git(repo, ['tag', tag])
+	joint_tag_manifest(repo, tag, "Module { name: '${name}' version: '${tag.trim_string_left('v')}' dependencies: [${dependencies}] }\n")!
 	return head_revision(repo)
 }
 
@@ -68,10 +77,7 @@ fn joint_cli(args []string) string {
 
 fn joint_retracted_tag(repo string, tag string, ranges []string) ! {
 	values := ranges.map("'${it}'").join(', ')
-	os.write_file(os.join_path(repo, 'v.mod'), "Module { name: 'shared' version: '${tag.trim_string_left('v')}' retracted: [${values}] }\n")!
-	joint_git(repo, ['add', 'v.mod'])
-	joint_git(repo, ['commit', '-m', tag])
-	joint_git(repo, ['tag', tag])
+	joint_tag_manifest(repo, tag, "Module { name: 'shared' version: '${tag.trim_string_left('v')}' retracted: [${values}] }\n")!
 }
 
 fn test_joint_dependency_count_is_verbose_and_works_offline() {

@@ -141,6 +141,50 @@ fn test_value_parameters_with_separate_backing_do_not_allocate() {
 	assert sum == (rounds + 1) * (11 + 7 + 42)
 }
 
+fn (mut it Iter) next_view() ?Row {
+	if it.i >= it.data.len {
+		return none
+	}
+	it.i++
+	// The bounds check keeps the one-byte view inside the input array.
+	return Row{
+		payload: unsafe { (&u8(it.data.data) + it.i - 1).vbytes(1) }
+	}
+}
+
+@[noinline]
+fn first_view(f Frames) int {
+	mut it := f.iter()
+	row := it.next_view() or { panic('expected a row') }
+	return int(row.int4(0) or { panic(err) })
+}
+
+@[noinline]
+fn walk_views(data []u8) int {
+	mut it := Iter{ data: data }
+	mut count := 0
+	for {
+		row := it.next_view() or { break }
+		count += row.payload.len
+	}
+	first_row := Row{ payload: data }
+	return count + int(first_row.int4(0) or { 0 })
+}
+
+fn test_byte_view_and_narrow_result_keep_the_iterator_and_value_parameter_on_the_stack() {
+	f := Frames{ data: [u8(3), 4] }
+	mut sum := first_view(f) + walk_views(f.data)
+	before := gc_heap_usage().total_bytes
+	for _ in 0 .. rounds {
+		sum += first_view(f) + walk_views(f.data)
+	}
+	allocated := gc_heap_usage().total_bytes - before
+	if sizeof(voidptr) > sizeof(i32) {
+		assert allocated == 0
+	}
+	assert sum == (rounds + 1) * 8
+}
+
 struct EncodedAddressValue {
 	value int
 }

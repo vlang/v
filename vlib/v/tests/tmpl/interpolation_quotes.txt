@@ -4,3 +4,4 @@ ${if cond { 'x' } else { 'y' }}
 @{if cond { 'x' } else { 'y' }}
 ${quote_template_greet('}')} ${quote_template_greet('it\'s fine')}
 literal 'quote' and \slash
+${'abc'.contains_u8(`{`)} ${'abc'.contains_u8(`}`)}
