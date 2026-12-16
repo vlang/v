@@ -124,6 +124,17 @@ fn sys_waitid(which WiWhich, pid int, infop &int, options int, ru voidptr) Errno
 	}
 }
 
+// bf_futex_raw issues futex (240) for the bf_futex_* wrappers. The sixth
+// argument travels in ebp, which sys_call5 does not set, so operations that
+// need a nonzero `third` (val3) report ENOSYS instead of passing garbage.
+fn bf_futex_raw(address voidptr, operation int, value u32, timeout voidptr, second voidptr, third u32) i64 {
+	if third != 0 {
+		return -38
+	}
+	return i64(int(sys_call5(240, uint(address), uint(operation), uint(value), uint(timeout),
+		uint(second))))
+}
+
 fn sys_call0(scn uint) uint {
 	mut res := uint(0)
 	asm volatile i386 {
