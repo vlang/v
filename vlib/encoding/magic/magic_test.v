@@ -35,16 +35,16 @@ fn test_detect_formats() {
 	assert detect_fixture('\x00asm\x01\x00\x00\x00') == .wasm
 	assert detect_fixture('dex\n035\x00') == .dex
 	assert detect_fixture('SQLite format 3\x00') == .sqlite
-	assert detect('PK\x03\x04\x14\x00'.bytes()) == .zip
-	assert detect('PK\x05\x06\x00\x00'.bytes()) == .zip
-	assert detect('\x1f\x8b\x08\x00'.bytes()) == .gzip
-	assert detect('BZh9'.bytes()) == .bzip2
-	assert detect('\xfd7zXZ\x00'.bytes()) == .xz
-	assert detect('\x28\xb5\x2f\xfd'.bytes()) == .zstd
-	assert detect('7z\xbc\xaf\x27\x1c'.bytes()) == .seven_zip
-	assert detect('Rar!\x1a\x07\x00'.bytes()) == .rar
-	assert detect('%PDF-1.7'.bytes()) == .pdf
-	assert detect('\x89PNG\r\n\x1a\n'.bytes()) == .png
+	assert detect_fixture('PK\x03\x04\x14\x00') == .zip
+	assert detect_fixture('PK\x05\x06\x00\x00') == .zip
+	assert detect_fixture('\x1f\x8b\x08\x00') == .gzip
+	assert detect_fixture('BZh9') == .bzip2
+	assert detect_fixture('\xfd7zXZ\x00') == .xz
+	assert detect_fixture('\x28\xb5\x2f\xfd') == .zstd
+	assert detect_fixture('7z\xbc\xaf\x27\x1c') == .seven_zip
+	assert detect_fixture('Rar!\x1a\x07\x00') == .rar
+	assert detect_fixture('%PDF-1.7') == .pdf
+	assert detect_fixture('\x89PNG\r\n\x1a\n') == .png
 	assert detect('\xff\xd8\xff\xe0'.bytes()) == .jpeg
 	assert detect('GIF89a'.bytes()) == .gif
 	assert detect('GIF87a'.bytes()) == .gif
