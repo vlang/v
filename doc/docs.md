@@ -1880,6 +1880,9 @@ There are further built-in methods for arrays:
 * `a.insert(i, val)` inserts a new element `val` at index `i` and
   shifts all following elements to the right
 * `a.insert(i, [3, 4, 5])` inserts several elements
+* On the C backend, `a.try_push(val)` appends one element and `a.try_insert(i, val)` inserts
+  one element without growing the array. Both return `false` and leave the array unchanged
+  if it is full or is a slice. Insertion also fails if `i` is outside `0` through `a.len`.
 * `a.prepend(val)` inserts a value at the beginning, equivalent to `a.insert(0, val)`
 * `a.prepend(arr)` inserts elements of array `arr` at the beginning
 * `a.trim(new_len)` shortens the array to `new_len` elements. It panics for negative lengths
@@ -2252,6 +2255,11 @@ Postfix updates to a mutable map value field, such as `m[key].level++`, update t
 entry and insert a zero value first when the key is absent. The key is evaluated once.
 Internal map methods, such as `get`, are private and cannot be passed as function values.
 Use indexing (`m[key]`) and the public map operations to access entries.
+
+On the C backend, `m.try_put(key, value)` updates a mutable map without growing or rehashing
+its storage. Updating an existing entry succeeds even when the map is full. If a new entry
+would require growth or rehashing, it returns `false` and leaves the map unchanged.
+The map still clones new string keys.
 
 ```v
 mut m := map[string]int{} // a map with `string` keys and `int` values

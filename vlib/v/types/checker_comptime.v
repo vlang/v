@@ -4074,7 +4074,7 @@ fn (mut tc TypeChecker) assert_side_effect(id flat.NodeId, certain_only bool) ?(
 					recv_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(fn_node, 0)))
 					if (recv_type is Array && checker_builtin_array_method_mutates(fn_node.value))
 						|| (recv_type is Map
-							&& fn_node.value in ['clear', 'delete', 'move', 'reserve']) {
+							&& fn_node.value in ['clear', 'delete', 'move', 'reserve', 'try_put']) {
 						return id, 'a call that modifies its receiver'
 					}
 				}

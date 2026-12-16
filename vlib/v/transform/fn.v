@@ -11393,6 +11393,9 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 	if fn_node.value in ['prepend', 'insert'] {
 		return t.lower_array_insert_call(node, fn_node, base_type, elem_type_id)
 	}
+	if fn_node.value in ['try_push', 'try_insert'] {
+		return t.lower_array_try_push_call(node, fn_node, base_type, elem_type_id)
+	}
 	if fn_node.value == 'push_many' {
 		return t.lower_array_push_many_call(node, fn_node, base_type, elem_type_id)
 	}
@@ -12266,6 +12269,25 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 		}
 		return delete_call
 	}
+	if fn_node.value == 'try_put' {
+		if node.children_count < 3 { return none }
+		key_type_source_id, value_type := t.map_type_parts(clean_type)
+		if key_type_source_id == 0 || value_type == 0 { return none }
+		t.mark_fn_used('map__try_put')
+		key_id := t.child(node, 1)
+		value_id := t.child(node, 2)
+		key_name := t.new_temp('map_key')
+		value_name := t.new_temp('map_value')
+		t.pending_stmts << t.make_decl_assign_typed(key_name, t.transform_expr_for_type(key_id,
+			key_type_source_id), t.map_key_storage_type(key_type_source_id))
+		t.pending_stmts << t.make_decl_assign_typed(value_name, t.transform_expr_for_type(value_id,
+			value_type), value_type)
+		return t.make_call_typed('map__try_put', [
+			t.runtime_addr(base, base_type),
+			t.make_prefix(.amp, t.make_ident(key_name)),
+			t.make_prefix(.amp, t.make_ident(value_name)),
+		], flat.source_type_bool)
+	}
 	if fn_node.value !in ['keys', 'values'] { return none }
 	elem_type := (if fn_node.value == 'keys' {
 		t.map_key_type(clean_type)
@@ -12459,7 +12481,7 @@ fn map_method_is_lowered_by_transform(method string) bool {
 		4 { method == 'keys' || method == 'free' || method == 'move' }
 		5 { method == 'clear' || method == 'clone' }
 		6 { method == 'values' || method == 'delete' }
-		7 { method == 'reserve' }
+		7 { method == 'reserve' || method == 'try_put' }
 		else { false }
 	}
 }

@@ -9184,6 +9184,14 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					}
 					return known_method_call('array.${fn_node.value}', params, builtin_void_type)
 				}
+				'try_push', 'try_insert' {
+					params := if fn_node.value == 'try_insert' {
+						tarr3(mutating_receiver_param_type(base_type), builtin_int_type, clean_array.elem_type)
+					} else {
+						tarr2(mutating_receiver_param_type(base_type), clean_array.elem_type)
+					}
+					return known_method_call('array.${fn_node.value}', params, builtin_bool_type)
+				}
 				'filter' {
 					if bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) {
 						tc.record_error(.call_arg_mismatch, 'cannot filter array elements: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
@@ -13497,6 +13505,9 @@ fn (tc &TypeChecker) map_builtin_call_info(base_type Type, m Map, method string,
 		'delete' {
 			tarr2(base_type, m.key_type)
 		}
+		'try_put' {
+			tarr3(base_type, m.key_type, m.value_type)
+		}
 		'clear', 'free', 'keys', 'values' {
 			tarr1(base_type)
 		}
@@ -13521,6 +13532,9 @@ fn (tc &TypeChecker) map_builtin_call_info(base_type Type, m Map, method string,
 		'move' {
 			Type(m)
 		}
+		'try_put' {
+			builtin_bool_type
+		}
 		else {
 			builtin_void_type
 		}
@@ -13539,7 +13553,7 @@ fn checker_is_raw_collection_method_name(name string, prefix string) bool {
 
 fn checker_builtin_array_method_mutates(method string) bool {
 	return method in ['clear', 'delete', 'delete_last', 'insert', 'move', 'pop', 'pop_left', 'prepend',
-		'reverse_in_place', 'sort', 'sort_with_compare']
+		'reverse_in_place', 'sort', 'sort_with_compare', 'try_push', 'try_insert']
 }
 
 // is_print_style_fn_name reports whether is print style fn name applies in types.
@@ -14396,7 +14410,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		// A method that a map alias declares itself, such as `fn (m MyMap) delete(k string)`,
 		// is called instead of the builtin one and keeps its own receiver mutability.
 		builtin_map_mutating_receiver := unalias_and_unwrap_pointer_type(recv_type) is Map
-			&& fn_node.value in ['clear', 'delete', 'move', 'reserve']
+			&& fn_node.value in ['clear', 'delete', 'move', 'reserve', 'try_put']
 			&& (info.name.len == 0 || info.name.starts_with('map.'))
 		mutating_receiver := tc.mut_receiver_methods[info.name] || builtin_map_mutating_receiver
 		if mutating_receiver {
@@ -16383,7 +16397,8 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		}
 		return true
 	}
-	if method in ['clear', 'delete_last', 'reverse_in_place', 'sort', 'sort_with_compare'] {
+	if method in ['clear', 'delete_last', 'reverse_in_place', 'sort', 'sort_with_compare', 'try_push',
+		'try_insert'] {
 		tc.check_builtin_array_mutable_receiver(receiver_id)
 	}
 	return false
@@ -20045,7 +20060,7 @@ fn (tc &TypeChecker) is_known_call(node flat.Node) bool {
 			}
 			// The builtin map methods; any other name is an unknown method, as in V1.
 			return fn_node.value in ['clone', 'move', 'delete', 'clear', 'free', 'keys', 'values',
-				'reserve', 'str']
+				'reserve', 'try_put', 'str']
 		}
 		if clean_type is String {
 			if fn_node.value == 'hex' {
@@ -20127,8 +20142,9 @@ fn (tc &TypeChecker) is_known_array_receiver_method(receiver &Type, method strin
 		// resolve_call_info/resolve_type, including `[]thread T.wait()`.
 		return method in ['first', 'last', 'pop', 'pop_left', 'contains', 'join', 'index', 'last_index',
 			'repeat', 'repeat_to_depth', 'delete', 'delete_last', 'clear', 'insert', 'prepend',
-			'filter', 'map', 'any', 'all', 'count', 'sort_with_compare', 'sorted_with_compare',
-			'sort', 'sorted', 'clone', 'reverse', 'reverse_in_place', 'equals', 'wait']
+			'try_push', 'try_insert', 'filter', 'map', 'any', 'all', 'count', 'sort_with_compare',
+			'sorted_with_compare', 'sort', 'sorted', 'clone', 'reverse', 'reverse_in_place', 'equals',
+			'wait']
 			|| (method == 'bytestr' && is_byte_type(receiver.elem_type))
 	}
 	if receiver is ArrayFixed {

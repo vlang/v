@@ -595,6 +595,22 @@ pub fn (mut a array) insert(i int, val voidptr) {
 	a.len++
 }
 
+// try_insert inserts `val` at index `i`, but only when the array already has
+// spare capacity. It never allocates: it returns false and leaves the array
+// unchanged when `i` is out of range, when `a.len == a.cap`, or when the array
+// is a slice sharing its spare capacity with another array.
+pub fn (mut a array) try_insert(i int, val voidptr) bool {
+	if i < 0 || i > a.len || a.len >= a.cap || a.flags.has(.is_slice) {
+		return false
+	}
+	unsafe {
+		vmemmove(a.get_unsafe(i + 1), a.get_unsafe(i), u64(a.len - i) * u64(a.element_size))
+		a.set_unsafe(i, val)
+	}
+	a.len++
+	return true
+}
+
 // insert_many is used internally to implement inserting many values
 // into an the array beginning at `i`.
 @[unsafe]
@@ -1313,6 +1329,21 @@ fn (mut a array) push(val voidptr) {
 		copy_element_to(&u8(a.data) + u64(a.element_size) * u64(a.len), val, a.element_size)
 	}
 	a.len++
+}
+
+// try_push appends `val` to the array, but only when it already has spare
+// capacity. It never allocates: it returns false and leaves the array
+// completely unchanged (length and contents) when `a.len == a.cap`, or when the
+// array is a slice sharing its spare capacity with another array.
+pub fn (mut a array) try_push(val voidptr) bool {
+	if a.len < 0 || a.len >= a.cap || a.flags.has(.is_slice) {
+		return false
+	}
+	unsafe {
+		copy_element_to(&u8(a.data) + u64(a.element_size) * u64(a.len), val, a.element_size)
+	}
+	a.len++
+	return true
 }
 
 // push_many implements the functionality for pushing another array.
