@@ -2,16 +2,28 @@
 // vtest flaky: true
 import os
 
-const tfolder = os.join_path(os.vtmp_dir(), 'os_file_tests')
+const original_dir = os.getwd()
+const tfolder = os.join_path(os.vtmp_dir(), 'os_file_tests_${os.getpid()}')
 const tfile = os.join_path_single(tfolder, 'test_file')
+const raw_file = os.join_path_single(tfolder, 'raw.bin')
+const lines_file = os.join_path_single(tfolder, 'lines.txt')
 
 fn testsuite_begin() {
-	os.mkdir_all(tfolder) or {}
+	os.rmdir_all(tfolder) or {}
+	os.mkdir(tfolder)!
 	os.chdir(tfolder)!
 	assert os.is_dir(tfolder)
+	os.write_file(lines_file, some_lines_content)!
+	mut f := os.open_file(raw_file, 'w')!
+	f.write_raw(another_point)!
+	f.write_raw(another_byte)!
+	f.write_raw(another_color)!
+	f.write_raw(another_permission)!
+	f.close()
 }
 
 fn testsuite_end() {
+	os.chdir(original_dir)!
 	os.rmdir_all(tfolder) or {}
 }
 
@@ -272,13 +284,7 @@ fn test_write_raw_at_negative_pos() {
 }
 
 fn test_read_raw() {
-	mut f := os.open_file(tfile, 'w')!
-	f.write_raw(another_point)!
-	f.write_raw(another_byte)!
-	f.write_raw(another_color)!
-	f.write_raw(another_permission)!
-	f.close()
-	f = os.open_file(tfile, 'r')!
+	mut f := os.open_file(raw_file, 'r')!
 	p := f.read_raw[Point]()!
 	b := f.read_raw[u8]()!
 	c := f.read_raw[Color]()!
@@ -318,7 +324,7 @@ fn test_read_raw_at() {
 }
 
 fn test_read_raw_at_negative_pos() {
-	mut f := os.open_file(tfile, 'r')!
+	mut f := os.open_file(raw_file, 'r')!
 	if _ := f.read_raw_at[Point](u64(-1)) {
 		assert false
 	}
@@ -327,15 +333,7 @@ fn test_read_raw_at_negative_pos() {
 }
 
 fn test_seek() {
-	mut f := os.open_file(tfile, 'w')!
-	f.write_raw(another_point)!
-	f.write_raw(another_byte)!
-	f.write_raw(another_color)!
-	f.write_raw(another_permission)!
-	f.close()
-
-	// println('> ${sizeof(Point)} ${sizeof(byte)} ${sizeof(Color)} ${sizeof(Permissions)}')
-	f = os.open_file(tfile, 'r')!
+	mut f := os.open_file(raw_file, 'r')!
 
 	f.seek(i64(sizeof(Point)), .start)!
 	assert f.tell()! == sizeof(Point)
@@ -351,12 +349,8 @@ fn test_seek() {
 
 fn test_tell() {
 	for size in 10 .. 30 {
-		s := 'x'.repeat(size)
-		os.write_file(tfile, s)!
-		fs := os.file_size(tfile)
-		assert int(fs) == size
-		//
-		mut f := os.open_file(tfile, 'r')!
+		mut f := os.open_file(tfile, if size == 10 { 'w+' } else { 'a+' })!
+		f.write_string(if size == 10 { 'xxxxxxxxxx' } else { 'x' })!
 		f.seek(-5, .end)!
 		pos := f.tell()!
 		f.seek(0, .start)!
@@ -366,7 +360,7 @@ fn test_tell() {
 		assert c1 == 0
 		assert c2 == 8
 		f.close()
-		// dump(pos)
+		assert os.file_size(tfile) == u64(size)
 		assert pos == size - 5
 	}
 }
@@ -518,8 +512,7 @@ fn test_path_devnull() {
 const some_lines_content = 'line 11\nline 22\nline33\n'
 
 fn test_read_lines() {
-	os.write_file(tfile, some_lines_content)!
-	lines := os.read_lines(tfile)!
+	lines := os.read_lines(lines_file)!
 	assert lines == some_lines_content.split_into_lines()
 }
 
@@ -532,12 +525,10 @@ fn test_read_lines_with_long_line_and_mixed_line_endings() {
 }
 
 fn test_write_lines() {
-	wline1_file := os.join_path_single(tfolder, 'wline1.txt')
 	wline2_file := os.join_path_single(tfolder, 'wline2.txt')
-	os.write_file(wline1_file, some_lines_content)!
-	lines := os.read_lines(wline1_file)!
+	lines := os.read_lines(lines_file)!
 	os.write_lines(wline2_file, lines)!
-	c1 := os.read_file(wline1_file)!
+	c1 := os.read_file(lines_file)!
 	c2 := os.read_file(wline2_file)!
 	assert c1 == c2
 	assert c1.split_into_lines() == some_lines_content.split_into_lines()
@@ -553,7 +544,6 @@ fn test_read_from_closed_file() {
 
 fn test_open_file_x_creates_a_new_file_with_the_given_permissions() {
 	path := os.join_path_single(tfolder, 'x_new')
-	os.rm(path) or {}
 	mut f := os.open_file(path, 'wx', 0o600)!
 	f.write_string('new')!
 	f.close()
@@ -562,7 +552,6 @@ fn test_open_file_x_creates_a_new_file_with_the_given_permissions() {
 		// The umask may clear bits: compare with a file created by `open`
 		// with every permission requested, under the same umask.
 		reference := os.join_path_single(tfolder, 'x_reference')
-		os.rm(reference) or {}
 		mut r := os.open_file(reference, 'w', 0o777)!
 		r.close()
 		assert os.inode(path).bitmask() == 0o600 & os.inode(reference).bitmask()
@@ -583,7 +572,6 @@ fn test_open_file_x_refuses_an_existing_file() {
 
 fn test_open_file_x_plus_reads_back_what_it_wrote() {
 	path := os.join_path_single(tfolder, 'x_read_write')
-	os.rm(path) or {}
 	mut f := os.open_file(path, 'wx+')!
 	f.write_string('both ways')!
 	f.flush()
@@ -596,7 +584,6 @@ fn test_open_file_x_plus_reads_back_what_it_wrote() {
 
 fn test_open_file_ax_creates_then_appends() {
 	path := os.join_path_single(tfolder, 'x_append')
-	os.rm(path) or {}
 	mut f := os.open_file(path, 'ax')!
 	f.write_string('first')!
 	f.close()
@@ -608,7 +595,6 @@ fn test_open_file_ax_creates_then_appends() {
 
 fn test_open_file_x_needs_w_or_a() {
 	path := os.join_path_single(tfolder, 'x_alone')
-	os.rm(path) or {}
 	for mode in ['x', 'rx', 'x+'] {
 		if mut f := os.open_file(path, mode) {
 			f.close()

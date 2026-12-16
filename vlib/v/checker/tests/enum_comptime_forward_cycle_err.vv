@@ -1,0 +1,17 @@
+@[comptime]
+fn enum_increment(value int) int {
+	return value + 1
+}
+
+enum CycleFirst {
+	first = enum_increment(int(CycleSecond.next))
+}
+
+enum CycleSecond {
+	start = int(CycleFirst.first)
+	next
+}
+
+fn main() {
+	println(CycleFirst.first)
+}
