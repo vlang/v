@@ -8,6 +8,12 @@ fn main() {
 	x := Wrapper{}
 	if _ := &x.value {
 	}
-
-	_ := &x.value
+	if v := &(x.value) {
+		_ = v
+	}
+	if x.value != none {
+		_ = &x.value
+	}
+	field := &x.value
+	*field = none
 }

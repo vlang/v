@@ -3,15 +3,15 @@ module quic
 fn test_varint_boundary_values_round_trip() {
 	// (value, expected encoded length)
 	cases := [
-		[u64(0), 1],
-		[u64(63), 1], // 0x3F, largest 1-byte
-		[u64(64), 2], // 0x40, smallest 2-byte
-		[u64(16383), 2], // 0x3FFF, largest 2-byte
-		[u64(16384), 4], // smallest 4-byte
-		[u64(1073741823), 4], // 0x3FFFFFFF, largest 4-byte
-		[u64(1073741824), 8], // smallest 8-byte
-		[max_varint, 8], // 0x3FFFFFFFFFFFFFFF, largest representable value
-	]
+		[u64(0), 1]!,
+		[u64(63), 1]!, // 0x3F, largest 1-byte
+		[u64(64), 2]!, // 0x40, smallest 2-byte
+		[u64(16383), 2]!, // 0x3FFF, largest 2-byte
+		[u64(16384), 4]!, // smallest 4-byte
+		[u64(1073741823), 4]!, // 0x3FFFFFFF, largest 4-byte
+		[u64(1073741824), 8]!, // smallest 8-byte
+		[max_varint, 8]!, // 0x3FFFFFFFFFFFFFFF, largest representable value
+	]!
 	for c in cases {
 		value := c[0]
 		expected_len := int(c[1])
@@ -33,7 +33,8 @@ fn test_varint_rejects_value_above_max() {
 
 fn test_varint_rejects_truncated_buffer() {
 	// 0x40 signals a 2-byte encoding, but only 1 byte is supplied.
-	decode_varint([u8(0x40)]) or {
+	buf := [u8(0x40)]
+	decode_varint(buf) or {
 		assert err.msg().contains('truncated')
 		return
 	}
@@ -50,17 +51,20 @@ fn test_varint_rejects_truncated_buffer() {
 // classes for the same value (5, whose minimal encoding is 1 byte).
 fn test_varint_accepts_non_minimal_encoding() {
 	// 2-byte class (top bits `01`): 0x40, 0x05.
-	value2, consumed2 := decode_varint([u8(0x40), 0x05])!
+	buf2 := [u8(0x40), 0x05]
+	value2, consumed2 := decode_varint(buf2)!
 	assert value2 == 5
 	assert consumed2 == 2
 
 	// 4-byte class (top bits `10`): 0x80, 0x00, 0x00, 0x05.
-	value4, consumed4 := decode_varint([u8(0x80), 0x00, 0x00, 0x05])!
+	buf4 := [u8(0x80), 0x00, 0x00, 0x05]
+	value4, consumed4 := decode_varint(buf4)!
 	assert value4 == 5
 	assert consumed4 == 4
 
-	// 8-byte class (top bits `11`): 0xC0 followed by 7 zero bytes then 0x05.
-	value8, consumed8 := decode_varint([u8(0xC0), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05])!
+	// 8-byte class (top bits `11`): 0xC0 followed by 6 zero bytes then 0x05.
+	buf8 := [u8(0xC0), 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05]
+	value8, consumed8 := decode_varint(buf8)!
 	assert value8 == 5
 	assert consumed8 == 8
 }

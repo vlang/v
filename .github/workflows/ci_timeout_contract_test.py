@@ -224,7 +224,9 @@ def check_emulated(workflow, name, arch, timeout, tests):
 
 def check_riscv(workflow):
     check_emulated(workflow, "riscv64_linux", "riscv64", "180", [
-        "./v test vlib/builtin vlib/os vlib/encoding/binary",
+        "VTEST_RUN_TIMEOUT=3600 ./v test vlib/builtin",
+        "export VTEST_RUN_TIMEOUT=1800",
+        "./v test vlib/os vlib/encoding/binary",
         "./v test vlib/v/slow_tests/assembly",
         "VTEST_ONLY=closure ./v test vlib/v/tests",
     ])
@@ -232,7 +234,9 @@ def check_riscv(workflow):
 
 def check_s390x(workflow):
     check_emulated(workflow, "s390x_linux", "s390x", "120", [
-        "./v test vlib/builtin vlib/os vlib/encoding/binary",
+        "VTEST_RUN_TIMEOUT=3600 ./v test vlib/builtin",
+        "export VTEST_RUN_TIMEOUT=1800",
+        "./v test vlib/os vlib/encoding/binary",
         "./v test vlib/v/tests/fns/closure_test.v",
     ])
 

@@ -68,11 +68,14 @@ fn executable_fallback() string {
 }
 
 // cp_all will recursively copy `src` to `dst`, optionally overwriting files or dirs in `dst`.
+// On Unix, symbolic links encountered inside a directory are copied with their original
+// target text. A link passed as src is resolved before copying.
+// If the source is missing, the error includes its path.
 pub fn cp_all(src string, dst string, overwrite bool) ! {
 	source_path := real_path(src)
 	dest_path := real_path(dst)
 	if !exists(source_path) {
-		return error("Source path doesn't exist")
+		return error("Source path doesn't exist: ${src}")
 	}
 	// single file copy
 	if !is_dir(source_path) {
@@ -102,6 +105,20 @@ pub fn cp_all(src string, dst string, overwrite bool) ! {
 	for file in files {
 		sp := join_path_single(source_path, file)
 		dp := join_path_single(dest_path, file)
+		$if !windows && !js {
+			if is_link(sp) {
+				// Preserve relative and dangling targets before is_dir follows the link.
+				target := readlink(sp)!
+				if exists(dp) || is_link(dp) {
+					if !overwrite || (is_dir(dp) && !is_link(dp)) {
+						return error('Destination file path already exist')
+					}
+					rm(dp)!
+				}
+				symlink(target, dp)!
+				continue
+			}
+		}
 		if is_dir(sp) {
 			if !exists(dp) {
 				mkdir(dp)!
@@ -135,12 +152,18 @@ pub fn mv_by_cp(source string, target string, opts MvParams) ! {
 	rm(source)!
 }
 
-// mv moves files or folders from `src` to `dst`.
+// mv moves `source` into an existing directory or renames it to `target`.
+// If renaming fails, mv falls back to copying and removing the source.
 pub fn mv(source string, target string, opts MvParams) ! {
 	if !opts.overwrite && exists(target) {
 		return error('target path already exist')
 	}
-	rename(source, target) or { mv_by_cp(source, target, opts)! }
+	destination := if is_dir(target) {
+		join_path_single(target.trim_right(path_separator), file_name(source.trim_right(path_separator)))
+	} else {
+		target
+	}
+	rename(source, destination) or { mv_by_cp(source, target, opts)! }
 }
 
 // read_lines reads the file in `path` into an array of lines.
@@ -396,14 +419,19 @@ pub fn dir(path string) string {
 	if path == '' {
 		return '.'
 	}
-	pos := last_separator_index(path, path.len, backslash_separates(path))
+	bslash_separates := backslash_separates(path)
+	pos := last_separator_index(path, path.len, bslash_separates)
 	if pos == -1 {
 		return '.'
 	}
-	if pos == 0 {
+	mut end := pos
+	for end > 0 && (path[end - 1] == fslash || (bslash_separates && path[end - 1] == bslash)) {
+		end--
+	}
+	if end == 0 {
 		return path[..1]
 	}
-	return path[..pos]
+	return path[..end]
 }
 
 // base returns the last element of path.
@@ -724,7 +752,8 @@ fn executable_suffixes_for(exe_name string) []string {
 	if ext != '' && ext in executable_suffixes {
 		return ['']
 	}
-	return executable_suffixes
+	// Return a copy: callers own the array, and with -ownership they free it.
+	return executable_suffixes.clone()
 }
 
 fn find_abs_path_of_executable_in_path_env(exe_name string, env_path string) !string {
@@ -813,10 +842,46 @@ pub fn join_path(base string, dirs ...string) string {
 // platform-specific path_separator. Empty elements are ignored.
 // An absolute elem retains its root when base is empty.
 // An elem naming only the current directory remains `.`.
-@[manualfree]
+@[direct_array_access; manualfree]
 pub fn join_path_single(base string, elem string) string {
 	// TODO: deprecate this and make it `return os.join_path(base, elem)`,
 	// when freeing variadic args vs ...arr is solved in the compiler
+	//
+	// Most calls join two parts that need no change besides the separators at
+	// the end of `base` and at the start of `elem`: the result is then the rest
+	// of `base`, one separator and the rest of `elem`. One scan of the two parts
+	// decides that. Everything else takes the general way below.
+	sep := path_separator[0]
+	mut base_len := base.len
+	for base_len > 0 && (base[base_len - 1] == `/` || base[base_len - 1] == `\\`) {
+		base_len--
+	}
+	mut elem_start := 0
+	for elem_start < elem.len && (elem[elem_start] == `/` || elem[elem_start] == `\\`) {
+		elem_start++
+	}
+	mut plain := base_len > 0 && elem.len > 0
+	// `a/.` and `./b` would join to `a/./b`, which is `a/b`.
+	if base_len > 1 && base[base_len - 1] == `.` && base[base_len - 2] == sep {
+		plain = false
+	}
+	if elem_start + 1 < elem.len && elem[elem_start] == `.` && elem[elem_start + 1] == sep {
+		plain = false
+	}
+	if plain && path_part_joins_unchanged(base, 0, base_len)
+		&& path_part_joins_unchanged(elem, elem_start, elem.len) {
+		elem_len := elem.len - elem_start
+		res_len := base_len + 1 + elem_len
+		unsafe {
+			// The bytes come from the two strings, and nothing else refers to them.
+			mut res := malloc_noscan(res_len + 1)
+			vmemcpy(res, base.str, base_len)
+			res[base_len] = sep
+			vmemcpy(res + base_len + 1, elem.str + elem_start, elem_len)
+			res[res_len] = 0
+			return tos(res, res_len)
+		}
+	}
 	mut sb := strings.new_builder(base.len + elem.len + 1)
 	defer {
 		unsafe { sb.free() }
@@ -829,6 +894,29 @@ pub fn join_path_single(base string, elem string) string {
 		res = if res.len == 2 { '.' } else { res[2..] }
 	}
 	return res
+}
+
+// path_part_joins_unchanged reports whether normalize_path_in_builder leaves the
+// bytes of `path` from `start` up to `end` as they are: there is no separator of
+// the other platform among them, no two separators in a row, and no `.` between
+// two separators.
+@[direct_array_access]
+fn path_part_joins_unchanged(path string, start int, end int) bool {
+	sep := path_separator[0]
+	other := if sep == `/` { `\\` } else { `/` }
+	for i := start; i < end; i++ {
+		c := path[i]
+		if c == other {
+			return false
+		}
+		if c == sep && i + 1 < end {
+			next := path[i + 1]
+			if next == sep || (next == `.` && i + 2 < end && path[i + 2] == sep) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 @[manualfree]
@@ -873,6 +961,10 @@ fn append_path_component(mut sb strings.Builder, component string) {
 	sb.write_string(component)
 }
 
+// normalize_path_in_builder rewrites the separators of the other platform and
+// removes `//` and `/./`. path_part_joins_unchanged tells which paths it leaves
+// as they are, for the short way of join_path_single: a rule added here has to
+// be added there.
 @[direct_array_access]
 fn normalize_path_in_builder(mut sb strings.Builder) {
 	mut fs := `\\`
@@ -1471,7 +1563,14 @@ pub fn vtmp_dir() string {
 		return vtmp
 	}
 	uid := getuid()
-	vtmp = join_path_single(temp_dir(), 'v_${uid}')
+	tmp := temp_dir()
+	name := 'v_${uid}'
+	vtmp = join_path_single(tmp, name)
+	// Without a GC nothing else releases the parts of the joined path.
+	unsafe {
+		tmp.free()
+		name.free()
+	}
 	create_folder_when_it_does_not_exist(vtmp)
 	setenv('VTMP', vtmp, true)
 	return vtmp
