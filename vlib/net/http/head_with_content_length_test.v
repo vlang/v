@@ -474,7 +474,7 @@ fn serve_once(mut listener net.TcpListener, response string) {
 			break
 		}
 	}
-	conn.write(response.bytes()) or {}
+	conn.write_string(response) or {}
 }
 
 fn start_server(response string) !int {
@@ -719,7 +719,7 @@ fn run_chunked_upstream(mut listener net.TcpListener) {
 		conn.set_read_timeout(2 * time.second)
 		mut buf := [8192]u8{}
 		_ = conn.read(mut buf) or { 0 }
-		conn.write('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 999\r\nConnection: close\r\n\r\nA\r\n0123456789\r\n0\r\n\r\n'.bytes()) or { 0 }
+		conn.write_string('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 999\r\nConnection: close\r\n\r\nA\r\n0123456789\r\n0\r\n\r\n') or { 0 }
 		conn.close() or {}
 	}
 }
@@ -911,7 +911,7 @@ fn serve_redirect_test_responses(mut listener net.TcpListener, replies []Redirec
 		request := read_redirect_test_request(mut conn)
 		location_header := if reply.location == '' { '' } else { 'Location: ${reply.location}\r\n' }
 		response := 'HTTP/1.1 ${reply.status} Test\r\nContent-Length: ${reply.body.len}\r\nConnection: close\r\n${location_header}\r\n${reply.body}'
-		conn.write(response.bytes()) or { return }
+		conn.write_string(response) or { return }
 		requests <- request
 		conn.close() or {}
 	}
@@ -961,7 +961,7 @@ fn serve_download_once(mut listener net.TcpListener, response string) {
 			break
 		}
 	}
-	conn.write(response.bytes()) or {}
+	conn.write_string(response) or {}
 }
 
 fn check_download(name string, body string, response string) ! {

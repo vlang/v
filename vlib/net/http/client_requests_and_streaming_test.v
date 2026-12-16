@@ -158,7 +158,7 @@ fn test_str_drops_the_reported_names() {
 
 fn test_str_drops_a_name_with_any_separator() {
 	assert separators.len == 17
-	for sep in separators.bytes() {
+	for sep in separators {
 		s := sep.ascii_str()
 		for name in [s, s + 'a', 'a' + s, 'a' + s + 'b'] {
 			assert cookie_str(name) == '', 'name: ${name}'
@@ -168,7 +168,7 @@ fn test_str_drops_a_name_with_any_separator() {
 
 fn test_str_writes_every_token_character() {
 	assert token_punctuation.len == 15
-	for p in token_punctuation.bytes() {
+	for p in token_punctuation {
 		s := p.ascii_str()
 		for name in [s, s + 'a', 'a' + s, 'a' + s + 'b'] {
 			assert cookie_str(name) == '${name}=v'
@@ -925,7 +925,7 @@ fn serve_redirect_response(mut conn net.TcpConn, status http.Status) {
 		location = 'Location: /terminal\r\n'
 	}
 	response := 'HTTP/1.1 ${code} Status\r\nContent-Length: ${body.len}\r\nConnection: close\r\n${location}\r\n${body}'
-	conn.write(response.bytes()) or { panic(err) }
+	conn.write_string(response) or { panic(err) }
 }
 
 fn serve_redirect_fixture(mut listener net.TcpListener, status http.Status) {

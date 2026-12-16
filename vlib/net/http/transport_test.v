@@ -144,7 +144,7 @@ fn ka_srv_serve_conn(mut s KaSrv, mut conn net.TcpConn) {
 			resp += 'Connection: keep-alive\r\nConnection: close\r\n'
 		}
 		resp += '\r\n' + response_body
-		conn.write(resp.bytes()) or { return }
+		conn.write_string(resp) or { return }
 		if s.connection_close || s.close_after_each {
 			return
 		}
