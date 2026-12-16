@@ -375,10 +375,16 @@ fn encode_valid_get() []u8 {
 	return enc.encode(valid_get_pseudo)
 }
 
+fn get_with_extra_field(extra H2HeaderField) []H2HeaderField {
+	mut fields := []H2HeaderField{cap: valid_get_pseudo.len + 1}
+	fields << valid_get_pseudo
+	fields << extra
+	return fields
+}
+
 // RFC 9113 §8.1.2: a field name with uppercase letters is malformed.
 fn test_h2_server_rejects_uppercase_header() {
-	mut fields := valid_get_pseudo.clone()
-	fields << H2HeaderField{'X-Test', 'v'}
+	fields := get_with_extra_field(H2HeaderField{'X-Test', 'v'})
 	assert_request_malformed(fields, 'uppercase field name')
 }
 
@@ -396,15 +402,13 @@ fn test_h2_server_rejects_pseudo_after_regular() {
 
 // RFC 9113 §8.1.2.2: TE may only carry the value "trailers".
 fn test_h2_server_rejects_te_not_trailers() {
-	mut fields := valid_get_pseudo.clone()
-	fields << H2HeaderField{'te', 'gzip'}
+	fields := get_with_extra_field(H2HeaderField{'te', 'gzip'})
 	assert_request_malformed(fields, 'TE other than trailers')
 }
 
 // RFC 9113 §8.1.2.2: connection-specific fields are forbidden.
 fn test_h2_server_rejects_connection_specific_header() {
-	mut fields := valid_get_pseudo.clone()
-	fields << H2HeaderField{'connection', 'keep-alive'}
+	fields := get_with_extra_field(H2HeaderField{'connection', 'keep-alive'})
 	assert_request_malformed(fields, 'connection-specific field')
 }
 
@@ -425,8 +429,7 @@ fn test_h2_server_rejects_duplicate_pseudo() {
 		H2HeaderField{':path', '/'},
 		H2HeaderField{':scheme', 'https'},
 	] {
-		mut fields := valid_get_pseudo.clone()
-		fields << dup
+		fields := get_with_extra_field(dup)
 		assert_request_malformed(fields, 'duplicate ${dup.name}')
 	}
 }
@@ -434,8 +437,7 @@ fn test_h2_server_rejects_duplicate_pseudo() {
 // RFC 9113 §8.2.1: a field value containing NUL/CR/LF is malformed (and would be
 // a header-injection vector if forwarded to an HTTP/1.x peer).
 fn test_h2_server_rejects_control_char_in_value() {
-	mut fields := valid_get_pseudo.clone()
-	fields << H2HeaderField{'x-evil', 'a\r\nInjected: 1'}
+	fields := get_with_extra_field(H2HeaderField{'x-evil', 'a\r\nInjected: 1'})
 	assert_request_malformed(fields, 'CR/LF in field value')
 }
 
@@ -1745,13 +1747,12 @@ fn test_h2_server_priority_self_dependency_is_stream_error() {
 // §5.1 violation the self-dependency guard exists to police. Regression for
 // Codex P2 on #27627 (pullrequestreview-4620220448).
 fn test_h2_server_priority_self_dep_after_normal_completion_is_ignored() {
-	mut enc := H2HpackEncoder{}
 	mut out := preface_and_settings()
 	// Stream 1: a normal, complete GET request/response -- deleted from
 	// c.streams by run_request, never locally_reset.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1764,7 +1765,7 @@ fn test_h2_server_priority_self_dep_after_normal_completion_is_ignored() {
 	// A further valid request proves the connection stays usable.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1816,7 +1817,6 @@ fn test_h2_server_priority_self_dep_after_normal_completion_is_ignored() {
 // instead of being silently drained per §6.4. Regression for Codex P2 on
 // #27627 (pullrequestreview-4618166175).
 fn test_h2_server_data_after_priority_self_dep_reset_is_drained() {
-	mut enc := H2HpackEncoder{}
 	mut out := preface_and_settings()
 	// Self-dependent PRIORITY on stream 5 -- never opened via HEADERS, so
 	// last_stream_id stays 0. The server should RST(5, PROTOCOL_ERROR).
@@ -1835,7 +1835,7 @@ fn test_h2_server_data_after_priority_self_dep_reset_is_drained() {
 	// buggy server GOAWAYs before this response ever arrives).
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   7
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1888,20 +1888,19 @@ fn test_h2_server_data_after_priority_self_dep_reset_is_drained() {
 // malformed, retry or not. Regression for Codex P2 on #27627
 // (pullrequestreview-4620412384).
 fn test_h2_server_self_dep_headers_over_concurrency_limit_is_protocol_error() {
-	mut enc := H2HpackEncoder{}
 	mut out := preface_and_settings()
 	// Stream 1 stays open (no END_STREAM) so it occupies the single concurrency
 	// slot (h2_server_max_concurrent_streams == 1) when stream 3 arrives.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  false
 	}).encode()
 	// Stream 3: over the concurrency limit AND self-dependent.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:    3
-		fragment:     enc.encode(valid_get_pseudo)
+		fragment:     valid_get_block
 		end_headers:  true
 		end_stream:   true
 		has_priority: true
@@ -1943,10 +1942,9 @@ fn test_h2_server_priority_self_dependency_rst_sent_once() {
 	}
 	// A valid request on stream 3 afterwards proves the connection survived and
 	// bounds the read loop with a response.
-	mut enc := H2HpackEncoder{}
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -2047,7 +2045,8 @@ fn test_h2_server_hpack_sync_after_post_end_stream_headers() {
 	// Literal-with-incremental-indexing: adds "x-sync: 1" to the dynamic table.
 	invalid_block := [u8(0x40), 0x06, 0x78, 0x2d, 0x73, 0x79, 0x6e, 0x63, 0x01, 0x31]
 	// Same pseudo-headers plus indexed(62) = "x-sync: 1" from the dynamic table.
-	mut s3_block := base_block.clone()
+	mut s3_block := []u8{cap: base_block.len + 1}
+	s3_block << base_block
 	s3_block << u8(0xBE)
 
 	mut out := []u8{}
