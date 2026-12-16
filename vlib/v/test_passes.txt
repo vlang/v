@@ -47,9 +47,7 @@ cmd/v/launcher_test.v
 examples/dynamic_library_loader/use_test.v
 examples/dynamic_library_loading/use_library_test.v
 examples/password/password_test.v
-examples/pendulum-simulation/sim/params_test.v
 examples/pendulum-simulation/sim/sim_test.v
-examples/pendulum-simulation/sim/vec_test.v
 examples/readline/readline_test.v
 vlib/archive/tar/reader_and_extract_test.v
 vlib/arrays/arrays_test.v
