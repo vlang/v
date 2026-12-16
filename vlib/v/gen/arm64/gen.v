@@ -3758,6 +3758,21 @@ fn (g &Gen) can_copy_directly(id int, next int) bool {
 	return g.aggregate_store_size(consumer.operands[1], value.typ) == size
 }
 
+// LD1/ST1 cover up to 64 bytes in v16-v19. Use v20-v21 for the
+// remaining 16 or 32 bytes without advancing the base register.
+fn (mut g Gen) emit_grouped_copy(base Reg, size int, load bool) {
+	g.emit32(asm_vector_group(base, arm64_min_int(size, 64), load))
+	if size == 80 {
+		g.emit32(if load { asm_ldr_q_imm(20, base, 4) } else { asm_str_q_imm(20, base, 4) })
+	} else if size == 96 {
+		g.emit32(if load {
+			asm_ldp_q_offset(20, 21, base, 4)
+		} else {
+			asm_stp_q_offset(20, 21, base, 4)
+		})
+	}
+}
+
 // emit_direct_copy reads the entire value before writing any bytes to a
 // possibly overlapping destination.
 fn (mut g Gen) emit_direct_copy(id int, next int) {
@@ -3774,11 +3789,11 @@ fn (mut g Gen) emit_direct_copy(id int, next int) {
 		}
 	}
 	from := Reg(g.load_val(src, 9))
-	if !g.freestanding && size in [24, 48, 64] {
-		// Finish the load before reusing x9 for the destination.
-		g.emit32(asm_vector_group(from, size, true))
+	if !g.freestanding && size in [24, 48, 64, 80, 96] {
+		// Finish all loads before reusing x9 or writing overlapping data.
+		g.emit_grouped_copy(from, size, true)
 		to := if returning { g.result_pointer(9) } else { g.load_val(consumer.operands[1], 9) }
-		g.emit32(asm_vector_group(Reg(to), size, false))
+		g.emit_grouped_copy(Reg(to), size, false)
 		if returning { g.emit_function_return() }
 		return
 	}
@@ -3857,7 +3872,7 @@ fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) 
 		g.emit_large_copy(ptr, off, words, to_stack)
 		return
 	}
-	if !g.freestanding && words in [3, 6, 8] && ptr != 12 {
+	if !g.freestanding && words in [3, 6, 8, 10, 12] && ptr != 12 {
 		// LD1/ST1 have no displacement. Use SP directly for the bottom slot.
 		mut slot := sp
 		if g.stack_size + g.transient_stack_size + off != 0 {
@@ -3866,8 +3881,8 @@ fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) 
 		}
 		src := if to_stack { Reg(ptr) } else { slot }
 		dst := if to_stack { slot } else { Reg(ptr) }
-		g.emit32(asm_vector_group(src, words * 8, true))
-		g.emit32(asm_vector_group(dst, words * 8, false))
+		g.emit_grouped_copy(src, words * 8, true)
+		g.emit_grouped_copy(dst, words * 8, false)
 		return
 	}
 	mut wi := 0
