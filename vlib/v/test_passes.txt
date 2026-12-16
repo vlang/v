@@ -163,8 +163,7 @@ vlib/dl/dl_api_test.v
 vlib/encoding/base32/base32_test.v
 vlib/encoding/base58/base58_test.v
 vlib/encoding/base64/base64_test.v
-vlib/encoding/binary/big_endian_and_serialize_test.v
-vlib/encoding/binary/little_endian_and_stream_test.v
+vlib/encoding/binary/endian_serialize_and_stream_test.v
 vlib/encoding/cbor/tests/cbor_test.v
 vlib/encoding/cbor/tests/cbor_wg_test.v
 vlib/encoding/cbor/tests/hardening_test.v
