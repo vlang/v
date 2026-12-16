@@ -165,8 +165,7 @@ vlib/encoding/base64/base64_test.v
 vlib/encoding/binary/endian_serialize_and_stream_test.v
 vlib/encoding/cbor/tests/cbor_test.v
 vlib/encoding/cbor/tests/cbor_wg_test.v
-vlib/encoding/cbor/tests/hardening_test.v
-vlib/encoding/cbor/tests/rfc8949_appendix_a_test.v
+vlib/encoding/cbor/tests/rfc8949_and_hardening_test.v
 vlib/encoding/cbor/tests/embed_struct_and_time_test.v
 vlib/encoding/cbor/tests/upstream_appendix_a_test.v
 vlib/encoding/csv/reader_and_writer_test.v
@@ -267,7 +266,7 @@ vlib/mcp/mcp_test.v
 vlib/mcp/server_test.v
 vlib/mcp/spec_compliance_test.v
 vlib/ncurses/ncurses_test.v
-vlib/net/addresses_and_errors_test.v
+vlib/net/addresses_deadlines_and_errors_test.v
 vlib/net/conv/conv_test.v
 vlib/net/dial_tcp_with_bind_test.v
 vlib/net/ftp/ftp_test.v
@@ -283,7 +282,6 @@ vlib/net/http/http_httpbin_test.v
 vlib/net/http/http_proxy_test.v
 vlib/net/http/http_test.v
 vlib/net/http/mime/mime_test.v
-vlib/net/http/request_headers_and_cookies_test.v
 vlib/net/http/request_receive_test.v
 vlib/net/http/request_test.v
 vlib/net/http/response_test.v
@@ -2098,8 +2096,7 @@ vlib/veb/tests/veb_app_test.v
 vlib/veb/tests/veb_test.v
 vlib/veb/routing_static_handlers_and_translations_test.v
 vlib/wasm/tests/instructions_and_tables_test.v
-vlib/x/async/group_and_task_test.v
-vlib/x/async/pool_and_periodic_test.v
+vlib/x/async/tasks_and_pools_test.v
 vlib/x/async/tests/mcp/mcp_integration_test.v
 vlib/x/async/tests/net_http/net_http_integration_test.v
 vlib/x/async/tests/net_websocket/net_websocket_integration_test.v
@@ -2237,7 +2234,6 @@ vlib/net/http/vschannel_validation_windows_test.v
 vlib/v/tests/init_global_test.v
 vlib/v/tests/structs/mut_test.v
 vlib/x/crypto/mldsa/mldsa_test.v
-vlib/yaml/yaml_edge_cases_test.v
 vlib/fasthttp/fasthttp_linux_regression_test.v
 vlib/net/http/vschannel_alpn_windows_test.v
 vlib/net/ssl/ssl_bsd_tinyc_backend_test.v

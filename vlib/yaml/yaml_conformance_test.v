@@ -13,7 +13,7 @@ module yaml
 //
 // Scalar variants (booleans, nulls, numeric underscores), quoted-string
 // escapes, block scalars, `[]`/`{}`, and the empty document are exercised by
-// `yaml_edge_cases_test.v` with stricter, typed assertions; not duplicated here.
+// `yaml_test.v` with stricter, typed assertions; not duplicated here.
 
 struct ConformanceCase {
 	name     string

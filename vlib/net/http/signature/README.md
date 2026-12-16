@@ -162,6 +162,6 @@ RFC 9421 Appendix B vectors are vendored under
 supported algorithms (including a freshly-generated P-384 key),
 tampered URL rejection, missing-header rejection, expiry enforcement,
 multi-signature coexistence, and `alg` / label validation.
-`structured_field_test.v` pins the Inner List + parameter
+It also pins the Inner List + parameter
 serialisation, multi-value field joining, OWS trimming, and the
 `@query` empty-vs-present semantics.
