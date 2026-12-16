@@ -1229,6 +1229,7 @@ mut:
 	decl_attrs                    map[int][]string
 	decl_attrs_by_source_position map[u64][]string
 	c_decl_abi_names              map[string]string
+	c_decl_callconvs              map[string]string
 	c_extern_forced_decls         map[string]bool
 	export_c_abi_decls            map[string]flat.NodeId
 	main_export_owners            map[string][]string
@@ -2233,6 +2234,7 @@ pub fn FlatGen.new() FlatGen {
 		decl_attrs:                         map[int][]string{}
 		decl_attrs_by_source_position:      map[u64][]string{}
 		c_decl_abi_names:                   map[string]string{}
+		c_decl_callconvs:                   map[string]string{}
 		c_extern_forced_decls:              map[string]bool{}
 		export_c_abi_decls:                 map[string]flat.NodeId{}
 		main_export_owners:                 map[string][]string{}
@@ -4510,6 +4512,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.decl_attrs.clear()
 	g.decl_attrs_by_source_position.clear()
 	g.c_decl_abi_names.clear()
+	g.c_decl_callconvs.clear()
 	g.c_extern_forced_decls.clear()
 	g.export_c_abi_decls.clear()
 	g.main_export_owners.clear()
@@ -14063,6 +14066,9 @@ fn (mut g FlatGen) index_c_decl_attributes(target_idx int, module_name string, a
 		raw_name := target.value.trim_string_left('C.')
 		qualified := qualify_name_in_module(module_name, raw_name)
 		names := [raw_name, 'C.${raw_name}', qualified, g.cname(raw_name), g.cname(qualified)]
+		if callconv := cgen_decl_attr_arg(attrs, 'callconv') {
+			g.c_decl_callconvs['C.${raw_name}'] = callconv
+		}
 		if abi_name := cgen_decl_attr_arg(attrs, 'c') {
 			for name in names {
 				g.c_decl_abi_names[name] = abi_name
@@ -21821,13 +21827,19 @@ fn (mut g FlatGen) preamble() {
 	// Heap copies of `@[aligned]` structs ask for their alignment with GCC's spelling.
 	g.writeln('#define __alignof__(x) __alignof(x)')
 	g.writeln('#endif')
+	g.writeln('#ifndef VCALLCONV')
+	g.writeln('#if defined(_MSC_VER) && defined(_M_IX86)')
+	g.writeln('#define VCALLCONV(name) __##name')
+	g.writeln('#elif defined(__i386__) && (defined(__GNUC__) || defined(__TINYC__))')
+	g.writeln('#define VCALLCONV(name) __attribute__((name))')
+	g.writeln('#else')
+	g.writeln('#define VCALLCONV(name)')
+	g.writeln('#endif')
+	g.writeln('#endif')
 	if use_system_libc {
 		g.writeln('typedef char* charptr;')
 		g.writeln('typedef unsigned char* byteptr;')
 		g.writeln('typedef int (*qsort_callback_func)(const void*, const void*);')
-		g.writeln('#ifndef VCALLCONV')
-		g.writeln('#define VCALLCONV(x)')
-		g.writeln('#endif')
 		// TCC does not predefine __GLIBC__. Let glibc's feature header identify the
 		// active libc before V1's compatible manual stdio declarations choose between
 		// the glibc and musl stream qualifiers.
