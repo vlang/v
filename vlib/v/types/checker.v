@@ -9954,6 +9954,12 @@ mut:
 	alive bool
 }
 
+// A private constant can only be named by its own module.
+struct PrivateConstCandidate {
+	index       int
+	file_module string
+}
+
 // diagnose_unused_private_declarations reports private declarations that are not reachable from used code.
 pub fn (mut tc TypeChecker) diagnose_unused_private_declarations(used_fns map[string]bool) {
 	if tc.errors.len > 0 || !tc.has_main_module_fn_main() {
@@ -10252,7 +10258,7 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 	// Maps a referenced spelling (name or module-qualified name) to the
 	// candidate indexes it keeps alive.
 	mut fn_keys := map[string][]int{}
-	mut const_keys := map[string][]int{}
+	mut const_keys := map[string][]PrivateConstCandidate{}
 	mut module_name := ''
 	// The files of each module, by the module identity the checker resolved, for
 	// the skipped `$if` branch records, which are keyed by file.
@@ -10332,9 +10338,13 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 				node_id:     field_id
 				position:    field.pos
 			}
-			const_keys[field.value] << cand_idx
+			key := PrivateConstCandidate{
+				index:       cand_idx
+				file_module: file_module
+			}
+			const_keys[field.value] << key
 			if qname != field.value {
-				const_keys[qname] << cand_idx
+				const_keys[qname] << key
 			}
 		}
 	}

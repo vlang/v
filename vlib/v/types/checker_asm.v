@@ -57,6 +57,9 @@ const asm_intel_status_flags = asm_intel_flag_cf | asm_intel_flag_pf | asm_intel
 // mistaken for an operand is the one after them.
 const inline_asm_instruction_prefixes = ['lock', 'rep', 'repe', 'repz', 'repne', 'repnz']!
 
+// The x86 register table, built once because operand width checks look names up in it repeatedly.
+const inline_asm_x86_registers = inline_asm_name_set(util.x86_asm_register_names())
+
 // Intel memory operands can use these words to select an address, distance or
 // explicit operand size. They are syntax, not possible misspellings of registers.
 const inline_asm_intel_operand_keywords = ['ptr', 'byte', 'word', 'dword', 'qword', 'tbyte', 'oword',
@@ -290,6 +293,16 @@ fn (tc &TypeChecker) inline_asm_intel_type_is_signed(typ Type) bool {
 	}
 }
 
+fn inline_asm_name_set(names []string) map[string]bool {
+	mut set := map[string]bool{}
+	for name in names {
+		set[name] = true
+	}
+	return set
+}
+
+// inline_asm_intel_register_width returns the width in bits that a register name selects on the
+// current target, or 0 when it selects none. It goes by the prefix of the name.
 fn inline_asm_intel_register_width(name string) int {
 	register := name.to_lower_ascii()
 	if register in ['al', 'ah', 'bl', 'bh', 'cl', 'ch', 'dl', 'dh', 'bpl', 'sil', 'dil', 'spl']
@@ -313,11 +326,24 @@ fn inline_asm_intel_register_width(name string) int {
 	if register.starts_with('zmm') {
 		return 512
 	}
-	if register.starts_with('mm') || register.starts_with('cr') || register.starts_with('dr')
-		|| register.starts_with('r') || register in ['ip', 'flags', 'gdtr', 'idtr', 'tr', 'ldtr'] {
+	if register.starts_with('cr') || register.starts_with('dr') {
+		// Control and debug registers have the general register width of the target.
+		return platform_int_bits()
+	}
+	if register.starts_with('mm') || register.starts_with('r')
+		|| register in ['ip', 'flags', 'gdtr', 'idtr', 'tr', 'ldtr'] {
 		return 64
 	}
 	return 0
+}
+
+// inline_asm_intel_operand_register_width returns the register width of an Intel operand, or 0 for
+// a bare symbol, whose name can start like a register name.
+fn inline_asm_intel_operand_register_width(text string) int {
+	if text.to_lower_ascii() !in inline_asm_x86_registers {
+		return 0
+	}
+	return inline_asm_intel_register_width(text)
 }
 
 fn inline_asm_intel_parse_instructions(block string, section InlineAsmRange) []InlineAsmIntelInstruction {
@@ -645,16 +671,19 @@ fn inline_asm_intel_defined_flags(name string) u8 {
 }
 
 fn inline_asm_intel_static_shift_count(instruction InlineAsmIntelInstruction, name string, native_width int) int {
-	if !inline_asm_intel_mnemonic_is_one_of(name, ['shld', 'shrd']) && instruction.args.len == 1 {
+	if instruction.args.len == 1 {
 		return 1
 	}
-	if instruction.args.len > 0 {
+	if instruction.args.len > 1 {
 		count := instruction.args.last()
 		if count.is_literal {
 			mut operand_width := native_width
-			destination := instruction.args[0]
-			if !destination.is_address {
-				register_width := inline_asm_intel_register_width(destination.text)
+			// The source of a double shift is always a register, so it has the operand size
+			// also when the destination is in memory.
+			is_double_shift := inline_asm_intel_mnemonic_is_one_of(name, ['shld', 'shrd'])
+			sized := instruction.args[if is_double_shift { 1 } else { 0 }]
+			if !sized.is_address {
+				register_width := inline_asm_intel_operand_register_width(sized.text)
 				if register_width > 0 {
 					operand_width = register_width
 				} else if name.len > 1 && name[name.len - 1] in [`b`, `w`, `l`, `q`] {
@@ -818,7 +847,7 @@ fn (mut tc TypeChecker) check_inline_asm_intel_signed_narrow_sources(id flat.Nod
 				destination_width = tc.inline_asm_intel_operand_width(typ) or { 0 }
 			}
 		} else if !destination.is_address {
-			destination_width = inline_asm_intel_register_width(destination.text)
+			destination_width = inline_asm_intel_operand_register_width(destination.text)
 		}
 	}
 	if destination_width <= 0 {
@@ -853,7 +882,7 @@ fn (mut tc TypeChecker) check_inline_asm_intel_extension_move_source(id flat.Nod
 		return
 	}
 	if !source.is_address {
-		register_width := inline_asm_intel_register_width(source.text)
+		register_width := inline_asm_intel_operand_register_width(source.text)
 		if register_width > 0 {
 			is_valid_source := if source_width > 0 {
 				register_width == source_width
@@ -1073,10 +1102,6 @@ fn (mut tc TypeChecker) check_inline_asm_intel_instruction_widths(id flat.NodeId
 		}
 		if name == 'mov' && register in ['cs', 'ss', 'ds', 'es', 'fs', 'gs']
 			&& (index == 1 || (index == 0 && register != 'cs')) {
-			continue
-		}
-		if name == 'mov' && native_width == 32
-			&& (register.starts_with('cr') || register.starts_with('dr')) {
 			continue
 		}
 		tc.record_inline_asm_intel_error(id, node, instruction,

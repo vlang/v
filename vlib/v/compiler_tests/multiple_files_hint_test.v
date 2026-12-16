@@ -32,4 +32,16 @@ fn test_a_single_file_of_a_multi_file_project_suggests_the_folder() {
 	// The suggested command compiles the project.
 	folder := os.exec([@VEXE, root, '-o', os.join_path(root, 'folder')])
 	assert folder.exit_code == 0, folder.output
+
+	// A sibling cannot add a missing struct field or change an imported module.
+	for body, expected in {
+		'struct Item { a int }\nfn main() { _ := Item{ bad: 1 } }': 'unknown field `bad`'
+		'import os\nfn main() { os.no_such_function() }':           'unknown function: os.no_such_function'
+	} {
+		os.write_file(main_file, 'module main\n${body}\n')!
+		result := os.exec([@VEXE, main_file])
+		assert result.exit_code != 0, result.output
+		assert result.output.contains(expected), result.output
+		assert !result.output.contains('multiple .v files'), result.output
+	}
 }

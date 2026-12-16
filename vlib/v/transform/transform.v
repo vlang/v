@@ -341,6 +341,7 @@ mut:
 	// The map index whose entry a `++`/`--` operand mutates (`m[k].field++`); its
 	// lookup inserts the default value for a missing key.
 	map_entry_lvalue_node int = -1
+	map_fallback_index    int
 	in_selector_base      bool
 	// Set while transforming the base of a bound-method-value selector, where a
 	// `first()`/`last()` accessor base must keep its copying semantics instead of being
@@ -5377,8 +5378,9 @@ fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
 	was_parallel := t.run_parallel_transform(pure_items, base_nodes, base_children)
 	t.timing_profile('  [ttime] parallel run       ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	ttsw.restart()
-	// Functions with oversized auto-str or const-map expansion were held back
-	// from cost-proportional worker slots; lower them against the growable arena.
+	// Functions held back from the workers (oversized auto-str or const-map
+	// expansion) or handed back by a worker whose region had no room left for
+	// them are lowered now, against the growable arena.
 	t.transform_deferred_expansion_items()
 	t.timing_profile('  [ttime] deferred expansion ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms (items: ${t.deferred_expansion_count})')
 	ttsw.restart()
@@ -5713,8 +5715,11 @@ fn (mut t Transformer) collect_literal_fn_decls(limit int) []int {
 
 // transform_pure_items_serial transforms a list of closure-free function bodies
 // on this Transformer, in order. Used both as the serial fallback and as the
-// per-worker body in the parallel path.
-fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) {
+// per-worker body in the parallel path. It returns how many of them it lowered:
+// all, unless the AST's arrays are a fixed append region of the shared parallel
+// transform that has no room left for the next one (see item_fits_region). It
+// then stops there, and the caller lowers the rest after the join.
+fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) int {
 	// NOTE: arming the checker's BodyResolveMemo per item here was measured a
 	// wash (2026-08): transform's tc-level resolve repeats are already absorbed
 	// by trust_checked_expr_types and the transformer's own caches.
@@ -5723,7 +5728,12 @@ fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) {
 	defer {
 		t.literal_free_fn_body = old_literal_free_fn_body
 	}
+	mut lowered := 0
 	for it in items {
+		if !t.item_fits_region(it) {
+			break
+		}
+		lowered++
 		t.cur_file = it.file
 		t.cur_module = it.module
 		t.item_range_lo = it.range_lo
@@ -5749,11 +5759,34 @@ fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) {
 	t.item_range_hi = -1
 	t.item_escape_scan_known = false
 	t.item_escape_scan_needed = false
+	return lowered
 }
 
-// transform_deferred_expansion_items lowers functions whose auto-str or const-map
-// expansion cannot fit safely in a bounded parallel worker region. They run
-// serially against the growable master arena after the workers finish.
+// shared_region_item_room returns the room, in nodes and in children each, that a
+// fixed append region must have left before a function of estimated cost `cost`
+// is lowered into it. It is twice `cost + 512`: in a build of the compiler no
+// function appended more than `cost + 1024` nodes or children.
+fn shared_region_item_room(cost int) i64 {
+	return i64(cost) * 2 + 1024
+}
+
+// item_fits_region reports whether `it` may be lowered into this Transformer's
+// AST: always when its arrays can grow, and when they are a fixed (.nogrow)
+// append region, only if both have shared_region_item_room left.
+fn (t &Transformer) item_fits_region(it FnWorkItem) bool {
+	if !t.a.nodes.flags.has(.nogrow) && !t.a.children.flags.has(.nogrow) {
+		return true
+	}
+	room := shared_region_item_room(it.cost)
+	return i64(t.a.nodes.len) + room <= i64(t.a.nodes.cap)
+		&& i64(t.a.children.len) + room <= i64(t.a.children.cap)
+}
+
+// transform_deferred_expansion_items lowers the functions held back from the
+// parallel workers: those whose auto-str or const-map expansion cannot fit
+// safely in a bounded worker region, and those a worker handed back because its
+// region had no room left for them. They run serially against the growable
+// master arena after the workers finish.
 fn (mut t Transformer) transform_deferred_expansion_items() {
 	t.deferred_expansion_count = t.deferred_expansion_items.len
 	if t.deferred_expansion_items.len == 0 { return }
@@ -11490,10 +11523,25 @@ fn (mut t Transformer) mark_implicit_reference_argument_escapes(call_id NodeId, 
 		}
 		mut arg_id := t.child(call, child_idx)
 		mut arg := t.node_value(arg_id)
-		// A local function value's signature can be unavailable before its
-		// declaration is lowered; explicit mut arguments must stay conservative.
+		// A function value's signature can be unavailable before its
+		// declaration is lowered; an explicit mut argument stays conservative
+		// unless that signature resolves to a non-retaining parameter.
 		if arg.is_mut && (param_type is types.Unknown || escape_type_is_interface(param_type)) {
 			if t.fixed_array_call_param_borrows(call_name, call, param_idx) { continue }
+			if param_type is types.Unknown {
+				if fn_params := t.callee_fn_value_param_types(call) {
+					if param_idx >= 0 && param_idx < fn_params.len {
+						resolved_param := fn_params[param_idx]
+						if resolved_param !is types.Unknown
+							&& !escape_type_is_interface(resolved_param)
+							&& !escape_type_is_void_pointer(resolved_param) {
+							// A function value has the same contract as a named
+							// function: a mut argument is borrowed for the call.
+							continue
+						}
+					}
+				}
+			}
 			// A retained interface shares its concrete object, not just its header.
 			// Promote the original local so later writes through either alias agree.
 			for source in t.escape_address_sources(arg_id, amp_sources, ptr_aliases) {
@@ -11515,6 +11563,64 @@ fn (mut t Transformer) mark_implicit_reference_argument_escapes(call_id NodeId, 
 		// the common case), so preserve V's auto-heap behavior for the source local.
 		t.escaping_amp_sources[arg.value_text()] = true
 	}
+}
+
+// callee_fn_value_param_types resolves the parameters of a call's function value
+// callee, or returns none when the callee is not a resolvable function value.
+fn (t &Transformer) callee_fn_value_param_types(call Node) ?[]types.Type {
+	if call.children_count == 0 { return none }
+	return t.expr_fn_value_param_types(t.first_child(call), 0)
+}
+
+// expr_fn_value_param_types resolves the parameters of the function value that
+// `id` holds. `depth` bounds chains such as `x := x`.
+fn (t &Transformer) expr_fn_value_param_types(id NodeId, depth int) ?[]types.Type {
+	if isnil(t.tc) || depth > 8 { return none }
+	node := t.node_value(id)
+	if node.kind == .ident {
+		name := node.value_text()
+		typ := t.var_type(name)
+		if typ != 0 {
+			if fn_type := transform_fn_type(t.tc.parse_type(typ)) {
+				return fn_type.params.map(*it.typ)
+			}
+		}
+		if flags := t.local_binding_flags_before(name, id) {
+			if flags.decl_id == 0 { return none }
+			decl := t.a.nodes[flags.decl_id]
+			if decl.kind == .param {
+				if decl.typ != 0 {
+					if fn_type := transform_fn_type(t.tc.parse_type(decl.typ)) {
+						return fn_type.params.map(*it.typ)
+					}
+				}
+				return none
+			}
+			if decl.kind == .decl_assign {
+				for i := 0; i + 1 < decl.children_count; i += 2 {
+					lhs := t.a.child_node(decl, i)
+					if lhs.kind == .ident && lhs.value_text() == name {
+						return t.expr_fn_value_param_types(t.child(decl, i + 1),
+							depth + 1)
+					}
+				}
+			}
+			return none
+		}
+		if name in t.tc.fn_param_types {
+			return t.tc.fn_param_types[name]
+		}
+		return none
+	}
+	if node.kind == .selector && node.children_count > 0 {
+		base_id := t.first_child(node)
+		base_type := t.normalize_type_alias(t.trim_pointer_type(t.lvalue_type(base_id)))
+		if base_type == 0 { return none }
+		field_type := t.lookup_struct_field_type(base_type, node.value_text())?
+		fn_type := transform_fn_type(t.tc.parse_type(t.normalize_type_alias(field_type)))?
+		return fn_type.params.map(*it.typ)
+	}
+	return none
 }
 
 // call_has_local_reference_value_arg checks for local storage that a mutable
@@ -15683,6 +15789,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 			} else if node.op in [.plus_assign, .minus_assign] && is_pointer_type(lhs_type_id) {
 				new_children << t.transform_expr(child_id)
 			} else {
+				if node.op == .assign && !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree {
+					index := t.tc.ownership_map_fallback_index(child_id)
+					if index > 0 {
+						new_children << t.owned_map_lookup_replacement(child_id, lhs_type_id, index)
+						continue
+					}
+				}
 				value := t.transform_expr_for_type(child_id, lhs_type_id)
 				new_children << if node.op == .assign {
 					t.clone_borrowed_assignment_value(child_id, value, lhs_type_id)
@@ -15835,7 +15948,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				result << t.make_expr_stmt(replace)
 			} else {
 				drop_call := t.make_call_typed('drop_owned', [lvalue], flat.source_type_void)
-				result << t.make_expr_stmt(drop_call)
+				fallback := t.tc.ownership_map_fallback_index(lhs_id)
+				if fallback > 0 {
+					result << t.make_if_with_skip_ownership_drops(t.make_ident('__map_fallback_${fallback}'), t.make_block([t.make_expr_stmt(drop_call)]), t.make_empty())
+					result << t.make_named_assign('__map_fallback_${fallback}', t.make_bool_literal(true))
+				} else {
+					result << t.make_expr_stmt(drop_call)
+				}
 				result << t.make_assign_after_owned_drop(lvalue, t.make_ident(tmp_name))
 			}
 			t.update_smartcast_after_assignment(node.op, lhs_id, rhs_id)
@@ -18811,6 +18930,22 @@ fn (mut t Transformer) try_lower_string_compound_assign(id NodeId, node Node) ?[
 // transform_decl_assign_stmt transforms transform decl assign stmt data for transform.
 @[direct_array_access]
 fn (mut t Transformer) transform_decl_assign_stmt(id NodeId, node Node) []NodeId {
+	if node.children_count == 2 && !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree {
+		index := t.tc.ownership_map_fallback_index(t.first_child(node))
+		if index > 0 {
+			previous := t.map_fallback_index
+			t.map_fallback_index = index
+			mut stmts := [t.make_decl_assign_typed('__map_fallback_${index}', t.make_bool_literal(false), flat.source_type_bool)]
+			stmts << t.transform_decl_assign_body(id, node)
+			t.map_fallback_index = previous
+			return stmts
+		}
+	}
+	return t.transform_decl_assign_body(id, node)
+}
+
+@[direct_array_access]
+fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId {
 	if node.children_count == 0 { return [id] }
 	source_single_decl := node.children_count == 2 && node.pos.is_valid()
 	if discarded := t.try_lower_discarded_spawn_assign(node) { return discarded }
@@ -20906,6 +21041,7 @@ struct LocalBindingFlags {
 	is_shared bool
 	is_mut    bool
 	is_param  bool
+	decl_id   int
 }
 
 fn (t &Transformer) local_binding_flags_before(name string, before NodeId) ?LocalBindingFlags {
@@ -20931,6 +21067,7 @@ fn (t &Transformer) local_binding_flags_before(name string, before NodeId) ?Loca
 	mut is_shared := false
 	mut is_mut := false
 	mut is_param := false
+	mut decl_id := 0
 	for path_idx := path.len - 1; path_idx > 0; path_idx-- {
 		parent := t.a.nodes[path[path_idx]]
 		next_id := path[path_idx - 1]
@@ -20960,17 +21097,20 @@ fn (t &Transformer) local_binding_flags_before(name string, before NodeId) ?Loca
 			if child.kind == .param && child.value_text() == name {
 				found = true
 				is_param = true
+				decl_id = child_id
 				is_shared = has_shape(transform_trimmed_type_id(child.typ), .shared_type)
 				is_mut = child.is_mut
 			} else if parent.kind == .for_in_stmt && inside_for_in_body && i < 2
 				&& child.kind == .ident && child.value_text() == name {
 				found = true
+				decl_id = child_id
 				is_shared = false
 				is_param = false
 				is_mut = child.is_mut
 			} else if child.kind == .decl_assign {
 				if binding_shared := t.local_decl_shared_binding(child, name) {
 					found = true
+					decl_id = child_id
 					is_shared = binding_shared
 					is_param = false
 					is_mut = child.is_mut
@@ -20990,6 +21130,7 @@ fn (t &Transformer) local_binding_flags_before(name string, before NodeId) ?Loca
 		is_shared: is_shared
 		is_mut:    is_mut
 		is_param:  is_param
+		decl_id:   decl_id
 	}
 }
 

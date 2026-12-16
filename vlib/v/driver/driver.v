@@ -49,9 +49,6 @@ $if !skip_eval ? {
 $if !skip_arm64 ? {
 	import v.gen.arm64
 }
-$if !skip_ppc64le ? {
-	import v.gen.ppc64le
-}
 
 // Older bootstrap compilers and build scripts still use skip_x64.
 $if !skip_amd64 ? && !skip_x64 ? {
@@ -3788,6 +3785,21 @@ fn input_implies_building_v(input_file string) bool {
 	return false
 }
 
+// A sibling file can provide an unqualified declaration, but cannot add
+// fields to a struct or supply a symbol in another module.
+fn could_be_sibling_symbol(msg string) bool {
+	if msg.starts_with('unknown function: ') {
+		return !msg['unknown function: '.len..].all_before(' ').contains('.')
+	}
+	for prefix in ['unknown type `', 'unknown struct `', 'unknown enum `', 'unknown identifier `',
+		'unknown const `'] {
+		if msg.starts_with(prefix) {
+			return !msg[prefix.len..].all_before('`').contains('.')
+		}
+	}
+	return false
+}
+
 // print_multiple_files_hint suggests compiling the folder, when a single file
 // of a multi-file project is compiled and the checker reported unknown symbols.
 // The errors about missing symbols are otherwise puzzling: the sibling files
@@ -3796,7 +3808,7 @@ fn print_multiple_files_hint(input_file string, errors []types.TypeError) {
 	if input_file == '' || !input_file.ends_with('.v') || !os.is_file(input_file) {
 		return
 	}
-	if !errors.any(it.msg.starts_with('unknown ')) {
+	if !errors.any(could_be_sibling_symbol(it.msg)) {
 		return
 	}
 	old_cmd := ansi.bold('v ${os.quoted_path(input_file)}')
@@ -11034,32 +11046,6 @@ fn input_uses_minimal_literal_output_builtin(input_file string, prefs &pref.Pref
 		&& is_trivial_literal_output_program_for_target(candidate_ast, candidate_files, prefs.target)
 }
 
-// The experimental ppc64le emitter only implements a return from main.
-// Reject any other user code before lowering can erase declarations or calls.
-fn ppc64le_empty_main(a &flat.FlatAst, files map[string]bool) bool {
-	if files.len != 1 {
-		return false
-	}
-	mut found := false
-	for file in a.nodes {
-		if file.kind != .file || file.value !in files {
-			continue
-		}
-		for i in 0 .. file.children_count {
-			node := a.child_node(&file, i)
-			if node.kind == .module_decl && node.value == 'main' {
-				continue
-			}
-			if found || node.kind != .fn_decl || node.value != 'main' || node.children_count != 0
-				|| node.generic_params().len != 0 || flat.source_type_name(node.typ) !in ['', 'void'] {
-				return false
-			}
-			found = true
-		}
-	}
-	return found
-}
-
 fn is_trivial_literal_output_program_for_target(a &flat.FlatAst, diagnostic_files map[string]bool, target pref.Target) bool {
 	if !markused.is_trivial_literal_output_program(a, diagnostic_files) {
 		return false
@@ -11446,11 +11432,12 @@ fn v3_module_cache_refresh_args(args []string, compiler string, module_search_pa
 		if arg in ['-prod', '-no-prod-options', '-no-closures', '-g', '-cg', '-cdebug', '-shared',
 			'--shared', '-selfhost', '-c99', '--c99', '-target-libc-headers', '-translated', '-O0',
 			'-O1', '-O2', '-O3', '-Os', '-Oz', '-enable-globals', '-check-overflow', '-check-casts',
-			'-force-bounds-checking', '-no-bounds-checking', '-nofloat', '-autofree', '-manualfree',
-			'-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent', '-W', '-w',
-			'-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl', '-glibc',
-			'-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict', '-building-v',
-			'-building_v', '-strict-c', '-error-c-std-downgrade', macos_v3_compat_c99_flag]
+			'-force-bounds-checking', '-checked-unsafe', '-no-bounds-checking', '-nofloat', '-autofree',
+			'-manualfree', '-prealloc', '-no-prealloc', '--no-prealloc', '-no-preludes', '-silent',
+			'-W', '-w', '-N', '-Wfatal-errors', '-no-memory-limit', '--no-memory-limit', '-musl',
+			'-glibc', '-ownership', '--ownership', '-no-std', '--no-std', '-strict', '-cstrict',
+			'-building-v', '-building_v', '-strict-c', '-error-c-std-downgrade',
+			macos_v3_compat_c99_flag]
 			|| arg.starts_with('-std=') || arg.starts_with('-c-extensions=')
 			|| arg.starts_with('-cxx-std=') || (arg.starts_with('-d') && arg.len > 2) {
 			flags << arg
@@ -12302,6 +12289,7 @@ pub fn run(args []string) {
 	mut check_casts := false
 	mut target_libc_headers := false
 	mut force_bounds_checking := false
+	mut checked_unsafe := false
 	mut print_v_files := false
 	mut print_watched_files := false
 	mut only_check_syntax := false
@@ -12771,6 +12759,9 @@ pub fn run(args []string) {
 			i += 2
 		} else if args[i] == '-bare-builtin-dir' && i + 1 < args.len {
 			bare_builtin_dir = args[i + 1]
+			// A custom bare implementation owns its process entry point; the C
+			// backend must not generate a second `_start` beside it.
+			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
 			i += 2
 		} else if args[i] == '-exclude' && i + 1 < args.len {
 			for pattern in args[i + 1].split_any(',') {
@@ -12908,6 +12899,12 @@ pub fn run(args []string) {
 			force_bounds_checking = true
 			user_defines =
 				user_defines.filter(it.all_before('=').trim_space() != 'no_bounds_checking')
+			i++
+		} else if args[i] == '-checked-unsafe' {
+			checked_unsafe = true
+			if 'checked_unsafe' !in user_defines {
+				user_defines << 'checked_unsafe'
+			}
 			i++
 		} else if args[i] == '-checker-fixture' {
 			is_checker_fixture = true
@@ -13082,8 +13079,8 @@ pub fn run(args []string) {
 		// diagnostics server.
 		os.setenv('V_CHECK_SELECTED_FILES_ONLY', '1', false)
 	}
-	if force_bounds_checking {
-		// This option wins regardless of its ordering relative to
+	if force_bounds_checking || checked_unsafe {
+		// These options win regardless of their ordering relative to
 		// `-no-bounds-checking`, matching the established parser contract.
 		user_defines = user_defines.filter(it.all_before('=').trim_space() != 'no_bounds_checking')
 	}
@@ -13153,9 +13150,9 @@ pub fn run(args []string) {
 			}
 		}
 	}
-	// The native backends write `.o` files: arm64 for Linux and macOS, amd64/ppc64le for Linux.
+	// The native backends write `.o` files: arm64 for Linux and macOS, amd64 for Linux.
 	native_object := ((backend == 'arm64' && target_os in ['linux', 'macos'])
-		|| (backend in ['amd64', 'ppc64le'] && target_os == 'linux')) && explicit_output
+		|| (backend == 'amd64' && target_os == 'linux')) && explicit_output
 		&& output_file.ends_with('.o')
 	if is_o && !native_object && (backend !in ['c', 'fastc'] || !explicit_output
 		|| (!output_file.ends_with('.c') && !output_file.ends_with('.o'))) {
@@ -13396,9 +13393,9 @@ pub fn run(args []string) {
 	if ownership_mode {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
 	}
-	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'ppc64le', 'wasm', 'eval']
+	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'eval']
 		&& !(backend == 'js' && is_checker_fixture) {
-		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, ppc64le, wasm, or eval')
+		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, wasm, or eval')
 		exit(1)
 	}
 	if hot_fn != '' && backend != 'arm64' {
@@ -13412,7 +13409,7 @@ pub fn run(args []string) {
 	for requested in compile_backends {
 		for name in requested.split(',') {
 			if name.trim_space() !in ['c', 'fastc', 'arm64', 'aarch64', 'amd64', 'x64', 'x86_64',
-				'x86-64', 'ppc64le', 'wasm', 'wasm32', 'eval'] {
+				'x86-64', 'wasm', 'wasm32', 'eval'] {
 				eprintln('unknown compile backend `${name.trim_space()}`')
 				exit(1)
 			}
@@ -13492,10 +13489,6 @@ pub fn run(args []string) {
 	}
 	if backend == 'amd64' && (target.os != 'linux' || target.arch != 'amd64') {
 		eprintln('the amd64 backend currently supports only linux/amd64')
-		exit(1)
-	}
-	if backend == 'ppc64le' && (target.os != 'linux' || target.arch != 'ppc64le') {
-		eprintln('the ppc64le backend currently supports only linux/ppc64le')
 		exit(1)
 	}
 	if backend == 'amd64' {
@@ -13675,7 +13668,6 @@ pub fn run(args []string) {
 	mut include_fastc := all_backends
 	mut include_arm64 := all_backends
 	mut include_amd64 := all_backends
-	mut include_ppc64le := all_backends
 	mut include_wasm := all_backends
 	mut include_eval := all_backends
 	for cb in compile_backends {
@@ -13689,9 +13681,6 @@ pub fn run(args []string) {
 				}
 				'amd64', 'x64', 'x86_64', 'x86-64' {
 					include_amd64 = true
-				}
-				'ppc64le', 'ppc64', 'ppc' {
-					include_ppc64le = true
 				}
 				'wasm', 'wasm32' {
 					include_wasm = true
@@ -13715,9 +13704,6 @@ pub fn run(args []string) {
 		'amd64' {
 			include_amd64 = true
 		}
-		'ppc64le' {
-			include_ppc64le = true
-		}
 		'wasm' {
 			include_wasm = true
 		}
@@ -13738,9 +13724,6 @@ pub fn run(args []string) {
 		// Keep its dispatch and SSA imports in sync with the current backend skips.
 		user_defines << ['skip_amd64', 'skip_x64']
 	}
-	if !include_ppc64le {
-		user_defines << 'skip_ppc64le'
-	}
 	if !include_wasm {
 		user_defines << 'skip_wasm'
 	}
@@ -13749,8 +13732,7 @@ pub fn run(args []string) {
 	// driver's gated `v.ssa` import.
 	if 'skip_arm64' in user_defines
 		&& ('skip_amd64' in user_defines || 'skip_x64' in user_defines)
-		&& 'skip_ppc64le' in user_defines && 'skip_wasm' in user_defines
-		&& 'skip_ssa' !in user_defines {
+		&& 'skip_wasm' in user_defines && 'skip_ssa' !in user_defines {
 		user_defines << 'skip_ssa'
 	}
 	if !include_eval {
@@ -13961,6 +13943,7 @@ pub fn run(args []string) {
 	c_object_cache_stats.error_c_std_downgrade = error_downgrade
 	prefs.target_libc_headers = target_libc_headers
 	prefs.force_bounds_checking = force_bounds_checking
+	prefs.checked_unsafe = checked_unsafe
 	prefs.enable_globals = enable_globals_compat
 	// Older bootstrap compilers still require the stdlib's compatibility headers.
 	if backend != 'fastc' {
@@ -14503,6 +14486,7 @@ pub fn run(args []string) {
 		'check_overflow=${check_overflow}',
 		'check_casts=${check_casts}',
 		'force_bounds_checking=${prefs.force_bounds_checking}',
+		'checked_unsafe=${prefs.checked_unsafe}',
 		'warn_about_allocs=${prefs.warn_about_allocs}',
 		'warns_are_errors=${effective_warns_are_errors}',
 		'notes_are_errors=${notes_are_errors}',
@@ -14947,6 +14931,20 @@ pub fn run(args []string) {
 			eprintln('${listed_path} does not exist')
 			exit(1)
 		}
+	}
+	// Count explicit -file-list inputs, but not compiler-provided preludes.
+	if user_files.len == 0 && !parser_diagnostics_already_printed {
+		message := 'no V source files were found in directory `${input_file}` for this target'
+		severity := if effective_warns_are_errors { 'error:' } else { 'warning:' }
+		if compiler_errors.json_output() {
+			eprintln(compiler_errors.json_message(severity, message, []string{}))
+		} else {
+			eprintln('${severity} ${message}')
+		}
+		if effective_warns_are_errors {
+			exit(1)
+		}
+		v3_parser_diagnostics_printed(true)
 	}
 	if is_prof {
 		user_files << os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', 'profiled_program.v')
@@ -15961,10 +15959,6 @@ pub fn run(args []string) {
 			pre_tc.diagnostic_files = map[string]bool{}
 		}
 		set_diagnostic_files_judged(mut pre_tc, user_files, mut pre_tc_file_ownership)
-		if backend == 'ppc64le' && !ppc64le_empty_main(a, pre_tc.diagnostic_files) {
-			eprintln('the experimental ppc64le backend supports only an empty fn main()')
-			exit(1)
-		}
 		// C and eligible native SSA builds have a dedicated literal-output path.
 		// Other native builds need the ordinary builtin dependency set.
 		// MSVC's regular runtime demangles backtraces with string slices, which only
@@ -15978,7 +15972,7 @@ pub fn run(args []string) {
 		trivial_literal_output = !prefs.output_cross_c && !is_trace_calls && !no_skip_unused
 			&& !is_debug && coverage_dir.len == 0
 			&& (!native_ssa_backend || minimal_literal_output)
-			&& backend !in ['ppc64le'] && test_files.len == 0 && !is_checker_fixture
+			&& test_files.len == 0 && !is_checker_fixture
 			&& (effective_c_compiler != 'msvc' || (target.os == 'windows' && minimal_literal_output))
 			&& !cache_state.manager.enabled
 			&& is_trivial_literal_output_program_for_target(a, pre_tc.diagnostic_files, target)
@@ -17723,41 +17717,6 @@ pub fn run(args []string) {
 			eprintln('Rebuild with `v -compile-backend amd64 self` on Linux AMD64.')
 			exit(1)
 		}
-	} else if backend == 'ppc64le' {
-		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
-			eprintln(msg)
-			exit(1)
-		}
-		$if !skip_ppc64le ?&& !skip_ssa ? {
-			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
-				track_uses:        false
-				thread_stack_size: prefs.thread_stack_size
-				test_files:        test_files
-				test_run_only:     run_only
-				exact_used_fns:    true
-			})
-			b.step('ssa build')
-
-			mut g := ppc64le.Gen.new(m)
-			g.gen()
-			b.step('ppc64le gen')
-
-			if !is_o {
-				eprintln('the experimental ppc64le backend supports object output only; use -o file.o.')
-				exit(1)
-			}
-			obj_file := os.join_path(os.vtmp_dir(), 'v3_ppc64le_${os.getpid()}_${tempname.unique_token()}.o')
-			g.write_file(obj_file)
-			b.step('ppc64le object')
-			os.mv(obj_file, bin_file) or {
-				eprintln(err.msg())
-				exit(1)
-			}
-			b.step('link')
-		} $else {
-			eprintln('ppc64le support is not compiled into this executable')
-			exit(1)
-		}
 	} else if backend == 'arm64' {
 		arm64_directive_flags := if target.os in ['macos', 'linux'] {
 			cgen.cache_directive_flags(a, prefs.vroot, prefs.target, prefs.compile_values)
@@ -17867,6 +17826,10 @@ pub fn run(args []string) {
 			}
 			linux_links_process_capture := target.os == 'linux' && !is_o
 				&& os.join_path(prefs.vroot, 'vlib', 'os', 'execute_capture_nix.o') in arm64_directive_flags
+			// Only the system linker supplies the arena and its libc fallbacks.
+			native_prealloc := arm64_link_mode == .external && target.os == 'macos'
+				&& 'prealloc' in prefs.user_defines && 'gcboehm' !in prefs.user_defines
+				&& 'freestanding' !in prefs.user_defines && !is_o && prefs.hot_fn.len == 0
 			// SSA + ARM64 native backend
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				literal_output:       trivial_literal_output
@@ -17877,6 +17840,7 @@ pub fn run(args []string) {
 				hot_fn:               prefs.hot_fn
 				// The system linker brings the C side of the program, so the
 				// V-shipped C helpers are linked instead of SSA replacements.
+				native_prealloc:      native_prealloc
 				use_native_c_sources: arm64_link_mode == .external || linux_links_process_capture
 				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
 				force_bounds_checks:  prefs.force_bounds_checking
@@ -17919,6 +17883,9 @@ pub fn run(args []string) {
 					kinds[name] = if kind == .macro { arm64.CFunctionKind.macro } else { .internal }
 				}
 				arm64_c_side_info.wrappers = g.c_function_wrappers(kinds)
+				if native_prealloc && m.c_extern_symbols['free'] == 'v_arm64_arena_free' {
+					arm64_c_side_info.wrappers += '\n' + $embed_file('arm64_prealloc.c').to_string()
+				}
 				b.step('arm64 C functions')
 			}
 			g.gen_parallel(a.worker_pool)
@@ -18250,6 +18217,7 @@ pub fn run(args []string) {
 			g.set_check_casts(check_casts)
 			g.set_check_scope_vroot(prefs.vroot)
 			g.set_force_bounds_checking(prefs.force_bounds_checking)
+			g.set_checked_unsafe(prefs.checked_unsafe)
 			g.set_prealloc('prealloc' in prefs.user_defines)
 			g.set_skip_generics(skip_transform_generics)
 			g.set_skip_enum_autostr(trivial_literal_output)
@@ -18372,6 +18340,7 @@ pub fn run(args []string) {
 			g.set_check_casts(check_casts)
 			g.set_check_scope_vroot(prefs.vroot)
 			g.set_force_bounds_checking(prefs.force_bounds_checking)
+			g.set_checked_unsafe(prefs.checked_unsafe)
 			g.set_prealloc('prealloc' in prefs.user_defines)
 			g.set_skip_generics(skip_transform_generics)
 			g.set_skip_enum_autostr(trivial_literal_output)
@@ -28165,6 +28134,16 @@ fn index_directive_scan_nodes(mut a flat.FlatAst) {
 fn insert_synthetic_imports(mut a flat.FlatAst, insertions []SyntheticInsertion) {
 	if insertions.len == 0 {
 		return
+	}
+	// An annotation embeds its expression id outside a.children. Imports are
+	// inserted between modules, so each annotation moves with its expression.
+	for i, insertion in insertions {
+		end := if i + 1 < insertions.len { insertions[i + 1].pos } else { a.nodes.len }
+		for j in insertion.pos .. end {
+			if a.nodes[j].typ != 0 {
+				a.nodes[j].typ = parser.shift_inferred_type_id(a.nodes[j].typ, i + 1)
+			}
+		}
 	}
 	if insert_synthetic_imports_pooled(mut a, insertions) {
 		return

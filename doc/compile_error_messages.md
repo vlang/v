@@ -8,8 +8,9 @@ With `-json-errors`, the diagnostic keeps its structured file, line, column, and
 
 ## Unknown symbols in a single file
 
-When a checker error reports an unknown symbol while compiling one `.v` file, V suggests
+When the checker reports an unknown unqualified name in a single `.v` file, V suggests
 compiling its folder so the compiler can see sibling files. For example, use `v .` when
 `main.v` calls a function defined in `banner.v` in the same directory.
 
+Missing fields and qualified names do not trigger this suggestion.
 The suggestion counts toward `-message-limit`. Both `-n` and `-json-errors` suppress it.
