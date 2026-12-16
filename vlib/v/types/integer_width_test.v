@@ -6,12 +6,12 @@ fn test_integer_width_storage_and_interner() {
 		1:     1
 		7:     1
 		9:     2
-		24:    4
-		33:    8
-		65:    16
-		129:   24
+		24:    3
+		33:    5
+		65:    9
+		129:   17
 		256:   32
-		257:   40
+		257:   33
 		65535: 8192
 	} {
 		for props in [Properties.integer, Properties.integer | .unsigned] {

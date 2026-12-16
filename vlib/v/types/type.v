@@ -144,6 +144,7 @@ pub:
 	elem_type &Type = empty_type
 	len       int
 	len_expr  string
+	is_packed bool
 }
 
 // Channel represents channel data used by types.
@@ -366,6 +367,7 @@ pub fn clone_owned_type(value &Type) Type {
 				elem_type: new_type_reference(Type(clone_owned_type(value.elem_type)))
 				len:       value.len
 				len_expr:  value.len_expr.clone()
+				is_packed: value.is_packed
 			})
 		}
 		Channel {
@@ -534,7 +536,7 @@ pub fn unsigned_shift_result_type(t Type) Type {
 			64 { Type(u64_) }
 			128 { Type(u128_) }
 			32 { Type(u32_) }
-			else { Type(Primitive{ props: .integer | .unsigned, size: t.size }) }
+			else { Type(Primitive{ props: t.props | .unsigned, size: t.size }) }
 		}
 	}
 	return match t {
@@ -620,6 +622,7 @@ fn (t &Type) composite_source_type_id() u32 {
 	}
 	if t is ArrayFixed {
 		// Keep the canonical prefix form: ?[3]u8 and [3]?u8 have different nesting.
+		if t.is_packed { return flat.source_type_id('\$packed([${t.len}]${t.elem_type.name()})') }
 		return flat.source_type_fixed_array(t.len, t.len_expr, t.elem_type.source_type_id(), false)
 	}
 	if t is Channel {

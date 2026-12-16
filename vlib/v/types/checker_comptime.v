@@ -4437,6 +4437,13 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 		tc.record_error_at(.assignment_mismatch, 'unexpected `&`, expecting expression', id, node.pos)
 		return
 	}
+	if node.op == .amp && child.kind == .index && child.children_count > 0 {
+		base := unalias_type(tc.resolve_type(tc.a.child(child, 0)))
+		if base is ArrayFixed && base.is_packed {
+			tc.record_error_at(.assignment_mismatch, 'cannot take the address of a bit-packed array element', id, node.pos)
+			return
+		}
+	}
 	if node.op == .amp && child.kind == .nil_literal {
 		tc.record_error_at(.assignment_mismatch, 'invalid operation: cannot take address of nil', id, tc.address_operator_pos(id))
 		return

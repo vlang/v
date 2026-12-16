@@ -8660,6 +8660,7 @@ fn (mut p Parser) skip_parens() {
 }
 
 fn (mut p Parser) parse_comptime_expr() flat.NodeId {
+	if p.starts_packed_integer() { return p.packed_integer_expr() }
 	if p.peek() == .key_for {
 		return p.parse_comptime_if()
 	}
@@ -15871,7 +15872,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 		p.next()
 		// A `!` that is detached from what follows marks a fixed array literal, it does not
 		// start an element type: `x == [1]! && y`.
-		if p.tok == .name || (p.tok in [.amp, .and] && !p.amp_after_array_brackets_is_infix())
+		if p.tok == .name || p.starts_packed_integer() || (p.tok in [.amp, .and] && !p.amp_after_array_brackets_is_infix())
 			|| p.tok == .question
 			|| (p.tok == .not && token_can_start_type_name(p.peek()) && p.tok_end == p.peek_pos)
 			|| (p.tok == .lsbr && p.current_lbr_starts_array_type()) {
@@ -16116,6 +16117,7 @@ fn (p &Parser) fixed_array_const_name(node &flat.Node) ?string {
 }
 
 fn (mut p Parser) parse_fixed_array_literal_type_name() string {
+	if p.starts_packed_integer() { return p.packed_integer_type() }
 	lifetime := p.consume_lifetime_type_param()
 	if lifetime.len > 0 {
 		typ := p.parse_fixed_array_literal_type_name()
@@ -18170,7 +18172,7 @@ fn (mut p Parser) lbr_starts_array_type_from_offset(offset int) bool {
 
 // can_start_type_name reports whether can start type name applies in parser.
 fn (p &Parser) can_start_type_name() bool {
-	return token_can_start_type_name(p.tok)
+	return token_can_start_type_name(p.tok) || (p.tok == .dollar && p.s.src[p.tok_pos..].starts_with(r'$packed('))
 }
 
 fn (mut p Parser) shared_token_is_identifier(allow_multiline_modifier bool) bool {
@@ -18524,6 +18526,7 @@ fn (mut p Parser) starts_comptime_type() bool {
 }
 
 fn (mut p Parser) parse_type_name_bytes() string {
+	if p.starts_packed_integer() { return p.packed_integer_type() }
 	if p.starts_comptime_type() {
 		start := p.tok_pos
 		id := p.parse_comptime_expr()

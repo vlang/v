@@ -42,6 +42,7 @@ fn (mut g FlatGen) emit_integer_width_types() {
 			g.writeln('typedef struct { u64 d[${(bits + 63) / 64}]; } __v_u${bits};')
 			g.writeln('typedef __v_u${bits} __v_i${bits};')
 		}
+		g.emit_packed_integer(bits)
 	}
 }
 
@@ -81,13 +82,16 @@ fn (mut g FlatGen) emit_integer_width_helpers() {
 		if !g.has_builtins { continue }
 		// A map's key buffer need not be aligned like the original value.
 		key := 'vbi_key_${bits}'
-		size := 'sizeof(__v_u${bits})'
+		size := ((bits + 7) / 8).str()
 		g.writeln('static inline u64 ${key}_hash(void* p) { u64 h = 14695981039346656037ULL; for (unsigned i = 0; i < ${size}; ++i) h = (h ^ ((u8*)p)[i]) * 1099511628211ULL; return h; }')
 		g.writeln('static inline bool ${key}_eq(void* a, void* b) { return !memcmp(a,b,${size}); }')
 		g.writeln('static inline void ${key}_clone(void* d, void* s) { memcpy(d,s,${size}); }')
 		for prefix in ['i', 'u'] {
 			name := '${prefix}${bits}'
-			g.writeln('static inline string ${name}__str_base(__v_${name} a, int base) {')
+			typ := types.builtin_type_value(name)
+			storage := g.value_c_type(typ)
+			g.writeln('static inline string ${name}__str_base(${storage} value, int base) {')
+			g.writeln('__v_${name} a = ${width_unpack('value', typ)};')
 			g.writeln('if (base < 2 || base > 36) v_panic(_S("invalid integer base"));')
 			if bits < 64 { g.writeln('u64 word = (u64)a & vbi_mask(${bits});') }
 			ptr := if bits < 64 { '&word' } else { 'a.d' }
@@ -99,7 +103,7 @@ fn (mut g FlatGen) emit_integer_width_helpers() {
 				'hex': 16
 				'bin': 2
 			} {
-				g.writeln('static inline string ${name}__${method}(__v_${name} a) { return ${name}__str_base(a, ${base}); }')
+				g.writeln('static inline string ${name}__${method}(${storage} a) { return ${name}__str_base(a, ${base}); }')
 			}
 		}
 	}
@@ -165,7 +169,11 @@ fn (mut g FlatGen) width_conversion(expr string, src types.Type, dst types.Type,
 		return '((${g.value_c_type(dst)})(${expr}))'
 	}
 	tmp := g.tmp_name()
-	ct := g.value_c_type(dst)
+	ct := if types.is_custom_integer(dst) {
+		'__v_' + raw_integer_name(dst)
+	} else {
+		g.value_c_type(dst)
+	}
 	mut code := '({ '
 	mut arg := '${tmp}_in'
 	if from <= 64 {
@@ -213,7 +221,7 @@ fn (mut g FlatGen) width_operand(id flat.NodeId, src types.Type, dst types.Type,
 			if result := width_literal(text, bits, signed) { return result }
 		}
 	}
-	return g.width_conversion(g.expr_to_string(id), src, dst, checked)
+	return g.width_conversion(width_unpack(g.expr_to_string(id), src), src, dst, checked)
 }
 
 fn (mut g FlatGen) gen_width_cast(target types.Type, id flat.NodeId, source types.Type, explicit bool) bool {
@@ -222,12 +230,12 @@ fn (mut g FlatGen) gen_width_cast(target types.Type, id flat.NodeId, source type
 		return false
 	}
 	if !explicit && target == source && g.a.nodes[int(id)].kind != .int_literal { return false }
-	g.write(g.width_operand(id, source, target, explicit && g.cast_checks_active()))
+	g.write(width_pack(g.width_operand(id, source, target, explicit && g.cast_checks_active()), target))
 	return true
 }
 
 fn (mut g FlatGen) width_count(id flat.NodeId, typ types.Type) string {
-	expr := g.expr_to_string(id)
+	expr := width_unpack(g.expr_to_string(id), typ)
 	bits, signed := types.integer_precision(typ) or { return expr }
 	if bits <= 64 { return '(u64)(${expr})' }
 	if bits == 128 {
@@ -242,6 +250,11 @@ fn (g &FlatGen) width_arithmetic(op flat.Op, typ types.Type, lhs string, rhs str
 	bits, signed := types.integer_precision(typ) or { return lhs }
 	shift := op in int128_shift_ops
 	check := if shift { g.user_overflow_checks_active() } else { g.overflow_checks_active() }
+	if bits == 24 && !check && op in [.plus, .minus] {
+		operator := if op == .plus { '+' } else { '-' }
+		value := '(((u32)(${lhs}) ${operator} (u32)(${rhs})) & 0xffffffu)'
+		return if signed { width_scalar(value, bits, true) } else { value }
+	}
 	zero := if bits < 64 { '0' } else { '((__v_u${bits}){{0}})' }
 	second := if shift { zero } else { rhs }
 	count := if shift { rhs } else { '0' }
@@ -269,7 +282,15 @@ fn (mut g FlatGen) gen_width_infix(id flat.NodeId, node flat.Node, left flat.Nod
 			typ = types.infix_integer_promotion_type(lt, rt) or { lt }
 		}
 	}
-	if !types.is_custom_integer(typ) { return false }
+	if !types.is_custom_integer(typ) {
+		if (types.is_packed_integer(lt) || types.is_packed_integer(rt)) && int128_signedness(typ) == none {
+			lhs := width_unpack(g.expr_to_string(left), lt)
+			rhs := width_unpack(g.expr_to_string(right), rt)
+			g.write('((${lhs}) ${g.op_str(op)} (${rhs}))')
+			return true
+		}
+		return false
+	}
 	lhs := g.width_operand(left, lt, typ, false)
 	rhs := if op in int128_shift_ops {
 		g.width_count(right, rt)
@@ -284,7 +305,7 @@ fn (mut g FlatGen) gen_width_infix(id flat.NodeId, node flat.Node, left flat.Nod
 			g.write('((${lhs}) ${g.op_str(op)} (${rhs}))')
 		}
 	} else {
-		g.write(g.width_arithmetic(op, typ, lhs, rhs))
+		g.write(width_pack(g.width_arithmetic(op, typ, lhs, rhs), typ))
 	}
 	return true
 }
@@ -294,19 +315,23 @@ fn (mut g FlatGen) gen_width_prefix(op flat.Op, id flat.NodeId) bool {
 	typ := g.usable_expr_type(id)
 	if !types.is_custom_integer(typ) { return false }
 	bits, _ := types.integer_precision(typ) or { return false }
-	value := g.expr_to_string(id)
+	value := width_unpack(g.expr_to_string(id), typ)
 	if op == .bit_not {
 		all := width_literal('-1', bits, false) or { return false }
-		g.write(g.width_arithmetic(.xor, typ, value, all))
+		g.write(width_pack(g.width_arithmetic(.xor, typ, value, all), typ))
 	} else {
 		zero := width_literal('0', bits, false) or { return false }
-		g.write(g.width_arithmetic(.minus, typ, zero, value))
+		g.write(width_pack(g.width_arithmetic(.minus, typ, zero, value), typ))
 	}
 	return true
 }
 
 fn (mut g FlatGen) gen_width_update(op flat.Op, id flat.NodeId, rhs flat.NodeId, typ types.Type, rt types.Type) bool {
 	if !types.is_custom_integer(typ) { return false }
+	if g.a.nodes[int(id)].kind == .index && g.gen_packed_index_update(g.a.nodes[int(id)], op, rhs) {
+		if op !in [.inc, .dec] { g.write('; ') }
+		return true
+	}
 	inc := op in [.inc, .dec]
 	base := if inc {
 		if op == .inc { flat.Op.plus } else { flat.Op.minus }
@@ -328,7 +353,9 @@ fn (mut g FlatGen) gen_width_update(op flat.Op, id flat.NodeId, rhs flat.NodeId,
 	} else {
 		'&(${target})'
 	}
-	g.write('({ ${g.value_c_type(typ)}* ${tmp} = ${address}; *${tmp} = ${g.width_arithmetic(base, typ, '*' + tmp, second)}; })')
+	first := width_unpack('*' + tmp, typ)
+	result := width_pack(g.width_arithmetic(base, typ, first, second), typ)
+	g.write('({ ${g.value_c_type(typ)}* ${tmp} = ${address}; *${tmp} = ${result}; })')
 	if !inc { g.write('; ') }
 	return true
 }
@@ -340,5 +367,5 @@ fn (mut g FlatGen) width_compound_value(op flat.Op, typ types.Type, lhs string, 
 	} else {
 		g.width_operand(rhs, rt, typ, false)
 	}
-	return g.width_arithmetic(op, typ, lhs, second)
+	return width_pack(g.width_arithmetic(op, typ, width_unpack(lhs, typ), second), typ)
 }

@@ -35,7 +35,7 @@ fn js_integer_expr(a &flat.FlatAst, node &flat.Node) ?JsInteger {
 	}
 	if node.kind == .cast_expr && node.children_count == 1 {
 		name := node.value_text()
-		if !flat.is_custom_integer_name(name) { return none }
+		if !flat.is_custom_integer_name(name) || name[0] == `$` { return none }
 		width := int(flat.integer_width(name))
 		signed := name[0] == `i`
 		operand := a.child_node(node, 0)
@@ -101,7 +101,9 @@ fn unsupported_integer_width(node &flat.Node) ?string {
 	id := if node.kind in [.cast_expr, .sizeof_expr] { node.source_value_id() } else { node.typ }
 	if id != 0 && flat.source_type_shape(id).has(.builtin_alias) {
 		name := flat.source_type_name(id)
-		if flat.is_custom_integer_name(name) && flat.integer_width(name) > 64 { return name }
+		if flat.packed_element(name) != '' || (flat.is_custom_integer_name(name) && flat.integer_width(name) > 64) {
+			return name
+		}
 	}
 	return none
 }

@@ -2817,7 +2817,7 @@ fn (mut g FlatGen) gen_default_value_for_type(typ types.Type) {
 }
 
 fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
-	if clean_typ is types.Primitive && clean_typ.size > 64 && types.is_custom_integer(clean_typ) {
+	if clean_typ is types.Primitive && (clean_typ.size > 64 || types.is_packed_integer(clean_typ)) && types.is_custom_integer(clean_typ) {
 		g.write(g.default_aggregate_open(g.value_c_type(clean_typ)) + '{0}}')
 		return
 	}

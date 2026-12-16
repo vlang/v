@@ -128,7 +128,7 @@ fn source_type_spelling_shape(text string) SourceTypeShape {
 	if text.len >= 8 && text.contains('typeof(') { shape.set(.typeof_expr) }
 	if text in ['bool', 'string', 'void', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32',
 		'u64', 'f32', 'f64', 'rune', 'uint', 'isize', 'usize', 'voidptr', 'byteptr', 'charptr']
-		|| is_custom_integer_name(text) {
+		|| is_custom_integer_name(text) || packed_element(text) != '' {
 		shape.set(.builtin_alias)
 	}
 	if text == 'struct' || text.ends_with('.struct') { shape.set(.anonymous_struct) }
@@ -178,7 +178,7 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 		7 { text in ['voidptr', 'byteptr', 'charptr'] }
 		else { false }
 	}
-	if builtin || is_custom_integer_name(text) {
+	if builtin || is_custom_integer_name(text) || packed_element(text) != '' {
 		shape.set(.builtin_alias)
 	} else {
 		query.set(.struct_candidate)

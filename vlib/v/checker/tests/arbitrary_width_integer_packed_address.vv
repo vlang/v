@@ -1,0 +1,6 @@
+fn main() {
+	mut a := $packed([8]u7){}
+	a[0] = 3
+	p := &a[0]
+	println(p)
+}

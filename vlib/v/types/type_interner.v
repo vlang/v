@@ -109,6 +109,7 @@ fn (mut i TypeInterner) own_value(t &Type) Type {
 				elem_type: element
 				len:       t.len
 				len_expr:  t.len_expr.clone()
+				is_packed: t.is_packed
 			})
 		}
 		Channel {
@@ -387,7 +388,7 @@ pub fn semantic_type_hash(t &Type) u64 {
 			type_hash_child(type_hash_tag(hash, 11), t.elem_type)
 		}
 		ArrayFixed {
-			hash = type_hash_tag(hash, 12)
+			hash = type_hash_tag(hash, if t.is_packed { 26 } else { 12 })
 			hash = type_hash_child(hash, t.elem_type)
 			hash = type_hash_tag(hash, t.len)
 			type_hash_string(hash, t.len_expr)
@@ -533,7 +534,7 @@ fn semantic_types_equal_nested(a &Type, b &Type) bool {
 				return false
 			}
 			return voidptr(a.ArrayFixedDataRef) == voidptr(b.ArrayFixedDataRef)
-				|| (a.len == b.len && a.len_expr == b.len_expr
+				|| (a.len == b.len && a.is_packed == b.is_packed && a.len_expr == b.len_expr
 					&& semantic_types_equal(a.elem_type, b.elem_type))
 		}
 		Channel {

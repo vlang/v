@@ -8831,7 +8831,7 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 				|| flat.source_type_shape(node.typ).has(.array_type) || flat.source_type_shape(lhs.typ).has(.array_type)
 			if init_type is types.ArrayFixed && !is_dynamic_array_init {
 				lhs_str := g.decl_lhs_str(lhs_id)
-				if node.value == 'static' && rhs.children_count == 0 {
+				if (node.value == 'static' || init_type.is_packed) && rhs.children_count == 0 {
 					g.gen_fixed_array_zero_init_decl(lhs_id, init_type, decl_prefix, lhs_is_defer_capture)
 				} else {
 					if !lhs_is_defer_capture {

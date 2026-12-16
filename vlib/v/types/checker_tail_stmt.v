@@ -12205,6 +12205,7 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 
 fn (tc &TypeChecker) const_sizeof_type_value(type_name_id u32) ?int {
 	typ := unalias_type(tc.parse_type(type_name_id))
+	if typ is ArrayFixed && typ.is_packed { return typ.packed_bytes() }
 	if typ is Primitive && typ.size > 0 {
 		return typ.storage_bytes()
 	}
@@ -21445,13 +21446,17 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		if t.size == 0 && t.props.has(.integer) && !t.props.has(.unsigned) {
 			return platform_int_c_type
 		}
-		if is_custom_integer(t) { return '__v_' + prim_name_from(t.props, t.size) }
+		if is_custom_integer(t) {
+			prefix := if is_packed_integer(t) { '__v_packed_' } else { '__v_' }
+			return prefix + prim_name_from(t.props, t.size)
+		}
 		return prim_c_type_from(t.props, t.size)
 	}
 	if t is Array {
 		return 'Array'
 	}
 	if t is ArrayFixed {
+		if t.is_packed { return 'Array_packed_${t.elem_type.name()}_${t.len}' }
 		// The typedef name preserves the source length text while
 		// the emitted C dimension is folded separately by fixed_array_len_value.
 		len_text := if v := tc.fixed_array_len_value(t) {

@@ -2361,6 +2361,10 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 	if lhs.kind == .index {
 		base_id := g.a.child(&lhs, 0)
 		base_type := g.usable_expr_type(base_id)
+		if g.gen_packed_index_update(lhs, node.op, g.a.child(&node, 1)) {
+			g.writeln(';')
+			return
+		}
 		if g.gen_index_operator_assign(node, lhs, base_type) {
 			return
 		}

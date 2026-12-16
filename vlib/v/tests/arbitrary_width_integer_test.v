@@ -21,10 +21,10 @@ fn test_integer_width_and_storage() {
 	assert bitsof(u128) == 128
 	assert bitsof(i65535) == 65535
 	assert sizeof(i1) == 1
-	assert sizeof(u24) == 4
-	assert sizeof(i48) == 8
-	assert sizeof(u129) == 24
-	assert sizeof(i257) == 40
+	assert sizeof(u24) == 3
+	assert sizeof(i48) == 6
+	assert sizeof(u129) == 17
+	assert sizeof(i257) == 33
 	assert sizeof(u65535) == 8192
 	assert typeof(u7(3)).name == 'u7'
 	assert typeof(i257(-1) >>> 1).name == 'u257'
@@ -136,4 +136,76 @@ fn test_integer_in_containers() {
 	m[u256(1) << 192] = 'high'
 	assert m[u256(0)] == 'low'
 	assert m[u256(1) << 192] == 'high'
+}
+
+struct Compact {
+	before u8
+	value  u24
+	after  u8
+}
+
+fn test_compact_integer_storage_and_packed_arrays() {
+	assert sizeof(u24) == 3
+	assert sizeof(i17) == 3
+	assert sizeof(u129) == 17
+	assert sizeof(Compact) == 5
+	assert sizeof([8]u7) == 8
+	assert sizeof($packed([8]u7)) == 7
+	mut a := $packed([8]u7){}
+	assert a.len == 8
+	for i in 0 .. 8 { a[i] = u7(i * 13 + 1) }
+	for i in 0 .. 8 {
+		assert int(a[i]) == i * 13 + 1
+	}
+	a[3]++
+	a[6] += 5
+	assert a[3] == 41
+	assert a[6] == 84
+	assert a[7] == 92
+	mut b := $packed([4]i9){}
+	b[2] = i9(-200)
+	b[1] = 100
+	assert b[2] == -200
+	assert b[1] == 100
+	mut c := $packed([3]u65){}
+	c[1] = u65(1) << 64
+	assert c[1] == u65(1) << 64
+	assert c[2] == 0
+	mut d := [u24(1), u24(16777215), u24(4)]
+	d[1] += 5
+	assert d[1] == 4
+	assert d[0] == 1
+	assert d[2] == 4
+}
+
+struct PackedRow {
+mut:
+	flag u8
+	cols $packed([8]u7)
+	last u8
+}
+
+fn read_packed(a $packed([8]u7)) u7 {
+	return a[3]
+}
+
+fn test_integer_arrays_in_records_and_parameters() {
+	assert sizeof(PackedRow) == 9
+	mut r := PackedRow{}
+	r.cols[3] = 77
+	assert read_packed(r.cols) == 77
+	assert r.last == 0
+	assert r.cols[2] == 0
+	mut seq := [3]u24{}
+	seq[0] = 16777215
+	seq[0]++
+	assert seq[0] == 0
+	assert seq[1] == 0
+	assert sizeof([3]u24) == 9
+	x := u24(3)
+	y := u32(4)
+	assert x + y == 7
+	assert i17(-55555) >> 3 == -6945
+	assert u24(1) << 19 == 0x80000
+	assert u24(16777215).hex() == 'ffffff'
 }

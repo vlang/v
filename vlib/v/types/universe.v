@@ -257,6 +257,14 @@ pub fn builtin_type(name string) ?Type {
 
 fn integer_type_or_unknown(name string) Type {
 	bits := flat.integer_width(name)
+	if bits > 0 && name[0] == `$` {
+		base := flat.packed_element(name)
+		if name[8] == `[` {
+			n := name[9..].all_before(']').int()
+			return Type(ArrayFixed{ len: n, elem_type: new_type_reference(builtin_type_value(base)), is_packed: true })
+		}
+		return builtin_type_value(base)
+	}
 	if bits == 0 { return Type(Unknown{ reason: 'unknown builtin type' }) }
 	return Type(Primitive{
 		props: if name[0] == `u` { Properties.integer | .unsigned } else { Properties.integer }

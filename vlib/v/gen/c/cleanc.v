@@ -2419,6 +2419,12 @@ fn is_type_metadata_node_of_class(node &flat.Node, class u8, mut cache TypeMetad
 	if class & cgen_kind_class_shared_marker != 0 && decl_assign_is_shared_marker(node.value) {
 		return true
 	}
+	if class & cgen_kind_class_typedef_text != 0 {
+		text := node.value_text()
+		if flat.is_custom_integer_name(text) || flat.packed_element(text) != '' {
+			cache.integer_widths << int(flat.integer_width(text))
+		}
+	}
 	if cache.may_need_array_type_id(node.typ) {
 		return true
 	}
@@ -2426,11 +2432,7 @@ fn is_type_metadata_node_of_class(node &flat.Node, class u8, mut cache TypeMetad
 		return true
 	}
 	if class & cgen_kind_class_typedef_text == 0 { return false }
-	text := node.value_text()
-	if flat.is_custom_integer_name(text) {
-		cache.integer_widths << int(flat.integer_width(text))
-	}
-	return cache.may_need_array_typedef(text)
+	return cache.may_need_array_typedef(node.value_text())
 }
 
 @[direct_array_access]
@@ -14920,6 +14922,7 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 	// Scalar literals need no storage conversion. Keep the f32 rounding and
 	// 128-bit widening paths below, including their portable representations.
 	if expected_type is types.Primitive && expected_type.size <= 64
+		&& !types.is_packed_integer(expected_type)
 		&& (node.kind in [.int_literal, .bool_literal]
 			|| (node.kind == .float_literal && !is_f32_primitive(expected_type))) {
 		if g.known_expr_type_id == int(id) {
@@ -18268,6 +18271,7 @@ fn fixed_array_len_ident_char(ch u8) bool {
 }
 
 fn (mut g FlatGen) fixed_array_decl_parts(arr types.ArrayFixed) (string, string) {
+	if arr.is_packed { return 'u8', '[${arr.packed_bytes()}]' }
 	len_expr := g.fixed_array_len_value(arr)
 	if arr.elem_type is types.ArrayFixed {
 		base_ct, suffix := g.fixed_array_decl_parts(arr.elem_type)
@@ -18288,6 +18292,7 @@ fn (mut g FlatGen) fixed_array_elem_c_type(elem types.Type) string {
 }
 
 fn (mut g FlatGen) fixed_array_c_type(arr types.ArrayFixed) string {
+	if arr.is_packed { return g.tc.c_type(types.Type(arr)) }
 	// Function signatures use TypeChecker.c_type(), whose fixed-array name preserves
 	// the V spelling of `sizeof` length targets. Keep the emitted typedef identical
 	// so references resolve. This matters for pointer targets (`sizeof(&T)`) and for
@@ -19935,6 +19940,10 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				}
 				is_fixed_array_index, fixed_is_ptr, fixed := fixed_array_index_info(index_base_type)
 				if is_fixed_array_index {
+					if fixed.is_packed {
+						g.gen_packed_index(*node, fixed, fixed_is_ptr)
+						return
+					}
 					if fixed_is_ptr {
 						g.write('(*')
 						g.gen_expr(base_id)
@@ -26703,7 +26712,11 @@ fn (mut g FlatGen) emit_fixed_array_typedef(name string, info FixedArrayTypedefI
 	g.emit_fixed_array_elem_deps(arr.elem_type, needed, mut emitted)
 	elem_ct := g.fixed_array_elem_c_type(arr.elem_type)
 	len_expr := g.fixed_array_len_value(arr)
-	g.writeln('typedef ${elem_ct} ${name}[${len_expr}];')
+	if arr.is_packed {
+		g.writeln('typedef u8 ${name}[${arr.packed_bytes()}];')
+	} else {
+		g.writeln('typedef ${elem_ct} ${name}[${len_expr}];')
+	}
 	g.tc.cur_module = old_module
 	emitted[name] = true
 	// Array-dependent pointer-slot aliases must precede structs/callbacks that use them.
@@ -29193,7 +29206,7 @@ fn (mut g FlatGen) write_fixed_array_value_initializer_from_text(mut builder str
 }
 
 fn (mut g FlatGen) write_empty_fixed_array_initializer(mut builder strings.Builder, fixed types.ArrayFixed) {
-	if g.fixed_array_empty_initializer_is_zero(fixed) {
+	if fixed.is_packed || g.fixed_array_empty_initializer_is_zero(fixed) {
 		builder.write_string('{0}')
 		return
 	}

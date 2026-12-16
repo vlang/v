@@ -239,3 +239,45 @@ static inline int vbi_calc(u64 *out, u64 *rem, u64 *a, u64 *b, u64 count,
 		return 0;
 	}
 }
+
+/* Least significant bit first, even on a big-endian target. Each access
+ * touches only the bytes that intersect this element. */
+static inline void vbi_load_bits(u64 *out, const u8 *bytes, u64 offset, int width) {
+	for (int pos = 0; pos < width;) {
+		int shift = (int)(offset & 7);
+		int take = 8 - shift;
+		if (take > width - pos) take = width - pos;
+		if (take > 64 - (pos & 63)) take = 64 - (pos & 63);
+		u64 mask = (1u << take) - 1;
+		out[pos/64] |= (((u64)bytes[offset/8] >> shift) & mask) << (pos & 63);
+		pos += take;
+		offset += take;
+	}
+}
+
+static inline void vbi_store_bits(u8 *bytes, u64 offset, int width, const u64 *value) {
+	for (int pos = 0; pos < width;) {
+		int shift = (int)(offset & 7);
+		int take = 8 - shift;
+		if (take > width - pos) take = width - pos;
+		if (take > 64 - (pos & 63)) take = 64 - (pos & 63);
+		unsigned mask = ((1u << take) - 1) << shift;
+		u8 v = (u8)(value[pos/64] >> (pos & 63));
+		bytes[offset/8] = (u8)((bytes[offset/8] & ~mask) | ((v << shift) & mask));
+		pos += take;
+		offset += take;
+	}
+}
+
+/* Every other element of a u24 array may be unaligned. Byte assembly lets
+ * optimizing compilers select an unaligned halfword load where supported. */
+static inline u32 vbi_load24(const u8 *p) {
+	u16 lo = (u16)(p[0] | ((u16)p[1] << 8));
+	return (u32)lo | ((u32)p[2] << 16);
+}
+
+static inline void vbi_store24(u8 *p, u32 x) {
+	p[0] = (u8)x;
+	p[1] = (u8)(x >> 8);
+	p[2] = (u8)(x >> 16);
+}

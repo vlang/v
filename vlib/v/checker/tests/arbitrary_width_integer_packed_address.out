@@ -1,0 +1,7 @@
+vlib/v/checker/tests/arbitrary_width_integer_packed_address.vv:4:7: error: cannot take the address of a bit-packed array element
+    2 |     mut a := $packed([8]u7){}
+    3 |     a[0] = 3
+    4 |     p := &a[0]
+      |          ~~~~~
+    5 |     println(p)
+    6 | }
