@@ -236,11 +236,18 @@ fn test_builder_reuse_as_plain_u8_array_takes_over_the_buffer() {
 	}
 }
 
+const append_initial_capacities = [0, 4096]!
+const append_copy_sizes = [0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65]!
+
 fn test_builder_append_copy_boundaries() {
-	for initial_cap in [0, 4096] {
+	mut expected_len := 0
+	for size in append_copy_sizes {
+		expected_len += 2 * size
+	}
+	for initial_cap in append_initial_capacities {
 		mut b := strings.new_builder(initial_cap)
-		mut expected := []u8{}
-		for size in [0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65] {
+		mut expected := []u8{cap: expected_len}
+		for size in append_copy_sizes {
 			payload := []u8{len: size, init: u8(index)}
 			b.write_string(payload.bytestr())
 			expected << payload
@@ -262,8 +269,10 @@ fn test_builder_append_exact_capacity_then_grows() {
 	assert b.str() == 'abcdefg'
 }
 
+const self_append_capacities = [6, 7, 32]!
+
 fn test_builder_append_borrows_own_buffer() {
-	for initial_cap in [6, 7, 32] {
+	for initial_cap in self_append_capacities {
 		mut b := strings.new_builder(initial_cap)
 		b.write_string('abcdef')
 		assert b.cap == initial_cap
@@ -492,9 +501,11 @@ fn test_spart() {
 	}
 }
 
+const empty_builder_offsets = [-1, 0, 1, 99]!
+
 fn test_empty_builder() {
 	mut b := strings.new_builder(0)
-	for n in [-1, 0, 1, 99] {
+	for n in empty_builder_offsets {
 		b.go_back(n)
 		assert b.len == 0
 		assert b.cut_last(n) == ''
@@ -580,8 +591,10 @@ fn test_transfer_to_empty_target_exchanges_storage() {
 	}
 }
 
+const transfer_target_capacities = [2, 128]!
+
 fn test_transfer_appends_and_reuses_source_capacity() {
-	for capacity in [2, 128] {
+	for capacity in transfer_target_capacities {
 		mut source := strings.new_builder(32)
 		mut target := strings.new_builder(capacity)
 		source.write_string('a\x00b')
@@ -605,12 +618,14 @@ fn test_transfer_appends_and_reuses_source_capacity() {
 	}
 }
 
+const self_transfer_inputs = ['', 'hello']!
+
 fn test_transfer_empty_source_and_self_leave_storage_unchanged() {
 	mut source := strings.new_builder(32)
 	mut target := strings.new_builder(16)
 	source_data := source.data
 	target_data := target.data
-	for text in ['', 'hello'] {
+	for text in self_transfer_inputs {
 		target.write_string(text)
 		source.transfer_to(mut target)
 		target.transfer_to(mut target)
@@ -626,10 +641,12 @@ fn test_transfer_empty_source_and_self_leave_storage_unchanged() {
 	}
 }
 
+const offset_alias_capacities = [6, 64]!
+
 // Keep the intentional aliases even when these tests run with autofree.
 @[manualfree]
 fn test_transfer_alias_with_offset_detaches_before_growth() {
-	for capacity in [6, 64] {
+	for capacity in offset_alias_capacities {
 		mut target := strings.new_builder(capacity)
 		target.write_string('abcdef')
 		// Borrow the target header explicitly; drop also changes the data pointer.
@@ -650,9 +667,11 @@ fn test_transfer_alias_with_offset_detaches_before_growth() {
 	}
 }
 
+const transfer_slice_modes = [false, true]!
+
 @[manualfree]
 fn test_transfer_slice_aliases_preserve_other_views() {
-	for source_is_slice in [false, true] {
+	for source_is_slice in transfer_slice_modes {
 		mut backing := 'abcdef'.bytes()
 		mut source := strings.new_builder(0)
 		mut target := strings.new_builder(0)
@@ -700,7 +719,7 @@ fn test_transfer_to_empty_slice_preserves_storage_metadata() {
 
 @[manualfree]
 fn test_transfer_to_empty_alias_does_not_reuse_shared_storage() {
-	for use_slice in [false, true] {
+	for use_slice in transfer_slice_modes {
 		mut source := strings.new_builder(32)
 		source.write_string('abcdef')
 		mut target := strings.new_builder(0)
