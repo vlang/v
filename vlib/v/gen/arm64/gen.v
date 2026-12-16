@@ -1789,6 +1789,13 @@ fn (mut g Gen) gen_instr(val_id int) {
 				if left_folded && instr.op == .and_ && g.m.values[other].kind == .constant {
 					width := g.extract_width(producer, other)
 					src := Reg(g.load_val(producer.operands[0], 8))
+					if g.value_home_reg(val_id) == flags_home_base + int(cond_ne) {
+						// UBFX leaves flags unchanged. Test the field in the original
+						// register by rotating a low mask left by the shift count.
+						immr := (64 - scale) & 63
+						g.emit32(0xf240001f | (immr << 16) | ((width - 1) << 10) | (u32(src) << 5))
+						return
+					}
 					// UBFX uses immr = offset and imms = offset + width - 1.
 					g.emit32(asm_ubfx_lower(8, src, scale + width) | (scale << 16))
 					g.emit_wrap_to_width(8, val.typ)
