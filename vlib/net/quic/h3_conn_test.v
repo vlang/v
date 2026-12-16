@@ -413,6 +413,13 @@ const h3_test_control_header = encode_h3_control_stream_header()!
 const h3_test_empty_settings = encode_settings_frame([]H3Setting{})!
 const h3_test_control_with_settings = conn_test_concat_bytes(h3_test_control_header, h3_test_empty_settings)
 const h3_test_data_frame = encode_data_frame([u8(1), 2, 3])!
+const h3_test_x_payload = h3_test_payload('x')
+const h3_test_x_frame = encode_data_frame(h3_test_x_payload)!
+
+fn h3_test_payload(text string) []u8 {
+	// These literals live for the entire test. DATA encoding copies them and assertions only read them.
+	return unsafe { text.str.vbytes(text.len) }
+}
 
 fn (mut e QpackEncoder) encode_h3_test_field(stream_id u64, name string, value string) !QpackEncodedFieldSection {
 	lines := [QpackFieldLine{
@@ -760,13 +767,14 @@ fn test_h3_conn_unknown_frame_payload_is_discarded_as_it_arrives() {
 	h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, first, false, now)!
 	decoder := h.request_decoders[stream_id] or { panic('the stream is still open') }
 	assert decoder.pending_len() < 16, 'held ${decoder.pending_len()} bytes of an unknown frame'
-	data_frame := encode_data_frame('ok'.bytes())!
+	payload := h3_test_payload('ok')
+	data_frame := encode_data_frame(payload)!
 	mut rest := []u8{len: 3000, cap: 3000 + data_frame.len, init: u8(0xbb)}
 	rest << data_frame
 	r := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, u64(first.len), rest, true, now)!
 	data := r.events.filter(it.kind == .response_data)
 	assert data.len == 1, r.events.str()
-	assert data[0].data == 'ok'.bytes()
+	assert data[0].data == payload
 	assert r.events.any(it.kind == .response_ended), r.events.str()
 }
 
@@ -840,11 +848,11 @@ fn test_h3_conn_empty_data_frame_gives_no_data_event() {
 	h.poll(none, now)!
 	mut bytes := h3_test_status_200_headers_frame(stream_id)!
 	bytes << encode_data_frame([]u8{})!
-	bytes << encode_data_frame('x'.bytes())!
+	bytes << h3_test_x_frame
 	r := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, bytes, true, now)!
 	data := r.events.filter(it.kind == .response_data)
 	assert data.len == 1, r.events.str()
-	assert data[0].data == 'x'.bytes()
+	assert data[0].data == h3_test_x_payload
 }
 
 // A FIN inside a trailing HEADERS frame does not end the response: the
@@ -857,7 +865,7 @@ fn test_h3_conn_fin_inside_a_trailing_headers_frame_does_not_end_the_response() 
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
 	mut bytes := h3_test_status_200_headers_frame(stream_id)!
-	bytes << encode_data_frame('x'.bytes())!
+	bytes << h3_test_x_frame
 	trailers := h3_test_status_200_headers_frame(stream_id)!
 	bytes << trailers[..trailers.len - 1]
 	r := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, bytes, false, now)!
@@ -879,7 +887,7 @@ fn test_h3_conn_fin_inside_a_frame_header_does_not_end_the_response() {
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
 	mut bytes := h3_test_status_200_headers_frame(stream_id)!
-	bytes << encode_data_frame('x'.bytes())!
+	bytes << h3_test_x_frame
 	header := h3_test_frame_header(h3_frame_headers, 300)!
 	assert header.len == 3
 	bytes << header[..2]
@@ -943,13 +951,14 @@ fn test_h3_conn_data_events_carry_their_stream_id() {
 	h.poll(none, now)!
 	assert second_id != 0 && second_id != first_id
 	mut bytes := h3_test_status_200_headers_frame(second_id)!
-	bytes << encode_data_frame('second'.bytes())!
+	payload := h3_test_payload('second')
+	bytes << encode_data_frame(payload)!
 	r := h3_test_request_bytes(mut c, mut h, server_keys, second_id, 0, bytes, false, now)!
 	data := r.events.filter(it.kind == .response_data)
 	assert data.len == 1, r.events.str()
 	got_id := data[0].stream_id or { panic('a data event without a stream ID') }
 	assert got_id == second_id
-	assert data[0].data == 'second'.bytes()
+	assert data[0].data == payload
 }
 
 fn test_h3_conn_fin_before_missing_stream_data_waits_for_reassembly() {
@@ -960,12 +969,13 @@ fn test_h3_conn_fin_before_missing_stream_data_waits_for_reassembly() {
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
 	mut bytes := h3_test_status_200_headers_frame(stream_id)!
-	bytes << encode_data_frame('xyz'.bytes())!
+	payload := h3_test_payload('xyz')
+	bytes << encode_data_frame(payload)!
 	last := bytes.len - 1
 	early := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, u64(last), bytes[last..], true, now)!
 	assert !early.events.any(it.kind == .response_ended), early.events.str()
 	done := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, bytes[..last], false, now)!
-	assert done.events.any(it.kind == .response_data && it.data == 'xyz'.bytes()), done.events.str()
+	assert done.events.any(it.kind == .response_data && it.data == payload), done.events.str()
 	assert done.events.any(it.kind == .response_ended), done.events.str()
 }
 
