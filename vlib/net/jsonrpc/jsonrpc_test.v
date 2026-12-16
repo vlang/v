@@ -1,7 +1,6 @@
 module jsonrpc
 
 import json2 as json
-import strings
 
 fn test_try_decode_encode() {
 	obj_data := {
@@ -198,18 +197,25 @@ fn test_response_batch() {
 
 struct StringRW {
 mut:
-	buf strings.Builder = strings.new_builder(4096)
+	buf []u8 = []u8{cap: 4096}
 }
 
 fn (mut s StringRW) read(mut buf []u8) !int {
-	data := s.buf.str().bytes()
-	len := copy(mut buf, data)
-	s.buf = strings.new_builder(4096)
-	return len
+	n := copy(mut buf, s.buf)
+	s.buf.clear()
+	return n
 }
 
 fn (mut s StringRW) write(buf []u8) !int {
-	return s.buf.write(buf)
+	s.buf << buf
+	return buf.len
+}
+
+fn write_test_request(mut srv Server, req Request) ! {
+	encoded := req.encode()
+	// StringRW.write copies the bytes before the encoded string goes out of scope.
+	data := unsafe { encoded.str.vbytes(encoded.len) }
+	srv.stream.write(data)!
 }
 
 struct KVItem {
@@ -239,7 +245,7 @@ fn test_server_request_response() {
 		key:   'foo'
 		value: 'bar'
 	}
-	srv.stream.write(new_request(method, params, id).encode().bytes())!
+	write_test_request(mut srv, new_request(method, params, id))!
 
 	srv.respond()!
 
@@ -268,7 +274,7 @@ fn test_server_router_request_response() {
 		key:   'foo'
 		value: 'bar'
 	}
-	srv.stream.write(new_request(method, params, id).encode().bytes())!
+	write_test_request(mut srv, new_request(method, params, id))!
 
 	srv.respond()!
 
@@ -281,7 +287,7 @@ fn test_server_router_request_response() {
 	assert resp.error == ResponseError{}
 	assert resp.id == id
 
-	srv.stream.write(new_request('unknown', params, id).encode().bytes())!
+	write_test_request(mut srv, new_request('unknown', params, id))!
 
 	srv.respond()!
 

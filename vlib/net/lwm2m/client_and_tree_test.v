@@ -5,6 +5,11 @@ import net.coap
 import sync
 import time
 
+fn literal_bytes(text string) []u8 {
+	// Only borrow static literals. The encoders and assertions read these bytes.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // FakeRequest is one request the fake LwM2M server received.
 struct FakeRequest {
 	code           u8
@@ -184,7 +189,7 @@ fn test_register_update_deregister() ! {
 	registration := requests[0]
 	assert registration.path == '/rd'
 	assert registration.code == coap.code_post
-	assert registration.payload == '</1/0>,</3/0>'.bytes()
+	assert registration.payload == literal_bytes('</1/0>,</3/0>')
 	assert (registration.content_format or { u16(0) }) == coap.format_application_link_format
 	assert 'ep=opencode-test' in registration.queries
 	assert 'lt=3600' in registration.queries
@@ -235,7 +240,7 @@ fn test_read_write_execute_discover() ! {
 	assert object_entries.len == 1
 	assert object_entries[0].typ == .object_instance
 	// WRITE a resource as text.
-	write := server_side.put('/3/0/0', '42'.bytes(), ?u16(coap.format_text_plain))!
+	write := server_side.put('/3/0/0', literal_bytes('42'), ?u16(coap.format_text_plain))!
 	assert write.code == coap.code_changed
 	written := env.client.find('/3/0/0')!
 	assert written is i64
@@ -285,7 +290,7 @@ fn test_read_write_execute_discover() ! {
 		assert false
 	}
 	// EXECUTE the executable resource.
-	execute := server_side.post('/3/0/4', 'reboot'.bytes(), none)!
+	execute := server_side.post('/3/0/4', literal_bytes('reboot'), none)!
 	assert execute.code == coap.code_changed
 	arguments := <-executed
 	assert arguments.bytestr() == 'reboot'
@@ -717,7 +722,7 @@ fn test_encode_16_bit_id_golden() {
 
 fn test_encode_extended_length_golden() {
 	// A length of 8 needs the one byte extension.
-	assert encode_tlv([tlv_entry(.resource_with_value, 5, 'abcdefgh'.bytes())]) == [
+	assert encode_tlv([tlv_entry(.resource_with_value, 5, literal_bytes('abcdefgh'))]) == [
 		u8(0xC8),
 		0x05,
 		0x08,
@@ -801,7 +806,7 @@ fn test_roundtrip_nested() {
 					children: [tlv_entry(.resource_instance, 0, [u8(1)]),
 						tlv_entry(.resource_instance, 1, [u8(5)])]
 				},
-				tlv_entry(.resource_with_value, 0x0102, 'long value'.bytes()),
+				tlv_entry(.resource_with_value, 0x0102, literal_bytes('long value')),
 			]
 		},
 	]
@@ -883,7 +888,7 @@ fn test_value_bytes_roundtrip() {
 fn test_value_bytes_golden() {
 	assert value_to_bytes(ResourceValue(true)) or { panic(err) } == [u8(1)]
 	assert value_to_bytes(ResourceValue(i64(1))) or { panic(err) } == [u8(1)]
-	assert value_to_bytes(ResourceValue('abc')) or { panic(err) } == 'abc'.bytes()
+	assert value_to_bytes(ResourceValue('abc')) or { panic(err) } == literal_bytes('abc')
 	assert value_to_bytes(ResourceValue(ObjLink{
 		object_id:   3
 		instance_id: 0
