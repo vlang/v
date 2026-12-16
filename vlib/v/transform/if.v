@@ -1867,14 +1867,50 @@ fn (mut t Transformer) if_value_branch_block(branch_id NodeId, target_name strin
 		stmt_ids << t.child(branch, i)
 	}
 	mut result := []NodeId{}
+	// transform_stmts drops the narrowing that an exiting guard or an assert adds when it
+	// returns, so collect it before lowering and apply it to the branch value, unless the
+	// branch assigns the variable.
+	mut prefix_smartcasts := []IsExprInfo{}
 	if stmt_ids.len > 1 {
+		for id in stmt_ids[..stmt_ids.len - 1] {
+			prefix_smartcasts << t.post_if_exit_smartcasts(id)
+			prefix_smartcasts << t.post_assert_smartcasts(id)
+		}
+		event_start := t.smartcast_event_id
 		for stmt in t.transform_stmts(stmt_ids[..stmt_ids.len - 1]) {
 			result << stmt
 		}
+		if prefix_smartcasts.len > 0 {
+			prefix_smartcasts = prefix_smartcasts.filter(t.smartcast_restore_state_since(event_start,
+				it.expr_name) == .unchanged)
+		}
 	}
-
 	tail_id := stmt_ids[stmt_ids.len - 1]
 	tail := t.node_value(tail_id)
+	// A branch yielding the original sum must keep its storage. Narrowing the
+	// subject here would rebox its payload and break borrowed reference identity.
+	if prefix_smartcasts.len > 0 && tail.kind == .expr_stmt && tail.children_count > 0 {
+		target := t.trim_pointer_type(target_type_id)
+		if t.is_sum_type_name(target) {
+			key := t.expr_key(t.first_child(tail))
+			prefix_smartcasts = prefix_smartcasts.filter(it.expr_name != key
+				|| t.trim_pointer_type(it.sum_type_name) != target)
+		}
+	}
+	mut base_smartcasts := []SmartcastContext{}
+	if prefix_smartcasts.len > 0 {
+		base_smartcasts = t.smartcast_stack.clone()
+		for info in prefix_smartcasts {
+			t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
+		}
+	}
+	defer {
+		if prefix_smartcasts.len > 0 {
+			t.clear_node_type_memo()
+			t.smartcast_stack = t.non_invalidated_smartcasts(base_smartcasts)
+		}
+	}
+
 	if tail.kind == .return_stmt {
 		tail_stmts := t.transform_stmt(tail_id)
 		t.drain_pending(mut result)
