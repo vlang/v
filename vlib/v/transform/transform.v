@@ -30743,7 +30743,7 @@ fn (t &Transformer) match_type_pattern_for_subject(match_expr_id NodeId, cond_va
 	pattern_id := t.type_pattern_name(cond_val_id)
 
 	if pattern_id == 0 { return none }
-	subject_type := t.trim_pointer_type(t.original_expr_type(match_expr_id))
+	subject_type := t.trim_pointer_type(t.is_expr_subject_type(match_expr_id, pattern_id))
 
 	if t.is_interface_type_name(subject_type) {
 		if target_iface_id := t.resolve_interface_pattern_interface(pattern_id) {
@@ -30778,7 +30778,7 @@ fn (t &Transformer) resolve_sum_variant_pattern_for_subject(subject_type_id u32,
 
 fn (t &Transformer) match_type_smartcast_context(match_expr_id NodeId, cond_val_id NodeId) ?SmartcastContext {
 	variant_name := t.match_type_pattern_for_subject(match_expr_id, cond_val_id) or { return none }
-	subject_type := t.trim_pointer_type(t.original_expr_type(match_expr_id))
+	subject_type := t.trim_pointer_type(t.is_expr_subject_type(match_expr_id, variant_name))
 	sum_name := if t.is_interface_type_name(subject_type) {
 		resolved := t.resolve_interface_type_name(subject_type)
 		if resolved != 0 { resolved } else { subject_type }
