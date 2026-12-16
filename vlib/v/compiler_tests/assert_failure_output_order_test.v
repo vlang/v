@@ -221,7 +221,13 @@ fn test_failure_reports_are_written_by_the_flushing_helpers() {
 	assert test_c.contains('v3_eprintf("     Left value (len: %lld): `%.*s`\\n", ')
 	assert test_c.contains('v3_eprintf("    Right value (len: %lld): `%.*s`\\n", ')
 	assert test_c.contains('v3_eprintf("        Message: %.*s\\n", ')
-	assert test_c.count('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", ') == 2
+	propagation := test_c.split_into_lines().filter(it.contains('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", '))
+	assert propagation.len == 2
+	// Both failure paths must bound the precision before narrowing to a C int.
+	for line in propagation {
+		assert line.contains('.len > 2147483647 ? 2147483647 : (int)'), line
+		assert line.contains('.len, (char*)'), line
+	}
 	assert !test_c.contains('fprintf(stderr, "     Left value')
 	assert !test_c.contains('fprintf(stderr, "    Right value')
 	assert !test_c.contains('fprintf(stderr, "        Message: ')

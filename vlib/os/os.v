@@ -68,6 +68,8 @@ fn executable_fallback() string {
 }
 
 // cp_all will recursively copy `src` to `dst`, optionally overwriting files or dirs in `dst`.
+// On Unix, symbolic links encountered inside a directory are copied with their original
+// target text. A link passed as src is resolved before copying.
 // If the source is missing, the error includes its path.
 pub fn cp_all(src string, dst string, overwrite bool) ! {
 	source_path := real_path(src)
@@ -103,6 +105,20 @@ pub fn cp_all(src string, dst string, overwrite bool) ! {
 	for file in files {
 		sp := join_path_single(source_path, file)
 		dp := join_path_single(dest_path, file)
+		$if !windows && !js {
+			if is_link(sp) {
+				// Preserve relative and dangling targets before is_dir follows the link.
+				target := readlink(sp)!
+				if exists(dp) || is_link(dp) {
+					if !overwrite || (is_dir(dp) && !is_link(dp)) {
+						return error('Destination file path already exist')
+					}
+					rm(dp)!
+				}
+				symlink(target, dp)!
+				continue
+			}
+		}
 		if is_dir(sp) {
 			if !exists(dp) {
 				mkdir(dp)!
