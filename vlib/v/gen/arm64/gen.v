@@ -26,50 +26,55 @@ mut:
 	value_homes         []u8
 	value_home_ids      []int
 	// Register allocation tables, reused across functions (see regalloc.v).
-	ra_interval          []int
-	param_uses           []ParamUse
-	ra_value_block       []int
-	ra_block_index       []int
-	ra_block_first       []int
-	ra_block_last        []int
-	ra_pred_start        []int
-	ra_preds             []int
-	ra_live_stamp        []int
-	ra_def_stamp         []int
-	ra_stamp             int
-	ra_list              []LiveInterval
-	ra_live              []LiveInterval
-	ra_clobbers          []int
-	ra_clobber_start     []int
-	ra_integers          []LiveInterval
-	ra_floats            []LiveInterval
-	ra_crossing          []int
-	ra_use_heads         []int
-	ra_def_heads         []int
-	ra_links             []RaLink
-	ra_worklist          []int
-	copy_heads           []int
-	copy_dest_ids        []int
-	copy_links           []CopyLink
-	has_phi_copies       bool
-	transient_stack_size int
-	block_offsets        []i32
-	block_offset_indices []int
-	block_offset_base    int
-	block_offset_count   int
-	pending_jmps         []PendingJmp
-	long_branches        bool
-	collect_literals     bool
-	literal_uses         []LiteralUse
-	fn_offsets           map[string]int
-	string_cache         map[string]int // string content -> its symbol
-	chunk_strings        []string       // contents, in the order of their symbols
-	global_index         map[string]int
-	global_index_ready   bool
-	cur_func_ret_type    ssa.TypeID
-	cur_func_void        bool
-	cur_func_sret_offset int
-	cur_func_sret_reg    int
+	ra_interval      []int
+	param_uses       []ParamUse
+	ra_value_block   []int
+	ra_block_index   []int
+	ra_block_first   []int
+	ra_block_last    []int
+	ra_pred_start    []int
+	ra_preds         []int
+	ra_live_stamp    []int
+	ra_def_stamp     []int
+	ra_stamp         int
+	ra_list          []LiveInterval
+	ra_live          []LiveInterval
+	ra_clobbers      []int
+	ra_clobber_start []int
+	ra_integers      []LiveInterval
+	ra_floats        []LiveInterval
+	ra_crossing      []int
+	ra_use_heads     []int
+	ra_def_heads     []int
+	ra_links         []RaLink
+	ra_worklist      []int
+	copy_heads       []int
+	copy_dest_ids    []int
+	copy_links       []CopyLink
+	has_phi_copies   bool
+	// Register allocation statistics, collected with -show-regalloc-stats.
+	regalloc_stats_enabled  bool
+	regalloc_stats_detailed bool
+	regalloc_stats          []RegallocStats
+	cur_func_index          int
+	transient_stack_size   int
+	block_offsets          []i32
+	block_offset_indices   []int
+	block_offset_base      int
+	block_offset_count     int
+	pending_jmps           []PendingJmp
+	long_branches          bool
+	collect_literals       bool
+	literal_uses           []LiteralUse
+	fn_offsets             map[string]int
+	string_cache           map[string]int // string content -> its symbol
+	chunk_strings          []string       // contents, in the order of their symbols
+	global_index           map[string]int
+	global_index_ready     bool
+	cur_func_ret_type      ssa.TypeID
+	cur_func_void          bool
+	cur_func_sret_offset   int
+	cur_func_sret_reg      int
 	// export_entries holds the C names whose C-convention entry
 	// gen_export_entries emitted (see export_abi.v).
 	export_entries map[string]bool
@@ -132,6 +137,9 @@ pub fn (mut g Gen) gen() {
 			continue
 		}
 		g.gen_func(fi)
+	}
+	if g.regalloc_stats_enabled {
+		g.print_regalloc_stats()
 	}
 	g.export_entries = g.gen_export_entries()
 	g.materialize_text()
@@ -555,6 +563,7 @@ fn (g &Gen) local_base() Reg {
 // gen_func emits func output for arm64.
 fn (mut g Gen) gen_func(func_idx int) {
 	func := g.m.funcs[func_idx]
+	g.cur_func_index = func_idx
 	if func.is_c_extern {
 		return
 	}

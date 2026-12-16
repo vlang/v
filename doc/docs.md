@@ -12279,6 +12279,10 @@ was passed. For AMD64, `-prod` enables SSA optimization, scalar register
 allocation, and optimized C helpers. Very large AMD64 modules may skip the global SSA pass to
 bound compiler memory. The ARM64 backend retains its existing optimization behavior.
 ARM64 executable linking is silent by default; use `-stats` to display compiler stage timings.
+Pass `-show-regalloc-stats` to print per-function register allocation statistics for the
+native backends: live intervals, values homed in integer or float registers, values left on
+the stack, evictions, folded values and saved callee-saved pairs. The AMD64 allocator only
+runs in `-prod` builds.
 ARM64 floating-point comparisons with NaN return false for `==`, `<`, `<=`, `>` and `>=`,
 and true for `!=`.
 ARM64 builds reject native source files included with `#include`, `#insert`, `#preinclude`, or

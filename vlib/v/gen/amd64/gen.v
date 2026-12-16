@@ -39,6 +39,12 @@ mut:
 	reg_use_stamps  []int
 	reg_seen_stamps []int
 	reg_stamp       int
+	// Register allocation statistics, collected with -show-regalloc-stats.
+	regalloc_stats_enabled bool
+	regalloc_functions     int
+	regalloc_candidates    int
+	regalloc_assigned      int
+	regalloc_callee_saved  int
 
 	cur_func_ret_type         int
 	cur_func_abi_ret_indirect bool
@@ -172,6 +178,15 @@ pub fn (mut g Gen) gen() {
 		g.gen_func(func)
 	}
 	g.gen_post_pass()
+	if g.regalloc_stats_enabled {
+		eprintln('amd64 regalloc functions=${g.regalloc_functions} candidates=${g.regalloc_candidates} assigned=${g.regalloc_assigned} stack=${g.regalloc_candidates - g.regalloc_assigned} callee_saved=${g.regalloc_callee_saved}')
+	}
+}
+
+// enable_regalloc_stats collects register allocation statistics. The amd64
+// allocator only runs for production builds, so a debug build reports zeroes.
+pub fn (mut g Gen) enable_regalloc_stats() {
+	g.regalloc_stats_enabled = true
 }
 
 fn (g &Gen) is_aggregate_type(typ_id ssa.TypeID) bool {
@@ -737,6 +752,12 @@ fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 		assigned[best] = true
 		g.reg_map[candidates[best].value_id] = register
 		g.used_regs << register
+	}
+	if g.regalloc_stats_enabled {
+		g.regalloc_functions++
+		g.regalloc_candidates += candidates.len
+		g.regalloc_assigned += g.reg_map.len
+		g.regalloc_callee_saved += g.used_regs.len
 	}
 }
 

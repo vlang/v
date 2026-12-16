@@ -73,6 +73,95 @@ fn float_home_reg(home int) int {
 	return home - float_home_base
 }
 
+// RegallocStats summarises the register allocation of one function.
+pub struct RegallocStats {
+pub mut:
+	name       string
+	intervals  int
+	int_regs   int
+	float_regs int
+	stack      int
+	evictions  int
+	folded     int
+	pairs      int
+}
+
+// stats_line formats a statistics row. The plain key=value layout keeps the
+// output easy to parse for the benchmark harness.
+fn (stats &RegallocStats) stats_line(backend string) string {
+	return '${backend} regalloc ${stats.name} intervals=${stats.intervals} int_regs=${stats.int_regs} float_regs=${stats.float_regs} stack=${stats.stack} evictions=${stats.evictions} folded=${stats.folded} pairs=${stats.pairs}'
+}
+
+// enable_regalloc_stats turns on per-function register allocation statistics.
+// The table is indexed by function number: parallel workers write distinct
+// entries of the same slice, so no locking is needed. `detailed` also prints a
+// row per function; otherwise only the total is printed.
+pub fn (mut g Gen) enable_regalloc_stats(detailed bool) {
+	g.regalloc_stats_enabled = true
+	g.regalloc_stats_detailed = detailed
+	if g.regalloc_stats.len == 0 {
+		g.regalloc_stats = []RegallocStats{len: g.m.funcs.len}
+	}
+}
+
+// print_regalloc_stats writes the total line, and one line per function in
+// detailed mode.
+fn (g &Gen) print_regalloc_stats() {
+	mut total := RegallocStats{
+		name: 'total'
+	}
+	eprintln('arm64 register allocation:')
+	for stats in g.regalloc_stats {
+		if stats.name == '' {
+			continue
+		}
+		if g.regalloc_stats_detailed {
+			eprintln(stats.stats_line('arm64'))
+		}
+		total.intervals += stats.intervals
+		total.int_regs += stats.int_regs
+		total.float_regs += stats.float_regs
+		total.stack += stats.stack
+		total.evictions += stats.evictions
+		total.folded += stats.folded
+		total.pairs += stats.pairs
+	}
+	eprintln(total.stats_line('arm64'))
+}
+
+// record_regalloc_stats stores the result of one function's allocation.
+fn (mut g Gen) record_regalloc_stats(func &ssa.Function, pairs int) {
+	index := g.cur_func_index
+	g.regalloc_stats[index].name = func.name
+	g.regalloc_stats[index].intervals = g.ra_integers.len + g.ra_floats.len
+	g.regalloc_stats[index].pairs = pairs + g.saved_float_pairs
+	for iv in g.ra_integers {
+		if g.value_home_reg(iv.value) == 0 {
+			g.regalloc_stats[index].stack++
+		} else {
+			g.regalloc_stats[index].int_regs++
+		}
+	}
+	for iv in g.ra_floats {
+		if g.value_home_reg(iv.value) == 0 {
+			g.regalloc_stats[index].stack++
+		} else {
+			g.regalloc_stats[index].float_regs++
+		}
+	}
+	mut seen := []bool{len: g.value_homes.len}
+	for home_index in g.value_home_ids {
+		if seen[home_index] {
+			continue
+		}
+		seen[home_index] = true
+		home := int(g.value_homes[home_index])
+		if home > last_allocatable_reg && home < float_home_base {
+			g.regalloc_stats[index].folded++
+		}
+	}
+}
+
 struct LiveInterval {
 	value int
 mut:
@@ -746,6 +835,9 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	g.saved_float_pairs = g.linear_scan(g.ra_floats, first_float_reg, last_float_reg, float_home_base)
 	pairs := g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
 	g.coalesce_copies(func)
+	if g.regalloc_stats_enabled {
+		g.record_regalloc_stats(func, pairs)
+	}
 	return pairs
 }
 
@@ -1349,6 +1441,9 @@ fn (mut g Gen) linear_scan(intervals []LiveInterval, first_reg int, last_reg int
 			}
 		}
 		if active[furthest].uses < iv.uses || (active[furthest].uses == iv.uses && active[furthest].end > iv.end) {
+			if g.regalloc_stats_enabled {
+				g.regalloc_stats[g.cur_func_index].evictions++
+			}
 			victim := active[furthest]
 			g.value_homes[victim.value - g.slot_value_base] = 0
 			g.regalloc_assign_home(iv.value, victim.reg, home_base)
