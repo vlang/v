@@ -6,7 +6,7 @@ const bare_hook_vexe = @VEXE
 // implementation defines. The generated C must declare each one before its
 // first call, or clang 16+ and gcc 14 reject it as an implicit declaration.
 fn test_freestanding_output_declares_bare_hooks_before_use() {
-	root := os.join_path(os.vtmp_dir(), 'v3_freestanding_bare_hooks_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_freestanding_bare_hooks_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -50,7 +50,7 @@ fn main() {
 }
 
 fn test_hosted_output_does_not_declare_bare_hooks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_hosted_bare_hooks_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_hosted_bare_hooks_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {

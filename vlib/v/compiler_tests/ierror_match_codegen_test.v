@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_ierror_patterns_use_type_ids_and_file_local_imports() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_match_codegen_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_match_codegen_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	mod_dir := os.join_path(root, 'myerrs')
@@ -290,7 +290,7 @@ fn main() {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'v3_ierror_match_codegen_input')
+	bin := os.join_path(root, 'v_ierror_match_codegen_input')
 	compile := os.exec([@VEXE, root, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
@@ -310,7 +310,7 @@ fn main() {
 }
 
 fn test_ierror_rejects_incompatible_imported_types() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_pattern_rejections_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_pattern_rejections_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	mod_dir := os.join_path(root, 'fake')
@@ -527,7 +527,7 @@ fn main() {
 }
 
 fn test_local_error_pattern_does_not_fallback_to_builtin_error() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_local_error_no_fallback_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_local_error_no_fallback_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
@@ -545,7 +545,7 @@ fn main() {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'v3_ierror_local_error_no_fallback_input')
+	bin := os.join_path(root, 'v_ierror_local_error_no_fallback_input')
 	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code != 0, compile.output
 	assert compile.output.contains('Error') && compile.output.contains('IError'), compile.output

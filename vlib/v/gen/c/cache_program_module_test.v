@@ -303,14 +303,14 @@ fn test_top_level_asm_links_in_monolithic_parallel_cold_and_warm_builds() ! {
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'top_level_asm_cache' }\n")!
 	os.write_file(os.join_path(root, 'asmdata', 'data.v'), 'module asmdata
 asm amd64 {
-	.global v3_cache_imported_asm_value
-	v3_cache_imported_asm_value:
+	.global v_cache_imported_asm_value
+	v_cache_imported_asm_value:
 	.quad 35
 }
 pub fn value() i64 {
 	mut result := i64(0)
 	asm amd64 {
-		mov result, [rip + v3_cache_imported_asm_value]
+		mov result, [rip + v_cache_imported_asm_value]
 		; =r (result)
 	}
 	return result
@@ -323,14 +323,14 @@ pub fn value() i64 {
 		value := if mode == 'warm' { 41 } else { 37 }
 		os.write_file(source, 'import asmdata
 asm amd64 {
-	.global v3_cache_main_asm_value
-	v3_cache_main_asm_value:
+	.global v_cache_main_asm_value
+	v_cache_main_asm_value:
 	.quad ${value}
 }
 fn main() {
 	mut result := i64(0)
 	asm amd64 {
-		mov result, [rip + v3_cache_main_asm_value]
+		mov result, [rip + v_cache_main_asm_value]
 		; =r (result)
 	}
 	assert result == ${value}
@@ -2148,7 +2148,7 @@ fn test_staging_declarations_do_not_evaluate_default_initializers() {
 		})
 		rhs := stmt_test_node(mut a, .call, 'unused_default', [])
 		decl := stmt_test_node(mut a, .decl_assign,
-			'__v3_zeroed_stack_value_decl', [lhs, rhs])
+			'__v_zeroed_stack_value_decl', [lhs, rhs])
 		a.nodes[int(decl)].typ = flat.source_type_id(typ)
 		a.nodes[int(decl)].is_mut = true
 		g.gen_decl_assign(a.nodes[int(decl)])
@@ -2188,7 +2188,7 @@ fn test_qualified_mut_parameter_copy_preserves_value_staging_storage() {
 			typ:   flat.source_type_id('&snapshot.State')
 		})
 		tc.register_synth_type(rhs, pointer_type)
-		decl := stmt_test_node(mut a, .decl_assign, '__v3_stack_value_decl', [lhs, rhs])
+		decl := stmt_test_node(mut a, .decl_assign, '__v_stack_value_decl', [lhs, rhs])
 		a.nodes[int(decl)].typ = flat.source_type_id(decl_type)
 		g.gen_decl_assign(a.nodes[int(decl)])
 		generated := g.sb.str()
@@ -2201,7 +2201,7 @@ fn test_qualified_mut_parameter_copy_preserves_value_staging_storage() {
 }
 
 fn test_tinyc_declarations_preserve_explicit_stack_alignment() {
-	for decl_kind in ['', '__v3_zeroed_stack_value_decl'] {
+	for decl_kind in ['', '__v_zeroed_stack_value_decl'] {
 		mut a := flat.FlatAst.new()
 		node := flat.Node{ kind: .struct_decl, value: 'Aligned', typ: flat.source_type_id('aligned=64') }
 		decl := a.add_node(node)
@@ -2236,7 +2236,7 @@ fn test_tinyc_declarations_preserve_explicit_stack_alignment() {
 		assert !generated.contains(' alloca ='), generated
 		assert generated.contains('(size_t)(64)')
 		assert generated.contains('Aligned* staging')
-		if decl_kind == '__v3_zeroed_stack_value_decl' {
+		if decl_kind == '__v_zeroed_stack_value_decl' {
 			assert generated.contains('memset(staging, 0, sizeof(Aligned))')
 		}
 		assert !generated.contains('memdup')

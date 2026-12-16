@@ -13,7 +13,7 @@ import v.types
 // resolves a path again instead of asking the table gives a different answer.
 
 fn source_path_table_root(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_source_path_table_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_source_path_table_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	return root
@@ -59,7 +59,7 @@ fn test_cached_type_diagnostics_resolve_through_the_source_path_table() {
 	a.source_files[1] = file_set.add_file('written.v', 16)
 	a.resolved_source_paths['written.v'] = 'recorded.v'
 	a.resolve_source_paths()
-	cached := cache_v3_type_diagnostics(&a, [
+	cached := cache_v_type_diagnostics(&a, [
 		types.TypeError{
 			msg:      'cached notice'
 			pos:      token.new_span(1, 0, 1)
@@ -68,7 +68,7 @@ fn test_cached_type_diagnostics_resolve_through_the_source_path_table() {
 	])
 	assert cached.len == 1
 	assert cached[0].file == 'recorded.v'
-	restored := restore_v3_type_diagnostics(mut a, cached)
+	restored := restore_v_type_diagnostics(mut a, cached)
 	assert restored.len == 1
 	assert restored[0].pos.id == 1
 }
@@ -137,10 +137,10 @@ fn test_checker_fixture_header_check_resolves_through_the_source_path_table() {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	mut a := parse_recorded_file(root, 'fixture.v', 'module main\n\n#include "v3_source_path_table_missing.h"\n\nfn main() {}\n')
+	mut a := parse_recorded_file(root, 'fixture.v', 'module main\n\n#include "v_source_path_table_missing.h"\n\nfn main() {}\n')
 	a.resolve_source_paths()
 	missing := checker_fixture_missing_header(a, ['written.v'], 'cc', []string{}) or { '' }
-	assert missing.contains('v3_source_path_table_missing.h')
+	assert missing.contains('v_source_path_table_missing.h')
 }
 
 fn test_unsupported_generic_scan_resolves_through_the_source_path_table() {

@@ -11,7 +11,7 @@ import v.pref
 
 fn test_dependency_objects_precede_imported_libraries_in_link_command() {
 	for target_os in ['windows', 'linux', 'macos'] {
-		plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
 			target_os:    target_os
 			c_compiler:   'gcc'
 			dependencies: ['first.o', '-L', 'library directory', '-limported', '-I', 'include.o',
@@ -114,19 +114,19 @@ fn test_imported_library_resolves_symbols_from_later_native_object() {
 	}
 	library_source := os.join_path(archive_dir, 'answer.c')
 	library_object := os.join_path(archive_dir, 'answer.o')
-	library := os.join_path(archive_dir, 'libv3_order.a')
+	library := os.join_path(archive_dir, 'libv_order.a')
 	consumer_source := os.join_path(consumer_dir, 'consumer.c')
 	consumer_object := os.join_path(consumer_dir, 'consumer.o')
-	os.write_file(library_source, 'int v3_archive_answer(void) { return 42; }\n')!
-	os.write_file(consumer_source, 'int v3_archive_answer(void);\nint v3_archive_consumer(void) { return v3_archive_answer(); }\n')!
+	os.write_file(library_source, 'int v_archive_answer(void) { return 42; }\n')!
+	os.write_file(consumer_source, 'int v_archive_answer(void);\nint v_archive_consumer(void) { return v_archive_answer(); }\n')!
 	for pair in [[library_source, library_object], [consumer_source, consumer_object]] {
 		compiled := cmdexec.run(compiler, ['-c', '-o', pair[1], pair[0]])
 		assert compiled.exit_code == 0, compiled.output
 	}
 	archived := cmdexec.run(archiver, ['rcs', library, library_object])
 	assert archived.exit_code == 0, archived.output
-	os.write_file(os.join_path(archive_dir, 'archive.c.v'), 'module archive\n#flag -L @DIR\n#flag -lv3_order\npub fn marker() int { return 41 }\n')!
-	os.write_file(os.join_path(consumer_dir, 'consumer.c.v'), 'module consumer\n#flag @DIR/consumer.o\nfn C.v3_archive_consumer() int\npub fn answer() int { return C.v3_archive_consumer() }\n')!
+	os.write_file(os.join_path(archive_dir, 'archive.c.v'), 'module archive\n#flag -L @DIR\n#flag -lv_order\npub fn marker() int { return 41 }\n')!
+	os.write_file(os.join_path(consumer_dir, 'consumer.c.v'), 'module consumer\n#flag @DIR/consumer.o\nfn C.v_archive_consumer() int\npub fn answer() int { return C.v_archive_consumer() }\n')!
 	source := os.join_path(root, 'main.v')
 	output := os.join_path(root, 'main' + $if windows { '.exe' } $else { '' })
 	os.write_file(source, 'import archive\nimport consumer\nfn main() {\n assert archive.marker() == 41\n assert consumer.answer() == 42\n}\n')!
@@ -138,9 +138,9 @@ fn test_imported_library_resolves_symbols_from_later_native_object() {
 	// Normalize Windows separators too, since #flag joins @DIR with `/`.
 	normalized_output := built.output.replace('\\', '/')
 	link_object := os.real_path(consumer_object).replace('\\', '/')
-	link_line := normalized_output.split_into_lines().filter(it.contains('-lv3_order')).last()
+	link_line := normalized_output.split_into_lines().filter(it.contains('-lv_order')).last()
 	assert (link_line.index(link_object) or { -1 }) >= 0, link_line
-	assert (link_line.index(link_object) or { -1 }) < (link_line.index('-lv3_order') or { -1 }), link_line
+	assert (link_line.index(link_object) or { -1 }) < (link_line.index('-lv_order') or { -1 }), link_line
 	ran := cmdexec.run(output, [])
 	assert ran.exit_code == 0, ran.output
 }
@@ -206,7 +206,7 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 			dependencies:        ['-xnone', c_source, '-xc++', cpp_source, '-xnone']
 		},
 	] {
-		plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
 			...options
 			target_os:  os.user_os()
 			c_compiler: compiler
@@ -232,7 +232,7 @@ fn test_reordered_native_sources_keep_joined_and_reset_languages() {
 		assert compiled.exit_code == 0, compiled.output
 		archived := cmdexec.run(archiver, ['rcs', library, object])
 		assert archived.exit_code == 0, archived.output
-		plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+		plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
 			target_os:           os.user_os()
 			c_compiler:          compiler
 			environment_c_flags: ['-xc++']
@@ -477,19 +477,19 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	compiler := os.find_abs_path_of_executable('cc') or { 'missing-compiler' }
 	flags := ['-D', 'VALUE=not_an_object.o', '-include', 'not_a_source.mm', '-Xlinker', '-x',
 		'-Iinclude.mm', object, '-L', 'not_an_object.obj']
-	assert !v3_c_link_plan_has_overrides(flags, false)
-	assert !v3_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object], false)
-	assert v3_c_link_plan_has_overrides(['-x'], false)
-	assert v3_c_link_plan_has_overrides(['-x', 'c++', object], false)
+	assert !v_c_link_plan_has_overrides(flags, false)
+	assert !v_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object], false)
+	assert v_c_link_plan_has_overrides(['-x'], false)
+	assert v_c_link_plan_has_overrides(['-x', 'c++', object], false)
 	// A macOS main unit selects Objective-C for itself alone; its helpers keep their plan.
-	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none', object], false)
-	assert !v3_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
+	assert !v_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none', object], false)
+	assert !v_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
 		false)
-	assert v3_c_link_plan_has_overrides(['-xobjective-c', 'main.c', object], false)
-	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', 'bridge.mm'], false)
+	assert v_c_link_plan_has_overrides(['-xobjective-c', 'main.c', object], false)
+	assert v_c_link_plan_has_overrides(['-x', 'objective-c', 'bridge.mm'], false)
 	// The environment flags reach every helper.
-	assert v3_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none'], true)
-	assert !v3_c_link_plan_has_overrides(['-x', 'c', '-xnone'], true)
+	assert v_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none'], true)
+	assert !v_c_link_plan_has_overrides(['-x', 'c', '-xnone'], true)
 	mut stats := CObjectCacheStats{}
 	target := pref.host_target()
 	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
@@ -509,7 +509,7 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	assert stats.direct_objects == 1
 	assert stats.dependency_scans == 0
 	assert stats.temporary_objects.len == 0
-	if v3_native_compiler_cacheable(compiler) {
+	if v_native_compiler_cacheable(compiler) {
 		plan := valid_c_link_plan(manifest, mut stats) or { panic('invalid mixed-input manifest') }
 		assert plan.flags == flags
 		assert plan.requests == 1
@@ -660,7 +660,7 @@ fn test_joined_languages_match_separated_driver_decisions() {
 fn test_mingw_links_its_own_runtime_statically_after_the_program_libraries() {
 	for c_compiler in ['gcc', 'clang', 'mingw'] {
 		for is_shared in [false, true] {
-			plan := v3_c_compiler_flag_plan(V3CCompilerFlagOptions{
+			plan := v_c_compiler_flag_plan(V3CCompilerFlagOptions{
 				target_os:     'windows'
 				c_compiler:    c_compiler
 				is_shared:     is_shared
@@ -696,12 +696,12 @@ fn test_mingw_links_its_own_runtime_statically_after_the_program_libraries() {
 			c_compiler: 'gcc'
 		},
 	] {
-		plan := v3_c_compiler_flag_plan(options)
+		plan := v_c_compiler_flag_plan(options)
 		assert '-Wl,-Bstatic' !in plan.compiler_args('out', ['main.c'], [])
 	}
 }
 
-fn v3_parallel_cc_test_compiler() string {
+fn v_parallel_cc_test_compiler() string {
 	shared_v3 := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if shared_v3.len > 0 {
 		return shared_v3
@@ -709,13 +709,13 @@ fn v3_parallel_cc_test_compiler() string {
 	return @VEXE
 }
 
-fn v3_parallel_cc_test_build(source string, output string, extra ...string) os.Result {
+fn v_parallel_cc_test_build(source string, output string, extra ...string) os.Result {
 	mut flags := ['-parallel-cc', '-showcc']
 	flags << extra
-	return v3_parallel_cc_test_compile(source, output, ...flags)
+	return v_parallel_cc_test_compile(source, output, ...flags)
 }
 
-fn v3_parallel_cc_test_compile(source string, output string, extra ...string) os.Result {
+fn v_parallel_cc_test_compile(source string, output string, extra ...string) os.Result {
 	mut flags := ['-cc', 'cc']
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
@@ -732,21 +732,21 @@ fn v3_parallel_cc_test_compile(source string, output string, extra ...string) os
 	}
 	flags << extra
 	flags << ['-nocache', '-o', output, source]
-	return cmdexec.run(v3_parallel_cc_test_compiler(), flags)
+	return cmdexec.run(v_parallel_cc_test_compiler(), flags)
 }
 
-fn test_merge_v3_parallel_c_units_bounds_and_preserves_source() {
+fn test_merge_v_parallel_c_units_bounds_and_preserves_source() {
 	parts := ['a', 'bb', 'ccc', 'dddd', 'eeeee', 'ffffff']
-	merged := merge_v3_parallel_c_units(parts, 3)
+	merged := merge_v_parallel_c_units(parts, 3)
 	assert merged.len == 3
 	assert merged.join('') == parts.join('')
-	assert merge_v3_parallel_c_units(parts, 0) == parts
-	assert merge_v3_parallel_c_units(parts[..2], 3) == parts[..2]
+	assert merge_v_parallel_c_units(parts, 0) == parts
+	assert merge_v_parallel_c_units(parts[..2], 3) == parts[..2]
 }
 
-fn test_split_v3_parallel_c_source_uses_safe_unit_markers() {
+fn test_split_v_parallel_c_source_uses_safe_unit_markers() {
 	source := '#include <stdio.h>\n/* V3CACHE_BODY_BEGIN */\n\t/* V3PARALLEL_CC_UNIT */\n/* V3CACHE_MODULE first */\nvoid first(void) { puts("/* V3PARALLEL_CC_UNIT */"); }\n// /* V3PARALLEL_CC_UNIT */ inside a comment\n/* V3PARALLEL_CC_UNIT */\n/* V3CACHE_MODULE second */\nvoid second(void) {}\n/* V3CACHE_BODY_END */\n'
-	prefix, units := split_v3_parallel_c_source(source, 8) or { panic(err) }
+	prefix, units := split_v_parallel_c_source(source, 8) or { panic(err) }
 	assert prefix == '#include <stdio.h>\n'
 	assert units.len == 2
 	assert units[0].contains('void first(void) {')
@@ -755,28 +755,28 @@ fn test_split_v3_parallel_c_source_uses_safe_unit_markers() {
 	assert units[1].contains('void second(void) {}')
 }
 
-fn test_v3_parallel_c_cache_source_identity_tracks_generated_content() {
+fn test_v_parallel_c_cache_source_identity_tracks_generated_content() {
 	cache_root := os.join_path(os.vtmp_dir(), 'parallel_cc_identity_test')
 	body := 'void body(void) {}\n'
-	first := v3_parallel_c_cached_source_path(cache_root, body, false)
-	assert first == v3_parallel_c_cached_source_path(cache_root, body, false)
-	assert first != v3_parallel_c_cached_source_path(cache_root, body + '// changed\n', false)
-	assert first != v3_parallel_c_cached_source_path(cache_root, body, true)
+	first := v_parallel_c_cached_source_path(cache_root, body, false)
+	assert first == v_parallel_c_cached_source_path(cache_root, body, false)
+	assert first != v_parallel_c_cached_source_path(cache_root, body + '// changed\n', false)
+	assert first != v_parallel_c_cached_source_path(cache_root, body, true)
 }
 
-fn test_v3_parallel_c_cached_unit_includes_stable_header_path() {
+fn test_v_parallel_c_cached_unit_includes_stable_header_path() {
 	header_path := '/cache/headers/shared.h'
 	body := 'void body(void) {}\n'
-	unit := v3_parallel_c_unit_source(header_path, body, false, false)
+	unit := v_parallel_c_unit_source(header_path, body, false, false)
 	assert unit.contains('#include "${header_path}"')
 	assert unit.ends_with(body)
-	owner := v3_parallel_c_unit_source(header_path, body, true, false)
+	owner := v_parallel_c_unit_source(header_path, body, true, false)
 	assert owner.contains('#define V_PARALLEL_CC_OUT_0 1')
 	assert !owner.contains('#include "${header_path}"')
-	assert !v3_parallel_c_unit_source('', body, false, false).contains('#include')
+	assert !v_parallel_c_unit_source('', body, false, false).contains('#include')
 }
 
-fn test_publish_v3_parallel_c_cache_object_copies_before_replacing() {
+fn test_publish_v_parallel_c_cache_object_copies_before_replacing() {
 	root := os.join_path(os.vtmp_dir(), 'parallel_cc_publish_test_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	build_dir := os.join_path_single(root, 'build')
@@ -790,15 +790,15 @@ fn test_publish_v3_parallel_c_cache_object_copies_before_replacing() {
 	cache_object := os.join_path_single(cache_dir, 'cached.o')
 	os.write_file(local_object, 'complete object')!
 	os.write_file(cache_object, 'old object')!
-	publish_v3_parallel_c_cache_object(local_object, cache_object)!
+	publish_v_parallel_c_cache_object(local_object, cache_object)!
 	assert os.read_file(cache_object)! == 'complete object'
 	assert os.read_file(local_object)! == 'complete object'
 	assert os.ls(cache_dir)! == ['cached.o']
 }
 
-fn test_v3_parallel_cc_compiles_and_runs_multiple_c_units() {
+fn test_v_parallel_cc_compiles_and_runs_multiple_c_units() {
 	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v3_parallel_cc_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -808,7 +808,7 @@ fn test_v3_parallel_cc_compiles_and_runs_multiple_c_units() {
 		output := os.join_path_single(root, 'main')
 		// The runtime headers shipped with V do not keep a program in one unit.
 		os.write_file(source, 'fn twice(value int) int { return value * 2 }\nfn main() { println(twice(21)) }\n')!
-		build := v3_parallel_cc_test_build(source, output)
+		build := v_parallel_cc_test_build(source, output)
 		assert build.exit_code == 0, build.output
 		assert build.output.contains('unit_0.c'), build.output
 		assert build.output.contains('unit_1.c'), build.output
@@ -819,9 +819,9 @@ fn test_v3_parallel_cc_compiles_and_runs_multiple_c_units() {
 	}
 }
 
-fn test_v3_parallel_cc_compiles_and_runs_a_split_c_fixture() {
+fn test_v_parallel_cc_compiles_and_runs_a_split_c_fixture() {
 	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v3_parallel_cc_fixture_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_fixture_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -837,7 +837,7 @@ fn test_v3_parallel_cc_compiles_and_runs_a_split_c_fixture() {
 			before_inputs: ['-std=gnu11', '-fPIC']
 		}
 		mut stats := CObjectCacheStats{}
-		build := compile_v3_parallel_c(source, 'cc', &plan, &plan, []string{}, []string{}, '',
+		build := compile_v_parallel_c(source, 'cc', &plan, &plan, []string{}, []string{}, '',
 			'', false, build_dir, output, false, false, 2, 2, false, false, pref.host_target(), @VEXEROOT, mut
 			stats)
 		assert build.exit_code == 0, build.output
@@ -850,9 +850,9 @@ fn test_v3_parallel_cc_compiles_and_runs_a_split_c_fixture() {
 	}
 }
 
-fn test_v3_parallel_cc_falls_back_for_uninspected_insert() {
+fn test_v_parallel_cc_falls_back_for_uninspected_insert() {
 	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v3_parallel_cc_insert_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_insert_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -861,9 +861,9 @@ fn test_v3_parallel_cc_falls_back_for_uninspected_insert() {
 		source := os.join_path_single(root, 'main.v')
 		header := os.join_path_single(root, 'implementation.h')
 		output := os.join_path_single(root, 'main')
-		os.write_file(header, 'int v3_parallel_implementation(void) { return 21; }\n')!
-		os.write_file(source, '#insert "@DIR/implementation.h"\n\nfn C.v3_parallel_implementation() int\n\nfn twice(value int) int { return value * 2 }\nfn main() { println(twice(C.v3_parallel_implementation())) }\n')!
-		build := v3_parallel_cc_test_build(source, output)
+		os.write_file(header, 'int v_parallel_implementation(void) { return 21; }\n')!
+		os.write_file(source, '#insert "@DIR/implementation.h"\n\nfn C.v_parallel_implementation() int\n\nfn twice(value int) int { return value * 2 }\nfn main() { println(twice(C.v_parallel_implementation())) }\n')!
+		build := v_parallel_cc_test_build(source, output)
 		assert build.exit_code == 0, build.output
 		assert !build.output.contains('unit_0.c'), build.output
 		assert build.output.contains('src.c'), build.output
@@ -873,9 +873,9 @@ fn test_v3_parallel_cc_falls_back_for_uninspected_insert() {
 	}
 }
 
-fn test_v3_parallel_cc_keeps_test_binaries_in_one_unit() {
+fn test_v_parallel_cc_keeps_test_binaries_in_one_unit() {
 	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v3_parallel_cc_test_harness_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_test_harness_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -887,7 +887,7 @@ fn test_v3_parallel_cc_keeps_test_binaries_in_one_unit() {
 		// The harness counters `assert` writes are `static` definitions inside the
 		// program body, so a split unit that only references them would not
 		// compile. The build has to stay in one translation unit.
-		build := v3_parallel_cc_test_build(source, output)
+		build := v_parallel_cc_test_build(source, output)
 		assert build.exit_code == 0, build.output
 		assert !build.output.contains('unit_1.c'), build.output
 		run_result := cmdexec.run(output, [])
@@ -895,9 +895,9 @@ fn test_v3_parallel_cc_keeps_test_binaries_in_one_unit() {
 	}
 }
 
-fn test_v3_parallel_cc_does_not_shadow_user_parallel_header() {
+fn test_v_parallel_cc_does_not_shadow_user_parallel_header() {
 	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v3_parallel_cc_header_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_header_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -906,9 +906,9 @@ fn test_v3_parallel_cc_does_not_shadow_user_parallel_header() {
 		source := os.join_path_single(root, 'main.v')
 		header := os.join_path_single(root, 'parallel.h')
 		output := os.join_path_single(root, 'main')
-		os.write_file(header, '#ifndef V3_USER_PARALLEL_H\n#define V3_USER_PARALLEL_H\nstatic inline int v3_user_parallel_header_value(void) { return 42; }\n#endif\n')!
-		os.write_file(source, '#flag -I @DIR\n#include "parallel.h"\n\nfn C.v3_user_parallel_header_value() int\n\nfn main() { println(C.v3_user_parallel_header_value()) }\n')!
-		build := v3_parallel_cc_test_build(source, output)
+		os.write_file(header, '#ifndef V3_USER_PARALLEL_H\n#define V3_USER_PARALLEL_H\nstatic inline int v_user_parallel_header_value(void) { return 42; }\n#endif\n')!
+		os.write_file(source, '#flag -I @DIR\n#include "parallel.h"\n\nfn C.v_user_parallel_header_value() int\n\nfn main() { println(C.v_user_parallel_header_value()) }\n')!
+		build := v_parallel_cc_test_build(source, output)
 		assert build.exit_code == 0, build.output
 		assert !build.output.contains('unit_0.c'), build.output
 		assert build.output.contains('src.c'), build.output
@@ -921,7 +921,7 @@ fn test_v3_parallel_cc_does_not_shadow_user_parallel_header() {
 		// The fallback is visible without -showcc, but -silent and ordinary builds
 		// do not emit a parallel-compilation warning.
 		for flags in [['-parallel-cc'], ['-parallel-cc', '-silent'], []string{}] {
-			result := v3_parallel_cc_test_compile(source, output, ...flags)
+			result := v_parallel_cc_test_compile(source, output, ...flags)
 			assert result.exit_code == 0, result.output
 			if flags == ['-parallel-cc'] {
 				assert result.output.split_into_lines().filter(it.starts_with('warning: -parallel-cc')) == [warning], result.output
@@ -935,9 +935,9 @@ fn test_v3_parallel_cc_does_not_shadow_user_parallel_header() {
 	}
 }
 
-fn test_v3_parallel_cc_falls_back_for_native_static_state() {
+fn test_v_parallel_cc_falls_back_for_native_static_state() {
 	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v3_parallel_cc_static_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_static_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -946,9 +946,9 @@ fn test_v3_parallel_cc_falls_back_for_native_static_state() {
 		source := os.join_path_single(root, 'main.v')
 		header := os.join_path_single(root, 'state.h')
 		output := os.join_path_single(root, 'main')
-		os.write_file(header, 'static int v3_parallel_state;\nstatic inline int v3_parallel_next(void) { return ++v3_parallel_state; }\n')!
-		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v3_parallel_next() int\n\nfn first() int { return C.v3_parallel_next() }\nfn second() int { return C.v3_parallel_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
-		build := v3_parallel_cc_test_build(source, output)
+		os.write_file(header, 'static int v_parallel_state;\nstatic inline int v_parallel_next(void) { return ++v_parallel_state; }\n')!
+		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v_parallel_next() int\n\nfn first() int { return C.v_parallel_next() }\nfn second() int { return C.v_parallel_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
+		build := v_parallel_cc_test_build(source, output)
 		assert build.exit_code == 0, build.output
 		assert !build.output.contains('unit_0.c'), build.output
 		assert build.output.contains('src.c'), build.output
@@ -958,9 +958,9 @@ fn test_v3_parallel_cc_falls_back_for_native_static_state() {
 	}
 }
 
-fn test_v3_parallel_cc_falls_back_for_native_function_local_static_state() {
+fn test_v_parallel_cc_falls_back_for_native_function_local_static_state() {
 	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v3_parallel_cc_local_static_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_local_static_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -969,9 +969,9 @@ fn test_v3_parallel_cc_falls_back_for_native_function_local_static_state() {
 		source := os.join_path_single(root, 'main.v')
 		header := os.join_path_single(root, 'state.h')
 		output := os.join_path_single(root, 'main')
-		os.write_file(header, 'static inline int v3_parallel_local_next(void) {\n\tstatic int state;\n\treturn ++state;\n}\n')!
-		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v3_parallel_local_next() int\n\nfn first() int { return C.v3_parallel_local_next() }\nfn second() int { return C.v3_parallel_local_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
-		build := v3_parallel_cc_test_build(source, output)
+		os.write_file(header, 'static inline int v_parallel_local_next(void) {\n\tstatic int state;\n\treturn ++state;\n}\n')!
+		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v_parallel_local_next() int\n\nfn first() int { return C.v_parallel_local_next() }\nfn second() int { return C.v_parallel_local_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
+		build := v_parallel_cc_test_build(source, output)
 		assert build.exit_code == 0, build.output
 		assert !build.output.contains('unit_0.c'), build.output
 		assert build.output.contains('src.c'), build.output
@@ -981,9 +981,9 @@ fn test_v3_parallel_cc_falls_back_for_native_function_local_static_state() {
 	}
 }
 
-fn test_v3_parallel_cc_falls_back_for_macro_generated_function_local_static_state() {
+fn test_v_parallel_cc_falls_back_for_macro_generated_function_local_static_state() {
 	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v3_parallel_cc_macro_static_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_macro_static_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -997,10 +997,10 @@ fn test_v3_parallel_cc_falls_back_for_macro_generated_function_local_static_stat
 		static int state; \\
 		return ++state; \\
 	}
-DEF(v3_parallel_macro_next)
+DEF(v_parallel_macro_next)
 ')!
-		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v3_parallel_macro_next() int\n\nfn first() int { return C.v3_parallel_macro_next() }\nfn second() int { return C.v3_parallel_macro_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
-		build := v3_parallel_cc_test_build(source, output)
+		os.write_file(source, '#flag -I @DIR\n#include "state.h"\n\nfn C.v_parallel_macro_next() int\n\nfn first() int { return C.v_parallel_macro_next() }\nfn second() int { return C.v_parallel_macro_next() }\nfn main() { println(first())\nprintln(second()) }\n')!
+		build := v_parallel_cc_test_build(source, output)
 		assert build.exit_code == 0, build.output
 		assert !build.output.contains('unit_0.c'), build.output
 		assert build.output.contains('src.c'), build.output
@@ -1010,9 +1010,9 @@ DEF(v3_parallel_macro_next)
 	}
 }
 
-fn test_v3_parallel_cc_falls_back_for_coverage_and_profile_state() {
+fn test_v_parallel_cc_falls_back_for_coverage_and_profile_state() {
 	$if bsd || linux {
-		root := os.join_path(os.vtmp_dir(), 'v3_parallel_cc_instrumentation_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_parallel_cc_instrumentation_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -1024,7 +1024,7 @@ fn test_v3_parallel_cc_falls_back_for_coverage_and_profile_state() {
 			output := os.join_path_single(root, 'main_${mode}')
 			state_path := os.join_path_single(root, mode)
 			option := if mode == 'coverage' { '-coverage' } else { '-profile' }
-			build := v3_parallel_cc_test_build(source, output, option, state_path)
+			build := v_parallel_cc_test_build(source, output, option, state_path)
 			assert build.exit_code == 0, build.output
 			assert !build.output.contains('unit_0.c'), build.output
 			assert build.output.contains('src.c'), build.output
@@ -1230,7 +1230,7 @@ fn native_environment_keys(compiler string) []string {
 		c_object_manifest_path('/cache', '/probe.o', compiler, [], target, mut stats),
 		c_link_plan_path('/cache', [], &flags, '', '', false, '', [], target, compiler, false, mut stats),
 		c_object_cache_name('/probe.o', compiler, [], [], target, false, mut stats),
-		v3_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '', '', '', [], false, ''),
+		v_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '', '', '', [], false, ''),
 	]
 }
 
@@ -1320,16 +1320,16 @@ fn test_compile_input_args_are_the_compile_args_without_output_inputs_and_link_o
 		'-Werror=implicit-function-declaration', '-bt25', '-o', 'out', 'src.c', '/cache/builtin.o',
 		'-DGC_THREADS=1', '-I', '/gc/include', '/tcc/lib/libgc.dylib', '-Wl,-rpath,/tcc/lib', '-ldl',
 		'-lpthread', '-L', '/usr/local/lib', '-framework', 'Cocoa']
-	assert v3_tcc_compile_input_args(args, 'src.c') == ['-std=gnu11', '-fPIC', '-B/tcc/lib',
+	assert v_tcc_compile_input_args(args, 'src.c') == ['-std=gnu11', '-fPIC', '-B/tcc/lib',
 		'-I/tcc/lib/include', '-w', '-Werror=implicit-function-declaration', '-DGC_THREADS=1',
 		'-I', '/gc/include']
 	// The own headers of TinyCC are joined to its `-B` with the separator of the host.
 	tcc_include := os.join_path_single('/tcc/lib', 'include')
-	first, system, own := v3_tcc_include_dirs(v3_tcc_compile_input_args(args, 'src.c'))
+	first, system, own := v_tcc_include_dirs(v_tcc_compile_input_args(args, 'src.c'))
 	assert first == ['/tcc/lib/include', '/gc/include']
 	assert system == []
 	assert own == [tcc_include]
-	first_only, system_only, own_only := v3_tcc_include_dirs(['-B/tcc/lib', '-I/a', '-isystem',
+	first_only, system_only, own_only := v_tcc_include_dirs(['-B/tcc/lib', '-I/a', '-isystem',
 		'/sys', '-isystem/other', '-I', '/b'])
 	assert first_only == ['/a', '/b']
 	assert system_only == ['/sys', '/other']
@@ -1346,7 +1346,7 @@ fn test_has_include_names_are_found() {
 #endif
 int __has_include_is_not_asked_here;
 '
-	assert v3_has_include_names(source) == ['wchar.h', 'local/config.h', 'stdint.h']
+	assert v_has_include_names(source) == ['wchar.h', 'local/config.h', 'stdint.h']
 }
 
 fn test_include_directories_of_the_environment_come_after_those_of_the_command() {
@@ -1362,11 +1362,11 @@ fn test_include_directories_of_the_environment_come_after_those_of_the_command()
 	}
 	os.setenv('CPATH', ['/env/first', '', '/env/second', '/env/first'].join(os.path_delimiter),
 		true)
-	assert v3_environment_dirs('CPATH') == ['/env/first', '/env/second']
+	assert v_environment_dirs('CPATH') == ['/env/first', '/env/second']
 	os.unsetenv('CPATH')
-	assert v3_environment_dirs('CPATH') == []
+	assert v_environment_dirs('CPATH') == []
 	// A relative directory is joined to the build directory with the separator of the host.
-	assert v3_tcc_absolute_include_dirs(['/a', 'inc', '../shared', '/a'], '/build/dir') == [
+	assert v_tcc_absolute_include_dirs(['/a', 'inc', '../shared', '/a'], '/build/dir') == [
 		'/a',
 		os.norm_path('/build/dir/inc'),
 		os.norm_path('/build/shared'),
@@ -1375,9 +1375,9 @@ fn test_include_directories_of_the_environment_come_after_those_of_the_command()
 	// C_INCLUDE_PATH and its own, in that order, and then those of the system.
 	os.setenv('CPATH', '/env/cpath', true)
 	os.setenv('C_INCLUDE_PATH', '/env/c_include', true)
-	manager := modulecache.new_manager(os.join_path(os.vtmp_dir(), 'v3_driver_tcc_search_${os.getpid()}'),
+	manager := modulecache.new_manager(os.join_path(os.vtmp_dir(), 'v_driver_tcc_search_${os.getpid()}'),
 		'salt', false, '', '')
-	search := v3_tcc_include_search(&manager, '/nonexistent/tcc', ['-B/tcc/lib', '-isystem', '/sys',
+	search := v_tcc_include_search(&manager, '/nonexistent/tcc', ['-B/tcc/lib', '-isystem', '/sys',
 		'-I/option'], '/build/dir')
 	assert search.dirs == ['/option', '/env/cpath', '/sys', '/env/c_include',
 		os.join_path_single('/tcc/lib', 'include')]
@@ -1393,25 +1393,25 @@ fn test_missing_native_library_checks_only_positional_library_files() {
 	}
 	for suffix in ['.a', '.so', '.so.1', '.dylib', '.dll', '.lib', '.tbd'] {
 		path := os.join_path(root, 'native' + suffix)
-		assert v3_missing_c_link_library([path], false) or { '' } == path
+		assert v_missing_c_link_library([path], false) or { '' } == path
 		for option in ['-I', '-L', '-F', '-D', '-U', '-include', '-isystem', '-isysroot', '-o',
 			'-x', '-l', '-Xlinker'] {
-			assert v3_missing_c_link_library([option, path], false) == none
+			assert v_missing_c_link_library([option, path], false) == none
 		}
 		for prefix in ['-I', '-L', '-DNAME=', '-Wl,'] {
-			assert v3_missing_c_link_library([prefix + path], false) == none
+			assert v_missing_c_link_library([prefix + path], false) == none
 		}
 		os.write_file(path, 'existing library')!
-		assert v3_missing_c_link_library([path], false) == none
+		assert v_missing_c_link_library([path], false) == none
 	}
-	assert v3_missing_c_link_library(['-lmissing', '-Lmissing', 'missing.c', 'missing.o'], false) == none
+	assert v_missing_c_link_library(['-lmissing', '-Lmissing', 'missing.c', 'missing.o'], false) == none
 }
 
 fn test_native_library_checks_preserve_msvc_names_and_options() {
-	assert v3_missing_c_link_library(['kernel32.lib'], true) == none
-	assert v3_missing_c_link_library(['kernel32.lib'], false) == none
-	assert v3_missing_c_link_library(['/OUT:program.dll', '/Iinclude.lib'], true) == none
-	assert v3_missing_c_link_library(['C:/v/missing.lib'], true) or { '' } == 'C:/v/missing.lib'
+	assert v_missing_c_link_library(['kernel32.lib'], true) == none
+	assert v_missing_c_link_library(['kernel32.lib'], false) == none
+	assert v_missing_c_link_library(['/OUT:program.dll', '/Iinclude.lib'], true) == none
+	assert v_missing_c_link_library(['C:/v/missing.lib'], true) or { '' } == 'C:/v/missing.lib'
 }
 
 fn test_missing_native_library_reports_the_required_file() {
@@ -1634,11 +1634,11 @@ fn test_macos_tcc_accepts_generated_c_objects_but_rejects_foreign_objects() {
 	request := os.join_path(root, 'helper.o')
 	resolved := [os.join_path(root, 'cache', 'helper_content_hash.o')]
 	os.write_file(source, 'int helper(void) { return 42; }\n')!
-	assert !v3_tcc_link_has_incompatible_objects(resolved, [request], '/tools/tcc.exe')
-	assert v3_tcc_link_has_incompatible_objects(resolved, [request], 'clang')
-	assert v3_tcc_link_has_incompatible_objects(resolved, [], '/tools/tcc.exe')
+	assert !v_tcc_link_has_incompatible_objects(resolved, [request], '/tools/tcc.exe')
+	assert v_tcc_link_has_incompatible_objects(resolved, [request], 'clang')
+	assert v_tcc_link_has_incompatible_objects(resolved, [], '/tools/tcc.exe')
 	os.write_file(request, 'prebuilt object')!
-	assert v3_tcc_link_has_incompatible_objects(resolved, [request], '/tools/tcc.exe')
+	assert v_tcc_link_has_incompatible_objects(resolved, [request], '/tools/tcc.exe')
 }
 
 fn native_inputs_of(a &flat.FlatAst, user_c_flags []string) cgen.CacheNativeInputs {
@@ -1690,7 +1690,7 @@ fn test_shipped_and_system_native_inputs_keep_the_caches() {
 
 fn test_parallel_c_generation_leaves_native_header_ownership_to_c_compiler() {
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "not_present/native.h"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
-	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	header, reason := v_parallel_c_declaration_header(prefix, @VEXEROOT)
 	assert reason == 'native include "not_present/native.h" may contain shared state'
 	assert header.contains('#include "not_present/native.h"')
 	root := os.join_path(os.vtmp_dir(), 'parallel_user_header_${os.getpid()}_${time.now().unix_nano()}')
@@ -1701,7 +1701,7 @@ fn test_parallel_c_generation_leaves_native_header_ownership_to_c_compiler() {
 	user_header := os.join_path(root, 'native.h')
 	os.write_file(user_header, 'static inline int native_value(void) { return 1; }\n')!
 	user_prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${user_header}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
-	_, user_reason := v3_parallel_c_declaration_header(user_prefix, @VEXEROOT)
+	_, user_reason := v_parallel_c_declaration_header(user_prefix, @VEXEROOT)
 	assert user_reason == 'native include "${user_header}" may contain shared state'
 }
 
@@ -1709,20 +1709,20 @@ fn test_parallel_c_generation_keeps_stateless_interfaces() {
 	for path in ['os/fd_poll.h', 'builtin/track_heap_checks.h'] {
 		helper := os.join_path(@VEXEROOT, 'vlib', path)
 		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-		header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+		header, reason := v_parallel_c_declaration_header(prefix, @VEXEROOT)
 		assert reason == ''
 		assert header.contains('#include "${helper}"')
 		assert !header.contains('v_os_fd_poll_revents')
 		// A Windows path can separate its parts with `\`, as `D:\v\vlib\os/fd_poll.h`.
 		windows_spelling := prefix.replace(helper, helper.replace('/', '\\'))
-		_, windows_reason := v3_parallel_c_declaration_header(windows_spelling, @VEXEROOT)
+		_, windows_reason := v_parallel_c_declaration_header(windows_spelling, @VEXEROOT)
 		assert windows_reason == ''
 	}
 }
 
 fn test_parallel_c_generation_reports_first_opaque_include() {
 	prefix := '#include "outside_native_directives.h"\n/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include <stdio.h>\n# include "first.h"\n#include "second.h"\nstatic int native_state;\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	header, reason := v_parallel_c_declaration_header(prefix, @VEXEROOT)
 	assert reason == 'native include "first.h" may contain shared state'
 	assert header.contains('# include "first.h"')
 	assert header.contains('#include "second.h"')
@@ -1731,14 +1731,14 @@ fn test_parallel_c_generation_reports_first_opaque_include() {
 fn test_parallel_c_generation_names_spaced_and_macro_includes() {
 	for argument in ['"native.h"', 'NATIVE_HEADER'] {
 		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n  # \tinclude\t${argument}\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-		_, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+		_, reason := v_parallel_c_declaration_header(prefix, @VEXEROOT)
 		assert reason == 'native include ${argument} may contain shared state'
 	}
 }
 
 fn test_parallel_c_generation_allows_angle_includes() {
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include <stdio.h>\n# include <stdint.h>\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
-	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	header, reason := v_parallel_c_declaration_header(prefix, @VEXEROOT)
 	assert reason == ''
 	assert header.contains('#include <stdio.h>')
 	assert header.contains('# include <stdint.h>')
@@ -1746,14 +1746,14 @@ fn test_parallel_c_generation_allows_angle_includes() {
 
 fn test_parallel_c_generation_explains_native_static_state() {
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\nstatic int native_state;\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-	_, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	_, reason := v_parallel_c_declaration_header(prefix, @VEXEROOT)
 	assert reason == 'native C declarations may contain shared state'
 }
 
 fn test_parallel_c_generation_keeps_shipped_headers_opaque() {
 	helper := os.join_path(@VEXEROOT, 'vlib', 'v', 'flat', 'flat_payload_helpers.h')
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n#include <stdio.h>\n/* V3CACHE_NATIVE_DIRECTIVES_END */\nvoid main__main(void);\n'
-	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	header, reason := v_parallel_c_declaration_header(prefix, @VEXEROOT)
 	assert reason == 'native include "${helper}" may contain shared state'
 	assert header.contains('#include "${helper}"')
 	assert !header.contains('v_flat_payload_ptr_get')
@@ -1785,7 +1785,7 @@ fn test_parallel_c_generation_keeps_segfault_handler_state_in_owner() ! {
 	$if bsd || linux {
 		helper := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'segfault_handler_nix.h')
 		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-		header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+		header, reason := v_parallel_c_declaration_header(prefix, @VEXEROOT)
 		assert reason == 'native include "${helper}" may contain shared state'
 		assert header.contains('#include "${helper}"')
 		root := os.join_path(os.vtmp_dir(), 'parallel_segfault_header_${os.getpid()}_${time.now().unix_nano()}')
@@ -1823,7 +1823,7 @@ fn test_parallel_c_generation_keeps_segfault_handler_state_in_owner() ! {
 fn test_parallel_c_generation_splits_with_the_segfault_handler() {
 	helper := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'segfault_handler_nix.h')
 	prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${helper}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-	header, reason := v3_parallel_c_declaration_header(prefix, @VEXEROOT)
+	header, reason := v_parallel_c_declaration_header(prefix, @VEXEROOT)
 	assert reason == 'native include "${helper}" may contain shared state'
 	assert header.contains('#include "${helper}"')
 	assert !header.contains('void v_install_segfault_handler(void* fallback, void* main_argv);')
@@ -1865,8 +1865,8 @@ fn test_cached_signal_header_has_one_owner_with_shared_program_declarations() ! 
 	$if bsd || linux {
 		header := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'segfault_handler_nix.h')
 		prefix := '/* V3CACHE_NATIVE_DIRECTIVES_BEGIN */\n#include "${header}"\n/* V3CACHE_NATIVE_DIRECTIVES_END */\n'
-		owner_source := v3_cached_c_unit_source(prefix, true)
-		declarations := v3_cached_c_unit_source(modulecache.declaration_header(prefix), false)
+		owner_source := v_cached_c_unit_source(prefix, true)
+		declarations := v_cached_c_unit_source(modulecache.declaration_header(prefix), false)
 		body := 'void (*cached_installer(void))(void*, void*);\nint main(void) { return cached_installer() != v_install_segfault_handler; }\n'
 		tcc_declarations := tcc_cached_main_source(declarations, body)
 		root := os.join_path(os.vtmp_dir(), 'cached_signal_header_${os.getpid()}_${time.now().unix_nano()}')
@@ -1880,21 +1880,21 @@ fn test_cached_signal_header_has_one_owner_with_shared_program_declarations() ! 
 		body_path := os.join_path(root, 'body.c')
 		incremental_path := os.join_path(root, 'incremental.c')
 		os.write_file(owner_path, owner_source)!
-		cached_source := v3_cached_c_unit_source(prefix + 'void (*cached_installer(void))(void*, void*) { return v_install_segfault_handler; }\n',
+		cached_source := v_cached_c_unit_source(prefix + 'void (*cached_installer(void))(void*, void*) { return v_install_segfault_handler; }\n',
 			false)
 		os.write_file(cached_path, cached_source)!
 		os.write_file(declarations_path, tcc_declarations)!
 		os.write_file(body_path, body)!
-		incremental_source := v3_incremental_main_source(declarations_path, tcc_declarations, body)
+		incremental_source := v_incremental_main_source(declarations_path, tcc_declarations, body)
 		os.write_file(incremental_path, incremental_source)!
 		// A cached combined source may later be split for parallel compilation.
 		// The owner prelude copied into its declaration header cannot promote a body unit.
-		parallel_header, reason := v3_parallel_c_declaration_header(owner_source,
+		parallel_header, reason := v_parallel_c_declaration_header(owner_source,
 			@VEXEROOT)
 		assert reason == 'native include "${header}" may contain shared state'
 		parallel_header_path := os.join_path(root, 'parallel.h')
 		os.write_file(parallel_header_path, parallel_header)!
-		parallel_source := v3_parallel_c_unit_source(parallel_header_path, body, false, false)
+		parallel_source := v_parallel_c_unit_source(parallel_header_path, body, false, false)
 		// An inherited owner flag must leave cached headers as declarations.
 		inherited_owner := '#define V_PARALLEL_CC_OUT_0 1\n'
 		outputs := preprocess_native_signal_probes(root, [
@@ -1920,7 +1920,7 @@ fn test_cached_signal_header_has_one_owner_with_shared_program_declarations() ! 
 		// from the physical program-prefix owner, without a second definition.
 		binary := os.join_path(root, 'linked')
 		linked := cmdexec.run('cc', ['-o', binary, owner_path, cached_path, incremental_path,
-			...v3_default_linker_flags(pref.host_target().os, false)])
+			...v_default_linker_flags(pref.host_target().os, false)])
 		assert linked.exit_code == 0, linked.output
 		assert cmdexec.run(binary, []string{}).exit_code == 0
 	}
@@ -1959,7 +1959,7 @@ fn test_incremental_program_keeps_one_owner_for_cached_and_new_literals() ! {
 		// Inline prefix code must keep its storage before the body, while each
 		// edited body owns its new literal. The cached source remains reusable.
 		body := 'static const string _v_lit_cached = {"cached", 6, 1};\nstatic const string _v_lit_new = {"new", ${length}, 1};\nint main(void) { return cached_length() != 6 || _v_lit_cached.len != 6 || _v_lit_new.len != ${length}; }\n'
-		combined := v3_incremental_main_source(declarations_path, declarations, body)
+		combined := v_incremental_main_source(declarations_path, declarations, body)
 		assert !combined.contains('static const string _v_lit_cached =')
 		assert combined.contains('static const string _v_lit_new =')
 		assert os.read_file(declarations_path)! == declarations
@@ -1983,7 +1983,7 @@ fn test_heap_guard_keeps_ordinary_module_caching_without_header_inspection() {
 	guard := os.real_path(os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h'))
 	assert guard in inputs.module_inputs['builtin']
 	assert !inputs.native_paths[guard]
-	closure := v3_native_input_closure(&inputs)
+	closure := v_native_input_closure(&inputs)
 	assert closure.unassignable == ''
 	assert guard in closure.inputs['builtin']
 }
@@ -2002,7 +2002,7 @@ fn native_interface_test_compiler() !string {
 // (MinGW gcc), so the entries are compared by real path.
 fn native_interface_manifest_input(closure &V3NativeInputClosure, path string) string {
 	real := os.real_path(path)
-	for input in closure.inputs['__v3_c_flags__'] {
+	for input in closure.inputs['__v_c_flags__'] {
 		if os.real_path(input) == real {
 			return input
 		}
@@ -2021,11 +2021,11 @@ fn assert_native_interface_closure_starts_the_compiler_once(a &flat.FlatAst, pre
 	os.write_file(wrapper, '#!/bin/sh\necho "$*" >> "${calls}"\nexec "${compiler}" "$@"\n')!
 	os.chmod(wrapper, 0o700)!
 	mut stats := CObjectCacheStats{}
-	identity := v3_c_compiler_identity(wrapper, mut stats)
+	identity := v_c_compiler_identity(wrapper, mut stats)
 	assert identity.starts_with(wrapper + '\t')
-	assert v3_shared_c_compiler_identity_memo(wrapper, mut stats).starts_with(wrapper + '\t')
-	expected := v3_native_interface_closure(a, prefs, [], compiler, inputs)
-	closure := v3_native_interface_closure_cached(a, prefs, [], wrapper, inputs, '', mut stats)
+	assert v_shared_c_compiler_identity_memo(wrapper, mut stats).starts_with(wrapper + '\t')
+	expected := v_native_interface_closure(a, prefs, [], compiler, inputs)
+	closure := v_native_interface_closure_cached(a, prefs, [], wrapper, inputs, '', mut stats)
 	assert closure.unassignable == ''
 	assert closure.inputs == expected.inputs
 	path, version := c_object_compiler_identity(wrapper, mut stats)
@@ -2037,7 +2037,7 @@ fn assert_native_interface_closure_starts_the_compiler_once(a &flat.FlatAst, pre
 	assert started[1].contains(' -E '), started[1]
 	// The answers belong to one build: the next one asks again.
 	mut next := CObjectCacheStats{}
-	assert v3_c_compiler_identity(wrapper, mut next) == identity
+	assert v_c_compiler_identity(wrapper, mut next) == identity
 	assert os.read_lines(calls)!.len == 3
 }
 
@@ -2054,7 +2054,7 @@ fn test_native_interface_manifest_excludes_probe_by_real_path() ! {
 	header_alias := root + os.path_separator + '.' + os.path_separator + 'probe.h'
 	assert spelling != probe
 	assert os.real_path(spelling) == os.real_path(probe)
-	assert v3_native_interface_manifest_files([spelling, header, probe, header_alias], probe) == [
+	assert v_native_interface_manifest_files([spelling, header, probe, header_alias], probe) == [
 		header,
 		header_alias,
 	]
@@ -2074,13 +2074,13 @@ fn test_external_input_digests_are_keyed_by_manifest_spelling() ! {
 	assert os.real_path(spelling) != spelling
 	closure := V3NativeInputClosure{
 		inputs: {
-			'__v3_c_flags__': [spelling]
+			'__v_c_flags__': [spelling]
 		}
 	}
 	mut state := V3ModuleCacheState{}
-	assert prepare_v3_cache_external_inputs(mut state, &cgen.CacheNativeInputs{}, &closure)
-	assert v3_external_input_digests_complete(&state)
-	assert state.external_input_digests[spelling] == v3_file_sha256_hex(header)?
+	assert prepare_v_cache_external_inputs(mut state, &cgen.CacheNativeInputs{}, &closure)
+	assert v_external_input_digests_complete(&state)
+	assert state.external_input_digests[spelling] == v_file_sha256_hex(header)?
 }
 
 fn test_native_interface_contract_requires_known_paths_and_complete_manifest() ! {
@@ -2107,47 +2107,47 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 		}
 	}
 	prefs := pref.Preferences{ vroot: root, target: pref.host_target() }
-	closure := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
+	closure := v_native_interface_closure(&a, &prefs, [], compiler, &inputs)
 	assert closure.unassignable == ''
 	assert native_interface_manifest_input(&closure, header) != ''
 	assert native_interface_manifest_input(&closure, nested) != ''
-	for input in closure.inputs['__v3_c_flags__'] {
+	for input in closure.inputs['__v_c_flags__'] {
 		assert os.is_file(input), input
 	}
-	assert v3_native_interface_closure(&a, &prefs, [], compiler, &inputs).inputs == closure.inputs
+	assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).inputs == closure.inputs
 	assert_native_interface_closure_starts_the_compiler_once(&a, &prefs, compiler, &inputs, root)!
 	configuration_names := ['MBEDTLS_CONFIG_FILE', 'MBEDTLS_USER_CONFIG_FILE',
 		'MBEDTLS_PSA_CRYPTO_CONFIG', 'MBEDTLS_PSA_CRYPTO_CONFIG_FILE',
 		'MBEDTLS_PSA_CRYPTO_USER_CONFIG_FILE']
 	for name in configuration_names {
-		assert v3_native_interface_closure(&a, &prefs, ['-D${name}="custom.h"'], compiler, &inputs).unassignable != '', name
+		assert v_native_interface_closure(&a, &prefs, ['-D${name}="custom.h"'], compiler, &inputs).unassignable != '', name
 		for directive in ['define', 'undef'] {
 			mut configured := flat.FlatAst.new()
 			configured.add_node(flat.Node{ kind: .directive, value: directive, typ: flat.source_type_id('${name} "custom.h"') })
-			assert v3_native_interface_closure(&configured, &prefs, [], compiler, &inputs).unassignable != '', '${directive} ${name}'
+			assert v_native_interface_closure(&configured, &prefs, [], compiler, &inputs).unassignable != '', '${directive} ${name}'
 		}
 		assert_native_interface_environment_override(name, &a, &prefs, compiler, &inputs)
 	}
 	for override in ['-Wp,-include,custom.h', '@custom.rsp'] {
-		assert v3_native_interface_closure(&a, &prefs, [override], compiler, &inputs).unassignable != ''
+		assert v_native_interface_closure(&a, &prefs, [override], compiler, &inputs).unassignable != ''
 	}
 	mut first := V3ModuleCacheState{}
-	assert prepare_v3_cache_external_inputs(mut first, &inputs, &closure)
-	assert v3_external_input_digests_complete(&first)
+	assert prepare_v_cache_external_inputs(mut first, &inputs, &closure)
+	assert v_external_input_digests_complete(&first)
 	os.write_file(nested, 'typedef int other_value;\n')!
-	changed := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
+	changed := v_native_interface_closure(&a, &prefs, [], compiler, &inputs)
 	mut second := V3ModuleCacheState{}
-	assert prepare_v3_cache_external_inputs(mut second, &inputs, &changed)
-	assert v3_external_input_digests_complete(&second)
+	assert prepare_v_cache_external_inputs(mut second, &inputs, &changed)
+	assert v_external_input_digests_complete(&second)
 	first_nested := native_interface_manifest_input(&closure, nested)
 	second_nested := native_interface_manifest_input(&changed, nested)
 	assert first.external_input_digests[first_nested] != second.external_input_digests[second_nested]
-	assert v3_native_interface_closure(&a, &prefs, [], 'tcc', &inputs).unassignable != ''
+	assert v_native_interface_closure(&a, &prefs, [], 'tcc', &inputs).unassignable != ''
 	for macro_name in ['__DATE__', '__TIME__', '__TIMESTAMP__'] {
 		os.write_file(nested, 'static const char *probe_build = ${macro_name};\n')!
-		assert v3_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != '', macro_name
+		assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != '', macro_name
 		os.write_file(nested, '#define PROBE_DELAYED ${macro_name}\n')!
-		assert v3_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != '', 'delayed ${macro_name}'
+		assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != '', 'delayed ${macro_name}'
 		// Forced headers precede the probe's poison pragma. A guard keeps the
 		// later ordinary include from independently diagnosing the macro.
 		os.write_file(nested, '#ifndef PROBE_FORCED_HEADER\n#define PROBE_FORCED_HEADER\nstatic const char *probe_build = ${macro_name};\n#endif\n')!
@@ -2155,19 +2155,19 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 			['-Xclang', '-w', '-include', nested], ['-Xclang=-w', '-include', nested],
 			['-Xclang', '-Wno-date-time', '-include', nested], ['--no-warnings', '-include', nested],
 			['-Xclang', '--no-warnings', '-include', nested]] {
-			assert v3_native_interface_closure(&a, &prefs, flags, compiler, &inputs).unassignable != '', '${macro_name}: ${flags}'
+			assert v_native_interface_closure(&a, &prefs, flags, compiler, &inputs).unassignable != '', '${macro_name}: ${flags}'
 		}
 	}
 	os.write_file(nested, 'typedef int other_value;\n')!
-	assert v3_native_interface_closure(&a, &prefs, ['-w', '-include', nested], compiler, &inputs).unassignable == ''
+	assert v_native_interface_closure(&a, &prefs, ['-w', '-include', nested], compiler, &inputs).unassignable == ''
 	os.rm(nested)!
-	assert v3_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != ''
-	assert !v3_web_native_interface(os.join_path(root, 'thirdparty', 'zstd', 'zstd.c'), root)
-	assert !v3_web_native_interface(os.join_path(root, 'thirdparty', 'mbedtls', 'include_other', 'x.h'), root)
-	assert !v3_web_native_interface(os.join_path(root, 'thirdparty', 'mbedtls', 'include', 'x.c'), root)
-	assert v3_web_native_interface(os.real_path(os.join_path(@VEXEROOT, 'vlib', 'v',
+	assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != ''
+	assert !v_web_native_interface(os.join_path(root, 'thirdparty', 'zstd', 'zstd.c'), root)
+	assert !v_web_native_interface(os.join_path(root, 'thirdparty', 'mbedtls', 'include_other', 'x.h'), root)
+	assert !v_web_native_interface(os.join_path(root, 'thirdparty', 'mbedtls', 'include', 'x.c'), root)
+	assert v_web_native_interface(os.real_path(os.join_path(@VEXEROOT, 'vlib', 'v',
 		'cmdexec', 'cmdexec_poll.h')), @VEXEROOT)
-	assert !v3_web_native_interface(os.join_path(root, 'vlib', 'v', 'cmdexec', 'cmdexec_poll.h'),
+	assert !v_web_native_interface(os.join_path(root, 'vlib', 'v', 'cmdexec', 'cmdexec_poll.h'),
 		@VEXEROOT)
 	forced := cgen.CacheNativeInputs{
 		module_inputs: inputs.module_inputs
@@ -2175,7 +2175,7 @@ fn test_native_interface_contract_requires_known_paths_and_complete_manifest() !
 			header: true
 		}
 	}
-	assert v3_native_interface_closure(&a, &prefs, [], compiler, &forced).unassignable != ''
+	assert v_native_interface_closure(&a, &prefs, [], compiler, &forced).unassignable != ''
 }
 
 // This audited Windows header is declaration-only, so Clang/GCC can check
@@ -2190,8 +2190,8 @@ fn test_windows_core_header_manifest_is_audited_and_invalidateable() ! {
 	original := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'core_windows.h')
 	os.cp(original, header)!
 	canonical := os.real_path(header)
-	assert v3_windows_native_interface(canonical, root)
-	assert !v3_windows_native_interface(os.join_path(root, 'elsewhere', 'core_windows.h'),
+	assert v_windows_native_interface(canonical, root)
+	assert !v_windows_native_interface(os.join_path(root, 'elsewhere', 'core_windows.h'),
 		root)
 	mut a := flat.FlatAst.new()
 	a.add_val(.file, os.join_path(root, 'vlib', 'builtin', 'main.c.v'))
@@ -2206,25 +2206,25 @@ fn test_windows_core_header_manifest_is_audited_and_invalidateable() ! {
 		}
 	}
 	prefs := pref.Preferences{ vroot: root, target: pref.host_target() }
-	closure := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
+	closure := v_native_interface_closure(&a, &prefs, [], compiler, &inputs)
 	assert closure.unassignable == '', closure.unassignable
 	assert native_interface_manifest_input(&closure, canonical) != ''
-	for input in closure.inputs['__v3_c_flags__'] {
+	for input in closure.inputs['__v_c_flags__'] {
 		assert os.is_file(input), input
 	}
-	assert v3_native_interface_closure(&a, &prefs, [], 'tcc', &inputs).unassignable != ''
+	assert v_native_interface_closure(&a, &prefs, [], 'tcc', &inputs).unassignable != ''
 	os.write_file(header, '#define UNREVIEWED_NATIVE_STORAGE 1\n')!
-	assert !v3_windows_native_interface(canonical, root)
-	assert v3_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != ''
+	assert !v_windows_native_interface(canonical, root)
+	assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable != ''
 	os.cp(original, header)!
-	assert v3_windows_native_interface(canonical, root)
-	assert v3_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable == ''
+	assert v_windows_native_interface(canonical, root)
+	assert v_native_interface_closure(&a, &prefs, [], compiler, &inputs).unassignable == ''
 }
 
 fn test_windows_runtime_interface_digests_match_repository() {
 	for relative, _ in windows_native_interface_digests {
 		path := os.real_path(os.join_path(@VEXEROOT, relative))
-		assert v3_windows_native_interface(path, @VEXEROOT), relative
+		assert v_windows_native_interface(path, @VEXEROOT), relative
 	}
 }
 
@@ -2234,11 +2234,11 @@ fn assert_native_interface_environment_override(name string, a &flat.FlatAst, pr
 		if value := original { os.setenv(name, value, true) } else { os.unsetenv(name) }
 	}
 	os.setenv(name, 'custom.h', true)
-	assert v3_native_interface_closure(a, prefs, [], compiler, inputs).unassignable != '', name
+	assert v_native_interface_closure(a, prefs, [], compiler, inputs).unassignable != '', name
 }
 
 fn test_native_interface_diagnostics_preserve_operands_when_removing_warning_suppression() {
-	assert v3_native_interface_diagnostic_flags(['-w', '-include', '-w', '-I', '-w', '-D', '-w',
+	assert v_native_interface_diagnostic_flags(['-w', '-include', '-w', '-I', '-w', '-D', '-w',
 		'-Xclang', '-w', '-Xpreprocessor', '-w', '-Wno-date-time', '-Xclang=-w', '-Xclang',
 		'-Wno-everything', '--no-warnings', '-Xclang', '--no-warnings', '-Xclang=--no-warnings']) == [
 		'-include',
@@ -2251,7 +2251,7 @@ fn test_native_interface_diagnostics_preserve_operands_when_removing_warning_sup
 }
 
 fn test_tinycc_interface_contract_pin_rejects_bundle_edits() ! {
-	assert v3_pinned_web_native_interfaces(@VEXEROOT)
+	assert v_pinned_web_native_interfaces(@VEXEROOT)
 	root := os.join_path(os.vtmp_dir(), 'pinned_interfaces_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
@@ -2269,39 +2269,39 @@ fn test_tinycc_interface_contract_pin_rejects_bundle_edits() ! {
 	cmdexec_header := os.join_path(root, 'vlib', 'v', 'cmdexec', 'cmdexec_poll.h')
 	os.mkdir_all(os.dir(cmdexec_header))!
 	os.cp(os.join_path(@VEXEROOT, 'vlib', 'v', 'cmdexec', 'cmdexec_poll.h'), cmdexec_header)!
-	assert v3_pinned_web_native_interfaces(root)
+	assert v_pinned_web_native_interfaces(root)
 	os.write_file(poll_header, 'modified')!
-	assert !v3_pinned_web_native_interfaces(root)
+	assert !v_pinned_web_native_interfaces(root)
 	os.cp(os.join_path(@VEXEROOT, 'vlib', 'os', 'fd_poll.h'), poll_header)!
-	assert v3_pinned_web_native_interfaces(root)
+	assert v_pinned_web_native_interfaces(root)
 	os.write_file(cmdexec_header, 'modified')!
-	assert !v3_pinned_web_native_interfaces(root)
+	assert !v_pinned_web_native_interfaces(root)
 	os.cp(os.join_path(@VEXEROOT, 'vlib', 'v', 'cmdexec', 'cmdexec_poll.h'), cmdexec_header)!
-	assert v3_pinned_web_native_interfaces(root)
+	assert v_pinned_web_native_interfaces(root)
 	added := os.join_path(headers, '.added.inc')
 	os.write_file(added, '#define LATER __DATE__\n')!
-	assert !v3_pinned_web_native_interfaces(root)
+	assert !v_pinned_web_native_interfaces(root)
 	os.rm(added)!
-	assert v3_pinned_web_native_interfaces(root)
+	assert v_pinned_web_native_interfaces(root)
 	os.write_file(os.join_path(helper_dir, 'mbedtls_helpers.h'), 'modified')!
-	assert !v3_pinned_web_native_interfaces(root)
+	assert !v_pinned_web_native_interfaces(root)
 	os.rm(os.join_path(helper_dir, 'mbedtls_helpers.h'))!
-	assert !v3_pinned_web_native_interfaces(root)
+	assert !v_pinned_web_native_interfaces(root)
 	os.cp(os.join_path(@VEXEROOT, 'vlib', 'net', 'mbedtls', 'mbedtls_helpers.h'), os.join_path(helper_dir,
 		'mbedtls_helpers.h'))!
 	// The digests that a record in a cache directory keeps follow the edits too.
 	cache_dir := os.join_path(root, 'digest_cache')
 	mut digests := map[string]string{}
-	assert v3_pinned_web_native_interfaces_digests_cached(root, mut digests, cache_dir)
+	assert v_pinned_web_native_interfaces_digests_cached(root, mut digests, cache_dir)
 	mut recorded := map[string]string{}
-	assert v3_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
+	assert v_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
 	assert recorded == digests
 	header := os.join_path(headers, 'mbedtls', 'aes.h')
 	original := os.read_file(header)!
 	os.write_file(header, original + '\n#define LATER __DATE__\n')!
-	assert !v3_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
+	assert !v_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
 	os.write_file(header, original)!
-	assert v3_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
+	assert v_pinned_web_native_interfaces_digests_cached(root, mut recorded, cache_dir)
 }
 
 // A module cache manifest must reuse the compiler's native bundled TinyCC
@@ -2312,7 +2312,7 @@ fn test_bundled_tinycc_native_manifest_uses_resource_headers() ! {
 	}
 	bundled := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
 	if !os.is_file(bundled) { return }
-	assert v3_pinned_web_native_interfaces(@VEXEROOT)
+	assert v_pinned_web_native_interfaces(@VEXEROOT)
 	poll := os.real_path(os.join_path(@VEXEROOT, 'vlib', 'os', 'fd_poll.h'))
 	mut a := flat.FlatAst.new()
 	a.add_val(.file, os.join_path(@VEXEROOT, 'vlib', 'os', 'fd.c.v'))
@@ -2328,45 +2328,45 @@ fn test_bundled_tinycc_native_manifest_uses_resource_headers() ! {
 		}
 	}
 	prefs := pref.Preferences{ vroot: @VEXEROOT, target: pref.host_target() }
-	closure := v3_native_interface_closure(&a, &prefs, [], bundled, &inputs)
+	closure := v_native_interface_closure(&a, &prefs, [], bundled, &inputs)
 	assert closure.unassignable == '', closure.unassignable
-	assert poll in closure.inputs['__v3_c_flags__']
-	assert closure.inputs['__v3_c_flags__'].any(it.ends_with('/sys/mman.h'))
+	assert poll in closure.inputs['__v_c_flags__']
+	assert closure.inputs['__v_c_flags__'].any(it.ends_with('/sys/mman.h'))
 	$if macos {
 		// macOS has no /usr/include: -M must use the same SDK as object builds.
 		sdk := macos_sdk_root()
 		if sdk != '' {
 			sdk_mman := os.real_path(os.join_path(sdk, 'usr', 'include', 'sys', 'mman.h'))
-			assert closure.inputs['__v3_c_flags__'].any(os.real_path(it) == sdk_mman), closure.inputs['__v3_c_flags__'].str()
+			assert closure.inputs['__v_c_flags__'].any(os.real_path(it) == sdk_mman), closure.inputs['__v_c_flags__'].str()
 		}
 	}
 }
 
 fn test_compiler_native_interface_contract_covers_only_audited_headers() ! {
-	assert v3_pinned_compiler_native_interfaces(@VEXEROOT)
-	for relative, _ in v3_compiler_native_interfaces {
-		assert v3_compiler_native_interface(os.real_path(os.join_path(@VEXEROOT, ...relative.split('/'))),
+	assert v_pinned_compiler_native_interfaces(@VEXEROOT)
+	for relative, _ in v_compiler_native_interfaces {
+		assert v_compiler_native_interface(os.real_path(os.join_path(@VEXEROOT, ...relative.split('/'))),
 			@VEXEROOT), relative
 	}
-	assert !v3_compiler_native_interface(os.real_path(os.join_path(@VEXEROOT, 'vlib', 'v', 'gen',
+	assert !v_compiler_native_interface(os.real_path(os.join_path(@VEXEROOT, 'vlib', 'v', 'gen',
 		'c', 'int128_helpers.h')), @VEXEROOT)
 	root := os.join_path(os.real_path(os.vtmp_dir()), 'compiler_interfaces_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	for relative, _ in v3_compiler_native_interfaces {
+	for relative, _ in v_compiler_native_interfaces {
 		target := os.join_path(root, ...relative.split('/'))
 		os.mkdir_all(os.dir(target))!
 		os.cp(os.join_path(@VEXEROOT, ...relative.split('/')), target)!
 	}
-	assert v3_pinned_compiler_native_interfaces(root)
+	assert v_pinned_compiler_native_interfaces(root)
 	// A header from another tree is not part of the contract of this one.
-	assert !v3_compiler_native_interface(os.real_path(os.join_path(root, 'vlib', 'v', 'pthread_helper.h')),
+	assert !v_compiler_native_interface(os.real_path(os.join_path(root, 'vlib', 'v', 'pthread_helper.h')),
 		@VEXEROOT)
 	poll := os.join_path(root, 'vlib', 'v', 'cmdexec', 'cmdexec_poll.h')
 	os.write_file(poll, os.read_file(poll)! + '\n#define LATER __TIME__\n')!
-	assert !v3_pinned_compiler_native_interfaces(root)
+	assert !v_pinned_compiler_native_interfaces(root)
 	os.rm(poll)!
-	assert !v3_pinned_compiler_native_interfaces(root)
+	assert !v_pinned_compiler_native_interfaces(root)
 }
 
 fn test_compiler_native_interfaces_keep_the_module_cache() ! {
@@ -2389,7 +2389,7 @@ fn test_compiler_native_interfaces_keep_the_module_cache() ! {
 	}
 	prefs := pref.Preferences{ vroot: root, target: pref.host_target() }
 	if compiler := native_interface_test_compiler() {
-		closure := v3_native_interface_closure(&a, &prefs, [], compiler, &inputs)
+		closure := v_native_interface_closure(&a, &prefs, [], compiler, &inputs)
 		assert closure.unassignable == '', closure.unassignable
 		assert native_interface_manifest_input(&closure, header) != ''
 	}
@@ -2397,7 +2397,7 @@ fn test_compiler_native_interfaces_keep_the_module_cache() ! {
 	// before any native tool runs.
 	os.write_file(header, os.read_file(header)! + '\n#define LATER __DATE__\n')!
 	tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
-	assert v3_native_interface_closure(&a, &prefs, [], tcc, &inputs).unassignable != ''
+	assert v_native_interface_closure(&a, &prefs, [], tcc, &inputs).unassignable != ''
 }
 
 fn test_cached_embedded_inputs_require_current_payload_and_metadata() ! {
@@ -2428,17 +2428,17 @@ fn test_cached_embedded_inputs_require_current_payload_and_metadata() ! {
 	mut current := {
 		'module:sample': 'stable module'
 	}
-	v3_restore_cached_embedded_inputs(&state, [entry], '', mut current)
+	v_restore_cached_embedded_inputs(&state, [entry], '', mut current)
 	assert current == recorded
 	// Even a same-length edit must not restore historical signatures.
 	os.write_file(resource, 'other')!
 	current = {
 		'module:sample': 'stable module'
 	}
-	v3_restore_cached_embedded_inputs(&state, [entry], '', mut current)
+	v_restore_cached_embedded_inputs(&state, [entry], '', mut current)
 	assert current.len == 1
 	os.rm(resource)!
-	v3_restore_cached_embedded_inputs(&state, [entry], '', mut current)
+	v_restore_cached_embedded_inputs(&state, [entry], '', mut current)
 	assert current.len == 1
 }
 
@@ -2452,15 +2452,15 @@ fn test_bundled_native_inputs_require_c_compiler_processing() {
 			source: true
 		}
 	}
-	closure := v3_native_input_closure(&inputs)
+	closure := v_native_input_closure(&inputs)
 	assert closure.unassignable == source
 	assert closure.inputs['zstd'] == [source]
 	mut state := V3ModuleCacheState{}
-	assert !prepare_v3_cache_external_inputs(mut state, &inputs, &closure)
+	assert !prepare_v_cache_external_inputs(mut state, &inputs, &closure)
 }
 
 fn test_forced_headers_remain_opaque_to_v() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_forced_headers_${os.getpid()}_${time.now().unix_nano()}')
+	root := os.join_path(os.vtmp_dir(), 'v_forced_headers_${os.getpid()}_${time.now().unix_nano()}')
 	directory := os.join_path(root, 'vlib', 'forced')
 	os.mkdir_all(directory)!
 	defer { os.rmdir_all(root) or {} }
@@ -2475,11 +2475,11 @@ fn test_forced_headers_remain_opaque_to_v() ! {
 		a.add_node(flat.Node{ kind: .directive, value: 'flag', typ: flat.source_type_id('${option} @DIR/forced.h') })
 		inputs := cgen.cache_native_inputs(&a, root, pref.host_target(), []string{}, map[string]string{}, map[string]bool{})
 		assert inputs.user_supplied == ''
-		closure := v3_native_input_closure(&inputs)
-		assert closure.inputs['__v3_c_flags__'] == [os.real_path(header)]
+		closure := v_native_input_closure(&inputs)
+		assert closure.inputs['__v_c_flags__'] == [os.real_path(header)]
 		assert closure.unassignable == os.real_path(header)
 		mut state := V3ModuleCacheState{}
-		assert !prepare_v3_cache_external_inputs(mut state, &inputs, &closure)
+		assert !prepare_v_cache_external_inputs(mut state, &inputs, &closure)
 	}
 }
 
@@ -2511,10 +2511,10 @@ fn test_prescan_finds_a_native_header_of_an_imported_project_module() {
 	os.write_file(os.join_path(root, 'native', 'native.v'), 'module native\n\n#include "@VMODROOT/native/native.h"\n\npub fn value() int {\n\treturn 1\n}\n') or {
 		panic(err)
 	}
-	assert v3_program_supplies_native_inputs(os.join_path(root, 'main.v'), []string{},
+	assert v_program_supplies_native_inputs(os.join_path(root, 'main.v'), []string{},
 		prescan_prefs(root), []string{}, false)
 	// The native bridge of a TinyCC dynamic library tracks the header itself.
-	assert !v3_program_supplies_native_inputs(os.join_path(root, 'main.v'), []string{},
+	assert !v_program_supplies_native_inputs(os.join_path(root, 'main.v'), []string{},
 		prescan_prefs(root), []string{}, true)
 }
 
@@ -2524,10 +2524,10 @@ fn test_prescan_keeps_the_cache_for_programs_without_native_inputs() {
 	os.write_file(os.join_path(root, 'native', 'native.v'), 'module native\n\n#include <stdio.h>\n\npub fn value() int {\n\treturn 1\n}\n') or {
 		panic(err)
 	}
-	assert !v3_program_supplies_native_inputs(os.join_path(root, 'main.v'), []string{},
+	assert !v_program_supplies_native_inputs(os.join_path(root, 'main.v'), []string{},
 		prescan_prefs(root), []string{}, false)
 	// A user search path in the C flags of the build is a native input too.
-	assert v3_program_supplies_native_inputs(os.join_path(root, 'main.v'), []string{},
+	assert v_program_supplies_native_inputs(os.join_path(root, 'main.v'), []string{},
 		prescan_prefs(root), ['-I', root], false)
 }
 
@@ -2552,14 +2552,14 @@ fn test_source_user_native_input_classifies_directives_like_the_cache() {
 }
 
 fn test_native_input_build_marker_ignores_cache_and_restart_flags() {
-	plain := v3_native_input_build_marker_for('/project', ['-o', 'app', 'ide'])
+	plain := v_native_input_build_marker_for('/project', ['-o', 'app', 'ide'])
 	// The build that restarts without the cache and the next build with the
 	// same arguments share the marker.
-	assert v3_native_input_build_marker_for('/project', ['-nocache', '-o', 'app', 'ide']) == plain
-	assert v3_native_input_build_marker_for('/project', ['-v3-internal-tcc-no-retry', '-o', 'app',
+	assert v_native_input_build_marker_for('/project', ['-nocache', '-o', 'app', 'ide']) == plain
+	assert v_native_input_build_marker_for('/project', ['-v3-internal-tcc-no-retry', '-o', 'app',
 		'ide']) == plain
-	assert v3_native_input_build_marker_for('/project', ['-o', 'other', 'ide']) != plain
-	assert v3_native_input_build_marker_for('/elsewhere', ['-o', 'app', 'ide']) != plain
+	assert v_native_input_build_marker_for('/project', ['-o', 'other', 'ide']) != plain
+	assert v_native_input_build_marker_for('/elsewhere', ['-o', 'app', 'ide']) != plain
 }
 
 fn test_prescan_lists_the_subdirectories_a_module_v_mod_names() {
@@ -2575,16 +2575,16 @@ fn test_prescan_lists_the_subdirectories_a_module_v_mod_names() {
 	os.write_file(os.join_path(root, 'native', 'impl', 'native.v'), 'module native\n\n#include "@VMODROOT/impl/native.h"\n\npub fn value() int {\n\treturn 1\n}\n') or {
 		panic(err)
 	}
-	assert v3_program_supplies_native_inputs(os.join_path(root, 'main.v'), []string{},
+	assert v_program_supplies_native_inputs(os.join_path(root, 'main.v'), []string{},
 		prescan_prefs(root), []string{}, false)
 }
 
 fn test_marker_stays_while_native_inputs_keep_the_build_uncached() {
-	assert !v3_native_inputs_keep_build_uncached(&cgen.CacheNativeInputs{})
-	assert v3_native_inputs_keep_build_uncached(&cgen.CacheNativeInputs{
+	assert !v_native_inputs_keep_build_uncached(&cgen.CacheNativeInputs{})
+	assert v_native_inputs_keep_build_uncached(&cgen.CacheNativeInputs{
 		user_supplied: '/project/native.h'
 	})
-	assert v3_native_inputs_keep_build_uncached(&cgen.CacheNativeInputs{
+	assert v_native_inputs_keep_build_uncached(&cgen.CacheNativeInputs{
 		module_inputs: {
 			'net': ['/v/vlib/net/afunix.h']
 		}
@@ -2593,7 +2593,7 @@ fn test_marker_stays_while_native_inputs_keep_the_build_uncached() {
 		}
 	})
 	// Paths that are only recorded, such as embedded files, do not block the cache.
-	assert !v3_native_inputs_keep_build_uncached(&cgen.CacheNativeInputs{
+	assert !v_native_inputs_keep_build_uncached(&cgen.CacheNativeInputs{
 		module_inputs: {
 			'main': ['/project/data.bin']
 		}

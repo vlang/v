@@ -21,7 +21,7 @@ fn scan_source_diagnostics(source string) []scanner.Diagnostic {
 }
 
 fn parse_source_with_diagnostics(name string, source string) (&flat.FlatAst, []parser.Diagnostic) {
-	path := os.join_path(os.temp_dir(), 'v3_source_integrity_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_source_integrity_${name}_${os.getpid()}.v')
 	os.write_file(path, source) or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -56,7 +56,7 @@ fn test_parser_file_keeps_digest_of_parsed_source() {
 	assert diagnostics.len == 0, diagnostics.str()
 	mut found := false
 	for _, file in a.source_files {
-		if file.name.contains('v3_source_integrity_source_digest_') {
+		if file.name.contains('v_source_integrity_source_digest_') {
 			digest := file.source_sha256()
 			assert file.has_source_sha256()
 			assert digest[..].hex() == sha256.hexhash(source)
@@ -115,8 +115,8 @@ fn test_scanner_parser_deterministic_fuzz_corpus_stays_bounded() {
 }
 
 fn test_parser_attaches_stable_file_positions_to_nodes() {
-	path1 := os.join_path(os.temp_dir(), 'v3_source_pos_1_${os.getpid()}.v')
-	path2 := os.join_path(os.temp_dir(), 'v3_source_pos_2_${os.getpid()}.v')
+	path1 := os.join_path(os.temp_dir(), 'v_source_pos_1_${os.getpid()}.v')
+	path2 := os.join_path(os.temp_dir(), 'v_source_pos_2_${os.getpid()}.v')
 	os.write_file(path1, 'module first\nfn one() int { return 1 }\n')!
 	os.write_file(path2, 'module second\nfn two() int { return 2 }\n')!
 	defer {
@@ -146,7 +146,7 @@ fn test_parser_attaches_stable_file_positions_to_nodes() {
 }
 
 fn test_parser_canonicalizes_repeated_node_text() {
-	path := os.join_path(os.temp_dir(), 'v3_source_text_intern_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_source_text_intern_${os.getpid()}.v')
 	os.write_file(path, 'module main\nfn repeated(repeated int) int { return repeated }\n')!
 	defer {
 		os.rm(path) or {}
@@ -171,7 +171,7 @@ fn test_parser_canonicalizes_repeated_node_text() {
 }
 
 fn test_missing_source_is_a_structured_diagnostic() {
-	missing := os.join_path(os.temp_dir(), 'v3_missing_source_${os.getpid()}.v')
+	missing := os.join_path(os.temp_dir(), 'v_missing_source_${os.getpid()}.v')
 	os.rm(missing) or {}
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -182,7 +182,7 @@ fn test_missing_source_is_a_structured_diagnostic() {
 }
 
 fn test_type_errors_use_file_line_and_column_positions() {
-	path := os.join_path(os.temp_dir(), 'v3_type_error_position_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_type_error_position_${os.getpid()}.v')
 	os.write_file(path, 'fn main() {\n\tmissing_name\n}\n')!
 	defer {
 		os.rm(path) or {}

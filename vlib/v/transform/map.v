@@ -976,7 +976,7 @@ fn (t &Transformer) zero_value_expansion_estimate(id NodeId, type_name_id u32) i
 
 fn (mut t Transformer) comptime_zero_value_expansion_estimate(id NodeId, node Node) int {
 	if node.kind != .string_literal || node.children_count != 1
-		|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		|| node.value !in ['__v_comptime_zero', '__v_comptime_new'] {
 		return 0
 	}
 	target_type := t.comptime_type_expr_type(t.first_child(node)) or {

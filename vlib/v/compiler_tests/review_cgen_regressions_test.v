@@ -2,7 +2,7 @@ import os
 import v.cmdexec
 import v.tempname
 
-const review_cgen_fixture_dir = os.join_path(os.vtmp_dir(), 'v3_review_cgen_${tempname.unique_token()}')
+const review_cgen_fixture_dir = os.join_path(os.vtmp_dir(), 'v_review_cgen_${tempname.unique_token()}')
 
 fn testsuite_begin() {
 	os.mkdir_all(review_cgen_fixture_dir) or { panic(err) }
@@ -25,7 +25,7 @@ fn review_cgen_write_project_file(root string, rel string, src string) {
 }
 
 fn review_cgen_run_good_project(name string, files map[string]string, input string) string {
-	root := os.join_path(review_cgen_fixture_dir, 'v3_${name}_project')
+	root := os.join_path(review_cgen_fixture_dir, 'v_${name}_project')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}
@@ -34,7 +34,7 @@ fn review_cgen_run_good_project(name string, files map[string]string, input stri
 		review_cgen_write_project_file(root, rel, src)
 	}
 	input_path := if input.len == 0 { root } else { os.join_path(root, input) }
-	good_bin := os.join_path(review_cgen_fixture_dir, 'v3_${name}')
+	good_bin := os.join_path(review_cgen_fixture_dir, 'v_${name}')
 	compile := review_cgen_compile(input_path, good_bin)
 	assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed\n${compile.output}'
@@ -50,7 +50,7 @@ struct ReviewCgenCase {
 }
 
 fn review_cgen_run_batch(name string, cases []ReviewCgenCase, files map[string]string) string {
-	root := os.join_path(review_cgen_fixture_dir, 'v3_${name}_project')
+	root := os.join_path(review_cgen_fixture_dir, 'v_${name}_project')
 	for rel, src in files {
 		review_cgen_write_project_file(root, rel, src)
 	}
@@ -72,7 +72,7 @@ fn review_cgen_run_batch(name string, cases []ReviewCgenCase, files map[string]s
 }
 
 fn review_cgen_run_cases(root string, name string, cases []ReviewCgenCase) string {
-	good_bin := os.join_path(review_cgen_fixture_dir, 'v3_${name}')
+	good_bin := os.join_path(review_cgen_fixture_dir, 'v_${name}')
 	compile := review_cgen_compile(root, good_bin)
 	assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed\n${compile.output}'
@@ -151,7 +151,7 @@ fn main() {
 ', '15'},
 	]
 	name := 'main_power_and_optional_values'
-	root := os.join_path(review_cgen_fixture_dir, 'v3_${name}_project')
+	root := os.join_path(review_cgen_fixture_dir, 'v_${name}_project')
 	mut calls := []string{cap: cases.len}
 	for case in cases {
 		calls << "\t\t'${case.name}' { ${case.name}() }"
@@ -721,11 +721,11 @@ fn make_holder() Holder {
 '
 
 	files['main.v'] = 'module main\n\nfn main() {}\n'
-	root := os.join_path(review_cgen_fixture_dir, 'v3_pointer_value_compatibility_project')
+	root := os.join_path(review_cgen_fixture_dir, 'v_pointer_value_compatibility_project')
 	for file, contents in files {
 		review_cgen_write_project_file(root, file, contents)
 	}
-	output := os.join_path(review_cgen_fixture_dir, 'v3_pointer_value_compatibility_keeps_qualified_struct_names')
+	output := os.join_path(review_cgen_fixture_dir, 'v_pointer_value_compatibility_keeps_qualified_struct_names')
 	result := review_cgen_compile(root, output)
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation failed'), result.output

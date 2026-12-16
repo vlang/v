@@ -23,7 +23,7 @@ fn (mut t Transformer) mark_sum_moving_read(source NodeId, value NodeId) NodeId 
 	if isnil(t.tc) || !t.tc.ownership_sum_read_moves_value(source) { return value }
 	typ := t.original_expr_type(source)
 	if !t.is_sum_type_name(typ) { return value }
-	return t.add_unary(value, Node{ kind: .paren, value: '__v3_moved_sum_value', typ: typ })
+	return t.add_unary(value, Node{ kind: .paren, value: '__v_moved_sum_value', typ: typ })
 }
 
 // trim_pointer_type transforms trim pointer type data for transform.

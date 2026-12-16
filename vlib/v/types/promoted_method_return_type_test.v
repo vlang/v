@@ -6,7 +6,7 @@ import v.parser
 import v.pref
 
 fn promoted_method_return_fixture() !string {
-	root := os.join_path(os.vtmp_dir(), 'v3_promoted_method_return_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_promoted_method_return_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'model'))!
 	os.mkdir_all(os.join_path(root, 'dimensions'))!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'promoted_return' }")!

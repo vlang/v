@@ -1082,7 +1082,7 @@ fn (mut g Gen) expr(id flat.NodeId) {
 		}
 		.ident {
 			ident_value := n.value_text()
-			if n.typ_text() == '__v3_formatter_raw' {
+			if n.typ_text() == '__v_formatter_raw' {
 				source := g.a.formatter_sources[int(id)] or { ident_value }
 				g.write(source.trim_space())
 			} else {
@@ -1303,7 +1303,7 @@ fn (mut g Gen) expr(id flat.NodeId) {
 			g.write('/* ${n.kind} */')
 		}
 	}
-	if (n.kind == .sql_expr || n.typ_text() == '__v3_formatter_raw') && int(id) in g.a.formatter_sources {
+	if (n.kind == .sql_expr || n.typ_text() == '__v_formatter_raw') && int(id) in g.a.formatter_sources {
 		g.skip_comments_before(n.pos.end + 1)
 	} else if g.suppress_trailing_comments == 0 {
 		g.emit_trailing_comments(n.pos.end)
@@ -1694,8 +1694,8 @@ fn (mut g Gen) call_expr(id flat.NodeId) {
 	if children.len == 0 {
 		return
 	}
-	if n.value.starts_with('__v3_formatter_isreftype:') && children.len == 2 {
-		form := n.value.all_after('__v3_formatter_isreftype:')
+	if n.value.starts_with('__v_formatter_isreftype:') && children.len == 2 {
+		form := n.value.all_after('__v_formatter_isreftype:')
 		arg := g.a.node(children[1])
 		if form == 'bracket' {
 			g.write('isreftype[${g.type_text(arg.value_text())}]()')

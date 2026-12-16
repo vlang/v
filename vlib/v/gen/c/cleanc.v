@@ -41,10 +41,10 @@ const portable_uint_c_type = '__v_uint'
 // emitted in the preamble and again on Solaris after the system headers.
 const string_literal_macro_define = '#define _S(s) ((string){.str=(u8*)("" s), .len=(sizeof(s)-1), .is_lit=1})'
 
-const spread_index_expected_type_marker = '__v3_spread_index_expected_type'
-const bound_method_array_index_marker = '__v3_bound_method_array_index'
-const array_accessor_index_marker = '__v3_array_accessor_index'
-const source_mut_pointer_deref_marker = '__v3_source_mut_pointer_deref'
+const spread_index_expected_type_marker = '__v_spread_index_expected_type'
+const bound_method_array_index_marker = '__v_bound_method_array_index'
+const array_accessor_index_marker = '__v_array_accessor_index'
+const source_mut_pointer_deref_marker = '__v_source_mut_pointer_deref'
 const manual_c_headers_source = $embed_file('manual_stdlib_c_headers.h').to_string()
 const c_objective_c_bridge_qualifiers = ['__bridge', '__bridge_retained', '__bridge_transfer']
 const c_objective_c_ownership_qualifiers = ['__strong', '__weak', '__autoreleasing',
@@ -2906,7 +2906,7 @@ pub struct CacheNativeInputs {
 pub mut:
 	// module_inputs maps a module (`main` for program files) to the sorted paths of
 	// the V-shipped native files, embedded resources and template files it names directly.
-	// Forced headers belong to __v3_c_flags__, which every cached object depends on.
+	// Forced headers belong to __v_c_flags__, which every cached object depends on.
 	module_inputs map[string][]string
 	// native_paths holds the paths in module_inputs that native directives name.
 	native_paths map[string]bool
@@ -3007,7 +3007,7 @@ pub fn cache_native_inputs(a &flat.FlatAst, vroot string, target pref.Target, us
 			}
 			resolved := os.real_path(path)
 			if c_path_is_within_roots(resolved, shipped_roots) {
-				c_add_cache_external_input(mut inputs, '__v3_c_flags__', resolved)
+				c_add_cache_external_input(mut inputs, '__v_c_flags__', resolved)
 				if input.macros_only {
 					result.macro_paths[resolved] = true
 				} else {
@@ -5078,7 +5078,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 		// program specialization cache instead of regenerating module globals in
 		// every edited translation unit.
 		g.write_parallel_cc_unit_marker()
-		g.writeln('/* V3CACHE_MODULE __v3_program_support */')
+		g.writeln('/* V3CACHE_MODULE __v_program_support */')
 	}
 	if g.parallel_init_defs.len > 0 {
 		g.sb.write_string(g.parallel_init_defs)
@@ -6336,9 +6336,9 @@ fn (mut g FlatGen) compute_collect_gen_fn_prep(node flat.Node, module_name strin
 fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 	profile := !isnil(g.tc) && g.tc.verbose
 	// Per-declaration clock reads add up over every function; keep that
-	// breakdown for explicit -d v3_ttime builds.
+	// breakdown for explicit -d v_ttime builds.
 	mut fn_profile := false
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		fn_profile = profile
 	}
 	mut presw := time.new_stopwatch()
@@ -12048,7 +12048,7 @@ fn (mut g FlatGen) add_native_source_context_wrapper(source_path string, directi
 		wrapper_lines << '#endif'
 	}
 	extension := source_path.all_after_last('.')
-	wrapper_path := '${g.output_path}.v3_native_source_context_${g.native_source_wrapper_index}.${extension}'
+	wrapper_path := '${g.output_path}.v_native_source_context_${g.native_source_wrapper_index}.${extension}'
 	g.native_source_wrapper_index++
 	os.write_file(wrapper_path, wrapper_lines.join('\n') + '\n') or {
 		g.output_error = err.msg()
@@ -15755,14 +15755,14 @@ fn (g &FlatGen) pointer_variant_expr_creates_owned_value(id flat.NodeId) bool {
 	mut expr_id := id
 	for int(expr_id) >= 0 {
 		node := g.a.nodes[int(expr_id)]
-		if node.kind == .paren && node.value == '__v3_transferred_sum_pointer_payload' {
+		if node.kind == .paren && node.value == '__v_transferred_sum_pointer_payload' {
 			return true
 		}
 		if node.kind in [.paren, .expr_stmt, .cast_expr] && node.children_count > 0 {
 			expr_id = g.a.child(&node, 0)
 			continue
 		}
-		if node.kind == .call && node.value == '__v3_non_aliasing_allocation_call'
+		if node.kind == .call && node.value == '__v_non_aliasing_allocation_call'
 			&& node.children_count > 0 {
 			// Escaped-value promotion replaces the fresh address expression with a
 			// marked allocation. Ordinary calls returning borrowed pointers stay unowned.
@@ -19498,10 +19498,10 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 			g.write(g.op_str(node.op))
 		}
 		.paren {
-			if node.value == '__v3_moved_sum_value' && g.gen_sum_moving_read_expr(node) {
+			if node.value == '__v_moved_sum_value' && g.gen_sum_moving_read_expr(node) {
 				return
 			}
-			if node.value == '__v3_transferred_sum_value' && g.gen_sum_local_acquisition_expr(node) {
+			if node.value == '__v_transferred_sum_value' && g.gen_sum_local_acquisition_expr(node) {
 				return
 			}
 			g.write('(')
@@ -19635,7 +19635,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			mut borrow_receiver := false
 			if node.payload != 0 {
 				params := node.generic_params()
-				generated_variant_access = '__v3_generated_variant_access' in params
+				generated_variant_access = '__v_generated_variant_access' in params
 				borrow_receiver = flat.method_value_borrow_receiver_marker in params
 				for param in params {
 					if param.starts_with(flat.method_value_clone_receiver_marker_prefix) {
@@ -19809,7 +19809,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				// A module-level const is stored under the importing module's full path
 				// (e.g. `v.gen.wasm`), matching its function naming. Reference it by that
 				// exact storage name rather than the short alias, otherwise we'd emit an
-				// undeclared `wasm__x` for a const defined as `v3__gen__wasm__x`.
+				// undeclared `wasm__x` for a const defined as `v__gen__wasm__x`.
 				full_qname := if mod == 'main' {
 					'main.${node.value}'
 				} else {
@@ -22058,7 +22058,7 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 	g.writeln('#ifndef _WIN32')
 	g.write($embed_file('@VEXEROOT/vlib/v/pthread_helper.h').to_string())
 	g.write($embed_file('@VEXEROOT/vlib/sync/thread_helper.h').to_string())
-	// The prototype generated for `fn C.v3_bench_peak_rss_kb() i64` returns `i64`,
+	// The prototype generated for `fn C.v_bench_peak_rss_kb() i64` returns `i64`,
 	// which is `int64_t` here and not `long long` on every target.
 	g.writeln('#define V_PEAK_RSS_INT i64')
 	g.write($embed_file('@VEXEROOT/vlib/v/bench/peak_rss.h').to_string())
@@ -22078,7 +22078,7 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 		'static int v_runtime_free_memory_darwin('))
 	g.writeln('#endif')
 	g.writeln('#if defined(__linux__) && !defined(__ANDROID__)')
-	g.write($embed_file('@VEXEROOT/vlib/v/diagserver/syscalls_linux.c').to_string().replace('int v3_linux_', 'static int v3_linux_'))
+	g.write($embed_file('@VEXEROOT/vlib/v/diagserver/syscalls_linux.c').to_string().replace('int v_linux_', 'static int v_linux_'))
 	g.writeln('#endif')
 	if g.target.os == 'openbsd' {
 		g.writeln('#ifdef __OpenBSD__')
@@ -22086,11 +22086,11 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 		g.writeln('#endif')
 	}
 	metadata_source := $embed_file('@VEXEROOT/vlib/v/modulecache/file_metadata.c').to_string()
-	g.write(metadata_source.replace('int v3_modulecache_file_metadata(',
-		'static int v3_modulecache_file_metadata('))
+	g.write(metadata_source.replace('int v_modulecache_file_metadata(',
+		'static int v_modulecache_file_metadata('))
 	// Native definitions retain qualifiers that these bodyless V views cannot express.
-	g.collect_preserved_c_fns(['v3_linux_parent_death_signal', 'v3_linux_memory_file',
-		'v3_linux_name_worker', 'v_runtime_openbsd_free_memory', 'v3_modulecache_file_metadata',
+	g.collect_preserved_c_fns(['v_linux_parent_death_signal', 'v_linux_memory_file',
+		'v_linux_name_worker', 'v_runtime_openbsd_free_memory', 'v_modulecache_file_metadata',
 		'v_os_exec_capture_start', 'v_os_execute_capture_start', 'v_os_exec_capture_input_start',
 		'v_os_fd_write_all'])
 	if 'no_segfault_handler' !in g.compile_defines && g.target.os != 'vinix' {

@@ -53,11 +53,11 @@ jobs:
       - name: Assert V is the default compiler (fail if V1 is silently used)
         run: |
           set -uo pipefail
-          printf 'fn main() { println(6 * 7) }\n' > "$RUNNER_TEMP/v3_canary.v"
-          ./v -v run "$RUNNER_TEMP/v3_canary.v" > "$RUNNER_TEMP/v3_canary.out" 2>&1 || true
-          cat "$RUNNER_TEMP/v3_canary.out"
-          grep -q '=== V compiler benchmark ===' "$RUNNER_TEMP/v3_canary.out" || { echo '::error::the default compiler was not dispatched on macOS'; exit 1; }
-          grep -qx '42' "$RUNNER_TEMP/v3_canary.out" || { echo '::error::the V-compiled canary did not build/run correctly'; exit 1; }
+          printf 'fn main() { println(6 * 7) }\n' > "$RUNNER_TEMP/v_canary.v"
+          ./v -v run "$RUNNER_TEMP/v_canary.v" > "$RUNNER_TEMP/v_canary.out" 2>&1 || true
+          cat "$RUNNER_TEMP/v_canary.out"
+          grep -q '=== V compiler benchmark ===' "$RUNNER_TEMP/v_canary.out" || { echo '::error::the default compiler was not dispatched on macOS'; exit 1; }
+          grep -qx '42' "$RUNNER_TEMP/v_canary.out" || { echo '::error::the V-compiled canary did not build/run correctly'; exit 1; }
           echo 'OK: V compiled and ran this program in-process on macOS'
       - name: FastC ARM64 condition regressions
         run: ./v -d arm64 -silent test vlib/v/gen/fastc/if_condition_arm64_test.v

@@ -26,9 +26,9 @@ const transform_identity_float_literal = source_type_id('float literal')
 const transform_format_float_literal = source_type_id('float_literal')
 const transform_identity_array_abi_spelling = source_type_id('Array')
 
-const spread_index_expected_type_marker = '__v3_spread_index_expected_type'
+const spread_index_expected_type_marker = '__v_spread_index_expected_type'
 
-const multi_return_fixed_array_arg_marker = '__v3_multi_return_fixed_array_arg'
+const multi_return_fixed_array_arg_marker = '__v_multi_return_fixed_array_arg'
 
 // max_stringify_nesting_depth bounds how deeply the inline autostr lowering
 // (structs, sum types) recurses through *distinct* aggregate types before it
@@ -11311,7 +11311,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 
 		// Use an internal target so call type propagation does not adapt the fixed
 		// receiver to the builtin method's dynamic `array` parameter.
-		return t.make_call_typed('__v3_fixed_array_pointers', args, ret_type_source_id_5)
+		return t.make_call_typed('__v_fixed_array_pointers', args, ret_type_source_id_5)
 	}
 	if t.is_fixed_array_type(clean_base_type) {
 		if fn_node.value == 'str' {
@@ -12885,7 +12885,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	}
 	mut lifted_body := []NodeId{cap: capture_names.len + body_ids.len + 1}
 	if capture_names.len > 0 {
-		current_data := t.make_call_typed('__v3_closure_current_data', []NodeId{}, flat.source_type_voidptr)
+		current_data := t.make_call_typed('__v_closure_current_data', []NodeId{}, flat.source_type_voidptr)
 		context_ptr := t.make_cast(pointer_to(context_type), current_data, pointer_to(context_type))
 		context_decl := t.make_decl_assign_typed(context_local, context_ptr, pointer_to(context_type))
 		t.set_var_type(context_local, pointer_to(context_type))
@@ -18470,7 +18470,7 @@ fn (mut t Transformer) clone_result_error(source NodeId) NodeId {
 // clone_owned_ierror gives `err` an independent error object, preserving its concrete type.
 fn (mut t Transformer) clone_owned_ierror(err NodeId) NodeId {
 	t.mark_fn_used('string__clone')
-	cloned := t.make_call_typed('__v3_clone_owned_ierror', [err], source_type_id('IError'))
+	cloned := t.make_call_typed('__v_clone_owned_ierror', [err], source_type_id('IError'))
 	if isnil(t.tc) { return cloned }
 	for concrete_source_id_3 in t.tc.ierror_impl_names() {
 		method := t.tc.concrete_method_signature_key(concrete_source_id_3, 'clone') or { continue }

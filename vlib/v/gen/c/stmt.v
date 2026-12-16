@@ -14,11 +14,11 @@ const direct_optional_forward_return_value = '__direct_optional_forward'
 const optional_success_return_value = '__optional_success_return'
 const transformed_return_value_prefix = '__transformed_return:'
 const transformed_direct_optional_forward_value_prefix = '__transformed_direct_optional_forward:'
-const ownership_propagation_sync_expr_value = '__v3_ownership_propagation_sync'
-const propagation_return_value = '__v3_propagation_return'
+const ownership_propagation_sync_expr_value = '__v_ownership_propagation_sync'
+const propagation_return_value = '__v_propagation_return'
 const pending_loop_label_marker = '__v_pending_loop_label:'
-const skip_scope_drops_block_value = '__v3_skip_scope_drops'
-const prefix_scope_drops_block_value = '__v3_prefix_scope_drops'
+const skip_scope_drops_block_value = '__v_skip_scope_drops'
+const prefix_scope_drops_block_value = '__v_prefix_scope_drops'
 
 struct CInlineAsmIO {
 	constraint string
@@ -3814,7 +3814,7 @@ fn (g &FlatGen) keeps_prod_assert(node &flat.Node) bool {
 	return !g.tc.removes_asserts_of(file.name)
 }
 
-const assert_infix_values_marker = '__v3_assert_infix_values:'
+const assert_infix_values_marker = '__v_assert_infix_values:'
 
 struct AssertSourceDetail {
 	file       string
@@ -5666,7 +5666,7 @@ struct DebuggerSmartcastVar {
 	display_type string
 }
 
-const debugger_smartcast_marker = '__v3_debugger_smartcasts'
+const debugger_smartcast_marker = '__v_debugger_smartcasts'
 
 fn (g &FlatGen) debugger_scope_vars() []DebuggerScopeVar {
 	mut result := []DebuggerScopeVar{}
@@ -7659,7 +7659,7 @@ fn (mut g FlatGen) gen_generated_variant_access_selector(node flat.Node, base_id
 	params := node.generic_params()
 	mut generated := false
 	for param in params {
-		if param == '__v3_generated_variant_access' {
+		if param == '__v_generated_variant_access' {
 			generated = true
 			break
 		}
@@ -8635,7 +8635,7 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 	defer {
 		g.current_decl_is_mut = old_decl_is_mut
 	}
-	if node.value == '__v3_zeroed_stack_value_decl'
+	if node.value == '__v_zeroed_stack_value_decl'
 		&& g.a.node(g.a.child(&node, 0)).value !in g.defer_capture_types {
 		g.gen_staging_value_decl(node)
 		return

@@ -10,13 +10,13 @@ fn new_amd64_asm_parser() &Parser {
 
 fn parse_amd64_asm_diagnostics(name string, source string) []Diagnostic {
 	mut p := new_amd64_asm_parser()
-	p.parse_text('v3_asm_${name}.v', source)
+	p.parse_text('v_asm_${name}.v', source)
 	return p.diagnostics
 }
 
 fn test_inline_asm_lock_without_instruction_reports_error() {
 	mut p := new_amd64_asm_parser()
-	p.parse_text('v3_asm_lock_missing_instruction.v', 'fn main() {
+	p.parse_text('v_asm_lock_missing_instruction.v', 'fn main() {
 	asm amd64 {
 		lock')
 	// The fixture is deliberately truncated, so an `unexpected eof` diagnostic accompanies the
@@ -107,7 +107,7 @@ fn test_inline_asm_prefix_named_labels_keep_mnemonic_position() {
 '
 	}
 	mut p := new_amd64_asm_parser()
-	p.parse_text('v3_asm_prefix_named_labels.v', source)
+	p.parse_text('v_asm_prefix_named_labels.v', source)
 	assert p.diagnostics.len == inline_asm_prefixes_before_mnemonic.len, p.diagnostics.str()
 	for i, label in inline_asm_prefixes_before_mnemonic {
 		diagnostic := p.diagnostics[i]
@@ -131,7 +131,7 @@ fn test_inline_asm_encoding_prefixes_keep_mnemonic_position() {
 		}
 	}
 	mut p := new_amd64_asm_parser()
-	p.parse_text('v3_asm_encoding_prefixes.v', source)
+	p.parse_text('v_asm_encoding_prefixes.v', source)
 	assert p.diagnostics.len == prefixes.len, p.diagnostics.str()
 	for i, prefix in prefixes {
 		diagnostic := p.diagnostics[i]

@@ -6,13 +6,13 @@ fn (mut b Builder) register_native_map_index_helpers() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_state := b.m.type_store.get_ptr(b.map_state_type)
 	if b.m.target.arch == 'arm64' && 'map_hash_string' in b.runtime_fn_ids {
-		id := b.register_synthetic_function('v3_map_string_hash', b.i64_type, [ptr_i8])
+		id := b.register_synthetic_function('v_map_string_hash', b.i64_type, [ptr_i8])
 		b.generate_map_string_hash(id)
 	}
-	hash_id := b.register_synthetic_function('v3_native_map_hash_key', b.i64_type,
+	hash_id := b.register_synthetic_function('v_native_map_hash_key', b.i64_type,
 		[ptr_state, ptr_i8])
 	b.generate_native_map_hash_body(hash_id)
-	index_id := b.register_synthetic_function('v3_native_map_index', b.void_type, [ptr_state])
+	index_id := b.register_synthetic_function('v_native_map_index', b.void_type, [ptr_state])
 	b.generate_native_map_index_body(index_id)
 }
 
@@ -29,14 +29,14 @@ fn (mut b Builder) invalidate_native_map_index(block BlockID, state ValueID) {
 
 // update_native_map_index indexes the entries a writer added since the last update.
 fn (mut b Builder) update_native_map_index(block BlockID, state ValueID) {
-	index_ref := b.m.add_value(.func_ref, b.void_type, 'v3_native_map_index',
-		b.fn_ids['v3_native_map_index'])
+	index_ref := b.m.add_value(.func_ref, b.void_type, 'v_native_map_index',
+		b.fn_ids['v_native_map_index'])
 	b.block_instr2(.call, block, b.void_type, index_ref, state)
 }
 
 fn (mut b Builder) native_map_key_hash(block BlockID, state ValueID, key ValueID) ValueID {
-	ref := b.m.add_value(.func_ref, b.i64_type, 'v3_native_map_hash_key',
-		b.fn_ids['v3_native_map_hash_key'])
+	ref := b.m.add_value(.func_ref, b.i64_type, 'v_native_map_hash_key',
+		b.fn_ids['v_native_map_hash_key'])
 	return b.block_instr3(.call, block, b.i64_type, ref, state, key)
 }
 
@@ -138,7 +138,7 @@ fn (mut b Builder) map_mix(block BlockID, left ValueID, right ValueID, k1 ValueI
 }
 
 fn (mut b Builder) map_string_hash(block BlockID, key ValueID) ValueID {
-	ref := b.m.add_value(.func_ref, b.i64_type, 'v3_map_string_hash', b.fn_ids['v3_map_string_hash'])
+	ref := b.m.add_value(.func_ref, b.i64_type, 'v_map_string_hash', b.fn_ids['v_map_string_hash'])
 	return b.block_instr2(.call, block, b.i64_type, ref, key)
 }
 

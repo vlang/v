@@ -4,7 +4,7 @@ import os
 import v.cmdexec
 
 fn test_untyped_int_literal_uses_platform_int_width() {
-	root := os.join_path(os.vtmp_dir(), 'v3_int_literal_overflow_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_int_literal_overflow_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -30,7 +30,7 @@ fn test_untyped_int_literal_uses_platform_int_width() {
 }
 
 fn test_untyped_int_literal_beyond_platform_int_still_errors() {
-	root := os.join_path(os.vtmp_dir(), 'v3_int_literal_overflow_err_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_int_literal_overflow_err_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}

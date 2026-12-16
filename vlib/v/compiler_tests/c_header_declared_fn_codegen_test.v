@@ -6,7 +6,7 @@ import v.tempname
 // declarations conflict. Header only libraries (sokol, stb, fontstash, Xlib) are
 // entirely made of such declarations.
 fn test_header_declared_c_fn_gets_no_generated_prototype() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_header_declared_c_fn_codegen_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_header_declared_c_fn_codegen_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}

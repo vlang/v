@@ -614,7 +614,7 @@ fn field_meta(node flat.Node) (bool, bool, bool, []string) {
 		// Formatter mode preserves empty calls. A marker such as @[required()]
 		// has the same meaning as @[required] in a public API.
 		clean := a.trim_space().trim_string_right('()')
-		if clean == '' || clean.starts_with('__v3_') {
+		if clean == '' || clean.starts_with('__v_') {
 			continue
 		}
 		if clean !in attrs {
@@ -631,7 +631,7 @@ fn decl_attrs(tc &types.TypeChecker, idx int) []string {
 	if idx in tc.declaration_attributes {
 		for a in tc.declaration_attributes[idx] {
 			clean := a.trim_space()
-			if clean == '' || clean.starts_with('__v3_') {
+			if clean == '' || clean.starts_with('__v_') {
 				continue
 			}
 			if clean !in out {

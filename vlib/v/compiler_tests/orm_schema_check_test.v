@@ -24,7 +24,7 @@ fn schema_text(table string, columns []string) string {
 }
 
 fn orm_schema_test_dir() !string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_orm_schema_check_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_orm_schema_check_${tempname.unique_token()}')
 	os.mkdir_all(dir)!
 	return dir
 }

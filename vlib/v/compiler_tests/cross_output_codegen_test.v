@@ -16,7 +16,7 @@ fn cross_generate(name string, source string) string {
 }
 
 fn cross_generate_with(flags string, name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_output_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_output_${name}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -57,7 +57,7 @@ fn test_cross_output_validates_calls_against_the_selected_target_declarations() 
 }
 
 fn test_cross_output_keeps_checker_errors_for_the_selected_target() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_diagnostics_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_diagnostics_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'm.v')
@@ -167,7 +167,7 @@ fn main() {
 	// Ordinary V builds supply the native signal helper separately.
 	c_code := cross_generate_with('-no-retry-compilation -d no_segfault_handler -cross -cc ${generation_cc} -gc none',
 		'method_values', source)
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_method_values_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_method_values_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	c_path := os.join_path(dir, 'out.c')
@@ -211,7 +211,7 @@ fn test_cross_output_compiles_the_closure_runtime_map_helpers() {
 			return
 		}
 	}
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_closure_map_runtime_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_closure_map_runtime_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	c_path := os.join_path(dir, 'out.c')
@@ -250,7 +250,7 @@ fn main() {
 	assert c_code.contains('\n\t\tfallible();\n')
 	body := function_body(c_code, 'void inactive_type(void) {')
 	assert body.contains('MissingTargetType'), body
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_active_warning_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_active_warning_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'm.v')

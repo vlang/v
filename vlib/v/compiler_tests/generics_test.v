@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn new_generics_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_generics_fixtures_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generics_fixtures_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -25,7 +25,7 @@ fn run_selfhost_bad_batch(root string, cases []SelfhostGenericRejection, importe
 	for i, case in cases {
 		module_name := 'fixture_${i}'
 		imports << 'import ${module_name} as _'
-		write_generics_project_file(root, '${module_name}/v3_gen_${case.name}.v', 'module ${module_name}\n\n' +
+		write_generics_project_file(root, '${module_name}/v_gen_${case.name}.v', 'module ${module_name}\n\n' +
 			case.source)
 	}
 	write_generics_project_file(root, 'main.v', 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')
@@ -42,16 +42,16 @@ fn run_selfhost_bad_batch(root string, cases []SelfhostGenericRejection, importe
 		errors[os.file_name(file)] << message
 	}
 	for case in cases {
-		assert errors['v3_gen_${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${result.output}'
+		assert errors['v_gen_${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${result.output}'
 	}
 	return errors
 }
 
 // run_no_generic_error supports run no generic error handling for v3 tests.
 fn run_no_generic_error(fixture_dir string, name string, src string) {
-	src_file := os.join_path(fixture_dir, 'v3_gen_${name}.v')
+	src_file := os.join_path(fixture_dir, 'v_gen_${name}.v')
 	os.write_file(src_file, src) or { panic(err) }
-	bin_file := os.join_path(fixture_dir, 'v3_gen_${name}')
+	bin_file := os.join_path(fixture_dir, 'v_gen_${name}')
 	result := os.exec([@VEXE, src_file, '-b', 'c', '-o', bin_file])
 	assert !result.output.contains('unsupported generic'), '${name}: should not reject generics without -selfhost, got: ${result.output}'
 }
@@ -66,7 +66,7 @@ fn run_generics_codegen_batch(fixture_dir string, cases map[string]string, main_
 		imports << 'import ${module_name}'
 		calls << '\t${module_name}.exercise()'
 		fixture := 'module ${module_name}\n\n' + cases[name]
-		write_generics_project_file(root, '${module_name}/v3_gen_${name}.v', fixture.replace_once('\nfn main()',
+		write_generics_project_file(root, '${module_name}/v_gen_${name}.v', fixture.replace_once('\nfn main()',
 			'\npub fn exercise()'))
 	}
 	main_with_calls := main_source.replace_once('\nfn main() {\n', '\nfn main() {\n${calls.join('\n')}\n')
@@ -86,7 +86,7 @@ fn run_generics_codegen_batch(fixture_dir string, cases map[string]string, main_
 fn test_explicit_main_generic_arg_survives_imported_call_rewrite() {
 	fixture_dir := new_generics_fixture_dir()
 	defer { os.rmdir_all(fixture_dir) or {} }
-	root := os.join_path(fixture_dir, 'v3_gen_explicit_main_generic_project')
+	root := os.join_path(fixture_dir, 'v_gen_explicit_main_generic_project')
 	os.mkdir(root) or { panic(err) }
 	write_generics_project_file(root, 'gate/gate.v', 'module gate
 
@@ -136,9 +136,9 @@ fn test_late_generic_reachability_runs_to_fixpoint() {
 		}
 	}
 	source += 'fn never() bool {\n\treturn false\n}\n\nfn main() {\n\tif never() {\n\t\t_ = Reach1[string]{} + Reach1[string]{}\n\t}\n\tvalue := Reach1[int]{} + Reach1[int]{}\n\tprintln(value.value)\n}\n'
-	src_file := os.join_path(fixture_dir, 'v3_gen_late_generic_reachability_fixpoint.v')
+	src_file := os.join_path(fixture_dir, 'v_gen_late_generic_reachability_fixpoint.v')
 	os.write_file(src_file, source) or { panic(err) }
-	bin_file := os.join_path(fixture_dir, 'v3_gen_late_generic_reachability_fixpoint')
+	bin_file := os.join_path(fixture_dir, 'v_gen_late_generic_reachability_fixpoint')
 	compile := os.exec(['env', 'VJOBS=4', @VEXE, src_file, '-b', 'c', '-o', bin_file])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([bin_file])
@@ -490,7 +490,7 @@ fn main() {
 	assert c_content.contains('struct main__Box_A'), c_content
 
 	root := os.join_path(fixture_dir, 'runtime_batch')
-	write_generics_project_file(root, 'selector_infer/v3_gen_selector_method_arg_infer.v', 'module selector_infer
+	write_generics_project_file(root, 'selector_infer/v_gen_selector_method_arg_infer.v', 'module selector_infer
 
 struct Box[T] {
 	value T
@@ -505,7 +505,7 @@ pub fn exercise() {
 	println(b.convert("ok"))
 }
 ')
-	write_generics_project_file(root, 'explicit_args/v3_gen_explicit_generic_call_keeps_runtime_args.v', 'module explicit_args
+	write_generics_project_file(root, 'explicit_args/v_gen_explicit_generic_call_keeps_runtime_args.v', 'module explicit_args
 
 fn second[T](a T, b T) T {
 	return b
@@ -515,7 +515,7 @@ pub fn exercise() {
 	println(second[int](1, 2))
 }
 ')
-	write_generics_project_file(root, 'array_for_in/v3_gen_generic_array_for_in_binding.v', 'module array_for_in
+	write_generics_project_file(root, 'array_for_in/v_gen_generic_array_for_in_binding.v', 'module array_for_in
 
 fn sum[T](data T) int {
 	$if T is $array {

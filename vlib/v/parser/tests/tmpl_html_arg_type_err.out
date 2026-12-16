@@ -1,4 +1,4 @@
-vlib/v/parser/tests/tmpl_html_arg_type_err.vv:4:10: error: cannot use `string` as `int` in argument 1 to `__v3_html_0`
+vlib/v/parser/tests/tmpl_html_arg_type_err.vv:4:10: error: cannot use `string` as `int` in argument 1 to `__v_html_0`
     2 | 
     3 | fn main() {
     4 |     println($html('tmpl_html_arg_type_err.html', 'x'))

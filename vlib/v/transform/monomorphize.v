@@ -8400,19 +8400,19 @@ fn (t &Transformer) syntactic_static_call_return_type(id NodeId) u32 {
 
 fn (t &Transformer) syntactic_new_owner_is_type_like(base Node, owner string) bool {
 	short_owner := owner.all_after_last('.')
-	if short_owner.len == 0 || !v3_type_name_starts_upper(short_owner) { return false }
+	if short_owner.len == 0 || !v_type_name_starts_upper(short_owner) { return false }
 	if base.kind == .ident {
 		return (t.var_type(base.value_text())) == 0 && !t.ident_is_import_alias(base.value_text())
 	}
 	if is_selector(base) {
 		inner := t.first_child_node(base)
 		if inner.kind != .ident || (t.var_type(inner.value_text())) != 0 { return false }
-		return t.ident_is_import_alias(inner.value_text()) || v3_type_name_starts_upper(inner.value_text())
+		return t.ident_is_import_alias(inner.value_text()) || v_type_name_starts_upper(inner.value_text())
 	}
 	return false
 }
 
-fn v3_type_name_starts_upper(name string) bool {
+fn v_type_name_starts_upper(name string) bool {
 	return name != '' && name[0] >= `A` && name[0] <= `Z`
 }
 
@@ -9855,7 +9855,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		}
 	}
 	if node.kind == .string_literal
-		&& !(node.children_count == 1 && node.value_text() in ['__v3_comptime_zero', '__v3_comptime_new']) {
+		&& !(node.children_count == 1 && node.value_text() in ['__v_comptime_zero', '__v_comptime_new']) {
 		// Raw and JavaScript string literals keep their quote mode in `typ` as
 		// parser metadata. Generic inference still sees their semantic V type.
 		return flat.source_type_string
@@ -10995,9 +10995,9 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 @[direct_array_access]
 fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
 	if node.kind == .string_literal && node.children_count == 1
-		&& node.value_text() in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value_text() in ['__v_comptime_zero', '__v_comptime_new'] {
 		if target_id := t.generic_comptime_type_expr(t.first_child(node), args_ids) {
-			return if node.value_text() == '__v3_comptime_new' {
+			return if node.value_text() == '__v_comptime_new' {
 				t.clone_specialized_comptime_new_marker(node, target_id)
 			} else {
 				t.comptime_zero_value(target_id)
@@ -11848,7 +11848,7 @@ fn (mut t Transformer) generic_comptime_type_expr_for_member(id NodeId, member s
 
 fn (mut t Transformer) generic_comptime_type_expr(id NodeId, args_ids []u32) ?u32 {
 	node := t.checked_node(id) or { return none }
-	if node.kind == .array_init && node.value_text() == '__v3_comptime_type_array'
+	if node.kind == .array_init && node.value_text() == '__v_comptime_type_array'
 		&& node.children_count == 1 {
 		elem := t.generic_comptime_type_expr(t.first_child(node), args_ids) or { return none }
 		return array_of(elem)
@@ -12111,7 +12111,7 @@ fn (mut t Transformer) substitute_cloned_generic_call_type_args(node Node, mut c
 	}
 }
 
-const generic_type_name_marker_prefix = '__v3_generic_type_name:'
+const generic_type_name_marker_prefix = '__v_generic_type_name:'
 
 fn generic_type_name_marker(typ string) string {
 	return generic_type_name_marker_prefix + typ

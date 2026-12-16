@@ -4,14 +4,14 @@ import os
 import rand
 import time
 
-// reference_missing_include_candidates is v3_missing_include_candidates as it was
+// reference_missing_include_candidates is v_missing_include_candidates as it was
 // before the paths of the candidates were put together without
 // os.join_path_single: what it returns is what the function has to return.
 fn reference_missing_include_candidates(search V3IncludeSearch, given []string, read []string, units []string, before i64) ?[]string {
 	roots := search.dirs.map(os.norm_path(it))
 	frameworks := search.frameworks.map(os.norm_path(it))
 	headers := read.map(os.norm_path(it))
-	quote_dirs := v3_include_quote_dirs(search, given, read, units)
+	quote_dirs := v_include_quote_dirs(search, given, read, units)
 	mut missing := map[string]bool{}
 	for dir in search.absent {
 		missing[os.norm_path(dir)] = true
@@ -20,7 +20,7 @@ fn reference_missing_include_candidates(search V3IncludeSearch, given []string, 
 	for header in headers {
 		mut found := -1
 		for i, root in roots {
-			if v3_path_is_below(header, root) {
+			if v_path_is_below(header, root) {
 				found = i
 				break
 			}
@@ -34,11 +34,11 @@ fn reference_missing_include_candidates(search V3IncludeSearch, given []string, 
 		} $else {
 			header[root.len + 1..]
 		}
-		name := v3_include_name_below(relative, root in frameworks) or { continue }
+		name := v_include_name_below(relative, root in frameworks) or { continue }
 		mut earlier := quote_dirs.clone()
 		earlier << roots[..found]
 		for dir in earlier {
-			below := v3_include_path_below(name, dir in frameworks) or { continue }
+			below := v_include_path_below(name, dir in frameworks) or { continue }
 			if os.join_path_single(dir, below) == header {
 				continue
 			}
@@ -66,7 +66,7 @@ fn reference_note_missing_below(dir string, below string, before i64, mut there 
 			return true
 		}
 	}
-	return v3_path_is_older_than(dir, below, before)
+	return v_path_is_older_than(dir, below, before)
 }
 
 fn aged_candidate_file(path string) ! {
@@ -76,7 +76,7 @@ fn aged_candidate_file(path string) ! {
 }
 
 fn test_missing_include_candidates_are_the_ones_of_join_path_single() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_candidates_same_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_candidates_same_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	first := os.join_path(root, 'first')
 	second := os.join_path(root, 'second')
@@ -117,7 +117,7 @@ fn test_missing_include_candidates_are_the_ones_of_join_path_single() {
 	units := [os.join_path(native, 'native.c')]
 	given := [first, second]
 	now := time.utc().unix()
-	missing := v3_missing_include_candidates(search, given, read, units, now)?
+	missing := v_missing_include_candidates(search, given, read, units, now)?
 	reference := reference_missing_include_candidates(search, given, read, units, now)?
 	assert missing == reference
 	mut expected := [
@@ -157,12 +157,12 @@ fn test_missing_include_candidates_are_the_ones_of_join_path_single() {
 	// The time of change of a file cannot be set, so the compiler starts later.
 	os.write_file(os.join_path(first, 'plain.h'), '')!
 	later := now + 100
-	passed_over := v3_missing_include_candidates(search, given, read, units, later)?
+	passed_over := v_missing_include_candidates(search, given, read, units, later)?
 	assert passed_over == reference_missing_include_candidates(search, given, read, units, later)?
 	assert os.join_path(first, 'plain.h') !in passed_over
 	assert passed_over.len == missing.len - 1
 	// The same header, when it may have come during the compilation.
-	if _ := v3_missing_include_candidates(search, given, read, units, now - 5) {
+	if _ := v_missing_include_candidates(search, given, read, units, now - 5) {
 		assert false, 'a header that came during the compilation was accepted'
 	}
 	if _ := reference_missing_include_candidates(search, given, read, units, now - 5) {
@@ -192,10 +192,10 @@ fn test_a_plain_join_is_what_join_path_single_returns() {
 		dir := drive + candidate_path_part()
 		below := candidate_path_part()
 		joined := os.join_path_single(dir, below)
-		// For any pair, v3_is_plain_join tells whether a path is the two with one separator.
-		assert v3_is_plain_join(joined, dir, below) == (joined == dir + os.path_separator + below), 'dir: `${dir}`, below: `${below}`'
-		assert !v3_is_plain_join(joined + 'a', dir, below)
-		if !v3_dir_joins_plainly(dir) || !v3_below_joins_plainly(below) {
+		// For any pair, v_is_plain_join tells whether a path is the two with one separator.
+		assert v_is_plain_join(joined, dir, below) == (joined == dir + os.path_separator + below), 'dir: `${dir}`, below: `${below}`'
+		assert !v_is_plain_join(joined + 'a', dir, below)
+		if !v_dir_joins_plainly(dir) || !v_below_joins_plainly(below) {
 			continue
 		}
 		plain++
@@ -218,30 +218,30 @@ fn test_a_plain_join_is_what_join_path_single_returns() {
 
 fn test_what_does_not_join_plainly() {
 	sep := os.path_separator
-	assert v3_dir_joins_plainly('a')
-	assert v3_dir_joins_plainly('.')
-	assert v3_dir_joins_plainly('${sep}a${sep}b.c')
-	assert !v3_dir_joins_plainly('')
-	assert !v3_dir_joins_plainly(sep)
-	assert !v3_dir_joins_plainly('a${sep}')
-	assert !v3_dir_joins_plainly('a${sep}.')
-	assert !v3_dir_joins_plainly('a${sep}${sep}b')
-	assert !v3_dir_joins_plainly('${sep}${sep}server${sep}share')
-	assert !v3_dir_joins_plainly('a${sep}.${sep}b')
-	assert v3_below_joins_plainly('a')
-	assert v3_below_joins_plainly('.')
-	assert v3_below_joins_plainly('a${sep}..${sep}b.h')
-	assert !v3_below_joins_plainly('')
-	assert !v3_below_joins_plainly('${sep}a')
-	assert !v3_below_joins_plainly('a${sep}')
-	assert !v3_below_joins_plainly('.${sep}a')
-	assert !v3_below_joins_plainly('a${sep}${sep}b')
-	assert !v3_below_joins_plainly('a${sep}.${sep}b')
+	assert v_dir_joins_plainly('a')
+	assert v_dir_joins_plainly('.')
+	assert v_dir_joins_plainly('${sep}a${sep}b.c')
+	assert !v_dir_joins_plainly('')
+	assert !v_dir_joins_plainly(sep)
+	assert !v_dir_joins_plainly('a${sep}')
+	assert !v_dir_joins_plainly('a${sep}.')
+	assert !v_dir_joins_plainly('a${sep}${sep}b')
+	assert !v_dir_joins_plainly('${sep}${sep}server${sep}share')
+	assert !v_dir_joins_plainly('a${sep}.${sep}b')
+	assert v_below_joins_plainly('a')
+	assert v_below_joins_plainly('.')
+	assert v_below_joins_plainly('a${sep}..${sep}b.h')
+	assert !v_below_joins_plainly('')
+	assert !v_below_joins_plainly('${sep}a')
+	assert !v_below_joins_plainly('a${sep}')
+	assert !v_below_joins_plainly('.${sep}a')
+	assert !v_below_joins_plainly('a${sep}${sep}b')
+	assert !v_below_joins_plainly('a${sep}.${sep}b')
 	$if windows {
-		assert !v3_dir_joins_plainly('a/b')
-		assert !v3_below_joins_plainly('a/b')
+		assert !v_dir_joins_plainly('a/b')
+		assert !v_below_joins_plainly('a/b')
 	} $else {
-		assert !v3_dir_joins_plainly('a\\b')
-		assert !v3_below_joins_plainly('a\\b')
+		assert !v_dir_joins_plainly('a\\b')
+		assert !v_below_joins_plainly('a\\b')
 	}
 }

@@ -4,7 +4,7 @@ import os
 // that imports both gets both `#flag`s. The C backend keeps one of two identical
 // flags only. `@VEXEROOT` and `@VMODROOT` name the same root, but can spell it
 // differently (`D:/a/v/v` and `D:\a\v\v` on Windows), so an object named through
-// both was compiled and linked twice: LNK2005 for v3_modulecache_file_metadata.
+// both was compiled and linked twice: LNK2005 for v_modulecache_file_metadata.
 
 fn object_flags(path string) []string {
 	mut flags := []string{}

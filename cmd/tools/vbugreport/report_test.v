@@ -99,7 +99,7 @@ fn test_c_error_string_returns_empty_without_error_line() {
 	assert c_error_string('warning: unused command line argument\nnote: build stopped') == ''
 }
 
-fn test_c_error_string_preserves_v3_internal_error_message() {
+fn test_c_error_string_preserves_v_internal_error_message() {
 	// v3-compiler-error reports stage an `error:`-prefixed message so it survives
 	// c_error_string as a nonempty, groupable diagnostic. Preserve the compiler stage
 	// too, so unrelated V3 failures do not collapse into the same stored error.

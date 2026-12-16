@@ -563,7 +563,7 @@ fn shared_chunk_thread(arg voidptr) voidptr {
 	} else {
 		a.lowered = w.transform_pure_items_serial(*items)
 	}
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		mut cost := i64(0)
 		for it in *items {
 			cost += i64(it.cost) + 1
@@ -3895,7 +3895,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	t.end_shared_tables_for_helpers(share_flags)
 	t.node_context_read_only = false
 	t.timing_profile('  [ttime]   shared pool.run  ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		for ci, arg in args {
 			items_arg := unsafe { &[]FnWorkItem(arg.items_ptr) }
 			t.timing_profile('  [ttime]     chunk ${ci:2} items=${items_arg.len:4} cost=${arg.cost:8} master=${arg.is_master} ${f64(arg.elapsed_us) / 1000.0:7.2f} ms')
@@ -4000,7 +4000,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		unsafe { t.a.discard_unused_capacity() }
 	}
 	t.timing_profile('  [ttime]     mg compact     ${f64(mwsw.elapsed().microseconds()) / 1000.0:7.2f} ms (regions: ${compactions.len})')
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		for ci in 0 .. thread_count {
 			ww := unsafe { &Transformer(args[ci + 1].worker) }
 			t.timing_profile('  [ttime]     mg region ${ci}: nodes [${node_starts[ci + 1]}, ${ww.a.nodes.len}) cap ${node_starts[ci + 2]} children [${child_starts[ci + 1]}, ${ww.a.children.len}) cap ${child_starts[ci + 2]} merged ${args[ci + 1].merged}')
