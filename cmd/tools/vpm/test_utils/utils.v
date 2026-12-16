@@ -4,8 +4,15 @@ import os
 import net
 import time
 
+// set_test_env isolates the module store and temporary files for a VPM test.
 pub fn set_test_env(test_path string) {
 	unbuffer_stdout()
+	// Each VMODULES path gives the vpm helper a new cache key. Avoid optimizing
+	// a fresh binary for each temporary store.
+	flags := os.getenv('VFLAGS')
+	if '-no-prod-options' !in flags.fields() {
+		os.setenv('VFLAGS', (flags + ' -no-prod-options').trim_space(), true)
+	}
 	os.setenv('VMODULES', test_path, true)
 	os.setenv('VPM_DEBUG', '', true)
 	os.setenv('VPM_NO_INCREMENT', '1', true)

@@ -508,14 +508,17 @@ fn (mut p Process) win_wait() {
 }
 
 fn (mut p Process) win_is_alive() bool {
-	mut exit_code := u32(0)
 	wdata := unsafe { &WProcess(p.wdata) }
-	// The SDK DWORD output is a 32-bit value; use its exact pointer type.
-	unsafe {
-		C.GetExitCodeProcess(wdata.proc_info.h_process, &C.DWORD(&exit_code))
+	handle := wdata.proc_info.h_process
+	// Poll the handle so an actual exit code of 259 is distinguishable from STILL_ACTIVE.
+	status := C.WaitForSingleObject(handle, 0)
+	if status != 0 {
+		return status == 258 // WAIT_TIMEOUT
 	}
-	if exit_code == C.STILL_ACTIVE {
-		return true
+	mut exit_code := u32(0)
+	// The SDK DWORD output is a 32-bit value; use its exact pointer type.
+	if unsafe { C.GetExitCodeProcess(handle, &C.DWORD(&exit_code)) } {
+		p.code = int(i32(exit_code))
 	}
 	return false
 }

@@ -47,6 +47,40 @@ mut:
 	block BlockID
 }
 
+// A backward jump in layout order often just joins two arms of an if.
+// Only edges to active DFS ancestors close loops. Use an explicit stack
+// because a generated match can have thousands of chained blocks.
+fn (b &Builder) literal_loop_headers(entry BlockID) map[BlockID]bool {
+	mut headers := map[BlockID]bool{}
+	mut active := map[BlockID]bool{}
+	mut pending := [int(entry)]
+	for pending.len > 0 {
+		id := pending.pop()
+		if id < 0 {
+			active[BlockID(~id)] = false
+			continue
+		}
+		block := BlockID(id)
+		if visiting := active[block] {
+			if visiting { headers[block] = true }
+			continue
+		}
+		active[block] = true
+		pending << ~id
+		ids := b.m.blocks[block].instrs
+		if ids.len == 0 { continue }
+		last := b.m.values[ids.last()]
+		if last.kind != .instruction { continue }
+		term := b.m.instrs[last.index]
+		for i, operand in term.operands {
+			if term.is_successor_operand(i) && operand >= 0 && operand < b.m.blocks.len {
+				pending << int(operand)
+			}
+		}
+	}
+	return headers
+}
+
 fn (mut b Builder) materialize_function_string_literals(function Function) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	if function.blocks.len == 0 {
@@ -56,7 +90,6 @@ fn (mut b Builder) materialize_function_string_literals(function Function) {
 	original_entry := b.m.blocks[entry].instrs.clone()
 	mut replacements := map[ValueID]int{}
 	mut initializers := []StringLiteralInit{}
-	mut first_back_target := b.m.blocks.len
 	for block in function.blocks {
 		original := if block == entry { original_entry } else { b.m.blocks[block].instrs }
 		for instruction_id in original {
@@ -67,17 +100,21 @@ fn (mut b Builder) materialize_function_string_literals(function Function) {
 			mut changed := false
 			for index, operand in instruction.operands {
 				if !instruction.is_value_operand(index) {
-					if instruction.is_successor_operand(index) && int(operand) <= int(block)
-						&& int(operand) < first_back_target {
-						first_back_target = int(operand)
-					}
 					continue
 				}
 				if operand <= 0 { continue }
 				literal := b.m.values[operand]
 				if literal.kind != .string_literal || literal.typ != b.str_type { continue }
 				// A phi reads its inputs on predecessor edges, before its block runs.
-				site := if instruction.op == .phi { entry } else { block }
+				site := if instruction.op == .phi {
+					if b.m.target.arch == 'arm64' && index + 1 < instruction.operands.len {
+						BlockID(instruction.operands[index + 1])
+					} else {
+						entry
+					}
+				} else {
+					block
+				}
 				mut slot := replacements[operand] or { -1 }
 				if slot < 0 {
 					data := b.m.add_value(.string_literal, ptr_i8, literal.name, 0)
@@ -109,26 +146,33 @@ fn (mut b Builder) materialize_function_string_literals(function Function) {
 		}
 	}
 	if initializers.len == 0 { return }
+	// Restore the original terminator before walking the control-flow graph.
+	with_initializers := b.m.blocks[entry].instrs
+	b.m.blocks[entry].instrs = original_entry
+	headers := if b.m.target.arch == 'arm64' {
+		b.literal_loop_headers(entry)
+	} else {
+		map[BlockID]bool{}
+	}
 	mut prefixes := map[BlockID][]ValueID{}
 	for init in initializers {
 		mut target := init.block
-		// No block before the earliest backward target can be in a cycle.
-		// Return blocks also run at most once, even in functions with loops.
-		if target != entry {
-			ids := b.m.blocks[target].instrs
-			first := b.m.values[ids[0]]
-			last := b.m.values[ids.last()]
-			if b.m.target.arch != 'arm64' || (first.kind == .instruction && b.m.instrs[first.index].op == .phi)
-				|| (int(target) >= first_back_target && (last.kind != .instruction || b.m.instrs[last.index].op != .ret)) {
+		// Sink the constant descriptor to its use, even on a conditional
+		// path inside a loop. Avoid loop headers and never insert before phis.
+		if target < 0 || target >= b.m.blocks.len || b.m.blocks[target].instrs.len == 0 {
+			target = entry
+		} else if target != entry {
+			first := b.m.values[b.m.blocks[target].instrs[0]]
+			if b.m.target.arch != 'arm64' || target in headers
+				|| (first.kind == .instruction && b.m.instrs[first.index].op == .phi) {
 				target = entry
 			}
 		}
-		for id in b.m.blocks[entry].instrs[init.start..init.end] {
+		for id in with_initializers[init.start..init.end] {
 			b.m.instrs[b.m.values[id].index].block = target
 			prefixes[target] << id
 		}
 	}
-	b.m.blocks[entry].instrs = original_entry
 	for target, prefix in prefixes {
 		b.m.blocks[target].instrs.prepend(prefix)
 	}

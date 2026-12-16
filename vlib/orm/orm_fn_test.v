@@ -1,132 +1,87 @@
 // vtest retry: 3
 import orm
 
+const stmt_table = orm.Table{
+	name: 'Test'
+}
+
+const stmt_columns = orm.QueryData{
+	fields: ['test', 'a']
+}
+
+const stmt_where_and = orm.QueryData{
+	fields: ['id', 'name']
+	kinds:  [.ge, .eq]
+	is_and: [true]
+}
+
+const stmt_where_or = orm.QueryData{
+	...stmt_where_and
+	is_and: [false]
+}
+
 fn test_orm_stmt_gen_update() {
-	table := orm.Table{
-		name: 'Test'
-	}
-	query_and, _ := orm.orm_stmt_gen(.default, table, "'", .update, true, '?', 0, orm.QueryData{
-		fields: ['test', 'a']
-		data:   []
-		types:  []
-		kinds:  []
-	}, orm.QueryData{
-		fields: ['id', 'name']
-		data:   []
-		types:  []
-		kinds:  [.ge, .eq]
-		is_and: [true]
-	})
+	query_and, _ := orm.orm_stmt_gen(.default, stmt_table, "'", .update, true, '?', 0, stmt_columns, stmt_where_and)
 	assert query_and == "UPDATE 'Test' SET 'test' = ?0, 'a' = ?1 WHERE 'id' >= ?2 AND 'name' = ?3;"
 
-	query_or, _ := orm.orm_stmt_gen(.default, table, "'", .update, true, '?', 0, orm.QueryData{
-		fields: ['test', 'a']
-		data:   []
-		types:  []
-		kinds:  []
-	}, orm.QueryData{
-		fields: ['id', 'name']
-		data:   []
-		types:  []
-		kinds:  [.ge, .eq]
-		is_and: [false]
-	})
+	query_or, _ := orm.orm_stmt_gen(.default, stmt_table, "'", .update, true, '?', 0, stmt_columns, stmt_where_or)
 	assert query_or == "UPDATE 'Test' SET 'test' = ?0, 'a' = ?1 WHERE 'id' >= ?2 OR 'name' = ?3;"
 }
 
 fn test_orm_stmt_gen_insert() {
-	table := orm.Table{
-		name: 'Test'
-	}
-	query, _ := orm.orm_stmt_gen(.default, table, "'", .insert, true, '?', 0, orm.QueryData{
-		fields: ['test', 'a']
-		data:   []
-		types:  []
-		kinds:  []
-	}, orm.QueryData{})
+	query, _ := orm.orm_stmt_gen(.default, stmt_table, "'", .insert, true, '?', 0, stmt_columns, orm.QueryData{})
 	assert query == "INSERT INTO 'Test' ('test', 'a') VALUES (?0, ?1);"
 }
 
 fn test_orm_stmt_gen_bulk_insert() {
-	table := orm.Table{
-		name: 'Test'
-	}
-	query, converted := orm.orm_stmt_gen(.default, table, "'", .insert, true, '?', 0, orm.QueryData{
+	rows := orm.QueryData{
 		fields:     ['name', 'age']
 		data:       [orm.Primitive('Alice'), orm.Primitive(25), orm.Primitive('Bob'),
 			orm.Primitive(30)]
 		batch_rows: 2
-	}, orm.QueryData{})
+	}
+	query, converted := orm.orm_stmt_gen(.default, stmt_table, "'", .insert, true, '?', 0, rows, orm.QueryData{})
 	assert query == "INSERT INTO 'Test' ('name', 'age') VALUES (?0, ?1), (?2, ?3);"
 	assert converted.data.len == 4
 
-	pg_query, _ := orm.orm_stmt_gen(.pg, table, '"', .insert, true, '$', 1, orm.QueryData{
-		fields:     ['name', 'age']
-		data:       [orm.Primitive('Alice'), orm.Primitive(25), orm.Primitive('Bob'),
-			orm.Primitive(30)]
-		batch_rows: 2
-	}, orm.QueryData{})
+	pg_query, _ := orm.orm_stmt_gen(.pg, stmt_table, '"', .insert, true, '$', 1, rows, orm.QueryData{})
 	assert pg_query == 'INSERT INTO "Test" ("name", "age") VALUES ($1, $2), ($3, $4);'
 
-	mysql_query, _ := orm.orm_stmt_gen(.mysql, table, '`', .insert, false, '?', 1, orm.QueryData{
-		fields:     ['name', 'age']
-		data:       [orm.Primitive('Alice'), orm.Primitive(25), orm.Primitive('Bob'),
-			orm.Primitive(30)]
-		batch_rows: 2
-	}, orm.QueryData{})
+	mysql_query, _ := orm.orm_stmt_gen(.mysql, stmt_table, '`', .insert, false, '?', 1, rows, orm.QueryData{})
 	assert mysql_query == 'INSERT INTO `Test` (`name`, `age`) VALUES (?, ?), (?, ?);'
 }
 
 fn test_orm_stmt_gen_bulk_update() {
-	table := orm.Table{
-		name: 'Test'
+	matching_ids := orm.QueryData{
+		fields: ['id', 'id']
+		data:   [orm.Primitive(1), orm.Primitive(2)]
+		kinds:  [.eq, .eq]
+		is_and: [false]
 	}
-	query, _ := orm.orm_stmt_gen(.default, table, "'", .update, true, '?', 0, orm.QueryData{
+	name_updates := orm.QueryData{
+		fields:     ['name']
+		data:       [orm.Primitive(1), orm.Primitive('Alice'), orm.Primitive(2), orm.Primitive('Bob')]
+		batch_rows: 2
+		batch_key:  'id'
+	}
+	query, _ := orm.orm_stmt_gen(.default, stmt_table, "'", .update, true, '?', 0, orm.QueryData{
 		fields:     ['name', 'age']
 		data:       [orm.Primitive(1), orm.Primitive('Alice'), orm.Primitive(2), orm.Primitive('Bob'),
 			orm.Primitive(1), orm.Primitive(25), orm.Primitive(2), orm.Primitive(30)]
 		batch_rows: 2
 		batch_key:  'id'
-	}, orm.QueryData{
-		fields: ['id', 'id']
-		data:   [orm.Primitive(1), orm.Primitive(2)]
-		kinds:  [.eq, .eq]
-		is_and: [false]
-	})
+	}, matching_ids)
 	assert query == "UPDATE 'Test' SET 'name' = CASE 'id' WHEN ?0 THEN ?1 WHEN ?2 THEN ?3 ELSE 'name' END, 'age' = CASE 'id' WHEN ?4 THEN ?5 WHEN ?6 THEN ?7 ELSE 'age' END WHERE 'id' = ?8 OR 'id' = ?9;"
 
-	pg_query, _ := orm.orm_stmt_gen(.pg, table, '"', .update, true, '$', 1, orm.QueryData{
-		fields:     ['name']
-		data:       [orm.Primitive(1), orm.Primitive('Alice'), orm.Primitive(2), orm.Primitive('Bob')]
-		batch_rows: 2
-		batch_key:  'id'
-	}, orm.QueryData{
-		fields: ['id', 'id']
-		data:   [orm.Primitive(1), orm.Primitive(2)]
-		kinds:  [.eq, .eq]
-		is_and: [false]
-	})
+	pg_query, _ := orm.orm_stmt_gen(.pg, stmt_table, '"', .update, true, '$', 1, name_updates, matching_ids)
 	assert pg_query == 'UPDATE "Test" SET "name" = CASE "id" WHEN $1 THEN $2 WHEN $3 THEN $4 ELSE "name" END WHERE "id" = $5 OR "id" = $6;'
 
-	mysql_query, _ := orm.orm_stmt_gen(.mysql, table, '`', .update, false, '?', 1, orm.QueryData{
-		fields:     ['name']
-		data:       [orm.Primitive(1), orm.Primitive('Alice'), orm.Primitive(2), orm.Primitive('Bob')]
-		batch_rows: 2
-		batch_key:  'id'
-	}, orm.QueryData{
-		fields: ['id', 'id']
-		data:   [orm.Primitive(1), orm.Primitive(2)]
-		kinds:  [.eq, .eq]
-		is_and: [false]
-	})
+	mysql_query, _ := orm.orm_stmt_gen(.mysql, stmt_table, '`', .update, false, '?', 1, name_updates, matching_ids)
 	assert mysql_query == 'UPDATE `Test` SET `name` = CASE `id` WHEN ? THEN ? WHEN ? THEN ? ELSE `name` END WHERE `id` = ? OR `id` = ?;'
 }
 
 fn test_orm_stmt_gen_insert_default_values_pg() {
-	table := orm.Table{
-		name: 'Test'
-	}
-	query, converted := orm.orm_stmt_gen(.pg, table, "'", .insert, true, '$', 1, orm.QueryData{
+	query, converted := orm.orm_stmt_gen(.pg, stmt_table, "'", .insert, true, '$', 1, orm.QueryData{
 		fields:      ['id', 'example']
 		data:        [orm.Primitive(0), orm.Primitive('')]
 		types:       []
@@ -139,10 +94,7 @@ fn test_orm_stmt_gen_insert_default_values_pg() {
 }
 
 fn test_orm_stmt_gen_insert_default_values_mysql() {
-	table := orm.Table{
-		name: 'Test'
-	}
-	query, converted := orm.orm_stmt_gen(.mysql, table, '`', .insert, false, '?', 1, orm.QueryData{
+	query, converted := orm.orm_stmt_gen(.mysql, stmt_table, '`', .insert, false, '?', 1, orm.QueryData{
 		fields:      ['id']
 		data:        [orm.Primitive(0)]
 		auto_fields: [0]
@@ -151,7 +103,7 @@ fn test_orm_stmt_gen_insert_default_values_mysql() {
 	assert converted.fields.len == 0
 	assert converted.data.len == 0
 
-	bulk_query, bulk_converted := orm.orm_stmt_gen(.mysql, table, '`', .insert, false, '?', 1, orm.QueryData{
+	bulk_query, bulk_converted := orm.orm_stmt_gen(.mysql, stmt_table, '`', .insert, false, '?', 1, orm.QueryData{
 		fields:      ['id']
 		data:        [orm.Primitive(0), orm.Primitive(0), orm.Primitive(0)]
 		auto_fields: [0]
@@ -163,52 +115,21 @@ fn test_orm_stmt_gen_insert_default_values_mysql() {
 }
 
 fn test_orm_stmt_gen_h2_insert_default_values() {
-	table := orm.Table{
-		name: 'Test'
-	}
 	query, _ :=
-		orm.orm_stmt_gen(.h2, table, '"', .insert, false, '?', 1, orm.QueryData{}, orm.QueryData{})
+		orm.orm_stmt_gen(.h2, stmt_table, '"', .insert, false, '?', 1, orm.QueryData{}, orm.QueryData{})
 	assert query == 'INSERT INTO "Test" DEFAULT VALUES;'
 }
 
 fn test_orm_stmt_gen_delete() {
-	table := orm.Table{
-		name: 'Test'
-	}
-	query_and, _ := orm.orm_stmt_gen(.default, table, "'", .delete, true, '?', 0, orm.QueryData{
-		fields: ['test', 'a']
-		data:   []
-		types:  []
-		kinds:  []
-	}, orm.QueryData{
-		fields: ['id', 'name']
-		data:   []
-		types:  []
-		kinds:  [.ge, .eq]
-		is_and: [true]
-	})
+	query_and, _ := orm.orm_stmt_gen(.default, stmt_table, "'", .delete, true, '?', 0, stmt_columns, stmt_where_and)
 	assert query_and == "DELETE FROM 'Test' WHERE 'id' >= ?0 AND 'name' = ?1;"
 
-	query_or, _ := orm.orm_stmt_gen(.default, table, "'", .delete, true, '?', 0, orm.QueryData{
-		fields: ['test', 'a']
-		data:   []
-		types:  []
-		kinds:  []
-	}, orm.QueryData{
-		fields: ['id', 'name']
-		data:   []
-		types:  []
-		kinds:  [.ge, .eq]
-		is_and: [false]
-	})
+	query_or, _ := orm.orm_stmt_gen(.default, stmt_table, "'", .delete, true, '?', 0, stmt_columns, stmt_where_or)
 	assert query_or == "DELETE FROM 'Test' WHERE 'id' >= ?0 OR 'name' = ?1;"
 }
 
 fn test_orm_stmt_gen_where_unary_before_array() {
-	table := orm.Table{
-		name: 'Test'
-	}
-	query, _ := orm.orm_stmt_gen(.default, table, "'", .delete, true, '?', 0, orm.QueryData{}, orm.QueryData{
+	query, _ := orm.orm_stmt_gen(.default, stmt_table, "'", .delete, true, '?', 0, orm.QueryData{}, orm.QueryData{
 		fields: ['deleted_at', 'tenant_id']
 		data:   [orm.Primitive([orm.Primitive(1), orm.Primitive(2)])]
 		kinds:  [.is_null, .in]
@@ -218,10 +139,7 @@ fn test_orm_stmt_gen_where_unary_before_array() {
 }
 
 fn test_orm_stmt_gen_where_typed_array() {
-	table := orm.Table{
-		name: 'Test'
-	}
-	query, _ := orm.orm_stmt_gen(.default, table, "'", .delete, true, '?', 0, orm.QueryData{}, orm.QueryData{
+	query, _ := orm.orm_stmt_gen(.default, stmt_table, "'", .delete, true, '?', 0, orm.QueryData{}, orm.QueryData{
 		fields: ['tenant_id']
 		data:   [orm.Primitive([1, 2])]
 		kinds:  [.in]
@@ -229,27 +147,28 @@ fn test_orm_stmt_gen_where_typed_array() {
 	assert query == "DELETE FROM 'Test' WHERE 'tenant_id' IN (?0, ?1);"
 }
 
-fn get_select_fields() []string {
-	return ['id', 'test', 'abc']
+const base_select_config = orm.SelectConfig{
+	table:  orm.Table{
+		name: 'test_table'
+	}
+	fields: ['id', 'test', 'abc']
+}
+
+const select_where_abc_and_test = orm.QueryData{
+	fields: ['abc', 'test']
+	kinds:  [.eq, .gt]
+	is_and: [true]
 }
 
 fn test_orm_select_gen() {
-	query := orm.orm_select_gen(orm.SelectConfig{
-		table:  orm.Table{
-			name: 'test_table'
-		}
-		fields: get_select_fields()
-	}, "'", true, '?', 0, orm.QueryData{})
+	query := orm.orm_select_gen(base_select_config, "'", true, '?', 0, orm.QueryData{})
 
 	assert query == "SELECT 'id', 'test', 'abc' FROM 'test_table';"
 }
 
 fn test_orm_select_gen_with_limit() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:     orm.Table{
-			name: 'test_table'
-		}
-		fields:    get_select_fields()
+		...base_select_config
 		has_limit: true
 	}, "'", true, '?', 0, orm.QueryData{})
 
@@ -258,26 +177,16 @@ fn test_orm_select_gen_with_limit() {
 
 fn test_orm_select_gen_with_where() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:     orm.Table{
-			name: 'test_table'
-		}
-		fields:    get_select_fields()
+		...base_select_config
 		has_where: true
-	}, "'", true, '?', 0, orm.QueryData{
-		fields: ['abc', 'test']
-		kinds:  [.eq, .gt]
-		is_and: [true]
-	})
+	}, "'", true, '?', 0, select_where_abc_and_test)
 
 	assert query == "SELECT 'id', 'test', 'abc' FROM 'test_table' WHERE 'abc' = ?0 AND 'test' > ?1;"
 }
 
 fn test_orm_select_gen_preserves_embedded_column_dot() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:     orm.Table{
-			name: 'test_table'
-		}
-		fields:    get_select_fields()
+		...base_select_config
 		has_where: true
 	}, "'", true, '?', 0, orm.QueryData{
 		fields: ['Coordinates.latitude']
@@ -289,10 +198,7 @@ fn test_orm_select_gen_preserves_embedded_column_dot() {
 
 fn test_orm_select_gen_with_order() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:      orm.Table{
-			name: 'test_table'
-		}
-		fields:     get_select_fields()
+		...base_select_config
 		has_order:  true
 		order_type: .desc
 	}, "'", true, '?', 0, orm.QueryData{})
@@ -302,10 +208,7 @@ fn test_orm_select_gen_with_order() {
 
 fn test_orm_select_gen_with_offset() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:      orm.Table{
-			name: 'test_table'
-		}
-		fields:     get_select_fields()
+		...base_select_config
 		has_offset: true
 	}, "'", true, '?', 0, orm.QueryData{})
 
@@ -314,30 +217,20 @@ fn test_orm_select_gen_with_offset() {
 
 fn test_orm_select_gen_with_all() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:      orm.Table{
-			name: 'test_table'
-		}
-		fields:     get_select_fields()
+		...base_select_config
 		has_limit:  true
 		has_order:  true
 		order_type: .desc
 		has_offset: true
 		has_where:  true
-	}, "'", true, '?', 0, orm.QueryData{
-		fields: ['abc', 'test']
-		kinds:  [.eq, .gt]
-		is_and: [true]
-	})
+	}, "'", true, '?', 0, select_where_abc_and_test)
 
 	assert query == "SELECT 'id', 'test', 'abc' FROM 'test_table' WHERE 'abc' = ?0 AND 'test' > ?1 ORDER BY '' DESC LIMIT ?2 OFFSET ?3;"
 }
 
 fn test_orm_select_gen_with_distinct() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:        orm.Table{
-			name: 'test_table'
-		}
-		fields:       get_select_fields()
+		...base_select_config
 		has_distinct: true
 	}, "'", true, '?', 0, orm.QueryData{})
 
@@ -346,10 +239,7 @@ fn test_orm_select_gen_with_distinct() {
 
 fn test_orm_select_gen_with_distinct_and_where() {
 	query := orm.orm_select_gen(orm.SelectConfig{
-		table:        orm.Table{
-			name: 'test_table'
-		}
-		fields:       get_select_fields()
+		...base_select_config
 		has_distinct: true
 		has_where:    true
 	}, "'", true, '?', 0, orm.QueryData{
@@ -696,10 +586,7 @@ fn test_orm_table_gen_h2() {
 
 fn test_orm_select_gen_vsql_offset_and_fetch() {
 	cfg := orm.SelectConfig{
-		table:      orm.Table{
-			name: 'test_table'
-		}
-		fields:     get_select_fields()
+		...base_select_config
 		has_limit:  true
 		has_order:  true
 		order:      'id'
@@ -1063,4 +950,123 @@ fn test_orm_table_gen_string_defaults() {
 		},
 	], sql_type_from_v, false) or { panic(err) }
 	assert query == "CREATE TABLE IF NOT EXISTS 'test_table' ('home_path' TEXT DEFAULT '/dashboard', 'method' TEXT DEFAULT 'POST', 'quoted' TEXT DEFAULT 'o''brien', 'empty' TEXT DEFAULT '', 'created_at' TEXT DEFAULT CURRENT_TIMESTAMP);"
+}
+
+struct Database {
+mut:
+	last_query string
+}
+
+struct User {
+	id   int @[primary; sql: serial]
+	name string
+}
+
+fn (mut db Database) query(sql_stmt string) ! {
+	db.last_query = sql_stmt
+}
+
+// select is used internally by V's ORM for processing `SELECT` queries
+fn (mut db Database) select(config orm.SelectConfig, _data orm.QueryData, where orm.QueryData) ![][]orm.Primitive {
+	// 1. Create query and bind necessary data
+	query := orm.orm_select_gen(config, '', true, ':', 1, where)
+	db.query(query)!
+	return [][]orm.Primitive{}
+}
+
+// insert is used internally by V's ORM for processing `INSERT` queries
+fn (mut db Database) insert(table orm.Table, data orm.QueryData) ! {
+	query, _ := orm.orm_stmt_gen(.sqlite, table, '', .insert, false, '?', 1, data, orm.QueryData{})
+
+	db.query(query)!
+}
+
+// update is used internally by V's ORM for processing `UPDATE` queries
+fn (mut db Database) update(table orm.Table, data orm.QueryData, where orm.QueryData) ! {
+	mut query, _ := orm.orm_stmt_gen(.sqlite, table, '', .update, true, ':', 1, data, where)
+
+	db.query(query)!
+}
+
+// delete is used internally by V's ORM for processing `DELETE ` queries
+fn (mut db Database) delete(table orm.Table, where orm.QueryData) ! {
+	query, _ := orm.orm_stmt_gen(.sqlite, table, '', .delete, true, ':', 1, orm.QueryData{},
+		where)
+
+	db.query(query)!
+}
+
+// last_id is used internally by V's ORM for post-processing `INSERT` queries
+fn (mut db Database) last_id() int {
+	return 0
+}
+
+// DDL (table creation/destroying etc)
+fn sqlite_type_from_v(typ int) !string {
+	return if typ in orm.nums || typ in orm.num64 || typ in [orm.serial, orm.time_, orm.enum_] {
+		'INTEGER'
+	} else if typ in orm.float {
+		'REAL'
+	} else if typ == orm.type_string {
+		'TEXT'
+	} else {
+		error('Unknown type ${typ}')
+	}
+}
+
+// create is used internally by V's ORM for processing table creation queries (DDL)
+fn (mut db Database) create(table orm.Table, fields []orm.TableField) ! {
+	mut query := orm.orm_table_gen(.sqlite, table, '', true, 0, fields, sqlite_type_from_v, false) or {
+		return err
+	}
+	db.query(query)!
+}
+
+// drop is used internally by V's ORM for processing table destroying queries (DDL)
+fn (mut db Database) drop(table orm.Table) ! {
+	query := 'DROP TABLE ${table.name};'
+	$if trace_orm ? {
+		eprintln('> vsql drop: ${query}')
+	}
+	db.query(query)!
+}
+
+// execute is used internally by V's ORM for executing raw SQL queries
+fn (mut db Database) execute(query string) ![]orm.Row {
+	db.query(query)!
+	return []orm.Row{}
+}
+
+fn test_orm_mut_connection() {
+	mut db := Database{}
+
+	sql db {
+		create table User
+	}!
+
+	first_user := User{
+		name: 'first'
+	}
+	second_user := User{
+		name: 'second'
+	}
+
+	sql db {
+		insert first_user into User
+		insert second_user into User
+	}!
+
+	sql db {
+		drop table User
+	}!
+
+	assert db.last_query == 'DROP TABLE user;'
+}
+
+fn test_orm_execute_on_mock() {
+	mut db := Database{}
+
+	result := db.execute('SELECT 1 AS test_val')!
+	assert db.last_query == 'SELECT 1 AS test_val'
+	assert result.len == 0
 }

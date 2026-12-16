@@ -335,7 +335,7 @@ fn main() {
 			child.wait()
 			assert false, 'abort() did not end the TCC-built program'
 		}
-		time.sleep(50 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	child.wait()
 	output := child.stdout_slurp()

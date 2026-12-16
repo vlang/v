@@ -31,6 +31,16 @@ jobs:
           symlink: false
       - name: Install dependencies (some examples show how to use sqlite and the x11 clipboard)
         run: ./v retry -- sudo apt install --quiet -y libx11-dev libpq-dev libssl-dev sqlite3 libsqlite3-dev
+      - name: Install DuckDB for the db.duckdb examples
+        run: |
+          dir="$RUNNER_TEMP/duckdb"
+          mkdir -p "$dir"
+          curl --fail --location --retry 3 -o "$dir/duckdb.tar.gz" \
+            https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-shared-libs-linux-amd64.tar.gz
+          echo "e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e  $dir/duckdb.tar.gz" | sha256sum --check --strict
+          tar -xzf "$dir/duckdb.tar.gz" -C "$dir"
+          echo "LIBDUCKDB_DIR=$dir" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
       - name: Check markdown line length & code examples
         run: ./v check-md -hide-warnings .
         ## NB: -hide-warnings is used here, so that the output is less noisy,
