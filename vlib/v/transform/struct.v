@@ -282,7 +282,8 @@ fn (mut t Transformer) transform_struct_fields(id NodeId, node Node) NodeId {
 	for key, promoted in promoted_fields {
 		path := promoted_paths[key] or { []FieldInfo{} }
 		if path.len == 0 { continue }
-		field_ids << t.make_promoted_struct_field_init(path, promoted)
+		field := t.make_promoted_struct_field_init(path, promoted)
+		field_ids << t.lower_promoted_struct_defaults(field)
 	}
 	output_typ := if node.typ != 0 { node.typ } else { struct_type }
 	new_id := if t.inplace_struct_fields && t.rewrite_children_in_place(id, field_ids) {
@@ -606,6 +607,35 @@ fn (mut t Transformer) make_promoted_struct_field_init(path []FieldInfo, leaf_fi
 	root := path[0]
 	root_value := t.promoted_struct_init_field_value(root, cur_init, cur_init_materialized)
 	return t.add_unary(root_value, Node{ kind: .field_init, value: root.name, typ: root.typ })
+}
+
+// lower_promoted_struct_defaults completes synthetic initializers after their
+// promoted fields and explicit aggregate defaults have been merged.
+fn (mut t Transformer) lower_promoted_struct_defaults(id NodeId) NodeId {
+	node := t.node_value(id)
+	if (is_field_init(node) || (node.kind == .prefix && node.op == .amp))
+		&& node.children_count == 1 {
+		child := t.first_child(node)
+		lowered := t.lower_promoted_struct_defaults(child)
+		return if lowered == child { id } else { t.copy_node_with_children(node, [lowered]) }
+	}
+	if node.kind != .struct_init { return id }
+	info := t.lookup_struct_info(node.source_value_id()) or { return id }
+	mut fields := []NodeId{cap: node.children_count}
+	mut changed := false
+	for i in 0 .. node.children_count {
+		field_id := t.child(node, i)
+		field := t.node_value(field_id)
+		lowered := if is_field_init(field) && info.fields.any(it.is_embedded && it.name == field.value) {
+			t.lower_promoted_struct_defaults(field_id)
+		} else {
+			field_id
+		}
+		fields << lowered
+		changed = changed || lowered != field_id
+	}
+	init := if changed { t.copy_node_with_children(node, fields) } else { id }
+	return t.add_missing_struct_defaults(init, t.node_value(init))
 }
 
 // transform_struct_children is a fallback for struct inits where the struct type is unknown.
