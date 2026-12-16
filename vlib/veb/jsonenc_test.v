@@ -176,8 +176,8 @@ fn test_json_buf_matches_error_with_envelope() {
 //
 // The point of these tests is that a route can be rendered without a listener.
 // veb's own suite has done this by hand since long before this helper existed
-// (route_arguments_test.v, cors_before_request_test.v,
-// middleware_response_lifetime_test.v all build a `RequestParams` and call the
+// (route_arguments_and_cors_test.v and
+// middleware_response_lifetime_test.v both build a `RequestParams` and call the
 // dispatcher directly); these tests pin the single public way to do it, so an app
 // does not have to know veb's internals to test a route or export a site.
 //

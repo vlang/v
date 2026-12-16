@@ -289,7 +289,7 @@ vlib/net/http/http_httpbin_test.v
 vlib/net/http/http_proxy_test.v
 vlib/net/http/http_test.v
 vlib/net/http/mime/mime_test.v
-vlib/net/http/request_headers_test.v
+vlib/net/http/request_headers_and_cookies_test.v
 vlib/net/http/request_receive_test.v
 vlib/net/http/request_test.v
 vlib/net/http/response_test.v
@@ -2133,10 +2133,9 @@ vlib/x/crypto/slhdsa/usage_test.v
 vlib/x/crypto/sm4/sm4_test.v
 vlib/x/dataframe/dataframe_test.v
 vlib/x/encoding/asn1/core_and_parser_test.v
-vlib/x/encoding/asn1/field_options_and_wrapper_types_test.v
+vlib/x/encoding/asn1/field_options_and_types_test.v
 vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/sequences_sets_and_keys_test.v
-vlib/x/encoding/asn1/strings_and_time_test.v
 vlib/x/executor/admission_test.v
 vlib/x/executor/lifecycle_test.v
 vlib/x/executor/stress_test.v
@@ -2180,9 +2179,9 @@ vlib/v/tests/generics/generics_struct_field_with_default_fn_type_test.v
 vlib/v/tests/generics/generics_test.v
 vlib/v/tests/generics/structured_generic_receiver_declaration_test.v
 vlib/net/jsonrpc/jsonrpc_test.v
-vlib/veb/cors_before_request_test.v
 vlib/veb/csrf/csrf_test.v
 vlib/veb/request_id/request_id_test.v
+vlib/veb/route_arguments_and_cors_test.v
 vlib/veb/tests/cors_2_test.v
 vlib/veb/tests/cors_regression_test.v
 vlib/veb/tests/cors_test.v
