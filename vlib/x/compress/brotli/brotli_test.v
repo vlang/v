@@ -221,10 +221,10 @@ fn test_trivial_roundtrip_stress_sizes() {
 
 fn test_compress_options() {
 	data := repeated_input('option-aware Brotli payload ', 32)
-	commented := compress(data, comment: 'test comment'.bytes(), large_window: 25)!
-	assert decompress(commented, comment: 'test comment'.bytes())! == data
+	commented := compress(data, comment: fixture_bytes('test comment'), large_window: 25)!
+	assert decompress(commented, comment: fixture_bytes('test comment'))! == data
 	assert decompress(compress(data, large_window: 25)!)! == data
-	dictionary := 'custom dictionary payload'.bytes()
+	dictionary := fixture_bytes('custom dictionary payload')
 	dictionary_compressed := compress(dictionary, dictionary: dictionary)!
 	assert dictionary_compressed.len < dictionary.len
 	assert decompress(dictionary_compressed, dictionary: dictionary)! == dictionary
@@ -842,7 +842,7 @@ fn test_decompress_rejects_truncated_meta_block_length() {
 }
 
 fn test_decompress_rejects_invalid_stream() {
-	if _ := decompress('not brotli'.bytes()) {
+	if _ := decompress(fixture_bytes('not brotli')) {
 		assert false
 	}
 }
@@ -1148,7 +1148,7 @@ fn test_metadata_block_zero_skip_is_skipped() {
 }
 
 fn test_zero_skip_then_data_roundtrip() {
-	data := 'zero skip'.bytes()
+	data := fixture_bytes('zero skip')
 	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 0, false)
 	write_uncompressed_meta_block(mut w, data, true)
@@ -1168,7 +1168,7 @@ fn test_metadata_block_large_skip_is_skipped() {
 }
 
 fn test_metadata_block_then_data_roundtrip() {
-	data := 'after meta'.bytes()
+	data := fixture_bytes('after meta')
 	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 1, false)
 	w.write_bytes(metadata_byte)
@@ -1253,13 +1253,13 @@ fn test_last_uncompressed_meta_block_rejects_truncated_payload() {
 
 fn test_multi_block_uncompressed_roundtrip() {
 	blocks := [
-		'hello '.bytes(),
-		'world'.bytes(),
+		fixture_bytes('hello '),
+		fixture_bytes('world'),
 	]!
 	mut w := new_small_stream_writer()
 	write_uncompressed_meta_block(mut w, blocks[0], false)
 	write_uncompressed_meta_block(mut w, blocks[1], true)
-	assert decompress(w.finish())! == 'hello world'.bytes()
+	assert decompress(w.finish())! == fixture_bytes('hello world')
 }
 
 const meta_block_length_cases = [
@@ -1387,7 +1387,7 @@ fn test_decode_uncompressed_with_zero_alignment_padding() {
 }
 
 fn test_decode_metadata_with_canonical_length() {
-	assert decompress(hex.decode('2c004203')!, comment: 'B'.bytes())! == []u8{}
+	assert decompress(hex.decode('2c004203')!, comment: fixture_bytes('B'))! == []u8{}
 }
 
 fn test_decompress_rejects_missing_stream() {
