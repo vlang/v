@@ -28,6 +28,14 @@ the exact dependency `net.quic` needs is already proven to build and pass on
 Linux, macOS, and Windows. **Decision: P-256 ECDH is a hard dependency of
 `net.quic`.** No opt-out build flag, no reduced-interop fallback mode.
 
+## Stream writes
+
+`write_stream` queues data. Each poll sends chunks as flow control and congestion control
+allow. STREAM frames fit in 1,200-byte datagrams even after a connection ID change.
+FIN accompanies the last chunk. A peer's STOP_SENDING discards the unsent suffix.
+The connection permits up to twice its advertised active connection ID limit in unacknowledged
+retirements. Exceeding that bound raises `CONNECTION_ID_LIMIT_ERROR`.
+
 ## HTTP/3 response events
 
 A DATA frame can produce several `response_data` events as its bytes arrive. Empty DATA

@@ -1,7 +1,7 @@
 module brotli
 
 import arrays
-import hash.huffman
+import compress.huffman
 import strings
 
 const repeated_byte_fixture = []u8{len: 8, init: u8(0x5a)}

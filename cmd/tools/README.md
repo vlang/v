@@ -13,8 +13,10 @@ Release archives can include a prebuilt formatter. `v fmt` uses it when the mani
 the installed V and native sources and no custom tool build flags are needed. A missing or
 incomplete manifest disables bundled reuse. The formatter looks for implied imports in the
 installed `vlib` after relocation. Set `VTOOLS_NO_CACHE=1` to bypass both
-the bundled formatter and the tool cache. Cached tools and `v ls --source` try a production
-build first and retry a plain build if production compilation fails.
+the bundled formatter and the tool cache. Most cached tools and `v ls --source` try a production
+build first and retry a plain build if production compilation fails. The `v self` helper skips
+this extra attempt because replacing the compiler invalidates its cache key. An explicit
+`v -prod self` still builds a production compiler.
 
 `v doctor` refreshes its comparison with `V_REPO/master` using a bounded Git fetch.
 Use `v doctor -skip-github` to skip that fetch.
@@ -22,6 +24,9 @@ Use `v doctor -skip-github` to skip that fetch.
 Shell completion suggests commands after `v`, global flags, or `help`, for example
 `v -prod ru<Tab>` and `v help ru<Tab>`. It suggests paths after a command such as `v run`.
 For example, `v run e<Tab>` completes an `examples/` directory when it exists.
+
+`v doc` includes V functions and methods declared without a body.
+For example, run `v doc builtin array.filter` to see the signature of `array.filter`.
 
 The doc-comment punctuation checker accepts sentences wrapped across comment lines.
 The summary must contain a period before any example or code block.

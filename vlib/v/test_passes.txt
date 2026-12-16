@@ -76,7 +76,7 @@ vlib/builtin/gated_array_string_test.v
 vlib/builtin/input_rune_iterator_test.v
 vlib/builtin/int_test.v
 vlib/builtin/isnil_test.v
-vlib/builtin/lambda_expr_array_test.v
+vlib/builtin/gc_windows_header_macros_and_lambda_array_test.v
 vlib/builtin/linux_bare/old/syscallwrapper_test.v
 vlib/builtin/map_delete_reclaim_test.v
 vlib/builtin/map_of_floats_test.v
@@ -106,7 +106,7 @@ vlib/compress/snappy/snappy_framing_test.v
 vlib/compress/snappy/snappy_samples_test.v
 vlib/compress/szip/szip_test.v
 vlib/compress/zlib/zlib_test.v
-vlib/compress/zstd/read_zstd_files_test.v
+vlib/compress/zstd/zstd_files_and_tcc_compile_test.v
 vlib/compress/zstd/zstd_test.v
 vlib/context/cancel_test.v
 vlib/context/cause_test.v
@@ -124,7 +124,6 @@ vlib/crypto/blake2b/blake2b_test.v
 vlib/crypto/blake2s/blake2s_block_test.v
 vlib/crypto/blake2s/blake2s_test.v
 vlib/crypto/blake3/blake3_block_test.v
-vlib/crypto/blake3/blake3_chunk_test.v
 vlib/crypto/blake3/blake3_test.v
 vlib/crypto/blowfish/blowfish_test.v
 vlib/crypto/cipher/aes_modes_test.v
@@ -207,9 +206,7 @@ vlib/encoding/base58/base58_test.v
 vlib/encoding/base58/base58_usage_test.v
 vlib/encoding/base64/base64_memory_test.v
 vlib/encoding/base64/base64_test.v
-vlib/encoding/binary/big_endian_fixed_test.v
 vlib/encoding/binary/big_endian_test.v
-vlib/encoding/binary/little_endian_fixed_test.v
 vlib/encoding/binary/little_endian_test.v
 vlib/encoding/binary/serialize_test.v
 vlib/encoding/binary/stream_test.v
@@ -239,7 +236,6 @@ vlib/encoding/utf8/validate/encoding_utf8_test.v
 vlib/encoding/vorbis/vorbis_test.v
 vlib/encoding/xml/encoding_test.v
 vlib/encoding/xml/entity_test.v
-vlib/encoding/xml/newline_test.v
 vlib/encoding/xml/parser_test.v
 vlib/encoding/xml/query_test.v
 vlib/encoding/xml/test/gtk/gtk_test.v
@@ -286,7 +282,7 @@ vlib/hash/adler32/adler32_test.v
 vlib/hash/crc32/crc32_test.v
 vlib/hash/crc64/crc64_test.v
 vlib/hash/fnv1a/fnv1a_test.v
-vlib/hash/huffman/huffman_test.v
+vlib/compress/huffman/huffman_test.v
 vlib/io/buffered_writer_test.v
 vlib/io/custom_string_reading_test.v
 vlib/io/fs/fs_test.v
@@ -1150,7 +1146,6 @@ vlib/v/tests/defer/defer_return_test.v
 vlib/v/tests/defer/defer_static_test.v
 vlib/v/tests/defer/defer_test.v
 vlib/v/tests/defer/defer_use_returned_value_test.v
-vlib/v/tests/defer/defer_with_fn_var_test.v
 vlib/v/tests/defer/scoped_defer_test.v
 vlib/v/tests/division_by_zero_runtime_test.v
 vlib/v/tests/empty_array_push_test.v
@@ -1176,7 +1171,7 @@ vlib/v/tests/enums/fullname_enumval_as_arg_test.v
 vlib/v/tests/enums/map_with_enum_keys_test.v
 vlib/v/tests/error_sentinel_test.v
 vlib/v/tests/error_void_test.v
-vlib/v/tests/failing_tests_test.v
+vlib/v/tests/android_eval_failing_tests_and_meta_review_test.v
 vlib/v/tests/filtering_tests/filtering_android_outside_termux_test.v
 vlib/v/tests/filtering_tests/filtering_macos_test.v
 vlib/v/tests/filtering_tests/filtering_nix_test.v
@@ -1701,7 +1696,6 @@ vlib/v/tests/interface_from_another_module/ifam_test.v
 vlib/v/tests/methods_struct_another_module/methods_struct_test.v
 vlib/v/tests/private_mutability/private_mutability_test.v
 vlib/v/tests/same_module_type_name_fn_test.v
-vlib/v/tests/sub/global_fixed_array_test.v
 vlib/v/tests/sub/sub_test.v
 vlib/v/tests/submodules/submodules_test.v
 vlib/v/tests/multi_line_with_options_test.v
@@ -2032,7 +2026,6 @@ vlib/v/tests/structs/struct_eq_op_test.v
 vlib/v/tests/structs/struct_equality_test.v
 vlib/v/tests/structs/struct_field_array_index_test.v
 vlib/v/tests/structs/struct_field_default_fn_type_value_init_test.v
-vlib/v/tests/structs/struct_field_default_global_test.v
 vlib/v/tests/structs/struct_field_default_union_of_structs_marked_with_noinit_test.v
 vlib/v/tests/structs/struct_field_default_value_interface_cast_test.v
 vlib/v/tests/structs/struct_field_default_value_optional_test.v
@@ -2091,7 +2084,6 @@ vlib/v/tests/structs/struct_transmute_test.v
 vlib/v/tests/structs/struct_with_alias_embed_test.v
 vlib/v/tests/structs/struct_with_reference_alias_field_test.v
 vlib/v/tests/structs/structs_with_voidptr_fields_can_be_printed_test.v
-vlib/v/tests/structs/working_with_an_empty_struct_test.v
 vlib/v/tests/sumtype_alias_init_by_variant_test.v
 vlib/v/tests/sumtype_array_push_array_variant_test.v
 vlib/v/tests/sumtype_common_fields_duplicate_embed_test.v
@@ -2183,7 +2175,7 @@ vlib/v/ssa/builder_test.v
 vlib/v/compiler_tests/c_anonymous_param_codegen_test.v
 vlib/v/compiler_tests/c_callback_const_qualifier_codegen_test.v
 vlib/v/compiler_tests/c_directive_order_codegen_test.v
-vlib/v/compiler_tests/c_flag_target_filter_and_backend_skips_test.v
+vlib/v/compiler_tests/aggregate_database_and_c_flag_codegen_test.v
 vlib/v/compiler_tests/c_global_c_type_storage_codegen_test.v
 vlib/v/compiler_tests/c_global_static_codegen_test.v
 vlib/v/compiler_tests/c_identifier_hygiene_codegen_test.v
@@ -2230,7 +2222,7 @@ vlib/v/compiler_tests/qualified_positional_struct_init_test.v
 vlib/v/compiler_tests/review_checker_regressions_test.v
 vlib/v/compiler_tests/review_transform_regressions_test.v
 vlib/v/compiler_tests/selective_imports_and_anonymous_structs_test.v
-vlib/v/compiler_tests/selfhost_backend_prune_test.v
+vlib/v/compiler_tests/selfhost_backend_prune_and_tcc_cold_cache_test.v
 vlib/v/compiler_tests/sha3_issue_compile_test.v
 vlib/v/compiler_tests/sizeof_global_selector_codegen_test.v
 vlib/v/compiler_tests/spawn_args_test.v
@@ -2288,7 +2280,6 @@ vlib/x/async/timeout_test.v
 vlib/x/benchmark/benchmark_test.v
 vlib/x/crypto/ascon/aead128_test.v
 vlib/x/crypto/ascon/ascon_test.v
-vlib/x/crypto/ascon/cxof_test.v
 vlib/x/crypto/ascon/hash_test.v
 vlib/x/crypto/ascon/xof_test.v
 vlib/x/crypto/chacha20/chacha_64bitctr_test.v
@@ -2310,21 +2301,18 @@ vlib/x/crypto/slhdsa/slhdsa_sigver_test.v
 vlib/x/crypto/slhdsa/usage_test.v
 vlib/x/crypto/sm4/sm4_test.v
 vlib/x/dataframe/dataframe_test.v
-vlib/x/encoding/asn1/bitstring_test.v
+vlib/x/encoding/asn1/bit_and_octet_string_test.v
 vlib/x/encoding/asn1/boolean_test.v
 vlib/x/encoding/asn1/core_test.v
-vlib/x/encoding/asn1/element_decode_test.v
-vlib/x/encoding/asn1/element_encode_test.v
+vlib/x/encoding/asn1/element_codec_test.v
 vlib/x/encoding/asn1/element_test.v
 vlib/x/encoding/asn1/extra1_test.v
 vlib/x/encoding/asn1/field_options_test.v
-vlib/x/encoding/asn1/ia5string_test.v
+vlib/x/encoding/asn1/ia5_and_visible_string_test.v
 vlib/x/encoding/asn1/integer_test.v
 vlib/x/encoding/asn1/length_test.v
-vlib/x/encoding/asn1/numericstring_test.v
-vlib/x/encoding/asn1/octetstring_test.v
+vlib/x/encoding/asn1/numeric_and_printable_string_test.v
 vlib/x/encoding/asn1/oid_test.v
-vlib/x/encoding/asn1/printablestring_test.v
 vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/sequence_test.v
 vlib/x/encoding/asn1/set_test.v
@@ -2332,7 +2320,6 @@ vlib/x/encoding/asn1/tagged_test.v
 vlib/x/encoding/asn1/time_test.v
 vlib/x/encoding/asn1/utf8string_test.v
 vlib/x/encoding/asn1/util_test.v
-vlib/x/encoding/asn1/visiblestring_test.v
 vlib/x/executor/admission_test.v
 vlib/x/executor/config_test.v
 vlib/x/executor/errors_test.v

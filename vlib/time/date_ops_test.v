@@ -126,3 +126,216 @@ fn test_add_date_ambiguous_and_missing_wall_times() {
 	next_day := standard.add_date(0, 0, 1)
 	assert next_day.add_date(0, 0, -1).unix() == standard.unix()
 }
+
+fn assert_new_checked_fails(t Time, expected string) {
+	new_checked(t) or {
+		assert err.msg() == expected, 'got `${err.msg()}`, want `${expected}`'
+		return
+	}
+	assert false, 'expected `${t.str()}` to be rejected'
+}
+
+fn test_time_new_fills_in_a_default_month_and_day() {
+	t := Time.new(Time{ year: 2024 })
+	assert t.year == 2024
+	assert t.month == 1
+	assert t.day == 1
+	assert t.hour == 0
+	assert t.minute == 0
+	assert t.second == 0
+	assert t.nanosecond == 0
+	assert t.is_local == false
+}
+
+fn test_time_new_equals_the_free_function() {
+	with_all_fields := Time{
+		year:       2024
+		month:      3
+		day:        10
+		hour:       5
+		minute:     6
+		second:     7
+		nanosecond: 891011
+	}
+	assert new(with_all_fields).str() == Time.new(with_all_fields).str()
+	assert new(with_all_fields).unix() == Time.new(with_all_fields).unix()
+}
+
+fn test_time_new_computes_unix_from_the_calendar_fields() {
+	assert Time.new(Time{ year: 1970, month: 1, day: 1 }).unix() == 0
+	assert Time.new(Time{ year: 1970, month: 1, day: 2 }).unix() == 86400
+	assert Time.new(Time{ year: 1969, month: 1, day: 1 }).unix() == -31536000
+	assert Time.new(Time{ year: 2000, month: 1, day: 1 }).unix() == 946684800
+	assert Time.new(Time{ year: 2000, month: 2, day: 29 }).unix() == 951782400
+	assert Time.new(Time{ year: 2100, month: 3, day: 1 }).unix() == 4107542400
+	assert Time.new(Time{ year: 2024, month: 3, day: 10, hour: 5, minute: 6, second: 7 }).unix() == 1710047167
+	assert Time.new(Time{ year: 2024, month: 3, day: 10, hour: 5, minute: 6, second: 7 }).str() == '2024-03-10 05:06:07'
+}
+
+// 2000 is a leap year and 2100 is not, so the two spans below are the two
+// ends of the rule: January to March is 60 days long in a leap year, 59
+// otherwise.
+fn test_time_new_handles_the_leap_year_edge_dates() {
+	leap := Time.new(Time{ year: 2000, month: 2, day: 29 })
+	assert leap.year == 2000
+	assert leap.month == 2
+	assert leap.day == 29
+	assert Time.new(Time{ year: 2000, month: 3, day: 1 }).unix() -
+		Time.new(Time{ year: 2000, month: 1, day: 1 }).unix() == 60 * 86400
+	assert Time.new(Time{ year: 2100, month: 3, day: 1 }).unix() -
+		Time.new(Time{ year: 2100, month: 1, day: 1 }).unix() == 59 * 86400
+}
+
+fn test_time_new_accepts_the_extreme_years() {
+	assert Time.new(Time{ year: 9999, month: 12, day: 31, hour: 23, minute: 59, second: 59 }).unix() == 253402300799
+	assert Time.new(Time{ year: -9999, month: 1, day: 1 }).unix() == -377705116800
+	assert Time.new(Time{ year: 1, month: 1, day: 1 }).unix() == -62135596800
+	assert Time.new(Time{}).unix() == -62167219200
+}
+
+// When `unix` is already set, `Time.new` keeps it rather than recomputing it
+// from the calendar fields, which are left untouched even if the two disagree.
+fn test_time_new_preserves_an_already_set_unix_value() {
+	t := Time{ year: 2024, month: 3, day: 10, unix: 12345 }
+	assert Time.new(t).unix() == 12345
+	assert Time.new(t).str() == '2024-03-10 00:00:00'
+}
+
+// Round-tripping a `Time` through `new` must not move the calendar fields, and
+// the unix value must match the one computed from those fields.
+fn test_time_new_round_trips_through_unix_dates() {
+	for unix_ts in [i64(0), 1, 86400, 1078058096, 1564366499, 1781531121, 4107542400]! {
+		built := unix_nanosecond(unix_ts, 0)
+		round_tripped := Time.new(built)
+		assert round_tripped.str() == built.str(), '${built.str()} -> ${round_tripped.str()}'
+		assert round_tripped.unix() == unix_ts, '${unix_ts} -> ${round_tripped.unix()}'
+	}
+}
+
+// `Time.new` panics on these; `new_checked` reports the same message as an
+// error, so it is the cheaper way to pin the validation down.
+fn test_new_checked_reports_the_same_validation_as_new() {
+	assert_new_checked_fails(Time{ year: 10000 }, 'invalid time: year must be between -9999 and 9999')
+	assert_new_checked_fails(Time{ year: -10000 }, 'invalid time: year must be between -9999 and 9999')
+	assert_new_checked_fails(Time{ year: 2024, month: 13 }, 'invalid time: month must be between 1 and 12')
+	assert_new_checked_fails(Time{ year: 2024, month: 2, day: 30 },
+		'invalid time: day must be between 1 and 29 for year 2024, month 2')
+	assert_new_checked_fails(Time{ year: 2024, minute: 60 }, 'invalid time: minute must be between 0 and 59')
+	assert_new_checked_fails(Time{ year: 2024, second: 60 }, 'invalid time: second must be between 0 and 59')
+	assert_new_checked_fails(Time{ year: 2024, second: -1 }, 'invalid time: second must be between 0 and 59')
+	assert_new_checked_fails(Time{ year: 2024, nanosecond: 1_000_000_000 },
+		'invalid time: nanosecond must be between 0 and 999999999')
+	assert_new_checked_fails(Time{ year: 2024, nanosecond: -1 },
+		'invalid time: nanosecond must be between 0 and 999999999')
+}
+
+fn test_new_checked_agrees_with_new_for_valid_times() {
+	for fields in [Time{ year: 2024 }, Time{ year: 2000, month: 2, day: 29 },
+		Time{ year: 1, month: 1, day: 1 },
+		Time{ year: 9999, month: 12, day: 31, hour: 23, minute: 59, second: 59 }]! {
+		assert new_checked(fields) or { Time{} }.str() == Time.new(fields).str()
+	}
+}
+
+fn test_until_future() {
+	target := now().add(hour + 123 * nanosecond)
+	before := now()
+	duration := until(target)
+	after := now()
+	assert duration <= target - before
+	assert duration >= target - after
+}
+
+fn test_until_past() {
+	target := now().add(-hour - 123 * nanosecond)
+	before := now()
+	duration := until(target)
+	after := now()
+	assert duration <= target - before
+	assert duration >= target - after
+	assert duration < 0
+}
+
+fn test_until_utc() {
+	target := utc().add(hour)
+	before := now()
+	duration := until(target)
+	after := now()
+	assert duration <= target - before
+	assert duration >= target - after
+}
+
+fn test_until_current_time() {
+	target := now()
+	duration := until(target)
+	after := now()
+	assert duration <= 0
+	assert duration >= target - after
+}
+
+fn test_unix_microsecond_at_the_epoch() {
+	epoch := unix_microsecond(0, 0)
+	assert epoch.str() == '1970-01-01 00:00:00'
+	assert epoch.unix() == 0
+	assert epoch.nanosecond == 0
+	assert unix_microsecond(0, 1).nanosecond == 1000
+	assert unix_microsecond(0, 1).unix() == 0
+}
+
+fn test_unix_microsecond_scales_microseconds_into_nanoseconds() {
+	assert unix_microsecond(0, 123456).nanosecond == 123456000
+	assert unix_microsecond(0, 999999).nanosecond == 999999000
+	assert unix_microsecond(1078058096, 0).nanosecond == 0
+	assert unix_microsecond(1078058096, 1).nanosecond == 1000
+	assert unix_microsecond(1078058096, 500000).nanosecond == 500000000
+	assert unix_microsecond(4107542400, 500000).nanosecond == 500000000
+}
+
+fn test_unix_microsecond_keeps_the_epoch_component() {
+	assert unix_microsecond(1078058096, 999999).unix() == 1078058096
+	assert unix_microsecond(1564366499, 123456).unix() == 1564366499
+	assert unix_microsecond(4107542400, 0).unix() == 4107542400
+	assert unix_microsecond(1781531121, 42).unix() == 1781531121
+}
+
+fn test_unix_microsecond_renders_the_wall_clock() {
+	assert unix_microsecond(1078058096, 999999).str() == '2004-02-29 12:34:56'
+	assert unix_microsecond(1564366499, 123456).str() == '2019-07-29 02:14:59'
+	assert unix_microsecond(4107542400, 500000).str() == '2100-03-01 00:00:00'
+	assert unix_microsecond(0, 999999).str() == '1970-01-01 00:00:00'
+	assert unix_microsecond(1, 0).str() == '1970-01-01 00:00:01'
+}
+
+fn test_unix_microsecond_goes_negative_before_the_epoch() {
+	before_epoch := unix_microsecond(-1, 999999)
+	assert before_epoch.str() == '1969-12-31 23:59:59'
+	assert before_epoch.unix() == -1
+	assert before_epoch.nanosecond == 999999000
+	two_before := unix_microsecond(-2, 1)
+	assert two_before.str() == '1969-12-31 23:59:58'
+	assert two_before.unix() == -2
+	assert two_before.nanosecond == 1000
+}
+
+// `unix_microsecond` splits the epoch and the fraction apart, while
+// `unix_micro` takes a single packed microsecond count. They must agree.
+fn test_unix_microsecond_agrees_with_unix_micro() {
+	for unix_ts in [i64(0), 1, 999999, 1078058096, 1564366499, 1781531121, 4107542400]! {
+		for us in [0, 1, 123456, 500000, 999999] {
+			split := unix_microsecond(unix_ts, us)
+			packed := unix_micro(unix_ts * 1000000 + i64(us))
+			assert split.str() == packed.str(), '${unix_ts}.${us}: ${split.str()} != ${packed.str()}'
+			assert split.nanosecond == packed.nanosecond, '${unix_ts}.${us}: ${split.nanosecond} != ${packed.nanosecond}'
+			assert split.unix() == packed.unix(), '${unix_ts}.${us}: ${split.unix()} != ${packed.unix()}'
+		}
+	}
+}
+
+// A sub-second component must never leak into the epoch, so every microsecond
+// value has to land inside the same whole second.
+fn test_unix_microsecond_never_crosses_a_second_boundary() {
+	for us in [0, 1, 2, 500000, 999998, 999999] {
+		assert unix_microsecond(1078058096, us).unix() == 1078058096
+	}
+	assert unix_microsecond(1078058096 + 1, 0).unix() == 1078058097
+}

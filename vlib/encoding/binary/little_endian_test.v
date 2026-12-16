@@ -228,3 +228,95 @@ fn test_little_endian_get_u64() {
 	assert little_endian_get_u64(u64(0x8f8e9f7f219ea2f8)) == expected_little_endian_bytes('\xf8\xa2\x9e\x21\x7f\x9f\x8e\x8f')
 	assert little_endian_get_u64(u64(0xf8a29e217f9f8e8f)) != expected_little_endian_bytes('\xf8\xa2\x9e\x21\x7f\x9f\x8e\x8f')
 }
+
+fn test_float32_endian_bit_patterns() {
+	for pattern in [u32(0), 0x80000000, 1, 0x80000001, 0x007fffff, 0x00800000, 0x01090405, 0x3f800000,
+		0xbf800000, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc01234]! {
+		mut little := []u8{len: 6, init: 0x5a}
+		mut big := little.clone()
+		value := bits.f32_from_bits(pattern)
+		little_endian_put_f32_at(mut little, value, 1)
+		big_endian_put_f32_at(mut big, value, 1)
+		assert little[0] == 0x5a && little[5] == 0x5a
+		assert big[0] == 0x5a && big[5] == 0x5a
+		for i in 0 .. 4 {
+			assert little[i + 1] == u8(pattern >> (8 * i))
+			assert big[i + 1] == u8(pattern >> (8 * (3 - i)))
+		}
+		assert bits.f32_bits(little_endian_f32_at(little, 1)) == pattern
+		assert bits.f32_bits(big_endian_f32_at(big, 1)) == pattern
+	}
+}
+
+fn test_float64_endian_bit_patterns() {
+	for pattern in [u64(0), 0x8000000000000000, 1, 0x8000000000000001, 0x000fffffffffffff,
+		0x0010000000000000, 0x3ff0000000000000, 0xbff0000000000000, 0x7fefffffffffffff,
+		0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000001234]! {
+		mut little := []u8{len: 10, init: 0x5a}
+		mut big := little.clone()
+		value := bits.f64_from_bits(pattern)
+		little_endian_put_f64_at(mut little, value, 1)
+		big_endian_put_f64_at(mut big, value, 1)
+		assert little[0] == 0x5a && little[9] == 0x5a
+		assert big[0] == 0x5a && big[9] == 0x5a
+		for i in 0 .. 8 {
+			assert little[i + 1] == u8(pattern >> (8 * i))
+			assert big[i + 1] == u8(pattern >> (8 * (7 - i)))
+		}
+		assert bits.f64_bits(little_endian_f64_at(little, 1)) == pattern
+		assert bits.f64_bits(big_endian_f64_at(big, 1)) == pattern
+	}
+}
+
+// Little Endian Tests
+
+fn test_little_endian_u16_fixed() {
+	assert little_endian_u16_fixed([u8(0), 0]!) == u16(0)
+	assert little_endian_u16_fixed([u8(5), 4]!) == u16(0x0405)
+	assert little_endian_u16_fixed([u8(0x35), 0x57]!) == u16(0x5735)
+	assert little_endian_u16_fixed([u8(0x35), 0x57]!) != u16(0x3557)
+}
+
+fn test_little_endian_put_u16_fixed() {
+	mut buf := [2]u8{}
+	little_endian_put_u16_fixed(mut buf, 0x8725)
+	assert buf == [u8(0x25), 0x87]!
+	little_endian_put_u16_fixed(mut buf, 0)
+	assert buf == [u8(0), 0]!
+	little_endian_put_u16_fixed(mut buf, 0xfdff)
+	assert buf == [u8(0xff), 0xfd]!
+}
+
+fn test_little_endian_u32_fixed() {
+	assert little_endian_u32_fixed([u8(0), 0, 0, 0]!) == u32(0)
+	assert little_endian_u32_fixed([u8(5), 4, 9, 1]!) == u32(0x01090405)
+	assert little_endian_u32_fixed([u8(0xf8), 0xa2, 0x9e, 0x21]!) == u32(0x219ea2f8)
+	assert little_endian_u32_fixed([u8(0xf8), 0xa2, 0x9e, 0x21]!) != u32(0xf8a29e21)
+}
+
+fn test_little_endian_put_u32_fixed() {
+	mut buf := [4]u8{}
+	little_endian_put_u32_fixed(mut buf, 0x872fea95)
+	assert buf == [u8(0x95), 0xea, 0x2f, 0x87]!
+	little_endian_put_u32_fixed(mut buf, 0)
+	assert buf == [u8(0), 0, 0, 0]!
+	little_endian_put_u32_fixed(mut buf, 0xfdf2e68f)
+	assert buf == [u8(0x8f), 0xe6, 0xf2, 0xfd]!
+}
+
+fn test_little_endian_u64_fixed() {
+	assert little_endian_u64_fixed([u8(0), 0, 0, 0, 0, 0, 0, 0]!) == u64(0)
+	assert little_endian_u64_fixed([u8(5), 4, 9, 1, 7, 3, 6, 8]!) == u64(0x0806030701090405)
+	assert little_endian_u64_fixed([u8(0xf8), 0xa2, 0x9e, 0x21, 0x7f, 0x9f, 0x8e, 0x8f]!) == u64(0x8f8e9f7f219ea2f8)
+	assert little_endian_u64_fixed([u8(0xf8), 0xa2, 0x9e, 0x21, 0x7f, 0x9f, 0x8e, 0x8f]!) != u64(0xf8a29e217f9f8e8f)
+}
+
+fn test_little_endian_put_u64_fixed() {
+	mut buf := [8]u8{}
+	little_endian_put_u64_fixed(mut buf, 0x872fea95fdf2e68f)
+	assert buf == [u8(0x8f), 0xe6, 0xf2, 0xfd, 0x95, 0xea, 0x2f, 0x87]!
+	little_endian_put_u64_fixed(mut buf, 0)
+	assert buf == [u8(0), 0, 0, 0, 0, 0, 0, 0]!
+	little_endian_put_u64_fixed(mut buf, 0xfdf2e68f8e9f7f21)
+	assert buf == [u8(0x21), 0x7f, 0x9f, 0x8e, 0x8f, 0xe6, 0xf2, 0xfd]!
+}
