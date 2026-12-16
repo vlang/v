@@ -56,13 +56,23 @@ fn (m &LWWMap[K, V]) should_replace(key K, timestamp i64, writer string) bool {
 	return writer > entry.writer
 }
 
-// set writes value for key using the current UTC time as its timestamp.
-// The timestamp is kept strictly monotonic for local writes to the same key.
-pub fn (mut m LWWMap[K, V]) set(key K, value V) {
-	mut timestamp := time.utc().unix_nano()
-	if key in m.entries && timestamp <= m.entries[key].timestamp {
-		timestamp = m.entries[key].timestamp + 1
+fn (m &LWWMap[K, V]) next_timestamp(key K) i64 {
+	now := time.utc().unix_nano()
+	if entry := m.entries[key] {
+		if entry.timestamp == max_i64 {
+			panic('crdt: LWWMap timestamp exhausted')
+		}
+		if entry.timestamp >= now {
+			return entry.timestamp + 1
+		}
 	}
+	return now
+}
+
+// set writes value for key using the current UTC time as its timestamp.
+// Local timestamps increase strictly per key. set panics if that key has reached max_i64.
+pub fn (mut m LWWMap[K, V]) set(key K, value V) {
+	timestamp := m.next_timestamp(key)
 	m.set_with_timestamp(key, value, timestamp)
 }
 
@@ -84,12 +94,9 @@ pub fn (mut m LWWMap[K, V]) set_with_timestamp(key K, value V, timestamp i64) {
 // remove deletes key using the current UTC time as its timestamp.
 // A tombstone is recorded even when key is currently absent, so an older
 // concurrent value elsewhere cannot reappear. The timestamp is kept strictly
-// monotonic for local writes to the same key.
+// monotonic for local writes to the same key. remove panics if that key has reached max_i64.
 pub fn (mut m LWWMap[K, V]) remove(key K) {
-	mut timestamp := time.utc().unix_nano()
-	if key in m.entries && timestamp <= m.entries[key].timestamp {
-		timestamp = m.entries[key].timestamp + 1
-	}
+	timestamp := m.next_timestamp(key)
 	m.remove_with_timestamp(key, timestamp)
 }
 

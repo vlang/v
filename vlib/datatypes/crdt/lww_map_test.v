@@ -376,3 +376,30 @@ fn test_lwwmap_randomized_convergence() {
 		}
 	}
 }
+
+fn test_lwwmap_remove_at_max_timestamp() {
+	mut m := new_lwwmap_with_id[string, int]('node_a')
+	m.set_with_timestamp('x', 1, max_i64 - 1)
+	m.set('x', 2)
+	assert m.entries['x'].timestamp == max_i64
+	defer {
+		message := recover() or { panic('expected timestamp exhaustion') }
+		assert message == 'crdt: LWWMap timestamp exhausted'
+		assert (m.get('x') or { 0 }) == 2
+	}
+	m.remove('x')
+}
+
+fn test_lwwmap_set_after_max_timestamp_tombstone() {
+	mut m := new_lwwmap_with_id[string, int]('node_a')
+	m.remove_with_timestamp('x', max_i64)
+	m.set('y', 1)
+	assert m.contains('y')
+	defer {
+		message := recover() or { panic('expected timestamp exhaustion') }
+		assert message == 'crdt: LWWMap timestamp exhausted'
+		assert !m.contains('x')
+		assert m.entries['x'].timestamp == max_i64
+	}
+	m.set('x', 3)
+}
