@@ -6,6 +6,7 @@ import v.flat
 import v.gen.c.naming { sum_field_name }
 import v.token
 import v.types
+import v.util
 
 const arm64_force_external_syms = ['_malloc', '_free', '_calloc', '_realloc', '_exit', '_abort',
 	'_memcpy', '_memmove', '_memset', '_memcmp', '___stdoutp', '___stderrp', '_puts', '_printf',
@@ -13981,7 +13982,7 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 					// An untyped integer literal beside a 32-bit operand does not widen
 					// + - * / % & | ^ when literal_is_32_bit_in_c lists it: `u32(x) - 1` stays
 					// u32 and wraps at 32 bits. Any other literal still widens it, as before this
-					// rule (`x + 4294967296`, `x + -2147483648`, `x - 010`), and so does any literal
+					// rule (`x + 4294967296`, `x + -2147483648`), and so does any literal
 					// beside an 8- or 16-bit operand: `x + 1` with x u8 255 is 256 in a wider slot.
 					// Beside a 64-bit operand the operation is 64 bits either way. In a @[translated]
 					// file the checker types a literal on the left of an i32 as `int`, so `1 - x`
@@ -14164,16 +14165,14 @@ fn (b &Builder) is_integer_literal_expr(id flat.NodeId) bool {
 
 // literal_is_32_bit_in_c reports whether build_infix keeps + - * / % & | ^ between the integer
 // literal expression `id` and a 32-bit operand, unsigned when `beside_unsigned` is set, at 32
-// bits. It is true for these only: a decimal literal up to 2147483647; a hex, octal or binary literal up to
-// 0x7fff_ffff, or up to 0xffff_ffff beside an unsigned operand; either of these under
+// bits. It is true for these only: a decimal literal up to 2147483647, with or without leading
+// zeros (`010` is 10, and the C backend writes it as `10`); a hex, octal (`0o`) or binary literal
+// up to 0x7fff_ffff, or up to 0xffff_ffff beside an unsigned operand; either of these under
 // parentheses, a plus or a minus, except where the C backend writes the negated literal with
-// `LL` (types.negated_long_long_literal: a literal above 0x7fff_ffff, under parentheses only, outside
-// an unsigned literal of a translated file). In each of these the C that the C backend writes
-// computes + - * / % & | ^ in the operand's own type. A literal with a leading 0 and no x, o or b
-// after it is read as octal by C and as decimal by the native backends: it is true when its value
-// is below 8, where both read the same number (`07`), and false otherwise, where the value
-// differs anyway (`010` is 8 in C and 10 natively). Any other expression, and a literal of more
-// than 64 bits, is false.
+// `LL` (types.negated_long_long_literal: a literal above 0x7fff_ffff, under parentheses only,
+// outside an unsigned literal of a translated file). In each of these the C that the C backend
+// writes computes + - * / % & | ^ in the operand's own type. Any other expression, and a literal
+// of more than 64 bits, is false.
 fn (b &Builder) literal_is_32_bit_in_c(id flat.NodeId, beside_unsigned bool) bool {
 	if !b.valid_node_id(id) {
 		return false
@@ -14192,16 +14191,10 @@ fn (b &Builder) literal_is_32_bit_in_c(id flat.NodeId, beside_unsigned bool) boo
 	if node.kind != .int_literal {
 		return false
 	}
-	text := node.value_text()
-	prefixed := text.len > 1 && text[0] == `0`
-	if prefixed && text[1] !in [`x`, `X`, `o`, `O`, `b`, `B`] {
-		// Octal in C, decimal natively: the same number only below 8.
-		decimal := strconv.parse_uint(text.replace('_', ''), 10, 64) or { return false }
-		return decimal < 8
-	}
-	// With base 0, parse_uint reads the 0x, 0o and 0b prefixes and the underscores.
-	value := strconv.parse_uint(text, 0, 64) or { return false }
-	limit := if !prefixed || !beside_unsigned { u64(0x7fff_ffff) } else { u64(0xffff_ffff) }
+	text := node.value_text().replace('_', '')
+	base := util.v_literal_parse_base(text)
+	value := strconv.parse_uint(text, base, 64) or { return false }
+	limit := if base == 10 || !beside_unsigned { u64(0x7fff_ffff) } else { u64(0xffff_ffff) }
 	return value <= limit
 }
 
