@@ -27,6 +27,7 @@ println(stack)
 - [x] Queue (FIFO)
 - [x] Min heap (priority queue)
 - [x] Set
+- [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
 - [x] Quadtree
 - [x] Bloom filter
@@ -47,6 +48,17 @@ Parallel edges are accepted. `successors(node)` returns an independent array.
 `topo_sort()` returns a result containing an ordering where each edge's source precedes its target.
 `has_cycle()` detects cycles, including self-loops. An empty graph has an empty ordering.
 Cycle errors list nodes that could not be ordered, including nodes downstream of a cycle.
+
+## Union-find
+
+`new_union_find[T]()` creates an empty disjoint-set structure over V map keys.
+`add(element)` inserts a singleton set, `contains(element)`, `len()`, and `is_empty()`
+inspect membership, and `components()` returns the number of disjoint sets.
+`union(a, b)` merges the sets containing `a` and `b`, inserting missing elements as
+singletons first; it returns `true` only when two distinct sets were merged.
+`connected(a, b)` reports whether both present elements share a set and does not add
+missing elements. `find(element)` returns an optional representative and compresses
+the path to it. `clear()` removes all elements while keeping the structure usable.
 
 ## Ordered B-trees
 
