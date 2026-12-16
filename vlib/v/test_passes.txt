@@ -135,7 +135,6 @@ vlib/crypto/ecdsa/util_test.v
 vlib/crypto/ed25519/internal/ed25519_test.v
 vlib/crypto/ed25519/internal/edwards25519/extra_test.v
 vlib/crypto/ed25519/internal/edwards25519/point_test.v
-vlib/crypto/ed25519/internal/edwards25519/scalar_alias_test.v
 vlib/crypto/ed25519/internal/edwards25519/scalar_test.v
 vlib/crypto/ed25519/internal/edwards25519/scalarmult_test.v
 vlib/crypto/hkdf/hkdf_test.v
@@ -177,8 +176,7 @@ vlib/datatypes/linked_list_test.v
 vlib/datatypes/lockfree/counter_test.v
 vlib/datatypes/lockfree/ringbuffer_test.v
 vlib/datatypes/quadtree_test.v
-vlib/datatypes/queue_test.v
-vlib/datatypes/ringbuffer_test.v
+vlib/datatypes/queue_and_ringbuffer_test.v
 vlib/datatypes/set_test.v
 vlib/db/pg/pg_double_test.v
 vlib/db/pg/pg_result_test.v
@@ -200,9 +198,8 @@ vlib/encoding/binary/big_endian_test.v
 vlib/encoding/binary/little_endian_test.v
 vlib/encoding/binary/serialize_test.v
 vlib/encoding/binary/stream_test.v
-vlib/encoding/cbor/tests/canonical_test.v
+vlib/encoding/cbor/tests/canonical_and_cose_test.v
 vlib/encoding/cbor/tests/cbor_wg_test.v
-vlib/encoding/cbor/tests/cose_cwt_test.v
 vlib/encoding/cbor/tests/generic_test.v
 vlib/encoding/cbor/tests/hardening_test.v
 vlib/encoding/cbor/tests/rfc8949_appendix_a_test.v
@@ -322,7 +319,6 @@ vlib/log/log_test.v
 vlib/maps/maps_test.v
 vlib/math/big/array_ops_test.v
 vlib/math/big/big_test.v
-vlib/math/big/division_array_ops_test.v
 vlib/math/big/integer_operations_test.v
 vlib/math/big/large_number_arithmetic_test.v
 vlib/math/big/special_array_ops_test.v
@@ -438,11 +434,9 @@ vlib/picohttpparser/request_test.v
 vlib/pool/connection_test.v
 vlib/rand/cuid2/cuid2_test.v
 vlib/rand/dist_test.v
-vlib/rand/fp_test.v
 vlib/rand/mt19937/mt19937_test.v
 vlib/rand/musl/musl_rng_test.v
 vlib/rand/pcg32/pcg32_test.v
-vlib/rand/random_bytes_test.v
 vlib/rand/random_identifiers_test.v
 vlib/rand/random_numbers_test.v
 vlib/rand/splitmix64/splitmix64_test.v
@@ -530,9 +524,7 @@ vlib/toml/tests/iarna_toml_spec_test.v
 vlib/toml/tests/json_test.v
 vlib/toml/tests/key_test.v
 vlib/toml/tests/large_toml_file_test.v
-vlib/toml/tests/nested_test.v
 vlib/toml/tests/quoted_keys_test.v
-vlib/toml/tests/reflect_test.v
 vlib/toml/tests/strings_test.v
 vlib/toml/tests/table_test.v
 vlib/toml/tests/toml_bom_test.v
@@ -2256,7 +2248,6 @@ vlib/x/crypto/chacha20poly1305/psiv_test.v
 vlib/x/crypto/chacha20poly1305/usage_test.v
 vlib/x/crypto/chacha20poly1305/xchacha20poly1305_test.v
 vlib/x/crypto/curve25519/curve25519_test.v
-vlib/x/crypto/curve25519/usage_test.v
 vlib/x/crypto/mldsa/usage_test.v
 vlib/x/crypto/poly1305/poly1305_test.v
 vlib/x/crypto/poly1305/usage_test.v
@@ -2275,10 +2266,10 @@ vlib/x/encoding/asn1/field_options_test.v
 vlib/x/encoding/asn1/integer_test.v
 vlib/x/encoding/asn1/length_test.v
 vlib/x/encoding/asn1/oid_test.v
+vlib/x/encoding/asn1/parser_test.v
 vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/sequence_and_set_test.v
 vlib/x/encoding/asn1/time_test.v
-vlib/x/encoding/asn1/util_test.v
 vlib/x/executor/admission_test.v
 vlib/x/executor/config_and_owner_test.v
 vlib/x/executor/errors_test.v
