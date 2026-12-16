@@ -95,7 +95,6 @@ vlib/builtin/wchar/wchar_test.v
 vlib/cli/cli_test.v
 vlib/cli/command_test.v
 vlib/cli/help_test.v
-vlib/cli/man_test.v
 vlib/clipboard/clipboard_test.v
 vlib/compress/bzip2/bzip2_test.v
 vlib/compress/deflate/deflate_test.v
@@ -230,7 +229,6 @@ vlib/encoding/utf8/utf8_util_test.v
 vlib/encoding/utf8/validate/encoding_utf8_test.v
 vlib/encoding/vorbis/vorbis_test.v
 vlib/encoding/xml/encoding_test.v
-vlib/encoding/xml/entity_test.v
 vlib/encoding/xml/parser_test.v
 vlib/encoding/xml/query_test.v
 vlib/encoding/xml/test/gtk/gtk_test.v
@@ -257,10 +255,8 @@ vlib/flag/flag_cli_test.v
 vlib/flag/flag_from_test.v
 vlib/flag/flag_parse_test.v
 vlib/flag/flag_test.v
-vlib/flag/flag_to_doc_test.v
-vlib/flag/flag_to_edge_case_1_test.v
+vlib/flag/flag_to_doc_and_tail_test.v
 vlib/flag/flag_to_misc_test.v
-vlib/flag/flag_to_tail_test.v
 vlib/flag/go_flag_style_flags_test.v
 vlib/flag/posix_gnu_style_flags_test.v
 vlib/flag/v_style_flags_test.v
@@ -352,13 +348,12 @@ vlib/math/decimal/decimal_test.v
 vlib/math/easing/easing_test.v
 vlib/math/basic_arithmetic_test.v
 vlib/math/erf_test.v
-vlib/math/factorial_test.v
+vlib/math/factorial_and_gcd_test.v
 vlib/math/floor_test.v
 vlib/math/fractions/approximations_test.v
 vlib/math/fractions/fraction_test.v
 vlib/math/interpolation_test.v
-vlib/math/invhyp_test.v
-vlib/math/log_test.v
+vlib/math/log_and_invhyp_test.v
 vlib/math/math_bench_test.v
 vlib/math/math_test.v
 vlib/math/modulo_test.v
@@ -488,7 +483,6 @@ vlib/strconv/f32_str_should_be_different_test.v
 vlib/strconv/f32_ten_pow_table_range_test.v
 vlib/strconv/format_test.v
 vlib/strconv/number_to_base_test.v
-vlib/strconv/write_dec_test.v
 vlib/strings/builder_test.v
 vlib/strings/lorem/lorem_test.v
 vlib/strings/similarity_test.v
@@ -2296,7 +2290,6 @@ vlib/x/dataframe/dataframe_test.v
 vlib/x/encoding/asn1/bit_and_octet_string_test.v
 vlib/x/encoding/asn1/boolean_test.v
 vlib/x/encoding/asn1/core_test.v
-vlib/x/encoding/asn1/element_codec_test.v
 vlib/x/encoding/asn1/element_test.v
 vlib/x/encoding/asn1/extra1_test.v
 vlib/x/encoding/asn1/field_options_test.v
@@ -2306,8 +2299,7 @@ vlib/x/encoding/asn1/length_test.v
 vlib/x/encoding/asn1/numeric_and_printable_string_test.v
 vlib/x/encoding/asn1/oid_test.v
 vlib/x/encoding/asn1/public_api_test.v
-vlib/x/encoding/asn1/sequence_test.v
-vlib/x/encoding/asn1/set_test.v
+vlib/x/encoding/asn1/sequence_and_set_test.v
 vlib/x/encoding/asn1/tagged_test.v
 vlib/x/encoding/asn1/time_test.v
 vlib/x/encoding/asn1/utf8string_test.v
