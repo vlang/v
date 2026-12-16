@@ -18,9 +18,14 @@ Checks cover `spawn`, channel send and receive (`<-`, `chan <-`), `select`,
 `lock`/`rlock`, and known blocking calls such as `time.sleep`,
 `sync.Mutex.lock`, `sync.RwMutex.lock`, `sync.WaitGroup.wait`,
 `sync.Barrier.wait`, `sync.Semaphore.wait`, `sync.Cond.wait`, and blocking
-OS or network IO reached through `C`. Allocations, string building, map use,
-and other non-suspending operations remain allowed. An annotation on a V
-callee does not hide its body: the compiler still checks it. Cached imports
+OS or network IO reached through `C`.
+Allocations, map use, and other operations are allowed when their bodies can
+be analyzed and do not suspend. Builtin helpers without an analyzable body are
+rejected conservatively even when they do not block: string concatenation and
+comparison, interpolation of more than one part, and other lowered builtins
+fall in this group. A custom `str` method and a folded literal `+` are
+accepted. An annotation on a V callee does not hide its body: the compiler
+still checks it. Cached imports
 are read from source when their bodies are needed for suspension checks.
 Recursion is checked without revisiting the same body.
 
