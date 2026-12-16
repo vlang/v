@@ -19050,6 +19050,13 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 			}
 		}
 		if direct {
+			// Match the declared return type of string accessors. The
+			// inliner requires identical aggregate IDs even for equal layouts.
+			if typ_id != b.str_type && b.cur_func >= 0 && b.cur_func < b.m.funcs.len
+				&& b.m.funcs[b.cur_func].typ == b.str_type
+				&& b.m.type_size(b.str_type) == 24 {
+				typ_id = b.str_type
+			}
 			return b.emit3(.inline_string_init, typ_id, parts[0], parts[1], parts[2])
 		}
 		return b.emit1(.load, typ_id, alloca)
