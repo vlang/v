@@ -5,6 +5,8 @@ import net
 import io
 import encoding.utf8
 
+const decoder_test_mask = [u8(3), 7, 11, 13]
+
 fn decoder_wire(payload []u8, opcode u8) []u8 {
 	// Reserve the payload and the largest masked frame header.
 	mut wire := []u8{cap: payload.len + 14}
@@ -12,14 +14,15 @@ fn decoder_wire(payload []u8, opcode u8) []u8 {
 	if payload.len < 126 {
 		wire << u8(0x80 | payload.len)
 	} else if payload.len <= 65535 {
-		wire << [u8(0xfe), u8(payload.len >> 8), u8(payload.len)]
+		wire << u8(0xfe)
+		wire << u8(payload.len >> 8)
+		wire << u8(payload.len)
 	} else {
 		wire << u8(0xff)
 		for shift := 56; shift >= 0; shift -= 8 { wire << u8(u64(payload.len) >> shift) }
 	}
-	mask := [u8(3), 7, 11, 13]
-	wire << mask
-	for i, byte in payload { wire << byte ^ mask[i % 4] }
+	wire << decoder_test_mask
+	for i, byte in payload { wire << byte ^ decoder_test_mask[i % 4] }
 	return wire
 }
 
@@ -31,7 +34,8 @@ fn test_decoder_tcp_splits_and_length_boundaries() {
 			if split >= wire.len { continue }
 			mut decoder := ServerFrameDecoder{ max_message_bytes: 65536 }
 			before := wire[..split]
-			mut input := before.clone()
+			mut input := []u8{len: split, cap: wire.len}
+			copy(mut input, before)
 			assert decoder.decode(mut input).kind == .need_more
 			assert input == before
 			input << wire[split..]
@@ -83,13 +87,14 @@ fn test_decoder_declared_limits_and_terminal_failures() {
 }
 
 fn test_decoder_invalid_headers_closes_and_utf8() {
-	mut cases := [][]u8{}
+	x := 'x'.bytes()
+	mut cases := [][]u8{cap: 10}
 	cases << [u8(0x81), 1, `x`]
-	cases << decoder_wire('x'.bytes(), 0xc1)
-	cases << decoder_wire('x'.bytes(), 0x83)
-	cases << decoder_wire('x'.bytes(), 0x09)
+	cases << decoder_wire(x, 0xc1)
+	cases << decoder_wire(x, 0x83)
+	cases << decoder_wire(x, 0x09)
 	cases << decoder_wire([]u8{len: 126}, 0x89)
-	cases << decoder_wire('x'.bytes(), 0x80)
+	cases << decoder_wire(x, 0x80)
 	cases << decoder_wire([u8(1)], 0x88)
 	cases << decoder_wire([u8(3), 237], 0x88)
 	cases << [u8(0x81), 0xfe, 0, 1]
@@ -174,8 +179,9 @@ fn test_decoder_fragmented_binary_at_limit_with_empty_continuation() {
 	assert decoded.kind == .message
 	assert decoded.opcode == .binary_frame
 	assert decoded.payload == [u8(0xff), 0, 0xc0, 0xaf]
-	mut next := decoder_wire('four'.bytes(), 0x81)
-	assert decoder.decode(mut next).payload == 'four'.bytes()
+	four := 'four'.bytes()
+	mut next := decoder_wire(four, 0x81)
+	assert decoder.decode(mut next).payload == four
 }
 
 fn test_decoder_rejects_new_data_frames_during_fragmentation() {
@@ -631,6 +637,8 @@ fn test_parse_frame_header_valid_64bit_length_and_int_boundary() ! {
 	}
 }
 
+const header_test_mask = [u8(0x37), 0xfa, 0x21, 0x80]
+
 fn header_test_frame(payload []u8, masked bool, opcode u8) []u8 {
 	// Allow for the largest masked header.
 	mut wire := []u8{cap: payload.len + 14}
@@ -639,7 +647,9 @@ fn header_test_frame(payload []u8, masked bool, opcode u8) []u8 {
 	if payload.len < 126 {
 		wire << (u8(payload.len) | mask_bit)
 	} else if payload.len <= 65535 {
-		wire << [u8(126) | mask_bit, u8(payload.len >> 8), u8(payload.len)]
+		wire << (u8(126) | mask_bit)
+		wire << u8(payload.len >> 8)
+		wire << u8(payload.len)
 	} else {
 		wire << (u8(127) | mask_bit)
 		for shift := 56; shift >= 0; shift -= 8 {
@@ -650,10 +660,9 @@ fn header_test_frame(payload []u8, masked bool, opcode u8) []u8 {
 		wire << payload
 		return wire
 	}
-	key := [u8(0x37), 0xfa, 0x21, 0x80]
-	wire << key
+	wire << header_test_mask
 	for i, byte in payload {
-		wire << byte ^ key[i % 4]
+		wire << byte ^ header_test_mask[i % 4]
 	}
 	return wire
 }
@@ -1121,12 +1130,13 @@ fn test_received_payloads_remain_owned_after_later_reads() ! {
 		accepted.set_read_timeout(2 * time.second)
 		mut sender := &Client{ conn: tcp, is_server: server, client_state: ClientState{ state: .open } }
 		mut receiver := &Client{ conn: accepted, is_server: !server, client_state: ClientState{ state: .open } }
-		mut values := [][]u8{}
-		for length in [0, 125, 126, 65535, 65536, 3] {
+		lengths := [0, 125, 126, 65535, 65536, 3]!
+		mut values := [][]u8{cap: lengths.len}
+		for length in lengths {
 			values << []u8{len: length, init: u8(index % 253)}
 		}
 		mut writer := spawn ownership_write(mut sender, values)
-		mut received := []Message{}
+		mut received := []Message{cap: values.len}
 		for _ in values { received << receiver.read_next_message()! }
 		writer.wait()
 		for i, message in received {
