@@ -208,6 +208,13 @@ fn asm_lsl_imm(rd Reg, rn Reg, shift u32) u32 {
 	return 0xD3400000 | (immr << 16) | (imms << 10) | (u32(rn) << 5) | u32(rd)
 }
 
+// lsl wd, wn, #shift (alias for 32-bit UBFM)
+fn asm_lsl_imm_w(rd Reg, rn Reg, shift u32) u32 {
+	immr := (32 - shift) & 0x1f
+	imms := 31 - shift
+	return 0x53000000 | (immr << 16) | (imms << 10) | (u32(rn) << 5) | u32(rd)
+}
+
 // asr xd, xn, #shift (alias for SBFM)
 fn asm_asr_imm(rd Reg, rn Reg, shift u32) u32 {
 	return 0x9340FC00 | (shift << 16) | (u32(rn) << 5) | u32(rd)
@@ -410,6 +417,18 @@ fn asm_ldp_offset(rt Reg, rt2 Reg, rn Reg, simm7 i32) u32 {
 	return 0xA9400000 | (u32(simm7 & 0x7F) << 15) | (u32(rt2) << 10) | (u32(rn) << 5) | u32(rt)
 }
 
+// LD1/ST1 transfer consecutive bytes through caller-saved v16-v19.
+// Three 8-byte registers cover a string without reading past its end.
+fn asm_vector_group(base Reg, size int, load bool) u32 {
+	op := match size {
+		24 { u32(0x0c006010) } // v16.8b-v18.8b
+		48 { u32(0x4c006010) } // v16.16b-v18.16b
+		64 { u32(0x4c002010) } // v16.16b-v19.16b
+		else { panic('invalid ARM64 vector copy size ${size}') }
+	}
+	return op | (u32(load) << 22) | (u32(base) << 5)
+}
+
 // Q-register pair offsets count 16-byte units, from -64 through 63.
 fn asm_ldp_q_offset(qt int, qt2 int, rn Reg, simm7 i32) u32 {
 	return 0xad400000 | (u32(simm7 & 0x7f) << 15) | (u32(qt2) << 10) | (u32(rn) << 5) | u32(qt)
@@ -582,9 +601,10 @@ fn asm_cbz(rt Reg, rel19 i32) u32 {
 	return 0xB4000000 | ((u32(rel19) & 0x7FFFF) << 5) | u32(rt)
 }
 
-// TBZ/TBNZ Xt, #63, #imm14
-fn asm_test_sign(rt Reg, negative bool, rel14 i32) u32 {
-	return 0xb6f80000 | (u32(negative) << 24) | ((u32(rel14) & 0x3fff) << 5) | u32(rt)
+// TBZ/TBNZ split the bit index between bit 31 and bits 23:19.
+fn asm_test_bit(rt Reg, bit u32, nonzero bool, rel14 i32) u32 {
+	return 0x36000000 | ((bit & 32) << 26) | (u32(nonzero) << 24) | ((bit & 31) << 19) |
+		((u32(rel14) & 0x3fff) << 5) | u32(rt)
 }
 
 // b.cond #imm19 (conditional branch)
