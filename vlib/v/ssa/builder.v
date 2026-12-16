@@ -12059,10 +12059,12 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			return b.m.get_or_add_const(b.i64_type, '0')
 		}
 		.infix {
-			return b.build_infix(id, node)
+			value := b.build_infix(id, node)
+			return b.narrow_integer_expr(id, value)
 		}
 		.prefix {
-			return b.build_prefix(node, id)
+			value := b.build_prefix(node, id)
+			return b.narrow_integer_expr(id, value)
 		}
 		.postfix {
 			return b.build_postfix(node)
@@ -12098,7 +12100,8 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			return b.build_map_init(node)
 		}
 		.cast_expr {
-			return b.build_cast_expr(node)
+			value := b.build_cast_expr(node)
+			return b.narrow_integer(value, node.source_value_id())
 		}
 		.as_expr {
 			return b.build_as_expr(node)
@@ -13998,6 +14001,15 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 			&& b.is_int_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs)) {
 			// The left operand determines the shift width. The checker also gives
 			// `>>>` its unsigned type and keeps untyped literals at 32 bits.
+			lhs_name := b.checked_expr_type_name(lhs_id)
+			shift_op := if node.op == .left_shift {
+				OpCode.shl
+			} else if node.op == .right_shift_unsigned || b.is_unsigned_type(b.value_type(lhs)) {
+				OpCode.lshr
+			} else {
+				OpCode.ashr
+			}
+			if value := b.integer_shift(shift_op, lhs, rhs, lhs_name) { return value }
 			lhs = b.coerce_numeric_value(lhs, b.global_constant_type(id))
 		} else if node.op in [.eq, .ne, .lt, .gt, .le, .ge] {
 			if lhs_literal && !rhs_literal {
@@ -15238,7 +15250,8 @@ fn (mut b Builder) build_postfix(node flat.Node) ValueID {
 		if node.op == .inc { OpCode.add } else { OpCode.sub }
 	}
 	result := b.emit2(op, value_type, cur, one)
-	b.emit2(.store, b.void_type, result, addr)
+	narrowed := b.narrow_integer(result, b.checked_expr_type_name(child_id))
+	b.emit2(.store, b.void_type, narrowed, addr)
 	return cur
 }
 
@@ -20026,7 +20039,7 @@ fn (mut b Builder) primitive_type_id(name_id u32) ?TypeID {
 			b.m.type_store.get_ptr(b.i8_type)
 		}
 		else {
-			none
+			b.integer_carrier(flat.source_type_name(name_id))
 		}
 	}
 }
@@ -20456,6 +20469,9 @@ fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs 
 		} else {
 			typ
 		}
+		if shifted := b.integer_shift(b.compound_to_op(op, shift_type), current, rhs, lhs_type_source_id) {
+			return shifted
+		}
 		left := b.coerce_numeric_value(current, shift_type)
 		// Keep the full count: narrowing 256 to u8 would turn an oversized shift
 		// into a shift by zero.
@@ -20487,7 +20503,7 @@ fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs 
 		left := b.coerce_numeric_value(current, common)
 		right := b.coerce_numeric_value(rhs, common)
 		value := b.emit2(b.compound_to_op(op, common), common, left, right)
-		return b.coerce_numeric_value(value, typ)
+		return b.narrow_integer(b.coerce_numeric_value(value, typ), lhs_type_source_id)
 	}
 	return b.emit2(b.compound_to_op(op, typ), typ, current, rhs)
 }

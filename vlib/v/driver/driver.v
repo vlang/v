@@ -5728,6 +5728,9 @@ fn v3_js_compat_call(a &flat.FlatAst, node &flat.Node, source string) ?string {
 	callee := a.child_node(node, 0)
 	arg := a.child_node(node, 1)
 	if callee.kind == .ident && callee.value == 'println' {
+		if integer := js_integer_expr(a, arg) {
+			return 'console.log((${integer.code}).toString());'
+		}
 		_ = v3_js_compat_quoted_literal(source, arg) or { return none }
 		if !utf8.validate_str(arg.value) {
 			return none
@@ -24812,7 +24815,7 @@ fn unsupported_arm64_c_source_error(a &flat.FlatAst) ?string {
 }
 
 fn unsupported_backend_error(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool, backend string) ?string {
-	// Outside wasm the reachable walk below only rejects `**`, `**=` and `$res()`.
+	// Outside wasm the reachable walk checks unsupported operators and integer widths.
 	// Most programs contain neither, so one read of the node array answers without
 	// walking every reachable body and collecting the constants they mention.
 	if backend != 'wasm' && !ast_has_backend_rejected_operator(a) {
@@ -25161,6 +25164,9 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 	}
 	visited[idx] = true
 	node := a.nodes[idx]
+	if name := unsupported_integer_width(&node) {
+		return '${fallback_location}error: the V ${backend} backend does not support `${name}` yet'
+	}
 	if backend == 'wasm' && node.kind == .call
 		&& (node.flags & flat.node_flag_result_error_message) != 0 {
 		return '${fallback_location}error: the V wasm backend does not support using `!` to panic with a Result error value yet'
@@ -25274,7 +25280,8 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 fn ast_has_backend_rejected_operator(a &flat.FlatAst) bool {
 	for idx in 0 .. a.nodes.len {
 		node := unsafe { &a.nodes[idx] }
-		if node.op == .power || node.op == .power_assign || node.kind == .defer_result {
+		if node.op == .power || node.op == .power_assign || node.kind == .defer_result
+			|| unsupported_integer_width(node) != none {
 			return true
 		}
 	}
