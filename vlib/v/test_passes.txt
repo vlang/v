@@ -1,7 +1,6 @@
 .github/show_manual_release_cmd_test.v
 .github/workflows/make_sure_ci_run_with_32bit_compiler_test.v
 .github/workflows/make_sure_ci_run_with_64bit_compiler_test.v
-cmd/tools/vbugreport/c_error_storage_test.v
 cmd/tools/vbugreport/report_test.v
 cmd/tools/vshare/api_and_clipboard_test.v
 cmd/tools/translate_test.v
@@ -25,7 +24,6 @@ cmd/tools/vdoc/vdoc_run_examples_test.v
 cmd/tools/vdoc/vdoc_test.v
 cmd/tools/vfmt_test.v
 cmd/tools/vgit-fmt-hook_test.v
-cmd/tools/vpm/args_test.v
 cmd/tools/vpm/dependency_test.v
 cmd/tools/vpm/install_local_test.v
 cmd/tools/vpm/install_test.v
