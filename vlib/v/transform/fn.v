@@ -13445,6 +13445,14 @@ fn (mut t Transformer) try_lower_smartcast_target_receiver_method_call(_call_id 
 	method_name := t.resolve_smartcast_target_receiver_method(base_id, fn_node.value) or {
 		return none
 	}
+	// The checker bound the call to an open generic method (`GFail[T].msg`), whose
+	// specialization does not exist yet. Leave it to generic specialization, as
+	// try_lower_receiver_method_call does, instead of binding to a promoted method.
+	if !isnil(t.tc) {
+		if resolved := t.tc.resolved_call_name(_call_id) {
+			if t.receiver_method_name_is_open_generic(resolved) { return none }
+		}
+	}
 	if array_method_stays_in_cgen(fn_node.value) {
 		array_method := t.array_builtin_method_name(fn_node.value) or { '' }
 		if method_name == array_method { return none }
