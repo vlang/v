@@ -156,7 +156,7 @@ fn (tc &TypeChecker) ownership_local_use_preserves_storage(id flat.NodeId, name 
 			&& tc.ownership_expr_names_local(tc.a.child(expr, 0), name) {
 			typ := unalias_type(tc.resolve_type(tc.a.child(expr, 0)))
 			if typ is Array && !tc.ownership_type_requires_destruction(typ.elem_type)
-				&& tc.ownership_loan_uses_safe(tc.a.child(expr, 1), name, true, false, 0, mut budget) {
+				&& tc.ownership_loan_uses_safe(tc.a.child(expr, 1), name, true, false, OwnershipLoanScan{}, 0, mut budget) {
 				return true
 			}
 		}
@@ -170,8 +170,8 @@ fn (tc &TypeChecker) ownership_local_use_preserves_storage(id flat.NodeId, name 
 			base := tc.a.child(lhs_node, 0)
 			typ := unalias_type(tc.resolve_type(base))
 			if typ is Map && tc.ownership_expr_names_local(base, name)
-				&& tc.ownership_loan_uses_safe(tc.a.child(lhs_node, 1), name, true, false, 0, mut budget)
-				&& tc.ownership_loan_uses_safe(tc.a.child(node, 1), name, true, false, 0, mut budget) {
+				&& tc.ownership_loan_uses_safe(tc.a.child(lhs_node, 1), name, true, false, OwnershipLoanScan{}, 0, mut budget)
+				&& tc.ownership_loan_uses_safe(tc.a.child(node, 1), name, true, false, OwnershipLoanScan{}, 0, mut budget) {
 				return true
 			}
 		}
