@@ -3233,7 +3233,7 @@ fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
 	child := tc.a.node(child_id)
 	if child.kind == .or_expr && child.children_count >= 2 {
 		call_id := tc.a.child(child, 0)
-		if call := tc.node_of_kind(call_id, .call) {
+		if tc.node_of_kind(call_id, .call) != none {
 			tc.check_node(child_id)
 			fallback_id := tc.a.child(child, 1)
 			tc.record_error_at(.call_arg_mismatch, 'option handling cannot be done in `spawn` call. Do it when calling `.wait()`', child_id, tc.or_block_operator_pos(call_id, fallback_id))
