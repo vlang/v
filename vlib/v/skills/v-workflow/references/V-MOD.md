@@ -25,9 +25,11 @@ Module {
 A dependency is a package name, optionally followed by `@` and a version range
 (`^0.1.47`, `>=0.4.0 <0.6.0`) or an exact Git ref (`@v1.2.3`). A bare name follows
 the package's default branch. vpm also reads `dev_dependencies`,
-`dependency_overrides`, `min_v` and `retracted`; `cmd/tools/vpm/README.md` has the
-details. The folder holding `v.mod` is the root that the project's imports resolve
-against.
+`dependency_overrides`, `min_v`, `retracted` and `workspaces`;
+`cmd/tools/vpm/README.md` has the details. `require_vprod: true` is enforced by the
+compiler, not vpm: it refuses to build unless V itself was built with `-prod`,
+telling you to rebuild with `v -prod self`. The folder holding `v.mod` is the root
+that the project's imports resolve against.
 
 ## Where an import is looked up
 
