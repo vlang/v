@@ -1171,13 +1171,19 @@ fn (g &FlatGen) ierror_array_get_base_name(node flat.Node) ?string {
 	if clean.kind == .prefix && clean.op == .mul && clean.children_count > 0 {
 		clean = g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, 0))])
 	}
-	if clean.kind != .call || clean.children_count < 2 {
+	// Lowered array loops use an in-range index instead of an array_get call.
+	// Both forms must propagate the container's stack pointer aliases.
+	if (clean.kind != .call && !clean.is_in_range_index()) || clean.children_count < 2 {
 		return none
 	}
 	// Check the cheap base shape before resolving the call target name.
-	base := g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, 1))])
+	base_pos := if clean.kind == .index { 0 } else { 1 }
+	base := g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, base_pos))])
 	if base.kind != .ident || base.value.len == 0 {
 		return none
+	}
+	if clean.kind == .index {
+		return base.value
 	}
 	target := g.call_target_name(g.a.child(&clean, 0))
 	if target !in ['array_get', 'array__get'] {

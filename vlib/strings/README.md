@@ -56,6 +56,18 @@ matching pair is found.
 Builder rune methods write U+FFFD for surrogate halves and values above U+10FFFF,
 including repeated writes. Valid Unicode scalar values retain their UTF-8 encoding.
 
+`levenshtein_pairs(words)!` computes byte edit distances for all pairs of positions in
+a list. Each position is paired with every later position in order, so repeated words
+still produce a distance of zero. Fewer than two words give an empty array.
+The function returns an error above 65,536 words, or 32,768 with a 32-bit `int`.
+
+```v
+import strings
+
+// The pairs are ('cat', 'cut'), ('cat', 'cats'), and ('cut', 'cats').
+assert strings.levenshtein_pairs(['cat', 'cut', 'cats'])! == [1, 1, 2]
+```
+
 `levenshtein_distance_percentage` returns 100 for identical strings, including two empty strings.
 An empty string compared with a nonempty string returns zero.
 

@@ -84,55 +84,41 @@ application context must be current on the calling thread. Create, draw and
 free GPU resources on that thread, free surfaces before their context, and
 keep the owner of a borrowed sokol.gfx context alive until canvas cleanup.
 
-Geometry and recording code can be imported on other platforms; GPU rendering,
-typeface creation and raster text return unsupported-platform errors there.
-CoreText and EGL/FreeType implementation files are compiled only on their
-respective platforms.
+Geometry and recording code can be imported on other platforms; GPU rendering
+returns unsupported-platform errors there. EGL/OpenGL implementation files are
+compiled only on their platforms.
 
-`RasterSurface` reproduces Skia's CPU raster text on macOS (`draw_glyphs`,
-like `SkCanvas::drawTextBlob` with one positioned run): the scaler record,
-CoreGraphics glyph masks with Skia's linearization and `SkMaskGamma`
-pre-blend, subpixel glyph positioning, and the lowp `SkRasterPipeline` mask
-blit into BGRA8 premultiplied pixels. On Linux it uses FreeType glyph masks and
-the same positioning, mask gamma, bounded caches and BGRA compositor. Load font
-files or bytes with `Typeface.from_file()` or `Typeface.from_data()` on either
-platform. Linux requires scalable font faces. `Typeface.from_ct_font()` is
-specific to macOS. Linux tests use a
-font bundled in the repository, so they do not depend on installed system fonts.
+`RasterSurface` draws text through the pure V `text` module on every platform
+(`draw_glyphs`, like `SkCanvas::drawTextBlob` with one positioned run): the
+scaler record, glyph coverage from `text.font`, `SkMaskGamma` pre-blend,
+subpixel glyph positioning, and the lowp `SkRasterPipeline` mask blit into BGRA8
+premultiplied pixels. Load font files or bytes with `Typeface.from_file()` or
+`Typeface.from_data()`. `Typeface.from_ct_font()` needs CoreText interop, which
+the pure V backend does not provide, so it returns an error everywhere. Tests
+use a font bundled in the repository, so they do not depend on installed system
+fonts.
 
-Synthetic bold, color glyphs and glyphs that need path rendering (over 256px)
-return an error. macOS also rejects aliased text; Linux supports monochrome and
-grayscale masks. LCD masks are not supported: `subpixel_antialias` uses grayscale
-coverage for the surface's unknown pixel geometry. FreeType and CoreText can
-produce different masks for the same font, so CoreText image hashes are tested
-only on macOS.
+Synthetic bold and glyphs that need path rendering (over 256px) return an
+error. Aliased text is thresholded to a monochrome mask; grayscale and
+`subpixel_antialias` requests use 8-bit grayscale coverage, because LCD masks
+are not supported for the surface's unknown pixel geometry. Glyphs are
+rasterized at the device's vertical scale, so rotated or skewed runs keep their
+transformed positions but their masks stay upright.
 
 Text drawing and cleanup run serially on the drawing thread. The process-wide
 strike cache retains at most 32 scaler contexts in least-recently-used order.
 Each strike caches at most 256 glyphs and 256 KiB of masks; larger individual
 glyph masks (over 512 pixels in either dimension) return an error. Eviction
-releases masks and native resources owned by the strike. Call
-`canvas.clear_text_cache()` to release all strikes while keeping typefaces
-usable, and `typeface.free()` when the caller finishes with a face. The latter
-also evicts that face's strikes and releases its retained native font.
+releases the masks owned by the strike. Call `canvas.clear_text_cache()` to
+release all strikes while keeping typefaces usable, and `typeface.free()` when
+the caller finishes with a face. The latter also evicts that face's strikes.
 
-The native text tests render the available glyph-run cases (five with all fixture fonts) and
+The text tests render the available glyph-run cases (five with all fixture fonts) and
 check nonempty premultiplied pixels, cache reuse/regeneration, and integer translation with
 clipping. A missing optional system font skips its case with a diagnostic; at least one case must
 run. Fixed A8 mask vectors separately check exact compositor pixels for opaque and translucent
-sources and destinations. These checks do not depend on another machine's CoreGraphics
-rasterization.
-
-The original Skia m144 whole-image hashes remain available as a reference-host check:
-
-```sh
-V_CANVAS_TEXT_SKIA_GOLDENS=1 ./v vlib/gg/canvas/text_test.v
-```
-
-Use this only with the fonts, CoreGraphics version and font-smoothing configuration that produced
-the captures. The original capture environment was not recorded, so the hashes are not a portable
-macOS baseline. This opt-in check supplies the whole-image Skia comparison; the default tests
-cover native text integration and exact mask compositing without claiming cross-host pixel parity.
+sources and destinations. Raster tests use the bundled font and check mask placement, clipping,
+cache bounds and face cleanup on every platform.
 
 ```v
 import gg.canvas
@@ -151,11 +137,11 @@ surface.read_pixels(pixels.data, 64 * 4)! // BGRA, premultiplied
 
 ## Linux dependencies and tests
 
-On Debian or Ubuntu, install the FreeType, EGL/OpenGL and sokol development
+On Debian or Ubuntu, install the EGL/OpenGL and sokol development
 dependencies:
 
 ```sh
-sudo apt-get install libfreetype-dev libegl-dev libgl-dev libgl1-mesa-dri \
+sudo apt-get install libegl-dev libgl-dev libgl1-mesa-dri \
   libx11-dev libxi-dev libxcursor-dev
 ```
 
@@ -170,7 +156,7 @@ Offscreen-only programs can also use `-d no_sokol_app` to omit sokol's windowing
 implementation. The Linux CI workflow tests both the default import with GCC
 and this offscreen configuration with TCC. GPU tests require context creation
 and rendering to succeed; they check pixel transfers, shapes, clips, paths,
-gradients, layers and MSAA. Text tests exercise native rasterization with a
+gradients, layers and MSAA. Text tests exercise pure V rasterization with a
 pinned font, positioning, compositing, cache bounds and font cleanup.
 
 The shaders in `shaders/` are generated by Skia Graphite and distributed under

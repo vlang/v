@@ -2908,6 +2908,11 @@ fn test_project_sibling_modules_keep_local_priority_and_project_boundaries() {
 	assert resolve_project_or_pref_module_path_cached(prefs, 'config', importer, project,
 		mut cache) == local
 
+	// The importer itself is not a sibling. The nested config module can
+	// explicitly import the standard config module by its short name.
+	assert resolve_project_or_pref_module_path_cached(prefs, 'config', os.join_path(local,
+		'config.v'), project, mut cache) == stdlib
+
 	// A manifest or boundary on the entry module must not promote a separate
 	// project outside it ahead of the standard library.
 	for marker in ['v.mod', '.git', '.hg', '.svn', pref.module_search_stop_marker] {
@@ -3079,6 +3084,48 @@ fn test_cached_module_resolution_prefers_declared_workspace_members() {
 	cache.clear()
 	assert resolve_project_or_pref_module_path_cached(prefs, 'workspace_library', app_file,
 		application, mut cache) == stdlib
+}
+
+fn test_project_module_lookup_stays_inside_the_project() {
+	root := os.join_path(os.vtmp_dir(), 'v3_project_import_scope_${tempname.unique_token()}')
+	defer { os.rmdir_all(root) or {} }
+	project := os.join_path(root, 'project')
+	local := os.join_path(project, 'math')
+	sub := os.join_path(project, 'sub')
+	dependency := os.join_path(root, 'project-installed', 'dep')
+	alias_dir := os.join_path(project, 'project_math_alias')
+	vroot := os.join_path(root, 'toolchain')
+	stdlib := os.join_path(vroot, 'vlib', 'math')
+	vlib_importer := os.join_path(vroot, 'vlib', 'example')
+	for dir in [local, sub, dependency, alias_dir, stdlib, vlib_importer] {
+		os.mkdir_all(dir)!
+	}
+	local_file := os.join_path(sub, 'app.v')
+	dep_file := os.join_path(dependency, 'dep.v')
+	vlib_file := os.join_path(vlib_importer, 'example.v')
+	os.write_file(local_file, 'module main\n')!
+	os.write_file(dep_file, 'module dep\n')!
+	os.write_file(vlib_file, 'module example\n')!
+	os.write_file(os.join_path(stdlib, 'math.v'), 'module math\n')!
+	os.write_file(os.join_path(local, 'math.v'), 'module math\n')!
+	os.write_file(os.join_path(alias_dir, 'alias.v'), "@[alias: '../math'] module project_math_alias\n")!
+
+	prefs := pref.Preferences{ vroot: vroot }
+	mut cache := map[string]V3ImportResolution{}
+	assert resolve_project_or_pref_module_path_cached(prefs, 'math', dep_file, project, mut cache) == stdlib
+	assert resolve_project_or_pref_module_path_cached(prefs, 'math', vlib_file, project, mut cache) == stdlib
+	assert resolve_project_or_pref_module_path_cached(prefs, 'math', local_file, project, mut cache) == local
+	assert resolve_project_or_pref_module_path_cached(prefs, 'math', '', project, mut cache) == local
+	outside_via_project := '${project}${os.path_separator}..${os.path_separator}project-installed${os.path_separator}dep${os.path_separator}dep.v'
+	assert resolve_project_or_pref_module_path_cached(prefs, 'math', outside_via_project,
+		project, mut cache) == stdlib
+	assert import_uses_explicit_module_alias(prefs, 'project_math_alias', local_file, project)
+	assert import_uses_explicit_module_alias(prefs, 'project_math_alias', '', project)
+	assert !import_uses_explicit_module_alias(prefs, 'project_math_alias', dep_file, project)
+	assert resolve_local_or_project_module_path(prefs, 'project_math_alias', 'project_math_alias',
+		local_file, project) == os.real_path(local)
+	assert resolve_local_or_project_module_path(prefs, 'project_math_alias', 'project_math_alias',
+		dep_file, project) == ''
 }
 
 fn test_declared_module_is_read_from_the_head_of_a_file() {
@@ -3302,4 +3349,28 @@ fn write_modules_layout_main(root string, import_path string) {
 	os.write_file(os.join_path(root, 'main.v'), 'module main\n\nimport ${import_path}\n\nfn main() {}\n') or {
 		panic(err)
 	}
+}
+
+fn test_resolve_ancestor_module_path_uses_base_url_source_root() {
+	root := os.join_path(os.vtmp_dir(), 'v3_module_resolve_base_url_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	foo_dir := os.join_path(root, 'foo')
+	bar_dir := os.join_path(foo_dir, 'src', 'bar')
+	cmd_dir := os.join_path(foo_dir, 'cmd')
+	os.mkdir_all(bar_dir) or { panic(err) }
+	os.mkdir_all(cmd_dir) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, '.v.mod.stop'), '')!
+	os.write_file(os.join_path(foo_dir, 'v.mod'), "Module { name: 'foo', base_url: 'src' }\n")!
+	os.write_file(os.join_path(foo_dir, 'src', 'foo.v'), "module foo\n\npub const value = 'foo'\n")!
+	os.write_file(os.join_path(bar_dir, 'bar.v'), "module bar\n\npub const value = 'bar'\n")!
+	use_file := os.join_path(cmd_dir, 'use.v')
+	os.write_file(use_file, 'module main\n')!
+
+	prefs := pref.Preferences{}
+	assert resolve_ancestor_module_path(&prefs, 'foo.bar', 'foo/bar', use_file) == os.real_path(bar_dir)
+	assert resolve_local_or_project_module_path(&prefs, 'foo.bar', 'foo/bar', use_file,
+		os.real_path(foo_dir)) == os.real_path(bar_dir)
 }

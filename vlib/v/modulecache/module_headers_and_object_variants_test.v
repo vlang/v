@@ -398,11 +398,12 @@ fn test_retired_objects_are_reclaimed_after_the_last_reader_releases_them() ! {
 		reader.close()
 	}
 	ready := os.join_path(root, 'reader-ready')
-	for _ in 0 .. 500 {
+	reader_wait := time.new_stopwatch()
+	for reader_wait.elapsed() < 5 * time.second {
 		if os.exists(ready) || !reader.is_alive() {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert os.exists(ready)
 	writer.release()

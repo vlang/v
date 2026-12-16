@@ -74,14 +74,27 @@ pub fn connect_spec(spec ServerSpec) !&mcp.Client {
 // from it. connect_stdio inherits the current process environment, so the
 // change is made around the spawn and undone by restore_child_env. It returns
 // the previous values to restore.
+//
+// Every touched variable is captured before any of them changes: a key named by
+// both `env` and `bearer_token_env` must still restore its original value.
 fn apply_child_env(spec ServerSpec) map[string]string {
 	mut saved := map[string]string{}
+	mut touched := []string{}
+	for key, _ in spec.env {
+		touched << key
+	}
+	if spec.bearer_token_env != '' {
+		touched << spec.bearer_token_env
+	}
+	for key in touched {
+		if key !in saved {
+			saved[key] = os.getenv(key)
+		}
+	}
 	for key, value in spec.env {
-		saved[key] = os.getenv(key)
 		os.setenv(key, value, true)
 	}
 	if spec.bearer_token_env != '' {
-		saved[spec.bearer_token_env] = os.getenv(spec.bearer_token_env)
 		os.unsetenv(spec.bearer_token_env)
 	}
 	return saved

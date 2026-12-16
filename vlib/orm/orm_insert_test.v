@@ -454,3 +454,35 @@ fn test_the_result_of_insert_should_be_the_last_insert_id() {
 	assert addresses.len == 2
 	assert addresses.all(it.street == 'abc' && it.number == 123)
 }
+
+@[table: 'bad_table']
+struct Bad {
+	id   int @[primary; sql: serial]
+	link string
+}
+
+fn test_insert_with_reserved_name() {
+	db := sqlite.connect(':memory:') or { panic(err) }
+
+	bad := Bad{
+		link: 'test'
+	}
+	sql db {
+		create table Bad
+	}!
+	sql db {
+		insert bad into Bad
+	}!
+
+	sql db {
+		insert bad into Bad
+		insert bad into Bad
+		insert bad into Bad
+	}!
+
+	rows := sql db {
+		select from Bad
+	}!
+
+	assert rows.len == 4
+}
