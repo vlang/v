@@ -251,18 +251,23 @@ fn test_to_h2_request_trims_authority_from_host_header() {
 }
 
 fn test_h2_proxy_preserves_content_encoded_body() {
-	compressed := gzip.compress('encoded upstream body'.bytes())!
+	compressed := gzip.compress(h2_test_chunk('encoded upstream body'))!
 	upstream := H2ClientResponse{
 		status:  200
 		headers: [H2HeaderField{'content-encoding', 'gzip'}]
 		body:    compressed
 	}
 	assert h2_response_to_http(upstream)!.body == 'encoded upstream body'
-	assert h2_response_to_http(upstream, raw_body: true)!.body.bytes() == compressed
+	assert_h2_text(compressed, h2_response_to_http(upstream, raw_body: true)!.body)
+}
+
+fn h2_gzip_body() ![]u8 {
+	body := 'decoded body'.repeat(100)
+	return gzip.compress(h2_test_chunk(body))
 }
 
 fn test_h2_response_to_http_preserves_truncated_encoded_prefix() {
-	compressed := gzip.compress('decoded body'.repeat(100).bytes())!
+	compressed := h2_gzip_body()!
 	partial := compressed[..compressed.len - 4]
 	upstream := H2ClientResponse{
 		status:         200
@@ -270,15 +275,14 @@ fn test_h2_response_to_http_preserves_truncated_encoded_prefix() {
 		body:           partial
 		body_truncated: true
 	}
-	assert h2_response_to_http(upstream)!.body.bytes() == partial
+	assert_h2_text(partial, h2_response_to_http(upstream)!.body)
 }
 
 fn test_h2_response_to_http_enforces_decoded_byte_limit() {
-	compressed := gzip.compress('decoded body'.repeat(100).bytes())!
 	upstream := H2ClientResponse{
 		status:  200
 		headers: [H2HeaderField{'content-encoding', 'gzip'}]
-		body:    compressed
+		body:    h2_gzip_body()!
 	}
 	h2_response_to_http(upstream, max_total_decompressed_bytes: 32) or {
 		assert err is ResponseDecompressionLimitError, err.msg()
