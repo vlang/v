@@ -1390,6 +1390,19 @@ fn (g &Gen) stack_alloca_remaining(ptr_id int) ?int {
 	return none
 }
 
+// A right shift followed by a low-bit mask extracts a contiguous field.
+// Keep sign-fill bits out of the field for arithmetic shifts.
+fn (g &Gen) extract_width(shift ssa.Instruction, mask_id int) u32 {
+	if shift.op !in [.lshr, .ashr] { return 0 }
+	mask := g.m.values[mask_id]
+	if mask.kind != .constant || g.is_float_type(mask.typ) { return 0 }
+	bits := u64(parse_arm64_int(mask.name))
+	if bits == 0 || bits == ~u64(0) || bits & (bits + 1) != 0 { return 0 }
+	width := u32(mathbits.trailing_zeros_64(bits + 1))
+	offset := g.unsigned_imm12(shift.operands[1]) or { return 0 }
+	return if offset <= 64 - width { width } else { 0 }
+}
+
 fn (mut g Gen) gen_constant_shift(op ssa.OpCode, lhs_id int, count u64, width int, result_id int) {
 	if count >= u64(width) {
 		g.emit_mov_imm(8, 0)
@@ -1632,23 +1645,47 @@ fn (mut g Gen) gen_instr(val_id int) {
 			if g.value_home_reg(val_id) == folded_product_home {
 				return
 			}
-			if instr.op == .add && g.value_home_reg(instr.operands[1]) == folded_product_home {
-				product := g.m.instrs[g.m.values[instr.operands[1]].index]
-				base := g.load_val(instr.operands[0], 8)
-				left := g.load_val(product.operands[0], 9)
-				// ADD with a shifted register handles a power-of-two stride
-				// without materializing the multiplier for MADD.
-				scale := g.unsigned_imm12(product.operands[1]) or { 0 }
-				if product.op == .shl || (scale != 0 && scale & (scale - 1) == 0) {
-					shift := if product.op == .shl {
-						scale
+			left_folded := g.value_home_reg(instr.operands[0]) == folded_product_home
+			if left_folded || g.value_home_reg(instr.operands[1]) == folded_product_home {
+				// Only commutative operations may swap their operands.
+				id := instr.operands[if left_folded { 0 } else { 1 }]
+				other := instr.operands[if left_folded { 1 } else { 0 }]
+				producer := g.m.instrs[g.m.values[id].index]
+				scale := g.unsigned_imm12(producer.operands[1]) or { 0 }
+				if left_folded && instr.op == .and_ && g.m.values[other].kind == .constant {
+					width := g.extract_width(producer, other)
+					src := Reg(g.load_val(producer.operands[0], 8))
+					// UBFX uses immr = offset and imms = offset + width - 1.
+					g.emit32(asm_ubfx_lower(8, src, scale + width) | (scale << 16))
+					g.emit_wrap_to_width(8, val.typ)
+					g.store_val(8, val_id)
+					return
+				}
+				rn := Reg(g.load_val(other, 8))
+				rm := Reg(g.load_val(producer.operands[0], 9))
+				if producer.op == .mul {
+					if scale != 0 && scale & (scale - 1) == 0 {
+						g.emit32(asm_add_reg_lsl(8, rn, rm, u32(mathbits.trailing_zeros_64(scale))))
 					} else {
-						u32(mathbits.trailing_zeros_64(scale))
+						right := g.load_val(producer.operands[1], 10)
+						g.emit32(asm_madd(8, rm, Reg(right), rn))
 					}
-					g.emit32(asm_add_reg_lsl(Reg(8), Reg(base), Reg(left), shift))
 				} else {
-					right := g.load_val(product.operands[1], 10)
-					g.emit32(asm_madd(Reg(8), Reg(left), Reg(right), Reg(base)))
+					// ADD/SUB and logical operations share shift bits 23:22 and imm6.
+					kind := match producer.op {
+						.lshr { u32(1) }
+						.ashr { u32(2) }
+						else { u32(0) }
+					}
+					op := match instr.op {
+						.add { asm_add_reg(8, rn, rm) }
+						.sub { asm_sub_reg(8, rn, rm) }
+						.and_ { asm_and(8, rn, rm) }
+						.or_ { asm_orr(8, rn, rm) }
+						.xor { asm_eor(8, rn, rm) }
+						else { panic('arm64: invalid shifted operation ${instr.op}') }
+					}
+					g.emit32(op | (kind << 22) | (scale << 10))
 				}
 				g.emit_wrap_to_width(8, val.typ)
 				g.store_val(8, val_id)
