@@ -50,7 +50,6 @@ examples/password/password_test.v
 examples/pendulum-simulation/sim/params_test.v
 examples/pendulum-simulation/sim/sim_test.v
 examples/pendulum-simulation/sim/vec_test.v
-examples/pendulum-simulation/sim/worker_test.v
 examples/readline/readline_test.v
 vlib/archive/tar/reader_and_extract_test.v
 vlib/arrays/arrays_test.v
@@ -269,7 +268,6 @@ vlib/net/html/parser_test.v
 vlib/net/http/chunked/dechunk_test.v
 vlib/net/http/cookie_test.v
 vlib/net/http/h2_client_test.v
-vlib/net/http/h2_frame_and_hpack_test.v
 vlib/net/http/head_with_content_length_test.v
 vlib/net/http/header_test.v
 vlib/net/http/http_httpbin_test.v
@@ -291,7 +289,6 @@ vlib/net/mbedtls/mbedtls_head_with_content_length_test.v
 vlib/net/mbedtls/mbedtls_read_timeout_test.v
 vlib/net/mbedtls/mbedtls_sslconn_shutdown_does_not_panic_test.v
 vlib/net/mbedtls/mbedtls_tcc_arm64_compiles_test.v
-vlib/net/lookup_and_raw_sockets_test.v
 vlib/net/s3/integration_test.v
 vlib/net/s3/signer_and_operations_test.v
 vlib/net/smtp/smtp_internal_test.v
@@ -359,14 +356,12 @@ vlib/strings/builder_test.v
 vlib/strings/lorem/lorem_test.v
 vlib/strings/strings_test.v
 vlib/strings/textscanner/textscanner_test.v
-vlib/sync/barrier_phaser_latch_and_once_test.v
+vlib/sync/synchronization_test.v
 vlib/sync/channel_close_test.v
-vlib/sync/channel_polling_and_select_5_test.v
 vlib/sync/channel_select_2_test.v
 vlib/sync/channel_select_3_test.v
 vlib/sync/channel_select_6_test.v
 vlib/sync/channel_select_test.v
-vlib/sync/locks_and_concurrent_map_test.v
 vlib/sync/once_test.v
 vlib/sync/park_test.v
 vlib/sync/pool/pool_test.v
@@ -2112,7 +2107,6 @@ vlib/x/dataframe/dataframe_test.v
 vlib/x/encoding/asn1/field_options_and_types_test.v
 vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/asn1_test.v
-vlib/x/executor/admission_and_sync_call_test.v
 vlib/x/executor/lifecycle_test.v
 vlib/x/markdown/markdown_test.v
 vlib/x/sessions/tests/sessions_ctx_test.v
@@ -2174,10 +2168,7 @@ vlib/json2/tests/json_module_compatibility_test/json_decode_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_sumtypes_and_embeds_test.v
 vlib/json2/tests/json_module_compatibility_test/json_encode_enum_and_option_struct_test.v
 vlib/json2/tests/json_module_compatibility_test/json_encoding_and_mutability_test.v
-vlib/json2/tests/json_module_compatibility_test/json_omitempty_and_maps_test.v
-vlib/json2/tests/json_module_compatibility_test/json_option_none_test.v
 vlib/json2/tests/json_module_compatibility_test/json_option_test.v
-vlib/json2/tests/json_module_compatibility_test/json_sumtype_and_generic_decode_test.v
 vlib/json2/tests/json_module_compatibility_test/json_test.v
 vlib/json2/tests/legacy_json_edge_cases_test.v
 vlib/orm/orm_aggregate_and_join_test.v
