@@ -7872,6 +7872,10 @@ fn (mut b Builder) generate_map_find_body(func_id int) {
 
 // generate_map_exists_body supports generate map exists body handling for Builder.
 fn (mut b Builder) generate_map_exists_body(func_id int) {
+	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		b.generate_native_map_find_body(func_id, .exists)
+		return
+	}
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_map := b.m.type_store.get_ptr(b.map_type)
 	entry := b.m.add_block(func_id, 'entry')

@@ -460,6 +460,7 @@ fn (mut b Builder) compare_map_strings(id int, entry BlockID, left ValueID, righ
 
 enum NativeMapLookup {
 	index
+	exists
 	insert
 	get
 	get_check
@@ -492,6 +493,9 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 	direct_hash := tagged && 'map_hash_string' in b.runtime_fn_ids
 	direct_eq := tagged && 'map_eq_string' in b.runtime_fn_ids
 	dispatch := b.m.add_block(func_id, 'map_find_dispatch')
+	// Keep the hash callback live only through dispatch, before probing.
+	check_hash := if direct_hash { b.m.add_block(func_id, 'map_find_check_hash') } else { dispatch }
+	custom := if direct_hash { b.m.add_block(func_id, 'map_find_hash_custom') } else { dispatch }
 	hash_string := if direct_hash {
 		b.m.add_block(func_id, 'map_find_hash_string')
 	} else {
@@ -534,8 +538,6 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 	mut hash := ValueID(0)
 	if direct_hash {
 		// Avoid materializing the builtin address for callback-free maps.
-		check_hash := b.m.add_block(func_id, 'map_find_check_hash')
-		custom := b.m.add_block(func_id, 'map_find_hash_custom')
 		default := b.m.add_block(func_id, 'map_find_hash_default')
 		hash_fn := b.block_instr1(.load, dispatch, b.i64_type, b.map_state_field_ptr(dispatch, state, 9))
 		has_hash := b.block_instr2(.ne, dispatch, b.i1_type, hash_fn, zero)
@@ -641,7 +643,29 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 	stored_key := b.block_instr2(.add, compare_live, ptr_i8, keys, key_offset)
 	eq_fn_ptr := b.map_state_field_ptr(compare_live, state, 10)
 	eq_fn := b.block_instr1(.load, compare_live, b.i64_type, eq_fn_ptr)
-	// Keep the comparison blocks together so the key pointers do not span unrelated calls.
+	// Finish byte-key cases before creating the string blocks. The allocator
+	// can then reuse the key-size register during string comparison.
+	byte_entry := bytes_compare
+	if tagged {
+		// Unaligned integer comparison is exact for byte keys of these sizes.
+		for width in [4, 8] {
+			word := b.m.add_block(func_id, 'map_eq_word_${width}')
+			other := b.m.add_block(func_id, 'map_eq_other_${width}')
+			fits := b.block_instr2(.eq, bytes_compare, b.i1_type, key_size, b.m.get_or_add_const(b.i64_type, width.str()))
+			b.block_instr3(.br, bytes_compare, b.void_type, fits, ValueID(word), ValueID(other))
+			typ := if width == 4 { b.u32_type } else { b.i64_type }
+			stored := b.block_instr1(.load, word, typ, stored_key)
+			wanted := b.block_instr1(.load, word, typ, key)
+			equal := b.block_instr2(.eq, word, b.i1_type, stored, wanted)
+			b.block_instr3(.br, word, b.void_type, equal, ValueID(found), ValueID(next))
+			bytes_compare = other
+		}
+	}
+	memcmp_ref := b.m.add_value(.func_ref, b.i64_type, 'memcmp', b.fn_ids['memcmp'])
+	comparison := b.block_instr4(.call, bytes_compare, b.i64_type, memcmp_ref, stored_key, key,
+		key_size)
+	equal_bytes := b.block_instr2(.eq, bytes_compare, b.i1_type, comparison, zero)
+	b.block_instr3(.br, bytes_compare, b.void_type, equal_bytes, ValueID(found), ValueID(next))
 	string_compare := b.m.add_block(func_id, 'map_find_string')
 	has_eq_fn := b.block_instr2(.ne, compare_live, b.i1_type, eq_fn, zero)
 	if direct_eq {
@@ -664,7 +688,7 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 		ValueID(next))
 	is_string := b.native_map_key_is_string(typed_compare, state, key_size)
 	b.block_instr3(.br, typed_compare, b.void_type, is_string, ValueID(string_compare),
-		ValueID(bytes_compare))
+		ValueID(byte_entry))
 	if tagged && b.m.struct_field_size(b.str_type, 1) == 8 {
 		b.compare_map_strings(func_id, string_compare, stored_key, key, found, next)
 	} else {
@@ -678,30 +702,16 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 			key_string)
 		b.block_instr3(.br, string_compare, b.void_type, equal_string, ValueID(found), ValueID(next))
 	}
-	if tagged {
-		// Unaligned integer comparison is exact for byte keys of these sizes.
-		for width in [4, 8] {
-			word := b.m.add_block(func_id, 'map_eq_word_${width}')
-			other := b.m.add_block(func_id, 'map_eq_other_${width}')
-			fits := b.block_instr2(.eq, bytes_compare, b.i1_type, key_size, b.m.get_or_add_const(b.i64_type, width.str()))
-			b.block_instr3(.br, bytes_compare, b.void_type, fits, ValueID(word), ValueID(other))
-			typ := if width == 4 { b.u32_type } else { b.i64_type }
-			stored := b.block_instr1(.load, word, typ, stored_key)
-			wanted := b.block_instr1(.load, word, typ, key)
-			equal := b.block_instr2(.eq, word, b.i1_type, stored, wanted)
-			b.block_instr3(.br, word, b.void_type, equal, ValueID(found), ValueID(next))
-			bytes_compare = other
-		}
-	}
-	memcmp_ref := b.m.add_value(.func_ref, b.i64_type, 'memcmp', b.fn_ids['memcmp'])
-	comparison := b.block_instr4(.call, bytes_compare, b.i64_type, memcmp_ref, stored_key, key,
-		key_size)
-	equal_bytes := b.block_instr2(.eq, bytes_compare, b.i1_type, comparison, zero)
-	b.block_instr3(.br, bytes_compare, b.void_type, equal_bytes, ValueID(found), ValueID(next))
 	advanced := b.block_instr2(.add, next, b.i64_type, slot, one)
 	next_slot := b.block_instr2(.and_, next, b.i64_type, advanced, mask)
 	b.block_instr2(.store, next, b.void_type, next_slot, slot_slot)
 	b.block_instr1(.jmp, next, b.void_type, ValueID(probe))
+	if mode == .exists {
+		// Membership needs no dense position after the key comparison.
+		b.block_instr1(.ret, found, b.void_type, b.m.get_or_add_const(b.i1_type, '1'))
+		b.block_instr1(.ret, missing, b.void_type, b.m.get_or_add_const(b.i1_type, '0'))
+		return
+	}
 	if mode in [.get, .get_check] {
 		// The probe already has the state and dense position. Return the value
 		// address directly so callers need not retain the map across the call.
