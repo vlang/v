@@ -346,6 +346,9 @@ fn test_rollback_preserves_active_image_after_failed_backup() ! {
 	assert slot.read_image()! == 'old firmware'.bytes()
 }
 
+const new_firmware = 'new firmware'.bytes()
+const next_firmware = 'next firmware'.bytes()
+
 fn test_write_image_keeps_active_bytes_when_backup_copy_fails() ! {
 	dir := temp_slot_dir('backup-copy-fail')
 	defer { os.rmdir_all(dir) or {} }
@@ -353,7 +356,7 @@ fn test_write_image_keeps_active_bytes_when_backup_copy_fails() ! {
 	os.setenv('V_OTA_FAIL_AT', 'backup_copy', true)
 	defer { os.unsetenv('V_OTA_FAIL_AT') }
 	mut err_msg := ''
-	slot.write_image('new firmware'.bytes()) or { err_msg = err.msg() }
+	slot.write_image(new_firmware) or { err_msg = err.msg() }
 	assert err_msg.contains('injected failure at backup_copy'), err_msg
 	reopened := new_file_slot(dir)!
 	assert reopened.state() == .active
@@ -367,7 +370,7 @@ fn test_write_image_keeps_active_bytes_when_backup_rename_fails() ! {
 	os.setenv('V_OTA_FAIL_AT', 'backup_rename', true)
 	defer { os.unsetenv('V_OTA_FAIL_AT') }
 	mut err_msg := ''
-	slot.write_image('new firmware'.bytes()) or { err_msg = err.msg() }
+	slot.write_image(new_firmware) or { err_msg = err.msg() }
 	assert err_msg.contains('injected failure at backup_rename'), err_msg
 	reopened := new_file_slot(dir)!
 	assert reopened.state() == .active
@@ -381,7 +384,7 @@ fn test_write_image_keeps_active_bytes_when_state_write_fails() ! {
 	os.setenv('V_OTA_FAIL_AT', 'state_write', true)
 	defer { os.unsetenv('V_OTA_FAIL_AT') }
 	mut err_msg := ''
-	slot.write_image('new firmware'.bytes()) or { err_msg = err.msg() }
+	slot.write_image(new_firmware) or { err_msg = err.msg() }
 	assert err_msg.contains('injected failure at state_write'), err_msg
 	assert slot.state() == .active
 	reopened := new_file_slot(dir)!
@@ -396,7 +399,7 @@ fn test_write_image_keeps_active_bytes_when_image_write_fails() ! {
 	os.setenv('V_OTA_FAIL_AT', 'image_write', true)
 	defer { os.unsetenv('V_OTA_FAIL_AT') }
 	mut err_msg := ''
-	slot.write_image('new firmware'.bytes()) or { err_msg = err.msg() }
+	slot.write_image(new_firmware) or { err_msg = err.msg() }
 	assert err_msg.contains('injected failure at image_write'), err_msg
 	assert slot.state() == .active
 	reopened := new_file_slot(dir)!
@@ -411,7 +414,7 @@ fn test_write_image_keeps_active_bytes_when_image_replace_fails() ! {
 	os.setenv('V_OTA_FAIL_AT', 'image_replace', true)
 	defer { os.unsetenv('V_OTA_FAIL_AT') }
 	mut err_msg := ''
-	slot.write_image('new firmware'.bytes()) or { err_msg = err.msg() }
+	slot.write_image(new_firmware) or { err_msg = err.msg() }
 	assert err_msg.contains('injected failure at image_replace'), err_msg
 	assert slot.state() == .active
 	reopened := new_file_slot(dir)!
@@ -423,7 +426,7 @@ fn test_activate_commits_state_before_removing_the_backup() ! {
 	dir := temp_slot_dir('activate-backup')
 	defer { os.rmdir_all(dir) or {} }
 	mut slot := prepare_active_slot(dir)!
-	slot.write_image('next firmware'.bytes())!
+	slot.write_image(next_firmware)!
 	slot.mark_bootable()!
 	os.setenv('V_OTA_FAIL_AT', 'activate_remove_backup', true)
 	defer { os.unsetenv('V_OTA_FAIL_AT') }
@@ -467,7 +470,7 @@ fn test_failed_mark_bootable_preserves_pending_state() ! {
 		dir := temp_slot_dir('mark_' + step)
 		defer { os.rmdir_all(dir) or {} }
 		mut slot := prepare_active_slot(dir)!
-		slot.write_image('next firmware'.bytes())!
+		slot.write_image(next_firmware)!
 		os.setenv('V_OTA_FAIL_AT', step, true)
 		mut msg := ''
 		slot.mark_bootable() or { msg = err.msg() }
@@ -486,7 +489,7 @@ fn test_failed_rollback_preserves_retry_on_same_slot() ! {
 		dir := temp_slot_dir('rollback_' + step)
 		defer { os.rmdir_all(dir) or {} }
 		mut slot := prepare_active_slot(dir)!
-		slot.write_image('next firmware'.bytes())!
+		slot.write_image(next_firmware)!
 		os.setenv('V_OTA_FAIL_AT', step, true)
 		mut msg := ''
 		slot.rollback() or { msg = err.msg() }
@@ -508,7 +511,7 @@ fn test_reopen_resumes_interrupted_rollback() ! {
 			dir := temp_slot_dir('${step}_${with_backup}')
 			defer { os.rmdir_all(dir) or {} }
 			mut slot := if with_backup { prepare_active_slot(dir)! } else { new_file_slot(dir)! }
-			slot.write_image('next firmware'.bytes())!
+			slot.write_image(next_firmware)!
 			slot.mark_bootable()!
 			os.setenv('V_OTA_FAIL_AT', step, true)
 			mut msg := ''
@@ -536,7 +539,7 @@ fn test_retry_after_restoring_image_but_failing_final_commit() ! {
 	dir := temp_slot_dir('rollback_final_commit')
 	defer { os.rmdir_all(dir) or {} }
 	mut slot := prepare_active_slot(dir)!
-	slot.write_image('next firmware'.bytes())!
+	slot.write_image(next_firmware)!
 	for step in ['rollback_started', 'state_commit'] {
 		os.setenv('V_OTA_FAIL_AT', step, true)
 		mut msg := ''
