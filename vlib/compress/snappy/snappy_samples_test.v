@@ -28,7 +28,9 @@ fn normalize_alice_text(data []u8) string {
 }
 
 fn test_framing_compress_decompress_alice() {
+	mut b := benchmark.start()
 	alice_compressed := encode_stream(alice_sample)
+	b.measure('framing_alice')
 	defer {
 		// The compressed buffer belongs to this test.
 		unsafe { alice_compressed.free() }
@@ -56,28 +58,10 @@ fn test_precompressed_framing_alice() {
 	}
 }
 
-fn test_benchmark_framing_alice() {
-	mut b := benchmark.start()
-
-	encoded := encode_stream(alice_sample)
-
-	b.measure('framing_alice')
-	// Release the encoded result after measuring compression.
-	unsafe { encoded.free() }
-}
-
-fn test_benchmark_block_alice() {
-	mut b := benchmark.start()
-
-	encoded := compress(alice_sample)
-
-	b.measure('block_alice')
-	// Release the encoded result after measuring compression.
-	unsafe { encoded.free() }
-}
-
 fn test_block_compress_decompress_alice() {
+	mut b := benchmark.start()
 	alice_compressed := compress(alice_sample)
+	b.measure('block_alice')
 	defer {
 		// The compressed buffer belongs to this test.
 		unsafe { alice_compressed.free() }

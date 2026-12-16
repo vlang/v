@@ -83,3 +83,23 @@ fn test_native_compiler_cache_accepts_tinycc_from_the_selected_checkout() ! {
 	os.write_file(compiler, '#!/bin/sh\nexit 0\n')!
 	assert !v3_native_compiler_cacheable_in_root(compiler, root)
 }
+
+fn test_native_compiler_args_start_the_compiler_only_for_a_search_prefix() ! {
+	root := os.join_path(os.vtmp_dir(), 'v3_native_args_probe_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	started := os.join_path(root, 'started')
+	compiler := os.join_path(root, 'probe-cc')
+	os.write_file(compiler, '#!/bin/sh
+echo started >> ${os.quoted_path(started)}
+echo "clang version 1.0.0"
+')!
+	os.chmod(compiler, 0o755)!
+	// The cache checks the arguments of every native object: a gg program on macOS has 118.
+	assert v3_native_compiler_args_cacheable(compiler, ['-O2', '-I', root, '-Bstatic', '-Bdynamic'])
+	assert !v3_native_compiler_args_cacheable(compiler, ['@flags.txt', '-B${root}'])
+	assert !os.exists(started)
+	// Only a `-B` search prefix depends on the kind of the compiler, which it then asks.
+	assert !v3_native_compiler_args_cacheable(compiler, ['-O2', '-B${root}'])
+	assert os.exists(started)
+}

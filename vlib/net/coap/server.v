@@ -9,6 +9,11 @@ import time
 // piggybacked: the handler must not keep the request for a later reply.
 pub type Handler = fn (request Message, addr net.Addr) Message
 
+struct CachedReply {
+	data    []u8
+	expires time.Time
+}
+
 // serve_poll_interval is how long serve waits for a datagram before checking
 // whether stop was called, so the server can idle and still be stoppable.
 const serve_poll_interval = 100 * time.millisecond
@@ -50,7 +55,7 @@ mut:
 	mu      &sync.Mutex  = unsafe { nil }
 	stopped bool
 	next_id u16
-	seen    map[string][]u8
+	seen    map[string]CachedReply
 	options ServerOptions
 	// block1 reassembles uploads per peer and token.
 	block1 map[string]Block1State
@@ -74,7 +79,7 @@ pub fn new_server(address string, handler Handler, options ServerOptions) !&Serv
 		conn:        conn
 		handler:     handler
 		mu:          &sync.Mutex{}
-		seen:        map[string][]u8{}
+		seen:        map[string]CachedReply{}
 		options:     options
 		block1:      map[string]Block1State{}
 		block2:      map[string]Message{}
@@ -91,7 +96,7 @@ pub fn (s &Server) local_addr() !net.Addr {
 
 // serve handles requests until stop is called or the socket fails.
 pub fn (mut s Server) serve() ! {
-	mut buf := []u8{len: 1500}
+	mut buf := []u8{len: 65535}
 	for {
 		s.mu.lock()
 		stopped := s.stopped
@@ -104,11 +109,11 @@ pub fn (mut s Server) serve() ! {
 			s.mu.lock()
 			stopped_now := s.stopped
 			s.mu.unlock()
+			if err.code() == net.err_timed_out_code && !stopped_now {
+				continue
+			}
 			if stopped_now {
 				return
-			}
-			if err.code() == net.err_timed_out.code() {
-				continue
 			}
 			return err
 		}
@@ -116,28 +121,33 @@ pub fn (mut s Server) serve() ! {
 			continue
 		}
 		request := decode(buf[..n]) or { continue }
-		if request.msg_type == .ack {
-			// An acknowledged notification no longer needs its RST mapping.
+		if request.msg_type in [.ack, .rst] {
 			s.mu.lock()
-			s.notify_ids.delete(request.message_id)
+			if key := s.notify_ids[request.message_id] {
+				if reg := s.observers[key] {
+					if reg.addr.str() == addr.str() {
+						if request.msg_type == .rst {
+							s.observers.delete(key)
+						}
+						s.notify_ids.delete(request.message_id)
+					}
+				}
+			}
 			s.mu.unlock()
 			continue
 		}
-		if request.msg_type == .rst {
-			// A reset notification deregisters the observation.
-			s.mu.lock()
-			if key := s.notify_ids[request.message_id] {
-				s.observers.delete(key)
-			}
-			s.notify_ids.delete(request.message_id)
-			s.mu.unlock()
+		if !is_request(request.code) {
 			continue
 		}
 		key := '${addr.str()}#${request.message_id}'
 		if cached := s.seen[key] {
 			// A retransmission gets the cached response again.
-			s.conn.write_to(addr, cached)!
-			continue
+			if time.now() < cached.expires {
+				if cached.data.len > 0 {
+					s.conn.write_to(addr, cached.data)!
+				}
+				continue
+			}
 		}
 		reply := s.process(request, addr)
 		mut outgoing := reply
@@ -153,20 +163,26 @@ pub fn (mut s Server) serve() ! {
 			s.mu.unlock()
 			outgoing.message_id = message_id
 		}
+		mut encoded := []u8{}
 		if outgoing.code != code_empty {
-			encoded := outgoing.encode()!
-			s.conn.write_to(addr, encoded)!
-			if s.seen.len > 1024 {
-				s.seen.clear()
-			}
-			s.seen[key] = encoded
+			encoded = outgoing.encode()!
 		} else if request.msg_type == .con {
 			ack := Message{
-				msg_type:   MessageType.ack
-				code:       code_empty
+				msg_type:   .ack
 				message_id: request.message_id
 			}
-			s.conn.write_to(addr, ack.encode()!)!
+			encoded = ack.encode()!
+		}
+		if encoded.len > 0 {
+			s.conn.write_to(addr, encoded)!
+		}
+		if s.seen.len >= 1024 {
+			s.seen.clear()
+		}
+		// Default EXCHANGE_LIFETIME from RFC 7252 section 4.8.2.
+		s.seen[key] = CachedReply{
+			data:    encoded
+			expires: time.now().add(247 * time.second)
 		}
 	}
 }
@@ -175,9 +191,15 @@ pub fn (mut s Server) serve() ! {
 // the handler and Block2 slicing.
 fn (mut s Server) process(request Message, addr net.Addr) Message {
 	mut req := request
+	req_block2 := req.block(opt_block2)
+	if b := req_block2 {
+		if !b.is_valid() || b.more {
+			return response(code_bad_option, []u8{}, none)
+		}
+	}
 	// Block1: reassemble an uploaded body.
 	if b1 := req.block(opt_block1) {
-		if !b1.is_valid() {
+		if !b1.is_valid() || !valid_block_payload(b1, req.payload.len) {
 			return response(code_bad_option, []u8{}, none)
 		}
 		key := '${addr.str()}#${req.token.bytestr()}'
@@ -249,8 +271,7 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 	}
 	// Block2: a follow-up block request is served from the cached response,
 	// so a handler with side effects runs once per transfer.
-	cache_key := '${addr.str()}#${req.token.bytestr()}#${req.uri_path()}'
-	req_block2 := req.block(opt_block2)
+	cache_key := '${addr.str()}#${req.token.hex()}#${req.code}#${req.uri_path()}'
 	mut reply := Message{}
 	mut from_cache := false
 	if b := req_block2 {
@@ -258,10 +279,14 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 			if cached := s.block2[cache_key] {
 				reply = cached
 				from_cache = true
+			} else if req.code != code_get {
+				// A follow-up has no original body. Never replay a write on cache eviction.
+				return response(code_bad_option, []u8{}, none)
 			}
 		}
 	}
 	if !from_cache {
+		s.block2.delete(cache_key)
 		reply = s.handler(req, addr)
 	}
 	mut out := reply
@@ -270,9 +295,6 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 		mut num := u32(0)
 		mut requested := false
 		if b := req_block2 {
-			if !b.is_valid() {
-				return response(code_bad_option, []u8{}, none)
-			}
 			szx = b.szx
 			num = b.num
 			requested = true
@@ -287,7 +309,7 @@ fn (mut s Server) process(request Message, addr net.Addr) Message {
 				}
 			}
 			offset := int(num) * size
-			if offset >= out.payload.len && out.payload.len > 0 {
+			if offset > 0 && offset >= out.payload.len {
 				return response(code_bad_option, []u8{}, none)
 			}
 			end := if offset + size < out.payload.len { offset + size } else { out.payload.len }
@@ -378,10 +400,10 @@ pub fn (mut s Server) notify(path string, payload []u8, content_format ?u16) !in
 		}
 		encoded := msg.encode()!
 		s.conn.write_to(reg.addr, encoded)!
-		s.notify_ids[msg.message_id] = key
-		if s.notify_ids.len > 256 {
+		if s.notify_ids.len >= 256 {
 			s.notify_ids.clear()
 		}
+		s.notify_ids[msg.message_id] = key
 		sent++
 	}
 	return sent

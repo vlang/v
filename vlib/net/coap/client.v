@@ -75,6 +75,9 @@ fn (mut c Client) next_token() []u8 {
 // retransmitting confirmable messages with exponential backoff.
 fn exchange_on(mut conn &net.UdpConn, request Message, timeout time.Duration, max_retransmit int, confirmable bool) !Message {
 	encoded := request.encode()!
+	remote := conn.sock.remote() or { return error('coap: no remote address') }
+	expected := remote.str()
+	mut buf := []u8{len: 65535}
 	mut wait := timeout
 	mut attempt := 0
 	mut acked := false
@@ -86,47 +89,40 @@ fn exchange_on(mut conn &net.UdpConn, request Message, timeout time.Duration, ma
 				break
 			}
 			conn.set_read_deadline(deadline)
-			mut buf := []u8{len: 1500}
-			n, _ := conn.read(mut buf) or { break }
+			n, from := conn.read(mut buf) or { break }
+			if from.str() != expected {
+				continue
+			}
 			resp := decode(buf[..n]) or { continue }
-			if resp.msg_type in [.ack, .rst] && resp.message_id != request.message_id {
-				continue
-			}
-			// Empty ACKs and resets identify the exchange by message ID alone.
-			if resp.code == code_empty && resp.msg_type == .rst {
-				return err_reset
-			}
-			if resp.code == code_empty && resp.msg_type == .ack {
-				if !acked {
-					acked = true
-					deadline = time.now().add(wait * 2)
+			// Empty acknowledgements and resets carry no token (RFC 7252 section 4.4).
+			if resp.msg_type in [.ack, .rst] {
+				if resp.message_id != request.message_id || acked {
+					continue
 				}
-				continue
-			}
-			if resp.token != request.token {
-				continue
-			}
-			match resp.msg_type {
-				.rst {
+				if resp.msg_type == .rst {
 					return err_reset
 				}
-				.ack {
-					return resp
+				if !confirmable {
+					continue
 				}
-				.con {
-					// A separate response must be acknowledged.
-					ack := Message{
-						msg_type:   MessageType.ack
-						code:       code_empty
-						message_id: resp.message_id
-					}
-					conn.write(ack.encode()!) or {}
-					return resp
-				}
-				.non {
-					return resp
+				if resp.code == code_empty {
+					acked = true
+					deadline = time.now().add(wait * 2)
+					continue
 				}
 			}
+			if !is_response(resp.code) || resp.token != request.token {
+				continue
+			}
+			if resp.msg_type == .con {
+				ack := Message{
+					msg_type:   .ack
+					message_id: resp.message_id
+				}
+				ack_data := ack.encode()!
+				conn.write(ack_data)!
+			}
+			return resp
 		}
 		if acked || !confirmable || attempt >= max_retransmit {
 			return err_no_response
@@ -204,17 +200,19 @@ pub fn (mut c Client) request(method u8, path string, opts RequestOptions) !Mess
 				if resp.code != code_continue {
 					return resp
 				}
-				if b := resp.block(opt_block1) {
-					if !b.is_valid() {
-						return err_bad_block
-					}
-					if b.num != num {
-						return err_block_mismatch
-					}
+				ack := resp.block(opt_block1) or { return err_block_mismatch }
+				if !ack.is_valid() {
+					return err_bad_block
+				}
+				if ack.num != num || !ack.more || ack.szx != szx {
+					return err_block_mismatch
 				}
 				offset = end
 				num++
 				continue
+			}
+			if resp.code == code_continue {
+				return err_block_mismatch
 			}
 			reply = resp
 			break

@@ -70,13 +70,16 @@ pub fn (mut c Client) observe(path string, handler fn (Message)) !ObserveHandle 
 }
 
 // observe_loop reads notifications for token, acknowledges confirmable ones
-// and calls handler. It exits when the observation is cancelled, reset, or
+// and calls handler. It exits when the observation is cancelled or
 // the deregistration reply arrives.
 fn observe_loop(state &ObserveState, handler fn (Message), token []u8) {
+	defer { state.done.done() }
+	remote := state.conn.sock.remote() or { return }
+	expected := remote.str()
+	mut buf := []u8{len: 65535}
 	for {
 		state.conn.set_read_deadline(time.now().add(observe_poll_interval))
-		mut buf := []u8{len: 1500}
-		n, _ := state.conn.read(mut buf) or {
+		n, from := state.conn.read(mut buf) or {
 			state.mu.lock()
 			stopped_now := state.stopped
 			state.mu.unlock()
@@ -85,8 +88,11 @@ fn observe_loop(state &ObserveState, handler fn (Message), token []u8) {
 			}
 			continue
 		}
+		if from.str() != expected {
+			continue
+		}
 		msg := decode(buf[..n]) or { continue }
-		if msg.token != token {
+		if !is_response(msg.code) || msg.token != token {
 			continue
 		}
 		match msg.msg_type {
@@ -100,10 +106,6 @@ fn observe_loop(state &ObserveState, handler fn (Message), token []u8) {
 					state.conn.write(ack_data) or {}
 				}
 			}
-			.rst {
-				// The server reset the observation.
-				break
-			}
 			else {}
 		}
 		if msg.option(opt_observe) == none {
@@ -113,7 +115,6 @@ fn observe_loop(state &ObserveState, handler fn (Message), token []u8) {
 		}
 		handler(msg)
 	}
-	state.done.done()
 }
 
 // cancel deregisters the observation with Observe=1 and stops dispatching

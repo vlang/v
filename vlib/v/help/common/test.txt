@@ -89,3 +89,7 @@ should see something like this:
 
 See [TESTS.md](https://github.com/vlang/v/blob/master/TESTS.md) for more
 information about how to test V itself.
+
+The runner clears VFLAGS and exports the session compiler flags in
+VTEST_VFLAGS. A test that invokes V can opt in to these flags by passing
+the arguments from `os.split_args(os.getenv('VTEST_VFLAGS'))!` to that build.

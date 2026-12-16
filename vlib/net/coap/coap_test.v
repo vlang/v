@@ -122,6 +122,8 @@ fn test_client_server_loopback() ! {
 	mut server := new_server('127.0.0.1:0', handle)!
 	port := server.local_addr()!.str().all_after_last(':').int()
 	spawn serve_server(mut server)
+	// A quiet period longer than the UDP polling timeout must not end serve().
+	time.sleep(200 * time.millisecond)
 	mut client := new_client('127.0.0.1:${port}', ClientOptions{
 		timeout: 1 * time.second
 	})!
@@ -143,4 +145,72 @@ fn test_client_server_loopback() ! {
 	wrong_method := client.get('/echo')!
 	assert wrong_method.code == code_method_not_allowed
 	server.stop()
+}
+
+fn test_empty_message_and_option_bounds() {
+	for data in [[u8(0x61), 0, 0, 1, 1], [u8(0x40), 1, 0, 1, 0xe0, 0xff, 0xff]] {
+		if _ := decode(data) {
+			assert false, 'accepted malformed message'
+		}
+	}
+	msg := Message{
+		code:    code_get
+		options: [string_option(1, 'x'.repeat(65805))]
+	}
+	if _ := msg.encode() {
+		assert false, 'encoded oversized option'
+	}
+}
+
+fn send_control_messages(mut socket net.UdpConn, reset bool) ! {
+	defer { socket.close() or {} }
+	mut buf := []u8{len: 1500}
+	n, addr := socket.read(mut buf)!
+	req := decode(buf[..n])!
+	wrong := Message{
+		msg_type:   .ack
+		code:       code_content
+		message_id: req.message_id + 1
+		token:      req.token
+	}
+	socket.write_to(addr, wrong.encode()!)!
+	control := Message{
+		msg_type:   if reset { MessageType.rst } else { MessageType.ack }
+		message_id: req.message_id
+	}
+	socket.write_to(addr, control.encode()!)!
+	if reset {
+		return
+	}
+	// After an empty ACK, only a separate response can complete the request.
+	late := Message{ ...wrong, message_id: req.message_id }
+	socket.write_to(addr, late.encode()!)!
+	separate := Message{ ...wrong, msg_type: .con }
+	socket.write_to(addr, separate.encode()!)!
+	count, _ := socket.read(mut buf)!
+	ack := decode(buf[..count])!
+	assert ack.msg_type == .ack
+	assert ack.code == code_empty
+	assert ack.message_id == separate.message_id
+}
+
+fn test_empty_ack_and_reset_match_by_message_id() ! {
+	for reset in [false, true] {
+		mut socket := net.listen_udp('127.0.0.1:0')!
+		socket.set_read_timeout(3 * time.second)
+		mut client := new_client(socket.sock.address()!.str(),
+			timeout:        time.second
+			max_retransmit: 0
+		)!
+		t := spawn send_control_messages(mut socket, reset)
+		if reply := client.get('/') {
+			assert !reset
+			assert reply.msg_type == .con
+		} else {
+			assert reset
+			assert err.msg() == err_reset.msg()
+		}
+		t.wait()!
+		client.close()!
+	}
 }
