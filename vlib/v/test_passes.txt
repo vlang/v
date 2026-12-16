@@ -318,10 +318,9 @@ vlib/net/mbedtls/mbedtls_read_timeout_test.v
 vlib/net/mbedtls/mbedtls_sslconn_shutdown_does_not_panic_test.v
 vlib/net/mbedtls/mbedtls_tcc_arm64_compiles_test.v
 vlib/net/raw_test.v
-vlib/net/s3/bucket_and_fetch_test.v
+vlib/net/s3/bucket_and_object_operations_test.v
 vlib/net/s3/credentials_test.v
 vlib/net/s3/integration_test.v
-vlib/net/s3/list_and_errors_test.v
 vlib/net/s3/signer_test.v
 vlib/net/smtp/smtp_internal_test.v
 vlib/net/smtp/smtp_test.v
@@ -363,8 +362,7 @@ vlib/os/signal_test.v
 vlib/os/os_file_meta_test.v
 vlib/pico_http_parser/pico_http_parser_test.v
 vlib/picoev/picoev_test.v
-vlib/picohttpparser/request_headers_body_and_formatting_test.v
-vlib/picohttpparser/request_and_response_builder_test.v
+vlib/picohttpparser/request_and_response_test.v
 vlib/pool/connection_test.v
 vlib/rand/cuid2/cuid2_test.v
 vlib/rand/dist_test.v
@@ -2178,7 +2176,6 @@ vlib/crypto/ed25519/internal/edwards25519/element_test.v
 vlib/net/http/h2_conn_test.v
 vlib/net/http/h2_mux_conn_test.v
 vlib/net/http/h2_server_test.v
-vlib/net/jsonrpc/server_test.v
 vlib/v/tests/comptime/comptime_call_test.v
 vlib/v/tests/generics/generic_array_of_alias_test.v
 vlib/v/tests/generics/generic_auto_str_nested_generic_field_test.v
