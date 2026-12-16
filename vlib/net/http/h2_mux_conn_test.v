@@ -370,8 +370,7 @@ fn test_mux_flow_control_blocks_and_resumes() {
 	}
 	mut out := &MuxResults{}
 	body_len := 100000
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'POST'
 		authority: 't'
 		path:      '/up'
@@ -439,7 +438,7 @@ fn test_mux_flow_control_blocks_and_resumes() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.errs.len == 0, 'worker errors: ${out.errs}'
@@ -458,8 +457,7 @@ fn test_mux_rst_wakes_blocked_body_sender() {
 	}
 	mut out := &MuxResults{}
 	body_len := 100000
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'POST'
 		authority: 't'
 		path:      '/up'
@@ -498,7 +496,7 @@ fn test_mux_rst_wakes_blocked_body_sender() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	upload_err := out.errs['/up'] or { '' }
@@ -519,8 +517,7 @@ fn test_mux_early_final_response_with_body_wakes_blocked_upload() {
 	}
 	mut out := &MuxResults{}
 	body_len := 100000
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'POST'
 		authority: 't'
 		path:      '/up'
@@ -580,7 +577,7 @@ fn test_mux_early_final_response_with_body_wakes_blocked_upload() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	upload_err := out.errs['/up'] or { '' }
@@ -604,8 +601,7 @@ fn test_mux_response_missing_status_resets_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'GET'
 		authority: 't'
 		path:      '/get'
@@ -640,7 +636,7 @@ fn test_mux_response_missing_status_resets_stream() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	get_err := out.errs['/get'] or { '' }
@@ -662,8 +658,7 @@ fn test_mux_response_malformed_status_resets_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'GET'
 		authority: 't'
 		path:      '/get'
@@ -697,7 +692,7 @@ fn test_mux_response_malformed_status_resets_stream() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	get_err := out.errs['/get'] or { '' }
@@ -719,8 +714,7 @@ fn test_mux_refused_stream_reset_is_retryable() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'POST'
 		authority: 't'
 		path:      '/refused'
@@ -743,7 +737,7 @@ fn test_mux_refused_stream_reset_is_retryable() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.errs['/refused'] or { '' } != '', 'expected the refused POST to fail'
@@ -765,8 +759,7 @@ fn test_mux_padded_data_credits_full_flow_control() {
 	data := 'hi'.bytes()
 	pad := []u8{len: 100}
 	payload_len := 1 + data.len + pad.len // pad-length byte + data + padding
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/p' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/p' }, mut out)
 	peer_thread := spawn fn [data, pad, payload_len] (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -803,7 +796,7 @@ fn test_mux_padded_data_credits_full_flow_control() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.statuses['/p'] == 200
@@ -823,8 +816,7 @@ fn test_mux_push_promise_fails_connection() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/pp' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/pp' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -846,7 +838,7 @@ fn test_mux_push_promise_fails_connection() {
 		}
 		peer.respond_headers(ids[0], true) or {}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.statuses['/pp'] or { 0 } != 200, 'a PUSH_PROMISE must fail the connection, not be ignored'
@@ -864,8 +856,7 @@ fn test_mux_invalid_enable_push_fails_connection() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/ep' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/ep' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -890,7 +881,7 @@ fn test_mux_invalid_enable_push_fails_connection() {
 		}
 		peer.respond_headers(ids[0], true) or {}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.statuses['/ep'] or { 0 } != 200, 'an invalid ENABLE_PUSH must fail the connection'
@@ -1121,8 +1112,7 @@ fn test_mux_cancel_credits_all_received_data() {
 	}
 	mut out := &MuxResults{}
 	total := 30
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority:            't'
 		path:                 '/c'
 		stop_receiving_limit: 5
@@ -1166,7 +1156,7 @@ fn test_mux_cancel_credits_all_received_data() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert peer.conn_window_updates == u64(total), 'cancel must credit every received DATA byte'
