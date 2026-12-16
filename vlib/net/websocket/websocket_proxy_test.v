@@ -43,8 +43,10 @@ fn start_proxy_ws_server_in_thread(mut ws websocket.Server) {
 	spawn fn [mut ws] () {
 		ws.listen() or { panic('websocket server could not listen, err: ${err}') }
 	}()
+	mut delay := time.millisecond
 	for ws.get_state() != .open {
-		time.sleep(10 * time.millisecond)
+		time.sleep(delay)
+		delay = 10 * time.millisecond
 	}
 }
 

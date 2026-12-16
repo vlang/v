@@ -315,6 +315,7 @@ pub mut:
 	capture_output            bool
 	prefs                     pref.Preferences
 	comptime_result_type      u32
+	comptime_structs          map[u32]map[string]u32
 	comptime_runtime_bindings []string
 	comptime_runtime_types    map[string]u32
 	comptime_reads_c          bool // the last failed request read a C value in its own expression
@@ -2171,6 +2172,14 @@ fn (e &Eval) infer_expr_type_name(id flat.NodeId) u32 {
 		.index {
 			if node.children_count > 0 {
 				container_type := e.infer_expr_type_name(e.child(node, 0))
+				if node.value == 'range' {
+					// Slicing keeps the outer dimension. A fixed array yields a dynamic slice.
+					sliced := eval_pointer_base_type_id(container_type)
+					if is_fixed_array_type_name(sliced) {
+						return flat.source_type_composition_one(.array, fixed_array_elem_type_name(sliced))
+					}
+					return sliced
+				}
 				if container_type == flat.source_type_string { return flat.source_type_u8 }
 				if is_reference_type(container_type) {
 					return e.dereferenced_type_name(container_type)
@@ -3287,7 +3296,14 @@ fn (mut e Eval) eval_expr(id flat.NodeId) !Value {
 		}
 		.typeof_expr {
 			inferred := if node.children_count == 0 {
-				e.comptime_bound_type(node.source_value_id())
+				typ := node.source_value_id()
+				// An anonymous return belongs to its declaration, even when the
+				// caller publishes the result as an alias in another module.
+				if typ in e.a.synthesized_anon_struct_types {
+					e.comptime_bound_type(e.qualify_type_name(e.current_module_name(), typ))
+				} else {
+					e.comptime_bound_type(typ)
+				}
 			} else {
 				e.infer_expr_type_name(e.child(node, 0))
 			}
@@ -3630,6 +3646,13 @@ fn (mut e Eval) eval_ident(name string) !Value {
 	if found.found {
 		return found.value
 	}
+	if e.comptime_mode && e.current_return_type() == flat.source_type_meta {
+		id := flat.source_type_id(name)
+		bound := e.comptime_bound_type(id)
+		if bound != id || is_builtin_type_name(id) {
+			return TypeValue{ name: bound }
+		}
+	}
 	// Only imports visible in this file take precedence over bare enum members
 	// in the constant table. Unrelated modules must not hide local constants.
 	if imported := e.file_import_alias[e.current_file_name()][name] {
@@ -3766,6 +3789,21 @@ fn (mut e Eval) eval_call_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 	}
 	mut callee_id := e.child(node, 0)
 	mut callee := e.node(callee_id)
+	if e.comptime_mode && callee.kind == .ident && callee.value == '$struct' {
+		if node.children_count != 1 {
+			return error('vmeta: `$struct()` takes no arguments')
+		}
+		mut index := e.comptime_structs.len
+		for {
+			name := flat.source_type_id('AnonStruct_comptime_${index}')
+			if name !in e.comptime_structs && name !in e.a.synthesized_anon_struct_types
+				&& !e.has_type_name(e.call_stack[0].module_name, name) {
+				e.comptime_structs[name] = map[string]u32{}
+				return value_flow(TypeValue{ name: name })
+			}
+			index++
+		}
+	}
 	if callee.kind == .ident && callee.value_text() == 'array__clone_static_to_depth'
 		&& !callee.pos.is_valid() {
 		return e.eval_lowered_array_clone(node)
@@ -3866,6 +3904,10 @@ fn (mut e Eval) eval_call_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 			}
 		}
 		if left is TypeValue {
+			if e.comptime_mode && callee.value == 'add_field' && left.name in e.comptime_structs {
+				e.add_comptime_field(left.name, node)!
+				return value_flow(void_value())
+			}
 			static_name := flat.encode_static_type_method_name(flat.source_type_name(flat.source_type_syntax(left.name).unqualified()),
 				callee.value_text())
 			static_module := e.type_value_module_name(left)
@@ -4360,8 +4402,15 @@ fn (mut e Eval) bind_call_params(params []flat.NodeId, args []Value) ! {
 					continue
 				}
 			}
-			e.declare_node_var_typed(param_id, e.adapt_value_to_type_name(args[i], param_type),
-				param_type)
+			// A mutable array passed by value is written back after the call.
+			// Bind its array type, not the pointer used by the calling convention.
+			value_type := if param.is_mut && args[i] is ArrayValue && param.op != .amp {
+				eval_pointer_base_type_id(param_type)
+			} else {
+				param_type
+			}
+			e.declare_node_var_typed(param_id, e.adapt_value_to_type_name(args[i], value_type),
+				value_type)
 		}
 	}
 }

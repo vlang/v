@@ -44,3 +44,16 @@ fn test_main() {
 		}
 	}
 }
+
+fn test_optional_map_field_equality_distinguishes_none_and_empty() {
+	missing := ApplicationCommandOptionChoice{}
+	empty := ApplicationCommandOptionChoice{
+		name_localizations: map[Locale]string{}
+	}
+	assert missing == ApplicationCommandOptionChoice{}
+	assert missing != empty
+	assert empty != missing
+	assert empty == ApplicationCommandOptionChoice{
+		name_localizations: map[Locale]string{}
+	}
+}
