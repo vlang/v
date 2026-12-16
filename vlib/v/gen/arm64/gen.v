@@ -18,6 +18,7 @@ mut:
 	slot_value_base     int
 	slot_value_count    int
 	stack_size          int
+	literal_slot_base   int
 	saved_callee_pairs  int
 	frameless           bool
 	saved_float_pairs   int
@@ -606,6 +607,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 		g.set_stack_slot(pid, -slot_offset)
 	}
 
+	mut literal_bytes := 0
 	for blk_id in func.blocks {
 		blk := g.m.blocks[blk_id]
 		for vi, val_id in blk.instrs {
@@ -614,6 +616,9 @@ fn (mut g Gen) gen_func(func_idx int) {
 				continue
 			}
 			instr := g.m.instrs[val.index]
+			if instr.op == .call {
+				literal_bytes = arm64_max_int(literal_bytes, g.call_literal_slots(instr, false))
+			}
 			if instr.op == .assign {
 				if instr.operands.len > 0 && !g.is_dead_copy(instr)
 					&& g.value_home_reg(instr.operands[0]) == 0 {
@@ -657,13 +662,14 @@ fn (mut g Gen) gen_func(func_idx int) {
 				g.set_alloca_slot(val_id, -slot_offset, alloc_size, alignment)
 			} else if instr.op != .store && instr.op != .ret && instr.op != .br && instr.op != .jmp
 				&& instr.op != .unreachable && g.value_home_reg(val_id) in [0, folded_copy_home,
-				literal_home, indirect_arg_home] {
+				indirect_arg_home] {
 				slot_offset = g.reserve_value_stack_slot(val_id, slot_offset)
 			}
 		}
 	}
 
-	g.stack_size = (slot_offset + 15) & ~0xF
+	g.stack_size = (slot_offset + literal_bytes + 15) & ~0xF
+	g.literal_slot_base = -g.stack_size
 
 	fn_start := g.text_offset()
 	mut sym_name := '_' + func.name
@@ -2679,6 +2685,22 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 	return true
 }
 
+// Deferred literals are rebuilt at each call. Only descriptors used by
+// the same call need distinct slots. Stores and returns write directly to
+// their destinations. Use the same layout when sizing and emitting the call.
+fn (mut g Gen) call_literal_slots(instr ssa.Instruction, assign bool) int {
+	mut bytes := 0
+	for i in 1 .. instr.operands.len {
+		arg := instr.operands[i]
+		if g.value_home_reg(arg) != literal_home { continue }
+		if assign {
+			g.set_stack_slot(arg, g.literal_slot_base + bytes)
+		}
+		bytes += 24
+	}
+	return bytes
+}
+
 // gen_call emits call output for arm64.
 fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	if instr.operands.len < 1 {
@@ -2692,6 +2714,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		&& g.m.funcs[g.m.values[fn_ref_id].index].is_c_extern
 	descriptor := g.direct_descriptor_arg(instr)
 	if !is_indirect {
+		g.call_literal_slots(instr, true)
 		name := g.m.values[fn_ref_id].name
 		if name in ['string__eq', 'fast_string_eq'] && !is_c_extern && g.gen_string_eq(val_id, instr) {
 			return
