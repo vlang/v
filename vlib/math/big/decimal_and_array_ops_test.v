@@ -231,10 +231,12 @@ const test_moduli = [
 	make_test_modulus('13072341731781637478543110202182709643196526891726746125798087730494475533760525940644433783483689624697551241382508919700393467667516668276328127648845601'),
 ]!
 
+const inverse_digits = [u64(1), 3, 5, 7, 9, 12345, 987654321, max_digit]!
+
 // The product of a digit and its inverse wraps on purpose; only its low digit_bits bits count.
 @[ignore_overflow]
 fn test_mod_inv_digit() {
-	for d in [u64(1), 3, 5, 7, 9, 12345, 987654321, max_digit]! {
+	for d in inverse_digits {
 		assert (d * mod_inv_digit(d)) & max_digit == 1, 'inverse of ${d}'
 	}
 }
@@ -341,14 +343,17 @@ fn test_mont_mul_at_subquadratic_threshold() {
 	assert product.from_mont(ctx) == (x * y) % m
 }
 
+const fermat_bases = [u64(2), 3, 5, 12345]!
+
+const fermat_primes = ['170141183460469231731687303715884105727', '618970019642690137449562111',
+	'2305843009213693951']!
+
 fn test_fermat_little_theorem() {
 	// a^(p-1) == 1 (mod p) for prime p, which fails loudly on any reduction bug.
-	primes := ['170141183460469231731687303715884105727', '618970019642690137449562111',
-		'2305843009213693951']
-	for ps in primes {
+	for ps in fermat_primes {
 		p := parse(ps)
 		e := p - one_int
-		for a in [u64(2), 3, 5, 12345]! {
+		for a in fermat_bases {
 			assert integer_from_u64(a).big_mod_pow(e, p)! == one_int, '${ps} ${a}'
 		}
 	}
@@ -423,7 +428,7 @@ fn test_decimal_large_boundaries() {
 	power_text := '1' + '0'.repeat(exp)
 	assert (power - one_int).str() == '9'.repeat(exp)
 	assert power.str() == power_text
-	assert (power + one_int).str() == '1' + '0'.repeat(exp - 1) + '1'
+	assert (power + one_int).str() == power_text[..exp] + '1'
 	assert power.neg().str() == '-' + power_text
 }
 
@@ -527,13 +532,15 @@ fn test_decimal_non_normalized_digits() {
 	}
 }
 
+const decimal_parse_sizes = [1, 2, 8, 9, 10, 17, 18, 19, 20, 99, 100, 143, 144, 145, 287, 288,
+	289, 575, 576, 577, 1000, 1151, 1152, 1153, 2000, 10_000, 16_383, 16_384, 16_385, 18_432, 18_433]!
+const decimal_sign_prefixes = ['', '+', '-']!
+
 fn test_decimal_parse_boundaries() {
 	ten := integer_from_int(10)
-	prefixes := ['', '+', '-']!
 	mut previous_size := 0
 	mut next_magnitude := one_int
-	for size in [1, 2, 8, 9, 10, 17, 18, 19, 20, 99, 100, 143, 144, 145, 287, 288, 289, 575, 576,
-		577, 1000, 1151, 1152, 1153, 2000, 10_000, 16_383, 16_384, 16_385, 18_432, 18_433]! {
+	for size in decimal_parse_sizes {
 		// Use powers of ten as the reference for these patterned inputs.
 		zeros := '0'.repeat(size)
 		power := '1' + zeros[1..]
@@ -544,8 +551,8 @@ fn test_decimal_parse_boundaries() {
 		magnitudes := [zero_int, next_magnitude - one_int, magnitude, next_magnitude + one_int]!
 		first_prefix := if size < 10_000 { 0 } else { 2 }
 		for i, text in [zeros, '9'.repeat(size), power, power + '1']! {
-			for j in first_prefix .. prefixes.len {
-				prefix := prefixes[j]
+			for j in first_prefix .. decimal_sign_prefixes.len {
+				prefix := decimal_sign_prefixes[j]
 				input := if prefix == '' { text } else { prefix + text }
 				expected := if prefix == '-' { magnitudes[i].neg() } else { magnitudes[i] }
 				value := integer_from_string(input)!
@@ -557,8 +564,10 @@ fn test_decimal_parse_boundaries() {
 	}
 }
 
+const decimal_parse_limbs = [1, 2, 3, 15, 16, 17, 64, 65, 907, 908, 1024]!
+
 fn test_decimal_parse_limb_boundaries() {
-	for limbs in [1, 2, 3, 15, 16, 17, 64, 65, 907, 908, 1024]! {
+	for limbs in decimal_parse_limbs {
 		power := one_int.left_shift(u32(limbs * digit_bits))
 		// A positive power of two ends in 2, 4, 6 or 8. Only the last digit
 		// changes for its neighbors, and both signs share the same magnitude.
@@ -589,16 +598,18 @@ fn decimal_reference(input string, mut scales map[int]Integer) Integer {
 			half := scales[width / 2]
 			half * half
 		} else {
-			integer_from_int(10).pow(u32(width))
+			c10.pow(u32(width))
 		}
 	}
 	return hi * scales[width] + lo
 }
 
+const random_parse_sizes = [20, 100, 1000, 10_000, 40_000]!
+
 fn test_decimal_parse_random() {
 	mut scales := map[int]Integer{}
 	mut seed := u64(0xbb67ae8584caa73b)
-	for size in [20, 100, 1000, 10_000, 40_000]! {
+	for size in random_parse_sizes {
 		mut text := []u8{len: size}
 		for i in 0 .. size {
 			seed ^= seed << 13
@@ -647,7 +658,7 @@ fn test_decimal_parse_validation_after_long_prefix() {
 		':0': 'math.big: Invalid character 58'
 		'A_': 'math.big: Invalid character 97 for base 10'
 	}
-	for sign in ['', '+', '-']! {
+	for sign in decimal_sign_prefixes {
 		prefix := sign + zeros
 		for suffix, expected in cases {
 			input := prefix + suffix
