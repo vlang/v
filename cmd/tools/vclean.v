@@ -8,6 +8,7 @@ module main
 
 import os
 import flag
+import v.util.vprocessguard
 
 // input_kind classifies what the user named, because the compiler derives a
 // different output name for a directory and for a single source file.
@@ -73,9 +74,9 @@ fn classify_all(paths []string) []Input {
 	mut inputs := []Input{}
 	for path in targets {
 		inputs << Input{
-			path:     path
-			kind:     classify(path)
-			bin_file: bin_file_for(path)
+			path:     path.clone()
+			kind:     classify(path.clone())
+			bin_file: bin_file_for(path.clone())
 		}
 	}
 	return inputs
@@ -84,7 +85,7 @@ fn classify_all(paths []string) []Input {
 // report_refused names every path whose output cannot be worked out. The rest of
 // the arguments are still cleaned, but the caller has to learn that these were
 // left alone.
-fn report_refused(inputs []Input) bool {
+fn report_refused(inputs &[]Input) bool {
 	mut refused := false
 	for input in inputs {
 		if input.kind == .unsupported {
@@ -97,7 +98,7 @@ fn report_refused(inputs []Input) bool {
 
 // report_nothing names the paths that have no build output, which is the common
 // case for a project that was never built in place.
-fn report_nothing(inputs []Input) {
+fn report_nothing(inputs &[]Input) {
 	for input in inputs {
 		if input.kind != .unsupported && !os.is_file(input.bin_file) {
 			println('nothing to clean for `${input.path}`')
@@ -154,7 +155,11 @@ fn remove_one(input Input, dry_run bool, verbose bool) bool {
 }
 
 fn main() {
-	args := os.args[1..]
+	parsed_guard := vprocessguard.parse_options(os.args[1..]) or {
+		eprintln(err.msg())
+		exit(1)
+	}
+	args := parsed_guard.rest
 	// `v clean ...` reaches this tool with the `clean` word still in the arguments.
 	passed := if args.len > 0 && args[0] == 'clean' { args[1..] } else { args }
 	mut fp := flag.new_flag_parser(passed)
@@ -170,8 +175,17 @@ fn main() {
 		exit(1)
 	}
 	inputs := classify_all(paths)
-	mut failed := report_refused(inputs)
-	report_nothing(inputs)
+	if os.user_os() == 'windows' && !dry_run {
+		// The compiler itself is never a termination candidate: running `v clean`
+		// from a checkout named `v` makes `<checkout>\v.exe` one of the outputs
+		// below, and stopping the waiting launcher must not precede the refusal
+		// to delete its binary.
+		extra := inputs.filter(it.kind != .unsupported && !is_compiler_binary(it.bin_file)).map(it.bin_file)
+		vprocessguard.stop_managed(vprocessguard.discover_outputs(extra, parsed_guard.opts), parsed_guard.opts,
+			os.is_atty(0) == 1, vprocessguard.ask_default, vprocessguard.kill_default)
+	}
+	mut failed := report_refused(&inputs)
+	report_nothing(&inputs)
 	for input in inputs {
 		if !remove_one(input, dry_run, verbose) {
 			failed = true

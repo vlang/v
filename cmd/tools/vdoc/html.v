@@ -315,7 +315,7 @@ fn (vd &VDoc) gen_html(d doc.Doc) string {
 	mut description := d.head.merge_comments_without_examples().replace('\r\n', '\n')
 		.all_before('\n').trim_space()
 	if description.len > 160 {
-		description = description[..160]
+		description = description.limit(160)
 	}
 	result = result.replace('{{ description }}', html.escape(description))
 	result = result.replace('{{ sidebar }}', vd.gen_sidebar_html(d.head.name))

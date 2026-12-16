@@ -250,7 +250,21 @@ __global map_empty_data = VMapData{
 
 @[inline]
 fn map_eq_string(a voidptr, b voidptr) bool {
-	return fast_string_eq(*unsafe { &string(a) }, *unsafe { &string(b) })
+	$if native ? {
+		// Both arguments point to string keys. Read their fields in place to
+		// avoid passing two full string descriptors through the native ABI.
+		left := unsafe { &string(a) }
+		right := unsafe { &string(b) }
+		if left.len != right.len {
+			return false
+		}
+		if left.len == 0 {
+			return true
+		}
+		return string_bytes_equal(left.str, right.str, left.len)
+	} $else {
+		return fast_string_eq(*unsafe { &string(a) }, *unsafe { &string(b) })
+	}
 }
 
 @[inline]
@@ -536,8 +550,11 @@ fn new_map_update_init(update &map, n int, key_bytes int, value_bytes int, keys 
 
 // move moves the map to a new location in memory and resets the old location
 // to an empty map.
+// The existing storage is transferred without cloning, including with -autofree.
+@[manualfree]
 pub fn (mut m map) move() map {
-	r := *m
+	// Assign the header directly because copying *m under -autofree clones the map.
+	r := map{ data: m.data }
 	if m.data == unsafe { nil } || m.data == &map_empty_data {
 		m.data = &map_empty_data
 	} else {
@@ -818,7 +835,9 @@ fn (mut m VMapData) expand() {
 	if grown.cached_hashbits == 0 {
 		grown.shift += max_cached_hashbits
 		grown.cached_hashbits = max_cached_hashbits
-		grown.rehash()
+		// The old table must remain valid if hashing or allocation panics.
+		// Rebuild in fresh storage and release the old block only after installation.
+		grown.rehash(0)
 	} else {
 		grown.cached_rehash(old_metas, old_cap, old_extra)
 		grown.cached_hashbits--
@@ -840,12 +859,12 @@ fn (mut m VMapData) expand() {
 // to their hash value into the newly sized key-value container.
 // Rehashes are performed when the load_factor is going to surpass
 // the max_load_factor in an operation.
-fn (mut m VMapData) rehash() {
+fn (mut m VMapData) rehash(old_meta_bytes u32) {
 	meta_bytes := sizeof(u32) * (m.even_index + 2 + m.extra_metas)
-	m.reserve_metas(meta_bytes)
+	m.reserve_metas(old_meta_bytes, meta_bytes)
 }
 
-fn (mut m VMapData) reserve_metas(meta_bytes u32) {
+fn (mut m VMapData) reserve_metas(old_meta_bytes u32, meta_bytes u32) {
 	if isnil(m.metas) {
 		fresh := unsafe { malloc_noscan(int(meta_bytes)) }
 		if isnil(fresh) { _memory_panic(@FN, int(meta_bytes)) }
@@ -855,7 +874,10 @@ fn (mut m VMapData) reserve_metas(meta_bytes u32) {
 		}
 	} else {
 		unsafe {
-			x := v_realloc(byteptr(m.metas), int(meta_bytes))
+			// v_realloc cannot know the old block size, and under -prealloc it
+			// copies the whole new size from the old block. Pass the real old
+			// size so realloc_data copies only bytes that actually exist.
+			x := realloc_data(byteptr(m.metas), int(old_meta_bytes), int(meta_bytes))
 			m.metas = &u32(x)
 			vmemset(m.metas, 0, int(meta_bytes))
 		}
@@ -876,12 +898,26 @@ pub fn (mut m map) reserve(n u32) {
 	m.data.reserve(n)
 }
 
+// reserve_growth_fits reports whether the metadata table can still double
+// from `index`: its byte size must fit both the u32 intermediate of
+// `meta_bytes` and the signed int accepted by map_allocate_metas.
+fn (m &VMapData) reserve_growth_fits(index u32) bool {
+	max_meta_bytes := if u64(max_int) < u64(max_u32) { u64(max_int) } else { u64(max_u32) }
+	max_slots := max_meta_bytes / u64(sizeof(u32))
+	return u64(index) * 2 + 4 + u64(m.extra_metas) <= max_slots
+}
+
 fn (mut m VMapData) reserve(n u32) {
 	if m.count == 0 {
 		mut index := m.even_index
 		mut cached := m.cached_hashbits
 		mut shift := m.shift
 		for u64(n) * 5 > u64(index) * 2 {
+			// Without this guard the even index wraps at 0xfffffffe and the
+			// loop never reaches the allocation below.
+			if !m.reserve_growth_fits(index) {
+				panic('map.reserve: the metadata table cannot hold ${n} entries')
+			}
 			index = ((index + 2) << 1) - 2
 			if cached == 0 {
 				shift += max_cached_hashbits
@@ -905,6 +941,9 @@ fn (mut m VMapData) reserve(n u32) {
 		}
 	} else {
 		for u64(n) * 5 > u64(m.even_index) * 2 {
+			if !m.reserve_growth_fits(m.even_index) {
+				panic('map.reserve: the metadata table cannot hold ${n} entries')
+			}
 			m.expand()
 		}
 	}
@@ -1652,7 +1691,7 @@ fn (mut m VMapData) delete_compacted(index int) {
 			}
 		}
 	}
-	staged.rehash()
+	staged.rehash(0) // staged.metas is nil, so there is no old block to copy
 	old_storage := m.key_values
 	old_metas := m.metas
 	m.key_values = staged.key_values
