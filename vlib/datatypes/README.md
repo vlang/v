@@ -73,6 +73,24 @@ singletons first; it returns `true` only when two distinct sets were merged.
 missing elements. `find(element)` returns an optional representative and compresses
 the path to it. `clear()` removes all elements while keeping the structure usable.
 
+## Set
+
+`Set[T]` is a hash set backed by V's built-in map. Elements must be valid V map
+keys and are unique. `add(element)`, `add_all(elements)`, `remove(element)`,
+`exists(element)`, `len()`/`size()`, `is_empty()`, `clear()`, and `array()` cover
+basic membership and iteration; `array()` returns elements in insertion order.
+`pick() !T` returns an arbitrary element, `pop() !T` removes and returns one,
+and `rest() ![]T` returns all elements except the one returned by `pick()`; all
+three return an error on an empty set. `copy()` returns an independent copy
+(assigning a `Set` shares its backing map), and `==` compares membership.
+
+`@union(other)`, `intersection(other)`, and `- other` return new sets without
+mutating their operands. `is_subset_of(other)` reports whether the receiver is
+a subset of `other`, and `is_superset_of(other)` reports whether `other` is a
+subset of the receiver; both include equality. The legacy `subset(other)` method
+is kept for compatibility and reports whether `other` is a subset of the
+receiver (equivalent to `is_superset_of(other)`).
+
 ## BiMap
 
 `new_bimap[K, V]()` creates an empty bidirectional map. Both keys and values must be valid
