@@ -50,6 +50,12 @@ mut:
 	below          &VArena      = unsafe { nil } // next arena down the thread's stack
 	chunk_size     int // size of the next regular chunk
 	max_chunk_size int
+	// Temporary-scope bookkeeping (see arena.Temp). temp_generation changes on
+	// reset and free, which invalidates earlier marks. temp_top is the token of
+	// the innermost open mark (0 for none), temp_seq the last issued token.
+	temp_generation u64
+	temp_top        u64
+	temp_seq        u64
 }
 
 // VArenaSelection is the opaque stack state paired by arena.Allocator.run.
@@ -59,6 +65,18 @@ pub struct VArenaSelection {
 	previous voidptr
 	selected voidptr
 	pushed   bool
+}
+
+// VArenaTempMark is the opaque state of one temporary scope in an arena.
+// Its fields are private so applications cannot assemble or alter a mark.
+@[noinit]
+pub struct VArenaTempMark {
+	arena      voidptr
+	generation u64
+	token      u64
+	parent     u64
+	chunk      voidptr
+	cursor     voidptr
 }
 
 struct VArenaRange {
@@ -777,6 +795,9 @@ pub fn v_arena_reset(handle voidptr) {
 		panic('arena: reset() of an active arena; pop() it first')
 	}
 	unsafe { arena_release_chunks(mut a, true) }
+	// Earlier temporary scopes point into released chunks now.
+	a.temp_generation++
+	a.temp_top = 0
 	arena_registry_begin_write()
 	a.epoch = arena_next_epoch()
 	// reset keeps one chunk. Invalidate tokens for it even if its address is
@@ -815,9 +836,99 @@ pub fn v_arena_free(handle voidptr) {
 	unsafe {
 		arena_release_chunks(mut a, false)
 		arena_drop_budget(a.budget)
+		a.temp_generation++
+		a.temp_top = 0
 		a.magic = 0
 		arena_raw_free(a)
 	}
+}
+
+// arena_temp_check validates that `mark` was created for `a` and is not stale.
+@[inline]
+fn arena_temp_check(a &VArena, mark VArenaTempMark, op string) {
+	if mark.arena != voidptr(a) {
+		panic('arena: ${op}() of a mark that belongs to another arena')
+	}
+	if mark.generation != a.temp_generation {
+		panic('arena: ${op}() of a stale mark; the arena was reset or freed since it was made')
+	}
+}
+
+// arena_temp_check_top validates that `mark` is the innermost open mark.
+fn arena_temp_check_top(a &VArena, mark VArenaTempMark, op string) {
+	if mark.token == a.temp_top {
+		return
+	}
+	if mark.token < a.temp_top {
+		panic('arena: ${op}() of mark #${mark.token}; mark #${a.temp_top} is still open (end in LIFO order)')
+	}
+	panic('arena: ${op}() of mark #${mark.token}, which was already ended or kept')
+}
+
+// v_arena_temp_begin starts a temporary scope in an arena and returns its mark.
+// It is the low-level hook behind `Arena.temp_begin`; use that.
+@[unsafe]
+pub fn v_arena_temp_begin(handle voidptr) VArenaTempMark {
+	mut a := arena_checked(handle)
+	a.temp_seq++
+	if a.temp_seq == 0 {
+		panic('arena: temporary scope space exhausted')
+	}
+	chunk := a.chunk
+	mut cursor := unsafe { &u8(nil) }
+	if !isnil(chunk) {
+		cursor = chunk.cursor
+	}
+	mark := VArenaTempMark{
+		arena:      handle
+		generation: a.temp_generation
+		token:      a.temp_seq
+		parent:     a.temp_top
+		chunk:      voidptr(chunk)
+		cursor:     voidptr(cursor)
+	}
+	a.temp_top = mark.token
+	return mark
+}
+
+// v_arena_temp_end rewinds an arena to a temporary scope mark and releases
+// everything allocated after it. It is the low-level hook behind
+// `Arena.temp_end`; use that.
+@[unsafe]
+pub fn v_arena_temp_end(handle voidptr, mark VArenaTempMark) {
+	mut a := arena_checked(handle)
+	arena_temp_check(a, mark, 'temp_end')
+	arena_temp_check_top(a, mark, 'temp_end')
+	mut c := a.chunk
+	for !isnil(c) && voidptr(c) != mark.chunk {
+		prev := c.prev
+		bytes := int(c.stop - c.start) + arena_chunk_header_size()
+		arena_chunk_release(c)
+		if !isnil(a.budget) {
+			arena_release_budget(a.budget, bytes)
+		}
+		c = prev
+	}
+	if isnil(c) && !isnil(mark.chunk) {
+		panic('arena: temporary scope mark does not belong to this arena')
+	}
+	if !isnil(c) {
+		c.cursor = &u8(mark.cursor)
+	}
+	a.chunk = c
+	// The newest allocation may have been released with its chunk.
+	a.last = unsafe { nil }
+	a.temp_top = mark.parent
+}
+
+// v_arena_temp_keep keeps the memory allocated after a temporary scope mark and
+// spends the mark. It is the low-level hook behind `Arena.temp_keep`; use that.
+@[unsafe]
+pub fn v_arena_temp_keep(handle voidptr, mark VArenaTempMark) {
+	mut a := arena_checked(handle)
+	arena_temp_check(a, mark, 'temp_keep')
+	arena_temp_check_top(a, mark, 'temp_keep')
+	a.temp_top = mark.parent
 }
 
 // v_arena_current returns the innermost arena of the current thread, or nil.
