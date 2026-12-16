@@ -86,7 +86,7 @@ fn test_ownership_drop_queries_are_private_to_the_function_and_worker() {
 		cached := state.drop_requirements.len
 		scope := unsafe { prealloc_scope_begin() }
 		mut worker := TypeChecker.new(&a)
-		worker.ownership_fork_for_parallel_check(&tc)
+		worker.ownership_fork_for_parallel_check(&tc, false)
 		assert worker.ownership.drop_requirements.len == 0
 		worker.structs[flat.source_type_id('WorkerPure')] = []StructField{}
 		assert !worker.ownership_type_requires_drop(Struct{ name_id: flat.source_type_id('WorkerPure') })

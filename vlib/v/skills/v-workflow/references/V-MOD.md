@@ -25,9 +25,11 @@ Module {
 A dependency is a package name, optionally followed by `@` and a version range
 (`^0.1.47`, `>=0.4.0 <0.6.0`) or an exact Git ref (`@v1.2.3`). A bare name follows
 the package's default branch. vpm also reads `dev_dependencies`,
-`dependency_overrides`, `min_v` and `retracted`; `cmd/tools/vpm/README.md` has the
-details. The folder holding `v.mod` is the root that the project's imports resolve
-against.
+`dependency_overrides`, `min_v`, `retracted` and `workspaces`;
+`cmd/tools/vpm/README.md` has the details. `require_vprod: true` is enforced by the
+compiler, not vpm: it refuses to build unless V itself was built with `-prod`,
+telling you to rebuild with `v -prod self`. The folder holding `v.mod` is the root
+that the project's imports resolve against.
 
 ## Where an import is looked up
 
@@ -39,6 +41,8 @@ For `import foo.bar`, in order:
 3. Sibling modules beside the importing module inside the same project. An entry
    module without a manifest or checkout boundary also checks its immediate siblings.
    Thus testing `src/api` can import `src/config` just as building all of `src` can.
+   Sibling directories containing only programs with explicit or implicit `module main`
+   do not shadow standard library modules.
 4. `vlib/` of the V source tree, for the standard library.
 5. Members declared by the nearest workspace root's `workspaces` list, matched
    by their `v.mod` names. A declared member takes priority over an installed copy.
@@ -48,7 +52,7 @@ For `import foo.bar`, in order:
 7. The parent folders of the importing file, so two sibling checkouts can import
    each other without being installed.
 
-`project_sibling_module_test.v` under `vlib/v/skills/` checks the sibling lookup with
+`compiler_profiling_and_sibling_module_test.v` under `vlib/v/skills/` checks the sibling lookup with
 and without a project manifest. A manifest or project boundary at the entry module
 keeps separate projects in the later lookup steps.
 
@@ -83,6 +87,7 @@ repository.
 ```bash
 v list                 # what is installed
 v outdated             # what has a newer version
+v audit                # what matches a security advisory
 v upgrade              # update them
 v why <package>        # which dependency pulled it in
 v mod graph            # the dependency edges, offline

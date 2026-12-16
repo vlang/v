@@ -27,6 +27,8 @@ fn test_rejects_ambiguous_framing() {
 		'POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 0x5\r\n\r\nhello',
 		'POST / HTTP/1.1\r\nHost: x\r\nContent-Length: \r\n\r\n',
 		'POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4294967301\r\n\r\nhello',
+		'POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 42949672965\r\n\r\nhello',
+		'POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1073741825\r\n\r\nhello',
 		'POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999999999999\r\n\r\nhello',
 		'GET / HTTP/1.1\r\nHost: x\r\n folded: value\r\n\r\n',
 		'GET / HTTP/1.1\r\nHost: x\r\nX: a\nContent-Length: 5\r\n\r\nhello',
@@ -58,6 +60,12 @@ fn test_rejects_ambiguous_framing() {
 	for raw in bad {
 		if _ := frame_and_parse(raw.bytes()) {
 			assert false, 'accepted: ${raw.replace('\r', '\\r').replace('\n', '\\n')}'
+		}
+		// and the HTTP/1.1 fast path, which has no frame() in front of its parse
+		mut f := Frame{}
+		mut h := Head{}
+		if n := frame_fast(raw.bytes(), mut f, mut h, Limits{}) {
+			assert n < 0, 'fast path accepted: ${raw.replace('\r', '\\r').replace('\n', '\\n')}'
 		}
 	}
 }
@@ -107,6 +115,54 @@ fn test_fuzz_parse() {
 			assert f.name.len > 0 && f.name.start + f.name.len <= b.len
 			assert f.value.start + f.value.len <= b.len
 		}
+	}
+}
+
+// One parsed message as text, everything both parse paths fill in, to compare them.
+fn parsed(n int, f Frame, h Head) string {
+	mut s := '${n} ${f.head_end} ${f.content_length} ${f.chunked} ${f.expect_continue} ${h.method} ${h.method_raw} ${h.target} ${h.path} ${h.query} ${h.minor} ${h.keep_alive} ${h.host_seen} ${h.chunked} ${h.content_length} ${h.expect_continue} ${h.nfields}'
+	for k in 0 .. h.nfields {
+		s += ' ${h.fields[k].name}=${h.fields[k].value}'
+	}
+	return s
+}
+
+// The engine parses a head two ways: frame_fast (frame and parse in one pass, the
+// HTTP/1.1 fast path) and frame + parse_head (HTTP/2 and HTTP/3 heads, and a request
+// whose body came in a later read). Both must accept and refuse the same messages and
+// read the same head from what they accept, so the two cannot drift apart. The one
+// allowed difference: frame_fast may refuse a head that frame was still waiting on.
+fn test_fuzz_both_parse_paths_agree() {
+	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
+	rand.seed([u32(0x5eed), 0x9])
+	for _ in 0 .. iters {
+		mut b := fuzz_seeds[rand.intn(fuzz_seeds.len) or { 0 }].bytes()
+		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
+			b = mutate(b)
+		}
+		mut f1 := Frame{}
+		mut h1 := Head{}
+		mut slow := 'refused'
+		if n := frame(b, mut f1, Limits{}) {
+			slow = 'waiting'
+			if f1.head_end != 0 {
+				slow = if _ := parse_head(b, f1.head_end, mut h1) {
+					parsed(n, f1, h1)
+				} else {
+					'refused'
+				}
+			}
+		}
+		mut f2 := Frame{}
+		mut h2 := Head{}
+		mut fast := 'refused'
+		if n := frame_fast(b, mut f2, mut h2, Limits{}) {
+			fast = if f2.head_end == 0 { 'waiting' } else { parsed(n, f2, h2) }
+		}
+		if slow == 'waiting' && fast == 'refused' {
+			continue
+		}
+		assert slow == fast, b.bytestr()
 	}
 }
 
