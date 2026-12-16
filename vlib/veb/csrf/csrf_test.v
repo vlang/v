@@ -88,8 +88,9 @@ fn test_protect_rejects_expired_token() {
 	mut ctx := veb.Context{}
 	token := csrf.set_token(mut ctx, &expired_config)
 	cookies := ctx.res.cookies()
-	assert cookies.len == 1
+	assert cookies.len == 2
 	assert cookies[0].name == csrf_config.cookie_name
+	assert cookies[1].name == '${csrf_config.cookie_name}_token'
 
 	ctx = veb.Context{
 		form: {
@@ -275,7 +276,9 @@ fn test_token_roundtrip_from_index_form() {
 	assert res.status() == .ok
 
 	cookies := res.cookies()
-	assert cookies.len == 1
+	assert cookies.len == 2
+	assert cookies[0].name == csrf_config.cookie_name
+	assert cookies[1].name == '${csrf_config.cookie_name}_token'
 
 	mut doc := html.parse(res.body)
 	inputs := doc.get_tags_by_attribute_value('type', 'hidden')

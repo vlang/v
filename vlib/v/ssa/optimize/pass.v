@@ -230,7 +230,19 @@ fn (p SimplifyPhi2Pass) label() string {
 fn (p SimplifyPhi2Pass) run(mut m ssa.Module, mut _ctx PassContext) {
 	// Promotion and forwarding can expose constant conditions in inlined
 	// code. Remove dead edges before generating the phi copies for them.
-	if m.target.arch == 'arm64' && branch_fold(mut m) {
+	if m.target.arch != 'arm64' {
+		simplify_phi_nodes(mut m)
+		return
+	}
+	mut threaded := false
+	for func in m.funcs {
+		for block in func.blocks {
+			if block != func.blocks[0] && thread_boolean_join(mut m, block) {
+				threaded = true
+			}
+		}
+	}
+	if branch_fold(mut m) || threaded {
 		build_cfg(mut m)
 		remove_unreachable_blocks(mut m)
 		build_cfg(mut m)

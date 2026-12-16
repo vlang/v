@@ -7,6 +7,8 @@
 // size that holds something else, such as an error message, is not counted.
 module os
 
+import strings
+
 #include "@VEXEROOT/vlib/os/testdata/rename_heap_tracking.h"
 
 fn C.rename_heap_watch(size u64)
@@ -74,4 +76,28 @@ fn test_exec_frees_the_buffers_of_its_command_line_and_program() {
 	// The result still carries the code `CreateProcessW` set (ERROR_FILE_NOT_FOUND).
 	assert codes == []int{len: calls, init: 2}
 	assert [line_live, program_live, failed] == [0, 0, 0], 'live buffers after: command line, program, a missing program'
+}
+
+fn test_exec_frees_the_buffer_it_reads_the_output_into() {
+	// The output is collected in `strings.new_builder(1024)`. Its block also holds the array
+	// header, so its size is found by allocating one such builder. The block starts with that
+	// header, not with text, so it is watched by size alone: another block of the same size could
+	// only make this fail on correct code, never hide a builder that is not freed.
+	mut block := u64(0)
+	for size in u64(1024) .. 1024 + 64 {
+		C.rename_heap_watch(size)
+		mut probe := strings.new_builder(1024)
+		found := C.rename_heap_live_count() == 1
+		unsafe { probe.free() }
+		if found {
+			block = size
+			break
+		}
+	}
+	assert block != 0, 'no block of 1024 to 1087 bytes holds a builder of 1024 bytes'
+	C.rename_heap_watch(block)
+	for _ in 0 .. calls {
+		assert exec(['cmd', '/d', '/c', 'exit', '/b', '0']).exit_code == 0
+	}
+	assert C.rename_heap_live_count() == 0, 'live output buffers after: exec'
 }

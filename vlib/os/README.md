@@ -6,6 +6,9 @@ handling processes etc.
 
 See [Named pipes](fifo.md) for client/server FIFO endpoints.
 
+On Windows, when `Process.is_alive()` detects that the child has exited, it records the
+exit code in `Process.code`. Still call `wait()` to release process resources.
+
 On Windows, `os.data_dir()` uses `%LocalAppData%` for user-specific
 application data.
 

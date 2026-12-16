@@ -49,7 +49,9 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 
 	for fi in 0 .. m.funcs.len {
 		mut promotable := []int{}
+		mut fields := []FieldSlot{}
 		func := m.funcs[fi]
+		if m.target.arch == 'arm64' { share_struct_slots(mut m, &func) }
 		// First assign a compact slot to every promotable alloca.
 		for blk_id in func.blocks {
 			blk := m.blocks[blk_id]
@@ -62,6 +64,17 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 				if instr.op == .alloca {
 					if is_promotable(m, val_id, blk_id == func.blocks[0], vi) {
 						promotable << val_id
+					} else if m.target.arch == 'arm64' && instr.operands.len == 0 {
+						start := fields.len
+						if !collect_field_slots(m, val_id, mut fields) {
+							fields.trim(start)
+							continue
+						}
+						for field in fields[start..] {
+							if field.address == field.representative {
+								promotable << field.address
+							}
+						}
 					}
 				}
 			}
@@ -80,6 +93,10 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		}
 		for slot, alloc_id in promotable {
 			ctx.alloc_slots[alloc_id] = slot
+		}
+		// All addresses of one field share the same reaching definition.
+		for field in fields {
+			ctx.alloc_slots[field.address] = ctx.alloc_slots[field.representative]
 		}
 		// Collect definition blocks without linear duplicate scans. Instructions
 		// from one block are contiguous, so one last-block stamp per slot suffices.
@@ -194,6 +211,145 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	rebuild_use_lists(mut m)
 }
 
+// A private struct can share its source slot when its only write initializes
+// it and all other accesses are reads of the value or its fields.
+fn immutable_struct_init(m &ssa.Module, slot ssa.ValueID, entry int) ?ssa.ValueID {
+	v := m.values[slot]
+	if v.kind != .instruction || v.uses.len > 32 { return none }
+	alloc := m.instrs[v.index]
+	if alloc.op != .alloca || alloc.block != entry || alloc.operands.len != 0 { return none }
+	mut init := ssa.ValueID(0)
+	for id in v.uses {
+		u := m.values[id]
+		if u.kind != .instruction { return none }
+		op := m.instrs[u.index]
+		match op.op {
+			.store {
+				if init != 0 || op.operands[1] != slot || op.operands[0] == slot { return none }
+				init = id
+			}
+			.get_element_ptr {
+				if op.operands.len != 2 || op.operands[0] != slot || op.operands[1] == slot {
+					return none
+				}
+				for use in u.uses {
+					reader := m.values[use]
+					if reader.kind != .instruction || m.instrs[reader.index].op != .load {
+						return none
+					}
+				}
+			}
+			.load {}
+			else { return none }
+		}
+	}
+	if init == 0 { return none }
+	// The initializer must dominate every read, including on loop backedges.
+	block := m.instrs[m.values[init].index].block
+	for id in v.uses {
+		if id == init { continue }
+		mut b := m.instrs[m.values[id].index].block
+		for b != block {
+			if b < 0 || m.blocks[b].idom == b { return none }
+			b = m.blocks[b].idom
+		}
+	}
+	for id in m.blocks[block].instrs {
+		if id == init { return init }
+		if id in v.uses { return none }
+	}
+	return none
+}
+
+// Inlining a by-value parameter can leave a load and a store between two
+// immutable slots of identical type. Redirect the reads before promotion.
+fn share_struct_slots(mut m ssa.Module, f &ssa.Function) {
+	if f.blocks.len == 0 { return }
+	entry := f.blocks[0]
+	if m.blocks[entry].preds.len != 0 { return }
+	for bid in f.blocks {
+		for i := m.blocks[bid].instrs.len - 1; i >= 0; i-- {
+			id := m.blocks[bid].instrs[i]
+			v := m.values[id]
+			if v.kind != .instruction { continue }
+			store := m.instrs[v.index]
+			if store.op != .store { continue }
+			value := m.values[store.operands[0]]
+			if value.kind != .instruction || m.type_store.types[value.typ].kind != .struct_t {
+				continue
+			}
+			load := m.instrs[value.index]
+			if load.op != .load { continue }
+			src := load.operands[0]
+			dst := store.operands[1]
+			if src == dst || m.values[src].typ != m.values[dst].typ { continue }
+			ptr := m.type_store.types[m.values[src].typ]
+			if ptr.kind != .ptr_t || ptr.elem_type != value.typ { continue }
+			if (immutable_struct_init(m, dst, entry) or { continue }) != id { continue }
+			// A store in a loop could change the source after the copy.
+			init := immutable_struct_init(m, src, entry) or { continue }
+			if m.instrs[m.values[init].index].block != entry { continue }
+			m.detach_instruction_uses(id)
+			m.blocks[bid].instrs.delete(i)
+			m.replace_uses(dst, src)
+		}
+	}
+}
+
+struct FieldSlot {
+	address        int
+	representative int
+	offset         int
+	size           int
+}
+
+// Split small private aggregates into independent SSA variables. Keep the
+// original GEPs until DCE so no address needs to move across a control edge.
+fn collect_field_slots(m &ssa.Module, id int, mut fields []FieldSlot) bool {
+	local := m.values[id]
+	if local.uses.len == 0 || local.uses.len > 32 { return false }
+	ptr := m.type_store.types[local.typ]
+	if ptr.kind != .ptr_t || m.type_store.types[ptr.elem_type].kind != .struct_t { return false }
+	start := fields.len
+	for addr in local.uses {
+		v := m.values[addr]
+		if v.kind != .instruction { return false }
+		gep := m.instrs[v.index]
+		if gep.op != .get_element_ptr || gep.operands.len != 2 || gep.operands[0] != id {
+			return false
+		}
+		index := m.values[gep.operands[1]]
+		if index.kind != .constant { return false }
+		offset := integer_constant_value(m, index) or { return false }
+		typ := m.type_store.types[v.typ]
+		if typ.kind != .ptr_t || !memory_is_scalar(m, typ.elem_type) { return false }
+		size := m.type_size(typ.elem_type)
+		if size !in [1, 2, 4, 8] || offset < 0 || offset > m.type_size(ptr.elem_type) - size {
+			return false
+		}
+		for use in v.uses {
+			user := m.values[use]
+			if user.kind != .instruction { return false }
+			op := m.instrs[user.index]
+			if op.op == .load && op.operands.len == 1 && user.typ == typ.elem_type { continue }
+			if op.op != .store || op.operands.len != 2 || op.operands[1] != addr
+				|| op.operands[0] == addr || m.values[op.operands[0]].typ != typ.elem_type {
+				return false
+			}
+		}
+		mut representative := int(addr)
+		for field in fields[start..] {
+			if offset == field.offset && m.values[field.address].typ == v.typ {
+				representative = field.representative
+				break
+			}
+			if offset < field.offset + field.size && field.offset < offset + size { return false }
+		}
+		fields << FieldSlot{ address: int(addr), representative: representative, offset: int(offset), size: size }
+	}
+	return true
+}
+
 // is_promotable requires direct, non-escaping accesses. ARM64 can also
 // forward immutable pointers and structs when the initializer dominates all reads.
 fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
@@ -207,7 +363,7 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 	}
 	if elem != 0 && m.type_store.types[elem].kind == .array_t { return false }
 	single_store := elem != 0 && m.type_store.types[elem].kind in [.ptr_t, .struct_t]
-	if single_store && (m.target.arch != 'arm64' || !entry || m.instrs[alloc.index].operands.len != 0) {
+	if single_store && (m.target.arch != 'arm64' || m.instrs[alloc.index].operands.len != 0) {
 		return false
 	}
 	mut initializer := ssa.ValueID(0)
@@ -252,6 +408,15 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 	}
 	if single_store {
 		if initializer == 0 { return false }
+		// A branch or loop can create a fresh local on each visit. Require
+		// immediate initialization on every path through the allocation.
+		if !entry {
+			block := m.instrs[alloc.index].block
+			ids := m.blocks[block].instrs
+			if init_block != block || position + 1 >= ids.len || ids[position + 1] != initializer {
+				return false
+			}
+		}
 		// Inlining hoists the slot, but its only store can stay inside
 		// the caller's branch. Check dominance there as well as local order.
 		mut local_read := false
@@ -262,7 +427,7 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 				local_read = true
 				continue
 			}
-			if init_block == m.instrs[alloc.index].block { continue }
+			if entry && init_block == m.instrs[alloc.index].block { continue }
 			for block != init_block {
 				if block < 0 || m.blocks[block].idom == block { return false }
 				block = m.blocks[block].idom

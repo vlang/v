@@ -2565,7 +2565,12 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 			} else {
 				'argument'
 			}
-			tc.record_noreturn_error(.return_mismatch, 'expected `${expected.name()}` ${noun}', id)
+			mut expected_name := expected.name()
+			if tc.fn_context.generic_params.len > 0 && type_contains_unknown(expected)
+				&& tc.valid_node_id(flat.NodeId(tc.fn_context.node_id)) {
+				expected_name = tc.a.node(flat.NodeId(tc.fn_context.node_id)).typ_text()
+			}
+			tc.record_noreturn_error(.return_mismatch, 'expected `${expected_name}` ${noun}', id)
 		}
 		return
 	}
@@ -4267,7 +4272,46 @@ fn (mut tc TypeChecker) register_empty_return(id flat.NodeId) {
 
 // check_call validates check call state for types.
 @[direct_array_access]
+fn (mut tc TypeChecker) check_struct_builder_call(id flat.NodeId, node flat.Node) bool {
+	callee := tc.a.node(tc.a.child(&node, 0))
+	if callee.kind == .ident && callee.value == '$struct' {
+		if node.children_count != 1 {
+			tc.record_error(.call_arg_mismatch, '`$struct()` takes no arguments', id)
+		}
+		tc.register_synth_type(id, tc.fn_context.return_type)
+		return true
+	}
+	if callee.kind != .selector || callee.value != 'add_field' {
+		return false
+	}
+	receiver := tc.a.child(callee, 0)
+	if !tc.resolve_type(receiver).is_meta_type() {
+		return false
+	}
+	tc.check_node(receiver)
+	tc.check_builtin_array_mutable_receiver(receiver)
+	if node.children_count != 3 {
+		tc.record_error(.call_arg_mismatch, '`add_field` expects a name and a type', id)
+	} else {
+		name := tc.a.child(&node, 1)
+		typ := tc.a.child(&node, 2)
+		tc.check_node(name)
+		tc.check_node(typ)
+		if tc.resolve_type(name) !is String {
+			tc.record_error(.call_arg_mismatch, 'field name must be a string', name)
+		}
+		if !tc.resolve_type(typ).is_meta_type() && tc.a.node(typ).kind != .typeof_expr {
+			tc.record_error(.call_arg_mismatch, 'expected a field type', typ)
+		}
+	}
+	tc.remember_expr_type(id, builtin_void_type)
+	return true
+}
+
 fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+	if tc.fn_context.return_type.is_meta_type() && tc.check_struct_builder_call(id, node) {
+		return
+	}
 	// The callee's declared value type is asked for up to three times while
 	// this call is resolved (see selector_declared_value_type_at).
 	previous_callee := tc.sel_decl_memo_callee
@@ -6036,6 +6080,50 @@ fn (tc &TypeChecker) instantiated_generic_decl_expr_type(id flat.NodeId, decl fl
 	return tc.substitute_generic_type(tc.resolve_type(id), instantiation.concrete_args.ids, instantiation.generic_params)
 }
 
+// instantiated_generic_ordering_type also resolves locals in an open generic
+// body from their lexical declarations, as the editor does. In min/max, `e`
+// comes from iterating `array []T`, and `val` from indexing that parameter.
+fn (tc &TypeChecker) instantiated_generic_ordering_type(id flat.NodeId, decl flat.Node, info CallInfo, instantiation GenericCompileErrorInstantiation) Type {
+	resolved := tc.instantiated_generic_decl_expr_type(id, decl, info, instantiation)
+	if resolved !is Unknown && resolved !is Void {
+		return resolved
+	}
+	if written := tc.vls_unconstrained_type(id) {
+		return tc.substitute_generic_type(written, instantiation.concrete_args.ids, instantiation.generic_params)
+	}
+	return resolved
+}
+
+// A local initialized from a narrowed value has the variant type, even when
+// lexical reconstruction only recovers the original generic parameter.
+fn (tc &TypeChecker) ordering_operand_is_narrowed(id flat.NodeId, fn_idx int) bool {
+	mut current := id
+	for tc.valid_node_id(current) {
+		if tc.value_is_type_tested(current, fn_idx) {
+			return true
+		}
+		if tc.a.node(current).kind != .ident {
+			break
+		}
+		local_id := tc.vls_local_declaration(current) or { break }
+		decl := tc.checked_node(tc.vls_parent_id(local_id)) or { break }
+		if decl.kind != .decl_assign {
+			break
+		}
+		lhs := tc.multi_assign_lhs_ids(decl)
+		i := lhs.index(local_id)
+		if i < 0 || tc.multi_assign_rhs_count(decl) != lhs.len {
+			break
+		}
+		source := tc.multi_assign_rhs_id(decl, i)
+		if !tc.valid_node_id(source) || tc.a.node(source).pos.offset >= tc.a.node(current).pos.offset {
+			break
+		}
+		current = source
+	}
+	return false
+}
+
 // instantiated_sort_dsl_ident_type is the type of `a` or `b` in the callback of
 // a `sort`/`sorted` call of an instantiated generic body: the element type of
 // the call's receiver, with the instance's type arguments substituted.
@@ -6195,13 +6283,26 @@ fn (mut tc TypeChecker) check_instantiated_generic_ordering_ops(call flat.Node, 
 		for stack.len > 0 {
 			node_id := stack.pop()
 			node := tc.a.node(node_id)
+			if node.kind == .comptime_if {
+				substituted := substitute_comptime_condition_symbols(node.value, concrete.symbol_types)
+				declaration := tc.type_parse_view_in_file(concrete.decl_file)
+				take_then := declaration.comptime_type_condition_value(substituted) or { continue }
+				branch_index := if take_then { 0 } else { 1 }
+				if branch_index < node.children_count {
+					stack << tc.a.child(node, branch_index)
+				}
+				continue
+			}
 			if node.kind == .infix && node.children_count >= 2 && node.op in [.lt, .gt, .le, .ge] {
 				lhs_id := tc.a.child(node, 0)
 				rhs_id := tc.a.child(node, 1)
-				lhs_type := unalias_and_unwrap_pointer_type(tc.instantiated_generic_decl_expr_type(lhs_id, decl, info, concrete))
-				rhs_type := unalias_and_unwrap_pointer_type(tc.instantiated_generic_decl_expr_type(rhs_id, decl, info, concrete))
+				lhs_raw := tc.instantiated_generic_ordering_type(lhs_id, decl, info, concrete)
+				rhs_raw := tc.instantiated_generic_ordering_type(rhs_id, decl, info, concrete)
+				lhs_type := unalias_and_unwrap_pointer_type(lhs_raw)
+				rhs_type := unalias_and_unwrap_pointer_type(rhs_raw)
 				if lhs_type is Struct && rhs_type is Struct
-					&& !tc.type_has_infix_operator_method(lhs_type, .lt) {
+					&& !tc.type_has_infix_operator_method(lhs_type, .lt)
+					&& !tc.type_has_infix_operator_method(lhs_raw, .lt) {
 					op := infix_operator_name(node.op) or { '' }
 					message := if node.op == .gt {
 						'cannot use `>` as `<=` operator method is not defined'
@@ -6218,6 +6319,12 @@ fn (mut tc TypeChecker) check_instantiated_generic_ordering_ops(call flat.Node, 
 					if !tc.type_error_already_reported_on_line(.condition_mismatch, message, diagnostic_pos) {
 						tc.record_error_at(.condition_mismatch, message, node_id, diagnostic_pos)
 					}
+				} else if (lhs_type is Array || lhs_type is ArrayFixed || lhs_type is Map
+					|| lhs_type is SumType || lhs_type is Interface)
+					&& lhs_type.source_type_id() == rhs_type.source_type_id()
+					&& !tc.ordering_operand_is_narrowed(lhs_id, int(concrete.decl_id))
+					&& !tc.ordering_operand_is_narrowed(rhs_id, int(concrete.decl_id)) {
+					tc.check_ordered_comparison(node_id, *node, lhs_id, lhs_raw, rhs_id, rhs_raw)
 				}
 			}
 			if node.kind in [.fn_literal, .lambda_expr] {
@@ -10996,19 +11103,19 @@ fn (mut tc TypeChecker) register_visible_mutation_fn_decl_with_lowered(idx int, 
 }
 
 // register_visible_mutation_fn_decl_keys records one declaration under its
-// names. The first declaration of a name owns its module-less key; a later one
-// of another module is kept under its module-qualified key.
+// names. Source declarations take priority over lowered C aliases. The first
+// declaration of another module is kept under its module-qualified key.
 fn (mut tc TypeChecker) register_visible_mutation_fn_decl_keys(idx int, module_name string, qname string, source_name string, c_qname string, c_source_name string) {
 	if isnil(tc.visible_mutation_cache) {
 		return
 	}
 	mut cache := tc.visible_mutation_cache
-	cache.register_fn_decl_keys(idx, module_name, qname, source_name, c_qname, c_source_name)
+	cache.register_fn_decl_keys(tc.a, idx, module_name, qname, source_name, c_qname, c_source_name)
 }
 
 // register_fn_decl_keys is register_visible_mutation_fn_decl_keys for the
 // index `cache`.
-fn (mut cache VisibleMutationCache) register_fn_decl_keys(idx int, module_name string, qname string, source_name string, c_qname string, c_source_name string) {
+fn (mut cache VisibleMutationCache) register_fn_decl_keys(a &flat.FlatAst, idx int, module_name string, qname string, source_name string, c_qname string, c_source_name string) {
 	decl_module := if module_name == '' { 'main' } else { module_name }
 	decl := VisibleMutationFnDecl{
 		idx: idx
@@ -11035,7 +11142,12 @@ fn (mut cache VisibleMutationCache) register_fn_decl_keys(idx int, module_name s
 		// The module-less key `\x01${candidate}` keeps `candidate` in global_decls.
 		if first := cache.global_decls[candidate] {
 			if first.mod == decl_module {
-				// The module's first declaration of the name is that one.
+				// A source name wins over an earlier declaration's C alias. Keep
+				// the first declaration when both have the same semantic name.
+				if i < 2 && first.idx != idx && first.idx >= 0 && first.idx < a.nodes.len
+					&& visible_mutation_fn_lookup_name(a.nodes[first.idx].value) != normalized_source_name {
+					cache.global_decls[candidate] = decl
+				}
 				continue
 			}
 		} else {
@@ -11054,7 +11166,12 @@ fn (mut cache VisibleMutationCache) register_fn_decl_keys(idx int, module_name s
 		} else {
 			'${decl_module}\x01${candidate}'
 		}
-		if key !in cache.decls {
+		if previous := cache.decls[key] {
+			if i < 2 && previous.idx != idx && previous.idx >= 0 && previous.idx < a.nodes.len
+				&& visible_mutation_fn_lookup_name(a.nodes[previous.idx].value) != normalized_source_name {
+				cache.decls[key] = decl
+			}
+		} else {
 			cache.decls[key] = decl
 		}
 	}
@@ -11063,8 +11180,8 @@ fn (mut cache VisibleMutationCache) register_fn_decl_keys(idx int, module_name s
 fn (tc &TypeChecker) visible_mutation_fn_decl(name string, fallback_mod string) ?VisibleMutationFnDecl {
 	lookup_name := visible_mutation_fn_lookup_name(name)
 	if !isnil(tc.visible_mutation_cache) && tc.visible_mutation_cache.decl_index_ready {
-		// The complete global index keeps the first declaration for each name.
-		// When its module matches, it is also the module index's first match.
+		// The complete global index prefers source declarations to lowered aliases.
+		// When its module matches, it is also the module index's selected declaration.
 		if decl := tc.visible_mutation_cache.global_decls[lookup_name] {
 			if fallback_mod == '' || fallback_mod == decl.mod {
 				return decl
@@ -12311,11 +12428,32 @@ fn (tc &TypeChecker) callback_binding_arg_is_ident(id flat.NodeId, name string) 
 	return false
 }
 
+// callback_binding_call_passes reports whether `call` passes the identifier `name`
+// as its receiver or as an argument (see callback_binding_arg_is_ident).
+fn (tc &TypeChecker) callback_binding_call_passes(call &flat.Node, name string) bool {
+	callee := tc.a.child_node(call, 0)
+	if callee.kind == .selector && callee.children_count > 0
+		&& tc.callback_binding_arg_is_ident(tc.a.child(callee, 0), name) {
+		return true
+	}
+	for i in 1 .. call.children_count {
+		if tc.callback_binding_arg_is_ident(tc.call_arg_value(tc.a.child(call, i)), name) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (tc &TypeChecker) callback_binding_call_sources(id flat.NodeId, name string, potential bool) []flat.NodeId {
 	if !tc.valid_node_id(id) || name == '' {
 		return []
 	}
 	call := tc.nonempty_node_of_kind(id, .call) or { return [] }
+	// Only a call that passes `name`, as an argument or a method receiver, can
+	// bind it. Most calls do not: skip resolving their callee.
+	if !tc.callback_binding_call_passes(call, name) {
+		return []
+	}
 	call_name := tc.resolved_call_name(id) or { return [] }
 	decl_module := tc.visible_mutation_call_module(call, call_name)
 	decl := tc.visible_mutation_fn_decl(call_name, decl_module) or { return [] }
@@ -12467,6 +12605,8 @@ fn (tc &TypeChecker) visible_fn_local_binding_rhs_before(decl VisibleMutationFnD
 	return tc.visible_fn_local_binding_sources_before(decl, name, use_id, false)
 }
 
+const visible_binding_seen_bits_limit = 1 << 18
+
 fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutationFnDecl, name string, use_id flat.NodeId, potential bool) []flat.NodeId {
 	if name == '' || !tc.valid_node_id(use_id) || decl.idx < 0 || decl.idx >= tc.a.nodes.len {
 		return []
@@ -12499,6 +12639,9 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 			stack_scopes << root_scope
 		}
 	}
+	// The body's nodes precede the declaration, so the visited set is a bit
+	// array indexed by the distance below it; other ids use the map.
+	mut seen_below := []u64{}
 	mut seen := map[int]bool{}
 	mut latest_definite_ids := []flat.NodeId{}
 	mut latest_definite_offset := -1
@@ -12509,10 +12652,26 @@ fn (tc &TypeChecker) visible_fn_local_binding_sources_before(decl VisibleMutatio
 		current_id := stack.pop()
 		current_conditional := stack_conditional.pop()
 		parent_scope := stack_scopes.pop()
-		if seen[int(current_id)] || !tc.valid_node_id(current_id) {
+		if !tc.valid_node_id(current_id) {
 			continue
 		}
-		seen[int(current_id)] = true
+		below := decl.idx - int(current_id)
+		if below >= 0 && below < visible_binding_seen_bits_limit {
+			word := below >> 6
+			for seen_below.len <= word {
+				seen_below << u64(0)
+			}
+			bit := u64(1) << u64(below & 63)
+			if seen_below[word] & bit != 0 {
+				continue
+			}
+			seen_below[word] |= bit
+		} else {
+			if seen[int(current_id)] {
+				continue
+			}
+			seen[int(current_id)] = true
+		}
 		current_node := tc.a.node(current_id)
 		current_scope := if current_node.kind == .block { int(current_id) } else { parent_scope }
 		if current_node.kind in [.decl_assign, .assign] {
@@ -13591,8 +13750,56 @@ fn (tc &TypeChecker) selector_has_shared_field(node flat.Node, fields map[u32]ma
 }
 
 // struct_field_is_shared checks shared storage using the field owner spelling ID.
+// struct_may_have_shared_fields reports whether struct_field_is_shared can hold for
+// some field of `struct_name_id`: whether one of the struct names it consults lists
+// shared fields. A caller that tests every field asks this once.
+fn (tc &TypeChecker) struct_may_have_shared_fields(struct_name_id u32) bool {
+	if struct_name_id == 0 || tc.struct_shared_fields.len == 0 {
+		return false
+	}
+	if struct_name_id in tc.struct_shared_fields {
+		return true
+	}
+	syntax := flat.source_type_syntax(struct_name_id)
+	if syntax.application_valid() && syntax.application_base() in tc.struct_shared_fields {
+		return true
+	}
+	if flat.source_type_shape(struct_name_id).has(.dotted) {
+		return syntax.unqualified() in tc.struct_shared_fields
+	}
+	qname_id := tc.qualify_type_name(struct_name_id)
+	return qname_id != struct_name_id && qname_id in tc.struct_shared_fields
+}
+
 pub fn (tc &TypeChecker) struct_field_is_shared(struct_name_id u32, field_name string) bool {
 	return tc.has_shared_field(tc.struct_shared_fields, struct_name_id, field_name)
+}
+
+// owner_field_flag_with_candidates looks a field flag up under the owner
+// spelling, its generic base, and its qualified or short name.
+fn (tc &TypeChecker) owner_field_flag_with_candidates(flags map[u32]map[string]bool, struct_name_id u32, field_name string) bool {
+	if owner_field_flag(flags, struct_name_id, field_name) {
+		return true
+	}
+	syntax := flat.source_type_syntax(struct_name_id)
+	if syntax.application_valid() && owner_field_flag(flags, syntax.application_base(), field_name) {
+		return true
+	}
+	if flat.source_type_shape(struct_name_id).has(.dotted) {
+		return owner_field_flag(flags, syntax.unqualified(), field_name)
+	}
+	qname_id := tc.qualify_type_name(struct_name_id)
+	return qname_id != struct_name_id && owner_field_flag(flags, qname_id, field_name)
+}
+
+// owner_field_flag reads one owner's field flag without materializing an
+// empty field map for owners that have none.
+@[inline]
+fn owner_field_flag(flags map[u32]map[string]bool, owner_id u32, field_name string) bool {
+	if fields := flags[owner_id] {
+		return fields[field_name]
+	}
+	return false
 }
 
 fn (tc &TypeChecker) struct_field_has_shared_elements(struct_name_id u32, field_name string) bool {
@@ -13603,23 +13810,7 @@ fn (tc &TypeChecker) has_shared_field(fields map[u32]map[string]bool, struct_nam
 	if struct_name_id == 0 || field_name == '' || fields.len == 0 {
 		return false
 	}
-	if fields[struct_name_id][field_name] {
-		return true
-	}
-	syntax := flat.source_type_syntax(struct_name_id)
-	mut candidates := []u32{cap: 4}
-	if syntax.application_valid() {
-		candidates << syntax.application_base()
-	}
-	if flat.source_type_shape(struct_name_id).has(.dotted) {
-		candidates << syntax.unqualified()
-	} else {
-		qname_id := tc.qualify_type_name(struct_name_id)
-		if qname_id != struct_name_id {
-			candidates << qname_id
-		}
-	}
-	return candidates.any(fields[it][field_name])
+	return tc.owner_field_flag_with_candidates(fields, struct_name_id, field_name)
 }
 
 // check_call_arg_types validates check call arg types state for types.
@@ -14079,9 +14270,16 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		} else {
 			node.pos
 		}
+		// A short struct can follow skipped optional arguments, so its parameter
+		// index may be beyond the number of arguments written by the caller.
+		supplied_idx := if field_init_args > 0 {
+			tc.collapsed_call_arg_param_idx(node, info)
+		} else {
+			-1
+		}
 		for param_idx in actual_count .. info.params.len {
 			param := info.params[param_idx]
-			if !tc.is_params_struct_type(param) {
+			if param_idx == supplied_idx || !tc.is_params_struct_type(param) {
 				continue
 			}
 			param_struct := struct_type_from_type(unwrap_pointer(param)) or { continue }
@@ -15899,6 +16097,11 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 	} else {
 		int(node.children_count) - 1
 	}
+	if method == 'sorted' && explicit_count == 0 {
+		tc.check_node(receiver_id)
+		tc.check_default_array_ordering(id, node, callee, array_type.elem_type)
+		return true
+	}
 	if method in ['clone', 'reverse', 'first', 'last', 'pop', 'pop_left'] {
 		tc.check_explicit_call_args(node)
 		if explicit_count > 0 {
@@ -16273,6 +16476,24 @@ fn (mut tc TypeChecker) record_array_compare_callback_param_errors(method string
 	}
 }
 
+// check_default_array_ordering rejects aggregate elements without an ordering
+// before the implicit comparator of sort/sorted reaches C generation.
+fn (mut tc TypeChecker) check_default_array_ordering(id flat.NodeId, node flat.Node, callee flat.Node, elem_type Type) {
+	clean := unalias_type(elem_type)
+	if clean !is Array && clean !is ArrayFixed && clean !is Map && clean !is SumType
+		&& clean !is Interface && clean !is Struct {
+		return
+	}
+	receiver_type := tc.resolve_type(tc.a.child(&callee, 0))
+	if tc.alias_declares_method(receiver_type, callee.value) {
+		return
+	}
+	if !tc.type_has_infix_operator_method(elem_type, .lt)
+		&& (elem_type !is Alias || !tc.type_has_infix_operator_method(clean, .lt)) {
+		tc.record_error_at(.call_arg_mismatch, 'custom sorting condition must be supplied for type `${elem_type.name()}`', id, tc.method_call_name_pos(node, callee))
+	}
+}
+
 fn (mut tc TypeChecker) check_array_sort_call(id flat.NodeId, node flat.Node, callee flat.Node) {
 	receiver_id := tc.a.child(&callee, 0)
 	// Both sort call paths return early, so check the receiver before the comparator.
@@ -16285,10 +16506,7 @@ fn (mut tc TypeChecker) check_array_sort_call(id flat.NodeId, node flat.Node, ca
 	if explicit_count == 0 {
 		receiver_type := unalias_and_unwrap_pointer_type(tc.resolve_type(receiver_id))
 		if array_type := array_like_type_for_method(receiver_type, 'sort') {
-			elem_type := unalias_type(array_type.elem_type)
-			if elem_type is Struct && '${elem_type.name()}.<' !in tc.fn_ret_types {
-				tc.record_error_at(.call_arg_mismatch, 'custom sorting condition must be supplied for type `${elem_type.name()}`', id, tc.method_call_name_pos(node, callee))
-			}
+			tc.check_default_array_ordering(id, node, callee, array_type.elem_type)
 		}
 		return
 	}

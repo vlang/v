@@ -28,3 +28,8 @@ local-priority lookup from crossing into a separate project. Explicit search pat
 members, installed dependencies, and the existing ancestor fallback retain their normal order
 after project-local candidates. Sources excluded for the target do not make a directory a
 local candidate.
+
+If the application defines its own `math` module, an installed dependency that imports
+`math` still finds the standard library. With the default search paths, a dependency
+outside the application tree can import a module directly under the project root
+as a last resort when no other module resolves. This fallback excludes project aliases.

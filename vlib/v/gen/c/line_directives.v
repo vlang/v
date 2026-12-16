@@ -135,15 +135,39 @@ fn (mut g FlatGen) end_block_line_directives(value flat.Node, previous string) {
 	g.block_line_directive = previous
 }
 
+// Instrumenting the detector, its reporting code or synchronization internals
+// can reenter the detector under its own lock.
+fn (g &FlatGen) vrace_user_code() bool {
+	return g.vrace && (g.tc.cur_module !in ['builtin', 'sync']
+		|| g.cur_fn_source_file.ends_with('_test.v'))
+}
+
+// A write hook precedes the assignment. Only repeat a plain storage path,
+// never a call, dereference or index that can have side effects.
+fn (mut g FlatGen) gen_vrace_write(id flat.NodeId) {
+	if !g.vrace_user_code() {
+		return
+	}
+	mut node := g.a.nodes[int(id)]
+	for node.kind in [.selector, .paren] && node.children_count > 0 {
+		node = g.a.nodes[int(g.a.child(&node, 0))]
+	}
+	if node.kind != .ident || node.value == '_' {
+		return
+	}
+	expr := g.expr_to_string(id)
+	g.writeln('vrace_writerange((void*)&(${expr}), sizeof(${expr}));')
+}
+
 fn (mut g FlatGen) gen_race_string_read(id flat.NodeId) bool {
-	if !g.race || types.unalias_type(g.usable_expr_type(id)) !is types.String {
+	if (!g.race && !g.vrace_user_code()) || types.unalias_type(g.usable_expr_type(id)) !is types.String {
 		return false
 	}
 	return g.gen_race_header_read(id, 'string')
 }
 
 fn (mut g FlatGen) gen_race_array_read(id flat.NodeId) bool {
-	if !g.race || types.unalias_type(g.usable_expr_type(id)) !is types.Array {
+	if (!g.race && !g.vrace_user_code()) || types.unalias_type(g.usable_expr_type(id)) !is types.Array {
 		return false
 	}
 	return g.gen_race_header_read(id, 'Array')
@@ -157,6 +181,13 @@ fn (mut g FlatGen) gen_race_header_read(id flat.NodeId, c_type string) bool {
 	if !g.race_header_read_is_lvalue(id) {
 		return false
 	}
+	if !g.race {
+		// Evaluate the address once even on compilers without statement expressions.
+		g.write('(*(const ${c_type}*)v_vrace_read_header(&(')
+		g.gen_expr(id)
+		g.write('), sizeof(${c_type})))')
+		return true
+	}
 	pointer := g.tmp_name()
 	g.write('({ const ${c_type}* ${pointer} = &(')
 	g.gen_expr(id)
@@ -169,7 +200,12 @@ fn (mut g FlatGen) gen_race_header_read(id flat.NodeId, c_type string) bool {
 fn (mut g FlatGen) race_header_read_is_lvalue(id flat.NodeId) bool {
 	node := g.a.nodes[int(id)]
 	return match node.kind {
-		.ident { true }
+		.ident {
+			// Enum cases, C macros, constants and function symbols can be
+			// names without storage. Only instrument variables under vrace.
+			g.race || g.ident_is_local_binding(node.value)
+				|| g.global_type_for_ident(node.value) != none
+		}
 		.prefix { node.op == .mul }
 		.selector, .paren {
 			node.children_count > 0 && g.race_header_read_is_lvalue(g.a.child(&node, 0))
@@ -207,9 +243,11 @@ fn (mut g FlatGen) race_header_read_is_lvalue(id flat.NodeId) bool {
 // that is computed without side effects, like `c.n + 1`: a race on what `expr` reads would
 // go unreported. Copying the value to a volatile variable keeps it, and its loads.
 fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
-	if !g.race {
+	if !g.race && !g.vrace_user_code() {
 		return false
 	}
+	// The V-native detector takes the same shape of hook as ThreadSanitizer.
+	read_hook := if g.race { '__tsan_read_range' } else { 'vrace_readrange' }
 	rhs := g.a.nodes[int(rhs_id)]
 	mut typ := *g.usable_expr_type(rhs_id)
 	// The value of a `mut` parameter, also in parentheses, is behind the pointer that C passes.
@@ -232,7 +270,7 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 		// as a fixed array parameter is a pointer in C.
 		elem_c_type, dims := g.fixed_array_decl_parts(fixed)
 		if inner.kind in [.ident, .selector, .index, .prefix] {
-			g.write('__tsan_read_range((void*)(${deref}')
+			g.write('${read_hook}((void*)(${deref}')
 			g.gen_expr(rhs_id)
 			g.writeln('), sizeof(${elem_c_type}${dims}));')
 			return true
@@ -241,7 +279,7 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 		// build would drop with its loads: copy it into an array that the race detector reads.
 		g.write('{ ${elem_c_type} __race_blank_read${dims}; memmove(__race_blank_read, ')
 		g.gen_fixed_array_copy_source(rhs_id, typ)
-		g.writeln(', sizeof(__race_blank_read)); __tsan_read_range((void*)__race_blank_read, sizeof(__race_blank_read)); }')
+		g.writeln(', sizeof(__race_blank_read)); ${read_hook}((void*)__race_blank_read, sizeof(__race_blank_read)); }')
 		return true
 	}
 	if g.tc.c_type(typ) in ['', 'void'] {
@@ -249,8 +287,22 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 	}
 	// Race builds need clang or gcc, which both deduce the type with `__auto_type`. The copy
 	// is volatile, as an optimized build (`-prod`) would drop an unused copy, and its load.
-	g.write('{ volatile __auto_type __race_blank_read = ${deref}(')
-	g.gen_expr(rhs_id)
-	g.writeln('); (void)__race_blank_read; }')
+	// The V-native detector also runs under MSVC, which has no `__auto_type`.
+	if g.race {
+		g.write('{ volatile __auto_type __race_blank_read = ${deref}(')
+		g.gen_expr(rhs_id)
+		g.writeln('); (void)__race_blank_read; }')
+	} else if g.race_header_read_is_lvalue(rhs_id) {
+		// The V-native detector has to see the original storage: the C compiler
+		// instruments the load of the initializer in a TSan build, but vrace
+		// only knows the addresses it is given. Taking the address once also
+		// evaluates a side-effecting index only once.
+		// sizeof does not evaluate the operand and also works for function pointers.
+		expr := g.expr_to_string(rhs_id)
+		g.writeln('${read_hook}((void*)&(${deref}(${expr})), sizeof(${deref}(${expr})));')
+	} else {
+		// A temporary has no original storage to report. Emit the usual discard.
+		return false
+	}
 	return true
 }

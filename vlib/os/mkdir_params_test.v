@@ -37,7 +37,7 @@ fn test_mkdir_all_accepts_concurrent_creation() {
 	for i in 0 .. 8 {
 		nested := os.join_path(base, i.str(), 'parent', 'leaf')
 		start := chan bool{}
-		mut workers := []thread{}
+		mut workers := []thread{cap: 8}
 		for _ in 0 .. 8 {
 			workers << spawn fn (start chan bool, nested string) {
 				_ := <-start or { false }
@@ -62,6 +62,11 @@ fn test_mkdir_all_with_an_explicit_mode() {
 	target := os.join_path(mkdir_root, 'moded')
 	os.mkdir_all(target, mode: 0o700) or { panic(err) }
 	assert os.is_dir(target)
+}
+
+fn test_mkdir_of_the_current_folder_succeeds() {
+	// The current folder always exists, and `mkdir('.')` treats that as done.
+	os.mkdir('.') or { assert false, 'mkdir(`.`): ${err}' }
 }
 
 fn test_mkdir_params_default_mode_is_0o777() {
