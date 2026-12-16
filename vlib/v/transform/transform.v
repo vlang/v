@@ -19315,6 +19315,38 @@ fn (t &Transformer) expr_can_take_address(id NodeId) bool {
 	}
 }
 
+// owned_temporary_call_id finds the call expression whose result storage an
+// expression produces, through wrappers and projections that do not change ownership.
+fn (t &Transformer) owned_temporary_call_id(id NodeId) ?NodeId {
+	mut source := id
+	for t.valid_node_id(source) {
+		node := t.node_value(source)
+		if node.kind == .or_expr {
+			return source
+		}
+		if node.children_count > 0 && node.kind in [.paren, .expr_stmt, .cast_expr, .selector,
+			.index] {
+			source = t.first_child(node)
+			continue
+		}
+		if node.kind == .call { return source }
+		return none
+	}
+	return none
+}
+
+// expr_is_owned_temporary reports whether a non-addressable expression owns the
+// storage it produces and can be dropped after use. A call result may instead
+// return borrowed storage (a global, parameter, or field), so calls and their
+// projections require the checker's freshness proof; addressability alone cannot
+// distinguish them.
+fn (mut t Transformer) expr_is_owned_temporary(id NodeId) bool {
+	if id < 0 || t.expr_can_take_address(id) { return false }
+	if isnil(t.tc) { return true }
+	call_id := t.owned_temporary_call_id(id) or { return true }
+	return t.tc.ownership_temporary_call_is_fresh(call_id, t.autofree_generic_return_spec(id, false))
+}
+
 fn (t &Transformer) array_accessor_call_can_take_address(node Node) bool {
 	if node.children_count == 0 { return false }
 	callee := t.first_child_node(node)
@@ -24635,7 +24667,7 @@ fn (mut t Transformer) lower_owned_array_index_move(source_id NodeId, index_id N
 	if elem_type == 0 || !t.tc.ownership_type_requires_destruction(t.tc.parse_type(elem_type)) {
 		return index_id
 	}
-	source_is_owned_temporary := !is_pointer && !t.expr_can_take_address(base_id)
+	source_is_owned_temporary := !is_pointer && t.expr_is_owned_temporary(base_id)
 	stable_base := t.stable_transformed_expr_for_reuse(base_id, base_type, 'owned_index_array_source')
 	mut array_value := stable_base
 	if is_pointer {

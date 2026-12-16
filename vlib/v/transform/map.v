@@ -2010,7 +2010,7 @@ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
 	map_id := t.const_map_source_for_ident(base_id)
 	source_is_owned_temporary := !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(map_type_id))
-		&& !base_type_shape_3.has(.pointer) && !t.expr_can_take_address(map_id)
+		&& !base_type_shape_3.has(.pointer) && t.expr_is_owned_temporary(map_id)
 	// Route a value `match`/`if` map-index base through value lowering (e.g.
 	// `(match n { First { make_map_first(n)! } ... })['key']`); otherwise the propagating
 	// arm tail is lowered in a value-less statement context and emits an empty expression.
@@ -2101,7 +2101,7 @@ fn (mut t Transformer) lower_owned_map_index_move(source_id NodeId, map_expr Nod
 		children_count: 3
 		flags:          flat.node_flag_skip_ownership_drops
 	})
-	if !map_type_shape_4.has(.pointer) && !t.expr_can_take_address(source_id) {
+	if !map_type_shape_4.has(.pointer) && t.expr_is_owned_temporary(source_id) {
 		t.pending_stmts << t.make_call_stmt('drop_owned', [map_expr])
 	}
 	result := t.make_ident_typed(result_name, value_type_id)
@@ -3005,7 +3005,7 @@ fn (mut t Transformer) lower_map_index_compound_with_info(info MapIndexInfo, map
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(rhs_type)) {
 			rhs_node := t.a.nodes[int(t.unwrap_parens(rhs_id))]
 			if t.map_key_expr_creates_owned_value(rhs_id, rhs_type)
-				|| (rhs_node.kind == .call && !t.expr_can_take_address(rhs_id)) {
+				|| (rhs_node.kind == .call && t.expr_is_owned_temporary(rhs_id)) {
 				staged_owned_string_name = t.new_temp('map_rhs')
 			}
 		}
@@ -3158,7 +3158,7 @@ fn (mut t Transformer) lower_map_index_append_with_info_and_prelude(info MapInde
 			|| (!isnil(t.tc)
 				&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(staged_rhs_type))
 				&& (t.tc.ownership_expr_creates_owned_value(rhs_id)
-					|| (rhs_node.kind == .call && !t.expr_can_take_address(rhs_id))))
+					|| (rhs_node.kind == .call && t.expr_is_owned_temporary(rhs_id))))
 		mut rhs := t.transform_expr(rhs_id)
 		rhs_array_type := t.normalize_type_alias(staged_rhs_type)
 		rhs_elem_type := (if is_array_type(rhs_array_type) {
@@ -3386,7 +3386,7 @@ fn (mut t Transformer) lower_map_init_to_runtime(id NodeId, node Node) NodeId {
 			}
 		}
 		source_id := t.first_child(first)
-		source_is_owned_temporary := !t.expr_can_take_address(source_id)
+		source_is_owned_temporary := t.expr_is_owned_temporary(source_id)
 		source_expr := t.transform_expr(source_id)
 		init_call = t.make_compiler_default_map_clone_value(source_expr, map_type, source_is_owned_temporary)
 		start_i = 2

@@ -10492,7 +10492,7 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 		inner_id := t.qualified_optional_base(clean_id)
 
 		inner_needs_work := t.compiler_default_clone_type_needs_work(inner_id)
-		source_is_owned_temporary := !t.expr_can_take_address(source)
+		source_is_owned_temporary := t.expr_is_owned_temporary(source)
 		stable_source := t.stable_transformed_expr_for_reuse(source, clean_id, 'derived_clone_opt_source')
 		out_name := t.new_temp('derived_clone_opt')
 		t.pending_stmts << t.make_decl_assign_typed(out_name, t.make_optional_none(clean_id), clean_id)
@@ -10532,13 +10532,13 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 		return t.clone_owned_ierror(source)
 	}
 	if clean_shape.has(.array_type) {
-		return t.make_compiler_default_array_clone_value(source, clean_id, !t.expr_can_take_address(source))
+		return t.make_compiler_default_array_clone_value(source, clean_id, t.expr_is_owned_temporary(source))
 	}
 	if t.is_fixed_array_type(clean_id) {
 		return t.make_compiler_default_fixed_array_clone_value(source, clean_id)
 	}
 	if clean_shape.has(.map_type) {
-		return t.make_compiler_default_map_clone_value(source, clean_id, !t.expr_can_take_address(source))
+		return t.make_compiler_default_map_clone_value(source, clean_id, t.expr_is_owned_temporary(source))
 	}
 	if allow_method && !isnil(t.tc) && t.tc.ownership_type_has_clone_method(t.tc.parse_type(clean_id)) {
 		// A private helper can become reachable after generic specialization has
@@ -10599,7 +10599,7 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 	// An addressable source keeps owning its fields, so the aggregate copy below is
 	// only a non-owning template. A temporary source transfers its fields into the
 	// aggregate and those originals must be destroyed after their clones are saved.
-	source_fields_are_owned := !t.expr_can_take_address(source)
+	source_fields_are_owned := t.expr_is_owned_temporary(source)
 	tmp_name := t.new_temp('derived_clone')
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, source, clean_id)
 	for field in owning_fields {
@@ -10634,7 +10634,7 @@ fn (mut t Transformer) make_compiler_default_sum_clone_value(source NodeId, sum_
 	// substitute them, or the clone names a `T` payload field the instance lacks.
 	resolved_sum_source_id, variants := t.concrete_sum_name_and_variants(sum_type_id)
 	if variants.len == 0 { return source }
-	source_is_owned_temporary := !t.expr_can_take_address(source)
+	source_is_owned_temporary := t.expr_is_owned_temporary(source)
 	stable_source := t.stable_transformed_expr_for_reuse(source, sum_type_id, 'derived_clone_sum_source')
 	out_name := t.new_temp('derived_clone_sum')
 	t.pending_stmts << t.make_decl_assign_typed(out_name, stable_source, sum_type_id)
@@ -10694,6 +10694,7 @@ fn (mut t Transformer) request_default_clone_helper(source NodeId, typ_id u32) N
 		}
 	}
 	t.mark_fn_used_name(helper)
+	source_is_owned_temporary := t.expr_is_owned_temporary(source)
 	if t.expr_can_take_address(source) {
 		address := t.runtime_addr(source, typ_id)
 		argument := t.cast_to(flat.source_type_voidptr, address)
@@ -10711,9 +10712,11 @@ fn (mut t Transformer) request_default_clone_helper(source NodeId, typ_id u32) N
 	t.pending_stmts << t.make_decl_assign_typed(cloned_name, t.make_call_typed(helper, [
 		argument,
 	], typ_id), typ_id)
-	t.pending_stmts << t.make_call_stmt('drop_owned', [
-		stable_source,
-	])
+	if source_is_owned_temporary {
+		t.pending_stmts << t.make_call_stmt('drop_owned', [
+			stable_source,
+		])
+	}
 	return t.make_ident(cloned_name)
 }
 
@@ -10873,7 +10876,7 @@ fn (mut t Transformer) make_compiler_default_fixed_array_clone_value(source Node
 	fixed_type := t.receiver_type_text_source_fixed_spelling(t.resolved_fixed_array_canonical_type(raw_fixed_type_id))
 	elem_type := fixed_array_elem_type(fixed_type)
 	if !t.compiler_default_clone_type_needs_work(elem_type) { return source }
-	source_is_owned_temporary := !t.expr_can_take_address(source)
+	source_is_owned_temporary := t.expr_is_owned_temporary(source)
 	stable_source := t.stable_transformed_expr_for_reuse(source, fixed_type, 'derived_clone_fixed_array_source')
 	out_name := t.new_temp('derived_clone_fixed_array')
 	idx_name := t.new_temp('derived_clone_fixed_array_idx')
@@ -11711,7 +11714,7 @@ fn (mut t Transformer) lower_owned_array_accessor_call(base_id NodeId, base_type
 		// first()/last() path while transforming the invalid program.
 		return t.make_empty()
 	}
-	source_is_owned_temporary := !base_is_pointer && !t.expr_can_take_address(base_id)
+	source_is_owned_temporary := !base_is_pointer && t.expr_is_owned_temporary(base_id)
 	base := t.stable_expr_for_reuse(base_id)
 	clean_base_type := (if base_is_pointer {
 		raw_base(base_type_id)
@@ -12158,7 +12161,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 			clean_base_type = transform_trimmed_type_id(raw_base(clean_base_type))
 		}
 		source_is_owned_temporary := !is_pointer_type(clean_base_type)
-			&& !t.expr_can_take_address(base_id)
+			&& t.expr_is_owned_temporary(base_id)
 		mut source := t.transform_expr(base_id)
 		if isnil(t.tc) || !t.tc.ownership_type_requires_destruction(t.tc.parse_type(clean_type)) {
 			t.mark_fn_used('map__clone')
@@ -12183,7 +12186,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 			return nested_delete
 		}
 	}
-	source_is_owned_temporary := !is_pointer_type(base_type) && !t.expr_can_take_address(base_id)
+	source_is_owned_temporary := !is_pointer_type(base_type) && t.expr_is_owned_temporary(base_id)
 	base := t.stable_expr_for_reuse(base_id)
 	if map_method_needs_runtime_addr_only(fn_node.value) {
 		key_type_source_id_7, value_type_id := t.map_type_parts(clean_type)
