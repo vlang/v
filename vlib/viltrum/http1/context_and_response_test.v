@@ -3,16 +3,21 @@ module http1
 import time
 import crypto.sha1 as vsha1
 
+// output_view borrows the buffer for immediate assertions before the next write.
+fn output_view(buf []u8) string {
+	return str_view(buf, 0, buf.len)
+}
+
 fn test_status_line_and_headers() {
 	mut out := []u8{}
 	write_status_line(mut out, 200)
 	write_header(mut out, 'Content-Type', 'text/plain')
-	assert out.bytestr() == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n'
+	assert output_view(out) == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n'
 	unsafe {
 		out.len = 0
 	}
 	write_status_line(mut out, 599)
-	assert out.bytestr() == 'HTTP/1.1 599 Unknown\r\n'
+	assert output_view(out) == 'HTTP/1.1 599 Unknown\r\n'
 	assert reason(404) == 'Not Found' && reason(413) == 'Content Too Large'
 	assert !body_allowed(204) && !body_allowed(304) && !body_allowed(100) && body_allowed(200)
 }
@@ -23,7 +28,7 @@ fn test_date_matches_time_formatting() {
 	for ts < 4102444800 {
 		d.format(ts)
 		want := time.unix(ts).custom_format('ddd, DD MMM YYYY HH:mm:ss') + ' GMT'
-		assert d.text[..].bytestr() == want, ts.str()
+		assert output_view(d.text[..]) == want, ts.str()
 		ts += 839_999
 	}
 }
@@ -32,7 +37,7 @@ fn test_date_write_allocates_nothing() {
 	mut d := DateCache{}
 	mut out := []u8{cap: 4096}
 	d.write(mut out)
-	assert out.bytestr().starts_with('Date: ') && out.len == 37
+	assert output_view(out).starts_with('Date: ') && out.len == 37
 	before := allocated_bytes()
 	for _ in 0 .. 10000 {
 		unsafe {
@@ -221,7 +226,7 @@ fn test_write_fetch() {
 	assert c.fetch_valid()
 	mut out := []u8{}
 	c.write_fetch(mut out, 'api:9000')
-	assert out.bytestr() == 'POST /users?x=1 HTTP/1.1\r\nHost: api:9000\r\nContent-Length: 7\r\nContent-Type: application/json\r\n\r\n{"a":1}'
+	assert output_view(out) == 'POST /users?x=1 HTTP/1.1\r\nHost: api:9000\r\nContent-Length: 7\r\nContent-Type: application/json\r\n\r\n{"a":1}'
 	assert c.deferred && c.defer_arg == 7
 	// a target that would split the request line, or a method fetch cannot name
 	for t in ['/a b', '/a\r\nX: 1', '/\x00'] {
@@ -235,7 +240,7 @@ fn test_write_fetch() {
 		out.len = 0
 	}
 	c.write_fetch(mut out, 'h')
-	assert out.bytestr() == 'GET / HTTP/1.1\r\nHost: h\r\n\r\n'
+	assert output_view(out) == 'GET / HTTP/1.1\r\nHost: h\r\n\r\n'
 }
 
 fn test_reply_allocates_nothing() {
@@ -289,7 +294,7 @@ fn test_sse_event_lines() {
 		mut out := []u8{}
 		n := sse_event_len(c[0], c[1], c[2])
 		sse_event(mut out, c[0], c[1], c[2])
-		assert out.bytestr() == c[3], name
+		assert output_view(out) == c[3], name
 		assert n == out.len, name
 	}
 	// what the client cannot be told is refused, not mangled
@@ -308,7 +313,7 @@ fn test_stream_writes_raw() {
 	s.retry(3000)
 	s.end()
 	s.write_string('dropped')
-	assert s.out.bytestr() == 'abcdevent: e\ndata: x\n\n: \n\nretry: 3000\n\n'
+	assert output_view(s.out) == 'abcdevent: e\ndata: x\n\n: \n\nretry: 3000\n\n'
 	assert s.ended
 }
 
@@ -320,7 +325,7 @@ fn test_stream_writes_chunked() {
 	s.comment('a\nb')
 	s.end()
 	s.end()
-	assert s.out.bytestr() == '5\r\nhello\r\n1a\r\n${'x'.repeat(26)}\r\n' +
+	assert output_view(s.out) == '5\r\nhello\r\n1a\r\n${'x'.repeat(26)}\r\n' +
 		'a\r\ndata: hi\n\n\r\n' + '9\r\n: a\n: b\n\n\r\n' + '0\r\n\r\n'
 }
 
@@ -328,7 +333,7 @@ fn test_chunk_sizes_in_hex() {
 	for n in [1, 9, 10, 15, 16, 255, 256, 4095, 65536, 1 << 24] {
 		mut out := []u8{}
 		chunk_head(mut out, n)
-		assert out.bytestr() == '${n:x}\r\n', n.str()
+		assert output_view(out) == '${n:x}\r\n', n.str()
 	}
 }
 
@@ -342,7 +347,7 @@ fn test_timers_and_topics_wait_for_the_engine() {
 	assert s.timers.len == 1 && s.timers[0].ms == 10 && s.timers[0].arg == 3
 	assert s.subs.len == 1 && s.subs[0].on
 	assert s.posts.len == 2 && s.posts[0].op == stream_data
-		&& s.posts[1].data.bytestr() == 'event: e\ndata: y\n\n'
+		&& output_view(s.posts[1].data) == 'event: e\ndata: y\n\n'
 	s.end()
 	s.after(10, fn (mut s Stream, arg u64) {}, 0) // ended: no more timers
 	assert s.timers.len == 1
@@ -364,21 +369,21 @@ const events = &StreamHandler{}
 fn test_stream_heads() {
 	mut c := get_ctx(1, .get)
 	c.sse(events)
-	assert c.out.bytestr() == 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n' +
+	assert output_view(c.out) == 'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n' +
 		'Cache-Control: no-cache\r\nX-Accel-Buffering: no\r\nTransfer-Encoding: chunked\r\n\r\n'
 	assert voidptr(c.st) == voidptr(events) && c.st_sse && c.responded && c.wrote && !c.close_after
 	// HTTP/1.0: no chunks, the connection's end is the body's
 	mut d := get_ctx(0, .get)
 	d.stream(200, 'text/plain', events)
-	assert d.out.bytestr() == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n'
+	assert output_view(d.out) == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n'
 	assert !isnil(d.st) && !d.st_sse && d.close_after
 	// HEAD and statuses without a body: the head alone, no stream
 	mut h := get_ctx(1, .head)
 	h.stream(200, 'text/plain', events)
-	assert h.out.bytestr().contains('Transfer-Encoding: chunked\r\n') && isnil(h.st)
+	assert output_view(h.out).contains('Transfer-Encoding: chunked\r\n') && isnil(h.st)
 	mut n := get_ctx(1, .get)
 	n.stream(204, '', events)
-	assert !n.out.bytestr().contains('Transfer-Encoding') && isnil(n.st)
+	assert !output_view(n.out).contains('Transfer-Encoding') && isnil(n.st)
 }
 
 struct Msg {
