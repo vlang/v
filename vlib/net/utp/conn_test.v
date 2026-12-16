@@ -473,23 +473,23 @@ fn test_timeout_doubles_deadline_before_rescheduling() ! {
 
 fn test_rtt_variance_minimum_timeout_and_karns_rule() ! {
 	mut sender := new_sender(10, 1200, 65536)
-	sender.track(.data, 'first'.bytes(), 0)
+	sender.track(.data, fixture_bytes('first'), 0)
 	sender.acknowledge(10, []u8{}, 0, 1000000)!
 	assert sender.rtt == 1000000
 	assert sender.rtt_var == 500000
 	assert sender.timeout == 3000000
-	sender.track(.data, 'second'.bytes(), 1000000)
+	sender.track(.data, fixture_bytes('second'), 1000000)
 	sender.acknowledge(11, []u8{}, 0, 3000000)!
 	assert sender.rtt == 1125000
 	assert sender.rtt_var == 625000
 	assert sender.timeout == 3625000
 	mut retry := new_sender(1, 1200, 65536)
-	retry.track(.data, 'lost'.bytes(), 0)
+	retry.track(.data, fixture_bytes('lost'), 0)
 	retry.retransmit(1, 1000000) or { panic('missing packet') }
 	retry.acknowledge(1, []u8{}, 0, 2000000)!
 	assert !retry.has_rtt
 	assert retry.timeout == 1000000
-	retry.track(.data, 'quick'.bytes(), 2000000)
+	retry.track(.data, fixture_bytes('quick'), 2000000)
 	retry.acknowledge(2, []u8{}, 0, 2000010)!
 	assert retry.timeout == min_timeout_us
 }
@@ -608,13 +608,13 @@ fn test_delay_window_grows_below_target_and_shrinks_above_it() {
 }
 
 fn fixture_bytes(text string) []u8 {
-	// Receiver.accept copies any payload it retains from these string literals.
+	// Sender.track and Receiver.accept copy any payload they retain.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
 fn test_reassembly_duplicates_and_window_across_wrap() {
 	mut receiver := Receiver{ capacity: 16, max_packet_payload: 8, ack: 65534 }
-	second := Packet{ kind: .data, seq_nr: 0, payload: 'b'.bytes() }
+	second := Packet{ kind: .data, seq_nr: 0, payload: fixture_bytes('b') }
 	accepted := receiver.accept(second)
 	assert accepted
 	assert receiver.ack == 65534
@@ -622,7 +622,7 @@ fn test_reassembly_duplicates_and_window_across_wrap() {
 	assert receiver.window() == 15
 	duplicate := receiver.accept(second)
 	assert !duplicate
-	receiver.accept(Packet{ kind: .data, seq_nr: 65535, payload: 'a'.bytes() })
+	receiver.accept(Packet{ kind: .data, seq_nr: 65535, payload: fixture_bytes('a') })
 	assert receiver.ack == 0
 	assert receiver.sack().len == 0
 	assert receiver.ready.bytestr() == 'ab'
@@ -632,7 +632,7 @@ fn test_reassembly_duplicates_and_window_across_wrap() {
 	last := receiver.read(100)
 	assert last.bytestr() == 'b'
 	assert receiver.window() == 16
-	old := receiver.accept(Packet{ kind: .data, seq_nr: 65535, payload: 'a'.bytes() })
+	old := receiver.accept(Packet{ kind: .data, seq_nr: 65535, payload: fixture_bytes('a') })
 	assert !old
 }
 
@@ -675,12 +675,12 @@ fn test_out_of_order_fin_waits_for_gaps_and_excludes_later_data() {
 
 fn test_out_of_order_buffer_reserves_capacity_for_missing_prefix() {
 	mut receiver := Receiver{ capacity: 10, max_packet_payload: 5, ack: 1 }
-	first := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: 'later'.bytes() })
+	first := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: fixture_bytes('later') })
 	assert first
-	blocked := receiver.accept(Packet{ kind: .data, seq_nr: 4, payload: 'x'.bytes() })
+	blocked := receiver.accept(Packet{ kind: .data, seq_nr: 4, payload: fixture_bytes('x') })
 	assert !blocked
 	assert receiver.buffered == 5
-	missing := receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: 'first'.bytes() })
+	missing := receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: fixture_bytes('first') })
 	assert missing
 	assert receiver.ready.bytestr() == 'firstlater'
 	assert receiver.pending.len == 0
