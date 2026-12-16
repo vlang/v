@@ -1231,9 +1231,11 @@ fn test_levenshtein_adaptive_boundaries() {
 	}
 }
 
+const lev_wavefront_lengths = [96, 128, 129, 256, 1024]!
+
 fn test_levenshtein_adaptive_wavefront_and_bytes() {
 	mut rng := LevRng{ state: 0x3485abcd }
-	for n in [96, 128, 129, 256, 1024] {
+	for n in lev_wavefront_lengths {
 		a := lev_bytes(n, 256, mut rng)
 		for edits in 0 .. 13 {
 			mut b := a.bytes()
@@ -1271,9 +1273,11 @@ fn test_levenshtein_intermediate_edits() {
 	}
 }
 
+const lev_affix_lengths = [0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129]!
+
 fn test_levenshtein_wide_affix_boundaries() {
 	mut rng := LevRng{ state: 0xf1e72 }
-	for n in [0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129] {
+	for n in lev_affix_lengths {
 		prefix := lev_bytes(n, 256, mut rng)
 		suffix := lev_bytes(n + 1, 256, mut rng)
 		with_a := prefix + 'a' + suffix
@@ -1284,8 +1288,10 @@ fn test_levenshtein_wide_affix_boundaries() {
 	}
 }
 
+const lev_mask_alphabet_sizes = [31, 32]!
+
 fn test_levenshtein_mask_table_boundary() {
-	for alphabet in [31, 32] {
+	for alphabet in lev_mask_alphabet_sizes {
 		mut a := []u8{len: 1025}
 		mut b := []u8{len: 1031}
 		for i in 0 .. a.len {
@@ -1341,7 +1347,8 @@ fn test_levenshtein_pairs_count_overflow() {
 }
 
 fn test_levenshtein_pairs_partial_batches() {
-	mut words := []string{}
+	// 67 generated words followed by seven extra entries.
+	mut words := []string{cap: 67 + 7}
 	for n in 2 .. 69 {
 		words << []u8{len: n, init: u8((index + n) % 3)}.bytestr()
 	}
@@ -1381,13 +1388,15 @@ fn test_last_index_any() {
 	assert last_index_any('a.b.c', '.') == 3
 }
 
+const last_index_byte_counts = [1, 2, 4, 5, 8, 16, 31, 64, 256]!
+
 fn test_last_index_any_all_byte_values() {
 	mut bytes := []u8{len: 256}
 	for i in 0 .. bytes.len {
 		bytes[i] = u8(i)
 	}
 	source := bytes.bytestr()
-	for count in [1, 2, 4, 5, 8, 16, 31, 64, 256] {
+	for count in last_index_byte_counts {
 		assert last_index_any(source, bytes[..count].bytestr()) == count - 1
 		assert last_index_any(source, bytes[256 - count..].bytestr()) == 255
 	}
@@ -1540,8 +1549,10 @@ fn test_cut_empty_inputs_and_boundaries() {
 	assert a5 == ''
 }
 
+const empty_affix_inputs = ['', 'abc']!
+
 fn test_cut_empty_affixes() {
-	for s in ['', 'abc'] {
+	for s in empty_affix_inputs {
 		without_prefix, has_prefix := cut_prefix(s, '')
 		assert has_prefix
 		assert without_prefix == s
@@ -1551,24 +1562,27 @@ fn test_cut_empty_affixes() {
 	}
 }
 
+const whole_affix_inputs = ['abc', 'café']!
+
 fn test_cut_affixes_match_whole_strings_and_remove_once() {
-	for s in ['abc', 'café'] {
+	for s in whole_affix_inputs {
 		without_prefix, has_prefix := cut_prefix(s, s)
 		assert has_prefix
 		assert without_prefix == ''
 		without_suffix, has_suffix := cut_suffix(s, s)
 		assert has_suffix
 		assert without_suffix == ''
-		prefix_once, prefix_found := cut_prefix(s + s, s)
+		doubled := s + s
+		prefix_once, prefix_found := cut_prefix(doubled, s)
 		assert prefix_found
 		assert prefix_once == s
-		suffix_once, suffix_found := cut_suffix(s + s, s)
+		suffix_once, suffix_found := cut_suffix(doubled, s)
 		assert suffix_found
 		assert suffix_once == s
-		long_prefix, no_prefix := cut_prefix(s, s + s)
+		long_prefix, no_prefix := cut_prefix(s, doubled)
 		assert !no_prefix
 		assert long_prefix == s
-		long_suffix, no_suffix := cut_suffix(s, s + s)
+		long_suffix, no_suffix := cut_suffix(s, doubled)
 		assert !no_suffix
 		assert long_suffix == s
 	}
@@ -1666,8 +1680,10 @@ fn test_pad_unicode() {
 	assert zfill('😀', 4) == '000😀'
 }
 
+const short_padding_widths = [-10, 0, 1, 2]!
+
 fn test_padding_nonpositive_and_short_widths() {
-	for width in [-10, 0, 1, 2] {
+	for width in short_padding_widths {
 		assert pad_left('é😀', width, '界') == 'é😀'
 		assert pad_right('é😀', width, '界') == 'é😀'
 		assert center('é😀', width, '界') == 'é😀'
@@ -1705,8 +1721,10 @@ fn test_zfill_sign_and_unicode() {
 	assert zfill('--42', 6) == '-00-42'
 }
 
+const zfill_signs = [u8(`+`), u8(`-`)]!
+
 fn test_zfill_preserves_body_bytes_after_sign() {
-	for sign in [u8(`+`), u8(`-`)]! {
+	for sign in zfill_signs {
 		input := [sign, u8(0xff), u8(0)].bytestr()
 		expected := [sign, u8(`0`), u8(`0`), u8(0xff), u8(0)].bytestr()
 		assert zfill(input, 5) == expected
