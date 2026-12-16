@@ -95,27 +95,33 @@ fn test_parse_imf_rejects_malformed_input() {
 	}
 }
 
-fn reply_of(s string, head bool, eof bool) !(int, ReplyFrame, []u8) {
-	buf := s.bytes()
+fn set_reply(mut buf []u8, s string) {
+	buf.clear()
+	append_str(mut buf, s)
+}
+
+fn reply_of(buf []u8, head bool, eof bool) !(int, ReplyFrame) {
 	mut f := ReplyFrame{}
 	n := frame_reply(buf, mut f, head, eof, 1024 * 1024)!
-	return n, f, buf
+	return n, f
 }
 
 fn test_reply_with_length() {
 	s := 'HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhello'
-	n, f, buf := reply_of(s, false, false)!
+	buf := s.bytes()
+	n, f := reply_of(buf, false, false)!
 	assert n == s.len
 	assert f.status == 200
 	assert f.keep
-	assert reply_body(buf, &f, n).bytestr() == 'hello'
+	assert output_view(reply_body(buf, &f, n)) == 'hello'
 	assert reply_header(view(buf, 0, f.head_end), 'content-type')? == 'text/plain'
 	assert reply_header(view(buf, 0, f.head_end), 'CONTENT-LENGTH')? == '5'
 	assert reply_header(view(buf, 0, f.head_end), 'x-none') == none
 	// a byte short is not whole yet; the same bytes after the upstream closed are cut short
-	m, _, _ := reply_of(s[..s.len - 1], false, false)!
+	short := buf[..buf.len - 1]
+	m, _ := reply_of(short, false, false)!
 	assert m == -1
-	reply_of(s[..s.len - 1], false, true) or {
+	reply_of(short, false, true) or {
 		assert err.code() == 503
 		return
 	}
@@ -134,38 +140,44 @@ fn test_reply_chunked_byte_by_byte() {
 		}
 	}
 	assert n == all.len
-	assert reply_body(all, &f, n).bytestr() == 'hello, world'
+	assert output_view(reply_body(all, &f, n)) == 'hello, world'
 }
 
 fn test_reply_until_close() {
 	s := 'HTTP/1.1 200 OK\r\n\r\nall of it'
-	n, f, _ := reply_of(s, false, false)!
+	buf := s.bytes()
+	n, f := reply_of(buf, false, false)!
 	assert n == -1
 	assert f.until_close && !f.keep
-	m, g, buf := reply_of(s, false, true)!
+	m, g := reply_of(buf, false, true)!
 	assert m == s.len
-	assert reply_body(buf, &g, m).bytestr() == 'all of it'
+	assert output_view(reply_body(buf, &g, m)) == 'all of it'
 }
 
 fn test_reply_without_body() {
+	mut buf := []u8{}
 	for s in ['HTTP/1.1 204 No Content\r\n\r\n', 'HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n'] {
-		n, f, _ := reply_of(s, false, false)!
+		set_reply(mut buf, s)
+		n, f := reply_of(buf, false, false)!
 		assert n == s.len
 		assert f.keep
 	}
 	s := 'HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n'
-	n, _, _ := reply_of(s, true, false)!
+	set_reply(mut buf, s)
+	n, _ := reply_of(buf, true, false)!
 	assert n == s.len
 }
 
 fn test_reply_interim_head() {
 	s := 'HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'
-	n, f, _ := reply_of(s, false, false)!
+	buf := s.bytes()
+	n, f := reply_of(buf, false, false)!
 	assert f.interim
 	assert n == 'HTTP/1.1 100 Continue\r\n\r\n'.len
-	m, g, buf := reply_of(s[n..], false, false)!
+	final_reply := buf[n..]
+	m, g := reply_of(final_reply, false, false)!
 	assert g.status == 200
-	assert reply_body(buf, &g, m).bytestr() == 'ok'
+	assert output_view(reply_body(final_reply, &g, m)) == 'ok'
 }
 
 fn test_reply_keep_alive_rules() {
@@ -176,8 +188,10 @@ fn test_reply_keep_alive_rules() {
 		'HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n': true
 		'HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n': true
 	}
+	mut buf := []u8{}
 	for s, keep in cases {
-		_, f, _ := reply_of(s, false, false)!
+		set_reply(mut buf, s)
+		_, f := reply_of(buf, false, false)!
 		assert f.keep == keep, s
 	}
 }
@@ -202,8 +216,10 @@ fn test_reply_refused() {
 		'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n':                                  502
 		'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200000\r\n${'x'.repeat(8)}':              413
 	}
+	mut buf := []u8{}
 	for s, code in cases {
-		reply_of(s, false, false) or {
+		set_reply(mut buf, s)
+		reply_of(buf, false, false) or {
 			assert err.code() == code, s
 			continue
 		}
@@ -245,8 +261,7 @@ fn test_write_fetch() {
 
 fn test_reply_allocates_nothing() {
 	s := 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: b\r\n\r\n5\r\nhello\r\n0\r\n\r\n'
-	src := s.bytes()
-	mut buf := []u8{len: src.len}
+	mut buf := []u8{cap: s.len}
 	mut f := ReplyFrame{}
 	mut before := u64(0)
 	for i in 0 .. 3 {
@@ -254,7 +269,7 @@ fn test_reply_allocates_nothing() {
 			before = allocated_bytes()
 		}
 		// reply_body decoded the last round's chunks in place: start over
-		unsafe { C.memcpy(buf.data, src.data, src.len) }
+		set_reply(mut buf, s)
 		f.reset()
 		n := frame_reply(buf, mut f, false, false, 1024) or { panic(err) }
 		assert reply_body(buf, &f, n).len == 5
@@ -1165,27 +1180,30 @@ fn rows_of(reply string) (Queried, string) {
 fn test_resp_end() {
 	whole := ['+OK\r\n', '-ERR no\r\n', ':42\r\n', '$3\r\nabc\r\n', '$0\r\n\r\n', '$-1\r\n', '*-1\r\n',
 		'*0\r\n', '*2\r\n$1\r\na\r\n:7\r\n', '*2\r\n*1\r\n+x\r\n$-1\r\n']
+	mut b := []u8{}
 	for s in whole {
-		b := s.bytes()
+		set_reply(mut b, s)
 		assert resp_end(b, 0) == b.len, s
 		// every prefix is not whole yet
 		for n in 0 .. b.len {
-			assert resp_end(b[..n], 0) == -1, '${s} [..${n}]'
+			assert resp_end(view(b, 0, n), 0) == -1, '${s} [..${n}]'
 		}
 	}
 	// two replies back to back: the first ends where the second starts
-	two := '+OK\r\n:1\r\n'.bytes()
-	assert resp_end(two, 0) == 5
-	assert resp_end(two, 5) == two.len
+	set_reply(mut b, '+OK\r\n:1\r\n')
+	assert resp_end(b, 0) == 5
+	assert resp_end(b, 5) == b.len
 	// not RESP
 	for s in ['?x\r\n', '+a\rb\r\n', '$x\r\n', '$3\r\nabcde', '*z\r\n'] {
-		assert resp_end(s.bytes(), 0) == -2, s
+		set_reply(mut b, s)
+		assert resp_end(b, 0) == -2, s
 	}
-	mut deep := ''
+	b.clear()
 	for _ in 0 .. 12 {
-		deep += '*1\r\n'
+		append_str(mut b, '*1\r\n')
 	}
-	assert resp_end((deep + ':1\r\n').bytes(), 0) == -2
+	append_str(mut b, ':1\r\n')
+	assert resp_end(b, 0) == -2
 }
 
 fn test_replies_as_rows() {
@@ -1232,8 +1250,10 @@ fn test_reply_decode() {
 
 // A reply cut short is read as far as it goes, never past its end.
 fn test_reply_truncated() {
+	mut buf := []u8{}
 	for s in ['*3\r\n$1\r\na\r\n', '*1\r\n*2\r\n$10\r\nab', '$9\r\nabc'] {
-		mut r := replied_from(s.bytes())
+		set_reply(mut buf, s)
+		mut r := replied_from(buf)
 		mut n := 0
 		for r.next() && n < 10 {
 			for i in 0 .. r.cols() {
