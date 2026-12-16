@@ -5220,6 +5220,16 @@ fn (mut b Builder) register_map_runtime_stubs() {
 		b.generate_map_find_body(find_id)
 	}
 
+	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
+		probe := b.register_synthetic_function('v3_map_find_for_insert', b.i64_type, [
+			ptr_map,
+			ptr_i8,
+			ptr_i64,
+		])
+		b.generate_native_map_find_body(probe, true)
+	}
+
 	mut p6 := []TypeID{}
 	for _ in 0 .. 6 {
 		p6 << b.i64_type
@@ -7842,7 +7852,7 @@ fn (mut b Builder) generate_map_find_body(func_id int) {
 		not_found := b.m.get_or_add_const(b.i64_type, '-1')
 		b.block_instr1(.ret, blk_not_found, b.void_type, not_found)
 	} else {
-		b.generate_native_map_find_body(func_id)
+		b.generate_native_map_find_body(func_id, false)
 	}
 }
 
@@ -7998,6 +8008,11 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 	val_size_arg := b.func_add_argument(func_id, b.i64_type, 'val_size')
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 
+	tag_slot := if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(b.i64_type))
+	} else {
+		ValueID(0)
+	}
 	state_slot := b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(ptr_state))
 	state_field_ptr := b.block_struct_field_ptr(entry, map_ptr, b.map_type, 0)
 	old_state := b.block_instr1(.load, entry, ptr_state, state_field_ptr)
@@ -8020,8 +8035,14 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 	keys_ptr := b.map_state_field_ptr(blk_ready, state, 0)
 	vals_ptr := b.map_state_field_ptr(blk_ready, state, 1)
 
-	find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find', b.runtime_fn_id('v3_map_find'))
-	idx := b.block_instr3(.call, blk_ready, b.i64_type, find_ref, map_ptr, key_ptr)
+	idx := if tag_slot != 0 {
+		probe := b.fn_ids['v3_map_find_for_insert']
+		find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find_for_insert', probe)
+		b.block_instr4(.call, blk_ready, b.i64_type, find_ref, map_ptr, key_ptr, tag_slot)
+	} else {
+		find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find', b.runtime_fn_id('v3_map_find'))
+		b.block_instr3(.call, blk_ready, b.i64_type, find_ref, map_ptr, key_ptr)
+	}
 	found := b.block_instr2(.ge, blk_ready, b.i1_type, idx, zero)
 	b.block_instr3(.br, blk_ready, b.void_type, found, ValueID(blk_update), ValueID(blk_insert))
 
@@ -8152,6 +8173,25 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 		b.block_instr2(.store, blk_store, b.void_type, new_count, count_ptr)
 		// Inserts append at the dense length, even with tombstones. Lookups skip
 		// deleted positions and deleting a suffix already rebuilds the index.
+		if tag_slot != 0 {
+			// Growing the dense vectors does not move the index. Publish the
+			// saved probe only after copying the key and value.
+			commit := b.m.add_block(func_id, 'map_set_commit')
+			fallback := b.m.add_block(func_id, 'map_set_index')
+			base := b.m.get_or_add_const(b.i64_type, '-2')
+			has_slot := b.block_instr2(.le, blk_store, b.i1_type, idx, base)
+			b.block_instr3(.br, blk_store, b.void_type, has_slot, ValueID(commit), ValueID(fallback))
+			slot := b.block_instr2(.sub, commit, b.i64_type, base, idx)
+			offset := b.block_instr2(.mul, commit, b.i64_type, slot, b.m.get_or_add_const(b.i64_type, '8'))
+			slots := b.block_instr1(.load, commit, ptr_i8, b.map_state_field_ptr(commit, state, 6))
+			dest := b.block_instr2(.add, commit, b.m.type_store.get_ptr(b.i64_type), slots, offset)
+			tag := b.block_instr1(.load, commit, b.i64_type, tag_slot)
+			word := b.block_instr2(.or_, commit, b.i64_type, tag, new_len)
+			b.block_instr2(.store, commit, b.void_type, word, dest)
+			b.block_instr2(.store, commit, b.void_type, new_len, b.map_state_field_ptr(commit, state, 8))
+			b.block_instr0(.ret, commit, b.void_type)
+			blk_store = fallback
+		}
 		b.update_native_map_index(blk_store, state)
 	}
 	b.block_instr0(.ret, blk_store, b.void_type)
