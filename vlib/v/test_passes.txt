@@ -52,7 +52,7 @@ examples/pendulum-simulation/sim/sim_test.v
 examples/pendulum-simulation/sim/vec_test.v
 examples/pendulum-simulation/sim/worker_test.v
 examples/readline/readline_test.v
-vlib/archive/tar/reader_test.v
+vlib/archive/tar/reader_and_extract_test.v
 vlib/arrays/arrays_test.v
 vlib/arrays/diff/diff_test.v
 vlib/arrays/parallel/parallel_test.v
@@ -170,9 +170,8 @@ vlib/encoding/base58/base58_test.v
 vlib/encoding/base64/base64_test.v
 vlib/encoding/binary/big_endian_and_serialize_test.v
 vlib/encoding/binary/little_endian_and_stream_test.v
-vlib/encoding/cbor/tests/canonical_and_cose_test.v
+vlib/encoding/cbor/tests/cbor_test.v
 vlib/encoding/cbor/tests/cbor_wg_test.v
-vlib/encoding/cbor/tests/generic_and_security_test.v
 vlib/encoding/cbor/tests/hardening_test.v
 vlib/encoding/cbor/tests/rfc8949_appendix_a_test.v
 vlib/encoding/cbor/tests/embed_struct_and_time_test.v
@@ -212,7 +211,6 @@ vlib/flag/flag_cli_test.v
 vlib/flag/flag_from_and_parse_test.v
 vlib/flag/flag_test.v
 vlib/flag/flag_to_doc_and_struct_test.v
-vlib/flag/flag_styles_test.v
 vlib/gg/color_test.v
 vlib/gg/draw_fns_api_test.v
 vlib/gg/draw_rect_empty_test.v
@@ -441,7 +439,6 @@ vlib/toml/tests/toml_lang_test.v
 vlib/toml/tests/toml_memory_corruption_test.v
 vlib/toml/tests/toml_rs_test.v
 vlib/toml/tests/toml_test.v
-vlib/toml/tests/numbers_and_types_test.v
 vlib/v/build_constraint/constraint_test.v
 vlib/v/compiler_errors_test.v
 vlib/v/debug/interactive_test.v

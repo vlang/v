@@ -1,5 +1,8 @@
 module mbedtls
 
+import encoding.base64
+import strconv
+
 // This test exists to answer a specific question for the net.quic (HTTP/3)
 // work (see https://github.com/vlang/v/issues/27675): can mbedTLS's X.509
 // parse/verify functions be called standalone, without ever constructing an
@@ -48,4 +51,88 @@ fn test_x509_parse_and_verify_without_ssl_context() {
 		unsafe { nil }, unsafe { nil })
 	assert verify_res == C.MBEDTLS_ERR_X509_CERT_VERIFY_FAILED
 	assert flags & u32(C.MBEDTLS_X509_BADCERT_NOT_TRUSTED) != 0
+}
+
+// pem_to_der extracts the DER bytes from a single-certificate PEM block.
+// build_certificate_chain takes DER, not PEM (see its own doc comment for
+// why the two are not interchangeable here), so tests need real DER
+// input, not the PEM string this file's own local constant provides.
+fn pem_to_der(pem string) []u8 {
+	body :=
+		pem.replace('-----BEGIN CERTIFICATE-----', '').replace('-----END CERTIFICATE-----', '').replace('\n', '').trim_space()
+	return base64.decode(body)
+}
+
+fn test_build_certificate_chain_single_cert_then_verify_fails_not_a_ca() {
+	der := pem_to_der(standalone_test_cert)
+	chain := build_certificate_chain([der])!
+	defer {
+		free_certificate_chain(chain)
+	}
+	// Same real-world answer as x509_standalone_test.v's own direct
+	// C.mbedtls_x509_crt_verify call against this same cert: it has no
+	// CA:TRUE basic constraint (it's a leaf server cert), so verifying it
+	// against itself as the sole trust anchor must fail with "not
+	// trusted", not succeed and not crash. This proves
+	// build_certificate_chain's parsed chain behaves identically to a
+	// directly-constructed one -- the wrapper isn't silently producing a
+	// differently-shaped chain.
+	verify_certificate_chain(chain, standalone_test_cert, 'localhost') or {
+		assert err.msg().contains('verification failed')
+		return
+	}
+	assert false, 'expected verification to fail: standalone_test_cert has no CA:TRUE basic constraint'
+}
+
+// test_verify_certificate_chain_rejects_hostname_mismatch proves the
+// hostname (`cn`) actually gets checked: even setting aside the
+// not-a-CA/not-trusted failure above (which alone would make ANY
+// hostname argument look like it "worked", since the call fails either
+// way), a hostname that does not match the leaf's CN must surface
+// MBEDTLS_X509_BADCERT_CN_MISMATCH (0x04) in the reported flags --
+// proving mbedtls_x509_crt_verify's `cn` parameter is actually wired to
+// the caller-supplied hostname now, not silently nil.
+fn test_verify_certificate_chain_rejects_hostname_mismatch() {
+	der := pem_to_der(standalone_test_cert)
+	chain := build_certificate_chain([der])!
+	defer {
+		free_certificate_chain(chain)
+	}
+	verify_certificate_chain(chain, standalone_test_cert, 'not-the-right-host.invalid') or {
+		assert err.msg().contains('flags: 0x')
+		flags_hex := err.msg().all_after('flags: 0x')
+		flags := strconv.parse_uint(flags_hex, 16, 32) or {
+			assert false, 'could not parse flags from error message: ${err.msg()}'
+			return
+		}
+		assert u32(flags) & 0x04 != 0, 'expected MBEDTLS_X509_BADCERT_CN_MISMATCH (0x04) in flags 0x${flags:x}'
+		return
+	}
+	assert false, 'expected verification to fail: hostname does not match the certificate CN (localhost)'
+}
+
+fn test_build_certificate_chain_rejects_empty_list() {
+	build_certificate_chain([][]u8{}) or {
+		assert err.msg().contains('empty')
+		return
+	}
+	assert false, 'expected an error for an empty certificate list'
+}
+
+fn test_build_certificate_chain_rejects_malformed_der() {
+	build_certificate_chain([[u8(0xff), 0xff, 0xff, 0xff]]) or { return }
+	assert false, 'expected an error for malformed DER data'
+}
+
+fn test_verify_certificate_chain_rejects_unparseable_ca_bundle() {
+	der := pem_to_der(standalone_test_cert)
+	chain := build_certificate_chain([der])!
+	defer {
+		free_certificate_chain(chain)
+	}
+	verify_certificate_chain(chain, 'not a real PEM bundle', 'localhost') or {
+		assert err.msg().contains('failed to parse CA bundle')
+		return
+	}
+	assert false, 'expected an error for an unparseable CA bundle'
 }

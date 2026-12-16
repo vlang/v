@@ -82,3 +82,7 @@ fn test_join_path_local_function_value_shadows_os_function() {
 	}
 	assert join_path('left', 'right') == 'left:right'
 }
+
+fn test_dev_null() {
+	assert dev_null != ''
+}
