@@ -227,7 +227,6 @@ vlib/encoding/utf8/validate/encoding_utf8_test.v
 vlib/encoding/vorbis/vorbis_test.v
 vlib/encoding/xml/encoding_test.v
 vlib/encoding/xml/parser_test.v
-vlib/encoding/xml/query_test.v
 vlib/encoding/xml/test/gtk/gtk_test.v
 vlib/encoding/xml/test/local/01_mdn_example/hello_world_test.v
 vlib/encoding/xml/test/local/02_note_message/note_test.v
@@ -515,7 +514,7 @@ vlib/term/ui/input_nix_test.v
 vlib/term/ui/mouse_config_test.v
 vlib/term/ui/termios_nix_test.v
 vlib/term/ui/ui_test.v
-vlib/time/chrono_test.v
+vlib/time/date_ops_test.v
 vlib/time/duration_test.v
 vlib/time/misc/misc_test.v
 vlib/time/operator_test.v
