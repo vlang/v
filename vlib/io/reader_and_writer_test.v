@@ -616,8 +616,10 @@ fn test_tee_reader_rejects_short_writes() {
 	}
 }
 
+const test_invalid_reader_counts = [-1, 5]!
+
 fn test_reader_combinators_reject_invalid_counts() {
-	for count in [-1, 5] {
+	for count in test_invalid_reader_counts {
 		mut buf := []u8{len: 4}
 		mut limited := limited_reader(&OpsCountReader{ count: count }, 2)
 		mut section := section_reader(&OpsCountReader{ count: count }, 2)
@@ -1588,9 +1590,12 @@ fn test_byte_buffer_compact_and_rewind() {
 	assert b.remaining() == 0 && b.len() == 0
 }
 
+const test_buffer_widths = [1, 2, 4, 8]!
+const test_underflow_lengths = [-1, 2147483647, 3]!
+
 fn test_byte_buffer_underflow_does_not_consume() {
 	mut b := new_byte_buffer(0)
-	for width in [1, 2, 4, 8] {
+	for width in test_buffer_widths {
 		if _ := b.get_bytes(width) {
 			assert false
 		} else {
@@ -1621,7 +1626,7 @@ fn test_byte_buffer_underflow_does_not_consume() {
 	}
 	b.put_bytes([u8(1), 2, 3])
 	assert b.get_u8()! == 1
-	for n in [-1, 2147483647, 3] {
+	for n in test_underflow_lengths {
 		if _ := b.get_bytes(n) {
 			assert false, 'must reject ${n}'
 		} else {
@@ -1846,8 +1851,10 @@ fn test_copy_n_multiple_buffers_and_source_remainder() {
 	assert rest == data[n..]
 }
 
+const test_nonpositive_copy_limits = [i64(0), -1]!
+
 fn test_copy_n_nonpositive_is_noop() {
-	for n in [i64(0), -1]! {
+	for n in test_nonpositive_copy_limits {
 		mut src := MemReader{ data: copy_fixture_bytes('abc') }
 		mut dst := MemWriter{}
 		assert copy_n(mut dst, mut src, n)! == 0
@@ -1895,9 +1902,11 @@ fn (mut r CopyCountReader) read(mut _buf []u8) !int {
 	return r.count
 }
 
+const test_invalid_copy_read_counts = [-1, 32 * 1024 + 1]!
+
 fn test_copy_rejects_invalid_read_counts() {
 	for variant in 0 .. 3 {
-		for count in [-1, 32 * 1024 + 1] {
+		for count in test_invalid_copy_read_counts {
 			mut src := CopyCountReader{ count: count }
 			mut dst := MemWriter{}
 			if _ := run_copy_variant(variant, mut dst, mut src) {
@@ -1945,9 +1954,11 @@ fn (mut w CopyCountWriter) write(_buf []u8) !int {
 	return w.count
 }
 
+const test_invalid_copy_write_counts = [-1, 0, 5]!
+
 fn test_copy_rejects_invalid_write_counts() {
 	for variant in 0 .. 3 {
-		for count in [-1, 0, 5]! {
+		for count in test_invalid_copy_write_counts {
 			mut src := MemReader{ data: copy_fixture_bytes('abcd') }
 			mut dst := CopyCountWriter{ count: count }
 			if _ := run_copy_variant(variant, mut dst, mut src) {
@@ -1975,9 +1986,11 @@ fn (mut r CopyErrorReader) read(mut buf []u8) !int {
 	return error_with_code('copy reader failure', 91)
 }
 
+const test_immediate_errors = [true, false]!
+
 fn test_copy_preserves_reader_errors() {
 	for variant in 0 .. 3 {
-		for immediate in [true, false] {
+		for immediate in test_immediate_errors {
 			mut src := CopyErrorReader{ immediate: immediate }
 			mut dst := MemWriter{}
 			if _ := run_copy_variant(variant, mut dst, mut src) {
@@ -1986,7 +1999,8 @@ fn test_copy_preserves_reader_errors() {
 				assert err.msg() == 'copy reader failure'
 				assert err.code() == 91
 			}
-			assert dst.data.bytestr() == if immediate { '' } else { 'ab' }
+			expected := if immediate { '' } else { 'ab' }
+			assert dst.data == copy_fixture_bytes(expected)
 		}
 	}
 }
@@ -1996,7 +2010,7 @@ fn test_cp_preserves_reader_error() {
 	mut dst := MemWriter{}
 	cp(mut src, mut dst) or {
 		assert err.code() == 91
-		assert dst.data.bytestr() == 'ab'
+		assert dst.data == copy_fixture_bytes('ab')
 		return
 	}
 	assert false, 'reader error must propagate'
@@ -2275,8 +2289,10 @@ fn pipe_test_read_until_close(r &PipeReader, started chan bool, done chan string
 	}
 }
 
+const test_reader_close_modes = [false, true]!
+
 fn test_pipe_close_wakes_all_readers() {
-	for close_reader in [false, true] {
+	for close_reader in test_reader_close_modes {
 		r, w := pipe()
 		started := chan bool{cap: 2}
 		done := chan string{cap: 2}
