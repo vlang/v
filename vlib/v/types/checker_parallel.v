@@ -722,8 +722,7 @@ fn (mut tc TypeChecker) compute_pass2_fn_prep(node flat.Node) Pass2FnPrep {
 // race the shared map across shards for no state change).
 fn (mut tc TypeChecker) collect_pass2_fn_range(start int, end int, mut preps []Pass2FnPrep) {
 	for pi in start .. end {
-		tl_idx := tc.top_level_idx[pi]
-		node := tc.a.nodes[tl_idx]
+		node := tc.a.nodes[tc.top_level_idx[pi]]
 		match node.kind {
 			.file {
 				tc.cur_file = node.value
@@ -811,10 +810,9 @@ fn (tc &TypeChecker) c_abi_fn_ptr_type_trivially_none(typ_id u32, mut seen map[u
 		if name_id in tc.type_alias_c_abi_fns {
 			return false
 		}
-		if target_source_id := tc.type_aliases.type_id(name_id) {
-			if !tc.c_abi_fn_ptr_type_trivially_none(target_source_id, mut seen) {
-				return false
-			}
+		target_source_id := tc.type_aliases.type_id(name_id) or { continue }
+		if !tc.c_abi_fn_ptr_type_trivially_none(target_source_id, mut seen) {
+			return false
 		}
 	}
 	return true
@@ -837,10 +835,8 @@ fn (mut tc TypeChecker) warm_pass2_decl(node flat.Node) {
 		.c_fn_decl {
 			tc.parse_type(node.typ)
 			for i in 0 .. node.children_count {
-				child := tc.a.child_node(&node, i)
-				if child.kind == .param {
-					tc.parse_type(child.typ)
-				}
+				child := tc.child_of_kind(&node, i, .param) or { continue }
+				tc.parse_type(child.typ)
 			}
 		}
 		.interface_decl {
@@ -858,10 +854,8 @@ fn (mut tc TypeChecker) warm_pass2_decl(node flat.Node) {
 					continue
 				}
 				for j in 0 .. f.children_count {
-					child := tc.a.child_node(f, j)
-					if child.kind == .param {
-						tc.parse_type(child.typ)
-					}
+					child := tc.child_of_kind(f, j, .param) or { continue }
+					tc.parse_type(child.typ)
 				}
 			}
 		}
@@ -1384,13 +1378,11 @@ fn pass2_fn_prep_promote_mask(prep &Pass2FnPrep, scope voidptr) u64 {
 	mut mask := u64(0)
 	// A local copy, like the argument of Pass2TypePromotion.promote: the slot
 	// in the lane's own list would always count as lane storage.
-	ret_type := prep.ret_type
-	if type_refers_to_scope(scope, ret_type) {
+	if type_refers_to_scope(scope, prep.ret_type) {
 		mask |= 1
 	}
 	for i in 0 .. prep.ptypes.len {
-		ptype := prep.ptypes[i]
-		if type_refers_to_scope(scope, ptype) {
+		if type_refers_to_scope(scope, prep.ptypes[i]) {
 			mask |= u64(1) << (i + 1)
 		}
 	}
@@ -1543,16 +1535,7 @@ fn type_refers_to_scope(scope voidptr, typ &Type) bool {
 				pending << current.key_type
 				pending << current.value_type
 			}
-			Pointer {
-				pending << current.base_type
-			}
-			OptionType {
-				pending << current.base_type
-			}
-			ResultType {
-				pending << current.base_type
-			}
-			Alias {
+			Pointer, OptionType, ResultType, Alias {
 				pending << current.base_type
 			}
 			FnType {
@@ -1648,7 +1631,7 @@ fn promote_pass2_fn_prep_range(mut preps []Pass2FnPrep, start int, end int, mut 
 struct UnusedAliveScanArgs {
 	tc         voidptr // &TypeChecker
 	fn_keys    map[string][]int
-	const_keys map[string][]int
+	const_keys map[string][]PrivateConstCandidate
 	start      int
 	end        int
 mut:
@@ -1780,7 +1763,8 @@ fn (mut tc TypeChecker) check_scoped_batches(items []CheckWorkItem, batch_limit 
 			end++
 		}
 		scratch_scope := tc.begin_check_batch_scope()
-		mut batch := tc.fork_for_parallel_check()
+		// This checker stays idle until the batch is merged.
+		mut batch := tc.fork_for_parallel_check_sharing_summaries()
 		batch.check_fn_items_serial(items[start..end])
 		check_worker_scope_leave(scratch_scope)
 		tc.clone_parallel_worker_node_caches(items[start..end])
@@ -2005,9 +1989,21 @@ fn (mut tc TypeChecker) check_semantics_scoped_serial() {
 	if tc.incremental_skipping() {
 		tc.check_incremental_items(items)
 	} else {
-		tc.check_scoped_batches(items, scoped_check_serial_batches)
+		mut batch_limit := scoped_check_serial_batches
+		$if ownership ? {
+			// Each ownership fork copies the return and parameter summaries.
+			// Amortize those copies on ordinary applications while retaining
+			// the existing scratch bound for larger compiler inputs.
+			batch_limit = int_min(scoped_check_serial_batches,
+				int_max(16, (tc.a.nodes.len + 24_575) / 24_576))
+		}
+		tc.check_scoped_batches(items, batch_limit)
 	}
 	tc.capture_items = false
+	tc.finish_semantic_checks(final_file, final_module)
+}
+
+fn (mut tc TypeChecker) finish_semantic_checks(final_file string, final_module string) {
 	tc.cur_file = final_file
 	tc.cur_module = final_module
 	if !tc.valid_diagnostic_fast {
@@ -2026,6 +2022,8 @@ fn (mut tc TypeChecker) check_semantics_scoped_serial() {
 	tc.discard_cascading_fn_redefinition_diagnostics()
 	tc.sort_parallel_check_errors()
 	tc.restore_type_cache_base()
+	// Match the serial checker: only generated post-check type text may use the
+	// cross-module generic-argument fallback.
 	tc.node_indexes_trusted = false
 	tc.resolution_type_mode = true
 }
@@ -2043,8 +2041,7 @@ pub fn (mut tc TypeChecker) check_semantics_selected(selected map[string]bool) {
 	mut selected_items := []CheckWorkItem{cap: selected.len}
 	for item in items {
 		node := tc.a.nodes[item.fn_idx]
-		qname := checker_qualified_fn_name(item.module, node.value)
-		if selected[qname] || selected[node.value] {
+		if selected[checker_qualified_fn_name(item.module, node.value)] || selected[node.value] {
 			selected_items << item
 		}
 	}
@@ -2076,8 +2073,7 @@ pub fn (mut tc TypeChecker) check_semantics_reachable(selected map[string]bool) 
 				tc.enter_module(node.value)
 			}
 			.fn_decl {
-				qname := checker_qualified_fn_name(tc.cur_module, node.value)
-				if selected[qname] || selected[node.value] {
+				if selected[checker_qualified_fn_name(tc.cur_module, node.value)] || selected[node.value] {
 					node_id := flat.NodeId(i)
 					tc.check_fn_declaration_name(node_id, node)
 					tc.check_main_fn_signature(node_id, node)
@@ -2112,23 +2108,30 @@ pub fn (mut tc TypeChecker) check_semantics_reachable(selected map[string]bool) 
 	tc.resolution_type_mode = true
 }
 
+// Use source positions because a parallel shard may start inside a file.
+fn (tc &TypeChecker) mark_private_const_hits(file_id int, hits []PrivateConstCandidate, mut alive []bool) {
+	file := tc.a.source_files[file_id] or { return }
+	file_module := tc.file_modules[file.name] or { 'main' }
+	for hit in hits {
+		if hit.file_module == file_module {
+			alive[hit.index] = true
+		}
+	}
+}
+
 // scan_unused_alive_range probes one node range against the candidate-key maps.
 @[direct_array_access]
-fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_keys map[string][]int, start int, end int, mut alive []bool) {
+fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_keys map[string][]PrivateConstCandidate, start int, end int, mut alive []bool) {
 	for i in start .. end {
 		node := tc.a.nodes[i]
 		if node.kind in [.ident, .selector] && node.value.len > 0 {
 			if hits := const_keys[node.value] {
-				for cand_idx in hits {
-					alive[cand_idx] = true
-				}
+				tc.mark_private_const_hits(node.pos.id, hits, mut alive)
 			}
 			short_name := short_name_view(node.value)
 			if short_name.len != node.value.len {
 				if hits := const_keys[short_name] {
-					for cand_idx in hits {
-						alive[cand_idx] = true
-					}
+					tc.mark_private_const_hits(node.pos.id, hits, mut alive)
 				}
 			}
 			if resolved := tc.resolved_fn_value_name(flat.NodeId(i)) {
@@ -2158,12 +2161,10 @@ fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_key
 			} else if callee.kind == .index {
 				// An explicit generic call, `helper[int](x)`, keeps its callee an index
 				// expression; the check resolved which function it calls.
-				if name := tc.resolved_call_name(flat.NodeId(i)) {
-					if hits := fn_keys[name] {
-						for cand_idx in hits {
-							alive[cand_idx] = true
-						}
-					}
+				name := tc.resolved_call_name(flat.NodeId(i)) or { continue }
+				hits := fn_keys[name] or { continue }
+				for cand_idx in hits {
+					alive[cand_idx] = true
 				}
 			}
 		}
@@ -2173,19 +2174,14 @@ fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_key
 // scan_unused_candidate_references dispatches the reference scan over the
 // worker pool when available; hit-flag OR-merging keeps the result identical
 // to the serial scan regardless of shard boundaries.
-fn (mut tc TypeChecker) scan_unused_candidate_references(fn_keys map[string][]int, const_keys map[string][]int, mut alive []bool) {
+fn (mut tc TypeChecker) scan_unused_candidate_references(fn_keys map[string][]int, const_keys map[string][]PrivateConstCandidate, mut alive []bool) {
 	n_nodes := tc.a.nodes.len
 	start := tc.prepared_names_start()
 	if start > 0 {
 		// The prepared nodes were scanned once, before the first check.
 		prepared := tc.prepared_collect
-		for key, hits in const_keys {
-			if key in prepared.named {
-				for cand_idx in hits {
-					alive[cand_idx] = true
-				}
-			}
-		}
+		// Prepared modules are disjoint from the checked ones, so their
+		// identifiers cannot reference a checked module's private constants.
 		for key, hits in fn_keys {
 			if key in prepared.called || key in prepared.function_named {
 				for cand_idx in hits {
@@ -2298,28 +2294,7 @@ fn (mut tc TypeChecker) check_semantics_parallel() bool {
 	if !isnil(listed) {
 		check_worker_scope_free(listed.scope)
 	}
-	tc.cur_file = final_file
-	tc.cur_module = final_module
-	if !tc.valid_diagnostic_fast {
-		tc.check_unused_import_diagnostics()
-	}
-	tc.check_selective_builtin_import_diagnostics()
-	if tc.defer_ierror_gating {
-		if tc.pending_ierror_errors.len > 0 {
-			tc.collect_selected_file_called_fns()
-		}
-		if tc.filter_pending_ierror_errors() {
-			tc.sort_parallel_check_errors()
-		}
-		tc.defer_ierror_gating = false
-	}
-	tc.discard_cascading_fn_redefinition_diagnostics()
-	tc.sort_parallel_check_errors()
-	tc.restore_type_cache_base()
-	// Match the serial checker: only generated post-check type text may use the
-	// cross-module generic-argument fallback.
-	tc.node_indexes_trusted = false
-	tc.resolution_type_mode = true
+	tc.finish_semantic_checks(final_file, final_module)
 	tc.timing_profile('  [ttime]   ck tail          ${f64(tailsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	return was_parallel
 }
@@ -2480,130 +2455,23 @@ fn (mut tc TypeChecker) check_top_level_declarations_filtered(do_values bool, al
 			|| is_top_level_statement_kind(node.kind)) {
 			tc.check_written_nested_option_types(flat.NodeId(i), mut written_types)
 		}
-		match node.kind {
-			.file {
-				tc.enter_file(node.value)
-				if file_values {
-					tc.check_top_level_file_statements(node)
-				}
+		node_id := flat.NodeId(i)
+		if node.kind == .file {
+			tc.enter_file(node.value)
+		} else if node.kind == .module_decl {
+			tc.enter_module(node.value)
+		}
+		if do_signatures {
+			tc.check_top_level_signature(node_id, node)
+			if node.kind == .struct_decl {
+				tc.check_struct_attribute_schema(node_id, node)
 			}
-			.module_decl {
-				tc.enter_module(node.value)
-				if do_signatures {
-					node_id := flat.NodeId(i)
-					tc.check_invalid_test_file_name(node_id, node)
-					if tc.should_check_source_name(node_id)
-						&& !snake_case_name_is_valid(node.value) {
-						tc.check_snake_case_name(node_id, node.value, 'module name', tc.declaration_keyword_name_pos(node_id, 'module'))
-					}
-				}
+		}
+		if file_values {
+			if node.kind == .global_decl {
+				tc.check_global_permission(node_id, node)
 			}
-			.struct_decl {
-				node_id := flat.NodeId(i)
-				if do_signatures {
-					tc.check_type_declaration_conflict(node_id, node)
-					if comma_attr_text_has(node.typ_text(), 'typedef') && !node.value.starts_with('C.') {
-						tc.record_error_at(.assignment_mismatch, '`typedef` attribute can only be used with C structs', node_id, tc.declaration_keyword_name_pos(node_id, 'struct'))
-					}
-					if tc.should_check_type_declaration_name(node_id, node)
-						&& !pascal_case_name_is_valid(node.value) {
-						tc.check_pascal_case_name(node_id, node.value, 'struct name', tc.declaration_keyword_name_pos(node_id, 'struct'))
-					}
-					tc.check_decl_type_strings(flat.NodeId(i), node)
-					tc.check_struct_implements(flat.NodeId(i), node)
-					if tc.declaration_has_attribute(node_id, 'attribute') {
-						tc.check_attribute_schema_decl(node_id, node)
-					}
-				}
-				if file_values {
-					tc.check_struct_field_defaults(node_id, node)
-				}
-			}
-			.type_decl, .interface_decl {
-				if !do_signatures {
-					continue
-				}
-				node_id := flat.NodeId(i)
-				tc.check_attribute_marker_target(node_id, node)
-				tc.check_type_declaration_conflict(node_id, node)
-				if node.kind == .interface_decl {
-					if tc.should_check_type_declaration_name(node_id, node)
-						&& !pascal_case_name_is_valid(node.value) {
-						tc.check_pascal_case_name(node_id, node.value, 'interface name', tc.source_line_declaration_pos(node_id))
-					}
-					tc.check_interface_member_names(node)
-				} else {
-					type_kind := if node.children_count > 0 {
-						'sum type'
-					} else if flat.source_type_syntax(node.typ).fn_prefix() {
-						'fn type'
-					} else {
-						'type alias'
-					}
-					if tc.should_check_type_declaration_name(node_id, node)
-						&& !pascal_case_name_is_valid(node.value) {
-						tc.check_pascal_case_name(node_id, node.value, type_kind, tc.declaration_keyword_name_pos(node_id, 'type'))
-					}
-				}
-				tc.check_decl_type_strings(flat.NodeId(i), node)
-			}
-			.enum_decl {
-				if do_signatures {
-					node_id := flat.NodeId(i)
-					tc.check_attribute_marker_target(node_id, node)
-					tc.check_type_declaration_conflict(node_id, node)
-					if tc.should_check_type_declaration_name(node_id, node)
-						&& !pascal_case_name_is_valid(node.value) {
-						tc.check_pascal_case_name(node_id, node.value, 'enum name', tc.declaration_keyword_name_pos(node_id, 'enum'))
-					}
-				}
-				if file_values {
-					tc.check_enum_backing_type(flat.NodeId(i), node)
-					tc.check_enum_field_values(flat.NodeId(i), node)
-				}
-			}
-			.const_decl {
-				if file_values {
-					tc.check_const_field_values(node)
-				}
-			}
-			.global_decl {
-				if do_signatures {
-					tc.check_global_decl_semantics(flat.NodeId(i), node)
-				}
-				if file_values {
-					if !tc.enable_globals && !tc.has_globals_files[tc.cur_file]
-						&& !tc.node_is_from_translated_file(node) {
-						tc.record_error_at(.duplicate_decl, 'use `v -enable-globals ...` to enable globals', flat.NodeId(i), tc.source_line_declaration_pos(flat.NodeId(i)))
-					}
-					tc.check_const_global_initializers(node)
-				}
-			}
-			.fn_decl {
-				if !do_signatures {
-					continue
-				}
-				tc.check_attribute_marker_target(flat.NodeId(i), node)
-				tc.check_fn_declaration_name(flat.NodeId(i), node)
-				tc.check_method_field_name_collision(flat.NodeId(i), node)
-				tc.check_main_fn_signature(flat.NodeId(i), node)
-				tc.check_init_fn_signature(flat.NodeId(i), node)
-				tc.check_str_method_signature(flat.NodeId(i), node)
-				tc.check_free_method_signature(flat.NodeId(i), node)
-				tc.check_sumtype_builtin_method_override(flat.NodeId(i), node)
-				tc.check_test_fn_signature(flat.NodeId(i), node)
-				tc.check_decl_type_strings(flat.NodeId(i), node)
-			}
-			.c_fn_decl {
-				if !do_signatures {
-					continue
-				}
-				tc.check_main_fn_signature(flat.NodeId(i), node)
-				if tc.reject_unsupported_generics {
-					tc.check_decl_type_strings(flat.NodeId(i), node)
-				}
-			}
-			else {}
+			tc.check_top_level_values(node_id, node)
 		}
 	}
 	if do_signatures {
@@ -3052,68 +2920,111 @@ fn compare_type_errors(a &TypeError, b &TypeError) int {
 	}
 }
 
-fn compare_type_errors_inner(a &TypeError, b &TypeError) int {
-	if a.node == b.node && a.diagnostic_order > 0 && b.diagnostic_order > 0
-		&& a.diagnostic_order != b.diagnostic_order {
-		return a.diagnostic_order - b.diagnostic_order
-	}
-	a_is_struct_field_mismatch := a.msg.starts_with('cannot assign to field `')
-	b_is_struct_field_mismatch := b.msg.starts_with('cannot assign to field `')
-	a_is_struct_field_nil := a.msg.starts_with('cannot assign `nil` to struct field `')
-	b_is_struct_field_nil := b.msg.starts_with('cannot assign `nil` to struct field `')
-	if a.pos.id == b.pos.id && a.pos.offset < b.pos.end && b.pos.offset < a.pos.end {
-		if a_is_struct_field_mismatch && b_is_struct_field_nil {
+// DiagnosticMessages tests both messages against the same ordering rule.
+struct DiagnosticMessages {
+	a string
+	b string
+}
+
+struct DiagnosticMatch {
+	a bool
+	b bool
+}
+
+@[inline]
+fn (m DiagnosticMessages) starts_with(text string) DiagnosticMatch {
+	return DiagnosticMatch{m.a.starts_with(text), m.b.starts_with(text)}
+}
+
+@[inline]
+fn (m DiagnosticMessages) ends_with(text string) DiagnosticMatch {
+	return DiagnosticMatch{m.a.ends_with(text), m.b.ends_with(text)}
+}
+
+@[inline]
+fn (m DiagnosticMessages) contains(text string) DiagnosticMatch {
+	return DiagnosticMatch{m.a.contains(text), m.b.contains(text)}
+}
+
+@[inline]
+fn (m DiagnosticMessages) equals(text string) DiagnosticMatch {
+	return DiagnosticMatch{m.a == text, m.b == text}
+}
+
+// Return none when the pair is unrelated so the next rule can decide.
+// Check the forward direction first, even when both messages match both patterns.
+@[inline]
+fn diagnostic_pair_order(applies bool, first DiagnosticMatch, second DiagnosticMatch) ?int {
+	if applies {
+		if first.a && second.b {
 			return -1
 		}
-		if b_is_struct_field_mismatch && a_is_struct_field_nil {
+		if first.b && second.a {
 			return 1
 		}
 	}
-	a_is_unknown_format := a.msg.starts_with('unknown format specifier `')
-	b_is_unknown_format := b.msg.starts_with('unknown format specifier `')
-	a_is_illegal_format := a.msg.starts_with('illegal format specifier `')
-	b_is_illegal_format := b.msg.starts_with('illegal format specifier `')
-	if a.node == b.node && a_is_unknown_format && b_is_illegal_format {
-		return -1
+	return none
+}
+
+@[inline]
+fn (m DiagnosticMessages) starts_with_and_contains(first string, second string) DiagnosticMatch {
+	return DiagnosticMatch{
+		a: m.a.starts_with(first) && m.a.contains(second)
+		b: m.b.starts_with(first) && m.b.contains(second)
 	}
-	if a.node == b.node && b_is_unknown_format && a_is_illegal_format {
-		return 1
+}
+
+@[inline]
+fn (m DiagnosticMessages) has_affixes(first string, second string) DiagnosticMatch {
+	return DiagnosticMatch{
+		a: m.a.starts_with(first) && m.a.ends_with(second)
+		b: m.b.starts_with(first) && m.b.ends_with(second)
 	}
-	a_is_shared_call_in_lock := a.msg.contains('with `shared` arguments cannot be called inside `lock`/`rlock` block')
-	b_is_shared_call_in_lock := b.msg.contains('with `shared` arguments cannot be called inside `lock`/`rlock` block')
-	a_is_missing_shared_arg := a.msg.contains(' parameter `')
-		&& a.msg.contains('` is `shared`, so use `shared ')
-	b_is_missing_shared_arg := b.msg.contains(' parameter `')
-		&& b.msg.contains('` is `shared`, so use `shared ')
-	if a.node == b.node && a_is_shared_call_in_lock && b_is_missing_shared_arg {
-		return -1
+}
+
+@[inline]
+fn (m DiagnosticMessages) starts_with_either(first string, second string) DiagnosticMatch {
+	return DiagnosticMatch{
+		a: m.a.starts_with(first) || m.a.starts_with(second)
+		b: m.b.starts_with(first) || m.b.starts_with(second)
 	}
-	if a.node == b.node && b_is_shared_call_in_lock && a_is_missing_shared_arg {
-		return 1
+}
+
+fn compare_type_errors_inner(a &TypeError, b &TypeError) int {
+	messages := DiagnosticMessages{a.msg, b.msg}
+	same_node := a.node == b.node
+	same_file := a.file == b.file
+	same_position := a.pos.id == b.pos.id && a.pos.offset == b.pos.offset
+	if same_node && a.diagnostic_order > 0 && b.diagnostic_order > 0
+		&& a.diagnostic_order != b.diagnostic_order {
+		return a.diagnostic_order - b.diagnostic_order
 	}
-	a_is_shared_receiver := a.msg.ends_with('to be used as non-mut receiver')
-	b_is_shared_receiver := b.msg.ends_with('to be used as non-mut receiver')
-	a_is_shared_assignment := a.msg.ends_with('to be used as non-mut right-hand side of assignment')
-	b_is_shared_assignment := b.msg.ends_with('to be used as non-mut right-hand side of assignment')
-	if a.node == b.node && a_is_shared_receiver && b_is_shared_assignment {
-		return -1
+	if a.pos.id == b.pos.id && a.pos.offset < b.pos.end && b.pos.offset < a.pos.end {
+		if order := diagnostic_pair_order(true, messages.starts_with('cannot assign to field `'), messages.starts_with('cannot assign `nil` to struct field `')) {
+			return order
+		}
 	}
-	if a.node == b.node && b_is_shared_receiver && a_is_shared_assignment {
-		return 1
+	if order := diagnostic_pair_order(same_node, messages.starts_with('unknown format specifier `'), messages.starts_with('illegal format specifier `')) {
+		return order
 	}
-	a_is_missing_lock_entry := a.msg.ends_with('must be added to the `lock` list above')
-	b_is_missing_lock_entry := b.msg.ends_with('must be added to the `lock` list above')
-	a_is_unlocked_shared_mut := a.msg.contains(' is `shared` and must be `lock`ed to be passed as `mut`')
-	b_is_unlocked_shared_mut := b.msg.contains(' is `shared` and must be `lock`ed to be passed as `mut`')
-	if a.node == b.node && a_is_missing_lock_entry && b_is_unlocked_shared_mut {
-		return -1
+	missing_shared_arg := DiagnosticMatch{
+		a: a.msg.contains(' parameter `')
+			&& a.msg.contains('` is `shared`, so use `shared ')
+		b: b.msg.contains(' parameter `')
+			&& b.msg.contains('` is `shared`, so use `shared ')
 	}
-	if a.node == b.node && b_is_missing_lock_entry && a_is_unlocked_shared_mut {
-		return 1
+	if order := diagnostic_pair_order(same_node, messages.contains('with `shared` arguments cannot be called inside `lock`/`rlock` block'), missing_shared_arg) {
+		return order
 	}
-	a_is_duplicate_export := a.msg.starts_with('duplicate export name `')
-	b_is_duplicate_export := b.msg.starts_with('duplicate export name `')
-	if a.file == b.file && a.msg == b.msg && a_is_duplicate_export && b_is_duplicate_export
+	if order := diagnostic_pair_order(same_node, messages.ends_with('to be used as non-mut receiver'), messages.ends_with('to be used as non-mut right-hand side of assignment')) {
+		return order
+	}
+	unlocked_shared_mut := messages.contains(' is `shared` and must be `lock`ed to be passed as `mut`')
+	if order := diagnostic_pair_order(same_node, messages.ends_with('must be added to the `lock` list above'), unlocked_shared_mut) {
+		return order
+	}
+	duplicate_export := messages.starts_with('duplicate export name `')
+	if same_file && a.msg == b.msg && duplicate_export.a && duplicate_export.b
 		&& a.node_kind != b.node_kind {
 		if a.node_kind == 'const_field' && b.node_kind == 'field_decl' {
 			return -1
@@ -3124,61 +3035,40 @@ fn compare_type_errors_inner(a &TypeError, b &TypeError) int {
 	}
 	a_decl_assign_lhs_order := decl_assign_lhs_diagnostic_order(a.msg)
 	b_decl_assign_lhs_order := decl_assign_lhs_diagnostic_order(b.msg)
-	if a.node == b.node && a_decl_assign_lhs_order > 0 && b_decl_assign_lhs_order > 0
+	if same_node && a_decl_assign_lhs_order > 0 && b_decl_assign_lhs_order > 0
 		&& a_decl_assign_lhs_order != b_decl_assign_lhs_order {
 		return a_decl_assign_lhs_order - b_decl_assign_lhs_order
 	}
-	a_is_like_operand := a.msg.starts_with('the left operand of the `like` operator')
-		|| a.msg.starts_with('the right operand of the `like` operator')
-	b_is_like_operand := b.msg.starts_with('the left operand of the `like` operator')
-		|| b.msg.starts_with('the right operand of the `like` operator')
-	a_is_orm_like_field := a.msg.starts_with('ORM: left side of the `like` expression')
-	b_is_orm_like_field := b.msg.starts_with('ORM: left side of the `like` expression')
-	if a.file == b.file && a_is_like_operand && b_is_orm_like_field {
-		return -1
+	like_operand := messages.starts_with_either('the left operand of the `like` operator', 'the right operand of the `like` operator')
+	if order := diagnostic_pair_order(same_file, like_operand, messages.starts_with('ORM: left side of the `like` expression')) {
+		return order
 	}
-	if a.file == b.file && b_is_like_operand && a_is_orm_like_field {
-		return 1
+	nested_lock := messages.equals('nested `lock`/`rlock` not allowed')
+	already_locked := DiagnosticMatch{
+		a: a.msg.ends_with(' is already locked')
+			|| a.msg.ends_with(' is already read-locked')
+		b: b.msg.ends_with(' is already locked')
+			|| b.msg.ends_with(' is already read-locked')
 	}
-	a_is_nested_lock := a.msg == 'nested `lock`/`rlock` not allowed'
-	b_is_nested_lock := b.msg == 'nested `lock`/`rlock` not allowed'
-	a_is_already_locked := a.msg.ends_with(' is already locked')
-		|| a.msg.ends_with(' is already read-locked')
-	b_is_already_locked := b.msg.ends_with(' is already locked')
-		|| b.msg.ends_with(' is already read-locked')
-	a_is_lock_diagnostic := a_is_nested_lock || a_is_already_locked
+	a_is_lock_diagnostic := nested_lock.a || already_locked.a
 		|| a.msg.contains(' has an `rlock` but needs a `lock`')
 		|| (a.msg.contains(' is `shared`') && a.msg.contains('lock'))
-	b_is_lock_diagnostic := b_is_nested_lock || b_is_already_locked
+	b_is_lock_diagnostic := nested_lock.b || already_locked.b
 		|| b.msg.contains(' has an `rlock` but needs a `lock`')
 		|| (b.msg.contains(' is `shared`') && b.msg.contains('lock'))
-	if a.file == b.file && a_is_lock_diagnostic && b_is_lock_diagnostic
+	if same_file && a_is_lock_diagnostic && b_is_lock_diagnostic
 		&& a.pos.offset != b.pos.offset {
 		return a.pos.offset - b.pos.offset
 	}
-	a_is_rlock_write := a.msg.contains(' has an `rlock` but needs a `lock`')
-	b_is_rlock_write := b.msg.contains(' has an `rlock` but needs a `lock`')
-	a_is_explicit_lock := a.msg.contains(' is `shared` and needs explicit lock')
-	b_is_explicit_lock := b.msg.contains(' is `shared` and needs explicit lock')
-	if a.file == b.file && a.pos.offset == b.pos.offset && a_is_rlock_write
-		&& b_is_explicit_lock {
-		return -1
+	explicit_lock := messages.contains(' is `shared` and needs explicit lock')
+	if order := diagnostic_pair_order(same_file && a.pos.offset == b.pos.offset, messages.contains(' has an `rlock` but needs a `lock`'), explicit_lock) {
+		return order
 	}
-	if a.file == b.file && a.pos.offset == b.pos.offset && b_is_rlock_write
-		&& a_is_explicit_lock {
-		return 1
+	if order := diagnostic_pair_order(same_file, nested_lock, already_locked) {
+		return order
 	}
-	if a.file == b.file && a_is_nested_lock && b_is_already_locked {
-		return -1
-	}
-	if a.file == b.file && b_is_nested_lock && a_is_already_locked {
-		return 1
-	}
-	a_is_reserved_parameter := a.msg.starts_with('invalid use of reserved type `')
-		&& a.msg.ends_with(' as a parameter name')
-	b_is_reserved_parameter := b.msg.starts_with('invalid use of reserved type `')
-		&& b.msg.ends_with(' as a parameter name')
-	if a.file == b.file && a_is_reserved_parameter && b_is_reserved_parameter
+	reserved_parameter := messages.has_affixes('invalid use of reserved type `', ' as a parameter name')
+	if same_file && reserved_parameter.a && reserved_parameter.b
 		&& a.node != b.node {
 		return int(b.node) - int(a.node)
 	}
@@ -3190,127 +3080,71 @@ fn compare_type_errors_inner(a &TypeError, b &TypeError) int {
 		'generic function declaration must specify generic type names',
 		'generic method declaration must specify generic type names',
 	]
-	a_is_unmentioned_fn_generic := a.msg.starts_with('generic type name `')
-		&& a.msg.contains(' is not mentioned in fn `')
-	b_is_unmentioned_fn_generic := b.msg.starts_with('generic type name `')
-		&& b.msg.contains(' is not mentioned in fn `')
+	unmentioned_fn_generic := messages.starts_with_and_contains('generic type name `', ' is not mentioned in fn `')
 	if a.pos.id == b.pos.id && a.pos.offset <= b.pos.offset && a.pos.end >= b.pos.end
-		&& a_is_missing_generic_decl && b_is_unmentioned_fn_generic {
+		&& a_is_missing_generic_decl && unmentioned_fn_generic.b {
 		return -1
 	}
 	if a.pos.id == b.pos.id && b.pos.offset <= a.pos.offset && b.pos.end >= a.pos.end
-		&& b_is_missing_generic_decl && a_is_unmentioned_fn_generic {
+		&& b_is_missing_generic_decl && unmentioned_fn_generic.a {
 		return 1
 	}
-	a_is_noreturn_return := a.msg == '[noreturn] functions cannot use return statements'
-	b_is_noreturn_return := b.msg == '[noreturn] functions cannot use return statements'
-	a_is_noreturn_tail := a.msg.starts_with('@[noreturn] functions should end with ')
-	b_is_noreturn_tail := b.msg.starts_with('@[noreturn] functions should end with ')
-	if a.file == b.file && a_is_noreturn_return && b_is_noreturn_tail {
-		return -1
+	noreturn_tail := messages.starts_with('@[noreturn] functions should end with ')
+	if order := diagnostic_pair_order(same_file, messages.equals('[noreturn] functions cannot use return statements'), noreturn_tail) {
+		return order
 	}
-	if a.file == b.file && b_is_noreturn_return && a_is_noreturn_tail {
-		return 1
+	option_alias_return := messages.starts_with_and_contains('the fn returns type `', ' is an Option alias, you can not mix them')
+	if order := diagnostic_pair_order(same_file, option_alias_return, messages.has_affixes('cannot use `none` as type `', ' in return argument')) {
+		return order
 	}
-	a_is_option_alias_return := a.msg.starts_with('the fn returns type `')
-		&& a.msg.contains(' is an Option alias, you can not mix them')
-	b_is_option_alias_return := b.msg.starts_with('the fn returns type `')
-		&& b.msg.contains(' is an Option alias, you can not mix them')
-	a_is_none_return := a.msg.starts_with('cannot use `none` as type `')
-		&& a.msg.ends_with(' in return argument')
-	b_is_none_return := b.msg.starts_with('cannot use `none` as type `')
-		&& b.msg.ends_with(' in return argument')
-	if a.file == b.file && a_is_option_alias_return && b_is_none_return {
-		return -1
-	}
-	if a.file == b.file && b_is_option_alias_return && a_is_none_return {
-		return 1
-	}
-	a_is_unsafe_nil := a.msg == '`nil` is only allowed in `unsafe` code'
-	b_is_unsafe_nil := b.msg == '`nil` is only allowed in `unsafe` code'
-	a_is_nil_option_assignment := a.msg == 'cannot assign `nil` to option value'
-	b_is_nil_option_assignment := b.msg == 'cannot assign `nil` to option value'
-	if a.file == b.file && a_is_unsafe_nil && b_is_nil_option_assignment {
-		return -1
-	}
-	if a.file == b.file && b_is_unsafe_nil && a_is_nil_option_assignment {
-		return 1
+	if order := diagnostic_pair_order(same_file, messages.equals('`nil` is only allowed in `unsafe` code'), messages.equals('cannot assign `nil` to option value')) {
+		return order
 	}
 	a_is_unhandled_result_call := a.msg.contains('() returns `!')
 		&& a.msg.ends_with('`, so it should have either an `or {}` block, or `!` at the end')
 	b_is_unhandled_result_call := b.msg.contains('() returns `!')
 		&& b.msg.ends_with('`, so it should have either an `or {}` block, or `!` at the end')
-	a_is_unwrapped_result_operand := a.msg.starts_with('unwrapped Result cannot be used')
-	b_is_unwrapped_result_operand := b.msg.starts_with('unwrapped Result cannot be used')
-	if a.node == b.node && a_is_unwrapped_result_operand != b_is_unwrapped_result_operand
+	unwrapped_result_operand := messages.starts_with('unwrapped Result cannot be used')
+	if same_node && unwrapped_result_operand.a != unwrapped_result_operand.b
 		&& (a_is_unhandled_result_call || b_is_unhandled_result_call) {
-		return if a_is_unwrapped_result_operand { -1 } else { 1 }
+		return if unwrapped_result_operand.a { -1 } else { 1 }
 	}
-	a_is_direct_result_call := a.msg == 'Result type cannot be called directly'
-	b_is_direct_result_call := b.msg == 'Result type cannot be called directly'
-	if a.file == b.file
-		&& ((a_is_unhandled_result_call && b_is_direct_result_call)
-			|| (b_is_unhandled_result_call && a_is_direct_result_call)) {
+	direct_result_call := messages.equals('Result type cannot be called directly')
+	if same_file
+		&& ((a_is_unhandled_result_call && direct_result_call.b)
+			|| (b_is_unhandled_result_call && direct_result_call.a)) {
 		if a.pos.offset != b.pos.offset {
 			return a.pos.offset - b.pos.offset
 		}
 		return if a_is_unhandled_result_call { -1 } else { 1 }
 	}
-	a_is_for_in_same_variable := a.msg.starts_with('in a `for x in ')
-		&& a.msg.contains(' can not be the same as the low variable')
-	b_is_for_in_same_variable := b.msg.starts_with('in a `for x in ')
-		&& b.msg.contains(' can not be the same as the low variable')
-	a_is_for_in_cannot_index := a.msg.starts_with('for in: cannot index `')
-	b_is_for_in_cannot_index := b.msg.starts_with('for in: cannot index `')
-	if a.node == b.node && a_is_for_in_same_variable && b_is_for_in_cannot_index {
-		return -1
+	for_in_same_variable := messages.starts_with_and_contains('in a `for x in ', ' can not be the same as the low variable')
+	if order := diagnostic_pair_order(same_node, for_in_same_variable, messages.starts_with('for in: cannot index `')) {
+		return order
 	}
-	if a.node == b.node && b_is_for_in_same_variable && a_is_for_in_cannot_index {
-		return 1
+	if order := diagnostic_pair_order(same_node, messages.equals('fn `init` must not be public'), messages.equals('fn `init` cannot have a return type')) {
+		return order
 	}
-	a_is_init_visibility := a.msg == 'fn `init` must not be public'
-	b_is_init_visibility := b.msg == 'fn `init` must not be public'
-	a_is_init_return := a.msg == 'fn `init` cannot have a return type'
-	b_is_init_return := b.msg == 'fn `init` cannot have a return type'
-	if a.node == b.node && a_is_init_visibility && b_is_init_return {
-		return -1
+	if order := diagnostic_pair_order(same_node, messages.contains(' cannot start with `_`'), messages.contains(' cannot contain uppercase letters')) {
+		return order
 	}
-	if a.node == b.node && b_is_init_visibility && a_is_init_return {
-		return 1
+	same_name_import := DiagnosticMatch{
+		a: a.msg.starts_with('cannot import `')
+			&& a.msg.ends_with('` into a module with the same name') && !a.msg.contains(' as `')
+		b: b.msg.starts_with('cannot import `')
+			&& b.msg.ends_with('` into a module with the same name') && !b.msg.contains(' as `')
 	}
-	a_is_leading_underscore_name := a.msg.contains(' cannot start with `_`')
-	b_is_leading_underscore_name := b.msg.contains(' cannot start with `_`')
-	a_is_uppercase_name := a.msg.contains(' cannot contain uppercase letters')
-	b_is_uppercase_name := b.msg.contains(' cannot contain uppercase letters')
-	if a.node == b.node && a_is_leading_underscore_name && b_is_uppercase_name {
-		return -1
+	aliased_same_name_import := DiagnosticMatch{
+		a: a.msg.starts_with('cannot import `')
+			&& a.msg.contains(' as `') && a.msg.ends_with('` into a module with the same name')
+		b: b.msg.starts_with('cannot import `')
+			&& b.msg.contains(' as `') && b.msg.ends_with('` into a module with the same name')
 	}
-	if a.node == b.node && b_is_leading_underscore_name && a_is_uppercase_name {
-		return 1
+	if order := diagnostic_pair_order(same_node, same_name_import, aliased_same_name_import) {
+		return order
 	}
-	a_is_same_name_import := a.msg.starts_with('cannot import `')
-		&& a.msg.ends_with('` into a module with the same name') && !a.msg.contains(' as `')
-	b_is_same_name_import := b.msg.starts_with('cannot import `')
-		&& b.msg.ends_with('` into a module with the same name') && !b.msg.contains(' as `')
-	a_is_aliased_same_name_import := a.msg.starts_with('cannot import `')
-		&& a.msg.contains(' as `') && a.msg.ends_with('` into a module with the same name')
-	b_is_aliased_same_name_import := b.msg.starts_with('cannot import `')
-		&& b.msg.contains(' as `') && b.msg.ends_with('` into a module with the same name')
-	if a.node == b.node && a_is_same_name_import && b_is_aliased_same_name_import {
-		return -1
-	}
-	if a.node == b.node && b_is_same_name_import && a_is_aliased_same_name_import {
-		return 1
-	}
-	a_is_builtin_import_override := a.msg == 'cannot import or override builtin type'
-	b_is_builtin_import_override := b.msg == 'cannot import or override builtin type'
-	a_is_unknown_imported_type := a.msg.starts_with('unknown type `')
-	b_is_unknown_imported_type := b.msg.starts_with('unknown type `')
-	if a.file == b.file && a_is_unknown_imported_type && b_is_builtin_import_override {
-		return -1
-	}
-	if a.file == b.file && b_is_unknown_imported_type && a_is_builtin_import_override {
-		return 1
+	if order := diagnostic_pair_order(same_file, messages.starts_with('unknown type `'), messages.equals('cannot import or override builtin type')) {
+		return order
 	}
 	a_is_enum_value := a.msg.starts_with('enum value ')
 		|| a.msg == 'the default value for an enum has to be an integer'
@@ -3320,14 +3154,11 @@ fn compare_type_errors_inner(a &TypeError, b &TypeError) int {
 		|| b.msg == 'the default value for an enum has to be an integer'
 		|| (b.msg.contains(' is not one of `i8`,`i16`,`i32`,`int`,`i64`,`u8`,`u16`,`u32`,`u64`')
 			&& b.msg.starts_with('`'))
-	if a.file == b.file && a_is_enum_value && b_is_enum_value && a.pos.offset != b.pos.offset {
+	if same_file && a_is_enum_value && b_is_enum_value && a.pos.offset != b.pos.offset {
 		return a.pos.offset - b.pos.offset
 	}
-	a_is_field_method_collision := a.msg.starts_with('type `')
-		&& a.msg.contains(' has both field and method named `')
-	b_is_field_method_collision := b.msg.starts_with('type `')
-		&& b.msg.contains(' has both field and method named `')
-	if a.file == b.file && a_is_field_method_collision && b_is_field_method_collision
+	field_method_collision := messages.starts_with_and_contains('type `', ' has both field and method named `')
+	if same_file && field_method_collision.a && field_method_collision.b
 		&& a.node_kind != b.node_kind {
 		if a.node_kind == 'interface_field' {
 			return -1
@@ -3336,25 +3167,12 @@ fn compare_type_errors_inner(a &TypeError, b &TypeError) int {
 			return 1
 		}
 	}
-	a_is_duplicate_match_else := a.msg == '`match` can have only one `else` branch'
-	b_is_duplicate_match_else := b.msg == '`match` can have only one `else` branch'
-	a_is_nonfinal_match_else := a.msg == '`else` must be the last branch of `match`'
-	b_is_nonfinal_match_else := b.msg == '`else` must be the last branch of `match`'
-	if a.node == b.node && a_is_duplicate_match_else && b_is_nonfinal_match_else {
-		return -1
+	if order := diagnostic_pair_order(same_node, messages.equals('`match` can have only one `else` branch'), messages.equals('`else` must be the last branch of `match`')) {
+		return order
 	}
-	if a.node == b.node && b_is_duplicate_match_else && a_is_nonfinal_match_else {
-		return 1
-	}
-	a_is_empty_struct_init := a.msg.starts_with('`{}` can not be used for initialising empty structs')
-	b_is_empty_struct_init := b.msg.starts_with('`{}` can not be used for initialising empty structs')
-	a_is_empty_map_value := a.msg.starts_with('`map{  }` (no value) used as value')
-	b_is_empty_map_value := b.msg.starts_with('`map{  }` (no value) used as value')
-	if a.node == b.node && a_is_empty_struct_init && b_is_empty_map_value {
-		return -1
-	}
-	if a.node == b.node && b_is_empty_struct_init && a_is_empty_map_value {
-		return 1
+	empty_map_value := messages.starts_with('`map{  }` (no value) used as value')
+	if order := diagnostic_pair_order(same_node, messages.starts_with('`{}` can not be used for initialising empty structs'), empty_map_value) {
+		return order
 	}
 	a_match_range_order := match true {
 		a.msg.starts_with('the low and high parts of a range expression') { 1 }
@@ -3370,59 +3188,29 @@ fn compare_type_errors_inner(a &TypeError, b &TypeError) int {
 		b.msg.starts_with('the start value `') && b.msg.contains(' should be lower than ') { 3 }
 		else { 0 }
 	}
-	if a.node == b.node && a_match_range_order > 0 && b_match_range_order > 0
+	if same_node && a_match_range_order > 0 && b_match_range_order > 0
 		&& a_match_range_order != b_match_range_order {
 		return a_match_range_order - b_match_range_order
 	}
-	a_is_invalid_comptime_field_access := a.msg.starts_with('compile time field access can only be used')
-	b_is_invalid_comptime_field_access := b.msg.starts_with('compile time field access can only be used')
-	a_is_unknown_comptime_for_var := a.msg.starts_with('unknown `$for` variable `')
-	b_is_unknown_comptime_for_var := b.msg.starts_with('unknown `$for` variable `')
-	if a.node == b.node && a_is_invalid_comptime_field_access && b_is_unknown_comptime_for_var {
-		return -1
+	if order := diagnostic_pair_order(same_node, messages.starts_with('compile time field access can only be used'), messages.starts_with('unknown `$for` variable `')) {
+		return order
 	}
-	if a.node == b.node && b_is_invalid_comptime_field_access && a_is_unknown_comptime_for_var {
-		return 1
+	if order := diagnostic_pair_order(same_node, messages.equals('todo: not a string literal'), messages.equals('could not find method ``')) {
+		return order
 	}
-	a_is_nonliteral_comptime_method := a.msg == 'todo: not a string literal'
-	b_is_nonliteral_comptime_method := b.msg == 'todo: not a string literal'
-	a_is_empty_comptime_method := a.msg == 'could not find method ``'
-	b_is_empty_comptime_method := b.msg == 'could not find method ``'
-	if a.node == b.node && a_is_nonliteral_comptime_method && b_is_empty_comptime_method {
-		return -1
+	if order := diagnostic_pair_order(same_file, messages.ends_with('structs cannot be declared as generic'), messages.ends_with('functions cannot be declared as generic')) {
+		return order
 	}
-	if a.node == b.node && b_is_nonliteral_comptime_method && a_is_empty_comptime_method {
-		return 1
-	}
-	a_is_c_js_generic_struct := a.msg.ends_with('structs cannot be declared as generic')
-	b_is_c_js_generic_struct := b.msg.ends_with('structs cannot be declared as generic')
-	a_is_c_js_generic_fn := a.msg.ends_with('functions cannot be declared as generic')
-	b_is_c_js_generic_fn := b.msg.ends_with('functions cannot be declared as generic')
-	if a.file == b.file && a_is_c_js_generic_struct && b_is_c_js_generic_fn {
-		return -1
-	}
-	if a.file == b.file && b_is_c_js_generic_struct && a_is_c_js_generic_fn {
-		return 1
-	}
-	if a.node == b.node && is_inline_asm_instruction_error(a.msg)
+	if same_node && is_inline_asm_instruction_error(a.msg)
 		&& is_inline_asm_instruction_error(b.msg) && a.pos.offset != b.pos.offset {
 		return a.pos.offset - b.pos.offset
 	}
-	a_is_ierror_msg_method := a.msg.contains("doesn't implement method `msg` of interface `IError`")
-	b_is_ierror_msg_method := b.msg.contains("doesn't implement method `msg` of interface `IError`")
-	a_is_ierror_code_method := a.msg.contains("doesn't implement method `code` of interface `IError`")
-	b_is_ierror_code_method := b.msg.contains("doesn't implement method `code` of interface `IError`")
-	if a.node == b.node && a_is_ierror_msg_method && b_is_ierror_code_method {
-		return -1
+	ierror_code_method := messages.contains("doesn't implement method `code` of interface `IError`")
+	if order := diagnostic_pair_order(same_node, messages.contains("doesn't implement method `msg` of interface `IError`"), ierror_code_method) {
+		return order
 	}
-	if a.node == b.node && b_is_ierror_msg_method && a_is_ierror_code_method {
-		return 1
-	}
-	a_is_missing_interface_method := a.msg.contains("doesn't implement method `")
-	b_is_missing_interface_method := b.msg.contains("doesn't implement method `")
-	a_is_interface_implementation_summary := a.msg.contains("doesn't implement interface `")
-	b_is_interface_implementation_summary := b.msg.contains("doesn't implement interface `")
-	if a.node == b.node && a_is_missing_interface_method && b_is_missing_interface_method {
+	missing_interface_method := messages.contains("doesn't implement method `")
+	if same_node && missing_interface_method.a && missing_interface_method.b {
 		a_orm_order := orm_connection_method_diagnostic_order(a.msg)
 		b_orm_order := orm_connection_method_diagnostic_order(b.msg)
 		if a_orm_order > 0 && b_orm_order > 0 && a_orm_order != b_orm_order {
@@ -3437,143 +3225,90 @@ fn compare_type_errors_inner(a &TypeError, b &TypeError) int {
 			return 1
 		}
 	}
-	if a.node == b.node && a_is_missing_interface_method && b_is_interface_implementation_summary {
-		return -1
-	}
-	if a.node == b.node && b_is_missing_interface_method && a_is_interface_implementation_summary {
-		return 1
+	if order := diagnostic_pair_order(same_node, missing_interface_method, messages.contains("doesn't implement interface `")) {
+		return order
 	}
 	a_is_interface_cast_summary := a.msg.contains(' does not implement interface `')
 		&& a.msg.contains(', cannot cast `')
 	b_is_interface_cast_summary := b.msg.contains(' does not implement interface `')
 		&& b.msg.contains(', cannot cast `')
-	a_is_interface_method_mismatch := a.msg.contains(' incorrectly implements method `')
-	b_is_interface_method_mismatch := b.msg.contains(' incorrectly implements method `')
-	if a.node == b.node && (a_is_missing_interface_method || a_is_interface_method_mismatch)
+	interface_method_mismatch := messages.contains(' incorrectly implements method `')
+	if same_node && (missing_interface_method.a || interface_method_mismatch.a)
 		&& b_is_interface_cast_summary {
 		return -1
 	}
-	if a.node == b.node && (b_is_missing_interface_method || b_is_interface_method_mismatch)
+	if same_node && (missing_interface_method.b || interface_method_mismatch.b)
 		&& a_is_interface_cast_summary {
 		return 1
 	}
-	a_is_cast_to_struct := a.msg.starts_with('cannot cast `') && a.msg.ends_with(' to struct')
-	b_is_cast_to_struct := b.msg.starts_with('cannot cast `') && b.msg.ends_with(' to struct')
-	a_is_sum_type_cast := a.msg.contains(' sum type value to `')
-	b_is_sum_type_cast := b.msg.contains(' sum type value to `')
-	if a.node == b.node && a_is_cast_to_struct && b_is_sum_type_cast {
-		return -1
+	sum_type_cast := messages.contains(' sum type value to `')
+	if order := diagnostic_pair_order(same_node, messages.has_affixes('cannot cast `', ' to struct'), sum_type_cast) {
+		return order
 	}
-	if a.node == b.node && b_is_cast_to_struct && a_is_sum_type_cast {
-		return 1
+	if order := diagnostic_pair_order(same_node, messages.starts_with('cannot cast sumtype `'), sum_type_cast) {
+		return order
 	}
-	a_is_sumtype_string_cast := a.msg.starts_with('cannot cast sumtype `')
-	b_is_sumtype_string_cast := b.msg.starts_with('cannot cast sumtype `')
-	if a.node == b.node && a_is_sumtype_string_cast && b_is_sum_type_cast {
-		return -1
+	if order := diagnostic_pair_order(same_file, messages.has_affixes('cannot cast `', ' to `SumType`'), messages.starts_with('cannot cast `SumType` to `')) {
+		return order
 	}
-	if a.node == b.node && b_is_sumtype_string_cast && a_is_sum_type_cast {
-		return 1
+	void_branch_tail := messages.equals('the final expression in `if` or `match`, must have a value of a non-void type')
+	if order := diagnostic_pair_order(same_file, messages.equals('expression requires a non empty `or {}` block'), void_branch_tail) {
+		return order
 	}
-	a_is_cast_into_sumtype := a.msg.starts_with('cannot cast `') && a.msg.ends_with(' to `SumType`')
-	b_is_cast_into_sumtype := b.msg.starts_with('cannot cast `') && b.msg.ends_with(' to `SumType`')
-	a_is_cast_from_sumtype := a.msg.starts_with('cannot cast `SumType` to `')
-	b_is_cast_from_sumtype := b.msg.starts_with('cannot cast `SumType` to `')
-	if a.file == b.file && a_is_cast_into_sumtype && b_is_cast_from_sumtype {
-		return -1
+	if order := diagnostic_pair_order(same_file && a.pos.offset == b.pos.offset, messages.equals('type `void` cannot be used in multi-return'), void_branch_tail) {
+		return order
 	}
-	if a.file == b.file && b_is_cast_into_sumtype && a_is_cast_from_sumtype {
-		return 1
-	}
-	a_is_empty_or_block := a.msg == 'expression requires a non empty `or {}` block'
-	b_is_empty_or_block := b.msg == 'expression requires a non empty `or {}` block'
-	a_is_void_branch_tail := a.msg == 'the final expression in `if` or `match`, must have a value of a non-void type'
-	b_is_void_branch_tail := b.msg == 'the final expression in `if` or `match`, must have a value of a non-void type'
-	a_is_void_multi_return := a.msg == 'type `void` cannot be used in multi-return'
-	b_is_void_multi_return := b.msg == 'type `void` cannot be used in multi-return'
-	if a.file == b.file && a_is_empty_or_block && b_is_void_branch_tail {
-		return -1
-	}
-	if a.file == b.file && b_is_empty_or_block && a_is_void_branch_tail {
-		return 1
-	}
-	if a.file == b.file && a.pos.offset == b.pos.offset && a_is_void_multi_return
-		&& b_is_void_branch_tail {
-		return -1
-	}
-	if a.file == b.file && a.pos.offset == b.pos.offset && b_is_void_multi_return
-		&& a_is_void_branch_tail {
-		return 1
-	}
-	a_is_infix_mismatch := a.msg.starts_with('mismatched types `')
-	b_is_infix_mismatch := b.msg.starts_with('mismatched types `')
-	a_is_infix_rhs := a.msg.starts_with('infix expr: cannot use `')
-	b_is_infix_rhs := b.msg.starts_with('infix expr: cannot use `')
-	a_is_option_infix_unwrap := a.msg.ends_with('unwrap the option first')
-	b_is_option_infix_unwrap := b.msg.ends_with('unwrap the option first')
-	a_is_or_block_default := a.msg.starts_with('`or` block must provide a default value')
-	b_is_or_block_default := b.msg.starts_with('`or` block must provide a default value')
-	a_infix_error_order := if a_is_infix_mismatch {
+	infix_mismatch := messages.starts_with('mismatched types `')
+	infix_rhs := messages.starts_with('infix expr: cannot use `')
+	option_infix_unwrap := messages.ends_with('unwrap the option first')
+	or_block_default := messages.starts_with('`or` block must provide a default value')
+	a_infix_error_order := if infix_mismatch.a {
 		1
-	} else if a_is_option_infix_unwrap {
+	} else if option_infix_unwrap.a {
 		2
-	} else if a_is_infix_rhs {
+	} else if infix_rhs.a {
 		3
-	} else if a_is_or_block_default {
+	} else if or_block_default.a {
 		4
 	} else {
 		0
 	}
-	b_infix_error_order := if b_is_infix_mismatch {
+	b_infix_error_order := if infix_mismatch.b {
 		1
-	} else if b_is_option_infix_unwrap {
+	} else if option_infix_unwrap.b {
 		2
-	} else if b_is_infix_rhs {
+	} else if infix_rhs.b {
 		3
-	} else if b_is_or_block_default {
+	} else if or_block_default.b {
 		4
 	} else {
 		0
 	}
-	if a.pos.id == b.pos.id && a.pos.offset == b.pos.offset && a_infix_error_order > 0
+	if same_position && a_infix_error_order > 0
 		&& b_infix_error_order > 0 && a_infix_error_order != b_infix_error_order {
 		return a_infix_error_order - b_infix_error_order
 	}
-	a_is_multi_return_operand := a.msg.starts_with('invalid number of operand for `')
-	b_is_multi_return_operand := b.msg.starts_with('invalid number of operand for `')
-	a_is_none_operand := a.msg.starts_with('invalid operator `') && a.msg.ends_with(' to `none` and `none`')
-	b_is_none_operand := b.msg.starts_with('invalid operator `') && b.msg.ends_with(' to `none` and `none`')
-	a_is_primary_infix_operand := a_is_multi_return_operand || a_is_none_operand
-	b_is_primary_infix_operand := b_is_multi_return_operand || b_is_none_operand
+	multi_return_operand := messages.starts_with('invalid number of operand for `')
+	none_operand := messages.has_affixes('invalid operator `', ' to `none` and `none`')
+	a_is_primary_infix_operand := multi_return_operand.a || none_operand.a
+	b_is_primary_infix_operand := multi_return_operand.b || none_operand.b
 	if a.pos.id == b.pos.id && a.pos.offset < b.pos.end && b.pos.offset < a.pos.end
 		&& a_is_primary_infix_operand != b_is_primary_infix_operand {
 		return if a_is_primary_infix_operand { -1 } else { 1 }
 	}
-	if a.node == b.node && a_is_infix_mismatch && b_is_infix_rhs {
-		return -1
-	}
-	if a.node == b.node && b_is_infix_mismatch && a_is_infix_rhs {
-		return 1
+	if order := diagnostic_pair_order(same_node, infix_mismatch, infix_rhs) {
+		return order
 	}
 	if a.pos.id == b.pos.id && a.pos.offset <= b.pos.offset && a.pos.end >= b.pos.end
-		&& a_is_infix_mismatch && b_is_option_infix_unwrap {
+		&& infix_mismatch.a && option_infix_unwrap.b {
 		return -1
 	}
 	if a.pos.id == b.pos.id && b.pos.offset <= a.pos.offset && b.pos.end >= a.pos.end
-		&& b_is_infix_mismatch && a_is_option_infix_unwrap {
+		&& infix_mismatch.b && option_infix_unwrap.a {
 		return 1
 	}
-	a_is_invalid_operator := a.msg.starts_with('invalid operator `')
-	b_is_invalid_operator := b.msg.starts_with('invalid operator `')
-	a_is_pointer_infix := a.msg.starts_with('infix `')
-		&& a.msg.ends_with(' is not defined for pointer values')
-	b_is_pointer_infix := b.msg.starts_with('infix `')
-		&& b.msg.ends_with(' is not defined for pointer values')
-	if a.node == b.node && a_is_invalid_operator && b_is_pointer_infix {
-		return -1
-	}
-	if a.node == b.node && b_is_invalid_operator && a_is_pointer_infix {
-		return 1
+	if order := diagnostic_pair_order(same_node, messages.starts_with('invalid operator `'), messages.has_affixes('infix `', ' is not defined for pointer values')) {
+		return order
 	}
 	a_array_init_order := if a.msg.ends_with(' as initializer') {
 		1
@@ -3593,273 +3328,147 @@ fn compare_type_errors_inner(a &TypeError, b &TypeError) int {
 	} else {
 		0
 	}
-	if a.node == b.node && a_array_init_order > 0 && b_array_init_order > 0
+	if same_node && a_array_init_order > 0 && b_array_init_order > 0
 		&& a_array_init_order != b_array_init_order {
 		return a_array_init_order - b_array_init_order
 	}
-	a_is_array_compare_callback_param := a.msg.contains(' callback function parameter `')
-	b_is_array_compare_callback_param := b.msg.contains(' callback function parameter `')
-	if a.file == b.file && a_is_array_compare_callback_param != b_is_array_compare_callback_param {
-		return if a_is_array_compare_callback_param { -1 } else { 1 }
+	array_compare_callback_param := messages.contains(' callback function parameter `')
+	if same_file && array_compare_callback_param.a != array_compare_callback_param.b {
+		return if array_compare_callback_param.a { -1 } else { 1 }
 	}
-	a_is_invalid_sort_arg := a.msg.starts_with('`.sort()` can only use `a` or `b`')
-	b_is_invalid_sort_arg := b.msg.starts_with('`.sort()` can only use `a` or `b`')
-	a_is_sort_undefined_ident := a.msg.starts_with('undefined ident:')
-	b_is_sort_undefined_ident := b.msg.starts_with('undefined ident:')
-	if a.file == b.file && a_is_invalid_sort_arg && b_is_sort_undefined_ident {
-		return -1
+	if order := diagnostic_pair_order(same_file, messages.starts_with('`.sort()` can only use `a` or `b`'), messages.starts_with('undefined ident:')) {
+		return order
 	}
-	if a.file == b.file && b_is_invalid_sort_arg && a_is_sort_undefined_ident {
-		return 1
+	mut_expression := messages.equals('cannot pass expression as `mut`')
+	if order := diagnostic_pair_order(same_file, messages.starts_with('the `sort()` method can be called only on mutable receivers'), mut_expression) {
+		return order
 	}
-	a_is_sort_call_receiver := a.msg.starts_with('the `sort()` method can be called only on mutable receivers')
-	b_is_sort_call_receiver := b.msg.starts_with('the `sort()` method can be called only on mutable receivers')
-	a_is_mut_expression := a.msg == 'cannot pass expression as `mut`'
-	b_is_mut_expression := b.msg == 'cannot pass expression as `mut`'
-	if a.file == b.file && a_is_sort_call_receiver && b_is_mut_expression {
-		return -1
+	missing_mut_arg := DiagnosticMatch{
+		a: (a.msg.starts_with('function `') || a.msg.starts_with('method `'))
+			&& a.msg.contains(' is `mut`, so use `mut ')
+		b: (b.msg.starts_with('function `') || b.msg.starts_with('method `'))
+			&& b.msg.contains(' is `mut`, so use `mut ')
 	}
-	if a.file == b.file && b_is_sort_call_receiver && a_is_mut_expression {
-		return 1
+	if order := diagnostic_pair_order(same_node, missing_mut_arg, messages.starts_with_and_contains('cannot use `', ' in argument ')) {
+		return order
 	}
-	a_is_missing_mut_arg := (a.msg.starts_with('function `') || a.msg.starts_with('method `'))
-		&& a.msg.contains(' is `mut`, so use `mut ')
-	b_is_missing_mut_arg := (b.msg.starts_with('function `') || b.msg.starts_with('method `'))
-		&& b.msg.contains(' is `mut`, so use `mut ')
-	a_is_call_arg_type_mismatch := a.msg.starts_with('cannot use `')
-		&& a.msg.contains(' in argument ')
-	b_is_call_arg_type_mismatch := b.msg.starts_with('cannot use `')
-		&& b.msg.contains(' in argument ')
-	if a.node == b.node && a_is_missing_mut_arg && b_is_call_arg_type_mismatch {
-		return -1
+	invalid_mut_expr := DiagnosticMatch{
+		a: a.msg == 'array literal can not be modified' || mut_expression.a
+		b: b.msg == 'array literal can not be modified' || mut_expression.b
 	}
-	if a.node == b.node && b_is_missing_mut_arg && a_is_call_arg_type_mismatch {
-		return 1
+	if order := diagnostic_pair_order(same_node, invalid_mut_expr, messages.ends_with(' is not `mut`, `mut` is not needed`')) {
+		return order
 	}
-	a_is_unneeded_mut_arg := a.msg.ends_with(' is not `mut`, `mut` is not needed`')
-	b_is_unneeded_mut_arg := b.msg.ends_with(' is not `mut`, `mut` is not needed`')
-	a_is_invalid_mut_expr := a.msg == 'array literal can not be modified' || a_is_mut_expression
-	b_is_invalid_mut_expr := b.msg == 'array literal can not be modified' || b_is_mut_expression
-	if a.node == b.node && a_is_invalid_mut_expr && b_is_unneeded_mut_arg {
-		return -1
+	if order := diagnostic_pair_order(same_file, messages.equals('array append cannot be used in an expression'), messages.equals('array literal can not be modified')) {
+		return order
 	}
-	if a.node == b.node && b_is_invalid_mut_expr && a_is_unneeded_mut_arg {
-		return 1
+	immutable_reference := messages.contains(' is immutable, cannot have a mutable reference to it')
+	if order := diagnostic_pair_order(same_node, messages.starts_with('cannot have mutable reference to const `'), immutable_reference) {
+		return order
 	}
-	a_is_array_append_expr := a.msg == 'array append cannot be used in an expression'
-	b_is_array_append_expr := b.msg == 'array append cannot be used in an expression'
-	a_is_array_literal_mutation := a.msg == 'array literal can not be modified'
-	b_is_array_literal_mutation := b.msg == 'array literal can not be modified'
-	if a.file == b.file && a_is_array_append_expr && b_is_array_literal_mutation {
-		return -1
+	anon_param_semantic := DiagnosticMatch{
+		a: a.msg == 'use `_` to name an unused parameter'
+			|| a.msg.contains('must be explicitly listed as inherited variable to be used inside a closure')
+			|| a.msg.ends_with(' used as value')
+		b: b.msg == 'use `_` to name an unused parameter'
+			|| b.msg.contains('must be explicitly listed as inherited variable to be used inside a closure')
+			|| b.msg.ends_with(' used as value')
 	}
-	if a.file == b.file && b_is_array_append_expr && a_is_array_literal_mutation {
-		return 1
+	anon_param_followup := DiagnosticMatch{
+		a: a.msg.starts_with('unknown type `')
+			|| (a.msg.starts_with('cannot use `') && a.msg.contains(' in argument '))
+		b: b.msg.starts_with('unknown type `')
+			|| (b.msg.starts_with('cannot use `') && b.msg.contains(' in argument '))
 	}
-	a_is_mutable_const_reference := a.msg.starts_with('cannot have mutable reference to const `')
-	b_is_mutable_const_reference := b.msg.starts_with('cannot have mutable reference to const `')
-	a_is_immutable_reference := a.msg.contains(' is immutable, cannot have a mutable reference to it')
-	b_is_immutable_reference := b.msg.contains(' is immutable, cannot have a mutable reference to it')
-	if a.node == b.node && a_is_mutable_const_reference && b_is_immutable_reference {
-		return -1
+	if order := diagnostic_pair_order(same_file, anon_param_semantic, anon_param_followup) {
+		return order
 	}
-	if a.node == b.node && b_is_mutable_const_reference && a_is_immutable_reference {
-		return 1
+	compound_operand := DiagnosticMatch{
+		a: (a.msg.starts_with('operator ')
+			&& a.msg.contains(' not defined on right operand')) || a.msg.starts_with('invalid right operand:')
+		b: (b.msg.starts_with('operator ')
+			&& b.msg.contains(' not defined on right operand')) || b.msg.starts_with('invalid right operand:')
 	}
-	a_is_anon_param_semantic := a.msg == 'use `_` to name an unused parameter'
-		|| a.msg.contains('must be explicitly listed as inherited variable to be used inside a closure')
-		|| a.msg.ends_with(' used as value')
-	b_is_anon_param_semantic := b.msg == 'use `_` to name an unused parameter'
-		|| b.msg.contains('must be explicitly listed as inherited variable to be used inside a closure')
-		|| b.msg.ends_with(' used as value')
-	a_is_anon_param_followup := a.msg.starts_with('unknown type `')
-		|| (a.msg.starts_with('cannot use `') && a.msg.contains(' in argument '))
-	b_is_anon_param_followup := b.msg.starts_with('unknown type `')
-		|| (b.msg.starts_with('cannot use `') && b.msg.contains(' in argument '))
-	if a.file == b.file && a_is_anon_param_semantic && b_is_anon_param_followup {
-		return -1
+	assignment_type_mismatch := messages.starts_with('cannot assign to `')
+	if order := diagnostic_pair_order(same_node, messages.starts_with('mismatched types `'), assignment_type_mismatch) {
+		return order
 	}
-	if a.file == b.file && b_is_anon_param_semantic && a_is_anon_param_followup {
-		return 1
+	if order := diagnostic_pair_order(same_position, compound_operand, assignment_type_mismatch) {
+		return order
 	}
-	a_is_compound_operand := (a.msg.starts_with('operator ')
-		&& a.msg.contains(' not defined on right operand')) || a.msg.starts_with('invalid right operand:')
-	b_is_compound_operand := (b.msg.starts_with('operator ')
-		&& b.msg.contains(' not defined on right operand')) || b.msg.starts_with('invalid right operand:')
-	a_is_assignment_infix_mismatch := a.msg.starts_with('mismatched types `')
-	b_is_assignment_infix_mismatch := b.msg.starts_with('mismatched types `')
-	a_is_assignment_type_mismatch := a.msg.starts_with('cannot assign to `')
-	b_is_assignment_type_mismatch := b.msg.starts_with('cannot assign to `')
-	if a.node == b.node && a_is_assignment_infix_mismatch && b_is_assignment_type_mismatch {
-		return -1
+	if order := diagnostic_pair_order(same_file, messages.starts_with('modifying variables via dereferencing'), messages.starts_with('cannot assign to `*')) {
+		return order
 	}
-	if a.node == b.node && b_is_assignment_infix_mismatch && a_is_assignment_type_mismatch {
-		return 1
+	if order := diagnostic_pair_order(same_file, messages.starts_with('Add the generic type `'), messages.starts_with('\$for expects a type name or variable name')) {
+		return order
 	}
-	if a.pos.id == b.pos.id && a.pos.offset == b.pos.offset && a_is_compound_operand
-		&& b_is_assignment_type_mismatch {
-		return -1
+	if order := diagnostic_pair_order(same_node, messages.starts_with_and_contains('expected ', ' generic parameter'), messages.starts_with_and_contains('expected ', ' argument')) {
+		return order
 	}
-	if a.pos.id == b.pos.id && a.pos.offset == b.pos.offset && b_is_compound_operand
-		&& a_is_assignment_type_mismatch {
-		return 1
+	if order := diagnostic_pair_order(same_file, messages.ends_with('does not have any arguments'), messages.contains('is immutable, declare it with `mut`')) {
+		return order
 	}
-	a_is_deref_unsafe := a.msg.starts_with('modifying variables via dereferencing')
-	b_is_deref_unsafe := b.msg.starts_with('modifying variables via dereferencing')
-	a_is_deref_assignment := a.msg.starts_with('cannot assign to `*')
-	b_is_deref_assignment := b.msg.starts_with('cannot assign to `*')
-	if a.file == b.file && a_is_deref_unsafe && b_is_deref_assignment {
-		return -1
-	}
-	if a.file == b.file && b_is_deref_unsafe && a_is_deref_assignment {
-		return 1
-	}
-	a_is_missing_anon_generic := a.msg.starts_with('Add the generic type `')
-	b_is_missing_anon_generic := b.msg.starts_with('Add the generic type `')
-	a_is_invalid_comptime_for_type := a.msg.starts_with('\$for expects a type name or variable name')
-	b_is_invalid_comptime_for_type := b.msg.starts_with('\$for expects a type name or variable name')
-	if a.file == b.file && a_is_missing_anon_generic && b_is_invalid_comptime_for_type {
-		return -1
-	}
-	if a.file == b.file && b_is_missing_anon_generic && a_is_invalid_comptime_for_type {
-		return 1
-	}
-	a_is_generic_arg_count := a.msg.starts_with('expected ')
-		&& a.msg.contains(' generic parameter')
-	b_is_generic_arg_count := b.msg.starts_with('expected ')
-		&& b.msg.contains(' generic parameter')
-	a_is_value_arg_count := a.msg.starts_with('expected ') && a.msg.contains(' argument')
-	b_is_value_arg_count := b.msg.starts_with('expected ') && b.msg.contains(' argument')
-	if a.node == b.node && a_is_generic_arg_count && b_is_value_arg_count {
-		return -1
-	}
-	if a.node == b.node && b_is_generic_arg_count && a_is_value_arg_count {
-		return 1
-	}
-	a_is_no_arg_method := a.msg.ends_with('does not have any arguments')
-	b_is_no_arg_method := b.msg.ends_with('does not have any arguments')
-	a_is_immutable_receiver := a.msg.contains('is immutable, declare it with `mut`')
-	b_is_immutable_receiver := b.msg.contains('is immutable, declare it with `mut`')
-	if a.file == b.file && a_is_no_arg_method && b_is_immutable_receiver {
-		return -1
-	}
-	if a.file == b.file && b_is_no_arg_method && a_is_immutable_receiver {
-		return 1
-	}
-	a_is_immutable_field := a.msg.starts_with('field `') && a.msg.contains(' is immutable')
-	b_is_immutable_field := b.msg.starts_with('field `') && b.msg.contains(' is immutable')
-	a_is_immutable_binding := a.msg.starts_with('`')
-		&& a.msg.contains('` is immutable, declare it with `mut`')
-	b_is_immutable_binding := b.msg.starts_with('`')
-		&& b.msg.contains('` is immutable, declare it with `mut`')
+	immutable_binding := messages.starts_with_and_contains('`', '` is immutable, declare it with `mut`')
 	nearby_positions := a.pos.id == b.pos.id && a.pos.offset - b.pos.offset < 64
 		&& b.pos.offset - a.pos.offset < 64
-	if nearby_positions && a_is_immutable_field && b_is_immutable_binding {
-		return -1
+	if order := diagnostic_pair_order(nearby_positions, messages.starts_with_and_contains('field `', ' is immutable'), immutable_binding) {
+		return order
 	}
-	if nearby_positions && b_is_immutable_field && a_is_immutable_binding {
-		return 1
+	pointer_string_cast := messages.starts_with_and_contains('cannot cast pointer type ', ' to string')
+	if order := diagnostic_pair_order(true, messages.starts_with('to convert a C string buffer pointer'), pointer_string_cast) {
+		return order
 	}
-	a_is_c_string_buffer_conversion := a.msg.starts_with('to convert a C string buffer pointer')
-	b_is_c_string_buffer_conversion := b.msg.starts_with('to convert a C string buffer pointer')
-	a_is_pointer_string_cast := a.msg.starts_with('cannot cast pointer type ')
-		&& a.msg.contains(' to string')
-	b_is_pointer_string_cast := b.msg.starts_with('cannot cast pointer type ')
-		&& b.msg.contains(' to string')
-	if a_is_c_string_buffer_conversion && b_is_pointer_string_cast {
-		return -1
+	if order := diagnostic_pair_order(true, messages.starts_with('Option and Result types have been split'), messages.starts_with('cannot use `none` as Result type')) {
+		return order
 	}
-	if b_is_c_string_buffer_conversion && a_is_pointer_string_cast {
-		return 1
-	}
-	a_is_option_result_split := a.msg.starts_with('Option and Result types have been split')
-	b_is_option_result_split := b.msg.starts_with('Option and Result types have been split')
-	a_is_none_result_mismatch := a.msg.starts_with('cannot use `none` as Result type')
-	b_is_none_result_mismatch := b.msg.starts_with('cannot use `none` as Result type')
-	if a_is_option_result_split && b_is_none_result_mismatch {
-		return -1
-	}
-	if b_is_option_result_split && a_is_none_result_mismatch {
-		return 1
-	}
-	a_is_option_array_push := a.msg == 'cannot push to Option array that was not unwrapped first'
-	b_is_option_array_push := b.msg == 'cannot push to Option array that was not unwrapped first'
+	option_array_push := messages.equals('cannot push to Option array that was not unwrapped first')
 	a_is_option_array_unwrap := a.msg.contains('cannot be used as `[]')
 		&& a.msg.ends_with('unwrap the option first')
 	b_is_option_array_unwrap := b.msg.contains('cannot be used as `[]')
 		&& b.msg.ends_with('unwrap the option first')
-	if (a_is_option_array_push || a_is_option_array_unwrap)
-		&& (b_is_option_array_push || b_is_option_array_unwrap) {
+	if (option_array_push.a || a_is_option_array_unwrap)
+		&& (option_array_push.b || b_is_option_array_unwrap) {
 		if a.pos.id != b.pos.id {
 			return a.pos.id - b.pos.id
 		}
 		if a.pos.offset != b.pos.offset {
 			return a.pos.offset - b.pos.offset
 		}
-		if a_is_option_array_push != b_is_option_array_push {
-			return if a_is_option_array_push { -1 } else { 1 }
+		if option_array_push.a != option_array_push.b {
+			return if option_array_push.a { -1 } else { 1 }
 		}
 	}
-	a_is_option_index_unwrap := a.msg.starts_with('type `?')
-		&& a.msg.contains(' is an Option, it must be unwrapped first; use `')
-	b_is_option_index_unwrap := b.msg.starts_with('type `?')
-		&& b.msg.contains(' is an Option, it must be unwrapped first; use `')
-	a_is_option_field_unwrap := a.msg.starts_with('field `')
-		&& a.msg.ends_with(' is an Option, so it should have either an `or {}` block, or `?` at the end')
-	b_is_option_field_unwrap := b.msg.starts_with('field `')
-		&& b.msg.ends_with(' is an Option, so it should have either an `or {}` block, or `?` at the end')
-	if a.node == b.node && a_is_option_index_unwrap && b_is_option_field_unwrap {
-		return -1
+	option_index_unwrap := messages.starts_with_and_contains('type `?', ' is an Option, it must be unwrapped first; use `')
+	option_field_unwrap := messages.has_affixes('field `', ' is an Option, so it should have either an `or {}` block, or `?` at the end')
+	if order := diagnostic_pair_order(same_node, option_index_unwrap, option_field_unwrap) {
+		return order
 	}
-	if a.node == b.node && b_is_option_index_unwrap && a_is_option_field_unwrap {
-		return 1
+	bare_generic_fntype_decl := messages.starts_with_and_contains('generic function `', ' in fn declaration must specify the generic type names')
+	if bare_generic_fntype_decl.a != bare_generic_fntype_decl.b {
+		return if bare_generic_fntype_decl.a { 1 } else { -1 }
 	}
-	a_is_bare_generic_fntype_decl := a.msg.starts_with('generic function `')
-		&& a.msg.contains(' in fn declaration must specify the generic type names')
-	b_is_bare_generic_fntype_decl := b.msg.starts_with('generic function `')
-		&& b.msg.contains(' in fn declaration must specify the generic type names')
-	if a_is_bare_generic_fntype_decl != b_is_bare_generic_fntype_decl {
-		return if a_is_bare_generic_fntype_decl { 1 } else { -1 }
+	undefined_ident := messages.starts_with('undefined ident:')
+	boolean_operand := DiagnosticMatch{
+		a: (a.msg.starts_with('left operand for `')
+			|| a.msg.starts_with('right operand for `')) && a.msg.ends_with(' is not a boolean')
+		b: (b.msg.starts_with('left operand for `')
+			|| b.msg.starts_with('right operand for `')) && b.msg.ends_with(' is not a boolean')
 	}
-	a_is_print_void := a.msg.contains('can not print void expressions')
-	b_is_print_void := b.msg.contains('can not print void expressions')
-	a_is_undefined_ident := a.msg.starts_with('undefined ident:')
-	b_is_undefined_ident := b.msg.starts_with('undefined ident:')
-	a_is_boolean_operand := (a.msg.starts_with('left operand for `')
-		|| a.msg.starts_with('right operand for `')) && a.msg.ends_with(' is not a boolean')
-	b_is_boolean_operand := (b.msg.starts_with('left operand for `')
-		|| b.msg.starts_with('right operand for `')) && b.msg.ends_with(' is not a boolean')
-	if a.file == b.file && a_is_undefined_ident && b_is_boolean_operand {
-		return -1
+	if order := diagnostic_pair_order(same_file, undefined_ident, boolean_operand) {
+		return order
 	}
-	if a.file == b.file && b_is_undefined_ident && a_is_boolean_operand {
-		return 1
+	if order := diagnostic_pair_order(true, messages.contains('can not print void expressions'), undefined_ident) {
+		return order
 	}
-	if a_is_print_void && b_is_undefined_ident {
-		return -1
+	if order := diagnostic_pair_order(same_node, messages.starts_with('test functions should '), messages.starts_with('missing return at end of function `')) {
+		return order
 	}
-	if b_is_print_void && a_is_undefined_ident {
-		return 1
-	}
-	a_is_test_signature := a.msg.starts_with('test functions should ')
-	b_is_test_signature := b.msg.starts_with('test functions should ')
-	a_is_missing_return := a.msg.starts_with('missing return at end of function `')
-	b_is_missing_return := b.msg.starts_with('missing return at end of function `')
-	if a.node == b.node && a_is_test_signature && b_is_missing_return {
-		return -1
-	}
-	if a.node == b.node && b_is_test_signature && a_is_missing_return {
-		return 1
-	}
-	a_is_unknown_asm_register := a.msg.starts_with('unknown register `')
-		|| a.msg.starts_with('unknown clobbered register `')
-	b_is_unknown_asm_register := b.msg.starts_with('unknown register `')
-		|| b.msg.starts_with('unknown clobbered register `')
-	if a.node == b.node && a_is_unknown_asm_register && b_is_unknown_asm_register
+	unknown_asm_register := messages.starts_with_either('unknown register `', 'unknown clobbered register `')
+	if same_node && unknown_asm_register.a && unknown_asm_register.b
 		&& a.pos.offset != b.pos.offset {
 		return a.pos.offset - b.pos.offset
 	}
-	if a.node == b.node {
+	if same_node {
 		if a_case := duplicate_match_case_int(a.msg) {
 			if b_case := duplicate_match_case_int(b.msg) {
 				if a_case != b_case {
@@ -3867,15 +3476,8 @@ fn compare_type_errors_inner(a &TypeError, b &TypeError) int {
 				}
 			}
 		}
-		a_is_nonconstant_array_bound := a.msg.starts_with('non-constant array bound `')
-		b_is_nonconstant_array_bound := b.msg.starts_with('non-constant array bound `')
-		a_is_invalid_fixed_size := a.msg.starts_with('fixed size cannot be zero or negative')
-		b_is_invalid_fixed_size := b.msg.starts_with('fixed size cannot be zero or negative')
-		if a_is_nonconstant_array_bound && b_is_invalid_fixed_size {
-			return -1
-		}
-		if b_is_nonconstant_array_bound && a_is_invalid_fixed_size {
-			return 1
+		if order := diagnostic_pair_order(true, messages.starts_with('non-constant array bound `'), messages.starts_with('fixed size cannot be zero or negative')) {
+			return order
 		}
 	}
 	if a.node != b.node {
@@ -4161,7 +3763,9 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
 // `if x := a` guard whose `a` is declared neither as an option nor as a result,
 // as when `h(User{})` guards its `a T` (see is_concrete_if_guard_error). Assignments,
 // array literals and match values are retained when their operands are reliable
-// before lowering (see concrete_value_error_is_reliable). Every
+// before lowering (see concrete_value_error_is_reliable). Ordering errors also
+// retain explicit aggregate comparisons and implicit sort comparators. Keep thread-safety
+// errors too, since a generic forwarder can leave the type open until this check. Every
 // other error of the clone is dropped, as are notices except for calls that
 // require an unsafe block: checked before the clone is
 // lowered, only these are reliable outside checker fixtures, where many valid
@@ -4179,8 +3783,10 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 	tc.checking_concrete_members = false
 	mut kept := []TypeError{}
 	for err in tc.errors[errors_start..] {
-		if (is_concrete_member_error(err.msg) && !tc.member_of_an_alias_argument(err.msg, args))
+		if err.kind == .thread_safety
+			|| (is_concrete_member_error(err.msg) && !tc.member_of_an_alias_argument(err.msg, args))
 			|| (is_concrete_operator_error(err.msg) && tc.operator_operands_are_plain(err.node))
+			|| tc.is_concrete_ordering_error(err, fn_idx)
 			|| (is_concrete_return_error(err) && tc.operand_is_plain(err.node)
 				&& !tc.value_is_type_tested(err.node, fn_idx)
 				&& tc.locals_have_plain_initializers(err.node, fn_idx, 0))
@@ -4251,6 +3857,10 @@ fn concrete_member_error_parts(msg string) ?(string, string) {
 	if quoted.len < 4 {
 		return none
 	}
+	if msg.starts_with('field `')
+		&& msg.contains(' does not exist or have the same type in these sumtype `') {
+		return quoted[3], quoted[1]
+	}
 	return quoted[1], quoted[3]
 }
 
@@ -4264,17 +3874,17 @@ fn is_concrete_member_error(msg string) bool {
 	return msg.contains(' has no property `') || msg.contains(' has no field named `')
 		|| msg.contains(' has no field or method `')
 		|| msg.starts_with('unknown method or field: `')
+		|| (msg.starts_with('field `')
+			&& msg.contains(' does not exist or have the same type in these sumtype `'))
 }
 
 // is_concrete_operator_error reports whether `msg` says that a concrete type
 // lacks an operator, as `int + string` does. A `voidptr` in it is a type the
 // clone did not resolve.
 fn is_concrete_operator_error(msg string) bool {
-	if msg.contains('`voidptr`') {
-		return false
-	}
-	return msg.starts_with('operator `') || msg.starts_with('undefined operation `')
-		|| msg.starts_with('infix expr: cannot use `')
+	return !msg.contains('`voidptr`')
+		&& (msg.starts_with('operator `') || msg.starts_with('undefined operation `')
+			|| msg.starts_with('infix expr: cannot use `'))
 }
 
 // is_concrete_return_error reports whether `err` says that a returned value has
@@ -4288,6 +3898,34 @@ fn is_concrete_operator_error(msg string) bool {
 fn is_concrete_return_error(err TypeError) bool {
 	return err.kind == .return_mismatch && err.msg.starts_with('cannot use `')
 		&& err.msg.ends_with('` in return argument') && !err.msg.contains('`voidptr`')
+}
+
+// is_concrete_ordering_error retains implicit sort comparators and comparisons
+// on concrete aggregates, which have no builtin ordering. Type-tested operands
+// remain with their narrowed branch instead of the clone's declared type.
+fn (tc &TypeChecker) is_concrete_ordering_error(err TypeError, fn_idx int) bool {
+	if err.kind == .call_arg_mismatch
+		&& err.msg.starts_with('custom sorting condition must be supplied for type `') {
+		return true
+	}
+	if err.msg != 'only `==` and `!=` are defined on arrays'
+		&& err.msg != 'only `==` and `!=` are defined on maps'
+		&& !err.msg.starts_with('cannot use operator `<` with `')
+		&& !err.msg.starts_with('cannot use operator `>` with `')
+		&& !err.msg.starts_with('cannot use operator `<=` with `')
+		&& !err.msg.starts_with('cannot use operator `>=` with `') {
+		return false
+	}
+	if !tc.operator_operands_are_plain(err.node) {
+		return false
+	}
+	node := tc.a.node(err.node)
+	for i in 0 .. node.children_count {
+		if tc.ordering_operand_is_narrowed(tc.a.child(node, i), fn_idx) {
+			return false
+		}
+	}
+	return true
 }
 
 // is_concrete_call_arg_error reports whether `err` says that an argument of a
@@ -4368,22 +4006,14 @@ fn (tc &TypeChecker) clone_call_callee_has_checked_arity(call_id flat.NodeId, fn
 		return false
 	}
 	call := tc.a.nodes[int(call_id)]
-	if call.children_count == 0 {
-		return false
-	}
-	mut callee_id := tc.a.child(&call, 0)
+	mut callee_id := tc.first_child_id(&call) or { return false }
 	mut callee := tc.a.node(callee_id)
 	if callee.kind == .index && callee.children_count > 0 {
 		callee_id = tc.a.child(callee, 0)
 		callee = tc.a.node(callee_id)
 	}
-	if callee.kind == .selector {
-		return true
-	}
-	if callee.kind != .ident || callee.value.len == 0 {
-		return false
-	}
-	return !tc.clone_local_holds_capturing_closure(flat.NodeId(fn_idx), callee.value)
+	return callee.kind == .selector
+		|| (callee.kind == .ident && callee.value.len != 0 && !tc.clone_local_holds_capturing_closure(flat.NodeId(fn_idx), callee.value))
 }
 
 // clone_local_holds_capturing_closure reports whether the clone `fn_idx`
@@ -4419,8 +4049,7 @@ fn (tc &TypeChecker) clone_local_holds_capturing_closure(fn_idx flat.NodeId, nam
 				}
 			}
 		}
-		for i in 0 .. node.children_count {
-			child := tc.a.child(node, i)
+		for child in tc.a.children_of(node) {
 			if tc.valid_node_id(child) {
 				stack << child
 			}
@@ -4437,11 +4066,10 @@ fn (tc &TypeChecker) clone_local_holds_capturing_closure(fn_idx flat.NodeId, nam
 		if current_name in direct {
 			return true
 		}
-		if sources := alias_sources[current_name] {
-			for source in sources {
-				if source !in visited {
-					work << source
-				}
+		sources := alias_sources[current_name] or { continue }
+		for source in sources {
+			if source !in visited {
+				work << source
 			}
 		}
 	}
@@ -4547,8 +4175,7 @@ fn (tc &TypeChecker) locals_have_plain_initializers(id flat.NodeId, fn_idx int, 
 				}
 			}
 		}
-		for i in 0 .. node.children_count {
-			child := tc.a.child(node, i)
+		for child in tc.a.children_of(node) {
 			if tc.valid_node_id(child) {
 				stack << child
 			}
@@ -4599,8 +4226,7 @@ fn (tc &TypeChecker) node_is_in_comptime_for(id flat.NodeId, fn_idx int) bool {
 			return inside
 		}
 		node := tc.a.node(current)
-		for i in 0 .. node.children_count {
-			child := tc.a.child(node, i)
+		for child in tc.a.children_of(node) {
 			if tc.valid_node_id(child) {
 				stack << child
 				in_for << (inside || node.kind == .comptime_for)
@@ -4628,8 +4254,7 @@ fn (tc &TypeChecker) value_is_type_tested(id flat.NodeId, fn_idx int) bool {
 				return true
 			}
 		}
-		for i in 0 .. node.children_count {
-			child := tc.a.child(node, i)
+		for child in tc.a.children_of(node) {
 			if tc.valid_node_id(child) {
 				stack << child
 			}
@@ -4647,12 +4272,7 @@ fn (tc &TypeChecker) operator_operands_are_plain(id flat.NodeId) bool {
 	if node.kind !in [.infix, .prefix] || node.children_count == 0 {
 		return false
 	}
-	for i in 0 .. node.children_count {
-		if !tc.operand_is_plain(tc.a.child(node, i)) {
-			return false
-		}
-	}
-	return true
+	return tc.a.children_of(node).all(tc.operand_is_plain(it))
 }
 
 // is_concrete_if_guard_error reports whether `msg` says that an `if x := a`
@@ -4756,15 +4376,8 @@ fn (tc &TypeChecker) is_container_type_error(msg string) bool {
 	return tc.container_elems_incompatible(actual, expected)
 }
 
-// container_elems_incompatible reports whether the array or map `actual` is used
-// as the one `expected` although its elements, keys or values cannot be used as
-// those of `expected` at all: `[]string` as `[]u64`, `[]Foo` as `[]Bar`,
-// `map[string]string` as `map[string]int`. An option or a result holds the
-// container as it is, and a referenced container is shared. Whether a type
-// implements an interface or is a variant of a sum type is left out: the clone
-// spells an alias among the types of its instance by its base type, which lacks
-// the methods of the alias (see member_of_an_alias_argument).
-fn (tc &TypeChecker) container_elems_incompatible(actual Type, expected Type) bool {
+// Strip wrappers required by the destination. A plain value can be wrapped implicitly.
+fn container_payload_types(actual &Type, expected &Type) (&Type, &Type) {
 	mut clean_actual := unalias_type(actual)
 	mut clean_expected := unalias_type(expected)
 	for {
@@ -4784,6 +4397,19 @@ fn (tc &TypeChecker) container_elems_incompatible(actual Type, expected Type) bo
 		}
 		break
 	}
+	return clean_actual, clean_expected
+}
+
+// container_elems_incompatible reports whether the array or map `actual` is used
+// as the one `expected` although its elements, keys or values cannot be used as
+// those of `expected` at all: `[]string` as `[]u64`, `[]Foo` as `[]Bar`,
+// `map[string]string` as `map[string]int`. An option or a result holds the
+// container as it is, and a referenced container is shared. Whether a type
+// implements an interface or is a variant of a sum type is left out: the clone
+// spells an alias among the types of its instance by its base type, which lacks
+// the methods of the alias (see member_of_an_alias_argument).
+fn (tc &TypeChecker) container_elems_incompatible(actual Type, expected Type) bool {
+	mut clean_actual, mut clean_expected := container_payload_types(actual, expected)
 	if clean_actual is Pointer && clean_expected is Pointer {
 		clean_actual = unalias_type(clean_actual.base_type)
 		clean_expected = unalias_type(clean_expected.base_type)
@@ -4803,15 +4429,12 @@ fn (tc &TypeChecker) container_elems_incompatible(actual Type, expected Type) bo
 fn container_elems_name_an_abstract_type(typ Type) bool {
 	clean := unalias_type(typ)
 	return match clean {
-		Array { container_elems_name_an_abstract_type(clean.elem_type) }
-		ArrayFixed { container_elems_name_an_abstract_type(clean.elem_type) }
+		Array, ArrayFixed { container_elems_name_an_abstract_type(clean.elem_type) }
 		Map {
 			container_elems_name_an_abstract_type(clean.key_type)
 				|| container_elems_name_an_abstract_type(clean.value_type)
 		}
-		OptionType { container_elems_name_an_abstract_type(clean.base_type) }
-		ResultType { container_elems_name_an_abstract_type(clean.base_type) }
-		Pointer { container_elems_name_an_abstract_type(clean.base_type) }
+		OptionType, ResultType, Pointer { container_elems_name_an_abstract_type(clean.base_type) }
 		Interface, SumType { true }
 		else { false }
 	}
@@ -4873,25 +4496,7 @@ fn container_layout_error_parts(msg string) ?(string, string, ContainerLayoutUse
 // (dynamic_array_elem_types_compatible): an error about that says that a value
 // does not implement it, not how it is stored.
 fn (tc &TypeChecker) container_value_layouts_differ(actual Type, expected Type) bool {
-	mut clean_actual := unalias_type(actual)
-	mut clean_expected := unalias_type(expected)
-	for {
-		if clean_expected is OptionType {
-			if clean_actual is OptionType {
-				clean_actual = unalias_type(clean_actual.base_type)
-			}
-			clean_expected = unalias_type(clean_expected.base_type)
-			continue
-		}
-		if clean_expected is ResultType {
-			if clean_actual is ResultType {
-				clean_actual = unalias_type(clean_actual.base_type)
-			}
-			clean_expected = unalias_type(clean_expected.base_type)
-			continue
-		}
-		break
-	}
+	clean_actual, clean_expected := container_payload_types(actual, expected)
 	if clean_actual is Pointer && clean_expected is Pointer {
 		// A referenced array, map or option (a `mut` argument) is shared, never converted.
 		if unalias_type(clean_actual.base_type) is OptionType
@@ -5034,13 +4639,11 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 	mut duplicate_parameter_ids := map[int]bool{}
 	if !fast_valid_build {
 		mut parameter_names := map[string]bool{}
-		for pi in 0 .. node.children_count {
-			param_id := tc.a.child(&node, pi)
-			param := tc.a.node(param_id)
-			if param.kind == .param {
+		for param_id in tc.a.children_of(&node) {
+			if param := tc.node_of_kind(param_id, .param) {
 				if param.value.len > 0 && param.value != '_' {
 					if parameter_names[param.value] {
-						tc.record_error_at(.duplicate_decl, 'redefinition of parameter `${param.value}`', param_id, tc.node_value_diagnostic_pos(param_id))
+						tc.record_value_error(.duplicate_decl, 'redefinition of parameter `${param.value}`', param_id)
 						duplicate_parameter_ids[int(param_id)] = true
 					} else {
 						parameter_names[param.value] = true
@@ -5078,13 +4681,11 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 	if !fast_valid_build && !node.value.contains('.') && tc.has_explicit_import(node.value) {
 		tc.record_error_at(.duplicate_decl, 'duplicate of an import symbol `${node.value}`', flat.NodeId(fn_idx), tc.fn_declaration_diagnostic_pos(node))
 	}
-	for pi in 0 .. node.children_count {
-		param_id := tc.a.child(&node, pi)
+	for param_id in tc.a.children_of(&node) {
 		if duplicate_parameter_ids[int(param_id)] {
 			continue
 		}
-		p := tc.a.node(param_id)
-		tc.insert_fn_param_binding(param_id, p)
+		tc.insert_fn_param_binding(param_id, tc.a.node(param_id))
 	}
 	tc.insert_implicit_veb_ctx(node)
 	if !fast_valid_build {
@@ -5153,11 +4754,13 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 		return_type_is_open_generic := generic_params.len > 0
 			&& tc.fn_context.return_type is Unknown && type_id_names_any(node.typ, generic_params)
 		// A naked function supplies its ABI return in assembly.
-		if has_body && !tc.declaration_has_attribute(flat.NodeId(fn_idx), '_naked')
+		if has_body
 			&& (tc.fn_context.return_type !is Unknown || return_type_is_open_generic)
 			&& !type_allows_implicit_return(tc.fn_context.return_type)
 			&& !tc.fn_body_definitely_returns(node) && !is_disabled_stub
 			&& !has_deferred_generic_return
+			&& !tc.declaration_has_attribute(flat.NodeId(fn_idx), '_naked')
+			&& !tc.declaration_has_attribute(flat.NodeId(fn_idx), 'naked')
 			&& !tc.fn_body_terminates_with_resolved_noreturn(node, flat.NodeId(fn_idx))
 			&& tc.should_diagnose(flat.NodeId(fn_idx)) {
 			message := 'missing return at end of function `${node.value.all_after_last('.')}`'
@@ -5291,13 +4894,7 @@ fn (mut tc TypeChecker) check_fn_receiver_and_operator_return(node flat.Node, id
 			'&', '|', '^'] {
 		return
 	}
-	mut param_ids := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
-		if tc.a.node(child_id).kind == .param {
-			param_ids << child_id
-		}
-	}
+	param_ids := tc.a.children_of(&node).filter(tc.a.node(it).kind == .param)
 	if param_ids.len != 2 {
 		tc.record_error_at(.call_arg_mismatch, 'operator methods should have exactly 1 argument', id, tc.fn_declaration_diagnostic_pos(node))
 	}
@@ -5339,8 +4936,7 @@ fn (mut tc TypeChecker) check_fn_receiver_and_operator_return(node flat.Node, id
 		tc.record_error_at(.return_mismatch, 'operator `${operator}` must return `bool`', id, tc.fn_return_type_diagnostic_pos(node))
 	}
 	if node.children_count > 0 && operator in ['+', '-', '*', '/', '%', '<<', '>>', '&', '|', '^'] {
-		receiver := tc.a.child_node(&node, 0)
-		receiver_type := tc.parse_type(receiver.typ)
+		receiver_type := tc.parse_type(tc.a.child_node(&node, 0).typ)
 		if receiver_type is Alias && (infix_power_type_is_numeric(receiver_type.base_type)
 			|| unalias_type(receiver_type.base_type) is String)
 			&& parsed_return_type.source_type_id() != receiver_type.source_type_id()
@@ -5357,10 +4953,7 @@ fn (mut tc TypeChecker) check_fn_receiver_and_operator_return(node flat.Node, id
 // equality for an interface). An alias of an enum can still overload
 // operators, as in V 0.5.2. Sum types are not rejected: their `==` is lowered.
 fn (tc &TypeChecker) operator_method_receiver_can_overload(node flat.Node) bool {
-	if node.children_count == 0 {
-		return true
-	}
-	receiver := tc.a.child_node(&node, 0)
+	receiver := tc.first_child_node(&node) or { return true }
 	if receiver.kind != .param || receiver.op != .dot {
 		return true
 	}
@@ -5371,34 +4964,16 @@ fn (tc &TypeChecker) operator_method_receiver_can_overload(node flat.Node) bool 
 fn (tc &TypeChecker) receiver_collection_payload_is_local(typ Type) bool {
 	clean := unwrap_pointer(typ)
 	return match clean {
-		Alias {
+		Alias, Struct, Interface, Enum, SumType {
 			tc.source_module_declares_type(clean.source_type_id())
 		}
-		Struct {
-			tc.source_module_declares_type(clean.source_type_id())
-		}
-		Interface {
-			tc.source_module_declares_type(clean.source_type_id())
-		}
-		Enum {
-			tc.source_module_declares_type(clean.source_type_id())
-		}
-		SumType {
-			tc.source_module_declares_type(clean.source_type_id())
-		}
-		Array {
-			tc.receiver_collection_payload_is_local(clean.elem_type)
-		}
-		ArrayFixed {
+		Array, ArrayFixed {
 			tc.receiver_collection_payload_is_local(clean.elem_type)
 		}
 		Map {
 			tc.receiver_collection_payload_is_local(clean.value_type)
 		}
-		OptionType {
-			tc.receiver_collection_payload_is_local(clean.base_type)
-		}
-		ResultType {
+		OptionType, ResultType {
 			tc.receiver_collection_payload_is_local(clean.base_type)
 		}
 		else {
@@ -5411,10 +4986,8 @@ fn (tc &TypeChecker) source_module_declares_type(type_name_id u32) bool {
 	qualified_base := flat.source_type_syntax(type_name_id).generic_base()
 	base_syntax := flat.source_type_syntax(qualified_base)
 	current_module := if tc.cur_module in ['', 'main'] { 'main' } else { tc.cur_module }
-	if flat.source_type_shape(qualified_base).has(.dotted) {
-		if !source_type_id_is_name(base_syntax.qualifier(), current_module) {
-			return false
-		}
+	if flat.source_type_shape(qualified_base).has(.dotted) && !source_type_id_is_name(base_syntax.qualifier(), current_module) {
+		return false
 	}
 	base_name := flat.source_type_name(base_syntax.unqualified())
 	// Ownership is indexed by module, independently of the method's source file.
@@ -5439,40 +5012,15 @@ fn (tc &TypeChecker) operator_receiver_without_mut_pos(node flat.Node) token.Pos
 	return pos
 }
 
-// comptime_skipped_body_uses reports whether `name` is spelled inside a `$if`
-// branch or a `$match` arm of `node` that this build does not take. Such a body
-// is skipped at the token level and never parsed, so no node of it reaches the
-// walks above, and reporting the name as unused would be wrong for the build
-// that does take the branch. The parser records what it skipped over, which is
-// what keeps strings, comments and interpolations out of the answer: by then
-// the scanner has already decided what is a name.
-fn (tc &TypeChecker) comptime_skipped_body_uses(node flat.Node, name string) bool {
-	if name == '' || tc.a.comptime_skipped_names.len == 0 {
+// Skipped $if branches and $match arms have no AST nodes. Use the parser's
+// separate indexes for all mentions, reads excluding write-only assignments,
+// and goto targets so each unused-name check can query the right one.
+fn (tc &TypeChecker) skipped_body_contains(node flat.Node, name string, index map[string]bool) bool {
+	if name == '' || index.len == 0 {
 		return false
 	}
 	file := tc.a.source_files[node.pos.id] or { return false }
-	return '${file.name}:${node.pos.offset}|${name}' in tc.a.comptime_skipped_names
-}
-
-// comptime_skipped_body_reads reports whether `name` is read inside a skipped
-// compile-time branch. Unlike comptime_skipped_body_uses, write-only plain
-// assignment targets do not count.
-fn (tc &TypeChecker) comptime_skipped_body_reads(node flat.Node, name string) bool {
-	if name == '' || tc.a.comptime_skipped_read_names.len == 0 {
-		return false
-	}
-	file := tc.a.source_files[node.pos.id] or { return false }
-	return '${file.name}:${node.pos.offset}|${name}' in tc.a.comptime_skipped_read_names
-}
-
-// comptime_skipped_body_uses_goto_label reports whether a skipped compile-time
-// branch jumps to `name`.
-fn (tc &TypeChecker) comptime_skipped_body_uses_goto_label(node flat.Node, name string) bool {
-	if name == '' || tc.a.comptime_skipped_goto_labels.len == 0 {
-		return false
-	}
-	file := tc.a.source_files[node.pos.id] or { return false }
-	return '${file.name}:${node.pos.offset}|${name}' in tc.a.comptime_skipped_goto_labels
+	return '${file.name}:${node.pos.offset}|${name}' in index
 }
 
 fn (mut tc TypeChecker) record_unused_fn_vars(node flat.Node) {
@@ -5491,8 +5039,7 @@ fn (mut tc TypeChecker) record_unused_fn_vars(node flat.Node) {
 	mut candidate_names := map[string]bool{}
 	mut stack := []flat.NodeId{}
 	mut mut_option_params := map[string]bool{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		child := tc.a.node(child_id)
 		if child.kind != .param {
 			stack << child_id
@@ -5551,9 +5098,7 @@ fn (mut tc TypeChecker) record_unused_fn_vars(node flat.Node) {
 				candidate_names[lhs.value] = true
 			}
 		}
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
+		stack << tc.a.children_of(current)
 	}
 	if candidates.len == 0 {
 		return
@@ -5586,11 +5131,11 @@ fn (mut tc TypeChecker) record_unused_fn_vars(node flat.Node) {
 		if tc.expr_calls_fn_with_duplicate_parameters(candidate.rhs_id) {
 			continue
 		}
-		if tc.expr_subtree_has_error_except(candidate.rhs_id, .if_branch_mismatch)
+		if tc.expr_has_blocking_unused_error(candidate.rhs_id)
 			&& !tc.expr_subtree_allows_unused_warning(candidate.rhs_id) {
 			continue
 		}
-		if tc.comptime_skipped_body_reads(node, candidate.name) {
+		if tc.skipped_body_contains(node, candidate.name, tc.a.comptime_skipped_read_names) {
 			continue
 		}
 		tc.record_warning_at(.unknown_ident, 'unused variable: `${candidate.name}`', candidate.lhs_id, tc.node_value_diagnostic_pos(candidate.lhs_id))
@@ -5630,8 +5175,7 @@ fn (tc &TypeChecker) guard_binds_mut_param_payload(cond_id flat.NodeId, params m
 fn (tc &TypeChecker) expr_calls_fn_with_duplicate_parameters(id flat.NodeId) bool {
 	node := tc.checked_node(id) or { return false }
 	if node.kind == .call && node.children_count > 0 {
-		callee := tc.a.child_node(node, 0)
-		if callee.kind == .ident {
+		if callee := tc.child_of_kind(node, 0, .ident) {
 			name := (tc.resolved_call_name(id) or { callee.value }).all_after_last('.')
 			if decl_index := tc.fn_decl_short_name_ids[name] {
 				decl := tc.a.node(flat.NodeId(decl_index))
@@ -5652,23 +5196,21 @@ fn (tc &TypeChecker) expr_calls_fn_with_duplicate_parameters(id flat.NodeId) boo
 	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 		return false
 	}
-	for i in 0 .. node.children_count {
-		if tc.expr_calls_fn_with_duplicate_parameters(tc.a.child(node, i)) {
-			return true
+	return tc.a.children_of(node).any(tc.expr_calls_fn_with_duplicate_parameters(it))
+}
+
+fn (tc &TypeChecker) push_fn_body_children(node &flat.Node, mut stack []flat.NodeId) {
+	for child_id in tc.a.children_of(node) {
+		if tc.a.node(child_id).kind != .param {
+			stack << child_id
 		}
 	}
-	return false
 }
 
 fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
 	mut declarations := map[string]flat.NodeId{}
 	mut stack := []flat.NodeId{}
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(&fn_node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&fn_node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		node := tc.a.node(id)
@@ -5684,27 +5226,18 @@ fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
 				}
 			}
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 	stack.clear()
-	for i in 0 .. fn_node.children_count {
-		child_id := tc.a.child(&fn_node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&fn_node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		node := tc.a.node(id)
 		if node.kind == .lambda_expr && node.children_count > 0 {
 			mut params := map[string]bool{}
 			for i in 0 .. node.children_count - 1 {
-				param := tc.a.child_node(node, i)
-				if param.kind == .ident {
-					params[param.value] = true
-				}
+				param := tc.child_of_kind(node, i, .ident) or { continue }
+				params[param.value] = true
 			}
 			body_id := tc.a.child(node, node.children_count - 1)
 			if capture_id := tc.lambda_capture_ident(body_id, params, declarations) {
@@ -5722,14 +5255,12 @@ fn (mut tc TypeChecker) record_lambda_capture_errors(fn_node flat.Node) {
 				}
 			}
 		}
-		for i in 0 .. node.children_count {
-			stack << tc.a.child(node, i)
-		}
+		stack << tc.a.children_of(node)
 	}
 }
 
 fn (tc &TypeChecker) lambda_capture_ident(id flat.NodeId, params map[string]bool, declarations map[string]flat.NodeId) ?flat.NodeId {
-	node := tc.checked_node(id) or { return none }
+	node := tc.checked_node(id)?
 	if node.kind == .ident && !params[node.value] {
 		if declaration_id := declarations[node.value] {
 			if tc.a.node(declaration_id).pos.offset < node.pos.offset {
@@ -5740,10 +5271,8 @@ fn (tc &TypeChecker) lambda_capture_ident(id flat.NodeId, params map[string]bool
 	if node.kind == .lambda_expr {
 		return none
 	}
-	for i in 0 .. node.children_count {
-		if capture := tc.lambda_capture_ident(tc.a.child(node, i), params, declarations) {
-			return capture
-		}
+	for child_id in tc.a.children_of(node) {
+		return tc.lambda_capture_ident(child_id, params, declarations) or { continue }
 	}
 	return none
 }
@@ -5784,22 +5313,11 @@ fn (tc &TypeChecker) expr_contains_nil_deref(id flat.NodeId) bool {
 		&& tc.a.child_node(node, 0).kind == .nil_literal {
 		return true
 	}
-	for i in 0 .. node.children_count {
-		if tc.expr_contains_nil_deref(tc.a.child(node, i)) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(node).any(tc.expr_contains_nil_deref(it))
 }
 
 fn (tc &TypeChecker) top_level_file_reads_ident(node flat.Node, name string, decl_id flat.NodeId) bool {
-	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
-		if is_top_level_statement_kind(tc.a.node(child_id).kind) {
-			stack << child_id
-		}
-	}
+	mut stack := tc.a.children_of(&node).filter(is_top_level_statement_kind(tc.a.node(it).kind))
 	for stack.len > 0 {
 		id := stack.pop()
 		current := tc.a.node(id)
@@ -5810,14 +5328,8 @@ fn (tc &TypeChecker) top_level_file_reads_ident(node flat.Node, name string, dec
 			return true
 		}
 		for i in 0 .. current.children_count {
-			if i % 2 == 0 && current.kind == .decl_assign {
+			if (i % 2 == 0 && current.kind == .decl_assign) || (i == 0 && current.kind == .assign && tc.a.child_node(current, i).kind == .ident) {
 				continue
-			}
-			if i == 0 && current.kind == .assign {
-				lhs := tc.a.child_node(current, i)
-				if lhs.kind == .ident {
-					continue
-				}
 			}
 			stack << tc.a.child(current, i)
 		}
@@ -5825,39 +5337,45 @@ fn (tc &TypeChecker) top_level_file_reads_ident(node flat.Node, name string, dec
 	return false
 }
 
+fn (e &TypeError) applies_to_expr(id flat.NodeId, root &flat.Node) bool {
+	return e.node == id || (e.pos.id == root.pos.id && e.pos.offset >= root.pos.offset
+		&& e.pos.end <= root.pos.end)
+}
+
+fn (e &TypeError) blocks_unused_check() bool {
+	return e.kind != .if_branch_mismatch && e.msg != 'cannot type cast an Option'
+		&& !e.msg.starts_with('expression requires a non empty `or {}` block')
+}
+
 fn (tc &TypeChecker) expr_subtree_has_error(id flat.NodeId) bool {
 	root := tc.checked_node(id) or { return false }
-	for diagnostic in tc.errors {
-		if diagnostic.node == id {
-			return true
-		}
-		if diagnostic.pos.id == root.pos.id && diagnostic.pos.offset >= root.pos.offset
-			&& diagnostic.pos.end <= root.pos.end {
-			return true
-		}
-	}
-	return tc.expr_subtree_has_node_error(id)
+	return tc.errors.any(it.applies_to_expr(id, root)) || tc.expr_subtree_has_node_error(id)
+}
+
+fn (tc &TypeChecker) expr_has_blocking_unused_error(id flat.NodeId) bool {
+	root := tc.checked_node(id) or { return false }
+	return tc.errors.any(it.applies_to_expr(id, root) && it.blocks_unused_check()) || tc.has_descendant_error(id, true)
 }
 
 // expr_subtree_has_node_error reports errors attached to an expression's node IDs.
 // Source positions alone cannot distinguish separate generic instantiations.
 pub fn (tc &TypeChecker) expr_subtree_has_node_error(id flat.NodeId) bool {
-	if tc.errors.len == 0 || !tc.valid_node_id(id) {
+	return tc.valid_node_id(id) && tc.has_descendant_error(id, false)
+}
+
+fn (tc &TypeChecker) has_descendant_error(id flat.NodeId, blocking_only bool) bool {
+	if tc.errors.len == 0 {
 		return false
 	}
-	mut stack := []flat.NodeId{}
-	stack << id
+	mut stack := [id]
 	for stack.len > 0 {
 		current_id := stack.pop()
 		for diagnostic in tc.errors {
-			if diagnostic.node == current_id {
+			if diagnostic.node == current_id && (!blocking_only || diagnostic.blocks_unused_check()) {
 				return true
 			}
 		}
-		current := tc.a.node(current_id)
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
+		stack << tc.a.children_of(tc.a.node(current_id))
 	}
 	return false
 }
@@ -5866,77 +5384,20 @@ fn (tc &TypeChecker) expr_subtree_has_undefined_ident_error(id flat.NodeId) bool
 	if !tc.valid_node_id(id) {
 		return false
 	}
-	for diagnostic in tc.errors {
-		if diagnostic.kind != .unknown_ident
-			|| (!diagnostic.msg.starts_with('undefined variable:')
-				&& !diagnostic.msg.starts_with('undefined ident:')
-				&& !(diagnostic.msg.starts_with('module `')
-					&& diagnostic.msg.ends_with('is not a value'))) {
-			continue
-		}
-		if diagnostic.node == id {
-			return true
-		}
-	}
-	return false
+	return tc.errors.any(it.node == id && it.kind == .unknown_ident
+		&& (it.msg.starts_with('undefined variable:') || it.msg.starts_with('undefined ident:')
+			|| (it.msg.starts_with('module `') && it.msg.ends_with('is not a value'))))
 }
 
 fn (tc &TypeChecker) expr_subtree_has_undefined_variable_error(id flat.NodeId) bool {
 	root := tc.checked_node(id) or { return false }
-	for diagnostic in tc.errors {
-		if diagnostic.kind != .unknown_ident || !diagnostic.msg.starts_with('undefined variable:') {
-			continue
-		}
-		if diagnostic.node == id {
-			return true
-		}
-		if diagnostic.pos.id == root.pos.id && diagnostic.pos.offset >= root.pos.offset
-			&& diagnostic.pos.end <= root.pos.end {
-			return true
-		}
-	}
-	return false
+	return tc.errors.any(it.kind == .unknown_ident && it.applies_to_expr(id, root)
+		&& it.msg.starts_with('undefined variable:'))
 }
 
 fn (tc &TypeChecker) expr_subtree_has_no_value_error(id flat.NodeId) bool {
 	root := tc.checked_node(id) or { return false }
-	return tc.errors.any(it.msg.contains('does not return a value') && (it.node == id
-		|| (it.pos.id == root.pos.id && it.pos.offset >= root.pos.offset
-			&& it.pos.end <= root.pos.end)))
-}
-
-fn (tc &TypeChecker) expr_subtree_has_error_except(id flat.NodeId, ignored TypeErrorKind) bool {
-	root := tc.checked_node(id) or { return false }
-	for diagnostic in tc.errors {
-		if diagnostic.kind == ignored || diagnostic.msg == 'cannot type cast an Option'
-			|| diagnostic.msg.starts_with('expression requires a non empty `or {}` block') {
-			continue
-		}
-		if diagnostic.node == id {
-			return true
-		}
-		if diagnostic.pos.id == root.pos.id && diagnostic.pos.offset >= root.pos.offset
-			&& diagnostic.pos.end <= root.pos.end {
-			return true
-		}
-	}
-	mut stack := []flat.NodeId{}
-	stack << id
-	for stack.len > 0 {
-		current_id := stack.pop()
-		for diagnostic in tc.errors {
-			if diagnostic.kind != ignored && diagnostic.msg != 'cannot type cast an Option'
-				&& !diagnostic.msg.starts_with('expression requires a non empty `or {}` block')
-				&& diagnostic.node == current_id {
-				return true
-			}
-		}
-		current := tc.a.node(current_id)
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
-	}
-	return false
+	return tc.errors.any(it.applies_to_expr(id, root) && it.msg.contains('does not return a value'))
 }
 
 fn (tc &TypeChecker) expr_subtree_has_map_void_return_error(id flat.NodeId) bool {
@@ -5970,12 +5431,7 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 	mut shadow_depth := map[string]int{}
 	mut shadow_names := []string{}
 	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		if id == leave_lambda {
@@ -6031,11 +5487,10 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 					continue
 				}
 				if current.kind == .array_init {
-					if bound_id := fixed_array_bound_id(current.typ) {
-						if source_type_id_is_name(bound_id, name)
-							|| source_words_contain_name(flat.source_type_syntax(bound_id).symbols(), name) {
-							used_names[name] = true
-						}
+					bound_id := fixed_array_bound_id(current.typ) or { continue }
+					if source_type_id_is_name(bound_id, name)
+						|| source_words_contain_name(flat.source_type_syntax(bound_id).symbols(), name) {
+						used_names[name] = true
 					}
 				}
 			}
@@ -6049,21 +5504,12 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 			write_only_lhs_ids = tc.multi_assign_lhs_ids(current)
 		}
 		for i in 0 .. current.children_count {
-			if current.kind == .for_in_stmt && i < 2 {
+			if (current.kind == .for_in_stmt && i < 2) || (i % 2 == 0 && current.kind == .decl_assign && tc.a.child_node(current, i).kind == .ident) {
 				continue
 			}
-			if i % 2 == 0 && current.kind == .decl_assign {
-				lhs := tc.a.child_node(current, i)
-				if lhs.kind == .ident {
-					continue
-				}
-			}
 			child_id := tc.a.child(current, i)
-			if child_id in write_only_lhs_ids {
-				lhs := tc.a.node(child_id)
-				if lhs.kind == .ident {
-					continue
-				}
+			if child_id in write_only_lhs_ids && tc.a.node(child_id).kind == .ident {
+				continue
 			}
 			stack << child_id
 		}
@@ -6077,8 +5523,7 @@ fn (mut tc TypeChecker) record_unused_fn_params(node flat.Node) {
 		|| (is_regular_v_test_file(tc.cur_file) && is_v_test_fn_name(node.value)) {
 		return
 	}
-	for i in 0 .. node.children_count {
-		param_id := tc.a.child(&node, i)
+	for param_id in tc.a.children_of(&node) {
 		param := tc.a.node(param_id)
 		if param.kind != .param || param.op == .dot || param.value.len == 0 || param.value == '_'
 			|| param.value.starts_with('_') {
@@ -6087,7 +5532,7 @@ fn (mut tc TypeChecker) record_unused_fn_params(node flat.Node) {
 		if tc.fn_body_uses_ident(node, param.value) || tc.fn_body_reflects_param_type(node, param.typ) {
 			continue
 		}
-		if tc.comptime_skipped_body_uses(node, param.value) {
+		if tc.skipped_body_contains(node, param.value, tc.a.comptime_skipped_names) {
 			continue
 		}
 		mut has_param_error := false
@@ -6116,12 +5561,7 @@ fn (tc &TypeChecker) fn_body_reflects_param_type(node flat.Node, param_type_id u
 		return false
 	}
 	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		child := tc.a.node(id)
@@ -6131,9 +5571,7 @@ fn (tc &TypeChecker) fn_body_reflects_param_type(node flat.Node, param_type_id u
 		if child.kind == .comptime_if && comptime_cond_mentions_type(child.value, flat.source_type_name(param_type_id)) {
 			return true
 		}
-		for i in 0 .. child.children_count {
-			stack << tc.a.child(child, i)
-		}
+		stack << tc.a.children_of(child)
 	}
 	return false
 }
@@ -6172,12 +5610,7 @@ fn (mut tc TypeChecker) record_unused_fn_labels(node flat.Node) {
 	mut labels := []flat.NodeId{}
 	mut used := map[string]bool{}
 	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		current := tc.a.node(id)
@@ -6190,9 +5623,7 @@ fn (mut tc TypeChecker) record_unused_fn_labels(node flat.Node) {
 				used[label] = true
 			}
 		}
-		for i in 0 .. current.children_count {
-			stack << tc.a.child(current, i)
-		}
+		stack << tc.a.children_of(current)
 	}
 	labels.sort(a < b)
 	for label_id in labels {
@@ -6201,7 +5632,7 @@ fn (mut tc TypeChecker) record_unused_fn_labels(node flat.Node) {
 			continue
 		}
 		if !used[label.value]
-			&& !tc.comptime_skipped_body_uses_goto_label(node, label.value) {
+			&& !tc.skipped_body_contains(node, label.value, tc.a.comptime_skipped_goto_labels) {
 			tc.record_warning_at(.unknown_ident, 'label `${label.value}` defined and not used', label_id, tc.a.node(label_id).pos)
 		}
 	}
@@ -6221,8 +5652,7 @@ mut:
 // position; this turns that into a positioned compiler diagnostic.
 fn (mut tc TypeChecker) check_asm_goto_lock_scopes(node flat.Node) {
 	mut scan := AsmGotoLockScan{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		if tc.a.node(child_id).kind != .param {
 			tc.collect_asm_goto_lock_scopes(child_id, []int{}, mut scan)
 		}
@@ -6264,8 +5694,7 @@ fn (mut tc TypeChecker) collect_asm_goto_lock_scopes(id flat.NodeId, scopes []in
 		// and report its body independently against an empty scope path -- the
 		// enclosing function's locks are not active inside it.
 		mut nested := AsmGotoLockScan{}
-		for i in 0 .. node.children_count {
-			child_id := tc.a.child(node, i)
+		for child_id in tc.a.children_of(node) {
 			if tc.a.node(child_id).kind != .param {
 				tc.collect_asm_goto_lock_scopes(child_id, []int{}, mut nested)
 			}
@@ -6305,28 +5734,19 @@ fn asm_goto_lock_scopes_equal(a []int, b []int) bool {
 
 fn (tc &TypeChecker) fn_body_uses_ident(node flat.Node, name string) bool {
 	mut stack := []flat.NodeId{}
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
-		if tc.a.node(child_id).kind != .param {
-			stack << child_id
-		}
-	}
+	tc.push_fn_body_children(&node, mut stack)
 	for stack.len > 0 {
 		id := stack.pop()
 		child := tc.a.node(id)
-		if child.kind == .ident && child.value == name {
-			return true
-		}
-		if child.kind == .sql_expr && sql_text_contains_ident(child.value, name) {
+		if (child.kind == .ident && child.value == name)
+			|| (child.kind == .sql_expr && sql_text_contains_ident(child.value, name)) {
 			return true
 		}
 		if child.kind == .directive && child.value == 'string_interp_format'
 			&& string_interp_format_uses_ident(child.typ_text(), name) {
 			return true
 		}
-		for i in 0 .. child.children_count {
-			stack << tc.a.child(child, i)
-		}
+		stack << tc.a.children_of(child)
 	}
 	return false
 }
@@ -6358,15 +5778,7 @@ fn string_interp_format_uses_ident(format string, name string) bool {
 }
 
 fn sql_text_contains_ident(text string, name string) bool {
-	if name == '' {
-		return false
-	}
-	for token in text.split(' ') {
-		if token == name {
-			return true
-		}
-	}
-	return false
+	return name != '' && name in text.split(' ')
 }
 
 fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_params map[u32]bool) bool {
@@ -6377,8 +5789,7 @@ fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_p
 	mut last_stmt := flat.empty_node
 	for i := int(node.children_count) - 1; i >= 0; i-- {
 		child_id := tc.a.child(&node, i)
-		child := tc.a.nodes[int(child_id)]
-		if child.kind == .param {
+		if tc.a.nodes[int(child_id)].kind == .param {
 			continue
 		}
 		last_stmt = child_id
@@ -6405,12 +5816,11 @@ fn (mut tc TypeChecker) fn_has_deferred_generic_return(node flat.Node, generic_p
 // either, so the missing return is reported for the declaration itself
 // instead of deferred to its instances.
 fn (tc &TypeChecker) fn_body_contains_return(node flat.Node) bool {
-	for i in 0 .. node.children_count {
-		child_id := tc.a.child(&node, i)
+	for child_id in tc.a.children_of(&node) {
 		if tc.a.node(child_id).kind == .param {
 			continue
 		}
-		if tc.subtree_contains_return(child_id) {
+		if tc.subtree_contains_kind(child_id, .return_stmt) {
 			return true
 		}
 	}
@@ -6445,8 +5855,7 @@ fn (mut tc TypeChecker) precache_body_calls_for_termination(fn_id flat.NodeId) {
 		if node.kind == .call {
 			_ = tc.call_never_returns_resolving(id)
 		}
-		for i in 0 .. node.children_count {
-			child := tc.a.child(node, i)
+		for child in tc.a.children_of(node) {
 			if tc.valid_node_id(child) {
 				stack << child
 			}
@@ -6455,26 +5864,21 @@ fn (mut tc TypeChecker) precache_body_calls_for_termination(fn_id flat.NodeId) {
 }
 
 fn (mut tc TypeChecker) stmt_is_generic_comptime_return(id flat.NodeId, generic_params map[u32]bool) bool {
-	node := tc.checked_node_value(id) or { return false }
+	node := *(tc.checked_node(id) or { return false })
 	if node.kind != .comptime_if
 		|| !comptime_condition_references_generic_param(node.value, generic_params) {
 		return false
 	}
 	// A returning branch only makes completeness specialization-dependent. The
 	// monomorphizer rechecks the selected, pruned branch before emitting it.
-	for i in 0 .. node.children_count {
-		if tc.generic_comptime_branch_terminates(tc.a.child(&node, i)) {
-			return true
-		}
-	}
-	return false
+	return tc.a.children_of(&node).any(tc.generic_comptime_branch_terminates(it))
 }
 
 fn (mut tc TypeChecker) generic_comptime_branch_terminates(id flat.NodeId) bool {
 	if tc.stmt_definitely_returns(id) {
 		return true
 	}
-	node := tc.checked_node_value(id) or { return false }
+	node := *(tc.checked_node(id) or { return false })
 	match node.kind {
 		.block, .comptime_if {
 			for i in 0 .. node.children_count {
@@ -6512,7 +5916,7 @@ fn comptime_condition_references_generic_param(cond string, generic_params map[u
 }
 
 fn (mut tc TypeChecker) stmt_is_terminal_void_propagation(id flat.NodeId, mode string) bool {
-	node := tc.checked_node_value(id) or { return false }
+	node := *(tc.checked_node(id) or { return false })
 	if node.kind == .or_expr {
 		return node.value == mode && tc.resolve_type(id) is Void
 	}
@@ -6618,6 +6022,17 @@ fn (mut tc TypeChecker) restore_type_cache_base() {
 }
 
 fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
+	return tc.fork_for_parallel_check_impl(false)
+}
+
+// fork_for_parallel_check_sharing_summaries is fork_for_parallel_check for a
+// fork that runs while its owner stays idle: the fork reads the owner's
+// program-wide ownership summaries and copies them only before it writes one.
+fn (tc &TypeChecker) fork_for_parallel_check_sharing_summaries() &TypeChecker {
+	return tc.fork_for_parallel_check_impl(true)
+}
+
+fn (tc &TypeChecker) fork_for_parallel_check_impl(share_summaries bool) &TypeChecker {
 	mut w := tc.fork_program_view(tc.a, map[int][]SymbolId{})
 	// Semantic forks need their live ancestors' visited instances for recursive
 	// forwarding. Completed declaration summaries remain read-only in each fork.
@@ -6666,7 +6081,7 @@ fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
 		w.qualify_name_cache = &QualifyNameCache{}
 	}
 	$if ownership ? {
-		w.ownership_fork_for_parallel_check(tc)
+		w.ownership_fork_for_parallel_check(tc, share_summaries)
 	}
 	// The master's frozen pre-region cache (the overlay's base) is shared
 	// read-only across all forks; each fork writes to its own maps.
@@ -6938,11 +6353,7 @@ fn (tc &TypeChecker) promote_check_type(typ Type) &Type {
 	if isnil(tc.type_interner) {
 		return new_type_reference(Type(clone_owned_type(typ)))
 	}
-	if canonical := tc.probe_intern_type(typ) {
-		return canonical
-	}
-	canonical := tc.intern_type_reference(typ)
-	return canonical
+	return tc.probe_intern_type(typ) or { return tc.intern_type_reference(typ) }
 }
 
 fn par_check_clone_enabled() bool {
@@ -6964,10 +6375,7 @@ fn (mut tc TypeChecker) clone_parallel_worker_node_caches(items []CheckWorkItem)
 }
 
 fn clone_parallel_type_error(err TypeError) TypeError {
-	mut details := []string{cap: err.details.len}
-	for detail in err.details {
-		details << detail.clone()
-	}
+	details := err.details.map(it.clone())
 	return TypeError{
 		msg:              err.msg.clone()
 		kind:             err.kind
@@ -7487,9 +6895,8 @@ fn (mut tc TypeChecker) collect_selected_file_called_fns_walk_parallel(master &T
 	mut reached := []bool{len: n_decls}
 	mut stack := []int{cap: 1024}
 	for name in tc.selected_file_worklist {
-		if di := decls.index[name] {
-			stack << di
-		}
+		di := decls.index[name] or { continue }
+		stack << di
 	}
 	tc.selected_file_worklist.clear()
 	mut reached_count := 0

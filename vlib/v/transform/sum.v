@@ -485,6 +485,11 @@ fn (t &Transformer) sum_subject_type_arg_base_in_scope(name_id u32) u32 {
 			return candidate
 		}
 	}
+	// A specialized sum keeps caller-owned type arguments. Declaration scoping
+	// would invent `module.View` for a main `View` and select the wrong sum instance.
+	if t.substituted_type_belongs_to_main_generic(name_id) {
+		return name_id
+	}
 	return t.normalize_sum_variant_type(name_id, t.cur_module, [])
 }
 
@@ -815,6 +820,11 @@ fn (mut t Transformer) transform_is_expr(id NodeId, node Node) NodeId {
 }
 
 fn (mut t Transformer) make_sum_type_alias_pattern_check(expr NodeId, expr_type_id u32, sum_name_id u32, pattern_id u32) ?NodeId {
+	// A declared variant has its own tag, even when it aliases another variant.
+	// Keep `is` consistent with the exact variant selected by `match`.
+	if t.sum_variant_name(sum_name_id, pattern_id) != none {
+		return none
+	}
 	variants := t.sum_alias_equivalent_variants(sum_name_id, pattern_id)
 	if variants.len <= 1 { return none }
 	stable_expr := t.stable_transformed_expr_for_reuse(expr, expr_type_id, 'sum_is')
@@ -1077,6 +1087,20 @@ fn (t &Transformer) interface_impl_type_ids(iface_name_id u32, concrete_name_id 
 		id := t.interface_impl_type_id(iface_name_id, equivalent_name_source_id) or { continue }
 		if id !in ids {
 			ids << id
+		}
+	}
+	// Boxing keeps array element aliases. Include registered array spellings
+	// with the same underlying type in both directions, as for scalar aliases.
+	if flat.source_type_shape(concrete_name_id).has(.leading_bracket) && !isnil(t.tc) {
+		base := t.normalize_type_alias(concrete_name_id)
+		index := t.interface_impl_index_for_transform(t.resolve_interface_type_name(iface_name_id))
+		for name in index.names.ids {
+			if flat.source_type_shape(name).has(.leading_bracket)
+				&& t.normalize_type_alias(name) == base {
+				if id := index.ids[name] {
+					if id !in ids { ids << id }
+				}
+			}
 		}
 	}
 	return ids
@@ -1868,6 +1892,14 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 		call_type := t.get_call_return_type(expr_id, expr)
 		if call_type != 0 {
 			expr_type = call_type
+		}
+	}
+	if expr.kind == .call && array_type_has_generic_placeholder(expr_type) {
+		// A generic call is typed by its declared return (`[]T`); the variant is
+		// its concrete return (`[]Sub`).
+		concrete := t.concrete_generic_call_return_type(expr_id, expr)
+		if concrete != 0 && !array_type_has_generic_placeholder(concrete) {
+			expr_type = concrete
 		}
 	}
 	if expr.kind in [.ident, .selector] {

@@ -7,6 +7,28 @@ import sync
 __global vrace_test_word u64
 
 $if vrace ? {
+	const number = 120
+	const text = 'literal'
+
+	enum State {
+		x
+		y
+	}
+
+	fn one() int {
+		return 1
+	}
+
+	fn test_blank_reads_of_constants_and_functions() {
+		_ = number
+		_ = text
+		_ = State.x
+		_ = one
+		f := one
+		_ = f
+		assert f() == 1
+	}
+
 	fn write_global() {
 		vrace_test_word = 2
 		vrace_thread_exit()

@@ -106,6 +106,28 @@ fn test_late_scan_gate_rejects_only_names_no_published_name_ends_with() {
 	assert !t.late_scan_gate_rejects('field', &candidates)
 }
 
+fn test_late_scan_gate_memo_answers_as_the_gate() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	tc.fn_ret_types['os.getenv'] = types.Type(types.string_)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	candidates := {
+		'main.late_helper': true
+	}
+	t.late_scan_gate = t.new_late_scan_gate(&candidates)
+	t.late_scan_tail_memo = []LateScanTailMemo{len: late_scan_tail_memo_size}
+	texts := ['late_helper', 'getenv', 'x.late_helper', 'field', 'late_helper'.clone(),
+		'field'.clone()]
+	for _ in 0 .. 2 {
+		for text in texts {
+			assert t.late_scan_gate_rejects(text, &candidates) == (text in ['getenv', 'field']), text
+		}
+	}
+	// A retired gate answers nothing, whatever it remembered.
+	tc.fn_param_types['Dog.bark'] = []types.Type{}
+	assert !t.late_scan_gate_rejects('field', &candidates)
+}
+
 fn test_generic_call_name_filter_keeps_every_spelling_of_a_declaration() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
@@ -392,4 +414,26 @@ fn test_closure_bounds_hold_for_every_value_the_cleanup_walk_accepts() {
 		}
 	}
 	assert accepted > 10
+}
+
+fn test_worker_ownership_name_for_prepublished_signature() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	name := 'main.make_string'
+	params := [types.Type(types.int_)]
+	tc.fn_ret_types[name] = types.Type(types.string_)
+	tc.register_generated_fn_param_types(name, params)
+	tc.fn_variadic[name] = false
+	tc.fn_type_modules[name] = 'main'
+	tc.fn_type_files[name] = 'main.v'
+	mut master := new_transformer(mut a, &tc, map[string]bool{})
+	worker_ast := master.clone_ast_base(master.a.nodes.len, master.a.children.len)
+	mut worker_tc := tc.fork_for_parallel_transform(worker_ast)
+	worker_tc.ensure_private_transform_signatures()
+	worker_tc.register_generated_fn_param_types(name, params)
+	worker_tc.fn_ownership_names[name] = 'main.make_string_generic'
+	worker := master.fork_worker(worker_ast, worker_tc)
+	master.merge_worker_signatures(worker)
+	assert master.tc.fn_ownership_names[name] == 'main.make_string_generic'
+	assert '' !in master.tc.fn_ownership_names
 }

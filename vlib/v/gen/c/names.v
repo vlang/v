@@ -449,6 +449,7 @@ struct ScratchLookupCaches {
 	generic_struct_context_ct_cache &TypeNameLookupCache
 	struct_cname_cache              &TypeNameLookupCache
 	unique_struct_ct_cache          &TypeNameLookupCache
+	generic_init_ct_cache           &TypeNameLookupCache
 	alias_method_cache              &AliasMethodLookupCache
 	import_alias_cache              &ContextStringLookupCache
 	enum_selector_cache             &ContextSourceTypeLookupCache
@@ -478,6 +479,7 @@ fn (mut g FlatGen) begin_scratch_lookup_caches() ScratchLookupCaches {
 		generic_struct_context_ct_cache: g.generic_struct_context_ct_cache
 		struct_cname_cache:              g.struct_cname_cache
 		unique_struct_ct_cache:          g.unique_struct_ct_cache
+		generic_init_ct_cache:           g.generic_init_ct_cache
 		alias_method_cache:              g.alias_method_cache
 		import_alias_cache:              g.import_alias_cache
 		enum_selector_cache:             g.enum_selector_cache
@@ -502,6 +504,7 @@ fn (mut g FlatGen) begin_scratch_lookup_caches() ScratchLookupCaches {
 	g.generic_struct_context_ct_cache = scratch_type_name_lookup_cache(saved.generic_struct_context_ct_cache)
 	g.struct_cname_cache = scratch_type_name_lookup_cache(saved.struct_cname_cache)
 	g.unique_struct_ct_cache = scratch_type_name_lookup_cache(saved.unique_struct_ct_cache)
+	g.generic_init_ct_cache = scratch_type_name_lookup_cache(saved.generic_init_ct_cache)
 	g.alias_method_cache = scratch_alias_method_lookup_cache(saved.alias_method_cache)
 	g.import_alias_cache = scratch_context_string_lookup_cache(saved.import_alias_cache)
 	g.enum_selector_cache = scratch_context_source_type_lookup_cache(saved.enum_selector_cache)
@@ -529,6 +532,7 @@ fn (mut g FlatGen) restore_scratch_lookup_caches(saved ScratchLookupCaches) {
 	g.generic_struct_context_ct_cache = saved.generic_struct_context_ct_cache
 	g.struct_cname_cache = saved.struct_cname_cache
 	g.unique_struct_ct_cache = saved.unique_struct_ct_cache
+	g.generic_init_ct_cache = saved.generic_init_ct_cache
 	g.alias_method_cache = saved.alias_method_cache
 	g.import_alias_cache = saved.import_alias_cache
 	g.enum_selector_cache = saved.enum_selector_cache

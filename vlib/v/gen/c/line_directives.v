@@ -200,7 +200,12 @@ fn (mut g FlatGen) gen_race_header_read(id flat.NodeId, c_type string) bool {
 fn (mut g FlatGen) race_header_read_is_lvalue(id flat.NodeId) bool {
 	node := g.a.nodes[int(id)]
 	return match node.kind {
-		.ident { true }
+		.ident {
+			// Enum cases, C macros, constants and function symbols can be
+			// names without storage. Only instrument variables under vrace.
+			g.race || g.ident_is_local_binding(node.value)
+				|| g.global_type_for_ident(node.value) != none
+		}
 		.prefix { node.op == .mul }
 		.selector, .paren {
 			node.children_count > 0 && g.race_header_read_is_lvalue(g.a.child(&node, 0))
@@ -292,13 +297,12 @@ fn (mut g FlatGen) gen_race_blank_read(rhs_id flat.NodeId) bool {
 		// instruments the load of the initializer in a TSan build, but vrace
 		// only knows the addresses it is given. Taking the address once also
 		// evaluates a side-effecting index only once.
-		g.write('{ ${g.tc.c_type(typ)}* __vrace_read = &(${deref}')
-		g.gen_expr(rhs_id)
-		g.writeln('); ${read_hook}((void*)__vrace_read, sizeof(*__vrace_read)); }')
+		// sizeof does not evaluate the operand and also works for function pointers.
+		expr := g.expr_to_string(rhs_id)
+		g.writeln('${read_hook}((void*)&(${deref}(${expr})), sizeof(${deref}(${expr})));')
 	} else {
-		g.write('{ volatile ${g.tc.c_type(typ)} __race_blank_read = ${deref}(')
-		g.gen_expr(rhs_id)
-		g.writeln('); (void)__race_blank_read; }')
+		// A temporary has no original storage to report. Emit the usual discard.
+		return false
 	}
 	return true
 }

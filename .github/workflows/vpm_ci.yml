@@ -68,6 +68,9 @@ jobs:
       - name: Show git version
         run: git version
       - name: Build and test VPM
+        env:
+          # Windows Git and nested installer builds can take over five minutes per suite.
+          VTEST_TIMEOUT: ${{ runner.os == 'Windows' && '900' || '300' }}
         run: |
           cd vlang
           ./v -W -N cmd/tools/vpm

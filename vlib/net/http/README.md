@@ -170,8 +170,9 @@ sets the total time allowed to receive that head (30 seconds by default); set it
 disable the deadline. `Server.read_timeout` continues to control individual reads and request
 bodies.
 
-HTTP/1.1 `Content-Length` bodies are limited to 8 MiB by default before the server allocates
-their storage. Set `Server.max_http1_request_body_size` to another positive byte count to
+HTTP/1.1 request bodies are limited to 8 MiB by default. The server checks `Content-Length`
+before allocation and applies the same limit to the cumulative decoded size of chunked bodies.
+Set `Server.max_http1_request_body_size` to another positive byte count to
 change the limit, or to `0` for no limit. A request above the limit receives `413 Request
 Entity Too Large` and the connection is closed. This setting applies to plain and TLS
 HTTP/1.1; HTTP/2 keeps its separate 8 MiB server limit. `parse_request` uses the same safe
@@ -179,7 +180,8 @@ HTTP/1.1; HTTP/2 keeps its separate 8 MiB server limit. `parse_request` uses the
 needs to set a different limit. Use an unlimited setting only when all clients are trusted.
 Negative limits are rejected. Invalid, overflowing, or conflicting `Content-Length` fields,
 and unsupported `Transfer-Encoding` fields, receive `400 Bad Request` and close the
-connection. Chunked request bodies are not supported by this parser.
+connection. HTTP/1.1 accepts a single `Transfer-Encoding: chunked` without `Content-Length`.
+The parser decodes chunks into `Request.data` and discards trailers.
 
 ## Identifying the client
 
