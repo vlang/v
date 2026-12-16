@@ -876,7 +876,7 @@ fn (g &Gen) can_fold_extension(func &ssa.Function, iv LiveInterval) bool {
 	return true
 }
 
-// A full-width integer or pointer bitcast needs no move when the source
+// A representation-preserving cast needs no move when the source
 // register is already reserved for the entire lifetime of the result.
 fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 	home := g.value_home_reg(src)
@@ -895,10 +895,21 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 	}
 	src_type := g.m.values[src].typ
 	dst_type := g.m.values[iv.value].typ
-	if g.m.type_size(src_type) != 8 || g.m.type_size(dst_type) != 8
-		|| g.m.type_store.types[src_type].kind !in [.ptr_t, .int_t]
-		|| g.m.type_store.types[dst_type].kind !in [.ptr_t, .int_t] {
-		return false
+	op := g.m.instrs[g.m.values[iv.value].index].op
+	if op == .bitcast {
+		if g.m.type_size(src_type) != 8 || g.m.type_size(dst_type) != 8
+			|| g.m.type_store.types[src_type].kind !in [.ptr_t, .int_t]
+			|| g.m.type_store.types[dst_type].kind !in [.ptr_t, .int_t] {
+			return false
+		}
+	} else {
+		// Typed loads and calls already extend to the full register width.
+		// Only share when the requested extension preserves those high bits.
+		if g.narrow_int_width(src_type) == 0 || g.is_signed_int_type(src_type) != (op == .sext)
+			|| g.m.instrs[g.m.values[src].index].op !in [.load, .call, .call_indirect]
+			|| g.m.type_store.types[dst_type].kind != .int_t || g.m.type_store.types[dst_type].width != 64 {
+			return false
+		}
 	}
 	if home != dest { g.regalloc_assign_home(iv.value, home, 0) }
 	return true
@@ -907,7 +918,7 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 fn (mut g Gen) coalesce_copies(func &ssa.Function) {
 	for iv in g.ra_live {
 		value := g.m.values[iv.value]
-		if value.kind == .instruction && g.m.instrs[value.index].op == .bitcast {
+		if value.kind == .instruction && g.m.instrs[value.index].op in [.bitcast, .sext, .zext] {
 			cast := g.m.instrs[value.index]
 			if cast.operands.len == 1 && g.share_cast_register(iv, cast.operands[0]) { continue }
 		}
