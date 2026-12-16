@@ -144,7 +144,7 @@ fn test_linked_list_iterating_with_for() {
 	list.push(1)
 	list.push(2)
 	list.push(3)
-	mut res := []int{}
+	mut res := []int{cap: list.len()}
 	for x in list {
 		res << x
 	}
@@ -180,7 +180,7 @@ fn test_linked_list_separate_iterators() {
 	} else {
 		assert true
 	}
-	mut res := []int{}
+	mut res := []int{cap: list.len()}
 	for x in it3 {
 		res << x
 	}
@@ -423,7 +423,7 @@ fn test_doubly_linked_list_iteration_with_for() {
 	list.push_back(1)
 	list.push_back(2)
 	list.push_back(3)
-	mut res := []int{}
+	mut res := []int{cap: list.len()}
 	for x in list {
 		res << x
 	}
@@ -436,7 +436,7 @@ fn test_doubly_linked_list_iterator() {
 	list.push_back(2)
 	list.push_back(3)
 	mut iter := list.iterator()
-	mut res := []int{}
+	mut res := []int{cap: list.len()}
 	for x in iter {
 		res << x
 	}
@@ -449,7 +449,7 @@ fn test_doubly_linked_list_back_iterator() {
 	list.push_back(2)
 	list.push_back(3)
 	mut iter := list.back_iterator()
-	mut res := []int{}
+	mut res := []int{cap: list.len()}
 	for x in iter {
 		res << x
 	}
@@ -464,7 +464,7 @@ fn test_doubly_linked_list_push_many() {
 	list.push_many([4, 5, 6], .front)
 	list.push_many([7, 8, 9], .back)
 
-	mut res := []int{}
+	mut res := []int{cap: list.len()}
 	for x in list {
 		res << x
 	}
@@ -659,7 +659,7 @@ fn test_deque_wrap_and_growth() {
 	}
 	assert d.array() == expected
 	assert d.len() == expected.len
-	mut drained := []int{}
+	mut drained := []int{cap: expected.len}
 	for !d.is_empty() {
 		drained << d.pop_back()!
 	}
@@ -885,7 +885,7 @@ fn test_a_zero_sized_buffer_is_both_empty_and_full() ! {
 fn test_an_interleaved_sequence_matches_a_naive_reference() {
 	for size in [1, 3, 7] {
 		mut rb := new_ringbuffer[int](size)
-		mut reference := []int{}
+		mut reference := []int{cap: size}
 		mut seed := 1
 		mut deepest := 0
 		for i in 0 .. 200 {
