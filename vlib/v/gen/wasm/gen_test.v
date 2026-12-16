@@ -28,6 +28,7 @@ fn init() { prepare() }
 ') or { panic(err) }
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_files([foo_source, main_source])
+	defer { a.free_parents() }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := types.TypeChecker.new(a)
 	tc.collect(a)

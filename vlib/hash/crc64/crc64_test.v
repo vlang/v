@@ -2,13 +2,19 @@ import hash.crc64
 
 const ecma_crc = crc64.new(crc64.ecma)
 
+@[inline]
+fn crc64_fixture_bytes(text string) []u8 {
+	// The checksum functions only read this view of the fixture.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_crc64_basic() {
-	b1 := 'testing crc64'.bytes()
+	b1 := crc64_fixture_bytes('testing crc64')
 	sum1 := crc64.sum(b1)
 	// Verify it's not zero for non-empty input
 	assert sum1 != u64(0)
 
-	b2 := 'testing crc64 again'.bytes()
+	b2 := crc64_fixture_bytes('testing crc64 again')
 	sum2 := ecma_crc.checksum(b2)
 	// Different input should yield different checksum (with high probability)
 	assert sum2 != sum1
@@ -22,20 +28,19 @@ fn test_crc64_empty() {
 }
 
 fn test_crc64_single_byte() {
-	a := 'a'.bytes()
+	a := crc64_fixture_bytes('a')
 	sum_a := ecma_crc.checksum(a)
 	assert sum_a != u64(0)
 
-	b := 'b'.bytes()
+	b := crc64_fixture_bytes('b')
 	sum_b := ecma_crc.checksum(b)
 	assert sum_b != sum_a
 }
 
 fn test_crc64_roundtrip_known_vector() {
 	// Standard test vector: "123456789"
-	data := '123456789'.bytes()
-	c := crc64.new(crc64.ecma)
-	result := c.checksum(data)
+	data := crc64_fixture_bytes('123456789')
+	result := ecma_crc.checksum(data)
 	// CRC-64-ECMA-182 check value
 	assert result == u64(0x6c40df5f0b497347)
 
@@ -52,7 +57,7 @@ fn test_crc64_binary_input() {
 }
 
 fn test_crc64_update() {
-	data := '123456789'.bytes()
+	data := crc64_fixture_bytes('123456789')
 	part1 := data[..4]
 	part2 := data[4..]
 
@@ -64,10 +69,11 @@ fn test_crc64_update() {
 }
 
 fn test_crc64_streaming_chunk_sizes() {
-	data := ('streaming data block '.repeat(64)).bytes()
+	text := 'streaming data block '.repeat(64)
+	data := crc64_fixture_bytes(text)
 	expected := ecma_crc.checksum(data)
 
-	for chunk_size in [1, 2, 3, 5, 7, 16, 31, 64, 128] {
+	for chunk_size in [1, 2, 3, 5, 7, 16, 31, 64, 128]! {
 		mut state := u64(0)
 		mut start := 0
 		for start < data.len {
@@ -80,7 +86,7 @@ fn test_crc64_streaming_chunk_sizes() {
 }
 
 fn test_crc64_update_state() {
-	data := 'stateful streaming'.bytes()
+	data := crc64_fixture_bytes('stateful streaming')
 	part1 := data[..5]
 	part2 := data[5..]
 
@@ -107,7 +113,8 @@ fn test_crc64_sum_with_poly_custom() {
 
 fn test_crc64_large_input() {
 	// Test with large repetitive data
-	large_data := ('large repetitive input '.repeat(1000)).bytes()
+	text := 'large repetitive input '.repeat(1000)
+	large_data := crc64_fixture_bytes(text)
 	result := ecma_crc.checksum(large_data)
 	assert result != u64(0)
 
@@ -122,10 +129,9 @@ fn test_crc64_large_input() {
 
 fn test_crc64_all_bytes() {
 	// Create data with all possible byte values
-	mut all_bytes := []u8{}
-	for b in 0 .. 256 {
-		all_bytes << u8(b)
-	}
+	all_byte_values := [256]u8{init: u8(index)}
+	// Both checksum calls read the fixed array through this view.
+	all_bytes := unsafe { (&all_byte_values[0]).vbytes(all_byte_values.len) }
 	result := ecma_crc.checksum(all_bytes)
 	assert result != u64(0)
 
@@ -146,11 +152,11 @@ fn test_crc64_deterministic() {
 
 fn test_crc64_prefix_sensitivity() {
 	// Verify that different prefixes produce different results
-	base := 'test'.bytes()
+	base := crc64_fixture_bytes('test')
 
 	sum_base := ecma_crc.checksum(base)
-	sum_t := ecma_crc.checksum('test_extended'.bytes())
-	sum_prefix := ecma_crc.checksum('prefix_test'.bytes())
+	sum_t := ecma_crc.checksum(crc64_fixture_bytes('test_extended'))
+	sum_prefix := ecma_crc.checksum(crc64_fixture_bytes('prefix_test'))
 
 	assert sum_base != sum_t
 	assert sum_base != sum_prefix
@@ -159,11 +165,11 @@ fn test_crc64_prefix_sensitivity() {
 
 fn test_crc64_consistency_across_polys() {
 	// If only one poly is defined, at least verify the path works
-	data := 'poly path test'.bytes()
+	data := crc64_fixture_bytes('poly path test')
 	direct := crc64.sum(data)
 	via_poly := crc64.sum_with_poly(crc64.ecma, data)
-	via_new := crc64.new(crc64.ecma).checksum(data)
+	via_table := ecma_crc.checksum(data)
 
 	assert direct == via_poly
-	assert direct == via_new
+	assert direct == via_table
 }
