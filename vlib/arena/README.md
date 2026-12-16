@@ -44,7 +44,9 @@ Use `arena.try_new()` to handle allocation failure when creating an arena. It re
 it and reclaims every allocation made since (including chunks added after the mark), and
 `temp_keep(mark)` keeps that memory and spends the mark instead. Marks of one arena nest and
 must be ended in LIFO order. Ending a mark out of order, using one twice, or using one after
-`reset()` or `free()` panics.
+`reset()` or `free()` panics. Use temporary scopes only while the arena is idle or
+active on the current thread. Resizing an earlier allocation inside a scope copies it
+into temporary storage. Keep the original pointer if you intend to rewind the scope.
 
 ```v
 import arena

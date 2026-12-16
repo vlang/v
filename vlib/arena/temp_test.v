@@ -164,3 +164,71 @@ fn test_mark_of_another_arena_panics() {
 	})
 	assert message.contains('another arena')
 }
+
+fn test_mark_from_freed_arena_cannot_close_new_scope() {
+	message := panic_message(fn () {
+		mut a := arena.new()
+		old := a.temp_begin()
+		a.free()
+		mut b := arena.new()
+		defer {
+			b.free()
+		}
+		current := b.temp_begin()
+		b.temp_keep(old)
+		b.temp_end(current)
+	})
+	// A fresh arena can reuse the control block address and the first token.
+	assert message.contains('stale') || message.contains('another arena')
+}
+
+fn test_realloc_across_mark_preserves_earlier_storage() {
+	mut a := arena.new()
+	defer {
+		a.free()
+	}
+	a.push()
+	defer {
+		a.pop()
+	}
+	// Shrinking the pre-mark buffer in place would let scratch memory overwrite it.
+	p := unsafe { malloc(64) }
+	unsafe { vmemset(p, 7, 64) }
+	before := a.used()
+	mark := a.temp_begin()
+	small := unsafe { realloc_data(p, 64, 16) }
+	assert small != p
+	unsafe { vmemset(malloc(64), 9, 64) }
+	a.temp_end(mark)
+	assert a.used() == before
+	unsafe { assert p[63] == 7 }
+}
+
+fn hold_active_arena(a arena.Arena, ready chan bool, done chan bool) {
+	a.push()
+	defer {
+		a.pop()
+	}
+	ready <- true
+	_ := <-done
+}
+
+fn test_temp_begin_rejects_an_arena_active_on_another_thread() {
+	message := panic_message(fn () {
+		mut a := arena.new()
+		defer {
+			a.free()
+		}
+		ready := chan bool{}
+		done := chan bool{}
+		worker := spawn hold_active_arena(a, ready, done)
+		_ := <-ready
+		defer {
+			done <- true
+			worker.wait()
+		}
+		mark := a.temp_begin()
+		a.temp_end(mark)
+	})
+	assert message.contains('active on another thread')
+}

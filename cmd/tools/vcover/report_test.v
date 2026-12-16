@@ -211,9 +211,10 @@ fn test_malformed_line_counter_rows_do_not_discard_valid_counters() ! {
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	file := os.join_path(root, 'source.v')
+	// The compiler can record Windows paths. Coverage keys always use forward slashes.
+	file := 'C:/project/source.v'
 	os.write_file(os.join_path(root, 'sample.json'), json2.encode(MetaData{
-		file:   file
+		file:   r'C:\project\source.v'
 		points: [10, 20]
 	}))!
 	mut ctx := Context{}

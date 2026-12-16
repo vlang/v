@@ -50,12 +50,10 @@ mut:
 	below          &VArena      = unsafe { nil } // next arena down the thread's stack
 	chunk_size     int // size of the next regular chunk
 	max_chunk_size int
-	// Temporary-scope bookkeeping (see arena.Temp). temp_generation changes on
-	// reset and free, which invalidates earlier marks. temp_top is the token of
-	// the innermost open mark (0 for none), temp_seq the last issued token.
-	temp_generation u64
-	temp_top        u64
-	temp_seq        u64
+	// The epoch invalidates old marks even if a new arena reuses this address.
+	// temp_top identifies the innermost mark (0 for none), temp_seq the last issued.
+	temp_top u64
+	temp_seq u64
 }
 
 // VArenaSelection is the opaque stack state paired by arena.Allocator.run.
@@ -71,12 +69,12 @@ pub struct VArenaSelection {
 // Its fields are private so applications cannot assemble or alter a mark.
 @[noinit]
 pub struct VArenaTempMark {
-	arena      voidptr
-	generation u64
-	token      u64
-	parent     u64
-	chunk      voidptr
-	cursor     voidptr
+	arena  voidptr
+	epoch  u64
+	token  u64
+	parent u64
+	chunk  voidptr
+	cursor voidptr
 }
 
 struct VArenaRange {
@@ -796,7 +794,6 @@ pub fn v_arena_reset(handle voidptr) {
 	}
 	unsafe { arena_release_chunks(mut a, true) }
 	// Earlier temporary scopes point into released chunks now.
-	a.temp_generation++
 	a.temp_top = 0
 	arena_registry_begin_write()
 	a.epoch = arena_next_epoch()
@@ -836,11 +833,24 @@ pub fn v_arena_free(handle voidptr) {
 	unsafe {
 		arena_release_chunks(mut a, false)
 		arena_drop_budget(a.budget)
-		a.temp_generation++
-		a.temp_top = 0
 		a.magic = 0
 		arena_raw_free(a)
 	}
+}
+
+// arena_temp_acquire reserves an idle arena unless this thread already owns it.
+fn arena_temp_acquire(mut a VArena) bool {
+	mut cursor := g_arena_top
+	for !isnil(cursor) {
+		if voidptr(cursor) == voidptr(a) {
+			return false
+		}
+		cursor = cursor.below
+	}
+	if C.v_prealloc_atomic_cas_i32(&a.state, 0, 2) == 0 {
+		panic('arena: temporary scope on an arena active on another thread or being modified')
+	}
+	return true
 }
 
 // arena_temp_check validates that `mark` was created for `a` and is not stale.
@@ -849,7 +859,7 @@ fn arena_temp_check(a &VArena, mark VArenaTempMark, op string) {
 	if mark.arena != voidptr(a) {
 		panic('arena: ${op}() of a mark that belongs to another arena')
 	}
-	if mark.generation != a.temp_generation {
+	if mark.epoch != a.epoch {
 		panic('arena: ${op}() of a stale mark; the arena was reset or freed since it was made')
 	}
 }
@@ -870,22 +880,30 @@ fn arena_temp_check_top(a &VArena, mark VArenaTempMark, op string) {
 @[unsafe]
 pub fn v_arena_temp_begin(handle voidptr) VArenaTempMark {
 	mut a := arena_checked(handle)
-	a.temp_seq++
-	if a.temp_seq == 0 {
+	acquired := arena_temp_acquire(mut a)
+	defer {
+		if acquired {
+			C.v_prealloc_atomic_cas_i32(&a.state, 2, 0)
+		}
+	}
+	if a.temp_seq == max_u64 {
 		panic('arena: temporary scope space exhausted')
 	}
+	a.temp_seq++
+	// Resizing an earlier allocation in place could move the cursor across the mark.
+	a.last = unsafe { nil }
 	chunk := a.chunk
 	mut cursor := unsafe { &u8(nil) }
 	if !isnil(chunk) {
 		cursor = chunk.cursor
 	}
 	mark := VArenaTempMark{
-		arena:      handle
-		generation: a.temp_generation
-		token:      a.temp_seq
-		parent:     a.temp_top
-		chunk:      voidptr(chunk)
-		cursor:     voidptr(cursor)
+		arena:  handle
+		epoch:  a.epoch
+		token:  a.temp_seq
+		parent: a.temp_top
+		chunk:  voidptr(chunk)
+		cursor: voidptr(cursor)
 	}
 	a.temp_top = mark.token
 	return mark
@@ -897,6 +915,12 @@ pub fn v_arena_temp_begin(handle voidptr) VArenaTempMark {
 @[unsafe]
 pub fn v_arena_temp_end(handle voidptr, mark VArenaTempMark) {
 	mut a := arena_checked(handle)
+	acquired := arena_temp_acquire(mut a)
+	defer {
+		if acquired {
+			C.v_prealloc_atomic_cas_i32(&a.state, 2, 0)
+		}
+	}
 	arena_temp_check(a, mark, 'temp_end')
 	arena_temp_check_top(a, mark, 'temp_end')
 	mut c := a.chunk
@@ -913,6 +937,10 @@ pub fn v_arena_temp_end(handle voidptr, mark VArenaTempMark) {
 		panic('arena: temporary scope mark does not belong to this arena')
 	}
 	if !isnil(c) {
+		$if gcboehm ? {
+			// Clear stale pointers in the retained chunk just as reset does.
+			unsafe { C.memset(mark.cursor, 0, uint(i64(c.cursor) - i64(mark.cursor))) }
+		}
 		c.cursor = &u8(mark.cursor)
 	}
 	a.chunk = c
@@ -926,6 +954,12 @@ pub fn v_arena_temp_end(handle voidptr, mark VArenaTempMark) {
 @[unsafe]
 pub fn v_arena_temp_keep(handle voidptr, mark VArenaTempMark) {
 	mut a := arena_checked(handle)
+	acquired := arena_temp_acquire(mut a)
+	defer {
+		if acquired {
+			C.v_prealloc_atomic_cas_i32(&a.state, 2, 0)
+		}
+	}
 	arena_temp_check(a, mark, 'temp_keep')
 	arena_temp_check_top(a, mark, 'temp_keep')
 	a.temp_top = mark.parent
