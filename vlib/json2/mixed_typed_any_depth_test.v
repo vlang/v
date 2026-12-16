@@ -55,8 +55,16 @@ fn mixed_typed_any_nested_input(levels int) string {
 	return parts.join('')
 }
 
-fn decode_heavy32_in_worker(text string, options DecoderOptions, result chan string) {
-	if _ := decode[Heavy32](text, options) {
+fn decode_heavy32_in_worker(text string, json5 bool, result chan string) {
+	if json5 {
+		if _ := decode_json5[Heavy32](text) {
+			result <- ''
+		} else {
+			result <- err.msg()
+		}
+		return
+	}
+	if _ := decode[Heavy32](text) {
 		result <- ''
 	} else {
 		result <- err.msg()
@@ -67,9 +75,9 @@ fn decode_heavy32_in_worker(text string, options DecoderOptions, result chan str
 // the test flags select TCC and give its worker a 2 MiB stack.
 fn test_mixed_typed_any_depth_does_not_exhaust_small_worker_stack() {
 	text := mixed_typed_any_nested_input(201)
-	for options in [DecoderOptions{}, DecoderOptions{ json5: true }] {
+	for json5 in [false, true] {
 		result := chan string{cap: 1}
-		go decode_heavy32_in_worker(text, options, result)
+		go decode_heavy32_in_worker(text, json5, result)
 		error_message := <-result
 		assert error_message == '', 'mixed typed/Any decode failed: ${error_message}'
 	}

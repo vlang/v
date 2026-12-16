@@ -75,6 +75,10 @@ fn main() {
 }
 ```
 
+Under `-ownership`, scope cleanup for an owned `shared` local acts on the wrapped value.
+This includes embedded destructors, as checked by
+`vlib/v/skills/ownership_shared_cleanup_test.v`.
+
 ## Move semantics
 
 Assigning an owned value to another variable moves it, and the source becomes
@@ -83,15 +87,37 @@ unusable:
 ```v ignore
 fn main() {
 	s1 := 'hello'.to_owned()
-	s2 := s1        // moved
-	println(s1)     // error: use of moved value: `s1`
+	s2 := s1        // moved under -ownership
+	println(s1)     // error under -ownership: use of moved value: `s1`
+	println(s2)
 }
 ```
 
 The compiler catches this at compile time, which is the entire point: a class of
 bug that in most languages shows up as a corrupted read.
 
+With `-autofree`, the ownership checker allows both reads in this example. Combining
+`-ownership` and `-autofree` also selects this compatibility policy. The flag comparison
+runs in `vlib/v/skills/ownership_autofree_policy_test.v`.
+
 ## Borrowing
+
+Builtin array searches and `[]string.join()` borrow their inputs under `-ownership`:
+
+```v
+fn main() {
+	item := 'one'.clone()
+	values := ['one', 'two']
+	assert values.contains(item)
+	assert values.index(item) == 0
+	assert values.last_index(item) == 0
+	assert item == 'one'
+	separator := ', '.clone()
+	assert values.join(separator) == 'one, two'
+	assert separator == ', '
+	assert values.len == 2
+}
+```
 
 When you only need to read an owned value, take a reference instead of taking
 ownership:
@@ -110,6 +136,19 @@ fn main() {
 
 Taking `s` rather than `&s` would move it into the function, and the caller would
 be unable to use it afterwards.
+
+A local reference can stop borrowing after its last read. Here the move is valid because
+`println(*r)` is the final use of `r`.
+
+```v
+fn main() {
+	text := 'hello'.clone()
+	r := &text
+	println(*r)
+	moved := text
+	println(moved)
+}
+```
 
 An optional-field guard through a pointer or `mut` parameter copies its owning payload
 in ownership mode. The field stays present for later calls:
@@ -134,6 +173,37 @@ fn main() {
 	}
 	assert holder.has_name()
 	assert holder.has_name()
+}
+```
+
+An immutable receiver can unwrap a borrowed optional interface field with `or` when
+its implementations can be copied independently. The field stays available for later calls.
+
+```v
+interface Signer {
+	name() string
+}
+
+struct EdSigner {}
+
+fn (s EdSigner) name() string {
+	return 'Ed'
+}
+
+struct Context {
+	signer ?Signer
+}
+
+fn (ctx &Context) signer() !Signer {
+	return ctx.signer or { error('missing signer') }
+}
+
+fn main() {
+	ctx := Context{
+		signer: EdSigner{}
+	}
+	assert ctx.signer()!.name() == 'Ed'
+	assert ctx.signer()!.name() == 'Ed'
 }
 ```
 
@@ -226,9 +296,9 @@ fn main() {
 ## Autofree map results
 
 With `-autofree`, the builtin array `.map()` also creates an owned result that is released
-at scope exit or transferred by a return. A fresh mapped value, such as `it.str()`, is
-stored without a copy; a borrowed value, such as `it` or a field of `it`, is cloned. The
-source array remains usable.
+at scope exit or transferred by a return. Fresh values from `it.str()` on integers and
+`it.bytes()` on strings are stored without another copy. Borrowed values, including
+a single interpolated string, are cloned into the result. The source array remains usable.
 
 ```v
 fn labels(values []int) []string {
@@ -241,6 +311,12 @@ fn main() {
 		names := labels(source)
 		copies := names.map(it)
 		assert copies == ['3', '11']
+		bytes := names.map(it.bytes())
+		assert bytes[1] == [u8(49), 49]
+		word := 'hello'.clone()
+		repeated := names.map('${word}')
+		assert repeated == ['hello', 'hello']
+		assert word == 'hello'
 	}
 	assert source == [3, 11]
 }
@@ -310,6 +386,43 @@ fn main() {
 }
 ```
 
+## Autofree temporary method receivers
+
+With `-autofree`, a fresh temporary receiver is released after a method call
+when the compiler proves that its storage does not escape. The final owned
+result retains its normal cleanup at scope exit. A named receiver remains
+usable, and `@[manualfree]` suppresses automatic receiver cleanup.
+
+```v
+struct Num {
+	digits []u64
+}
+
+fn new_num(x u64) Num {
+	return Num{
+		digits: [x]
+	}
+}
+
+fn (n Num) twice() Num {
+	return Num{
+		digits: [n.digits[0] * 2]
+	}
+}
+
+fn main() {
+	value := new_num(10).twice().twice()
+	assert value.digits[0] == 40
+}
+```
+
+The same rule releases an allocating string slice used by builtin `.split()`.
+Do not apply it to returned receiver storage, references into that storage
+(including optional pointers inside containers or structs), or borrowed views
+such as `.substr_unsafe()`. The runtime lifetime checks are in
+`vlib/v/compiler_tests/autofree_temporary_receiver_test.v` and
+`vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v`.
+
 ## Autofree array replacement
 
 With `-autofree`, replacing an owned array element with a fresh value releases its
@@ -357,6 +470,20 @@ other file as incompatible with owned arguments. User functions with by-value st
 parameters consume owned strings, while supported standard APIs borrow arguments
 that cannot escape through their return values.
 
+Under `-ownership`, `sha256.sum` and `crc32.sum` borrow the same byte array without consuming it.
+
+```v
+import crypto.sha256
+import hash.crc32
+
+fn main() {
+	data := [u8(97), 98, 99]
+	assert sha256.sum(data).len == 32
+	assert crc32.sum(data) == 0x352441c2
+	assert data.len == 3
+}
+```
+
 ## Is it worth turning on
 
 - **Yes** when a long-lived string is passed through several layers and a
@@ -373,3 +500,15 @@ that cannot escape through their return values.
 
 Read `doc/ownership.md` for the current scope before promising more than the
 checker delivers.
+
+## Thread boundaries
+
+With `-ownership`, check `spawn` arguments, receivers, captures, results and channel sends for
+Send, including values forwarded through generic functions. A pointer nested in a struct can
+prevent transfer. An `rlock` requires Sync, including automatic read locks on shared maps.
+Use `lock` for a Send-only value. An `arc.Arc[T]` also requires Sync
+for its payload. Use `@[no_send]` or `@[no_sync]` to restrict a struct. The positive overrides
+`@[send]` and `@[sync]` are author guarantees. See `ownership_threads_test.v` in `vlib/v/skills/`.
+
+Sending `unsafe { &value }` through a channel still requires Send and Sync for the pointee.
+The same checks apply to an immutable local initialized with that expression.

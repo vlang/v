@@ -542,7 +542,8 @@ fn (mut t Transformer) materialize_promoted_struct_default(init_id NodeId, defau
 			t.cur_module = t.tc.file_modules[t.cur_file] or { t.cur_module }
 		}
 	}
-	default_value := t.transform_expr_for_type(default_id, struct_type_id)
+	decl_value := t.clone_promoted_default_in_decl_scope(default_id, t.cur_module, t.cur_file)
+	default_value := t.transform_expr_for_type(decl_value, struct_type_id)
 	t.cur_module = old_module
 	t.cur_file = old_file
 	tmp_name := t.new_temp('promoted_default')
@@ -1493,6 +1494,12 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		}
 	}
 	prelude << replacements
+	if !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree {
+		guard := t.tc.ownership_assoc_guard(base_id)
+		if guard > 0 {
+			prelude << t.make_named_assign('__assoc_guard_${guard}', t.make_int_literal(int(base_id) + 1))
+		}
+	}
 
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude

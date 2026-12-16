@@ -1,8 +1,10 @@
 module fastc
 
 import os
+import strings
 import time
 import v.cmdexec
+import v.flat
 import v.pref
 
 fn declaration_abi_run_c(name string, source string) {
@@ -155,4 +157,110 @@ fn test_fastc_interpolates_native_pointer_differences() {
 		assert target.contains('extern ptrdiff_t native_difference('), target
 		run_declaration_target_abi_case('target_ptrdiff')
 	}
+}
+
+// fastc_emit_attribute_reset_source runs the type emitter on `source`, so every host
+// checks it and the `$if` branch is reached: a small main-module program with a top-level
+// `$if` before a struct does not build under FastC, with or without an attribute.
+fn fastc_emit_attribute_reset_source(source string) (string, map[string]bool) {
+	prefs := pref.new_preferences()
+	source_file := FastcSourceFile{
+		path:   'attribute_reset.v'
+		source: source
+		header: FastcSourceHeader{
+			module_name: 'main'
+		}
+	}
+	mut struct_fields := map[string]flat.TypeTextBindings{}
+	mut struct_field_info := map[string][]FastcStructField{}
+	mut composite_types := map[string]bool{}
+	mut alias_base_types := flat.TypeTextBindings{}
+	mut fn_alias_return_types := flat.TypeTextBindings{}
+	mut sum_types := map[string]bool{}
+	mut sum_type_variants := map[u64]bool{}
+	mut thread_types := map[string]bool{}
+	mut heap_structs := map[string]bool{}
+	mut enum_infos := []FastcEnumInfo{}
+	mut out := strings.new_builder(1024)
+	fastc_emit_source_type_declarations(source_file, prefs, map[u32]bool{}, map[u32]FastcDeclaredTypeKind{},
+		map[string]string{}, map[string]bool{}, mut struct_fields, mut struct_field_info, mut
+		composite_types, mut alias_base_types, mut fn_alias_return_types, mut sum_types, mut
+		sum_type_variants, mut thread_types, mut heap_structs, mut enum_infos, mut out) or {
+		panic(err)
+	}
+	return out.str(), heap_structs
+}
+
+fn test_fastc_struct_attributes_do_not_leak_past_other_declarations() {
+	attributes := ['packed', 'aligned: 64', 'heap']
+	kinds := ['enum', 'interface', 'type', 'skipped', 'comptime']
+	mut source := strings.new_builder(4096)
+	mut after_names := []string{}
+	for a, attribute in attributes {
+		for kind in kinds {
+			id := '${kind}_${a}'
+			match kind {
+				'enum' {
+					source.writeln('@[${attribute}]\nenum Enum_${id} {\n\tred\n}')
+				}
+				'interface' {
+					source.writeln('@[${attribute}]\ninterface Iface_${id} {}')
+				}
+				'type' {
+					source.writeln('@[${attribute}]\ntype Alias_${id} = int')
+				}
+				'skipped' {
+					source.writeln('@[if never_defined_fastc_flag ?]\n@[${attribute}]\nstruct Skipped_${id} {\n\tvalue u8\n}')
+				}
+				else {
+					source.writeln('@[${attribute}]\n\$if never_defined_fastc_flag ? {\n}')
+				}
+			}
+			source.writeln('struct After_${id} {\n\tcode  u8\n\tvalue u32\n}')
+			after_names << 'After_${id}'
+		}
+	}
+	// A union takes the same branch as a struct.
+	source.writeln('@[packed]\ntype UnionAlias = int\nunion AfterUnion {\n\tcode  u8\n\tvalue u32\n}')
+	// Controls: attributes written right above a struct, also after another declaration, still apply.
+	source.writeln('@[packed]\nstruct KeptPacked {\n\tvalue u8\n}')
+	source.writeln('@[aligned: 64]\nstruct KeptAligned {\n\tvalue u8\n}')
+	source.writeln('@[heap]\nstruct KeptHeap {\n\tvalue u8\n}')
+	source.writeln('type BeforeKept = int\n@[packed]\nstruct KeptAfterAlias {\n\tvalue u8\n}')
+	// A disabling attribute skips the type whichever side of it the other attribute is on.
+	source.writeln('@[packed]\n@[if never_defined_fastc_flag ?]\nstruct SkippedLate {\n\tvalue u8\n}')
+	// The selected `$if` branch is scanned for types in the same module.
+	source.writeln('\$if !never_defined_fastc_flag ? {\nstruct InBranch {\n\tvalue u8\n}\n}')
+	// `@[flag]` stays set when another attribute follows it.
+	source.writeln('@[flag]\n@[packed]\nenum FlagEnum {\n\tfirst\n\tsecond\n}')
+	// A `const` line is not a function header.
+	source.writeln('const reset_const = 1\nstruct AfterConst {\n\tvalue u8\n}')
+	emitted, heap_structs := fastc_emit_attribute_reset_source(source.str())
+	assert !emitted.contains('Skipped'), emitted
+	in_branch := fastc_c_declared_type_name(fastc_type_key('main', 'InBranch'))
+	assert emitted.contains('\nstruct ${in_branch} {\n'), emitted
+	flag_enum := fastc_c_declared_type_name(fastc_type_key('main', 'FlagEnum'))
+	assert emitted.contains('#define ${flag_enum}__second ((${flag_enum})(((u64)1) << (1)))'), emitted
+	after_const := fastc_c_declared_type_name(fastc_type_key('main', 'AfterConst'))
+	assert emitted.contains('\nstruct ${after_const} {\n'), emitted
+	kept_packed := fastc_c_declared_type_name(fastc_type_key('main', 'KeptPacked'))
+	kept_aligned := fastc_c_declared_type_name(fastc_type_key('main', 'KeptAligned'))
+	kept_heap := fastc_c_declared_type_name(fastc_type_key('main', 'KeptHeap'))
+	kept_after_alias := fastc_c_declared_type_name(fastc_type_key('main', 'KeptAfterAlias'))
+	assert emitted.contains('\nstruct __attribute__((packed)) ${kept_packed} {\n'), emitted
+	assert emitted.contains('\nstruct __attribute__((aligned(64))) ${kept_aligned} {\n'), emitted
+	assert heap_structs[kept_heap], heap_structs.str()
+	assert emitted.contains('\nstruct __attribute__((packed)) ${kept_after_alias} {\n'), emitted
+	mut leaked := []string{}
+	for name in after_names {
+		c_name := fastc_c_declared_type_name(fastc_type_key('main', name))
+		if !emitted.contains('\nstruct ${c_name} {\n') || c_name in heap_structs {
+			leaked << name
+		}
+	}
+	after_union := fastc_c_declared_type_name(fastc_type_key('main', 'AfterUnion'))
+	if !emitted.contains('\nunion ${after_union} {\n') {
+		leaked << 'AfterUnion'
+	}
+	assert leaked == [], '${leaked}\n${emitted}'
 }

@@ -1,44 +1,30 @@
 import veb.assets
 import os
 
-const base_cache_dir = os.join_path(os.vtmp_dir(), 'veb_assets_test_cache')
+const base_cache_dir = os.join_path(os.vtmp_dir(), 'veb_assets_test_cache_${os.getpid()}')
+const first_css_path = os.join_path(base_cache_dir, 'test1.css')
+const second_css_path = os.join_path(base_cache_dir, 'test2.css')
+const source_js_path = os.join_path(base_cache_dir, 'test1.js')
+const first_css = '.one {\n\tcolor: #336699;\n}\n'
+const second_css = '.two {\n\tcolor: #996633;\n}\n'
 
 fn testsuite_begin() {
-	os.mkdir_all(base_cache_dir) or {}
+	if os.exists(base_cache_dir) {
+		os.rmdir_all(base_cache_dir) or { panic(err) }
+	}
+	os.mkdir_all(base_cache_dir) or { panic(err) }
+	os.write_file(first_css_path, first_css) or { panic(err) }
+	os.write_file(second_css_path, second_css) or { panic(err) }
+	os.write_file(source_js_path, '{"one": 1}\n') or { panic(err) }
 }
 
 fn testsuite_end() {
 	os.rmdir_all(base_cache_dir) or {}
 }
 
-// clean_cache_dir used before and after tests that write to a cache directory.
-// Because of parallel compilation and therefore test running,
-// unique cache dirs are needed per test function.
-fn clean_cache_dir(dir string) {
-	os.rmdir_all(dir) or {}
-}
-
+// Share the source files while keeping each test's generated assets separate.
 fn cache_dir(test_name string) string {
 	return os.join_path(base_cache_dir, test_name)
-}
-
-fn get_test_file_path(file string) string {
-	path := os.join_path(base_cache_dir, file)
-	os.rm(path) or {}
-	os.write_file(path, get_test_file_contents(file)) or { panic(err) }
-	return path
-}
-
-fn get_test_file_contents(file string) string {
-	contents := match file {
-		'test1.js' { '{"one": 1}\n' }
-		'test2.js' { '{"two": 2}\n' }
-		'test1.css' { '.one {\n\tcolor: #336699;\n}\n' }
-		'test2.css' { '.two {\n\tcolor: #996633;\n}\n' }
-		else { 'wibble\n' }
-	}
-
-	return contents
 }
 
 fn test_add() {
@@ -49,7 +35,7 @@ fn test_add() {
 	assert errored == true, 'am.add should error'
 
 	errored = false
-	am.add(.css, get_test_file_path('test1.css'), 'included.css') or {
+	am.add(.css, first_css_path, 'included.css') or {
 		eprintln(err)
 		errored = true
 	}
@@ -57,7 +43,7 @@ fn test_add() {
 
 	css_assets := am.get_assets(.css)
 	assert css_assets.len == 1
-	assert css_assets[0].file_path == get_test_file_path('test1.css')
+	assert css_assets[0].file_path == first_css_path
 	assert css_assets[0].include_name == 'included.css'
 }
 
@@ -66,7 +52,7 @@ fn test_add_minify_missing_cache_dir() {
 		minify: true
 	}
 	mut errored := false
-	am.add(.js, get_test_file_path('test1.css'), 'included.js') or {
+	am.add(.js, first_css_path, 'included.js') or {
 		assert err.msg() == 'cannot minify asset: cache directory is not valid'
 		errored = true
 	}
@@ -79,9 +65,8 @@ fn test_add_minified() {
 		minify:    true
 		cache_dir: cache_dir('test_add_minified')
 	}
-	clean_cache_dir(am.cache_dir)
 
-	am.add(.js, get_test_file_path('test1.js'), 'included.js')!
+	am.add(.js, source_js_path, 'included.js')!
 
 	js_assets := am.get_assets(.js)
 	assert js_assets.len == 1
@@ -92,16 +77,14 @@ fn test_combine() {
 	mut am := assets.AssetManager{
 		cache_dir: cache_dir('test_combine')
 	}
-	clean_cache_dir(am.cache_dir)
 
-	am.add(.css, get_test_file_path('test1.css'), 'test1.css')!
-	am.add(.css, get_test_file_path('test2.css'), 'test2.css')!
+	am.add(.css, first_css_path, 'test1.css')!
+	am.add(.css, second_css_path, 'test2.css')!
 
 	combined_path := am.combine(.css)!
 	combined := os.read_file(combined_path)!
 
-	expected := get_test_file_contents('test1.css') + '\n' + get_test_file_contents('test2.css') +
-		'\n'
+	expected := first_css + '\n' + second_css + '\n'
 	assert combined == expected
 }
 
@@ -111,10 +94,9 @@ fn test_combine_minified() {
 		cache_dir: cache_dir('test_combine_minified')
 		minify:    true
 	}
-	clean_cache_dir(am.cache_dir)
 
-	am.add(.css, get_test_file_path('test1.css'), 'test1.css')!
-	am.add(.css, get_test_file_path('test2.css'), 'test2.css')!
+	am.add(.css, first_css_path, 'test1.css')!
+	am.add(.css, second_css_path, 'test2.css')!
 
 	combined_path := am.combine(.css)!
 	combined := os.read_file(combined_path)!
@@ -128,10 +110,8 @@ fn test_minify_cache_last_modified() {
 		minify:    true
 		cache_dir: cache_dir('test_cache_last_modified')
 	}
-	clean_cache_dir(am.cache_dir)
 
-	// first we write the file and add it
-	am.add(.js, get_test_file_path('test1.js'), 'included.js')!
+	am.add(.js, source_js_path, 'included.js')!
 	mut js_assets := am.get_assets(.js)
 	assert js_assets.len == 1
 	old_cached_path := js_assets[0].file_path
@@ -139,7 +119,7 @@ fn test_minify_cache_last_modified() {
 	// then we only add the file, the file is not modified so the "last modified is the same".
 	// we expect that the asset manager doesn't cache a minified file if it hasn't been changed
 	// the last time it was added
-	am.add(.js, os.join_path(base_cache_dir, 'test1.js'), 'included.js')!
+	am.add(.js, source_js_path, 'included.js')!
 
 	js_assets = am.get_assets(.js)
 	// check if the file isn't added twice
@@ -153,7 +133,6 @@ fn test_cleanup_cache() {
 		minify:    true
 		cache_dir: cache_dir('test_cleanup_cache')
 	}
-	clean_cache_dir(am.cache_dir)
 	// manually make the cache dir
 	os.mkdir_all(am.cache_dir) or {}
 
@@ -164,7 +143,7 @@ fn test_cleanup_cache() {
 	assert os.exists(path1) == true
 
 	// add a file to the asset manager and write it
-	am.add(.css, get_test_file_path('test2.css'), 'test2.css')!
+	am.add(.css, second_css_path, 'test2.css')!
 	css_assets := am.get_assets(.css)
 	// get the cached path
 	assert css_assets.len == 1
@@ -181,11 +160,9 @@ fn test_cleanup_cache() {
 fn test_include() {
 	mut am := assets.AssetManager{}
 
-	css_path := get_test_file_path('test1.css')
-	js_path := get_test_file_path('test1.js')
-	am.add(.css, css_path, 'other.css')!
-	am.add(.js, js_path, 'js/test.js')!
+	am.add(.css, first_css_path, 'other.css')!
+	am.add(.js, source_js_path, 'js/test.js')!
 
-	assert am.include(.css, 'other.css') == '<link rel="stylesheet" href="${css_path}">'
-	assert am.include(.js, 'js/test.js') == '<script src="${js_path}"></script>'
+	assert am.include(.css, 'other.css') == '<link rel="stylesheet" href="${first_css_path}">'
+	assert am.include(.js, 'js/test.js') == '<script src="${source_js_path}"></script>'
 }

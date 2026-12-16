@@ -367,8 +367,8 @@ fn quantized_tile_text_size(size int) int {
 
 @[inline]
 fn animated_tile_text_size(base_size int, animation_scale f64) int {
-	// gg/fontstash caches glyphs by size, so quantize the zoom animation to keep the
-	// atlas stable during long autoplay sessions.
+	// The gg text stack caches glyphs by size, so quantize the zoom animation to
+	// keep the atlas stable during long autoplay sessions.
 	return quantized_tile_text_size(int(animation_scale * (base_size - 1)))
 }
 
