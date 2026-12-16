@@ -1252,6 +1252,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	if !trivial_literal_output && needs_closure_runtime {
 		enqueue(seed_tc.closure_runtime_name('closure.closure_init'), mut used, mut queue)
 		enqueue(seed_tc.closure_runtime_name('closure.closure_create_with_data'), mut used, mut queue)
+		enqueue(seed_tc.closure_runtime_name('closure.closure_create_in_pool'), mut used, mut queue)
 		enqueue(seed_tc.closure_runtime_name('closure.closure_try_destroy'), mut used, mut queue)
 	}
 	if !trivial_literal_output {
@@ -1584,6 +1585,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 			if mvs := tc.method_values_by_fn[node_key] {
 				enqueue(seed_tc.closure_runtime_name('closure.closure_init'), mut used, mut queue)
 				enqueue(seed_tc.closure_runtime_name('closure.closure_create_with_data'), mut used, mut queue)
+				enqueue(seed_tc.closure_runtime_name('closure.closure_create_in_pool'), mut used, mut queue)
 				enqueue(seed_tc.closure_runtime_name('closure.closure_try_destroy'), mut used, mut queue)
 				for mkey in mvs {
 					enqueue(mkey, mut used, mut queue)
@@ -3911,7 +3913,7 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 			if needs_closure {
 				scan.closure_runtime_enqueued = true
 				for helper in ['closure.closure_init', 'closure.closure_create_with_data',
-					'closure.closure_try_destroy'] {
+					'closure.closure_create_in_pool', 'closure.closure_try_destroy'] {
 					enqueue(tc.closure_runtime_name(helper), mut used, mut queue)
 				}
 			}

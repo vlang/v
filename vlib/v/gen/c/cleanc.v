@@ -1407,6 +1407,7 @@ mut:
 	generic_method_candidates       map[u32]map[string][]GenericMethodCandidate
 	spawn_wrapper_names             map[string]string
 	spawn_wrapper_defs              []string
+	closure_wasm_pool_calls         map[int]string // wasm32: closure creation call node -> its trampoline pool
 	spawn_wrapper_defs_seen         map[string]bool
 	callback_wrapper_names          map[string]string
 	callback_wrapper_defs           []string
@@ -20156,6 +20157,7 @@ fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
 			if ct.starts_with('fn_ptr:') {
 				ct = g.resolve_fn_ptr_type(ct)
 			}
+			g.closure_wasm_note_cast(cast_arg_id, ct)
 			cast_arg := g.a.nodes[int(cast_arg_id)]
 			if g.gen_int128_cast(target_type, g.a.child(node, 0)) {
 				return
@@ -26814,6 +26816,7 @@ fn (g &FlatGen) global_is_thread_local(name string) bool {
 		|| g.is_builtin_panic_state(name) || g.is_builtin_arena_top(name)
 		|| g.is_builtin_errno_state(name) || g.is_trace_hook_state(name)
 		|| g.is_debug_callstack(name)
+		|| (g.closure_wasm_target() && name == g.tc.closure_runtime_name('closure.g_closure_wasm_data'))
 }
 
 fn (g &FlatGen) is_debug_callstack(name string) bool {

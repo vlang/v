@@ -4483,6 +4483,10 @@ println(c()) // 2
 println(c()) // 3
 ```
 
+On wasm32, the C backend reserves 256 trampoline slots per closure signature by default.
+Use `-d closure_pool_size=512` to raise that limit to 512. Releasing a closure makes its
+slot available again. Creating a closure when all its slots are in use causes a panic.
+
 A callback's captured values remain available while the callback is stored in a
 struct field, including when that field is assigned through a pointer to the struct.
 
