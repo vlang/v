@@ -205,6 +205,12 @@ mut:
 	header_block []u8
 }
 
+// Reserve room for the first literal fields and about five HPACK bytes per
+// stream when the same short request is repeated on one connection.
+fn request_headers_capacity(streams int) int {
+	return 16 + streams * (http2.frame_header_len + 5)
+}
+
 fn frame(typ u8, flags u8, stream u32, payload []u8) []u8 {
 	mut out := []u8{cap: http2.frame_header_len + payload.len}
 	append_frame(mut out, typ, flags, stream, payload)
@@ -499,7 +505,7 @@ fn test_many_streams_in_one_read() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{}
+	mut b := []u8{cap: 100 * (http2.frame_header_len + 26)}
 	for i in 0 .. 100 {
 		cl.append_get(mut b, u32(2 * i + 1), '/baseline2?a=${i}&b=1')
 	}
@@ -543,7 +549,7 @@ fn test_content_length_must_match() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{}
+	mut b := []u8{cap: request_headers_capacity(1) + http2.frame_header_len + 3}
 	cl.append_echo(mut b, 1, '5')
 	append_frame(mut b, http2.frame_data, http2.flag_end_stream, 1, 'abc'.bytes())
 	feed(mut w, mut c, b)
@@ -607,7 +613,7 @@ fn test_parallel_uploads_finish() {
 	size := 900000
 	body := []u8{len: size, init: u8(index * 31)}
 	mut sent := []int{len: n}
-	mut open := []u8{}
+	mut open := []u8{cap: request_headers_capacity(n)}
 	length := size.str()
 	for k in 0 .. n {
 		id := u32(2 * k + 1)
@@ -666,7 +672,7 @@ fn test_body_past_the_limit() {
 	}, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{}
+	mut b := []u8{cap: request_headers_capacity(1) + http2.frame_header_len + 1001}
 	cl.append_echo(mut b, 1, '')
 	append_frame(mut b, http2.frame_data, 0, 1, []u8{len: 1001})
 	feed(mut w, mut c, b)
@@ -704,7 +710,7 @@ fn test_held_output_is_bounded() {
 	}, 0)
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 0]])
 	mut cl := Client{}
-	mut b := []u8{}
+	mut b := []u8{cap: request_headers_capacity(4)}
 	for i in 0 .. 4 {
 		cl.append_get(mut b, u32(2 * i + 1), '/big')
 	}
@@ -810,7 +816,7 @@ fn test_frames_after_our_reset_are_ignored() {
 	}, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{}
+	mut b := []u8{cap: request_headers_capacity(1) + http2.frame_header_len + 200}
 	cl.append_echo(mut b, 1, '')
 	append_frame(mut b, http2.frame_data, 0, 1, []u8{len: 200})
 	feed(mut w, mut c, b)
@@ -1032,7 +1038,7 @@ fn test_stream_limit() {
 	}, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{}
+	mut b := []u8{cap: request_headers_capacity(h2_max_streams + 1)}
 	for i in 0 .. h2_max_streams + 1 {
 		// bodies that never come keep the streams open
 		cl.append_echo(mut b, u32(2 * i + 1), '')
@@ -1212,7 +1218,7 @@ fn test_reset_streams_keep_counting_until_due() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{}
+	mut b := []u8{cap: request_headers_capacity(150) + 150 * (http2.frame_header_len + cancel_payload.len)}
 	// 150 cancels and refusals in all: under h2_cancels, so the connection stays
 	for k in 0 .. 150 {
 		id := u32(2 * k + 1)
@@ -1678,7 +1684,7 @@ fn test_bodies_at_once_are_bounded() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	fit := int(c.h2.budget / c.h2.stream_win) // 16 at the defaults
-	mut b := []u8{}
+	mut b := []u8{cap: request_headers_capacity(fit + 1)}
 	for i in 0 .. fit + 1 {
 		cl.append_echo(mut b, u32(2 * i + 1), '')
 	}
@@ -1705,11 +1711,11 @@ fn test_small_bodies_at_once_are_served() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	n := 100
-	mut b := []u8{}
+	payload := 'ninebytes'.bytes()
+	mut b := []u8{cap: request_headers_capacity(n) + n * (http2.frame_header_len + payload.len)}
 	for i in 0 .. n {
 		cl.append_echo(mut b, u32(2 * i + 1), '9')
 	}
-	payload := 'ninebytes'.bytes()
 	for i in 0 .. n {
 		append_frame(mut b, http2.frame_data, http2.flag_end_stream, u32(2 * i + 1), payload)
 	}
