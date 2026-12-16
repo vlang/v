@@ -33,6 +33,9 @@ at the end of the owning value's lexical scope, on every exit path.
 * A copy through a pointer, such as `c := unsafe { *p }` for a `&map`, shares
   the pointee's buffers, so it is a borrow too. To release a map handed over by
   pointer, call `unsafe { p.free() }`; it leaves an empty map for the owner.
+* A local initialized by an unsafe lookup through a map pointer borrows an existing
+  entry. On a miss, the local owns the default value created for that lookup.
+  Reassigning an existing local copies a hit into independent storage.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
 ## Borrows and last use
@@ -138,7 +141,8 @@ cases remain conservative.
 ## Interop and opt-outs
 
 * `@[manualfree]` on a function, or `manualfree` as a global flag, disables all
-  inserted cleanup for that body.
+  inserted cleanup for that body. Explicit map freeing releases the backing
+  storage. The caller manages the lifetimes of the entries.
 * C pointers are non-owning unless explicitly wrapped in an owning type.
 * Custom `free()` methods are destructor hooks; `unsafe` must not turn a
   borrowed value into an owner.

@@ -19,6 +19,7 @@ import inside one is safe.
 | `$compile_warn` | report without stopping |
 | `$embed_file` | inline a file's bytes or text |
 | `$tmpl` | render a template |
+| `$html` | render an escaped HTML template |
 | `$env` | read an environment variable |
 | `$d` | read a `-d name=value` define |
 | `$res` | embed an Android resource |
@@ -50,6 +51,62 @@ fn main() {
 
 `meta_reference_test.v` checks this example using the regular compiler. See
 [`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
+
+To select a type for a declaration, mark the function `@[comptime]` and return `type`.
+
+```v
+@[comptime]
+fn word(bits int) type {
+	if bits == 32 {
+		return u32
+	}
+	return u64
+}
+
+type Word = $comptime(word(32))
+
+fn main() {
+	assert sizeof(Word) == 4
+}
+```
+
+For a fixed layout, return an anonymous struct directly. When exporting a type from a public
+function, place the fields that callers can access under `pub:`. A generic function can use
+its type parameters in the fields. Each call substitutes the supplied types into the layout.
+
+For a computed layout, start with `mut s := $struct()` and call `s.add_field(name, type)`
+in an ordinary `for` loop. Names must be unique V field identifiers. Fields keep their
+insertion order.
+
+```v
+@[comptime]
+pub fn point_type[T]() type {
+	return struct {
+	pub:
+		x T
+	}
+}
+
+@[comptime]
+fn columns(n int) type {
+	mut s := $struct()
+	for i in 0 .. n {
+		s.add_field('col_${i}', int)
+	}
+	return s
+}
+
+type Point = $comptime(point_type[int]())
+type SmallPoint = $comptime(point_type[u16]())
+type Row = $comptime(columns(2))
+
+fn main() {
+	assert sizeof(SmallPoint) == 2
+	p := Point{ x: 20 }
+	row := Row{ col_0: p.x, col_1: 22 }
+	assert row.col_0 + row.col_1 == 42
+}
+```
 
 Use ordinary formatted interpolation or `.str()` to build strings during meta evaluation.
 Arrays, maps, and default struct strings retain their runtime formatting, including nested

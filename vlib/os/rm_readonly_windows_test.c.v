@@ -122,6 +122,16 @@ fn deny_rights(path string, rights string) {
 	assert made.exit_code == 0, made.output
 }
 
+// Run the single test file directly. Sending each define through `v test`
+// also rebuilds the test runner for each of the six variants.
+fn run_disposition_tests(define string, filter string) {
+	binary := os.join_path(os.vtmp_dir(), 'disposition_${os.getpid()}.exe')
+	defer { os.rm(binary) or {} }
+	res := os.exec([@VEXE, '-cc', @CCOMPILER, '-d', define, '-run-only', filter, '-o', binary,
+		'run', @FILE])
+	assert res.exit_code == 0, '${define}: ${res.output}'
+}
+
 fn test_the_fallback_passes_this_file() {
 	$if v_os_force_disposition_fallback ? {
 		return
@@ -129,8 +139,7 @@ fn test_the_fallback_passes_this_file() {
 	// The fallback (clear the read-only flag, FileDispositionInfo, put the attributes back) runs
 	// only where FileDispositionInfoEx is refused, which NTFS never does: run every test here
 	// again with the define that makes os.rmdir take it.
-	res := os.exec([@VEXE, '-d', force_fallback, 'test', @FILE])
-	assert res.exit_code == 0, res.output
+	run_disposition_tests(force_fallback, 'test_*')
 }
 
 fn test_rm_restores_read_only_file_attributes_after_a_sharing_failure() {
@@ -738,9 +747,7 @@ fn test_rmdir_takes_the_fallback_only_for_its_triggers() {
 		// No local file system refuses FileDispositionInfoEx with 50 or 1: run this test again with
 		// os.rmdir taking each code as that call's error, a trigger or not.
 		for code in [87, 50, 1, 5, 32] {
-			res := os.exec([@VEXE, '-d', 'v_os_force_disposition_code=${code}', '-run-only', @FN,
-				'test', @FILE])
-			assert res.exit_code == 0, '${code}: ${res.output}'
+			run_disposition_tests('v_os_force_disposition_code=${code}', @FN)
 		}
 		return
 	}

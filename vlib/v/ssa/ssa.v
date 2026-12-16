@@ -538,8 +538,12 @@ pub mut:
 	// `@[noinline]` functions, by SSA function name; the optimizer's inliner
 	// leaves their calls alone.
 	noinline_fns map[string]bool
+	// Explicit inline hints can raise the budget for small accessors.
+	inline_fns map[string]bool
 	// Function name -> index, so registering a symbol does not scan funcs.
 	func_index map[string]int
+	// The synthesized array append helper, distinct from user functions.
+	array_push_id int = -1
 mut:
 	// A function worker builds one body at a time: constants are interned per
 	// function, and values of the worker's earlier functions are out of bounds.

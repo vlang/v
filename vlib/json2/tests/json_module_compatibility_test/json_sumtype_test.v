@@ -132,3 +132,15 @@ fn test_sum_types_with_i32() {
 	assert node[0].value == Value(i32(128))
 	assert node[1].value == Value('mystring')
 }
+
+struct Test {
+	optional_sumtype ?MySumtype
+}
+
+type MySumtype = int | string
+
+fn test_simple() {
+	test := Test{}
+	encoded := json2.encode(test, escape_unicode: true)
+	assert dump(encoded) == '{}'
+}

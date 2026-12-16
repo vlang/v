@@ -3754,6 +3754,57 @@ fn (tc &TypeChecker) if_rune_tails_fit_byte(id flat.NodeId) bool {
 	return false
 }
 
+// negated_long_long_literal returns the integer literal that the C backend writes with an `LL`
+// suffix when `id` is the operand of a unary minus: `id` itself, or the literal under its
+// parentheses (no other node is looked through), when its value is above 2147483647 and at most
+// 9223372036854775807. In a translated file a literal whose C type is unsigned (a nondecimal one up
+// to 0xffff_ffff) is left out, as its negation wraps at 32 bits in C. `tc` may be nil; the file
+// then counts as not translated. The C backend and the SSA builder both ask this function.
+pub fn negated_long_long_literal(a &flat.FlatAst, tc &TypeChecker, id flat.NodeId) ?flat.NodeId {
+	if isnil(a) || int(id) < 0 || int(id) >= a.nodes.len {
+		return none
+	}
+	mut literal_id := id
+	mut node := a.nodes[int(id)]
+	for node.kind == .paren && node.children_count == 1 {
+		literal_id = a.child(&node, 0)
+		node = a.nodes[int(literal_id)]
+	}
+	if node.kind != .int_literal || !int_literal_needs_long_long_suffix(node.value) {
+		return none
+	}
+	if node_is_in_translated_file(a, tc, literal_id) {
+		if typ := tc.translated_integer_literal_type(literal_id) {
+			if typ is Primitive && typ.props.has(.integer) && typ.props.has(.unsigned) {
+				return none
+			}
+		}
+	}
+	return literal_id
+}
+
+// int_literal_needs_long_long_suffix reports whether the integer literal `value` is above INT_MAX
+// and within the signed 64-bit range, so that it needs an `LL` suffix before it is negated. MSVC
+// types such a literal as unsigned long when it fits 32 bits, so an unsuffixed `-2147483648`
+// widens to +2147483648.
+pub fn int_literal_needs_long_long_suffix(value string) bool {
+	text := if value.contains_u8(`_`) { value.replace('_', '') } else { value }
+	n := strconv.parse_uint(text, util.v_literal_parse_base(text), 64) or { return false }
+	return n > 2147483647 && n <= 9223372036854775807
+}
+
+// node_is_in_translated_file reports whether node `id` of `a` comes from a file that `tc` read as
+// `@[translated]`. A nil checker, a checker with no translated file, and an id out of range give
+// false.
+pub fn node_is_in_translated_file(a &flat.FlatAst, tc &TypeChecker, id flat.NodeId) bool {
+	if isnil(a) || isnil(tc) || tc.translated_files.len == 0 || int(id) < 0
+		|| int(id) >= a.nodes.len {
+		return false
+	}
+	file := a.source_files[a.node(id).pos.id] or { return false }
+	return tc.translated_files[file.name]
+}
+
 // translated_integer_literal_type returns the C type of an integer literal in a translated file:
 // `int`, then `unsigned int` (nondecimal only), then a signed or unsigned 64-bit type.
 pub fn (tc &TypeChecker) translated_integer_literal_type(id flat.NodeId) ?Type {
@@ -9128,6 +9179,11 @@ fn is_builtin_slice_index_array_type(typ &Type) bool {
 	return clean is Array && is_builtin_slice_index_type(clean.elem_type)
 }
 
+@[inline]
+fn (t &Type) is_meta_type() bool {
+	return t is Struct && t.name_id == flat.source_type_meta
+}
+
 // check_ident validates check ident state for types.
 fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	name := node.value_text()
@@ -9243,6 +9299,10 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 			|| tc.node_has_enclosing_generic_param(id, name)
 			|| tc.source_enclosing_fn_has_generic_param(id, name)
 		if active_generic_ident {
+			if tc.fn_context.return_type.is_meta_type() {
+				tc.register_synth_type(id, tc.fn_context.return_type)
+				return
+			}
 			tc.register_synth_type(id, generic_placeholder_type(node.source_value_id()))
 			return
 		}
@@ -9315,6 +9375,10 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 		}
 	}
 	if typ := tc.fn_value_type(name) {
+		if typ is FnType && typ.return_type.is_meta_type() && !tc.ident_is_call_callee_or_generic_base(id) {
+			tc.record_value_error(.assignment_mismatch, 'a type-returning function cannot be used as a runtime value', id)
+			return
+		}
 		if key := tc.ident_fn_value_key(name) {
 			tc.remember_resolved_fn_value(id, key)
 		}
@@ -9324,6 +9388,10 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	if is_builtin_type_name_id(node.source_value_id())
 		|| (name[0].is_capital() && tc.type_name_known(node.source_value_id()))
 		|| (tc.generated_files.len > 0 && tc.type_name_known_in_current_module(node.source_value_id())) {
+		if tc.fn_context.return_type.is_meta_type() {
+			tc.register_synth_type(id, tc.fn_context.return_type)
+			return
+		}
 		tc.record_value_error(.assignment_mismatch, '`${name}` must be initialized', id)
 		tc.register_synth_type(id, builtin_void_type)
 		return
@@ -12154,6 +12222,9 @@ fn interface_implements_interface_guarded(tc &TypeChecker, actual_name_id u32, e
 	if actual == expected {
 		return true
 	}
+	if expected in tc.spec_interface_files {
+		return false
+	}
 	guard_key := InterfaceSatisfactionPair{ actual: actual, expected: expected }
 	if guard_key in visited {
 		return false
@@ -12326,6 +12397,9 @@ pub fn (tc &TypeChecker) named_type_implements_interface(concrete_name_id u32, i
 // while assuming the pair would let any type with `clone() Self`, such as `string`,
 // implement `Cloner` through its covariant return, which cgen cannot dispatch.
 fn named_type_implements_interface_guarded(tc &TypeChecker, concrete_name_id u32, iface_name_id u32, visited []InterfaceSatisfactionPair) bool {
+	if !tc.spec_interface_accepts(concrete_name_id, iface_name_id) {
+		return false
+	}
 	if tc.interface_has_no_requirements(iface_name_id) {
 		return true
 	}
@@ -18277,6 +18351,10 @@ fn (tc &TypeChecker) parse_type_uncached(source_id u32) Type {
 	if source_id == 0 {
 		return builtin_void_type
 	}
+	// The compile-time result type belongs to no module.
+	if source_id == flat.source_type_meta {
+		return make_struct_type(source_id)
+	}
 	// Exact scalar spellings cannot carry wrappers or nominal type arguments.
 	if scalar_builtin_type_name_id(source_id) {
 		return builtin_type_value_id(source_id)
@@ -21284,6 +21362,13 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 			}
 		}
 		if shape.has(.dotted) && name_id !in tc.structs && name_id !in tc.type_aliases.ids {
+			// `mod.Box[main.Doc]`, which locks the program type `Doc`, is registered as
+			// `mod.Box[Doc]`. The C name of `main.Box[int]` needs its own `main.`.
+			if shape.has(.bracketed) && !query.has(.main_prefix) {
+				if unlocked_id := flat.source_type_existing_id(strip_main_module_qualifier(name)) {
+					if unlocked_id in tc.structs { return tc.c_struct_type_name(unlocked_id) }
+				}
+			}
 			// An import-alias prefix (`json.Any` for `import x.json2 as json`)
 			// can survive in recorded types; resolve by unique short name.
 			if resolved_source_id := tc.unique_qualified_type_name(flat.source_type_syntax(name_id).unqualified()) {
@@ -21364,6 +21449,26 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		return 'multi_return_${parts.join('_')}'
 	}
 	return 'int'
+}
+
+// strip_main_module_qualifier turns `main.Point` into `Point` everywhere in a
+// type text (`[]main.Point`, `map[string]main.Point`), but keeps `domain.Point`.
+pub fn strip_main_module_qualifier(name string) string {
+	if !name.contains('main.') {
+		return name
+	}
+	mut sb := strings.new_builder(name.len)
+	mut i := 0
+	for i < name.len {
+		if name[i] == `m` && name[i..].starts_with('main.') && (i == 0
+			|| !(name[i - 1].is_alnum() || name[i - 1] == `_` || name[i - 1] == `.`)) {
+			i += 5
+			continue
+		}
+		sb.write_u8(name[i])
+		i++
+	}
+	return sb.str()
 }
 
 // Foreign struct and union declarations share the semantic Struct type. The

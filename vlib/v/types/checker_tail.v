@@ -2316,7 +2316,7 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_in_value(id flat.NodeId,
 		}
 		if node.kind == .call {
 			for source in tc.ownership_call_result_sources(id) {
-				return tc.returned_receiver_call_local_storage(id, source, '', typ, ancestors, local_sources) or { continue }
+				return tc.returned_receiver_call_local_storage(id, source, '', *typ, ancestors, local_sources) or { continue }
 			}
 		}
 		if node.kind == .ident {
@@ -4267,7 +4267,46 @@ fn (mut tc TypeChecker) register_empty_return(id flat.NodeId) {
 
 // check_call validates check call state for types.
 @[direct_array_access]
+fn (mut tc TypeChecker) check_struct_builder_call(id flat.NodeId, node flat.Node) bool {
+	callee := tc.a.node(tc.a.child(&node, 0))
+	if callee.kind == .ident && callee.value == '$struct' {
+		if node.children_count != 1 {
+			tc.record_error(.call_arg_mismatch, '`$struct()` takes no arguments', id)
+		}
+		tc.register_synth_type(id, tc.fn_context.return_type)
+		return true
+	}
+	if callee.kind != .selector || callee.value != 'add_field' {
+		return false
+	}
+	receiver := tc.a.child(callee, 0)
+	if !tc.resolve_type(receiver).is_meta_type() {
+		return false
+	}
+	tc.check_node(receiver)
+	tc.check_builtin_array_mutable_receiver(receiver)
+	if node.children_count != 3 {
+		tc.record_error(.call_arg_mismatch, '`add_field` expects a name and a type', id)
+	} else {
+		name := tc.a.child(&node, 1)
+		typ := tc.a.child(&node, 2)
+		tc.check_node(name)
+		tc.check_node(typ)
+		if tc.resolve_type(name) !is String {
+			tc.record_error(.call_arg_mismatch, 'field name must be a string', name)
+		}
+		if !tc.resolve_type(typ).is_meta_type() && tc.a.node(typ).kind != .typeof_expr {
+			tc.record_error(.call_arg_mismatch, 'expected a field type', typ)
+		}
+	}
+	tc.remember_expr_type(id, builtin_void_type)
+	return true
+}
+
 fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
+	if tc.fn_context.return_type.is_meta_type() && tc.check_struct_builder_call(id, node) {
+		return
+	}
 	// The callee's declared value type is asked for up to three times while
 	// this call is resolved (see selector_declared_value_type_at).
 	previous_callee := tc.sel_decl_memo_callee
@@ -4791,6 +4830,11 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if info0 := tc.resolve_call_info(id, node) {
+		if info0.return_type.is_meta_type() && tc.meta_evaluation_depth == 0
+			&& !tc.fn_context.return_type.is_meta_type() {
+			tc.record_error(.call_arg_mismatch, 'a type-returning function can only be called at compile time', id)
+			return
+		}
 		if tc.record_empty_array_generic_call_errors(node, info0) {
 			return
 		}
@@ -5708,6 +5752,11 @@ struct GenericCompileErrorInstantiation {
 fn (mut tc TypeChecker) check_instantiated_generic_diagnostics(call_id flat.NodeId, call flat.Node, info CallInfo) {
 	mut instantiation := tc.generic_compile_error_instantiation(call, info) or { return }
 	error_count := tc.errors.len
+	$if ownership ? {
+		if tc.ownership_checks_threads() && !tc.ownership_file_keeps_value_semantics(instantiation.decl_file) {
+			tc.ownership_check_generic_threads(call_id, info, instantiation)
+		}
+	}
 	tc.check_instantiated_generic_as_casts(info, instantiation)
 	for index in 1 .. 5 {
 		if tc.errors.len != error_count {
@@ -14572,6 +14621,11 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			if channel_param is Pointer {
 				expected_base := *channel_param.base_type
 				push := channel_method == .try_push
+				$if ownership ? {
+					if push && tc.ownership_checks_threads() {
+						tc.ownership_require_thread_type(arg_id, expected_base, .send, 'channel send')
+					}
+				}
 				keep_pointer := if push {
 					tc.type_compatible(channel_arg, expected_base)
 				} else {
