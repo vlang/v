@@ -4506,6 +4506,7 @@ fn (mut b Builder) register_array_runtime_stubs() {
 	p2 << ptr_array
 	p2 << ptr_i8
 	if array_push_id := b.register_runtime_function('array_push', b.void_type, p2) {
+		b.m.array_push_id = array_push_id
 		b.generate_array_push_body(array_push_id)
 	}
 
@@ -13971,9 +13972,29 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 				lhs_value_type := b.value_type(lhs)
 				rhs_value_type := b.value_type(rhs)
 				if b.is_int_type(lhs_value_type) {
-					mut width := b.scalar_type_width(lhs_value_type)
+					// An untyped integer literal beside a 32-bit operand does not widen
+					// + - * / % & | ^ when literal_is_32_bit_in_c lists it: `u32(x) - 1` stays
+					// u32 and wraps at 32 bits. Any other literal still widens it, as before this
+					// rule (`x + 4294967296`, `x + -2147483648`, `x - 010`), and so does any literal
+					// beside an 8- or 16-bit operand: `x + 1` with x u8 255 is 256 in a wider slot.
+					// Beside a 64-bit operand the operation is 64 bits either way. In a @[translated]
+					// file the checker types a literal on the left of an i32 as `int`, so `1 - x`
+					// stays 64 bits there, as before. Shifts are left to the rule above, which takes
+					// their width from the left operand's checker type.
+					lhs_literal_kept_narrow := lhs_literal && !rhs_literal
+						&& node.op !in [.left_shift, .right_shift, .right_shift_unsigned]
+						&& b.scalar_type_width(rhs_value_type) == 32
+						&& b.literal_is_32_bit_in_c(lhs_id, b.is_unsigned_type(rhs_value_type))
+					rhs_literal_kept_narrow := rhs_literal && !lhs_literal
+						&& b.scalar_type_width(lhs_value_type) == 32
+						&& b.literal_is_32_bit_in_c(rhs_id, b.is_unsigned_type(lhs_value_type))
+					mut width := if lhs_literal_kept_narrow {
+						0
+					} else {
+						b.scalar_type_width(lhs_value_type)
+					}
 					if node.op !in [.left_shift, .right_shift, .right_shift_unsigned]
-						&& b.is_int_type(rhs_value_type) {
+						&& b.is_int_type(rhs_value_type) && !rhs_literal_kept_narrow {
 						width = int_max(width, b.scalar_type_width(rhs_value_type))
 					}
 					if width > b.scalar_type_width(result) {
@@ -14133,6 +14154,49 @@ fn (b &Builder) is_integer_literal_expr(id flat.NodeId) bool {
 		return b.is_integer_literal_expr(b.a.child(&node, 0))
 	}
 	return false
+}
+
+// literal_is_32_bit_in_c reports whether build_infix keeps + - * / % & | ^ between the integer
+// literal expression `id` and a 32-bit operand, unsigned when `beside_unsigned` is set, at 32
+// bits. It is true for these only: a decimal literal up to 2147483647; a hex, octal or binary literal up to
+// 0x7fff_ffff, or up to 0xffff_ffff beside an unsigned operand; either of these under
+// parentheses, a plus or a minus, except where the C backend writes the negated literal with
+// `LL` (types.negated_long_long_literal: a literal above 0x7fff_ffff, under parentheses only, outside
+// an unsigned literal of a translated file). In each of these the C that the C backend writes
+// computes + - * / % & | ^ in the operand's own type. A literal with a leading 0 and no x, o or b
+// after it is read as octal by C and as decimal by the native backends: it is true when its value
+// is below 8, where both read the same number (`07`), and false otherwise, where the value
+// differs anyway (`010` is 8 in C and 10 natively). Any other expression, and a literal of more
+// than 64 bits, is false.
+fn (b &Builder) literal_is_32_bit_in_c(id flat.NodeId, beside_unsigned bool) bool {
+	if !b.valid_node_id(id) {
+		return false
+	}
+	node := b.a.nodes[int(id)]
+	if node.children_count > 0 && (node.kind == .paren
+		|| (node.kind == .prefix && node.op in [.plus, .minus])) {
+		operand := b.a.child(&node, 0)
+		if node.kind == .prefix && node.op == .minus {
+			if _ := types.negated_long_long_literal(b.a, b.tc, operand) {
+				return false
+			}
+		}
+		return b.literal_is_32_bit_in_c(operand, beside_unsigned)
+	}
+	if node.kind != .int_literal {
+		return false
+	}
+	text := node.value_text()
+	prefixed := text.len > 1 && text[0] == `0`
+	if prefixed && text[1] !in [`x`, `X`, `o`, `O`, `b`, `B`] {
+		// Octal in C, decimal natively: the same number only below 8.
+		decimal := strconv.parse_uint(text.replace('_', ''), 10, 64) or { return false }
+		return decimal < 8
+	}
+	// With base 0, parse_uint reads the 0x, 0o and 0b prefixes and the underscores.
+	value := strconv.parse_uint(text, 0, 64) or { return false }
+	limit := if !prefixed || !beside_unsigned { u64(0x7fff_ffff) } else { u64(0xffff_ffff) }
+	return value <= limit
 }
 
 fn (b &Builder) is_float_literal_expr(id flat.NodeId) bool {

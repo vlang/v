@@ -353,6 +353,8 @@ NB: the build flags are shared with the run command too:
     It checks every function. A build leaves out the bodies of the standard library functions
     that the program cannot reach, as it does not compile them either; the environment
     variable V_CHECK_LIBRARY_BODIES=all makes a build check them too.
+    An identifier in another module with the same name as a private constant does
+    not count as a use of that constant when checking for unused declarations.
 
   -check-syntax
     Only scan and parse the files, but then stop. Useful for very quick syntax checks.

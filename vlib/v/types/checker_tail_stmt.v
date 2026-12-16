@@ -3754,6 +3754,57 @@ fn (tc &TypeChecker) if_rune_tails_fit_byte(id flat.NodeId) bool {
 	return false
 }
 
+// negated_long_long_literal returns the integer literal that the C backend writes with an `LL`
+// suffix when `id` is the operand of a unary minus: `id` itself, or the literal under its
+// parentheses (no other node is looked through), when its value is above 2147483647 and at most
+// 9223372036854775807. In a translated file a literal whose C type is unsigned (a nondecimal one up
+// to 0xffff_ffff) is left out, as its negation wraps at 32 bits in C. `tc` may be nil; the file
+// then counts as not translated. The C backend and the SSA builder both ask this function.
+pub fn negated_long_long_literal(a &flat.FlatAst, tc &TypeChecker, id flat.NodeId) ?flat.NodeId {
+	if isnil(a) || int(id) < 0 || int(id) >= a.nodes.len {
+		return none
+	}
+	mut literal_id := id
+	mut node := a.nodes[int(id)]
+	for node.kind == .paren && node.children_count == 1 {
+		literal_id = a.child(&node, 0)
+		node = a.nodes[int(literal_id)]
+	}
+	if node.kind != .int_literal || !int_literal_needs_long_long_suffix(node.value) {
+		return none
+	}
+	if node_is_in_translated_file(a, tc, literal_id) {
+		if typ := tc.translated_integer_literal_type(literal_id) {
+			if typ is Primitive && typ.props.has(.integer) && typ.props.has(.unsigned) {
+				return none
+			}
+		}
+	}
+	return literal_id
+}
+
+// int_literal_needs_long_long_suffix reports whether the integer literal `value` is above INT_MAX
+// and within the signed 64-bit range, so that it needs an `LL` suffix before it is negated. MSVC
+// types such a literal as unsigned long when it fits 32 bits, so an unsuffixed `-2147483648`
+// widens to +2147483648.
+pub fn int_literal_needs_long_long_suffix(value string) bool {
+	text := if value.contains_u8(`_`) { value.replace('_', '') } else { value }
+	n := strconv.parse_uint(text, util.v_literal_parse_base(text), 64) or { return false }
+	return n > 2147483647 && n <= 9223372036854775807
+}
+
+// node_is_in_translated_file reports whether node `id` of `a` comes from a file that `tc` read as
+// `@[translated]`. A nil checker, a checker with no translated file, and an id out of range give
+// false.
+pub fn node_is_in_translated_file(a &flat.FlatAst, tc &TypeChecker, id flat.NodeId) bool {
+	if isnil(a) || isnil(tc) || tc.translated_files.len == 0 || int(id) < 0
+		|| int(id) >= a.nodes.len {
+		return false
+	}
+	file := a.source_files[a.node(id).pos.id] or { return false }
+	return tc.translated_files[file.name]
+}
+
 // translated_integer_literal_type returns the C type of an integer literal in a translated file:
 // `int`, then `unsigned int` (nondecimal only), then a signed or unsigned 64-bit type.
 pub fn (tc &TypeChecker) translated_integer_literal_type(id flat.NodeId) ?Type {

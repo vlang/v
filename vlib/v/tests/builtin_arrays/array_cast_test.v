@@ -121,3 +121,21 @@ fn test_array_pointer_cast_retains_branch_header_after_return() {
 	assert *first_match == [u8(22)]
 	assert *second_match == [u8(32), 43]
 }
+
+// vfmt off
+@[noinline]
+fn retained_parenthesized_header(n u8) &[]u8 {
+	mut bytes := [n]
+	p := unsafe { &[]u8((bytes)) }
+	bytes << u8(42)
+	return p
+}
+// vfmt on
+
+fn test_array_pointer_cast_retains_parenthesized_header_after_return() {
+	first := retained_parenthesized_header(11)
+	second := retained_parenthesized_header(22)
+	assert first != second
+	assert *first == [u8(11), 42]
+	assert *second == [u8(22), 42]
+}

@@ -54,6 +54,9 @@ const indirect_arg_home = 54
 // A narrow load can perform the following integer extension itself.
 const extended_load_home = 55
 
+// An adjacent arithmetic instruction or comparison extends this operand.
+const extended_operand_home = 56
+
 // A float value's home is d8-d15, recorded above the integer register numbers.
 const float_home_base = 64
 
@@ -101,6 +104,12 @@ struct RaActive {
 	reg   int
 }
 
+// CopyLink is a node of the per-destination lists of lowered phi copies.
+struct CopyLink {
+	next   int
+	source int
+}
+
 // value_home_reg returns the register a value lives in, or 0. The table covers
 // the current function's value ids (see reset_value_slots).
 @[inline]
@@ -117,6 +126,148 @@ fn (mut g Gen) clear_value_homes() {
 		g.value_homes[index] = 0
 	}
 	g.value_home_ids.clear()
+}
+
+// copy_table_index returns the position of a value in copy_heads, or -1 for a
+// value outside the current function's table.
+@[inline]
+fn (g &Gen) copy_table_index(val_id int) int {
+	index := val_id - g.slot_value_base
+	if val_id <= 0 || index < 0 || index >= g.slot_value_count || index >= g.copy_heads.len {
+		return -1
+	}
+	return index
+}
+
+// is_dead_copy_dest says whether a value is a lowered phi that nothing reads
+// (see mark_dead_copies). A copy into it emits no code, and the value gets
+// neither a register nor a stack slot.
+@[inline]
+fn (g &Gen) is_dead_copy_dest(val_id int) bool {
+	index := g.copy_table_index(val_id)
+	return index >= 0 && g.copy_heads[index] > 0
+}
+
+// is_dead_copy says whether an instruction is a copy into such a phi. A phi is
+// only dead when every copy into it has two operands, so the destination alone
+// decides.
+@[inline]
+fn (g &Gen) is_dead_copy(instr ssa.Instruction) bool {
+	if instr.op != .assign || instr.operands.len == 0 {
+		return false
+	}
+	return g.is_dead_copy_dest(int(instr.operands[0]))
+}
+
+// clear_dead_copies forgets the lowered phi copies of the previous function.
+fn (mut g Gen) clear_dead_copies() {
+	for index in g.copy_dest_ids {
+		g.copy_heads[index] = 0
+	}
+	g.copy_dest_ids.clear()
+	g.copy_links.clear()
+}
+
+// mark_copy_read records that a lowered phi is read, and queues it so that the
+// sources of its copies become read as well.
+@[inline]
+fn (mut g Gen) mark_copy_read(val_id int) {
+	index := g.copy_table_index(val_id)
+	if index >= 0 && g.copy_heads[index] > 0 {
+		g.copy_heads[index] = -g.copy_heads[index]
+		g.ra_worklist << index
+	}
+}
+
+// mark_dead_copies finds the lowered phis of a function that nothing reads.
+//
+// Phi elimination leaves a phi as a value defined by one `assign` copy per
+// predecessor. A variable assigned in the body of a loop gets a phi in the
+// header of every enclosing loop, and with two nested loops those phis feed
+// each other: the inner one is copied to the outer one on the way out, and back
+// on the way in. Each has a user, so counting uses never removes the pair. Its
+// copies ran on every iteration, and its values held registers over both loops
+// that the values the loops do read then had to do without.
+//
+// A lowered phi is read when an instruction other than a copy has it as a
+// value operand, or when it is the source of a copy into a phi that is read. No
+// emitted instruction loads any other phi, so the copies into it are dropped.
+//
+// Only an `assign` with two operands into a phi_result can be dropped. For
+// other instructions, skip block targets because their IDs can coincide with
+// value IDs. Functions with inline assembly keep all of their copies.
+//
+// copy_heads holds, for each such phi, the position + 1 in copy_links of its
+// last copy, negated once the phi is known to be read. What is left positive is
+// dead.
+fn (mut g Gen) mark_dead_copies(func &ssa.Function) {
+	if !g.has_phi_copies {
+		// reset_value_slots saw no copy in this function.
+		return
+	}
+	for blk_id in func.blocks {
+		for val_id in g.m.blocks[blk_id].instrs {
+			val := g.m.values[val_id]
+			if val.kind != .instruction {
+				continue
+			}
+			instr := g.m.instrs[val.index]
+			if instr.op == .inline_asm {
+				g.clear_dead_copies()
+				return
+			}
+			if instr.op != .assign || instr.operands.len != 2 {
+				continue
+			}
+			dest := int(instr.operands[0])
+			index := g.copy_table_index(dest)
+			if index < 0 || g.m.values[dest].kind != .phi_result {
+				continue
+			}
+			if g.copy_heads[index] == 0 {
+				g.copy_dest_ids << index
+			}
+			g.copy_links << CopyLink{
+				next:   g.copy_heads[index]
+				source: int(instr.operands[1])
+			}
+			g.copy_heads[index] = g.copy_links.len
+		}
+	}
+	if g.copy_dest_ids.len == 0 {
+		return
+	}
+	g.ra_worklist.clear()
+	for blk_id in func.blocks {
+		for val_id in g.m.blocks[blk_id].instrs {
+			val := g.m.values[val_id]
+			if val.kind != .instruction {
+				continue
+			}
+			instr := g.m.instrs[val.index]
+			if instr.op == .assign && instr.operands.len == 2 {
+				index := g.copy_table_index(int(instr.operands[0]))
+				if index >= 0 && g.copy_heads[index] != 0 {
+					// The source is read only if the destination is.
+					continue
+				}
+			}
+			for i, operand in instr.operands {
+				if !instr.is_block_operand(i) {
+					g.mark_copy_read(int(operand))
+				}
+			}
+		}
+	}
+	for g.ra_worklist.len > 0 {
+		index := g.ra_worklist.pop()
+		mut link_at := -g.copy_heads[index]
+		for link_at > 0 {
+			link := g.copy_links[link_at - 1]
+			g.mark_copy_read(link.source)
+			link_at = link.next
+		}
+	}
 }
 
 fn (g &Gen) regalloc_eligible(val_id int, instr ssa.Instruction) bool {
@@ -245,8 +396,10 @@ fn (mut g Gen) regalloc_mark_crossing(index int) {
 fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	g.clear_value_homes()
 	g.param_uses.clear()
+	g.clear_dead_copies()
 	g.saved_float_pairs = 0
 	g.ensure_regalloc_tables(func)
+	g.mark_dead_copies(func)
 	g.ra_list.clear()
 	g.ra_clobbers.clear()
 	g.ra_crossing.clear()
@@ -287,7 +440,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				g.ra_clobbers << 2 * pos - 1
 				g.ra_clobbers << 2 * pos + 1
 			}
-			if instr.op == .assign && instr.operands.len >= 2 {
+			if instr.op == .assign && instr.operands.len >= 2 && !g.is_dead_copy(instr) {
 				// A phi lowered to copies: the destination has one definition per
 				// predecessor, so it is live across the blocks between them.
 				dest := int(instr.operands[0])
@@ -472,6 +625,11 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				g.regalloc_assign_home(iv.value, iv.folded_home, 0)
 				continue
 			}
+			if !iv.crosses && iv.uses == 1 && iv.end == iv.start + 1
+				&& g.can_fold_extension(func, iv) {
+				g.regalloc_assign_home(iv.value, extended_operand_home, 0)
+				continue
+			}
 			if iv.branch_use && !iv.crosses && iv.end == iv.start + 1 {
 				if cond := g.branch_condition(iv.value) {
 					g.regalloc_assign_home(iv.value, int(cond), flags_home_base)
@@ -558,6 +716,40 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	pairs := g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
 	g.coalesce_phi_copies(func)
 	return pairs
+}
+
+// Folding into the next instruction keeps the source live until that
+// instruction reads its operands. Leave load-extension pairs to the load.
+fn (g &Gen) can_fold_extension(func &ssa.Function, iv LiveInterval) bool {
+	v := g.m.values[iv.value]
+	if v.kind != .instruction { return false }
+	ext := g.m.instrs[v.index]
+	if ext.op !in [.zext, .sext] || ext.operands.len != 1 || g.m.type_size(v.typ) != 8
+		|| g.m.type_store.types[v.typ].kind != .int_t {
+		return false
+	}
+	src := g.m.values[ext.operands[0]]
+	if g.narrow_int_width(src.typ) == 0 || (src.kind == .instruction && g.m.instrs[src.index].op == .load) {
+		return false
+	}
+	bi := g.ra_value_block[iv.value - g.slot_value_base]
+	ids := g.m.blocks[func.blocks[bi]].instrs
+	next := g.m.values[ids[iv.end - g.ra_block_first[bi]]]
+	if next.kind != .instruction { return false }
+	op := g.m.instrs[next.index]
+	if op.operands.len != 2 || op.op !in [.add, .sub, .eq, .ne, .lt, .le, .gt, .ge, .ult, .ule,
+		.ugt, .uge]
+		|| g.is_float_type(op.typ) {
+		return false
+	}
+	left := op.operands[0] == iv.value
+	if left && op.op !in [.add, .eq, .ne] { return false }
+	other := op.operands[if left { 1 } else { 0 }]
+	if !g.regalloc_scalar(other) || g.is_float_type(g.m.values[other].typ) { return false }
+	if left && g.m.values[other].kind == .constant {
+		return op.op in [.eq, .ne] && g.narrow_int_width(src.typ) == 32 && g.is_zero_const(other)
+	}
+	return true
 }
 
 // A loop update often computes a value solely to copy it to the phi
@@ -693,6 +885,9 @@ fn (g &Gen) can_fold_address(id int, consumer ssa.Instruction) bool {
 // regalloc_scan_operands extends the intervals of an instruction's operands to
 // `pos` and records the blocks that use a value outside its own block.
 fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, incoming_live bool) {
+	if g.is_dead_copy(instr) {
+		return
+	}
 	for i, operand_id in instr.operands {
 		operand := int(operand_id)
 		if !regalloc_operand_is_value(instr.op, i) || (instr.op == .assign && i == 0) {
@@ -803,9 +998,11 @@ fn (mut g Gen) ensure_regalloc_tables(func &ssa.Function) {
 		free_zeroed_table(g.value_homes.data, g.value_homes.len * 1)
 		free_zeroed_table(g.ra_interval.data, g.ra_interval.len * int(sizeof(int)))
 		free_zeroed_table(g.ra_value_block.data, g.ra_value_block.len * int(sizeof(int)))
+		free_zeroed_table(g.copy_heads.data, g.copy_heads.len * int(sizeof(int)))
 		g.value_homes = zeroed_u8_table(new_len)
 		g.ra_interval = zeroed_int_table(new_len)
 		g.ra_value_block = zeroed_int_table(new_len)
+		g.copy_heads = zeroed_int_table(new_len)
 	}
 	if g.ra_block_index.len < g.block_offset_count {
 		new_len := arm64_max_int(g.block_offset_count, arm64_max_int(16, g.ra_block_index.len * 2))
@@ -1097,6 +1294,8 @@ fn instruction_writes_rd(word u32) bool {
 		0x58 { true }
 		// LDAR writes its low five-bit destination.
 		0x08, 0x48, 0x88, 0xc8 { word & 0x3ffffc00 == 0x08dffc00 }
+		// LDUR and sign-extending LDUR variants without writeback.
+		0xf8, 0xb8, 0x78, 0x38 { word & 0x00200c00 == 0 && word & (3 << 22) != 0 }
 		// ldr x, w, h, b (unsigned offset)
 		0xf9 { word & (1 << 22) != 0 }
 		// Include sign-extending loads. Only opc=00 is a store here.
@@ -1135,11 +1334,23 @@ fn (mut g Gen) gen_float_binop_in_registers(fop ssa.OpCode, lhs_id int, rhs_id i
 	return true
 }
 
-// emit_save_callee_pairs stores the callee-saved pairs the function uses, in the
-// order frame-mode compact unwinding expects: x19, x20 just below fp, then the
-// following pairs.
-fn (mut g Gen) emit_save_callee_pairs(pairs int) {
-	for i in 0 .. pairs {
+// If the lowest saved pair sits at SP, its store and load can adjust SP
+// for the entire frame. Up to five integer pairs fit both signed offsets.
+fn (g &Gen) pair_allocates_frame() bool {
+	return g.saved_callee_pairs > 0 && g.stack_size == g.saved_callee_pairs * 16
+}
+
+// Keep the FP-relative locations required by frame-mode compact unwinding.
+fn (mut g Gen) emit_save_callee_pairs() {
+	pairs := g.saved_callee_pairs
+	mut count := pairs
+	if g.pair_allocates_frame() {
+		count--
+		g.emit32(asm_stp_pair_pre(Reg(20 + 2 * count), Reg(19 + 2 * count), i32(2 * pairs)))
+	} else {
+		g.emit_frame_allocation(g.stack_size)
+	}
+	for i in 0 .. count {
 		g.emit32(asm_stp_offset(Reg(20 + 2 * i), Reg(19 + 2 * i), fp, i32(-2 * (i + 1))))
 	}
 	for i in 0 .. g.saved_float_pairs {
@@ -1147,21 +1358,26 @@ fn (mut g Gen) emit_save_callee_pairs(pairs int) {
 	}
 }
 
-fn (mut g Gen) emit_restore_callee_pairs(pairs int) {
-	for i in 0 .. pairs {
+fn (mut g Gen) emit_restore_callee_pairs() {
+	pairs := g.saved_callee_pairs
+	post := g.pair_allocates_frame()
+	count := pairs - int(post)
+	for i in 0 .. count {
 		g.emit32(asm_ldp_offset(Reg(20 + 2 * i), Reg(19 + 2 * i), fp, i32(-2 * (i + 1))))
 	}
 	for i in 0 .. g.saved_float_pairs {
 		g.emit32(asm_ldp_d_offset(9 + 2 * i, 8 + 2 * i, fp, i32(-2 * (pairs + i + 1))))
 	}
+	if post {
+		g.emit32(asm_ldp_pair_post(Reg(20 + 2 * count), Reg(19 + 2 * count), i32(2 * pairs)))
+	} else if g.stack_size > 0 {
+		g.emit_add_sp(g.stack_size)
+	}
 }
 
 // emit_function_return is the epilogue of every return path.
 fn (mut g Gen) emit_function_return() {
-	g.emit_restore_callee_pairs(g.saved_callee_pairs)
-	if g.stack_size > 0 {
-		g.emit_add_sp(g.stack_size)
-	}
+	g.emit_restore_callee_pairs()
 	if !g.frameless { g.emit32(asm_ldp_fp_lr_post()) }
 	g.emit32(asm_ret())
 }
