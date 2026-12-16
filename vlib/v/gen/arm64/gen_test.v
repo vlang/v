@@ -473,12 +473,19 @@ fn test_aggregate_copy_stops_before_vector_pair_offset_wraps() {
 	mut g := Gen.new(m)
 	g.stack_size = 1040
 	g.emit_aggregate_words(9, -1040, 129, true)
-	// One address calculation, 32 vector pairs each way, one scalar tail.
-	assert g.text_words.len == 67
-	assert g.text_words[63] == 0xad5f4530 // ldp q16, q17, [x9, #992]
-	assert g.text_words[64] == 0xad1f4590 // stp q16, q17, [x12, #992]
-	assert g.text_words[65] == asm_ldr_imm(Reg(10), Reg(9), 128)
-	assert g.text_words[66] == asm_str_imm(Reg(10), sp, 128)
+	// Four iterations advance both scratch pointers by 1024 bytes in total.
+	assert g.text_words.len == 15
+	assert g.text_words[0] == asm_sub_imm(Reg(12), fp, 1040)
+	assert g.text_words[1] == asm_mov_reg(Reg(13), Reg(9))
+	assert g.text_words[2] == asm_movz(Reg(10), 4)
+	for i in 0 .. 4 {
+		assert g.text_words[3 + i * 2] == 0x4cdf21b0 // ld1 {v16.16b-v19.16b}, [x13], #64
+		assert g.text_words[4 + i * 2] == 0x4c9f2190 // st1 {v16.16b-v19.16b}, [x12], #64
+	}
+	assert g.text_words[11] == asm_sub_imm(Reg(10), Reg(10), 1)
+	assert g.text_words[12] == asm_cbnz(Reg(10), -9)
+	assert g.text_words[13] == asm_ldr_imm(Reg(10), Reg(13), 0)
+	assert g.text_words[14] == asm_str_imm(Reg(10), Reg(12), 0)
 }
 
 fn test_aggregate_bitcast_copies_every_word() {
