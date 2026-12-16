@@ -9,7 +9,7 @@ fn output_view(buf []u8) string {
 }
 
 fn test_status_line_and_headers() {
-	mut out := []u8{}
+	mut out := []u8{cap: 64}
 	write_status_line(mut out, 200)
 	write_header(mut out, 'Content-Type', 'text/plain')
 	assert output_view(out) == 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n'
@@ -155,7 +155,7 @@ fn test_reply_until_close() {
 }
 
 fn test_reply_without_body() {
-	mut buf := []u8{}
+	mut buf := []u8{cap: 64}
 	for s in ['HTTP/1.1 204 No Content\r\n\r\n', 'HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n'] {
 		set_reply(mut buf, s)
 		n, f := reply_of(buf, false, false)!
@@ -180,19 +180,24 @@ fn test_reply_interim_head() {
 	assert output_view(reply_body(final_reply, &g, m)) == 'ok'
 }
 
+struct KeepAliveCase {
+	reply string
+	keep  bool
+}
+
 fn test_reply_keep_alive_rules() {
-	cases := {
-		'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n':      false
-		'HTTP/1.1 200 OK\r\nConnection: x, Close\r\nContent-Length: 0\r\n\r\n':   false
-		'HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n':                           false
-		'HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n': true
-		'HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n': true
-	}
-	mut buf := []u8{}
-	for s, keep in cases {
-		set_reply(mut buf, s)
+	cases := [
+		KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', false},
+		KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: x, Close\r\nContent-Length: 0\r\n\r\n', false},
+		KeepAliveCase{'HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n', false},
+		KeepAliveCase{'HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n', true},
+		KeepAliveCase{'HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n', true},
+	]!
+	mut buf := []u8{cap: 64}
+	for c in cases {
+		set_reply(mut buf, c.reply)
 		_, f := reply_of(buf, false, false)!
-		assert f.keep == keep, s
+		assert f.keep == c.keep, c.reply
 	}
 }
 
@@ -216,7 +221,7 @@ fn test_reply_refused() {
 		'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n':                                  502
 		'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n200000\r\n${'x'.repeat(8)}':              413
 	}
-	mut buf := []u8{}
+	mut buf := []u8{cap: 96}
 	for s, code in cases {
 		set_reply(mut buf, s)
 		reply_of(buf, false, false) or {
@@ -240,7 +245,7 @@ fn test_write_fetch() {
 		c.fetch_header(name, 'x')
 	}
 	assert c.fetch_valid()
-	mut out := []u8{}
+	mut out := []u8{cap: 128}
 	c.write_fetch(mut out, 'api:9000')
 	assert output_view(out) == 'POST /users?x=1 HTTP/1.1\r\nHost: api:9000\r\nContent-Length: 7\r\nContent-Type: application/json\r\n\r\n{"a":1}'
 	assert c.deferred && c.defer_arg == 7
@@ -305,8 +310,9 @@ fn test_sse_event_lines() {
 		'trailing lf':  ['', '', 'a\n', 'data: a\ndata: \n\n']
 		'blank inside': ['', '', 'a\n\nb', 'data: a\ndata: \ndata: b\n\n']
 	}
+	mut out := []u8{cap: 32}
 	for name, c in cases {
-		mut out := []u8{}
+		out.clear()
 		n := sse_event_len(c[0], c[1], c[2])
 		sse_event(mut out, c[0], c[1], c[2])
 		assert output_view(out) == c[3], name
@@ -340,13 +346,13 @@ fn test_stream_writes_chunked() {
 	s.comment('a\nb')
 	s.end()
 	s.end()
-	assert output_view(s.out) == '5\r\nhello\r\n1a\r\n${'x'.repeat(26)}\r\n' +
-		'a\r\ndata: hi\n\n\r\n' + '9\r\n: a\n: b\n\n\r\n' + '0\r\n\r\n'
+	assert output_view(s.out) == '5\r\nhello\r\n1a\r\nxxxxxxxxxxxxxxxxxxxxxxxxxx\r\na\r\ndata: hi\n\n\r\n9\r\n: a\n: b\n\n\r\n0\r\n\r\n'
 }
 
 fn test_chunk_sizes_in_hex() {
+	mut out := []u8{cap: 10}
 	for n in [1, 9, 10, 15, 16, 255, 256, 4095, 65536, 1 << 24] {
-		mut out := []u8{}
+		out.clear()
 		chunk_head(mut out, n)
 		assert output_view(out) == '${n:x}\r\n', n.str()
 	}
@@ -1115,10 +1121,7 @@ fn test_rows_and_columns() {
 }
 
 fn test_a_refused_query() {
-	mut body := 'SERROR'.bytes()
-	body << 0
-	body << 'Mrelation "x" does not exist'.bytes()
-	body << [u8(0), 0]
+	body := 'SERROR\x00Mrelation "x" does not exist\x00\x00'.bytes()
 	mut r := queried_from(msg(`E`, body))
 	assert r.err == .query && r.message == 'relation "x" does not exist'
 	assert !r.next()
@@ -1180,7 +1183,7 @@ fn rows_of(reply string) (Queried, string) {
 fn test_resp_end() {
 	whole := ['+OK\r\n', '-ERR no\r\n', ':42\r\n', '$3\r\nabc\r\n', '$0\r\n\r\n', '$-1\r\n', '*-1\r\n',
 		'*0\r\n', '*2\r\n$1\r\na\r\n:7\r\n', '*2\r\n*1\r\n+x\r\n$-1\r\n']
-	mut b := []u8{}
+	mut b := []u8{cap: 52}
 	for s in whole {
 		set_reply(mut b, s)
 		assert resp_end(b, 0) == b.len, s
