@@ -22,11 +22,13 @@ fn main() {
 	path := os.join_path(os.temp_dir(), 'v_filelock_example.lock')
 	mut l := filelock.new(path)
 	if l.try_acquire() {
-		assert l.release()
+		released := l.release()
+		assert released
 	}
 	mut waited := filelock.new(path)
 	if waited.wait_acquire(100 * time.millisecond) {
-		assert waited.release()
+		released := waited.release()
+		assert released
 	}
 }
 ```

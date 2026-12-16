@@ -12,16 +12,17 @@
 - `create_utf_string_with_bom` and `remove_utf_string_with_bom` add or strip
   UTF byte order marks.
 
-Encoding names are the ones `iconv` understands, such as `UTF-8`, `UTF-16` or
-`ISO-8859-1`.
+Use an encoding name supported by the system, such as `UTF-8` or
+`ISO-8859-1`. For UTF-16 and UTF-32, specify the byte order explicitly,
+for example `UTF-16LE` or `UTF-32BE`.
 
 ```v
 import encoding.iconv
 
 fn main() {
 	text := 'hello'
-	bytes := iconv.vstring_to_encoding(text, 'UTF-16') or { panic(err) }
-	back := iconv.encoding_to_vstring(bytes, 'UTF-16') or { panic(err) }
+	bytes := iconv.vstring_to_encoding(text, 'UTF-16LE') or { panic(err) }
+	back := iconv.encoding_to_vstring(bytes, 'UTF-16LE') or { panic(err) }
 	assert back == text
 }
 ```

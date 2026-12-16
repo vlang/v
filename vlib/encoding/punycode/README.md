@@ -9,7 +9,7 @@ and `decode(input)` converts it back; both return an error for invalid input.
 import encoding.punycode
 
 fn main() {
-	text := 'm├╝nchen'
+	text := 'münchen'
 	encoded := punycode.encode(text) or { panic(err) }
 	decoded := punycode.decode(encoded) or { panic(err) }
 	assert decoded == text

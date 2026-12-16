@@ -17,10 +17,10 @@ import os
 
 fn main() {
 	dir := util.temp_dir() or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
 	println(dir)
-	mut file, path := util.temp_file() or { panic(err) }
+	mut file, path := util.temp_file(path: dir) or { panic(err) }
 	println(path)
 	file.close()
-	os.rmdir_all(dir) or {}
 }
 ```

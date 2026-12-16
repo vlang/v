@@ -14,6 +14,6 @@ import encoding.utf8.east_asian
 
 fn main() {
 	assert east_asian.display_width('hello', 1) == 5
-	assert east_asian.display_width('µùÑµ£¼Φ¬₧', 1) == 6
+	assert east_asian.display_width('日本語', 1) == 6
 }
 ```

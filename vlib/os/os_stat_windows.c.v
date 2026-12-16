@@ -123,11 +123,11 @@ fn windows_stat_path_end(path string) int {
 	return path_end
 }
 
-// lstat is the same as stat() for Windows, including reporting symbolic links as regular files.
-// Unlike stat(), it can also report a dangling symbolic link.
+// lstat reports the hard link count for regular files and can also report a dangling symlink.
+// Like stat(), it follows symbolic links when the target exists.
 @[inline]
 pub fn lstat(path string) !Stat {
-	return stat(path) or {
+	st := stat(path) or {
 		if !windows_should_try_dangling_symlink_stat(err.code()) {
 			return err
 		}
@@ -136,6 +136,16 @@ pub fn lstat(path string) !Stat {
 		}
 		return err
 	}
+	// The Windows CRT reports one link even when a file has multiple names.
+	if st.get_filetype() == .regular {
+		if info := windows_stat_file_information(path) {
+			return Stat{
+				...st
+				nlink: info.number_of_links
+			}
+		}
+	}
+	return st
 }
 
 fn windows_should_try_dangling_symlink_stat(error_code int) bool {
@@ -239,7 +249,16 @@ pub fn is_dir(path string) bool {
 		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
 		unsafe { free(w_path) }
 	}
-	attr := C.GetFileAttributesW(w_path)
+	mut attr := C.GetFileAttributesW(w_path)
+	if attr == u32(C.INVALID_FILE_ATTRIBUTES) && windows_needs_extended_path(path) {
+		// Retry through the extended-length form, which plain Win32 calls
+		// cannot resolve past MAX_PATH when long paths are disabled in the OS.
+		wext := windows_extended_path(path).to_wide()
+		defer {
+			unsafe { free(wext) }
+		}
+		attr = C.GetFileAttributesW(wext)
+	}
 	if attr == u32(C.INVALID_FILE_ATTRIBUTES) {
 		return false
 	}
@@ -258,7 +277,15 @@ pub fn is_link(path string) bool {
 		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
 		unsafe { free(w_path) }
 	}
-	attr := C.GetFileAttributesW(w_path)
+	mut attr := C.GetFileAttributesW(w_path)
+	if attr == u32(C.INVALID_FILE_ATTRIBUTES) && windows_needs_extended_path(path) {
+		// Retry through the extended-length form, see `is_dir` above.
+		wext := windows_extended_path(path).to_wide()
+		defer {
+			unsafe { free(wext) }
+		}
+		attr = C.GetFileAttributesW(wext)
+	}
 	return int(attr) != int(C.INVALID_FILE_ATTRIBUTES) && (attr & 0x400) != 0
 }
 

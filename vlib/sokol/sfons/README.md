@@ -1,10 +1,12 @@
 ## Description
 
-`sokol.sfons` binds sokol_fontstash, which drives `fontstash` text atlases
-through `sokol.gfx`. `create(width, height, flags)` returns a
-`&fontstash.Context`, `flush(ctx)` uploads and draws the pending text, and
-`destroy(ctx)` frees it. `rgba(r, g, b, a)` packs a color.
+`sokol.sfons` renders text with `text.shape`, `text.layout`, `sokol.gfx` and
+`sokol.sgl`. The implementation is in V.
 
-`C.sfons_desc_t` and `C.sfons_allocator_t` mirror the C configuration
-structs. Drawing requires an active `sokol.gfx` pass, so no standalone
-example is shown here.
+`create(width, height, flags)` returns a `&sfons.Context` with a glyph atlas.
+Both dimensions must be powers of two up to 8192. The atlas origin is always
+the top left. The `flags` argument remains for compatibility.
+
+Use `rgba(r, g, b, a)` to pack a color. Call `flush(ctx)` once per frame
+before `sgl.draw()` to upload changes to the atlas. Call `destroy(ctx)` before
+shutting down `sokol.sgl` and `sokol.gfx`.

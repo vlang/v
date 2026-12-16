@@ -333,6 +333,23 @@ fn test_launcher_finds_the_source_root() {
 	assert directory_root == root
 }
 
+fn test_tool_launcher_does_not_select_a_checkout_above_its_cache() {
+	root := os.join_path(os.vtmp_dir(), 'tool_launcher_root_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'vlib', 'v'))!
+	os.write_file(os.join_path(root, 'GNUmakefile'), '')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	cache := os.join_path(root, 'tools')
+	os.mkdir_all(cache)!
+	selected := find_vroot(os.join_path(cache, 'v3_full')) or { panic('missing vroot') }
+	$if v_cached_tool ? {
+		assert os.real_path(selected) == os.real_path(@VMODROOT)
+	} $else {
+		assert selected == os.real_path(root)
+	}
+}
+
 fn test_windows_makev_keeps_the_v3_tcc_root_absolute() {
 	root := find_vroot(@FILE) or { panic('missing vroot') }
 	source := os.read_file(os.join_path(root, 'makev.bat'))!
@@ -628,4 +645,22 @@ fn test_host_tool_filters_preserve_other_option_operands() {
 	prefix := ['-cc', 'clang', '-cflags', '-arch', '-cflags', 'arm64', '-arch', 'amd64']
 	assert external_tool_compile_args('vtest', prefix) == ['-cc', 'clang', '-cflags', '-arch',
 		'-cflags', 'arm64']
+}
+
+fn test_standalone_pgo_only_runs_the_in_tree_compiler() {
+	root := os.real_path(@VEXEROOT)
+	source := os.join_path(root, 'vlib', 'v', 'v.v')
+	flags := ['-gc', 'none', '-prealloc', '-prod', '-o', 'v3']
+	assert standalone_pgo_requested([...flags, source], root)
+	assert standalone_pgo_requested(['-cc', 'clang', '-nocache', ...flags, source], root)
+	assert !standalone_pgo_requested([...flags, os.join_path(root, 'cmd', 'v', 'v.v')], root)
+	assert !standalone_pgo_requested([...flags, source], os.dir(root))
+	assert !standalone_pgo_requested(['-o', 'v3', source], root)
+	for output in ['-', 'file.c', 'file.o', 'file.js', 'file.wasm'] {
+		assert !standalone_pgo_requested(['-prod', '-o', output, source], root)
+	}
+	for extra in [['run'], ['-check'], ['-no-prod-options'], ['-parallel-cc'], ['-os', 'linux'],
+		['-cflags', '-fprofile-use=external'], ['-d', 'custom'], ['-o', 'second'], ['-cc']] {
+		assert !standalone_pgo_requested([...flags, ...extra, source], root), extra.str()
+	}
 }

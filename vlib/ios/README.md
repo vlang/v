@@ -8,9 +8,9 @@ paths. It is implemented in `ios.c.v` and only builds for iOS targets.
 
 | Function | Purpose |
 | --- | --- |
-| `application_main(argc, argv, delegate_class_name)` | Starts the UIKit run loop with the given `UIApplicationDelegate` class. |
+| `application_main(argc, argv, delegate_class_name)` | Starts the UIKit run loop. |
 | `color(hex)` | Creates a `UIColor` from a `0xRRGGBB` value. |
-| `color_alpha(hex, alpha)` | Creates a `UIColor` from a `0xRRGGBB` value and an alpha in `0.0..1.0`. |
+| `color_alpha(hex, alpha)` | Adds an alpha in `0.0..1.0` to the RGB color. |
 | `index_path(row, section)` | Creates an `NSIndexPath` for a table-view row. |
 | `index_path_row(index_path)` | Reads the row back from an `NSIndexPath`. |
 

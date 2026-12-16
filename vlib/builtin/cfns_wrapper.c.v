@@ -10,7 +10,7 @@ fn string_index_byte(data &u8, size int, needle u8) int {
 	if size <= 0 {
 		return -1
 	}
-	$if freestanding || vinix || native || v2_native_windows_pe_minimal ? {
+	$if freestanding || vinix || (native && (!macos || !arm64)) || v2_native_windows_pe_minimal ? {
 		for i in 0 .. size {
 			if unsafe { data[i] } == needle {
 				return i
@@ -95,7 +95,7 @@ fn string_contains_byte(data &u8, size int, needle u8) bool {
 	if size <= 0 {
 		return false
 	}
-	$if freestanding || vinix || native || v2_native_windows_pe_minimal ? {
+	$if freestanding || vinix || (native && (!macos || !arm64)) || v2_native_windows_pe_minimal ? {
 		return string_index_byte(data, size, needle) >= 0
 	} $else {
 		$if prod && !tinyc && !msvc && !native {
@@ -269,7 +269,7 @@ fn string_content_equal(a &u8, b &u8, size int) bool {
 	$if trace_vmemcmp ? {
 		return unsafe { vmemcmp(a, b, size) == 0 }
 	}
-	if size == 0 || uint(a) <= 0xFFFF || uint(b) <= 0xFFFF {
+	if size == 0 || is_null_page_ptr(a) || is_null_page_ptr(b) {
 		return true
 	}
 	return string_bytes_equal(a, b, size)
@@ -304,7 +304,7 @@ pub fn vmemcpy(dest voidptr, const_src voidptr, n int) voidptr {
 			print_backtrace()
 		}
 	}
-	if n == 0 || uint(dest) <= 0xFFFF || uint(const_src) <= 0xFFFF {
+	if n == 0 || is_null_page_ptr(dest) || is_null_page_ptr(const_src) {
 		return dest
 	}
 	unsafe { vmemcpy_unchecked(dest, const_src, n) }
@@ -321,7 +321,7 @@ pub fn vmemmove(dest voidptr, const_src voidptr, n int) voidptr {
 	$if trace_vmemmove ? {
 		C.fprintf(C.stderr, c'vmemmove dest: %p src: %p n: %6ld\n', dest, const_src, n)
 	}
-	if n == 0 || uint(dest) <= 0xFFFF || uint(const_src) <= 0xFFFF {
+	if n == 0 || is_null_page_ptr(dest) || is_null_page_ptr(const_src) {
 		return dest
 	}
 	$if prod && !tinyc && !msvc && !native {
@@ -392,7 +392,7 @@ pub fn vmemcmp(const_s1 voidptr, const_s2 voidptr, n int) int {
 	$if trace_vmemcmp ? {
 		C.fprintf(C.stderr, c'vmemcmp s1: %p s2: %p n: %6ld\n', const_s1, const_s2, n)
 	}
-	if n == 0 || uint(const_s1) <= 0xFFFF || uint(const_s2) <= 0xFFFF {
+	if n == 0 || is_null_page_ptr(const_s1) || is_null_page_ptr(const_s2) {
 		return 0
 	}
 	unsafe {
@@ -413,7 +413,7 @@ pub fn vmemset(s voidptr, c int, n int) voidptr {
 			print_backtrace()
 		}
 	}
-	if n == 0 || uint(s) <= 0xFFFF {
+	if n == 0 || is_null_page_ptr(s) {
 		return s
 	}
 	unsafe {

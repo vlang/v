@@ -29,10 +29,13 @@ fn test_ownership_observation_views_keep_parent_state_private() {
 		assert voidptr(lookup.storage_query_probe) == voidptr(isolated.storage_query_probe)
 		// Program-wide summaries stay shared with the suspended parent until the
 		// observation records a fact; every writer first takes private copies.
-		assert isolated.ownership.summaries_shared
+		assert isolated.ownership.shared_summaries == ownership_summary_maps
 		mut observed := lookup.ownership
+		// A writer copies only the maps it writes.
+		observed.own_summary_maps(ownership_summary_fns)
+		assert isolated.ownership.shared_summaries == ownership_summary_maps & ~ownership_summary_fns
 		observed.own_summaries()
-		assert !isolated.ownership.summaries_shared
+		assert isolated.ownership.shared_summaries == 0
 		// Borrow retained descriptors so writes exercise the cloned backing storage.
 		mut loans := unsafe { lookup.ownership.borrowed_vars['source'] }
 		mut via := unsafe { lookup.ownership.ownership_fn_return_param_descs['main.alias'][0].via }

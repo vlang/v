@@ -191,3 +191,45 @@ fn test_other_libm_calls_are_left_alone() {
 	assert asm_fsqrt_d(0, 0) !in words
 	assert asm_bl(0) in words
 }
+
+fn test_array_get_uses_descriptor_element_size_width() {
+	for width in [32, 64] {
+		mut m := ssa.Module.new()
+		ptr := m.type_store.get_ptr(m.type_store.get_int(8))
+		word := m.type_store.get_int(width)
+		flags := m.type_store.get_int(32)
+		arr_type := m.type_store.register(ssa.Type{
+			kind:        .struct_t
+			fields:      [ptr, word, word, word, flags, word]
+			field_names: ['data', 'offset', 'len', 'cap', 'flags', 'element_size']
+		})
+		callee := m.new_function('array_get', ptr)
+		ref := m.add_value(.func_ref, ptr, 'array_get', callee)
+		caller := m.new_function('caller', ptr)
+		block := m.add_block(caller, 'entry')
+		arr := m.add_value(.argument, arr_type, 'arr', 0)
+		idx := m.add_value(.argument, m.type_store.get_int(64), 'idx', 1)
+		m.func_add_param(caller, arr)
+		m.func_add_param(caller, idx)
+		call := m.add_instr(.call, block, ptr, [ref, arr, idx])
+		mut g := Gen.new(m)
+		g.reset_value_slots(&m.funcs[caller])
+		g.stack_size = 80
+		g.set_stack_slot(arr, -64)
+		g.set_stack_slot(idx, -16)
+		g.set_stack_slot(call, -8)
+		g.gen_instr(call)
+		size_load := if width == 64 {
+			asm_ldr_imm(Reg(10), sp, 7)
+		} else {
+			asm_ldr_imm_w(Reg(10), sp, 10)
+		}
+		assert g.text_words == [
+			asm_ldr_imm(Reg(8), sp, 8),
+			asm_ldr_imm(Reg(9), sp, 2),
+			size_load,
+			asm_madd(Reg(8), Reg(8), Reg(10), Reg(9)),
+			asm_str_imm(Reg(8), sp, 9),
+		]
+	}
+}

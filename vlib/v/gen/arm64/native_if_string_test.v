@@ -27,7 +27,10 @@ fn test_native_if_string_fixtures() {
 		tc.annotate_types()
 		assert tc.errors.len == 0, tc.errors.str()
 		transform.transform(mut a, tc)
-		m := ssa.build_with_used(a, map[string]bool{}, tc)
+		m := ssa.build_with_options(a, map[string]bool{}, tc, ssa.BuildOptions{
+			target: ssa.TargetData{ os: 'macos', arch: 'arm64' }
+		})
+		assert m.instrs.any(it.op == .inline_string_init)
 		mut g := Gen.new(m)
 		g.gen()
 		g.write_and_link(output)

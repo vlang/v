@@ -3,11 +3,13 @@
 `strings.textscanner` provides `TextScanner`, a cursor over a string for
 hand-written parsers.
 
-`textscanner.new(input)` creates a scanner. `next()` returns the current
-character and advances, `peek()`, `peek_n(n)`, `peek_u8()` and `peek_n_u8(n)`
-look ahead, `skip()` and `skip_n(n)` advance, and `back()`, `back_n(n)` and
-`peek_back()` move backwards. `remaining()` returns the number of characters
-left and `pos` is the current index, always kept in `[0, ilen]`.
+`textscanner.new(input)` creates a scanner. `next()` returns the next byte and
+advances. `peek()`, `peek_n(n)`, `peek_u8()` and `peek_n_u8(n)` look ahead,
+while `peek_back()` looks behind. None of these peek methods moves the cursor.
+
+`skip()` and `skip_n(n)` advance the cursor. `back()` and `back_n(n)` move it
+backwards. `remaining()` reports the number of bytes left, and `pos` is the
+current byte offset.
 
 ```v
 import strings.textscanner

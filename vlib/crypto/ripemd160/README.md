@@ -3,8 +3,8 @@
 `crypto.ripemd160` implements the RIPEMD-160 hash.
 
 - `new()` returns a `Digest` for streaming input: `write(data)` adds bytes,
-  `sum(prefix)` returns the 20-byte digest, `reset()` restores the initial
-  state and `checksum_into(mut out)` writes the digest without allocating.
+  `sum([]u8{})` returns the 20-byte digest and `reset()` restores the initial
+  state.
 - `hexhash(text)` returns the digest of `text` as a hexadecimal string.
 - `size()` and `block_size()` describe the digest and block lengths.
 

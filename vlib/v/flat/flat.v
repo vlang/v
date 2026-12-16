@@ -169,10 +169,17 @@ pub enum NodeKind as u8 {
 	// A source function contract clause. Verification and formatting preserve
 	// this node; ordinary compilation lowers it to checked runtime assertions.
 	fn_contract
+	// Formatter-only declaration of an erased specification predicate.
+	spec_fn_decl
 }
 
 // fn_contract_runtime_marker identifies compiler-generated contract checks.
 pub const fn_contract_runtime_marker = '__v_fn_contract'
+
+// These flags are kind-specific; the same bit is used by unrelated nodes.
+pub const node_flag_spec_interface = u8(64)
+pub const node_flag_spec_contract_struct = u8(64)
+pub const node_flag_inherited_spec_contract = u8(64)
 
 // Op lists op values used by flat.
 pub enum Op as u8 {
@@ -420,6 +427,8 @@ pub const node_flag_static_type_method = u8(2)
 pub const node_flag_embed_payload = u8(4)
 // node_flag_freed_assignment marks an assignment annotated with `@[freed]`.
 pub const node_flag_freed_assignment = u8(8)
+// node_flag_unsafe_interface_method marks an interface method declared `@[unsafe]`.
+pub const node_flag_unsafe_interface_method = u8(8)
 // node_flag_borrowed_map_key marks a generated read-only map iteration whose
 // key cannot escape. The bit is shared with the assignment-only flag above.
 pub const node_flag_borrowed_map_key = u8(8)
@@ -442,6 +451,8 @@ pub const node_flag_implicit_slice_clone = u8(16)
 // node_flag_literal_interpolation_text marks a string literal whose source token
 // contained `${...}` as literal text (for example, `\${name}` or a raw string).
 pub const node_flag_literal_interpolation_text = u8(32)
+// node_flag_specialized_struct_init marks a literal whose struct type was bound by specialization.
+pub const node_flag_specialized_struct_init = u8(32)
 // node_flag_implicit_result_error_decl marks a synthesized Result error declaration.
 pub const node_flag_implicit_result_error_decl = u8(32)
 // node_flag_result_error_message marks a generated call that reads a panic message from a Result.
@@ -449,9 +460,24 @@ pub const node_flag_result_error_message = u8(32)
 // node_flag_detached_spawn marks a `spawn` whose thread handle is discarded, so the
 // backend starts its thread detached (see Node.is_detached_spawn()).
 pub const node_flag_detached_spawn = u8(64)
+// node_flag_deferred_generic_init defers the struct field checks until the literal is lowered.
+pub const node_flag_deferred_generic_init = u8(64)
 // node_flag_variadic_call preserves the checker's V variadic call selection,
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)
+
+// top_level_scope_block is the value of a `{ ... }` block written at file level.
+// The parser also stores a compile-time-selected top-level branch as a block, but
+// only a written block opens its own scope in the synthetic main.
+pub const top_level_scope_block = 'top_level_scope'
+
+// opens_top_level_scope reports whether a block at file level is written source,
+// a plain or `unsafe` block, whose locals stay inside it instead of joining the
+// synthetic main's scope like a compile-time-selected branch.
+@[inline]
+pub fn (n &Node) opens_top_level_scope() bool {
+	return n.kind == .block && (n.value == top_level_scope_block || n.value == 'unsafe')
+}
 
 // node_flags packs rare node bools into Node.flags.
 @[inline]
@@ -1121,6 +1147,8 @@ pub mut:
 	// the checker that an expected type really is one it may adopt a bare
 	// `struct { ... }` literal into.
 	synthesized_anon_struct_types map[u32]bool
+	// Original annotations retained for checking calls after type evaluation.
+	meta_type_annotations map[int]u32
 	// specialized_fn_nodes identifies program-specific monomorphized function
 	// declarations appended after parsing. Module-cache cgen keeps them with main.
 	specialized_fn_nodes   map[int]bool
@@ -2061,6 +2089,10 @@ fn (mut a FlatAst) free_parent_pages() {
 
 @[direct_array_access]
 fn (mut a FlatAst) index_parent_range(from int, to int) {
+	if a.parents_fork_own == 0 && !a.parents_rewritten {
+		a.index_dense_parent_range(from, to)
+		return
+	}
 	n := a.nodes.len
 	for parent_idx in from .. to {
 		node := unsafe { &a.nodes[parent_idx] }
@@ -2076,6 +2108,38 @@ fn (mut a FlatAst) index_parent_range(from int, to int) {
 				continue
 			}
 			a.note_parent(child, NodeId(parent_idx))
+		}
+	}
+}
+
+// index_dense_parent_range is index_parent_range for a dense index without
+// rewritten edges. There note_parent records a parent unless the node has one,
+// and the arrays cannot change while the range is indexed, so their bases and
+// lengths are read once instead of for every edge.
+@[direct_array_access]
+fn (mut a FlatAst) index_dense_parent_range(from int, to int) {
+	n := a.nodes.len
+	children_len := a.children.len
+	nodes := unsafe { &Node(a.nodes.data) }
+	children := unsafe { &NodeId(a.children.data) }
+	mut parents := unsafe { &NodeId(a.parents.data) }
+	for parent_idx in from .. to {
+		node := unsafe { &nodes[parent_idx] }
+		start := int(node.children_start)
+		end := start + int(node.children_count)
+		if node.children_count <= 0 || start < 0 || end > children_len {
+			continue
+		}
+		for slot in start .. end {
+			cidx := int(unsafe { children[slot] })
+			if u64(cidx) >= u64(n) || cidx == parent_idx {
+				continue
+			}
+			unsafe {
+				if parents[cidx] == empty_node {
+					parents[cidx] = NodeId(parent_idx)
+				}
+			}
 		}
 	}
 }
