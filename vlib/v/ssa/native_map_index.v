@@ -75,24 +75,27 @@ fn (mut b Builder) generate_map_string_hash(id int) {
 	b.block_instr3(.br, entry, b.void_type, b.block_instr2(.ge, entry, b.i1_type, n, eight), ValueID(words), ValueID(short))
 	fits := b.block_instr2(.le, words, b.i1_type, n, sixteen)
 	b.block_instr3(.br, words, b.void_type, fits, ValueID(medium), ValueID(long))
-	b.map_hash_tail(medium, data, n, eight, k1, seed)
+	first_word := b.block_instr1(.load, medium, b.i64_type, data)
+	end_offset := b.block_instr2(.sub, medium, b.i64_type, n, eight)
+	last_word := b.block_instr1(.load, medium, b.i64_type, b.block_instr2(.add, medium, ptr, data, end_offset))
+	b.block_instr1(.ret, medium, b.void_type, b.map_mix(medium, first_word, last_word, k1, seed))
+	// Advance by full chunks while the current chunk starts before the final
+	// 16 bytes. The last mix always starts exactly 16 bytes from the end.
+	offset := b.block_instr2(.sub, long, b.i64_type, n, sixteen)
 	b.block_instr2(.store, long, b.void_type, seed, acc)
 	b.block_instr2(.store, long, b.void_type, zero, idx)
 	b.block_instr1(.jmp, long, b.void_type, ValueID(loop))
 	i := b.block_instr1(.load, loop, b.i64_type, idx)
 	pos := b.block_instr2(.add, loop, ptr, data, i)
-	lo := b.block_instr1(.load, loop, b.i64_type, pos)
-	hi := b.block_instr1(.load, loop, b.i64_type, b.block_instr2(.add, loop, ptr, pos, eight))
-	mixed := b.map_mix(loop, lo, hi, k1, b.block_instr1(.load, loop, b.i64_type, acc))
+	mixed := b.map_hash_chunk(loop, pos, eight, k1, b.block_instr1(.load, loop, b.i64_type, acc))
 	b.block_instr2(.store, loop, b.void_type, mixed, acc)
 	next := b.block_instr2(.add, loop, b.i64_type, i, sixteen)
 	b.block_instr2(.store, loop, b.void_type, next, idx)
-	left := b.block_instr2(.sub, loop, b.i64_type, n, next)
-	b.block_instr3(.br, loop, b.void_type, b.block_instr2(.gt, loop, b.i1_type, left, sixteen), ValueID(loop), ValueID(tail))
-	// For long keys the last 16 bytes may overlap the last full chunk.
-	offset := b.block_instr2(.sub, tail, b.i64_type, n, sixteen)
+	more := b.block_instr2(.ult, loop, b.i1_type, next, offset)
+	b.block_instr3(.br, loop, b.void_type, more, ValueID(loop), ValueID(tail))
 	final := b.block_instr2(.add, tail, ptr, data, offset)
-	b.map_hash_tail(tail, final, sixteen, eight, k1, b.block_instr1(.load, tail, b.i64_type, acc))
+	hash := b.map_hash_chunk(tail, final, eight, k1, b.block_instr1(.load, tail, b.i64_type, acc))
+	b.block_instr1(.ret, tail, b.void_type, hash)
 	b.block_instr3(.br, short, b.void_type, b.block_instr2(.ge, short, b.i1_type, n, four), ValueID(halves), ValueID(tiny))
 	a := b.block_instr1(.load, halves, b.u32_type, data)
 	last_offset := b.block_instr2(.sub, halves, b.i64_type, n, four)
@@ -106,19 +109,24 @@ fn (mut b Builder) generate_map_string_hash(id int) {
 	end := b.block_instr2(.sub, bytes, b.i64_type, n, one)
 	mut packed := zero
 	for byte_offset in [zero, mid, end] {
-		ch := b.block_instr1(.load, bytes, b.u8_type, b.block_instr2(.add, bytes, ptr, data, byte_offset))
+		addr := if byte_offset == zero {
+			data
+		} else {
+			b.block_instr2(.add, bytes, ptr, data, byte_offset)
+		}
+		ch := b.block_instr1(.load, bytes, b.u8_type, addr)
 		shifted := b.block_instr2(.shl, bytes, b.i64_type, packed, eight)
 		packed = b.block_instr2(.or_, bytes, b.i64_type, shifted, b.block_instr1(.zext, bytes, b.i64_type, ch))
 	}
 	b.block_instr1(.ret, bytes, b.void_type, b.map_mix(bytes, packed, zero, k1, seed))
 }
 
-fn (mut b Builder) map_hash_tail(block BlockID, data ValueID, n ValueID, eight ValueID, k1 ValueID, seed ValueID) {
-	offset := b.block_instr2(.sub, block, b.i64_type, n, eight)
-	end := b.block_instr2(.add, block, b.m.type_store.get_ptr(b.i8_type), data, offset)
+// A fixed field offset lets ARM64 load the two words as a pair.
+fn (mut b Builder) map_hash_chunk(block BlockID, data ValueID, eight ValueID, k1 ValueID, seed ValueID) ValueID {
 	first := b.block_instr1(.load, block, b.i64_type, data)
+	end := b.block_instr2(.get_element_ptr, block, b.m.type_store.get_ptr(b.i64_type), data, eight)
 	last := b.block_instr1(.load, block, b.i64_type, end)
-	b.block_instr1(.ret, block, b.void_type, b.map_mix(block, first, last, k1, seed))
+	return b.map_mix(block, first, last, k1, seed)
 }
 
 fn (mut b Builder) map_mix(block BlockID, left ValueID, right ValueID, k1 ValueID, seed ValueID) ValueID {
