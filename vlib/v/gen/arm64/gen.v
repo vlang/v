@@ -62,6 +62,7 @@ mut:
 	global_index         map[string]int
 	global_index_ready   bool
 	cur_func_ret_type    ssa.TypeID
+	cur_func_void        bool
 	cur_func_sret_offset int
 	// export_entries holds the C names whose C-convention entry
 	// gen_export_entries emitted (see export_abi.v).
@@ -540,6 +541,8 @@ fn (mut g Gen) gen_func(func_idx int) {
 	// below them: local slots
 	g.frameless = func.name != 'main'
 	g.cur_func_ret_type = func.typ
+	// Even a void main must supply the process exit status.
+	g.cur_func_void = func.typ == 0 && func.name != 'main'
 	g.saved_callee_pairs = g.regalloc_function(&func)
 	mut slot_offset := (g.saved_callee_pairs + g.saved_float_pairs) * 16
 	g.cur_func_sret_offset = 0
@@ -635,8 +638,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 		g.emit32(asm_stp_fp_lr_pre())
 		g.emit32(asm_mov_fp_sp())
 	}
-	g.emit_frame_allocation(g.stack_size)
-	g.emit_save_callee_pairs(g.saved_callee_pairs)
+	g.emit_save_callee_pairs()
 	if g.saved_callee_pairs + g.saved_float_pairs > 0 {
 		g.macho.unwind_saved_pairs[sym_name] = g.saved_callee_pairs | (g.saved_float_pairs << 4)
 	}
@@ -1901,7 +1903,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 						}
 					}
 				}
-			} else {
+			} else if !g.cur_func_void {
 				g.emit_mov_imm(0, 0)
 			}
 			// Epilogue
