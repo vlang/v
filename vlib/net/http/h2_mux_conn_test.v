@@ -175,6 +175,16 @@ fn (mut p MuxTestPeer) write_frame(f H2Frame) ! {
 	p.end.write(f.encode())!
 }
 
+fn (mut p MuxTestPeer) write_data(id u32, text string, end_stream bool) ! {
+	// write_frame encodes synchronously, copying the text into the frame buffer.
+	data := unsafe { text.str.vbytes(text.len) }
+	p.write_frame(H2DataFrame{
+		stream_id:  id
+		data:       data
+		end_stream: end_stream
+	})!
+}
+
 // pump consumes one client frame, updating the peer's records. HEADERS blocks
 // are decoded (tracking :path); WINDOW_UPDATE / SETTINGS / DATA / RST are
 // tallied. Returns the frame.
@@ -560,11 +570,7 @@ fn test_mux_early_final_response_with_body_wakes_blocked_upload() {
 			peer.fail('resp headers: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  id
-			data:       'rejected'.bytes()
-			end_stream: true
-		}) or {
+		peer.write_data(id, 'rejected', true) or {
 			peer.fail('resp data: ${err.msg()}')
 			return
 		}
@@ -934,11 +940,7 @@ fn test_mux_zero_window_update_resets_only_that_stream() {
 			peer.fail('respond b: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  b
-			data:       'b-ok'.bytes()
-			end_stream: true
-		}) or {
+		peer.write_data(b, 'b-ok', true) or {
 			peer.fail('data b: ${err.msg()}')
 			return
 		}
@@ -1038,10 +1040,7 @@ fn test_mux_cancel_one_stream_other_lives() {
 			peer.fail('respond a: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id: a
-			data:      'aaaaaaaaaa'.bytes()
-		}) or {
+		peer.write_data(a, 'aaaaaaaaaa', false) or {
 			peer.fail('data a: ${err.msg()}')
 			return
 		}
@@ -1060,10 +1059,7 @@ fn test_mux_cancel_one_stream_other_lives() {
 		}
 		// Late DATA for the cancelled stream: the client must absorb it and
 		// keep the connection healthy.
-		peer.write_frame(H2DataFrame{
-			stream_id: a
-			data:      'late-data!'.bytes()
-		}) or {
+		peer.write_data(a, 'late-data!', false) or {
 			peer.fail('late data: ${err.msg()}')
 			return
 		}
@@ -1072,11 +1068,7 @@ fn test_mux_cancel_one_stream_other_lives() {
 			peer.fail('respond b: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  b
-			data:       'b-survives'.bytes()
-			end_stream: true
-		}) or {
+		peer.write_data(b, 'b-survives', true) or {
 			peer.fail('data b: ${err.msg()}')
 			return
 		}
@@ -1203,11 +1195,7 @@ fn test_mux_peer_header_table_size_keeps_decoder_limit() {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  id
-			data:       'ok'.bytes()
-			end_stream: true
-		}) or {
+		peer.write_data(id, 'ok', true) or {
 			peer.fail('data: ${err.msg()}')
 			return
 		}
@@ -1319,11 +1307,7 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 		// A perfectly valid response — the client must still have failed the
 		// connection on the illegal SETTINGS processed before it.
 		peer.respond_headers(ids[0], false) or {}
-		peer.write_frame(H2DataFrame{
-			stream_id:  ids[0]
-			data:       'nope'.bytes()
-			end_stream: true
-		}) or {}
+		peer.write_data(ids[0], 'nope', true) or {}
 	}(mut peer)
 	worker.wait()
 	peer_thread.wait()
@@ -1373,11 +1357,7 @@ fn test_mux_continuation_assembly() {
 			peer.fail('cont: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  id
-			data:       'ok'.bytes()
-			end_stream: true
-		}) or {
+		peer.write_data(id, 'ok', true) or {
 			peer.fail('data: ${err.msg()}')
 			return
 		}
@@ -1800,10 +1780,7 @@ fn test_mux_data_before_headers_resets_stream() {
 			return
 		}
 		// DATA with no preceding response HEADERS (malformed).
-		peer.write_frame(H2DataFrame{
-			stream_id: ids[0]
-			data:      'oops'.bytes()
-		}) or {
+		peer.write_data(ids[0], 'oops', false) or {
 			peer.fail('data: ${err.msg()}')
 			return
 		}
@@ -1881,11 +1858,7 @@ fn test_mux_response_trailers_preserved() {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  id
-			data:       'hi'.bytes()
-			end_stream: false
-		}) or {
+		peer.write_data(id, 'hi', false) or {
 			peer.fail('data: ${err.msg()}')
 			return
 		}
