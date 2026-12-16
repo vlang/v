@@ -256,8 +256,7 @@ fn (t &InlineAsmRawTemplate) span(start int, end int) (int, int) {
 	if end <= start {
 		return t.starts[first], t.starts[first]
 	}
-	last := int_min(int_max(end - 1, 0), t.ends.len - 1)
-	return t.starts[first], t.ends[last]
+	return t.starts[first], t.ends[int_min(int_max(end - 1, 0), t.ends.len - 1)]
 }
 
 // inline_asm_raw_skip_literal returns the offset just past the assembler-level string or
@@ -358,7 +357,7 @@ fn inline_asm_raw_parse_instructions(t &InlineAsmRawTemplate, registers []string
 				end:       label_end
 				is_quoted: is_quoted
 			}
-			i = inline_asm_raw_skip_blanks(t.text, colon + 1, end)
+			i = inline_asm_skip_blanks(t.text, colon + 1, end)
 		}
 		if i >= end {
 			instructions << instruction
@@ -369,7 +368,7 @@ fn inline_asm_raw_parse_instructions(t &InlineAsmRawTemplate, registers []string
 			mnemonic_end++
 		}
 		mut mnemonic := t.text[i..mnemonic_end]
-		mut args_start := inline_asm_raw_skip_blanks(t.text, mnemonic_end, end)
+		mut args_start := inline_asm_skip_blanks(t.text, mnemonic_end, end)
 		mut prefix := mnemonic
 		for inline_asm_raw_is_prefix(prefix) && args_start < end {
 			mut second_end := args_start
@@ -379,7 +378,7 @@ fn inline_asm_raw_parse_instructions(t &InlineAsmRawTemplate, registers []string
 			prefix = t.text[args_start..second_end]
 			mnemonic += ' ' + prefix
 			mnemonic_end = second_end
-			args_start = inline_asm_raw_skip_blanks(t.text, second_end, end)
+			args_start = inline_asm_skip_blanks(t.text, second_end, end)
 		}
 		instruction.mnemonic = mnemonic
 		instruction.mnemonic_start = i
@@ -397,10 +396,7 @@ fn inline_asm_raw_parse_instructions(t &InlineAsmRawTemplate, registers []string
 // bare prefix words in GNU syntax, and `vextracti128`-style mnemonics start with them.
 fn inline_asm_raw_is_prefix(word string) bool {
 	lower := word.to_lower_ascii()
-	if lower in inline_asm_raw_prefixes {
-		return true
-	}
-	if lower.starts_with('{') && lower.ends_with('}') {
+	if lower in inline_asm_raw_prefixes || lower.starts_with('{') && lower.ends_with('}') {
 		return true
 	}
 	return lower == 'rex' || lower.starts_with('rex.') || lower.starts_with('rex64')
@@ -433,21 +429,11 @@ fn inline_asm_raw_label_end(text string, start int, end int) (int, int) {
 	for i < end && text[i] in [` `, `\t`] {
 		i++
 	}
-	if name_end == start || i >= end || text[i] != `:` {
-		return start, start
-	}
-	if text[start] == `%` || (i + 1 < end && text[i + 1] == `:`) {
+	if name_end == start || i >= end || text[i] != `:`
+		|| (text[start] == `%` || (i + 1 < end && text[i + 1] == `:`)) {
 		return start, start
 	}
 	return name_end, i
-}
-
-fn inline_asm_raw_skip_blanks(text string, start int, end int) int {
-	mut i := start
-	for i < end && text[i].is_space() {
-		i++
-	}
-	return i
 }
 
 // inline_asm_raw_parse_operands splits the operand list on commas outside `()`, `[]`,
@@ -482,7 +468,7 @@ fn inline_asm_raw_parse_operands(text string, start int, end int, registers []st
 			}
 		}
 		if at_end || (text[i] == `,` && depth <= 0) {
-			left := inline_asm_raw_skip_blanks(text, operand_start, i)
+			left := inline_asm_skip_blanks(text, operand_start, i)
 			mut right := i
 			for right > left && text[right - 1].is_space() {
 				right--
@@ -705,30 +691,6 @@ fn inline_asm_att_register_width(name string, arch_bits int) int {
 	return inline_asm_intel_register_width(register)
 }
 
-// inline_asm_att_enum_explicit_backing_type returns the `as` backing type of an enum, or none
-// when the enum is declared without one.
-fn (tc &TypeChecker) inline_asm_att_enum_explicit_backing_type(name_id u32) ?Type {
-	name_syntax := flat.source_type_syntax(name_id)
-	short_name_id := name_syntax.unqualified()
-	is_qualified := flat.source_type_shape(name_id).has(.dotted)
-	for index in tc.top_level_idx {
-		decl := tc.a.nodes[index]
-		if decl.kind != .enum_decl || !inline_asm_enum_decl_is_named(decl.value, short_name_id) {
-			continue
-		}
-		file := tc.a.source_files[decl.pos.id] or { continue }
-		module_name := tc.file_modules[file.name] or { '' }
-		if is_qualified && !inline_asm_enum_module_is_qualifier(module_name, name_syntax.qualifier()) {
-			continue
-		}
-		if decl.enum_backing_type_id() != 0 {
-			return *tc.parse_type(decl.enum_backing_type_id())
-		}
-		break
-	}
-	return none
-}
-
 // inline_asm_att_type_width returns the width of the register that an unmodified `%[name]`
 // prints for an operand of type `typ`, or 0 when it prints no general register. V's `int`,
 // `isize`, `usize` and pointers have the target's pointer width, which is `arch_bits` on any
@@ -753,7 +715,7 @@ fn (tc &TypeChecker) inline_asm_att_type_width(typ Type, arch_bits int) int {
 		}
 		Enum {
 			// An enum without an `as` backing type is a C `int`, which is 32 bits wide.
-			backing := tc.inline_asm_att_enum_explicit_backing_type(clean.source_type_id()) or {
+			backing := tc.inline_asm_explicit_enum_backing_type(clean.source_type_id()) or {
 				return 32
 			}
 			width = tc.inline_asm_att_type_width(backing, arch_bits)
@@ -768,21 +730,17 @@ fn (tc &TypeChecker) inline_asm_att_type_width(typ Type, arch_bits int) int {
 // inline_asm_att_operand_width returns the register width that a raw AT&T operand fixes, or 0
 // when it fixes none. Immediates, memory operands, floats and unbound names fix no width.
 fn (tc &TypeChecker) inline_asm_att_operand_width(operand InlineAsmRawOperand, types map[string]Type, arch_bits int) int {
-	match operand.kind {
-		.register {
-			return inline_asm_att_register_width(operand.name, arch_bits)
-		}
+	return match operand.kind {
+		.register { inline_asm_att_register_width(operand.name, arch_bits) }
 		.operand_ref {
 			// Modifiers do not establish a register width for memory or mixed constraints.
 			typ := types[operand.name] or { return 0 }
 			if operand.modifier != 0 {
 				return inline_asm_att_modifier_width(operand.modifier)
 			}
-			return tc.inline_asm_att_type_width(typ, arch_bits)
+			tc.inline_asm_att_type_width(typ, arch_bits)
 		}
-		else {
-			return 0
-		}
+		else { 0 }
 	}
 }
 

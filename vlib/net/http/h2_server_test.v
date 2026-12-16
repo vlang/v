@@ -3,6 +3,7 @@
 // address space and no socket is required.
 module http
 
+import arrays
 import sync
 import time
 
@@ -32,14 +33,8 @@ fn (mut p PipeBuf) read(mut buf []u8) !int {
 	for {
 		p.mu.lock()
 		if p.data.len > 0 {
-			mut n := p.data.len
-			if n > buf.len {
-				n = buf.len
-			}
-			for i in 0 .. n {
-				buf[i] = p.data[i]
-			}
-			p.data = p.data[n..].clone()
+			n := copy(mut buf, p.data)
+			p.data.delete_many(0, n)
 			p.mu.unlock()
 			return n
 		}
@@ -200,8 +195,9 @@ fn (mut h BigBodyHandler) handle(req Request) Response {
 // leftover bytes between frames.
 struct FrameReader {
 mut:
-	end &PipeEnd
-	buf []u8
+	end     &PipeEnd
+	buf     []u8
+	scratch []u8 = []u8{len: 4096}
 }
 
 fn (mut r FrameReader) next() !H2Frame {
@@ -215,9 +211,8 @@ fn (mut r FrameReader) next() !H2Frame {
 				return f
 			}
 		}
-		mut tmp := []u8{len: 4096}
-		n := r.end.read(mut tmp)!
-		r.buf << tmp[..n]
+		n := r.end.read(mut r.scratch)!
+		r.buf << r.scratch[..n]
 	}
 	return error('unreachable')
 }
@@ -242,8 +237,7 @@ fn test_h2_server_respects_send_window() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/big'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
+	mut out := h2_client_preface.bytes()
 	out << H2Frame(H2SettingsFrame{
 		settings: [H2Setting{h2_settings_initial_window_size, 10}]
 	}).encode()
@@ -351,15 +345,12 @@ fn drive_until_rst_or_response(mut client_end PipeEnd, out []u8, label string) i
 fn malformed_headers_out(fields []H2HeaderField) []u8 {
 	mut enc := H2HpackEncoder{}
 	block := enc.encode(fields)
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
-	out << H2Frame(H2HeadersFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
 		end_headers: true
 		end_stream:  true
-	}).encode()
+	}).encode())
 	return out
 }
 
@@ -376,10 +367,68 @@ const valid_get_pseudo = [
 	H2HeaderField{':path', '/'},
 ]
 
+// The encoder uses static indexes and literals without indexing for this request.
+const valid_get_block = encode_valid_get()
+
+fn encode_valid_get() []u8 {
+	mut enc := H2HpackEncoder{}
+	return enc.encode(valid_get_pseudo)
+}
+
+const open_get_on_stream_1 = H2Frame(H2HeadersFrame{
+	stream_id:   1
+	fragment:    valid_get_block
+	end_headers: true
+	end_stream:  false
+}).encode()
+
+const complete_get_on_stream_1 = H2Frame(H2HeadersFrame{
+	stream_id:   1
+	fragment:    valid_get_block
+	end_headers: true
+	end_stream:  true
+}).encode()
+
+const complete_get_on_stream_3 = H2Frame(H2HeadersFrame{
+	stream_id:   3
+	fragment:    valid_get_block
+	end_headers: true
+	end_stream:  true
+}).encode()
+
+const data_before_trailers_on_stream_1 = H2Frame(H2DataFrame{
+	stream_id:  1
+	data:       'hi'.bytes()
+	end_stream: false
+}).encode()
+
+const final_data_on_stream_1 = H2Frame(H2DataFrame{
+	stream_id:  1
+	data:       'x'.bytes()
+	end_stream: true
+}).encode()
+
+const window_update_100_on_stream_1 = H2Frame(H2WindowUpdateFrame{
+	stream_id:             1
+	window_size_increment: 100
+}).encode()
+
+const self_dependent_priority_on_stream_1 = H2Frame(H2PriorityFrame{
+	stream_id:  1
+	stream_dep: 1
+	weight:     15
+}).encode()
+
+fn get_with_extra_field(extra H2HeaderField) []H2HeaderField {
+	mut fields := []H2HeaderField{cap: valid_get_pseudo.len + 1}
+	fields << valid_get_pseudo
+	fields << extra
+	return fields
+}
+
 // RFC 9113 §8.1.2: a field name with uppercase letters is malformed.
 fn test_h2_server_rejects_uppercase_header() {
-	mut fields := valid_get_pseudo.clone()
-	fields << H2HeaderField{'X-Test', 'v'}
+	fields := get_with_extra_field(H2HeaderField{'X-Test', 'v'})
 	assert_request_malformed(fields, 'uppercase field name')
 }
 
@@ -397,15 +446,13 @@ fn test_h2_server_rejects_pseudo_after_regular() {
 
 // RFC 9113 §8.1.2.2: TE may only carry the value "trailers".
 fn test_h2_server_rejects_te_not_trailers() {
-	mut fields := valid_get_pseudo.clone()
-	fields << H2HeaderField{'te', 'gzip'}
+	fields := get_with_extra_field(H2HeaderField{'te', 'gzip'})
 	assert_request_malformed(fields, 'TE other than trailers')
 }
 
 // RFC 9113 §8.1.2.2: connection-specific fields are forbidden.
 fn test_h2_server_rejects_connection_specific_header() {
-	mut fields := valid_get_pseudo.clone()
-	fields << H2HeaderField{'connection', 'keep-alive'}
+	fields := get_with_extra_field(H2HeaderField{'connection', 'keep-alive'})
 	assert_request_malformed(fields, 'connection-specific field')
 }
 
@@ -426,8 +473,7 @@ fn test_h2_server_rejects_duplicate_pseudo() {
 		H2HeaderField{':path', '/'},
 		H2HeaderField{':scheme', 'https'},
 	] {
-		mut fields := valid_get_pseudo.clone()
-		fields << dup
+		fields := get_with_extra_field(dup)
 		assert_request_malformed(fields, 'duplicate ${dup.name}')
 	}
 }
@@ -435,8 +481,7 @@ fn test_h2_server_rejects_duplicate_pseudo() {
 // RFC 9113 §8.2.1: a field value containing NUL/CR/LF is malformed (and would be
 // a header-injection vector if forwarded to an HTTP/1.x peer).
 fn test_h2_server_rejects_control_char_in_value() {
-	mut fields := valid_get_pseudo.clone()
-	fields << H2HeaderField{'x-evil', 'a\r\nInjected: 1'}
+	fields := get_with_extra_field(H2HeaderField{'x-evil', 'a\r\nInjected: 1'})
 	assert_request_malformed(fields, 'CR/LF in field value')
 }
 
@@ -462,9 +507,7 @@ fn test_h2_server_rejects_content_length_mismatch() {
 		H2HeaderField{'content-length', '5'},
 	]
 	block := enc.encode(fields)
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -500,15 +543,12 @@ fn test_h2_server_rejects_conflicting_content_length() {
 		H2HeaderField{'content-length', '5'},
 		H2HeaderField{'content-length', '0'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
-	out << H2Frame(H2HeadersFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
 		end_headers: true
 		end_stream:  true
-	}).encode()
+	}).encode())
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_rst_or_response(mut client_end, out, 'conflicting content-length')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'conflicting content-length: expected RST_STREAM(PROTOCOL_ERROR), got ${code}'
@@ -518,17 +558,14 @@ fn test_h2_server_rejects_conflicting_content_length() {
 // (GOAWAY COMPRESSION_ERROR), not a stream reset — the decoder's dynamic table is
 // desynced, so the whole connection must close.
 fn test_h2_server_hpack_error_closes_connection() {
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
 	// HEADERS with an invalid HPACK block: indexed header field with index 0
 	// (0x80), which RFC 7541 §6.1 forbids -> decode error.
-	out << H2Frame(H2HeadersFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    [u8(0x80)]
 		end_headers: true
 		end_stream:  true
-	}).encode()
+	}).encode())
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
 		assert false, 'hpack error: client write failed: ${err}'
@@ -569,20 +606,14 @@ fn test_h2_server_rejects_trailers_without_end_stream() {
 	trailer_block := enc.encode([
 		H2HeaderField{'x-checksum', 'abc123'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    req_block
 		end_headers: true
 		end_stream:  false
 	}).encode()
-	out << H2Frame(H2DataFrame{
-		stream_id:  1
-		data:       'hi'.bytes()
-		end_stream: false
-	}).encode()
+	out << data_before_trailers_on_stream_1
 	// Trailer HEADERS missing END_STREAM.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
@@ -608,20 +639,14 @@ fn test_h2_server_accepts_post_with_trailers() {
 	trailer_block := enc.encode([
 		H2HeaderField{'x-checksum', 'abc123'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    req_block
 		end_headers: true
 		end_stream:  false
 	}).encode()
-	out << H2Frame(H2DataFrame{
-		stream_id:  1
-		data:       'hi'.bytes()
-		end_stream: false
-	}).encode()
+	out << data_before_trailers_on_stream_1
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    trailer_block
@@ -711,9 +736,7 @@ fn test_h2_server_sends_trailers_as_separate_headers_block() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/stream'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_for_small_frames(1)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -794,9 +817,7 @@ fn test_h2_server_trailers_only_response_is_single_frame() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/fail'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	mut out := preface_for_small_frames(1)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -1007,8 +1028,7 @@ fn test_h2_server_skips_trailers_after_stream_reset_during_body() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/verify'},
 	])
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
+	mut out := h2_client_preface.bytes()
 	out << H2Frame(H2SettingsFrame{
 		settings: [H2Setting{h2_settings_initial_window_size, 10}]
 	}).encode()
@@ -1097,24 +1117,25 @@ fn drive_until_goaway_or_close(mut client_end PipeEnd, out []u8, label string) i
 	assert false, '${label}: server sent neither GOAWAY nor closed'
 }
 
-// preface_and_settings returns the client preface followed by an empty SETTINGS
-// frame — the start of every scripted session.
-fn preface_and_settings() []u8 {
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
+const client_preface_with_settings = build_preface_and_settings()
+
+fn build_preface_and_settings() []u8 {
+	mut out := h2_client_preface.bytes()
 	out << H2Frame(H2SettingsFrame{}).encode()
+	return out
+}
+
+// Allow 32 bytes per short frame, including its nine-byte header.
+fn preface_for_small_frames(frame_count int) []u8 {
+	mut out := []u8{cap: client_preface_with_settings.len + 32 * frame_count}
+	out << client_preface_with_settings
 	return out
 }
 
 // RFC 9113 §5.1: a DATA frame on an idle stream (one never opened) is a
 // connection error of type PROTOCOL_ERROR.
 fn test_h2_server_data_on_idle_stream_is_connection_error() {
-	mut out := preface_and_settings()
-	out << H2Frame(H2DataFrame{
-		stream_id:  1
-		data:       'x'.bytes()
-		end_stream: true
-	}).encode()
+	out := arrays.append(client_preface_with_settings, final_data_on_stream_1)
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'DATA on idle stream')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'DATA on idle: expected GOAWAY(PROTOCOL_ERROR), got ${code}'
@@ -1123,11 +1144,10 @@ fn test_h2_server_data_on_idle_stream_is_connection_error() {
 // RFC 9113 §5.1/§6.4: a RST_STREAM on an idle stream is a connection error of
 // type PROTOCOL_ERROR.
 fn test_h2_server_rst_on_idle_stream_is_connection_error() {
-	mut out := preface_and_settings()
-	out << H2Frame(H2RstStreamFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2RstStreamFrame{
 		stream_id:  1
 		error_code: u32(H2ErrorCode.cancel)
-	}).encode()
+	}).encode())
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'RST on idle stream')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'RST on idle: expected GOAWAY(PROTOCOL_ERROR), got ${code}'
@@ -1136,11 +1156,7 @@ fn test_h2_server_rst_on_idle_stream_is_connection_error() {
 // RFC 9113 §5.1: a WINDOW_UPDATE on an idle stream is a connection error of type
 // PROTOCOL_ERROR.
 fn test_h2_server_window_update_on_idle_stream_is_connection_error() {
-	mut out := preface_and_settings()
-	out << H2Frame(H2WindowUpdateFrame{
-		stream_id:             1
-		window_size_increment: 100
-	}).encode()
+	out := arrays.append(client_preface_with_settings, window_update_100_on_stream_1)
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'WINDOW_UPDATE on idle stream')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'WINDOW_UPDATE on idle: expected GOAWAY(PROTOCOL_ERROR), got ${code}'
@@ -1149,22 +1165,11 @@ fn test_h2_server_window_update_on_idle_stream_is_connection_error() {
 // RFC 9113 §5.1/§6.1: a DATA frame on a closed stream (one already served and
 // removed) is a STREAM error of type STREAM_CLOSED — the connection stays up.
 fn test_h2_server_data_on_closed_stream_is_stream_closed() {
-	mut enc := H2HpackEncoder{}
-	block := enc.encode(valid_get_pseudo)
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	// Open and immediately close stream 1 (HEADERS + END_STREAM -> served).
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_1
 	// Then DATA on the now-closed stream 1.
-	out << H2Frame(H2DataFrame{
-		stream_id:  1
-		data:       'x'.bytes()
-		end_stream: true
-	}).encode()
+	out << final_data_on_stream_1
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
 		assert false, 'DATA on closed stream: client write failed: ${err}'
@@ -1191,17 +1196,11 @@ fn test_h2_server_data_on_closed_stream_is_stream_closed() {
 // Both streams omit END_STREAM so the first stays parked (open) when the second
 // arrives, exercising the concurrency check rather than serial processing.
 fn test_h2_server_refuses_stream_over_concurrency_limit() {
-	mut enc := H2HpackEncoder{}
-	mut out := preface_and_settings()
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  false
-	}).encode()
+	mut out := preface_for_small_frames(2)
+	out << open_get_on_stream_1
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  false
 	}).encode()
@@ -1232,15 +1231,9 @@ fn test_h2_server_refuses_stream_over_concurrency_limit() {
 // STREAM_CLOSED stream error. Regression for the last_stream_id-parity miss
 // (Codex, #27589 discussion_r3488271404).
 fn test_h2_server_data_on_even_stream_is_connection_error() {
-	mut enc := H2HpackEncoder{}
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	// Client opens odd stream 3 (served, advancing last_stream_id to 3)...
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 	// ...then sends DATA on even stream 2, which is below last_stream_id but was
 	// never opened (even ids are server-initiated). It is idle, so -> conn error.
 	out << H2Frame(H2DataFrame{
@@ -1260,27 +1253,19 @@ fn test_h2_server_data_on_even_stream_is_connection_error() {
 // discussion_r3488302384): set the initial window to 0 so stream 1's response body
 // stalls, then send HEADERS for stream 3 before the WINDOW_UPDATE that unblocks it.
 fn test_h2_server_refuses_over_limit_stream_during_window_stall() {
-	mut enc := H2HpackEncoder{}
-	mut out := []u8{}
+	// One SETTINGS entry (6 bytes) and one WINDOW_UPDATE increment (4 bytes).
+	control_len := 2 * h2_frame_header_len + 6 + 4
+	requests_len := complete_get_on_stream_1.len + complete_get_on_stream_3.len
+	mut out := []u8{cap: h2_client_preface.len + control_len + requests_len}
 	out << h2_client_preface.bytes()
 	// Zero initial window -> stream 1's response body cannot be sent until a
 	// WINDOW_UPDATE arrives, parking the server in pump_for_window.
 	out << H2Frame(H2SettingsFrame{
 		settings: [H2Setting{h2_settings_initial_window_size, 0}]
 	}).encode()
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_1
 	// Over-limit stream 3 arrives while stream 1's response is stalled.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 	// Unblock stream 1 so its response completes after the refusal.
 	out << H2Frame(H2WindowUpdateFrame{
 		stream_id:             1
@@ -1346,27 +1331,16 @@ fn test_h2_server_refuses_over_limit_stream_during_window_stall() {
 // be 1 (the highest genuinely-processed/ambiguous stream), not 3 (the refused
 // one, whose fate is already known from its own RST_STREAM).
 fn test_h2_server_goaway_last_stream_id_excludes_refused_stream() {
-	mut enc := H2HpackEncoder{}
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	// Stream 1: left open (no END_STREAM) so its outcome stays ambiguous.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  false
-	}).encode()
+	out << open_get_on_stream_1
 	// Stream 3: refused (over concurrency limit) — never processed.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 	// Stream 2 (even, server-initiated) is always invalid — forces a hard
 	// connection error and a best-effort GOAWAY.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   2
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1405,20 +1379,16 @@ fn test_h2_server_goaway_last_stream_id_excludes_refused_stream() {
 // CONTINUATION — a RFC 9113 §6.10 connection error, unrelated to stream 1's
 // own content. The resulting GOAWAY must report last_stream_id 1, not 0.
 fn test_h2_server_goaway_last_stream_id_includes_mid_continuation_stream() {
-	mut enc := H2HpackEncoder{}
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: false
 		end_stream:  true
 	}).encode()
 	// Not a CONTINUATION — violates RFC 9113 §6.10 while stream 1 is still being
 	// assembled, forcing a connection error unrelated to stream 1's own bytes.
-	out << H2Frame(H2WindowUpdateFrame{
-		stream_id:             1
-		window_size_increment: 100
-	}).encode()
+	out << window_update_100_on_stream_1
 
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
@@ -1460,9 +1430,7 @@ fn test_h2_server_rejects_orphan_continuation_on_reset_stream() {
 	malformed_block := [u8(0x82), 0x84, 0x01, 0x09, 0x68, 0x2e, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c,
 		0x65]
 
-	mut enc := H2HpackEncoder{}
-	stream3_block := enc.encode(valid_get_pseudo)
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    malformed_block
@@ -1480,12 +1448,7 @@ fn test_h2_server_rejects_orphan_continuation_on_reset_stream() {
 	// of a connection error, it keeps serving and answers this one with 200 — the
 	// bug manifests as a response here rather than the frame reader blocking
 	// forever waiting for a GOAWAY that never comes.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    stream3_block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
@@ -1576,7 +1539,7 @@ fn test_h2_server_hpack_sync_after_locally_reset_stream_headers() {
 	s3_block := [u8(0x82), 0x84, 0x87, 0x01, 0x09, 0x68, 0x2e, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c,
 		0x65, 0xBE]
 
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    malformed_block
@@ -1646,11 +1609,10 @@ fn test_h2_server_hpack_sync_after_locally_reset_stream_headers() {
 // RFC 9113 §6.9: a WINDOW_UPDATE with a zero increment on the connection
 // (stream 0) is a connection error of type PROTOCOL_ERROR.
 fn test_h2_server_zero_window_increment_on_connection_is_connection_error() {
-	mut out := preface_and_settings()
-	out << H2Frame(H2WindowUpdateFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2WindowUpdateFrame{
 		stream_id:             0
 		window_size_increment: 0
-	}).encode()
+	}).encode())
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'zero WINDOW_UPDATE on connection')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'zero conn WINDOW_UPDATE: expected GOAWAY(PROTOCOL_ERROR), got ${code}'
@@ -1659,15 +1621,9 @@ fn test_h2_server_zero_window_increment_on_connection_is_connection_error() {
 // RFC 9113 §6.9: a WINDOW_UPDATE with a zero increment on a stream is a STREAM
 // error of type PROTOCOL_ERROR — the stream is reset, the connection stays up.
 fn test_h2_server_zero_window_increment_on_stream_is_stream_error() {
-	mut enc := H2HpackEncoder{}
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	// Open stream 1 without END_STREAM so it stays open when the frame arrives.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  false
-	}).encode()
+	out << open_get_on_stream_1
 	out << H2Frame(H2WindowUpdateFrame{
 		stream_id:             1
 		window_size_increment: 0
@@ -1680,13 +1636,12 @@ fn test_h2_server_zero_window_increment_on_stream_is_stream_error() {
 // RFC 9113 §6.9.1: WINDOW_UPDATE growing the connection flow-control window
 // past 2^31-1 is a connection error of type FLOW_CONTROL_ERROR.
 fn test_h2_server_connection_window_overflow_is_flow_control_error() {
-	mut out := preface_and_settings()
 	// The connection send window starts at 65535, so one maximum increment
 	// (2^31-1) pushes it past 2^31-1.
-	out << H2Frame(H2WindowUpdateFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2WindowUpdateFrame{
 		stream_id:             0
 		window_size_increment: u32(0x7fff_ffff)
-	}).encode()
+	}).encode())
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'connection window overflow')
 	assert code == i64(u32(H2ErrorCode.flow_control_error)), 'conn window overflow: expected GOAWAY(FLOW_CONTROL_ERROR), got ${code}'
@@ -1695,14 +1650,8 @@ fn test_h2_server_connection_window_overflow_is_flow_control_error() {
 // RFC 9113 §6.9.1: WINDOW_UPDATE growing a stream's flow-control window past
 // 2^31-1 is a STREAM error of type FLOW_CONTROL_ERROR.
 fn test_h2_server_stream_window_overflow_is_stream_error() {
-	mut enc := H2HpackEncoder{}
-	mut out := preface_and_settings()
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  false
-	}).encode()
+	mut out := preface_for_small_frames(2)
+	out << open_get_on_stream_1
 	out << H2Frame(H2WindowUpdateFrame{
 		stream_id:             1
 		window_size_increment: u32(0x7fff_ffff)
@@ -1715,8 +1664,7 @@ fn test_h2_server_stream_window_overflow_is_stream_error() {
 // RFC 9113 §6.5.2: SETTINGS_ENABLE_PUSH accepts only 0 or 1; any other value is
 // a connection error of type PROTOCOL_ERROR.
 fn test_h2_server_enable_push_out_of_range_is_connection_error() {
-	mut out := []u8{}
-	out << h2_client_preface.bytes()
+	mut out := h2_client_preface.bytes()
 	out << H2Frame(H2SettingsFrame{
 		settings: [
 			H2Setting{h2_settings_enable_push, 2},
@@ -1731,11 +1679,10 @@ fn test_h2_server_enable_push_out_of_range_is_connection_error() {
 // stream is a STREAM error of type PROTOCOL_ERROR. The header block must still
 // be HPACK-decoded before the RST (RFC 7541 §2.2).
 fn test_h2_server_headers_self_dependency_is_stream_error() {
-	mut enc := H2HpackEncoder{}
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(1)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:    1
-		fragment:     enc.encode(valid_get_pseudo)
+		fragment:     valid_get_block
 		end_headers:  true
 		end_stream:   true
 		has_priority: true
@@ -1750,12 +1697,7 @@ fn test_h2_server_headers_self_dependency_is_stream_error() {
 // RFC 7540 §5.3.1: a PRIORITY frame that depends on its own stream is a STREAM
 // error of type PROTOCOL_ERROR.
 fn test_h2_server_priority_self_dependency_is_stream_error() {
-	mut out := preface_and_settings()
-	out << H2Frame(H2PriorityFrame{
-		stream_id:  1
-		stream_dep: 1
-		weight:     15
-	}).encode()
+	out := arrays.append(client_preface_with_settings, self_dependent_priority_on_stream_1)
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_rst_or_response(mut client_end, out, 'PRIORITY self-dependency')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'PRIORITY self-dep: expected RST_STREAM(PROTOCOL_ERROR), got ${code}'
@@ -1769,29 +1711,14 @@ fn test_h2_server_priority_self_dependency_is_stream_error() {
 // §5.1 violation the self-dependency guard exists to police. Regression for
 // Codex P2 on #27627 (pullrequestreview-4620220448).
 fn test_h2_server_priority_self_dep_after_normal_completion_is_ignored() {
-	mut enc := H2HpackEncoder{}
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	// Stream 1: a normal, complete GET request/response -- deleted from
 	// c.streams by run_request, never locally_reset.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_1
 	// Self-dependent PRIORITY referencing the now normally-closed stream 1.
-	out << H2Frame(H2PriorityFrame{
-		stream_id:  1
-		stream_dep: 1
-		weight:     15
-	}).encode()
+	out << self_dependent_priority_on_stream_1
 	// A further valid request proves the connection stays usable.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
 		assert false, 'PRIORITY self-dep after normal completion: client write failed: ${err}'
@@ -1840,8 +1767,7 @@ fn test_h2_server_priority_self_dep_after_normal_completion_is_ignored() {
 // instead of being silently drained per §6.4. Regression for Codex P2 on
 // #27627 (pullrequestreview-4618166175).
 fn test_h2_server_data_after_priority_self_dep_reset_is_drained() {
-	mut enc := H2HpackEncoder{}
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	// Self-dependent PRIORITY on stream 5 -- never opened via HEADERS, so
 	// last_stream_id stays 0. The server should RST(5, PROTOCOL_ERROR).
 	out << H2Frame(H2PriorityFrame{
@@ -1859,7 +1785,7 @@ fn test_h2_server_data_after_priority_self_dep_reset_is_drained() {
 	// buggy server GOAWAYs before this response ever arrives).
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   7
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1912,20 +1838,14 @@ fn test_h2_server_data_after_priority_self_dep_reset_is_drained() {
 // malformed, retry or not. Regression for Codex P2 on #27627
 // (pullrequestreview-4620412384).
 fn test_h2_server_self_dep_headers_over_concurrency_limit_is_protocol_error() {
-	mut enc := H2HpackEncoder{}
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(2)
 	// Stream 1 stays open (no END_STREAM) so it occupies the single concurrency
 	// slot (h2_server_max_concurrent_streams == 1) when stream 3 arrives.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  false
-	}).encode()
+	out << open_get_on_stream_1
 	// Stream 3: over the concurrency limit AND self-dependent.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:    3
-		fragment:     enc.encode(valid_get_pseudo)
+		fragment:     valid_get_block
 		end_headers:  true
 		end_stream:   true
 		has_priority: true
@@ -1957,23 +1877,13 @@ fn test_h2_server_self_dep_headers_over_concurrency_limit_is_protocol_error() {
 // RST_STREAM: after the first reset the stream is closed, and RFC 9113 §5.1
 // forbids sending further non-PRIORITY frames (a second RST) on it.
 fn test_h2_server_priority_self_dependency_rst_sent_once() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(4)
 	for _ in 0 .. 3 {
-		out << H2Frame(H2PriorityFrame{
-			stream_id:  1
-			stream_dep: 1
-			weight:     15
-		}).encode()
+		out << self_dependent_priority_on_stream_1
 	}
 	// A valid request on stream 3 afterwards proves the connection survived and
 	// bounds the read loop with a response.
-	mut enc := H2HpackEncoder{}
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
 		assert false, 'repeated PRIORITY self-dep: client write failed: ${err}'
@@ -2019,7 +1929,7 @@ fn test_h2_server_trailer_self_dependency_is_stream_error() {
 	trailer_block := enc.encode([
 		H2HeaderField{'x-checksum', 'abc'},
 	])
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    req_block
@@ -2071,7 +1981,8 @@ fn test_h2_server_hpack_sync_after_post_end_stream_headers() {
 	// Literal-with-incremental-indexing: adds "x-sync: 1" to the dynamic table.
 	invalid_block := [u8(0x40), 0x06, 0x78, 0x2d, 0x73, 0x79, 0x6e, 0x63, 0x01, 0x31]
 	// Same pseudo-headers plus indexed(62) = "x-sync: 1" from the dynamic table.
-	mut s3_block := base_block.clone()
+	mut s3_block := []u8{cap: base_block.len + 1}
+	s3_block << base_block
 	s3_block << u8(0xBE)
 
 	mut out := []u8{}

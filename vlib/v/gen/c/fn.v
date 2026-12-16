@@ -117,13 +117,12 @@ struct FlatFnGenItem {
 	direct_array_access       bool
 	ignore_overflow           bool
 mut:
-	cost              int
-	skip_prelude_scan bool
+	cost    int
+	prelude FnPreludePlan
 }
 
 struct FlatFnGenCandidate {
-	preferred_name string
-	item           FlatFnGenItem
+	item FlatFnGenItem
 }
 
 // The moved_flat_fn_gen_* helpers return their argument: pushing a call result
@@ -220,40 +219,19 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		nodes := g.top_level_nodes()
 		g.collect_fn_gen_candidates_range(nodes, 0, nodes.len, '', '', direct_array_access_fns, ignore_overflow_fns, program_modules)
 	}
-	// One entry per preferred name; each candidate keeps the index of its entry,
-	// so the selection pass below needs no name lookups.
-	mut preferred_index := map[string]int{}
-	preferred_index.reserve(u32(candidates.len))
-	mut preferred_fns := []PreferredFlatFnCandidate{cap: candidates.len}
-	mut candidate_preferred := []int{len: candidates.len}
-	for ci, candidate in candidates {
-		pi := preferred_index[candidate.preferred_name] or {
-			preferred_index[candidate.preferred_name] = preferred_fns.len
-			preferred_fns << PreferredFlatFnCandidate{}
-			preferred_fns.len - 1
-		}
-		candidate_preferred[ci] = pi
-		mut preferred := unsafe { &preferred_fns[pi] }
-		if candidate.item.is_program_specialization {
-			preferred.has_program_specialization = true
-		}
-		rank := c_backend_fn_file_rank(candidate.item.file)
-		if preferred.node_id < 0 || rank > preferred.rank || (rank == preferred.rank
-			&& preferred.has_program_specialization && !preferred.preferred_is_specialization) {
-			preferred.node_id = int(candidate.item.node_id)
-			preferred.rank = rank
-			preferred.preferred_is_specialization = preferred.has_program_specialization
-		}
+	// Sorting by C name groups competing declarations in source order. Keep
+	// only their destinations so preparation still runs in declaration order.
+	mut keys := []FlatFnGenItemSortKey{cap: candidates.len}
+	for i, candidate in candidates {
+		keys << moved_flat_fn_gen_sort_key(FlatFnGenItemSortKey{
+			c_name: candidate.item.c_name
+			idx:    i
+		})
 	}
-	mut items := []FlatFnGenItem{cap: candidates.len}
-	// Dedup the selected C names within this pass only. This used to be the
-	// generator-wide `emitted_fns` field, which new_parallel_worker_config handed
-	// to every forked cgen worker; since the map header became pointer sized that
-	// sharing is a true alias rather than a private header copy, so an entry a
-	// worker added would make this pass drop the function instead of selecting it.
-	// Every candidate's C name is its preferred name, so the flag lives with the
-	// preferred entry.
-	mut emitted := []bool{len: preferred_fns.len}
+	sorted_keys := g.sorted_fn_gen_item_keys(keys)
+	mut destinations := []FnGenDestination{len: candidates.len}
+	count := select_fn_gen_destinations(candidates, sorted_keys, mut destinations)
+	mut items := []FlatFnGenItem{len: count}
 	mut prep_stack := []flat.NodeId{cap: 256}
 	mut prep_type_text_cache := map[u32]bool{}
 	// In parallel-prep mode the exact-cost pass (or its serial fallback) also
@@ -268,18 +246,13 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		g.preseed_type_seen = &PreseedTypeSeen{}
 	}
 	for ci, candidate in candidates {
-		pi := candidate_preferred[ci]
-		preferred := preferred_fns[pi]
-		if preferred.node_id != int(candidate.item.node_id) {
+		dest := destinations[ci]
+		if dest.index == 0 {
 			continue
 		}
 		item := candidate.item
 		qfn := item.c_name
 		if qfn.len > 0 {
-			if emitted[pi] {
-				continue
-			}
-			emitted[pi] = true
 			node := g.a.nodes[int(item.node_id)]
 			if node.value.contains('[') && node.value.contains('].') {
 				qualified := if item.module !in ['', 'main', 'builtin']
@@ -309,43 +282,73 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		} else {
 			flat_fn_gen_item_cost(g.a, item.node_id)
 		}
-		items << moved_flat_fn_gen_item(FlatFnGenItem{
+		items[dest.index - 1] = moved_flat_fn_gen_item(FlatFnGenItem{
 			node_id:                   item.node_id
 			file:                      item.file
 			module:                    item.module
 			c_name:                    item.c_name
 			cost:                      cost
-			is_program_specialization: preferred.has_program_specialization
+			is_program_specialization: dest.specialization
 			is_program:                item.is_program
 			direct_array_access:       item.direct_array_access
 			ignore_overflow:           item.ignore_overflow
 		})
 	}
-	// Sort compact (name, index) keys instead of moving whole items through every
-	// merge pass, then permute the items once, in place. The sort is stable, so
-	// equal names keep their selection order exactly as when sorting the items.
-	mut keys := []FlatFnGenItemSortKey{cap: items.len}
-	for i, item in items {
-		keys << moved_flat_fn_gen_sort_key(FlatFnGenItemSortKey{
-			c_name: item.c_name
-			idx:    i
-		})
-	}
-	sorted_keys := g.sorted_fn_gen_item_keys(keys)
-	mut unsorted := items.clone()
-	for i, key in sorted_keys {
-		items[i] = unsorted[key.idx]
-	}
-	// The candidate list, the unsorted copy and the key lists are spent, but the
-	// arena they are in can stay until cgen is done: give their pages back.
+	// Only the list storage is temporary. The names belong to longer-lived arenas.
 	unsafe {
 		candidates.free()
-		unsorted.free()
 		keys.free()
-		preferred_fns.free()
-		candidate_preferred.free()
+		destinations.free()
 	}
 	return items
+}
+
+struct FnGenDestination {
+	index          int // one-based, zero for a discarded declaration
+	specialization bool
+}
+
+fn select_fn_gen_destinations(candidates []FlatFnGenCandidate, keys []FlatFnGenItemSortKey, mut destinations []FnGenDestination) int {
+	mut count := 0
+	mut start := 0
+	for start < keys.len {
+		first := keys[start]
+		mut end := start + 1
+		for end < keys.len && keys[end].c_name == first.c_name {
+			end++
+		}
+		if end == start + 1 {
+			count++
+			destinations[first.idx] = FnGenDestination{count, candidates[first.idx].item.is_program_specialization}
+		} else {
+			mut preferred := PreferredFlatFnCandidate{}
+			for pos in start .. end {
+				item := candidates[keys[pos].idx].item
+				if item.is_program_specialization {
+					preferred.has_program_specialization = true
+				}
+				rank := c_backend_fn_file_rank(item.file)
+				if preferred.node_id < 0 || rank > preferred.rank || (rank == preferred.rank
+					&& preferred.has_program_specialization && !preferred.preferred_is_specialization) {
+					preferred.node_id = int(item.node_id)
+					preferred.rank = rank
+					preferred.preferred_is_specialization = preferred.has_program_specialization
+				}
+			}
+			for pos in start .. end {
+				idx := keys[pos].idx
+				if int(candidates[idx].item.node_id) == preferred.node_id {
+					count++
+					destinations[idx] = FnGenDestination{count, preferred.has_program_specialization}
+					if first.c_name.len > 0 {
+						break
+					}
+				}
+			}
+		}
+		start = end
+	}
+	return count
 }
 
 struct FlatFnGenItemSortKey {
@@ -387,7 +390,7 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 			}
 		}
 		if g.program_body_only && !is_specialization && !g.cache_program_files[item_file]
-			&& item_module !in ['', 'main'] {
+			&& item_module !in ['', 'main'] && !is_auto_str_helper_name(node.value) {
 			continue
 		}
 		if g.incremental_fn_names.len > 0 {
@@ -409,8 +412,7 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 		}
 		preferred_name := g.fn_c_name_in_module_known(item_module, node.value, qfn)
 		candidates << moved_flat_fn_gen_candidate(FlatFnGenCandidate{
-			preferred_name: preferred_name
-			item:           FlatFnGenItem{
+			item: FlatFnGenItem{
 				node_id:                   flat.NodeId(i)
 				file:                      item_file
 				module:                    item_module
@@ -427,7 +429,15 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 	return candidates
 }
 
+struct FnSelectionAttrs {
+	direct   DirectArrayAccessFns
+	overflow DirectArrayAccessFns
+}
+
 fn (g &FlatGen) fn_gen_selection_info() (DirectArrayAccessFns, DirectArrayAccessFns, map[string]bool) {
+	if !isnil(g.prepared_selection) && g.cache_program_files.len == 0 {
+		return g.prepared_selection.direct, g.prepared_selection.overflow, map[string]bool{}
+	}
 	mut direct_node_ids := map[int]bool{}
 	mut direct_source_positions := map[u64]bool{}
 	mut overflow_node_ids := map[int]bool{}
@@ -438,14 +448,16 @@ fn (g &FlatGen) fn_gen_selection_info() (DirectArrayAccessFns, DirectArrayAccess
 	// Resolving a path is a syscall per file; there is nothing to match when no
 	// program files are cached, and each file is resolved once for both passes.
 	mut program_file_flags := map[string]bool{}
-	for directive_idx in g.top_level_nodes() {
-		directive := g.a.nodes[directive_idx]
-		if directive.kind == .file {
-			scan_file_is_program = g.file_is_cache_program_file(directive.value, mut program_file_flags)
-			continue
-		}
-		if directive.kind == .module_decl && !scan_file_is_program {
-			non_program_modules[directive.value] = true
+	if g.cache_program_files.len > 0 {
+		for directive_idx in g.top_level_nodes() {
+			directive := g.a.nodes[directive_idx]
+			if directive.kind == .file {
+				scan_file_is_program = g.file_is_cache_program_file(directive.value, mut program_file_flags)
+				continue
+			}
+			if directive.kind == .module_decl && !scan_file_is_program {
+				non_program_modules[directive.value] = true
+			}
 		}
 	}
 	mut cur_file_is_program := false
@@ -664,7 +676,7 @@ fn (mut g FlatGen) gen_fn_items(items []FlatFnGenItem) {
 		old_cur_fn_is_specialized := g.cur_fn_is_specialized
 		g.cur_fn_is_specialized = g.a.specialized_fn_nodes[int(item.node_id)]
 			|| g.is_program_specialization_fn_node(node, int(item.node_id), item.module)
-		g.gen_fn_in_module(item.node_id, node, item.module, item.skip_prelude_scan)
+		g.gen_fn_in_module(item.node_id, node, item.module, item.prelude)
 		g.cur_fn_is_specialized = old_cur_fn_is_specialized
 		g.user_code_checks = old_user_code_checks
 		g.ignore_overflow = old_ignore_overflow
@@ -778,6 +790,7 @@ fn (mut g FlatGen) c_main_declaration(force_main_console bool) string {
 }
 
 fn (mut g FlatGen) gen_synthetic_main_after_fns() {
+	g.gen_startup_entry()
 	if g.suppress_main {
 		if g.needs_no_main_runtime_init_caller() {
 			g.gen_no_main_runtime_init_caller()
@@ -858,8 +871,16 @@ fn (g &FlatGen) needs_no_main_runtime_init_caller() bool {
 		&& (g.a.export_fn_names.len > 0 || g.is_shared)
 }
 
+fn (g &FlatGen) export_needs_no_main_runtime_init(module_name string) bool {
+	// Builtin exports implement the runtime itself: allocation and startup can
+	// reach them before initialization is possible, or from inside _vinit.
+	// Application/module exports remain native entry points that initialize V.
+	return module_name != 'builtin' && g.needs_no_main_runtime_init_caller()
+}
+
 fn (g &FlatGen) needs_closure_runtime_init() bool {
-	if !g.used_fn_contains('closure.closure_init') && !g.used_fn_contains('closure__closure_init') {
+	name := g.tc.closure_runtime_name('closure.closure_init')
+	if !g.used_fn_contains(name) && !g.used_fn_contains(g.cname(name)) {
 		return false
 	}
 	return g.has_closure_module()
@@ -874,16 +895,26 @@ fn (g &FlatGen) needs_closure_runtime_state() bool {
 	if g.needs_closure_runtime_init() {
 		return true
 	}
-	if !g.used_fn_contains('closure.closure_ensure_initialized')
-		&& !g.used_fn_contains('closure__closure_ensure_initialized') {
+	name := g.tc.closure_runtime_name('closure.closure_ensure_initialized')
+	if !g.used_fn_contains(name) && !g.used_fn_contains(g.cname(name)) {
 		return false
 	}
 	return g.has_closure_module()
 }
 
 fn (g &FlatGen) has_closure_module() bool {
-	for _, module_name in g.tc.file_modules {
-		if module_name == 'closure' {
+	closure_module := g.tc.closure_runtime_name('closure')
+	for file, module_name in g.tc.file_modules {
+		if module_name != closure_module {
+			continue
+		}
+		// A user module can have this name without loading the builtin runtime.
+		source := if !isnil(g.a) {
+			g.a.cached_header_sources[file] or { file }
+		} else {
+			file
+		}
+		if is_builtin_closure_runtime_file(source) {
 			return true
 		}
 	}
@@ -941,6 +972,13 @@ fn (mut g FlatGen) gen_no_main_runtime_init_caller() {
 		g.gen_executable_cleanup_registration()
 	}
 	g.writeln('}')
+	if 'vlibc_shim_object' in g.compile_defines {
+		// The separate C ABI object must initialize its own private V constants
+		// before the consuming program starts its regular runtime and collector.
+		g.writeln('__attribute__((constructor(101))) static void _vlibc_shim_initialize(void) {')
+		g.writeln('\t_vno_main_init_caller();')
+		g.writeln('}')
+	}
 	g.writeln('')
 }
 
@@ -975,8 +1013,37 @@ fn (mut g FlatGen) gen_shared_runtime_callers() {
 	if g.coverage_dir.len > 0 {
 		g.writeln('\tv3_write_coverage_stats();')
 	}
+	if g.target.os == 'windows' {
+		// FlsFree invokes the destructors while their code still belongs to this image.
+		g.writeln('#if defined(__TINYC__)')
+		g.writeln('\t_v_tinyc_windows_thread_local_cleanup();')
+		g.writeln('#endif')
+	}
 	g.writeln('}')
 	g.writeln('')
+	if g.target.os == 'windows' && !g.has_exported_dll_main() {
+		g.writeln('BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {')
+		g.writeln('\t(void)instance;')
+		g.writeln('\tif (reason == DLL_PROCESS_ATTACH) {')
+		g.writeln('\t\t_vinit_caller();')
+		g.writeln('\t} else if (reason == DLL_PROCESS_DETACH && reserved == NULL) {')
+		// At process termination, other threads have already gone away and the
+		// image stays mapped. Run teardown only for an explicit FreeLibrary.
+		g.writeln('\t\t_vcleanup_caller();')
+		g.writeln('\t}')
+		g.writeln('\treturn TRUE;')
+		g.writeln('}')
+		g.writeln('')
+	}
+}
+
+fn (g &FlatGen) has_exported_dll_main() bool {
+	for _, name in g.a.export_fn_names {
+		if name == 'DllMain' {
+			return true
+		}
+	}
+	return false
 }
 
 fn (g &FlatGen) has_entry_main() bool {
@@ -1177,6 +1244,11 @@ fn (mut g FlatGen) should_emit_fn_node_in_module_known(node flat.Node, node_inde
 	if module_name == 'builtin' && node.value == 'array.pointers' {
 		return false
 	}
+	// The concrete error types are program-specific, including with cached builtins.
+	// Emit IError.free beside the interface dispatchers instead of its erased body.
+	if module_name == 'builtin' && node.value == 'IError.free' {
+		return false
+	}
 	// Concrete drop_owned calls are emitted as ownership intrinsics at every call
 	// site. Their generic bodies retain erased recursive calls and must not be
 	// emitted as ordinary C helpers.
@@ -1374,8 +1446,14 @@ fn (g &FlatGen) is_program_specialization_fn_node_with_qfn(node flat.Node, node_
 		return true
 	}
 	synthetic_name := c_short_name_view(node.value)
-	if synthetic_name.starts_with('__v3_sum_eq_') || synthetic_name.starts_with('__v3_autostr_')
-		|| synthetic_name.starts_with('__v3_struct_eq_')
+	// The program unit defines every auto-str helper, whichever code asked for it
+	// first. A module object only calls them: the cache records which ones it
+	// calls, so that a program that reads the module from its header defines them
+	// too, and an object never has a helper that a program defines as well.
+	if synthetic_name.starts_with('__v3_autostr_') {
+		return true
+	}
+	if synthetic_name.starts_with('__v3_sum_eq_') || synthetic_name.starts_with('__v3_struct_eq_')
 		|| synthetic_name.starts_with('__v3_default_clone_') {
 		return g.cache_program_files[file_name]
 			|| g.cache_program_files[g.a.real_source_path(file_name)]
@@ -1385,6 +1463,11 @@ fn (g &FlatGen) is_program_specialization_fn_node_with_qfn(node flat.Node, node_
 	}
 	return node.value in g.tc.specialized_generic_fns || qfn in g.tc.specialized_generic_fns
 		|| g.cname(node.value) in g.tc.specialized_generic_fns
+}
+
+// is_auto_str_helper_name reports whether `name` is a synthesized auto-str helper.
+fn is_auto_str_helper_name(name string) bool {
+	return c_short_name_view(name).starts_with('__v3_autostr_')
 }
 
 fn is_generated_fn_after_markused(name string) bool {
@@ -1540,6 +1623,9 @@ fn export_c_abi_lookup_key(module_name string, export_name string) string {
 fn (mut g FlatGen) precompute_export_lookups() {
 	g.export_c_abi_decls.clear()
 	g.main_export_owners.clear()
+	if g.a.export_fn_names.len == 0 {
+		return
+	}
 	for qname, export_name in g.a.export_fn_names {
 		mut owners := g.main_export_owners[export_name] or { []string{} }
 		if qname !in owners {
@@ -1551,11 +1637,15 @@ fn (mut g FlatGen) precompute_export_lookups() {
 	old_tc_module := if isnil(g.tc) { '' } else { g.tc.cur_module }
 	mut cur_file := ''
 	mut cur_module := ''
+	mut file_c_abi_decls := map[string]flat.NodeId{}
+	mut file_exports := map[string]bool{}
 	for idx in g.top_level_nodes() {
 		node := g.a.nodes[idx]
 		if node.kind == .file {
 			cur_file = node.value
 			cur_module = ''
+			file_c_abi_decls.clear()
+			file_exports.clear()
 			continue
 		}
 		if node.kind == .module_decl {
@@ -1563,6 +1653,15 @@ fn (mut g FlatGen) precompute_export_lookups() {
 			continue
 		}
 		if node.kind == .fn_decl {
+			if g.a.export_fn_names.len > 0 {
+				if export_name := g.export_fn_name_in_module(cur_module, node.value) {
+					key := export_c_abi_lookup_key(cur_module, export_name)
+					file_exports[key] = true
+					if local_decl := file_c_abi_decls[key] {
+						g.export_c_abi_decls[key] = local_decl
+					}
+				}
+			}
 			if g.a.export_fn_names.len > 0 && cur_module in ['', 'main'] && !isnil(g.tc) {
 				g.tc.cur_file = cur_file
 				g.tc.cur_module = if cur_module.len == 0 { 'main' } else { cur_module }
@@ -1573,9 +1672,19 @@ fn (mut g FlatGen) precompute_export_lookups() {
 		if node.kind != .c_fn_decl {
 			continue
 		}
-		key := export_c_abi_lookup_key(cur_module, node.value.trim_string_left('C.'))
+		export_name := node.value.trim_string_left('C.')
+		key := export_c_abi_lookup_key(cur_module, export_name)
 		if key !in g.export_c_abi_decls {
 			g.export_c_abi_decls[key] = flat.NodeId(idx)
+		}
+		if export_name in g.main_export_owners && key !in file_c_abi_decls {
+			// A declaration next to the V definition is its explicit ABI contract.
+			// Keep the first such declaration regardless of whether it precedes
+			// or follows the definition; other files retain first-decl fallback.
+			file_c_abi_decls[key] = flat.NodeId(idx)
+			if file_exports[key] {
+				g.export_c_abi_decls[key] = flat.NodeId(idx)
+			}
 		}
 	}
 	if !isnil(g.tc) {
@@ -1699,6 +1808,11 @@ fn (g &FlatGen) qualified_fn_name_in_module_c(module_name string, name string) s
 	// normally shortens main-module symbols.
 	if (g.tc.autofree_mode || g.target.os == 'vinix') && module_name in ['', 'main'] {
 		clean_name := name.trim_string_left('main.')
+		// Keep the receiver and operator together. Sanitizing the operator
+		// alone loses its spelling and disagrees with indexed assignments.
+		if naming.is_operator_method_name(clean_name) {
+			return g.cname(clean_name)
+		}
 		if clean_name.contains('.') {
 			receiver := clean_name.all_before_last('.')
 			method := c_short_name_view(clean_name)
@@ -1796,8 +1910,10 @@ fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?
 	if name in ['main.sync', 'main.syncfs'] {
 		return '__v3_internal_symbol_libc_${name[5..]}'
 	}
-	// Windows headers define these names as macros. Keep main__near etc. available to V.
-	if name in ['main.near', 'main.far', 'main.pascal', 'main.cdecl', 'main.small', 'main.hyper'] {
+	// System headers define these names as macros. Keep main__near etc. available to V.
+	if name in ['main.near', 'main.far', 'main.pascal', 'main.cdecl', 'main.small', 'main.hyper',
+		'main.h_addr', 'main.s6_addr', 'main.s_addr', 'main.s_host', 'main.s_net', 'main.s_imp',
+		'main.s_impno', 'main.s_lh'] {
 		return '__v3_internal_symbol_macro_${name[5..]}'
 	}
 	if module_name !in ['', 'main'] || name.starts_with('C.') {
@@ -1806,7 +1922,8 @@ fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?
 	if name in ['sync', 'syncfs'] {
 		return '__v3_internal_symbol_libc_${name}'
 	}
-	if name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper'] {
+	if name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'h_addr', 's6_addr', 's_addr',
+		's_host', 's_net', 's_imp', 's_impno', 's_lh'] {
 		return '__v3_internal_symbol_macro_${name}'
 	}
 	mut c_type_name := false
@@ -2374,7 +2491,7 @@ fn (g &FlatGen) test_user_main_fn_value_c_name(id flat.NodeId, node flat.Node) ?
 	if g.test_files.len == 0 || node.kind != .ident || node.value != 'main' {
 		return none
 	}
-	looked_up := g.tc.cur_scope.lookup(node.value) or { cgen_void_type }
+	looked_up := g.tc.cur_scope.lookup_id(node.name_id()) or { cgen_void_type }
 	if looked_up !is types.Void {
 		return none
 	}
@@ -2579,7 +2696,7 @@ fn (g &FlatGen) selector_base_is_value(name string) bool {
 		return false
 	}
 	if g.tc != unsafe { nil } && g.tc.cur_scope != unsafe { nil } {
-		if typ := g.tc.cur_scope.lookup(name) {
+		if typ := g.tc.cur_scope.lookup_id(flat.source_type_id(name)) {
 			if typ !is types.Void {
 				return true
 			}
@@ -2652,7 +2769,7 @@ fn qualify_name_in_module(module_name string, name string) string {
 // gen_fn emits fn output for c.
 fn (mut g FlatGen) gen_fn(node flat.Node) {
 	g.reset_body_name_memo()
-	g.gen_fn_in_module(flat.empty_node, node, g.tc.cur_module, false)
+	g.gen_fn_in_module(flat.empty_node, node, g.tc.cur_module, FnPreludePlan{})
 }
 
 fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
@@ -2673,6 +2790,25 @@ fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
 	return []string{}
 }
 
+// fn_decl_section_c_attribute returns the `section("...")` C attribute of a
+// function, used by ISRs and vector tables that the linker must place at a
+// fixed address. MSVC has no equivalent, so it gets nothing.
+fn (g &FlatGen) fn_decl_section_c_attribute(node_id flat.NodeId) ?string {
+	if int(node_id) < 0 || g.ccompiler == 'msvc' {
+		return none
+	}
+	section := cgen_decl_attr_arg(g.fn_decl_attributes(node_id), 'section') or { return none }
+	return 'section("${c_escape(section)}")'
+}
+
+fn (g &FlatGen) fn_node_callconv_prefix(node flat.Node) string {
+	attrs := g.decl_attrs_by_source_position[flat_fn_source_position_key(node)] or {
+		return ''
+	}
+	callconv := cgen_decl_attr_arg(attrs, 'callconv') or { return '' }
+	return 'VCALLCONV(${callconv}) '
+}
+
 // GCC requires function definition attributes to precede the declarator.
 fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 	if int(node_id) < 0 || g.ccompiler == 'msvc' {
@@ -2686,6 +2822,9 @@ fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 			'_destructor' { c_attrs << 'destructor' }
 			else {}
 		}
+	}
+	if section := g.fn_decl_section_c_attribute(node_id) {
+		c_attrs << section
 	}
 	if c_attrs.len == 0 {
 		return ''
@@ -2703,7 +2842,7 @@ fn (g &FlatGen) fn_decl_inlining_prefix(node_id flat.NodeId) string {
 			return if g.ccompiler == 'msvc' {
 				'__declspec(noinline) '
 			} else {
-				'__attribute__((noinline)) '
+				'V_NOINLINE '
 			}
 		}
 		inline_hint = inline_hint || attr == 'inline'
@@ -2721,17 +2860,18 @@ fn (g &FlatGen) fn_decl_noreturn_prefix(node_id flat.NodeId) string {
 	return ''
 }
 
-// A `@[_naked]` body is the whole function: the compiler must not wrap it in a
-// prologue and epilogue, or the hand-written `ret` returns through a frame it
-// never set up. Keep it separate from fn_decl_c_attribute so body generation
-// can detect naked functions. MSVC is left out: its `__declspec(naked)` is
-// x86-only, and it has no inline assembly for the body to begin with.
+// A `@[naked]` (or the older `@[_naked]`) body is the whole function: the
+// compiler must not wrap it in a prologue and epilogue, or the hand-written
+// `ret` returns through a frame it never set up. Keep it separate from
+// fn_decl_c_attribute so body generation can detect naked functions. MSVC is
+// left out: its `__declspec(naked)` is x86-only, and it has no inline assembly
+// for the body to begin with.
 fn (g &FlatGen) fn_decl_naked_prefix(node_id flat.NodeId) string {
 	if g.ccompiler == 'msvc' {
 		return ''
 	}
 	for raw_attr in g.fn_decl_attributes(node_id) {
-		if cgen_attr_name_view(raw_attr) == '_naked' {
+		if cgen_attr_name_view(raw_attr) in ['naked', '_naked'] {
 			return '__attribute__((naked)) '
 		}
 	}
@@ -2750,17 +2890,17 @@ fn (mut g FlatGen) write_method_c_name(id flat.NodeId, node flat.Node, method_na
 		if fn_node.children_count > 0 {
 			receiver_type := concrete_receiver_type(g.usable_expr_type(g.a.child(fn_node, 0)))
 			if receiver_type is types.Enum {
-				g.write(g.direct_call_name(call_name))
+				g.write_macro_safe_v_function_name(g.direct_call_name(call_name))
 				return
 			}
 			if receiver_type !is types.Unknown && receiver_type !is types.Void {
-				g.write(g.cname(call_name))
+				g.write_macro_safe_v_function_name(g.cname(call_name))
 				return
 			}
 		}
 	}
 	// Keep the name-based fallback for synthetic or partially typed calls.
-	g.write(g.direct_call_name(call_name))
+	g.write_macro_safe_v_function_name(g.direct_call_name(call_name))
 }
 
 fn (mut g FlatGen) gen_channel_close_call(base_id flat.NodeId, node flat.Node) {
@@ -2830,7 +2970,7 @@ fn (mut g FlatGen) gen_channel_try_call(node flat.Node, fn_node flat.Node) bool 
 	g.write('sync__Channel__try_pop(')
 	g.gen_channel_try_receiver(base_id)
 	g.write(', ')
-	g.gen_channel_try_pop_arg(arg_id)
+	g.gen_channel_try_pop_arg(arg_id, channel_type.elem_type)
 	g.write(')')
 	return true
 }
@@ -2867,18 +3007,25 @@ fn (mut g FlatGen) gen_channel_try_receiver(base_id flat.NodeId) {
 	g.gen_expr(base_id)
 }
 
-fn (mut g FlatGen) gen_channel_try_pop_arg(arg_id flat.NodeId) {
+fn (mut g FlatGen) gen_channel_try_pop_arg(arg_id flat.NodeId, elem_type &types.Type) {
 	arg_node := g.a.nodes[int(arg_id)]
+	if arg_node.kind == .paren && arg_node.children_count > 0 {
+		g.gen_channel_try_pop_arg(g.a.child(&arg_node, 0), elem_type)
+		return
+	}
 	if arg_node.kind == .prefix && arg_node.op == .amp {
 		g.gen_expr(arg_id)
 		return
 	}
-	if g.usable_expr_type(arg_id) is types.Pointer {
+	actual := unalias_type(g.usable_expr_type(arg_id))
+	if actual is types.Pointer && !types.channel_element_storage_matches(actual, elem_type) {
 		g.gen_expr(arg_id)
 		return
 	}
-	g.write('&')
-	g.gen_expr(arg_id)
+	// A pointer element is received into its own slot, not into its pointee.
+	g.write('&(')
+	gen_expr_lvalue(mut g, arg_id)
+	g.write(')')
 }
 
 fn (mut g FlatGen) gen_compiler_default_free_call(fn_node flat.Node, resolved_target_name string) bool {
@@ -3162,7 +3309,7 @@ fn (g &FlatGen) concrete_generic_method_name_from_call_receiver(node flat.Node, 
 }
 
 // index_callee_is_local_value reports whether the callee `name[i]` indexes a local
-// container of functions; such a local shadows a generic function `name`.
+// array, map, or raw pointer of functions; such a local shadows a generic function `name`.
 fn (g &FlatGen) index_callee_is_local_value(fn_node &flat.Node) bool {
 	if fn_node.children_count == 0 {
 		return false
@@ -3178,11 +3325,9 @@ fn (g &FlatGen) index_callee_is_local_value(fn_node &flat.Node) bool {
 // cgen_type_is_indexable_container reports whether `typ` is a container value that
 // `x[i]` indexes into. A selector of such a type cannot be a generic method name.
 fn cgen_type_is_indexable_container(typ &types.Type) bool {
-	mut cur := unalias_type(typ)
-	for cur is types.Pointer {
-		cur = unalias_type(cur.base_type)
-	}
-	return cur is types.Array || cur is types.ArrayFixed || cur is types.Map
+	cur := unalias_type(typ)
+	// A pointer is itself indexed; stripping it loses pointer-to-function tables.
+	return cur is types.Pointer || cur is types.Array || cur is types.ArrayFixed || cur is types.Map
 }
 
 fn (g &FlatGen) is_explicit_generic_method_call_selector(fn_node &flat.Node, resolved_target_name string, target_name string) bool {
@@ -3681,6 +3826,28 @@ fn (g &FlatGen) resolve_concrete_generic_method_name(type_name_id u32, method st
 	return none
 }
 
+// A generic receiver emitted for a qualified argument retains the argument's
+// module in its specialized method name.
+fn (g &FlatGen) resolve_qualified_generic_method_name(type_name_id u32, method string) ?string {
+	base_id, args, ok := g.shared_generic_app_parts(type_name_id)
+	if !ok || args.len == 0 || !args.any(flat.source_type_shape(it).has(.dotted)) {
+		return none
+	}
+	base := flat.source_type_name(base_id)
+	parts := args.map(generic_receiver_type_arg_fragment(flat.source_type_name(it), true).replace('.', '__'))
+	for suffix in [parts.join('__'), parts.join('_')] {
+		candidate := '${base}_${suffix}.${method}'
+		if candidate in g.tc.fn_param_types || candidate in g.tc.fn_ret_types {
+			return candidate
+		}
+		lowered := g.cname(candidate)
+		if lowered in g.tc.fn_param_types || lowered in g.tc.fn_ret_types {
+			return lowered
+		}
+	}
+	return none
+}
+
 fn generic_receiver_type_suffixes(args []u32) string {
 	variants := generic_receiver_type_suffix_variants(args)
 	if variants.len > 0 {
@@ -3706,28 +3873,32 @@ fn generic_receiver_type_suffix_variants(args []u32) []string {
 }
 
 fn generic_receiver_type_arg_short(type_arg string) string {
+	return generic_receiver_type_arg_fragment(type_arg, false)
+}
+
+fn generic_receiver_type_arg_fragment(type_arg string, qualified bool) string {
 	clean := trimmed_space(type_arg)
 	if clean.starts_with('[]') {
-		return 'Array_${generic_receiver_type_arg_short(clean[2..])}'
+		return 'Array_${generic_receiver_type_arg_fragment(clean[2..], qualified)}'
 	}
 	if clean.starts_with('&') {
-		return 'ptr_${generic_receiver_type_arg_short(clean[1..])}'
+		return 'ptr_${generic_receiver_type_arg_fragment(clean[1..], qualified)}'
 	}
 	if clean.starts_with('map[') {
 		bracket_end := shared_generic_matching_bracket(clean, 3)
 		if bracket_end < clean.len - 1 {
-			key := generic_receiver_type_arg_short(clean[4..bracket_end])
-			value := generic_receiver_type_arg_short(clean[bracket_end + 1..])
+			key := generic_receiver_type_arg_fragment(clean[4..bracket_end], qualified)
+			value := generic_receiver_type_arg_fragment(clean[bracket_end + 1..], qualified)
 			return 'Map_${key}_${value}'
 		}
 	}
 	if clean.starts_with('?') {
-		return 'Option_${generic_receiver_type_arg_short(clean[1..])}'
+		return 'Option_${generic_receiver_type_arg_fragment(clean[1..], qualified)}'
 	}
 	if clean.starts_with('!') {
-		return 'Result_${generic_receiver_type_arg_short(clean[1..])}'
+		return 'Result_${generic_receiver_type_arg_fragment(clean[1..], qualified)}'
 	}
-	if fixed := generic_receiver_fixed_array_type_arg_short(clean) {
+	if fixed := generic_receiver_fixed_array_type_arg_fragment(clean, qualified) {
 		return fixed
 	}
 	if clean.contains('(') || clean.contains(' ') {
@@ -3735,19 +3906,19 @@ fn generic_receiver_type_arg_short(type_arg string) string {
 	}
 	base, args, ok := parse_shared_generic_app_parts(clean)
 	if ok {
-		mut parts := [generic_receiver_type_arg_short(base)]
+		mut parts := [generic_receiver_type_arg_fragment(base, qualified)]
 		for arg in args {
-			parts << generic_receiver_type_arg_short(arg)
+			parts << generic_receiver_type_arg_fragment(arg, qualified)
 		}
 		return parts.join('_')
 	}
-	if clean.contains('.') {
+	if !qualified && clean.contains('.') {
 		return clean.all_after_last('.')
 	}
 	return clean
 }
 
-fn generic_receiver_fixed_array_type_arg_short(type_arg string) ?string {
+fn generic_receiver_fixed_array_type_arg_fragment(type_arg string, qualified bool) ?string {
 	clean := trimmed_space(type_arg)
 	if !clean.starts_with('[') {
 		return none
@@ -3761,7 +3932,7 @@ fn generic_receiver_fixed_array_type_arg_short(type_arg string) ?string {
 	if len_text.len == 0 || elem_text.len == 0 {
 		return none
 	}
-	elem := generic_receiver_type_arg_short(elem_text)
+	elem := generic_receiver_type_arg_fragment(elem_text, qualified)
 	return '${elem}_${len_text}'
 }
 
@@ -4077,7 +4248,7 @@ fn (mut g FlatGen) gen_special_c_callback_arg(fn_name string, arg_idx int, arg_i
 	if int(arg_id) >= 0 {
 		arg_node := g.a.nodes[int(arg_id)]
 		if arg_node.kind == .ident {
-			looked_up := g.tc.cur_scope.lookup(arg_node.value) or { cgen_void_type }
+			looked_up := g.tc.cur_scope.lookup_id(arg_node.name_id()) or { cgen_void_type }
 			if looked_up is types.Void {
 				call_name := g.call_key(arg_id, arg_node.value)
 				fn_key := if call_name in g.tc.fn_ret_types {
@@ -4176,6 +4347,60 @@ fn (g &FlatGen) expr_is_addressable(id flat.NodeId) bool {
 			false
 		}
 	}
+}
+
+// transparent_receiver_lvalue_id strips no-op alias casts (and parentheses)
+// from a method receiver down to the underlying expression. A generic method
+// called through a cross-module type alias reaches cgen with its receiver
+// wrapped in a cast to the parent type (e.g. `(inner__Ctx)(d)`). The cast is
+// a C no-op, but it hides the lvalue from expr_is_addressable, so a `mut`
+// receiver is materialized into a temporary and its writes are lost.
+// See https://github.com/vlang/v/issues/32402.
+fn (g &FlatGen) transparent_receiver_lvalue_id(id flat.NodeId) flat.NodeId {
+	mut cur := id
+	mut depth := 0
+	for depth < 32 && int(cur) >= 0 && int(cur) < g.a.nodes.len {
+		node := g.a.nodes[int(cur)]
+		if node.kind == .paren && node.children_count == 1 {
+			cur = g.a.child(&node, 0)
+			depth++
+			continue
+		}
+		if node.kind != .cast_expr || node.children_count == 0 {
+			break
+		}
+		child_id := g.a.child(&node, 0)
+		target_type := g.tc.parse_type(g.generic_default_type_id(node.source_value_id()))
+		operand_type := g.usable_expr_type(child_id)
+		if unalias_type(target_type).source_type_id() != unalias_type(operand_type).source_type_id()
+			|| g.tc.c_type(target_type) != g.tc.c_type(operand_type) {
+			break
+		}
+		child := g.a.nodes[int(child_id)]
+		if child.kind == .ident && g.receiver_ident_storage_is_pointer(child_id) {
+			// The storage already holds a pointer; leave the cast alone so the
+			// existing pointer-storage handling keeps emitting it directly.
+			break
+		}
+		cur = child_id
+		depth++
+	}
+	return cur
+}
+
+// gen_transparent_alias_receiver_addr emits `&lvalue` for a call argument
+// hidden behind a no-op alias cast (e.g. `(inner__Ctx)(d)` for a generic
+// method called through a cross-module type alias). Materializing such an
+// argument into a compound literal would lose `mut` writes.
+// See https://github.com/vlang/v/issues/32402.
+fn (mut g FlatGen) gen_transparent_alias_receiver_addr(arg_id flat.NodeId) bool {
+	stripped := g.transparent_receiver_lvalue_id(arg_id)
+	if stripped == arg_id || !g.expr_is_addressable(stripped) {
+		return false
+	}
+	g.write('&')
+	g.gen_expr(stripped)
+	return true
 }
 
 // expr_is_stable_for_reuse reports whether evaluating an expression repeatedly is free of
@@ -4282,7 +4507,7 @@ fn (mut g FlatGen) gen_sum_storage_lvalue_arg(arg_id flat.NodeId) bool {
 	}
 	mut is_ptr := false
 	if base.kind == .ident {
-		if typ := g.tc.cur_scope.lookup(base.value) {
+		if typ := g.tc.cur_scope.lookup_id(base.name_id()) {
 			is_ptr = typ is types.Pointer
 		}
 	} else if base.kind == .selector {
@@ -4515,16 +4740,17 @@ fn (mut g FlatGen) gen_method_value_closure(selector_id flat.NodeId, base_id fla
 		g.add_spawn_wrapper_def('static void ${drop_name}(void* data) { ${ctx_name}* ctx = (${ctx_name}*)data;\n${drop_body}}')
 	}
 	ret_prefix := if ret_ct == 'void' { '' } else { 'return ' }
-	g.add_spawn_wrapper_def('static ${ret_ct} ${wrap_name}(${wparam_str}) { ${ctx_name}* ctx = (${ctx_name}*)closure__g_closure.closure_get_data(); ${ret_prefix}${cname}(${call_args.join(', ')}); }')
+	closure_state := g.closure_runtime_state_c_name()
+	g.add_spawn_wrapper_def('static ${ret_ct} ${wrap_name}(${wparam_str}) { ${ctx_name}* ctx = (${ctx_name}*)${closure_state}.closure_get_data(); ${ret_prefix}${cname}(${call_args.join(', ')}); }')
 	fnptr_ct := if fnt := fn_type_from(g.expected_expr_type) {
 		g.value_c_type(types.Type(fnt))
 	} else {
 		'void*'
 	}
 	create_fn := if ctx_receiver_needs_drop {
-		'closure__closure_create_with_data_and_drop'
+		g.closure_runtime_fn_c_name('closure_create_with_data_and_drop')
 	} else {
-		'closure__closure_create_with_data'
+		g.closure_runtime_fn_c_name('closure_create_with_data')
 	}
 	g.write('(${fnptr_ct})${create_fn}((void*)${wrap_name}, (void*)memdup(&(${ctx_name}){.receiver = ')
 	if clone_receiver_fn.len > 0 {
@@ -4681,7 +4907,7 @@ fn (mut g FlatGen) gen_spawn_expr(node flat.Node) {
 	mut arg_expr := 'NULL'
 	if fn_node.kind == .ident {
 		call_key := g.call_key(call_id, fn_node.value)
-		looked_up := g.tc.cur_scope.lookup(fn_node.value) or { cgen_void_type }
+		looked_up := g.tc.cur_scope.lookup_id(fn_node.name_id()) or { cgen_void_type }
 		if fn_type := fn_type_from(looked_up) {
 			if fn_type.params.len == int(call_node.children_count) - 1 {
 				mut packed_args := []SpawnPackedArg{}
@@ -4910,7 +5136,7 @@ fn (mut g FlatGen) detached_spawn_result_cleanup(typ types.Type, expr string, de
 	}
 	clean_type := unalias_type(typ)
 	if clean_type is types.FnType {
-		return '${g.cname('closure.closure_try_destroy')}((void*)(${expr})); '
+		return '${g.closure_runtime_fn_c_name('closure_try_destroy')}((void*)(${expr})); '
 	}
 	if clean_type is types.Struct {
 		thread_name := flat.source_type_syntax(clean_type.source_type_id()).trimmed()
@@ -5128,7 +5354,7 @@ fn (mut g FlatGen) ensure_fn_value_spawn_wrapper(fn_ct string, args []SpawnPacke
 		}
 	}
 	destroy := if destroys_fn {
-		'${g.cname('closure.closure_try_destroy')}((void*)__v3_spawn_args->f); '
+		'${g.closure_runtime_fn_c_name('closure_try_destroy')}((void*)__v3_spawn_args->f); '
 	} else {
 		''
 	}
@@ -5781,7 +6007,7 @@ fn (g &FlatGen) print_fn_selector_matches(c_name string, module_name string, sou
 }
 
 // gen_fn_in_module emits fn in module output for c.
-fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_name string, skip_prelude_scan bool) {
+fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_name string, prelude FnPreludePlan) {
 	g.tc.cur_module = module_name
 	g.cur_fn_name = node.value
 	g.cur_fn_source_file = if source_file := g.a.source_files[node.pos.id] {
@@ -5808,11 +6034,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.emitted_loop_break_labels.clear()
 	g.goto_label_c_names.clear()
 	g.goto_label_count = 0
-	mut prelude_scan := if skip_prelude_scan {
-		FnPreludeScan{}
-	} else {
-		g.collect_fn_prelude_scan(node)
-	}
+	mut prelude_scan := g.fn_prelude_scan(node, prelude)
 	g.goto_label_lock_scopes = prelude_scan.goto_label_lock_scopes.move()
 	g.cur_c_fn_calls = prelude_scan.c_fn_calls.move()
 	g.pending_loop_label = ''
@@ -5872,7 +6094,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 				g.cur_param_type_values << parameter
 				g.cur_param_types[p.value] = parameter
 				g.cur_param_name_bits |= current_param_name_bit(p.value)
-				owner := g.tc.cur_scope.insert_with_owner(p.value, param_type)
+				owner := g.tc.cur_scope.insert_with_owner_id(p.name_id(), p.value, param_type)
 				if indirect_value_parameter(param_type) {
 					g.declare_local_implicit_deref(owner, true)
 				}
@@ -5917,6 +6139,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	// already resolves that through fn_decl_attributes's source-position
 	// fallback -- reusing its result keeps this check exactly as accurate.
 	mut is_naked_fn := false
+	object_export_linkage := g.begin_object_export_linkage(generated_fn_name)
 	g.write_fn_line_directive(node)
 	if is_entry_main {
 		force_main_console := g.tc.declaration_has_attribute(node_id, 'console')
@@ -5948,9 +6171,9 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 		if export_name := g.export_fn_name_in_module(module_name, node.value) {
 			if export_name == generated_fn_name {
 				g.write(g.exported_symbol_attribute())
-				// A natural-name export is called under its own symbol; no wrapper is
-				// generated, so this body itself must run the guarded initializer.
-				is_direct_no_main_export = g.needs_no_main_runtime_init_caller()
+				// Natural-name application exports have no wrapper to run the
+				// guarded initializer, so insert it into their bodies instead.
+				is_direct_no_main_export = g.export_needs_no_main_runtime_init(module_name)
 			}
 		}
 		g.write(g.fn_decl_noreturn_prefix(node_id))
@@ -5960,11 +6183,14 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 		g.write(g.fn_decl_c_attribute(node_id))
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
+		g.write(g.fn_node_callconv_prefix(node))
 		if g.is_live_function(node_id, module_name) {
 			if 'sharedlive' in g.compile_defines { g.write(g.exported_symbol_attribute()) }
 			g.write(if 'livemain' in g.compile_defines { 'no_impl_' } else { 'impl_live_' })
+			g.write(generated_fn_name)
+		} else {
+			g.write_macro_safe_v_function_name(generated_fn_name)
 		}
-		g.write(generated_fn_name)
 		g.write('(')
 		g.write_fn_node_params(node)
 		g.writeln(') {')
@@ -5996,11 +6222,28 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	// and those must not keep leaking a PRECEDING function's profiled state
 	// into a later naked function's explicit `return` (handled independently
 	// by `gen_return_cleanup` in stmt.v, via `gen_profile_fn_exit`).
-	if !is_naked_fn {
+	// Query instrumentation-only attributes only when the mode is enabled. Keep the
+	// begin call for excluded functions too: it resets the previous body's state.
+	mut profile_inline := false
+	mut skip_profile := is_naked_fn
+	mut skip_trace := is_naked_fn
+	if g.profile_file.len > 0 || g.is_trace_calls {
+		// Specializations inherit the original declaration's attributes through
+		// fn_decl_attributes, just as inline/naked C declarators do.
+		for raw_attr in g.fn_decl_attributes(node_id) {
+			match cgen_attr_name_view(raw_attr) {
+				'inline' { profile_inline = true }
+				'no_profile' { skip_profile = true }
+				'no_trace' { skip_trace = true }
+				else {}
+			}
+		}
+	}
+	if !skip_trace {
 		g.gen_trace_fn_begin(node, module_name)
 	}
-	g.gen_profile_fn_begin(generated_fn_name, module_name, node.value,
-		g.tc.declaration_has_attribute(node_id, 'inline'), is_naked_fn)
+	g.gen_profile_fn_begin(generated_fn_name, module_name, node.value, profile_inline,
+		skip_profile)
 
 	for i in 0 .. node.children_count {
 		id := g.a.child(&node, i)
@@ -6014,7 +6257,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	if !is_naked_fn {
 		g.gen_profile_fn_exit()
 	}
-	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(qualify_name_in_module(module_name, node.value)))
+	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(qualify_name_in_module(module_name, node.value), g.cur_fn_source_file))
 	if is_entry_main {
 		g.writeln('return 0;')
 	} else if g.cur_fn_ret_is_optional {
@@ -6034,6 +6277,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	if !is_entry_main && !g.object_file_mode {
 		g.gen_export_wrapper_for_fn(node, module_name)
 	}
+	g.end_object_export_linkage(object_export_linkage)
 	g.loop_depth = 0
 	g.pending_loop_label = ''
 	g.pop_scope()
@@ -6051,14 +6295,20 @@ fn (mut g FlatGen) gen_export_wrapper_for_fn(node flat.Node, module_name string)
 	g.write(g.exported_symbol_attribute())
 	g.write(ret_ct)
 	g.write(' ')
-	g.write(export_name)
+	g.write(g.fn_node_callconv_prefix(node))
+	g.write_macro_safe_v_function_name(export_name)
 	g.write('(')
 	g.write_export_wrapper_params(node, module_name)
 	g.writeln(') {')
 	g.indent++
-	args := g.export_wrapper_arg_names(node)
-	call := '${canonical_name}(${args.join(', ')})'
-	if g.needs_no_main_runtime_init_caller() {
+	args := g.export_wrapper_call_args(node, module_name)
+	call_name := if canonical_name in g.main_export_owners {
+		'(${canonical_name})'
+	} else {
+		canonical_name
+	}
+	call := '${call_name}(${args.join(', ')})'
+	if g.export_needs_no_main_runtime_init(module_name) {
 		g.writeln('_vno_main_init_caller();')
 	}
 	if ret_type is types.Void {
@@ -6085,15 +6335,16 @@ fn (mut g FlatGen) emit_object_file_export_wrappers() {
 				g.write(g.exported_symbol_attribute())
 				g.write(g.export_wrapper_return_c_type(node, item.module, ret_type))
 				g.write(' ')
-				g.write(export_name)
+				g.write(g.fn_node_callconv_prefix(node))
+				g.write_macro_safe_v_function_name(export_name)
 				g.write('(')
 				g.write_export_wrapper_params(node, item.module)
 				g.writeln(') {')
 				g.indent++
-				if g.needs_no_main_runtime_init_caller() {
+				if g.export_needs_no_main_runtime_init(item.module) {
 					g.writeln('_vno_main_init_caller();')
 				}
-				call := '${canonical_name}(${g.export_wrapper_arg_names(node).join(', ')})'
+				call := '${canonical_name}(${g.export_wrapper_call_args(node, item.module).join(', ')})'
 				if ret_type is types.Void {
 					g.writeln('${call};')
 				} else {
@@ -6119,12 +6370,18 @@ fn (mut g FlatGen) emit_object_file_export_wrappers() {
 		ret_type := g.fn_node_return_type(node, item.module)
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
-		g.write(export_name)
+		g.write(g.fn_node_callconv_prefix(node))
+		g.write_macro_safe_v_function_name(export_name)
 		g.write('(')
 		g.write_fn_node_params(node)
 		g.writeln(') {')
 		g.indent++
-		call := '${item.c_name}(${g.export_wrapper_arg_names(node).join(', ')})'
+		call_name := if item.c_name in g.main_export_owners {
+			'(${item.c_name})'
+		} else {
+			item.c_name
+		}
+		call := '${call_name}(${g.export_wrapper_arg_names(node).join(', ')})'
 		if ret_type is types.Void {
 			g.writeln('${call};')
 		} else {
@@ -6136,15 +6393,47 @@ fn (mut g FlatGen) emit_object_file_export_wrappers() {
 	}
 }
 
+// Parenthesized C function names are immune to function-like SDK macros.
+// Keep symbol lookup keys unchanged and apply this only when writing V symbols;
+// explicit C calls must retain the SDK's macro semantics.
+@[inline]
+fn (mut g FlatGen) write_macro_safe_v_function_name(name string) {
+	if g.main_export_owners.len > 0 && name in g.main_export_owners {
+		g.write('(')
+		g.write(name)
+		g.write(')')
+	} else {
+		g.write(name)
+	}
+}
+
+// Object output keeps implementation functions private with a Clang pragma.
+// A natural export is its public C definition, so both its first declaration
+// and body must be outside that scope, just like separately emitted wrappers.
+fn (mut g FlatGen) begin_object_export_linkage(name string) bool {
+	if !g.object_file_mode || g.main_export_owners.len == 0 || name !in g.main_export_owners {
+		return false
+	}
+	g.writeln('#if defined(__clang__)')
+	g.writeln('#pragma clang attribute pop')
+	g.writeln('#endif')
+	return true
+}
+
+fn (mut g FlatGen) end_object_export_linkage(suspended bool) {
+	if !suspended { return }
+	g.writeln('#if defined(__clang__)')
+	g.writeln('#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)')
+	g.writeln('#endif')
+}
+
 fn (g &FlatGen) exported_symbol_attribute() string {
 	if !g.is_shared {
 		return ''
 	}
-	// MSVC, and TinyCC for Windows targets, export only `dllexport` symbols from a DLL.
-	// MinGW's linker exports every symbol of a DLL that marks none, so GCC and Clang keep
-	// the visibility attribute there and their DLLs keep exporting all functions.
-	if g.ccompiler == 'msvc' || (g.target.os == 'windows' && (g.ccompiler == 'tinyc'
-		|| g.ccompiler.to_lower().contains('tcc'))) {
+	// Windows DLL exports use the PE attribute. The MinGW link still
+	// auto-exports its other symbols through the driver's linker flags.
+	if g.ccompiler == 'msvc' || g.target.os == 'windows' {
 		return '__declspec(dllexport) '
 	}
 	return '__attribute__((visibility("default"))) '
@@ -6177,6 +6466,57 @@ fn (mut g FlatGen) export_wrapper_arg_names(node flat.Node) []string {
 	}
 	if needs_implicit_ctx && !implicit_ctx_written {
 		args << 'ctx'
+	}
+	return args
+}
+
+// C prototypes can qualify pointer targets through const_ parameters, while
+// V pointer parameters have no equivalent qualifier. Adapt that declared ABI
+// explicitly when forwarding into the V implementation; keep the public C type.
+fn (mut g FlatGen) export_wrapper_call_args(node flat.Node, module_name string) []string {
+	mut args := g.export_wrapper_arg_names(node)
+	abi_decl := g.export_fn_c_abi_decl(module_name, node.value) or { return args }
+	mut parameters := []types.Type{}
+	mut parameters_ready := false
+	mut index := 0
+	for i in 0 .. abi_decl.children_count {
+		param := g.a.child_node(&abi_decl, i)
+		if param.kind != .param { continue }
+		if index >= args.len { break }
+		if !param.value.starts_with('const_') {
+			index++
+			continue
+		}
+		raw_type_id := if param.typ != 0 { param.typ } else { param.source_value_id() }
+		raw_type := flat.source_type_name(raw_type_id)
+		abi_type := g.tc.parse_type(raw_type_id)
+		if c_extern_param_needs_const_prefix(param.value, raw_type, abi_type) {
+			// Ordinary exports need no extra parameter array or signature lookup.
+			if !parameters_ready {
+				typed := g.fn_node_param_types(node, module_name)
+				mut effective := []types.Type{cap: typed.len}
+				mut parameter := 0
+				for j in 0 .. node.children_count {
+					value_param := g.a.child_node(&node, j)
+					if value_param.kind != .param { continue }
+					if parameter >= typed.len { break }
+					effective << g.fn_node_effective_param_type(value_param, typed[parameter])
+					parameter++
+				}
+				parameters = g.fn_param_types_with_implicit_veb_ctx(node, effective)
+				parameters_ready = true
+			}
+			if index < parameters.len && unalias_type(parameters[index]) is types.Pointer {
+				ct := g.tc.c_type(parameters[index])
+				abi_ct := g.c_extern_interop_type_name(abi_type) or {
+					g.c_extern_param_c_type(abi_type)
+				}
+				// Do not cast away a real pointee ABI mismatch, such as C int*
+				// versus V int* on a target where the latter stores 64-bit values.
+				if ct == abi_ct { args[index] = '(${ct})${args[index]}' }
+			}
+		}
+		index++
 	}
 	return args
 }
@@ -6502,7 +6842,8 @@ fn (mut g FlatGen) gen_top_level_main_stmt(id flat.NodeId) {
 		return
 	}
 	node := g.a.nodes[int(id)]
-	if node.kind in [.block, .comptime_if] {
+	// Compile-time-selected branches join main's scope; written blocks keep theirs.
+	if node.kind in [.block, .comptime_if] && !node.opens_top_level_scope() {
 		for i in 0 .. node.children_count {
 			child_id := g.a.child(&node, i)
 			if g.cgen_is_top_level_stmt(child_id) {
@@ -6773,6 +7114,12 @@ fn (mut g FlatGen) gen_test_file_suite_hook(c_name string) {
 	}
 }
 
+// test_error_printf_args supplies the C int precision and pointer for %.*s.
+// A negative precision is ignored, so cap long messages before narrowing.
+fn test_error_printf_args(message string) string {
+	return '${message}.len > 2147483647 ? 2147483647 : (int)${message}.len, (char*)${message}.str'
+}
+
 fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 	if test_fn.ret is types.OptionType || test_fn.ret is types.ResultType {
 		ct := g.optional_type_name(test_fn.ret)
@@ -6786,7 +7133,7 @@ fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 			g.interface_str_lit('none')
 		}
 		g.writeln('string __test_err_msg_${idx} = ${message};')
-		g.writeln('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(test_fn.failure_file)}", ${test_fn.failure_line}, "${c_escape(test_fn.name)}", __test_err_msg_${idx}.len, __test_err_msg_${idx}.str);')
+		g.writeln('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(test_fn.failure_file)}", ${test_fn.failure_line}, "${c_escape(test_fn.name)}", ${test_error_printf_args('__test_err_msg_${idx}')});')
 		g.writeln('__test_failures++;')
 		g.indent--
 		g.writeln('}')
@@ -7117,7 +7464,7 @@ fn (mut g FlatGen) gen_function_defer_prelude() {
 		g.write('${ct} ${g.local_decl_cname(name)} = ')
 		g.gen_default_value_for_type(typ)
 		g.writeln(';')
-		g.tc.cur_scope.insert(name, typ)
+		g.tc.cur_scope.insert_id(flat.source_type_id(name), name, typ)
 	}
 }
 
@@ -7190,7 +7537,10 @@ fn (mut g FlatGen) gen_defers() {
 
 // gen_all_defers emits all defers output for c.
 fn (mut g FlatGen) gen_all_defers() {
+	was_contract_return := g.in_contract_return_cleanup
+	g.in_contract_return_cleanup = g.cur_fn_ret is types.Void
 	g.gen_all_defers_range(0, g.defers.len)
+	g.in_contract_return_cleanup = was_contract_return
 }
 
 fn (mut g FlatGen) begin_defer_cleanup(id flat.NodeId) bool {
@@ -7253,6 +7603,77 @@ fn (mut g FlatGen) gen_defers_from(start int) {
 	g.gen_defers_range(start, g.defers.len)
 }
 
+// gen_block_expr_value_then_defers ends a GNU statement expression whose block registered
+// defers from `defer_start`: it computes the value into a temporary, runs the defers, then
+// yields the temporary, so a defer can neither drop the value nor run before it. A fixed
+// array can be neither initialised from another array nor yielded by value, so it is
+// copied into the one member of a struct temporary; the caller then writes the returned
+// suffix (`.v`) after the closing `})` to read that member. A value whose type has no C
+// spelling cannot be held, so it is an error, returned before anything is written.
+fn (mut g FlatGen) gen_block_expr_value_then_defers(value_id flat.NodeId, defer_start int) !string {
+	if none_id := g.block_expr_none_value(value_id) {
+		// A `none` reads nothing and has no effect, so the defers may run before it. Its own
+		// type is the generic Option, not the one the context writes it as (`(?int, int)`
+		// writes `__v_option_i64`), so it gets no temporary. A nested block ending in `none`
+		// is run for its statements and defers first.
+		if none_id != value_id {
+			g.gen_expr(value_id)
+			g.writeln(';')
+		}
+		g.gen_defers_from(defer_start)
+		g.gen_expr(none_id)
+		return ''
+	}
+	value_type := g.usable_expr_type(value_id)
+	c_type := g.value_c_type(value_type)
+	if c_type == 'void' {
+		g.gen_expr(value_id)
+		g.writeln(';')
+		g.gen_defers_from(defer_start)
+		return ''
+	}
+	if c_type.len == 0 {
+		return error('no C type for the value of a block expression with a defer in ${g.cur_fn_name} (${g.cur_fn_source_file})')
+	}
+	if fixed := array_fixed_type(*value_type) {
+		holder := g.tmp_name()
+		g.write('struct { ${c_type} v; } ${holder}; memcpy(${holder}.v, ')
+		g.gen_fixed_array_copy_source(value_id, types.Type(fixed))
+		g.writeln(', sizeof(${holder}.v));')
+		g.gen_defers_from(defer_start)
+		g.write(holder)
+		return '.v'
+	}
+	tmp := g.tmp_name()
+	g.write('${c_type} ${tmp} = ')
+	g.gen_expr(value_id)
+	g.writeln(';')
+	g.gen_defers_from(defer_start)
+	g.write(tmp)
+	return ''
+}
+
+// block_expr_none_value returns the `none` that `id` yields, when `id` is a `none` or a
+// block whose last value is one, directly or through nested blocks.
+fn (g &FlatGen) block_expr_none_value(id flat.NodeId) ?flat.NodeId {
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return none
+	}
+	node := g.a.nodes[int(id)]
+	if node.kind == .none_expr {
+		return id
+	}
+	if node.kind != .block || node.children_count == 0 {
+		return none
+	}
+	last_id := g.a.child(&node, node.children_count - 1)
+	last := g.a.nodes[int(last_id)]
+	if last.kind == .expr_stmt && last.children_count == 1 {
+		return g.block_expr_none_value(g.a.child(&last, 0))
+	}
+	return g.block_expr_none_value(last_id)
+}
+
 fn (mut g FlatGen) gen_defers_range(start int, end int) {
 	if g.defers.len == 0 {
 		return
@@ -7284,8 +7705,12 @@ fn (mut g FlatGen) gen_defers_range(start int, end int) {
 
 fn (mut g FlatGen) gen_defer_at(index int) {
 	body_id := g.defers[index]
+	is_contract := g.a.nodes[int(body_id)].value == flat.fn_contract_runtime_marker
+	if is_contract && !g.in_contract_return_cleanup {
+		return
+	}
 	mut frame := ''
-	if g.cur_fn_panic_owner {
+	if g.cur_fn_panic_owner && !is_contract {
 		frame = g.panic_frame_name(int(body_id))
 		g.writeln('panic_frame_pop(&${frame});')
 	}
@@ -7502,7 +7927,7 @@ fn (g &FlatGen) ident_names_local(name string) bool {
 	if g.current_param_type(name) != none {
 		return true
 	}
-	if owner := g.tc.cur_scope.lookup_owner(name) {
+	if owner := g.tc.cur_scope.lookup_owner_id(flat.source_type_id(name)) {
 		return !owner.belongs_to_scope(g.tc.file_scope)
 	}
 	return false
@@ -7688,10 +8113,9 @@ fn (g &FlatGen) owned_capture_context_type(data_id flat.NodeId) ?types.Type {
 
 fn (mut g FlatGen) gen_owned_capture_closure_create(id flat.NodeId, node flat.Node, fn_name string, target_name string, resolved_target_name string) bool {
 	if node.children_count != 4
-		|| !(fn_name in ['closure.closure_create_with_data', 'closure__closure_create_with_data']
-			|| target_name in ['closure.closure_create_with_data', 'closure__closure_create_with_data']
-			|| resolved_target_name in ['closure.closure_create_with_data',
-				'closure__closure_create_with_data']) {
+		|| !(g.is_closure_create_with_data_name(fn_name)
+			|| g.is_closure_create_with_data_name(target_name)
+			|| g.is_closure_create_with_data_name(resolved_target_name)) {
 		return false
 	}
 	context_type := g.owned_capture_context_type(g.a.child(&node, 2)) or { return false }
@@ -7699,7 +8123,7 @@ fn (mut g FlatGen) gen_owned_capture_closure_create(id flat.NodeId, node flat.No
 	drop_name := '_flctxdrop_${int(id)}'
 	drop_body := g.ownership_drop_value_to_string(context_type, '*ctx')
 	g.add_spawn_wrapper_def('static void ${drop_name}(void* data) { ${context_ct}* ctx = (${context_ct}*)data;\n${drop_body}}')
-	g.write('closure__closure_create_with_data_and_drop(')
+	g.write('${g.closure_runtime_fn_c_name('closure_create_with_data_and_drop')}(')
 	for i in 1 .. node.children_count {
 		if i > 1 {
 			g.write(', ')
@@ -7717,7 +8141,7 @@ fn (g &FlatGen) trace_hook_module_name() string {
 	return 'debug'
 }
 
-fn (g &FlatGen) trace_call_name(fn_node &flat.Node, fn_name string, target_name string, resolved_target_name string) ?string {
+fn (g &FlatGen) trace_call_name(fn_node &flat.Node, fn_name string, target_name string, resolved_target_name string, is_fn_value bool) ?string {
 	if !g.trace_calls || g.inside_trace_call {
 		return none
 	}
@@ -7731,6 +8155,11 @@ fn (g &FlatGen) trace_call_name(fn_node &flat.Node, fn_name string, target_name 
 	}
 	if target_name.starts_with('C.') || resolved_target_name.starts_with('C.') {
 		return none
+	}
+	if is_fn_value && fn_node.kind == .ident {
+		// Function values have no declaration to qualify. Report the binding
+		// used at the call site, including anonymous functions and callbacks.
+		return fn_node.value
 	}
 	mut name := if resolved_target_name.len > 0 { resolved_target_name } else { target_name }
 	if name.len == 0 && fn_node.kind == .ident
@@ -8079,6 +8508,15 @@ fn (mut g FlatGen) c_call_is_int_out_arg(arg_id flat.NodeId, arg_idx int, param_
 
 fn c_type_is_pointer_to_platform_int(t &types.Type) bool {
 	if t is types.Pointer {
+		// Only V's own platform `int` (not a C typedef alias such as
+		// C.ptrdiff_t / C.intptr_t / C.ssize_t / C.SQLLEN, which are pointer-
+		// width on the C side) needs the 4-byte int-out copy. An alias to int
+		// (e.g. `type C.x = C.ptrdiff_t`) keeps its C width, so passing its
+		// address directly is correct; wrapping it in a C `int` truncates the
+		// value and can corrupt memory (see issue #31429).
+		if t.base_type is types.Alias {
+			return false
+		}
 		base := unalias_type(t.base_type)
 		if base is types.Primitive {
 			return base.size == 0 && base.props.has(.integer) && !base.props.has(.unsigned)
@@ -8342,7 +8780,10 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	if g.gen_c_va_macro_call(node, target_name, resolved_target_name) {
 		return
 	}
-	if trace_name := g.trace_call_name(fn_node, fn_name, target_name, resolved_target_name) {
+	if g.callstack && g.gen_callstack_call(id, node, fn_node, target_name, resolved_target_name) {
+		return
+	}
+	if trace_name := g.trace_call_name(fn_node, fn_name, target_name, resolved_target_name, callee_is_fn_value) {
 		if g.gen_traced_call(id, trace_name) {
 			return
 		}
@@ -8353,7 +8794,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	if fn_node.kind == .ident && fn_name == '__alignof__' && node.children_count == 2 {
 		arg := g.a.child_node(node, 1)
 		if arg.kind == .sizeof_expr && arg.children_count == 0 {
-			g.write('__alignof__(${g.sizeof_target(arg.source_value_id())})')
+			g.write('V_ALIGNOF(${g.sizeof_target(arg.source_value_id())})')
 			return
 		}
 	}
@@ -8368,7 +8809,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 		}
 	}
 	if fn_node.kind == .ident && fn_name == '__v3_closure_current_data' {
-		g.write('closure__g_closure.closure_get_data()')
+		g.write('${g.closure_runtime_state_c_name()}.closure_get_data()')
 		return
 	}
 	if fn_node.kind == .ident && fn_name.starts_with('fn_ptr:') && node.children_count == 2 {
@@ -8536,7 +8977,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 			}
 		}
 		if specialized_name.len > 0 {
-			g.write(g.direct_call_name(specialized_name))
+			g.write_macro_safe_v_function_name(g.direct_call_name(specialized_name))
 			g.write('(')
 			g.gen_call_args_for_callee(specialized_name, node, runtime_start, callee_name, callee_fn_value_params)
 			g.write(')')
@@ -8707,7 +9148,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	}
 	if const_target := g.const_fn_call_target_name(fn_node) {
 		emitted_target := g.direct_call_name_for_call(id, const_target)
-		g.write(emitted_target)
+		g.write_macro_safe_v_function_name(emitted_target)
 		g.write('(')
 		g.gen_call_args_for_callee(emitted_target, node, 1, callee_name, callee_fn_value_params)
 		g.write(')')
@@ -8720,7 +9161,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 			resolved_module_call
 		}
 		emitted_name := g.direct_call_name_for_call_node(id, node, call_args_name)
-		g.write(emitted_name)
+		g.write_macro_safe_v_function_name(emitted_name)
 		g.write('(')
 		g.gen_call_args_for_callee(call_args_name, node, g.selector_module_call_arg_start(fn_node, node), callee_name, callee_fn_value_params)
 		g.write(')')
@@ -8733,7 +9174,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 			resolved_module_call
 		}
 		emitted_name := g.direct_call_name_for_call_node(id, node, call_args_name)
-		g.write(emitted_name)
+		g.write_macro_safe_v_function_name(emitted_name)
 		g.write('(')
 		g.gen_call_args_for_callee(call_args_name, node, g.target_module_call_arg_start(target_name, node), callee_name, callee_fn_value_params)
 		g.write(')')
@@ -8744,7 +9185,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	// (`Bar`) must not replace an explicit alias specialization (`BarAlias`).
 	if fn_node.kind == .ident && fn_name in g.tc.specialized_generic_fns && !callee_is_fn_value {
 		emitted_name := g.direct_call_name_for_call_node(id, node, fn_name)
-		g.write(emitted_name)
+		g.write_macro_safe_v_function_name(emitted_name)
 		g.write('(')
 		g.gen_call_args_for_callee(fn_name, node, 1, callee_name, callee_fn_value_params)
 		g.write(')')
@@ -8753,7 +9194,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	if resolved := checker_resolved_name {
 		if arg_start := g.resolved_selector_module_arg_start(resolved, node) {
 			emitted_resolved := g.direct_call_name_for_call_node(id, node, resolved)
-			g.write(emitted_resolved)
+			g.write_macro_safe_v_function_name(emitted_resolved)
 			g.write('(')
 			g.gen_call_args_for_callee(resolved, node, arg_start, callee_name, callee_fn_value_params)
 			g.write(')')
@@ -8773,7 +9214,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 				resolved
 			}
 			emitted_resolved := g.direct_call_name_for_call_node(id, node, resolved_for_call)
-			g.write(emitted_resolved)
+			g.write_macro_safe_v_function_name(emitted_resolved)
 			g.write('(')
 			g.gen_call_args_for_callee(resolved_for_call, node, 1, callee_name, callee_fn_value_params)
 			g.write(')')
@@ -8857,7 +9298,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 			} else {
 				g.direct_call_name_for_call_node(id, node, fn_name)
 			}
-			g.write(call_name)
+			g.write_macro_safe_v_function_name(call_name)
 			g.write('(')
 			g.gen_call_args_for_callee(call_args_name, node, 1, callee_name, callee_fn_value_params)
 			g.write(')')
@@ -8940,7 +9381,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 						}
 						return
 					}
-					g.write(g.cname(full_name))
+					g.write_macro_safe_v_function_name(g.cname(full_name))
 					g.write('(')
 					g.gen_call_args_for_callee(full_name, node, 1, callee_name, callee_fn_value_params)
 					g.write(')')
@@ -8951,7 +9392,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 					// imported) type, not a value — e.g. `Animation.load(path)` inside
 					// the type's own module. Resolve to the module-qualified static fn.
 					static_fn := g.static_method_fn_name(base.source_value_id(), fn_node.value) or { '' }
-					g.write(g.direct_call_name(static_fn))
+					g.write_macro_safe_v_function_name(g.direct_call_name(static_fn))
 					g.write('(')
 					// Lower the arguments through the ordinary call path so a static method
 					// parameter that needs coercion — option/result wrapping, fn-pointer alias
@@ -8964,7 +9405,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 					inner := g.a.child_node(base, 0)
 					base_is_declared_value := g.tc.selector_value_type(base) != none
 					inner_is_local := if inner.kind == .ident {
-						(g.tc.cur_scope.lookup(inner.value) or { cgen_void_type }) !is types.Void
+						(g.tc.cur_scope.lookup_id(inner.name_id()) or { cgen_void_type }) !is types.Void
 					} else {
 						false
 					}
@@ -8978,9 +9419,9 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 								fn_node.value)
 							{
 								full_name = static_fn
-								g.write(g.direct_call_name(static_fn))
+								g.write_macro_safe_v_function_name(g.direct_call_name(static_fn))
 							} else {
-								g.write(g.cname(full_name))
+								g.write_macro_safe_v_function_name(g.cname(full_name))
 							}
 							g.write('(')
 							g.gen_call_args_for_callee(full_name, node, 1, callee_name, callee_fn_value_params)
@@ -9269,7 +9710,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 						base_node_s := g.a.child_node(fn_node, 0)
 						if base_node_s.kind == .ident {
 							if static_fn := g.static_method_fn_name(base_node_s.source_value_id(), fn_node.value) {
-								g.write(g.direct_call_name(static_fn))
+								g.write_macro_safe_v_function_name(g.direct_call_name(static_fn))
 								g.write('(')
 								for i in 1 .. node.children_count {
 									if i > 1 {
@@ -9358,7 +9799,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 						return
 					}
 					call_key := g.call_key(id, fn_ident.value)
-					looked_up := g.tc.cur_scope.lookup(fn_ident.value) or {
+					looked_up := g.tc.cur_scope.lookup_id(fn_ident.name_id()) or {
 						cgen_void_type
 					}
 					if !is_local_fn_value && fn_type_from(g.global_type_for_ident(fn_ident.value) or {
@@ -9366,24 +9807,24 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 					}) != none {
 						global_name := g.global_name_for_ident(fn_ident.value) or { fn_ident.value }
 						emitted_callee_name = g.global_c_name(global_name)
-						g.write(emitted_callee_name)
+						g.write_macro_safe_v_function_name(emitted_callee_name)
 					} else if looked_up !is types.Void && fn_type_from(looked_up) != none {
 						emitted_callee_name = g.local_decl_cname(fn_ident.value)
-						g.write(emitted_callee_name)
+						g.write_macro_safe_v_function_name(emitted_callee_name)
 					} else if specialized := g.specialized_generic_plain_fn_name_for_call(id, node, fn_ident.value) {
 						emitted_callee_name = g.direct_call_name_for_call_node(id, node, specialized)
-						g.write(emitted_callee_name)
+						g.write_macro_safe_v_function_name(emitted_callee_name)
 					} else if g.resolved_name_is_generic_plain(call_key)
 						&& g.plain_concrete_fn_name_shadows_generic(fn_ident.value) {
 						emitted_callee_name = g.cname(fn_ident.value)
-						g.write(emitted_callee_name)
+						g.write_macro_safe_v_function_name(emitted_callee_name)
 					} else if call_key in g.tc.fn_ret_types || call_key in g.tc.fn_param_types {
 						emitted_callee_name = g.direct_call_name_for_call_node(id, node, call_key)
-						g.write(emitted_callee_name)
+						g.write_macro_safe_v_function_name(emitted_callee_name)
 					} else if specialized := g.specialized_generic_method_name_for_call_with_arg_count(id, fn_ident.value, -1) {
 						emitted_param_name = specialized
 						emitted_callee_name = g.cname(specialized)
-						g.write(emitted_callee_name)
+						g.write_macro_safe_v_function_name(emitted_callee_name)
 					} else {
 						local_name := if g.tc.cur_module !in ['', 'main', 'builtin'] {
 							'${g.tc.cur_module}.${fn_ident.value}'
@@ -9396,7 +9837,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 						} else {
 							g.direct_call_name_for_call(id, fn_ident.value)
 						}
-						g.write(emitted_callee_name)
+						g.write_macro_safe_v_function_name(emitted_callee_name)
 					}
 				} else {
 					if explicit, receiver_id, explicit_method := g.explicit_generic_method_callee_from_index(fn_ident) {
@@ -9404,7 +9845,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 						base_id = receiver_id
 						method_name = explicit_method
 						emitted_callee_name = g.cname(explicit)
-						g.write(emitted_callee_name)
+						g.write_macro_safe_v_function_name(emitted_callee_name)
 					} else {
 						needs_callee_parens := fn_ident.kind !in [.ident, .selector]
 						if needs_callee_parens {
@@ -9561,8 +10002,15 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 						// Any receiver that is not an lvalue has to be materialized: `&`
 						// applied to a call result (`err.msg()` on `f()`, possibly behind
 						// parentheses) is not valid C.
+						// A no-op alias cast around the receiver hides an lvalue without
+						// changing it; take the address of the underlying expression
+						// instead of copying it. See transparent_receiver_lvalue_id.
+						mut receiver_expr_id := base_id
+						if receiver_wants_ptr && !is_ptr_base {
+							receiver_expr_id = g.transparent_receiver_lvalue_id(base_id)
+						}
 						materialize_receiver := receiver_wants_ptr && !is_ptr_base
-							&& !g.expr_is_addressable(base_id)
+							&& !g.expr_is_addressable(receiver_expr_id)
 						if materialize_receiver {
 							receiver_ct := g.tc.c_type(types.unwrap_pointer(base_type))
 							g.write('&((${receiver_ct}[]){')
@@ -9571,7 +10019,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 						} else if !receiver_wants_ptr && is_ptr_base {
 							g.write('*')
 						}
-						g.gen_expr(base_id)
+						g.gen_expr(receiver_expr_id)
 						if materialize_receiver {
 							g.write('})[0]')
 						}
@@ -9901,12 +10349,14 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 					g.write('(${ct}[]){')
 					g.gen_expr_with_expected_type(arg_id, value_type)
 					g.write('}')
+				} else if needs_addr && g.gen_transparent_alias_receiver_addr(arg_id) {
+					// handled
 				} else if needs_addr && (arg_node.kind in [.call, .struct_init, .cast_expr, .assoc]
 					|| (arg_node.kind == .index && arg_node.value == 'range')) {
 					pt := param_types[arg_idx]
 					ct := g.tc.c_type(types.unwrap_pointer(pt))
 					if g.c_typedef_nil_call(arg_id) {
-						g.write('NULL')
+						g.write('V_NULL')
 					} else {
 						g.write('&((${ct}[]){')
 						g.gen_expr_with_expected_type(arg_id, types.unwrap_pointer(pt))
@@ -10320,7 +10770,7 @@ fn (g &FlatGen) receiver_base_type(base_id flat.NodeId) types.Type {
 				return typ
 			}
 		}
-		if typ := g.tc.cur_scope.lookup(base.value) {
+		if typ := g.tc.cur_scope.lookup_id(base.name_id()) {
 			return typ
 		}
 		if typ := g.global_type_for_ident(base.value) {
@@ -10723,7 +11173,7 @@ fn (g &FlatGen) receiver_ident_storage_is_pointer(base_id flat.NodeId) bool {
 	if g.local_storage_is_pointer(node.value) {
 		return true
 	}
-	if typ := g.tc.cur_scope.lookup(node.value) {
+	if typ := g.tc.cur_scope.lookup_id(node.name_id()) {
 		return typ is types.Pointer
 	}
 	return false
@@ -10748,7 +11198,7 @@ fn (g &FlatGen) interface_receiver_needs_address(base_id flat.NodeId, base_type 
 	if int(base_id) >= 0 && int(base_id) < g.a.nodes.len {
 		node := g.a.nodes[int(base_id)]
 		if node.kind == .ident {
-			if typ := g.tc.cur_scope.lookup(node.value) {
+			if typ := g.tc.cur_scope.lookup_id(node.name_id()) {
 				if typ is types.Pointer {
 					clean := types.unwrap_pointer(typ)
 					if clean is types.Interface {
@@ -11021,19 +11471,20 @@ fn (g &FlatGen) call_target_name(id flat.NodeId) string {
 // The result is a view into `name`; callers only hash it or read it.
 @[direct_array_access; inline]
 fn const_call_name_suffix(name string) string {
-	mut start := 0
-	mut i := 0
-	for i < name.len {
-		c := name[i]
-		if c == `.` {
-			start = i + 1
-		} else if c == `_` && i + 1 < name.len && name[i + 1] == `_` {
-			i++
-			start = i + 1
+	for i := name.len - 1; i >= 0; i-- {
+		if name[i] == `.` {
+			return name.substr_unsafe(i + 1, name.len)
 		}
-		i++
+		if name[i] == `_` && i > 0 && name[i - 1] == `_` {
+			mut start := i - 1
+			for start > 0 && name[start - 1] == `_` {
+				start--
+			}
+			// An odd run leaves its last underscore after the last pair.
+			return name.substr_unsafe(i + 1 - ((i + 1 - start) & 1), name.len)
+		}
 	}
-	return name.substr_unsafe(start, name.len)
+	return name
 }
 
 @[direct_array_access]
@@ -11963,10 +12414,12 @@ fn (g &FlatGen) name_uses_specialized_generic_abi(name string) bool {
 			return true
 		}
 	}
-	if _ := g.generic_receiver_method_call_info(name) {
+	// The registry lookup is cheap and answers for almost every specialized
+	// method declaration; resolving the receiver method only decides the rest.
+	if name in g.tc.specialized_generic_fns {
 		return true
 	}
-	if name in g.tc.specialized_generic_fns {
+	if _ := g.generic_receiver_method_call_info(name) {
 		return true
 	}
 	return false
@@ -12304,7 +12757,7 @@ fn (g &FlatGen) current_param_is_mut(name string) bool {
 	if owner.belongs_to_scope(g.tc.cur_scope) {
 		return true
 	}
-	return g.tc.cur_scope.nearest_binding_owned_by(name, owner)
+	return g.tc.cur_scope.nearest_binding_owned_by_id(flat.source_type_id(name), owner)
 }
 
 fn (g &FlatGen) current_param_is_mut_pointer(name string) bool {
@@ -12325,7 +12778,7 @@ fn (g &FlatGen) current_mut_param_binding_is_shadowed(name string) bool {
 	if owner.belongs_to_scope(g.tc.cur_scope) {
 		return false
 	}
-	return !g.tc.cur_scope.nearest_binding_owned_by(name, owner)
+	return !g.tc.cur_scope.nearest_binding_owned_by_id(flat.source_type_id(name), owner)
 }
 
 // gen_enum_str_call emits an explicit `enum_val.str()` (with no user-defined `str`)
@@ -12365,7 +12818,7 @@ fn (mut g FlatGen) gen_lowered_enum_autostr_pointer_call(id flat.NodeId, node fl
 	if fn_node.value != '${g.enum_autostr_c_name(enum_type.source_type_id())}__autostr' {
 		return false
 	}
-	g.write(g.direct_call_name_for_call(id, fn_node.value))
+	g.write_macro_safe_v_function_name(g.direct_call_name_for_call(id, fn_node.value))
 	g.write('(*(')
 	g.gen_expr(arg_id)
 	g.write('))')
@@ -12852,7 +13305,15 @@ fn (mut g FlatGen) param_types_for_uncached(name string, fallback string) []type
 		}
 	}
 	if name.contains('__') {
-		exact_decl_types := g.fn_decl_param_types[name] or { []types.Type{} }
+		exact_decl_types := g.fn_decl_param_types[name] or {
+			// Ownership builds can emit an explicit main__ prefix. Main functions
+			// register their ABI under the source name in the main module.
+			if name.starts_with('main__') {
+				g.fn_decl_param_types[fn_decl_module_key('main', name[6..])] or { []types.Type{} }
+			} else {
+				[]types.Type{}
+			}
+		}
 		if params := g.tc.fn_param_types[name] {
 			return g.merge_decl_pointer_param_abi(params, exact_decl_types)
 		}
@@ -13284,12 +13745,17 @@ fn (mut g FlatGen) gen_callback_infix_equality(lhs_id flat.NodeId, rhs_id flat.N
 
 fn (mut g FlatGen) gen_callback_fn_value_for_expected_c_abi(arg_id flat.NodeId, expected types.Type, expected_c_abi string) bool {
 	expected_fn := fn_type_from(expected) or { return false }
+	wrapper_abi := if expected_c_abi.len > 0 {
+		expected_c_abi
+	} else {
+		g.callback_callconv_encoding(expected)
+	}
 	actual_name := g.callback_fn_value_name(arg_id, expected) or {
 		g.direct_callback_ident_name(arg_id) or { '' }
 	}
 	if actual_name.len > 0 {
 		actual_fn := g.callback_fn_value_type(actual_name) or { return false }
-		if wrapper := g.ensure_callback_userdata_wrapper(actual_name, actual_fn, expected_fn, expected_c_abi) {
+		if wrapper := g.ensure_callback_userdata_wrapper(actual_name, actual_fn, expected_fn, wrapper_abi) {
 			g.write(wrapper)
 			return true
 		}
@@ -13370,8 +13836,8 @@ fn (g &FlatGen) callback_closure_target(id flat.NodeId) ?CallbackClosureTarget {
 	}
 	callee := g.call_target_name(g.a.child(&node, 0))
 	resolved := g.resolved_call_name(id) or { '' }
-	if callee !in ['closure.closure_create_with_data', 'closure__closure_create_with_data']
-		&& resolved !in ['closure.closure_create_with_data', 'closure__closure_create_with_data'] {
+	if !g.is_closure_create_with_data_name(callee)
+		&& !g.is_closure_create_with_data_name(resolved) {
 		return none
 	}
 	mut target_id := g.a.child(&node, 1)
@@ -13408,7 +13874,11 @@ fn (mut g FlatGen) gen_callback_closure_abi_adapter(arg_id flat.NodeId, expected
 	expected_fn := fn_type_from(expected) or { return false }
 	target := g.callback_closure_target(arg_id) or { return false }
 	actual_fn := g.callback_fn_value_type(target.name) or { return false }
-	encoded := if c_abi { g.c_extern_fn_ptr_encoded_for_type(expected, expected_fn) } else { '' }
+	encoded := if c_abi {
+		g.c_extern_fn_ptr_encoded_for_type(expected, expected_fn)
+	} else {
+		g.callback_callconv_encoding(expected)
+	}
 	wrapper := g.ensure_callback_userdata_wrapper(target.name, actual_fn, expected_fn, encoded) or {
 		return false
 	}
@@ -13490,7 +13960,7 @@ fn (g &FlatGen) direct_callback_ident_name(id flat.NodeId) ?string {
 		}
 		base := g.a.child_node(&node, 0)
 		if base.kind == .ident {
-			looked_up := g.tc.cur_scope.lookup(base.value) or { cgen_void_type }
+			looked_up := g.tc.cur_scope.lookup_id(base.name_id()) or { cgen_void_type }
 			if looked_up !is types.Void {
 				return none
 			}
@@ -13507,7 +13977,7 @@ fn (g &FlatGen) direct_callback_ident_name(id flat.NodeId) ?string {
 	if node.kind != .ident || node.value.len == 0 {
 		return none
 	}
-	looked_up := g.tc.cur_scope.lookup(node.value) or { cgen_void_type }
+	looked_up := g.tc.cur_scope.lookup_id(node.name_id()) or { cgen_void_type }
 	if looked_up !is types.Void {
 		return none
 	}
@@ -13534,7 +14004,7 @@ fn (mut g FlatGen) ident_fn_value_c_name(id flat.NodeId, node flat.Node, owner t
 	looked_up := if typ := owner.bound_type() {
 		typ
 	} else {
-		g.tc.cur_scope.lookup(node.value) or { cgen_void_type }
+		g.tc.cur_scope.lookup_id(node.name_id()) or { cgen_void_type }
 	}
 	if looked_up !is types.Void {
 		return none
@@ -13659,19 +14129,39 @@ fn (mut g FlatGen) callback_fn_types_cast_compatible(actual types.FnType, expect
 	return true
 }
 
+fn (mut g FlatGen) callback_callconv_encoding(expected types.Type) string {
+	encoded := g.fn_ptr_signature_type(expected) or { return '' }
+	return if naming.fn_ptr_callconv(encoded).len > 0 { encoded } else { '' }
+}
+
 fn (mut g FlatGen) ensure_callback_userdata_wrapper(actual_name string, actual types.FnType, expected types.FnType, expected_c_abi string) ?string {
 	if actual.params.len != expected.params.len {
 		return none
 	}
 	actual_ret_ct := g.callback_c_type(actual.return_type)
 	expected_ret_ct := g.callback_expected_return_c_type(expected.return_type, expected_c_abi)
-	mut needs_wrapper := false
+	expected_callconv := naming.fn_ptr_callconv(expected_c_abi)
+	mut actual_callconv := ''
+	if actual_name.starts_with('C.') {
+		actual_callconv = g.c_decl_callconvs[actual_name] or { expected_callconv }
+	} else {
+		module_name := if actual_name.contains('.') {
+			actual_name.all_before_last('.')
+		} else {
+			g.tc.cur_module
+		}
+		if declaration := g.const_fn_decl_node(actual_name, module_name) {
+			actual_callconv = cgen_decl_attr_arg(g.fn_decl_attributes(declaration), 'callconv') or { '' }
+		}
+	}
+	mut needs_wrapper := (if actual_callconv == '' { 'cdecl' } else { actual_callconv }) !=
+		(if expected_callconv == '' { 'cdecl' } else { expected_callconv })
 	mut cast_return := false
 	expected_return := unalias_type(expected.return_type)
 	promote_void_result := actual.return_type is types.Void
 		&& expected_return is types.ResultType
 		&& unalias_type(expected_return.base_type) is types.Void
-		&& expected_c_abi.len == 0
+		&& (expected_c_abi.len == 0 || expected_ret_ct == g.callback_c_type(expected.return_type))
 	if actual_ret_ct != expected_ret_ct {
 		if !promote_void_result && !callback_can_cast_scalar_int_param(actual_ret_ct, expected_ret_ct)
 			&& !g.callback_can_cast_userdata_pointer(actual.return_type, expected.return_type) {
@@ -13739,12 +14229,14 @@ fn (mut g FlatGen) ensure_callback_userdata_wrapper(actual_name string, actual t
 	call := '${actual_c_name}(${call_args.join(', ')})'
 	return_expr := if cast_return { '(${expected_ret_ct})(${call})' } else { call }
 	setup := if setup_lines.len == 0 { '' } else { setup_lines.join(' ') + ' ' }
+	callconv := naming.fn_ptr_callconv(expected_c_abi)
+	prefix := if callconv.len > 0 { 'VCALLCONV(${callconv}) ' } else { '' }
 	body := if promote_void_result {
-		'static ${expected_ret_ct} ${name}(${params}) { ${setup}${call}; return (${expected_ret_ct}){.ok = true}; }'
+		'static ${expected_ret_ct} ${prefix}${name}(${params}) { ${setup}${call}; return (${expected_ret_ct}){.ok = true}; }'
 	} else if expected_ret_ct == 'void' {
-		'static void ${name}(${params}) { ${setup}${call}; }'
+		'static void ${prefix}${name}(${params}) { ${setup}${call}; }'
 	} else {
-		'static ${expected_ret_ct} ${name}(${params}) { ${setup}return ${return_expr}; }'
+		'static ${expected_ret_ct} ${prefix}${name}(${params}) { ${setup}return ${return_expr}; }'
 	}
 	g.add_callback_wrapper_def(body)
 	return name
@@ -14534,10 +15026,47 @@ fn codegen_variadic_elem_param_text(param_type u32) u32 {
 	return clean
 }
 
+// plain_concrete_fn_name_shadows_generic reports whether a concrete function of
+// the current module, or a known concrete signature, takes the plain `name`
+// before a generic function of that name. The answer depends on the name, the
+// module and the signature tables only: the body memo keeps it per module and
+// file while the signature table keeps its size.
+@[direct_array_access]
 fn (g &FlatGen) plain_concrete_fn_name_shadows_generic(name string) bool {
 	if name.len == 0 || name.contains('.') {
 		return false
 	}
+	mut memo := g.body_context_type_memo()
+	if isnil(memo) || memo.generic_shadows.len == 0 {
+		return g.plain_concrete_fn_name_shadows_generic_uncached(name)
+	}
+	slot := body_name_slot(name, body_generic_shadow_slots)
+	entry := unsafe { &memo.generic_shadows[slot] }
+	if entry.generation == memo.name_generation && entry.signatures == g.tc.fn_ret_types.len
+		&& entry.name == name {
+		return entry.shadows
+	}
+	shadows := g.plain_concrete_fn_name_shadows_generic_uncached(name)
+	memo.generic_shadows[slot] = BodyGenericShadowQuery{
+		name:       name
+		generation: memo.name_generation
+		signatures: g.tc.fn_ret_types.len
+		shadows:    shadows
+	}
+	return shadows
+}
+
+// body_name_slot hashes a name into a body memo table of `slots` (a power of two) entries.
+@[direct_array_access; inline]
+fn body_name_slot(name string, slots int) int {
+	mut h := u32(2166136261)
+	for i in 0 .. name.len {
+		h = (h ^ u32(name[i])) * 16777619
+	}
+	return int(h & u32(slots - 1))
+}
+
+fn (g &FlatGen) plain_concrete_fn_name_shadows_generic_uncached(name string) bool {
 	if g.non_generic_fn_decl_exists_in_module(name, g.tc.cur_module) {
 		return true
 	}
@@ -15159,7 +15688,7 @@ fn (g &FlatGen) local_fn_value_callee(callee_id flat.NodeId) bool {
 		}
 		return false
 	}
-	if local := g.tc.cur_scope.lookup_before(node.value, g.tc.file_scope) {
+	if local := g.tc.cur_scope.lookup_before_id(node.name_id(), g.tc.file_scope) {
 		if _ := fn_type_from(local) {
 			return true
 		}
@@ -15184,7 +15713,7 @@ fn (g &FlatGen) fn_value_call_param_types(callee_id flat.NodeId) ?[]types.Type {
 			if ft := fn_type_from(typ) {
 				return fn_type_effective_params(ft)
 			}
-		} else if local := g.tc.cur_scope.lookup_before(node.value, g.tc.file_scope) {
+		} else if local := g.tc.cur_scope.lookup_before_id(node.name_id(), g.tc.file_scope) {
 			if local !is types.Void {
 				if ft := fn_type_from(local) {
 					return fn_type_effective_params(ft)
@@ -15485,7 +16014,7 @@ fn (g &FlatGen) target_module_call_name(target string, node flat.Node) ?string {
 	// first argument. That syntactic marker remains authoritative when a global
 	// constant happens to share the module alias; the argument is discarded below.
 	if arg_start != 2 {
-		if typ := g.tc.cur_scope.lookup(base) {
+		if typ := g.tc.cur_scope.lookup_id(flat.source_type_id(base)) {
 			if typ !is types.Void {
 				return none
 			}
@@ -16106,6 +16635,8 @@ fn (mut g FlatGen) gen_call_args_for_callee(fn_name string, node &flat.Node, sta
 			g.write('(${ct}[]){')
 			g.gen_expr_with_expected_type(arg_id, value_type)
 			g.write('}')
+		} else if needs_addr && g.gen_transparent_alias_receiver_addr(arg_id) {
+			// handled
 		} else if needs_addr && (arg_node.kind in [.call, .struct_init, .cast_expr, .assoc]
 			|| (arg_node.kind == .index && arg_node.value == 'range')
 			|| (!arg_node.is_mut && g.map_index_value_is_rvalue(arg_id))) {
@@ -16642,7 +17173,7 @@ fn (mut g FlatGen) gen_transformed_method_ident_call(id flat.NodeId, node flat.N
 			return true
 		}
 	}
-	g.write(emitted_name)
+	g.write_macro_safe_v_function_name(emitted_name)
 	g.write('(')
 	if receiver_wants_ptr && receiver_declares_method
 		&& g.gen_stack_value_free_receiver(receiver_id, fn_node.value) {
@@ -16658,8 +17189,15 @@ fn (mut g FlatGen) gen_transformed_method_ident_call(id flat.NodeId, node flat.N
 		// handled
 	} else {
 		// `&` on a call result (or any other rvalue) is not valid C; bind it first.
+		// A no-op alias cast around the receiver hides an lvalue without
+		// changing it; take the address of the underlying expression instead
+		// of copying it. See transparent_receiver_lvalue_id.
+		mut receiver_expr_id := receiver_id
+		if receiver_wants_ptr && !receiver_is_ptr {
+			receiver_expr_id = g.transparent_receiver_lvalue_id(receiver_id)
+		}
 		materialize_receiver := receiver_wants_ptr && !receiver_is_ptr
-			&& !g.expr_is_addressable(receiver_id)
+			&& !g.expr_is_addressable(receiver_expr_id)
 		if materialize_receiver {
 			receiver_ct := g.tc.c_type(types.unwrap_pointer(receiver_type))
 			g.write('&((${receiver_ct}[]){')
@@ -16668,7 +17206,7 @@ fn (mut g FlatGen) gen_transformed_method_ident_call(id flat.NodeId, node flat.N
 		} else if !receiver_wants_ptr && receiver_is_ptr {
 			g.write('*')
 		}
-		g.gen_expr(receiver_id)
+		g.gen_expr(receiver_expr_id)
 		if materialize_receiver {
 			g.write('})[0]')
 		}
@@ -16874,7 +17412,8 @@ fn (g &FlatGen) is_flag_enum_method(fn_node &flat.Node) bool {
 		return false
 	}
 	base_type := g.tc.resolve_type(g.a.child(fn_node, 0))
-	clean := types.unwrap_pointer(base_type)
+	// An alias of a flag enum has the methods of the enum.
+	clean := types.unalias_type(types.unwrap_pointer(base_type))
 	if clean is types.Enum {
 		return clean.is_flag || clean.source_type_id() in g.tc.flag_enums
 	} else if clean is types.Primitive {
@@ -16890,11 +17429,13 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 	fn_node := g.a.child_node(&node, 0)
 	method := fn_node.value
 	base_id := g.a.child(fn_node, 0)
-	base_type := types.unwrap_pointer(g.tc.resolve_type(base_id))
+	receiver_type := g.tc.resolve_type(base_id)
+	// An alias of a flag enum has the methods of the enum, and the mask of its values.
+	base_type := types.unalias_type(types.unwrap_pointer(receiver_type))
 	match method {
 		'has' {
 			g.write('((')
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' & ')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
@@ -16903,7 +17444,7 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 		}
 		'all' {
 			g.write('((')
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' & (')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
@@ -16915,14 +17456,14 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 			g.write('))')
 		}
 		'set' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' |= ')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
 			}
 		}
 		'clear' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' &= ~(')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
@@ -16930,27 +17471,40 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 			g.write(')')
 		}
 		'toggle' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' ^= ')
 			if node.children_count > 1 {
 				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
 			}
 		}
 		'set_all' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' = ${g.flag_enum_mask_expr(base_type.source_type_id())}')
 		}
 		'clear_all' {
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' = 0')
 		}
 		'is_empty' {
 			g.write('(')
-			g.gen_expr(base_id)
+			g.gen_flag_enum_receiver(base_id, receiver_type)
 			g.write(' == 0)')
 		}
 		else {}
 	}
+}
+
+// gen_flag_enum_receiver writes the receiver `base_id` of a flag enum method, through its pointer
+// for a pointer, like a `mut` parameter, so that `set_all` changes the value instead of the
+// pointer.
+fn (mut g FlatGen) gen_flag_enum_receiver(base_id flat.NodeId, receiver_type types.Type) {
+	if receiver_type is types.Pointer {
+		g.write('(*')
+		g.gen_expr(base_id)
+		g.write(')')
+		return
+	}
+	g.gen_expr(base_id)
 }
 
 fn (mut g FlatGen) gen_flag_enum_zero_call(id flat.NodeId, fn_node flat.Node, node flat.Node) bool {
@@ -17201,7 +17755,7 @@ fn (mut g FlatGen) gen_addressed_rvalue_arg(child_id flat.NodeId, pt types.Type)
 		return false
 	}
 	if g.c_typedef_nil_call(child_id) {
-		g.write('NULL')
+		g.write('V_NULL')
 		return true
 	}
 	ct := g.tc.c_type(types.unwrap_pointer(pt))
@@ -17411,7 +17965,7 @@ fn (g &FlatGen) arg_is_const_ident(arg_node flat.Node) bool {
 		return false
 	}
 	const_name := g.const_ref_name(arg_node.value)
-	if owner := g.tc.cur_scope.lookup_owner(arg_node.value) {
+	if owner := g.tc.cur_scope.lookup_owner_id(arg_node.name_id()) {
 		key := owner.storage_key()
 		if !owner.belongs_to_scope(g.tc.file_scope) && key.len > 0
 			&& (g.local_c_type_by_owner.contains(key) || g.local_raw_type_by_owner.contains(key)
@@ -17680,17 +18234,26 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 		g.tc.cur_file = item.file
 		g.tc.cur_module = item.module
 		ret_type := g.fn_node_return_type(node, item.module)
+		object_export_linkage := g.begin_object_export_linkage(qfn)
 		if export_name := g.export_fn_name_in_module(item.module, node.value) {
 			if export_name == qfn {
 				g.write(g.exported_symbol_attribute())
 			}
 		}
+		// Keep the prototype consistent with the definition for firmware
+		// attributes; both are valid on a C declaration.
+		g.write(g.fn_decl_naked_prefix(item.node_id))
+		if section := g.fn_decl_section_c_attribute(item.node_id) {
+			g.write('__attribute__((${section})) ')
+		}
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
-		g.write(qfn)
+		g.write(g.fn_node_callconv_prefix(node))
+		g.write_macro_safe_v_function_name(qfn)
 		g.write('(')
 		g.write_fn_node_params(node)
 		g.writeln(');')
+		g.end_object_export_linkage(object_export_linkage)
 		if !g.object_file_mode {
 			if export_name := g.export_fn_name_in_module(item.module, node.value) {
 				if export_name != qfn && export_name !in forwarded_exports {
@@ -17698,7 +18261,8 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 					g.write(g.exported_symbol_attribute())
 					g.write(g.export_wrapper_return_c_type(node, item.module, ret_type))
 					g.write(' ')
-					g.write(export_name)
+					g.write(g.fn_node_callconv_prefix(node))
+					g.write_macro_safe_v_function_name(export_name)
 					g.write('(')
 					g.write_export_wrapper_params(node, item.module)
 					g.writeln(');')
@@ -17761,12 +18325,15 @@ fn (mut g FlatGen) cached_header_forward_decls() {
 		g.tc.cur_file = item.file
 		g.tc.cur_module = item.module
 		ret_type := g.fn_node_return_type(node, item.module)
+		object_export_linkage := g.begin_object_export_linkage(qfn)
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
-		g.write(qfn)
+		g.write(g.fn_node_callconv_prefix(node))
+		g.write_macro_safe_v_function_name(qfn)
 		g.write('(')
 		g.write_fn_node_params(node)
 		g.writeln(');')
+		g.end_object_export_linkage(object_export_linkage)
 	}
 	if forwarded.len > 0 {
 		g.writeln('')
@@ -17975,7 +18542,7 @@ fn (mut g FlatGen) c_extern_forward_decls() {
 			g.writeln('#ifndef __APPLE__')
 			g.writeln(line)
 			g.writeln('#endif')
-		} else if g.headerless_compiler_bootstrap() && name in c_winapi_extern_symbols {
+		} else if g.headerless_compiler_bootstrap() && c_is_winapi_calling_convention_symbol(name) {
 			// The portable snapshot defines SDK types such as DWORD only for Windows,
 			// and calls the Win32 API only from `$if windows` code, which is
 			// `#if defined(_WIN32)` there.
@@ -18257,10 +18824,15 @@ fn (g &FlatGen) should_emit_c_extern_decl(cfn string) bool {
 		return false
 	}
 	if g.target.os == 'windows' && g.c_directives_use_system_libc()
-		&& cfn in c_winapi_extern_symbols && !cfn.starts_with('Sym')
-		&& cfn !in ['BCryptGenRandom', 'WSAAddressToStringA'] {
+		&& ((cfn in c_winapi_extern_symbols && !cfn.starts_with('Sym') && cfn != 'BCryptGenRandom')
+			|| cfn in c_windows_h_inline_symbols) {
 		// The headed Windows preamble loads windows.h. Its exact SDK types own
 		// these declarations, even when a bodyless V view lives in another file.
+		return false
+	}
+	// Only some units include winsock2.h; the others still need V's prototype.
+	if g.target.os == 'windows' && cfn in c_winsock2_extern_symbols
+		&& g.c_directives_use_system_libc() && g.c_unit_includes_winsock2() {
 		return false
 	}
 	// Compiler builtins (`__atomic_fetch_add`, `__builtin_expect`, `__sync_*`)
@@ -18633,7 +19205,7 @@ fn (g &FlatGen) should_emit_c_extern_decl_from_file(cfn string, source_file stri
 	// In particular, some Linux headers hide pipe2 unless GNU feature macros are enabled.
 	if g.c_source_file_is_in_vlib(source_file)
 		&& cfn in ['_Exit', 'flock', 'pipe2', 'v_os_fd_write_all', 'v_os_execute_capture_start',
-			'v_os_exec_capture_start', 'v_os_exec_capture_input_start'] {
+			'v_os_exec_capture_start', 'v_os_exec_capture_input_start', 'v_cmdexec_child_has_exited'] {
 		return true
 	}
 	// A unit without system headers has no other declaration of a bodyless C function,
@@ -18957,7 +19529,7 @@ fn (mut g FlatGen) c_extern_interop_type_name(t types.Type) ?string {
 		}
 		// A `type Cb = fn (int)` alias over a function type must still keep C `int`
 		// inside the C ABI; alias-over-`int` likewise. Non-interop bases return none.
-		if _ := g.tc.c_abi_fn_ptr_type_for_type_text(t.source_type_id()) {
+		if unalias_type(t) is types.FnType {
 			if fn_type := fn_type_from(t) {
 				return g.resolve_fn_ptr_type(g.c_extern_fn_ptr_encoded_for_type(t, fn_type))
 			}
@@ -19001,7 +19573,8 @@ fn (mut g FlatGen) c_extern_fn_ptr_encoded(t types.FnType) string {
 // such as `const_` pointer parameters, into the C-extern encoding. Positions that
 // have no retained override keep the extern lowering, notably V `int` as C `int`.
 fn (mut g FlatGen) c_extern_fn_ptr_encoded_for_type(t types.Type, fn_type types.FnType) string {
-	extern_encoded := g.c_extern_fn_ptr_encoded(fn_type)
+	callconv := g.tc.type_alias_attribute_value(t.source_type_id(), 'callconv') or { '' }
+	extern_encoded := naming.fn_ptr_with_callconv(g.c_extern_fn_ptr_encoded(fn_type), callconv)
 	retained_encoded := g.tc.c_abi_fn_ptr_type_for_type_text(t.source_type_id()) or {
 		return extern_encoded
 	}
@@ -19025,7 +19598,8 @@ fn merge_retained_fn_ptr_c_abi(extern_encoded string, retained_encoded string, o
 		}
 	}
 	ret := if retained_ret != ordinary_ret { retained_ret } else { extern_ret }
-	return naming.fn_ptr_encoded(ret, extern_params)
+	return naming.fn_ptr_with_callconv(naming.fn_ptr_encoded(ret, extern_params),
+		naming.fn_ptr_callconv(extern_encoded))
 }
 
 // c_call_arg_cabi_cast returns the C spelling to cast a C-call argument to so it
@@ -19139,14 +19713,21 @@ fn (g &FlatGen) is_c_extern_fn_name_arg(arg_id flat.NodeId) bool {
 // read `void*`. That conflicts with the collector header wherever another module
 // includes it into the same unit, as fontstash does under `-gc boehm`.
 const c_extern_exact_decls = {
-	'GC_noop1_ptr': 'void GC_noop1_ptr(volatile void*);'
+	'GC_noop1_ptr':         'void GC_noop1_ptr(volatile void*);'
+	// The frame pointers themselves are const, not the memory they point to.
+	// A V &voidptr parameter cannot express that distinction.
+	'backtrace_symbols':    'char** backtrace_symbols(void* const* buffer, int size);'
+	'backtrace_symbols_fd': 'void backtrace_symbols_fd(void* const* buffer, int size, int fd);'
 	// The SDK declares pipe2's first argument as an int[2], not int*.
 	// Match it to avoid GCC -Warray-parameter errors when both declarations appear.
-	'pipe2':        'i32 pipe2(i32 fds[2], i32 flags);'
+	'pipe2':                'i32 pipe2(i32 fds[2], i32 flags);'
 }
 
 fn (mut g FlatGen) c_extern_decl_line(node flat.Node, cfn string) string {
 	if exact := c_extern_exact_decls[cfn] {
+		if g.main_export_owners.len > 0 && cfn in g.main_export_owners {
+			return exact.replace_once('${cfn}(', '(${cfn})(')
+		}
 		return exact
 	}
 	mut sb := strings.new_builder(96)
@@ -19161,12 +19742,18 @@ fn (mut g FlatGen) c_extern_decl_line(node flat.Node, cfn string) string {
 		sb.write_string(return_name)
 	}
 	sb.write_string(' ')
-	call_conv := g.c_extern_calling_convention(cfn)
+	mut call_conv := g.fn_node_callconv_prefix(node).trim_space()
+	if call_conv == '' {
+		call_conv = g.c_extern_calling_convention(cfn)
+	}
 	if call_conv.len > 0 {
 		sb.write_string(call_conv)
 		sb.write_u8(` `)
 	}
+	protect_name := g.main_export_owners.len > 0 && cfn in g.main_export_owners
+	if protect_name { sb.write_u8(`(`) }
 	sb.write_string(cfn)
+	if protect_name { sb.write_u8(`)`) }
 	sb.write_u8(`(`)
 	sb.write_string(g.c_extern_decl_params(node))
 	sb.write_u8(`)`)
@@ -19248,7 +19835,7 @@ const c_darwin_x64_sdk_symbols = {
 // Windows target only. Anywhere else a `fn C.Sleep` is a C function of the program
 // itself, and `WINAPI` is not even defined.
 fn (g &FlatGen) c_extern_calling_convention(cfn string) string {
-	if g.target.os == 'windows' && cfn in c_winapi_extern_symbols {
+	if g.target.os == 'windows' && c_is_winapi_calling_convention_symbol(cfn) {
 		return 'WINAPI'
 	}
 	return ''
@@ -19280,8 +19867,17 @@ fn c_winapi_wide_export_name(cfn string) string {
 		'CreateDirectory' {
 			return 'CreateDirectoryW'
 		}
+		'CreateEvent' {
+			return 'CreateEventW'
+		}
 		'CreateFile' {
 			return 'CreateFileW'
+		}
+		'CreateMutex' {
+			return 'CreateMutexW'
+		}
+		'CreateSemaphore' {
+			return 'CreateSemaphoreW'
 		}
 		'CreateWindowEx' {
 			return 'CreateWindowExW'
@@ -19337,12 +19933,26 @@ fn c_winapi_wide_export_name(cfn string) string {
 		'WriteConsole' {
 			return 'WriteConsoleW'
 		}
+		'lstrlen' {
+			return 'lstrlenW'
+		}
 		else {
 			return cfn
 		}
 	}
 }
 
+// c_winapi_extern_symbols are the exported WINAPI functions that V code may declare
+// as `fn C.Name`. On a Windows target, <windows.h> declares them with its exact SDK
+// types, so V writes no prototype of its own when the unit includes it (except the
+// dbghelp and bcrypt names in should_emit_c_extern_decl). Without
+// that header, V writes the prototype with WINAPI and a BOOL result instead of bool.
+// Generic A/W names also need their wide export in c_winapi_wide_export_name.
+// c_extern_winapi_windows_h_test.v checks with MinGW that every Win32 API declared
+// in vlib and by <windows.h> is listed. A name belongs here only if TinyCC's bundled
+// headers (tccbin thirdparty-windows-*, _WIN32_WINNT 0x502) declare it as well;
+// otherwise it goes to c_winapi_unlisted_symbols. GetTickCount64 is such a name:
+// TinyCC's winbase.h hides it below _WIN32_WINNT 0x0600.
 const c_winapi_extern_symbols = {
 	'AcquireSRWLockExclusive':         true
 	'AcquireSRWLockShared':            true
@@ -19371,53 +19981,84 @@ const c_winapi_extern_symbols = {
 	'UpdateResourceW':                 true
 	'VirtualQuery':                    true
 	'AddVectoredExceptionHandler':     true
+	'AdjustWindowRectEx':              true
 	'CaptureStackBackTrace':           true
 	'CloseClipboard':                  true
 	'CloseHandle':                     true
+	'ConnectNamedPipe':                true
+	'ConvertFiberToThread':            true
+	'ConvertThreadToFiber':            true
 	'CopyFile':                        true
 	'CopyFileW':                       true
 	'CreateDirectory':                 true
 	'CreateDirectoryW':                true
+	'CreateEvent':                     true
+	'CreateEventW':                    true
+	'CreateFiber':                     true
 	'CreateFile':                      true
+	'CreateFileMappingW':              true
 	'CreateFileW':                     true
 	'CreateHardLinkW':                 true
+	'CreateIoCompletionPort':          true
+	'CreateMutex':                     true
+	'CreateMutexW':                    true
+	'CreateNamedPipeW':                true
 	'CreatePipe':                      true
 	'CreateProcessW':                  true
+	'CreateSemaphore':                 true
+	'CreateSemaphoreW':                true
 	'CreateSymbolicLinkW':             true
 	'CreateThread':                    true
 	'CreateWindowEx':                  true
 	'CreateWindowExW':                 true
 	'DefWindowProc':                   true
 	'DefWindowProcW':                  true
+	'DeleteFiber':                     true
 	'DeleteFileW':                     true
 	'DestroyWindow':                   true
+	'DeviceIoControl':                 true
+	'DisconnectNamedPipe':             true
 	'EmptyClipboard':                  true
+	'ExitProcess':                     true
 	'ExpandEnvironmentStringsW':       true
 	'FindClose':                       true
+	'FindCloseChangeNotification':     true
+	'FindFirstChangeNotificationW':    true
 	'FindFirstFile':                   true
 	'FindFirstFileW':                  true
 	'FindNextFile':                    true
 	'FindNextFileW':                   true
+	'FindResourceW':                   true
+	'FlushFileBuffers':                true
+	'FlushViewOfFile':                 true
 	'FormatMessageW':                  true
 	'FreeEnvironmentStringsW':         true
+	'FreeLibrary':                     true
 	'GenerateConsoleCtrlEvent':        true
+	'GetACP':                          true
 	'GetClipboardData':                true
 	'GetClipboardOwner':               true
+	'GetCommState':                    true
 	'GetCommandLine':                  true
 	'GetCommandLineW':                 true
 	'GetComputerNameW':                true
 	'GetConsoleMode':                  true
 	'GetConsoleScreenBufferInfo':      true
+	'GetConsoleTitleW':                true
 	'GetCurrentDirectoryW':            true
 	'GetCurrentProcess':               true
+	'GetCurrentProcessId':             true
 	'GetCurrentThreadId':              true
 	'GetEnvironmentStringsW':          true
+	'GetEnvironmentVariableW':         true
 	'GetExitCodeProcess':              true
 	'GetFinalPathNameByHandleW':       true
 	'GetFileAttributesW':              true
 	'GetFileInformationByHandle':      true
 	'GetFileSizeEx':                   true
 	'GetFileType':                     true
+	'GetFocus':                        true
+	'GetForegroundWindow':             true
 	'GetFullPathName':                 true
 	'GetFullPathNameW':                true
 	'GetLastError':                    true
@@ -19427,15 +20068,20 @@ const c_winapi_extern_symbols = {
 	'GetModuleFileNameW':              true
 	'GetModuleHandleA':                true
 	'GetNumberOfConsoleInputEvents':   true
+	'GetOEMCP':                        true
 	'GetProcAddress':                  true
 	'GetProcessHeap':                  true
+	'GetQueuedCompletionStatus':       true
 	'GetShortPathNameW':               true
 	'GetStdHandle':                    true
+	'GetSystemMetrics':                true
 	'GetSystemTimeAsFileTime':         true
 	'GetTempFileNameW':                true
 	'GetTempPathW':                    true
 	'GetTickCount':                    true
 	'GetUserNameW':                    true
+	'GetWindowLongW':                  true
+	'GetWindowRect':                   true
 	'GlobalAlloc':                     true
 	'GlobalFree':                      true
 	'GlobalLock':                      true
@@ -19444,14 +20090,21 @@ const c_winapi_extern_symbols = {
 	'HeapFree':                        true
 	'InitializeConditionVariable':     true
 	'IsDebuggerPresent':               true
+	'IsProcessorFeaturePresent':       true
 	'LoadLibrary':                     true
+	'LoadLibraryExW':                  true
 	'LoadLibraryW':                    true
 	'LocalFree':                       true
+	'lstrlen':                         true
+	'lstrlenW':                        true
+	'MapViewOfFile':                   true
 	'MoveFileExW':                     true
 	'MoveFileW':                       true
 	'MultiByteToWideChar':             true
 	'OpenClipboard':                   true
+	'OpenProcess':                     true
 	'PeekNamedPipe':                   true
+	'PostQueuedCompletionStatus':      true
 	'ReadConsole':                     true
 	'ReadConsoleInput':                true
 	'ReadConsoleW':                    true
@@ -19465,25 +20118,38 @@ const c_winapi_extern_symbols = {
 	'RegSetValueExW':                  true
 	'RegisterClassEx':                 true
 	'RegisterClassExW':                true
+	'ReleaseMutex':                    true
+	'ReleaseSemaphore':                true
 	'RemoveDirectory':                 true
 	'RemoveDirectoryW':                true
+	'ResumeThread':                    true
 	'ScrollConsoleScreenBuffer':       true
+	'SendMessageW':                    true
 	'SetClipboardData':                true
+	'SetCommState':                    true
+	'SetCommTimeouts':                 true
 	'SetConsoleCursorPosition':        true
 	'SetConsoleMode':                  true
 	'SetConsoleTitle':                 true
 	'SetConsoleTitleW':                true
 	'SetCurrentDirectoryW':            true
 	'SetEndOfFile':                    true
+	'SetEnvironmentVariableW':         true
+	'SetEvent':                        true
 	'SetFileAttributesW':              true
 	'SetFilePointerEx':                true
+	'SetFocus':                        true
+	'SetForegroundWindow':             true
 	'SetHandleInformation':            true
 	'SetLastError':                    true
 	'SetUnhandledExceptionFilter':     true
+	'SetWindowLongW':                  true
+	'SetWindowPos':                    true
 	'Sleep':                           true
 	'SleepConditionVariableSRW':       true
 	'SendMessageTimeout':              true
 	'SendMessageTimeoutW':             true
+	'SwitchToFiber':                   true
 	'SymCleanup':                      true
 	'SymFromAddr':                     true
 	'SymGetLineFromAddr64':            true
@@ -19496,15 +20162,67 @@ const c_winapi_extern_symbols = {
 	'TlsSetValue':                     true
 	'TryAcquireSRWLockExclusive':      true
 	'TryAcquireSRWLockShared':         true
+	'UnmapViewOfFile':                 true
 	'VirtualAlloc':                    true
 	'VirtualFree':                     true
 	'VirtualProtect':                  true
-	'WSAAddressToStringA':             true
+	'WideCharToMultiByte':             true
 	'WaitForSingleObject':             true
+	'WaitNamedPipeW':                  true
 	'WakeConditionVariable':           true
 	'WriteConsole':                    true
 	'WriteConsoleW':                   true
 	'WriteFile':                       true
+}
+
+// c_winsock2_extern_symbols are the WSAAPI (WINAPI) exports of ws2_32 that vlib
+// declares. Unlike windows.h, winsock2.h is not part of every Windows unit, so V
+// leaves them to it only when the unit includes it (see c_unit_includes_winsock2).
+const c_winsock2_extern_symbols = {
+	'WSAAddressToStringA': true
+	'WSAGetLastError':     true
+	'WSAIoctl':            true
+	'WSARecv':             true
+	'WSASend':             true
+	'WSASocketW':          true
+	'WSAStartup':          true
+}
+
+// c_winapi_unlisted_symbols are WINAPI exports that keep V's prototype even under
+// windows.h, because a supported SDK header can omit them (see GetTickCount64 above).
+// Their prototype still needs the WINAPI calling convention.
+const c_winapi_unlisted_symbols = {
+	'GetTickCount64': true
+}
+
+// c_is_winapi_calling_convention_symbol reports whether V's prototype of `cfn`
+// uses WINAPI on a Windows target.
+fn c_is_winapi_calling_convention_symbol(cfn string) bool {
+	return cfn in c_winapi_extern_symbols || cfn in c_winsock2_extern_symbols
+		|| cfn in c_winapi_unlisted_symbols
+}
+
+// c_unit_includes_winsock2 reports whether the unit includes winsock2.h without a
+// condition, so that it declares the c_winsock2_extern_symbols.
+fn (g &FlatGen) c_unit_includes_winsock2() bool {
+	directives := g.ordered_c_directives(false)
+	for i, directive in directives {
+		if c_preserved_directive_includes(directive, c_winsock2_headers)
+			&& c_lifted_include_is_unconditional(directives, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// c_windows_h_inline_symbols are functions that <windows.h> supplies as macros,
+// intrinsics or inline bodies rather than WINAPI exports. A V prototype conflicts
+// with them under the header, and without it no WINAPI calling convention applies.
+const c_windows_h_inline_symbols = {
+	'GetCurrentFiber':     true
+	'InterlockedExchange': true
+	'MAKELANGID':          true
+	'YieldProcessor':      true
 }
 
 fn (mut g FlatGen) c_extern_decl_params(node flat.Node) string {
@@ -19595,7 +20313,7 @@ fn (mut g FlatGen) insert_cur_implicit_veb_ctx_param(node flat.Node) {
 	g.cur_param_type_values = type_values
 	g.cur_param_types['ctx'] = ctx_type
 	g.cur_param_name_bits |= current_param_name_bit('ctx')
-	g.tc.cur_scope.insert('ctx', ctx_type)
+	g.tc.cur_scope.insert_id(flat.source_type_id('ctx'), 'ctx', ctx_type)
 }
 
 fn (mut g FlatGen) fn_param_types_with_implicit_veb_ctx(node flat.Node, params []types.Type) []types.Type {
@@ -20440,7 +21158,9 @@ fn (mut g FlatGen) emit_fn_ptr_typedef(encoded string, name string, mut emitted 
 	}
 	ret_ct := g.fn_ptr_return_ct(g.fn_ptr_typedef_type(ret, mut emitted))
 	params_ct := g.fn_ptr_typedef_params(params, mut emitted)
-	g.writeln('typedef ${ret_ct} (*${name})(${params_ct});')
+	callconv := naming.fn_ptr_callconv(encoded)
+	prefix := if callconv.len > 0 { 'VCALLCONV(${callconv}) ' } else { '' }
+	g.writeln('typedef ${ret_ct} (${prefix}*${name})(${params_ct});')
 }
 
 fn fn_ptr_typedef_parts(encoded string) (string, string) {
@@ -20515,7 +21235,16 @@ fn (mut g FlatGen) fn_ptr_field_typedef_ready(typ types.Type) bool {
 		return g.fn_ptr_nested_typedef_ready(slot_type)
 	}
 	match typ {
-		types.Alias { return g.fn_ptr_field_typedef_ready(typ.base_type) }
+		types.Alias {
+			if unalias_type(typ) is types.FnType {
+				encoded := g.fn_ptr_signature_type(typ) or { return false }
+				if !g.fn_ptr_typedef_ready(encoded) { return false }
+				name := g.resolve_fn_ptr_type(encoded)
+				g.emit_fn_ptr_typedef(encoded, name, mut g.emitted_fn_ptr_typedefs)
+				return true
+			}
+			return g.fn_ptr_field_typedef_ready(typ.base_type)
+		}
 		types.Pointer { return g.fn_ptr_field_typedef_ready(typ.base_type) }
 		types.ArrayFixed { return g.fn_ptr_field_typedef_ready(typ.elem_type) }
 		types.FnType {
@@ -20800,6 +21529,9 @@ fn (mut g FlatGen) fn_ptr_type_key(typ types.FnType) string {
 // fn_ptr_signature_type normalizes fixed arrays and nested callbacks while preserving pointer depth.
 fn (mut g FlatGen) fn_ptr_signature_type(typ types.Type) ?string {
 	if slot_type := g.sum_pointer_slot_c_type(typ) { return slot_type }
+	// Function definitions already use this for backed enums; fn-pointer typedefs must
+	// use it too, or a u64 enum is spelled `int` and loses every bit above 32.
+	if wide_ct := g.wide_enum_signature_c_type(typ) { return wide_ct }
 	if typ is types.OptionType || typ is types.ResultType {
 		return g.optional_type_name(typ)
 	}
@@ -20810,10 +21542,15 @@ fn (mut g FlatGen) fn_ptr_signature_type(typ types.Type) ?string {
 		return g.fixed_array_c_type(typ)
 	}
 	if typ is types.Pointer {
-		return g.fn_ptr_signature_type(typ.base_type)? + '*'
+		inner := g.fn_ptr_signature_type(typ.base_type)?
+		// Resolve the callable before adding pointer indirection. Appending `*` to
+		// its encoded signature instead changes the final parameter type.
+		return (if inner.starts_with('fn_ptr:') { g.resolve_fn_ptr_type(inner) } else { inner }) + '*'
 	}
 	if typ is types.Alias {
-		return g.fn_ptr_signature_type(typ.base_type)
+		encoded := g.fn_ptr_signature_type(typ.base_type)?
+		callconv := g.tc.type_alias_attribute_value(typ.source_type_id(), 'callconv') or { '' }
+		return naming.fn_ptr_with_callconv(encoded, callconv)
 	}
 	return none
 }

@@ -11,17 +11,34 @@ fn run_headerless_v(args []string) os.Result {
 	})
 }
 
+fn run_headerless_target_v(args []string) os.Result {
+	// Some targets in this file need C from a compiler other than MSVC.
+	environment := if os.getenv('VFLAGS').contains('msvc') {
+		{
+			'VFLAGS': ''
+		}
+	} else {
+		map[string]string{}
+	}
+	return cmdexec.run_in_merged_with_env(@VEXE, args, '', environment)
+}
+
+fn run_headerless_host_v(args []string) os.Result {
+	$if linux && glibc ? {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			// Keep the inferred define order to share the module cache.
+			return run_headerless_target_v(['-glibc', ...args])
+		}
+	}
+	return run_headerless_target_v(args)
+}
+
 fn headerless_linux_bootstrap_path() string {
 	return os.join_path(os.vtmp_dir(), 'headerless_linux_bootstrap_${os.getpid()}.c')
 }
 
 fn testsuite_begin() {
 	os.rm(headerless_linux_bootstrap_path()) or {}
-	// The MSVC that a Windows job selects through VFLAGS cannot target Linux or
-	// FreeBSD, which some of these builds do; let them use the default compiler.
-	if os.getenv('VFLAGS').contains('msvc') {
-		os.unsetenv('VFLAGS')
-	}
 }
 
 fn testsuite_end() {
@@ -32,7 +49,7 @@ fn generate_headerless_self_c(c_file string, flags []string) ! {
 	mut args := ['-nocache']
 	args << flags
 	args << ['-o', c_file, os.join_path(@VEXEROOT, 'cmd', 'v')]
-	generated := cmdexec.run(@VEXE, args)
+	generated := run_headerless_target_v(args)
 	if generated.exit_code != 0 {
 		os.rm(c_file) or {}
 		return error('${flags.join(' ')}: ${generated.output}')
@@ -63,7 +80,7 @@ fn main() {
 	assert decoded.bytestr() == "hello"
 }
 ')!
-	generated := cmdexec.run(@VEXE, ['-nocache', '-o', c_file, source])
+	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
 	assert generated.exit_code == 0, generated.output
 	code := os.read_file(c_file)!
 	assert code.contains('#include <dlfcn.h>'), 'Brotli must retain its native loader header'
@@ -80,7 +97,7 @@ fn test_headerless_test_statistics_without_importing_time() {
 	}
 	source := os.join_path(root, 'statistics_test.v')
 	os.write_file(source, 'fn test_statistics() { assert 6 * 7 == 42 }\n')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-cc', 'clang', '-stats', source])
+	run := run_headerless_target_v(['-nocache', '-cc', 'clang', '-stats', source])
 	assert run.exit_code == 0, run.output
 	assert run.output.contains('1 passed'), run.output
 }
@@ -110,8 +127,9 @@ fn test_posix_hello_world_c_has_no_includes() {
 		assert code.contains('int puts(const char*'), gc
 		assert !code.contains('malloc') && !code.contains('GC_') && !code.contains('gc_'), gc
 	}
-	for target in ['linux', 'macos', 'freebsd', 'openbsd', 'netbsd', 'dragonfly', 'solaris', 'haiku',
-		'qnx', 'serenity', 'termux', 'wasm32_emscripten', 'windows'] {
+	// These exercise the driver with a host, WebAssembly, and Windows target.
+	// The ordinary POSIX target matrix is checked by the literal-output generator tests.
+	for target in ['linux', 'wasm32_emscripten', 'windows'] {
 		generated := run_headerless_v(['-nocache', '-os', target, '-o', c_file, source])
 		assert generated.exit_code == 0, generated.output
 		assert !os.read_file(c_file)!.contains('#include'), target
@@ -139,7 +157,7 @@ fn main() {
 	C.puts(c"OK")
 }
 ')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', 'run', source])
+	run := run_headerless_target_v(['-nocache', '-gc', 'none', 'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
 }
@@ -161,8 +179,8 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 			program
 		})!
 		for target in ['freebsd', 'openbsd'] {
-			generated := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-os', target, '-o', c_file,
-				source])
+			generated := run_headerless_target_v(['-nocache', '-gc', 'none', '-os', target, '-o',
+				c_file, source])
 			assert generated.exit_code == 0, generated.output
 			code := os.read_file(c_file)!
 			assert code.contains('sysctl('), target
@@ -182,8 +200,8 @@ fn test_bsd_executable_uses_native_sysctl_ownership() {
 				compilers << 'tcc'
 			}
 			for cc in compilers {
-				run := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', cc, '-no-retry-compilation',
-					'run', source])
+				run := run_headerless_target_v(['-nocache', '-gc', 'none', '-cc', cc,
+					'-no-retry-compilation', 'run', source])
 				assert run.exit_code == 0, run.output
 			}
 		}
@@ -217,7 +235,7 @@ fn main() {
 	println("OK")
 }
 ')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-gc', 'boehm', 'run', source])
+	run := run_headerless_host_v(['-nocache', '-gc', 'boehm', 'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
 }
@@ -233,7 +251,7 @@ fn test_headerless_runtime_prototypes_survive_warm_module_cache() {
 	// Different bodies reuse builtin interfaces while rebuilding the program prefix.
 	for message in ['first', 'second'] {
 		os.write_file(source, 'fn main() { println("${message}") }\nfn cleanup() { println("cleanup") }\n')!
-		run := cmdexec.run(@VEXE, ['-cc', 'clang', '-gc', 'none', '-no-retry-compilation', 'run',
+		run := run_headerless_host_v(['-cc', 'clang', '-gc', 'none', '-no-retry-compilation', 'run',
 			source])
 		assert run.exit_code == 0, run.output
 		assert run.output == '${message}\ncleanup\n', run.output
@@ -260,16 +278,14 @@ fn main() {
  println("OK")
 }
 ')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run', source])
+	run := run_headerless_host_v(['-nocache', '-gc', 'boehm', '-no-retry-compilation', 'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
 }
 
 fn assert_self_c_directory_bindings(code string) {
-	$if !windows {
-		assert code.starts_with('DIR* fdopendir(') || code.contains('\nDIR* fdopendir('), 'the CLI needs the pointer-returning POSIX fdopendir binding'
-		assert code.starts_with('DIR* opendir(') || code.contains('\nDIR* opendir('), 'the CLI needs the pointer-returning POSIX opendir binding'
-	}
+	assert code.starts_with('DIR* fdopendir(') || code.contains('\nDIR* fdopendir('), 'the CLI needs the pointer-returning POSIX fdopendir binding'
+	assert code.starts_with('DIR* opendir(') || code.contains('\nDIR* opendir('), 'the CLI needs the pointer-returning POSIX opendir binding'
 }
 
 fn assert_self_c_compiler_owned_includes(code string) {
@@ -306,17 +322,19 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	c_file := os.join_path(root, 'v.c')
 	generate_headerless_self_c(c_file, ['-gc', 'none', '-prealloc', '-compile-backend', 'fastc'])!
 	native := os.read_file(c_file)!
-	assert_self_c_directory_bindings(native)
+	assert native.len > 0
 	// Windows host C is not headerless: builtin_windows.c.v and other Windows modules
 	// include CRT and SDK headers (io.h, fcntl.h, windows.h, ...), even with
 	// `-d no_segfault_handler`.
 	$if !windows {
+		assert_self_c_directory_bindings(native)
 		assert_self_c_compiler_owned_includes(native)
 	}
 
-	// The literal-output suite already exercises both spellings of portable C.
+	// On Windows explicitly target Linux so the strict portable-header contract
+	// is tested too, rather than applying it to the SDK-backed Windows snapshot.
 	// On Linux the compiler snapshot is also used by the target syntax checks.
-	portable_file := $if linux {
+	portable_file := $if linux || windows {
 		headerless_linux_bootstrap_c()!
 	} $else {
 		generate_headerless_self_c(c_file, ['-cross'])!
@@ -330,12 +348,38 @@ fn test_self_c_keeps_only_the_compiler_owned_guard_include() {
 	assert headerless.contains('#define CUSTOM_DEFINE_v3_headerless_bootstrap')
 	assert !headers.contains('#define CUSTOM_DEFINE_v3_headerless_bootstrap')
 	assert headers.contains('\n#include <stdint.h>\n')
-	// On a Windows host the portable snapshot targets Windows. Windows snapshots embed
-	// SDK-backed helpers (see `headerless_snapshot` in the driver), so they keep system
-	// `#include`s, each preceded by the TinyCC glibc feature probe.
-	$if !windows {
-		assert_self_c_compiler_owned_includes(headerless)
+	assert_self_c_compiler_owned_includes(headerless)
+}
+
+fn test_windows_self_c_compiles_to_object_with_native_headers() {
+	$if !windows || freestanding {
+		return
 	}
+	root := os.join_path(os.vtmp_dir(), 'windows_native_self_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	object_file := os.join_path(root, 'v.o')
+	// Keep the host compiler selection (including MSVC) from VFLAGS. The native
+	// CRT/SDK headers must compile; object output avoids unrelated link failures.
+	compiled := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'c', '-nocache', '-gc', 'none', '-prealloc',
+		'-compile-backend', 'fastc', '-no-retry-compilation', '-o', object_file,
+		os.join_path(@VEXEROOT, 'cmd', 'v')], '', map[string]string{})
+	assert compiled.exit_code == 0, compiled.output
+	assert os.is_file(object_file), compiled.output
+}
+
+struct HeaderlessSyntaxCheck {
+	args   []string
+	result os.Result
+}
+
+fn run_headerless_syntax_checks(queue chan []string) []HeaderlessSyntaxCheck {
+	mut checks := []HeaderlessSyntaxCheck{}
+	for {
+		args := <-queue or { break }
+		checks << HeaderlessSyntaxCheck{args, os.exec(args)}
+	}
+	return checks
 }
 
 // vc/v.c is generated on Linux (gen_vc_ci.yml), and every non-Windows `make` compiles
@@ -349,6 +393,35 @@ fn test_linux_generated_self_c_compiles_for_bootstrap_targets() {
 	}
 	clang := os.find_abs_path_of_executable('clang') or { return }
 	c_file := headerless_linux_bootstrap_c()!
+	probe := os.join_path(os.vtmp_dir(), 'macos_min_version_probe_${os.getpid()}.c')
+	os.write_file(probe, '_Thread_local int v_probe;\n')!
+	defer { os.rm(probe) or {} }
+
+	common_flags := ['-std=c99', '-fsyntax-only', '-Wno-everything',
+		'-Werror=implicit-function-declaration']
+	bootstrap_flags := ['-DCUSTOM_DEFINE_v1_fallback', c_file]
+	mut checks := [][]string{}
+	for target in ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', 'aarch64-linux-android24',
+		'x86_64-unknown-freebsd14', 'x86_64-unknown-openbsd7', 'x86_64-unknown-netbsd10',
+		'x86_64-unknown-dragonfly6'] {
+		checks << [clang, '-target', target, ...common_flags, ...bootstrap_flags]
+	}
+	for target in ['armv7-unknown-linux-gnueabihf', 'i686-unknown-linux-gnu', 'x86_64-unknown-linux-gnu'] {
+		checks << [clang, '-target', target, ...common_flags, '-Werror=incompatible-pointer-types',
+			'-Wno-error=incompatible-pointer-types-discards-qualifiers', '-Werror=int-conversion',
+			'-D${headerless_libc_macro}=1', ...bootstrap_flags]
+	}
+	// Each full check parses the compiler (~300 MB). Keep four workers busy while
+	// the small Darwin probe determines whether its two checks can also run.
+	queue := chan []string{cap: checks.len + 2}
+	mut workers := []thread []HeaderlessSyntaxCheck{cap: 4}
+	for _ in 0 .. 4 {
+		workers << spawn run_headerless_syntax_checks(queue)
+	}
+	for args in checks {
+		queue <- args
+	}
+
 	// The macOS targets are spelled as Darwin versions with a minimum macOS version, which
 	// gives the same predefined macros: older clangs (the musl image's) reject `macos13`
 	// in a target triple.
@@ -356,55 +429,21 @@ fn test_linux_generated_self_c_compiles_for_bootstrap_targets() {
 	// number in '-mmacosx-version-min=13.0'"), and without one they assume a macOS
 	// too old for thread-local storage. Use the newest minimum this clang accepts with
 	// _Thread_local, and leave the Darwin targets out if it accepts none.
-	probe := os.join_path(os.vtmp_dir(), 'macos_min_version_probe_${os.getpid()}.c')
-	os.write_file(probe, '_Thread_local int v_probe;\n')!
-	mut macos_min := ''
 	for version in ['13.0', '10.15'] {
 		if os.exec([clang, '-target', 'arm64-apple-darwin22', '-mmacosx-version-min=${version}',
 			'-std=c99', '-Wno-everything', '-fsyntax-only', probe]).exit_code == 0 {
-			macos_min = version
+			intel_min := if version == '13.0' { '12.0' } else { version }
+			queue <- [clang, '-target', 'arm64-apple-darwin22', '-mmacosx-version-min=${version}',
+				...common_flags, ...bootstrap_flags]
+			queue <- [clang, '-target', 'x86_64-apple-darwin21', '-mmacosx-version-min=${intel_min}',
+				...common_flags, ...bootstrap_flags]
 			break
 		}
 	}
-	os.rm(probe) or {}
-	mut checks := [][]string{}
-	for target in ['x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu', 'aarch64-linux-android24',
-		'arm64-apple-darwin22 -mmacosx-version-min=13.0',
-		'x86_64-apple-darwin21 -mmacosx-version-min=12.0', 'x86_64-unknown-freebsd14',
-		'x86_64-unknown-openbsd7', 'x86_64-unknown-netbsd10', 'x86_64-unknown-dragonfly6'] {
-		mut args := [clang, '-target']
-		if target.contains('-apple-') {
-			if macos_min == '' {
-				continue
-			}
-			args << if macos_min == '13.0' {
-				target.split(' ')
-			} else {
-				[target.all_before(' '), '-mmacosx-version-min=${macos_min}']
-			}
-		} else {
-			args << target.split(' ')
-		}
-		args << ['-std=c99', '-fsyntax-only', '-Wno-everything', '-Werror=implicit-function-declaration',
-			'-DCUSTOM_DEFINE_v1_fallback', c_file]
-		checks << args
-	}
-	for target in ['armv7-unknown-linux-gnueabihf', 'i686-unknown-linux-gnu', 'x86_64-unknown-linux-gnu'] {
-		checks << [clang, '-target', target, '-std=c99', '-fsyntax-only', '-Wno-everything',
-			'-Werror=implicit-function-declaration', '-Werror=incompatible-pointer-types',
-			'-Wno-error=incompatible-pointer-types-discards-qualifiers', '-Werror=int-conversion',
-			'-D${headerless_libc_macro}=1', '-DCUSTOM_DEFINE_v1_fallback', c_file]
-	}
-	// The checks are independent, and each parses the whole compiler (~2 s, ~300 MB):
-	// run a few at a time.
-	for start := 0; start < checks.len; start += 4 {
-		wave := checks[start..if start + 4 < checks.len { start + 4 } else { checks.len }]
-		mut running := []thread os.Result{}
-		for args in wave {
-			running << spawn os.exec(args)
-		}
-		for i, checked in running.wait() {
-			assert checked.exit_code == 0, '${wave[i][2..wave[i].len - 1].join(' ')}: ${checked.output}'
+	queue.close()
+	for completed in workers.wait() {
+		for check in completed {
+			assert check.result.exit_code == 0, '${check.args[2..check.args.len - 1].join(' ')}: ${check.result.output}'
 		}
 	}
 }
@@ -416,7 +455,7 @@ fn test_compiler_source_checks_for_32_bit_hosts() {
 		'linux':   'arm32'
 		'freebsd': 'x86'
 	} {
-		checked := cmdexec.run(@VEXE, ['-nocache', '-os', os_name, '-arch', arch, '-check',
+		checked := run_headerless_target_v(['-nocache', '-os', os_name, '-arch', arch, '-check',
 			os.join_path(@VEXEROOT, 'cmd', 'v')])
 		assert checked.exit_code == 0, '${os_name}/${arch}: ${checked.output}'
 	}
@@ -432,11 +471,11 @@ fn test_headerless_standard_modules_and_native_helpers() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import os\nimport time\nimport math\nimport runtime\nimport sync\nfn main() {\n assert os.exec(["printf", "OK"]).output == "OK"\n assert time.now().year > 1970\n assert math.sqrt(9) == 3\n assert runtime.free_memory()! > 0\n assert runtime.used_memory()! > 0\n mut wg := sync.new_waitgroup()\n wg.go(fn () {})\n wg.wait()\n println("OK")\n}\n')!
 	c_file := os.join_path(root, 'main.c')
-	generated := cmdexec.run(@VEXE, ['-nocache', '-o', c_file, source])
+	generated := run_headerless_target_v(['-nocache', '-o', c_file, source])
 	assert generated.exit_code == 0, generated.output
 	assert os.read_file(c_file)!.split_into_lines().all(!it.starts_with('#include') || it == '#include "${os.join_path(@VEXEROOT, 'vlib', 'builtin', 'track_heap_checks.h').replace('\\', '/')}"')
 	for cc in ['tcc', 'clang'] {
-		run := cmdexec.run(@VEXE, ['-nocache', '-cc', cc, '-thread-stack-size', '65536',
+		run := run_headerless_target_v(['-nocache', '-cc', cc, '-thread-stack-size', '65536',
 			'-no-retry-compilation', 'run', source])
 		assert run.exit_code == 0, run.output
 		assert run.output == 'OK\n', run.output
@@ -453,8 +492,8 @@ fn test_headerless_cached_os_objects_link_closure_cleanup() {
 	source := os.join_path(root, 'main.v')
 	for message in ['first', 'second'] {
 		os.write_file(source, 'import os\nfn main() { assert os.getpid() > 0; println("${message}") }\n')!
-		run := cmdexec.run(@VEXE, ['-cc', 'clang', '-gc', 'boehm', '-no-retry-compilation', 'run',
-			source])
+		run := run_headerless_target_v(['-cc', 'clang', '-gc', 'boehm', '-no-retry-compilation',
+			'run', source])
 		assert run.exit_code == 0, run.output
 		assert run.output == '${message}\n', run.output
 	}
@@ -469,7 +508,7 @@ fn test_runtime_bindings_survive_unrelated_system_headers() {
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
 	os.write_file(source, '#include <time.h>\nimport os\nimport os.filelock\nimport v.bench\nimport v.gen.fastc\nfn main() {\n _ = fastc.fastc_compile_c_units\n mut b := bench.new()\n b.disable_memory_limit()\n b.start_memory_monitor()\n b.stop_memory_monitor()\n mut file_lock := filelock.new(os.join_path(os.temp_dir(), "runtime_headers_${os.getpid()}"))\n assert file_lock.try_acquire()\n assert file_lock.release()\n println("OK")\n}\n')!
-	run := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', 'clang', '-no-retry-compilation',
+	run := run_headerless_target_v(['-nocache', '-gc', 'none', '-cc', 'clang', '-no-retry-compilation',
 		'run', source])
 	assert run.exit_code == 0, run.output
 	assert run.output == 'OK\n', run.output
@@ -486,7 +525,7 @@ fn test_cached_member_name_does_not_register_a_program_cleanup_hook() {
 	for gc in ['none', 'boehm'] {
 		for message in ['first', 'second', 'second'] {
 			os.write_file(source, '@[translated]\nmodule main\nstruct Holder { _vcleanup int }\nfn main() { value := Holder{_vcleanup: 42}; println(value._vcleanup); println("${message}") }\n')!
-			run := cmdexec.run(@VEXE, ['-cc', 'clang', '-gc', gc, '-no-retry-compilation', 'run',
+			run := run_headerless_host_v(['-cc', 'clang', '-gc', gc, '-no-retry-compilation', 'run',
 				source])
 			assert run.exit_code == 0, run.output
 			assert run.output == '42\n${message}\n', run.output

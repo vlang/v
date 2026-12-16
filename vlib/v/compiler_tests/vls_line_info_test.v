@@ -1219,11 +1219,12 @@ fn test_a_server_child_answers_no_more_once_a_file_changes() {
 	p.wait()
 	assert p.code == 0
 	// No child outlives the server.
-	for _ in 0 .. 200 {
+	kept_gone_wait := time.new_stopwatch()
+	for kept_gone_wait.elapsed() < 2 * time.second {
 		if !os.exists('/proc/${kept}') {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert !os.exists('/proc/${kept}')
 }
@@ -1298,14 +1299,15 @@ fn test_a_server_child_answers_no_more_once_a_module_appears_at_the_project_root
 // after it, which is why the unguarded version failed to build off Linux.
 fn release_child(fifo string) {
 	$if linux {
-		for _ in 0 .. 500 {
+		fifo_wait := time.new_stopwatch()
+		for fifo_wait.elapsed() < 5 * time.second {
 			fd := C.open(&char(fifo.str), C.O_WRONLY | C.O_NONBLOCK)
 			if fd >= 0 {
 				C.write(fd, c'go', 2)
 				C.close(fd)
 				return
 			}
-			time.sleep(10 * time.millisecond)
+			time.sleep(time.millisecond)
 		}
 	}
 }
@@ -1336,11 +1338,12 @@ fn test_a_child_whose_server_ended_before_the_child_followed_it_ends() {
 	p.wait()
 	// Writing to the FIFO lets the child go on.
 	release_child(fifo)
-	for _ in 0 .. 1000 {
+	child_gone_wait := time.new_stopwatch()
+	for child_gone_wait.elapsed() < 10 * time.second {
 		if !os.exists('/proc/${child}') {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert !os.exists('/proc/${child}'), 'the child ${child} is still running'
 	mut printed := ''
@@ -2051,7 +2054,7 @@ fn test_a_prepared_server_collects_anew_a_program_that_declares_a_name_of_a_prep
 	assert trace.contains('collecting every declaration anew: the name `f64_from_bits`'), trace
 }
 
-fn test_a_prepared_server_checks_as_a_one_shot_check_does_once_a_module_shadows_a_prepared_one() {
+fn test_a_prepared_server_keeps_its_preparation_once_a_project_module_is_named_like_a_prepared_one() {
 	$if !linux {
 		return
 	}
@@ -2059,7 +2062,8 @@ fn test_a_prepared_server_checks_as_a_one_shot_check_does_once_a_module_shadows_
 	os.mkdir_all(dir)!
 	os.write_file(os.join_path(dir, 'main.v'), prepared_program)!
 	// A module of the project named like one builtin imports, after the server
-	// prepared the one of vlib: an import of it from builtin resolves to it now.
+	// prepared the one of vlib: imports inside vlib skip the modules of the
+	// project root, so the prepared module still resolves to the same directory.
 	checked, trace := check_as_prepared_server(dir, fn (dir string) {
 		os.mkdir_all(os.join_path(dir, 'strings')) or { panic(err) }
 		os.write_file(os.join_path(dir, 'strings', 'strings.v'), 'module strings\n\npub fn shadow() {}\n') or {
@@ -2067,7 +2071,10 @@ fn test_a_prepared_server_checks_as_a_one_shot_check_does_once_a_module_shadows_
 		}
 	})
 	assert checked == one_shot_check(dir)
-	assert trace.contains('one-shot check: the prepared module strings resolves to another directory'), trace
+	assert trace.contains('v-diagnostics-server: prepared '), trace
+	assert trace.contains(' strings'), trace
+	assert trace.contains(', collected'), trace
+	assert !trace.contains('one-shot check'), trace
 }
 
 const shadowed_program = 'module main
@@ -2082,7 +2089,7 @@ fn main() {
 }
 '
 
-fn test_a_prepared_server_answers_a_question_once_a_module_shadows_a_prepared_one() {
+fn test_a_prepared_server_answers_a_question_once_a_project_module_is_named_like_a_prepared_one() {
 	$if !linux {
 		return
 	}
@@ -2098,8 +2105,9 @@ fn test_a_prepared_server_answers_a_question_once_a_module_shadows_a_prepared_on
 		p.close()
 	}
 	// A module of the project named like one builtin imports, after the server
-	// prepared the one of vlib: the child checks as a one-shot run does, and
-	// still answers the questions, not with the diagnostics of a check.
+	// prepared the one of vlib: imports inside vlib skip the modules of the
+	// project root, so the child keeps the preparation and answers as a one-shot
+	// run does, not with the diagnostics of a check.
 	os.mkdir_all(os.join_path(dir, 'strings'))!
 	os.write_file(os.join_path(dir, 'strings', 'strings.v'), 'module strings\n\npub fn shadow() {}\n')!
 	questions := ['9:hv^10', '8:gd^7']
@@ -2107,7 +2115,9 @@ fn test_a_prepared_server_answers_a_question_once_a_module_shadows_a_prepared_on
 	assert expected.all(it != ''), expected.str()
 	_, answer := query(mut p, 'a', questions.map('main.v:${it}').join('\t'))
 	assert answer.split('\n').map(it.all_after('\t')) == expected
-	assert (os.read_file(trace) or { '' }).contains('one-shot check: the prepared module strings resolves to another directory')
+	traced := os.read_file(trace) or { '' }
+	assert traced.contains('v-diagnostics-server: prepared '), traced
+	assert !traced.contains('one-shot check'), traced
 	p.stdin_write('quit\n')
 	p.wait()
 	assert p.code == 0
@@ -2317,11 +2327,12 @@ fn test_a_server_keeps_the_children_of_the_last_versions_of_a_program() {
 	third, checked_third := server_check(mut p, 'v2')
 	assert third !in children
 	assert checked_third == expected[2]
-	for _ in 0 .. 200 {
+	gone_wait := time.new_stopwatch()
+	for gone_wait.elapsed() < 2 * time.second {
 		if !os.exists('/proc/${children[1]}') {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert !os.exists('/proc/${children[1]}')
 	os.write_file(path, versions[1])!

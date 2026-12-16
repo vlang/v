@@ -76,8 +76,8 @@ fn main() {
 		println(*p)
 	}
 	println(*q + *h.p + *h2.p + u64(ptrs.len))
-	// Accepted: C calls, `unsafe` blocks, explicit casts, `voidptr` and numbers of the
-	// same size.
+	// C calls also reject incompatible explicitly sized numeric pointees. Unsafe
+	// blocks, explicit casts, `voidptr` and numbers of the same size stay accepted.
 	println(C.v_fixture_read_u64(&small))
 	unsafe {
 		println(take_u64(&small))

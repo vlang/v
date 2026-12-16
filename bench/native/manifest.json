@@ -1,0 +1,13 @@
+{
+  "workloads": [
+    { "name": "autovec", "file": "workloads/autovec.v", "small": "1", "large": "8" },
+    { "name": "raytracer", "file": "workloads/raytracer.v", "small": "1", "large": "4" },
+    { "name": "fib", "file": "workloads/fib.v", "small": "1", "large": "10" },
+    { "name": "bf", "file": "workloads/bf.v", "small": "1", "large": "8" },
+    { "name": "whetstone", "file": "workloads/whetstone.v", "small": "1", "large": "8" },
+    { "name": "mnist_nn", "file": "workloads/mnist_nn.v", "small": "1", "large": "8" },
+    { "name": "pi", "file": "workloads/pi.v", "small": "1", "large": "8" },
+    { "name": "nbody", "file": "workloads/nbody.v", "small": "1", "large": "8" },
+    { "name": "gemm", "file": "workloads/gemm.v", "small": "1", "large": "4" }
+  ]
+}

@@ -1,5 +1,3 @@
-module main
-
 struct IntList {
 mut:
 	values []int
