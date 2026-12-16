@@ -932,11 +932,11 @@ fn gzip_all_fields(body []u8) !GzipAllFields {
 	hdr << `C`
 	hdr << `D`
 	hdr << `E`
-	for c in 'hi.txt'.bytes() {
+	for c in 'hi.txt' {
 		hdr << c
 	}
 	hdr << u8(0) // FNAME terminator
-	for c in 'note'.bytes() {
+	for c in 'note' {
 		hdr << c
 	}
 	hdr << u8(0) // FCOMMENT terminator

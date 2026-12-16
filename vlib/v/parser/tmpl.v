@@ -136,35 +136,22 @@ fn find_tmpl_balanced_end(line string, start int, open u8, close u8) int {
 	}
 	mut depth := 0
 	mut i := start
-	mut in_single_quote := false
-	mut in_double_quote := false
+	mut quote := u8(0)
 	for i < line.len {
 		ch := line[i]
 		if ch == `\\` {
 			i += 2
 			continue
 		}
-		if in_single_quote {
-			if ch == `'` {
-				in_single_quote = false
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
 			}
 			i++
 			continue
 		}
-		if in_double_quote {
-			if ch == `"` {
-				in_double_quote = false
-			}
-			i++
-			continue
-		}
-		if ch == `'` {
-			in_single_quote = true
-			i++
-			continue
-		}
-		if ch == `"` {
-			in_double_quote = true
+		if ch in [`'`, `"`, `\``] {
+			quote = ch
 			i++
 			continue
 		}

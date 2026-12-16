@@ -90,7 +90,7 @@ fn test_cas_failure_all_types() {
 
 fn test_concurrent_add_u8() {
 	mut x := u8(0)
-	mut threads := []thread{}
+	mut threads := []thread{cap: 4}
 	for _ in 0 .. 4 {
 		threads << spawn fn (p &u8) {
 			for _ in 0 .. 10_000 {
@@ -106,7 +106,7 @@ fn test_concurrent_add_u8() {
 
 fn test_concurrent_add_u64() {
 	mut x := u64(0)
-	mut threads := []thread{}
+	mut threads := []thread{cap: 4}
 	for _ in 0 .. 4 {
 		threads << spawn fn (p &u64) {
 			for _ in 0 .. 10_000 {
@@ -122,7 +122,7 @@ fn test_concurrent_add_u64() {
 
 fn test_concurrent_cas_u32() {
 	mut x := u32(0)
-	mut threads := []thread{}
+	mut threads := []thread{cap: 4}
 	for _ in 0 .. 4 {
 		threads << spawn fn (p &u32) {
 			for _ in 0 .. 10_000 {

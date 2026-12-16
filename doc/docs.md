@@ -615,6 +615,11 @@ a byte order mark outside a string or comment elsewhere in the file is rejected.
 Congratulations - you just wrote and executed your first V program!
 
 You can compile a program without execution with `v hello.v`.
+For a project directory, V normally names the executable after the directory.
+If the default executable path is a directory, V adds `.out` before any Windows `.exe`
+suffix until the path no longer names a directory. For example, on Linux, `v app/`
+writes `app/app.out` when `app/app/` exists.
+Use `-o` to choose a specific output path.
 See `v help` for all supported commands.
 
 From the example above, you can see that functions are declared with the `fn` keyword.
@@ -3802,7 +3807,10 @@ This only works for functions that take a struct for the last argument.
 > [!NOTE]
 > Note the `[params]` tag is used to tell V, that the trailing struct parameter
 > can be omitted *entirely*, so that you can write `button := new_button()`.
-> Without it, you have to specify *at least* one of the field names, even if it
+> A struct with `@[required]` fields still needs those fields. You can supply them
+> by name after skipping optional parameters, as in `configure(value: 1)` for
+> `fn configure(opt ?int, config Config)`.
+> Without the `[params]` tag, you have to specify *at least* one of the field names, even if it
 > has its default value, otherwise the compiler will produce this error message,
 > when you call the function with no parameters:
 > `error: expected 1 arguments, but got 0`.
@@ -4384,6 +4392,9 @@ fn main() {
 Lambda expressions in V are small anonymous functions, defined using
 the `|variables| expression` syntax. Note: this syntax is valid only inside calls to higher
 order functions.
+
+An array method's lambda parameter has its own scope. Reusing an enclosing local's name in
+`map`, `filter`, `any`, `all`, or `count` does not change that local's value or type.
 
 Here are some examples:
 ```v
@@ -6041,6 +6052,9 @@ fn main() {
 
 An Option stores either a value or `none`. It has no error field and cannot carry an error as
 its failure state. A Result stores either a value or an `IError`.
+Compare an Option with `none` before unwrapping it. For example, `value() == none` checks an
+optional return value. In `value()? == none`, the `?` has already unwrapped the value, so the
+comparison is invalid.
 An `IError` may still be an ordinary Option payload, for example `?IError`.
 A concrete value implementing `IError` is also a successful Result payload when it is assignable
 to the declared payload type, including `!IError` and compatible interfaces. Otherwise, returning
@@ -6191,6 +6205,8 @@ Above, `http.get` returns a `!http.Response`. `resp` is only in scope for the fi
 V gives you the ability to define custom error types through the `IError` interface.
 The interface requires two methods: `msg() string` and `code() int`. Every type that
 implements these methods can be used as an error.
+This includes type aliases and enums with these methods; conversion to `IError` preserves
+their method dispatch and concrete type.
 
 When defining a custom error type it is recommended to embed the builtin `Error` default
 implementation. This provides an empty default implementation for both required methods,
@@ -6228,6 +6244,10 @@ is inferred from the callback.
 Cross-module privacy violations that do not depend on type parameters are diagnosed even
 in the program's unused generic functions and methods. Accesses that depend on type parameters
 are checked in concrete instances.
+
+Before instantiation, generic declarations check the number of explicit return values and
+compare simple values of known type with the declared concrete return type. Checks that
+depend on a type argument or on selection by `$if` or `$for` are deferred to instantiation.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.
@@ -8181,6 +8201,9 @@ A vfmt run is usually pretty cheap (takes <30ms).
 
 Always run `v fmt -w file.v` before pushing your code.
 
+Formatting checks accept both LF and CRLF line endings. When rewriting a file with
+consistent CRLF line endings, `v fmt -w` preserves that style.
+
 The formatter checks syntax without requiring the code to pass semantic checks.
 For example, it preserves closure captures and loop binder mutability while you edit
 incomplete code.
@@ -8398,9 +8421,10 @@ v clean ./cmd/mytool    # one project folder
 v clean hello.v         # one source file
 ```
 
-For a directory the executable is named after the directory, and for a `.v`
-file after the file, which is exactly what the compiler does, so `v clean .`
-after a `v .` build removes the binary that build left:
+For a directory, `v clean` looks for the directory name. For a `.v` file, it uses the
+file name without the extension. It does not look for a fallback `.out` suffix when
+a child directory shares the project name. For a typical `v .` build, run `v clean .`
+to remove the binary:
 
 ```shell
 $ v clean .
@@ -9257,6 +9281,9 @@ pub struct C.Foo {}
 // Used to add a custom calling convention to a function, available calling convention: stdcall, fastcall and cdecl.
 // This list also applies for type aliases (see below).
 // For C interop only.
+// V callback functions can use the same attribute. The C backend preserves it on
+// function prototypes, definitions, and callback typedefs on 32-bit x86 targets.
+// Targets with a single calling convention keep their native ABI.
 @[callconv: 'stdcall']
 fn C.DefWindowProc(hwnd int, msg int, lparam int, wparam int)
 
@@ -10237,6 +10264,10 @@ numeric value to be known to V; they are omitted for enums containing C-derived 
 
 You can read [Struct](#structs) attributes.
 
+A nested `$for attr in field.attributes` iterates only the current field's attributes.
+Generic calls inside an attribute `$if` branch are instantiated only for matching attributes.
+Fields without attributes do not instantiate calls in that loop.
+
 ```v
 @[COLOR]
 struct Foo {
@@ -10532,6 +10563,9 @@ V has a simple template language for text and html templates, and they can easil
 be embedded via `$tmpl('path/to/template.txt')`:
 the path can also come from a compile-time string expression like concatenation,
 `os.path_separator`, or `os.join_path(...)`.
+
+Inside a template interpolation, braces in string and rune literals are part of the literal.
+For example, `` ${'abc'.contains_u8(`{`)} `` renders `false`.
 
 ```v ignore
 fn build() string {
@@ -11966,6 +12000,11 @@ Example:
 v -os linux -cc cosmocc .
 ```
 
+For Emscripten, use `v -os wasm32_emscripten -cc emcc -o app.js .`.
+The generated launcher keeps its requested basename. Deploy its companion `.wasm` file
+and any generated data or worker files alongside it. An `.html` output also keeps the
+generated JavaScript file beside the HTML launcher.
+
 You will need to install Clang, LLD linker, and download a zip file with
 libraries and include files for Windows and Linux. V will provide you with a link.
 
@@ -13238,6 +13277,11 @@ The C backend lowers `rv64` and `riscv64` blocks when building for `-arch riscv6
 Structured RISC-V assembly keeps destination-first operand order and lowers `[base]` and
 `[base + displacement]` to GNU memory operands. Floating-point registers such as `f1` retain
 their register names; quote a forward numeric label as `'1f'` to distinguish it from a register.
+
+The C backend also lowers structured assembly for `arm32`, `ppc64`, `ppc64le`, `s390x`,
+`loongarch64` and `sparc64`. Use the matching `-arch` target or guard the block with a
+compile-time condition such as `$if arm32 { ... }`. When the block targets another supported
+architecture, the diagnostic suggests the matching `-arch` option.
 
 The C backend also supports raw GNU assembly templates. In a `raw` block, V passes each
 double-quoted template string through unchanged and still checks the output, input, and clobber

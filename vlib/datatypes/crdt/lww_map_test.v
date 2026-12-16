@@ -252,7 +252,7 @@ fn test_lwwmap_all_merge_orders_converge() {
 	]
 	replicas := [a, b, c]
 	for order in orders {
-		mut ordered := []LWWMap[string, string]{}
+		mut ordered := []LWWMap[string, string]{cap: order.len}
 		for index in order {
 			ordered << replicas[index]
 		}
@@ -332,7 +332,7 @@ fn test_lwwmap_generic_int_keys() {
 fn test_lwwmap_randomized_convergence() {
 	mut seed := 54321
 	for round in 0 .. 20 {
-		mut replicas := []LWWMap[int, int]{}
+		mut replicas := []LWWMap[int, int]{cap: 4}
 		for i in 0 .. 4 {
 			replicas << new_lwwmap_with_id[int, int]('node_${i}')
 		}

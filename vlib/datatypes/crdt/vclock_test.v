@@ -125,7 +125,7 @@ fn test_vclock_merge_commutative_associative_and_order_independent() {
 		[2, 1, 0],
 	]
 	for order in orders {
-		mut ordered := []VClock{}
+		mut ordered := []VClock{cap: order.len}
 		for index in order {
 			ordered << clocks[index]
 		}

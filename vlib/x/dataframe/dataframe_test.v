@@ -15,6 +15,8 @@ import x.dataframe
 
 const table = 'name,score,team\nann,10,x\nbob,9,y\ncid,11,x\n'
 
+const parsed_table = load_table()!
+
 fn load_table() !dataframe.DataFrame {
 	return dataframe.from_csv(table, dataframe.CsvConfig{})!
 }
@@ -216,7 +218,7 @@ fn test_read_csv_names_the_file_in_a_read_error() {
 // ---------------------------------------------------------------------
 
 fn test_head_returns_the_first_n_rows() {
-	df := load_table()!
+	df := parsed_table
 	head := df.head(2)
 	assert head.height() == 2
 	assert head.width() == 3
@@ -230,7 +232,7 @@ fn test_head_returns_the_first_n_rows() {
 }
 
 fn test_tail_returns_the_last_n_rows() {
-	df := load_table()!
+	df := parsed_table
 	tail := df.tail(2)
 	assert tail.height() == 2
 	assert tail.cell(0, 'name')! == 'bob'
@@ -243,7 +245,7 @@ fn test_tail_returns_the_last_n_rows() {
 }
 
 fn test_head_and_tail_leave_the_source_untouched() {
-	df := load_table()!
+	df := parsed_table
 	_ := df.head(1)
 	_ := df.tail(1)
 	// Both build a new frame, so the original still has all three rows.
@@ -253,7 +255,7 @@ fn test_head_and_tail_leave_the_source_untouched() {
 }
 
 fn test_sort_by_orders_lexicographically_in_both_directions() {
-	df := load_table()!
+	df := parsed_table
 	asc := df.sort_by('name', .asc)!
 	assert asc.column('name')!.values == ['ann', 'bob', 'cid']
 	desc := df.sort_by('name', .desc)!
@@ -269,7 +271,7 @@ fn test_sort_by_orders_lexicographically_in_both_directions() {
 }
 
 fn test_sort_by_returns_a_new_frame_and_keeps_the_columns() {
-	df := load_table()!
+	df := parsed_table
 	sorted := df.sort_by('name', .desc)!
 	assert sorted.height() == 3
 	assert sorted.columns == df.columns
@@ -282,7 +284,7 @@ fn test_sort_by_returns_a_new_frame_and_keeps_the_columns() {
 // ---------------------------------------------------------------------
 
 fn test_row_get_reads_by_name_and_reports_an_unknown_column() {
-	row := load_table()!.row(1)!
+	row := parsed_table.row(1)!
 	assert row.get('name')! == 'bob'
 	assert row.get('team')! == 'y'
 	if _ := row.get('nope') {
@@ -295,13 +297,13 @@ fn test_row_get_reads_by_name_and_reports_an_unknown_column() {
 }
 
 fn test_row_reports_an_out_of_range_index() {
-	if _ := load_table()!.row(9) {
+	if _ := parsed_table.row(9) {
 		assert false, 'row 9 does not exist'
 	} else {
 		assert err.msg() == 'row index 9 is out of range'
 	}
 	// The negative form is refused by the same branch.
-	if _ := load_table()!.row(-1) {
+	if _ := parsed_table.row(-1) {
 		assert false, 'row -1 does not exist'
 	} else {
 		assert err.msg() == 'row index -1 is out of range'
@@ -309,7 +311,7 @@ fn test_row_reports_an_out_of_range_index() {
 }
 
 fn test_series_get_reads_by_index_and_reports_an_out_of_range_one() {
-	scores := load_table()!.column('score')!
+	scores := parsed_table.column('score')!
 	assert scores.len() == 3
 	assert scores.get(0)! == '10'
 	assert scores.get(2)! == '11'
@@ -326,7 +328,7 @@ fn test_series_get_reads_by_index_and_reports_an_out_of_range_one() {
 }
 
 fn test_series_f64s_converts_every_value() {
-	scores := load_table()!.column('score')!
+	scores := parsed_table.column('score')!
 	assert scores.f64s()! == [10.0, 9.0, 11.0]
 	// The conversion is the same one `describe` uses, so the two agree.
 	summary := scores.describe()!
@@ -336,7 +338,7 @@ fn test_series_f64s_converts_every_value() {
 }
 
 fn test_series_stddev_matches_the_definition_of_sample_standard_deviation() {
-	scores := load_table()!.column('score')!
+	scores := parsed_table.column('score')!
 	stddev := scores.stddev()!
 	// Measured: 3 values of 10, 9 and 11 give the sample (n-1) estimator.
 	assert math.alike(stddev, 0.816496580927726)

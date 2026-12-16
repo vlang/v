@@ -1027,6 +1027,7 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 				op := g.m.instrs[g.m.values[id].index].op
 				match op {
 					.load, .store { g.fold_adjacent_memory(block_start, previous, id) }
+					.eq, .ne { g.fold_pair_equality(block_start, blk.instrs, i) }
 					.trunc, .bitcast, .sext, .zext { g.fold_adjacent_extension(block_start) }
 					else {}
 				}
@@ -1037,6 +1038,43 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 			}
 		}
 	}
+}
+
+// A zero test of (a ^ b) | (c ^ d) only needs the Z flag from two
+// comparisons. Keep the original operations if any result is shared.
+fn (mut g Gen) fold_pair_equality(block_start int, ids []ssa.ValueID, i int) {
+	end := g.text_words.len
+	if i < 3 || end - block_start < 4 || g.current_instr_start != end - 1 { return }
+	cmp := g.text_words[end - 1]
+	if cmp & 0xfffffc1f != 0xf100001f { return } // CMP Xn, #0
+	first := g.text_words[end - 4]
+	second := g.text_words[end - 3]
+	combined := g.text_words[end - 2]
+	// Only unshifted 64-bit EOR and ORR. A shifted result could discard bits.
+	if first & 0xffe0fc00 != 0xca000000 || second & 0xffe0fc00 != 0xca000000
+		|| combined != asm_orr(Reg((cmp >> 5) & 31), Reg(first & 31), Reg(second & 31)) {
+		return
+	}
+	test := g.m.instrs[g.m.values[ids[i]].index]
+	if test.operands[0] != ids[i - 1] { return }
+	for j in i - 3 .. i {
+		value := g.m.values[ids[j]]
+		if value.kind != .instruction { return }
+		op := g.m.instrs[value.index]
+		if j == i - 1 {
+			if op.op != .or_ || op.operands[0] != ids[i - 3] || op.operands[1] != ids[i - 2] {
+				return
+			}
+		} else if op.op != .xor {
+			return
+		}
+		index := g.regalloc_interval_index(ids[j])
+		if index < 0 || g.ra_list[index].uses != 1 || g.ra_list[index].crosses { return }
+	}
+	// CCMP Xn, Xm, #0, EQ leaves Z clear if the first pair differed.
+	g.text_words[end - 4] = asm_cmp_reg(Reg((first >> 5) & 31), Reg((first >> 16) & 31))
+	g.text_words[end - 3] = u32(0xfa400000) | (second & 0x001f03e0)
+	g.text_words.trim(end - 2)
 }
 
 // Fold SXTW or UBFX #0, #32 into a producer whose result is overwritten.

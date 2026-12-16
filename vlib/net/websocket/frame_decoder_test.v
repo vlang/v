@@ -1256,7 +1256,7 @@ fn make_random_values(results chan int) {
 
 fn test_random_helpers_are_thread_safe() {
 	results := chan int{cap: 4}
-	mut threads := []thread{}
+	mut threads := []thread{cap: 4}
 	for _ in 0 .. 4 {
 		threads << spawn make_random_values(results)
 	}
@@ -1657,7 +1657,7 @@ fn test_concurrent_close_requests_emit_one_event() ! {
 	done := lifecycle_listen(mut ws)
 	peer.write([u8(0x81), 1, `x`])!
 	lifecycle_wait(ready)!
-	mut closers := []thread{}
+	mut closers := []thread{cap: 2}
 	for code in [4001, 4002] {
 		closers << spawn fn [mut ws, code] () { ws.close(code, 'racing close') or {} }()
 	}
