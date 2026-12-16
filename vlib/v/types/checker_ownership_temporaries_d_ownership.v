@@ -244,7 +244,14 @@ fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visit
 	// Recurse only during summary construction, while all bodies are intact.
 	if tc.ownership.temporaries_ready || visiting.len == 0 { return false }
 	result := tc.fn_ret_types[name] or { return false }
-	independent, _ := tc.ownership_return_storage(flat.NodeId(decl.idx), result.source_type_id(), visiting)
+	mut result_type := result.source_type_id()
+	if tc.type_text_has_generic_placeholder(result_type) {
+		// A generic callee such as `arc.new[T]` is proven for the concrete
+		// result type of this call, not for its placeholder signature.
+		result_type = tc.resolve_type(id).source_type_id()
+		if result_type == 0 || tc.type_text_has_generic_placeholder(result_type) { return false }
+	}
+	independent, _ := tc.ownership_return_storage(flat.NodeId(decl.idx), result_type, visiting)
 	return independent
 }
 
@@ -447,6 +454,7 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 fn (mut tc TypeChecker) ownership_struct_has_independent_storage(node flat.Node, typ u32, visiting []flat.NodeId, depth int) bool {
 	fields := tc.struct_fields_for_type(typ)
 	if fields.len == 0 && typ !in tc.structs { return false }
+	has_explicit_drop := tc.ownership_type_has_explicit_drop(typ)
 	mut provided := map[string]bool{}
 	for i in 0 .. node.children_count {
 		field := tc.a.child_node(&node, i)
@@ -459,6 +467,13 @@ fn (mut tc TypeChecker) ownership_struct_has_independent_storage(node flat.Node,
 			return false
 		}
 		field_type := tc.struct_field_type_name(typ, name) or { return false }
+		// The compiler never releases a pointer field itself. Only the explicit `drop()`
+		// of the struct can, so constructing such a handle (e.g. `Arc{inner: &ArcInner{...}}`)
+		// yields an owner by that type's contract.
+		if has_explicit_drop && flat.source_type_shape(field_type).has(.pointer) {
+			provided[name] = true
+			continue
+		}
 		if !tc.ownership_value_has_independent_storage(tc.a.child(field, 0), field_type, visiting, depth + 1) {
 			return false
 		}
