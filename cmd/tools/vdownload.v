@@ -83,17 +83,17 @@ fn main() {
 	}
 	for idx, url in ctx.urls {
 		fname := if ctx.output != '' { ctx.output } else { url.all_after_last('/') }
-		fpath := if os.is_abs_path(fname) { fname } else { '${ctx.target_folder}/${fname}' }
+		fpath := if os.is_abs_path(fname) { fname.clone() } else { '${ctx.target_folder}/${fname}' }
 		mut file_errors := 0
 		log.info('Downloading [${idx + 1}/${ctx.urls.len}] from url: ${url} to ${fpath} ...')
 		for retry in 0 .. ctx.retries {
-			http.download_file_with_progress(url, fname, downloader: downloader) or {
+			http.download_file_with_progress(url.clone(), fname.clone(), downloader: downloader) or {
 				log.error('    retry ${retry + 1}/${ctx.retries}, failed downloading from url: ${url}. Error: ${err}.')
 				file_errors++
 				time.sleep(ctx.delay)
 				continue
 			}
-			if fs := os.stat(fname) {
+			if fs := os.stat(fname.clone()) {
 				if fs.size == 0 {
 					log.error('    retry ${retry + 1}/${ctx.retries}, got an empty (0 byte) file from url: ${url}.')
 					file_errors++
@@ -113,14 +113,14 @@ fn main() {
 				break
 			}
 		}
-		fstat := os.stat(fname)!
+		fstat := os.stat(fname.clone())!
 		log.info(' Finished downloading file: ${fpath} .')
 		log.info('                      size: ${fstat.size} bytes')
 
 		if ctx.should_run {
-			run_cmd := '${os.quoted_path(vexe)} run ${os.quoted_path(fpath)}'
+			run_cmd := '${os.quoted_path(vexe)} run ${os.quoted_path(fpath.clone())}'
 			log.info(' Executing: ${run_cmd}')
-			os.system_args([vexe, 'run', fpath])
+			os.system_args([vexe, 'run', fpath.clone()])
 		}
 		if ctx.delete_after_run {
 			log.info(' Removing: ${fpath}')

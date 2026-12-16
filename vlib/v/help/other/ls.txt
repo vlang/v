@@ -14,6 +14,8 @@ Options:
   --update             Updates the installed language server.
   --check              Checks if the language server is installed.
   --force              Force install or update the language server.
+      --no-mcp         Do not stop a running V language server before updating.
+      --kill-mcp       Stop it without asking. The default answer is no.
   --source             Clone and build the language server from source.
   --ls                 Pass the arguments to the language server.
   -p, --path <string>  Path to the language server executable.

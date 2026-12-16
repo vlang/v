@@ -376,23 +376,19 @@ fn to_iarna(value ast.Value, skip_value_map bool) string {
 			return '{ "type": "integer", "value": "${v}" }'
 		}
 		map[string]ast.Value {
-			mut str := '{ '
+			mut fields := []string{cap: value.len}
 			for key, val in value {
 				json_key := json2.Any(key).json_str()
-				str += ' ${json_key}: ${to_iarna(val, skip_value_map)},'
+				fields << ' ${json_key}: ${to_iarna(val, skip_value_map)}'
 			}
-			str = str.trim_right(',')
-			str += ' }'
-			return str
+			return '{ ${fields.join(',')} }'
 		}
 		[]ast.Value {
-			mut str := '[ '
+			mut items := []string{cap: value.len}
 			for val in value {
-				str += ' ${to_iarna(val, skip_value_map)},'
+				items << ' ${to_iarna(val, skip_value_map)}'
 			}
-			str = str.trim_right(',')
-			str += ' ]\n'
-			return str
+			return '[ ${items.join(',')} ]\n'
 		}
 	}
 
