@@ -8,6 +8,7 @@ import os
 import os.filelock
 import time
 import v.util
+import v.util.vprocessguard
 import v.vmod
 
 // The external `cmd/tools/*` programs are compiled once and then cached, so that
@@ -475,9 +476,10 @@ fn tool_cache_key(vexe string, tool_name string, tool_sources []string, build_ar
 	parts << 'vexe${tool_cache_field_separator}${vexe}${tool_cache_field_separator}${file_stamp(vexe)}'
 	parts << 'tool${tool_cache_field_separator}${tool_name}'
 	parts << 'args${tool_cache_field_separator}${build_args.join(tool_cache_field_separator)}'
-	// An optional compiler is built from `build_args` alone, without VFLAGS (see
-	// tool_build_environment): it is the same for every value, and takes a minute to build.
-	if !options.optional_compiler {
+	// Optional compilers and vfmt receive their build flags through build_args.
+	// tool_build_environment clears VFLAGS for compilation. The formatter reads the
+	// caller's target and path preferences at runtime, so they can share one binary.
+	if !options.optional_compiler && tool_name != 'vfmt' {
 		parts << 'vflags${tool_cache_field_separator}${os.getenv('VFLAGS')}'
 	}
 	// The child compiler inherits the environment, and the driver reads these directly from
@@ -520,7 +522,9 @@ fn tool_cache_entry_dir_for_uid(directory string, tool_name string, key string, 
 // which folders were tried, and why each one was rejected.
 fn tool_cache_entry(vexe string, vroot string, tool_name string, tool_source string, build_args []string, options ToolCacheBuildOptions) !ToolCacheEntry {
 	directory := tool_cache_dir()!
-	key := tool_cache_key(vexe, tool_name, tool_key_sources(tool_source), build_args, options)
+	// Include the root-selection mode in the key so old tools are rebuilt.
+	cached_args := [...build_args, '-d', 'v_cached_tool']
+	key := tool_cache_key(vexe, tool_name, tool_key_sources(tool_source), cached_args, options)
 	entry_dir := tool_cache_entry_dir_for_uid(directory, tool_name, key, os.getuid())
 	binary := os.join_path(entry_dir, '${tool_name}${tool_exe_suffix()}')
 	return ToolCacheEntry{
@@ -532,7 +536,7 @@ fn tool_cache_entry(vexe string, vroot string, tool_name string, tool_source str
 		manifest:             os.join_path(entry_dir, 'inputs')
 		unbuildable:          os.join_path(entry_dir, 'unbuildable')
 		unbuildable_manifest: os.join_path(entry_dir, 'unbuildable.inputs')
-		build_args:           build_args.clone()
+		build_args:           cached_args
 		optional_compiler:    options.optional_compiler
 	}
 }
@@ -1451,6 +1455,14 @@ fn exec_cached_tool(executable string, tool_args []string) {
 	exit(1)
 }
 
+// rebuild_marker_path is the deferred wipe's rebuild request file. It lives in
+// the system temp folder, outside every wipe target (vtmp_dir, the module
+// caches, and the tool caches), so the deferred wipe cannot delete the request
+// before it is read.
+fn rebuild_marker_path() string {
+	return os.join_path(os.temp_dir(), 'v-mcp-rebuild-${os.getpid()}')
+}
+
 // run_windows_cached_tool waits for the child before wiping caches. Windows can keep the
 // child's image locked for a moment after the wait returns, so a wipe that fails is run again, for
 // five seconds at most. Each attempt fails at once and lets go of every build lock it took, so
@@ -1462,8 +1474,13 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	mut process := os.new_process(executable)
 	process.set_args(tool_args)
 	if is_updater {
+		// The marker is kept in this process too: pending_rebuild reads the
+		// launcher's own environment, not only the child's.
+		marker := rebuild_marker_path()
+		os.setenv(vprocessguard.rebuild_marker_env, marker, true)
 		mut environment := os.environ()
 		environment['VUP_DEFER_CACHE_WIPE'] = '1'
+		environment[vprocessguard.rebuild_marker_env] = marker
 		process.set_environment(environment)
 	}
 	process.wait()
@@ -1472,6 +1489,9 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	if !is_updater || code != deferred_wipe_exit_code {
 		return code
 	}
+	// Capture the rebuild request before wiping: the wipe recreates its targets,
+	// so a marker inside one of them would not survive for a later check.
+	want_rebuild := vprocessguard.pending_rebuild()
 	// This process retains the caller's working directory and cache environment.
 	opts := parse_wipe_cache_options([], []) or {
 		eprintln(err.msg())
@@ -1493,6 +1513,11 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	}
 	for line in lines {
 		println(line)
+	}
+	if want_rebuild {
+		vprocessguard.clear_rebuild()
+		vprocessguard.rebuild_mcp_tool(os.executable())
+		vprocessguard.reconnect_hint()
 	}
 	return 0
 }
@@ -1552,6 +1577,8 @@ Options:
       --vcache    Wipe only the V module/object cache (VCACHE or ~/.vmodules/.cache).
       --vtmp      Wipe only the V temporary folder (VTMP), keeping tool entries a build holds.
       --v3cache   Wipe only the V3 module and object caches (V3CACHE).
+      --no-mcp    Do not stop running V processes before wiping caches.
+      --kill-mcp  Stop them without asking. The default answer is no.
   -h, --help      Display this help message.'
 
 fn parse_wipe_cache_options(prefix_args []string, command_args []string) !WipeCacheOptions {
@@ -3760,6 +3787,24 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 	}
 }
 
+// split_guard_options strips the process guard flags from both wipe-cache
+// argument slices and merges them into one Options value. The two slices are
+// parsed separately so a `--` delimiter keeps its meaning in each position;
+// the combined answer still rejects both flags at once.
+fn split_guard_options(prefix_args []string, command_args []string) !(vprocessguard.Options, []string, []string) {
+	parsed_prefix := vprocessguard.parse_options(prefix_args)!
+	parsed_command := vprocessguard.parse_options(command_args)!
+	skip := parsed_prefix.opts.skip_check || parsed_command.opts.skip_check
+	kill := parsed_prefix.opts.auto_kill || parsed_command.opts.auto_kill
+	if skip && kill {
+		return error('${vprocessguard.no_mcp_flag} and ${vprocessguard.kill_mcp_flag} cannot be used together')
+	}
+	return vprocessguard.Options{
+		skip_check: skip
+		auto_kill:  kill
+	}, parsed_prefix.rest, parsed_command.rest
+}
+
 fn run_wipe_cache(args []string, command_index int) {
 	prefix_args := if command_index > 0 { args[..command_index] } else { []string{} }
 	command_args := if command_index >= 0 && command_index + 1 < args.len {
@@ -3767,7 +3812,12 @@ fn run_wipe_cache(args []string, command_index int) {
 	} else {
 		[]string{}
 	}
-	opts := parse_wipe_cache_options(prefix_args, command_args) or {
+	guard, prefix_rest, command_rest := split_guard_options(prefix_args, command_args) or {
+		eprintln(err.msg())
+		eprintln(wipe_cache_help_text)
+		exit(1)
+	}
+	opts := parse_wipe_cache_options(prefix_rest, command_rest) or {
 		eprintln(err.msg())
 		eprintln(wipe_cache_help_text)
 		exit(1)
@@ -3775,6 +3825,10 @@ fn run_wipe_cache(args []string, command_index int) {
 	if opts.show_help {
 		println(wipe_cache_help_text)
 		return
+	}
+	if os.user_os() == 'windows' && opts.tools && !opts.dry_run {
+		vprocessguard.stop_managed(vprocessguard.discover_cache(guard), guard, os.is_atty(0) == 1,
+			vprocessguard.ask_default, vprocessguard.kill_default)
 	}
 	lines := wipe_caches(opts) or {
 		eprintln(err.msg())

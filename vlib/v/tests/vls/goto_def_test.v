@@ -3,6 +3,20 @@ import os
 const vroot = @VMODROOT
 const test_file = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'goto_def_test_data.vv')
 const mod1_text_file = os.join_path(vroot, 'vlib', 'v', 'tests', 'vls', 'sample_mod1', 'sample.v')
+const builtin_string_location = builtin_string_definition()
+
+// Comments above the builtin can move its declaration independently of the test fixture.
+fn builtin_string_definition() string {
+	path := os.join_path(vroot, 'vlib', 'builtin', 'string.v')
+	lines := os.read_lines(path) or { panic(err) }
+	prefix := 'pub struct '
+	idx := lines.index(prefix + 'string {')
+	if idx < 0 {
+		panic('missing string declaration in ${path}')
+	}
+	// VLS reports one-based lines and zero-based columns.
+	return '${path}:${idx + 1}:${prefix.len}'
+}
 
 struct TestCase {
 	name        string
@@ -67,7 +81,7 @@ const test_cases = [
 		name:        'method_return_type_builtin'
 		line:        10
 		col:         33
-		expected:    os.join_path(vroot, 'vlib', 'builtin', 'string.v') + ':45:11'
+		expected:    builtin_string_location
 		description: 'Builtin return type (string) jumps to builtin string definition'
 	},
 	// test_deep_struct() tests
@@ -147,7 +161,7 @@ const test_cases = [
 		name:        'type_alias_rhs_type'
 		line:        80
 		col:         19
-		expected:    os.join_path(vroot, 'vlib', 'builtin', 'string.v') + ':45:11'
+		expected:    builtin_string_location
 		description: 'Go to builtin type definition from type alias RHS'
 	},
 	// test_local_sum() tests
@@ -275,8 +289,8 @@ fn definition_query(tc TestCase) string {
 	return '${test_file}:${tc.line}:gd^${tc.col}'
 }
 
-fn request_definitions(queries string) os.Result {
-	mut args := [@VEXE, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
+fn request_definitions(queries string, flags ...string) os.Result {
+	mut args := [@VEXE, ...flags, '-w', '-check', '-json-errors', '-nocolor', '-vls-mode', '-line-info',
 		queries, test_file]
 	$if linux {
 		job := os.getenv('GITHUB_JOB')
@@ -290,7 +304,8 @@ fn request_definitions(queries string) os.Result {
 
 fn test_goto_definition_single_query() {
 	tc := test_cases[0]
-	result := request_definitions(definition_query(tc))
+	// Only the batched queries need the definition of builtin string.
+	result := request_definitions(definition_query(tc), '-no-builtin')
 	assert result.exit_code == 0, result.output
 	assert result.output.trim_space() == tc.expected
 }

@@ -652,17 +652,19 @@ fn test_integer_from_fixed_width_limits() {
 	for value in [i64(0), 1, -1, max_i32, min_i32, i64(max_i32) + 1, i64(min_i32) - 1, i64(max_u32),
 		i64(max_u32) + 1, digit_boundary - 1, digit_boundary, digit_boundary + 1,
 		-(digit_boundary - 1), -digit_boundary, -(digit_boundary + 1), max_i64 - 1, max_i64,
-		min_i64 + 1, min_i64] {
+		min_i64 + 1, min_i64]! {
 		a := big.integer_from_i64(value)
-		assert a.str() == value.str()
-		assert a == big.integer_from_string(value.str())!
+		expected := value.str()
+		assert a.str() == expected
+		assert a == big.integer_from_string(expected)!
 		assert (a + big.one_int) - big.one_int == a
 	}
 	for value in [u64(0), 1, max_u32, u64(max_u32) + 1, u64(digit_boundary) - 1, u64(digit_boundary),
-		u64(digit_boundary) + 1, u64(max_i64), u64(max_i64) + 1, max_u64 - 1, max_u64] {
+		u64(digit_boundary) + 1, u64(max_i64), u64(max_i64) + 1, max_u64 - 1, max_u64]! {
 		a := big.integer_from_u64(value)
-		assert a.str() == value.str()
-		assert a == big.integer_from_string(value.str())!
+		expected := value.str()
+		assert a.str() == expected
+		assert a == big.integer_from_string(expected)!
 		assert (a + big.one_int) - big.one_int == a
 	}
 }
@@ -674,15 +676,16 @@ fn test_integer_from_int_matches_integer_from_i64() {
 		digit_boundary := i64(1) << big.digit_bits
 		for value in [i64(max_i32) + 1, i64(min_i32) - 1, i64(max_u32), i64(max_u32) + 1,
 			digit_boundary - 1, digit_boundary, digit_boundary + 1, -(digit_boundary - 1),
-			-digit_boundary, -(digit_boundary + 1), digit_boundary << 1] {
+			-digit_boundary, -(digit_boundary + 1), digit_boundary << 1]! {
 			values << int(value)
 		}
 	}
 	for value in values {
 		a := big.integer_from_int(value)
-		assert a.str() == value.str()
+		expected := value.str()
+		assert a.str() == expected
 		assert a == big.integer_from_i64(i64(value))
-		assert a == big.integer_from_string(value.str())!
+		assert a == big.integer_from_string(expected)!
 		assert (a + big.one_int) - big.one_int == a
 		assert (a * big.two_int).right_shift(1) == a
 	}
@@ -750,13 +753,14 @@ fn test_addition() {
 
 const sign_operand_start = -10
 const sign_operands = []big.Integer{len: 20, init: big.integer_from_int(sign_operand_start + index)}
+const sign_result_start = 2 * sign_operand_start
+// Covers every native sum and remainder produced by the signed fixtures.
+const sign_result_text = []string{len: 2 * sign_operands.len - 1, init: (sign_result_start + index).str()}
 
 fn test_add_sign() {
 	for i, big_a in sign_operands {
-		a := sign_operand_start + i
 		for j, big_b in sign_operands {
-			b := sign_operand_start + j
-			assert (big_a + big_b).str() == (a + b).str()
+			assert (big_a + big_b).str() == sign_result_text[i + j], 'operands: ${sign_operand_start + i}, ${sign_operand_start + j}'
 		}
 	}
 }
@@ -806,7 +810,7 @@ fn test_mod_sign() {
 			if b == 0 {
 				continue
 			}
-			assert (big_a % big_b).str() == (a % b).str()
+			assert (big_a % big_b).str() == sign_result_text[(a % b) - sign_result_start]
 		}
 	}
 }
@@ -874,10 +878,11 @@ fn test_from_and_to_hex() {
 fn test_radix() {
 	number := '1234567890123456789012345678901234567890'
 	a := big.integer_from_radix(number, 10)!
+	assert a.str() == number
 	for radix in 2 .. 37 {
 		str := a.radix_str(radix)
 		b := big.integer_from_radix(str, radix)!
-		assert b.str() == number
+		assert b == a, 'radix ${radix}'
 	}
 }
 
@@ -1023,9 +1028,8 @@ fn test_get_bit() {
 		'0000000000000000000000000000000000000000010000', '1110010', '0001001']
 	for value in values {
 		a := big.integer_from_radix(value, 2) or { panic('Could not read binary') }
-		bits := []bool{len: value.len, init: value[value.len - 1 - index] == `1`}
 		for i in 0 .. value.len {
-			assert a.get_bit(i) == bits[i]
+			assert a.get_bit(i) == (value[value.len - 1 - i] == `1`)
 		}
 	}
 }
@@ -1073,7 +1077,7 @@ fn test_integer_from_bytes_ignores_potential_leading_zero_bytes() {
 
 fn test_pow2_is_power_of_2() {
 	for n in 22000 .. 22010 {
-		assert big.two_int.pow(n).is_power_of_2(), 'pow2: ${n}'
+		assert big.one_int.left_shift(n).is_power_of_2(), 'pow2: ${n}'
 	}
 }
 
@@ -1084,12 +1088,12 @@ fn test_bytes_from_bytes() {
 		a := big.integer_from_string(n)!
 		b, _ := a.bytes()
 		c := big.integer_from_bytes(b)
-		assert a.str() == c.str()
+		assert a == c
 	}
 }
 
 fn test_integer_from_radix_requires_digits() {
-	for radix in [u32(2), 10, 16, 36] {
+	for radix in [u32(2), 10, 16, 36]! {
 		for value in ['', '+', '-'] {
 			if _ := big.integer_from_radix(value, radix) {
 				assert false, 'empty digit sequence must fail in every radix'
@@ -1099,5 +1103,43 @@ fn test_integer_from_radix_requires_digits() {
 		}
 		assert big.integer_from_radix('+0', radix)!.str() == '0'
 		assert big.integer_from_radix('-1', radix)!.str() == '-1'
+	}
+}
+
+// set_bit works on the magnitude and keeps the sign, also for a bit above the
+// highest digit of the integer.
+fn test_set_bit_above_the_magnitude_keeps_a_negative_sign() {
+	for i in [u32(1), 63, 64, 100, 188] {
+		mut a := big.integer_from_int(-2)
+		a.set_bit(i, true)
+		expected := big.integer_from_int(2).bitwise_or(big.one_int.left_shift(i)).neg()
+		assert a == expected, 'bit ${i}: ${a}'
+		assert a.signum == -1
+	}
+}
+
+fn test_set_bit_on_a_negative_integer_matches_the_magnitude_rule() {
+	mut a := big.integer_from_string('-1035292155563789655')!
+	a.set_bit(177, true)
+	assert a.str() == '-191561942608236107294793378393788648987634545836739927'
+	a.set_bit(177, false)
+	assert a.str() == '-1035292155563789655'
+	mut b := big.integer_from_int(-5)
+	b.set_bit(1, true)
+	assert b == big.integer_from_int(-7)
+}
+
+fn test_clearing_highest_bit_normalizes_magnitude_and_zero() {
+	for value in [-2, 2] {
+		original := big.integer_from_int(value)
+		mut a := big.integer_from_int(value)
+		a.set_bit(177, true)
+		a.set_bit(177, false)
+		assert a == original
+		assert a.bit_len() == original.bit_len()
+		a.set_bit(1, false)
+		assert a == big.zero_int
+		a.set_bit(3, true)
+		assert a == big.integer_from_int(8)
 	}
 }

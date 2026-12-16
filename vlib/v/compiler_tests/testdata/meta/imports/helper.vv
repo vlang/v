@@ -1,0 +1,26 @@
+module helper
+
+pub fn fold(n int) int {
+	mut total := 0
+	for i in 1 .. n + 1 {
+		total += square(i)
+	}
+	return total
+}
+
+fn square(n int) int {
+	return n * n
+}
+
+pub fn label() string {
+	return 'module value'
+}
+
+@[comptime]
+pub fn annotated(n int) int {
+	return fold(n)
+}
+
+fn hidden() int {
+	return 23
+}
