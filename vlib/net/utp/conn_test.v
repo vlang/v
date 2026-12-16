@@ -43,18 +43,18 @@ fn test_handshake_ids_state_sequence_and_bidirectional_wrap() ! {
 	assert server.send_id == 65535
 	assert client.receiver.ack == 65534
 	assert server.sender.next_seq == 65535
-	first := server.write('first'.bytes(), 100)!
+	first := server.write(fixture_bytes('first'), 100)!
 	first_packet := decode_packet(first.outgoing[0])!
 	assert first_packet.seq_nr == 65535
 	mut now := exchange(mut server, mut client, first, 100)!
-	second := server.write('second'.bytes(), now + 100)!
+	second := server.write(fixture_bytes('second'), now + 100)!
 	second_packet := decode_packet(second.outgoing[0])!
 	assert second_packet.seq_nr == 0
 	now = exchange(mut server, mut client, second, now + 100)!
 	read := client.read(100, now + 100)!
 	assert read.data.bytestr() == 'firstsecond'
 	now = exchange(mut client, mut server, read.output, now + 100)!
-	data := client.write('reply'.bytes(), now + 100)!
+	data := client.write(fixture_bytes('reply'), now + 100)!
 	now = exchange(mut client, mut server, data, now + 100)!
 	reply := server.read(100, now + 100)!
 	assert reply.data.bytestr() == 'reply'
@@ -269,7 +269,7 @@ fn test_receive_packet_limit_and_wrong_connection_id_leave_stream_unchanged() ! 
 	}
 	assert server.receiver.ack == 1
 	assert server.receiver.buffered == 0
-	valid := client.write('still connected'.bytes(), 300)!
+	valid := client.write(fixture_bytes('still connected'), 300)!
 	server.poll(valid.outgoing[0], 400)!
 	read := server.read(100, 500)!
 	assert read.data.bytestr() == 'still connected'
@@ -426,15 +426,15 @@ fn test_syn_advertises_receive_window_and_server_writes_first() ! {
 	assert state_syn.window_size == u32(12345), 'SYN window: ${state_syn.window_size}'
 	server.poll(syn.outgoing[0], 1100)!
 	assert server.sender.peer_window == u32(12345)
-	first := server.write('first'.bytes(), 1200)!
+	first := server.write(fixture_bytes('first'), 1200)!
 	assert first.outgoing.len == 1, 'server-first write must emit immediately'
 }
 
 fn test_state_sack_reports_out_of_order_gap() ! {
 	mut client, mut server := connected_pair(Config{}, 600)!
-	w1 := client.write('aaa'.bytes(), 100)!
-	w2 := client.write('bbb'.bytes(), 110)!
-	w3 := client.write('ccc'.bytes(), 120)!
+	w1 := client.write(fixture_bytes('aaa'), 100)!
+	w2 := client.write(fixture_bytes('bbb'), 110)!
+	w3 := client.write(fixture_bytes('ccc'), 120)!
 	gap := server.poll(w3.outgoing[0], 200)!
 	assert gap.outgoing.len == 1
 	gap_state := decode_packet(gap.outgoing[0])!
@@ -454,7 +454,7 @@ fn test_state_sack_reports_out_of_order_gap() ! {
 
 fn test_timeout_doubles_deadline_before_rescheduling() ! {
 	mut client, mut server := connected_pair(Config{}, 700)!
-	w := client.write('retry'.bytes(), 1300)!
+	w := client.write(fixture_bytes('retry'), 1300)!
 	assert w.outgoing.len == 1
 	deadline := w.next_timeout or { panic('no data timeout') }
 	base_timeout := client.sender.timeout
@@ -552,7 +552,7 @@ fn test_timeout_backoff_shrinks_new_packets_without_repackaging() {
 
 fn test_impossible_ack_cannot_release_data_and_stale_ack_is_ignored() ! {
 	mut sender := new_sender(10, 1200, 65536)
-	sender.track(.data, 'pending'.bytes(), 100)
+	sender.track(.data, fixture_bytes('pending'), 100)
 	if _ := sender.acknowledge(11, []u8{}, 0, 200) {
 		assert false, 'unsent data was acknowledged'
 	}
@@ -608,7 +608,7 @@ fn test_delay_window_grows_below_target_and_shrinks_above_it() {
 }
 
 fn fixture_bytes(text string) []u8 {
-	// Sender.track and Receiver.accept copy any payload they retain.
+	// Conn.write, Sender.track and Receiver.accept copy any payload they retain.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
