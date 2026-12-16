@@ -520,6 +520,28 @@ fn (mut g Gen) gen_post_pass() {
 	}
 }
 
+// Darwin preserves 128 bytes below SP across interrupts. A leaf can keep
+// its locals there without moving SP or saving FP and LR. Stack arguments
+// still require the normal frame record for their incoming offsets.
+fn (g &Gen) can_use_red_zone(func &ssa.Function) bool {
+	if g.stack_size > 128 || g.saved_callee_pairs != 0 || g.saved_float_pairs != 0
+		|| g.freestanding || g.m.target.os != 'macos' || func.params.len > 8 {
+		return false
+	}
+	mut words := 0
+	for id in func.params {
+		typ := g.m.values[id].typ
+		if g.is_float_type(typ) { continue }
+		words += if g.m.type_size(typ) > 8 && !g.is_large_struct_type(typ) { 2 } else { 1 }
+	}
+	return words <= 8
+}
+
+// Negative slot offsets are relative to the unchanged SP in a red-zone leaf.
+fn (g &Gen) local_base() Reg {
+	return if g.frameless { sp } else { fp }
+}
+
 // gen_func emits func output for arm64.
 fn (mut g Gen) gen_func(func_idx int) {
 	func := g.m.funcs[func_idx]
@@ -638,8 +660,10 @@ fn (mut g Gen) gen_func(func_idx int) {
 	g.fn_offsets[func.name] = fn_start
 
 	// Prologue: stp fp, lr, [sp, -16]! ; mov fp, sp ; sub sp, sp, #frame
-	g.frameless = g.frameless && g.stack_size == 0 && g.ra_clobbers.len == 0
+	g.frameless = g.frameless && g.ra_clobbers.len == 0
+		&& (g.stack_size == 0 || g.can_use_red_zone(&func))
 	if g.frameless {
+		g.stack_size = 0
 		g.macho.unwind_saved_pairs[sym_name] = unwind_frameless
 	} else {
 		g.emit32(asm_stp_fp_lr_pre())
@@ -3023,7 +3047,7 @@ fn (mut g Gen) emit_aggregate_words(ptr int, off int, words int, to_stack bool) 
 		mut base := sp
 		mut start := (g.stack_size + g.transient_stack_size + off) / 8
 		if off >= -512 && off < 0 && off % 8 == 0 && off / 8 + words <= 64 {
-			base = fp
+			base = g.local_base()
 			start = off / 8
 		} else if off % 8 != 0 || start < 0 || start + words > 64 {
 			base = Reg(12)
@@ -3598,7 +3622,7 @@ fn (g &Gen) pair_slot(off int) ?(Reg, i32) {
 		return none
 	}
 	if off >= -512 && off < 512 {
-		return fp, i32(off / 8)
+		return g.local_base(), i32(off / 8)
 	}
 	from_sp := g.stack_size + g.transient_stack_size + off
 	if from_sp >= 0 && from_sp < 512 {
@@ -3633,7 +3657,7 @@ fn (mut g Gen) emit_store_fp(reg int, offset int) {
 		return
 	}
 	if offset >= -256 && offset < 0 {
-		g.emit32(asm_stur(Reg(reg), fp, i32(offset)))
+		g.emit32(asm_stur(Reg(reg), g.local_base(), i32(offset)))
 	} else if offset < -256 {
 		g.emit_mov_imm(11, i64(offset))
 		g.emit32(asm_add_reg(Reg(11), fp, Reg(11)))
@@ -3662,7 +3686,7 @@ fn (mut g Gen) emit_load_fp(reg int, offset int) {
 		return
 	}
 	if offset >= -256 && offset < 0 {
-		g.emit32(asm_ldur(Reg(reg), fp, i32(offset)))
+		g.emit32(asm_ldur(Reg(reg), g.local_base(), i32(offset)))
 	} else if offset < -256 {
 		g.emit_mov_imm(11, i64(offset))
 		g.emit32(asm_add_reg(Reg(11), fp, Reg(11)))
@@ -3712,7 +3736,7 @@ fn (mut g Gen) emit_lea_fp(reg int, offset int) {
 	// A local near FP can be far from SP in a large frame. Prefer a single
 	// subtraction when the SP-relative address would need two additions.
 	if offset < 0 && offset > -4096 {
-		g.emit32(asm_sub_imm(Reg(reg), fp, u32(-offset)))
+		g.emit32(asm_sub_imm(Reg(reg), g.local_base(), u32(-offset)))
 		return
 	}
 	if offset < 0 && offset > -0x1000000 && offset % 4096 == 0 {
@@ -3822,7 +3846,7 @@ fn (mut g Gen) emit_load_string_regs_from_fp(off int, data_reg int, len_reg int,
 
 // memory_address returns the base register and the offset in units of
 // the access width. A stack slot can often be addressed directly from SP.
-fn (mut g Gen) memory_address(ptr int, size int) (int, u32) {
+fn (mut g Gen) memory_address(ptr int, size int) (int, int) {
 	mut base := ptr
 	mut bytes := 0
 	if g.value_home_reg(ptr) == folded_address_home {
@@ -3833,13 +3857,13 @@ fn (mut g Gen) memory_address(ptr int, size int) (int, u32) {
 	if size in [1, 2, 4, 8] {
 		if slot := g.alloca_slot(base) {
 			from_sp := g.stack_size + g.transient_stack_size + slot + bytes
-			if from_sp >= 0 && from_sp < size * 4096 && from_sp % size == 0
+			if (from_sp >= 0 || (g.frameless && from_sp >= -128)) && from_sp < size * 4096 && from_sp % size == 0
 				&& (g.alloca_alignment(base) or { 0 }) <= 16 {
-				return int(sp), u32(from_sp / size)
+				return int(sp), from_sp / size
 			}
 		}
 	}
-	return g.load_val(base, 9), if bytes == 0 { u32(0) } else { u32(bytes / size) }
+	return g.load_val(base, 9), if bytes == 0 { 0 } else { bytes / size }
 }
 
 // emit_store_typed emits emit store typed output for arm64.
@@ -3847,14 +3871,15 @@ fn (mut g Gen) emit_store_typed(src_reg int, ptr_reg int, typ ssa.TypeID) {
 	g.emit_store_offset(src_reg, ptr_reg, typ, 0)
 }
 
-fn (mut g Gen) emit_store_offset(src_reg int, ptr_reg int, typ ssa.TypeID, offset u32) {
+fn (mut g Gen) emit_store_offset(src_reg int, ptr_reg int, typ ssa.TypeID, offset int) {
 	size := g.m.type_size(typ)
-	match size {
-		1 { g.emit32(asm_str_imm_b(Reg(src_reg), Reg(ptr_reg), offset)) }
-		2 { g.emit32(asm_str_imm_h(Reg(src_reg), Reg(ptr_reg), offset)) }
-		4 { g.emit32(asm_str_imm_w(Reg(src_reg), Reg(ptr_reg), offset)) }
-		else { g.emit32(asm_str_imm(Reg(src_reg), Reg(ptr_reg), offset)) }
+	word := match size {
+		1 { asm_str_imm_b(Reg(src_reg), Reg(ptr_reg), 0) }
+		2 { asm_str_imm_h(Reg(src_reg), Reg(ptr_reg), 0) }
+		4 { asm_str_imm_w(Reg(src_reg), Reg(ptr_reg), 0) }
+		else { asm_str_imm(Reg(src_reg), Reg(ptr_reg), 0) }
 	}
+	g.emit32(memory_offset(word, size, offset))
 }
 
 // emit_load_typed emits emit load typed output for arm64.
@@ -3862,37 +3887,35 @@ fn (mut g Gen) emit_load_typed(dst_reg int, ptr_reg int, typ ssa.TypeID) {
 	g.emit_load_offset(dst_reg, ptr_reg, typ, 0)
 }
 
-fn (mut g Gen) emit_load_offset(dst_reg int, ptr_reg int, typ ssa.TypeID, offset u32) {
+fn (mut g Gen) emit_load_offset(dst_reg int, ptr_reg int, typ ssa.TypeID, offset int) {
 	g.emit_integer_load(dst_reg, ptr_reg, g.m.type_size(typ), offset, g.is_signed_int_type(typ))
 }
 
-fn (mut g Gen) emit_integer_load(dst_reg int, ptr_reg int, size int, offset u32, signed bool) {
-	match size {
+fn (mut g Gen) emit_integer_load(dst_reg int, ptr_reg int, size int, offset int, signed bool) {
+	dst := Reg(dst_reg)
+	base := Reg(ptr_reg)
+	word := match size {
 		1 {
-			if signed {
-				g.emit32(asm_ldrsb_imm(Reg(dst_reg), Reg(ptr_reg), offset))
-			} else {
-				g.emit32(asm_ldr_imm_b(Reg(dst_reg), Reg(ptr_reg), offset))
-			}
+			if signed { asm_ldrsb_imm(dst, base, 0) } else { asm_ldr_imm_b(dst, base, 0) }
 		}
 		2 {
-			if signed {
-				g.emit32(asm_ldrsh_imm(Reg(dst_reg), Reg(ptr_reg), offset))
-			} else {
-				g.emit32(asm_ldr_imm_h(Reg(dst_reg), Reg(ptr_reg), offset))
-			}
+			if signed { asm_ldrsh_imm(dst, base, 0) } else { asm_ldr_imm_h(dst, base, 0) }
 		}
 		4 {
-			if signed {
-				g.emit32(asm_ldrsw_imm(Reg(dst_reg), Reg(ptr_reg), offset))
-			} else {
-				g.emit32(asm_ldr_imm_w(Reg(dst_reg), Reg(ptr_reg), offset))
-			}
+			if signed { asm_ldrsw_imm(dst, base, 0) } else { asm_ldr_imm_w(dst, base, 0) }
 		}
-		else {
-			g.emit32(asm_ldr_imm(Reg(dst_reg), Reg(ptr_reg), offset))
-		}
+		else { asm_ldr_imm(dst, base, 0) }
 	}
+	g.emit32(memory_offset(word, size, offset))
+}
+
+// For a red-zone slot, switch the zero-offset LDR/STR to LDUR/STUR
+// (bit 24 clear) and encode the signed displacement in bytes.
+fn memory_offset(word u32, size int, offset int) u32 {
+	if offset < 0 {
+		return (word & ~u32(1 << 24)) | ((u32(offset * size) & 0x1ff) << 12)
+	}
+	return word | (u32(offset) << 10)
 }
 
 // is_signed_int_type reports whether is signed int type applies in arm64.
@@ -3958,7 +3981,7 @@ fn (mut g Gen) load_d_from_slot(val_id int, dreg int) bool {
 		return true
 	}
 	if off >= -255 && off < 0 {
-		g.emit32(asm_ldur_d(dreg, fp, i32(off)))
+		g.emit32(asm_ldur_d(dreg, g.local_base(), i32(off)))
 		return true
 	}
 	return false
@@ -3986,7 +4009,7 @@ fn (mut g Gen) load_s_from_slot(val_id int, sreg int) bool {
 		return true
 	}
 	if off >= -255 && off < 0 {
-		g.emit32(asm_ldur_s(sreg, fp, i32(off)))
+		g.emit32(asm_ldur_s(sreg, g.local_base(), i32(off)))
 		return true
 	}
 	return false
@@ -4016,7 +4039,7 @@ fn (mut g Gen) store_d_to_slot(dreg int, val_id int) bool {
 		return true
 	}
 	if off >= -255 && off < 0 {
-		g.emit32(asm_stur_d(dreg, fp, i32(off)))
+		g.emit32(asm_stur_d(dreg, g.local_base(), i32(off)))
 		return true
 	}
 	return false
