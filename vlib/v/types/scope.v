@@ -44,6 +44,8 @@ pub mut:
 	names map[string]bool
 	// owners records qualified declarations for names shared by several modules.
 	owners map[string]bool
+	// fn_hidden_mask filters interned names before a string lookup.
+	fn_hidden_mask u64
 	// fn_hidden_names lists the global names that a function of some other module has too.
 	fn_hidden_names map[string]bool
 	// fn_hidden lists these functions as `module.name`: in the code of `module`, `name` is
@@ -54,7 +56,11 @@ pub mut:
 // hidden_by_fn reports whether `name` is, in the code of `module_name`, the module's own
 // function rather than the global of that name of another module.
 fn (m &ScopeModuleGlobals) hidden_by_fn(module_name string, name string) bool {
-	return m.fn_hidden_names[name] && m.fn_hidden['${module_name}.${name}']
+	if m.fn_hidden_mask == 0 || !m.fn_hidden_names[name] {
+		return false
+	}
+	owner := if module_name == '' { 'main' } else { module_name }
+	return m.fn_hidden['${owner}.${name}']
 }
 
 pub struct ScopeBindingOwner {
@@ -183,7 +189,8 @@ fn (s &Scope) binding_scope(id u32, stop &Scope) (&Scope, int) {
 			if i >= 0 {
 				if scope.module_globals != unsafe { nil } && s.module_name.len > 0 {
 					name := scope.names[i]
-					if scope.module_globals.hidden_by_fn(s.module_name, name) {
+					if scope.module_globals.fn_hidden_mask & bit != 0
+						&& scope.module_globals.hidden_by_fn(s.module_name, name) {
 						scope = scope.parent
 						continue
 					}

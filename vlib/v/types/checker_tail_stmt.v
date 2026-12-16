@@ -19072,7 +19072,6 @@ fn (tc &TypeChecker) type_from_simple_expr_id(expr_id u32) ?Type {
 	// Scope and constant registries use source declaration names.
 	clean := flat.source_type_name(clean_id)
 	if typ := tc.cur_scope.lookup_id(flat.source_type_id(clean)) { return typ }
-	if typ := tc.file_scope_type_id(flat.source_type_id(clean)) { return typ }
 	if key := tc.shadowed_builtin_const_key(clean) {
 		return tc.const_types[key] or { builtin_void_type }
 	}

@@ -1068,8 +1068,10 @@ fn (tc &TypeChecker) comptime_static_for_var_source_type(name string) ?u32 {
 		}
 	}
 	if tc.file_scope != unsafe { nil } {
-		if typ := tc.file_scope_type_id(flat.source_type_id(name)) {
-			return comptime_static_source_type_name(typ)
+		if tc.cur_scope == unsafe { nil } {
+			if typ := tc.file_scope_type_id(flat.source_type_id(name)) {
+				return comptime_static_source_type_name(typ)
+			}
 		}
 		qname := tc.qualify_name(name)
 		if qname != name {
@@ -17740,8 +17742,7 @@ fn (tc &TypeChecker) name_bound_as_value(name string) bool {
 	if typ := tc.cur_scope.lookup_id(flat.source_type_id(name)) {
 		return typ !is Void
 	}
-	typ := tc.file_scope_type_id(flat.source_type_id(name)) or { return false }
-	return typ !is Void
+	return false
 }
 
 fn (mut tc TypeChecker) bind_multi_return_decl(id flat.NodeId, node flat.Node, lhs_ids []flat.NodeId, rhs_id flat.NodeId, rhs_types []Type) {

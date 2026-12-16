@@ -4641,7 +4641,7 @@ fn (t &Transformer) global_ident_type(name string) ?u32 {
 fn (t &Transformer) current_module_global_type(name string) ?u32 {
 	if name == '' { return none }
 	if name.contains('.') {
-		if name in t.globals.ids { return t.globals.value_id(name) }
+		if id := t.globals.ids[name] { return id }
 		return none
 	}
 	if qualifies_names(t.cur_module) {
@@ -4649,10 +4649,11 @@ fn (t &Transformer) current_module_global_type(name string) ?u32 {
 		if id := t.globals.ids[t.qualified_name_view(t.cur_module, name)] { return id }
 		return none
 	}
-	if name in t.globals.ids && !t.own_fn_hides_global(name) {
-		return t.globals.value_id(name)
+	id := t.globals.ids[name] or { return none }
+	if t.own_fn_hides_global(name) {
+		return none
 	}
-	return none
+	return id
 }
 
 // own_fn_hides_global reports whether `name` is a function of the current module here, rather
@@ -4667,10 +4668,14 @@ fn (t &Transformer) own_fn_hides_global(name string) bool {
 // contribute constants to that fallback, including unrelated transitive modules.
 fn (t &Transformer) imported_global_name(name string) ?string {
 	if name == '' || name.contains('.') || isnil(t.tc) || t.cur_file.len == 0 { return none }
-	for candidate_id in t.tc.file_selective_import_ids_by_name(t.cur_file, name) or { []u32{} } {
-		// Globals are keyed by declaration names.
-		candidate := source_type_name(candidate_id)
-		if candidate in t.globals.ids { return candidate }
+	if t.cur_file in t.tc.selective_import_files {
+		if imported := t.tc.file_selective_import_ids_by_name(t.cur_file, name) {
+			for candidate_id in imported {
+				// Globals are keyed by declaration names.
+				candidate := source_type_name(candidate_id)
+				if candidate in t.globals.ids { return candidate }
+			}
+		}
 	}
 	candidates := t.global_qualified_names[name] or { return none }
 	if t.own_fn_hides_global(name) {

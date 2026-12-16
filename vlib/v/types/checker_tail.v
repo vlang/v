@@ -1618,7 +1618,7 @@ fn (tc &TypeChecker) lvalue_matches_mut_param(lhs_type &Type, base_type &Type) b
 
 fn (tc &TypeChecker) lvalue_ident_is_known(name string) bool {
 	name_id := flat.source_type_existing_id(name) or { return false }
-	if tc.cur_scope.lookup_id(name_id) != none || tc.file_scope_type_id(flat.source_type_id(name)) != none {
+	if tc.cur_scope.contains_id(name_id) {
 		return true
 	}
 	qname := tc.qualify_name(name)
@@ -1681,9 +1681,6 @@ fn (mut tc TypeChecker) resolve_lvalue_type(lhs_id flat.NodeId) Type {
 	lhs := tc.a.nodes[int(lhs_id)]
 	if lhs.kind == .ident {
 		if typ := tc.cur_scope.lookup_id(lhs.name_id()) {
-			return typ
-		}
-		if typ := tc.file_scope_type_id(lhs.name_id()) {
 			return typ
 		}
 		qname := tc.qualify_name(lhs.value)
@@ -8763,8 +8760,6 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		if typ := tc.cur_scope.lookup_id(fn_node.name_id()) {
 			binding_type = typ
 			is_local_binding = true
-		} else if typ := tc.file_scope_type_id(fn_node.name_id()) {
-			binding_type = typ
 		} else if typ := tc.const_type_for_name(fn_node.value) {
 			binding_type = typ
 		}

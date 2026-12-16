@@ -5904,6 +5904,7 @@ fn (mut tc TypeChecker) note_fn_hiding_global(module_name string, name string) {
 	if isnil(tc.file_scope.module_globals) {
 		tc.file_scope.module_globals = &ScopeModuleGlobals{}
 	}
+	tc.file_scope.module_globals.fn_hidden_mask |= scope_id_bit(flat.source_type_id(name))
 	tc.file_scope.module_globals.fn_hidden_names[name] = true
 	fn_module := if module_name == '' { 'main' } else { module_name }
 	tc.file_scope.module_globals.fn_hidden['${fn_module}.${name}'] = true
@@ -5916,11 +5917,7 @@ pub fn (tc &TypeChecker) own_fn_hides_global(module_name string, name string) bo
 	mut scope := tc.file_scope
 	for scope != unsafe { nil } {
 		if scope.module_globals != unsafe { nil } {
-			return scope.module_globals.hidden_by_fn(if module_name == '' {
-				'main'
-			} else {
-				module_name
-			}, name)
+			return scope.module_globals.hidden_by_fn(module_name, name)
 		}
 		scope = scope.parent
 	}
@@ -5929,12 +5926,20 @@ pub fn (tc &TypeChecker) own_fn_hides_global(module_name string, name string) bo
 
 // file_scope_type_id returns the type that `id` has in the file scope for the code of the
 // current module (see own_fn_hides_global).
+@[direct_array_access]
 fn (tc &TypeChecker) file_scope_type_id(id u32) ?Type {
-	typ := tc.file_scope.lookup_id(id) or { return none }
-	if tc.own_fn_hides_global(tc.cur_module, flat.source_type_name(id)) {
+	// Probe once and inspect the binding in its owning scope. Workers share
+	// the globals of their parent file scope.
+	scope, i := tc.file_scope.binding_scope(id, unsafe { nil })
+	if i < 0 {
 		return none
 	}
-	return typ
+	if scope.module_globals != unsafe { nil }
+		&& scope.module_globals.fn_hidden_mask & scope_id_bit(id) != 0
+		&& scope.module_globals.hidden_by_fn(tc.cur_module, scope.names[i]) {
+		return none
+	}
+	return scope.types[i]
 }
 
 // keeps_bare_global reports whether the current module binds the bare name of its global
