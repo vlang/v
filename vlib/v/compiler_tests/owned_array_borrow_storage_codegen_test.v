@@ -839,7 +839,7 @@ struct Handle implements Drop { id int }
 fn (mut h Handle) drop() { drops++ }
 fn trim_index(index int) int { calls++; return index }
 fn check_trim() {
-	for index in [-1, 2, 3, 1, 0] {
+	for index in [2, 3, 1, 0] {
 		calls = 0
 		drops = 0
 		mut values := [Handle{1}, Handle{2}]
@@ -847,12 +847,8 @@ fn check_trim() {
 		if calls < 0 { values[0].drop() }
 		values.trim(trim_index(index))
 		assert calls == 1
-		assert drops == if index >= 0 && index < previous_len { previous_len - index } else { 0 }
+		assert drops == if index < previous_len { previous_len - index } else { 0 }
 		assert values.len == if index < previous_len { index } else { previous_len }
-		if index < 0 {
-			// Preserve the raw trim header behavior, then restore it for complete cleanup.
-			unsafe { values.len = previous_len }
-		}
 		drop_owned(values)
 		assert drops == previous_len
 	}
@@ -871,6 +867,10 @@ type Bucket = Res | int
 '
 	main_start := 'fn main() {
 	case_name := arguments()[1]
+	if case_name == "-1" {
+		mut values := [Res{1}]
+		trim_at(mut values, -1)
+	}
 	if case_name == "trim" {
 		check_trim()
 		return
@@ -883,7 +883,7 @@ type Bucket = Res | int
 	if direct.id == 0 { direct.drop() }
 }
 '
-	indices := [-1, 0, 1, 2]
+	indices := [0, 1, 2]
 	mut branches := []string{cap: indices.len}
 	for index in indices {
 		branches << '\t\t"${index}" {
@@ -903,7 +903,7 @@ ${branches.join('\n')}
 	wrapped_source, wrapped_output := borrow_storage_wrapped_array_cases()
 	for i, flags in ['', '-gc none'] {
 		name := 'owned_cleanup_allocator_${i}'
-		mut source := declarations + main_start + sum_box
+		mut source := declarations + trim_range + main_start + sum_box
 		mut outputs := {
 			'sum_box': 'drop 1\ndrop 2'
 			'trim':    'ok'
@@ -917,6 +917,11 @@ ${branches.join('\n')}
 		}
 		build := borrow_storage_compile_with_flags(name, source, flags)
 		assert build.exit_code == 0, '${name}: ${build.output}'
+		// Negative lengths must panic before dropping any elements.
+		negative := os.exec([os.join_path(borrow_storage_tmp_dir, name), '-1'])
+		assert negative.exit_code != 0, negative.output
+		assert negative.output.contains('array.trim: negative length'), negative.output
+		assert !negative.output.contains('drop 1'), negative.output
 		for case_name, expected in outputs {
 			run := os.exec([os.join_path(borrow_storage_tmp_dir, name), case_name])
 			assert run.exit_code == 0, '${name} ${case_name}: ${run.output}'

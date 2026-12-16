@@ -521,7 +521,8 @@ fn (mut g FlatGen) collect_interface_impls() {
 			g.iface_type_ids[interface_dispatch_boxed_type_key(iface_id, concrete_id)] = type_ids[concrete_id]
 		}
 		if g.is_ierror_type_name(iface_id) {
-			g.collect_ierror_method_emit_names(impls)
+			g.collect_ierror_method_emit_names(impls, g.cache_split
+				|| g.should_emit_interface_dispatch(iface_id, 'free'))
 		}
 	}
 	g.tc.end_interface_impl_queries(memo_opened)
@@ -781,9 +782,12 @@ fn (g &FlatGen) interface_dispatch_param_types(iface_name_id u32, decl_key strin
 	return decl_params
 }
 
-fn (mut g FlatGen) collect_ierror_method_emit_names(impls []u32) {
+fn (mut g FlatGen) collect_ierror_method_emit_names(impls []u32, include_free bool) {
 	for concrete in impls {
-		for method in ['msg', 'code'] {
+		for method in ['msg', 'code', 'free'] {
+			if method == 'free' && !include_free {
+				continue
+			}
 			call := g.ierror_method_call(concrete, method) or { continue }
 			g.add_ierror_method_emit_name(call.method_name)
 		}
@@ -921,6 +925,7 @@ fn (g &FlatGen) ierror_method_return_matches(method string, ret &types.Type) boo
 	return match method {
 		'msg' { clean is types.String }
 		'code' { clean.source_type_id() == flat.source_type_int }
+		'free' { clean is types.Void }
 		else { false }
 	}
 }
@@ -1166,13 +1171,19 @@ fn (g &FlatGen) ierror_array_get_base_name(node flat.Node) ?string {
 	if clean.kind == .prefix && clean.op == .mul && clean.children_count > 0 {
 		clean = g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, 0))])
 	}
-	if clean.kind != .call || clean.children_count < 2 {
+	// Lowered array loops use an in-range index instead of an array_get call.
+	// Both forms must propagate the container's stack pointer aliases.
+	if (clean.kind != .call && !clean.is_in_range_index()) || clean.children_count < 2 {
 		return none
 	}
 	// Check the cheap base shape before resolving the call target name.
-	base := g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, 1))])
+	base_pos := if clean.kind == .index { 0 } else { 1 }
+	base := g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, base_pos))])
 	if base.kind != .ident || base.value.len == 0 {
 		return none
+	}
+	if clean.kind == .index {
+		return base.value
 	}
 	target := g.call_target_name(g.a.child(&clean, 0))
 	if target !in ['array_get', 'array__get'] {
@@ -1586,6 +1597,13 @@ fn (mut g FlatGen) interface_method_stubs() {
 	for iface_name_id, methods in g.interfaces {
 		iface_name := flat.source_type_name(iface_name_id)
 		cn := g.cname(iface_name)
+		if g.is_ierror_type_name(iface_name_id)
+			&& (g.cache_split || g.should_emit_interface_dispatch(iface_name_id, 'free')) {
+			if g.cache_split {
+				g.writeln('/* V3CACHE_MODULE main */')
+			}
+			g.gen_ierror_free_dispatch(iface_name_id)
+		}
 		for method in methods {
 			if !g.should_emit_interface_dispatch(iface_name_id, method) {
 				continue
@@ -1609,6 +1627,11 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 	for iface_name_id, methods in g.interfaces {
 		iface_name := flat.source_type_name(iface_name_id)
 		cn := g.cname(iface_name)
+		if g.is_ierror_type_name(iface_name_id)
+			&& (g.cache_split || g.should_emit_interface_dispatch(iface_name_id, 'free')) {
+			g.writeln('void IError__free(IError* i);')
+			g.ierror_dispatch_target_forward_decls(iface_name_id, 'free', 'void')
+		}
 		for method in methods {
 			if !g.should_emit_interface_dispatch(iface_name_id, method) {
 				continue
@@ -1636,7 +1659,7 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 			ret_type := g.interface_dispatch_return_type(iface_name_id, decl_key, sig_key)
 			sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 			storage_cn := g.interface_storage_c_name(iface_name_id)
-			g.write('${g.interface_dispatch_linkage()}${g.fn_return_type_name(ret_type)} ${cn}__${method}(${storage_cn}* i')
+			g.write('${g.interface_dispatch_linkage()}${g.fn_return_type_name(ret_type)} ${g.cname(mname)}(${storage_cn}* i')
 			for pi := 1; pi < sig_params.len; pi++ {
 				pct := g.interface_dispatch_param_c_type(sig_params[pi])
 				g.write(', ${pct} _a${pi - 1}')
@@ -1647,6 +1670,40 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 	if g.interfaces.len > 0 {
 		g.writeln('')
 	}
+}
+
+// Manual error cleanup owns the pointed-to allocation, even for pointer-backed
+// interfaces. Preserve the shared sentinels and invoke the concrete free method
+// before releasing the box. This dispatcher must be generated for each program.
+fn (mut g FlatGen) gen_ierror_free_dispatch(iface_name_id u32) {
+	// The dispatcher can precede the sentinel definitions. Clang requires their
+	// object linkage on the first declaration, at file scope.
+	linkage_attr := g.object_file_variable_linkage()
+	g.writeln('${linkage_attr}extern IError builtin__none__;')
+	g.writeln('${linkage_attr}extern IError builtin__error_sentinel;')
+	g.writeln('void IError__free(IError* i) {')
+	g.indent++
+	g.writeln('if (i == NULL || i->_object == NULL || i->_object == builtin__none__._object || i->_object == builtin__error_sentinel._object) return;')
+	g.writeln('switch (i->_typ) {')
+	for concrete_id in g.iface_impls[iface_name_id] or { []u32{} } {
+		id := g.iface_type_id(iface_name_id, concrete_id)
+		call := g.ierror_method_call(concrete_id, 'free') or { continue }
+		if id == 0 {
+			continue
+		}
+		params := g.tc.fn_param_types[call.method_name] or { []types.Type{} }
+		recv_is_ptr := params.len > 0 && params[0] is types.Pointer
+		recv := g.ierror_method_receiver_expr(concrete_id, call.path, recv_is_ptr)
+		g.writeln('case ${id}: ${g.interface_method_call_cname(call.method_name)}(${recv}); break;')
+	}
+	g.writeln('default: break;')
+	g.writeln('}')
+	g.writeln(g.ownership_free_call('i->_object'))
+	g.writeln('i->_object = NULL;')
+	g.writeln('i->_object_is_boxed = false;')
+	g.writeln('i->_typ = 0;')
+	g.indent--
+	g.writeln('}')
 }
 
 fn (g &FlatGen) interface_dispatch_linkage() string {
@@ -1782,7 +1839,7 @@ fn (mut g FlatGen) interface_dispatch_signature(iface_name_id u32, cn string, me
 	ret_ct := g.fn_return_type_name(ret_type)
 	sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 	storage_cn := g.interface_storage_c_name(iface_name_id)
-	mut sig := '${ret_ct} ${cn}__${method}(${storage_cn}* i'
+	mut sig := '${ret_ct} ${g.cname(mname)}(${storage_cn}* i'
 	for pi := 1; pi < sig_params.len; pi++ {
 		pct := g.interface_dispatch_param_c_type(sig_params[pi])
 		sig += ', ${pct} _a${pi - 1}'
@@ -1880,7 +1937,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 	mut sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 	mut arg_names := []string{}
 	storage_cn := g.interface_storage_c_name(iface_name_id)
-	g.write('${g.interface_dispatch_linkage()}${ret_ct} ${cn}__${method}(${storage_cn}* i')
+	g.write('${g.interface_dispatch_linkage()}${ret_ct} ${g.cname(mname)}(${storage_cn}* i')
 	for pi := 1; pi < sig_params.len; pi++ {
 		pct := g.interface_dispatch_param_c_type(sig_params[pi])
 		an := '_a${pi - 1}'
@@ -1932,7 +1989,8 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 				}
 				g.write('\t\tcase ${id}: ')
 				dispatched_ids << id
-				mut call := '${g.cname(concrete)}__${method}(${recv}'
+				target_name := '${concrete}.${method}'
+				mut call := '${g.cname(target_name)}(${recv}'
 				for ai, an in arg_names {
 					arg_idx := ai + 1
 					concrete_param := if arg_idx < concrete_params.len {
@@ -2039,7 +2097,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 	if panic_on_default {
 		if g.is_shared {
 			for id in dispatched_ids {
-				g.interface_exports << '\t{"${cn}", "${method}", ${id}u, (void*)${cn}__${method}},'
+				g.interface_exports << '\t{"${cn}", "${method}", ${id}u, (void*)${g.cname(mname)}},'
 			}
 		}
 		g.gen_interface_dispatch_export_lookup(cn, method, ret_ct, storage_cn, sig_params,
