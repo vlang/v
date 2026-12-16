@@ -968,11 +968,10 @@ fn upgrade_req(path string, extra string) string {
 	return 'GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Key: ${ws_test_key}\r\nSec-WebSocket-Version: 13\r\n${extra}\r\n'
 }
 
-// cframe is a client frame: masked, as RFC 6455 requires.
-fn cframe(op u8, fin bool, payload []u8) []u8 {
-	mask := [u8(0x37), 0xfa, 0x21, 0x3d]
-	mut out := [u8((if fin { 0x80 } else { 0 }) | op)]
-	n := payload.len
+const client_mask = [u8(0x37), 0xfa, 0x21, 0x3d]
+
+fn append_client_header(mut out []u8, op u8, fin bool, n int) {
+	out << u8((if fin { 0x80 } else { 0 }) | op)
 	if n < 126 {
 		out << u8(0x80 | n)
 	} else if n < 65536 {
@@ -983,10 +982,22 @@ fn cframe(op u8, fin bool, payload []u8) []u8 {
 			out << u8(u64(n) >> (56 - 8 * i))
 		}
 	}
-	out << mask
+	out << client_mask
+}
+
+fn append_cframe(mut out []u8, op u8, fin bool, payload []u8) {
+	// A masked frame header occupies at most 14 bytes.
+	out.ensure_cap(out.len + 14 + payload.len)
+	append_client_header(mut out, op, fin, payload.len)
 	for i, b in payload {
-		out << b ^ mask[i & 3]
+		out << b ^ client_mask[i & 3]
 	}
+}
+
+// cframe is a client frame: masked, as RFC 6455 requires.
+fn cframe(op u8, fin bool, payload []u8) []u8 {
+	mut out := []u8{cap: 14 + payload.len}
+	append_cframe(mut out, op, fin, payload)
 	return out
 }
 
@@ -1075,9 +1086,9 @@ fn test_echo_text_binary_and_burst() {
 	mut w, mut c, _ := fresh('/ws', '')
 	bin := []u8{len: 256, init: u8(index * 7)}
 	mut b := ctext('hello')
-	b << cframe(http1.ws_binary, true, bin)
+	append_cframe(mut b, http1.ws_binary, true, bin)
 	for i in 0 .. 5 {
-		b << ctext('msg-${i}')
+		append_cframe(mut b, http1.ws_text, true, 'msg-${i}'.bytes())
 	}
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
@@ -1094,7 +1105,7 @@ fn test_frames_behind_the_upgrade_in_one_read() {
 	mut w := new_ws_worker(Options{ send_date: false })
 	mut c := new_conn()
 	mut b := upgrade_req('/ws', '').bytes()
-	b << ctext('early')
+	append_cframe(mut b, http1.ws_text, true, 'early'.bytes())
 	feed(mut w, mut c, b)
 	f := sframes(after_head(c.wbuf))
 	assert f.len == 1 && f[0].data.bytestr() == 'early'
@@ -1105,7 +1116,7 @@ fn test_frames_split_across_reads() {
 	msg := 'x'.repeat(300) // 16-bit length
 	b := ctext(msg)
 	for i in 0 .. b.len {
-		feed(mut w, mut c, [b[i]])
+		feed(mut w, mut c, b[i..i + 1])
 		if i < b.len - 1 {
 			assert c.wbuf.len == 0
 		}
@@ -1126,9 +1137,9 @@ fn test_large_message_uses_64_bit_length() {
 fn test_fragments_with_ping_between() {
 	mut w, mut c, _ := fresh('/ws', '')
 	mut b := cframe(http1.ws_text, false, 'frag'.bytes())
-	b << cframe(0, false, 'men'.bytes())
-	b << cframe(http1.ws_ping, true, 'p!'.bytes())
-	b << cframe(0, true, 'ted'.bytes())
+	append_cframe(mut b, 0, false, 'men'.bytes())
+	append_cframe(mut b, http1.ws_ping, true, 'p!'.bytes())
+	append_cframe(mut b, 0, true, 'ted'.bytes())
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
 	assert f.len == 2
@@ -1167,7 +1178,7 @@ fn test_pong_is_absorbed() {
 fn test_client_close_is_answered() {
 	mut w, mut c, _ := fresh('/ws', '')
 	mut b := cclose(1000)
-	b << ctext('after close')
+	append_cframe(mut b, http1.ws_text, true, 'after close'.bytes())
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
 	assert f.len == 1 && f[0].op == http1.ws_close && f[0].data == [u8(0x03), 0xe8]
@@ -1201,7 +1212,7 @@ fn test_protocol_errors_close_the_connection() {
 	fails_with(cframe(http1.ws_ping, true, []u8{len: 126}), 1002)
 	fails_with(cframe(0, true, 'x'.bytes()), 1002)
 	mut two_starts := cframe(http1.ws_text, false, 'a'.bytes())
-	two_starts << ctext('b')
+	append_cframe(mut two_starts, http1.ws_text, true, 'b'.bytes())
 	fails_with(two_starts, 1002)
 	fails_with(cframe(http1.ws_close, true, [u8(3)]), 1002)
 	fails_with(cclose(1005), 1002)
@@ -1212,18 +1223,20 @@ fn test_protocol_errors_close_the_connection() {
 	fails_with(cframe(http1.ws_close, true, bad_reason), 1007)
 	fails_with(ctext('y'.repeat(101)), 1009)
 	mut grown := cframe(http1.ws_binary, false, []u8{len: 60})
-	grown << cframe(0, true, []u8{len: 41})
+	append_cframe(mut grown, 0, true, []u8{len: 41})
 	fails_with(grown, 1009)
 	// the size check comes from the header alone, before the payload arrives
 	mut w, mut c, _ := fresh('/small', '')
-	feed(mut w, mut c, cframe(http1.ws_binary, true, []u8{len: 1 << 20})[..14])
+	mut header := []u8{cap: 14}
+	append_client_header(mut header, http1.ws_binary, true, 1 << 20)
+	feed(mut w, mut c, header)
 	assert c.close_after && c.ws_code == 1009
 }
 
 fn test_server_close_waits_for_the_client() {
 	mut w, mut c, _ := fresh('/ws', '')
 	mut b := ctext('bye')
-	b << ctext('ignored')
+	append_cframe(mut b, http1.ws_text, true, 'ignored'.bytes())
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
 	assert f.len == 1 && f[0].op == http1.ws_close && f[0].data.bytestr()[2..] == 'done'
@@ -1307,10 +1320,7 @@ fn test_backpressure_pauses_reading_frames() {
 	unsafe {
 		c.wbuf.len = 0
 	}
-	mut b := []u8{}
-	for _ in 0 .. 20 {
-		b << ctext('0123456789')
-	}
+	b := ctext('0123456789').repeat(20)
 	unsafe { c.rbuf.push_many(b.data, b.len) }
 	w.process(mut c)
 	first := sframes(c.wbuf).len
@@ -1329,8 +1339,8 @@ fn test_backpressure_pauses_reading_frames() {
 fn test_echo_allocates_nothing() {
 	mut w, mut c, _ := fresh('/ws', '')
 	mut b := ctext('hello there')
-	b << cframe(http1.ws_binary, true, []u8{len: 300})
-	b << cframe(http1.ws_ping, true, 'p'.bytes())
+	append_cframe(mut b, http1.ws_binary, true, []u8{len: 300})
+	append_cframe(mut b, http1.ws_ping, true, 'p'.bytes())
 	run_ws := fn [b] (mut w Worker, mut c Conn) {
 		unsafe {
 			c.wbuf.len = 0
