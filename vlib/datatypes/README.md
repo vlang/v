@@ -30,6 +30,7 @@ println(stack)
 - [x] Trie (prefix tree)
 - [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
+- [x] BiMap (bidirectional map)
 - [x] Quadtree
 - [x] Bloom filter
 - [x] CRDT Conflict-free replicated data types (`datatypes.crdt`)
@@ -71,6 +72,18 @@ singletons first; it returns `true` only when two distinct sets were merged.
 `connected(a, b)` reports whether both present elements share a set and does not add
 missing elements. `find(element)` returns an optional representative and compresses
 the path to it. `clear()` removes all elements while keeping the structure usable.
+
+## BiMap
+
+`new_bimap[K, V]()` creates an empty bidirectional map. Both keys and values must be valid
+V map keys and must be unique. `set(key, value)` preserves the bijection: rebinding an
+existing key to an unused value releases its old value, setting the same pair is a no-op,
+and a value already mapped to another key returns an error and leaves the map unchanged.
+`get(key) ?V` and `get_key(value) ?K` look up either direction, while `contains_key`,
+`contains_value`, `len`, and `is_empty` inspect the map. `delete(key) bool` and
+`delete_value(value) bool` remove both sides of the mapping, and `clear()` resets the map.
+`keys()` returns keys in insertion order, `values()` returns values in the corresponding
+key insertion order, `copy()` returns an independent copy, and `==` compares key-value pairs.
 
 ## Ordered B-trees
 
