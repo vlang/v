@@ -603,7 +603,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 		val_name := if val_id >= 0 { t.a.nodes[val_id].value } else { '' }
 		if map_iter_is_map {
 			// map[K]V: child0 (key) -> key type, child1 (val) -> value type
-			key_type := source_type_syntax(map_iter_type).first_bracket_raw_inner()
+			key_type := t.map_key_type(map_iter_type)
 			if key_name.len > 0 && key_type != 0 { t.set_var_type(key_name, key_type) }
 		} else if is_array_type(iter_value_type) || iter_value_type == flat.source_type_string {
 			// []E: child0 (index) -> 'int'
@@ -1397,12 +1397,20 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 		index_cond
 	}
 	post := t.make_increment(idx_name)
-	mut elem_expr := if elem_needs_ref && is_array_type(actual_iter_type) {
-		t.array_get_ptr(container, t.make_ident(idx_name), elem_type)
+	mut elem_expr := if is_array_type(actual_iter_type) {
+		// The loop condition proves this index is in bounds. Keep the current
+		// container in the index expression because the body can reallocate it.
+		elem_index := t.make_index(container, t.make_ident(idx_name), elem_type)
+		t.a.nodes[int(elem_index)].flags |= flat.node_flag_in_range_index
+		if elem_needs_ref {
+			ptr := t.make_prefix(.amp, elem_index)
+			t.annotate(ptr, pointer_to(elem_type))
+			ptr
+		} else {
+			elem_index
+		}
 	} else if elem_needs_ref {
 		t.make_prefix(.amp, t.make_index(container, t.make_ident(idx_name), elem_type))
-	} else if is_array_type(actual_iter_type) {
-		t.array_get_value(container, t.make_ident(idx_name), elem_type)
 	} else {
 		t.make_index(container, t.make_ident(idx_name), elem_type)
 	}

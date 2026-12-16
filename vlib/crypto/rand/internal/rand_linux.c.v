@@ -7,6 +7,8 @@ module internal
 // in this file even when its C source is later compiled on an Apple host.
 $if macos || ios || openbsd {
 	#include <sys/random.h>
+} $else $if linux && amd64 && native ? {
+	#flag @DIR/getrandom_native_linux.c
 } $else {
 	#include <sys/syscall.h>
 	#insert "@VEXEROOT/vlib/crypto/rand/internal/getrandom_linux.h"
