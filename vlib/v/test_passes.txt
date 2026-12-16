@@ -150,10 +150,9 @@ vlib/crypto/sha512/sha512_shavs_test.v
 vlib/crypto/sha512/sha512_test.v
 vlib/crypto/subtle/comparison_test.v
 vlib/datatypes/sets_and_graphs_test.v
-vlib/datatypes/bstree_and_quadtree_test.v
+vlib/datatypes/trees_heaps_and_stacks_test.v
 vlib/datatypes/doubly_linked_list_test.v
 vlib/datatypes/fsm/fsm_test.v
-vlib/datatypes/heap_and_stack_test.v
 vlib/datatypes/linked_list_test.v
 vlib/datatypes/lockfree/counter_test.v
 vlib/datatypes/lockfree/ringbuffer_test.v
@@ -213,13 +212,12 @@ vlib/encoding/xml/test/spec_test.v
 vlib/eventbus/eventbus_test.v
 vlib/fasthttp/fasthttp_test.v
 vlib/fasthttp/framing_and_request_parser_test.v
-vlib/flag/cmd_exe_and_go_style_flags_test.v
 vlib/flag/flag_autofree_test.v
 vlib/flag/flag_cli_test.v
 vlib/flag/flag_from_and_parse_test.v
 vlib/flag/flag_test.v
 vlib/flag/flag_to_doc_and_struct_test.v
-vlib/flag/posix_and_v_style_flags_test.v
+vlib/flag/flag_styles_test.v
 vlib/gg/color_test.v
 vlib/gg/draw_fns_api_test.v
 vlib/gg/draw_rect_empty_test.v
@@ -280,8 +278,7 @@ vlib/math/complex/complex_test.v
 vlib/math/decimal/decimal_test.v
 vlib/math/easing/easing_test.v
 vlib/math/arithmetic_and_interpolation_test.v
-vlib/math/float_extremes_test.v
-vlib/math/powers_roots_and_factorials_test.v
+vlib/math/numeric_functions_test.v
 vlib/math/float_functions_test.v
 vlib/math/fractions/fraction_test.v
 vlib/math/math_bench_test.v
@@ -388,7 +385,7 @@ vlib/rand/wyrand/wyrand_test.v
 vlib/rand/xoroshiro128pp/xoros128pp_test.v
 vlib/readline/readline_test.v
 vlib/regex/pcre/regex_test.v
-vlib/regex/regex_anchor_and_complex_test.v
+vlib/regex/regex_anchors_classes_and_flags_test.v
 vlib/regex/regex_test.v
 vlib/runtime/runtime_test.v
 vlib/semver/semver_test.v
@@ -397,7 +394,7 @@ vlib/stbi/stbi_test.v
 vlib/strconv/atoi_test.v
 vlib/strconv/atou_test.v
 vlib/strconv/f32_f64_to_string_test.v
-vlib/strconv/converter_and_float_notation_test.v
+vlib/strconv/number_formatting_test.v
 vlib/strconv/float_parsing_and_formatting_test.v
 vlib/strconv/format_test.v
 vlib/strconv/number_to_base_test.v
@@ -437,7 +434,7 @@ vlib/time/duration_and_arithmetic_test.v
 vlib/time/misc/misc_test.v
 vlib/time/parse_autofree_test.v
 vlib/time/parse_and_unix_negative_test.v
-vlib/time/sys_mono_now_test.v
+vlib/time/timer_and_ticker_test.v
 vlib/time/time_format_test.v
 vlib/time/time_test.v
 vlib/toml/scanner/scanner_test.v
@@ -455,7 +452,7 @@ vlib/toml/tests/toml_lang_test.v
 vlib/toml/tests/toml_memory_corruption_test.v
 vlib/toml/tests/toml_rs_test.v
 vlib/toml/tests/toml_test.v
-vlib/toml/tests/toml_types_test.v
+vlib/toml/tests/numbers_and_types_test.v
 vlib/v/build_constraint/constraint_test.v
 vlib/v/compiler_errors_test.v
 vlib/v/debug/interactive_test.v
@@ -2174,7 +2171,6 @@ vlib/x/encoding/asn1/core_and_parser_test.v
 vlib/x/encoding/asn1/element_and_length_test.v
 vlib/x/encoding/asn1/oid_and_keys_test.v
 vlib/x/encoding/asn1/field_options_and_wrapper_types_test.v
-vlib/x/encoding/asn1/integer_test.v
 vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/sequence_and_set_test.v
 vlib/x/encoding/asn1/time_test.v
