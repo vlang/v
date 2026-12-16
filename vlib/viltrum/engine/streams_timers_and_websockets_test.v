@@ -1563,9 +1563,14 @@ fn upgrade(mut w Worker, mut c Conn, request []u8) {
 
 const fuzz_mask = [u8(0x5a), 0x01, 0xc3, 0x7e]
 
-fn fuzz_frame(op u8, fin bool, payload []u8) []u8 {
+fn fuzz_frame[T](op u8, fin bool, payload T) []u8 {
+	mut out := []u8{cap: 14 + payload.len}
+	append_fuzz_frame(mut out, op, fin, payload)
+	return out
+}
+
+fn append_fuzz_frame[T](mut out []u8, op u8, fin bool, payload T) {
 	n := payload.len
-	mut out := []u8{cap: 14 + n}
 	out << u8((if fin { 0x80 } else { 0 }) | op)
 	if n < 126 {
 		out << u8(0x80 | n)
@@ -1583,7 +1588,6 @@ fn fuzz_frame(op u8, fin bool, payload []u8) []u8 {
 	for i, b in payload {
 		out << b ^ fuzz_mask[i & 3]
 	}
-	return out
 }
 
 // frame_size is the length of the frame at the start of b, 0 when its header is not
@@ -1651,19 +1655,22 @@ const ws_fuzz_tokens = [[u8(0x81)], [u8(0x82)], [u8(0x80)], [u8(0x01)], [u8(0x88
 
 fn ws_fuzz_seeds() [][]u8 {
 	mut seeds := [][]u8{}
-	seeds << fuzz_frame(http1.ws_text, true, 'hello'.bytes())
+	seeds << fuzz_frame(http1.ws_text, true, 'hello')
 	seeds << fuzz_frame(http1.ws_binary, true, [u8(0), 1, 2, 0xff])
-	seeds << fuzz_frame(http1.ws_text, true, 'caf\xc3\xa9 \xf0\x9f\x98\x80'.bytes())
+	seeds << fuzz_frame(http1.ws_text, true, 'caf\xc3\xa9 \xf0\x9f\x98\x80')
 	seeds << fuzz_frame(http1.ws_text, true, []u8{len: 200, init: `a`})
-	mut frag := fuzz_frame(http1.ws_text, false, 'hel'.bytes())
-	frag << fuzz_frame(http1.ws_ping, true, 'p'.bytes())
-	frag << fuzz_frame(0, true, 'lo'.bytes())
+	// Each short masked frame has a six-byte header.
+	mut frag := []u8{cap: 3 * 6 + 3 + 1 + 2}
+	append_fuzz_frame(mut frag, http1.ws_text, false, 'hel')
+	append_fuzz_frame(mut frag, http1.ws_ping, true, 'p')
+	append_fuzz_frame(mut frag, 0, true, 'lo')
 	seeds << frag
-	seeds << fuzz_frame(http1.ws_ping, true, 'ping'.bytes())
+	seeds << fuzz_frame(http1.ws_ping, true, 'ping')
 	seeds << fuzz_frame(http1.ws_pong, true, []u8{})
 	seeds << fuzz_frame(http1.ws_close, true, [u8(0x03), 0xe8, `o`, `k`])
-	mut two := fuzz_frame(http1.ws_text, true, 'a'.bytes())
-	two << fuzz_frame(http1.ws_binary, true, 'b'.bytes())
+	mut two := []u8{cap: 2 * (6 + 1)}
+	append_fuzz_frame(mut two, http1.ws_text, true, 'a')
+	append_fuzz_frame(mut two, http1.ws_binary, true, 'b')
 	seeds << two
 	return seeds
 }
