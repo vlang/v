@@ -357,8 +357,10 @@ fn win32_path_normalization_changes_target(path string) bool {
 // are spelled as backslashes, which the prefixed form requires. Already
 // extended (`\\?\`, `\\.\`) paths, paths the prefix cannot spell
 // (relative, drive-relative, rooted without a drive), and paths whose meaning
-// would change without Win32 normalization, are returned unchanged.
-fn windows_extended_path(path string) string {
+// would change without Win32 normalization, are returned unchanged. Items below
+// the returned path are reached by their exact names, also when those end in a
+// dot or a space, or are those of devices. It is only available on Windows.
+pub fn windows_extended_path(path string) string {
 	if win32_path_normalization_changes_target(path) {
 		return path
 	}

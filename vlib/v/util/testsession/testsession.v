@@ -141,11 +141,22 @@ pub fn remove_stale(parent string) {
 	}
 }
 
+// remove_tree deletes the session folder `dir` once, whatever names the tests left in it. On
+// Windows a plain path drops a dot or a space at the end of a name, and takes some names as
+// devices, so the folder is removed through its extended-length path.
+pub fn remove_tree(dir string) ! {
+	$if windows {
+		os.rmdir_all(os.windows_extended_path(os.abs_path(dir)))!
+	} $else {
+		os.rmdir_all(dir)!
+	}
+}
+
 // remove deletes the session folder `dir`. Retry while interrupted children, or a virus
 // scanner, still use its files.
 pub fn remove(dir string) {
 	for _ in 0 .. 10 {
-		os.rmdir_all(dir) or {}
+		remove_tree(dir) or {}
 		if !os.exists(dir) {
 			return
 		}
