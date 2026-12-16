@@ -533,7 +533,8 @@ pub fn unsigned_shift_result_type(t Type) Type {
 			}
 			64 { Type(u64_) }
 			128 { Type(u128_) }
-			else { Type(u32_) }
+			32 { Type(u32_) }
+			else { Type(Primitive{ props: .integer | .unsigned, size: t.size }) }
 		}
 	}
 	return match t {

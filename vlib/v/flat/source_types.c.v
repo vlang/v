@@ -127,7 +127,8 @@ fn source_type_spelling_shape(text string) SourceTypeShape {
 	if text.contains('typeof') { shape.set(.typeof_name) }
 	if text.len >= 8 && text.contains('typeof(') { shape.set(.typeof_expr) }
 	if text in ['bool', 'string', 'void', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32',
-		'u64', 'f32', 'f64', 'rune', 'uint', 'isize', 'usize', 'voidptr', 'byteptr', 'charptr'] {
+		'u64', 'f32', 'f64', 'rune', 'uint', 'isize', 'usize', 'voidptr', 'byteptr', 'charptr']
+		|| is_custom_integer_name(text) {
 		shape.set(.builtin_alias)
 	}
 	if text == 'struct' || text.ends_with('.struct') { shape.set(.anonymous_struct) }
@@ -177,12 +178,12 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 		7 { text in ['voidptr', 'byteptr', 'charptr'] }
 		else { false }
 	}
-	if builtin {
+	if builtin || is_custom_integer_name(text) {
 		shape.set(.builtin_alias)
 	} else {
 		query.set(.struct_candidate)
 	}
-	if builtin || text in ['char', 'nil', 'none', 'i128', 'u128'] {
+	if shape.has(.builtin_alias) || text in ['char', 'nil', 'none', 'i128', 'u128'] {
 		shape.set(.context_independent)
 	}
 	if text.contains('typeof') { shape.set(.typeof_name) }
@@ -337,6 +338,7 @@ fn source_type_spelling_context_independent(text string) bool {
 	leaf := unsafe { text.substr_unsafe(start, text.len) }
 	// Keep the builtin leaves accepted by types.is_builtin_type_name, excluding
 	// the open container names `map` and `array`, which still require resolution.
+	if is_custom_integer_name(leaf) { return true }
 	return match leaf.len {
 		2 { leaf in ['i8', 'u8'] }
 		3 { leaf in ['int', 'i16', 'i32', 'i64', 'u16', 'u32', 'u64', 'f32', 'f64', 'nil'] }

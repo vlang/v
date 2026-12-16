@@ -19,14 +19,15 @@ const canonical_identity_cache_slots = 4096
 @[heap]
 struct TypeInterner {
 mut:
-	lock       &sync.RwMutex = unsafe { nil }
-	types      []&Type
-	names      []u32
-	buckets    map[u64]TypeId
-	entries    []&CanonicalTypeEntry
-	recent     [4096]voidptr
-	identities [canonical_identity_cache_slots]voidptr
-	primitives [8192]voidptr
+	lock                &sync.RwMutex = unsafe { nil }
+	types               []&Type
+	names               []u32
+	buckets             map[u64]TypeId
+	entries             []&CanonicalTypeEntry
+	recent              [4096]voidptr
+	identities          [canonical_identity_cache_slots]voidptr
+	primitives          [8192]voidptr
+	has_custom_integers bool
 }
 
 fn new_type_interner() &TypeInterner {
@@ -59,6 +60,7 @@ fn (mut i TypeInterner) intern_locked(t &Type, hash u64) (TypeId, &Type) {
 		break
 	}
 	owned := i.own_value(t)
+	if t is Primitive && is_custom_integer(t) { i.has_custom_integers = true }
 	for {
 		if key !in i.buckets {
 			break

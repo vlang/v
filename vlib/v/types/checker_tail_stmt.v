@@ -9762,6 +9762,9 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	expected_raw := expected
 	node := tc.a.nodes[int(id)]
 	clean_expected := unalias_type(expected)
+	if node.kind in [.int_literal, .prefix] && is_custom_integer(clean_expected) && tc.should_diagnose(id) {
+		tc.check_integer_literal_cast_overflow(id, node, id, expected)
+	}
 	if clean_expected.is_float()
 		&& (tc.is_untyped_float_literal_expr(id) || tc.integer_literal_source(id) != none) {
 		return tc.adopt_expr_type(id, expected_raw)
@@ -11605,6 +11608,9 @@ fn call_arg_numeric_promotion_index(name_id u32) int {
 }
 
 fn call_arg_implicit_numeric_widening(actual &Type, expected &Type) bool {
+	if is_custom_integer(actual) || is_custom_integer(expected) {
+		return width_can_widen(actual, expected)
+	}
 	actual_name_id := unalias_type(actual).source_type_id()
 	expected_name_id := unalias_type(expected).source_type_id()
 	if actual_name_id == flat.source_type_f32 && expected_name_id == flat.source_type_f64 {
@@ -21439,6 +21445,7 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		if t.size == 0 && t.props.has(.integer) && !t.props.has(.unsigned) {
 			return platform_int_c_type
 		}
+		if is_custom_integer(t) { return '__v_' + prim_name_from(t.props, t.size) }
 		return prim_c_type_from(t.props, t.size)
 	}
 	if t is Array {

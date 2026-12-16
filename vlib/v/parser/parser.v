@@ -13832,6 +13832,18 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 					pos:   token.new_span(p.cur_file_id, name_pos, name_end)
 				})
 			}
+			// A fixed integer's precision is already known here. Keep the call
+			// intact for vfmt, and leave ordinary uses of bitsof alone.
+			if name == 'bitsof' && !p.prefs.is_fmt && p.tok == .lpar && p.peek() == .name
+				&& !p.is_local_binding(p.peek_lit) {
+				width := flat.integer_width(p.peek_lit)
+				if width != 0 {
+					p.next()
+					p.next()
+					p.check(.rpar)
+					return p.add_val_id_at(1, int(width).str(), p.span_to(name_pos))
+				}
+			}
 			if name == 'sql' && p.starts_sql_expr() {
 				return p.sql_expr(name_pos)
 			}
@@ -13919,7 +13931,8 @@ fn (mut p Parser) prefix_expr(stop_at_struct_field bool) flat.NodeId {
 			// type cast: TypeName(expr) or builtin_type(expr)
 			if p.tok == .lpar && local_type_name.len > 0
 				&& ((local_type_name[0] >= `A` && local_type_name[0] <= `Z`)
-					|| is_builtin_type(name) || p.is_generated_type_name(name)) {
+					|| (is_builtin_type(name) && !(flat.is_custom_integer_name(name) && p.is_local_binding(name)))
+					|| p.is_generated_type_name(name)) {
 				local_type_name = p.canonical_integer_type(local_type_name, name_pos, name_end)
 				p.next() // skip (
 				if !p.prefs.is_fmt && p.tok == .rpar && (local_type_name in p.cur_fn_generic_params
@@ -19879,9 +19892,10 @@ fn write_utf8_codepoint(buf &u8, j int, code u32) int {
 }
 
 fn is_builtin_type(name string) bool {
-	return name in ['int', 'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128',
-		'f32', 'f64', 'bool', 'string', 'rune', 'char', 'voidptr', 'charptr', 'byteptr', 'uint',
-		'usize', 'isize', 'array', 'map', 'mapnode', '_result', '_option', 'any']
+	return flat.is_custom_integer_name(name) || name in ['int', 'i8', 'i16', 'i32', 'i64', 'i128',
+		'u8', 'u16', 'u32', 'u64', 'u128', 'f32', 'f64', 'bool', 'string', 'rune', 'char', 'voidptr',
+		'charptr', 'byteptr', 'uint', 'usize', 'isize', 'array', 'map', 'mapnode', '_result', '_option',
+		'any']
 }
 
 const parser_builtin_type_ids = [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
@@ -19894,7 +19908,7 @@ const parser_builtin_type_ids = [flat.source_type_int, flat.source_type_i8, flat
 	flat.source_type_id('_result'), flat.source_type_id('_option'), flat.source_type_id('any')]
 
 fn is_builtin_type_id(name u32) bool {
-	return name in parser_builtin_type_ids
+	return name in parser_builtin_type_ids || flat.source_type_shape(name).has(.builtin_alias)
 }
 
 fn parser_name_can_start_pointer_type(name string) bool {
