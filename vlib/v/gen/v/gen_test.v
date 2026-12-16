@@ -3286,3 +3286,15 @@ fn test_json_migration_expands_long_encode_calls() {
 	empty_out := vfmt_with_json_migration('encode_pretty_no_args', empty)
 	assert vfmt('encode_pretty_no_args_twice', empty_out) == empty_out, empty_out
 }
+
+fn test_formatter_preserves_comptime_block() {
+	source := 'fn main() {
+	text := $comptime {
+		n := 10
+		n.str()
+	}
+	assert text == $comptime { 10.str() }
+}
+'
+	assert vfmt('comptime_block', source) == source
+}

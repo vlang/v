@@ -1792,3 +1792,11 @@ fn test_shared_sizeof_scan_preserves_deferred_sibling_constant_context() {
 		assert p.translated_sizeof_type_names[p.translated_sizeof_type_key(flat.source_type_id('Choice'))]
 	}
 }
+
+fn test_comptime_block_requires_final_expression() {
+	for body in ['', 'n := 10'] {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('comptime_block.v', 'fn main() { x := $comptime { ${body} } }')
+		assert p.diagnostics.any(it.message == '`$comptime` block requires a final expression'), p.diagnostics.str()
+	}
+}

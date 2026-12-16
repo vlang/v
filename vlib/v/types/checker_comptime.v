@@ -14415,7 +14415,7 @@ fn (mut tc TypeChecker) check_block(id flat.NodeId, node flat.Node) {
 		}
 	} else {
 		value_tail := (is_unsafe && !tc.is_statement_node(id))
-			|| tc.block_is_comptime_expression_value(id)
+			|| node.value == 'comptime' || tc.block_is_comptime_expression_value(id)
 		tc.check_statement_sequence(node, 0, value_tail)
 		if value_tail && node.children_count > 0 {
 			// Preserve lexical smartcasts on expression-block tails. The parser's
