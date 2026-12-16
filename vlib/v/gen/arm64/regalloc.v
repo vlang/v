@@ -54,6 +54,9 @@ const indirect_arg_home = 54
 // A narrow load can perform the following integer extension itself.
 const extended_load_home = 55
 
+// An adjacent arithmetic instruction or comparison extends this operand.
+const extended_operand_home = 56
+
 // A float value's home is d8-d15, recorded above the integer register numbers.
 const float_home_base = 64
 
@@ -622,6 +625,11 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				g.regalloc_assign_home(iv.value, iv.folded_home, 0)
 				continue
 			}
+			if !iv.crosses && iv.uses == 1 && iv.end == iv.start + 1
+				&& g.can_fold_extension(func, iv) {
+				g.regalloc_assign_home(iv.value, extended_operand_home, 0)
+				continue
+			}
 			if iv.branch_use && !iv.crosses && iv.end == iv.start + 1 {
 				if cond := g.branch_condition(iv.value) {
 					g.regalloc_assign_home(iv.value, int(cond), flags_home_base)
@@ -708,6 +716,40 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	pairs := g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
 	g.coalesce_phi_copies(func)
 	return pairs
+}
+
+// Folding into the next instruction keeps the source live until that
+// instruction reads its operands. Leave load-extension pairs to the load.
+fn (g &Gen) can_fold_extension(func &ssa.Function, iv LiveInterval) bool {
+	v := g.m.values[iv.value]
+	if v.kind != .instruction { return false }
+	ext := g.m.instrs[v.index]
+	if ext.op !in [.zext, .sext] || ext.operands.len != 1 || g.m.type_size(v.typ) != 8
+		|| g.m.type_store.types[v.typ].kind != .int_t {
+		return false
+	}
+	src := g.m.values[ext.operands[0]]
+	if g.narrow_int_width(src.typ) == 0 || (src.kind == .instruction && g.m.instrs[src.index].op == .load) {
+		return false
+	}
+	bi := g.ra_value_block[iv.value - g.slot_value_base]
+	ids := g.m.blocks[func.blocks[bi]].instrs
+	next := g.m.values[ids[iv.end - g.ra_block_first[bi]]]
+	if next.kind != .instruction { return false }
+	op := g.m.instrs[next.index]
+	if op.operands.len != 2 || op.op !in [.add, .sub, .eq, .ne, .lt, .le, .gt, .ge, .ult, .ule,
+		.ugt, .uge]
+		|| g.is_float_type(op.typ) {
+		return false
+	}
+	left := op.operands[0] == iv.value
+	if left && op.op !in [.add, .eq, .ne] { return false }
+	other := op.operands[if left { 1 } else { 0 }]
+	if !g.regalloc_scalar(other) || g.is_float_type(g.m.values[other].typ) { return false }
+	if left && g.m.values[other].kind == .constant {
+		return op.op in [.eq, .ne] && g.narrow_int_width(src.typ) == 32 && g.is_zero_const(other)
+	}
+	return true
 }
 
 // A loop update often computes a value solely to copy it to the phi
