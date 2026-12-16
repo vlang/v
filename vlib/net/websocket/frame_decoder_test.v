@@ -5,6 +5,9 @@ import net
 import io
 import encoding.utf8
 
+const decoder_payload_sizes = [0, 1, 2, 124, 125, 126, 127, 255, 1024, 65535, 65536]!
+const data_frame_opcodes = [u8(0x01), 0x02, 0x81, 0x82]!
+const nonpositive_limits = [-1, 0]!
 const decoder_test_mask = [u8(3), 7, 11, 13]
 
 fn decoder_wire(payload []u8, opcode u8) []u8 {
@@ -27,7 +30,7 @@ fn decoder_wire(payload []u8, opcode u8) []u8 {
 }
 
 fn test_decoder_tcp_splits_and_length_boundaries() {
-	for size in [0, 1, 2, 124, 125, 126, 127, 255, 1024, 65535, 65536] {
+	for size in decoder_payload_sizes {
 		payload := []u8{len: size, init: u8(index % 256)}
 		wire := decoder_wire(payload, 0x82)
 		for split in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 13, wire.len / 2, wire.len - 1] {
@@ -188,7 +191,7 @@ fn test_decoder_fragmented_binary_at_limit_with_empty_continuation() {
 fn test_decoder_rejects_new_data_frames_during_fragmentation() {
 	first_wire := decoder_wire('first'.bytes(), 0x01)
 	next_payload := 'next'.bytes()
-	for opcode in [u8(0x01), 0x02, 0x81, 0x82]! {
+	for opcode in data_frame_opcodes {
 		mut decoder := ServerFrameDecoder{}
 		mut first := first_wire.clone()
 		assert decoder.decode(mut first).kind == .fragment
@@ -215,7 +218,7 @@ fn test_decoder_rejects_noncanonical_64_bit_length_and_nonpositive_limits() {
 	mut decoder := ServerFrameDecoder{}
 	mut wire := [u8(0x82), 0xff, 0, 0, 0, 0, 0, 0, 0xff, 0xff]
 	assert decoder.decode(mut wire).close_code == 1002
-	for limit in [-1, 0] {
+	for limit in nonpositive_limits {
 		mut invalid := ServerFrameDecoder{ max_message_bytes: limit }
 		mut empty := decoder_wire([]u8{}, 0x81)
 		assert invalid.decode(mut empty).close_code == 1009
@@ -421,6 +424,7 @@ fn control_length_send(mut ws Client, path int, opcode OPCode, payload []u8) ! {
 	}
 }
 
+const close_reason_lengths = [123, 124]!
 const server_modes = [false, true]!
 const control_opcodes = [OPCode.ping, .pong, .close]!
 const oversized_control_lengths = [126, 200]!
@@ -502,7 +506,7 @@ fn close_length_callback(mut ws Client, code int, reason string, mut events Clos
 
 fn test_public_close_reason_boundary_preserves_wire_and_lifecycle() ! {
 	for is_server in server_modes {
-		for reason_length in [123, 124] {
+		for reason_length in close_reason_lengths {
 			mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 			mut socket := net.dial_tcp(listener.addr()!.str())!
 			mut peer := listener.accept()!
@@ -651,6 +655,8 @@ fn test_parse_frame_header_valid_64bit_length_and_int_boundary() ! {
 	}
 }
 
+const header_split_modes = [false, true]!
+const sender_close_modes = [false, true]!
 const header_test_mask = [u8(0x37), 0xfa, 0x21, 0x80]
 
 fn header_test_frame(payload []u8, masked bool, opcode u8) []u8 {
@@ -822,7 +828,7 @@ fn test_header_reads_with_split_and_coalesced_frames() ! {
 		for payload in expected {
 			frames << header_test_frame(payload, masked, 0x82)
 		}
-		for split_headers in [false, true] {
+		for split_headers in header_split_modes {
 			mut client, mut sender := header_test_pair(masked)!
 			mut writer := spawn header_test_write(mut sender, frames, split_headers)
 			for i, payload in expected {
@@ -870,7 +876,7 @@ fn test_header_reads_propagate_eof_and_timeouts_in_each_field() ! {
 	// Partial base header, 16/64-bit length, and each form of masking key.
 	for partial in [[u8(0x82)], [u8(0x82), 126, 0], [u8(0x82), 127, 0, 0, 0], [u8(0x82), 0x80,
 		1, 2], [u8(0x82), 0xfe, 0, 126, 1, 2], [u8(0x82), 0xff, 0, 0, 0, 0, 0, 1, 0, 0, 1, 2]] {
-		for close_sender in [false, true] {
+		for close_sender in sender_close_modes {
 			mut client, mut sender := header_test_pair(partial.len > 1 && partial[1] & 0x80 != 0)!
 			written := sender.write(partial)!
 			assert written == partial.len
@@ -1137,7 +1143,7 @@ fn ownership_write(mut client Client, values [][]u8) {
 }
 
 fn test_received_payloads_remain_owned_after_later_reads() ! {
-	for server in [false, true] {
+	for server in server_modes {
 		mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 		mut tcp := net.dial_tcp(listener.addr()!.str())!
 		mut accepted := listener.accept()!
@@ -1178,13 +1184,16 @@ fn send_batch(mut client Client, messages []Message) !int {
 	return client.write_messages(messages)
 }
 
+const batch_payload_lengths = [0, 125, 126, 65535, 65536]!
+const batch_server_modes = [true, false]!
+
 fn test_batch_preserves_messages_and_length_boundaries() ! {
 	mut messages := []Message{cap: 6}
-	for length in [0, 125, 126, 65535, 65536] {
+	for length in batch_payload_lengths {
 		messages << Message{ opcode: .binary_frame, payload: []u8{len: length, init: u8(index % 251)} }
 	}
 	messages << Message{ opcode: .ping, payload: 'probe'.bytes() }
-	for server in [true, false] {
+	for server in batch_server_modes {
 		mut sender, mut receiver := batch_pair(server)!
 		mut writer := spawn send_batch(mut sender, messages)
 		for expected in messages {
@@ -1233,7 +1242,7 @@ fn test_batch_rejects_close_frames_before_sending_any_message() ! {
 		opcode:  .text_frame
 		payload: 'batch data'.bytes()
 	}
-	for server in [true, false] {
+	for server in batch_server_modes {
 		for messages in [[close_message], [close_message, data_message], [data_message, close_message],
 			[data_message, close_message, data_message]] {
 			mut sender, mut receiver := batch_pair(server)!
