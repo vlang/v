@@ -294,13 +294,19 @@ fn feed(mut w Worker, mut c Conn, b []u8) {
 // take is the output so far, as a socket that takes everything would get it: what
 // h2_pump stages once wbuf is out included.
 fn take(mut w Worker, mut c Conn) []u8 {
-	mut out := c.wbuf.clone()
-	c.wbuf.clear()
-	for !isnil(c.h2) && w.h2_pump(mut c) {
+	mut out := []u8{cap: c.wbuf.len}
+	take_into(mut w, mut c, mut out)
+	return out
+}
+
+fn take_into(mut w Worker, mut c Conn, mut out []u8) {
+	for {
 		out << c.wbuf
 		c.wbuf.clear()
+		if isnil(c.h2) || !w.h2_pump(mut c) {
+			break
+		}
 	}
-	return out
 }
 
 fn parse(b []u8) []Frame {
@@ -763,7 +769,7 @@ fn feed_all(mut w Worker, mut c Conn, b []u8) []u8 {
 	mut out := []u8{}
 	for _ in 0 .. 10000 {
 		w.process(mut c)
-		out << take(mut w, mut c)
+		take_into(mut w, mut c, mut out)
 		if c.rbuf.len == 0 || c.close_after {
 			break
 		}
@@ -789,10 +795,10 @@ fn test_one_read_is_answered_a_batch_at_a_time() {
 	assert c.wbuf.cap <= shrink_wbuf_above
 	mut out := []u8{}
 	for c.rbuf.len > 0 {
-		out << take(mut w, mut c)
+		take_into(mut w, mut c, mut out)
 		w.process(mut c)
 	}
-	out << take(mut w, mut c)
+	take_into(mut w, mut c, mut out)
 	r := cl.responses(parse(out))
 	for i in 0 .. 8 {
 		assert r[u32(2 * i + 1)].status == '200'
@@ -853,7 +859,8 @@ fn test_flow_control_holds_and_releases() {
 	mut fs := parse(take(mut w, mut c))
 	mut r := cl.responses(fs)
 	assert r[1].status == '200' && r[1].body.len == 1000 && !r[1].ended
-	mut got := r[1].body.clone()
+	mut got := []u8{cap: big_body.len}
+	got << r[1].body
 	// the stream window opens; the connection window (65535) then holds it
 	feed(mut w, mut c, window_update(1, 200000))
 	r = cl.responses(parse(take(mut w, mut c)))
@@ -921,7 +928,8 @@ fn test_trailers_follow_the_body() {
 	feed(mut w, mut c, cl.get(3, '/bigtr'))
 	r = cl.responses(parse(take(mut w, mut c)))
 	assert r[3].body.len == 1000 && !r[3].ended && 'grpc-status' !in r[3].headers
-	mut got := r[3].body.clone()
+	mut got := []u8{cap: big_body.len}
+	got << r[3].body
 	feed(mut w, mut c, window_update(3, 200000))
 	r = cl.responses(parse(take(mut w, mut c)))
 	assert !r[3].ended && 'grpc-status' !in r[3].headers // the connection window holds it
@@ -937,7 +945,7 @@ fn test_trailers_follow_the_body() {
 	feed(mut w, mut c, cl.get(5, '/big'))
 	mut all := take(mut w, mut c)
 	feed(mut w, mut c, window_update(5, 200000))
-	all << take(mut w, mut c)
+	take_into(mut w, mut c, mut all)
 	fs = parse(all)
 	assert cl.responses(fs)[5].ended
 	assert fs.filter(it.stream == 5 && it.typ == http2.frame_headers).len == 1
@@ -956,7 +964,8 @@ fn test_file_answer_streams() {
 	b << cl.get(1, '/file')
 	feed(mut w, mut c, b)
 	mut r := cl.responses(parse(take(mut w, mut c)))
-	mut got := r[1].body.clone()
+	mut got := []u8{cap: data.len}
+	got << r[1].body
 	assert r[1].headers['content-length'] == '150000' && !r[1].ended
 	feed(mut w, mut c, window_update(1, 1 << 20))
 	r = cl.responses(parse(take(mut w, mut c)))
@@ -1382,11 +1391,16 @@ fn test_h2_fuzz() {
 // held output as the windows allow, then what streams with nothing left to send
 // generate, until neither moves.
 fn flow(mut w Worker, mut c Conn) []u8 {
-	mut out := take(mut w, mut c)
-	for !isnil(c.h2) && (w.h2_drain(mut c) > 0 || c.wbuf.len > 0) {
-		out << take(mut w, mut c)
-	}
+	mut out := []u8{cap: c.wbuf.len}
+	flow_into(mut w, mut c, mut out)
 	return out
+}
+
+fn flow_into(mut w Worker, mut c Conn, mut out []u8) {
+	take_into(mut w, mut c, mut out)
+	for !isnil(c.h2) && (w.h2_drain(mut c) > 0 || c.wbuf.len > 0) {
+		take_into(mut w, mut c, mut out)
+	}
 }
 
 // ticks runs every stream timer as the event loop does once each is due, without
@@ -1396,7 +1410,7 @@ fn ticks(mut w Worker, mut c Conn) []u8 {
 	for w.timers.a.len > 0 {
 		t := w.timers.pop()
 		if t.tick != 0 && w.st_tick(mut c, t.stream, t.cb(), t.arg) {
-			out << flow(mut w, mut c)
+			flow_into(mut w, mut c, mut out)
 		}
 	}
 	return out
@@ -1475,12 +1489,14 @@ fn test_h2_generated_stream_follows_the_window() {
 	assert flow(mut w, mut c).len == 0
 	feed(mut w, mut c, window_update(1, 100))
 	fs := parse(flow(mut w, mut c))
-	mut body := r[1].body.clone()
+	expected := 'chunk'.repeat(5).bytes()
+	mut body := []u8{cap: expected.len}
+	body << r[1].body
 	for f in fs {
 		assert f.typ == http2.frame_data && f.stream == 1
 		body << f.payload
 	}
-	assert body == 'chunk'.repeat(5).bytes() && fs.last().flags == http2.flag_end_stream
+	assert body == expected && fs.last().flags == http2.flag_end_stream
 	assert c.h2.open == 0 && c.h2.held == 0 && c.h2.sending == 0
 	assert h2_counts.closed == closed + 1
 }
@@ -1589,7 +1605,7 @@ fn test_h2_slow_stream_is_reset() {
 	for _ in 0 .. 3 {
 		w.deliver(http1.stream_post('news', http1.StreamId{}, http1.StreamId{}, big.data, big.len), mut
 			conns, mut touched)
-		out << flow(mut w, mut c)
+		flow_into(mut w, mut c, mut out)
 	}
 	r := cl.responses(parse(out))
 	assert r[3].reset == http2.err_cancel && r[3].body.len == 0
