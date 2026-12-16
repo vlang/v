@@ -638,6 +638,14 @@ fn test_pipe_read_while_process_is_alive() {
 	assert p.code == 0
 }
 
+fn test_process_is_alive_call_sets_exit_code() {
+	eprintln(@FN)
+	mut p := os.new_process($if windows { echo_process_exe_filename } $else { 'echo' })
+	p.run()
+	p.is_alive()
+	assert p.code != -1
+}
+
 fn test_pipe_read_returns_none_after_eof() {
 	eprintln(@FN)
 	mut p := os.new_process(pipe_output_exe_filename)

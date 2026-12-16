@@ -514,6 +514,7 @@ fn (mut p Process) win_is_alive() bool {
 	unsafe {
 		C.GetExitCodeProcess(wdata.proc_info.h_process, &C.DWORD(&exit_code))
 	}
+	p.code = int(i32(exit_code))
 	if exit_code == C.STILL_ACTIVE {
 		return true
 	}
