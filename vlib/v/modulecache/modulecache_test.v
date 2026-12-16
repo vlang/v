@@ -2099,3 +2099,21 @@ fn test_source_fact_names_keep_spaces_and_separators() {
 		assert false, 'a field that is not hexadecimal was read'
 	}
 }
+
+fn test_write_atomic_with_long_stamp_name() ! {
+	root := os.join_path(os.vtmp_dir(), 'v3_stamp_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	// The final file fits the ordinary Windows path limit, but repeating the
+	// basename and appending a per-writer suffix needlessly exceeds it.
+	name := 's'.repeat(240 - root.len - 1 - '.stamp'.len) + '.stamp'
+	path := os.join_path(root, name)
+	assert path.len == 240
+	write_atomic(path, 'first')!
+	assert os.read_file(path)! == 'first'
+	write_atomic(path, 'second')!
+	assert os.read_file(path)! == 'second'
+	assert os.ls(root)! == [name]
+}
