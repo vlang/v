@@ -838,6 +838,32 @@ fn prealloc_heap_active() bool {
 	return block != unsafe { nil } && block.heap_scope_depth != 0
 }
 
+// prealloc_owns reports whether ptr points into a live block of the current
+// thread's prealloc arena chain. v_realloc uses it to keep arena memory away
+// from the C allocator while still reallocating ordinary heap memory.
+@[inline; unsafe]
+fn prealloc_owns(ptr voidptr) bool {
+	if ptr == unsafe { nil } {
+		return false
+	}
+	unsafe {
+		address := uint(ptr)
+		mut block := g_memory_block
+		// The chain is doubly linked: reach the oldest block, then scan forward
+		// so blocks parked after the current one are covered too.
+		for block != 0 && block.previous != 0 {
+			block = block.previous
+		}
+		for block != 0 {
+			if address >= uint(block.start) && address < uint(block.stop) {
+				return true
+			}
+			block = block.next
+		}
+	}
+	return false
+}
+
 // Keep thread initialization and block growth out of the allocation fast path.
 @[noinline; unsafe]
 fn vmemory_block_init_thread() &VMemoryBlock {
