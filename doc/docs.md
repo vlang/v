@@ -11162,7 +11162,10 @@ by their absolute path on the machine that generated the file. The machine that 
 those files at the same paths, and a link also needs the native objects and
 library flags, which `-generate-c-project` exports. V's published `vc/v.c` and
 `vc/v_win.c` are generated this way, then rewritten by `cmd/tools/gen_vc` to
-paths relative to a V checkout, and `make` compiles them inside one.
+paths relative to a V checkout, and `make` compiles them inside one. `vc/v_win.c`
+requires checkout headers. The headers needed by `vc/v.c` depend on the target. With
+8-byte pointers it supplies its own libc declarations by default and skips helpers such
+as `vlib/os/fd_poll.h`; on 64-bit Linux it compiles without a V checkout.
 
 What is *not* portable, and is therefore decided while generating, for the host
 V runs on:

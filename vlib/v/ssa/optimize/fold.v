@@ -13,8 +13,9 @@ fn constant_fold(mut m ssa.Module) bool {
 					continue
 				}
 				instr := m.instrs[m.values[val_id].index]
-				if instr.op == .trunc && instr.operands.len == 1 {
-					if fold_integer_truncation(mut m, val_id, instr.operands[0]) {
+				if instr.operands.len == 1 && (instr.op == .trunc
+					|| (instr.op in [.zext, .sext, .bitcast] && m.target.arch == 'arm64')) {
+					if fold_integer_cast(mut m, val_id, instr.operands[0], instr.op) {
 						changed = true
 					}
 					continue
@@ -252,18 +253,32 @@ fn constant_fold(mut m ssa.Module) bool {
 	return changed
 }
 
-fn fold_integer_truncation(mut m ssa.Module, val_id ssa.ValueID, operand_id ssa.ValueID) bool {
+fn fold_integer_cast(mut m ssa.Module, val_id ssa.ValueID, operand_id ssa.ValueID, op ssa.OpCode) bool {
 	operand := m.values[operand_id]
 	if operand.kind != .constant {
 		return false
 	}
 	typ_id := m.values[val_id].typ
 	typ := m.type_store.types[typ_id]
-	if typ.kind != .int_t || typ.width <= 0 || typ.width >= 64 {
+	if typ.kind != .int_t || typ.width <= 0 || typ.width > 64 || (op == .trunc && typ.width == 64) {
 		return false
 	}
 	value := integer_constant_value(m, operand) or { return false }
-	bits := canonical_integer_bits(u64(value), typ)
+	mut raw := u64(value)
+	if op == .bitcast {
+		// Mixed signed and unsigned comparisons can introduce a cast even
+		// for zero. A full-width integer bitcast preserves all 64 bits.
+		if typ.width != 64 || m.type_store.types[operand.typ].width != 64 { return false }
+	} else if op != .trunc {
+		// The extension opcode selects how to fill the high bits, independent
+		// of the signedness attached to the source constant.
+		width := m.type_store.types[operand.typ].width
+		if width !in [8, 16, 32] || width >= typ.width { return false }
+		mask := (u64(1) << width) - 1
+		raw &= mask
+		if op == .sext && raw & (u64(1) << (width - 1)) != 0 { raw |= ~mask }
+	}
+	bits := canonical_integer_bits(raw, typ)
 	const_val := m.get_or_add_const(typ_id, bits.str())
 	m.replace_uses(val_id, const_val)
 	return true

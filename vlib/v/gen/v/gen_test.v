@@ -1582,6 +1582,70 @@ fn test_formatter_preserves_lifetime_annotations() {
 	assert vfmt('lifetime_annotations_twice', out) == out
 }
 
+fn test_formatter_distinguishes_logical_and_from_double_reference_lifetimes() {
+	source := "fn yes() bool {
+	return true
+}
+
+fn deref['a](p &&'a int) int {
+	return unsafe { **p }
+}
+
+interface Reader {
+	first() int
+	second['a](p &'a int) &'a int
+}
+
+const enabled_by_default = true
+
+struct Holder['a] {
+	active bool =
+		enabled_by_default && 'a b'.contains('b')
+	grouped bool = (yes()
+		&& 'grouped value'.contains('value'))
+	nested []bool = [(yes()
+		&& 'nested value'.contains('value'))]
+	value && 'a int
+	label string = '+'
+}
+
+fn main() {
+	p := ['a b', 'c d']
+	assert 'a b' in p && 'c d' in p
+	assert p.len > 0 && 'c d' in p
+	println('+')
+}
+"
+	assert reparse_diagnostics('logical_and_lifetime_source', source, 'ownership') == 0
+	out := vfmt('logical_and_lifetime', source)
+	assert out.contains("'a b' in p && 'c d' in p"), out
+	assert out.contains("p.len > 0 && 'c d' in p"), out
+	assert out.contains("enabled_by_default && 'a b'.contains('b')"), out
+	assert out.contains("'grouped value'.contains('value')"), out
+	assert out.contains("'nested value'.contains('value')"), out
+	assert out.contains("second['a](p &'a int) &'a int"), out
+	assert out.replace(' ', '').contains("value&&'aint"), out
+	assert out.replace(' ', '').contains("p&&'aint"), out
+	assert reparse_diagnostics('logical_and_lifetime_formatted', out, 'ownership') == 0, out
+	assert vfmt('logical_and_lifetime_twice', out) == out
+}
+
+fn test_formatter_preserves_modified_and_grouped_double_reference_fields() {
+	fields := ['pub value', 'mut value', 'pub mut value', 'pub module_mut value', 'x, y', 'pub mut x, y',
+		'pub: x, y']
+	for i, field in fields {
+		source := "struct Holder['a] {\n\t${field} &&'a int\n\tlabel string = '+'\n}\n"
+		name := 'modified_double_reference_${i}'
+		assert reparse_diagnostics(name, source, 'ownership') == 0, source
+		out := vfmt(name, source)
+		last_field := if field.contains(',') { 'y' } else { 'value' }
+		assert out.replace(' ', '').replace('\t', '').contains("${last_field}&&'aint"), out
+		assert out.contains("'+'"), out
+		assert reparse_diagnostics(name + '_formatted', out, 'ownership') == 0, out
+		assert vfmt(name + '_twice', out) == out
+	}
+}
+
 fn test_formatter_preserves_lifetimes_inside_interpolation() {
 	source := 'struct Slot[\'a] {\n\tvalue int\n}\n\nfn main() {\n\tprintln("prefix \${Slot[\'a]{value: 7}.value} suffix")\n}\n'
 	assert reparse_diagnostics('lifetime_interpolation_source', source, 'ownership') == 0

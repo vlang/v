@@ -12172,22 +12172,25 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 	if map_method_needs_runtime_addr_only(fn_node.value) {
 		key_type_source_id_7, value_type_id := t.map_type_parts(clean_type)
 
-		if key_type_source_id_7 != 0 && value_type_id != 0 {
+		// Explicit free in a manualfree function only releases the map storage.
+		// Its entries can already have been released by the caller.
+		if key_type_source_id_7 != 0 && value_type_id != 0
+			&& !(fn_node.value == 'free' && t.cur_fn_manualfree) {
 			t.append_owned_map_entries_drop_before_reset(base, base_type, key_type_source_id_7, value_type_id, fn_node.value)
 		}
 		t.mark_fn_used('map__${fn_node.value}')
 		call := t.make_call_typed('map__${fn_node.value}', [
 			t.runtime_addr(base, base_type),
 		], flat.source_type_void)
-		if fn_node.value == 'free' && !isnil(t.tc)
+		if fn_node.value == 'free' && !t.cur_fn_manualfree && !isnil(t.tc)
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(clean_type)) {
 			mut map_value := base
 			if is_pointer_type(base_type) {
 				map_value = t.make_prefix(.mul, base)
 				t.annotate(map_value, clean_type)
 			}
-			// Keep scope-exit destruction safe after the raw runtime free leaves the
-			// original map header unchanged.
+			// Recreate writable storage for managed maps that can be reused before
+			// scope exit. A manualfree function has no drop for a replacement header.
 			t.pending_stmts << t.make_expr_stmt(call)
 			t.pending_stmts << t.make_assign(map_value, t.zero_value_for_type(clean_type))
 			return t.make_empty()

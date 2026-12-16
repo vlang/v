@@ -341,6 +341,7 @@ mut:
 	// The map index whose entry a `++`/`--` operand mutates (`m[k].field++`); its
 	// lookup inserts the default value for a missing key.
 	map_entry_lvalue_node int = -1
+	map_fallback_index    int
 	in_selector_base      bool
 	// Set while transforming the base of a bound-method-value selector, where a
 	// `first()`/`last()` accessor base must keep its copying semantics instead of being
@@ -5377,8 +5378,9 @@ fn (mut t Transformer) transform_all_dispatch(want_parallel bool) bool {
 	was_parallel := t.run_parallel_transform(pure_items, base_nodes, base_children)
 	t.timing_profile('  [ttime] parallel run       ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	ttsw.restart()
-	// Functions with oversized auto-str or const-map expansion were held back
-	// from cost-proportional worker slots; lower them against the growable arena.
+	// Functions held back from the workers (oversized auto-str or const-map
+	// expansion) or handed back by a worker whose region had no room left for
+	// them are lowered now, against the growable arena.
 	t.transform_deferred_expansion_items()
 	t.timing_profile('  [ttime] deferred expansion ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms (items: ${t.deferred_expansion_count})')
 	ttsw.restart()
@@ -5713,8 +5715,11 @@ fn (mut t Transformer) collect_literal_fn_decls(limit int) []int {
 
 // transform_pure_items_serial transforms a list of closure-free function bodies
 // on this Transformer, in order. Used both as the serial fallback and as the
-// per-worker body in the parallel path.
-fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) {
+// per-worker body in the parallel path. It returns how many of them it lowered:
+// all, unless the AST's arrays are a fixed append region of the shared parallel
+// transform that has no room left for the next one (see item_fits_region). It
+// then stops there, and the caller lowers the rest after the join.
+fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) int {
 	// NOTE: arming the checker's BodyResolveMemo per item here was measured a
 	// wash (2026-08): transform's tc-level resolve repeats are already absorbed
 	// by trust_checked_expr_types and the transformer's own caches.
@@ -5723,7 +5728,12 @@ fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) {
 	defer {
 		t.literal_free_fn_body = old_literal_free_fn_body
 	}
+	mut lowered := 0
 	for it in items {
+		if !t.item_fits_region(it) {
+			break
+		}
+		lowered++
 		t.cur_file = it.file
 		t.cur_module = it.module
 		t.item_range_lo = it.range_lo
@@ -5749,11 +5759,34 @@ fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) {
 	t.item_range_hi = -1
 	t.item_escape_scan_known = false
 	t.item_escape_scan_needed = false
+	return lowered
 }
 
-// transform_deferred_expansion_items lowers functions whose auto-str or const-map
-// expansion cannot fit safely in a bounded parallel worker region. They run
-// serially against the growable master arena after the workers finish.
+// shared_region_item_room returns the room, in nodes and in children each, that a
+// fixed append region must have left before a function of estimated cost `cost`
+// is lowered into it. It is twice `cost + 512`: in a build of the compiler no
+// function appended more than `cost + 1024` nodes or children.
+fn shared_region_item_room(cost int) i64 {
+	return i64(cost) * 2 + 1024
+}
+
+// item_fits_region reports whether `it` may be lowered into this Transformer's
+// AST: always when its arrays can grow, and when they are a fixed (.nogrow)
+// append region, only if both have shared_region_item_room left.
+fn (t &Transformer) item_fits_region(it FnWorkItem) bool {
+	if !t.a.nodes.flags.has(.nogrow) && !t.a.children.flags.has(.nogrow) {
+		return true
+	}
+	room := shared_region_item_room(it.cost)
+	return i64(t.a.nodes.len) + room <= i64(t.a.nodes.cap)
+		&& i64(t.a.children.len) + room <= i64(t.a.children.cap)
+}
+
+// transform_deferred_expansion_items lowers the functions held back from the
+// parallel workers: those whose auto-str or const-map expansion cannot fit
+// safely in a bounded worker region, and those a worker handed back because its
+// region had no room left for them. They run serially against the growable
+// master arena after the workers finish.
 fn (mut t Transformer) transform_deferred_expansion_items() {
 	t.deferred_expansion_count = t.deferred_expansion_items.len
 	if t.deferred_expansion_items.len == 0 { return }
@@ -11964,6 +11997,17 @@ fn (t &Transformer) escape_append_target_is_array(lhs_id NodeId) bool {
 	return is_array_type(t.clean_array_append_lhs_type(t.trimmed_type_id(t.address_expr_type_name(lhs_id))))
 }
 
+// The overloaded setter replaces the value itself. Dropping the getter's
+// temporary in the caller would take the address of a non-lvalue.
+fn (t &Transformer) index_assign_calls_overloaded_setter(lhs &Node) bool {
+	if !is_index(lhs) || lhs.value == 'range' {
+		return false
+	}
+	base_type_id := t.lvalue_type(t.first_child(lhs))
+	return base_type_id != 0
+		&& t.tc.index_overload_call_info(t.tc.parse_type(base_type_id), true) != none
+}
+
 fn (t &Transformer) escape_index_assign_retains_value(lhs_id NodeId) bool {
 	if !t.valid_node_id(lhs_id) { return false }
 	mut lhs := t.node_value(lhs_id)
@@ -15756,6 +15800,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 			} else if node.op in [.plus_assign, .minus_assign] && is_pointer_type(lhs_type_id) {
 				new_children << t.transform_expr(child_id)
 			} else {
+				if node.op == .assign && !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree {
+					index := t.tc.ownership_map_fallback_index(child_id)
+					if index > 0 {
+						new_children << t.owned_map_lookup_replacement(child_id, lhs_type_id, index)
+						continue
+					}
+				}
 				value := t.transform_expr_for_type(child_id, lhs_type_id)
 				new_children << if node.op == .assign {
 					t.clone_borrowed_assignment_value(child_id, value, lhs_type_id)
@@ -15842,6 +15893,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
 			&& !(lhs_node.kind == .ident && lhs_node.value_text() == '_')
 			&& t.tc.ownership_type_requires_destruction(lhs_type)
+			&& !(node.kind == .index_assign && t.index_assign_calls_overloaded_setter(lhs_node))
 			&& !t.tc.ownership_assignment_reinitializes_moved_value(id)
 			&& (!t.assignment_reuses_owned_storage(node)
 				|| (t.tc.autofree_enabled() && t.borrowed_projection_clone_required(rhs_id, lhs_type_name))
@@ -15908,7 +15960,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				result << t.make_expr_stmt(replace)
 			} else {
 				drop_call := t.make_call_typed('drop_owned', [lvalue], flat.source_type_void)
-				result << t.make_expr_stmt(drop_call)
+				fallback := t.tc.ownership_map_fallback_index(lhs_id)
+				if fallback > 0 {
+					result << t.make_if_with_skip_ownership_drops(t.make_ident('__map_fallback_${fallback}'), t.make_block([t.make_expr_stmt(drop_call)]), t.make_empty())
+					result << t.make_named_assign('__map_fallback_${fallback}', t.make_bool_literal(true))
+				} else {
+					result << t.make_expr_stmt(drop_call)
+				}
 				result << t.make_assign_after_owned_drop(lvalue, t.make_ident(tmp_name))
 			}
 			t.update_smartcast_after_assignment(node.op, lhs_id, rhs_id)
@@ -18884,6 +18942,22 @@ fn (mut t Transformer) try_lower_string_compound_assign(id NodeId, node Node) ?[
 // transform_decl_assign_stmt transforms transform decl assign stmt data for transform.
 @[direct_array_access]
 fn (mut t Transformer) transform_decl_assign_stmt(id NodeId, node Node) []NodeId {
+	if node.children_count == 2 && !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree {
+		index := t.tc.ownership_map_fallback_index(t.first_child(node))
+		if index > 0 {
+			previous := t.map_fallback_index
+			t.map_fallback_index = index
+			mut stmts := [t.make_decl_assign_typed('__map_fallback_${index}', t.make_bool_literal(false), flat.source_type_bool)]
+			stmts << t.transform_decl_assign_body(id, node)
+			t.map_fallback_index = previous
+			return stmts
+		}
+	}
+	return t.transform_decl_assign_body(id, node)
+}
+
+@[direct_array_access]
+fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId {
 	if node.children_count == 0 { return [id] }
 	source_single_decl := node.children_count == 2 && node.pos.is_valid()
 	if discarded := t.try_lower_discarded_spawn_assign(node) { return discarded }

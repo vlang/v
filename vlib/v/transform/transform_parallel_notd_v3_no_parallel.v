@@ -58,6 +58,10 @@ const shared_master_chunk_share_percent = 85
 // the others still finishes its piece with them, and never less than about two
 // scratch batches. The caller's own first piece is a small one: the caller forks
 // the helpers before it and merges them after it.
+// Reserve one largest-function margin per piece without starving the cost shares.
+// Sizing for six jobs yields about 75 pieces for a compiler build, enough for
+// all 18 workers. Finer pieces force hundreds of functions back to serial lowering.
+const shared_piece_sizing_jobs = 6
 const shared_piece_share_num = 2
 const shared_piece_share_den = 5
 const shared_piece_min_cost = 8192
@@ -541,7 +545,9 @@ fn shared_helper_batch_count(items []FnWorkItem, building_v bool) int {
 }
 
 // shared_chunk_thread runs one shared-base worker's chunk. No clone, no
-// chain: every worker was fully built by the master before spawning.
+// chain: every worker was fully built by the master before spawning. It
+// stops at the first function its region has no room for and records in
+// `a.lowered` how many functions, from the front, it lowered.
 fn shared_chunk_thread(arg voidptr) voidptr {
 	mut a := unsafe { &SharedChunkArgs(arg) }
 	mut w := unsafe { &Transformer(a.worker) }
@@ -553,9 +559,9 @@ fn shared_chunk_thread(arg voidptr) voidptr {
 		} else {
 			shared_helper_batch_count(*items, w.building_v)
 		}
-		w.transform_scoped_helper_batches(*items, batches, false)
+		a.lowered = w.transform_scoped_helper_batches(*items, batches, false)
 	} else {
-		w.transform_pure_items_serial(*items)
+		a.lowered = w.transform_pure_items_serial(*items)
 	}
 	$if v3_ttime ? {
 		mut cost := i64(0)
@@ -577,7 +583,10 @@ struct SharedChunkArgs {
 mut:
 	worker voidptr // &Transformer
 	// merged says that the caller merged this helper while the pool was running.
-	merged     bool
+	merged bool
+	// lowered is how many of the items were lowered; the rest had no room in the
+	// fixed append region and are lowered after the join.
+	lowered    int
 	cost       i64
 	elapsed_us i64
 }
@@ -720,7 +729,10 @@ fn (mut t Transformer) merge_and_pull_shared_pieces(mut pieces []SharedChunkArgs
 			t.merge_before_join = true
 			t.merge_absorbed_node_shift = node_shift
 			t.merge_absorbed_child_shift = child_shift
-			t.merge_worker(ww, (*chunks)[next], node_start, child_start, false)
+			// Only the functions this piece lowered: the rest are handed back after
+			// the join, and are lowered and marked transformed there.
+			t.merge_worker(ww, (*chunks)[next][..pieces[next].lowered], node_start, child_start,
+				false)
 			t.merge_regions_absorbed = false
 			t.merge_regions_relocated = false
 			t.merge_before_join = false
@@ -798,7 +810,7 @@ fn split_chunks_into_pieces(chunks [][]FnWorkItem, n_jobs int) [][]FnWorkItem {
 	for chunk in chunks {
 		items << chunk
 	}
-	jobs := i64(int_max(1, n_jobs))
+	jobs := i64(int_max(1, int_min(n_jobs, shared_piece_sizing_jobs)))
 	mut pieces := [][]FnWorkItem{}
 	mut remaining := total
 	mut start := 0
@@ -3021,8 +3033,10 @@ fn (mut t Transformer) absorb_scoped_batch(batch &Transformer, scope voidptr, ne
 // transform_scoped_helper_batches keeps one worker-pool dispatch but bounds
 // scratch lifetime within each helper. A fresh Transformer/TypeChecker fork per
 // batch prevents caches from retaining pointers into the released arena.
-// `alone` says that no other helper runs batches at the same time.
-fn (mut t Transformer) transform_scoped_helper_batches(items []FnWorkItem, max_batches int, alone bool) {
+// `alone` says that no other helper runs batches at the same time. It returns how
+// many items it lowered; like transform_pure_items_serial it stops at the first
+// item its fixed append region has no room for.
+fn (mut t Transformer) transform_scoped_helper_batches(items []FnWorkItem, max_batches int, alone bool) int {
 	_ = t.cached_generic_fn_decls()
 	t.retain_current_worker_scope_all()
 	// Only helper accumulators use this arena. The master continues using the
@@ -3099,7 +3113,7 @@ fn (mut t Transformer) transform_scoped_helper_batches(items []FnWorkItem, max_b
 		// Record rewrites to them so their scratch-owned payloads are promoted.
 		batch.scoped_base_nodes = new_node_start
 		batch.clone_base_nodes = t.clone_base_nodes
-		batch.transform_pure_items_serial(items[start..end])
+		lowered := batch.transform_pure_items_serial(items[start..end])
 		transform_worker_scope_leave(scratch_scope)
 		publication_state := transform_stage_scope_suspend(t.merge_scratch_scope)
 		t.a.promote_transform_texts_from(text_start, scratch_scope)
@@ -3110,7 +3124,7 @@ fn (mut t Transformer) transform_scoped_helper_batches(items []FnWorkItem, max_b
 		t.promote_scoped_specialization_maps(scratch_scope, spec_nodes_len, spec_modules_len,
 			spec_files_len)
 		transform_stage_scope_resume(t.merge_scratch_scope, storage_state)
-		for item in items[start..end] {
+		for item in items[start..start + lowered] {
 			if item.fn_idx >= 0 && item.fn_idx < t.transformed_fns.len {
 				t.transformed_fns[item.fn_idx] = true
 			}
@@ -3118,6 +3132,11 @@ fn (mut t Transformer) transform_scoped_helper_batches(items []FnWorkItem, max_b
 		// absorb_scoped_batch publishes every appended node and every base-node
 		// mutation recorded by the batch. Avoid rescanning the continuously growing
 		// AST after each small batch; that makes scoped transform quadratic.
+		if lowered < end - start {
+			// The fixed region had no room for the next item: the rest goes back.
+			start += lowered
+			break
+		}
 		start = end
 		batch_idx++
 	}
@@ -3129,6 +3148,7 @@ fn (mut t Transformer) transform_scoped_helper_batches(items []FnWorkItem, max_b
 		transform_worker_scope_leave(t.merge_scratch_scope)
 	}
 	t.worker_scope = unsafe { nil }
+	return start
 }
 
 // transform_late_candidates_scoped lowers dynamically discovered function bodies in bounded
@@ -3531,6 +3551,17 @@ fn shared_transform_job_count(n_runtime_jobs int, n_items int, building_v bool) 
 	return n
 }
 
+// shared_region_test_percent returns the percentage of its size that every append region of a
+// shared transform keeps: the number in `V3_TEST_SHARED_REGION_PERCENT` when it is 0 to 99, which
+// tests set to make the regions run out of room, and 100 when it is unset or anything else.
+fn shared_region_test_percent() int {
+	text := os.getenv('V3_TEST_SHARED_REGION_PERCENT')
+	if text.len == 0 || text.len > 2 || !text.bytes().all(it.is_digit()) {
+		return 100
+	}
+	return text.int()
+}
+
 // shared_region_view builds a FlatAst whose arrays alias the master's data but
 // whose len/cap bound this worker's private append region [nstart, nend) /
 // [cstart, cend). Base reads (ids below nstart) see the shared immutable base;
@@ -3635,7 +3666,10 @@ fn (mut t Transformer) bound_shared_expansion(items []FnWorkItem, node_pool int,
 // other's slots. Each thread appends into its own pre-partitioned capacity
 // region; the master then compacts the regions into the final sequential
 // layout with the same shift arithmetic merge_worker always used (a region
-// start plays the role the clone base played).
+// start plays the role the clone base played). A thread lowers the functions
+// of its chunk until one has no room left in its region; the functions it did
+// not lower are added after the join to deferred_expansion_items, and
+// transform_deferred_expansion_items lowers them on the growable arrays.
 fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_nodes int, base_children int, n_jobs int) bool {
 	mut ttsw := time.new_stopwatch()
 	// The tail reserved for monomorphization is not this pool's.
@@ -3644,10 +3678,14 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	// Bounding may append to t.deferred_expansion_items, which outlives this
 	// call, so it must run before the disposable setup arena becomes current.
 	bounded_items := t.bound_shared_expansion(items, node_pool, child_pool)
-	if bounded_items.len < min_parallel_transform_items {
+	if node_pool <= 0 || child_pool <= 0 || bounded_items.len < min_parallel_transform_items {
 		t.transform_pure_items_serial(bounded_items)
 		return false
 	}
+	// A test can shrink every append region (see shared_region_test_percent).
+	region_percent := i64(shared_region_test_percent())
+	region_node_pool := int(i64(node_pool) * region_percent / 100)
+	region_child_pool := int(i64(child_pool) * region_percent / 100)
 	t.tc.freeze_type_cache_for_forks()
 	// Worker call resolutions for appended nodes land in the master's sparse
 	// call-name map as each helper is merged, most of them while the pool is
@@ -3690,32 +3728,27 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	if sync_chunk_count < 1 {
 		sync_chunk_count = 1
 	}
-	// Partition the reserved capacity into per-chunk append regions,
-	// proportional to chunk cost (the caller reserved ~2x the expected
-	// total growth for this pool).
+	// The reserved capacity is cut into per-chunk append regions by
+	// shared_region_starts, from each piece's cost and the room of its largest
+	// function.
 	mut costs := []i64{len: chunk_count}
-	mut total := i64(0)
+	mut margins := []i64{len: chunk_count}
 	for ci in 0 .. chunk_count {
+		mut largest := 0
 		for it in chunks[ci] {
 			costs[ci] += i64(it.cost) + 1
+			if it.cost > largest {
+				largest = it.cost
+			}
 		}
-		total += costs[ci]
+		if chunks[ci].len > 0 {
+			margins[ci] = shared_region_item_room(largest) * region_percent / 100
+		}
 	}
-	if total <= 0 {
-		total = 1
-	}
-	mut node_starts := []int{len: chunk_count + 1}
-	mut child_starts := []int{len: chunk_count + 1}
-	node_starts[0] = base_nodes
-	child_starts[0] = base_children
 	region_floor := if pull_pieces { i64(shared_piece_region_floor_cost) } else { i64(0) }
-	region_total := total + region_floor * i64(chunk_count)
-	mut acc := i64(0)
-	for ci in 0 .. chunk_count {
-		acc += costs[ci] + region_floor
-		node_starts[ci + 1] = base_nodes + int(i64(node_pool) * acc / region_total)
-		child_starts[ci + 1] = base_children + int(i64(child_pool) * acc / region_total)
-	}
+	node_starts := shared_region_starts(base_nodes, region_node_pool, costs, margins, region_floor)
+	child_starts := shared_region_starts(base_children, region_child_pool, costs, margins,
+		region_floor)
 	t.base_write_intercept = true
 	t.defer_oor_writes = true
 	t.shared_base_nodes = base_nodes
@@ -3850,10 +3883,22 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	// The master chunk can publish its scoped batches eagerly, which clears
 	// worker_scope before this merge. Its bodies were still transformed and
 	// must be excluded from the late-use pass just like helper chunks.
-	for item in chunks[0] {
+	for item in chunks[0][..args[0].lowered] {
 		if item.fn_idx >= 0 && item.fn_idx < t.transformed_fns.len {
 			t.transformed_fns[item.fn_idx] = true
 		}
+	}
+	// The functions a fixed region had no room for are lowered after the join,
+	// against the growable arrays, with the deferred expansion items.
+	mut handed_back := false
+	for ci in 0 .. chunk_count {
+		if args[ci].lowered < chunks[ci].len {
+			t.deferred_expansion_items << chunks[ci][args[ci].lowered..]
+			handed_back = true
+		}
+	}
+	if handed_back {
+		t.deferred_expansion_items.sort(a.fn_idx < b.fn_idx)
 	}
 	if t.retain_worker_results && t.worker_scope != unsafe { nil } {
 		mut master_base_nodes := t.scoped_owned_base_node_ids()
@@ -3950,8 +3995,10 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		mwsw.restart()
 		// Compaction appends each worker at the current master end. Sparse cache
 		// entries from the master and earlier workers end before that fresh range,
-		// so clearing every new id would only hash absent keys.
-		t.merge_worker(ww, chunks[ci + 1], node_starts[ci + 1], child_starts[ci + 1], false)
+		// so clearing every new id would only hash absent keys. Only the functions
+		// the helper lowered are merged; the rest were handed back above.
+		lowered_items := chunks[ci + 1][..args[ci + 1].lowered]
+		t.merge_worker(ww, lowered_items, node_starts[ci + 1], child_starts[ci + 1], false)
 		merged_node_end := if compactions.len > 0 {
 			compactions[ci - merged_count].node_dst + compactions[ci - merged_count].node_len
 		} else {
@@ -3963,7 +4010,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 			transform_worker_scope_free(ww.worker_scope)
 		} else if ww.worker_scope != unsafe { nil } {
 			mut worker_base_nodes := ww.scoped_owned_base_node_ids()
-			for item in chunks[ci + 1] {
+			for item in lowered_items {
 				worker_base_nodes << item.fn_idx
 			}
 			for write in ww.deferred_base_writes {
@@ -4010,6 +4057,41 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	transform_worker_scope_free(setup_scope)
 	t.timing_profile('  [ttime]   shared tail      ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	return any_started
+}
+
+// shared_region_starts cuts `pool` slots of one array, from `base`, into one
+// append region per piece and returns the start of each region and the end of
+// the last. Region i gets margins[i], then a share of the rest of the pool
+// proportional to costs[i] + floor. When the margins add up to more than half
+// the pool, or the pool is not positive, they are left out and the whole pool
+// is shared by cost. When the costs and floors add up to more than zero, the
+// last region ends at base + pool. `margins` has one entry per entry of `costs`.
+fn shared_region_starts(base int, pool int, costs []i64, margins []i64, floor i64) []int {
+	mut margin_sum := i64(0)
+	for m in margins {
+		margin_sum += m
+	}
+	use_margins := pool > 0 && margin_sum <= i64(pool) / 2
+	rest := if use_margins { i64(pool) - margin_sum } else { i64(pool) }
+	mut total := i64(0)
+	for c in costs {
+		total += c + floor
+	}
+	if total <= 0 {
+		total = 1
+	}
+	mut starts := []int{len: costs.len + 1}
+	starts[0] = base
+	mut acc_cost := i64(0)
+	mut acc_margin := i64(0)
+	for i, c in costs {
+		acc_cost += c + floor
+		if use_margins {
+			acc_margin += margins[i]
+		}
+		starts[i + 1] = base + int(acc_margin + rest * acc_cost / total)
+	}
+	return starts
 }
 
 // The borrow-summary body analyses of a compiler-sized program take most of

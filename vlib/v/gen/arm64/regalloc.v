@@ -54,6 +54,12 @@ const indirect_arg_home = 54
 // A narrow load can perform the following integer extension itself.
 const extended_load_home = 55
 
+// A large result written directly into the caller's indirect return buffer.
+const return_buffer_home = 56
+
+// An adjacent arithmetic instruction or comparison extends this operand.
+const extended_operand_home = 57
+
 // A float value's home is d8-d15, recorded above the integer register numbers.
 const float_home_base = 64
 
@@ -101,6 +107,12 @@ struct RaActive {
 	reg   int
 }
 
+// CopyLink is a node of the per-destination lists of lowered phi copies.
+struct CopyLink {
+	next   int
+	source int
+}
+
 // value_home_reg returns the register a value lives in, or 0. The table covers
 // the current function's value ids (see reset_value_slots).
 @[inline]
@@ -117,6 +129,148 @@ fn (mut g Gen) clear_value_homes() {
 		g.value_homes[index] = 0
 	}
 	g.value_home_ids.clear()
+}
+
+// copy_table_index returns the position of a value in copy_heads, or -1 for a
+// value outside the current function's table.
+@[inline]
+fn (g &Gen) copy_table_index(val_id int) int {
+	index := val_id - g.slot_value_base
+	if val_id <= 0 || index < 0 || index >= g.slot_value_count || index >= g.copy_heads.len {
+		return -1
+	}
+	return index
+}
+
+// is_dead_copy_dest says whether a value is a lowered phi that nothing reads
+// (see mark_dead_copies). A copy into it emits no code, and the value gets
+// neither a register nor a stack slot.
+@[inline]
+fn (g &Gen) is_dead_copy_dest(val_id int) bool {
+	index := g.copy_table_index(val_id)
+	return index >= 0 && g.copy_heads[index] > 0
+}
+
+// is_dead_copy says whether an instruction is a copy into such a phi. A phi is
+// only dead when every copy into it has two operands, so the destination alone
+// decides.
+@[inline]
+fn (g &Gen) is_dead_copy(instr ssa.Instruction) bool {
+	if instr.op != .assign || instr.operands.len == 0 {
+		return false
+	}
+	return g.is_dead_copy_dest(int(instr.operands[0]))
+}
+
+// clear_dead_copies forgets the lowered phi copies of the previous function.
+fn (mut g Gen) clear_dead_copies() {
+	for index in g.copy_dest_ids {
+		g.copy_heads[index] = 0
+	}
+	g.copy_dest_ids.clear()
+	g.copy_links.clear()
+}
+
+// mark_copy_read records that a lowered phi is read, and queues it so that the
+// sources of its copies become read as well.
+@[inline]
+fn (mut g Gen) mark_copy_read(val_id int) {
+	index := g.copy_table_index(val_id)
+	if index >= 0 && g.copy_heads[index] > 0 {
+		g.copy_heads[index] = -g.copy_heads[index]
+		g.ra_worklist << index
+	}
+}
+
+// mark_dead_copies finds the lowered phis of a function that nothing reads.
+//
+// Phi elimination leaves a phi as a value defined by one `assign` copy per
+// predecessor. A variable assigned in the body of a loop gets a phi in the
+// header of every enclosing loop, and with two nested loops those phis feed
+// each other: the inner one is copied to the outer one on the way out, and back
+// on the way in. Each has a user, so counting uses never removes the pair. Its
+// copies ran on every iteration, and its values held registers over both loops
+// that the values the loops do read then had to do without.
+//
+// A lowered phi is read when an instruction other than a copy has it as a
+// value operand, or when it is the source of a copy into a phi that is read. No
+// emitted instruction loads any other phi, so the copies into it are dropped.
+//
+// Only an `assign` with two operands into a phi_result can be dropped. For
+// other instructions, skip block targets because their IDs can coincide with
+// value IDs. Functions with inline assembly keep all of their copies.
+//
+// copy_heads holds, for each such phi, the position + 1 in copy_links of its
+// last copy, negated once the phi is known to be read. What is left positive is
+// dead.
+fn (mut g Gen) mark_dead_copies(func &ssa.Function) {
+	if !g.has_phi_copies {
+		// reset_value_slots saw no copy in this function.
+		return
+	}
+	for blk_id in func.blocks {
+		for val_id in g.m.blocks[blk_id].instrs {
+			val := g.m.values[val_id]
+			if val.kind != .instruction {
+				continue
+			}
+			instr := g.m.instrs[val.index]
+			if instr.op == .inline_asm {
+				g.clear_dead_copies()
+				return
+			}
+			if instr.op != .assign || instr.operands.len != 2 {
+				continue
+			}
+			dest := int(instr.operands[0])
+			index := g.copy_table_index(dest)
+			if index < 0 || g.m.values[dest].kind != .phi_result {
+				continue
+			}
+			if g.copy_heads[index] == 0 {
+				g.copy_dest_ids << index
+			}
+			g.copy_links << CopyLink{
+				next:   g.copy_heads[index]
+				source: int(instr.operands[1])
+			}
+			g.copy_heads[index] = g.copy_links.len
+		}
+	}
+	if g.copy_dest_ids.len == 0 {
+		return
+	}
+	g.ra_worklist.clear()
+	for blk_id in func.blocks {
+		for val_id in g.m.blocks[blk_id].instrs {
+			val := g.m.values[val_id]
+			if val.kind != .instruction {
+				continue
+			}
+			instr := g.m.instrs[val.index]
+			if instr.op == .assign && instr.operands.len == 2 {
+				index := g.copy_table_index(int(instr.operands[0]))
+				if index >= 0 && g.copy_heads[index] != 0 {
+					// The source is read only if the destination is.
+					continue
+				}
+			}
+			for i, operand in instr.operands {
+				if !instr.is_block_operand(i) {
+					g.mark_copy_read(int(operand))
+				}
+			}
+		}
+	}
+	for g.ra_worklist.len > 0 {
+		index := g.ra_worklist.pop()
+		mut link_at := -g.copy_heads[index]
+		for link_at > 0 {
+			link := g.copy_links[link_at - 1]
+			g.mark_copy_read(link.source)
+			link_at = link.next
+		}
+	}
 }
 
 fn (g &Gen) regalloc_eligible(val_id int, instr ssa.Instruction) bool {
@@ -245,8 +399,10 @@ fn (mut g Gen) regalloc_mark_crossing(index int) {
 fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	g.clear_value_homes()
 	g.param_uses.clear()
+	g.clear_dead_copies()
 	g.saved_float_pairs = 0
 	g.ensure_regalloc_tables(func)
+	g.mark_dead_copies(func)
 	g.ra_list.clear()
 	g.ra_clobbers.clear()
 	g.ra_crossing.clear()
@@ -287,7 +443,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				g.ra_clobbers << 2 * pos - 1
 				g.ra_clobbers << 2 * pos + 1
 			}
-			if instr.op == .assign && instr.operands.len >= 2 {
+			if instr.op == .assign && instr.operands.len >= 2 && !g.is_dead_copy(instr) {
 				// A phi lowered to copies: the destination has one definition per
 				// predecessor, so it is live across the blocks between them.
 				dest := int(instr.operands[0])
@@ -316,6 +472,14 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
 				g.regalloc_add_interval(val_id, pos)
 				g.ra_list[g.ra_list.len - 1].folded_home = init_copy_home
+			} else if instr.op in [.call, .inline_string_init] && !g.freestanding
+				&& g.is_large_struct_type(func.typ)
+				&& (val.typ == func.typ || (instr.op == .inline_string_init && g.m.type_size(func.typ) == 24
+					&& g.m.type_store.types[func.typ].field_names == ['str', 'len', 'is_lit']))
+				&& g.can_forward_return(val_id, instr, g.m.blocks[blk_id].instrs, vi) {
+				g.ra_value_block[int(val_id) - g.slot_value_base] = bi
+				g.regalloc_add_interval(val_id, pos)
+				g.ra_list[g.ra_list.len - 1].folded_home = return_buffer_home
 			} else if instr.op == .inline_string_init && instr.operands.len == 3 && !g.freestanding
 				&& g.m.values[instr.operands[0]].kind == .string_literal
 				&& g.m.values[instr.operands[1]].kind == .constant && g.m.values[instr.operands[2]].kind == .constant {
@@ -459,6 +623,12 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			}
 		}
 		if iv.end > iv.start && !(has_unmodeled_flow && iv.crosses) {
+			if iv.folded_home == return_buffer_home {
+				if !iv.crosses && iv.uses == 1 && iv.end == iv.start + 1 {
+					g.regalloc_assign_home(iv.value, return_buffer_home, 0)
+				}
+				continue
+			}
 			if iv.folded_home == init_copy_home {
 				if !iv.crosses && iv.end == iv.start + 2 {
 					g.regalloc_assign_home(iv.value, init_copy_home, 0)
@@ -470,6 +640,11 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			}
 			if iv.folded_home != 0 && !iv.crosses && iv.end == iv.start + 1 {
 				g.regalloc_assign_home(iv.value, iv.folded_home, 0)
+				continue
+			}
+			if !iv.crosses && iv.uses == 1 && iv.end == iv.start + 1
+				&& g.can_fold_extension(func, iv) {
+				g.regalloc_assign_home(iv.value, extended_operand_home, 0)
 				continue
 			}
 			if iv.branch_use && !iv.crosses && iv.end == iv.start + 1 {
@@ -488,6 +663,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	// Unused argument registers are also scratch until call setup begins.
 	mut busy_until := [11]int{}
 	mut first_free_arg := 1 // x0 also carries folded results.
+	mut retained_x0 := false
 	mut arg_reg := 0
 	for pi, pid in func.params {
 		typ := g.m.values[pid].typ
@@ -497,6 +673,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		// the prologue. Spilled and unused parameters release it.
 		if pi < g.param_uses.len && g.param_uses[pi].count > 0
 			&& !g.param_uses[pi].needs_slot && g.regalloc_scalar(pid) {
+			retained_x0 = retained_x0 || arg_reg == 1
 			first_free_arg = arg_reg
 		}
 	}
@@ -517,13 +694,14 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		if range_clobber_free || iv.clobber_free {
 			// A direct call reads scalar arguments in ABI order. Place the
 			// last use in its destination if no earlier argument can overwrite it.
-			if !iv.crosses && iv.uses == 1 && clobber < g.ra_clobbers.len && last_read == g.ra_clobbers[clobber] {
+			if !iv.crosses && clobber < g.ra_clobbers.len && last_read == g.ra_clobbers[clobber] {
 				bi := g.ra_value_block[iv.value - g.slot_value_base]
 				ids := g.m.blocks[func.blocks[bi]].instrs
 				call := g.m.instrs[g.m.values[ids[iv.end - g.ra_block_first[bi]]].index]
 				arg := g.scalar_call_register(call, iv.value)
-				// No intervening instruction can use the reserved x0.
-				if arg == 0 && iv.start + 1 == iv.end {
+				// x0 is reserved between calls. An incoming parameter can
+				// still own it until the last instruction before the call.
+				if arg == 0 && (!retained_x0 || iv.start + 1 == iv.end) {
 					g.regalloc_assign_home(iv.value, 1, 0)
 					continue
 				}
@@ -560,6 +738,40 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	return pairs
 }
 
+// Folding into the next instruction keeps the source live until that
+// instruction reads its operands. Leave load-extension pairs to the load.
+fn (g &Gen) can_fold_extension(func &ssa.Function, iv LiveInterval) bool {
+	v := g.m.values[iv.value]
+	if v.kind != .instruction { return false }
+	ext := g.m.instrs[v.index]
+	if ext.op !in [.zext, .sext] || ext.operands.len != 1 || g.m.type_size(v.typ) != 8
+		|| g.m.type_store.types[v.typ].kind != .int_t {
+		return false
+	}
+	src := g.m.values[ext.operands[0]]
+	if g.narrow_int_width(src.typ) == 0 || (src.kind == .instruction && g.m.instrs[src.index].op == .load) {
+		return false
+	}
+	bi := g.ra_value_block[iv.value - g.slot_value_base]
+	ids := g.m.blocks[func.blocks[bi]].instrs
+	next := g.m.values[ids[iv.end - g.ra_block_first[bi]]]
+	if next.kind != .instruction { return false }
+	op := g.m.instrs[next.index]
+	if op.operands.len != 2 || op.op !in [.add, .sub, .eq, .ne, .lt, .le, .gt, .ge, .ult, .ule,
+		.ugt, .uge]
+		|| g.is_float_type(op.typ) {
+		return false
+	}
+	left := op.operands[0] == iv.value
+	if left && op.op !in [.add, .eq, .ne] { return false }
+	other := op.operands[if left { 1 } else { 0 }]
+	if !g.regalloc_scalar(other) || g.is_float_type(g.m.values[other].typ) { return false }
+	if left && g.m.values[other].kind == .constant {
+		return op.op in [.eq, .ne] && g.narrow_int_width(src.typ) == 32 && g.is_zero_const(other)
+	}
+	return true
+}
+
 // A loop update often computes a value solely to copy it to the phi
 // register in the very next instruction. Write it there directly.
 fn (mut g Gen) coalesce_phi_copies(func &ssa.Function) {
@@ -582,7 +794,8 @@ fn (mut g Gen) coalesce_phi_copies(func &ssa.Function) {
 	}
 }
 
-// Stop at the first argument whose ABI placement is not one integer register.
+// Direct V calls pass large structs by address in one integer register.
+// Stop before an argument whose ABI placement is ambiguous.
 fn (g &Gen) scalar_call_register(call ssa.Instruction, id int) int {
 	if call.op != .call || call.operands.len < 2 { return -1 }
 	ref := g.m.values[call.operands[0]]
@@ -593,10 +806,33 @@ fn (g &Gen) scalar_call_register(call ssa.Instruction, id int) int {
 	}
 	for i in 1 .. call.operands.len {
 		arg := call.operands[i]
-		if i > 8 || !g.regalloc_scalar(arg) || g.is_float_type(g.m.values[arg].typ) { break }
+		if i > 8 { break }
+		value := g.m.values[arg]
+		if !g.m.funcs[ref.index].is_c_extern && value.kind != .string_literal
+			&& g.is_large_struct_type(value.typ) {
+			continue
+		}
+		if !g.regalloc_scalar(arg) || g.is_float_type(value.typ) { break }
 		if arg == id { return i - 1 }
 	}
 	return -1
+}
+
+// A direct V callee with the same return layout uses the same x8 ABI.
+// Exclude C calls, which can return homogeneous aggregates in SIMD registers.
+fn (g &Gen) can_forward_return(id int, instr ssa.Instruction, ids []ssa.ValueID, i int) bool {
+	if i + 1 >= ids.len || instr.operands.len == 0 { return false }
+	next := g.m.values[ids[i + 1]]
+	if next.kind != .instruction { return false }
+	ret := g.m.instrs[next.index]
+	if ret.op != .ret || ret.operands.len != 1 || ret.operands[0] != id { return false }
+	if instr.op == .inline_string_init {
+		return instr.operands.len == 3 && g.m.type_size(instr.typ) == 24
+	}
+	ref := g.m.values[instr.operands[0]]
+	return ref.kind == .func_ref && ref.index >= 0 && ref.index < g.m.funcs.len
+		&& !g.m.funcs[ref.index].is_c_extern && g.m.funcs[ref.index].typ == instr.typ
+		&& ref.name !in g.m.export_c_names
 }
 
 // initializes_local recognizes a producer followed by alloca and store.
@@ -693,6 +929,9 @@ fn (g &Gen) can_fold_address(id int, consumer ssa.Instruction) bool {
 // regalloc_scan_operands extends the intervals of an instruction's operands to
 // `pos` and records the blocks that use a value outside its own block.
 fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, incoming_live bool) {
+	if g.is_dead_copy(instr) {
+		return
+	}
 	for i, operand_id in instr.operands {
 		operand := int(operand_id)
 		if !regalloc_operand_is_value(instr.op, i) || (instr.op == .assign && i == 0) {
@@ -728,7 +967,7 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			&& (!address_use || !g.can_fold_address(operand, instr)) {
 			g.ra_list[index].folded_home = 0
 		}
-		if g.ra_list[index].folded_home != folded_copy_home && g.ra_list[index].start == pos - 1
+		if g.ra_list[index].folded_home !in [folded_copy_home, return_buffer_home] && g.ra_list[index].start == pos - 1
 			&& instr.op in [.br, .ret, .load, .store, .get_element_ptr, .bitcast, .trunc, .zext,
 				.sext, .add, .sub, .and_, .or_, .xor, .eq, .ne, .lt, .gt, .le, .ge, .ult, .ugt,
 				.ule, .uge, .assign] {
@@ -803,9 +1042,11 @@ fn (mut g Gen) ensure_regalloc_tables(func &ssa.Function) {
 		free_zeroed_table(g.value_homes.data, g.value_homes.len * 1)
 		free_zeroed_table(g.ra_interval.data, g.ra_interval.len * int(sizeof(int)))
 		free_zeroed_table(g.ra_value_block.data, g.ra_value_block.len * int(sizeof(int)))
+		free_zeroed_table(g.copy_heads.data, g.copy_heads.len * int(sizeof(int)))
 		g.value_homes = zeroed_u8_table(new_len)
 		g.ra_interval = zeroed_int_table(new_len)
 		g.ra_value_block = zeroed_int_table(new_len)
+		g.copy_heads = zeroed_int_table(new_len)
 	}
 	if g.ra_block_index.len < g.block_offset_count {
 		new_len := arm64_max_int(g.block_offset_count, arm64_max_int(16, g.ra_block_index.len * 2))
@@ -1099,6 +1340,12 @@ fn instruction_writes_rd(word u32) bool {
 		0x08, 0x48, 0x88, 0xc8 { word & 0x3ffffc00 == 0x08dffc00 }
 		// ldr x, w, h, b (unsigned offset)
 		0xf9 { word & (1 << 22) != 0 }
+		// Integer register-offset loads and unscaled loads, excluding
+		// writeback and prefetch encodings.
+		0xf8, 0xb8, 0x78, 0x38 {
+			opc := (word >> 22) & 3
+			(word & 0x00200c00) in [u32(0), 0x00200800] && opc != 0 && (top != 0xf8 || opc == 1)
+		}
 		// Include sign-extending loads. Only opc=00 is a store here.
 		0xb9, 0x79, 0x39 { word & (3 << 22) != 0 }
 		else { false }
