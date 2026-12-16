@@ -19,12 +19,15 @@ fn test_encode_and_decode() {
 	assert decoded2 == input
 }
 
+const padding_modes = [base32.std_padding, base32.no_padding]!
+const invalid_input_bytes = [u8(`?`), `!`, 0, 0x80, 0xff]!
+
 fn test_decoder_rejects_out_of_alphabet_bytes() {
 	for alphabet in [base32.std_alphabet, base32.hex_alphabet]! {
-		for padding in [base32.std_padding, base32.no_padding]! {
+		for padding in padding_modes {
 			enc := base32.new_encoding_with_padding(alphabet, padding)
 			mut input := enc.encode_string_to_string('abcde').bytes()
-			for invalid in [u8(`?`), `!`, 0, 0x80, 0xff]! {
+			for invalid in invalid_input_bytes {
 				input[3] = invalid
 				if result := enc.decode(input) {
 					assert false, 'accepted invalid byte ${invalid}: ${result}'
@@ -36,12 +39,15 @@ fn test_decoder_rejects_out_of_alphabet_bytes() {
 	}
 }
 
+const complete_prefix_lengths = [0, 8, 16]!
+const invalid_tail_lengths = [1, 3, 6]!
+
 fn test_unpadded_invalid_final_quantum_lengths() {
 	for alphabet in [base32.std_alphabet, base32.hex_alphabet] {
 		enc := base32.new_encoding_with_padding(alphabet, base32.no_padding)
 		encoded := alphabet[0].ascii_str().repeat(16 + 6)
-		for prefix_length in [0, 8, 16] {
-			for tail_length in [1, 3, 6] {
+		for prefix_length in complete_prefix_lengths {
+			for tail_length in invalid_tail_lengths {
 				input := encoded[..prefix_length + tail_length]
 				if decoded := enc.decode_string(input) {
 					assert false, 'accepted ${input}: ${decoded}'
@@ -127,14 +133,8 @@ const rfc4648_hex_vectors = [
 	Vector{'foobar', 'CPNMUOJ1E8======'},
 ]!
 
-// A deterministic byte pattern of an arbitrary length.
-fn pattern(n int) []u8 {
-	mut b := []u8{len: n}
-	for i in 0 .. n {
-		b[i] = u8(i * 29 + 3)
-	}
-	return b
-}
+const byte_pattern = []u8{len: 20, init: u8(index * 29 + 3)}
+const short_byte_pattern = byte_pattern[..12]
 
 fn test_rfc4648_standard_alphabet_vectors() {
 	for v in rfc4648_std_vectors {
@@ -166,7 +166,7 @@ fn bytes_match_string(bytes []u8, text string) bool {
 
 // The free byte-array entry points and their string wrappers must agree.
 fn test_free_byte_api_matches_the_string_api() {
-	input := pattern(20)
+	input := byte_pattern
 	for n in 0 .. input.len + 1 {
 		b := input[..n]
 		plain := b.bytestr()
@@ -192,7 +192,7 @@ fn test_encode_empty_input_yields_no_output() {
 
 // encode pads its output to a multiple of 8 characters unless padding is off.
 fn test_encode_output_length_is_a_multiple_of_eight() {
-	input := pattern(20)
+	input := byte_pattern
 	for n in 0 .. input.len + 1 {
 		assert base32.encode_string_to_string(input[..n].bytestr()).len % 8 == 0, 'n=${n}'
 	}
@@ -213,7 +213,7 @@ fn test_encoding_methods_cover_every_wrapper() {
 fn test_new_std_encoding_and_new_encoding_agree() {
 	std := base32.new_std_encoding()
 	explicit := base32.new_encoding(base32.std_alphabet)
-	input := pattern(12)
+	input := short_byte_pattern
 	for n in 0 .. input.len + 1 {
 		b := input[..n]
 		encoded := explicit.encode(b)
@@ -235,7 +235,7 @@ fn test_new_encoding_with_padding_uses_the_given_character() {
 fn test_no_padding_round_trips_at_every_length() {
 	// NOTE: no_padding is u8(-1), so an `int` literal has to be avoided here.
 	unpadded := base32.new_std_encoding_with_padding(base32.no_padding)
-	input := pattern(12)
+	input := short_byte_pattern
 	for n in 0 .. input.len + 1 {
 		plain := input[..n].bytestr()
 		encoded := unpadded.encode_string_to_string(plain)
@@ -245,7 +245,7 @@ fn test_no_padding_round_trips_at_every_length() {
 }
 
 fn test_padding_round_trips_at_every_length() {
-	input := pattern(12)
+	input := short_byte_pattern
 	for n in 0 .. input.len + 1 {
 		plain := input[..n].bytestr()
 		encoded := base32.encode_string_to_string(plain)
@@ -253,13 +253,15 @@ fn test_padding_round_trips_at_every_length() {
 	}
 }
 
+const unusable_padding_cases = ['AAA=====', 'AAAAAA==']!
+
 // RFC 4648 section 6: 1, 3 and 6 data characters in the final quantum do not
 // carry enough bits to produce a whole output byte, so those lengths are
 // rejected. (A leading single `=` is consumed as data because the decoder
 // requires j >= 2 before it starts looking for padding, so 1 never reaches
 // this check in practice -- only 3 and 6 do.)
 fn test_decode_rejects_unusable_padding_lengths() {
-	for s in ['AAA=====', 'AAAAAA==']! {
+	for s in unusable_padding_cases {
 		if _ := base32.decode(fixture_bytes(s)) {
 			assert false, '${s} must be rejected'
 		}
@@ -271,9 +273,11 @@ fn test_decode_rejects_unusable_padding_lengths() {
 	assert base32.decode(fixture_bytes('AAAAAAA='))!.len == 4
 }
 
+const missing_padding_cases = ['=', 'A', 'AA', 'AAA', 'AAAA', 'AAAAA', 'AAAAAA', 'AAAAAAA']!
+
 // A quantum shorter than 8 characters without full padding is an error.
 fn test_decode_rejects_missing_padding() {
-	for s in ['=', 'A', 'AA', 'AAA', 'AAAA', 'AAAAA', 'AAAAAA', 'AAAAAAA']! {
+	for s in missing_padding_cases {
 		if _ := base32.decode(fixture_bytes(s)) {
 			assert false, '${s} must be rejected'
 		}
@@ -343,8 +347,10 @@ fn test_decode_ignores_newlines() {
 	assert bytes_match_string(base32.decode(fixture_bytes('\nMZXW6===\n'))!, 'foo')
 }
 
+const invalid_symbol_cases = ['MZX?6===', 'MZXW?6===']!
+
 fn test_decode_rejects_bytes_outside_the_alphabet() {
-	for source in ['MZX?6===', 'MZXW?6===']! {
+	for source in invalid_symbol_cases {
 		if _ := base32.decode(fixture_bytes(source)) {
 			assert false, source
 		}
@@ -363,6 +369,8 @@ fn test_decode_does_not_case_fold() {
 	}
 }
 
+const forbidden_alphabet_bytes = [u8(`\r`), `\n`, std_padding]!
+
 fn test_validate_encoding_alphabet() {
 	validate_encoding_alphabet(std_alphabet, std_padding)!
 	for alphabet in [std_alphabet[..31], std_alphabet.repeat(2), []u8{len: 32, init: `A`}]! {
@@ -371,7 +379,7 @@ fn test_validate_encoding_alphabet() {
 		assert rejected, 'accepted malformed alphabet'
 	}
 	mut alphabet := std_alphabet.clone()
-	for ch in [u8(`\r`), `\n`, std_padding]! {
+	for ch in forbidden_alphabet_bytes {
 		alphabet[0] = ch
 		mut rejected := false
 		validate_encoding_alphabet(alphabet, std_padding) or { rejected = true }
