@@ -12,11 +12,11 @@ fn (mut b Builder) register_native_float_format_helpers() {
 	decimal_id := b.register_synthetic_function('v3_float_decimal', b.str_type,
 		[b.str_type, b.i32_type, b.i32_type, b.i1_type])
 	b.generate_native_float_decimal_body(decimal_id)
-	fixed_id := b.register_synthetic_function('v3_f64_fixed', b.str_type,
+	fixed_id := b.register_synthetic_function('v_f64_fixed', b.str_type,
 		[b.f64_type, b.i32_type])
 	for name, format in {
-		'v3_f64_exp':     '%.*e'
-		'v3_f64_general': '%.*g'
+		'v_f64_exp':     '%.*e'
+		'v_f64_general': '%.*g'
 	} {
 		params := [b.f64_type, b.i32_type, b.i32_type]
 		id := b.register_synthetic_function(name, b.str_type, params)
@@ -25,7 +25,7 @@ fn (mut b Builder) register_native_float_format_helpers() {
 	shortest_id := b.register_synthetic_function('v3_f64_shortest', b.str_type, [b.f64_type])
 	b.generate_native_shortest_float_body(shortest_id, b.f64_type, false)
 	b.generate_native_float_fixed_body(fixed_id)
-	trimmed_id := b.register_synthetic_function('v3_f64_trimmed', b.str_type,
+	trimmed_id := b.register_synthetic_function('v_f64_trimmed', b.str_type,
 		[b.f64_type, b.i32_type])
 	b.generate_native_float_trimmed_body(trimmed_id)
 	for name in ['strconv__f32_to_str_l', 'strconv__f32_to_str_l_with_dot', 'f32_to_str_l',
@@ -238,7 +238,7 @@ fn (mut b Builder) generate_native_float_trimmed_body(func_id int) {
 	exp_call := b.m.add_block(func_id, 'float_trim_exp_call')
 	prepare := b.m.add_block(func_id, 'float_trim_prepare')
 	b.block_instr3(.br, entry, b.void_type, use_fixed, ValueID(fixed), ValueID(exp))
-	fixed_ref := b.m.add_value(.func_ref, b.str_type, 'v3_f64_fixed', b.fn_ids['v3_f64_fixed'])
+	fixed_ref := b.m.add_value(.func_ref, b.str_type, 'v_f64_fixed', b.fn_ids['v_f64_fixed'])
 	fixed_text := b.block_instr3(.call, fixed, b.str_type, fixed_ref, value, precision)
 	b.block_instr2(.store, fixed, b.void_type, fixed_text, s_slot)
 	b.block_instr1(.jmp, fixed, b.void_type, ValueID(prepare))
@@ -250,7 +250,7 @@ fn (mut b Builder) generate_native_float_trimmed_body(func_id int) {
 	b.block_instr2(.store, adjust, b.void_type, less_precision, prec_slot)
 	b.block_instr1(.jmp, adjust, b.void_type, ValueID(exp_call))
 	exp_precision := b.block_instr1(.load, exp_call, b.i32_type, prec_slot)
-	exp_ref := b.m.add_value(.func_ref, b.str_type, 'v3_f64_exp', b.fn_ids['v3_f64_exp'])
+	exp_ref := b.m.add_value(.func_ref, b.str_type, 'v_f64_exp', b.fn_ids['v_f64_exp'])
 	exp_text := b.block_instr4(.call, exp_call, b.str_type, exp_ref, value, exp_precision, zero32)
 	b.block_instr2(.store, exp_call, b.void_type, exp_text, s_slot)
 	b.block_instr1(.jmp, exp_call, b.void_type, ValueID(prepare))

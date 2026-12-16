@@ -1252,11 +1252,11 @@ fn (mut g FlatGen) gen_zeroed_union_init(node flat.Node, name string, lookup_nam
 	if heap {
 		if align := g.struct_decl_alignment_for_init_names(node.source_value_id(), lookup_name_id) {
 			align_arg := struct_decl_alignment_memdup_arg(align, name)
-			g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), ${align_arg}); })')
+			g.write(' v_aligned_memdup(&${tmp}, sizeof(${name}), ${align_arg}); })')
 		} else {
 			mut seen := map[u32]bool{}
 			if g.tc.requires_aligned_allocation(g.tc.parse_type(lookup_name_id)) || g.global_fixed_array_type_has_aligned_struct(g.tc.parse_type(lookup_name_id), mut seen) {
-				g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name})); })')
+				g.write(' v_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name})); })')
 			} else {
 				g.write(' memdup(&${tmp}, sizeof(${name})); })')
 			}
@@ -1730,9 +1730,9 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 		mut seen := map[u32]bool{}
 		if align := g.struct_decl_alignment_for_init_names(node.source_value_id(), flat.source_type_id(name)) {
 			align_arg := struct_decl_alignment_memdup_arg(align, name)
-			g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), ${align_arg});})')
+			g.write(' v_aligned_memdup(&${tmp}, sizeof(${name}), ${align_arg});})')
 		} else if g.tc.requires_aligned_allocation(g.tc.parse_type(lookup_name)) || g.global_fixed_array_type_has_aligned_struct(g.tc.parse_type(lookup_name), mut seen) {
-			g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name}));})')
+			g.write(' v_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name}));})')
 		} else {
 			g.write(' memdup(&${tmp}, sizeof(${name}));})')
 		}
@@ -2022,7 +2022,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	if clean_init_type is types.ArrayFixed && node.children_count == 0 {
 		initializer := g.empty_fixed_array_initializer_string(clean_init_type)
 		if alignment := g.global_fixed_array_pointer_alignment(clean_init_type) {
-			g.write('(${name}*)v3_aligned_memdup(&(${name})${initializer}, sizeof(${name}), ${alignment})')
+			g.write('(${name}*)v_aligned_memdup(&(${name})${initializer}, sizeof(${name}), ${alignment})')
 		} else {
 			g.write('(${name}*)memdup(&(${name})${initializer}, sizeof(${name}))')
 		}
@@ -2074,12 +2074,12 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	if align := g.struct_decl_alignment_for_init_names(node.source_value_id(), lookup_name) {
 		align_arg = struct_decl_alignment_memdup_arg(align, name)
 		if interface_fixed_fields.len == 0 {
-			g.write('(${name}*)v3_aligned_memdup(&(${name}){')
+			g.write('(${name}*)v_aligned_memdup(&(${name}){')
 		}
 	} else if g.tc.requires_aligned_allocation(clean_init_type) || g.global_fixed_array_type_has_aligned_struct(clean_init_type, mut seen_aligned) {
 		align_arg = 'V_ALIGNOF(${name})'
 		if interface_fixed_fields.len == 0 {
-			g.write('(${name}*)v3_aligned_memdup(&(${name}){')
+			g.write('(${name}*)v_aligned_memdup(&(${name}){')
 		}
 	} else {
 		if interface_fixed_fields.len == 0 {
@@ -2258,7 +2258,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 			g.write_fixed_field_copy('${interface_fixed_tmp}.${cfield}', g.a.child(field, 0), g.tc.parse_type(field.typ))
 		}
 		if align_arg.len > 0 {
-			g.write(' (${name}*)v3_aligned_memdup(&${interface_fixed_tmp}, sizeof(${name}), ${align_arg});})')
+			g.write(' (${name}*)v_aligned_memdup(&${interface_fixed_tmp}, sizeof(${name}), ${align_arg});})')
 		} else {
 			g.write(' (${name}*)memdup(&${interface_fixed_tmp}, sizeof(${name}));})')
 		}
@@ -6611,9 +6611,9 @@ fn (mut g FlatGen) gen_heap_assoc_expr(node flat.Node) {
 	if align := g.heap_assoc_struct_alignment(node, target_type, target_name, ct) {
 		align_ct := g.struct_decl_alignment_c_type(target_name, ct)
 		align_arg := struct_decl_alignment_memdup_arg(align, align_ct)
-		g.write(' (${ct}*)v3_aligned_memdup(&${tmp}, sizeof(${ct}), ${align_arg});})')
+		g.write(' (${ct}*)v_aligned_memdup(&${tmp}, sizeof(${ct}), ${align_arg});})')
 	} else if g.tc.requires_aligned_allocation(types.unwrap_pointer(target_type)) || g.global_fixed_array_type_has_aligned_struct(types.unwrap_pointer(target_type), mut seen_aligned) {
-		g.write(' (${ct}*)v3_aligned_memdup(&${tmp}, sizeof(${ct}), V_ALIGNOF(${ct}));})')
+		g.write(' (${ct}*)v_aligned_memdup(&${tmp}, sizeof(${ct}), V_ALIGNOF(${ct}));})')
 	} else {
 		g.write(' (${ct}*)memdup(&${tmp}, sizeof(${ct}));})')
 	}

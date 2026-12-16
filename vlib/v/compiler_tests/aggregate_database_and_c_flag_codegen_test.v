@@ -308,25 +308,25 @@ fn test_struct_equality_compares_nested_aggregates_through_helpers() {
 	compile := os.exec([struct_eq_vexe, '-nocache', '-o', c_file, src])
 	assert compile.exit_code == 0, compile.output
 	c := os.read_file(c_file) or { panic(err) }
-	tree := struct_eq_c_function(c, '__v3_struct_eq_Tree__v3_program')
-	branch := struct_eq_c_function(c, '__v3_struct_eq_Branch__v3_program')
-	leaf := struct_eq_c_function(c, '__v3_struct_eq_Leaf__v3_program')
+	tree := struct_eq_c_function(c, '__v_struct_eq_Tree__v_program')
+	branch := struct_eq_c_function(c, '__v_struct_eq_Branch__v_program')
+	leaf := struct_eq_c_function(c, '__v_struct_eq_Leaf__v_program')
 	assert tree.len > 0, 'missing Tree helper'
 	assert branch.len > 0, 'missing Branch helper'
 	assert leaf.len > 0, 'missing Leaf helper'
 	// Helpers take both structs by reference instead of copying them.
-	assert c.contains('bool __v3_struct_eq_Tree__v3_program(main__Tree* __struct_eq_a, main__Tree* __struct_eq_b)')
+	assert c.contains('bool __v_struct_eq_Tree__v_program(main__Tree* __struct_eq_a, main__Tree* __struct_eq_b)')
 	// Each helper compares its own fields and calls the helper of a nested struct
 	// instead of expanding the nested fields again.
-	assert tree.contains('__v3_struct_eq_Branch__v3_program(')
+	assert tree.contains('__v_struct_eq_Branch__v_program(')
 	assert !tree.contains('values') && !tree.contains('tags')
-	assert branch.contains('__v3_struct_eq_Leaf__v3_program(')
+	assert branch.contains('__v_struct_eq_Leaf__v_program(')
 	assert !branch.contains('values')
 	assert leaf.contains('values')
 	// A flat struct stays inline, and a struct compared only in an unused
 	// function gets no helper.
-	assert !c.contains('__v3_struct_eq_Point')
-	assert !c.contains('__v3_struct_eq_NeverCompared')
+	assert !c.contains('__v_struct_eq_Point')
+	assert !c.contains('__v_struct_eq_NeverCompared')
 }
 
 fn test_struct_equality_through_helpers_keeps_deep_semantics() {

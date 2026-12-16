@@ -2105,9 +2105,9 @@ pub fn transform_selected_functions(mut a flat.FlatAst, tc &types.TypeChecker, s
 	for idx in base_node_count .. t.a.nodes.len {
 		// The AST arena is unchanged during this scan.
 		node := unsafe { &t.a.nodes[idx] }
-		if node.kind == .fn_decl && (node.value_text().starts_with('__v3_sum_eq_')
-			|| node.value_text().starts_with('__v3_struct_eq_')
-			|| node.value_text().starts_with('__v3_default_clone_')) {
+		if node.kind == .fn_decl && (node.value_text().starts_with('__v_sum_eq_')
+			|| node.value_text().starts_with('__v_struct_eq_')
+			|| node.value_text().starts_with('__v_default_clone_')) {
 			synthesized_helpers << node.value_text()
 		}
 	}
@@ -8675,7 +8675,7 @@ fn (mut t Transformer) make_memdup_call_for_type(addr NodeId, type_name_id u32) 
 		return t.make_non_aliasing_allocation_call('memdup', [addr, size], flat.source_type_voidptr)
 	}
 	alignment := t.make_type_alignment(type_name_id)
-	return t.make_non_aliasing_allocation_call('v3_aligned_memdup', [
+	return t.make_non_aliasing_allocation_call('v_aligned_memdup', [
 		addr,
 		size,
 		alignment,
@@ -12643,7 +12643,7 @@ fn (t &Transformer) escape_call_is_allocation_helper(id NodeId, node Node) bool 
 	}
 	if callee.kind != .ident { return false }
 	if node.value_text() == non_aliasing_allocation_call_marker
-		&& callee.value_text() in ['memdup', 'memdup_noscan', 'v3_aligned_memdup'] {
+		&& callee.value_text() in ['memdup', 'memdup_noscan', 'v_aligned_memdup'] {
 		return true
 	}
 	return callee.value_text() in ['memdup', 'memdup_noscan'] && t.tc.resolved_call_is_builtin(id, callee.value_text())
@@ -25265,7 +25265,7 @@ fn (t &Transformer) selector_base_is_comptime_type_value(id NodeId) bool {
 }
 
 fn (mut t Transformer) owned_method_receiver_clone_helper(site NodeId, typ_id u32) string {
-	name := '__v3_method_receiver_clone_${int(site)}'
+	name := '__v_method_receiver_clone_${int(site)}'
 	generated_module := t.current_source_module()
 	module_name := if generated_module.len > 0 { generated_module } else { 'main' }
 	qname := if module_name !in ['main', 'builtin'] { '${module_name}.${name}' } else { name }
@@ -26234,7 +26234,7 @@ fn (mut t Transformer) transform_prefix_expr(id NodeId, node Node) NodeId {
 			} else {
 				pointer_to(child_type)
 			}
-			return t.make_call_typed('v3_heap_array', [value], result_type)
+			return t.make_call_typed('v_heap_array', [value], result_type)
 		}
 		if (child.kind == .array_init || t.expr_can_be_fixed_array_literal(child_id))
 			&& t.is_fixed_array_type(t.normalize_type_alias(child_type)) {
@@ -27103,7 +27103,7 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 				// cannot provide storage for a reference that outlives the cast.
 				if is_pointer_type(target_type) && !t.is_interface_type(target_type)
 					&& t.takes_storage_address(&node) {
-					return t.make_call_typed('v3_heap_array', [value], target_type)
+					return t.make_call_typed('v_heap_array', [value], target_type)
 				}
 				start := t.a.children.len
 				t.a.children << value
@@ -27145,7 +27145,7 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 				addressable := t.expr_can_take_address(child_id)
 				value := t.transform_expr(child_id)
 				if !addressable {
-					return t.make_call_typed('v3_heap_array', [value], target_type)
+					return t.make_call_typed('v_heap_array', [value], target_type)
 				}
 				addr := t.make_prefix(.amp, value)
 				t.annotate(addr, target_type)

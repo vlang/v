@@ -77,7 +77,7 @@ fn (mut b Builder) generate_native_shortest_float_body(func_id int, value_type T
 	finish := b.m.add_block(func_id, 'float_string_finish')
 	b.block_instr1(.jmp, finite, b.void_type, ValueID(format))
 	precision := b.block_instr1(.load, format, b.i32_type, p_slot)
-	general_ref := b.m.add_value(.func_ref, b.str_type, 'v3_f64_general', b.fn_ids['v3_f64_general'])
+	general_ref := b.m.add_value(.func_ref, b.str_type, 'v_f64_general', b.fn_ids['v_f64_general'])
 	s := b.block_instr4(.call, format, b.str_type, general_ref, x, precision, zero32)
 	b.block_instr2(.store, format, b.void_type, s, s_slot)
 	data_field := b.block_struct_field_ptr(format, s_slot, b.str_type, 0)

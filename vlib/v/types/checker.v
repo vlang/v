@@ -7191,7 +7191,7 @@ fn (tc &TypeChecker) local_fn_decl_exists(name string) bool {
 }
 
 fn local_fn_decl_is_transform_created(name string) bool {
-	return name.starts_with('__v3_') || name.starts_with('__anon_fn_')
+	return name.starts_with('__v3_') || name.starts_with('__v_') || name.starts_with('__anon_fn_')
 		|| name.starts_with('__v_top_level_compile_') || name.contains('.__anon_fn_')
 		|| (name.contains('[') && name.contains(']'))
 }
@@ -13830,7 +13830,8 @@ fn (mut tc TypeChecker) check_snake_case_name(id flat.NodeId, name string, ident
 		tc.check_generated_value_name(id, name, identifier, pos)
 		return
 	}
-	if name.starts_with('__v3_') || source_name_is_numbered_string_symbol(name) {
+	if name.starts_with('__v3_') || name.starts_with('__internal_symbol_')
+		|| source_name_is_numbered_string_symbol(name) {
 		return
 	}
 	if name.len > 1 && (name[0] == `_` || name.contains('._')) {
@@ -13850,7 +13851,7 @@ fn (mut tc TypeChecker) check_generated_value_name(id flat.NodeId, name string, 
 	short_name := name.all_after_last('.')
 	// Like in ordinary files, the names the compiler itself declares are exempt.
 	if short_name.len == 0 || short_name == '_' || short_name.starts_with('__v3_')
-		|| source_name_is_numbered_string_symbol(short_name) {
+		|| short_name.starts_with('__internal_symbol_') || source_name_is_numbered_string_symbol(short_name) {
 		return
 	}
 	if short_name[0].is_capital() {

@@ -2112,7 +2112,7 @@ fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value
 	if resolved_type_shape.has(.pointer) {
 		clone_name := t.new_temp('owned_array_escape_value')
 		body << t.make_decl_assign_typed(clone_name, owned_value, array_type)
-		owned_value = t.make_call_typed('v3_heap_array', [t.make_ident(clone_name)], typ_id)
+		owned_value = t.make_call_typed('v_heap_array', [t.make_ident(clone_name)], typ_id)
 	}
 	body << t.make_assign_without_ownership_drop(bound, owned_value)
 	t.pending_stmts << t.make_if_with_skip_ownership_drops(is_slice,
@@ -6861,7 +6861,7 @@ fn (t &Transformer) array_default_sort_runtime_helper(elem_type_id u32) ?string 
 		flat.source_type_i64, flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
 		flat.source_type_u64, flat.source_type_isize, flat.source_type_uint, flat.source_type_rune,
 		flat.source_type_char] {
-		return 'v3_array_sort_${flat.source_type_name(clean_comparison_type_id_4)}'
+		return 'v_array_sort_${flat.source_type_name(clean_comparison_type_id_4)}'
 	}
 	return none
 }

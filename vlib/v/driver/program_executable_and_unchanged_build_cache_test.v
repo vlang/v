@@ -2419,11 +2419,11 @@ static void gc_abort_callback_adapter_7(const char* arg0) { gc_abort((char*)arg0
 static void drop_context_3(void* data) { context* ctx = (context*)data;
 	string__free(&ctx->name); char brace = '}';
 }
-typedef void (*__v3_callback_identity_fn)(void);
-static __v3_callback_identity_fn __v3_callback_identity(__v3_callback_identity_fn __v3_identity_candidate) {
-	if (__v3_identity_candidate == (__v3_callback_identity_fn)gc_abort_callback_adapter_7) { return (__v3_callback_identity_fn)gc_abort; }
-	if (__v3_identity_candidate == (__v3_callback_identity_fn)other_callback_adapter_9) { return (__v3_callback_identity_fn)main__other; }
-	return __v3_identity_candidate;
+typedef void (*__v_callback_identity_fn)(void);
+static __v_callback_identity_fn __v_callback_identity(__v_callback_identity_fn __v_identity_candidate) {
+	if (__v_identity_candidate == (__v_callback_identity_fn)gc_abort_callback_adapter_7) { return (__v_callback_identity_fn)gc_abort; }
+	if (__v_identity_candidate == (__v_callback_identity_fn)other_callback_adapter_9) { return (__v_callback_identity_fn)main__other; }
+	return __v_identity_candidate;
 }
 static void other_callback_adapter_9(int arg0) { main__other(arg0); }
 /* V3CACHE_PROGRAM_WRAPPERS_END */
@@ -2432,7 +2432,7 @@ static void other_callback_adapter_9(int arg0) { main__other(arg0); }
 fn test_module_object_keeps_only_the_wrappers_its_code_refers_to() {
 	declarations := 'typedef struct string string;\n${test_wrapper_sections}int after;\n'
 	// The code of `builtin` passes its own callback adapter and compares callbacks.
-	builtin_body := 'void init(void) { GC_set_abort_func(gc_abort_callback_adapter_7); bool same = __v3_callback_identity(a) == __v3_callback_identity(b); }\n'
+	builtin_body := 'void init(void) { GC_set_abort_func(gc_abort_callback_adapter_7); bool same = __v_callback_identity(a) == __v_callback_identity(b); }\n'
 	pruned := prune_foreign_program_wrappers(declarations, builtin_body)
 	assert pruned.contains('static void gc_abort_callback_adapter_7('), pruned
 	// The wrappers of the program refer to its functions: an object that carried
@@ -2445,8 +2445,8 @@ fn test_module_object_keeps_only_the_wrappers_its_code_refers_to() {
 	assert !pruned.contains('other_callback_adapter_9'), pruned
 	assert !pruned.contains('main__other'), pruned
 	// The identity function stays, and knows the wrapper that stays.
-	assert pruned.contains('(__v3_callback_identity_fn)gc_abort_callback_adapter_7) { return'), pruned
-	assert pruned.contains('\treturn __v3_identity_candidate;\n}\n'), pruned
+	assert pruned.contains('(__v_callback_identity_fn)gc_abort_callback_adapter_7) { return'), pruned
+	assert pruned.contains('\treturn __v_identity_candidate;\n}\n'), pruned
 	// Declarations emit nothing, and what surrounds the sections is untouched.
 	assert pruned.contains('i64 Worker__value(main__Worker);'), pruned
 	assert pruned.contains('typedef struct { main__Worker receiver; } _mvctx_1;'), pruned
@@ -2459,10 +2459,10 @@ fn test_module_object_keeps_only_the_wrappers_its_code_refers_to() {
 	assert spawning.contains('static void* work_args_thread_wrapper('), spawning
 	assert spawning.contains('static void* work_thread_body('), spawning
 	assert !spawning.contains('_mvwrap_1'), spawning
-	assert !spawning.contains('__v3_callback_identity(__v3_callback_identity_fn __v3_identity_candidate) {'), spawning
+	assert !spawning.contains('__v_callback_identity(__v_callback_identity_fn __v_identity_candidate) {'), spawning
 
 	// Code that refers to every wrapper gets the declarations as they are.
-	everything := 'gc_abort_callback_adapter_7 _mvwrap_1 work_args_thread_wrapper drop_context_3 other_callback_adapter_9 __v3_callback_identity'
+	everything := 'gc_abort_callback_adapter_7 _mvwrap_1 work_args_thread_wrapper drop_context_3 other_callback_adapter_9 __v_callback_identity'
 	assert prune_foreign_program_wrappers(declarations, everything) == declarations
 	assert prune_foreign_program_wrappers('int plain;\n', builtin_body) == 'int plain;\n'
 }

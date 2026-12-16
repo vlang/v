@@ -368,7 +368,7 @@ fn test_sum_fixed_array_pointer_storage_and_addressable_projection() {
 	assert typedefs.contains('typedef Recursive Array_fixed_Recursive_2[2];')
 	assert typedefs.count('__attribute__((may_alias))') == 1
 	array_index := typedefs.index('typedef Recursive Array_fixed_Recursive_2[2];') or { panic('missing array typedef') }
-	slot_index := typedefs.index('__v3_sum_fixed_pointer_') or { panic('missing slot typedef') }
+	slot_index := typedefs.index('__v_sum_fixed_pointer_') or { panic('missing slot typedef') }
 	assert array_index < slot_index
 	assert g.fn_ptr_nested_typedef_ready('${slot_type}*')
 	indirect := tc.parse_canonical_type(flat.source_type_id('&&[2]Recursive'))

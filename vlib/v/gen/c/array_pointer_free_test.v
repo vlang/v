@@ -33,9 +33,9 @@ fn main() {
 	generated := os.read_file(c_path)!
 	c_release := generated.all_after('void release_c(Array_fixed_main__AlignedCell_2* value) {').all_before('\n}').trim_space()
 	assert c_release.contains('free(value);'), c_release
-	assert !c_release.contains('v3_aligned_free'), c_release
+	assert !c_release.contains('v_aligned_free'), c_release
 	v_release := generated.all_after('void release_v(Array_fixed_main__AlignedCell_2* value) {').all_before('\n}').trim_space()
-	assert v_release.contains('v3_aligned_free(value);'), v_release
+	assert v_release.contains('v_aligned_free(value);'), v_release
 	assert generated.contains('v_malloc((i64)(sizeof(main__AlignedCell[2])))'), generated
-	assert generated.contains('aligned = (Array_fixed_main__AlignedCell_2*)v3_aligned_memdup('), generated
+	assert generated.contains('aligned = (Array_fixed_main__AlignedCell_2*)v_aligned_memdup('), generated
 }

@@ -3363,7 +3363,7 @@ fn cached_c_string_symbol(value string) string {
 	for c in value.bytes() {
 		hash = (hash ^ u64(c)) * u64(1099511628211)
 	}
-	return '_v3_lit_${value.len}_${hash.hex()}'
+	return '_v_lit_${value.len}_${hash.hex()}'
 }
 
 fn cached_c_escape(value string) string {
@@ -3883,9 +3883,9 @@ pub fn static_string_definitions(source string) string {
 // without_duplicate_static_string_definitions removes literal storage already
 // supplied by an earlier cached C prefix while retaining new body-only literals.
 pub fn without_duplicate_static_string_definitions(source string, existing_source string) string {
-	if !(source.contains('static string _v3_lit_') || source.contains('static const string _v3_lit_'))
-		|| !(existing_source.contains('static string _v3_lit_')
-			|| existing_source.contains('static const string _v3_lit_')) {
+	if !(source.contains('static string _v_lit_') || source.contains('static const string _v_lit_'))
+		|| !(existing_source.contains('static string _v_lit_')
+			|| existing_source.contains('static const string _v_lit_')) {
 		return source.clone()
 	}
 	mut existing := map[string]bool{}
@@ -3976,7 +3976,7 @@ fn generated_static_string_definition_symbol(line string) ?string {
 	for end < clean.len && c_generated_identifier_byte(clean[end]) {
 		end++
 	}
-	if end == start || !clean[start..end].starts_with('_v3_lit_') {
+	if end == start || !clean[start..end].starts_with('_v_lit_') {
 		return none
 	}
 	tail := clean[end..].trim_space()
@@ -3991,7 +3991,7 @@ fn generated_string_symbols(line string) []string {
 	mut i := 0
 	for i < line.len {
 		// Searching from `i` copies nothing of the line, which can be long.
-		start := line.index_after_('_v3_lit_', i)
+		start := line.index_after_('_v_lit_', i)
 		if start < 0 {
 			break
 		}
@@ -3999,11 +3999,11 @@ fn generated_string_symbols(line string) []string {
 			i = start + 1
 			continue
 		}
-		mut end := start + '_v3_lit_'.len
+		mut end := start + '_v_lit_'.len
 		for end < line.len && c_generated_identifier_byte(line[end]) {
 			end++
 		}
-		if end > start + '_v3_lit_'.len
+		if end > start + '_v_lit_'.len
 			&& (end == line.len || !c_generated_identifier_byte(line[end])) {
 			symbols << line[start..end]
 		}

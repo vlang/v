@@ -550,16 +550,16 @@ struct Cell { value int }
 fn ordinary(seed int) int {
 	alloca := seed
 	v_alloca := 8
-	__v3_internal_symbol_libc_alloca := 9
+	__internal_symbol_libc_alloca := 9
 	cell := Cell{value: alloca}
-	return cell.value + alloca + v_alloca + __v3_internal_symbol_libc_alloca + int(uint(voidptr(&cell)) & 511)
+	return cell.value + alloca + v_alloca + __internal_symbol_libc_alloca + int(uint(voidptr(&cell)) & 511)
 }
 fn staging(seed int) int {
 	alloca := seed
 	v_alloca := 8
-	__v3_internal_symbol_libc_alloca := 9
+	__internal_symbol_libc_alloca := 9
 	cell := if alloca == 7 { Cell{value: alloca} } else { Cell{value: 0} }
-	return cell.value + alloca + v_alloca + __v3_internal_symbol_libc_alloca + int(uint(voidptr(&cell)) & 511)
+	return cell.value + alloca + v_alloca + __internal_symbol_libc_alloca + int(uint(voidptr(&cell)) & 511)
 }
 fn main() { _ := ordinary(7); _ := staging(7) }
 ')!
@@ -653,9 +653,9 @@ fn test_coverage_points_keep_one_based_source_lines() {
 	assert info.counters == [0, 1, 2]
 	assert g.coverage_counter_count == 3
 	generated := g.sb.str()
-	assert generated.count('_v3_cov[0]++;') == 1
-	assert generated.count('_v3_cov[1]++;') == 2
-	assert generated.count('_v3_cov[2]++;') == 1
+	assert generated.count('_v_cov[0]++;') == 1
+	assert generated.count('_v_cov[1]++;') == 2
+	assert generated.count('_v_cov[2]++;') == 1
 }
 
 fn test_coverage_user_text_is_not_embedded_in_c_format_strings() {
@@ -723,9 +723,9 @@ fn test_coverage_function_entry_records_a_counter_per_emitted_function() {
 	assert info.functions[2].start_line == 2
 	assert g.coverage_counter_count == 3
 	generated := g.sb.str()
-	assert generated.count('_v3_cov[0]++;') == 1
-	assert generated.count('_v3_cov[1]++;') == 1
-	assert generated.count('_v3_cov[2]++;') == 1
+	assert generated.count('_v_cov[0]++;') == 1
+	assert generated.count('_v_cov[1]++;') == 1
+	assert generated.count('_v_cov[2]++;') == 1
 }
 
 // Function entries are counters like any other, so a file with nothing but a

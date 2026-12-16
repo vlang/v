@@ -91,12 +91,12 @@ fn walked_foreign_program_wrappers(declarations string, body string) string {
 	return out.str()
 }
 
-const index_lit_gc = '_v3_lit_1_1111111111111111'
-const index_lit_other = '_v3_lit_1_2222222222222222'
-const index_lit_both = '_v3_lit_1_3333333333333333'
-const index_lit_none = '_v3_lit_1_4444444444444444'
-const index_lit_chain = '_v3_lit_1_5555555555555555'
-const index_lit_long = '_v3_lit_1_6666666666666666'
+const index_lit_gc = '_v_lit_1_1111111111111111'
+const index_lit_other = '_v_lit_1_2222222222222222'
+const index_lit_both = '_v_lit_1_3333333333333333'
+const index_lit_none = '_v_lit_1_4444444444444444'
+const index_lit_chain = '_v_lit_1_5555555555555555'
+const index_lit_long = '_v_lit_1_6666666666666666'
 
 // The declarations of a program: literals, then two wrapper sections with every
 // kind of item, then more literals.
@@ -127,11 +127,11 @@ static void drop_context_3(void* data);
 static void drop_context_3(void* data) { context* ctx = (context*)data;
 	string__free(&ctx->name); char brace = \'}\';
 }
-typedef void (*__v3_callback_identity_fn)(void);
-static __v3_callback_identity_fn __v3_callback_identity(__v3_callback_identity_fn __v3_identity_candidate) {
-	if (__v3_identity_candidate == (__v3_callback_identity_fn)gc_abort_callback_adapter_7) { return (__v3_callback_identity_fn)gc_abort; }
-	if (__v3_identity_candidate == (__v3_callback_identity_fn)other_callback_adapter_9) { return (__v3_callback_identity_fn)main__other; }
-	return __v3_identity_candidate;
+typedef void (*__v_callback_identity_fn)(void);
+static __v_callback_identity_fn __v_callback_identity(__v_callback_identity_fn __v_identity_candidate) {
+	if (__v_identity_candidate == (__v_callback_identity_fn)gc_abort_callback_adapter_7) { return (__v_callback_identity_fn)gc_abort; }
+	if (__v_identity_candidate == (__v_callback_identity_fn)other_callback_adapter_9) { return (__v_callback_identity_fn)main__other; }
+	return __v_identity_candidate;
 }
 static void other_callback_adapter_9(int arg0) { main__other(arg0, ${index_lit_other}, ${index_lit_both}); }
 /* V3CACHE_PROGRAM_WRAPPERS_END */
@@ -144,13 +144,13 @@ const index_bodies = [
 	'',
 	'void plain(void) { }\n',
 	'void init(void) { GC_set_abort_func(gc_abort_callback_adapter_7); }\n',
-	'void same(void) { bool same = __v3_callback_identity(a) == __v3_callback_identity(b); }\n',
-	'void init(void) { GC_set_abort_func(gc_abort_callback_adapter_7); bool same = __v3_callback_identity(a) == __v3_callback_identity(b); }\n',
+	'void same(void) { bool same = __v_callback_identity(a) == __v_callback_identity(b); }\n',
+	'void init(void) { GC_set_abort_func(gc_abort_callback_adapter_7); bool same = __v_callback_identity(a) == __v_callback_identity(b); }\n',
 	'void start(void) { pthread_create(&t, 0, work_args_thread_wrapper, args); }\n',
 	'void other(void) { use(other_callback_adapter_9, ${index_lit_long}); }\n',
 	'void drop(void) { drop_context_3(0); println(${index_lit_none}); }\r\nint tail;',
 	'static const string ${index_lit_gc} = {(u8*)"gc", 2, 1};\nvoid mine(void) { _mvwrap_1(); }\n',
-	'gc_abort_callback_adapter_7 _mvwrap_1 work_args_thread_wrapper work_thread_body held_adapter shape_area_adapter drop_context_3 other_callback_adapter_9 __v3_callback_identity',
+	'gc_abort_callback_adapter_7 _mvwrap_1 work_args_thread_wrapper work_thread_body held_adapter shape_area_adapter drop_context_3 other_callback_adapter_9 __v_callback_identity',
 ]
 
 // index_declaration_variants returns the declarations in every shape that the
@@ -202,7 +202,7 @@ fn test_indexed_wrappers_cover_each_kind_of_item() {
 	assert plain.contains('static void (*handler)(void) = held_adapter;\nstatic void held_adapter(void) { main__held(); }\nint IShape__area(IShape* i) {\n\treturn shape_area_adapter(i);\n}\nstatic int shape_area_adapter(IShape* i) { return 4; }\n'), plain
 	assert plain.contains('i64 Worker__value(main__Worker);\ntypedef struct { main__Worker receiver; } _mvctx_1;\n\nstatic void (*handler)(void) = held_adapter;\n'), plain
 	assert plain.contains('/* V3CACHE_PROGRAM_WRAPPERS_END */\nint between;\n/* V3CACHE_PROGRAM_WRAPPERS */\n'), plain
-	assert plain.contains('/* V3CACHE_PROGRAM_WRAPPERS */\ntypedef void (*__v3_callback_identity_fn)(void);\n/* V3CACHE_PROGRAM_WRAPPERS_END */\n'), plain
+	assert plain.contains('/* V3CACHE_PROGRAM_WRAPPERS */\ntypedef void (*__v_callback_identity_fn)(void);\n/* V3CACHE_PROGRAM_WRAPPERS_END */\n'), plain
 	assert plain.ends_with('"er", 6, 1};\nint after;\n'), plain
 	// The declaration of a function ahead of its definition goes with it, and
 	// stays with it.
@@ -212,9 +212,9 @@ fn test_indexed_wrappers_cover_each_kind_of_item() {
 	// The identity function stays without the wrappers it names, and knows the
 	// one that stays.
 	same := index.without_lines(index.foreign_lines(index_bodies[3]))
-	assert same.contains('__v3_identity_candidate) {\n\treturn __v3_identity_candidate;\n}\n/* V3CACHE'), same
+	assert same.contains('__v_identity_candidate) {\n\treturn __v_identity_candidate;\n}\n/* V3CACHE'), same
 	both := index.without_lines(index.foreign_lines(index_bodies[4]))
-	assert both.contains('__v3_identity_candidate) {\n\tif (__v3_identity_candidate == (__v3_callback_identity_fn)gc_abort_callback_adapter_7) { return (__v3_callback_identity_fn)gc_abort; }\n\treturn __v3_identity_candidate;\n}\n'), both
+	assert both.contains('__v_identity_candidate) {\n\tif (__v_identity_candidate == (__v_callback_identity_fn)gc_abort_callback_adapter_7) { return (__v_callback_identity_fn)gc_abort; }\n\treturn __v_identity_candidate;\n}\n'), both
 	// A wrapper that a kept wrapper calls is kept in the next round.
 	started := index.without_lines(index.foreign_lines(index_bodies[5]))
 	assert started.contains('static void* work_args_thread_wrapper(void* arg) { return work_thread_body(arg); }\nstatic void* work_thread_body(void* arg) {'), started

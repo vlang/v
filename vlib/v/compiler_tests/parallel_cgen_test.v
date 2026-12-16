@@ -202,8 +202,8 @@ fn test_parallel_cgen_merges_worker_gettid_compat() {
 	assert compile.exit_code == 0, compile.output
 	assert compile.output.contains('cgen'), compile.output
 	c_code := os.read_file(c_out) or { panic(err) }
-	assert c_code.contains('static inline u32 v3_gettid(void)'), c_code
-	assert c_code.contains('return v3_gettid();'), c_code
+	assert c_code.contains('static inline u32 v_runtime_gettid(void)'), c_code
+	assert c_code.contains('return v_runtime_gettid();'), c_code
 }
 
 fn write_parallel_user_main_test_project(name string) string {

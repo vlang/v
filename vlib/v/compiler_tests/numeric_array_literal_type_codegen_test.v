@@ -156,8 +156,8 @@ fn check_numeric_array_literals(src string, bin string, force_bounds bool) {
 	assert c_code.contains('double e = ' + numeric_loop_load('double', 'es', force_bounds)), c_code
 	assert c_code.contains('add_all_T_MyAlias'), c_code
 	assert !c_code.contains('add_all_T_i64'), c_code
-	assert c_code.contains('__v3_internal_symbol_op_MyAlias__plus'), c_code
-	assert c_code.contains('head = __v3_internal_symbol_op_MyAlias__plus(head, item);'), c_code
+	assert c_code.contains('__internal_symbol_op_MyAlias__plus'), c_code
+	assert c_code.contains('head = __internal_symbol_op_MyAlias__plus(head, item);'), c_code
 	assert !c_code.contains('head += item;'), c_code
 	assert !c_code.contains('UnusedAlias__plus'), c_code
 	assert !c_compact.contains('__new_array_noscan(0,4,sizeof(double))'), c_code

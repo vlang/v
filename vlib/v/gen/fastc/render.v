@@ -5559,7 +5559,7 @@ fn (g &Parser) render_function_value_expression(tokens []FastcExpressionToken) ?
 		}
 	}
 	name := g.c_function_name_for_key(function_key)
-	if function_key.starts_with('C.') && name == 'v3_native_bridge_' + function_key[2..] {
+	if function_key.starts_with('C.') && name == 'v_native_bridge_' + function_key[2..] {
 		return name
 	}
 	return '&${name}'

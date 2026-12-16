@@ -81,7 +81,7 @@ fn module_natural() i32 { return 32 }
 		for symbol in symbols { prototypes += 'i32 ${symbol}(void);\n' }
 		initializer := builtin_export_definition(generated, '_vno_main_init_caller')
 		assert initializer.contains('_vinit();'), initializer
-		guard := 'static bool _v3_no_main_initialized;\n' + initializer
+		guard := 'static bool _v_no_main_initialized;\n' + initializer
 		// Calls through C function pointers must not initialize merely because a
 		// compiler-owned runtime function is exported under another symbol.
 		consumer := '

@@ -889,7 +889,7 @@ fn test_map_equality_fallback_does_not_infer_value_type_from_size() {
 	mut g := FlatGen.new()
 	g.map_equality_fallback_decls()
 	c_code := g.sb.str()
-	assert c_code.contains('v3_map_value_eq(void* a, void* b, int value_bytes) { return memcmp(a, b, value_bytes) == 0; }')
+	assert c_code.contains('v_map_value_eq(void* a, void* b, int value_bytes) { return memcmp(a, b, value_bytes) == 0; }')
 	assert !c_code.contains('value_bytes == sizeof(map)')
 	assert !c_code.contains('value_bytes == sizeof(string)')
 }
@@ -997,7 +997,7 @@ fn test_manual_windows_crt_declares_compiler_environment_setup() {
 	g.compiler_vexe = 'C:/v/v.exe'
 	g.compiler_vroot = 'C:/v'
 	g.gen_compiler_vexe_env_setup()
-	assert g.sb.str().contains('_putenv_s("VEXE", v3_vexe);')
+	assert g.sb.str().contains('_putenv_s("VEXE", v_vexe);')
 }
 
 fn test_manual_header_preflight_matches_portable_no_builtin_and_object_generation() {

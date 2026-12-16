@@ -30,7 +30,7 @@ fn (mut g FlatGen) gen_builder_interpolation_call(node &flat.Node, target string
 	if parts.len == 0 { return false }
 	params := g.param_types_for('strings.Builder.write_string', 'write_string')
 	if params.len != 2 { return false }
-	name := '__v3_internal_symbol_builder_${g.tmp_count}'
+	name := '__internal_symbol_builder_${g.tmp_count}'
 	g.tmp_count++
 	g.write('({ Array* ${name}_receiver = ')
 	g.gen_arg_for_expected_type(g.a.child(node, 1), params[0])
@@ -39,7 +39,7 @@ fn (mut g FlatGen) gen_builder_interpolation_call(node &flat.Node, target string
 	write := g.direct_call_name('strings.Builder.write_string')
 	// A string can point into spare capacity, a sliced prefix, or even the
 	// receiver header. Snapshot all pieces together before the first mutation.
-	g.write('if (v3_builder_parts_alias(${name}_receiver, ${parts.len}, ${name})) { ')
+	g.write('if (v_builder_parts_alias(${name}_receiver, ${parts.len}, ${name})) { ')
 	g.write('string ${name}_copy = string_plus_many(${parts.len}, ${name}); ')
 	g.write('${write}(${name}_receiver, ${name}_copy); if (!${name}_copy.is_lit) v_free(${name}_copy.str); ')
 	g.write('} else { for (int ${name}_i = 0; ${name}_i < ${parts.len}; ++${name}_i) ')
@@ -48,10 +48,10 @@ fn (mut g FlatGen) gen_builder_interpolation_call(node &flat.Node, target string
 }
 
 fn (mut g FlatGen) builder_interpolation_helpers() {
-	g.writeln('static inline bool v3_interpolation_ranges_overlap(u64 a, u64 a_len, u64 b, u64 b_len) { return a_len && b_len && (a <= b ? b - a < a_len : a - b < b_len); }')
-	g.writeln('static inline bool v3_builder_parts_alias(Array* b, int count, const string* parts) {')
+	g.writeln('static inline bool v_interpolation_ranges_overlap(u64 a, u64 a_len, u64 b, u64 b_len) { return a_len && b_len && (a <= b ? b - a < a_len : a - b < b_len); }')
+	g.writeln('static inline bool v_builder_parts_alias(Array* b, int count, const string* parts) {')
 	g.writeln(' u64 header = (u64)(uintptr_t)b, data = (u64)(uintptr_t)b->data - (u64)b->offset, size = (u64)b->offset + (u64)b->cap;')
 	g.writeln(' for (int i = 0; i < count; ++i) { if (parts[i].len <= 0) continue; u64 source = (u64)(uintptr_t)parts[i].str, len = (u64)parts[i].len;')
-	g.writeln('  if (v3_interpolation_ranges_overlap(source, len, header, sizeof(Array)) || (b->data && v3_interpolation_ranges_overlap(source, len, data, size))) return true;')
+	g.writeln('  if (v_interpolation_ranges_overlap(source, len, header, sizeof(Array)) || (b->data && v_interpolation_ranges_overlap(source, len, data, size))) return true;')
 	g.writeln(' } return false; }')
 }

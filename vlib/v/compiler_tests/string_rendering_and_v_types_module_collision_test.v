@@ -141,11 +141,11 @@ fn test_builder_interpolation_codegen_and_runtime() {
 	assert normal.output.trim_space() == 'ok', normal.output
 	code := os.read_file(binary + '.c')!
 	line := code.all_after('void append_line(').all_after('void append_line(').all_before('\n}')
-	assert line.contains('v3_i64_buf('), line
-	assert line.contains('v3_builder_parts_alias('), line
+	assert line.contains('v_i64_buf('), line
+	assert line.contains('v_builder_parts_alias('), line
 	assert !line.contains('int__str('), line
-	assert code.contains('v3_f64_exp_buf(')
-	assert code.contains('v3_numeric_pad_buf(')
+	assert code.contains('v_f64_exp_buf(')
+	assert code.contains('v_numeric_pad_buf(')
 	for flags in [['-gc', 'none'], ['-prod'], ['-autofree']] {
 		mut args := [@VEXE, '-nocache']
 		args << flags

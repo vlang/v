@@ -1109,7 +1109,7 @@ $if !skip_fastc ? {
 		mut declarations := strings.new_builder(1024)
 		for name in bridge.functions {
 			prototype := generation.native_declarations[name]
-			declarations.writeln('extern ' + prototype.replace(name + '(', '(*v3_native_bridge_' + name + ')('))
+			declarations.writeln('extern ' + prototype.replace(name + '(', '(*v_native_bridge_' + name + ')('))
 		}
 		for adapter in bridge.adapters {
 			declarations.write_string(adapter.program_side())
@@ -1140,9 +1140,9 @@ $if !skip_fastc ? {
 }
 
 // v3_fastc_used_bridge_names lists the C functions that generated pieces call through
-// `v3_native_bridge_<name>`.
+// `v_native_bridge_<name>`.
 fn v3_fastc_used_bridge_names(pieces []string) map[string]bool {
-	prefix := 'v3_native_bridge_'
+	prefix := 'v_native_bridge_'
 	mut names := map[string]bool{}
 	for piece in pieces {
 		mut pos := 0

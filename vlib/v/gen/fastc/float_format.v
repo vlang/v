@@ -10,7 +10,7 @@ struct FastcFloatFormat {
 }
 
 // fastc_float_interpolation_format reads the float formats the C backend renders through
-// v3_f64_trimmed (trailing zeros removed) or, with an `f`, v3_f64_fixed: an optional `-`,
+// v_f64_trimmed (trailing zeros removed) or, with an `f`, v_f64_fixed: an optional `-`,
 // an optional width and a `.precision`. none for anything else.
 fn fastc_float_interpolation_format(spec string) ?FastcFloatFormat {
 	mut s := spec
@@ -60,8 +60,8 @@ fn (mut g Parser) fastc_float_format_helper(fixed bool) string {
 	return if fixed { 'v_fastc_f64_fixed' } else { 'v_fastc_f64_trimmed' }
 }
 
-// The C backend's v3_f64_fixed, v3_f64_exp (with v3_float_normalize_exponent, which strips
-// the third exponent digit some CRTs print) and v3_f64_trimmed, so a FastC build prints
+// The C backend's v_f64_fixed, v_f64_exp (with v_float_normalize_exponent, which strips
+// the third exponent digit some CRTs print) and v_f64_trimmed, so a FastC build prints
 // formatted floats exactly as the C backend does. Character codes are numeric: 45 `-`,
 // 43 `+`, 46 `.`, 48 `0`, 57 `9`, 69 `E`, 101 `e`.
 const fastc_float_format_c = r'double (pow)(double, double);
