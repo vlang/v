@@ -18499,6 +18499,10 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 			index := b.build_expr(b.a.child(&node, 1))
 			elem_ptr, elem_type := b.build_fixed_array_index_addr(base_id, index, fixed_type_source_id,
 				&node)
+			if b.is_fixed_array_type_name(b.fixed_array_elem_type_name(fixed_type_source_id)) {
+				// A nested fixed array is inline storage, not a stored pointer.
+				return b.emit1(.bitcast, elem_type, elem_ptr)
+			}
 			return b.emit1(.load, elem_type, elem_ptr)
 		}
 	}
