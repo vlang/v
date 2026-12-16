@@ -445,13 +445,18 @@ fn test_round_trip_fuzz() {
 	mut e := new_encoder(default_table_size)
 	mut d := new_decoder(default_table_size)
 	names := [':status', 'content-type', 'x-a', 'x-b', 'set-cookie', 'date', 'server', 'etag']
+	indexing := [Index.incremental, .without, .never]
+	mut out := []u8{}
+	mut want := []string{}
+	mut dec := []u8{}
+	mut fs := Fields{}
 	for it in 0 .. fuzz_iters(2000) {
 		if it % 97 == 0 {
 			e.set_limit(rand.intn(default_table_size + 1) or { 0 })
 		}
-		mut out := []u8{}
+		out.clear()
 		e.begin(mut out)
-		mut want := []string{}
+		want.clear()
 		for _ in 0 .. rand.intn(12) or { 0 } {
 			name := if rand.intn(4) or { 0 } == 0 {
 				rand.string(rand.intn(20) or { 0 } + 1).to_lower()
@@ -461,12 +466,11 @@ fn test_round_trip_fuzz() {
 			value := rand.string(rand.intn(if rand.intn(10) or { 0 } == 0 { 5000 } else { 30 }) or {
 				0
 			})
-			idx := [Index.incremental, .without, .never][rand.intn(3) or { 0 }]
+			idx := indexing[rand.intn(indexing.len) or { 0 }]
 			e.field(mut out, name, value, idx)
 			want << '${name}: ${value}'
 		}
-		mut dec := []u8{}
-		mut fs := Fields{}
+		dec.clear()
 		assert d.decode(out, mut dec, mut fs, 1 << 24) == hpack_ok
 		assert list(dec, fs) == want
 		assert d.t.size == e.t.size && d.t.count == e.t.count && d.t.max == e.t.max
@@ -481,8 +485,13 @@ fn test_mutation_fuzz() {
 	lit << 0x80 | 3
 	lit << huffman('xyz'.bytes())
 	seeds << lit
+	mut b := []u8{}
+	mut out := []u8{}
+	mut fs := Fields{}
+	mut d := new_decoder(default_table_size)
 	for it in 0 .. fuzz_iters(20000) {
-		mut b := seeds[it % seeds.len].clone()
+		b.clear()
+		b << seeds[it % seeds.len]
 		for _ in 0 .. 1 + rand.intn(4) or { 0 } {
 			match rand.intn(3) {
 				0 {
@@ -492,7 +501,7 @@ fn test_mutation_fuzz() {
 				}
 				1 {
 					if b.len > 0 {
-						b = b[..rand.intn(b.len) or { 0 }].clone()
+						b.trim(rand.intn(b.len) or { 0 })
 					}
 				}
 				else {
@@ -500,9 +509,11 @@ fn test_mutation_fuzz() {
 				}
 			} or { 0 }
 		}
-		mut d := new_decoder(256 + rand.intn(default_table_size) or { 0 })
-		mut out := []u8{}
-		mut fs := Fields{}
+		// Start each block with an empty table and the same cap as new_decoder.
+		size := 256 + rand.intn(default_table_size) or { 0 }
+		d.limit = if size < default_table_size { size } else { default_table_size }
+		d.reset()
+		out.clear()
 		r := d.decode(b, mut out, mut fs, 1 << 16)
 		assert r == hpack_ok || r == hpack_bad || r == hpack_too_large
 		assert d.t.size <= d.t.max
