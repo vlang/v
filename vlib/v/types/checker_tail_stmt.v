@@ -14043,10 +14043,66 @@ fn generic_type_arg_c_spelling(arg u32) string {
 	return generic_type_arg_short_for_signature(arg).replace('[]', 'Array_').replace('&', 'ptr_')
 }
 
+// generic_fn_type_arg_fragment spells a function type argument the way
+// specializations are registered (transform's generic_type_arg_short_id): the
+// spaced form with `mut` params as pointers, each run of other characters
+// collapsed to one `_`, as in `fn_int_int` for `fn (int) int`.
+fn generic_fn_type_arg_fragment(syntax &flat.SourceTypeSyntax) string {
+	mut parts := []u32{cap: syntax.function_params().len + 1}
+	for param in syntax.function_params() {
+		mut payload := flat.source_type_syntax(param).generic_parameter_payload()
+		if flat.source_type_shape(param).has(.mutable_type)
+			&& !flat.source_type_shape(payload).has(.pointer) {
+			payload = flat.source_type_composition_one(.pointer, payload)
+		}
+		parts << payload
+	}
+	kind := if syntax.function_result() != 0 {
+		parts << syntax.function_result()
+		flat.SourceTypeComposition.function_type_spaced
+	} else {
+		flat.SourceTypeComposition.void_function_type_spaced
+	}
+	name := flat.source_type_name(flat.source_type_composition(kind, parts))
+	mut out := []u8{cap: name.len}
+	mut prev_us := false
+	mut i := 0
+	for i < name.len {
+		c := name[i]
+		if (c >= `A` && c <= `Z`) || (c >= `a` && c <= `z`) || (c >= `0` && c <= `9`) {
+			out << c
+			prev_us = false
+			i++
+		} else if c == `[` && i + 1 < name.len && name[i + 1] == `]` {
+			out << 'Array_'.bytes()
+			prev_us = false
+			i += 2
+		} else if c == `&` {
+			out << 'ptr_'.bytes()
+			prev_us = false
+			i++
+		} else if c == `.` {
+			out << '__'.bytes()
+			prev_us = false
+			i++
+		} else {
+			if !prev_us {
+				out << `_`
+				prev_us = true
+			}
+			i++
+		}
+	}
+	return out.bytestr().trim('_')
+}
+
 fn generic_type_arg_short_for_signature(type_arg_id u32) string {
 	clean_id := trimmed_source_type_id(type_arg_id)
 	shape := flat.source_type_shape(clean_id)
 	syntax := flat.source_type_syntax(clean_id)
+	if (shape.has(.function_compact) || shape.has(.function_spaced)) && syntax.function_closed() {
+		return generic_fn_type_arg_fragment(syntax)
+	}
 	if shape.has(.array_type) {
 		return 'Array_${generic_type_arg_short_for_signature(syntax.raw_base())}'
 	}
@@ -14063,6 +14119,16 @@ fn generic_type_arg_short_for_signature(type_arg_id u32) string {
 	}
 	if shape.has(.result_type) {
 		return 'Result_${generic_type_arg_short_for_signature(syntax.raw_base())}'
+	}
+	// A fixed array is registered as its element then its length (`[3]int` as
+	// `int_3`), as generic_fixed_array_type_arg_short_id spells it in the transform.
+	if shape.has(.leading_bracket) && syntax.first_bracket_closed()
+		&& syntax.first_bracket_raw_inner() != 0 && syntax.first_bracket_base() != 0 {
+		length := syntax.first_bracket_length()
+		element := trimmed_source_type_id(syntax.first_bracket_base())
+		if length != 0 && element != 0 {
+			return '${generic_type_arg_short_for_signature(element)}_${flat.source_type_name(length)}'
+		}
 	}
 	if syntax.application_valid() {
 		mut parts := [generic_type_arg_short_for_signature(syntax.application_base())]

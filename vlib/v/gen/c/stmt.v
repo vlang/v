@@ -7055,7 +7055,10 @@ fn (g &FlatGen) selector_call_return_type(fn_node flat.Node) ?types.Type {
 		return ret
 	}
 	if decl_key := g.interface_method_signature_key(receiver_name_id, fn_node.value) {
-		if ret := g.tc.fn_ret_types[decl_key] {
+		if decl_key in g.tc.fn_ret_types {
+			// A generic interface (`Source[[3]int]`) returns its type arguments where its
+			// declaration returns its parameters, so a fixed-array result is unwrapped.
+			_, ret := g.tc.specialized_interface_method_signature(receiver_name_id, decl_key)
 			return ret
 		}
 	}
