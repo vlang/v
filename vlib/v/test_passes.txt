@@ -101,7 +101,6 @@ vlib/compress/zstd/zstd_test.v
 vlib/context/cancel_test.v
 vlib/context/cause_test.v
 vlib/context/context_test.v
-vlib/context/empty_and_value_test.v
 vlib/context/onecontext/onecontext_test.v
 vlib/crypto/aes/aes_gcm_test.v
 vlib/crypto/argon2/argon2_test.v
@@ -130,10 +129,8 @@ vlib/crypto/rand/prime_and_bigint_test.v
 vlib/crypto/rc4/rc4_test.v
 vlib/crypto/ripemd160/ripemd160_test.v
 vlib/crypto/scrypt/scrypt_test.v
-vlib/crypto/sha1/sha1_shavs_test.v
 vlib/crypto/sha1/sha1_test.v
 vlib/crypto/sha256/sha224_shavs_test.v
-vlib/crypto/sha256/sha256_shavs_test.v
 vlib/crypto/sha256/sha256_test.v
 vlib/crypto/sha3/sha3_test.v
 vlib/crypto/sha512/sha384_shavs_test.v
@@ -369,7 +366,6 @@ vlib/rand/wyrand/wyrand_test.v
 vlib/rand/xoroshiro128pp/xoros128pp_test.v
 vlib/readline/readline_test.v
 vlib/regex/pcre/regex_test.v
-vlib/regex/regex_anchors_classes_and_flags_test.v
 vlib/regex/regex_test.v
 vlib/runtime/runtime_test.v
 vlib/semver/semver_test.v
@@ -385,6 +381,7 @@ vlib/strings/builder_test.v
 vlib/strings/lorem/lorem_test.v
 vlib/strings/strings_test.v
 vlib/strings/textscanner/textscanner_test.v
+vlib/sync/barrier_phaser_latch_and_once_test.v
 vlib/sync/channel_close_test.v
 vlib/sync/channel_init_and_fill_test.v
 vlib/sync/channel_multi_and_select_4_test.v
@@ -393,8 +390,7 @@ vlib/sync/channel_select_2_test.v
 vlib/sync/channel_select_3_test.v
 vlib/sync/channel_select_6_test.v
 vlib/sync/channel_select_test.v
-vlib/sync/channel_select_waiters_test.v
-vlib/sync/cond_and_once_locks_test.v
+vlib/sync/channel_select_waiters_and_timers_test.v
 vlib/sync/mutex_and_spinlock_test.v
 vlib/sync/once_test.v
 vlib/sync/pool/pool_test.v
