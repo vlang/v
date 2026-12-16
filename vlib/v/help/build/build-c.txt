@@ -112,8 +112,9 @@ see also `v help build`.
    -freestanding
       Build the executable without implicit libc linkage. It uses `-nostdlib`,
       without a garbage collector, and takes its
-      process entry point, syscalls and memory allocator from the bare builtin
-      implementation (see `-bare-builtin-dir`).
+      syscalls and memory allocator from the bare builtin implementation (see
+      `-bare-builtin-dir`). The C backend generates the process entry point for
+      the targets it supports, and never beside a custom bare directory.
       On Linux amd64/arm64, C shared libraries remain allowed. Use
       `-ldflags -static` to request static linking explicitly.
 
@@ -194,9 +195,10 @@ see also `v help build`.
          __exit(code int)
             Exit with code code. code is allowed to be ignored.
 
-         The implementation also defines the process entry point, `_start`.
-         The module declaration should be `builtin`. The default Linux
-         implementation can be found in `vlib/builtin/linux_bare`.
+         A custom implementation also provides the process entry point,
+         `_start`: the C backend never generates its own entry beside a custom
+         bare directory. The module declaration should be `builtin`. The default
+         Linux implementation can be found in `vlib/builtin/linux_bare`.
 
    -cross
       Produce portable C, like `-os cross` (see the `-os` entry below), but as a
@@ -546,8 +548,27 @@ see also `v help build`.
       you use -no-rsp, V will pass the C compiler options directly to the C
       compiler, on the command line, without writing an .rsp file first.
 
+   -std <standard>
+      Select c89, c90, c99, c11, c17, c23, or a corresponding gnu spelling.
+      Both "-std VALUE" and "-std=VALUE" are accepted. Default: gnu11.
+
+   -c-extensions <iso|gnu>
+      Override the extension mode independently of the C language version.
+      Without -std, the ISO override selects c11.
+
+   -cxx-std <standard>
+      Select c++11, c++14, c++17, c++20, c++23 or the gnu++ equivalent for
+      C++ helper objects. Default: gnu++17.
+
+   -error-c-std-downgrade
+      Reject a compiler-specific C-standard fallback instead of warning.
+
+   -strict-c
+      Shorthand for -c-extensions=iso -error-c-std-downgrade.
+      This does not imply -pedantic-errors or complete ISO runtime support.
+
    -no-std
-      By default, V passes -std=c99 to the C backend, but some compilers do
+      By default, V passes -std=gnu11 to the C backend, but some compilers do
       not support that, even though they may be able to compile the produced
       code, or have other options that can be tuned to allow it.
       Passing -no-std will remove that flag, and you can then use -cflags ''

@@ -45,18 +45,37 @@ fn test_install_from_vpm_short_ident() {
 fn test_install_from_git_url() {
 	mut res := cmd_ok_args(@LOCATION, [os.getenv('VEXE'), 'install', 'https://github.com/vlang/markdown'])
 	assert res.output.contains('Installing `markdown`'), res.output
-	mut manifest := get_vmod('markdown')
+	manifest := get_vmod('markdown')
 	assert manifest.name == 'markdown'
 	assert manifest.dependencies == []string{}
-	res = cmd_ok_args(@LOCATION, [os.getenv('VEXE'), 'install', 'http://github.com/Wertzui123/HashMap'])
+	res = cmd_ok_args(@LOCATION, [os.getenv('VEXE'), 'install', 'https://gitlab.com/tobealive/webview'])
+	assert res.output.contains('Installed `webview`'), res.output
+}
+
+fn test_install_from_deprecated_http_url() {
+	// Exercise VPM's HTTP handling twice, but let Git clone over HTTPS on runners
+	// where outbound port 80 is blocked.
+	previous := os.getenv_opt('GIT_CONFIG_PARAMETERS')
+	defer {
+		if value := previous {
+			os.setenv('GIT_CONFIG_PARAMETERS', value, true)
+		} else {
+			os.unsetenv('GIT_CONFIG_PARAMETERS')
+		}
+	}
+	mut params := previous or { '' }
+	if params != '' {
+		params += ' '
+	}
+	os.setenv('GIT_CONFIG_PARAMETERS', "${params}'url.https://github.com/.insteadOf=http://github.com/'", true)
+	mut res := cmd_ok_args(@LOCATION, [os.getenv('VEXE'), 'install',
+		'http://github.com/Wertzui123/HashMap'])
 	assert res.output.contains('Installing `HashMap`'), res.output
 	assert res.output.contains('`http` is deprecated'), res.output
-	manifest = get_vmod(os.join_path('wertzui123', 'hashmap'))
+	_ = get_vmod(os.join_path('wertzui123', 'hashmap'))
 	res = cmd_ok_args(@LOCATION, [os.getenv('VEXE'), 'install', 'http://github.com/Wertzui123/HashMap'])
 	assert res.output.contains('Module `HashMap` is already installed.'), res.output
 	assert res.output.contains('`http` is deprecated'), res.output
-	res = cmd_ok_args(@LOCATION, [os.getenv('VEXE'), 'install', 'https://gitlab.com/tobealive/webview'])
-	assert res.output.contains('Installed `webview`'), res.output
 }
 
 fn test_install_from_git_url_uses_registered_package_name() ! {

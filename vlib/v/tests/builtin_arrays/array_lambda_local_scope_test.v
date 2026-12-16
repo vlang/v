@@ -67,3 +67,8 @@ fn test_array_lambda_parameters_keep_nested_scopes() {
 	assert [1, 2].map(|x| lambda_scope_apply(|y, x| y + x)) == [7, 7]
 	assert x == 'outer'
 }
+
+fn test_array_lambda_sizeof_and_inner_array_index() {
+	assert [i8(2), 3].map(|x| int(sizeof(x))) == [1, 1]
+	assert [10, 20].map(|index| []int{len: 3, init: index}) == [[0, 1, 2], [0, 1, 2]]
+}

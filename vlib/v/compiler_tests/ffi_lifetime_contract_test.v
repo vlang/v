@@ -260,3 +260,61 @@ fn test_ffi_lifetime_cannot_reuse_an_unsafe_cached_dependency() {
 		assert result.exit_code != 0 && result.output.contains('ffi'), result.output
 	}
 }
+
+fn test_c_noescape_preserves_stack_storage_only_for_borrowed_arguments() {
+	root := os.join_path(os.vtmp_dir(), 'ffi_noescape_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	path := os.join_path(root, 'main.c.v')
+	output := os.join_path(root, 'main.c')
+	source := "module main
+@[noescape: 'p']
+fn C.borrow(p &i32)
+@[noescape: 'first, last']
+fn C.mixed(first &i32, other &i32, last &i32)
+fn C.unknown(p &i32)
+@[noescape: 'p']
+@[returns_borrowed: 'p']
+fn C.alias_of(p &i32) &i32
+
+struct Owner {
+mut:
+	value i32
+}
+
+fn (mut o Owner) destroy() {
+	C.borrow(&o.value)
+}
+
+fn (mut o Owner) retain() {
+	C.unknown(&o.value)
+}
+
+fn read() !u8 { return 7 }
+
+fn main() {
+	mut wrapped := Owner{}
+	wrapped.destroy()
+	mut retained := Owner{}
+	retained.retain()
+	mut a := Owner{}
+	mut b := Owner{}
+	mut c := Owner{}
+	C.mixed(&a.value, &b.value, &c.value)
+	mut shared_owner := Owner{}
+	C.mixed(&shared_owner.value, &shared_owner.value, &c.value)
+	mut returned := Owner{}
+	C.alias_of(&returned.value)
+	assert read()! == 7
+}
+"
+	os.write_file(path, source) or { panic(err) }
+	result := os.exec([@VEXE, '-nocache', '-gc', 'none', '-o', output, path])
+	assert result.exit_code == 0, result.output
+	code := os.read_file(output) or { panic(err) }
+	assert code.contains('Owner__destroy(&wrapped)')
+	assert code.contains('Owner__retain(retained)')
+	assert code.contains('mixed(&a.value, &b->value, &c.value)')
+	assert code.contains('mixed(&shared_owner->value, &shared_owner->value, &c.value)')
+	assert code.contains('alias_of(&returned->value)')
+}

@@ -1,7 +1,7 @@
 // Brotli compression and decompression implemented in V.
 module brotli
 
-import hash.huffman
+import compress.huffman
 
 const trivial_block_size = 65536
 
@@ -35,6 +35,8 @@ pub:
 	comment []u8
 	// dictionary supplies a custom LZ77 dictionary for distance references.
 	dictionary []u8
+	// max_output_size refuses output past this many bytes; 0 means no limit.
+	max_output_size u64
 }
 
 struct DecodedStream {

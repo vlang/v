@@ -1,0 +1,192 @@
+@[has_globals]
+module main
+
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/autofree_owned_array_escape_heap.h"
+
+fn C.escape_heap_is_live(voidptr) int
+fn C.escape_heap_bad_free_count() int
+
+__global g_names = []string{}
+__global g_kept = ''
+
+const default_name = 'const name'
+
+struct Names {
+mut:
+	names []string
+}
+
+struct Person {
+	name string
+}
+
+fn (p &Person) ref_name() string {
+	return p.name
+}
+
+fn const_name(_ int) string {
+	return default_name
+}
+
+fn live(s string) bool {
+	return C.escape_heap_is_live(s.str) != 0
+}
+
+fn all_live(values []string) bool {
+	for value in values {
+		if !live(value) {
+			return false
+		}
+	}
+	return true
+}
+
+// Elements read from an owned local array outlive the array.
+fn first_map(nums []int) string {
+	a := nums.map(it.str())
+	return a[0]
+}
+
+fn first_filter(words []string) string {
+	a := words.filter(it.len > 1)
+	return a[0]
+}
+
+fn first_literal(nums []int) string {
+	a := [nums[0].str(), nums[1].str()]
+	return a[0]
+}
+
+fn scoped_map(nums []int) string {
+	mut x := ''
+	{
+		a := nums.map(it.str())
+		x = a[1]
+	}
+	return x
+}
+
+fn scoped_filter(words []string) string {
+	mut x := ''
+	{
+		a := words.filter(it.len > 1)
+		x = a[1]
+	}
+	return x
+}
+
+fn scoped_literal(nums []int) string {
+	mut x := ''
+	{
+		a := [nums[0].str(), nums[1].str()]
+		x = a[1]
+	}
+	return x
+}
+
+// Appending an owned local array copies elements that the local still releases.
+fn append_map(nums []int) []string {
+	mut out := []string{}
+	a := nums.map(it.str())
+	out << a
+	return out
+}
+
+fn append_filter(words []string) []string {
+	mut out := []string{}
+	a := words.filter(it.len > 1)
+	out << a
+	return out
+}
+
+fn append_literal(nums []int) []string {
+	mut out := []string{}
+	a := [nums[0].str(), nums[1].str()]
+	out << a
+	return out
+}
+
+fn append_field(mut s Names, nums []int) {
+	a := nums.map(it.str())
+	s.names << a
+}
+
+fn store_global(nums []int) {
+	g_names = nums.map(it.str())
+}
+
+// A parameter stored in a global outlives the caller's argument.
+fn keep_global(s string) {
+	g_kept = s
+}
+
+fn keep_map_element(nums []int) {
+	a := nums.map(it.str())
+	keep_global(a[1])
+}
+
+fn keep_literal_element(nums []int) {
+	a := [nums[0].str(), nums[1].str()]
+	keep_global(a[1])
+}
+
+fn keep_local(n int) {
+	s := 'x'.repeat(n)
+	keep_global(s)
+}
+
+// Calls that return borrowed storage are cloned before the map result owns them.
+fn borrowed_returns(nums []int, p &Person, nested [][]string) {
+	consts := nums.map(const_name(it))
+	assert consts[2] == 'const name'
+	fields := nums.map(p.ref_name())
+	assert fields[0] == 'ann'
+	assert all_live(fields)
+	lasts := nested.map(it.last())
+	assert lasts[0] == 'b' && lasts[1] == 'd'
+	assert all_live(lasts)
+}
+
+fn main() {
+	nums := [1, 2, 3]
+	words := ['ab'.repeat(1), 'cd'.repeat(1)]
+	a := first_map(nums)
+	assert a == '1' && live(a)
+	b := first_filter(words)
+	assert b == 'ab' && live(b)
+	c := first_literal(nums)
+	assert c == '1' && live(c)
+	d := scoped_map(nums)
+	assert d == '2' && live(d)
+	e := scoped_filter(words)
+	assert e == 'cd' && live(e)
+	f := scoped_literal(nums)
+	assert f == '2' && live(f)
+	g := append_map(nums)
+	assert g == ['1', '2', '3'] && all_live(g)
+	h := append_filter(words)
+	assert h == ['ab', 'cd'] && all_live(h)
+	i := append_literal(nums)
+	assert i == ['1', '2'] && all_live(i)
+	mut s := Names{}
+	append_field(mut s, nums)
+	append_field(mut s, nums)
+	assert s.names == ['1', '2', '3', '1', '2', '3'] && all_live(s.names)
+	store_global(nums)
+	assert g_names == ['1', '2', '3'] && all_live(g_names)
+	keep_map_element(nums)
+	assert g_kept == '2' && live(g_kept)
+	keep_literal_element(nums)
+	assert g_kept == '2' && live(g_kept)
+	keep_local(nums.len)
+	assert g_kept == 'xxx' && live(g_kept)
+	person := Person{'ann'.repeat(nums.len - 2)}
+	p := &person
+	nested := [['a'.repeat(1), 'b'.repeat(1)], ['c'.repeat(1), 'd'.repeat(1)]]
+	borrowed_returns(nums, p, nested)
+	assert words == ['ab', 'cd'] && all_live(words)
+	assert p.name == 'ann' && live(p.name)
+	assert nested[0][1] == 'b' && all_live(nested[1])
+	assert C.escape_heap_bad_free_count() == 0
+	println('ok')
+}
