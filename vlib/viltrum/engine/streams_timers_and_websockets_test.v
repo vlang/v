@@ -1009,10 +1009,15 @@ fn cclose(code int) []u8 {
 	return cframe(http1.ws_close, true, [u8(code >> 8), u8(code)])
 }
 
+// Frame payloads and text borrow the output buffer until it is reused.
 struct SFrame {
 	op   u8
 	fin  bool
 	data []u8
+}
+
+fn (f SFrame) text() string {
+	return http1.str_view(f.data, 0, f.data.len)
 }
 
 // sframes splits server output after the 101 head into frames, checking each is unmasked.
@@ -1036,7 +1041,7 @@ fn sframes(b []u8) []SFrame {
 		out << SFrame{
 			op:   b[i] & 0x0f
 			fin:  b[i] & 0x80 != 0
-			data: b[i + h..i + h + int(n)].clone()
+			data: b[i + h..i + h + int(n)]
 		}
 		i += h + int(n)
 	}
@@ -1044,9 +1049,9 @@ fn sframes(b []u8) []SFrame {
 }
 
 fn after_head(b []u8) []u8 {
-	s := b.bytestr()
+	s := http1.str_view(b, 0, b.len)
 	i := s.index('\r\n\r\n') or { return b }
-	return b[i + 4..].clone()
+	return b[i + 4..]
 }
 
 fn feed(mut w Worker, mut c Conn, b []u8) {
@@ -1096,10 +1101,10 @@ fn test_echo_text_binary_and_burst() {
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
 	assert f.len == 7
-	assert f[0].op == http1.ws_text && f[0].fin && f[0].data.bytestr() == 'hello'
+	assert f[0].op == http1.ws_text && f[0].fin && f[0].text() == 'hello'
 	assert f[1].op == http1.ws_binary && f[1].data == bin
 	for i in 0 .. 5 {
-		assert f[2 + i].data.bytestr() == 'msg-${i}'
+		assert f[2 + i].text() == 'msg-${i}'
 	}
 	assert c.rbuf.len == 0
 }
@@ -1111,7 +1116,7 @@ fn test_frames_behind_the_upgrade_in_one_read() {
 	append_cframe(mut b, http1.ws_text, true, 'early'.bytes())
 	feed(mut w, mut c, b)
 	f := sframes(after_head(c.wbuf))
-	assert f.len == 1 && f[0].data.bytestr() == 'early'
+	assert f.len == 1 && f[0].text() == 'early'
 }
 
 fn test_frames_split_across_reads() {
@@ -1125,7 +1130,7 @@ fn test_frames_split_across_reads() {
 		}
 	}
 	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].data.bytestr() == msg
+	assert f.len == 1 && f[0].text() == msg
 }
 
 fn test_large_message_uses_64_bit_length() {
@@ -1146,8 +1151,8 @@ fn test_fragments_with_ping_between() {
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
 	assert f.len == 2
-	assert f[0].op == http1.ws_pong && f[0].data.bytestr() == 'p!'
-	assert f[1].op == http1.ws_text && f[1].data.bytestr() == 'fragmented'
+	assert f[0].op == http1.ws_pong && f[0].text() == 'p!'
+	assert f[1].op == http1.ws_text && f[1].text() == 'fragmented'
 	assert c.ws_frag == 0 && c.ws_msg.len == 0
 }
 
@@ -1159,7 +1164,7 @@ fn test_fragments_share_a_budget() {
 	feed(mut w, mut c, cframe(http1.ws_text, false, 'abc'.bytes()))
 	assert w.ws_held == 3
 	feed(mut w, mut c, cframe(0, true, 'de'.bytes()))
-	assert w.ws_held == 0 && sframes(c.wbuf)[0].data.bytestr() == 'abcde'
+	assert w.ws_held == 0 && sframes(c.wbuf)[0].text() == 'abcde'
 	unsafe {
 		c.wbuf.len = 0
 	}
@@ -1242,7 +1247,7 @@ fn test_server_close_waits_for_the_client() {
 	append_cframe(mut b, http1.ws_text, true, 'ignored'.bytes())
 	feed(mut w, mut c, b)
 	f := sframes(c.wbuf)
-	assert f.len == 1 && f[0].op == http1.ws_close && f[0].data.bytestr()[2..] == 'done'
+	assert f.len == 1 && f[0].op == http1.ws_close && f[0].text()[2..] == 'done'
 	assert c.ws_closing && !c.close_after
 	unsafe {
 		c.wbuf.len = 0
@@ -1261,7 +1266,7 @@ fn test_open_close_params_and_subprotocol() {
 	assert seen.opened == 1 && seen.room == 'blue'
 	// on_open's message follows the 101 in the same output
 	f := sframes(after_head(c.wbuf))
-	assert f.len == 1 && f[0].data.bytestr() == 'hi blue'
+	assert f.len == 1 && f[0].text() == 'hi blue'
 	assert w.ws.protocol() == 'v2.chat'
 	unsafe {
 		c.wbuf.len = 0
