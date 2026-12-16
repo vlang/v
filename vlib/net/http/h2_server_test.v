@@ -3,6 +3,7 @@
 // address space and no socket is required.
 module http
 
+import arrays
 import sync
 import time
 
@@ -344,13 +345,12 @@ fn drive_until_rst_or_response(mut client_end PipeEnd, out []u8, label string) i
 fn malformed_headers_out(fields []H2HeaderField) []u8 {
 	mut enc := H2HpackEncoder{}
 	block := enc.encode(fields)
-	mut out := preface_and_settings()
-	out << H2Frame(H2HeadersFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
 		end_headers: true
 		end_stream:  true
-	}).encode()
+	}).encode())
 	return out
 }
 
@@ -543,13 +543,12 @@ fn test_h2_server_rejects_conflicting_content_length() {
 		H2HeaderField{'content-length', '5'},
 		H2HeaderField{'content-length', '0'},
 	])
-	mut out := preface_and_settings()
-	out << H2Frame(H2HeadersFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
 		end_headers: true
 		end_stream:  true
-	}).encode()
+	}).encode())
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_rst_or_response(mut client_end, out, 'conflicting content-length')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'conflicting content-length: expected RST_STREAM(PROTOCOL_ERROR), got ${code}'
@@ -559,15 +558,14 @@ fn test_h2_server_rejects_conflicting_content_length() {
 // (GOAWAY COMPRESSION_ERROR), not a stream reset — the decoder's dynamic table is
 // desynced, so the whole connection must close.
 fn test_h2_server_hpack_error_closes_connection() {
-	mut out := preface_and_settings()
 	// HEADERS with an invalid HPACK block: indexed header field with index 0
 	// (0x80), which RFC 7541 §6.1 forbids -> decode error.
-	out << H2Frame(H2HeadersFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    [u8(0x80)]
 		end_headers: true
 		end_stream:  true
-	}).encode()
+	}).encode())
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
 		assert false, 'hpack error: client write failed: ${err}'
@@ -1127,12 +1125,6 @@ fn build_preface_and_settings() []u8 {
 	return out
 }
 
-// preface_and_settings returns the client preface followed by an empty SETTINGS
-// frame — the start of every scripted session.
-fn preface_and_settings() []u8 {
-	return client_preface_with_settings.clone()
-}
-
 // Allow 32 bytes per short frame, including its nine-byte header.
 fn preface_for_small_frames(frame_count int) []u8 {
 	mut out := []u8{cap: client_preface_with_settings.len + 32 * frame_count}
@@ -1143,8 +1135,7 @@ fn preface_for_small_frames(frame_count int) []u8 {
 // RFC 9113 §5.1: a DATA frame on an idle stream (one never opened) is a
 // connection error of type PROTOCOL_ERROR.
 fn test_h2_server_data_on_idle_stream_is_connection_error() {
-	mut out := preface_and_settings()
-	out << final_data_on_stream_1
+	out := arrays.append(client_preface_with_settings, final_data_on_stream_1)
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'DATA on idle stream')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'DATA on idle: expected GOAWAY(PROTOCOL_ERROR), got ${code}'
@@ -1153,11 +1144,10 @@ fn test_h2_server_data_on_idle_stream_is_connection_error() {
 // RFC 9113 §5.1/§6.4: a RST_STREAM on an idle stream is a connection error of
 // type PROTOCOL_ERROR.
 fn test_h2_server_rst_on_idle_stream_is_connection_error() {
-	mut out := preface_and_settings()
-	out << H2Frame(H2RstStreamFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2RstStreamFrame{
 		stream_id:  1
 		error_code: u32(H2ErrorCode.cancel)
-	}).encode()
+	}).encode())
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'RST on idle stream')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'RST on idle: expected GOAWAY(PROTOCOL_ERROR), got ${code}'
@@ -1166,8 +1156,7 @@ fn test_h2_server_rst_on_idle_stream_is_connection_error() {
 // RFC 9113 §5.1: a WINDOW_UPDATE on an idle stream is a connection error of type
 // PROTOCOL_ERROR.
 fn test_h2_server_window_update_on_idle_stream_is_connection_error() {
-	mut out := preface_and_settings()
-	out << window_update_100_on_stream_1
+	out := arrays.append(client_preface_with_settings, window_update_100_on_stream_1)
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'WINDOW_UPDATE on idle stream')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'WINDOW_UPDATE on idle: expected GOAWAY(PROTOCOL_ERROR), got ${code}'
@@ -1264,7 +1253,10 @@ fn test_h2_server_data_on_even_stream_is_connection_error() {
 // discussion_r3488302384): set the initial window to 0 so stream 1's response body
 // stalls, then send HEADERS for stream 3 before the WINDOW_UPDATE that unblocks it.
 fn test_h2_server_refuses_over_limit_stream_during_window_stall() {
-	mut out := []u8{}
+	// One SETTINGS entry (6 bytes) and one WINDOW_UPDATE increment (4 bytes).
+	control_len := 2 * h2_frame_header_len + 6 + 4
+	requests_len := complete_get_on_stream_1.len + complete_get_on_stream_3.len
+	mut out := []u8{cap: h2_client_preface.len + control_len + requests_len}
 	out << h2_client_preface.bytes()
 	// Zero initial window -> stream 1's response body cannot be sent until a
 	// WINDOW_UPDATE arrives, parking the server in pump_for_window.
@@ -1617,11 +1609,10 @@ fn test_h2_server_hpack_sync_after_locally_reset_stream_headers() {
 // RFC 9113 §6.9: a WINDOW_UPDATE with a zero increment on the connection
 // (stream 0) is a connection error of type PROTOCOL_ERROR.
 fn test_h2_server_zero_window_increment_on_connection_is_connection_error() {
-	mut out := preface_and_settings()
-	out << H2Frame(H2WindowUpdateFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2WindowUpdateFrame{
 		stream_id:             0
 		window_size_increment: 0
-	}).encode()
+	}).encode())
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'zero WINDOW_UPDATE on connection')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'zero conn WINDOW_UPDATE: expected GOAWAY(PROTOCOL_ERROR), got ${code}'
@@ -1645,13 +1636,12 @@ fn test_h2_server_zero_window_increment_on_stream_is_stream_error() {
 // RFC 9113 §6.9.1: WINDOW_UPDATE growing the connection flow-control window
 // past 2^31-1 is a connection error of type FLOW_CONTROL_ERROR.
 fn test_h2_server_connection_window_overflow_is_flow_control_error() {
-	mut out := preface_and_settings()
 	// The connection send window starts at 65535, so one maximum increment
 	// (2^31-1) pushes it past 2^31-1.
-	out << H2Frame(H2WindowUpdateFrame{
+	out := arrays.append(client_preface_with_settings, H2Frame(H2WindowUpdateFrame{
 		stream_id:             0
 		window_size_increment: u32(0x7fff_ffff)
-	}).encode()
+	}).encode())
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'connection window overflow')
 	assert code == i64(u32(H2ErrorCode.flow_control_error)), 'conn window overflow: expected GOAWAY(FLOW_CONTROL_ERROR), got ${code}'
@@ -1707,8 +1697,7 @@ fn test_h2_server_headers_self_dependency_is_stream_error() {
 // RFC 7540 §5.3.1: a PRIORITY frame that depends on its own stream is a STREAM
 // error of type PROTOCOL_ERROR.
 fn test_h2_server_priority_self_dependency_is_stream_error() {
-	mut out := preface_and_settings()
-	out << self_dependent_priority_on_stream_1
+	out := arrays.append(client_preface_with_settings, self_dependent_priority_on_stream_1)
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_rst_or_response(mut client_end, out, 'PRIORITY self-dependency')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'PRIORITY self-dep: expected RST_STREAM(PROTOCOL_ERROR), got ${code}'
