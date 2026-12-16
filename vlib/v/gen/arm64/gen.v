@@ -917,7 +917,7 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 					g.emit_wrap_to_width(8, ext.typ)
 				}
 				g.store_val(8, extended)
-				g.fold_adjacent_load(block_start)
+				g.fold_adjacent_memory(block_start)
 				i++
 				continue
 			}
@@ -953,39 +953,56 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 				continue
 			}
 			g.gen_instr(id)
-			if g.m.values[id].kind == .instruction && g.m.instrs[g.m.values[id].index].op == .load {
-				g.fold_adjacent_load(block_start)
+			if g.m.values[id].kind == .instruction && g.m.instrs[g.m.values[id].index].op in [
+				.load,
+				.store,
+			] {
+				g.fold_adjacent_memory(block_start)
 			}
 		}
 	}
 }
 
-// Combine adjacent loads, or fold a shifted ADD when the load overwrites
-// its address register. Never combine across a basic block boundary.
-fn (mut g Gen) fold_adjacent_load(block_start int) {
+// Pair adjacent accesses within a block, or fold a shifted ADD when
+// a load overwrites its address register.
+fn (mut g Gen) fold_adjacent_memory(block_start int) {
 	i := g.current_instr_start
 	if i <= block_start || g.text_words.len != i + 1 { return }
 	previous := g.text_words[i - 1]
-	load := g.text_words[i]
-	if previous & 0xffc00000 == 0xf9400000 && load & 0xffc00000 == 0xf9400000 {
+	current := g.text_words[i]
+	op := current & 0xffc00000
+	if previous & 0xffc00000 == op {
+		// Only unsigned-offset integer accesses with the same width and extension.
+		pair := match op {
+			0xf9400000 { u32(0xa9400000) } // LDP X
+			0xf9000000 { u32(0xa9000000) } // STP X
+			0xb9400000 { u32(0x29400000) } // LDP W
+			0xb9000000 { u32(0x29000000) } // STP W
+			0xb9800000 { u32(0x69400000) } // LDPSW
+			else { return }
+		}
 		// A GOT load must retain the relocation on its immediate field.
 		if g.macho.relocs.len != 0 && g.macho.relocs.last().addr >= (i - 1) * 4 { return }
-		base := (load >> 5) & 31
+		base := (current >> 5) & 31
 		first := previous & 31
-		second := load & 31
-		if base != (previous >> 5) & 31 || base == first || first == second { return }
-		a := i32((previous >> 10) & 4095)
-		b := i32((load >> 10) & 4095)
+		second := current & 31
+		if base != (previous >> 5) & 31 { return }
+		// Only loads write a register. Stores may repeat a source (including XZR).
+		if op !in [0xf9000000, 0xb9000000] && (base == first || first == second) { return }
+		a := (previous >> 10) & 4095
+		b := (current >> 10) & 4095
+		// Both forms scale by the element width. The pair has a signed imm7.
 		if a < 64 && b == a + 1 {
-			g.text_words[i - 1] = asm_ldp_offset(Reg(first), Reg(second), Reg(base), a)
+			g.text_words[i - 1] = pair | (a << 15) | (second << 10) | (base << 5) | first
 		} else if b < 64 && a == b + 1 {
-			g.text_words[i - 1] = asm_ldp_offset(Reg(second), Reg(first), Reg(base), b)
+			g.text_words[i - 1] = pair | (b << 15) | (first << 10) | (base << 5) | second
 		} else {
 			return
 		}
 		g.text_words.delete_last()
 		return
 	}
+	load := current
 	add := previous
 	if add & 0xffe00000 != 0x8b000000 || load & 0x3f3ffc00 != 0x39000000
 		|| ((load >> 22) & 3) !in [1, 2] {
@@ -1182,30 +1199,47 @@ fn (g &Gen) is_zero_const(val_id int) bool {
 	return val.kind == .constant && parse_arm64_int(val.name) == 0
 }
 
-// emit_zero_aggregate emits emit zero aggregate output for arm64.
+// emit_zero_aggregate clears at most the destination size.
 fn (mut g Gen) emit_zero_aggregate(ptr_reg int, typ_id ssa.TypeID, max_size int) {
 	mut size := g.m.type_size(typ_id)
 	if max_size > 0 && max_size < size {
 		size = max_size
 	}
+	mut base := Reg(ptr_reg)
 	mut wi := 0
 	// Three pairs amortize the instruction that clears the vector.
 	if size >= 96 && !g.freestanding {
 		g.emit32(0x4f00e410) // movi v16.16b, #0
-		for wi + 3 < size / 8 && wi < 128 {
-			g.emit32(asm_stp_q_offset(16, 16, Reg(ptr_reg), i32(wi / 2)))
+		// Beyond the vector pair displacement range, loop over 512-byte
+		// chunks. Keep the original pointer intact and use the advanced
+		// scratch pointer for the remaining bytes.
+		if size > 1024 {
+			base = Reg(12)
+			g.emit32(asm_mov_reg(base, Reg(ptr_reg)))
+			g.emit_mov_imm(13, i64(size / 512))
+			start := g.text_words.len
+			for i in 0 .. 16 {
+				g.emit32(asm_stp_q_offset(16, 16, base, i32(i * 2)))
+			}
+			g.emit32(asm_add_imm(base, base, 512))
+			g.emit32(asm_sub_imm(Reg(13), Reg(13), 1))
+			g.emit32(asm_cbnz(Reg(13), i32(start - g.text_words.len)))
+			size %= 512
+		}
+		for wi + 3 < size / 8 {
+			g.emit32(asm_stp_q_offset(16, 16, base, i32(wi / 2)))
 			wi += 4
 		}
 	}
 	for wi + 1 < size / 8 && wi < 64 {
-		g.emit32(asm_stp_offset(xzr, xzr, Reg(ptr_reg), i32(wi)))
+		g.emit32(asm_stp_offset(xzr, xzr, base, i32(wi)))
 		wi += 2
 	}
 	for ; wi < size / 8; wi++ {
-		g.emit_store_reg_offset(xzr, Reg(ptr_reg), wi * 8)
+		g.emit_store_reg_offset(xzr, base, wi * 8)
 	}
 	if size % 8 != 0 {
-		g.emit_store_partial(xzr, Reg(ptr_reg), size / 8 * 8, size % 8)
+		g.emit_store_partial(xzr, base, size / 8 * 8, size % 8)
 	}
 }
 
