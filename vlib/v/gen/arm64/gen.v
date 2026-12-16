@@ -68,6 +68,7 @@ mut:
 	cur_func_ret_type    ssa.TypeID
 	cur_func_void        bool
 	cur_func_sret_offset int
+	cur_func_sret_reg    int
 	// export_entries holds the C names whose C-convention entry
 	// gen_export_entries emitted (see export_abi.v).
 	export_entries map[string]bool
@@ -574,9 +575,17 @@ fn (mut g Gen) gen_func(func_idx int) {
 	g.saved_callee_pairs = g.regalloc_function(&func)
 	mut slot_offset := (g.saved_callee_pairs + g.saved_float_pairs) * 16
 	g.cur_func_sret_offset = 0
+	g.cur_func_sret_reg = 0
 	if g.is_large_struct_type(func.typ) {
-		slot_offset += 8
-		g.cur_func_sret_offset = -slot_offset
+		// x8 is scratch during emission. A leaf can keep its incoming
+		// result pointer in a volatile register left free by allocation.
+		if g.frameless && g.ra_clobbers.len == 0 {
+			g.cur_func_sret_reg = g.free_leaf_register()
+		}
+		if g.cur_func_sret_reg == 0 {
+			slot_offset += 8
+			g.cur_func_sret_offset = -slot_offset
+		}
 	}
 
 	// Leading scalar arguments retained in x0-x7 need no frame space.
@@ -681,7 +690,9 @@ fn (mut g Gen) gen_func(func_idx int) {
 	if g.saved_callee_pairs + g.saved_float_pairs > 0 {
 		g.macho.unwind_saved_pairs[sym_name] = g.saved_callee_pairs | (g.saved_float_pairs << 4)
 	}
-	if g.cur_func_sret_offset != 0 {
+	if g.cur_func_sret_reg != 0 {
+		g.emit32(asm_mov_reg(Reg(g.cur_func_sret_reg), Reg(8)))
+	} else if g.cur_func_sret_offset != 0 {
 		g.emit_store_fp(8, g.cur_func_sret_offset)
 	}
 
@@ -797,6 +808,24 @@ fn (mut g Gen) gen_func(func_idx int) {
 		g.gen_blocks(&func)
 		g.resolve_all_pending()
 	}
+}
+
+fn (g &Gen) free_leaf_register() int {
+	mut used := u32(0)
+	for index in g.value_home_ids {
+		reg := g.value_homes[index]
+		if reg >= 14 && reg <= 17 { used |= u32(1) << reg }
+	}
+	for reg := 17; reg >= 14; reg-- {
+		if used & (u32(1) << reg) == 0 { return reg }
+	}
+	return 0
+}
+
+fn (mut g Gen) result_pointer(scratch int) int {
+	if g.cur_func_sret_reg != 0 { return g.cur_func_sret_reg }
+	g.emit_load_fp(scratch, g.cur_func_sret_offset)
+	return scratch
 }
 
 // Layout can follow control flow when every block ends explicitly.
@@ -1403,9 +1432,8 @@ fn (mut g Gen) gen_instr(val_id int) {
 
 	match instr.op {
 		.inline_string_init {
-			// Native strings have three full-width fields. Write the result
-			// directly into the SSA slot, including the ownership flag.
-			off := g.stack_slot(val_id) or { return }
+			// Native strings have three full-width fields. Load all operands
+			// before writing to either the local slot or the return buffer.
 			data := instr.operands[0]
 			data_reg := if g.m.values[data].kind == .string_literal {
 				g.emit_string_address(data, 8)
@@ -1414,10 +1442,16 @@ fn (mut g Gen) gen_instr(val_id int) {
 				g.load_val(data, 8)
 			}
 			len_reg := g.load_val(instr.operands[1], 9)
-			g.emit_store_pair_fp(data_reg, len_reg, off)
 			flag := instr.operands[2]
 			flag_reg := if g.is_zero_const(flag) { int(xzr) } else { g.load_val(flag, 10) }
-			g.emit_store_fp(flag_reg, off + 16)
+			if g.value_home_reg(val_id) == return_buffer_home {
+				dst := Reg(g.result_pointer(11))
+				g.emit32(asm_stp_offset(Reg(data_reg), Reg(len_reg), dst, 0))
+				g.emit32(asm_str_imm(Reg(flag_reg), dst, 2))
+			} else if off := g.stack_slot(val_id) {
+				g.emit_store_pair_fp(data_reg, len_reg, off)
+				g.emit_store_fp(flag_reg, off + 16)
+			}
 		}
 		.alloca {
 			// The frame already reserves the storage. load_val rematerializes
@@ -1938,18 +1972,22 @@ fn (mut g Gen) gen_instr(val_id int) {
 			g.gen_call(val_id, instr)
 		}
 		.ret {
-			if g.cur_func_sret_offset != 0 {
+			if g.cur_func_sret_offset != 0 || g.cur_func_sret_reg != 0 {
 				ret_size := g.m.type_size(g.cur_func_ret_type)
 				n_words := (ret_size + 7) / 8
-				g.emit_load_fp(9, g.cur_func_sret_offset)
 				ret_id := instr.operands[0] or { ssa.ValueID(0) }
+				if g.value_home_reg(ret_id) == return_buffer_home {
+					g.emit_function_return()
+					return
+				}
+				dst := g.result_pointer(9)
 				if g.value_home_reg(ret_id) == literal_home {
-					g.store_string_literal(ret_id, 9)
+					g.store_string_literal(ret_id, dst)
 				} else if off := g.stack_slot(ret_id) {
-					g.emit_aggregate_words(9, off, n_words, false)
+					g.emit_aggregate_words(dst, off, n_words, false)
 				} else {
 					for wi in 0 .. n_words {
-						g.emit_store_reg_offset(xzr, Reg(9), wi * 8)
+						g.emit_store_reg_offset(xzr, Reg(dst), wi * 8)
 					}
 				}
 				g.emit_function_return()
@@ -2872,7 +2910,9 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	}
 
 	if ret_indirect {
-		if off := g.stack_slot(val_id) {
+		if g.value_home_reg(val_id) == return_buffer_home {
+			g.emit_load_fp(8, g.cur_func_sret_offset)
+		} else if off := g.stack_slot(val_id) {
 			g.emit_lea_fp(8, off)
 		}
 	}
@@ -3176,7 +3216,7 @@ fn (mut g Gen) emit_direct_copy(id int, next int) bool {
 	consumer := g.m.instrs[g.m.values[next].index]
 	returning := consumer.op == .ret
 	size := g.m.type_size(value.typ)
-	if g.aggregate_load_size(src, value.typ) != size || (returning && g.cur_func_sret_offset == 0)
+	if g.aggregate_load_size(src, value.typ) != size || (returning && g.cur_func_sret_offset == 0 && g.cur_func_sret_reg == 0)
 		|| (!returning && g.aggregate_store_size(consumer.operands[1], value.typ) != size) {
 		return false
 	}
@@ -3193,7 +3233,7 @@ fn (mut g Gen) emit_direct_copy(id int, next int) bool {
 	}
 	mut to := Reg(9)
 	if returning {
-		g.emit_load_fp(9, g.cur_func_sret_offset)
+		to = Reg(g.result_pointer(9))
 	} else {
 		to = Reg(g.load_val(consumer.operands[1], 9))
 	}

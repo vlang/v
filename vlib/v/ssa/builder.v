@@ -18973,8 +18973,16 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 		return b.build_sum_init(node, typ_id, struct_name_id)
 	}
 	if typ_id > 0 {
-		alloca := b.emit0(.alloca, b.m.type_store.get_ptr(typ_id))
+		// Keep native string fields in SSA form until the descriptor is consumed.
+		// Evaluate explicit fields and defaults in the usual source order.
 		typ := b.m.type_store.types[typ_id]
+		direct := b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8
+			&& (typ_id == b.str_type || struct_name_id == flat.source_type_string)
+			&& typ.field_names == ['str', 'len', 'is_lit'] && typ.fields.len == 3
+			&& b.m.struct_field_size(typ_id, 0) == 8 && b.m.struct_field_size(typ_id, 1) == 8
+			&& b.m.struct_field_size(typ_id, 2) == 8 && b.m.type_size(typ_id) == 24
+		mut parts := [3]ValueID{}
+		alloca := if direct { ValueID(0) } else { b.emit0(.alloca, b.m.type_store.get_ptr(typ_id)) }
 		mut initialized := map[string]bool{}
 		for i in 0 .. node.children_count {
 			field_node := b.a.child_node(&node, i)
@@ -19007,6 +19015,11 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 							field_val = b.m.get_or_add_const(field_type, '${concrete_type}')
 						}
 					}
+					if direct {
+						parts[fi] = field_val
+						initialized[fname] = true
+						break
+					}
 					field_ptr := b.emit2(.get_element_ptr, b.m.type_store.get_ptr(field_type),
 						alloca, off_const)
 					b.emit2(.store, b.void_type, field_val, field_ptr)
@@ -19021,8 +19034,6 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 				offset := b.m.struct_field_offset(typ_id, fi)
 				off_const := b.m.get_or_add_const(b.i64_type, '${offset}')
 				field_type := if fi < typ.fields.len { typ.fields[fi] } else { b.i64_type }
-				field_ptr := b.emit2(.get_element_ptr, b.m.type_store.get_ptr(field_type), alloca,
-					off_const)
 				mut default_value := b.default_field_value(struct_name_id, fname, zero)
 				if fname == '_typ' && b.is_interface_type_id(typ_id) {
 					// The transformer leaves `_typ` out of `I(x)` when `x` is a generic
@@ -19031,8 +19042,17 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 						default_value = b.m.get_or_add_const(field_type, '${concrete_type}')
 					}
 				}
+				if direct {
+					parts[fi] = default_value
+					continue
+				}
+				field_ptr := b.emit2(.get_element_ptr, b.m.type_store.get_ptr(field_type), alloca,
+					off_const)
 				b.emit2(.store, b.void_type, default_value, field_ptr)
 			}
+		}
+		if direct {
+			return b.emit3(.inline_string_init, typ_id, parts[0], parts[1], parts[2])
 		}
 		return b.emit1(.load, typ_id, alloca)
 	}
