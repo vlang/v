@@ -375,6 +375,20 @@ fn encode_valid_get() []u8 {
 	return enc.encode(valid_get_pseudo)
 }
 
+const open_get_on_stream_1 = H2Frame(H2HeadersFrame{
+	stream_id:   1
+	fragment:    valid_get_block
+	end_headers: true
+	end_stream:  false
+}).encode()
+
+const complete_get_on_stream_3 = H2Frame(H2HeadersFrame{
+	stream_id:   3
+	fragment:    valid_get_block
+	end_headers: true
+	end_stream:  true
+}).encode()
+
 fn get_with_extra_field(extra H2HeaderField) []H2HeaderField {
 	mut fields := []H2HeaderField{cap: valid_get_pseudo.len + 1}
 	fields << valid_get_pseudo
@@ -1181,12 +1195,7 @@ fn test_h2_server_data_on_closed_stream_is_stream_closed() {
 // arrives, exercising the concurrency check rather than serial processing.
 fn test_h2_server_refuses_stream_over_concurrency_limit() {
 	mut out := preface_and_settings()
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  false
-	}).encode()
+	out << open_get_on_stream_1
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   3
 		fragment:    valid_get_block
@@ -1222,12 +1231,7 @@ fn test_h2_server_refuses_stream_over_concurrency_limit() {
 fn test_h2_server_data_on_even_stream_is_connection_error() {
 	mut out := preface_and_settings()
 	// Client opens odd stream 3 (served, advancing last_stream_id to 3)...
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 	// ...then sends DATA on even stream 2, which is below last_stream_id but was
 	// never opened (even ids are server-initiated). It is idle, so -> conn error.
 	out << H2Frame(H2DataFrame{
@@ -1261,12 +1265,7 @@ fn test_h2_server_refuses_over_limit_stream_during_window_stall() {
 		end_stream:  true
 	}).encode()
 	// Over-limit stream 3 arrives while stream 1's response is stalled.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 	// Unblock stream 1 so its response completes after the refusal.
 	out << H2Frame(H2WindowUpdateFrame{
 		stream_id:             1
@@ -1334,19 +1333,9 @@ fn test_h2_server_refuses_over_limit_stream_during_window_stall() {
 fn test_h2_server_goaway_last_stream_id_excludes_refused_stream() {
 	mut out := preface_and_settings()
 	// Stream 1: left open (no END_STREAM) so its outcome stays ambiguous.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  false
-	}).encode()
+	out << open_get_on_stream_1
 	// Stream 3: refused (over concurrency limit) — never processed.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 	// Stream 2 (even, server-initiated) is always invalid — forces a hard
 	// connection error and a best-effort GOAWAY.
 	out << H2Frame(H2HeadersFrame{
@@ -1462,12 +1451,7 @@ fn test_h2_server_rejects_orphan_continuation_on_reset_stream() {
 	// of a connection error, it keeps serving and answers this one with 200 — the
 	// bug manifests as a response here rather than the frame reader blocking
 	// forever waiting for a GOAWAY that never comes.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
@@ -1643,12 +1627,7 @@ fn test_h2_server_zero_window_increment_on_connection_is_connection_error() {
 fn test_h2_server_zero_window_increment_on_stream_is_stream_error() {
 	mut out := preface_and_settings()
 	// Open stream 1 without END_STREAM so it stays open when the frame arrives.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  false
-	}).encode()
+	out << open_get_on_stream_1
 	out << H2Frame(H2WindowUpdateFrame{
 		stream_id:             1
 		window_size_increment: 0
@@ -1677,12 +1656,7 @@ fn test_h2_server_connection_window_overflow_is_flow_control_error() {
 // 2^31-1 is a STREAM error of type FLOW_CONTROL_ERROR.
 fn test_h2_server_stream_window_overflow_is_stream_error() {
 	mut out := preface_and_settings()
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  false
-	}).encode()
+	out << open_get_on_stream_1
 	out << H2Frame(H2WindowUpdateFrame{
 		stream_id:             1
 		window_size_increment: u32(0x7fff_ffff)
@@ -1763,12 +1737,7 @@ fn test_h2_server_priority_self_dep_after_normal_completion_is_ignored() {
 		weight:     15
 	}).encode()
 	// A further valid request proves the connection stays usable.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
 		assert false, 'PRIORITY self-dep after normal completion: client write failed: ${err}'
@@ -1891,12 +1860,7 @@ fn test_h2_server_self_dep_headers_over_concurrency_limit_is_protocol_error() {
 	mut out := preface_and_settings()
 	// Stream 1 stays open (no END_STREAM) so it occupies the single concurrency
 	// slot (h2_server_max_concurrent_streams == 1) when stream 3 arrives.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  false
-	}).encode()
+	out << open_get_on_stream_1
 	// Stream 3: over the concurrency limit AND self-dependent.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:    3
@@ -1942,12 +1906,7 @@ fn test_h2_server_priority_self_dependency_rst_sent_once() {
 	}
 	// A valid request on stream 3 afterwards proves the connection survived and
 	// bounds the read loop with a response.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   3
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_3
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
 		assert false, 'repeated PRIORITY self-dep: client write failed: ${err}'
