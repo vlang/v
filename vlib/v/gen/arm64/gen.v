@@ -2383,15 +2383,15 @@ fn (g &Gen) scalar_select(instr ssa.Instruction) bool {
 // An immediately branched-on equality has no other use of its x0 result.
 // Send known outcomes straight to the successor, bypassing the shared CSET
 // and its replacement branch. Keep local skips for the long-branch retry.
-fn (mut g Gen) redirect_eq_shortcut(val_id int, pos int, equal bool) {
-	if g.long_branches || g.value_home_reg(val_id) != 1 { return }
+fn (mut g Gen) redirect_eq_shortcut(val_id int, pos int, equal bool) bool {
+	if g.long_branches || g.value_home_reg(val_id) != 1 { return false }
 	call := g.m.instrs[g.m.values[val_id].index]
 	ids := g.m.blocks[call.block].instrs
-	if ids.len < 2 || ids[ids.len - 2] != val_id { return }
+	if ids.len < 2 || ids[ids.len - 2] != val_id { return false }
 	last := g.m.values[ids.last()]
-	if last.kind != .instruction { return }
+	if last.kind != .instruction { return false }
 	br := g.m.instrs[last.index]
-	if br.op != .br || br.operands.len != 3 || br.operands[0] != val_id { return }
+	if br.op != .br || br.operands.len != 3 || br.operands[0] != val_id { return false }
 	// Both B.cond and CBZ use imm19 in bits 5..23.
 	g.text_words[pos] &= ~u32(0x00ffffe0)
 	g.pending_jmps << PendingJmp{
@@ -2399,6 +2399,7 @@ fn (mut g Gen) redirect_eq_shortcut(val_id int, pos int, equal bool) {
 		text_pos:    pos * 4
 		block_id:    int(br.operands[if equal { 1 } else { 2 }])
 	}
+	return true
 }
 
 // Use the largest power-of-two load that fits. A second load ending at
@@ -2510,21 +2511,69 @@ fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
 	g.redirect_eq_shortcut(val_id, g.text_words.len - 1, false)
 	g.emit32(asm_cbz(Reg(2), 5))
 	g.redirect_eq_shortcut(val_id, g.text_words.len - 1, true)
-	g.emit_bytes_equal(val_id)
+	g.emit_bytes_equal(val_id, true)
 	return true
 }
 
-// The pointer shortcut and memcmp both leave the equality flag for CSET.
-fn (mut g Gen) emit_bytes_equal(val_id int) {
+// emit_bytes_equal leaves the equality flag for CSET or its replacement branch.
+fn (mut g Gen) emit_bytes_equal(val_id int, nonempty bool) {
 	g.emit32(asm_cmp_reg(Reg(0), Reg(1)))
 	g.emit32(asm_b_cond(cond_eq, 3))
-	g.redirect_eq_shortcut(val_id, g.text_words.len - 1, true)
+	redirected := g.redirect_eq_shortcut(val_id, g.text_words.len - 1, true)
+	// Only expand a branched-on string comparison. All three shortcuts now
+	// target successor blocks directly, so their local skips need no fixups.
+	if nonempty && redirected {
+		g.compare_short_strings()
+	} else {
+		g.compare_bytes_libc()
+	}
+	g.emit32(asm_cset_eq(Reg(0)))
+	g.store_val(0, val_id)
+}
+
+fn (mut g Gen) compare_bytes_libc() {
 	sym := g.macho.add_undefined('_' + g.c_symbol_name('memcmp', true))
 	g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_branch26, true)
 	g.emit32(asm_bl(0))
 	g.emit32(asm_cmp_imm_w(Reg(0), 0))
-	g.emit32(asm_cset_eq(Reg(0)))
-	g.store_val(0, val_id)
+}
+
+// Both strings have the same nonzero length in x2. Compare the first
+// and last words, overlapping when needed without reading past either end.
+fn (mut g Gen) compare_short_strings() {
+	g.emit32(asm_cmp_imm(Reg(2), 16))
+	g.emit32(asm_b_cond(cond_ls, 4))
+	g.compare_bytes_libc()
+	mut done := [4]int{}
+	done[0] = g.text_words.len
+	g.emit32(0)
+	for i, width in [8, 4, 2] {
+		g.emit32(asm_cmp_imm(Reg(2), u32(width)))
+		smaller := g.text_words.len
+		g.emit32(0)
+		g.emit_integer_load(3, 0, width, 0, false)
+		g.emit_integer_load(4, 1, width, 0, false)
+		g.emit32(asm_sub_imm(Reg(2), Reg(2), u32(width)))
+		// LDR X/W/H with an unscaled byte index in x2.
+		load := match width {
+			8 { u32(0xf8626800) }
+			4 { u32(0xb8626800) }
+			else { u32(0x78626800) }
+		}
+		g.emit32(load | 5) // [x0, x2]
+		g.emit32(load | (1 << 5) | 6) // [x1, x2]
+		g.emit32(asm_cmp_reg(Reg(3), Reg(4)))
+		g.emit32(0xfa4600a0) // ccmp x5, x6, #0, eq
+		done[i + 1] = g.text_words.len
+		g.emit32(0)
+		g.text_words[smaller] = asm_b_cond(cond_lo, i32(g.text_words.len - smaller))
+	}
+	g.emit32(asm_ldr_b(Reg(3), Reg(0)))
+	g.emit32(asm_ldr_b(Reg(4), Reg(1)))
+	g.emit32(asm_cmp_reg(Reg(3), Reg(4)))
+	for pos in done {
+		g.text_words[pos] = asm_b(i32(g.text_words.len - pos))
+	}
 }
 
 // Empty arrays have no backing allocation. Initialize the native 64-bit
@@ -2950,7 +2999,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	if fn_name == 'string_bytes_equal' && !is_indirect && !is_c_extern && !g.freestanding
 		&& 'memcmp' !in g.m.export_c_names && instr.operands.len == 4 && g.is_bool_type(instr.typ)
 		&& out_stack_size == 0 {
-		g.emit_bytes_equal(val_id)
+		g.emit_bytes_equal(val_id, false)
 		return
 	}
 	if is_indirect {
