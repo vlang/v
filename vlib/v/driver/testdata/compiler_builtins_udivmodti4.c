@@ -1,5 +1,5 @@
 // Checks the 128-bit division helpers in thirdparty/builtins/compiler_builtins.c
-// against the host compiler's own `/` and `%`. The helpers are renamed so the
+// against an independent reference. The helpers are renamed so the
 // host's libgcc/compiler-rt versions do not get used instead.
 #include <stdio.h>
 
@@ -23,7 +23,21 @@ static int failures = 0;
 static void check(u128 a, u128 b) {
 	u128 r = 0;
 	u128 q = v_test_udivmodti4(a, b, &r);
-	if (q == a / b && r == a % b && v_test_udivti3(a, b) == a / b && v_test_umodti3(a, b) == a % b) {
+#if defined(_WIN32) && defined(_MSC_VER)
+	// Clang targeting MSVC accepts __int128 but the CRT lacks its division helpers.
+	u128 expected_q = 0, expected_r = 0;
+	for (int bit = 127; bit >= 0; --bit) {
+		expected_r = (expected_r << 1) | ((a >> bit) & 1);
+		if (expected_r >= b) {
+			expected_r -= b;
+			expected_q |= (u128)1 << bit;
+		}
+	}
+#else
+	u128 expected_q = a / b, expected_r = a % b;
+#endif
+	if (q == expected_q && r == expected_r && v_test_udivti3(a, b) == expected_q &&
+		v_test_umodti3(a, b) == expected_r) {
 		return;
 	}
 	if (failures < 10) {

@@ -121,7 +121,6 @@ fn (c &Checker) check_number(num ast.Number) ! {
 	mut is_bin, mut is_oct, mut is_hex := false, false, false
 	is_float := lit_lower_case.all_before('e').contains('.')
 	has_exponent_notation := lit_lower_case.contains('e')
-	float_decimal_index := lit.index_('.')
 	// mut is_first_digit := u8(lit[0]).is_digit()
 	mut ascii := u8(lit[0]).ascii_str()
 	is_sign_prefixed := lit[0] in [`+`, `-`]
@@ -129,28 +128,29 @@ fn (c &Checker) check_number(num ast.Number) ! {
 	if is_sign_prefixed { // +/- ...
 		lit_sans_sign = lit[1..]
 		hex_bin_oct = is_hex_bin_oct_prefixed(lit_sans_sign)
+	}
+	// Only the integer part, before any `.` or exponent, may not have a leading zero:
+	// `0e2` and `0.5` are valid, `00e2` and `01` are not.
+	int_part := lit_sans_sign.to_lower().all_before('e').all_before('.')
+	has_leading_zero := !hex_bin_oct && int_part.len > 1 && int_part[0] == `0`
+	if is_sign_prefixed {
 		if hex_bin_oct {
 			ascii = u8(lit[0]).ascii_str()
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" (hex, octal and binary) can not start with `${ascii}` in ...${c.excerpt(num.pos)}...')
 		}
-		if lit.len > 1 && lit_sans_sign.starts_with('0') && !lit_sans_sign.starts_with('0.') {
+		if has_leading_zero {
 			ascii = u8(lit_sans_sign[0]).ascii_str()
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" can not start with `${ascii}` in ...${c.excerpt(num.pos)}...')
 		}
 	} else {
 		if !hex_bin_oct {
-			if !is_float && lit[0] == `0` {
-				if lit[1] in [`B`, `O`, `X`] {
-					return error(@MOD + '.' + @STRUCT + '.' + @FN +
-						' numbers like "${lit}" only lowercase notation in ...${c.excerpt(num.pos)}...')
-				}
+			if !is_float && lit.len > 1 && lit[0] == `0` && lit[1] in [`B`, `O`, `X`] {
 				return error(@MOD + '.' + @STRUCT + '.' + @FN +
-					' numbers like "${lit}" can not start with a zero in ...${c.excerpt(num.pos)}...')
+					' numbers like "${lit}" only lowercase notation in ...${c.excerpt(num.pos)}...')
 			}
-
-			if is_float && lit[0] == `0` && float_decimal_index > 1 {
+			if has_leading_zero {
 				return error(@MOD + '.' + @STRUCT + '.' + @FN +
 					' numbers like "${lit}" can not start with a zero in ...${c.excerpt(num.pos)}...')
 			}
@@ -201,19 +201,38 @@ fn (c &Checker) check_number(num ast.Number) ! {
 		}
 	}
 
-	if has_exponent_notation {
-		if lit_lower_case.all_after('e').starts_with('_')
+	if has_exponent_notation && !hex_bin_oct {
+		exponent := lit_lower_case.all_after('e')
+		if exponent.starts_with('_')
 			|| lit_lower_case.all_before('e').ends_with('_') {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' the exponent in "${lit}" can not start nor end with an underscore in ...${c.excerpt(num.pos)}...')
 		}
-		if lit_lower_case.all_after('e').contains('.') {
+		if exponent.contains('.') {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" (with exponent) can not have a decimal point in ...${c.excerpt(num.pos)}...')
 		}
-		if !is_hex && lit_lower_case.count('e') > 1 {
+		if exponent.contains('e') {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" (with exponent) can only have one exponent in ...${c.excerpt(num.pos)}...')
+		}
+		for ch in lit_sans_sign.to_lower().all_before('e') {
+			if !ch.is_digit() && ch !in [`_`, `.`] {
+				return error(@MOD + '.' + @STRUCT + '.' + @FN +
+					' invalid digit `${ch.ascii_str()}` before the exponent in "${lit}" in ...${c.excerpt(num.pos)}...')
+			}
+		}
+		start := if exponent.starts_with('+') || exponent.starts_with('-') { 1 } else { 0 }
+		if start == exponent.len || !exponent[start].is_digit() {
+			return error(@MOD + '.' + @STRUCT + '.' + @FN +
+				' numbers like "${lit}" need digits after the exponent in ...${c.excerpt(num.pos)}...')
+		}
+		// Leading, repeated and trailing underscores have already been rejected.
+		for i in start + 1 .. exponent.len {
+			if !exponent[i].is_digit() && exponent[i] != `_` {
+				return error(@MOD + '.' + @STRUCT + '.' + @FN +
+					' invalid decimal exponent in "${lit}" in ...${c.excerpt(num.pos)}...')
+			}
 		}
 	}
 
@@ -232,7 +251,7 @@ fn (c &Checker) check_number(num ast.Number) ! {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" (float) can not have underscores before or after the decimal point in ...${c.excerpt(num.pos)}...')
 		}
-		if lit_lower_case.contains('e.') || lit.contains('.e') {
+		if lit_lower_case.contains('e.') || lit_lower_case.contains('.e') {
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" (float) can not have decimal points on either side of the exponent notation in ...${c.excerpt(num.pos)}...')
 		}
@@ -245,7 +264,7 @@ fn (c &Checker) check_number(num ast.Number) ! {
 			}
 		}
 	} else {
-		if lit.len > 1 && lit.starts_with('0') && lit[1] !in [`b`, `o`, `x`] {
+		if has_leading_zero {
 			ascii = u8(lit[0]).ascii_str()
 			return error(@MOD + '.' + @STRUCT + '.' + @FN +
 				' numbers like "${lit}" can not start with `${ascii}` in ...${c.excerpt(num.pos)}...')
