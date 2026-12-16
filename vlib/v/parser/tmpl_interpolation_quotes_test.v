@@ -29,3 +29,9 @@ fn test_split_template_params_escaped_quote() {
 	assert parts[0] == r"s string = 'it\'s'"
 	assert parts[1] == 'n int'
 }
+
+fn test_template_interpolation_ignores_braces_in_rune_literals() {
+	line := r"${'abc'.contains_u8(`{`)} ${'abc'.contains_u8(`}`)}"
+	assert tmpl_line_content(line, .text, '') == line
+	assert tmpl_line_content(r"@{'abc'.contains_u8(`{`)}", .veb, 'veb.filter_html') == r"${veb.filter_html('abc'.contains_u8(`{`))}"
+}

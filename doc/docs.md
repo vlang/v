@@ -10551,6 +10551,9 @@ be embedded via `$tmpl('path/to/template.txt')`:
 the path can also come from a compile-time string expression like concatenation,
 `os.path_separator`, or `os.join_path(...)`.
 
+Inside a template interpolation, braces in string and rune literals are part of the literal.
+For example, `` ${'abc'.contains_u8(`{`)} `` renders `false`.
+
 ```v ignore
 fn build() string {
 	name := 'Peter'
