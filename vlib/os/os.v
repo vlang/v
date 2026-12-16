@@ -1393,6 +1393,7 @@ pub:
 }
 
 // mkdir_all creates all directories in `path`, allowing concurrent creation of the same directories.
+// On Windows, it returns an error for a missing directory whose path starts with `\\?\` or `\\.\`.
 pub fn mkdir_all(opath string, params MkdirParams) ! {
 	if exists(opath) {
 		if is_dir(opath) {
@@ -1402,8 +1403,12 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 	}
 	other_separator := $if windows { '/' } $else { '\\' }
 	path := opath.replace(other_separator, path_separator)
-	mut p := if path.starts_with(path_separator) { path_separator } else { '' }
-	path_parts := path.trim_left(path_separator).split(path_separator)
+	root_len := network_root_len(path)!
+	mut p := path[..root_len]
+	if path[root_len..].starts_with(path_separator) {
+		p += path_separator
+	}
+	path_parts := path[root_len..].trim_left(path_separator).split(path_separator)
 	for subdir in path_parts {
 		p += subdir + path_separator
 		if exists(p) && is_dir(p) {
@@ -1416,6 +1421,27 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 			return error_with_code('folder: ${p}, error: ${err.msg()}', err.code())
 		}
 	}
+}
+
+// network_root_len returns the length of the `\\server\share` that a Windows network path
+// starts with, which mkdir_all can't make. A path that names a server and no share has nothing
+// that can be made, so all of it counts. It is 0 for every other path, and outside Windows, where
+// `//server` is a plain folder. A path with the `\\?\` or `\\.\` prefix is an error: mkdir drops
+// the prefix, so it would make `a` for `\\?\C:\a.`, and a folder `UNC` for `\\.\UNC\server\share`.
+fn network_root_len(path string) !int {
+	$if windows {
+		if path.len < 3 || !starts_w_slash_slash(path) || is_slash(path[2]) {
+			return 0
+		}
+		if path.len > 3 && path[2] in [`?`, `.`] && is_slash(path[3]) {
+			// 123 is ERROR_INVALID_NAME.
+			return error_with_code('folder: ${path}, error: mkdir_all can not make a folder from a path that starts with `\\\\?\\` or `\\\\.\\`',
+				123)
+		}
+		share_len := win_volume_len(path)
+		return if share_len > 0 { share_len } else { path.len }
+	}
+	return 0
 }
 
 fn create_folder_when_it_does_not_exist(path string) {
