@@ -14635,6 +14635,12 @@ pub fn run(args []string) {
 		eprintln('(OpenBSD kills raw syscall instructions outside libc; see vlib/builtin/README.vlibc.md)')
 		exit(1)
 	}
+	if prefs.target.os == 'linux' && prefs.target.arch == 'x86'
+		&& ('freestanding' in prefs.user_defines || 'syscalls' in prefs.user_defines) {
+		eprintln('v: -freestanding and -syscalls are not supported for a linux i386 target yet')
+		eprintln('(the i386 bare runtime does not provide the bf_* surface; see vlib/builtin/linux_bare/bf.v)')
+		exit(1)
+	}
 	if 'syscalls' in prefs.user_defines {
 		if prefs.backend != 'c' {
 			eprintln('v: -syscalls is only supported by the C backend (-b c) for now')
