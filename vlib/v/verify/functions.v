@@ -34,6 +34,16 @@ struct Function {
 	generic_calls   map[string][]Scalar
 }
 
+fn (g &Generator) mentions_receiver(id flat.NodeId, name string) bool {
+	if id == flat.empty_node || int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind == .ident && node.value == name { return true }
+	for child in g.a.children_of(node) {
+		if g.mentions_receiver(child, name) { return true }
+	}
+	return false
+}
+
 fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	node := g.a.node(id)
 	generics := node.generic_params()
@@ -47,10 +57,16 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	mut ensures := []flat.NodeId{}
 	mut body := []flat.NodeId{}
 	mut names := map[string]bool{}
+	mut ignored_receiver := ''
 	for child_id in g.a.children_of(node) {
 		child := g.a.node(child_id)
 		match child.kind {
 			.param {
+				if child.op == .dot && (node.flags & flat.node_flag_inherited_spec_contract) != 0
+					&& parameters.len == 0 && !child.is_mut && ignored_receiver == '' {
+					ignored_receiver = child.value
+					continue
+				}
 				if body.len > 0 || requires.len + ensures.len + return_bindings.len > 0 || child.is_mut
 					|| child.op !in [.none, .dot] || child.children_count != 0 {
 					return g.failure(child, 'unsupported parameter declaration')
@@ -106,6 +122,13 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	}
 	if requires.len + ensures.len > 0 && 'result' in names {
 		return g.failure(node, '`result` is reserved for the postcondition return value')
+	}
+	if ignored_receiver != '' {
+		for child in body {
+			if g.mentions_receiver(child, ignored_receiver) {
+				return g.failure(node, 'inherited method verification currently requires a receiver-independent body')
+			}
+		}
 	}
 	if parameters.any(it.typ == .reference) && requires.len + ensures.len + return_bindings.len != 0 {
 		return g.failure(node, 'reference parameters do not support contracts or named returns')

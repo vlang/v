@@ -127,3 +127,15 @@ fn test_error_kept_by_the_block() {
 	}
 	assert errs.map(it.msg()) == ['stop 3', 'stop 4', 'stop 5']
 }
+
+fn borrowed_error(e IError) !int {
+	return e
+}
+
+fn test_or_block_preserves_borrowed_error() {
+	e := error('hey'.repeat(2))
+	for _ in 0 .. 2 {
+		borrowed_error(e) or { println(err.msg()) }
+	}
+	assert e.msg() == 'heyhey'
+}

@@ -12,6 +12,12 @@ shares the underlying string, array or map buffers. Therefore a copy that shares
 buffers with retained storage is a **borrow**, not a second owner. Exactly one
 value is responsible for freeing a given allocation.
 
+Both `-ownership` and `-autofree` use the ownership checker. The strict policy rejects
+a read after a move. The compatibility policy infers when a copy may borrow storage
+or needs its own copy. For example, after `a := 'hello'.to_owned()` and `b := a`,
+`-autofree` permits reading both strings. With both flags, the compatibility policy applies.
+A raw `-d autofree` alone selects conditional code without enabling reclamation.
+
 The ownership checker tracks three states per storage key:
 
 * owned -- this value frees its storage at scope exit.
@@ -27,12 +33,24 @@ at the end of the owning value's lexical scope, on every exit path.
   explicit `.clone()`) creates a new owner.
 * Passing or returning an owned value to a consumer transfers ownership. The
   source becomes moved and is no longer destroyed.
+* When a struct update consumes its base, the result owns the inherited fields.
+  The update releases replaced fields after evaluating all replacements. If a
+  later read needs a replaced field, cleanup waits until the last use is over.
+  A field returned to the caller stays alive for the caller.
 * A field or index read from storage that remains live borrows its source.
   A local that copies a cloneable struct field from a by-value parameter owns
   an independent copy. Destroying the local leaves the caller's value intact.
+* A cloneable local that is owned before a branch or loop and consumed inside it would be moved
+  on only some paths, or more than once. Its consumer receives an independent clone
+  instead, and the local is still destroyed at the end of its own scope on every path.
+  In an `@[manualfree]` function, the transfer stays a move because the function
+  handles cleanup explicitly.
 * A copy through a pointer, such as `c := unsafe { *p }` for a `&map`, shares
   the pointee's buffers, so it is a borrow too. To release a map handed over by
   pointer, call `unsafe { p.free() }`; it leaves an empty map for the owner.
+* A local initialized by an unsafe lookup through a map pointer borrows an existing
+  entry. On a miss, the local owns the default value created for that lookup.
+  Reassigning an existing local copies a hit into independent storage.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
 ## Borrows and last use
@@ -49,13 +67,23 @@ non-owning for graph structures.
 
 ## Temporary call results
 
+Before lowering, the ownership checker records which parameters only borrow their
+arguments and which functions return independent storage. It distinguishes a fresh
+array buffer from independent elements. Lowering uses these facts for temporary
+arguments, projections, and bulk appends. A discarded call that returns a borrowed
+argument leaves cleanup with its owner. A comparison with `none` uses the same
+rule for the option payload. It releases a fresh payload after testing the flag
+and leaves a borrowed payload alive.
+
 A call result that is proven to own independent storage is materialized before
 a field read or a method call that only borrows its receiver. The temporary is
-destroyed after the read or call. A chain such as `make_row().name.len` reads
-the final scalar before destroying the row; it does not copy the intermediate
-string. Builtin string and scalar comparisons can borrow a selected field until
-the comparison finishes. Overloaded and aggregate comparisons keep their existing
-lifetimes unless their operands acquire independent storage.
+destroyed after the read or call. For a generic factory, the checker evaluates
+the fields of each concrete result type separately. A chain such as
+`make_row().name.len` reads the final scalar before destroying the row, without
+copying the intermediate string. Builtin string and scalar comparisons can borrow
+a selected field until the comparison finishes. Overloaded and aggregate
+comparisons keep their existing lifetimes unless their operands acquire
+independent storage.
 
 A retained field, such as `name := make_row().name`, receives an independent
 clone before the temporary row is destroyed. The retained value then follows
@@ -106,9 +134,9 @@ lexical scope. They run on normal exit, `return`, `break`, `continue`, and on
 failed `?`/`!` propagation. A failed propagation destroys only locals that were
 already initialized inside the scope where the failure occurred.
 
-An `or` block can release the handled error on exit when it ignores the error,
-checks its type or code, or only prints it. Returning or storing `err` keeps the
-error alive. This cleanup also applies to an empty `or {}` block.
+An `or` block can release an error on exit when the compiler proves that a function
+in the same file created a fresh error. An empty block, a type or code check, or
+printing the error permits cleanup. Returning or storing `err` keeps it alive.
 
 Nested blocks in deferred code keep their own cleanup scopes. When a `match`
 arm handles several sum type variants, each variant releases its own locals.
@@ -123,10 +151,31 @@ scalar fields. Other errors with owned storage need a compatible `clone()`
 method. The checker considers all possible implementations when the concrete
 error type is unknown.
 
+## Temporary method receivers
+
+A fresh owned value used as a method receiver is released after the call when
+the compiler can prove that the method does not retain or return its storage.
+The receiver is evaluated once, before the explicit arguments, and the result
+is saved before releasing the receiver. This includes numeric array reads in
+methods such as `new_num(10).twice()` and an allocating string slice followed
+by the builtin `.split()`.
+
+Named receivers keep their normal scope lifetime. When a method returns an
+independent clone of the receiver or its array field, the temporary can be
+released after the call. The clone stays live until its own scope ends.
+Borrowed views and references into receiver storage keep the receiver alive,
+including references wrapped in options or stored in other values. Unproven
+cases remain conservative.
+
+A struct without a custom V `free()` method is cleaned up through its owning fields.
+The same applies to struct elements in an array, including an alias of that array.
+A native declaration such as `C.free` is not a destructor for a V struct named `C`.
+
 ## Interop and opt-outs
 
 * `@[manualfree]` on a function, or `manualfree` as a global flag, disables all
-  inserted cleanup for that body.
+  inserted cleanup for that body. Explicit map freeing releases the backing
+  storage. The caller manages the lifetimes of the entries.
 * C pointers are non-owning unless explicitly wrapped in an owning type.
 * Custom `free()` methods are destructor hooks; `unsafe` must not turn a
   borrowed value into an owner.
