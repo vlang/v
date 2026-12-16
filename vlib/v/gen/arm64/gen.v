@@ -1575,6 +1575,17 @@ fn (g &Gen) extract_width(shift ssa.Instruction, mask_id int) u32 {
 	return if offset <= 64 - width { width } else { 0 }
 }
 
+// AND with a nonnegative mask bounds the count even when the input is negative.
+fn (g &Gen) shift_count_in_range(count ssa.Value, width int) bool {
+	if count.kind != .instruction { return false }
+	producer := g.m.instrs[count.index]
+	if producer.op != .and_ || producer.operands.len != 2 { return false }
+	mask := g.unsigned_imm12(producer.operands[1]) or {
+		g.unsigned_imm12(producer.operands[0]) or { return false }
+	}
+	return mask < u32(width)
+}
+
 fn (mut g Gen) gen_constant_shift(op ssa.OpCode, lhs_id int, count u64, width int, result_id int) {
 	if count >= u64(width) {
 		g.emit_mov_imm(8, 0)
@@ -1904,7 +1915,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 						u64(parse_arm64_int(count.name)), shift_width, val_id)
 					return
 				}
-				check_shift_count = true
+				check_shift_count = !g.shift_count_in_range(count, shift_width)
 			}
 			lhs_reg := g.load_val(instr.operands[0], 8)
 			if instr.op in [.add, .sub] {
