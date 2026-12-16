@@ -14306,6 +14306,41 @@ fn (mut tc TypeChecker) ownership_returns_mut_optional_guard_ref(expr_id flat.No
 	return false
 }
 
+// ownership_move_returned_literal_address_locals moves each owned local whose address is
+// taken in a returned literal (`return Outer{p: &e}`) into the return, as `return &e`
+// does. Under -autofree `e` lives on the heap and the result points to it, so the
+// function must not free it.
+fn (mut tc TypeChecker) ownership_move_returned_literal_address_locals(expr_id flat.NodeId, pos flat.NodeId) {
+	if !tc.autofree_mode || !tc.valid_node_id(expr_id) {
+		return
+	}
+	node := tc.a.nodes[int(expr_id)]
+	match node.kind {
+		.prefix {
+			if node.op != .amp || node.children_count == 0 {
+				return
+			}
+			child_id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
+			if !tc.valid_node_id(child_id) { return }
+			child := tc.a.nodes[int(child_id)]
+			if child.kind == .ident {
+				mut st := tc.ownership_state()
+				if child.value in st.owned_vars {
+					tc.ownership_move_var(child.value, st.cur_fn, pos, true, st.cur_fn, false)
+				}
+				return
+			}
+			tc.ownership_move_returned_literal_address_locals(child_id, pos)
+		}
+		.struct_init, .assoc, .field_init, .array_literal, .array_init, .map_init, .paren {
+			for i in 0 .. node.children_count {
+				tc.ownership_move_returned_literal_address_locals(tc.a.child(&node, i), pos)
+			}
+		}
+		else {}
+	}
+}
+
 fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 	if tc.ownership_effects_disabled() {
 		return
@@ -14369,6 +14404,10 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			tc.ownership_note_fn_return_fn_value(st.cur_fn, fn_value)
 		} else if fn_value := tc.ownership_fn_return_fn_value_from_call(expr_id) {
 			tc.ownership_note_fn_return_fn_value(st.cur_fn, fn_value)
+		}
+		// A direct return of &local records the owner and its descendants below.
+		if name.len == 0 {
+			tc.ownership_move_returned_literal_address_locals(expr_id, id)
 		}
 		tc.ownership_mark_return_aggregate_literal_descendants(st.cur_fn, i, '', expr_id, id)
 		tc.ownership_move_conditional_return_sources(st.cur_fn, i, expr_id, id)
