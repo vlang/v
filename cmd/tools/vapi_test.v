@@ -54,19 +54,14 @@ fn test_vapi_platform_files_are_target_filtered() {
 	}
 	tool := build_vapi_tool(root)
 
-	mut host_suffix := 'linux'
-	$if windows {
-		host_suffix = 'windows'
-	}
-	$if macos {
-		host_suffix = 'macos'
-	}
+	host_suffix := os.user_os()
 	plat_dir := os.join_path(root, 'plat')
 	os.mkdir_all(plat_dir)!
 	os.write_file(os.join_path(plat_dir, 'plat.v'), 'module plat\n\npub fn plat_common() int {\n\treturn 1\n}\n')!
-	os.write_file(os.join_path(plat_dir, 'plat_linux.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn 'linux'\n}\n")!
-	os.write_file(os.join_path(plat_dir, 'plat_windows.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn 'windows'\n}\n")!
-	os.write_file(os.join_path(plat_dir, 'plat_macos.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn 'macos'\n}\n")!
+	other_suffix := if host_suffix == 'windows' { 'linux' } else { 'windows' }
+	for suffix in [host_suffix, other_suffix] {
+		os.write_file(os.join_path(plat_dir, 'plat_${suffix}.c.v'), "module plat\n\npub fn plat_name() string {\n\treturn '${suffix}'\n}\n")!
+	}
 	snap := os.exec([tool, 'snapshot', plat_dir])
 	assert snap.exit_code == 0, snap.output
 	assert snap.output.contains('"plat_name"'), snap.output
@@ -192,19 +187,29 @@ fn test_vapi_required_field_transitions_are_breaking() {
 	before := os.exec([@VEXE, '-check', client])
 	assert before.exit_code == 0, before.output
 
-	// An existing field becomes required.
-	os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string @[required]\n}\n')!
-	gained := os.exec([tool, 'check', '--baseline', base, mod_dir])
-	assert gained.exit_code == 1, gained.output
-	assert gained.output.contains('field `name` became required'), gained.output
-	after := os.exec([@VEXE, '-check', client])
-	assert after.exit_code != 0, after.output
+	mut required_snapshot := ''
+	for attr in ['required', 'required()'] {
+		// An existing field becomes required.
+		os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string @[${attr}]\n}\n')!
+		gained := os.exec([tool, 'check', '--baseline', base, mod_dir])
+		assert gained.exit_code == 1, gained.output
+		assert gained.output.contains('field `name` became required'), gained.output
+		after := os.exec([@VEXE, '-check', client])
+		assert after.exit_code != 0, after.output
 
-	// A new field is required from the start.
-	os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string\n\textra string @[required]\n}\n')!
-	added := os.exec([tool, 'check', '--baseline', base, mod_dir])
-	assert added.exit_code == 1, added.output
-	assert added.output.contains('required field `extra` added'), added.output
-	added_client := os.exec([@VEXE, '-check', client])
-	assert added_client.exit_code != 0, added_client.output
+		// A new field is required from the start.
+		os.write_file(cfg_file, 'module cfg\n\npub struct Config {\npub:\n\tname string\n\textra string @[${attr}]\n}\n')!
+		added := os.exec([tool, 'check', '--baseline', base, mod_dir])
+		assert added.exit_code == 1, added.output
+		assert added.output.contains('required field `extra` added'), added.output
+		added_client := os.exec([@VEXE, '-check', client])
+		assert added_client.exit_code != 0, added_client.output
+		snapshot := os.exec([tool, 'snapshot', mod_dir])
+		assert snapshot.exit_code == 0, snapshot.output
+		if attr == 'required' {
+			required_snapshot = snapshot.output
+		} else {
+			assert snapshot.output == required_snapshot, snapshot.output
+		}
+	}
 }

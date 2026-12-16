@@ -4,12 +4,18 @@
 editing tools; `v mcp tools` prints the available catalog. `v mcp fs` serves any
 directory over MCP instead.
 
+Configure the solver for `v_verify` with `Z3_EXE`, `CVC5_EXE` or the server PATH.
+Clients can select `z3` or `cvc5` through `solver_kind`. Exit 1 gives `unproved`.
+Check the `disproved` and `unknown` counts to distinguish the outcomes.
+Exit 3 gives `incomplete`. A fully skipped selection reports zero
+`functions_checked` and the number `skipped`, even with `allow_skips`.
+
 Tool argument schemas are JSON objects. Their descriptions preserve quotes,
 backslashes and line breaks using JSON string escaping, so `tools/list` can be
 decoded as a complete JSON response in both writable and read-only modes.
 Tools omit the optional `title` that would repeat their stable `name`.
-Tests limit raw catalogue strings to 12,000 bytes and the complete `tools/list`
-stdio response, including its newline, to 13,000 bytes. These are byte budgets;
+Tests limit raw catalogue strings to 14,000 bytes and the complete `tools/list`
+stdio response, including its newline, to 17,000 bytes. These are byte budgets;
 token counts depend on the client's model.
 
 Integer arguments retain the precision of their JSON number text, including at
@@ -45,14 +51,14 @@ and report `diagnostics_omitted` plus a hint when the array is shortened.
 `error_count` and `warning_count` describe all parsed diagnostics, including the
 omitted ones. `v_run` still returns its program output with the existing line limit.
 
-`v_check` runs the compiler with `-json-errors`. Each diagnostic keeps the span the
-compiler reported (`end_line`, `end_column`), its `label` when it says more than the
-kind (`builder error`), its `details` and its `called_from` call sites. `kind` is
-the compiler's severity, so a `builder error` counts in `error_count`. Output that
-no diagnostic accounts for, like a compiler crash, is returned as `output`.
-`-json-errors` also turns off the automatic retry with the compatibility compiler,
-so `v_check` reports a failure of the default compiler as it is. `v_test_run` and
-`v_run` still read the text form.
+Both `v_check` and `v_test_run` request `-agent-errors`. This adds an error code,
+source snippet, explanation, suggested fix and documentation link when available.
+Each JSON diagnostic retains the reported span (`end_line`, `end_column`),
+`details` and `called_from` call sites. The `kind` field holds the severity.
+A more specific `label` such as `builder error` still counts in `error_count`.
+`v_check` returns unparsed text, such as a compiler crash, in `output`.
+It also requests `-json-errors`, which disables automatic retries with the
+compatibility compiler. `v_run` continues to request the text form.
 
 `v_format` returns parser diagnostics for malformed source and leaves the file
 untouched, including when `write: true` is requested.

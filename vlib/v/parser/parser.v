@@ -86,6 +86,12 @@ mut:
 pub struct Parser {
 	prefs &pref.Preferences
 mut:
+	spec_predicates              map[string]SpecPredicate
+	spec_interface_methods       map[string][]SpecInterfaceMethod
+	spec_struct_interfaces       map[string][]string
+	spec_struct_nodes            map[string]flat.NodeId
+	spec_inherited_methods       map[string]bool
+	parsing_spec_interface       bool
 	s                            scanner.Scanner
 	pending_children             []flat.NodeId
 	tok                          token.Token
@@ -110,9 +116,17 @@ mut:
 	cur_fn_offset                int = -1
 	unclosed_fn_offset           int = -1 // cur_fn_offset of the last function reported as missing its `}`
 	cur_fn_generic_params        []string
+	inside_type_fn               bool
+	public_type_fn               bool
 	cur_veb_ctx_name             string // source-level name of the active veb request context
 	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
 	has_veb_template             bool
+	generated_template_sources   []GeneratedTemplateSource
+	typed_template_names         map[string]string // typed-template key -> generated fn name, per file
+	typed_template_counter       int               // monotonic id for collision-free typed-template fn names
+	emitted_typed_templates      map[string]bool   // typed-template fns already emitted in this file
+	html_template_stack          []string          // active `@html`/`$html` typed templates, for cycle detection
+	in_generated_template        bool              // parsing generated template source, not a user file
 	pending_template_diagnostics []TemplateDiagnostic
 	may_have_local_types         bool
 	cur_struct                   string   // receiver type name of the current method, for `@STRUCT`
@@ -128,7 +142,8 @@ mut:
 	comptime_string_consts       map[string]bool
 	comptime_string_imports      map[string]string
 	comptime_local_values        map[string]string
-	imported_module_names        map[string]bool // import aliases in the current file; not captured by inlined template closures
+	imported_module_names        map[string]bool   // import aliases in the current file; not captured by inlined template closures
+	imported_module_aliases      map[string]string // import alias -> full module path, for alias-aware intrinsics
 	named_variant_import_types   map[u64]bool
 	named_variant_import_scans   map[string]bool
 	file_method_names            map[string]bool // qualified method names declared so far in the current file, for duplicate diagnostics
@@ -214,6 +229,8 @@ mut:
 	in_struct_init_value              int
 	in_enum_field_value               int
 	unsupported_inline_asm_guards     map[int]bool
+	cross_asm_arch                    string
+	cross_asm_pair                    bool
 	parsing_inferred_fixed_array_type bool
 	parsing_struct_field_type         bool
 	in_const_value                    bool
@@ -372,6 +389,9 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 		comptime_const_values:          map[string]string{}
 		comptime_local_values:          map[string]string{}
 		imported_module_names:          map[string]bool{}
+		imported_module_aliases:        map[string]string{}
+		typed_template_names:           map[string]string{}
+		emitted_typed_templates:        map[string]bool{}
 		file_method_names:              map[string]bool{}
 		local_binding_counts:           map[string]int{}
 		global_names:                   map[string]bool{}
@@ -537,6 +557,12 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.type_declaration_context = 0
 	p.cur_file_id = p.next_file_id
 	p.next_file_id++
+	p.spec_predicates.clear()
+	p.spec_interface_methods.clear()
+	p.spec_struct_interfaces.clear()
+	p.spec_struct_nodes.clear()
+	p.spec_inherited_methods.clear()
+	p.parsing_spec_interface = false
 	p.file_type_names.clear()
 	p.file_type_names_indexed = p.a.nodes.len
 	p.tok_pos = 0
@@ -573,6 +599,7 @@ fn (mut p Parser) reset_file_state(path string) {
 	p.comptime_value_undos.clear()
 	p.comptime_value_scopes.clear()
 	p.imported_module_names.clear()
+	p.imported_module_aliases.clear()
 	p.file_method_names.clear()
 	if !p.prefs.is_fmt && p.is_vsh_path(path) {
 		// V script mode: `os` is in scope from the first statement on, so the alias
@@ -653,6 +680,10 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 		p.a.source_texts[p.cur_file_id] = stable_src
 	}
 	p.has_veb_template = false
+	p.generated_template_sources.clear()
+	p.typed_template_names.clear()
+	p.emitted_typed_templates.clear()
+	p.html_template_stack.clear()
 	p.may_have_local_types = source_has_struct_or_union(stable_src)
 	p.unsupported_inline_asm_guards.clear()
 	if !p.prefs.supports_inline_asm && !p.supports_c_inline_asm_lowering()
@@ -742,6 +773,25 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			}
 			continue
 		}
+		if p.tok == .name && p.lit == 'spec' {
+			if p.peek() == .key_fn {
+				id := p.parse_spec_predicate()
+				if int(id) >= 0 { ids << id }
+				continue
+			}
+			if p.peek() == .key_interface {
+				start := p.tok_pos
+				p.next()
+				p.parsing_spec_interface = true
+				id := p.interface_decl()
+				p.parsing_spec_interface = false
+				if int(id) >= 0 {
+					p.a.nodes[int(id)].pos = token.Pos{ ...p.a.nodes[int(id)].pos, offset: start }
+					ids << id
+				}
+				continue
+			}
+		}
 		stmt_start := p.tok_pos
 		stmt_end := p.tok_end
 		if p.tok == .rcbr {
@@ -770,6 +820,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			continue
 		}
 		if int(id) >= 0 {
+			p.remember_spec_struct(id)
 			if p.cur_module !in ['', 'main'] {
 				ids << id
 				continue
@@ -780,6 +831,7 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			ids << id
 		}
 	}
+	p.finish_spec_interface_implementations()
 	p.report_script_statements_after_main(mut script_mode)
 	p.end_local_binding_scope()
 	if !p.prefs.is_fmt && p.is_vsh_path(path) {
@@ -789,6 +841,15 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 		}
 		if implicit_os_id := p.vsh_implicit_os_import(ids) {
 			ids << implicit_os_id
+		}
+	}
+	// Typed templates used anywhere in this file become top-level functions here, after
+	// the file body is parsed. Appending them to `ids` keeps them in the file node, so
+	// the checker and codegen see ordinary declarations.
+	if !p.prefs.is_fmt {
+		for decl in p.generated_template_sources {
+			ids << p.parse_top_level_from_source(decl.source, decl.template_path,
+				decl.call_pos, decl.source_lines, decl.mode, decl.helper, decl.signature)
 		}
 	}
 	start := p.add_children(ids)
@@ -2266,7 +2327,13 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	mut named_returns := []flat.NodeId{}
 	if p.is_named_contract_return_list() {
 		ret_type, named_returns = p.parse_named_contract_returns()
-	} else if p.can_start_type_name() && !p.is_fn_contract_keyword() {
+	} else if p.tok == .key_type {
+		if !p.prefs.is_fmt && 'comptime' !in p.pending_decl_attrs {
+			p.record_diagnostic('only `@[comptime]` functions can return `type`', p.tok_pos)
+		}
+		ret_type = 'type'
+		p.next()
+	} else if (p.can_start_type_name() || p.starts_comptime_type()) && !p.is_fn_contract_keyword() {
 		ret_type = p.parse_type_name_bytes()
 		ret_type = p.validate_fn_return_type(ret_type, ret_type_start)
 		for generic_name in generic_params {
@@ -2291,7 +2358,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	}
 	mut contract_ids := []flat.NodeId{}
 	if p.is_fn_contract_keyword() {
-		contract_ids = p.parse_fn_contracts(param_ids, named_returns, ret_type)
+		contract_ids = p.parse_fn_contracts(param_ids, named_returns, ret_type, .lcbr)
 		p.validate_fn_contract_signature(param_ids, named_returns, ret_type, is_method,
 			is_c_decl, generic_params.len > 0, disable_body, name_pos)
 	}
@@ -2308,6 +2375,20 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 				children_count: flat.child_count(named_returns.len)
 				pos:            token.new_pos(p.cur_file_id, ret_type_start)
 			}))
+		}
+	}
+	mut inherited_contract := false
+	if p.spec_struct_interfaces.len > 0 && is_method {
+		inherited := p.inherited_spec_contract(name, param_ids, ret_type,
+			is_c_decl, generic_params.len > 0, disable_body, name_pos)
+		if inherited.len > 0 {
+			inherited_contract = true
+			if contract_ids.len > 0 {
+				p.record_diagnostic('inherited interface contracts cannot be combined with local method contracts', name_pos)
+			}
+			if !p.prefs.is_fmt || p.prefs.preserve_fn_contracts {
+				contract_ids << inherited
+			}
 		}
 	}
 	if !p.prefs.is_fmt && p.tok == .lcbr && !p.seen_default_param_value
@@ -2378,6 +2459,8 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	prev_fn := p.cur_fn
 	prev_fn_offset := p.cur_fn_offset
 	prev_fn_generic_params := p.cur_fn_generic_params
+	prev_type_fn := p.inside_type_fn
+	prev_public_type_fn := p.public_type_fn
 	prev_struct := p.cur_struct
 	prev_method_is_static := p.cur_method_is_static
 	prev_veb_ctx_name := p.cur_veb_ctx_name
@@ -2386,6 +2469,8 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	outer_nested_block_depth := p.nested_block_depth
 	p.cur_fn = name
 	p.cur_fn_generic_params = generic_params
+	p.inside_type_fn = ret_type == 'type'
+	p.public_type_fn = p.inside_type_fn && is_pub
 	// The declaration's node records `name_pos` as its position, so keying the
 	// names of its skipped bodies on it lets the checker find them again.
 	p.cur_fn_offset = name_pos
@@ -2440,6 +2525,8 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	p.cur_fn = prev_fn
 	p.cur_fn_offset = prev_fn_offset
 	p.cur_fn_generic_params = prev_fn_generic_params
+	p.inside_type_fn = prev_type_fn
+	p.public_type_fn = prev_public_type_fn
 	p.cur_struct = prev_struct
 	p.cur_method_is_static = prev_method_is_static
 	p.cur_veb_ctx_name = prev_veb_ctx_name
@@ -2466,7 +2553,11 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		} else {
 			0
 		})
-		flags:          flat.node_flags(false, is_static_type_method)
+		flags:          flat.node_flags(false, is_static_type_method) | (if inherited_contract {
+			flat.node_flag_inherited_spec_contract
+		} else {
+			u8(0)
+		})
 	})
 	if p.prefs.is_fmt && formatter_end > 0 {
 		p.a.formatter_node_ends[int(id)] = formatter_end
@@ -3048,11 +3139,21 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 				}
 				full_type := '${field_name}.${second}'
 				field_type := full_type + p.parse_type_generic_suffix()
+				// `mod.Type = mod.Type{...}`: an imported embed with a default value.
+				mut children_start := 0
+				mut children_count := 0
+				if p.tok == .assign {
+					p.next()
+					children_start = p.add_child(p.expr_with_context(.lowest, true))
+					children_count = 1
+				}
 				fid := p.add_node(flat.Node{
-					kind:  .field_decl
-					value: field_type
-					typ:   flat.source_type_id(field_type)
-					pos:   p.span_to(field_start)
+					kind:           .field_decl
+					value:          field_type
+					typ:            flat.source_type_id(field_type)
+					children_start: children_start
+					children_count: flat.child_count(children_count)
+					pos:            p.span_to(field_start)
 				})
 				p.validate_struct_embed(flat.source_type_id(field_type), field_start, p.prev_tok_end, embedding_allowed,
 					pending_attrs_start, mut embedded_types, mut embedded_names)
@@ -4076,6 +4177,7 @@ fn is_name_char(c u8) bool {
 }
 
 fn (mut p Parser) interface_decl() flat.NodeId {
+	is_spec := p.parsing_spec_interface
 	interface_start := p.span_start()
 	is_pub := p.pending_decl_pub
 	p.pending_decl_pub = false
@@ -4103,6 +4205,10 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 	p.check(.lcbr)
 	mut ids := []flat.NodeId{}
 	mut method_names := map[string]bool{}
+	mut spec_methods := []SpecInterfaceMethod{}
+	if is_spec && (is_pub || generic_params.len > 0 || p.pending_decl_attrs.len > 0) {
+		p.record_diagnostic('specification interfaces must be private, non-generic and unattributed', interface_start)
+	}
 	mut fields_are_mut := false
 	for p.tok != .rcbr && p.tok != .eof {
 		if p.tok == .key_mut {
@@ -4262,10 +4368,39 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 			param_list_end := p.tok_pos
 			p.check(.rpar) // skip )
 			mut ret_type := u32(0)
-			if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
+			if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof
+				&& !(is_spec && p.tok == .lcbr) {
 				ret_type = p.parse_type_name()
 			}
-			start := p.add_children(params)
+			mut clauses := []flat.NodeId{}
+			if is_spec {
+				if p.tok == .semicolon && p.peek() == .lcbr { p.next() }
+				if p.tok != .lcbr {
+					p.record_diagnostic('specification interface methods require a contract block', method_start)
+				} else {
+					ret := if ret_type == 0 { 'void' } else { flat.source_type_name(ret_type) }
+					p.validate_fn_contract_signature(params, [], ret, fields_are_mut, false,
+						method_generic_params.len > 0, false, method_start)
+					p.next()
+					for p.tok == .semicolon { p.next() }
+					clauses = p.parse_fn_contracts(params, [], ret, .rcbr)
+					if clauses.len == 0 {
+						p.record_diagnostic('specification interface method contract cannot be empty', method_start)
+					}
+					p.check(.rcbr)
+					spec_methods << SpecInterfaceMethod{
+						name:     field_name
+						params:   params.clone()
+						ret_type: ret
+						clauses:  clauses.clone()
+					}
+				}
+			}
+			mut method_children := params.clone()
+			if is_spec && p.prefs.is_fmt && !p.prefs.preserve_fn_contracts {
+				method_children << clauses
+			}
+			start := p.add_children(method_children)
 			method_id := p.add_node(flat.Node{
 				kind:           .interface_field
 				op:             .dot
@@ -4275,7 +4410,7 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				typ:            ret_type
 				payload:        flat.node_payload(method_generic_params)
 				children_start: start
-				children_count: flat.child_count(params.len)
+				children_count: flat.child_count(method_children.len)
 				pos:            p.span_to(attr_start)
 			})
 			ids << method_id
@@ -4284,6 +4419,9 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				p.a.formatter_sources[int(method_id)] = p.s.src[attr_start..method_start].clone()
 			}
 		} else if p.tok == .semicolon || p.tok == .rcbr {
+			if is_spec {
+				p.record_diagnostic('specification interfaces cannot embed types or declare fields', method_start)
+			}
 			// embedded type or field without explicit type
 			ids << p.add_node(flat.Node{
 				kind:   .interface_field
@@ -4292,6 +4430,9 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 				pos:    p.span_to(method_start)
 			})
 		} else {
+			if is_spec {
+				p.record_diagnostic('specification interfaces cannot declare fields', method_start)
+			}
 			// field: name type
 			ftype := p.parse_struct_field_type()
 			ids << p.add_node(flat.Node{
@@ -4307,9 +4448,16 @@ fn (mut p Parser) interface_decl() flat.NodeId {
 		}
 	}
 	p.check(.rcbr)
+	if is_spec {
+		if name in p.spec_interface_methods || spec_methods.len == 0 {
+			p.record_diagnostic('duplicate or empty specification interface', interface_start)
+		}
+		p.spec_interface_methods[name] = spec_methods
+	}
 	start := p.add_children(ids)
 	return p.add_node(flat.Node{
 		kind:           .interface_decl
+		flags:          if is_spec { flat.node_flag_spec_interface } else { u8(0) }
 		op:             if is_pub { .arrow } else { .none }
 		value:          name
 		payload:        flat.node_payload_with_constraint_ids(generic_params, named_constraints(generic_constraints))
@@ -4338,6 +4486,7 @@ fn (mut p Parser) import_stmt() flat.NodeId {
 	// an inlined template closure does not try to capture it as if it were a local.
 	if alias.len > 0 {
 		p.imported_module_names[alias] = true
+		p.imported_module_aliases[alias] = name
 	}
 	// selective import: import mod { sym1, sym2 }
 	if p.tok == .lcbr {
@@ -4764,6 +4913,16 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 				}
 				continue
 			}
+			if p.tok == .dollar && p.peek() == .key_if {
+				start := p.tok_pos
+				p.next()
+				p.record_diagnostic_span('use `if` instead of `$if` in a conditional attribute',
+					start, p.tok_end)
+				for p.tok !in [.rsbr, .eof] {
+					p.next()
+				}
+				break
+			}
 			piece_kind := parsed_attribute_kind(p.tok)
 			is_raw_string_piece := piece_kind == 1 && (p.lit.starts_with("r'") || p.lit.starts_with('r"'))
 			// The formatter re-emits field attributes from these strings, so it must keep
@@ -4812,10 +4971,9 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 				attr_name := piece
 				track_call := is_name_piece && (flat.attribute_schema_name_candidate(attr_name)
 					|| attr_name == 'repeatable')
-				// The formatter emits field and enum value pieces directly. Keep a schema call
-				// together so that its arguments still belong to it when the output is parsed.
-				preserve_call := track_call && p.prefs.is_fmt && !check_pending_decl_attrs
-					&& !single_group
+				// Field and enum attributes are emitted from these pieces. Preserve
+				// call syntax even when the name is not a schema candidate.
+				preserve_call := p.prefs.is_fmt && !check_pending_decl_attrs && !single_group
 				mut call_args := []string{}
 				call_attrs_start := attrs.len
 				mut has_base_arg := false
@@ -5058,8 +5216,26 @@ fn (mut p Parser) parse_comptime_if() flat.NodeId {
 	}
 	cond = p.resolve_comptime_const_values(p.resolve_comptime_at_values(cond))
 	if cross_cond := p.cross_deferred_comptime_cond(cond) {
+		// A nested OS check keeps the enclosing architecture guard.
+		outer_arch := p.cross_asm_arch
+		for arch in inline_asm_c_lowering_arches {
+			if cross_cond == inline_asm_comptime_flag(arch) {
+				p.cross_asm_arch = arch
+				break
+			}
+		}
 		then_block := p.block_stmt()
+		// The bare runtime restricts declarations to amd64 or arm64, then
+		// uses the other architecture implicitly in the else branch.
+		p.cross_asm_arch = if p.cross_asm_pair && cross_cond == 'amd64' {
+			'arm64'
+		} else if p.cross_asm_pair && cross_cond == 'arm64' {
+			'amd64'
+		} else {
+			outer_arch
+		}
 		else_block := p.parse_comptime_else()
+		p.cross_asm_arch = outer_arch
 		return p.comptime_if_node_at(cross_cond, then_block, else_block, dollar_start)
 	}
 	// Only defer conditions that need information unavailable at parse time: a `$for` loop var
@@ -5454,7 +5630,10 @@ fn (mut p Parser) parse_top_level_comptime_if() flat.NodeId {
 	}
 	cond = p.resolve_comptime_const_values(p.resolve_comptime_at_values(cond))
 	if cross_cond := p.cross_deferred_comptime_cond(cond) {
+		outer_pair := p.cross_asm_pair
+		p.cross_asm_pair = outer_pair || cross_condition_limits_asm_pair(cross_cond)
 		then_block := p.top_level_block_stmt()
+		p.cross_asm_pair = outer_pair
 		else_block := p.parse_top_level_comptime_else()
 		// Only `#include`/`#flag` directives can carry their condition into
 		// portable C, where the backend wraps them in `#if` (see
@@ -6566,6 +6745,17 @@ fn (mut p Parser) discard_comptime_branch(id flat.NodeId) {
 	p.a.nodes[int(id)] = flat.Node{
 		kind: .empty
 	}
+}
+
+// cross_condition_limits_asm_pair recognizes a required amd64-or-arm64
+// conjunct in the normalized condition. A disjunction with other targets
+// cannot establish that the alternate branch names just one architecture.
+fn cross_condition_limits_asm_pair(cond string) bool {
+	clean := comptime_cond_strip_outer_parens(cond.trim_space())
+	if clean in ['amd64 || arm64', 'arm64 || amd64'] { return true }
+	left, right, has_and := comptime_cond_split_top_level(clean, '&&')
+	return has_and && (cross_condition_limits_asm_pair(left)
+		|| cross_condition_limits_asm_pair(right))
 }
 
 // cross_deferred_comptime_cond returns the condition to keep in the AST when
@@ -8475,6 +8665,13 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	}
 	dollar_pos := p.tok_pos
 	p.next() // skip $
+	if p.tok == .key_struct && p.peek() == .lpar {
+		if !p.inside_type_fn && !p.prefs.is_fmt {
+			p.record_diagnostic('`$struct()` requires a compile-time function returning `type`', dollar_pos)
+		}
+		p.next()
+		return p.add_node(flat.Node{ kind: .ident, value: '$struct', pos: p.span_to(dollar_pos) })
+	}
 	if p.prefs.is_fmt
 		&& p.tok in [.key_typeof, .key_sizeof, .key_isreftype, .key_offsetof, .key_dump] {
 		return p.parse_formatter_comptime_call(dollar_pos)
@@ -8670,10 +8867,13 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	// placeholder that `expand_veb_template_stmt` (called from parse_block_body)
 	// lowers into inline builder statements at the enclosing statement.
 	if p.tok == .name && p.lit == 'tmpl' {
-		return p.parse_veb_template_expr(false)
+		return p.parse_template_expr(.text)
+	}
+	if p.tok == .name && p.lit == 'html' {
+		return p.parse_template_expr(.html)
 	}
 	if p.tok == .name && p.lit == 'veb' && p.peek() == .dot {
-		return p.parse_veb_template_expr(true)
+		return p.parse_template_expr(.veb)
 	}
 	for p.tok != .semicolon && p.tok != .eof {
 		p.next()
@@ -9784,7 +9984,11 @@ fn (mut p Parser) return_stmt() flat.NodeId {
 			p.next()
 		}
 	}
-	if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
+	if p.inside_type_fn && p.tok == .key_struct && p.peek() == .lcbr {
+		start := p.tok_pos
+		typ := p.parse_anonymous_aggregate_type(false, p.public_type_fn)
+		ids << p.add_node(flat.Node{ kind: .typeof_expr, source_value: typ, pos: p.span_to(start) })
+	} else if p.tok != .semicolon && p.tok != .rcbr && p.tok != .eof {
 		ids << p.expr(.lowest)
 		for p.tok == .comma {
 			p.next()
@@ -9823,6 +10027,7 @@ fn (mut p Parser) if_stmt() flat.NodeId {
 		p.record_diagnostic_span('use `$if` instead of `if`', if_start, if_start + 2)
 	}
 	cond := p.control_header_expr(.lowest)
+	p.reject_range_condition_expr(cond)
 
 	// if-guard: if a, b := expr { ... } or if val := expr { ... }
 	mut guard_cond := cond
@@ -10044,6 +10249,7 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 			return p.record_formatter_for_span(p.for_comma_header(first_expr, true), for_start)
 		}
 		if p.tok == .lcbr {
+			p.reject_range_condition_expr(first_expr)
 			body_ids := p.parse_block_body()
 			init_empty := p.add(flat.NodeKind.empty)
 			post_empty := p.add(flat.NodeKind.empty)
@@ -10070,6 +10276,7 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 		} else {
 			p.expr(.lowest)
 		}
+		p.reject_range_condition_expr(cond)
 		if p.tok == .semicolon {
 			p.next()
 		}
@@ -10121,6 +10328,7 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 			// might be C-style: `for expr; cond; post`
 			p.next() // skip ;
 			cond := p.expr(.lowest)
+			p.reject_range_condition_expr(cond)
 			if p.tok == .semicolon {
 				p.next()
 			}
@@ -10156,6 +10364,7 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 
 	// condition-only: `for cond { ... }`
 	if p.tok == .lcbr {
+		p.reject_range_condition_expr(first_expr)
 		body_ids := p.parse_block_body()
 		init_empty := p.add(flat.NodeKind.empty)
 		post_empty := p.add(flat.NodeKind.empty)
@@ -10175,6 +10384,43 @@ fn (mut p Parser) for_stmt() flat.NodeId {
 	}
 
 	return flat.empty_node
+}
+
+// reject_range_condition_expr reports a range written where a condition is expected.
+fn (mut p Parser) reject_range_condition_expr(expr_id flat.NodeId) {
+	if p.prefs.is_fmt || int(expr_id) < 0 {
+		return
+	}
+	mut node := p.a.node(expr_id)
+	for node.kind == .paren && node.children_count > 0 {
+		child_id := p.a.child(node, 0)
+		if int(child_id) < 0 {
+			return
+		}
+		node = p.a.node(child_id)
+	}
+	if node.kind != .range || node.children_count < 2 {
+		return
+	}
+	low := p.a.child_node(node, 0)
+	high := p.a.child_node(node, 1)
+	low_text := p.range_condition_bound_text(low, 'low')
+	high_text := p.range_condition_bound_text(high, 'high')
+	p.record_diagnostic_span('range cannot be used as a condition, iterate with `for i in ${low_text} .. ${high_text}` instead',
+		low.pos.offset, high.pos.end)
+}
+
+// range_condition_bound_text returns the source text of a range bound for use
+// in diagnostics, falling back to `fallback` when the span is unavailable.
+fn (p &Parser) range_condition_bound_text(node &flat.Node, fallback string) string {
+	if node.pos.is_valid() && node.pos.offset >= 0 && node.pos.end <= p.s.src.len
+		&& node.pos.offset < node.pos.end {
+		text := p.s.src[node.pos.offset..node.pos.end].trim_space()
+		if text.len > 0 {
+			return text
+		}
+	}
+	return fallback
 }
 
 fn (mut p Parser) record_formatter_for_span(id flat.NodeId, start int) flat.NodeId {
@@ -10543,6 +10789,7 @@ fn (mut p Parser) match_stmt(stop_at_struct_field bool) flat.NodeId {
 		p.record_diagnostic_span('unexpected keyword `sql`, expecting name', p.tok_pos, p.tok_end)
 	}
 	match_expr := p.control_header_expr(.lowest)
+	p.reject_range_condition_expr(match_expr)
 	if p.tok == .semicolon && p.peek() == .lcbr {
 		p.next()
 	}
@@ -11732,6 +11979,7 @@ fn (mut p Parser) assert_stmt() flat.NodeId {
 	assert_start := p.span_start()
 	p.next() // skip 'assert'
 	cond := p.expr(.lowest)
+	p.reject_range_condition_expr(cond)
 	mark := p.pending_children.len
 	defer {
 		p.pending_children.trim(mark)
@@ -12001,6 +12249,8 @@ fn (mut p Parser) asm_stmt() flat.NodeId {
 			&& comptime_flag_is_target_arch(asm_arch, p.prefs.target.arch))
 		|| (p.supports_native_inline_asm_lowering()
 			&& comptime_flag_is_target_arch(asm_arch, p.prefs.target.arch))
+		|| (p.prefs.backend == 'c' && p.cross_asm_arch != ''
+			&& normalized_asm_arch == p.cross_asm_arch)
 	if !p.prefs.is_fmt && !p.prefs.supports_inline_asm && !can_lower
 		&& (has_memory_clobber || has_unsupported_content) {
 		p.record_diagnostic(p.unsupported_inline_asm_message(asm_arch), asm_pos)
@@ -12012,6 +12262,13 @@ fn (mut p Parser) asm_stmt() flat.NodeId {
 		children_count: flat.child_count(io_exprs.len)
 		pos:            p.span_to(asm_pos)
 	})
+	// Portable C resolves top-level declaration guards on the host. Keep the
+	// ISA guard on the instruction itself so an implicit else cannot leak it
+	// into the generated code for a third architecture.
+	if p.cross_asm_pair && p.cross_asm_arch in ['amd64', 'arm64']
+		&& normalized_asm_arch == p.cross_asm_arch && has_unsupported_content {
+		return p.comptime_if_node(p.cross_asm_arch, id, flat.empty_node)
+	}
 	if p.prefs.is_fmt {
 		end := int_min(p.a.node(id).pos.end, p.s.src.len)
 		p.a.formatter_sources[int(id)] = p.s.src[asm_pos..end]
@@ -15371,6 +15628,15 @@ fn (mut p Parser) string_literal() flat.NodeId {
 	}
 	p.next()
 	if p.tok != .str_dollar {
+		if p.tok == .string && !p.is_translated && !p.prefs.is_fmt {
+			first_adjacent_pos := p.tok_pos
+			mut last_adjacent_end := p.tok_end
+			for p.tok == .string {
+				last_adjacent_end = p.tok_end
+				p.next()
+			}
+			p.record_diagnostic_span("adjacent string literals are not concatenated, use `+` to join strings, e.g. 'a' + 'b'", first_adjacent_pos, last_adjacent_end)
+		}
 		val := strip_quotes(lit)
 		return p.add_node(flat.Node{
 			kind:  .string_literal
@@ -15408,6 +15674,7 @@ fn (mut p Parser) string_interp(first_part string, quote u8, start_pos token.Pos
 			flags: first_part_flags
 		})
 	}
+	mut recovered_missing_rcbr := false
 	for p.tok == .str_dollar {
 		p.next() // skip $
 		p.check(.lcbr) // skip {
@@ -15430,6 +15697,7 @@ fn (mut p Parser) string_interp(first_part string, quote u8, start_pos token.Pos
 			p.s.str_parent_depths.clear()
 			p.has_peek = false
 			p.next()
+			recovered_missing_rcbr = true
 			break
 		}
 		mut part_id := expr_id
@@ -15472,6 +15740,16 @@ fn (mut p Parser) string_interp(first_part string, quote u8, start_pos token.Pos
 			}
 			// check for more interpolation after this string part
 		}
+	}
+
+	if !recovered_missing_rcbr && p.tok == .string && !p.is_translated && !p.prefs.is_fmt {
+		first_adjacent_pos := p.tok_pos
+		mut last_adjacent_end := p.tok_end
+		for p.tok == .string {
+			last_adjacent_end = p.tok_end
+			p.next()
+		}
+		p.record_diagnostic_span("adjacent string literals are not concatenated, use `+` to join strings, e.g. 'a' + 'b'", first_adjacent_pos, last_adjacent_end)
 	}
 
 	start := p.copy_pending_children(mark)
@@ -17527,7 +17805,7 @@ fn (mut p Parser) typeof_expr() flat.NodeId {
 	p.check(.lpar)
 	inner := p.expr(.lowest)
 	p.check(.rpar)
-	if p.unsafe_depth == 0 && !p.inside_array_init_type_expr && p.tok != .dot
+	if p.unsafe_depth == 0 && !p.inside_type_fn && !p.inside_array_init_type_expr && p.tok != .dot
 		&& (start == 0 || p.s.src[start - 1] != `$`)
 		&& p.line_nr_for_pos(start) == p.line_nr_for_pos(p.tok_pos) {
 		p.record_warning_span('use e.g. `typeof(expr).name` or `sum_type_instance.type_name()` instead', start, start + 'typeof'.len)
@@ -18228,7 +18506,25 @@ fn (mut p Parser) parse_type_name() u32 {
 	return flat.source_type_id(p.parse_type_name_bytes())
 }
 
+fn (mut p Parser) starts_comptime_type() bool {
+	return p.tok == .dollar && p.peek() == .name && p.peek_lit == 'comptime'
+}
+
 fn (mut p Parser) parse_type_name_bytes() string {
+	if p.starts_comptime_type() {
+		start := p.tok_pos
+		id := p.parse_comptime_expr()
+		if p.prefs.is_fmt {
+			return p.s.src[start..p.prev_tok_end]
+		}
+		if id == flat.empty_node {
+			return ''
+		}
+		// Reuse the inferred-type witness so parallel parsing relocates the
+		// expression id together with its enclosing type annotation.
+		p.a.nodes[int(id)].value = '__v3_comptime_type'
+		return 'typeof(__expr_${int(id)})'
+	}
 	// Lifetime annotation `'a` has no runtime representation. Compiler parsing erases it;
 	// formatter parsing retains it while consuming the same tokens.
 	lifetime := p.consume_lifetime_type_param()
@@ -18542,7 +18838,7 @@ fn (mut p Parser) anonymous_union_type_for_literal(init flat.Node) ?u32 {
 			pos:   field_positions[i]
 		})
 	}
-	return p.register_anonymous_aggregate_type(fields, field_names, field_types, true, true, -1)
+	return p.register_anonymous_aggregate_type(fields, field_names, field_types, true, true, -1, false)
 }
 
 fn (mut p Parser) anonymous_struct_type_for_literal(init flat.Node) ?u32 {
@@ -18585,7 +18881,7 @@ fn (mut p Parser) anonymous_struct_type_for_literal(init flat.Node) ?u32 {
 				typ:   field_types[i]
 			})
 		}
-		return p.register_anonymous_aggregate_type(ids, field_names, field_types, true, false, -1)
+		return p.register_anonymous_aggregate_type(ids, field_names, field_types, true, false, -1, false)
 	}
 	if candidates := p.anonymous_struct_types.name_candidates(field_names) {
 		if candidates.len == 1
@@ -18747,7 +19043,7 @@ fn (mut p Parser) register_anonymous_struct_type(field_names []string, field_typ
 		p.apply_field_meta(field_id, true, false, false, false, []string{}, false)
 		ids << field_id
 	}
-	return p.register_anonymous_aggregate_type(ids, field_names, field_types, !allow_name_shape, false, -1)
+	return p.register_anonymous_aggregate_type(ids, field_names, field_types, !allow_name_shape, false, -1, false)
 }
 
 fn (p &Parser) infer_anonymous_struct_literal_type(node flat.Node) ?u32 {
@@ -18852,14 +19148,14 @@ fn (p &Parser) anonymous_struct_literal_field_type(value_id flat.NodeId) ?u32 {
 }
 
 fn (mut p Parser) parse_anonymous_struct_type() string {
-	return flat.source_type_name(p.parse_anonymous_aggregate_type(false))
+	return flat.source_type_name(p.parse_anonymous_aggregate_type(false, false))
 }
 
 fn (mut p Parser) parse_anonymous_union_type() string {
-	return flat.source_type_name(p.parse_anonymous_aggregate_type(true))
+	return flat.source_type_name(p.parse_anonymous_aggregate_type(true, false))
 }
 
-fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool) u32 {
+fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool, is_pub bool) u32 {
 	aggregate_start := p.span_start()
 	p.next() // skip `struct`
 	if p.tok != .lcbr {
@@ -19029,10 +19325,10 @@ fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool) u32 {
 		}
 	}
 	p.check(.rcbr)
-	return p.register_anonymous_aggregate_type(ids, field_names, field_types, false, is_union, aggregate_start)
+	return p.register_anonymous_aggregate_type(ids, field_names, field_types, false, is_union, aggregate_start, is_pub)
 }
 
-fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_names []string, field_types []u32, inferred bool, is_union bool, aggregate_start int) u32 {
+fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_names []string, field_types []u32, inferred bool, is_union bool, aggregate_start int, is_pub bool) u32 {
 	p.anonymous_struct_count++
 	name_prefix := if is_union { 'AnonUnion' } else { 'AnonStruct' }
 	name := '${name_prefix}_${p.anonymous_aggregate_file_scope()}_${p.anonymous_struct_count}'
@@ -19045,9 +19341,29 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 		// name another module's anonymous declaration outright.
 		p.a.contextual_anon_struct_types[name_id] = true
 	}
+	// Capture only parameters used by this layout, in declaration order.
+	// A reference to the anonymous type is then a normal generic application.
+	mut params := []string{}
+	mut instance_id := name_id
+	if p.inside_type_fn && !p.prefs.is_fmt && p.cur_fn_generic_params.len > 0 && !inferred {
+		mut parts := [name_id]
+		for param in p.cur_fn_generic_params {
+			param_id := flat.source_type_id(param)
+			if field_types.any(flat.source_type_contains_word(it, param_id)) {
+				params << param
+				parts << param_id
+			}
+		}
+		if params.len > 0 {
+			instance_id = flat.source_type_composition(.generic, parts)
+			p.a.synthesized_anon_struct_types[instance_id] = true
+		}
+	}
 	start := p.add_children(ids)
 	decl_id := p.add_node(flat.Node{
 		kind:           .struct_decl
+		payload:        flat.node_payload(params)
+		op:             if is_pub { .arrow } else { .none }
 		value:          name
 		typ:            (if p.parsing_c_struct_fields {
 			if is_union {
@@ -19074,6 +19390,10 @@ fn (mut p Parser) register_anonymous_aggregate_type(ids []flat.NodeId, field_nam
 		if source_end >= source_start {
 			p.a.formatter_sources[int(decl_id)] = p.s.src[source_start..source_end].clone()
 		}
+	}
+	// The file-wide literal lookup cannot reuse unbound function parameters.
+	if instance_id != name_id {
+		return instance_id
 	}
 	if is_union {
 		p.anonymous_union_types.append_typed(field_names, field_types, name_id)

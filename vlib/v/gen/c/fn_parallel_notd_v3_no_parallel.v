@@ -869,6 +869,13 @@ fn checker_signature_support_thread(arg voidptr) voidptr {
 	w.collect_checker_declaration_signature_types()
 	w.worker_scope = scope
 	cgen_worker_scope_leave(scope)
+	// This is a dedicated spawned thread. Its results belong to the detached
+	// scope; the otherwise-unused root arena created by scope_begin can go.
+	$if prealloc {
+		if scope != unsafe { nil } {
+			unsafe { prealloc_thread_cleanup() }
+		}
+	}
 	return unsafe { nil }
 }
 
@@ -926,6 +933,13 @@ fn optional_support_selection_thread(arg voidptr) voidptr {
 	w.timing_profile('  [ttime]       fs opt types   ${f64(osw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	w.worker_scope = scope
 	cgen_worker_scope_leave(scope)
+	// Both this scope and the metadata worker's scope have been transferred.
+	// Without a scope, published data still belongs to the root and must stay.
+	$if prealloc {
+		if scope != unsafe { nil } {
+			unsafe { prealloc_thread_cleanup() }
+		}
+	}
 	return unsafe { nil }
 }
 
@@ -3978,6 +3992,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		is_prod:                            g.is_prod
 		is_debug:                           g.is_debug
 		race:                               g.race
+		vrace:                              g.vrace
 		line_directives:                    g.line_directives
 		vlines:                             g.vlines
 		uses_recover:                       g.uses_recover
@@ -3986,6 +4001,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		check_casts:                        g.check_casts
 		check_scope_vlib_prefixes:          g.check_scope_vlib_prefixes
 		force_bounds_checking:              g.force_bounds_checking
+		checked_unsafe:                     g.checked_unsafe
 		object_file_mode:                   g.object_file_mode
 		cache_program_files:                g.cache_program_files
 		incremental_fn_names:               g.incremental_fn_names
@@ -4075,6 +4091,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		compile_defines:                    g.compile_defines
 		compile_values:                     g.compile_values
 		trace_calls:                        g.trace_calls
+		callstack:                          g.callstack
 		is_trace_calls:                     g.is_trace_calls
 		trace_fns:                          g.trace_fns
 		skip_generics:                      g.skip_generics
@@ -4231,6 +4248,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		generic_struct_context_ct_cache:    &TypeNameLookupCache{}
 		struct_cname_cache:                 &TypeNameLookupCache{}
 		unique_struct_ct_cache:             &TypeNameLookupCache{}
+		generic_init_ct_cache:              &TypeNameLookupCache{}
 		alias_method_cache:                 &AliasMethodLookupCache{}
 		import_alias_cache:                 &ContextStringLookupCache{}
 		enum_selector_cache:                &ContextSourceTypeLookupCache{}
@@ -4347,6 +4365,8 @@ fn (g &FlatGen) clone_parallel_type_checker_legacy() &types.TypeChecker {
 		enum_names:                            g.tc.enum_names
 		enum_fields:                           g.tc.enum_fields
 		flag_enums:                            g.tc.flag_enums
+		spec_interface_files:                  g.tc.spec_interface_files
+		spec_contract_structs:                 g.tc.spec_contract_structs
 		interface_names:                       g.tc.interface_names
 		interface_generic_params:              g.tc.interface_generic_params
 		interface_fields:                      g.tc.interface_fields
