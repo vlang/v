@@ -9837,6 +9837,9 @@ fn (mut tc TypeChecker) resolve_generic_call_info(id flat.NodeId, fn_node flat.N
 			params_known:  call_name in tc.fn_param_types
 		}
 	}
+	if tc.check_refined_generic_instantiation(id, call_name, type_args_source_ids) {
+		return tc.failed_explicit_generic_call_info(call_name)
+	}
 	if tc.explicit_generic_arg_count_mismatch(call_name, type_args_source_ids, id) {
 		return tc.call_info(call_name, false)
 	}

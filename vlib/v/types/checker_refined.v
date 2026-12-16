@@ -563,6 +563,64 @@ fn (mut tc TypeChecker) check_refined_expected_mismatch(expected &Type, value_id
 	return true
 }
 
+// collect_refined_param_casts records the generic parameters that `id`'s
+// subtree casts to, ignoring casts inside `unsafe` blocks (RFC 014's escape).
+fn (tc &TypeChecker) collect_refined_param_casts(id flat.NodeId, params map[u32]string, mut found map[u32]bool) {
+	node := tc.a.node(id)
+	if node.kind == .cast_expr && node.source_value_id() in params
+		&& !tc.expr_is_inside_unsafe_block(id) {
+		found[node.source_value_id()] = true
+	}
+	for i in 0 .. node.children_count {
+		tc.collect_refined_param_casts(tc.a.child(node, i), params, mut found)
+	}
+}
+
+// check_refined_generic_instantiation rejects a generic call whose concrete
+// type argument is a refined alias when the callee casts to that parameter.
+// The cast is checked only in its generic form, so the refinement would be
+// bypassed after monomorphization (RFC 042).
+fn (mut tc TypeChecker) check_refined_generic_instantiation(id flat.NodeId, name string, type_args_ids []u32) bool {
+	params := tc.fn_generic_params[name] or { return false }
+	mut refined_params := map[u32]string{}
+	for i, param_id in params {
+		if i >= type_args_ids.len {
+			continue
+		}
+		arg_type := tc.parse_type(tc.explicit_generic_concrete_arg_text(type_args_ids[i]))
+		if info := tc.refined_alias_info(arg_type) {
+			refined_params[param_id] = flat.source_type_name(info.name_id)
+		}
+	}
+	if refined_params.len == 0 {
+		return false
+	}
+	for index, node in tc.a.nodes {
+		if node.kind != .fn_decl || node.generic_params().len == 0 {
+			continue
+		}
+		file := tc.a.source_files[node.pos.id] or { continue }
+		module := tc.file_modules[file.name] or { 'main' }
+		if checker_qualified_fn_name(module, node.value) != name && node.value != name {
+			continue
+		}
+		mut found := map[u32]bool{}
+		tc.collect_refined_param_casts(flat.NodeId(index), refined_params, mut found)
+		mut reported := false
+		for param_id, type_name in refined_params {
+			if !found[param_id] {
+				continue
+			}
+			param_name := flat.source_type_name(param_id)
+			tc.record_error_at(.assignment_mismatch, 'generic call `${name}` casts `${param_name}` to the refined type `${type_name}`; cast through `${type_name}.from(value)!` instead',
+				id, tc.a.node(id).pos)
+			reported = true
+		}
+		return reported
+	}
+	return false
+}
+
 // check_refined_cast enforces the refinement bound on a `Target(expr)` cast.
 // In-range statics, same-refinement values and explicit `unsafe`/constructor
 // contexts pass through; anything else is reported here. It returns true when

@@ -93,3 +93,35 @@ fn main() {}
 	accepted := os.exec([@VEXE, '-check', source])
 	assert accepted.exit_code == 0, accepted.output
 }
+
+fn test_refined_generic_instantiation_rejects_casts_to_the_type_param() {
+	root := os.join_path(os.vtmp_dir(), 'refined_generic_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	common := "@[range: '1..10']
+type Port = u16
+fn convert[T](value u16) T {
+	return T(value)
+}
+fn identity[T](value T) T {
+	return value
+}
+"
+	os.write_file(source, common + 'fn main() { _ = convert[Port](11) }\n')!
+	rejected := os.exec([@VEXE, '-check', source])
+	assert rejected.exit_code != 0, rejected.output
+	assert rejected.output.contains('casts `T` to the refined type `Port`'), rejected.output
+	os.write_file(source, common + 'fn main() { _ = identity[Port](Port(5)) }\n')!
+	accepted := os.exec([@VEXE, '-check', source])
+	assert accepted.exit_code == 0, accepted.output
+	os.write_file(source, common + 'fn unchecked[T](value u16) T {
+	return unsafe { T(value) }
+}
+fn main() { _ = unchecked[Port](11) }
+')!
+	unsafe_accepted := os.exec([@VEXE, '-check', source])
+	assert unsafe_accepted.exit_code == 0, unsafe_accepted.output
+}
