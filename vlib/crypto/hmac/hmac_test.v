@@ -472,36 +472,41 @@ fn test_new_hmac_matches_new() {
 	check_against_new('sha512_256', sha512.new512_256, sha512.sum512_256, sha512.block_size)!
 }
 
+fn fixture_bytes(text string) []u8 {
+	// The HMAC functions only read these views of string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_new_hmac_sum_into_starts_a_new_message() {
-	key := 'key'.bytes()
+	key := fixture_bytes('key')
 	mut mac := new_hmac(sha256.new, key)
 	mut out := []u8{len: sha256.size}
-	mac.write('The quick brown fox '.bytes())!
-	mac.write('jumps over the lazy dog'.bytes())!
+	mac.write(fixture_bytes('The quick brown fox '))!
+	mac.write(fixture_bytes('jumps over the lazy dog'))!
 	mac.sum_into(mut out)
 	assert out.hex() == 'f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8'
 	// summing again right away gives the HMAC of the empty message
 	mac.sum_into(mut out)
 	assert out == new(key, []u8{}, sha256.sum256, sha256.block_size)
 	// and the next write starts a new message
-	mac.write('second'.bytes())!
+	mac.write(fixture_bytes('second'))!
 	mac.sum_into(mut out)
-	assert out == new(key, 'second'.bytes(), sha256.sum256, sha256.block_size)
+	assert out == new(key, fixture_bytes('second'), sha256.sum256, sha256.block_size)
 }
 
 fn test_new_hmac_reset() {
-	mut mac := new_hmac(sha1.new, 'key'.bytes())
-	mac.write('something else'.bytes())!
+	mut mac := new_hmac(sha1.new, fixture_bytes('key'))
+	mac.write(fixture_bytes('something else'))!
 	mac.reset()
-	mac.write('The quick brown fox jumps over the lazy dog'.bytes())!
+	mac.write(fixture_bytes('The quick brown fox jumps over the lazy dog'))!
 	mut out := []u8{len: sha1.size}
 	mac.sum_into(mut out)
 	assert out.hex() == 'de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9'
 }
 
 fn test_new_hmac_sum_into_a_longer_buffer() {
-	mut mac := new_hmac(sha512.new384, 'key'.bytes())
-	mac.write('data'.bytes())!
+	mut mac := new_hmac(sha512.new384, fixture_bytes('key'))
+	mac.write(fixture_bytes('data'))!
 	mut out := []u8{len: sha512.size384 + 3, init: 0xaa}
 	mac.sum_into(mut out)
 	assert out[..sha512.size384] == new('key'.bytes(), 'data'.bytes(), sha512.sum384,
