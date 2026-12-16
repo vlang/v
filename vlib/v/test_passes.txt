@@ -68,7 +68,7 @@ vlib/builtin/builtin_print_write_error_test.v
 vlib/builtin/builtin_stdout_flushed_by_default_test.v
 vlib/builtin/builtin_unbuffer_stdout_test.v
 vlib/builtin/byte_test.v
-vlib/builtin/fixed_array_test.v
+vlib/builtin/copy_and_fixed_array_test.v
 vlib/builtin/float_test.v
 vlib/builtin/gated_array_string_test.v
 vlib/builtin/input_rune_iterator_test.v
@@ -245,9 +245,8 @@ vlib/compress/huffman/huffman_test.v
 vlib/io/fs/fs_test.v
 vlib/io/io_cp_test.v
 vlib/io/io_test.v
-vlib/io/writer_test.v
 vlib/io/os_file_reader_test.v
-vlib/io/reader_test.v
+vlib/io/reader_and_writer_test.v
 vlib/io/string_reader/string_reader_test.v
 vlib/io/util/util_test.v
 vlib/json2/json5_parser_and_scanner_test.v
@@ -292,7 +291,7 @@ vlib/math/complex/complex_test.v
 vlib/math/decimal/decimal_test.v
 vlib/math/easing/easing_test.v
 vlib/math/arithmetic_and_interpolation_test.v
-vlib/math/erf_test.v
+vlib/math/erf_and_trig_extremes_test.v
 vlib/math/factorial_and_gcd_test.v
 vlib/math/float_bits_and_rounding_test.v
 vlib/math/fractions/fraction_test.v
@@ -411,9 +410,8 @@ vlib/sokol/gfx/gfx_test.v
 vlib/stbi/stbi_test.v
 vlib/strconv/atoi_test.v
 vlib/strconv/atou_test.v
-vlib/strconv/converter_test.v
 vlib/strconv/f32_f64_to_string_test.v
-vlib/strconv/float_notation_test.v
+vlib/strconv/converter_and_float_notation_test.v
 vlib/strconv/float_parsing_and_formatting_test.v
 vlib/strconv/format_test.v
 vlib/strconv/number_to_base_test.v
