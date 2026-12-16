@@ -288,12 +288,20 @@ fn (mut cl Client) append_get(mut out []u8, stream u32, path string) {
 	append_frame(mut out, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, stream, cl.header_block)
 }
 
+const preface_bytes = http2.preface.bytes()
+
+fn client_preface(extra int) []u8 {
+	mut b := []u8{cap: preface_bytes.len + extra}
+	b << preface_bytes
+	return b
+}
+
 // open is a fresh h2 connection: its preface and SETTINGS already read, our
 // SETTINGS and its ACK taken off the output.
 fn open(mut w Worker, params [][]u32) &Conn {
 	mut c := new_conn()
 	c.h2_ok = true
-	mut b := http2.preface.bytes()
+	mut b := client_preface(http2.frame_header_len + 6 * params.len)
 	append_settings(mut b, params)
 	feed(mut w, mut c, b)
 	out := take(mut w, mut c)
@@ -602,7 +610,7 @@ fn test_parallel_uploads_finish() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := new_conn()
 	c.h2_ok = true
-	mut b := http2.preface.bytes()
+	mut b := client_preface(2 * http2.frame_header_len + 6 + 4)
 	// the echoes come back whole: our windows for them are wide open
 	append_settings(mut b, [[u32(http2.settings_initial_window_size), u32(http2.max_window)]])
 	append_window_update(mut b, 0, u32(http2.max_window - http2.default_window))
@@ -690,10 +698,9 @@ fn test_window_given_during_the_body_reaches_the_response() {
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
 	mut cl := Client{}
 	body := []u8{len: 40000, init: u8(index)}
-	mut b := []u8{}
+	mut b := []u8{cap: request_headers_capacity(1) + 4 * http2.frame_header_len + 4 + body.len}
 	cl.append_echo(mut b, 1, '')
 	append_window_update(mut b, 1, 100000)
-	b.ensure_cap(b.len + 3 * http2.frame_header_len + body.len)
 	append_frame(mut b, http2.frame_data, 0, 1, body[..16000])
 	append_frame(mut b, http2.frame_data, 0, 1, body[16000..32000])
 	append_frame(mut b, http2.frame_data, http2.flag_end_stream, 1, body[32000..])
@@ -731,7 +738,8 @@ fn test_held_output_is_bounded() {
 // same read), so the flood count never grows; past h2_cancels resets that are half of
 // what was served, the connection ends. MadeYouReset gets there by making us reset.
 fn test_rapid_reset_ends_the_connection() {
-	mut b := []u8{}
+	// The last round sends six requests and two resets per cancellation limit.
+	mut b := []u8{cap: request_headers_capacity(6 * h2_cancels) + 2 * h2_cancels * (http2.frame_header_len + cancel_payload.len)}
 	for made in [false, true] {
 		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 		mut c := open(mut w, [])
@@ -1088,7 +1096,7 @@ fn test_connection_errors() {
 		mut c := if name == 'first frame not SETTINGS' {
 			mut x := new_conn()
 			x.h2_ok = true
-			mut pre := http2.preface.bytes()
+			mut pre := client_preface(b.len)
 			pre << b
 			feed(mut w, mut x, pre)
 			x
@@ -1200,7 +1208,8 @@ fn test_deferred_stream_reset() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := cl.get(1, '/defer')
+	mut b := []u8{cap: request_headers_capacity(1) + http2.frame_header_len + cancel_payload.len}
+	cl.append_get(mut b, 1, '/defer')
 	append_frame(mut b, http2.frame_rst_stream, 0, 1, cancel_payload)
 	feed(mut w, mut c, b)
 	assert c.h2.open == 0 && c.h2.waiting == 0 && !c.h2_waits()
@@ -1523,7 +1532,8 @@ fn test_h2_stream_reset_by_the_client() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	closed := h2_counts.closed
-	mut b := cl.get(1, '/sub')
+	mut b := []u8{cap: request_headers_capacity(2)}
+	cl.append_get(mut b, 1, '/sub')
 	cl.append_get(mut b, 3, '/sse')
 	feed(mut w, mut c, b)
 	flow(mut w, mut c)
@@ -1545,7 +1555,8 @@ fn test_h2_send_and_publish_reach_streams() {
 	mut c := open(mut w, [])
 	c.fd = 3
 	mut cl := Client{}
-	mut b := cl.get(1, '/sub')
+	mut b := []u8{cap: request_headers_capacity(3)}
+	cl.append_get(mut b, 1, '/sub')
 	cl.append_get(mut b, 3, '/sub')
 	cl.append_get(mut b, 5, '/gen')
 	feed(mut w, mut c, b)
@@ -1589,7 +1600,8 @@ fn test_h2_slow_stream_is_reset() {
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 0]])
 	mut cl := Client{}
 	closed := h2_counts.closed
-	mut b := cl.get(1, '/sub')
+	mut b := []u8{cap: request_headers_capacity(3) + 2 * (http2.frame_header_len + 4)}
+	cl.append_get(mut b, 1, '/sub')
 	cl.append_get(mut b, 3, '/sub')
 	cl.append_get(mut b, 5, '/sub')
 	append_window_update(mut b, 1, 1 << 20)
@@ -1639,7 +1651,8 @@ fn test_h2_stream_allocates_nothing() {
 	mut c := open(mut w, [])
 	c.fd = 0
 	mut cl := Client{}
-	mut b := cl.get(1, '/sub')
+	mut b := []u8{cap: request_headers_capacity(1) + 2 * (http2.frame_header_len + 4)}
+	cl.append_get(mut b, 1, '/sub')
 	append_window_update(mut b, 0, 0x7fff0000)
 	append_window_update(mut b, 1, 0x7fff0000)
 	feed(mut w, mut c, b)
