@@ -97,7 +97,7 @@ pub fn (mut r LWWRegister[T]) merge(other &LWWRegister[T]) {
 }
 
 // == checks whether two LWWRegisters hold the same state.
-pub fn (l LWWRegister[T]) == (r LWWRegister[T]) bool {
+pub fn (l &LWWRegister[T]) == (r &LWWRegister[T]) bool {
 	if l.has_value != r.has_value {
 		return false
 	}
