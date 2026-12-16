@@ -706,14 +706,47 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	}
 	g.saved_float_pairs = g.linear_scan(g.ra_floats, first_float_reg, last_float_reg, float_home_base)
 	pairs := g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
-	g.coalesce_phi_copies(func)
+	g.coalesce_copies(func)
 	return pairs
 }
 
-// A loop update often computes a value solely to copy it to the phi
-// register in the very next instruction. Write it there directly.
-fn (mut g Gen) coalesce_phi_copies(func &ssa.Function) {
+// A full-width integer or pointer bitcast needs no move when the source
+// register is already reserved for the entire lifetime of the result.
+fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
+	home := g.value_home_reg(src)
+	if home < 14 || home > last_allocatable_reg || g.m.values[src].kind != .instruction {
+		return false
+	}
+	// A volatile register is safe only if the allocator also proved the
+	// cast result survives without a call or atomic clobber.
+	dest := g.value_home_reg(iv.value)
+	if home < first_allocatable_reg && (dest < 14 || dest >= first_allocatable_reg) {
+		return false
+	}
+	index := g.regalloc_interval_index(src)
+	if index < 0 || g.ra_list[index].start >= iv.start || g.ra_list[index].end < iv.end {
+		return false
+	}
+	src_type := g.m.values[src].typ
+	dst_type := g.m.values[iv.value].typ
+	if g.m.type_size(src_type) != 8 || g.m.type_size(dst_type) != 8
+		|| g.m.type_store.types[src_type].kind !in [.ptr_t, .int_t]
+		|| g.m.type_store.types[dst_type].kind !in [.ptr_t, .int_t] {
+		return false
+	}
+	if home != dest { g.regalloc_assign_home(iv.value, home, 0) }
+	return true
+}
+
+fn (mut g Gen) coalesce_copies(func &ssa.Function) {
 	for iv in g.ra_live {
+		value := g.m.values[iv.value]
+		if value.kind == .instruction && g.m.instrs[value.index].op == .bitcast {
+			cast := g.m.instrs[value.index]
+			if cast.operands.len == 1 && g.share_cast_register(iv, cast.operands[0]) { continue }
+		}
+		// Write a loop update directly to its phi register when the next
+		// instruction is the only use and just copies it there.
 		if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { continue }
 		bi := g.ra_value_block[iv.value - g.slot_value_base]
 		ids := g.m.blocks[func.blocks[bi]].instrs
