@@ -1175,8 +1175,7 @@ fn test_mux_peer_header_table_size_keeps_decoder_limit() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/h' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/h' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1212,7 +1211,7 @@ fn test_mux_peer_header_table_size_keeps_decoder_limit() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.statuses['/h'] == 200
@@ -1233,8 +1232,7 @@ fn test_mux_goaway_preserves_retryable_for_blocked_upload() {
 	}
 	mut out := &MuxResults{}
 	body_len := 100000
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'POST'
 		authority: 't'
 		path:      '/up'
@@ -1275,7 +1273,7 @@ fn test_mux_goaway_preserves_retryable_for_blocked_upload() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.errs['/up'] or { '' } != '', 'expected the repudiated upload to fail, not hang'
@@ -1295,8 +1293,7 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1328,7 +1325,7 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 			end_stream: true
 		}) or {}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.statuses['/x'] or { 0 } != 200, 'request must not succeed on an illegal SETTINGS_MAX_FRAME_SIZE'
@@ -1346,8 +1343,7 @@ fn test_mux_continuation_assembly() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/cont' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/cont' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1386,7 +1382,7 @@ fn test_mux_continuation_assembly() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.errs.len == 0, 'worker errors: ${out.errs}'
@@ -1469,10 +1465,9 @@ fn test_mux_settings_initial_window_delta_overflow_fails_connection() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
 	// A simple GET keeps the stream registered in c.streams (waiting for a
 	// response that never arrives), so the SETTINGS delta has a stream to hit.
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/ov' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/ov' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1501,7 +1496,7 @@ fn test_mux_settings_initial_window_delta_overflow_fails_connection() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	err_msg := out.errs['/ov'] or { '' }
@@ -1529,8 +1524,7 @@ fn test_mux_peer_exceeding_recv_window_fails_connection() {
 	conn.recv_wmu.lock()
 	conn.conn_recv_window = 1
 	conn.recv_wmu.unlock()
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority: 't'
 		path:      '/flood'
 	}, mut out)
@@ -1554,7 +1548,7 @@ fn test_mux_peer_exceeding_recv_window_fails_connection() {
 			data:      [u8(0), 0]
 		}) or { peer.fail('data: ${err.msg()}') }
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	err_msg := out.errs['/flood'] or { '' }
@@ -1578,8 +1572,7 @@ fn test_mux_stream_window_violation_resets_only_that_stream() {
 	conn.recv_wmu.lock()
 	conn.conn_recv_window = 10_000_000
 	conn.recv_wmu.unlock()
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority: 't'
 		path:      '/flood'
 	}, mut out)
@@ -1622,7 +1615,7 @@ fn test_mux_stream_window_violation_resets_only_that_stream() {
 			}
 		}
 	}(mut peer, mut conn)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	err_msg := out.errs['/flood'] or { '' }
@@ -1752,8 +1745,7 @@ fn test_mux_malformed_content_length_resets_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1781,7 +1773,7 @@ fn test_mux_malformed_content_length_resets_stream() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	err_msg := out.errs['/x'] or { '' }
@@ -1799,8 +1791,7 @@ fn test_mux_data_before_headers_resets_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1825,7 +1816,7 @@ fn test_mux_data_before_headers_resets_stream() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	err_msg := out.errs['/x'] or { '' }
@@ -2176,8 +2167,7 @@ fn test_mux_read_timeout_excludes_upload_blocked_phase() {
 	mut out := &MuxResults{}
 	body_len := int(h2_default_initial_window) + 1
 	read_timeout := 150 * time.millisecond
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:       'POST'
 		authority:    't'
 		path:         '/up'
@@ -2244,7 +2234,7 @@ fn test_mux_read_timeout_excludes_upload_blocked_phase() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	// If the client already gave up on this stream (the bug under test:
 	// read_timeout firing during the upload-blocked wait), the peer's drain
 	// loop above is polling for bytes that will now never arrive — closing
