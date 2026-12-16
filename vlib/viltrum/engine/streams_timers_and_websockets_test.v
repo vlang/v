@@ -1532,34 +1532,41 @@ fn fuzz_feed(mut w Worker, mut c Conn, b []u8) {
 	}
 }
 
-// upgrade resets c and upgrades it on path, with the 101 already taken out of wbuf.
-fn upgrade(mut w Worker, mut c Conn, path string) {
+fn fuzz_upgrade_request(path string) []u8 {
+	return 'GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'.bytes()
+}
+
+// upgrade resets c and consumes the 101 response.
+fn upgrade(mut w Worker, mut c Conn, request []u8) {
 	c.reset(3)
-	fuzz_feed(mut w, mut c,
-		'GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'.bytes())
+	fuzz_feed(mut w, mut c, request)
 	assert !isnil(c.ws) && response_view(c).starts_with('HTTP/1.1 101 ')
 	unsafe {
 		c.wbuf.len = 0
 	}
 }
 
+const fuzz_mask = [u8(0x5a), 0x01, 0xc3, 0x7e]
+
 fn fuzz_frame(op u8, fin bool, payload []u8) []u8 {
-	mask := [u8(0x5a), 0x01, 0xc3, 0x7e]
-	mut out := [u8((if fin { 0x80 } else { 0 }) | op)]
 	n := payload.len
+	mut out := []u8{cap: 14 + n}
+	out << u8((if fin { 0x80 } else { 0 }) | op)
 	if n < 126 {
 		out << u8(0x80 | n)
 	} else if n < 65536 {
-		out << [u8(0x80 | 126), u8(n >> 8), u8(n)]
+		out << u8(0x80 | 126)
+		out << u8(n >> 8)
+		out << u8(n)
 	} else {
 		out << u8(0x80 | 127)
 		for i in 0 .. 8 {
 			out << u8(u64(n) >> (56 - 8 * i))
 		}
 	}
-	out << mask
+	out << fuzz_mask
 	for i, b in payload {
-		out << b ^ mask[i & 3]
+		out << b ^ fuzz_mask[i & 3]
 	}
 	return out
 }
@@ -1587,10 +1594,9 @@ fn frame_size(b []u8) u64 {
 	return 14 + m
 }
 
-// server_frames checks that b is whole, unmasked server frames and returns them as
-// (opcode, payload) pairs.
-fn server_frames(b []u8) []SFrameF {
-	mut out := []SFrameF{}
+// server_frames checks that b is whole, unmasked server frames and reuses out.
+fn server_frames(b []u8, mut out []SFrameF) {
+	out.clear()
 	mut i := 0
 	for i < b.len {
 		assert b.len - i >= 2, b.hex()
@@ -1616,7 +1622,6 @@ fn server_frames(b []u8) []SFrameF {
 		}
 		i += h + int(n)
 	}
-	return out
 }
 
 struct SFrameF {
@@ -1648,8 +1653,7 @@ fn ws_fuzz_seeds() [][]u8 {
 	return seeds
 }
 
-fn ws_mutate(b []u8) []u8 {
-	mut out := b.clone()
+fn ws_mutate(mut out []u8) {
 	pos := if out.len == 0 { 0 } else { rand.intn(out.len) or { 0 } }
 	op := rand.intn(6) or { 0 }
 	match op {
@@ -1675,15 +1679,12 @@ fn ws_mutate(b []u8) []u8 {
 		}
 		4 {
 			end := pos + (rand.intn(16) or { 0 })
-			out = out[..pos].clone()
-			out << b[if end < b.len { end } else { b.len }..]
+			out.delete_many(pos, if end < out.len { end - pos } else { out.len - pos })
 		}
 		else {
-			out = out[..pos].clone()
+			out.trim(pos)
 		}
 	}
-
-	return out
 }
 
 // Invariants: no panic; the server writes only whole, unmasked frames; a connection
@@ -1693,26 +1694,28 @@ fn test_fuzz_ws_frames() {
 	iters := os.getenv_opt('VILTRUM_FUZZ_ITERS') or { '20000' }.int()
 	rand.seed([u32(0x5eed), 0x4])
 	seeds := ws_fuzz_seeds()
+	requests := [fuzz_upgrade_request('/ws'), fuzz_upgrade_request('/small')]
+	mut b := []u8{}
+	mut frames := []SFrameF{}
 	mut w := fuzz_worker()
 	mut c := new_conn()
 	for _ in 0 .. iters {
-		mut b := seeds[rand.intn(seeds.len) or { 0 }].clone()
+		b.clear()
+		b << seeds[rand.intn(seeds.len) or { 0 }]
 		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
-			b = ws_mutate(b)
+			ws_mutate(mut b)
 		}
-		path := if rand.intn(2) or { 0 } == 0 { '/ws' } else { '/small' }
-		upgrade(mut w, mut c, path)
+		upgrade(mut w, mut c, requests[rand.intn(2) or { 0 }])
 		mut at := 0
 		for at < b.len && !c.close_after {
 			step := 1 + (rand.intn(b.len - at) or { 0 })
 			fuzz_feed(mut w, mut c, b[at..at + step])
 			at += step
 		}
-		frames := server_frames(c.wbuf)
+		server_frames(c.wbuf, mut frames)
 		if c.close_after {
-			closes := frames.filter(it.op == http1.ws_close)
-			assert closes.len == 1 && frames.last().op == http1.ws_close, b.hex()
-			cl := closes[0].data
+			assert frames.count(it.op == http1.ws_close) == 1 && frames.last().op == http1.ws_close, b.hex()
+			cl := frames.last().data
 			if cl.len >= 2 {
 				code := int(u16(cl[0]) << 8 | u16(cl[1]))
 				assert code == c.ws_code, b.hex()
