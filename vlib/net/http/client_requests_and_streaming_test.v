@@ -1,8 +1,11 @@
+import bytes
 import net.http
 import io
 import net
 import time
 import strings
+
+const header_terminator = '\r\n\r\n'.bytes()
 
 // Names that are not valid HTTP field names (an RFC 9110 `token`). The first
 // five are the rows of issue #29970: empty, space, `=`, control byte and
@@ -1150,7 +1153,7 @@ fn serve_once(mut listener net.TcpListener, parts []string) {
 		if n <= 0 {
 			return
 		}
-		if buf[..n].bytestr().contains('\r\n\r\n') {
+		if bytes.contains(buf[..n], header_terminator) {
 			break
 		}
 	}

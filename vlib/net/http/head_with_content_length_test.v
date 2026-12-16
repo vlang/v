@@ -1,5 +1,6 @@
 module http
 
+import bytes
 import net
 import time
 import strings
@@ -9,6 +10,8 @@ import os
 import io
 import net.mbedtls
 import net.ssl
+
+const header_terminator = '\r\n\r\n'.bytes()
 
 fn assert_restart_test_server_bound(server &Server) {
 	assert server.status() == .running
@@ -104,7 +107,7 @@ fn read_response_headers(mut conn net.TcpConn) !string {
 			break
 		}
 		out << buf[..n]
-		if out.bytestr().contains('\r\n\r\n') {
+		if bytes.contains(out, header_terminator) {
 			break
 		}
 	}
@@ -470,7 +473,7 @@ fn serve_once(mut listener net.TcpListener, response string) {
 		if n <= 0 {
 			return
 		}
-		if buf[..n].bytestr().contains('\r\n\r\n') {
+		if bytes.contains(buf[..n], header_terminator) {
 			break
 		}
 	}
@@ -957,7 +960,7 @@ fn serve_download_once(mut listener net.TcpListener, response string) {
 		if n <= 0 {
 			return
 		}
-		if buf[..n].bytestr().contains('\r\n\r\n') {
+		if bytes.contains(buf[..n], header_terminator) {
 			break
 		}
 	}

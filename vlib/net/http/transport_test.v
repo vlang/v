@@ -5,12 +5,15 @@ module http
 // transparent retry on stale pooled connections, idle eviction, and the
 // `disable_connection_reuse` opt-out. Each test runs its own loopback server
 // with an accept counter: the accept count is the proof of (non-)reuse.
+import bytes
 import io
 import compress.gzip
 import net
 import net.mbedtls
 import sync
 import time
+
+const header_terminator = '\r\n\r\n'.bytes()
 
 const tls_test_cert_path = @VEXEROOT +
 	'/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/server.crt'
@@ -102,7 +105,7 @@ fn ka_read_request_head(mut conn net.TcpConn) !string {
 			return error('closed')
 		}
 		sofar << buf[..n]
-		if sofar.bytestr().contains('\r\n\r\n') {
+		if bytes.contains(sofar, header_terminator) {
 			return sofar.bytestr()
 		}
 	}
@@ -563,7 +566,7 @@ fn tls_ka_srv_serve_conn(mut conn mbedtls.SSLConn) {
 	for {
 		mut buf := []u8{len: 4096}
 		mut sofar := []u8{}
-		for !sofar.bytestr().contains('\r\n\r\n') {
+		for !bytes.contains(sofar, header_terminator) {
 			n := conn.read(mut buf) or { return }
 			if n <= 0 {
 				return

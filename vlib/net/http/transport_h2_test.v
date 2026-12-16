@@ -15,11 +15,16 @@ module http
 // the client-side stream limit and legitimately redial, making accept counts
 // nondeterministic. The scripted server advertises a high limit instead, and
 // can inject a GOAWAY mid-session, which serve_h2_conn cannot.
+import bytes
 import net
 import net.mbedtls
 import net.ssl
 import sync
 import time
+
+const header_terminator = '\r\n\r\n'.bytes()
+const pool_client_preface = h2_client_preface.bytes()
+const drop_request_prefix = 'GET /drop HTTP/1.1\r\n'.bytes()
 
 const h2t_cert_path = @VEXEROOT +
 	'/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/server.crt'
@@ -150,7 +155,7 @@ fn h2_pool_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 	}).encode()) or { return }
 	mut st := H2PoolSrvConn{}
 	st.fill(mut conn, h2_client_preface.len) or { return }
-	if st.rbuf[..h2_client_preface.len].bytestr() != h2_client_preface {
+	if !bytes.has_prefix(st.rbuf, pool_client_preface) {
 		return
 	}
 	st.rbuf = st.rbuf[h2_client_preface.len..].clone()
@@ -301,14 +306,14 @@ fn h2t_h1only_srv_serve(mut s H2PoolSrv, mut conn mbedtls.SSLConn) {
 	for {
 		mut buf := []u8{len: 4096}
 		mut sofar := []u8{}
-		for !sofar.bytestr().contains('\r\n\r\n') {
+		for !bytes.contains(sofar, header_terminator) {
 			n := conn.read(mut buf) or { return }
 			if n <= 0 {
 				return
 			}
 			sofar << buf[..n]
 		}
-		if sofar.bytestr().starts_with('GET /drop HTTP/1.1\r\n') {
+		if bytes.has_prefix(sofar, drop_request_prefix) {
 			conn.write_string('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no') or {}
 			return
 		}
@@ -446,7 +451,7 @@ fn vpah_serve_one(mut conn mbedtls.SSLConn) {
 	conn.set_read_timeout(10 * time.second)
 	mut buf := []u8{len: 4096}
 	mut sofar := []u8{}
-	for !sofar.bytestr().contains('\r\n\r\n') {
+	for !bytes.contains(sofar, header_terminator) {
 		n := conn.read(mut buf) or { return }
 		if n <= 0 {
 			return
