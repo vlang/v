@@ -676,14 +676,19 @@ fn test_stream_reassembler_reuses_pending_bytes_for_retransmissions() {
 	assert r.pending.len == 0
 }
 
+fn fixture_bytes(text string) []u8 {
+	// The reassembler copies incoming data and assertions only read these literal views.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_stream_reassembler_bridges_matching_pending_fragments() {
 	mut r := new_stream_reassembler()
-	r.add(8, 'hij'.bytes())!
-	r.add(1, 'abcd'.bytes())!
-	r.add(3, 'cdefgh'.bytes())!
+	r.add(8, fixture_bytes('hij'))!
+	r.add(1, fixture_bytes('abcd'))!
+	r.add(3, fixture_bytes('cdefgh'))!
 	assert r.pending.len == 1
-	r.add(0, '0'.bytes())!
-	assert r.data() == '0abcdefghij'.bytes()
+	r.add(0, fixture_bytes('0'))!
+	assert r.data() == fixture_bytes('0abcdefghij')
 }
 
 fn test_stream_reassembler_partial_overlap_counts_shared_bytes_once() {
@@ -710,14 +715,15 @@ fn test_stream_reassembler_rejected_partial_merge_keeps_original() {
 
 fn test_stream_reassembler_partial_overlap_at_fragment_limit() {
 	mut r := new_stream_reassembler()
-	r.add(2, 'bc'.bytes())!
+	r.add(2, fixture_bytes('bc'))!
+	filler := fixture_bytes('x')
 	for i in 1 .. max_stream_pending_fragments {
-		r.add(u64(10 + 2 * i), 'x'.bytes())!
+		r.add(u64(10 + 2 * i), filler)!
 	}
-	r.add(1, 'ab'.bytes())!
+	r.add(1, fixture_bytes('ab'))!
 	assert r.pending.len == max_stream_pending_fragments
-	r.add(0, '0'.bytes())!
-	assert r.data() == '0abc'.bytes()
+	r.add(0, fixture_bytes('0'))!
+	assert r.data() == fixture_bytes('0abc')
 }
 
 fn test_stream_reassembler_larger_retransmission_replaces_full_queue() {
