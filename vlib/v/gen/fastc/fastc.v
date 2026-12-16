@@ -2455,12 +2455,12 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		if native_context.needs_bridge {
 			for name, declaration in fastc_native_bridge_declarations(functions, native_context, prefs.vroot) {
 				native_declarations[name] = declaration
-				function_c_names['C.' + name] = 'v_native_bridge_' + name
+				function_c_names['C.' + name] = fastc_native_bridge_prefix + name
 			}
 		}
 	}
 	for name in native_aliases {
-		function_c_names['C.' + name] = 'v_native_bridge_' + name
+		function_c_names['C.' + name] = fastc_native_bridge_prefix + name
 	}
 	if prefs.target_libc_headers {
 		for key, signature in functions {
@@ -5439,7 +5439,7 @@ fn fastc_c_identifier_start_byte(value u8) bool {
 
 // fastc_collect_c_name_ids appends the ids of the indexed functions named in
 // text[start..end]. Every indexed C name carries a module or type separator
-// (`__`), `v_fastc_`, or compact `v_f` prefix, so only underscores can begin a candidate.
+// (`__`), a compact `v_f` prefix or a native bridge prefix, so scan underscores.
 // Expanding from those markers avoids classifying every ordinary identifier.
 @[direct_array_access]
 fn fastc_collect_c_name_ids(text string, start int, end int, ids map[string]int, mut out []int) {
@@ -5451,22 +5451,13 @@ fn fastc_collect_c_name_ids(text string, start int, end int, ids map[string]int,
 		}
 		mut word_start := i
 		mut indexed := i + 1 < end && text[i + 1] == `_`
-		if !indexed && i > start && text[i - 1] == `v` && i + 6 < end && text[i + 1] == `f`
-			&& text[i + 2] == `a` && text[i + 3] == `s` && text[i + 4] == `t`
-			&& text[i + 5] == `c` && text[i + 6] == `_` {
+		if !indexed && i > start && text[i - 1] == `v` && i + 1 < end {
 			word_start = i - 1
-			indexed = word_start == start || !fastc_identifier_byte(text[word_start - 1])
-		} else if !indexed && i > start && text[i - 1] == `v` && i + 1 < end
-			&& text[i + 1] == `f` {
-			word_start = i - 1
-			indexed = word_start == start || !fastc_identifier_byte(text[word_start - 1])
-		}
-		if !indexed && i >= start + 2 && text[i - 1] == `3` && text[i - 2] == `v`
-			&& i + 14 < end && text[i + 1] == `n` && text[i + 8] == `b`
-			&& unsafe { vmemcmp(text.str + i + 1, c'native_bridge_', 14) } == 0 {
-			// `v_native_bridge_<name>`: a C function called through the native bridge.
-			word_start = i - 2
-			indexed = word_start == start || !fastc_identifier_byte(text[word_start - 1])
+			// The bounds check keeps the prefix comparison inside the scanned range.
+			indexed = (word_start == start || !fastc_identifier_byte(text[word_start - 1]))
+				&& (text[i + 1] == `f` || (text[i + 1] == `n`
+					&& word_start + fastc_native_bridge_prefix.len <= end
+					&& unsafe { vmemcmp(text.str + word_start, fastc_native_bridge_prefix.str, fastc_native_bridge_prefix.len) } == 0))
 		}
 		if !indexed {
 			i++

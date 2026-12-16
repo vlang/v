@@ -165,3 +165,14 @@ fn test_fastc_lazy_main_entry_name_keeps_existing_memo_precedence() {
 	assert g.c_method_name('main', 'other', 'Receiver', 'run') == 'already_cached'
 	assert g.c_function_name_or('main', 'ignored_fallback') == 'already_cached'
 }
+
+fn test_fastc_collect_c_name_ids_finds_native_bridge_calls() {
+	ids := {
+		'v_native_bridge_open': 0
+		'alpha__one':           1
+	}
+	text := 'int f(void) { return v_native_bridge_open(1) + alpha__one(); } int xv_native_bridge_open;'
+	mut found := []int{}
+	fastc_collect_c_name_ids(text, 0, text.len, ids, mut found)
+	assert found == [0, 1]
+}
