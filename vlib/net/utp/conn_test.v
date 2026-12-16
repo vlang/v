@@ -607,6 +607,11 @@ fn test_delay_window_grows_below_target_and_shrinks_above_it() {
 	assert sender.packet_size == 1200
 }
 
+fn fixture_bytes(text string) []u8 {
+	// Receiver.accept copies any payload it retains from these string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_reassembly_duplicates_and_window_across_wrap() {
 	mut receiver := Receiver{ capacity: 16, max_packet_payload: 8, ack: 65534 }
 	second := Packet{ kind: .data, seq_nr: 0, payload: 'b'.bytes() }
@@ -633,35 +638,35 @@ fn test_reassembly_duplicates_and_window_across_wrap() {
 
 fn test_receive_limits_and_far_future_packets_are_not_acked() {
 	mut receiver := Receiver{ capacity: 3, ack: 1 }
-	too_big := receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: 'four'.bytes() })
+	too_big := receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: fixture_bytes('four') })
 	assert !too_big
-	far := receiver.accept(Packet{ kind: .data, seq_nr: 2019, payload: 'x'.bytes() })
+	far := receiver.accept(Packet{ kind: .data, seq_nr: 2019, payload: fixture_bytes('x') })
 	assert !far
 	assert receiver.ack == 1
 	assert receiver.window() == 3
-	receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: 'abc'.bytes() })
+	receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: fixture_bytes('abc') })
 	assert receiver.window() == 0
-	full := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: 'd'.bytes() })
+	full := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: fixture_bytes('d') })
 	assert !full
 	assert receiver.ack == 2
 	receiver.read(3)
-	accepted := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: 'd'.bytes() })
+	accepted := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: fixture_bytes('d') })
 	assert accepted
 }
 
 fn test_out_of_order_fin_waits_for_gaps_and_excludes_later_data() {
 	mut receiver := Receiver{ capacity: 32, max_packet_payload: 8, ack: 10 }
-	receiver.accept(Packet{ kind: .data, seq_nr: 14, payload: 'discard'.bytes() })
-	receiver.accept(Packet{ kind: .fin, seq_nr: 13, payload: 'c'.bytes() })
+	receiver.accept(Packet{ kind: .data, seq_nr: 14, payload: fixture_bytes('discard') })
+	receiver.accept(Packet{ kind: .fin, seq_nr: 13, payload: fixture_bytes('c') })
 	assert !receiver.eof
 	assert receiver.pending.len == 1
 	assert receiver.buffered == 1
-	receiver.accept(Packet{ kind: .data, seq_nr: 12, payload: 'b'.bytes() })
-	receiver.accept(Packet{ kind: .data, seq_nr: 11, payload: 'a'.bytes() })
+	receiver.accept(Packet{ kind: .data, seq_nr: 12, payload: fixture_bytes('b') })
+	receiver.accept(Packet{ kind: .data, seq_nr: 11, payload: fixture_bytes('a') })
 	assert receiver.eof
 	assert receiver.ack == 13
 	assert receiver.ready.bytestr() == 'abc'
-	late := receiver.accept(Packet{ kind: .data, seq_nr: 14, payload: 'late'.bytes() })
+	late := receiver.accept(Packet{ kind: .data, seq_nr: 14, payload: fixture_bytes('late') })
 	assert !late
 	duplicate_fin := receiver.accept(Packet{ kind: .fin, seq_nr: 13 })
 	assert !duplicate_fin
