@@ -1,46 +1,53 @@
-import log
-import time
+module log
+
+import sync
 
 fn test_use_stdout_respects_default_log_level() {
 	slevel := $d('log_default_level', 'info')
-	expected := log.level_from_tag(slevel.to_upper()) or { panic('invalid test log level') }
-	log.set_level(.disabled)
-	log.use_stdout()
-	assert log.get_level() == expected
+	expected := level_from_tag(slevel.to_upper()) or { panic('invalid test log level') }
+	set_level(.disabled)
+	use_stdout()
+	assert get_level() == expected
 }
 
 fn test_default_log_instance() {
+	previous_level := get_level()
+	defer { set_level(previous_level) }
 	println(@FN + ' start')
-	log.info('info')
-	log.warn('warn')
-	log.error('error')
-	log.debug('no output for debug')
+	info('info')
+	warn('warn')
+	error('error')
+	debug('no output for debug')
 	println('^^^ there should be no `no output for debug` shown above')
-	log.set_level(.debug)
-	log.debug('debug now')
+	set_level(.debug)
+	debug('debug now')
 	println('^^^ there should be `debug now` shown above')
-	log.set_level(log.level_from_tag('INFO') or { log.Level.disabled })
-	log.info('info again')
-	log.debug('no output for debug')
-	log.set_level(log.level_from_tag('') or { log.Level.disabled })
-	log.error('no output anymore')
+	set_level(level_from_tag('INFO') or { Level.disabled })
+	info('info again')
+	debug('no output for debug')
+	set_level(level_from_tag('') or { Level.disabled })
+	error('no output anymore')
 	println('^^^ there should be no `no output anymore` shown above')
 	println(@FN + ' end')
 }
 
-fn log_messages(tidx int) {
-	time.sleep(2 * time.millisecond)
+fn log_messages(tidx int, mut barrier sync.Barrier) {
+	_ = barrier.wait()
 	for i in 0 .. 3 {
-		log.debug('hi from thread ${tidx}')
+		debug('hi from thread ${tidx}')
 	}
 }
 
 fn test_default_log_instance_used_in_multiple_threads() {
+	previous_level := get_level()
+	defer { set_level(previous_level) }
 	eprintln('\n${@METHOD} start')
-	log.set_level(.debug)
-	mut threads := []thread{}
-	for tidx in 0 .. 3 {
-		threads << spawn log_messages(tidx)
+	set_level(.debug)
+	thread_count := 3
+	mut barrier := sync.new_barrier(thread_count)
+	mut threads := []thread{cap: thread_count}
+	for tidx in 0 .. thread_count {
+		threads << spawn log_messages(tidx, mut barrier)
 	}
 	threads.wait()
 }

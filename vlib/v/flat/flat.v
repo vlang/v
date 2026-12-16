@@ -169,10 +169,17 @@ pub enum NodeKind as u8 {
 	// A source function contract clause. Verification and formatting preserve
 	// this node; ordinary compilation lowers it to checked runtime assertions.
 	fn_contract
+	// Formatter-only declaration of an erased specification predicate.
+	spec_fn_decl
 }
 
 // fn_contract_runtime_marker identifies compiler-generated contract checks.
 pub const fn_contract_runtime_marker = '__v_fn_contract'
+
+// These flags are kind-specific; the same bit is used by unrelated nodes.
+pub const node_flag_spec_interface = u8(64)
+pub const node_flag_spec_contract_struct = u8(64)
+pub const node_flag_inherited_spec_contract = u8(64)
 
 // Op lists op values used by flat.
 pub enum Op as u8 {
@@ -1140,6 +1147,8 @@ pub mut:
 	// the checker that an expected type really is one it may adopt a bare
 	// `struct { ... }` literal into.
 	synthesized_anon_struct_types map[u32]bool
+	// Original annotations retained for checking calls after type evaluation.
+	meta_type_annotations map[int]u32
 	// specialized_fn_nodes identifies program-specific monomorphized function
 	// declarations appended after parsing. Module-cache cgen keeps them with main.
 	specialized_fn_nodes   map[int]bool
@@ -2080,6 +2089,10 @@ fn (mut a FlatAst) free_parent_pages() {
 
 @[direct_array_access]
 fn (mut a FlatAst) index_parent_range(from int, to int) {
+	if a.parents_fork_own == 0 && !a.parents_rewritten {
+		a.index_dense_parent_range(from, to)
+		return
+	}
 	n := a.nodes.len
 	for parent_idx in from .. to {
 		node := unsafe { &a.nodes[parent_idx] }
@@ -2095,6 +2108,38 @@ fn (mut a FlatAst) index_parent_range(from int, to int) {
 				continue
 			}
 			a.note_parent(child, NodeId(parent_idx))
+		}
+	}
+}
+
+// index_dense_parent_range is index_parent_range for a dense index without
+// rewritten edges. There note_parent records a parent unless the node has one,
+// and the arrays cannot change while the range is indexed, so their bases and
+// lengths are read once instead of for every edge.
+@[direct_array_access]
+fn (mut a FlatAst) index_dense_parent_range(from int, to int) {
+	n := a.nodes.len
+	children_len := a.children.len
+	nodes := unsafe { &Node(a.nodes.data) }
+	children := unsafe { &NodeId(a.children.data) }
+	mut parents := unsafe { &NodeId(a.parents.data) }
+	for parent_idx in from .. to {
+		node := unsafe { &nodes[parent_idx] }
+		start := int(node.children_start)
+		end := start + int(node.children_count)
+		if node.children_count <= 0 || start < 0 || end > children_len {
+			continue
+		}
+		for slot in start .. end {
+			cidx := int(unsafe { children[slot] })
+			if u64(cidx) >= u64(n) || cidx == parent_idx {
+				continue
+			}
+			unsafe {
+				if parents[cidx] == empty_node {
+					parents[cidx] = NodeId(parent_idx)
+				}
+			}
 		}
 	}
 }

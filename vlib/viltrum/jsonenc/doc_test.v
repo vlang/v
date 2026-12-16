@@ -74,6 +74,42 @@ fn test_doc_decodes_strings() {
 	assert root.get('NAME') == none
 }
 
+// string_node skips plain text eight bytes a turn, then goes byte by byte: an escape,
+// a closing quote or a control byte must be seen at every offset, before and after an
+// escape earlier in the same string.
+fn test_doc_strings_at_every_offset() {
+	for lead in ['', r'\n'] {
+		for at in 0 .. 20 {
+			a := 'a'.repeat(at)
+			z := 'z'.repeat(19 - at)
+			mut d := jsondoc.Doc{}
+			for esc, want in {
+				r'\"':     '"'
+				r'\\':     '\\'
+				r'\t':     '\t'
+				r'\u00e9': 'é'
+			} {
+				src := '["' + lead + a + esc + z + '"]'
+				got := d.parse(src.bytes()) or { panic('refused ${src}') }
+				assert got.at(0).as_string() == (if lead == '' {
+					''
+				} else {
+					'\n'
+				}) + a + want + z
+			}
+			plain := d.parse(('["' + lead + a + '"]').bytes()) or { panic('refused plain') }
+			assert plain.at(0).as_string() == (if lead == '' {
+				''
+			} else {
+				'\n'
+			}) + a
+			if _ := d.parse(('["' + lead + a + '\x01' + z + '"]').bytes()) {
+				assert false, 'took a control byte at ${at}'
+			}
+		}
+	}
+}
+
 fn test_doc_refuses_what_is_not_json() {
 	for s in ['', ' ', '[1,]', '{"a":1,}', '[01]', '[1.]', '[.5]', '[1e]', '[-]', '[+1]', "['a']",
 		'[NaN]', '[Infinity]', '{"a" 1}', '{1:1}', '[1 2]', '[1', '{"a":[1,2}', '["a\tb"]', r'["\x"]',

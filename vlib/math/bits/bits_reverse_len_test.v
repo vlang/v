@@ -13,7 +13,7 @@ fn test_reverse_bytes_16() {
 	assert reverse_bytes_16(0xFFFF) == 0xFFFF
 	assert reverse_bytes_16(0x12) == 0x1200
 	assert reverse_bytes_16(0x1200) == 0x12
-	for x in [u16(0x0000), 0x0001, 0x00FF, 0x0100, 0x1234, 0x7F80, 0x8001, 0xFFFE, 0xFFFF] {
+	for x in [u16(0x0000), 0x0001, 0x00FF, 0x0100, 0x1234, 0x7F80, 0x8001, 0xFFFE, 0xFFFF]! {
 		assert reverse_bytes_16(reverse_bytes_16(x)) == x
 	}
 }
@@ -28,7 +28,7 @@ fn test_reverse_bytes_32() {
 	assert reverse_bytes_32(0xFFFFFFFF) == 0xFFFFFFFF
 	assert reverse_bytes_32(0x12345678) == 0x78563412
 	for x in [u32(0x00000000), 0x00000001, 0x000000FF, 0x0000FF00, 0x12345678, 0x7FFFFFFF, 0x80000000,
-		0xFFFFFFFE, 0xFFFFFFFF] {
+		0xFFFFFFFE, 0xFFFFFFFF]! {
 		assert reverse_bytes_32(reverse_bytes_32(x)) == x
 	}
 }
@@ -43,7 +43,7 @@ fn test_reverse_bytes_64() {
 	assert reverse_bytes_64(u64(0)) == u64(0)
 	assert reverse_bytes_64(max_u64) == max_u64
 	for x in [u64(0), 0x0000000000000001, 0x00000000000000FF, 0x0000000100000000, 0x0123456789ABCDEF,
-		0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFE, max_u64] {
+		0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFE, max_u64]! {
 		assert reverse_bytes_64(reverse_bytes_64(x)) == x
 	}
 }
@@ -124,16 +124,16 @@ fn test_len_64() {
 // len_* agrees with leading_zeros_* and ones_count_*: the complement of the leading
 // zeros is the bit length, and every bit below it belongs to the value.
 fn test_len_agrees_with_leading_zeros() {
-	for x in [u8(0), 1, 0x7F, 0x80, 0xFF] {
+	for x in [u8(0), 1, 0x7F, 0x80, 0xFF]! {
 		assert leading_zeros_8(x) == 8 - len_8(x)
 	}
-	for x in [u16(0), 1, 0x00FF, 0x8000, 0xFFFF] {
+	for x in [u16(0), 1, 0x00FF, 0x8000, 0xFFFF]! {
 		assert leading_zeros_16(x) == 16 - len_16(x)
 	}
-	for x in [u32(0), 1, 0x0000FFFF, 0x80000000, 0xFFFFFFFF] {
+	for x in [u32(0), 1, 0x0000FFFF, 0x80000000, 0xFFFFFFFF]! {
 		assert leading_zeros_32(x) == 32 - len_32(x)
 	}
-	for x in [u64(0), 1, 0x00000000FFFFFFFF, 0x8000000000000000, max_u64] {
+	for x in [u64(0), 1, 0x00000000FFFFFFFF, 0x8000000000000000, max_u64]! {
 		assert leading_zeros_64(x) == 64 - len_64(x)
 	}
 }

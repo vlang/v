@@ -3,7 +3,8 @@
 module main
 
 __global (
-	update_base_frees int
+	update_base_frees  int
+	update_base_clones int
 )
 
 // UpdateBaseRes owns a heap int and counts how often it is released.
@@ -23,6 +24,7 @@ fn (mut r UpdateBaseRes) free() {
 }
 
 fn (r UpdateBaseRes) clone() UpdateBaseRes {
+	update_base_clones++
 	return UpdateBaseRes{
 		p: &int{*r.p}
 	}
@@ -36,6 +38,7 @@ struct UpdateBaseInner {
 type UpdateBasePSum = &UpdateBaseInner | int
 
 struct UpdateBaseS {
+mut:
 	a UpdateBaseRes
 	b string
 	p UpdateBasePSum = 0
@@ -105,6 +108,25 @@ fn update_base_read_after(v int) int {
 	return *x.a.p + *y.a.p
 }
 
+fn update_base_return_pointer(v int) &int {
+	x := update_base_make(v)
+	y := UpdateBaseS{
+		...x
+		a: update_base_res(v + 10)
+	}
+	assert *y.a.p == v + 10
+	return x.a.p
+}
+
+fn test_struct_update_keeps_an_escaping_pointer_from_the_old_field() {
+	update_base_frees = 0
+	p := update_base_return_pointer(7)
+	assert update_base_frees == 1
+	assert *p == 7
+	// The returned allocation was transferred to this caller.
+	unsafe { free(p) }
+}
+
 fn update_base_later_value_reads_base(v int) string {
 	x := update_base_make(v)
 	y := UpdateBaseS{
@@ -172,6 +194,7 @@ fn test_struct_update_stored_in_a_local_releases_the_replaced_field() {
 fn test_struct_update_keeps_fields_of_a_base_read_afterwards() {
 	update_base_frees = 0
 	assert update_base_read_after(5) == 20
+	assert update_base_frees == 2
 }
 
 fn test_struct_update_keeps_fields_read_by_later_values() {
@@ -182,8 +205,10 @@ fn test_struct_update_keeps_fields_read_by_later_values() {
 fn test_struct_updates_in_branches_keep_fields_of_a_base_read_afterwards() {
 	update_base_frees = 0
 	assert update_base_branches_read_after(8, true) == 26
+	assert update_base_frees == 2
 	update_base_frees = 0
 	assert update_base_branches_read_after(8, false) == 36
+	assert update_base_frees == 2
 }
 
 struct UpdateAliasResource {
@@ -212,4 +237,104 @@ fn test_struct_update_preserves_earlier_shallow_alias() {
 	assert update_base_frees == 0
 	assert first.a.value == 1
 	assert last.a.value == 2
+}
+
+fn update_base_read_whole(v int) int {
+	x := update_base_make(v)
+	y := UpdateBaseS{ ...x, a: update_base_res(v + 10) }
+	z := x
+	assert *y.a.p == v + 10
+	return *z.a.p
+}
+
+fn update_base_read_copy(v int) int {
+	x := update_base_make(v)
+	y := UpdateBaseS{ ...x, a: update_base_res(v + 10) }
+	z := x.a
+	assert *y.a.p == v + 10
+	return *z.p
+}
+
+fn update_base_read_partial(v int, first bool) int {
+	x := update_base_make(v)
+	mut y := UpdateBaseS{}
+	if first {
+		y = UpdateBaseS{ ...x, a: update_base_res(v + 10) }
+	} else {
+		y = UpdateBaseS{ ...x, b: 'ignored' }
+	}
+	return *x.a.p + *y.a.p
+}
+
+fn test_struct_update_releases_only_fields_replaced_in_the_taken_branch() {
+	update_base_frees = 0
+	assert update_base_read_partial(3, true) == 16
+	assert update_base_frees == 2
+	update_base_frees = 0
+	assert update_base_read_partial(3, false) == 6
+	assert update_base_frees == 1
+}
+
+fn test_struct_update_releases_fields_read_through_local_copies() {
+	update_base_frees = 0
+	update_base_clones = 0
+	assert update_base_read_copy(3) == 3
+	assert update_base_frees == 2 + update_base_clones
+	update_base_frees = 0
+	update_base_clones = 0
+	assert update_base_read_whole(3) == 3
+	assert update_base_frees == 2 + update_base_clones
+}
+
+fn update_base_saved_pointer(v int) &int {
+	x := update_base_make(v)
+	p := x.a.p
+	y := UpdateBaseS{ ...x, a: update_base_res(v + 10) }
+	assert *y.a.p == v + 10
+	assert update_base_frees == 0
+	return p
+}
+
+fn update_base_saved_local(v int) int {
+	x := update_base_make(v)
+	p := x.a.p
+	y := UpdateBaseS{ ...x, a: update_base_res(v + 10) }
+	assert *y.a.p == v + 10
+	assert update_base_frees == 0
+	return *p
+}
+
+fn test_struct_update_preserves_an_earlier_field_alias() {
+	update_base_frees = 0
+	p := update_base_saved_pointer(3)
+	assert update_base_frees == 1
+	assert *p == 3
+	// The returned allocation now belongs to this caller.
+	unsafe { free(p) }
+	update_base_frees = 0
+	assert update_base_saved_local(4) == 4
+	assert update_base_frees == 2
+}
+
+fn update_base_mutated_field(v int) int {
+	mut x := update_base_make(v)
+	x.b = 'abc'
+	y := UpdateBaseS{ ...x, a: update_base_res(v + 10) }
+	return *x.a.p + *y.a.p
+}
+
+fn test_struct_update_releases_replaced_fields_after_an_earlier_assignment() {
+	update_base_frees = 0
+	assert update_base_mutated_field(5) == 20
+	assert update_base_frees == 2
+}
+
+fn test_struct_update_releases_replaced_fields_on_inner_scope_exit() {
+	update_base_frees = 0
+	if update_base_frees == 0 {
+		x := update_base_make(3)
+		y := UpdateBaseS{ ...x, a: update_base_res(13) }
+		assert *x.a.p + *y.a.p == 16
+	}
+	assert update_base_frees == 2
 }

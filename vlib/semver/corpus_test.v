@@ -1,5 +1,3 @@
-module main
-
 // A corpus for `vlib/semver`, measured against the ranges grammar in
 // https://github.com/npm/node-semver (the canonical implementation of
 // https://semver.org). `semver_test.v` covers the happy path; this file covers the
@@ -293,4 +291,221 @@ fn test_large_numeric_prerelease_identifiers_are_ordered() {
 	past_max_int := semver.from('1.0.0-2147483648') or { panic('bad past_max_int') }
 	assert max_int < past_max_int
 	assert !(past_max_int < max_int)
+}
+
+fn test_is_valid_range_accepts_a_real_range() {
+	assert semver.is_valid_range('^0.1.47')
+	assert semver.is_valid_range('>=0.4.0 <0.6.0')
+	assert semver.is_valid_range('*')
+	assert semver.is_valid_range('0.1.47')
+	assert semver.is_valid_range('~2.0.0')
+}
+
+fn test_is_valid_range_rejects_garbage() {
+	// These are the shapes a typo produces, and they are exactly the ones
+	// version_satisfies answers false for today.
+	assert !semver.is_valid_range('not-a-version')
+	assert !semver.is_valid_range('>= ')
+	assert !semver.is_valid_range('>>=1.0.0')
+}
+
+fn test_satisfies_or_error_agrees_with_satisfies_on_good_input() {
+	v := semver.from('0.1.50') or { panic(err) }
+	assert v.satisfies('^0.1.47') == true
+	assert v.satisfies_or_error('^0.1.47') or { panic(err) } == true
+	assert v.satisfies('^0.2.0') == false
+	assert v.satisfies_or_error('^0.2.0') or { panic(err) } == false
+}
+
+fn test_satisfies_or_error_reports_an_unparseable_range() {
+	v := semver.from('0.1.50') or { panic(err) }
+	// satisfies says false, which is why a caller cannot tell this from a miss.
+	assert v.satisfies('not-a-version') == false
+	// satisfies_or_error says what actually happened.
+	mut msg := ''
+	v.satisfies_or_error('not-a-version') or { msg = err.msg() }
+	assert msg.contains('not-a-version'), msg
+}
+
+fn test_satisfies_or_error_names_the_offending_input() {
+	v := semver.from('0.1.50') or { panic(err) }
+	mut msg := ''
+	v.satisfies_or_error('>= ') or { msg = err.msg() }
+	assert msg.contains('>= '), msg
+}
+
+fn test_the_empty_range_is_valid_and_matches_releases() {
+	// Empty ranges are valid and follow the usual release/prerelease matching rules.
+	v := semver.from('0.1.50') or { panic(err) }
+	assert semver.is_valid_range('')
+	assert v.satisfies('') == true
+	assert v.satisfies_or_error('') or { panic(err) } == true
+	prerelease := semver.from('1.0.0-alpha') or { panic(err) }
+	assert !prerelease.satisfies('')
+	assert !prerelease.satisfies_or_error('') or { panic(err) }
+}
+
+fn test_tilde_with_an_explicit_zero_minor() {
+	for major in 0 .. 3 {
+		floor := semver.build(major, 0, 0)
+		patch := semver.build(major, 0, 9)
+		ceiling := semver.build(major, 1, 0)
+		for suffix in ['.0', '.0.0', '.0.0-beta.1'] {
+			range := '~${major}${suffix}'
+			assert floor.satisfies(range), '${floor} ${range}'
+			assert patch.satisfies(range), '${patch} ${range}'
+			assert !ceiling.satisfies(range), range
+		}
+		bare_major := semver.build(major, 9, 9)
+		assert bare_major.satisfies('~${major}')
+		prerelease := semver.from('${major}.0.0-beta.2') or { panic(err) }
+		assert prerelease.satisfies('~${major}.0.0-beta.1')
+	}
+}
+
+struct ComparatorRangeCase {
+	version string
+	range   string
+	match   bool
+}
+
+fn test_comparators_with_wildcard_or_missing_components() {
+	// Boundaries from node-semver's comparator x-range expansion grammar.
+	cases := [
+		ComparatorRangeCase{'1.0.0', '>=1.x', true},
+		ComparatorRangeCase{'99.0.0', '>=1.x', true},
+		ComparatorRangeCase{'0.9.9', '>=1.x', false},
+		ComparatorRangeCase{'0.0.0', '>=0.x', true},
+		ComparatorRangeCase{'0.0.1', '<=0.x', true},
+		ComparatorRangeCase{'1.0.0', '<=0.x', false},
+		ComparatorRangeCase{'1.9.9', '>1.x', false},
+		ComparatorRangeCase{'2.0.0', '>1.x', true},
+		ComparatorRangeCase{'0.9.9', '<1.x', true},
+		ComparatorRangeCase{'1.0.0', '<1.x', false},
+		ComparatorRangeCase{'1.2.9', '=1.2.x', true},
+		ComparatorRangeCase{'1.3.0', '=1.2.x', false},
+		ComparatorRangeCase{'1.3.0', '>1.2.x', true},
+		ComparatorRangeCase{'1.2.9', '>1.2.x', false},
+		ComparatorRangeCase{'1.2.9', '<=1.2.x', true},
+		ComparatorRangeCase{'1.3.0', '<=1.2.x', false},
+		ComparatorRangeCase{'1.3.0', '>1.2', true},
+		ComparatorRangeCase{'1.9.9', '<=1', true},
+		ComparatorRangeCase{'1.0.0', '=1', true},
+		ComparatorRangeCase{'2.0.0', '=1', false},
+		ComparatorRangeCase{'1.5.0', '>=1.x <2.0.0', true},
+		ComparatorRangeCase{'2.0.0', '>=1.x <2.0.0', false},
+		ComparatorRangeCase{'2.0.0-beta.1', '>=2.0.0-beta.1 <=1.x', false},
+		ComparatorRangeCase{'1.2.0-beta.1', '>=1.2.0-beta.1 <1.2.x', false},
+		ComparatorRangeCase{'1.2.0-beta.1', '>=1.2.x', false},
+		ComparatorRangeCase{'2.0.0-beta.1', '=1.x >=2.0.0-beta.1', false},
+		ComparatorRangeCase{'1.1.0-beta.1', '~1.0.0 >=1.1.0-beta.1', false},
+	]
+	for c in cases {
+		ver := semver.from(c.version) or { panic(err) }
+		assert ver.satisfies(c.range) == c.match, '${c.version} ${c.range}'
+	}
+	versions := [semver.build(0, 0, 0), semver.build(1, 2, 3), semver.build(99, 0, 0)]!
+	for wildcard in ['x', 'X', '*'] {
+		for operator in ['>=', '<=', '='] {
+			range := operator + wildcard
+			for version in versions {
+				assert version.satisfies(range)
+			}
+		}
+		for operator in ['>', '<'] {
+			range := operator + wildcard
+			for version in versions {
+				assert !version.satisfies(range)
+			}
+		}
+	}
+}
+
+fn test_partial_comparators_in_each_position() {
+	cases := [
+		ComparatorRangeCase{'1.2.9', '>=0.0.0 >1.2', false},
+		ComparatorRangeCase{'1.3.0', '>=0.0.0 >1.2', true},
+		ComparatorRangeCase{'1.2.9', '>=0.0.0 =1.2', true},
+		ComparatorRangeCase{'1.3.0', '>=0.0.0 =1.2', false},
+		ComparatorRangeCase{'1.2.9', '>0.0.0 <=1', true},
+		ComparatorRangeCase{'2.0.0', '>0.0.0 <=1', false},
+		ComparatorRangeCase{'1.2.9', '>=0.0.0 1.2', true},
+		ComparatorRangeCase{'1.3.0', '>=0.0.0 1.2', false},
+		ComparatorRangeCase{'1.1.9', '>=0.0.0 <1.2', true},
+		ComparatorRangeCase{'1.2.0', '>=0.0.0 <1.2', false},
+		ComparatorRangeCase{'1.2.0-beta.1', '>=1.2.0-beta.1 <1.2', false},
+		ComparatorRangeCase{'2.0.0-beta.1', '>=2.0.0-beta.1 <=1', false},
+		ComparatorRangeCase{'1.2.9', '>=0.0.0 >1.2 <=99.0.0', false},
+		ComparatorRangeCase{'1.3.0', '>=0.0.0 >1.2 <=99.0.0', true},
+	]
+	for c in cases {
+		ver := semver.from(c.version) or { panic(err) }
+		for range in [c.range, c.range.split(' ').reverse().join(' ')]! {
+			assert ver.satisfies(range) == c.match, '${c.version} ${range}'
+		}
+	}
+}
+
+fn test_malformed_partial_comparator_sets_remain_invalid() {
+	ver := semver.from('1.2.9') or { panic(err) }
+	for range in ['>=0.0.0 >1.2 garbage', '>=0.0.0  >1.2', '>=0.0.0 =1..2', '>=0.0.0 >'] {
+		assert !ver.satisfies(range), range
+	}
+}
+
+fn test_wildcard_comparator_components_are_whole_tokens() {
+	prerelease := semver.from('1.2.0-beta.1') or { panic(err) }
+	versions := [semver.build(1, 0, 0), semver.build(1, 2, 0), prerelease]!
+	for range in ['>=1.ax', '>1.ax', '<=1.ax', '=1.ax', '>=1.x.foo', '>=1.2.xfoo', '>=1.x-beta.1',
+		'<=1.x-beta.1', '=1.x-beta.1', '>=1.x-beta.1+build', '>=1.2.x-beta..1', '>=1.2.x-.beta',
+		'>=1.2.x-beta.', '>=1.2.x-', '>=1.2.x-01', '>=1.2.x+', '>=1.2.x-beta+build..1',
+		'>=1.2.x-beta+foo_bar', '>=1.2.x-beta+build+extra'] {
+		combined := '>=0.0.0 ${range}'
+		for version in versions {
+			assert !version.satisfies(range), '${version} ${range}'
+			assert !version.satisfies(combined), '${version} ${combined}'
+		}
+	}
+}
+
+fn test_wildcard_prerelease_tags_do_not_change_the_release_floor() {
+	cases := [
+		ComparatorRangeCase{'1.2.0', '>=1.2.x-beta.1', true},
+		ComparatorRangeCase{'1.2.0-beta.1', '>=1.2.x-beta.1', false},
+		ComparatorRangeCase{'1.2.0-beta.2', '>=1.2.x-beta.1', false},
+		ComparatorRangeCase{'1.2.9', '=1.2.x-beta.1', true},
+		ComparatorRangeCase{'1.2.0-beta.1', '=1.2.x-beta.1', false},
+		ComparatorRangeCase{'1.3.0', '=1.2.x-beta.1', false},
+		ComparatorRangeCase{'1.2.0', '>=1.2.x-beta.1+build', true},
+		ComparatorRangeCase{'1.2.0-beta.1', '>=1.2.x-beta.1+build', false},
+		ComparatorRangeCase{'1.2.0-beta.1', '>=1.2.x-beta.1 >=1.2.0-beta.1', false},
+		ComparatorRangeCase{'1.2.1-beta.1', '>=1.2.x-beta.1 >=1.2.1-beta.1', true},
+		ComparatorRangeCase{'1.0.0', '>=1.x+build', true},
+		ComparatorRangeCase{'1.2.0-beta.1', '>=1.x+build', false},
+		ComparatorRangeCase{'1.2.9', '<=1.x+build', true},
+		ComparatorRangeCase{'1.2.9', '=1.x+build', true},
+	]
+	for c in cases {
+		ver := semver.from(c.version) or { panic(err) }
+		assert ver.satisfies(c.range) == c.match, '${c.version} ${c.range}'
+	}
+}
+
+fn test_numeric_components_cannot_follow_wildcards() {
+	versions := [semver.build(0, 0, 0), semver.build(1, 0, 0), semver.build(1, 2, 0),
+		semver.build(2, 0, 0)]!
+	for core in ['1.x.2', '1.X.2', '1.*.2', '*.1.2', 'x.1', 'X.1.x'] {
+		for operator in ['>=', '<=', '>', '<', '='] {
+			range := operator + core
+			combined := '>=0.0.0 ${range}'
+			for version in versions {
+				assert !version.satisfies(range), '${version} ${range}'
+				assert !version.satisfies(combined), '${version} ${combined}'
+			}
+		}
+	}
+	ver := semver.build(1, 2, 9)
+	assert ver.satisfies('>=1.x.x')
+	assert ver.satisfies('=x.x.x')
+	assert ver.satisfies('>=1.X.*')
 }
