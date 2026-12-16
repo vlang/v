@@ -331,15 +331,15 @@ pub fn v_realloc(b &u8, n int) &u8 {
 		}
 	}
 	$if prealloc {
-		if !prealloc_heap_active() {
-			if b == unsafe { nil } {
-				return unsafe { malloc(n) }
-			}
-			// The old block size is unknown here (unlike realloc_data), so copying
-			// `n` bytes would over-read the old block when growing. The only
-			// in-tree users rebuild contents anyway and no longer use this path.
-			// Fail loudly instead of silent UB, so callers migrate to realloc_data.
-			panic('v_realloc with -prealloc requires known old size; use realloc_data')
+		if b == unsafe { nil } {
+			return unsafe { malloc(n) }
+		}
+		if prealloc_owns(b) {
+			// The block belongs to this thread's prealloc arena, so its old size is
+			// unknown here (unlike realloc_data) and the C allocator must never see
+			// it. Fail loudly instead of silent corruption; callers migrate to
+			// realloc_data.
+			panic('v_realloc cannot resize prealloc memory with unknown old size; use realloc_data')
 		}
 	}
 	$if vgc ? {
