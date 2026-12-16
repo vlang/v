@@ -41,6 +41,20 @@ such as `unknown function: nope` needs its text passed in. The reduction lands i
 `v bug`, which opens a prefilled issue, and the report carries a minimal
 reproducer instead of the file you happened to be editing.
 
+## Prove it, don't only test it
+
+```sh
+v verify file.v                               # contracts, assertions, arithmetic
+v verify --allow-skips path/to/module          # accept partial coverage
+v verify --solver-kind cvc5 --solver cvc5 file.v
+```
+
+`v verify` proves `requires`/`ensures` contracts, assertions and scalar
+arithmetic safety with an SMT solver; it needs Z3 or cvc5 installed. It answers a
+different question from `v test`: the tests check the inputs they name, and the
+verifier checks every input the preconditions allow. Exit 3 means partial
+coverage, so read the skip list. See [v-verify](../v-verify/SKILL.md).
+
 ## Measure test coverage
 
 ```sh
@@ -77,8 +91,10 @@ v git-fmt-hook install  # format on commit
 
 `v check-md` is worth knowing about specifically: it compiles the V examples in a
 markdown file, which catches a snippet that stopped compiling long after anyone
-looked at the prose. `v missdoc` takes `-p` to include private functions and `-t`
-to include function tags.
+looked at the prose. It also runs an example that contains an `assert`, so write
+the result an example shows as an `assert`, and the check keeps it true; mark an
+example that cannot run there with `v norun`. `v missdoc` takes `-p` to include
+private functions and `-t` to include function tags.
 
 ## Embed binary files
 
@@ -120,6 +136,10 @@ v up                    # update V itself
 v clean                 # remove what a default build leaves behind
 v env                   # the environment variables that steer the compiler
 ```
+
+On Windows, `v up`, `v wipe-cache`, `v clean`, `v ls` and `v build-tools` can ask before
+stopping a running tool or program that blocks replacement. Use `--no-mcp` to skip the check.
+Use `--kill-mcp` only when you intend to stop matching processes without a prompt.
 
 `v env` is the first thing to read when the compiler or one of its tools behaves
 differently on another machine, because most of that behaviour is an environment

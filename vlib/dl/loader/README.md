@@ -9,7 +9,7 @@ a custom environment variable that contains a list of paths.
 
 ## Usage
 
-```v
+```v norun
 import dl.loader
 
 // Load a library from a list of paths

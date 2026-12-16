@@ -198,6 +198,13 @@ NB: the build flags are shared with the run command too:
     extensively (like `math.big`), without constantly edititing their source code to remove/add
     the tag. Note: this option overrides -no-bounds-checking .
 
+  -checked-unsafe
+    Keeps runtime bounds checks for array, fixed array and string indexing inside `unsafe`
+    blocks and `@[direct_array_access]` functions, and enables checked manual memory
+    management: with `-gc none`, allocations are tracked, so double frees, invalid frees and
+    use-after-free accesses panic instead of corrupting memory. Intended for tests, fuzzing
+    and hardening builds. Note: this option overrides -no-bounds-checking .
+
   -disable-explicit-mutability, --disable-explicit-mutability
     Allow ordinary variables and mutable call arguments in user code to omit explicit `mut`.
     `mut`/`shared`/`atomic` in function and method signatures remain unchanged.
@@ -346,6 +353,8 @@ NB: the build flags are shared with the run command too:
     It checks every function. A build leaves out the bodies of the standard library functions
     that the program cannot reach, as it does not compile them either; the environment
     variable V_CHECK_LIBRARY_BODIES=all makes a build check them too.
+    An identifier in another module with the same name as a private constant does
+    not count as a use of that constant when checking for unused declarations.
 
   -check-syntax
     Only scan and parse the files, but then stop. Useful for very quick syntax checks.
