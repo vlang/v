@@ -29209,36 +29209,11 @@ fn decimal_literal_needs_unsigned_suffix(value string) bool {
 	return n > 0x8000000000000000
 }
 
-// negated_long_long_literal finds a wide integer operand through parentheses for signed C negation.
-// A translated file keeps C's literal types: a nondecimal literal that fits 32 bits is an
-// `unsigned int` there, and its negation must wrap at 32 bits, so it gets no `LL` suffix.
+// negated_long_long_literal returns the literal to write with an `LL` suffix when `id` is the
+// operand of a unary minus (types.negated_long_long_literal decides it, for the SSA builder too).
 fn (g &FlatGen) negated_long_long_literal(id flat.NodeId) ?flat.Node {
-	mut literal_id := id
-	mut node := g.a.nodes[int(id)]
-	for node.kind == .paren && node.children_count == 1 {
-		literal_id = g.a.child(&node, 0)
-		node = g.a.nodes[int(literal_id)]
-	}
-	if node.kind == .int_literal && int_literal_needs_long_long_suffix(&node) {
-		if g.expr_is_in_translated_file(literal_id) {
-			if typ := g.tc.translated_integer_literal_type(literal_id) {
-				if integer_sign_kind(typ) > 0 {
-					return none
-				}
-			}
-		}
-		return node
-	}
-	return none
-}
-
-// int_literal_needs_long_long_suffix reports whether a literal above INT_MAX and within the
-// signed 64-bit range needs an `LL` suffix before it is negated. MSVC types such a literal as
-// unsigned long when it fits 32 bits, so an unsuffixed `-2147483648` widens to +2147483648.
-fn int_literal_needs_long_long_suffix(node &flat.Node) bool {
-	text := if node.value.contains_u8(`_`) { node.value.replace('_', '') } else { node.value }
-	value := strconv.parse_uint(text, util.v_literal_parse_base(text), 64) or { return false }
-	return value > 2147483647 && value <= 9223372036854775807
+	literal_id := types.negated_long_long_literal(g.a, g.tc, id) or { return none }
+	return g.a.nodes[int(literal_id)]
 }
 
 fn (mut g FlatGen) precompute_consts() string {
@@ -30382,11 +30357,7 @@ fn (mut g FlatGen) gen_translated_numeric_arithmetic(id flat.NodeId, node flat.N
 }
 
 fn (g &FlatGen) expr_is_in_translated_file(id flat.NodeId) bool {
-	if isnil(g.tc) || g.tc.translated_files.len == 0 || int(id) < 0 || int(id) >= g.a.nodes.len {
-		return false
-	}
-	file := g.a.source_files[g.a.node(id).pos.id] or { return false }
-	return g.tc.translated_files[file.name]
+	return types.node_is_in_translated_file(g.a, g.tc, id)
 }
 
 fn (g &FlatGen) translated_comparison_integer_width(typ types.Type) int {
