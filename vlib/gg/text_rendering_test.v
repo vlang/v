@@ -97,3 +97,13 @@ fn test_text_atlas_expands_on_overflow() {
 	}
 	assert ctx.ft.rt.atlas_w > before_width || ctx.ft.rt.atlas_h > before_height
 }
+
+fn test_text_atlas_reuses_glyphs_only_at_the_same_size() {
+	ctx := new_test_text_context_with_atlas(128, 128)
+	ctx.draw_text(0, 0, 'A', size: 16)
+	assert ctx.ft.rt.glyphs.len == 1
+	ctx.draw_text(0, 0, 'A', size: 16)
+	assert ctx.ft.rt.glyphs.len == 1
+	ctx.draw_text(0, 0, 'A', size: 24)
+	assert ctx.ft.rt.glyphs.len == 2
+}

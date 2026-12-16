@@ -28,17 +28,6 @@ pub const invalid = -1
 
 const max_atlas_size = 8192
 
-// GlyphKey identifies a rasterized glyph: the same glyph at another size,
-// subpixel bin or blur needs another bitmap.
-struct GlyphKey {
-	font  int
-	gid   u16
-	em    int
-	sub_x i8
-	sub_y i8
-	blur  int
-}
-
 // AtlasGlyph is one glyph's place in the atlas plus the ink box offset needed
 // to put its bitmap back on the pen.
 struct AtlasGlyph {
@@ -85,19 +74,21 @@ mut:
 	align     Align = .left | .baseline
 	stack     []State
 	// atlas is an RGBA8 coverage atlas: white rgb and glyph coverage in alpha.
-	atlas_w int
-	atlas_h int
-	atlas   []u8
-	img     gfx.Image
-	smp     gfx.Sampler
-	pip     sgl.Pipeline
+	atlas_w       int
+	atlas_h       int
+	atlas         []u8
+	img           gfx.Image
+	retired       []gfx.Image
+	retired_frame u32
+	smp           gfx.Sampler
+	pip           sgl.Pipeline
 	// shelf packing state: pen_x is the next free column in the current row,
 	// pen_y the row's top, and row_h the tallest glyph in it.
 	pen_x  int
 	pen_y  int
 	row_h  int
 	dirty  bool
-	glyphs map[GlyphKey]AtlasGlyph
+	glyphs map[string]AtlasGlyph
 }
 
 // Context is a sfons text context: a font atlas, its sokol-gfx/sokol-gl
@@ -108,11 +99,11 @@ pub struct Context {
 }
 
 // create makes a new Context with an atlas of width x height. Both dimensions
-// must be powers of two. flags is accepted for compatibility; the atlas origin
+// must be powers of two up to 8192. flags is accepted for compatibility; the atlas origin
 // is always top-left, as it was in the C renderer.
 pub fn create(width int, height int, flags int) &Context {
-	assert is_power_of_two(width)
-	assert is_power_of_two(height)
+	assert is_power_of_two(width) && width <= max_atlas_size
+	assert is_power_of_two(height) && height <= max_atlas_size
 	_ = flags
 	mut state := &ContextState{
 		shape_ctx: shape.new_context()
@@ -128,7 +119,8 @@ pub fn create(width int, height int, flags int) &Context {
 // owned by the context. The Context handle itself is garbage collected. Call it
 // before gfx.shutdown and sgl.shutdown, like the C renderer required.
 pub fn destroy(ctx &Context) {
-	st := ctx.state
+	mut st := ctx.state
+	st.release_retired()
 	if st.img.id != 0 {
 		gfx.destroy_image(st.img)
 	}
@@ -150,6 +142,36 @@ pub fn rgba(r u8, g u8, b u8, a u8) u32 {
 // upload. Call it once per frame before sgl.draw, like the C renderer.
 pub fn flush(ctx &Context) {
 	mut st := ctx.state
+	st.release_committed()
+	st.upload_atlas()
+}
+
+fn (mut st ContextState) release_retired() {
+	for img in st.retired {
+		gfx.destroy_image(img)
+	}
+	st.retired.clear()
+}
+
+fn (mut st ContextState) release_committed() {
+	if st.retired.len > 0 && st.retired_frame != gfx.query_frame_stats().frame_index {
+		st.release_retired()
+	}
+}
+
+// Submitted sgl quads still reference the old image and its original UVs.
+// Upload its pixels before replacing the buffer and retain it through commit.
+fn (mut st ContextState) retire_atlas() {
+	if st.img.id == 0 {
+		return
+	}
+	st.release_committed()
+	st.upload_atlas()
+	st.retired_frame = gfx.query_frame_stats().frame_index
+	st.retired << st.img
+}
+
+fn (mut st ContextState) upload_atlas() {
 	if !st.dirty || st.atlas.len == 0 || st.img.id == 0 {
 		return
 	}
@@ -300,6 +322,25 @@ pub fn (ctx &Context) vert_metrics(ascender &f32, descender &f32, lineh &f32) {
 	}
 }
 
+// aligned_origin computes the left edge and baseline in top-left coordinates.
+fn aligned_origin(align Align, x f32, y f32, width f64, ascent f64, descent f64) (f64, f64) {
+	mut bx := f64(x)
+	if align.is_set(.center) {
+		bx -= width / 2
+	} else if align.is_set(.right) {
+		bx -= width
+	}
+	mut by := f64(y)
+	if align.is_set(.top) {
+		by += ascent
+	} else if align.is_set(.middle) {
+		by += (ascent - descent) / 2
+	} else if align.is_set(.bottom) {
+		by -= descent
+	}
+	return bx, by
+}
+
 // draw_text draws text at x,y with the current state and returns the pen x
 // after the last glyph. y is the baseline unless a vertical alignment flag
 // says otherwise.
@@ -317,20 +358,7 @@ pub fn (ctx &Context) draw_text(x f32, y f32, text string) f32 {
 		em, &options)
 	ascent := if line.ascent > 0 { line.ascent } else { font.ascent(em) }
 	descent := if line.descent > 0 { line.descent } else { font.descent(em) }
-	mut bx := f64(x)
-	if st.align.is_set(.center) {
-		bx -= line.width / 2
-	} else if st.align.is_set(.right) {
-		bx -= line.width
-	}
-	mut by := f64(y)
-	if st.align.is_set(.top) {
-		by += ascent
-	} else if st.align.is_set(.middle) {
-		by += (ascent - descent) / 2
-	} else if st.align.is_set(.bottom) {
-		by -= descent
-	}
+	bx, by := aligned_origin(st.align, x, y, line.width, ascent, descent)
 	mut placed := []PlacedGlyph{cap: line.glyphs.len}
 	for g in line.glyphs {
 		gf := g.font or { continue }
@@ -338,14 +366,8 @@ pub fn (ctx &Context) draw_text(x f32, y f32, text string) f32 {
 		pen_y := by + g.y
 		sub_x := i32(math.floor((pen_x - math.floor(pen_x)) * 4))
 		sub_y := i32(math.floor((pen_y - math.floor(pen_y)) * 4))
-		key := GlyphKey{
-			font:  st.font
-			gid:   g.gid
-			em:    int(math.round(em * 64))
-			sub_x: i8(sub_x)
-			sub_y: i8(sub_y)
-			blur:  int(st.blur)
-		}
+		glyph := shape.new_cache_key(u64(st.font), g.gid, em, sub_x, sub_y)
+		key := '${glyph.str()}:${int(st.blur)}'
 		mut entry := AtlasGlyph{}
 		if key in st.glyphs {
 			entry = st.glyphs[key]
@@ -402,7 +424,7 @@ pub fn (ctx &Context) draw_text(x f32, y f32, text string) f32 {
 pub fn (ctx &Context) text_bounds(x f32, y f32, text string, bounds &f32) f32 {
 	st := ctx.state
 	if st.font < 0 || st.font >= st.fonts.len || st.size <= 0 {
-		return x
+		return 0
 	}
 	em := f64(st.size)
 	options := layout.LayoutOptions{
@@ -410,16 +432,19 @@ pub fn (ctx &Context) text_bounds(x f32, y f32, text string, bounds &f32) f32 {
 	}
 	m := layout.measure_paragraph_str_with(st.shape_ctx, text, .auto, st.font_sets[st.font],
 		em, &options)
-	advance := f32(m.max_content_width)
+	font := st.fonts[st.font]
+	ascent := if m.ascent > 0 { m.ascent } else { font.ascent(em) }
+	descent := if m.descent > 0 { m.descent } else { font.descent(em) }
+	bx, by := aligned_origin(st.align, x, y, m.max_content_width, ascent, descent)
 	unsafe {
 		if bounds != nil {
-			bounds[0] = x
-			bounds[1] = y - f32(m.ascent)
-			bounds[2] = x + advance
-			bounds[3] = y + f32(m.descent)
+			bounds[0] = f32(bx)
+			bounds[1] = f32(by - ascent)
+			bounds[2] = f32(bx + m.max_content_width)
+			bounds[3] = f32(by + descent)
 		}
 	}
-	return advance
+	return f32(m.max_content_width)
 }
 
 // line_bounds writes the top and bottom y of a line drawn at y.
@@ -428,12 +453,14 @@ pub fn (ctx &Context) line_bounds(y f32, miny &f32, maxy &f32) {
 	mut desc := f32(0)
 	mut lh := f32(0)
 	ctx.vert_metrics(&asc, &desc, &lh)
+	_, baseline := aligned_origin(ctx.state.align, 0, y, 0, asc, -desc)
+	top := f32(baseline) - asc
 	unsafe {
 		if miny != nil {
-			*miny = y + asc
+			*miny = top
 		}
 		if maxy != nil {
-			*maxy = y + desc
+			*maxy = top + lh
 		}
 	}
 }
@@ -444,9 +471,12 @@ pub fn (ctx &Context) get_atlas_size() (int, int) {
 }
 
 // expand_atlas grows the atlas to at least width x height, keeping packed
-// glyphs where they are. It returns 1, like the fontstash function it replaces.
+// glyphs where they are. It returns 1 on success or 0 for invalid dimensions.
 pub fn (ctx &Context) expand_atlas(width int, height int) int {
 	mut st := ctx.state
+	if width <= 0 || height <= 0 || width > max_atlas_size || height > max_atlas_size {
+		return 0
+	}
 	if width <= st.atlas_w && height <= st.atlas_h {
 		return 1
 	}
@@ -456,8 +486,12 @@ pub fn (ctx &Context) expand_atlas(width int, height int) int {
 	return 1
 }
 
-// reset_atlas discards every packed glyph and resizes the atlas.
+// reset_atlas discards every packed glyph and resizes the atlas. It returns
+// 1 on success or 0 for invalid dimensions.
 pub fn (ctx &Context) reset_atlas(width int, height int) int {
+	if width <= 0 || height <= 0 || width > max_atlas_size || height > max_atlas_size {
+		return 0
+	}
 	mut st := ctx.state
 	st.init_atlas(width, height)
 	return 1
@@ -465,6 +499,7 @@ pub fn (ctx &Context) reset_atlas(width int, height int) int {
 
 // init_atlas allocates the CPU atlas and its GPU objects.
 fn (mut st ContextState) init_atlas(width int, height int) {
+	st.retire_atlas()
 	st.atlas_w = width
 	st.atlas_h = height
 	st.atlas = []u8{len: width * height * 4}
@@ -479,9 +514,6 @@ fn (mut st ContextState) init_atlas(width int, height int) {
 // create_texture (re)creates the R8->RGBA coverage atlas image, its sampler
 // and the blending pipeline used to draw text through sokol-gl.
 fn (mut st ContextState) create_texture() {
-	if st.img.id != 0 {
-		gfx.destroy_image(st.img)
-	}
 	mut img_desc := gfx.ImageDesc{
 		type:         ._2d
 		width:        st.atlas_w
@@ -512,6 +544,7 @@ fn (mut st ContextState) create_texture() {
 // resize_atlas grows the atlas while keeping every packed glyph at its
 // coordinates, so the glyph cache stays valid across the resize.
 fn (mut st ContextState) resize_atlas(width int, height int) {
+	st.retire_atlas()
 	mut data := []u8{len: width * height * 4}
 	rows := if st.atlas_h < height { st.atlas_h } else { height }
 	cols := if st.atlas_w < width { st.atlas_w } else { width }

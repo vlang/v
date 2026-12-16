@@ -279,6 +279,23 @@ fn test_cost_based_lz_roundtrip() {
 	assert compressed.len < data.len
 }
 
+fn test_concatenated_streams_share_output_limit() {
+	plain := 'first stream'.bytes()
+	mut streams := compress(plain)!
+	params := DecompressParams{
+		concatenated:    true
+		max_output_size: u64(plain.len)
+	}
+	streams << u8(6) // An empty stream still fits the exhausted budget.
+	assert decompress(streams, params)! == plain
+	streams << compress('extra'.bytes())!
+	if _ := decompress(streams, params) {
+		assert false, 'a non-empty stream must respect the remaining output limit'
+	} else {
+		assert err.msg().contains('max_output_size')
+	}
+}
+
 fn test_concatenated_decompression() {
 	mut combined := compress('first stream'.bytes())!
 	second := compress('second stream'.bytes())!

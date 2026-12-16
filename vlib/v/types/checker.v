@@ -1309,6 +1309,8 @@ pub mut:
 	non_exhaustive_sums                   map[u32]bool
 	enum_modules                          map[u32]string
 	sum_modules                           map[u32]string
+	spec_interface_files                  map[u32]string
+	spec_contract_structs                 map[u32]bool
 	interface_names                       map[u32]bool
 	interface_generic_params              map[u32][]u32
 	interface_fields                      map[u32][]StructField
@@ -1914,6 +1916,8 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		non_exhaustive_sums:                   tc.non_exhaustive_sums
 		enum_modules:                          tc.enum_modules
 		sum_modules:                           tc.sum_modules
+		spec_interface_files:                  tc.spec_interface_files
+		spec_contract_structs:                 tc.spec_contract_structs
 		interface_names:                       tc.interface_names
 		interface_generic_params:              tc.interface_generic_params
 		interface_fields:                      tc.interface_fields
@@ -2352,6 +2356,8 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 	tc.non_exhaustive_sums = tc.non_exhaustive_sums.clone()
 	tc.enum_modules = clone_owned_source_type_string_map(tc.enum_modules)
 	tc.sum_modules = clone_owned_source_type_string_map(tc.sum_modules)
+	tc.spec_interface_files = clone_owned_source_type_string_map(tc.spec_interface_files)
+	tc.spec_contract_structs = tc.spec_contract_structs.clone()
 	tc.interface_names = tc.interface_names.clone()
 	tc.interface_generic_params = clone_owned_id_list_map(tc.interface_generic_params)
 	tc.interface_fields = clone_owned_source_type_struct_field_map(tc.interface_fields)
@@ -4956,6 +4962,9 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 				}
 				tc.struct_modules[qname_id] = tc.cur_module
 				tc.struct_files[qname_id] = tc.cur_file
+				if (node.flags & flat.node_flag_spec_contract_struct) != 0 {
+					tc.spec_contract_structs[qname_id] = true
+				}
 				if node.generic_params().len > 0 {
 					param_ids := generic_param_ids(node.generic_params())
 					tc.struct_generic_params[qname_id] = param_ids
@@ -5058,6 +5067,9 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 			.interface_decl {
 				qname_id := tc.qualify_decl_name_id(node.source_value_id())
 				tc.interface_names[qname_id] = true
+				if (node.flags & flat.node_flag_spec_interface) != 0 {
+					tc.spec_interface_files[qname_id] = tc.cur_file
+				}
 				if node.generic_params().len > 0 {
 					param_ids := generic_param_ids(node.generic_params())
 					tc.interface_generic_params[qname_id] = param_ids
@@ -9954,6 +9966,12 @@ mut:
 	alive bool
 }
 
+// A private constant can only be named by its own module.
+struct PrivateConstCandidate {
+	index       int
+	file_module string
+}
+
 // diagnose_unused_private_declarations reports private declarations that are not reachable from used code.
 pub fn (mut tc TypeChecker) diagnose_unused_private_declarations(used_fns map[string]bool) {
 	if tc.errors.len > 0 || !tc.has_main_module_fn_main() {
@@ -10252,7 +10270,7 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 	// Maps a referenced spelling (name or module-qualified name) to the
 	// candidate indexes it keeps alive.
 	mut fn_keys := map[string][]int{}
-	mut const_keys := map[string][]int{}
+	mut const_keys := map[string][]PrivateConstCandidate{}
 	mut module_name := ''
 	// The files of each module, by the module identity the checker resolved, for
 	// the skipped `$if` branch records, which are keyed by file.
@@ -10332,9 +10350,13 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 				node_id:     field_id
 				position:    field.pos
 			}
-			const_keys[field.value] << cand_idx
+			key := PrivateConstCandidate{
+				index:       cand_idx
+				file_module: file_module
+			}
+			const_keys[field.value] << key
 			if qname != field.value {
-				const_keys[qname] << cand_idx
+				const_keys[qname] << key
 			}
 		}
 	}
@@ -13495,6 +13517,14 @@ fn (mut tc TypeChecker) check_interface_reserved_parameter_names() {
 			continue
 		}
 		tc.check_interface_field_method_collisions(node)
+		if tc.spec_interface_files.len > 0 {
+			iface_id := tc.qualify_decl_name_id(node.source_value_id())
+			for embed in tc.interface_embeds.type_ids(iface_id) or { []u32{} } {
+				if tc.interface_metadata_name(embed) in tc.spec_interface_files {
+					tc.record_error_at(.assignment_mismatch, 'specification interfaces cannot be embedded', flat.NodeId(index), node.pos)
+				}
+			}
+		}
 		for i in 0 .. node.children_count {
 			field := tc.child_of_kind(node, i, .interface_field) or { continue }
 			for j in 0 .. field.children_count {

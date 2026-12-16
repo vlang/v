@@ -7,15 +7,13 @@ pub fn decompress(data []u8, params DecompressParams) ![]u8 {
 	if data.len == 0 {
 		return error('brotli: empty input')
 	}
+	// A remaining budget of zero must still be enforced on subsequent streams.
+	limit := if params.max_output_size == 0 { max_u64 } else { params.max_output_size }
 	mut offset := 0
 	mut out := []u8{}
 	mut metadata := []u8{}
 	for offset < data.len {
-		remaining := if params.max_output_size > 0 {
-			params.max_output_size - u64(out.len)
-		} else {
-			u64(0)
-		}
+		remaining := limit - u64(out.len)
 		stream := decode_stream(data[offset..], params.dictionary, remaining)!
 		out << stream.data
 		metadata << stream.metadata

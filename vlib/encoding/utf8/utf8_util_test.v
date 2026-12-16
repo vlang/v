@@ -507,3 +507,22 @@ fn test_is_control_matches_go() {
 	assert count == go_control_count, 'is_control count ${count} != ${go_control_count}'
 	assert f.h == go_is_control_hash, 'is_control checksum ${f.h} != ${go_is_control_hash}'
 }
+
+fn test_fullwidth_latin_to_upper() {
+	assert utf8.to_upper('ａｂｃｘｙｚ') == 'ＡＢＣＸＹＺ'
+	assert utf8.to_upper('Ｖ ｌａｎｇ') == 'Ｖ ＬＡＮＧ'
+}
+
+fn test_fullwidth_latin_to_lower() {
+	assert utf8.to_lower('ＡＢＣＸＹＺ') == 'ａｂｃｘｙｚ'
+	assert utf8.to_lower('Ｖ ＬＡＮＧ') == 'ｖ ｌａｎｇ'
+}
+
+fn test_fullwidth_latin_round_trip() {
+	upper := 'ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲＳＴＵＶＷＸＹＺ'
+	lower := 'ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒｓｔｕｖｗｘｙｚ'
+	assert utf8.to_upper(lower) == upper
+	assert utf8.to_lower(upper) == lower
+	assert utf8.to_upper(upper) == upper
+	assert utf8.to_lower(lower) == lower
+}

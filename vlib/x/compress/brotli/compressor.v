@@ -333,7 +333,7 @@ fn decode_stream(data []u8, dictionary []u8, max_output_size u64) !DecodedStream
 			continue
 		}
 		mlen := read_meta_block_length(mut br, mnibbles)!
-		if max_output_size > 0 && u64(out.len) + u64(mlen) > max_output_size {
+		if u64(out.len) + u64(mlen) > max_output_size {
 			return error('brotli: output exceeds max_output_size')
 		}
 		is_uncompressed := !is_last && br.read_bit()! == 1

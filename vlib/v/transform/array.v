@@ -1592,6 +1592,8 @@ fn (mut t Transformer) array_lvalue_value(value NodeId, typ_id u32) NodeId {
 fn (mut t Transformer) detach_owned_array_slice_for_mutation(array_value NodeId, array_type_id u32, changes NodeId) {
 	elem_type := raw_base(array_type_id)
 	if !t.owned_array_slice_detach_needed(elem_type) { return }
+	// A nested selector through a sumtype may lack a receiver type.
+	t.annotate(array_value, array_type_id)
 	is_slice := t.make_method_call(array_value, 'is_slice_view', []NodeId{})
 	t.annotate(is_slice, flat.source_type_bool)
 	t.mark_fn_used('array.is_slice_view')
@@ -1912,13 +1914,23 @@ fn (mut t Transformer) clone_borrowed_array_append_many_value(source_id NodeId, 
 // clone emitted here; this only materializes it.
 fn (mut t Transformer) clone_borrowed_projection(source_id NodeId, value NodeId, typ_id u32) NodeId {
 	if !t.borrowed_projection_clone_required(source_id, typ_id) { return value }
-	if cloned := t.clone_fixed_array_slice_projection(source_id, value, typ_id) { return cloned }
+	// Passing a value of an embedding type where the embedded type is expected
+	// is an implicit upcast at the C boundary. Project to the embedded field
+	// first, or the clone reads the derived struct as the embedded one.
+	mut value_id := value
+	source_type_id := t.node_type(source_id)
+	if t.trim_pointer_type(source_type_id) != t.trim_pointer_type(typ_id) {
+		if projected := t.embedded_receiver_base_for_type(value_id, source_type_id, typ_id) {
+			value_id = projected
+		}
+	}
+	if cloned := t.clone_fixed_array_slice_projection(source_id, value_id, typ_id) { return cloned }
 	if source_base_id := t.owned_rvalue_slice_source(source_id) {
-		if cloned := t.clone_owned_rvalue_slice_projection(value, source_base_id, typ_id) {
+		if cloned := t.clone_owned_rvalue_slice_projection(value_id, source_base_id, typ_id) {
 			return cloned
 		}
 	}
-	return t.make_compiler_default_borrowed_clone_value(value, typ_id, true)
+	return t.make_compiler_default_borrowed_clone_value(value_id, typ_id, true)
 }
 
 // A fixed-array slice already receives an independent clone at this boundary.

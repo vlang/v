@@ -46,6 +46,7 @@ struct TextRenderTarget {
 mut:
 	ctx        &Context = unsafe { nil }
 	atlas_img  gfx.Image
+	retired    []gfx.Image
 	atlas_smp  gfx.Sampler
 	atlas_w    int
 	atlas_h    int
@@ -56,7 +57,7 @@ mut:
 	pen_y          int
 	row_h          int
 	pending_upload bool
-	glyphs         map[GlyphKey]AtlasGlyph
+	glyphs         map[string]AtlasGlyph
 }
 
 // AtlasGlyph is one glyph's place in the atlas plus the ink box offset needed
@@ -69,16 +70,6 @@ mut:
 	height int
 	left   int
 	top    int
-}
-
-// GlyphKey identifies a rasterized glyph: the same glyph at another size or
-// subpixel bin needs another bitmap.
-struct GlyphKey {
-	font  int
-	gid   u16
-	em    int
-	sub_x i8
-	sub_y i8
 }
 
 // PlacedGlyph is one cached glyph and the pen position it is drawn at. The pen
@@ -112,6 +103,7 @@ fn (mut rt TextRenderTarget) init_atlas(width int, height int) {
 	if width <= 0 || height <= 0 {
 		return
 	}
+	rt.retire_atlas()
 	rt.atlas_w = width
 	rt.atlas_h = height
 	rt.atlas_data = []u8{len: width * height}
@@ -129,9 +121,6 @@ fn (mut rt TextRenderTarget) init_atlas(width int, height int) {
 // create_image makes the R8 atlas image and sampler and registers a CPU copy
 // for the software rasterizer.
 fn (mut rt TextRenderTarget) create_image() {
-	if rt.atlas_img.id > 0 {
-		gfx.destroy_image(rt.atlas_img)
-	}
 	mut img_desc := gfx.ImageDesc{
 		type:         ._2d
 		width:        rt.atlas_w
@@ -153,9 +142,26 @@ fn (mut rt TextRenderTarget) create_image() {
 	rt.ctx.r.register_image(int(rt.atlas_img.id), unsafe { nil }, rt.atlas_w, rt.atlas_h, 1, 0)
 }
 
+// Preserve both the GPU image and its CPU copy for batches queued before growth.
+fn (mut rt TextRenderTarget) retire_atlas() {
+	if rt.atlas_img.id > 0 {
+		rt.flush()
+		rt.retired << rt.atlas_img
+	}
+}
+
+fn (mut rt TextRenderTarget) release_retired() {
+	for img in rt.retired {
+		rt.ctx.r.unregister_image(int(img.id))
+		gfx.destroy_image(img)
+	}
+	rt.retired.clear()
+}
+
 // resize_atlas grows the atlas while keeping every packed glyph at its
 // coordinates, so the glyph cache stays valid across the resize.
 fn (mut rt TextRenderTarget) resize_atlas(width int, height int) {
+	rt.retire_atlas()
 	old_w := rt.atlas_w
 	old_h := rt.atlas_h
 	mut data := []u8{len: width * height}
@@ -580,13 +586,7 @@ fn (mut ft FT) draw_run(x f32, y f32, text_ string) {
 			pen_y := baseline + g.y
 			sub_x := i32(math.floor((pen_x - math.floor(pen_x)) * 4))
 			sub_y := i32(math.floor((pen_y - math.floor(pen_y)) * 4))
-			key := GlyphKey{
-				font:  ft.current
-				gid:   g.gid
-				em:    int(math.round(em * 64))
-				sub_x: i8(sub_x)
-				sub_y: i8(sub_y)
-			}
+			key := shape.new_cache_key(u64(ft.current), g.gid, em, sub_x, sub_y).str()
 			mut entry := AtlasGlyph{}
 			if key in ft.rt.glyphs {
 				entry = ft.rt.glyphs[key]

@@ -1474,6 +1474,9 @@ f2 := 456e+2 // 45600
 
 At runtime, integer arithmetic wraps on overflow, a shift by the bit width or more gives `0`,
 and a cast to a smaller integer type keeps the low bits.
+By default, dividing the minimum signed integer by `-1` returns that minimum value,
+and the corresponding remainder is `0`. Integer division and remainder by zero panic at runtime.
+These rules also apply to `/=` and `%=`.
 String interpolation preserves that integer width before formatting a wrapped result.
 
 Known excessive literal counts for `<<` and `>>` are rejected at compile time. For a direct
@@ -3029,8 +3032,8 @@ for i, name in names {
 The `for value in arr` form is used for going through elements of an array.
 If an index is required, an alternative form `for index, value in arr` can be used.
 
-Note that the value is read-only.
-If you need to modify the array while looping, you need to declare the element as mutable:
+The loop value is read-only by default. To modify elements while looping, declare both the
+array and the loop value as mutable. A slice used directly in `for mut` follows the same rule.
 
 ```v
 mut numbers := [0, 1, 2]
@@ -4492,6 +4495,12 @@ The only guarantee is that 600 (from the body of `f`) will be printed after all 
 This *may* change in V 1.0 .
 
 ## References
+
+An unsafe cast such as `&[]u8(bytes)` takes the address of an addressable dynamic
+array's header, including when the array is declared through a type alias. Appending
+to that array updates the header seen through the reference. If the operand produces
+a temporary array value, such as an `if` or `match` expression, the cast allocates a
+separate header that can outlive the cast.
 
 Pointers to concrete values can be passed to optional interface parameters when their types
 implement the interface. The option contains an interface value referring to the original object.
@@ -9849,6 +9858,147 @@ numbers: [1, 2, 3]
 
 See more [details](https://github.com/vlang/v/blob/master/vlib/v/TEMPLATES.md)
 
+#### `$html` for escaped HTML templates
+
+`$html('path/to/template.html')` renders a template and returns a trusted
+`html.Html` value (a `string` alias). `${expr}` interpolations are HTML-escaped.
+`$html` has one value syntax: `@{expr}` is veb's spelling and is rejected with a
+diagnostic — write `${expr}` instead. To emit trusted markup, mark it explicitly
+with `html.raw(...)`:
+
+```v ignore
+import x.templating.html
+
+fn render(name string) html.Html {
+	return $html('page.html')
+}
+
+fn main() {
+	println(render('<b>'))
+}
+```
+
+page.html:
+
+```html
+<h1>${name}</h1>
+```
+
+output:
+
+```html
+<h1>&lt;b&gt;</h1>
+```
+
+To emit a literal `${...}`, write `$${...}`: `$$` is a literal dollar, and the
+following `{...}` is plain text. A `$` not followed by `{` is already literal (`$5`).
+HTML comments in `.html` templates, including multi-line comments, are literal:
+`${...}` and `@{...}` inside `<!-- ... -->` are not interpolated. In `.html`
+templates, `@(...)` and a bare `@name` are rejected like `@{...}`; write `@@` for a
+literal `@`. A `.txt`/`.svg` file passed to `$html` is compiled in simple text mode:
+`${...}` is still escaped, but `@html(...)` is literal and the `@` diagnostics above
+do not run. `@endif` and `@endfor` are accepted as aliases of `@end`.
+`@js`/`@css` are `$tmpl`/veb conveniences, not `$html` directives: write
+`<script src="...">` / `<link rel="stylesheet" href="...">` explicitly. `@import`
+inside `<style>` is plain CSS.
+The module must be imported; it can be aliased (`import x.templating.html as thtml`),
+and the generated call uses that alias. Template bodies and `@params` are compiled
+in the caller's file, so they see the caller's imports too: a template that uses
+`html.raw`/`html.Html` needs the caller to import the module as `html` (or to use
+the same alias consistently). For a template shared by callers with different
+aliases, pass trusted values as params and keep one alias for the `html.Html`
+parameter type, or use a wrapper module. `$html` is a fixed spelling — there is no
+`$thtml.html`. `$html` is compile-time only: the path must be a string literal, a
+`const`/local with a known compile-time value, or a `+` of those. `$html` keeps
+HTML literal: veb's tag sugar (`.class {`, `#id {`, `span.class {`) is not active
+there. `$html` and `@html` name the template file exactly, extension included
+(`$html('page.html')`, `@html('card.html', item)`); nothing is appended, and a missing
+extension is reported with the intended name as a hint. Both resolve the path relative
+to the calling file (`$html`) or the including template (`@html`), then try that
+directory's `templates/` subdirectory, the nearest `templates/` root, and the nearest
+`v.mod` root. The veb `%key`
+translation shorthand is not expanded; use `${veb.tr(...)}` explicitly if you need
+it. `$tmpl` keeps its raw semantics.
+`x.templating.html` and `encoding.html` both bind the default alias `html`; import
+one of them with `as` when a file needs both.
+
+#### Typed templates: `@params` and `@html`
+
+An `$html` template whose first non-comment, non-blank line is `@params` becomes a function.
+The line declares the parameter list and is not rendered. Only one `@params` line is
+allowed; a second one is a compile-time error. A leading HTML comment may precede it;
+a trailing `//` comment on the `@params` line is ignored:
+
+```html
+@params name string, count int
+<h1>${name}</h1><p>${count}</p>
+```
+
+```v ignore
+import x.templating.html
+
+out := $html('page.html', '<b>', 3)
+// <h1>&lt;b&gt;</h1><p>3</p>
+```
+
+A typed `$html` template is emitted as a private function once per calling
+file, so calling it several times does not duplicate code. The parameters use
+ordinary V syntax on a single line, including a trailing `@[params]` struct for
+named slots. Multi-line `@params` declarations and `/* ... */` block comments are
+not supported:
+
+```html
+@params page &Page, layout Layout
+<main>${layout.content}</main>
+@if sidebar := layout.sidebar
+<aside>${sidebar}</aside>
+@end
+```
+
+```v ignore
+@[params]
+struct Layout {
+	title   string
+	content html.Html
+	sidebar ?html.Html
+}
+
+$html('layout.html', page, title: page.title, content: html.raw('<b>body</b>'))
+```
+
+Nested typed partials use `@html`:
+
+```html
+@params items []Card
+<ul>
+@for item in items
+@html('card.html', item)
+@end
+</ul>
+```
+
+`card.html` must declare `@params`. `$html` has no `@include`: that directive is a
+textual paste that reads the caller's locals, so `$html` rejects it. Use `@html(...)`
+for typed partials; `@include` remains available in `$tmpl`/`$veb.html`. `@html`
+resolves the path relative to the including template, with a fallback to the nearest
+`templates/` root, and is available in `$html` templates only. `@html` calls are
+line-based; a call spanning multiple lines is not supported. A nested `$html`/`$tmpl` call
+inside a template body (including `${...}`) is not supported: V does not parse a `$`
+intrinsic inside string interpolation, so the compiler reports it and asks for
+`@html`. `$tmpl` and `$veb.html` keep their untyped behavior; inside a `$tmpl` body use
+`@include`.
+
+An optional `?html.Html` is trusted when present and renders as an empty string when
+it is `none`, so `${layout.sidebar}` needs no `@if` guard. A `?string` is escaped, and
+a `none` of any type renders as an empty string.
+
+`${...}` inside `<script>` or `<style>` is HTML-escaped, not JS/CSS-string-escaped,
+so do not use it to build a JS/CSS string literal. Interpolate an already-safe literal
+with `${html.raw(js_literal)}` (the value is trusted and emitted verbatim), or build
+the script/style outside the template. `html.Html` and `veb.RawHtml` are distinct
+trust types: `$veb.html` trusts only `veb.RawHtml`, so an `html.raw(...)` value passed
+to `$veb.html` is escaped; convert explicitly when mixing the two primitives.
+
 #### `$env`
 
 ```v
@@ -10313,6 +10463,17 @@ can verify it.
 If you suspect your program does violate memory-safety, you have a head start on
 finding the cause: look at the `unsafe` blocks (and how they interact with
 surrounding code).
+
+### Checked unsafe mode
+
+`v -checked-unsafe ...` keeps the runtime bounds checks that `unsafe` blocks and
+`@[direct_array_access]` functions normally skip. Array, fixed array and string
+indexing inside `unsafe` still validates its index, so an out-of-bounds access
+panics instead of reading or writing adjacent memory. The mode is off by
+default, changes no semantics of valid accesses, and is meant for tests, fuzzing
+and hardening builds. It composes with `-gc none` and with sanitizer flags
+(`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
+affect `C.` calls, which stay outside V's bounds information.
 
 > [!NOTE]
 > This is work in progress.
@@ -11148,7 +11309,10 @@ by their absolute path on the machine that generated the file. The machine that 
 those files at the same paths, and a link also needs the native objects and
 library flags, which `-generate-c-project` exports. V's published `vc/v.c` and
 `vc/v_win.c` are generated this way, then rewritten by `cmd/tools/gen_vc` to
-paths relative to a V checkout, and `make` compiles them inside one.
+paths relative to a V checkout, and `make` compiles them inside one. `vc/v_win.c`
+requires checkout headers. The headers needed by `vc/v.c` depend on the target. With
+8-byte pointers it supplies its own libc declarations by default and skips helpers such
+as `vlib/os/fd_poll.h`; on 64-bit Linux it compiles without a V checkout.
 
 What is *not* portable, and is therefore decided while generating, for the host
 V runs on:
@@ -11373,6 +11537,8 @@ Use `v -native file.v` or `v -b native file.v` to select the native backend for 
 architecture. Without `-arch`, the target defaults to the compiler's host architecture.
 Pass `-arch amd64` to select `-b amd64` (`-b x64`), or `-arch arm64` to select `-b arm64`.
 The architecture option can appear before or after the native backend option.
+For Linux PPC64LE, use the C backend with `-os linux -arch ppc64le`.
+There is no native `-b ppc64le` backend.
 Explicit backend selection remains available, with the same platform requirements: macOS
 ARM64, Linux AMD64, and Linux ARM64 support executables. For example,
 `v -b native -arch arm64 hello_world.v` on Linux emits an ARM64 ELF executable.

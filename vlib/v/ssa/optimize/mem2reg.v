@@ -49,6 +49,7 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 
 	for fi in 0 .. m.funcs.len {
 		mut promotable := []int{}
+		mut fields := []FieldSlot{}
 		func := m.funcs[fi]
 		// First assign a compact slot to every promotable alloca.
 		for blk_id in func.blocks {
@@ -62,6 +63,17 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 				if instr.op == .alloca {
 					if is_promotable(m, val_id, blk_id == func.blocks[0], vi) {
 						promotable << val_id
+					} else if m.target.arch == 'arm64' && instr.operands.len == 0 {
+						start := fields.len
+						if !collect_field_slots(m, val_id, mut fields) {
+							fields.trim(start)
+							continue
+						}
+						for field in fields[start..] {
+							if field.address == field.representative {
+								promotable << field.address
+							}
+						}
 					}
 				}
 			}
@@ -80,6 +92,10 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		}
 		for slot, alloc_id in promotable {
 			ctx.alloc_slots[alloc_id] = slot
+		}
+		// All addresses of one field share the same reaching definition.
+		for field in fields {
+			ctx.alloc_slots[field.address] = ctx.alloc_slots[field.representative]
 		}
 		// Collect definition blocks without linear duplicate scans. Instructions
 		// from one block are contiguous, so one last-block stamp per slot suffices.
@@ -194,8 +210,62 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	rebuild_use_lists(mut m)
 }
 
+struct FieldSlot {
+	address        int
+	representative int
+	offset         int
+	size           int
+}
+
+// Split small private aggregates into independent SSA variables. Keep the
+// original GEPs until DCE so no address needs to move across a control edge.
+fn collect_field_slots(m &ssa.Module, id int, mut fields []FieldSlot) bool {
+	local := m.values[id]
+	if local.uses.len == 0 || local.uses.len > 32 { return false }
+	ptr := m.type_store.types[local.typ]
+	if ptr.kind != .ptr_t || m.type_store.types[ptr.elem_type].kind != .struct_t { return false }
+	start := fields.len
+	for addr in local.uses {
+		v := m.values[addr]
+		if v.kind != .instruction { return false }
+		gep := m.instrs[v.index]
+		if gep.op != .get_element_ptr || gep.operands.len != 2 || gep.operands[0] != id {
+			return false
+		}
+		index := m.values[gep.operands[1]]
+		if index.kind != .constant { return false }
+		offset := integer_constant_value(m, index) or { return false }
+		typ := m.type_store.types[v.typ]
+		if typ.kind != .ptr_t || !memory_is_scalar(m, typ.elem_type) { return false }
+		size := m.type_size(typ.elem_type)
+		if size !in [1, 2, 4, 8] || offset < 0 || offset > m.type_size(ptr.elem_type) - size {
+			return false
+		}
+		for use in v.uses {
+			user := m.values[use]
+			if user.kind != .instruction { return false }
+			op := m.instrs[user.index]
+			if op.op == .load && op.operands.len == 1 && user.typ == typ.elem_type { continue }
+			if op.op != .store || op.operands.len != 2 || op.operands[1] != addr
+				|| op.operands[0] == addr || m.values[op.operands[0]].typ != typ.elem_type {
+				return false
+			}
+		}
+		mut representative := int(addr)
+		for field in fields[start..] {
+			if offset == field.offset && m.values[field.address].typ == v.typ {
+				representative = field.representative
+				break
+			}
+			if offset < field.offset + field.size && field.offset < offset + size { return false }
+		}
+		fields << FieldSlot{ address: int(addr), representative: representative, offset: int(offset), size: size }
+	}
+	return true
+}
+
 // is_promotable requires direct, non-escaping accesses. ARM64 can also
-// forward immutable pointers and structs initialized in the entry block.
+// forward immutable pointers and structs when the initializer dominates all reads.
 fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 	alloc := m.values[alloc_id]
 	mut elem := ssa.TypeID(0)
@@ -211,7 +281,7 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 		return false
 	}
 	mut initializer := ssa.ValueID(0)
-	mut reads_entry := false
+	mut init_block := -1
 	for u in m.values[alloc_id].uses {
 		if u >= m.values.len {
 			continue
@@ -226,9 +296,6 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 				if instr.operands.len == 0 || instr.operands[0] != alloc_id || (single_store && user.typ != elem) {
 					return false
 				}
-				if single_store && instr.block == m.instrs[alloc.index].block {
-					reads_entry = true
-				}
 			}
 			.store {
 				if instr.operands.len < 2 || instr.operands[1] != alloc_id {
@@ -236,7 +303,7 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 				}
 				if single_store {
 					src := m.values[instr.operands[0]]
-					if initializer != 0 || instr.block != m.instrs[alloc.index].block
+					if initializer != 0
 						|| instr.operands.len != 2 || instr.operands[0] == alloc_id || src.typ != elem
 						|| (m.type_store.types[elem].kind == .struct_t && src.kind !in [
 							.argument,
@@ -245,6 +312,7 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 						return false
 					}
 					initializer = u
+					init_block = instr.block
 				}
 			}
 			else {
@@ -254,11 +322,26 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 	}
 	if single_store {
 		if initializer == 0 { return false }
-		// Inlining may hoist the slot above its initializer. The entry
-		// store dominates all other blocks, but local loads need an order check.
-		if reads_entry {
-			ids := m.blocks[m.instrs[alloc.index].block].instrs
-			for i := position + 1; i < ids.len && i <= position + 32; i++ {
+		// Inlining hoists the slot, but its only store can stay inside
+		// the caller's branch. Check dominance there as well as local order.
+		mut local_read := false
+		for u in alloc.uses {
+			if u == initializer { continue }
+			mut block := m.instrs[m.values[u].index].block
+			if block == init_block {
+				local_read = true
+				continue
+			}
+			if init_block == m.instrs[alloc.index].block { continue }
+			for block != init_block {
+				if block < 0 || m.blocks[block].idom == block { return false }
+				block = m.blocks[block].idom
+			}
+		}
+		if local_read {
+			ids := m.blocks[init_block].instrs
+			start := if init_block == m.instrs[alloc.index].block { position + 1 } else { 0 }
+			for i in start .. ids.len {
 				if ids[i] == initializer { return true }
 				if ids[i] in alloc.uses { return false }
 			}

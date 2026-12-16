@@ -29,6 +29,10 @@ struct Page {
 fn enc[T](v T) string {
 	mut out := []u8{}
 	encode_into(mut out, v)
+	// and again with room to spare: the writers take a fast path when out has capacity
+	mut roomy := []u8{cap: 4096}
+	encode_into(mut roomy, v)
+	assert roomy == out
 	return out.bytestr()
 }
 
@@ -229,6 +233,39 @@ fn test_strings_are_escaped() {
 	assert enc('a\nb\rc\td\x08e\x0cf') == '"a\\nb\\rc\\td\\be\\ff"'
 	assert enc('\x01\x1f') == '"\\u0001\\u001f"'
 	assert enc('café') == '"café"'
+}
+
+// write_string checks eight bytes a turn, then the tail one by one: an escape must be
+// found at every offset, and bytes at or just past the edges of the tests must pass.
+fn test_escapes_are_found_at_every_offset() {
+	escapes := {
+		u8(`"`):  '\\"'
+		u8(`\\`): '\\\\'
+		u8(`\n`): '\\n'
+		u8(0x01): '\\u0001'
+		u8(0x1f): '\\u001f'
+	}
+	for c, want in escapes {
+		for at in 0 .. 20 {
+			mut b := []u8{len: 20, init: `a`}
+			b[at] = c
+			assert enc(b.bytestr()) == '"' + 'a'.repeat(at) + want + 'a'.repeat(19 - at) + '"'
+		}
+	}
+	clean := ' !#[]~\x7f' + 'é'.repeat(4) + '0123456789'
+	assert enc(clean) == '"' + clean + '"'
+}
+
+fn test_integers_at_every_digit_count() {
+	mut p := u64(1)
+	for _ in 0 .. 19 {
+		for v in [p - 1, p, p + 1] {
+			assert enc(v) == v.str()
+		}
+		p *= 10
+	}
+	assert enc(u64(0)) == '0'
+	assert enc(i64(-9223372036854775807) - 1) == '-9223372036854775808'
 }
 
 fn test_floats_round_trip() {
