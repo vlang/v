@@ -13383,8 +13383,10 @@ pub fn run(args []string) {
 	// Compiler bootstraps use the arena. A hosted C self-build can explicitly
 	// opt out of the arena and select Boehm for large imported graphs.
 	compiler_without_gc := building_v && !v3_compiler_requests_boehm(backend, gc_mode, no_prealloc)
-	disable_gc := v3_configure_runtime_gc(compiler_without_gc, cross_output, target_os, target_arch,
-		backend, gc_mode, mut user_defines, mut compile_values)
+	c_source_output := cross_output || output_file.ends_with('.c')
+		|| pref.normalized_os(target_os.trim_space().to_lower()) == 'cross'
+	disable_gc := v3_configure_runtime_gc(compiler_without_gc, cross_output, c_source_output,
+		target_os, target_arch, backend, gc_mode, mut user_defines, mut compile_values)
 	if 'no_system_libc' in user_defines {
 		// Cached hosted artifacts may include system startup or collector objects.
 		no_cache = true
