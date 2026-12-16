@@ -70,3 +70,34 @@ fn test_dates() {
 	assert lt2.time() == ot_time
 	assert lt2.string() == '00:32:00.999999'
 }
+
+fn test_scanner_lookbehind_preserves_signed_numbers_and_datetime() ! {
+	doc := toml.parse_text('negative = -12
+positive = +34
+float = -1.25
+date = 1979-05-27 07:32:00Z
+')!
+	assert doc.value('negative').int() == -12
+	assert doc.value('positive').int() == 34
+	assert doc.value('float').f64() == -1.25
+	assert doc.value('date').datetime() == toml.DateTime{'1979-05-27 07:32:00Z'}
+}
+
+// A local time has no time zone; an offset is only valid in an offset date-time.
+fn test_local_time_with_an_offset_is_rejected() {
+	for value in ['17:45:00+02:00', '17:45:00-05:00', '17:45:00Z', '17:45:00z', '17:45:00.5Z',
+		'[17:45:00Z]', '{ t = 17:45:00+01:00 }'] {
+		if _ := toml.parse_text('x = ${value}') {
+			assert false, '`${value}` should be rejected'
+		}
+	}
+}
+
+fn test_local_times_and_offset_date_times_still_parse() {
+	for value in ['17:45:00', '17:45:00.123', '1979-05-27T07:32:00Z', '1979-05-27T07:32:00+02:00',
+		'1979-05-27T07:32:00-05:00', '1979-05-27 07:32:00Z', '1979-05-27T07:32:00'] {
+		toml.parse_text('x = ${value}') or {
+			assert false, '`${value}` should parse: ${err.msg()}'
+		}
+	}
+}

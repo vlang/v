@@ -1,74 +1,75 @@
 module arrays
 
+const one_to_three = [1, 2, 3]
+const one_to_five = [1, 2, 3, 4, 5]
+const one_to_six = [1, 2, 3, 4, 5, 6]
+const extrema_ints = [8, 2, 6, 4]
+const extrema_floats = [f32(5.1), 3.1, 1.1, 9.1]
+const extrema_bytes = [u8(4), 9, 3, 1]
+const sorted_with_duplicates = [1, 3, 3, 4, 5, 6, 7, 8, 10]
+const two_zeros = [4, 5, 0, 7, 0, 9]
+const four_to_six = [4, 5, 6]
+const merge_left = [1, 3, 5, 5, 7]
+const merge_right = [2, 4, 4, 5, 6, 8]
+const each_values = [99, 1, 2, 3, 4, 5, 6, 7, 8, 1001]
+const repeated_numbers = [1, 2, 3, 4, 4, 2, 1, 4, 4, 999]
+const repeated_words = ['abc', 'def', 'abc']
+
 fn test_min() {
-	a := [8, 2, 6, 4]
-	mut ri := min(a)!
+	mut ri := min(extrema_ints)!
 	assert ri == 2
-	ri = min(a[2..])!
+	ri = min(extrema_ints[2..])!
 	assert ri == 4
-	b := [f32(5.1), 3.1, 1.1, 9.1]
-	mut rf := min(b)!
+	mut rf := min(extrema_floats)!
 	assert rf == f32(1.1)
-	rf = min(b[..2])!
+	rf = min(extrema_floats[..2])!
 	assert rf == f32(3.1)
-	c := [u8(4), 9, 3, 1]
-	mut rb := min(c)!
+	mut rb := min(extrema_bytes)!
 	assert rb == u8(1)
-	rb = min(c[..3])!
+	rb = min(extrema_bytes[..3])!
 	assert rb == u8(3)
 }
 
 fn test_max() {
-	a := [8, 2, 6, 4]
-	mut ri := max(a)!
+	mut ri := max(extrema_ints)!
 	assert ri == 8
-	ri = max(a[1..])!
+	ri = max(extrema_ints[1..])!
 	assert ri == 6
-	b := [f32(5.1), 3.1, 1.1, 9.1]
-	mut rf := max(b)!
+	mut rf := max(extrema_floats)!
 	assert rf == f32(9.1)
-	rf = max(b[..3])!
+	rf = max(extrema_floats[..3])!
 	assert rf == f32(5.1)
-	c := [u8(4), 9, 3, 1]
-	mut rb := max(c)!
+	mut rb := max(extrema_bytes)!
 	assert rb == u8(9)
-	rb = max(c[2..])!
+	rb = max(extrema_bytes[2..])!
 	assert rb == u8(3)
 }
 
 fn test_idx_min() {
-	a := [8, 2, 6, 4]
-	ri := idx_min(a)!
+	ri := idx_min(extrema_ints)!
 	assert ri == 1
-	b := [f32(5.1), 3.1, 1.1, 9.1]
-	rf := idx_min(b)!
+	rf := idx_min(extrema_floats)!
 	assert rf == 2
-	c := [u8(4), 9, 3, 1]
-	rb := idx_min(c)!
+	rb := idx_min(extrema_bytes)!
 	assert rb == 3
 }
 
 fn test_idx_max() {
-	a := [8, 2, 6, 4]
-	ri := idx_max(a)!
+	ri := idx_max(extrema_ints)!
 	assert ri == 0
-	b := [f32(5.1), 3.1, 1.1, 9.1]
-	rf := idx_max(b)!
+	rf := idx_max(extrema_floats)!
 	assert rf == 3
-	c := [u8(4), 9, 3, 1]
-	rb := idx_max(c)!
+	rb := idx_max(extrema_bytes)!
 	assert rb == 1
 }
 
 fn test_merge() {
-	a := [1, 3, 5, 5, 7]
-	b := [2, 4, 4, 5, 6, 8]
 	c := []int{}
 	d := []int{}
-	assert merge[int](a, b) == [1, 2, 3, 4, 4, 5, 5, 5, 6, 7, 8]
+	assert merge[int](merge_left, merge_right) == [1, 2, 3, 4, 4, 5, 5, 5, 6, 7, 8]
 	assert merge[int](c, d) == []
-	assert merge[int](a, c) == a
-	assert merge[int](d, b) == b
+	assert merge[int](merge_left, c) == merge_left
+	assert merge[int](d, merge_right) == merge_right
 }
 
 fn test_merge_desc() {
@@ -83,12 +84,10 @@ fn test_merge_desc() {
 }
 
 fn test_append() {
-	a := [1, 3, 5, 5, 7]
-	b := [2, 4, 4, 5, 6, 8]
-	assert append(a, b) == [1, 3, 5, 5, 7, 2, 4, 4, 5, 6, 8]
-	assert append(b, a) == [2, 4, 4, 5, 6, 8, 1, 3, 5, 5, 7]
-	assert append(a, []int{}) == a
-	assert append([]int{}, b) == b
+	assert append(merge_left, merge_right) == [1, 3, 5, 5, 7, 2, 4, 4, 5, 6, 8]
+	assert append(merge_right, merge_left) == [2, 4, 4, 5, 6, 8, 1, 3, 5, 5, 7]
+	assert append(merge_left, []int{}) == merge_left
+	assert append([]int{}, merge_right) == merge_right
 }
 
 fn test_fixed_array_assignment() {
@@ -129,36 +128,33 @@ fn test_array_flat_map_indexed() {
 }
 
 fn test_map_indexed() {
-	a := [1, 2, 3]
-	assert map_indexed[int, int](a, fn (i int, e int) int {
+	assert map_indexed[int, int](one_to_three, fn (i int, e int) int {
 		return i + e * e
 	}) == [1, 5, 11]
 }
 
 fn test_group() {
-	x := [4, 5, 6]
 	y := [2, 1, 3]
 
-	z := group[int](x, y)
+	z := group[int](four_to_six, y)
 	assert z == [[4, 2], [5, 1], [6, 3]]
 	x2 := [8, 9]
 	z2 := group[int](x2, y)
 	assert z2 == [[8, 2], [9, 1]]
-	assert group[int](x, []int{}) == [][]int{}
+	assert group[int](four_to_six, []int{}) == [][]int{}
 }
 
 fn test_chunk() {
-	x := [1, 2, 3, 4, 5]
 	y := ['a', 'b', 'c', 'd', 'e', 'f']
 
-	z1 := chunk[int](x, 2)
+	z1 := chunk[int](one_to_five, 2)
 	assert z1 == [[1, 2], [3, 4], [5]]
 	z2 := chunk[string](y, 3)
 	assert z2 == [['a', 'b', 'c'], ['d', 'e', 'f']]
 	assert chunk[int]([]int{}, 2) == [][]int{}
 	// a non positive size cannot produce a chunk, like window's attributes
-	assert chunk[int](x, 0) == [][]int{}
-	assert chunk[int](x, -1) == [][]int{}
+	assert chunk[int](one_to_five, 0) == [][]int{}
+	assert chunk[int](one_to_five, -1) == [][]int{}
 	assert chunk[int]([]int{}, 0) == [][]int{}
 }
 
@@ -179,20 +175,18 @@ fn test_chunk_while() {
 }
 
 fn test_window_with_large_step() {
-	assert window([1, 2, 3], size: 2, step: max_int) == [[1, 2]]
-	assert window([1, 2, 3, 4, 5, 6], size: 2, step: 4) == [[1, 2], [5, 6]]
+	assert window(one_to_three, size: 2, step: max_int) == [[1, 2]]
+	assert window(one_to_six, size: 2, step: 4) == [[1, 2], [5, 6]]
 }
 
 fn test_window() {
-	x := [1, 2, 3, 4, 5, 6]
-
-	assert window[int](x, size: 3) == [[1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6]]
-	assert window[int](x, size: 3, step: 2) == [[1, 2, 3], [3, 4, 5]]
+	assert window[int](one_to_six, size: 3) == [[1, 2, 3], [2, 3, 4], [3, 4, 5], [4, 5, 6]]
+	assert window[int](one_to_six, size: 3, step: 2) == [[1, 2, 3], [3, 4, 5]]
 	assert window[int]([]int{}, size: 2) == [][]int{}
-	assert window([1, 2, 3], size: 2, step: 0) == [][]int{}
-	assert window([1, 2, 3], size: 2, step: -1) == [][]int{}
-	assert window([1, 2, 3], size: 0) == [][]int{}
-	assert window([1, 2, 3], size: 4) == [][]int{}
+	assert window(one_to_three, size: 2, step: 0) == [][]int{}
+	assert window(one_to_three, size: 2, step: -1) == [][]int{}
+	assert window(one_to_three, size: 0) == [][]int{}
+	assert window(one_to_three, size: 4) == [][]int{}
 }
 
 /////////////////////////////
@@ -213,7 +207,7 @@ fn (a MyStruct) + (b MyStruct) MyStruct {
 }
 
 fn test_sum() {
-	assert sum([1, 2, 3, 4, 5]) or { 0 } == 15
+	assert sum(one_to_five) or { 0 } == 15
 	assert sum([1.0, 2.5, 3.5, 4.0]) or { 0.0 } == 11.0
 	assert sum([]int{}) or { 0 } == 0
 	// test summing of a struct, with an overloaded + operator:
@@ -233,9 +227,7 @@ fn test_sum() {
 
 /////////////////////////////
 fn test_reduce() {
-	x := [1, 2, 3, 4, 5]
-
-	assert reduce[int](x, fn (t1 int, t2 int) int {
+	assert reduce[int](one_to_five, fn (t1 int, t2 int) int {
 		return t1 + t2
 	}) or { 0 } == 15
 	assert reduce[string](['H', 'e', 'l', 'l', 'o'], fn (t1 string, t2 string) string {
@@ -247,8 +239,7 @@ fn test_reduce() {
 }
 
 fn test_reduce_indexed() {
-	x := [1, 2, 3, 4, 5]
-	assert reduce_indexed[int](x, fn (idx int, t1 int, t2 int) int {
+	assert reduce_indexed[int](one_to_five, fn (idx int, t1 int, t2 int) int {
 		return idx + t1 + t2
 	}) or { 0 } == 25
 }
@@ -262,9 +253,7 @@ fn test_filter_indexed() {
 }
 
 fn test_fold() {
-	x := [1, 2, 3, 4, 5]
-
-	assert fold[int, int](x, 5, fn (r int, t int) int {
+	assert fold[int, int](one_to_five, 5, fn (r int, t int) int {
 		return r + t
 	}) == 20
 	assert fold[string, int](['H', 'e', 'l', 'l', 'l'], 0, fn (r int, t string) int {
@@ -276,17 +265,15 @@ fn test_fold() {
 }
 
 fn test_fold_indexed() {
-	x := [1, 2, 3, 4, 5]
-
-	assert fold_indexed[int, int](x, 5, fn (idx int, r int, t int) int {
+	assert fold_indexed[int, int](one_to_five, 5, fn (idx int, r int, t int) int {
 		return idx + r + t
 	}) == 30
 }
 
 fn test_flatten() {
-	x := [[1, 2, 3], [4, 5, 6]]
+	x := [one_to_three, four_to_six]
 
-	assert flatten[int](x) == [1, 2, 3, 4, 5, 6]
+	assert flatten[int](x) == one_to_six
 	assert flatten[int]([[]int{}]) == []
 }
 
@@ -305,10 +292,9 @@ fn test_group_by() {
 }
 
 fn test_concat_int() {
-	mut a := [1, 2, 3]
 	mut b := [3, 2, 1]
 
-	assert concat(a, ...b) == [1, 2, 3, 3, 2, 1]
+	assert concat(one_to_three, ...b) == [1, 2, 3, 3, 2, 1]
 }
 
 fn test_concat_string() {
@@ -319,9 +305,8 @@ fn test_concat_string() {
 }
 
 fn test_binary_search() {
-	a := [1, 3, 3, 4, 5, 6, 7, 8, 10]
-	assert binary_search(a, 3)! == 1
-	if _ := binary_search(a, 0) {
+	assert binary_search(sorted_with_duplicates, 3)! == 1
+	if _ := binary_search(sorted_with_duplicates, 0) {
 		assert false, '0 is not in the array, binary_search should have failed'
 	} else {
 		// the message must not be empty, so `or { panic(err.msg()) }` is useful
@@ -330,17 +315,15 @@ fn test_binary_search() {
 }
 
 fn test_lower_bound() {
-	a := [1, 3, 3, 4, 5, 6, 7, 8, 10]
 	b := []int{}
-	c := [1, 2, 3]
-	assert lower_bound(a, 2)! == 3
-	assert lower_bound(c, 3)! == 3
+	assert lower_bound(sorted_with_duplicates, 2)! == 3
+	assert lower_bound(one_to_three, 3)! == 3
 	if _ := lower_bound(b, 4) {
 		assert false, 'lower_bound on an empty array should have failed'
 	} else {
 		assert err.msg() == '.lower_bound called on an empty array'
 	}
-	if _ := lower_bound(c, 4) {
+	if _ := lower_bound(one_to_three, 4) {
 		assert false, 'no element is >= 4 in [1, 2, 3], lower_bound should have failed'
 	} else {
 		assert err.msg() == '.lower_bound: no element >= 4'
@@ -348,21 +331,19 @@ fn test_lower_bound() {
 }
 
 fn test_upper_bound() {
-	a := [1, 3, 3, 4, 5, 6, 7, 8, 10]
 	b := []int{}
-	c := [1, 2, 3]
-	assert upper_bound(a, 9)! == 8
+	assert upper_bound(sorted_with_duplicates, 9)! == 8
 	if _ := upper_bound(b, 4) {
 		assert false, 'upper_bound on an empty array should have failed'
 	} else {
 		assert err.msg() == '.upper_bound called on an empty array'
 	}
-	if _ := upper_bound(c, 0) {
+	if _ := upper_bound(one_to_three, 0) {
 		assert false, 'no element is <= 0 in [1, 2, 3], upper_bound should have failed'
 	} else {
 		assert err.msg() == '.upper_bound: no element <= 0'
 	}
-	assert upper_bound(c, 2)! == 2
+	assert upper_bound(one_to_three, 2)! == 2
 }
 
 fn test_rotate_right() {
@@ -429,7 +410,7 @@ fn test_copy() {
 	mut a := [1, 2, 3]
 	mut b := [4, 5, 6]
 	assert copy(mut b, a) == 3
-	assert b == [1, 2, 3]
+	assert b == one_to_three
 	// check independent copies
 	b[0] = 99
 	assert a[0] == 1
@@ -486,16 +467,16 @@ fn test_array_append_empty_struct() {
 fn test_index_of_first() {
 	// vfmt off
 	assert index_of_first([1], fn (idx int, x int) bool { return x == 0 }) == -1
-	assert index_of_first([4, 5, 0, 7, 0, 9], fn (idx int, x int) bool { return x == 0 }) == 2
-	assert index_of_first([4, 5, 0, 7, 0, 9], fn (idx int, x int) bool { return x == 4 }) == 0
+	assert index_of_first(two_zeros, fn (idx int, x int) bool { return x == 0 }) == 2
+	assert index_of_first(two_zeros, fn (idx int, x int) bool { return x == 4 }) == 0
 	// vfmt on
 }
 
 fn test_index_of_last() {
 	// vfmt off
 	assert index_of_last([1], fn (idx int, x int) bool { return x == 0 }) == -1
-	assert index_of_last([4, 5, 0, 7, 0, 9], fn (idx int, x int) bool { return x == 0 }) == 4
-	assert index_of_last([4, 5, 0, 7, 0, 9], fn (idx int, x int) bool { return x == 4 }) == 0
+	assert index_of_last(two_zeros, fn (idx int, x int) bool { return x == 0 }) == 4
+	assert index_of_last(two_zeros, fn (idx int, x int) bool { return x == 4 }) == 0
 	// vfmt on
 }
 
@@ -505,12 +486,12 @@ fn test_map_of_indexes() {
 	assert arrays.map_of_indexes([1]) == {1: [0]}
 	assert arrays.map_of_indexes([1, 2, 3, 999]) == {1: [0], 2: [1], 3: [2], 999: [3]}
 	assert arrays.map_of_indexes([999, 1, 2, 3]) == {1: [1], 2: [2], 3: [3], 999: [0]}
-	assert arrays.map_of_indexes([1, 2, 3, 4, 4, 2, 1, 4, 4, 999]) == {1: [0, 6], 2: [1, 5], 3: [2], 4: [3, 4, 7, 8], 999: [9]}
+	assert arrays.map_of_indexes(repeated_numbers) == {1: [0, 6], 2: [1, 5], 3: [2], 4: [3, 4, 7, 8], 999: [9]}
 
 	assert arrays.map_of_indexes([]string{}) == {}
 	assert arrays.map_of_indexes(['abc']) == {'abc': [0]}
 	assert arrays.map_of_indexes(['abc', 'abc']) == {'abc': [0, 1]}
-	assert arrays.map_of_indexes(['abc', 'def', 'abc']) == {'abc': [0, 2], 'def': [1]}
+	assert arrays.map_of_indexes(repeated_words) == {'abc': [0, 2], 'def': [1]}
 	// vfmt on
 }
 
@@ -520,12 +501,12 @@ fn test_map_of_counts() {
 	assert map_of_counts([1]) == {1: 1}
 	assert map_of_counts([1, 2, 3, 999]) == {1: 1, 2: 1, 3: 1, 999: 1}
 	assert map_of_counts([999, 1, 2, 3]) == {1: 1, 2: 1, 3: 1, 999: 1}
-	assert map_of_counts([1, 2, 3, 4, 4, 2, 1, 4, 4, 999]) == {1: 2, 2: 2, 3: 1, 4: 4, 999: 1}
+	assert map_of_counts(repeated_numbers) == {1: 2, 2: 2, 3: 1, 4: 4, 999: 1}
 
 	assert map_of_counts([]string{}) == {}
 	assert map_of_counts(['abc']) == {'abc': 1}
 	assert map_of_counts(['abc', 'abc']) == {'abc': 2}
-	assert map_of_counts(['abc', 'def', 'abc']) == {'abc': 2, 'def': 1}
+	assert map_of_counts(repeated_words) == {'abc': 2, 'def': 1}
 	// vfmt on
 }
 
@@ -538,8 +519,7 @@ const test_structs = [FindTest{'one', 1}, FindTest{'two', 2}, FindTest{'three', 
 
 fn test_find_first() {
 	// element in array
-	a := [1, 2, 3, 4, 5]
-	assert find_first[int](a, fn (arr int) bool {
+	assert find_first[int](one_to_five, fn (arr int) bool {
 		return arr == 3
 	})? == 3, 'find element couldnt find the right element'
 
@@ -562,8 +542,7 @@ fn test_find_first() {
 
 fn test_find_last() {
 	// // element in array
-	a := [1, 2, 3, 4, 5]
-	assert find_last[int](a, fn (arr int) bool {
+	assert find_last[int](one_to_five, fn (arr int) bool {
 		return arr == 3
 	})? == 3, 'find element couldnt find the right element'
 
@@ -614,18 +593,17 @@ fn test_partition() {
 }
 
 fn test_each() {
-	a := [99, 1, 2, 3, 4, 5, 6, 7, 8, 1001]
 	mut control_sum := 0
-	for x in a {
+	for x in each_values {
 		control_sum += x
 	}
 
-	each(a, fn (x int) {
+	each(each_values, fn (x int) {
 		println(x)
 	})
 	mut sum := 0
 	mut psum := &sum
-	each(a, fn [mut psum] (x int) {
+	each(each_values, fn [mut psum] (x int) {
 		unsafe {
 			*psum += x
 		}
@@ -634,21 +612,20 @@ fn test_each() {
 }
 
 fn test_each_indexed() {
-	a := [99, 1, 2, 3, 4, 5, 6, 7, 8, 1001]
 	mut control_sum := 0
 	f := fn (idx int, x int) int {
 		return (idx + 1) * 1000_000 + x
 	}
-	for idx, x in a {
+	for idx, x in each_values {
 		control_sum += f(idx, x)
 	}
 
-	each_indexed(a, fn (idx int, x int) {
+	each_indexed(each_values, fn (idx int, x int) {
 		println('idx: ${idx}, x: ${x}')
 	})
 	mut sum := 0
 	mut psum := &sum
-	each_indexed(a, fn [mut psum, f] (idx int, x int) {
+	each_indexed(each_values, fn [mut psum, f] (idx int, x int) {
 		unsafe {
 			*psum += f(idx, x)
 		}

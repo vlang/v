@@ -19,7 +19,52 @@
 Prefer `!T` as the default. An option forces every caller to invent a meaning for
 `none`; a result at least makes them read the message.
 
+## Taking the address of an option field
+
+`&token.letter` points to the whole option, even when it holds `none`. Use `*field` in a guard
+to read the option. Only the assignment through the pointer requires `unsafe`.
+
+```v
+struct Token {
+mut:
+	letter ?rune
+}
+
+fn set_letter(field &?rune) {
+	unsafe {
+		*field = `é`
+	}
+}
+
+fn main() {
+	mut token := Token{}
+	field := &token.letter
+	assert *field == none
+	set_letter(field)
+	if letter := *field {
+		assert letter == `é`
+	} else {
+		assert false
+	}
+}
+```
+
 ## The unwrapping forms
+
+Inside an imported generic function, `or` keeps the caller's concrete type when a local
+type has the same name. For example, this `FlagConfig` stays distinct from `flag.FlagConfig`:
+
+```v
+import flag
+
+struct FlagConfig {}
+
+fn main() {
+	config, rest := flag.to_struct[FlagConfig](['app'], skip: 1) or { panic(err) }
+	assert config == FlagConfig{}
+	assert rest.len == 0
+}
+```
 
 ```v
 import os

@@ -13,12 +13,10 @@ struct TestRawStringifiedObject {
 fn test_raw_opt() {
 	test := TestOptionalRawString{
 		id:   1
-		data: 't
-e
-s
-t'
+		data: r'"t\ne\ns\nt"'
 	}
 	encoded := json2.encode(test, escape_unicode: true)
+	assert encoded == r'{"id":1,"data":"t\ne\ns\nt"}'
 	assert json2.decode[TestOptionalRawString](encoded)!.data? == r'"t\ne\ns\nt"'
 }
 
@@ -52,4 +50,66 @@ fn test_stringified_object_returns_error_for_raw_field() {
 		return
 	}
 	assert false
+}
+
+pub struct Dto {
+pub:
+	key      string  @[raw]
+	key2     string  @[raw]
+	data     ?string @[raw]
+	optional ?string @[raw]
+}
+
+fn test_main() {
+	raw_json := '{
+        "key": [1, 2, "test"],
+        "key2": { "test": 1 },
+        "data": { "test": 1 },
+        "optional": "test"
+    }'
+
+	dto := json2.decode[Dto](raw_json)!
+
+	println(dto)
+	// json2 keeps the raw JSON text as written.
+	assert dto.data? == '{ "test": 1 }'
+}
+
+fn test_none() {
+	raw_json := '{
+        "key": [1, 2, "test"],
+        "optional": "test"
+    }'
+
+	dto := json2.decode[Dto](raw_json)!
+
+	println(dto)
+	assert dto.data == none
+	assert dto.optional? == '"test"'
+}
+
+fn test_null() {
+	raw_json := '{
+        "key": [1, 2, "test"],
+       \t"key2": null,
+        "data": null,
+        "optional": "test"
+    }'
+
+	dto := json2.decode[Dto](raw_json)!
+
+	println(dto)
+	assert dto.key2 == 'null'
+	assert dto.data? == 'null'
+}
+
+fn test_not_set() {
+	raw_json := '{
+    }'
+
+	dto := json2.decode[Dto](raw_json)!
+
+	println(dto)
+	assert dto.data == none
+	assert dto.optional == none
 }

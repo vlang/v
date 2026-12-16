@@ -193,17 +193,8 @@ fn (mut g Generator) symbolic_iterations(node &flat.Node, key string, element st
 
 fn (mut g Generator) range_iteration(node &flat.Node, key string, element string, array Value, body []flat.NodeId, index string, mut state State) ![]State {
 	// A nested expanded loop owns its own break and continue snapshots.
-	saved_control := g.range_control
-	saved_breaks := g.range_breaks.clone()
-	saved_continues := g.range_continues.clone()
-	g.range_control = true
-	g.range_breaks = []State{}
-	g.range_continues = []State{}
-	defer {
-		g.range_control = saved_control
-		g.range_breaks = saved_breaks
-		g.range_continues = saved_continues
-	}
+	g.loop_frames << LoopFrame{ active: true }
+	defer { g.loop_frames.delete_last() }
 	outer_names := state.bindings.keys()
 	if key !in ['', '_'] {
 		state.bindings[key] = Binding{ value: Value{ term: index, typ: .integer } }
@@ -220,28 +211,14 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 			state.bindings.delete(name)
 		}
 	}
-	for exited in g.range_continues {
+	for exited in g.loop_frames.last().continues {
 		g.join_range_exit(node, exited, mut state)!
 	}
-	return g.range_breaks.clone()
+	return g.loop_frames.last().breaks.clone()
 }
 
 fn (mut g Generator) join_range_exit(node &flat.Node, exited State, mut state State) ! {
 	if exited.path == 'false' { return }
 	fallthrough := State{ bindings: state.bindings.clone(), path: state.path }
 	g.merge_states(node, exited.path, exited, fallthrough, mut state)!
-}
-
-fn (mut g Generator) capture_range_exit(node &flat.Node, mut state State) ! {
-	if !g.range_control || g.in_induction || g.in_defer || g.in_value_branch
-		|| node.value != '' || node.children_count != 0 {
-		return g.failure(node, 'break and continue require an enclosing expanded loop and no label')
-	}
-	exited := State{ bindings: state.bindings.clone(), path: state.path }
-	if node.kind == .break_stmt {
-		g.range_breaks << exited
-	} else {
-		g.range_continues << exited
-	}
-	state.path = 'false'
 }

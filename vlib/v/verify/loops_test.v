@@ -244,11 +244,34 @@ fn test_expanded_loop_control_and_coverage_solver_when_available() ! {
 		for obligation in nested.obligations {
 			assert check(obligation, config)!.status == .proved, obligation.description
 		}
-		bounded := generate('loop_bound.v', 'fn f(n int) {
+		mixed := generate('loop_mixed.v', 'fn f(flag bool) {
+			mut total := 0
+			for i in 0 .. 2 {
+				mut n := 0
+				for n < 3 {
+					n += 1
+					if n == 1 { continue }
+					if flag { break }
+					total += 1
+				}
+				if i == 0 { continue }
+				total += 10
+			}
+			assert !flag || total == 10
+			assert flag || total == 14
+		}', bits)!
+		for obligation in mixed.obligations {
+			assert check(obligation, config)!.status == .proved, obligation.description
+		}
+		bounded := generate_partial('loop_bound.v', 'fn f(n int) int ensures result == 0 {
 			for _ in 0 .. 60 {}
 			for _ in 0 .. n {}
-			assert true
+			return min_int
 		}', bits)!
+		assert bounded.skipped.len == 0
+		post := bounded.obligations.last()
+		assert post.description.starts_with('postcondition')
+		assert check(post, config)!.status == .disproved
 		coverage := bounded.obligations.filter(it.description.starts_with('symbolic loop expansion'))
 		assert coverage.len == 1
 		assert check(coverage[0], config)!.status == .disproved
