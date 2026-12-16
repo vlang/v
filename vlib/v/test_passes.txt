@@ -116,7 +116,6 @@ vlib/crypto/blake3/blake3_block_test.v
 vlib/crypto/blake3/blake3_test.v
 vlib/crypto/blowfish/blowfish_test.v
 vlib/crypto/cipher/cipher_modes_test.v
-vlib/crypto/cipher/des_modes_test.v
 vlib/crypto/des/des_test.v
 vlib/crypto/ecdsa/ecdsa_test.v
 vlib/crypto/ecdsa/example/ecdsa_seed_test.v
@@ -176,8 +175,7 @@ vlib/encoding/base32/base32_test.v
 vlib/encoding/base58/base58_test.v
 vlib/encoding/base64/base64_test.v
 vlib/encoding/binary/big_endian_and_serialize_test.v
-vlib/encoding/binary/little_endian_test.v
-vlib/encoding/binary/stream_test.v
+vlib/encoding/binary/little_endian_and_stream_test.v
 vlib/encoding/cbor/tests/canonical_and_cose_test.v
 vlib/encoding/cbor/tests/cbor_wg_test.v
 vlib/encoding/cbor/tests/generic_and_security_test.v
@@ -276,7 +274,7 @@ vlib/maps/maps_test.v
 vlib/math/big/array_ops_test.v
 vlib/math/big/big_test.v
 vlib/math/big/integer_operations_test.v
-vlib/math/big/special_array_ops_test.v
+vlib/math/big/decimal_and_array_ops_test.v
 vlib/math/bits/bits_test.v
 vlib/math/complex/complex_test.v
 vlib/math/decimal/decimal_test.v
