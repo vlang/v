@@ -13047,6 +13047,14 @@ fn (mut b Builder) build_or_expr(id flat.NodeId, node flat.Node) ValueID {
 	}
 	expr_id := b.a.child(&node, 0)
 	expr := b.a.nodes[int(expr_id)]
+	if node.value_text() == '!' && expr.kind == .index && expr.children_count >= 2
+		&& expr.value_text() == 'range' {
+		if _ := b.fixed_array_expr_type_name(b.a.child(&expr, 0)) {
+			// Fixed-array slicing already produces an array, not a Result.
+			// Like C codegen, keep the slice instead of unwrapping a nonexistent payload.
+			return b.build_expr(expr_id)
+		}
+	}
 	if expr.kind == .index && expr.children_count >= 2 && expr.value_text() != 'range' {
 		if result := b.build_map_index_or_expr(id, expr, b.a.child(&node, 1)) {
 			return result
@@ -14499,6 +14507,19 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		value = b.m.get_or_add_const(b.u64_type, child.value_text())
 	}
 	from_type := b.value_type(value)
+	if child.kind == .array_literal && b.is_fixed_array_type_name(target_name_id)
+		&& b.is_fixed_array_type_name(checked_name_source_id) && b.is_pointer_type(from_type)
+		&& b.is_pointer_type(target_type) && target_type != from_type {
+		source_elem := b.deref_type(value)
+		target_elem := b.m.type_store.types[target_type].elem_type
+		if (b.is_int_type(source_elem) || b.is_float_type(source_elem))
+			&& (b.is_int_type(target_elem) || b.is_float_type(target_elem)) {
+			count := b.fixed_array_len_text(target_name_id).int()
+			if count == child.children_count && count == b.fixed_array_len_text(checked_name_source_id).int() {
+				return b.cast_fixed_array_literal(value, source_elem, target_elem, count)
+			}
+		}
+	}
 	if target_type == from_type {
 		return value
 	}
@@ -14553,6 +14574,24 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		return b.emit1(.sitofp, target_type, value)
 	}
 	return b.emit1(.bitcast, target_type, value)
+}
+
+// Convert each numeric element rather than reinterpreting the literal's bytes.
+fn (mut b Builder) cast_fixed_array_literal(value ValueID, source_elem TypeID, target_elem TypeID, count int) ValueID {
+	ptr_source := b.m.type_store.get_ptr(source_elem)
+	ptr_target := b.m.type_store.get_ptr(target_elem)
+	length := b.m.get_or_add_const(b.i64_type, count.str())
+	result := b.emit1(.alloca, ptr_target, length)
+	for i in 0 .. count {
+		source_offset := b.m.get_or_add_const(b.i64_type, '${i * b.m.type_size(source_elem)}')
+		source := b.emit2(.get_element_ptr, ptr_source, value, source_offset)
+		elem := b.emit1(.load, source_elem, source)
+		converted := b.coerce_numeric_value(elem, target_elem)
+		target_offset := b.m.get_or_add_const(b.i64_type, '${i * b.m.type_size(target_elem)}')
+		slot := b.emit2(.get_element_ptr, ptr_target, result, target_offset)
+		b.emit2(.store, b.void_type, converted, slot)
+	}
+	return result
 }
 
 fn (mut b Builder) build_sum_type_cast(target_name_id u32, value_expr flat.NodeId) ?ValueID {
@@ -15558,10 +15597,8 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		// A callable struct field takes precedence over method-name fallbacks.
 		return b.build_indirect_call(id, node, fn_node_id)
 	}
-	// A function value read from an array or a map (`hooks[i]()`, which the
-	// transformer lowers to a dereference of the map lookup) is called
-	// indirectly.
-	if fn_node.kind in [.index, .prefix] && b.is_function_value_expr(fn_node_id) {
+	// Function values from an array, map, or another call are called indirectly.
+	if fn_node.kind in [.index, .prefix, .call] && b.is_function_value_expr(fn_node_id) {
 		return b.build_indirect_call(id, node, fn_node_id)
 	}
 	if fn_node.kind == .selector && fn_node.children_count > 0 {
@@ -17235,6 +17272,16 @@ fn (mut b Builder) build_indirect_call_value(id flat.NodeId, node flat.Node, cal
 		param_types = signature.params.clone()
 		abi_result_type = signature.ret_type
 	}
+	// Fixed arrays are pointers inside expressions, but the call ABI returns
+	// the complete array by value, just like a direct call.
+	if !has_signature && b.tc != unsafe { nil } {
+		if checked_type := b.tc.expr_type(id) {
+			ret := types.unalias_type(checked_type)
+			if ret is types.ArrayFixed {
+				abi_result_type = b.ssa_type_from_checker_type(ret)
+			}
+		}
+	}
 	if !has_signature && b.m.target.ptr_size == 4 && b.tc != unsafe { nil } {
 		mut callee_type := types.unalias_type(b.tc.expr_type(callee_id) or {
 			b.tc.resolve_type(callee_id)
@@ -17259,7 +17306,7 @@ fn (mut b Builder) build_indirect_call_value(id flat.NodeId, node flat.Node, cal
 		args << arg
 	}
 	result := b.m.add_instr(.call_indirect, b.cur_block, abi_result_type, args)
-	return b.coerce_numeric_value(result, result_type)
+	return b.coerce_numeric_value(b.fixed_array_storage(result), result_type)
 }
 
 fn (mut b Builder) build_interface_dispatch_call(stub_id int, node flat.Node, base_id flat.NodeId) ValueID {
@@ -18497,6 +18544,10 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 			index := b.build_expr(b.a.child(&node, 1))
 			elem_ptr, elem_type := b.build_fixed_array_index_addr(base_id, index, fixed_type_source_id,
 				&node)
+			if b.is_fixed_array_type_name(b.fixed_array_elem_type_name(fixed_type_source_id)) {
+				// A nested fixed array is inline storage, not a stored pointer.
+				return b.emit1(.bitcast, elem_type, elem_ptr)
+			}
 			return b.emit1(.load, elem_type, elem_ptr)
 		}
 	}

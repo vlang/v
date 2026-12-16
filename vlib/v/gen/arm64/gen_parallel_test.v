@@ -152,7 +152,8 @@ fn test_volatile_registers_at_call_boundaries() {
 	g.reset_value_slots(&func)
 	g.reset_block_offsets(&func)
 	g.regalloc_function(&func)
-	assert g.value_home_reg(arg) in [14, 15, 16, 17]
-	assert g.value_home_reg(result) in [14, 15, 16, 17]
+	// The call consumes the argument and returns the result in x0 (encoded as 1).
+	assert g.value_home_reg(arg) == 1
+	assert g.value_home_reg(result) == 1
 	assert g.value_home_reg(preserved) >= first_allocatable_reg
 }

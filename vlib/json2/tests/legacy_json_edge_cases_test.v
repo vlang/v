@@ -10,6 +10,8 @@ enum Status {
 	fail = 2
 }
 
+type StatusAlias = Status
+
 enum Plain {
 	one = 1
 	two = 2
@@ -43,6 +45,9 @@ fn test_json_as_number_enum_keeps_undeclared_values() {
 	encoded := json2.encode(undeclared)
 	assert encoded == '99'
 	assert int(json2.decode[Status](encoded)!) == 99
+	alias_value := json2.decode[StatusAlias](encoded)!
+	assert int(alias_value) == 99
+	assert json2.encode(alias_value) == encoded
 	// A plain enum still has to name a declared value.
 	if _ := json2.decode[Plain]('99') {
 		assert false
