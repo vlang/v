@@ -402,7 +402,7 @@ fn test_server_h2c_prior_knowledge() {
 		H2HeaderField{':authority', server.addr},
 		H2HeaderField{':path', '/h2c'},
 	])
-	mut out := []u8{}
+	mut out := []u8{cap: h2_client_preface.len + h2c_empty_settings.len + h2_frame_header_len + block.len}
 	out << h2_client_preface.bytes()
 	out << h2c_empty_settings
 	out << H2Frame(H2HeadersFrame{
@@ -608,7 +608,7 @@ fn test_server_h2c_sets_remote_addr() {
 		H2HeaderField{':path', '/whoami'},
 		H2HeaderField{'remote-addr', '6.6.6.6'},
 	])
-	mut out := []u8{}
+	mut out := []u8{cap: h2_client_preface.len + h2c_empty_settings.len + h2_frame_header_len + block.len}
 	out << h2_client_preface.bytes()
 	out << h2c_empty_settings
 	out << H2Frame(H2HeadersFrame{
@@ -683,12 +683,21 @@ fn (mut m MockTransport) write(buf []u8) !int {
 	return buf.len
 }
 
+fn h2_response_capacity(header_len int, chunks [][]u8) int {
+	// SETTINGS, SETTINGS ACK, HEADERS and one DATA frame per chunk.
+	mut size := (3 + chunks.len) * h2_frame_header_len + header_len
+	for chunk in chunks {
+		size += chunk.len
+	}
+	return size
+}
+
 // build_server_stream encodes a server-side response on stream 1: SETTINGS, an
 // ACK of our SETTINGS, a HEADERS frame, and optional DATA frames.
 fn build_server_stream(resp_fields []H2HeaderField, body_chunks [][]u8) []u8 {
 	mut senc := H2HpackEncoder{}
 	hdr := senc.encode(resp_fields)
-	mut out := []u8{}
+	mut out := []u8{cap: h2_response_capacity(hdr.len, body_chunks)}
 	out << h2c_empty_settings
 	out << H2Frame(H2SettingsFrame{
 		ack: true
@@ -811,7 +820,7 @@ fn test_h2_conn_post_body() {
 }
 
 fn test_h2_conn_goaway_errors() {
-	mut inbound := []u8{}
+	mut inbound := []u8{cap: 32}
 	inbound << h2c_empty_settings
 	inbound << H2Frame(H2GoawayFrame{
 		last_stream_id: 0
@@ -831,7 +840,7 @@ fn test_h2_conn_goaway_errors() {
 
 fn test_h2_conn_rst_stream_errors() {
 	mut senc := H2HpackEncoder{}
-	mut inbound := []u8{}
+	mut inbound := []u8{cap: 64}
 	inbound << h2c_empty_settings
 	inbound << H2Frame(H2HeadersFrame{
 		stream_id:   1
@@ -861,7 +870,7 @@ fn test_h2_conn_continuation() {
 		H2HeaderField{'x-test', 'continued'},
 	])
 	split := full.len / 2
-	mut inbound := []u8{}
+	mut inbound := []u8{cap: 64}
 	inbound << h2c_empty_settings
 	inbound << H2Frame(H2HeadersFrame{
 		stream_id:   1
@@ -891,7 +900,7 @@ fn test_h2_conn_continuation() {
 fn test_h2_conn_ping_ack() {
 	// A server PING before the response must be answered with a PING ACK.
 	mut senc := H2HpackEncoder{}
-	mut inbound := []u8{}
+	mut inbound := []u8{cap: 64}
 	inbound << h2c_empty_settings
 	inbound << H2Frame(H2PingFrame{
 		data: [u8(1), 2, 3, 4, 5, 6, 7, 8]
@@ -978,7 +987,7 @@ fn test_h2_conn_large_body_flow_control() {
 	// window, waits, then resumes once the peer grows both the connection and
 	// stream windows.
 	body := 'a'.repeat(1_000).bytes().repeat(70)
-	mut inbound := []u8{}
+	mut inbound := []u8{cap: 64}
 	inbound << h2c_empty_settings
 	inbound << H2Frame(H2WindowUpdateFrame{
 		stream_id:             0
@@ -1061,7 +1070,7 @@ fn build_streamed_response(status string, content_length string, chunks [][]u8) 
 		fields << H2HeaderField{'content-length', content_length}
 	}
 	hdr := senc.encode(fields)
-	mut out := []u8{}
+	mut out := []u8{cap: h2_response_capacity(hdr.len, chunks)}
 	out << h2c_empty_settings
 	out << H2Frame(H2SettingsFrame{
 		ack: true
@@ -1253,7 +1262,7 @@ fn test_h2_response_field_error_rejects_te() {
 // a final 200 HEADERS block that ends the stream.
 fn build_server_interim_stream(interim []H2HeaderField) []u8 {
 	mut senc := H2HpackEncoder{}
-	mut out := []u8{}
+	mut out := []u8{cap: 64}
 	out << h2c_empty_settings
 	out << H2Frame(H2SettingsFrame{
 		ack: true
