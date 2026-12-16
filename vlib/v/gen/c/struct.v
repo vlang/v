@@ -2759,7 +2759,7 @@ fn (g &FlatGen) generic_default_display_type_text(type_text string) string {
 	if specialized == type_text {
 		return type_text
 	}
-	return strip_main_module_qualifier(specialized)
+	return types.strip_main_module_qualifier(specialized)
 }
 
 // generic_default_param_type_name returns the display name (`T.name`) of the
@@ -2771,30 +2771,22 @@ fn (g &FlatGen) generic_default_param_type_name(name string) ?string {
 	}
 	for i, param in g.struct_default_generic_params {
 		if param == name {
-			return typeof_display_type_name(strip_main_module_qualifier(flat.source_type_name(g.struct_default_generic_args.ids[i])))
+			return typeof_display_type_name(types.strip_main_module_qualifier(flat.source_type_name(g.struct_default_generic_args.ids[i])))
 		}
 	}
 	return none
 }
 
-// strip_main_module_qualifier turns `main.Point` into `Point` everywhere in a
-// type text (`[]main.Point`, `map[string]main.Point`), but keeps `domain.Point`.
-fn strip_main_module_qualifier(name string) string {
-	if !name.contains('main.') {
-		return name
-	}
-	mut sb := strings.new_builder(name.len)
-	mut i := 0
-	for i < name.len {
-		if name[i] == `m` && name[i..].starts_with('main.') && (i == 0
-			|| !(name[i - 1].is_alnum() || name[i - 1] == `_` || name[i - 1] == `.`)) {
-			i += 5
-			continue
-		}
-		sb.write_u8(name[i])
-		i++
-	}
-	return sb.str()
+// resolved_struct_decl_name is the name that finds the declaration of a resolved struct type
+// in any module. A program struct has a bare name there, which a lookup in another module
+// takes for the struct of that module if it has one with the same name.
+fn (g &FlatGen) resolved_struct_decl_name(type_name_id u32) u32 {
+	if g.tc.cur_module in ['', 'main', 'builtin'] { return type_name_id }
+	shape := flat.source_type_shape(type_name_id)
+	if shape.has(.dotted) || shape.has(.bracketed) { return type_name_id }
+	decl_module := g.tc.struct_modules[type_name_id] or { return type_name_id }
+	if decl_module !in ['', 'main'] { return type_name_id }
+	return flat.source_type_composition_two(.qualified, flat.source_type_id('main'), type_name_id)
 }
 
 // gen_default_value_for_type emits default value for type output for c.
@@ -2905,8 +2897,8 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 		cpp_start := g.sb.len
 		g.write(g.default_aggregate_open(ct))
 		mut set_fields := map[string]bool{}
-		mut has_field := g.gen_struct_default_fields(clean_typ.source_type_id(), mut set_fields, false)
 		type_name_id := clean_typ.source_type_id()
+		mut has_field := g.gen_struct_default_fields(g.resolved_struct_decl_name(type_name_id), mut set_fields, false)
 		sname_id := if type_name_id in g.tc.structs {
 			type_name_id
 		} else {
@@ -3156,7 +3148,8 @@ fn (mut g FlatGen) struct_needs_default_init(type_name_id u32) bool {
 	return g.struct_needs_default_init_inner(type_name_id, mut visited)
 }
 
-fn (mut g FlatGen) struct_needs_default_init_inner(type_name_id u32, mut visited map[u32]bool) bool {
+fn (mut g FlatGen) struct_needs_default_init_inner(struct_name_id u32, mut visited map[u32]bool) bool {
+	type_name_id := g.resolved_struct_decl_name(struct_name_id)
 	if type_name_id in visited {
 		return false
 	}
@@ -4358,7 +4351,80 @@ fn (mut g FlatGen) generic_shared_field_info(type_name_id u32, field_name string
 	return none
 }
 
+// index_shared_field_names collects the names of all `shared` struct fields:
+// those of the registered declarations, which shared_field_info looks fields up
+// in, and those of the checker's index, which struct_field_is_shared reads.
+// Both are complete once collect_gen_info registered the declarations.
+fn (mut g FlatGen) index_shared_field_names() {
+	g.shared_field_names = map[string]bool{}
+	// A later declaration of a full name replaces its entry, while the short
+	// name keeps the first one: read both tables.
+	for _, info in g.struct_decl_infos {
+		for field_id in info.shared_fields {
+			g.shared_field_names[g.a.node(field_id).value] = true
+		}
+	}
+	for _, info in g.struct_decl_short_infos {
+		for field_id in info.shared_fields {
+			g.shared_field_names[g.a.node(field_id).value] = true
+		}
+	}
+	for _, fields in g.tc.struct_shared_fields {
+		for field_name, _ in fields {
+			g.shared_field_names[field_name] = true
+		}
+	}
+	g.shared_field_names_ready = true
+}
+
+// shared_storage_known_absent reports that this body already found no shared
+// storage for the field of the struct. Like the struct declaration lookups
+// that decide it, the answer depends only on the names, the module and the
+// file, so the body memo keeps it per module and file.
+@[direct_array_access]
+fn (g &FlatGen) shared_storage_known_absent(type_id u32, field string) bool {
+	memo := g.body_context_type_memo()
+	if isnil(memo) || memo.shared_absent.len == 0 {
+		return false
+	}
+	entry := unsafe { &memo.shared_absent[shared_absent_slot(type_id, field)] }
+	return entry.generation == memo.name_generation && entry.type_id == type_id
+		&& entry.field == field
+}
+
+@[direct_array_access]
+fn (g &FlatGen) note_shared_storage_absent(type_id u32, field string) {
+	mut memo := g.body_context_type_memo()
+	if isnil(memo) || memo.shared_absent.len == 0 {
+		return
+	}
+	memo.shared_absent[shared_absent_slot(type_id, field)] = BodySharedAbsentQuery{
+		type_id:    type_id
+		generation: memo.name_generation
+		field:      field
+	}
+}
+
+@[inline]
+fn shared_absent_slot(type_id u32, field string) int {
+	mut h := u64(type_id) * u64(0x9e3779b1) + u64(field.len)
+	if field.len > 0 {
+		h += u64(field[0]) * 31 + u64(field[field.len - 1]) * 131
+	}
+	return int((h >> 7) & u64(body_shared_absent_slots - 1))
+}
+
+// field_name_may_be_shared is false for a field name that no struct declares
+// `shared`: every shared-field lookup of it fails.
+@[inline]
+fn (g &FlatGen) field_name_may_be_shared(field_name string) bool {
+	return !g.shared_field_names_ready || field_name in g.shared_field_names
+}
+
 fn (mut g FlatGen) shared_field_info(type_name_id u32, field_name string) ?SharedFieldInfo {
+	if !g.field_name_may_be_shared(field_name) {
+		return none
+	}
 	type_name := flat.source_type_name(type_name_id)
 	if wrapper := g.shared_type_names[type_name] {
 		return g.shared_field_info(wrapper.inner, field_name)
@@ -4551,6 +4617,9 @@ fn (mut g FlatGen) gen_local_shared_value_selector(base_id flat.NodeId, field st
 }
 
 fn (mut g FlatGen) gen_shared_field_storage_selector(base_id flat.NodeId, base_type0 types.Type, field string, op flat.Op) bool {
+	if !g.field_name_may_be_shared(field) {
+		return false
+	}
 	mut base_type := types.unwrap_pointer(base_type0)
 	if base_type is types.Alias {
 		base_type = types.unwrap_pointer(base_type.base_type)
@@ -4559,10 +4628,15 @@ fn (mut g FlatGen) gen_shared_field_storage_selector(base_id flat.NodeId, base_t
 		return false
 	}
 	struct_type := base_type as types.Struct
-	_ = g.shared_field_info(struct_type.source_type_id(), field) or {
+	struct_id := struct_type.source_type_id()
+	if g.shared_storage_known_absent(struct_id, field) {
+		return false
+	}
+	_ = g.shared_field_info(struct_id, field) or {
 		// The checker keeps an independent, fully qualified shared-field index.
 		// Use it when a worker has a stale short struct name in synthetic code.
-		if !g.tc.struct_field_is_shared(struct_type.source_type_id(), field) {
+		if !g.tc.struct_field_is_shared(struct_id, field) {
+			g.note_shared_storage_absent(struct_id, field)
 			return false
 		}
 		SharedFieldInfo{}
@@ -4592,6 +4666,10 @@ fn (mut g FlatGen) gen_shared_field_storage_selector(base_id flat.NodeId, base_t
 }
 
 fn (mut g FlatGen) gen_shared_field_value_selector(base_id flat.NodeId, base_type0 types.Type, field string, op flat.Op) bool {
+	// Both storage selector attempts below fail for such a field.
+	if !g.field_name_may_be_shared(field) {
+		return false
+	}
 	if g.gen_shared_field_storage_selector(base_id, base_type0, field, op) {
 		g.write('->val')
 		return true
@@ -4834,7 +4912,46 @@ fn (g &FlatGen) generic_struct_init_instance_type(type_name_id u32) ?types.Type 
 	return none
 }
 
+// struct_init_c_type_name returns the C type of a struct literal spelled
+// `type_name_id`. Unless the spelling is a generic application or a flattened
+// generic name, which take the C type of the expected or returned value, the
+// answer only depends on the spelling within one body: the body memo keeps it.
 fn (mut g FlatGen) struct_init_c_type_name(type_name_id u32) string {
+	mut memo := g.body_context_type_memo()
+	if isnil(memo) || memo.struct_init_names.len == 0 {
+		return g.struct_init_c_type_name_uncached(type_name_id)
+	}
+	slot := int(((u64(type_name_id) * u64(0x9e3779b1)) >> 7) & u64(body_struct_init_name_slots - 1))
+	entry := unsafe { &memo.struct_init_names[slot] }
+	if entry.generation == memo.generation && entry.type_id == type_name_id {
+		return entry.name
+	}
+	name := g.struct_init_c_type_name_uncached(type_name_id)
+	if !g.struct_init_c_type_name_reads_context(g.struct_init_import_alias_type_name(type_name_id)) {
+		memo.struct_init_names[slot] = BodyStructInitNameQuery{
+			type_id:    type_name_id
+			generation: memo.generation
+			name:       name
+		}
+	}
+	return name
+}
+
+// struct_init_c_type_name_reads_context reports whether struct_init_c_type_name
+// may consult the expected or returned type for the import-resolved spelling
+// `init_id` (see generic_struct_init_app_ct_from_context and
+// flattened_generic_struct_init_ct_from_context).
+fn (g &FlatGen) struct_init_c_type_name_reads_context(init_id u32) bool {
+	clean_id := flat.source_type_syntax(init_id).trimmed()
+	_, args_source_ids, ok := g.shared_generic_app_parts(clean_id)
+	if ok && args_source_ids.len > 0 {
+		return true
+	}
+	return clean_id != 0 && !flat.source_type_shape(clean_id).has(.bracketed)
+		&& flat.source_type_syntax(clean_id).underscored()
+}
+
+fn (mut g FlatGen) struct_init_c_type_name_uncached(type_name_id u32) string {
 	init_type_name_source_id := g.struct_init_import_alias_type_name(type_name_id)
 	init_type_name_shape := flat.source_type_shape(init_type_name_source_id)
 	typ := g.tc.parse_type(init_type_name_source_id)
@@ -4881,7 +4998,34 @@ fn (mut g FlatGen) struct_init_c_type_name(type_name_id u32) string {
 	return g.struct_cname(info.full_name_text())
 }
 
+// concrete_generic_struct_init_ct finds the C type of the materialized struct
+// instance a generic application spelling names. It scans the whole struct
+// registry, which cgen no longer changes, so the answer is memoized per spelling.
 fn (g &FlatGen) concrete_generic_struct_init_ct(type_name_id u32) ?string {
+	if !isnil(g.generic_init_ct_cache) {
+		mut cache := g.generic_init_ct_cache
+		if cached := cache.get_id(type_name_id) {
+			if cached == 0 {
+				return none
+			}
+			return flat.source_type_name(cached)
+		}
+	}
+	if result := g.concrete_generic_struct_init_ct_uncached(type_name_id) {
+		if result.len > 0 && !isnil(g.generic_init_ct_cache) {
+			mut cache := g.generic_init_ct_cache
+			cache.put_id(type_name_id, flat.source_type_id(result))
+		}
+		return result
+	}
+	if !isnil(g.generic_init_ct_cache) {
+		mut cache := g.generic_init_ct_cache
+		cache.put_id(type_name_id, 0)
+	}
+	return none
+}
+
+fn (g &FlatGen) concrete_generic_struct_init_ct_uncached(type_name_id u32) ?string {
 	base_source_id, args_source_ids, ok := g.shared_generic_app_parts(type_name_id)
 	if !ok || args_source_ids.len == 0 {
 		return none
@@ -7996,8 +8140,19 @@ fn (mut g FlatGen) emit_struct(name string) {
 		if fields.len == 0 {
 			g.writeln('\tE_STRUCT_DECL;')
 		}
-		for f in fields {
-			g.write_struct_field(name, f)
+		if layout := g.tc.struct_layouts[name_id] {
+			for i, gap in layout.padding {
+				if gap > 0 {
+					g.writeln('\tunsigned char __v_padding_${i}[${gap}];')
+				}
+				if i < fields.len {
+					g.write_struct_field(name, fields[i])
+				}
+			}
+		} else {
+			for f in fields {
+				g.write_struct_field(name, f)
+			}
 		}
 		if has_align && g.ccompiler != 'msvc' {
 			g.writeln('} ${struct_decl_alignment_attr(align)};')

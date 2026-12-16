@@ -1106,15 +1106,24 @@ fn test_literal_output_keeps_linux_backtrace_array_iteration_runtime() {
 	os.write_file(source, "fn main() { message := 'Hello, World!'; println(message) }\n")!
 	flags := ['-no-retry-compilation', '-nocache', '-show-timings']
 	for arch in ['amd64', 'arm64'] {
-		c_path := os.join_path(root, 'hello_${arch}.c')
-		mut c_args := flags.clone()
-		c_args << ['-os', 'linux', '-arch', arch, '-d', 'glibc', '-o', c_path, source]
-		generated := cmdexec.run_with_timeout(vexe, c_args, 120_000)
-		assert generated.exit_code == 0, generated.output
-		output := os.read_file(c_path)!
-		assert output.contains('Array_string__join('), c_path
-		assert output.contains('array_get(a, '), c_path
-		assert output.count('array__get(array ') >= 2, c_path
+		for force_bounds in [false, true] {
+			c_path := os.join_path(root, 'hello_${arch}.c')
+			mut c_args := flags.clone()
+			if force_bounds {
+				c_args << '-force-bounds-checking'
+			}
+			c_args << ['-os', 'linux', '-arch', arch, '-d', 'glibc', '-o', c_path, source]
+			generated := cmdexec.run_with_timeout(vexe, c_args, 120_000)
+			assert generated.exit_code == 0, generated.output
+			output := os.read_file(c_path)!
+			assert output.contains('Array_string__join('), c_path
+			if force_bounds {
+				assert output.contains('array_get(a, '), c_path
+			} else {
+				assert output.contains('string val = (*((string*)((a).data) + ('), c_path
+			}
+			assert output.count('array__get(array ') >= 2, c_path
+		}
 	}
 	bin_path := os.join_path(root, 'hello' + $if windows { '.exe' } $else { '' })
 	mut compile_args := flags.clone()

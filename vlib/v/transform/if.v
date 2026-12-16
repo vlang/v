@@ -1312,6 +1312,30 @@ fn (t &Transformer) stmt_value_type_with_smartcasts(id NodeId, contexts []Smartc
 	}
 }
 
+// narrowed_collection_clone_type returns the type of a built-in `.clone()` whose receiver is
+// narrowed to an array, a map or a fixed array. Outside the branch the call is still typed as the
+// sum type or the interface of the receiver (`call_type`). It returns 0 for any other call, also
+// for an alias with a `clone` method of its own, which can return any type.
+fn (t &Transformer) narrowed_collection_clone_type(raw_type u32, narrowed_type u32, call_type u32) u32 {
+	if raw_type == 0 || narrowed_type == 0 || call_type != t.trim_pointer_type(raw_type) {
+		return 0
+	}
+	narrowed := t.trim_pointer_type(narrowed_type)
+	if narrowed == call_type { return 0 }
+	collection := t.normalize_type_alias(narrowed)
+	if !is_array_type(collection) && !source_type_shape(collection).has(.map_type)
+		&& !t.is_fixed_array_type(collection) {
+		return 0
+	}
+	if narrowed != collection {
+		// The lookup also finds the method of another alias of the same collection.
+		if method := t.resolve_alias_receiver_method(narrowed, 'clone') {
+			if t.receiver_method_matches_type_name(method, narrowed) { return 0 }
+		}
+	}
+	return narrowed
+}
+
 // node_type_with_smartcasts supports node type with smartcasts handling for Transformer.
 fn (t &Transformer) node_type_with_smartcasts(id NodeId, contexts []SmartcastContext) u32 {
 	if id < 0 { return 0 }
@@ -1354,6 +1378,8 @@ fn (t &Transformer) node_type_with_smartcasts(id NodeId, contexts []SmartcastCon
 						&& t.normalize_type_alias(t.optional_base_type(call_type)) == t.normalize_type_alias(narrowed_base_type) {
 						return narrowed_base_type
 					}
+					narrowed_clone_type := t.narrowed_collection_clone_type(raw_base_type, narrowed_base_type, call_type)
+					if narrowed_clone_type != 0 { return narrowed_clone_type }
 				}
 			}
 			// `node_type` alone leaves a call's return type unresolved until the
@@ -1543,6 +1569,18 @@ fn (t &Transformer) merge_if_expr_types(current_id u32, next_id u32) u32 {
 		}
 		if t.optional_base_type(next_id) in [flat.source_type_void, flat.source_type_unknown] {
 			return current_id
+		}
+	}
+	// `if x is []int { x.clone() } else { x }`: a branch with a variant and one with its sum type.
+	if t.is_sum_type_name(next_id) && !t.is_sum_type_name(current_id)
+		&& t.sum_target_accepts_variant_type(next_id, current_id) {
+		return next_id
+	}
+	// A narrowed collection and its original interface also need a common result type.
+	if current_shape.has(.array_type) || current_shape.has(.map_type) || t.is_fixed_array_type(current_id) {
+		iface_id := t.resolve_interface_type_name(next_id)
+		if iface_id != 0 && t.interface_impl_satisfies_target(current_id, iface_id) {
+			return next_id
 		}
 	}
 	return current_id

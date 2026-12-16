@@ -69,6 +69,11 @@ const body_method_query_slots = 256
 const body_sum_name_query_slots = 256
 const body_promoted_miss_slots = 1024
 const body_struct_decl_query_slots = 256
+const body_shared_absent_slots = 256
+const body_generic_shadow_slots = 512
+const body_optional_type_slots = 256
+const body_value_c_type_slots = 512
+const body_struct_init_name_slots = 256
 const body_alias_type_name_slots = 1024
 const body_call_name_slots = 1024
 const body_ident_annotation_slots = 1024
@@ -735,6 +740,61 @@ mut:
 	ident_ann_values []&types.Type
 	variadic_queries []BodyVariadicQuery
 	param_queries    []BodyParamTypesQuery
+	// Owner/field pairs without shared storage (gen_shared_field_storage_selector).
+	shared_absent []BodySharedAbsentQuery
+	// plain_concrete_fn_name_shadows_generic results by name.
+	generic_shadows []BodyGenericShadowQuery
+	// optional_type_name results for option and result types, tagged with
+	// `generation` like `ids`/`gens` (see optional_type_name).
+	optional_names []BodyOptionalTypeQuery
+	// value_c_type results, tagged with `generation` like `ids`/`gens`.
+	value_c_types []BodyValueCTypeQuery
+	// struct_init_c_type_name results, tagged with `generation` like `ids`/`gens`.
+	struct_init_names []BodyStructInitNameQuery
+}
+
+// BodyStructInitNameQuery is one struct_init_c_type_name answer of the current body.
+struct BodyStructInitNameQuery {
+	type_id    u32
+	generation u32
+	name       string
+}
+
+// BodyValueCTypeQuery is one value_c_type answer of the current body.
+struct BodyValueCTypeQuery {
+	generation u32
+	hash       u64
+	typ        types.Type = cgen_void_type
+	name       string
+}
+
+// BodyOptionalTypeQuery is one optional_type_name answer for an option or
+// result type, with the registrations that the answer made.
+struct BodyOptionalTypeQuery {
+mut:
+	generation  u32
+	hash        u64
+	typ         types.Type = cgen_void_type
+	name        string
+	payload_id  u32    // needed_optional_types entry of `name`, if nonzero
+	pointer_ct  string // optional_pointer_struct_tags entry, if not empty
+	pointer_tag string
+}
+
+// BodyGenericShadowQuery is one plain_concrete_fn_name_shadows_generic answer,
+// with the size of the signature table it was computed against.
+struct BodyGenericShadowQuery {
+	name       string
+	generation u32
+	signatures int
+	shadows    bool
+}
+
+// BodySharedAbsentQuery records that a struct field has no shared storage.
+struct BodySharedAbsentQuery {
+	type_id    u32
+	generation u32
+	field      string
 }
 
 fn (mut g FlatGen) begin_usable_expr_type_memo() {
@@ -756,6 +816,11 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			sum_name_queries:    []BodySumNameQuery{len: body_sum_name_query_slots}
 			promoted_misses:     []BodyPromotedMissQuery{len: body_promoted_miss_slots}
 			struct_decls:        []BodyStructDeclQuery{len: body_struct_decl_query_slots}
+			shared_absent:       []BodySharedAbsentQuery{len: body_shared_absent_slots}
+			generic_shadows:     []BodyGenericShadowQuery{len: body_generic_shadow_slots}
+			optional_names:      []BodyOptionalTypeQuery{len: body_optional_type_slots}
+			value_c_types:       []BodyValueCTypeQuery{len: body_value_c_type_slots}
+			struct_init_names:   []BodyStructInitNameQuery{len: body_struct_init_name_slots}
 			alias_type_names:    []BodyAliasTypeNameQuery{len: body_alias_type_name_slots}
 			sel_ids:             []int{len: usable_expr_type_memo_slots}
 			sel_gens:            []u32{len: usable_expr_type_memo_slots}
@@ -800,6 +865,15 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 		for i in 0 .. memo.exact_import_gens.len {
 			memo.exact_import_gens[i] = 0
 		}
+		for i in 0 .. memo.optional_names.len {
+			memo.optional_names[i] = BodyOptionalTypeQuery{}
+		}
+		for i in 0 .. memo.value_c_types.len {
+			memo.value_c_types[i] = BodyValueCTypeQuery{}
+		}
+		for i in 0 .. memo.struct_init_names.len {
+			memo.struct_init_names[i] = BodyStructInitNameQuery{}
+		}
 		memo.generation = 1
 	}
 	// The name-keyed entries of the previous body stay valid while this body has
@@ -826,6 +900,12 @@ fn (mut g FlatGen) begin_usable_expr_type_memo() {
 			}
 			for i in 0 .. memo.struct_decls.len {
 				memo.struct_decls[i] = BodyStructDeclQuery{}
+			}
+			for i in 0 .. memo.shared_absent.len {
+				memo.shared_absent[i] = BodySharedAbsentQuery{}
+			}
+			for i in 0 .. memo.generic_shadows.len {
+				memo.generic_shadows[i] = BodyGenericShadowQuery{}
 			}
 			for i in 0 .. memo.alias_type_names.len {
 				memo.alias_type_names[i] = BodyAliasTypeNameQuery{}
@@ -962,6 +1042,7 @@ mut:
 	check_scope_vlib_prefixes      []string
 	user_code_checks               bool
 	force_bounds_checking          bool
+	checked_unsafe                 bool
 	is_shared                      bool
 	interface_exports              []string
 	object_file_mode               bool
@@ -1112,6 +1193,7 @@ mut:
 	concrete_optional_abi_fns      map[string]bool // emitted fn names whose option/result params use __v_option_T ABI
 	fixed_array_typedefs_needed    map[string]FixedArrayTypedefInfo
 	fixed_array_typedefs_ready     bool
+	no_sum_pointer_slots           bool
 	fixed_array_map_key_types      map[string]types.ArrayFixed
 	fn_decl_param_types            map[string][]types.Type
 	fn_decl_variadic               map[string]bool
@@ -1179,6 +1261,9 @@ mut:
 	compiler_vexe_env_setup       bool = true
 	ccompiler                     string
 	target                        pref.Target
+	// Every field name a struct declares `shared` (see index_shared_field_names).
+	shared_field_names       map[string]bool
+	shared_field_names_ready bool
 	// output_cross_c keeps every target-dependent `$if` in the output, guarded by
 	// the C preprocessor, so one generated snapshot compiles on any target.
 	output_cross_c bool
@@ -1202,6 +1287,8 @@ mut:
 	output_error                  string
 	c99_mode                      bool
 	trace_calls                   bool // -d trace: custom call-site hooks
+	callstack                     bool // -d callstack: V call-site frames
+	callstack_call_id             flat.NodeId
 	is_trace_calls                bool // -trace-calls: function-entry logging
 	trace_fns                     []string
 	track_heap                    bool
@@ -1301,6 +1388,7 @@ mut:
 	generic_struct_context_ct_cache &TypeNameLookupCache          = unsafe { nil }
 	struct_cname_cache              &TypeNameLookupCache          = unsafe { nil }
 	unique_struct_ct_cache          &TypeNameLookupCache          = unsafe { nil }
+	generic_init_ct_cache           &TypeNameLookupCache          = unsafe { nil } // generic app spelling -> concrete struct C type (0: none)
 	alias_method_cache              &AliasMethodLookupCache       = unsafe { nil }
 	import_alias_cache              &ContextStringLookupCache     = unsafe { nil }
 	enum_selector_cache             &ContextSourceTypeLookupCache = unsafe { nil }
@@ -1619,6 +1707,12 @@ pub fn (mut g FlatGen) set_check_scope_vroot(vroot string) {
 // generated array access retains its runtime bounds check.
 pub fn (mut g FlatGen) set_force_bounds_checking(enabled bool) {
 	g.force_bounds_checking = enabled
+}
+
+// set_checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
+// direct-array-access code, instead of treating them as unchecked.
+pub fn (mut g FlatGen) set_checked_unsafe(enabled bool) {
+	g.checked_unsafe = enabled
 }
 
 // set_prealloc marks the build as using the -prealloc bump arena.
@@ -2179,6 +2273,7 @@ pub fn FlatGen.new() FlatGen {
 		generic_struct_context_ct_cache:    &TypeNameLookupCache{}
 		struct_cname_cache:                 &TypeNameLookupCache{}
 		unique_struct_ct_cache:             &TypeNameLookupCache{}
+		generic_init_ct_cache:              &TypeNameLookupCache{}
 		alias_method_cache:                 &AliasMethodLookupCache{}
 		import_alias_cache:                 &ContextStringLookupCache{}
 		enum_selector_cache:                &ContextSourceTypeLookupCache{}
@@ -2253,8 +2348,24 @@ const cgen_kind_class_top_level = u8(16) // declaration index entry
 const cgen_kind_class_string_literal = u8(32)
 const cgen_kind_class_sizeof_ref = u8(64) // offsetof_expr / sizeof_expr: referenced_c_structs input
 
-@[inline]
+// cgen_kind_classes holds cgen_kind_class_of for every node kind: the
+// whole-AST scans classify each node with one table read.
+const cgen_kind_classes = cgen_kind_class_table()
+
+fn cgen_kind_class_table() [256]u8 {
+	mut table := [256]u8{}
+	for i in 0 .. 256 {
+		table[i] = cgen_kind_class_of(unsafe { flat.NodeKind(u8(i)) })
+	}
+	return table
+}
+
+@[direct_array_access; inline]
 fn cgen_kind_class(kind flat.NodeKind) u8 {
+	return cgen_kind_classes[u8(kind)]
+}
+
+fn cgen_kind_class_of(kind flat.NodeKind) u8 {
 	return match kind {
 		.file, .module_decl, .global_decl, .fn_decl, .c_fn_decl {
 			cgen_kind_class_metadata | cgen_kind_class_top_level
@@ -2563,6 +2674,7 @@ pub fn (mut g FlatGen) set_suppress_main(enabled bool) {
 pub fn (mut g FlatGen) set_compile_values(values map[string]string) {
 	g.compile_values = values.clone()
 	g.trace_calls = 'trace' in g.compile_values
+	g.callstack = 'callstack' in g.compile_values
 }
 
 // set_track_heap records whether user-provided heap tracking hooks are required.
@@ -4368,6 +4480,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.concrete_optional_abi_fns.clear()
 	g.fixed_array_typedefs_needed.clear()
 	g.fixed_array_typedefs_ready = false
+	g.no_sum_pointer_slots = false
 	g.fixed_array_map_key_types.clear()
 	g.fn_decl_param_types.clear()
 	g.fn_decl_variadic.clear()
@@ -4447,6 +4560,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.generic_struct_context_ct_cache = &TypeNameLookupCache{}
 	g.struct_cname_cache = &TypeNameLookupCache{}
 	g.unique_struct_ct_cache = &TypeNameLookupCache{}
+	g.generic_init_ct_cache = &TypeNameLookupCache{}
 	g.alias_method_cache = &AliasMethodLookupCache{}
 	g.import_alias_cache = &ContextStringLookupCache{}
 	// The import front caches memoize the previous program's import tables,
@@ -4486,6 +4600,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.local_name_exceptions = unsafe { nil }
 	g.c_typedef_shadow_names.clear()
 	g.c_typedef_shadow_names_ready = false
+	g.shared_field_names_ready = false
 	g.c_typedef_shadow_names_plain = false
 	g.generic_app_cache = &GenericAppCache{}
 	g.want_parallel_prep = false
@@ -4496,6 +4611,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	if g.tc.a == unsafe { nil } {
 		g.tc.collect(a)
 	}
+	g.tc.enable_sparse_fn_value_filter()
 	// Built before any worker scope opens: the forks share it, read-only.
 	g.array_method_names = new_array_method_name_index(g.tc.fn_param_types)
 	if source := g.literal_output_program() {
@@ -4517,8 +4633,11 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// including concrete types registered while emitting generic programs.
 	// Worker forks receive independent caches.
 	g.tc.qualify_name_cache = &types.QualifyNameCache{}
+	// The current file's import table is pinned the same way.
+	g.tc.set_import_info_memo(true)
 	defer {
 		g.tc.qualify_name_cache = unsafe { nil }
+		g.tc.set_import_info_memo(false)
 	}
 	g.has_builtins = g.tc.has_builtins
 	g.precompute_shared_alias_pointer_shorts()
@@ -4526,6 +4645,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// only depend on the checked declarations: start them now.
 	g.start_iface_impls_lane(effective_no_parallel)
 	g.collect_gen_info(effective_no_parallel)
+	g.index_shared_field_names()
 	if g.target_libc_headers {
 		g.precompute_thread_type_usage()
 	}
@@ -6084,6 +6204,7 @@ fn (g &FlatGen) new_collect_gen_info_view() FlatGen {
 	view.generic_struct_context_ct_cache = &TypeNameLookupCache{}
 	view.struct_cname_cache = &TypeNameLookupCache{}
 	view.unique_struct_ct_cache = &TypeNameLookupCache{}
+	view.generic_init_ct_cache = &TypeNameLookupCache{}
 	view.alias_method_cache = &AliasMethodLookupCache{}
 	view.import_alias_cache = &ContextStringLookupCache{}
 	view.enum_selector_cache = &ContextSourceTypeLookupCache{}
@@ -6867,6 +6988,10 @@ fn (mut g FlatGen) scan_collect_gen_info_serial() CollectGenInfoScanCounts {
 		// Collection only reads the AST; no helper can reallocate these slots.
 		node := unsafe { &g.a.nodes[node_idx] }
 		class := cgen_kind_class(node.kind)
+		// Most nodes are neither: without a class or a type, every test below fails.
+		if class == 0 && node.typ == 0 {
+			continue
+		}
 		if is_type_metadata_node_of_class(node, class, mut cache) {
 			g.type_metadata_node_ids << node_idx
 		}
@@ -16669,7 +16794,7 @@ mut:
 // AST name bytes and candidate maps remain unchanged throughout a scan. Keep
 // pointer probes local to that scan so later passes cannot reuse stale verdicts.
 struct FixedStorageCandidateNameCacheEntry {
-	data    voidptr
+	data    voidptr = unsafe { nil }
 	len     int
 	matches bool
 }
@@ -18584,6 +18709,11 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			// (indexing, arg passing, memcpy into a destination).
 			ret_t := g.declared_call_return_type(id)
 			if _ := array_fixed_type(ret_t) {
+				// The outer expression unwraps a callstack-instrumented call once.
+				if id == g.callstack_call_id {
+					g.gen_call(id, node)
+					return
+				}
 				g.write('(')
 				g.gen_call(id, node)
 				g.write(').ret_arr')
@@ -19108,6 +19238,8 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 						base_type: child_type
 					}))
 				}
+			} else if node.op == .mul && g.gen_checked_deref(child_id) {
+				// The checked subscript form was emitted.
 			} else {
 				g.gen_prefix_op_operand(node.op, child_id)
 			}
@@ -19813,8 +19945,20 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.array_index_type_for_expected_arg(arr_type.elem_type, node)
 						}
 						c_elem := g.value_c_type(index_type)
-						if g.direct_array_access || g.unsafe_depth > 0
-							|| (node.is_in_range_index() && !g.force_bounds_checking) {
+						// A pointer-to-array base may be a deliberate type-punning idiom
+						// (e.g. `&[]u8(builder)`), where the "array" header is
+						// reinterpreted and its `len` is not a real bound, so only
+						// genuine array values are forced through the checked path.
+						force_check := g.checked_unsafe && !is_ptr
+						skip_bounds_check := !force_check
+							&& (g.direct_array_access || g.unsafe_depth > 0)
+						// Honor forced checks on generated loop accesses even in unsafe blocks.
+						direct := if node.is_in_range_index() {
+							!g.force_bounds_checking
+						} else {
+							skip_bounds_check
+						}
+						if direct {
 							g.write('(*((${c_elem}*)((')
 							g.gen_expr(base_id)
 							g.write(if is_ptr { ')->data' } else { ').data' })
@@ -19870,7 +20014,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.gen_expr(g.a.child(node, 1))
 							g.write('))')
 						} else if unalias_type(base_type) is types.String {
-							if !g.direct_array_access && g.unsafe_depth == 0
+							if (g.checked_unsafe || (!g.direct_array_access && g.unsafe_depth == 0))
 								&& !(node.is_in_range_index() && !g.force_bounds_checking) {
 								index_id := g.a.child(node, 1)
 								index_type := cgen_unalias_type(g.usable_expr_type(index_id))
@@ -19901,17 +20045,22 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.write(']')
 						} else if base_type is types.Pointer {
 							ptr_type := base_type
+							c_elem := if ptr_type.base_type is types.Void {
+								'u8'
+							} else {
+								g.value_c_type(ptr_type.base_type)
+							}
 							if ptr_type.base_type is types.Void {
 								g.write('((u8*)')
 								g.gen_expr(base_id)
 								g.write(')[')
-								g.gen_expr(g.a.child(node, 1))
+								g.gen_cu_checked_index(node, base_id, c_elem)
 								g.write(']')
 							} else {
 								g.write('(')
 								g.gen_expr(base_id)
 								g.write(')[')
-								g.gen_expr(g.a.child(node, 1))
+								g.gen_cu_checked_index(node, base_id, c_elem)
 								g.write(']')
 							}
 						} else {
@@ -21016,7 +21165,8 @@ fn (mut g FlatGen) gen_array_infix_eq(node flat.Node, lhs_id flat.NodeId, rhs_id
 	if node.op !in [.eq, .ne] {
 		return false
 	}
-	if lhs_type is types.Pointer || rhs_type is types.Pointer {
+	if !g.array_eq_operand_supported(lhs_id, lhs_type)
+		|| !g.array_eq_operand_supported(rhs_id, rhs_type) {
 		return false
 	}
 	if g.gen_fixed_array_infix_eq(node, lhs_id, rhs_id, lhs_type, rhs_type) {
@@ -21087,6 +21237,26 @@ fn array_equality_depth_from_elem_type(elem_type types.Type) int {
 		return 1 + array_equality_depth_from_elem_type(clean.elem_type)
 	}
 	return 1
+}
+
+// array_eq_operand_supported accepts every array value, and a pointer operand
+// only when it is the storage of a `mut a []T` parameter. Such a parameter is a
+// semantic array behind a pointer, so `a == b` must compare the arrays. Other
+// pointer operands (`&m1 == &m2`, `&[]T` parameters, pointer aliases) keep
+// comparing addresses.
+fn (g &FlatGen) array_eq_operand_supported(id flat.NodeId, typ types.Type) bool {
+	if typ !is types.Pointer {
+		return true
+	}
+	if array_like_type(typ.base_type) == none {
+		return false
+	}
+	node := g.a.node(id)
+	if node.kind == .paren && node.children_count == 1 {
+		return g.array_eq_operand_supported(g.a.child(node, 0), typ)
+	}
+	return node.kind == .ident && g.current_param_is_mut(node.value)
+		&& !g.current_param_is_mut_pointer(node.value)
 }
 
 fn (g &FlatGen) array_equality_literal_elem_type(id flat.NodeId) ?types.Type {
@@ -25489,9 +25659,11 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('static inline string v3_f64_trimmed(double x, int precision) { if (x == 0.0) return signbit(x) ? v3_c_lit("-0", 2) : v3_c_lit("0", 1); double d = fabs(x); string s = !isfinite(x) || (d < 999999.0 && d >= 0.00001) ? v3_f64_fixed(x, precision) : v3_f64_exp(x, precision > 0 ? precision - 1 : 0, 0); if (s.is_lit) return s; int mant = s.len; int dot = -1; for (int i = 0; i < s.len; ++i) { if (s.str[i] == \'.\') dot = i; if (s.str[i] == \'e\') { mant = i; break; } } if (dot < 0) return s; int end = mant; while (end > dot + 1 && s.str[end - 1] == \'0\') --end; if (end == dot + 1) --end; memmove(s.str + end, s.str + mant, (size_t)(s.len - mant)); s.len -= mant - end; s.str[s.len] = 0; return s; }')
 	g.writeln('static inline string v3_string_plus_sign(string s) { if (s.len > 0 && (s.str[0] == \'-\' || s.str[0] == \'+\')) return s; return string__plus(v3_c_lit("+", 1), s); }')
 	g.writeln("static inline string v3_string_zpad(string s, int width) { if (s.len >= width) return s; int sign = s.len > 0 && (s.str[0] == '-' || s.str[0] == '+'); int pad = width - s.len; u8* out = malloc_noscan((ptrdiff_t)width + 1); int pos = 0; if (sign) out[pos++] = s.str[0]; memset(out + pos, '0', (size_t)pad); pos += pad; memcpy(out + pos, s.str + sign, (size_t)(s.len - sign)); out[width] = 0; return (string){.str = out, .len = width, .is_lit = 0}; }")
-	g.writeln('static inline string v3_int_zpad(${g.int_ct} n, int width) { return v3_string_zpad(int__str(n), width); }')
-	g.writeln('static inline string v3_i64_zpad(i64 n, int width) { return v3_string_zpad(i64__str(n), width); }')
-	g.writeln('static inline string v3_u64_zpad(u64 n, int width) { return v3_string_zpad(u64__str(n), width); }')
+	// v3_string_zpad returns its argument when already wide enough; only a
+	// padded copy makes the str() temporary ours to free (a literal is a no-op).
+	g.writeln('static inline string v3_int_zpad(${g.int_ct} n, int width) { string tmp = int__str(n); string r = v3_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
+	g.writeln('static inline string v3_i64_zpad(i64 n, int width) { string tmp = i64__str(n); string r = v3_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
+	g.writeln('static inline string v3_u64_zpad(u64 n, int width) { string tmp = u64__str(n); string r = v3_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
 	// Zero-pad a formatted float after its sign; `inf`/`nan` are space-padded, as in C.
 	g.writeln("static inline string v3_f64_zpad(string s, int width) { int sign = s.len > 0 && (s.str[0] == '-' || s.str[0] == '+'); if (s.len <= sign || s.str[sign] < '0' || s.str[sign] > '9') return v3_string_pad(s, width, 0); return v3_string_zpad(s, width); }")
 	g.writeln("static inline string v3_string_rpad_zero(string s, int width) { if (s.len >= width) return s; u8* out = malloc_noscan((ptrdiff_t)width + 1); memcpy(out, s.str, (size_t)s.len); memset(out + s.len, '0', (size_t)(width - s.len)); out[width] = 0; return (string){.str = out, .len = width, .is_lit = 0}; }")
@@ -26479,7 +26651,7 @@ fn (mut g FlatGen) emit_fixed_array_typedef(name string, info FixedArrayTypedefI
 	}
 	if g.cached_support_identifiers[name] {
 		emitted[name] = true
-		g.sum_pointer_slot_typedefs_for_array(info.arr)
+		g.sum_pointer_slot_typedefs_for_array(name)
 		return
 	}
 	arr := info.arr
@@ -26492,7 +26664,7 @@ fn (mut g FlatGen) emit_fixed_array_typedef(name string, info FixedArrayTypedefI
 	g.tc.cur_module = old_module
 	emitted[name] = true
 	// Array-dependent pointer-slot aliases must precede structs/callbacks that use them.
-	g.sum_pointer_slot_typedefs_for_array(arr)
+	g.sum_pointer_slot_typedefs_for_array(name)
 }
 
 fn (mut g FlatGen) emit_fixed_array_elem_deps(elem types.Type, needed map[string]FixedArrayTypedefInfo, mut emitted map[string]bool) {
@@ -26559,6 +26731,12 @@ fn (g &FlatGen) global_is_thread_local(name string) bool {
 	return name.contains('__anon_fn_') || g.is_builtin_autostr_addr_state(name)
 		|| g.is_builtin_panic_state(name) || g.is_builtin_arena_top(name)
 		|| g.is_builtin_errno_state(name) || g.is_trace_hook_state(name)
+		|| g.is_debug_callstack(name)
+}
+
+fn (g &FlatGen) is_debug_callstack(name string) bool {
+	return (name == 'g_callstack' || name.ends_with('.g_callstack'))
+		&& (g.global_modules[name] or { '' }) == g.trace_hook_module_name()
 }
 
 fn (g &FlatGen) is_trace_hook_state(name string) bool {
@@ -29185,36 +29363,11 @@ fn decimal_literal_needs_unsigned_suffix(value string) bool {
 	return n > 0x8000000000000000
 }
 
-// negated_long_long_literal finds a wide integer operand through parentheses for signed C negation.
-// A translated file keeps C's literal types: a nondecimal literal that fits 32 bits is an
-// `unsigned int` there, and its negation must wrap at 32 bits, so it gets no `LL` suffix.
+// negated_long_long_literal returns the literal to write with an `LL` suffix when `id` is the
+// operand of a unary minus (types.negated_long_long_literal decides it, for the SSA builder too).
 fn (g &FlatGen) negated_long_long_literal(id flat.NodeId) ?flat.Node {
-	mut literal_id := id
-	mut node := g.a.nodes[int(id)]
-	for node.kind == .paren && node.children_count == 1 {
-		literal_id = g.a.child(&node, 0)
-		node = g.a.nodes[int(literal_id)]
-	}
-	if node.kind == .int_literal && int_literal_needs_long_long_suffix(&node) {
-		if g.expr_is_in_translated_file(literal_id) {
-			if typ := g.tc.translated_integer_literal_type(literal_id) {
-				if integer_sign_kind(typ) > 0 {
-					return none
-				}
-			}
-		}
-		return node
-	}
-	return none
-}
-
-// int_literal_needs_long_long_suffix reports whether a literal above INT_MAX and within the
-// signed 64-bit range needs an `LL` suffix before it is negated. MSVC types such a literal as
-// unsigned long when it fits 32 bits, so an unsuffixed `-2147483648` widens to +2147483648.
-fn int_literal_needs_long_long_suffix(node &flat.Node) bool {
-	text := if node.value.contains_u8(`_`) { node.value.replace('_', '') } else { node.value }
-	value := strconv.parse_uint(text, util.v_literal_parse_base(text), 64) or { return false }
-	return value > 2147483647 && value <= 9223372036854775807
+	literal_id := types.negated_long_long_literal(g.a, g.tc, id) or { return none }
+	return g.a.nodes[int(literal_id)]
 }
 
 fn (mut g FlatGen) precompute_consts() string {
@@ -29963,9 +30116,9 @@ struct CheckedIntegerBounds {
 	max_value   string
 }
 
-fn checked_integer_bounds(typ types.Type) ?CheckedIntegerBounds {
+fn (g &FlatGen) checked_integer_bounds(typ types.Type) ?CheckedIntegerBounds {
 	if typ is types.Alias {
-		return checked_integer_bounds(typ.base_type)
+		return g.checked_integer_bounds(typ.base_type)
 	}
 	if typ is types.Rune {
 		return CheckedIntegerBounds{
@@ -29992,7 +30145,7 @@ fn checked_integer_bounds(typ types.Type) ?CheckedIntegerBounds {
 	if !primitive.props.has(.integer) {
 		return none
 	}
-	bits := if primitive.size == 0 { 32 } else { int(primitive.size) }
+	bits := if primitive.size == 0 { g.target.pointer_bits } else { int(primitive.size) }
 	if primitive.props.has(.unsigned) {
 		max_value := match bits {
 			8 { 'UINT8_MAX' }
@@ -30272,7 +30425,7 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 		return false
 	}
 	result_type := g.usable_expr_type(id)
-	checked_integer_bounds(result_type) or { return false }
+	bounds := g.checked_integer_bounds(result_type) or { return false }
 	c_type := g.translated_numeric_c_type(lhs_id, result_type)
 	if c_type.len == 0 {
 		return false
@@ -30283,7 +30436,7 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 	g.gen_expr(lhs_id)
 	g.write('); ')
 	g.gen_checked_integer_division_value(lhs_tmp, rhs_tmp, rhs_id, result_type, c_type,
-		node.op, !g.expr_is_in_translated_file(lhs_id))
+		node.op, bounds.min_value, !g.expr_is_in_translated_file(lhs_id))
 	g.write('; })')
 	return true
 }
@@ -30292,18 +30445,20 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 // statements of a GNU statement expression whose value is the result, keeping
 // `rhs` in `rhs_tmp`. A zero divisor panics, and so does the overflowing
 // `min / -1` (and `min % -1`) under `-check-overflow`, which C leaves undefined.
-fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp string, rhs_id flat.NodeId, result_type types.Type, c_type string, op flat.Op, allow_overflow_check bool) {
-	g.write('${c_type} ${rhs_tmp} = (${c_type})(')
-	if op in [.div_assign, .mod_assign] {
+fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp string, rhs_id flat.NodeId, operand_type types.Type, c_type string, op flat.Op, min_value string, allow_overflow_check bool) {
+	compound := op in [.div_assign, .mod_assign]
+	rhs_type := if compound { g.value_c_type(operand_type) } else { c_type }
+	g.write('${rhs_type} ${rhs_tmp} = (${rhs_type})(')
+	if compound {
 		// Like the other compound assignments, the divisor of `*p /= y` is generated
-		// as a value of the assigned type (a plain `gen_expr` can emit it as `&y`).
-		g.gen_expr_with_expected_type(rhs_id, result_type)
+		// as a value of the operand type (a plain `gen_expr` can emit it as `&y`).
+		g.gen_expr_with_expected_type(rhs_id, operand_type)
 	} else {
 		g.gen_expr(rhs_id)
 	}
 	g.write('); ')
 	if allow_overflow_check && g.overflow_checks_active() {
-		if kind := g.checked_int_kind(result_type) {
+		if kind := g.checked_int_kind(operand_type) {
 			if !kind.unsigned {
 				op_name := if op in [.div, .div_assign] { 'div' } else { 'mod' }
 				g.write('(${c_type})builtin__overflow__${op_name}_${kind.helper_suffix()}(${lhs_text}, ${rhs_tmp})')
@@ -30313,7 +30468,13 @@ fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp s
 	}
 	message := if op in [.div, .div_assign] { 'division by zero' } else { 'modulo by zero' }
 	op_text := if op in [.div, .div_assign] { '/' } else { '%' }
-	g.write('if (${rhs_tmp} == 0) v_panic(_S("${message}")); (${c_type})(${lhs_text} ${op_text} ${rhs_tmp})')
+	g.write('if (${rhs_tmp} == 0) v_panic(_S("${message}")); ')
+	// C leaves both operations undefined when the signed quotient cannot fit.
+	if min_value.len > 0 {
+		wrapped := if op_text == '/' { min_value } else { '0' }
+		g.write('${rhs_tmp} == -1 && ${lhs_text} == ${min_value} ? (${c_type})${wrapped} : ')
+	}
+	g.write('(${c_type})(${lhs_text} ${op_text} ${rhs_tmp})')
 }
 
 fn (mut g FlatGen) translated_numeric_c_type(id flat.NodeId, typ types.Type) string {
@@ -30350,11 +30511,7 @@ fn (mut g FlatGen) gen_translated_numeric_arithmetic(id flat.NodeId, node flat.N
 }
 
 fn (g &FlatGen) expr_is_in_translated_file(id flat.NodeId) bool {
-	if isnil(g.tc) || g.tc.translated_files.len == 0 || int(id) < 0 || int(id) >= g.a.nodes.len {
-		return false
-	}
-	file := g.a.source_files[g.a.node(id).pos.id] or { return false }
-	return g.tc.translated_files[file.name]
+	return types.node_is_in_translated_file(g.a, g.tc, id)
 }
 
 fn (g &FlatGen) translated_comparison_integer_width(typ types.Type) int {

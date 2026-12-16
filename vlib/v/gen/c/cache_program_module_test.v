@@ -1500,6 +1500,32 @@ fn test_fixed_array_address_to_byte_pointer_decl_uses_data_pointer() {
 	tc.pop_scope()
 }
 
+fn test_integer_alias_compound_division_dispatches_overloads() {
+	for op in [flat.Op.div_assign, .mod_assign] {
+		mut a := flat.FlatAst.new()
+		lhs := stmt_test_node(mut a, .ident, 'value', [])
+		rhs := stmt_test_node(mut a, .ident, 'divisor', [])
+		assign := stmt_test_node(mut a, .assign, '', [lhs, rhs])
+		a.nodes[int(assign)].op = op
+		mut tc := types.TypeChecker.new(&a)
+		alias := types.Type(types.Alias{
+			name_id:   flat.source_type_id('CustomInt')
+			base_type: &types.Type(types.int_)
+		})
+		tc.register_synth_type(lhs, alias)
+		tc.register_synth_type(rhs, alias)
+		method := if op == .div_assign { 'CustomInt./' } else { 'CustomInt.%' }
+		tc.fn_ret_types[method] = alias
+		mut g := FlatGen.new()
+		g.a = &a
+		g.tc = &tc
+		g.has_builtins = true
+		g.gen_assign(a.nodes[int(assign)])
+		code := g.sb.str()
+		assert code.contains('value = ${g.cname(method)}(value, divisor)'), code
+	}
+}
+
 fn test_mut_parameter_power_assign_uses_scalar_result_type() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
