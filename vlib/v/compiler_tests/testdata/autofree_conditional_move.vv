@@ -1,0 +1,193 @@
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/autofree_map_interpolation_heap.h"
+
+fn C.interpolation_heap_start()
+fn C.interpolation_heap_stop() int
+
+struct Name {
+	s string
+}
+
+struct Insert {
+	name Name
+}
+
+fn (i Insert) run() int {
+	return i.name.s.len
+}
+
+fn make(n int) Name {
+	return Name{
+		s: 'x'.repeat(n + 1)
+	}
+}
+
+// The receiver literal gets an independent copy of `name` (issue #33765).
+fn receiver_literal_in_if(n int, with_data bool) int {
+	name := make(n)
+	mut total := name.s.len
+	if with_data {
+		total += Insert{
+			name: name
+		}.run()
+	}
+	return total
+}
+
+fn receiver_literal(n int) int {
+	name := make(n)
+	mut total := name.s.len
+	total += Insert{
+		name: name
+	}.run()
+	return total
+}
+
+fn string_pushed_in_if(n int, c bool) int {
+	s := 'y'.repeat(n + 1)
+	mut out := []string{}
+	if c {
+		out << s
+	}
+	return out.len + s.len
+}
+
+fn string_pushed_in_nested_if(n int, a bool, b bool) int {
+	s := 'y'.repeat(n + 1)
+	mut out := []string{}
+	if a {
+		if b {
+			out << s
+		}
+	}
+	return out.len
+}
+
+fn string_pushed_before_return(n int, c bool) int {
+	s := 'y'.repeat(n + 1)
+	mut out := []string{}
+	if c {
+		out << s
+		if out.len > 0 {
+			return out.len + s.len
+		}
+	}
+	return out.len
+}
+
+fn string_pushed_in_match(n int, k int) int {
+	s := 'y'.repeat(n + 1)
+	mut out := []string{}
+	match k {
+		0 { out << s }
+		1 {}
+		else { out << s }
+	}
+	return out.len
+}
+
+fn string_pushed_in_loop(n int) int {
+	s := 'y'.repeat(n + 1)
+	mut out := []string{}
+	for _ in 0 .. 2 {
+		out << s
+	}
+	return out.len + s.len
+}
+
+fn string_assigned_in_if(n int, c bool) int {
+	s := 'y'.repeat(n + 1)
+	mut keep := 'z'.repeat(2)
+	if c {
+		keep = s
+	}
+	return keep.len + s.len
+}
+
+fn string_stored_in_map_in_if(n int, c bool) int {
+	s := 'y'.repeat(n + 1)
+	mut m := map[string]string{}
+	if c {
+		m['a'] = s
+	}
+	return m.len + s.len
+}
+
+fn string_in_literals_in_if(n int, c bool) int {
+	s := 'y'.repeat(n + 1)
+	mut total := 0
+	if c {
+		arr := [s, 'k']
+		m := {
+			'a': s
+		}
+		total = arr.len + m.len
+	}
+	return total + s.len
+}
+
+@[manualfree]
+fn manualfree_conditional_append(n int, append_value bool) {
+	s := 'm'.repeat(n + 1)
+	mut out := []string{}
+	if append_value {
+		out << s
+	} else {
+		// No transfer took place.
+		unsafe { s.free() }
+	}
+	// Free the array and any string transferred to it.
+	unsafe { out.free() }
+}
+
+fn main() {
+	C.interpolation_heap_start()
+	manualfree_conditional_append(2, true)
+	manualfree_conditional_append(2, false)
+	assert C.interpolation_heap_stop() == 0, 'manualfree conditional append leaked'
+
+	// Preallocated, so growing it is not counted as a live allocation.
+	mut results := []int{cap: 16}
+	C.interpolation_heap_start()
+	for i in 0 .. 3 {
+		results << receiver_literal_in_if(i, false)
+		results << receiver_literal_in_if(i, true)
+		results << receiver_literal(i)
+	}
+	assert C.interpolation_heap_stop() == 0, 'receiver literals leaked'
+	receiver_results := [1, 2, 2, 2, 4, 4, 3, 6, 6]!
+	assert results.len == receiver_results.len
+	for i, expected in receiver_results {
+		assert results[i] == expected
+	}
+	results.clear()
+	C.interpolation_heap_start()
+	for c in [false, true] {
+		results << string_pushed_in_if(1, c)
+		results << string_pushed_before_return(1, c)
+		results << string_assigned_in_if(1, c)
+		results << string_stored_in_map_in_if(1, c)
+		results << string_in_literals_in_if(1, c)
+		for b in [false, true] {
+			results << string_pushed_in_nested_if(1, c, b)
+		}
+	}
+	assert C.interpolation_heap_stop() == 0, 'conditionally moved strings leaked'
+	branch_results := [2, 0, 4, 2, 2, 0, 0, 3, 3, 4, 3, 5, 0, 1]!
+	assert results.len == branch_results.len
+	for i, expected in branch_results {
+		assert results[i] == expected
+	}
+	results.clear()
+	C.interpolation_heap_start()
+	for k in 0 .. 3 {
+		results << string_pushed_in_match(1, k)
+	}
+	results << string_pushed_in_loop(1)
+	assert C.interpolation_heap_stop() == 0, 'strings moved in match arms or loops leaked'
+	loop_results := [1, 0, 1, 4]!
+	assert results.len == loop_results.len
+	for i, expected in loop_results {
+		assert results[i] == expected
+	}
+	println('ok')
+}
