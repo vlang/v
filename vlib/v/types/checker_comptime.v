@@ -2194,7 +2194,8 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		}
 	}
 	node := tc.a.nodes[idx]
-	if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_value'] {
+	if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_value',
+		'__v3_comptime_type'] {
 		// Check every source expression normally, including its call arguments and
 		// generic instances, but do not make compile-time calls runtime dependencies.
 		if node.value == '__v3_comptime_value' && node.children_count == 2 {
@@ -2230,6 +2231,9 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 	if tc.shared_map_autolock_possible() {
 		if tc.lock_depth == 0 {
 			if autolock := tc.shared_map_autolock(id, node) {
+				$if ownership ? {
+					tc.ownership_check_read_lock(autolock.base, autolock.mode)
+				}
 				tc.enter_shared_map_autolock(autolock)
 				shared_map_autolock_key = autolock.key
 			}
@@ -2725,7 +2729,11 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 				tc.ownership_mark_array_append_expr(array_id, tc.a.child(&node, 1), id)
 			}
 		} else if node.kind == .infix && node.op == .arrow && node.children_count >= 2 {
-			tc.ownership_consume_expr(tc.a.child(&node, 1), 'channel send', id)
+			rhs := tc.a.child(&node, 1)
+			if tc.ownership_checks_threads() {
+				tc.ownership_check_thread_expr(rhs, 'channel send')
+			}
+			tc.ownership_consume_expr(rhs, 'channel send', id)
 		}
 	}
 }
@@ -3260,6 +3268,11 @@ fn (mut tc TypeChecker) check_spawn_expr(id flat.NodeId, node flat.Node) {
 					tc.record_error_at(.call_arg_mismatch, 'function in `spawn` statement cannot contain mutable non-reference arguments', arg_id, arg.pos)
 				}
 			}
+		}
+	}
+	$if ownership ? {
+		if child.kind == .call && tc.ownership_checks_threads() {
+			tc.ownership_check_spawn(child_id, *child)
 		}
 	}
 	tc.check_node(child_id)
@@ -6001,6 +6014,10 @@ fn (mut tc TypeChecker) record_interface_implementation_error_with_mut_receiver(
 	expected_name_id := tc.interface_metadata_name(expected.source_type_id())
 	expected_name := flat.source_type_name(expected_name_id)
 	expected_display := expected_name.all_after_last('.')
+	if !tc.spec_interface_accepts(actual_name_id, expected_name_id) {
+		tc.record_error_at(kind, 'specification interface requires an explicit same-file checked implementation', id, pos)
+		return true
+	}
 	mut missing_methods := false
 	for method in tc.interface_abstract_method_names(expected_name_id) {
 		expected_key := tc.interface_method_signature_key(expected_name_id, method) or {
@@ -14660,6 +14677,9 @@ fn (mut tc TypeChecker) check_lock_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, '`${tc.source_text_for_node(object_id)}` must be declared as `shared` ${object_type} to be locked', object_id, object.pos)
 		}
 		if is_shared {
+			$if ownership ? {
+				tc.ownership_check_read_lock(object_id, mode)
+			}
 			if unstable_id := tc.lock_object_unstable_dependency(object_id) {
 				tc.record_error_at(.assignment_mismatch, 'cannot lock `${tc.source_text_for_node(object_id)}`: selector bases and indices must be stable expressions', unstable_id, tc.a.node(unstable_id).pos)
 			}
@@ -15379,8 +15399,34 @@ fn (mut tc TypeChecker) check_for_in_mutable_container(loop flat.Node, key_id fl
 	}
 	mut diagnostic_id := container_id
 	mut container := tc.a.node(diagnostic_id)
-	for container.kind in [.paren, .or_expr, .postfix] && container.children_count > 0 {
-		diagnostic_id = tc.a.child(container, 0)
+	mut direct_slice := true
+	mut shared_row := false
+	for container.children_count > 0 {
+		base_id := tc.a.child(container, 0)
+		if container.kind == .index && tc.resolved_call_sym(diagnostic_id) == none {
+			if container.value == 'range' {
+				// An inner fixed-array slice copies its elements, but nested
+				// dynamic arrays and maps still share their backing storage.
+				if !direct_slice && !shared_row && tc.for_in_iterable_type(base_id) is ArrayFixed {
+					return
+				}
+				direct_slice = false
+			} else {
+				// A slice of an indexed row writes through to the outer array.
+				if direct_slice {
+					break
+				}
+				row_source := tc.for_in_iterable_type(base_id)
+				if row_source !is Array && row_source !is ArrayFixed && row_source !is Map {
+					break
+				}
+				row := tc.for_in_iterable_type(diagnostic_id)
+				shared_row = shared_row || row is Array || row is Map
+			}
+		} else if container.kind !in [.paren, .or_expr, .postfix] {
+			break
+		}
+		diagnostic_id = base_id
 		container = tc.a.node(diagnostic_id)
 	}
 	if container.kind == .ident {

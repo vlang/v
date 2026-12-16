@@ -47,10 +47,11 @@ mut:
 }
 
 struct CCallArg {
-	value_id int
-	typ      ssa.TypeID
-	reg      int
-	on_stack bool
+	value_id    int
+	typ         ssa.TypeID
+	reg         int
+	on_stack    bool
+	promote_f32 bool
 }
 
 struct RegCandidate {
@@ -1537,6 +1538,13 @@ fn (mut g Gen) gen_instr(val_id int) {
 								}
 							}
 						}
+						// Preserve the widened value modulo the unsigned destination width.
+						if dest_typ_id > 0 && dest_typ_id < g.m.type_store.types.len {
+							dest_typ := g.m.type_store.types[dest_typ_id]
+							if dest_typ.kind == .int_t && dest_typ.is_unsigned {
+								g.canonicalize_narrow_int(dest_typ)
+							}
+						}
 					}
 					g.store_reg_to_val(0, val_id)
 				}
@@ -2039,6 +2047,13 @@ fn (mut g Gen) gen_c_extern_call(val_id int, instr ssa.Instruction) {
 	gp_regs := [7, 6, 2, 1, 8, 9]
 	mut gp_index := if ret_indirect { 1 } else { 0 }
 
+	fn_val := g.m.values[instr.operands[0]]
+	variadic_start := if fn_val.kind == .func_ref && fn_val.index >= 0
+		&& fn_val.index < g.m.funcs.len && g.m.funcs[fn_val.index].is_variadic {
+		g.m.funcs[fn_val.index].variadic_start
+	} else {
+		-1
+	}
 	mut args := []CCallArg{}
 	mut stack_args := 0
 	mut float_args := 0
@@ -2050,18 +2065,23 @@ fn (mut g Gen) gen_c_extern_call(val_id int, instr ssa.Instruction) {
 			arg_typ = g.m.values[value_id].typ
 		}
 		if g.is_float_type(arg_typ) {
+			// The C default argument promotions widen only unnamed float arguments.
+			promote_f32 := variadic_start >= 0 && param_index >= variadic_start
+				&& g.is_f32_type(arg_typ)
 			if float_args < 8 {
 				args << CCallArg{
-					value_id: value_id
-					typ:      arg_typ
-					reg:      float_args
+					value_id:    value_id
+					typ:         arg_typ
+					reg:         float_args
+					promote_f32: promote_f32
 				}
 				float_args++
 			} else {
 				args << CCallArg{
-					value_id: value_id
-					typ:      arg_typ
-					on_stack: true
+					value_id:    value_id
+					typ:         arg_typ
+					on_stack:    true
+					promote_f32: promote_f32
 				}
 				stack_args++
 			}
@@ -2092,7 +2112,14 @@ fn (mut g Gen) gen_c_extern_call(val_id int, instr ssa.Instruction) {
 	for i := args.len - 1; i >= 0; i-- {
 		arg := args[i]
 		if arg.on_stack {
-			g.load_val_to_reg(0, arg.value_id)
+			if arg.promote_f32 {
+				g.load_f32_operand_bits(arg.value_id, 0)
+				asm_movd_xmm0_eax(mut g)
+				asm_cvtss2sd_xmm0(mut g)
+				asm_movq_rax_xmm0(mut g)
+			} else {
+				g.load_val_to_reg(0, arg.value_id)
+			}
 			asm_push(mut g, rax)
 		}
 	}
@@ -2104,6 +2131,9 @@ fn (mut g Gen) gen_c_extern_call(val_id int, instr ssa.Instruction) {
 			if g.is_f32_type(arg.typ) {
 				g.load_f32_operand_bits(arg.value_id, 0)
 				asm_movd_xmm_eax(mut g, u8(arg.reg))
+				if arg.promote_f32 {
+					asm_cvtss2sd_xmm(mut g, u8(arg.reg))
+				}
 			} else {
 				g.load_float_bits_to_reg(arg.value_id, 0)
 				asm_movq_xmm_rax(mut g, u8(arg.reg))
@@ -2117,7 +2147,6 @@ fn (mut g Gen) gen_c_extern_call(val_id int, instr ssa.Instruction) {
 	if float_args > 0 {
 		asm_mov_reg_imm32(mut g, rax, u32(float_args))
 	}
-	fn_val := g.m.values[instr.operands[0]]
 	if is_indirect {
 		g.load_val_to_reg(int(r10), instr.operands[0])
 		asm_call_r10(mut g)

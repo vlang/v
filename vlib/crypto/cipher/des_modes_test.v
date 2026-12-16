@@ -201,3 +201,19 @@ fn check_des_ofb(encryption_block cipher.Block, decryption_block cipher.Block, e
 	expected_plaintext := unsafe { des_plaintext.str.vbytes(des_plaintext.len) }
 	assert decoded == expected_plaintext
 }
+
+struct StreamCipher {
+	cipher cipher.Stream
+}
+
+fn test_cfb_stream_cipher() ! {
+	key := '123456789012345678901234'.bytes()
+	iv := 'abcdegfh'.bytes()
+
+	block := des.new_cipher(key[..8])
+	c := cipher.new_cfb_encrypter(block, iv)
+
+	_ := StreamCipher{
+		cipher: c
+	}
+}

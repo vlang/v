@@ -347,6 +347,7 @@ pub enum TypeErrorKind {
 	unhandled_node
 	unsupported_generic
 	compile_error
+	thread_safety
 }
 
 // CallInfo stores call info metadata used by types.
@@ -1308,6 +1309,8 @@ pub mut:
 	non_exhaustive_sums                   map[u32]bool
 	enum_modules                          map[u32]string
 	sum_modules                           map[u32]string
+	spec_interface_files                  map[u32]string
+	spec_contract_structs                 map[u32]bool
 	interface_names                       map[u32]bool
 	interface_generic_params              map[u32][]u32
 	interface_fields                      map[u32][]StructField
@@ -1476,6 +1479,7 @@ pub mut:
 	reject_unsupported_generics   bool
 	checker_fixture_mode          bool
 	is_test                       bool
+	omitted_test_files            map[string][]string // same-module test files of a test build that this build did not compile, by module
 	checked_comptime_method_calls map[u64][]ComptimeMethodCallInstance
 	comptime_method_calls_by_decl map[int]map[int]bool
 	check_concrete_generic_bodies bool        // `-check` checks the concrete clones of the program's generics for fields and methods their types lack, and for arrays and maps with the wrong element layout
@@ -1912,6 +1916,8 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		non_exhaustive_sums:                   tc.non_exhaustive_sums
 		enum_modules:                          tc.enum_modules
 		sum_modules:                           tc.sum_modules
+		spec_interface_files:                  tc.spec_interface_files
+		spec_contract_structs:                 tc.spec_contract_structs
 		interface_names:                       tc.interface_names
 		interface_generic_params:              tc.interface_generic_params
 		interface_fields:                      tc.interface_fields
@@ -1997,6 +2003,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		reject_unsupported_generics:           tc.reject_unsupported_generics
 		checker_fixture_mode:                  tc.checker_fixture_mode
 		is_test:                               tc.is_test
+		omitted_test_files:                    tc.omitted_test_files
 		// Reflection argument caches belong to semantic checking, not lookup or
 		// transform views that may outlive the arena where those caches were made.
 		checked_comptime_method_calls:         map[u64][]ComptimeMethodCallInstance{}
@@ -2349,6 +2356,8 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 	tc.non_exhaustive_sums = tc.non_exhaustive_sums.clone()
 	tc.enum_modules = clone_owned_source_type_string_map(tc.enum_modules)
 	tc.sum_modules = clone_owned_source_type_string_map(tc.sum_modules)
+	tc.spec_interface_files = clone_owned_source_type_string_map(tc.spec_interface_files)
+	tc.spec_contract_structs = tc.spec_contract_structs.clone()
 	tc.interface_names = tc.interface_names.clone()
 	tc.interface_generic_params = clone_owned_id_list_map(tc.interface_generic_params)
 	tc.interface_fields = clone_owned_source_type_struct_field_map(tc.interface_fields)
@@ -4953,6 +4962,9 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 				}
 				tc.struct_modules[qname_id] = tc.cur_module
 				tc.struct_files[qname_id] = tc.cur_file
+				if (node.flags & flat.node_flag_spec_contract_struct) != 0 {
+					tc.spec_contract_structs[qname_id] = true
+				}
 				if node.generic_params().len > 0 {
 					param_ids := generic_param_ids(node.generic_params())
 					tc.struct_generic_params[qname_id] = param_ids
@@ -5055,6 +5067,9 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 			.interface_decl {
 				qname_id := tc.qualify_decl_name_id(node.source_value_id())
 				tc.interface_names[qname_id] = true
+				if (node.flags & flat.node_flag_spec_interface) != 0 {
+					tc.spec_interface_files[qname_id] = tc.cur_file
+				}
 				if node.generic_params().len > 0 {
 					param_ids := generic_param_ids(node.generic_params())
 					tc.interface_generic_params[qname_id] = param_ids
@@ -9951,6 +9966,12 @@ mut:
 	alive bool
 }
 
+// A private constant can only be named by its own module.
+struct PrivateConstCandidate {
+	index       int
+	file_module string
+}
+
 // diagnose_unused_private_declarations reports private declarations that are not reachable from used code.
 pub fn (mut tc TypeChecker) diagnose_unused_private_declarations(used_fns map[string]bool) {
 	if tc.errors.len > 0 || !tc.has_main_module_fn_main() {
@@ -10249,7 +10270,7 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 	// Maps a referenced spelling (name or module-qualified name) to the
 	// candidate indexes it keeps alive.
 	mut fn_keys := map[string][]int{}
-	mut const_keys := map[string][]int{}
+	mut const_keys := map[string][]PrivateConstCandidate{}
 	mut module_name := ''
 	// The files of each module, by the module identity the checker resolved, for
 	// the skipped `$if` branch records, which are keyed by file.
@@ -10329,9 +10350,13 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 				node_id:     field_id
 				position:    field.pos
 			}
-			const_keys[field.value] << cand_idx
+			key := PrivateConstCandidate{
+				index:       cand_idx
+				file_module: file_module
+			}
+			const_keys[field.value] << key
 			if qname != field.value {
-				const_keys[qname] << cand_idx
+				const_keys[qname] << key
 			}
 		}
 	}
@@ -10347,9 +10372,24 @@ fn (mut tc TypeChecker) unused_private_declarations(used_fns map[string]bool, li
 	tc.scan_unused_candidate_references(fn_keys, const_keys, mut alive)
 	// A private declaration named in a `$if` branch this build does not take is
 	// used there (see used_in_skipped_comptime_branch).
+	mut omitted_sources := map[string][]string{}
 	for cand_idx, cand in candidates {
 		if !alive[cand_idx] && tc.used_in_skipped_comptime_branch(cand, module_files) {
 			alive[cand_idx] = true
+		}
+		// A test build that compiled only some of a module's test files cannot
+		// tell whether the omitted ones use the declaration; a name spelled in
+		// one of them counts as used there (see omitted_test_sources).
+		if !alive[cand_idx] && cand.file_module in tc.omitted_test_files {
+			if cand.file_module !in omitted_sources {
+				omitted_sources[cand.file_module] = tc.omitted_test_sources(cand.file_module)
+			}
+			for text in omitted_sources[cand.file_module] {
+				if source_mentions_name(text, cand.name) {
+					alive[cand_idx] = true
+					break
+				}
+			}
 		}
 	}
 	tc.mark_fns_named_in_generic_bodies(candidates, fn_keys, used_fns, mut alive)
@@ -10486,6 +10526,43 @@ fn (tc &TypeChecker) used_in_skipped_comptime_branch(cand UnusedDeclCandidate, m
 		}
 	}
 	return false
+}
+
+// omitted_test_sources reads the omitted test files of `module_name` (see
+// omitted_test_files). A name in a comment or a string of one of them counts
+// as a use, as it does for the skipped-branch record above: withholding a
+// notice is harmless beside reporting a used declaration as unused.
+fn (tc &TypeChecker) omitted_test_sources(module_name string) []string {
+	mut texts := []string{}
+	for path in tc.omitted_test_files[module_name] {
+		texts << os.read_file(path) or { '' }
+	}
+	return texts
+}
+
+// source_mentions_name reports whether `name` occurs in `source` as a whole
+// identifier, not as part of a longer one.
+fn source_mentions_name(source string, name string) bool {
+	if name.len == 0 || source.len < name.len {
+		return false
+	}
+	mut start := 0
+	for start + name.len <= source.len {
+		idx := source[start..].index(name) or { return false }
+		pos := start + idx
+		end := pos + name.len
+		before_ok := pos == 0 || !is_ident_byte(source[pos - 1])
+		after_ok := end == source.len || !is_ident_byte(source[end])
+		if before_ok && after_ok {
+			return true
+		}
+		start = pos + 1
+	}
+	return false
+}
+
+fn is_ident_byte(b u8) bool {
+	return (b >= `a` && b <= `z`) || (b >= `A` && b <= `Z`) || (b >= `0` && b <= `9`) || b == `_`
 }
 
 fn (tc &TypeChecker) declaration_contains_error(node flat.Node) bool {
@@ -13440,6 +13517,14 @@ fn (mut tc TypeChecker) check_interface_reserved_parameter_names() {
 			continue
 		}
 		tc.check_interface_field_method_collisions(node)
+		if tc.spec_interface_files.len > 0 {
+			iface_id := tc.qualify_decl_name_id(node.source_value_id())
+			for embed in tc.interface_embeds.type_ids(iface_id) or { []u32{} } {
+				if tc.interface_metadata_name(embed) in tc.spec_interface_files {
+					tc.record_error_at(.assignment_mismatch, 'specification interfaces cannot be embedded', flat.NodeId(index), node.pos)
+				}
+			}
+		}
 		for i in 0 .. node.children_count {
 			field := tc.child_of_kind(node, i, .interface_field) or { continue }
 			for j in 0 .. field.children_count {
@@ -15870,6 +15955,16 @@ fn (tc &TypeChecker) new_error_kind_since(start int, kind TypeErrorKind) bool {
 
 // check_decl_type_strings validates check decl type strings state for types.
 fn (mut tc TypeChecker) check_decl_type_strings(node_id flat.NodeId, node flat.Node) {
+	if tc.a.meta_type_annotations.len > 0 {
+		if original := tc.a.meta_type_annotations[int(node_id)] {
+			tc.check_inferred_type_witnesses(original)
+		}
+		for child_id in tc.a.children_of(&node) {
+			if original := tc.a.meta_type_annotations[int(child_id)] {
+				tc.check_inferred_type_witnesses(original)
+			}
+		}
+	}
 	mut generic_params := tc.infer_decl_generic_params(node)
 	if node.kind == .type_decl && node.generic_params().len == 0 {
 		for name in tc.fixed_array_map_alias_generic_params(node.typ) {
@@ -17209,6 +17304,9 @@ fn (mut tc TypeChecker) check_type_string_for_unsupported_generics(typ_id u32, n
 	}
 	node := tc.a.node(node_id)
 	if node.kind == .sql_expr && node.value.starts_with('querydata ') && clean_id == checker_source_orm_query_data {
+		return
+	}
+	if node.kind == .fn_decl && clean_id == flat.source_type_meta {
 		return
 	}
 	if clean_id in [flat.source_type_generic, checker_source_params, checker_source_union] {
@@ -18552,6 +18650,8 @@ const builtin_attribute_names = [
 	'noalloc',
 	'nocopy',
 	'noescape',
+	'no_send',
+	'no_sync',
 	'noinit',
 	'noinline',
 	'no_profile',
@@ -18578,7 +18678,9 @@ const builtin_attribute_names = [
 	'required',
 	'returns_borrowed',
 	'returns_owned',
+	'secret',
 	'section',
+	'send',
 	'serial',
 	'serialize',
 	'short',
@@ -18593,6 +18695,7 @@ const builtin_attribute_names = [
 	'str',
 	'strict_map_index',
 	'sumtype_to',
+	'sync',
 	'table',
 	'tail',
 	'toml',
@@ -18985,7 +19088,21 @@ fn (mut tc TypeChecker) check_custom_attribute_uses() {
 
 fn (mut tc TypeChecker) check_targeted_builtin_attribute_uses(node_id flat.NodeId, node flat.Node, pieces []string, lo int, hi int) {
 	for piece in pieces {
-		if attribute_name_is(piece, 'immutable') || attribute_name_is(piece, 'sql_insert_only') {
+		$if ownership ? {
+			if piece.contains(':') {
+				name := piece.all_before(':').trim_space()
+				if name in ['send', 'sync', 'no_send', 'no_sync'] {
+					tc.record_error_at(.assignment_mismatch, 'attribute `${name}` does not accept arguments', node_id, tc.attribute_use_pos(node, name, lo, hi))
+				}
+			}
+		}
+		if piece in ['send', 'sync', 'no_send', 'no_sync'] {
+			if node.kind != .struct_decl {
+				tc.record_error_at(.assignment_mismatch, 'attribute `${piece}` can only be applied to structs', node_id, tc.attribute_use_pos(node, piece, lo, hi))
+			} else if piece in ['send', 'sync'] && 'no_${piece}' in pieces {
+				tc.record_error_at(.assignment_mismatch, 'conflicting attributes `${piece}` and `no_${piece}`', node_id, tc.attribute_use_pos(node, piece, lo, hi))
+			}
+		} else if attribute_name_is(piece, 'immutable') || attribute_name_is(piece, 'sql_insert_only') {
 			attribute_name := if attribute_name_is(piece, 'sql_insert_only') {
 				'sql_insert_only'
 			} else {

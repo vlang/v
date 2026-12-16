@@ -375,6 +375,43 @@ fn main() {
 }
 ```
 
+## Autofree temporary method receivers
+
+With `-autofree`, a fresh temporary receiver is released after a method call
+when the compiler proves that its storage does not escape. The final owned
+result retains its normal cleanup at scope exit. A named receiver remains
+usable, and `@[manualfree]` suppresses automatic receiver cleanup.
+
+```v
+struct Num {
+	digits []u64
+}
+
+fn new_num(x u64) Num {
+	return Num{
+		digits: [x]
+	}
+}
+
+fn (n Num) twice() Num {
+	return Num{
+		digits: [n.digits[0] * 2]
+	}
+}
+
+fn main() {
+	value := new_num(10).twice().twice()
+	assert value.digits[0] == 40
+}
+```
+
+The same rule releases an allocating string slice used by builtin `.split()`.
+Do not apply it to returned receiver storage, references into that storage
+(including optional pointers inside containers or structs), or borrowed views
+such as `.substr_unsafe()`. The runtime lifetime checks are in
+`vlib/v/compiler_tests/autofree_temporary_receiver_test.v` and
+`vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v`.
+
 ## Autofree array replacement
 
 With `-autofree`, replacing an owned array element with a fresh value releases its
@@ -452,3 +489,15 @@ fn main() {
 
 Read `doc/ownership.md` for the current scope before promising more than the
 checker delivers.
+
+## Thread boundaries
+
+With `-ownership`, check `spawn` arguments, receivers, captures, results and channel sends for
+Send, including values forwarded through generic functions. A pointer nested in a struct can
+prevent transfer. An `rlock` requires Sync, including automatic read locks on shared maps.
+Use `lock` for a Send-only value. An `arc.Arc[T]` also requires Sync
+for its payload. Use `@[no_send]` or `@[no_sync]` to restrict a struct. The positive overrides
+`@[send]` and `@[sync]` are author guarantees. See `ownership_threads_test.v` in `vlib/v/skills/`.
+
+Sending `unsafe { &value }` through a channel still requires Send and Sync for the pointee.
+The same checks apply to an immutable local initialized with that expression.

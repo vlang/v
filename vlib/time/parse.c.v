@@ -843,7 +843,7 @@ fn parse_iso8601_time(s string) !(int, int, int, int, int, i64, bool) {
 // iso8601_fraction_nanoseconds scales `fraction`, the value of the digits after
 // the `.` in `s`, to nanoseconds by the number of those digits.
 fn iso8601_fraction_nanoseconds(s string, fraction int) int {
-	mut nanosecond := fraction
+	mut fraction_ns := fraction
 	mut ndigits := 0
 	if mut pos := s.index('.') {
 		pos++
@@ -852,10 +852,10 @@ fn iso8601_fraction_nanoseconds(s string, fraction int) int {
 		}
 	}
 	for ndigits < 9 {
-		nanosecond *= 10
+		fraction_ns *= 10
 		ndigits++
 	}
-	return nanosecond
+	return fraction_ns
 }
 
 fn validate_timezone_offset(hours int, minutes int) ! {

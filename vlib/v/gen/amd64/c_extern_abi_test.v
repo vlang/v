@@ -64,6 +64,7 @@ fn C.labs(i64) i64
 fn C.strlen(&u8) u64
 fn C.pow(f64, f64) f64
 fn C.exp(f64) f64
+fn C.sqrtf(f32) f32
 fn C.strcmp(&u8, &u8) int
 fn C.printf(&u8, ...voidptr) int
 fn C.exit(int)
@@ -271,6 +272,25 @@ fn test_supported_callbacks_cross_the_c_boundary_in_both_directions() {
 			assert link.exit_code == 0, link.output
 			result := os.exec([output])
 			assert result.exit_code == 0, result.output
+		}
+	}
+}
+
+fn test_c_variadic_float_promotion_in_registers_and_on_stack() {
+	$if linux && amd64 {
+		for optimize in [false, true] {
+			mut g := c_reference_fixture("x := f32(1.25)
+	if C.sqrtf(f32(4.0)) != f32(2.0) { C.exit(1) }
+	C.printf(c'%.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f', x, f64(2.5), f32(3.75), f32(4.5), f64(5.25), f32(6.5), f32(7.75), f32(8.5), x)")
+			g.optimize_runtime = optimize
+			g.validate_c_extern_calls()!
+			g.gen()
+			output := os.join_path(os.vtmp_dir(), 'amd64_c_varargs_${os.getpid()}_${optimize}')
+			defer { os.rm(output) or {} }
+			g.write_and_link(output)
+			result := os.exec([output])
+			assert result.exit_code == 0, result.output
+			assert result.output.trim_space() == '1.25 2.50 3.75 4.50 5.25 6.50 7.75 8.50 1.25'
 		}
 	}
 }

@@ -30,9 +30,17 @@ at the end of the owning value's lexical scope, on every exit path.
 * A field or index read from storage that remains live borrows its source.
   A local that copies a cloneable struct field from a by-value parameter owns
   an independent copy. Destroying the local leaves the caller's value intact.
+* A cloneable local that is owned before a branch or loop and consumed inside it would be moved
+  on only some paths, or more than once. Its consumer receives an independent clone
+  instead, and the local is still destroyed at the end of its own scope on every path.
+  In an `@[manualfree]` function, the transfer stays a move because the function
+  handles cleanup explicitly.
 * A copy through a pointer, such as `c := unsafe { *p }` for a `&map`, shares
   the pointee's buffers, so it is a borrow too. To release a map handed over by
   pointer, call `unsafe { p.free() }`; it leaves an empty map for the owner.
+* A local initialized by an unsafe lookup through a map pointer borrows an existing
+  entry. On a miss, the local owns the default value created for that lookup.
+  Reassigning an existing local copies a hit into independent storage.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
 ## Borrows and last use
@@ -119,10 +127,27 @@ scalar fields. Other errors with owned storage need a compatible `clone()`
 method. The checker considers all possible implementations when the concrete
 error type is unknown.
 
+## Temporary method receivers
+
+A fresh owned value used as a method receiver is released after the call when
+the compiler can prove that the method does not retain or return its storage.
+The receiver is evaluated once, before the explicit arguments, and the result
+is saved before releasing the receiver. This includes numeric array reads in
+methods such as `new_num(10).twice()` and an allocating string slice followed
+by the builtin `.split()`.
+
+Named receivers keep their normal scope lifetime. When a method returns an
+independent clone of the receiver or its array field, the temporary can be
+released after the call. The clone stays live until its own scope ends.
+Borrowed views and references into receiver storage keep the receiver alive,
+including references wrapped in options or stored in other values. Unproven
+cases remain conservative.
+
 ## Interop and opt-outs
 
 * `@[manualfree]` on a function, or `manualfree` as a global flag, disables all
-  inserted cleanup for that body.
+  inserted cleanup for that body. Explicit map freeing releases the backing
+  storage. The caller manages the lifetimes of the entries.
 * C pointers are non-owning unless explicitly wrapped in an owning type.
 * Custom `free()` methods are destructor hooks; `unsafe` must not turn a
   borrowed value into an owner.
