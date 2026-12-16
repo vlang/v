@@ -289,8 +289,7 @@ fn (t &Transformer) scalar_result_byte_view(id NodeId, call &Node, param string)
 		node := t.a.node(ptr)
 		typ := t.fixed_array_borrow_type(ptr) or { return false }
 		if typ !is types.Pointer { return false }
-		base := typ.base_type
-		if base !is types.Primitive || base != types.u8_ { return false }
+		if !byte_view_u8(typ.base_type) { return false }
 		if node.kind == .cast_expr && node.children_count == 1 {
 			data := t.first_child_node(node)
 			if data.kind != .selector || data.value != 'data' || data.children_count != 1 {
@@ -302,8 +301,7 @@ fn (t &Transformer) scalar_result_byte_view(id NodeId, call &Node, param string)
 			if owner.kind != .ident || owner.value != param { return false }
 			array := t.fixed_array_borrow_type(t.first_child(data)) or { return false }
 			if array !is types.Array { return false }
-			elem := array.elem_type
-			return elem is types.Primitive && elem == types.u8_
+			return byte_view_u8(array.elem_type)
 		}
 		if node.kind != .infix || node.op !in [.plus, .minus] || node.children_count != 2
 			|| !t.byte_view_count(t.child(node, 1), param) {
@@ -312,6 +310,10 @@ fn (t &Transformer) scalar_result_byte_view(id NodeId, call &Node, param string)
 		ptr = t.unwrap_parens(t.first_child(node))
 	}
 	return false
+}
+
+fn byte_view_u8(typ &types.Type) bool {
+	return typ is types.Primitive && typ.props.has(.integer) && typ.props.has(.unsigned) && typ.size == 8
 }
 
 fn (t &Transformer) byte_view_count(id NodeId, param string) bool {
