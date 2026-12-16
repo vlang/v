@@ -16559,11 +16559,7 @@ fn (mut tc TypeChecker) ownership_call_result_projection_sources(id flat.NodeId,
 
 // A builtin filter always owns its new buffer and the cloned selected elements.
 // A user method with the same name must keep its own return-ownership summary.
-// Only autofree releases that buffer; `-ownership` does not track the result.
-fn (tc &TypeChecker) ownership_expr_is_owned_filter_call(id flat.NodeId) bool {
-	if !tc.autofree_mode {
-		return false
-	}
+fn (tc &TypeChecker) ownership_array_filter_call_is_fresh(id flat.NodeId) bool {
 	call_id := tc.ownership_unwrap_expr(id)
 	recv_id := tc.ownership_filter_receiver_id(call_id)
 	if !tc.valid_node_id(recv_id) {
@@ -16573,18 +16569,21 @@ fn (tc &TypeChecker) ownership_expr_is_owned_filter_call(id flat.NodeId) bool {
 		return false
 	}
 	if name := tc.resolved_call_name(call_id) {
-		return is_array_filter_call_name(name)
+		if name != '' {
+			return is_array_filter_call_name(name)
+		}
 	}
 	return true
+}
+
+fn (tc &TypeChecker) ownership_expr_is_owned_filter_call(id flat.NodeId) bool {
+	return tc.autofree_mode && tc.ownership_array_filter_call_is_fresh(id)
 }
 
 // A builtin map owns its new buffer. Its lowering pushes fresh mapped values directly
 // and clones every other value that needs destruction, so the elements are owned too.
 // An element type without a usable clone keeps the result untracked.
-fn (tc &TypeChecker) ownership_expr_is_owned_map_call(id flat.NodeId) bool {
-	if !tc.autofree_mode {
-		return false
-	}
+fn (tc &TypeChecker) ownership_array_map_call_is_fresh(id flat.NodeId) bool {
 	call_id := tc.ownership_unwrap_expr(id)
 	recv_id := tc.ownership_array_method_receiver_id(call_id, 'map')
 	if !tc.valid_node_id(recv_id) {
@@ -16593,12 +16592,16 @@ fn (tc &TypeChecker) ownership_expr_is_owned_map_call(id flat.NodeId) bool {
 	return tc.ownership_map_call_is_owned(call_id, tc.resolve_type(recv_id), tc.resolve_type(call_id))
 }
 
+fn (tc &TypeChecker) ownership_expr_is_owned_map_call(id flat.NodeId) bool {
+	return tc.autofree_mode && tc.ownership_array_map_call_is_fresh(id)
+}
+
 fn (tc &TypeChecker) ownership_map_call_is_owned(call_id flat.NodeId, recv_type Type, result_type Type) bool {
 	if !tc.ownership_type_uses_builtin_array_method(recv_type, 'map') {
 		return false
 	}
 	if name := tc.resolved_call_name(call_id) {
-		if name != 'array.map' {
+		if name != '' && name != 'array.map' {
 			return false
 		}
 	}
@@ -16613,17 +16616,18 @@ fn (tc &TypeChecker) ownership_map_call_is_owned(call_id flat.NodeId, recv_type 
 
 // The builtin split returns an independently allocated array of copied strings.
 // Its loop-built return does not satisfy the array-literal freshness prescan.
-// Record the root owner, not only returned element descendants, for autofree.
-fn (tc &TypeChecker) ownership_expr_is_owned_split_call(id flat.NodeId) bool {
-	if !tc.autofree_mode {
-		return false
-	}
+fn (tc &TypeChecker) ownership_string_split_call_is_fresh(id flat.NodeId) bool {
 	call_id := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(call_id) || tc.a.node(call_id).kind != .call {
 		return false
 	}
 	name := tc.resolved_call_name(call_id) or { return false }
 	return name == 'string.split' && tc.ownership_fn_declared_in_builtin(name)
+}
+
+// Record the root owner, not only returned element descendants, for autofree.
+fn (tc &TypeChecker) ownership_expr_is_owned_split_call(id flat.NodeId) bool {
+	return tc.autofree_mode && tc.ownership_string_split_call_is_fresh(id)
 }
 
 fn (tc &TypeChecker) ownership_type_uses_builtin_filter(recv_type Type) bool {

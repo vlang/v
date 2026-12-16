@@ -509,9 +509,13 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 	container_is_pointer_storage := t.for_in_container_is_pointer_storage(container_id)
 	container_yields_ref := raw_iter_type_shape.has(.pointer) && !container_is_pointer_storage
 	body_ids := t.a.children_of(&node)[header_count..].clone()
-	source_is_owned_temporary := !raw_iter_type_shape.has(.pointer)
+	// A non-addressable container is evaluated once into a temp. Whether that temp
+	// owns its storage (and may be dropped after the loop) is a separate question:
+	// a call can return borrowed storage, so only the checker's freshness proof decides it.
+	source_is_temporary := !raw_iter_type_shape.has(.pointer)
 		&& !t.expr_can_take_address(container_id)
 		&& !t.for_in_container_is_borrowed_lock_value(container_id)
+	source_is_owned_temporary := source_is_temporary && t.expr_is_owned_temporary(container_id)
 	// Route a value `match`/`if` for-in container through value lowering (e.g.
 	// `for value in (match node { First { get_values(node)! } ... })`); otherwise the
 	// propagating arm tail is lowered in a value-less statement context and emits an
@@ -520,7 +524,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 	// `stable_expr_for_reuse` / `transform_expr` lowering.
 	mut new_container := if t.is_value_match_or_if_operand(container_id) {
 		t.transform_value_operand(container_id)
-	} else if map_iter_is_map && source_is_owned_temporary {
+	} else if map_iter_is_map && source_is_temporary {
 		t.stable_expr_for_reuse(container_id)
 	} else {
 		t.transform_for_in_container_value(container_id)
@@ -1202,8 +1206,9 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 			}
 		}
 	}
-	source_is_owned_temporary := fixed_range_container < 0
+	source_is_temporary := fixed_range_container < 0
 		&& !source_container_shape.has(.pointer) && !t.expr_can_take_address(container_id)
+	source_is_owned_temporary := source_is_temporary && t.expr_is_owned_temporary(container_id)
 	direct_map_index_container := node.op == .amp && container_node.kind == .index
 	container_has_smartcast := t.expr_has_smartcast(container_id)
 	mut container := if fixed_range_container >= 0 {
@@ -1348,7 +1353,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 	} else {
 		elem_type
 	})
-	retained_fixed_backing := source_is_owned_temporary && elem_needs_ref
+	retained_fixed_backing := source_is_temporary && elem_needs_ref
 		&& t.is_fixed_array_type(iter_type_id)
 		&& (elem_name in t.escaping_amp_sources || elem_name in t.escaping_fixed_array_view_sources)
 	mut retained_backing_stmts := []NodeId{}

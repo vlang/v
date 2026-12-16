@@ -19,7 +19,7 @@ struct OwnershipParameterProof {
 // ownership_prepare_temporaries records source-level proofs before lowering rewrites calls
 // and returns. A fresh array buffer need not own its elements. A recursive drop needs both.
 pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
-	if isnil(tc.ownership) || !tc.autofree_mode { return }
+	if isnil(tc.ownership) { return }
 	tc.ownership.temporaries_ready = false
 	tc.ownership.temporary_summaries = map[int]OwnershipTemporarySummary{}
 	tc.ownership.temporary_generic_results = map[u64]bool{}
@@ -93,7 +93,8 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	mut returns := []flat.NodeId{}
 	result := unalias_type(tc.parse_type(typ))
 	payload := unalias_type(unwrap_option_or_result(result))
-	tc.ownership_collect_returns(decl, payload is Struct || payload is String, mut returns)
+	tc.ownership_collect_returns(decl, payload is Struct || payload is String || payload is Array
+		|| payload is Map, mut returns)
 	mut path := visiting.clone()
 	path << id
 	mut independent := returns.len > 0
@@ -149,6 +150,32 @@ fn (tc &TypeChecker) ownership_local_use_preserves_storage(id flat.NodeId, name 
 			return true
 		}
 	}
+	if node.kind == .expr_stmt && node.children_count == 1 {
+		expr := tc.a.node(tc.a.child(node, 0))
+		if expr.kind == .infix && expr.op == .left_shift && expr.children_count == 2
+			&& tc.ownership_expr_names_local(tc.a.child(expr, 0), name) {
+			typ := unalias_type(tc.resolve_type(tc.a.child(expr, 0)))
+			if typ is Array && !tc.ownership_type_requires_destruction(typ.elem_type)
+				&& tc.ownership_loan_uses_safe(tc.a.child(expr, 1), name, true, false, 0, mut budget) {
+				return true
+			}
+		}
+	}
+	// A map index assignment keeps the local root fresh; inserted values are
+	// cloned or moved by the ownership rules, not borrowed from the map.
+	if node.kind == .index_assign && node.children_count == 2 {
+		lhs := tc.a.child(node, 0)
+		lhs_node := tc.a.node(lhs)
+		if lhs_node.kind == .index && lhs_node.children_count >= 2 {
+			base := tc.a.child(lhs_node, 0)
+			typ := unalias_type(tc.resolve_type(base))
+			if typ is Map && tc.ownership_expr_names_local(base, name)
+				&& tc.ownership_loan_uses_safe(tc.a.child(lhs_node, 1), name, true, false, 0, mut budget)
+				&& tc.ownership_loan_uses_safe(tc.a.child(node, 1), name, true, false, 0, mut budget) {
+				return true
+			}
+		}
+	}
 	if node.kind in [.if_expr, .expr_stmt, .block] {
 		for i in 0 .. node.children_count {
 			if !tc.ownership_local_use_preserves_storage(tc.a.child(node, i), name, mut budget) {
@@ -182,7 +209,7 @@ fn (tc &TypeChecker) ownership_returned_local_source(parent &flat.Node, index in
 			&& tc.ownership_expr_names_local(tc.a.child(decl, 0), local.value) {
 			init := tc.ownership_unwrap_expr(tc.a.child(decl, 1))
 			if tc.valid_node_id(init) && tc.a.node(init).kind in [.struct_init, .call, .string_interp,
-				.infix] {
+				.infix, .array_literal, .array_init, .map_init, .string_literal, .none_expr] {
 				return init
 			}
 		}
@@ -757,6 +784,14 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(id flat.NodeId, sp
 		if node.kind != .call { return false }
 		if spec.name != '' && spec.call == source {
 			return tc.ownership_specialized_temporary_call_is_fresh(source, spec)
+		}
+		if tc.ownership_type_requires_destruction(tc.resolve_type(source))
+			&& tc.ownership_call_result_source_args(source).len == 0
+			&& (tc.ownership_array_filter_call_is_fresh(source)
+				|| tc.ownership_array_map_call_is_fresh(source)
+				|| tc.ownership_string_split_call_is_fresh(source)
+				|| tc.ownership_independent_call_storage(source, []flat.NodeId{})) {
+			return true
 		}
 		name := tc.resolved_call_name(source) or { return false }
 		return (tc.ownership_fn_returns_fresh_owned(name)
