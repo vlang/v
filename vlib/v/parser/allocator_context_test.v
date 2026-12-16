@@ -30,6 +30,29 @@ fn build(n int) int { return n }
 	assert parameter.typ == flat.source_type_id('memory.Allocator')
 }
 
+fn test_allocator_context_variadic_parameter_keeps_variadic_tail() {
+	mut p := Parser.new(pref.new_preferences())
+	a := p.parse_text('allocator_variadic.v', 'import arena
+struct Writer {}
+@[allocator]
+fn count(values ...int) int { return values.len }
+@[allocator]
+fn (w Writer) write(values ...int) int { return values.len }
+')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	functions := a.nodes.filter(it.kind == .fn_decl)
+	assert functions.len == 2
+	free_function := functions[0]
+	assert a.child_node(&free_function, 0).value == 'allocator'
+	variadic := a.child_node(&free_function, 1)
+	assert variadic.value == 'values'
+	assert flat.source_type_shape(variadic.typ).has(.variadic)
+	method := functions[1]
+	assert a.child_node(&method, 0).value == 'w'
+	assert a.child_node(&method, 1).value == 'allocator'
+	assert a.child_node(&method, 2).value == 'values'
+}
+
 fn test_allocator_context_rejects_unsupported_declarations() {
 	cases := [
 		'@[allocator] struct Item {}',
@@ -38,7 +61,6 @@ fn test_allocator_context_rejects_unsupported_declarations() {
 		'@[allocator] fn main() {}',
 		'@[allocator] fn init() {}',
 		'@[allocator] fn build(allocator arena.Allocator) {}',
-		'@[allocator] fn build(values ...int) {}',
 		'@[allocator] fn build(value ?int) {}',
 		'@[allocator: true] fn build() {}',
 		'struct Item {}\n@[allocator] fn (a Item) + (b Item) Item { return a }',

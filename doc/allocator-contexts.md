@@ -90,8 +90,11 @@ worker; the compiler does not invent an entry-point allocator.
 The generated function signature contains the allocator parameter. When calling a function
 value, include the allocator explicitly in its function type and arguments. Direct calls,
 including methods and specialized generic functions, support implicit forwarding.
-Functions with `...T` variadic parameters or directly `?T`-typed parameters cannot use the
-annotation because omission would make allocator argument selection ambiguous. Named fields
+Functions with directly `?T`-typed parameters cannot use the annotation because omission
+would make allocator argument selection ambiguous. Variadic `...T` parameters are
+supported: the allocator is inserted before the variadic tail, so `f()` and `f(1, 2)`
+forward the enclosing allocator, `f(...values)` forwards it before the spread, and a first
+argument whose type is `arena.Allocator` is kept as an explicit handle. Named fields
 of a trailing `@[params]` struct remain supported. Startup and test functions, functions marked
 `@[export]`, and implicit `veb` handlers cannot use it; call an annotated worker with an explicit
 allocator.

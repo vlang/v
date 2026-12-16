@@ -31,9 +31,10 @@ fn (mut p Parser) add_allocator_context_parameter(mut params []flat.NodeId, has_
 	}
 	for i, id in params {
 		param := p.a.node(id)
-		if flat.source_type_shape(param.typ).has(.variadic)
-			|| flat.source_type_shape(param.typ).has(.option_type) {
-			p.record_diagnostic_span('@[allocator] requires fixed, non-optional parameters; pass optional or variadic data in a struct or array',
+		// A variadic parameter is supported: the allocator is inserted before it
+		// and stays a fixed parameter, so the variadic tail keeps its position.
+		if flat.source_type_shape(param.typ).has(.option_type) {
+			p.record_diagnostic_span('@[allocator] requires non-optional parameters; pass optional data in a struct or unpack it at the call site',
 				param.pos.offset, param.pos.end)
 		}
 		if param.value != 'allocator' {
