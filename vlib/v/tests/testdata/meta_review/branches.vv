@@ -1,0 +1,63 @@
+module main
+
+type MetaValue = int | string
+
+fn unexpected_branch() int {
+	panic('wrong branch')
+}
+
+fn choose(value int) int {
+	$if value is int {
+		return $comptime(42)
+	} $else {
+		return $comptime(unexpected_branch())
+	}
+}
+
+fn choose_other(value string) int {
+	$if value is int {
+		return $comptime(unexpected_branch())
+	} $else {
+		return $comptime(17)
+	}
+}
+
+fn choose_local() int {
+	value := u16(7)
+	$if value is u16 {
+		return $comptime(23)
+	} $else {
+		return $comptime(unexpected_branch())
+	}
+}
+
+fn choose_generic[T](value T) int {
+	$if value is int {
+		return $comptime(31)
+	} $else $if value is string {
+		return $comptime(37)
+	} $else {
+		return $comptime(unexpected_branch())
+	}
+}
+
+fn choose_smartcast(value MetaValue) int {
+	if value is string {
+		$if value is string {
+			return $comptime(45)
+		} $else {
+			return $comptime(unexpected_branch())
+		}
+	}
+	return 0
+}
+
+fn main() {
+	assert choose(5) == 42
+	assert choose_other('value') == 17
+	assert choose_local() == 23
+	assert choose_generic[int](5) == 31
+	assert choose_generic[string]('value') == 37
+	assert choose_smartcast('value') == 45
+	println('lexical meta branches ok')
+}

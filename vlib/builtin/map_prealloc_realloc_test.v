@@ -1,3 +1,5 @@
+module builtin
+
 // Regression for the P0 `v_realloc` over-read in map metadata growth.
 //
 // Under -prealloc, `v_realloc` cannot know the old block size and copies the
@@ -70,6 +72,25 @@ fn test_failed_full_rehash_preserves_live_metadata() {
 		values.data.hash_kind = hash_kind
 		assert messages == ['rehash interrupted']
 		for i in 0 .. 32 {
+			assert values[i] == i + 1
+		}
+	}
+}
+
+fn test_growing_rehash_with_live_metadata() {
+	$if v3_backend ? {
+		mut values := map[int]int{}
+		for i in 0 .. 100 {
+			values[i] = i + 1
+		}
+		assert values.data.metas != unsafe { nil }
+		old_bytes := sizeof(u32) * (values.data.even_index + 2 + values.data.extra_metas)
+		// expand() stages fresh storage. Exercise the existing-buffer path directly.
+		values.data.even_index = ((values.data.even_index + 2) << 1) - 2
+		new_bytes := sizeof(u32) * (values.data.even_index + 2 + values.data.extra_metas)
+		assert old_bytes < new_bytes
+		values.data.rehash(old_bytes)
+		for i in 0 .. 100 {
 			assert values[i] == i + 1
 		}
 	}

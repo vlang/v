@@ -9,6 +9,73 @@ and always converge to the same state when merged.
 
 ## Available Types
 
+### Clocks
+
+#### VClock (Vector Clock)
+A vector clock that maps each replica identity to a logical counter to track
+causality between events. `increment` advances one replica's counter, `merge`
+keeps the maximum counter for every replica, and `happens_before`,
+`happens_after`, and `concurrent_with` compare two clocks. Setting a counter to
+`0` removes that replica from the clock.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_vclock()
+mut b := crdt.new_vclock()
+
+a.increment('node_a')
+a.increment('node_a')
+b.merge(&a)
+b.increment('node_b')
+
+println(a.happens_before(&b)) // true
+println(b.get('node_a')) // 2
+println(a.get('node_b')) // 0
+```
+
+### Registers
+
+#### LWWRegister[T] (Last-Write-Wins Register)
+A register holding a single value. Each write is tagged with a timestamp and the
+writing replica's identity. Merging keeps the write with the highest timestamp,
+breaking ties by the lexicographically greater replica identity.
+Local writes advance the timestamp strictly. If an explicit write or merge brings
+it to `max_i64`, `set` panics and leaves the register unchanged.
+
+```v nofmt
+import datatypes.crdt
+
+mut r1 := crdt.new_lwwregister_with_id[string]('node_a')
+mut r2 := crdt.new_lwwregister_with_id[string]('node_b')
+
+r1.set_with_timestamp('old', 10)
+r2.set_with_timestamp('new', 20)
+
+r1.merge(&r2)
+println(r1.get() or { 'unset' }) // new
+```
+
+#### MVRegister[T] (Multi-Value Register)
+A register that preserves all concurrent writes instead of resolving them with a
+timestamp. A write discards values observed by that replica; concurrent values
+remain available and are returned in writer identity order.
+
+```v nofmt
+import datatypes.crdt
+
+mut r1 := crdt.new_mvregister_with_id[string]('node_a')
+mut r2 := crdt.new_mvregister_with_id[string]('node_b')
+
+r1.set('from_a')
+r2.set('from_b')
+r1.merge(&r2)
+println(r1.values()) // ['from_a', 'from_b']
+
+r1.set('resolved')
+println(r1.values()) // ['resolved']
+```
+
 ### Counters
 
 #### GCounter (Grow-only Counter)
@@ -98,3 +165,26 @@ orset.add('doc') // Re-added with a fresh unique tag
 println(orset.lookup('doc')) // true
 ```
 
+### Maps
+
+#### LWWMap[K, V] (Last-Write-Wins Map)
+A map where each key is a last-write-wins register. Reads and writes are per key;
+deletions are stored as tombstones so stale replicas cannot resurrect removed keys.
+Merging compares timestamps first and breaks ties by the greater writer identity.
+If a key's timestamp reaches `max_i64`, `set` and `remove` panic for that key
+without changing its value or tombstone. Other keys remain writable.
+
+```v nofmt
+import datatypes.crdt
+
+mut m1 := crdt.new_lwwmap_with_id[string, int]('node_a')
+mut m2 := crdt.new_lwwmap_with_id[string, int]('node_b')
+
+m1.set_with_timestamp('count', 1, 10)
+m2.set_with_timestamp('count', 2, 20)
+m2.remove_with_timestamp('obsolete', 30)
+m1.merge(&m2)
+
+println(m1.get('count') or { -1 }) // 2
+println(m1.contains('obsolete')) // false
+```

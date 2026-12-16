@@ -76,6 +76,18 @@ fn main() {
 	task := spawn number(12)
 	require_thread(task.wait() == 37)
 	require_thread(scope.is_current())
+	$if linux {
+		// Spawning and joining must not allocate temporary thread state in the caller's arena.
+		before := scope.used()
+		for i in 0 .. 8 {
+			worker := spawn number(i)
+			require_thread(worker.wait() == i * 3 + 1)
+		}
+		after := scope.used()
+		if after != before {
+			panic('spawn and wait grew the caller arena from ${before} to ${after} bytes')
+		}
+	}
 	scope.pop()
 	scope.free()
 	string_task := spawn join_text('thread')

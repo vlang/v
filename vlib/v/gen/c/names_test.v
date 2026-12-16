@@ -49,7 +49,7 @@ fn test_program_specialization_preserves_generated_functions_without_generic_nam
 	assert g.is_program_specialization_fn_node_with_qfn(node, 0, 'Box__read', 'program.v')
 	a.specialized_fn_nodes.clear()
 	g.cache_program_files['program.v'] = true
-	for name in ['__v3_sum_eq_Box', '__v3_autostr_Box', '__v3_default_clone_Box'] {
+	for name in ['__v3_sum_eq_Box', '__v3_default_clone_Box'] {
 		generated := flat.Node{
 			kind:  .fn_decl
 			value: name
@@ -57,6 +57,13 @@ fn test_program_specialization_preserves_generated_functions_without_generic_nam
 		assert g.is_program_specialization_fn_node_with_qfn(generated, 1, name, 'program.v')
 		assert !g.is_program_specialization_fn_node_with_qfn(generated, 1, name, 'library.v')
 	}
+	// The program unit defines every auto-str helper, see cache_program_module_test.v.
+	auto_str := flat.Node{
+		kind:  .fn_decl
+		value: '__v3_autostr_Box'
+	}
+	assert g.is_program_specialization_fn_node_with_qfn(auto_str, 1, auto_str.value, 'program.v')
+	assert g.is_program_specialization_fn_node_with_qfn(auto_str, 1, auto_str.value, 'library.v')
 	tc.specialized_generic_fns['Box__read'] = true
 	assert g.is_program_specialization_fn_node_with_qfn(node, 0, 'Box__read', 'program.v')
 }
@@ -112,6 +119,21 @@ fn test_operator_c_names_differ_from_method_c_names() {
 		name := 'Box.${method}'
 		assert g.direct_call_name(name) == g.cname(name)
 	}
+}
+
+fn test_autofree_main_operators_keep_distinct_call_symbols() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	tc.autofree_mode = true
+	mut g := FlatGen.new()
+	g.a = &a
+	g.tc = &tc
+	for op in ['+', '-', '<', '==', '[]', '[]='] {
+		name := 'Value.${op}'
+		assert g.qualified_fn_name_in_module_c('main', name) == g.cname(name)
+		assert g.qualified_fn_name_in_module_c('', 'main.${name}') == g.cname(name)
+	}
+	assert g.qualified_fn_name_in_module_c('main', 'Value.plus') == 'main__Value_plus'
 }
 
 // The builtin `string` operators keep the C names the runtime calls them by.
@@ -205,6 +227,21 @@ fn test_cached_cname_classifier_preserves_special_names_and_bytes() {
 		name := 'prefix' + u8(byte).ascii_str() + 'suffix'
 		assert g.cname(name) == c_name(name), byte.str()
 		assert g.cname(name.clone()) == c_name(name), byte.str()
+	}
+}
+
+fn test_cached_cname_reserves_static_method_names_in_private_overlays() {
+	mut base := &CNameCache{}
+	mut g := FlatGen{ c_name_cache: base }
+	for name in ['main.AppContainer@static@on_init', 'pkg__static__method', 'pkg.static.method',
+		'pkg__static.method', 'pkg.static__method', 'pkg._static_.method'] {
+		g.c_name_cache = base
+		expected := c_name(name)
+		assert g.cname(name) == expected, name
+		g.c_name_cache = &CNameCache{ base: &CNameCache{} }
+		assert g.cname(name.clone()) == expected, name
+		g.c_name_cache = &CNameCache{ base: base }
+		assert g.cname(name.clone()) == expected, name
 	}
 }
 
