@@ -9495,6 +9495,19 @@ fn main() {
 }
 ```
 
+Use `$comptime { ... }` to split a computation into steps. The last expression supplies the
+value of the block. Local bindings are scoped to the block.
+
+```v
+fn main() {
+	text := $comptime {
+		n := 6 * 7
+		n.str()
+	}
+	assert text == '42'
+}
+```
+
 Constants and values created by the evaluated functions are available to the evaluator.
 Runtime parameters and local variables are not available, even if initialized with literals.
 A [static type query](#target-layouts-and-static-type-queries) can still use a runtime binding's

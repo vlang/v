@@ -8699,26 +8699,46 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	}
 	if p.tok == .name && p.lit == 'comptime' {
 		p.next()
-		if p.tok != .lpar {
-			p.record_diagnostic('expected `(` after `$comptime`', p.tok_pos)
-			return flat.empty_node
-		}
-		p.next()
-		if p.tok == .rpar {
-			p.record_diagnostic('`$comptime` requires one expression', p.tok_pos)
-			p.next()
-			return flat.empty_node
-		}
-		value := p.expr(.lowest)
-		if p.tok == .comma {
-			p.record_diagnostic('`$comptime` accepts exactly one expression', p.tok_pos)
-			for p.tok !in [.rpar, .eof] {
-				p.next()
+		mut value := flat.empty_node
+		if p.tok == .lcbr {
+			value = p.block_stmt()
+			mut block := p.a.nodes[int(value)]
+			block.value = 'comptime'
+			block.pos = p.span_to(dollar_pos)
+			p.a.nodes[int(value)] = block
+			if p.prefs.is_fmt {
+				return value
 			}
-		} else if p.tok != .rpar {
-			p.record_diagnostic('expected `)` after compile-time expression', p.tok_pos)
+			if block.children_count == 0 {
+				p.record_diagnostic('`$comptime` block requires a final expression', dollar_pos)
+			} else {
+				last := p.a.child_node(&block, block.children_count - 1)
+				if last.kind !in [.expr_stmt, .if_expr, .match_stmt] {
+					p.record_diagnostic('`$comptime` block requires a final expression', last.pos.offset)
+				}
+			}
+		} else {
+			if p.tok != .lpar {
+				p.record_diagnostic('expected `(` or `{` after `$comptime`', p.tok_pos)
+				return flat.empty_node
+			}
+			p.next()
+			if p.tok == .rpar {
+				p.record_diagnostic('`$comptime` requires one expression', p.tok_pos)
+				p.next()
+				return flat.empty_node
+			}
+			value = p.expr(.lowest)
+			if p.tok == .comma {
+				p.record_diagnostic('`$comptime` accepts exactly one expression', p.tok_pos)
+				for p.tok !in [.rpar, .eof] {
+					p.next()
+				}
+			} else if p.tok != .rpar {
+				p.record_diagnostic('expected `)` after compile-time expression', p.tok_pos)
+			}
+			p.check(.rpar)
 		}
-		p.check(.rpar)
 		return p.add_node(flat.Node{
 			kind:           .paren
 			value:          '__v3_comptime'

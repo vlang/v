@@ -2712,8 +2712,12 @@ fn (mut g Gen) block_expr(id flat.NodeId) {
 		g.comma_exprs(n)
 		return
 	}
-	prefix := if n.value == 'unsafe' { 'unsafe ' } else { '' }
-	is_compact := if n.value == 'unsafe' {
+	prefix := match n.value {
+		'unsafe' { 'unsafe ' }
+		'comptime' { '\$comptime ' }
+		else { '' }
+	}
+	is_compact := if prefix.len > 0 {
 		stmts.len <= 1 && g.source_block_is_compact(n)
 			&& !g.has_comment_between(n.pos.offset, n.pos.end)
 	} else {

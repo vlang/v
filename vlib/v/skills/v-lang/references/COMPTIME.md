@@ -29,9 +29,9 @@ import inside one is safe.
 ## Execute ordinary V functions
 
 Use `$comptime(expression)` when a result must be computed during compilation. The regular compiler
-evaluates it without an additional flag. Runtime locals are not inputs to the evaluator. Put loops
-and mutation inside the evaluated function and pass constants. Compilation fails when evaluation
-fails; there is no runtime fallback.
+evaluates it without an additional flag. Use `$comptime { ... }` for multiple steps.
+The last expression gives the block its value. Runtime locals are unavailable during evaluation.
+Compilation fails if evaluation fails.
 
 ```v
 fn sum_to(n int) int {
@@ -45,7 +45,11 @@ fn sum_to(n int) int {
 const total = $comptime(sum_to(10))
 
 fn main() {
-	assert total == 55
+	text := $comptime {
+		n := total
+		n.str()
+	}
+	assert text == '55'
 }
 ```
 

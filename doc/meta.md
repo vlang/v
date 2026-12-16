@@ -34,6 +34,19 @@ fn main() {
 }
 ```
 
+Use `$comptime { ... }` to split a computation into steps. The last expression supplies the
+value of the block. Local bindings are scoped to the block.
+
+```v
+fn main() {
+	text := $comptime {
+		n := 6 * 7
+		n.str()
+	}
+	assert text == '42'
+}
+```
+
 The arguments and everything the evaluation reads must be available during compilation.
 Constants and values created by the evaluated functions are available. Runtime parameters and
 runtime local variables are not available, even when their initializers happen to be literals.
