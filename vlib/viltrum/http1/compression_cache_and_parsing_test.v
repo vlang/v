@@ -699,7 +699,7 @@ fn run_forms(mut u Ctx, mut m Ctx) {
 }
 
 fn parse_msg(raw string) !Head {
-	return parse_request_bytes(raw.bytes())
+	return parse_request_bytes(request_bytes(raw))
 }
 
 fn parse_request_bytes(buf []u8) !Head {
