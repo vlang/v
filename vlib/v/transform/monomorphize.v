@@ -11543,6 +11543,10 @@ fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_roo
 		is_mut:         node.is_mut
 		flags:          flat.clone_node_flags(node, false)
 	}
+	if node.kind == .param && !node.is_mut && node.op != .amp
+		&& generic_param_id_is_named(node.typ, t.active_generic_params) {
+		cloned_node.flags |= flat.node_flag_generic_value_param
+	}
 	if specialized_struct_type != 0 {
 		cloned_node.flags |= flat.node_flag_specialized_struct_init
 		if node.kind == .assoc {
@@ -14187,6 +14191,19 @@ fn (t &Transformer) type_short_name_has_non_main_owner(name_id u32) bool {
 			source_type_id('builtin'),
 		] {
 			return true
+		}
+	}
+	if !isnil(t.tc) {
+		for candidate_id, _ in t.tc.interface_names {
+			syntax := flat.source_type_syntax(candidate_id)
+			if flat.source_type_shape(candidate_id).has(.dotted) && syntax.unqualified() == name_id
+				&& syntax.qualifier() !in [
+					u32(0),
+					generic_main_module_id,
+					flat.source_type_id('builtin'),
+				] {
+				return true
+			}
 		}
 	}
 	return false

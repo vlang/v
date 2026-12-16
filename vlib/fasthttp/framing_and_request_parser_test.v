@@ -103,7 +103,7 @@ fn test_frame_expected_total_hint() {
 	req := 'POST /a HTTP/1.1\r\nContent-Length: ${body.len}\r\n\r\n${body}'.bytes()
 	assert frame_expected_total(req) == req.len
 	// Even with only the head present, the hint knows the final size.
-	head_only := 'POST /a HTTP/1.1\r\nContent-Length: ${body.len}\r\n\r\n'.bytes()
+	head_only := req[..req.len - body.len]
 	assert frame_expected_total(head_only) == head_only.len + body.len
 	// Chunked / bodyless requests are not pre-sizable.
 	assert frame_expected_total('GET / HTTP/1.1\r\n\r\n'.bytes()) == -1
@@ -117,9 +117,10 @@ fn test_frame_head_len() {
 }
 
 fn test_frame_public_result_wrappers() {
-	req := 'GET / HTTP/1.1\r\nHost: h\r\n\r\n'.bytes()
+	incomplete := 'GET / HTTP/1.1\r\nHost:'
+	req := (incomplete + ' h\r\n\r\n').bytes()
 	assert frame_request_length(req)! == req.len
-	assert frame_request_length('GET / HTTP/1.1\r\nHost:'.bytes())! == -1
+	assert frame_request_length(req[..incomplete.len])! == -1
 }
 
 fn test_frame_content_length_overflow_rejected() {
@@ -159,8 +160,8 @@ fn test_frame_conflicting_content_lengths_rejected() {
 
 fn test_frame_content_length_accepts_tab_ows_and_waits_for_body() {
 	head := 'POST / HTTP/1.1\r\nContent-Length:\t5\r\n\r\n'
-	partial := (head + 'abc').bytes()
 	complete := (head + 'abcde').bytes()
+	partial := complete[..head.len + 3]
 	assert frame_request_length_lim_idx(partial, 0, 0) == -1
 	assert frame_request_length_lim_idx(complete, 0, 0) == complete.len
 }
@@ -329,42 +330,42 @@ fn test_decode_http_request_malformed_no_double_crlf() {
 }
 
 fn test_has_complete_body_without_body() {
-	buffer := 'GET / HTTP/1.1\r\nHost: example.com\r\n\r\n'.bytes()
-	assert has_complete_body(buffer.data, buffer.len)
+	buffer := 'GET / HTTP/1.1\r\nHost: example.com\r\n\r\n'
+	assert has_complete_body(buffer.str, buffer.len)
 }
 
 fn test_has_complete_body_with_incomplete_content_length() {
-	buffer := 'POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\n123'.bytes()
-	assert !has_complete_body(buffer.data, buffer.len)
+	buffer := 'POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\n123'
+	assert !has_complete_body(buffer.str, buffer.len)
 }
 
 fn test_has_complete_body_with_complete_content_length() {
-	buffer := 'POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\n12345'.bytes()
-	assert has_complete_body(buffer.data, buffer.len)
+	buffer := 'POST /upload HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\n12345'
+	assert has_complete_body(buffer.str, buffer.len)
 }
 
 fn test_has_complete_body_with_incomplete_chunked_body() {
 	buffer :=
-		'POST /upload HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n'.bytes()
-	assert !has_complete_body(buffer.data, buffer.len)
+		'POST /upload HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n'
+	assert !has_complete_body(buffer.str, buffer.len)
 }
 
 fn test_has_complete_body_with_complete_chunked_body() {
 	buffer :=
-		'POST /upload HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n'.bytes()
-	assert has_complete_body(buffer.data, buffer.len)
+		'POST /upload HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n'
+	assert has_complete_body(buffer.str, buffer.len)
 }
 
 fn test_has_complete_body_with_incomplete_chunk_data_containing_terminator_bytes() {
 	buffer :=
-		'POST /upload HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n20\r\nabc\r\n0\r\n\r\n'.bytes()
-	assert !has_complete_body(buffer.data, buffer.len)
+		'POST /upload HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n20\r\nabc\r\n0\r\n\r\n'
+	assert !has_complete_body(buffer.str, buffer.len)
 }
 
 fn test_has_complete_body_with_complete_chunk_data_containing_terminator_bytes() {
 	buffer :=
-		'POST /upload HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\nd\r\nabc\r\n0\r\n\r\ndef\r\n0\r\n\r\n'.bytes()
-	assert has_complete_body(buffer.data, buffer.len)
+		'POST /upload HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\nd\r\nabc\r\n0\r\n\r\ndef\r\n0\r\n\r\n'
+	assert has_complete_body(buffer.str, buffer.len)
 }
 
 // An empty host must keep the historical wildcard bind, so existing servers

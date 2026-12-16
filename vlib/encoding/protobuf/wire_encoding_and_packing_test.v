@@ -32,7 +32,7 @@ fn test_get_fixed64_known_encoding() {
 
 fn test_fixed_round_trip() {
 	values := [u32(0), 1, 0x7f, 0x80, 0xff, 0xffff, 0x7fff_ffff, 0x8000_0000, u32(0xffff_ffff)]!
-	mut buf := []u8{}
+	mut buf := []u8{cap: 8}
 	for value in values {
 		buf.clear()
 		put_fixed32(mut buf, value)
@@ -112,7 +112,7 @@ fn test_put_double_known_bit_pattern() {
 
 fn test_float_round_trip() {
 	values := [f32(0.0), 1.0, -1.0, 0.5, -0.5, 3.14159, 1e30, -1e-30]!
-	mut buf := []u8{}
+	mut buf := []u8{cap: 4}
 	for value in values {
 		buf.clear()
 		put_float(mut buf, value)
@@ -125,7 +125,7 @@ fn test_float_round_trip() {
 
 fn test_double_round_trip() {
 	values := [f64(0.0), 1.0, -1.0, 0.5, -0.5, 3.141592653589793, 1e300, -1e-300]!
-	mut buf := []u8{}
+	mut buf := []u8{cap: 8}
 	for value in values {
 		buf.clear()
 		put_double(mut buf, value)
@@ -202,6 +202,8 @@ struct VarintVector {
 	encoded string
 }
 
+const max_varint_wire = '\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'
+
 // The examples from the protobuf encoding spec, plus the 10-byte maximum.
 const varint_vectors = [
 	VarintVector{0, '\x00'},
@@ -212,11 +214,11 @@ const varint_vectors = [
 	VarintVector{16383, '\xff\x7f'},
 	VarintVector{16384, '\x80\x80\x01'},
 	VarintVector{0xffff_ffff, '\xff\xff\xff\xff\x0f'},
-	VarintVector{u64_max, '\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01'},
+	VarintVector{u64_max, max_varint_wire},
 ]!
 
 fn test_put_varint_matches_size() {
-	mut buf := []u8{}
+	mut buf := []u8{cap: 10}
 	for v in varint_vectors {
 		buf.clear()
 		put_varint(mut buf, v.value)
@@ -605,7 +607,7 @@ const invalid_utf8_field_wire = '\x0a\x02\xff\xfe'
 const packed_small_varints_wire = '\x0a\x03\x01\x02\x03'
 
 fn packer_fixture_bytes(data string) []u8 {
-	// Test assertions only read this view of the static wire fixture.
+	// Tests only read this view of the static wire fixture.
 	return unsafe { data.str.vbytes(data.len) }
 }
 
@@ -951,7 +953,7 @@ fn test_unpacker_len_delimited_bounds() {
 	// read_len_delimited starts at the length, not at a tag, so these buffers
 	// begin with the count.
 	// a length that claims more than the buffer holds
-	mut overlong := new_unpacker([u8(0x05), u8(0x01)], DecodeOpts{})
+	mut overlong := new_unpacker(packer_fixture_bytes('\x05\x01'), DecodeOpts{})
 	if got := overlong.read_len_delimited() {
 		assert false, 'expected an overlong length to fail, got ${got}'
 	} else {
@@ -982,8 +984,7 @@ fn test_unpacker_length_ceiling_is_checked_before_the_int_cast() {
 	// casting first would wrap. This declares u64 max with no payload behind
 	// it: nine continuation bytes then the terminator, which is the longest
 	// varint a 64-bit value can have.
-	mut data := []u8{len: 10, init: 0xff}
-	data[9] = 0x01
+	data := packer_fixture_bytes(max_varint_wire)
 	mut u := new_unpacker(data, DecodeOpts{})
 	if got := u.read_len_delimited() {
 		assert false, 'expected the ceiling to reject this, got ${got}'
@@ -995,7 +996,7 @@ fn test_unpacker_length_ceiling_is_checked_before_the_int_cast() {
 fn test_unpacker_custom_length_ceiling() {
 	// a length just past a tightened ceiling
 	mut p := new_packer(EncodeOpts{})
-	p.write_bytes(1, []u8{len: 16, init: 0xaa})
+	p.write_bytes(1, packer_fixture_bytes('\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa\xaa'))
 	// start at the length the packer wrote, which is a full 16
 	mut tight := new_unpacker(p.bytes()[1..], DecodeOpts{ max_length: 8 })
 	if got := tight.read_len_delimited() {
@@ -1097,7 +1098,7 @@ fn test_unpacker_rejects_unassigned_wire_types() {
 
 fn test_unpacker_rejects_out_of_range_field_number() {
 	// Field number zero is reserved: a tag of zero names no field.
-	mut u := new_unpacker([u8(0x00), u8(0x01)], DecodeOpts{})
+	mut u := new_unpacker(packer_fixture_bytes('\x00\x01'), DecodeOpts{})
 	if got, _ := u.read_tag() {
 		assert false, 'expected field number 0 to be rejected, got ${got}'
 	} else {
@@ -1108,7 +1109,7 @@ fn test_unpacker_rejects_out_of_range_field_number() {
 fn test_unpacker_rejects_a_field_number_that_would_wrap_to_a_legal_one() {
 	// 2^32 + 1 is 1 once truncated to 32 bits, so a target with a 32-bit `int`
 	// would read it as field 1 unless the range is checked before the cast.
-	mut data := []u8{}
+	mut data := []u8{cap: 6}
 	put_varint(mut data, ((u64(1) << 32) | 1) << 3)
 	data << u8(0x01)
 	mut u := new_unpacker(data, DecodeOpts{})
@@ -1118,7 +1119,7 @@ fn test_unpacker_rejects_a_field_number_that_would_wrap_to_a_legal_one() {
 		assert err is MalformedError
 	}
 	// The largest legal number still reads back as itself.
-	mut ok := []u8{}
+	mut ok := []u8{cap: 5}
 	put_varint(mut ok, field_key(max_field_number, .varint))
 	mut v := new_unpacker(ok, DecodeOpts{})
 	number, _ := v.read_tag()!
@@ -1126,15 +1127,14 @@ fn test_unpacker_rejects_a_field_number_that_would_wrap_to_a_legal_one() {
 }
 
 fn test_unpacker_depth_limit() {
-	// Each nesting level costs two bytes, so a 40-byte input can nest 20 deep.
-	// Without a bound that is a denial of service rather than a big message.
-	mut payload := [u8(0x00)]
-	for _ in 0 .. 20 {
-		// wrap: field 1, length-delimited, one byte of inner message
-		mut wrapped := [u8(0x0a), u8(payload.len)]
-		wrapped << payload
-		payload = wrapped.clone()
+	// Each outer message adds a field tag and a one-byte length.
+	depth := 20
+	mut payload := []u8{cap: 2 * depth + 1}
+	for i in 0 .. depth {
+		payload << u8(0x0a)
+		payload << u8(2 * (depth - i) - 1)
 	}
+	payload << u8(0x00)
 	mut u := new_unpacker(payload, DecodeOpts{ max_depth: 5 })
 	for _ in 0 .. 5 {
 		u.enter()!

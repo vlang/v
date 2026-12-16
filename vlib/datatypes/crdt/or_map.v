@@ -31,18 +31,17 @@ pub fn (mut m ORMap[K, V]) set(key K, value V) string {
 }
 
 // set_with_tag writes value for key using a specific unique tag.
-// All other tags previously observed for key at this replica are marked as removed.
+// Each tag must identify the same write on all replicas. A previously observed
+// tag is ignored, even after removal. A fresh tag replaces all observed writes
+// for this key.
 pub fn (mut m ORMap[K, V]) set_with_tag(key K, value V, tag string) {
-	if key !in m.add_tags {
-		m.add_tags[key] = map[string]V{}
-	}
-	for observed_tag, _ in m.add_tags[key] {
-		if observed_tag != tag {
-			if key !in m.rm_tags {
-				m.rm_tags[key] = map[string]u8{}
-			}
-			m.rm_tags[key][observed_tag] = 1
+	if key in m.add_tags {
+		if tag in m.add_tags[key] {
+			return
 		}
+		m.remove(key)
+	} else {
+		m.add_tags[key] = map[string]V{}
 	}
 	m.add_tags[key][tag] = value
 }
@@ -159,7 +158,7 @@ pub fn (mut m ORMap[K, V]) merge(other &ORMap[K, V]) {
 }
 
 // == checks whether two ORMaps have identical add-tags and remove-tags.
-pub fn (l ORMap[K, V]) == (r ORMap[K, V]) bool {
+pub fn (l &ORMap[K, V]) == (r &ORMap[K, V]) bool {
 	if l.add_tags.len != r.add_tags.len || l.rm_tags.len != r.rm_tags.len {
 		return false
 	}

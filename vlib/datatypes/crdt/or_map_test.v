@@ -49,10 +49,27 @@ fn test_ormap_set_with_tag_replaces_observed_tags() {
 	assert m.values('k') == ['v2']
 	assert m.len() == 1
 
-	// Reusing a live tag updates its value without tombstoning it.
+	// A seen tag cannot replace the value already shared with a peer.
+	mut peer := new_ormap[string, string]()
+	peer.merge(&m)
 	m.set_with_tag('k', 'v3', 'tag_2')
-	assert m.values('k') == ['v3']
-	assert m.len() == 1
+	assert m.values('k') == ['v2']
+	assert peer == m
+	// An old write must not tombstone a newer write on replay.
+	m.set_with_tag('k', 'v1', 'tag_1')
+	assert peer == m
+}
+
+fn test_ormap_replay_preserves_concurrent_writes() {
+	mut a := new_ormap[string, int]()
+	mut b := new_ormap[string, int]()
+	a.set_with_tag('key', 1, 'a')
+	b.set_with_tag('key', 2, 'b')
+	a.merge(&b)
+	b.merge(&a)
+	a.set_with_tag('key', 1, 'a')
+	assert a.values('key') == [1, 2]
+	assert a == b
 }
 
 fn test_ormap_remove_and_readd() {

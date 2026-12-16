@@ -38,6 +38,37 @@ fn main() {
 Use `arena.try_new()` to handle allocation failure when creating an arena. It returns
 `?arena.Arena`. The first chunk is allocated separately on first use.
 
+## Temporary scopes
+
+`temp_begin()` marks a position in an arena without allocating, `temp_end(mark)` rewinds to
+it and reclaims every allocation made since (including chunks added after the mark), and
+`temp_keep(mark)` keeps that memory and spends the mark instead. Marks of one arena nest and
+must be ended in LIFO order. Ending a mark out of order, using one twice, or using one after
+`reset()` or `free()` panics. Use temporary scopes only while the arena is idle or
+active on the current thread. Resizing an earlier allocation inside a scope copies it
+into temporary storage. Keep the original pointer if you intend to rewind the scope.
+
+```v
+import arena
+
+fn main() {
+	mut a := arena.new()
+	defer { a.free() }
+	a.push()
+	defer { a.pop() }
+	scratch := a.temp_begin()
+	temporary := 'temporary ${1}'
+	assert a.owns(temporary.str)
+	a.temp_end(scratch)
+	assert a.used() == 0
+	kept := a.temp_begin()
+	message := 'kept ${2}'
+	a.temp_keep(kept)
+	assert a.owns(message.str)
+	assert message == 'kept 2'
+}
+```
+
 ## Stable arrays
 
 `arena.StableArray[T]{}` starts empty and creates its own bump arena on the first push.

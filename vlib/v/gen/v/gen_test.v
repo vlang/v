@@ -2891,11 +2891,35 @@ fn test_formatter_preserves_attribute_groups_for_semicolon_fields() {
 fn test_formatter_keeps_nested_default_comments_inside_calls() {
 	for tail in ['', ' // tail'] {
 		source := 'struct Comments {\n\tvalue int = make(inner(1 /* unit */)) /* after */ @[x]${tail}\n}\n'
-		want := 'struct Comments {\n\tvalue int = make(inner(1 /* unit */\n\t)) @[x] /* after */${tail}\n}\n'
+		want := 'struct Comments {\n\tvalue int = make(inner(1 /* unit */)) @[x] /* after */${tail}\n}\n'
 		out := vfmt('struct_field_nested_default_comments', source)
 		assert out == want, out
 		assert vfmt('struct_field_nested_default_comments_twice', out) == out
 	}
+}
+
+fn test_formatter_keeps_consecutive_and_multiline_block_comments_inline_before_comma() {
+	consecutive := 'fn f(a int, b int) int {\n\treturn a + b\n}\n\nfn main() {\n\t_ = f(1 /* a */ /* b */, 2)\n}\n'
+	out1 := vfmt('consecutive_inline_block_comments', consecutive)
+	assert out1 == consecutive, out1
+	assert vfmt('consecutive_inline_block_comments_twice', out1) == out1
+
+	multiline := 'fn f(a int, b int) int {\n\treturn a + b\n}\n\nfn main() {\n\t_ = f(1 /* line1\n\tline2 */, 2)\n}\n'
+	want_multiline := 'fn f(a int, b int) int {\n\treturn a + b\n}\n\nfn main() {\n\t_ = f(1 /* line1\n\tline2 */,\n\t\t2)\n}\n'
+	out2 := vfmt('multiline_inline_block_comment', multiline)
+	assert out2 == want_multiline, out2
+	assert vfmt('multiline_inline_block_comment_twice', out2) == out2
+
+	nested_slash := 'fn f(a int, b int) int {\n\treturn a + b\n}\n\nfn main() {\n\t_ = f(1 /* outer */ /* a /*/, 2)\n}\n'
+	out3 := vfmt('nested_slash_inline_block_comment', nested_slash)
+	assert out3 == nested_slash, out3
+	assert vfmt('nested_slash_inline_block_comment_twice', out3) == out3
+
+	stmt_end := 'fn main() {\n\tfor {\n\t\tbreak /* done */ }\n}\n'
+	want_stmt_end := 'fn main() {\n\tfor {\n\t\tbreak /* done */\n\t}\n}\n'
+	out4 := vfmt('stmt_end_block_comment_before_brace', stmt_end)
+	assert out4 == want_stmt_end, out4
+	assert vfmt('stmt_end_block_comment_before_brace_twice', out4) == out4
 }
 
 fn test_formatter_defers_comments_after_the_last_default_operand() {
