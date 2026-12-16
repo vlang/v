@@ -196,14 +196,9 @@ fn round_trip(mut d Deflater, src []u8, label string) {
 fn test_match_len() {
 	base := rand_bytes(64, 256, 9)
 	for diff in 4 .. 41 {
+		mut other := base.clone()
+		other[diff] ^= 0x5a
 		for lim in [diff, diff + 1, 40, 41, 64] {
-			if lim < 4 {
-				continue
-			}
-			mut other := base.clone()
-			if diff < 64 {
-				other[diff] ^= 0x5a
-			}
 			mut want := 4
 			for want < lim && base[want] == other[want] {
 				want++
@@ -236,9 +231,10 @@ fn test_round_trips_across_chunks() {
 
 fn test_round_trips_mixed() {
 	mut d := new_deflater()
+	alphabets := [2, 3, 16, 64, 256]
 	for seed in 0 .. 200 {
 		n := int((u32(seed) * 2654435761) % 20000)
-		k := [2, 3, 16, 64, 256][seed % 5]
+		k := alphabets[seed % alphabets.len]
 		round_trip(mut d, rand_bytes(n, k, u32(seed)), 'seed ${seed}')
 	}
 }
@@ -254,7 +250,8 @@ fn test_round_trips_json_pages() {
 		page.write_string('{"id":${i},"name":"Item ${i * 7 % 13}","category":"tools","price":${i * 31 % 500},"quantity":${i % 9},"active":${i % 2 == 0},"tags":["sale","new"],"rating":{"score":${i % 50},"count":${i * 3}},"total":${i * 977}}')
 	}
 	page.write_string('],"count":50}')
-	src := page.str().bytes()
+	// The finished builder transfers its buffer to src and is never used again.
+	src := unsafe { page.reuse_as_plain_u8_array() }
 	round_trip(mut d, src, 'json page')
 	packed := d.gzip(src)!
 	assert packed.len * 4 < src.len // compresses like JSON should
@@ -292,13 +289,14 @@ fn test_symbol_tables_cover_every_length_and_distance() {
 fn test_crc32_matches_the_table_method_at_every_length() {
 	src := rand_bytes(4096 + 64, 256, 77)
 	for off in [0, 1, 7, 15] {
+		suffix := src[off..]
+		// Extend the reference CRC by one byte for each successive prefix.
+		mut c := u32(0xffffffff)
 		for n in 0 .. 1100 {
-			p := unsafe { &u8(src.data) + off }
-			mut c := u32(0xffffffff)
-			for i in 0 .. n {
-				c = crc_table[(c ^ unsafe { p[i] }) & 0xff] ^ (c >> 8)
+			if n > 0 {
+				c = crc_table[(c ^ suffix[n - 1]) & 0xff] ^ (c >> 8)
 			}
-			assert crc32(p, n) == ~c, 'offset ${off} length ${n}'
+			assert crc32(suffix.data, n) == ~c, 'offset ${off} length ${n}'
 		}
 	}
 	println('clmul path: ${have_clmul}')
@@ -340,7 +338,8 @@ fn test_gzip_round_trips() {
 	mut d := new_deflater()
 	for src in ['', 'hello', '{"a":1}'.repeat(5000)] {
 		packed := d.gzip(src.bytes())!
-		assert vgzip.decompress(packed)!.bytestr() == src
+		back := vgzip.decompress(packed)!
+		assert str_view(back, 0, back.len) == src
 	}
 }
 
@@ -368,25 +367,26 @@ fn test_compressible() {
 
 fn test_middleware_compresses_when_accepted() {
 	c := gz_run('GET / HTTP/1.1\r\nHost: h\r\nAccept-Encoding: gzip, br\r\n\r\n', big_json)!
-	s := c.out.bytestr()
+	s := str_view(c.out, 0, c.out.len)
 	assert s.contains('Content-Encoding: gzip\r\n')
 	assert s.contains('Vary: Accept-Encoding\r\n')
 	body_start := s.index('\r\n\r\n')? + 4
 	body := c.out[body_start..]
 	assert s.contains('Content-Length: ${body.len}\r\n')
-	assert vgzip.decompress(body)!.bytestr() == '{"message":"${big_msg}"}'
+	back := vgzip.decompress(body)!
+	assert str_view(back, 0, back.len) == '{"message":"${big_msg}"}'
 }
 
 fn test_middleware_passes_through() {
 	plain := gz_run('GET / HTTP/1.1\r\nHost: h\r\n\r\n', big_json)!
-	ps := plain.out.bytestr()
+	ps := str_view(plain.out, 0, plain.out.len)
 	assert !ps.contains('Content-Encoding') && ps.contains('Vary: Accept-Encoding\r\n')
 	assert ps.ends_with('{"message":"${big_msg}"}')
 	small := gz_run('GET / HTTP/1.1\r\nHost: h\r\nAccept-Encoding: gzip\r\n\r\n', small_text)!
-	ss := small.out.bytestr()
+	ss := str_view(small.out, 0, small.out.len)
 	assert !ss.contains('Content-Encoding') && !ss.contains('Vary') && ss.ends_with('small')
 	head := gz_run('HEAD / HTTP/1.1\r\nHost: h\r\nAccept-Encoding: gzip\r\n\r\n', big_json)!
-	assert head.out.bytestr().ends_with('\r\n\r\n')
+	assert str_view(head.out, 0, head.out.len).ends_with('\r\n\r\n')
 }
 
 fn test_middleware_allocates_nothing() {
@@ -699,7 +699,7 @@ fn parse_msg(raw string) !Head {
 }
 
 fn span_str(raw string, s Span) string {
-	return raw.bytes()[s.start..s.start + s.len].bytestr()
+	return raw[s.start..s.start + s.len]
 }
 
 fn test_request_line() {
@@ -885,11 +885,12 @@ fn test_scan_words_keep_input_byte_order() {
 
 fn test_value_end_matches_bytewise_control_boundary() {
 	for c in [u8(0x1f), 0x20, 0x7f, 0x80, 0x09] {
+		mut buf := []u8{len: 32, init: `a`}
 		for offset in 0 .. 24 {
-			mut buf := []u8{len: 32, init: `a`}
 			buf[offset] = c
 			expected := if c == 0x1f || c == 0x7f { offset } else { buf.len }
 			assert value_end(buf, 0, buf.len) == expected
+			buf[offset] = `a`
 		}
 	}
 }
