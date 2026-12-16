@@ -33,6 +33,7 @@ struct Nested {
 }
 fn task(value Task) {}
 fn config(value Config) {}
+fn skipped(first ?int, second ?string, value Config) {}
 fn nested(value Nested) {}
 fn prefixed(prefix string, value Task) {}
 fn (context Context) task(value Task) {}
@@ -44,6 +45,8 @@ fn test_short_struct_arguments_check_required_fields() {
 		'Context{}.task(name: "missing")':     'Task.run'
 		'prefixed("prefix", name: "missing")': 'Task.run'
 		'config(name: "missing")':             'Config.value'
+		'skipped()':                           'Config.value'
+		'skipped(name: "missing")':            'Config.value'
 		'config()':                            'Config.value'
 		'nested(name: "missing")':             'Task.run'
 	} {
@@ -63,6 +66,8 @@ fn main() {
 	Context{}.task(name: "ready", run: fn () {})
 	prefixed("prefix", name: "ready", run: fn () {})
 	config(name: "ready", value: 1)
+	skipped(value: 1)
+	skipped(2, value: 1)
 	nested(name: "ready", task: Task{run: fn () {}})
 }
 ')

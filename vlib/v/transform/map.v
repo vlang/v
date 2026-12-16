@@ -1663,17 +1663,37 @@ fn (mut t Transformer) make_map_get_expr(map_expr NodeId, base_type_id u32, key_
 	return result
 }
 
+// A replacement can outlive the assignment's scope, so give its destination
+// independent storage on a hit. A missing entry already supplies a fresh value.
+fn (mut t Transformer) owned_map_lookup_replacement(rhs NodeId, typ u32, index int) NodeId {
+	guard := '__map_fallback_${index}'
+	t.pending_stmts << t.make_decl_assign_typed(guard, t.make_bool_literal(false), flat.source_type_bool)
+	previous := t.map_fallback_index
+	t.map_fallback_index = index
+	value := t.transform_expr_for_type(rhs, typ)
+	t.map_fallback_index = previous
+	name := t.new_temp('map_replacement')
+	t.pending_stmts << t.make_decl_assign_typed(name, value, typ)
+	start := t.pending_stmts.len
+	clone := t.make_compiler_default_borrowed_clone_value(t.make_ident(name), typ, true)
+	mut body := t.pending_stmts[start..].clone()
+	t.pending_stmts.trim(start)
+	body << t.make_named_assign(name, clone)
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(t.make_prefix(.not, t.make_ident(guard)), t.make_block(body), t.make_empty())
+	return t.make_ident(name)
+}
+
 // make_map_lookup_value builds a map lookup and appends its setup. Map and struct
 // defaults can allocate, so construct them only for a missing key.
 fn (mut t Transformer) make_map_lookup_value(map_expr NodeId, base_type_id u32, key_name string, value_type_id u32, mut prelude []NodeId) NodeId {
-	return t.make_map_lookup(map_expr, base_type_id, key_name, value_type_id, false, mut
+	return t.make_map_lookup(map_expr, base_type_id, key_name, value_type_id, false, 0, mut
 		prelude)
 }
 
 // make_map_lookup builds a map lookup like make_map_lookup_value. With `insert_missing`,
 // a missing struct value is inserted, so writes through the result (`m[k].field++`)
 // update the stored entry.
-fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_name string, value_type_id u32, insert_missing bool, mut prelude []NodeId) NodeId {
+fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_name string, value_type_id u32, insert_missing bool, fallback_index int, mut prelude []NodeId) NodeId {
 	if is_map_type(t.clean_map_type(value_type_id)) {
 		ptr_name := t.new_temp('map_value_ptr')
 		prelude << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr, base_type_id, key_name), flat.source_type_voidptr)
@@ -1681,9 +1701,12 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 		found := t.make_prefix(.mul, t.cast_to(pointer_type, t.make_ident(ptr_name)))
 		cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
 		then_block := t.make_block([t.make_expr_stmt(found)])
-		else_block := t.make_block([
-			t.make_expr_stmt(t.zero_value_for_type(value_type_id)),
-		])
+		mut fallback_body := []NodeId{}
+		if fallback_index > 0 {
+			fallback_body << t.make_named_assign('__map_fallback_${fallback_index}', t.make_bool_literal(true))
+		}
+		fallback_body << t.make_expr_stmt(t.zero_value_for_type(value_type_id))
+		else_block := t.make_block(fallback_body)
 		value := t.make_if(cond, then_block, else_block)
 		t.annotate(value, value_type_id)
 		// Nested indexing needs an addressable map base. Materializing the lazy
@@ -1717,10 +1740,12 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 		} else {
 			t.make_prefix(.amp, t.make_ident(zero_name))
 		}
-		initialize := t.make_block([
-			t.make_named_assign(zero_name, zero_value),
-			t.make_named_assign(ptr_name, fallback),
-		])
+		mut init_body := [t.make_named_assign(zero_name, zero_value),
+			t.make_named_assign(ptr_name, fallback)]
+		if fallback_index > 0 {
+			init_body << t.make_named_assign('__map_fallback_${fallback_index}', t.make_bool_literal(true))
+		}
+		initialize := t.make_block(init_body)
 		prelude << t.make_if_with_skip_ownership_drops(missing, initialize, t.make_empty())
 		pointer_type := pointer_to(value_type_id)
 		result := t.make_deref(t.cast_to(pointer_type, t.make_ident(ptr_name)), value_type_id)
@@ -2018,7 +2043,11 @@ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
 	}
 	// The operand of `m[k].field++` writes to the entry, so a missing key inserts it.
 	value := t.make_map_lookup(map_expr, base_type, key_name, value_type,
-		int(id) == t.map_entry_lvalue_node, mut t.pending_stmts)
+		int(id) == t.map_entry_lvalue_node, if int(id) == t.map_fallback_index {
+			int(id)
+		} else {
+			0
+		}, mut t.pending_stmts)
 	if cleanup_key || source_is_owned_temporary {
 		result_name := t.new_temp('map_index_value')
 		t.pending_stmts << t.make_decl_assign_typed(result_name, value, value_type)

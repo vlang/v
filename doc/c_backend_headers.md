@@ -133,11 +133,19 @@ Portable C program output (`-cross` or `-os cross`) omits Boehm GC by default.
 To keep it, specify `-gc boehm` and supply the headers and library on the target.
 An explicit Boehm mode also applies to C source output for a specific foreign target.
 
+When portable C output includes a `#flag` whose `$first_existing` paths are all missing
+on the host, V keeps the first path as a link input for the target. With
+`$when_first_existing`, V still drops the flag if none of the paths exist locally.
+
 Portable compiler snapshots generated with `-cross cmd/v` or `-os cross cmd/v` supply
-most of their runtime declarations and helper definitions from V, but still include a few
-helper headers from the generating checkout, such as `vlib/os/fd_poll.h` and
-`vlib/v/driver/native_object_cache.h`. Windows compiler snapshots use the Windows SDK and
-embed the native stream, clock, thread, tool-cache, and atomic helpers, so they can be linked
+most of their runtime declarations and helper definitions from V. With 8-byte pointers, the
+snapshot defaults to its own libc declarations (`__V_HEADERLESS_LIBC=1`). With 4-byte pointers,
+it uses system headers and reads additional checkout headers such as `vlib/os/fd_poll.h` and
+`vlib/v/driver/native_object_cache.h`. Platform-specific includes have separate guards. On
+64-bit Linux, the snapshot compiles without a V checkout.
+
+Windows compiler snapshots use the Windows SDK
+and embed the native stream, clock, thread, tool-cache, and atomic helpers, so they can be linked
 without native objects from the generating checkout; they still include headers such as
 `vlib/builtin/core_windows.h`, and for TinyCC and MSVC `thirdparty/stdatomic/win/atomic.h`,
 from it. `cmd/tools/gen_vc` rewrites these includes to paths
