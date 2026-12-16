@@ -161,6 +161,12 @@ fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]boo
 		.comptime_for {
 			names[node.value_text().all_before('|')] = true
 		}
+		.select_branch {
+			// `n := <-ch` declares its receive variable as the first child.
+			if node.value_text() == 'recv' && kids.len > 0 && a.node(kids[0]).kind == .ident {
+				names[a.node(kids[0]).value_text()] = true
+			}
+		}
 		else {}
 	}
 	for kid in kids {
@@ -340,6 +346,22 @@ fn partial_eval_node(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfi
 			}
 			return id
 		}
+		.select_branch {
+			// The lvalue of a receive (`n := <-ch`, `n = <-ch`, `n += <-ch`) is a
+			// binding or assignment target, never substituted.
+			kids := a.children_of(node)
+			skip_target := is_select_recv_target_branch(node)
+			for i, kid in kids {
+				if i == 0 && skip_target {
+					continue
+				}
+				new_kid := partial_eval_node(mut a, kid, config, scope, mut result)
+				if new_kid != kid {
+					a.set_child_slot(id, int(node.children_start) + i, new_kid)
+				}
+			}
+			return id
+		}
 		.fn_decl {
 			fn_scope := PartialEvalScope{
 				mod:    scope.mod
@@ -362,6 +384,13 @@ fn partial_eval_node(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfi
 // name, using the same layout rule as collect_local_names.
 fn is_decl_target(a &flat.FlatAst, node flat.Node, i int, kid flat.NodeId) bool {
 	return (i == 0 || node.value_text() != '') && a.node(kid).kind == .ident
+}
+
+// is_select_recv_target_branch reports whether a select_branch stores a
+// receive target as its first child.
+fn is_select_recv_target_branch(node flat.Node) bool {
+	value := node.value_text()
+	return value == 'recv' || value == 'recv_assign' || value.starts_with('recv_compound:')
 }
 
 // partial_eval_children rewrites every child of `id` in place.

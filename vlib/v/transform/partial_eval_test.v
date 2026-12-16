@@ -451,3 +451,58 @@ fn collect_ident_names(a &flat.FlatAst, id flat.NodeId, mut out []string) {
 		collect_ident_names(a, child, mut out)
 	}
 }
+
+const select_shadow_source = 'module main
+
+const n = 3
+
+fn q() int {
+	ch := chan int{cap: 1}
+	ch <- 4
+	select {
+		n := <-ch {
+			return n
+		}
+	}
+	return 0
+}
+
+fn main() {
+	println(q())
+}
+'
+
+fn test_select_receive_variable_shadows_const() {
+	mut a := parse_source(select_shadow_source)
+	config := collect_partial_eval_config(a)
+	assert config.consts['main.n'].value == '3'
+	res := partial_eval(mut a, config)
+	assert res.folded_idents == 0
+	mut idents := []string{}
+	for raw_id in a.file_node_ids {
+		collect_ident_names(a, flat.NodeId(raw_id), mut idents)
+	}
+	assert idents.filter(it == 'n').len == 2
+}
+
+const script_select_shadow_source = 'const n = 3
+ch := chan int{cap: 1}
+ch <- 4
+select {
+	n := <-ch {
+		println(n)
+	}
+}
+'
+
+fn test_script_select_receive_variable_shadows_const() {
+	mut a := parse_source(script_select_shadow_source)
+	config := collect_partial_eval_config(a)
+	res := partial_eval(mut a, config)
+	assert res.folded_idents == 0
+	mut idents := []string{}
+	for raw_id in a.file_node_ids {
+		collect_ident_names(a, flat.NodeId(raw_id), mut idents)
+	}
+	assert idents.filter(it == 'n').len == 2
+}
