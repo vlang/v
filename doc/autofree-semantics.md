@@ -30,6 +30,11 @@ at the end of the owning value's lexical scope, on every exit path.
 * A field or index read from storage that remains live borrows its source.
   A local that copies a cloneable struct field from a by-value parameter owns
   an independent copy. Destroying the local leaves the caller's value intact.
+* A cloneable local that is owned before a branch or loop and consumed inside it would be moved
+  on only some paths, or more than once. Its consumer receives an independent clone
+  instead, and the local is still destroyed at the end of its own scope on every path.
+  In an `@[manualfree]` function, the transfer stays a move because the function
+  handles cleanup explicitly.
 * A copy through a pointer, such as `c := unsafe { *p }` for a `&map`, shares
   the pointee's buffers, so it is a borrow too. To release a map handed over by
   pointer, call `unsafe { p.free() }`; it leaves an empty map for the owner.
