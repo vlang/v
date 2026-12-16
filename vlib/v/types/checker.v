@@ -482,7 +482,8 @@ mut:
 	storage_query_scopes  []voidptr
 	storage_query_count   int
 	storage_query_bytes   int
-	// global_decls holds the first declaration of each normalized name. decls
+	// global_decls holds the first source declaration of each normalized name,
+	// taking priority over a lowered C alias of that name. decls
 	// holds, under a module-qualified key (`mod\x01name`), a module's first
 	// declaration of a name that another module declared before it, so a
 	// module's declaration is the one in global_decls when its module matches
@@ -5230,26 +5231,22 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 					} else {
 						shared_params
 					}
-					tc.register_fn_signature_owned(qname, lowered_qname, ret_type, owned_ptypes, owned_shared_params, is_variadic, has_forwardable_ctx)
+					tc.register_fn_signature_owned(qname, lowered_qname, node.typ, ret_type, owned_ptypes, owned_shared_params, is_variadic, has_forwardable_ctx)
 					if is_c_variadic {
 						tc.register_c_variadic_fn_with_lowered(qname, lowered_qname)
 					}
 					if has_mut_receiver {
 						tc.register_mut_receiver_method_with_lowered(qname, lowered_qname)
 					}
-					tc.register_fn_ret_type_text(qname, node.typ)
-					tc.register_fn_ret_type_text(lowered_qname, node.typ)
 					if tc.cur_module in ['', 'main', 'builtin'] && qname != node.value
 						&& !tc.pass2_fn_name_registered(node.value) {
-						tc.register_fn_signature_owned(node.value, lowered_source_name, ret_type, owned_ptypes, owned_shared_params, is_variadic, has_forwardable_ctx)
+						tc.register_fn_signature_owned(node.value, lowered_source_name, node.typ, ret_type, owned_ptypes, owned_shared_params, is_variadic, has_forwardable_ctx)
 						if is_c_variadic {
 							tc.register_c_variadic_fn_with_lowered(node.value, lowered_source_name)
 						}
 						if has_mut_receiver {
 							tc.register_mut_receiver_method_with_lowered(node.value, lowered_source_name)
 						}
-						tc.register_fn_ret_type_text(node.value, node.typ)
-						tc.register_fn_ret_type_text(lowered_source_name, node.typ)
 					}
 				} else {
 					tc.register_fn_signature(qname, ret_type, ptypes, shared_params, is_variadic, has_forwardable_ctx)
@@ -5259,8 +5256,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 					if has_mut_receiver {
 						tc.register_mut_receiver_method(qname)
 					}
-					tc.register_fn_ret_type_text(qname, node.typ)
-					tc.register_fn_ret_type_text(tc.cached_c_name(qname), node.typ)
+					tc.register_fn_ret_type_text_with_lowered(qname, tc.cached_c_name(qname), node.typ)
 					if tc.cur_module in ['', 'main', 'builtin'] && qname != node.value
 						&& !tc.pass2_fn_name_registered(node.value) {
 						tc.register_fn_signature(node.value, ret_type, ptypes, shared_params, is_variadic, has_forwardable_ctx)
@@ -5270,8 +5266,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 						if has_mut_receiver {
 							tc.register_mut_receiver_method(node.value)
 						}
-						tc.register_fn_ret_type_text(node.value, node.typ)
-						tc.register_fn_ret_type_text(tc.cached_c_name(node.value), node.typ)
+						tc.register_fn_ret_type_text_with_lowered(node.value, tc.cached_c_name(node.value), node.typ)
 					}
 				}
 				// A generic struct method (`Box[T].clone`) keeps its original signature
@@ -9422,10 +9417,13 @@ fn (mut tc TypeChecker) set_mut_receiver_method(name string, lowered_name string
 
 // register_fn_signature_owned installs aliases that may share immutable
 // master-owned signature arrays. lowered_name must be cached_c_name(name).
-fn (mut tc TypeChecker) register_fn_signature_owned(name string, lowered_name string, ret_type Type, params []Type, shared_params []bool, is_variadic bool, implicit_veb_ctx bool) {
+fn (mut tc TypeChecker) register_fn_signature_owned(name string, lowered_name string, text_id u32, ret_type Type, params []Type, shared_params []bool, is_variadic bool, implicit_veb_ctx bool) {
 	tc.register_fn_name_alias_owned(name, ret_type, params, shared_params, is_variadic, implicit_veb_ctx)
-	if lowered_name != name && !(name.starts_with('C.') && lowered_name in tc.v_fn_semantic_names) {
+	// Return type text follows exactly the same alias decision as the signature.
+	tc.register_fn_ret_type_text(name, text_id)
+	if lowered_name != name && lowered_name !in tc.v_fn_semantic_names {
 		tc.register_fn_name_alias_owned(lowered_name, ret_type, params, shared_params, is_variadic, implicit_veb_ctx)
+		tc.register_fn_ret_type_text(lowered_name, text_id)
 	}
 	if name.ends_with('.str') {
 		receiver := name.all_before_last('.')
@@ -9440,7 +9438,7 @@ fn (mut tc TypeChecker) register_fn_signature_owned(name string, lowered_name st
 fn (mut tc TypeChecker) register_fn_signature(name string, ret_type Type, params []Type, shared_params []bool, is_variadic bool, implicit_veb_ctx bool) {
 	tc.register_fn_name_alias(name, ret_type, params, shared_params, is_variadic, implicit_veb_ctx)
 	lowered_name := tc.cached_c_name(name)
-	if lowered_name != name && !(name.starts_with('C.') && lowered_name in tc.v_fn_semantic_names) {
+	if lowered_name != name && lowered_name !in tc.v_fn_semantic_names {
 		tc.register_fn_name_alias(lowered_name, ret_type, params, shared_params, is_variadic, implicit_veb_ctx)
 	}
 	if name.ends_with('.str') {
@@ -9591,6 +9589,14 @@ pub fn (mut tc TypeChecker) rebuild_fn_param_suffix_index() {
 	tc.receiver_method_suffix_index.reserve(u32(tc.fn_param_types.len * 3))
 	for name, _ in tc.fn_param_types {
 		tc.add_receiver_method_suffix_index(name)
+	}
+}
+
+// A lowered alias must not replace another function's source signature.
+fn (mut tc TypeChecker) register_fn_ret_type_text_with_lowered(name string, lowered_name string, text_id u32) {
+	tc.register_fn_ret_type_text(name, text_id)
+	if lowered_name != name && lowered_name !in tc.v_fn_semantic_names {
+		tc.register_fn_ret_type_text(lowered_name, text_id)
 	}
 }
 
