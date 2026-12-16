@@ -1088,14 +1088,33 @@ fn (mut g Gen) fold_pair_equality(block_start int, ids []ssa.ValueID, i int) {
 	g.text_words.trim(end - 2)
 }
 
-// Fold SXTW or UBFX #0, #32 into a producer whose result is overwritten.
+// Zero-extending a load of the same width can use LDRB/H/W.
+// Keep the base and unsigned offset, and require an in-place extension.
+fn (mut g Gen) fold_unsigned_load(pos int, ext u32) bool {
+	load := g.text_words[pos]
+	reg := load & 31
+	if reg == 31 || (ext & 31) != reg || (ext >> 5) & 31 != reg { return false }
+	width := match load & 0xffc00000 {
+		0x39400000, 0x39800000 { u32(8) }
+		0x79400000, 0x79800000 { u32(16) }
+		0xb9400000, 0xb9800000 { u32(32) }
+		else { return false }
+	}
+	if ext != asm_ubfx_lower(Reg(reg), Reg(reg), width) { return false }
+	g.text_words[pos] = (load & ~u32(0x00c00000)) | 0x00400000
+	return true
+}
+
+// Fold byte, halfword and word extensions into a producer whose result is overwritten.
 // Scratch x8 can also be consumed within the same SSA instruction.
 fn (mut g Gen) fold_adjacent_extension(block_start int) {
 	last := g.text_words.len - 1
 	if last <= block_start || last < g.current_instr_start { return }
 	ext := g.text_words[last]
 	op := ext & 0xfffffc00
-	if op !in [u32(0x93407c00), 0xd3407c00] { return }
+	if op !in [u32(0x93401c00), 0xd3401c00, 0x93403c00, 0xd3403c00, 0x93407c00, 0xd3407c00] {
+		return
+	}
 	src := (ext >> 5) & 31
 	dst := ext & 31
 	if src == 31 || (src != dst && (src != 8 || last == g.current_instr_start)) { return }
@@ -1103,12 +1122,22 @@ fn (mut g Gen) fold_adjacent_extension(block_start int) {
 	if prev & 31 != src { return }
 	if prev & 0xffe0ffe0 == 0xaa0003e0 {
 		// Extend the original MOV source directly.
-		g.text_words[last - 1] = op | (((prev >> 16) & 31) << 5) | dst
+		direct := op | (((prev >> 16) & 31) << 5) | dst
+		if last - 1 > block_start && g.fold_unsigned_load(last - 2, direct) {
+			g.text_words.trim(last - 1)
+			return
+		}
+		g.text_words[last - 1] = direct
 	} else {
-		// MOVZ with no shift fits either extension. A repeated extension
-		// is idempotent, as is zero extension after AND with a low mask.
+		if g.fold_unsigned_load(last - 1, ext) {
+			g.text_words.delete_last()
+			return
+		}
+		// A repeated extension is idempotent. An unshifted MOVZ fits
+		// either word extension but can overflow a byte or halfword.
+		word := op in [u32(0x93407c00), 0xd3407c00]
 		low_mask := prev & 0xffff8000 == 0x92400000
-		if prev & 0xffe00000 != 0xd2800000 && prev & 0xfffffc00 != op
+		if prev & 0xfffffc00 != op && !(word && prev & 0xffe00000 == 0xd2800000)
 			&& !(op == 0xd3407c00 && low_mask) {
 			return
 		}
