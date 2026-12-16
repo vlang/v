@@ -507,7 +507,7 @@ fn test_h2_server_rejects_content_length_mismatch() {
 		H2HeaderField{'content-length', '5'},
 	]
 	block := enc.encode(fields)
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -608,7 +608,7 @@ fn test_h2_server_rejects_trailers_without_end_stream() {
 	trailer_block := enc.encode([
 		H2HeaderField{'x-checksum', 'abc123'},
 	])
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    req_block
@@ -641,7 +641,7 @@ fn test_h2_server_accepts_post_with_trailers() {
 	trailer_block := enc.encode([
 		H2HeaderField{'x-checksum', 'abc123'},
 	])
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    req_block
@@ -738,7 +738,7 @@ fn test_h2_server_sends_trailers_as_separate_headers_block() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/stream'},
 	])
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(1)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -819,7 +819,7 @@ fn test_h2_server_trailers_only_response_is_single_frame() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/fail'},
 	])
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(1)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -1438,7 +1438,7 @@ fn test_h2_server_rejects_orphan_continuation_on_reset_stream() {
 	malformed_block := [u8(0x82), 0x84, 0x01, 0x09, 0x68, 0x2e, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c,
 		0x65]
 
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    malformed_block
@@ -1547,7 +1547,7 @@ fn test_h2_server_hpack_sync_after_locally_reset_stream_headers() {
 	s3_block := [u8(0x82), 0x84, 0x87, 0x01, 0x09, 0x68, 0x2e, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c,
 		0x65, 0xBE]
 
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    malformed_block
@@ -1689,7 +1689,7 @@ fn test_h2_server_enable_push_out_of_range_is_connection_error() {
 // stream is a STREAM error of type PROTOCOL_ERROR. The header block must still
 // be HPACK-decoded before the RST (RFC 7541 §2.2).
 fn test_h2_server_headers_self_dependency_is_stream_error() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(1)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:    1
 		fragment:     valid_get_block
@@ -1778,7 +1778,7 @@ fn test_h2_server_priority_self_dep_after_normal_completion_is_ignored() {
 // instead of being silently drained per §6.4. Regression for Codex P2 on
 // #27627 (pullrequestreview-4618166175).
 fn test_h2_server_data_after_priority_self_dep_reset_is_drained() {
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	// Self-dependent PRIORITY on stream 5 -- never opened via HEADERS, so
 	// last_stream_id stays 0. The server should RST(5, PROTOCOL_ERROR).
 	out << H2Frame(H2PriorityFrame{
@@ -1940,7 +1940,7 @@ fn test_h2_server_trailer_self_dependency_is_stream_error() {
 	trailer_block := enc.encode([
 		H2HeaderField{'x-checksum', 'abc'},
 	])
-	mut out := preface_and_settings()
+	mut out := preface_for_small_frames(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    req_block
