@@ -208,19 +208,24 @@ mut:
 	element_size ValueID
 }
 
-// A checked primitive array has the same stride used by array construction.
+// Use the same target layout as array construction for known element types.
 // Expose it as a constant so ARM64 can fold the scale into the address.
 fn (mut b Builder) arm64_array_stride(node &flat.Node, ptr ValueID) ValueID {
 	container := b.checked_expr_type_name(b.a.child(node, 0))
 	if flat.source_type_shape(container).has(.array_type) {
 		elem := indexed_elem_type_name(container)
-		if elem in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
-			flat.source_type_i32, flat.source_type_i64, flat.source_type_u8, flat.source_type_u16,
-			flat.source_type_u32, flat.source_type_u64, flat.source_type_f32, flat.source_type_f64,
-			flat.source_type_bool] {
-			typ := b.resolve_type(elem)
-			size := b.m.type_size(typ)
-			return b.m.get_or_add_const(b.i64_type, size.str())
+		// Only explicit pointers have a guaranteed pointer stride. Fixed
+		// arrays also lower to pointers but store their elements inline.
+		if flat.source_type_shape(elem).has(.pointer) {
+			return b.m.get_or_add_const(b.i64_type, b.m.target.ptr_size.str())
+		}
+		base := b.type_alias_target(elem) or { elem }
+		if typ := b.primitive_type_id(base) {
+			// A local struct can shadow an alias from another module.
+			if typ != b.void_type && (base == elem || b.resolve_type(elem) == typ) {
+				size := b.m.type_size(typ)
+				return b.m.get_or_add_const(b.i64_type, size.str())
+			}
 		}
 	}
 	return b.block_load_array_int_field(b.cur_block, ptr, 5)
