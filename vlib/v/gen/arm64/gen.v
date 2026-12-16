@@ -2284,11 +2284,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 								g.emit_load_string_regs_from_fp(off, 0, 1, ret_val.typ)
 							} else {
 								n_words := (ret_size + 7) / 8
-								for wi in 0 .. n_words {
-									if wi < 8 {
-										g.emit_load_fp(wi, off + wi * 8)
-									}
-								}
+								g.emit_load_argument_words(off, 0, arm64_min_int(n_words, 8))
 							}
 						}
 					} else {
@@ -3331,9 +3327,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 					n_words := (arg_size + 7) / 8
 					if arg_reg + n_words <= 8 {
 						if off := g.stack_slot(arg_id) {
-							for wi in 0 .. n_words {
-								g.emit_load_fp(arg_reg + wi, off + wi * 8)
-							}
+							g.emit_load_argument_words(off, arg_reg, n_words)
 						} else {
 							src_reg := g.load_val(arg_id, arg_reg)
 							if src_reg != arg_reg {
@@ -4472,6 +4466,23 @@ fn (g &Gen) pair_slot(off int) ?(Reg, i32) {
 		return sp, i32(from_sp / 8)
 	}
 	return none
+}
+
+// Load consecutive argument or result registers in pairs where the frame
+// displacement fits. Keep the scalar path for odd tails and distant slots.
+fn (mut g Gen) emit_load_argument_words(off int, first int, count int) {
+	mut i := 0
+	for i < count {
+		if i + 1 < count {
+			if base, index := g.pair_slot(off + i * 8) {
+				g.emit32(asm_ldp_offset(Reg(first + i), Reg(first + i + 1), base, index))
+				i += 2
+				continue
+			}
+		}
+		g.emit_load_fp(first + i, off + i * 8)
+		i++
+	}
 }
 
 fn (mut g Gen) emit_store_pair_fp(first int, second int, off int) {
