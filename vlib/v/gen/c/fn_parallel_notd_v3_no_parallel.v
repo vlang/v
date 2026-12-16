@@ -4000,6 +4000,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		check_casts:                        g.check_casts
 		check_scope_vlib_prefixes:          g.check_scope_vlib_prefixes
 		force_bounds_checking:              g.force_bounds_checking
+		checked_unsafe:                     g.checked_unsafe
 		object_file_mode:                   g.object_file_mode
 		cache_program_files:                g.cache_program_files
 		incremental_fn_names:               g.incremental_fn_names

@@ -736,7 +736,7 @@ fn launch_external_tool(vroot string, tool_name string, tool_source string, pref
 		// slower build, so the cached build tries `-prod` first. Each variant
 		// has its own cache key, and a failed production build falls back to
 		// the plain one instead of failing the invocation.
-		if prod_args := prod_tool_build_args(build_args) {
+		if prod_args := prod_tool_build_args(tool_name, build_args) {
 			if run_cached_tool_entry(vexe, vroot, tool_name, tool_source, compile_args, prod_args, tool_args, true) {
 				return
 			}
@@ -750,12 +750,11 @@ fn launch_external_tool(vroot string, tool_name string, tool_source string, pref
 }
 
 // prod_tool_build_args returns the build arguments with `-prod` appended, or
-// none when a production build is not attempted: the caller already asked for
-// it, or TinyCC would build it. TinyCC still takes `-prod` without failing,
-// but its code generation does not use it, so attempting it would only slow
-// the one build that `-prod` is meant to speed up.
-fn prod_tool_build_args(build_args []string) ?[]string {
-	if '-prod' in build_args {
+// none when the launcher should use the requested build arguments directly.
+fn prod_tool_build_args(tool_name string, build_args []string) ?[]string {
+	// Replacing the compiler invalidates its tool cache key. The next self
+	// build would pay for optimizing the helper again before it can run.
+	if tool_name == 'vself' || '-prod' in build_args {
 		return none
 	}
 	mut prod_args := build_args.clone()

@@ -133,3 +133,64 @@ pub fn string_pair() Pair[int, string] {
 	})
 	return s.get()
 }
+
+pub type Count = int
+
+pub struct Circle {
+pub:
+	r int
+}
+
+pub struct Square {
+pub:
+	side int
+}
+
+pub type Shape = Circle | Square
+
+struct Counter {}
+
+fn (c Counter) get() Count {
+	return Count(4)
+}
+
+struct Shaper {}
+
+fn (s Shaper) get() Shape {
+	return Shape(Square{4})
+}
+
+// A sum type, then a generic struct.
+pub fn shape_then_pair() Pair[int, int] {
+	s := mapped[Shape, Pair[int, int]](Shaper{}, fn (sh Shape) Pair[int, int] {
+		return match sh {
+			Circle { Pair[int, int]{sh.r, 0} }
+			Square { Pair[int, int]{sh.side, sh.side} }
+		}
+	})
+	return s.get()
+}
+
+// A generic struct, then a sum type.
+pub fn pair_then_shape() Shape {
+	s := mapped[Pair[int, int], Shape](Pairs{}, fn (p Pair[int, int]) Shape {
+		return Shape(Circle{p.x + p.y})
+	})
+	return s.get()
+}
+
+// An alias, then a generic struct.
+pub fn count_then_pair() Pair[int, int] {
+	s := mapped[Count, Pair[int, int]](Counter{}, fn (c Count) Pair[int, int] {
+		return Pair[int, int]{int(c), int(c) + 1}
+	})
+	return s.get()
+}
+
+// A generic struct, then an alias.
+pub fn pair_then_count() Count {
+	s := mapped[Pair[int, int], Count](Pairs{}, fn (p Pair[int, int]) Count {
+		return Count(p.x * p.y)
+	})
+	return s.get()
+}

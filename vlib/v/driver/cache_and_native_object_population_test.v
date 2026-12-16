@@ -34,11 +34,12 @@ fn run_population_lock_helper() {
 			}
 			println('locked')
 			os.flush()
-			for _ in 0 .. 3000 {
+			release_wait := time.new_stopwatch()
+			for release_wait.elapsed() < 30 * time.second {
 				if os.exists(os.join_path(dir, 'release')) {
 					break
 				}
-				time.sleep(10 * time.millisecond)
+				time.sleep(time.millisecond)
 			}
 			exit(0)
 		}
@@ -235,14 +236,15 @@ fn test_one_build_at_a_time_holds_the_population_lock() {
 	mut holder := new_population_lock_helper(dir, 'hold')
 	holder.run()
 	mut output := ''
-	for _ in 0 .. 500 {
+	lock_wait := time.new_stopwatch()
+	for lock_wait.elapsed() < 5 * time.second {
 		if holder.is_pending(.stdout) {
 			output += holder.stdout_read()
 		}
 		if output.contains('locked') || !holder.is_alive() {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert output.contains('locked')
 	assert acquire_v3_cache_population_lock(dir) == .held_elsewhere
@@ -276,11 +278,12 @@ fn test_instance_check_process_does_not_wait_for_its_parents_population_lock() !
 		}
 		child.close()
 	}
-	for _ in 0 .. 300 {
+	exit_wait := time.new_stopwatch()
+	for exit_wait.elapsed() < 3 * time.second {
 		if !child.is_alive() {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert !child.is_alive(), 'the checker waited for the lock held by its parent'
 	child.wait()
@@ -306,12 +309,13 @@ fn run_native_object_population_helper(root string) {
 	index := os.getenv('V_NATIVE_OBJECT_POPULATION_INDEX')
 	os.write_file(os.join_path(root, 'ready_${index}'), '') or { panic(err) }
 	mut ready := false
-	for _ in 0 .. 1000 {
+	start_wait := time.new_stopwatch()
+	for start_wait.elapsed() < 10 * time.second {
 		if os.is_file(os.join_path(root, 'start')) {
 			ready = true
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	if !ready {
 		exit(2)
@@ -354,12 +358,13 @@ fn run_native_object_population_wave(root string) ![]int {
 		processes << process
 	}
 	mut ready := false
-	for _ in 0 .. 1000 {
+	ready_wait := time.new_stopwatch()
+	for ready_wait.elapsed() < 10 * time.second {
 		if [0, 1, 2].all(os.is_file(os.join_path(root, 'ready_${it}'))) {
 			ready = true
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert ready, 'native object helpers did not reach the start gate'
 	os.write_file(os.join_path(root, 'start'), '')!

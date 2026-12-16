@@ -3,11 +3,12 @@ Check installed modules for known security advisories.
 Usage:
   v audit [MODULE...]
 
-With no MODULE, every installed module is checked. Each installed module's
-version is matched against the advisory ranges, and one line is printed per
-match with the module, version, advisory id, severity and summary, followed by
-a count summary. The exit code is 1 when at least one advisory matches and 0
-when none do, like cargo audit and npm audit.
+With no MODULE, V considers all installed modules. It skips modules whose
+versions it cannot determine. V prints one line per advisory match with the
+module, version, advisory id, severity and summary, followed by a count summary.
+The command exits with status 1 if any advisory matches, the feed cannot be
+loaded or parsed, or a requested module is missing. Otherwise it exits with
+status 0.
 
 Advisories are read from --advisories, which may be a local JSON file or an
 HTTP(S) URL. Without it, the registry's /advisories.json feed is used.

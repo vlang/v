@@ -165,12 +165,13 @@ retain their previous behavior.
 
 ## Auditing installed modules
 
-`v audit` matches installed module versions against a JSON advisory feed and
-prints one line per affected module. It exits 1 when anything matched and 0
-otherwise, so it can gate CI:
+`v audit` matches installed module versions against a JSON advisory feed. It skips
+modules whose versions it cannot determine and prints one line per advisory match.
+It exits with status 1 if any advisory matches, the feed cannot be loaded or parsed,
+or a requested module is missing. Otherwise it exits with status 0.
 
 ```sh
-v audit                      # every installed module, against the registry feed
+v audit                      # installed modules with known versions
 v audit vsl markdown         # only these modules
 v audit --advisories advisories.json
 ```
