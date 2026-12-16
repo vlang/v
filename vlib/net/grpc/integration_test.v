@@ -233,13 +233,15 @@ fn test_integration_client_stream_over_tls_h2() {
 	}
 	mut c := tls_client(port)
 
-	reply := c.client_stream('/tls.Echo/Unary', ['one'.bytes(), 'two'.bytes()]) or {
+	first := [u8(`o`), `n`, `e`]
+	second := [u8(`t`), `w`, `o`]
+	reply := c.client_stream('/tls.Echo/Unary', [first, second]) or {
 		assert false, 'client_stream failed: ${err}'
 		return
 	}
 	// the stub echoes the first message back; the point is that every request
 	// frame crossed the h2 connection without tripping the framing code
-	assert reply.payload == 'one'.bytes()
+	assert reply.payload == first
 }
 
 // test_integration_error_status_over_tls_h2 checks the failure path end to end:

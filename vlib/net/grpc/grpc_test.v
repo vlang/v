@@ -165,7 +165,7 @@ fn test_client_http_error_mapping() {
 }
 
 fn fixture_bytes(text string) []u8 {
-	// encode_frame copies the payload, so these literal views stay read-only.
+	// Borrow only while the string is alive. Frame encoding and decoding copy payloads.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
@@ -707,7 +707,7 @@ fn test_grpc_ok_frames_reply_and_sets_status_trailer() {
 	ct := resp.header.get(.content_type) or { '' }
 	assert ct.starts_with('application/grpc')
 	// body is exactly one uncompressed frame carrying the echoed payload
-	frames := decode_frames(resp.body.bytes()) or { panic(err) }
+	frames := decode_frames(fixture_bytes(resp.body)) or { panic(err) }
 	assert frames.len == 1
 	assert !frames[0].compressed
 	assert frames[0].payload == msg
@@ -729,7 +729,7 @@ fn test_grpc_server_streaming_fans_out_frames() {
 	resp := s.handle(grpc_request('/echo.Echo/Fan', msg))
 	assert resp.status_code == 200
 	// one request -> three response frames, then grpc-status: 0
-	frames := decode_frames(resp.body.bytes()) or { panic(err) }
+	frames := decode_frames(fixture_bytes(resp.body)) or { panic(err) }
 	assert frames.len == 3
 	for f in frames {
 		assert f.payload == msg
@@ -742,7 +742,7 @@ fn test_grpc_client_streaming_reads_every_request_frame() {
 	payloads := [fixture_bytes('a'), fixture_bytes('bb'), fixture_bytes('ccc')]
 	resp := s.handle(grpc_request_multi('/echo.Echo/Ok', payloads))
 	// server saw all three request messages (Ok echoes them straight back)
-	frames := decode_frames(resp.body.bytes()) or { panic(err) }
+	frames := decode_frames(fixture_bytes(resp.body)) or { panic(err) }
 	assert frames.len == 3
 	assert frames[0].payload == fixture_bytes('a')
 	assert frames[2].payload == fixture_bytes('ccc')

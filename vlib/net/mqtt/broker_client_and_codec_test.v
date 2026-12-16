@@ -331,7 +331,7 @@ fn test_filter_validation() {
 }
 
 fn expected_payload(text string) []u8 {
-	// The assertions only read these views of string literals.
+	// Only borrow static literals. The broker may retain them, and packet encoding only reads them.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
@@ -608,7 +608,7 @@ fn test_broker_publishes_will_on_abrupt_close() ! {
 		keep_alive: 30 * time.second
 		will:       Will{
 			topic:   'will/topic'
-			payload: 'gone'.bytes()
+			payload: expected_payload('gone')
 			qos:     .at_most_once
 		}
 	})!
@@ -622,7 +622,7 @@ fn test_broker_publishes_will_on_abrupt_close() ! {
 		client_id: 'will-clean'
 		will:      Will{
 			topic:   'will/clean'
-			payload: 'never'.bytes()
+			payload: expected_payload('never')
 		}
 	})!
 	write_all(mut clean_conn, Packet(Disconnect{}).encode(.v3_1_1)!)!
@@ -739,7 +739,7 @@ fn test_queued_delivery_ignores_replacement_session() ! {
 	first := open_test_session(mut b, 'subscriber')!
 	second := open_test_session(mut b, 'subscriber')!
 	assert first.closed
-	msg := Publish{ topic: 'test', payload: 'value'.bytes() }
+	msg := Publish{ topic: 'test', payload: expected_payload('value') }
 	// Simulate replacement between matching subscriptions and delivery.
 	for retain in [false, true] {
 		b.deliver_to(first.client_id, first.generation, msg, .at_least_once, retain)
@@ -916,7 +916,7 @@ fn test_client_qos2_publish() ! {
 	select {
 		msg := <-messages {
 			assert msg.topic == 'qos2/topic'
-			assert msg.payload == 'once'.bytes()
+			assert msg.payload == expected_payload('once')
 		}
 		5 * time.second {
 			assert false, 'no message received'
