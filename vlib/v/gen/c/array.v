@@ -94,7 +94,8 @@ fn fixed_array_index_info(t types.Type) (bool, bool, types.ArrayFixed) {
 
 fn (mut g FlatGen) gen_fixed_array_index(index_id flat.NodeId, len string) {
 	index_node := g.a.nodes[int(index_id)]
-	if g.direct_array_access || g.unsafe_depth > 0 || index_node.kind == .int_literal {
+	skip_check := !g.checked_unsafe && (g.direct_array_access || g.unsafe_depth > 0)
+	if skip_check || index_node.kind == .int_literal {
 		g.gen_expr(index_id)
 		return
 	}
@@ -108,6 +109,69 @@ fn (mut g FlatGen) gen_fixed_array_index(index_id flat.NodeId, len string) {
 	g.write('${helper}(')
 	g.gen_expr(index_id)
 	g.write(', ${len})')
+}
+
+fn (mut g FlatGen) string_index_helper(index_id flat.NodeId) string {
+	index_type := cgen_unalias_type(g.usable_expr_type(index_id))
+	return match index_type.source_type_id() {
+		flat.source_type_i64, flat.source_type_isize { 'string__at_i64' }
+		flat.source_type_u8, flat.source_type_u16, flat.source_type_u32, flat.source_type_u64,
+		cgen_uint_source_type {
+			'string__at_u64'
+		}
+		else { 'string__at' }
+	}
+}
+
+// gen_string_index_address retains bounds checks before taking the address of a byte.
+fn (mut g FlatGen) gen_string_index_address(id flat.NodeId) bool {
+	node := g.a.node(id)
+	if node.kind == .paren && node.children_count > 0 {
+		return g.gen_string_index_address(g.a.child(node, 0))
+	}
+	if node.kind != .index || node.value == 'range' || node.children_count != 2 {
+		return false
+	}
+	base_id := g.a.child(node, 0)
+	if unalias_type(g.usable_expr_type(base_id)) !is types.String {
+		return false
+	}
+	index_id := g.a.child(node, 1)
+	index_semantic_type := unalias_type(g.usable_expr_type(index_id))
+	wide_index := int128_signedness(index_semantic_type)
+	checked := (g.checked_unsafe || (!g.direct_array_access && g.unsafe_depth == 0))
+		&& !(node.is_in_range_index() && !g.force_bounds_checking)
+	if !checked && wide_index == none {
+		g.write('&')
+		g.gen_expr(id)
+		return true
+	}
+	index_type := g.value_c_type(index_semantic_type)
+	base_tmp := g.tmp_name()
+	index_tmp := g.tmp_name()
+	// Evaluate both operands once, preserving the index width for the checked helper.
+	g.write('({ string ${base_tmp} = ')
+	g.gen_expr(base_id)
+	g.write('; ${index_type} ${index_tmp} = ')
+	g.gen_expr(index_id)
+	g.write('; ')
+	if signed := wide_index {
+		if checked && 'no_bounds_checking' !in g.compile_defines {
+			g.write('if (')
+			if signed {
+				g.write('__v_i128_lt(${index_tmp}, __v_i128_from_i64(0)) || ')
+			}
+			g.write('${int128_helper(signed, 'ge')}(${index_tmp}, ${int128_helper(signed, 'from_i64')}(${base_tmp}.len))) v_panic(_S("string index out of range")); ')
+		}
+		// The portable representation is a struct, so even unchecked indexing needs
+		// an explicit conversion. Checked indexes are known to fit the string length.
+		conversion := int128_helper(signed, if signed { 'to_i64' } else { 'to_u64' })
+		g.write('&${base_tmp}.str[${conversion}(${index_tmp})]; })')
+	} else {
+		helper := g.string_index_helper(index_id)
+		g.write('(void)${helper}(${base_tmp}, ${index_tmp}); &${base_tmp}.str[${index_tmp}]; })')
+	}
+	return true
 }
 
 fn (g &FlatGen) fixed_array_type_from_alias_text(type_name_id u32) ?types.ArrayFixed {
@@ -2027,6 +2091,9 @@ fn (mut g FlatGen) gen_index_operator_receiver_tmp_arg(tmp string, actual types.
 // Element types that need their own lowering (strings, fixed arrays used as
 // elements) are excluded here, and the caller excludes shared array wrappers.
 fn (g &FlatGen) can_gen_direct_array_store(arr_type types.Array) bool {
+	if g.checked_unsafe {
+		return false
+	}
 	if !(g.direct_array_access || g.unsafe_depth > 0) {
 		return false
 	}
@@ -2245,6 +2312,16 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 		g.writeln('; ${lhs_text} = ${value_text}; }')
 		return true
 	}
+	if node.op in [.div_assign, .mod_assign] {
+		if operand_type, min_value := g.compound_division_operands(lhs_id, rhs_id, elem_type,
+			g.usable_expr_type(rhs_id)) {
+			g.write('${value_text} = ({ ')
+			g.gen_checked_integer_division_value(value_text, g.tmp_name(), rhs_id, operand_type,
+				c_elem, node.op, min_value, true)
+			g.writeln('; }); ${lhs_text} = ${value_text}; }')
+			return true
+		}
+	}
 	if assign_op == .power {
 		g.write('${value_text} = ')
 		g.gen_power_expr_from_lhs_text(value_text, rhs_id, elem_type)
@@ -2442,6 +2519,18 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 			} else if op := compound_assign_to_infix_op(node.op) {
 				rhs_id := g.a.child(&node, 1)
 				rhs_type := g.usable_expr_type(rhs_id)
+				if node.op in [.div_assign, .mod_assign] {
+					if operand_type, min_value := g.compound_division_operands(lhs_id, rhs_id,
+						arr_type.elem_type, rhs_type) {
+						// Snapshot the element before evaluating a divisor that may grow the array.
+						value := g.tmp_name()
+						g.write('({ ${c_elem} ${value} = *(${c_elem}*)array_get(*_a${tmp}, _i${tmp}); ')
+						g.gen_checked_integer_division_value(value, g.tmp_name(), rhs_id,
+							operand_type, c_elem, node.op, min_value, true)
+						g.writeln('; })}); }')
+						return
+					}
+				}
 				if arr_type.elem_type is types.String && op == .plus {
 					g.write('string__plus(')
 					g.write('*(string*)array_get(*_a${tmp}, _i${tmp})')
@@ -2478,6 +2567,11 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 			rhs_id := g.a.child(&node, 1)
 			if g.gen_translated_numeric_compound_assign(g.a.child(&node, 0), rhs_id,
 				expected_type, g.usable_expr_type(rhs_id), node.op) {
+				return
+			}
+			if node.op in [.div_assign, .mod_assign]
+				&& g.gen_checked_integer_division_assign(lhs_id, rhs_id, expected_type,
+					g.usable_expr_type(rhs_id), node.op) {
 				return
 			}
 			if g.expr_is_in_translated_file(lhs_id)

@@ -176,6 +176,7 @@ struct ConstArraySearch {
 	name_bits []u64
 	width     int
 	shifts    []u8
+	starts    []bool
 }
 
 // Use a common prefix length for all candidates. A byte pair at the end of
@@ -193,7 +194,9 @@ fn const_array_search(names map[string]bool) ConstArraySearch {
 		return ConstArraySearch{ name_bits: bits }
 	}
 	mut shifts := []u8{len: 4096, init: u8(width - 1)}
+	mut starts := []bool{len: 4096}
 	for name, _ in names {
+		starts[const_array_pair(name[0], name[1])] = true
 		for i in 1 .. width {
 			key := const_array_pair(name[i - 1], name[i])
 			distance := u8(width - 1 - i)
@@ -202,7 +205,7 @@ fn const_array_search(names map[string]bool) ConstArraySearch {
 			}
 		}
 	}
-	return ConstArraySearch{ name_bits: bits, width: width, shifts: shifts }
+	return ConstArraySearch{ name_bits: bits, width: width, shifts: shifts, starts: starts }
 }
 
 @[inline]
@@ -215,16 +218,27 @@ fn const_array_pair(a u8, b u8) int {
 // occasional table mentioned by a message is preferable to dropping that use.
 @[direct_array_access]
 fn const_array_collect_refs(source string, start int, end int, definitions map[string][]int, search &ConstArraySearch, mut refs map[string]bool, mut pending []string) {
+	width := search.width
+	limit := end - width
 	mut pos := start
 	for pos < end {
-		if search.width > 0 {
-			if end - pos < search.width {
+		if width > 0 {
+			// Walk the shift table until a possible suffix matches. The window
+			// fits in [start,end), and the two masked bytes index 4096 slots.
+			for pos <= limit {
+				last := pos + width - 1
+				key := unsafe { (int(source.str[last - 1] & 63) << 6) | int(source.str[last] & 63) }
+				shift := search.shifts[key]
+				if shift == 0 {
+					break
+				}
+				pos += int(shift)
+			}
+			if pos > limit {
 				break
 			}
-			last := pos + search.width - 1
-			shift := search.shifts[const_array_pair(source[last - 1], source[last])]
-			if shift != 0 {
-				pos += int(shift)
+			if !search.starts[const_array_pair(source[pos], source[pos + 1])] {
+				pos++
 				continue
 			}
 		}

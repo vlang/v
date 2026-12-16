@@ -30,13 +30,28 @@ declarations.
 and rejects passing an unchecked optional where the call has no `or` block. An
 argument handled with `or` is accepted. `@[noescape: 'p']` describes whether the
 callee retains the argument; it does not forbid `nil`, `none`, or optional values.
-Combine it with `@[nonnull: 'p']` when both requirements apply. Its parameter names
-are validated, but escape analysis remains deferred as described below.
+Combine it with `@[nonnull: 'p']` when both requirements apply. For example:
+
+```v
+@[noescape: 'p']
+fn C.clear_value(p &i32)
+```
+
+The C implementation may read or write through `p` during the call. It must not
+retain or return the pointer or any aliases reachable through it, including via
+output parameters or callbacks. A false promise can leave a dangling pointer.
+
+For direct calls to a uniquely declared, non-variadic C function, the compiler can
+use this promise to keep local storage on the stack, including when a V method
+passes a field address to C. Other arguments and uses are analyzed separately.
+A parameter also listed in `returns_borrowed` receives no such optimization.
+On V functions, `noescape` names are validated but the body still determines
+whether arguments escape.
 
 Call-site checks use the function declaration resolved by the checker. A local
 closure or function parameter does not inherit contracts from a declaration it
 shadows. Unannotated C declarations keep their current behavior, and calls without
-a resolved declaration are skipped, so contracts only ever add diagnostics.
+a resolved declaration are skipped.
 
 Annotations on C declarations are trusted claims: the C implementation, not the
 compiler, upholds them. The declaration author must verify them. The standalone
@@ -45,5 +60,4 @@ Cached dependencies are re-read from source when contracts are present so their
 declarations stay visible.
 
 Buffer-length checking beyond schema validation, ownership-transfer enforcement
-for `returns_owned`, borrow tracking for `returns_borrowed`, and escape analysis
-for `noescape` are deferred to later phases.
+for `returns_owned`, and borrow tracking for `returns_borrowed` are deferred to later phases.

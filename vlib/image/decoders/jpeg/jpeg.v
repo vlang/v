@@ -3038,6 +3038,8 @@ fn (mut d JpegDecoder) load_jpeg() !common.Image {
 // PUBLIC API
 // ============================================================================
 
+// decode decodes a JPEG image from data, returning an error when the input
+// is not a valid JPEG.
 pub fn decode(data []u8) !common.Image {
 	if data.len < 2 || data[0] != 0xFF || data[1] != 0xD8 {
 		return error('Not a valid JPEG file (missing SOI marker)')

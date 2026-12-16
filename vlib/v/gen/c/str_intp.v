@@ -12,7 +12,7 @@ fn (mut g FlatGen) gen_string_interp(node flat.Node) {
 	n := node.children_count
 	if n == 0 {
 		sid := g.intern_string('')
-		g.write('_str_${sid}')
+		g.write_string_literal_ref(sid)
 		return
 	}
 	g.write('string_plus_many(${n}, ${g.cpp_copy_source_prefix()}(string[${n}]){')
@@ -32,7 +32,7 @@ fn (mut g FlatGen) gen_string_interp(node flat.Node) {
 		}
 		if child.kind == .string_literal {
 			sid := g.intern_string(child.value)
-			g.write('_str_${sid}')
+			g.write_string_literal_ref(sid)
 		} else {
 			typ := g.string_interp_child_type(expr_id, child)
 			typ_name_id := types.Type(typ).source_type_id()
@@ -72,7 +72,7 @@ fn (mut g FlatGen) gen_string_interp(node flat.Node) {
 					g.write(')')
 				} else {
 					sid := g.intern_string('${typ.name().all_after_last('.')}{}')
-					g.write('_str_${sid}')
+					g.write_string_literal_ref(sid)
 				}
 			} else if typ is types.Struct {
 				g.write('${g.cname(typ.name())}__str(')
@@ -510,12 +510,20 @@ fn (mut g FlatGen) string_literals_from(start int) {
 		if start == 0 && g.parallel_string_literal_count > 0 {
 			// The declaration task escaped this prefix before body demand was known.
 			// Keep its stable IDs, but publish only entries used by emitted code.
-			for i in 0 .. g.parallel_string_literal_count {
-				if g.string_literal_used(i) {
-					begin := g.parallel_str_lit_offsets[i]
-					end := g.parallel_str_lit_offsets[i + 1]
-					g.sb.write_string(g.parallel_string_literal_defs[begin..end])
+			mut i := 0
+			for i < g.parallel_string_literal_count {
+				if !g.string_literal_used(i) {
+					i++
+					continue
 				}
+				begin := g.parallel_str_lit_offsets[i]
+				i++
+				for i < g.parallel_string_literal_count && g.string_literal_used(i) {
+					i++
+				}
+				end := g.parallel_str_lit_offsets[i]
+				// The builder copies each used run before the source is freed.
+				g.sb.write_string(unsafe { g.parallel_string_literal_defs.substr_unsafe(begin, end) })
 			}
 			unsafe { g.parallel_string_literal_defs.free() }
 			g.parallel_string_literal_defs = ''
@@ -602,6 +610,12 @@ fn (mut g FlatGen) write_string_literal_def(id int, s string) {
 	g.writeln(', 1};')
 }
 
+// Write the stable ID directly without allocating an interpolated string.
+fn (mut g FlatGen) write_string_literal_ref(id int) {
+	g.write('_str_')
+	g.sb.write_decimal(i64(id))
+}
+
 // intern_string reserves a stable ID and marks the literal as needed by emitted C.
 fn (mut g FlatGen) intern_string(value string) int {
 	id := g.reserve_string(value)
@@ -626,6 +640,7 @@ fn (mut g FlatGen) reserve_string(value string) int {
 	return id
 }
 
+@[direct_array_access; inline]
 fn (mut g FlatGen) mark_string_literal_used(id int) {
 	word := id >> 6
 	for g.str_lit_used.len <= word {
@@ -634,6 +649,7 @@ fn (mut g FlatGen) mark_string_literal_used(id int) {
 	g.str_lit_used[word] |= u64(1) << (id & 63)
 }
 
+@[direct_array_access; inline]
 fn (g &FlatGen) string_literal_used(id int) bool {
 	word := id >> 6
 	return word < g.str_lit_used.len && g.str_lit_used[word] & (u64(1) << (id & 63)) != 0

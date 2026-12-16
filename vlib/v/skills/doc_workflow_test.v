@@ -27,6 +27,7 @@ fn hidden_func() {}
 	os.write_file(os.join_path(mod_dir, 'specific_windows.v'), 'module sample
 pub fn on_windows() {}
 ')!
+	assert doc_workflow_run('doc', '-no-color', 'builtin', 'array.filter').contains('fn (a array) filter(')
 	plain := doc_workflow_run('doc', '-no-color', mod_dir, 'twice')
 	assert plain.contains('fn twice(n int) int') && !plain.contains('undocumented'), plain
 	assert doc_workflow_run('doc', '-all', mod_dir).contains('hidden_func')

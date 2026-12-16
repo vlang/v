@@ -1,0 +1,9 @@
+module main
+
+import os
+import x.templating.html
+
+fn main() {
+	path := os.args[0]
+	println($html(path))
+}

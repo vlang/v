@@ -25,9 +25,11 @@ Module {
 A dependency is a package name, optionally followed by `@` and a version range
 (`^0.1.47`, `>=0.4.0 <0.6.0`) or an exact Git ref (`@v1.2.3`). A bare name follows
 the package's default branch. vpm also reads `dev_dependencies`,
-`dependency_overrides`, `min_v` and `retracted`; `cmd/tools/vpm/README.md` has the
-details. The folder holding `v.mod` is the root that the project's imports resolve
-against.
+`dependency_overrides`, `min_v`, `retracted` and `workspaces`;
+`cmd/tools/vpm/README.md` has the details. `require_vprod: true` is enforced by the
+compiler, not vpm: it refuses to build unless V itself was built with `-prod`,
+telling you to rebuild with `v -prod self`. The folder holding `v.mod` is the root
+that the project's imports resolve against.
 
 ## Where an import is looked up
 
@@ -54,7 +56,11 @@ For `import foo.bar`, in order:
 and without a project manifest. A manifest or project boundary at the entry module
 keeps separate projects in the later lookup steps.
 
-Imports written inside the standard library skip application project-root modules.
+Imports in the standard library skip application project-root modules. External
+dependencies search their own modules and the standard library first. With the
+default search paths, a dependency can still import a module supplied only by
+the application as a last resort. Both cases are covered by
+`vlib/v/skills/external_import_precedence_test.v`.
 A user submodule such as `repro.io` keeps its own namespace when it imports
 standard-library code that depends on `io`. This also applies when running the
 submodule's tests directly.
@@ -83,6 +89,7 @@ repository.
 ```bash
 v list                 # what is installed
 v outdated             # what has a newer version
+v audit                # what matches a security advisory
 v upgrade              # update them
 v why <package>        # which dependency pulled it in
 v mod graph            # the dependency edges, offline

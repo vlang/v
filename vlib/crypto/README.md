@@ -18,6 +18,18 @@ Use `crypto.rand.bytes(n)` to allocate `n` cryptographically secure random bytes
 system's cryptographically secure random source and can return an error. The separate
 `rand` module provides faster, seedable pseudorandom generators for non-security-sensitive uses.
 
+## Submodules
+
+- Ciphers: `aes`, `blowfish`, `des`, `rc4`; the shared interfaces and block
+  modes (`cbc`, `ctr`, `ofb`, `cfb`) live in `cipher`.
+- Hashes: `md5`, `sha1`, `sha256`, `sha512`, `sha3`, `blake2b`, `blake2s`,
+  `blake3`, `ripemd160`.
+- MACs and key derivation: `hmac`, `hkdf`, `pbkdf2`, `scrypt`, `bcrypt`,
+  `argon2`.
+- Public key cryptography and certificates: `ecdsa`, `ed25519`, `x509`, `pem`.
+- Authentication: `scram`.
+- Randomness and constant-time helpers: `rand`, `subtle`.
+
 ## Examples
 
 ### Streamed SHA checksums
