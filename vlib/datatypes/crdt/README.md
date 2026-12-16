@@ -9,6 +9,28 @@ and always converge to the same state when merged.
 
 ## Available Types
 
+### Registers
+
+#### MVRegister[T] (Multi-Value Register)
+A register that preserves all concurrent writes instead of resolving them with a
+timestamp. A write discards values observed by that replica; concurrent values
+remain available and are returned in writer identity order.
+
+```v nofmt
+import datatypes.crdt
+
+mut r1 := crdt.new_mvregister_with_id[string]('node_a')
+mut r2 := crdt.new_mvregister_with_id[string]('node_b')
+
+r1.set('from_a')
+r2.set('from_b')
+r1.merge(&r2)
+println(r1.values()) // ['from_a', 'from_b']
+
+r1.set('resolved')
+println(r1.values()) // ['resolved']
+```
+
 ### Counters
 
 #### GCounter (Grow-only Counter)
