@@ -717,31 +717,37 @@ fn test_detect_empty_is_plain_text() {
 	assert http.detect_content_type([]u8{}) == 'text/plain; charset=utf-8'
 }
 
+fn detect_string_content_type(text string) string {
+	// The detector reads the bytes synchronously and does not retain the view.
+	data := unsafe { text.str.vbytes(text.len) }
+	return http.detect_content_type(data)
+}
+
 fn test_detect_plain_text() {
-	assert http.detect_content_type('hello, world'.bytes()) == 'text/plain; charset=utf-8'
-	assert http.detect_content_type('line1\nline2\r\nline3'.bytes()) == 'text/plain; charset=utf-8'
+	assert detect_string_content_type('hello, world') == 'text/plain; charset=utf-8'
+	assert detect_string_content_type('line1\nline2\r\nline3') == 'text/plain; charset=utf-8'
 }
 
 fn test_detect_html() {
-	assert http.detect_content_type('<!DOCTYPE html><html></html>'.bytes()) == 'text/html; charset=utf-8'
-	assert http.detect_content_type('  \n<HTML><BODY>'.bytes()) == 'text/html; charset=utf-8'
-	assert http.detect_content_type('<!-- comment -->'.bytes()) == 'text/html; charset=utf-8'
+	assert detect_string_content_type('<!DOCTYPE html><html></html>') == 'text/html; charset=utf-8'
+	assert detect_string_content_type('  \n<HTML><BODY>') == 'text/html; charset=utf-8'
+	assert detect_string_content_type('<!-- comment -->') == 'text/html; charset=utf-8'
 }
 
 fn test_detect_html_requires_a_tag_boundary() {
 	for body in ['<apple>example</apple>', '<plaintext>text', '<bodyguard>', '<htmlish>', '<p',
 		'<html'] {
-		assert http.detect_content_type(body.bytes()) == 'text/plain; charset=utf-8'
+		assert detect_string_content_type(body) == 'text/plain; charset=utf-8'
 	}
-	assert http.detect_content_type('\x0c<HTML lang="en">'.bytes()) == 'text/html; charset=utf-8'
+	assert detect_string_content_type('\x0c<HTML lang="en">') == 'text/html; charset=utf-8'
 }
 
 fn test_detect_utf8_across_sniffing_boundary() {
 	for text in ['a'.repeat(511) + 'é', 'a'.repeat(510) + '€', 'a'.repeat(511) + '😀'] {
-		assert http.detect_content_type(text.bytes()) == 'text/plain; charset=utf-8'
+		assert detect_string_content_type(text) == 'text/plain; charset=utf-8'
 	}
-	assert http.detect_content_type(('a'.repeat(511) + '\xc3').bytes()) == 'application/octet-stream'
-	assert http.detect_content_type(('a'.repeat(511) + '\xc3x').bytes()) == 'application/octet-stream'
+	assert detect_string_content_type('a'.repeat(511) + '\xc3') == 'application/octet-stream'
+	assert detect_string_content_type('a'.repeat(511) + '\xc3x') == 'application/octet-stream'
 }
 
 fn test_detect_xml() {
