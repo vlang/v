@@ -255,10 +255,12 @@ fn test_decode_narrow_ints_in_collections_out_of_range() {
 	}
 }
 
+const non_integer_port_inputs = ['port = inf', 'port = -inf', 'port = nan', 'port = 1.5', 'port = true',
+	'port = "abc"', 'port = ""', 'port = [1]', 'port = { a = 1 }', 'port = 1979-05-27']!
+
 fn test_decode_narrow_int_rejects_non_integers() {
 	// `Any.i64()` returns 0 for these; that 0 must not replace the declared default.
-	for text in ['port = inf', 'port = -inf', 'port = nan', 'port = 1.5', 'port = true', 'port = "abc"',
-		'port = ""', 'port = [1]', 'port = { a = 1 }', 'port = 1979-05-27'] {
+	for text in non_integer_port_inputs {
 		n := toml.decode[Defaults](text) or { panic(err) }
 		assert n.port == u16(8080), text
 	}
@@ -1068,11 +1070,13 @@ struct EscapedStrings {
 	text string
 }
 
+const string_escape_inputs = ['plain', 'say "hi"', 'back\\slash', 'tab\there', 'new\nline', 'nul\x00here',
+	'esc\x1b!', 'del\x7f!']!
+
 fn test_encode_escapes_special_characters_in_strings() {
 	// strings requiring escapes must round-trip: an unescaped quote,
 	// backslash or newline produces TOML the decoder rejects.
-	for original in ['plain', 'say "hi"', 'back\\slash', 'tab\there', 'new\nline', 'nul\x00here',
-		'esc\x1b!', 'del\x7f!'] {
+	for original in string_escape_inputs {
 		encoded := toml.encode(EscapedStrings{
 			text: original
 		})
@@ -1081,13 +1085,15 @@ fn test_encode_escapes_special_characters_in_strings() {
 	}
 }
 
+const unicode_and_control_inputs = ['こんにちは 😀', '\r\n\b\f', '\\\\\"']!
+
 fn test_encode_escapes_all_control_bytes_and_preserves_unicode() {
 	for c in 0 .. 32 {
 		original := [u8(c)].bytestr()
 		encoded := toml.encode(EscapedStrings{ text: original })
 		assert toml.decode[EscapedStrings](encoded)!.text == original
 	}
-	for original in ['こんにちは 😀', '\r\n\b\f', '\\\\\"'] {
+	for original in unicode_and_control_inputs {
 		encoded := toml.encode(EscapedStrings{ text: original })
 		assert toml.decode[EscapedStrings](encoded)!.text == original
 	}
