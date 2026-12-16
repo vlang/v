@@ -161,6 +161,9 @@ see also `v help build`.
          __malloc(n uint) &C.void
             Allocates n bytes of memory and returns the pointer to the first
             byte.
+         __malloc_align(n uint, align uint) &C.void
+            Like malloc, but the returned pointer is a multiple of align,
+            which is a power of two.
          @[export: 'free']
          __free(ptr &C.void)
             Free the block of memory ptr allocated by malloc.
