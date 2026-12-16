@@ -107,8 +107,10 @@ fn test_sqrt_rounding_and_finite_extremes() {
 	}
 }
 
+const sqrt_special_bits = [u64(0), sign_mask, uvinf]!
+
 fn test_sqrt_preserves_special_values() {
-	for value in [u64(0), sign_mask, uvinf]! {
+	for value in sqrt_special_bits {
 		assert f64_bits(sqrt(f64_from_bits(value))) == value
 	}
 	assert is_nan(sqrt(-1.0))
@@ -116,10 +118,12 @@ fn test_sqrt_preserves_special_values() {
 	assert is_nan(sqrt(nan()))
 }
 
+const inverse_sqrt_inputs = [f64(1.0), 2.0, 4.0, 0.25, 100.0, 0.5, 3.0, 1024.0, 1e10, 1e-10]!
+
 // q_rsqrt is the Quake fast inverse square root, an approximation with a bounded
 // relative error, so the check is |q_rsqrt(x) - 1/sqrt(x)| / (1/sqrt(x)) being small.
 fn test_q_rsqrt_approximates_the_inverse_square_root() {
-	for x in [f64(1.0), 2.0, 4.0, 0.25, 100.0, 0.5, 3.0, 1024.0, 1e10, 1e-10]! {
+	for x in inverse_sqrt_inputs {
 		got := q_rsqrt(x)
 		want := 1.0 / sqrt(x)
 		relative_error := abs(got - want) / want
@@ -217,19 +221,23 @@ fn test_factorial_gamma_extension() {
 	assert is_nan(factorial(nan()))
 }
 
+const log_gamma_sign_inputs = [f64(0.5), 1.0, 2.0, 5.0, 10.0, 0.25, 3.5, 100.0, 1e-5, 1e-30, -0.5,
+	-1.5, -2.5, -3.5, -100.5]!
+
 // log_gamma is the wrapper around log_gamma_sign that drops the sign, so the first
 // return value must be returned unchanged for every input.
 fn test_log_gamma_drops_the_sign_of_log_gamma_sign() {
-	for x in [f64(0.5), 1.0, 2.0, 5.0, 10.0, 0.25, 3.5, 100.0, 1e-5, 1e-30, -0.5, -1.5, -2.5, -3.5,
-		-100.5]! {
+	for x in log_gamma_sign_inputs {
 		lg, _ := log_gamma_sign(x)
 		assert log_gamma(x) == lg
 	}
 }
 
+const positive_log_gamma_inputs = [f64(0.5), 1.0, 2.0, 5.0, 0.25, 3.5, 1e-5, 1e-30]!
+
 // For positive arguments where Gamma(x) > 0, log(Gamma(x)) is exactly the log-gamma.
 fn test_log_gamma_equals_log_of_gamma() {
-	for x in [f64(0.5), 1.0, 2.0, 5.0, 0.25, 3.5, 1e-5, 1e-30]! {
+	for x in positive_log_gamma_inputs {
 		assert tolerance(log_gamma(x), log(gamma(x)), 1e-15)
 	}
 	assert log_gamma(1.0) == 0.0
@@ -240,9 +248,11 @@ fn test_log_gamma_equals_log_of_gamma() {
 	assert tolerance(log_gamma(0.5), log(sqrt(pi)), 1e-15)
 }
 
+const gamma_recovery_inputs = [f64(0.5), 1.5, 2.5, 5.0, 10.0, 100.0]!
+
 // exp(log_gamma(x)) recovers |Gamma(x)|, and the sign is what log_gamma_sign carries.
 fn test_exp_of_log_gamma_is_the_absolute_gamma() {
-	for x in [f64(0.5), 1.5, 2.5, 5.0, 10.0, 100.0]! {
+	for x in gamma_recovery_inputs {
 		_, sgn := log_gamma_sign(x)
 		recovered := exp(log_gamma(x))
 		assert tolerance(recovered, abs(gamma(x)), 1e-13)
@@ -409,6 +419,9 @@ fn test_normalize_zero_is_outside_the_documented_domain() {
 	assert exp == -52
 }
 
+const finite_f32_bits = [u32(0), 0x80000000, 1, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc00000,
+	0x7f800001]!
+
 // is_finite tests the exponent bits; it must agree with the NaN and infinity
 // predicates for every class of value, including signed zeros, subnormals and
 // NaN payloads, whether the input is f64 or a widened f32.
@@ -421,8 +434,7 @@ fn test_is_finite_agrees_with_nan_and_inf() {
 		f := f64_from_bits(bits_value)
 		assert is_finite(f) == (!is_nan(f) && !is_inf(f, 0)), '${bits_value:016x}'
 	}
-	for bits_value in [u32(0), 0x80000000, 1, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc00000,
-		0x7f800001]! {
+	for bits_value in finite_f32_bits {
 		f := f32_from_bits(bits_value)
 		assert is_finite(f) == (!is_nan(f) && !is_inf(f, 0)), '${bits_value:08x}'
 	}
@@ -455,17 +467,22 @@ fn test_erfc() {
 	assert tolerance(erfc(0.2), 0.7772974103342554, 1e-9)
 }
 
+const atan2_negative_denominators = [-2.0, -22.0, -max_f64]!
+const atan2_positive_denominators = [2.0, 22.0, max_f64]!
+
 fn test_atan2_underflowed_quotient_retains_quadrant() {
 	tiny := f64_from_bits(1)
-	for x in [-2.0, -22.0, -max_f64]! {
+	for x in atan2_negative_denominators {
 		assert atan2(tiny, x) == pi
 		assert atan2(-tiny, x) == -pi
 	}
-	for x in [2.0, 22.0, max_f64]! {
-		assert atan2(tiny, x) == 0
-		assert !signbit(atan2(tiny, x))
-		assert atan2(-tiny, x) == 0
-		assert signbit(atan2(-tiny, x))
+	for x in atan2_positive_denominators {
+		positive := atan2(tiny, x)
+		assert positive == 0
+		assert !signbit(positive)
+		negative := atan2(-tiny, x)
+		assert negative == 0
+		assert signbit(negative)
 	}
 }
 
