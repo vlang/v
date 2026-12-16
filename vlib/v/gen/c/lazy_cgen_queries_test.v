@@ -226,7 +226,10 @@ fn test_ierror_alias_tracking_keeps_array_get_alias_propagation() {
 	g.tc = &tc
 	g.ierror_stack_pointer_aliases << map[string]bool{}
 	g.declare_ierror_pointer_alias('borrowed', true)
-	for id in [call, paren, deref] {
+	idx := a.add_val(.int_literal, '0')
+	element := lazy_cgen_node(mut a, .index, .none, [base, idx])
+	a.nodes[int(element)].flags |= flat.node_flag_in_range_index
+	for id in [call, paren, deref, element] {
 		assert g.ierror_array_get_pointer_alias_needs_copy(a.nodes[int(id)])
 		assert g.ierror_pointer_payload_expr_needs_heap_copy(a.nodes[int(id)])
 		g.track_ierror_stack_pointer_alias(a.nodes[int(lhs)], a.nodes[int(id)])

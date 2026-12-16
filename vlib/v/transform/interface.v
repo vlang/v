@@ -957,6 +957,19 @@ fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id
 		source_type = t.trim_pointer_type(t.var_type(source_node.value))
 	}
 	if source_type == 0 { return none }
+	source_depth, source_base := t.pointer_type_depth_and_base(source_type)
+	if flat.source_type_shape(source_base).has(.leading_bracket) {
+		// Array operations erase element aliases, but interface tags describe
+		// the declared container type. Retain the storage pointer depth used by
+		// mutable arguments while restoring nested and fixed-array element types.
+		raw_base := t.trim_all_pointer_type(t.raw_checker_node_type(source_id))
+		if raw_base != 0 && t.normalize_type_alias(raw_base) == source_base {
+			source_type = raw_base
+			for _ in 0 .. source_depth {
+				source_type = flat.source_type_composition_one(.pointer, source_type)
+			}
+		}
+	}
 	source_is_generic_mut_pointer_slot := source_is_mut_pointer_slot
 		&& source_node.value !in t.pointer_value_rvalues
 	source_expr := if source_is_generic_mut_pointer_slot {

@@ -6,18 +6,18 @@ import io
 import time
 
 struct StringReader {
-	text string
+	data []u8
 mut:
 	place int
 }
 
 fn (mut s StringReader) read(mut buf []u8) !int {
-	if s.place >= s.text.len {
+	if s.place >= s.data.len {
 		return io.Eof{}
 	}
 	max_bytes := 100
-	end := if s.place + max_bytes >= s.text.len { s.text.len } else { s.place + max_bytes }
-	n := copy(mut buf, s.text[s.place..end].bytes())
+	end := if s.place + max_bytes >= s.data.len { s.data.len } else { s.place + max_bytes }
+	n := copy(mut buf, s.data[s.place..end])
 	s.place += n
 	return n
 }
@@ -25,7 +25,7 @@ fn (mut s StringReader) read(mut buf []u8) !int {
 fn reader(s string) &io.BufferedReader {
 	return io.new_buffered_reader(
 		reader: &StringReader{
-			text: s
+			data: s.bytes()
 		}
 	)
 }
@@ -399,7 +399,7 @@ fn serve_keep_alive(mut listener net.TcpListener, response string, done chan boo
 	}
 	mut request_buf := []u8{len: 2048}
 	_ = conn.read(mut request_buf) or { return }
-	conn.write(response.bytes()) or { return }
+	conn.write_string(response) or { return }
 	_ := <-done
 }
 

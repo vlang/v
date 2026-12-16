@@ -2,12 +2,15 @@
 // On Windows `kind_of_existing_path` converts its path to a UTF-16 buffer for
 // `GetFileAttributesW`. Without a collector a buffer that is not freed stays allocated, so the test
 // counts the live blocks of the size that buffer has, `(len + 1) * 2` bytes, around many calls.
+// A block counts only when it starts with the text that buffer holds, so a block of the same
+// size that holds something else, such as an error message, is not counted.
 // It is in `module os` because `kind_of_existing_path` is private.
 module os
 
 #include "@VEXEROOT/vlib/os/testdata/rename_heap_tracking.h"
 
 fn C.rename_heap_watch(size u64)
+fn C.rename_heap_watch_text(ascii &char, size u64)
 fn C.rename_heap_live_count() int
 
 const kind_calls = 100
@@ -17,11 +20,11 @@ fn kind_wide_size(p string) u64 {
 	return u64((p.len + 1) * 2)
 }
 
-// live_after_kind watches blocks of the size of `p`'s buffer, calls `kind_of_existing_path(p)`
+// live_after_kind watches the buffers of `p`, calls `kind_of_existing_path(p)`
 // `kind_calls` times, checks its `is_dir` and `is_link` are `want_dir` and `want_link`, and returns
 // how many of those blocks are still allocated.
 fn live_after_kind(p string, want_dir bool, want_link bool) int {
-	C.rename_heap_watch(kind_wide_size(p))
+	C.rename_heap_watch_text(&char(p.str), kind_wide_size(p))
 	for _ in 0 .. kind_calls {
 		kind := kind_of_existing_path(p)
 		assert kind.is_dir == want_dir, p
@@ -52,7 +55,7 @@ fn test_kind_of_existing_path_frees_the_buffer_of_its_path() ! {
 	// Removed before the folder, so `rmdir_all` never meets the reparse point.
 	defer { rmdir(junction) or {} }
 	// The count sees a buffer: one `to_wide` of a path that long is one live block until freed.
-	C.rename_heap_watch(kind_wide_size(dir))
+	C.rename_heap_watch_text(&char(dir.str), kind_wide_size(dir))
 	probe := dir.to_wide()
 	assert C.rename_heap_live_count() == 1
 	unsafe { free(probe) }

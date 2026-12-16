@@ -2,11 +2,14 @@
 // On Windows `os.truncate` converts its path to a UTF-16 buffer for `_wopen`. Without a collector a
 // buffer that is not freed stays allocated, so the test counts the live blocks of the size that
 // buffer has, `(len + 1) * 2` bytes, around many calls.
+// A block counts only when it starts with the text that buffer holds, so a block of the same
+// size that holds something else, such as an error message, is not counted.
 import os
 
 #include "@VEXEROOT/vlib/os/testdata/rename_heap_tracking.h"
 
 fn C.rename_heap_watch(size u64)
+fn C.rename_heap_watch_text(ascii &char, size u64)
 fn C.rename_heap_live_count() int
 
 const calls = 100
@@ -25,19 +28,19 @@ fn test_truncate_frees_the_buffer_of_its_path() ! {
 	assert wide_size(file) != wide_size(missing)
 	os.write_file(file, 'FILE CONTENT')!
 	// The count sees a buffer: one `to_wide` of a path that long is one live block until freed.
-	C.rename_heap_watch(wide_size(file))
+	C.rename_heap_watch_text(&char(file.str), wide_size(file))
 	probe := file.to_wide()
 	assert C.rename_heap_live_count() == 1
 	unsafe { free(probe) }
 	assert C.rename_heap_live_count() == 0
 	// A file reaches the success exit, a missing path the exit where `_wopen` fails.
-	C.rename_heap_watch(wide_size(file))
+	C.rename_heap_watch_text(&char(file.str), wide_size(file))
 	for _ in 0 .. calls {
 		os.truncate(file, 4)!
 	}
 	truncated := C.rename_heap_live_count()
 	assert os.file_size(file) == 4
-	C.rename_heap_watch(wide_size(missing))
+	C.rename_heap_watch_text(&char(missing.str), wide_size(missing))
 	mut codes := []int{}
 	for _ in 0 .. calls {
 		os.truncate(missing, 4) or {
