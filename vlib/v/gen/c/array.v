@@ -2291,11 +2291,9 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 	}
 	g.write('${lhs_text}; ')
 	if types.is_custom_integer(elem_type) {
-		if op := int128_assign_base_op(node.op) {
-			result := g.width_compound_value(op, elem_type, value_text, rhs_id)
-			g.writeln('${lhs_text} = ${result}; }')
-			return true
-		}
+		result := g.width_compound_value(assign_op, elem_type, value_text, rhs_id)
+		g.writeln('${lhs_text} = ${result}; }')
+		return true
 	}
 	if signed := int128_signedness(elem_type) {
 		if int128_assign_base_op(node.op) != none {
@@ -2476,14 +2474,16 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 					return
 				}
 			}
-			if op := int128_assign_base_op(node.op) {
-				if types.is_custom_integer(arr_type.elem_type) {
+			if types.is_custom_integer(arr_type.elem_type) {
+				if op := compound_assign_to_infix_op(node.op) {
 					value := g.tmp_name()
 					g.write('; ${c_elem} ${value} = *(${c_elem}*)array_get(*_a${tmp}, _i${tmp}); ')
 					result := g.width_compound_value(op, arr_type.elem_type, value, g.a.child(&node, 1))
 					g.writeln('${value} = ${result}; array__set(_a${tmp}, _i${tmp}, &${value}); }')
 					return
 				}
+			}
+			if int128_assign_base_op(node.op) != none {
 				if signed := int128_signedness(arr_type.elem_type) {
 					// A 128-bit element has no C compound operator in the struct
 					// representation, so it is combined the way a plain infix

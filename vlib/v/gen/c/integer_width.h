@@ -29,6 +29,17 @@ static inline int vbi_cmp(const u64 *a, const u64 *b, int bits, int sign) {
 	return 0;
 }
 
+/* Compare a signed operand with an unsigned one without narrowing either. */
+static inline int vbi_mixed_cmp(const u64 *s, int sb, const u64 *u, int ub) {
+	int si = (sb - 1) / 64, ui = (ub - 1) / 64;
+	if (s[si] & vbi_sign(sb)) return -1;
+	for (int i = si > ui ? si : ui; i >= 0; --i) {
+		u64 x = i <= si ? s[i] : 0, y = i <= ui ? u[i] : 0;
+		if (x != y) return x < y ? -1 : 1;
+	}
+	return 0;
+}
+
 static inline int vbi_nonzero(const u64 *a, int n) {
 	for (int i = 0; i < n; ++i) if (a[i]) return 1;
 	return 0;
@@ -121,6 +132,54 @@ static inline int vbi_mul(u64 *out, u64 *a, u64 *b, int bits, int sign) {
 	}
 	if (sa != sb) vbi_neg(out, bits);
 	return overflow;
+}
+
+/* Exponentiation by squaring. Keep the exponent at its own precision.
+ * vbi_mul takes private copies since it negates signed operands in place. */
+static inline int vbi_pow(u64 *out, const u64 *base, int bits, int sign,
+		const u64 *exp, int eb, int es, u64 *scratch, int check) {
+	int n = (bits + 63) / 64;
+	int high = (eb - 1) / 64;
+	while (high >= 0 && !exp[high]) --high;
+	if (high < 0) {
+		out[0] = 1;
+		for (int i = 1; i < n; ++i) out[i] = 0;
+		return sign && bits == 1;
+	}
+	if (es && (exp[(eb-1)/64] & vbi_sign(eb))) {
+		for (int i = 0; i < n; ++i) out[i] = 0;
+		/* Match integer powers of 0, 1 and -1 for a negative exponent. */
+		int minus_one = sign && base[n-1] == vbi_mask(bits);
+		for (int i = 0; minus_one && i < n-1; ++i) minus_one = base[i] == ~(u64)0;
+		if (!vbi_nonzero(base, n) || (minus_one && (exp[0] & 1))) {
+			out[0] = 1;
+			vbi_neg(out, bits);
+		} else if (minus_one || (base[0] == 1 && !vbi_nonzero(base+1, n-1))) {
+			out[0] = 1;
+		}
+		return 0;
+	}
+	int bit = high * 64;
+	for (u64 word = exp[high]; word > 1; word >>= 1) ++bit;
+	for (int i = 0; i < n; ++i) out[i] = base[i];
+	while (--bit >= 0) {
+		/* Square once, then multiply by the base for a set bit. */
+		int multiply = (int)((exp[bit/64] >> (bit & 63)) & 1);
+		for (int j = 0; j <= multiply; ++j) {
+			const u64 *factor = j ? base : out;
+			if (n == 1 && !check) {
+				out[0] = (out[0] * factor[0]) & vbi_mask(bits);
+				continue;
+			}
+			for (int i = 0; i < n; ++i) {
+				scratch[i] = out[i];
+				scratch[n+i] = factor[i];
+				out[i] = 0;
+			}
+			if (vbi_mul(out, scratch, scratch+n, bits, sign) && check) return 1;
+		}
+	}
+	return 0;
 }
 
 /* Restoring division on magnitudes. The partial dividend never exceeds the input. */

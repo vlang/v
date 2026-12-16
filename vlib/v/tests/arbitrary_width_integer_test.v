@@ -81,6 +81,78 @@ fn test_small_signed_width_arithmetic() {
 	}
 }
 
+fn test_promoted_compact_arithmetic() {
+	a := i32(-9)
+	b := u24(2)
+	assert a / b == -4
+	assert a % b == -1
+	assert b / a == 0
+	assert b % a == 2
+	assert a < b
+	assert b > a
+	c := u24(0xffffff)
+	assert a / c == 0
+	assert c / a == -1864135
+	assert a < c
+	assert c > a
+}
+
+fn test_mixed_sign_integer_ordering() {
+	for x in -64 .. 64 {
+		a := i7(x)
+		for y in 0 .. 128 {
+			b := u7(y)
+			assert (a < b) == (x < y)
+			assert (a >= b) == (x >= y)
+			assert (b > a) == (y > x)
+			assert (b <= a) == (y <= x)
+		}
+	}
+	s := i24(-1)
+	u := u24(0xffffff)
+	assert s < u
+	assert u > s
+	wide := u129(1) << 128
+	negative := i65(-1)
+	assert negative < wide
+	assert wide > negative
+	assert wide > i65(7)
+	assert (u128(1) << 127) > negative
+	assert i129(-1) < u129(0)
+	assert i129(0) < wide
+}
+
+fn test_integer_power_wraps_at_declared_width() {
+	a := u7(6)
+	assert a ** 3 == 88
+	assert a ** 0 == 1
+	assert a ** 128 == 0
+	b := i7(6)
+	assert b ** 3 == -40
+	assert -b ** 2 == -36
+	assert (-b) ** 2 == 36
+	assert i7(-1) ** (-3) == -1
+	assert b ** (-2) == 0
+	assert u65(0x100000000) ** 2 == u65(1) << 64
+	assert u65(0x100000000) ** 3 == 0
+	assert u129(2) ** 128 == u129(1) << 128
+	mut compact := u24(4096)
+	compact **= 2
+	assert compact == 0
+	mut values := [u7(6), u7(5)]
+	values[0] **= 3
+	assert values[0] == 88
+	assert values[1] == 5
+	mut packed := $packed([3]u7){}
+	packed[0] = 127
+	packed[1] = 6
+	packed[2] = 127
+	packed[1] **= 3
+	assert packed[0] == 127
+	assert packed[1] == 88
+	assert packed[2] == 127
+}
+
 fn test_integer_carries_and_shifts() {
 	mut a := u24(0xff_ffff)
 	a++

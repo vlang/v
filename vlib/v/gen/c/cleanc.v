@@ -30136,7 +30136,12 @@ fn (mut g FlatGen) gen_guarded_shift_from_text(lhs_text string, rhs_id flat.Node
 // upper half has to count, because a count past 64 bits is past every width and
 // the guard around this value turns it into a zero result.
 fn (mut g FlatGen) gen_shift_count_value(rhs_id flat.NodeId) {
-	if int128_signedness(g.usable_expr_type(rhs_id)) != none {
+	typ := g.usable_expr_type(rhs_id)
+	if g.integer_widths.len > 0 && types.is_custom_integer(typ) {
+		g.write(g.width_count(rhs_id, typ))
+		return
+	}
+	if int128_signedness(typ) != none {
 		g.write('__v_u128_shift_count(')
 		g.gen_expr(rhs_id)
 		g.write(')')
@@ -30492,7 +30497,11 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 	lhs_tmp := g.tmp_name()
 	rhs_tmp := g.tmp_name()
 	g.write('({ ${c_type} ${lhs_tmp} = (${c_type})(')
-	g.gen_expr(lhs_id)
+	if g.integer_widths.len > 0 && types.is_custom_integer(g.usable_expr_type(lhs_id)) {
+		g.gen_expr_with_expected_type(lhs_id, result_type)
+	} else {
+		g.gen_expr(lhs_id)
+	}
 	g.write('); ')
 	g.gen_checked_integer_division_value(lhs_tmp, rhs_tmp, rhs_id, result_type, c_type,
 		node.op, bounds.min_value, !g.expr_is_in_translated_file(lhs_id))
@@ -30508,7 +30517,7 @@ fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp s
 	compound := op in [.div_assign, .mod_assign]
 	rhs_type := if compound { g.value_c_type(operand_type) } else { c_type }
 	g.write('${rhs_type} ${rhs_tmp} = (${rhs_type})(')
-	if compound {
+	if compound || (g.integer_widths.len > 0 && types.is_custom_integer(g.usable_expr_type(rhs_id))) {
 		// Like the other compound assignments, the divisor of `*p /= y` is generated
 		// as a value of the operand type (a plain `gen_expr` can emit it as `&y`).
 		g.gen_expr_with_expected_type(rhs_id, operand_type)

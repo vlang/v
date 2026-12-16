@@ -83,21 +83,15 @@ fn (mut g FlatGen) gen_packed_index_update(index flat.Node, op flat.Op, rhs flat
 	if op == .assign {
 		g.write(g.width_operand(rhs, g.usable_expr_type(rhs), elem, false))
 	} else {
-		inc := op in [.inc, .dec]
-		binary := if inc {
-			if op == .inc { flat.Op.plus } else { flat.Op.minus }
-		} else {
-			int128_assign_base_op(op) or { panic('unsupported packed array update') }
-		}
-		second := if inc {
-			width_literal('1', int(flat.integer_width(name)), false) or { '1' }
-		} else if binary in int128_shift_ops {
-			g.width_count(rhs, g.usable_expr_type(rhs))
-		} else {
-			g.width_operand(rhs, g.usable_expr_type(rhs), elem, false)
-		}
 		first := 'vbi_read_${name}(${data}, ${pos})'
-		g.write(g.width_arithmetic(binary, elem, first, second))
+		if op in [.inc, .dec] {
+			binary := if op == .inc { flat.Op.plus } else { flat.Op.minus }
+			one := width_literal('1', int(flat.integer_width(name)), false) or { '1' }
+			g.write(g.width_arithmetic(binary, elem, first, one))
+		} else {
+			binary := compound_assign_to_infix_op(op) or { panic('unsupported packed array update') }
+			g.write(g.width_binary_value(binary, elem, first, rhs, g.usable_expr_type(rhs)))
+		}
 	}
 	g.write('); })')
 	return true
