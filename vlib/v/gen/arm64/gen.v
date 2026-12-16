@@ -2971,20 +2971,43 @@ fn (mut g Gen) emit_array_push_leaf(func &ssa.Function) bool {
 				4 { asm_str_imm_w(Reg(5), Reg(4), 0) }
 				else { asm_str(Reg(5), Reg(4)) }
 			})
+		} else if width == 16 {
+			g.emit32(asm_ldr_q_imm(16, Reg(1), 0))
+			g.emit32(asm_str_q_imm(16, Reg(4), 0))
+		} else if width == 32 {
+			g.emit32(asm_ldp_q_offset(16, 17, Reg(1), 0))
+			g.emit32(asm_stp_q_offset(16, 17, Reg(4), 0))
 		} else {
-			for i in 0 .. width / 16 {
-				g.emit32(asm_ldr_q_imm(16 + i, Reg(1), u32(i)))
-			}
-			if width == 24 { g.emit32(asm_ldr_imm(Reg(5), Reg(1), 2)) }
-			for i in 0 .. width / 16 {
-				g.emit32(asm_str_q_imm(16 + i, Reg(4), u32(i)))
-			}
-			if width == 24 { g.emit32(asm_str_imm(Reg(5), Reg(4), 2)) }
+			g.emit32(asm_vector_group(Reg(1), width, true))
+			g.emit32(asm_vector_group(Reg(4), width, false))
 		}
 		g.emit32(asm_str_imm(Reg(2), Reg(0), 2))
 		g.emit32(asm_ret())
 		g.text_words[next] = asm_b_cond(cond_ne, i32(g.text_words.len - next))
 	}
+	// An unsigned range check admits 64..512 bytes. Keep x1 intact
+	// until the last fallback branch, then advance it with each load.
+	g.emit32(asm_sub_imm(Reg(5), Reg(3), 64))
+	g.emit32(asm_cmp_imm(Reg(5), 512 - 64))
+	outside := g.text_words.len
+	g.emit32(0)
+	exact := g.text_words.len
+	g.emit32(0)
+	start := g.text_words.len
+	g.emit32(asm_vector_group_post(Reg(1), 16, true))
+	g.emit32(asm_vector_group_post(Reg(4), 16, false))
+	g.emit32(asm_sub_imm(Reg(5), Reg(5), 64) | u32(0x20000000)) // SUBS
+	g.emit32(asm_b_cond(cond_gt, i32(start - g.text_words.len)))
+	// x5 is now in [-63, 0]. End the last group exactly at the element
+	// boundary, overlapping the previous group for nonmultiples of 64.
+	g.emit32(asm_add_reg(Reg(1), Reg(1), Reg(5)))
+	g.emit32(asm_add_reg(Reg(4), Reg(4), Reg(5)))
+	g.text_words[exact] = asm_cbz(Reg(5), i32(g.text_words.len - exact))
+	g.emit32(asm_vector_group(Reg(1), 64, true))
+	g.emit32(asm_vector_group(Reg(4), 64, false))
+	g.emit32(asm_str_imm(Reg(2), Reg(0), 2))
+	g.emit32(asm_ret())
+	g.text_words[outside] = asm_b_cond(cond_hi, i32(g.text_words.len - outside))
 	g.text_words[full] = asm_b_cond(cond_ge, i32(g.text_words.len - full))
 	// TBNZ w4, #6, fallback tests ArrayFlags.is_slice.
 	g.text_words[slice] = u32(0x37300004) | (u32(g.text_words.len - slice) << 5)
