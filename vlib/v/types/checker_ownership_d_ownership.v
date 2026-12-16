@@ -2892,14 +2892,18 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
 		return
 	}
+	// Check copies of global optional fields like caller-owned fields.
+	global_field := source_name.contains('.') && !source_name.contains('[')
+		&& tc.ident_is_global_binding(source_name.all_before('.'))
+		&& tc.a.node(tc.ownership_unwrap_expr(source_id)).kind == .selector
 	// An optional field reached through a pointer or `mut` parameter belongs to its
 	// caller. Copy the wrapper's payload as for an ordinary borrowed field read, rather
 	// than moving it out and clearing the caller's option. A map lookup guard through a
 	// borrowed alias (`if val := t[k]`) is not an option wrapper; it keeps the move check.
-	if source_name.len > 0 && tc.ownership_projection_reads_through_pointer(source_id)
+	if source_name.len > 0 && (global_field || tc.ownership_projection_reads_through_pointer(source_id))
 		&& tc.ownership_type_requires_destruction(typ)
 		&& !tc.ownership_guard_source_is_map_lookup(source_id) {
-		action := tc.ownership_borrowed_projection_action(source_id, pos)
+		action := tc.ownership_projection_action(source_id, pos, global_field)
 		if action == .clone_value {
 			tc.ownership_mark_owned(name, typ, pos)
 			return
