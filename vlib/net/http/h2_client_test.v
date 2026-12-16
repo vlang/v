@@ -723,7 +723,7 @@ fn test_h2_conn_basic_get() {
 	inbound := build_server_stream([
 		H2HeaderField{':status', '200'},
 		H2HeaderField{'content-type', 'text/plain'},
-	], [' hello'.bytes()])
+	], [h2_test_chunk(' hello')])
 	mut t := &MockTransport{
 		inbound: inbound
 	}
@@ -760,9 +760,9 @@ fn test_h2_conn_basic_get() {
 
 fn test_h2_conn_multi_data_frames() {
 	inbound := build_server_stream([H2HeaderField{':status', '200'}], [
-		'foo'.bytes(),
-		'bar'.bytes(),
-		'baz'.bytes(),
+		h2_test_chunk('foo'),
+		h2_test_chunk('bar'),
+		h2_test_chunk('baz'),
 	])
 	mut t := &MockTransport{
 		inbound: inbound
@@ -1044,7 +1044,7 @@ fn test_h2_fetch_glue_roundtrip() {
 	inbound := build_server_stream([
 		H2HeaderField{':status', '200'},
 		H2HeaderField{'content-type', 'text/plain'},
-	], [' world'.bytes()])
+	], [h2_test_chunk(' world')])
 	mut t := &MockTransport{
 		inbound: inbound
 	}
@@ -1553,9 +1553,10 @@ fn roundtrip(f H2Frame) !H2Frame {
 
 fn test_frame_header_layout() {
 	// DATA frame, length 5, flags END_STREAM, stream 1, payload "hello".
+	payload := h2_test_chunk('hello')
 	f := H2Frame(H2DataFrame{
 		stream_id:  1
-		data:       'hello'.bytes()
+		data:       payload
 		end_stream: true
 	})
 	enc := f.encode()
@@ -1564,7 +1565,7 @@ fn test_frame_header_layout() {
 	assert enc[3] == h2_frame_data
 	assert enc[4] == h2_flag_end_stream
 	assert enc[5] == 0 && enc[6] == 0 && enc[7] == 0 && enc[8] == 1 // stream 1
-	assert enc[9..] == 'hello'.bytes()
+	assert enc[9..] == payload
 
 	h := h2_parse_frame_header(enc)!
 	assert h.length == 5
@@ -1583,7 +1584,7 @@ fn test_frame_header_clears_reserved_bit() {
 // --- Round-trips for each frame type ---
 
 fn test_roundtrip_data() {
-	data := 'abc'.bytes()
+	data := h2_test_chunk('abc')
 	got := roundtrip(H2DataFrame{
 		stream_id:  3
 		data:       data
@@ -1746,7 +1747,7 @@ fn test_roundtrip_continuation() {
 // --- Padding ---
 
 fn test_data_padding_decode() {
-	data := 'hi'.bytes()
+	data := h2_test_chunk('hi')
 	// Hand-built padded DATA frame: pad length 3, data "hi", 3 pad bytes.
 	mut payload := [u8(3)] // pad length
 	payload << data
@@ -1829,7 +1830,7 @@ fn test_settings_on_nonzero_stream_rejected() {
 // --- Multiple frames back to back ---
 
 fn test_read_consecutive_frames() {
-	data := 'one'.bytes()
+	data := h2_test_chunk('one')
 	mut buf := []u8{cap: 3 * h2_frame_header_len + data.len + 8}
 	buf << H2Frame(H2SettingsFrame{}).encode()
 	buf << H2Frame(H2DataFrame{
