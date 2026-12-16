@@ -299,9 +299,9 @@ fn (t &Transformer) scalar_result_byte_view(id NodeId, call &Node, param string)
 			if field.kind != .selector || field.children_count != 1 { return false }
 			owner := t.first_child_node(field)
 			if owner.kind != .ident || owner.value != param { return false }
-			array := t.fixed_array_borrow_type(t.first_child(data)) or { return false }
-			if array !is types.Array { return false }
-			return byte_view_u8(array.elem_type)
+			array_type := t.fixed_array_borrow_type(t.first_child(data)) or { return false }
+			if array_type !is types.Array { return false }
+			return byte_view_u8(array_type.elem_type)
 		}
 		if node.kind != .infix || node.op !in [.plus, .minus] || node.children_count != 2
 			|| !t.byte_view_count(t.child(node, 1), param) {
