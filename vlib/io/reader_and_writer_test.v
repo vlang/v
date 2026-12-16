@@ -141,7 +141,7 @@ fn check_all_lines(line string) {
 
 fn test_leftover() {
 	text := 'This is a test\r\nNice try!'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
+	mut r := new_buffered_reader(reader: Buf{ bytes: copy_fixture_bytes(text) }, cap: 32)
 	_ := r.read_line() or {
 		assert false
 		panic('bad')
@@ -160,7 +160,7 @@ fn test_leftover() {
 
 fn test_read_line_strips_crlf_across_buffer_fills() {
 	text := '12345\r\n67890\r\n'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 2)
+	mut r := new_buffered_reader(reader: Buf{ bytes: copy_fixture_bytes(text) }, cap: 2)
 	assert r.read_line()! == '12345'
 	assert r.read_line()! == '67890'
 	if _ := r.read_line() {
@@ -171,7 +171,7 @@ fn test_read_line_strips_crlf_across_buffer_fills() {
 
 fn test_totalread_read() {
 	text := 'Some testing text'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
+	mut r := new_buffered_reader(reader: Buf{ bytes: copy_fixture_bytes(text) }, cap: 32)
 
 	mut buf := []u8{len: text.len}
 	total := r.read(mut buf) or {
@@ -231,7 +231,7 @@ fn test_read_any_errors_on_negative_read_count() {
 
 fn test_totalread_readline() {
 	text := 'Some testing text\nmore_enters'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
+	mut r := new_buffered_reader(reader: Buf{ bytes: copy_fixture_bytes(text) }, cap: 32)
 
 	_ := r.read_line() or {
 		assert false
@@ -247,7 +247,7 @@ fn test_totalread_readline() {
 
 fn test_read_line_until_zero_terminated() {
 	text := 'This is a test\0Nice try!\0'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
+	mut r := new_buffered_reader(reader: Buf{ bytes: copy_fixture_bytes(text) }, cap: 32)
 	line1 := r.read_line(delim: `\0`) or {
 		assert false
 		panic('bad')
@@ -2104,18 +2104,18 @@ fn test_copy_bytes_function_value() {
 fn test_pipe_roundtrip() {
 	r, w := pipe()
 	spawn fn (w &PipeWriter) {
-		w.write('hello'.bytes()) or {}
+		w.write(copy_fixture_bytes('hello')) or {}
 		w.close()
 	}(w)
 	data := read_all(ReadAllConfig{ reader: r, read_to_end_of_stream: true }) or { panic(err) }
-	assert data.bytestr() == 'hello'
+	assert data == expected_bytes('hello')
 	r.close()
 }
 
 fn test_pipe_write_after_reader_close() {
 	r, w := pipe()
 	r.close()
-	if _ := w.write('x'.bytes()) {
+	if _ := w.write(copy_fixture_bytes('x')) {
 		assert false
 	} else {
 		assert true
@@ -2176,16 +2176,16 @@ fn test_pipe_write_waits_for_every_byte() {
 	defer { r.close() }
 	started := chan bool{cap: 1}
 	done := chan PipeWriteResult{cap: 1}
-	spawn pipe_test_write(w, 'abcdef'.bytes(), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('abcdef'), started, done)
 	_ = <-started
 	pipe_test_expect_waiting(done)
 	mut prefix := []u8{len: 2}
 	assert r.read(mut prefix)! == 2
-	assert prefix.bytestr() == 'ab'
+	assert prefix == expected_bytes('ab')
 	pipe_test_expect_waiting(done)
 	mut suffix := []u8{len: 8}
 	assert r.read(mut suffix)! == 4
-	assert suffix[..4].bytestr() == 'cdef'
+	assert suffix[..4] == expected_bytes('cdef')
 	assert pipe_test_wait_write(done) == PipeWriteResult{ count: 6 }
 }
 
@@ -2194,7 +2194,7 @@ fn test_pipe_reader_first_close_error_reaches_writers() {
 	r.close_with_error(error('first reader error'))
 	r.close_with_error(error('second reader error'))
 	r.close()
-	if _ := w.write('x'.bytes()) {
+	if _ := w.write(copy_fixture_bytes('x')) {
 		assert false
 	} else {
 		assert err.msg() == 'first reader error'
@@ -2252,7 +2252,7 @@ fn test_pipe_writer_close_releases_partial_write() {
 	r, w := pipe()
 	started := chan bool{cap: 1}
 	done := chan PipeWriteResult{cap: 1}
-	spawn pipe_test_write(w, 'abcd'.bytes(), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('abcd'), started, done)
 	_ = <-started
 	mut prefix := []u8{len: 1}
 	assert r.read(mut prefix)! == 1
