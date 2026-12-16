@@ -58,6 +58,10 @@ const shared_master_chunk_share_percent = 85
 // the others still finishes its piece with them, and never less than about two
 // scratch batches. The caller's own first piece is a small one: the caller forks
 // the helpers before it and merges them after it.
+// Reserve one largest-function margin per piece without starving the cost shares.
+// Sizing for six jobs yields about 75 pieces for a compiler build, enough for
+// all 18 workers. Finer pieces force hundreds of functions back to serial lowering.
+const shared_piece_sizing_jobs = 6
 const shared_piece_share_num = 2
 const shared_piece_share_den = 5
 const shared_piece_min_cost = 8192
@@ -806,7 +810,7 @@ fn split_chunks_into_pieces(chunks [][]FnWorkItem, n_jobs int) [][]FnWorkItem {
 	for chunk in chunks {
 		items << chunk
 	}
-	jobs := i64(int_max(1, n_jobs))
+	jobs := i64(int_max(1, int_min(n_jobs, shared_piece_sizing_jobs)))
 	mut pieces := [][]FnWorkItem{}
 	mut remaining := total
 	mut start := 0
@@ -3674,7 +3678,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	// Bounding may append to t.deferred_expansion_items, which outlives this
 	// call, so it must run before the disposable setup arena becomes current.
 	bounded_items := t.bound_shared_expansion(items, node_pool, child_pool)
-	if bounded_items.len < min_parallel_transform_items {
+	if node_pool <= 0 || child_pool <= 0 || bounded_items.len < min_parallel_transform_items {
 		t.transform_pure_items_serial(bounded_items)
 		return false
 	}
