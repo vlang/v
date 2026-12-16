@@ -23,6 +23,7 @@ mut:
 	frameless           bool
 	saved_float_pairs   int
 	current_instr_start int
+	last_spill_end      int
 	value_homes         []u8
 	value_home_ids      []int
 	// Register allocation tables, reused across functions (see regalloc.v).
@@ -975,6 +976,7 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 		g.fallthrough_block = next
 		blk := g.m.blocks[blk_id]
 		block_start := g.text_words.len
+		g.last_spill_end = 0
 		mut address := 0
 		for i := 0; i < blk.instrs.len; i++ {
 			previous := address
@@ -2529,6 +2531,8 @@ fn (mut g Gen) gen_instr(val_id int) {
 			g.patch_branch(false_jump, (g.text_offset() - false_jump) / 4)
 			g.emit_phi_copy_value(instr.operands[2], val_id)
 			g.patch_branch(end_jump, (g.text_offset() - end_jump) / 4)
+			// The last spill only ran on the false edge.
+			g.last_spill_end = 0
 		}
 		.phi {}
 		.assign {
@@ -4158,6 +4162,7 @@ fn (mut g Gen) store_val(reg int, val_id int) {
 	}
 	if off := g.stack_slot(val_id) {
 		g.emit_store_fp(reg, off)
+		g.last_spill_end = g.text_words.len
 	}
 }
 
@@ -4711,6 +4716,17 @@ fn (mut g Gen) emit_store_sp(reg int, offset int) {
 fn (mut g Gen) emit_load_fp(reg int, offset int) {
 	sp_offset := g.stack_size + g.transient_stack_size + offset
 	if offset < 0 && sp_offset >= 0 && sp_offset < 32768 && sp_offset % 8 == 0 {
+		// Forward an immediately preceding scalar spill within this block.
+		// Keep the store for later users and only skip the matching reload.
+		if g.last_spill_end > 0 && g.last_spill_end == g.text_words.len
+			&& g.current_instr_start == g.last_spill_end {
+			store := g.text_words.last()
+			src := Reg(store & 31)
+			if store == asm_str_imm(src, sp, u32(sp_offset / 8)) {
+				if src != Reg(reg) { g.emit32(asm_mov_reg(Reg(reg), src)) }
+				return
+			}
+		}
 		g.emit32(asm_ldr_imm(Reg(reg), sp, u32(sp_offset / 8)))
 		return
 	}
