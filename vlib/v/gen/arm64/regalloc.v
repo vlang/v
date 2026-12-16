@@ -1294,6 +1294,8 @@ fn instruction_writes_rd(word u32) bool {
 		0x58 { true }
 		// LDAR writes its low five-bit destination.
 		0x08, 0x48, 0x88, 0xc8 { word & 0x3ffffc00 == 0x08dffc00 }
+		// LDUR and sign-extending LDUR variants without writeback.
+		0xf8, 0xb8, 0x78, 0x38 { word & 0x00200c00 == 0 && word & (3 << 22) != 0 }
 		// ldr x, w, h, b (unsigned offset)
 		0xf9 { word & (1 << 22) != 0 }
 		// Include sign-extending loads. Only opc=00 is a store here.
