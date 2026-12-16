@@ -55,11 +55,10 @@ examples/pendulum-simulation/sim/vec_test.v
 examples/pendulum-simulation/sim/worker_test.v
 examples/readline/readline_test.v
 vlib/archive/tar/reader_test.v
-vlib/arrays/arrays_fold_test.v
 vlib/arrays/arrays_test.v
 vlib/arrays/diff/diff_test.v
+vlib/arrays/fold_and_reverse_iterator_test.v
 vlib/arrays/parallel/parallel_test.v
-vlib/arrays/reverse_iterator_test.v
 vlib/arrays/uniq_test.v
 vlib/benchmark/benchmark_test.v
 vlib/bitfield/bitfield_test.v
@@ -140,7 +139,6 @@ vlib/crypto/ed25519/internal/edwards25519/point_test.v
 vlib/crypto/ed25519/internal/edwards25519/scalar_alias_test.v
 vlib/crypto/ed25519/internal/edwards25519/scalar_test.v
 vlib/crypto/ed25519/internal/edwards25519/scalarmult_test.v
-vlib/crypto/ed25519/internal/edwards25519/table_test.v
 vlib/crypto/hkdf/hkdf_test.v
 vlib/crypto/hmac/hmac_test.v
 vlib/crypto/md5/md5_test.v
@@ -212,7 +210,6 @@ vlib/encoding/cbor/tests/generic_test.v
 vlib/encoding/cbor/tests/hardening_test.v
 vlib/encoding/cbor/tests/rfc8949_appendix_a_test.v
 vlib/encoding/cbor/tests/security_test.v
-vlib/encoding/cbor/tests/smoke_test.v
 vlib/encoding/cbor/tests/embed_struct_and_time_test.v
 vlib/encoding/cbor/tests/upstream_appendix_a_test.v
 vlib/encoding/csv/csv_reader_test.v
@@ -249,7 +246,7 @@ vlib/encoding/xml/test/spec_test.v
 vlib/eventbus/eventbus_test.v
 vlib/fasthttp/fasthttp_test.v
 vlib/fasthttp/request_parser_test.v
-vlib/flag/cmd_exe_style_flags_test.v
+vlib/flag/cmd_exe_and_go_style_flags_test.v
 vlib/flag/flag_autofree_test.v
 vlib/flag/flag_cli_test.v
 vlib/flag/flag_from_test.v
@@ -257,7 +254,6 @@ vlib/flag/flag_parse_test.v
 vlib/flag/flag_test.v
 vlib/flag/flag_to_doc_and_tail_test.v
 vlib/flag/flag_to_misc_test.v
-vlib/flag/go_flag_style_flags_test.v
 vlib/flag/posix_gnu_style_flags_test.v
 vlib/flag/v_style_flags_test.v
 vlib/gg/color_test.v
@@ -462,8 +458,7 @@ vlib/rand/wyrand/wyrand_test.v
 vlib/rand/xoroshiro128pp/xoros128pp_test.v
 vlib/readline/readline_test.v
 vlib/regex/pcre/regex_test.v
-vlib/regex/regex_anchor_test.v
-vlib/regex/regex_complex_test.v
+vlib/regex/regex_anchor_and_complex_test.v
 vlib/regex/regex_test.v
 vlib/runtime/runtime_test.v
 vlib/semver/semver_test.v
@@ -474,7 +469,7 @@ vlib/strconv/atou_test.v
 vlib/strconv/converter_test.v
 vlib/strconv/f32_f64_to_string_test.v
 vlib/strconv/f32_str_should_be_different_test.v
-vlib/strconv/f32_ten_pow_table_range_test.v
+vlib/strconv/float_notation_test.v
 vlib/strconv/format_test.v
 vlib/strconv/number_to_base_test.v
 vlib/strings/builder_test.v
@@ -527,7 +522,7 @@ vlib/time/operator_test.v
 vlib/time/parse_autofree_test.v
 vlib/time/parse_test.v
 vlib/time/relative_test.v
-vlib/time/stopwatch_internal_test.v
+vlib/time/sys_mono_now_test.v
 vlib/time/stopwatch_test.v
 vlib/time/time_arithmetic_and_conversion_test.v
 vlib/time/time_format_test.v
