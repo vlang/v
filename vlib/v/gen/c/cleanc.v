@@ -18648,14 +18648,15 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 					return
 				}
 			}
-			current_const_name := if !is_local && !is_current_param
-				&& !g.local_shadows_global(ident_value) {
+			// The storage owner already identifies the binding that may hide a global.
+			shadows_global := g.shadowed_global_locals.len > 0 && owner_key.len > 0
+				&& owner_key in g.shadowed_global_locals
+			current_const_name := if !is_local && !shadows_global {
 				g.current_module_const_ref_name(ident_value) or { '' }
 			} else {
 				''
 			}
-			global_name := if !is_local && !is_current_param && current_const_name.len == 0
-				&& !g.local_shadows_global(ident_value) {
+			global_name := if !is_local && !shadows_global && current_const_name.len == 0 {
 				g.global_name_for_ident(ident_value) or { '' }
 			} else {
 				''
@@ -18683,11 +18684,9 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				g.write('->val')
 			} else if owner_key.len > 0 && g.local_implicit_deref_by_owner[owner_key] {
 				g.write('(*${g.local_decl_cname(ident_value)})')
-			} else if is_current_param && g.local_name_needs_global_suffix(ident_value) {
-				g.write(g.local_decl_cname(ident_value))
 			} else if is_local && g.local_name_needs_global_suffix(ident_value) {
 				g.write(g.local_decl_cname(ident_value))
-			} else if g.local_shadows_global(ident_value) {
+			} else if shadows_global {
 				g.write(g.local_cname(ident_value))
 			} else if is_local && local_name_shadows_c_runtime(ident_value) {
 				g.write(g.local_cname(ident_value))

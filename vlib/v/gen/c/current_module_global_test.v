@@ -98,14 +98,16 @@ fn test_global_type_name_filter_preserves_every_lookup_route_and_rebuild() {
 	g.global_types['pkg.世界'] = types.Type(types.u8_)
 	g.global_modules['alias'] = 'other'
 	g.global_modules['other.alias'] = 'other'
-	queries := ['', 'bare', 'value', 'pkg.value', 'alias', 'other.alias', '世界', 'pkg.世界',
-		'absent']
+	queries := ['', 'bare', 'main.bare', 'builtin.bare', 'value', 'pkg.value', 'alias', 'other.alias',
+		'世界', 'pkg.世界', 'absent']
 	mut expected := map[string]string{}
+	mut expected_names := map[string]string{}
 	for module_name in ['main', 'builtin', 'pkg', 'other'] {
 		tc.cur_module = module_name
 		for query in queries {
 			typ := g.global_type_for_ident(query)
 			expected['${module_name}/${query}'] = if value := typ { value.name() } else { '<none>' }
+			expected_names['${module_name}/${query}'] = g.global_name_for_ident(query) or { '<none>' }
 		}
 	}
 	g.precompute_local_global_suffix_names()
@@ -117,15 +119,19 @@ fn test_global_type_name_filter_preserves_every_lookup_route_and_rebuild() {
 			typ := g.global_type_for_ident(query)
 			actual := if value := typ { value.name() } else { '<none>' }
 			assert actual == expected['${module_name}/${query}'], '${module_name}/${query}'
+			actual_name := g.global_name_for_ident(query) or { '<none>' }
+			assert actual_name == expected_names['${module_name}/${query}'], '${module_name}/${query}'
 		}
 	}
 	// A filter collision must retain the exact map lookup, including a miss.
 	tc.cur_module = 'main'
 	assert global_name_filter_slot('bzre') == global_name_filter_slot('bare')
 	assert g.global_type_for_ident('bzre') == none
+	assert g.global_name_for_ident('bzre') == none
 	g.global_types['new_global'] = types.Type(types.u64_)
 	g.precompute_local_name_exceptions()
 	assert g.global_type_for_ident('new_global')?.name() == 'u64'
+	assert g.global_name_for_ident('new_global')? == 'new_global'
 	g.global_types.clear()
 	g.global_modules.clear()
 	g.global_types['replacement'] = types.Type(types.bool_)

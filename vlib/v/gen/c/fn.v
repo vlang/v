@@ -10820,6 +10820,17 @@ fn (g &FlatGen) global_type_for_ident(name string) ?types.Type {
 }
 
 fn (g &FlatGen) global_name_for_ident(name string) ?string {
+	if g.global_types.len == 0 {
+		return none
+	}
+	// A bare name can only resolve through an exact key, a module suffix
+	// or a fallback alias. Qualified names may first lose a module prefix.
+	if !isnil(g.local_name_exceptions) && !name.contains_u8(`.`) {
+		slot := global_name_filter_slot(name)
+		if g.local_name_exceptions.global_name_bits[slot >> 6] & (u64(1) << (slot & 63)) == 0 {
+			return none
+		}
+	}
 	if name.starts_with('main.') || name.starts_with('builtin.') {
 		bare := name.all_after('.')
 		if bare in g.global_types {
