@@ -19974,6 +19974,7 @@ const c_winapi_extern_symbols = {
 	'GetACP':                          true
 	'GetClipboardData':                true
 	'GetClipboardOwner':               true
+	'GetCommState':                    true
 	'GetCommandLine':                  true
 	'GetCommandLineW':                 true
 	'GetComputerNameW':                true
@@ -20061,6 +20062,8 @@ const c_winapi_extern_symbols = {
 	'ScrollConsoleScreenBuffer':       true
 	'SendMessageW':                    true
 	'SetClipboardData':                true
+	'SetCommState':                    true
+	'SetCommTimeouts':                 true
 	'SetConsoleCursorPosition':        true
 	'SetConsoleMode':                  true
 	'SetConsoleTitle':                 true
@@ -20101,6 +20104,7 @@ const c_winapi_extern_symbols = {
 	'VirtualProtect':                  true
 	'WideCharToMultiByte':             true
 	'WaitForSingleObject':             true
+	'WaitNamedPipeW':                  true
 	'WakeConditionVariable':           true
 	'WriteConsole':                    true
 	'WriteConsoleW':                   true
