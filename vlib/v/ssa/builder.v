@@ -17237,6 +17237,16 @@ fn (mut b Builder) build_indirect_call_value(id flat.NodeId, node flat.Node, cal
 		param_types = signature.params.clone()
 		abi_result_type = signature.ret_type
 	}
+	// Fixed arrays are pointers inside expressions, but the call ABI returns
+	// the complete array by value, just like a direct call.
+	if !has_signature && b.tc != unsafe { nil } {
+		if checked_type := b.tc.expr_type(id) {
+			ret := types.unalias_type(checked_type)
+			if ret is types.ArrayFixed {
+				abi_result_type = b.ssa_type_from_checker_type(ret)
+			}
+		}
+	}
 	if !has_signature && b.m.target.ptr_size == 4 && b.tc != unsafe { nil } {
 		mut callee_type := types.unalias_type(b.tc.expr_type(callee_id) or {
 			b.tc.resolve_type(callee_id)
@@ -17261,7 +17271,7 @@ fn (mut b Builder) build_indirect_call_value(id flat.NodeId, node flat.Node, cal
 		args << arg
 	}
 	result := b.m.add_instr(.call_indirect, b.cur_block, abi_result_type, args)
-	return b.coerce_numeric_value(result, result_type)
+	return b.coerce_numeric_value(b.fixed_array_storage(result), result_type)
 }
 
 fn (mut b Builder) build_interface_dispatch_call(stub_id int, node flat.Node, base_id flat.NodeId) ValueID {
