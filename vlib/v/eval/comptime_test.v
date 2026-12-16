@@ -264,7 +264,7 @@ fn test_comptime_scalar_string_conversion_and_runes_match_runtime() {
 	assert comptime_value('const answer = `\\x41`', 0)! == Value(i64(`A`))
 }
 
-fn test_comptime_slice_bounds_and_unsupported_formatting_are_diagnostics() {
+fn test_comptime_slice_bounds_are_diagnostics() {
 	for source in [
 		'fn read() []int { values := [1, 2]; return values[0..3] }\nconst answer = read()',
 		'fn read() string { value := "abc"; return value[2..1] }\nconst answer = read()',
@@ -276,11 +276,7 @@ fn test_comptime_slice_bounds_and_unsupported_formatting_are_diagnostics() {
 		}
 		assert false, source
 	}
-	comptime_value('fn show() string { n := 10; return "\${n:04x}" }\nconst answer = show()', 0) or {
-		assert err.msg().contains('formatted string interpolation is not supported'), err.msg()
-		return
-	}
-	assert false
+	assert comptime_value('fn show() string { n := 10; return "\${n:04x}" }\nconst answer = show()', 0)! == Value('000a')
 }
 
 fn test_comptime_runtime_type_queries_do_not_read_runtime_values() {

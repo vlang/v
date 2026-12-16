@@ -189,6 +189,10 @@ fn test_parallel_parse_keeps_each_text_under_the_id_of_its_file() {
 		file := p.a.source_files[file_id] or { panic('missing retained source ${file_id}') }
 		assert text == texts[file.name], file.name
 	}
+	p.a.close_workers()
+	p.release_source_texts()
+	assert p.a.source_texts.len == 0
+	assert p.retained_source_buffers.len == 0
 }
 
 // The parallel const prepasses scan the sources before the workers parse them.
