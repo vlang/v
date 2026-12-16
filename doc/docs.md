@@ -6041,6 +6041,9 @@ fn main() {
 
 An Option stores either a value or `none`. It has no error field and cannot carry an error as
 its failure state. A Result stores either a value or an `IError`.
+Compare an Option with `none` before unwrapping it. For example, `value() == none` checks an
+optional return value. In `value()? == none`, the `?` has already unwrapped the value, so the
+comparison is invalid.
 An `IError` may still be an ordinary Option payload, for example `?IError`.
 A concrete value implementing `IError` is also a successful Result payload when it is assignable
 to the declared payload type, including `!IError` and compatible interfaces. Otherwise, returning
