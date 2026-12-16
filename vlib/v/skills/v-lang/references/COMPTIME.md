@@ -19,6 +19,7 @@ import inside one is safe.
 | `$compile_warn` | report without stopping |
 | `$embed_file` | inline a file's bytes or text |
 | `$tmpl` | render a template |
+| `$html` | render an escaped HTML template |
 | `$env` | read an environment variable |
 | `$d` | read a `-d name=value` define |
 | `$res` | embed an Android resource |
