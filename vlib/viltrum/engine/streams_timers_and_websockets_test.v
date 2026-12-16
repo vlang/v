@@ -493,10 +493,10 @@ fn test_max_headers_limit() {
 	}, 0)
 	mut c := new_conn()
 	run(mut w, mut c, 'GET /pipeline HTTP/1.1\r\nHost: x\r\nA: 1\r\nB: 2\r\nC: 3\r\n\r\n'.bytes())
-	assert c.wbuf.bytestr().ends_with('ok') && !c.close_after
+	assert response_view(c).ends_with('ok') && !c.close_after
 	run(mut w, mut c,
 		'GET /pipeline HTTP/1.1\r\nHost: x\r\nA: 1\r\nB: 2\r\nC: 3\r\nD: 4\r\n\r\n'.bytes())
-	assert c.wbuf.bytestr().starts_with('HTTP/1.1 431 ') && c.close_after
+	assert response_view(c).starts_with('HTTP/1.1 431 ') && c.close_after
 }
 
 // Streaming responses on the worker, driven through process and process_waiting like
@@ -607,8 +607,9 @@ fn run_stream(mut w Worker, req string) &Conn {
 }
 
 fn body_after_head(c &Conn) string {
-	s := c.wbuf.bytestr()
-	return s[s.index('\r\n\r\n') or { panic(s) } + 4..]
+	s := response_view(c)
+	start := (s.index('\r\n\r\n') or { panic(s) }) + 4
+	return http1.str_view(c.wbuf, start, s.len - start)
 }
 
 // An SSE stream: its events as on_open and its timers write them, chunked, then the
@@ -617,7 +618,7 @@ fn test_sse_stream_then_pipelined_request() {
 	mut w := stream_worker(Options{})
 	closed := counts.closed
 	c := run_stream(mut w, 'GET /sse?n=2 HTTP/1.1\r\nHost: x\r\n\r\nGET /p HTTP/1.1\r\nHost: x\r\n\r\n')
-	s := c.wbuf.bytestr()
+	s := response_view(c)
 	assert s.starts_with('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'), s
 	assert s.contains('Transfer-Encoding: chunked\r\n')
 	assert body_after_head(c).starts_with('1f\r\nid: 1\nevent: hello\ndata: /sse\n\n\r\n' +
@@ -635,7 +636,7 @@ fn test_stream_generated_on_drain() {
 	// HTTP/1.0 has no chunks: the body is the bytes, and the connection closes after
 	d := run_stream(mut w, 'GET /gen HTTP/1.0\r\n\r\n')
 	assert body_after_head(d) == 'chunk'.repeat(5) && d.close_after
-	assert !d.wbuf.bytestr().contains('Transfer-Encoding')
+	assert !response_view(d).contains('Transfer-Encoding')
 }
 
 // Connection: close waits for the end of the stream, then applies.
@@ -648,7 +649,7 @@ fn test_stream_with_connection_close() {
 	for !isnil(c.st) {
 		w.st_run_inline(mut c)
 	}
-	assert c.close_after && c.wbuf.bytestr().ends_with('0\r\n\r\n')
+	assert c.close_after && response_view(c).ends_with('0\r\n\r\n')
 	w.timers = Timers{}
 }
 
@@ -690,7 +691,7 @@ fn test_send_and_publish_reach_the_stream() {
 	w.deliver(http1.stream_post('', stale, http1.StreamId{}, c'no', 2), mut conns, mut touched)
 	w.deliver(http1.ws_post('news', http1.WsId{}, http1.WsId{}, http1.ws_text, c'ws', 2), mut
 		conns, mut touched)
-	assert c.wbuf.bytestr() == '3\r\none\r\n3\r\ntwo\r\n16\r\nevent: e\ndata: three\n\n\r\n'
+	assert response_view(c) == '3\r\none\r\n3\r\ntwo\r\n16\r\nevent: e\ndata: three\n\n\r\n'
 	assert touched.len == 1 && c.touched
 	// the stream that ends leaves its topics
 	w.st_end(mut c)
@@ -719,7 +720,7 @@ fn test_heartbeat() {
 	mut c, _ := open_sub(mut w)
 	assert !w.st_heartbeat(mut c, c.st_last + 14000)
 	assert w.st_heartbeat(mut c, c.st_last + 15000)
-	assert c.wbuf.bytestr() == '4\r\n: \n\n\r\n'
+	assert response_view(c) == '4\r\n: \n\n\r\n'
 	assert !w.st_heartbeat(mut c, c.st_last + 1000) // the comment counts as output
 }
 
@@ -1088,7 +1089,7 @@ fn fresh(path string) (&Worker, &Conn) {
 
 fn test_handshake() {
 	_, c := upgraded('/ws')
-	head := c.wbuf.bytestr()
+	head := response_view(c)
 	assert head.starts_with('HTTP/1.1 101 Switching Protocols\r\n')
 	assert head.contains('Upgrade: websocket\r\n') && head.contains('Connection: Upgrade\r\n')
 	assert head.contains('Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n')
@@ -1268,7 +1269,7 @@ fn test_open_close_params_and_subprotocol() {
 	mut c := new_conn()
 	feed(mut w, mut c,
 		upgrade_req('/room/blue', 'Sec-WebSocket-Protocol: chat, v2.chat\r\n').bytes())
-	assert c.wbuf.bytestr().contains('Sec-WebSocket-Protocol: v2.chat\r\n')
+	assert response_view(c).contains('Sec-WebSocket-Protocol: v2.chat\r\n')
 	assert seen.opened == 1 && seen.room == 'blue'
 	// on_open's message follows the 101 in the same output
 	f := sframes(after_head(c.wbuf))
@@ -1286,7 +1287,7 @@ fn test_open_close_params_and_subprotocol() {
 	assert seen.closed == [1001] && c.wbuf.len == 0 && isnil(c.ws)
 	mut c2 := new_conn()
 	feed(mut w, mut c2, upgrade_req('/room/red', '').bytes())
-	assert !c2.wbuf.bytestr().contains('Sec-WebSocket-Protocol')
+	assert !response_view(c2).contains('Sec-WebSocket-Protocol')
 	assert seen.opened == 2 && seen.room == 'red'
 	// a connection that ends without a Close reports 1006
 	w.ws_end(mut c2)
@@ -1312,7 +1313,7 @@ fn test_bad_upgrades_are_refused() {
 		}
 		c.reset(3)
 		feed(mut w, mut c, raw.bytes())
-		s := c.wbuf.bytestr()
+		s := response_view(c)
 		assert s.starts_with('HTTP/1.1 ${code} '), raw
 		assert isnil(c.ws), raw
 	}
@@ -1321,7 +1322,7 @@ fn test_bad_upgrades_are_refused() {
 	}
 	c.reset(3)
 	feed(mut w, mut c, upgrade_req('/ws', '').replace('Version: 13', 'Version: 8').bytes())
-	assert c.wbuf.bytestr().contains('Sec-WebSocket-Version: 13\r\n')
+	assert response_view(c).contains('Sec-WebSocket-Version: 13\r\n')
 }
 
 fn test_backpressure_pauses_reading_frames() {
@@ -1536,7 +1537,7 @@ fn upgrade(mut w Worker, mut c Conn, path string) {
 	c.reset(3)
 	fuzz_feed(mut w, mut c,
 		'GET ${path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'.bytes())
-	assert !isnil(c.ws) && c.wbuf.bytestr().starts_with('HTTP/1.1 101 ')
+	assert !isnil(c.ws) && response_view(c).starts_with('HTTP/1.1 101 ')
 	unsafe {
 		c.wbuf.len = 0
 	}
