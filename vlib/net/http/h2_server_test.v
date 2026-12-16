@@ -367,6 +367,14 @@ const valid_get_pseudo = [
 	H2HeaderField{':path', '/'},
 ]
 
+// The encoder uses static indexes and literals without indexing for this request.
+const valid_get_block = encode_valid_get()
+
+fn encode_valid_get() []u8 {
+	mut enc := H2HpackEncoder{}
+	return enc.encode(valid_get_pseudo)
+}
+
 // RFC 9113 §8.1.2: a field name with uppercase letters is malformed.
 fn test_h2_server_rejects_uppercase_header() {
 	mut fields := valid_get_pseudo.clone()
@@ -1130,13 +1138,11 @@ fn test_h2_server_window_update_on_idle_stream_is_connection_error() {
 // RFC 9113 §5.1/§6.1: a DATA frame on a closed stream (one already served and
 // removed) is a STREAM error of type STREAM_CLOSED — the connection stays up.
 fn test_h2_server_data_on_closed_stream_is_stream_closed() {
-	mut enc := H2HpackEncoder{}
-	block := enc.encode(valid_get_pseudo)
 	mut out := preface_and_settings()
 	// Open and immediately close stream 1 (HEADERS + END_STREAM -> served).
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
-		fragment:    block
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1172,17 +1178,16 @@ fn test_h2_server_data_on_closed_stream_is_stream_closed() {
 // Both streams omit END_STREAM so the first stays parked (open) when the second
 // arrives, exercising the concurrency check rather than serial processing.
 fn test_h2_server_refuses_stream_over_concurrency_limit() {
-	mut enc := H2HpackEncoder{}
 	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  false
 	}).encode()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  false
 	}).encode()
@@ -1213,12 +1218,11 @@ fn test_h2_server_refuses_stream_over_concurrency_limit() {
 // STREAM_CLOSED stream error. Regression for the last_stream_id-parity miss
 // (Codex, #27589 discussion_r3488271404).
 fn test_h2_server_data_on_even_stream_is_connection_error() {
-	mut enc := H2HpackEncoder{}
 	mut out := preface_and_settings()
 	// Client opens odd stream 3 (served, advancing last_stream_id to 3)...
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1241,7 +1245,6 @@ fn test_h2_server_data_on_even_stream_is_connection_error() {
 // discussion_r3488302384): set the initial window to 0 so stream 1's response body
 // stalls, then send HEADERS for stream 3 before the WINDOW_UPDATE that unblocks it.
 fn test_h2_server_refuses_over_limit_stream_during_window_stall() {
-	mut enc := H2HpackEncoder{}
 	mut out := []u8{}
 	out << h2_client_preface.bytes()
 	// Zero initial window -> stream 1's response body cannot be sent until a
@@ -1251,14 +1254,14 @@ fn test_h2_server_refuses_over_limit_stream_during_window_stall() {
 	}).encode()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
 	// Over-limit stream 3 arrives while stream 1's response is stalled.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1327,19 +1330,18 @@ fn test_h2_server_refuses_over_limit_stream_during_window_stall() {
 // be 1 (the highest genuinely-processed/ambiguous stream), not 3 (the refused
 // one, whose fate is already known from its own RST_STREAM).
 fn test_h2_server_goaway_last_stream_id_excludes_refused_stream() {
-	mut enc := H2HpackEncoder{}
 	mut out := preface_and_settings()
 	// Stream 1: left open (no END_STREAM) so its outcome stays ambiguous.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  false
 	}).encode()
 	// Stream 3: refused (over concurrency limit) — never processed.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   3
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1347,7 +1349,7 @@ fn test_h2_server_goaway_last_stream_id_excludes_refused_stream() {
 	// connection error and a best-effort GOAWAY.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   2
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1386,11 +1388,10 @@ fn test_h2_server_goaway_last_stream_id_excludes_refused_stream() {
 // CONTINUATION — a RFC 9113 §6.10 connection error, unrelated to stream 1's
 // own content. The resulting GOAWAY must report last_stream_id 1, not 0.
 fn test_h2_server_goaway_last_stream_id_includes_mid_continuation_stream() {
-	mut enc := H2HpackEncoder{}
 	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: false
 		end_stream:  true
 	}).encode()
@@ -1441,8 +1442,6 @@ fn test_h2_server_rejects_orphan_continuation_on_reset_stream() {
 	malformed_block := [u8(0x82), 0x84, 0x01, 0x09, 0x68, 0x2e, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c,
 		0x65]
 
-	mut enc := H2HpackEncoder{}
-	stream3_block := enc.encode(valid_get_pseudo)
 	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
@@ -1463,7 +1462,7 @@ fn test_h2_server_rejects_orphan_continuation_on_reset_stream() {
 	// forever waiting for a GOAWAY that never comes.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   3
-		fragment:    stream3_block
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  true
 	}).encode()
@@ -1640,12 +1639,11 @@ fn test_h2_server_zero_window_increment_on_connection_is_connection_error() {
 // RFC 9113 §6.9: a WINDOW_UPDATE with a zero increment on a stream is a STREAM
 // error of type PROTOCOL_ERROR — the stream is reset, the connection stays up.
 fn test_h2_server_zero_window_increment_on_stream_is_stream_error() {
-	mut enc := H2HpackEncoder{}
 	mut out := preface_and_settings()
 	// Open stream 1 without END_STREAM so it stays open when the frame arrives.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  false
 	}).encode()
@@ -1676,11 +1674,10 @@ fn test_h2_server_connection_window_overflow_is_flow_control_error() {
 // RFC 9113 §6.9.1: WINDOW_UPDATE growing a stream's flow-control window past
 // 2^31-1 is a STREAM error of type FLOW_CONTROL_ERROR.
 fn test_h2_server_stream_window_overflow_is_stream_error() {
-	mut enc := H2HpackEncoder{}
 	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
-		fragment:    enc.encode(valid_get_pseudo)
+		fragment:    valid_get_block
 		end_headers: true
 		end_stream:  false
 	}).encode()
@@ -1711,11 +1708,10 @@ fn test_h2_server_enable_push_out_of_range_is_connection_error() {
 // stream is a STREAM error of type PROTOCOL_ERROR. The header block must still
 // be HPACK-decoded before the RST (RFC 7541 §2.2).
 fn test_h2_server_headers_self_dependency_is_stream_error() {
-	mut enc := H2HpackEncoder{}
 	mut out := preface_and_settings()
 	out << H2Frame(H2HeadersFrame{
 		stream_id:    1
-		fragment:     enc.encode(valid_get_pseudo)
+		fragment:     valid_get_block
 		end_headers:  true
 		end_stream:   true
 		has_priority: true
