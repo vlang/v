@@ -3589,6 +3589,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 				return
 			}
 		}
+		conversion := g.text_words.len
 		// Float results are returned in d0: move the bit pattern into x0.
 		if g.is_float_type(instr.typ) || g.call_returns_float(fn_ref) {
 			g.emit32(asm_fmov_x_d(Reg(0), 0))
@@ -3603,6 +3604,16 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 			// unspecified; a C callee's `int` (kern_return_t, u32 ports, CF
 			// Boolean) must not compare as nonzero through them.
 			g.emit_wrap_to_width(0, instr.typ)
+		}
+		// FMOV, CSET and integer extensions all write x0 through Rd.
+		// Send the conversion directly to the allocated integer register.
+		if g.text_words.len > conversion {
+			home := g.value_home_reg(val_id)
+			if home > 1 && home <= last_allocatable_reg {
+				dst := if home <= 8 { home - 1 } else { home }
+				g.text_words[g.text_words.len - 1] |= u32(dst)
+				return
+			}
 		}
 		g.store_val(0, val_id)
 	}
