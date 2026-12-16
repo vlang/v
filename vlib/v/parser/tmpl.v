@@ -1342,6 +1342,11 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, mode
 	}
 	source.writeln(tmpl_str_end)
 	source.writeln(output.finish)
+	if 'gcboehm' !in p.prefs.user_defines && 'vgc' !in p.prefs.user_defines
+		&& 'autofree' !in p.prefs.user_defines {
+		// join copies the bytes. Free only the array storage since chunks can be borrowed.
+		source.writeln('unsafe { (&array(&${bname}_parts)).free() }')
+	}
 	return source.str(), lines
 }
 
