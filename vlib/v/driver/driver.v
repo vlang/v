@@ -18735,8 +18735,10 @@ pub fn run(args []string) {
 			if prefs.target.arch == 'amd64' {
 				// Export the runtime's __tls_get_addr to the loader. --dynamic-list works with
 				// every GNU ld and lld; --export-dynamic-symbol needs binutils 2.35 or later.
-				resolved_c_flags << '-Wl,--dynamic-list=' + os.join_path(prefs.vroot, 'vlib', 'builtin',
-					'linux_bare', 'tls_get_addr.dynlist')
+				// -Wl, would split a checkout path containing a comma.
+				dynamic_list := os.join_path(prefs.vroot, 'vlib', 'builtin', 'linux_bare',
+					'tls_get_addr.dynlist')
+				resolved_c_flags << ['-Xlinker', '--dynamic-list=${dynamic_list}']
 			}
 		}
 		if !c_only && !is_o {
@@ -30664,7 +30666,20 @@ fn resolve_project_or_pref_module_path(prefs &pref.Preferences, mod_name string,
 	if ancestor_path.len > 0 {
 		return ancestor_path
 	}
-	return prefs.get_module_path(mod_name, importing_file)
+	// An installed library may call back into a module supplied by the program.
+	// Keep that fallback after all dependency lookups, without exposing project aliases.
+	path := prefs.get_module_path(mod_name, importing_file)
+	if path == '' && prefs.module_search_paths.len == 0 && project_root != ''
+		&& importing_file != '' && !import_can_search_project_root(prefs, importing_file, project_root)
+		&& !real_path_is_in_dir(import_dir_real_path(os.dir(importing_file)),
+			import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib'))) {
+		candidate := os.join_path_single(project_root, mod_path)
+		if module_path_has_v_sources(candidate, prefs)
+			&& resolve_local_module_alias_path(project_root, mod_name.all_before('.'), mod_name) == none {
+			return candidate
+		}
+	}
+	return path
 }
 
 // A module that is neither in vlib nor in a module directory nor beside the importing
@@ -30750,6 +30765,23 @@ fn vmod_manifest_declares_module(dir string, mod_name string) bool {
 	return manifest.name == mod_name || mod_name.starts_with(manifest.name + '.')
 }
 
+// import_can_search_project_root keeps the entry project's lookup root local to
+// importers in that tree. Imports without a known source keep the root fallback.
+fn import_can_search_project_root(prefs &pref.Preferences, importing_file string, project_root string) bool {
+	if project_root.len == 0 {
+		return false
+	}
+	if importing_file.len == 0 {
+		return true
+	}
+	dir := import_dir_real_path(os.dir(importing_file))
+	if real_path_is_in_dir(dir, import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib'))) {
+		return false
+	}
+	root := import_dir_real_path(project_root)
+	return dir == root || dir.starts_with(root.trim_right(os.path_separator) + os.path_separator)
+}
+
 fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string, mod_path string, importing_file string, project_root string) string {
 	top_name := mod_name.all_before('.')
 	if importing_file.len > 0 {
@@ -30758,12 +30790,7 @@ fn resolve_local_or_project_module_path(prefs &pref.Preferences, mod_name string
 			return alias_path
 		}
 	}
-	// Standard-library dependencies must not resolve through the application's
-	// project root. Importer-local modules and explicit search paths still apply.
-	project_import := project_root.len > 0
-		&& (importing_file.len == 0
-			|| !real_path_is_in_dir(import_dir_real_path(os.dir(importing_file)),
-				import_dir_real_path(os.join_path_single(prefs.vroot, 'vlib'))))
+	project_import := import_can_search_project_root(prefs, importing_file, project_root)
 	if project_import {
 		if alias_path := resolve_local_module_alias_path(project_root, top_name, mod_name) {
 			return alias_path
@@ -30854,7 +30881,7 @@ fn import_uses_explicit_module_alias(prefs &pref.Preferences, mod_name string, i
 		importer_dir := os.dir(importing_file)
 		roots << importer_dir
 	}
-	if project_root.len > 0 {
+	if import_can_search_project_root(prefs, importing_file, project_root) {
 		roots << project_root
 	}
 	if prefs.module_search_paths.len > 0 {

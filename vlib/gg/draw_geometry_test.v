@@ -355,3 +355,56 @@ fn test_one_pixel_filled_rectangles_keep_full_thickness_at_framebuffer_edges() {
 		}
 	}
 }
+
+fn test_radius_to_segments_swapped_entries_are_monotonic() {
+	// The r=7/r=8 entries were swapped (13, 10), which made the segment
+	// count dip as the radius grew. The table must not dip there.
+	assert radius_to_segments(7) == 10
+	assert radius_to_segments(8) == 13
+}
+
+fn test_radius_to_segments_non_positive_radius_yields_no_segments() {
+	// draw_circle_empty guards on `segments <= 0`, so a zero or negative
+	// radius must map to zero (or fewer) segments, never a divisor.
+	assert radius_to_segments(0) <= 0
+	assert radius_to_segments(-2.5) <= 0
+}
+
+fn test_pixel_scissor_preserves_empty_clips_at_fractional_origins() {
+	assert pixel_scissor_rect(1, 1, 0, 2, 1.5) == PixelScissorRect{}
+	assert pixel_scissor_rect(1, 1, 2, 0, 1.5) == PixelScissorRect{}
+	assert pixel_scissor_rect(1, 1, -1, 2, 1.5) == PixelScissorRect{}
+	assert pixel_scissor_rect(1, 1, 2, -1, 1.5) == PixelScissorRect{}
+	assert pixel_scissor_rect(1, 1, 0, 0, 1.5) == PixelScissorRect{}
+}
+
+fn test_pixel_scissor_rounds_positive_subpixel_clip_outward() {
+	assert pixel_scissor_rect(1, 1, 0.1, 0.1, 1.5) == PixelScissorRect{
+		x:      1
+		y:      1
+		width:  1
+		height: 1
+	}
+}
+
+fn test_pixel_scissor_uses_fractional_window_edges() {
+	menu_top := 26.0
+	clip := pixel_scissor_rect(0, menu_top, 958.0 / 1.5, 1078.0 / 1.5 - menu_top, 1.5)
+	assert clip == PixelScissorRect{
+		x:      0
+		y:      39
+		width:  958
+		height: 1039
+	}
+}
+
+fn test_pixel_scissor_rounds_fractional_edges_outward() {
+	clip := pixel_scissor_rect(447.1, 718.1, 958.0 / 1.5 - 447.1, 1078.0 / 1.5 - 718.1,
+		1.5)
+	assert clip == PixelScissorRect{
+		x:      670
+		y:      1077
+		width:  288
+		height: 1
+	}
+}

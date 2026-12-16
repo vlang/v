@@ -323,6 +323,9 @@ fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut k
 			}
 			else {
 				if memory_operation_may_write(instr.op) {
+					if _ := m.arm64_bit_count(instr) {
+						continue
+					}
 					memory_forget_escaping(roots, mut known)
 					memory_forget_escaping(roots, mut pending)
 				}

@@ -361,6 +361,7 @@ fn (g &Gen) branch_condition(id int) ?u32 {
 	}
 	instr := g.m.instrs[value.index]
 	if g.can_test_mask(instr) { return cond_ne }
+	if _ := g.empty_string_operand(instr) { return cond_eq }
 	return match instr.op {
 		.eq { cond_eq }
 		.ne { cond_ne }
@@ -447,7 +448,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			// Even positions separate operand reads from result writes. Calls
 			// clobber x14-x17 only between those events. Atomic retry loops
 			// also need their operands intact while using x14-x16 as scratch.
-			if instr.op in [.call, .call_indirect, .call_sret] && !g.array_get_is_inline(instr) {
+			if instr.op in [.call, .call_indirect, .call_sret] && !g.call_is_inline(instr) {
 				g.ra_clobbers << 2 * pos
 			} else if instr.op in [.atomic_xchg, .atomic_add, .atomic_sub, .cmpxchg] {
 				g.ra_clobbers << 2 * pos - 1
@@ -621,12 +622,12 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	g.ra_live.clear()
 	for iv in g.ra_list {
 		// Keep an unused scalar return in x0 instead of reserving a slot
-		// and spilling it. Inlined array access preserves the incoming x0.
+		// and spilling it. Inline operations preserve the incoming x0.
 		if iv.uses == 0 && !iv.crosses && iv.folded_home == 0 {
 			value := g.m.values[iv.value]
 			if value.kind == .instruction && !g.is_float_type(value.typ) {
 				call := g.m.instrs[value.index]
-				if call.op in [.call, .call_indirect] && !g.array_get_is_inline(call) {
+				if call.op in [.call, .call_indirect] && !g.call_is_inline(call) {
 					g.regalloc_assign_home(iv.value, 1, 0)
 					continue
 				}
@@ -1017,7 +1018,7 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			value := g.m.values[operand]
 			if value.kind == .instruction && !g.is_float_type(value.typ)
 				&& (instr.op == .ret || (g.m.instrs[value.index].op in [.call, .call_indirect]
-					&& !g.array_get_is_inline(g.m.instrs[value.index]))) {
+					&& !g.call_is_inline(g.m.instrs[value.index]))) {
 				// Compute an immediate return in x0, or keep a call result there
 				// when the next instruction reads it before any argument setup.
 				g.ra_list[index].folded_home = 1
@@ -1118,9 +1119,6 @@ fn (mut g Gen) ensure_regalloc_tables(func &ssa.Function) {
 }
 
 fn (mut g Gen) reset_regalloc_tables(func &ssa.Function) {
-	for iv in g.ra_list {
-		g.ra_interval[iv.value - g.slot_value_base] = 0
-	}
 	for blk_id in func.blocks {
 		g.ra_block_index[int(blk_id) - g.block_offset_base] = 0
 	}
@@ -1390,6 +1388,9 @@ fn instruction_writes_rd(word u32) bool {
 		}
 		// MOVZ and MOVN define all bits. MOVK (0xf2) needs its original destination.
 		0x92, 0xb2, 0xd2 { true }
+		// CLZ Wd/Wn or Xd/Xn and FMOV Wd, Sn finish scalar bit counts.
+		0x5a, 0xda { word & 0x7ffffc00 == 0x5ac01000 }
+		0x1e { word & 0xfffffc00 == 0x1e260000 }
 		// LDR Xt, literal
 		0x58 { true }
 		// LDAR writes its low five-bit destination.

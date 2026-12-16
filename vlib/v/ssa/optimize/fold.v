@@ -271,9 +271,11 @@ fn fold_integer_cast(mut m ssa.Module, val_id ssa.ValueID, operand_id ssa.ValueI
 	value := integer_constant_value(m, operand) or { return false }
 	mut raw := u64(value)
 	if op == .bitcast {
-		// Mixed signed and unsigned comparisons can introduce a cast even
-		// for zero. A full-width integer bitcast preserves all 64 bits.
-		if typ.width != 64 || m.type_store.types[operand.typ].width != 64 { return false }
+		// Same-width integer casts preserve the low bits. Canonicalize them
+		// below using the destination signedness, just like ARM64 codegen.
+		if typ.width !in [8, 16, 32, 64] || m.type_store.types[operand.typ].width != typ.width {
+			return false
+		}
 	} else if op != .trunc {
 		// The extension opcode selects how to fill the high bits, independent
 		// of the signedness attached to the source constant.

@@ -8758,6 +8758,9 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	if g.gen_c_va_macro_call(node, target_name, resolved_target_name) {
 		return
 	}
+	if g.callstack && g.gen_callstack_call(id, node, fn_node, target_name, resolved_target_name) {
+		return
+	}
 	if trace_name := g.trace_call_name(fn_node, fn_name, target_name, resolved_target_name) {
 		if g.gen_traced_call(id, trace_name) {
 			return
@@ -19974,6 +19977,7 @@ const c_winapi_extern_symbols = {
 	'GetACP':                          true
 	'GetClipboardData':                true
 	'GetClipboardOwner':               true
+	'GetCommState':                    true
 	'GetCommandLine':                  true
 	'GetCommandLineW':                 true
 	'GetComputerNameW':                true
@@ -20061,6 +20065,8 @@ const c_winapi_extern_symbols = {
 	'ScrollConsoleScreenBuffer':       true
 	'SendMessageW':                    true
 	'SetClipboardData':                true
+	'SetCommState':                    true
+	'SetCommTimeouts':                 true
 	'SetConsoleCursorPosition':        true
 	'SetConsoleMode':                  true
 	'SetConsoleTitle':                 true
@@ -20101,6 +20107,7 @@ const c_winapi_extern_symbols = {
 	'VirtualProtect':                  true
 	'WideCharToMultiByte':             true
 	'WaitForSingleObject':             true
+	'WaitNamedPipeW':                  true
 	'WakeConditionVariable':           true
 	'WriteConsole':                    true
 	'WriteConsoleW':                   true

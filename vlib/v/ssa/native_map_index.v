@@ -225,6 +225,74 @@ fn (mut b Builder) native_map_word_hashes(func_id int, start BlockID, size Value
 	return bytes_block
 }
 
+// Move occupied slots without reading dense keys. The low hash word suffices
+// for every power-of-two capacity needed by a signed 32-bit entry count.
+fn (mut b Builder) grow_native_map_slots(id int, start BlockID, state ValueID, old ValueID,
+	cap ValueID, indexed ValueID, slots ValueID, capacity ValueID, indexed_ptr ValueID) BlockID {
+	scan := b.m.add_block(id, 'map_grow_scan')
+	advance := b.m.add_block(id, 'map_grow_advance')
+	place := b.m.add_block(id, 'map_grow_place')
+	probe := b.m.add_block(id, 'map_grow_probe')
+	next := b.m.add_block(id, 'map_grow_next')
+	store := b.m.add_block(id, 'map_grow_store')
+	done := b.m.add_block(id, 'map_grow_done')
+	release := b.m.add_block(id, 'map_grow_release')
+	ptr := b.m.type_store.get_ptr(b.i64_type)
+	zero := b.m.get_or_add_const(b.i64_type, '0')
+	one := b.m.get_or_add_const(b.i64_type, '1')
+	eight := b.m.get_or_add_const(b.i64_type, '8')
+	cursor := b.block_instr0(.alloca, start, ptr)
+	bucket := b.block_instr0(.alloca, start, ptr)
+	b.block_instr2(.store, start, b.void_type, zero, cursor)
+	mask := b.block_instr2(.sub, start, b.i64_type, capacity, one)
+	// Invalidated positions and custom callbacks require the original rebuild.
+	valid := b.block_instr2(.gt, start, b.i1_type, indexed, zero)
+	callback := b.block_instr1(.load, start, b.i64_type, b.map_state_field_ptr(start, state, 9))
+	mut builtin := b.block_instr2(.eq, start, b.i1_type, callback, zero)
+	if hash_id := b.runtime_fn_ids['map_hash_string'] {
+		ref := b.m.add_value(.func_ref, b.i64_type, 'map_hash_string', hash_id)
+		standard := b.block_instr2(.eq, start, b.i1_type, callback, ref)
+		builtin = b.block_instr2(.or_, start, b.i1_type, builtin, standard)
+	}
+	move := b.block_instr2(.and_, start, b.i1_type, valid, builtin)
+	b.block_instr3(.br, start, b.void_type, move, ValueID(scan), ValueID(release))
+	i := b.block_instr1(.load, scan, b.i64_type, cursor)
+	offset := b.block_instr2(.mul, scan, b.i64_type, i, eight)
+	word := b.block_instr1(.load, scan, b.i64_type, b.block_instr2(.add, scan, ptr, old, offset))
+	empty := b.block_instr2(.eq, scan, b.i1_type, word, zero)
+	b.block_instr3(.br, scan, b.void_type, empty, ValueID(advance), ValueID(place))
+	initial := b.block_instr2(.and_, place, b.i64_type, word, mask)
+	b.block_instr2(.store, place, b.void_type, initial, bucket)
+	b.block_instr1(.jmp, place, b.void_type, ValueID(probe))
+	slot := b.block_instr1(.load, probe, b.i64_type, bucket)
+	pos := b.block_instr2(.mul, probe, b.i64_type, slot, eight)
+	dest := b.block_instr2(.add, probe, ptr, slots, pos)
+	current := b.block_instr1(.load, probe, b.i64_type, dest)
+	free := b.block_instr2(.eq, probe, b.i1_type, current, zero)
+	b.block_instr3(.br, probe, b.void_type, free, ValueID(store), ValueID(next))
+	step := b.block_instr2(.add, next, b.i64_type, slot, one)
+	b.block_instr2(.store, next, b.void_type, b.block_instr2(.and_, next, b.i64_type, step, mask), bucket)
+	b.block_instr1(.jmp, next, b.void_type, ValueID(probe))
+	b.block_instr2(.store, store, b.void_type, word, dest)
+	b.block_instr1(.jmp, store, b.void_type, ValueID(advance))
+	j := b.block_instr2(.add, advance, b.i64_type, i, one)
+	b.block_instr2(.store, advance, b.void_type, j, cursor)
+	more := b.block_instr2(.ult, advance, b.i1_type, j, cap)
+	b.block_instr3(.br, advance, b.void_type, more, ValueID(scan), ValueID(done))
+	b.block_instr2(.store, done, b.void_type, indexed, indexed_ptr)
+	b.block_instr1(.jmp, done, b.void_type, ValueID(release))
+	return release
+}
+
+// The dense length is a signed 32-bit field, so a zero-based position fits
+// in bits 33..63. Set bit 32 to keep position zero distinct from an empty word
+// even when the cached low hash word is zero.
+fn (mut b Builder) arm64_map_slot(block BlockID, position ValueID, tag ValueID) ValueID {
+	occupied := b.block_instr2(.or_, block, b.i64_type, tag, b.m.get_or_add_const(b.i64_type, '4294967296'))
+	upper := b.block_instr2(.shl, block, b.i64_type, position, b.m.get_or_add_const(b.i64_type, '33'))
+	return b.block_instr2(.or_, block, b.i64_type, occupied, upper)
+}
+
 fn (mut b Builder) generate_native_map_index_body(func_id int) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
@@ -275,12 +343,18 @@ fn (mut b Builder) generate_native_map_index_body(func_id int) {
 	calloc_ref := b.m.add_value(.func_ref, ptr_i8, 'calloc', b.fn_ids['calloc'])
 	new_slots := b.block_instr3(.call, allocate, ptr_i8, calloc_ref, candidate, eight)
 	old_slots := b.block_instr1(.load, allocate, ptr_i8, slots_ptr)
-	free_ref := b.m.add_value(.func_ref, b.void_type, 'free', b.fn_ids['free'])
-	b.block_instr2(.call, allocate, b.void_type, free_ref, old_slots)
-	b.block_instr2(.store, allocate, b.void_type, new_slots, slots_ptr)
-	b.block_instr2(.store, allocate, b.void_type, candidate, cap_ptr)
 	b.block_instr2(.store, allocate, b.void_type, zero, indexed_len_ptr)
-	b.block_instr1(.jmp, allocate, b.void_type, ValueID(prepare))
+	release := if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		b.grow_native_map_slots(func_id, allocate, state, old_slots, cap, indexed_len, new_slots,
+			candidate, indexed_len_ptr)
+	} else {
+		allocate
+	}
+	free_ref := b.m.add_value(.func_ref, b.void_type, 'free', b.fn_ids['free'])
+	b.block_instr2(.call, release, b.void_type, free_ref, old_slots)
+	b.block_instr2(.store, release, b.void_type, new_slots, slots_ptr)
+	b.block_instr2(.store, release, b.void_type, candidate, cap_ptr)
+	b.block_instr1(.jmp, release, b.void_type, ValueID(prepare))
 	first := b.block_instr1(.load, prepare, b.i64_type, indexed_len_ptr)
 	current_cap := b.block_instr1(.load, prepare, b.i64_type, cap_ptr)
 	mask := b.block_instr2(.sub, prepare, b.i64_type, current_cap, one)
@@ -308,16 +382,15 @@ fn (mut b Builder) generate_native_map_index_body(func_id int) {
 	next_slot := b.block_instr2(.and_, probe_next, b.i64_type, advanced, mask)
 	b.block_instr2(.store, probe_next, b.void_type, next_slot, slot_slot)
 	b.block_instr1(.jmp, probe_next, b.void_type, ValueID(probe))
-	encoded_position := b.block_instr2(.add, store, b.i64_type, i, one)
-	// The entry count is a 32-bit field. Keep the high half of the hash
-	// alongside the one-based position without increasing the slot size.
-	mut entry_word := encoded_position
-	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
-		tag := b.block_instr2(.and_, store, b.i64_type, hash, b.m.get_or_add_const(b.i64_type, '-4294967296'))
-		entry_word = b.block_instr2(.or_, store, b.i64_type, encoded_position, tag)
+	next_index := b.block_instr2(.add, store, b.i64_type, i, one)
+	entry_word := if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
+		tag := b.block_instr2(.and_, store, b.i64_type, hash, b.m.get_or_add_const(b.i64_type, '4294967295'))
+		b.arm64_map_slot(store, i, tag)
+	} else {
+		next_index
 	}
 	b.block_instr2(.store, store, b.void_type, entry_word, slot_ptr)
-	b.block_instr2(.store, store, b.void_type, encoded_position, i_slot)
+	b.block_instr2(.store, store, b.void_type, next_index, i_slot)
 	b.block_instr1(.jmp, store, b.void_type, ValueID(loop))
 	b.block_instr2(.store, finish, b.void_type, len, indexed_len_ptr)
 	b.block_instr0(.ret, finish, b.void_type)
@@ -383,13 +456,27 @@ fn (mut b Builder) compare_map_strings(id int, entry BlockID, left ValueID, righ
 	b.block_instr3(.br, long, b.void_type, match_long, ValueID(found), ValueID(next))
 }
 
-fn (mut b Builder) generate_native_map_find_body(func_id int) {
+enum NativeMapLookup {
+	index
+	insert
+	get
+	get_check
+}
+
+fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLookup) {
+	inserting := mode == .insert
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
 	ptr_map := b.m.type_store.get_ptr(b.map_type)
 	entry := b.m.add_block(func_id, 'map_find_entry')
 	map_ptr := b.func_add_argument(func_id, ptr_map, 'map')
 	key := b.func_add_argument(func_id, ptr_i8, 'key')
+	fallback := if mode == .get {
+		b.func_add_argument(func_id, ptr_i8, 'zero')
+	} else {
+		b.m.get_or_add_const(ptr_i8, '0')
+	}
+	tag_out := if inserting { b.func_add_argument(func_id, ptr_i64, 'tag') } else { ValueID(0) }
 	slot_slot := b.block_instr0(.alloca, entry, ptr_i64)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	one := b.m.get_or_add_const(b.i64_type, '1')
@@ -493,17 +580,41 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	slot_ptr := b.block_instr2(.add, probe, ptr_i64, slots, slot_offset)
 	encoded_position := b.block_instr1(.load, probe, b.i64_type, slot_ptr)
 	occupied := b.block_instr2(.ne, probe, b.i1_type, encoded_position, zero)
-	b.block_instr3(.br, probe, b.void_type, occupied, ValueID(check), ValueID(missing))
-	mut index_word := encoded_position
-	if tagged {
-		// Compare the high 32-bit hash tags without masking both operands.
+	// Only the setter can reuse a vacant slot. Its private probe returns
+	// -2-slot and the hash tag, leaving -1 for the normal indexing path.
+	vacant := if inserting { b.m.add_block(func_id, 'map_insert_vacant') } else { missing }
+	b.block_instr3(.br, probe, b.void_type, occupied, ValueID(check), ValueID(vacant))
+	if inserting {
+		hint := b.m.add_block(func_id, 'map_insert_hint')
+		// Preserve the second hash call for custom callbacks. The builtin
+		// string hash is unchanged by cloning the key into dense storage.
+		callback_fn := b.block_instr1(.load, vacant, b.i64_type, b.map_state_field_ptr(vacant, state, 9))
+		mut reusable := b.block_instr2(.eq, vacant, b.i1_type, callback_fn, zero)
+		if direct_hash {
+			ref := b.m.add_value(.func_ref, b.i64_type, 'map_hash_string', b.runtime_fn_ids['map_hash_string'])
+			standard := b.block_instr2(.eq, vacant, b.i1_type, callback_fn, ref)
+			reusable = b.block_instr2(.or_, vacant, b.i1_type, reusable, standard)
+		}
+		// At half capacity the append needs a new table.
+		twice := b.block_instr2(.add, vacant, b.i64_type, len, len)
+		room := b.block_instr2(.lt, vacant, b.i1_type, twice, cap)
+		can_reuse := b.block_instr2(.and_, vacant, b.i1_type, reusable, room)
+		b.block_instr3(.br, vacant, b.void_type, can_reuse, ValueID(hint), ValueID(missing))
+		tag := b.block_instr2(.and_, hint, b.i64_type, hash, b.m.get_or_add_const(b.i64_type, '4294967295'))
+		b.block_instr2(.store, hint, b.void_type, tag, tag_out)
+		code := b.block_instr2(.sub, hint, b.i64_type, b.m.get_or_add_const(b.i64_type, '-2'), slot)
+		b.block_instr1(.ret, hint, b.void_type, code)
+	}
+	position := if tagged {
+		// Compare the low 32-bit hash tags without masking both operands.
 		diff := b.block_instr2(.xor, check, b.i64_type, hash, encoded_position)
-		tag_diff := b.block_instr2(.lshr, check, b.i64_type, diff, b.m.get_or_add_const(b.i64_type, '32'))
+		tag_diff := b.block_instr2(.and_, check, b.i64_type, diff, b.m.get_or_add_const(b.i64_type, '4294967295'))
 		matches := b.block_instr2(.eq, check, b.i1_type, tag_diff, zero)
 		b.block_instr3(.br, check, b.void_type, matches, ValueID(compare), ValueID(next))
-		index_word = b.block_instr2(.and_, compare, b.i64_type, encoded_position, b.m.get_or_add_const(b.i64_type, '4294967295'))
+		b.block_instr2(.lshr, compare, b.i64_type, encoded_position, b.m.get_or_add_const(b.i64_type, '33'))
+	} else {
+		b.block_instr2(.sub, compare, b.i64_type, encoded_position, one)
 	}
-	position := b.block_instr2(.sub, compare, b.i64_type, index_word, one)
 	deletes_ptr := b.map_dense_field_ptr(compare, state, 4)
 	deletes := b.block_instr1(.load, compare, b.u32_type, deletes_ptr)
 	has_deletes := b.block_instr2(.ne, compare, b.i1_type, deletes,
@@ -586,6 +697,17 @@ fn (mut b Builder) generate_native_map_find_body(func_id int) {
 	next_slot := b.block_instr2(.and_, next, b.i64_type, advanced, mask)
 	b.block_instr2(.store, next, b.void_type, next_slot, slot_slot)
 	b.block_instr1(.jmp, next, b.void_type, ValueID(probe))
+	if mode in [.get, .get_check] {
+		// The probe already has the state and dense position. Return the value
+		// address directly so callers need not retain the map across the call.
+		values := b.block_instr1(.load, found, ptr_i8, b.map_state_field_ptr(found, state, 1))
+		size := b.map_state_load_i64(found, state, 5)
+		offset := b.block_instr2(.mul, found, b.i64_type, position, size)
+		result_ptr := b.block_instr2(.add, found, ptr_i8, values, offset)
+		b.block_instr1(.ret, found, b.void_type, result_ptr)
+		b.block_instr1(.ret, missing, b.void_type, fallback)
+		return
+	}
 	b.block_instr1(.ret, found, b.void_type, position)
 	not_found := b.m.get_or_add_const(b.i64_type, '-1')
 	b.block_instr1(.ret, missing, b.void_type, not_found)
