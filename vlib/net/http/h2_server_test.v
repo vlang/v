@@ -382,11 +382,41 @@ const open_get_on_stream_1 = H2Frame(H2HeadersFrame{
 	end_stream:  false
 }).encode()
 
+const complete_get_on_stream_1 = H2Frame(H2HeadersFrame{
+	stream_id:   1
+	fragment:    valid_get_block
+	end_headers: true
+	end_stream:  true
+}).encode()
+
 const complete_get_on_stream_3 = H2Frame(H2HeadersFrame{
 	stream_id:   3
 	fragment:    valid_get_block
 	end_headers: true
 	end_stream:  true
+}).encode()
+
+const data_before_trailers_on_stream_1 = H2Frame(H2DataFrame{
+	stream_id:  1
+	data:       'hi'.bytes()
+	end_stream: false
+}).encode()
+
+const final_data_on_stream_1 = H2Frame(H2DataFrame{
+	stream_id:  1
+	data:       'x'.bytes()
+	end_stream: true
+}).encode()
+
+const window_update_100_on_stream_1 = H2Frame(H2WindowUpdateFrame{
+	stream_id:             1
+	window_size_increment: 100
+}).encode()
+
+const self_dependent_priority_on_stream_1 = H2Frame(H2PriorityFrame{
+	stream_id:  1
+	stream_dep: 1
+	weight:     15
 }).encode()
 
 fn get_with_extra_field(extra H2HeaderField) []H2HeaderField {
@@ -585,11 +615,7 @@ fn test_h2_server_rejects_trailers_without_end_stream() {
 		end_headers: true
 		end_stream:  false
 	}).encode()
-	out << H2Frame(H2DataFrame{
-		stream_id:  1
-		data:       'hi'.bytes()
-		end_stream: false
-	}).encode()
+	out << data_before_trailers_on_stream_1
 	// Trailer HEADERS missing END_STREAM.
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
@@ -622,11 +648,7 @@ fn test_h2_server_accepts_post_with_trailers() {
 		end_headers: true
 		end_stream:  false
 	}).encode()
-	out << H2Frame(H2DataFrame{
-		stream_id:  1
-		data:       'hi'.bytes()
-		end_stream: false
-	}).encode()
+	out << data_before_trailers_on_stream_1
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    trailer_block
@@ -1115,11 +1137,7 @@ fn preface_and_settings() []u8 {
 // connection error of type PROTOCOL_ERROR.
 fn test_h2_server_data_on_idle_stream_is_connection_error() {
 	mut out := preface_and_settings()
-	out << H2Frame(H2DataFrame{
-		stream_id:  1
-		data:       'x'.bytes()
-		end_stream: true
-	}).encode()
+	out << final_data_on_stream_1
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'DATA on idle stream')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'DATA on idle: expected GOAWAY(PROTOCOL_ERROR), got ${code}'
@@ -1142,10 +1160,7 @@ fn test_h2_server_rst_on_idle_stream_is_connection_error() {
 // PROTOCOL_ERROR.
 fn test_h2_server_window_update_on_idle_stream_is_connection_error() {
 	mut out := preface_and_settings()
-	out << H2Frame(H2WindowUpdateFrame{
-		stream_id:             1
-		window_size_increment: 100
-	}).encode()
+	out << window_update_100_on_stream_1
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_goaway_or_close(mut client_end, out, 'WINDOW_UPDATE on idle stream')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'WINDOW_UPDATE on idle: expected GOAWAY(PROTOCOL_ERROR), got ${code}'
@@ -1156,18 +1171,9 @@ fn test_h2_server_window_update_on_idle_stream_is_connection_error() {
 fn test_h2_server_data_on_closed_stream_is_stream_closed() {
 	mut out := preface_and_settings()
 	// Open and immediately close stream 1 (HEADERS + END_STREAM -> served).
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_1
 	// Then DATA on the now-closed stream 1.
-	out << H2Frame(H2DataFrame{
-		stream_id:  1
-		data:       'x'.bytes()
-		end_stream: true
-	}).encode()
+	out << final_data_on_stream_1
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
 		assert false, 'DATA on closed stream: client write failed: ${err}'
@@ -1258,12 +1264,7 @@ fn test_h2_server_refuses_over_limit_stream_during_window_stall() {
 	out << H2Frame(H2SettingsFrame{
 		settings: [H2Setting{h2_settings_initial_window_size, 0}]
 	}).encode()
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_1
 	// Over-limit stream 3 arrives while stream 1's response is stalled.
 	out << complete_get_on_stream_3
 	// Unblock stream 1 so its response completes after the refusal.
@@ -1388,10 +1389,7 @@ fn test_h2_server_goaway_last_stream_id_includes_mid_continuation_stream() {
 	}).encode()
 	// Not a CONTINUATION — violates RFC 9113 §6.10 while stream 1 is still being
 	// assembled, forcing a connection error unrelated to stream 1's own bytes.
-	out << H2Frame(H2WindowUpdateFrame{
-		stream_id:             1
-		window_size_increment: 100
-	}).encode()
+	out << window_update_100_on_stream_1
 
 	mut client_end := spawn_h2_echo_server()
 	client_end.write(out) or {
@@ -1703,11 +1701,7 @@ fn test_h2_server_headers_self_dependency_is_stream_error() {
 // error of type PROTOCOL_ERROR.
 fn test_h2_server_priority_self_dependency_is_stream_error() {
 	mut out := preface_and_settings()
-	out << H2Frame(H2PriorityFrame{
-		stream_id:  1
-		stream_dep: 1
-		weight:     15
-	}).encode()
+	out << self_dependent_priority_on_stream_1
 	mut client_end := spawn_h2_echo_server()
 	code := drive_until_rst_or_response(mut client_end, out, 'PRIORITY self-dependency')
 	assert code == i64(u32(H2ErrorCode.protocol_error)), 'PRIORITY self-dep: expected RST_STREAM(PROTOCOL_ERROR), got ${code}'
@@ -1724,18 +1718,9 @@ fn test_h2_server_priority_self_dep_after_normal_completion_is_ignored() {
 	mut out := preface_and_settings()
 	// Stream 1: a normal, complete GET request/response -- deleted from
 	// c.streams by run_request, never locally_reset.
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    valid_get_block
-		end_headers: true
-		end_stream:  true
-	}).encode()
+	out << complete_get_on_stream_1
 	// Self-dependent PRIORITY referencing the now normally-closed stream 1.
-	out << H2Frame(H2PriorityFrame{
-		stream_id:  1
-		stream_dep: 1
-		weight:     15
-	}).encode()
+	out << self_dependent_priority_on_stream_1
 	// A further valid request proves the connection stays usable.
 	out << complete_get_on_stream_3
 	mut client_end := spawn_h2_echo_server()
@@ -1898,11 +1883,7 @@ fn test_h2_server_self_dep_headers_over_concurrency_limit_is_protocol_error() {
 fn test_h2_server_priority_self_dependency_rst_sent_once() {
 	mut out := preface_and_settings()
 	for _ in 0 .. 3 {
-		out << H2Frame(H2PriorityFrame{
-			stream_id:  1
-			stream_dep: 1
-			weight:     15
-		}).encode()
+		out << self_dependent_priority_on_stream_1
 	}
 	// A valid request on stream 3 afterwards proves the connection survived and
 	// bounds the read loop with a response.
