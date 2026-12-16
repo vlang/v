@@ -98,3 +98,15 @@ fn test_decode_rune_map_keys() {
 	runes := json2.decode[map[rune]int]('{"a":2}')!
 	assert runes[rune(97)] == 2
 }
+
+struct CrossVerifyResult {
+	confusion_matrix_map map[string]map[string]f64
+}
+
+fn test_main() {
+	_ := json2.decode[CrossVerifyResult]('') or {
+		assert err.msg().contains('1:1: Invalid json: empty string')
+		return
+	}
+	assert false
+}
