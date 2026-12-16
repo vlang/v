@@ -898,9 +898,15 @@ fn test_value_end_matches_bytewise_control_boundary() {
 const chunked_req = 'POST /c HTTP/1.1\r\nHost: x\r\ntransfer-encoding: Chunked\r\n\r\n' +
 	'4;name=val\r\nWiki\r\n5 ; a = "q\\"x"\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\nX-Trailer: 1\r\n\r\n'
 
+// request_bytes borrows a request for read-only framing checks.
+fn request_bytes(s string) []u8 {
+	// The fixture stays alive and unchanged for the lifetime of the view.
+	return unsafe { s.str.vbytes(s.len) }
+}
+
 fn frame_all(raw string) !int {
 	mut f := Frame{}
-	return frame(raw.bytes(), mut f, Limits{})
+	return frame(request_bytes(raw), mut f, Limits{})
 }
 
 fn status_of(raw string) int {
@@ -967,7 +973,7 @@ fn test_chunk_caps_add_up_across_reads() {
 		head + '8\r\n12345678\r\n8\r\n12345678\r\n0\r\n\r\n':        413
 		head + '0\r\n' + 'X-T: aaaaaaaaaa\r\n'.repeat(600) + '\r\n': 431
 	} {
-		raw := msg.bytes()
+		raw := request_bytes(msg)
 		mut whole := Frame{}
 		assert frame(raw, mut whole, small) or { err.code() } == want
 		mut f := Frame{}
@@ -992,12 +998,12 @@ fn test_tiny_chunks_are_refused() {
 	body := '10\r\n' + 'x'.repeat(16) + '\r\n'
 	msg := head + body.repeat(30000) + '0\r\n\r\n'
 	mut f := Frame{}
-	assert frame(msg.bytes(), mut f, Limits{ max_body_bytes: 1 << 20 })! == msg.len
+	assert frame(request_bytes(msg), mut f, Limits{ max_body_bytes: 1 << 20 })! == msg.len
 }
 
 fn test_expect_continue_is_flagged_once_head_is_complete() {
 	mut f := Frame{}
-	raw := 'POST / HTTP/1.1\r\nExpect: 100-Continue\r\nContent-Length: 2\r\n\r\n'.bytes()
+	raw := request_bytes('POST / HTTP/1.1\r\nExpect: 100-Continue\r\nContent-Length: 2\r\n\r\n')
 	assert frame(raw, mut f, Limits{})! == -1
 	assert f.expect_continue
 }
@@ -1006,7 +1012,8 @@ fn test_expect_continue_is_flagged_once_head_is_complete() {
 fn test_frame_resumes_byte_by_byte() {
 	post := 'POST /p HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello'
 	for msg in [chunked_req, post] {
-		raw := (msg + 'GET /next HTTP/1.1\r\n\r\n').bytes()
+		pipeline := msg + 'GET /next HTTP/1.1\r\n\r\n'
+		raw := request_bytes(pipeline)
 		mut f := Frame{}
 		mut done := false
 		for n in 1 .. raw.len + 1 {
@@ -1023,7 +1030,7 @@ fn test_frame_resumes_byte_by_byte() {
 }
 
 fn test_decode_chunked() {
-	raw := chunked_req.bytes()
+	raw := request_bytes(chunked_req)
 	mut f := Frame{}
 	assert frame(raw, mut f, Limits{})! == raw.len
 	assert f.chunked
@@ -1033,7 +1040,7 @@ fn test_decode_chunked() {
 }
 
 fn test_header_value_skips_request_line_and_trims() {
-	head := 'GET /content-length: HTTP/1.1\r\nHost:  a.b \r\nX-Y:\r\n\r\n'.bytes()
+	head := request_bytes('GET /content-length: HTTP/1.1\r\nHost:  a.b \r\nX-Y:\r\n\r\n')
 	h := header_value(head, 'host')
 	assert str_view(head, h.start, h.len) == 'a.b'
 	assert !header_value(head, 'content-length').found()
@@ -1042,8 +1049,8 @@ fn test_header_value_skips_request_line_and_trims() {
 }
 
 fn test_framing_allocates_nothing() {
-	get := 'GET /plaintext HTTP/1.1\r\nHost: x\r\nAccept: */*\r\n\r\n'.bytes()
-	post := chunked_req.bytes()
+	get := request_bytes('GET /plaintext HTTP/1.1\r\nHost: x\r\nAccept: */*\r\n\r\n')
+	post := request_bytes(chunked_req)
 	mut out := []u8{cap: 256}
 	before := allocated_bytes()
 	for _ in 0 .. 10000 {
