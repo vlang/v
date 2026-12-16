@@ -1008,8 +1008,10 @@ struct RangeFloatField {
 	value f64
 }
 
+const any_overflow_inputs = ['1e400', '-1e400', '{"k":1e400}', '[1e400]', '{"k":[-1e400]}']!
+
 fn test_decode_any_rejects_overflow_in_nested_values() {
-	for input in ['1e400', '-1e400', '{"k":1e400}', '[1e400]', '{"k":[-1e400]}'] {
+	for input in any_overflow_inputs {
 		if result := json2.decode[json2.Any](input) {
 			assert false, 'accepted ${input}: ${result}'
 		} else {
@@ -1018,15 +1020,18 @@ fn test_decode_any_rejects_overflow_in_nested_values() {
 	}
 }
 
+const f64_overflow_inputs = ['1e400', '-1e400', '"1e400"']!
+const f32_overflow_inputs = ['1e39', '-1e39', '"1e39"']!
+
 fn test_decode_floats_rejects_target_overflow() {
-	for input in ['1e400', '-1e400', '"1e400"'] {
+	for input in f64_overflow_inputs {
 		if result := json2.decode[f64](input) {
 			assert false, 'accepted ${input}: ${result}'
 		} else {
 			assert err.msg().contains('range')
 		}
 	}
-	for input in ['1e39', '-1e39', '"1e39"'] {
+	for input in f32_overflow_inputs {
 		if result := json2.decode[RangeFloat](input) {
 			assert false, 'accepted ${input}: ${result}'
 		} else {
@@ -1059,22 +1064,24 @@ fn test_decode_reuse_recovers_after_float_overflow() {
 	assert json2.encode(json2.decode_reuse[json2.Any]('{"k":2}', mut buffer)!) == '{"k":2}'
 }
 
+const finite_math_overflow_inputs = ['1e400', '-1e400', '[1e400]', '{"value":-1e400}']!
+
 fn test_float_overflow_is_rejected_with_finite_math_optimizations() {
-	for input in ['1e400', '-1e400', '[1e400]', '{"value":-1e400}'] {
+	for input in finite_math_overflow_inputs {
 		if value := json2.decode[json2.Any](input) {
 			assert false, 'accepted overflowing value ${input}: ${value}'
 		} else {
 			assert err.msg().contains('range')
 		}
 	}
-	for input in ['1e400', '-1e400', '"1e400"'] {
+	for input in f64_overflow_inputs {
 		if value := json2.decode[f64](input) {
 			assert false, 'accepted overflowing f64 ${input}: ${value}'
 		} else {
 			assert err.msg().contains('range')
 		}
 	}
-	for input in ['1e39', '-1e39', '"1e39"'] {
+	for input in f32_overflow_inputs {
 		if value := json2.decode[f32](input) {
 			assert false, 'accepted overflowing f32 ${input}: ${value}'
 		} else {
@@ -1116,22 +1123,27 @@ fn test_decode_standard_preserves_lenient_defaults() {
 	assert json2.decode_standard[[2]int]('[1]')! == [1, 0]!
 }
 
+const strict_invalid_int_inputs = ['"123"', 'null']!
+const strict_invalid_pair_inputs = ['[1]', '[1,2,3]']!
+
 fn test_decode_standard_preserves_strict_options() {
 	assert json2.decode_standard[int]('123', strict: true)! == 123
 	assert json2.decode_standard[[2]int]('[1,2]', strict: true)! == [1, 2]!
-	for text in ['"123"', 'null'] {
+	for text in strict_invalid_int_inputs {
 		json2.decode_standard[int](text, strict: true) or { continue }
 		assert false, 'strict decoding should reject ${text}'
 	}
-	for text in ['[1]', '[1,2,3]'] {
+	for text in strict_invalid_pair_inputs {
 		json2.decode_standard[[2]int](text, strict: true) or { continue }
 		assert false, 'strict decoding should reject ${text}'
 	}
 }
 
+const json5_only_inputs = ['{name:"V"}', "{'name':'V'}", '{"name":"V",}', '/*comment*/{}',
+	'{"ids":[0x10]}', '{"ids":[+1]}', '{"ids":[.5]}']!
+
 fn test_decode_standard_always_rejects_json5_syntax() {
-	for text in ['{name:"V"}', "{'name':'V'}", '{"name":"V",}', '/*comment*/{}', '{"ids":[0x10]}',
-		'{"ids":[+1]}', '{"ids":[.5]}'] {
+	for text in json5_only_inputs {
 		json2.decode_standard[StandardItem](text) or { continue }
 		assert false, 'standard decoding should reject ${text}'
 	}
@@ -1140,8 +1152,10 @@ fn test_decode_standard_always_rejects_json5_syntax() {
 	assert false, 'json5 must not enable JSON5 syntax in decode_standard'
 }
 
+const standard_error_inputs = ['', '{', '{"ids":[1}', '{"ids":["invalid"]}']!
+
 fn test_decode_standard_preserves_errors() {
-	for text in ['', '{', '{"ids":[1}', '{"ids":["invalid"]}'] {
+	for text in standard_error_inputs {
 		json2.decode_standard[StandardItem](text) or {
 			message := err.msg()
 			code := err.code()
