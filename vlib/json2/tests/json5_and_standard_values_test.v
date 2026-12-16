@@ -302,8 +302,9 @@ fn test_decode_large_hexadecimal_floats() {
 
 fn test_decode_hexadecimal_float_overflow() {
 	// At 2^1024 - 2^970, nearest-even rounding overflows to infinity.
-	below := '0x' + 'f'.repeat(13) + 'b' + 'f'.repeat(242)
-	tie := '0x' + 'f'.repeat(13) + 'c' + '0'.repeat(242)
+	prefix := '0x' + 'f'.repeat(13)
+	below := prefix + 'b' + 'f'.repeat(242)
+	tie := prefix + 'c' + '0'.repeat(242)
 	assert math.f64_bits(json2.decode_json5[f64](below)!) == u64(0x7fefffffffffffff)
 	for text in [tie, '0x1' + '0'.repeat(256), '0x' + 'f'.repeat(1024)]! {
 		assert math.is_inf(json2.decode_json5[f64](text)!, 1)
@@ -313,14 +314,17 @@ fn test_decode_hexadecimal_float_overflow() {
 	assert json2.decode_json5[f64]('0x' + '0'.repeat(1024))! == 0.0
 }
 
+const unsigned_hex_overflows = ['0x10000000000000000', '-0x10000000000000000']!
+const signed_hex_overflows = ['0x8000000000000000', '-0x8000000000000001', '0x10000000000000000']!
+
 fn test_decode_hexadecimal_integer_range_checks() {
 	assert json2.decode_json5[u64]('0xffffffffffffffff')! == u64(0xffffffffffffffff)
 	assert json2.decode_json5[i64]('-0x8000000000000000')! == i64(-9223372036854775807 - 1)
-	for text in ['0x10000000000000000', '-0x10000000000000000'] {
+	for text in unsigned_hex_overflows {
 		json2.decode_json5[u64](text) or { continue }
 		assert false, 'expected unsigned integer overflow: ${text}'
 	}
-	for text in ['0x8000000000000000', '-0x8000000000000001', '0x10000000000000000'] {
+	for text in signed_hex_overflows {
 		json2.decode_json5[i64](text) or { continue }
 		assert false, 'expected signed integer overflow: ${text}'
 	}
@@ -470,7 +474,8 @@ const json5_quotes = ['"', "'"]!
 
 fn test_json5_decode_rejects_numeric_and_signed_object_keys() {
 	for key in invalid_unquoted_keys {
-		for text in ['{' + key + ':1}', '{before:0,' + key + ':1}', '{nested:{' + key + ':1}}',
+		unquoted := '{' + key + ':1}'
+		for text in [unquoted, '{before:0,' + key + ':1}', '{nested:{' + key + ':1}}',
 			'[{' + key + ':1}]'] {
 			json2.decode_json5[json2.Any](text) or {
 				assert err is json2.JsonScanError
@@ -484,7 +489,7 @@ fn test_json5_decode_rejects_numeric_and_signed_object_keys() {
 			values := json2.decode_json5[map[string]int]('{' + quote + key + quote + ':1}')!
 			assert values[key] == 1
 		}
-		json2.decode_json5[map[string]int]('{' + key + ':1}') or { continue }
+		json2.decode_json5[map[string]int](unquoted) or { continue }
 		assert false, 'typed decoding accepted an invalid object key: ${key}'
 	}
 }
@@ -792,10 +797,14 @@ fn test_encode_unquoted_keys() {
 	assert got == '{a:1,"b c":2}'
 }
 
+const bare_unicode_keys = ['\u2165', '\U00010341', 'a\u1ab0', 'a\u0903', 'a\u0660', 'a\u203f',
+	'a\U0001d165', 'a\U0001d7ce', 'a\u200c', 'a\u200d']!
+const quoted_unicode_keys = ['a\u00b2', 'a\u0488', 'a\U0001f100', '\u0903a', '\u203fa', '\u0660a',
+	'a-']!
+
 fn test_encode_and_decode_unicode_identifier_categories() {
 	// Nl may start an identifier; Mn, Mc, Nd and Pc may continue it.
-	for key in ['\u2165', '\U00010341', 'a\u1ab0', 'a\u0903', 'a\u0660', 'a\u203f', 'a\U0001d165',
-		'a\U0001d7ce', 'a\u200c', 'a\u200d'] {
+	for key in bare_unicode_keys {
 		value := {
 			key: 1
 		}
@@ -804,7 +813,7 @@ fn test_encode_and_decode_unicode_identifier_categories() {
 		assert json2.decode_json5[map[string]int](text)! == value
 	}
 	// No and Me are excluded; marks, digits and other connectors cannot start keys.
-	for key in ['a\u00b2', 'a\u0488', 'a\U0001f100', '\u0903a', '\u203fa', '\u0660a', 'a-'] {
+	for key in quoted_unicode_keys {
 		value := {
 			key: 1
 		}
@@ -858,10 +867,12 @@ fn test_encode_escapes_only_the_chosen_quote() {
 	assert got == "'a\\'b'"
 }
 
+const json5_flag_values = [false, true]!
+
 fn test_encode_line_separators_with_each_quote_style() {
 	value := 'V\'s "quoted" 🎼\u2028next\u2029line'
-	for single_quotes in [false, true] {
-		for escape_unicode in [false, true] {
+	for single_quotes in json5_flag_values {
+		for escape_unicode in json5_flag_values {
 			text := json2.encode(value,
 				json5:          true
 				single_quotes:  single_quotes
@@ -1532,6 +1543,9 @@ struct SharedDecodeState {
 	tail    int @[json: 'renamed'; required]
 }
 
+const missing_required_field_inputs = ['{"head":1,"ignored":0}', '{"head":1,"renamed":2}',
+	'{"head":null,"ignored":0,"renamed":2}']!
+
 fn test_shared_struct_decode_state_tracks_fields_beyond_mask_and_skips() {
 	text := '{"unknown":{"nested":[1,2]},"head":1,"ignored":false,"renamed":2}'
 	value := json2.decode[SharedDecodeState](text)!
@@ -1541,8 +1555,7 @@ fn test_shared_struct_decode_state_tracks_fields_beyond_mask_and_skips() {
 	mut buffer := json2.DecodeBuffer{}
 	reused := json2.decode_reuse[SharedDecodeState](text, mut buffer)!
 	assert reused == value
-	for invalid in ['{"head":1,"ignored":0}', '{"head":1,"renamed":2}',
-		'{"head":null,"ignored":0,"renamed":2}'] {
+	for invalid in missing_required_field_inputs {
 		json2.decode[SharedDecodeState](invalid) or {
 			assert err.msg().contains('required field')
 			continue
@@ -1757,15 +1770,17 @@ fn decode_map_issue_24128(j string) !map[string]json2.Any {
 	return json2.decode[map[string]json2.Any](j)
 }
 
+const any_object_inputs = [
+	'{}',
+	'{"a":"b"}',
+	'{"a":1}',
+	'{"a":3.14}',
+	'{"a":{"b":"c"}}',
+	'{"a":true}',
+]!
+
 fn test_decode_any_and_map_any_in_same_program() {
-	for payload in [
-		'{}',
-		'{"a":"b"}',
-		'{"a":1}',
-		'{"a":3.14}',
-		'{"a":{"b":"c"}}',
-		'{"a":true}',
-	] {
+	for payload in any_object_inputs {
 		decoded_any := decode_any_issue_24128(payload)!
 		decoded_map := decode_map_issue_24128(payload)!
 
