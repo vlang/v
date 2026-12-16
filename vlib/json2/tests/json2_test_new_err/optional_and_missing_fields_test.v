@@ -39,3 +39,23 @@ fn test_value_2() {
 	assert dump(encoded) == '{"optional_alias":1,"optional_struct":{"a":1}}'
 	assert json.decode[Test]('{"optional_alias":1,"optional_struct":{"a":1}}')! == test
 }
+
+struct Info {
+	id    int
+	items []string
+	maps  map[string]string
+}
+
+fn test_decode_null_object() ! {
+	info := json.decode[Info]('{"id": 22, "items": null, "maps": null}')!
+	assert info.id == 22
+	assert '${info.items}' == '[]'
+	assert '${info.maps}' == '{}'
+}
+
+fn test_decode_missing_maps_field() ! {
+	info := json.decode[Info]('{"id": 22, "items": null}')!
+	assert info.id == 22
+	assert '${info.items}' == '[]'
+	assert '${info.maps}' == '{}'
+}
