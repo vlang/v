@@ -208,6 +208,13 @@ fn asm_lsl_imm(rd Reg, rn Reg, shift u32) u32 {
 	return 0xD3400000 | (immr << 16) | (imms << 10) | (u32(rn) << 5) | u32(rd)
 }
 
+// lsl wd, wn, #shift (alias for 32-bit UBFM)
+fn asm_lsl_imm_w(rd Reg, rn Reg, shift u32) u32 {
+	immr := (32 - shift) & 0x1f
+	imms := 31 - shift
+	return 0x53000000 | (immr << 16) | (imms << 10) | (u32(rn) << 5) | u32(rd)
+}
+
 // asr xd, xn, #shift (alias for SBFM)
 fn asm_asr_imm(rd Reg, rn Reg, shift u32) u32 {
 	return 0x9340FC00 | (shift << 16) | (u32(rn) << 5) | u32(rd)
