@@ -62,8 +62,7 @@ vlib/arrays/parallel/parallel_test.v
 vlib/arrays/uniq_test.v
 vlib/benchmark/benchmark_test.v
 vlib/bitfield/bitfield_test.v
-vlib/builtin/array_flags_test.v
-vlib/builtin/array_push_element_sizes_test.v
+vlib/builtin/array_flags_and_push_test.v
 vlib/builtin/array_test.v
 vlib/builtin/builtin_print_write_error_test.v
 vlib/builtin/builtin_stdout_flushed_by_default_test.v
@@ -235,8 +234,7 @@ vlib/fasthttp/framing_and_request_parser_test.v
 vlib/flag/cmd_exe_and_go_style_flags_test.v
 vlib/flag/flag_autofree_test.v
 vlib/flag/flag_cli_test.v
-vlib/flag/flag_from_test.v
-vlib/flag/flag_parse_test.v
+vlib/flag/flag_from_and_parse_test.v
 vlib/flag/flag_test.v
 vlib/flag/flag_to_doc_and_tail_test.v
 vlib/flag/flag_to_misc_test.v
@@ -310,12 +308,11 @@ vlib/math/bits/bits_test.v
 vlib/math/complex/complex_test.v
 vlib/math/decimal/decimal_test.v
 vlib/math/easing/easing_test.v
-vlib/math/basic_arithmetic_test.v
+vlib/math/arithmetic_and_interpolation_test.v
 vlib/math/erf_test.v
 vlib/math/factorial_and_gcd_test.v
 vlib/math/float_bits_and_rounding_test.v
 vlib/math/fractions/fraction_test.v
-vlib/math/interpolation_test.v
 vlib/math/log_and_invhyp_test.v
 vlib/math/math_bench_test.v
 vlib/math/math_test.v
@@ -331,7 +328,6 @@ vlib/ncurses/ncurses_test.v
 vlib/net/conv/conv_test.v
 vlib/net/dial_tcp_with_bind_test.v
 vlib/net/ftp/ftp_test.v
-vlib/net/html/dom_test.v
 vlib/net/html/html_test.v
 vlib/net/html/parser_test.v
 vlib/net/http/chunked/dechunk_test.v
@@ -491,8 +487,7 @@ vlib/time/time_test.v
 vlib/toml/scanner/scanner_test.v
 vlib/toml/tests/array_of_tables_2_level_test.v
 vlib/toml/tests/compact_test.v
-vlib/toml/tests/datetime_test.v
-vlib/toml/tests/default_value_test.v
+vlib/toml/tests/datetime_and_default_value_test.v
 vlib/toml/tests/encode_and_decode_test.v
 vlib/toml/tests/iarna_toml_spec_test.v
 vlib/toml/tests/json_test.v
