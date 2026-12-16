@@ -319,6 +319,9 @@ fn (tc &TypeChecker) refined_names_match(first u32, second u32) bool {
 
 // refined_alias_info resolves `t` through alias chains to its refinement bound.
 fn (tc &TypeChecker) refined_alias_info(t &Type) ?RefinedAliasInfo {
+	if tc.refined_aliases.len == 0 {
+		return none
+	}
 	mut current := t
 	for _ in 0 .. 16 {
 		if current is Alias {
