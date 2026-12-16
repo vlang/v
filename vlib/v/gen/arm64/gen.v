@@ -4549,6 +4549,7 @@ fn (mut g Gen) emit_phi_copy_value(src_id int, dst_id int) {
 		}
 		if src_off := g.stack_slot(src_id) {
 			if src_off == dst_off { return }
+			if g.emit_slot_copy(src_off, dst_off, size) { return }
 			if n_words >= 4 && !g.freestanding {
 				g.emit_lea_fp(9, src_off)
 				g.emit_aggregate_words(9, dst_off, n_words, true)
@@ -4748,13 +4749,43 @@ fn (g &Gen) copy_slot(id int) ?int {
 // Copy small descriptors directly between frame offsets. Read the complete
 // source before writing anything, including the third word of a string.
 fn (mut g Gen) emit_slot_copy(src int, dst int, size int) bool {
-	if size !in [16, 24] { return false }
-	from, a := g.pair_slot(src) or { return false }
-	to, b := g.pair_slot(dst) or { return false }
+	if size !in [16, 24, 32] { return false }
 	if src == dst { return true }
-	g.emit32(asm_ldp_offset(Reg(8), Reg(9), from, a))
+	if size != 32 {
+		if from, a := g.pair_slot(src) {
+			if to, b := g.pair_slot(dst) {
+				g.emit32(asm_ldp_offset(Reg(8), Reg(9), from, a))
+				if size == 24 { g.emit_load_fp(10, src + 16) }
+				g.emit32(asm_stp_offset(Reg(8), Reg(9), to, b))
+				if size == 24 { g.emit_store_fp(10, dst + 16) }
+				return true
+			}
+		}
+	}
+	if g.freestanding { return false }
+	// Scaled Q accesses reach distant slots without materializing either address.
+	frame := g.stack_size + g.transient_stack_size
+	from_sp := frame + src
+	to_sp := frame + dst
+	if from_sp < 0 || to_sp < 0 || from_sp % 16 != 0 || to_sp % 16 != 0
+		|| from_sp + size > 65536 || to_sp + size > 65536 {
+		return false
+	}
+	a := u32(from_sp / 16)
+	b := u32(to_sp / 16)
+	if size == 32 && a < 64 {
+		g.emit32(asm_ldp_q_offset(16, 17, sp, i32(a)))
+	} else {
+		g.emit32(asm_ldr_q_imm(16, sp, a))
+		if size == 32 { g.emit32(asm_ldr_q_imm(17, sp, a + 1)) }
+	}
 	if size == 24 { g.emit_load_fp(10, src + 16) }
-	g.emit32(asm_stp_offset(Reg(8), Reg(9), to, b))
+	if size == 32 && b < 64 {
+		g.emit32(asm_stp_q_offset(16, 17, sp, i32(b)))
+	} else {
+		g.emit32(asm_str_q_imm(16, sp, b))
+		if size == 32 { g.emit32(asm_str_q_imm(17, sp, b + 1)) }
+	}
 	if size == 24 { g.emit_store_fp(10, dst + 16) }
 	return true
 }
