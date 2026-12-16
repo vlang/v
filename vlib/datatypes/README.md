@@ -27,6 +27,7 @@ println(stack)
 - [x] Queue (FIFO)
 - [x] Min heap (priority queue)
 - [x] Set
+- [x] Trie (prefix tree)
 - [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
 - [x] Quadtree
@@ -48,6 +49,17 @@ Parallel edges are accepted. `successors(node)` returns an independent array.
 `topo_sort()` returns a result containing an ordering where each edge's source precedes its target.
 `has_cycle()` detects cycles, including self-loops. An empty graph has an empty ordering.
 Cycle errors list nodes that could not be ordered, including nodes downstream of a cycle.
+
+## Trie
+
+`new_trie[V]()` creates an empty prefix tree mapping string keys to values of type `V`.
+`set(key, value)` inserts or replaces a key, `get(key)` returns an optional value, and
+`contains(key)`/`len()`/`is_empty()` inspect the trie. `delete(key)` removes a key,
+prunes nodes that no longer lead to any key, and reports whether the key was present.
+`keys()` returns all keys in lexicographic byte order; `keys_with_prefix(prefix)` returns
+matching keys in the same order, `has_prefix(prefix)` reports whether any key matches,
+and `longest_prefix(key)` returns the longest stored key that prefixes `key`. Keys are
+walked byte by byte, so prefix queries follow UTF-8 byte order. `clear()` resets the trie.
 
 ## Union-find
 
