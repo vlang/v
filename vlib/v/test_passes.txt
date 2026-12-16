@@ -236,11 +236,9 @@ vlib/json2/tests/any_and_attributes_test.v
 vlib/json2/tests/autofree_json_test.v
 vlib/json2/tests/decode_arrays_strings_and_sumtypes_test.v
 vlib/json2/tests/decode_custom_and_enum_test.v
-vlib/json2/tests/decode_maps_and_types_test.v
 vlib/json2/tests/decode_references_numbers_and_booleans_test.v
-vlib/json2/tests/decode_standard_test.v
+vlib/json2/tests/decode_standard_and_maps_test.v
 vlib/json2/tests/decode_struct_test.v
-vlib/json2/tests/decoder_and_checker_test.v
 vlib/json2/tests/encode_struct_test.v
 vlib/json2/tests/encode_test.v
 vlib/json2/tests/encode_values_and_fields_test.v
@@ -256,7 +254,7 @@ vlib/json2/tests/json_module_compatibility_test/json_decode_args_test.v
 vlib/json2/tests/json_module_compatibility_test/json_test.v
 vlib/json2/tests/json_optional_both_type_field_test.v
 vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v
-vlib/json2/tests/scanner_test.v
+vlib/json2/tests/scanner_and_decoder_test.v
 vlib/log/default_test.v
 vlib/log/file_log_and_structured_test.v
 vlib/log/log_test.v
@@ -324,8 +322,8 @@ vlib/net/socks/socks5_test.v
 vlib/net/ssl/ssl_alpn_test.v
 vlib/net/ssl/ssl_compiles_test.v
 vlib/net/ssl/ssl_read_all_test.v
-vlib/net/tcp_last_write_sent_test.v
 vlib/net/tcp_non_blocking_test.v
+vlib/net/tcp_read_write_race_and_last_write_test.v
 vlib/net/tcp_self_dial_from_many_clients_test.v
 vlib/net/tcp_simple_client_server_test.v
 vlib/net/tcp_test.v
@@ -2104,7 +2102,7 @@ vlib/v/compiler_tests/wasm_codegen_test.v
 vlib/v/compiler_tests/x11_source_abi_alias_codegen_test.v
 vlib/veb/assets/assets_test.v
 vlib/veb/controller_static_regression_test.v
-vlib/veb/route_test.v
+vlib/veb/route_and_dispatch_test.v
 vlib/veb/sse/sse_test.v
 vlib/veb/tests/catchall_route_order_regression_test.v
 vlib/veb/tests/chunked_multipart_upload_test.v
