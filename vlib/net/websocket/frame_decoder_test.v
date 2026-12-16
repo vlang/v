@@ -171,7 +171,8 @@ fn test_decoder_fragmented_binary_at_limit_with_empty_continuation() {
 	assert decoder.decode(mut empty).kind == .fragment
 	wire := decoder_wire([u8(0xc0), 0xaf], 0x80)
 	before := wire[..wire.len - 1]
-	mut partial := before.clone()
+	mut partial := []u8{len: before.len, cap: wire.len}
+	copy(mut partial, before)
 	assert decoder.decode(mut partial).kind == .need_more
 	assert partial == before
 	partial << wire.last()
@@ -233,10 +234,10 @@ fn test_frame_utf8_every_alignment_length_and_byte_matches_validator() {
 	max_length := 256
 	trailing_bytes := 16
 	pattern := []u8{len: alignment_count - 1 + max_length + trailing_bytes, init: u8(0x5a)}
+	mut storage := pattern.clone()
 	for alignment in 0 .. alignment_count {
 		for length in 0 .. max_length + 1 {
 			original := pattern[..alignment + length + trailing_bytes]
-			mut storage := original.clone()
 			mut payload := unsafe { storage[alignment..alignment + length] }
 			assert frame_text_valid(payload)
 			if length > 0 {
@@ -250,15 +251,16 @@ fn test_frame_utf8_every_alignment_length_and_byte_matches_validator() {
 					payload[position] = 0x5a
 				}
 			}
-			assert storage == original
+			assert storage[..original.len] == original
 		}
 	}
 }
 
 fn test_frame_utf8_unicode_truncations_and_random_inputs_match_validator() {
+	texts := ['مرحبا 👋 café', '中文', '\u0000', 'a😀z']!
 	for prefix in 0 .. 32 {
 		padding := 'a'.repeat(prefix)
-		for text in ['مرحبا 👋 café', '中文', '\u0000', 'a😀z'] {
+		for text in texts {
 			bytes := (padding + text).bytes()
 			for cut in 0 .. bytes.len + 1 {
 				payload := bytes[..cut]
@@ -337,6 +339,8 @@ fn test_frame_unmask_all_alignments_lengths_and_masks() {
 	max_size := 256
 	trailing_bytes := 16
 	pattern := []u8{len: alignment_count - 1 + max_size + trailing_bytes, init: u8(index % 256)}
+	mut buffer := pattern.clone()
+	mut expected_bytes := []u8{len: max_size}
 	mut seed := u64(47631)
 	mut mask := []u8{len: 4}
 	for alignment in 0 .. alignment_count {
@@ -346,15 +350,17 @@ fn test_frame_unmask_all_alignments_lengths_and_masks() {
 				mask[i] = u8(seed >> 32)
 			}
 			original := pattern[..alignment + size + trailing_bytes]
-			mut buffer := original.clone()
-			expected := []u8{len: size, init: pattern[alignment + index] ^ mask[index % 4]}
+			for i in 0 .. size {
+				expected_bytes[i] = pattern[alignment + i] ^ mask[i % 4]
+			}
+			expected := expected_bytes[..size]
 			mut payload := unsafe { buffer[alignment..alignment + size] }
 			frame_unmask(mut payload, mask)
 			assert payload == expected
 			assert buffer[..alignment] == original[..alignment]
-			assert buffer[alignment + size..] == original[alignment + size..]
+			assert buffer[alignment + size..original.len] == original[alignment + size..]
 			frame_unmask(mut payload, mask)
-			assert buffer == original
+			assert buffer[..original.len] == original
 		}
 	}
 }
@@ -364,22 +370,25 @@ fn test_frame_unmask_large_boundaries_and_known_masks() {
 	alignment_count := 8
 	trailing_bytes := 16
 	pattern := []u8{len: sizes.last() + alignment_count - 1 + trailing_bytes, init: u8(index % 251)}
+	mut buffer := pattern.clone()
+	mut expected_bytes := []u8{len: sizes.last()}
 	for mask in [[u8(0), 0, 0, 0], [u8(255), 255, 255, 255], [u8(0), 255, 0, 255],
 		[u8(0x37), 0xfa, 0x21, 0x3d]] {
 		for alignment in 0 .. alignment_count {
 			// The shorter cases use prefixes of the largest expected payload.
-			expected_bytes := []u8{len: sizes.last(), init: pattern[alignment + index] ^ mask[index % 4]}
+			for i in 0 .. expected_bytes.len {
+				expected_bytes[i] = pattern[alignment + i] ^ mask[i % 4]
+			}
 			for size in sizes {
 				original := pattern[..alignment + size + trailing_bytes]
-				mut buffer := original.clone()
 				expected := expected_bytes[..size]
 				mut payload := unsafe { buffer[alignment..alignment + size] }
 				frame_unmask(mut payload, mask)
 				assert payload == expected
 				assert buffer[..alignment] == original[..alignment]
-				assert buffer[alignment + size..] == original[alignment + size..]
+				assert buffer[alignment + size..original.len] == original[alignment + size..]
 				frame_unmask(mut payload, mask)
-				assert buffer == original
+				assert buffer[..original.len] == original
 			}
 		}
 	}
@@ -894,7 +903,8 @@ fn test_buffered_reader_retains_coalesced_frames_and_zero_length_reads() ! {
 	defer { sender.close() or {} }
 	first := header_test_frame('one'.bytes(), true, 0x81)
 	second := header_test_frame('two'.bytes(), true, 0x81)
-	mut wire := first.clone()
+	mut wire := []u8{cap: first.len + second.len}
+	wire << first
 	wire << second
 	assert sender.write(wire)! == wire.len
 	assert client.read_next_message()!.payload.bytestr() == 'one'
@@ -978,7 +988,8 @@ fn test_reader_rejects_invalid_fragment_sequences() ! {
 	for is_server in [false, true] {
 		for invalid_sequence in [0, 1] {
 			mut client, mut sender := header_test_pair(is_server)!
-			mut frames := []u8{}
+			// At most two one-byte frames with six-byte masked headers.
+			mut frames := []u8{cap: 2 * (6 + 1)}
 			if invalid_sequence == 0 {
 				// A final continuation without an open fragmented message.
 				frames << header_test_frame([]u8{}, is_server, 0x80)
@@ -1409,12 +1420,11 @@ fn test_read_handshake_str_reads_requests_longer_than_1_kib() ! {
 	request := 'GET /?token=abc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${padding}\r\n'
 	assert request.len > 2048
 	payload := 'hello'.bytes()
-	key := [u8(0x37), 0xfa, 0x21, 0x80]
 	mut wire := request.bytes()
 	wire << [u8(0x81), u8(0x80 | payload.len)]
-	wire << key
+	wire << header_test_mask
 	for i, b in payload {
-		wire << b ^ key[i % 4]
+		wire << b ^ header_test_mask[i % 4]
 	}
 	mut client, mut sender := handshake_test_pair()!
 	defer {
