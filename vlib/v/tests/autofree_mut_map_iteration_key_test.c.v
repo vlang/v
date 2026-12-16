@@ -25,7 +25,10 @@ fn update_map(mut m map[string]int, mode int) int {
 }
 
 fn test_autofree_mutable_map_iteration_releases_cloned_keys() {
-	mut m := {'abc': 1, 'def': 2}
+	mut m := {
+		'abc': 1
+		'def': 2
+	}
 	for mode in 0 .. 4 {
 		C.map_key_heap_start()
 		total := update_map(mut m, mode)
