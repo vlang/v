@@ -183,7 +183,7 @@ pub fn (mut m LWWMap[K, V]) merge(other &LWWMap[K, V]) {
 }
 
 // == checks whether two LWWMaps have the same entries and tombstones.
-pub fn (l LWWMap[K, V]) == (r LWWMap[K, V]) bool {
+pub fn (l &LWWMap[K, V]) == (r &LWWMap[K, V]) bool {
 	if l.entries.len != r.entries.len {
 		return false
 	}

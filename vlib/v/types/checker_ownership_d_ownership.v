@@ -18880,8 +18880,24 @@ fn (tc &TypeChecker) ownership_builtin_string_arg_escapes(fn_name string, param_
 		&& tc.ownership_call_returns_param(fn_name, param_idx)
 }
 
+// Read-only datatypes container queries inspect their query values without taking ownership.
+fn (tc &TypeChecker) ownership_datatypes_arg_is_borrowed(fn_name string, param_idx int) bool {
+	if param_idx <= 0 || !tc.ownership_fn_declared_in_stdlib_module(fn_name, 'datatypes') {
+		return false
+	}
+	method := fn_name.all_after_last('.')
+	if method in ['range_keys', 'iterate', 'range'] {
+		return param_idx in [1, 2]
+	}
+	return param_idx == 1 && method in ['exists', 'lookup', 'contains', 'successors', 'to_left',
+		'to_right', 'get', 'values', 'index']
+}
+
 // Standard serializers and hash sums read their inputs without taking ownership.
 fn (tc &TypeChecker) ownership_standard_arg_is_borrowed(fn_name string, param_idx int, typ Type) bool {
+	if tc.ownership_datatypes_arg_is_borrowed(fn_name, param_idx) {
+		return true
+	}
 	if fn_name == 'json2.encode' && param_idx == 0
 		&& tc.ownership_fn_declared_in_stdlib_module(fn_name, 'json2') {
 		return true
