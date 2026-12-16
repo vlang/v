@@ -410,6 +410,18 @@ fn asm_ldp_offset(rt Reg, rt2 Reg, rn Reg, simm7 i32) u32 {
 	return 0xA9400000 | (u32(simm7 & 0x7F) << 15) | (u32(rt2) << 10) | (u32(rn) << 5) | u32(rt)
 }
 
+// LD1/ST1 transfer consecutive bytes through caller-saved v16-v19.
+// Three 8-byte registers cover a string without reading past its end.
+fn asm_vector_group(base Reg, size int, load bool) u32 {
+	op := match size {
+		24 { u32(0x0c006010) } // v16.8b-v18.8b
+		48 { u32(0x4c006010) } // v16.16b-v18.16b
+		64 { u32(0x4c002010) } // v16.16b-v19.16b
+		else { panic('invalid ARM64 vector copy size ${size}') }
+	}
+	return op | (u32(load) << 22) | (u32(base) << 5)
+}
+
 // Q-register pair offsets count 16-byte units, from -64 through 63.
 fn asm_ldp_q_offset(qt int, qt2 int, rn Reg, simm7 i32) u32 {
 	return 0xad400000 | (u32(simm7 & 0x7f) << 15) | (u32(qt2) << 10) | (u32(rn) << 5) | u32(qt)
