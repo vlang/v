@@ -109,3 +109,30 @@ fn test_transparent_escape_scan_reloads_children_after_reflected_ast_growth() {
 	assert a.nodes == nodes_before
 	assert a.children == children_before
 }
+
+fn test_escape_scan_multi_assignment_tracks_pairs_and_unpaired_locals() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	// The second initializer only acquires its address source during recursion.
+	tmp := t.make_decl_assign('tmp', t.make_prefix(.amp, t.make_ident('local')))
+	value := t.make_block([tmp, t.make_ident('tmp')])
+	decl := transparent_escape_node(mut a, flat.Node{
+		kind:  .decl_assign
+		value: '2'
+	}, [t.make_ident('first'), t.make_ident('source'), t.make_ident('second'), value])
+	mut state := TransparentEscapeState{}
+	state.scan(mut t, decl, true)
+	assert state.local_added == ['first', 'second']
+	assert state.ptr_aliases['first'] == 'source'
+	assert state.amp_sources['second'] == ['local']
+	// With one initializer the remaining names follow the first pair.
+	multi := transparent_escape_node(mut a, flat.Node{
+		kind:  .decl_assign
+		value: '3'
+	}, [t.make_ident('a'), t.make_ident('result'), t.make_ident('_'), t.make_ident('b')])
+	state.scan(mut t, multi, true)
+	assert state.local_added == ['first', 'second', 'a', 'b']
+	assert state.ptr_aliases['a'] == 'result'
+	assert 'b' !in state.ptr_aliases
+}

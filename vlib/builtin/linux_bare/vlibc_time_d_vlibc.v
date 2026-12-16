@@ -31,10 +31,20 @@ $if !i386 {
 		return ts.sec * 1_000_000_000 + ts.nsec
 	}
 
-	// vlibc_sleep_ns requests a sleep duration in nanoseconds; signals may interrupt it.
+	// vlibc_sleep_ns requests a sleep duration in nanoseconds, retrying the
+	// unelapsed part when a signal handler interrupts nanosleep.
 	pub fn vlibc_sleep_ns(nsec u64) {
-		mut ts := VlibcTimespec{ sec: i64(nsec / 1_000_000_000), nsec: i64(nsec % 1_000_000_000) }
-		vlibc_sys_nanosleep(&ts, unsafe { nil })
+		mut remaining := nsec
+		for remaining > 0 {
+			mut ts := VlibcTimespec{ sec: i64(remaining / 1_000_000_000), nsec: i64(remaining % 1_000_000_000) }
+			mut rem := VlibcTimespec{}
+			e := vlibc_sys_nanosleep(&ts, &rem)
+			if e == .eintr {
+				remaining = u64(rem.sec) * 1_000_000_000 + u64(rem.nsec)
+				continue
+			}
+			return
+		}
 	}
 
 	// vlibc_uname returns operating-system identification fields.

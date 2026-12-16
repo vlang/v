@@ -24,7 +24,7 @@ pub fn parse_file(path string) !Doc {
 	return parse_text(os.read_file(path)!)
 }
 
-// parse_text parses the YAML document provided in `text`.
+// parse_text parses one YAML document, rejecting undefined aliases and duplicate mapping keys.
 pub fn parse_text(text string) !Doc {
 	mut normalized := text
 	if normalized.contains_u8(`\r`) {
@@ -46,13 +46,19 @@ pub fn parse_text(text string) !Doc {
 			root: null
 		}
 	}
-	if trimmed.starts_with('{') || trimmed.starts_with('[') {
+	// Potential document markers must be handled by the line-oriented parser.
+	if (trimmed.starts_with('{') || trimmed.starts_with('[')) && !trimmed.contains('\n---')
+		&& !trimmed.contains('\n...') {
 		// JSON-superset fast path. `parse_flow_value` already consumes the
 		// flow-style grammar that YAML borrows from JSON, so it builds the
 		// `yaml.Any` tree directly — no second-pass `from_json2` rebuild.
 		// Falls through to the block parser if the body is anything other
 		// than a clean flow document.
-		if val := parse_flow_value(trimmed, 0) {
+		mut flow_owner := Parser{
+			source_len: u64(text.len)
+		}
+		if val := parse_flow_value(trimmed, mut flow_owner) {
+			flow_owner.validate_aliases(val)!
 			return Doc{
 				root: val
 			}

@@ -2,6 +2,7 @@ module types
 
 fn test_builtin_attribute_names_include_orm_immutable() {
 	assert is_builtin_attribute_name('immutable')
+	assert is_builtin_attribute_name('sql_insert_only')
 	assert !is_builtin_attribute_name('Immutable')
 }
 

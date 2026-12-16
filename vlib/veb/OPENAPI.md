@@ -62,9 +62,62 @@ pub fn (app &App) create_item(mut ctx Context) veb.Result {
 }
 ```
 
+Declare operation names next to a handler with `OpenApiSummary` and
+`OpenApiOperationId`. Both attributes are optional and retain the generated default when
+their value is empty:
+
+```v ignore
+@[
+    '/items'; post;
+    veb.OpenApiSummary('Create item');
+    veb.OpenApiOperationId('createItem')
+]
+pub fn (app &Items) create_item(mut ctx Context) veb.Result {
+    return ctx.text('created')
+}
+```
+
+The values apply to every HTTP method and mount of that handler. An explicitly supplied
+operation ID is not rewritten, so mounting the same handler at multiple paths, or exposing
+multiple methods from it, can produce duplicates. Rendering rejects duplicate IDs; use a
+central `doc.operation()` override when each mounted operation needs a distinct ID.
+
 ## Typed metadata beside handlers
 
-Link a handler to a typed metadata method with `veb.OpenApi('method_name')`. The companion method
+Use `@[veb.OpenApiControllerMetadata]` on one controller-wide metadata method to share typed request
+and response declarations across many handlers:
+
+```v ignore
+struct Items {}
+
+@[veb.OpenApiControllerMetadata]
+fn (app &Items) openapi_metadata(mut operation veb.OpenApiHandler) ! {
+    match operation.handler_name {
+        'create_item' {
+            operation.request[CreateItem]()!
+            operation.response[Item](status: 201)!
+            operation.response[ApiError](status: 422)!
+        }
+        'list_items' {
+            operation.operation(
+                summary: 'List items'
+                operation_id: 'listItems_' +
+                    operation.path.trim('/').replace('/', '_') + '_' +
+                    operation.method.str().to_lower()
+            )!
+        }
+        else {}
+    }
+}
+```
+
+The method receives every operation emitted by that controller, including each mounted path and
+HTTP method. `OpenApiHandler.handler_name`, `.path` and `.method` identify the current operation.
+DTO generic calls remain compile-time checked, and handlers without a matching branch retain
+the generic operation. A controller may declare only one such method.
+
+For metadata that applies to only one handler, link a typed companion with
+`veb.OpenApi('method_name')`. The companion method
 receives the operation already resolved to its mounted path and HTTP method:
 
 ```v ignore
@@ -89,13 +142,21 @@ work here, including nested DTOs, optional fields, JSON names, maps, arrays, enu
 V attributes currently carry scalar metadata rather than type arguments, so the handler links
 to this typed companion instead of naming DTO types in attribute strings.
 
-Use `request[T]` with no options for a JSON body on POST/PUT/PATCH or query fields on
-GET/DELETE/HEAD. `response[T]` supports multiple status codes and inherits `success_field` for
-successful responses. `raw_response` supports full custom envelopes. Registering explicit
+Use `request[T]` with no options for a JSON body on POST/PUT/PATCH. GET/DELETE/HEAD use query
+fields only when the DTO is a struct and every field is a top-level `string`, `int` or `bool`;
+all other DTOs default to a JSON body so fields are not silently omitted. This is a compatibility
+change for existing implicit GET/DELETE/HEAD requests: complex DTOs now emit a `requestBody`
+instead of documenting only their scalar fields as query parameters. Pass `query: true` to retain
+the old query-parameter shape. An explicit `query` value otherwise overrides this selection.
+`response[T]` supports multiple status codes and inherits `success_field` for successful
+responses. `raw_response` supports full custom envelopes. Registering explicit
 `doc.request`, `doc.response` or `doc.raw_response` after `add_app()` overrides the corresponding
 reflected body or response; query fields with the same name are replaced. Handlers without an
 `OpenApi` attribute keep the existing defaults.
 Conditional compilation and nested controller mounting follow the dispatcher's route metadata.
+If shared and handler-specific metadata are both present, the shared method runs first and
+the handler-specific companion can apply a narrower override. Calls made directly on the
+document after `add_app()` still take final precedence.
 
 To migrate a centralized metadata block, move each route's `request` and `response` calls into
 its companion, remove their path and HTTP method arguments, and add the handler attribute.
@@ -103,8 +164,9 @@ Only `add_app()` remains in the document setup, avoiding duplicated mount and pa
 
 ## Requests and schemas
 
-`request[T]` documents a required JSON body for POST, PUT and PATCH, and query parameters
-for GET, DELETE and HEAD. Set `query`, `required`, `description` or `media_type` explicitly
+`request[T]` documents a required JSON body for POST, PUT and PATCH. An implicit GET, DELETE
+or HEAD request uses query parameters only for a scalar-only struct DTO, as described above;
+other DTOs use a JSON body. Set `query`, `required`, `description` or `media_type` explicitly
 to override this. Call it for both locations when a handler binds a query and a body.
 Query parameters follow `Context.bind`: scalar `string`, `int` and `bool` fields use their V
 names, ignoring JSON renames, and only `required` attributes make parameters required.
@@ -149,6 +211,9 @@ constraints and project-specific envelopes do not require new generator APIs.
 `response[T]` accepts a status, description, media type and optional envelope field.
 A non-200 success replaces the generated default 200 response. `success_field` wraps only
 2xx responses; errors remain direct by default. Set `envelope: ''` to disable a wrapper.
+Mark a response DTO with `@[veb.OpenApiDataEnvelope]` to wrap its successful responses in a
+top-level `data` field without configuring the document or passing `envelope`. An explicit
+`envelope` option takes precedence over the attribute.
 For envelopes with additional fields, headers, or empty 204 responses, supply a complete
 Response Object through `raw_response`. `error_responses` configures shared response
 objects; default 400 and 500 descriptions can be disabled with `default_errors: false`.
@@ -207,3 +272,50 @@ Names must be nonempty and unique across `tags` and `tag_definitions`. Parents m
 parent chains cannot contain cycles. Rendering orders parents before descendants deterministically.
 OpenAPI 3.0.x accepts controller mappings and flat descriptions, but rejects parents and omits the
 3.2-only `summary` and `kind` fields. Use 3.2.x for native hierarchical tags.
+
+### Automatic route tag collection
+
+Register parent groups beside the route domain that owns them. Parent groups declare hierarchy
+but are not added to operation tags:
+
+```v ignore
+fn (mut app App) routes_base(mut ctx Context) {
+    app.register_openapi_tag_group(veb.OpenApiTagGroup{
+        name:        'base'
+        summary:     'Base data'
+        description: 'Currencies, languages and shared reference data.'
+    })
+    app.register_controller[Currency, Context]('/base/currency', mut currency, mut ctx)
+}
+```
+
+Annotate a mounted controller to map all of its operations to one leaf tag:
+
+```v ignore
+@[veb.OpenApiControllerTag('base.currency', 'Currencies', 'base')]
+pub struct Currency {}
+```
+
+Use one `@[veb.OpenApiTagProvider]` method when a controller needs multiple leaves:
+
+```v ignore
+@[veb.OpenApiTagProvider]
+fn (app &Currency) openapi_tags() []veb.OpenApiTagConfig {
+    return [
+        veb.OpenApiTagConfig{
+            name:    'base.currency'
+            summary: 'Currencies'
+            parent:  'base'
+        },
+        veb.OpenApiTagConfig{
+            name: 'reference-data'
+        },
+    ]
+}
+```
+
+Automatic tags merge with explicit `tag_definitions`. Identical declarations are deduplicated,
+the same leaf used by multiple controllers merges their mappings, and conflicting metadata is
+rejected. Only controllers reachable from the current route dispatcher and its conditional build
+are collected. Repeated mounts do not duplicate controller mappings. Missing parents and cycles
+are validation errors, and deterministic rendering keeps parents before descendants.
