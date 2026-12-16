@@ -143,6 +143,69 @@ fn test_strict_v3_flags_apply_only_to_top_level_test_compilation() {
 	assert res.output.contains('1 passed, 1 skipped, 2 total'), res.output
 }
 
+// VFLAGS itself is not leaked into test processes, but the flags the session
+// compiles with are exported as VTEST_VFLAGS, so a test that drives `@VEXE`
+// itself can pass the host C compiler choice explicitly. See #31589.
+fn test_vtest_vflags_exported_for_nested_builds() {
+	mut cc_name := ''
+	for cand in ['clang', 'gcc', 'cc'] {
+		if _ := os.find_abs_path_of_executable(cand) {
+			cc_name = cand
+			break
+		}
+	}
+	if cc_name == '' {
+		return
+	}
+	dir := os.join_path(tpath, 'vtest_vflags')
+	os.mkdir_all(dir) or { panic(err) }
+	probe := [
+		'import os',
+		'',
+		'fn test_nested_build_uses_the_session_c_compiler() {',
+		"\texpected := os.getenv('PROBE_CC')",
+		"\tassert expected != ''",
+		"\tassert os.getenv('VFLAGS') == '', 'VFLAGS leaked into the test process'",
+		"\texports := os.split_args(os.getenv('VTEST_VFLAGS'))!",
+		"\tassert exports.contains('-cc'), 'VTEST_VFLAGS: [\${os.getenv('VTEST_VFLAGS')}]'",
+		"\tsrc := os.join_path(os.vtmp_dir(), 'vtest_vflags_probe_\${os.getpid()}.v')",
+		"\tos.write_file(src, 'fn main() {\\n\\tprintln(1)\\n}\\n')!",
+		'\tdefer {',
+		'\t\tos.rm(src) or {}',
+		"\t\tos.rm(src + '.exe') or {}",
+		'\t}',
+		'\tmut args := [@VEXE]',
+		'\targs << exports',
+		"\targs << ['-showcc', '-o', src + '.exe', src]",
+		'\tres := os.exec(args)',
+		'\tassert res.exit_code == 0, res.output',
+		"\tcc_line := res.output.split_into_lines().filter(it.contains(' > '))",
+		'\tassert cc_line.len > 0, res.output',
+		"\tassert cc_line[0].contains(expected), 'nested build ran: \${cc_line[0]}'",
+		'}',
+		'',
+	].join('\n')
+	os.write_file(os.join_path(dir, 'probe_test.v'), probe) or { panic(err) }
+	tool := vtest_fixture_executable()
+	old_vflags := os.getenv_opt('VFLAGS')
+	old_probe_cc := os.getenv_opt('PROBE_CC')
+	os.setenv('VFLAGS', '-cc ${cc_name}', true)
+	os.setenv('PROBE_CC', cc_name, true)
+	res := os.exec([tool, 'test', dir])
+	if value := old_vflags {
+		os.setenv('VFLAGS', value, true)
+	} else {
+		os.unsetenv('VFLAGS')
+	}
+	if value := old_probe_cc {
+		os.setenv('PROBE_CC', value, true)
+	} else {
+		os.unsetenv('PROBE_CC')
+	}
+	assert res.exit_code == 0, res.output
+	assert res.output.contains('1 passed, 1 total'), res.output
+}
+
 fn test_overlapping_arguments_run_each_file_once() {
 	// A folder and one of its files (or a nested folder) name the same tests twice.
 	file := os.join_path(tpath_passing, os.ls(tpath_passing)!.filter(it.ends_with('_test.v'))[0])
@@ -178,7 +241,7 @@ fn test_with_several_test_files() {
 	assert unbatched.output.contains('on 2 parallel jobs'), unbatched.output
 }
 
-fn test_large_internal_test_module_uses_one_binary_by_default() ! {
+fn test_batch_limits_for_internal_tests_and_main_programs() ! {
 	root := os.join_path(tpath, 'module_batches')
 	for folder, count in {
 		'left':    33
@@ -203,6 +266,33 @@ fn test_large_internal_test_module_uses_one_binary_by_default() ! {
 		'VTEST_SHOW_CMD':          '1'
 		'VJOBS':                   '1'
 	}
+	list := os.join_path(root, 'units.txt')
+	environment['VTEST_LIST_UNITS'] = list
+	defaults := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
+	assert defaults.exit_code == 0, defaults.output
+	assert os.read_file(list)!.replace('\r\n', '\n').trim_space().split('\n\n').map(it.split_into_lines().len) == [
+		32,
+		1,
+		16,
+		16,
+		1,
+		2,
+	]
+
+	environment['VTEST_MODULE_BATCH_SIZE'] = '33'
+	limited := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
+	assert limited.exit_code == 0, limited.output
+	assert os.read_file(list)!.replace('\r\n', '\n').trim_space().split('\n\n').map(it.split_into_lines().len) == [
+		33,
+		16,
+		16,
+		1,
+		2,
+	]
+
+	environment.delete('VTEST_LIST_UNITS')
+	environment['VTEST_MODULE_BATCH_SIZE'] = ''
+	environment['VTEST_BATCH_SIZE'] = '33'
 	result := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('68 passed, 68 total'), result.output
@@ -211,19 +301,7 @@ fn test_large_internal_test_module_uses_one_binary_by_default() ! {
 	assert runs.len == 3, result.output
 	assert !result.output.contains('failed; running them one by one'), result.output
 
-	list := os.join_path(root, 'units.txt')
 	environment['VTEST_LIST_UNITS'] = list
-	environment['VTEST_MODULE_BATCH_SIZE'] = '32'
-	limited := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
-	assert limited.exit_code == 0, limited.output
-	assert os.read_file(list)!.replace('\r\n', '\n').trim_space().split('\n\n').map(it.split_into_lines().len) == [
-		32,
-		1,
-		32,
-		1,
-		2,
-	]
-
 	environment['VTEST_NO_BATCH'] = '1'
 	unbatched := cmdexec.run_in_merged_with_env(tool, ['test', root], '', environment)
 	assert unbatched.exit_code == 0, unbatched.output

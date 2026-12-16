@@ -41,12 +41,12 @@ fn test_packet_number_encode_length_selection() {
 fn test_packet_number_round_trip_across_length_boundaries() {
 	// (largest_acked, full_pn) pairs chosen to exercise each length class.
 	cases := [
-		[u64(0), u64(1)],
-		[u64(100), u64(101)],
-		[u64(1000), u64(1300)],
-		[u64(1_000_000), u64(1_150_000)],
-		[u64(100_000_000), u64(140_000_000)],
-	]
+		[u64(0), u64(1)]!,
+		[u64(100), u64(101)]!,
+		[u64(1000), u64(1300)]!,
+		[u64(1_000_000), u64(1_150_000)]!,
+		[u64(100_000_000), u64(140_000_000)]!,
+	]!
 	for c in cases {
 		largest_acked := c[0]
 		full_pn := c[1]

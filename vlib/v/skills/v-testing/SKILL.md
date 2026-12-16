@@ -120,14 +120,14 @@ gets no notice; do not bind it first, since that would run it.
 An example test names its inputs. `quick` generates them instead, from a seeded
 generator, and reports the first value that breaks the property:
 
-```v ignore
+```v
 import quick
 
 fn abs(n int) int {
 	return if n < 0 { -n } else { n }
 }
 
-fn test_abs_is_never_negative() {
+fn main() {
 	mut gen := quick.IntGenerator{
 		lo: -1000
 		hi: 1000
@@ -169,6 +169,12 @@ v run scripts/run-tests.vsh dir/ --file http --fn 'test_login*'
 ```
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
+
+## Nested builds
+
+`v test` clears `VFLAGS` before running a test. To reuse the session's compiler flags
+in a nested build, add `os.split_args(os.getenv('VTEST_VFLAGS'))!` to the arguments
+after `@VEXE` and before the source path.
 
 ## Measuring coverage
 

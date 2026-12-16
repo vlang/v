@@ -103,6 +103,12 @@ fn parse_verify_summary(output string) ?VerifySummary {
 	lines := output.split_into_lines()
 	for i := lines.len - 1; i >= 0; i-- {
 		line := lines[i].trim_space()
+		if line.starts_with('0 functions checked from the selection; ')
+			&& line.ends_with('; verification is incomplete') {
+			return VerifySummary{
+				skipped: summary_count(line, 'skipped') or { return none }
+			}
+		}
 		if !line.contains(' proved, ') || !line.contains(' functions checked; ') {
 			continue
 		}
@@ -130,7 +136,11 @@ fn summary_count(line string, label string) ?int {
 		item := part.trim_space()
 		suffix := ' ${label}'
 		if item.ends_with(suffix) {
-			return item.all_before_last(suffix).trim_space().int()
+			count := item.all_before_last(suffix).trim_space()
+			if count == '' || !count.bytes().all(it.is_digit()) {
+				return none
+			}
+			return count.int()
 		}
 	}
 	return none

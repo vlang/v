@@ -373,6 +373,12 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 			previous_tok = .unknown
 			continue
 		}
+		if tok == .name && scan.lit == 'spec' && brace_depth == 0 {
+			mut lookahead := scan
+			if lookahead.scan() in [.key_fn, .key_interface] {
+				return error('specification contracts require the C backend in ${path}')
+			}
+		}
 		if tok == .key_type && brace_depth == 0 {
 			mut alias_scan := scan
 			if alias_scan.scan() == .name {
@@ -1351,6 +1357,14 @@ fn collect_interface_method_signatures(source string, path string, header FastcS
 		mut members_are_mutable := false
 		for tok != .rcbr && tok != .eof {
 			if tok in [.semicolon, .comma] {
+				tok = scan.scan()
+				continue
+			}
+			if tok == .attribute {
+				// The bootstrap scanner only needs the method signature for dispatch.
+				if scan.scan() != .key_unsafe || scan.scan() != .rsbr {
+					return error('fastc parser only supports `@[unsafe]` before an interface method in ${path}')
+				}
 				tok = scan.scan()
 				continue
 			}

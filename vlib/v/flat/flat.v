@@ -169,10 +169,17 @@ pub enum NodeKind as u8 {
 	// A source function contract clause. Verification and formatting preserve
 	// this node; ordinary compilation lowers it to checked runtime assertions.
 	fn_contract
+	// Formatter-only declaration of an erased specification predicate.
+	spec_fn_decl
 }
 
 // fn_contract_runtime_marker identifies compiler-generated contract checks.
 pub const fn_contract_runtime_marker = '__v_fn_contract'
+
+// These flags are kind-specific; the same bit is used by unrelated nodes.
+pub const node_flag_spec_interface = u8(64)
+pub const node_flag_spec_contract_struct = u8(64)
+pub const node_flag_inherited_spec_contract = u8(64)
 
 // Op lists op values used by flat.
 pub enum Op as u8 {
@@ -420,6 +427,8 @@ pub const node_flag_static_type_method = u8(2)
 pub const node_flag_embed_payload = u8(4)
 // node_flag_freed_assignment marks an assignment annotated with `@[freed]`.
 pub const node_flag_freed_assignment = u8(8)
+// node_flag_unsafe_interface_method marks an interface method declared `@[unsafe]`.
+pub const node_flag_unsafe_interface_method = u8(8)
 // node_flag_borrowed_map_key marks a generated read-only map iteration whose
 // key cannot escape. The bit is shared with the assignment-only flag above.
 pub const node_flag_borrowed_map_key = u8(8)
@@ -442,6 +451,8 @@ pub const node_flag_implicit_slice_clone = u8(16)
 // node_flag_literal_interpolation_text marks a string literal whose source token
 // contained `${...}` as literal text (for example, `\${name}` or a raw string).
 pub const node_flag_literal_interpolation_text = u8(32)
+// node_flag_specialized_struct_init marks a literal whose struct type was bound by specialization.
+pub const node_flag_specialized_struct_init = u8(32)
 // node_flag_implicit_result_error_decl marks a synthesized Result error declaration.
 pub const node_flag_implicit_result_error_decl = u8(32)
 // node_flag_result_error_message marks a generated call that reads a panic message from a Result.
@@ -449,6 +460,8 @@ pub const node_flag_result_error_message = u8(32)
 // node_flag_detached_spawn marks a `spawn` whose thread handle is discarded, so the
 // backend starts its thread detached (see Node.is_detached_spawn()).
 pub const node_flag_detached_spawn = u8(64)
+// node_flag_deferred_generic_init defers the struct field checks until the literal is lowered.
+pub const node_flag_deferred_generic_init = u8(64)
 // node_flag_variadic_call preserves the checker's V variadic call selection,
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)
@@ -1134,6 +1147,8 @@ pub mut:
 	// the checker that an expected type really is one it may adopt a bare
 	// `struct { ... }` literal into.
 	synthesized_anon_struct_types map[u32]bool
+	// Original annotations retained for checking calls after type evaluation.
+	meta_type_annotations map[int]u32
 	// specialized_fn_nodes identifies program-specific monomorphized function
 	// declarations appended after parsing. Module-cache cgen keeps them with main.
 	specialized_fn_nodes   map[int]bool

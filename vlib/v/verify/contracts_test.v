@@ -107,9 +107,9 @@ fn test_calls_without_ensures_have_unconstrained_results() ! {
 	assert result.detail.contains('result of identity')
 }
 
-fn test_rejects_recursive_calls_external_calls_and_impure_contracts() {
+fn test_rejects_unmeasured_recursion_external_calls_and_impure_contracts() {
 	cases := [
-		'fn f(value int) int { return f(value) }',
+		'fn f(value bool) bool { return f(value) }',
 		'fn f(value int) int { return g(value) }\nfn g(value int) int { return f(value) }',
 		'fn f() { println(1) }',
 		'fn f(value int) int ensures missing > 0 { return value }',
@@ -266,4 +266,79 @@ fn test_void_postconditions_and_explicit_cast_machine_values() ! {
 	assert casts.filter(it.obligation.description.starts_with('assertion:')).all(it.status == .proved)
 	assert casts.filter(it.status == .disproved).len == 1
 	assert casts.filter(it.status == .disproved)[0].obligation.description.contains('cast to u32')
+}
+
+fn test_named_returns_verify_each_slot_and_destructured_call() ! {
+	source := 'fn minmax(a u32, b u32) (lo u32, hi u32)
+	ensures lo <= hi
+	ensures (lo == a && hi == b) || (lo == b && hi == a)
+	{ if a > b { return b, a }; return a, b }
+	fn caller(a u32, b u32) {
+		lo, hi := minmax(a, b)
+		assert lo <= hi
+	}'
+	program := generate('named_returns.v', source, 64)!
+	assert program.functions == 2
+	assert program.obligations.len == 5
+	assert program.obligations.last().dependencies == ['minmax']
+	config := contract_solver() or { return }
+	for obligation in program.obligations {
+		assert check(obligation, config)!.status == .proved
+	}
+	wrong := source.replace('return b, a', 'return a, b')
+	results := solve_contract_program(wrong, 64, config)!
+	assert results.any(it.status == .disproved && it.obligation.function_name == 'minmax')
+}
+
+fn test_named_returns_support_heterogeneous_scalar_slots() ! {
+	source := 'fn sign(a int) (value int, positive bool)
+	ensures value == a
+	ensures positive == (a > 0)
+	{ return a, a > 0 }'
+	program := generate('mixed_returns.v', source, 64)!
+	assert program.obligations.len == 2
+	config := contract_solver() or { return }
+	for obligation in program.obligations {
+		assert check(obligation, config)!.status == .proved
+	}
+}
+
+fn test_spec_predicates_prove_and_disprove_reused_conditions() ! {
+	source := 'spec fn bounded(x u32) bool { return x < 100 }
+	spec fn same(a u32, b u32) bool { return a == b }
+	fn first(value u32) u32 requires bounded(value) ensures same(value, result) { return value }
+	fn second(n u32) u32 requires bounded(n) ensures same(n, result) { return first(n) }'
+	program := generate('spec.v', source, 64)!
+	assert program.functions == 2
+	assert program.obligations.filter(it.kind == .precondition_satisfiable).len == 2
+	config := contract_solver() or { return }
+	for obligation in program.obligations {
+		assert check(obligation, config)!.status == .proved
+	}
+	wrong := source.replace('return value }', 'return value + 1 }')
+	failures := solve_contract_program(wrong, 64, config)!
+	assert failures.any(it.status == .disproved && it.obligation.description.contains('postcondition'))
+}
+
+fn test_inherited_contracts_generate_method_proofs_without_receiver_assumptions() ! {
+	source := 'spec interface Stepper {
+		step(x u32) u32 { requires x < 100 ensures result == x + 1 }
+	}
+	struct Counter implements Stepper {}
+	fn (c Counter) step(value u32) u32 { return value + 1 }'
+	program := generate_partial('trait.v', source, 64)!
+	assert program.functions == 1, program.skipped.str()
+	assert program.skipped.len == 0
+	assert program.obligations.any(it.kind == .precondition_satisfiable)
+	assert program.obligations.any(it.description.contains('postcondition'))
+	config := contract_solver() or { return }
+	for obligation in program.obligations {
+		assert check(obligation, config)!.status == .proved
+	}
+	bad := generate_partial('trait.v', source.replace('return value + 1', 'return value'), 64)!
+	mut disproved := false
+	for obligation in bad.obligations {
+		if check(obligation, config)!.status == .disproved { disproved = true }
+	}
+	assert disproved
 }

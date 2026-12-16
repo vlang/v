@@ -26,9 +26,9 @@ fn (mut tc TypeChecker) check_fn_contract(condition_id flat.NodeId) {
 		}
 	}
 	if tc.fn_context.return_type !is Void
-		&& !fn_contract_value_type_supported(tc.fn_context.return_type) {
+		&& !fn_contract_return_type_supported(tc.fn_context.return_type) {
 		tc.record_error_at(.condition_mismatch,
-			'unsupported function contract return type `${tc.fn_context.return_type.name()}`; options, results, pointers, and multiple returns need separate contract semantics',
+			'unsupported function contract return type `${tc.fn_context.return_type.name()}`; options, results, pointers, and unsupported return components need separate contract semantics',
 			condition_id, tc.a.node(condition_id).pos)
 		return
 	}
@@ -36,6 +36,19 @@ fn (mut tc TypeChecker) check_fn_contract(condition_id flat.NodeId) {
 		tc.record_error_at(.condition_mismatch, reason, unsupported_id,
 			tc.a.node(unsupported_id).pos)
 	}
+}
+
+// The parser only permits contracted multi-returns with named scalar slots.
+fn fn_contract_return_type_supported(typ &Type) bool {
+	if typ is MultiReturn {
+		for part in typ.types {
+			if !fn_contract_value_type_supported(&part) {
+				return false
+			}
+		}
+		return true
+	}
+	return fn_contract_value_type_supported(typ)
 }
 
 fn fn_contract_value_type_supported(typ &Type) bool {
@@ -125,4 +138,23 @@ fn (tc &TypeChecker) fn_contract_unsupported_expr(id flat.NodeId) ?(flat.NodeId,
 		}
 	}
 	return none
+}
+
+// A contracted interface is nominal: only direct, explicitly declared
+// implementing structs with installed inherited clauses are eligible.
+fn (tc &TypeChecker) spec_interface_accepts(concrete_id u32, interface_id u32) bool {
+	if tc.spec_interface_files.len == 0 {
+		return true
+	}
+	iface := tc.interface_metadata_name(interface_id)
+	file := tc.spec_interface_files[iface] or { return true }
+	if !tc.spec_contract_structs[concrete_id] || tc.struct_files[concrete_id] != file {
+		return false
+	}
+	for declared in tc.struct_implements.type_ids(concrete_id) or { []u32{} } {
+		if declared == iface || flat.source_type_name(declared) == flat.source_type_name(iface).all_after_last('.') {
+			return true
+		}
+	}
+	return false
 }

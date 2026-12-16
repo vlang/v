@@ -86,9 +86,9 @@ postconditions, `result`. Builtin field access, lengths, indexing, slicing,
 comparisons, membership and scalar operators are supported.
 
 The checker rejects overloaded operators and custom indexing, including implicit
-calls inside aggregate equality. Function calls, interpolation, globals,
+calls inside aggregate equality. Ordinary function calls, interpolation, globals,
 compile-time execution and mutation are unsupported until an effect analysis can
-check them. Methods, generics, unnamed multiple returns, default parameters,
+check them. Generics, unnamed multiple returns, default parameters,
 pointers and option/result signatures are unsupported. `@[inline]` is accepted; other
 attributes on contracted functions are rejected.
 
@@ -129,10 +129,41 @@ standard C backend; other backends reject them explicitly.
 The runtime body may use ordinary V beyond the verifier's subset. Compiling a
 contract never establishes a proof - run `v verify` for that.
 
+## Shared contracts
+
+Use an earlier `spec fn` to name a Boolean predicate in a contract. A method
+can inherit clauses from a `spec interface` when its receiver explicitly
+implements the interface. Declare them in order in the same file.
+
+```v
+spec fn small(x u32) bool {
+	return x < 100
+}
+
+spec interface Stepper {
+	step(x u32) u32 {
+		requires
+			small(x)
+		ensures
+			result == x + 1
+	}
+}
+
+struct Counter implements Stepper {}
+
+fn (c Counter) step(value u32) u32 {
+	return value + 1
+}
+
+fn main() {
+	c := Counter{}
+	assert c.step(41) == 42
+}
+```
+
 ## Rejected forms
 
-A contract on a method is rejected, because methods are outside the contract
-subset:
+Direct contract clauses on a mutable method are rejected.
 
 ```v ignore
 struct Counter {

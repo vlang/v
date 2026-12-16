@@ -16,13 +16,11 @@ Note: A V string should be/is immutable from the point of view of
     but potentially used *many times* over their lifetime.
 
     The V string implementation uses a struct, that has a .str field,
-    which points to a C style 0 terminated memory block. Although not
-    strictly necessary from the V point of view, that additional 0
-    is *very useful for C interoperability*.
+    which usually points to a C style 0 terminated memory block.
+    This additional 0 is *very useful for C interoperability*.
+    Unsafe string views can omit it.
 
-    The V string implementation also has an integer .len field,
-    containing the length of the .str field, excluding the
-    terminating 0 (just like the C's strlen(s) would do).
+    The .len field counts the string bytes, excluding any terminating 0.
 
     The 0 ending of .str, and the .len field, mean that in practice:
       a) a V string s can be used very easily, wherever a
@@ -34,9 +32,8 @@ Note: A V string should be/is immutable from the point of view of
          *over and over again* like some C programs do. This is because
          V strings are immutable and so their length does not change.
 
-    Ordinary V code *does not need* to be concerned with the
-    additional 0 in the .str field. The 0 *must* be put there by the
-    low level string creating functions inside this module.
+    Ordinary V code *does not need* to be concerned with the additional 0.
+    String constructors that allocate their own storage add that byte.
 
     Failing to do this will lead to programs that work most of the
     time, when used with pure V functions, but fail in strange ways,
@@ -44,8 +41,8 @@ Note: A V string should be/is immutable from the point of view of
 */
 pub struct string {
 pub:
-	str &u8 = 0 // points to a C style 0 terminated string of bytes.
-	len int // the length of the .str field, excluding the ending 0 byte. It is always equal to strlen(.str).
+	str &u8 = 0 // points to the string bytes, usually followed by a zero byte.
+	len int // the number of bytes in the string, excluding any trailing terminator.
 mut:
 	is_lit int
 	// NB string.is_lit is an enumeration of the following:
@@ -99,10 +96,10 @@ pub fn tos_clone(const_s &u8) string {
 	return s.clone()
 }
 
-// tos creates a V string, given a C style pointer to a 0 terminated block.
-// Note: the memory block pointed by s is *reused, not copied*!
-// It will panic, when the pointer `s` is 0.
-// See also `tos_clone`.
+// tos wraps `len` readable bytes at `s` as a V string without copying.
+// Keep the input storage live while using the result. It panics if `s` is nil.
+// C APIs that expect a C string need a zero byte at `s[len]`.
+// Use `clone()` to get a terminated copy of a raw byte range.
 @[unsafe]
 pub fn tos(s &u8, len int) string {
 	if s == 0 {
@@ -1546,7 +1543,7 @@ pub fn (s string) index_(p string) int {
 	if p.len == 0 {
 		return 0
 	}
-	if p.len > s.len || uint(s.str) <= 0xFFFF || uint(p.str) <= 0xFFFF {
+	if p.len > s.len || is_null_page_ptr(s.str) || is_null_page_ptr(p.str) {
 		return -1
 	}
 	if p.len == 1 {
@@ -1901,7 +1898,7 @@ pub fn (s string) contains_any_substr(substrs []string) bool {
 // starts_with returns `true` if the string starts with `p`.
 @[direct_array_access; inline]
 pub fn (s string) starts_with(p string) bool {
-	if p.len > s.len || uint(s.str) <= 0xFFFF || uint(p.str) <= 0xFFFF {
+	if p.len > s.len || is_null_page_ptr(s.str) || is_null_page_ptr(p.str) {
 		return false
 	}
 	return string_content_equal(s.str, p.str, p.len)
@@ -1910,7 +1907,7 @@ pub fn (s string) starts_with(p string) bool {
 // ends_with returns `true` if the string ends with `p`.
 @[direct_array_access; inline]
 pub fn (s string) ends_with(p string) bool {
-	if p.len > s.len || uint(s.str) <= 0xFFFF || uint(p.str) <= 0xFFFF {
+	if p.len > s.len || is_null_page_ptr(s.str) || is_null_page_ptr(p.str) {
 		return false
 	}
 	return string_content_equal(unsafe { s.str + s.len - p.len }, p.str, p.len)
@@ -2125,16 +2122,22 @@ pub fn (s string) title() string {
 	return title
 }
 
-// is_title returns true if all words of the string are capitalized.
+// is_title returns true if the string has at least one word and all words are capitalized.
+// Words are separated by one or more spaces, as in the output of `title`.
 // Example: assert 'Hello V Developer'.is_title() == true
 pub fn (s string) is_title() bool {
 	words := s.split(' ')
+	mut has_word := false
 	for word in words {
+		if word == '' {
+			continue
+		}
 		if !word.is_capital() {
 			return false
 		}
+		has_word = true
 	}
-	return true
+	return has_word
 }
 
 // find_between returns the string found between `start` string and `end` string.
@@ -2194,6 +2197,7 @@ pub fn (s string) trim_space_right() string {
 }
 
 // trim strips any of the characters given in `cutset` from the start and end of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert ' ffHello V ffff'.trim(' f') == 'Hello V'
 pub fn (s string) trim(cutset string) string {
 	if s == '' || cutset == '' {
@@ -2276,7 +2280,16 @@ fn (s string) trim_chars(cutset string, mode TrimMode) string {
 
 @[direct_array_access]
 fn (s string) trim_runes(cutset string, mode TrimMode) string {
-	s_runes := s.runes()
+	// Decode like `runes()`, but keep where each rune starts, so the result can be cut
+	// from `s` itself: rebuilding it from runes would turn invalid UTF-8 into U+FFFD.
+	mut s_runes := []rune{cap: s.len}
+	mut starts := []int{cap: s.len}
+	for i := 0; i < s.len; {
+		r, char_len := utf8_decode_rune(unsafe { &s.str[i] }, s.len - i)
+		s_runes << r
+		starts << i
+		i += if char_len > 0 { char_len } else { 1 }
+	}
 	cs_runes := cutset.runes()
 	mut pos_left := 0
 	mut pos_right := s_runes.len - 1
@@ -2305,10 +2318,12 @@ fn (s string) trim_runes(cutset string, mode TrimMode) string {
 			return ''
 		}
 	}
-	return s_runes[pos_left..pos_right + 1].string()
+	end := if pos_right + 1 < starts.len { starts[pos_right + 1] } else { s.len }
+	return s.substr(starts[pos_left], end)
 }
 
 // trim_left strips any of the characters given in `cutset` from the left of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert 'd Hello V developer'.trim_left(' d') == 'Hello V developer'
 @[direct_array_access]
 pub fn (s string) trim_left(cutset string) string {
@@ -2323,6 +2338,7 @@ pub fn (s string) trim_left(cutset string) string {
 }
 
 // trim_right strips any of the characters given in `cutset` from the right of the string.
+// The remaining bytes are preserved even if they contain invalid UTF-8.
 // Example: assert ' Hello V d'.trim_right(' d') == ' Hello V'
 @[direct_array_access]
 pub fn (s string) trim_right(cutset string) string {
@@ -3417,7 +3433,7 @@ pub fn (s string) snake_to_camel() string {
 		return ''
 	}
 	if s.len == 1 {
-		return s
+		return s.clone()
 	}
 	mut need_upper := true
 	mut upper_c := `_`
@@ -3552,7 +3568,7 @@ pub fn (s string) lpad(value string, times int) string {
 pub fn (s string) rfill(value rune, max_len int) string {
 	if max_len <= 0 { return s.clone() }
 	len := s.runes().len
-	if len >= max_len { return s }
+	if len >= max_len { return s.clone() }
 	return s + value.str().repeat(max_len - len)
 }
 
@@ -3561,6 +3577,6 @@ pub fn (s string) rfill(value rune, max_len int) string {
 pub fn (s string) lfill(value rune, max_len int) string {
 	if max_len <= 0 { return s.clone() }
 	len := s.runes().len
-	if len >= max_len { return s }
+	if len >= max_len { return s.clone() }
 	return value.str().repeat(max_len - len) + s
 }

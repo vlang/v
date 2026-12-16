@@ -201,3 +201,113 @@ fn identity(value ${alias}.Time) ${alias}.Time { return value }
 		}
 	}
 }
+
+fn test_named_contract_returns_preserve_and_lower_slots() {
+	source := 'fn minmax(a u32, b u32) (lo u32, hi u32)
+	ensures lo <= hi
+	{ if a > b { return b, a }; return a, b }'
+	for preserve in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.preserve_fn_contracts = preserve
+		mut p := Parser.new(prefs)
+		a := p.parse_text('named_returns.v', source)
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		function := a.nodes.filter(it.kind == .fn_decl)[0]
+		assert function.typ_text() == '(u32, u32)'
+		if preserve {
+			binding := a.child_node(&function, 2)
+			assert binding.kind == .fn_contract && binding.value == 'returns'
+			assert a.child_node(binding, 0).value == 'lo'
+			assert a.child_node(binding, 1).value == 'hi'
+		} else {
+			assert a.nodes.any(it.kind == .defer_result && it.value == '0')
+			assert a.nodes.any(it.kind == .defer_result && it.value == '1')
+		}
+	}
+}
+
+fn test_named_contract_return_scope_rejections() {
+	for source in [
+		'fn f(a int) (a int, hi int) ensures hi >= a { return a, a }',
+		'fn f() (lo int, lo int) ensures lo >= 0 { return 0, 0 }',
+		'fn f() (lo int, hi int) requires lo >= 0 ensures hi >= 0 { return 0, 0 }',
+		'fn f() (lo int, hi int) ensures result >= 0 { return 0, 0 }',
+		'fn f() (lo int, hi int) { return 0, 0 }',
+		'fn f() (lo int, hi string) ensures lo >= 0 { return 0, "" }',
+	] {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('bad_named_return.v', source)
+		assert p.diagnostics.len > 0, source
+	}
+}
+
+fn test_reusable_specification_predicates_expand_in_contracts() {
+	source := 'spec fn bounded(x u32) bool { return x < 100 }
+	spec fn same(a u32, b u32) bool { return a == b }
+	fn identity(value u32) u32
+		requires bounded(value)
+		ensures same(value, result)
+	{ return value }'
+	mut prefs := pref.new_preferences()
+	prefs.preserve_fn_contracts = true
+	mut p := Parser.new(prefs)
+	a := p.parse_text('spec.v', source)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	functions := a.nodes.filter(it.kind == .fn_decl)
+	assert functions.len == 1
+	children := a.children_of(&functions[0])
+	assert a.node(children[1]).kind == .fn_contract
+	assert a.child_node(a.node(children[1]), 0).kind == .prefix
+	assert a.node(children[2]).kind == .fn_contract
+}
+
+fn test_specification_functions_reject_effectful_and_mismatched_arguments() {
+	for source in [
+		'spec fn pred(x int) bool { return helper(x) }',
+		'spec fn pred(x int) bool { return pred(x) }',
+		'spec fn pred(x int) int { return x }',
+		'spec fn pred(x int) bool { return x > 0 } fn f(x u32) requires pred(x) {}',
+		'spec fn pred(x int) bool { return x > 0 } fn f(x int) requires pred(x + 1) {}',
+		'spec fn pred(x int) bool { return true } fn f(x int) int requires pred(result) { return x }',
+	] {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('bad_spec.v', source)
+		assert p.diagnostics.len > 0, source
+	}
+}
+
+fn test_specification_interface_inherits_into_explicit_methods() {
+	source := 'spec interface Stepper {
+		step(x u32) u32 {
+			requires x < 100
+			ensures result == x + 1
+		}
+	}
+	struct Counter implements Stepper {}
+	fn (c Counter) step(value u32) u32 { return value + 1 }'
+	for preserve in [false, true] {
+		mut prefs := pref.new_preferences()
+		prefs.preserve_fn_contracts = preserve
+		mut p := Parser.new(prefs)
+		a := p.parse_text('trait.v', source)
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		methods := a.nodes.filter(it.kind == .fn_decl)
+		assert methods.len == 1
+		assert (methods[0].flags & flat.node_flag_inherited_spec_contract) != 0
+		children := a.children_of(&methods[0])
+		if preserve {
+			assert a.node(children[2]).kind == .fn_contract
+			assert a.child_node(a.child_node(a.node(children[2]), 0), 0).value == 'value'
+		} else {
+			assert a.node(children[2]).kind == .defer_stmt
+			assert a.node(children[3]).kind == .assert_stmt
+		}
+	}
+}
+
+fn test_specification_interface_rejects_missing_direct_implementation() {
+	mut p := Parser.new(pref.new_preferences())
+	p.parse_text('trait.v', 'spec interface Stepper { step(x u32) u32 { ensures result == x } }
+	struct Counter implements Stepper {}')
+	assert p.diagnostics.any(it.message.contains('implemented directly'))
+}

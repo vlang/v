@@ -1,6 +1,6 @@
 // Coverage for the two `x/jsonc` entry points the sibling files never call:
-// `parse_text_opts` and `parse_file_opts`. `jsonc_test.v`, `lex_test.v` and
-// `validate_test.v` all reach the option-taking functions only through their
+// `parse_text_opts` and `parse_file_opts`. `jsonc_test.v` and
+// `lex_and_validate_test.v` reach the option-taking functions only through their
 // zero-value wrappers, and `parse_file`/`decode_file` only through the
 // default opts.
 //

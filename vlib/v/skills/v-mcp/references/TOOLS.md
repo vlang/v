@@ -49,6 +49,18 @@ before reading one.
 
 A `path` that is not a directory is reported as an error rather than an empty list.
 
+### `v_repo_brief`
+
+The whole repo in one call: the manifest, the dependencies, and the file list
+with sizes. The output is capped, so one call orients instead of N file reads.
+
+```json
+{"path": "src"}
+```
+
+Omit `path` for the whole project. `truncated` says whether the file list was
+cut; when it is true, the totals cover only the files listed.
+
 ## Code
 
 ### `v_symbols`
@@ -135,6 +147,46 @@ that would otherwise read as a failed check.
 `conflicting declaration`. Read `output` when it is present: it is compiler output
 that no diagnostic accounts for.
 
+### `v_build`
+
+A full-codegen build of a file or directory. Unlike `v_check`, this also
+catches backend and linker failures. The binary goes to a temp dir, never the
+project.
+
+```json
+{"path": "src"}
+```
+
+### `v_fmt_check`
+
+Whether files are formatted (`v fmt -c`). Check-only, never writes anything.
+
+```json
+{"path": "src"}
+```
+
+### `v_vet`
+
+Run `v vet` and return its warnings. Read-only, changes nothing.
+
+```json
+{"path": "src"}
+```
+
+### `v_affected`
+
+The test files a change can reach through the local import graph. Pass a file
+or directory, or omit it to use the git worktree (staged, unstaged and
+untracked files). Same-module tests count via their directory. Only modules
+under the project root are followed, and a project that is not a git checkout
+needs an explicit `path`.
+
+```json
+{"path": "src/parser.v"}
+```
+
+Run this before `v_test_run` to avoid the full suite after every small change.
+
 ### `v_verify`
 
 Prove `requires`/`ensures` contracts, assertions and scalar arithmetic safety
@@ -151,10 +203,11 @@ label (`proved`, `unproved`, `invalid` or `incomplete`), the parsed counts when
 the verifier printed its summary (`proved`, `disproved`, `unknown`,
 `functions_checked`, `skipped`, `cached`) and the verifier's `output`.
 
-Exit 0 means the generated obligations were proved, not that the function has a
-specification: a supported function with no contracts or risky arithmetic may
-generate none. Exit 3 is partial coverage; read the skip list in `output`. A
-missing solver is reported by the verifier as exit 2, not as a tool failure.
+A supported function may generate no obligations. Inspect the counts even
+after exit 0. Exit 3 means incomplete coverage. When no functions qualify,
+`functions_checked` is zero and `skipped` reports the size of the skipped
+selection. The solver path is configured on the server. If a required solver
+cannot be started, the verifier exits with code 2.
 
 ### `v_test_run`
 

@@ -4,6 +4,11 @@ import v.flat
 
 struct OwnershipState {}
 
+// ownership_map_fallback_index returns no guard without ownership analysis.
+pub fn (tc &TypeChecker) ownership_map_fallback_index(_ flat.NodeId) int {
+	return 0
+}
+
 // ownership_fn_literal_cleanup_name returns no cleanup identity when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(_ flat.NodeId, _ string, _ string) string {
 	return ''
@@ -11,9 +16,12 @@ pub fn (tc &TypeChecker) ownership_fn_literal_cleanup_name(_ flat.NodeId, _ stri
 
 pub struct OwnershipDropEntry {
 pub:
+	map_fallback     int
 	name             string
 	type_name        u32
 	optional_wrapper bool
+	moved_paths      []string
+	escaped_paths    []string
 }
 
 // type_name_text resolves the indexed type spelling of a cleanup entry.
@@ -87,6 +95,11 @@ pub fn (tc &TypeChecker) ownership_type_requires_drop(_ Type) bool {
 	return false
 }
 
+// ownership_ierror_string_fields returns no field clones without ownership checking.
+pub fn (tc &TypeChecker) ownership_ierror_string_fields(_ Type) ?[]string {
+	return none
+}
+
 // ownership_type_requires_destruction reports that no type requires ownership destruction when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_type_requires_destruction(_ Type) bool {
 	return false
@@ -109,6 +122,11 @@ pub fn (tc &TypeChecker) ownership_expr_moves_storage(_ flat.NodeId, _ flat.Node
 
 // ownership_expr_creates_owned_value reports no owned-value creation when ownership checking is disabled.
 pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(_ flat.NodeId) bool {
+	return false
+}
+
+// ownership_string_interp_allocates reports no allocating interpolations without ownership checking.
+pub fn (tc &TypeChecker) ownership_string_interp_allocates(_ flat.NodeId) bool {
 	return false
 }
 

@@ -34,7 +34,7 @@ allow. A contract that compiles is not a contract that is proved.
 
 ## The shape of a contract
 
-```v ignore
+```v
 fn successor(x u32) u32
 	requires
 		x < 100
@@ -42,6 +42,10 @@ fn successor(x u32) u32
 		result == x + 1
 {
 	return x + 1
+}
+
+fn main() {
+	assert successor(41) == 42
 }
 ```
 
