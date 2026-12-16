@@ -35,6 +35,11 @@ fn test_wycheproof_x25519() ! {
 			expected := hex.decode(tc.shared)!
 			mut scalar := hex.decode(tc.private)!
 			mut key := PrivateKey.new_from_seed(scalar)!
+			if tc.tc_id == 511 {
+				// the private key is -1 modulo the order, so its public key is the base point
+				public_key := key.public_key()!
+				assert public_key.bytes()! == base_point, name
+			}
 
 			if 'ZeroSharedSecret' in tc.flags {
 				// RFC 7748, section 6.1 allows aborting on an all-zero shared secret,
@@ -45,6 +50,11 @@ fn test_wycheproof_x25519() ! {
 				if out := key.x25519(point) {
 					assert false, '${name}: PrivateKey.x25519 returned ${out.hex()}'
 				}
+				if peer := PublicKey.new_from_bytes(point) {
+					if out := derive_shared_secret(mut key, peer) {
+						assert false, '${name}: derive_shared_secret returned ${out.hex()}'
+					}
+				}
 				refused++
 				continue
 			}
@@ -53,6 +63,9 @@ fn test_wycheproof_x25519() ! {
 			assert from_function == expected, name
 			from_key := key.x25519(point) or { return error('${name}: ${err}') }
 			assert from_key == expected, name
+			peer := PublicKey.new_from_bytes(point)!
+			derived := derive_shared_secret(mut key, peer) or { return error('${name}: ${err}') }
+			assert derived == expected, name
 			matched++
 		}
 	}
