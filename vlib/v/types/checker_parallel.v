@@ -3755,7 +3755,8 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
 // `if x := a` guard whose `a` is declared neither as an option nor as a result,
 // as when `h(User{})` guards its `a T` (see is_concrete_if_guard_error). Assignments,
 // array literals and match values are retained when their operands are reliable
-// before lowering (see concrete_value_error_is_reliable). Keep thread-safety
+// before lowering (see concrete_value_error_is_reliable). Ordering errors also
+// retain explicit aggregate comparisons and implicit sort comparators. Keep thread-safety
 // errors too, since a generic forwarder can leave the type open until this check. Every
 // other error of the clone is dropped, as are notices except for calls that
 // require an unsafe block: checked before the clone is
@@ -3777,6 +3778,7 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 		if err.kind == .thread_safety
 			|| (is_concrete_member_error(err.msg) && !tc.member_of_an_alias_argument(err.msg, args))
 			|| (is_concrete_operator_error(err.msg) && tc.operator_operands_are_plain(err.node))
+			|| tc.is_concrete_ordering_error(err, fn_idx)
 			|| (is_concrete_return_error(err) && tc.operand_is_plain(err.node)
 				&& !tc.value_is_type_tested(err.node, fn_idx)
 				&& tc.locals_have_plain_initializers(err.node, fn_idx, 0))
@@ -3888,6 +3890,34 @@ fn is_concrete_operator_error(msg string) bool {
 fn is_concrete_return_error(err TypeError) bool {
 	return err.kind == .return_mismatch && err.msg.starts_with('cannot use `')
 		&& err.msg.ends_with('` in return argument') && !err.msg.contains('`voidptr`')
+}
+
+// is_concrete_ordering_error retains implicit sort comparators and comparisons
+// on concrete aggregates, which have no builtin ordering. Type-tested operands
+// remain with their narrowed branch instead of the clone's declared type.
+fn (tc &TypeChecker) is_concrete_ordering_error(err TypeError, fn_idx int) bool {
+	if err.kind == .call_arg_mismatch
+		&& err.msg.starts_with('custom sorting condition must be supplied for type `') {
+		return true
+	}
+	if err.msg != 'only `==` and `!=` are defined on arrays'
+		&& err.msg != 'only `==` and `!=` are defined on maps'
+		&& !err.msg.starts_with('cannot use operator `<` with `')
+		&& !err.msg.starts_with('cannot use operator `>` with `')
+		&& !err.msg.starts_with('cannot use operator `<=` with `')
+		&& !err.msg.starts_with('cannot use operator `>=` with `') {
+		return false
+	}
+	if !tc.operator_operands_are_plain(err.node) {
+		return false
+	}
+	node := tc.a.node(err.node)
+	for i in 0 .. node.children_count {
+		if tc.ordering_operand_is_narrowed(tc.a.child(node, i), fn_idx) {
+			return false
+		}
+	}
+	return true
 }
 
 // is_concrete_call_arg_error reports whether `err` says that an argument of a

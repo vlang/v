@@ -6075,6 +6075,50 @@ fn (tc &TypeChecker) instantiated_generic_decl_expr_type(id flat.NodeId, decl fl
 	return tc.substitute_generic_type(tc.resolve_type(id), instantiation.concrete_args.ids, instantiation.generic_params)
 }
 
+// instantiated_generic_ordering_type also resolves locals in an open generic
+// body from their lexical declarations, as the editor does. In min/max, `e`
+// comes from iterating `array []T`, and `val` from indexing that parameter.
+fn (tc &TypeChecker) instantiated_generic_ordering_type(id flat.NodeId, decl flat.Node, info CallInfo, instantiation GenericCompileErrorInstantiation) Type {
+	resolved := tc.instantiated_generic_decl_expr_type(id, decl, info, instantiation)
+	if resolved !is Unknown && resolved !is Void {
+		return resolved
+	}
+	if written := tc.vls_unconstrained_type(id) {
+		return tc.substitute_generic_type(written, instantiation.concrete_args.ids, instantiation.generic_params)
+	}
+	return resolved
+}
+
+// A local initialized from a narrowed value has the variant type, even when
+// lexical reconstruction only recovers the original generic parameter.
+fn (tc &TypeChecker) ordering_operand_is_narrowed(id flat.NodeId, fn_idx int) bool {
+	mut current := id
+	for tc.valid_node_id(current) {
+		if tc.value_is_type_tested(current, fn_idx) {
+			return true
+		}
+		if tc.a.node(current).kind != .ident {
+			break
+		}
+		local_id := tc.vls_local_declaration(current) or { break }
+		decl := tc.checked_node(tc.vls_parent_id(local_id)) or { break }
+		if decl.kind != .decl_assign {
+			break
+		}
+		lhs := tc.multi_assign_lhs_ids(decl)
+		i := lhs.index(local_id)
+		if i < 0 || tc.multi_assign_rhs_count(decl) != lhs.len {
+			break
+		}
+		source := tc.multi_assign_rhs_id(decl, i)
+		if !tc.valid_node_id(source) || tc.a.node(source).pos.offset >= tc.a.node(current).pos.offset {
+			break
+		}
+		current = source
+	}
+	return false
+}
+
 // instantiated_sort_dsl_ident_type is the type of `a` or `b` in the callback of
 // a `sort`/`sorted` call of an instantiated generic body: the element type of
 // the call's receiver, with the instance's type arguments substituted.
@@ -6234,13 +6278,26 @@ fn (mut tc TypeChecker) check_instantiated_generic_ordering_ops(call flat.Node, 
 		for stack.len > 0 {
 			node_id := stack.pop()
 			node := tc.a.node(node_id)
+			if node.kind == .comptime_if {
+				substituted := substitute_comptime_condition_symbols(node.value, concrete.symbol_types)
+				declaration := tc.type_parse_view_in_file(concrete.decl_file)
+				take_then := declaration.comptime_type_condition_value(substituted) or { continue }
+				branch_index := if take_then { 0 } else { 1 }
+				if branch_index < node.children_count {
+					stack << tc.a.child(node, branch_index)
+				}
+				continue
+			}
 			if node.kind == .infix && node.children_count >= 2 && node.op in [.lt, .gt, .le, .ge] {
 				lhs_id := tc.a.child(node, 0)
 				rhs_id := tc.a.child(node, 1)
-				lhs_type := unalias_and_unwrap_pointer_type(tc.instantiated_generic_decl_expr_type(lhs_id, decl, info, concrete))
-				rhs_type := unalias_and_unwrap_pointer_type(tc.instantiated_generic_decl_expr_type(rhs_id, decl, info, concrete))
+				lhs_raw := tc.instantiated_generic_ordering_type(lhs_id, decl, info, concrete)
+				rhs_raw := tc.instantiated_generic_ordering_type(rhs_id, decl, info, concrete)
+				lhs_type := unalias_and_unwrap_pointer_type(lhs_raw)
+				rhs_type := unalias_and_unwrap_pointer_type(rhs_raw)
 				if lhs_type is Struct && rhs_type is Struct
-					&& !tc.type_has_infix_operator_method(lhs_type, .lt) {
+					&& !tc.type_has_infix_operator_method(lhs_type, .lt)
+					&& !tc.type_has_infix_operator_method(lhs_raw, .lt) {
 					op := infix_operator_name(node.op) or { '' }
 					message := if node.op == .gt {
 						'cannot use `>` as `<=` operator method is not defined'
@@ -6257,6 +6314,12 @@ fn (mut tc TypeChecker) check_instantiated_generic_ordering_ops(call flat.Node, 
 					if !tc.type_error_already_reported_on_line(.condition_mismatch, message, diagnostic_pos) {
 						tc.record_error_at(.condition_mismatch, message, node_id, diagnostic_pos)
 					}
+				} else if (lhs_type is Array || lhs_type is ArrayFixed || lhs_type is Map
+					|| lhs_type is SumType || lhs_type is Interface)
+					&& lhs_type.source_type_id() == rhs_type.source_type_id()
+					&& !tc.ordering_operand_is_narrowed(lhs_id, int(concrete.decl_id))
+					&& !tc.ordering_operand_is_narrowed(rhs_id, int(concrete.decl_id)) {
+					tc.check_ordered_comparison(node_id, *node, lhs_id, lhs_raw, rhs_id, rhs_raw)
 				}
 			}
 			if node.kind in [.fn_literal, .lambda_expr] {
@@ -16012,6 +16075,11 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 	} else {
 		int(node.children_count) - 1
 	}
+	if method == 'sorted' && explicit_count == 0 {
+		tc.check_node(receiver_id)
+		tc.check_default_array_ordering(id, node, callee, array_type.elem_type)
+		return true
+	}
 	if method in ['clone', 'reverse', 'first', 'last', 'pop', 'pop_left'] {
 		tc.check_explicit_call_args(node)
 		if explicit_count > 0 {
@@ -16386,6 +16454,24 @@ fn (mut tc TypeChecker) record_array_compare_callback_param_errors(method string
 	}
 }
 
+// check_default_array_ordering rejects aggregate elements without an ordering
+// before the implicit comparator of sort/sorted reaches C generation.
+fn (mut tc TypeChecker) check_default_array_ordering(id flat.NodeId, node flat.Node, callee flat.Node, elem_type Type) {
+	clean := unalias_type(elem_type)
+	if clean !is Array && clean !is ArrayFixed && clean !is Map && clean !is SumType
+		&& clean !is Interface && clean !is Struct {
+		return
+	}
+	receiver_type := tc.resolve_type(tc.a.child(&callee, 0))
+	if tc.alias_declares_method(receiver_type, callee.value) {
+		return
+	}
+	if !tc.type_has_infix_operator_method(elem_type, .lt)
+		&& (elem_type !is Alias || !tc.type_has_infix_operator_method(clean, .lt)) {
+		tc.record_error_at(.call_arg_mismatch, 'custom sorting condition must be supplied for type `${elem_type.name()}`', id, tc.method_call_name_pos(node, callee))
+	}
+}
+
 fn (mut tc TypeChecker) check_array_sort_call(id flat.NodeId, node flat.Node, callee flat.Node) {
 	receiver_id := tc.a.child(&callee, 0)
 	// Both sort call paths return early, so check the receiver before the comparator.
@@ -16398,10 +16484,7 @@ fn (mut tc TypeChecker) check_array_sort_call(id flat.NodeId, node flat.Node, ca
 	if explicit_count == 0 {
 		receiver_type := unalias_and_unwrap_pointer_type(tc.resolve_type(receiver_id))
 		if array_type := array_like_type_for_method(receiver_type, 'sort') {
-			elem_type := unalias_type(array_type.elem_type)
-			if elem_type is Struct && '${elem_type.name()}.<' !in tc.fn_ret_types {
-				tc.record_error_at(.call_arg_mismatch, 'custom sorting condition must be supplied for type `${elem_type.name()}`', id, tc.method_call_name_pos(node, callee))
-			}
+			tc.check_default_array_ordering(id, node, callee, array_type.elem_type)
 		}
 		return
 	}
