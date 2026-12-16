@@ -35,6 +35,8 @@ fn main() {
 	assert view_with_v() == 5
 	st := os.stat('.') or { panic(err) }
 	assert st.mode != 0
+	lst := os.lstat('.') or { panic(err) }
+	assert lst.mode != 0
 }
 "
 
@@ -71,6 +73,11 @@ fn test_address_of_fixed_array_struct_passed_to_c_stays_on_the_stack() {
 	stat_local := $if windows { 'struct __stat64 s = ' } $else { 'struct stat s = ' }
 	assert stat_body.contains(stat_local), stat_body
 	assert !stat_body.contains('memdup('), stat_body
+	$if !windows {
+		lstat_body := generated_body(generated, '__v_result_os__Stat os__lstat(string path)')
+		assert lstat_body.contains(stat_local), lstat_body
+		assert !lstat_body.contains('memdup('), lstat_body
+	}
 	exe := os.join_path(root, 'probe')
 	built := os.exec([@VEXE, '-gc', 'none', '-o', exe, source])
 	assert built.exit_code == 0, built.output

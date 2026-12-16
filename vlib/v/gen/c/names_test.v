@@ -121,6 +121,21 @@ fn test_operator_c_names_differ_from_method_c_names() {
 	}
 }
 
+fn test_autofree_main_operators_keep_distinct_call_symbols() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	tc.autofree_mode = true
+	mut g := FlatGen.new()
+	g.a = &a
+	g.tc = &tc
+	for op in ['+', '-', '<', '==', '[]', '[]='] {
+		name := 'Value.${op}'
+		assert g.qualified_fn_name_in_module_c('main', name) == g.cname(name)
+		assert g.qualified_fn_name_in_module_c('', 'main.${name}') == g.cname(name)
+	}
+	assert g.qualified_fn_name_in_module_c('main', 'Value.plus') == 'main__Value_plus'
+}
+
 // The builtin `string` operators keep the C names the runtime calls them by.
 fn test_builtin_string_operators_keep_runtime_c_names() {
 	assert c_name('string.==') == 'string__eq'
@@ -212,6 +227,21 @@ fn test_cached_cname_classifier_preserves_special_names_and_bytes() {
 		name := 'prefix' + u8(byte).ascii_str() + 'suffix'
 		assert g.cname(name) == c_name(name), byte.str()
 		assert g.cname(name.clone()) == c_name(name), byte.str()
+	}
+}
+
+fn test_cached_cname_reserves_static_method_names_in_private_overlays() {
+	mut base := &CNameCache{}
+	mut g := FlatGen{ c_name_cache: base }
+	for name in ['main.AppContainer@static@on_init', 'pkg__static__method', 'pkg.static.method',
+		'pkg__static.method', 'pkg.static__method', 'pkg._static_.method'] {
+		g.c_name_cache = base
+		expected := c_name(name)
+		assert g.cname(name) == expected, name
+		g.c_name_cache = &CNameCache{ base: &CNameCache{} }
+		assert g.cname(name.clone()) == expected, name
+		g.c_name_cache = &CNameCache{ base: base }
+		assert g.cname(name.clone()) == expected, name
 	}
 }
 

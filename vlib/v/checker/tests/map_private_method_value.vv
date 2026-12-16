@@ -1,0 +1,16 @@
+type Numbers = map[string]int
+
+fn accept(f fn (voidptr, voidptr) voidptr) {
+	_ = f
+}
+
+fn main() {
+	m := {'a': 1}
+	accept(m.get)
+	f := m.get
+	_ = f
+	p := &m
+	accept(p.get)
+	n := Numbers({'a': 1})
+	accept(n.get)
+}

@@ -72,6 +72,7 @@ fn test_gcm_spec_vectors() {
 		assert C.viltrum_gcm_open(g, iv.data, aad.data, u64(aad.len), ct.data, back.data,
 			u64(ct.len), tag.data) == 0, 'case ${i} open'
 		assert back == pt, 'case ${i} round trip'
+		release_gcm(g)
 	}
 }
 
@@ -137,6 +138,7 @@ fn test_gcm_matches_mbedtls() {
 			assert C.viltrum_gcm_open(g, iv.data, bad_aad.data, u64(bad_aad.len), ct.data,
 				out.data, u64(n), tag.data) == -1
 			assert out.all(it == 0xee), 'a refused open wrote output'
+			release_gcm(g)
 		}
 	}
 }

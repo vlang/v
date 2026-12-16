@@ -14,12 +14,22 @@ Usage:
 Options:
   -silent               Do not show a progress bar.
   -w, -hide-warnings    Do not print warnings, only errors.
+  -compile-only         Compile the examples, but do not run any of them.
+
+Note: check-md runs the examples that contain an `assert` (see `compile` below).
+Use -compile-only for markdown that you do not trust, and for builds whose
+executables cannot run on this machine (for example with VFLAGS='-os windows').
 
 NB: There are several special keywords, which you can put after the code fences
 for v.
 These are:
   compile      Default, can be omitted. The example will be compiled
-               and formatting is verified.
+               and formatting is verified. An example with an `assert`
+               is also run, and must exit with code 0: an assert that
+               is only compiled can stop being true unnoticed.
+               The example runs in a temporary folder with an empty
+               stdin, and is killed after 60 seconds
+               (VCHECK_MD_RUN_TIMEOUT_MS changes the limit, in ms).
   cgen         The example produces C code, which may not be
                compilable (when external libs are not installed).
                Formatting is verified.
@@ -39,3 +49,6 @@ These are:
   badsyntax    Known bad syntax, it should NOT even parse.
   wip          Like ignore; a planned feature; easy to search.
   nofmt        Disable fmt verification for individual code blocks.
+  norun        Do not run the example, even if it has an `assert`.
+               For an example that needs something the check does not
+               have (a server, a device, a file, a specific platform).

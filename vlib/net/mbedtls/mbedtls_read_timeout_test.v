@@ -23,3 +23,16 @@ fn test_ssl_remaining_timeout_clamps_expired_deadlines() {
 	assert ssl_remaining_timeout(time.unix(0)) == net.infinite_timeout
 	assert ssl_remaining_timeout(time.now().add(-time.second)) == time.nanosecond
 }
+
+fn test_ssl_expired_read_deadline_uses_net_timeout_code() ! {
+	mut conn := new_ssl_conn(SSLConnectConfig{})!
+	defer { conn.shutdown() or {} }
+	conn.set_read_deadline(time.now().add(-time.second))
+	mut data := []u8{len: 1}
+	conn.read(mut data) or {
+		assert err.code() == net.err_timed_out_code
+		assert err.msg().contains('read deadline exceeded')
+		return
+	}
+	assert false, 'an expired deadline must fail before reading'
+}

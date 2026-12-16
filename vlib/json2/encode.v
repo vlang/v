@@ -786,10 +786,16 @@ mut:
 	field_infos []EncoderFieldInfo
 }
 
-// Keep runtime attribute parsing outside the compile-time field loop. This is called only while
-// a struct type's field metadata cache is initialized.
-@[manualfree; noinline]
+// Per-operation metadata, such as Doc field lookups, uses the caller's allocator.
+@[inline; manualfree]
 fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
+	return new_encoder_field_info(field_name, attrs, false)
+}
+
+// Keep runtime attribute parsing outside the compile-time field loop. Only the
+// process-wide cache requests persistent string storage.
+@[manualfree; noinline]
+fn new_encoder_field_info(field_name string, attrs []string, persistent bool) EncoderFieldInfo {
 	mut is_skip := false
 	mut key_name := ''
 	mut is_omitempty := false
@@ -826,9 +832,13 @@ fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
 			key_name = json_attr
 		}
 	}
-	resolved_key := if key_name == '' { field_name } else { key_name.clone() }
+	resolved_key := if persistent {
+		field_cache_string(if key_name == '' { field_name } else { key_name })
+	} else {
+		if key_name == '' { field_name } else { key_name.clone() }
+	}
 	compact_key := if !is_skip && next_string_escape(resolved_key, 0, true) == resolved_key.len {
-		',"' + resolved_key + '":'
+		if persistent { field_cache_compact_key(resolved_key) } else { ',"' + resolved_key + '":' }
 	} else {
 		''
 	}
@@ -844,7 +854,7 @@ fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
 }
 
 fn get_value_from_optional[T](val ?T) T {
-	return val or { T{} }
+	return val or { default_value[T]() }
 }
 
 fn check_not_empty[T](val T) ?bool {
@@ -902,7 +912,7 @@ fn check_not_empty[T](val T) ?bool {
 	} $else $if T.unaliased_typ is $struct || T.unaliased_typ is $sumtype {
 		// Like the removed `json` module, a struct or sum type value is empty when it
 		// is its type's default value (a struct with its field defaults).
-		return val != T{}
+		return val != default_value[T]()
 	}
 	return true
 }
@@ -929,9 +939,18 @@ fn (mut encoder Encoder) cached_field_infos[T]() &EncoderFieldInfoCache {
 	mut static state := EncoderFieldInfoInitialization{}
 	// Warm encodes still need only the existing atomic load and branch.
 	if stdatomic.load_u64(&state.initialized) == 0 && state.begin() {
-		cache = &EncoderFieldInfoCache{}
+		mut field_count := 0
 		$for field in T.fields {
-			cache.field_infos << encoder_field_info(field.name, field.attrs)
+			field_count++
+		}
+		// The static pointer must retain both the cache and its contents after the
+		// caller's request arena or prealloc scope has been released.
+		cache = &EncoderFieldInfoCache(vcalloc_heap(int(sizeof(EncoderFieldInfoCache))))
+		cache.field_infos = field_cache_array[EncoderFieldInfo](field_count)
+		mut i := 0
+		$for field in T.fields {
+			cache.field_infos[i] = new_encoder_field_info(field.name, field.attrs, true)
+			i++
 		}
 		// Publish every field before another thread can read the immutable cache.
 		stdatomic.store_u64(&state.initialized, 1)
