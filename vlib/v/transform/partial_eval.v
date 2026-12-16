@@ -5,8 +5,16 @@
 // can justify from literals and `const` declarations, never reassociates
 // floating point, and leaves a branch in place whenever the enclosing context
 // expects an expression instead of a statement.
+//
+// The flat AST has no resolved symbols, so names are matched by text with
+// conservative rules: constants and functions are keyed by `module.name` and
+// looked up in the module of the file being rewritten, and inside a function
+// every name bound locally (parameters, declarations, loop variables, closure
+// captures, lambda parameters and implicit `it`/`err`/`a`/`b`) is never
+// substituted, even outside the block that binds it.
 module transform
 
+import strconv
 import v.flat
 
 // ConstValue is a literal known at compile time, stored the way the flat AST
@@ -19,7 +27,8 @@ pub:
 }
 
 // PartialEvalConfig holds the constants and constant functions the pass may
-// substitute. Use collect_partial_eval_config to build it from a file.
+// substitute, keyed by their module-qualified name (`main.limit`). Use
+// collect_partial_eval_config to build it from a file.
 pub struct PartialEvalConfig {
 pub:
 	consts    map[string]ConstValue
@@ -40,9 +49,95 @@ pub fn partial_eval(mut a flat.FlatAst, config PartialEvalConfig) PartialEvalRes
 	mut result := PartialEvalResult{}
 	for raw_id in a.file_node_ids {
 		root := flat.NodeId(raw_id)
-		partial_eval_node(mut a, root, config, mut result)
+		scope := PartialEvalScope{
+			mod: file_module_name(a, root)
+		}
+		partial_eval_node(mut a, root, config, scope, mut result)
 	}
 	return result
+}
+
+// PartialEvalScope is the name context of the node being rewritten: the module
+// of its file and the names bound locally in the enclosing function.
+struct PartialEvalScope {
+	mod    string
+	locals map[string]bool
+}
+
+// implicit_local_names are bound by the compiler without a declaration: `err`
+// in `or` blocks and `it`, `a`, `b` in array method arguments.
+const implicit_local_names = ['err', 'it', 'a', 'b']
+
+// is_local reports whether `name` may refer to a local binding.
+fn (s &PartialEvalScope) is_local(name string) bool {
+	return name in s.locals
+}
+
+// key returns the config key a bare `name` resolves to in this scope.
+fn (s &PartialEvalScope) key(name string) string {
+	return '${s.mod}.${name}'
+}
+
+// file_module_name returns the module declared by a file root, `main` if none.
+fn file_module_name(a &flat.FlatAst, file_id flat.NodeId) string {
+	for child in a.children_of(a.node(file_id)) {
+		child_node := a.node(child)
+		if child_node.kind == .module_decl {
+			return child_node.value_text()
+		}
+	}
+	return 'main'
+}
+
+// fn_local_names collects every name a function binds anywhere in its body.
+fn fn_local_names(a &flat.FlatAst, fn_id flat.NodeId) map[string]bool {
+	mut names := map[string]bool{}
+	for name in implicit_local_names {
+		names[name] = true
+	}
+	collect_local_names(a, fn_id, mut names)
+	return names
+}
+
+fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]bool) {
+	node := a.node(id)
+	kids := a.children_of(node)
+	match node.kind {
+		.param {
+			names[node.value_text()] = true
+		}
+		.decl_assign {
+			// A single declaration has its target first; a multi declaration
+			// interleaves targets with values, so take every direct ident.
+			for i, kid in kids {
+				if (i == 0 || node.value_text() != '') && a.node(kid).kind == .ident {
+					names[a.node(kid).value_text()] = true
+				}
+			}
+		}
+		.for_in_stmt {
+			for i, kid in kids {
+				if i < 2 && a.node(kid).kind == .ident {
+					names[a.node(kid).value_text()] = true
+				}
+			}
+		}
+		.fn_literal, .lambda_expr {
+			// Closure captures and lambda parameters are direct idents.
+			for kid in kids {
+				if a.node(kid).kind == .ident {
+					names[a.node(kid).value_text()] = true
+				}
+			}
+		}
+		.comptime_for {
+			names[node.value_text().all_before('|')] = true
+		}
+		else {}
+	}
+	for kid in kids {
+		collect_local_names(a, kid, mut names)
+	}
 }
 
 // collect_partial_eval_config gathers scalar `const` declarations and
@@ -54,11 +149,13 @@ pub fn partial_eval(mut a flat.FlatAst, config PartialEvalConfig) PartialEvalRes
 pub fn collect_partial_eval_config(a &flat.FlatAst) PartialEvalConfig {
 	mut consts := map[string]ConstValue{}
 	for raw_id in a.file_node_ids {
-		collect_const_values(a, flat.NodeId(raw_id), mut consts)
+		root := flat.NodeId(raw_id)
+		collect_const_values(a, root, file_module_name(a, root), mut consts)
 	}
 	mut fn_consts := map[string]ConstValue{}
 	for raw_id in a.file_node_ids {
-		collect_fn_constants(a, flat.NodeId(raw_id), consts, mut fn_consts)
+		root := flat.NodeId(raw_id)
+		collect_fn_constants(a, root, file_module_name(a, root), consts, mut fn_consts)
 	}
 	return PartialEvalConfig{
 		consts:    consts
@@ -67,49 +164,70 @@ pub fn collect_partial_eval_config(a &flat.FlatAst) PartialEvalConfig {
 }
 
 // collect_const_values records every const field whose value is a scalar literal.
-fn collect_const_values(a &flat.FlatAst, id flat.NodeId, mut consts map[string]ConstValue) {
+fn collect_const_values(a &flat.FlatAst, id flat.NodeId, mod string, mut consts map[string]ConstValue) {
 	node := a.node(id)
 	if node.kind == .const_field {
 		kids := a.children_of(node)
 		if kids.len > 0 {
 			if value := literal_value(a, kids[0]) {
-				consts[node.value_text()] = value
+				consts['${mod}.${node.value_text()}'] = value
 			}
 		}
 	}
 	for child in a.children_of(node) {
-		collect_const_values(a, child, mut consts)
+		collect_const_values(a, child, mod, mut consts)
 	}
 }
 
-// collect_fn_constants records parameterless functions that just return a constant.
-fn collect_fn_constants(a &flat.FlatAst, id flat.NodeId, consts map[string]ConstValue, mut fn_consts map[string]ConstValue) {
+// collect_fn_constants records parameterless functions that just return a
+// constant. A function qualifies only when its declared return type is the
+// type the literal has on its own, so inlining the literal keeps the call's
+// type; this also excludes option, result and generic returns.
+fn collect_fn_constants(a &flat.FlatAst, id flat.NodeId, mod string, consts map[string]ConstValue, mut fn_consts map[string]ConstValue) {
 	node := a.node(id)
 	if node.kind == .fn_decl {
 		kids := a.children_of(node)
-		mut has_params := false
-		for kid in kids {
-			if a.node(kid).kind == .param {
-				has_params = true
-			}
-		}
-		if !has_params && kids.len == 1 && a.node(kids[0]).kind == .return_stmt {
+		name := node.value_text()
+		if kids.len == 1 && a.node(kids[0]).kind == .return_stmt && !name.contains('.')
+			&& node.generic_params().len == 0 {
 			ret_kids := a.children_of(a.node(kids[0]))
 			if ret_kids.len == 1 {
-				if value := eval_const_expr(a, ret_kids[0], consts) {
-					fn_consts[node.value_text()] = value
+				scope := PartialEvalScope{
+					mod: mod
+				}
+				if value := eval_const_expr(a, ret_kids[0], consts, scope) {
+					if node.typ_text() == literal_default_type(value.kind) {
+						fn_consts['${mod}.${name}'] = value
+					}
 				}
 			}
 		}
 	}
 	for child in a.children_of(node) {
-		collect_fn_constants(a, child, consts, mut fn_consts)
+		collect_fn_constants(a, child, mod, consts, mut fn_consts)
 	}
 }
 
-// literal_value reads a literal node as a ConstValue.
+// literal_default_type is the type V infers for a literal of `kind`.
+fn literal_default_type(kind flat.NodeKind) string {
+	return match kind {
+		.int_literal { 'int' }
+		.float_literal { 'f64' }
+		.bool_literal { 'bool' }
+		.char_literal { 'rune' }
+		.string_literal { 'string' }
+		else { '' }
+	}
+}
+
+// literal_value reads a plain literal node as a ConstValue. Literals carrying
+// extra spelling metadata in their annotation (such as raw strings) are not
+// representable by a ConstValue and are skipped.
 fn literal_value(a &flat.FlatAst, id flat.NodeId) ?ConstValue {
 	node := a.node(id)
+	if node.typ != 0 {
+		return none
+	}
 	match node.kind {
 		.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal {
 			return ConstValue{
@@ -124,26 +242,30 @@ fn literal_value(a &flat.FlatAst, id flat.NodeId) ?ConstValue {
 }
 
 // eval_const_expr evaluates the constant subset used by the pass.
-fn eval_const_expr(a &flat.FlatAst, id flat.NodeId, consts map[string]ConstValue) ?ConstValue {
+fn eval_const_expr(a &flat.FlatAst, id flat.NodeId, consts map[string]ConstValue, scope &PartialEvalScope) ?ConstValue {
 	node := a.node(id)
 	if value := literal_value(a, id) {
 		return value
 	}
 	match node.kind {
 		.ident {
-			return consts[node.value_text()] or { none }
+			name := node.value_text()
+			if scope.is_local(name) {
+				return none
+			}
+			return consts[scope.key(name)] or { none }
 		}
 		.paren {
 			kids := a.children_of(node)
 			if kids.len == 1 {
-				return eval_const_expr(a, kids[0], consts)
+				return eval_const_expr(a, kids[0], consts, scope)
 			}
 		}
 		.infix {
 			kids := a.children_of(node)
 			if kids.len == 2 {
-				left := eval_const_expr(a, kids[0], consts) or { return none }
-				right := eval_const_expr(a, kids[1], consts) or { return none }
+				left := eval_const_expr(a, kids[0], consts, scope) or { return none }
+				right := eval_const_expr(a, kids[1], consts, scope) or { return none }
 				return fold_binary(left, node.op, right)
 			}
 		}
@@ -154,43 +276,64 @@ fn eval_const_expr(a &flat.FlatAst, id flat.NodeId, consts map[string]ConstValue
 
 // partial_eval_node rewrites one node and its children, returning the node
 // that should replace `id` in its parent.
-fn partial_eval_node(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, mut result PartialEvalResult) flat.NodeId {
+fn partial_eval_node(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, scope &PartialEvalScope, mut result PartialEvalResult) flat.NodeId {
 	node := a.node(id)
 	match node.kind {
 		.ident {
-			if value := config.consts[node.value_text()] {
-				result.folded_idents++
-				return const_node(mut a, value)
+			name := node.value_text()
+			if !scope.is_local(name) {
+				if value := config.consts[scope.key(name)] {
+					result.folded_idents++
+					return const_node(mut a, value)
+				}
 			}
 		}
 		.infix {
-			return fold_infix(mut a, id, config, mut result)
+			return fold_infix(mut a, id, config, scope, mut result)
 		}
 		.call {
-			return fold_call(mut a, id, config, mut result)
+			return fold_call(mut a, id, config, scope, mut result)
 		}
 		.if_expr {
-			return fold_if(mut a, id, config, mut result)
+			return fold_if(mut a, id, config, scope, mut result)
+		}
+		.fn_decl {
+			fn_scope := PartialEvalScope{
+				mod:    scope.mod
+				locals: fn_local_names(a, id)
+			}
+			partial_eval_children(mut a, id, config, fn_scope, mut result)
+			return id
+		}
+		// Names inside these are types, columns or assembly operands, not values.
+		.sql_expr, .sizeof_expr, .typeof_expr, .offsetof_expr, .asm_stmt {
+			return id
 		}
 		else {}
 	}
+	partial_eval_children(mut a, id, config, scope, mut result)
+	return id
+}
+
+// partial_eval_children rewrites every child of `id` in place.
+fn partial_eval_children(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, scope &PartialEvalScope, mut result PartialEvalResult) {
+	node := a.node(id)
 	kids := a.children_of(node)
 	for i, kid in kids {
-		new_kid := partial_eval_node(mut a, kid, config, mut result)
+		new_kid := partial_eval_node(mut a, kid, config, scope, mut result)
 		if new_kid != kid {
 			a.set_child_slot(id, int(node.children_start) + i, new_kid)
 		}
 	}
-	return id
 }
 
 // fold_infix folds constant operands and short-circuits logical operators.
-fn fold_infix(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, mut result PartialEvalResult) flat.NodeId {
+fn fold_infix(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, scope &PartialEvalScope, mut result PartialEvalResult) flat.NodeId {
 	node := a.node(id)
 	kids := a.children_of(node)
 	mut new_kids := []flat.NodeId{cap: kids.len}
 	for i, kid in kids {
-		new_kid := partial_eval_node(mut a, kid, config, mut result)
+		new_kid := partial_eval_node(mut a, kid, config, scope, mut result)
 		if new_kid != kid {
 			a.set_child_slot(id, int(node.children_start) + i, new_kid)
 		}
@@ -223,20 +366,21 @@ fn fold_infix(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, mut 
 }
 
 // fold_call replaces a call to a parameterless constant function with its value.
-fn fold_call(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, mut result PartialEvalResult) flat.NodeId {
+fn fold_call(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, scope &PartialEvalScope, mut result PartialEvalResult) flat.NodeId {
 	node := a.node(id)
 	kids := a.children_of(node)
 	if kids.len == 1 {
 		callee := a.node(kids[0])
-		if callee.kind == .ident {
-			if value := config.fn_consts[callee.value_text()] {
+		callee_name := callee.value_text()
+		if callee.kind == .ident && !scope.is_local(callee_name) {
+			if value := config.fn_consts[scope.key(callee_name)] {
 				result.folded_calls++
 				return const_node(mut a, value)
 			}
 		}
 	}
 	for i, kid in kids {
-		new_kid := partial_eval_node(mut a, kid, config, mut result)
+		new_kid := partial_eval_node(mut a, kid, config, scope, mut result)
 		if new_kid != kid {
 			a.set_child_slot(id, int(node.children_start) + i, new_kid)
 		}
@@ -246,20 +390,20 @@ fn fold_call(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, mut r
 
 // fold_if keeps exactly one branch when the condition is a known boolean and
 // the if is a statement. In expression position the if is left intact.
-fn fold_if(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, mut result PartialEvalResult) flat.NodeId {
+fn fold_if(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, scope &PartialEvalScope, mut result PartialEvalResult) flat.NodeId {
 	node := a.node(id)
 	kids := a.children_of(node)
 	if kids.len < 2 {
 		return id
 	}
-	cond_id := partial_eval_node(mut a, kids[0], config, mut result)
+	cond_id := partial_eval_node(mut a, kids[0], config, scope, mut result)
 	if cond_id != kids[0] {
 		a.set_child_slot(id, int(node.children_start), cond_id)
 	}
 	cond := a.node(cond_id)
 	if cond.kind != .bool_literal {
 		for i in 1 .. kids.len {
-			new_branch := partial_eval_node(mut a, kids[i], config, mut result)
+			new_branch := partial_eval_node(mut a, kids[i], config, scope, mut result)
 			if new_branch != kids[i] {
 				a.set_child_slot(id, int(node.children_start) + i, new_branch)
 			}
@@ -277,7 +421,7 @@ fn fold_if(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, mut res
 		if kids.len > 2 { kids[2] } else { a.add(.block) }
 	}
 	result.pruned_branches++
-	return partial_eval_node(mut a, chosen, config, mut result)
+	return partial_eval_node(mut a, chosen, config, scope, mut result)
 }
 
 // const_node appends a literal node for `value`.
@@ -289,12 +433,14 @@ fn const_node(mut a flat.FlatAst, value ConstValue) flat.NodeId {
 // is not exactly representable or the operation is not supported.
 fn fold_binary(left ConstValue, op flat.Op, right ConstValue) ?ConstValue {
 	if left.kind == .int_literal && right.kind == .int_literal {
-		l := left.value.i64()
-		r := right.value.i64()
+		// Operands outside the 32-bit range are rejected so that no operation
+		// below can overflow i64, and the fold matches 32-bit `int` targets.
+		l := int_literal_value(left.value) or { return none }
+		r := int_literal_value(right.value) or { return none }
 		if (op == .div || op == .mod) && r == 0 {
 			return none
 		}
-		if op in [.left_shift, .right_shift] && (r < 0 || r >= 64) {
+		if op in [.left_shift, .right_shift] && (r < 0 || r >= 32) {
 			return none
 		}
 		value := match op {
@@ -354,6 +500,21 @@ fn fold_binary(left ConstValue, op flat.Op, right ConstValue) ?ConstValue {
 		}
 	}
 	return none
+}
+
+// int_literal_value parses an int literal spelling, returning none when it does
+// not fit the 32-bit range.
+fn int_literal_value(text string) ?i64 {
+	prefixed := text.len > 2 && text[0] == `0` && text[1] in [`b`, `B`, `o`, `O`, `x`, `X`]
+	value := if prefixed {
+		strconv.parse_int(text, 0, 64) or { return none }
+	} else {
+		strconv.parse_int(text.replace('_', ''), 10, 64) or { return none }
+	}
+	if value < i64(-2147483648) || value > i64(2147483647) {
+		return none
+	}
+	return value
 }
 
 fn bool_to_int(value bool) int {

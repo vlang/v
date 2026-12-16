@@ -43,8 +43,13 @@ fn main() {
 // parse_fixture writes the fixture to a temporary file and parses it with the
 // same parser path the compiler uses.
 fn parse_fixture() flat.FlatAst {
+	return parse_source(fixture_source)
+}
+
+// parse_source parses `source` as a single file.
+fn parse_source(source string) flat.FlatAst {
 	path := os.join_path(os.vtmp_dir(), 'partial_eval_fixture_${os.getpid()}.v')
-	os.write_file(path, fixture_source) or { panic(err) }
+	os.write_file(path, source) or { panic(err) }
 	defer {
 		os.rm(path) or {}
 	}
@@ -123,9 +128,9 @@ fn find_return(a &flat.FlatAst, id flat.NodeId, name string) ?string {
 fn test_constants_are_collected() {
 	a := parse_fixture()
 	config := collect_partial_eval_config(a)
-	assert config.consts['debug'].value == 'false'
-	assert config.consts['limit'].value == '10'
-	assert config.fn_consts['default_limit'].value == '10'
+	assert config.consts['main.debug'].value == 'false'
+	assert config.consts['main.limit'].value == '10'
+	assert config.fn_consts['main.default_limit'].value == '10'
 }
 
 fn test_prunes_dead_statement_branch() {
@@ -163,4 +168,196 @@ fn test_no_constants_means_no_changes() {
 	assert res.folded_calls == 0
 	assert res.folded_expressions == 0
 	assert res.pruned_branches == 0
+}
+
+// fn_literal_texts collects `kind:value` of every literal inside the named function.
+fn fn_literal_texts(a &flat.FlatAst, name string) []string {
+	mut out := []string{}
+	for raw_id in a.file_node_ids {
+		find_fn_literals(a, flat.NodeId(raw_id), name, false, mut out)
+	}
+	return out
+}
+
+fn find_fn_literals(a &flat.FlatAst, id flat.NodeId, name string, inside bool, mut out []string) {
+	node := a.node(id)
+	now_inside := inside || (node.kind == .fn_decl && node.value_text() == name)
+	if now_inside && node.kind in [.int_literal, .float_literal, .bool_literal, .string_literal] {
+		out << '${node.kind}:${node.value_text()}'
+	}
+	for child in a.children_of(node) {
+		find_fn_literals(a, child, name, now_inside, mut out)
+	}
+}
+
+const shadow_source = 'module main
+
+const n = 3
+
+fn by_param(n int) int {
+	return n + 1
+}
+
+fn by_local() int {
+	n := 5
+	return n
+}
+
+fn by_loop() int {
+	mut s := 0
+	for n in [1, 2] {
+		s += n
+	}
+	return s
+}
+
+fn by_closure() int {
+	f := fn (n int) int {
+		return n
+	}
+	return f(7)
+}
+
+fn uses_const() int {
+	return n + 1
+}
+
+fn main() {
+	println(by_param(10))
+}
+'
+
+fn test_locals_shadow_consts() {
+	mut a := parse_source(shadow_source)
+	config := collect_partial_eval_config(a)
+	partial_eval(mut a, config)
+	assert 'int_literal:4' !in fn_literal_texts(a, 'by_param')
+	assert 'int_literal:3' !in fn_literal_texts(a, 'by_param')
+	assert 'int_literal:3' !in fn_literal_texts(a, 'by_local')
+	assert 'int_literal:3' !in fn_literal_texts(a, 'by_loop')
+	assert 'int_literal:3' !in fn_literal_texts(a, 'by_closure')
+	assert fn_return_value(a, 'uses_const') == 'int_literal:4'
+}
+
+const typed_returns_source = 'module main
+
+fn ratio() f64 {
+	return 1
+}
+
+fn small() u8 {
+	return 1
+}
+
+fn half() f64 {
+	return 0.5
+}
+
+fn opt() ?int {
+	return 5
+}
+
+fn res() !int {
+	return 5
+}
+
+fn gen[T]() int {
+	return 1
+}
+
+fn plain() int {
+	return 2
+}
+
+fn main() {
+	x := ratio()
+	println(x / 2)
+	z := opt() or { 0 }
+	println(z)
+}
+'
+
+fn test_only_default_typed_returns_are_inlined() {
+	mut a := parse_source(typed_returns_source)
+	config := collect_partial_eval_config(a)
+	assert 'main.ratio' !in config.fn_consts
+	assert 'main.small' !in config.fn_consts
+	assert 'main.opt' !in config.fn_consts
+	assert 'main.res' !in config.fn_consts
+	assert 'main.gen' !in config.fn_consts
+	assert config.fn_consts['main.half'].value == '0.5'
+	assert config.fn_consts['main.plain'].value == '2'
+	res := partial_eval(mut a, config)
+	assert res.folded_calls == 0
+}
+
+fn test_names_from_other_modules_are_not_used() {
+	mut a := parse_source('module main
+
+fn main() {
+	println(val())
+	println(limit)
+}
+')
+	config := PartialEvalConfig{
+		consts:    {
+			'other.limit': ConstValue{
+				kind:  .int_literal
+				value: '1'
+			}
+		}
+		fn_consts: {
+			'other.val': ConstValue{
+				kind:  .int_literal
+				value: '2'
+			}
+		}
+	}
+	res := partial_eval(mut a, config)
+	assert res.folded_idents == 0
+	assert res.folded_calls == 0
+	b := parse_source('module other
+
+const limit = 4
+
+fn val() int {
+	return 9
+}
+')
+	other := collect_partial_eval_config(b)
+	assert other.consts['other.limit'].value == '4'
+	assert other.fn_consts['other.val'].value == '9'
+	assert 'main.val' !in other.fn_consts
+}
+
+fn int_value(text string) ConstValue {
+	return ConstValue{
+		kind:  .int_literal
+		value: text
+	}
+}
+
+fn test_wide_int_operands_are_not_folded() {
+	big := int_value('4294967296')
+	assert fold_binary(big, .mul, big) == none
+	assert fold_binary(int_value('99999999999999999999'), .mul, int_value('1')) == none
+	assert fold_binary(int_value('2'), .left_shift, int_value('63')) == none
+	assert fold_binary(int_value('-2147483648'), .div, int_value('-1')) == none
+	folded := fold_binary(int_value('0x10'), .plus, int_value('1_000')) or { panic('not folded') }
+	assert folded.value == '1016'
+}
+
+fn test_raw_string_consts_are_not_collected() {
+	a := parse_source("module main
+
+const raw = r'a\\n'
+const plain = 'b'
+
+fn main() {
+	println(raw + plain)
+}
+")
+	config := collect_partial_eval_config(a)
+	assert 'main.raw' !in config.consts
+	assert config.consts['main.plain'].value == 'b'
 }
