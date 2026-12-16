@@ -14265,9 +14265,16 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		} else {
 			node.pos
 		}
+		// A short struct can follow skipped optional arguments, so its parameter
+		// index may be beyond the number of arguments written by the caller.
+		supplied_idx := if field_init_args > 0 {
+			tc.collapsed_call_arg_param_idx(node, info)
+		} else {
+			-1
+		}
 		for param_idx in actual_count .. info.params.len {
 			param := info.params[param_idx]
-			if !tc.is_params_struct_type(param) {
+			if param_idx == supplied_idx || !tc.is_params_struct_type(param) {
 				continue
 			}
 			param_struct := struct_type_from_type(unwrap_pointer(param)) or { continue }
