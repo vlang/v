@@ -15,10 +15,13 @@ struct WideIntegerValues {
 	signed_by_name  map[string]i64
 }
 
+const wide_unsigned_literals = ['9223372036854775808', '+9223372036854775808',
+	'18_446_744_073_709_551_615', '0xFFFF_FFFF_FFFF_FFFF', '0o1777777777777777777777',
+	'0b1111111111111111111111111111111111111111111111111111111111111111']!
+const signed_boundary_literals = ['-9223372036854775808', '9223372036854775807']!
+
 fn test_wide_integer_values_are_preserved() {
-	for literal in ['9223372036854775808', '+9223372036854775808', '18_446_744_073_709_551_615',
-		'0xFFFF_FFFF_FFFF_FFFF', '0o1777777777777777777777',
-		'0b1111111111111111111111111111111111111111111111111111111111111111'] {
+	for literal in wide_unsigned_literals {
 		expected := if literal.contains('9223372036854775808') {
 			u64(9223372036854775808)
 		} else {
@@ -32,17 +35,19 @@ fn test_wide_integer_values_are_preserved() {
 		assert decoded.unsigned == expected
 		assert decoded.optional? == expected
 	}
-	for literal in ['-9223372036854775808', '9223372036854775807'] {
+	for literal in signed_boundary_literals {
 		doc := toml.parse_text('signed = ${literal}')!
 		assert doc.value('signed') is i64
 		assert doc.value('signed').i64().str() == literal
 	}
 }
 
+const overflowing_integer_literals = ['18446744073709551616', '+18446744073709551616',
+	'-9223372036854775809', '-18446744073709551616', '0x10000000000000000', '0o2000000000000000000000',
+	'0b10000000000000000000000000000000000000000000000000000000000000000']!
+
 fn test_integer_overflow_is_rejected_before_values_are_converted() {
-	for literal in ['18446744073709551616', '+18446744073709551616', '-9223372036854775809',
-		'-18446744073709551616', '0x10000000000000000', '0o2000000000000000000000',
-		'0b10000000000000000000000000000000000000000000000000000000000000000'] {
+	for literal in overflowing_integer_literals {
 		for text in ['value = ${literal}', 'values = [1, ${literal}]',
 			'values = { nested = ${literal} }'] {
 			if _ := toml.parse_text(text) {
@@ -92,6 +97,8 @@ fn test_any_wide_integer_conversions_do_not_wrap() {
 	}
 }
 
+const incompatible_integer_literals = ['nan', 'inf', '-inf', '1.5', 'true', '"18446744073709551616"']!
+
 fn test_negative_zero_and_incompatible_wide_integer_values() {
 	zero := toml.decode[WideIntegerValues]('unsigned = -0\nsigned = -0\noptional = -0')!
 	assert zero.unsigned == 0
@@ -100,7 +107,7 @@ fn test_negative_zero_and_incompatible_wide_integer_values() {
 	quoted_zero := toml.decode[WideIntegerValues]('unsigned = "-0"\noptional = "-0"')!
 	assert quoted_zero.unsigned == 0
 	assert quoted_zero.optional? == 0
-	for literal in ['nan', 'inf', '-inf', '1.5', 'true', '"18446744073709551616"'] {
+	for literal in incompatible_integer_literals {
 		decoded := toml.decode[WideIntegerValues]('unsigned = ${literal}
 signed = ${literal}
 optional = ${literal}
@@ -131,8 +138,10 @@ struct SpecialFloatValues {
 	by_name  map[string]f64
 }
 
+const special_float_literals = ['nan', '+nan', '-nan', 'inf', '+inf', '-inf']!
+
 fn test_special_floats_remain_floats_in_documents_and_typed_values() {
-	for literal in ['nan', '+nan', '-nan', 'inf', '+inf', '-inf'] {
+	for literal in special_float_literals {
 		doc := toml.parse_text('value = ${literal}
 narrow = ${literal}
 optional = ${literal}
@@ -331,18 +340,23 @@ fn test_encode_and_decode_embedded_narrow_ints() {
 	assert toml.decode[Server](encoded)! == s
 }
 
+const letters_before_exponent = ['1fe0', '9abe7', '7be-1', '12fe3', '-1fe0', '+1ae2', '1_ae2',
+	'1.5fe0']!
+
 // The part of a float before its exponent may only hold digits, underscores and
 // at most one decimal point followed by a digit (TOML 1.0, "Float").
 fn test_letters_before_the_exponent_are_rejected() {
-	for literal in ['1fe0', '9abe7', '7be-1', '12fe3', '-1fe0', '+1ae2', '1_ae2', '1.5fe0'] {
+	for literal in letters_before_exponent {
 		if _ := toml.parse_text('x = ${literal}') {
 			assert false, '`${literal}` should be rejected'
 		}
 	}
 }
 
+const missing_fraction_digits = ['9.E9', '9.e9', '-1.E2', '+1.E+2']!
+
 fn test_decimal_point_before_an_uppercase_exponent_is_rejected() {
-	for literal in ['9.E9', '9.e9', '-1.E2', '+1.E+2'] {
+	for literal in missing_fraction_digits {
 		if _ := toml.parse_text('x = ${literal}') {
 			assert false, '`${literal}` should be rejected'
 		}
@@ -359,11 +373,13 @@ fn test_valid_floats_with_an_exponent_still_parse() ! {
 	assert doc.value('f').f64() == 5e22
 }
 
+const zero_literals_with_exponents = ['0e2', '+0e2', '-0e2', '0E2', '0e-1', '0e+05', '0e1_0', '0.0e2']!
+
 // A float may have `0` as its integer part followed directly by an exponent, as in
 // `0e2`. A leading zero is still rejected when it is followed by more digits, and an
 // exponent needs at least one digit.
 fn test_zero_with_exponent_is_a_valid_float() {
-	for literal in ['0e2', '+0e2', '-0e2', '0E2', '0e-1', '0e+05', '0e1_0', '0.0e2'] {
+	for literal in zero_literals_with_exponents {
 		doc := toml.parse_text('x = ${literal}') or {
 			assert false, '`${literal}` should be a valid float: ${err.msg()}'
 			return
@@ -372,9 +388,11 @@ fn test_zero_with_exponent_is_a_valid_float() {
 	}
 }
 
+const invalid_exponent_forms = ['00e2', '01e2', '+00e2', '-01e2', '0_0e2', '00.5e1', '0e', '1e',
+	'-1e', '1E', '0e_1', '0ea', '0eF', '0e1b', '0e0x1', '1ex', '1e+2a', '0e+_1', '0E-', '1e+']!
+
 fn test_leading_zero_or_invalid_exponent_is_rejected() {
-	for literal in ['00e2', '01e2', '+00e2', '-01e2', '0_0e2', '00.5e1', '0e', '1e', '-1e', '1E',
-		'0e_1', '0ea', '0eF', '0e1b', '0e0x1', '1ex', '1e+2a', '0e+_1', '0E-', '1e+'] {
+	for literal in invalid_exponent_forms {
 		if _ := toml.parse_text('x = ${literal}') {
 			assert false, '`${literal}` should be rejected'
 		}
@@ -478,8 +496,11 @@ hex_mixed = 0xb0bb1e'
 	assert value_mixed.i64() == 0xb0bb1e
 }
 
+const invalid_prefixed_integers = ['0bb', '0b10bb', '0xx', '0xbb__bb', '+0xbb', '-0xbb', '0xbb_',
+	'0x_bb']!
+
 fn test_repeated_hex_digits_do_not_allow_invalid_numbers() {
-	for literal in ['0bb', '0b10bb', '0xx', '0xbb__bb', '+0xbb', '-0xbb', '0xbb_', '0x_bb'] {
+	for literal in invalid_prefixed_integers {
 		if _ := toml.parse_text('number = ${literal}') {
 			assert false, 'expected invalid number `${literal}` to be rejected'
 		}
