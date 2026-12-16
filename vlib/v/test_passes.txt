@@ -317,7 +317,6 @@ vlib/net/mbedtls/mbedtls_sslconn_shutdown_does_not_panic_test.v
 vlib/net/mbedtls/mbedtls_tcc_arm64_compiles_test.v
 vlib/net/raw_test.v
 vlib/net/s3/bucket_and_object_operations_test.v
-vlib/net/s3/credentials_test.v
 vlib/net/s3/integration_test.v
 vlib/net/s3/signer_test.v
 vlib/net/smtp/smtp_internal_test.v
@@ -357,7 +356,6 @@ vlib/os/os_stat_test.v
 vlib/os/process_args_test.v
 vlib/os/process_test.v
 vlib/os/signal_test.v
-vlib/os/os_file_meta_test.v
 vlib/pico_http_parser/pico_http_parser_test.v
 vlib/picoev/picoev_test.v
 vlib/picohttpparser/request_and_response_test.v
@@ -2124,8 +2122,7 @@ vlib/veb/tests/static_handler_test.v
 vlib/veb/tests/veb_app_test.v
 vlib/veb/tests/veb_test.v
 vlib/veb/routing_static_handlers_and_translations_test.v
-vlib/wasm/tests/arithmetic_and_variables_test.v
-vlib/wasm/tests/calls_and_tables_test.v
+vlib/wasm/tests/instructions_and_tables_test.v
 vlib/x/async/group_and_task_test.v
 vlib/x/async/pool_and_periodic_test.v
 vlib/x/async/tests/mcp/mcp_integration_test.v
@@ -2134,12 +2131,10 @@ vlib/x/async/tests/net_websocket/net_websocket_integration_test.v
 vlib/x/async/tests/veb/veb_integration_test.v
 vlib/x/async/timeout_test.v
 vlib/x/benchmark/benchmark_test.v
-vlib/x/crypto/ascon/aead128_test.v
-vlib/x/crypto/ascon/hash_and_xof_test.v
+vlib/x/crypto/ascon/ascon_test.v
 vlib/x/crypto/chacha20/chacha_64bitctr_and_xchacha_test.v
 vlib/x/crypto/chacha20/chacha_test.v
 vlib/x/crypto/chacha20poly1305/chacha20poly1305_test.v
-vlib/x/crypto/chacha20poly1305/psiv_test.v
 vlib/x/crypto/chacha20poly1305/chacha20poly1305_and_xchacha20poly1305_test.v
 vlib/x/crypto/curve25519/curve25519_test.v
 vlib/x/crypto/mldsa/usage_test.v
@@ -2151,10 +2146,9 @@ vlib/x/crypto/slhdsa/usage_test.v
 vlib/x/crypto/sm4/sm4_test.v
 vlib/x/dataframe/dataframe_test.v
 vlib/x/encoding/asn1/core_and_parser_test.v
-vlib/x/encoding/asn1/oid_and_keys_test.v
 vlib/x/encoding/asn1/field_options_and_wrapper_types_test.v
 vlib/x/encoding/asn1/public_api_test.v
-vlib/x/encoding/asn1/sequence_and_set_test.v
+vlib/x/encoding/asn1/sequences_sets_and_keys_test.v
 vlib/x/encoding/asn1/strings_and_time_test.v
 vlib/x/executor/admission_test.v
 vlib/x/executor/lifecycle_test.v
