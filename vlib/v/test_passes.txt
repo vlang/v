@@ -75,7 +75,7 @@ vlib/builtin/int_test.v
 vlib/builtin/isnil_test.v
 vlib/builtin/gc_windows_header_macros_and_lambda_array_test.v
 vlib/builtin/linux_bare/old/syscallwrapper_test.v
-vlib/builtin/map_delete_reclaim_test.v
+vlib/builtin/map_clone_and_size_test.v
 vlib/builtin/map_of_floats_test.v
 vlib/builtin/map_test.v
 vlib/builtin/reuse_test.v
@@ -108,7 +108,6 @@ vlib/context/context_test.v
 vlib/context/empty_and_value_test.v
 vlib/context/onecontext/onecontext_test.v
 vlib/crypto/aes/aes_gcm_test.v
-vlib/crypto/aes/aes_test.v
 vlib/crypto/argon2/argon2_test.v
 vlib/crypto/bcrypt/bcrypt_test.v
 vlib/crypto/blake2b/blake2b_test.v
@@ -116,8 +115,7 @@ vlib/crypto/blake2s/blake2s_test.v
 vlib/crypto/blake3/blake3_block_test.v
 vlib/crypto/blake3/blake3_test.v
 vlib/crypto/blowfish/blowfish_test.v
-vlib/crypto/cipher/aes_modes_test.v
-vlib/crypto/cipher/ctr_and_ofb_test.v
+vlib/crypto/cipher/cipher_modes_test.v
 vlib/crypto/cipher/des_modes_test.v
 vlib/crypto/des/des_test.v
 vlib/crypto/ecdsa/ecdsa_test.v
@@ -152,7 +150,7 @@ vlib/crypto/sha512/sha512_shavs_monte_test.v
 vlib/crypto/sha512/sha512_shavs_test.v
 vlib/crypto/sha512/sha512_test.v
 vlib/crypto/subtle/comparison_test.v
-vlib/datatypes/bloom_filter_test.v
+vlib/datatypes/sets_and_graphs_test.v
 vlib/datatypes/bstree_and_quadtree_test.v
 vlib/datatypes/doubly_linked_list_test.v
 vlib/datatypes/fsm/fsm_test.v
@@ -161,7 +159,6 @@ vlib/datatypes/linked_list_test.v
 vlib/datatypes/lockfree/counter_test.v
 vlib/datatypes/lockfree/ringbuffer_test.v
 vlib/datatypes/queue_and_ringbuffer_test.v
-vlib/datatypes/graph_and_set_test.v
 vlib/db/pg/pg_double_test.v
 vlib/db/pg/pg_result_test.v
 vlib/db/pg/pg_test.v
@@ -452,7 +449,6 @@ vlib/time/time_format_test.v
 vlib/time/time_test.v
 vlib/toml/scanner/scanner_test.v
 vlib/toml/tests/array_of_tables_2_level_test.v
-vlib/toml/tests/compact_test.v
 vlib/toml/tests/datetime_and_default_value_test.v
 vlib/toml/tests/encode_and_decode_test.v
 vlib/toml/tests/iarna_toml_spec_test.v
@@ -460,9 +456,8 @@ vlib/toml/tests/json_test.v
 vlib/toml/tests/key_and_array_of_tables_test.v
 vlib/toml/tests/large_toml_file_test.v
 vlib/toml/tests/quoted_keys_test.v
-vlib/toml/tests/strings_test.v
+vlib/toml/tests/strings_and_compact_test.v
 vlib/toml/tests/table_test.v
-vlib/toml/tests/toml_bom_test.v
 vlib/toml/tests/toml_lang_test.v
 vlib/toml/tests/toml_memory_corruption_test.v
 vlib/toml/tests/toml_rs_test.v
