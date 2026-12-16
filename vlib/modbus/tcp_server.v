@@ -124,7 +124,7 @@ fn registers_pdu(function u8, values []u16) []u8 {
 
 // address_and_count reads the two u16 arguments shared by read requests.
 fn address_and_count(rest []u8) !(u16, int) {
-	if rest.len < 4 {
+	if rest.len != 4 {
 		return err_short_frame
 	}
 	return u16(rest[0]) << 8 | u16(rest[1]), int(u16(rest[2]) << 8 | u16(rest[3]))
@@ -147,6 +147,9 @@ fn (mut s TcpServer) dispatch(pdu []u8) []u8 {
 			bits := s.device.read_coils(address, count) or {
 				return exception_pdu(function, 4)
 			}
+			if bits.len != count {
+				return exception_pdu(function, 4)
+			}
 			return bits_pdu(function, bits)
 		}
 		fc_read_discrete_inputs {
@@ -157,6 +160,9 @@ fn (mut s TcpServer) dispatch(pdu []u8) []u8 {
 				return exception_pdu(function, 3)
 			}
 			bits := s.device.read_discrete_inputs(address, count) or {
+				return exception_pdu(function, 4)
+			}
+			if bits.len != count {
 				return exception_pdu(function, 4)
 			}
 			return bits_pdu(function, bits)
@@ -171,6 +177,9 @@ fn (mut s TcpServer) dispatch(pdu []u8) []u8 {
 			values := s.device.read_holding_registers(address, count) or {
 				return exception_pdu(function, 4)
 			}
+			if values.len != count {
+				return exception_pdu(function, 4)
+			}
 			return registers_pdu(function, values)
 		}
 		fc_read_input_registers {
@@ -181,6 +190,9 @@ fn (mut s TcpServer) dispatch(pdu []u8) []u8 {
 				return exception_pdu(function, 3)
 			}
 			values := s.device.read_input_registers(address, count) or {
+				return exception_pdu(function, 4)
+			}
+			if values.len != count {
 				return exception_pdu(function, 4)
 			}
 			return registers_pdu(function, values)
@@ -213,7 +225,8 @@ fn (mut s TcpServer) dispatch(pdu []u8) []u8 {
 			address := u16(rest[0]) << 8 | u16(rest[1])
 			count := int(u16(rest[2]) << 8 | u16(rest[3]))
 			byte_count := int(rest[4])
-			if count < 1 || count > max_write_bits || rest.len < 5 + byte_count {
+			if count < 1 || count > max_write_bits || byte_count != (count + 7) / 8
+				|| rest.len != 5 + byte_count {
 				return exception_pdu(function, 3)
 			}
 			bits := unpack_bits(rest[5..5 + byte_count], count)
@@ -230,7 +243,7 @@ fn (mut s TcpServer) dispatch(pdu []u8) []u8 {
 			count := int(u16(rest[2]) << 8 | u16(rest[3]))
 			byte_count := int(rest[4])
 			if count < 1 || count > max_write_registers || byte_count != count * 2
-				|| rest.len < 5 + byte_count {
+				|| rest.len != 5 + byte_count {
 				return exception_pdu(function, 3)
 			}
 			values := registers_from_bytes(rest[5..5 + byte_count])

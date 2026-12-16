@@ -39,6 +39,9 @@ fn test_validate_config_rejects_non_positive_baud_rate() {
 
 fn test_duration_to_millis() {
 	assert duration_to_millis(0) == 0
+	assert duration_to_millis(time.microsecond) == 1
+	assert duration_to_millis(100 * time.millisecond + time.microsecond) == 101
+	assert duration_to_millis(60 * 24 * time.hour) == 0xfffffffe
 	assert duration_to_millis(-1 * time.millisecond) == 0
 	assert duration_to_millis(1 * time.millisecond) == 1
 	assert duration_to_millis(1500 * time.millisecond) == 1500
@@ -47,6 +50,8 @@ fn test_duration_to_millis() {
 
 fn test_duration_to_deciseconds() {
 	assert duration_to_deciseconds(0) == 0
+	assert duration_to_deciseconds(time.microsecond) == 1
+	assert duration_to_deciseconds(100 * time.millisecond + time.microsecond) == 2
 	assert duration_to_deciseconds(1 * time.millisecond) == 1
 	assert duration_to_deciseconds(100 * time.millisecond) == 1
 	assert duration_to_deciseconds(101 * time.millisecond) == 2

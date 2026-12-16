@@ -161,3 +161,47 @@ fn test_rtu_broadcast_read_never_writes() ! {
 	}
 	assert false
 }
+
+fn test_rtu_rejects_wrong_register_count() ! {
+	mut fake := &FakeLink{}
+	mut client := new_rtu_client_from_link(fake, 7)!
+	fake.responses << build_rtu_frame(7, [u8(3), 2, 0, 10])
+	client.read_holding_registers(0, 2) or {
+		assert err.msg().contains('byte count')
+		return
+	}
+	assert false, 'one register returned for two requested'
+}
+
+fn test_rtu_rejects_wrong_bit_count() ! {
+	mut fake := &FakeLink{}
+	mut client := new_rtu_client_from_link(fake, 7)!
+	fake.responses << build_rtu_frame(7, [u8(2), 1, 5])
+	client.read_discrete_inputs(0, 9) or {
+		assert err.msg().contains('byte count')
+		return
+	}
+	assert false, 'one byte returned for nine bits requested'
+}
+
+fn test_rtu_rejects_wrong_write_value() ! {
+	mut fake := &FakeLink{}
+	mut client := new_rtu_client_from_link(fake, 7)!
+	fake.responses << build_rtu_frame(7, [u8(6), 0, 1, 0, 21])
+	client.write_single_register(1, 25) or {
+		assert err.msg().contains('write echo')
+		return
+	}
+	assert false, 'different value accepted'
+}
+
+fn test_rtu_rejects_wrong_write_quantity() ! {
+	mut fake := &FakeLink{}
+	mut client := new_rtu_client_from_link(fake, 7)!
+	fake.responses << build_rtu_frame(7, [u8(16), 0, 1, 0, 1])
+	client.write_multiple_registers(1, [u16(25), 26]) or {
+		assert err.msg().contains('write echo')
+		return
+	}
+	assert false, 'different quantity accepted'
+}

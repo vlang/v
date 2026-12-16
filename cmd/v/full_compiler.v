@@ -90,12 +90,9 @@ fn launch_full_compiler(args []string) {
 		}
 	}
 	mut build_args := ['-all-backends', '-gc', 'none', '-prealloc', '-nocache']
-	// Keep both capabilities together instead of bouncing between helper compilers.
+	// Keep ownership support when delegating to a compiler with additional backends.
 	if ownership_checker_is_compiled() || ownership_compiler_is_required(compiler_args_before_program(args)) {
 		build_args << ['-d', 'ownership']
-	}
-	if meta_compiler_is_compiled() || meta_compiler_is_required(compiler_args_before_program(args)) {
-		build_args << ['-d', 'vmeta']
 	}
 	// The child merges VFLAGS itself. Forwarding the already merged arguments would
 	// apply options such as -cflags twice and change the requested compilation.

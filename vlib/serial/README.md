@@ -82,10 +82,12 @@ for `.mark` and `.space` there. Both work on Windows.
 
 - POSIX: a zero timeout sets `VMIN = 1`, `VTIME = 0` (block until at least one
   byte arrives). A positive timeout sets `VMIN = 0` and `VTIME` in 100 ms
-  units, which is the kernel's inter-byte timer.
+  units, rounded up to the next tick and capped at 25.5 seconds. This timer
+  starts when the read begins.
 - Windows: a zero timeout leaves `COMMTIMEOUTS` blocking (a read waits for the
   whole buffer). A positive timeout returns as soon as a byte arrives or after
-  the timeout, whichever comes first.
+  the timeout, whichever comes first. Positive durations round up to whole
+  milliseconds, capped at 4,294,967,294 ms.
 
 ## Validation status
 

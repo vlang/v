@@ -159,22 +159,13 @@ fn (mut c RtuClient) request(pdu []u8) ![]u8 {
 	return response_data(pdu, response_pdu)
 }
 
-// validate_write_echo checks the address echoed by a write response. A
-// broadcast has no response, so there is nothing to check.
-fn (c &RtuClient) validate_write_echo(data []u8, address u16) ! {
-	if c.unit_id == 0 {
-		return
-	}
-	check_write_echo(data, address)!
-}
-
 // read_coils reads count coils starting at address (function 1).
 pub fn (mut c RtuClient) read_coils(address u16, count int) ![]bool {
 	if count < 1 || count > max_read_bits {
 		return err_invalid_count
 	}
 	data := c.request(build_read_pdu(fc_read_coils, address, count))!
-	return parse_bits_response(data, count)
+	return unpack_bits(data[1..], count)
 }
 
 // read_discrete_inputs reads count discrete inputs starting at address
@@ -184,7 +175,7 @@ pub fn (mut c RtuClient) read_discrete_inputs(address u16, count int) ![]bool {
 		return err_invalid_count
 	}
 	data := c.request(build_read_pdu(fc_read_discrete_inputs, address, count))!
-	return parse_bits_response(data, count)
+	return unpack_bits(data[1..], count)
 }
 
 // read_holding_registers reads count holding registers starting at address
@@ -194,7 +185,7 @@ pub fn (mut c RtuClient) read_holding_registers(address u16, count int) ![]u16 {
 		return err_invalid_count
 	}
 	data := c.request(build_read_pdu(fc_read_holding_registers, address, count))!
-	return parse_registers_response(data)
+	return registers_from_bytes(data[1..])
 }
 
 // read_input_registers reads count input registers starting at address
@@ -204,7 +195,7 @@ pub fn (mut c RtuClient) read_input_registers(address u16, count int) ![]u16 {
 		return err_invalid_count
 	}
 	data := c.request(build_read_pdu(fc_read_input_registers, address, count))!
-	return parse_registers_response(data)
+	return registers_from_bytes(data[1..])
 }
 
 // write_single_register writes one holding register (function 6).
@@ -213,8 +204,7 @@ pub fn (mut c RtuClient) write_single_register(address u16, value u16) ! {
 	pdu << fc_write_single_register
 	pdu << u16_bytes(address)
 	pdu << u16_bytes(value)
-	data := c.request(pdu)!
-	c.validate_write_echo(data, address)!
+	c.request(pdu)!
 }
 
 // write_multiple_registers writes values starting at address (function 16).
@@ -228,8 +218,7 @@ pub fn (mut c RtuClient) write_multiple_registers(address u16, values []u16) ! {
 	pdu << u16_bytes(u16(values.len))
 	pdu << u8(values.len * 2)
 	pdu << registers_to_bytes(values)
-	data := c.request(pdu)!
-	c.validate_write_echo(data, address)!
+	c.request(pdu)!
 }
 
 // write_single_coil writes one coil (function 5).
@@ -238,8 +227,7 @@ pub fn (mut c RtuClient) write_single_coil(address u16, value bool) ! {
 	pdu << fc_write_single_coil
 	pdu << u16_bytes(address)
 	pdu << if value { u16_bytes(0xff00) } else { u16_bytes(0) }
-	data := c.request(pdu)!
-	c.validate_write_echo(data, address)!
+	c.request(pdu)!
 }
 
 // write_multiple_coils writes bits starting at address (function 15).
@@ -254,6 +242,5 @@ pub fn (mut c RtuClient) write_multiple_coils(address u16, bits []bool) ! {
 	pdu << u16_bytes(u16(bits.len))
 	pdu << u8(packed.len)
 	pdu << packed
-	data := c.request(pdu)!
-	c.validate_write_echo(data, address)!
+	c.request(pdu)!
 }

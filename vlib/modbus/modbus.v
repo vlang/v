@@ -111,10 +111,14 @@ fn parse_mbap(data []u8) !Mbap {
 	if data.len < 7 {
 		return err_short_frame
 	}
+	length := u16(data[4]) << 8 | u16(data[5])
+	if length < 2 || length > max_pdu_length + 1 {
+		return error('modbus: invalid MBAP length')
+	}
 	return Mbap{
 		transaction: u16(data[0]) << 8 | u16(data[1])
 		protocol:    u16(data[2]) << 8 | u16(data[3])
-		length:      u16(data[4]) << 8 | u16(data[5])
+		length:      length
 		unit:        data[6]
 	}
 }
@@ -169,18 +173,46 @@ fn validate_request_pdu(pdu []u8) ! {
 // response_data validates a response PDU against its request and returns the
 // response data without its function code. Exception responses become errors.
 fn response_data(request []u8, response []u8) ![]u8 {
-	if response.len == 0 {
+	if request.len == 0 || response.len == 0 {
 		return err_short_frame
 	}
 	function := response[0]
 	if function & 0x80 != 0 {
-		code := if response.len > 1 { response[1] } else { u8(0) }
+		if response.len != 2 || (function & 0x7f) != request[0] {
+			return error('modbus: invalid exception response')
+		}
+		code := response[1]
 		return error('modbus: exception ${int(code)} (${exception_name(code)}) for function ${int(function & 0x7f)}')
 	}
 	if function != request[0] {
 		return error('modbus: response function ${int(function)} does not match the request ${int(request[0])}')
 	}
+	validate_response(request, response[1..])!
 	return response[1..]
+}
+
+fn validate_response(pdu []u8, data []u8) ! {
+	if pdu.len < 5 {
+		return err_short_frame
+	}
+	match pdu[0] {
+		fc_read_coils, fc_read_discrete_inputs, fc_read_holding_registers, fc_read_input_registers {
+			count := int(u16(pdu[3]) << 8 | u16(pdu[4]))
+			expected := if pdu[0] in [fc_read_coils, fc_read_discrete_inputs] {
+				(count + 7) / 8
+			} else {
+				count * 2
+			}
+			if data.len != expected + 1 || int(data[0]) != expected {
+				return error('modbus: response byte count does not match the request')
+			}
+		}
+		else {
+			if data != pdu[1..5] {
+				return error('modbus: write echo does not match the request')
+			}
+		}
+	}
 }
 
 // build_read_pdu builds the request PDU shared by the read functions.
@@ -190,39 +222,4 @@ fn build_read_pdu(function u8, address u16, count int) []u8 {
 	pdu << u16_bytes(address)
 	pdu << u16_bytes(u16(count))
 	return pdu
-}
-
-// parse_bits_response extracts count bits from a read-bits response.
-fn parse_bits_response(data []u8, count int) ![]bool {
-	if data.len < 1 {
-		return err_short_frame
-	}
-	byte_count := int(data[0])
-	if data.len < 1 + byte_count {
-		return err_short_frame
-	}
-	return unpack_bits(data[1..1 + byte_count], count)
-}
-
-// parse_registers_response extracts register values from a read-registers
-// response.
-fn parse_registers_response(data []u8) ![]u16 {
-	if data.len < 1 {
-		return err_short_frame
-	}
-	byte_count := int(data[0])
-	if data.len < 1 + byte_count {
-		return err_short_frame
-	}
-	return registers_from_bytes(data[1..1 + byte_count])
-}
-
-// check_write_echo validates the address echoed by a write response.
-fn check_write_echo(data []u8, address u16) ! {
-	if data.len < 4 {
-		return err_short_frame
-	}
-	if registers_from_bytes(data[0..4])[0] != address {
-		return error('modbus: write echo has a different address')
-	}
 }

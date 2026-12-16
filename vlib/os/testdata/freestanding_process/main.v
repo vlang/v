@@ -207,14 +207,20 @@ fn main() {
 		require(failure.code == 1 && err.ends_with('; code: ${expected_errno}\n'), '${mode} failure ${failure.code}: ${err}')
 		failure.close()
 	}
-	for mode in ['kill', 'term', 'group'] {
+	for mode in ['kill', 'term', 'group', 'session'] {
 		mut sleeper := process(executable, ['child', 'sleep'])
 		if mode == 'group' { sleeper.use_pgroup = true }
+		// The child creates its session (and with it its group) itself, also when
+		// use_pgroup is set: setsid() would fail after a parent-side setpgid().
+		if mode == 'session' {
+			sleeper.use_setsid = true
+			sleeper.use_pgroup = true
+		}
 		sleeper.run()
 		// Darwin may report SIGKILL when a fatal signal interrupts exec past its
 		// point of no return. Test TERM against the installed image. Group KILL
 		// stays immediate on the raw backend, exercising parent-side setpgid.
-		mut wait_ready := mode == 'term'
+		mut wait_ready := mode in ['term', 'session']
 		$if !freestanding && !syscalls {
 			// Hosted Process creates its group in the child only.
 			if mode == 'group' { wait_ready = true }

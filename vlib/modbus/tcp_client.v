@@ -18,7 +18,8 @@ mut:
 
 // new_tcp_client connects to a Modbus TCP server at address (`host:port`).
 pub fn new_tcp_client(address string, unit_id u8) !&TcpClient {
-	conn := net.dial_tcp(address)!
+	mut conn := net.dial_tcp(address)!
+	conn.set_read_timeout(default_timeout)
 	return &TcpClient{
 		address: address
 		unit_id: unit_id
@@ -67,8 +68,8 @@ fn (mut c TcpClient) request(pdu []u8) ![]u8 {
 	if mbap.transaction != transaction {
 		return err_transaction_mismatch
 	}
-	if mbap.length < 1 {
-		return err_short_frame
+	if mbap.unit != c.unit_id {
+		return error('modbus: response unit id does not match')
 	}
 	body := read_exact(mut c.conn, int(mbap.length) - 1)!
 	return response_data(pdu, body)
@@ -80,7 +81,7 @@ pub fn (mut c TcpClient) read_coils(address u16, count int) ![]bool {
 		return err_invalid_count
 	}
 	data := c.request(build_read_pdu(fc_read_coils, address, count))!
-	return parse_bits_response(data, count)
+	return unpack_bits(data[1..], count)
 }
 
 // read_discrete_inputs reads count discrete inputs starting at address
@@ -90,7 +91,7 @@ pub fn (mut c TcpClient) read_discrete_inputs(address u16, count int) ![]bool {
 		return err_invalid_count
 	}
 	data := c.request(build_read_pdu(fc_read_discrete_inputs, address, count))!
-	return parse_bits_response(data, count)
+	return unpack_bits(data[1..], count)
 }
 
 // read_holding_registers reads count holding registers starting at address
@@ -100,7 +101,7 @@ pub fn (mut c TcpClient) read_holding_registers(address u16, count int) ![]u16 {
 		return err_invalid_count
 	}
 	data := c.request(build_read_pdu(fc_read_holding_registers, address, count))!
-	return parse_registers_response(data)
+	return registers_from_bytes(data[1..])
 }
 
 // read_input_registers reads count input registers starting at address
@@ -110,7 +111,7 @@ pub fn (mut c TcpClient) read_input_registers(address u16, count int) ![]u16 {
 		return err_invalid_count
 	}
 	data := c.request(build_read_pdu(fc_read_input_registers, address, count))!
-	return parse_registers_response(data)
+	return registers_from_bytes(data[1..])
 }
 
 // write_single_register writes one holding register (function 6).
@@ -119,8 +120,7 @@ pub fn (mut c TcpClient) write_single_register(address u16, value u16) ! {
 	pdu << fc_write_single_register
 	pdu << u16_bytes(address)
 	pdu << u16_bytes(value)
-	data := c.request(pdu)!
-	check_write_echo(data, address)!
+	c.request(pdu)!
 }
 
 // write_multiple_registers writes values starting at address (function 16).
@@ -134,8 +134,7 @@ pub fn (mut c TcpClient) write_multiple_registers(address u16, values []u16) ! {
 	pdu << u16_bytes(u16(values.len))
 	pdu << u8(values.len * 2)
 	pdu << registers_to_bytes(values)
-	data := c.request(pdu)!
-	check_write_echo(data, address)!
+	c.request(pdu)!
 }
 
 // write_single_coil writes one coil (function 5).
@@ -144,8 +143,7 @@ pub fn (mut c TcpClient) write_single_coil(address u16, value bool) ! {
 	pdu << fc_write_single_coil
 	pdu << u16_bytes(address)
 	pdu << if value { u16_bytes(0xff00) } else { u16_bytes(0) }
-	data := c.request(pdu)!
-	check_write_echo(data, address)!
+	c.request(pdu)!
 }
 
 // write_multiple_coils writes bits starting at address (function 15).
@@ -160,6 +158,5 @@ pub fn (mut c TcpClient) write_multiple_coils(address u16, bits []bool) ! {
 	pdu << u16_bytes(u16(bits.len))
 	pdu << u8(packed.len)
 	pdu << packed
-	data := c.request(pdu)!
-	check_write_echo(data, address)!
+	c.request(pdu)!
 }

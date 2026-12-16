@@ -11,6 +11,10 @@ same PDU between a unit id and a CRC16.
 
 ## Client
 
+Both clients check the unit ID and reject read replies with the wrong byte count.
+For writes they check the echoed address and value or quantity. RTU broadcasts
+have no reply.
+
 ```v ignore
 import modbus
 
@@ -83,12 +87,10 @@ server.serve()!
 
 `Device` is the datastore interface; a gateway implements it once and exposes
 its state over Modbus. Exception responses map device errors to exception 4,
-malformed requests to 3 and unknown functions to 1.
+malformed requests to 3 and unknown functions to 1. The server rejects incomplete
+or oversized writes before calling the device.
 
 ## Status
-
-Modbus RTU is stacked on the serial port module (PR #33681) and on the Modbus
-TCP support (PR #33682); it builds only when both are present in the tree.
 
 No serial hardware was available while developing the RTU support. The CRC,
 framing and client request/response logic are covered by tests using an

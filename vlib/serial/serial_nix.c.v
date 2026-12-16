@@ -200,8 +200,10 @@ pub fn open(path string, config PortConfig) !&Port {
 	}
 	// VMIN/VTIME only govern reads once the descriptor is blocking again.
 	flags := C.fcntl(fd, C.F_GETFL, 0)
-	if flags >= 0 {
-		C.fcntl(fd, C.F_SETFL, flags & ~C.O_NONBLOCK)
+	if flags < 0 || C.fcntl(fd, C.F_SETFL, flags & ~C.O_NONBLOCK) < 0 {
+		code := C.errno
+		file.close()
+		return error('serial: cannot enable blocking reads: ${os.get_error_msg(code)}')
 	}
 	return &Port{
 		file:   file
