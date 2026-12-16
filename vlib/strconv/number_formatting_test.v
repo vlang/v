@@ -563,8 +563,10 @@ fn test_renormalisation_inside_converter() {
 	}
 }
 
+const bool_true_spellings = ['1', 't', 'T', 'true', 'TRUE', 'True']!
+
 fn test_parse_bool_true_values() {
-	for s in ['1', 't', 'T', 'true', 'TRUE', 'True'] {
+	for s in bool_true_spellings {
 		v := parse_bool(s) or {
 			assert false, '`${s}` must parse'
 			false
@@ -573,8 +575,10 @@ fn test_parse_bool_true_values() {
 	}
 }
 
+const bool_false_spellings = ['0', 'f', 'F', 'false', 'FALSE', 'False']!
+
 fn test_parse_bool_false_values() {
-	for s in ['0', 'f', 'F', 'false', 'FALSE', 'False'] {
+	for s in bool_false_spellings {
 		v := parse_bool(s) or {
 			assert false, '`${s}` must parse'
 			false
@@ -583,8 +587,10 @@ fn test_parse_bool_false_values() {
 	}
 }
 
+const bool_invalid_spellings = ['', 'yes', 'no', '2', 'TrUe', ' true', 'true ', 'on', 'tRUE']!
+
 fn test_parse_bool_rejects_everything_else() {
-	for s in ['', 'yes', 'no', '2', 'TrUe', ' true', 'true ', 'on', 'tRUE'] {
+	for s in bool_invalid_spellings {
 		parse_bool(s) or {
 			assert err.msg().contains('invalid syntax')
 			continue

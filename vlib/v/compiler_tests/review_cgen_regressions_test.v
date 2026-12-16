@@ -230,19 +230,19 @@ fn check_c_output_arguments_and_power_assignments_c(c_code string) {
 	array_compact := array_body.replace('\t', '').replace(' ', '').replace('\n', '')
 	assert array_compact.contains('array__set(_a0,_i0,&(i64[]){((i64)__v_pow_i64('), array_body
 	// Read the receiver before evaluating the right operand, which may mutate the array.
-	snapshot := '__v3_internal_symbol_array_store_value_1'
-	power := '__v3_internal_symbol_op_array_power_assign__Exponent__pow'
+	snapshot := '__internal_symbol_array_store_value_1'
+	power := '__internal_symbol_op_array_power_assign__Exponent__pow'
 	expected := 'array_power_assign__Exponent${snapshot}=*(array_power_assign__Exponent*)array_get(*_a1,_i1);' +
 		'${snapshot}=${power}(${snapshot},(array_power_assign__Exponent){.value=5});' +
 		'array__set(_a1,_i1,&${snapshot});'
 	assert array_compact.contains(expected), array_body
-	assert array_compact.contains('__v3_internal_symbol_op_array_power_assign__IntList__op_index_set('), array_body
-	assert array_compact.contains('__v3_internal_symbol_op_array_power_assign__ExponentList__op_index_set('), array_body
-	assert array_compact.contains('__v3_internal_symbol_op_array_power_assign__Exponent__pow('), array_body
+	assert array_compact.contains('__internal_symbol_op_array_power_assign__IntList__op_index_set('), array_body
+	assert array_compact.contains('__internal_symbol_op_array_power_assign__ExponentList__op_index_set('), array_body
+	assert array_compact.contains('__internal_symbol_op_array_power_assign__Exponent__pow('), array_body
 	assert !c_code.contains(' ** '), c_code
 	field_body := review_cgen_body(c_code, 'void struct_field_power_assign__exercise(')
 	field_compact := field_body.replace('\t', '').replace(' ', '').replace('\n', '')
-	assert field_compact.contains('box.value=__v3_internal_symbol_op_struct_field_power_assign__Exponent__pow(box.value,(struct_field_power_assign__Exponent){.value=3});'), field_body
+	assert field_compact.contains('box.value=__internal_symbol_op_struct_field_power_assign__Exponent__pow(box.value,(struct_field_power_assign__Exponent){.value=3});'), field_body
 }
 
 fn check_numbered_identifiers_and_free_calls_c(c_code string) {

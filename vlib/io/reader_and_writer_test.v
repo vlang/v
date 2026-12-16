@@ -21,7 +21,7 @@ fn (mut b Buf) read(mut buf []u8) !int {
 }
 
 fn test_read_all() {
-	data := '123123123123123123123123123123'.bytes()
+	data := copy_fixture_bytes('123123123123123123123123123123')
 	res := read_all(reader: Buf{ bytes: data }) or {
 		assert false
 		''.bytes()
@@ -58,7 +58,7 @@ fn (mut r ZeroReadAfterDataReader) read(mut buf []u8) !int {
 	match r.call_count {
 		0 {
 			r.call_count++
-			return copy_bytes(mut buf, 'hello'.bytes())
+			return copy_bytes(mut buf, copy_fixture_bytes('hello'))
 		}
 		1 {
 			r.call_count++
@@ -76,7 +76,7 @@ fn test_read_all_stops_on_zero_length_read_after_partial_data() {
 		assert false
 		''.bytes()
 	}
-	assert res == 'hello'.bytes()
+	assert res == expected_bytes('hello')
 	assert reader.call_count == 2
 }
 
@@ -141,7 +141,7 @@ fn check_all_lines(line string) {
 
 fn test_leftover() {
 	text := 'This is a test\r\nNice try!'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
+	mut r := new_buffered_reader(reader: Buf{ bytes: copy_fixture_bytes(text) }, cap: 32)
 	_ := r.read_line() or {
 		assert false
 		panic('bad')
@@ -160,7 +160,7 @@ fn test_leftover() {
 
 fn test_read_line_strips_crlf_across_buffer_fills() {
 	text := '12345\r\n67890\r\n'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 2)
+	mut r := new_buffered_reader(reader: Buf{ bytes: copy_fixture_bytes(text) }, cap: 2)
 	assert r.read_line()! == '12345'
 	assert r.read_line()! == '67890'
 	if _ := r.read_line() {
@@ -171,7 +171,7 @@ fn test_read_line_strips_crlf_across_buffer_fills() {
 
 fn test_totalread_read() {
 	text := 'Some testing text'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
+	mut r := new_buffered_reader(reader: Buf{ bytes: copy_fixture_bytes(text) }, cap: 32)
 
 	mut buf := []u8{len: text.len}
 	total := r.read(mut buf) or {
@@ -183,7 +183,7 @@ fn test_totalread_read() {
 }
 
 fn test_buffered_reader_retries_zero_length_reads() {
-	data := 'Some testing text'.bytes()
+	data := copy_fixture_bytes('Some testing text')
 	s := ZeroThenDataReader{
 		source: Buf{ bytes: data }
 	}
@@ -231,7 +231,7 @@ fn test_read_any_errors_on_negative_read_count() {
 
 fn test_totalread_readline() {
 	text := 'Some testing text\nmore_enters'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
+	mut r := new_buffered_reader(reader: Buf{ bytes: copy_fixture_bytes(text) }, cap: 32)
 
 	_ := r.read_line() or {
 		assert false
@@ -247,7 +247,7 @@ fn test_totalread_readline() {
 
 fn test_read_line_until_zero_terminated() {
 	text := 'This is a test\0Nice try!\0'
-	mut r := new_buffered_reader(reader: Buf{ bytes: text.bytes() }, cap: 32)
+	mut r := new_buffered_reader(reader: Buf{ bytes: copy_fixture_bytes(text) }, cap: 32)
 	line1 := r.read_line(delim: `\0`) or {
 		assert false
 		panic('bad')
@@ -293,7 +293,7 @@ fn test_read_exact_fills_across_short_reads() {
 	}
 	mut buf := []u8{len: 11}
 	read_exact(mut r, mut buf)!
-	assert buf.bytestr() == 'hello world'
+	assert buf == expected_bytes('hello world')
 }
 
 fn test_read_exact_errors_on_short_stream() {
@@ -388,7 +388,7 @@ fn test_read_at_least_ok() {
 	mut buf := []u8{len: 5}
 	n := read_at_least(mut r, mut buf, 3)!
 	assert n >= 3
-	assert buf.bytestr() == 'hello'
+	assert buf == expected_bytes('hello')
 }
 
 fn test_read_at_least_eof() {
@@ -444,7 +444,7 @@ fn test_limited_reader() {
 		data: 'abcdefghij'
 	}
 	mut l := limited_reader(cr, 4)
-	assert drain(mut l) == 'abcd'.bytes()
+	assert drain(mut l) == expected_bytes('abcd')
 	// exhausted: further reads report Eof
 	mut b := []u8{len: 4}
 	l.read(mut b) or {
@@ -465,7 +465,7 @@ fn test_tee_reader_mirrors() {
 		data: 'hi'
 	}
 	tr := tee_reader(cr, w)
-	assert drain(mut Reader(tr)) == 'hi'.bytes()
+	assert drain(mut Reader(tr)) == expected_bytes('hi')
 	w.close()
 	assert os.read_file(path) or { panic('must read: ${err}') } == 'hi'
 }
@@ -478,7 +478,7 @@ fn test_multi_reader_concatenates() {
 		data: 'cd'
 	}
 	mut m := multi_reader([Reader(c1), Reader(c2)])
-	assert drain(mut Reader(m)) == 'abcd'.bytes()
+	assert drain(mut Reader(m)) == expected_bytes('abcd')
 	mut empty := multi_reader([]Reader{})
 	mut eb := []u8{len: 4}
 	empty.read(mut eb) or {
@@ -493,7 +493,7 @@ fn test_section_reader_window() {
 		data: 'abcdefghij'
 	}
 	mut s := section_reader(cr, 5)
-	assert drain(mut Reader(s)) == 'abcde'.bytes()
+	assert drain(mut Reader(s)) == expected_bytes('abcde')
 	mut b := []u8{len: 4}
 	s.read(mut b) or {
 		assert err is Eof
@@ -511,7 +511,7 @@ fn test_read_byte_and_full() {
 	assert read_byte(mut Reader(c))! == `y`
 	mut rest := []u8{len: 1}
 	read_full(mut Reader(c), mut rest)!
-	assert rest.bytestr() == 'z'
+	assert rest == expected_bytes('z')
 	if _ := read_byte(mut Reader(c)) {
 		assert false, 'read_byte at Eof must error'
 	} else {
@@ -585,10 +585,10 @@ fn test_reader_combinators_preserve_buffer_length() {
 	mut buf := []u8{len: 8, init: `x`}
 	assert limited.read(mut buf)! == 2
 	assert buf.len == 8
-	assert buf.bytestr() == 'abxxxxxx'
+	assert buf == expected_bytes('abxxxxxx')
 	assert section.read(mut buf)! == 2
 	assert buf.len == 8
-	assert buf.bytestr() == 'abxxxxxx'
+	assert buf == expected_bytes('abxxxxxx')
 }
 
 fn test_multi_reader_propagates_errors_and_preserves_zero_reads() {
@@ -616,8 +616,10 @@ fn test_tee_reader_rejects_short_writes() {
 	}
 }
 
+const test_invalid_reader_counts = [-1, 5]!
+
 fn test_reader_combinators_reject_invalid_counts() {
-	for count in [-1, 5] {
+	for count in test_invalid_reader_counts {
 		mut buf := []u8{len: 4}
 		mut limited := limited_reader(&OpsCountReader{ count: count }, 2)
 		mut section := section_reader(&OpsCountReader{ count: count }, 2)
@@ -953,7 +955,7 @@ fn test_flush_handles_partial_writes() {
 		chunk: 2
 	}
 	mut bw := new_buffered_writer(writer: &cw, cap: 8)!
-	data := 'abcdefg'.bytes()
+	data := copy_fixture_bytes('abcdefg')
 
 	written := bw.write(data)!
 	assert written == data.len
@@ -970,7 +972,7 @@ fn test_flush_preserves_unwritten_data_on_error() {
 		chunk: 3
 	}
 	mut bw := new_buffered_writer(writer: &fw, cap: 8)!
-	data := 'abcdefg'.bytes()
+	data := copy_fixture_bytes('abcdefg')
 	_ = bw.write(data)!
 
 	if _ := bw.flush() {
@@ -978,9 +980,9 @@ fn test_flush_preserves_unwritten_data_on_error() {
 	} else {
 		assert err.msg() == 'forced write failure'
 	}
-	assert fw.result == 'abc'.bytes()
+	assert fw.result == expected_bytes('abc')
 	assert bw.buffered() == 4
-	assert bw.buf[..bw.buffered()] == 'defg'.bytes()
+	assert bw.buf[..bw.buffered()] == expected_bytes('defg')
 
 	bw.flush()!
 	assert bw.buffered() == 0
@@ -991,7 +993,7 @@ fn test_write_returns_error_for_zero_progress_writes() {
 	mut zw := ZeroProgressWriter{}
 	mut bw := new_buffered_writer(writer: &zw, cap: 4)!
 
-	if _ := bw.write('12345'.bytes()) {
+	if _ := bw.write(copy_fixture_bytes('12345')) {
 		assert false
 	} else {
 		assert err.msg() == 'writer returned an invalid number of bytes while writing'
@@ -1116,7 +1118,7 @@ fn test_write_string_propagates_writer_error() {
 
 fn test_multi_writer_write_successful() {
 	mut mw := new_multi_writer(&TestWriter{}, &TestWriter{})
-	n := mw.write('0123456789'.bytes()) or {
+	n := mw.write(copy_fixture_bytes('0123456789')) or {
 		assert false
 		return
 	}
@@ -1125,13 +1127,13 @@ fn test_multi_writer_write_successful() {
 
 fn test_multi_writer_write_incomplete() {
 	mut mw := new_multi_writer(&TestWriter{}, &TestIncompleteWriter{})
-	_ := mw.write('0123456789'.bytes()) or { return }
+	_ := mw.write(copy_fixture_bytes('0123456789')) or { return }
 	assert false
 }
 
 fn test_multi_writer_write_error() {
 	mut mw := new_multi_writer(&TestWriter{}, &TestErrorWriter{}, &TestWriter{})
-	_ := mw.write('0123456789'.bytes()) or { return }
+	_ := mw.write(copy_fixture_bytes('0123456789')) or { return }
 	assert false
 }
 
@@ -1234,10 +1236,10 @@ fn test_peek_does_not_advance_offset() {
 }
 
 fn test_buffered_counts_only_unread_bytes_already_in_memory() {
-	mut reader := new_array_buffered_reader('abcdef'.bytes(), 4)
+	mut reader := new_array_buffered_reader(copy_fixture_bytes('abcdef'), 4)
 	defer { reader.free() }
 	assert reader.buffered() == 0
-	assert reader.peek(2)!.bytestr() == 'ab'
+	assert reader.peek(2)! == expected_bytes('ab')
 	assert reader.buffered() == 4
 	mut buf := []u8{len: 2}
 	assert reader.read(mut buf)! == 2
@@ -1245,7 +1247,7 @@ fn test_buffered_counts_only_unread_bytes_already_in_memory() {
 	assert reader.read(mut buf)! == 2
 	assert reader.buffered() == 0
 	assert reader.read(mut buf)! == 2
-	assert buf.bytestr() == 'ef'
+	assert buf == expected_bytes('ef')
 }
 
 fn test_peek_refill_buffer() {
@@ -1421,7 +1423,7 @@ fn test_read_handles_eof_with_unread_data() {
 fn test_read_line_handles_eof_with_unread_data() {
 	// Keep the payload delimiter-free; random bytes can contain `\n` and make
 	// read_line correctly return a shorter first line.
-	data := 'abcdefgh\n'.bytes()
+	data := copy_fixture_bytes('abcdefgh\n')
 	mut br := new_one_byte_buffered_reader(data, 16)
 	mut p := br.peek(10)!
 	assert p.len == 9
@@ -1436,17 +1438,17 @@ fn test_read_line_handles_eof_with_unread_data() {
 }
 
 fn test_read_line_respects_max_len() {
-	mut within := new_one_byte_buffered_reader('1234\r\n'.bytes(), 8)
+	mut within := new_one_byte_buffered_reader(copy_fixture_bytes('1234\r\n'), 8)
 	assert within.read_line(max_len: 4)! == '1234'
 
-	mut over := new_one_byte_buffered_reader('12345\n'.bytes(), 8)
+	mut over := new_one_byte_buffered_reader(copy_fixture_bytes('12345\n'), 8)
 	if _ := over.read_line(max_len: 4) {
 		assert false, 'read_line accepted a line above max_len'
 	} else {
 		assert err is ReadLineLimitError
 	}
 
-	mut eof := new_one_byte_buffered_reader('12345'.bytes(), 8)
+	mut eof := new_one_byte_buffered_reader(copy_fixture_bytes('12345'), 8)
 	if _ := eof.read_line(max_len: 4) {
 		assert false, 'read_line accepted an unterminated line above max_len'
 	} else {
@@ -1475,7 +1477,7 @@ fn test_peek_does_not_return_stale_bytes() {
 		data: short_reader_input
 	}
 	mut reader := new_buffered_reader(reader: source, cap: 4)
-	assert reader.peek(4)! == 'abc'.bytes()
+	assert reader.peek(4)! == expected_bytes('abc')
 }
 
 // SmallChunkReader serves its input in small fixed chunks, forcing the
@@ -1504,7 +1506,8 @@ fn collect_lines(mut it LineIterator) []string {
 
 fn test_lines_iterator_across_buffer_refills() {
 	mut cr := SmallChunkReader{
-		chunks: ['ab\nc'.bytes(), 'd\nef'.bytes(), '\ngh\n'.bytes()]
+		chunks: [copy_fixture_bytes('ab\nc'), copy_fixture_bytes('d\nef'),
+			copy_fixture_bytes('\ngh\n')]
 	}
 	mut br := new_buffered_reader(reader: cr, cap: 8)
 	defer {
@@ -1516,7 +1519,7 @@ fn test_lines_iterator_across_buffer_refills() {
 
 fn test_lines_iterator_last_line_without_newline() {
 	mut cr := SmallChunkReader{
-		chunks: ['one\ntwo'.bytes()]
+		chunks: [copy_fixture_bytes('one\ntwo')]
 	}
 	mut br := new_buffered_reader(reader: cr, cap: 8)
 	defer {
@@ -1528,7 +1531,7 @@ fn test_lines_iterator_last_line_without_newline() {
 
 fn test_lines_iterator_crlf_and_empty_input() {
 	mut cr := SmallChunkReader{
-		chunks: ['a\r\nb\r\n'.bytes()]
+		chunks: [copy_fixture_bytes('a\r\nb\r\n')]
 	}
 	mut br := new_buffered_reader(reader: cr, cap: 8)
 	defer {
@@ -1555,7 +1558,7 @@ fn test_byte_buffer_roundtrip() {
 	b.put_u32_le(0xCAFEBABE)
 	b.put_u64_be(0x0123456789ABCDEF)
 	b.put_u64_le(0xFEDCBA9876543210)
-	b.put_bytes('hi'.bytes())
+	b.put_bytes(copy_fixture_bytes('hi'))
 	assert b.remaining() == 1 + 2 + 2 + 4 + 4 + 8 + 8 + 2
 	b.flip()
 	assert b.get_u8()! == 0xAB
@@ -1565,7 +1568,7 @@ fn test_byte_buffer_roundtrip() {
 	assert b.get_u32_le()! == 0xCAFEBABE
 	assert b.get_u64_be()! == 0x0123456789ABCDEF
 	assert b.get_u64_le()! == 0xFEDCBA9876543210
-	assert b.get_bytes(2)! == 'hi'.bytes()
+	assert b.get_bytes(2)! == expected_bytes('hi')
 	assert b.remaining() == 0
 }
 
@@ -1587,9 +1590,12 @@ fn test_byte_buffer_compact_and_rewind() {
 	assert b.remaining() == 0 && b.len() == 0
 }
 
+const test_buffer_widths = [1, 2, 4, 8]!
+const test_underflow_lengths = [-1, 2147483647, 3]!
+
 fn test_byte_buffer_underflow_does_not_consume() {
 	mut b := new_byte_buffer(0)
-	for width in [1, 2, 4, 8] {
+	for width in test_buffer_widths {
 		if _ := b.get_bytes(width) {
 			assert false
 		} else {
@@ -1620,7 +1626,7 @@ fn test_byte_buffer_underflow_does_not_consume() {
 	}
 	b.put_bytes([u8(1), 2, 3])
 	assert b.get_u8()! == 1
-	for n in [-1, 2147483647, 3] {
+	for n in test_underflow_lengths {
 		if _ := b.get_bytes(n) {
 			assert false, 'must reject ${n}'
 		} else {
@@ -1665,7 +1671,7 @@ fn (mut w WriteBuf) write(buf []u8) !int {
 
 fn test_make_readerwriter_reads_what_the_reader_returns() {
 	mut reader := ReadBuf{
-		data: 'hello world'.bytes()
+		data: copy_fixture_bytes('hello world')
 	}
 	mut rw := make_readerwriter(&reader, &WriteBuf{})
 	mut buf := []u8{len: 5}
@@ -1679,7 +1685,7 @@ fn test_make_readerwriter_reads_what_the_reader_returns() {
 fn test_make_readerwriter_writes_what_the_writer_accepts() {
 	mut writer := &WriteBuf{ data: []u8{cap: 6} }
 	mut rw := make_readerwriter(ReadBuf{}, writer)
-	data := 'abcdef'.bytes()
+	data := copy_fixture_bytes('abcdef')
 	n := rw.write(data) or { panic(err) }
 	assert n == 6
 	assert writer.data == data
@@ -1712,7 +1718,7 @@ fn test_make_readerwriter_propagates_the_writers_error() {
 // uses it for.
 fn test_make_readerwriter_copies_through_both_halves() {
 	mut reader := ReadBuf{
-		data: 'abcdefghij'.bytes()
+		data: copy_fixture_bytes('abcdefghij')
 	}
 	mut writer := &WriteBuf{ data: []u8{cap: 8} }
 	mut rw := make_readerwriter(&reader, writer)
@@ -1727,7 +1733,7 @@ fn test_make_readerwriter_copies_through_both_halves() {
 }
 
 fn copy_fixture_bytes(text string) []u8 {
-	// The reader and assertions only read these static strings.
+	// Readers, writers and assertions only read these static strings.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
@@ -1845,8 +1851,10 @@ fn test_copy_n_multiple_buffers_and_source_remainder() {
 	assert rest == data[n..]
 }
 
+const test_nonpositive_copy_limits = [i64(0), -1]!
+
 fn test_copy_n_nonpositive_is_noop() {
-	for n in [i64(0), -1]! {
+	for n in test_nonpositive_copy_limits {
 		mut src := MemReader{ data: copy_fixture_bytes('abc') }
 		mut dst := MemWriter{}
 		assert copy_n(mut dst, mut src, n)! == 0
@@ -1894,9 +1902,11 @@ fn (mut r CopyCountReader) read(mut _buf []u8) !int {
 	return r.count
 }
 
+const test_invalid_copy_read_counts = [-1, 32 * 1024 + 1]!
+
 fn test_copy_rejects_invalid_read_counts() {
 	for variant in 0 .. 3 {
-		for count in [-1, 32 * 1024 + 1] {
+		for count in test_invalid_copy_read_counts {
 			mut src := CopyCountReader{ count: count }
 			mut dst := MemWriter{}
 			if _ := run_copy_variant(variant, mut dst, mut src) {
@@ -1944,9 +1954,11 @@ fn (mut w CopyCountWriter) write(_buf []u8) !int {
 	return w.count
 }
 
+const test_invalid_copy_write_counts = [-1, 0, 5]!
+
 fn test_copy_rejects_invalid_write_counts() {
 	for variant in 0 .. 3 {
-		for count in [-1, 0, 5]! {
+		for count in test_invalid_copy_write_counts {
 			mut src := MemReader{ data: copy_fixture_bytes('abcd') }
 			mut dst := CopyCountWriter{ count: count }
 			if _ := run_copy_variant(variant, mut dst, mut src) {
@@ -1974,9 +1986,11 @@ fn (mut r CopyErrorReader) read(mut buf []u8) !int {
 	return error_with_code('copy reader failure', 91)
 }
 
+const test_immediate_errors = [true, false]!
+
 fn test_copy_preserves_reader_errors() {
 	for variant in 0 .. 3 {
-		for immediate in [true, false] {
+		for immediate in test_immediate_errors {
 			mut src := CopyErrorReader{ immediate: immediate }
 			mut dst := MemWriter{}
 			if _ := run_copy_variant(variant, mut dst, mut src) {
@@ -1985,7 +1999,8 @@ fn test_copy_preserves_reader_errors() {
 				assert err.msg() == 'copy reader failure'
 				assert err.code() == 91
 			}
-			assert dst.data.bytestr() == if immediate { '' } else { 'ab' }
+			expected := if immediate { '' } else { 'ab' }
+			assert dst.data == copy_fixture_bytes(expected)
 		}
 	}
 }
@@ -1995,7 +2010,7 @@ fn test_cp_preserves_reader_error() {
 	mut dst := MemWriter{}
 	cp(mut src, mut dst) or {
 		assert err.code() == 91
-		assert dst.data.bytestr() == 'ab'
+		assert dst.data == copy_fixture_bytes('ab')
 		return
 	}
 	assert false, 'reader error must propagate'
@@ -2103,18 +2118,18 @@ fn test_copy_bytes_function_value() {
 fn test_pipe_roundtrip() {
 	r, w := pipe()
 	spawn fn (w &PipeWriter) {
-		w.write('hello'.bytes()) or {}
+		w.write(copy_fixture_bytes('hello')) or {}
 		w.close()
 	}(w)
 	data := read_all(ReadAllConfig{ reader: r, read_to_end_of_stream: true }) or { panic(err) }
-	assert data.bytestr() == 'hello'
+	assert data == expected_bytes('hello')
 	r.close()
 }
 
 fn test_pipe_write_after_reader_close() {
 	r, w := pipe()
 	r.close()
-	if _ := w.write('x'.bytes()) {
+	if _ := w.write(copy_fixture_bytes('x')) {
 		assert false
 	} else {
 		assert true
@@ -2175,16 +2190,16 @@ fn test_pipe_write_waits_for_every_byte() {
 	defer { r.close() }
 	started := chan bool{cap: 1}
 	done := chan PipeWriteResult{cap: 1}
-	spawn pipe_test_write(w, 'abcdef'.bytes(), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('abcdef'), started, done)
 	_ = <-started
 	pipe_test_expect_waiting(done)
 	mut prefix := []u8{len: 2}
 	assert r.read(mut prefix)! == 2
-	assert prefix.bytestr() == 'ab'
+	assert prefix == expected_bytes('ab')
 	pipe_test_expect_waiting(done)
 	mut suffix := []u8{len: 8}
 	assert r.read(mut suffix)! == 4
-	assert suffix[..4].bytestr() == 'cdef'
+	assert suffix[..4] == expected_bytes('cdef')
 	assert pipe_test_wait_write(done) == PipeWriteResult{ count: 6 }
 }
 
@@ -2193,7 +2208,7 @@ fn test_pipe_reader_first_close_error_reaches_writers() {
 	r.close_with_error(error('first reader error'))
 	r.close_with_error(error('second reader error'))
 	r.close()
-	if _ := w.write('x'.bytes()) {
+	if _ := w.write(copy_fixture_bytes('x')) {
 		assert false
 	} else {
 		assert err.msg() == 'first reader error'
@@ -2251,7 +2266,7 @@ fn test_pipe_writer_close_releases_partial_write() {
 	r, w := pipe()
 	started := chan bool{cap: 1}
 	done := chan PipeWriteResult{cap: 1}
-	spawn pipe_test_write(w, 'abcd'.bytes(), started, done)
+	spawn pipe_test_write(w, copy_fixture_bytes('abcd'), started, done)
 	_ = <-started
 	mut prefix := []u8{len: 1}
 	assert r.read(mut prefix)! == 1
@@ -2274,8 +2289,10 @@ fn pipe_test_read_until_close(r &PipeReader, started chan bool, done chan string
 	}
 }
 
+const test_reader_close_modes = [false, true]!
+
 fn test_pipe_close_wakes_all_readers() {
-	for close_reader in [false, true] {
+	for close_reader in test_reader_close_modes {
 		r, w := pipe()
 		started := chan bool{cap: 2}
 		done := chan string{cap: 2}

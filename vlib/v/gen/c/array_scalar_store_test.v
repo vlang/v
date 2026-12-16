@@ -172,7 +172,7 @@ fn scalar_array_generate(input string, output string, flags []string) {
 fn test_checked_scalar_store_has_a_typed_success_path() {
 	generated := scalar_array_program(false)!
 	store := scalar_array_body(generated, 'checked_store')
-	assert store.contains('__v3_internal_symbol_scalar_store(i64,'), store
+	assert store.contains('__internal_symbol_scalar_store(i64,'), store
 	helper := scalar_array_helper(generated, 'store')
 	assert helper.contains('->data'), helper
 	assert helper.contains('->len'), helper
@@ -185,7 +185,7 @@ fn test_checked_scalar_store_has_a_typed_success_path() {
 
 fn test_scalar_append_has_a_typed_spare_capacity_path() {
 	generated := scalar_array_program(false)!
-	macro := '#define __v3_internal_symbol_scalar_array_push('
+	macro := '#define __internal_symbol_scalar_array_push('
 	assert generated.count(macro) == 1
 	definition := generated.all_after(macro).all_before('\n')
 	assert definition.contains('->data'), definition
@@ -196,17 +196,17 @@ fn test_scalar_append_has_a_typed_spare_capacity_path() {
 	assert definition.contains('else { array_push('), definition
 	for name in ['append_scalar', 'append_alias'] {
 		body := scalar_array_body(generated, name)
-		assert body.count('__v3_internal_symbol_scalar_array_push(') == 1, body
+		assert body.count('__internal_symbol_scalar_array_push(') == 1, body
 		assert !body.contains('->data'), body
 		assert !body.contains('[]){'), body
 	}
-	assert !scalar_array_body(generated, 'append_string').contains('__v3_internal_symbol_scalar_array_push(')
+	assert !scalar_array_body(generated, 'append_string').contains('__internal_symbol_scalar_array_push(')
 }
 
 fn test_scalar_store_respects_disabled_bounds_checking() {
 	generated := scalar_array_program(true)!
 	store := scalar_array_body(generated, 'checked_store')
-	assert store.contains('__v3_internal_symbol_scalar_store(i64,'), store
+	assert store.contains('__internal_symbol_scalar_store(i64,'), store
 	helper := scalar_array_helper(generated, 'store')
 	assert helper.contains('->data'), helper
 	assert !helper.contains('->len'), helper
@@ -215,16 +215,16 @@ fn test_scalar_store_respects_disabled_bounds_checking() {
 
 fn test_scalar_fast_paths_are_shared_across_statements() {
 	generated := scalar_array_program(false)!
-	assert generated.count('#define __v3_internal_symbol_scalar_array_push(') == 1
-	assert generated.count('#define __v3_internal_symbol_scalar_store(') == 1
+	assert generated.count('#define __internal_symbol_scalar_array_push(') == 1
+	assert generated.count('#define __internal_symbol_scalar_store(') == 1
 	body := scalar_array_body(generated, 'repeated_scalars')
-	assert body.count('__v3_internal_symbol_scalar_array_push(') == 32, body
-	assert body.count('__v3_internal_symbol_scalar_store(') == 32, body
+	assert body.count('__internal_symbol_scalar_array_push(') == 32, body
+	assert body.count('__internal_symbol_scalar_store(') == 32, body
 	// MSVC lowering finds statement boundaries before macro expansion. A
 	// missing terminator can hoist the next expression out of its scope.
 	mut statements := 0
 	for line in body.split_into_lines() {
-		if line.contains('__v3_internal_symbol_scalar_') {
+		if line.contains('__internal_symbol_scalar_') {
 			assert line.trim_space().ends_with(');'), line
 			statements++
 		}
@@ -243,7 +243,7 @@ fn test_unchecked_scalar_store_without_builtins_has_its_helper() {
 	os.write_file(input, 'pub fn store(mut a []int, index int, value int) { a[index] = value }\n')!
 	scalar_array_generate(input, output, ['-shared', '-no-builtin', '-d', 'no_bounds_checking'])
 	generated := os.read_file(output)!
-	assert scalar_array_body(generated, 'store').contains('__v3_internal_symbol_scalar_store(')
+	assert scalar_array_body(generated, 'store').contains('__internal_symbol_scalar_store(')
 	helper := scalar_array_helper(generated, 'store')
 	assert helper.contains('->data'), helper
 	assert !helper.contains('array__set('), helper
@@ -253,13 +253,13 @@ fn test_user_array_push_call_keeps_its_qualified_function() {
 	generated := scalar_array_library()!
 	body := scalar_array_body(generated, 'scalar_callback__check_callback')
 	assert body.contains('scalar_callback__array_push('), body
-	assert !body.contains('__v3_internal_symbol_scalar_array_push('), body
+	assert !body.contains('__internal_symbol_scalar_array_push('), body
 }
 
 fn test_scalar_append_outside_main_has_a_typed_spare_capacity_path() {
 	generated := scalar_array_library()!
 	body := scalar_array_body(generated, 'scalar_library__append')
-	assert body.contains('__v3_internal_symbol_scalar_array_push('), body
+	assert body.contains('__internal_symbol_scalar_array_push('), body
 	assert !body.contains('[]){'), body
 }
 
@@ -267,22 +267,22 @@ fn test_user_generic_array_push_call_keeps_its_qualified_function() {
 	generated := scalar_array_library()!
 	body := scalar_array_body(generated, 'scalar_generic__check_generic_callback')
 	assert body.contains('scalar_generic__array_push'), body
-	assert !body.contains('__v3_internal_symbol_scalar_array_push('), body
+	assert !body.contains('__internal_symbol_scalar_array_push('), body
 }
 
 fn test_global_array_push_callback_keeps_its_call() {
 	generated := scalar_array_global()!
 	body := scalar_array_body(generated, 'scalar_global__check')
 	assert body.contains('scalar_global__array_push('), body
-	assert !body.contains('__v3_internal_symbol_scalar_array_push('), body
+	assert !body.contains('__internal_symbol_scalar_array_push('), body
 	// An append lowered in that module is still an append, not a call of the global.
 	appended := scalar_array_body(generated, 'scalar_global__append')
-	assert appended.contains('__v3_internal_symbol_scalar_array_push('), appended
+	assert appended.contains('__internal_symbol_scalar_array_push('), appended
 	assert !appended.contains('scalar_global__array_push('), appended
 }
 
 fn scalar_array_helper(generated string, operation string) string {
-	declaration := '#define __v3_internal_symbol_scalar_${operation}('
+	declaration := '#define __internal_symbol_scalar_${operation}('
 	assert generated.contains(declaration), 'missing scalar ${operation} helper'
 	return generated.all_after(declaration).all_before('\n')
 }

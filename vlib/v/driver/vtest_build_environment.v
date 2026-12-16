@@ -127,8 +127,8 @@ pub fn vtest_build_environment(vroot string, args []string) TestBuildEnvironment
 	}
 	target := pref.target_from(target_os, target_arch) or { pref.host_target() }
 	host_target := pref.host_target()
-	disable_gc := v3_configure_runtime_gc(false, cross_output, target.os, target.arch, backend,
-		gc_mode, mut user_defines, mut compile_values)
+	disable_gc := v3_configure_runtime_gc(false, cross_output, cross_output, target.os, target.arch,
+		backend, gc_mode, mut user_defines, mut compile_values)
 	mut compiler_defines := user_defines.clone()
 	apply_v3_gc_mode(gc_mode, disable_gc, mut compiler_defines, mut compile_values) or {}
 	selection := v3_select_c_compiler(vroot, V3BundledTccProbeOptions{

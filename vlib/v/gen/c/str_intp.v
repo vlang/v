@@ -99,7 +99,7 @@ fn (mut g FlatGen) gen_string_join(node flat.Node) {
 }
 
 fn (mut g FlatGen) gen_string_join_parts(parts []flat.NodeId, interpolation bool) {
-	name := '__v3_internal_symbol_join_${g.tmp_count}'
+	name := '__internal_symbol_join_${g.tmp_count}'
 	g.tmp_count++
 	g.write('({ string ${name}[${parts.len}]; ')
 	g.gen_interpolation_part_assignments(parts, name, interpolation)
@@ -261,7 +261,7 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 	}
 	if is_string_interp_char_code_type(type_name) && f.verb == `c` {
 		if f.width > 1 {
-			g.write('v3_string_pad(')
+			g.write('v_string_pad(')
 		}
 		g.write('rune__str((u32)(')
 		g.gen_string_interp_child_expr(child_id)
@@ -282,12 +282,12 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 		zero_pad := f.zero && f.width > 0
 		space_pad := !zero_pad && f.width > 0
 		if zero_pad {
-			g.write('v3_string_zpad(')
+			g.write('v_string_zpad(')
 		} else if space_pad {
-			g.write('v3_string_pad(')
+			g.write('v_string_pad(')
 		}
 		if f.verb == `X` {
-			g.write('v3_string_upper_ascii(')
+			g.write('v_string_upper_ascii(')
 		}
 		if is_string_interp_unsigned_int_type(type_name) || enum_unsigned {
 			g.write('strconv__format_uint((u64)(')
@@ -308,9 +308,9 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 	}
 	if typ is types.Enum && f.verb == 0 {
 		if f.zero && f.width > 0 {
-			g.write('v3_string_zpad(')
+			g.write('v_string_zpad(')
 		} else if f.width > 0 {
-			g.write('v3_string_pad(')
+			g.write('v_string_pad(')
 		}
 		g.write('${g.enum_autostr_c_name(typ.source_type_id())}__autostr(')
 		g.gen_string_interp_child_expr(child_id)
@@ -323,7 +323,7 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 		return true
 	}
 	if typ is types.Enum && f.verb == `d` {
-		zpad_fn := if enum_unsigned { 'v3_u64_zpad' } else { 'v3_i64_zpad' }
+		zpad_fn := if enum_unsigned { 'v_u64_zpad' } else { 'v_i64_zpad' }
 		cast := if enum_unsigned { 'u64' } else { 'i64' }
 		str_fn := if enum_unsigned { 'u64__str' } else { 'i64__str' }
 		if f.zero && f.width > 0 {
@@ -333,7 +333,7 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 			return true
 		}
 		if f.width > 0 {
-			g.write('v3_string_pad(${str_fn}((${cast})(')
+			g.write('v_string_pad(${str_fn}((${cast})(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write(')), ${f.width}, ${left})')
 			return true
@@ -348,15 +348,15 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 		return true
 	}
 	if is_string_interp_float_type(type_name) && (f.verb == `f` || f.verb == 0) && f.has_precision {
-		fixed_fn := if f.verb == `f` { 'v3_f64_fixed' } else { 'v3_f64_trimmed' }
-		g.write('v3_string_pad(${fixed_fn}((double)(')
+		fixed_fn := if f.verb == `f` { 'v_f64_fixed' } else { 'v_f64_trimmed' }
+		g.write('v_string_pad(${fixed_fn}((double)(')
 		g.gen_string_interp_child_expr(child_id)
 		g.write('), ${f.precision}), ${f.width}, ${left})')
 		return true
 	}
 	if typ is types.String || type_name == flat.source_type_string {
 		if f.width > 0 && (f.verb == `s` || f.verb == 0) {
-			g.write('v3_string_pad(')
+			g.write('v_string_pad(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write(', ${f.width}, ${left})')
 			return true
@@ -366,13 +366,13 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 	}
 	if is_string_interp_signed_int_type(type_name) && (f.verb == `d` || f.verb == 0) {
 		if f.zero && f.width > 0 {
-			g.write('v3_i64_zpad((i64)(')
+			g.write('v_i64_zpad((i64)(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write('), ${f.width})')
 			return true
 		}
 		if f.width > 0 {
-			g.write('v3_string_pad(i64__str((i64)(')
+			g.write('v_string_pad(i64__str((i64)(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write(')), ${f.width}, ${left})')
 			return true
@@ -380,13 +380,13 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 	}
 	if is_string_interp_unsigned_int_type(type_name) && (f.verb == `d` || f.verb == 0) {
 		if f.zero && f.width > 0 {
-			g.write('v3_u64_zpad((u64)(')
+			g.write('v_u64_zpad((u64)(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write('), ${f.width})')
 			return true
 		}
 		if f.width > 0 {
-			g.write('v3_string_pad(u64__str((u64)(')
+			g.write('v_string_pad(u64__str((u64)(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write(')), ${f.width}, ${left})')
 			return true
@@ -405,12 +405,12 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 			zero_pad := f.zero && f.width > 0
 			space_pad := !zero_pad && f.width > 0
 			if zero_pad {
-				g.write('v3_string_zpad(')
+				g.write('v_string_zpad(')
 			} else if space_pad {
-				g.write('v3_string_pad(')
+				g.write('v_string_pad(')
 			}
 			if f.verb == `X` {
-				g.write('v3_string_upper_ascii(')
+				g.write('v_string_upper_ascii(')
 			}
 			// Both signednesses format from the bit pattern, which is what a signed
 			// 64-bit value prints as in this position too.
@@ -429,7 +429,7 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 		}
 		if f.verb == `c` {
 			if f.width > 1 {
-				g.write('v3_string_pad(')
+				g.write('v_string_pad(')
 			}
 			g.write('rune__str((u32)(')
 			g.gen_string_interp_child_expr(child_id)
@@ -442,13 +442,13 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 		if f.verb == 0 || f.verb == `d` || f.verb == `u` {
 			str_fn := if signed { 'i128__str' } else { 'u128__str' }
 			if f.zero && f.width > 0 {
-				g.write('v3_string_zpad(${str_fn}(')
+				g.write('v_string_zpad(${str_fn}(')
 				g.gen_string_interp_child_expr(child_id)
 				g.write('), ${f.width})')
 				return true
 			}
 			if f.width > 0 {
-				g.write('v3_string_pad(${str_fn}(')
+				g.write('v_string_pad(${str_fn}(')
 				g.gen_string_interp_child_expr(child_id)
 				g.write('), ${f.width}, ${left})')
 				return true
@@ -672,21 +672,29 @@ fn (mut g FlatGen) merge_string_literal_usage(w &FlatGen, common_len int, remap 
 	}
 }
 
-// fixed_float_buffer_helper preserves v3_f64_fixed's shortest-decimal rounding without
+// fixed_float_buffer_helper preserves v_f64_fixed's shortest-decimal rounding without
 // materializing its intermediate decimal string. The caller reserves precision + 312 bytes.
+// The rounding term is added only when the shortest digits go past the requested precision:
+// adding it to a value that needs no rounding can move it by one ulp, which then shows up
+// as a wrong last digit (`${8068285150000.0:.3f}` printed `8068285150000.001`).
 fn (mut g FlatGen) fixed_float_buffer_helper() {
 	if !g.can_use_fixed_float_buffer() {
 		return
 	}
 	g.writeln('multi_return_strconv__Dec64_bool strconv__f64_to_decimal_exact_int(u64 mant, u64 exp);')
 	g.writeln('strconv__Dec64 strconv__f64_to_decimal(u64 mant, u64 exp);')
-	g.writeln('static inline string v3_f64_fixed_buf(double x, int precision, u8* out) {')
+	g.writeln('static inline string v_f64_fixed_buf(double x, int precision, u8* out) {')
 	g.writeln(' if (!isfinite(x)) return f64__str(x);')
-	g.writeln(' double y = fabs(x) + 0.5 * pow(10.0, -(precision > 35 ? 35 : precision));')
-	g.writeln(' union { double f; u64 u; } bits; bits.f = y;')
-	g.writeln(' u64 mant = bits.u & 0x000fffffffffffffull; u64 exp = (bits.u >> 52) & 0x7ff;')
-	g.writeln(' multi_return_strconv__Dec64_bool exact = strconv__f64_to_decimal_exact_int(mant, exp);')
-	g.writeln(' strconv__Dec64 d = exact.arg1 ? exact.arg0 : strconv__f64_to_decimal(mant, exp);')
+	g.writeln(' union { double f; u64 u; } bits; bits.f = fabs(x);')
+	g.writeln(' strconv__Dec64 d;')
+	g.writeln(' for (int pass = 0;; ++pass) {')
+	g.writeln('  u64 mant = bits.u & 0x000fffffffffffffull; u64 exp = (bits.u >> 52) & 0x7ff;')
+	g.writeln('  multi_return_strconv__Dec64_bool exact = strconv__f64_to_decimal_exact_int(mant, exp);')
+	g.writeln('  d = exact.arg1 ? exact.arg0 : strconv__f64_to_decimal(mant, exp);')
+	g.writeln('  while (d.e < 0 && d.m % 10 == 0) { d.m /= 10; d.e++; }')
+	g.writeln('  if (pass > 0 || -d.e <= precision) break;')
+	g.writeln('  bits.f += 0.5 * pow(10.0, -(precision > 35 ? 35 : precision));')
+	g.writeln(' }')
 	g.writeln(' u8 digits[32]; int count = 0; u64 m = d.m;')
 	g.writeln(" do { digits[count++] = (u8)('0' + m % 10); m /= 10; } while (m != 0);")
 	g.writeln(' int decimal_pos = count + d.e; int whole = decimal_pos > 0 ? decimal_pos : 1;')

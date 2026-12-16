@@ -15,19 +15,21 @@ fn connected_pair(config Config, initial_seq u16) !(Conn, Conn) {
 
 fn exchange(mut left Conn, mut right Conn, initial Output, start_time u64) !u64 {
 	mut datagrams := initial.outgoing.clone()
+	mut next := [][]u8{}
 	mut to_right := true
 	mut now := start_time
 	for _ in 0 .. 10000 {
 		if datagrams.len == 0 {
 			return now
 		}
-		mut next := [][]u8{}
+		next.clear()
 		for datagram in datagrams {
 			now += 100
 			result := if to_right { right.poll(datagram, now)! } else { left.poll(datagram, now)! }
 			next << result.outgoing
 		}
-		datagrams = next.clone()
+		datagrams.clear()
+		datagrams << next
 		to_right = !to_right
 	}
 	return error('test datagram exchange did not settle')
@@ -193,7 +195,8 @@ fn test_zero_window_recovers_when_the_window_update_is_lost() ! {
 	assert probe.outgoing.len == 1
 	assert probe.outgoing[0].len <= 150
 	now = exchange(mut client, mut server, probe, deadline)!
-	mut received := first.data.clone()
+	mut received := []u8{cap: payload.len}
+	received << first.data
 	for _ in 0 .. 10 {
 		read := server.read(150, now + 100)!
 		received << read.data
@@ -315,15 +318,17 @@ fn test_deterministic_duplex_network_with_loss_reordering_duplication_and_backpr
 	mut network := SimulatedNetwork{}
 	network.enqueue(client.write(left, 100)!, true, 100)
 	network.enqueue(server.write(right, 100)!, false, 100)
-	mut at_server := []u8{}
-	mut at_client := []u8{}
+	mut at_server := []u8{cap: left.len}
+	mut at_client := []u8{cap: right.len}
+	mut in_flight := []SimulatedDatagram{}
 	mut now := u64(100)
 	for step in 0 .. 10000 {
 		now += 10000
 		network.enqueue(client.tick(now)!, true, now)
 		network.enqueue(server.tick(now)!, false, now)
-		in_flight := network.packets.clone()
-		network.packets = []SimulatedDatagram{}
+		in_flight.clear()
+		in_flight << network.packets
+		network.packets.clear()
 		for datagram in in_flight {
 			if datagram.due > now {
 				network.packets << datagram
@@ -377,7 +382,7 @@ fn test_close_sends_fin_only_after_queued_data_is_sent() ! {
 	ack3 := server.poll(written.outgoing[1], 1210)!
 	round3 := client.poll(ack3.outgoing[0], 1310)!
 	assert client.queued_len() == 0
-	mut data_seqs := []u16{}
+	mut data_seqs := []u16{cap: written.outgoing.len + round2.outgoing.len + round3.outgoing.len - 1}
 	for datagram in written.outgoing {
 		data_seqs << decode_packet(datagram)!.seq_nr
 	}
@@ -740,18 +745,18 @@ fn test_malformed_headers_extensions_and_payloads() ! {
 		assert false, 'unknown packet type encoded'
 	}
 	valid := Packet{ kind: .state }.encode()!
+	mut bad_header := valid.clone()
 	for first in [u8(0x22), 0x51, 0xf1] {
-		mut bad := valid.clone()
-		bad[0] = first
-		if _ := decode_packet(bad) {
+		bad_header[0] = first
+		if _ := decode_packet(bad_header) {
 			assert false, 'bad type or version accepted'
 		}
 	}
 	for length in [0, 1, 3, 5] {
-		mut bad := valid.clone()
+		mut bad := []u8{len: valid.len + 2 + length}
+		copy(mut bad, valid)
 		bad[1] = 1
-		bad << [u8(0), u8(length)]
-		bad << []u8{len: length}
+		bad[valid.len + 1] = u8(length)
 		if _ := decode_packet(bad) {
 			assert false, 'bad SACK length accepted'
 		}
@@ -774,25 +779,29 @@ fn test_malformed_headers_extensions_and_payloads() ! {
 	}).encode() {
 		assert false, 'duplicate SACK accepted'
 	}
-	mut excessive := valid.clone()
+	mut excessive := []u8{cap: valid.len + 2 * (max_extensions + 1)}
+	excessive << valid
 	excessive[1] = 42
 	for _ in 0 .. max_extensions {
-		excessive << [u8(42), 0]
+		excessive << 42
+		excessive << 0
 	}
-	excessive << [u8(0), 0]
+	excessive << 0
+	excessive << 0
 	if _ := decode_packet(excessive) {
 		assert false, 'excessive extension chain accepted'
 	}
 }
 
 fn test_packet_round_trips_and_decode_owns_bytes() ! {
+	hello := 'hello'.bytes()
 	for kind in [PacketType.data, .fin, .state, .reset, .syn] {
 		packet := Packet{
 			kind:          kind
 			connection_id: 65535
 			timestamp:     0xffffffff
 			seq_nr:        65535
-			payload:       if kind in [.data, .fin] { 'hello'.bytes() } else { []u8{} }
+			payload:       if kind in [.data, .fin] { hello } else { []u8{} }
 		}
 		mut wire := packet.encode()!
 		decoded := decode_packet(wire)!

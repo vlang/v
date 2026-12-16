@@ -10,6 +10,10 @@ methods are found in the `builtin` module.
 Use `Builder` to accumulate bytes. Its `str()` method returns an independent, NUL-terminated
 copy of the accumulated content and clears the builder for reuse.
 
+Use `builder.try_write_string(text)` or `builder.try_write(bytes)` to append without growing
+the buffer. Both return `true` on success, including for empty input. If the input does
+not fit, they return `false` and leave the builder unchanged.
+
 ```v
 import strings
 

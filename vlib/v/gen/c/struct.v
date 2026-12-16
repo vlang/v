@@ -1160,11 +1160,7 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 		}
 	}
 	if !has_field {
-		g.write(if g.struct_type_is_empty(lookup_name) {
-			'E_STRUCT'
-		} else {
-			'0'
-		})
+		g.write(g.struct_zero_fill(lookup_name))
 	}
 	g.write('}')
 	if interface_fixed_fields.len > 0 {
@@ -1256,11 +1252,11 @@ fn (mut g FlatGen) gen_zeroed_union_init(node flat.Node, name string, lookup_nam
 	if heap {
 		if align := g.struct_decl_alignment_for_init_names(node.source_value_id(), lookup_name_id) {
 			align_arg := struct_decl_alignment_memdup_arg(align, name)
-			g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), ${align_arg}); })')
+			g.write(' v_aligned_memdup(&${tmp}, sizeof(${name}), ${align_arg}); })')
 		} else {
 			mut seen := map[u32]bool{}
 			if g.tc.requires_aligned_allocation(g.tc.parse_type(lookup_name_id)) || g.global_fixed_array_type_has_aligned_struct(g.tc.parse_type(lookup_name_id), mut seen) {
-				g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name})); })')
+				g.write(' v_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name})); })')
 			} else {
 				g.write(' memdup(&${tmp}, sizeof(${name})); })')
 			}
@@ -1697,7 +1693,7 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 		}
 	}
 	if !has_field {
-		g.write('0')
+		g.write(g.struct_zero_fill(lookup_name))
 	}
 	g.write('};')
 	for i in 0 .. fixed_fields.len {
@@ -1734,9 +1730,9 @@ fn (mut g FlatGen) gen_struct_init_with_fixed_array_fields_impl(node flat.Node, 
 		mut seen := map[u32]bool{}
 		if align := g.struct_decl_alignment_for_init_names(node.source_value_id(), flat.source_type_id(name)) {
 			align_arg := struct_decl_alignment_memdup_arg(align, name)
-			g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), ${align_arg});})')
+			g.write(' v_aligned_memdup(&${tmp}, sizeof(${name}), ${align_arg});})')
 		} else if g.tc.requires_aligned_allocation(g.tc.parse_type(lookup_name)) || g.global_fixed_array_type_has_aligned_struct(g.tc.parse_type(lookup_name), mut seen) {
-			g.write(' v3_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name}));})')
+			g.write(' v_aligned_memdup(&${tmp}, sizeof(${name}), V_ALIGNOF(${name}));})')
 		} else {
 			g.write(' memdup(&${tmp}, sizeof(${name}));})')
 		}
@@ -2026,7 +2022,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	if clean_init_type is types.ArrayFixed && node.children_count == 0 {
 		initializer := g.empty_fixed_array_initializer_string(clean_init_type)
 		if alignment := g.global_fixed_array_pointer_alignment(clean_init_type) {
-			g.write('(${name}*)v3_aligned_memdup(&(${name})${initializer}, sizeof(${name}), ${alignment})')
+			g.write('(${name}*)v_aligned_memdup(&(${name})${initializer}, sizeof(${name}), ${alignment})')
 		} else {
 			g.write('(${name}*)memdup(&(${name})${initializer}, sizeof(${name}))')
 		}
@@ -2078,12 +2074,12 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	if align := g.struct_decl_alignment_for_init_names(node.source_value_id(), lookup_name) {
 		align_arg = struct_decl_alignment_memdup_arg(align, name)
 		if interface_fixed_fields.len == 0 {
-			g.write('(${name}*)v3_aligned_memdup(&(${name}){')
+			g.write('(${name}*)v_aligned_memdup(&(${name}){')
 		}
 	} else if g.tc.requires_aligned_allocation(clean_init_type) || g.global_fixed_array_type_has_aligned_struct(clean_init_type, mut seen_aligned) {
 		align_arg = 'V_ALIGNOF(${name})'
 		if interface_fixed_fields.len == 0 {
-			g.write('(${name}*)v3_aligned_memdup(&(${name}){')
+			g.write('(${name}*)v_aligned_memdup(&(${name}){')
 		}
 	} else {
 		if interface_fixed_fields.len == 0 {
@@ -2252,11 +2248,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 		}
 	}
 	if !has_field {
-		g.write(if g.struct_type_is_empty(lookup_name) {
-			'E_STRUCT'
-		} else {
-			'0'
-		})
+		g.write(g.struct_zero_fill(lookup_name))
 	}
 	if interface_fixed_fields.len > 0 {
 		g.write('};')
@@ -2266,7 +2258,7 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 			g.write_fixed_field_copy('${interface_fixed_tmp}.${cfield}', g.a.child(field, 0), g.tc.parse_type(field.typ))
 		}
 		if align_arg.len > 0 {
-			g.write(' (${name}*)v3_aligned_memdup(&${interface_fixed_tmp}, sizeof(${name}), ${align_arg});})')
+			g.write(' (${name}*)v_aligned_memdup(&${interface_fixed_tmp}, sizeof(${name}), ${align_arg});})')
 		} else {
 			g.write(' (${name}*)memdup(&${interface_fixed_tmp}, sizeof(${name}));})')
 		}
@@ -2804,7 +2796,11 @@ fn (mut g FlatGen) gen_default_value_for_type(typ types.Type) {
 				g.gen_recursive_default_sum_value(clean_typ, mut recursive_sums)
 			} else {
 				ct := g.value_c_type(clean_typ)
-				g.write('${g.default_aggregate_open(ct)}0}')
+				if clean_typ is types.Struct {
+					g.write('${g.default_aggregate_open(ct)}${g.struct_zero_fill(clean_typ.source_type_id())}}')
+				} else {
+					g.write('${g.default_aggregate_open(ct)}0}')
+				}
 			}
 			return
 		}
@@ -2924,11 +2920,7 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 			}
 		}
 		if !has_field {
-			g.write(if g.struct_type_is_empty(sname_id) {
-				'E_STRUCT'
-			} else {
-				'0'
-			})
+			g.write(g.struct_zero_fill(sname_id))
 		}
 		g.write('}')
 		g.cpp_order_struct_initializer(cpp_start, ct, sname_id)
@@ -2938,6 +2930,13 @@ fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
 	if g.is_scalar_c_type(ct) {
 		g.write(g.scalar_zero_init(ct))
 		return
+	}
+	if clean_typ is types.ArrayFixed {
+		mut seen := map[u32]bool{}
+		if g.field_zero_fill(clean_typ, mut seen) != '0' {
+			g.write('${g.default_aggregate_open(ct)}}')
+			return
+		}
 	}
 	g.write('${g.default_aggregate_open(ct)}0}')
 }
@@ -6060,40 +6059,51 @@ fn (g &FlatGen) struct_fields_for_type(type_name_id u32) ?[]types.StructField {
 	return g.struct_fields_for_type_uncached(type_name_id)
 }
 
-fn (g &FlatGen) struct_type_is_empty(type_name_id u32) bool {
+// struct_zero_fill chooses the initializer while checking whether a struct is
+// empty. A nonempty aggregate starting with an empty member needs braces with
+// no positional zero. An interface or an opaque C type has no V layout to inspect.
+fn (mut g FlatGen) struct_zero_fill(type_name_id u32) string {
+	fields := g.struct_fields_for_type(type_name_id) or { return '0' }
+	if fields.len == 0 {
+		return if flat.source_type_query(type_name_id).has(.c_prefix) { '0' } else { 'E_STRUCT' }
+	}
+	first := unalias_type(fields[0].typ)
+	if first !is types.Struct && first !is types.ArrayFixed {
+		return '0'
+	}
 	mut seen := map[u32]bool{}
-	return g.struct_type_is_empty_inner(type_name_id, mut seen)
+	return g.struct_fields_zero_fill(type_name_id, fields, mut seen)
 }
 
-fn (g &FlatGen) struct_type_is_empty_inner(type_name_id u32, mut seen map[u32]bool) bool {
-	if seen[type_name_id] {
-		return false
-	}
-	fields := g.struct_fields_for_type(type_name_id) or { return false }
-	if fields.len == 0 {
-		return true
+fn (mut g FlatGen) struct_fields_zero_fill(type_name_id u32, fields []types.StructField, mut seen map[u32]bool) string {
+	if seen[type_name_id] || flat.source_type_query(type_name_id).has(.c_prefix) {
+		return '0'
 	}
 	seen[type_name_id] = true
 	defer {
 		seen.delete(type_name_id)
 	}
-	for field in fields {
-		if !g.type_is_effectively_empty(field.typ, mut seen) {
-			return false
+	for i, field in fields {
+		fill := g.field_zero_fill(field.typ, mut seen)
+		if fill != 'E_STRUCT' {
+			return if i == 0 { fill } else { '' }
 		}
 	}
-	return true
+	return 'E_STRUCT'
 }
 
-fn (g &FlatGen) type_is_effectively_empty(typ &types.Type, mut seen map[u32]bool) bool {
+fn (mut g FlatGen) field_zero_fill(typ &types.Type, mut seen map[u32]bool) string {
 	clean := unalias_type(typ)
 	if clean is types.Struct {
-		return g.struct_type_is_empty_inner(clean.source_type_id(), mut seen)
+		id := clean.source_type_id()
+		fields := g.struct_fields_for_type(id) or { return '0' }
+		return g.struct_fields_zero_fill(id, fields, mut seen)
 	}
 	if clean is types.ArrayFixed {
-		return g.type_is_effectively_empty(clean.elem_type, mut seen)
+		if g.fixed_array_len_is_zero(clean) { return '' }
+		return g.field_zero_fill(clean.elem_type, mut seen)
 	}
-	return false
+	return '0'
 }
 
 fn (g &FlatGen) struct_fields_for_type_uncached(type_name_id u32) ?[]types.StructField {
@@ -6601,9 +6611,9 @@ fn (mut g FlatGen) gen_heap_assoc_expr(node flat.Node) {
 	if align := g.heap_assoc_struct_alignment(node, target_type, target_name, ct) {
 		align_ct := g.struct_decl_alignment_c_type(target_name, ct)
 		align_arg := struct_decl_alignment_memdup_arg(align, align_ct)
-		g.write(' (${ct}*)v3_aligned_memdup(&${tmp}, sizeof(${ct}), ${align_arg});})')
+		g.write(' (${ct}*)v_aligned_memdup(&${tmp}, sizeof(${ct}), ${align_arg});})')
 	} else if g.tc.requires_aligned_allocation(types.unwrap_pointer(target_type)) || g.global_fixed_array_type_has_aligned_struct(types.unwrap_pointer(target_type), mut seen_aligned) {
-		g.write(' (${ct}*)v3_aligned_memdup(&${tmp}, sizeof(${ct}), V_ALIGNOF(${ct}));})')
+		g.write(' (${ct}*)v_aligned_memdup(&${tmp}, sizeof(${ct}), V_ALIGNOF(${ct}));})')
 	} else {
 		g.write(' (${ct}*)memdup(&${tmp}, sizeof(${ct}));})')
 	}
@@ -8643,9 +8653,13 @@ fn (mut g FlatGen) write_struct_field(_struct_name string, f types.StructField) 
 		}
 	}
 	if field_type is types.FnType {
-		c_abi_fn := g.struct_field_c_abi_fn_ptr_type(flat.source_type_id(_struct_name), f.name) or {
-			g.sum_slot_aware_field_type(raw_field_type) or { g.fn_ptr_type_key(field_type) }
+		encoded := g.struct_field_c_abi_fn_ptr_type(flat.source_type_id(_struct_name), f.name) or {
+			g.fn_ptr_signature_type(f.typ) or {
+				g.sum_slot_aware_field_type(raw_field_type) or { g.fn_ptr_type_key(field_type) }
+			}
 		}
+		callconv := g.tc.type_alias_attribute_value(f.typ.source_type_id(), 'callconv') or { '' }
+		c_abi_fn := naming.fn_ptr_with_callconv(encoded, callconv)
 		ct := g.resolve_fn_ptr_type(c_abi_fn)
 		g.writeln('\t${qualifier}${ct} ${field_cn};')
 	} else if field_type is types.ArrayFixed {
@@ -8753,6 +8767,9 @@ fn (mut g FlatGen) preseed_fn_ptr_type(typ types.Type) {
 		return
 	}
 	if typ is types.Alias {
+		if encoded := g.fn_ptr_signature_type(typ) {
+			if encoded.starts_with('fn_ptr:') { g.resolve_fn_ptr_type(encoded) }
+		}
 		g.preseed_fn_ptr_type(typ.base_type)
 		return
 	}

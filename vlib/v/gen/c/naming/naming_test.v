@@ -121,6 +121,25 @@ fn test_fn_ptr_encoded_round_trips_nested_keys() {
 	assert fn_ptr_encoded_params(nested_params) == [inner, 'i64']
 }
 
+fn test_fn_ptr_calling_convention_is_part_of_nested_signature_identity() {
+	plain := fn_ptr_encoded('u32', ['u32'])
+	stdcall := fn_ptr_with_callconv(plain, 'stdcall')
+	fastcall := fn_ptr_with_callconv(plain, 'fastcall')
+	assert fn_ptr_with_callconv(plain, '') == plain
+	assert fn_ptr_type_name(plain) != fn_ptr_type_name(stdcall)
+	assert fn_ptr_type_name(stdcall) != fn_ptr_type_name(fastcall)
+	assert fn_ptr_callconv(plain) == ''
+	assert fn_ptr_callconv(stdcall) == 'stdcall'
+	ret, params := fn_ptr_encoded_split(stdcall)
+	assert ret == 'u32'
+	assert fn_ptr_encoded_params(params) == ['u32']
+	outer := fn_ptr_with_callconv(fn_ptr_encoded(stdcall, [fastcall]), 'cdecl')
+	outer_ret, outer_params := fn_ptr_encoded_split(outer)
+	assert outer_ret == stdcall
+	assert fn_ptr_encoded_params(outer_params) == [fastcall]
+	assert fn_ptr_callconv(outer) == 'cdecl'
+}
+
 // A GNU feature macro exposes libc basename(), which conflicts with a plain
 // V `fn basename(...)` unless C generation uses a disjoint identifier.
 fn test_basename_libc_collision_under_gnu_source() {
@@ -223,8 +242,8 @@ fn test_is_operator_method_name_only_matches_operator_methods() {
 }
 
 fn test_word_name_needs_internal_namespace_matches_the_general_check() {
-	for name in ['main', 'strings__Builder__write', 'os.File.write', '__v3_internal_symbol_x',
-		'__v3_internal_symbol_a__b', 'a__v3_internal_symbol_', '_', 'a.b__c', '__v3_internal_symbol',
+	for name in ['main', 'strings__Builder__write', 'os.File.write', '__internal_symbol_x',
+		'__internal_symbol_a__b', 'a__internal_symbol_', '_', 'a.b__c', '__internal_symbol',
 		'pkg__static__method', 'pkg.static.method', 'pkg__static.method', 'pkg.static__method',
 		'pkg._static_.method', 'static', 'pkg.static_method'] {
 		assert word_name_needs_internal_namespace(name) == c_name_needs_internal_namespace(name), name
@@ -318,4 +337,11 @@ fn test_standard_math_function_names_do_not_collide_with_libc() {
 			assert c_name('C.${name}') == name, name
 		}
 	}
+}
+
+fn test_version_prefix_is_preserved_only_in_source_names() {
+	assert c_name('v3_point') == 'v3_point'
+	assert c_name('C.v3_point') == 'v3_point'
+	assert c_name('Point.+') == '__internal_symbol_op_Point__plus'
+	assert c_name('__internal_symbol_op_Point__plus') != c_name('Point.+')
 }

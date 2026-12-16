@@ -29,6 +29,7 @@ const ecdsa_p256_d = base64.url_decode(ecdsa_p256_d_b64u)
 const ecdsa_sig01_message = 'D28445A201260300A10442313154546869732069732074686520636F6E74656E742E58406520BBAF2081D7E0ED0F95F76EB0733D667005F7467CEC4B87B9381A6BA1EDE8E00DF29F32A37230F39A842A54821FDD223092819D7728EFB9D3A0080B75380B'
 const key_bound_unprotected_alg_message = 'D28440A201260442313154546869732069732074686520636F6E74656E742E584087DB0D2E5571843B78AC33ECB2830DF7B6E0A4D5B7376DE336B23C591C90C425317E56127FBE04370097CE347087B233BF722B64072BEB4486BDA4031D27244F'
 
+const reference_kid = '11'.bytes()
 const sample_payload = 'This is the content.'.bytes()
 const test_payload = 'payload'.bytes()
 
@@ -53,7 +54,7 @@ fn test_sign1_eddsa_matches_reference_vector() {
 	hp.algorithm = .eddsa
 	hp.content_type_int = u64(0)
 	mut hu := Headers{}
-	hu.kid = '11'.bytes()
+	hu.kid = reference_kid
 	got := sign1(sample_payload, key, protected: hp, unprotected: hu)!
 	assert got == eddsa_sig01_message
 }
@@ -85,7 +86,7 @@ fn test_sign1_ecdsa_p256_roundtrip() {
 	mut hp := Headers{}
 	hp.algorithm = .es256
 	mut hu := Headers{}
-	hu.kid = '11'.bytes()
+	hu.kid = reference_kid
 	signed := sign1(payload, priv_key, protected: hp, unprotected: hu)!
 	got := verify1(signed, pub_key)!
 	assert got == payload
@@ -557,29 +558,14 @@ fn test_sign1_decodes_indefinite_length_outer_array() {
 }
 
 // Tests for COSE_Sign — multi-signer signed messages.
-const sign_p256_x = 'usWxHK2PmfnHKwXPS54m0kTcGJ90UiglWiGahtagnv8'
-const sign_p256_y = 'IBOL-C3BttVivg-lSreASjpkttcsz-1rb7btKLv8EX4'
-const sign_p256_d = 'V8kgd2ZBRuh2dgyVINBUqpPDr7BOMGcF22CQMIUHtNM'
-
-const sign_eddsa_x_hex = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
-const sign_eddsa_d_hex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-
-const sign_eddsa_x = hex.decode(sign_eddsa_x_hex)!
-const sign_eddsa_d = hex.decode(sign_eddsa_d_hex)!
-const sign_payload = 'payload'.bytes()
-
 fn test_sign_two_signers_roundtrip() {
 	// One ES256 signer + one EdDSA signer over the same payload.
-	x_ec := base64.url_decode(sign_p256_x)
-	y_ec := base64.url_decode(sign_p256_y)
-	d_ec := base64.url_decode(sign_p256_d)
-
 	mut hp_ec := Headers{}
 	hp_ec.algorithm = .es256
 	mut hu_ec := Headers{}
-	hu_ec.kid = '11'.bytes()
+	hu_ec.kid = reference_kid
 	signer_ec := Signer{
-		key:         Key.ec2_private(.p_256, x_ec, y_ec, d_ec)
+		key:         Key.ec2_private(.p_256, ecdsa_p256_x, ecdsa_p256_y, ecdsa_p256_d)
 		protected:   hp_ec
 		unprotected: hu_ec
 	}
@@ -589,18 +575,19 @@ fn test_sign_two_signers_roundtrip() {
 	mut hu_ed := Headers{}
 	hu_ed.kid = 'ed'.bytes()
 	signer_ed := Signer{
-		key:         Key.okp_private(.ed25519, sign_eddsa_x, sign_eddsa_d)
+		key:         Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 		protected:   hp_ed
 		unprotected: hu_ed
 	}
 
-	signed := sign('multi-signed payload'.bytes(), [signer_ec, signer_ed])!
+	payload := 'multi-signed payload'.bytes()
+	signed := sign(payload, [signer_ec, signer_ed])!
 	msg := SignMessage.decode(signed)!
 	assert msg.signatures.len == 2
-	assert (msg.payload or { []u8{} }) == 'multi-signed payload'.bytes()
+	assert (msg.payload or { []u8{} }) == payload
 
 	// Verify the EC signer
-	pub_ec := Key.ec2_public(.p_256, x_ec, y_ec)
+	pub_ec := Key.ec2_public(.p_256, ecdsa_p256_x, ecdsa_p256_y)
 	msg.verify(0, pub_ec)!
 	if _ := msg.verify(0, pub_ec, detached_payload: 'other'.bytes()) {
 		assert false, 'detached input must not override an attached payload'
@@ -608,16 +595,16 @@ fn test_sign_two_signers_roundtrip() {
 		assert err.msg().contains('cannot be used when the message contains an attached payload')
 	}
 	// Verify the Ed signer
-	pub_ed := Key.okp_public(.ed25519, sign_eddsa_x)
+	pub_ed := Key.okp_public(.ed25519, eddsa_x)
 	msg.verify(1, pub_ed)!
 }
 
 fn test_sign_rejects_signer_without_alg() {
 	bad_signer := Signer{
-		key: Key.okp_private(.ed25519, sign_eddsa_x, sign_eddsa_d)
+		key: Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 		// no protected.algorithm
 	}
-	if _ := sign(sign_payload, [bad_signer]) {
+	if _ := sign(test_payload, [bad_signer]) {
 		assert false, 'must reject signer without algorithm'
 	} else {
 		assert err.msg().contains('must declare an algorithm')
@@ -625,7 +612,7 @@ fn test_sign_rejects_signer_without_alg() {
 }
 
 fn test_sign_rejects_more_than_max_signers() {
-	if _ := sign(sign_payload, []Signer{len: max_signers + 1}) {
+	if _ := sign(test_payload, []Signer{len: max_signers + 1}) {
 		assert false, 'creation must not exceed the decoder signer limit'
 	} else {
 		assert err.msg().contains('at most ${max_signers} signers')
@@ -667,10 +654,10 @@ fn test_sign_verify_wrong_signer_fails() {
 	mut hp := Headers{}
 	hp.algorithm = .eddsa
 	signer := Signer{
-		key:       Key.okp_private(.ed25519, sign_eddsa_x, sign_eddsa_d)
+		key:       Key.okp_private(.ed25519, eddsa_x, eddsa_d)
 		protected: hp
 	}
-	signed := sign(sign_payload, [signer])!
+	signed := sign(test_payload, [signer])!
 	msg := SignMessage.decode(signed)!
 	wrong := Key.okp_public(.ed25519, []u8{len: 32, init: 0})
 	if _ := msg.verify(0, wrong) {
@@ -737,9 +724,10 @@ fn test_sign1_p384_roundtrip() {
 	pub_key := Key.ec2_public(.p_384, p384_x, p384_y)
 	mut hp := Headers{}
 	hp.algorithm = .es384
-	signed := sign1('p384'.bytes(), priv_key, protected: hp)!
+	payload := 'p384'.bytes()
+	signed := sign1(payload, priv_key, protected: hp)!
 	got := verify1(signed, pub_key)!
-	assert got == 'p384'.bytes()
+	assert got == payload
 }
 
 fn test_verify1_accepts_p521_reference_vector() {
@@ -755,9 +743,10 @@ fn test_sign1_p521_roundtrip() {
 	pub_key := Key.ec2_public(.p_521, p521_x, p521_y)
 	mut hp := Headers{}
 	hp.algorithm = .es512
-	signed := sign1('p521'.bytes(), priv_key, protected: hp)!
+	payload := 'p521'.bytes()
+	signed := sign1(payload, priv_key, protected: hp)!
 	got := verify1(signed, pub_key)!
-	assert got == 'p521'.bytes()
+	assert got == payload
 }
 
 // A public point that is not on the curve must be refused when the key

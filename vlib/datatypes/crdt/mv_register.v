@@ -110,7 +110,7 @@ pub fn (mut r MVRegister[T]) merge(other &MVRegister[T]) {
 }
 
 // == checks whether two MVRegisters have the same causal context and live entries.
-pub fn (l MVRegister[T]) == (r MVRegister[T]) bool {
+pub fn (l &MVRegister[T]) == (r &MVRegister[T]) bool {
 	if l.clock.len != r.clock.len || l.entries.len != r.entries.len {
 		return false
 	}

@@ -257,7 +257,7 @@ fn (mut g FlatGen) gen_array_literal_value(node flat.Node, elem_type types.Type)
 	// initializers, and aborts with an internal `initializer overflow`.
 	g.write('${new_fn}(${count}, ${count}, sizeof(${sizeof_elem}), ')
 	if g.ccompiler == 'cplusplus' {
-		g.write('__v3_internal_symbol_cpp_array(')
+		g.write('__internal_symbol_cpp_array(')
 	}
 	g.write('(${c_elem}[${count}]){')
 	for i in 0 .. count {
@@ -343,12 +343,12 @@ fn (mut g FlatGen) gen_array_init_value(node flat.Node, elem_type types.Type) {
 
 fn (mut g FlatGen) gen_array_equality_literal_arg(names []string, arg_idx int, arg_id flat.NodeId, node flat.Node) bool {
 	if arg_idx !in [0, 1] || node.kind != .array_literal
-		|| !names.any(it in ['__v3_array_eq_raw', '__v3_array_eq_string', '__v3_array_eq_array']) {
+		|| !names.any(it in ['__v_array_eq_raw', '__v_array_eq_string', '__v_array_eq_array']) {
 		return false
 	}
 	// The string equality helper only reads data and len during this call.
 	// Borrow the compound literal instead of allocating an unowned array buffer.
-	if g.tc.autofree_mode && '__v3_array_eq_string' in names && g.ccompiler != 'cplusplus'
+	if g.tc.autofree_mode && '__v_array_eq_string' in names && g.ccompiler != 'cplusplus'
 		&& node.children_count > 0 {
 		count := node.children_count
 		g.write('((Array){.len = ${count}, .data = (string[${count}]){')
@@ -1078,7 +1078,7 @@ fn (mut g FlatGen) gen_array_method_call(node flat.Node, fn_node &flat.Node, arr
 			}
 		}
 		'contains' {
-			contains_fn := '__v3_array_contains_${array_lookup_suffix(arr.elem_type)}'
+			contains_fn := '__v_array_contains_${array_lookup_suffix(arr.elem_type)}'
 			g.write('${contains_fn}(')
 			g.gen_expr(base_id)
 			g.write(', ')
@@ -1086,7 +1086,7 @@ fn (mut g FlatGen) gen_array_method_call(node flat.Node, fn_node &flat.Node, arr
 			g.write(')')
 		}
 		'index' {
-			index_fn := '__v3_array_index_${array_lookup_suffix(arr.elem_type)}'
+			index_fn := '__v_array_index_${array_lookup_suffix(arr.elem_type)}'
 			g.write('${index_fn}(')
 			g.gen_expr(base_id)
 			g.write(', ')
@@ -1095,14 +1095,14 @@ fn (mut g FlatGen) gen_array_method_call(node flat.Node, fn_node &flat.Node, arr
 		}
 		'last_index' {
 			if suffix := array_last_index_suffix(arr.elem_type) {
-				index_fn := '__v3_array_last_index_${suffix}'
+				index_fn := '__v_array_last_index_${suffix}'
 				g.write('${index_fn}(')
 				g.gen_expr(base_id)
 				g.write(', ')
 				g.gen_expr(g.a.child(&node, 1))
 				g.write(')')
 			} else {
-				g.write('__v3_array_last_index_raw(')
+				g.write('__v_array_last_index_raw(')
 				g.gen_expr(base_id)
 				g.write(', &(${c_elem}[]){')
 				g.gen_expr_with_expected_type(g.a.child(&node, 1), arr.elem_type)
@@ -2115,10 +2115,10 @@ fn array_elem_can_use_scalar_store(elem_type types.Type) bool {
 // scalar_array_store_helper shares the typed store path across call sites.
 // The call site's temporary number keeps nested expansions disjoint.
 fn (mut g FlatGen) scalar_array_store_helper() {
-	store_base := '__v3_internal_symbol_scalar_store_base_##N'
-	store_index := '__v3_internal_symbol_scalar_store_index_##N'
-	store_value := '__v3_internal_symbol_scalar_store_value_##N'
-	g.write('#define __v3_internal_symbol_scalar_store(T, N, A, I, V) do { Array* ${store_base} = (A); int ${store_index} = (I); T ${store_value} = (V); ')
+	store_base := '__internal_symbol_scalar_store_base_##N'
+	store_index := '__internal_symbol_scalar_store_index_##N'
+	store_value := '__internal_symbol_scalar_store_value_##N'
+	g.write('#define __internal_symbol_scalar_store(T, N, A, I, V) do { Array* ${store_base} = (A); int ${store_index} = (I); T ${store_value} = (V); ')
 	// The RHS may change both the buffer and the length. Resolve the bounds and
 	// the destination only after it has finished, exactly as array__set does.
 	if 'no_bounds_checking' !in g.compile_defines {
@@ -2142,7 +2142,7 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 	g.tmp_count++
 	// Parenthesize each expression so commas in generated compound literals or
 	// statement expressions cannot split macro arguments.
-	g.write('__v3_internal_symbol_scalar_store(${c_elem}, ${tmp}, (')
+	g.write('__internal_symbol_scalar_store(${c_elem}, ${tmp}, (')
 	if !is_ptr {
 		g.write('&')
 	}
@@ -2158,11 +2158,11 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 // Share the fast path across append sites. Block-local temporaries evaluate
 // the destination and value once, in order, before inspecting the buffer.
 // Since len and cap are signed native ints, len < cap also rules out overflow.
-const scalar_array_push_macro = '#define __v3_internal_symbol_scalar_array_push(T, dst, val) do { ' +
-	'Array* __v3_internal_symbol_a = dst; T __v3_internal_symbol_v = val; ' +
-	'if (__v3_internal_symbol_a->len >= 0 && __v3_internal_symbol_a->len < __v3_internal_symbol_a->cap && !(__v3_internal_symbol_a->flags & ArrayFlags__is_slice)) { ' +
-	'((T*)__v3_internal_symbol_a->data)[__v3_internal_symbol_a->len] = __v3_internal_symbol_v; __v3_internal_symbol_a->len++; ' +
-	'} else { array_push(__v3_internal_symbol_a, &__v3_internal_symbol_v); } } while (0)'
+const scalar_array_push_macro = '#define __internal_symbol_scalar_array_push(T, dst, val) do { ' +
+	'Array* __internal_symbol_a = dst; T __internal_symbol_v = val; ' +
+	'if (__internal_symbol_a->len >= 0 && __internal_symbol_a->len < __internal_symbol_a->cap && !(__internal_symbol_a->flags & ArrayFlags__is_slice)) { ' +
+	'((T*)__internal_symbol_a->data)[__internal_symbol_a->len] = __internal_symbol_v; __internal_symbol_a->len++; ' +
+	'} else { array_push(__internal_symbol_a, &__internal_symbol_v); } } while (0)'
 
 // gen_scalar_array_push_call_stmt handles the scalar append calls produced by
 // transform, leaving growth, slice detachment and invalid lengths to the runtime.
@@ -2219,7 +2219,7 @@ fn (mut g FlatGen) gen_scalar_array_push_call_stmt(id flat.NodeId, node flat.Nod
 	}
 	// Parenthesize both arguments so commas in compound literals stay inside
 	// the argument when the C preprocessor expands the macro.
-	g.write('__v3_internal_symbol_scalar_array_push(${g.value_c_type(arr.elem_type)}, (')
+	g.write('__internal_symbol_scalar_array_push(${g.value_c_type(arr.elem_type)}, (')
 	g.gen_expr(array_id)
 	g.write('), (')
 	g.gen_expr_with_expected_type(scalar_id, arr.elem_type)
@@ -2272,8 +2272,8 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 	// store uses it: a source local named `array` hides the lowercase C typedef.
 	tmp := g.tmp_count
 	g.tmp_count++
-	array_tmp := '__v3_internal_symbol_array_store_base_${tmp}'
-	index_tmp := '__v3_internal_symbol_array_store_index_${tmp}'
+	array_tmp := '__internal_symbol_array_store_base_${tmp}'
+	index_tmp := '__internal_symbol_array_store_index_${tmp}'
 	g.write('{ Array* ${array_tmp} = ')
 	if is_ptr {
 		g.gen_expr(base_id)
@@ -2289,7 +2289,7 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 	lhs_text := '(*((${c_elem}*)((${array_tmp})->data) + (${index_tmp})))'
 	// The RHS may grow the array. Finish computing the value before resolving
 	// the final element address, so no pointer into the old allocation survives.
-	value_text := '__v3_internal_symbol_array_store_value_${tmp}'
+	value_text := '__internal_symbol_array_store_value_${tmp}'
 	g.write('${c_elem} ${value_text} = ')
 	if assign_op == .assign {
 		g.gen_expr_with_expected_type(rhs_id, elem_type)
@@ -2493,7 +2493,7 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 			if method_name := g.assign_struct_operator_method(arr_type.elem_type, node.op) {
 				// The RHS can change the element or grow the array. Snapshot the
 				// receiver before evaluating it, just like a direct element store.
-				value_text := '__v3_internal_symbol_array_store_value_${tmp}'
+				value_text := '__internal_symbol_array_store_value_${tmp}'
 				g.write('; ${c_elem} ${value_text} = *(${c_elem}*)array_get(*_a${tmp}, _i${tmp}); ')
 				g.write('${value_text} = ')
 				g.gen_array_compound_operator(method_name, value_text, arr_type.elem_type,

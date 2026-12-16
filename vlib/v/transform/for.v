@@ -128,11 +128,7 @@ fn (mut t Transformer) transform_for_body(id NodeId, node Node) []NodeId {
 		not_cond := t.make_prefix(.not, t.make_paren(new_cond))
 		// The condition guard has no source scope or loop-control cleanup site.
 		// Its break still runs any defers registered by the condition prelude.
-		condition_break := t.a.add_node(Node{
-			kind:  .break_stmt
-			flags: flat.node_flags(true, false)
-		})
-		break_block := t.make_block_skip_scope_drops([condition_break])
+		break_block := t.make_block_skip_scope_drops([t.make_added_break()])
 		guarded_body << t.make_if_with_skip_ownership_drops(not_cond, break_block, t.make_empty())
 		guarded_body << new_body
 		loop_cond = t.make_bool_literal(true)
@@ -186,8 +182,7 @@ fn (mut t Transformer) unsigned_inclusive_for_post_body(cond_id NodeId, post_id 
 	mut post_body := []NodeId{}
 	done := t.unsigned_loop_post_would_overflow(loop_node.value, loop_type, post_expr.op)
 	t.annotate(done, flat.source_type_bool)
-	break_stmt := t.a.add(.break_stmt)
-	post_body << t.make_if(done, t.make_block([break_stmt]), t.make_empty())
+	post_body << t.make_if(done, t.make_block([t.make_added_break()]), t.make_empty())
 	post_body << t.transform_stmt(post_id)
 	return UnsignedInclusiveForPost{
 		cond:        new_cond
@@ -1139,7 +1134,7 @@ fn (mut t Transformer) lower_iterator_for_in(id NodeId, node Node, key_id NodeId
 	], optional_elem_type)
 	next_decl := t.make_decl_assign_typed(next_name, next_call, optional_elem_type)
 	no_value := t.make_prefix(.not, t.make_named_selector(next_name, 'ok', flat.source_type_bool))
-	break_if_done := t.make_if(no_value, t.make_block([t.a.add(.break_stmt)]), t.make_empty())
+	break_if_done := t.make_if(no_value, t.make_block([t.make_added_break()]), t.make_empty())
 	elem_decls := t.make_guard_value_decls(elem_name, t.make_selector(t.make_ident(next_name),
 		'value', elem_type_id), elem_type_id)
 	mut loop_body := []NodeId{}
@@ -1867,4 +1862,13 @@ fn (t &Transformer) for_in_fixed_array_len_id(source_id u32) u32 {
 
 fn (t &Transformer) for_in_fixed_array_len_text(s string) string {
 	return source_type_name(t.for_in_fixed_array_len_id(source_type_id(s)))
+}
+
+// make_added_break returns a `break` that the transformer adds to a loop. The checker
+// never saw it, so it takes no loop-control drop slot: cgen finds the drops of each
+// `break` and `continue` by their order.
+fn (mut t Transformer) make_added_break() NodeId {
+	id := t.a.add(.break_stmt)
+	t.a.nodes[id].set_skip_ownership_drops(true)
+	return id
 }

@@ -33,7 +33,7 @@ fn set_u64(mut b []u8, pos int, v u64) {
 
 fn put_name(mut b []u8, pos int, s string, max int) {
 	assert s.len <= max
-	for i, c in s.bytes() {
+	for i, c in s {
 		b[pos + i] = c
 	}
 }
@@ -130,7 +130,7 @@ fn build_macho64() []u8 {
 	b[symoff + 21] = 1
 	set_u64(mut b, symoff + 24, 0x100000240)
 	// String table.
-	for i, c in strtab.bytes() {
+	for i, c in strtab {
 		b[stroff + i] = c
 	}
 	return b

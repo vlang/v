@@ -209,7 +209,19 @@ fn main() {
 }
 ```
 
-The guard is the idiomatic form, because it cannot be forgotten.
+A comparison with `none` still checks the original option inside a smart cast, even when
+parentheses surround the variable.
+
+```v
+fn main() {
+	value := ?int(42)
+	if value != none {
+		// vfmt off
+		assert (value) != none
+		// vfmt on
+	}
+}
+```
 
 Use the narrowed value on the right of `value == none || ...`, where that operand
 runs only when the option is present. The `else` branch of `if value == none`

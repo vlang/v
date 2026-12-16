@@ -561,11 +561,12 @@ fn (mut t Transformer) lower_array_init_to_runtime(id NodeId, node Node) NodeId 
 	post := t.make_increment(idx_name)
 	elem_lhs := t.make_index(t.make_ident(tmp_name), t.make_ident(idx_name), elem_type)
 	// `init:` expressions may reference the magic `index` variable, which V binds to
-	// the current element index. Declare it inside the loop body so it resolves to the
-	// generated loop counter instead of leaking to an external symbol (e.g. libc `index`).
-	index_decl := t.make_decl_assign_typed('index', t.make_ident(idx_name), flat.source_type_int)
+	// the current element index. Its uses are replaced by the generated loop counter
+	// below (substitute_ident_expr), so it resolves neither to an external symbol (e.g.
+	// libc `index`) nor to a local of the function. No local named `index` is declared
+	// in the loop: the function may have one of its own, and a declaration here would
+	// give that local the type of the counter for the statements after the initialiser.
 	mut loop_body := []NodeId{}
-	loop_body << index_decl
 	loop_body << default_pending
 	if init_expr_id >= 0 {
 		saved_pending := t.take_pending()
@@ -768,6 +769,12 @@ fn (mut t Transformer) transform_owned_array_literal_element_from_source(elem_id
 		t.wrap_sum_value(elem_id, elem_type_id)
 	} else {
 		t.transform_expr_for_type(elem_id, elem_type_id)
+	}
+	// Substituting `index` detaches the initializer from its field. A single
+	// interpolated string can then lower to the borrowed value itself.
+	if elem_id != source_id && t.a.node(source_id).kind == .string_interp
+		&& t.string_interp_part_borrows_string(value) {
+		return t.make_compiler_default_clone_value(value, flat.source_type_string, false)
 	}
 	// Index substitution creates nodes without the checker's ownership decisions.
 	// Consult the original initializer while cloning the substituted runtime value.
@@ -2105,7 +2112,7 @@ fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value
 	if resolved_type_shape.has(.pointer) {
 		clone_name := t.new_temp('owned_array_escape_value')
 		body << t.make_decl_assign_typed(clone_name, owned_value, array_type)
-		owned_value = t.make_call_typed('v3_heap_array', [t.make_ident(clone_name)], typ_id)
+		owned_value = t.make_call_typed('v_heap_array', [t.make_ident(clone_name)], typ_id)
 	}
 	body << t.make_assign_without_ownership_drop(bound, owned_value)
 	t.pending_stmts << t.make_if_with_skip_ownership_drops(is_slice,
@@ -2564,6 +2571,28 @@ fn (mut t Transformer) lower_array_insert_call(node Node, fn_node Node, base_typ
 	}
 	args << t.make_prefix(.amp, t.make_ident(value_name))
 	return t.make_call_typed(if prepend { 'array__prepend' } else { 'array__insert' }, args, flat.source_type_void)
+}
+
+// lower_array_try_push_call lowers `a.try_push(v)`/`a.try_insert(i, v)` to the
+// fallible builtin calls, which copy the value only when the array already has
+// spare capacity. The value is materialized once, like `array.insert` does.
+fn (mut t Transformer) lower_array_try_push_call(node Node, fn_node Node, base_type_id u32, elem_type_id u32) ?NodeId {
+	insert := fn_node.value == 'try_insert'
+	value_slot := if insert { 2 } else { 1 }
+	if node.children_count <= value_slot || fn_node.children_count == 0 { return none }
+	base_id := t.first_child(fn_node)
+	base := t.transform_lvalue(base_id)
+	mut args := [t.runtime_addr(base, base_type_id)]
+	if insert {
+		args << t.transform_expr_for_type(t.child(node, 1), flat.source_type_int)
+	}
+	value := t.transform_expr_for_type(t.child(node, value_slot), elem_type_id)
+	value_name := t.new_temp('arr_val')
+	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
+	args << t.make_prefix(.amp, t.make_ident(value_name))
+	target := if insert { 'array__try_insert' } else { 'array__try_push' }
+	t.mark_fn_used(target)
+	return t.make_call_typed(target, args, flat.source_type_bool)
 }
 
 fn (mut t Transformer) lower_array_push_many_call(node Node, fn_node Node, base_type_id u32, elem_type_id u32) ?NodeId {
@@ -3235,12 +3264,13 @@ fn (mut t Transformer) transform_array_predicate(predicate_id NodeId, default_el
 			}
 		}
 	}
-	elem_name := if lambda_param.len > 0 { lambda_param } else { default_elem_name }
+	// A lambda parameter belongs to the callback, even when an enclosing local has that name.
+	elem_name := default_elem_name
 	old_elem_id := t.var_type(elem_name)
 
 	t.set_var_type_with_raw(elem_name, elem_type_id, raw_elem_type_id)
 	predicate_source := if lambda_param.len > 0 {
-		predicate_expr_id
+		t.substitute_ident(predicate_expr_id, lambda_param, elem_name)
 	} else {
 		t.substitute_ident(predicate_expr_id, 'it', elem_name)
 	}
@@ -3346,13 +3376,13 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 			}
 		}
 	}
-	elem_name := if lambda_param.len > 0 { lambda_param } else { elem_name_default }
+	elem_name := elem_name_default
 	elem_decl := t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
 	old_elem_id := t.var_type(elem_name)
 
 	t.set_var_type_with_raw(elem_name, elem_type, t.array_receiver_raw_elem_type(fn_node, elem_type))
 	predicate_source := if lambda_param.len > 0 {
-		predicate_expr_id
+		t.substitute_ident(predicate_expr_id, lambda_param, elem_name)
 	} else {
 		t.substitute_ident(predicate_expr_id, 'it', elem_name)
 	}
@@ -3449,9 +3479,9 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 		}
 	}
 	mut map_fn_name := ''
-	elem_name := if lambda_param.len > 0 { lambda_param } else { t.new_temp('map_it') }
+	elem_name := t.new_temp('map_it')
 	mapped_source := if lambda_param.len > 0 {
-		map_id
+		t.substitute_ident(map_id, lambda_param, elem_name)
 	} else {
 		t.substitute_ident(map_id, 'it', elem_name)
 	}
@@ -6133,12 +6163,18 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 		}
 		return new_id
 	}
+	if node.kind == .sizeof_expr && node.children_count == 0 && node.value_text() == name {
+		// A bare sizeof operand can be stored as text instead of an identifier child.
+		return t.add_unary(t.make_ident(replacement), Node{ kind: .sizeof_expr, typ: flat.source_type_uint })
+	}
 	if node.kind == .lambda_expr && node.children_count > 1 {
-		first := t.first_child_node(node)
-		if first.kind == .ident && first.value == name { return id }
+		for i in 0 .. node.children_count - 1 {
+			param := t.a.child_node(&node, i)
+			if param.kind == .ident && param.value == name { return id }
+		}
 	}
 	if node.kind == .fn_literal && !t.fn_literal_captures_name(id, name) { return id }
-	if node.kind == .call && node.children_count > 1 {
+	if name == 'it' && node.kind == .call && node.children_count > 1 {
 		fn_id := t.first_child(node)
 		fn_node := t.node_value(fn_id)
 		if fn_node.kind == .selector && fn_node.value in ['any', 'all', 'count', 'filter', 'map']
@@ -6146,7 +6182,12 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 			mut new_children := []NodeId{cap: node.children_count}
 			new_children << t.substitute_ident(fn_id, name, replacement)
 			for i in 1 .. node.children_count {
-				new_children << t.child(node, i)
+				arg := t.child(node, i)
+				new_children << if t.a.node(arg).kind == .lambda_expr {
+					t.substitute_ident(arg, name, replacement)
+				} else {
+					arg
+				}
 			}
 			return t.copy_node_with_children(Node{ ...node, is_mut: false }, new_children)
 		}
@@ -6156,7 +6197,7 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		child := t.a.node(child_id)
-		if name == 'it' && node.kind == .array_init && child.kind == .field_init && child.value == 'init' {
+		if name in ['it', 'index'] && node.kind == .array_init && child.kind == .field_init && child.value == 'init' {
 			new_children << child_id
 			continue
 		}
@@ -6174,9 +6215,20 @@ fn (mut t Transformer) substitute_ident_expr(id NodeId, name string, replacement
 	if id < 0 || name == '' || replacement < 0 { return id }
 	node := t.node_value(id)
 	if node.kind == .ident && node.value == name { return replacement }
+	if name == 'index' && node.kind == .sizeof_expr && node.children_count == 0
+		&& node.value_text() == name {
+		// `sizeof(index)` names the variable without an identifier node. The `index` of
+		// an array initialiser is an `int`.
+		return t.make_sizeof_type(flat.source_type_int)
+	}
 	if node.kind == .lambda_expr && node.children_count > 1 {
 		first := t.first_child_node(node)
 		if first.kind == .ident && first.value == name { return id }
+	}
+	if node.kind == .fn_literal && !t.fn_literal_captures_name(id, name) {
+		// A function literal sees the name only through a capture: without one, a
+		// parameter or a local of that name in it is the literal's own variable.
+		return id
 	}
 	if node.children_count == 0 { return id }
 	mut new_children := []NodeId{cap: node.children_count}
@@ -6430,7 +6482,7 @@ fn (mut t Transformer) lower_string_bytes_any_all_call(node Node, bytes_call_id 
 	decided := if is_all { t.make_prefix(.not, t.make_paren(predicate)) } else { predicate }
 	loop_body << t.make_if(decided, t.make_block([
 		t.make_assign(t.make_ident(result_name), t.make_bool_literal(!is_all)),
-		t.a.add(.break_stmt),
+		t.make_added_break(),
 	]), t.make_empty())
 	prefix << t.make_for_stmt(init, cond, post, loop_body, Node{})
 	t.pending_stmts << prefix
@@ -6809,7 +6861,7 @@ fn (t &Transformer) array_default_sort_runtime_helper(elem_type_id u32) ?string 
 		flat.source_type_i64, flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
 		flat.source_type_u64, flat.source_type_isize, flat.source_type_uint, flat.source_type_rune,
 		flat.source_type_char] {
-		return 'v3_array_sort_${flat.source_type_name(clean_comparison_type_id_4)}'
+		return 'v_array_sort_${flat.source_type_name(clean_comparison_type_id_4)}'
 	}
 	return none
 }

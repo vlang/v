@@ -222,13 +222,13 @@ fn test_direct_array_access_makes_element_stores_direct() {
 	generated := linux_array_codegen()!
 
 	direct_store := direct_store_body(generated, 'direct_store')
-	assert direct_store.contains('(*((u64*)((__v3_internal_symbol_array_store_base_0)->data) + (__v3_internal_symbol_array_store_index_0))) = '), direct_store
+	assert direct_store.contains('(*((u64*)((__internal_symbol_array_store_base_0)->data) + (__internal_symbol_array_store_index_0))) = '), direct_store
 	assert !direct_store.contains('array__set'), direct_store
-	assert !direct_store.contains('__v3_internal_symbol_scalar_store('), direct_store
+	assert !direct_store.contains('__internal_symbol_scalar_store('), direct_store
 
 	direct_add := direct_store_body(generated, 'direct_add')
-	assert direct_add.contains('__v3_internal_symbol_array_store_value_0 += '), direct_add
-	assert direct_add.contains('(*((u64*)((__v3_internal_symbol_array_store_base_0)->data) + (__v3_internal_symbol_array_store_index_0))) = __v3_internal_symbol_array_store_value_0;'), direct_add
+	assert direct_add.contains('__internal_symbol_array_store_value_0 += '), direct_add
+	assert direct_add.contains('(*((u64*)((__internal_symbol_array_store_base_0)->data) + (__internal_symbol_array_store_index_0))) = __internal_symbol_array_store_value_0;'), direct_add
 	assert !direct_add.contains('array__set'), direct_add
 
 	direct_bits := direct_store_body(generated, 'direct_bits')
@@ -257,7 +257,7 @@ fn test_direct_array_access_makes_element_stores_direct() {
 	// and the index are hoisted into temporaries: a call in either place has to
 	// run once, not once per mention of the lvalue.
 	direct_pow_from_call := direct_store_body(generated, 'direct_pow_from_call')
-	assert direct_pow_from_call.contains('Array* __v3_internal_symbol_array_store_base_0 = &arr_of(*a); int __v3_internal_symbol_array_store_index_0 = 0;'), direct_pow_from_call
+	assert direct_pow_from_call.contains('Array* __internal_symbol_array_store_base_0 = &arr_of(*a); int __internal_symbol_array_store_index_0 = 0;'), direct_pow_from_call
 	assert direct_pow_from_call.split('arr_of(*a)').len == 2, direct_pow_from_call
 
 	// An element type that needs its own lowering keeps the bounds-checked store,
@@ -271,12 +271,12 @@ fn test_direct_array_access_makes_element_stores_direct() {
 	// Without the attribute the store keeps its bounds check, which is what makes
 	// the two functions a pair rather than one behaviour tested twice.
 	checked_store := direct_store_body(generated, 'checked_store')
-	assert checked_store.contains('__v3_internal_symbol_scalar_store(u64,'), checked_store
-	helper_declaration := '#define __v3_internal_symbol_scalar_store('
+	assert checked_store.contains('__internal_symbol_scalar_store(u64,'), checked_store
+	helper_declaration := '#define __internal_symbol_scalar_store('
 	assert generated.contains(helper_declaration)
 	checked_helper := generated.all_after(helper_declaration).all_before('\n')
 	assert checked_helper.contains('>= 0 && '), checked_helper
-	assert checked_helper.contains(' < __v3_internal_symbol_scalar_store_base_##N->len)'), checked_helper
+	assert checked_helper.contains(' < __internal_symbol_scalar_store_base_##N->len)'), checked_helper
 	assert checked_helper.contains('else { array__set('), checked_helper
 
 	checked_add := direct_store_body(generated, 'checked_add')

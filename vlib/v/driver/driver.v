@@ -254,6 +254,7 @@ struct V3ModuleCacheState {
 mut:
 	c_build_dir               string
 	object_compiler           V3CachedObjectCompiler
+	unit_digests              &CUnitDigestMemo = &CUnitDigestMemo{}
 	objects_only              bool // the program unit is compiled and linked with the objects directly: no dylib, no program plan
 	no_program_declarations   bool // nothing reads the declarations of the program unit on its own: no dev dylib, no generic or incremental plan
 	force_source              bool
@@ -4458,7 +4459,7 @@ fn v3_parallel_c_declaration_header(prefix string, vroot string) (string, string
 		native_source := native_directives.str()
 		variables, complete := modulecache.c_source_static_variable_identifiers(native_source)
 		if !complete || modulecache.c_source_replicated_function_has_static_storage(native_source)
-			|| variables.keys().any(!it.starts_with('_v3_lit_') && !it.starts_with('_str_')) {
+			|| variables.keys().any(!it.starts_with('_v_lit_') && !it.starts_with('_str_')) {
 			reason = 'native C declarations may contain shared state'
 		}
 	}
@@ -6086,7 +6087,7 @@ fn v3_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, us
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -6118,6 +6119,24 @@ fn with_executable_postfix(path string, target_os string) string {
 		return path
 	}
 	return path + '.exe'
+}
+
+// A project may contain a child directory named after the project itself.
+// Only adjust implicit executable paths, after applying the target suffix.
+fn project_executable_path(path string, target_os string) string {
+	if !os.is_dir(path) {
+		return path
+	}
+	suffix := if pref.normalized_os(target_os) == 'windows' && path.ends_with('.exe') {
+		'.exe'
+	} else {
+		''
+	}
+	mut base := path[..path.len - suffix.len] + '.out'
+	for os.is_dir(base + suffix) {
+		base += '.out'
+	}
+	return base + suffix
 }
 
 fn c_executable_bin_file_for_target(path string, target_os string, is_shared bool, is_o bool, c_only bool) string {
@@ -11706,6 +11725,24 @@ $if !skip_fastc ? {
 		return aggregate_args
 	}
 
+	// fastc_pieces_have_native_includes reports a quoted `#include` in generated FastC C other
+	// than the builtin helper headers.
+	fn fastc_pieces_have_native_includes(pieces []string, vroot string) bool {
+		for piece in pieces {
+			mut start := 0
+			for {
+				index := piece.index_after('#include "', start) or { break }
+				line_end := piece.index_after('\n', index) or { piece.len }
+				include_arg := piece[index + '#include '.len..line_end].trim_space()
+				if !cgen.include_arg_is_builtin_abi_helper(include_arg, vroot) {
+					return true
+				}
+				start = line_end
+			}
+		}
+		return false
+	}
+
 	// compile_v3_fastc_clang_source keeps FastC generation and uses Clang for native interop.
 	fn compile_v3_fastc_clang_source(pieces []string, units fastc.FastcUnitLayout, bin_file string, prefs &pref.Preferences, environment_flags []string, source_flags []string, user_flags []string, link_flags []string, sdk_root string, compiler string, is_debug bool, uses_threads bool, c_opt_level string) V3FastCCompileResult {
 		build_dir := os.join_path_single(os.dir(os.abs_path(bin_file)), '.fastc-clang-${tempname.unique_token()}')
@@ -11744,10 +11781,15 @@ $if !skip_fastc ? {
 		if sdk_root != '' { compile_flags << ['-isysroot', sdk_root] }
 		if is_debug { compile_flags << '-g' }
 		compile_flags << c_object_compile_flags(flags)
-		if c_flags_need_objective_c(flags) { compile_flags << ['-x', 'objective-c'] }
+		// As cgen does for Darwin and a compiler other than TinyCC, a native include makes
+		// the program Objective-C without opening the header: Apple headers expose
+		// Objective-C declarations based on `__OBJC__`.
+		needs_objective_c := c_flags_need_objective_c(flags)
+			|| (prefs.normalized_target_os() in ['macos', 'ios'] && fastc_pieces_have_native_includes(pieces, prefs.vroot))
+		if needs_objective_c { compile_flags << ['-x', 'objective-c'] }
 		// Objective-C includes can define private helpers used throughout the V program.
 		// Keep their declarations and definitions in the same translation unit.
-		mut paths := fastc.fastc_write_c_units(os.join_path_single(build_dir, 'src'), pieces, units, if c_flags_need_objective_c(flags) {
+		mut paths := fastc.fastc_write_c_units(os.join_path_single(build_dir, 'src'), pieces, units, if needs_objective_c {
 			1
 		} else {
 			fastc.fastc_tcc_job_count(prefs)
@@ -11877,7 +11919,7 @@ $if !skip_fastc ? {
 		}
 		uses_zygote := zygote_plan.paths.len > 0
 		payload_compile := spawn fastc.fastc_payload_object(tcc_path, compile_args, payload.pieces,
-			build_dir, payload_cache_enabled)
+			build_dir, payload_cache_enabled, bin_file)
 		// The program's translation units are compiled by concurrent TinyCC
 		// processes and linked; a program that does not split is compiled as
 		// one file.
@@ -12279,6 +12321,7 @@ pub fn run(args []string) {
 	mut verbose := false
 	mut show_timings := false
 	mut show_instructions := false
+	mut show_regalloc_stats := false
 	mut silent := false
 	mut deferred_implicit_tcc_warning := ''
 	mut skip_notices := false
@@ -12987,6 +13030,9 @@ pub fn run(args []string) {
 			show_timings = true
 			show_instructions = true
 			i++
+		} else if args[i] == '-show-regalloc-stats' {
+			show_regalloc_stats = true
+			i++
 		} else if args[i] in ['-new-generic-solver', '-progress', '-use-os-system-to-run'] {
 			// v3 uses its current generic solver without a legacy selection switch.
 			// `-progress` selects a reporter in the test runner, not in the compiler.
@@ -13360,8 +13406,10 @@ pub fn run(args []string) {
 	// Compiler bootstraps use the arena. A hosted C self-build can explicitly
 	// opt out of the arena and select Boehm for large imported graphs.
 	compiler_without_gc := building_v && !v3_compiler_requests_boehm(backend, gc_mode, no_prealloc)
-	disable_gc := v3_configure_runtime_gc(compiler_without_gc, cross_output, target_os, target_arch,
-		backend, gc_mode, mut user_defines, mut compile_values)
+	c_source_output := cross_output || output_file.ends_with('.c')
+		|| pref.normalized_os(target_os.trim_space().to_lower()) == 'cross'
+	disable_gc := v3_configure_runtime_gc(compiler_without_gc, cross_output, c_source_output,
+		target_os, target_arch, backend, gc_mode, mut user_defines, mut compile_values)
 	if 'no_system_libc' in user_defines {
 		// Cached hosted artifacts may include system startup or collector objects.
 		no_cache = true
@@ -13653,6 +13701,9 @@ pub fn run(args []string) {
 		// The executable suffix does not belong to the requested generated C path.
 		bin_file = target_bin_file
 	}
+	if !explicit_output && !is_shared && !is_o && backend != 'wasm' && os.is_dir(input_file) {
+		bin_file = project_executable_path(bin_file, target.os)
+	}
 	validate_windows_icon_option(icon_path, target.os, backend, is_shared, is_o, c_only,
 		generate_c_project) or {
 		eprintln(err.msg())
@@ -13791,6 +13842,7 @@ pub fn run(args []string) {
 	// Parse directly to flat AST
 	if tcc_dylib { retry_compilation = !tcc_dylib_no_retry }
 	mut prefs := pref.new_preferences()
+	prefs.show_regalloc_stats = show_regalloc_stats
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
 	prefs.meta_limit = meta_limit
 	prefs.check_overflow = check_overflow
@@ -14265,10 +14317,11 @@ pub fn run(args []string) {
 					exit(1)
 				}
 			}
-			fastc_result := if c_compiler_explicit && effective_c_compiler == 'clang' {
+			use_clang := c_compiler_explicit && effective_c_compiler == 'clang'
+			fastc_result := if use_clang {
 				compile_v3_fastc_clang_source(fastc_pieces, fastc_generation.units, fastc_bin_file, prefs, environment_c_flags, fastc_generation.c_flags, user_c_flags, link_ld_flags, fastc_sdk_root, c_compiler, is_debug, fastc_generation.uses_threads, c_opt_level)
 			} else {
-				compile_v3_fastc_tcc_generation(&fastc_generation, fastc_bin_file, prefs, environment_c_flags, user_c_flags, link_ld_flags, fastc_sdk_root, is_debug, prefs.building_v && !is_debug && !no_cache && !fastc_bench, keep_c, parallel_cc, native_compiler_version, mut prestarted_fastc_units)
+				compile_v3_fastc_tcc_generation(&fastc_generation, fastc_bin_file, prefs, environment_c_flags, user_c_flags, link_ld_flags, fastc_sdk_root, is_debug, prefs.building_v && !is_debug && !no_cache && !fastc_bench, !no_cache && !fastc_bench, keep_c, parallel_cc, native_compiler_version, mut prestarted_fastc_units)
 			}
 
 			if os.getenv('FASTC_BENCH_PHASES') != '' {
@@ -14291,7 +14344,7 @@ pub fn run(args []string) {
 				}
 			}
 			if show_c_output && fastc_result.output.len > 0 {
-				header := '======== Output of ${if c_compiler_explicit && effective_c_compiler == 'clang' {
+				header := '======== Output of ${if use_clang {
 					'Clang'
 				} else {
 					'TinyCC'
@@ -14325,9 +14378,9 @@ pub fn run(args []string) {
 				total_us := driver_sw.elapsed().microseconds()
 				total_lines := source_file_line_count(fastc_generation.source_paths, map[int]&compiler_token.File{})
 				mloc_per_s := f64(total_lines) / f64(total_us)
-				eprintln('fastc-bench-total: files=${fastc_generation.source_paths.len} lines=${total_lines} total=${f64(total_us) / 1000.0:.2f}ms throughput=${mloc_per_s:.3f} MLOC/s (includes TinyCC)')
+				eprintln('fastc-bench-total: files=${fastc_generation.source_paths.len} lines=${total_lines} total=${f64(total_us) / 1000.0:.2f}ms throughput=${mloc_per_s:.3f} MLOC/s (includes ${if use_clang { 'Clang' } else { 'TinyCC' }})')
 			}
-			b.step('tcc')
+			b.step(if use_clang { 'clang' } else { 'tcc' })
 			b.metric('generated C size', fastc_generation.c_size(), 'bytes')
 			if retain_backend_c {
 				fastc.write_c_pieces(output_file, fastc_generation.c_pieces) or {
@@ -14542,6 +14595,7 @@ pub fn run(args []string) {
 	mut unchanged_build_source_reads := map[string]V3SourceRead{}
 	mut unchanged_build_output_listing := ''
 	unchanged_build_cache_enabled := native_compiler_cacheable && backend in ['c', 'arm64']
+		&& target.os != 'wasm32_emscripten'
 		&& v3_compiler_runs_background_c_work() && explicit_output && !should_run
 		&& prefs.hot_fn.len == 0 && !c_only && !is_o && !is_shared && !is_test_command && !is_debug && !race
 		&& !is_v3_test_file(input_file, backend, target)
@@ -15603,6 +15657,7 @@ pub fn run(args []string) {
 	// build said about the program. Builds that leave more than an executable behind
 	// (debug symbols, C sources, profiles, coverage, a test report) run in full.
 	program_executable_enabled := backend == 'c' && cache_state.manager.enabled
+		&& target.os != 'wasm32_emscripten'
 		&& persistent_program_cache && !c_only && !is_o && !is_shared && !is_liveshared
 		&& !is_livemain && !is_selfhost && !use_cached_dev_dylib && !is_debug && !is_c_debug
 		&& !race && !is_repl && !is_crun && !is_direct_vsh && test_files.len == 0
@@ -17609,6 +17664,8 @@ pub fn run(args []string) {
 				test_run_only:        run_only
 				exact_used_fns:       true
 				use_native_c_sources: true
+				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
+				force_bounds_checks:  prefs.force_bounds_checking
 				target:               ssa.TargetData{
 					os:   prefs.target.os
 					arch: 'amd64'
@@ -17637,6 +17694,9 @@ pub fn run(args []string) {
 			mut g := amd64.Gen.new_with_options(m, amd64.GenOptions{
 				optimize_runtime: is_prod
 			})
+			if prefs.show_regalloc_stats {
+				g.enable_regalloc_stats()
+			}
 			g.validate_c_extern_calls() or {
 				eprintln(err.msg())
 				exit(1)
@@ -17890,6 +17950,9 @@ pub fn run(args []string) {
 			m.release_codegen_analysis_metadata()
 
 			mut g := arm64.Gen.new(m)
+			if prefs.show_regalloc_stats {
+				g.enable_regalloc_stats(verbose)
+			}
 			g.descriptor_args = is_prod && !is_o && !is_shared && prefs.hot_fn.len == 0
 				&& !prefs.is_livemain && !prefs.is_liveshared && target.os == 'macos'
 				&& 'freestanding' !in prefs.user_defines
@@ -18103,8 +18166,11 @@ pub fn run(args []string) {
 		mut cc_dir_moved := false
 		mut cc_src := output_file
 		mut cc_out := ''
-		cc_output_name := c_compiler_output_name_for_target(prefs.normalized_target_os(), is_shared,
-			is_o)
+		cc_output_name := if target.os == 'wasm32_emscripten' && !is_shared && !is_o {
+			os.file_name(bin_file)
+		} else {
+			c_compiler_output_name_for_target(prefs.normalized_target_os(), is_shared, is_o)
+		}
 		if !c_only {
 			cc_dir = os.join_path_single(v3_output_dir(bin_file), '.${os.base(bin_file)}.v3cc.${tempname.unique_token()}')
 			// tcc.exe is not long-path aware, so a build dir near MAX_PATH cannot hold its files.
@@ -20056,6 +20122,13 @@ Please install the corresponding development package/libraries and make sure the
 					&c_object_cache_stats, [cc_dir, cache_state.manager.dir,
 						os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs'), unchanged_build_cache_dir]))
 		}
+		if target.os == 'wasm32_emscripten' && !is_shared && !is_o {
+			publish_emscripten_companions(staged_binary, bin_file, verbose || show_cc) or {
+				eprintln('failed to finalize Emscripten companion files for ${bin_file}: ${err}')
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
+			}
+		}
 		print_post_link_step(verbose || show_cc, post_link_move_step(staged_binary, bin_file))
 		os.mv(staged_binary, bin_file) or {
 			eprintln('failed to finalize ${bin_file}: ${err}')
@@ -21019,6 +21092,7 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 	mut raw_declarations := ''
 	mut declarations := ''
 	mut has_declarations := false
+	mut declaration_index := V3ModuleDeclarationIndex{}
 	scopes := parse_v3_interface_scopes(interface_impl_signature)
 	if resolve_flag_specific_cache_objects(mut state, tc.a, object_base, scopes) {
 		restart_v3_after_cache_invalidation(state.c_build_dir)
@@ -21117,6 +21191,8 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 				}
 				declarations = cache_source_without_cached_native_inputs(raw_declarations, state, false)
 				has_declarations = true
+				// Every module object without native inputs is compiled with this text.
+				declaration_index = new_v3_module_declaration_index(declarations)
 			}
 			bundle_compile_scope := prealloc_scope_begin_for_v3()
 			mut bundle_body := strings.new_builder(4096)
@@ -21128,12 +21204,12 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 			bundle_code := bundle_body.str()
 			bundle_declarations := prune_cached_native_function_prototypes(raw_declarations, state, bundle_roots)
 			bundle_native := cache_source_with_cached_native_inputs(bundle_declarations, state, bundle_roots)
-			module_source := if bundle_native.has_native {
-				'#define V3CACHE_PROGRAM_UNIT 1\n' + prune_foreign_program_wrappers(bundle_native.source, bundle_code) + '#undef V3CACHE_PROGRAM_UNIT\n' + bundle_native.remaining_includes + bundle_code
+			module_c_source := if bundle_native.has_native {
+				v3_cached_object_c_source('#define V3CACHE_PROGRAM_UNIT 1\n' + prune_foreign_program_wrappers(bundle_native.source, bundle_code) + '#undef V3CACHE_PROGRAM_UNIT\n' + bundle_native.remaining_includes + bundle_code)
 			} else {
-				prune_foreign_program_wrappers(declarations, bundle_code) + bundle_code
+				declaration_index.object_c_source(bundle_code)
 			}
-			compiled := compile_v3_cached_object(state.object_compiler, bundle_entry, module_source, c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, bundle_dependencies, state, 'builtin') or {
+			compiled := compile_v3_cached_object_c_source(state.object_compiler, bundle_entry, module_c_source, c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, bundle_dependencies, state, 'builtin') or {
 				prealloc_scope_leave_for_v3(bundle_compile_scope)
 				message := err.msg().clone()
 				prealloc_scope_free_for_v3(bundle_compile_scope)
@@ -21217,6 +21293,8 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 				}
 				declarations = cache_source_without_cached_native_inputs(raw_declarations, state, false)
 				has_declarations = true
+				// Every module object without native inputs is compiled with this text.
+				declaration_index = new_v3_module_declaration_index(declarations)
 			}
 			module_compile_scope := prealloc_scope_begin_for_v3()
 			module_declarations := prune_cached_native_function_prototypes(raw_declarations, state, [
@@ -21225,12 +21303,12 @@ fn prepare_v3_module_cache(generated_source string, cache_used_fns &map[string]b
 			native := cache_source_with_cached_native_inputs(module_declarations, state, [
 				module_name,
 			])
-			module_source := if native.has_native {
-				'#define V3CACHE_PROGRAM_UNIT 1\n' + prune_foreign_program_wrappers(native.source, body) + '#undef V3CACHE_PROGRAM_UNIT\n' + native.remaining_includes + body
+			module_c_source := if native.has_native {
+				v3_cached_object_c_source('#define V3CACHE_PROGRAM_UNIT 1\n' + prune_foreign_program_wrappers(native.source, body) + '#undef V3CACHE_PROGRAM_UNIT\n' + native.remaining_includes + body)
 			} else {
-				prune_foreign_program_wrappers(declarations, body) + body
+				declaration_index.object_c_source(body)
 			}
-			compiled := compile_v3_cached_object(state.object_compiler, entry, module_source, c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, dependencies, state, module_name) or {
+			compiled := compile_v3_cached_object_c_source(state.object_compiler, entry, module_c_source, c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, dependencies, state, module_name) or {
 				prealloc_scope_leave_for_v3(module_compile_scope)
 				message := err.msg().clone()
 				prealloc_scope_free_for_v3(module_compile_scope)
@@ -21927,18 +22005,18 @@ fn cache_module_auto_str_types(mut state V3ModuleCacheState, entry modulecache.E
 // C of a module object calls, by `helper_types` (see auto_str_helper_types). They
 // are recorded with the header of the module, see cache_module_auto_str_types.
 fn cache_object_auto_str_types(body string, helper_types map[string]string) []string {
-	if helper_types.len == 0 || !body.contains('__v3_autostr_') {
+	if helper_types.len == 0 || !body.contains('__v_autostr_') {
 		return []string{}
 	}
 	mut seen := map[string]bool{}
 	mut names := []string{}
 	mut pos := 0
 	for {
-		at := body.index_after_('__v3_autostr_', pos)
+		at := body.index_after_('__v_autostr_', pos)
 		if at < 0 {
 			break
 		}
-		mut end := at + '__v3_autostr_'.len
+		mut end := at + '__v_autostr_'.len
 		for end < body.len && (body[end].is_letter() || body[end].is_digit() || body[end] == `_`) {
 			end++
 		}
@@ -21967,7 +22045,7 @@ fn auto_str_helper_types(a &flat.FlatAst) map[string]string {
 	for idx in 0 .. a.nodes.len {
 		node := unsafe { &a.nodes[idx] }
 		if node.kind != .fn_decl || node.children_count == 0
-			|| !node.value.starts_with('__v3_autostr_') || node.value in helper_types {
+			|| !node.value.starts_with('__v_autostr_') || node.value in helper_types {
 			continue
 		}
 		param := a.child_node(node, 0)
@@ -23219,8 +23297,8 @@ fn v3_cached_c_unit_source(source string, owner bool) string {
 
 const v3_program_wrappers_begin = '/* V3CACHE_PROGRAM_WRAPPERS */'
 const v3_program_wrappers_end = '/* V3CACHE_PROGRAM_WRAPPERS_END */'
-const v3_callback_identity_case = '\tif (__v3_identity_candidate == (__v3_callback_identity_fn)'
-const v3_callback_identity_fn = '__v3_callback_identity'
+const v3_callback_identity_case = '\tif (__v_identity_candidate == (__v_callback_identity_fn)'
+const v3_callback_identity_fn = '__v_callback_identity'
 
 // v3_cached_object_program_compile_signature tells the module objects of two
 // programs apart when their generated C differs in a way that reaches the
@@ -23443,7 +23521,7 @@ fn prune_cached_program_wrappers(prefix string, body string) string {
 // prune_foreign_program_wrappers drops, from the declarations that a module
 // object is compiled with, the wrappers that the code of the object does not
 // refer to. `body` is that code. A wrapper that a kept wrapper calls stays, and
-// `__v3_callback_identity` knows the wrappers that stay.
+// `__v_callback_identity` knows the wrappers that stay.
 // What a wrapper section holds besides `static` functions and declarations stays
 // in every object (see v3_opaque_program_wrappers), and can refer to a wrapper as
 // the code does: a function that is not `static` calls one, a variable is
@@ -23452,16 +23530,47 @@ fn prune_foreign_program_wrappers(declarations string, body string) string {
 	if !declarations.contains(v3_program_wrappers_begin) {
 		return declarations
 	}
+	index := new_v3_program_wrapper_index(declarations)
+	return index.without_lines(index.foreign_lines(body))
+}
+
+// V3ProgramWrapperIndex is what prune_foreign_program_wrappers reads of the
+// declarations that the module objects of a build are compiled with, taken down
+// once: the text is the same for every module, and only the code that refers to
+// its wrappers is not.
+struct V3ProgramWrapperIndex {
+	declarations string
+	// The `static` functions of the wrapper sections, in the order of the text.
+	names []string
+	// The lines of each function, with those of its declarations ahead of it:
+	// what goes when no code refers to the function.
+	function_lines map[string][]int
+	texts          map[string]string
+	// The lines of `__v_callback_identity` that know a wrapper, by wrapper.
+	identity_lines map[string][]int
+	// What the sections hold that stays in every object, and can refer to a wrapper.
+	retained string
+	// The offset of each line, and `declarations.len` last, when the lines of the
+	// text, each written with a newline, are the text. `lines` otherwise.
+	line_starts []int
+	lines       []string
+}
+
+// new_v3_program_wrapper_index indexes the wrapper sections of `declarations`.
+fn new_v3_program_wrapper_index(declarations string) &V3ProgramWrapperIndex {
+	if !declarations.contains(v3_program_wrappers_begin) {
+		return &V3ProgramWrapperIndex{
+			declarations: declarations
+		}
+	}
 	lines := declarations.split_into_lines()
 	items := v3_program_wrapper_items(lines)
 	mut functions := map[string]int{}
 	mut prototypes := map[string][]int{}
-	mut pending := map[string]bool{}
 	mut retained := strings.new_builder(128)
 	for i, item in items {
 		if item.function.len > 0 {
 			functions[item.function] = i
-			pending[item.function] = true
 		} else if !item.declares {
 			retained.writeln(item.text)
 		} else {
@@ -23471,12 +23580,72 @@ fn prune_foreign_program_wrappers(declarations string, body string) string {
 			}
 		}
 	}
-	if pending.len == 0 {
-		return declarations
+	mut names := []string{cap: functions.len}
+	mut function_lines := map[string][]int{}
+	mut texts := map[string]string{}
+	mut identity_lines := map[string][]int{}
+	for name, function in functions {
+		names << name
+		texts[name] = items[function].text
+		mut item_indexes := [function]
+		// The declaration of a function ahead of its definition goes with it.
+		item_indexes << prototypes[name]
+		mut dropped := []int{}
+		for item_index in item_indexes {
+			item := items[item_index]
+			for line in item.first_line .. item.first_line + item.lines {
+				dropped << line
+			}
+		}
+		function_lines[name] = dropped
+	}
+	if function := functions[v3_callback_identity_fn] {
+		item := items[function]
+		for line in item.first_line .. item.first_line + item.lines {
+			if lines[line].starts_with(v3_callback_identity_case) {
+				identity_lines[lines[line][v3_callback_identity_case.len..].all_before(')')] << line
+			}
+		}
+	}
+	// Offsets stand for lines only in a text that writing its lines back, each
+	// with a newline, leaves as it is.
+	normal := !declarations.contains_u8(`\r`) && declarations[declarations.len - 1] == `\n`
+	mut line_starts := []int{}
+	if normal {
+		line_starts = []int{cap: lines.len + 1}
+		mut offset := 0
+		for line in lines {
+			line_starts << offset
+			offset += line.len + 1
+		}
+		line_starts << offset
+	}
+	return &V3ProgramWrapperIndex{
+		declarations:   declarations
+		names:          names
+		function_lines: function_lines
+		texts:          texts
+		identity_lines: identity_lines
+		retained:       retained.str()
+		line_starts:    line_starts
+		lines:          if normal { []string{} } else { lines }
+	}
+}
+
+// foreign_lines returns the lines of the declarations that hold the wrappers
+// which `body`, the code of a module object, does not refer to: line numbers
+// from 0, ascending and distinct. The list is empty when every wrapper stays.
+fn (x &V3ProgramWrapperIndex) foreign_lines(body string) []int {
+	if x.names.len == 0 {
+		return []int{}
+	}
+	mut pending := map[string]bool{}
+	for name in x.names {
+		pending[name] = true
 	}
 	mut referring := [body]
-	if retained.len > 0 {
-		referring << retained.str()
+	if x.retained.len > 0 {
+		referring << x.retained
 	}
 	for pending.len > 0 {
 		mut added := strings.new_builder(256)
@@ -23489,7 +23658,7 @@ fn prune_foreign_program_wrappers(declarations string, body string) string {
 				pending.delete(name)
 				if name != v3_callback_identity_fn {
 					// The identity function names every wrapper; that is not a call.
-					added.writeln(items[functions[name]].text)
+					added.writeln(x.texts[name])
 				}
 			}
 		}
@@ -23500,36 +23669,52 @@ fn prune_foreign_program_wrappers(declarations string, body string) string {
 		referring = [added.str()]
 	}
 	if pending.len == 0 {
-		return declarations
+		return []int{}
 	}
-	mut dropped_lines := map[int]bool{}
+	mut dropped := []int{}
 	for name, _ in pending {
-		mut dropped_items := [functions[name]]
-		// The declaration of a function ahead of its definition goes with it.
-		dropped_items << prototypes[name]
-		for index in dropped_items {
-			item := items[index]
-			for line in item.first_line .. item.first_line + item.lines {
-				dropped_lines[line] = true
-			}
-		}
+		dropped << x.function_lines[name]
 	}
 	if v3_callback_identity_fn !in pending {
-		if index := functions[v3_callback_identity_fn] {
-			item := items[index]
-			for line in item.first_line .. item.first_line + item.lines {
-				if lines[line].starts_with(v3_callback_identity_case)
-					&& pending[lines[line][v3_callback_identity_case.len..].all_before(')')] {
-					dropped_lines[line] = true
-				}
-			}
+		for name, _ in pending {
+			dropped << x.identity_lines[name]
 		}
 	}
-	mut out := strings.new_builder(declarations.len)
-	for i, line in lines {
-		if !dropped_lines[i] {
+	// No two wrappers share a line, and the identity function stays here.
+	dropped.sort()
+	return dropped
+}
+
+// without_lines returns the declarations without their lines `dropped`, which
+// foreign_lines returned.
+@[direct_array_access]
+fn (x &V3ProgramWrapperIndex) without_lines(dropped []int) string {
+	if dropped.len == 0 {
+		return x.declarations
+	}
+	mut out := strings.new_builder(x.declarations.len)
+	if x.line_starts.len == 0 {
+		mut next := 0
+		for i, line in x.lines {
+			if next < dropped.len && dropped[next] == i {
+				next++
+				continue
+			}
 			out.writeln(line)
 		}
+		return out.str()
+	}
+	mut run_start := 0
+	for line in dropped {
+		if line > run_start {
+			// The kept lines between two dropped ones are adjacent bytes of the text.
+			out.write_string(unsafe { x.declarations.substr_unsafe(x.line_starts[run_start], x.line_starts[line]) })
+		}
+		run_start = line + 1
+	}
+	last := x.line_starts.len - 1
+	if last > run_start {
+		out.write_string(unsafe { x.declarations.substr_unsafe(x.line_starts[run_start], x.line_starts[last]) })
 	}
 	return out.str()
 }
@@ -23698,8 +23883,45 @@ fn (state &V3ModuleCacheState) print_module_cache_notice(module_name string) {
 }
 
 fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.Entry, source string, c_standard string, opt_flag string, pic_flag string, warning_flags string, generated_c_flags []string, objective_c bool, dependencies map[string]string, state &V3ModuleCacheState, module_name string) !bool {
-	// Whole-program declarations include literals from other modules, including
-	// the V build hash. Only literals referenced by this object belong in its C.
+	return compile_v3_cached_object_c_source(compiler, entry, v3_cached_object_c_source(source), c_standard, opt_flag, pic_flag, warning_flags, generated_c_flags, objective_c, dependencies, state, module_name)
+}
+
+// v3_cached_object_c_source returns the C that the object of a module is
+// compiled from, for its declarations and code `source`.
+// Whole-program declarations include literals from other modules, including
+// the V build hash. Only literals referenced by this object belong in its C.
+fn v3_cached_object_c_source(source string) string {
+	return modulecache.prune_unreferenced_static_string_definitions(v3_cached_c_unit_source(source, false))
+}
+
+// V3ModuleDeclarationIndex is what the per-module steps read of the declarations
+// that the module objects of a build are compiled with. The text is the same
+// for every module without native inputs, so it is split and searched once.
+struct V3ModuleDeclarationIndex {
+	wrappers &V3ProgramWrapperIndex         = unsafe { nil }
+	literals &modulecache.StaticStringIndex = unsafe { nil }
+}
+
+// new_v3_module_declaration_index indexes `declarations`.
+fn new_v3_module_declaration_index(declarations string) V3ModuleDeclarationIndex {
+	return V3ModuleDeclarationIndex{
+		wrappers: new_v3_program_wrapper_index(declarations)
+		literals: modulecache.new_static_string_index(declarations)
+	}
+}
+
+// object_c_source returns what
+// `v3_cached_object_c_source(prune_foreign_program_wrappers(declarations, body) + body)`
+// returns for the indexed declarations.
+fn (x &V3ModuleDeclarationIndex) object_c_source(body string) string {
+	foreign := x.wrappers.foreign_lines(body)
+	return x.literals.prune_unreferenced(v3_cached_c_unit_source('', false), foreign,
+		body) or { v3_cached_object_c_source(x.wrappers.without_lines(foreign) + body) }
+}
+
+// compile_v3_cached_object_c_source compiles the object of a module from
+// `c_source`, which v3_cached_object_c_source returned.
+fn compile_v3_cached_object_c_source(compiler V3CachedObjectCompiler, entry modulecache.Entry, c_source string, c_standard string, opt_flag string, pic_flag string, warning_flags string, generated_c_flags []string, objective_c bool, dependencies map[string]string, state &V3ModuleCacheState, module_name string) !bool {
 	// V module bodies use C pointers to Objective-C runtime objects. ARC belongs
 	// to the native owner; it rejects those pointers in e.g. libdispatch calls.
 	module_flags := if state.native_bridge {
@@ -23707,9 +23929,10 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 	} else {
 		generated_c_flags
 	}
-	c_source := modulecache.prune_unreferenced_static_string_definitions(v3_cached_c_unit_source(source, false))
 	compile_signature := v3_cached_object_compile_signature(compiler, c_standard, opt_flag, pic_flag, warning_flags, module_flags, objective_c, '')
-	c_source_hash := sha256.hexhash(c_source)
+	// The units of a build start with the same declarations, which are hashed once.
+	mut unit_digests := state.unit_digests
+	c_source_hash := unit_digests.hexhash(c_source)
 	pooled := v3_shared_module_object_hashed(entry, compiler, c_source_hash, compile_signature,
 		dependencies)
 	if v3_restore_shared_module_object(pooled, entry, c_source, c_source_hash) { return false }
@@ -23719,7 +23942,18 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 	// stable cache basename in a unique directory so recompiles remain byte-for-byte
 	// reproducible without sacrificing concurrent-writer isolation. The directory
 	// does not repeat that basename: on Windows the whole path must fit MAX_PATH.
-	tmp_dir := os.join_path_single(os.dir(entry.c_source), '.tmp.${unique}')
+	mut tmp_dir := os.join_path_single(os.dir(entry.c_source), '.tmp.${unique}')
+	mut tmp_object := '${entry.object}.tmp.${unique}'
+	$if windows {
+		if tmp_dir.len + 1 + os.file_name(entry.c_source).len >= 240 || tmp_object.len >= 240 {
+			// Leave room for the C toolchain's temporary files without changing
+			// cache keys or GCC's recorded source basename. The cache root is on
+			// the same volume as the configuration directory.
+			cache_root := os.dir(os.dir(entry.c_source))
+			tmp_dir = os.join_path_single(cache_root, '.tmp.${tempname.compact_unique_token()}')
+			tmp_object = os.join_path_single(tmp_dir, 'obj.o')
+		}
+	}
 	os.mkdir_all(tmp_dir)!
 	tmp_source := os.join_path(tmp_dir, os.file_name(entry.c_source))
 	defer {
@@ -23732,7 +23966,6 @@ fn compile_v3_cached_object(compiler V3CachedObjectCompiler, entry modulecache.E
 	os.write_file(tmp_source, c_source)!
 	mut flags := c_object_compile_flags(module_flags)
 	flags = flags.filter(!c_flag_is_object_file(it))
-	tmp_object := '${entry.object}.tmp.${unique}'
 	mut args := compiler.args.clone()
 	if objective_c {
 		args << ['-x', 'objective-c']

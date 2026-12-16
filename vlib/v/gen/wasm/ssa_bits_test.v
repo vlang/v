@@ -543,3 +543,49 @@ pub fn run_alias_param() int {
 	assert inst2.call('run_wrong_ret_i64', [])![0].as_i64() == 105
 	assert inst2.call('run_signed_param', [])![0].as_i32() == 55
 }
+
+fn test_ssa_wasm_sqrt_intrinsic_requires_stdlib_source_and_exact_types() ! {
+	dir := bits_test_dir('sqrt_source')
+	defer { os.rmdir_all(dir) or {} }
+	math_dir := os.join_path(dir, 'vlib', 'math')
+	os.mkdir_all(math_dir)!
+	src_path := os.join_path(math_dir, 'sqrt.v')
+	for param in ['f64', 'Real'] {
+		os.write_file(src_path, "module math
+
+type Real = f64
+
+@[export: 'sqrt']
+pub fn sqrt(x ${param}) f64 {
+	return f64(x)
+}
+
+@[export: 'sqrtf']
+pub fn sqrtf(x f32) f64 {
+	return f64(x)
+}
+")!
+		mut p := parser.Parser.new(pref.new_preferences())
+		mut a := p.parse_file(src_path)
+		defer { a.free_parents() }
+		assert !p.diagnostics.any(it.severity == 'error:'), p.diagnostics.str()
+		mut tc := types.TypeChecker.new(a)
+		tc.collect(a)
+		_ = tc.check_semantics_opt(false)
+		assert tc.errors.len == 0, tc.errors.str()
+		tc.annotate_types()
+		transform.transform(mut a, &tc)
+		mut meta := Gen.new(a, &tc, map[string]bool{})
+		for root in ['', math_dir, dir] {
+			meta.set_vroot(root)
+			cfg := meta.ssa_configuration()!
+			if root == dir && param == 'f64' {
+				assert cfg.bits_intrinsics == {
+					'math.sqrt': u8(0x9f)
+				}
+			} else {
+				assert cfg.bits_intrinsics.len == 0
+			}
+		}
+	}
+}

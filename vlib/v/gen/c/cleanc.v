@@ -1232,6 +1232,7 @@ mut:
 	decl_attrs                    map[int][]string
 	decl_attrs_by_source_position map[u64][]string
 	c_decl_abi_names              map[string]string
+	c_decl_callconvs              map[string]string
 	c_extern_forced_decls         map[string]bool
 	export_c_abi_decls            map[string]flat.NodeId
 	main_export_owners            map[string][]string
@@ -1409,6 +1410,7 @@ mut:
 	generic_method_candidates       map[u32]map[string][]GenericMethodCandidate
 	spawn_wrapper_names             map[string]string
 	spawn_wrapper_defs              []string
+	closure_wasm_pool_calls         map[int]string // wasm32: closure creation call node -> its trampoline pool
 	spawn_wrapper_defs_seen         map[string]bool
 	callback_wrapper_names          map[string]string
 	callback_wrapper_defs           []string
@@ -1668,7 +1670,7 @@ pub fn (mut g FlatGen) set_tcc_program_unit(enabled bool) {
 
 // set_native_function_aliases redirects qualified C function references to owner pointers.
 pub fn (mut g FlatGen) set_native_function_aliases(names []string) {
-	for name in names { g.native_function_aliases[name] = 'v3_native_bridge_' + name }
+	for name in names { g.native_function_aliases[name] = 'v_native_bridge_' + name }
 }
 
 // set_prod controls production-only code generation such as removing assertions.
@@ -2236,6 +2238,7 @@ pub fn FlatGen.new() FlatGen {
 		decl_attrs:                         map[int][]string{}
 		decl_attrs_by_source_position:      map[u64][]string{}
 		c_decl_abi_names:                   map[string]string{}
+		c_decl_callconvs:                   map[string]string{}
 		c_extern_forced_decls:              map[string]bool{}
 		export_c_abi_decls:                 map[string]flat.NodeId{}
 		main_export_owners:                 map[string][]string{}
@@ -4515,6 +4518,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.decl_attrs.clear()
 	g.decl_attrs_by_source_position.clear()
 	g.c_decl_abi_names.clear()
+	g.c_decl_callconvs.clear()
 	g.c_extern_forced_decls.clear()
 	g.export_c_abi_decls.clear()
 	g.main_export_owners.clear()
@@ -5652,7 +5656,7 @@ fn (mut g FlatGen) gen_vgc_global_array_roots() {
 	if 'vgc' !in g.compile_defines {
 		return
 	}
-	g.writeln('void v3_vgc_mark_global_arrays(void) {')
+	g.writeln('void v_vgc_mark_global_arrays(void) {')
 	for name, typ in g.global_types {
 		if name.starts_with('C.') || name in g.c_extern_global_names {
 			continue
@@ -6092,7 +6096,7 @@ fn c_identifier_continue(c u8) bool {
 }
 
 fn cache_string_symbol(value string) string {
-	return '_v3_lit_${content_symbol_suffix(value)}'
+	return '_v_lit_${content_symbol_suffix(value)}'
 }
 
 // content_symbol_suffix names a symbol after what it holds rather than after
@@ -7237,8 +7241,13 @@ fn (mut g FlatGen) collect_c_flags_from_directives() {
 		}
 		mut flags := []string{}
 		mut at_start := false
+		flag_text := if g.output_cross_c {
+			c_cross_flag_text(node.typ_text(), g.compiler_vroot, cur_file)
+		} else {
+			node.typ_text()
+		}
 		if node.value == 'flag' {
-			flags, at_start = c_flag_args_with_start_marker(node.typ_text(), g.compiler_vroot, cur_file,
+			flags, at_start = c_flag_args_with_start_marker(flag_text, g.compiler_vroot, cur_file,
 				g.target, g.compile_values)
 		} else if node.value == 'pkgconfig' {
 			flags = c_pkgconfig_flags(node.typ_text(), 'v_bare_static' in g.compile_defines)
@@ -7250,7 +7259,7 @@ fn (mut g FlatGen) collect_c_flags_from_directives() {
 			// need linkage metadata even when the current host would not link them.
 			mut linkage_args := flags
 			if g.output_cross_c {
-				linkage_args, _ = c_flag_args_with_start_marker(c_directive_strip_target_prefix(node.typ_text()),
+				linkage_args, _ = c_flag_args_with_start_marker(c_directive_strip_target_prefix(flag_text),
 					g.compiler_vroot, cur_file, g.target, g.compile_values)
 			}
 			mut linkage_flags := []string{cap: linkage_args.len}
@@ -8052,6 +8061,12 @@ const c_builtin_abi_helper_header_paths = [
 // (e.g. `/tmp/vlib/os/filelock/filelock_helpers.h`), silently losing its
 // declarations from the translation unit; anchoring at `vroot` suppresses only the
 // helper actually shipped under the running V installation.
+// include_arg_is_builtin_abi_helper reports whether a quoted include names one of
+// the superseded builtin helper headers, which do not make a unit Objective-C.
+pub fn include_arg_is_builtin_abi_helper(include_arg string, vroot string) bool {
+	return c_include_arg_is_builtin_abi_helper(include_arg, vroot)
+}
+
 fn c_include_arg_is_builtin_abi_helper(include_arg string, vroot string) bool {
 	normalized := normalized_c_include_arg_path(include_arg)
 	root := vroot.replace('\\', '/').trim_right('/')
@@ -9935,14 +9950,24 @@ fn c_stdint_header_text() string {
 typedef signed char int8_t;
 typedef short int16_t;
 typedef int int32_t;
+#ifdef __INT64_TYPE__
+typedef __INT64_TYPE__ int64_t;
+#else
 typedef long long int64_t;
+#endif
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned int uint32_t;
+#ifdef __UINT64_TYPE__
+typedef __UINT64_TYPE__ uint64_t;
+#else
 typedef unsigned long long uint64_t;
+#endif
 #ifndef _INTMAX_T
 #define _INTMAX_T
-#if defined(__APPLE__) && defined(__LP64__)
+#ifdef __INTMAX_TYPE__
+typedef __INTMAX_TYPE__ intmax_t;
+#elif defined(__APPLE__) && defined(__LP64__)
 typedef long intmax_t;
 #else
 typedef long long intmax_t;
@@ -9950,17 +9975,31 @@ typedef long long intmax_t;
 #endif
 #ifndef _UINTMAX_T
 #define _UINTMAX_T
-#if defined(__APPLE__) && defined(__LP64__)
+#ifdef __UINTMAX_TYPE__
+typedef __UINTMAX_TYPE__ uintmax_t;
+#elif defined(__APPLE__) && defined(__LP64__)
 typedef unsigned long uintmax_t;
 #else
 typedef unsigned long long uintmax_t;
 #endif
 #endif
 #ifndef INTMAX_MAX
+#if defined(__INTMAX_TYPE__) && defined(__INTMAX_MAX__)
+#define INTMAX_MAX __INTMAX_MAX__
+#elif defined(__APPLE__) && defined(__LP64__)
+#define INTMAX_MAX 9223372036854775807L
+#else
 #define INTMAX_MAX 9223372036854775807LL
 #endif
+#endif
 #ifndef UINTMAX_MAX
+#if defined(__UINTMAX_TYPE__) && defined(__UINTMAX_MAX__)
+#define UINTMAX_MAX __UINTMAX_MAX__
+#elif defined(__APPLE__) && defined(__LP64__)
+#define UINTMAX_MAX 18446744073709551615UL
+#else
 #define UINTMAX_MAX 18446744073709551615ULL
+#endif
 #endif
 #ifndef INT8_MIN
 #define INT8_MIN (-128)
@@ -9972,7 +10011,7 @@ typedef unsigned long long uintmax_t;
 #define INT32_MIN (-2147483647 - 1)
 #endif
 #ifndef INT64_MIN
-#define INT64_MIN (-9223372036854775807LL - 1)
+#define INT64_MIN (-INT64_MAX - 1)
 #endif
 #ifndef INT8_MAX
 #define INT8_MAX 127
@@ -9984,7 +10023,7 @@ typedef unsigned long long uintmax_t;
 #define INT32_MAX 2147483647
 #endif
 #ifndef INT64_MAX
-#define INT64_MAX 9223372036854775807LL
+#define INT64_MAX INT64_C(9223372036854775807)
 #endif
 #ifndef UINT8_MAX
 #define UINT8_MAX 255U
@@ -9996,7 +10035,7 @@ typedef unsigned long long uintmax_t;
 #define UINT32_MAX 4294967295U
 #endif
 #ifndef UINT64_MAX
-#define UINT64_MAX 18446744073709551615ULL
+#define UINT64_MAX UINT64_C(18446744073709551615)
 #endif
 #ifndef INT32_C
 #define INT32_C(c) c
@@ -10004,11 +10043,28 @@ typedef unsigned long long uintmax_t;
 #ifndef UINT32_C
 #define UINT32_C(c) c ## U
 #endif
+#define __V_STDINT_JOIN_(c, suffix) c ## suffix
+#define __V_STDINT_JOIN(c, suffix) __V_STDINT_JOIN_(c, suffix)
 #ifndef INT64_C
+#if defined(__INT64_TYPE__) && defined(__INT64_C)
+#define INT64_C(c) __INT64_C(c)
+#elif defined(__INT64_TYPE__) && defined(__INT64_C_SUFFIX__)
+#define INT64_C(c) __V_STDINT_JOIN(c, __INT64_C_SUFFIX__)
+#elif defined(__INT64_TYPE__) && defined(__TINYC__) && defined(__LP64__) && !defined(__APPLE__)
+/* LP64 TinyCC uses long except on Darwin, where int64_t is long long. */
+#define INT64_C(c) c ## L
+#else
 #define INT64_C(c) c ## LL
 #endif
+#endif
 #ifndef UINT64_C
+#if defined(__UINT64_TYPE__) && defined(__UINT64_C)
+#define UINT64_C(c) __UINT64_C(c)
+#elif defined(__UINT64_TYPE__) && defined(__UINT64_C_SUFFIX__)
+#define UINT64_C(c) __V_STDINT_JOIN(c, __UINT64_C_SUFFIX__)
+#else
 #define UINT64_C(c) c ## ULL
+#endif
 #endif
 #endif'
 }
@@ -13438,6 +13494,50 @@ fn c_flag_strip_hash_comment(raw string) string {
 	return raw.trim_space()
 }
 
+// c_cross_flag_text resolves, for portable C output, each `$first_existing` of a `#flag`
+// whose paths are all missing on this machine to its first path. That output is compiled
+// and linked on the target, and it keeps the `#flag`s of every `$if` branch, so a path can
+// exist only there (e.g. OpenBSD's `/usr/local/lib/libgc.a` under `-gc boehm`). Keeping it
+// instead of stopping the generation, or dropping it, preserves the link input in the
+// metadata that decides, for example, whether headerless C bindings get prototypes.
+// `$when_first_existing` keeps its meaning and drops a flag whose paths are all missing.
+fn c_cross_flag_text(raw string, vroot string, source_file string) string {
+	literal := r'$first_existing('
+	mut result := raw
+	mut from := 0
+	for {
+		idx := result.index_after(literal, from) or { return result }
+		open_idx := idx + literal.len - 1
+		close_idx := c_existing_path_macro_close(result, open_idx)
+		if close_idx < 0 {
+			return result
+		}
+		mut first := ''
+		mut found := false
+		for value in result[open_idx + 1..close_idx].split(',') {
+			path := c_resolve_pseudo_paths(value.trim(' \t\r\n\'"'), vroot, source_file)
+			if path.len == 0 {
+				continue
+			}
+			if first.len == 0 {
+				first = path
+			}
+			if os.exists(path) {
+				found = true
+				break
+			}
+		}
+		if found || first.len == 0 {
+			from = close_idx + 1
+			continue
+		}
+		replacement := os.quoted_path(first)
+		result = result[..idx] + replacement + result[close_idx + 1..]
+		from = idx + replacement.len
+	}
+	return result
+}
+
 fn c_expand_existing_path_macros(raw string, vroot string, source_file string) ?string {
 	mut result := raw
 	for {
@@ -14030,6 +14130,9 @@ fn (mut g FlatGen) index_c_decl_attributes(target_idx int, module_name string, a
 		raw_name := target.value.trim_string_left('C.')
 		qualified := qualify_name_in_module(module_name, raw_name)
 		names := [raw_name, 'C.${raw_name}', qualified, g.cname(raw_name), g.cname(qualified)]
+		if callconv := cgen_decl_attr_arg(attrs, 'callconv') {
+			g.c_decl_callconvs['C.${raw_name}'] = callconv
+		}
 		if abi_name := cgen_decl_attr_arg(attrs, 'c') {
 			for name in names {
 				g.c_decl_abi_names[name] = abi_name
@@ -14559,14 +14662,14 @@ fn (mut g FlatGen) gen_map_str_expr(id flat.NodeId, typ types.Type) bool {
 		key_kind := map_str_kind(g.tc, clean.key_type)
 		val_kind := map_str_kind(g.tc, clean.value_type)
 		fixed_len := map_str_fixed_len(clean.value_type)
-		g.write(' v3_map_str(${tmp}, ${key_kind}, ${val_kind}, ${fixed_len}); })')
+		g.write(' v_map_str(${tmp}, ${key_kind}, ${val_kind}, ${fixed_len}); })')
 		if alias_name.len > 0 {
 			suffix_sid := g.intern_string(')')
 			g.write('), _str_${suffix_sid})')
 		}
 		return true
 	}
-	g.write('v3_map_str(')
+	g.write('v_map_str(')
 	if typ is types.Pointer {
 		needs_paren := g.a.nodes[int(id)].kind !in [.ident, .selector, .call]
 		g.write('*')
@@ -15663,7 +15766,7 @@ fn (g &FlatGen) pointer_variant_expr_creates_owned_value(id flat.NodeId) bool {
 			// marked allocation. Ordinary calls returning borrowed pointers stay unowned.
 			callee := g.a.child_node(&node, 0)
 			return callee.kind == .ident
-				&& callee.value in ['memdup', 'memdup_noscan', 'v3_aligned_memdup']
+				&& callee.value in ['memdup', 'memdup_noscan', 'v_aligned_memdup']
 		}
 		if node.kind != .prefix || node.op != .amp || node.children_count == 0 {
 			return false
@@ -20132,6 +20235,7 @@ fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
 			if ct.starts_with('fn_ptr:') {
 				ct = g.resolve_fn_ptr_type(ct)
 			}
+			g.closure_wasm_note_cast(cast_arg_id, ct)
 			cast_arg := g.a.nodes[int(cast_arg_id)]
 			if g.gen_int128_cast(target_type, g.a.child(node, 0)) {
 				return
@@ -20180,7 +20284,7 @@ fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
 				if child_node.kind == .call && child_node.children_count > 0 {
 					callee := g.a.child_node(&child_node, 0)
 					if callee.kind == .ident && callee.value in ['array_get', 'array__get', 'map__get',
-						'map__get_check', 'memdup', 'v3_aligned_memdup'] {
+						'map__get_check', 'memdup', 'v_aligned_memdup'] {
 						g.write('(${ct})')
 						g.gen_expr(child_id)
 						return
@@ -21149,7 +21253,7 @@ fn (mut g FlatGen) gen_map_infix_eq(node flat.Node, lhs_id flat.NodeId, rhs_id f
 	if node.op == .ne {
 		g.write('!')
 	}
-	g.write('v3_map_map_eq(')
+	g.write('v_map_map_eq(')
 	g.gen_expr(lhs_id)
 	g.write(', ')
 	g.gen_expr(rhs_id)
@@ -21157,7 +21261,7 @@ fn (mut g FlatGen) gen_map_infix_eq(node flat.Node, lhs_id flat.NodeId, rhs_id f
 	return true
 }
 
-// map_value_bytewise_eq_safe reports whether v3_map_map_eq can compare a map
+// map_value_bytewise_eq_safe reports whether v_map_map_eq can compare a map
 // value without semantic type information. Container and string values are
 // lowered to typed comparisons by the transformer; the runtime fallback must
 // never infer their type from a byte count.
@@ -21166,7 +21270,7 @@ fn (g &FlatGen) map_value_bytewise_eq_safe(value_type &types.Type) bool {
 	return g.map_scalar_bytewise_eq_safe(clean)
 }
 
-// map_scalar_bytewise_eq_safe reports whether a bytewise (memcmp/__v3_array_eq_raw)
+// map_scalar_bytewise_eq_safe reports whether a bytewise (memcmp/__v_array_eq_raw)
 // comparison of a single value of this type matches its semantic equality.
 // True only for types with no indirection or representation-level equality
 // differences: integer/boolean primitives, enums, pointers, and nil.
@@ -21230,11 +21334,11 @@ fn (mut g FlatGen) gen_array_infix_eq(node flat.Node, lhs_id flat.NodeId, rhs_id
 	}
 	clean_elem_type := unalias_type(elem_type)
 	if clean_elem_type is types.String {
-		g.write('__v3_array_eq_string(')
+		g.write('__v_array_eq_string(')
 	} else if clean_elem_type is types.Array {
-		g.write('__v3_array_eq_array(')
+		g.write('__v_array_eq_array(')
 	} else {
-		g.write('__v3_array_eq_raw(')
+		g.write('__v_array_eq_raw(')
 	}
 	g.gen_array_value_arg(lhs_id, lhs_type, lhs_arr)
 	g.write(', ')
@@ -21547,7 +21651,7 @@ fn parse_hex_codepoint(hex string) ?int {
 }
 
 fn array_membership_fn_name(elem_type &types.Type, fixed bool) string {
-	prefix := if fixed { '__v3_fixed_array_contains_' } else { '__v3_array_contains_' }
+	prefix := if fixed { '__v_fixed_array_contains_' } else { '__v_array_contains_' }
 	elem_name_id := elem_type.source_type_id()
 	suffix := match elem_name_id {
 		flat.source_type_string { 'string' }
@@ -21803,13 +21907,19 @@ fn (mut g FlatGen) preamble() {
 	// Heap copies of `@[aligned]` structs ask for their alignment with GCC's spelling.
 	g.writeln('#define __alignof__(x) __alignof(x)')
 	g.writeln('#endif')
+	g.writeln('#ifndef VCALLCONV')
+	g.writeln('#if defined(_MSC_VER) && defined(_M_IX86)')
+	g.writeln('#define VCALLCONV(name) __##name')
+	g.writeln('#elif defined(__i386__) && (defined(__GNUC__) || defined(__TINYC__))')
+	g.writeln('#define VCALLCONV(name) __attribute__((name))')
+	g.writeln('#else')
+	g.writeln('#define VCALLCONV(name)')
+	g.writeln('#endif')
+	g.writeln('#endif')
 	if use_system_libc {
 		g.writeln('typedef char* charptr;')
 		g.writeln('typedef unsigned char* byteptr;')
 		g.writeln('typedef int (*qsort_callback_func)(const void*, const void*);')
-		g.writeln('#ifndef VCALLCONV')
-		g.writeln('#define VCALLCONV(x)')
-		g.writeln('#endif')
 		// TCC does not predefine __GLIBC__. Let glibc's feature header identify the
 		// active libc before V1's compatible manual stdio declarations choose between
 		// the glibc and musl stream qualifiers.
@@ -25066,7 +25176,7 @@ fn (mut g FlatGen) libc_compat_decls() {
 			g.writeln(g.cpp_c_linkage('long syscall(long number, ...);'))
 			g.writeln('#endif')
 		}
-		g.writeln('static inline u32 v3_gettid(void) {')
+		g.writeln('static inline u32 v_runtime_gettid(void) {')
 		g.writeln('\treturn (u32)syscall(SYS_gettid);')
 		g.writeln('}')
 		g.writeln('#endif')
@@ -25327,8 +25437,8 @@ fn (mut g FlatGen) heap_tracking_fallback_decls() {
 }
 
 fn (mut g FlatGen) map_equality_fallback_decls() {
-	g.writeln('static inline bool v3_map_value_eq(void* a, void* b, int value_bytes) { return memcmp(a, b, value_bytes) == 0; }')
-	g.writeln('static inline bool v3_map_map_eq(map a, map b) { if (a.data->count != b.data->count) return false; for (int i = 0; i < a.data->key_values.len; ++i) { if (a.data->key_values.deletes != 0 && a.data->key_values.all_deleted != 0 && a.data->key_values.all_deleted[i] != 0) continue; void* ak = (void*)(a.data->key_values.keys + i * a.data->key_values.key_bytes); if (!map__exists(&b, ak)) return false; void* av = (void*)(a.data->key_values.values + i * a.data->key_values.value_bytes); void* bv = map__get(&b, ak, av); if (!v3_map_value_eq(av, bv, a.data->value_bytes)) return false; } return true; }')
+	g.writeln('static inline bool v_map_value_eq(void* a, void* b, int value_bytes) { return memcmp(a, b, value_bytes) == 0; }')
+	g.writeln('static inline bool v_map_map_eq(map a, map b) { if (a.data->count != b.data->count) return false; for (int i = 0; i < a.data->key_values.len; ++i) { if (a.data->key_values.deletes != 0 && a.data->key_values.all_deleted != 0 && a.data->key_values.all_deleted[i] != 0) continue; void* ak = (void*)(a.data->key_values.keys + i * a.data->key_values.key_bytes); if (!map__exists(&b, ak)) return false; void* av = (void*)(a.data->key_values.values + i * a.data->key_values.value_bytes); void* bv = map__get(&b, ak, av); if (!v_map_value_eq(av, bv, a.data->value_bytes)) return false; } return true; }')
 }
 
 // uses_msvcrt_float_printf reports whether the program's printf comes from msvcrt,
@@ -25345,7 +25455,7 @@ fn (g &FlatGen) uses_msvcrt_float_printf() bool {
 // exact_float_decimal_digits, they multiply the binary significand by powers of two or
 // five in base-1e9 limbs; every finite double has at most 767 significant digits.
 const float_exact_snprintf_helpers = '
-static int v3_f64_exact_digits(double x, char* digits, int* exponent) {
+static int v_f64_exact_digits(double x, char* digits, int* exponent) {
 	union { double f; u64 u; } bits;
 	bits.f = x;
 	int biased = (int)((bits.u >> 52) & 0x7ff);
@@ -25383,17 +25493,17 @@ static int v3_f64_exact_digits(double x, char* digits, int* exponent) {
 	*exponent = n - 1 + (binary < 0 ? binary : 0);
 	return n;
 }
-static inline void v3_f64_exact_put(char* out, size_t size, int* len, char c) {
+static inline void v_f64_exact_put(char* out, size_t size, int* len, char c) {
 	if ((size_t)*len + 1 < size) out[*len] = c;
 	++*len;
 }
-static inline char v3_f64_exact_digit(const char* digits, int n, int i) {
+static inline char v_f64_exact_digit(const char* digits, int n, int i) {
 	return i >= 0 && i < n ? digits[i] : (char)48;
 }
-static int v3_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) {
+static int v_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) {
 	char digits[800];
 	int exponent = 0;
-	int n = v3_f64_exact_digits(fabs(x), digits, &exponent);
+	int n = v_f64_exact_digits(fabs(x), digits, &exponent);
 	if (precision < 0) precision = 6;
 	int significant = general ? (precision > 0 ? precision : 1) : precision + 1;
 	if (significant < n) {
@@ -25411,20 +25521,20 @@ static int v3_f64_snprintf(char* out, size_t size, double x, int precision, int 
 	int fixed = general && exponent >= -4 && exponent < significant;
 	int base = fixed ? exponent : 0;
 	int fraction = general ? significant - 1 - base : precision;
-	if (general) while (fraction > 0 && v3_f64_exact_digit(digits, n, base + fraction) == 48) --fraction;
+	if (general) while (fraction > 0 && v_f64_exact_digit(digits, n, base + fraction) == 48) --fraction;
 	int len = 0;
-	if (signbit(x)) v3_f64_exact_put(out, size, &len, 45);
-	if (base < 0) v3_f64_exact_put(out, size, &len, 48);
-	for (int i = 0; i <= base; ++i) v3_f64_exact_put(out, size, &len, v3_f64_exact_digit(digits, n, i));
-	if (fraction > 0) v3_f64_exact_put(out, size, &len, 46);
-	for (int i = 1; i <= fraction; ++i) v3_f64_exact_put(out, size, &len, v3_f64_exact_digit(digits, n, base + i));
+	if (signbit(x)) v_f64_exact_put(out, size, &len, 45);
+	if (base < 0) v_f64_exact_put(out, size, &len, 48);
+	for (int i = 0; i <= base; ++i) v_f64_exact_put(out, size, &len, v_f64_exact_digit(digits, n, i));
+	if (fraction > 0) v_f64_exact_put(out, size, &len, 46);
+	for (int i = 1; i <= fraction; ++i) v_f64_exact_put(out, size, &len, v_f64_exact_digit(digits, n, base + i));
 	if (!fixed) {
-		v3_f64_exact_put(out, size, &len, upper ? 69 : 101);
-		v3_f64_exact_put(out, size, &len, exponent < 0 ? 45 : 43);
+		v_f64_exact_put(out, size, &len, upper ? 69 : 101);
+		v_f64_exact_put(out, size, &len, exponent < 0 ? 45 : 43);
 		int power = exponent < 0 ? -exponent : exponent;
-		if (power >= 100) v3_f64_exact_put(out, size, &len, (char)(48 + power / 100));
-		v3_f64_exact_put(out, size, &len, (char)(48 + power / 10 % 10));
-		v3_f64_exact_put(out, size, &len, (char)(48 + power % 10));
+		if (power >= 100) v_f64_exact_put(out, size, &len, (char)(48 + power / 100));
+		v_f64_exact_put(out, size, &len, (char)(48 + power / 10 % 10));
+		v_f64_exact_put(out, size, &len, (char)(48 + power % 10));
 	}
 	if (size > 0) out[(size_t)len < size ? (size_t)len : size - 1] = 0;
 	return len;
@@ -25434,21 +25544,21 @@ static int v3_f64_snprintf(char* out, size_t size, double x, int precision, int 
 // float_exponent_helpers emits precision formatters with portable exponent padding.
 fn (mut g FlatGen) float_exponent_helpers() {
 	// Some Windows CRTs zero-pad exponents to three digits. Keep V's two-digit minimum.
-	g.writeln("static inline int v3_float_normalize_exponent(char* text, int n) { int digits = n; while (digits > 0 && text[digits - 1] >= '0' && text[digits - 1] <= '9') --digits; if (digits < 2 || (text[digits - 1] != '+' && text[digits - 1] != '-') || (text[digits - 2] != 'e' && text[digits - 2] != 'E')) return n; int first = digits; while (n - first > 2 && text[first] == '0') ++first; if (first > digits) { memmove(text + digits, text + first, (size_t)(n - first + 1)); n -= first - digits; } return n; }")
+	g.writeln("static inline int v_float_normalize_exponent(char* text, int n) { int digits = n; while (digits > 0 && text[digits - 1] >= '0' && text[digits - 1] <= '9') --digits; if (digits < 2 || (text[digits - 1] != '+' && text[digits - 1] != '-') || (text[digits - 2] != 'e' && text[digits - 2] != 'E')) return n; int first = digits; while (n - first > 2 && text[first] == '0') ++first; if (first > digits) { memmove(text + digits, text + first, (size_t)(n - first + 1)); n -= first - digits; } return n; }")
 	// The C libraries disagree on non-finite values (`nan` for every NaN on macOS,
 	// `-nan(ind)`, `1.#INF`), so V spells them itself, with the sign bit as
 	// glibc and strconv.v_sprintf do.
-	g.writeln('static inline string v3_f64_nonfinite(double x, int upper) { if (x != x) return signbit(x) ? (upper ? v3_c_lit("-NAN", 4) : v3_c_lit("-nan", 4)) : (upper ? v3_c_lit("NAN", 3) : v3_c_lit("nan", 3)); if (x < 0) return upper ? v3_c_lit("-INF", 4) : v3_c_lit("-inf", 4); return upper ? v3_c_lit("INF", 3) : v3_c_lit("inf", 3); }')
+	g.writeln('static inline string v_f64_nonfinite(double x, int upper) { if (x != x) return signbit(x) ? (upper ? v_c_lit("-NAN", 4) : v_c_lit("-nan", 4)) : (upper ? v_c_lit("NAN", 3) : v_c_lit("nan", 3)); if (x < 0) return upper ? v_c_lit("-INF", 4) : v_c_lit("-inf", 4); return upper ? v_c_lit("INF", 3) : v_c_lit("inf", 3); }')
 	if g.uses_msvcrt_float_printf() {
 		g.write(float_exact_snprintf_helpers)
 	} else {
-		g.writeln('static inline int v3_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) { return general ? (upper ? snprintf(out, size, "%.*G", precision, x) : snprintf(out, size, "%.*g", precision, x)) : (upper ? snprintf(out, size, "%.*E", precision, x) : snprintf(out, size, "%.*e", precision, x)); }')
+		g.writeln('static inline int v_f64_snprintf(char* out, size_t size, double x, int precision, int upper, int general) { return general ? (upper ? snprintf(out, size, "%.*G", precision, x) : snprintf(out, size, "%.*g", precision, x)) : (upper ? snprintf(out, size, "%.*E", precision, x) : snprintf(out, size, "%.*e", precision, x)); }')
 	}
 	// The msvcrt of TinyCC on Windows returns -1, not the needed length, when the text
 	// does not fit; a precision-sized buffer holds any e or g conversion.
-	g.writeln('static inline string v3_f64_printf(double x, int precision, int upper, int general) { if (!isfinite(x)) return v3_f64_nonfinite(x, upper); char tmp[128]; int n = v3_f64_snprintf(tmp, sizeof(tmp), x, precision, upper, general); if (n >= 0 && n < (int)sizeof(tmp)) { n = v3_float_normalize_exponent(tmp, n); u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } int size = n >= 0 ? n + 1 : (precision > 0 ? precision : 0) + 32; u8* out = malloc_noscan(size); n = v3_f64_snprintf((char*)out, (size_t)size, x, precision, upper, general); if (n < 0 || n >= size) return v3_c_lit("", 0); n = v3_float_normalize_exponent((char*)out, n); return (string){.str = out, .len = n, .is_lit = 0}; }')
-	g.writeln('static inline string v3_f64_exp(double x, int precision, int upper) { return v3_f64_printf(x, precision, upper, 0); }')
-	g.writeln('static inline string v3_f64_general(double x, int precision, int upper) { return v3_f64_printf(x, precision, upper, 1); }')
+	g.writeln('static inline string v_f64_printf(double x, int precision, int upper, int general) { if (!isfinite(x)) return v_f64_nonfinite(x, upper); char tmp[128]; int n = v_f64_snprintf(tmp, sizeof(tmp), x, precision, upper, general); if (n >= 0 && n < (int)sizeof(tmp)) { n = v_float_normalize_exponent(tmp, n); u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } int size = n >= 0 ? n + 1 : (precision > 0 ? precision : 0) + 32; u8* out = malloc_noscan(size); n = v_f64_snprintf((char*)out, (size_t)size, x, precision, upper, general); if (n < 0 || n >= size) return v_c_lit("", 0); n = v_float_normalize_exponent((char*)out, n); return (string){.str = out, .len = n, .is_lit = 0}; }')
+	g.writeln('static inline string v_f64_exp(double x, int precision, int upper) { return v_f64_printf(x, precision, upper, 0); }')
+	g.writeln('static inline string v_f64_general(double x, int precision, int upper) { return v_f64_printf(x, precision, upper, 1); }')
 }
 
 // headerless_linux_rwlockattr_setkind_np continues the `#if` that stubs out
@@ -25460,8 +25570,8 @@ fn (mut g FlatGen) float_exponent_helpers() {
 fn (mut g FlatGen) headerless_linux_rwlockattr_setkind_np() {
 	g.writeln('#elif defined(__linux__) && !defined(__ANDROID__) && !defined(CUSTOM_DEFINE_glibc)')
 	g.writeln(g.cpp_c_linkage('V_WEAK int pthread_rwlockattr_setkind_np(void* attr, int kind);'))
-	g.writeln('static inline int v3_pthread_rwlockattr_setkind_np(void* attr, int kind) { int (*setkind)(void*, int) = pthread_rwlockattr_setkind_np; return setkind != 0 ? setkind(attr, kind) : 0; }')
-	g.writeln('#define pthread_rwlockattr_setkind_np(attr, kind) v3_pthread_rwlockattr_setkind_np((attr), (kind))')
+	g.writeln('static inline int v_pthread_rwlockattr_setkind_np(void* attr, int kind) { int (*setkind)(void*, int) = pthread_rwlockattr_setkind_np; return setkind != 0 ? setkind(attr, kind) : 0; }')
+	g.writeln('#define pthread_rwlockattr_setkind_np(attr, kind) v_pthread_rwlockattr_setkind_np((attr), (kind))')
 }
 
 fn (mut g FlatGen) builtin_allocation_size_c_type(name string, index int) string {
@@ -25493,11 +25603,11 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	// aggregate defaults fold to constants even when __new_array stays out of line.
 	g.writeln('array __new_array(${g.int_ct} len, ${g.int_ct} cap, ${g.int_ct} elem_size);')
 	if g.ccompiler == 'cplusplus' {
-		g.writeln('static inline array __v3_internal_symbol_array_new(${g.int_ct} elem_size, ${g.int_ct} len, ${g.int_ct} cap) { if (len == 0 && cap == 0) return (array){.flags = ArrayFlags__managed, .element_size = elem_size}; return __new_array(len, cap, elem_size); }')
+		g.writeln('static inline array __internal_symbol_array_new(${g.int_ct} elem_size, ${g.int_ct} len, ${g.int_ct} cap) { if (len == 0 && cap == 0) return (array){.flags = ArrayFlags__managed, .element_size = elem_size}; return __new_array(len, cap, elem_size); }')
 	} else {
-		g.writeln('static inline array __v3_internal_symbol_array_new(${g.int_ct} elem_size, ${g.int_ct} len, ${g.int_ct} cap) { if (len == 0 && cap == 0) return (array){.element_size = elem_size, .flags = ArrayFlags__managed}; return __new_array(len, cap, elem_size); }')
+		g.writeln('static inline array __internal_symbol_array_new(${g.int_ct} elem_size, ${g.int_ct} len, ${g.int_ct} cap) { if (len == 0 && cap == 0) return (array){.element_size = elem_size, .flags = ArrayFlags__managed}; return __new_array(len, cap, elem_size); }')
 	}
-	g.writeln('#define array_new(elem_size, len, cap) __v3_internal_symbol_array_new((elem_size), (len), (cap))')
+	g.writeln('#define array_new(elem_size, len, cap) __internal_symbol_array_new((elem_size), (len), (cap))')
 	g.writeln('#define array_push array__push')
 	g.writeln('void array__push_many(array* a, void* val, ${g.int_ct} size);')
 	g.writeln('#define array_push_many_ptr(a, val, size) array__push_many((a), (void*)(val), (size))')
@@ -25574,7 +25684,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	memdup_align_ct := g.builtin_allocation_size_c_type('memdup_align', 2)
 	g.writeln('u8* malloc_noscan(${malloc_size_ct} n);')
 	g.writeln('void* memdup(void* src, ${memdup_size_ct} sz);')
-	g.writeln('static inline Array* v3_heap_array(Array value) { return (Array*)memdup(&value, sizeof(Array)); }')
+	g.writeln('static inline Array* v_heap_array(Array value) { return (Array*)memdup(&value, sizeof(Array)); }')
 	// Integer types only: `qsort` is not stable, which only floats could show (see
 	// `array_default_sort_runtime_helper` in the transformer).
 	for sort_spec in ['int|${g.int_ct}', 'i8|signed char', 'i16|short', 'i64|long long',
@@ -25582,8 +25692,8 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		'isize|ptrdiff_t', 'uint|size_t', 'rune|unsigned', 'char|char'] {
 		sort_type := sort_spec.all_before('|')
 		c_type := sort_spec.all_after('|')
-		g.writeln('static int v3_array_sort_${sort_type}_cmp(const void* a, const void* b) { ${c_type} av = *(const ${c_type}*)a; ${c_type} bv = *(const ${c_type}*)b; return (av > bv) - (av < bv); }')
-		g.writeln('static inline void v3_array_sort_${sort_type}(Array* a) { if (a != NULL && a->len > 1) qsort(a->data, (size_t)a->len, sizeof(${c_type}), v3_array_sort_${sort_type}_cmp); }')
+		g.writeln('static int v_array_sort_${sort_type}_cmp(const void* a, const void* b) { ${c_type} av = *(const ${c_type}*)a; ${c_type} bv = *(const ${c_type}*)b; return (av > bv) - (av < bv); }')
+		g.writeln('static inline void v_array_sort_${sort_type}(Array* a) { if (a != NULL && a->len > 1) qsort(a->data, (size_t)a->len, sizeof(${c_type}), v_array_sort_${sort_type}_cmp); }')
 	}
 	// The manual stdlib prelude already declares these, with the CRT linkage the
 	// platform wants. Repeating them after `-is_o` pushes its `internal_linkage`
@@ -25599,7 +25709,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('#endif')
 	g.writeln('void* memdup_align(void* src, ${memdup_aligned_size_ct} sz, ${memdup_align_ct} alignment);')
 	g.writeln('void v_free(void* p);')
-	g.writeln('static inline void* v3_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')
+	g.writeln('static inline void* v_aligned_memdup(void* src, ptrdiff_t sz, size_t alignment) {')
 	g.writeln('#if defined(CUSTOM_DEFINE_freestanding) || defined(CUSTOM_DEFINE_prealloc) || defined(CUSTOM_DEFINE_vgc) || defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
 	g.writeln('return memdup_align(src, sz, (ptrdiff_t)alignment);')
 	g.writeln('#else')
@@ -25612,7 +25722,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('if (p != NULL) memcpy(p, src, (size_t)sz); return p;')
 	g.writeln('#endif')
 	g.writeln('}')
-	g.writeln('static inline void v3_aligned_free(void* p) {')
+	g.writeln('static inline void v_aligned_free(void* p) {')
 	g.writeln('#if defined(CUSTOM_DEFINE_freestanding) || defined(CUSTOM_DEFINE_prealloc) || defined(CUSTOM_DEFINE_vgc) || defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm)')
 	g.writeln('v_free(p);')
 	g.writeln('#elif defined(_WIN32)')
@@ -25621,36 +25731,41 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	g.writeln('free(p);')
 	g.writeln('#endif')
 	g.writeln('}')
-	g.writeln('static inline string v3_c_lit(const char* s, int len) { return (string){.str = (u8*)s, .len = len, .is_lit = 1}; }')
-	g.writeln('static inline int v3_utf8_next_cp(const u8* s, int len, int* i) { u8 c = s[*i]; if (c < 0x80) { (*i)++; return c; } int n = (c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : ((c & 0xF8) == 0xF0 ? 4 : 1)); if (*i + n > len) { (*i)++; return c; } int cp = c & (n == 2 ? 0x1F : (n == 3 ? 0x0F : (n == 4 ? 0x07 : 0x7F))); for (int j = 1; j < n; ++j) cp = (cp << 6) | (s[*i + j] & 0x3F); *i += n; return cp; }')
-	g.writeln('static inline int v3_codepoint_is_combining(int cp) { return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFE20 && cp <= 0xFE2F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E); }')
-	g.writeln('static inline int v3_codepoint_is_wide(int cp) { return (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2329 && cp <= 0x232A) || (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE10 && cp <= 0xFE19) || (cp >= 0xFE30 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x1F000 && cp <= 0x1FAFF); }')
-	g.writeln('static inline int v3_string_display_width(string s) { int width = 0; int join = 0; for (int i = 0; i < s.len;) { int cp = v3_utf8_next_cp(s.str, s.len, &i); if (cp == 0x200D) { join = 1; continue; } if (v3_codepoint_is_combining(cp)) continue; if (join) { join = 0; continue; } width += v3_codepoint_is_wide(cp) ? 2 : 1; } return width; }')
-	g.writeln("static inline string v3_string_pad(string s, int width, int left) { if (width < 0) { left = 1; width = -width; } int visible = v3_string_display_width(s); if (visible >= width) return s; int pad = width - visible; int out_len = s.len + pad; u8* out = malloc_noscan((ptrdiff_t)out_len + 1); if (left) { memcpy(out, s.str, (size_t)s.len); memset(out + s.len, ' ', (size_t)pad); } else { memset(out, ' ', (size_t)pad); memcpy(out + pad, s.str, (size_t)s.len); } out[out_len] = 0; return (string){.str = out, .len = out_len, .is_lit = 0}; }")
-	g.writeln("static inline string v3_string_upper_ascii(string s) { u8* out = malloc_noscan((ptrdiff_t)s.len + 1); for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; out[i] = c >= 'a' && c <= 'z' ? (u8)(c - ('a' - 'A')) : c; } out[s.len] = 0; return (string){.str = out, .len = s.len, .is_lit = 0}; }")
-	g.writeln('static inline string v3_char_string(int c) { return rune__str((u32)c); }')
-	g.writeln("static inline string v3_indent_multiline(string s) { int lines = 0; for (int i = 0; i < s.len; ++i) if (s.str[i] == '\\n') ++lines; if (lines == 0) return s; int out_len = s.len + lines * 4; u8* out = malloc_noscan((ptrdiff_t)out_len + 1); int p = 0; for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; out[p++] = c; if (c == '\\n') { memset(out + p, ' ', 4); p += 4; } } out[p] = 0; return (string){.str = out, .len = out_len, .is_lit = 0}; }")
+	g.writeln('static inline string v_c_lit(const char* s, int len) { return (string){.str = (u8*)s, .len = len, .is_lit = 1}; }')
+	g.writeln('static inline int v_utf8_next_cp(const u8* s, int len, int* i) { u8 c = s[*i]; if (c < 0x80) { (*i)++; return c; } int n = (c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : ((c & 0xF8) == 0xF0 ? 4 : 1)); if (*i + n > len) { (*i)++; return c; } int cp = c & (n == 2 ? 0x1F : (n == 3 ? 0x0F : (n == 4 ? 0x07 : 0x7F))); for (int j = 1; j < n; ++j) cp = (cp << 6) | (s[*i + j] & 0x3F); *i += n; return cp; }')
+	g.writeln('static inline int v_codepoint_is_combining(int cp) { return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xFE20 && cp <= 0xFE2F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E); }')
+	g.writeln('static inline int v_codepoint_is_wide(int cp) { return (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2329 && cp <= 0x232A) || (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE10 && cp <= 0xFE19) || (cp >= 0xFE30 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF60) || (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x1F000 && cp <= 0x1FAFF); }')
+	g.writeln('static inline int v_string_display_width(string s) { int width = 0; int join = 0; for (int i = 0; i < s.len;) { int cp = v_utf8_next_cp(s.str, s.len, &i); if (cp == 0x200D) { join = 1; continue; } if (v_codepoint_is_combining(cp)) continue; if (join) { join = 0; continue; } width += v_codepoint_is_wide(cp) ? 2 : 1; } return width; }')
+	g.writeln("static inline string v_string_pad(string s, int width, int left) { if (width < 0) { left = 1; width = -width; } int visible = v_string_display_width(s); if (visible >= width) return s; int pad = width - visible; int out_len = s.len + pad; u8* out = malloc_noscan((ptrdiff_t)out_len + 1); if (left) { memcpy(out, s.str, (size_t)s.len); memset(out + s.len, ' ', (size_t)pad); } else { memset(out, ' ', (size_t)pad); memcpy(out + pad, s.str, (size_t)s.len); } out[out_len] = 0; return (string){.str = out, .len = out_len, .is_lit = 0}; }")
+	g.writeln("static inline string v_string_upper_ascii(string s) { u8* out = malloc_noscan((ptrdiff_t)s.len + 1); for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; out[i] = c >= 'a' && c <= 'z' ? (u8)(c - ('a' - 'A')) : c; } out[s.len] = 0; return (string){.str = out, .len = s.len, .is_lit = 0}; }")
+	g.writeln('static inline string v_char_string(int c) { return rune__str((u32)c); }')
+	g.writeln("static inline string v_indent_multiline(string s) { int lines = 0; for (int i = 0; i < s.len; ++i) if (s.str[i] == '\\n') ++lines; if (lines == 0) return s; int out_len = s.len + lines * 4; u8* out = malloc_noscan((ptrdiff_t)out_len + 1); int p = 0; for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; out[p++] = c; if (c == '\\n') { memset(out + p, ' ', 4); p += 4; } } out[p] = 0; return (string){.str = out, .len = out_len, .is_lit = 0}; }")
 	has_channel := if channel_id := flat.source_type_existing_id('sync.Channel') {
 		channel_id in g.tc.structs
 	} else {
 		false
 	}
 	if has_channel {
-		g.writeln('static inline string v3_chan_str(chan ch, string elem) { if (ch == NULL) return string__plus(string__plus(v3_c_lit("chan ", 5), elem), v3_c_lit("(nil)", 5)); string out = string__plus(string__plus(v3_c_lit("chan ", 5), elem), v3_c_lit("{\\n    cap: ", 11)); out = string__plus(out, int__str(ch->cap)); out = string__plus(out, ch->closed != 0 ? v3_c_lit(", closed: true\\n}", 16) : v3_c_lit(", closed: false\\n}", 17)); return out; }')
+		g.writeln('static inline string v_chan_str(chan ch, string elem) { if (ch == NULL) return string__plus(string__plus(v_c_lit("chan ", 5), elem), v_c_lit("(nil)", 5)); string out = string__plus(string__plus(v_c_lit("chan ", 5), elem), v_c_lit("{\\n    cap: ", 11)); out = string__plus(out, int__str(ch->cap)); out = string__plus(out, ch->closed != 0 ? v_c_lit(", closed: true\\n}", 16) : v_c_lit(", closed: false\\n}", 17)); return out; }')
 	}
 	if g.target.os != 'vinix' {
 		if g.can_use_fixed_float_buffer() {
-			g.writeln('static inline string v3_f64_fixed_buf(double x, int precision, u8* out);')
+			g.writeln('static inline string v_f64_fixed_buf(double x, int precision, u8* out);')
 		}
-		g.writeln('static inline string v3_f64_fixed(double x, int precision) {')
+		// v_float_fraction_digits counts the significant digits after the decimal point of a
+		// float printed by f64__str, such as `1.5e-07` (8) or `8.06828515e+12` (-4).
+		g.writeln("static inline int v_float_fraction_digits(string s) { int fraction = 0, zeros = 0, dot = 0, exponent = 0, sign = 1; for (int i = 0; i < s.len; ++i) { u8 c = s.str[i]; if (c == '.') { dot = 1; } else if (c >= '0' && c <= '9') { if (dot) { fraction++; zeros = c == '0' ? zeros + 1 : 0; } } else if (c == 'e' || c == 'E') { if (++i < s.len && (s.str[i] == '-' || s.str[i] == '+')) { sign = s.str[i] == '-' ? -1 : 1; ++i; } for (; i < s.len; ++i) exponent = exponent * 10 + s.str[i] - '0'; break; } } return fraction - zeros - sign * exponent; }")
+		g.writeln('static inline string v_f64_fixed(double x, int precision) {')
 		g.writeln('\tif (precision < 0) precision = 6;')
 		g.writeln('\tif (!isfinite(x)) return f64__str(x);')
 		if g.can_use_fixed_float_buffer() {
-			g.writeln('\tif (precision <= 126) { u8 buf[438]; string s = v3_f64_fixed_buf(x, precision, buf); u8* out = malloc_noscan(s.len + 1); memcpy(out, s.str, (size_t)s.len + 1); return (string){.str = out, .len = s.len, .is_lit = 0}; }')
+			g.writeln('\tif (precision <= 126) { u8 buf[438]; string s = v_f64_fixed_buf(x, precision, buf); u8* out = malloc_noscan(s.len + 1); memcpy(out, s.str, (size_t)s.len + 1); return (string){.str = out, .len = s.len, .is_lit = 0}; }')
 		}
 		g.writeln('\tint clamped_precision = precision > 35 ? 35 : precision;')
 		g.writeln('\tdouble rounder = 0.5 * pow(10.0, -clamped_precision);')
-		g.writeln('\tstring decimal = f64__str(fabs(x) + rounder);')
+		// Round only when the shortest digits go past the precision; see fixed_float_buffer_helper.
+		g.writeln('\tstring decimal = f64__str(fabs(x));')
+		g.writeln('\tif (v_float_fraction_digits(decimal) > precision) decimal = f64__str(fabs(x) + rounder);')
 		g.writeln('\tu8 digits[32];')
 		g.writeln('\tint digit_count = 0;')
 		g.writeln('\tint decimal_pos = -1;')
@@ -25698,24 +25813,24 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	if g.target.os == 'vinix' {
 		// The freestanding Vinix target does not provide libm. Keep the helper
 		// self-contained even though -nofloat leaves it unused in the kernel.
-		g.writeln('static inline double v3_f64_fixed_value(double x, int precision) { if (precision == 0) return x < 0.0 ? ceil(x - 0.5) : floor(x + 0.5); if (precision > 0 && precision < 16) { double scale = 1.0; for (int i = 0; i < precision; ++i) scale *= 10.0; double ax = fabs(x) * scale; double base = floor(ax); double frac = ax - base; if (frac == 0.5) { double rounded = floor(ax + 0.5) / scale; return x < 0.0 ? -rounded : rounded; } } return x; }')
-		g.writeln('static inline string v3_f64_fixed(double x, int precision) { if (precision >= 16) { char base[128]; int b = snprintf(base, sizeof(base), "%.16g", x); if (b >= 0 && b < (int)sizeof(base)) { int dot = -1; int has_exp = 0; for (int i = 0; i < b; ++i) { if (base[i] == \'.\') dot = i; if (base[i] == \'e\' || base[i] == \'E\') has_exp = 1; } if (!has_exp) { int frac = dot >= 0 ? b - dot - 1 : 0; if (frac <= precision) { int n = b + (dot < 0 ? 1 : 0) + (precision - frac); u8* out = malloc_noscan(n + 1); memcpy(out, base, b); int pos = b; if (dot < 0) out[pos++] = \'.\'; while (frac++ < precision) out[pos++] = \'0\'; out[pos] = 0; return (string){.str = out, .len = n, .is_lit = 0}; } } } } double y = v3_f64_fixed_value(x, precision); char tmp[128]; int n = snprintf(tmp, sizeof(tmp), "%.*f", precision, y); if (n < 0) return v3_c_lit("", 0); if (n < (int)sizeof(tmp)) { u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } u8* out = malloc_noscan(n + 1); snprintf((char*)out, (size_t)n + 1, "%.*f", precision, y); return (string){.str = out, .len = n, .is_lit = 0}; }')
+		g.writeln('static inline double v_f64_fixed_value(double x, int precision) { if (precision == 0) return x < 0.0 ? ceil(x - 0.5) : floor(x + 0.5); if (precision > 0 && precision < 16) { double scale = 1.0; for (int i = 0; i < precision; ++i) scale *= 10.0; double ax = fabs(x) * scale; double base = floor(ax); double frac = ax - base; if (frac == 0.5) { double rounded = floor(ax + 0.5) / scale; return x < 0.0 ? -rounded : rounded; } } return x; }')
+		g.writeln('static inline string v_f64_fixed(double x, int precision) { if (precision >= 16) { char base[128]; int b = snprintf(base, sizeof(base), "%.16g", x); if (b >= 0 && b < (int)sizeof(base)) { int dot = -1; int has_exp = 0; for (int i = 0; i < b; ++i) { if (base[i] == \'.\') dot = i; if (base[i] == \'e\' || base[i] == \'E\') has_exp = 1; } if (!has_exp) { int frac = dot >= 0 ? b - dot - 1 : 0; if (frac <= precision) { int n = b + (dot < 0 ? 1 : 0) + (precision - frac); u8* out = malloc_noscan(n + 1); memcpy(out, base, b); int pos = b; if (dot < 0) out[pos++] = \'.\'; while (frac++ < precision) out[pos++] = \'0\'; out[pos] = 0; return (string){.str = out, .len = n, .is_lit = 0}; } } } } double y = v_f64_fixed_value(x, precision); char tmp[128]; int n = snprintf(tmp, sizeof(tmp), "%.*f", precision, y); if (n < 0) return v_c_lit("", 0); if (n < (int)sizeof(tmp)) { u8* out = malloc_noscan(n + 1); memcpy(out, tmp, n + 1); return (string){.str = out, .len = n, .is_lit = 0}; } u8* out = malloc_noscan(n + 1); snprintf((char*)out, (size_t)n + 1, "%.*f", precision, y); return (string){.str = out, .len = n, .is_lit = 0}; }')
 	}
 	g.fixed_float_buffer_helper()
 	g.float_exponent_helpers()
 	// A float precision with no `f` verb: `precision` decimals with trailing zeros trimmed,
 	// or the exponent form with `precision - 1` decimals outside [1e-5, 999999).
-	g.writeln('static inline string v3_f64_trimmed(double x, int precision) { if (x == 0.0) return signbit(x) ? v3_c_lit("-0", 2) : v3_c_lit("0", 1); double d = fabs(x); string s = !isfinite(x) || (d < 999999.0 && d >= 0.00001) ? v3_f64_fixed(x, precision) : v3_f64_exp(x, precision > 0 ? precision - 1 : 0, 0); if (s.is_lit) return s; int mant = s.len; int dot = -1; for (int i = 0; i < s.len; ++i) { if (s.str[i] == \'.\') dot = i; if (s.str[i] == \'e\') { mant = i; break; } } if (dot < 0) return s; int end = mant; while (end > dot + 1 && s.str[end - 1] == \'0\') --end; if (end == dot + 1) --end; memmove(s.str + end, s.str + mant, (size_t)(s.len - mant)); s.len -= mant - end; s.str[s.len] = 0; return s; }')
-	g.writeln('static inline string v3_string_plus_sign(string s) { if (s.len > 0 && (s.str[0] == \'-\' || s.str[0] == \'+\')) return s; return string__plus(v3_c_lit("+", 1), s); }')
-	g.writeln("static inline string v3_string_zpad(string s, int width) { if (s.len >= width) return s; int sign = s.len > 0 && (s.str[0] == '-' || s.str[0] == '+'); int pad = width - s.len; u8* out = malloc_noscan((ptrdiff_t)width + 1); int pos = 0; if (sign) out[pos++] = s.str[0]; memset(out + pos, '0', (size_t)pad); pos += pad; memcpy(out + pos, s.str + sign, (size_t)(s.len - sign)); out[width] = 0; return (string){.str = out, .len = width, .is_lit = 0}; }")
-	// v3_string_zpad returns its argument when already wide enough; only a
+	g.writeln('static inline string v_f64_trimmed(double x, int precision) { if (x == 0.0) return signbit(x) ? v_c_lit("-0", 2) : v_c_lit("0", 1); double d = fabs(x); string s = !isfinite(x) || (d < 999999.0 && d >= 0.00001) ? v_f64_fixed(x, precision) : v_f64_exp(x, precision > 0 ? precision - 1 : 0, 0); if (s.is_lit) return s; int mant = s.len; int dot = -1; for (int i = 0; i < s.len; ++i) { if (s.str[i] == \'.\') dot = i; if (s.str[i] == \'e\') { mant = i; break; } } if (dot < 0) return s; int end = mant; while (end > dot + 1 && s.str[end - 1] == \'0\') --end; if (end == dot + 1) --end; memmove(s.str + end, s.str + mant, (size_t)(s.len - mant)); s.len -= mant - end; s.str[s.len] = 0; return s; }')
+	g.writeln('static inline string v_string_plus_sign(string s) { if (s.len > 0 && (s.str[0] == \'-\' || s.str[0] == \'+\')) return s; return string__plus(v_c_lit("+", 1), s); }')
+	g.writeln("static inline string v_string_zpad(string s, int width) { if (s.len >= width) return s; int sign = s.len > 0 && (s.str[0] == '-' || s.str[0] == '+'); int pad = width - s.len; u8* out = malloc_noscan((ptrdiff_t)width + 1); int pos = 0; if (sign) out[pos++] = s.str[0]; memset(out + pos, '0', (size_t)pad); pos += pad; memcpy(out + pos, s.str + sign, (size_t)(s.len - sign)); out[width] = 0; return (string){.str = out, .len = width, .is_lit = 0}; }")
+	// v_string_zpad returns its argument when already wide enough; only a
 	// padded copy makes the str() temporary ours to free (a literal is a no-op).
-	g.writeln('static inline string v3_int_zpad(${g.int_ct} n, int width) { string tmp = int__str(n); string r = v3_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
-	g.writeln('static inline string v3_i64_zpad(i64 n, int width) { string tmp = i64__str(n); string r = v3_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
-	g.writeln('static inline string v3_u64_zpad(u64 n, int width) { string tmp = u64__str(n); string r = v3_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
+	g.writeln('static inline string v_int_zpad(${g.int_ct} n, int width) { string tmp = int__str(n); string r = v_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
+	g.writeln('static inline string v_i64_zpad(i64 n, int width) { string tmp = i64__str(n); string r = v_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
+	g.writeln('static inline string v_u64_zpad(u64 n, int width) { string tmp = u64__str(n); string r = v_string_zpad(tmp, width); if (r.str != tmp.str) { string__free(&tmp); } return r; }')
 	// Zero-pad a formatted float after its sign; `inf`/`nan` are space-padded, as in C.
-	g.writeln("static inline string v3_f64_zpad(string s, int width) { int sign = s.len > 0 && (s.str[0] == '-' || s.str[0] == '+'); if (s.len <= sign || s.str[sign] < '0' || s.str[sign] > '9') return v3_string_pad(s, width, 0); return v3_string_zpad(s, width); }")
-	g.writeln("static inline string v3_string_rpad_zero(string s, int width) { if (s.len >= width) return s; u8* out = malloc_noscan((ptrdiff_t)width + 1); memcpy(out, s.str, (size_t)s.len); memset(out + s.len, '0', (size_t)(width - s.len)); out[width] = 0; return (string){.str = out, .len = width, .is_lit = 0}; }")
+	g.writeln("static inline string v_f64_zpad(string s, int width) { int sign = s.len > 0 && (s.str[0] == '-' || s.str[0] == '+'); if (s.len <= sign || s.str[sign] < '0' || s.str[sign] > '9') return v_string_pad(s, width, 0); return v_string_zpad(s, width); }")
+	g.writeln("static inline string v_string_rpad_zero(string s, int width) { if (s.len >= width) return s; u8* out = malloc_noscan((ptrdiff_t)width + 1); memcpy(out, s.str, (size_t)s.len); memset(out + s.len, '0', (size_t)(width - s.len)); out[width] = 0; return (string){.str = out, .len = width, .is_lit = 0}; }")
 	g.interpolation_buffer_helpers()
 	g.builder_interpolation_helpers()
 	// The 128-bit printers only exist when the program uses those types, so the map
@@ -25733,7 +25848,7 @@ fn (mut g FlatGen) builtin_abi_decls() {
 	if has_wide_integer {
 		// The helper hands back a shared buffer, so the text is copied out. Two map
 		// values in one row would otherwise both point at the second one's digits.
-		g.writeln('static inline string v3_wide_int_dec(void* p, int is_signed) {')
+		g.writeln('static inline string v_wide_int_dec(void* p, int is_signed) {')
 		g.writeln('	const char* s = is_signed ? __v_i128_str(*(i128*)p) : __v_u128_str(*(u128*)p);')
 		g.writeln('	int n = (int)strlen(s);')
 		g.writeln('	u8* out = malloc_noscan((ptrdiff_t)(n + 1));')
@@ -25742,63 +25857,63 @@ fn (mut g FlatGen) builtin_abi_decls() {
 		g.writeln('	return (string){.str = out, .len = n, .is_lit = 0};')
 		g.writeln('}')
 	}
-	g.writeln('static inline i64 v3_map_signed(void* p, int bytes) { if (bytes == 1) return *(signed char*)p; if (bytes == 2) return *(short*)p; if (bytes == 8) return *(long long*)p; return *(int*)p; }')
-	g.writeln('static inline u64 v3_map_unsigned(void* p, int bytes) { if (bytes == 1) return *(unsigned char*)p; if (bytes == 2) return *(unsigned short*)p; if (bytes == 8) return *(unsigned long long*)p; return *(unsigned int*)p; }')
+	g.writeln('static inline i64 v_map_signed(void* p, int bytes) { if (bytes == 1) return *(signed char*)p; if (bytes == 2) return *(short*)p; if (bytes == 8) return *(long long*)p; return *(int*)p; }')
+	g.writeln('static inline u64 v_map_unsigned(void* p, int bytes) { if (bytes == 1) return *(unsigned char*)p; if (bytes == 2) return *(unsigned short*)p; if (bytes == 8) return *(unsigned long long*)p; return *(unsigned int*)p; }')
 	if !g.tc.nofloat {
-		g.writeln('static inline string v3_f32_array_str(float* vals, int n) { string out = v3_c_lit("[", 1); for (int i = 0; i < n; ++i) { if (i > 0) out = string__plus(out, v3_c_lit(", ", 2)); out = string__plus(out, f64__str((double)vals[i])); } return string__plus(out, v3_c_lit("]", 1)); }')
-		g.writeln('static inline string v3_f64_array_str(double* vals, int n) { string out = v3_c_lit("[", 1); for (int i = 0; i < n; ++i) { if (i > 0) out = string__plus(out, v3_c_lit(", ", 2)); out = string__plus(out, f64__str(vals[i])); } return string__plus(out, v3_c_lit("]", 1)); }')
+		g.writeln('static inline string v_f32_array_str(float* vals, int n) { string out = v_c_lit("[", 1); for (int i = 0; i < n; ++i) { if (i > 0) out = string__plus(out, v_c_lit(", ", 2)); out = string__plus(out, f64__str((double)vals[i])); } return string__plus(out, v_c_lit("]", 1)); }')
+		g.writeln('static inline string v_f64_array_str(double* vals, int n) { string out = v_c_lit("[", 1); for (int i = 0; i < n; ++i) { if (i > 0) out = string__plus(out, v_c_lit(", ", 2)); out = string__plus(out, f64__str(vals[i])); } return string__plus(out, v_c_lit("]", 1)); }')
 	}
-	g.writeln('static inline string v3_map_str_piece(void* p, int kind, int bytes, int fixed_len) {')
-	g.writeln('\tif (kind == 1) { return string__plus(string__plus(v3_c_lit("\'", 1), *(string*)p), v3_c_lit("\'", 1)); }')
-	g.writeln('\tif (kind == 2) { return v3_i64_zpad(v3_map_signed(p, bytes), 0); }')
-	g.writeln('\tif (kind == 3) { return u64__str(v3_map_unsigned(p, bytes)); }')
-	g.writeln('\tif (kind == 4) { u32 r = bytes == 1 ? (u32)(*(u8*)p) : *(u32*)p; return string__plus(string__plus(v3_c_lit("`", 1), rune__str(r)), v3_c_lit("`", 1)); }')
+	g.writeln('static inline string v_map_str_piece(void* p, int kind, int bytes, int fixed_len) {')
+	g.writeln('\tif (kind == 1) { return string__plus(string__plus(v_c_lit("\'", 1), *(string*)p), v_c_lit("\'", 1)); }')
+	g.writeln('\tif (kind == 2) { return v_i64_zpad(v_map_signed(p, bytes), 0); }')
+	g.writeln('\tif (kind == 3) { return u64__str(v_map_unsigned(p, bytes)); }')
+	g.writeln('\tif (kind == 4) { u32 r = bytes == 1 ? (u32)(*(u8*)p) : *(u32*)p; return string__plus(string__plus(v_c_lit("`", 1), rune__str(r)), v_c_lit("`", 1)); }')
 	if !g.tc.nofloat {
 		g.writeln('\tif (kind == 5) { if (bytes == (int)sizeof(float)) return f64__str((double)*(float*)p); return f64__str(*(double*)p); }')
-		g.writeln('\tif (kind == 6) { if (fixed_len == 0 && bytes == (int)sizeof(Array)) { Array a = *(Array*)p; if (a.element_size == (int)sizeof(float)) return v3_f32_array_str((float*)a.data, a.len); if (a.element_size == (int)sizeof(double)) return v3_f64_array_str((double*)a.data, a.len); } if (fixed_len > 0 && bytes == fixed_len * (int)sizeof(float)) return v3_f32_array_str((float*)p, fixed_len); int n = fixed_len > 0 ? fixed_len : bytes / (int)sizeof(double); return v3_f64_array_str((double*)p, n); }')
+		g.writeln('\tif (kind == 6) { if (fixed_len == 0 && bytes == (int)sizeof(Array)) { Array a = *(Array*)p; if (a.element_size == (int)sizeof(float)) return v_f32_array_str((float*)a.data, a.len); if (a.element_size == (int)sizeof(double)) return v_f64_array_str((double*)a.data, a.len); } if (fixed_len > 0 && bytes == fixed_len * (int)sizeof(float)) return v_f32_array_str((float*)p, fixed_len); int n = fixed_len > 0 ? fixed_len : bytes / (int)sizeof(double); return v_f64_array_str((double*)p, n); }')
 		g.writeln('\tif (kind == 8) { return f64__str((double)*(float*)p); }')
-		g.writeln('\tif (kind == 9) { int n = fixed_len > 0 ? fixed_len : bytes / (int)sizeof(float); return v3_f32_array_str((float*)p, n); }')
+		g.writeln('\tif (kind == 9) { int n = fixed_len > 0 ? fixed_len : bytes / (int)sizeof(float); return v_f32_array_str((float*)p, n); }')
 	}
-	g.writeln('	if (kind == 7) { return *(bool*)p ? v3_c_lit("true", 4) : v3_c_lit("false", 5); }')
+	g.writeln('	if (kind == 7) { return *(bool*)p ? v_c_lit("true", 4) : v_c_lit("false", 5); }')
 	if has_wide_integer {
-		g.writeln('	if (kind == 10) { return v3_wide_int_dec(p, 0); }')
-		g.writeln('	if (kind == 11) { return v3_wide_int_dec(p, 1); }')
+		g.writeln('	if (kind == 10) { return v_wide_int_dec(p, 0); }')
+		g.writeln('	if (kind == 11) { return v_wide_int_dec(p, 1); }')
 	}
-	g.writeln('	return v3_c_lit("<map value>", 11);')
+	g.writeln('	return v_c_lit("<map value>", 11);')
 	g.writeln('}')
-	g.writeln('static inline string v3_map_str(map m, int key_kind, int val_kind, int val_fixed_len) {')
-	g.writeln('\tstring out = v3_c_lit("{", 1); bool first = true;')
+	g.writeln('static inline string v_map_str(map m, int key_kind, int val_kind, int val_fixed_len) {')
+	g.writeln('\tstring out = v_c_lit("{", 1); bool first = true;')
 	g.writeln('\tfor (int i = 0; i < m.data->key_values.len; ++i) {')
 	g.writeln('\t\tif (m.data->key_values.deletes != 0 && m.data->key_values.all_deleted != 0 && m.data->key_values.all_deleted[i] != 0) continue;')
-	g.writeln('\t\tif (!first) out = string__plus(out, v3_c_lit(", ", 2));')
+	g.writeln('\t\tif (!first) out = string__plus(out, v_c_lit(", ", 2));')
 	g.writeln('\t\tvoid* key = (void*)(m.data->key_values.keys + i * m.data->key_values.key_bytes);')
 	g.writeln('\t\tvoid* val = (void*)(m.data->key_values.values + i * m.data->key_values.value_bytes);')
-	g.writeln('\t\tout = string__plus(out, v3_map_str_piece(key, key_kind, m.data->key_values.key_bytes, 0));')
-	g.writeln('\t\tout = string__plus(out, v3_c_lit(": ", 2));')
-	g.writeln('\t\tout = string__plus(out, v3_map_str_piece(val, val_kind, m.data->value_bytes, val_fixed_len));')
+	g.writeln('\t\tout = string__plus(out, v_map_str_piece(key, key_kind, m.data->key_values.key_bytes, 0));')
+	g.writeln('\t\tout = string__plus(out, v_c_lit(": ", 2));')
+	g.writeln('\t\tout = string__plus(out, v_map_str_piece(val, val_kind, m.data->value_bytes, val_fixed_len));')
 	g.writeln('\t\tfirst = false;')
 	g.writeln('\t}')
-	g.writeln('\treturn string__plus(out, v3_c_lit("}", 1));')
+	g.writeln('\treturn string__plus(out, v_c_lit("}", 1));')
 	g.writeln('}')
-	g.writeln('static inline int __v3_array_index_int(Array a, ${g.int_ct} val) { for (int i = 0; i < a.len; i++) if (((${g.int_ct}*)a.data)[i] == val) return i; return -1; }')
-	g.writeln('static inline int __v3_array_last_index_int(Array a, ${g.int_ct} val) { for (int i = a.len - 1; i >= 0; i--) if (((${g.int_ct}*)a.data)[i] == val) return i; return -1; }')
-	g.writeln('static inline bool __v3_array_contains_int(Array a, ${g.int_ct} val) { return __v3_array_index_int(a, val) >= 0; }')
-	g.writeln('static inline int __v3_array_index_u8(Array a, u8 val) { for (int i = 0; i < a.len; i++) if (((u8*)a.data)[i] == val) return i; return -1; }')
-	g.writeln('static inline int __v3_array_last_index_u8(Array a, u8 val) { for (int i = a.len - 1; i >= 0; i--) if (((u8*)a.data)[i] == val) return i; return -1; }')
-	g.writeln('static inline bool __v3_array_contains_u8(Array a, u8 val) { return __v3_array_index_u8(a, val) >= 0; }')
-	g.writeln('static inline int __v3_array_index_string(Array a, string val) { string* data = (string*)a.data; for (int i = 0; i < a.len; i++) if (data[i].len == val.len && memcmp(data[i].str, val.str, val.len) == 0) return i; return -1; }')
-	g.writeln('static inline int __v3_array_last_index_string(Array a, string val) { string* data = (string*)a.data; for (int i = a.len - 1; i >= 0; i--) if (data[i].len == val.len && memcmp(data[i].str, val.str, val.len) == 0) return i; return -1; }')
-	g.writeln('static inline bool __v3_array_contains_string(Array a, string val) { return __v3_array_index_string(a, val) >= 0; }')
-	g.writeln('static inline int __v3_array_last_index_raw(Array a, const void* val) { for (int i = a.len - 1; i >= 0; i--) if (memcmp((u8*)a.data + (size_t)i * (size_t)a.element_size, val, (size_t)a.element_size) == 0) return i; return -1; }')
-	g.writeln('static inline bool __v3_array_eq_raw(Array a, Array b, int elem_size) { return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, (size_t)a.len * elem_size) == 0); }')
-	g.writeln('static inline bool __v3_array_eq_string(Array a, Array b) { if (a.len != b.len) return false; string* ad = (string*)a.data; string* bd = (string*)b.data; for (int i = 0; i < a.len; i++) if (ad[i].len != bd[i].len || (ad[i].len > 0 && memcmp(ad[i].str, bd[i].str, ad[i].len) != 0)) return false; return true; }')
-	g.writeln('static inline bool __v3_array_eq_array(Array a, Array b, int depth) { if (a.len != b.len || a.element_size != b.element_size) return false; if (depth <= 1 || a.element_size != sizeof(Array)) { if (a.element_size == sizeof(string)) return __v3_array_eq_string(a, b); return __v3_array_eq_raw(a, b, a.element_size); } Array* ad = (Array*)a.data; Array* bd = (Array*)b.data; for (int i = 0; i < a.len; i++) { if (!__v3_array_eq_array(ad[i], bd[i], depth - 1)) return false; } return true; }')
+	g.writeln('static inline int __v_array_index_int(Array a, ${g.int_ct} val) { for (int i = 0; i < a.len; i++) if (((${g.int_ct}*)a.data)[i] == val) return i; return -1; }')
+	g.writeln('static inline int __v_array_last_index_int(Array a, ${g.int_ct} val) { for (int i = a.len - 1; i >= 0; i--) if (((${g.int_ct}*)a.data)[i] == val) return i; return -1; }')
+	g.writeln('static inline bool __v_array_contains_int(Array a, ${g.int_ct} val) { return __v_array_index_int(a, val) >= 0; }')
+	g.writeln('static inline int __v_array_index_u8(Array a, u8 val) { for (int i = 0; i < a.len; i++) if (((u8*)a.data)[i] == val) return i; return -1; }')
+	g.writeln('static inline int __v_array_last_index_u8(Array a, u8 val) { for (int i = a.len - 1; i >= 0; i--) if (((u8*)a.data)[i] == val) return i; return -1; }')
+	g.writeln('static inline bool __v_array_contains_u8(Array a, u8 val) { return __v_array_index_u8(a, val) >= 0; }')
+	g.writeln('static inline int __v_array_index_string(Array a, string val) { string* data = (string*)a.data; for (int i = 0; i < a.len; i++) if (data[i].len == val.len && memcmp(data[i].str, val.str, val.len) == 0) return i; return -1; }')
+	g.writeln('static inline int __v_array_last_index_string(Array a, string val) { string* data = (string*)a.data; for (int i = a.len - 1; i >= 0; i--) if (data[i].len == val.len && memcmp(data[i].str, val.str, val.len) == 0) return i; return -1; }')
+	g.writeln('static inline bool __v_array_contains_string(Array a, string val) { return __v_array_index_string(a, val) >= 0; }')
+	g.writeln('static inline int __v_array_last_index_raw(Array a, const void* val) { for (int i = a.len - 1; i >= 0; i--) if (memcmp((u8*)a.data + (size_t)i * (size_t)a.element_size, val, (size_t)a.element_size) == 0) return i; return -1; }')
+	g.writeln('static inline bool __v_array_eq_raw(Array a, Array b, int elem_size) { return a.len == b.len && (a.len == 0 || memcmp(a.data, b.data, (size_t)a.len * elem_size) == 0); }')
+	g.writeln('static inline bool __v_array_eq_string(Array a, Array b) { if (a.len != b.len) return false; string* ad = (string*)a.data; string* bd = (string*)b.data; for (int i = 0; i < a.len; i++) if (ad[i].len != bd[i].len || (ad[i].len > 0 && memcmp(ad[i].str, bd[i].str, ad[i].len) != 0)) return false; return true; }')
+	g.writeln('static inline bool __v_array_eq_array(Array a, Array b, int depth) { if (a.len != b.len || a.element_size != b.element_size) return false; if (depth <= 1 || a.element_size != sizeof(Array)) { if (a.element_size == sizeof(string)) return __v_array_eq_string(a, b); return __v_array_eq_raw(a, b, a.element_size); } Array* ad = (Array*)a.data; Array* bd = (Array*)b.data; for (int i = 0; i < a.len; i++) { if (!__v_array_eq_array(ad[i], bd[i], depth - 1)) return false; } return true; }')
 	g.writeln('void* map__get(map* m, void* key, void* zero);')
 	g.writeln('bool map__exists(map* m, void* key);')
 	g.map_equality_fallback_decls()
-	g.writeln('static inline bool __v3_fixed_array_contains_string(const string* a, int len, string val) { for (int i = 0; i < len; i++) if (a[i].len == val.len && memcmp(a[i].str, val.str, val.len) == 0) return true; return false; }')
-	g.writeln('static inline bool __v3_fixed_array_contains_u8(const u8* a, int len, u8 val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
-	g.writeln('static inline bool __v3_fixed_array_contains_int(const ${g.int_ct}* a, int len, ${g.int_ct} val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
+	g.writeln('static inline bool __v_fixed_array_contains_string(const string* a, int len, string val) { for (int i = 0; i < len; i++) if (a[i].len == val.len && memcmp(a[i].str, val.str, val.len) == 0) return true; return false; }')
+	g.writeln('static inline bool __v_fixed_array_contains_u8(const u8* a, int len, u8 val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
+	g.writeln('static inline bool __v_fixed_array_contains_int(const ${g.int_ct}* a, int len, ${g.int_ct} val) { for (int i = 0; i < len; i++) if (a[i] == val) return true; return false; }')
 	g.writeln('static inline string Array_str(Array a) { if (a.element_size == 1) { u8* buf = (u8*)malloc((size_t)a.len + 1); if (a.len > 0) memcpy(buf, a.data, (size_t)a.len); buf[a.len] = 0; return (string){buf, a.len, 0}; } return (string){(u8*)"[]", 2, 1}; }')
 	g.writeln('')
 }
@@ -26781,6 +26896,7 @@ fn (g &FlatGen) global_is_thread_local(name string) bool {
 		|| g.is_builtin_panic_state(name) || g.is_builtin_arena_top(name)
 		|| g.is_builtin_errno_state(name) || g.is_trace_hook_state(name)
 		|| g.is_debug_callstack(name)
+		|| (g.closure_wasm_target() && name == g.tc.closure_runtime_name('closure.g_closure_wasm_data'))
 }
 
 fn (g &FlatGen) is_debug_callstack(name string) bool {
@@ -27594,7 +27710,7 @@ fn (mut g FlatGen) global_init_optional_c_type(name string) ?string {
 // test to stderr, in the order that `eprint` and `eprintln` in builtin keep: stdout and
 // stderr are flushed before the text is written, and stderr is flushed after it. stderr
 // is not unbuffered everywhere: the C runtime on Windows buffers it, when it is a pipe or
-// a file. `v3_eprintf` takes the arguments of `printf`. The flushes are in functions, so
+// a file. `v_eprintf` takes the arguments of `printf`. The flushes are in functions, so
 // that each report line in the program costs two calls, and not three inlined flushes.
 fn (mut g FlatGen) test_failure_helpers() {
 	if 'freestanding' in g.compile_defines {
@@ -27602,33 +27718,33 @@ fn (mut g FlatGen) test_failure_helpers() {
 		// like `eprint` does. There is no `printf` either, so a report leaves out
 		// the formatted details, such as the values of a failed comparison.
 		g.writeln('void bare_eprint(u8* buf, u64 len);')
-		g.writeln('#define v3_eprintf(...) ((void)0)')
-		g.writeln('static void v3_eprint_lit(const char* s) {')
+		g.writeln('#define v_eprintf(...) ((void)0)')
+		g.writeln('static void v_eprint_lit(const char* s) {')
 		g.writeln('\tu64 len = 0;')
 		g.writeln('\twhile (s[len] != 0) len++;')
 		g.writeln('\tbare_eprint((u8*)s, len);')
 		g.writeln('}')
-		g.writeln('static void v3_eprintln_string(string s) {')
+		g.writeln('static void v_eprintln_string(string s) {')
 		g.writeln('\tbare_eprint(s.str, (u64)s.len);')
 		g.writeln('\tbare_eprint((u8*)"\\n", 1);')
 		g.writeln('}')
 		g.writeln('')
 		return
 	}
-	g.writeln('static FILE* v3_eprint_begin(void) {')
+	g.writeln('static FILE* v_eprint_begin(void) {')
 	g.writeln('\tfflush(stdout);')
 	g.writeln('\tfflush(stderr);')
 	g.writeln('\treturn stderr;')
 	g.writeln('}')
-	g.writeln('static void v3_eprint_end(void) {')
+	g.writeln('static void v_eprint_end(void) {')
 	g.writeln('\tfflush(stderr);')
 	g.writeln('}')
-	g.writeln('#define v3_eprintf(...) do { fprintf(v3_eprint_begin(), __VA_ARGS__); v3_eprint_end(); } while (0)')
-	g.writeln('static void v3_eprint_lit(const char* s) {')
-	g.writeln('\tv3_eprintf("%s", s);')
+	g.writeln('#define v_eprintf(...) do { fprintf(v_eprint_begin(), __VA_ARGS__); v_eprint_end(); } while (0)')
+	g.writeln('static void v_eprint_lit(const char* s) {')
+	g.writeln('\tv_eprintf("%s", s);')
 	g.writeln('}')
-	g.writeln('static void v3_eprintln_string(string s) {')
-	g.writeln('\tv3_eprintf("%.*s\\n", s.len, (char*)s.str);')
+	g.writeln('static void v_eprintln_string(string s) {')
+	g.writeln('\tv_eprintf("%.*s\\n", s.len, (char*)s.str);')
 	g.writeln('}')
 	g.writeln('')
 }
@@ -28025,7 +28141,7 @@ fn (mut g FlatGen) global_fixed_array_pointer_init_stmt(target string, val_id fl
 	source := g.fixed_array_compound_literal_expr(val_id, fixed)
 	alignment := g.global_fixed_array_pointer_alignment(fixed) or { '' }
 	copy_fn := if alignment.len > 0 {
-		'v3_aligned_memdup'
+		'v_aligned_memdup'
 	} else {
 		'memdup'
 	}

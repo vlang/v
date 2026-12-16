@@ -346,12 +346,12 @@ fn (mut t Transformer) transform_infix_array_ops(_id NodeId, node Node) ?NodeId 
 	eq_call := if t.array_elem_needs_element_eq(elem_type) {
 		t.make_array_elementwise_eq_call(new_lhs, new_rhs, elem_type, lhs_type, rhs_type, node)
 	} else if is_array_type(elem_type) {
-		t.make_call_typed('__v3_array_eq_array', [new_lhs, new_rhs,
+		t.make_call_typed('__v_array_eq_array', [new_lhs, new_rhs,
 			t.make_int_literal(array_nested_eq_depth(lhs_type))], flat.source_type_bool)
 	} else if elem_type == flat.source_type_string {
-		t.make_call_typed('__v3_array_eq_string', [new_lhs, new_rhs], flat.source_type_bool)
+		t.make_call_typed('__v_array_eq_string', [new_lhs, new_rhs], flat.source_type_bool)
 	} else {
-		t.make_call_typed('__v3_array_eq_raw', [new_lhs, new_rhs, t.make_sizeof_type(elem_type)], flat.source_type_bool)
+		t.make_call_typed('__v_array_eq_raw', [new_lhs, new_rhs, t.make_sizeof_type(elem_type)], flat.source_type_bool)
 	}
 	if node.op == .ne { return t.make_prefix(.not, eq_call) }
 	return eq_call
@@ -2060,6 +2060,8 @@ fn (mut t Transformer) transform_infix_optional_none_ops(_id NodeId, node Node) 
 		// `unsafe { record(); nil } == opt`: the left operand is evaluated first.
 		t.lower_discarded_nil_operand_effects(nil_id)
 	}
+	// Look up the declared wrapper even when parentheses surround a smartcast payload.
+	opt_id = t.unwrap_parens(opt_id)
 	mut opt_type := t.normalize_type_alias(t.optional_result_expr_type_name(opt_id))
 	if opt_type == 0 {
 		opt_type = t.node_type(opt_id)
@@ -2514,7 +2516,7 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 			} else if lowered := t.lower_array_search(rhs_id, lhs_id, rhs_type, 'in', node) {
 				result = lowered
 			} else {
-				// dynamic array membership -> __v3_array_contains_int/string(arr, val)
+				// dynamic array membership -> __v_array_contains_int/string(arr, val)
 				// (value-aware so a `match`/`if` container is materialized as a value)
 				mut elem := if clean_rhs_shape.has(.array_type) {
 					raw_base(clean_rhs_type)
@@ -2557,7 +2559,7 @@ fn (mut t Transformer) transform_in_expr(id NodeId, node Node) NodeId {
 			if lowered := t.lower_array_search(rhs_id, lhs_id, rhs_type, 'in', node) {
 				result = lowered
 			} else {
-				// fixed array membership -> __v3_fixed_array_contains_int/string(arr, len, val)
+				// fixed array membership -> __v_fixed_array_contains_int/string(arr, len, val)
 				// stabilize a side-effecting needle before a value-branch container hoists
 				new_lhs := if t.is_value_match_or_if_operand(rhs_id) {
 					t.snapshot_expr_for_reuse(lhs_id)
@@ -2681,7 +2683,7 @@ fn (mut t Transformer) lower_const_string_array_membership_expr(base_id NodeId, 
 	base_value := t.transform_expr(base_id)
 	base_data := t.cast_to(expr_string_pointer_type_id, t.make_selector(base_value, 'data', flat.source_type_voidptr))
 	len_expr := t.make_int_literal(expr.children_count)
-	return t.make_call_typed('__v3_fixed_array_contains_string', [base_data, len_expr, needle], flat.source_type_bool)
+	return t.make_call_typed('__v_fixed_array_contains_string', [base_data, len_expr, needle], flat.source_type_bool)
 }
 
 // lower_type_pattern_membership builds lower type pattern membership data for transform.
@@ -2981,7 +2983,7 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
 	if is_array_type(clean) {
 		inner := raw_base(clean)
 		if inner == flat.source_type_string {
-			return t.make_call_typed('__v3_array_eq_string', [lhs, rhs], flat.source_type_bool)
+			return t.make_call_typed('__v_array_eq_string', [lhs, rhs], flat.source_type_bool)
 		}
 		if t.array_elem_needs_element_eq(inner) {
 			src := if t.valid_node_id(lhs) {
@@ -2992,10 +2994,10 @@ fn (mut t Transformer) make_membership_eq_expr_with_seen(lhs NodeId, rhs NodeId,
 			return t.make_array_elementwise_eq_call_with_seen(lhs, rhs, inner, clean, clean, src, seen)
 		}
 		if is_array_type(inner) {
-			return t.make_call_typed('__v3_array_eq_array', [lhs, rhs,
+			return t.make_call_typed('__v_array_eq_array', [lhs, rhs,
 				t.make_int_literal(array_nested_eq_depth(clean))], flat.source_type_bool)
 		}
-		return t.make_call_typed('__v3_array_eq_raw', [lhs, rhs, t.make_sizeof_type(inner)], flat.source_type_bool)
+		return t.make_call_typed('__v_array_eq_raw', [lhs, rhs, t.make_sizeof_type(inner)], flat.source_type_bool)
 	}
 	if t.is_fixed_array_type(clean) {
 		clean = t.resolved_fixed_array_canonical_type(clean)
@@ -3052,8 +3054,8 @@ fn (mut t Transformer) make_recursive_struct_eq_expr(lhs NodeId, rhs NodeId, str
 	} else {
 		'main'
 	}
-	base := '__v3_struct_eq_${c_name(struct_type)}'
-	helper := if helper_module == 'main' { '${base}__v3_program' } else { base }
+	base := '__v_struct_eq_${c_name(struct_type)}'
+	helper := if helper_module == 'main' { '${base}__v_program' } else { base }
 	if helper !in t.sum_eq_types {
 		t.sum_eq_types[helper] = SumEqRequest{
 			struct_name:   locked_type_id
@@ -3277,7 +3279,7 @@ fn (t &Transformer) sum_eq_variants(sum_name_id u32) ?[]u32 {
 // sum_eq_helper_name is the global C-level name of the synthesized deep-equality
 // helper for a sum type.
 pub fn sum_eq_helper_name(sum_name string) string {
-	return '__v3_sum_eq_${c_name(sum_name)}'
+	return '__v_sum_eq_${c_name(sum_name)}'
 }
 
 // sum_eq_helper_name_in_module keeps program-specific helpers distinct from the
@@ -3285,7 +3287,7 @@ pub fn sum_eq_helper_name(sum_name string) string {
 fn sum_eq_helper_name_in_module(sum_name string, helper_module string) string {
 	base := sum_eq_helper_name(sum_name)
 	if helper_module == 'main' {
-		return '${base}__v3_program'
+		return '${base}__v_program'
 	}
 	return base
 }
@@ -3361,7 +3363,7 @@ pub fn (mut t Transformer) synthesize_sum_eq_helpers() []string {
 	return new_names
 }
 
-// build_struct_eq_helper_fn appends `fn __v3_struct_eq_<T>(a &T, b &T) bool`, which
+// build_struct_eq_helper_fn appends `fn __v_struct_eq_<T>(a &T, b &T) bool`, which
 // compares the fields of `*a` and `*b` through the references, without copying.
 fn (mut t Transformer) build_struct_eq_helper_fn(struct_type_id u32, helper string) {
 	saved_pending := t.pending_stmts
@@ -3396,7 +3398,7 @@ fn (mut t Transformer) build_struct_eq_helper_fn(struct_type_id u32, helper stri
 	t.register_sum_eq_helper_signature(helper, ref_type_id)
 }
 
-// build_sum_eq_helper_fn appends `fn __v3_sum_eq_<Sum>(a Sum, b Sum) bool` to the
+// build_sum_eq_helper_fn appends `fn __v_sum_eq_<Sum>(a Sum, b Sum) bool` to the
 // AST: tags must match, then the active variant's inline payload is selected and compared
 // by value (recursing through the usual membership-eq machinery, which routes
 // nested sum types back through their own helpers).
@@ -3693,7 +3695,7 @@ fn (mut t Transformer) make_map_elementwise_eq_call_with_seen(lhs NodeId, rhs No
 		raw_value_type
 	})
 	if key_type_source_id == 0 || value_type == 0 {
-		return t.make_call_typed('v3_map_map_eq', [lhs, rhs], flat.source_type_bool)
+		return t.make_call_typed('v_map_map_eq', [lhs, rhs], flat.source_type_bool)
 	}
 	t.refine_contextual_map_ident_type(lhs, map_type_id)
 	t.refine_contextual_map_ident_type(rhs, map_type_id)
@@ -3997,18 +3999,18 @@ fn (t &Transformer) membership_container_is_pointer_array(typ_id u32) bool {
 // array_contains_fn_name reports whether array contains fn name applies in transform.
 fn array_contains_fn_name(elem u32) string {
 	return match elem {
-		flat.source_type_string { '__v3_array_contains_string' }
-		flat.source_type_u8 { '__v3_array_contains_u8' }
-		else { '__v3_array_contains_int' }
+		flat.source_type_string { '__v_array_contains_string' }
+		flat.source_type_u8 { '__v_array_contains_u8' }
+		else { '__v_array_contains_int' }
 	}
 }
 
 // fixed_array_contains_fn_name reports whether fixed array contains fn name applies in transform.
 fn fixed_array_contains_fn_name(elem u32) string {
 	return match elem {
-		flat.source_type_string { '__v3_fixed_array_contains_string' }
-		flat.source_type_u8 { '__v3_fixed_array_contains_u8' }
-		else { '__v3_fixed_array_contains_int' }
+		flat.source_type_string { '__v_fixed_array_contains_string' }
+		flat.source_type_u8 { '__v_fixed_array_contains_u8' }
+		else { '__v_fixed_array_contains_int' }
 	}
 }
 
@@ -4429,27 +4431,27 @@ pub fn (mut t Transformer) make_call(fn_name string, args []NodeId) NodeId {
 // make_call_typed builds make call typed data for transform.
 pub fn (mut t Transformer) make_call_typed(fn_name string, args []NodeId, typ_id u32) NodeId {
 	call_id := t.make_call_expr_typed(t.make_ident(fn_name), args, typ_id)
-	// `__v3_` calls are C-generator intrinsics, not declarations in the
+	// `__v_` and `__v3_` calls are C-generator intrinsics, not declarations in the
 	// semantic function table. Keep them unresolved so Cgen recognizes them.
-	if !fn_name.starts_with('__v3_') {
+	if !fn_name.starts_with('__v3_') && !fn_name.starts_with('__v_') {
 		t.set_generated_resolved_call(call_id, fn_name)
 	}
-	if fn_name.starts_with('v3_') {
+	if fn_name.starts_with('v_') {
 		t.mark_prelude_helper_callees(fn_name)
 	}
 	return call_id
 }
 
 // mark_prelude_helper_callees keeps the V functions that a C helper of the cgen
-// prelude (`v3_*`, written by `vlib/v/gen/c/cleanc.v`) calls. Markused keeps them
+// prelude (`v_*`, written by `vlib/v/gen/c/cleanc.v`) calls. Markused keeps them
 // for the expressions that it can type, but a generic specialization is lowered
 // after markused, so a helper call created there has to keep them itself.
 fn (mut t Transformer) mark_prelude_helper_callees(helper string) {
 	match helper {
-		'v3_f64_fixed', 'v3_f64_trimmed' {
+		'v_f64_fixed', 'v_f64_trimmed' {
 			t.mark_fn_used('f64.str')
 		}
-		'v3_map_str', 'v3_map_str_piece' {
+		'v_map_str', 'v_map_str_piece' {
 			// The map formatter has a branch for every scalar kind, whatever the
 			// map's own key and value types are, except floats in -nofloat builds.
 			t.mark_fn_used('i64.str')
@@ -4459,16 +4461,16 @@ fn (mut t Transformer) mark_prelude_helper_callees(helper string) {
 			}
 			t.mark_fn_used('rune.str')
 		}
-		'v3_char_string' {
+		'v_char_string' {
 			t.mark_fn_used('rune.str')
 		}
-		'v3_int_zpad' {
+		'v_int_zpad' {
 			t.mark_fn_used('int.str')
 		}
-		'v3_i64_zpad' {
+		'v_i64_zpad' {
 			t.mark_fn_used('i64.str')
 		}
-		'v3_u64_zpad' {
+		'v_u64_zpad' {
 			t.mark_fn_used('u64.str')
 		}
 		else {}

@@ -5,6 +5,7 @@ import math
 import gg.render
 
 const geometry_clear = u32(0xffffffff)
+const geometry_scales = [f32(1), 2]!
 
 fn geometry_context(scale f32) &Context {
 	ctx := &Context{
@@ -36,7 +37,7 @@ fn geometry_bounds(frame render.Frame) (int, int, int, int) {
 }
 
 fn test_configured_lines_record_their_nonzero_endpoints_and_scale() {
-	for scale in [f32(1), 2]! {
+	for scale in geometry_scales {
 		for points in [[f32(10), 20, 30, 20]!, [f32(30), 20, 10, 20]!, [f32(10), 20, 10, 40]!,
 			[f32(10), 40, 10, 20]!, [f32(10), 20, 30, 40]!, [f32(30), 40, 10, 20]!]! {
 			ctx := geometry_context(scale)
@@ -64,8 +65,11 @@ fn test_configured_lines_record_their_nonzero_endpoints_and_scale() {
 	}
 }
 
+const dash_sample_x = [11, 17, 23, 29]!
+const gap_sample_x = [14, 20, 26, 30]!
+
 fn test_configured_dash_clipping_and_dot_spacing_scale() {
-	for scale in [f32(1), 2]! {
+	for scale in geometry_scales {
 		ctx := geometry_context(scale)
 		ctx.draw_line_with_config(10, 20, 30, 20, color: red, thickness: 1, line_type: .dashed)
 		frame := ctx.r.render_cpu(128, 128, geometry_clear)
@@ -74,10 +78,10 @@ fn test_configured_dash_clipping_and_dot_spacing_scale() {
 		assert top == int(20 * scale)
 		assert right == int(30 * scale) - 1
 		assert bottom == int(21 * scale) - 1
-		for x in [11, 17, 23, 29] {
+		for x in dash_sample_x {
 			assert frame.pixels[int(20 * scale) * 128 + int(f32(x) * scale)] != geometry_clear
 		}
-		for x in [14, 20, 26, 30] {
+		for x in gap_sample_x {
 			assert frame.pixels[int(20 * scale) * 128 + int(f32(x) * scale)] == geometry_clear
 		}
 		dots := geometry_context(scale)
@@ -91,7 +95,7 @@ fn test_configured_dash_clipping_and_dot_spacing_scale() {
 }
 
 fn test_all_ellipse_variants_record_scaled_extents() {
-	for scale in [f32(1), 2]! {
+	for scale in geometry_scales {
 		for kind in 0 .. 6 {
 			ctx := geometry_context(scale)
 			match kind {
@@ -116,9 +120,12 @@ fn test_all_ellipse_variants_record_scaled_extents() {
 	}
 }
 
+const dash_directions = [false, true]!
+const diagonal_sample_distances = [f32(3), 9, 15, 21, 27, 31]!
+
 fn test_configured_diagonal_dashes_preserve_their_direction_and_gaps() {
-	for scale in [f32(1), 2]! {
-		for reversed in [false, true] {
+	for scale in geometry_scales {
+		for reversed in dash_directions {
 			x := if reversed { f32(30) } else { f32(10) }
 			y := x + 10
 			direction := if reversed { f32(-1) } else { f32(1) }
@@ -130,7 +137,7 @@ fn test_configured_diagonal_dashes_preserve_their_direction_and_gaps() {
 				line_type: .dashed
 			)
 			frame := ctx.r.render_cpu(128, 128, geometry_clear)
-			for distance in [f32(3), 9, 15, 21, 27, 31]! {
+			for distance in diagonal_sample_distances {
 				// Sample the center of the two-pixel strip, away from quad edges.
 				px := int(math.floorf((x + unit * distance - unit) * scale))
 				py := int(math.floorf((y + unit * distance + unit) * scale))
@@ -201,10 +208,14 @@ fn filled_rect_coverage_matches(a render.Frame, b render.Frame) bool {
 	return true
 }
 
+const filled_rect_scales = [f32(0.75), 1, 1.25, 1.5, 1.75, 2, 2.5]!
+const filled_rect_batch_modes = [false, true]!
+const filled_rect_clip_modes = [false, true]!
+
 fn test_one_pixel_filled_rectangles_have_position_independent_thickness() {
 	samples := filled_rect_samples()
-	for scale in [f32(0.75), 1, 1.25, 1.5, 1.75, 2, 2.5]! {
-		for batched in [false, true] {
+	for scale in filled_rect_scales {
+		for batched in filled_rect_batch_modes {
 			frame := filled_rect_frame(scale, batched, samples[..4], none)
 			expected := int(math.round(scale))
 			for x in [47, 50] {
@@ -231,8 +242,8 @@ fn test_one_pixel_filled_rectangles_have_position_independent_thickness() {
 
 fn test_one_pixel_filled_rectangles_fit_matching_logical_scissors() {
 	samples := filled_rect_samples()
-	for scale in [f32(0.75), 1, 1.25, 1.5, 1.75, 2, 2.5]! {
-		for batched in [false, true] {
+	for scale in filled_rect_scales {
+		for batched in filled_rect_batch_modes {
 			for rect in samples {
 				unclipped := filled_rect_frame(scale, batched, [rect], none)
 				clipped := filled_rect_frame(scale, batched, [rect], rect)
@@ -245,8 +256,8 @@ fn test_one_pixel_filled_rectangles_fit_matching_logical_scissors() {
 
 fn test_one_pixel_filled_rectangles_preserve_coverage_when_extents_are_reversed() {
 	samples := filled_rect_samples()
-	for scale in [f32(0.75), 1, 1.25, 1.5, 1.75, 2, 2.5]! {
-		for batched in [false, true] {
+	for scale in filled_rect_scales {
+		for batched in filled_rect_batch_modes {
 			for rect in samples {
 				reference := filled_rect_frame(scale, batched, [rect], none)
 				// Reverse each axis separately, then both axes together.
@@ -258,7 +269,7 @@ fn test_one_pixel_filled_rectangles_preserve_coverage_when_extents_are_reversed(
 						w: if axes & 1 != 0 { -rect.w } else { rect.w }
 						h: if axes & 2 != 0 { -rect.h } else { rect.h }
 					}
-					for clipped in [false, true] {
+					for clipped in filled_rect_clip_modes {
 						frame := if clipped {
 							filled_rect_frame(scale, batched, [reversed], rect)
 						} else {
@@ -276,7 +287,7 @@ fn test_one_pixel_filled_rectangles_preserve_coverage_when_extents_are_reversed(
 fn test_scissors_enclose_fractional_edges() {
 	rect := DrawRectParams{ x: 40, y: 40, w: 40, h: 40, color: red }
 	clip := DrawRectParams{ x: 47, y: 50, w: 2, h: 2 }
-	for batched in [false, true] {
+	for batched in filled_rect_batch_modes {
 		frame := filled_rect_frame(1.5, batched, [rect], clip)
 		for y in 0 .. frame.height {
 			for x in 0 .. frame.width {
@@ -290,7 +301,7 @@ fn test_scissors_enclose_fractional_edges() {
 fn test_scissors_with_nonpositive_dimensions_remain_empty() {
 	rect := DrawRectParams{ x: 40, y: 40, w: 40, h: 40, color: red }
 	for scale in [f32(0.75), 1, 1.5, 2.5]! {
-		for batched in [false, true] {
+		for batched in filled_rect_batch_modes {
 			for size in [0, -1] {
 				for horizontal in [false, true] {
 					clip := DrawRectParams{
@@ -316,9 +327,9 @@ fn test_one_pixel_filled_rectangles_keep_full_thickness_at_framebuffer_edges() {
 		DrawRectParams{ x: 99, y: 99, w: 1, h: 1, color: red },
 	]!
 	mut rects := []DrawRectParams{len: edges.len}
-	for scale in [f32(0.75), 1, 1.25, 1.5, 1.75, 2, 2.5]! {
+	for scale in filled_rect_scales {
 		thickness := int(math.round(scale))
-		for batched in [false, true] {
+		for batched in filled_rect_batch_modes {
 			for axes in 0 .. 4 {
 				for i, rect in edges {
 					rects[i] = DrawRectParams{
@@ -329,7 +340,7 @@ fn test_one_pixel_filled_rectangles_keep_full_thickness_at_framebuffer_edges() {
 						h: if axes & 2 != 0 { -rect.h } else { rect.h }
 					}
 				}
-				for clipped in [false, true] {
+				for clipped in filled_rect_clip_modes {
 					frame := if clipped {
 						filled_rect_frame_sized(scale, batched, rects,
 							DrawRectParams{ w: 100, h: 100 }, Size{100, 100})

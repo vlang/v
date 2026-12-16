@@ -24,6 +24,10 @@ mut:
 	elf              &elf.ElfObject
 	optimize_runtime bool
 
+	division_zero_jumps []int
+	modulo_zero_jumps   []int
+	has_panic           bool
+
 	stack_map      map[int]int
 	alloca_offsets map[int]int
 	stack_size     int
@@ -39,6 +43,12 @@ mut:
 	reg_use_stamps  []int
 	reg_seen_stamps []int
 	reg_stamp       int
+	// Register allocation statistics, collected with -show-regalloc-stats.
+	regalloc_stats_enabled bool
+	regalloc_functions     int
+	regalloc_candidates    int
+	regalloc_assigned      int
+	regalloc_callee_saved  int
 
 	cur_func_ret_type         int
 	cur_func_abi_ret_indirect bool
@@ -168,10 +178,22 @@ pub fn (mut g Gen) gen() {
 	g.reg_use_counts = []int{len: value_count}
 	g.reg_use_stamps = []int{len: value_count}
 	g.reg_seen_stamps = []int{len: value_count}
+	g.has_panic = g.m.funcs.any(it.name == 'panic' && !it.is_c_extern && it.blocks.len > 0)
 	for func in g.m.funcs {
 		g.gen_func(func)
 	}
+	g.emit_integer_zero_panic(g.division_zero_jumps, 'division by zero')
+	g.emit_integer_zero_panic(g.modulo_zero_jumps, 'modulo by zero')
 	g.gen_post_pass()
+	if g.regalloc_stats_enabled {
+		eprintln('amd64 regalloc functions=${g.regalloc_functions} candidates=${g.regalloc_candidates} assigned=${g.regalloc_assigned} stack=${g.regalloc_candidates - g.regalloc_assigned} callee_saved=${g.regalloc_callee_saved}')
+	}
+}
+
+// enable_regalloc_stats collects register allocation statistics. The amd64
+// allocator only runs for production builds, so a debug build reports zeroes.
+pub fn (mut g Gen) enable_regalloc_stats() {
+	g.regalloc_stats_enabled = true
 }
 
 fn (g &Gen) is_aggregate_type(typ_id ssa.TypeID) bool {
@@ -738,6 +760,12 @@ fn (mut g Gen) allocate_scalar_registers(func ssa.Function) {
 		g.reg_map[candidates[best].value_id] = register
 		g.used_regs << register
 	}
+	if g.regalloc_stats_enabled {
+		g.regalloc_functions++
+		g.regalloc_candidates += candidates.len
+		g.regalloc_assigned += g.reg_map.len
+		g.regalloc_callee_saved += g.used_regs.len
+	}
 }
 
 fn (g &Gen) register_candidate_score(value_id int, use_count int) ?int {
@@ -1000,6 +1028,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 				}
 				g.load_val_to_reg(0, instr.operands[0]) // RAX
 				g.load_val_to_reg(1, instr.operands[1]) // RCX
+				if op in [.sdiv, .udiv, .srem, .urem] {
+					g.emit_integer_zero_check(op, instr.operands[1])
+				}
 
 				match op {
 					.add {
@@ -1948,6 +1979,59 @@ fn (mut g Gen) gen_integer_shift(op ssa.OpCode, lhs_id int, rhs_id int, result_i
 	g.write_u32(jae_disp, u32(oversized - (jae_disp + 4)))
 	g.write_u32(jmp_disp, u32(done - (jmp_disp + 4)))
 	g.store_reg_to_val(0, result_id)
+}
+
+// Branch to a shared cold panic path before executing hardware division.
+fn (mut g Gen) emit_integer_zero_check(op ssa.OpCode, divisor ssa.ValueID) {
+	// Standalone SSA modules need not supply V's runtime.
+	if !g.has_panic {
+		return
+	}
+	value := g.m.values[divisor]
+	if value.kind == .constant && g.integer_constant_value(value) != 0 {
+		return
+	}
+	asm_test_reg_reg(mut g, rcx)
+	asm_je_rel32(mut g)
+	offset := g.elf.text_data.len
+	g.emit_u32(0)
+	if op in [.srem, .urem] {
+		g.modulo_zero_jumps << offset
+	} else {
+		g.division_zero_jumps << offset
+	}
+}
+
+// The incoming stack is already aligned for calls. Build a native string
+// header on it and pass its address to the same panic used by V source code.
+fn (mut g Gen) emit_integer_zero_panic(jumps []int, message string) {
+	if jumps.len == 0 {
+		return
+	}
+	start := g.elf.text_data.len
+	for offset in jumps {
+		g.write_u32(offset, u32(start - (offset + 4)))
+	}
+	str_offset := g.elf.rodata.len
+	g.elf.rodata << message.bytes()
+	g.elf.rodata << 0
+	sym := g.elf.add_symbol('L_division_panic_${str_offset}', u64(str_offset), false, 3)
+	asm_xor_eax_eax(mut g)
+	asm_push(mut g, rax) // alignment padding
+	asm_mov_reg_imm32(mut g, rax, 1)
+	asm_push(mut g, rax) // is_lit
+	asm_mov_reg_imm32(mut g, rax, u32(message.len))
+	asm_push(mut g, rax) // len
+	asm_lea_reg_rip(mut g, rax)
+	g.elf.add_text_reloc(u64(g.elf.text_data.len), sym, 2, -4)
+	g.emit_u32(0)
+	asm_push(mut g, rax) // str
+	asm_mov_reg_reg(mut g, rdi, rsp)
+	asm_call_rel32(mut g)
+	panic_sym := g.elf.add_undefined(g.c_symbol('panic'))
+	g.elf.add_text_reloc(u64(g.elf.text_data.len), panic_sym, r_x86_64_plt32, -4)
+	g.emit_u32(0)
+	asm_ud2(mut g)
 }
 
 fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {

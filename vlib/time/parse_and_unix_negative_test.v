@@ -578,10 +578,13 @@ fn test_parse_rfc2822_rejects_invalid_dates() {
 	}
 }
 
+const invalid_iso8601_offsets = ['+24:00', '-24:00', '+00:60', '-00:60', '+23:60', '-23:60', '+99:99',
+	'-99:99', '+-1:00', '+01:-1']!
+const offset_test_clocks = ['00:00:00', '00:00:00.123456']!
+
 fn test_parse_iso8601_rejects_out_of_range_offsets() {
-	for offset in ['+24:00', '-24:00', '+00:60', '-00:60', '+23:60', '-23:60', '+99:99', '-99:99',
-		'+-1:00', '+01:-1'] {
-		for clock in ['00:00:00', '00:00:00.123456'] {
+	for offset in invalid_iso8601_offsets {
+		for clock in offset_test_clocks {
 			input := '2020-01-02T${clock}${offset}'
 			if value := time.parse_iso8601(input) {
 				assert false, 'accepted ${input} as ${value}'
@@ -590,9 +593,12 @@ fn test_parse_iso8601_rejects_out_of_range_offsets() {
 	}
 }
 
+const invalid_rfc3339_offsets = ['+24:00', '-24:00', '+00:60', '-00:60', '+23:60', '-23:60', '+99:99',
+	'-99:99']!
+
 fn test_parse_rfc3339_rejects_out_of_range_offsets() {
-	for offset in ['+24:00', '-24:00', '+00:60', '-00:60', '+23:60', '-23:60', '+99:99', '-99:99'] {
-		for clock in ['00:00:00', '00:00:00.123456'] {
+	for offset in invalid_rfc3339_offsets {
+		for clock in offset_test_clocks {
 			input := '2020-01-02T${clock}${offset}'
 			if value := time.parse_rfc3339(input) {
 				assert false, 'accepted ${input} as ${value}'
@@ -601,10 +607,13 @@ fn test_parse_rfc3339_rejects_out_of_range_offsets() {
 	}
 }
 
+const boundary_offset_minutes = [0, 1, 59, 60, 23 * 60, 23 * 60 + 59]!
+const offset_signs = ['+', '-']!
+
 fn test_parse_timezone_boundaries_preserve_instant() ! {
 	wall := time.parse_rfc3339('2020-01-02T00:00:00Z')!
-	for minutes in [0, 1, 59, 60, 23 * 60, 23 * 60 + 59] {
-		for sign in ['+', '-'] {
+	for minutes in boundary_offset_minutes {
+		for sign in offset_signs {
 			hours := minutes / 60
 			remaining := minutes % 60
 			input := '2020-01-02T00:00:00${sign}${hours:02}:${remaining:02}'
@@ -621,6 +630,8 @@ fn test_parse_timezone_boundaries_preserve_instant() ! {
 	}
 }
 
+const fractional_second_offsets = ['+01:00', '-01:00', '+00:00', 'Z']!
+
 fn test_parse_iso8601_scales_a_fraction_before_an_offset() {
 	for fraction, nanosecond in {
 		'5':         500_000_000
@@ -629,20 +640,23 @@ fn test_parse_iso8601_scales_a_fraction_before_an_offset() {
 		'123456':    123_456_000
 		'123456789': 123_456_789
 	} {
-		for offset in ['+01:00', '-01:00', '+00:00', 'Z'] {
+		for offset in fractional_second_offsets {
 			s := '2024-01-15T10:00:00.${fraction}${offset}'
 			t := time.parse_iso8601(s)!
 			assert t.nanosecond == nanosecond, s
-			assert t.unix() == time.parse_rfc3339(s)!.unix(), s
-			assert t.nanosecond == time.parse_rfc3339(s)!.nanosecond, s
+			rfc := time.parse_rfc3339(s)!
+			assert t.unix() == rfc.unix(), s
+			assert t.nanosecond == rfc.nanosecond, s
 		}
 	}
 }
 
+const malformed_rfc3339_dates = ['1795606-12T18:43:12Z', '0449-10316T08:58:03Z', '1668 12-30T08:29:19Z',
+	'2024/01/15T10:00:00Z', '20240115T10:00:00+01:00', 'abcd-ef-ghT10:00:00Z']!
+
 // A date that does not have the `YYYY-MM-DD` shape is an error, not 0000-01-01.
 fn test_parse_rfc3339_rejects_a_malformed_date() {
-	for s in ['1795606-12T18:43:12Z', '0449-10316T08:58:03Z', '1668 12-30T08:29:19Z',
-		'2024/01/15T10:00:00Z', '20240115T10:00:00+01:00', 'abcd-ef-ghT10:00:00Z'] {
+	for s in malformed_rfc3339_dates {
 		if t := time.parse_rfc3339(s) {
 			assert false, '`${s}` should be rejected, got ${t.unix()}'
 		}
@@ -655,13 +669,16 @@ fn test_parse_rfc3339_still_parses_valid_date_times() {
 	assert time.parse_rfc3339('2024-01-15t10:00:00z')!.unix() == 1705312800
 }
 
+const malformed_rfc3339_suffixes = ['2024-01-15T10:00:00ZZ', '2024-01-15T10:00:00.Z',
+	'2024-01-15T10:00:00+24:Z', '2024-01-15T10:00:00+05:6 ', '2024-01-15T10:00:00+05:30Z',
+	'2024-01-15T10:00:00Z00:00', '2024-01-15T10:00:00+0:30', '2024-01-15T10:00:00+5a:30',
+	'2024-01-15T10:00:00.5+0530', '2024-01-15T10:00:00.', '2024-01-15T10:00:00-58:00',
+	'2024-01-15T10:00:00+05:60']!
+
 // The zone suffix must be exactly `Z`, `z`, `+hh:mm` or `-hh:mm`, after an
 // optional fraction of at least one digit.
 fn test_parse_rfc3339_rejects_a_malformed_offset() {
-	for s in ['2024-01-15T10:00:00ZZ', '2024-01-15T10:00:00.Z', '2024-01-15T10:00:00+24:Z',
-		'2024-01-15T10:00:00+05:6 ', '2024-01-15T10:00:00+05:30Z', '2024-01-15T10:00:00Z00:00',
-		'2024-01-15T10:00:00+0:30', '2024-01-15T10:00:00+5a:30', '2024-01-15T10:00:00.5+0530',
-		'2024-01-15T10:00:00.', '2024-01-15T10:00:00-58:00', '2024-01-15T10:00:00+05:60'] {
+	for s in malformed_rfc3339_suffixes {
 		if t := time.parse_rfc3339(s) {
 			assert false, '`${s}` should be rejected, got ${t.unix()}'
 		}

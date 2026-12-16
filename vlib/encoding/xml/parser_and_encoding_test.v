@@ -192,9 +192,11 @@ fn test_parser_decodes_numeric_character_references() {
 	assert space.root.children == [XMLNodeContents(' '), XMLNode{ name: 'c' }, ' ']
 }
 
+const invalid_entity_references = ['&unknown;', '&amp', '&#0;', '&#xD800;', '&#xFFFE;', '&#x110000;',
+	'&#999999999999999999999;', '&#;', '&#x;', '&#-1;', '&#xG;', '&#1;']!
+
 fn test_parser_rejects_invalid_entity_references() {
-	for reference in ['&unknown;', '&amp', '&#0;', '&#xD800;', '&#xFFFE;', '&#x110000;',
-		'&#999999999999999999999;', '&#;', '&#x;', '&#-1;', '&#xG;', '&#1;'] {
+	for reference in invalid_entity_references {
 		for input in ['<r>${reference}</r>', '<r a="${reference}"/>']! {
 			if doc := XMLDocument.from_string(input) {
 				assert false, 'accepted ${input}: ${doc}'
@@ -211,9 +213,13 @@ fn test_parser_preserves_cdata_and_decodes_separate_text_runs() {
 		XMLCData{ text: '&amp;' }, 'c>']
 }
 
+const comment_whitespace_cases = ['<r>a <!--c-->b</r>', '<r>a<!--c--> b</r>', '<r>a <!--c--> b</r>',
+	'<r>a<!--c--> <!--d-->b</r>', '<r> a <!--c--> b </r>']!
+const cdata_whitespace_cases = ['<r>a <![CDATA[b]]> c</r>', '<r>a <!--c--><![CDATA[b]]> c</r>',
+	'<r>a <![CDATA[]]><!--c--> b</r>']!
+
 fn test_parser_preserves_whitespace_inside_text_runs_split_by_comments_and_cdata() {
-	for input in ['<r>a <!--c-->b</r>', '<r>a<!--c--> b</r>', '<r>a <!--c--> b</r>',
-		'<r>a<!--c--> <!--d-->b</r>', '<r> a <!--c--> b </r>'] {
+	for input in comment_whitespace_cases {
 		doc := XMLDocument.from_string(input)!
 		mut text := ''
 		for child in doc.root.children {
@@ -225,8 +231,7 @@ fn test_parser_preserves_whitespace_inside_text_runs_split_by_comments_and_cdata
 		assert XMLDocument.from_string(doc.str())!.root == doc.root
 		assert XMLDocument.from_string(doc.pretty_str('\t'))!.root == doc.root
 	}
-	for input in ['<r>a <![CDATA[b]]> c</r>', '<r>a <!--c--><![CDATA[b]]> c</r>',
-		'<r>a <![CDATA[]]><!--c--> b</r>'] {
+	for input in cdata_whitespace_cases {
 		doc := XMLDocument.from_string(input)!
 		assert doc.root.children[0] == XMLNodeContents('a ')
 		assert doc.root.children.last() == XMLNodeContents(' c')
@@ -236,8 +241,11 @@ fn test_parser_preserves_whitespace_inside_text_runs_split_by_comments_and_cdata
 	}
 }
 
+const text_edge_whitespace_cases = ['<r> \n<!--c--> \nhello \n<!--d--> \n</r>',
+	'<r><!--c--> hello <!--d--></r>']!
+
 fn test_parser_still_trims_text_run_edges_and_formatting_whitespace() {
-	for input in ['<r> \n<!--c--> \nhello \n<!--d--> \n</r>', '<r><!--c--> hello <!--d--></r>'] {
+	for input in text_edge_whitespace_cases {
 		doc := XMLDocument.from_string(input)!
 		assert doc.root.children == [XMLNodeContents(XMLComment{ text: 'c' }), 'hello',
 			XMLComment{ text: 'd' }]
@@ -247,11 +255,13 @@ fn test_parser_still_trims_text_run_edges_and_formatting_whitespace() {
 		XMLCData{ text: 'x' }]
 }
 
+const numeric_whitespace_cases = ['<r>&#32;<c/>&#x20;</r>', '<r>&#32;hello&#32;</r>',
+	'<r>&#9;&#10;&#13;</r>', '<r>&#x9;&#xA;&#xD;hello&#xD;&#xA;&#x9;</r>', '<r>a&#13;&#10;b</r>',
+	'<r>&#32;<!--c-->&#9;<![CDATA[x]]>&#10;&#13;</r>',
+	'<r a="&#9;&#10;&#13;">&#32;&amp;&lt;😀&#32;</r>']!
+
 fn test_serialization_preserves_numeric_whitespace_in_text() {
-	for input in ['<r>&#32;<c/>&#x20;</r>', '<r>&#32;hello&#32;</r>', '<r>&#9;&#10;&#13;</r>',
-		'<r>&#x9;&#xA;&#xD;hello&#xD;&#xA;&#x9;</r>', '<r>a&#13;&#10;b</r>',
-		'<r>&#32;<!--c-->&#9;<![CDATA[x]]>&#10;&#13;</r>',
-		'<r a="&#9;&#10;&#13;">&#32;&amp;&lt;😀&#32;</r>'] {
+	for input in numeric_whitespace_cases {
 		doc := XMLDocument.from_string(input)!
 		for rendered in [doc.str(), doc.pretty_str('\t'), doc.root.pretty_str('  ', 0,
 			default_entities_reverse)]! {
@@ -275,11 +285,13 @@ fn test_parser_decodes_declared_entities() {
 	assert doc.validate()!.root == doc.root
 }
 
+const declaration_prefixes = ['', '<?xml version="1.0"?>']!
+const external_identifiers = ['SYSTEM "root.dtd"', "SYSTEM 'root.dtd'",
+	'PUBLIC "-//Example//DTD Root//EN" "root.dtd"', 'SYSTEM "a>b[1].dtd"', 'SYSTEM ""', 'PUBLIC "" ""']!
+
 fn test_doctype_external_identifiers() {
-	for prefix in ['', '<?xml version="1.0"?>'] {
-		for identifier in ['SYSTEM "root.dtd"', "SYSTEM 'root.dtd'",
-			'PUBLIC "-//Example//DTD Root//EN" "root.dtd"', 'SYSTEM "a>b[1].dtd"', 'SYSTEM ""',
-			'PUBLIC "" ""'] {
+	for prefix in declaration_prefixes {
+		for identifier in external_identifiers {
 			doc := XMLDocument.from_string('${prefix}<!DOCTYPE root ${identifier}><root/>')!
 			assert doc.root.name == 'root'
 			assert doc.doctype.name == 'root'
@@ -306,11 +318,14 @@ fn test_doctype_external_identifier_with_internal_subset() {
 	assert XMLDocument.from_string(rendered)!.doctype == doc.doctype
 }
 
+const malformed_external_id_cases = ['<!DOCTYPE root SYSTEM><root/>',
+	'<!DOCTYPE root SYSTEM root.dtd><root/>', '<!DOCTYPE root PUBLIC "id"><root/>',
+	'<!DOCTYPE root PUBLIC "id""root.dtd"><root/>', '<!DOCTYPE root SYSTEM "root.dtd" extra><root/>',
+	'<!DOCTYPE root SYSTEM "root.dtd', '<!DOCTYPE root SYSTEM "root.dtd"',
+	'<!DOCTYPE root OTHER "root.dtd"><root/>']!
+
 fn test_doctype_malformed_external_identifiers() {
-	for input in ['<!DOCTYPE root SYSTEM><root/>', '<!DOCTYPE root SYSTEM root.dtd><root/>',
-		'<!DOCTYPE root PUBLIC "id"><root/>', '<!DOCTYPE root PUBLIC "id""root.dtd"><root/>',
-		'<!DOCTYPE root SYSTEM "root.dtd" extra><root/>', '<!DOCTYPE root SYSTEM "root.dtd',
-		'<!DOCTYPE root SYSTEM "root.dtd"', '<!DOCTYPE root OTHER "root.dtd"><root/>'] {
+	for input in malformed_external_id_cases {
 		if doc := XMLDocument.from_string(input) {
 			assert false, 'accepted ${input}: ${doc}'
 		} else {
@@ -320,9 +335,11 @@ fn test_doctype_malformed_external_identifiers() {
 	}
 }
 
+const duplicate_attribute_cases = ['<r a="1" a="2"/>', '<r a="1" a="2"></r>',
+	'<r><child a="1" a="1"/></r>', '<?xml version="1.0" version="1.0"?><r/>', '<r x:a="1" x:a="2"/>']!
+
 fn test_duplicate_attributes_are_rejected() {
-	for input in ['<r a="1" a="2"/>', '<r a="1" a="2"></r>', '<r><child a="1" a="1"/></r>',
-		'<?xml version="1.0" version="1.0"?><r/>', '<r x:a="1" x:a="2"/>'] {
+	for input in duplicate_attribute_cases {
 		if doc := XMLDocument.from_string(input) {
 			assert false, 'accepted duplicate attribute: ${doc}'
 		} else {
@@ -594,8 +611,10 @@ fn test_empty_element_name_is_an_error() {
 	assert parse_error('<\n>') == missing
 }
 
+const incomplete_attribute_cases = ['<a k=/>', '<a k=></a>', '<a k="/>', "<a k='/>"]!
+
 fn test_attribute_assignment_without_a_complete_value_is_an_error() {
-	for source in ['<a k=/>', '<a k=></a>', '<a k="/>', "<a k='/>"] {
+	for source in incomplete_attribute_cases {
 		message := parse_error(source)
 		assert message != 'parsed without an error', source
 		assert message != '', source

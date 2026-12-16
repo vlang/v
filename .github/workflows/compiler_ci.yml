@@ -17,6 +17,11 @@ env:
   V3_TEST_PROD_COMPILER: '1'
 
 jobs:
+  c-standard-matrix:
+    uses: ./.github/workflows/c_standard_matrix_ci.yml
+    permissions:
+      contents: read
+
   compiler:
     if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04

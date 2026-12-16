@@ -1,6 +1,7 @@
 module json2
 
 import math
+import strings as strutil
 import time
 
 enum AppendKind {
@@ -361,28 +362,35 @@ fn test_float_notation_preserves_round_trip_and_special_values() {
 	assert f32(1e-7).str() == '1e-07'
 }
 
+const truncated_nested_inputs = ['[0', '[12', '[true', '[false', '[null', '["text"', '[[1]', '[[]',
+	'[{}', '{"a":0', '{"a":12', '{"a":true', '{"a":null', '{"a":"text"', '{"a":{}', '{"a":[1]',
+	'{"a":{"b":2}', '[{"a":[1]}']!
+
 fn test_truncated_nested_values_require_their_parent_delimiters() {
-	for input in ['[0', '[12', '[true', '[false', '[null', '["text"', '[[1]', '[[]', '[{}', '{"a":0',
-		'{"a":12', '{"a":true', '{"a":null', '{"a":"text"', '{"a":{}', '{"a":[1]', '{"a":{"b":2}',
-		'[{"a":[1]}'] {
+	for input in truncated_nested_inputs {
 		mut rejected := false
 		decode[Any](input) or { rejected = true }
 		assert rejected, input
 	}
 }
 
+const complete_nested_inputs = ['[0]', '[12]', '[true]', '[false]', '[null]', '["text"]', '[[1]]',
+	'[[]]', '[{}]', '{"a":0}', '{"a":12}', '{"a":true}', '{"a":null}', '{"a":"text"}', '{"a":{}}',
+	'{"a":[1]}', '{"a":{"b":2}}', '[{"a":[1]}]']!
+
 fn test_nested_values_with_distinct_parent_delimiters_remain_valid() ! {
-	for input in ['[0]', '[12]', '[true]', '[false]', '[null]', '["text"]', '[[1]]', '[[]]', '[{}]',
-		'{"a":0}', '{"a":12}', '{"a":true}', '{"a":null}', '{"a":"text"}', '{"a":{}}', '{"a":[1]}',
-		'{"a":{"b":2}}', '[{"a":[1]}]'] {
+	for input in complete_nested_inputs {
 		_ := decode[Any](input)!
 	}
 }
 
+const diagnostic_prefixes = ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']!
+const diagnostic_tabs = ['\t'.repeat(7), '\t'.repeat(8), '\t'.repeat(16), '\t'.repeat(64)]!
+
 fn test_tab_expansion_cannot_make_syntax_error_context_start_negative() {
-	for prefix in ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']! {
-		for tabs in [7, 8, 16, 64] {
-			input := prefix + '"' + '\t'.repeat(tabs)
+	for prefix in diagnostic_prefixes {
+		for tabs in diagnostic_tabs {
+			input := prefix + '"' + tabs
 			mut decoder := Decoder{ json: input, checker_idx: prefix.len }
 			mut rejected := false
 			decoder.check_string() or {
@@ -398,23 +406,26 @@ fn test_tab_expansion_cannot_make_syntax_error_context_start_negative() {
 	}
 }
 
+const tab_error_prefixes = ['', '\n']!
+
 fn test_decode_returns_errors_for_tab_heavy_malformed_and_mismatched_input() {
-	for prefix in ['', '\n'] {
+	tabs := '\t'.repeat(8)
+	for prefix in tab_error_prefixes {
 		mut syntax_rejected := false
-		decode[Any](prefix + '"' + '\t'.repeat(8)) or { syntax_rejected = true }
+		decode[Any](prefix + '"' + tabs) or { syntax_rejected = true }
 		assert syntax_rejected
 		mut type_rejected := false
-		decode[int](prefix + '\t'.repeat(8) + '{}') or { type_rejected = true }
+		decode[int](prefix + tabs + '{}') or { type_rejected = true }
 		assert type_rejected
 	}
 }
 
 fn test_tab_expansion_cannot_make_decode_error_context_start_negative() {
-	for prefix in ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']! {
+	for prefix in diagnostic_prefixes {
 		// Leading non-whitespace would be a syntax error; position the decoder directly
 		// after it to exercise the decoding diagnostic independently.
-		for tabs in [7, 8, 16, 64] {
-			input := prefix + '\t'.repeat(tabs) + '{}'
+		for tabs in diagnostic_tabs {
+			input := prefix + tabs + '{}'
 			mut decoder := Decoder{
 				json:        input
 				values_info: [ValueInfo{ position: input.len - 2, length: 2, value_kind: .object }]
@@ -457,6 +468,8 @@ fn assert_standard_parser_depth_error(text string, character int) {
 	}
 }
 
+const over_limit_array = '['.repeat(max_nesting_depth + 1) + ']'.repeat(max_nesting_depth + 1)
+
 fn test_nesting_at_max_nesting_depth_still_parses() {
 	arr := '['.repeat(max_nesting_depth) + ']'.repeat(max_nesting_depth)
 	assert_parser_accepts_typed_input(arr)
@@ -466,8 +479,7 @@ fn test_nesting_at_max_nesting_depth_still_parses() {
 }
 
 fn test_nesting_over_max_nesting_depth_errors_instead_of_crashing() {
-	arr_bad := '['.repeat(max_nesting_depth + 1) + ']'.repeat(max_nesting_depth + 1)
-	assert_standard_parser_depth_error(arr_bad, max_nesting_depth + 1)
+	assert_standard_parser_depth_error(over_limit_array, max_nesting_depth + 1)
 
 	obj_bad := '{"a":'.repeat(max_nesting_depth + 1) + '0' + '}'.repeat(max_nesting_depth + 1)
 	if _ := decode[int](obj_bad, DecoderOptions{}) {
@@ -481,8 +493,7 @@ fn test_nesting_over_max_nesting_depth_errors_instead_of_crashing() {
 fn test_deeply_nested_value_inside_a_document_is_rejected() {
 	prefix := '{"key": [1, 2, '
 	suffix := ', 3]}'
-	body := '['.repeat(max_nesting_depth + 1) + ']'.repeat(max_nesting_depth + 1)
-	doc := prefix + body + suffix
+	doc := prefix + over_limit_array + suffix
 	if _ := decode[int](doc, DecoderOptions{}) {
 		assert false
 	} else {
@@ -492,25 +503,20 @@ fn test_deeply_nested_value_inside_a_document_is_rejected() {
 
 // mixed_nesting_string alternates array and object containers so the shared
 // counter counts both forms in one chain.
-fn mixed_nesting_string(levels int) string {
+fn mixed_nesting_string(levels int, object_start string) string {
 	if levels <= 0 {
 		return '0'
 	}
-	mut parts := []string{}
-	for i in 0 .. levels {
-		parts << if i % 2 == 0 { '[' } else { '{"k":' }
-	}
-	parts << '0'
-	for i := levels - 1; i >= 0; i-- {
-		parts << if i % 2 == 0 { ']' } else { '}' }
-	}
-	return parts.join('')
+	// Each pair wraps an object in an array. An odd level adds an innermost array.
+	pairs := levels / 2
+	center := if levels % 2 == 0 { '0' } else { '[0]' }
+	return ('[' + object_start).repeat(pairs) + center + '}]'.repeat(pairs)
 }
 
 fn test_mixed_array_and_object_nesting_at_both_boundaries() {
-	assert_parser_accepts_typed_input(mixed_nesting_string(max_nesting_depth))
+	assert_parser_accepts_typed_input(mixed_nesting_string(max_nesting_depth, '{"k":'))
 
-	if _ := decode[int](mixed_nesting_string(max_nesting_depth + 1), DecoderOptions{}) {
+	if _ := decode[int](mixed_nesting_string(max_nesting_depth + 1, '{"k":'), DecoderOptions{}) {
 		assert false
 	} else {
 		assert err.msg().contains('maximum nesting depth')
@@ -528,7 +534,7 @@ fn test_sibling_containers_do_not_accumulate_depth() {
 // a bounded nesting error must not poison the reused buffer of decode_reuse
 fn test_decode_reuse_recovers_after_a_depth_error() {
 	mut buffer := DecodeBuffer{}
-	over := mixed_nesting_string(max_nesting_depth + 1)
+	over := mixed_nesting_string(max_nesting_depth + 1, '{"k":')
 	if _ := decode_reuse[int](over, mut buffer, DecoderOptions{}) {
 		assert false
 	} else {
@@ -549,29 +555,10 @@ fn nested_any_object(levels int) string {
 	return '{"key":'.repeat(levels) + '0' + '}'.repeat(levels)
 }
 
-fn mixed_any_nesting(levels int) string {
-	mut parts := []string{cap: levels * 2 + 1}
-	for i in 0 .. levels {
-		parts << if i % 2 == 0 { '[' } else { '{"key":' }
-	}
-	parts << '0'
-	for i := levels - 1; i >= 0; i-- {
-		parts << if i % 2 == 0 { ']' } else { '}' }
-	}
-	return parts.join('')
-}
+const over_any_limit_array = nested_any_array(max_any_nesting_depth + 1)
 
 fn commented_any_array(levels int) string {
-	mut parts := []string{cap: levels * 2 + 1}
-	for _ in 0 .. levels {
-		parts << '['
-		parts << '/* nested */'
-	}
-	parts << '0'
-	for _ in 0 .. levels {
-		parts << ',]'
-	}
-	return parts.join('')
+	return '[/* nested */'.repeat(levels) + '0' + ',]'.repeat(levels)
 }
 
 fn assert_any_depth_error[T](text string, options DecoderOptions, character int) {
@@ -605,20 +592,23 @@ fn test_dynamic_any_nesting_at_max_depth_is_accepted() {
 	objects := nested_any_object(max_any_nesting_depth)
 	assert decode[Any](objects)! is map[string]Any
 	assert decode_json5[Any](objects)! is map[string]Any
-	assert decode[Any](mixed_any_nesting(max_any_nesting_depth))! is []Any
-	assert decode_json5[Any](mixed_any_nesting(max_any_nesting_depth))! is []Any
+	mixed := mixed_nesting_string(max_any_nesting_depth, '{"key":')
+	assert decode[Any](mixed)! is []Any
+	assert decode_json5[Any](mixed)! is []Any
 }
 
 fn test_dynamic_any_nesting_over_max_depth_returns_positioned_error() {
 	depth := max_any_nesting_depth + 1
-	assert_any_depth_error[Any](nested_any_array(depth), DecoderOptions{}, depth)
-	assert_any_depth_error_json5[Any](nested_any_array(depth), depth)
+	assert_any_depth_error[Any](over_any_limit_array, DecoderOptions{}, depth)
+	assert_any_depth_error_json5[Any](over_any_limit_array, depth)
+	objects := nested_any_object(depth)
 	object_error_character := max_any_nesting_depth * '{"key":'.len + 1
-	assert_any_depth_error[Any](nested_any_object(depth), DecoderOptions{}, object_error_character)
-	assert_any_depth_error_json5[Any](nested_any_object(depth), object_error_character)
+	assert_any_depth_error[Any](objects, DecoderOptions{}, object_error_character)
+	assert_any_depth_error_json5[Any](objects, object_error_character)
+	mixed := mixed_nesting_string(depth, '{"key":')
 	mixed_error_character := max_any_nesting_depth / 2 * ('['.len + '{"key":'.len) + 1
-	assert_any_depth_error[Any](mixed_any_nesting(depth), DecoderOptions{}, mixed_error_character)
-	assert_any_depth_error_json5[Any](mixed_any_nesting(depth), mixed_error_character)
+	assert_any_depth_error[Any](mixed, DecoderOptions{}, mixed_error_character)
+	assert_any_depth_error_json5[Any](mixed, mixed_error_character)
 }
 
 fn test_sibling_dynamic_any_containers_do_not_accumulate_depth() {
@@ -631,7 +621,7 @@ fn test_sibling_dynamic_any_containers_do_not_accumulate_depth() {
 fn test_dynamic_any_depth_is_shared_by_any_elements_and_parser_entrypoints() {
 	// The typed outer array is outside the Any subtree; its Any element can contain
 	// up to max_any_nesting_depth additional containers.
-	decoded := decode_json5[[]Any](nested_any_array(max_any_nesting_depth + 1))!
+	decoded := decode_json5[[]Any](over_any_limit_array)!
 	assert decoded.len == 1
 	assert_any_depth_error_json5[[]Any](nested_any_array(max_any_nesting_depth + 2),
 		max_any_nesting_depth + 2)
@@ -640,7 +630,7 @@ fn test_dynamic_any_depth_is_shared_by_any_elements_and_parser_entrypoints() {
 	assert parse(max_input, json5: true)! is []Any
 	assert parse_text(max_input, json5: true)!.root is []Any
 
-	too_deep := nested_any_array(max_any_nesting_depth + 1)
+	too_deep := over_any_limit_array
 	if _ := parse(too_deep, json5: true) {
 		assert false, 'expected parse to reject deep dynamic Any values'
 	} else {
@@ -674,7 +664,7 @@ fn test_dynamic_any_depth_comments_do_not_change_the_container_limit() {
 
 fn test_dynamic_any_depth_error_does_not_poison_reused_buffer() {
 	mut buffer := DecodeBuffer{}
-	too_deep := nested_any_array(max_any_nesting_depth + 1)
+	too_deep := over_any_limit_array
 	if _ := decode_reuse[Any](too_deep, mut buffer, json5: true) {
 		assert false, 'expected reused decode to reject deep dynamic Any values'
 	} else {
@@ -686,8 +676,10 @@ fn test_dynamic_any_depth_error_does_not_poison_reused_buffer() {
 	assert value is map[string]Any
 }
 
+const scratch_array_sizes = [0, 1, 7, 8, 9, 31, 32, 33, 1024]!
+
 fn test_decode_scratch_storage_spills_and_releases_on_errors() {
-	for count in [0, 1, 7, 8, 9, 31, 32, 33, 1024] {
+	for count in scratch_array_sizes {
 		values := []string{len: count, init: '"entry"'}
 		source := '[' + values.join(',') + ']'
 		decoded := decode[[]string](source)!
@@ -853,11 +845,13 @@ fn test_container_counts_and_skips_match_nested_boundaries() {
 	assert decoder.next_value(0) == decoder.values_info.len
 }
 
+const additional_map_keys = ['c', 'd', 'e', 'f', 'g', 'h', 'i']!
+
 fn test_reserved_maps_keep_duplicates_and_allow_later_mutation() {
 	mut values := decode[map[string]Any]('{"a":1,"a":2,"b":[3]}')!
 	assert values.len == 2
 	assert (values['a'] or { panic('missing key') }) == Any(f64(2))
-	for key in ['c', 'd', 'e', 'f', 'g', 'h', 'i'] {
+	for key in additional_map_keys {
 		values[key] = key
 	}
 	values.delete('a')
@@ -930,57 +924,66 @@ fn reuse_matches[T](input string, mut buffer DecodeBuffer, options DecoderOption
 	}
 }
 
+const reuse_strict_modes = [false, true]!
+const reuse_incoming_inputs = [
+	'{"type":"send","to":2,"text":"hello","nonce":"a"}',
+	'{"text":"مرحبا é 😀","to":"2","type":"send"}',
+	'{"te\\u0078t":"\\u00e9\\ud83d\\ude00","to":2}',
+	'{"text":null,"to":null}',
+	'{}',
+	'null',
+	'[]',
+	'true',
+	'"string"',
+	'{"unknown":[{"nested":[null,true,1.25e-3]}],"text":"ok"}',
+	'{"type":"ping","type":"send","to":2,"text":"duplicate"}',
+	'',
+	' ',
+	'{',
+	'{"text":',
+	'{"text":"bad\\x"}',
+	'{"text":"\\u12"}',
+	'{"to":1e1000}',
+	'{"to":1.5}',
+	'{"text":"unterminated}',
+	'{"text":false}',
+	'{"to":2} trailing',
+	'{"to":2,}',
+]!
+const reuse_optional_inputs = ['{"count":3,"items":["a","é"]}', '{"count":null}', '{}',
+	'{"name":null,"items":null}', '{"count":"3"}', '{"count":{}}']!
+const reuse_int_array_inputs = ['[]', '[1,2,3]', '["4",null,6]', '[1,', 'null', '{}']!
+const reuse_map_inputs = ['{}', '{"a":[1,2],"b":[]}', '{"a":null}', '{"a":[1,]}']!
+const reuse_fixed_array_inputs = ['[1,2]', '[]', '[1,2,3]', 'null', '[1,"2"]']!
+
 fn test_decode_reuse_matches_values_options_and_errors() {
 	mut buffer := DecodeBuffer{}
-	for strict in [false, true] {
+	for strict in reuse_strict_modes {
 		options := DecoderOptions{ strict: strict }
-		for input in [
-			'{"type":"send","to":2,"text":"hello","nonce":"a"}',
-			'{"text":"مرحبا é 😀","to":"2","type":"send"}',
-			'{"te\\u0078t":"\\u00e9\\ud83d\\ude00","to":2}',
-			'{"text":null,"to":null}',
-			'{}',
-			'null',
-			'[]',
-			'true',
-			'"string"',
-			'{"unknown":[{"nested":[null,true,1.25e-3]}],"text":"ok"}',
-			'{"type":"ping","type":"send","to":2,"text":"duplicate"}',
-			'',
-			' ',
-			'{',
-			'{"text":',
-			'{"text":"bad\\x"}',
-			'{"text":"\\u12"}',
-			'{"to":1e1000}',
-			'{"to":1.5}',
-			'{"text":"unterminated}',
-			'{"text":false}',
-			'{"to":2} trailing',
-			'{"to":2,}',
-		] {
+		for input in reuse_incoming_inputs {
 			reuse_matches[ReuseIncoming](input, mut buffer, options)
 		}
-		for input in ['{"count":3,"items":["a","é"]}', '{"count":null}', '{}',
-			'{"name":null,"items":null}', '{"count":"3"}', '{"count":{}}'] {
+		for input in reuse_optional_inputs {
 			reuse_matches[ReuseOptional](input, mut buffer, options)
 		}
-		for input in ['[]', '[1,2,3]', '["4",null,6]', '[1,', 'null', '{}'] {
+		for input in reuse_int_array_inputs {
 			reuse_matches[[]int](input, mut buffer, options)
 		}
-		for input in ['{}', '{"a":[1,2],"b":[]}', '{"a":null}', '{"a":[1,]}'] {
+		for input in reuse_map_inputs {
 			reuse_matches[map[string][]int](input, mut buffer, options)
 		}
-		for input in ['[1,2]', '[]', '[1,2,3]', 'null', '[1,"2"]'] {
+		for input in reuse_fixed_array_inputs {
 			reuse_matches[[2]int](input, mut buffer, options)
 		}
 	}
 }
 
+const reuse_array_sizes = [0, 1, 15, 256, 4096, 3, 0, 1024, 1]!
+
 fn test_decode_reuse_grows_recovers_and_preserves_returned_values() ! {
 	mut buffer := DecodeBuffer{}
 	retained := decode_reuse[ReuseIncoming]('{"text":"retained 😀","nonce":"old","to":2}', mut buffer)!
-	for size in [0, 1, 15, 256, 4096, 3, 0, 1024, 1] {
+	for size in reuse_array_sizes {
 		text := encode([]int{len: size, init: index})
 		reuse_matches[[]int](text, mut buffer, DecoderOptions{})
 		reuse_matches[[]int](text[..text.len - 1], mut buffer, DecoderOptions{})
@@ -997,19 +1000,25 @@ fn test_decode_reuse_grows_recovers_and_preserves_returned_values() ! {
 	}
 }
 
+const reuse_source_documents = [
+	'{"type":"send","to":2,"text":"héllo 😀","nonce":"x"}',
+	'{"text":"\\\"\\\\\\n\\u1234","to":-12,"extra":[true,false,null,{}]}',
+]!
+const reuse_replacements = [`{`, `}`, `[`, `]`, `:`, `,`, `"`, `\\`, `0`, `x`, ` `]!
+
 fn test_decode_reuse_differential_truncated_and_mutated_documents() {
 	mut buffer := DecodeBuffer{}
-	for source in ['{"type":"send","to":2,"text":"héllo 😀","nonce":"x"}',
-		'{"text":"\\\"\\\\\\n\\u1234","to":-12,"extra":[true,false,null,{}]}'] {
+	for source in reuse_source_documents {
 		for end in 0 .. source.len + 1 {
 			reuse_matches[ReuseIncoming](source[..end], mut buffer, DecoderOptions{})
 		}
+		mut bytes := source.bytes()
 		for index in 0 .. source.len {
-			for replacement in [`{`, `}`, `[`, `]`, `:`, `,`, `"`, `\\`, `0`, `x`, ` `] {
-				mut bytes := source.bytes()
+			for replacement in reuse_replacements {
 				bytes[index] = replacement
 				reuse_matches[ReuseIncoming](bytes.bytestr(), mut buffer, DecoderOptions{})
 			}
+			bytes[index] = source[index]
 		}
 	}
 }
@@ -1027,7 +1036,7 @@ fn checked_decoder(json string, room int) !Decoder {
 
 // value_texts returns the JSON text of every value in values_info, in order.
 fn value_texts(decoder Decoder) []string {
-	mut texts := []string{}
+	mut texts := []string{cap: decoder.values_info.len}
 	for value_info in decoder.values_info {
 		texts << decoder.json[value_info.position..value_info.position + value_info.length]
 	}
@@ -1043,17 +1052,21 @@ fn test_values_are_stored_in_one_array_in_document_order() {
 		.object, .string, .null, .string, .string, .string, .boolean]
 }
 
+const exact_bound_inputs = ['1', '"text"', 'null', '[1]', '[1, 2, 3]', '{"a": 1}',
+	'{"a": [1, 2], "b": {"c": "d"}}', '[[[1]]]', ' [ 1 , 2 ] ']!
+
 fn test_value_count_bound_is_exact_without_empty_containers() {
-	for json in ['1', '"text"', 'null', '[1]', '[1, 2, 3]', '{"a": 1}', '{"a": [1, 2], "b": {"c": "d"}}',
-		'[[[1]]]', ' [ 1 , 2 ] '] {
+	for json in exact_bound_inputs {
 		decoder := checked_decoder(json, value_count_bound(json))!
 		assert decoder.values_info.len == value_count_bound(json), json
 	}
 }
 
+const short_json_with_separators = ['"a,b:c[d{e"', '{"k,:[{": ",:[{"}', r'["\"", "\\", "\u005b"]',
+	r'{"a\",\":": "b\\", "c": ",\\\",:"}', r'["\\\\", 1, "{\"a\":[1,2]}"]']!
+
 fn test_value_count_bound_counts_separators_in_strings_of_short_json() {
-	for json in ['"a,b:c[d{e"', '{"k,:[{": ",:[{"}', r'["\"", "\\", "\u005b"]',
-		r'{"a\",\":": "b\\", "c": ",\\\",:"}', r'["\\\\", 1, "{\"a\":[1,2]}"]'] {
+	for json in short_json_with_separators {
 		assert json.len < skip_strings_min_json_len
 		decoder := checked_decoder(json, value_count_bound(json))!
 		assert decoder.values_info.len <= value_count_bound(json), json
@@ -1061,20 +1074,15 @@ fn test_value_count_bound_counts_separators_in_strings_of_short_json() {
 }
 
 fn test_value_count_bound_skips_strings_of_long_json() {
-	items := ['"a,b:c[d{e"', '{"k,:[{": ",:[{"}', r'["\"", "\\", "\u005b"]',
-		r'{"a\",\":": "b\\", "c": ",\\\",:"}', r'["\\\\", 1, "{\"a\":[1,2]}"]']
-	mut elements := []string{}
-	mut len := 0
-	for len < skip_strings_min_json_len {
-		elements << items
-		len += items.join(',').len
-	}
-	json := '[' + elements.join(',') + ']'
+	segment := short_json_with_separators[..].join(',')
+	repetitions := (skip_strings_min_json_len + segment.len - 1) / segment.len
+	json := '[' + (segment + ',').repeat(repetitions - 1) + segment + ']'
 	assert json.len >= skip_strings_min_json_len
-	decoder := checked_decoder(json, value_count_bound(json))!
-	assert decoder.values_info.len == value_count_bound(json)
-	// the root array, and the 1, 3, 4, 5 and 4 values of every repetition of `items`
-	assert decoder.values_info.len == 1 + (elements.len / items.len) * 17
+	bound := value_count_bound(json)
+	decoder := checked_decoder(json, bound)!
+	assert decoder.values_info.len == bound
+	// The root array plus 1, 3, 4, 5 and 4 values per segment.
+	assert decoder.values_info.len == 1 + repetitions * 17
 }
 
 // naive_json_string_end is json_string_end, one byte at a time.
@@ -1088,6 +1096,8 @@ fn naive_json_string_end(json string, start int) int {
 	}
 	return if i < json.len { i } else { json.len }
 }
+
+const string_end_specials = [r'\"', r'\\', r'\n', r'\u0022', r'\\\"', '"']!
 
 fn test_json_string_end() {
 	assert json_string_end('"abc"', 1) == 4
@@ -1105,7 +1115,7 @@ fn test_json_string_end() {
 		assert json_string_end(closed, 1) == len + 1, closed
 		assert json_string_end(closed[..len + 1], 1) == len + 1, 'not closed, len: ${len}'
 		for pos in 0 .. len {
-			for special in [r'\"', r'\\', r'\n', r'\u0022', r'\\\"', '"'] {
+			for special in string_end_specials {
 				json := '"' + plain[..pos] + special + plain[pos..] + '", "next"'
 				assert json_string_end(json, 1) == naive_json_string_end(json, 1), json
 				truncated := json[..1 + pos + special.len]
@@ -1137,35 +1147,42 @@ fn test_word_has_byte() {
 	assert !word_has_byte(0xffffffffffffffff, 0x7f)
 }
 
+const empty_container_inputs = ['[]', '{}', '[[], {}]', '{"a": {}}']!
+
 fn test_value_count_bound_counts_a_value_too_many_for_an_empty_container() {
 	// An empty array or object is the only JSON for which the bound is higher than the
 	// number of values.
-	for json in ['[]', '{}', '[[], {}]', '{"a": {}}'] {
+	for json in empty_container_inputs {
 		decoder := checked_decoder(json, value_count_bound(json))!
 		assert decoder.values_info.len < value_count_bound(json), json
 		assert decoder.values_info.len > 0, json
 	}
 }
 
+const invalid_checker_inputs = ['["a"', '[', '[[[[', '{"a"', '{"a":', '[1,', '[1 2', '{"a" 1}',
+	'1 2', '[1,,2]', '{,}', '[}', '{]', '"open', 'tru', '-', '["open, [1, 2]', r'["a\", 1, 2]',
+	r'["\q", 1, 2]', r'["\u12", 1, 2]', '[1 "a", 2, 3]', r'[1, \"a", 2, 3]', '["a"x, 1, 2]']!
+
 fn test_invalid_json_is_an_error() {
 	// The checker puts a value in values_info before it knows that the JSON is invalid.
 	// It can then see more values than value_count_bound() made room for, as in `["a"`.
-	for json in ['["a"', '[', '[[[[', '{"a"', '{"a":', '[1,', '[1 2', '{"a" 1}', '1 2', '[1,,2]',
-		'{,}', '[}', '{]', '"open', 'tru', '-', '["open, [1, 2]', r'["a\", 1, 2]', r'["\q", 1, 2]',
-		r'["\u12", 1, 2]', '[1 "a", 2, 3]', r'[1, \"a", 2, 3]', '["a"x, 1, 2]'] {
+	for json in invalid_checker_inputs {
 		if _ := decode[Any](json) {
 			assert false, 'invalid JSON was decoded: `${json}`'
 		}
 	}
 }
 
+const initial_value_capacities = [0, 1, 2, 5]!
+
 fn test_checker_grows_values_info_when_it_has_no_room() {
 	json := '{"a": [1, {"b": null}], "c": "d", "e": true}'
 	expected := checked_decoder(json, value_count_bound(json))!
-	for room in [0, 1, 2, 5] {
+	expected_texts := value_texts(expected)
+	for room in initial_value_capacities {
 		decoder := checked_decoder(json, room)!
 		assert decoder.values_info.len == expected.values_info.len, 'room: ${room}'
-		assert value_texts(decoder) == value_texts(expected), 'room: ${room}'
+		assert value_texts(decoder) == expected_texts, 'room: ${room}'
 	}
 }
 
@@ -1227,11 +1244,16 @@ struct BigItem {
 
 fn test_decode_big_array_with_skipped_values() {
 	n := 20000
-	mut parts := []string{cap: n}
+	mut builder := strutil.new_builder(n * 100)
+	builder.write_u8(`[`)
 	for i in 0 .. n {
-		parts << '{"skipped": {"deep": [1, [2, {"x": null}]]}, "id": ${i}, "name": "item ${i}", "tags": ["a", "b"]}'
+		if i > 0 {
+			builder.write_u8(`,`)
+		}
+		builder.write_string('{"skipped": {"deep": [1, [2, {"x": null}]]}, "id": ${i}, "name": "item ${i}", "tags": ["a", "b"]}')
 	}
-	json := '[' + parts.join(',') + ']'
+	builder.write_u8(`]`)
+	json := builder.str()
 	items := decode[[]BigItem](json)!
 	assert items.len == n
 	for i in [0, 1, n / 2, n - 1] {

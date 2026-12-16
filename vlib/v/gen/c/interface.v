@@ -96,7 +96,7 @@ fn (mut g FlatGen) interface_tmp(prefix string) string {
 
 fn (g &FlatGen) interface_str_lit(value string) string {
 	text := if g.strip_batch_file_suffixes { strip_batch_file_suffixes(value) } else { value }
-	return 'v3_c_lit("${c_escape(text)}", ${text.len})'
+	return 'v_c_lit("${c_escape(text)}", ${text.len})'
 }
 
 fn (g &FlatGen) interface_str_plus(left string, right string) string {
@@ -979,7 +979,7 @@ fn (g &FlatGen) ierror_promoted_method_call(concrete_id u32, method string, mut 
 }
 
 fn (g &FlatGen) ierror_method_receiver_expr(concrete_id u32, path []types.StructField, recv_is_ptr bool) string {
-	concrete_ct := g.tc.c_type(g.tc.parse_canonical_type(concrete_id))
+	concrete_ct := g.interface_concrete_storage_c_type(concrete_id)
 	object := '(${concrete_ct}*)i->_object'
 	if path.len == 0 {
 		return if recv_is_ptr { object } else { '*${object}' }
@@ -1099,7 +1099,7 @@ fn (mut g FlatGen) ierror_from_expr_string_with_type(id flat.NodeId, actual type
 		return none
 	}
 	expr := g.expr_to_string(id)
-	concrete_ct := g.tc.c_type(g.tc.parse_canonical_type(concrete_id))
+	concrete_ct := g.interface_concrete_storage_c_type(concrete_id)
 	pointer_object_is_owned := actual is types.Pointer
 		&& g.ierror_pointer_payload_creates_owned_object(node)
 	object := if actual is types.Pointer {
@@ -2435,9 +2435,21 @@ fn (g &FlatGen) interface_semantic_application_candidates(iface_name_id u32, _co
 	return result
 }
 
+// Explicit cdecl and the default convention have the same ABI, even in nested
+// callbacks. Keep their distinct typedefs and compare only the dispatch keys.
+fn (mut g FlatGen) interface_callbacks_compatible(actual types.Type, expected types.Type) bool {
+	left := g.fn_ptr_signature_type(actual) or { return false }
+	if !left.starts_with('fn_ptr:') {
+		return false
+	}
+	right := g.fn_ptr_signature_type(expected) or { return false }
+	return left.replace('fn_ptr:[cdecl]', 'fn_ptr:') == right.replace('fn_ptr:[cdecl]', 'fn_ptr:')
+}
+
 fn (mut g FlatGen) interface_dispatch_signature_compatible(method_key string, expected_ret types.Type, sig_params []types.Type) bool {
 	ret_type := g.tc.fn_ret_types[method_key] or { return false }
 	if g.fn_return_type_name(ret_type) != g.fn_return_type_name(expected_ret)
+		&& !g.interface_callbacks_compatible(ret_type, expected_ret)
 		&& !g.interface_dispatch_wrapped_return_can_adapt(expected_ret, ret_type) {
 		return false
 	}
@@ -2447,6 +2459,7 @@ fn (mut g FlatGen) interface_dispatch_signature_compatible(method_key string, ex
 	}
 	for i in 1 .. params.len {
 		if g.tc.c_type(params[i]) != g.tc.c_type(sig_params[i])
+			&& !g.interface_callbacks_compatible(params[i], sig_params[i])
 			&& g.interface_arg_conversion_expr('_iface_arg', sig_params[i], params[i]) == none {
 			return false
 		}
@@ -2590,7 +2603,7 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 				g.interface_str_lit('`'))
 		}
 		types.ISize {
-			return 'v3_i64_zpad((i64)(${expr}), 0)'
+			return 'v_i64_zpad((i64)(${expr}), 0)'
 		}
 		types.USize {
 			return 'u64__str((u64)(${expr}))'
@@ -2610,7 +2623,7 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 			}
 			if name_id in [flat.source_type_i8, flat.source_type_i16, flat.source_type_i32,
 				flat.source_type_i64, flat.source_type_int] {
-				return 'v3_i64_zpad((i64)(${expr}), 0)'
+				return 'v_i64_zpad((i64)(${expr}), 0)'
 			}
 			if name_id in [flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
 				flat.source_type_u64] {
@@ -2642,7 +2655,7 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 			value_kind := map_str_kind(g.tc, clean.value_type)
 			if key_kind != 0 && value_kind != 0 {
 				fixed_len := map_str_fixed_len(clean.value_type)
-				return 'v3_map_str(${expr}, ${key_kind}, ${value_kind}, ${fixed_len})'
+				return 'v_map_str(${expr}, ${key_kind}, ${value_kind}, ${fixed_len})'
 			}
 			return g.interface_map_str_expr(clean, expr, mut stack)
 		}
@@ -2803,7 +2816,7 @@ fn (mut g FlatGen) interface_array_str_expr(arr types.Array, expr string, mut st
 	mut item_str := g.interface_implicit_str_expr(arr.elem_type, item, true, mut stack) or {
 		g.interface_str_lit('<array value>')
 	}
-	item_str = 'v3_indent_multiline(${item_str})'
+	item_str = 'v_indent_multiline(${item_str})'
 	return '({ Array ${tmp} = ${expr}; string ${out} = ${g.interface_str_lit('[')}; for (int ${idx} = 0; ${idx} < ${tmp}.len; ++${idx}) { if (${idx} > 0) ${out} = ${g.interface_str_plus(out, g.interface_str_lit(', '))}; ${out} = ${g.interface_str_plus(out, item_str)}; } ${g.interface_str_plus(out, g.interface_str_lit(']'))}; })'
 }
 
@@ -2816,7 +2829,7 @@ fn (mut g FlatGen) interface_fixed_array_str_expr(arr types.ArrayFixed, expr str
 	mut item_str := g.interface_implicit_str_expr(arr.elem_type, item, true, mut stack) or {
 		g.interface_str_lit('<array value>')
 	}
-	item_str = 'v3_indent_multiline(${item_str})'
+	item_str = 'v_indent_multiline(${item_str})'
 	return '({ ${elem_ct}* ${tmp} = (${elem_ct}*)(${expr}); string ${out} = ${g.interface_str_lit('[')}; for (int ${idx} = 0; ${idx} < ${arr.len}; ++${idx}) { if (${idx} > 0) ${out} = ${g.interface_str_plus(out, g.interface_str_lit(', '))}; ${out} = ${g.interface_str_plus(out, item_str)}; } ${g.interface_str_plus(out, g.interface_str_lit(']'))}; })'
 }
 
@@ -2834,8 +2847,8 @@ fn (mut g FlatGen) interface_map_str_expr(map_type types.Map, expr string, mut s
 	mut value_str := g.interface_implicit_str_expr(map_type.value_type, value, true, mut stack) or {
 		g.interface_str_lit('<map value>')
 	}
-	key_str = 'v3_indent_multiline(${key_str})'
-	value_str = 'v3_indent_multiline(${value_str})'
+	key_str = 'v_indent_multiline(${key_str})'
+	value_str = 'v_indent_multiline(${value_str})'
 	return '({ map ${tmp} = ${expr}; string ${out} = ${g.interface_str_lit('{')}; bool first = true; for (int ${idx} = 0; ${idx} < ${tmp}.data->key_values.len; ++${idx}) { if (${tmp}.data->key_values.deletes != 0 && ${tmp}.data->key_values.all_deleted != 0 && ${tmp}.data->key_values.all_deleted[${idx}] != 0) continue; if (!first) ${out} = ${g.interface_str_plus(out, g.interface_str_lit(', '))}; ${out} = ${g.interface_str_plus(out, key_str)}; ${out} = ${g.interface_str_plus(out, g.interface_str_lit(': '))}; ${out} = ${g.interface_str_plus(out, value_str)}; first = false; } ${g.interface_str_plus(out, g.interface_str_lit('}'))}; })'
 }
 
@@ -2889,7 +2902,7 @@ fn (mut g FlatGen) interface_struct_str_expr(struct_name_id u32, expr string, mu
 			g.interface_implicit_str_expr(field.typ, field_expr, field_clean_type is types.String, mut
 				stack) or { g.interface_str_lit('<field value>') }
 		}
-		field_str = 'v3_indent_multiline(${field_str})'
+		field_str = 'v_indent_multiline(${field_str})'
 		body += ' ${out} = ${g.interface_str_plus(out, g.interface_str_lit('    ${field.name}: '))};'
 		body += ' ${out} = ${g.interface_str_plus(out, field_str)};'
 		body += ' ${out} = ${g.interface_str_plus(out, g.interface_str_lit('\n'))};'

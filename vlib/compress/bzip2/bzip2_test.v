@@ -43,7 +43,7 @@ fn test_roundtrip_binary_data() {
 }
 
 fn test_roundtrip_long_runs() {
-	src := 'a'.repeat(2000).bytes()
+	src := []u8{len: 2000, init: `a`}
 	check_bzip2_roundtrip(src)
 	// The round-trip helper borrows the input.
 	unsafe { src.free() }
@@ -92,7 +92,7 @@ fn test_decompress_known_python_vector_repeated_a() {
 	bz2 :=
 		must_decode_hex('425a6839314159265359ca3d8dfb000000010420000400200021008283177245385090ca3d8dfb')
 	plain := decompress(bz2) or { panic(err) }
-	expected := 'a'.repeat(200).bytes()
+	expected := []u8{len: 200, init: `a`}
 	assert plain == expected
 	// The test owns the input, output, and expected bytes.
 	unsafe {

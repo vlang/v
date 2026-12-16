@@ -455,8 +455,10 @@ struct OptionalMapValues {
 	}
 }
 
+const optional_map_default_inputs = ['values = {}', 'values = { 2 = "ignored" }']!
+
 fn test_unsupported_optional_map_values_keep_defaults() {
-	for text in ['values = {}', 'values = { 2 = "ignored" }'] {
+	for text in optional_map_default_inputs {
 		value := toml.decode[OptionalMapValues](text)!
 		assert value.values.len == 1
 		assert (value.values[1] or { '' }) == 'default'
@@ -596,19 +598,24 @@ date = 1979-05-27 07:32:00Z
 	assert doc.value('date').datetime() == toml.DateTime{'1979-05-27 07:32:00Z'}
 }
 
+const invalid_local_time_offsets = ['17:45:00+02:00', '17:45:00-05:00', '17:45:00Z', '17:45:00z',
+	'17:45:00.5Z', '[17:45:00Z]', '{ t = 17:45:00+01:00 }']!
+
 // A local time has no time zone; an offset is only valid in an offset date-time.
 fn test_local_time_with_an_offset_is_rejected() {
-	for value in ['17:45:00+02:00', '17:45:00-05:00', '17:45:00Z', '17:45:00z', '17:45:00.5Z',
-		'[17:45:00Z]', '{ t = 17:45:00+01:00 }'] {
+	for value in invalid_local_time_offsets {
 		if _ := toml.parse_text('x = ${value}') {
 			assert false, '`${value}` should be rejected'
 		}
 	}
 }
 
+const valid_time_and_datetime_literals = ['17:45:00', '17:45:00.123', '1979-05-27T07:32:00Z',
+	'1979-05-27T07:32:00+02:00', '1979-05-27T07:32:00-05:00', '1979-05-27 07:32:00Z',
+	'1979-05-27T07:32:00']!
+
 fn test_local_times_and_offset_date_times_still_parse() {
-	for value in ['17:45:00', '17:45:00.123', '1979-05-27T07:32:00Z', '1979-05-27T07:32:00+02:00',
-		'1979-05-27T07:32:00-05:00', '1979-05-27 07:32:00Z', '1979-05-27T07:32:00'] {
+	for value in valid_time_and_datetime_literals {
 		toml.parse_text('x = ${value}') or {
 			assert false, '`${value}` should parse: ${err.msg()}'
 		}
@@ -824,8 +831,10 @@ fn test_decode_optional_struct_keeps_initialized_defaults() {
 	assert empty.text == 'new'
 }
 
+const default_nested_table_inputs = ['', '[plain]\n[optional]']!
+
 fn test_decode_optional_struct_empty_and_missing_tables_keep_defaults() {
-	for input in ['', '[plain]\n[optional]'] {
+	for input in default_nested_table_inputs {
 		o := toml.decode[DefaultNestedOptions](input)!
 		optional := o.optional or { panic('expected initialized struct') }
 		assert optional.count == 42
@@ -917,15 +926,17 @@ fn test_public_nested_table_contents_returns_one_table_at_eof() {
 	assert (details['weight'] or { panic('missing weight') }).str() == '3'
 }
 
+const datetime_component_inputs = [
+	'1979-05-27T07:32:00Z',
+	'1979-05-27t07:32:00z',
+	'1979-05-27 07:32:00Z',
+	'1979-05-27T00:32:00.999999-07:00',
+	'1979-05-27T00:32:00+07:00',
+	'1979-05-27T07:32:00',
+]!
+
 fn test_datetime_ast_preserves_public_date_and_time_components() {
-	for text in [
-		'1979-05-27T07:32:00Z',
-		'1979-05-27t07:32:00z',
-		'1979-05-27 07:32:00Z',
-		'1979-05-27T00:32:00.999999-07:00',
-		'1979-05-27T00:32:00+07:00',
-		'1979-05-27T07:32:00',
-	] {
+	for text in datetime_component_inputs {
 		mut source := scanner.new_simple_text('value = ${text}')!
 		mut p := parser.new_parser(parser.Config{ scanner: &source })
 		root := p.parse()!

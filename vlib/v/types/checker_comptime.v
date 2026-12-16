@@ -3154,7 +3154,8 @@ fn (mut tc TypeChecker) check_map_literal_element_types(id flat.NodeId, node fla
 			expected_value = declared_map.value_type
 		}
 	} else if expected := tc.expected_context_for_expr(id) {
-		if expected_map := map_type_from_receiver(expected) {
+		context_type := contextual_payload_type(expected) or { expected }
+		if expected_map := map_type_from_receiver(context_type) {
 			expected_key = expected_map.key_type
 			expected_value = expected_map.value_type
 		}
@@ -4074,7 +4075,7 @@ fn (mut tc TypeChecker) assert_side_effect(id flat.NodeId, certain_only bool) ?(
 					recv_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(fn_node, 0)))
 					if (recv_type is Array && checker_builtin_array_method_mutates(fn_node.value))
 						|| (recv_type is Map
-							&& fn_node.value in ['clear', 'delete', 'move', 'reserve']) {
+							&& fn_node.value in ['clear', 'delete', 'move', 'reserve', 'try_put']) {
 						return id, 'a call that modifies its receiver'
 					}
 				}
@@ -5698,6 +5699,56 @@ fn (tc &TypeChecker) container_cast_reinterprets_elems(child_id flat.NodeId, act
 	return !tc.type_compatible(clean_actual, clean_target)
 }
 
+// check_embedded_interface_method_conflicts validates all declarations that supply
+// a method, before method lookup collapses them to a single name.
+fn (mut tc TypeChecker) check_embedded_interface_method_conflicts(id flat.NodeId, node flat.Node, iface_id u32) {
+	if tc.interface_embeds.type_ids(iface_id) == none {
+		return
+	}
+	mut pending := [iface_id]
+	mut seen := map[u32]bool{}
+	mut owners := map[string]u32{}
+	for pending.len > 0 {
+		candidate := pending.pop()
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		metadata := tc.interface_metadata_name(candidate)
+		for method in tc.interface_abstract_methods[metadata] or { []string{} } {
+			if owner := owners[method] {
+				if !tc.embedded_interface_method_signatures_match(owner, candidate, method) {
+					tc.record_error_at(.duplicate_decl, 'interface `${node.value}` has conflicting signatures for embedded method `${method}`', id, tc.source_line_declaration_pos(id))
+					return
+				}
+			} else {
+				owners[method] = candidate
+			}
+		}
+		pending << (tc.interface_embeds.type_ids(metadata) or { []u32{} })
+	}
+}
+
+fn (tc &TypeChecker) embedded_interface_method_signatures_match(left u32, right u32, method string) bool {
+	left_key := tc.interface_method_signature_key(left, method) or { return true }
+	right_key := tc.interface_method_signature_key(right, method) or { return true }
+	left_params, left_ret := tc.specialized_interface_method_signature(left, left_key)
+	right_params, right_ret := tc.specialized_interface_method_signature(right, right_key)
+	if left_params.len != right_params.len
+		|| (tc.fn_variadic[left_key] or { false }) != (tc.fn_variadic[right_key] or { false })
+		|| (tc.declaration_param_mutability[left_key] or { []bool{} }) != (tc.declaration_param_mutability[right_key] or { []bool{} })
+		|| (tc.fn_shared_params[left_key] or { []bool{} }) != (tc.fn_shared_params[right_key] or { []bool{} })
+		|| !semantic_types_equal(unalias_type(left_ret), unalias_type(right_ret)) {
+		return false
+	}
+	for i in 1 .. left_params.len {
+		if !semantic_types_equal(unalias_type(left_params[i]), unalias_type(right_params[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 fn (tc &TypeChecker) interface_embedding_exceeds(iface_name_id u32, depth int, mut path map[u32]bool) bool {
 	if depth > 100 {
 		return true
@@ -6730,7 +6781,10 @@ fn (mut tc TypeChecker) check_untyped_integer_literal_overflow(id flat.NodeId) {
 
 fn (tc &TypeChecker) implicit_int_literal_overflows(id flat.NodeId) bool {
 	literal := tc.integer_literal_source(id) or { return false }
-	return integer_literal_exceeds(literal.replace('_', ''), 32, 2_147_483_647, 2_147_483_648, false)
+	// Translated files retain the 32-bit C int range.
+	bits := if tc.node_is_in_translated_file(id) { 32 } else { platform_int_bits() }
+	limit := u64(1) << u64(bits - 1)
+	return integer_literal_exceeds(literal.replace('_', ''), bits, limit - 1, limit, false)
 }
 
 struct IntegerTypeRange {
@@ -14362,7 +14416,7 @@ fn (mut tc TypeChecker) check_block(id flat.NodeId, node flat.Node) {
 		}
 	} else {
 		value_tail := (is_unsafe && !tc.is_statement_node(id))
-			|| tc.block_is_comptime_expression_value(id)
+			|| node.value == 'comptime' || tc.block_is_comptime_expression_value(id)
 		tc.check_statement_sequence(node, 0, value_tail)
 		if value_tail && node.children_count > 0 {
 			// Preserve lexical smartcasts on expression-block tails. The parser's

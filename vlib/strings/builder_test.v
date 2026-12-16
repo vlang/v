@@ -250,6 +250,55 @@ fn test_write_repeated_rune() {
 	assert x == 'hhhhhwwwww√√√√√ '
 }
 
+fn test_try_write_string_only_within_capacity() {
+	mut sb := strings.new_builder(4)
+	// Empty writes always succeed, even with no spare capacity.
+	assert sb.try_write_string('')
+	assert sb.len == 0
+	assert sb.try_write_string('abcd')
+	assert sb.len == 4
+	// At capacity: refused, and the buffer is unchanged.
+	assert !sb.try_write_string('e')
+	assert sb.len == 4
+	assert sb.cap == 4
+	assert sb.str() == 'abcd'
+	// After growth the same write succeeds.
+	mut sb2 := strings.new_builder(4)
+	sb2.write_string('abcd')
+	sb2.write_string('e') // grows the buffer
+	assert sb2.try_write_string('f')
+	assert sb2.str() == 'abcdef'
+}
+
+fn test_try_write_bytes_only_within_capacity() {
+	mut sb := strings.new_builder(3)
+	assert sb.try_write([u8(1), 2])
+	assert !sb.try_write([u8(3), 4])
+	assert sb.len == 2
+	assert sb.try_write([u8(3)])
+	assert sb.str().bytes() == [u8(1), 2, 3]
+	// A builder slice shares its spare capacity with the parent, so it must
+	// refuse rather than overwrite the parent's bytes.
+	mut parent := strings.new_builder(8)
+	parent.write_string('abcd')
+	mut view := unsafe { parent[..] }
+	unsafe { view.len = 2 }
+	assert view.flags.has(.is_slice)
+	assert view.cap > view.len
+	assert !view.try_write_string('x')
+	assert parent.str() == 'abcd'
+}
+
+fn test_try_write_string_rejects_when_source_grows_buffer() {
+	mut sb := strings.new_builder(16)
+	sb.write_string('hello')
+	// The source aliases the builder's own spare capacity; a successful write
+	// must still copy the correct bytes.
+	src := sb[1..4].bytestr()
+	assert sb.try_write_string(src)
+	assert sb.str() == 'helloell'
+}
+
 struct IndentTest {
 	param  strings.IndentParam
 	input  string

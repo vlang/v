@@ -92,9 +92,14 @@ fn test_is_valid_rejects_malformed_json() {
 	assert !is_valid('/* unterminated')
 }
 
+const string_quotes = ['"', "'"]!
+const ascii_newlines = ['\n', '\r', '\r\n']!
+const unicode_line_separators = ['\u2028', '\u2029']!
+const json5_line_terminators = ['\n', '\r', '\r\n', '\u2028', '\u2029']!
+
 fn test_public_api_rejects_unescaped_newlines_as_syntax_errors() {
-	for quote in ['"', "'"] {
-		for separator in ['\n', '\r', '\r\n'] {
+	for quote in string_quotes {
+		for separator in ascii_newlines {
 			text := '{"name":' + quote + 'a' + separator + 'b' + quote + '}'
 			assert !is_valid(text)
 			assert violation(text) == none
@@ -109,7 +114,7 @@ fn test_public_api_rejects_unescaped_newlines_as_syntax_errors() {
 }
 
 fn test_public_api_accepts_unescaped_unicode_line_separators_in_strings() {
-	for separator in ['\u2028', '\u2029'] {
+	for separator in unicode_line_separators {
 		text := '{"name":"a' + separator + 'b"}'
 		assert is_valid(text)
 		assert violation(text) == none
@@ -136,8 +141,10 @@ fn test_parse_text_returns_a_document() {
 	assert doc.value('name').str() == 'srv'
 }
 
+const test_overflow_render_literals = ['1e400', '-1e400', '1E+400', '-1E+400']!
+
 fn test_parse_text_rendering_round_trips_overflowing_numbers() {
-	for literal in ['1e400', '-1e400', '1E+400', '-1E+400'] {
+	for literal in test_overflow_render_literals {
 		sign := if literal.starts_with('-') { -1 } else { 1 }
 		assert is_valid(literal)
 		assert violation(literal) == none
@@ -151,8 +158,10 @@ fn test_parse_text_rendering_round_trips_overflowing_numbers() {
 	}
 }
 
+const test_overflow_decode_literals = ['1e400', '-1e400']!
+
 fn test_decode_any_preserves_overflowing_numbers() {
-	for literal in ['1e400', '-1e400'] {
+	for literal in test_overflow_decode_literals {
 		sign := if literal.starts_with('-') { -1 } else { 1 }
 		value := parse(literal)!
 		assert math.is_inf(decode[f64](literal)!, sign)
@@ -291,19 +300,24 @@ fn ch(code int) string {
 	return rune(code).str()
 }
 
+const test_invalid_numbers = ['1.e2', '-5.E+2', '01', '00.5', '1.', '1e', '00']!
+const test_valid_numbers = ['0', '0.5', '1e2', '-0', '0e0', '10', '1.5e-3']!
+
 fn test_public_api_rejects_incomplete_numbers() {
 	// Through the public entry points, not only the internal pass.
-	for bad in ['1.e2', '-5.E+2', '01', '00.5', '1.', '1e', '00'] {
+	for bad in test_invalid_numbers {
 		assert !is_valid('{"a": ' + bad + '}'), 'expected `${bad}` to be refused'
 	}
 	// And the valid spellings stay valid.
-	for good in ['0', '0.5', '1e2', '-0', '0e0', '10', '1.5e-3'] {
+	for good in test_valid_numbers {
 		assert is_valid('{"a": ' + good + '}'), 'expected `${good}` to be accepted'
 	}
 }
 
+const test_json5_only_whitespace = [0x0B, 0x0C, 0xA0, 0x202F, 0x205F]!
+
 fn test_public_api_rejects_json5_only_whitespace() {
-	for code in [0x0B, 0x0C, 0xA0, 0x202F, 0x205F] {
+	for code in test_json5_only_whitespace {
 		assert !is_valid('{"a"' + ch(code) + ': 1}'), 'expected U+${code:04X} to be refused'
 	}
 	// The same characters are fine where they are not between tokens.
@@ -312,12 +326,15 @@ fn test_public_api_rejects_json5_only_whitespace() {
 	assert is_valid('{"a": "' + ch(0xA0) + '"}')
 }
 
+const test_invalid_trailing_comma_objects = ['{"a": 1.e2,}', '{"a": 01,}', '{a: 1,}', '{"a": 0x10,}',
+	'{"a": NaN,}', '{"a": 1e,}']!
+
 fn test_trailing_comma_option_relaxes_nothing_else() {
 	// Allowing a trailing comma must not open any of the other rules.
 	opts := ParseOpts{
 		allow_trailing_comma: true
 	}
-	for bad in ['{"a": 1.e2,}', '{"a": 01,}', '{a: 1,}', '{"a": 0x10,}', '{"a": NaN,}', '{"a": 1e,}'] {
+	for bad in test_invalid_trailing_comma_objects {
 		assert !is_valid_opts(bad, opts), 'expected `${bad}` to be refused'
 	}
 	// And a non-RFC space is still refused with the option on.
@@ -339,9 +356,11 @@ fn test_public_api_byte_range_is_a_usable_slice() {
 	assert false, 'expected an unquoted multibyte key to be reported'
 }
 
+const token_indents = ['', '  ']!
+
 fn test_public_api_token_positions_after_carriage_returns() {
-	for separator in ['\n', '\r', '\r\n'] {
-		for indent in ['', '  '] {
+	for separator in ascii_newlines {
+		for indent in token_indents {
 			text := '// heading' + separator + '{' + separator + indent + 'clé: 1}'
 			start := text.index('clé') or { panic('missing key') }
 			v := violation(text) or { panic('expected an unquoted key violation') }
@@ -765,7 +784,7 @@ fn test_lex_rejects_raw_control_character() {
 }
 
 fn test_lex_positions_after_all_json5_line_terminators() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		text := '/* heading' + separator + separator + ' */{"a":"\\v"}'
 		v := lex_violation(text)
 		start := text.index('\\v') or { panic('missing escape') }
@@ -807,13 +826,15 @@ fn test_lex_accepts_rfc_whitespace() {
 	assert first_violation(ch(0x20) + ch(0x0A) + ch(0x0D) + ch(0x09)) == ''
 }
 
+const test_non_json_whitespace = [0x0B, 0x0C, 0xA0, 0x1680, 0x2000, 0x2001, 0x200A, 0x2028, 0x2029,
+	0x202F, 0x205F, 0x3000]!
+
 fn test_lex_rejects_json5_only_whitespace() {
 	// The shared scanner skips all of these as trivia, so the token pass never
 	// sees them and the raw walk is the only place they can be caught. Vertical
 	// tab and form feed are the ASCII pair and U+00A0 is named in the shared
 	// `is_whitespace`; the rest are Unicode space separators and line terminators.
-	for code in [0x0B, 0x0C, 0xA0, 0x1680, 0x2000, 0x2001, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F,
-		0x3000] {
+	for code in test_non_json_whitespace {
 		assert first_violation('{"a"' + ch(code) + ': 1}').contains('not whitespace between JSON tokens')
 	}
 }
@@ -825,10 +846,12 @@ fn test_lex_rejects_an_interior_byte_order_mark() {
 	assert first_violation('{"a": 1' + ch(0xFEFF) + '}').contains('U+FEFF')
 }
 
+const test_comment_whitespace = [0x0B, 0x0C, 0xA0, 0x3000]!
+
 fn test_lex_allows_json5_whitespace_inside_comments_and_strings() {
 	// Inside a comment the text is opaque, and inside a string the string rules
 	// decide, so none of these is a whitespace question.
-	for code in [0x0B, 0x0C, 0xA0, 0x3000] {
+	for code in test_comment_whitespace {
 		assert first_violation('{/*' + ch(code) + '*/"a": 1}') == ''
 		assert first_violation('{//' + ch(code) + '\n"a": 1}') == ''
 	}
@@ -865,7 +888,7 @@ fn test_strip_comments_preserves_byte_offsets() {
 }
 
 fn test_strip_comments_preserves_all_line_terminator_bytes() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		prefix := '/* é🎼'
 		text := prefix + separator + ' note' + separator + '*/{"a":1}'
 		expected := ' '.repeat(prefix.len) + separator + ' '.repeat(5) + separator +
@@ -889,7 +912,7 @@ fn stripped_comment_decode_error_location(text string) (int, int) {
 }
 
 fn test_strip_comments_keeps_following_decode_error_positions() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		text := '\uFEFF/* heading' + separator + separator + ' */{"clé":false}'
 		stripped := strip_comments(text)
 		assert stripped.len == text.len
@@ -911,6 +934,8 @@ fn test_strip_comments_leaves_strings_alone() {
 	assert strip_comments('{"a": 1}') == '{"a": 1}'
 }
 
+const test_truncated_utf8_suffixes = ['\xe2', '\xe2\x80']!
+
 fn test_strip_comments_handles_unterminated_block_comment() {
 	// Everything after the opening delimiter is comment, to the end of input.
 	out := strip_comments('{"a": 1 /* rest')
@@ -920,8 +945,8 @@ fn test_strip_comments_handles_unterminated_block_comment() {
 	assert !out.contains('e')
 	assert !out.contains('s')
 	assert !out.contains('t')
-	for suffix in [[u8(0xe2)], [u8(0xe2), 0x80]] {
-		text := '/* tail' + suffix.bytestr()
+	for suffix in test_truncated_utf8_suffixes {
+		text := '/* tail' + suffix
 		assert strip_comments(text) == ' '.repeat(text.len)
 	}
 }
@@ -1006,8 +1031,10 @@ fn test_validate_rejects_unquoted_keys() {
 	assert violation_in('{"x": 1, b: 2}').message.contains('not quoted')
 }
 
+const escaped_unquoted_keys = [r'\u0061', r'clé\u0031', r'\u0074rue', r'Inf\u0069nity']!
+
 fn test_validate_escaped_unquoted_keys_keep_original_spans() {
-	for key in [r'\u0061', r'clé\u0031', r'\u0074rue', r'Inf\u0069nity'] {
+	for key in escaped_unquoted_keys {
 		text := '/* 🎼 */{\r\n  ' + key + ': 1}'
 		v := violation_in(text)
 		assert v != nil
@@ -1058,8 +1085,10 @@ fn test_validate_rejects_incomplete_number_grammar() {
 	assert violation_in('[1.e2]').message.contains('no digit after the decimal point')
 }
 
+const test_leading_zero_documents = ['{"a": 01}', '{"a": 00.5}', '{"a": -01}', '{"a": 00}', '[01]']!
+
 fn test_validate_leaves_leading_zero_errors_to_scanner() {
-	for text in ['{"a": 01}', '{"a": 00.5}', '{"a": -01}', '{"a": 00}', '[01]'] {
+	for text in test_leading_zero_documents {
 		// Malformed JSON5 never reaches validation through parse_text.
 		assert violation_in(text) == nil
 		assert_parse_error_contains(text, 'leading zero')
@@ -1126,7 +1155,7 @@ fn test_validate_positions_recover_byte_offsets() {
 }
 
 fn test_validate_positions_after_all_json5_line_terminators() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		// Unicode line separators are legal inside comments, which the rune pass ignores.
 		text := '\uFEFF{/* heading' + separator + separator + ' */\tclé: 1}'
 		v := violation_in(text)

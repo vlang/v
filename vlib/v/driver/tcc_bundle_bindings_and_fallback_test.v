@@ -211,7 +211,7 @@ fn test_native_bridge_cached_headers_keep_called_c_bindings() ! {
 	os.write_file(main, 'module main\nimport bridgecase\nfn main() { _ = bridgecase.answer() }\n')!
 	os.write_file(source, 'module bridgecase\n#include "${native}"\nfn C.native_answer() i32\nfn C.unavailable_unused() i32\npub fn answer() i32 { return C.native_answer() }\n')!
 	consumer := os.join_path(root, 'consumer.c')
-	os.write_file(consumer, 'extern int (*v3_native_bridge_native_answer)(void);\nint main(void) { return v3_native_bridge_native_answer() != 42; }\n')!
+	os.write_file(consumer, 'extern int (*v_native_bridge_native_answer)(void);\nint main(void) { return v_native_bridge_native_answer() != 42; }\n')!
 	mut state := V3ModuleCacheState{
 		manager:          modulecache.Manager{
 			dir:     os.join_path(root, 'cache')
@@ -255,7 +255,7 @@ fn test_native_bridge_cached_headers_keep_called_c_bindings() ! {
 		output := os.join_path(root, phase)
 		built := os.exec([cc, owner, consumer, '-o', output])
 		assert built.exit_code == 0, '${phase} (${input}): ${built.output}'
-		assert !prepared.program_prefix_source.contains('v3_native_bridge_unavailable_unused')
+		assert !prepared.program_prefix_source.contains('v_native_bridge_unavailable_unused')
 		ran := os.exec([output])
 		assert ran.exit_code == 0, '${phase}: ${ran.output}'
 	}
@@ -369,7 +369,7 @@ fn test_native_bridge_owner_retains_native_types_without_reading_headers() {
 	bindings := v3_tcc_dylib_function_bindings({
 		'bridge_value': true
 	})
-	assert bindings.owner == '__typeof__(&bridge_value) v3_native_bridge_bridge_value = &bridge_value;\n'
+	assert bindings.owner == '__typeof__(&bridge_value) v_native_bridge_bridge_value = &bridge_value;\n'
 	assert v3_tcc_dylib_native_flags(['-D__TINYC__', '-D', '__TINYC__=1', '-DKEEP=1']) == ['-DKEEP=1']
 }
 
@@ -582,15 +582,15 @@ fn test_native_bridge_uses_c_abi_names_for_aliased_bindings() ! {
 	owner := os.join_path(root, 'owner.c')
 	consumer := os.join_path(root, 'consumer.c')
 	os.write_file(owner, prepared.program_prefix_source)!
-	os.write_file(consumer, 'extern int (*v3_native_bridge_native_answer)(int);\nint main(void) { return v3_native_bridge_native_answer(41) != 42; }\n')!
+	os.write_file(consumer, 'extern int (*v_native_bridge_native_answer)(int);\nint main(void) { return v_native_bridge_native_answer(41) != 42; }\n')!
 	output := os.join_path(root, 'answer')
 	built := os.exec([cc, owner, consumer, '-o', output])
 	assert built.exit_code == 0, built.output
 	ran := os.exec([output])
 	assert ran.exit_code == 0, ran.output
-	assert prepared.program_prefix_source.count('v3_native_bridge_native_answer') == 1
-	assert !prepared.program_prefix_source.contains('v3_native_bridge_answer_alias')
-	assert !prepared.program_prefix_source.contains('v3_native_bridge_second_alias')
+	assert prepared.program_prefix_source.count('v_native_bridge_native_answer') == 1
+	assert !prepared.program_prefix_source.contains('v_native_bridge_answer_alias')
+	assert !prepared.program_prefix_source.contains('v_native_bridge_second_alias')
 	assert !prepared.program_prefix_source.contains('unavailable_unused')
 	assert 'callback_alias' !in closure.functions
 }
