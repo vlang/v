@@ -249,21 +249,41 @@ fn test_vector_pair_copy_preserves_tail_and_unaligned_slot() {
 	]
 }
 
+fn test_zero_aggregate_loops_over_large_vector_fills() {
+	mut m := ssa.Module.new()
+	large_array := m.type_store.get_array(m.type_store.get_int(64), 4097)
+	mut g := Gen.new(m)
+	g.emit_zero_aggregate(9, large_array, 0)
+	// 64 iterations of 512 bytes, then one word at the advanced pointer.
+	assert g.text_words.len == 23
+	assert g.text_words[0] == 0x4f00e410
+	assert g.text_words[1] == asm_mov_reg(Reg(12), Reg(9))
+	assert g.text_words[2] == asm_movz(Reg(13), 64)
+	for i in 0 .. 16 {
+		assert g.text_words[3 + i] == asm_stp_q_offset(16, 16, Reg(12), i32(i * 2))
+	}
+	assert g.text_words[19] == asm_add_imm(Reg(12), Reg(12), 512)
+	assert g.text_words[20] == asm_sub_imm(Reg(13), Reg(13), 1)
+	assert g.text_words[21] == asm_cbnz(Reg(13), -18)
+	assert g.text_words[22] == asm_str_imm(xzr, Reg(12), 0)
+}
+
 fn test_zero_aggregate_uses_address_fallback_past_immediate_range() {
 	mut m := ssa.Module.new()
 	i64_type := m.type_store.get_int(64)
 	large_array := m.type_store.get_array(i64_type, 4097)
 	mut g := Gen.new(m)
+	g.freestanding = true
 	g.emit_zero_aggregate(9, large_array, 0)
 	g.materialize_text()
-	// A zero vector and 32 pair stores cover the first 128 words.
+	// Without SIMD, 32 integer pairs cover the first 64 words.
 	pairs := 32
-	singles := 4096 - 4 * pairs
-	assert g.macho.text_data.len == (1 + pairs + singles + 3) * 4
-	assert read_u32_le(g.macho.text_data, 0) == 0x4f00e410
-	assert read_u32_le(g.macho.text_data, pairs * 4) == asm_stp_q_offset(16, 16, Reg(9), 62)
-	assert read_u32_le(g.macho.text_data, (pairs + 1) * 4) == asm_str_imm(xzr, Reg(9), 128)
-	assert read_u32_le(g.macho.text_data, (pairs + singles) * 4) == asm_str_imm(xzr, Reg(9), 4095)
+	singles := 4096 - 2 * pairs
+	assert g.macho.text_data.len == (pairs + singles + 3) * 4
+	assert read_u32_le(g.macho.text_data, 0) == asm_stp_offset(xzr, xzr, Reg(9), 0)
+	assert read_u32_le(g.macho.text_data, (pairs - 1) * 4) == asm_stp_offset(xzr, xzr, Reg(9), 62)
+	assert read_u32_le(g.macho.text_data, pairs * 4) == asm_str_imm(xzr, Reg(9), 64)
+	assert read_u32_le(g.macho.text_data, (pairs + singles - 1) * 4) == asm_str_imm(xzr, Reg(9), 4095)
 	last := g.macho.text_data.len - 4
 	assert read_u32_le(g.macho.text_data, last) == asm_str(xzr, Reg(11))
 }
