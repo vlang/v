@@ -910,57 +910,66 @@ fn reuse_matches[T](input string, mut buffer DecodeBuffer, options DecoderOption
 	}
 }
 
+const reuse_strict_modes = [false, true]!
+const reuse_incoming_inputs = [
+	'{"type":"send","to":2,"text":"hello","nonce":"a"}',
+	'{"text":"مرحبا é 😀","to":"2","type":"send"}',
+	'{"te\\u0078t":"\\u00e9\\ud83d\\ude00","to":2}',
+	'{"text":null,"to":null}',
+	'{}',
+	'null',
+	'[]',
+	'true',
+	'"string"',
+	'{"unknown":[{"nested":[null,true,1.25e-3]}],"text":"ok"}',
+	'{"type":"ping","type":"send","to":2,"text":"duplicate"}',
+	'',
+	' ',
+	'{',
+	'{"text":',
+	'{"text":"bad\\x"}',
+	'{"text":"\\u12"}',
+	'{"to":1e1000}',
+	'{"to":1.5}',
+	'{"text":"unterminated}',
+	'{"text":false}',
+	'{"to":2} trailing',
+	'{"to":2,}',
+]!
+const reuse_optional_inputs = ['{"count":3,"items":["a","é"]}', '{"count":null}', '{}',
+	'{"name":null,"items":null}', '{"count":"3"}', '{"count":{}}']!
+const reuse_int_array_inputs = ['[]', '[1,2,3]', '["4",null,6]', '[1,', 'null', '{}']!
+const reuse_map_inputs = ['{}', '{"a":[1,2],"b":[]}', '{"a":null}', '{"a":[1,]}']!
+const reuse_fixed_array_inputs = ['[1,2]', '[]', '[1,2,3]', 'null', '[1,"2"]']!
+
 fn test_decode_reuse_matches_values_options_and_errors() {
 	mut buffer := DecodeBuffer{}
-	for strict in [false, true] {
+	for strict in reuse_strict_modes {
 		options := DecoderOptions{ strict: strict }
-		for input in [
-			'{"type":"send","to":2,"text":"hello","nonce":"a"}',
-			'{"text":"مرحبا é 😀","to":"2","type":"send"}',
-			'{"te\\u0078t":"\\u00e9\\ud83d\\ude00","to":2}',
-			'{"text":null,"to":null}',
-			'{}',
-			'null',
-			'[]',
-			'true',
-			'"string"',
-			'{"unknown":[{"nested":[null,true,1.25e-3]}],"text":"ok"}',
-			'{"type":"ping","type":"send","to":2,"text":"duplicate"}',
-			'',
-			' ',
-			'{',
-			'{"text":',
-			'{"text":"bad\\x"}',
-			'{"text":"\\u12"}',
-			'{"to":1e1000}',
-			'{"to":1.5}',
-			'{"text":"unterminated}',
-			'{"text":false}',
-			'{"to":2} trailing',
-			'{"to":2,}',
-		] {
+		for input in reuse_incoming_inputs {
 			reuse_matches[ReuseIncoming](input, mut buffer, options)
 		}
-		for input in ['{"count":3,"items":["a","é"]}', '{"count":null}', '{}',
-			'{"name":null,"items":null}', '{"count":"3"}', '{"count":{}}'] {
+		for input in reuse_optional_inputs {
 			reuse_matches[ReuseOptional](input, mut buffer, options)
 		}
-		for input in ['[]', '[1,2,3]', '["4",null,6]', '[1,', 'null', '{}'] {
+		for input in reuse_int_array_inputs {
 			reuse_matches[[]int](input, mut buffer, options)
 		}
-		for input in ['{}', '{"a":[1,2],"b":[]}', '{"a":null}', '{"a":[1,]}'] {
+		for input in reuse_map_inputs {
 			reuse_matches[map[string][]int](input, mut buffer, options)
 		}
-		for input in ['[1,2]', '[]', '[1,2,3]', 'null', '[1,"2"]'] {
+		for input in reuse_fixed_array_inputs {
 			reuse_matches[[2]int](input, mut buffer, options)
 		}
 	}
 }
 
+const reuse_array_sizes = [0, 1, 15, 256, 4096, 3, 0, 1024, 1]!
+
 fn test_decode_reuse_grows_recovers_and_preserves_returned_values() ! {
 	mut buffer := DecodeBuffer{}
 	retained := decode_reuse[ReuseIncoming]('{"text":"retained 😀","nonce":"old","to":2}', mut buffer)!
-	for size in [0, 1, 15, 256, 4096, 3, 0, 1024, 1] {
+	for size in reuse_array_sizes {
 		text := encode([]int{len: size, init: index})
 		reuse_matches[[]int](text, mut buffer, DecoderOptions{})
 		reuse_matches[[]int](text[..text.len - 1], mut buffer, DecoderOptions{})
@@ -977,19 +986,25 @@ fn test_decode_reuse_grows_recovers_and_preserves_returned_values() ! {
 	}
 }
 
+const reuse_source_documents = [
+	'{"type":"send","to":2,"text":"héllo 😀","nonce":"x"}',
+	'{"text":"\\\"\\\\\\n\\u1234","to":-12,"extra":[true,false,null,{}]}',
+]!
+const reuse_replacements = [`{`, `}`, `[`, `]`, `:`, `,`, `"`, `\\`, `0`, `x`, ` `]!
+
 fn test_decode_reuse_differential_truncated_and_mutated_documents() {
 	mut buffer := DecodeBuffer{}
-	for source in ['{"type":"send","to":2,"text":"héllo 😀","nonce":"x"}',
-		'{"text":"\\\"\\\\\\n\\u1234","to":-12,"extra":[true,false,null,{}]}'] {
+	for source in reuse_source_documents {
 		for end in 0 .. source.len + 1 {
 			reuse_matches[ReuseIncoming](source[..end], mut buffer, DecoderOptions{})
 		}
+		mut bytes := source.bytes()
 		for index in 0 .. source.len {
-			for replacement in [`{`, `}`, `[`, `]`, `:`, `,`, `"`, `\\`, `0`, `x`, ` `] {
-				mut bytes := source.bytes()
+			for replacement in reuse_replacements {
 				bytes[index] = replacement
 				reuse_matches[ReuseIncoming](bytes.bytestr(), mut buffer, DecoderOptions{})
 			}
+			bytes[index] = source[index]
 		}
 	}
 }
